@@ -20,10 +20,12 @@ class ApiSmsDriver(BaseSmsDriver):
             config: 配置字典，应包含:
                 - api_url: 短信API接口地址（必需）
                 - method: 请求方法（可选，默认POST）
+                - verify_ssl: 是否验证SSL证书（可选，默认True）
         """
         super().__init__(config)
         self.api_url = config.get('api_url')
         self.method = config.get('method', 'POST').upper()
+        self.verify_ssl = config.get('verify_ssl', True)
     
     def validate_config(self) -> bool:
         """验证配置是否完整"""
@@ -53,7 +55,7 @@ class ApiSmsDriver(BaseSmsDriver):
             
             # 发送HTTP请求
             # 显式使用 HTTP/1.1 避免 macOS 上的 SSL EOF 问题
-            with httpx.Client(timeout=10, http2=False) as client:
+            with httpx.Client(timeout=10, http2=False, verify=self.verify_ssl) as client:
                 if self.method == 'POST':
                     response = client.post(
                         self.api_url,
