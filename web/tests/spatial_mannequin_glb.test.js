@@ -301,8 +301,9 @@ describe('buildGlbMannequin 构建（记录型 fake THREE）', () => {
   });
 });
 
-describe('接线断言（3D 预览链路）', () => {
+describe('接线断言（3D 预览 / 空间快照链路）', () => {
   const previewSrc = readSource('js/storyboard/spatial_3d_preview.js');
+  const snapshotSrc = readSource('js/storyboard/spatial_snapshot.js');
 
   it('预览 makeActor 优先 GLB 人偶，模板未就绪回退程序化', () => {
     expect(previewSrc).toContain("from './spatial_mannequin_glb.js'");
@@ -317,8 +318,10 @@ describe('接线断言（3D 预览链路）', () => {
     expect(previewSrc).toContain('!isGlbMannequin');
   });
 
-  it('弹窗打开预载模板', () => {
+  it('弹窗打开与快照链路都预载模板', () => {
     expect(previewSrc).toContain('await ensureMannequinTemplate()');
+    expect(snapshotSrc).toContain("from './spatial_mannequin_glb.js'");
+    expect(snapshotSrc.match(/await ensureMannequinTemplate\(\)/g)?.length).toBe(2);
   });
 
   it('loadThree 必须 export：mannequin 模块静态导入，缺 export 会让整个故事板 ESM 图链接失败', () => {
