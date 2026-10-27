@@ -15,6 +15,7 @@ from services.storyboard_spatial import (
     audit_three_scene_code,
     audit_three_scene_codes_for_shots,
     build_three_code_preview,
+    extract_last_set_camera,
     is_sequence_start_code,
     normalize_three_scene_code,
 )
@@ -259,3 +260,41 @@ def test_spatial_preview_endpoint_payload_prefers_three_code():
     assert payload["three_scene"]["is_sequence_start"] is True
     assert payload["three_scene"]["code"] == FIRST_SHOT_CODE
     assert payload["diagnostic_summary"] == {"errors": 0, "warnings": 0}
+
+
+# ==================== extract_last_set_camera（空间参考图保鲜比对） ====================
+
+def test_extract_last_set_camera_parses_eye_target_fov():
+    camera = extract_last_set_camera(FIRST_SHOT_CODE)
+    assert camera == {
+        "eye": {"x": -1.8, "y": 1.2, "z": 0.5},
+        "target": {"x": 0.0, "y": 0.9, "z": 0.0},
+        "fov": 55,
+    }
+
+
+def test_extract_last_set_camera_takes_last_call_and_defaults_fov():
+    camera = extract_last_set_camera(
+        "setCamera(1, 2, 3, 0, 1, 0, 35);\n" + INCREMENTAL_CODE
+    )
+    # INCREMENTAL_CODE 的 setCamera(0, 1.6, 3.2, -0.8, 1.0, 1.2, 45) 在最后
+    assert camera["eye"] == {"x": 0.0, "y": 1.6, "z": 3.2}
+    assert camera["target"] == {"x": -0.8, "y": 1.0, "z": 1.2}
+    assert camera["fov"] == 45
+
+    no_fov = extract_last_set_camera("setCamera(1, 2, 3, 0, 1, 0);")
+    assert no_fov["fov"] == 50
+
+
+def test_extract_last_set_camera_returns_none_without_parseable_call():
+    assert extract_last_set_camera("") is None
+    assert extract_last_set_camera(None) is None
+    # 非数字参数（表达式）无法字符串比对，返回 None 走「不可校验」口径
+    assert extract_last_set_camera("setCamera(a, b, c, d, e, f);") is None
+    # 直接操作 camera.position 的代码（无 setCamera）同样不可比对
+    assert extract_last_set_camera("camera.position.set(1, 2, 3);") is None
+
+
+def test_extract_last_set_camera_skips_markdown_fence_noise():
+    wrapped = "```js\n" + INCREMENTAL_CODE + "\n```"
+    assert extract_last_set_camera(wrapped) == extract_last_set_camera(INCREMENTAL_CODE)

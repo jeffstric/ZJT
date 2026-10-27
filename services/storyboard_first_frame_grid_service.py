@@ -8,6 +8,9 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 from config.constant import (
     GridConfig,
+    SPATIAL_REFERENCE_LEGEND_TYPE,
+    SPATIAL_REFERENCE_SOURCE_TYPE,
+    SPATIAL_REFERENCE_USAGE_NOTE,
     StoryboardAgentCommandConstants,
     StoryboardAutoGenerateConstants,
     StoryboardTimeouts,
@@ -21,6 +24,7 @@ from model.storyboard_scene import StoryboardSceneModel
 from script_writer_core.constant import ItemType
 from script_writer_core.mcp_tool import submit_grid_image_task
 from services.storyboard_reference_prompt_service import (
+    build_spatial_reference_item,
     extract_storyboard_reference_names,
     select_reference_variant_for_asset,
 )
@@ -815,6 +819,17 @@ class StoryboardFirstFrameGridService:
                 "role_description": f"场景：{location.get('name') or ''}{('，' + variant_label) if variant_label else ''}",
             })
 
+        # 3D 空间参考图（three_scene_code 按机位渲染的快照）：每镜快照 URL 不同，
+        # 按 url 去重后每镜各占 manifest 一项；过期（机位已改未重渲）自动跳过。
+        spatial_item = build_spatial_reference_item(prompt_json)
+        if spatial_item and spatial_item.get("url"):
+            refs.append({
+                "source_type": SPATIAL_REFERENCE_SOURCE_TYPE,
+                "name": "",
+                "url": str(spatial_item["url"]),
+                "role_description": f"{SPATIAL_REFERENCE_LEGEND_TYPE}：本镜头机位、站位与构图示意",
+            })
+
         deduped: List[Dict[str, str]] = []
         seen = set()
         for ref in refs:
@@ -882,12 +897,20 @@ class StoryboardFirstFrameGridService:
             for ref in manifest
             if ref.get("index") in set(reference_indices)
         )
+        spatial_note = ""
+        if any(
+            ref.get("source_type") == SPATIAL_REFERENCE_SOURCE_TYPE
+            for ref in manifest
+            if ref.get("index") in set(reference_indices)
+        ):
+            spatial_note = SPATIAL_REFERENCE_USAGE_NOTE
         parts = [
             base_text,
             camera_anchor_text,
             visible_text,
             f"本格只使用这些参考图编号：{reference_text}。" if reference_text else "",
             reference_details,
+            spatial_note,
         ]
         return "\n".join(part for part in parts if part)
 

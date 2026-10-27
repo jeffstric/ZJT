@@ -15,6 +15,9 @@
  *   对话：弹窗底部输入条走 /scene/{id}/camera-chat 单轮 LLM 参数提取）。
  *   所有修改统一经 rewriteSetCamera 写回本镜 three_scene_code 的 setCamera
  *   行并保存（three.js 代码是机位唯一真源，纯函数见 spatial_camera_edit.js）；
+ * - 「生成参考图」按钮按本镜机位渲染空间快照并落库
+ *   prompt_json.spatial_reference_image（渲染/上传链路见 spatial_snapshot.js），
+ *   生成分镜图时作为构图/站位参考注入；
  * - 存量分镜只有结构化 spatial_layout（旧 JSON 方案）时回退确定性渲染，
  *   不开放机位编辑。
  *
@@ -1229,6 +1232,7 @@ function previewShellHtml() {
                         <button type="button" class="btn-ghost" data-spatial3d-prev>‹ 上一镜</button>
                         <span class="spatial3d-nav-pos" data-spatial3d-pos></span>
                         <button type="button" class="btn-ghost" data-spatial3d-next>下一镜 ›</button>
+                        <button type="button" class="btn-ghost spatial3d-snapshot-btn" data-spatial3d-snapshot hidden>生成参考图</button>
                     </div>
                     <button type="button" class="spatial3d-close" data-spatial3d-close aria-label="关闭">×</button>
                 </header>
@@ -1400,6 +1404,7 @@ class Spatial3dSession {
         this._viewingShot = false;     // 主视图正对准本镜 setCamera，拖动后变为自由观察
         this.camDirty = false;         // 机位已改、待保存
         this.camBusy = false;          // 对话改机位请求进行中
+        this._snapshotBusy = false;    // 空间参考图生成进行中
         this._saveTimer = 0;
 
         document.body.insertAdjacentHTML('beforeend', previewShellHtml());
@@ -1417,6 +1422,7 @@ class Spatial3dSession {
             diagnostics: this.overlay.querySelector('[data-spatial3d-diagnostics]'),
             prev: this.overlay.querySelector('[data-spatial3d-prev]'),
             next: this.overlay.querySelector('[data-spatial3d-next]'),
+            snapshotBtn: this.overlay.querySelector('[data-spatial3d-snapshot]'),
             close: this.overlay.querySelector('[data-spatial3d-close]'),
             chat: this.overlay.querySelector('[data-spatial3d-chat]'),
             chatInput: this.overlay.querySelector('[data-spatial3d-chat-input]'),
@@ -1463,6 +1469,7 @@ class Spatial3dSession {
         document.addEventListener('keydown', this._onKey);
         this.el.prev.addEventListener('click', () => this.show(this.index - 1));
         this.el.next.addEventListener('click', () => this.show(this.index + 1));
+        this.el.snapshotBtn.addEventListener('click', () => this._generateSnapshot());
 
         const dom = this.renderer.domElement;
         this._onDown = (event) => {
@@ -1811,6 +1818,43 @@ class Spatial3dSession {
         }
     }
 
+    // ---- 空间参考图：按本镜机位渲染快照并落库（动态 import 防循环依赖） ----
+
+    /**
+     * 弹窗「生成参考图」：先落盘挂起的机位修改（快照机位必须与代码一致），
+     * 再复用本会话 previews/THREE 强制重渲当前镜快照。分镜图生成时后端把
+     * 快照作为构图/站位参考注入（见 spatial_snapshot.js 模块注释）。
+     */
+    async _generateSnapshot() {
+        const preview = this.previews[this.index];
+        if (this._snapshotBusy || !preview || !isCodePreview(preview)) return;
+        this._snapshotBusy = true;
+        const btn = this.el.snapshotBtn;
+        const originalText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '生成中…';
+        try {
+            await this._saveCameraNow();
+            const mod = await import('./spatial_snapshot.js');
+            const result = await mod.generateSpatialSnapshotForScene(preview.scene_id, {
+                force: true,
+                previews: this.previews,
+                THREE: this.THREE,
+            });
+            if (result.status === 'generated') {
+                this._showChatNote('✓ 空间参考图已生成，生成分镜图时将作为构图参考', 'ok');
+            } else {
+                this._showChatNote('空间参考图未生成（分镜缺少可用的 3D 空间数据）', 'error');
+            }
+        } catch (error) {
+            showToast((error && error.message) || '空间参考图生成失败', 'error');
+        } finally {
+            this._snapshotBusy = false;
+            btn.disabled = false;
+            btn.textContent = originalText;
+        }
+    }
+
     // ---- gizmo 拾取 ----
 
     _ndcFromEvent(event) {
@@ -2025,6 +2069,8 @@ class Spatial3dSession {
         const editable = isCodePreview(preview) && !!this.shotCameraInfo;
         this.el.camctl.hidden = !editable;
         this.el.chat.hidden = !editable;
+        // 空间参考图生成仅代码方案分镜可用（快照渲染依赖机位重放）
+        this.el.snapshotBtn.hidden = !isCodePreview(preview);
         if (editable) {
             this.el.camctl.innerHTML = camControlHtml(this.shotCameraInfo);
             this._syncCamSliders();

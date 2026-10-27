@@ -50,6 +50,7 @@ from .three_code import (  # noqa: E402
     audit_three_scene_code,
     audit_three_scene_codes_for_shots,
     build_three_code_preview,
+    extract_last_set_camera,
     is_sequence_start_code,
     normalize_three_scene_code,
 )
@@ -73,6 +74,7 @@ __all__ = [
     "audit_three_scene_code",
     "audit_three_scene_codes_for_shots",
     "build_three_code_preview",
+    "extract_last_set_camera",
     "is_sequence_start_code",
     "normalize_three_scene_code",
     "aspect_from_ratio",

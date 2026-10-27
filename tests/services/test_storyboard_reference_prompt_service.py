@@ -520,3 +520,101 @@ def test_append_single_frame_guard_appends_and_is_idempotent():
     # 空提示词不追加
     assert append_single_frame_guard("") == ""
     assert append_single_frame_guard("   ") == ""
+
+
+# ==================== 3D 空间参考图（spatial_reference_image） ====================
+
+def _snapshot(camera=None, url="https://cdn.test/spatial.jpg"):
+    return {"url": url, "camera": camera, "generated_at": "2026-10-27T10:00:00Z"}
+
+
+def _shot_camera():
+    return {
+        "eye": {"x": -1.8, "y": 1.2, "z": 0.5},
+        "target": {"x": 0.0, "y": 0.9, "z": 0.0},
+        "fov": 55,
+    }
+
+
+def _spatial_prompt(camera=None, code="setCamera(-1.8, 1.2, 0.5, 0, 0.9, 0, 55);"):
+    from services.storyboard_spatial import extract_last_set_camera
+
+    prompt = {"three_scene_code": code}
+    snapshot_camera = camera
+    if snapshot_camera is None and code:
+        snapshot_camera = extract_last_set_camera(code)
+    if snapshot_camera is not None:
+        prompt["spatial_reference_image"] = _snapshot(snapshot_camera)
+    return prompt
+
+
+def test_cameras_match_tolerates_rounding_but_not_real_change():
+    from services.storyboard_reference_prompt_service import cameras_match
+
+    base = _shot_camera()
+    assert cameras_match(base, _shot_camera()) is True
+    # rewriteSetCamera 落库 2 位小数舍入误差在容差内
+    rounded = {
+        "eye": {"x": -1.8, "y": 1.2, "z": 0.5},
+        "target": {"x": 0.004, "y": 0.9, "z": 0.0},
+        "fov": 55.004,
+    }
+    assert cameras_match(base, rounded) is True
+    # 机位真实变化（超出容差）必须判不一致
+    moved = {
+        "eye": {"x": -1.8, "y": 2.6, "z": 0.5},
+        "target": {"x": 0.0, "y": 0.9, "z": 0.0},
+        "fov": 55,
+    }
+    assert cameras_match(base, moved) is False
+    assert cameras_match(base, None) is False
+    assert cameras_match(None, base) is False
+
+
+def test_build_spatial_reference_item_returns_item_when_fresh():
+    from services.storyboard_reference_prompt_service import build_spatial_reference_item
+
+    item = build_spatial_reference_item(_spatial_prompt())
+    assert item == {
+        "type": "3D空间参考",
+        "name": "",
+        "url": "https://cdn.test/spatial.jpg",
+        "source_type": "spatial",
+    }
+
+
+def test_build_spatial_reference_item_skips_stale_snapshot():
+    from services.storyboard_reference_prompt_service import build_spatial_reference_item
+
+    changed_camera = {
+        "eye": {"x": 3.0, "y": 1.2, "z": 0.5},
+        "target": {"x": 0.0, "y": 0.9, "z": 0.0},
+        "fov": 55,
+    }
+    # 代码机位已改，快照机位仍是旧值 → 过期不注入
+    assert build_spatial_reference_item(_spatial_prompt(camera=changed_camera)) is None
+
+
+def test_build_spatial_reference_item_edge_cases():
+    from services.storyboard_reference_prompt_service import build_spatial_reference_item
+
+    # 无快照 / 快照无 URL → None
+    assert build_spatial_reference_item({"three_scene_code": "setCamera(1,2,3,0,1,0);"}) is None
+    assert build_spatial_reference_item({"spatial_reference_image": _snapshot(url="")}) is None
+    assert build_spatial_reference_item({}) is None
+    # 代码无 setCamera（如直接操作 camera.position）：无法比对，有快照即注入
+    unverifiable = {
+        "three_scene_code": "camera.position.set(1, 2, 3);",
+        "spatial_reference_image": _snapshot(_shot_camera()),
+    }
+    assert build_spatial_reference_item(unverifiable) is not None
+    # 无代码（存量 JSON 方案）同样无法比对
+    assert build_spatial_reference_item({"spatial_reference_image": _snapshot(_shot_camera())}) is not None
+
+
+def test_has_spatial_reference_item_detector():
+    from services.storyboard_reference_prompt_service import has_spatial_reference_item
+
+    assert has_spatial_reference_item([{"source_type": "spatial"}]) is True
+    assert has_spatial_reference_item([{"source_type": "character"}]) is False
+    assert has_spatial_reference_item([]) is False

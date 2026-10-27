@@ -27,8 +27,6 @@ _NAME_SEPARATOR_RE = re.compile(r"[·・•．.\s]+")
 
 def normalize_entity_name(value: Any) -> str:
     return _NAME_SEPARATOR_RE.sub("", str(value or "").strip().strip("【】")).strip()
-
-
 # 沙箱 API 标记（与前端 replaySequence 注入的 helper 一一对应，两端需同步修改）
 SCENE_START_MARKER = "startScene("
 CAMERA_MARKERS = (
@@ -45,6 +43,41 @@ SCENE_BUILD_MARKERS = (
 )
 
 MAX_THREE_CODE_CHARS = 8000
+
+# setCamera(eyeX, eyeY, eyeZ, targetX, targetY, targetZ[, fov]) 参数提取
+# （与前端 spatial_camera_edit.findLastSetCameraCall 同口径，取最后一次调用）
+_SET_CAMERA_RE = re.compile(
+    r"setCamera\(\s*"
+    r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*,\s*"
+    r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*,\s*"
+    r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*,\s*"
+    r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*,\s*"
+    r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*,\s*"
+    r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*"
+    r"(?:,\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*)?"
+    r"\)"
+)
+
+
+def extract_last_set_camera(code: Any) -> Optional[Dict[str, Dict[str, float]]]:
+    """提取 three_scene_code 中最后一次 setCamera 调用的机位参数。
+
+    返回 ``{"eye": {x,y,z}, "target": {x,y,z}, "fov": float}``；
+    无 setCamera 调用或参数不可解析时返回 None（代码可能直接操作
+    camera.position，此时机位以预览端重放兜底为准，无法字符串比对）。
+    """
+    matches = _SET_CAMERA_RE.findall(normalize_three_scene_code(code) or "")
+    if not matches:
+        return None
+    ex, ey, ez, tx, ty, tz, fov = matches[-1]
+    try:
+        return {
+            "eye": {"x": float(ex), "y": float(ey), "z": float(ez)},
+            "target": {"x": float(tx), "y": float(ty), "z": float(tz)},
+            "fov": float(fov) if fov else 50.0,
+        }
+    except (TypeError, ValueError):
+        return None
 
 
 def normalize_three_scene_code(raw: Any) -> str:
@@ -254,6 +287,7 @@ __all__ = [
     "audit_three_scene_code",
     "audit_three_scene_codes_for_shots",
     "build_three_code_preview",
+    "extract_last_set_camera",
     "is_sequence_start_code",
     "normalize_entity_name",
     "normalize_three_scene_code",

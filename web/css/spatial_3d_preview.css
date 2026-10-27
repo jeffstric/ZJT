@@ -109,6 +109,12 @@
     text-align: center;
 }
 
+.spatial3d-snapshot-btn {
+    margin-left: 4px;
+    border-color: #4f8ef7 !important;
+    color: #2f6fe0 !important;
+}
+
 .spatial3d-close {
     flex-shrink: 0;
     width: 32px;

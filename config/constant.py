@@ -285,6 +285,23 @@ H3_VOICE_CASTING_NOTE_MAX_CHARS = 1200
 # 优化侧（h3_prompt_optimize_util）按它检测原文携带指纹并追加渲染指令。
 H3_VOICE_CASTING_NOTE_MARKER = "角色音色说明："
 
+# ===== 3D 空间参考图（three_scene_code 按机位渲染快照）注入生图 =====
+# prompt_json.spatial_reference_image = {url, camera{eye,target,fov}, generated_at}，
+# 由前端 3D 预览重放渲染上传后落库；生图时作为多参考图之一注入。
+SPATIAL_REFERENCE_SOURCE_TYPE = "spatial"
+SPATIAL_REFERENCE_LEGEND_TYPE = "3D空间参考"
+# 快照机位与 three_scene_code 最后 setCamera 参数的匹配容差：超过视为过期
+# （用户改过机位但未重渲快照），注入侧跳过该快照避免误导生图模型。
+SPATIAL_REFERENCE_CAMERA_TOLERANCE = 0.02
+# 空间参考图使用说明：素色人偶只是站位/朝向示意，外观必须以角色参考图为准，
+# 防止生图模型把人偶造型/灰蓝色调当成最终画面。
+SPATIAL_REFERENCE_USAGE_NOTE = (
+    "3D空间参考图使用说明：该图是本镜头的3D空间示意图，"
+    "请严格保持其机位角度、景别、构图、人物站位与朝向；"
+    "图中素色人偶与体块仅表示角色/场景的空间位置，"
+    "人物外观、服装、表情与整体画风必须以对应的角色/场景参考图和图片风格为准。"
+)
+
 # ===== Windows uv 托盘启动器 =====
 # launcher bootstrap 运行在 Web 服务启动之前；所有外部进程仍必须有硬超时，
 # 防止首次安装或损坏的依赖环境让启动窗口永久卡住。

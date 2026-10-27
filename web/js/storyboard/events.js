@@ -52,6 +52,7 @@ import * as api from './api.js';
 import { sceneToPromptPayload, sceneToUpdatePayload } from './adapters.js';
 import { ensureThreeShotRefImage } from './three_shot_capture.js';
 import { showToast, t } from './utils.js';
+import { ensureSpatialSnapshotsQuiet } from './spatial_snapshot.js';
 import {
     findFrameMentionError,
     frameMentionErrorMessage,
@@ -1546,6 +1547,8 @@ async function sendDirectImage(current) {
     }
 
     // 占用 running 态（禁用发送按钮防重复提交）；toast 就近确认 + 候选区乐观占位卡即时反馈
+    // 3D 空间参考图保鲜：有 3D 空间的分镜先按机位重渲快照（失败不阻断生图）
+    await ensureSpatialSnapshotsQuiet([sceneId]);
     startSceneAgentRun(sceneId);
     const optimisticId = insertOptimisticGeneratingCandidate(sceneId, 'images');
     showToast(t('msg_image_submitted_generating', '生图任务已提交，右侧候选区生成中'), 'info');

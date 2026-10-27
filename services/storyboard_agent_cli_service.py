@@ -64,11 +64,13 @@ from services.storyboard_reference_prompt_service import (
     append_storyboard_visual_suffix,
     append_voice_casting_note,
     append_voice_reference_note,
+    build_spatial_reference_item,
     build_storyboard_reference_items,
     build_voice_casting_note,
     collect_character_voice_references,
     extract_speaking_character_ids,
     extract_storyboard_reference_names,
+    has_spatial_reference_item,
     reference_urls,
 )
 from task.pipeline_drivers import PipelineDriverFactory
@@ -4733,6 +4735,20 @@ class StoryboardAgentCliService:
                 "label": display_label,
                 "url": url,
             })
+        # 3D 空间参考图（three_scene_code 按机位渲染的快照）：排在角色/道具/场景
+        # 参考之后，前一分镜（source_image）由 _with_source_image_legend 继续追加。
+        spatial_item = build_spatial_reference_item(prompt_json)
+        if spatial_item:
+            url = _public_upload_url(spatial_item.get("url"))
+            if url and url not in seen:
+                seen.add(url)
+                items.append({
+                    "type": spatial_item["type"],
+                    "source_type": spatial_item["source_type"],
+                    "name": "",
+                    "label": spatial_item["type"],
+                    "url": url,
+                })
         return items
 
     def _resolve_source_image(self, context: Dict[str, Any], source_image: Optional[str]) -> str:
@@ -4820,9 +4836,15 @@ class StoryboardAgentCliService:
             else:
                 fallback_lines.append(f"图{index}是{item.get('label') or '参考图'}。")
         if normalized and not fallback_lines:
-            return append_reference_legend(prompt, normalized)
-        suffix = "\n".join(fallback_lines)
-        return f"{prompt}\n\n参考图说明：\n{suffix}"
+            prompt = append_reference_legend(prompt, normalized)
+        elif fallback_lines:
+            suffix = "\n".join(fallback_lines)
+            prompt = f"{prompt}\n\n参考图说明：\n{suffix}"
+        # 空间参考图除图例外还需使用说明：人偶是站位示意不是外观，防止生图
+        # 模型把素色人偶造型/灰蓝色调当成最终画面（外观以角色参考图为准）。
+        if has_spatial_reference_item(list(reference_items)):
+            prompt = f"{prompt}\n\n{SPATIAL_REFERENCE_USAGE_NOTE}"
+        return prompt
 
     def _scene_has_video_reference_inputs(self, scene_id: int) -> bool:
         """全能参考规划：无首帧时，是否仍有角色/场景/道具/画风参考图可提交。"""

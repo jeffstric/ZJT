@@ -10,10 +10,15 @@ import json
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from services.storyboard_spatial.three_code import extract_last_set_camera
+
 from config.constant import (
     H3_VOICE_CASTING_NOTE_MARKER,
     H3_VOICE_CASTING_NOTE_MAX_CHARS,
     MAX_VOICE_REFERENCE_AUDIOS,
+    SPATIAL_REFERENCE_CAMERA_TOLERANCE,
+    SPATIAL_REFERENCE_LEGEND_TYPE,
+    SPATIAL_REFERENCE_SOURCE_TYPE,
 )
 
 
@@ -467,6 +472,70 @@ def _remove_exact_line_blocks(text: Any, blocks: Iterable[str]) -> str:
 
 def reference_urls(items: List[Dict[str, str]]) -> List[str]:
     return [item["url"] for item in items if item.get("url")]
+
+
+def _camera_values_match(left: Any, right: Any, tolerance: float) -> bool:
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    for key in ("x", "y", "z"):
+        try:
+            if abs(float(left.get(key)) - float(right.get(key))) > tolerance:
+                return False
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
+def cameras_match(
+    left: Any,
+    right: Any,
+    tolerance: float = SPATIAL_REFERENCE_CAMERA_TOLERANCE,
+) -> bool:
+    """两机位（{eye,target,fov}）是否在容差内一致（空间快照过期判定）。"""
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    if not _camera_values_match(left.get("eye"), right.get("eye"), tolerance):
+        return False
+    if not _camera_values_match(left.get("target"), right.get("target"), tolerance):
+        return False
+    try:
+        if abs(float(left.get("fov")) - float(right.get("fov"))) > tolerance:
+            return False
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def build_spatial_reference_item(prompt_json: Any) -> Optional[Dict[str, str]]:
+    """从 prompt_json 解析可用的 3D 空间参考图（生图注入用）。
+
+    数据契约：``prompt_json.spatial_reference_image = {url, camera, generated_at}``，
+    由前端 3D 预览按本镜机位渲染上传后写入。过期防抖：快照记录的机位与
+    ``three_scene_code`` 最后一次 setCamera 参数不一致（用户改过机位未重渲）
+    时返回 None，不注入过期构图误导生图模型。
+    """
+    prompt = _as_dict(prompt_json)
+    snapshot = prompt.get("spatial_reference_image")
+    if not isinstance(snapshot, dict):
+        return None
+    url = str(snapshot.get("url") or "").strip()
+    if not url:
+        return None
+    code = prompt.get("three_scene_code")
+    if isinstance(code, str) and code.strip():
+        code_camera = extract_last_set_camera(code)
+        if code_camera is not None and not cameras_match(snapshot.get("camera"), code_camera):
+            return None
+    return {
+        "type": SPATIAL_REFERENCE_LEGEND_TYPE,
+        "name": "",
+        "url": url,
+        "source_type": SPATIAL_REFERENCE_SOURCE_TYPE,
+    }
+
+
+def has_spatial_reference_item(items: List[Dict[str, Any]]) -> bool:
+    return any(item.get("source_type") == SPATIAL_REFERENCE_SOURCE_TYPE for item in items or [])
 
 
 def _normalize_audio_urls(existing: Any) -> List[str]:

@@ -1,5 +1,6 @@
 import state, { getSelectedImageTaskId, refreshSceneFirstFrameSlot } from './state.js';
 import * as api from './api.js';
+import { showToast } from './utils.js';
 import {
     patchHeaderPower,
     updateAutoCompleteHeader,
