@@ -126,7 +126,6 @@ function fillPreviewSceneDesc(previews) {
         if (text) preview.scene_desc = String(text);
     }
 }
-export { fetchSpatialPreviews };
 
 /** 前端手动更新过 spatial 数据后可调用，使下次打开重新拉取。 */
 export function invalidateSpatialPreviewCache() {

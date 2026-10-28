@@ -4479,6 +4479,24 @@ img.card-char-avatar.is-missing {
     cursor: not-allowed;
 }
 
+/* 「生成 3D 空间」Beta 角标：贴在选项胶囊右上角，提示该功能尚未完善 */
+.sequence-mode-director-check {
+    position: relative;
+}
+
+.director-check-beta-badge {
+    position: absolute;
+    top: -7px;
+    right: -5px;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: var(--primary);
+    color: #fff;
+    font-size: 9px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
 .sequence-pro-badge {
     flex: 0 0 auto;
     margin-left: auto;

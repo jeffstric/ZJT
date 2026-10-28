@@ -2658,6 +2658,7 @@ function renderGenerateFromScriptDialog() {
                        ${state.enableDirectorStage === true ? 'checked' : ''}
                        ${qualityLocked || busy ? 'disabled' : ''}>
                 <span>${escapeHtml(i18nT('option_director_stage', '生成3D空间'))}</span>
+                <span class="director-check-beta-badge">Beta</span>
             </label>` : '';
         return `
         <div class="${classes}"
