@@ -1,0 +1,318 @@
+"""分镜 three.js 场景代码「景别取景守卫」测试。
+
+覆盖：景别提取/画幅换算、代码链解析（含 fail-open）、setCamera 改写、
+真实拆分素材回归（竖屏机位过近修复后主体完整入画）、幂等、跨段链播种。
+真实素材取自 logs/script_parser/script_split_task_9_seg_*.json（2026-11-01
+task 9，9:16 竖屏故事板，非特写镜头大量主体被切的原始样本）。
+"""
+from pathlib import Path
+import sys
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from services.storyboard_spatial.three_framing import (
+    DEFAULT_FRAMING_ASPECT,
+    SHOT_TYPE_FRAMING_BANDS,
+    aspect_from_ratio,
+    band_sample_points,
+    camera_covers,
+    extract_shot_type,
+    framing_band,
+    match_actor_names,
+    parse_three_code,
+    repair_camera_framing,
+    repair_code_sequence,
+    rewrite_set_camera,
+)
+
+PORTRAIT = aspect_from_ratio("9:16")
+MEDIUM_BAND = SHOT_TYPE_FRAMING_BANDS["中景"]
+CLOSEUP_BAND = SHOT_TYPE_FRAMING_BANDS["特写"]
+
+# ---- 真实素材（task 9 段3，人物站位来自代码链） ----
+
+REAL_START_CODE = (
+    "startScene('霍格沃茨礼堂外长走廊');\n"
+    "makeStage('走廊地面', 4, 40, 0, 0, {h: 0.1, color: 0x4a453f});\n"
+    "makeActor('哈利·波特', 0, 0, {facing: 160});\n"
+    "makeActor('德拉科莉亚·马尔福', 1.0, 1.0, {facing: 20});\n"
+    "setCamera(1.4, 1.1, 1.8, 0, 0.6, 0, 45);"
+)
+# 真实镜 #15：中景，焦点打在膝盖高度（y=0.35），机位 1.79m，竖屏下主体被切
+REAL_MEDIUM_CLOSE_CODE = (
+    "moveActor('德拉科莉亚·马尔福', 1.0, 1.0, {facing: 200});\n"
+    "moveProp('被撞瘪的南瓜灯', 2.4, 1.4);\n"
+    "setCamera(1.4, 1.05, 2.8, 1.8, 0.35, 1.2, 48);"
+)
+# 真实镜 #19：特写俯拍，焦点 y=0.9（胸口），头部出框
+REAL_CLOSEUP_CODE = "setCamera(1.05, 1.0, 1.5, 1.0, 0.9, 1.0, 40);"
+# 真实镜 #2：特写，焦点 y=0.35（腿部）
+REAL_CLOSEUP_LEG_CODE = "setCamera(0.7, 0.75, 0.9, 0.15, 0.35, 0.2, 35);"
+
+
+def _parse_camera(code):
+    return parse_three_code(code)["camera"]
+
+
+# ---- 景别提取 / 画幅 ----
+
+def test_extract_shot_type_from_perspective():
+    assert extract_shot_type("微俯拍 / 中景") == "中景"
+    assert extract_shot_type("低机位平视 / 远景") == "远景"
+    assert extract_shot_type("特写") == "特写"
+    assert extract_shot_type("平视") is None
+    assert extract_shot_type("") is None
+    assert extract_shot_type(None) is None
+
+
+def test_framing_band_fallback_full_body():
+    assert framing_band("微俯拍 / 近景") == SHOT_TYPE_FRAMING_BANDS["近景"]
+    assert framing_band("未知angle") == (0.0, SHOT_TYPE_FRAMING_BANDS["全景"][1])
+    assert framing_band(None) == framing_band("随便什么")
+
+
+def test_aspect_from_ratio():
+    assert aspect_from_ratio("9:16") == 9 / 16
+    assert aspect_from_ratio("16:9") == 16 / 9
+    assert aspect_from_ratio("9/16") == 9 / 16
+    assert aspect_from_ratio("") == DEFAULT_FRAMING_ASPECT
+    assert aspect_from_ratio(None) == DEFAULT_FRAMING_ASPECT
+    assert aspect_from_ratio("abc") == DEFAULT_FRAMING_ASPECT
+    assert aspect_from_ratio("0:16") == DEFAULT_FRAMING_ASPECT
+
+
+# ---- 代码链解析 ----
+
+def test_parse_three_code_chain_state():
+    parsed = parse_three_code(REAL_START_CODE)
+    assert parsed["reset"] is True
+    assert parsed["actors"] == {"哈利·波特": (0.0, 0.0), "德拉科莉亚·马尔福": (1.0, 1.0)}
+    assert parsed["camera"] == {
+        "eye": (1.4, 1.1, 1.8),
+        "target": (0.0, 0.6, 0.0),
+        "fov": 45.0,
+    }
+    incremental = parse_three_code(REAL_MEDIUM_CLOSE_CODE)
+    assert incremental["reset"] is False
+    assert incremental["actors"] == {"德拉科莉亚·马尔福": (1.0, 1.0)}
+    assert incremental["camera"]["fov"] == 48.0
+
+
+def test_parse_three_code_last_set_camera_wins():
+    code = "setCamera(1, 2, 3, 4, 5, 6, 40);\nsetCamera(7, 8, 9, 10, 11, 12, 50);"
+    assert _parse_camera(code)["eye"] == (7.0, 8.0, 9.0)
+    # fov 缺省（契约默认 50）
+    assert _parse_camera("setCamera(1, 2, 3, 4, 5, 6);")["fov"] == 50.0
+
+
+def test_parse_three_code_fail_open():
+    """非数值参数/畸形代码不抛错，camera 置 None（守卫跳过）。"""
+    assert _parse_camera("setCamera(a, b, c, 4, 5, 6, 45);") is None
+    assert _parse_camera("setCamera(1, 2, 3);") is None
+    assert _parse_camera("camera.position.set(1, 2, 3);") is None
+    assert _parse_camera("") is None
+    assert parse_three_code("makeActor('孤儿', x, z);")["actors"] == {}
+    # 未闭合括号不致死
+    parse_three_code("setCamera(1, 2, 3, 4, 5, 6, 45;")
+
+
+# ---- setCamera 改写 ----
+
+def test_rewrite_set_camera_preserves_rest():
+    new_cam = {"eye": (0.1, -2.5, 3.456), "target": (1.0, 1.12, 1.2), "fov": 48}
+    rewritten = rewrite_set_camera(REAL_MEDIUM_CLOSE_CODE, new_cam)
+    assert "moveActor('德拉科莉亚·马尔福', 1.0, 1.0, {facing: 200});" in rewritten
+    assert "moveProp('被撞瘪的南瓜灯', 2.4, 1.4);" in rewritten
+    assert rewritten.endswith("setCamera(0.1, -2.5, 3.46, 1, 1.12, 1.2, 48);")
+    # 无 setCamera 时原样返回
+    assert rewrite_set_camera("moveActor('a', 0, 0);", new_cam) == "moveActor('a', 0, 0);"
+
+
+# ---- 覆盖判定与机位修复 ----
+
+def test_original_real_cameras_do_not_cover_subject():
+    """回归基线：真实素材原始机位在 9:16 下确实不满足景别区间。"""
+    medium_cam = _parse_camera(REAL_MEDIUM_CLOSE_CODE)
+    points = band_sample_points(1.0, 1.0, MEDIUM_BAND)
+    assert not camera_covers(medium_cam, points, PORTRAIT)
+    closeup_cam = _parse_camera(REAL_CLOSEUP_LEG_CODE)
+    assert not camera_covers(closeup_cam, band_sample_points(0.0, 0.0, CLOSEUP_BAND), PORTRAIT)
+
+
+def test_repair_real_medium_shot_covers_subject():
+    cam, info = repair_camera_framing(
+        _parse_camera(REAL_MEDIUM_CLOSE_CODE),
+        [(1.0, 1.0)],
+        MEDIUM_BAND,
+        PORTRAIT,
+    )
+    assert cam is not None and info["changed"]
+    assert camera_covers(cam, band_sample_points(1.0, 1.0, MEDIUM_BAND), PORTRAIT)
+    # 只拉远不推近
+    assert info["new_dist"] > info["old_dist"]
+    # 焦点高度校正到区间中心（原 target y=0.35 打在腿上）
+    assert info["retarget_y"]
+    assert abs(cam["target"][1] - (MEDIUM_BAND[0] + MEDIUM_BAND[1]) / 2) < 1e-6
+    # fov 与机位高度保持 LLM 原意
+    assert cam["fov"] == 48.0
+    assert cam["eye"][1] == 1.05
+
+
+def test_repair_real_closeup_aims_head():
+    cam, info = repair_camera_framing(
+        _parse_camera(REAL_CLOSEUP_LEG_CODE),
+        [(0.0, 0.0)],
+        CLOSEUP_BAND,
+        PORTRAIT,
+    )
+    assert cam is not None
+    assert camera_covers(cam, band_sample_points(0.0, 0.0, CLOSEUP_BAND), PORTRAIT)
+    assert info["retarget_y"]
+
+
+def test_repair_offscreen_actor_reaims_target():
+    """必须入画角色完全在视锥外 → 焦点水平对准角色质心。"""
+    camera = {"eye": (0.0, 1.5, 3.0), "target": (8.0, 1.0, 0.0), "fov": 45}
+    cam, info = repair_camera_framing(camera, [(0.0, 0.0)], MEDIUM_BAND, PORTRAIT)
+    assert cam is not None and info["aimed"]
+    assert camera_covers(cam, band_sample_points(0.0, 0.0, MEDIUM_BAND), PORTRAIT)
+
+
+def test_repair_noop_when_already_covered():
+    camera = {"eye": (0.0, 1.5, 4.5), "target": (0.0, 0.9, 0.0), "fov": 45}
+    cam, info = repair_camera_framing(camera, [(0.0, 0.0)], MEDIUM_BAND, PORTRAIT)
+    assert cam is None and not info["changed"]
+
+
+def test_repair_idempotent():
+    cam, _ = repair_camera_framing(
+        _parse_camera(REAL_MEDIUM_CLOSE_CODE), [(1.0, 1.0)], MEDIUM_BAND, PORTRAIT,
+    )
+    again, info = repair_camera_framing(cam, [(1.0, 1.0)], MEDIUM_BAND, PORTRAIT)
+    assert again is None and not info["changed"]
+
+
+def test_landscape_needs_less_distance_than_portrait():
+    """画幅越宽水平视场越宽，同机位修复距离更近（两画幅都须覆盖）。"""
+    base = _parse_camera(REAL_MEDIUM_CLOSE_CODE)
+    portrait_cam, _ = repair_camera_framing(base, [(1.0, 1.0)], MEDIUM_BAND, PORTRAIT)
+    landscape_cam, _ = repair_camera_framing(base, [(1.0, 1.0)], MEDIUM_BAND, 16 / 9)
+    assert landscape_cam is not None and portrait_cam is not None
+    assert math_dist(landscape_cam["eye"], landscape_cam["target"]) <= math_dist(
+        portrait_cam["eye"], portrait_cam["target"],
+    )
+    assert camera_covers(landscape_cam, band_sample_points(1.0, 1.0, MEDIUM_BAND), 16 / 9)
+
+
+def math_dist(a, b):
+    return sum((x - y) ** 2 for x, y in zip(a, b)) ** 0.5
+
+
+# ---- 名字匹配 ----
+
+def test_match_actor_names_exact_and_containment():
+    actors = ["哈利·波特", "德拉科莉亚·马尔福", "潘西·帕金森"]
+    assert match_actor_names(actors, ["哈利·波特"]) == ["哈利·波特"]
+    assert match_actor_names(actors, ["【哈利·波特】"]) == ["哈利·波特"]
+    assert match_actor_names(actors, ["哈利"]) == ["哈利·波特"]
+    assert match_actor_names(actors, ["潘西·帕金森", "德拉科莉亚"]) == [
+        "潘西·帕金森", "德拉科莉亚·马尔福",
+    ]
+    assert match_actor_names(actors, ["路人甲"]) == []
+
+
+def test_match_actor_names_separator_drift_regression():
+    """真实数据回归：character_desc 与 makeActor 名字差「·」分隔符甚至尾字
+    （故事板 4 实测「哈利波特尔」vs「哈利·波特」、「潘西帕金」vs「潘西·帕金森」）。"""
+    actors = ["哈利·波特", "德拉科莉亚·马尔福", "潘西·帕金森"]
+    assert match_actor_names(actors, ["哈利波特尔"]) == ["哈利·波特"]
+    assert match_actor_names(actors, ["潘西帕金"]) == ["潘西·帕金森"]
+    assert match_actor_names(actors, ["德拉科莉亚马尔福"]) == ["德拉科莉亚·马尔福"]
+
+
+# ---- 整段顺序修复 ----
+
+def _item(code, shot_type, names, ref):
+    return {"code": code, "shot_type": shot_type, "in_frame_names": names, "shot_ref": ref}
+
+
+def test_repair_sequence_real_segment_regression():
+    """真实素材整段回归：链状态保持 + 修复后逐镜满足景别区间。"""
+    items = [
+        _item(REAL_START_CODE, "微俯拍 / 中景", ["哈利·波特"], "s1"),
+        _item(REAL_CLOSEUP_LEG_CODE, "微俯拍 / 特写", ["哈利·波特"], "s2"),
+        _item(REAL_MEDIUM_CLOSE_CODE, "微俯拍 / 中景", ["德拉科莉亚·马尔福"], "s15"),
+        _item(REAL_CLOSEUP_CODE, "俯拍 / 特写", ["德拉科莉亚·马尔福"], "s19"),
+    ]
+    results = repair_code_sequence(items, aspect=PORTRAIT)
+    assert [r["changed"] for r in results] == [True, True, True, True]
+    assert all(
+        any(d["code"] == "framing_camera_repaired" for d in r["diagnostics"])
+        for r in results
+    )
+    checks = [
+        (results[0]["code"], (0.0, 0.0), MEDIUM_BAND),
+        (results[1]["code"], (0.0, 0.0), CLOSEUP_BAND),
+        (results[2]["code"], (1.0, 1.0), MEDIUM_BAND),
+        (results[3]["code"], (1.0, 1.0), CLOSEUP_BAND),
+    ]
+    for code, pos, band in checks:
+        cam = _parse_camera(code)
+        assert cam is not None
+        assert camera_covers(cam, band_sample_points(*pos, band), PORTRAIT), code
+
+
+def test_repair_sequence_idempotent():
+    items = [_item(REAL_START_CODE, "中景", ["哈利·波特"], "s1")]
+    first = repair_code_sequence(items, aspect=PORTRAIT)
+    second = repair_code_sequence(
+        [_item(first[0]["code"], "中景", ["哈利·波特"], "s1")], aspect=PORTRAIT,
+    )
+    assert first[0]["changed"] is True
+    assert second[0]["changed"] is False
+    assert second[0]["code"] == first[0]["code"]
+
+
+def test_repair_sequence_seed_codes_cross_segment():
+    """跨段继承首镜：seed 上游尾镜代码播种链状态后可正常修复。"""
+    seed = (
+        "startScene('客厅');\n"
+        "makeActor('德拉科莉亚·马尔福', 1.0, 1.0, {facing: 20});\n"
+        "setCamera(0, 1.6, 6.0, 0, 1.0, 0, 45);"
+    )
+    items = [_item(REAL_CLOSEUP_CODE, "特写", ["德拉科莉亚·马尔福"], "s1")]
+    results = repair_code_sequence(items, aspect=PORTRAIT, seed_codes=[seed])
+    assert results[0]["changed"] is True
+    assert camera_covers(
+        _parse_camera(results[0]["code"]),
+        band_sample_points(1.0, 1.0, CLOSEUP_BAND),
+        PORTRAIT,
+    )
+
+
+def test_repair_sequence_unmatched_names_fallback_with_diag():
+    """入画角色名对不上 → 回退全部 actors 保守取景并带诊断。"""
+    items = [_item(REAL_START_CODE, "中景", ["不存在的角色"], "s1")]
+    results = repair_code_sequence(items, aspect=PORTRAIT)
+    codes = [d["code"] for d in results[0]["diagnostics"]]
+    assert "framing_in_frame_names_unmatched" in codes
+    # 全部 actors（两人）都须入画
+    cam = _parse_camera(results[0]["code"])
+    assert camera_covers(cam, band_sample_points(0.0, 0.0, MEDIUM_BAND), PORTRAIT)
+    assert camera_covers(cam, band_sample_points(1.0, 1.0, MEDIUM_BAND), PORTRAIT)
+
+
+def test_repair_sequence_good_camera_untouched():
+    """提示词新正例（双人 4.4m 中景）本就满足景别，守卫不得改动。"""
+    good_code = (
+        "startScene('面包车驾驶室');\n"
+        "makeActor('奶酪', -0.55, 0.3, {facing: 90});\n"
+        "makeActor('奶昔', 0.55, 0.2, {facing: -90});\n"
+        "setCamera(-1.6, 1.4, 4.4, 0, 1.05, 0.25, 45);"
+    )
+    items = [_item(good_code, "平视 / 中景", ["奶酪", "奶昔"], "s1")]
+    results = repair_code_sequence(items, aspect=PORTRAIT)
+    assert results[0]["changed"] is False
+    assert results[0]["code"] == good_code

@@ -15,6 +15,20 @@
 
 from typing import Any, Dict, List, Optional
 
+import re
+
+# 数值参数正则（守卫解析共用；与前端沙箱的数值契约一致）
+NUM_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
+# 名字归一化需要剥离的分隔符：character_desc / makeActor 名字可能差一个
+# 间隔符（真实数据「哈利波特尔」vs「哈利·波特」），剥离后靠包含匹配兜底
+_NAME_SEPARATOR_RE = re.compile(r"[·・•．.\s]+")
+
+
+def normalize_entity_name(value: Any) -> str:
+    return _NAME_SEPARATOR_RE.sub("", str(value or "").strip().strip("【】")).strip()
+
+
 # 沙箱 API 标记（与前端 replaySequence 注入的 helper 一一对应，两端需同步修改）
 SCENE_START_MARKER = "startScene("
 CAMERA_MARKERS = (
@@ -181,10 +195,12 @@ def build_three_code_preview(three_scene_code: Any) -> Optional[Dict[str, Any]]:
 
 __all__ = [
     "MAX_THREE_CODE_CHARS",
+    "NUM_RE",
     "SCENE_START_MARKER",
     "audit_three_scene_code",
     "audit_three_scene_codes_for_shots",
     "build_three_code_preview",
     "is_sequence_start_code",
+    "normalize_entity_name",
     "normalize_three_scene_code",
 ]

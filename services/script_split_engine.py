@@ -49,6 +49,11 @@ from services.script_split_strategy import get_script_split_strategy
 from services.storyboard_quality_sequence import (
     get_storyboard_quality_sequence_strategy,
 )
+from services.storyboard_spatial.three_framing import (
+    DEFAULT_FRAMING_ASPECT,
+    aspect_from_ratio,
+    repair_code_sequence,
+)
 from services.script_split_character_contract import (
     CHARACTER_CONTRACT_CONFIG_KEY,
     first_character_contract_error_message,
@@ -1032,6 +1037,16 @@ async def step_generate_segment(
 
     # 全局 ID 改写：name/db_id 复用 + loc_tmp_xxx 等临时 id 发号（先于一切实体校验）
     parsed = rewrite_segment_entity_ids(parsed, registry)
+
+    # 景别取景守卫（效果模式 three_scene_code）：LLM 机位常过近导致竖屏主体
+    # 被切，按景别确定性后移机位（纯函数，无 codes 时零开销跳过，
+    # 见 services/storyboard_spatial/three_framing.py 与设计文档 §11）。
+    framing_repaired = _repair_three_scene_framing(parsed, segment_context)
+    if framing_repaired:
+        logger.info(
+            "task %s 段 %s 景别取景守卫修复 %d 镜机位",
+            task.id, seg.segment_id, framing_repaired,
+        )
 
     hard_structure_errors = await _validate_segment_location_structure(
         parsed, cfg, plan=plan,
@@ -2175,6 +2190,67 @@ def _director_stage_enabled(cfg: Dict[str, Any]) -> bool:
     return bool(value)
 
 
+def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[str, Any]) -> int:
+    """段内 three_scene_code 景别取景守卫，就地修复并返回修复镜头数。
+
+    链状态跨镜保持（重放语义与前端一致）；段首镜继承上游时用
+    previous_three_scene_code 播种链状态（拿不到时该镜 fail-open 跳过，
+    读取侧 spatial-previews 会用全故事板链兜底修复）。必须入画角色取
+    characters_present（id→name 经 parsed['characters'] 映射）。
+    """
+    characters = {
+        str(char.get("id")): str(char.get("name") or "")
+        for char in (parsed.get("characters") or [])
+        if isinstance(char, dict) and char.get("id")
+    }
+    items: List[Dict[str, Any]] = []
+    shots: List[Dict[str, Any]] = []
+    for group in (parsed.get("shot_groups") or []):
+        if not isinstance(group, dict):
+            continue
+        for shot in (group.get("shots") or []):
+            if not isinstance(shot, dict):
+                continue
+            code = str(shot.get("three_scene_code") or "")
+            if not code.strip():
+                continue
+            in_frame_names = [
+                characters[str(character_id)]
+                for character_id in (shot.get("characters_present") or [])
+                if characters.get(str(character_id))
+            ]
+            items.append({
+                "code": code,
+                "shot_type": shot.get("shot_type"),
+                "in_frame_names": in_frame_names,
+                "shot_ref": str(shot.get("shot_id") or shot.get("shot_number") or ""),
+            })
+            shots.append(shot)
+    if not items:
+        return 0
+    aspect = segment_context.get("three_code_aspect") or DEFAULT_FRAMING_ASPECT
+    seed_code = segment_context.get("previous_three_scene_code")
+    results = repair_code_sequence(
+        items,
+        aspect=aspect,
+        seed_codes=[seed_code] if seed_code else (),
+    )
+    repaired = 0
+    for shot, result in zip(shots, results):
+        if not result["changed"]:
+            continue
+        shot["three_scene_code"] = result["code"]
+        repaired += 1
+        for diagnostic in result["diagnostics"]:
+            logger.info(
+                "task 段 %s 镜 %s： %s",
+                segment_context.get("segment_id"),
+                diagnostic.get("shot_ref"),
+                diagnostic.get("message"),
+            )
+    return repaired
+
+
 def _strip_three_scene_code(parsed: Dict[str, Any]) -> int:
     """剥离分镜中的 three.js 空间代码（three_scene_code / three_scene_seq_start）。
 
@@ -2225,6 +2301,12 @@ def _build_segment_context(task: ScriptSplitTask, seg, registry: AcceptedRegistr
     }
     if previous_three_code:
         context["previous_three_scene_code"] = previous_three_code
+    # 景别取景守卫的画幅（宽高比）：故事板发布链路注入 workflow_ratio
+    # （generate-from-script），直连拆分拿不到时按竖屏保守缺省（最窄水平
+    # 视场，按它修复任何画幅都不会裁切），见 three_framing.DEFAULT_FRAMING_ASPECT。
+    workflow_ratio = str(cfg.get("workflow_ratio") or "").strip()
+    if workflow_ratio:
+        context["three_code_aspect"] = aspect_from_ratio(workflow_ratio)
     if not _director_stage_enabled(cfg):
         # 「生成 3D 导演台」关闭：段上下文显式置 False，效果模式据此跳过
         # three.js 空间代码的 prompt 要求与物化校验（见 llm/script_parser.py

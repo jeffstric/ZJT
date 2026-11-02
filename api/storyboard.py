@@ -121,10 +121,12 @@ from services.storyboard_voiceover_bootstrap_service import (
 )
 from services.storyboard_reference_prompt_service import build_reference_legend, reference_urls
 from services.storyboard_spatial import (
+    aspect_from_ratio,
     build_spatial_prompt_context,
     build_three_scene,
     build_three_code_preview,
     normalize_three_scene_code,
+    repair_code_sequence,
 )
 from services.storyboard_spatial.exceptions import StoryboardEnterpriseFeatureRequired
 from services.storyboard_camera_chat import parse_camera_instruction
@@ -3596,6 +3598,9 @@ def _build_spatial_scene_preview(scene: Dict) -> Optional[Dict]:
             'title': scene.get('title') or '',
             'sort_order': scene.get('sort_order'),
             'perspective': (prompt.get('perspective') or ''),
+            # 在场角色名（顿号分隔，拆分时按 characters_present 生成）：
+            # 景别取景守卫据此判定必须完整入画的角色
+            'character_desc': str(prompt.get('character_desc') or ''),
             'three_scene': three_code,
             'diagnostic_summary': {'errors': error_count, 'warnings': warning_count},
         }
@@ -3614,6 +3619,50 @@ def _build_spatial_scene_preview(scene: Dict) -> Optional[Dict]:
         'three_scene': three_scene,
         'diagnostic_summary': {'errors': error_count, 'warnings': warning_count},
     }
+
+
+def _repair_preview_framing_chain(previews: List[Dict], ratio: str) -> None:
+    """对预览载荷做景别取景守卫（就地修复）。
+
+    LLM 直出的 setCamera 常把机位写得过近（竖屏画幅水平视场窄），存量
+    three_scene_code 在读取侧按整故事板代码链顺序修复：改写响应里的
+    three_scene.code 并追加取景修复诊断。不动库——用户后续机位编辑保存
+    会把修复后的代码渐进写回（three.js 代码是机位唯一真源）。修复幂等：
+    已满足景别的机位原样保留。
+    """
+    code_previews = [
+        preview for preview in previews or []
+        if isinstance(preview, dict)
+        and isinstance(preview.get('three_scene'), dict)
+        and preview['three_scene'].get('kind') == 'three_code'
+        and str(preview['three_scene'].get('code') or '').strip()
+    ]
+    if not code_previews:
+        return
+    items = [
+        {
+            'code': preview['three_scene'].get('code'),
+            'shot_type': preview.get('perspective'),
+            'in_frame_names': [
+                name.strip() for name in str(preview.get('character_desc') or '').split('、')
+                if name.strip()
+            ],
+            'shot_ref': str(preview.get('scene_id') or ''),
+        }
+        for preview in code_previews
+    ]
+    results = repair_code_sequence(items, aspect=aspect_from_ratio(ratio))
+    for preview, result in zip(code_previews, results):
+        three_scene = preview['three_scene']
+        if result['changed']:
+            three_scene['code'] = result['code']
+        diagnostics = three_scene.setdefault('diagnostics', [])
+        diagnostics.extend(result['diagnostics'])
+        error_count = sum(1 for d in diagnostics if d.get('severity') == 'error')
+        preview['diagnostic_summary'] = {
+            'errors': error_count,
+            'warnings': len(diagnostics) - error_count,
+        }
 
 
 @router.get('/{storyboard_id:int}/spatial-previews')
@@ -3655,6 +3704,15 @@ async def get_storyboard_spatial_previews(
             )
         if preview is not None:
             previews.append(preview)
+
+    # 景别取景守卫：按整故事板代码链顺序修复机位（跨段链在读取侧天然连续，
+    # 生成侧修不到的继承首镜也在此兜底），见 docs §11
+    try:
+        await asyncio.to_thread(
+            _repair_preview_framing_chain, previews, str(sb.workflow_ratio or ''),
+        )
+    except Exception:
+        logger.exception("storyboard %s spatial previews: framing repair failed", storyboard_id)
 
     return JSONResponse({'success': True, 'previews': previews})
 
@@ -3817,6 +3875,10 @@ async def generate_storyboard_from_script(
         # 故事板发布专用配置
         'source': 'storyboard',
         'storyboard_id': storyboard_id,
+        # 画幅比例：景别取景守卫（three_scene_code 机位修复）按它换算水平
+        # 视场（上方已有画幅硬门禁，必有值）；进 active_key 语义正确——
+        # 改画幅即视为新的生成意图
+        'workflow_ratio': str(sb.workflow_ratio or '').strip(),
         'enable_qc': enable_qc,
         'qc_max_rounds': max_rounds,
         'sequence_mode': sequence_mode,

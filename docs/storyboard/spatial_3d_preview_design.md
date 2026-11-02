@@ -263,3 +263,139 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
   保证 GLB 形象一致。
 - 测试：`web/tests/spatial_mannequin_glb.test.js`（vitest：模板加载
   幂等/失败重试、构建归一化/立正/子树标记、预览链路接线、`loadThree` 必须 export）。
+
+## 11. 景别取景守卫（第五期，2026-11-01）
+
+### 11.1 问题与决策
+
+效果模式 LLM 直出的 `setCamera` 常把机位写得过近（task 9 真实物化数据
+19 镜全部 0.5~2.4m），竖屏画幅（9:16）水平视场极窄，非特写镜头大量出现
+主体被切（头部/躯干出框），特写焦点普遍打在胸口/腿部。仅靠提示词约束
+不可靠（该批数据即为「无任何取景约束」下的产出），因此**双保险**：
+
+1. **提示词**：`THREE_SCENE_CODE_REQUIREMENTS` 增加「景别取景硬规则」
+   （各景别必须完整入画范围 + 距离参考），并修正原正例（1.9m 拍双人
+   驾驶室是坏示范，LLM 在模仿它）；
+2. **确定性守卫**（`services/storyboard_spatial/three_framing.py`，
+   社区/企业通用纯函数，无 IO）：按「景别 → 必须完整入画的身体区间」
+   校验每镜取景，不满足则确定性修复机位。
+
+### 11.2 取景几何界定
+
+- **身高按预览人偶实际渲染值 1.75m**（`spatial_mannequin_glb.js` 归一化，
+  `makeActor` 无身高参数，所有角色渲染同高）：守卫保证「渲染出来的主体」
+  完整，与渲染自洽。真实成片景别走 shot_type 文字提示词、不消费
+  setCamera，不受影响。角色身高差异（小孩按 h 缩小人偶）属后续契约扩展
+  （makeActor `{h}` 三端同步：prompt 契约 / 前端沙箱 / 守卫区间按 h 缩放）。
+- **修复距离不写死**：由「区间高度 + 角色水平分布 + fov + 画幅」经视锥
+  投影公式反推最小距离。
+- 景别 → 必须完整入画 y 区间（`SHOT_TYPE_FRAMING_BANDS`）：远景/全景
+  (0, 1.80) 全身；中景 (0.45, 1.80) 膝上+头完整；近景 (1.20, 1.80) 胸上+
+  头完整；特写 (1.35, 1.80) 头部完整、身体可出画；未知景别按全身兜底。
+  区间顶 1.80 = 头顶 1.75 + 0.05 余量；名牌是编辑辅助 Sprite，允许裁切。
+
+### 11.3 修复算法（`repair_camera_framing`）
+
+视锥覆盖检查与前端 `cameraSeesActors` 同一投影数学（相机基 + tan 半角），
+采样点为必须入画角色的「(x±0.35, y0/y1, z)」四角，安全边 12%。不满足时：
+1. 某**整个角色**区间采样点全部出画 → 焦点水平对准角色质心（局部出画
+   不触发，保留原构图）；
+2. 焦点高度对准景别区间中心；
+3. 机位保持高度与水平角度沿视线反方向后退（×1.07 迭代，上限 28m，fov
+   与拍摄角度保持 LLM 原意、只拉远不推近）。修复幂等：修复后的机位再验
+   一次即通过，重复执行零变化。
+
+「必须入画角色」：生成链路用 `characters_present`（id→name 经
+parsed['characters'] 映射）；读取链路用 `character_desc`（顿号分隔名字，
+归一化 + 包含匹配 makeActor 名——归一化剥离「·」等分隔符，真实数据存在
+「哈利波特尔」vs「哈利·波特」的漂移）；完全匹配不上时回退全部 actors 保守
+取景并落 `framing_in_frame_names_unmatched` 诊断。改写 setCamera 参数
+用 `rewrite_set_camera`（镜像前端 `rewriteSetCamera`，只动最后一个
+setCamera 行）；解析 fail-open：非数值参数/畸形代码该镜跳过，绝不抛错。
+
+### 11.4 挂点（三处）
+
+| 挂点 | 位置 | 画幅来源 | 说明 |
+| --- | --- | --- | --- |
+| 生成落库 | `script_split_engine.step_generate_segment`（实体 ID 改写后） | `workflow_ratio`（generate-from-script 注入 request_config → `_build_segment_context.three_code_aspect`；直连拆分缺省按 9:16 保守） | 段内修复 + 日志；跨段继承首镜用 `previous_three_scene_code` 播种链状态 |
+| 预览兜底 | `get_storyboard_spatial_previews` → `_repair_preview_framing_chain` | `storyboard.workflow_ratio` | 存量数据读取侧修复（**不动库**），改写响应 `three_scene.code` + 追加 `framing_camera_repaired` warning 诊断；跨段链天然连续；用户后续机位编辑保存即渐进落库 |
+| 导演台转换 | `storyboard_conversion._repair_scene_three_framing` | `storyboard.workflow_ratio` | 转换前就地修 scene.prompt_json（不落库），导演台机位同步正确 |
+
+`workflow_ratio` 进 generate-from-script 的 request_config（即 active_key）：
+改画幅即视为新生成意图，幂等键语义正确。
+
+### 11.5 测试与验证
+
+- `tests/services/test_storyboard_spatial_three_framing.py`：景别提取/
+  画幅换算、链解析 fail-open、setCamera 改写、真实素材回归（task 9 竖屏
+  原始机位 → 修复后覆盖达标）、幂等、跨段播种、名字匹配回退、提示词新
+  正例零改动。
+- task 9 全量离线验证：19/19 镜修复后景别区间完整入画、无触顶、幂等。
+- 已知边界：双人近景在竖屏下几何上需要 ~5m（水平 1.3m 间距 + 头肩宽度），
+  守卫按「主体完整」优先拉远，成片景别感由提示词距离参考引导 LLM 前置
+  校正（人物站位摆近或改用中景）。
+
+## 12. 站位碰撞守卫（第六期，2026-11-02）
+
+### 12.1 问题与决策
+
+LLM 直出的 `three_scene_code` 会把两个角色站位写到几乎重合（storyboard 4
+真实素材：分镜8 起潘西·帕金森与德拉科站位 0.10m，预览人偶含手臂半宽
+0.35m，两偶完全穿模且持续多镜）。与景别取景守卫（§11）同构，新增服务端
+确定性守卫 `services/storyboard_spatial/three_collision.py`（纯函数无 IO），
+并串接进 `three_framing.repair_code_sequence` 主循环——取景守卫的三挂点
+（拆分落库 / 预览接口兜底 / 导演台转换）自动全部生效，零新挂点。
+
+**守卫顺序**：先修站位碰撞，再按修复后的站位校验机位取景（取景几何必须
+消费修复后位置，否则把已推开的角色当仍在原位而过度拉远）。
+
+### 12.2 几何界定（按预览实际渲染取值）
+
+| 参数 | 值 | 依据 |
+| --- | --- | --- |
+| 人-人碰撞阈值 | 中心距 < 0.65m | 人偶半宽 0.35m×2=0.70，留 5cm 紧贴余量 |
+| 推开目标 | 0.70m | 肩并肩不穿模 |
+| 人-道具嵌身提示 | < 0.12m | makeProp 渲染为半径 0.16m 球，几乎完全嵌入身体中轴 |
+| 体块（makeStage） | 不参与 | 容器语义（车内/楼梯站位必然嵌在体块里），几何判定必误伤 |
+
+**人-道具不做自动修复**：手持/拿起是合法贴身语义（真实素材魔杖@哈利
+0.16m 就是「手捏魔杖」），与穿模在坐标上不可分，只出 warning 提示
+（`collision_prop_embedded`，链内同 (道具, 角色) 对只报一次），交用户判断。
+
+### 12.3 修复算法（`plan_push_apart` / `repair_collision_step`）
+
+1. 链重放（与前端沙箱同语义），每镜结束检测链状态中全部碰撞对（按距离
+   升序，最严重先修）；
+2. mover 选择：只有一方是本镜 `makeActor/moveActor` 触及的 → 移动该方
+   （贴上去的是本镜剧情动作，微调其落点）；双方都触及（首镜双人写太近）
+   或都不触及（seed 上游带入）→ 沿连线对半推开；
+3. 改写：touched 角色改写其在本镜最后一次调用参数（`rewrite_actor_call`，
+   归一化名 + 互相包含匹配，镜像 `match_actor_names`）；无调用点（链存量/
+   seed 带入）→ 在最后一个 `setCamera` 前插入增量 `moveActor` 行；
+4. 迭代 ≤3 轮解连锁碰撞（推开后压到第三方）；耗尽仍有残余出
+   `collision_unresolved` 提示人工处理；
+5. 修复位置写回链状态：同镜取景按修复后站位校验，后续镜继承修复结果
+   （不重复修复）；诊断 `collision_actors_repaired` 汇总各对间距变化。
+
+诊断 code：`collision_actors_repaired` / `collision_prop_embedded` /
+`collision_unresolved`（均 warning，前端诊断列表通用渲染，无前端改动）。
+
+### 12.4 提示词配套
+
+`llm/script_parser.py` `THREE_SCENE_CODE_REQUIREMENTS` 新增第 8 条站位间距
+硬规则：两角色站位水平距离 ≥0.8m（对谈 1.2~2m，严禁 <0.65m）；手持道具放
+身前/身侧 0.3~0.5m 偏移（附数值示例），任何道具坐标不得与站位重合。
+
+### 12.5 测试与验证
+
+- `tests/services/test_storyboard_spatial_collision.py`：解析（含 color
+  十六进制不污染、fail-open）、改写（末次调用、facing 保留、setCamera
+  不受影响、归一化名匹配）、推开策略（单方/对半/连锁/无解保底）、手持
+  道具不误伤、道具提示链内去重、startScene 重置、与取景守卫串接顺序、
+  seed 播种。40/40 通过（含原取景守卫 21 用例无回归）。
+- 真实数据（storyboard 4，19 镜 9:16）：分镜8 潘西~德拉科 0.10m→0.71m
+  （首现修复，分镜9~14 链继承不再报）、分镜15/16 哈利~德拉科 0.64m→0.71m；
+  魔杖@哈利 0.16m 全程未误伤；取景守卫 18/19 镜修复不受影响；修复仅体现
+  在接口响应，DB 逐字节无写。UI 弹窗角标「提示 3」、画中画人偶明显分开。
+- 已知边界：人-道具手持语义不可判（守卫不自动修）；站位无解挤在 <1.3m
+  间隙时保留部分推开并提示人工调整；体块容器语义不做碰撞。

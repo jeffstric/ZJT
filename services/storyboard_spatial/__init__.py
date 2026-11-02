@@ -54,6 +54,13 @@ from .three_code import (  # noqa: E402
     normalize_three_scene_code,
 )
 
+# 景别取景守卫（纯字符串/几何处理，社区版/企业版通用，不进 edition 分发）。
+from .three_framing import (  # noqa: E402
+    aspect_from_ratio,
+    repair_code_sequence,
+    rewrite_set_camera,
+)
+
 
 __all__ = [
     "StoryboardEnterpriseFeatureRequired",
@@ -68,4 +75,7 @@ __all__ = [
     "build_three_code_preview",
     "is_sequence_start_code",
     "normalize_three_scene_code",
+    "aspect_from_ratio",
+    "repair_code_sequence",
+    "rewrite_set_camera",
 ]

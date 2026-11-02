@@ -47,7 +47,12 @@ from model.video_workflow import VideoWorkflowModel
 from model.character import CharacterModel
 from model.world import WorldModel
 from model.script import ScriptModel
-from services.storyboard_spatial import is_sequence_start_code, normalize_three_scene_code
+from services.storyboard_spatial import (
+    aspect_from_ratio,
+    is_sequence_start_code,
+    normalize_three_scene_code,
+    repair_code_sequence,
+)
 from utils.resource_access import (
     ensure_resource_access,
     ensure_world_access,
@@ -826,6 +831,39 @@ def _scene_to_shot(scene: Dict, shot_number: int, characters: Dict[int, str]) ->
     return shot, script_props, db_character_info
 
 
+def _repair_scene_three_framing(scenes: List[Dict], ratio: Any) -> int:
+    """场景列表的 three_scene_code 景别取景守卫（就地修 prompt_json），返回修复数。"""
+    items = []
+    owners = []
+    for scene in scenes or []:
+        prompt_json = scene.get('prompt_json') if isinstance(scene.get('prompt_json'), dict) else None
+        code = str((prompt_json or {}).get('three_scene_code') or '')
+        if not code.strip():
+            continue
+        items.append({
+            'code': code,
+            'shot_type': prompt_json.get('perspective'),
+            'in_frame_names': [
+                name.strip() for name in str(prompt_json.get('character_desc') or '').split('、')
+                if name.strip()
+            ],
+            'shot_ref': str(scene.get('id') or ''),
+        })
+        owners.append(prompt_json)
+    if not items:
+        return 0
+    results = repair_code_sequence(items, aspect=aspect_from_ratio(ratio))
+    repaired = 0
+    for prompt_json, result in zip(owners, results):
+        if not result['changed']:
+            continue
+        prompt_json['three_scene_code'] = result['code']
+        repaired += 1
+    if repaired:
+        logger.info("故事板→工作流转换：景别取景守卫修复 %d 镜机位", repaired)
+    return repaired
+
+
 def _build_workflow_data_from_storyboard(
     storyboard,
     scenes: List[Dict],
@@ -861,6 +899,11 @@ def _build_workflow_data_from_storyboard(
         return hit + [it for it in items if it.get('id') != selected_id]
     script_content = str(getattr(script, 'content', '') or '') if script else ''
     script_title = str(getattr(script, 'title', '') or '') if script else ''
+
+    # 景别取景守卫：转换前按整故事板代码链顺序修复 three_scene_code 机位
+    # （存量拆分数据机位过近会导致导演台取景同样裁切；就地修 scene 内
+    # prompt_json，不落库），见 docs/storyboard/spatial_3d_preview_design.md §11
+    _repair_scene_three_framing(scenes, getattr(storyboard, 'workflow_ratio', None))
 
     # 按 act_name 分桶（保持场景顺序）
     group_order: List[str] = []
