@@ -125,7 +125,9 @@ snapshot.ratio 优先于世界级 image_preferences 与默认 16:9**。仅改 sk
 
 ### 上传与发送
 
-- 上传仍走 `POST /api/upload-agent-image`。
+- 上传仍走 `POST /api/upload-agent-image`。故事板侧固定传 `session_id='storyboard'`
+  （无 chat 会话的契约值）：服务端白名单放行该固定值并落盘 `upload/storyboard/pic/`
+  （独立于 `upload/marketing/pic/` 的会话孤儿清理范围；UUID 会话值仍落 marketing 目录）。
 - 发送时组装有序绝对 URL 列表 `reference_image_urls`，并带上 `image_mode`。
 - 后端视频目标：**`image_to_video.image_urls` 仅使用槽位列表**；角色/场景参考图只作为【参考图说明】文案，不混入 `image_urls`。
 - 槽位为空时 Agent 走 `generate_text_to_video`。

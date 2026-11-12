@@ -1748,6 +1748,16 @@ STORYBOARD_FIRST_FRAME_GRID_ITEM_TYPE = 8
 # 不覆盖 location.reference_image，也不选成首帧。
 STORYBOARD_SCENE_PLATE_GRID_ITEM_TYPE = 9
 
+# ===== 故事板补充参考图上传（/api/upload-agent-image 固定会话值）=====
+# 前端 web/js/storyboard/api.js uploadReferenceImage 从 2026-07 起固定传
+# session_id='storyboard'（故事板无 chat 会话）。upload-agent-image 对
+# session_id 做 UUID 严格校验（防目录穿越 issue 2869）后，该固定值会被
+# 400「无效的会话ID」拒绝，3D 机位截图/手动上传参考图链路全挂。
+# 白名单放行该固定值并落盘到 upload/storyboard/pic/（独立于
+# upload/marketing/pic/ 的会话孤儿清理范围，保证参考图持久）。
+AGENT_UPLOAD_STORYBOARD_SESSION_ID = 'storyboard'
+STORYBOARD_UPLOAD_PIC_RELATIVE_DIR = ('upload', 'storyboard', 'pic')
+
 # ===== 场景多角度生图任务（location_multi_angle_tasks）=====
 # 单个角度提交失败的最大重试次数，达到上限后跳过该角度继续下一个；
 # 全部角度零产出时任务终态置 FAILED（详见 docs/script/location_multi_angle_task.md）

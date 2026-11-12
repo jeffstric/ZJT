@@ -35,6 +35,8 @@ from config.constant import (
     IMAGE_STYLE_PREFERRED_VENDOR,
     USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
     VL_MODEL_PREFERRED_DEFAULT,
+    AGENT_UPLOAD_STORYBOARD_SESSION_ID,
+    STORYBOARD_UPLOAD_PIC_RELATIVE_DIR,
     UploadPathConstants,
     WORLD_IMPORT_JOB_DIR_NAME,
     WORLD_IMPORT_JOB_READ_RETRIES,
@@ -5931,8 +5933,18 @@ async def upload_agent_image(
         图片访问 URL
     """
     try:
-        # session_id 直接拼入存储路径，仅接受服务端生成的 UUID（防目录穿越）
-        if not _validate_session_id(session_id):
+        # session_id 直接拼入存储路径。两类合法值：
+        # 1) 服务端生成的标准 UUID（防目录穿越 issue 2869）→ 落
+        #    upload/marketing/pic/{session_id}/，由会话孤儿清理脚本管理；
+        # 2) 故事板固定会话值 'storyboard'（前端 uploadReferenceImage 契约值，
+        #    2026-07 起使用）→ 落 upload/storyboard/pic/，脱离 marketing 清理
+        #    范围（该值不在 chat_sessions 表，落 marketing 目录会被清理脚本
+        #    删除）。固定字面量不含路径分隔符，无穿越风险。
+        if session_id == AGENT_UPLOAD_STORYBOARD_SESSION_ID:
+            upload_dir = os.path.join(*STORYBOARD_UPLOAD_PIC_RELATIVE_DIR)
+        elif _validate_session_id(session_id):
+            upload_dir = os.path.join('upload', 'marketing', 'pic', session_id)
+        else:
             return JSONResponse({
                 'success': False,
                 'error': '无效的会话ID'
@@ -5961,8 +5973,7 @@ async def upload_agent_image(
                 'error': f'图片大小不能超过 {max_size_mb}MB'
             }, status_code=400)
 
-        # 存储路径: upload/marketing/pic/{session_id}/
-        upload_dir = os.path.join('upload', 'marketing', 'pic', session_id)
+        # 存储路径已在上方按 session_id 类型确定（marketing 会话 / 故事板）
         app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         full_upload_dir = os.path.join(app_dir, upload_dir)
 
