@@ -1,0 +1,462 @@
+"""效果模式首帧按镜分流 + 3D 截图参考图注入测试。
+
+覆盖：_collect_three_scene_ids（有/无 3D/混合/prompt_json 字符串形态）、
+process_job(skip_scene_ids=...) 提交范围排除、_three_shot_ref_item
+（有代码+有截图 / 缺一返回 None / URL 公网化）、scene_context 注入首位。
+背景：2026-11-03 E2 实验证实宫格拼图构图服从度衰减，带 3D 空间的镜
+必须单镜直出并以 3D 截图为构图参考。
+"""
+from pathlib import Path
+import sys
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from services.storyboard_agent_cli_service import StoryboardAgentCliService
+from services.storyboard_spatial.three_composition import build_directive_for_scene
+
+
+def _service():
+    return StoryboardAgentCliService.__new__(StoryboardAgentCliService)
+
+
+# ---- _collect_three_scene_ids ----
+
+def test_collect_three_scene_ids_mixed(monkeypatch, tmp_path):
+    import json as _json
+    from model.storyboard_scene import StoryboardSceneModel
+
+    scenes = [
+        {"id": 1, "prompt_json": _json.dumps({"three_scene_code": "startScene('a');"}, ensure_ascii=False)},
+        {"id": 2, "prompt_json": _json.dumps({"scene_desc": "无 3D"}, ensure_ascii=False)},
+        {"id": 3, "prompt_json": {"three_scene_code": "moveActor('x', 1, 2);"}},  # dict 形态
+        {"id": 4, "prompt_json": ""},  # 空
+    ]
+    monkeypatch.setattr(
+        StoryboardSceneModel, "list_by_storyboard",
+        staticmethod(lambda sid: scenes),
+    )
+    svc = _service()
+    assert svc._collect_three_scene_ids({"storyboard_id": 4}) == {1, 3}
+
+
+def test_collect_three_scene_ids_empty_storyboard(monkeypatch):
+    from model.storyboard_scene import StoryboardSceneModel
+
+    monkeypatch.setattr(StoryboardSceneModel, "list_by_storyboard", staticmethod(lambda sid: []))
+    svc = _service()
+    assert svc._collect_three_scene_ids({"storyboard_id": 4}) == set()
+    assert svc._collect_three_scene_ids({}) == set()
+
+
+# ---- process_job skip 参数 ----
+
+def test_process_job_skip_scene_ids_excludes_items(monkeypatch):
+    """skip 集合内的 scene 的 item 不被宫格提交（run 分支 group_items 过滤），
+    但孤儿清理仍看到全量（decide 幕状态机完整性由专门测试覆盖）。"""
+    import services.storyboard_first_frame_grid_service as grid_mod
+
+    captured = {}
+
+    class FakeStrategy:
+        def decide(self, scenes, items):
+            captured["item_scene_ids"] = [int(i["scene_id"]) for i in items]
+            decision = grid_mod.QualitySequenceDecision(action="done") if hasattr(
+                grid_mod, "QualitySequenceDecision"
+            ) else None
+            # decide 返回对象在 community 门面下来自 enterprise；这里直接用简单类型替代
+            class _D:
+                action = "done"
+                waiting_items = ()
+                previous_reference = None
+                next_reference = None
+                group_items = ()
+                failure_items = ()
+                reason = ""
+                group_key = ""
+            return _D()
+
+    monkeypatch.setattr(grid_mod, "get_storyboard_quality_sequence_strategy", lambda: FakeStrategy())
+    monkeypatch.setattr(grid_mod.StoryboardModel, "get_by_id", staticmethod(lambda sid: {"id": sid, "world_id": 1}))
+    scenes = [{"id": 10}, {"id": 11}, {"id": 12}]
+    monkeypatch.setattr(grid_mod.StoryboardSceneModel, "list_by_storyboard", staticmethod(lambda sid: scenes))
+
+    items = [
+        {"id": 1, "scene_id": 10, "status": 1},
+        {"id": 2, "scene_id": 11, "status": 1},
+        {"id": 3, "scene_id": 12, "status": 1},
+    ]
+    monkeypatch.setattr(
+        grid_mod.StoryboardImageBatchItemModel, "list_by_job",
+        staticmethod(lambda job_id: [dict(i) for i in items]),
+    )
+    orphan_calls = []
+    monkeypatch.setattr(
+        grid_mod.StoryboardFirstFrameGridService, "_fail_orphan_pending_items",
+        lambda self, job_id, its, sids: orphan_calls.extend(int(i["scene_id"]) for i in its),
+    )
+    monkeypatch.setattr(
+        grid_mod.StoryboardFirstFrameGridService, "_counts_updater", None, raising=False,
+    )
+
+    svc = grid_mod.StoryboardFirstFrameGridService()
+    result = svc.process_job({"id": 9, "storyboard_id": 4}, skip_scene_ids={11})
+    # decide 仍看到全量（幕状态机完整）
+    assert captured["item_scene_ids"] == [10, 11, 12]
+    assert orphan_calls == [10, 11, 12]
+    assert result == {"submitted_count": 0, "updated_counts": False}
+
+
+# ---- _three_shot_ref_item ----
+
+def test_three_shot_ref_item_full():
+    svc = _service()
+    item = svc._three_shot_ref_item({
+        "three_scene_code": "startScene('走廊');",
+        "three_shot_ref_image": "upload/marketing/pic/storyboard/abc.png",
+    })
+    assert item is not None
+    assert item["source_type"] == "three_shot"
+    assert item["type"] == "3D空间构图"
+    # host 可用时为绝对 URL；config 不可用时回退 /upload 相对路径（下游再公网化）
+    assert item["url"].startswith(("http", "/upload"))
+
+
+def test_three_shot_ref_item_missing_pieces():
+    svc = _service()
+    assert svc._three_shot_ref_item({"three_scene_code": "startScene('a');"}) is None           # 无截图
+    assert svc._three_shot_ref_item({"three_shot_ref_image": "upload/x.png"}) is None           # 无 3D 代码
+    assert svc._three_shot_ref_item({}) is None
+    assert svc._three_shot_ref_item(None) is None
+
+
+def test_three_shot_ref_item_url_passthrough_http():
+    svc = _service()
+    item = svc._three_shot_ref_item({
+        "three_scene_code": "startScene('a');",
+        "three_shot_ref_image": "http://localhost:13003/upload/x.png",
+    })
+    assert item["url"] == "http://localhost:13003/upload/x.png"
+
+
+# ---- scene_context 注入首位 ----
+
+def test_scene_context_does_not_leak_three_ref_to_video(monkeypatch):
+    """scene_context 是图片/视频共享上下文：3D 参考图只允许在图片链路
+    （generate_image）注入——这里断言共享上下文不含 three_shot item，
+    防止 3D 人偶截图混进视频 multi_reference 参考图（污染成片）。"""
+    from services.storyboard_agent_cli_service import StoryboardAgentCliService as Svc
+
+    scene = {
+        "id": 118,
+        "title": "分镜14",
+        "prompt_json": {
+            "scene_desc": "中景两人",
+            "perspective": "平视 / 中景",
+            "three_scene_code": "startScene('x'); setCamera(0,1,3,0,1,0,50);",
+            "three_shot_ref_image": "upload/marketing/pic/storyboard/three_118.png",
+        },
+        "video_prompt": "",
+        "video_config_json": {},
+        "image_status": 2,
+    }
+    storyboard = {"id": 4, "world_id": 5, "style": "", "composition_preference": ""}
+    svc = _service()
+    monkeypatch.setattr(Svc, "_load_scene_pair", lambda self, sid, user_id=None: (scene, storyboard))
+    monkeypatch.setattr(Svc, "_resolve_prompt_characters_ex", lambda self, pj, wid, scene=None, video_prompt="": ([], []))
+    monkeypatch.setattr(Svc, "_merge_named_items", staticmethod(lambda a, b: []))
+    monkeypatch.setattr(Svc, "_resolve_location", lambda self, pj: {})
+    monkeypatch.setattr(Svc, "_resolve_props", lambda self, pj, wid, scene=None: [])
+    monkeypatch.setattr(Svc, "_selected_assets", lambda self, s: {})
+    from model.storyboard_scene import StoryboardSceneModel
+    monkeypatch.setattr(
+        StoryboardSceneModel, "list_by_storyboard", staticmethod(lambda sid: []),
+    )
+    monkeypatch.setattr(
+        Svc, "_collect_reference_image_items",
+        lambda self, pj, vp, chars, loc, props, world_id=None: [
+            {"type": "角色", "name": "哈利", "url": "http://x/harry.png"},
+        ],
+    )
+    monkeypatch.setattr(
+        "services.storyboard_agent_cli_service.StoryboardDialogueModel",
+        type("FakeDM", (), {"list_by_scene": staticmethod(lambda sid: [])}),
+        raising=False,
+    )
+    ctx = Svc().scene_context(118)
+    items = ctx["reference_image_items"]
+    assert all(i.get("source_type") != "three_shot" for i in items)
+    assert items == [{"type": "角色", "name": "哈利", "url": "http://x/harry.png"}]
+
+
+def test_generate_image_puts_three_capture_first(monkeypatch):
+    """3D 机位截图插到生图参考图首位，并写入图例。共享 scene_context 仍不含它。"""
+    import services.storyboard_agent_cli_service as cli_mod
+
+    svc = StoryboardAgentCliService.__new__(StoryboardAgentCliService)
+    prompt_json = {
+        "three_scene_code": "startScene('x');",
+        "three_shot_ref_image": "upload/marketing/pic/storyboard/three_118.png",
+    }
+    base_items = [{"type": "角色", "name": "哈利", "url": "http://x/harry.png"}]
+    captured = {}
+
+    def fake_scene_context(self, scene_id, user_id=None):
+        return {
+            "storyboard": {"world_id": 5, "workflow_ratio": "9:16", "style": "", "composition_preference": ""},
+            "image_prompt": "中景两人",
+            "prompt_json": prompt_json,
+            "reference_image_items": [dict(i) for i in base_items],
+        }
+
+    monkeypatch.setattr(cli_mod.StoryboardAgentCliService, "scene_context", fake_scene_context)
+    monkeypatch.setattr(
+        cli_mod.StoryboardAgentCliService, "_check_location_grid_readiness",
+        lambda self, ctx, sequence_mode=None, force_bypass=False: None,
+    )
+    monkeypatch.setattr(cli_mod, "_build_cli_generation_snapshots", lambda *a, **k: {})
+
+    class FakeSubmitter:
+        def image_edit(self, **kwargs):
+            captured["image_url"] = kwargs.get("image_url")
+            captured["prompt"] = kwargs.get("prompt")
+            return {"project_ids": [900], "asset_ids": [901], "selected_asset_id": None}
+
+    svc.submitter = FakeSubmitter()
+    monkeypatch.setattr(svc, "_finalize_submission", lambda **kw: {"success": True})
+    svc.generate_image(118, 1, auth_token="t", mode="image_edit", asset_type="first_frame")
+    urls = (captured["image_url"] or "").split(",")
+    assert "three_118.png" in urls[0], urls
+    assert urls[1] == "http://x/harry.png"
+    assert "图1是3D空间构图：本镜机位视角" in (captured["prompt"] or "")
+    assert "成图的左右以这张图为准，不要左右对调" in (captured["prompt"] or "")
+
+
+def test_build_composition_directive_real_chain():
+    """文字构图指令：真实链（105 startScene + 106 setCamera）→ 指令文本。"""
+    chain = (
+        "startScene('霍格沃茨礼堂外长走廊');" + "\n"
+        "makeActor('哈利·波特', 0, 0, {facing: 160});" + "\n"
+        "makeProp('南瓜灯', 0.1, 0.1);" + "\n"
+        "makeProp('魔杖', 0.12, 0.1);" + "\n"
+        "setCamera(1.4, 1.1, 1.8, 0, 0.6, 0, 45);"
+    )
+    scene = "setCamera(0.92, 0.75, 1.18, 0, 1.58, 0, 35);"
+    directive, actors, camera = build_directive_for_scene(scene, [chain])
+    assert directive is not None
+    assert "构图指令" in directive
+    assert "机位距焦点约 1.7 米" in directive
+    assert "画面左右以这些位置为准" in directive
+    assert "哈利·波特位于画面" in directive
+    assert "南瓜灯位于画面" in directive
+    assert "魔杖位于画面" in directive
+    for word in (
+        "大特写", "特写", "近景", "中景", "全景", "远景", "手中", "身旁",
+        "构图中心", "脸与身体", "必须以人物",
+        "右后", "左后", "右前", "左前", "正前", "正后", "正左", "正右",
+    ):
+        assert word not in directive
+    assert actors == {"哈利·波特": (0.0, 0.0)}
+    assert camera["fov"] == 35
+
+def test_process_job_strategy_sees_skipped_items(monkeypatch):
+    """skip 镜的 item 必须仍进入幕状态机 decide：3D 镜 RUNNING 时，
+    下一幕必须 wait（等单镜完成提供 previous_reference），不得提前推进。"""
+    import services.storyboard_first_frame_grid_service as grid_mod
+
+    captured = {}
+
+    class _D:
+        action = "done"
+        waiting_items = ()
+        previous_reference = None
+        next_reference = None
+        group_items = ()
+        failure_items = ()
+        reason = ""
+        group_key = ""
+
+    class FakeStrategy:
+        def decide(self, scenes, items):
+            captured["decide_scene_ids"] = [int(i["scene_id"]) for i in items]
+            return _D()
+
+    monkeypatch.setattr(grid_mod, "get_storyboard_quality_sequence_strategy", lambda: FakeStrategy())
+    monkeypatch.setattr(grid_mod.StoryboardModel, "get_by_id", staticmethod(lambda sid: {"id": sid, "world_id": 1}))
+    scenes = [{"id": 10}, {"id": 11}]
+    monkeypatch.setattr(grid_mod.StoryboardSceneModel, "list_by_storyboard", staticmethod(lambda sid: scenes))
+    items = [
+        {"id": 1, "scene_id": 10, "status": 1},   # 3D 镜 RUNNING
+        {"id": 2, "scene_id": 11, "status": 1},   # 无 3D，宫格候选
+    ]
+    monkeypatch.setattr(
+        grid_mod.StoryboardImageBatchItemModel, "list_by_job",
+        staticmethod(lambda job_id: [dict(i) for i in items]),
+    )
+    monkeypatch.setattr(
+        grid_mod.StoryboardFirstFrameGridService, "_fail_orphan_pending_items",
+        lambda self, job_id, its, sids: None,
+    )
+
+    svc = grid_mod.StoryboardFirstFrameGridService()
+    svc.process_job({"id": 9, "storyboard_id": 4}, skip_scene_ids={10})
+    # decide 必须看到全部 items（含被 skip 的 scene 10）
+    assert captured["decide_scene_ids"] == [10, 11]
+
+
+def test_process_job_run_branch_filters_skipped_from_chunks(monkeypatch):
+    """混合幕（3D+无3D 同组）：decide 返回的 group_items 含两者，
+    宫格 chunk 只允许收无 3D 的（skip 过滤在提交范围）。"""
+    import services.storyboard_first_frame_grid_service as grid_mod
+
+    captured = {}
+
+    class _D:
+        action = "run"
+        group_key = "grp_001"
+        reason = ""
+        failure_items = ()
+        waiting_items = ()
+        previous_reference = None
+        next_reference = None
+        group_items = (
+            {"id": 1, "scene_id": 10, "status": 1},   # 3D 镜（应被跳过）
+            {"id": 2, "scene_id": 11, "status": 1},   # 无 3D（宫格提交）
+        )
+
+    class FakeStrategy:
+        def decide(self, scenes, items):
+            captured["decide_scene_ids"] = [int(i["scene_id"]) for i in items]
+            return _D()
+
+    monkeypatch.setattr(grid_mod, "get_storyboard_quality_sequence_strategy", lambda: FakeStrategy())
+    monkeypatch.setattr(grid_mod.StoryboardModel, "get_by_id", staticmethod(lambda sid: {"id": sid, "world_id": 1}))
+    scenes = [{"id": 10}, {"id": 11}]
+    monkeypatch.setattr(grid_mod.StoryboardSceneModel, "list_by_storyboard", staticmethod(lambda sid: scenes))
+    monkeypatch.setattr(
+        grid_mod.StoryboardImageBatchItemModel, "list_by_job",
+        staticmethod(lambda job_id: [dict(i) for i in _D.group_items]),
+    )
+    monkeypatch.setattr(
+        grid_mod.StoryboardFirstFrameGridService, "_fail_orphan_pending_items",
+        lambda self, job_id, its, sids: None,
+    )
+    monkeypatch.setattr(
+        grid_mod.StoryboardFirstFrameGridService, "_ready_items",
+        lambda self, its, sids: list(its),
+    )
+
+    def fake_chunk(ready_items):
+        captured["chunk_scene_ids"] = [int(i["scene_id"]) for i in ready_items]
+        return []  # 空 chunk → 不真正提交
+
+    monkeypatch.setattr(
+        grid_mod.StoryboardFirstFrameGridService, "_chunk_ready_items",
+        staticmethod(fake_chunk),
+    )
+
+    svc = grid_mod.StoryboardFirstFrameGridService()
+    svc.process_job({"id": 9, "storyboard_id": 4}, skip_scene_ids={10})
+    # decide 全量，chunk 只有无 3D 的
+    assert captured["decide_scene_ids"] == [10, 11]
+    assert captured["chunk_scene_ids"] == [11]
+
+
+def test_batch_job_passes_skip_ids_and_falls_through(monkeypatch):
+    """集成：quality 批任务带 3D 镜时，宫格收到 skip_scene_ids 且方法
+    不 return（falls through 到单镜循环提交 3D 镜）。"""
+    import services.storyboard_agent_cli_service as cli_mod
+
+    module = cli_mod
+    grid_calls = {}
+
+    class FakeGridService:
+        def __init__(self, counts_updater=None):
+            self.counts_updater = counts_updater
+
+        def process_job(self, job, skip_scene_ids=None):
+            grid_calls["skip"] = set(skip_scene_ids or set())
+            return {"submitted_count": 0, "updated_counts": False}
+
+    monkeypatch.setattr(module, "StoryboardFirstFrameGridService", FakeGridService)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+
+    svc = module.StoryboardAgentCliService.__new__(module.StoryboardAgentCliService)
+    monkeypatch.setattr(
+        module.StoryboardAgentCliService, "_normalize_sequence_mode",
+        lambda self, m: m or "quality",
+    )
+    monkeypatch.setattr(
+        module.StoryboardAgentCliService, "_collect_three_scene_ids",
+        lambda self, job: {301, 302},
+    )
+    monkeypatch.setattr(
+        module.StoryboardAgentCliService, "_grid_single_fallback_enabled_for_job",
+        lambda self, job: False,
+    )
+    monkeypatch.setattr(
+        module.StoryboardAgentCliService, "_update_image_batch_job_counts",
+        lambda self, job_id: None,
+    )
+
+    submitted = []
+
+    def fake_generate(scene_id, user_id, **kwargs):
+        submitted.append(scene_id)
+        return {"project_ids": [1], "asset_ids": [2], "selected_asset_id": None,
+                "reference_images": []}
+
+    svc.generate_image = fake_generate
+    # 单镜循环需要的最小模型桩
+    job = {
+        "id": 55,
+        "storyboard_id": 4,
+        "user_id": 1,
+        "auth_token": "t",
+        "asset_type": "first_frame",
+        "sequence_mode": "quality",
+        "mode": "auto",
+        "extra_json": {},
+    }
+    pending = module.StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING
+    items = [
+        {"id": 1, "scene_id": 301, "status": pending},  # 3D 镜 PENDING → 单镜
+        {"id": 2, "scene_id": 302, "status": pending},  # 3D 镜 PENDING → 单镜
+    ]
+    monkeypatch.setattr(
+        module.StoryboardImageBatchItemModel, "list_by_job",
+        staticmethod(lambda job_id: [dict(i) for i in items]),
+    )
+    monkeypatch.setattr(
+        module.StoryboardImageBatchJobModel, "update",
+        staticmethod(lambda *a, **k: None), raising=False,
+    )
+    monkeypatch.setattr(
+        module.StoryboardAgentCliService, "_reconcile_running_image_batch_items",
+        lambda self, job, items: None,
+    )
+    by_id = {int(i["id"]): i for i in items}
+
+    def fake_get(item_id):
+        return by_id.get(int(item_id))
+
+    monkeypatch.setattr(
+        module.StoryboardAgentCliService, "_asset_info",
+        lambda self, asset_id: None,
+    )
+    monkeypatch.setattr(
+        module.StoryboardImageBatchItemModel, "get",
+        staticmethod(fake_get), raising=False,
+    )
+    monkeypatch.setattr(
+        module.StoryboardImageBatchItemModel, "update",
+        staticmethod(lambda *a, **k: 1), raising=False,
+    )
+    # 这组假分镜不查库、也不等空镜底图。底图门闩另有测试。
+    monkeypatch.setattr(module, "advance_scene_plates", lambda job, items: set())
+    # dependency 为空：单镜循环直接提交
+    svc._process_one_image_batch_job(job)
+    assert grid_calls["skip"] == {301, 302}
+    # 3D 镜落到单镜循环被提交
+    assert sorted(submitted) == [301, 302]

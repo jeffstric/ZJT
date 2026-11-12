@@ -5731,7 +5731,7 @@ def submit_grid_image_task(
         user_id / world_id / auth_token: 用户/世界/认证。
         item_names: 各格子名称（placeholder 占位项会被切图时跳过）。
         prompts: 各格子提示词。
-        item_type: ItemType 宫格类型（4=角色四宫格, 5=场景四宫格, 6=道具四宫格, 8=分镜首帧宫格）。
+        item_type: ItemType 宫格类型（4=角色四宫格, 5=场景四宫格, 6=道具四宫格, 8=分镜首帧宫格, 9=分镜空镜底图宫格）。
         grid_size: GridConfig.SIZE_2X2(4) 或 GridConfig.SIZE_3X3(9)。
         mode: "text_to_image" 或 "image_edit"。
         reference_images: i2i 模式下的参考图列表，每项 {"url": str, "role_description": str}。
@@ -6008,7 +6008,10 @@ def submit_grid_image_task(
             is_grid=True,
             max_retries=(
                 GridConfig.STORYBOARD_FIRST_FRAME_VALIDATION_MAX_RETRIES
-                if item_type == ItemType.STORYBOARD_FIRST_FRAME_GRID
+                if item_type in (
+                    ItemType.STORYBOARD_FIRST_FRAME_GRID,
+                    ItemType.STORYBOARD_SCENE_PLATE_GRID,
+                )
                 else (
                     GridConfig.LOCATION_REFERENCE_VALIDATION_MAX_RETRIES
                     if item_type == ItemType.LOCATION_GRID

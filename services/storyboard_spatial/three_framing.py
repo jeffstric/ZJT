@@ -1,10 +1,11 @@
-"""分镜 three.js 场景代码「景别取景守卫」（社区/企业通用，纯函数无 IO）。
+"""分镜 three.js 场景代码的取景测量与站位修复（社区/企业通用，纯函数无 IO）。
 
-LLM 直出的 three_scene_code 常把机位写得过近（真实物化数据 0.9~2.4m），
-竖屏画幅水平视场极窄，非特写镜头大量出现主体被切（头部/躯干出框）、特写
-焦点对准胸口/腿部。本模块按「景别 → 必须完整入画的身体区间」对每镜
-setCamera 做确定性校验与修复：焦点高度对准景别区间中心、机位沿视线水平
-反方向后退至区间完整入画（fov 与水平拍摄角度保持 LLM 原意，只拉远不推近）。
+repair_code_sequence 只修站位碰撞。它不读取景别词（特写 / 近景 / 中景 /
+全景 / 远景），也不读取背位说法，更不按蹲、坐改机位高度。机位以模型写出的
+setCamera 为准。
+
+景别区间、视锥覆盖和环位函数只供测量：可以自己算某个身体高度是否入画、
+机位相对脸的角度是多少。拆分和预览不会拿这些结果去改写机位。
 
 取景几何按前端预览人偶的实际渲染身高取值：web/js/storyboard/
 spatial_mannequin_glb.js 把 GLB 人台归一化为 1.75m，且 makeActor 无身高
@@ -58,12 +59,20 @@ FRAMING_MAX_ITERS = 80
 # 画幅都不会裁切（横屏 16:9 只会更宽裕）
 DEFAULT_FRAMING_ASPECT = 9.0 / 16.0
 
+# 水平环位数学仍可供调用方测量，repair_code_sequence 不再据此改写机位。
+RING_BACK_DEG = 115.0
+RING_FRONT_DEG = 45.0
+RING_MIN_HORIZ = 1.2
+
 _POINT = Tuple[float, float, float]
 
 # ---- 代码解析（镜像前端沙箱 helper 契约，只认数值参数的规范形态） ----
 
 _ACTOR_CALL_RE = re.compile(
     r"(?<![A-Za-z0-9_$])(?:makeActor|moveActor)\(\s*['\"]?([^'\",()]*?)['\"]?\s*,",
+)
+_ACTOR_FACING_RE = re.compile(
+    r"(?<![A-Za-z0-9_$])(makeActor|moveActor)\(\s*['\"]([^'\"]+)['\"]",
 )
 _NUM_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 _SET_CAMERA_NAME_RE = re.compile(r"(?<![A-Za-z0-9_$])setCamera\s*\(")
@@ -90,7 +99,7 @@ def extract_shot_type(perspective: Any) -> Optional[str]:
 
 
 def framing_band(shot_type: Any) -> Tuple[float, float]:
-    """景别 → 必须完整入画的 y 区间；未知景别按全身兜底。"""
+    """景别 → 必须完整入画的 y 区间；未知景别按全身兜底。只测量，不改机位。"""
     keyword = shot_type if shot_type in SHOT_TYPE_FRAMING_BANDS else extract_shot_type(shot_type)
     return SHOT_TYPE_FRAMING_BANDS.get(keyword, DEFAULT_FRAMING_BAND)
 
@@ -183,6 +192,104 @@ def rewrite_set_camera(code: Any, camera: Dict[str, Any]) -> str:
         str(int(round(float(camera["fov"])))),
     ])
     return src[:args_start] + args_text + src[close_idx:]
+
+
+def update_actor_facings(code: str, facings: Dict[str, float]) -> None:
+    """把本镜 makeActor/moveActor 的 facing 写进链状态。
+
+    写了 facing 就覆盖。makeActor 没写 facing 时按预览默认 0°（脸朝 +Z）。
+    moveActor 没写 facing 时保留上一镜的朝向。
+    """
+    for match in _ACTOR_FACING_RE.finditer(code or ""):
+        kind, name = match.group(1), (match.group(2) or "").strip()
+        if not name:
+            continue
+        close_at = code.find(")", match.end())
+        segment = code[match.end(): close_at if close_at >= 0 else match.end()]
+        found = re.search(r"facing\s*:\s*([-+]?\d+(?:\.\d+)?)", segment)
+        if found:
+            facings[name] = float(found.group(1)) % 360.0
+        elif kind == "makeActor":
+            facings[name] = 0.0
+
+
+def ring_degrees(
+    eye: Sequence[float],
+    actor_xz: Tuple[float, float],
+    facing_deg: float,
+) -> Optional[float]:
+    """机位相对角色脸的水平环位角，单位度。0 为正前方，±180 为背后。
+
+    正值在角色右侧。水平偏移近 0（顶视）时返回 None。
+    """
+    rad = math.radians(float(facing_deg))
+    forward_x, forward_z = math.sin(rad), math.cos(rad)
+    right_x, right_z = -math.cos(rad), math.sin(rad)
+    dx = float(eye[0]) - float(actor_xz[0])
+    dz = float(eye[2]) - float(actor_xz[1])
+    front = dx * forward_x + dz * forward_z
+    right = dx * right_x + dz * right_z
+    if math.hypot(front, right) < 1e-3:
+        return None
+    return math.degrees(math.atan2(right, front))
+
+
+def swing_back_camera_to_front(
+    camera: Dict[str, Any],
+    actor_xz: Tuple[float, float],
+    facing_deg: float,
+) -> Optional[Dict[str, Any]]:
+    """后侧/背位机位转到面前 45° 前侧。已在脸上这一侧时返回 None。
+
+    保留原机位高度、水平距离和 fov。target 的高度不变，水平对准这个角色。
+    原来在角色左侧就转到左前 45°，右侧就转到右前 45°。
+    """
+    angle = ring_degrees(camera["eye"], actor_xz, facing_deg)
+    if angle is not None and abs(angle) <= RING_BACK_DEG:
+        return None
+    side = 1.0 if angle is None or angle >= 0 else -1.0
+    horiz = math.hypot(
+        float(camera["eye"][0]) - actor_xz[0],
+        float(camera["eye"][2]) - actor_xz[1],
+    )
+    if angle is None or horiz < RING_MIN_HORIZ:
+        horiz = max(horiz, RING_MIN_HORIZ)
+    turn = math.radians(RING_FRONT_DEG * side)
+    rad = math.radians(float(facing_deg))
+    forward_x, forward_z = math.sin(rad), math.cos(rad)
+    right_x, right_z = -math.cos(rad), math.sin(rad)
+    offset_x = math.cos(turn) * forward_x + math.sin(turn) * right_x
+    offset_z = math.cos(turn) * forward_z + math.sin(turn) * right_z
+    eye = camera["eye"]
+    target = camera["target"]
+    return {
+        "eye": (
+            actor_xz[0] + offset_x * horiz,
+            float(eye[1]),
+            actor_xz[1] + offset_z * horiz,
+        ),
+        "target": (actor_xz[0], float(target[1]), actor_xz[1]),
+        "fov": camera["fov"],
+    }
+
+
+def _focus_actor_name(
+    camera: Dict[str, Any],
+    names: Sequence[str],
+    positions: Dict[str, Tuple[float, float]],
+) -> Optional[str]:
+    """焦点水平位置最近的入画角色。"""
+    focus = (float(camera["target"][0]), float(camera["target"][2]))
+    chosen = None
+    best = None
+    for name in names:
+        pos = positions.get(name)
+        if pos is None:
+            continue
+        dist = math.hypot(pos[0] - focus[0], pos[1] - focus[1])
+        if best is None or dist < best:
+            chosen, best = name, dist
+    return chosen
 
 
 # ---- 视锥覆盖检查（投影数学镜像前端 cameraSeesActors） ----
@@ -361,18 +468,16 @@ def repair_code_sequence(
     aspect: float = DEFAULT_FRAMING_ASPECT,
     seed_codes: Sequence[Any] = (),
 ) -> List[Dict[str, Any]]:
-    """按镜头顺序做站位碰撞守卫 + 景别取景守卫；返回与 items 等长的修复结果。
+    """按镜头顺序做站位碰撞守卫；返回与 items 等长的修复结果。
 
-    items: [{'code': three_scene_code, 'shot_type': 景别/perspective,
-             'in_frame_names': 必须入画角色名列表（缺省回退全部 actors）,
-             'shot_ref': 诊断定位用}]
+    items: [{'code': three_scene_code, 'shot_ref': 诊断定位用}]。
+    调用方仍可能传入 shot_type、in_frame_names、scene_text，本函数不读取它们，
+    也不据此改写 setCamera。
     seed_codes: 跨段链头（上游尾镜代码），只贡献链状态不参与修复。
     返回: [{'code': 修复后代码（未变则原样）, 'diagnostics': [...], 'changed': bool}]
-
-    守卫顺序：先修站位碰撞（three_collision，改写/追加 makeActor|moveActor），
-    再按修复后的站位校验机位取景——取景几何必须消费修复后的位置，否则会把
-    已被推开的角色当成仍在原位而拉远机位。
     """
+    # 签名保留 aspect：拆分和预览仍传入画幅。本函数不再按画幅或景别改机位。
+    del aspect
     state: Dict[str, Tuple[float, float]] = {}
     prop_state: Dict[str, Tuple[float, float]] = {}
     prop_warn_keys: set = set()
@@ -401,55 +506,18 @@ def repair_code_sequence(
             prop_state.clear()
         state.update(parsed["actors"])
 
-        # 站位碰撞守卫：先修站位（修复位置写回链状态，后续镜继承修复结果）
+        # 站位碰撞守卫：先修站位（修复位置写回链状态，后续镜继承修复结果）。
+        # 不根据景别词或背位词改写 setCamera，机位以模型写出的为准。
         code, collision_diagnostics, actor_fixes = repair_collision_step(
             code, state, prop_state, shot_ref, prop_warn_keys,
         )
         state.update(actor_fixes)
         diagnostics.extend(collision_diagnostics)
-
-        camera = parsed["camera"]
-        if camera is not None and state:
-            wanted = [normalize_entity_name(v) for v in (item or {}).get("in_frame_names") or []]
-            wanted = [v for v in wanted if v]
-            selected = match_actor_names(list(state.keys()), wanted)
-            if not selected and wanted:
-                diagnostics.append({
-                    "code": "framing_in_frame_names_unmatched",
-                    "severity": "warning",
-                    "message": "景别取景守卫：入画角色与场景代码对不上，按全部在场角色保守取景",
-                    "shot_ref": shot_ref,
-                })
-            if not selected:
-                selected = list(state.keys())
-            band = framing_band((item or {}).get("shot_type"))
-            new_camera, info = repair_camera_framing(camera, [state[n] for n in selected], band, aspect)
-            if new_camera is not None:
-                keyword = extract_shot_type((item or {}).get("shot_type")) or "未知景别"
-                notes = []
-                if info.get("aimed"):
-                    notes.append("焦点已对准角色")
-                if info.get("retarget_y"):
-                    notes.append("焦点高度已校正")
-                if info.get("capped"):
-                    notes.append("已达拉远上限，建议人工复核")
-                suffix = f"（{'、'.join(notes)}）" if notes else ""
-                message = (
-                    f"「{keyword}」取景修复：机位 {info.get('old_dist')}m→{info.get('new_dist')}m"
-                    f"{suffix}，保证主体按景别完整入画"
-                )
-                diagnostics.append({
-                    "code": "framing_camera_repaired",
-                    "severity": "warning",
-                    "message": message,
-                    "shot_ref": shot_ref,
-                })
-                code = rewrite_set_camera(code, new_camera)
         results.append({
             "code": code,
             "diagnostics": diagnostics,
             "changed": any(
-                d["code"] in ("framing_camera_repaired", DIAG_ACTORS_REPAIRED)
+                d["code"] == DIAG_ACTORS_REPAIRED
                 for d in diagnostics
             ),
         })

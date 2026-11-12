@@ -25,6 +25,8 @@ from services.storyboard_spatial.three_framing import (
     repair_camera_framing,
     repair_code_sequence,
     rewrite_set_camera,
+    ring_degrees,
+    swing_back_camera_to_front,
 )
 
 PORTRAIT = aspect_from_ratio("9:16")
@@ -238,8 +240,8 @@ def _item(code, shot_type, names, ref):
     return {"code": code, "shot_type": shot_type, "in_frame_names": names, "shot_ref": ref}
 
 
-def test_repair_sequence_real_segment_regression():
-    """真实素材整段回归：链状态保持 + 修复后逐镜满足景别区间。"""
+def test_repair_sequence_keeps_the_model_camera():
+    """景别词不再改写 setCamera。模型写的机位原样留下。"""
     items = [
         _item(REAL_START_CODE, "微俯拍 / 中景", ["哈利·波特"], "s1"),
         _item(REAL_CLOSEUP_LEG_CODE, "微俯拍 / 特写", ["哈利·波特"], "s2"),
@@ -247,21 +249,11 @@ def test_repair_sequence_real_segment_regression():
         _item(REAL_CLOSEUP_CODE, "俯拍 / 特写", ["德拉科莉亚·马尔福"], "s19"),
     ]
     results = repair_code_sequence(items, aspect=PORTRAIT)
-    assert [r["changed"] for r in results] == [True, True, True, True]
-    assert all(
-        any(d["code"] == "framing_camera_repaired" for d in r["diagnostics"])
-        for r in results
-    )
-    checks = [
-        (results[0]["code"], (0.0, 0.0), MEDIUM_BAND),
-        (results[1]["code"], (0.0, 0.0), CLOSEUP_BAND),
-        (results[2]["code"], (1.0, 1.0), MEDIUM_BAND),
-        (results[3]["code"], (1.0, 1.0), CLOSEUP_BAND),
-    ]
-    for code, pos, band in checks:
-        cam = _parse_camera(code)
-        assert cam is not None
-        assert camera_covers(cam, band_sample_points(*pos, band), PORTRAIT), code
+    assert [r["changed"] for r in results] == [False, False, False, False]
+    originals = [REAL_START_CODE, REAL_CLOSEUP_LEG_CODE, REAL_MEDIUM_CLOSE_CODE, REAL_CLOSEUP_CODE]
+    for result, original in zip(results, originals):
+        assert _parse_camera(result["code"]) == _parse_camera(original)
+        assert not any(d["code"] == "framing_camera_repaired" for d in result["diagnostics"])
 
 
 def test_repair_sequence_idempotent():
@@ -270,7 +262,7 @@ def test_repair_sequence_idempotent():
     second = repair_code_sequence(
         [_item(first[0]["code"], "中景", ["哈利·波特"], "s1")], aspect=PORTRAIT,
     )
-    assert first[0]["changed"] is True
+    assert first[0]["changed"] is False
     assert second[0]["changed"] is False
     assert second[0]["code"] == first[0]["code"]
 
@@ -284,24 +276,45 @@ def test_repair_sequence_seed_codes_cross_segment():
     )
     items = [_item(REAL_CLOSEUP_CODE, "特写", ["德拉科莉亚·马尔福"], "s1")]
     results = repair_code_sequence(items, aspect=PORTRAIT, seed_codes=[seed])
-    assert results[0]["changed"] is True
-    assert camera_covers(
-        _parse_camera(results[0]["code"]),
-        band_sample_points(1.0, 1.0, CLOSEUP_BAND),
-        PORTRAIT,
-    )
+    assert results[0]["changed"] is False
+    assert _parse_camera(results[0]["code"]) == _parse_camera(REAL_CLOSEUP_CODE)
 
 
-def test_repair_sequence_unmatched_names_fallback_with_diag():
-    """入画角色名对不上 → 回退全部 actors 保守取景并带诊断。"""
+def test_repair_sequence_does_not_reframe_when_names_miss():
+    """入画角色名对不上时，也不再按景别改机位。"""
     items = [_item(REAL_START_CODE, "中景", ["不存在的角色"], "s1")]
     results = repair_code_sequence(items, aspect=PORTRAIT)
-    codes = [d["code"] for d in results[0]["diagnostics"]]
-    assert "framing_in_frame_names_unmatched" in codes
-    # 全部 actors（两人）都须入画
+    assert results[0]["changed"] is False
+    assert _parse_camera(results[0]["code"]) == _parse_camera(REAL_START_CODE)
+
+
+def test_ring_degrees_front_and_back():
+    """0° 是脸的正前方，180° 是背后。facing 0 时 +Z 是脸，-Z 是后脑。"""
+    front = ring_degrees((0.0, 1.5, 2.0), (0.0, 0.0), 0.0)
+    back = ring_degrees((0.0, 1.5, -2.0), (0.0, 0.0), 0.0)
+    assert front is not None and abs(front) < 5
+    assert back is not None and abs(abs(back) - 180) < 5
+
+
+def test_back_camera_is_not_rewritten_from_scene_text():
+    """背后的机位保持模型写的位置，不因画面里有没有「背影」而转向。"""
+    code = (
+        "startScene('走廊');\n"
+        "makeActor('哈利', 0, 0, {facing: 0});\n"
+        "setCamera(0.2, 1.2, -2.4, 0, 1.0, 0, 45);"
+    )
+    results = repair_code_sequence(
+        [_item(code, "中景", ["哈利"], "s1")], aspect=PORTRAIT,
+    )
+    assert results[0]["changed"] is False
     cam = _parse_camera(results[0]["code"])
-    assert camera_covers(cam, band_sample_points(0.0, 0.0, MEDIUM_BAND), PORTRAIT)
-    assert camera_covers(cam, band_sample_points(1.0, 1.0, MEDIUM_BAND), PORTRAIT)
+    angle = ring_degrees(cam["eye"], (0.0, 0.0), 0.0)
+    assert angle is not None and abs(angle) > 150
+    assert swing_back_camera_to_front(
+        {"eye": (0.0, 1.5, 2.0), "target": (0.0, 1.0, 0.0), "fov": 45},
+        (0.0, 0.0),
+        0.0,
+    ) is None
 
 
 def test_repair_sequence_good_camera_untouched():

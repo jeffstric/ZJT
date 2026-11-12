@@ -150,13 +150,29 @@ class StoryboardFirstFrameGridService:
         self._counts_updater = counts_updater
         self._enable_llm_refine = enable_llm_refine
 
-    def process_job(self, job: Dict[str, Any]) -> Dict[str, Any]:
+    def process_job(
+        self,
+        job: Dict[str, Any],
+        *,
+        skip_scene_ids: Optional[set] = None,
+    ) -> Dict[str, Any]:
+        """提交 quality 首帧宫格；skip_scene_ids 内的 scene 交给单镜直出链路。
+
+        skip_scene_ids：本批中 scene 带 three_scene_code（3D 空间）的集合——
+        这些镜由调用方走单镜直出（+3D 截图参考图），不参与宫格拼图
+        （E2 实验 2026-11-03：宫格多格拼图对构图服从度随格子序号衰减）。
+        skip 只缩小本方法的提交范围；幕级串行状态机仍把它们计入幕状态
+        （单镜提交后 RUNNING/COMPLETED，strategy 一视同仁等待/推进）。
+        """
         job_id = int(job["id"])
         storyboard_id = int(job["storyboard_id"])
         storyboard = StoryboardModel.get_by_id(storyboard_id)
         storyboard_data = _to_dict(storyboard)
         scenes = StoryboardSceneModel.list_by_storyboard(storyboard_id) or []
+        # items 保持全量：幕级串行状态机（decide）必须看到 3D 镜的状态，
+        # 否则 3D 镜单镜直出 RUNNING 时下一幕提前推进、previous_reference 断链。
         items = StoryboardImageBatchItemModel.list_by_job(job_id)
+        skip = {int(sid) for sid in (skip_scene_ids or set())}
         scenes_by_id = {int(scene.get("id") or 0): scene for scene in scenes if scene.get("id")}
         self._fail_orphan_pending_items(job_id, items, scenes_by_id)
         submitted_count = 0
@@ -189,7 +205,11 @@ class StoryboardFirstFrameGridService:
                 )
                 item["status"] = StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED
         elif decision.action == "run" and decision.group_items:
-            group_items = list(decision.group_items)
+            # skip 只缩小提交范围：3D 镜交单镜链路，不进本方法的宫格 chunk
+            group_items = [
+                item for item in decision.group_items
+                if int(item.get("scene_id") or 0) not in skip
+            ]
             previous_reference = decision.previous_reference
             if previous_reference and not previous_reference.get("url"):
                 if self._handle_missing_previous_reference(job, group_items, previous_reference):

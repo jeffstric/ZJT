@@ -828,6 +828,95 @@ def test_disabled_qc_skips_local_and_agent_checks(monkeypatch):
     assert saved[0][0][2] is parsed
 
 
+def test_space_review_waits_for_the_next_tick(monkeypatch):
+    """导演台开启时，第一拍只落检查点；下一拍只做一次坐标回看，不再拆段。"""
+    code = (
+        "startScene('走廊');\n"
+        "makeActor('哈利', 0, 0, {facing: 90, pose: 0.62});\n"
+        "makeProp('南瓜灯', 0.42, 0.06, {id: 'prop_001', y: 0.45});\n"
+        "setCamera(-1.9, 1.25, 1.5, 5.5, 0.75, 0, 50);\n"
+    )
+    parsed = {
+        "characters": [],
+        "locations": [],
+        "props": [],
+        "spatial_world": {"space_units": []},
+        "shot_groups": [{"shots": [{"three_scene_code": code}]}],
+    }
+    segment = ScriptSplitSegment(
+        task_id=91,
+        segment_index=1,
+        segment_id="seg_0001",
+        source_block_ids=["block_0001"],
+        source_content="短剧本",
+    )
+    task = ScriptSplitTask(
+        id=91,
+        request_config={"enable_qc": False, "enable_director_stage": True},
+        accepted_registry_json={},
+        continuity_state_json={},
+        total_segment_count=1,
+        completed_segment_count=0,
+    )
+    parse_calls = []
+    review_calls = []
+    failures = []
+    successes = []
+
+    async def fake_parse(**kwargs):
+        parse_calls.append(kwargs)
+        return parsed
+
+    def fake_review(_cfg, _task, digest):
+        review_calls.append(digest)
+        return (
+            '{"shots":[{"index":0,"props":[{"id":"prop_001","y":0.56}]}]}'
+        )
+
+    def fake_save_failure(_task_id, _segment_index, errors, **kwargs):
+        failures.append(errors)
+        segment.attempt_count += 1
+        segment.validation_errors = errors
+        if kwargs.get("parsed_result") is not None:
+            segment.parsed_result_json = kwargs["parsed_result"]
+
+    monkeypatch.setattr(script_parser, "parse_script_to_shots", fake_parse)
+    monkeypatch.setattr(script_split_engine, "_call_space_review_llm", fake_review)
+    _prepare_segment_generation_test(monkeypatch, task, segment)
+    monkeypatch.setattr(
+        script_split_engine.ScriptSplitSegmentModel,
+        "save_failure",
+        fake_save_failure,
+    )
+    monkeypatch.setattr(
+        script_split_engine.ScriptSplitSegmentModel,
+        "save_success",
+        lambda *args, **kwargs: successes.append((args, kwargs)),
+    )
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert len(parse_calls) == 1
+    assert review_calls == []
+    assert successes == []
+    assert failures[0][0]["code"] == "space_review_pending"
+    assert failures[0][0]["_space_review"] == 1
+    assert failures[0][0]["_qc_round"] == 0
+    assert failures[0][0]["_call_failure_count"] == 0
+    assert failures[0][0]["_character_hard_round"] == 0
+    assert "y: 0.45" in segment.get_parsed_result()["shot_groups"][0]["shots"][0]["three_scene_code"]
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert len(parse_calls) == 1
+    assert len(review_calls) == 1
+    assert "左膝" in review_calls[0]
+    assert len(successes) == 1
+    saved_code = successes[0][0][2]["shot_groups"][0]["shots"][0]["three_scene_code"]
+    assert "makeProp('南瓜灯', 0.42, 0.06" in saved_code
+    assert "y: 0.56" in saved_code
+
+
 def test_character_prompt_hard_gate_runs_when_qc_disabled_and_never_completes(monkeypatch):
     monkeypatch.setattr(ScriptSplitConstants, "CHARACTER_CONTRACT_STRICT_MODE", True)
     parsed = {
@@ -2331,3 +2420,104 @@ class TestDirectorStageSwitch:
         """开启时不下发 enable_three_scene_code（下游默认按生成处理）。"""
         ctx = self._context(monkeypatch, {"enable_director_stage": True})
         assert "enable_three_scene_code" not in ctx
+        assert "locked_prop_builds" not in ctx
+        assert "locked_prop_entries" not in ctx
+
+    def test_segment_context_locks_previous_prop_ids(self, monkeypatch):
+        code = (
+            "startScene('走廊');\n"
+            "makeProp('被踩瘪的南瓜灯', 1.05, 17.65, "
+            "{id: 'prop_001', y: 0.45, build: function (group) { group.add(1); }});\n"
+            "makeProp('糖果', 1.2, 17.5, "
+            "{id: 'prop_002', y: 0.5, build: function (group) { group.add(2); }});\n"
+        )
+
+        class _Prev:
+            def get_parsed_result(self):
+                return {"shot_groups": [{"shots": [{"three_scene_code": code}]}]}
+
+        monkeypatch.setattr(
+            script_split_engine.ScriptSplitSegmentModel,
+            "get_completed",
+            lambda task_id: [_Prev()],
+        )
+        task = _planning_task(request_config={"enable_director_stage": True})
+        seg = SimpleNamespace(
+            segment_id="seg_0002",
+            segment_index=1,
+            get_block_ids=lambda: ["block_0001"],
+        )
+        registry = SimpleNamespace(to_context=lambda: {}, id_reservations=lambda: {})
+        ctx = script_split_engine._build_segment_context(task, seg, registry)
+        assert ctx["locked_prop_entries"] == [
+            ("prop_001", "被踩瘪的南瓜灯"),
+            ("prop_002", "糖果"),
+        ]
+        assert "function" in ctx["locked_prop_builds"][0][2]
+        assert ctx["previous_three_scene_code"] == code.strip()
+
+    def test_segment_context_skips_prop_lock_when_director_off(self, monkeypatch):
+        class _Prev:
+            def get_parsed_result(self):
+                return {"shot_groups": [{"shots": [{
+                    "three_scene_code": "makeProp('魔杖', 1, 1, {id: 'prop_003', y: 0.5});",
+                }]}]}
+
+        monkeypatch.setattr(
+            script_split_engine.ScriptSplitSegmentModel,
+            "get_completed",
+            lambda task_id: [_Prev()],
+        )
+        task = _planning_task(request_config={"enable_director_stage": False})
+        seg = SimpleNamespace(
+            segment_id="seg_0002",
+            segment_index=1,
+            get_block_ids=lambda: ["block_0001"],
+        )
+        registry = SimpleNamespace(to_context=lambda: {}, id_reservations=lambda: {})
+        ctx = script_split_engine._build_segment_context(task, seg, registry)
+        assert ctx.get("enable_three_scene_code") is False
+        assert "locked_prop_builds" not in ctx
+        assert "locked_prop_entries" not in ctx
+        assert "previous_three_scene_code" not in ctx
+
+    def test_lock_prop_builds_assigns_distinct_ids(self):
+        parsed = {"shot_groups": [{"shots": [{
+            "three_scene_code": (
+                "startScene('走廊');\n"
+                "makeProp('糖果', 1, 2, {y: 0.4, build: function (group) { group.add(1); }});\n"
+                "makeProp('糖果', 2, 2, {y: 0.4, build: function (group) { group.add(2); }});\n"
+            ),
+        }]}]}
+        changed = script_split_engine._lock_prop_builds(parsed, {})
+        code = parsed["shot_groups"][0]["shots"][0]["three_scene_code"]
+        assert changed == 1
+        assert "id: 'p3d_1'" in code
+        assert "id: 'p3d_2'" in code
+
+    def test_lock_prop_builds_second_shot_reuses_first_id(self):
+        parsed = {"shot_groups": [{"shots": [
+            {"three_scene_code": (
+                "startScene('走廊');\n"
+                "makeProp('糖果', 1, 2, {id: 'prop_002', y: 0.4, "
+                "build: function (group) { group.add(1); }});\n"
+            )},
+            {"three_scene_code": (
+                "makeProp('糖果', 3, 4, {y: 0.5, "
+                "build: function (group) { group.add(9); }});\n"
+            )},
+        ]}]}
+        script_split_engine._lock_prop_builds(parsed, {})
+        second = parsed["shot_groups"][0]["shots"][1]["three_scene_code"]
+        assert "moveProp('prop_002', 3, 4, {y: 0.5})" in second
+        assert "group.add(9)" not in second
+
+    def test_lock_prop_builds_skipped_when_three_code_disabled(self):
+        parsed = {"shot_groups": [{"shots": [{
+            "three_scene_code": "makeProp('糖果', 1, 2, {y: 0.4});",
+        }]}]}
+        changed = script_split_engine._lock_prop_builds(
+            parsed, {"enable_three_scene_code": False},
+        )
+        assert changed == 0
+        assert "p3d_" not in parsed["shot_groups"][0]["shots"][0]["three_scene_code"]

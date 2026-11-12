@@ -468,11 +468,16 @@ class GptImageCommonV1Driver(BaseVideoDriver):
         size = self._map_size(image_size, ratio)
 
         # 构建请求体（仅用于文生图，不包含 image 字段）
+        # moderation=low：与 i2i edit 表单对齐（_build_edit_form_data 会读
+        # extra_config.moderation）；t2i 此前缺失该参数走网关默认 auto，
+        # 内容审核最严——分镜2 的文生图连续被「内容审核未通过」拒绝而 i2i
+        # 同 prompt 正常（task 384-389 vs 290），即此差异所致（2026-11-04）。
         payload = {
             "model": self.DEFAULT_MODEL,
             "prompt": ai_tool.prompt or "",
             "n": 1,
             "size": size,
+            "moderation": "low",
         }
 
         return {

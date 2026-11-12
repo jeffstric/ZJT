@@ -1,0 +1,159 @@
+/**
+ * 3D 机位视角截图 → 分镜生图构图参考图。
+ *
+ * 效果模式首帧按镜分流：scene 带 three_scene_code（3D 空间）的镜走单镜直出。
+ * 每次生图前按当前预览重放并上传机位截图。服务端 generate_image 把它插到
+ * 图片参考图首位（不进 scene_context，避免混进视频参考图）。
+ *
+ * 数据链：离屏 WebGL 重放 three_scene_code 链到本镜 → setCamera 渲染一帧 →
+ * toDataURL → uploadReferenceImage 上传 → URL 写回 prompt_json.three_shot_ref_image
+ * （sceneToPromptPayload 保留全部原始字段，three_scene_code 不丢）。
+ */
+import {
+    loadThree,
+    fetchSpatialPreviews,
+    replayToIndex,
+    isCodePreview,
+    previewAspect,
+} from './spatial_3d_preview.js';
+import { ensureMannequinTemplate } from './spatial_mannequin_glb.js';
+import { uploadReferenceImage, updateScenePrompt } from './api.js';
+import { sceneToPromptPayload } from './adapters.js';
+import state from './state.js';
+
+const CAPTURE_WIDTH = 720;
+// 截图底色（renderer 关 alpha，避免透明底参考图）
+const CLEAR_COLOR = 0xeef1f6;
+// 构图俯瞰参数（米）：水平后退距离与相机高度（须高于常见体块高度，防穿模）
+const COMPOSITION_BACK_DISTANCE = 3.5;
+const COMPOSITION_HEIGHT = 4.0;
+const COMPOSITION_FOV = 55;
+
+/** 递归移除名牌 Sprite（makeLabel 统一打 userData.isLabel）。 */
+function removeLabelSprites(root) {
+    for (const child of [...root.children]) {
+        if (child.userData && child.userData.isLabel) {
+            root.remove(child);
+            continue;
+        }
+        removeLabelSprites(child);
+    }
+}
+
+function dataUrlToFile(dataUrl, filename) {
+    const [head, body] = String(dataUrl).split(',');
+    const mime = (head.match(/data:([^;]+)/) || [])[1] || 'image/png';
+    const bin = atob(body);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new File([bytes], filename, { type: mime });
+}
+
+/** 离屏渲染本镜 setCamera 机位视角，返回 dataURL；无 3D 代码返回 null。 */
+export async function captureShotRefDataUrl(scene) {
+    const code = String(scene?._fullPrompt?.three_scene_code || '').trim();
+    if (!code) return null;
+    const THREE = await loadThree();
+    // GLB 人偶模板预载（与预览弹窗同款形象；失败自动回退程序化人偶）
+    try {
+        await ensureMannequinTemplate();
+    } catch (error) {
+        console.warn('[three-shot] GLB 人偶模板预载失败，回退程序化人偶:', error);
+    }
+    const previews = await fetchSpatialPreviews(state.storyboardId);
+    const index = previews.findIndex(p => String(p.scene_id) === String(scene.id));
+    if (index < 0 || !isCodePreview(previews[index])) return null;
+
+    const width = CAPTURE_WIDTH;
+    const height = Math.round(width / previewAspect()) || Math.round(width * 16 / 9);
+    const renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        preserveDrawingBuffer: true,
+    });
+    try {
+        renderer.setSize(width, height, false);
+        renderer.setClearColor(CLEAR_COLOR, 1);
+        // 道具外形来自 makeProp 的 build，不把参考图贴进场景。
+        const { ctx } = replayToIndex(THREE, previews, index);
+        // 名牌（人偶名/道具名 Sprite，userData.isLabel）是编辑辅助 UI，
+        // 大字入参考图会污染生图（模型可能把文字/构图重心带偏），全部移除。
+        removeLabelSprites(ctx.root);
+        // ctx 只有 root（THREE.Group）：自建 Scene 挂载世界对象 + 灯光
+        // （灯光配置与 3D 预览弹窗一致：Hemisphere + 主光 + 轮廓光）
+        const scene = new THREE.Scene();
+        scene.add(ctx.root);
+        scene.add(new THREE.HemisphereLight(0xffffff, 0xdfe6ef, 0.95));
+        const dir = new THREE.DirectionalLight(0xffffff, 0.55);
+        dir.position.set(4, 8, 3);
+        scene.add(dir);
+        const rim = new THREE.DirectionalLight(0xd6e2ff, 0.5);
+        rim.position.set(-4, 6, -6);
+        scene.add(rim);
+        // 画幅与截图分辨率一致，避免机位画面变形
+        ctx.shotCamera.aspect = width / height;
+        ctx.shotCamera.updateProjectionMatrix();
+        // 构图参考用「真机位视角」：3D 摆位图上人偶是静态站姿、道具是抽象球，
+        // 但机位视角传达了两项生图需要的关键信号——景别（主体占幅）与拍摄角度，
+        // 且 E1 实验已证明姿势/道具/画面内容由提示词文字主导（文字构图 9/9 正确）。
+        // 名牌 Sprite（编辑辅助 UI）已在上方移除，避免大字污染参考图。
+        // 注意：不做机位后退/俯瞰改写——实验（2026-11-03 轮4-6）证实俯瞰全景图
+        // 会让模型丢失「画面主体」（2/3 出道具特写无人），真机位视角反而稳定。
+        // render 与 toDataURL 同步执行（同帧内读 buffer，双保险）
+        renderer.render(scene, ctx.shotCamera);
+        return renderer.domElement.toDataURL('image/png');
+    } finally {
+        renderer.dispose();
+        renderer.forceContextLoss?.();
+    }
+}
+
+/** 单镜 ensure：截图+上传+写回 prompt_json。refresh 时覆盖已有截图，让参考图跟上当前 3D。 */
+export async function ensureThreeShotRefImage(scene, { refresh = false } = {}) {
+    if (!scene || !scene.id) return false;
+    const prompt = scene._fullPrompt && typeof scene._fullPrompt === 'object' ? scene._fullPrompt : {};
+    if (!String(prompt.three_scene_code || '').trim()) return false;      // 无 3D：不需要
+    if (!refresh && String(prompt.three_shot_ref_image || '').trim()) return false;
+    const dataUrl = await captureShotRefDataUrl(scene);
+    if (!dataUrl) return false;
+    const upload = await uploadReferenceImage(
+        dataUrlToFile(dataUrl, `three_shot_${scene.id}.png`),
+    );
+    if (!upload || !upload.success || !upload.url) {
+        throw new Error(upload?.error || '3D 构图参考图上传失败');
+    }
+    // sceneToPromptPayload 保留原始 prompt_json 全部字段（three_scene_code 等）
+    const payload = sceneToPromptPayload(scene);
+    payload.three_shot_ref_image = upload.url;
+    const resp = await updateScenePrompt(scene.id, payload);
+    if (resp && resp.success === false) {
+        throw new Error(resp.error || '3D 构图参考图保存失败');
+    }
+    prompt.three_shot_ref_image = upload.url;
+    if (scene.raw && scene.raw.prompt_json) {
+        const rawPrompt = typeof scene.raw.prompt_json === 'string'
+            ? JSON.parse(scene.raw.prompt_json)
+            : { ...scene.raw.prompt_json };
+        rawPrompt.three_shot_ref_image = upload.url;
+        scene.raw.prompt_json = rawPrompt;
+    }
+    return true;
+}
+
+/** 批量 ensure。refresh 时每镜都重拍，单个失败不阻断（打日志继续）。 */
+export async function ensureThreeShotRefImages(scenes, { refresh = false } = {}) {
+    const targets = (scenes || []).filter(scene => {
+        const prompt = scene?._fullPrompt || {};
+        if (!String(prompt.three_scene_code || '').trim()) return false;
+        return refresh || !String(prompt.three_shot_ref_image || '').trim();
+    });
+    if (!targets.length) return 0;
+    let done = 0;
+    for (const scene of targets) {
+        try {
+            if (await ensureThreeShotRefImage(scene, { refresh })) done++;
+        } catch (error) {
+            console.warn('[three-shot] 截图生成失败 scene=%s:', scene.id, error);
+        }
+    }
+    return done;
+}

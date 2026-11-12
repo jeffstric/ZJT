@@ -15,8 +15,11 @@
 场景 JSON、前端只渲染不执行」的方案（理由：安全红线、下游可消费、确定性校验、
 token）。**该决策已被用户否决并反转**：空间表达必须直接是 three.js 代码——
 
-1. **第一个分镜（空间序列首镜）必须构建一个极简的 three.js 空间**：场景体块
-   （makeStage）+ 角色站位（makeActor）+ 机位（setCamera）。
+1. **第一个分镜（空间序列首镜）必须按场景描述摆出大块**：地面范围、墙、门、
+   窗、柱，以及这一镜能看见的灯列或南瓜列。每一盏灯、每一个南瓜各自一个
+   `makeProp` id。只写体块，不贴图。然后是角色站位（makeActor）和机位
+   （setCamera）。用户打开 3D 空间生成时，拆分会附上剧本里点到名字的场景参考图
+   （最多两张）。图只用来判断这些大块在哪一侧，不抄照片机位，也不当贴图。
 2. **每个分镜必须确定镜头位置**：每镜必须调用 `setCamera(...)`。
 3. **空间关系保持的下一个分镜必须基于前一个分镜增量调整**（如人物运动
    `moveActor`），禁止重建场景；场景切换（硬切）才以 `startScene(...)` 重建
@@ -40,10 +43,10 @@ LLM 在效果模式拆分时为每个 shot 输出。执行环境（沙箱）注�
 | `actors` / `props` / `stage` | 对象表 | 已注册实体（如 `actors.林晓`） |
 | `startScene(label)` | helper | 开始新空间序列：清空世界并重建 |
 | `makeStage(name,w,d,x,z,{h,y,color})` | helper | 场景体块（车/桌/墙），落地 |
-| `makeActor(name,x,z,{facing})` | helper | 角色站位人偶；facing 度（0=+Z，90=+X） |
-| `makeProp(name,x,z,{y})` | helper | 道具 |
+| `makeActor(name,x,z,{facing,pose})` | helper | 角色站位人偶；facing 度（0=+Z，90=+X）。`pose` 是身体高度相对站姿的比例：站着 `1`，蹲着约 `0.62`，坐着约 `0.55`。预览按这个数摆人偶，不从画面文字猜蹲或坐。旧代码里的 `蹲` / `坐` 仍能用 |
+| `makeProp(name,x,z,{id,y,hold,hand,aim,build})` | helper | 道具。`id` 是唯一身份（优先用 props 数组的 `prop_001` 这类 id）。`build(group)` 用 three.js 在局部坐标画出外形，原点是道具中心。最大边长限制在 2cm～80cm。没写 `build` 时，旧的 `shape`（sphere/rod/box）仍可用；都没有则画圆球并提示。道具名牌不常驻，鼠标指向时才显示。`{y}` 是离地的中心高度。`hold` 是握着它的角色名，`hand` 为 `right` 或 `left`；写了就把道具放到该手掌心，不再用 y 冒充手的高度。`aim` 是尖端要贴住的另一件道具的 id，由模型决定，预览不从文字猜 |
 | `moveActor(name,x,z,{facing})` | helper | 人物运动（增量镜） |
-| `moveProp(name,x,z,{y})` | helper | 道具移动 |
+| `moveProp(id,x,z,{y,hold,hand})` | helper | 按道具 id 移动。没有 id 的旧代码仍用显示名。仍握在手里时要带上 `hold` 和 `hand`；不写 `hold` 就是放下，道具回到坐标点 |
 | `setCamera(ex,ey,ez,tx,ty,tz,fov=50)` | helper | **每镜必须调用**：机位+朝向+fov |
 
 坐标系：three.js 常规 Y-up，地面 y=0，单位约米。序列首镜判定标记：代码含
@@ -57,6 +60,7 @@ LLM 在效果模式拆分时为每个 shot 输出。执行环境（沙箱）注�
 - v3 增量链：`_build_incremental_spatial_prompt` 注入上一镜
   `three_scene_code`（来自 spatial handoff），要求继承段首镜基于它增量调整。
 - v2 链路：handoff JSON 序列化文本中自然携带上游末镜代码。
+- 道具外形不靠把历史 `build` 源码反复塞进 prompt。效果模式且「生成 3D 导演台」开启时，`_build_segment_context` 按已完成段的顺序登记每件道具的唯一 id，prompt 只追加「id + 显示名」（`locked_prop_entries`）。网格源码留在 `locked_prop_builds`，供 `script_split_engine._lock_prop_builds` 在实体 ID 改写之后、取景守卫之前写回：同一 id 的后续镜改成 `moveProp`，换场 `startScene` 则填回第一次的 `build`。模型没写 id 时补 `p3d_N`，并避开本镜已经写出的 id。同一镜里如果先 `makeProp` 再用中文名 `moveProp`，会改成刚才那个 id。同名且不止一件时不按名字猜测；换场时同一个旧名字只接回一次，多出来的同名道具另给新 id。导演台关闭时不登记、不改写。
 
 ### 2.3 透传链路
 
@@ -129,14 +133,21 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   THREE/scene/camera/对象表/helper，不暴露 window/document），得到该镜完整
   空间状态——「下一镜基于前镜调整」由此天然成立。存量 JSON 镜头即链边界。
 - **渲染**：世界对象（角色人偶为 LibTV 风格胶囊小人——蛋形无脸头、
-  面甲深色带指示朝向、球关节四肢；道具、半透明场景体块）+ 机位视锥
-  取景框 + **镜头视角画中画**（用本镜 setCamera 的相机经 setScissor 分屏
-  渲染，右下角取景器，DOM 只画边框标题）。取景画幅跟随故事板
+  面甲深色带指示朝向、球关节四肢；道具由 `build` 画出，没有外形时退回圆球；半透明场景体块）
+  + 机位视锥取景框（对焦中心是面向相机的中空十字，另有一条从机位到焦点的虚线，不再画实心黄球）
+  + **镜头视角画中画**（用本镜 setCamera 的相机经 setScissor 分屏
+  渲染，右下角取景器，DOM 只画边框标题）。切镜时主视图也对准本镜
+  `setCamera`（位置和 fov），所以分镜 2 的膝头特写不会还停在分镜 1 的环绕中景。
+  拖动或滚轮后主视图回到自由观察，机位方块才显示出来供拖拽。道具不使用世界库参考图：预览和
+  机位截图都不把道具贴图做成面向相机的立牌放进场景。取景画幅跟随故事板
   `workflowRatio`（9:16 竖屏故事板 → 竖屏 PiP 与竖窄视锥），空镜可见性
   检查同比例；不得硬编码 16:9。
 - **侧栏**：空间对象清单（站位坐标）+ 本镜 three.js 代码（`escapeHtml` 转义
   展示）+ 序列信息（首镜/基于第 X 镜累计重放 N 段）+ 诊断（含代码执行异常）。
+  道具按 `options.id` 登记，没有 id 时用显示名。侧栏显示名字；id 与名字不同时把 id 附在后面，两件同名道具不会叠成一件。悬停提示仍只显示名字。
+- **手里的道具**：`makeProp` / `moveProp` 写了 `hold: '角色名', hand: 'right'|'left'` 时，重放结束后把该道具的中心放到这只手的掌心（GLB 人偶先把该侧手臂摆到身前，再用手骨的实测位置；没有手骨时按 `pose` 数字选回退掌心（约 0.62 弯膝、约 0.55 坐下、1 站立；旧的蹲/坐写法仍换算成同样的高度））。代码里的 y 不再叠加上去。画面描述里的「握着 / 拿着」不会自动变成手持，必须由模型写 `hold`。后续镜 `moveProp` 不带 `hold` 表示放下。尖端要碰到另一件道具时，由模型在 `makeProp` / `moveProp` 写 `aim: '目标道具 id'`。预览只认这个 id，把尖端贴到那件道具表面，杆身从手指向它，不从画面文字猜动词。没写 `aim` 就不转向。预览不会把道具从角色身后搬到面前：角色能看见、膝上搁着或被杖尖抵住的道具，必须由 `three_scene_code` 摆在 `facing` 的前方（水平前方 `(sin(facing°), cos(facing°))`，约 0.25～0.55 米）。放到朝向反方向就是屁股后面，禁止。画面左/右相对镜头，不能为了凑画面左右把道具甩到身后。蹲姿膝上的道具要露在膝盖上方或小腿前方，不能放在胯下或两腿之间，否则会被角色自己的腿挡住。已经在脸前方的道具，预览不再把它拉向身体中心。接口没返回 `scene_desc` 时，用当前故事板里该镜的画面描述补上。
 - 交互与生命周期同第一期：轨道旋转/平移/缩放、←/→ 切镜、关闭时完整 dispose。
+  只点标题栏 × 关闭。点周围遮罩，或在画面里按下后把指针拖出弹框再松开，都不关闭。
 
 ## 6. 安全边界（相对第一期决策的调整说明）
 
@@ -183,8 +194,10 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
 ### 9.1 手动控制（参考导演台 `director_stage_editor.js`）
 
 - **主视图拖拽**：机位 gizmo 的相机方块（`userData.dragKind='camera'`）
-  在 `y=eye.y` 水平面拖动改位置、黄色焦点球（`'focus'`，仿导演台）在
-  `y=target.y` 平面拖动改朝向；未命中 gizmo 仍是轨道观察，互不干扰。
+  在 `y=eye.y` 水平面拖动改位置。对焦标记与导演台相同，是面向相机的中空十字
+  （`makeFocusMarkerSprite`，深色描边 + `depthTest: false`，不和道具球体重叠），
+  另有一条虚线连接机位与焦点。十字和更大的不可见拾取球都标 `'focus'`，
+  在 `y=target.y` 平面拖动改朝向。未命中 gizmo 仍是轨道观察，互不干扰。
 - **侧栏「机位控制」**：FOV / 机位高度 / 焦点高度 / 焦点前后 / 焦点左右
   五滑杆 + 11 个预设机位（正面平视/近景/全景、3/4 侧、左右侧、背面、
   仰拍、俯拍、顶摄；预设相对场景包围盒中心计算，移植导演台
@@ -251,12 +264,13 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
   （MeshPhysicalMaterial 同导演台 body 参数，r128 显式 `skinning=true`）→
   归一化（面向 +Z、1.75m、脚底贴地、水平居中）→ 上臂从 T-pose 旋成
   垂臂微外张（与导演台同一目标向量 `(0,-1,±0.07)`）→ 头顶 label。
+  蹲姿弯膝后，蒙皮包围盒仍是站姿盒子，不能用来贴地。站姿脚骨离地的高度就是鞋底厚度，蹲姿把脚骨降回同一高度，鞋底回到 y=0。
 - **回退**：模板未就绪/构建失败回退原程序化人偶（`buildMannequin`），
   预览不阻塞。
 - **dispose 契约**：克隆实例共享模板 geometry（整棵子树打
   `userData.isGlbMannequin` 标记），预览销毁只回收每偶独立的材质/贴图，
   禁止 dispose 共享 geometry。
-- **镜头视角净化**：机位 gizmo（视锥/机位方块/焦点球/机位标签）打
+- **镜头视角净化**：机位 gizmo（视锥/机位方块/对焦十字/视线虚线/机位标签）打
   `userData.isCameraGizmo` 标记，画中画渲染前隐藏、渲染后还原——
   编辑辅助不进镜头画面。
 - **入口预载**：3D 预览弹窗打开会先 `ensureMannequinTemplate`，
@@ -268,17 +282,15 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 
 ### 11.1 问题与决策
 
-效果模式 LLM 直出的 `setCamera` 常把机位写得过近（task 9 真实物化数据
-19 镜全部 0.5~2.4m），竖屏画幅（9:16）水平视场极窄，非特写镜头大量出现
-主体被切（头部/躯干出框），特写焦点普遍打在胸口/腿部。仅靠提示词约束
-不可靠（该批数据即为「无任何取景约束」下的产出），因此**双保险**：
+效果模式 LLM 直出的 `setCamera` 曾经经常过近。早期用景别词
+（特写、近景、中景、全景、远景）和背位说法去改写机位，会把模型已经写好的
+焦点换成固定的身体高度，道具特写也会被拉到人头上。这个改写已经去掉。
 
-1. **提示词**：`THREE_SCENE_CODE_REQUIREMENTS` 增加「景别取景硬规则」
-   （各景别必须完整入画范围 + 距离参考），并修正原正例（1.9m 拍双人
-   驾驶室是坏示范，LLM 在模仿它）；
-2. **确定性守卫**（`services/storyboard_spatial/three_framing.py`，
-   社区/企业通用纯函数，无 IO）：按「景别 → 必须完整入画的身体区间」
-   校验每镜取景，不满足则确定性修复机位。
+1. **提示词**：`THREE_SCENE_CODE_REQUIREMENTS` 告诉模型自己写 `setCamera`。
+   焦点对准这一镜真正要拍的东西，环位相对脸来摆。预览不扫描这些词。
+2. **读取侧**（`services/storyboard_spatial/three_framing.py`）：
+   `repair_code_sequence` 只修站位碰撞。景别区间和环位函数还在，只用于测量，
+   拆分和打开预览都不会拿它们改写机位。
 
 ### 11.2 取景几何界定
 
@@ -289,10 +301,9 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
   （makeActor `{h}` 三端同步：prompt 契约 / 前端沙箱 / 守卫区间按 h 缩放）。
 - **修复距离不写死**：由「区间高度 + 角色水平分布 + fov + 画幅」经视锥
   投影公式反推最小距离。
-- 景别 → 必须完整入画 y 区间（`SHOT_TYPE_FRAMING_BANDS`）：远景/全景
-  (0, 1.80) 全身；中景 (0.45, 1.80) 膝上+头完整；近景 (1.20, 1.80) 胸上+
-  头完整；特写 (1.35, 1.80) 头部完整、身体可出画；未知景别按全身兜底。
-  区间顶 1.80 = 头顶 1.75 + 0.05 余量；名牌是编辑辅助 Sprite，允许裁切。
+- 景别词（特写、近景、中景、全景、远景）不再驱动自动改机位。`setCamera`
+  以模型写出的焦点和距离为准。`SHOT_TYPE_FRAMING_BANDS` 只留下测量函数，
+  读取预览和拆分都不再调用它去改写机位。
 
 ### 11.3 修复算法（`repair_camera_framing`）
 
@@ -301,24 +312,17 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 1. 某**整个角色**区间采样点全部出画 → 焦点水平对准角色质心（局部出画
    不触发，保留原构图）；
 2. 焦点高度对准景别区间中心；
-3. 机位保持高度与水平角度沿视线反方向后退（×1.07 迭代，上限 28m，fov
-   与拍摄角度保持 LLM 原意、只拉远不推近）。修复幂等：修复后的机位再验
-   一次即通过，重复执行零变化。
-
-「必须入画角色」：生成链路用 `characters_present`（id→name 经
-parsed['characters'] 映射）；读取链路用 `character_desc`（顿号分隔名字，
-归一化 + 包含匹配 makeActor 名——归一化剥离「·」等分隔符，真实数据存在
-「哈利波特尔」vs「哈利·波特」的漂移）；完全匹配不上时回退全部 actors 保守
-取景并落 `framing_in_frame_names_unmatched` 诊断。改写 setCamera 参数
-用 `rewrite_set_camera`（镜像前端 `rewriteSetCamera`，只动最后一个
-setCamera 行）；解析 fail-open：非数值参数/畸形代码该镜跳过，绝不抛错。
+`repair_code_sequence` 现在只做站位碰撞修复，不再按景别词改焦点高度，
+也不再按「背影 / 背对」决定是否把机位从背后转到面前。模型写的 `setCamera`
+原样进入预览。`repair_camera_framing` 仍可单独计算某个身体高度区间是否入画，
+但拆分和打开预览都不会用它改写机位。
 
 ### 11.4 挂点（三处）
 
 | 挂点 | 位置 | 画幅来源 | 说明 |
 | --- | --- | --- | --- |
-| 生成落库 | `script_split_engine.step_generate_segment`（实体 ID 改写后） | `workflow_ratio`（generate-from-script 注入 request_config → `_build_segment_context.three_code_aspect`；直连拆分缺省按 9:16 保守） | 段内修复 + 日志；跨段继承首镜用 `previous_three_scene_code` 播种链状态 |
-| 预览兜底 | `get_storyboard_spatial_previews` → `_repair_preview_framing_chain` | `storyboard.workflow_ratio` | 存量数据读取侧修复（**不动库**），改写响应 `three_scene.code` + 追加 `framing_camera_repaired` warning 诊断；跨段链天然连续；用户后续机位编辑保存即渐进落库 |
+| 生成落库 | `script_split_engine.step_generate_segment`（实体 ID 改写后、道具 id 锁定之后） | `workflow_ratio`（generate-from-script 注入 request_config → `_build_segment_context.three_code_aspect`；直连拆分缺省按 9:16 保守） | 段内修复 + 日志；跨段继承首镜用 `previous_three_scene_code` 播种链状态 |
+| 预览兜底 | `get_storyboard_spatial_previews` → `_repair_preview_framing_chain` | `storyboard.workflow_ratio` | 存量数据读取侧只修站位碰撞（**不动库**）。不再按景别追加 `framing_camera_repaired`，也不改写 `setCamera`。用户后续机位编辑保存即渐进落库 |
 | 导演台转换 | `storyboard_conversion._repair_scene_three_framing` | `storyboard.workflow_ratio` | 转换前就地修 scene.prompt_json（不落库），导演台机位同步正确 |
 
 `workflow_ratio` 进 generate-from-script 的 request_config（即 active_key）：
@@ -355,7 +359,7 @@ LLM 直出的 `three_scene_code` 会把两个角色站位写到几乎重合（st
 | --- | --- | --- |
 | 人-人碰撞阈值 | 中心距 < 0.65m | 人偶半宽 0.35m×2=0.70，留 5cm 紧贴余量 |
 | 推开目标 | 0.70m | 肩并肩不穿模 |
-| 人-道具嵌身提示 | < 0.12m | makeProp 渲染为半径 0.16m 球，几乎完全嵌入身体中轴 |
+| 人-道具嵌身提示 | < 0.12m | 按道具中心距。缺省外形是半径 0.16m 球，rod/box 不改变这条距离判断 |
 | 体块（makeStage） | 不参与 | 容器语义（车内/楼梯站位必然嵌在体块里），几何判定必误伤 |
 
 **人-道具不做自动修复**：手持/拿起是合法贴身语义（真实素材魔杖@哈利
@@ -382,9 +386,16 @@ LLM 直出的 `three_scene_code` 会把两个角色站位写到几乎重合（st
 
 ### 12.4 提示词配套
 
-`llm/script_parser.py` `THREE_SCENE_CODE_REQUIREMENTS` 新增第 8 条站位间距
-硬规则：两角色站位水平距离 ≥0.8m（对谈 1.2~2m，严禁 <0.65m）；手持道具放
-身前/身侧 0.3~0.5m 偏移（附数值示例），任何道具坐标不得与站位重合。
+`llm/script_parser.py` `THREE_SCENE_CODE_REQUIREMENTS` 第 8 条站位间距
+硬规则：两角色站位水平距离 ≥0.8m（对谈 1.2~2m，严禁 <0.65m）。手里的道具
+写 `hold` / `hand`，由预览放到掌心，不要再写成脚边 0.3~0.5m 的地面点。
+没写 `hold` 的道具（膝上、桌面、地面）不得与角色站位重合，并放在该角色
+脸朝向的前方。第 9 条写明朝向：水平前方是 `(sin(facing°), cos(facing°))`，
+角色正在看、膝上搁着或杖尖抵住的道具必须在这个方向前方 0.25～0.55 米，
+禁止放到背后。正例里哈利 `facing: 0`（看向 +Z），南瓜在站位点前方约 0.4 米。
+第 10 条是镜头语言：机位 = 景别 × 垂直角度 × 水平环位。环位相对脸，
+0° 在脸的正前方，45° 前侧 3/4 适合讲情节，180° 背位能看见后脑。
+预览不扫描这些词，机位以模型写的 `setCamera` 为准。正例里的 `setCamera` 都落在脸的前方。
 
 ### 12.5 测试与验证
 
@@ -399,3 +410,88 @@ LLM 直出的 `three_scene_code` 会把两个角色站位写到几乎重合（st
   在接口响应，DB 逐字节无写。UI 弹窗角标「提示 3」、画中画人偶明显分开。
 - 已知边界：人-道具手持语义不可判（守卫不自动修）；站位无解挤在 <1.3m
   间隙时保留部分推开并提示人工调整；体块容器语义不做碰撞。
+
+## 13. 3D 空间 → 分镜生图：机位截图构图参考（2026-11-03）
+
+### 13.1 问题与实验依据
+
+用户报告「生图效果不是 3D 参考图的效果」（哈利波特故事板：3D 预览特写对准角色头部，
+生图却是南瓜灯道具特写+人物无头）。对照实验定位根因：
+
+- **E1**（单镜直出，同 prompt 同参考图各 3 次，A 含道具图/B 去道具图）：9/9 构图正确；
+- **E2**（同参考图 + 历史 2x2 宫格 JSON，3 次）：3/3 复现崩坏——格 1 正常，格 2+ 被
+  参考图带偏（道具特写吃掉人物）、格 4 主体全丢。宫格多格拼图对构图服从度随格子
+  序号衰减，是直接根因；
+- three_scene_code 的空间数据（机位/站位）**零进生图链路**（`_compose_image_prompt`
+  只拼 title+scene_desc+perspective+lighting），是结构性缺口。
+
+### 13.2 方案：按镜分流 + 3D 机位截图构图参考
+
+**生图模式**（`storyboard_agent_cli_service._process_one_image_batch_job`）：
+
+- quality 首帧批任务按镜分流：scene 带 `three_scene_code` → 单镜直出
+  （`StoryboardFirstFrameGridService.process_job(skip_scene_ids=...)` 排除，幕级串行
+  状态机一视同仁——单镜提交后 RUNNING/COMPLETED 照常推进）；无 3D → 保持宫格
+  （旧行为）。`QUALITY_GRID_FIRST_FRAME_ENABLED=False` 为整批强制单镜的实验临时态。
+
+**构图参考传递**（文字构图指令与机位截图一起用；截图只进图片参考图）：
+
+- 前端 `web/js/storyboard/three_shot_capture.js`：离屏 WebGL（720px 宽、底色
+  0xeef1f6、灯光与预览弹窗一致、GLB 人偶模板预载）重放 three_scene_code 链到
+  本镜。道具按 `build` 画出的网格渲染，没有外形时退回圆球，都不把世界库参考图贴进场景。按 `setCamera`
+  （读取侧若修过站位碰撞，截图用修复后的代码；机位仍是模型写的 `setCamera`）渲染一帧 → 上传
+  （`/api/upload-agent-image`）→ URL 写回 `prompt_json.three_shot_ref_image`
+  （经 `sceneToPromptPayload` 全量写回，three_scene_code 不丢）；
+- ensure 时机：批量生成（`submitMissingFirstFrameBatch`，仅补缺失）+ 单镜直填生图
+  （`sendDirectImage`）+ 3D 预览之外的任何生图入口都会自动补齐；
+- 服务端 `generate_image` 把该截图插到**图片链路参考图首位**+图例「图1是3D空间构图：
+  本镜机位视角」。**注入在图片链路而非共享的 scene_context**——防止 3D 人偶截图
+  混进视频 multi_reference 参考图。
+- 文字构图指令（`three_composition.py`）只写测量：到焦点的米数、高低、
+  人和道具的画面左右。不写「右前 / 右后」（旧词表把脸前方误写成右后方），
+  不按距离写成特写或中景，不按距离写成在手中或在身旁，
+  也不要求离焦点最近的人物当构图中心。画面描述里的三分线不能把左右改到另一侧。
+  图1的图例要求成图左右跟这张 3D 截图，场景图只提供材质和气氛。
+
+### 13.3 测试
+
+- `tests/services/test_quality_first_frame_three_split.py`：分流集合、process_job
+  skip 排除、_three_shot_ref_item（缺一返回 None）、scene_context 不泄漏（视频防
+  污染回归）、generate_image 首位注入。8/8；
+- 真实链路：scene 107/118 带 3D 截图生图 2 轮，构图与 3D 机位对齐（前景背影/双人
+  中景完整）；图例正确；视频参考负验证通过；
+- 前端端到端（浏览器内动态 import 实测）：截图→上传→写回→three_scene_code 保留。
+  开发中修复 3 个 BUG：state 默认导入、ctx.root 挂载（无 ctx.scene）、GLB 模板预载。
+
+### 13.4 同一场景的空镜底图
+
+场景库照片是一个机位，3D 截图是灰块人偶。两张一起交给生图时，成图会跟着照片走。
+不改已保存的 `three_scene_code`，也不做 360。
+
+人物图批次里，带 `three_scene_code` 且能读到机位和场景照片的镜头，会先出空镜底图。
+同一 `location_id` 按镜序分组，每组最多 4 镜。2 到 4 镜都走一张 2×2 的 `item_type=9`
+（`storyboard_scene_plate_grid`）。整张宫格先落到 `upload/storyboard/temp`。2 或 3 镜时，空位涂成纯黑，切开仍按 4 格命名，占位格不写回。只剩 1 镜才逐张图生图。单张图例不写宫格位置。
+已经记下宫格任务的镜头，即使这一跳只剩不到 4 条待生成，也继续等原来那张宫格，不另开单张。
+场景照片只进一次，
+图例只锁定石材和灯光，不锁定机位。每一格的文字来自该镜 `setCamera`，并按故事板镜序
+重放前面的 `makeStage` / 未握在手里的 `makeProp`：哪面墙在画面左侧、走廊长边是否顺着视线、
+门在不在机位背后。不附 3D 截图，格内不要人。
+
+切图写 `prompt_json.scene_background_plate`，不改 `location.reference_image`，
+也不把格子选成首帧。底图写回之前，这一镜保持待生成。写回之后再生人物图，参考图只留这张底图
+加上角色图和道具图。上游仍在处理或下载时继续等。宫格失败或超过 8 分钟仍无终态时，改逐镜单张底图；单张再失败只失败这一镜。底图失败不切断后面镜头的人物图，后面的镜头不引用前一镜首帧。
+不退回场景库照片加 3D 截图。没有机位或没有场景照片的镜头仍走原来的 3D 截图加场景照片。
+效果模式和均衡模式里，写了 `three_scene_code` 的镜头不挂前一镜依赖，只等自己的底图，参考图不附前一镜成图。没有机位的镜头仍等待并引用前一镜，前一镜带机位时也一样。
+代码在 `services/storyboard_spatial/scene_plate_batch.py` 与 `services/storyboard_agent_cli_service.py` 的人物图规划。重启 Python 后，新的人物图批次才会按这条规则规划。
+
+## 14. 空间回看（2026-11-07）
+
+第一稿不必一次写准身体上的高度。效果模式且开启 3D 导演台时，段生成写出 `three_scene_code` 后先落检查点，下一个调度 tick 只做一次回看。这样一次调度里仍然只有一次模型调用，不会和段生成抢 `WORKER_STEP_TIMEOUT_SECONDS`。
+
+回看不渲染截图。`three_space_review.py` 按链重放 `makeActor` / `moveProp` / `setCamera`，用 `mannequin_landmarks.json` 里的 GLB 实测（站姿、贴地后的蹲姿）换算髋、膝、脚、手、头的世界坐标，连同道具中心到这些点的距离、机位、画面描述一起发回。头是颈切以上蒙皮顶点的中心：这套人偶没有头骨，头颈权重在 `spine005`。模型只返回坐标 JSON。服务端把它写成 `moveActor` / `moveProp` / `setCamera`，外形和 `build` 不动。手里的道具中心在掌心，坐标补丁不移动它。调用失败、补丁为空或无法解析时保留第一稿。
+
+焦点高度跟这一镜真正在拍的实测点走。拍脸或头部就靠近头，拍灯、膝上的道具或其他物体就靠近那件东西。回看不扫描「脸、低头、特写」来改机位，也不套用记过的眼高。拆分提示里不再写站姿约 1.5、蹲姿约 0.9、坐姿约 1.0，也不再给「对准脸、焦点 y=0.75」的蹲姿正例。提示词不再写「蹲姿膝上 y≈0.45」。正例里的 y 只是第一稿。已生成的分镜不会自动改写，要重新拆分才会走过回看。
+
+同一段里，画面信息不同的两镜不要写成同一个机位。眼睛只挪几厘米，或移动不到本镜拍摄距离的两成、焦点仍是同一个点，观众看到的还是同一个画面。要分开就换距离、高度，或站到主体另一侧。只有这一镜明确延续上一镜、没有新的视觉信息时，才沿用那一镜的眼睛和焦点。一镜内部的「镜头固定」只表示不要在这一镜里推拉。回看会写出本镜眼睛、焦点离上一镜多远；如果更早的某一镜比上一镜更近，把那个距离也写上。模型自己决定改不改 `setCamera`，服务端不按景别词改机位。
+
+场景参考图只附在生成 `three_scene_code` 的那一次拆分上，空间回看不附。条件是效果模式、3D 导演台开启、并且当前拆分模型 `supports_vl=1`。图片来自数据库场景的 `reference_image`（没有单图时用 `reference_images` 的第一张），场景名必须出现在本段剧本里，同一地址只附一次，最多两张。更长的场景名优先；短名如果是某个更长已匹配名字的子串就略过。上一镜已经用过的场景不再附图：用上一段最后一镜的 `location_id` 对照已接受场景注册表，同名或同一个 `location_db_id` 都视为没换场。本段正文里点到的新场景才附图。第一段没有上一镜，仍按名字附图。读取本机 `upload` 目录，解析时不传 `user_id`，避免被限制到 `upload/workflow/{用户}`。压缩复用营销 Agent `fetch_image_as_base64` 的口径：`compress_local_image_to_base64`，`SCENE_REF_IMAGE_MAX_PIXELS=250000`、`SCENE_REF_IMAGE_MAX_SIZE_MB=2.0`，超时用 `IMAGE_STYLE_COMPRESS_TIMEOUT`。交给模型的是 `image_url` 的 data URL，不是 localhost 链接。压缩失败、文件不在本机、或模型不支持视觉时保持纯文字，拆分不因此失败。已生成的分镜不会自动改写，要重新拆分并重启 Python 后才会带上场景图。

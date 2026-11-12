@@ -1406,6 +1406,79 @@ def test_plan_image_batch_dependencies_by_sequence_mode(patched_storyboard_cli, 
     assert all(item.get("dependency_scene_id") is None for item in speed)
 
 
+def test_plan_image_batch_three_scene_shots_leave_previous_frame_chain(patched_storyboard_cli, monkeypatch):
+    """有机位的镜头不挂前一镜；后面的无 3D 镜头仍引用它。速度模式仍全无依赖。"""
+    module = patched_storyboard_cli.module
+    scenes = [
+        {
+            "id": 401,
+            "storyboard_id": 22,
+            "sort_order": 1,
+            "title": "A-3d",
+            "prompt_json": {
+                "three_scene_code": "setCamera(0, 1.6, 4)",
+                "source": {"group_id": "A"},
+            },
+        },
+        {
+            "id": 402,
+            "storyboard_id": 22,
+            "sort_order": 2,
+            "title": "A-plain",
+            "prompt_json": {"source": {"group_id": "A"}},
+        },
+        {
+            "id": 403,
+            "storyboard_id": 22,
+            "sort_order": 3,
+            "title": "A-3d-string",
+            "prompt_json": '{"three_scene_code":"setCamera(1, 1.5, 3)","source":{"group_id":"A"}}',
+        },
+        {
+            "id": 405,
+            "storyboard_id": 22,
+            "sort_order": 4,
+            "title": "A-blank-code",
+            "prompt_json": {"three_scene_code": "   ", "source": {"group_id": "A"}},
+        },
+        {
+            "id": 404,
+            "storyboard_id": 22,
+            "sort_order": 5,
+            "title": "B-plain",
+            "prompt_json": {"source": {"group_id": "B"}},
+        },
+    ]
+    monkeypatch.setattr(module.StoryboardSceneModel, "list_by_storyboard", lambda storyboard_id: scenes)
+    service = module.StoryboardAgentCliService(submitter=patched_storyboard_cli.submitter)
+
+    balanced = service._plan_image_batch_items(
+        storyboard_id=22, asset_type="first_frame", sequence_mode="balanced", limit=20,
+    )
+    quality = service._plan_image_batch_items(
+        storyboard_id=22, asset_type="first_frame", sequence_mode="quality", limit=20,
+    )
+    speed = service._plan_image_batch_items(
+        storyboard_id=22, asset_type="first_frame", sequence_mode="speed", limit=20,
+    )
+
+    assert {item["scene_id"]: item.get("dependency_scene_id") for item in balanced} == {
+        401: None,
+        402: 401,
+        403: None,
+        405: 403,
+        404: None,
+    }
+    assert {item["scene_id"]: item.get("dependency_scene_id") for item in quality} == {
+        401: None,
+        402: 401,
+        403: None,
+        405: 403,
+        404: 405,
+    }
+    assert all(item.get("dependency_scene_id") is None for item in speed)
+
+
 def test_process_image_batch_submits_dependent_with_previous_frame_reference(patched_storyboard_cli, monkeypatch):
     module = patched_storyboard_cli.module
 
@@ -1683,6 +1756,9 @@ def test_process_image_batch_fails_stale_running_item(patched_storyboard_cli, mo
 
 def test_quality_first_frame_batch_uses_grid_service(patched_storyboard_cli, monkeypatch):
     module = patched_storyboard_cli.module
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
     calls = []
 
     class FakeGridService:
@@ -1799,6 +1875,8 @@ def _patch_grid_fallback_models(monkeypatch, module, job, items):
 def test_grid_fallback_converts_failed_item_and_submits_single_image(patched_storyboard_cli, monkeypatch):
     """宫格失败(quality) → 复活 PENDING → 单图直出 RUNNING，模型/参考图/精修 prompt 透传。"""
     module = patched_storyboard_cli.module
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
     job, items = _make_grid_fallback_job_items()
     updates = _patch_grid_fallback_models(monkeypatch, module, job, items)
 
@@ -1911,6 +1989,8 @@ def test_grid_fallback_skips_item_with_stale_grid_task_after_submission(patched_
 def test_grid_fallback_disabled_when_flag_off(patched_storyboard_cli, monkeypatch):
     """开关关闭时回到旧行为：宫格失败 item 保持 FAILED，不降级。"""
     module = patched_storyboard_cli.module
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
     monkeypatch.setattr(module.StoryboardFeatureFlags, "GRID_FIRST_FRAME_SINGLE_FALLBACK_ENABLED", False)
     job, items = _make_grid_fallback_job_items()
     _patch_grid_fallback_models(monkeypatch, module, job, items)
@@ -1965,6 +2045,8 @@ def test_grid_fallback_not_triggered_for_balanced_jobs(patched_storyboard_cli, m
 def test_grid_fallback_submit_failure_marks_item_failed(patched_storyboard_cli, monkeypatch):
     """降级单图提交失败：错误码为 grid_fallback_submit_failed，不再二次降级。"""
     module = patched_storyboard_cli.module
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
     job, items = _make_grid_fallback_job_items()
     _patch_grid_fallback_models(monkeypatch, module, job, items)
 
@@ -1998,6 +2080,8 @@ def test_grid_fallback_degrades_to_t2i_when_snapshot_lacks_image_edit(patched_st
     generate_image 以 MODEL_MODE_UNSUPPORTED 拒收，退回到整链级联判死。
     """
     module = patched_storyboard_cli.module
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
     job, items = _make_grid_fallback_job_items()
     job["mode"] = "text_to_image"
     t2i_snapshots = {
@@ -2039,6 +2123,8 @@ def test_grid_fallback_degrades_to_t2i_when_snapshot_lacks_image_edit(patched_st
 def test_grid_fallback_prepares_only_once(patched_storyboard_cli, monkeypatch):
     """已带降级标记的 FAILED item 不会被再次转回 PENDING（每 item 仅降级一次）。"""
     module = patched_storyboard_cli.module
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
     job, items = _make_grid_fallback_job_items()
     items[180]["extra_json"]["degraded_from_grid_to_single"] = True
     updates = _patch_grid_fallback_models(monkeypatch, module, job, items)

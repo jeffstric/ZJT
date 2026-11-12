@@ -159,6 +159,10 @@ magic `4` 全部替换。placeholder 格子（`GridConfig.is_placeholder`）跳�
 - 宫格 `ai_tools` 成功后，`task/grid_image_task.py` 只负责下载整张宫格图、写入 `ai_tools.result_url`，然后分发 pipeline step。`StoryboardGridSplitPipelineDriver` 切图后跳过 placeholder，每个真实格创建 `storyboard_scene_asset(asset_type="first_frame")`，调用 `set_selected(scene_id, "first_frame", asset_id)`，并优先按 `batch_item_id` 回写 batch item；老记录缺少 `batch_item_id` 时回退到 `grid_task_id + scene_id`。
 - 下载后的整张宫格会先通过 `validate_grid_image(local_file_path, grid_size)` 做几何校验。校验失败时不切图、不写回分镜，而是重新提交同一个宫格任务；`item_type=8` 默认最多重试 2 次，仍失败后才把 grid task 和相关 batch item 标记失败。
 
+### item_type=9 分镜空镜底图宫格
+
+`storyboard_scene_plate_grid` 只给同一场景的空镜底图用，最多 2×2。人物图批次在提交带 3D 机位的镜头之前自动提交：同一场景按镜序每 4 镜一张。2 或 3 镜仍走这张 4 宫格，末尾用 `placeholder` 涂成纯黑，切图跳过这些空位。只剩 1 镜才改为逐张图生图。已经记下宫格任务的镜头继续等这张宫格，不因为待生成条数变少而另开单张。整张宫格先落到 `upload/storyboard/temp`（与 item_type=8 同一下载目录），再按 4 格切开。调度器写回时 `output_names` 固定为 4，只把前面的实镜格写入 `upload/storyboard/scene_plate/` 和 `prompt_json.scene_background_plate`，末尾占位格不写回。不更新 `location.reference_image`，也不创建、不选中 `first_frame`。几何校验失败时的重试次数与 item_type=8 相同，校验失败不再自动重交。人物图批次里，上游仍在处理或下载时继续等；宫格失败终态或满 8 分钟仍无终态，则改逐镜单张底图。单张再失败只失败这一镜，不把后面的镜头标成依赖失败。人物生图若读到这张底图，就不再附场景库照片和 3D 截图。
+
 ### item_type=8 asset 与 ai_tool 的 result_url 优先级（防宫格图回显）
 
 宫格拆分场景下，多个 `storyboard_scene_asset`（单格图）共享同一个 `ai_tool`（宫格生图任务）。两张图的 URL 含义不同：

@@ -19,6 +19,8 @@ from config.constant import (
     MediaGenerationMode,
     MediaGenerationSurface,
     MediaGenerationType,
+    SPATIAL_REFERENCE_SOURCE_TYPE,
+    SPATIAL_REFERENCE_USAGE_NOTE,
 )
 from config.unified_config import (
     SceneVideoType,
@@ -45,6 +47,17 @@ from model.storyboard_scene import StoryboardSceneModel, compute_sort_between, i
 from model.storyboard_scene_asset import StoryboardSceneAssetModel
 from model.world import WorldModel
 from model.grid_image_tasks import GridImageTasksModel, GridImageTaskStatus
+from services.storyboard_spatial.three_composition import (
+    build_directive_for_scene,
+)
+from services.storyboard_spatial.scene_plate_batch import (
+    advance_scene_plates,
+    character_image_continues_after_plate_failure,
+)
+from services.storyboard_spatial.scene_plate_prompt import (
+    drop_location_reference_items,
+    scene_plate_url,
+)
 from services.storyboard_reference_prompt_service import (
     append_reference_legend,
     append_single_frame_guard,
@@ -208,6 +221,14 @@ def _to_dict(value: Any) -> Dict[str, Any]:
         else:
             result[key] = val
     return result
+
+
+def _scene_has_three_scene_code(scene: Any) -> bool:
+    """镜头写了 three_scene_code 时，场景一致性由本镜空镜底图负责，不再挂前一镜。"""
+    prompt = _parse_json(_get_field(scene, "prompt_json"), {})
+    if not isinstance(prompt, dict):
+        return False
+    return bool(str(prompt.get("three_scene_code") or "").strip())
 
 
 def _parse_json(value: Any, default: Any = None) -> Any:
@@ -797,6 +818,27 @@ class StoryboardAgentCliService:
             result["warning"] = preference_warning
         return result
 
+    def _three_shot_ref_item(self, prompt_json: Dict[str, Any]) -> Optional[Dict[str, str]]:
+        """scene 有 3D 空间代码且前端已上传机位截图时，返回构图参考图 item。
+
+        截图由前端按 three_scene_code 链式重放到本镜、以 setCamera 机位渲染
+        后上传（upload-agent-image），URL 写回 prompt_json.three_shot_ref_image。
+        缺截图（CLI 直调/前端未就绪）返回 None——不阻塞生图，降级纯文字。
+        """
+        code = str((prompt_json or {}).get("three_scene_code") or "").strip()
+        url = str((prompt_json or {}).get("three_shot_ref_image") or "").strip()
+        if not code or not url:
+            return None
+        return {
+            "type": "3D空间构图",
+            "name": (
+                "本镜机位视角。成图的左右以这张图为准，不要左右对调；"
+                "后面的场景图只提供材质和气氛，不改走廊朝向，也不改人物在画面的哪一侧"
+            ),
+            "url": _public_upload_url(url),
+            "source_type": "three_shot",
+        }
+
     def scene_context(self, scene_id: int, user_id: Optional[int] = None) -> Dict[str, Any]:
         scene, storyboard = self._load_scene_pair(scene_id)
         prompt_json = _parse_json(_get_field(scene, "prompt_json"), {}) or {}
@@ -818,7 +860,35 @@ class StoryboardAgentCliService:
         props = self._resolve_props(prompt_json, world_id, scene=scene)
         selected_assets = self._selected_assets(scene)
 
-        image_prompt = self._compose_image_prompt(scene, storyboard, prompt_json, characters, location, props)
+        # 构图指令（3D 空间真源，2026-11-03）：three_scene_code 链重放出最终
+        # 站位 + 本镜机位，翻译成文字构图指令——生图构图与 3D 空间一致性的
+        # 根因修复（拆分 LLM 的 scene_desc 与 three_scene_code 构图表述互不
+        # 同步，真实素材「文字双手微距 vs 3D 全身站位+怼腿机位 0.9m」）。
+        composition_directive = None
+        three_code = str(prompt_json.get("three_scene_code") or "").strip()
+        if three_code:
+            try:
+                storyboard_id_int = int(_get_field(storyboard, "id") or 0)
+                scene_sort = float(_get_field(scene, "sort_order") or 0)
+                ordered = StoryboardSceneModel.list_by_storyboard(storyboard_id_int) or []
+                chain_codes = []
+                for prior in sorted(
+                    ordered, key=lambda s: float(_get_field(s, "sort_order") or 0)
+                ):
+                    if float(_get_field(prior, "sort_order") or 0) >= scene_sort:
+                        continue
+                    prior_prompt = _parse_json(_get_field(prior, "prompt_json"), {}) or {}
+                    prior_code = str(prior_prompt.get("three_scene_code") or "").strip()
+                    if prior_code:
+                        chain_codes.append(prior_code)
+                composition_directive, _, _ = build_directive_for_scene(three_code, chain_codes)
+            except (TypeError, ValueError):
+                composition_directive = None
+
+        image_prompt = self._compose_image_prompt(
+            scene, storyboard, prompt_json, characters, location, props,
+            composition_directive=composition_directive,
+        )
         video_prompt = video_prompt_raw or image_prompt
         reference_image_items = self._collect_reference_image_items(
             prompt_json,
@@ -895,7 +965,34 @@ class StoryboardAgentCliService:
         world_id = str(storyboard.get("world_id") or "")
         prompt_text = prompt or context["image_prompt"]
         ratio_value = ratio or storyboard.get("workflow_ratio") or "16:9"
-        reference_items = context.get("reference_image_items") or []
+        reference_items = list(context.get("reference_image_items") or [])
+        prompt_json = context.get("prompt_json") or {}
+        # 已有空镜底图时，人物生图只拿这张底图加人设图。
+        # 场景库照片和 3D 人偶截图都不再进入这一次生图。
+        plate_url = scene_plate_url(prompt_json)
+        if plate_url:
+            reference_items = drop_location_reference_items(reference_items)
+            reference_items = [
+                item for item in reference_items
+                if item.get("source_type") != SPATIAL_REFERENCE_SOURCE_TYPE
+            ]
+            reference_items.insert(0, {
+                "type": "场景底图",
+                "name": "本镜空镜。人物和手持道具画在这张底图上。不要改墙、门、走廊朝向，也不要左右对调",
+                "url": _public_upload_url(plate_url),
+                "source_type": "scene_plate",
+            })
+        else:
+            # 3D 机位截图只进图片链路，不进 scene_context（视频 multi_reference 不收这张人偶图）。
+            # 插在参考图首位，图例为「图1是3D空间构图：本镜机位视角」。
+            # 文字构图指令仍由 scene_context 拼进 prompt，和这张图一起用。
+            three_ref = self._three_shot_ref_item(prompt_json)
+            if three_ref:
+                reference_items = [
+                    item for item in reference_items
+                    if item.get("source_type") != SPATIAL_REFERENCE_SOURCE_TYPE
+                ]
+                reference_items.insert(0, three_ref)
         reference_urls = [item["url"] for item in reference_items if item.get("url")]
 
         # 外部 location grid readiness check（Phase 6）：
@@ -2588,6 +2685,33 @@ class StoryboardAgentCliService:
                 )
 
     # ------------------------------------------------------------------
+    # quality 首帧按镜分流：3D 空间镜先等空镜底图，再单镜直出。
+    # 有底图时 generate_image 只用底图，不再附场景库照片和 3D 截图。
+    # ------------------------------------------------------------------
+
+    def _collect_three_scene_ids(self, job: Dict[str, Any]) -> set:
+        """返回本批 storyboard 中 scene 带 three_scene_code（3D 空间）的 id 集合。
+
+        有 3D 的镜不进首帧宫格。人物图批次会先为有机位、有场景照片的镜出空镜底图；
+        底图写回前不调用 generate_image。没有底图时仍携带 3D 截图
+        （prompt_json.three_shot_ref_image）。
+        """
+        storyboard_id = job.get("storyboard_id")
+        if not storyboard_id:
+            return set()
+        try:
+            scenes = StoryboardSceneModel.list_by_storyboard(int(storyboard_id)) or []
+        except (TypeError, ValueError):
+            return set()
+        three_ids: set = set()
+        for scene in scenes:
+            if not _scene_has_three_scene_code(scene):
+                continue
+            three_ids.add(int(scene.get("id") or 0))
+        three_ids.discard(0)
+        return three_ids
+
+    # ------------------------------------------------------------------
     # quality 宫格首帧失败 → 逐场景单图直出降级
     # ------------------------------------------------------------------
 
@@ -2804,20 +2928,33 @@ class StoryboardAgentCliService:
         if asset_type == "video":
             return self._process_one_video_batch_job(job, items)
         if (
-            StoryboardFeatureFlags.QUALITY_GRID_FIRST_FRAME_ENABLED
-            and asset_type == "first_frame"
+            asset_type == "first_frame"
             and self._normalize_sequence_mode(job.get("sequence_mode")) == StoryboardAutoGenerateConstants.SEQUENCE_MODE_QUALITY
         ):
-            # 宫格失败降级：FAILED(宫格码) → PENDING(标记) → 单图直出 RUNNING。
-            # 必须在 quality 分支决策前完成状态翻转，否则 fail_downstream 会级联判死。
-            if self._grid_single_fallback_enabled_for_job(job):
-                self._prepare_grid_fallback_items(job, items)
-                if self._submit_grid_fallback_items(job, items):
-                    # 已有 item 提交单图，重拉最新状态供 quality 分支决策
-                    items = StoryboardImageBatchItemModel.list_by_job(job_id)
-            return StoryboardFirstFrameGridService(
-                counts_updater=self._update_image_batch_job_counts
-            ).process_job(job)
+            if StoryboardFeatureFlags.QUALITY_GRID_FIRST_FRAME_ENABLED:
+                # 宫格失败降级：FAILED(宫格码) → PENDING(标记) → 单图直出 RUNNING。
+                # 必须在 quality 分支决策前完成状态翻转，否则 fail_downstream 会级联判死。
+                if self._grid_single_fallback_enabled_for_job(job):
+                    self._prepare_grid_fallback_items(job, items)
+                    if self._submit_grid_fallback_items(job, items):
+                        # 已有 item 提交单图，重拉最新状态供 quality 分支决策
+                        items = StoryboardImageBatchItemModel.list_by_job(job_id)
+                grid_service = StoryboardFirstFrameGridService(
+                    counts_updater=self._update_image_batch_job_counts
+                )
+                # 镜级分流（2026-11-03）：scene 带 three_scene_code（3D 空间）的镜
+                # 不进首帧宫格——落到下方单镜循环。循环前先等空镜底图；有底图后
+                # generate_image 只用底图。这些镜在规划时也不挂前一镜依赖。
+                # 没有机位或没有场景照片的镜仍用 3D 截图。
+                # （E2：宫格后格构图服从度下降）。无 3D 的镜保持首帧宫格。
+                three_scene_ids = self._collect_three_scene_ids(job)
+                if three_scene_ids:
+                    grid_service.process_job(job, skip_scene_ids=three_scene_ids)
+                    # 不 return：继续走下方单镜循环提交有 3D 的镜；
+                    # 宫格已提交的 item 状态非 PENDING，循环自动跳过。
+                else:
+                    return grid_service.process_job(job)
+            # flag 关闭（E2 实验临时态）：整批单镜直出，直接走下方单镜循环。
 
         by_id = {int(item["id"]): item for item in items}
         submitted_count = 0
@@ -2845,8 +2982,15 @@ class StoryboardAgentCliService:
                 )
                 item["status"] = StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED
 
+        blocked_for_plate = advance_scene_plates(job, items)
         for item in items:
             if int(item.get("status") or 0) != StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING:
+                continue
+            if int(item.get("scene_id") or 0) in blocked_for_plate:
+                logger.info(
+                    "[batch-plate] item=#%s scene=%s 等待空镜底图，本跳不提交人物图",
+                    item.get("id"), item.get("scene_id"),
+                )
                 continue
             item_extra = item.get("extra_json") if isinstance(item.get("extra_json"), dict) else {}
             dependency = by_id.get(int(item.get("dependency_item_id") or 0))
@@ -2864,19 +3008,32 @@ class StoryboardAgentCliService:
                     )
                     continue
                 if dep_status == StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED and int(job.get("stop_on_error") or 0):
-                    logger.info(
-                        "[batch-dep] item=#%s scene=%s dep=#%s dep_status=failed → mark dependency_failed",
-                        item["id"], item["scene_id"], dependency.get("id"),
-                    )
-                    StoryboardImageBatchItemModel.update(
-                        int(item["id"]),
-                        status=StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED,
-                        error_code="dependency_failed",
-                        error_message="previous frame generation failed",
-                    )
-                    item["status"] = StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED
-                    continue
-                reference_url = dependency.get("result_url")
+                    if character_image_continues_after_plate_failure(dependency):
+                        logger.info(
+                            "[batch-dep] item=#%s scene=%s dep=#%s 前一镜空镜底图失败，继续生人物图，不引用前一镜首帧",
+                            item["id"], item["scene_id"], dependency.get("id"),
+                        )
+                    else:
+                        logger.info(
+                            "[batch-dep] item=#%s scene=%s dep=#%s dep_status=failed → mark dependency_failed",
+                            item["id"], item["scene_id"], dependency.get("id"),
+                        )
+                        StoryboardImageBatchItemModel.update(
+                            int(item["id"]),
+                            status=StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED,
+                            error_code="dependency_failed",
+                            error_message="previous frame generation failed",
+                        )
+                        item["status"] = StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED
+                        continue
+                if (
+                    dep_status == StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED
+                    and character_image_continues_after_plate_failure(dependency)
+                ):
+                    reference_url = None
+                    reference_item_id = None
+                else:
+                    reference_url = dependency.get("result_url")
                 reference_item_id = dependency.get("id") if reference_url else None
                 # 关键诊断：依赖已完成，但 result_url 是否真的有值
                 if reference_url:
@@ -2885,7 +3042,7 @@ class StoryboardAgentCliService:
                         item["id"], item["scene_id"], dependency.get("id"), _batch_status_name(dep_status),
                         _url_preview(dependency.get("result_url")), _url_preview(reference_url),
                     )
-                else:
+                elif not character_image_continues_after_plate_failure(dependency):
                     logger.warning(
                         "[batch-dep] item=#%s scene=%s dep=#%s dep_status=%s dep_result_url=None → reference_url=None (依赖完成但无结果URL！)",
                         item["id"], item["scene_id"], dependency.get("id"), _batch_status_name(dep_status),
@@ -3342,10 +3499,14 @@ class StoryboardAgentCliService:
                     project_ids = []
 
             dependency_scene_id = None
-            if sequence_mode == StoryboardAutoGenerateConstants.SEQUENCE_MODE_BALANCED:
-                dependency_scene_id = (previous_by_group.get(group_key) or {}).get("scene_id")
-            elif sequence_mode == StoryboardAutoGenerateConstants.SEQUENCE_MODE_QUALITY:
-                dependency_scene_id = (previous_item or {}).get("scene_id")
+            # 有机位的镜头用本镜空镜底图锁场景，不再等前一镜，也不附前一镜成图。
+            # 无 3D 的镜头仍按模式串：均衡同组，效果整集。有机位镜头仍计入 previous，
+            # 这样排在它后面的无 3D 镜头继续引用它。
+            if not _scene_has_three_scene_code(scene):
+                if sequence_mode == StoryboardAutoGenerateConstants.SEQUENCE_MODE_BALANCED:
+                    dependency_scene_id = (previous_by_group.get(group_key) or {}).get("scene_id")
+                elif sequence_mode == StoryboardAutoGenerateConstants.SEQUENCE_MODE_QUALITY:
+                    dependency_scene_id = (previous_item or {}).get("scene_id")
 
             item = {
                 "scene_id": scene_id,
@@ -4429,6 +4590,7 @@ class StoryboardAgentCliService:
         characters: Sequence[Dict[str, Any]],
         location: Optional[Dict[str, Any]],
         props: Sequence[Dict[str, Any]],
+        composition_directive: Optional[str] = None,
     ) -> str:
         # 提示词只保留「画面本身需要呈现」的文本信息：
         #   画风(style) + 构图(composition_preference) + 画面描述(scene_desc)
@@ -4448,6 +4610,10 @@ class StoryboardAgentCliService:
         if title:
             parts.insert(0, title)
         prompt_text = "\n".join(str(part).strip() for part in parts if str(part or "").strip())
+        if composition_directive:
+            # 构图指令放最前，只补充机位距离和画面左右。
+            # 不指定画面主体：物体特写不必因此改成人物的脸和身体。
+            prompt_text = composition_directive + "\n" + prompt_text
         return append_storyboard_visual_suffix(
             prompt_text,
             style=_get_field(storyboard, "style"),

@@ -6,10 +6,12 @@
  *   空间关系保持的后续镜基于上一镜增量调整（moveActor 人物运动等），
  *   每镜必须 setCamera(...) 确定镜头位置；
  * - 本模块把序列内 startScene 到当前镜的代码按顺序在沙箱内重放执行，
- *   得到该镜的完整空间状态后渲染，并提供「镜头视角」画中画取景器；
+ *   得到该镜的完整空间状态后渲染。切镜时主视图对准本镜 setCamera，
+ *   看到的就是这一镜的构图；拖动或滚轮后才回到自由观察。右下角画中画
+ *   仍是本镜机位。
  *   人偶使用工作流导演台同款 male_base_mesh.glb 蒙皮人台（加载与构建
  *   见 spatial_mannequin_glb.js，失败回退程序化人偶）；
- * - 机位可编辑（手动：主视图拖拽机位方块/焦点球 + 侧栏滑杆/预设；
+ * - 机位可编辑（手动：主视图拖拽机位方块/对焦十字 + 侧栏滑杆/预设；
  *   对话：弹窗底部输入条走 /scene/{id}/camera-chat 单轮 LLM 参数提取）。
  *   所有修改统一经 rewriteSetCamera 写回本镜 three_scene_code 的 setCamera
  *   行并保存（three.js 代码是机位唯一真源，纯函数见 spatial_camera_edit.js）；
@@ -82,8 +84,8 @@ export function hasSpatialLayout(scene) {
     return !!(typeof prompt.spatial_layout === 'object' && prompt.spatial_layout);
 }
 
-async function fetchSpatialPreviews(storyboardId) {
-    if (previewCache && previewCache.storyboardId === storyboardId) {
+export async function fetchSpatialPreviews(storyboardId) {
+    if (previewCache && String(previewCache.storyboardId) === String(storyboardId)) {
         return previewCache.previews;
     }
     let result;
@@ -101,8 +103,25 @@ async function fetchSpatialPreviews(storyboardId) {
     if (!Array.isArray(previews)) {
         throw new Error('获取空间预览数据失败');
     }
-    previewCache = { storyboardId, previews };
+    fillPreviewSceneDesc(previews);
+    previewCache = { storyboardId: String(storyboardId), previews };
     return previews;
+}
+
+/** 接口没带 scene_desc 时，用当前故事板里该镜的画面描述补上。预览不从这段文字猜握持或机位。 */
+function fillPreviewSceneDesc(previews) {
+    const scenes = (state && state.scenes) || [];
+    const byId = new Map(scenes.map((scene) => [String(scene && scene.id), scene]));
+    for (const preview of previews) {
+        if (!preview || preview.scene_desc) continue;
+        const scene = byId.get(String(preview.scene_id));
+        if (!scene) continue;
+        const prompt = scene.promptJson || {};
+        const full = scene._fullPrompt || {};
+        const info = scene.sceneInfo || {};
+        const text = prompt.scene_desc || full.scene_desc || info.sceneDesc || '';
+        if (text) preview.scene_desc = String(text);
+    }
 }
 
 /** 前端手动更新过 spatial 数据后可调用，使下次打开重新拉取。 */
@@ -137,6 +156,90 @@ export function loadThree() {
 // ============ 公共构件（Canvas 纹理标签 / 旧 JSON 路径复用） ============
 
 /** Canvas 文字标签（Sprite）。文字绘制在 canvas 纹理上，不经 innerHTML。 */
+/** 道具外形只认模型写出的 shape，不按名字猜。缺省或无法识别时退回圆球。 */
+const PROP_SHAPES = new Set(['sphere', 'rod', 'box']);
+
+function normalizePropShape(shape) {
+    const key = String(shape || '').trim().toLowerCase();
+    return PROP_SHAPES.has(key) ? key : '';
+}
+
+function normalizePropDir(dir) {
+    const key = String(dir || 'y').trim().toLowerCase();
+    return key === 'x' || key === 'z' ? key : 'y';
+}
+
+/** 细柱默认沿 Y。dir x/z 把它放倒，尺寸仍由渲染器固定。仅用于没有 build 的旧代码。 */
+function applyRodDir(mesh, dir) {
+    if (dir === 'x') mesh.rotation.z = Math.PI / 2;
+    else if (dir === 'z') mesh.rotation.x = Math.PI / 2;
+}
+
+const PROP_BUILD_MAX = 0.8;
+const PROP_BUILD_MIN = 0.02;
+
+function disposeObjectTree(object) {
+    object.traverse((node) => {
+        if (node.geometry) node.geometry.dispose();
+        const materials = Array.isArray(node.material) ? node.material : [node.material];
+        for (const material of materials) {
+            if (!material) continue;
+            if (material.map) material.map.dispose();
+            material.dispose();
+        }
+    });
+}
+
+/** 记下道具最长边，供尖端贴到另一件道具时量长度。没有 Box3 的测试桩跳过。 */
+function rememberPropSpan(THREE, group) {
+    if (!THREE || typeof THREE.Box3 !== 'function' || typeof group.updateMatrixWorld !== 'function') return;
+    group.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(group);
+    if (!box || (typeof box.isEmpty === 'function' && box.isEmpty())) return;
+    const size = new THREE.Vector3();
+    box.getSize(size);
+    const span = Math.max(size.x, size.y, size.z);
+    if (span > 0) group.userData.span = span;
+}
+
+/** 把 build 出来的网格收回到 holder 原点，并限制最大边长在 2cm～80cm。 */
+function fitPropHolder(THREE, holder) {
+    holder.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(holder);
+    if (box.isEmpty()) return false;
+    const center = new THREE.Vector3();
+    box.getCenter(center);
+    const localCenter = holder.worldToLocal(center.clone());
+    for (const child of holder.children) child.position.sub(localCenter);
+    holder.position.set(0, 0, 0);
+    holder.rotation.set(0, 0, 0);
+    holder.updateMatrixWorld(true);
+    const fitted = new THREE.Box3().setFromObject(holder);
+    const size = new THREE.Vector3();
+    fitted.getSize(size);
+    const maxDim = Math.max(size.x, size.y, size.z);
+    if (!(maxDim > 0)) return false;
+    if (maxDim > PROP_BUILD_MAX) holder.scale.multiplyScalar(PROP_BUILD_MAX / maxDim);
+    else if (maxDim < PROP_BUILD_MIN) holder.scale.multiplyScalar(PROP_BUILD_MIN / maxDim);
+    return true;
+}
+
+/** 道具占位网格。sphere 半径 0.16m；rod 半径 2cm、长 42cm；box 0.22×0.16×0.18m。 */
+function createPropMarker(THREE, shape, color, opacity) {
+    const transparent = opacity != null && opacity < 1;
+    const material = new THREE.MeshLambertMaterial({
+        color,
+        transparent,
+        opacity: transparent ? opacity : 1,
+    });
+    const key = normalizePropShape(shape) || 'sphere';
+    let geometry;
+    if (key === 'rod') geometry = new THREE.CylinderGeometry(0.02, 0.018, 0.42, 12);
+    else if (key === 'box') geometry = new THREE.BoxGeometry(0.22, 0.16, 0.18);
+    else geometry = new THREE.SphereGeometry(0.16, 18, 14);
+    return new THREE.Mesh(geometry, material);
+}
+
 function makeLabel(THREE, text, { color = '#1f2937', bg = 'rgba(255,255,255,0.92)' } = {}) {
     const canvas = document.createElement('canvas');
     const fontSize = 44;
@@ -169,6 +272,67 @@ function makeLabel(THREE, text, { color = '#1f2937', bg = 'rgba(255,255,255,0.92
     return sprite;
 }
 
+/** 对焦十字。中空圆环 + 十字，Sprite 自动面向观察相机（与导演台 makeFocusMarkerSprite 同形）。
+ * 先画深色描边再画白线，材质色 0xfbbf24 只染白线，避免和橙色道具糊成一团。
+ * depthTest 关闭，准星始终画在道具前面。 */
+function makeFocusMarkerSprite(THREE) {
+    const S = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = S;
+    canvas.height = S;
+    const ctx = canvas.getContext('2d');
+    const arms = [
+        [S / 2, S / 2 - 60, S / 2, S / 2 - 16],
+        [S / 2, S / 2 + 16, S / 2, S / 2 + 60],
+        [S / 2 - 60, S / 2, S / 2 - 16, S / 2],
+        [S / 2 + 16, S / 2, S / 2 + 60, S / 2],
+    ];
+    const strokePath = (draw, width, color) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        draw();
+        ctx.stroke();
+    };
+    strokePath(() => ctx.arc(S / 2, S / 2, 40, 0, Math.PI * 2), 16, '#111827');
+    arms.forEach((seg) => {
+        strokePath(() => {
+            ctx.moveTo(seg[0], seg[1]);
+            ctx.lineTo(seg[2], seg[3]);
+        }, 13, '#111827');
+    });
+    strokePath(() => ctx.arc(S / 2, S / 2, 40, 0, Math.PI * 2), 8, '#ffffff');
+    arms.forEach((seg) => {
+        strokePath(() => {
+            ctx.moveTo(seg[0], seg[1]);
+            ctx.lineTo(seg[2], seg[3]);
+        }, 6, '#ffffff');
+    });
+    ctx.fillStyle = '#111827';
+    ctx.beginPath();
+    ctx.arc(S / 2, S / 2, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(S / 2, S / 2, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.needsUpdate = true;
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: texture,
+        transparent: true,
+        depthTest: false,
+        color: 0xfbbf24,
+    }));
+    sprite.scale.set(0.28, 0.28, 1);
+    sprite.renderOrder = 998;
+    sprite.userData.isFocusMarker = true;
+    sprite.userData.dragKind = 'focus';
+    return sprite;
+}
+
 // ============ 代码重放沙箱（three_scene_code 方案核心） ============
 
 /**
@@ -176,7 +340,7 @@ function makeLabel(THREE, text, { color = '#1f2937', bg = 'rgba(255,255,255,0.92
  * 模板需先经 ensureMannequinTemplate 预载），未就绪/构建失败回退
  * 程序化人偶。两者同为静态站姿、面向 +Z（facing 度）、脚底 y=0。
  */
-function buildPreviewMannequin(THREE, color, name, facing) {
+function buildPreviewMannequin(THREE, color, name, facing, pose) {
     const template = getReadyMannequinTemplate();
     if (template) {
         try {
@@ -184,6 +348,7 @@ function buildPreviewMannequin(THREE, color, name, facing) {
                 color,
                 name,
                 facing,
+                pose: resolvePose(pose).bend ? 'crouch' : '',
                 makeLabel: (text) => makeLabel(THREE, text),
             });
         } catch (error) {
@@ -361,7 +526,7 @@ function buildMannequin(THREE, color, name, facing) {
 
 
 /** 故事板画幅宽高比（跟随 workflowRatio，9:16 竖屏故事板不能按 16:9 取景）。 */
-function previewAspect() {
+export function previewAspect() {
     return aspectFromRatio(state.workflowRatio, 16 / 9);
 }
 
@@ -377,6 +542,7 @@ function createReplayContext(THREE, aspect) {
         THREE,
         root: new THREE.Group(),
         actors: {},
+        actorPoses: {},
         props: {},
         stage: {},
         shotCamera: new THREE.PerspectiveCamera(50, ar, 0.05, 200),
@@ -384,6 +550,7 @@ function createReplayContext(THREE, aspect) {
         sceneLabel: '',
         actorColorIndex: 0,
         replayErrors: [],
+        propShapeNotes: [],
     };
 
     const disposeChildren = (object) => {
@@ -407,15 +574,31 @@ function createReplayContext(THREE, aspect) {
         return entry;
     };
 
+    // 有 id 时只用 id 登记，避免两件同名道具互相覆盖。旧代码没有 id，仍用显示名。
+    const propKey = (name, options) => {
+        const id = options && options.id != null ? String(options.id).trim() : '';
+        return id || String(name);
+    };
+
+    function applyPose(group, pose) {
+        const stance = resolvePose(pose);
+        // GLB 人偶已在构建时按骨骼弯膝，不再整体压扁。程序化回退人偶用比例近似。
+        if (!group.userData.isGlbMannequin) {
+            group.scale.set(stance.scaleXZ, stance.scaleY, stance.scaleXZ);
+        }
+    }
+
     const helpers = {
         startScene(label = '') {
             disposeChildren(ctx.root);
             // 原地清空注册表：沙箱参数绑定的是对象引用，重赋值会破坏后续 actors.X 读取
             for (const key of Object.keys(ctx.actors)) delete ctx.actors[key];
+            for (const key of Object.keys(ctx.actorPoses)) delete ctx.actorPoses[key];
             for (const key of Object.keys(ctx.props)) delete ctx.props[key];
             for (const key of Object.keys(ctx.stage)) delete ctx.stage[key];
             ctx.sceneLabel = String(label || '');
             ctx.actorColorIndex = 0;
+            ctx.propShapeNotes.length = 0;
             const grid = new THREE.GridHelper(12, 24, 0xcbd5e1, 0xe5eaf1);
             ctx.root.add(grid);
         },
@@ -439,41 +622,93 @@ function createReplayContext(THREE, aspect) {
             const color = Number(options.color != null
                 ? options.color
                 : ACTOR_PALETTE[ctx.actorColorIndex++ % ACTOR_PALETTE.length]);
-            const group = buildPreviewMannequin(THREE, color, String(name), Number(options.facing) || 0);
+            const group = buildPreviewMannequin(THREE, color, String(name), Number(options.facing) || 0, options.pose);
             group.position.set(x, 0, z);
+            applyPose(group, options.pose);
             ctx.root.add(group);
             ctx.actors[name] = group;
+            ctx.actorPoses[name] = options.pose || '';
             return group;
         },
         makeProp(name, x = 0, z = 0, options = {}) {
             const group = new THREE.Group();
             const y = Number(options.y != null ? options.y : 0.3);
-            const mesh = new THREE.Mesh(
-                new THREE.SphereGeometry(0.16, 18, 14),
-                new THREE.MeshLambertMaterial({ color: COLORS.prop }),
-            );
-            mesh.position.y = y;
-            const label = makeLabel(THREE, String(name), { color: '#0f6b4f' });
-            label.position.y = y + 0.38;
-            group.add(mesh, label);
+            const holder = new THREE.Group();
+            let built = false;
+            if (typeof options.build === 'function') {
+                try {
+                    options.build(holder);
+                    built = fitPropHolder(THREE, holder);
+                    if (!built) {
+                        disposeObjectTree(holder);
+                        holder.clear();
+                        ctx.propShapeNotes.push(`道具「${name}」外形代码没有生成网格，按圆球显示`);
+                    }
+                } catch (error) {
+                    disposeObjectTree(holder);
+                    holder.clear();
+                    holder.scale.set(1, 1, 1);
+                    ctx.propShapeNotes.push(`道具「${name}」外形代码执行失败，按圆球显示`);
+                }
+            }
+            if (!built) {
+                const shape = normalizePropShape(options.shape);
+                if (shape) {
+                    const mesh = createPropMarker(THREE, shape, COLORS.prop);
+                    if (shape === 'rod') applyRodDir(mesh, normalizePropDir(options.dir));
+                    holder.add(mesh);
+                } else {
+                    if (options.shape != null && String(options.shape).trim() !== '') {
+                        ctx.propShapeNotes.push(`道具「${name}」外形 ${String(options.shape).trim().toLowerCase()} 无法识别，按圆球显示。请用 build 函数写 three.js 网格`);
+                    } else if (typeof options.build !== 'function') {
+                        ctx.propShapeNotes.push(`道具「${name}」未提供外形，按圆球显示。请在 makeProp 里用 build 函数写 three.js 网格`);
+                    }
+                    holder.add(createPropMarker(THREE, 'sphere', COLORS.prop));
+                }
+            }
+            holder.position.y = y;
+            const propName = String(name);
+            const key = propKey(name, options);
+            holder.traverse((node) => { node.userData.propName = propName; });
+            group.add(holder);
             group.position.set(x, 0, z);
+            group.userData.propName = propName;
+            group.userData.propId = key;
+            if (options.hold != null && String(options.hold).trim()) {
+                assignHold(group, options.hold, options.hand);
+            }
+            if (options.aim != null) group.userData.aimProp = String(options.aim).trim();
             ctx.root.add(group);
-            ctx.props[name] = group;
+            ctx.props[key] = group;
+            rememberPropSpan(THREE, group);
             return group;
         },
         moveActor(name, x, z, options = {}) {
             const group = requireEntry(ctx.actors, name, 'moveActor');
             group.position.set(Number(x), 0, Number(z));
             if (options.facing != null) group.rotation.y = Number(options.facing) * Math.PI / 180;
+            if (options.pose != null) {
+                applyPose(group, options.pose);
+                ctx.actorPoses[name] = options.pose;
+            } else {
+                applyPose(group, ctx.actorPoses[name]);
+            }
             return group;
         },
         moveProp(name, x, z, options = {}) {
-            const group = requireEntry(ctx.props, name, 'moveProp');
+            const group = requireEntry(ctx.props, propKey(name, options), 'moveProp');
             group.position.set(Number(x), 0, Number(z));
             if (options.y != null) {
                 const mesh = group.children[0];
                 if (mesh) mesh.position.y = Number(options.y);
             }
+            // 没再写 hold 就是放下或改放到坐标点。仍握着时调用方要带上 hold。
+            if (options.hold != null && String(options.hold).trim()) {
+                assignHold(group, options.hold, options.hand);
+            } else {
+                clearHold(group);
+            }
+            if (options.aim != null) group.userData.aimProp = String(options.aim).trim();
             return group;
         },
         setCamera(ex, ey, ez, tx, ty, tz, fov = 50) {
@@ -515,8 +750,227 @@ function runThreeCode(THREE, ctx, helpers, code, shotLabel) {
 }
 
 /** 判定预览载荷是否为 three.js 代码方案。 */
-function isCodePreview(preview) {
+export function isCodePreview(preview) {
     return !!(preview && preview.three_scene && preview.three_scene.kind === 'three_code');
+}
+
+function normalizeHand(value) {
+    const text = String(value || '').trim().toLowerCase();
+    if (text === 'left' || text === 'l' || text === '左' || text === '左手') return 'left';
+    return 'right';
+}
+
+/**
+ * pose 以模型写的身体高度比例为准：1 站立，约 0.62 弯膝，约 0.55 坐下。
+ * 旧代码里的蹲/坐仍换算成同样的比例，避免已有镜头突然站起来。
+ */
+export function resolvePose(pose) {
+    const text = String(pose == null ? '' : pose).trim();
+    const numeric = Number(text);
+    if (text !== '' && Number.isFinite(numeric)) {
+        const scaleY = Math.min(1.2, Math.max(0.4, numeric));
+        return {
+            scaleY,
+            scaleXZ: scaleY < 0.9 ? (scaleY <= 0.58 ? 1.18 : 1.15) : 1,
+            bend: scaleY <= 0.7 && scaleY > 0.58,
+        };
+    }
+    const key = text.toLowerCase();
+    if (key === '蹲' || key === '蹲姿' || key === 'crouch') {
+        return { scaleY: 0.62, scaleXZ: 1.15, bend: true };
+    }
+    if (key === '坐' || key === '坐姿' || key === 'sit') {
+        return { scaleY: 0.55, scaleXZ: 1.18, bend: false };
+    }
+    return { scaleY: 1, scaleXZ: 1, bend: false };
+}
+
+function assignHold(group, actorName, hand) {
+    group.userData.holdActor = String(actorName || '').trim();
+    group.userData.hand = normalizeHand(hand);
+    group.userData.holdFromCode = true;
+}
+
+function clearHold(group) {
+    group.userData.holdActor = '';
+    group.userData.hand = '';
+    group.userData.holdFromCode = false;
+    group.userData.aimProp = '';
+}
+
+const AIM_DEFAULT_LENGTH = 0.36;
+const AIM_DEFAULT_RADIUS = 0.12;
+const AIM_SURFACE_GAP = 0.01;
+
+/**
+ * 没有手骨时的掌心回退点，人偶局部坐标：+X 是角色左侧，+Z 是前方，脚底 y=0。
+ * GLB 人偶会改用实测的手骨位置。高度跟 pose 的身体比例走。
+ */
+function fallbackHandLocal(pose, hand) {
+    const side = hand === 'left' ? 1 : -1;
+    const stance = resolvePose(pose);
+    if (stance.bend) return { x: side * 0.16, y: 0.78, z: 0.36 };
+    if (stance.scaleY <= 0.58) return { x: side * 0.2, y: 0.85, z: 0.28 };
+    return { x: side * 0.24, y: 0.98, z: 0.16 };
+}
+
+/** 人偶局部点转到世界。rotation.y 是 facing：0 朝 +Z，正角逆时针。 */
+function localToWorld(actor, local) {
+    const yaw = Number(actor.rotation && actor.rotation.y) || 0;
+    const c = Math.cos(yaw);
+    const s = Math.sin(yaw);
+    return {
+        x: actor.position.x + local.x * c + local.z * s,
+        y: actor.position.y + local.y,
+        z: actor.position.z - local.x * s + local.z * c,
+    };
+}
+
+/**
+ * 代码里写了 hold 的道具放到该角色掌心。画面文字里的「握着」不会自动交到手上。
+ * 代码里的 y 是离地高度，留着会把道具举到手腕上方，所以交到手里时清掉。
+ */
+export function placeHeldProps(ctx) {
+    for (const group of Object.values(ctx.props || {})) {
+        const actorName = group.userData && group.userData.holdActor;
+        if (!actorName) continue;
+        const actor = (ctx.actors || {})[actorName];
+        if (!actor) continue;
+        const hand = group.userData.hand === 'left' ? 'left' : 'right';
+        if (typeof actor.userData.swingHoldArm === 'function') {
+            try {
+                actor.userData.swingHoldArm(hand);
+            } catch (error) {
+                // 手骨摆不动时仍用回退掌心点，避免整段重放失败。
+            }
+        }
+        const measured = actor.userData.handLocal && actor.userData.handLocal[hand];
+        const pose = (ctx.actorPoses || {})[actorName] || '';
+        const palm = measured || fallbackHandLocal(pose, hand);
+        // 杖心略偏到掌心前方，杆身沿角色前方。局部 +Z 是角色前方。
+        const pos = localToWorld(actor, { x: palm.x, y: palm.y - 0.05, z: palm.z + 0.08 });
+        group.position.set(pos.x, pos.y, pos.z);
+        if (group.rotation) group.rotation.y = Number(actor.rotation && actor.rotation.y) || 0;
+        const holder = group.children && group.children[0];
+        if (holder && holder.position) holder.position.y = 0;
+    }
+}
+
+function propVisualCenter(group) {
+    const holder = group.children && group.children[0];
+    const lift = holder && holder.position ? Number(holder.position.y) || 0 : 0;
+    return {
+        x: group.position.x,
+        y: group.position.y + lift,
+        z: group.position.z,
+    };
+}
+
+/** 把局部 +Z 转到 dir。与 three.js Quaternion.setFromUnitVectors((0,0,1), dir) 相同。 */
+function quaternionFromLocalZ(dir) {
+    const vx = dir.x;
+    const vy = dir.y;
+    const vz = dir.z;
+    let qx = -vy;
+    let qy = vx;
+    let qz = 0;
+    let qw = 1 + vz;
+    if (qw < 1e-6) {
+        qx = 1;
+        qy = 0;
+        qz = 0;
+        qw = 0;
+    }
+    const len = Math.hypot(qx, qy, qz, qw) || 1;
+    return { x: qx / len, y: qy / len, z: qz / len, w: qw / len };
+}
+
+function writeQuaternion(group, q) {
+    if (group.quaternion && typeof group.quaternion.set === 'function') {
+        group.quaternion.set(q.x, q.y, q.z, q.w);
+        return;
+    }
+    group.quaternion = q;
+}
+
+/**
+ * 手持道具的尖端贴到 aimProp 表面，杆身沿「手 → 那件道具」。
+ * 局部 +Z 是杆的长轴（圆柱 rotation.x = PI/2 之后）。尖端取朝向目标的那一头。
+ */
+export function aimHeldProps(ctx) {
+    const props = Object.values(ctx.props || {});
+    for (const group of props) {
+        const targetName = group.userData && group.userData.aimProp;
+        if (!targetName) continue;
+        const target = props.find((item) => item !== group && (
+            (item.userData.propId || '') === targetName || (item.userData.propName || '') === targetName
+        ));
+        if (!target) continue;
+        const hand = {
+            x: group.position.x,
+            y: group.position.y,
+            z: group.position.z,
+        };
+        const center = propVisualCenter(target);
+        let dx = center.x - hand.x;
+        let dy = center.y - hand.y;
+        let dz = center.z - hand.z;
+        const dist = Math.hypot(dx, dy, dz);
+        if (!(dist > 1e-4)) continue;
+        dx /= dist;
+        dy /= dist;
+        dz /= dist;
+        const radius = Math.max((Number(target.userData.span) || AIM_DEFAULT_RADIUS * 2) / 2, 0.02);
+        const length = Math.max(Number(group.userData.span) || AIM_DEFAULT_LENGTH, 0.08);
+        const surfaceDist = Math.max(dist - radius - AIM_SURFACE_GAP, 0.05);
+        const half = length / 2;
+        const tip = {
+            x: hand.x + dx * surfaceDist,
+            y: hand.y + dy * surfaceDist,
+            z: hand.z + dz * surfaceDist,
+        };
+        group.position.set(tip.x - dx * half, tip.y - dy * half, tip.z - dz * half);
+        const holder = group.children && group.children[0];
+        if (holder && holder.position) holder.position.y = 0;
+        writeQuaternion(group, quaternionFromLocalZ({ x: dx, y: dy, z: dz }));
+    }
+}
+
+/**
+ * 角色 0.5 米内、没交到手里的道具，如果已经钻到身体前方 0.34 米以内，就推到小腿前方。
+ * 不看蹲、坐或任何姿态词。已经在脸前方的道具留在原处，不再拉向身体中心。
+ * 手里的道具不走这里，改由 placeHeldProps 放到掌心。
+ */
+function liftHandheldProps(ctx) {
+    const MIN_FRONT = 0.34;
+    for (const group of Object.values(ctx.props || {})) {
+        if (group.userData && group.userData.holdActor) continue;
+        let nearest = null;
+        let nearestD = Infinity;
+        for (const [name, actor] of Object.entries(ctx.actors || {})) {
+            const d = Math.hypot(group.position.x - actor.position.x, group.position.z - actor.position.z);
+            if (d < nearestD) {
+                nearestD = d;
+                nearest = { name, actor };
+            }
+        }
+        if (!nearest || nearestD > 0.5) continue;
+        const actor = nearest.actor;
+        const yaw = Number(actor.rotation && actor.rotation.y) || 0;
+        const forwardX = Math.sin(yaw);
+        const forwardZ = Math.cos(yaw);
+        const dx = group.position.x - actor.position.x;
+        const dz = group.position.z - actor.position.z;
+        const front = dx * forwardX + dz * forwardZ;
+        if (front >= MIN_FRONT) continue;
+        const rightX = -Math.cos(yaw);
+        const rightZ = Math.sin(yaw);
+        let lateral = dx * rightX + dz * rightZ;
+        if (lateral > 0.12) lateral = 0.12;
+        if (lateral < -0.12) lateral = -0.12;
+        group.position.x = actor.position.x + forwardX * MIN_FRONT + rightX * lateral;
+        group.position.z = actor.position.z + forwardZ * MIN_FRONT + rightZ * lateral;
+    }
 }
 
 /**
@@ -524,7 +978,7 @@ function isCodePreview(preview) {
  * 存量 JSON 镜头（无代码）是链边界：从边界后第一镜开始重放。
  * 返回 {ctx, chainStart, chainLength}。
  */
-function replayToIndex(THREE, previews, index) {
+export function replayToIndex(THREE, previews, index) {
     let i = index;
     while (
         i >= 0
@@ -541,6 +995,9 @@ function replayToIndex(THREE, previews, index) {
         runThreeCode(THREE, ctx, helpers, previews[j].three_scene.code, previews[j].title || `#${j + 1}`);
         chainLength++;
     }
+    liftHandheldProps(ctx);
+    placeHeldProps(ctx);
+    aimHeldProps(ctx);
     // 代码直接操作 camera.position/lookAt（未走 setCamera）时机位兜底：
     // 用相机朝向前方固定距离点作为 target，供机位视锥展示。
     if (!ctx.cameraInfo) {
@@ -557,12 +1014,31 @@ function replayToIndex(THREE, previews, index) {
     return { ctx, chainStart: start, chainLength };
 }
 
-/** 机位视锥 + 朝向箭头（代码方案：米制坐标，直接使用）。
+/**
+ * 把 setCamera 的 eye/target 换成主视图轨道参数。
+ * 位置公式与 _animate 互为反算：y 用 cos(phi)，水平用 sin(phi) 与 theta。
+ */
+export function orbitPoseFromCamera(eye, target) {
+    const dx = Number(eye.x) - Number(target.x);
+    const dy = Number(eye.y) - Number(target.y);
+    const dz = Number(eye.z) - Number(target.z);
+    const radius = Math.hypot(dx, dy, dz);
+    if (!(radius > 1e-4)) {
+        return { theta: 0, phi: 1.05, radius: 3.5 };
+    }
+    return {
+        theta: Math.atan2(dx, dz),
+        phi: Math.acos(Math.min(1, Math.max(-1, dy / radius))),
+        radius,
+    };
+}
+
+/** 机位视锥（代码方案：米制坐标，直接使用）。
  * aspect 为本镜取景宽高比（跟随故事板画幅）；
- * 机位方块 userData.dragKind='camera'、焦点球 'focus'，主视图可直接拖拽编辑。 */
-function makeCameraGizmoFromInfo(THREE, cameraInfo, aspect = 16 / 9) {
+ * 机位方块 userData.dragKind='camera'、对焦十字与隐形拾取球 'focus'，主视图可直接拖拽编辑。 */
+export function makeCameraGizmoFromInfo(THREE, cameraInfo, aspect = 16 / 9) {
     const group = new THREE.Group();
-    // 标记机位 gizmo：镜头视角（画中画）渲染时隐藏——焦点球/机位方块/视锥线
+    // 标记机位 gizmo：镜头视角（画中画）渲染时隐藏——对焦十字/机位方块/视锥线/视线
     // 属于编辑辅助，混进镜头画面会误导用户（快照渲染走独立重放，天然无 gizmo）
     group.userData.isCameraGizmo = true;
     const { eye, target } = cameraInfo;
@@ -604,14 +1080,31 @@ function makeCameraGizmoFromInfo(THREE, cameraInfo, aspect = 16 / 9) {
     camBody.userData.dragKind = 'camera';
     group.add(camBody);
 
-    // 焦点球（对焦中心，黄色，可直接拖拽改变朝向；仿导演台）
-    const focusBall = new THREE.Mesh(
-        new THREE.SphereGeometry(0.11, 14, 12),
-        new THREE.MeshLambertMaterial({ color: 0xe8b34d }),
+    // 对焦十字（中空，不占体积）+ 更大的不可见球承接拖拽。
+    // 材质 visible:false 只是不画出来，物体本身仍参与射线；不要把 mesh.visible 关掉。
+    const focusMarker = makeFocusMarkerSprite(THREE);
+    focusMarker.position.set(target.x, target.y, target.z);
+    group.add(focusMarker);
+    const focusPick = new THREE.Mesh(
+        new THREE.SphereGeometry(0.18, 8, 6),
+        new THREE.MeshBasicMaterial({ visible: false }),
     );
-    focusBall.position.set(target.x, target.y, target.z);
-    focusBall.userData.dragKind = 'focus';
-    group.add(focusBall);
+    focusPick.position.set(target.x, target.y, target.z);
+    focusPick.userData.dragKind = 'focus';
+    group.add(focusPick);
+
+    // 机位 → 焦点的视线。两端直接用 setCamera 的 eye / target，不另算一个方向。
+    const sight = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(eye.x, eye.y, eye.z),
+            new THREE.Vector3(target.x, target.y, target.z),
+        ]),
+        new THREE.LineDashedMaterial({
+            color: 0xfbbf24, transparent: true, opacity: 0.7, dashSize: 0.12, gapSize: 0.08,
+        }),
+    );
+    sight.computeLineDistances();
+    group.add(sight);
 
     const label = makeLabel(THREE, '机位', { color: '#7a2e20' });
     label.position.set(eye.x, eye.y + 0.4, eye.z);
@@ -643,11 +1136,11 @@ function makeEntityMesh(THREE, entity) {
     const opacity = String(entity.visibility || '').toLowerCase() === 'offscreen' ? 0.38 : 0.92;
 
     if (isProp) {
-        const mesh = new THREE.Mesh(
-            new THREE.SphereGeometry(0.16, 18, 14),
-            new THREE.MeshLambertMaterial({ color, transparent: opacity < 1, opacity }),
-        );
-        mesh.position.y = 0.16;
+        const shape = normalizePropShape(entity.shape) || 'sphere';
+        const dir = normalizePropDir(entity.dir);
+        const mesh = createPropMarker(THREE, shape, color, opacity);
+        if (shape === 'rod') applyRodDir(mesh, dir);
+        mesh.position.y = shape === 'rod' ? (dir === 'y' ? 0.21 : 0.02) : (shape === 'box' ? 0.08 : 0.16);
         group.add(mesh);
     } else {
         const body = new THREE.Mesh(
@@ -664,7 +1157,11 @@ function makeEntityMesh(THREE, entity) {
     }
 
     const label = makeLabel(THREE, entity.name || entity.id || '?');
-    label.position.y = isProp ? 0.55 : 1.5;
+    const propShape = isProp ? (normalizePropShape(entity.shape) || 'sphere') : '';
+    label.position.y = isProp
+        ? ((propShape === 'rod' && normalizePropDir(entity.dir) === 'y') ? 0.64
+            : propShape === 'box' ? 0.36 : 0.55)
+        : 1.5;
     group.add(label);
     return group;
 }
@@ -737,6 +1234,7 @@ function previewShellHtml() {
                 </header>
                 <div class="spatial3d-viewport" data-spatial3d-viewport>
                     <div class="spatial3d-loading" data-spatial3d-loading>正在加载 3D 引擎…</div>
+                    <div class="spatial3d-prop-tip" data-spatial3d-prop-tip hidden></div>
                     <div class="spatial3d-pip-frame" data-spatial3d-pip hidden>
                         <span>镜头视角（本镜 setCamera）</span>
                     </div>
@@ -758,7 +1256,7 @@ function previewShellHtml() {
                         <span><i style="background:#34c38f"></i>道具</span>
                         <span><i style="background:#9aa7b8"></i>场景体块</span>
                         <span><i style="background:#f76f5e"></i>机位</span>
-                        <span><i style="background:#e8b34d"></i>焦点</span>
+                        <span><i class="is-focus"></i>焦点</span>
                     </section>
                 </aside>
             </div>
@@ -775,10 +1273,13 @@ function entitiesHtml(preview, replayCtx) {
                 <span class="spatial3d-entity-meta"><span>站位 x=${p.x.toFixed(2)}, z=${p.z.toFixed(2)}</span></span>
             </li>`);
         }
-        for (const [name, group] of Object.entries(replayCtx.props)) {
+        for (const [key, group] of Object.entries(replayCtx.props)) {
             const p = group.position;
+            const label = (group.userData && group.userData.propName) || key;
+            const id = (group.userData && group.userData.propId) || '';
+            const shown = id && id !== label ? `${label} · ${id}` : label;
             rows.push(`<li>
-                <span class="spatial3d-entity-name">${escapeHtml(name)}（道具）</span>
+                <span class="spatial3d-entity-name">${escapeHtml(shown)}（道具）</span>
                 <span class="spatial3d-entity-meta"><span>位置 x=${p.x.toFixed(2)}, z=${p.z.toFixed(2)}</span></span>
             </li>`);
         }
@@ -830,9 +1331,19 @@ function diagnosticsHtml(preview, replayCtx, cameraDiag) {
             message: `[${err.shot}] 代码执行失败：${err.message}`,
         });
     }
+    for (const note of (replayCtx && replayCtx.propShapeNotes) || []) {
+        diags.push({ severity: 'warning', code: 'three_code_prop_shape_missing', message: note });
+    }
     const header = '<h4>一致性诊断</h4>';
-    if (!diags.length) return `${header}<p class="spatial3d-ok">✓ 未发现空间矛盾</p>`;
-    const items = diags.map((d) => `
+    const seen = new Set();
+    const unique = diags.filter((d) => {
+        const key = String(d.message || '');
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
+    if (!unique.length) return `${header}<p class="spatial3d-ok">✓ 未发现空间矛盾</p>`;
+    const items = unique.map((d) => `
         <li class="spatial3d-diag severity-${escapeHtml(d.severity || 'warning')}">
             <b>${d.severity === 'error' ? '矛盾' : '提示'}</b> ${escapeHtml(d.message || '')}
         </li>`).join('');
@@ -870,7 +1381,7 @@ function camControlHtml(info) {
         <h4>机位控制</h4>
         <div class="spatial3d-slider-group">${sliders}</div>
         <div class="spatial3d-preset-grid">${presets}</div>
-        <p class="spatial3d-camhint">主视图中可直接拖拽红色机位方块（水平移动）与黄色焦点球（改变朝向）。</p>`;
+        <p class="spatial3d-camhint">打开镜头时主视图就是本镜机位。拖动或滚轮后进入自由观察，才能拖拽红色机位方块与对焦十字。黄色虚线从机位指向正在看的位置。</p>`;
 }
 
 class Spatial3dSession {
@@ -886,6 +1397,7 @@ class Spatial3dSession {
         this.shotCameraInfo = null;    // 本镜机位参数 {eye, target, fov}（编辑真源）
         this.replayCtx = null;         // 本镜重放上下文（对象清单 / 对话上下文用）
         this.gizmoGroup = null;        // 机位视锥（应用机位后整组重建）
+        this._viewingShot = false;     // 主视图正对准本镜 setCamera，拖动后变为自由观察
         this.camDirty = false;         // 机位已改、待保存
         this.camBusy = false;          // 对话改机位请求进行中
         this._saveTimer = 0;
@@ -910,6 +1422,7 @@ class Spatial3dSession {
             chatInput: this.overlay.querySelector('[data-spatial3d-chat-input]'),
             chatSend: this.overlay.querySelector('[data-spatial3d-chat-send]'),
             chatNote: this.overlay.querySelector('[data-spatial3d-chat-note]'),
+            propTip: this.overlay.querySelector('[data-spatial3d-prop-tip]'),
         };
 
         this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -935,10 +1448,8 @@ class Spatial3dSession {
     _bindEvents() {
         this._onClose = () => this.destroy();
         this.el.close.addEventListener('click', this._onClose);
-        this._onOverlayClick = (event) => {
-            if (event.target === this.overlay) this.destroy();
-        };
-        this.overlay.addEventListener('click', this._onOverlayClick);
+        // 不点遮罩关闭：在画面里按下再拖到弹框外松手时，click 会落在遮罩上，
+        // 以前会把预览关掉。只保留右上角 ×。
         this._onKey = (event) => {
             const tag = event.target && event.target.tagName;
             if (tag === 'INPUT' || tag === 'TEXTAREA') {
@@ -955,7 +1466,7 @@ class Spatial3dSession {
 
         const dom = this.renderer.domElement;
         this._onDown = (event) => {
-            // 左键优先拾取机位 gizmo（机位方块 / 焦点球），命中进入拖拽编辑
+            // 左键优先拾取机位 gizmo（机位方块 / 对焦十字），命中进入拖拽编辑
             if (event.button === 0 && this.shotCameraInfo && this.gizmoGroup) {
                 const kind = this._pickGizmoKind(event);
                 if (kind) {
@@ -986,6 +1497,7 @@ class Spatial3dSession {
             event.preventDefault();
         };
         this._onMove = (event) => {
+            this._hoverProp(event);
             if (!this.dragging) return;
             if (this.dragging.mode === 'drag-camera' || this.dragging.mode === 'drag-focus') {
                 const raycaster = new this.THREE.Raycaster();
@@ -1007,6 +1519,7 @@ class Spatial3dSession {
             const dy = event.clientY - this.dragging.y;
             this.dragging.x = event.clientX;
             this.dragging.y = event.clientY;
+            this._viewingShot = false;
             if (this.dragging.mode === 'orbit') {
                 this.orbit.theta -= dx * 0.006;
                 this.orbit.phi = Math.min(Math.max(this.orbit.phi - dy * 0.005, 0.12), 1.5);
@@ -1025,7 +1538,8 @@ class Spatial3dSession {
             this.dragging = null;
         };
         this._onWheel = (event) => {
-            this.orbit.radius = Math.min(Math.max(this.orbit.radius * (1 + event.deltaY * 0.0012), 2), 40);
+            this._viewingShot = false;
+            this.orbit.radius = Math.min(Math.max(this.orbit.radius * (1 + event.deltaY * 0.0012), 0.3), 40);
             event.preventDefault();
         };
         this._onContext = (event) => event.preventDefault();
@@ -1139,7 +1653,10 @@ class Spatial3dSession {
         for (const [name, group] of Object.entries(ctx.actors || {})) {
             entities.push({ name, kind: 'actor', x: group.position.x, z: group.position.z, facing: deg(group.rotation.y) });
         }
-        for (const [name, group] of Object.entries(ctx.props || {})) {
+        for (const [key, group] of Object.entries(ctx.props || {})) {
+            const label = (group.userData && group.userData.propName) || key;
+            const id = (group.userData && group.userData.propId) || '';
+            const name = id && id !== label ? `${label} (${id})` : label;
             entities.push({ name, kind: 'prop', x: group.position.x, z: group.position.z });
         }
         for (const [name, mesh] of Object.entries(ctx.stage || {})) {
@@ -1188,6 +1705,18 @@ class Spatial3dSession {
         }
     }
 
+    /** 主视图轨道对准本镜 setCamera，fov 一并跟上。 */
+    _frameOrbitToShot(cam) {
+        const pose = orbitPoseFromCamera(cam.eye, cam.target);
+        this.orbit.theta = pose.theta;
+        this.orbit.phi = pose.phi;
+        this.orbit.radius = Math.min(Math.max(pose.radius, 0.25), 40);
+        this.orbit.target = new this.THREE.Vector3(cam.target.x, cam.target.y, cam.target.z);
+        this.camera.fov = Number(cam.fov) || 45;
+        this.camera.updateProjectionMatrix();
+        this._viewingShot = true;
+    }
+
     /** 应用新机位到本镜相机 + gizmo + 侧栏显示；commit=true 时调度保存。 */
     _applyShotCamera(rawCam, { commit = false } = {}) {
         if (!this.shotCamera) return;
@@ -1198,6 +1727,7 @@ class Spatial3dSession {
         this.shotCamera.lookAt(cam.target.x, cam.target.y, cam.target.z);
         this.shotCamera.updateProjectionMatrix();
         this._rebuildGizmo();
+        if (this._viewingShot) this._frameOrbitToShot(cam);
         this._syncCamSliders();
         this._refreshCodeSection();
         this._refreshDiagnostics();
@@ -1291,6 +1821,44 @@ class Spatial3dSession {
         );
     }
 
+    _hoverProp(event) {
+        const tip = this.el.propTip;
+        if (!tip) return;
+        if (!this.worldGroup || this.dragging) {
+            tip.hidden = true;
+            return;
+        }
+        const rect = this.renderer.domElement.getBoundingClientRect();
+        const inside = event.clientX >= rect.left && event.clientX <= rect.right
+            && event.clientY >= rect.top && event.clientY <= rect.bottom;
+        if (!inside) {
+            tip.hidden = true;
+            return;
+        }
+        const raycaster = new this.THREE.Raycaster();
+        raycaster.setFromCamera(this._ndcFromEvent(event), this.camera);
+        const hits = raycaster.intersectObject(this.worldGroup, true);
+        let name = '';
+        for (const hit of hits) {
+            let node = hit.object;
+            while (node) {
+                if (node.userData && node.userData.propName) {
+                    name = node.userData.propName;
+                    break;
+                }
+                node = node.parent;
+            }
+            if (name) break;
+        }
+        if (!name) {
+            tip.hidden = true;
+            return;
+        }
+        tip.hidden = false;
+        tip.textContent = name;
+        tip.style.transform = `translate(${event.clientX - rect.left + 14}px, ${event.clientY - rect.top + 14}px)`;
+    }
+
     _pickGizmoKind(event) {
         if (!this.gizmoGroup) return null;
         const raycaster = new this.THREE.Raycaster();
@@ -1330,6 +1898,7 @@ class Spatial3dSession {
             target.z + radius * Math.sin(phi) * Math.cos(theta),
         );
         this.camera.lookAt(target);
+        if (this.gizmoGroup) this.gizmoGroup.visible = !this._viewingShot;
         this.renderer.render(this.scene, this.camera);
 
         // 镜头视角画中画：用本镜 setCamera 的相机从机位看向场景
@@ -1351,7 +1920,7 @@ class Spatial3dSession {
             this.renderer.setScissorTest(false);
             this.renderer.setClearColor(0x000000, 0);
             this.renderer.setViewport(0, 0, width, height);
-            if (this.gizmoGroup) this.gizmoGroup.visible = true;
+            if (this.gizmoGroup) this.gizmoGroup.visible = !this._viewingShot;
         }
     }
 
@@ -1385,6 +1954,7 @@ class Spatial3dSession {
         this.shotCamera = null;
         this.shotCameraInfo = null;
         this.replayCtx = null;
+        if (this.el.propTip) this.el.propTip.hidden = true;
         this.gizmoGroup = null;
         this._chainInfo = null;
 
@@ -1409,13 +1979,21 @@ class Spatial3dSession {
         }
         this.scene.add(this.worldGroup);
 
-        // 观察焦点：取实体/机位的包围盒中心
+        // 有本镜机位时，主视图对准 setCamera，切镜才能看到膝盖特写和中景的差别。
+        // 没有机位时才退回整场包围盒。拖动或滚轮会离开这个对准。
         const box = new this.THREE.Box3().setFromObject(this.worldGroup);
         const center = box.isEmpty() ? new this.THREE.Vector3(0, 0.8, 0) : box.getCenter(new this.THREE.Vector3());
         const size = box.isEmpty() ? 4 : box.getSize(new this.THREE.Vector3()).length();
-        this.orbit.target = center;
-        this.orbit.radius = Math.min(Math.max(size * 1.1, 3.5), 22);
         this._contentRadius = Math.min(Math.max(size * 0.35, 2.2), 12);
+        if (this.shotCameraInfo && this.shotCameraInfo.eye && this.shotCameraInfo.target) {
+            this._frameOrbitToShot(this.shotCameraInfo);
+        } else {
+            this._viewingShot = false;
+            this.orbit.target = center;
+            this.orbit.radius = Math.min(Math.max(size * 1.1, 3.5), 22);
+            this.camera.fov = 45;
+            this.camera.updateProjectionMatrix();
+        }
 
         this.el.title.textContent = `${preview.title || '分镜'}`;
         // 空镜诊断（_refreshDiagnostics 内计算并渲染，含角标）
@@ -1470,7 +2048,6 @@ class Spatial3dSession {
         window.removeEventListener('mousemove', this._onMove);
         window.removeEventListener('mouseup', this._onUp);
         window.removeEventListener('resize', this._onResize);
-        this.overlay.removeEventListener('click', this._onOverlayClick);
         if (this.worldGroup) this._disposeObject(this.worldGroup);
         this.renderer.dispose();
         this.overlay.remove();

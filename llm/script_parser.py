@@ -12,6 +12,11 @@ from typing import Dict, Any, Optional, List, Tuple
 from config.constant import ScriptParserConstants, ScriptSplitConstants
 from llm.llm_client_factory import get_llm_client
 from services.storyboard_spatial import repair_spatial_layout_continuity as _repair_spatial_layout_continuity_core
+from services.storyboard_spatial.prop_build_registry import format_locked_prop_prompt
+from services.storyboard_spatial.scene_ref_images import (
+    load_scene_ref_images,
+    scene_ref_message_content,
+)
 from utils import script_duration as _script_duration
 
 logger = logging.getLogger(__name__)
@@ -552,31 +557,70 @@ THREE_SCENE_CODE_REQUIREMENTS = """
 - `THREE`：three.js 命名空间；`scene`：当前场景；`camera`：本镜相机；`actors` / `props` / `stage`：已注册对象表（如 `actors.林晓`）。
 - `startScene('场景名')`：开始新的空间序列（清空并重建）。
 - `makeStage('名字', 宽, 深, x, z, {h, y, color})`：场景体块（桌/车/沙发/墙），默认落地。
-- `makeActor('角色名', x, z, {facing})`：创建角色站位（人偶）；facing 为朝向角度（度，0=+Z 朝镜头，90=+X 朝右）。
-- `makeProp('道具名', x, z, {y})`：创建道具。
-- `moveActor('角色名', x, z, {facing})`：人物运动（后续镜修改已有角色位置/朝向）。
-- `moveProp('道具名', x, z)`：道具移动。
+- `makeActor('角色名', x, z, {facing, pose})`：创建角色站位（人偶）；facing 为朝向角度（度，0=+Z 朝镜头，90=+X 朝右）。`pose` 是身体高度相对站姿的比例，写数字：站着 `1`，蹲着约 `0.62`（会弯膝），坐着约 `0.55`。预览按这个数摆人偶，不从画面文字里猜蹲或坐。旧代码里的 `蹲` / `坐` 仍能用。
+- `makeProp('道具名', x, z, {id, y, hold, hand, aim, build})`：创建道具。`id` 必须等于本段 props 数组里的道具 id（如 `prop_001`），同一件道具在整段空间序列里只用这一个 id。两件外形相近或显示名相同的道具必须用两个 id，不能共用，也不能靠名字并成一件。y 为中心高度（可选，默认 0.3）。桌面按桌面高度写。相对身体的高度先按常识估，不要写死膝高或眼高；拆分后系统会把这套人偶的髋、膝、脚、手、头实测坐标发回，你再改一版坐标。**手里握着/拿着的道具必须写 `hold: '角色名', hand: 'right'`（左手写 `'left'`）**。预览会把这件道具放到该角色这只手的掌心，不要用脚边坐标或一个固定高度冒充手持。这根道具的尖端要碰到另一件道具时，由你写 `aim: '目标道具的 id'`（例如 `aim: 'prop_001'`）。预览只认这个 id，把尖端贴到那件道具表面，杆身从手指向它。不从画面文字猜，所以换语言也不用维护说法列表。没写 `aim` 就不转向。后续镜仍要指向时，`moveProp` 继续带上 `aim`。被指向的道具必须先摆在角色面前，预览不会把身后的道具搬到面前。x,z 写在角色身侧约 0.25 米，只作为没有手骨时的回退。**外形必须写 `build: function (group) { ... }`**，在 group 的局部坐标里用 three.js 网格画出这件道具的真实大小和形状（原点就是道具中心）。糖果可以是半径 0.025 的小球，南瓜可以是半径 0.12 的球，魔杖可以是细圆柱再 `rotation.x = Math.PI / 2` 放倒。只允许 `THREE.Mesh`、`SphereGeometry`、`BoxGeometry`、`CylinderGeometry`、`ConeGeometry`、`MeshLambertMaterial`。禁止 `scene.add`、`TextureLoader`、贴图、外部加载。人用 `makeActor`，桌/墙/车/台阶用 `makeStage`。
+- `moveActor('角色名', x, z, {facing, pose})`：人物运动（后续镜修改已有角色位置/朝向/姿态，姿态取值同 makeActor）。
+- `moveProp('prop_001', x, z, {y, hold, hand})`：按道具 id 移动。第一个参数必须是这件道具的 id，与 `makeProp` 里的 `id` 相同，不要写中文名。不改外形，外形只在第一次 `makeProp` 的 `build` 里写。没有单独 id 的旧道具才把显示名当作 id。道具仍握在手里时必须带上原来的 `hold` 和 `hand`；放下或改放到桌上/地上时不要写 `hold`。
 - `setCamera(eyeX, eyeY, eyeZ, targetX, targetY, targetZ, fov)`：**每镜必须调用**，确定镜头位置与朝向（fov 默认 50）。
 
 必须遵守：
-1. **空间序列首镜**（本段第一镜且上一镜与它同场景连续时不适用；剧本第一镜、场景切换后的第一镜、或下方给出「上一镜代码」但剧情硬切换场景时）：必须以 `startScene(...)` 开头，用 `makeStage` 构建极简场景（体块即可，不要求精细），用 `makeActor` 给出**全部在场角色的站位**，最后 `setCamera`。
-2. **空间关系保持的后续镜**：**禁止** `startScene`、禁止重建同名对象；只写增量调整——人物运动用 `moveActor(...)`，道具移动用 `moveProp(...)`，新角色入场用 `makeActor(...)`；然后必须 `setCamera(...)`（即使机位与上一镜完全相同也要显式写出）。
-3. 坐标系：three.js 常规 Y-up，地面 y=0，单位约米；角色站位在 (x, z) 平面，x+ 为画面右、z+ 朝观众；机位高度用 eyeY 表达（站姿约 1.5、坐姿约 1.1）。
-4. 代码极简：每镜 3~12 行、只用上述 API 与对象表的 position/rotation；**禁止** import、requestAnimationFrame、DOM、window、console.log、新建 Renderer。
+1. **空间序列首镜**（本段第一镜且上一镜与它同场景连续时不适用；剧本第一镜、场景切换后的第一镜、或下方给出「上一镜代码」但剧情硬切换场景时）：必须以 `startScene(...)` 开头。按该场景描述里的大块用 `makeStage` 摆出地面范围、墙、门、窗、柱，以及这一镜能看见的重复灯列或南瓜列；每一盏灯、每一个南瓜用自己的 `makeProp` id，不要共用。只写体块，不雕刻、不贴图。然后用 `makeActor` 给出**全部在场角色的站位**，最后 `setCamera`。如果本消息附了场景参考图，图只用来判断这些大块在哪一侧；不要把照片的机位抄进 `setCamera`。
+2. **空间关系保持的后续镜**：**禁止** `startScene`、禁止用同一个 id 重建已有道具；只写增量调整——人物运动用 `moveActor(...)`，道具移动用 `moveProp('prop_001', ...)`（引号里是该道具自己的 id），新角色入场用 `makeActor(...)`，新道具才 `makeProp` 并带上自己的 id；然后必须 `setCamera(...)`。这一镜要拍的东西、动作或充满画面的部位，和本段已经写过的镜头不同时，机位必须能一眼分开：距离、高度，或站到主体的另一侧，至少明显变一项。同一只眼睛、同一个焦点上只挪几厘米，或眼睛移动不到本镜拍摄距离的两成，仍是同一个画面。只有这一镜明确延续上一镜、没有新的视觉信息时，才沿用那一镜的眼睛和焦点。一镜内部的「镜头固定」只表示这一镜不要推拉，不是去抄另一镜的机位。
+3. 坐标系：three.js 常规 Y-up，地面 y=0，单位约米；角色站位在 (x, z) 平面，x+ 为画面右、z+ 朝观众；机位高度用 eyeY 表达，对准这一镜要拍的部位。
+4. 场景里只保留这些大块，不要堆灰尘、纸屑这类碎屑。道具外形写在 `makeProp` 的 `build` 里，可以因此多几行几何。**禁止** import、requestAnimationFrame、DOM、window、console.log、新建 Renderer、`scene.add`、贴图和 `TextureLoader`。
 5. 站位与机位必须与 spatial_layout / opening_frame_description 的空间语义一致（谁在左谁在右、机位在车内还是车外）。
 6. `three_scene_code` 是 JSON 字符串字段，换行用 \\n 转义；角色名/道具名与剧本一致（中文原名）。
-7. **景别取景硬规则**：`setCamera` 必须让该镜 `shot_type`（景别）要求的身体范围**完整入画**——远景/全景：全身（脚到头顶都可见）；中景：膝盖以上且头部完整；近景：胸部以上且头部完整；特写：头部完整（target 对准头部 y≈1.5~1.6，身体可出画）。任何非特写镜头都禁止把角色拍成半截（头部或躯干被画框切掉）。
-   距离参考（人偶身高 1.75，fov 40~50）：单人特写≈1.5~2.5 米、单人近景≈2~3 米、单人中景≈2.5~4 米；多角色同框或全景/远景≈5~9 米。画幅可能是竖屏（9:16，水平视野窄），画面内角色越多、相距越远，机位必须越远——写 `setCamera` 前先确认「画面内有哪几个角色、各自什么景别」，再反推距离；宁可稍远，不可裁切。
-8. **站位间距硬规则**：预览人偶肩宽约 0.7 米——任意两个角色站位的水平距离必须 ≥0.8 米（正面对谈 1.2~2 米），**严禁两个站位重叠或小于 0.65 米**（人偶会互相穿模）；多角色同场时站位拉开阶梯分布。手持/拿起的道具放在角色身前或身侧 0.3~0.5 米的偏移位置（例如角色站 (0.50, 0.60)，手持魔杖写 `makeProp('魔杖', 0.85, 0.60)`），桌面/地面道具放在角色身旁，**任何道具坐标都不得与角色站位重合**。
+7. **机位由你写定**：`setCamera` 的焦点对准这一镜真正要拍的东西。拍角色的脸就对准头，拍道具或两件道具的接触处就对准那个点，距离按这一镜的远近自己定。预览不会因为景别文字里有「特写、近景、中景、全景、远景」而改写机位，也不会因为画面里没有「背影」就把背后的机位转到面前。垂直角度跟画面走：微俯就是机位略高于主体往下看。画幅可能是竖屏，水平视野窄，主体多、离得远时把机位拉远，避免裁切你选定的主体。同一段里，画面信息不同的两镜不要写成同一个机位。
+8. **站位间距硬规则**：预览人偶肩宽约 0.7 米——任意两个角色站位的水平距离必须 ≥0.8 米（正面对谈 1.2~2 米），**严禁两个站位重叠或小于 0.65 米**（人偶会互相穿模）；多角色同场时站位拉开阶梯分布。手里的道具用 `hold` 和 `hand` 交到掌心，不要放在脚边地面。桌面、地面、膝上、以及角色正在看或用杖尖抵住的道具，放在该角色脸朝向的前方并写对 y，不要写 `hold`，不要放到背后。**没有 hold 的道具坐标不得与角色站位重合**。不同道具的 (x, z) 不要写在几乎同一点；需要挨在一起时（南瓜在膝上、糖在灯里）用各自的真实尺寸，避免两个同样大的球叠在一起。
+9. **人与道具的朝向**：`facing` 是脸看的方向。水平前方是 `(sin(facing°), cos(facing°))`：0 看向 +Z（朝观众），90 看向 +X（画面右）。角色能看见、低头看、膝上搁着、用手指向或杖尖抵住的道具，中心必须在这个方向前方 0.25～0.55 米（蹲姿膝上取 0.3～0.5 米）。放到朝向的反方向就是屁股后面，角色看不见，禁止。先按画面定 `facing`，让脸朝向他正在看的那件道具，再把道具摆到面前。画面左/右是相对镜头的，不能为了凑画面左右把道具甩到角色身后。角色自己的腿、手臂和躯干会挡住道具：膝头搁着、低头看着、杖尖抵着的东西必须露在肢体外面。蹲姿放在膝盖上方或小腿前方（沿脸的前方约 0.35～0.5 米，中心大约在膝盖高度），让角色自己和镜头都看得见。禁止放在胯下、两腿之间或屁股下面。
+10. **镜头语言（环位相对脸，不要放反）**：一个机位是景别（远近）× 垂直角度（高矮）× 水平环位（绕到脸的哪一面）。环位从角色的脸量起，不是从世界 +Z 量起。脸的前方是 `(sin(facing°), cos(facing°))`，角色右侧是 `(-cos(facing°), sin(facing°))`。机位水平位置 = 角色站位 + 距离 × 这个方向。`setCamera` 的 target 对准这一镜真正要拍的东西：拍脸就对准头，拍道具或接触处就对准那个点。环位仍从脸上量，避免机位跑到后脑。
+   - 0° 正位：机位在脸的正前方。没有额外情绪，把事情讲明白。拿不准时用「平视 + 该镜景别 + 正位」。
+   - 45° 前侧 3/4：看得到正脸，也看得到一点侧身。讲情节、不专门调度时优先用它，比正位自然。这是默认环位。
+   - 90° 侧位：侧面。用于两人对峙、人物横穿两个场景。观众仍能看到侧脸，不是后脑。
+   - 135° 后侧 3/4：完全看不到脸。只在要拍旁边另一个人的反应，或把角色背后的景物当主体时用。
+   - 180° 背位：机位在脸的反方向，只能看见后脑，信息最少。角色离开、看背影时可以用。预览不会扫描「背影」这两个字来改机位，背不背对由你写的 `setCamera` 决定。
+   垂直默认平视：机位高度靠近这一镜要拍的部位，视线接近水平。拍脸时对准头，不要套用记过的眼高。俯视、仰视只在画面要表现弱势或权威时用，默认倾角约 45°。不要用接近头顶的 90° 俯拍当普通镜头。
 
-正例（空间序列首镜，面包车双人对话，中景双人完整入画）：
+正例（空间序列首镜，面包车双人坐姿对话——坐着写 pose: 0.55，中景双人完整入画）：
 ```
 startScene('面包车驾驶室');
 makeStage('车壳', 2.4, 1.5, 0, 0, {h: 1.6, color: 0x8a8f98});
 makeStage('中控台', 0.5, 1.2, 0, -0.1, {h: 0.7, y: 0.35});
-makeActor('奶酪', -0.55, 0.3, {facing: 90});
-makeActor('奶昔', 0.55, 0.2, {facing: -90});
-setCamera(-1.6, 1.4, 4.4, 0, 1.05, 0.25, 45);
+makeActor('奶酪', -0.55, 0.3, {facing: 90, pose: 0.55});
+makeActor('奶昔', 0.55, 0.2, {facing: -90, pose: 0.55});
+setCamera(0, 1.15, 3.8, 0, 1.05, 0.25, 45);
+```
+正例（右手握着魔杖，蹲着看面前膝上的南瓜。facing 0 表示脸朝 +Z；南瓜在站位点前方约 0.4 米、略偏角色右手。魔杖写 hold，南瓜不写 hold。正例里的 y 只是第一稿，不是这套人偶的膝盖高度）：
+```
+makeActor('哈利·波特', -1.2, -0.6, {facing: 0, pose: 0.62});
+makeProp('被踩瘪的南瓜灯', -1.32, -0.2, {id: 'prop_001', y: 0.6, build: function (group) {
+  group.add(new THREE.Mesh(new THREE.SphereGeometry(0.12, 14, 10), new THREE.MeshLambertMaterial({ color: 0xc4692a })));
+}});
+makeProp('哈利的魔杖', -1.35, -0.15, {id: 'prop_004', y: 0.5, hold: '哈利·波特', hand: 'right', aim: 'prop_001', build: function (group) {
+  var mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.01, 0.36, 8), new THREE.MeshLambertMaterial({ color: 0x6b3f1d }));
+  mesh.rotation.x = Math.PI / 2;
+  group.add(mesh);
+}});
+setCamera(-2.9, 1.0, 1.1, -1.2, 0.7, -0.6, 40);
+```
+正例（道具外形由 build 画出真实大小：糖果远小于南瓜，魔杖是放倒的细柱；每件道具有自己的 id。下面这组没有角色握持，所以不写 hold）：
+```
+makeProp('包糖纸的糖果', 1.0, 17.5, {id: 'prop_002', y: 0.5, build: function (group) {
+  group.add(new THREE.Mesh(new THREE.SphereGeometry(0.025, 10, 8), new THREE.MeshLambertMaterial({ color: 0xe85d4c })));
+}});
+makeProp('被踩瘪的南瓜灯', 1.05, 17.65, {id: 'prop_001', y: 0.6, build: function (group) {
+  group.add(new THREE.Mesh(new THREE.SphereGeometry(0.12, 14, 10), new THREE.MeshLambertMaterial({ color: 0x3dba8b })));
+}});
+makeProp('魔杖', 1.15, 17.8, {id: 'prop_003', y: 0.55, build: function (group) {
+  var mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.01, 0.36, 8), new THREE.MeshLambertMaterial({ color: 0x6b3f1d }));
+  mesh.rotation.x = Math.PI / 2;
+  group.add(mesh);
+}});
+```
+正例（后续镜只按 id 移动，不重写外形）：
+```
+moveProp('prop_001', 0.9, 18.75, {y: 0.6});
+setCamera(2.9, 1.45, 20.2, 1.0, 1.05, 18.8, 38);
 ```
 正例（后续镜，奶酪下车走向车尾，机位切到车尾全身景）：
 ```
@@ -2308,6 +2352,11 @@ async def parse_script_to_shots(
 {previous_three_code}
 ```
 """
+                locked_prop_block = format_locked_prop_prompt(
+                    segment_context.get("locked_prop_entries") or []
+                )
+                if locked_prop_block:
+                    three_code_block += locked_prop_block
 
             segment_context_block = f"""
 
@@ -2615,22 +2664,42 @@ JSON格式示例：
         if ENABLE_SCRIPT_PARSER_LOGGING:
             logger.info(f"剧本解析日志保存到: {log_dir}/script_parser_{timestamp}_*.txt")
 
-        # 构建消息列表
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt}
-        ]
-        
-        # 调用LLM API（增加max_tokens以避免输出被截断）
-        logger.info(f"调用 LLM API，temperature={temperature}")
-
-        # 使用默认模型或指定模型（必须先填充默认值再创建客户端：
+        # 必须先填充默认值，再判断视觉能力和创建客户端：
         # model 为空时 get_llm_client 会按前缀路由到 JIEKOU/gemini 客户端，
-        # 之后才填 deepseek 默认模型会导致客户端与模型名不匹配、调用必败）
+        # 之后才填 deepseek 默认模型会导致客户端与模型名不匹配、调用必败。
         if not model:
             model = "deepseek-v4-flash"
 
-        # 获取 LLM 客户端（传入 vendor_id 确保正确路由）
+        # 效果模式且开启 3D 时，把剧本点到的场景参考图压成 data URL 附在用户消息后。
+        # 日志里的 user_prompt 仍是纯文字，不写入 base64。没有图时消息保持字符串。
+        user_content = user_prompt
+        attach_scene_refs = bool(
+            segment_context
+            and segment_context.get("quality_mode")
+            and segment_context.get("enable_three_scene_code", True)
+        )
+        if attach_scene_refs:
+            scene_images = await load_scene_ref_images(
+                db_locations,
+                script_content,
+                model,
+                segment_context=segment_context,
+            )
+            user_content = scene_ref_message_content(user_prompt, scene_images)
+            if scene_images:
+                logger.info(
+                    "3D 拆分附上场景参考图 %s 张: %s",
+                    len(scene_images),
+                    "、".join(item["name"] for item in scene_images),
+                )
+
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ]
+
+        logger.info(f"调用 LLM API，temperature={temperature}")
+
         llm_client = get_llm_client(model, vendor_id=vendor_id)
 
         # 使用 asyncio.to_thread 包装同步调用

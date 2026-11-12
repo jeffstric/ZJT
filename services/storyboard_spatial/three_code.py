@@ -87,6 +87,59 @@ def _has_scene_build(code: str) -> bool:
     return any(marker in code for marker in SCENE_BUILD_MARKERS)
 
 
+_MAKE_PROP_CALL_RE = re.compile(r"(?<![A-Za-z0-9_$])makeProp\s*\(")
+_PROP_SHAPE_RE = re.compile(r"shape\s*:\s*(['\"])(.*?)\1")
+_PROP_BUILD_RE = re.compile(r"(?<![A-Za-z0-9_$])build\s*(?::|\()")
+_ALLOWED_PROP_SHAPES = frozenset({"sphere", "rod", "box"})
+
+
+def _matching_paren(code: str, open_index: int) -> Optional[int]:
+    """open_index 指向 '('，返回配对 ')' 的下标；配不上返回 None。"""
+    depth = 0
+    i = open_index
+    while i < len(code):
+        ch = code[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _prop_shape_diagnostics(code: str) -> List[Dict[str, Any]]:
+    """makeProp 没有 build、也没有旧的 shape 时给 warning。不阻断质检。"""
+    diagnostics: List[Dict[str, Any]] = []
+    for match in _MAKE_PROP_CALL_RE.finditer(code or ""):
+        open_index = match.end() - 1
+        close_index = _matching_paren(code, open_index)
+        if close_index is None:
+            continue
+        args = code[open_index + 1:close_index]
+        name_match = re.match(r"\s*(['\"])(.*?)\1", args)
+        name = name_match.group(2) if name_match else "道具"
+        if _PROP_BUILD_RE.search(args):
+            continue
+        shape_match = _PROP_SHAPE_RE.search(args)
+        if not shape_match:
+            diagnostics.append({
+                "code": "three_code_prop_build_missing",
+                "severity": "warning",
+                "message": f"道具「{name}」未提供外形，按圆球显示。请在 makeProp 里用 build 函数写 three.js 网格",
+            })
+            continue
+        shape = shape_match.group(2).strip().lower()
+        if shape not in _ALLOWED_PROP_SHAPES:
+            diagnostics.append({
+                "code": "three_code_prop_shape_invalid",
+                "severity": "warning",
+                "message": f"道具「{name}」外形 {shape} 无法识别，按圆球显示。请用 build 函数写 three.js 网格",
+            })
+    return diagnostics
+
+
 def audit_three_scene_code(
     code: str,
     *,
@@ -140,6 +193,7 @@ def audit_three_scene_code(
             "severity": "warning",
             "message": "上一镜无 three_scene_code，本镜增量代码没有可继承的空间基座",
         })
+    diagnostics.extend(_prop_shape_diagnostics(code))
     return diagnostics
 
 

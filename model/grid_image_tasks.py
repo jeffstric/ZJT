@@ -19,6 +19,7 @@ Grid Image Tasks Model - Database operations for grid_image_tasks table
   - 5 = location_grid
   - 6 = prop_grid
   - 8 = storyboard_first_frame_grid
+  - 9 = storyboard_scene_plate_grid
 """
 import json
 from typing import List, Optional, Dict, Any
@@ -609,7 +610,7 @@ CREATE TABLE IF NOT EXISTS `grid_image_tasks` (
   `id` int NOT NULL AUTO_INCREMENT COMMENT '主键ID',
   `task_key` varchar(255) NOT NULL COMMENT '任务唯一键 (格式: item_type_item_name，九宫格用 grid:uid:wid:project_id 短键)',
   `project_id` varchar(100) NOT NULL COMMENT 'ComfyUI project_id',
-  `item_type` tinyint NOT NULL COMMENT '项目类型 (0=general, 1=character, 2=location, 3=props, 4=character_grid, 5=location_grid, 6=prop_grid, 8=storyboard_first_frame_grid)',
+  `item_type` tinyint NOT NULL COMMENT '项目类型 (0=general, 1=character, 2=location, 3=props, 4=character_grid, 5=location_grid, 6=prop_grid, 8=storyboard_first_frame_grid, 9=storyboard_scene_plate_grid)',
   `item_name` varchar(255) NOT NULL COMMENT '项目名称（宫格任务为逗号分隔的多个名称，九宫格建议配合 item_names_json 使用）',
   `item_names_json` json DEFAULT NULL COMMENT '结构化名称列表（避免逗号拼接歧义 / 名称超长）',
   `target_entity_ids_json` json DEFAULT NULL COMMENT '切图回写目标 DB id 列表（回写按 id 而非按名）',

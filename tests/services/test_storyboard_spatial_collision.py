@@ -181,14 +181,29 @@ def test_repair_step_handheld_prop_not_reported():
     assert not any(d_item["code"] == "collision_prop_embedded" for d_item in diagnostics)
 
 
-def test_repair_step_embedded_prop_warns_once_per_pair():
+def test_repair_step_prop_relocated_when_coincident():
+    """道具与角色完全重合（<0.15m，手持语义摆错位）→ 自动偏移道具到身前
+    消除取景歧义；偏移后 prop_state 更新，链内自然去重（下镜不再报）。"""
     actor_state = {"哈利·波特": (0.0, 0.0)}
     warn_keys = set()
-    code1 = "moveProp('南瓜灯', 0.0, 0.0);"
-    _, diag1, _ = repair_collision_step(code1, dict(actor_state), {}, "8", warn_keys)
-    _, diag2, _ = repair_collision_step(code1, dict(actor_state), {}, "9", warn_keys)
-    assert len([d for d in diag1 if d["code"] == "collision_prop_embedded"]) == 1
-    assert not any(d["code"] == "collision_prop_embedded" for d in diag2)  # 链内去重
+    code = "moveProp('折皱纸条', 0.0, 0.0);"
+    _, diag, _ = repair_collision_step(code, dict(actor_state), {}, "8", warn_keys)
+    assert any(d["code"] == "collision_prop_relocated" for d in diag)
+    # 道具位置被移到角色身前 0.35m+0.12（不再重合）
+    _, diag2, _ = repair_collision_step("setCamera(0, 1.3, 3.5, 0, 1, 3, 45);", dict(actor_state), {}, "9", warn_keys)
+    assert not any(
+        d["code"] in ("collision_prop_relocated", "collision_prop_embedded")
+        for d in diag2
+    )
+
+
+def test_repair_step_handheld_prop_not_relocated():
+    """手持带（0.3m）：既不偏移也不提示（合法手持语义）。"""
+    actor_state = {"哈利·波特": (0.0, 0.0)}
+    code = "moveProp('魔杖', 0.3, 0.0);"
+    _, diagnostics, fixes = repair_collision_step(code, dict(actor_state), {}, "1", set())
+    assert not fixes
+    assert not diagnostics
 
 
 def test_repair_step_noop_for_healthy_layout():
@@ -230,9 +245,11 @@ def test_repair_code_sequence_collision_before_framing():
         aspect=9 / 16,
     )
     assert any(d["code"] == "collision_actors_repaired" for d in results[0]["diagnostics"])
-    # 首镜站位被修，后续镜链状态继承修复结果（不再重复报碰撞）
+    # 首镜站位被修，后续镜链状态继承修复结果（不再重复报碰撞）。
+    # 机位不再按景别重算，第二镜的 setCamera 保持原样。
     assert not any(d["code"] == "collision_actors_repaired" for d in results[1]["diagnostics"])
-    assert results[0]["changed"] and results[1]["changed"]  # 第二镜机位按修复后站位重算
+    assert results[0]["changed"] is True
+    assert results[1]["changed"] is False
 
 
 def test_repair_code_sequence_seed_props_and_reset():

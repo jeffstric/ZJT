@@ -102,7 +102,7 @@ function makeResinMaterial(THREE, colorHex) {
  * 返回带 userData.isGlbMannequin=true 的 Group（脚底 y=0，label 挂头顶上方）。
  * 模板未就绪时抛错（调用方负责回退）。
  */
-export function buildGlbMannequin(template, { color = 0x4f8ef7, name = '', facing = 0, makeLabel = null } = {}) {
+export function buildGlbMannequin(template, { color = 0x4f8ef7, name = '', facing = 0, makeLabel = null, pose = '' } = {}) {
     const { THREE, gltf } = template;
     if (!THREE.SkeletonUtils || !gltf.scene) throw new Error('GLB 人偶模板不完整');
 
@@ -168,6 +168,62 @@ export function buildGlbMannequin(template, { color = 0x4f8ef7, name = '', facin
         }
     }
 
+    const lowestFootBoneY = () => {
+        let lowest = null;
+        container.updateMatrixWorld(true);
+        for (const suffix of ['L', 'R']) {
+            const bone = findBone(`foot${suffix}`);
+            if (!bone) continue;
+            bone.updateWorldMatrix(true, false);
+            const y = new THREE.Vector3().setFromMatrixPosition(bone.matrixWorld).y;
+            if (lowest === null || y < lowest) lowest = y;
+        }
+        return lowest;
+    };
+    const standingFootY = lowestFootBoneY();
+
+    // —— 蹲姿预设：大腿前抬 + 小腿折回（与立正姿势同款 pivot 旋转法）——
+    // pose='蹲'/'crouch' 时应用；随后整体重新贴地（脚底 y=0）。
+    if (pose === '蹲' || pose === '蹲姿' || pose === 'crouch') {
+        const hipAngle = -78 * Math.PI / 180;   // 大腿绕 X 前抬（接近水平）
+        const kneeAngle = 88 * Math.PI / 180;   // 小腿向后折回
+        const spineAngle = 18 * Math.PI / 180;  // 躯干前倾
+        const rotateBoneAtPivot = (boneName, angle) => {
+            const bone = findBone(boneName);
+            if (!bone) return false;
+            bone.updateWorldMatrix(true, false);
+            const pivot = new THREE.Vector3().setFromMatrixPosition(bone.matrixWorld);
+            const axis = new THREE.Vector3(1, 0, 0); // 世界 X 轴（模型面向 +Z）
+            const world = new THREE.Matrix4()
+                .makeTranslation(pivot.x, pivot.y, pivot.z)
+                .multiply(new THREE.Matrix4().makeRotationAxis(axis, angle))
+                .multiply(new THREE.Matrix4().makeTranslation(-pivot.x, -pivot.y, -pivot.z))
+                .multiply(bone.matrixWorld);
+            const local = new THREE.Matrix4().copy(bone.parent.matrixWorld).invert().multiply(world);
+            local.decompose(bone.position, bone.quaternion, bone.scale);
+            return true;
+        };
+        let applied = 0;
+        for (const suffix of ['L', 'R']) {
+            if (rotateBoneAtPivot('thigh' + suffix, hipAngle)) applied++;
+            if (rotateBoneAtPivot('shin' + suffix, kneeAngle)) applied++;
+        }
+        rotateBoneAtPivot('spine001', spineAngle);
+        container.updateMatrixWorld(true);
+        // 蒙皮形变后 Box3 仍是站姿盒子，不能用来贴地。
+        // 站姿已经把鞋底放在 y=0，脚骨离地就是鞋底厚度。蹲姿把脚骨降回同一高度。
+        const crouchedFootY = lowestFootBoneY();
+        if (standingFootY != null && crouchedFootY != null) {
+            container.position.y -= crouchedFootY - standingFootY;
+        } else {
+            const b3 = new THREE.Box3().setFromObject(container);
+            container.position.y -= b3.min.y;
+        }
+        if (applied === 0) {
+            console.warn('[mannequin] 蹲姿骨骼未命中（thigh/shin 缺失），回退站姿');
+        }
+    }
+
     const group = new THREE.Group();
     group.add(container);
     group.rotation.y = (Number(facing) || 0) * Math.PI / 180;
@@ -183,5 +239,73 @@ export function buildGlbMannequin(template, { color = 0x4f8ef7, name = '', facin
             group.add(label);
         }
     }
+    group.userData.swingHoldArm = (hand) => swingHoldArm(THREE, group, hand);
+    rememberHandLocal(THREE, group);
     return group;
+}
+
+/**
+ * 把指定侧手臂从体侧摆到身前，供手持道具对到掌心。
+ * 绕人偶自身的左轴（局部 +X）负向转：下垂的手臂朝角色前方（局部 +Z）抬起。
+ * 构建期的蹲姿用的是世界 X，那时人偶还没套上 facing；这里必须用人偶自己的轴，
+ * 否则 facing 不是 0 时手臂会朝世界前方而不是角色前方摆。
+ */
+export function swingHoldArm(THREE, actorGroup, hand) {
+    if (!actorGroup || !actorGroup.userData || !actorGroup.userData.isGlbMannequin) return false;
+    const which = hand === 'left' ? 'left' : 'right';
+    const swung = actorGroup.userData.holdArmSwung || {};
+    if (swung[which]) return true;
+    const suffix = which === 'left' ? 'L' : 'R';
+    actorGroup.updateMatrixWorld(true);
+    const axis = new THREE.Vector3(1, 0, 0);
+    if (typeof axis.applyQuaternion === 'function' && actorGroup.quaternion) {
+        axis.applyQuaternion(actorGroup.quaternion);
+    }
+    if (typeof axis.normalize === 'function') axis.normalize();
+    const findBone = (boneName) => {
+        let found = null;
+        actorGroup.traverse((node) => {
+            if (node.isBone && node.name === boneName) found = node;
+        });
+        return found;
+    };
+    const swing = (boneName, angle) => {
+        const bone = findBone(boneName);
+        if (!bone || !bone.parent) return false;
+        bone.updateWorldMatrix(true, false);
+        const pivot = new THREE.Vector3().setFromMatrixPosition(bone.matrixWorld);
+        const world = new THREE.Matrix4()
+            .makeTranslation(pivot.x, pivot.y, pivot.z)
+            .multiply(new THREE.Matrix4().makeRotationAxis(axis, angle))
+            .multiply(new THREE.Matrix4().makeTranslation(-pivot.x, -pivot.y, -pivot.z))
+            .multiply(bone.matrixWorld);
+        const local = new THREE.Matrix4().copy(bone.parent.matrixWorld).invert().multiply(world);
+        local.decompose(bone.position, bone.quaternion, bone.scale);
+        return true;
+    };
+    // 上臂前伸，前臂略折，手落到身前膝/腰的高度，而不是继续贴着大腿。
+    const raised = swing(`upper_arm${suffix}`, -62 * Math.PI / 180);
+    swing(`forearm${suffix}`, 35 * Math.PI / 180);
+    swung[which] = true;
+    actorGroup.userData.holdArmSwung = swung;
+    actorGroup.updateMatrixWorld(true);
+    rememberHandLocal(THREE, actorGroup);
+    return raised;
+}
+
+/** 记录手骨在人偶局部坐标里的位置（不含 facing）。没有 worldToLocal 的测试桩直接跳过。 */
+function rememberHandLocal(THREE, actorGroup) {
+    if (!actorGroup || typeof actorGroup.worldToLocal !== 'function') return;
+    actorGroup.updateMatrixWorld(true);
+    const hands = {};
+    const world = new THREE.Vector3();
+    actorGroup.traverse((node) => {
+        if (!node.isBone) return;
+        const which = node.name === 'handR' ? 'right' : (node.name === 'handL' ? 'left' : '');
+        if (!which || !node.matrixWorld) return;
+        world.setFromMatrixPosition(node.matrixWorld);
+        const local = actorGroup.worldToLocal(world.clone());
+        hands[which] = { x: local.x, y: local.y, z: local.z };
+    });
+    if (hands.right || hands.left) actorGroup.userData.handLocal = hands;
 }

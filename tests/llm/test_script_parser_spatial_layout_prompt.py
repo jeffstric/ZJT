@@ -1,7 +1,10 @@
 from pathlib import Path
 
+import math
+
 from llm.script_parser import (
     SCRIPT_PARSER_SYSTEM_PROMPT,
+    THREE_SCENE_CODE_REQUIREMENTS,
     _should_repair_spatial_layout,
     repair_spatial_layout_continuity,
 )
@@ -74,6 +77,35 @@ def test_script_parser_prompt_requires_episode_level_multi_space_registry():
     assert "整集级空间注册表" in prompt
     assert "全局不是一个坐标系" in prompt
     assert "不能在 shot 内临时创造坐标系" in prompt
+
+
+def test_three_scene_prompt_keeps_looked_at_prop_in_front_of_facing():
+    text = THREE_SCENE_CODE_REQUIREMENTS
+    assert "脸朝向的前方" in text
+    assert "屁股后面" in text
+    assert "sin(facing°)" in text
+    assert "预览不会把身后的道具搬到面前" in text
+    assert "makeActor('哈利·波特', -1.2, -0.6, {facing: 0, pose: 0.62})" in text
+    assert "makeProp('被踩瘪的南瓜灯', -1.32, -0.2," in text
+    assert "makeProp('被踩瘪的南瓜灯', -1.05, 0.2," not in text
+    facing = 0.0
+    forward_x = math.sin(math.radians(facing))
+    forward_z = math.cos(math.radians(facing))
+    offset_x = -1.32 - (-1.2)
+    offset_z = -0.2 - (-0.6)
+    ahead = offset_x * forward_x + offset_z * forward_z
+    assert 0.25 <= ahead <= 0.55
+    assert "45° 前侧 3/4" in text
+    assert "180° 背位" in text
+    assert "环位从角色的脸量起" in text
+    assert "setCamera(-1.6, 1.0, 1.6, 0, 0.75, 0, 40)" not in text
+    assert "站姿约 1.5" not in text
+    assert "蹲姿约 0.9" not in text
+    assert "坐姿约 1.0" not in text
+    assert "坐姿约 1.1" not in text
+    assert "不要套用记过的眼高" in text
+    assert "即使机位与上一镜完全相同也要显式写出" not in text
+    assert "画面信息不同的两镜不要写成同一个机位" in text
 
 
 def test_split_multi_dialogue_prompt_allows_spatial_continuity_characters():

@@ -277,6 +277,22 @@ describe('buildGlbMannequin 构建（记录型 fake THREE）', () => {
     expect(() => mod.buildGlbMannequin(template, {})).toThrow(/SkinnedMesh/);
   });
 
+  it('握持时把指定侧上臂向前摆', async () => {
+    const mod = await loadMod();
+    const THREE = makeFakeThree();
+    const group = mod.buildGlbMannequin(makeTemplate(THREE), { facing: 90 });
+    group.traverse((node) => {
+      if (node.isBone && node.name === 'upper_armR') node.quaternion.__written = false;
+    });
+    expect(group.userData.swingHoldArm('right')).toBe(true);
+    let written = false;
+    group.traverse((node) => {
+      if (node.isBone && node.name === 'upper_armR' && node.quaternion.__written) written = true;
+    });
+    expect(written).toBe(true);
+    expect(group.userData.holdArmSwung.right).toBe(true);
+  });
+
   it('不传 makeLabel 不挂标签也不抛错', async () => {
     const mod = await loadMod();
     const THREE = makeFakeThree();

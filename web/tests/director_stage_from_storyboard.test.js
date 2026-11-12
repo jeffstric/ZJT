@@ -54,6 +54,19 @@ describe('故事板3D空间→导演台：重放与映射（行为）', () => {
     expect(ctx.errors).toEqual([]);
   });
 
+  it('两件同名道具按 id 分开登记，moveProp 按 id 移动', () => {
+    const { createRecorderContext, runRecorderCode } = window.__dsFromSbInternals;
+    const { ctx, helpers } = createRecorderContext();
+    runRecorderCode(ctx, helpers,
+      "startScene('走廊');\nmakeProp('糖果', 1, 2, {id: 'prop_002', y: 0.4});\nmakeProp('糖果', 1.5, 2, {id: 'prop_003', y: 0.5});",
+      '分镜1');
+    runRecorderCode(ctx, helpers, "moveProp('prop_003', 3, 4, {y: 0.6});", '分镜2');
+    expect(Object.keys(ctx.props).sort()).toEqual(['prop_002', 'prop_003']);
+    expect(ctx.props.prop_002).toMatchObject({ name: '糖果', x: 1, z: 2, y: 0.4 });
+    expect(ctx.props.prop_003).toMatchObject({ name: '糖果', x: 3, z: 4, y: 0.6 });
+    expect(ctx.errors).toEqual([]);
+  });
+
   it('startScene 清空旧序列实体；异常代码收集不中断', () => {
     const { createRecorderContext, runRecorderCode } = window.__dsFromSbInternals;
     const { ctx, helpers } = createRecorderContext();

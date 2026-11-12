@@ -50,6 +50,7 @@ import state, {
 } from './state.js';
 import * as api from './api.js';
 import { sceneToPromptPayload, sceneToUpdatePayload } from './adapters.js';
+import { ensureThreeShotRefImage } from './three_shot_capture.js';
 import { showToast, t } from './utils.js';
 import {
     findFrameMentionError,
@@ -1532,6 +1533,16 @@ async function sendDirectImage(current) {
         state.currentConfigTab = 'image';
         rerenderModals();
         return;
+    }
+
+    // 3D 空间镜的构图参考图就绪（2026-11-03）：有 three_scene_code 且缺
+    // three_shot_ref_image 时先离屏截图+上传+写回；失败 toast 但不阻断
+    // （服务端对缺截图的 3D 镜降级纯文字）。
+    try {
+        const ensured = await ensureThreeShotRefImage(current, { refresh: true });
+        if (ensured) showToast(t('msg_three_shot_ready', '已生成本镜 3D 构图参考图'), 'info');
+    } catch (error) {
+        console.warn('[three-shot] 单镜 3D 截图失败:', error);
     }
 
     // 占用 running 态（禁用发送按钮防重复提交）；toast 就近确认 + 候选区乐观占位卡即时反馈

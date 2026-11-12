@@ -20,6 +20,7 @@ from utils.network_utils import is_local_file_path
 from utils.project_path import get_project_root
 from utils.image_grid_validator import validate_grid_image
 from script_writer_core.constant import ItemType
+from services.storyboard_spatial.scene_plate_store import write_scene_background_plates
 
 logger = logging.getLogger(__name__)
 
@@ -148,9 +149,47 @@ def _dispatch_storyboard_first_frame_grid_split(
         return False
 
 
+def _store_storyboard_scene_plates(task: Any, split_image_urls: list, grid_size: int) -> bool:
+    """把空镜宫格的每一格写回对应分镜，不选成首帧，也不改场景库。"""
+    try:
+        item_names = task.get_item_names_list()
+    except Exception:
+        item_names = []
+    try:
+        target_ids = task.get_target_entity_ids_list()
+    except Exception:
+        target_ids = []
+    if len(item_names) != grid_size or len(split_image_urls) != grid_size:
+        logger.error(
+            "空镜底图宫格数量不符: names=%s urls=%s grid_size=%s task_key=%s",
+            len(item_names), len(split_image_urls), grid_size, getattr(task, "task_key", ""),
+        )
+        return False
+    entries = []
+    scene_ids = iter(target_ids)
+    for index, (name, url) in enumerate(zip(item_names, split_image_urls)):
+        if GridConfig.is_placeholder(name):
+            continue
+        scene_id = next(scene_ids, None)
+        if scene_id is None:
+            continue
+        entries.append({"scene_id": int(scene_id), "url": url, "grid_index": index})
+    if not entries:
+        return False
+    written = write_scene_background_plates(
+        entries,
+        grid_task_id=getattr(task, "id", None),
+    )
+    logger.info("空镜底图已写回 %s 格 task_key=%s", len(written), getattr(task, "task_key", ""))
+    return len(written) == len(entries)
+
+
 def _grid_validation_max_retries(task: Any) -> int:
     max_retries = _safe_int(getattr(task, "max_retries", 0), default=0)
-    if task.item_type == ItemType.STORYBOARD_FIRST_FRAME_GRID:
+    if task.item_type in (
+        ItemType.STORYBOARD_FIRST_FRAME_GRID,
+        ItemType.STORYBOARD_SCENE_PLATE_GRID,
+    ):
         return GridConfig.STORYBOARD_FIRST_FRAME_VALIDATION_MAX_RETRIES
     # 场景参考图宫格(item_type=5)：DB 默认 max_retries=0 导致几何校验失败零重试直接判死刑，
     # 这里兜底为常量阈值，与分镜首帧一致。
@@ -314,8 +353,8 @@ def _download_and_store_image(file_url: str, item_type: int, comfyui_base_url: s
     # 确定存储目录
     # ⚠️ item_type 魔数映射（与 script_writer_core/constant.py ItemType 对应）：
     #   0=营销通用, 1=角色, 2=场景, 3=道具, 4=角色四宫格, 5=场景四宫格, 6=道具四宫格,
-    #   7=角色变体图, 8=分镜首帧宫格
-    #   四宫格类型(4/5/6)存入 temp 目录（后续会被拆分），单图类型存入 pic 目录
+    #   7=角色变体图, 8=分镜首帧宫格, 9=分镜空镜底图宫格
+    #   四宫格类型(4/5/6/8/9)存入 temp 目录（后续会被拆分），单图类型存入 pic 目录
     if item_type == 0:  # 通用生图（营销等场景）
         upload_dir = 'upload/marketing/pic'
         local_url_path = 'upload/marketing/pic'
@@ -341,6 +380,9 @@ def _download_and_store_image(file_url: str, item_type: int, comfyui_base_url: s
         upload_dir = 'upload/character/pic'
         local_url_path = 'upload/character/pic'
     elif item_type == ItemType.STORYBOARD_FIRST_FRAME_GRID:
+        upload_dir = 'upload/storyboard/temp'
+        local_url_path = 'upload/storyboard/temp'
+    elif item_type == ItemType.STORYBOARD_SCENE_PLATE_GRID:
         upload_dir = 'upload/storyboard/temp'
         local_url_path = 'upload/storyboard/temp'
     else:
@@ -581,6 +623,8 @@ def _handle_task_success(task: Any, comfyui_task_data: Dict):
                         output_dir = 'upload/location/pic'
                     elif task.item_type == 6:  # prop_grid
                         output_dir = 'upload/props/pic'
+                    elif task.item_type == ItemType.STORYBOARD_SCENE_PLATE_GRID:
+                        output_dir = 'upload/storyboard/scene_plate'
                     else:
                         output_dir = os.path.dirname(local_file_path)
 
@@ -697,6 +741,10 @@ def _handle_task_success(task: Any, comfyui_task_data: Dict):
                         local_image_url,
                         local_file_path,
                         grid_size,
+                    )
+                elif task.item_type == ItemType.STORYBOARD_SCENE_PLATE_GRID:
+                    update_success = _store_storyboard_scene_plates(
+                        task, split_image_urls, grid_size,
                     )
                 elif task.item_type == 7:  # character_variant (角色变体图)
                     # item_name 格式为 "角色名|变体标签"

@@ -26,10 +26,13 @@ class ItemType:
     # 分镜首帧宫格 (8)
     STORYBOARD_FIRST_FRAME_GRID = 8  # 分镜首帧宫格
 
+    # 分镜空镜底图宫格 (9)。与 config.constant.STORYBOARD_SCENE_PLATE_GRID_ITEM_TYPE 同值。
+    STORYBOARD_SCENE_PLATE_GRID = 9
+
     # 类型列表
     SINGLE_TYPES = [1, 2, 3, 7]
-    GRID_TYPES = [4, 5, 6, 8]
-    ALL_TYPES = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    GRID_TYPES = [4, 5, 6, 8, 9]
+    ALL_TYPES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 
     # 完整映射表
     MAP = {
@@ -46,6 +49,7 @@ class ItemType:
         # 变体
         7: {'name': 'character_variant', 'name_cn': '角色变体图', 'is_grid': False, 'base_type': 1},
         8: {'name': 'storyboard_first_frame_grid', 'name_cn': '分镜首帧宫格', 'is_grid': True, 'base_type': None},
+        9: {'name': 'storyboard_scene_plate_grid', 'name_cn': '分镜空镜底图宫格', 'is_grid': True, 'base_type': None},
     }
 
     # 宫格专用映射
@@ -54,6 +58,7 @@ class ItemType:
         5: {'name': 'location_grid', 'name_cn': '场景四宫格', 'base_type': 2},
         6: {'name': 'prop_grid', 'name_cn': '道具四宫格', 'base_type': 3},
         8: {'name': 'storyboard_first_frame_grid', 'name_cn': '分镜首帧宫格', 'base_type': None},
+        9: {'name': 'storyboard_scene_plate_grid', 'name_cn': '分镜空镜底图宫格', 'base_type': None},
     }
 
     @classmethod

@@ -3601,6 +3601,7 @@ def _build_spatial_scene_preview(scene: Dict) -> Optional[Dict]:
             # 在场角色名（顿号分隔，拆分时按 characters_present 生成）：
             # 景别取景守卫据此判定必须完整入画的角色
             'character_desc': str(prompt.get('character_desc') or ''),
+            'scene_desc': str(prompt.get('scene_desc') or ''),
             'three_scene': three_code,
             'diagnostic_summary': {'errors': error_count, 'warnings': warning_count},
         }
@@ -3648,6 +3649,7 @@ def _repair_preview_framing_chain(previews: List[Dict], ratio: str) -> None:
                 if name.strip()
             ],
             'shot_ref': str(preview.get('scene_id') or ''),
+            'scene_text': str(preview.get('scene_desc') or ''),
         }
         for preview in code_previews
     ]
@@ -3714,7 +3716,10 @@ async def get_storyboard_spatial_previews(
     except Exception:
         logger.exception("storyboard %s spatial previews: framing repair failed", storyboard_id)
 
-    return JSONResponse({'success': True, 'previews': previews})
+    return JSONResponse({
+        'success': True,
+        'previews': previews,
+    })
 
 
 @router.put('/{storyboard_id:int}')

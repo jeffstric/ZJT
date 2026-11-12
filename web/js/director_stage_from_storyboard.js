@@ -21,10 +21,15 @@
 
   // ---- 轻量记录器重放（helper 契约与 LLM prompt / spatial_3d_preview.js 一一对应）----
 
+  function propRecordKey(name, options) {
+    var id = options && options.id != null ? String(options.id).trim() : '';
+    return id || String(name);
+  }
+
   function createRecorderContext() {
     var ctx = {
       actors: {},   // name -> {name, x, z, facing}
-      props: {},    // name -> {name, x, z, y}
+      props: {},    // id 或显示名 -> {name, x, z, y}
       stages: {},   // name -> {name, x, z}
       camera: null, // {eye:[x,y,z], target:[x,y,z], fov}
       errors: [],
@@ -50,7 +55,8 @@
       },
       makeProp: function (name, x, z, options) {
         options = options || {};
-        ctx.props[String(name)] = {
+        var key = propRecordKey(name, options);
+        ctx.props[key] = {
           name: String(name),
           x: Number(x) || 0,
           z: Number(z) || 0,
@@ -65,7 +71,7 @@
         if (options && options.facing != null) a.facing = Number(options.facing);
       },
       moveProp: function (name, x, z, options) {
-        var p = ctx.props[String(name)];
+        var p = ctx.props[propRecordKey(name, options)];
         if (!p) throw new Error('moveProp("' + name + '")：对象不存在');
         p.x = Number(x) || 0;
         p.z = Number(z) || 0;

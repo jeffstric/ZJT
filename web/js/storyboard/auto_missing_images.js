@@ -10,6 +10,7 @@ import {
 } from './render.js';
 import { loadSceneCandidates } from './scene_candidates.js';
 import { pollImageBatchStatus, pollSceneTaskStatus } from './polling.js';
+import { ensureThreeShotRefImages } from './three_shot_capture.js';
 import {
     applyLocationReferencePreflight,
     applyImageBatchStatus,
@@ -225,6 +226,18 @@ async function submitMissingFirstFrameBatch({
             updateAutoCompleteHeader();
         }
         return null;
+    }
+
+    // 3D 空间镜的构图参考图就绪（效果模式按镜分流依赖它，2026-11-03）：
+    // 有 three_scene_code 且缺 three_shot_ref_image 的镜先离屏截图+上传+写回。
+    // 单镜失败不阻断批次（服务端对缺截图的 3D 镜降级纯文字并打日志）。
+    // 不在这里再写 spatial_reference_image。已有机位截图或空镜底图时，
+    // 服务端不再附上那张旧快照。
+    try {
+        const ensured = await ensureThreeShotRefImages(missing, { refresh: true });
+        if (ensured) console.info('[three-shot] 已为 %d 镜生成 3D 构图参考图', ensured);
+    } catch (error) {
+        console.warn('[three-shot] 3D 构图参考图批量生成异常:', error);
     }
 
     setAutoImageBatchSubmitting(true, existingPolicy);

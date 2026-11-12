@@ -140,6 +140,55 @@ def test_chain_audit_inherit_mode_allows_incremental_first_shot():
     assert issues == []
 
 
+def test_audit_prop_without_build_is_warning_not_error():
+    code = (
+        "startScene('走廊');\n"
+        "makeActor('哈利', 0.3, 0.5);\n"
+        "makeProp('魔杖', 0.75, 0.78, {y: 0.55});\n"
+        "setCamera(0.9, 1.15, 3.0, 0.3, 0.8, 0.5, 45);"
+    )
+    issues = audit_three_scene_code(code, is_first_shot=True)
+    assert [i["code"] for i in issues] == ["three_code_prop_build_missing"]
+    assert issues[0]["severity"] == "warning"
+    assert "魔杖" in issues[0]["message"]
+
+
+def test_audit_prop_build_passes():
+    code = (
+        "startScene('走廊');\n"
+        "makeActor('哈利', 0.3, 0.5);\n"
+        "makeProp('糖果', 1.0, 17.5, {y: 0.5, build: function (group) {\n"
+        "  group.add(new THREE.Mesh(new THREE.SphereGeometry(0.025, 10, 8), new THREE.MeshLambertMaterial({ color: 0xe85d4c })));\n"
+        "}});\n"
+        "setCamera(0.9, 1.15, 3.0, 0.3, 0.8, 0.5, 45);"
+    )
+    assert audit_three_scene_code(code, is_first_shot=True) == []
+
+
+def test_audit_legacy_prop_shape_still_passes():
+    code = (
+        "startScene('走廊');\n"
+        "makeActor('哈利', 0.3, 0.5);\n"
+        "makeProp('南瓜灯', 0.45, 0.85, {y: 0.45, shape: 'sphere'});\n"
+        "makeProp('魔杖', 0.75, 0.78, {y: 0.55, shape: 'rod', dir: 'z'});\n"
+        "setCamera(0.9, 1.15, 3.0, 0.3, 0.8, 0.5, 45);"
+    )
+    assert audit_three_scene_code(code, is_first_shot=True) == []
+
+
+def test_audit_unknown_prop_shape_is_warning():
+    code = (
+        "startScene('走廊');\n"
+        "makeActor('哈利', 0.3, 0.5);\n"
+        "makeProp('魔杖', 0.75, 0.78, {y: 0.55, shape: 'cone'});\n"
+        "setCamera(0.9, 1.15, 3.0, 0.3, 0.8, 0.5, 45);"
+    )
+    issues = audit_three_scene_code(code, is_first_shot=True)
+    assert [i["code"] for i in issues] == ["three_code_prop_shape_invalid"]
+    assert issues[0]["severity"] == "warning"
+    assert "cone" in issues[0]["message"]
+
+
 def test_build_three_code_preview_payload():
     payload = build_three_code_preview("```js\n" + INCREMENTAL_CODE + "\n```")
     assert payload == {

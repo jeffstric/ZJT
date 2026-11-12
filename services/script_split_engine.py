@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple
 
 from config.constant import ScriptSplitConstants, ScriptSplitQcConstants
+from llm.llm_client_factory import get_llm_client
 from llm.script_parser import (
     apply_dialogue_matched_shot_durations,
     compute_segment_content_seconds,
@@ -49,10 +50,20 @@ from services.script_split_strategy import get_script_split_strategy
 from services.storyboard_quality_sequence import (
     get_storyboard_quality_sequence_strategy,
 )
+from services.storyboard_spatial.prop_build_registry import PropBuildRegistry
+from services.storyboard_spatial.three_code import normalize_three_scene_code
 from services.storyboard_spatial.three_framing import (
     DEFAULT_FRAMING_ASPECT,
     aspect_from_ratio,
     repair_code_sequence,
+)
+from services.storyboard_spatial.three_space_review import (
+    SPACE_REVIEW_PENDING_CODE,
+    SPACE_REVIEW_SYSTEM,
+    apply_review_response,
+    build_space_digest,
+    is_space_review_pending,
+    should_schedule_space_review,
 )
 from services.script_split_character_contract import (
     CHARACTER_CONTRACT_CONFIG_KEY,
@@ -785,6 +796,31 @@ async def step_generate_segment(
     character_hard_rounds = max(
         [int(e.get("_character_hard_round", 0) or 0) for e in last_errors] or [0]
     )
+    if is_space_review_pending(last_errors) and isinstance(last_parsed_result, dict):
+        parsed = await _run_three_space_review(
+            task, seg, last_parsed_result, segment_context, cfg,
+        )
+        _repair_three_scene_framing(parsed, segment_context)
+        await _store_parsed_segment(
+            task=task,
+            seg=seg,
+            parsed=parsed,
+            cfg=cfg,
+            plan=plan,
+            registry=registry,
+            strategy=strategy,
+            total=total,
+            parallel_child=_parallel_child,
+            segment_context=segment_context,
+            enable_qc=enable_qc,
+            qc_max_rounds=qc_max_rounds,
+            qc_rounds=0,
+            call_failure_count=call_failure_count,
+            character_contract=character_contract,
+            character_hard_rounds=character_hard_rounds,
+            generation_attempt=attempt_count + 1,
+        )
+        return
     # 兼容升级前没有内部计数元数据的失败检查点。显式存在值为 0 的元数据
     # 表示用户已经开启新重试周期，不能再由全生命周期 attempt_count 覆盖。
     has_retry_metadata = any(
@@ -1038,6 +1074,14 @@ async def step_generate_segment(
     # 全局 ID 改写：name/db_id 复用 + loc_tmp_xxx 等临时 id 发号（先于一切实体校验）
     parsed = rewrite_segment_entity_ids(parsed, registry)
 
+    # 道具外形按唯一 id 锁定：先于取景守卫，质检看到的是锁定后的代码。
+    props_locked = _lock_prop_builds(parsed, segment_context)
+    if props_locked:
+        logger.info(
+            "task %s 段 %s 道具外形锁定改写 %d 镜",
+            task.id, seg.segment_id, props_locked,
+        )
+
     # 景别取景守卫（效果模式 three_scene_code）：LLM 机位常过近导致竖屏主体
     # 被切，按景别确定性后移机位（纯函数，无 codes 时零开销跳过，
     # 见 services/storyboard_spatial/three_framing.py 与设计文档 §11）。
@@ -1048,6 +1092,65 @@ async def step_generate_segment(
             task.id, seg.segment_id, framing_repaired,
         )
 
+    if should_schedule_space_review(parsed, segment_context):
+        ScriptSplitSegmentModel.save_failure(
+            task.id,
+            seg.segment_index,
+            [{
+                "code": SPACE_REVIEW_PENDING_CODE,
+                "severity": "info",
+                "message": "3D 空间已生成，下一轮对照实测坐标修订",
+                "_space_review": 1,
+                "_qc_round": 0,
+                "_call_failure_count": 0,
+                "_character_hard_round": 0,
+            }],
+            parsed_result=parsed,
+        )
+        logger.info("task %s 段 %s 3D 空间进入坐标回看", task.id, seg.segment_id)
+        return
+
+    await _store_parsed_segment(
+        task=task,
+        seg=seg,
+        parsed=parsed,
+        cfg=cfg,
+        plan=plan,
+        registry=registry,
+        strategy=strategy,
+        total=total,
+        parallel_child=_parallel_child,
+        segment_context=segment_context,
+        enable_qc=enable_qc,
+        qc_max_rounds=qc_max_rounds,
+        qc_rounds=qc_rounds,
+        call_failure_count=call_failure_count,
+        character_contract=character_contract,
+        character_hard_rounds=character_hard_rounds,
+        generation_attempt=generation_attempt,
+    )
+
+
+async def _store_parsed_segment(
+    task,
+    seg,
+    parsed,
+    cfg,
+    plan,
+    registry,
+    strategy,
+    total,
+    parallel_child,
+    segment_context,
+    enable_qc,
+    qc_max_rounds,
+    qc_rounds,
+    call_failure_count,
+    character_contract,
+    character_hard_rounds,
+    generation_attempt,
+) -> None:
+    """段结果校验、质检和落库。空间回看与直接生成共用。"""
     hard_structure_errors = await _validate_segment_location_structure(
         parsed, cfg, plan=plan,
     )
@@ -1175,7 +1278,7 @@ async def step_generate_segment(
                 plan=plan,
                 registry=registry,
                 total=total,
-                parallel_child=_parallel_child,
+                parallel_child=parallel_child,
                 validation_errors=forced_errors,
             )
             return
@@ -1195,8 +1298,58 @@ async def step_generate_segment(
         plan=plan,
         registry=registry,
         total=total,
-        parallel_child=_parallel_child,
+        parallel_child=parallel_child,
     )
+
+
+def _call_space_review_llm(cfg: Dict[str, Any], task, digest: str) -> str:
+    """同步调用模型，只拿坐标补丁。由 asyncio.to_thread 包住，避免堵住事件循环。"""
+    model = (cfg or {}).get("model") or "deepseek-v4-flash"
+    client = get_llm_client(model, vendor_id=(cfg or {}).get("vendor_id"))
+    timeout = ScriptSplitConstants.SPACE_REVIEW_TIMEOUT_SECONDS
+    response = client.call_api(
+        model=model,
+        messages=[
+            {"role": "system", "content": SPACE_REVIEW_SYSTEM},
+            {"role": "user", "content": digest},
+        ],
+        temperature=0.2,
+        max_tokens=ScriptSplitConstants.SPACE_REVIEW_MAX_OUTPUT_TOKENS,
+        auth_token=getattr(task, "auth_token", None),
+        vendor_id=(cfg or {}).get("vendor_id"),
+        model_id=(cfg or {}).get("model_id"),
+        enable_thinking=bool((cfg or {}).get("enable_thinking", False)),
+        thinking_effort=(cfg or {}).get("thinking_effort") or "medium",
+        request_timeout=timeout,
+    )
+    choices = getattr(response, "choices", None) or []
+    if not choices:
+        return ""
+    return getattr(choices[0].message, "content", "") or ""
+
+
+async def _run_three_space_review(task, seg, parsed, segment_context, cfg):
+    """对照实测改一版坐标。失败时保留第一稿。"""
+    seed = None
+    if isinstance(segment_context, dict):
+        seed = segment_context.get("previous_three_scene_code")
+    digest = build_space_digest(parsed, seed)
+    if not digest.strip():
+        return parsed
+    try:
+        text = await asyncio.wait_for(
+            asyncio.to_thread(_call_space_review_llm, cfg, task, digest),
+            timeout=ScriptSplitConstants.SPACE_REVIEW_TIMEOUT_SECONDS,
+        )
+        return apply_review_response(parsed, text, seed)
+    except Exception as exc:
+        logger.warning(
+            "task %s 段 %s 3D 空间回看失败，保留第一稿: %s",
+            getattr(task, "id", ""),
+            getattr(seg, "segment_id", ""),
+            exc,
+        )
+        return parsed
 
 
 def _mark_forced_accept_errors(
@@ -2190,6 +2343,37 @@ def _director_stage_enabled(cfg: Dict[str, Any]) -> bool:
     return bool(value)
 
 
+def _iter_parsed_shots(parsed: Dict[str, Any]):
+    for group in (parsed.get("shot_groups") or []):
+        if not isinstance(group, dict):
+            continue
+        for shot in (group.get("shots") or []):
+            if isinstance(shot, dict):
+                yield shot
+
+
+def _lock_prop_builds(parsed: Dict[str, Any], segment_context: Dict[str, Any]) -> int:
+    """把本段道具调用改写成已锁定的 id。导演台关闭时不改代码。
+
+    没有上游道具时也会跑：本段第一次出现、又没写 id 的道具会补上 p3d_N。
+    """
+    if not isinstance(segment_context, dict):
+        return 0
+    if segment_context.get("enable_three_scene_code") is False:
+        return 0
+    registry = PropBuildRegistry.from_context_list(segment_context.get("locked_prop_builds"))
+    changed = 0
+    for shot in _iter_parsed_shots(parsed):
+        code = str(shot.get("three_scene_code") or "")
+        if not code.strip():
+            continue
+        rewritten = registry.rewrite(code)
+        if rewritten != normalize_three_scene_code(code):
+            shot["three_scene_code"] = rewritten
+            changed += 1
+    return changed
+
+
 def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[str, Any]) -> int:
     """段内 three_scene_code 景别取景守卫，就地修复并返回修复镜头数。
 
@@ -2224,6 +2408,10 @@ def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[st
                 "shot_type": shot.get("shot_type"),
                 "in_frame_names": in_frame_names,
                 "shot_ref": str(shot.get("shot_id") or shot.get("shot_number") or ""),
+                "scene_text": " ".join(
+                    str(shot.get(key) or "")
+                    for key in ("opening_frame_description", "scene_detail", "scene_desc")
+                ),
             })
             shots.append(shot)
     if not items:
@@ -2288,6 +2476,18 @@ def _build_segment_context(task: ScriptSplitTask, seg, registry: AcceptedRegistr
         if shots and _director_stage_enabled(cfg):
             previous_three_code = str(shots[-1].get("three_scene_code") or "").strip()
 
+    locked_props = None
+    if prev_segs and _director_stage_enabled(cfg):
+        locked_props = PropBuildRegistry()
+        for prev in prev_segs:
+            prev_parsed = prev.get_parsed_result() or {}
+            if not isinstance(prev_parsed, dict):
+                continue
+            for shot in _iter_parsed_shots(prev_parsed):
+                code = str(shot.get("three_scene_code") or "").strip()
+                if code:
+                    locked_props.remember_code(code)
+
     context = {
         "task_id": task.id,
         "segment_id": seg.segment_id,
@@ -2301,6 +2501,9 @@ def _build_segment_context(task: ScriptSplitTask, seg, registry: AcceptedRegistr
     }
     if previous_three_code:
         context["previous_three_scene_code"] = previous_three_code
+    if locked_props is not None and locked_props.entries():
+        context["locked_prop_builds"] = locked_props.to_context_list()
+        context["locked_prop_entries"] = locked_props.entries()
     # 景别取景守卫的画幅（宽高比）：故事板发布链路注入 workflow_ratio
     # （generate-from-script），直连拆分拿不到时按竖屏保守缺省（最窄水平
     # 视场，按它修复任何画幅都不会裁切），见 three_framing.DEFAULT_FRAMING_ASPECT。

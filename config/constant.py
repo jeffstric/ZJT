@@ -1726,6 +1726,9 @@ class QueueBacklogConstants:
 
 
 STORYBOARD_FIRST_FRAME_GRID_ITEM_TYPE = 8
+# 同一场景的空镜底图宫格。切图写回 prompt_json.scene_background_plate，
+# 不覆盖 location.reference_image，也不选成首帧。
+STORYBOARD_SCENE_PLATE_GRID_ITEM_TYPE = 9
 
 # ===== 场景多角度生图任务（location_multi_angle_tasks）=====
 # 单个角度提交失败的最大重试次数，达到上限后跳过该角度继续下一个；
@@ -1737,9 +1740,15 @@ class StoryboardFeatureFlags:
     """Storyboard feature flags."""
     _CONSTANT_GROUP = True
 
+    # quality 首帧是否允许 2x2/3x3 宫格拼图（多分镜拼一张图再切图）。
+    # 2026-11-03 起为**按镜分流**：scene 带 three_scene_code（3D 空间）的镜
+    # 一律单镜直出+3D 截图参考图（宫格多格拼图构图服从度随格子序号衰减，
+    # E2 实验 3/3 复现格2+ 崩坏；单镜 9/9 正确），**无 3D 的镜保持宫格**。
+    # 本 flag 是宫格主路径总开关：False = 整批强制单镜直出（实验临时态）。
     QUALITY_GRID_FIRST_FRAME_ENABLED = True
     # quality 宫格首帧失败后是否降级为逐场景单图直出。
     # 关闭后回到旧行为：宫格失败 → fail_downstream 级联判死整条串行链。
+    # （仅宫格主路径开启时生效；宫格关闭后本降级链自然不触发，保留备查。）
     GRID_FIRST_FRAME_SINGLE_FALLBACK_ENABLED = True
 
 
@@ -1989,6 +1998,18 @@ class ScriptSplitConstants:
     # 空间一致性约束（画面构图用），但不产出任何 3D 导演台数据。
     # 注意：仅效果模式（quality）会生成 three_scene_code，速度/均衡模式天然无此产物。
     ENABLE_DIRECTOR_STAGE_DEFAULT = False
+    # 3D 空间回看单独占一个调度 tick，因此可以用接近段级调用的预算。
+    # 必须小于 WORKER_STEP_TIMEOUT_SECONDS。失败则保留第一稿。
+    SPACE_REVIEW_TIMEOUT_SECONDS = 420
+    SPACE_REVIEW_MAX_OUTPUT_TOKENS = 4096
+    # 3D 拆分附场景参考图。口径与 script_writer_core/mcp_tool.py
+    # fetch_image_as_base64 一致：max_pixels=250_000、max_size_mb=2.0。
+    # 像素封顶用来限制视觉 token（DeepSeek 视觉每张图服务端再封顶约 1024 token）。
+    # 压缩超时复用 IMAGE_STYLE_COMPRESS_TIMEOUT，不另设。
+    SCENE_REF_IMAGE_MAX_PIXELS = 250_000
+    SCENE_REF_IMAGE_MAX_SIZE_MB = 2.0
+    SCENE_REF_IMAGE_MAX_COUNT = 2
+    SCENE_REF_IMAGE_MIN_NAME_CHARS = 2
     # 效果模式按段并发生成的批次上限。单个批次仍受 worker watchdog 保护。
     QUALITY_SEGMENT_PARALLELISM = 3
     # 运行时 spatial handoff JSON 序列化字节上限（超出时压缩软描述字段，见设计文档 §9.3）
@@ -2191,6 +2212,7 @@ class StoryboardAutoGenerateConstants:
     # 超过此上限后放弃等待，降级为 t2i 文生图（保证生图不卡住）。
     # 与 QUALITY_WAIT_MAX_TICKS 对齐，30 次 ≈ 5 分钟。
     BALANCED_LOCATION_REFERENCE_WAIT_MAX_TICKS = 30
+    # 空镜底图等待预算在 BATCH_SCHEDULER_INTERVAL_SECONDS 之后计算。
     QUALITY_GRID_BATCHES_PER_TICK = 2
     ERROR_GRID_FIRST_FRAME_FAILED = "grid_first_frame_failed"
     # 宫格失败降级单图时，单图提交本身失败的错误码（与宫格失败码区分，不再二次降级）。
@@ -2200,6 +2222,7 @@ class StoryboardAutoGenerateConstants:
     ERROR_PREVIOUS_GROUP_REFERENCE_TIMEOUT = "previous_group_reference_timeout"
     ERROR_BATCH_ITEM_RUNNING_TIMEOUT = "batch_item_running_timeout"
     ERROR_QUALITY_PARENT_REFERENCE_MISSING = "quality_parent_reference_missing"
+    ERROR_SCENE_PLATE_FAILED = "scene_plate_failed"
     ERROR_WAITING_LOCATION_REFERENCES = "waiting_location_references"
     LOCATION_REFERENCE_RETRY_AFTER_MS = 3000
     BATCH_RUNNING_ITEM_TIMEOUT_SECONDS = 2 * 60 * 60
@@ -2214,6 +2237,13 @@ class StoryboardAutoGenerateConstants:
     BATCH_ITEM_STATUS_FAILED = -1
     BATCH_ITEM_STATUS_SKIPPED = 3
     BATCH_SCHEDULER_INTERVAL_SECONDS = 7
+    # 人物生图前等待空镜底图。上游仍在处理或下载时继续等。
+    # 失败终态马上结束这次宫格；满 8 分钟仍无终态视为卡住。
+    # 宫格失败后改逐镜单张，不退回场景库照片加 3D 截图。
+    SCENE_PLATE_WAIT_TIMEOUT_SECONDS = 8 * 60
+    SCENE_PLATE_WAIT_MAX_TICKS = (
+        SCENE_PLATE_WAIT_TIMEOUT_SECONDS + BATCH_SCHEDULER_INTERVAL_SECONDS - 1
+    ) // BATCH_SCHEDULER_INTERVAL_SECONDS
     BATCH_SCHEDULER_JOB_LIMIT = 10
     # BATCH_SCHEDULER_JOB_LIMIT 支持管理后台热更新（system_config:
     # storyboard.batch_scheduler_job_limit），此为其合法区间钳制边界。

@@ -145,6 +145,26 @@
     height: 100%;
 }
 
+.spatial3d-prop-tip {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 4;
+    pointer-events: none;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.94);
+    color: #0f6b4f;
+    font-size: 12px;
+    line-height: 1.4;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.16);
+    white-space: nowrap;
+}
+
+.spatial3d-prop-tip[hidden] {
+    display: none;
+}
+
 .spatial3d-loading {
     position: absolute;
     inset: 0;
@@ -325,6 +345,14 @@
     height: 10px;
     border-radius: 3px;
     display: inline-block;
+}
+
+.spatial3d-legend i.is-focus {
+    box-sizing: border-box;
+    background: transparent;
+    border-radius: 50%;
+    border: 2px solid #fbbf24;
+    box-shadow: 0 0 0 1px #111827;
 }
 
 /* ===== 机位编辑：侧栏滑杆 / 预设 ===== */

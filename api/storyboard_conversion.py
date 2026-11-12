@@ -848,6 +848,7 @@ def _repair_scene_three_framing(scenes: List[Dict], ratio: Any) -> int:
                 if name.strip()
             ],
             'shot_ref': str(scene.get('id') or ''),
+            'scene_text': str(prompt_json.get('scene_desc') or ''),
         })
         owners.append(prompt_json)
     if not items:
