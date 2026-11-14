@@ -128,6 +128,7 @@ from services.storyboard_spatial import (
     normalize_three_scene_code,
     repair_code_sequence,
 )
+from services.storyboard_spatial.three_framing import repair_framing_sequence
 from services.storyboard_spatial.exceptions import StoryboardEnterpriseFeatureRequired
 from services.storyboard_camera_chat import parse_camera_instruction
 from services.media_generation_preference_service import (
@@ -3665,6 +3666,42 @@ def _repair_preview_framing_chain(previews: List[Dict], ratio: str) -> None:
             'errors': error_count,
             'warnings': len(diagnostics) - error_count,
         }
+    # 景别取景守卫：碰撞守卫修完站位后，按景别 band 修机位（焦点高度对准
+    # 区间中心、必要时后退）。c858f8e0 重构曾意外丢失本守卫（commit message
+    # 声称保留「预览取景修正」），2026-11-14 第2集真机审查发现「怼后脑」
+    # 机位（焦点 1.66/FOV30 连续两镜）无人修复，恢复挂点。存量数据在读取
+    # 侧渐进修复（不动库），in_frame_names 缺失时从 scene_desc【【角色名】】
+    # 兜底。
+    framing_items = []
+    for preview in code_previews:
+        scene_desc_text = str(preview.get('scene_desc') or '')
+        bracket_names = []
+        for m in re.finditer(r'【【(.+?)】】', scene_desc_text):
+            name = m.group(1).strip()
+            if name and name not in bracket_names:
+                bracket_names.append(name)
+        in_frame_names = [
+            name.strip() for name in str(preview.get('character_desc') or '').split('、')
+            if name.strip()
+        ] or bracket_names
+        framing_items.append({
+            'code': preview['three_scene'].get('code'),
+            'shot_type': preview.get('perspective'),
+            'in_frame_names': in_frame_names,
+            'shot_ref': str(preview.get('scene_id') or ''),
+        })
+    framing_results = repair_framing_sequence(framing_items, aspect=aspect_from_ratio(ratio))
+    for preview, result in zip(code_previews, framing_results):
+        three_scene = preview['three_scene']
+        if result['changed']:
+            three_scene['code'] = result['code']
+        diagnostics = three_scene.setdefault('diagnostics', [])
+        diagnostics.extend(result['diagnostics'])
+        error_count = sum(1 for d in diagnostics if d.get('severity') == 'error')
+        preview['diagnostic_summary'] = {
+            'errors': error_count,
+            'warnings': len(diagnostics) - error_count,
+        }
 
 
 @router.get('/{storyboard_id:int}/spatial-previews')
@@ -3715,6 +3752,9 @@ async def get_storyboard_spatial_previews(
         )
     except Exception:
         logger.exception("storyboard %s spatial previews: framing repair failed", storyboard_id)
+
+    # 描述方位校对改在拆分链路完成（llm/desc_side_reconciler.py，LLM 语义级、
+    # 无词表）：spatial-previews 不再重复报 desc_side_conflict。
 
     return JSONResponse({
         'success': True,

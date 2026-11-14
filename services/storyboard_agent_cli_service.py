@@ -50,6 +50,10 @@ from model.grid_image_tasks import GridImageTasksModel, GridImageTaskStatus
 from services.storyboard_spatial.three_composition import (
     build_directive_for_scene,
 )
+from services.storyboard_spatial.three_framing import (
+    aspect_from_ratio,
+    repair_framing_sequence,
+)
 from services.storyboard_spatial.scene_plate_batch import (
     advance_scene_plates,
     character_image_continues_after_plate_failure,
@@ -868,6 +872,7 @@ class StoryboardAgentCliService:
         # 同步，真实素材「文字双手微距 vs 3D 全身站位+怼腿机位 0.9m」）。
         composition_directive = None
         three_code = str(prompt_json.get("three_scene_code") or "").strip()
+        framing_fixed_code = None
         if three_code:
             try:
                 storyboard_id_int = int(_get_field(storyboard, "id") or 0)
@@ -883,7 +888,34 @@ class StoryboardAgentCliService:
                     prior_code = str(prior_prompt.get("three_scene_code") or "").strip()
                     if prior_code:
                         chain_codes.append(prior_code)
-                composition_directive, _, _ = build_directive_for_scene(three_code, chain_codes)
+                # 取景守卫（生图即时，不动库）：预览读取侧对落库机位做景别
+                # 修复只改响应，生图仍用落库原机位——「预览所见≠生图机位」
+                # 会让用户在 3D 预览看到的景别与成图不一致（真机案例分镜5：
+                # 预览远景 vs 成图全景）。生图前对本镜机位跑同源守卫，机位
+                # 修复只影响本次生图 prompt，不落库。
+                framing_items = [{
+                    "code": three_code,
+                    "shot_type": prompt_json.get("perspective"),
+                    "in_frame_names": [
+                        m.strip()
+                        for m in re.findall(r"【【(.+?)】】", str(prompt_json.get("scene_desc") or ""))
+                    ],
+                    "shot_ref": str(_get_field(scene, "id") or ""),
+                }]
+                framing_results = repair_framing_sequence(
+                    framing_items,
+                    aspect=aspect_from_ratio(str(_get_field(storyboard, "workflow_ratio") or "")),
+                    seed_codes=list(chain_codes[:-1]) if len(chain_codes) > 1 else [],
+                )
+                if framing_results and framing_results[0]["changed"]:
+                    framing_fixed_code = framing_results[0]["code"]
+                composition_directive, _, _ = build_directive_for_scene(
+                    framing_fixed_code or three_code, chain_codes,
+                    # 无底图的镜会传 3D 机位截图（three_shot_ref_image）作参考，
+                    # 指令追加「站位身份标识」行把人偶颜色与画面方位绑定；
+                    # 有底图的镜人偶截图不传，颜色行无锚点，不加。
+                    include_color_identity=not scene_plate_url(prompt_json),
+                )
             except (TypeError, ValueError):
                 composition_directive = None
 

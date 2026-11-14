@@ -87,8 +87,24 @@ export function hasSpatialLayout(scene) {
     return !!(typeof prompt.spatial_layout === 'object' && prompt.spatial_layout);
 }
 
-export async function fetchSpatialPreviews(storyboardId) {
-    if (previewCache && String(previewCache.storyboardId) === String(storyboardId)) {
+/** 缓存的 previews 是否还匹配当前分镜列表。
+ *
+ * 重新拆分后分镜 id 全变（storyboardId 不变），旧缓存里找不到任何新镜 id
+ * ——真机案例：用户看分镜 3/4/5 的 3D 空间「一样」，实为全部静默回退到
+ * 旧缓存的第一条。按「缓存与当前分镜的 id 交集为空」判定缓存过期。
+ */
+function cacheMatchesCurrentScenes(previews) {
+    const scenes = (state && state.scenes) || [];
+    if (!scenes.length || !previews.length) return true;  // 无可判依据，视为有效
+    const previewIds = new Set(previews.map((p) => String(p && p.scene_id)));
+    return scenes.some((scene) => previewIds.has(String(scene && scene.id)));
+}
+
+export async function fetchSpatialPreviews(storyboardId, { forceRefresh = false } = {}) {
+    const cachedValid = previewCache
+        && String(previewCache.storyboardId) === String(storyboardId)
+        && cacheMatchesCurrentScenes(previewCache.previews);
+    if (cachedValid && !forceRefresh) {
         return previewCache.previews;
     }
     let result;
@@ -553,6 +569,7 @@ function createReplayContext(THREE, aspect) {
         sceneLabel: '',
         actorColorIndex: 0,
         replayErrors: [],
+        replayWarnings: [],    // 隐式创建等容错动作（不中断，但要可见）
         propShapeNotes: [],
     };
 
@@ -687,8 +704,19 @@ function createReplayContext(THREE, aspect) {
             return group;
         },
         moveActor(name, x, z, options = {}) {
-            const group = requireEntry(ctx.actors, name, 'moveActor');
-            group.position.set(Number(x), 0, Number(z));
+            // 对不存在的角色隐式创建：LLM 偶发漏写 makeActor（真机案例：
+            // 分镜1 只建李卫国，分镜3-5 直接 moveActor('王小胖')），旧版
+            // requireEntry 抛错中断整段代码——异常点之后的 setCamera 不
+            // 执行，机位停摆上一镜，多镜预览「一样」。
+            let group = ctx.actors[name];
+            if (!group) {
+                group = helpers.makeActor(name, x, z, options);
+                ctx.replayWarnings.push(
+                    `moveActor("${name}")：角色未 makeActor，已隐式创建`,
+                );
+            } else {
+                group.position.set(Number(x), 0, Number(z));
+            }
             if (options.facing != null) group.rotation.y = Number(options.facing) * Math.PI / 180;
             if (options.pose != null) {
                 applyPose(group, options.pose);
@@ -699,11 +727,21 @@ function createReplayContext(THREE, aspect) {
             return group;
         },
         moveProp(name, x, z, options = {}) {
-            const group = requireEntry(ctx.props, propKey(name, options), 'moveProp');
-            group.position.set(Number(x), 0, Number(z));
-            if (options.y != null) {
-                const mesh = group.children[0];
-                if (mesh) mesh.position.y = Number(options.y);
+            // 同 moveActor：未 makeProp 的道具隐式创建（外形走圆球回退），
+            // 避免中断整段代码导致机位停摆。
+            const key = propKey(name, options);
+            let group = ctx.props[key];
+            if (!group) {
+                group = helpers.makeProp(name, x, z, options);
+                ctx.replayWarnings.push(
+                    `moveProp("${key}")：道具未 makeProp，已隐式创建（外形为占位球）`,
+                );
+            } else {
+                group.position.set(Number(x), 0, Number(z));
+                if (options.y != null) {
+                    const mesh = group.children[0];
+                    if (mesh) mesh.position.y = Number(options.y);
+                }
             }
             // 没再写 hold 就是放下或改放到坐标点。仍握着时调用方要带上 hold。
             if (options.hold != null && String(options.hold).trim()) {
@@ -1334,6 +1372,9 @@ function diagnosticsHtml(preview, replayCtx, cameraDiag) {
             severity: 'error',
             message: `[${err.shot}] 代码执行失败：${err.message}`,
         });
+    }
+    for (const warn of (replayCtx && replayCtx.replayWarnings) || []) {
+        diags.push({ severity: 'warning', code: 'three_code_implicit_create', message: warn });
     }
     for (const note of (replayCtx && replayCtx.propShapeNotes) || []) {
         diags.push({ severity: 'warning', code: 'three_code_prop_shape_missing', message: note });
@@ -2117,7 +2158,23 @@ export async function openSpatial3dPreview(sceneId) {
         showToast('当前故事板没有分镜携带空间数据（需效果模式拆分）', 'error');
         return;
     }
-    const startIndex = Math.max(0, previews.findIndex((item) => item.scene_id === sceneId));
+    let startIndex = previews.findIndex((item) => item.scene_id === sceneId);
+    if (startIndex < 0) {
+        // 缓存里没有这个镜（重新拆分后分镜 id 全变 / 缓存过期）：强制重拉
+        // 一次再找。仍找不到时明确提示，绝不静默回退到第一条——旧版
+        // Math.max(0, findIndex) 让分镜 3/4/5 显示同一条旧预览（真机案例）。
+        try {
+            previews = await fetchSpatialPreviews(state.storyboardId, { forceRefresh: true });
+            startIndex = previews.findIndex((item) => item.scene_id === sceneId);
+        } catch (error) {
+            showToast(error.message || '获取空间预览失败', 'error');
+            return;
+        }
+        if (startIndex < 0) {
+            showToast('该分镜没有 3D 空间数据（数据可能已过期，请刷新页面后重试）', 'error');
+            return;
+        }
+    }
     try {
         const THREE = await loadThree();
         // GLB 人偶模板预载（与导演台同款形象；失败回退程序化人偶不阻塞打开）

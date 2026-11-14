@@ -27,6 +27,7 @@ from .three_code import NUM_RE as _NUM_RE
 from .three_code import normalize_entity_name, normalize_three_scene_code
 from .three_collision import (
     DIAG_ACTORS_REPAIRED,
+    parse_actor_poses,
     parse_prop_positions,
     repair_collision_step,
 )
@@ -55,6 +56,19 @@ FRAMING_MIN_EYE_DIST = 0.6        # 拉远迭代的起始距离下限
 FRAMING_MAX_EYE_DIST = 28.0       # 拉远上限（与机位 clamp 的 posAbsMax=30 匹配）
 FRAMING_STEP_FACTOR = 1.07        # 每次迭代机位后退步长（×1.07）
 FRAMING_MAX_ITERS = 80
+FRAMING_PUSH_STEP_FACTOR = 0.93   # 过远推进的步长（×0.93 逐次拉近）
+# 景别 → 人物入画高度占画面高的最低比例（band 高 / 画面高覆盖）。
+# 双边守卫的另一半：过近（主体被切）后退、过远（景别不符）推进。
+# 只有明确分镜（特写/近景/中景）设下限——全景/远景本就要求人小，不推进；
+# 未知景别按全身兜底也不推进（宁远勿裁，与既有决策一致）。
+# 数值依据（FOV45 竖屏）：中景人占画面高 ≥35% → 距离 ≤4.7 米（6.5 米时
+# 占比仅 25%，即真机案例分镜5 的「远景观感」）。
+SHOT_TYPE_MIN_FILL: Dict[str, float] = {
+    "特写": 0.55,
+    "近景": 0.45,
+    "中景": 0.35,
+}
+FRAMING_MIN_FILL_DEFAULT = 0.0    # 未知景别不推进
 # 生成链路拿不到画幅时的保守缺省：竖屏 9:16 水平视场最窄，按它修复任何
 # 画幅都不会裁切（横屏 16:9 只会更宽裕）
 DEFAULT_FRAMING_ASPECT = 9.0 / 16.0
@@ -356,6 +370,7 @@ def repair_camera_framing(
     actor_positions: Sequence[Tuple[float, float]],
     band: Tuple[float, float],
     aspect: float = DEFAULT_FRAMING_ASPECT,
+    shot_type: Any = None,
 ) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
     """按景别区间修复机位；返回 (新机位|None, 修复详情)。
 
@@ -364,6 +379,10 @@ def repair_camera_framing(
     2. 焦点高度对准景别区间中心；
     3. 机位保持高度与水平角度沿视线反方向后退（只拉远不推近），直到区间
        完整入画；达到上限仍未覆盖时返回最远机位（严格优于原机位）。
+    4. 过远推进（双边守卫的另一半）：band 完整入画但人物在画面中的高度
+       占比低于该景别的最低要求（如「中景」被 6.5 米机位拍成全景）时，
+       沿视线推近到占比达标。只对明确分镜（特写/近景/中景）生效——全景/
+       远景本就要求人小，不推进；shot_type 未提供或未知时不检查。
     """
     info: Dict[str, Any] = {"changed": False, "aimed": False, "retarget_y": False, "capped": False}
     positions = [(float(x), float(z)) for x, z in actor_positions or []]
@@ -374,6 +393,53 @@ def repair_camera_framing(
     fov = float(camera["fov"])
     old_points = [p for pos in positions for p in band_sample_points(pos[0], pos[1], band)]
     if camera_covers({"eye": eye, "target": target, "fov": fov}, old_points, aspect):
+        # 过远推进：band 完整入画，但人物高度占画面比例低于景别特征
+        # （band 高 / 画面高覆盖）→ 沿视线推近到占比达标。
+        min_fill = SHOT_TYPE_MIN_FILL.get(
+            extract_shot_type(shot_type) if shot_type is not None else None,
+            FRAMING_MIN_FILL_DEFAULT,
+        )
+        if min_fill > 0:
+            tan_v_raw = math.tan(math.radians(fov) / 2.0)
+            band_h = max(band[1] - band[0], 1e-3)
+            dist_now = math.dist(eye, target)
+            fill_now = band_h / (2.0 * dist_now * tan_v_raw)
+            if fill_now < min_fill:
+                info["changed"] = True
+                info["pushed"] = True
+                info["old_dist"] = round(dist_now, 2)
+                info["old_fill"] = round(fill_now, 3)
+                # 焦点高度对准景别区间中心（与后退路径的第 2 步对称）
+                band_center = (band[0] + band[1]) / 2.0
+                if abs(target[1] - band_center) > 0.05:
+                    target = (target[0], band_center, target[2])
+                    info["retarget_y"] = True
+                # 推进：沿视线水平向目标靠近（保持机位高度与水平角度），
+                # 迭代到占比达标或达到最近距离下限。
+                direction = (target[0] - eye[0], target[2] - eye[2])
+                horizontal_len = math.hypot(direction[0], direction[1])
+                if horizontal_len < 1e-3:
+                    vec = (target[0] - eye[0], target[1] - eye[1], target[2] - eye[2])
+                    length = math.sqrt(sum(v * v for v in vec)) or 1.0
+                    direction = (vec[0] / length, vec[2] / length)
+                    horizontal_len = math.hypot(direction[0], direction[1]) or 1.0
+                hx, hz = direction[0] / horizontal_len, direction[1] / horizontal_len
+                new_dist = max(horizontal_len, FRAMING_MIN_EYE_DIST)
+                eye_y = max(eye[1], 0.05)
+                probe = {"eye": eye, "target": target, "fov": fov}
+                for _ in range(FRAMING_MAX_ITERS):
+                    new_dist *= FRAMING_PUSH_STEP_FACTOR
+                    if new_dist < FRAMING_MIN_EYE_DIST:
+                        new_dist = FRAMING_MIN_EYE_DIST
+                        info["capped"] = True
+                    probe = {"eye": (target[0] - hx * new_dist, eye_y, target[2] - hz * new_dist),
+                             "target": target, "fov": fov}
+                    cover_h = 2.0 * new_dist * tan_v_raw
+                    if band_h / cover_h >= min_fill:
+                        break
+                info["new_dist"] = round(new_dist, 2)
+                info["new_fill"] = round(band_h / (2.0 * new_dist * tan_v_raw), 3)
+                return probe, info
         return None, info
     info["changed"] = True
     old_dist = math.dist(eye, target)
@@ -520,6 +586,108 @@ def repair_code_sequence(
                 d["code"] == DIAG_ACTORS_REPAIRED
                 for d in diagnostics
             ),
+        })
+    return results
+
+
+DIAG_FRAMING_REPAIRED = "framing_repaired"
+
+
+def repair_framing_sequence(
+    items: Sequence[Dict[str, Any]],
+    aspect: float = DEFAULT_FRAMING_ASPECT,
+    seed_codes: Sequence[Any] = (),
+) -> List[Dict[str, Any]]:
+    """按镜头顺序做景别取景守卫（链重放 + 逐镜 repair_camera_framing）。
+
+    与 repair_code_sequence（站位碰撞）并列：碰撞先修站位，本函数在其结果
+    之后跑，只按景别 band 修机位（焦点高度对准 band 中心、必要时后退）。
+    items: [{'code': **碰撞修复后**的 three_scene_code, 'shot_type': 景别,
+             'in_frame_names': 必须入画角色名, 'shot_ref': 定位用}]；
+    in_frame_names 缺失（characters_present 缺失且描述无【【名】】）的镜
+    fail-open 跳过。c858f8e0 重构曾意外丢失本守卫的全部挂点（commit
+    message 声称保留「预览取景修正」），2026-11-14 第2集真机 10 轮审查
+    发现「怼后脑」机位（焦点 1.66/FOV30 连续两镜）无人修复，恢复挂点。
+    """
+    state: Dict[str, Tuple[float, float]] = {}
+    pose_state: Dict[str, float] = {}
+    chain: List[str] = []
+    for seed in seed_codes or ():
+        seed_text = normalize_three_scene_code(seed)
+        if not seed_text:
+            continue
+        parsed = parse_three_code(seed_text)
+        if parsed["reset"]:
+            state.clear()
+            pose_state.clear()
+        state.update(parsed["actors"])
+        pose_state.update(parse_actor_poses(seed_text))
+        chain.append(seed_text)
+
+    results: List[Dict[str, Any]] = []
+    for index, item in enumerate(items or []):
+        code = normalize_three_scene_code((item or {}).get("code"))
+        shot_ref = str((item or {}).get("shot_ref") or f"shot_{index + 1}")
+        diagnostics: List[Dict[str, Any]] = []
+        if not code:
+            results.append({"code": code, "diagnostics": diagnostics, "changed": False})
+            continue
+        parsed = parse_three_code(code)
+        if parsed["reset"]:
+            state.clear()
+            pose_state.clear()
+        state.update(parsed["actors"])
+        pose_state.update(parse_actor_poses(code))
+        chain.append(code)
+
+        camera = parsed.get("camera")
+        in_frame_names = (item or {}).get("in_frame_names") or []
+        if not camera or not in_frame_names:
+            results.append({"code": code, "diagnostics": diagnostics, "changed": False})
+            continue
+        matched = match_actor_names(list(state.keys()), in_frame_names)
+        positions = [state[name] for name in matched if name in state]
+        if not positions:
+            results.append({"code": code, "diagnostics": diagnostics, "changed": False})
+            continue
+        band = framing_band((item or {}).get("shot_type"))
+        # pose 感知 band：蹲/坐人偶的实际身高按 pose 比例缩小，站姿尺子
+        # 会把蹲姿焦点 1.5（胸高）误判为「已入画」（真机案例分镜7：近景
+        # 笑脸特写，焦点 1.5 对蹲姿头 1.08 过高，PiP 人物偏小偏下）。
+        # 多角色取最小 pose——最低的必须入画角色决定区间下缘，保守正确。
+        # 只缩放守卫的检查区间数字，人偶渲染（GLB 骨骼真蹲）不动。
+        matched_poses = [pose_state.get(name, 1.0) for name in matched]
+        pose_scale = min(matched_poses) if matched_poses else 1.0
+        pose_scale = min(max(pose_scale, 0.4), 1.0)
+        band = (band[0] * pose_scale, band[1] * pose_scale)
+        new_cam, info = repair_camera_framing(
+            camera, positions, band, aspect, shot_type=(item or {}).get("shot_type"),
+        )
+        if new_cam is None:
+            results.append({"code": code, "diagnostics": diagnostics, "changed": False})
+            continue
+        new_code = rewrite_set_camera(code, new_cam)
+        pushed = bool(info.get("pushed"))
+        action_word = "推进" if pushed else "后退"
+        limit_note = (
+            "（达到距离下限）" if (pushed and info.get("capped"))
+            else ("（后退达到上限）" if (not pushed and info.get("capped")) else "")
+        )
+        diagnostics.append({
+            "code": DIAG_FRAMING_REPAIRED,
+            "severity": "warning",
+            "message": (
+                f"机位距焦点 {info.get('old_dist')} 米不符合「{(item or {}).get('shot_type') or ''}」景别，"
+                f"焦点高度对准区间中心并{action_word}至 {info.get('new_dist')} 米{limit_note}"
+            ),
+            "shot_ref": shot_ref,
+            "old_dist": info.get("old_dist"),
+            "new_dist": info.get("new_dist"),
+        })
+        results.append({
+            "code": new_code,
+            "diagnostics": diagnostics,
+            "changed": True,
         })
     return results
 

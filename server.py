@@ -894,6 +894,23 @@ async def security_headers_middleware(request: Request, call_next):
 _MEDIA_EXTENSIONS = frozenset({'.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.mp4', '.webm', '.mov', '.avi', '.mkv', '.mp3', '.wav', '.ogg', '.m4a', '.aac', '.flac'})
 
 @app.middleware("http")
+async def api_no_store_middleware(request: Request, call_next):
+    """认证 API 的 GET 响应禁浏览器缓存（Cache-Control: no-store）。
+
+    背景：分镜/拆分类 GET 接口此前不带任何缓存头，浏览器按启发式缓存
+    旧响应——重新拆分后刷新页面仍拿到旧分镜列表（用户可见症状：3D 预览
+    弹窗里多个分镜显示同一条旧空间数据）。登录态数据实时性优先，且带
+    token 的响应被共享缓存存储有泄露风险，统一 no-store。
+    静态资源 /upload/ 不经过本分支（媒体文件可缓存）。
+    """
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.middleware("http")
 async def cdn_redirect_middleware(request: Request, call_next):
     path = request.url.path
     if not path.startswith("/upload/"):

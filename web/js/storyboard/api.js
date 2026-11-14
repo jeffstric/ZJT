@@ -85,8 +85,20 @@ async function readJson(resp) {
     return data;
 }
 
+/** GET 请求附加时间戳参数（cache-buster）：登录态数据（分镜/拆分/3D 预览）
+ *  实时性优先。服务端已对 /api/ 响应加 Cache-Control: no-store，但该头只对
+ *  未来的响应生效——浏览器里已缓存的旧响应要硬刷新才能清掉，时间戳参数让
+ *  旧缓存立即失效（无需硬刷新）。POST/PUT/DELETE 带 body 不走 HTTP 缓存
+ *  语义，不加。 */
+function withCacheBuster(path, options = {}) {
+    const method = String(options.method || 'GET').toUpperCase();
+    if (method !== 'GET') return path;
+    const sep = path.includes('?') ? '&' : '?';
+    return `${path}${sep}_t=${Date.now()}`;
+}
+
 async function request(path, options = {}) {
-    const resp = await fetch(`${API_BASE}${path}`, {
+    const resp = await fetch(`${API_BASE}${withCacheBuster(path, options)}`, {
         ...options,
         headers: {
             ...authHeaders(options.body !== undefined),
@@ -205,7 +217,7 @@ export async function smartInsertScene(storyboardId, data = {}) {
 
 // 剧本分段拆分任务接口（前缀 /api/script-split，与 storyboard 独立）
 async function requestSplit(path, options = {}) {
-    const resp = await fetch(`/api/script-split${path}`, {
+    const resp = await fetch(`/api/script-split${withCacheBuster(path, options)}`, {
         ...options,
         headers: {
             ...authHeaders(options.body !== undefined),

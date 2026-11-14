@@ -15,6 +15,7 @@ Script split engine - 两阶段编排、上下文构建、合并、局部重试�
 import logging
 import asyncio
 import functools
+import re
 from copy import deepcopy
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple
@@ -56,6 +57,7 @@ from services.storyboard_spatial.three_framing import (
     DEFAULT_FRAMING_ASPECT,
     aspect_from_ratio,
     repair_code_sequence,
+    repair_framing_sequence,
 )
 from services.storyboard_spatial.three_space_review import (
     SPACE_REVIEW_PENDING_CODE,
@@ -1091,6 +1093,20 @@ async def step_generate_segment(
             "task %s 段 %s 景别取景守卫修复 %d 镜机位",
             task.id, seg.segment_id, framing_repaired,
         )
+
+    # 描述方位校对（效果模式 three_scene_code，2026-11-14）：拆分 LLM 的
+    # 画面描述方位词可能与机位投影左右相反（真机实锤：描述「画面左下前景」
+    # vs 投影「画面右侧」，生图 2/2 服从描述），LLM 语义校对改写（一次段级
+    # 调用，无词表，fail-open），见 llm/desc_side_reconciler.py 与设计文档 §15。
+    try:
+        desc_fixed = await _reconcile_desc_sides(parsed, segment_context, cfg, task)
+        if desc_fixed:
+            logger.info(
+                "task %s 段 %s 描述方位校对改写 %d 镜",
+                task.id, seg.segment_id, desc_fixed,
+            )
+    except Exception:
+        logger.exception("task %s 段 %s 描述方位校对异常，保留原描述", task.id, seg.segment_id)
 
     if should_schedule_space_review(parsed, segment_context):
         ScriptSplitSegmentModel.save_failure(
@@ -2374,13 +2390,45 @@ def _lock_prop_builds(parsed: Dict[str, Any], segment_context: Dict[str, Any]) -
     return changed
 
 
+_BRACKET_NAME_RE = re.compile(r"【【(.+?)】】")
+
+
+def _in_frame_names_for_shot(shot: Dict[str, Any], characters: Dict[str, str]) -> List[str]:
+    """必须入画角色名：characters_present(id→name) 优先，缺失时从描述
+    文本的【【角色名】】标记兜底提取。
+
+    真机缺口（2026-11-14 第2集 task 33）：LLM 对部分镜（尤其单人特写）
+    不输出 characters_present → 守卫无「必须入画角色」fail-open 跳过 →
+    「怼后脑」机位（焦点 1.66/FOV30）未被修复，诊断报「机位视野内无角色」。
+    【【名】】标记本就是该镜出场角色的集合（生图提示词同源），作兜底。
+    """
+    names = [
+        characters[str(character_id)]
+        for character_id in (shot.get("characters_present") or [])
+        if characters.get(str(character_id))
+    ]
+    if names:
+        return names
+    scene_text = " ".join(
+        str(shot.get(key) or "")
+        for key in ("opening_frame_description", "scene_detail", "scene_desc")
+    )
+    extracted: List[str] = []
+    for m in _BRACKET_NAME_RE.finditer(scene_text):
+        name = m.group(1).strip()
+        if name and name not in extracted:
+            extracted.append(name)
+    return extracted
+
+
 def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[str, Any]) -> int:
     """段内 three_scene_code 景别取景守卫，就地修复并返回修复镜头数。
 
     链状态跨镜保持（重放语义与前端一致）；段首镜继承上游时用
     previous_three_scene_code 播种链状态（拿不到时该镜 fail-open 跳过，
     读取侧 spatial-previews 会用全故事板链兜底修复）。必须入画角色取
-    characters_present（id→name 经 parsed['characters'] 映射）。
+    characters_present（id→name 经 parsed['characters'] 映射），缺失时
+    从描述【【角色名】】标记兜底（见 _in_frame_names_for_shot）。
     """
     characters = {
         str(char.get("id")): str(char.get("name") or "")
@@ -2398,11 +2446,7 @@ def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[st
             code = str(shot.get("three_scene_code") or "")
             if not code.strip():
                 continue
-            in_frame_names = [
-                characters[str(character_id)]
-                for character_id in (shot.get("characters_present") or [])
-                if characters.get(str(character_id))
-            ]
+            in_frame_names = _in_frame_names_for_shot(shot, characters)
             items.append({
                 "code": code,
                 "shot_type": shot.get("shot_type"),
@@ -2418,18 +2462,34 @@ def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[st
         return 0
     aspect = segment_context.get("three_code_aspect") or DEFAULT_FRAMING_ASPECT
     seed_code = segment_context.get("previous_three_scene_code")
+    seed_codes = [seed_code] if seed_code else ()
     results = repair_code_sequence(
         items,
         aspect=aspect,
-        seed_codes=[seed_code] if seed_code else (),
+        seed_codes=seed_codes,
+    )
+    # 景别取景守卫：碰撞守卫修完站位后，按景别 band 修机位（焦点高度对准
+    # 区间中心、必要时后退）。c858f8e0 重构曾意外丢失本守卫，2026-11-14
+    # 第2集真机审查发现「怼后脑」机位无人修复，恢复挂点（见 three_framing
+    # .repair_framing_sequence）。in_frame_names 缺失时由
+    # _in_frame_names_for_shot 从描述【【角色名】】兜底。
+    framing_results = repair_framing_sequence(
+        [
+            {**item, "code": result["code"]}
+            for item, result in zip(items, results)
+        ],
+        aspect=aspect,
+        seed_codes=seed_codes,
     )
     repaired = 0
-    for shot, result in zip(shots, results):
-        if not result["changed"]:
-            continue
-        shot["three_scene_code"] = result["code"]
-        repaired += 1
-        for diagnostic in result["diagnostics"]:
+    for shot, collision_result, framing_result in zip(shots, results, framing_results):
+        if framing_result["changed"]:
+            shot["three_scene_code"] = framing_result["code"]
+            repaired += 1
+        elif collision_result["changed"]:
+            shot["three_scene_code"] = collision_result["code"]
+            repaired += 1
+        for diagnostic in list(collision_result["diagnostics"]) + list(framing_result["diagnostics"]):
             logger.info(
                 "task 段 %s 镜 %s： %s",
                 segment_context.get("segment_id"),
@@ -2437,6 +2497,39 @@ def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[st
                 diagnostic.get("message"),
             )
     return repaired
+
+
+async def _reconcile_desc_sides(
+    parsed: Dict[str, Any],
+    segment_context: Dict[str, Any],
+    cfg: Dict[str, Any],
+    task: ScriptSplitTask,
+) -> int:
+    """段级「描述方位校对」：LLM 语义判断描述 vs 机位投影矛盾并改写。
+
+    拆分 LLM 的画面描述方位词可能与 three_scene_code 机位投影左右相反
+    （真机实锤：描述「画面左下前景」vs 投影「画面右侧」，生图 2/2 服从
+    描述方位词）。检测与改写不做词表枚举——方位表述的语义判断交给拆分
+    同款模型（一次段级调用），投影事实由确定性链重放给出；调用/解析失败
+    fail-open 保留原描述，不阻断拆分。见 llm/desc_side_reconciler.py。
+    """
+    from llm.desc_side_reconciler import reconcile_desc_sides
+
+    return await reconcile_desc_sides(
+        parsed,
+        seed_chain_code=segment_context.get("previous_three_scene_code"),
+        # three_code_aspect 缺失时必须传 None，不要 or DEFAULT_FRAMING_ASPECT
+        # 兜底：出画判定与取景守卫方向相反——竖屏 0.5625 的 tan_h 最小，
+        # 横屏（16:9）剧本落到竖屏缺省会把画面内实体误判成「画面外」，
+        # 校对模型据此前删正确的描述。None 时校对只做相机后方判定（安全退化）。
+        aspect=segment_context.get("three_code_aspect"),
+        model=cfg.get("model"),
+        vendor_id=cfg.get("vendor_id"),
+        model_id=cfg.get("model_id"),
+        auth_token=task.auth_token,
+        enable_thinking=bool(cfg.get("enable_thinking", False)),
+        thinking_effort=cfg.get("thinking_effort", "medium"),
+    )
 
 
 def _strip_three_scene_code(parsed: Dict[str, Any]) -> int:

@@ -1,0 +1,469 @@
+"""描述方位校对（LLM 语义级）测试。
+
+第一版词表方案（硬编码方位短语正则）被否决——枚举不完备。本套测试针对
+LLM 校对器：确定性投影打包、字素预筛、JSON 解析应用、fail-open，以及
+生成侧提示词规则（THREE_SCENE_CODE_REQUIREMENTS 第 11 条）的静态断言。
+LLM 判断本身不可单测，真机验证走真实拆分。
+"""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from llm.desc_side_reconciler import (
+    _collect_desc_shots,
+    reconcile_desc_sides,
+)
+from llm.script_parser import THREE_SCENE_CODE_REQUIREMENTS
+
+# ===== 真实数据 fixture（scene 344，几何与真机一致）=====
+
+SHOT_344_CODE = """startScene('霍格沃茨礼堂外长走廊');
+makeStage('走廊地面', 4.2, 30, 0, 3, {h: 0.04, color: 0x4a423a});
+makeActor('埃文', -1.2, 0, {facing: 180, pose: 0.62});
+makeProp('南瓜灯', -1.2, -0.42, {id: 'prop_001', y: 0.45});
+setCamera(0.9, 1.8, -6.5, -0.6, 1.0, 8.0, 55);"""
+
+SHOT_344_DESC = (
+    "远景：夜色中的哥特石砌长走廊沿纵深向画面右上方收束，暗褐色的暗部占画面"
+    "大半。画面左下前景的石阶角落，【【埃文】】蹲踞在石阶边缘，右手握着魔杖。"
+)
+
+
+def _make_parsed(code=SHOT_344_CODE, desc=SHOT_344_DESC):
+    return {
+        "characters": [{"id": "char_1", "name": "埃文"}],
+        "shot_groups": [
+            {
+                "group_id": "g1",
+                "shots": [
+                    {
+                        "shot_number": 1,
+                        "shot_id": "s1",
+                        "three_scene_code": code,
+                        "opening_frame_description": desc,
+                        "scene_detail": "",
+                        "characters_present": ["char_1"],
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def _mock_llm(monkeypatch, content):
+    """monkeypatch 校对器的 LLM 客户端，记录调用并返回固定内容。"""
+    calls = []
+
+    class FakeClient:
+        def call_api(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
+            )
+
+    import llm.desc_side_reconciler as mod
+    monkeypatch.setattr(mod, "get_llm_client", lambda model, vendor_id=None: FakeClient())
+    return calls
+
+
+def test_collect_shots_packs_directive_and_keeps_chain():
+    parsed = _make_parsed()
+    items = _collect_desc_shots(parsed, None)
+    assert len(items) == 1
+    it = items[0]
+    assert it["shot_number"] == "1"
+    # 投影事实由确定性链重放生成（埃文在画面右侧，与真机一致）
+    assert "埃文位于画面右侧" in it["directive"]
+    assert "画面左下前景" in it["desc"]
+
+
+def test_collect_shots_skips_desc_without_side_glyph():
+    """描述无「左/右」二字素时预筛跳过（不进 LLM 候选），链状态仍推进。"""
+    parsed = _make_parsed(desc="远景：夜色中的走廊，埃文蹲踞在石阶边缘。")
+    items = _collect_desc_shots(parsed, None)
+    assert items == []
+
+
+def test_collect_shots_advances_chain_for_skipped_shots():
+    """预筛跳过的镜仍推进代码链（后续镜投影依赖前镜状态）。"""
+    parsed = _make_parsed()
+    parsed["shot_groups"][0]["shots"].append({
+        "shot_number": 2,
+        "shot_id": "s2",
+        "three_scene_code": "moveActor('埃文', 1.2, 0);\nsetCamera(-2.5, 1.2, -1.0, 1.2, 1.0, 0.0, 40);",
+        "opening_frame_description": "画面左下前景，【【埃文】】走向走廊深处。",
+        "scene_detail": "",
+        "characters_present": ["char_1"],
+    })
+    items = _collect_desc_shots(parsed, None)
+    assert len(items) == 2
+    # 第二镜机位看东、埃文走位到东侧 —— 投影事实必须基于链推进后的站位
+    assert "埃文位于画面左侧" in items[1]["directive"] or "埃文位于画面中央" in items[1]["directive"]
+
+
+def test_reconcile_applies_llm_fix(monkeypatch):
+    """LLM 返回改写 JSON → 就地更新 shot 的两个字段。"""
+    parsed = _make_parsed()
+    fixed_desc = SHOT_344_DESC.replace("画面左下前景", "画面右下前景")
+    payload = {
+        "fixed": {
+            "1": {
+                "opening_frame_description": fixed_desc,
+                "scene_detail": "",
+            }
+        },
+        "unchanged": [],
+    }
+    calls = _mock_llm(monkeypatch, json.dumps(payload, ensure_ascii=False))
+    applied = _run(parsed)
+    assert applied == 1
+    assert "画面右下前景" in parsed["shot_groups"][0]["shots"][0]["opening_frame_description"]
+    # 调用参数透传：消息里含投影事实与描述
+    assert len(calls) == 1
+    user_content = calls[0]["messages"][1]["content"]
+    assert "埃文位于画面右侧" in user_content
+    assert "画面左下前景" in user_content
+
+
+def _run(parsed, **kwargs):
+    import asyncio
+
+    return asyncio.get_event_loop().run_until_complete(
+        reconcile_desc_sides(
+            parsed,
+            seed_chain_code=None,
+            model="deepseek-v4-flash",
+            auth_token="tok",
+            **kwargs,
+        )
+    )
+
+
+def test_reconcile_fail_open_on_bad_json(monkeypatch):
+    """LLM 返回坏 JSON → fail-open，parsed 保持原样。"""
+    parsed = _make_parsed()
+    _mock_llm(monkeypatch, "这不是 JSON")
+    applied = _run(parsed)
+    assert applied == 0
+    assert "画面左下前景" in parsed["shot_groups"][0]["shots"][0]["opening_frame_description"]
+
+
+def test_reconcile_fail_open_on_llm_error(monkeypatch):
+    """LLM 调用抛异常 → fail-open。"""
+    parsed = _make_parsed()
+
+    class BrokenClient:
+        def call_api(self, **kwargs):
+            raise RuntimeError("upstream 5xx")
+
+    import llm.desc_side_reconciler as mod
+    monkeypatch.setattr(mod, "get_llm_client", lambda model, vendor_id=None: BrokenClient())
+    applied = _run(parsed)
+    assert applied == 0
+    assert "画面左下前景" in parsed["shot_groups"][0]["shots"][0]["opening_frame_description"]
+
+
+def test_reconcile_skips_llm_when_no_candidates(monkeypatch):
+    """描述无左右字素 → 不发起 LLM 调用。"""
+    parsed = _make_parsed(desc="远景：夜色中的走廊，埃文蹲踞在石阶边缘。")
+    calls = _mock_llm(monkeypatch, "{}")
+    applied = _run(parsed)
+    assert applied == 0
+    assert calls == []
+
+
+def test_prompt_rule_bans_desc_side_words():
+    """生成侧根治规则：THREE_SCENE_CODE_REQUIREMENTS 禁写画面方位（静态防漂移）。"""
+    assert "画面描述禁写画面方位" in THREE_SCENE_CODE_REQUIREMENTS
+    assert "opening_frame_description" in THREE_SCENE_CODE_REQUIREMENTS
+    # 规则说明方位由机位决定 + 兜底存在
+    assert "构图指令" in THREE_SCENE_CODE_REQUIREMENTS
+
+
+def test_empty_scene_directive_covers_props_only():
+    """纯环境镜（无 makeActor）也要输出构图指令——道具布局是空镜有效信号。
+
+    真机案例：礼堂远景镜（377）无 makeActor，修复前 build_composition_directive
+    返回 None，整条构图指令丢失。
+    """
+    from services.storyboard_spatial.three_composition import build_composition_directive
+    code = """startScene('霍格沃茨礼堂');
+makeStage('长桌', 8.0, 1.5, 0, 4.0, {h: 1.0});
+makeProp('南瓜灯', 1.5, 4.2, {id: 'prop_001', y: 0.4});
+setCamera(0.0, 1.6, -8.0, 0.0, 1.0, 0.0, 50);"""
+    from services.storyboard_spatial.three_composition import (
+        replay_actor_chain,
+        replay_prop_chain,
+    )
+    from services.storyboard_spatial.three_framing import parse_three_code
+    actors = replay_actor_chain([code])
+    props = replay_prop_chain([code])
+    camera = parse_three_code(code)["camera"]
+    assert actors == {}
+    directive = build_composition_directive(camera, actors, props)
+    assert directive is not None
+    assert "南瓜灯位于画面" in directive
+    # 机位与道具都没有时仍返回 None
+    assert build_composition_directive(camera, {}, None) is None
+
+
+def test_screen_side_offscreen_back():
+    """机位正后方的实体报「相机后方」——真机案例镜388：哈利 (0,-4) 出画，
+    旧版横向五档误报「画面中央」，描述「画面右侧，哈利仍站在门口」漏改。"""
+    from services.storyboard_spatial.three_composition import (
+        build_directive_for_scene,
+        screen_side,
+    )
+    from services.storyboard_spatial.three_framing import _camera_basis
+    # 镜388 机位：焦点对准德拉科莉亚 (0,0)，机位在南侧门口方向
+    code = "moveActor('德拉科莉亚·马尔福', 0, 0, {facing: 0});\nmoveActor('哈利·波特', 0, -4, {facing: 0});\nsetCamera(0, 1.5, -2.0, 0, 1.2, 0, 50);"
+    from services.storyboard_spatial.three_framing import parse_three_code
+    camera = parse_three_code(code)["camera"]
+    basis = _camera_basis(tuple(camera["eye"]), tuple(camera["target"]))
+    # 哈利 (0,-4) 在机位 (0,1.5,-2) 后方 2m
+    assert screen_side(basis, tuple(camera["eye"]), (0.0, -4.0)) == "相机后方"
+    directive, _, _ = build_directive_for_scene(code, [])
+    assert "哈利·波特位于相机后方、不在画面内" in directive
+
+
+def test_framing_guard_repairs_headonly_camera():
+    """取景守卫恢复验证：怼头顶机位（焦点 1.66/FOV30/距离 1.1）被修为
+    焦点对准脸高并后退——第2集镜390/392 连续两镜的「怼后脑」形态。"""
+    from services.storyboard_spatial.three_framing import (
+        parse_three_code,
+        repair_code_sequence,
+        repair_framing_sequence,
+    )
+    import re
+    code = (
+        "moveActor('德拉科莉亚·马尔福', 0, 0, {facing: 0, pose: 1});\n"
+        "moveActor('哈利·波特', 0, -1.2, {facing: 0, pose: 1});\n"
+        "setCamera(0.55, 1.62, 0.95, 0, 1.66, 0, 30);"
+    )
+    items = [{"code": code, "shot_type": "近景",
+              "in_frame_names": ["德拉科莉亚·马尔福"], "shot_ref": "s14"}]
+    collision = repair_code_sequence(items)
+    framing = repair_framing_sequence(
+        [{"code": collision[0]["code"], "shot_type": "近景",
+          "in_frame_names": ["德拉科莉亚·马尔福"], "shot_ref": "s14"}]
+    )
+    assert framing[0]["changed"] is True
+    m = re.search(r"setCamera\(([^)]+)\)", framing[0]["code"])
+    eye_y = float(m.group(1).split(",")[1])
+    target_y = float(m.group(1).split(",")[4])
+    assert abs(target_y - 1.5) < 0.1   # 焦点高度对准近景区间中心（脸高）
+    codes = [d["code"] for d in framing[0]["diagnostics"]]
+    assert "framing_repaired" in codes
+
+
+def test_framing_guard_skips_without_in_frame_names():
+    """无必须入画角色（characters_present 缺失且无【【名】】）→ fail-open 跳过。"""
+    from services.storyboard_spatial.three_framing import (
+        parse_three_code,
+        repair_code_sequence,
+        repair_framing_sequence,
+    )
+    code = "setCamera(0.55, 1.62, 0.95, 0, 1.66, 0, 30);"
+    items = [{"code": code, "shot_type": "近景", "in_frame_names": [], "shot_ref": "s"}]
+    collision = repair_code_sequence(items)
+    framing = repair_framing_sequence(
+        [{"code": collision[0]["code"], "shot_type": "近景",
+          "in_frame_names": [], "shot_ref": "s"}]
+    )
+    assert framing[0]["changed"] is False
+
+
+def test_screen_side_honours_real_fov_for_lateral_offscreen():
+    """横向出画判定用机位真实 FOV/画幅（tan_h 参数化），不是拍脑袋常量。
+
+    横向 0.3m 在前方 1m 处 ≈ 16.7°：FOV30 竖屏（水平半角 ≈ 8.6°）下出画，
+    FOV50（水平半角 ≈ 25°）下在画面中央——同一位置随真实视场变化。
+    不传 tan_h 时只做相机后方判定（宁缺勿错，不猜）。
+    """
+    from services.storyboard_spatial.three_composition import (
+        screen_side,
+        tan_h_from,
+    )
+    from services.storyboard_spatial.three_framing import _camera_basis
+    eye = (0.0, 1.5, -1.0)
+    target = (0.0, 1.2, 1.0)
+    basis = _camera_basis(eye, target)
+    pos = (0.3, 0.0)
+    tan_h_narrow = tan_h_from(30, 0.5625)   # ≈ 0.15（水平半角 ≈ 8.6°）
+    tan_h_wide = tan_h_from(50, 1.0)        # ≈ 0.47（水平半角 ≈ 25°）
+    assert tan_h_narrow is not None and tan_h_narrow < 0.2
+    assert screen_side(basis, eye, pos, tan_h=tan_h_narrow) == "画面外"
+    assert screen_side(basis, eye, pos, tan_h=tan_h_wide) in ("画面中央", "画面中偏左", "画面中偏右")
+    # 不传 tan_h：不做横向出画判定，返回画面内五档（宁缺勿错）
+    assert screen_side(basis, eye, pos) in (
+        "画面左侧", "画面中偏左", "画面中央", "画面中偏右", "画面右侧",
+    )
+
+
+
+
+def test_framing_guard_pose_aware_band():
+    """蹲姿 band 按 pose 缩放：焦点修正到蹲姿脸高（≈0.93），不再用站姿尺子。
+
+    人偶渲染不动（GLB 骨骼真蹲保持），只缩放守卫检查区间——用户拍板的边界。
+    """
+    from services.storyboard_spatial.three_framing import (
+        parse_three_code,
+        repair_code_sequence,
+        repair_framing_sequence,
+    )
+    import re
+    code = (
+        "moveActor('德拉科莉亚·马尔福', 0, 0, {facing: 0, pose: 0.62});\n"
+        "moveActor('哈利·波特', 0, -1.2, {facing: 0, pose: 1});\n"
+        "setCamera(0.55, 1.62, 0.95, 0, 1.66, 0, 30);"
+    )
+    items = [{"code": code, "shot_type": "近景",
+              "in_frame_names": ["德拉科莉亚·马尔福"], "shot_ref": "s14"}]
+    collision = repair_code_sequence(items)
+    framing = repair_framing_sequence(
+        [{"code": collision[0]["code"], "shot_type": "近景",
+          "in_frame_names": ["德拉科莉亚·马尔福"], "shot_ref": "s14"}]
+    )
+    assert framing[0]["changed"] is True
+    m = re.search(r"setCamera\(([^)]+)\)", framing[0]["code"])
+    target_y = float(m.group(1).split(",")[4])
+    # 缩放 band 中心 (1.35+1.8)/2*0.62 ≈ 0.98 —— 蹲姿脸高区间
+    assert 0.85 <= target_y <= 1.05
+
+
+
+def test_reconcile_payload_lists_all_actors(monkeypatch):
+    """payload 的投影事实列出全部在场角色（3D 唯一标准，不过滤）。"""
+    import json as _json
+    captured = {}
+
+    class FakeClient:
+        def call_api(self, **kwargs):
+            captured['messages'] = kwargs['messages']
+            return SimpleNamespace(choices=[SimpleNamespace(
+                message=SimpleNamespace(content=_json.dumps({"fixed": {}, "unchanged": []}))
+            )])
+
+    import llm.desc_side_reconciler as mod
+    monkeypatch.setattr(mod, "get_llm_client", lambda model, vendor_id=None: FakeClient())
+    _run(_make_parsed())
+    user_content = captured['messages'][1]['content']
+    # 投影事实含全部在场角色（埃文），无论描述是否提及
+    assert '埃文' in user_content
+
+
+def test_reconcile_captures_payload_with_all_actors(monkeypatch):
+    """payload 的投影事实列出全部在场角色（3D 唯一标准，不过滤），
+    LLM 据此补齐描述缺席的角色。"""
+    import json as _json
+    captured = {}
+
+    class FakeClient:
+        def call_api(self, **kwargs):
+            captured['messages'] = kwargs['messages']
+            return SimpleNamespace(choices=[SimpleNamespace(
+                message=SimpleNamespace(content=_json.dumps({"fixed": {}, "unchanged": []}))
+            )])
+
+    import llm.desc_side_reconciler as mod
+    monkeypatch.setattr(mod, "get_llm_client", lambda model, vendor_id=None: FakeClient())
+    applied = _run(_make_parsed())
+    assert applied == 0
+    user_content = captured['messages'][1]['content']
+    assert '埃文' in user_content              # 投影事实含全部在场角色
+    assert '画面左' in user_content or '画面右' in user_content
+
+
+def test_reconcile_applies_missing_actor_fix(monkeypatch):
+    """LLM 补齐缺席角色（弱化方式）→ 改写落库。"""
+    import json as _json
+    parsed = _make_parsed()
+    fixed_desc = SHOT_344_DESC.replace(
+        "【【埃文】】蹲踞在石阶边缘",
+        "画面边缘站着【【李卫国】】；【【埃文】】蹲踞在石阶边缘",
+    )
+    _mock_llm(monkeypatch, _json.dumps({
+        "fixed": {"1": {"opening_frame_description": fixed_desc, "scene_detail": ""}},
+        "unchanged": [],
+    }, ensure_ascii=False))
+    applied = _run(parsed)
+    assert applied == 1
+    assert "画面边缘站着【【李卫国】】" in parsed["shot_groups"][0]["shots"][0]["opening_frame_description"]
+
+
+def test_replay_actor_colors_follows_palette():
+    """人偶颜色重放：makeActor 递增消耗色号（蓝橙绿紫黄），startScene 重置，
+    moveActor 不消耗。修复前 BUG：moveActor 也被当 makeActor 递增。"""
+    from services.storyboard_spatial.three_collision import (
+        parse_actor_poses,
+        replay_actor_colors,
+    )
+    codes = [
+        "startScene('大堂');\n"
+        "makeActor('李卫国', -2, 2, {facing: 79});\n"   # idx0 → 蓝
+        "makeActor('赵志高', 0.5, 2.5, {facing: -101});\n"  # idx1 → 橙
+        "makeActor('王小胖', -1.0, 1.5, {facing: 56});",  # idx2 → 绿
+        "moveActor('李卫国', -2.0, 2.0, {facing: 79});",  # 不消耗色号
+    ]
+    colors = replay_actor_colors(codes)
+    assert colors == {"李卫国": "蓝色", "赵志高": "橙色", "王小胖": "绿色"}
+    # startScene 重置：新序列首个 makeActor 回到蓝
+    codes2 = [
+        codes[0],
+        "startScene('更衣室');\nmakeActor('李卫国', 0.2, -0.65, {facing: 0});\n"  # idx0 → 蓝
+        "makeActor('王小胖', 2.1, 1.0, {facing: 55});",  # idx1 → 橙
+    ]
+    colors2 = replay_actor_colors(codes2)
+    assert colors2 == {"李卫国": "蓝色", "王小胖": "橙色"}
+
+
+def test_directive_color_identity_line():
+    """无底图镜（传机位截图）的构图指令含站位身份标识行：颜色与方位绑定。"""
+    from services.storyboard_spatial.three_composition import (
+        build_directive_for_scene,
+    )
+    code = (
+        "makeActor('李卫国', -2.0, 2.0, {facing: 70});\n"
+        "makeActor('王小胖', 2.1, 1.0, {facing: 55});\n"
+        "setCamera(0.35, 1.55, 7.55, -0.8, 1.15, 1.7, 45);"
+    )
+    directive, _, _ = build_directive_for_scene(code, [], include_color_identity=True)
+    assert "站位身份标识" in directive
+    assert "蓝色人偶=李卫国（画面左侧）" in directive
+    assert "橙色人偶=王小胖（画面右侧）" in directive
+    assert "人偶颜色不保留在成图里" in directive
+    # 不启用（有底图镜）时无身份行
+    directive2, _, _ = build_directive_for_scene(code, [], include_color_identity=False)
+    assert "站位身份标识" not in directive2
+
+
+def test_framing_push_in_for_far_medium_shot():
+    """方案A过远推进：中景+6.5m 机位被推进到占比达标（镜450 案例）。
+    远景/全景不推进（本就该人小）；未传 shot_type 不检查。"""
+    from services.storyboard_spatial.three_framing import repair_camera_framing
+    import re
+    cam = {"eye": (-3.0, 1.55, 1.5), "target": (-3.0, 1.35, -5.0), "fov": 45.0}
+    # 中景:推近到人占画面高 ≥35%
+    new_cam, info = repair_camera_framing(
+        cam, [(-3.0, -5.0)], (0.45, 1.8), aspect=9/16, shot_type="中景")
+    assert info.get("pushed") is True
+    assert info["new_dist"] < info["old_dist"]
+    assert info["new_fill"] >= 0.35
+    # 远景/全景:不推进
+    for st in ("远景", "全景"):
+        _, i2 = repair_camera_framing(
+            cam, [(-3.0, -5.0)], (0.0, 1.8), aspect=9/16, shot_type=st)
+        assert i2.get("changed") is False
+    # 未传 shot_type:不检查
+    _, i3 = repair_camera_framing(cam, [(-3.0, -5.0)], (0.45, 1.8), aspect=9/16)
+    assert i3.get("changed") is False
+
+
+def test_prompt_rule_quantifies_shot_distance():
+    """方案C:提示词第 7 条要求景别词与机位距离自洽（量化参考表）。"""
+    from llm.script_parser import THREE_SCENE_CODE_REQUIREMENTS
+    assert "距离必须与景别文字自洽" in THREE_SCENE_CODE_REQUIREMENTS
+    for kw in ("特写 0.6", "近景 1.2", "中景 2.2", "全景 4", "远景 7"):
+        assert kw in THREE_SCENE_CODE_REQUIREMENTS

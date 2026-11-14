@@ -412,7 +412,17 @@ class GptImageCommonV1Driver(BaseVideoDriver):
 
         self._append_optional_form_value(form_data, config, "quality", self.VALID_QUALITIES)
         self._append_optional_form_value(form_data, config, "background", self.VALID_BACKGROUNDS)
-        self._append_optional_form_value(form_data, config, "moderation", self.VALID_MODERATIONS)
+        # moderation 默认 low：与 t2i（build_create_request）对齐。i2i edit
+        # 此前仅在 extra_config 显式配置时才带该参数，缺失时走网关默认 auto
+        # （最严判）——真人风角色参考图+人物名触发「内容审核未通过」大面积
+        # 拒绝（2026-11-14 第2集 10 镜仅场景参考图镜 1 例通过，其余 9 例全灭；
+        # 同批 11-08 底图+缺角色参考图镜 6/7 通过）。extra_config 显式配置
+        # auto 可覆盖此默认。
+        moderation_value = str(config.get("moderation") or "").strip()
+        if moderation_value in self.VALID_MODERATIONS:
+            form_data["moderation"] = moderation_value
+        else:
+            form_data["moderation"] = "low"
 
         return form_data
 
