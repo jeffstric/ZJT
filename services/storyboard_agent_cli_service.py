@@ -939,16 +939,23 @@ class StoryboardAgentCliService:
                     tan_h_from(directive_camera.get("fov"), directive_aspect)
                     if directive_camera else None
                 )
+                # 会传 3D 机位截图（three_shot_ref_image）的镜追加「站位身份
+                # 标识」行把人偶颜色与画面方位绑定：无底图镜必传；有底图镜
+                # 按 storyboard_spatial.pass_three_shot_ref_on_plated 开关
+                # 也传（双参考实验：双人互动镜位置服从度 0/3 → 3/3）。颜色行
+                # 必须以截图实际存在为前提——CLI 批量生成时前端未截图，参考
+                # 图里没有彩色人偶，「附加参考图中的彩色人偶」会变成无锚点的
+                # 误导信号（真机 2026-11-16：auto-generate 全 21 镜带了无锚
+                # 点颜色行）。
+                three_shot_url_now = str(prompt_json.get("three_shot_ref_image") or "").strip()
                 composition_directive, _, _ = build_directive_for_scene(
                     framing_fixed_code or three_code, chain_codes, tan_h=directive_tan_h,
-                    # 会传 3D 机位截图（three_shot_ref_image）的镜追加「站位身份
-                    # 标识」行把人偶颜色与画面方位绑定：无底图镜必传；有底图镜
-                    # 按 storyboard_spatial.pass_three_shot_ref_on_plated 开关
-                    # 也传（双参考实验：双人互动镜位置服从度 0/3 → 3/3）。颜色
-                    # 行有锚点的前提就是这张截图在参考图里。
                     include_color_identity=(
-                        not scene_plate_url(prompt_json)
-                        or _pass_three_shot_ref_on_plated()
+                        bool(three_shot_url_now)
+                        and (
+                            not scene_plate_url(prompt_json)
+                            or _pass_three_shot_ref_on_plated()
+                        )
                     ),
                 )
             except (TypeError, ValueError):
