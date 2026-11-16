@@ -3769,6 +3769,7 @@ class StoryboardAgentCliService:
         prompt_language: str = "",
         sequence_mode: str = "speed",
         force_overwrite_subscene_grids: bool = False,
+        enable_director_stage: bool = False,
     ) -> Dict[str, Any]:
         """从剧本拆分生成分镜场景。
 
@@ -3857,6 +3858,10 @@ class StoryboardAgentCliService:
             "enable_qc": False,
             "qc_max_rounds": 1,
             "sequence_mode": sequence_mode,
+            # 「生成 3D 导演台」开关（three_scene_code 生成前提）：与
+            # generate-from-script 路由对齐。缺省 False（worker 会兜底常量）；
+            # agent/CLI 拆 3D 故事板必须显式传 true。
+            "enable_director_stage": bool(enable_director_stage),
         }
 
         # service 已在路由层 asyncio.to_thread 的子线程中执行，无活动事件循环，

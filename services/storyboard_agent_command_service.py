@@ -546,6 +546,12 @@ class StoryboardAgentCommandService:
                 prompt_language=data.get("prompt_language") or "",
                 # 旧字段继续接受，但已废弃：split 内部永远不会覆盖已有子场景参考图。
                 force_overwrite_subscene_grids=False,
+                # 「生成 3D 导演台」开关：three_scene_code 生成的唯一前提，
+                # 与 generate-from-script 路由同名参数对齐。
+                enable_director_stage=_to_bool(data.get("enable_director_stage")),
+                # 参考图链路模式（speed/balanced/quality）：three_scene_code 仅
+                # quality（效果模式）生成——speed 天然无 3D 产物。商业版限定。
+                sequence_mode=str(data.get("sequence_mode") or "speed").strip().lower(),
             )
 
         if command == "generate-image":
