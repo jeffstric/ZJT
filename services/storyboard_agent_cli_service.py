@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from config.config_util import get_config, get_current_env, get_dynamic_config_value
+from config.config_util import get_config, get_config_value, get_current_env, get_dynamic_config_value
 from config.constant import (
     Edition,
     StoryboardAgentCommandConstants,
@@ -49,9 +49,11 @@ from model.world import WorldModel
 from model.grid_image_tasks import GridImageTasksModel, GridImageTaskStatus
 from services.storyboard_spatial.three_composition import (
     build_directive_for_scene,
+    tan_h_from,
 )
 from services.storyboard_spatial.three_framing import (
     aspect_from_ratio,
+    parse_three_code,
     repair_framing_sequence,
 )
 from services.storyboard_spatial.scene_plate_batch import (
@@ -328,6 +330,19 @@ def _peek_snapshot_task_id(generation_snapshots: Dict[str, Dict[str, Any]]) -> O
             except (TypeError, ValueError):
                 continue
     return None
+
+
+def _pass_three_shot_ref_on_plated() -> bool:
+    """有底图的镜是否也传 3D 机位截图（双参考），读 YAML 开关。
+
+    config: ``storyboard_spatial.pass_three_shot_ref_on_plated``（默认 true）。
+    双参考对照实验（2026-11-16，三镜×两组×3 张）：双人互动镜位置服从度
+    0/3 → 3/3（颜色行+截图压过描述叙事顺序）；三人档位接近镜无增益但也
+    无干扰。默认开启，关掉即回到历史行为（仅无底图镜传截图）。
+    """
+    return bool(get_config_value(
+        "storyboard_spatial", "pass_three_shot_ref_on_plated", default=True
+    ))
 
 
 def _public_upload_url(url: Any) -> str:
@@ -902,19 +917,39 @@ class StoryboardAgentCliService:
                     ],
                     "shot_ref": str(_get_field(scene, "id") or ""),
                 }]
+                directive_aspect = aspect_from_ratio(
+                    str(_get_field(storyboard, "workflow_ratio") or "")
+                )
                 framing_results = repair_framing_sequence(
                     framing_items,
-                    aspect=aspect_from_ratio(str(_get_field(storyboard, "workflow_ratio") or "")),
+                    aspect=directive_aspect,
                     seed_codes=list(chain_codes[:-1]) if len(chain_codes) > 1 else [],
                 )
                 if framing_results and framing_results[0]["changed"]:
                     framing_fixed_code = framing_results[0]["code"]
+                # 指令投影的横向归一化：本镜机位 fov + 画幅宽高比 → 水平视半角
+                # tan。漏传会退化为保守绝对角度阈值（0.3≈17°），远机位下多人
+                # 的横向偏差全部落入「画面中央」，左右排布信号整条丢失（真机
+                # 案例 2026-11-16 分镜2：4.5m 机位三人全标中央，成图王小胖
+                # 跑到画面右侧；传入后投影与 3D 截图逐人一致）。
+                directive_camera = parse_three_code(
+                    framing_fixed_code or three_code or ""
+                )["camera"]
+                directive_tan_h = (
+                    tan_h_from(directive_camera.get("fov"), directive_aspect)
+                    if directive_camera else None
+                )
                 composition_directive, _, _ = build_directive_for_scene(
-                    framing_fixed_code or three_code, chain_codes,
-                    # 无底图的镜会传 3D 机位截图（three_shot_ref_image）作参考，
-                    # 指令追加「站位身份标识」行把人偶颜色与画面方位绑定；
-                    # 有底图的镜人偶截图不传，颜色行无锚点，不加。
-                    include_color_identity=not scene_plate_url(prompt_json),
+                    framing_fixed_code or three_code, chain_codes, tan_h=directive_tan_h,
+                    # 会传 3D 机位截图（three_shot_ref_image）的镜追加「站位身份
+                    # 标识」行把人偶颜色与画面方位绑定：无底图镜必传；有底图镜
+                    # 按 storyboard_spatial.pass_three_shot_ref_on_plated 开关
+                    # 也传（双参考实验：双人互动镜位置服从度 0/3 → 3/3）。颜色
+                    # 行有锚点的前提就是这张截图在参考图里。
+                    include_color_identity=(
+                        not scene_plate_url(prompt_json)
+                        or _pass_three_shot_ref_on_plated()
+                    ),
                 )
             except (TypeError, ValueError):
                 composition_directive = None
@@ -1001,8 +1036,12 @@ class StoryboardAgentCliService:
         ratio_value = ratio or storyboard.get("workflow_ratio") or "16:9"
         reference_items = list(context.get("reference_image_items") or [])
         prompt_json = context.get("prompt_json") or {}
-        # 已有空镜底图时，人物生图只拿这张底图加人设图。
-        # 场景库照片和 3D 人偶截图都不再进入这一次生图。
+        # 已有空镜底图时，人物生图拿这张底图加人设图。
+        # 场景库照片和过期的空间快照（spatial_reference_image）不进这一次生图。
+        # 双参考（storyboard_spatial.pass_three_shot_ref_on_plated，默认开）：
+        # 有底图镜也追加 3D 机位截图（three_shot_ref_image）+ 指令颜色行——
+        # 底图锁定环境、截图锁定站位排布（双参考实验：双人互动镜位置服从
+        # 度 0/3 → 3/3）。截图插在底图之后、角色参考之前，图例分别声明职责。
         plate_url = scene_plate_url(prompt_json)
         if plate_url:
             reference_items = drop_location_reference_items(reference_items)
@@ -1016,6 +1055,21 @@ class StoryboardAgentCliService:
                 "url": _public_upload_url(plate_url),
                 "source_type": "scene_plate",
             })
+            if _pass_three_shot_ref_on_plated():
+                three_ref = self._three_shot_ref_item(prompt_json)
+                if three_ref:
+                    reference_items = [
+                        item for item in reference_items
+                        if item.get("source_type") != "three_shot"
+                    ]
+                    reference_items.insert(1, {
+                        **three_ref,
+                        "name": (
+                            "本镜 3D 空间机位视角，彩色人偶仅示意站位与身份：人物在画面里的"
+                            "左右排布与远近以这张图为准，不要左右对调；前面的场景底图只提供"
+                            "环境、墙面与光线，不决定人物站位"
+                        ),
+                    })
         else:
             # 3D 机位截图只进图片链路，不进 scene_context（视频 multi_reference 不收这张人偶图）。
             # 插在参考图首位，图例为「图1是3D空间构图：本镜机位视角」。

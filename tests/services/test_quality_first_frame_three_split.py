@@ -247,7 +247,7 @@ def test_build_composition_directive_real_chain():
     assert directive is not None
     assert "构图指令" in directive
     assert "机位距焦点约 1.7 米" in directive
-    assert "画面左右以这些位置为准" in directive
+    assert "画面左右与人物距机位的远近都以这些数字为准" in directive
     assert "哈利·波特位于画面" in directive
     assert "南瓜灯位于画面" in directive
     assert "魔杖位于画面" in directive

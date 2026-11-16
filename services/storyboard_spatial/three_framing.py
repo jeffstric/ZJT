@@ -69,6 +69,22 @@ SHOT_TYPE_MIN_FILL: Dict[str, float] = {
     "中景": 0.35,
 }
 FRAMING_MIN_FILL_DEFAULT = 0.0    # 未知景别不推进
+# 景别 → 机位距焦点距离上限（米）。拉远分支（band 不完整入画 → 后退到全员
+# 入画）的硬钳制，数值与 script_parser 提示词第 7 条的景别-距离自洽参考表
+# 一致（特写 0.6~1.2 / 近景 1.2~2.2 / 中景 2.2~4.0 / 全景 4~7）。
+# 动机（真机案例 2026-11-16）：9:16 竖屏水平视场窄（tan_h = tan(fov/2)×
+# 0.5625），多人 band（1.8~2.7m 横向）在近景距离必然横向溢出，拉远只管
+# 「全员入画」会把近景一路拉成全景（463：1.73m→4.82m、465：1.51m→5.02m，
+# 指令距离与景别词自相矛盾）。景别上限优先于全员入画：触顶仍未完整入画
+# 则接受部分出画——出画角色由构图指令如实标注「画面外」（与 3D 唯一标准
+# 自洽，近景本就只该拍主体）。
+SHOT_TYPE_MAX_DIST: Dict[str, Optional[float]] = {
+    "特写": 1.2,
+    "近景": 2.2,
+    "中景": 4.0,
+    "全景": 7.0,
+    "远景": None,    # 远景本就要求人小，不设上限
+}
 # 生成链路拿不到画幅时的保守缺省：竖屏 9:16 水平视场最窄，按它修复任何
 # 画幅都不会裁切（横屏 16:9 只会更宽裕）
 DEFAULT_FRAMING_ASPECT = 9.0 / 16.0
@@ -485,8 +501,22 @@ def repair_camera_framing(
     hx, hz = direction[0] / horizontal_len, direction[1] / horizontal_len
     dist = max(horizontal_len, FRAMING_MIN_EYE_DIST)
     eye_y = max(eye[1], 0.05)
+    # 景别距离上限（方案A，用户拍板 2026-11-16）：明确景别时后退不得超过
+    # 该景别的最远距离——竖屏窄视场下多人 band 的横向溢出若靠无限后退
+    # 解决，近景会被拉成全景（指令距离与景别词矛盾）。触顶仍未全员入画
+    # 则接受部分出画（构图指令如实标注），不继续破坏景别语义。
+    max_dist = SHOT_TYPE_MAX_DIST.get(
+        extract_shot_type(shot_type) if shot_type is not None else None
+    )
     while True:
         dist *= FRAMING_STEP_FACTOR
+        if max_dist is not None and dist > max_dist:
+            dist = max_dist
+            info["capped"] = True
+            info["capped_by_shot_type"] = True
+            probe = {"eye": (target[0] + hx * dist, eye_y, target[2] + hz * dist),
+                     "target": target, "fov": fov}
+            break
         if dist > FRAMING_MAX_EYE_DIST:
             info["capped"] = True
             break

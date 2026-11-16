@@ -434,6 +434,11 @@ media_cache:
   cleanup_interval_hours: 24       # 定时清理间隔（小时）
 
 # 同步任务进程池配置（用于Gemini、Seedream等同步API）
+storyboard_spatial:
+  # 双参考：有空镜底图的镜是否也传 3D 机位截图（three_shot_ref_image）+ 站位身份颜色行。
+  # false = 仅无底图镜传（历史行为）；true = 无底图镜与有底图镜都传。
+  # 双参考对照实验（2026-11-16）：双人互动镜位置服从度 0/3 → 3/3；颜色行零干扰。
+  pass_three_shot_ref_on_plated: true
 sync_task:
   max_workers: 4                   # 进程池最大并发数
   check_interval: 5                # 结果检查间隔（秒）

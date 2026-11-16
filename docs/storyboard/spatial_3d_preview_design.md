@@ -550,3 +550,48 @@ LLM 直出的 `three_scene_code` 会把两个角色站位写到几乎重合（st
 （分镜1 真实数据，埃文投影画面右侧）、字素预筛、链推进（跳过镜仍累计链
 状态）、JSON 应用、坏 JSON/LLM 异常 fail-open、无候选不调 LLM、提示词规则
 静态防漂移。LLM 判断质量不可单测，走真实拆分验证。
+
+## 16. 双参考 + tan_h 归一化投影 + 守卫景别距离上限（2026-11-16）
+
+### 16.1 主生图链路 tan_h 漏传修复
+
+双参考实验 dry-run 发现全部镜的构图指令人物都落「画面中央」：`scene_context`
+调 `build_directive_for_scene` 时漏传 `tan_h`，`screen_side` 退化为绝对角度
+模式（0.3≈17°），4.5m 机位下 1.8m 横向 band 的投影角全部小于阈值，左右排布
+信号整条丢失。修复：调用点按本镜机位 fov + `workflow_ratio` 画幅算
+`tan_h_from` 传入；修复后投影与 3D 机位截图逐人一致（分镜2 李左/王中偏右/
+赵右）。上轮参数化只改了校对器调用点漏了主链路——改函数签名必须 grep 全部
+调用方（与 TypeError 被吃事故同型教训）。
+
+### 16.2 双参考：有底图镜也传 3D 机位截图（配置开关）
+
+`storyboard_spatial.pass_three_shot_ref_on_plated`（config_prod.yml /
+config_dev.yml，默认 true）：有底图的镜在底图之后追加
+`three_shot_ref_image`（彩色人偶机位截图），底图锁定环境、截图锁定站位排布；
+指令的「站位身份标识」颜色行同步对有底图镜生效（锚点即这张截图）。关掉回
+到历史行为（仅无底图镜传）。双参考对照实验（三镜×两组×3 张，18 张）：
+双人互动镜位置服从度 0/3 → 3/3（颜色行+截图压过描述叙事顺序）；三人档位
+接近镜（右 vs 中偏右）仍由叙事顺序主导，根治靠描述出场顺序重排（待并入
+校对器）。截图图例区分职责：底图「人物画在底图上」，截图「左右排布与远近
+以截图为准」。注入仍在图片链路（generate_image），不进 scene_context——
+视频 multi_reference 不收人偶截图。
+
+### 16.3 取景守卫：拉远受景别距离上限钳制（方案A）
+
+9:16 竖屏水平视场窄（tan_h = tan(fov/2)×0.5625），多人 band（1.8~2.7m 横向）
+在近景距离必然横向溢出，拉远分支只管「全员入画」会把近景一路拉成全景
+（真机 463：1.73m→4.82m、465：1.51m→5.02m，指令距离与景别词自相矛盾）。
+`three_framing.py` 新增 `SHOT_TYPE_MAX_DIST`（特写 1.2/近景 2.2/中景 4.0/
+全景 7.0/远景不设限，与提示词第 7 条景别-距离参考表一致）：明确景别时后退
+不得超过上限，触顶仍未完整入画则接受部分出画（构图指令如实标注「画面外」，
+与 3D 唯一标准自洽——近景本就只该拍主体）。诊断 info 加
+`capped_by_shot_type`。
+
+### 16.4 测试
+
+- `tests/services/test_storyboard_spatial_three_framing.py`：拉远钳制 2 例
+  （近景 2.2m 钳制用真机 463 数据、中景 4.0m 钳制），25/25 过；
+- `tests/llm/test_desc_side_reconciler.py`：tan_h 新语义断言同步（远景 14.6m
+  埃文视觉居中、颜色行 fixture 改 16:9 tan_h 适配竖屏出画、tail 文案）；
+- 存量豁免：`test_storyboard_spatial_projection.py` 2 例、grid service 12 例
+  为改动前基线失败（stash 对比一致），随本体系后续重构处理。

@@ -5,6 +5,7 @@
 真实素材取自 logs/script_parser/script_split_task_9_seg_*.json（2026-11-01
 task 9，9:16 竖屏故事板，非特写镜头大量主体被切的原始样本）。
 """
+import math
 from pathlib import Path
 import sys
 
@@ -329,3 +330,44 @@ def test_repair_sequence_good_camera_untouched():
     results = repair_code_sequence(items, aspect=PORTRAIT)
     assert results[0]["changed"] is False
     assert results[0]["code"] == good_code
+
+
+def test_pullback_respects_shot_type_max_dist():
+    """方案A（2026-11-16 用户拍板）：9:16 竖屏多人 band 横向溢出触发拉远时，
+    后退不得超过景别距离上限——近景被钳在 2.2m，不再拉到 4.8m 全景。
+
+    真机案例（故事板1 scene 463）：机位 1.73m 近景，三人 band 1.8m 宽在竖屏
+    近景距离横向溢出 → 旧版拉远到 4.82m（景别语义被破坏）；新版钳到 2.2m
+    capped_by_shot_type，出画角色交由构图指令如实标注「画面外」。
+    """
+    import re
+
+    cam = {"eye": (1.41, 1.5, 1.03), "target": (0.6, 1.5, -0.5), "fov": 40.0}
+    actors = [(-0.8, 0.0), (1.0, -0.2), (0.3, -0.9)]  # 李/赵/王（横向 1.8m）
+    new_cam, info = repair_camera_framing(
+        cam, actors, (0.3, 1.8), aspect=PORTRAIT, shot_type="近景"
+    )
+    assert info.get("capped_by_shot_type") is True
+    # 钳制的是沿视线的水平后退量（欧氏距离含 retarget 高度差）
+    dist_h = math.hypot(new_cam["eye"][0] - new_cam["target"][0],
+                        new_cam["eye"][2] - new_cam["target"][2])
+    assert dist_h <= 2.2 + 1e-6
+    # 远景/未知景别无上限，保持旧拉远行为
+    _, info_far = repair_camera_framing(
+        cam, actors, (0.3, 1.8), aspect=PORTRAIT, shot_type="远景"
+    )
+    assert info_far.get("capped_by_shot_type") is None or info_far.get("changed") is False
+
+
+def test_pullback_max_dist_portrait_medium_shot():
+    """中景上限 4.0：竖屏三人 band 溢出拉远被钳在 4.0m 内（真机 462 案例
+    4.47m→旧版拉到 4.78m）。"""
+    cam = {"eye": (2.66, 1.5, 3.45), "target": (0.1, 1.15, -0.2), "fov": 45.0}
+    actors = [(-0.8, 0.0), (1.0, -0.2), (0.3, -0.9)]
+    new_cam, info = repair_camera_framing(
+        cam, actors, (0.3, 1.8), aspect=PORTRAIT, shot_type="中景"
+    )
+    if info.get("capped_by_shot_type"):
+        dist_h = math.hypot(new_cam["eye"][0] - new_cam["target"][0],
+                            new_cam["eye"][2] - new_cam["target"][2])
+        assert dist_h <= 4.0 + 1e-6

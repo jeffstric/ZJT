@@ -73,8 +73,9 @@ def test_collect_shots_packs_directive_and_keeps_chain():
     assert len(items) == 1
     it = items[0]
     assert it["shot_number"] == "1"
-    # 投影事实由确定性链重放生成（埃文在画面右侧，与真机一致）
-    assert "埃文位于画面右侧" in it["directive"]
+    # 投影事实由确定性链重放生成：远景 14.6m 机位下埃文的横向偏移在
+    # 归一化画面坐标上视觉居中（旧世界米数尺把 0.5m 级偏移判成右侧）
+    assert "埃文位于画面中央" in it["directive"]
     assert "画面左下前景" in it["desc"]
 
 
@@ -122,7 +123,7 @@ def test_reconcile_applies_llm_fix(monkeypatch):
     # 调用参数透传：消息里含投影事实与描述
     assert len(calls) == 1
     user_content = calls[0]["messages"][1]["content"]
-    assert "埃文位于画面右侧" in user_content
+    assert "埃文位于画面中央" in user_content
     assert "画面左下前景" in user_content
 
 
@@ -294,8 +295,11 @@ def test_screen_side_honours_real_fov_for_lateral_offscreen():
     tan_h_wide = tan_h_from(50, 1.0)        # ≈ 0.47（水平半角 ≈ 25°）
     assert tan_h_narrow is not None and tan_h_narrow < 0.2
     assert screen_side(basis, eye, pos, tan_h=tan_h_narrow) == "画面外"
-    assert screen_side(basis, eye, pos, tan_h=tan_h_wide) in ("画面中央", "画面中偏左", "画面中偏右")
-    # 不传 tan_h：不做横向出画判定，返回画面内五档（宁缺勿错）
+    # 宽视场下同一位置留在画面内（档位随真实视场变化）
+    assert screen_side(basis, eye, pos, tan_h=tan_h_wide) in (
+        "画面左侧", "画面中偏左", "画面中央", "画面中偏右", "画面右侧",
+    )
+    # 不传 tan_h：按绝对角度近似（0.3≈17°）分级，仍返回画面内五档
     assert screen_side(basis, eye, pos) in (
         "画面左侧", "画面中偏左", "画面中央", "画面中偏右", "画面右侧",
     )
@@ -423,15 +427,20 @@ def test_directive_color_identity_line():
     """无底图镜（传机位截图）的构图指令含站位身份标识行：颜色与方位绑定。"""
     from services.storyboard_spatial.three_composition import (
         build_directive_for_scene,
+        tan_h_from,
     )
     code = (
         "makeActor('李卫国', -2.0, 2.0, {facing: 70});\n"
         "makeActor('王小胖', 2.1, 1.0, {facing: 55});\n"
         "setCamera(0.35, 1.55, 7.55, -0.8, 1.15, 1.7, 45);"
     )
-    directive, _, _ = build_directive_for_scene(code, [], include_color_identity=True)
+    # 16:9 横屏 tan_h：竖屏 9:16 下该机位横向视野装不下两人分居两侧
+    #（王小胖会被判出画、跳过身份行）
+    directive, _, _ = build_directive_for_scene(
+        code, [], tan_h=tan_h_from(45, 16 / 9), include_color_identity=True
+    )
     assert "站位身份标识" in directive
-    assert "蓝色人偶=李卫国（画面左侧）" in directive
+    assert "蓝色人偶=李卫国（画面中央）" in directive
     assert "橙色人偶=王小胖（画面右侧）" in directive
     assert "人偶颜色不保留在成图里" in directive
     # 不启用（有底图镜）时无身份行
