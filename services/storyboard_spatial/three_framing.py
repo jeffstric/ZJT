@@ -53,6 +53,7 @@ FRAMING_ACTOR_HALF_WIDTH = 0.35   # 人偶含手臂半宽 + 余量（水平采�
 FRAMING_MARGIN = 1.12             # 视锥安全边（各向再留 12% 余量）
 FRAMING_MIN_DEPTH = 0.10          # 采样点至少在相机前该深度（近似 near 平面）
 FRAMING_MIN_EYE_DIST = 0.6        # 拉远迭代的起始距离下限
+FRAMING_OTS_NEAR_DIST = 0.8       # 越肩前景判定：角色距机位小于此值不参与取景检查
 FRAMING_MAX_EYE_DIST = 28.0       # 拉远上限（与机位 clamp 的 posAbsMax=30 匹配）
 FRAMING_STEP_FACTOR = 1.07        # 每次迭代机位后退步长（×1.07）
 FRAMING_MAX_ITERS = 80
@@ -676,6 +677,34 @@ def repair_framing_sequence(
             results.append({"code": code, "diagnostics": diagnostics, "changed": False})
             continue
         matched = match_actor_names(list(state.keys()), in_frame_names)
+        # 越肩镜头（OTS）整体跳过守卫：距机位过近的角色是「前景肩膀」——
+        # 拆分 LLM 摆越肩镜头时故意让该角色贴近机位、占画面边缘甚至部分
+        # 出画。守卫的「全员完整入画」与 OTS 语义天然冲突：无论是把贴肩者
+        # 纳入 band（拉远到前景消失）还是剔除后其他角色的出画触发 aimed
+        # 重摆（真机 2026-11-17 分镜4：机位贴王小胖 0.55m，两种路径都把
+        # 跨肩构图变成普通中景），都会破坏构图意图。OTS 机位是明确构图，
+        # 整镜 fail-open 保留原机位；描述与机位的矛盾（远景角色出画）由
+        # 描述校对器在描述侧对齐，构图指令仍如实投影。
+        eye_xz = (float(camera["eye"][0]), float(camera["eye"][2]))
+        ots_excluded = [
+            name for name in matched
+            if name in state
+            and math.hypot(
+                state[name][0] - eye_xz[0], state[name][1] - eye_xz[1]
+            ) < FRAMING_OTS_NEAR_DIST
+        ]
+        if ots_excluded:
+            diagnostics.append({
+                "code": "framing_ots_skipped",
+                "severity": "info",
+                "message": (
+                    f"越肩镜头：{('、'.join(ots_excluded))} 距机位不足 "
+                    f"{FRAMING_OTS_NEAR_DIST} 米（前景肩膀），保留原机位不做取景修复"
+                ),
+                "shot_ref": shot_ref,
+            })
+            results.append({"code": code, "diagnostics": diagnostics, "changed": False})
+            continue
         positions = [state[name] for name in matched if name in state]
         if not positions:
             results.append({"code": code, "diagnostics": diagnostics, "changed": False})

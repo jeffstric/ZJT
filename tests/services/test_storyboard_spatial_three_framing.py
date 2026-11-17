@@ -25,6 +25,7 @@ from services.storyboard_spatial.three_framing import (
     parse_three_code,
     repair_camera_framing,
     repair_code_sequence,
+    repair_framing_sequence,
     rewrite_set_camera,
     ring_degrees,
     swing_back_camera_to_front,
@@ -371,3 +372,46 @@ def test_pullback_max_dist_portrait_medium_shot():
         dist_h = math.hypot(new_cam["eye"][0] - new_cam["target"][0],
                             new_cam["eye"][2] - new_cam["target"][2])
         assert dist_h <= 4.0 + 1e-6
+
+
+def test_ots_foreground_does_not_trigger_reposition():
+    """越肩镜头（OTS）：贴机位角色不参与取景检查，守卫不得为容纳前景肩膀
+    重摆机位破坏跨肩构图（真机 2026-11-17 分镜4：机位贴王小胖 0.55m，
+    旧版守卫后退 1.2m，越肩前景消失）。"""
+    # 机位 (2.42, 1.6, 0.95) 贴王小胖 (2.0, 0.6)（0.55m，越肩前景），
+    # 苏雨晴 (-0.2, -3.5) 在窄视场边缘（desc 提及、远景走入）
+    code = (
+        "makeActor('苏雨晴', -0.2, -3.5, {facing: 340});\n"
+        "makeActor('赵志高', 0.9, 0.3, {facing: -135});\n"
+        "makeActor('王小胖', 2.0, 0.6, {facing: 45});\n"
+        "setCamera(2.42, 1.6, 0.95, -0.85, 0.7, -1.35, 50);"
+    )
+    items = [{
+        "code": code,
+        "shot_type": "平视 / 中景",
+        "in_frame_names": ["苏雨晴", "赵志高", "王小胖"],
+        "shot_ref": "ots",
+    }]
+    results = repair_framing_sequence(items, aspect=PORTRAIT)
+    r0 = results[0]
+    # OTS 镜头整体跳过守卫：机位不被重摆（即使苏雨晴远景出画也不 aimed）
+    assert r0["changed"] is False, r0.get("diagnostics")
+    codes = [d["code"] for d in r0.get("diagnostics") or []]
+    assert "framing_ots_skipped" in codes
+
+
+def test_ots_all_foreground_fail_open():
+    """所有必须入画角色都贴机位：无取景目标，保留原机位（fail-open）。"""
+    code = (
+        "makeActor('王小胖', 2.2, 0.7, {facing: 45});\n"
+        "makeActor('赵志高', 2.0, 0.9, {facing: -135});\n"
+        "setCamera(2.42, 1.6, 0.95, 0.5, 1.0, 0.3, 50);"
+    )
+    items = [{
+        "code": code,
+        "shot_type": "平视 / 特写",
+        "in_frame_names": ["王小胖", "赵志高"],
+        "shot_ref": "ots2",
+    }]
+    results = repair_framing_sequence(items, aspect=PORTRAIT)
+    assert results[0]["changed"] is False
