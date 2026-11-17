@@ -461,10 +461,28 @@ def repair_camera_framing(
     info["changed"] = True
     old_dist = math.dist(eye, target)
 
-    # 1) 有角色整体在视锥外（区间采样点全出画）→ 焦点水平对准角色质心；
-    #    仅局部出画不触发，保留 LLM 原构图交给后退步解决
+    # 部分覆盖保留（3D 唯一标准的构图语义）：至少一个必须入画角色完整
+    # 入画 = 机位已有可看的主体，构图成立——此时其他角色的出画是构图
+    # 的一部分（前景遮挡/画缘取景/画外交代），不该为它们重摆机位。
+    # 出画者由构图指令如实标注「不在画面内」，描述侧由校对器对齐。
+    # 真机案例（2026-11-17 分镜5）：王小胖左缘前景遮挡赵志高的构图成立，
+    # desc 提及的李卫国在画面左外触发 aimed 重摆，指令偏离 3D PiP 所见，
+    # 成图角色错乱并幻觉出无关人物。
     basis = _camera_basis(eye, target)
     tan_v, tan_h = _frustum_tans(fov, aspect)
+    if basis and any(
+        camera_covers(
+            {"eye": eye, "target": target, "fov": fov},
+            band_sample_points(pos[0], pos[1], band),
+            aspect,
+        )
+        for pos in positions
+    ):
+        info["kept_partial_coverage"] = True
+        return None, info
+
+    # 1) 有角色整体在视锥外（区间采样点全出画）→ 焦点水平对准角色质心；
+    #    仅局部出画不触发，保留 LLM 原构图交给后退步解决
     if basis and any(
         all(
             not _point_in_frustum(eye, basis, p, tan_v, tan_h)

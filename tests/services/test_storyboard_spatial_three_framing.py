@@ -415,3 +415,39 @@ def test_ots_all_foreground_fail_open():
     }]
     results = repair_framing_sequence(items, aspect=PORTRAIT)
     assert results[0]["changed"] is False
+
+
+def test_partial_coverage_keeps_camera():
+    """部分覆盖保留：至少一个角色完整入画 → 保留原机位，不为出画角色重摆。
+
+    真机 2026-11-17 分镜5：王小胖左缘前景遮挡赵志高（构图成立），desc
+    提及的李卫国在画面左外，旧守卫 aimed 重摆机位 → 指令偏离 3D PiP 所见，
+    成图角色错乱+幻觉人物。新逻辑：赵完整入画即保留机位，出画的李/苏
+    由构图指令标注、描述校对器对齐。"""
+    # 机位看向西北偏北，赵 (0.9, 0.3) 完整入画；李 (-1.5, 0.8) 画面左外
+    code = (
+        "makeActor('李卫国', -1.5, 0.8, {facing: 20});\n"
+        "makeActor('赵志高', 0.9, 0.3, {facing: -135});\n"
+        "makeActor('王小胖', 2.0, 0.6, {facing: 45});\n"
+        "setCamera(3.9, 1.6, 0.78, 0.15, 0.7, -0.6, 50);"
+    )
+    items = [{
+        "code": code,
+        "shot_type": "平视 / 中景",
+        "in_frame_names": ["李卫国", "赵志高", "王小胖"],
+        "shot_ref": "partial",
+    }]
+    results = repair_framing_sequence(items, aspect=PORTRAIT)
+    r0 = results[0]
+    assert r0["changed"] is False, r0.get("diagnostics")
+
+
+def test_all_incomplete_still_repairs():
+    """全员不完整（怼后脑/全员被切）仍走修复：部分覆盖保留不放过坏机位。"""
+    # 单人怼近：焦点怼在角色位置、距离极近，band 必然被切
+    cam = {"eye": (0.3, 1.6, 0.4), "target": (0.0, 1.2, 0.0), "fov": 30.0}
+    new_cam, info = repair_camera_framing(
+        cam, [(0.0, 0.0)], (0.3, 1.8), aspect=PORTRAIT, shot_type="中景"
+    )
+    assert info.get("kept_partial_coverage") is None
+    assert new_cam is not None or info.get("changed") is True

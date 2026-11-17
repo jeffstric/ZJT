@@ -294,7 +294,11 @@ def test_screen_side_honours_real_fov_for_lateral_offscreen():
     tan_h_narrow = tan_h_from(30, 0.5625)   # ≈ 0.15（水平半角 ≈ 8.6°）
     tan_h_wide = tan_h_from(50, 1.0)        # ≈ 0.47（水平半角 ≈ 25°）
     assert tan_h_narrow is not None and tan_h_narrow < 0.2
-    assert screen_side(basis, eye, pos, tan_h=tan_h_narrow) == "画面外"
+    # 出画判定用实体近侧边缘（中心出画但半身入画 = 前景擦边，给位置档）：
+    # 窄视场下该位置近边缘擦过（pos 正世界 x 在此机位是画面左）→ 画面左侧；
+    # 远超边界才画面外
+    assert screen_side(basis, eye, pos, tan_h=tan_h_narrow) == "画面左侧"
+    assert screen_side(basis, eye, (-2.0, 0.0), tan_h=tan_h_narrow) == "画面外"
     # 宽视场下同一位置留在画面内（档位随真实视场变化）
     assert screen_side(basis, eye, pos, tan_h=tan_h_wide) in (
         "画面左侧", "画面中偏左", "画面中央", "画面中偏右", "画面右侧",
