@@ -79,6 +79,8 @@
     margin-left: auto;
     display: flex;
     align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 10px;
 }
 
@@ -107,6 +109,10 @@
     color: #64748b;
     min-width: 44px;
     text-align: center;
+}
+
+.spatial3d-initial-btn {
+    margin-left: 4px;
 }
 
 .spatial3d-snapshot-btn {

@@ -79,6 +79,46 @@ def test_collect_shots_packs_directive_and_keeps_chain():
     assert "画面左下前景" in it["desc"]
 
 
+def test_collect_shots_projects_stored_camera():
+    """collect 投影 = 落库机位投影。守卫会改写的怼头顶机位，校对仍报原距离。"""
+    import math
+    from services.storyboard_spatial.three_framing import (
+        parse_three_code,
+        repair_framing_sequence,
+    )
+
+    code = (
+        "startScene('走廊');\n"
+        "makeActor('德拉科莉亚·马尔福', 0, 0, {facing: 0, pose: 1});\n"
+        "setCamera(0.55, 1.62, 0.95, 0, 1.66, 0, 30);"
+    )
+    desc = "近景，画面左侧【【德拉科莉亚·马尔福】】看向镜头。"
+    aspect = 9.0 / 16.0
+    framing = repair_framing_sequence(
+        [{
+            "code": code,
+            "shot_type": "近景",
+            "in_frame_names": ["德拉科莉亚·马尔福"],
+            "shot_ref": "1",
+        }],
+        aspect=aspect,
+    )
+    assert framing[0]["changed"] is True
+
+    def _dist_text(scene_code):
+        cam = parse_three_code(scene_code)["camera"]
+        dist = math.dist(tuple(cam["eye"]), tuple(cam["target"]))
+        return f"机位距焦点约 {dist:.1f} 米"
+
+    stored_text = _dist_text(code)
+    repaired_text = _dist_text(framing[0]["code"])
+    assert stored_text != repaired_text
+    items = _collect_desc_shots(_make_parsed(code=code, desc=desc), None, aspect=aspect)
+    assert len(items) == 1
+    assert stored_text in items[0]["directive"]
+    assert repaired_text not in items[0]["directive"]
+
+
 def test_collect_shots_skips_desc_without_side_glyph():
     """描述无「左/右」二字素时预筛跳过（不进 LLM 候选），链状态仍推进。"""
     parsed = _make_parsed(desc="远景：夜色中的走廊，埃文蹲踞在石阶边缘。")

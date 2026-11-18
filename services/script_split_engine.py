@@ -2425,8 +2425,8 @@ def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[st
     """段内 three_scene_code 景别取景守卫，就地修复并返回修复镜头数。
 
     链状态跨镜保持（重放语义与前端一致）；段首镜继承上游时用
-    previous_three_scene_code 播种链状态（拿不到时该镜 fail-open 跳过，
-    读取侧 spatial-previews 会用全故事板链兜底修复）。必须入画角色取
+    previous_three_scene_code 播种链状态（拿不到时该镜 fail-open 跳过。
+    预览读取侧不再改写机位，只把取景诊断挂到响应上）。必须入画角色取
     characters_present（id→name 经 parsed['characters'] 映射），缺失时
     从描述【【角色名】】标记兜底（见 _in_frame_names_for_shot）。
     """

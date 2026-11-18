@@ -14,7 +14,9 @@
  * - 机位可编辑（手动：主视图拖拽机位方块/对焦十字 + 侧栏滑杆/预设；
  *   对话：弹窗底部输入条走 /scene/{id}/camera-chat 单轮 LLM 参数提取）。
  *   所有修改统一经 rewriteSetCamera 写回本镜 three_scene_code 的 setCamera
- *   行并保存（three.js 代码是机位唯一真源，纯函数见 spatial_camera_edit.js）；
+ *   行并保存（three.js 代码是机位唯一真源，纯函数见 spatial_camera_edit.js）。
+ *   prompt_json.three_scene_code_initial 是打开编辑前的初始代码，机位保存
+ *   不覆盖它；「返回初始」把 three_scene_code 写回这份并重放；
  * - 「生成参考图」按钮按本镜机位渲染空间快照并落库
  *   prompt_json.spatial_reference_image（渲染/上传链路见 spatial_snapshot.js），
  *   生成分镜图时作为构图/站位参考注入；
@@ -35,9 +37,10 @@ import {
     aspectFromRatio,
     cameraSeesActors,
     clampCamera,
-    findLastSetCameraCall,
+    ensureThreeSceneCodeInitial,
     normalizeCamera,
     rewriteSetCamera,
+    sameSetCamera,
 } from './spatial_camera_edit.js';
 import { ensureMannequinTemplate, getReadyMannequinTemplate, buildGlbMannequin } from './spatial_mannequin_glb.js';
 
@@ -1270,6 +1273,7 @@ function previewShellHtml() {
                         <button type="button" class="btn-ghost" data-spatial3d-prev>‹ 上一镜</button>
                         <span class="spatial3d-nav-pos" data-spatial3d-pos></span>
                         <button type="button" class="btn-ghost" data-spatial3d-next>下一镜 ›</button>
+                        <button type="button" class="btn-ghost spatial3d-initial-btn" data-spatial3d-initial hidden title="恢复到本镜最初保存的 3D 布局">返回初始</button>
                         <button type="button" class="btn-ghost spatial3d-snapshot-btn" data-spatial3d-snapshot hidden>生成参考图</button>
                     </div>
                     <button type="button" class="spatial3d-close" data-spatial3d-close aria-label="关闭">×</button>
@@ -1447,6 +1451,7 @@ class Spatial3dSession {
         this.camBusy = false;          // 对话改机位请求进行中
         this._snapshotBusy = false;    // 空间参考图生成进行中
         this._saveTimer = 0;
+        this._saveQueue = Promise.resolve(); // 同一分镜的提示词写入按顺序落库
 
         document.body.insertAdjacentHTML('beforeend', previewShellHtml());
         this.overlay = document.querySelector('[data-spatial3d-overlay]');
@@ -1464,6 +1469,7 @@ class Spatial3dSession {
             prev: this.overlay.querySelector('[data-spatial3d-prev]'),
             next: this.overlay.querySelector('[data-spatial3d-next]'),
             snapshotBtn: this.overlay.querySelector('[data-spatial3d-snapshot]'),
+            initialBtn: this.overlay.querySelector('[data-spatial3d-initial]'),
             close: this.overlay.querySelector('[data-spatial3d-close]'),
             chat: this.overlay.querySelector('[data-spatial3d-chat]'),
             chatInput: this.overlay.querySelector('[data-spatial3d-chat-input]'),
@@ -1511,6 +1517,7 @@ class Spatial3dSession {
         this.el.prev.addEventListener('click', () => this.show(this.index - 1));
         this.el.next.addEventListener('click', () => this.show(this.index + 1));
         this.el.snapshotBtn.addEventListener('click', () => this._generateSnapshot());
+        this.el.initialBtn.addEventListener('click', () => this._restoreInitialCode());
 
         const dom = this.renderer.domElement;
         this._onDown = (event) => {
@@ -1779,6 +1786,7 @@ class Spatial3dSession {
         this._syncCamSliders();
         this._refreshCodeSection();
         this._refreshDiagnostics();
+        this._syncInitialButton();
         if (commit) this._scheduleSaveCamera();
     }
 
@@ -1833,6 +1841,102 @@ class Spatial3dSession {
         this._saveCameraNow();
     }
 
+    /**
+     * 同一分镜的 prompt 写入排队。transform 在执行时读最新 _fullPrompt，
+     * 避免「记下初始布局」和随后的机位保存互相覆盖。
+     */
+    _enqueuePromptSave(sceneId, transform) {
+        const run = this._saveQueue.then(async () => {
+            const scene = state.scenes.find((item) => item.id === sceneId);
+            if (!scene || !scene._fullPrompt) return;
+            const payload = transform({ ...scene._fullPrompt });
+            if (!payload) return;
+            await updateScenePrompt(sceneId, payload);
+            scene._fullPrompt = payload;
+        });
+        this._saveQueue = run.then(() => {}, () => {});
+        return run;
+    }
+
+    _sceneForPreview(preview) {
+        if (!preview) return null;
+        return state.scenes.find((item) => item.id === preview.scene_id) || null;
+    }
+
+    /** 还没有初始副本时，用当前落库代码记一份。已有副本不覆盖。 */
+    _rememberInitialCode(preview) {
+        const scene = this._sceneForPreview(preview);
+        if (!scene || !scene._fullPrompt) return;
+        if (!ensureThreeSceneCodeInitial(scene._fullPrompt)) return;
+        const initial = scene._fullPrompt.three_scene_code_initial;
+        this._enqueuePromptSave(scene.id, (payload) => {
+            if (!String(payload.three_scene_code_initial || '').trim()) {
+                payload.three_scene_code_initial = initial;
+            }
+            return payload;
+        }).catch((error) => {
+            showToast(error.message || '初始布局保存失败', 'error');
+        });
+    }
+
+    _liveSceneCode(preview) {
+        const code = (preview && preview.three_scene && preview.three_scene.code) || '';
+        if (!this.shotCameraInfo) return code;
+        return rewriteSetCamera(code, this.shotCameraInfo);
+    }
+
+    _syncInitialButton() {
+        const btn = this.el.initialBtn;
+        if (!btn) return;
+        const preview = this.previews[this.index];
+        const editable = isCodePreview(preview);
+        btn.hidden = !editable;
+        if (!editable) return;
+        const scene = this._sceneForPreview(preview);
+        const initial = scene && scene._fullPrompt
+            ? String(scene._fullPrompt.three_scene_code_initial || '') : '';
+        const unchanged = !!initial.trim() && sameSetCamera(this._liveSceneCode(preview), initial);
+        btn.disabled = !initial.trim() || unchanged;
+        btn.title = unchanged
+            ? '当前已是最初保存的布局'
+            : '恢复到本镜最初保存的 3D 布局';
+    }
+
+    async _restoreInitialCode() {
+        const preview = this.previews[this.index];
+        if (!preview || !isCodePreview(preview)) return;
+        const scene = this._sceneForPreview(preview);
+        const initial = scene && scene._fullPrompt
+            ? String(scene._fullPrompt.three_scene_code_initial || '') : '';
+        if (!initial.trim()) {
+            showToast('还没有可恢复的初始布局', 'error');
+            return;
+        }
+        if (sameSetCamera(this._liveSceneCode(preview), initial)) {
+            showToast('当前已经是初始布局', 'info');
+            return;
+        }
+        const confirmed = window.confirm('本镜 3D 空间会恢复成最初保存的布局，打开后的机位调整会丢掉。确定返回初始吗？');
+        if (!confirmed) return;
+        clearTimeout(this._saveTimer);
+        this._saveTimer = 0;
+        const previous = preview.three_scene.code || '';
+        preview.three_scene.code = initial;
+        try {
+            await this._enqueuePromptSave(scene.id, (payload) => {
+                payload.three_scene_code = initial;
+                payload.three_scene_code_initial = initial;
+                return payload;
+            });
+            this.show(this.index);
+            this._showChatNote('已恢复为本镜最初的 3D 布局', 'ok');
+        } catch (error) {
+            preview.three_scene.code = previous;
+            this.show(this.index);
+            showToast(error.message || '恢复初始布局失败', 'error');
+        }
+    }
+
     async _saveCameraNow() {
         const preview = this.previews[this.index];
         if (!preview || !isCodePreview(preview) || !this.shotCameraInfo) return;
@@ -1840,21 +1944,23 @@ class Spatial3dSession {
         const oldCode = preview.three_scene.code || '';
         const newCode = rewriteSetCamera(oldCode, this.shotCameraInfo);
         if (newCode === oldCode) return;
-        const scene = state.scenes.find((item) => item.id === sceneId);
+        const scene = this._sceneForPreview(preview);
         if (!scene || !scene._fullPrompt) {
             showToast('机位保存失败：分镜数据缺失', 'error');
             return;
         }
-        const payload = { ...scene._fullPrompt, three_scene_code: newCode };
         preview.three_scene.code = newCode;
         try {
-            await updateScenePrompt(sceneId, payload);
-            scene._fullPrompt = payload;
-            this._refreshCodeSection(); // 代码区显示与落库后的 setCamera 行保持一致
+            await this._enqueuePromptSave(sceneId, (payload) => {
+                payload.three_scene_code = newCode;
+                return payload;
+            });
+            this._refreshCodeSection();
+            this._syncInitialButton();
         } catch (error) {
-            // 回滚缓存，保持与库一致；用户可重试
             preview.three_scene.code = oldCode;
             this._refreshCodeSection();
+            this._syncInitialButton();
             showToast(error.message || '机位保存失败', 'error');
         }
     }
@@ -2122,6 +2228,10 @@ class Spatial3dSession {
         this.el.pip.style.aspectRatio = String(ar);
         this.el.pip.hidden = !this.shotCamera;
         if (this.el.loading) this.el.loading.hidden = true;
+        // 记下初始布局必须用落库代码（_fullPrompt.three_scene_code）。
+        // 预览响应里的 code 可能被站位碰撞改过，不能当作「初始」。
+        if (isCodePreview(preview)) this._rememberInitialCode(preview);
+        this._syncInitialButton();
     }
 
     destroy() {

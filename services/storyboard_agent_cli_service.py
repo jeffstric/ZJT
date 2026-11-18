@@ -54,7 +54,6 @@ from services.storyboard_spatial.three_composition import (
 from services.storyboard_spatial.three_framing import (
     aspect_from_ratio,
     parse_three_code,
-    repair_framing_sequence,
 )
 from services.storyboard_spatial.scene_plate_batch import (
     advance_scene_plates,
@@ -887,7 +886,6 @@ class StoryboardAgentCliService:
         # 同步，真实素材「文字双手微距 vs 3D 全身站位+怼腿机位 0.9m」）。
         composition_directive = None
         three_code = str(prompt_json.get("three_scene_code") or "").strip()
-        framing_fixed_code = None
         if three_code:
             try:
                 storyboard_id_int = int(_get_field(storyboard, "id") or 0)
@@ -903,38 +901,18 @@ class StoryboardAgentCliService:
                     prior_code = str(prior_prompt.get("three_scene_code") or "").strip()
                     if prior_code:
                         chain_codes.append(prior_code)
-                # 取景守卫（生图即时，不动库）：预览读取侧对落库机位做景别
-                # 修复只改响应，生图仍用落库原机位——「预览所见≠生图机位」
-                # 会让用户在 3D 预览看到的景别与成图不一致（真机案例分镜5：
-                # 预览远景 vs 成图全景）。生图前对本镜机位跑同源守卫，机位
-                # 修复只影响本次生图 prompt，不落库。
-                framing_items = [{
-                    "code": three_code,
-                    "shot_type": prompt_json.get("perspective"),
-                    "in_frame_names": [
-                        m.strip()
-                        for m in re.findall(r"【【(.+?)】】", str(prompt_json.get("scene_desc") or ""))
-                    ],
-                    "shot_ref": str(_get_field(scene, "id") or ""),
-                }]
-                directive_aspect = aspect_from_ratio(
-                    str(_get_field(storyboard, "workflow_ratio") or "")
-                )
-                framing_results = repair_framing_sequence(
-                    framing_items,
-                    aspect=directive_aspect,
-                    seed_codes=list(chain_codes[:-1]) if len(chain_codes) > 1 else [],
-                )
-                if framing_results and framing_results[0]["changed"]:
-                    framing_fixed_code = framing_results[0]["code"]
-                # 指令投影的横向归一化：本镜机位 fov + 画幅宽高比 → 水平视半角
+                # 落库 setCamera 是机位唯一真源。取景守卫只在拆分落库前跑一次，
+                # 这里不再重摆机位——否则 3D 截图按落库机位渲染，文字指令却按
+                # 守卫后的机位投影，生图模型收到两个矛盾机位。
+                # tan_h 只做投影归一化：本镜机位 fov + 画幅宽高比 → 水平视半角
                 # tan。漏传会退化为保守绝对角度阈值（0.3≈17°），远机位下多人
                 # 的横向偏差全部落入「画面中央」，左右排布信号整条丢失（真机
                 # 案例 2026-11-16 分镜2：4.5m 机位三人全标中央，成图王小胖
                 # 跑到画面右侧；传入后投影与 3D 截图逐人一致）。
-                directive_camera = parse_three_code(
-                    framing_fixed_code or three_code or ""
-                )["camera"]
+                directive_aspect = aspect_from_ratio(
+                    str(_get_field(storyboard, "workflow_ratio") or "")
+                )
+                directive_camera = parse_three_code(three_code or "")["camera"]
                 directive_tan_h = (
                     tan_h_from(directive_camera.get("fov"), directive_aspect)
                     if directive_camera else None
@@ -949,7 +927,7 @@ class StoryboardAgentCliService:
                 # 点颜色行）。
                 three_shot_url_now = str(prompt_json.get("three_shot_ref_image") or "").strip()
                 composition_directive, _, _ = build_directive_for_scene(
-                    framing_fixed_code or three_code, chain_codes, tan_h=directive_tan_h,
+                    three_code, chain_codes, tan_h=directive_tan_h,
                     include_color_identity=(
                         bool(three_shot_url_now)
                         and (

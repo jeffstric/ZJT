@@ -442,6 +442,46 @@ def test_partial_coverage_keeps_camera():
     assert r0["changed"] is False, r0.get("diagnostics")
 
 
+def test_preview_framing_chain_keeps_stored_set_camera():
+    """预览响应不改写 setCamera。守卫照算，framing_repaired 只进诊断。"""
+    import re
+    from api.storyboard import _repair_preview_framing_chain
+
+    code = (
+        "startScene('走廊');\n"
+        "makeActor('德拉科莉亚·马尔福', 0, 0, {facing: 0, pose: 1});\n"
+        "setCamera(0.55, 1.62, 0.95, 0, 1.66, 0, 30);"
+    )
+    preview = {
+        "scene_id": 390,
+        "perspective": "近景",
+        "character_desc": "德拉科莉亚·马尔福",
+        "scene_desc": "【【德拉科莉亚·马尔福】】",
+        "three_scene": {"kind": "three_code", "code": code, "diagnostics": []},
+    }
+    framing = repair_framing_sequence(
+        [{
+            "code": code,
+            "shot_type": "近景",
+            "in_frame_names": ["德拉科莉亚·马尔福"],
+            "shot_ref": "390",
+        }],
+        aspect=PORTRAIT,
+    )
+    assert framing[0]["changed"] is True
+
+    def _cam(text):
+        match = re.search(r"setCamera\(([^)]+)\)", text)
+        return match.group(1)
+
+    _repair_preview_framing_chain([preview], "9:16")
+    response_code = preview["three_scene"]["code"]
+    assert _cam(response_code) == _cam(code)
+    assert _cam(response_code) != _cam(framing[0]["code"])
+    diag_codes = [d["code"] for d in preview["three_scene"]["diagnostics"]]
+    assert "framing_repaired" in diag_codes
+
+
 def test_all_incomplete_still_repairs():
     """全员不完整（怼后脑/全员被切）仍走修复：部分覆盖保留不放过坏机位。"""
     # 单人怼近：焦点怼在角色位置、距离极近，band 必然被切

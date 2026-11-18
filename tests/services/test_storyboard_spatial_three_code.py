@@ -222,6 +222,7 @@ def test_build_storyboard_scenes_passes_three_code_into_prompt_json():
     scenes = build_storyboard_scenes_from_parsed_script(parsed)
     assert len(scenes) == 1
     assert scenes[0]["prompt"]["three_scene_code"] == FIRST_SHOT_CODE
+    assert scenes[0]["prompt"]["three_scene_code_initial"] == FIRST_SHOT_CODE
 
 
 def test_spatial_handoff_carries_upstream_three_code():

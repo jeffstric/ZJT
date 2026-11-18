@@ -190,6 +190,89 @@ def test_scene_context_does_not_leak_three_ref_to_video(monkeypatch):
     assert items == [{"type": "角色", "name": "哈利", "url": "http://x/harry.png"}]
 
 
+def test_scene_context_directive_uses_stored_camera(monkeypatch):
+    """生图构图指令的机位距离 = 落库 setCamera，守卫会改写的机位也不重摆。
+
+    generate_image 的 prompt 头部就是 scene_context 的 image_prompt。
+    """
+    import math
+    from services.storyboard_agent_cli_service import StoryboardAgentCliService as Svc
+    from services.storyboard_spatial.three_framing import (
+        parse_three_code,
+        repair_framing_sequence,
+    )
+
+    code = (
+        "startScene('走廊');\n"
+        "makeActor('德拉科莉亚·马尔福', 0, 0, {facing: 0, pose: 1});\n"
+        "setCamera(0.55, 1.62, 0.95, 0, 1.66, 0, 30);"
+    )
+    scene = {
+        "id": 390,
+        "sort_order": 1,
+        "title": "分镜14",
+        "prompt_json": {
+            "scene_desc": "近景，画面左侧【【德拉科莉亚·马尔福】】看向镜头。",
+            "perspective": "近景",
+            "three_scene_code": code,
+        },
+        "video_prompt": "",
+        "video_config_json": {},
+        "image_status": 2,
+    }
+    storyboard = {
+        "id": 4,
+        "world_id": 5,
+        "style": "",
+        "composition_preference": "",
+        "workflow_ratio": "9:16",
+    }
+    svc = _service()
+    monkeypatch.setattr(Svc, "_load_scene_pair", lambda self, sid, user_id=None: (scene, storyboard))
+    monkeypatch.setattr(Svc, "_resolve_prompt_characters_ex", lambda self, pj, wid, scene=None, video_prompt="": ([], []))
+    monkeypatch.setattr(Svc, "_merge_named_items", staticmethod(lambda a, b: []))
+    monkeypatch.setattr(Svc, "_resolve_location", lambda self, pj: {})
+    monkeypatch.setattr(Svc, "_resolve_props", lambda self, pj, wid, scene=None: [])
+    monkeypatch.setattr(Svc, "_selected_assets", lambda self, s: {})
+    from model.storyboard_scene import StoryboardSceneModel
+    monkeypatch.setattr(
+        StoryboardSceneModel, "list_by_storyboard", staticmethod(lambda sid: []),
+    )
+    monkeypatch.setattr(
+        Svc, "_collect_reference_image_items",
+        lambda self, pj, vp, chars, loc, props, world_id=None: [],
+    )
+    monkeypatch.setattr(
+        "services.storyboard_agent_cli_service.StoryboardDialogueModel",
+        type("FakeDM", (), {"list_by_scene": staticmethod(lambda sid: [])}),
+        raising=False,
+    )
+
+    framing = repair_framing_sequence(
+        [{
+            "code": code,
+            "shot_type": "近景",
+            "in_frame_names": ["德拉科莉亚·马尔福"],
+            "shot_ref": "390",
+        }],
+        aspect=9.0 / 16.0,
+    )
+    assert framing[0]["changed"] is True
+
+    def _dist_text(scene_code):
+        cam = parse_three_code(scene_code)["camera"]
+        dist = math.dist(tuple(cam["eye"]), tuple(cam["target"]))
+        return f"机位距焦点约 {dist:.1f} 米"
+
+    stored_text = _dist_text(code)
+    repaired_text = _dist_text(framing[0]["code"])
+    assert stored_text != repaired_text
+
+    ctx = Svc().scene_context(390)
+    assert stored_text in ctx["image_prompt"]
+    assert repaired_text not in ctx["image_prompt"]
+
+
 def test_generate_image_puts_three_capture_first(monkeypatch):
     """3D 机位截图插到生图参考图首位，并写入图例。共享 scene_context 仍不含它。"""
     import services.storyboard_agent_cli_service as cli_mod
@@ -234,7 +317,11 @@ def test_generate_image_puts_three_capture_first(monkeypatch):
 
 
 def test_build_composition_directive_real_chain():
-    """文字构图指令：真实链（105 startScene + 106 setCamera）→ 指令文本。"""
+    """文字构图指令按落库 setCamera 出距离（105 startScene + 106 setCamera）。
+
+    「机位距焦点约 1.7 米」来自 setCamera(0.92, 0.75, 1.18, 0, 1.58, 0, 35)，
+    不是取景守卫重摆后的距离。
+    """
     chain = (
         "startScene('霍格沃茨礼堂外长走廊');" + "\n"
         "makeActor('哈利·波特', 0, 0, {facing: 160});" + "\n"

@@ -98,6 +98,37 @@ function fmtNum(value) {
 }
 
 /**
+ * 记下本镜最初的 three_scene_code。已有非空 three_scene_code_initial 时不覆盖。
+ * 返回是否新写入。调用方负责落库。
+ */
+export function ensureThreeSceneCodeInitial(prompt) {
+    if (!prompt || typeof prompt !== 'object') return false;
+    const current = typeof prompt.three_scene_code === 'string' ? prompt.three_scene_code : '';
+    if (!current.trim()) return false;
+    const existing = typeof prompt.three_scene_code_initial === 'string'
+        ? prompt.three_scene_code_initial : '';
+    if (existing.trim()) return false;
+    prompt.three_scene_code_initial = current;
+    return true;
+}
+
+/** 两个代码的最后一个 setCamera 是否同一机位（两位小数容差）。都没有机位视为相同。 */
+export function sameSetCamera(left, right) {
+    const a = findLastSetCameraCall(left);
+    const b = findLastSetCameraCall(right);
+    if (!a || !b) return !a && !b;
+    const len = Math.max(a.args.length, b.args.length);
+    for (let i = 0; i < len; i += 1) {
+        const av = a.args[i];
+        const bv = b.args[i];
+        if (av == null && bv == null) continue;
+        if (!Number.isFinite(av) || !Number.isFinite(bv)) return false;
+        if (Math.abs(av - bv) > 0.011) return false;
+    }
+    return true;
+}
+
+/**
  * 把新机位写回代码：替换最后一个 setCamera 的参数（保持每镜必须
  * setCamera 的契约）；代码中没有 setCamera 时在末尾追加一行。
  */

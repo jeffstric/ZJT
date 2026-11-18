@@ -2,7 +2,7 @@
 
 - 状态：已实施（第二期，替代第一期「结构化 JSON + 确定性转换」方案；
   机位编辑见 §9）
-- 日期：2026-10-15（§9 机位编辑 2026-10-16）
+- 日期：2026-10-15（§9 机位编辑 2026-10-16；§9.3 返回初始 2026-11-17）
 - 适用范围：效果模式（`sequence_mode=quality`）拆分链路；故事板编辑器
   （`web/storyboard.html`）分镜卡片「3D 空间」预览
 - 相关文档：
@@ -224,15 +224,40 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   保证「代码唯一真源」不被第二条写路破坏。
 - 模型取故事板顶栏当前选中的对话模型（`resolveSelectedLlmModel`）。
 
-### 9.3 测试
+### 9.3 返回初始（2026-11-17）
 
-- `web/tests/spatial_camera_edit.test.js`（vitest 14 例）：
+顶栏「返回初始」在「生成参考图」左侧，只对 three.js 代码分镜显示。
+轨道拖动和滚轮不落库，回到初始对准的是已保存的 `setCamera`，不是观察角度。
+
+- 基线字段是 `prompt_json.three_scene_code_initial`，整段代码一份，不是只记机位。
+  新拆分在 `build_storyboard_scenes_from_parsed_script` 里与 `three_scene_code`
+  写成同一份（景别取景与空间复核已经写回 `shot["three_scene_code"]` 之后）。
+  之后机位保存只改 `three_scene_code`，不覆盖这份。
+- 功能上线前已经改过机位的分镜，没有更早的原稿。第一次打开 3D 空间时，
+  若字段为空，用当时落库的 `_fullPrompt.three_scene_code` 记一份并保存一次。
+  预览接口里的站位碰撞可能改响应代码，那份不拿来当初始。
+- 比较用最后一个 `setCamera`，容差 0.011，避免 `fmtNum` 两位小数看起来像改过。
+  与基线相同则按钮禁用。确认后把预览代码和落库代码都写回基线整段并重放。
+  这样一次机位保存若带上了碰撞插入的站位，也会一起回到初始代码。
+  恢复不重跑景别取景守卫。
+- 同一分镜的 prompt 写入走会话内队列，执行时再展开最新 `_fullPrompt`。
+  「记下初始」和随后的机位保存按顺序落库，避免后完成的初始写入把刚改的机位盖回去。
+- 旧 JSON 方案分镜不显示该按钮。复制分镜会连同 `prompt_json` 复制基线；
+  智能插入不写 `three_scene_code`，因此也没有基线。
+
+### 9.4 测试
+
+- `web/tests/spatial_camera_edit.test.js`：
   `findLastSetCameraCall` 定位/跨行/fov 省略/防 resetCamera 误匹配、
-  `rewriteSetCamera` 替换与追加/幂等、clamp、预设计算。
+  `rewriteSetCamera` 替换与追加/幂等、clamp、预设计算，
+  以及 `ensureThreeSceneCodeInitial` / `sameSetCamera`。
+  同文件还有空镜可见性与画幅用例。
 - `tests/services/test_storyboard_camera_chat.py`（8 例）：消息组装
   （机位/实体清单/截断）、JSON 解析（围栏/超界 clamp/缺字段）、缺模型降级。
+- `tests/services/test_storyboard_spatial_three_code.py`：
+  发布分镜时 `three_scene_code_initial` 与 `three_scene_code` 相同。
 
-### 9.4 导出至导演台（工作流画布）
+### 9.5 导出至导演台（工作流画布）
 
 故事板 → 工作流转换时 `three_scene_code` 随 shotJson 透传到分镜帧节点；
 分镜帧「🎬 打开导演台（3D 空间）」按钮经轻量记录器重放（不依赖
@@ -289,8 +314,9 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 1. **提示词**：`THREE_SCENE_CODE_REQUIREMENTS` 告诉模型自己写 `setCamera`。
    焦点对准这一镜真正要拍的东西，环位相对脸来摆。预览不扫描这些词。
 2. **读取侧**（`services/storyboard_spatial/three_framing.py`）：
-   `repair_code_sequence` 只修站位碰撞。景别区间和环位函数还在，只用于测量，
-   拆分和打开预览都不会拿它们改写机位。
+   `repair_code_sequence` 只修站位碰撞，不改 `setCamera`。
+   `repair_framing_sequence` 仍按景别 band 计算修正机位，但**只在拆分落库前**
+   把结果写回 `three_scene_code`。预览、生图构图指令、描述校对都读落库机位。
 
 ### 11.2 取景几何界定
 
@@ -301,9 +327,8 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
   （makeActor `{h}` 三端同步：prompt 契约 / 前端沙箱 / 守卫区间按 h 缩放）。
 - **修复距离不写死**：由「区间高度 + 角色水平分布 + fov + 画幅」经视锥
   投影公式反推最小距离。
-- 景别词（特写、近景、中景、全景、远景）不再驱动自动改机位。`setCamera`
-  以模型写出的焦点和距离为准。`SHOT_TYPE_FRAMING_BANDS` 只留下测量函数，
-  读取预览和拆分都不再调用它去改写机位。
+- 景别词只在拆分落库前驱动 `repair_framing_sequence` 改写机位。落库之后，
+  预览、生图构图指令、描述校对都读落库 `setCamera`，不再按景别重摆。
 
 ### 11.3 修复算法（`repair_camera_framing`）
 
@@ -312,18 +337,20 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 1. 某**整个角色**区间采样点全部出画 → 焦点水平对准角色质心（局部出画
    不触发，保留原构图）；
 2. 焦点高度对准景别区间中心；
-`repair_code_sequence` 现在只做站位碰撞修复，不再按景别词改焦点高度，
-也不再按「背影 / 背对」决定是否把机位从背后转到面前。模型写的 `setCamera`
-原样进入预览。`repair_camera_framing` 仍可单独计算某个身体高度区间是否入画，
-但拆分和打开预览都不会用它改写机位。
+`repair_code_sequence` 只做站位碰撞，不改 `setCamera`，也不按「背影 / 背对」
+把机位从背后转到面前。`repair_camera_framing` / `repair_framing_sequence`
+仍按景别 band 计算修正。唯一把修正写回代码的挂点是拆分落库前。预览把
+`framing_repaired` 诊断挂到响应上，不改响应里的 `setCamera`。
 
-### 11.4 挂点（三处）
+### 11.4 挂点
 
 | 挂点 | 位置 | 画幅来源 | 说明 |
 | --- | --- | --- | --- |
-| 生成落库 | `script_split_engine.step_generate_segment`（实体 ID 改写后、道具 id 锁定之后） | `workflow_ratio`（generate-from-script 注入 request_config → `_build_segment_context.three_code_aspect`；直连拆分缺省按 9:16 保守） | 段内修复 + 日志；跨段继承首镜用 `previous_three_scene_code` 播种链状态 |
-| 预览兜底 | `get_storyboard_spatial_previews` → `_repair_preview_framing_chain` | `storyboard.workflow_ratio` | 存量数据读取侧只修站位碰撞（**不动库**）。不再按景别追加 `framing_camera_repaired`，也不改写 `setCamera`。用户后续机位编辑保存即渐进落库 |
-| 导演台转换 | `storyboard_conversion._repair_scene_three_framing` | `storyboard.workflow_ratio` | 转换前就地修 scene.prompt_json（不落库），导演台机位同步正确 |
+| 拆分落库（唯一改写机位） | `script_split_engine._repair_three_scene_framing`（实体 ID 改写、道具 id 锁定之后） | `workflow_ratio`（generate-from-script 注入 request_config → `_build_segment_context.three_code_aspect`；直连拆分缺省按 9:16 保守） | 落库前 `repair_framing_sequence` 改写 `setCamera`。坏机位在用户看到 3D 之前修好。跨段继承首镜用 `previous_three_scene_code` 播种 |
+| 预览诊断 | `get_storyboard_spatial_previews` → `_repair_preview_framing_chain` | `storyboard.workflow_ratio` | 站位碰撞仍就地修响应（**不动库**、不改 `setCamera`）。景别守卫照算，只把 `framing_repaired` 等诊断写入响应，不改写 `three_scene.code` |
+| 生图构图指令 | `storyboard_agent_cli_service.scene_context` | `workflow_ratio` 只用于 `tan_h` | 不调用守卫。`build_directive_for_scene` 的机位是落库 `three_scene_code`。`tan_h` 是投影归一化，不是机位改写 |
+| 描述校对 | `llm/desc_side_reconciler._collect_desc_shots` | 段 `three_code_aspect` 只用于 `tan_h` | 不调用守卫。投影与生图指令同一落库机位 |
+| 导演台转换 | `storyboard_conversion._repair_scene_three_framing` | `storyboard.workflow_ratio` | 只跑 `repair_code_sequence` 修站位碰撞，不改 `setCamera`，不落库 |
 
 `workflow_ratio` 进 generate-from-script 的 request_config（即 active_key）：
 改画幅即视为新生成意图，幂等键语义正确。
@@ -525,8 +552,9 @@ LLM 直出的 `three_scene_code` 会把两个角色站位写到几乎重合（st
 
 段生成后（取景守卫之后）挂 `_reconcile_desc_sides`（script_split_engine）：
 
-- **确定性投影**：链重放（含 `previous_three_scene_code` 播种）+ 本镜机位 →
-  `build_directive_for_scene` 出构图指令文本（与生图注入同源同口径）；
+- **确定性投影**：链重放（含 `previous_three_scene_code` 播种）+ 本镜落库
+  `setCamera` → `build_composition_directive`（与生图 `scene_context` 同源：
+  都读落库机位，不经 `repair_framing_sequence` 重摆）；
 - **LLM 语义校对**：一次段级调用（拆分同款 model/vendor/model_id/auth_token），
   逐镜比较描述与投影事实；只处理「位置声明」（人在画面哪一侧/哪一角），
   不动身体部位（左手/右手）、视线朝向（转向画框右侧）、环境布局（墙在左侧）；
@@ -595,3 +623,17 @@ config_dev.yml，默认 true）：有底图的镜在底图之后追加
   埃文视觉居中、颜色行 fixture 改 16:9 tan_h 适配竖屏出画、tail 文案）；
 - 存量豁免：`test_storyboard_spatial_projection.py` 2 例、grid service 12 例
   为改动前基线失败（stash 对比一致），随本体系后续重构处理。
+
+### 16.5 落库机位是唯一真源（2026-11-17）
+
+落库的 `three_scene_code`（`setCamera`）是机位唯一真源。`repair_framing_sequence`
+只在拆分落库前跑一次质检；此后预览、前端截图、构图指令、描述校对、生图
+全部使用落库原机位。
+
+改动前的矛盾：前端 3D 截图按落库机位渲染，生图文字指令和描述校对却按守卫
+重摆后的机位投影，模型收到两个矛盾的机位信号。生图
+`scene_context` 与校对器 `_collect_desc_shots` 已去掉守卫调用。预览响应不再
+把守卫结果写回 `three_scene.code`，诊断（`framing_repaired`）仍挂上，供用户
+在 3D 编辑器里手动调整。`tan_h`（fov + 画幅）保留，那是投影归一化。
+
+§16.3 的景别距离上限仍约束**拆分落库前**那一次守卫，不在读取侧或生图侧重跑。

@@ -4,8 +4,10 @@ repair_code_sequence 只修站位碰撞。它不读取景别词（特写 / 近�
 全景 / 远景），也不读取背位说法，更不按蹲、坐改机位高度。机位以模型写出的
 setCamera 为准。
 
-景别区间、视锥覆盖和环位函数只供测量：可以自己算某个身体高度是否入画、
-机位相对脸的角度是多少。拆分和预览不会拿这些结果去改写机位。
+repair_framing_sequence 按景别 band 计算并返回修正后的 setCamera。
+唯一把返回代码写回 three_scene_code 的挂点是拆分落库前
+（script_split_engine）。预览只消费 diagnostics，不采用返回的 code。
+生图构图指令和描述校对不调用本函数，直接读落库 setCamera。
 
 取景几何按前端预览人偶的实际渲染身高取值：web/js/storyboard/
 spatial_mannequin_glb.js 把 GLB 人台归一化为 1.75m，且 makeActor 无身高
@@ -657,6 +659,8 @@ def repair_framing_sequence(
     fail-open 跳过。c858f8e0 重构曾意外丢失本守卫的全部挂点（commit
     message 声称保留「预览取景修正」），2026-11-14 第2集真机 10 轮审查
     发现「怼后脑」机位（焦点 1.66/FOV30 连续两镜）无人修复，恢复挂点。
+    2026-11-17：落库后的预览、生图、校对不再把本函数的 code 写回去；
+    拆分落库前仍调用，预览只挂 diagnostics。
     """
     state: Dict[str, Tuple[float, float]] = {}
     pose_state: Dict[str, float] = {}

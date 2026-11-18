@@ -1082,6 +1082,9 @@ def build_storyboard_scenes_from_parsed_script(
             three_scene_code = normalize_three_scene_code(shot.get('three_scene_code'))
             if three_scene_code:
                 prompt_payload['three_scene_code'] = three_scene_code
+                # 生成时的布局副本。之后用户在 3D 空间里改机位只写
+                # three_scene_code，这份不覆盖，供「返回初始」。
+                prompt_payload['three_scene_code_initial'] = three_scene_code
             # 角色形象变化：已生成的变体直接作为分镜生图参考选择；
             # 未终态的记 pending_reference_selections，由宫格任务终态回填
             reference_selections = _build_reference_selections(
@@ -3624,13 +3627,12 @@ def _build_spatial_scene_preview(scene: Dict) -> Optional[Dict]:
 
 
 def _repair_preview_framing_chain(previews: List[Dict], ratio: str) -> None:
-    """对预览载荷做景别取景守卫（就地修复）。
+    """预览读取侧：站位碰撞就地修响应；景别取景只诊断、不改机位。
 
-    LLM 直出的 setCamera 常把机位写得过近（竖屏画幅水平视场窄），存量
-    three_scene_code 在读取侧按整故事板代码链顺序修复：改写响应里的
-    three_scene.code 并追加取景修复诊断。不动库——用户后续机位编辑保存
-    会把修复后的代码渐进写回（three.js 代码是机位唯一真源）。修复幂等：
-    已满足景别的机位原样保留。
+    落库 three_scene_code 的 setCamera 是机位唯一真源。站位碰撞仍改写
+    响应里的站位（不动库，不改 setCamera）。景别守卫照算，但结果只追加
+    framing_repaired 等诊断，不把修复后的 setCamera 写进响应——前端 3D
+    与截图都按落库机位渲染，诊断面板提示坏机位，由用户在 3D 编辑器里改。
     """
     code_previews = [
         preview for preview in previews or []
@@ -3666,12 +3668,10 @@ def _repair_preview_framing_chain(previews: List[Dict], ratio: str) -> None:
             'errors': error_count,
             'warnings': len(diagnostics) - error_count,
         }
-    # 景别取景守卫：碰撞守卫修完站位后，按景别 band 修机位（焦点高度对准
-    # 区间中心、必要时后退）。c858f8e0 重构曾意外丢失本守卫（commit message
-    # 声称保留「预览取景修正」），2026-11-14 第2集真机审查发现「怼后脑」
-    # 机位（焦点 1.66/FOV30 连续两镜）无人修复，恢复挂点。存量数据在读取
-    # 侧渐进修复（不动库），in_frame_names 缺失时从 scene_desc【【角色名】】
-    # 兜底。
+    # 景别取景守卫只诊断：碰撞修完站位后按景别 band 计算机位是否异常，
+    # 诊断写入响应（framing_repaired 等），不改写 three_scene.code。
+    # 落库前的修复在 script_split_engine；这里再改机会让预览机位和落库
+    # 机位、生图指令分裂。in_frame_names 缺失时从 scene_desc【【角色名】】兜底。
     framing_items = []
     for preview in code_previews:
         scene_desc_text = str(preview.get('scene_desc') or '')
@@ -3693,8 +3693,6 @@ def _repair_preview_framing_chain(previews: List[Dict], ratio: str) -> None:
     framing_results = repair_framing_sequence(framing_items, aspect=aspect_from_ratio(ratio))
     for preview, result in zip(code_previews, framing_results):
         three_scene = preview['three_scene']
-        if result['changed']:
-            three_scene['code'] = result['code']
         diagnostics = three_scene.setdefault('diagnostics', [])
         diagnostics.extend(result['diagnostics'])
         error_count = sum(1 for d in diagnostics if d.get('severity') == 'error')
@@ -3744,8 +3742,7 @@ async def get_storyboard_spatial_previews(
         if preview is not None:
             previews.append(preview)
 
-    # 景别取景守卫：按整故事板代码链顺序修复机位（跨段链在读取侧天然连续，
-    # 生成侧修不到的继承首镜也在此兜底），见 docs §11
+    # 站位碰撞修响应；景别取景只挂诊断，不改 setCamera。见 docs §11.6
     try:
         await asyncio.to_thread(
             _repair_preview_framing_chain, previews, str(sb.workflow_ratio or ''),
