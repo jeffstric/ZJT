@@ -659,6 +659,41 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'quick_config': True
     },
 
+    # ==================== 仙宫云自托管 ComfyUI 配置 ====================
+    {
+        'key': 'xiangongyun.api_key',
+        'value_type': 'string',
+        'description': '仙宫云 API Token（H3 参考生视频自托管实例；获取：www.xiangongyun.com 控制台 → 账号管理 → 访问令牌 → 新增令牌）',
+        'editable': True,
+        'is_sensitive': True,
+        'quick_config': True,
+        'user_module_grantable': True
+    },
+    {
+        'key': 'xiangongyun.base_url',
+        'value_type': 'string',
+        'description': '仙宫云 API 基础 URL（默认 https://api.xiangongyun.com）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': True
+    },
+    {
+        'key': 'xiangongyun.instance_uuid',
+        'value_type': 'string',
+        'description': '仙宫云固定实例 UUID（需预装 ComfyUI + H3 模型，镜像 fec1c28f-8408-4a4e-bf2a-b943d581a1e6；驱动按需开机、空闲自动关机停费，不销毁实例）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': True
+    },
+    {
+        'key': 'xiangongyun.idle_shutdown_minutes',
+        'value_type': 'string',
+        'description': '仙宫云实例空闲多少分钟后自动关机停费（默认 10 分钟，热更新）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+
     # ==================== API 聚合站配置（部分兼容comfly 等中转站）====================
     {
         'key': 'api_aggregator.site_0.api_key',

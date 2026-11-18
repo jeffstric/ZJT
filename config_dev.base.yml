@@ -98,4 +98,11 @@ chenyu:
   api_key: ""
   base_url: "https://www.chenyu.cn"
 
+xiangongyun:
+  # 仙宫云自托管 ComfyUI（H3 参考生视频，固定实例按需开关机，空闲自动关机停费）
+  api_key: ""
+  base_url: "https://api.xiangongyun.com"
+  instance_uuid: ""
+  idle_shutdown_minutes: "10"
+
 

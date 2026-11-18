@@ -111,6 +111,16 @@ chenyu:
   api_key: ""
   base_url: "https://www.chenyu.cn"
 
+xiangongyun:
+  # 仙宫云自托管 ComfyUI（H3 参考生视频，固定实例按需开关机，空闲自动关机停费）
+  # Token 获取：登录 www.xiangongyun.com 控制台 → 账号管理 → 访问令牌 → 新增令牌
+  api_key: ""
+  base_url: "https://api.xiangongyun.com"
+  # 固定实例 UUID（实例内需预装 ComfyUI + H3 模型，镜像 fec1c28f-8408-4a4e-bf2a-b943d581a1e6）
+  instance_uuid: ""
+  # 空闲多少分钟后自动 shutdown_release_gpu 关机停费
+  idle_shutdown_minutes: "10"
+
 
 # 适配云雾 comfly这类聚合站
 api_aggregator:

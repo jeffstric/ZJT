@@ -159,6 +159,13 @@ chenyu:
   api_key: "unittest"
   base_url: "https://www.chenyu.cn"
 
+# 仙宫云自托管 ComfyUI workflow API
+xiangongyun:
+  api_key: "unittest"
+  base_url: "https://api.xiangongyun.com"
+  instance_uuid: "unittest-instance-uuid"
+  idle_shutdown_minutes: "10"
+
 
 
 # API Aggregator configuration

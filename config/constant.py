@@ -1249,6 +1249,7 @@ DRIVER_IMPLEMENTATION_MAPPING = {
         DriverImplementation.MINIMAX_H3_KEYFRAME_REF_RUNNINGHUB_V1,  # RunningHub 首帧参考混合（点名首尾帧时兼容，sort 5204）
         DriverImplementation.MINIMAX_H3_REFERENCE_RUNNINGHUB_V1,  # RunningHub（未点名时默认）
         DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_V1,      # AutoDL.Art 参考生（9图+3音频）
+        DriverImplementation.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,  # 仙宫云自托管 ComfyUI（固定实例按需开关机，sort 5209）
     ],
     DriverKey.MINIMAX_H3_TEXT_TO_VIDEO: DriverImplementation.MINIMAX_H3_TEXT_RUNNINGHUB_V1,  # 使用 RunningHub 的 MiniMax H3 文生视频（复用参考生工作流）
     # 注意：历史类型 50（KFRef）不在此映射挂条目——它在实现方管理页会渲染出
@@ -1480,6 +1481,21 @@ VIDEO_CHAR_REPLACE_MAX_REF_IMAGES = 9
 # RunningHub 上游拥堵自动重试的默认延迟（秒）
 # 可通过动态配置 runninghub.upstream_congest_retry_delay 覆盖
 RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT = 30
+
+# ==================== 仙宫云自托管 ComfyUI（H3 参考生实现方） ====================
+# 实例生命周期常量（XiangongyunInstanceManager 使用；金额/时长红线统一在本文件维护）
+# 固定实例模式：xiangongyun.instance_uuid 指向常驻实例（镜像 fec1c28f-8408-4a4e-bf2a-b943d581a1e6），
+# 驱动按需 boot / 空闲自动 shutdown_release_gpu，不销毁实例
+XGY_BOOT_TIMEOUT_SECONDS = 180          # 开机等待上限（实测 ~90s 进入 running）
+XGY_COMFYUI_READY_TIMEOUT_SECONDS = 120  # ComfyUI /system_stats 就绪等待上限（开机后服务自启）
+XGY_INSTANCE_STATUS_CACHE_SECONDS = 30  # 实例状态缓存 TTL（避免逐任务打平台 API）
+XGY_IDLE_CHECK_INTERVAL_SECONDS = 60    # 空闲看门狗轮询间隔
+XGY_IDLE_SHUTDOWN_MINUTES_DEFAULT = 10  # 空闲关机默认阈值（可被动态配置 xiangongyun.idle_shutdown_minutes 覆盖）
+XGY_COMFYUI_PORT = 8188                 # ComfyUI 容器公网端口（地址公式 https://{uuid}-{port}.container.x-gpu.com）
+XGY_STATUS_POLL_INTERVAL_SECONDS = 5    # 开机/就绪轮询步长
+XGY_SUBMIT_TIMEOUT_SECONDS = 60         # 提交/上传素材单请求超时
+XGY_HISTORY_POLL_TIMEOUT_SECONDS = 30   # 历史查询单请求超时
+XGY_RESULT_DOWNLOAD_TIMEOUT_SECONDS = 120  # 成片从实例下载超时（5s 片 ~1.5MB）
 
 # ==================== RunningHub 密钥池 / 熔断 ====================
 # 密钥池相关常量说明：
