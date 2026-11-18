@@ -222,6 +222,12 @@ MINIMAX_H3_AUTODL_768P_COMPUTING_POWER = {
     11: 14, 12: 15, 13: 17, 14: 18, 15: 19,
 }
 MINIMAX_H3_AUTODL_480P_PRICE_MULTIPLIER = 0.8
+# H3 仙宫云自托管 ComfyUI 算力（4090D 24G ¥1.59/h，2026-11-12 实测 124帧/640×1152 全片
+# 313.55s ≈ ¥0.0268/视频秒；720p 档 0.9MP 成本 ~0.032 元/秒，上浮覆盖冷启动/空闲摊销
+# → 0.044 元/秒：算力 = ceil(秒×0.044/0.04)。DB implementation_power 可再覆盖。
+# 480p 档（0.41MP）成本 ~0.017 元/秒，倍率 0.5 ≈ 0.022 元/秒 收价（毛利 ~25%）。
+MINIMAX_H3_XIANGONGYUN_720P_COMPUTING_POWER = {4: 5, 5: 6, 6: 7, 7: 8, 8: 9, 9: 10, 10: 11}
+MINIMAX_H3_XIANGONGYUN_480P_PRICE_MULTIPLIER = 0.5
 # H3 数字人按时长算力：4-10 与上表同价；11-15 为显存充裕后恢复的档位
 # （2026-10-19 起分段段长 15s，11-15s 单段重新可用），按既有梯度外推。
 # 独立成表避免扩档连带放开去水印任务的时长范围。后台 implementation_power 可覆盖。
@@ -442,6 +448,7 @@ class TaskProvider:
         'ZJT': 'ZJT API',
         'AUTODL': 'AutoDL.Art 供应商',
         'CHENYU': '晨羽智云供应商',
+        'XIANGONGYUN': '仙宫云供应商',
     }
     DUOMI = 'duomi'
     RUNNINGHUB = 'runninghub'
@@ -451,6 +458,7 @@ class TaskProvider:
     ZJT = 'zjt'
     AUTODL = 'autodl'
     CHENYU = 'chenyu'
+    XIANGONGYUN = 'xiangongyun'
 
 
 class SceneVideoType:
@@ -1676,6 +1684,9 @@ class DriverImplementation:
     MINIMAX_H3_CHAR_REPLACE_AUTODL_V1 = 'minimax_h3_character_replace_autodl_v1'
     MINIMAX_H3_CHENYU_V1 = 'minimax_h3_chenyu_v1'                          # 图生视频仅首帧（晨羽智云工作流 API v2）
 
+    # MiniMax H3 仙宫云自托管 ComfyUI（固定实例按需开关机，原生 ref2v 工作流直提交）
+    MINIMAX_H3_REFERENCE_XIANGONGYUN_V1 = 'minimax_h3_reference_xiangongyun_v1'  # 参考生视频（27 节点原生图，9图+3音频，首帧/语音/无字幕约束已实测）
+
     # MiniMax H3 数字人
     DIGITAL_HUMAN_MINIMAX_H3_RUNNINGHUB_V1 = 'digital_human_minimax_h3_runninghub_v1'
 
@@ -1990,6 +2001,10 @@ class DriverImplementationId:
     GPT_IMAGE_2_6_COMMON_FLARE_SITE4_V1 = 124
     GPT_IMAGE_2_6_COMMON_FLARE_SITE5_V1 = 125
 
+    # MiniMax H3 仙宫云自托管 ComfyUI（128 起：112-127 已被上游 GPT Image 2.6 /
+    # Seedance 2.5 Flash 占用，本线自 2026-11-19 起与之撞号，故整体顺延）
+    MINIMAX_H3_REFERENCE_XIANGONGYUN_V1 = 128
+
 
 # implementation 字符串到 ID 的映射
 IMPLEMENTATION_TO_ID = {
@@ -2076,6 +2091,7 @@ IMPLEMENTATION_TO_ID = {
     'minimax_h3_first_last_autodl_v1': DriverImplementationId.MINIMAX_H3_FIRST_LAST_AUTODL_V1,
     'minimax_h3_character_replace_autodl_v1': DriverImplementationId.MINIMAX_H3_CHAR_REPLACE_AUTODL_V1,
     'minimax_h3_chenyu_v1': DriverImplementationId.MINIMAX_H3_CHENYU_V1,
+    'minimax_h3_reference_xiangongyun_v1': DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,
     'digital_human_minimax_h3_runninghub_v1': DriverImplementationId.DIGITAL_HUMAN_MINIMAX_H3_RUNNINGHUB_V1,
     'wan3_video_dashscope_v1': DriverImplementationId.WAN3_VIDEO_DASHSCOPE_V1,
     'wan3_video_dashscope_r2v_v1': DriverImplementationId.WAN3_VIDEO_DASHSCOPE_R2V_V1,
@@ -3245,6 +3261,7 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
             DriverImplementation.MINIMAX_H3_KEYFRAME_REF_RUNNINGHUB_V1,  # RunningHub 首帧参考（混合 webapp，默认）
             DriverImplementation.MINIMAX_H3_REFERENCE_RUNNINGHUB_V1,   # RunningHub 参考生（重试/固定备选）
             DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_V1,       # AutoDL.Art 参考生（zm_u24，9图+3音频）
+            DriverImplementation.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,  # 仙宫云自托管 ComfyUI（固定实例按需开关机，空闲 10 分钟自动关机停费）
         ],
         computing_power=0,
         supported_ratios=['9:16', '16:9', '1:1', '4:3', '3:4', '2:3', '3:2', '21:9'],
@@ -5102,6 +5119,35 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
             PowerModifier(
                 attribute='resolution',
                 values={VideoResolution.P480: MINIMAX_H3_AUTODL_480P_PRICE_MULTIPLIER},
+                default=1.0
+            )
+        ]
+    ),
+    # MiniMax H3 仙宫云自托管 ComfyUI（原生 ref2v 27 节点图直提交；实例生命周期
+    # 由 XiangongyunInstanceManager 托管：任务到达自动开机、空闲 10 分钟自动关机停费）
+    ImplementationConfig(
+        name='minimax_h3_reference_xiangongyun_v1',
+        display_name='仙宫云',
+        driver_class='MinimaxH3ReferenceXiangongyunV1Driver',
+        default_computing_power=MINIMAX_H3_XIANGONGYUN_720P_COMPUTING_POWER,
+        enabled=True,
+        description='仙宫云 MiniMax H3 参考生视频（自托管 ComfyUI 原生 ref2v 工作流，最多 9 参考图 + 3 参考音频；首帧锁定/真人语音参考/无字幕约束已实测；固定实例按需开关机）',
+        sort_order=5209.0,
+        # 跨供应商挂载：任务类型 37 原生供应商是 RunningHub，本实现方走仙宫云，
+        # 必须显式标注（口径同 AutoDL，防密钥池/槽位逻辑误伤）
+        provider=TaskProvider.XIANGONGYUN,
+        required_config_keys=['xiangongyun.api_key', 'xiangongyun.instance_uuid'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+        ],
+        default_video_resolution=VideoResolution.P720,
+        # 4-10s 收窄：24G 显存实测 640×1152@124帧 压线 23.8G，15s/360 帧必 OOM 不开放
+        supported_durations=list(range(4, 11)),
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={VideoResolution.P480: MINIMAX_H3_XIANGONGYUN_480P_PRICE_MULTIPLIER},
                 default=1.0
             )
         ]

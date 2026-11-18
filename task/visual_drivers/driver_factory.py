@@ -1092,6 +1092,16 @@ def register_all_drivers():
         logger.warning(f"Failed to import MinimaxH3ChenyuV1Driver: {e}")
 
     try:
+        from .minimax_h3_xiangongyun_v1_driver import MinimaxH3ReferenceXiangongyunV1Driver
+        # 注册 MiniMax H3 仙宫云自托管 ComfyUI（固定实例按需开关机，空闲自动关机停费）
+        VideoDriverFactory.register_driver(
+            DriverImplementation.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,
+            MinimaxH3ReferenceXiangongyunV1Driver,
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import MinimaxH3ReferenceXiangongyunV1Driver: {e}")
+
+    try:
         from .video_watermark_runninghub_v1_driver import VideoWatermarkRunninghubV1Driver
         VideoDriverFactory.register_driver(
             DriverImplementation.VIDEO_WATERMARK_RUNNINGHUB_V1,

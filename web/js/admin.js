@@ -546,6 +546,29 @@ const PROVIDER_DEFINITIONS = [
         testEndpoint: null
     },
 
+    {
+        // 仙宫云自托管 ComfyUI：H3 参考生视频（固定实例按需开关机，空闲自动关机停费）。
+        // Token 在 www.xiangongyun.com 控制台 → 账号管理 → 访问令牌 → 新增令牌
+        id: 'xiangongyun_video',
+        nameKey: 'provider_xiangongyun_name',
+        descKey: 'provider_xiangongyun_video_desc',
+        category: 'multimedia',
+        icon: '☁️',
+        docUrl: 'https://www.xiangongyun.com/c/help',
+        lazyRecommended: false,
+        displayOrder: 24,
+        baseName: 'xiangongyun',
+        isOfficialAPI: false,
+        impactsKey: 'provider_xiangongyun_video_impacts',
+        fields: [
+            { id: 'api_key', labelKey: 'field_api_key_label', type: 'text', placeholderKey: 'field_api_key_placeholder_xiangongyun', required: true, helpTextKey: 'field_api_key_help_xiangongyun' },
+            { id: 'instance_uuid', labelKey: 'field_instance_uuid_label', type: 'text', placeholderKey: 'field_instance_uuid_placeholder_xiangongyun', required: true, helpTextKey: 'field_instance_uuid_help_xiangongyun' },
+            { id: 'base_url', labelKey: 'field_base_url_label_optional', type: 'url', placeholder: 'https://api.xiangongyun.com', required: false, helpTextKey: 'field_base_url_help_xiangongyun' }
+        ],
+        configKeyMap: { api_key: 'xiangongyun.api_key', instance_uuid: 'xiangongyun.instance_uuid', base_url: 'xiangongyun.base_url' },
+        testEndpoint: null
+    },
+
     // ===== 其他推荐服务 =====
     {
         id: 'vidu',
