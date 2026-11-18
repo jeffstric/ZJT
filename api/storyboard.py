@@ -89,6 +89,7 @@ from services.storyboard_reference_prompt_service import (
     build_voice_casting_note,
     collect_character_voice_references,
     extract_speaking_character_ids,
+    normalize_character_mention_tokens,
 )
 from utils.resource_access import (
     get_user_id_from_header,
@@ -954,6 +955,7 @@ def build_storyboard_scenes_from_parsed_script(
     """
     character_db_map = _build_character_db_map(parsed_data)
     character_name_map = _build_character_name_map(parsed_data)
+    mention_names = [name for name in character_name_map.values() if name]
     location_map = _build_location_map(parsed_data)
     prop_map = _build_prop_map(parsed_data)
     spatial_world = parsed_data.get('spatial_world') if isinstance(parsed_data.get('spatial_world'), dict) else None
@@ -1022,6 +1024,11 @@ def build_storyboard_scenes_from_parsed_script(
             )
             if dialogue_block:
                 video_prompt = _compact_join([video_prompt, dialogue_block])
+            # 方位校对等改写会把【【角色】】收成单层【角色】。落库前按角色全名收回，
+            # 否则分镜页无法把这些名字当成可引用角色。
+            if mention_names:
+                scene_desc = normalize_character_mention_tokens(scene_desc, mention_names)
+                video_prompt = normalize_character_mention_tokens(video_prompt, mention_names)
 
             dialogues = []
             for dialogue in shot.get('dialogue') or []:

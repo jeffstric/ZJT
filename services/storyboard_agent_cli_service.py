@@ -76,6 +76,8 @@ from services.storyboard_reference_prompt_service import (
     extract_speaking_character_ids,
     extract_storyboard_reference_names,
     has_spatial_reference_item,
+    load_known_character_names,
+    normalize_character_mention_tokens,
     reference_urls,
 )
 from task.pipeline_drivers import PipelineDriverFactory
@@ -957,7 +959,13 @@ class StoryboardAgentCliService:
         # 提示词标记了【【角色】】但参考图未生效的名单（供前端可见提示，
         # 不再静默降级）：区分"未入库"与"在库但缺参考图"两种原因。
         tagged_character_names = _dedupe(
-            list(extract_storyboard_reference_names(prompt_json, video_prompt).get("characters") or [])
+            list(extract_storyboard_reference_names(
+                prompt_json,
+                video_prompt,
+                known_character_names=load_known_character_names(
+                    world_id, getattr(CharacterModel, "list_names_by_world", None)
+                ) or [str(item.get("name") or "") for item in characters if isinstance(item, dict)],
+            ).get("characters") or [])
         )
         characters_with_reference = {
             str(item.get("name") or "").strip()
@@ -4367,15 +4375,22 @@ class StoryboardAgentCliService:
         prompt_json: Dict[str, Any],
         scene: Any = None,
         video_prompt: str = "",
+        known_character_names: Optional[Sequence[str]] = None,
     ) -> List[str]:
         """Extract character tags for reference matching.
 
         Align with build_storyboard_reference_items / video_workflow shot frame:
-        only `【【角色名】】` in image/video prompt fields count. Also keep legacy
-        `[[name]]` markers from the same visual text for backward compatibility.
+        only `【【角色名】】` in image/video prompt fields count. Known library
+        names written as single-layer `【名】` or extra-layer brackets are
+        normalized first. Also keep legacy `[[name]]` markers from the same
+        visual text for backward compatibility.
         """
         prompt_video = video_prompt or (_get_field(scene, "video_prompt") if scene is not None else "") or ""
-        names = list(extract_storyboard_reference_names(prompt_json, prompt_video).get("characters") or [])
+        names = list(extract_storyboard_reference_names(
+            prompt_json,
+            prompt_video,
+            known_character_names=known_character_names,
+        ).get("characters") or [])
         # Legacy ASCII markers in the same prompt fields used by reference matching.
         text_parts = [
             (prompt_json or {}).get("scene_desc") or "",
@@ -4425,8 +4440,14 @@ class StoryboardAgentCliService:
             return [], []
         characters: List[Dict[str, Any]] = []
         missing_names: List[str] = []
+        known_names = load_known_character_names(
+            world_id, getattr(CharacterModel, "list_names_by_world", None)
+        )
         for name in self._extract_character_names_from_prompt(
-            prompt_json, scene=scene, video_prompt=video_prompt
+            prompt_json,
+            scene=scene,
+            video_prompt=video_prompt,
+            known_character_names=known_names,
         ):
             try:
                 character = CharacterModel.get_by_name(int(world_id), name)
@@ -4734,7 +4755,20 @@ class StoryboardAgentCliService:
         not in the original split still resolve via world library lookup.
         """
         character_list = list(characters or [])
-        tagged_names = extract_storyboard_reference_names(prompt_json, video_prompt).get("characters") or []
+        known_names = load_known_character_names(
+            world_id, getattr(CharacterModel, "list_names_by_world", None)
+        )
+        if not known_names:
+            known_names = [
+                str(item.get("name") or "").strip()
+                for item in character_list
+                if str(item.get("name") or "").strip()
+            ]
+        tagged_names = extract_storyboard_reference_names(
+            prompt_json,
+            video_prompt,
+            known_character_names=known_names,
+        ).get("characters") or []
         by_name = {
             str(item.get("name") or "").strip(): item
             for item in character_list
@@ -4772,6 +4806,7 @@ class StoryboardAgentCliService:
             characters=character_list,
             props=list(props or []),
             location=location,
+            known_character_names=known_names,
         )
         role_names_with_url = {
             str(item.get("name") or "").strip()
@@ -5086,6 +5121,7 @@ class StoryboardAgentCliService:
     def _build_storyboard_scenes_from_parsed_script(self, parsed_data: dict, style: str = "") -> List[dict]:
         character_db_map = self._build_character_db_map(parsed_data)
         character_name_map = self._build_character_name_map(parsed_data)
+        mention_names = [name for name in character_name_map.values() if name]
         location_map = self._build_location_map(parsed_data)
         prop_map = self._build_prop_map(parsed_data)
         spatial_world = parsed_data.get("spatial_world") if isinstance(parsed_data.get("spatial_world"), dict) else None
@@ -5141,13 +5177,25 @@ class StoryboardAgentCliService:
                 from services.storyboard_scene_type import resolve_scene_video_type
                 resolved_video_type, presentation_meta = resolve_scene_video_type(shot, dialogues)
 
+                scene_desc = self._compact_join([
+                    shot.get("opening_frame_description"),
+                    shot.get("scene_detail"),
+                ])
+                video_prompt = self._compact_join([
+                    shot.get("description"),
+                    shot.get("scene_detail"),
+                    shot.get("action"),
+                    f"镜头运动：{shot.get('camera_movement')}" if shot.get("camera_movement") else None,
+                    f"叙事目的：{shot.get('narrative_purpose')}" if shot.get("narrative_purpose") else None,
+                ])
+                if mention_names:
+                    scene_desc = normalize_character_mention_tokens(scene_desc, mention_names)
+                    video_prompt = normalize_character_mention_tokens(video_prompt, mention_names)
+
                 prompt_payload = {
                     "perspective": self._compact_join([camera_angle, shot_type], " / "),
                     "style": style or parsed_data.get("style") or "",
-                    "scene_desc": self._compact_join([
-                        shot.get("opening_frame_description"),
-                        shot.get("scene_detail"),
-                    ]),
+                    "scene_desc": scene_desc,
                     "character_desc": "、".join(dict.fromkeys(character_names)),
                     "location": {
                         "id": location_db_id,
@@ -5178,13 +5226,7 @@ class StoryboardAgentCliService:
                     "difficulty": SceneDifficulty.normalize(shot.get("difficulty")),
                     "act_name": act_name,
                     "prompt": prompt_payload,
-                    "video_prompt": self._compact_join([
-                        shot.get("description"),
-                        shot.get("scene_detail"),
-                        shot.get("action"),
-                        f"镜头运动：{shot.get('camera_movement')}" if shot.get("camera_movement") else None,
-                        f"叙事目的：{shot.get('narrative_purpose')}" if shot.get("narrative_purpose") else None,
-                    ]),
+                    "video_prompt": video_prompt,
                     "video_type": resolved_video_type,
                     # 音源口径：新分镜默认视频原声，配音落地后保持、不自动切 TTS
                     # （与 api/storyboard.py 拆分建分镜一致，见 docs/storyboard/storyboard_timeline_playback.md）

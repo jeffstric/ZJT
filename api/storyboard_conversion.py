@@ -29,6 +29,7 @@ from api.storyboard import (
     resolve_storyboard_create_ratio,
     _compact_join,
 )
+from services.storyboard_reference_prompt_service import normalize_character_mention_tokens
 from config.constant import Edition, Action
 from config.unified_config import SceneVideoType
 from model.storyboard import (
@@ -793,7 +794,13 @@ def _scene_to_shot(scene: Dict, shot_number: int, characters: Dict[int, str]) ->
             'props_db_id': p.get('db_id') or p.get('props_db_id') or prop_id,
         })
 
-    scene_desc = str(prompt_json.get('scene_desc') or '').strip()
+    mention_names = [name for name in (characters or {}).values() if name]
+    scene_desc = normalize_character_mention_tokens(
+        str(prompt_json.get('scene_desc') or '').strip(), mention_names,
+    )
+    video_prompt = normalize_character_mention_tokens(
+        str(scene.get('video_prompt') or '').strip(), mention_names,
+    )
     shot = {
         # 沿用场景原 source_shot_key（拆分/工作流来源）保证键稳定可追溯；
         # 手工场景无 key 时用 sb_{scene_id}（sb_ 前缀避免与拆分 shot_id 冲突）
@@ -805,7 +812,7 @@ def _scene_to_shot(scene: Dict, shot_number: int, characters: Dict[int, str]) ->
         'shot_type': video_config.get('shot_type') or '',
         'camera_angle': video_config.get('camera_angle') or '',
         'camera_movement': video_config.get('camera_movement') or '',
-        'description': scene.get('video_prompt') or scene_desc or scene.get('title') or '',
+        'description': video_prompt or scene_desc or scene.get('title') or '',
         'scene_detail': scene_desc,
         # 携带场景显式类型（含用户手动切换的数字人/视频选择）：
         # 反向转换时 resolve_scene_video_type 经 _explicit_video_type 优先采信，

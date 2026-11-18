@@ -19,6 +19,7 @@ const { assetFromApi, mapAssetAvatar, normalizePagedList } = adaptersFactory();
 
 const renderSource = fs.readFileSync(renderPath, 'utf8')
   .replace(/^import[\s\S]*?from\s+['"][^'"]+['"];\r?\n/gm, '')
+  .replace(/^export\s+\{[^}]+\}\s+from\s+['"][^'"]+['"];\r?\n/gm, '')
   .replace(/export\s+function\s+/g, 'function ');
 
 const renderFactory = new Function(
@@ -193,6 +194,31 @@ assert.doesNotMatch(
   /\u3016\u3016\u8db3\u7403\u3017\u3017/,
   'unmatched prop marker delimiters should not leak into display text'
 );
+
+const zhao = [{ id: 5, name: '赵志高', reference_image: 'upload/character/pic/zhao.png' }];
+const singleBracketHtml = renderPromptWithInlineRoles(
+  '中景：【赵志高】位于画面中偏右，眼神犹豫地在赵志高与画面外之间。',
+  zhao,
+  []
+);
+assert.equal((singleBracketHtml.match(/class="role-chip"/g) || []).length, 2);
+assert.doesNotMatch(singleBracketHtml, /is-missing/);
+assert.doesNotMatch(singleBracketHtml, /】/);
+assert.match(singleBracketHtml, /zhao\.png/);
+
+const tripleBracketHtml = renderPromptWithInlineRoles('【【【赵志高】】】撇嘴。', zhao, []);
+assert.match(tripleBracketHtml, /class="role-chip"/);
+assert.doesNotMatch(tripleBracketHtml, /is-missing/);
+assert.doesNotMatch(tripleBracketHtml, /】/);
+
+const broomHtml = renderPromptWithInlineRoles(
+  '拿起【扫帚】继续扫。',
+  zhao,
+  [{ name: '扫帚', reference_image: 'upload/props/pic/broom.png' }]
+);
+assert.doesNotMatch(broomHtml, /role-chip/);
+assert.doesNotMatch(broomHtml, /prop-chip/);
+assert.match(broomHtml, /【扫帚】/);
 
 const apiSource = fs.readFileSync(apiPath, 'utf8');
 assert.match(

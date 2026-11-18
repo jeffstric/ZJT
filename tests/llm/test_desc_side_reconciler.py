@@ -181,6 +181,33 @@ def _run(parsed, **kwargs):
     )
 
 
+def test_reconcile_restores_single_bracket_character_tokens(monkeypatch):
+    """方位校对把【【角色】】收成单层【角色】时，落库前收回两层，且不把【扫帚】收成角色。"""
+    parsed = _make_parsed()
+    fixed_desc = SHOT_344_DESC.replace("【【埃文】】", "【埃文】").replace(
+        "右手握着魔杖", "右手握着【扫帚】"
+    )
+    payload = {
+        "fixed": {
+            "1": {
+                "opening_frame_description": fixed_desc,
+                "scene_detail": "【埃文】站起身。",
+            }
+        },
+        "unchanged": [],
+    }
+    _mock_llm(monkeypatch, json.dumps(payload, ensure_ascii=False))
+    applied = _run(parsed)
+    assert applied == 1
+    opening = parsed["shot_groups"][0]["shots"][0]["opening_frame_description"]
+    detail = parsed["shot_groups"][0]["shots"][0]["scene_detail"]
+    assert "【【埃文】】" in opening
+    assert "【埃文】" not in opening.replace("【【埃文】】", "")
+    assert "【扫帚】" in opening
+    assert "【【扫帚】】" not in opening
+    assert detail == "【【埃文】】站起身。"
+
+
 def test_reconcile_fail_open_on_bad_json(monkeypatch):
     """LLM 返回坏 JSON → fail-open，parsed 保持原样。"""
     parsed = _make_parsed()

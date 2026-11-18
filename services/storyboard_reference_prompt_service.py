@@ -7,8 +7,11 @@ and tests can validate prompt/reference behavior without booting the server.
 from __future__ import annotations
 
 import json
+import logging
 import re
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 from services.storyboard_spatial.three_code import extract_last_set_camera
 
@@ -24,6 +27,7 @@ from config.constant import (
 
 ROLE_TAG_RE = re.compile(r"【【([^】]+)】】")
 PROP_TAG_RE = re.compile(r"〖〖([^〗]+)〗〗")
+_PROP_TOKEN_RE = re.compile(r"〖〖[^〗]*〗〗")
 
 # 单幅画面守卫：分镜首帧是"单张静止图像"，提示词若含先后多画面描述，
 # 生图模型会画出宫格/多格拼图。所有分镜生图提交口统一追加此守卫。
@@ -71,8 +75,81 @@ def _dedupe_keep_order(values: Iterable[str]) -> List[str]:
     return result
 
 
-def _extract_tagged_names(text: str, pattern: re.Pattern[str]) -> List[str]:
-    return _dedupe_keep_order(match.group(1) for match in pattern.finditer(text or ""))
+def _clean_role_tag_name(raw: str) -> str:
+    """去掉角色标记捕获结果上多出来的括号。
+
+    ``【【【赵志高】】】`` 被 ``【【([^】]+)】】`` 捕获成 ``【赵志高``，
+    剥掉首尾括号后才是角色库全名。
+    """
+    name = str(raw or "").strip()
+    cleaned = name.strip("【】").strip()
+    return cleaned or name
+
+
+def normalize_character_mention_tokens(text: str, names: Iterable[str]) -> str:
+    """把已知角色的单层 ``【名】`` / 多层 ``【【【名】】】`` 收成 ``【【名】】``。
+
+    只改写 ``names`` 里的全名。``【扫帚】`` 这类非角色括号保持原样。
+    ``〖〖道具〗〗`` 内部不改，避免把嵌套角色标记从道具名里拆出去。
+    已经是两层括号的标记原样保留。裸名字（没有括号）不在这里补标记。
+    """
+    raw = str(text or "")
+    cleaned_names: List[str] = []
+    for name in names or []:
+        item = str(name or "").strip()
+        if item and item not in cleaned_names:
+            cleaned_names.append(item)
+    if not raw or not cleaned_names:
+        return raw
+    cleaned_names.sort(key=len, reverse=True)
+
+    def rewrite(segment: str) -> str:
+        out = segment
+        for name in cleaned_names:
+            pattern = re.compile("【+" + re.escape(name) + "】+")
+            canonical = f"【【{name}】】"
+            out = pattern.sub(canonical, out)
+        return out
+
+    parts: List[str] = []
+    last = 0
+    for match in _PROP_TOKEN_RE.finditer(raw):
+        parts.append(rewrite(raw[last:match.start()]))
+        parts.append(match.group(0))
+        last = match.end()
+    parts.append(rewrite(raw[last:]))
+    return "".join(parts)
+
+
+def load_known_character_names(world_id: Any, loader: Optional[Callable[..., Iterable[str]]]) -> List[str]:
+    """通过注入的 ``loader(world_id)`` 读取世界角色全名。loader 缺失或失败时返回空列表。"""
+    if world_id in (None, "") or not callable(loader):
+        return []
+    try:
+        raw = loader(int(world_id)) or []
+    except Exception as exc:
+        logger.warning(
+            "[storyboard-ref] list character names failed world_id=%s err=%s",
+            world_id,
+            exc,
+        )
+        return []
+    names: List[str] = []
+    for item in raw:
+        name = str(item or "").strip() if not isinstance(item, dict) else str(item.get("name") or "").strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _extract_tagged_names(text: str, pattern: re.Pattern[str], *, clean_role: bool = False) -> List[str]:
+    names = []
+    for match in pattern.finditer(text or ""):
+        name = match.group(1)
+        if clean_role:
+            name = _clean_role_tag_name(name)
+        names.append(name)
+    return _dedupe_keep_order(names)
 
 
 def _plain_text_contains_name(text: str, name: str) -> bool:
@@ -281,11 +358,19 @@ def _add_reference_item(
 def extract_storyboard_reference_names(
     prompt_json: Any,
     video_prompt: str = "",
+    known_character_names: Optional[Iterable[str]] = None,
 ) -> Dict[str, List[str]]:
-    """Extract ordered role/prop names explicitly referenced by a shot prompt."""
+    """Extract ordered role/prop names explicitly referenced by a shot prompt.
+
+    ``known_character_names`` 给定时，先把这些全名的单层/多层括号收成
+    ``【【名】】`` 再提取。未给定时，多层括号仍会剥掉多余的 ``【】``，
+    但单层 ``【名】`` 不会当成角色（避免把 ``【扫帚】`` 收成角色）。
+    """
     prompt = _as_dict(prompt_json)
     text = _prompt_text(prompt, video_prompt)
-    character_names = _extract_tagged_names(text, ROLE_TAG_RE)
+    if known_character_names:
+        text = normalize_character_mention_tokens(text, known_character_names)
+    character_names = _extract_tagged_names(text, ROLE_TAG_RE, clean_role=True)
     prop_names = _extract_tagged_names(text, PROP_TAG_RE)
     if not prop_names:
         prompt_props = prompt.get("props") if isinstance(prompt.get("props"), list) else []
@@ -306,11 +391,14 @@ def build_storyboard_reference_items(
     characters: Optional[List[Dict[str, Any]]] = None,
     props: Optional[List[Dict[str, Any]]] = None,
     location: Optional[Dict[str, Any]] = None,
+    known_character_names: Optional[Iterable[str]] = None,
 ) -> List[Dict[str, str]]:
     """Return minimal ordered reference items for a storyboard scene.
 
     Matching rules intentionally mirror the shot frame node:
     - characters come from `【【角色名】】` in current image/video prompt text;
+      single-layer `【角色名】` and extra-layer `【【【角色名】】】` of a known
+      library name are normalized to `【【角色名】】` before matching;
     - props come from `〖〖道具名〗〗`, and fall back to plain name mentions in prompt text;
     - `character_desc` and historical `prompt_json.props` do not add references by themselves;
     - at most one scene/location reference is appended after matched roles/props.
@@ -319,8 +407,15 @@ def build_storyboard_reference_items(
     items: List[Dict[str, str]] = []
     characters = characters or []
     props = props or []
+    mention_names = list(known_character_names or [])
+    if not mention_names:
+        mention_names = [_clean_name(item.get("name")) for item in characters if isinstance(item, dict)]
 
-    referenced_names = extract_storyboard_reference_names(prompt, video_prompt)
+    referenced_names = extract_storyboard_reference_names(
+        prompt,
+        video_prompt,
+        known_character_names=mention_names,
+    )
     for name in referenced_names["characters"]:
         asset = _asset_by_name(characters, name)
         if asset:

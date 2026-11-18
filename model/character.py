@@ -280,7 +280,26 @@ class CharacterModel:
         except Exception as e:
             logger.error(f"Failed to get character by name '{name}' for world {world_id}: {e}")
             raise
-    
+
+    @staticmethod
+    def list_names_by_world(world_id: int) -> List[str]:
+        """世界角色全名列表。只取 name，供提示词括号归一化，不拉整行。"""
+        sql = (
+            "SELECT name FROM `character` "
+            "WHERE world_id = %s AND name IS NOT NULL AND name <> ''"
+        )
+        try:
+            rows = execute_query(sql, (world_id,), fetch_all=True) or []
+        except Exception as e:
+            logger.error(f"Failed to list character names for world {world_id}: {e}")
+            raise
+        names: List[str] = []
+        for row in rows:
+            name = str((row or {}).get("name") or "").strip()
+            if name and name not in names:
+                names.append(name)
+        return names
+
     @staticmethod
     def list_by_world(
         world_id: int,

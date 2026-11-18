@@ -124,10 +124,17 @@ export function getThumbnailUrl(imageUrl, size) {
 }
 
 function unwrapPromptAssetName(value) {
-    return String(value || '')
+    let text = String(value || '')
         .replace(/【【([^】]+)】】/g, '$1')
         .replace(/〖〖([^〗]+)〗〗/g, '$1')
         .trim();
+    // 【【【赵志高】】】 被外层正则截成「【赵志高」，剥掉多余括号再对角色库。
+    while (text.startsWith('【') || text.endsWith('】')) {
+        const next = text.replace(/^【+|】+$/g, '').trim();
+        if (!next || next === text) break;
+        text = next;
+    }
+    return text;
 }
 
 function removeNestedRoleNames(value) {
@@ -160,10 +167,44 @@ function findPromptAsset(assetList, rawName, isProp) {
     return asset || null;
 }
 
+// 已知角色被写成单层【名】或三层以上【【【名】】】时，收成【【名】】。
+// 方位校对会把双层标记收成单层；编辑器若再自动包一层，保存后会变成三层，
+// 捕获出的名字带括号，对不上角色库，芯片变成不可引用的橙色警示。
+// 非角色库的【扫帚】不动。〖〖道具〗〗内部不改。
+function normalizeKnownCharacterMentions(text, names) {
+    const list = (names || []).map(name => String(name || '').trim()).filter(Boolean);
+    if (!text || !list.length) return text;
+    const unique = [];
+    list.forEach(name => {
+        if (!unique.includes(name)) unique.push(name);
+    });
+    unique.sort((a, b) => b.length - a.length);
+    const rewrite = (segment) => {
+        let out = segment;
+        unique.forEach(name => {
+            const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            out = out.replace(new RegExp(`【+${esc}】+`, 'g'), `【【${name}】】`);
+        });
+        return out;
+    };
+    const propPattern = /〖〖[^〗]*〗〗/g;
+    let result = '';
+    let lastIndex = 0;
+    let match;
+    while ((match = propPattern.exec(text)) !== null) {
+        if (match.index > lastIndex) result += rewrite(text.substring(lastIndex, match.index));
+        result += match[0];
+        lastIndex = match.index + match[0].length;
+    }
+    if (lastIndex < text.length) result += rewrite(text.substring(lastIndex));
+    return result;
+}
+
 function tagPlainRolesOutsideProps(text, names) {
     if (!names.length) return text;
     const namePattern = names.map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-    const plainRe = new RegExp(`(?<!【【)(${namePattern})(?!】】)`, 'g');
+    // 已经包在【】或【【】】里的名字不再包一层，否则【赵志高】会变成【【【赵志高】】】。
+    const plainRe = new RegExp(`(?<!【)(${namePattern})(?!】)`, 'g');
     const propPattern = /〖〖[^〗]+〗〗/g;
     let result = '';
     let lastIndex = 0;
@@ -204,6 +245,7 @@ export function renderPromptWithInlineRoles(text, usedChars, usedProps, scene = 
     let processedText = text;
     const names = worldChars.map(c => c.name).filter(Boolean);
     if (names.length > 0) {
+        processedText = normalizeKnownCharacterMentions(processedText, names);
         processedText = tagPlainRolesOutsideProps(processedText, names);
     }
 
@@ -436,11 +478,11 @@ function resolveSceneCharacters(scene) {
         else if (name) add(id, name, item?.url || '', true);
     });
 
-    const texts = [
+    const texts = normalizeKnownCharacterMentions([
         scene.promptJson?.scene_desc || '',
         scene.promptJson?.character_desc || '',
         scene.videoPrompt || '',
-    ].join('\n');
+    ].join('\n'), worldChars.map((c) => c.name).filter(Boolean));
     const re = /【【([^】]+)】】/g;
     let match;
     while ((match = re.exec(texts)) !== null) {

@@ -26,6 +26,7 @@ from script_writer_core.mcp_tool import submit_grid_image_task
 from services.storyboard_reference_prompt_service import (
     build_spatial_reference_item,
     extract_storyboard_reference_names,
+    load_known_character_names,
     select_reference_variant_for_asset,
 )
 from services.storyboard_quality_sequence import (
@@ -750,7 +751,12 @@ class StoryboardFirstFrameGridService:
                     "role_description": f"角色：{character.get('name') or fallback_name}{('，' + variant_label) if variant_label else ''}",
                 })
 
-        referenced_names = extract_storyboard_reference_names(prompt_json)
+        referenced_names = extract_storyboard_reference_names(
+            prompt_json,
+            known_character_names=load_known_character_names(
+                world_id, getattr(CharacterModel, "list_names_by_world", None)
+            ),
+        )
         referenced_character_names = {
             str(ref.get("name") or "").strip()
             for ref in refs

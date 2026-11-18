@@ -8,6 +8,8 @@ from services.storyboard_reference_prompt_service import (
     build_voice_casting_note,
     collect_character_voice_references,
     extract_speaking_character_ids,
+    extract_storyboard_reference_names,
+    normalize_character_mention_tokens,
     remove_storyboard_visual_suffix,
 )
 
@@ -477,6 +479,40 @@ def test_append_voice_casting_note_is_idempotent_and_skips_empty():
     prompt = append_voice_casting_note("镜头内容", note)
     assert prompt.endswith(note)
     assert append_voice_casting_note(prompt, note) == prompt
+
+
+def test_normalize_character_mention_tokens_collapses_bracket_depth():
+    names = ["赵志高", "王小胖"]
+    assert normalize_character_mention_tokens(
+        "中景：【赵志高】看向【【王小胖】】，旁边【【【赵志高】】】。",
+        names,
+    ) == "中景：【【赵志高】】看向【【王小胖】】，旁边【【赵志高】】。"
+    # 非角色单层括号、道具标记内部、裸名字都不改
+    raw = "拿起【扫帚】，〖〖【赵志高】哨子〗〗仍在赵志高手里。"
+    assert normalize_character_mention_tokens(raw, names) == raw
+
+
+def test_single_bracket_known_character_is_a_reference():
+    """分镜 2 真机：画面提示词是单层【赵志高】，角色在库中，必须能挂上参考图。"""
+    prompt_json = {"scene_desc": "中景：【赵志高】位于画面中偏右，拿起【扫帚】。"}
+    characters = [{"id": 5, "name": "赵志高", "reference_image": "/upload/character/zhao.png"}]
+    assert extract_storyboard_reference_names(prompt_json)["characters"] == []
+    assert extract_storyboard_reference_names(
+        prompt_json, known_character_names=["赵志高"]
+    )["characters"] == ["赵志高"]
+    # 三层括号即使没有角色表，也要剥掉多余括号
+    assert extract_storyboard_reference_names(
+        {"scene_desc": "【【【赵志高】】】撇嘴。"}
+    )["characters"] == ["赵志高"]
+
+    items = build_storyboard_reference_items(
+        prompt_json=prompt_json,
+        characters=characters,
+        location=None,
+    )
+    assert [(item["type"], item["name"], item["url"]) for item in items] == [
+        ("角色", "赵志高", "/upload/character/zhao.png"),
+    ]
     assert append_voice_casting_note("镜头内容", "") == "镜头内容"
 
 
