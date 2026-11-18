@@ -212,6 +212,53 @@ function disposeObjectTree(object) {
     });
 }
 
+/**
+ * GLB 安全释放：人偶的 geometry 是模板共享（SkeletonUtils.clone 不复制），
+ * 只释放每偶独立的材质；程序化人偶几何体每偶独立，照常释放。
+ */
+function disposeGlbSafe(object) {
+    object.traverse((node) => {
+        const isGlb = node.userData && node.userData.isGlbMannequin;
+        if (node.geometry && !isGlb) node.geometry.dispose();
+        const materials = Array.isArray(node.material) ? node.material : [node.material];
+        for (const material of materials) {
+            if (!material) continue;
+            if (material.map) material.map.dispose();
+            material.dispose();
+        }
+    });
+}
+
+/**
+ * moveActor 换 pose 时的姿态切换：GLB 人偶的蹲/坐骨骼只在构建时烘入
+ * （applyPose 对 GLB 跳过整体缩放，防止压扁真蹲骨骼），pose 从站变蹲时
+ * 必须重建人偶才能切换骨骼姿态——真机案例（2026-11-18 故事板10 分镜5/6）：
+ * 分镜1 makeActor 李卫国 pose:1（站姿骨骼），分镜4-6 moveActor pose:0.62，
+ * 旧实现 applyPose 对 GLB 是 no-op，人偶全程站立，与描述「蹲在大堂中央」
+ * 矛盾。程序化回退人偶靠 scale 近似已生效，无需重建。
+ * 保留位置与朝向；手持道具在重放末尾 placeHeldProps 统一按 ctx.actors
+ * 引用放到掌心，重建更新引用后自动跟随。重建后返回新对象（调用方把
+ * ctx.actors[name] 指向它）。
+ */
+function rebuildActorOnBendChange(ctx, THREE, name, group, pose) {
+    const bendNext = resolvePose(pose).bend;
+    if (!group || !group.userData.isGlbMannequin) return group;
+    if (bendNext === group.userData.bendApplied) return group;
+    const color = Number(group.userData.actorColor) || ACTOR_PALETTE[0];
+    const position = group.position.clone();
+    const rotationY = group.rotation ? group.rotation.y : 0;
+    ctx.root.remove(group);
+    disposeGlbSafe(group);
+    const rebuilt = buildPreviewMannequin(THREE, color, String(name), 0, pose);
+    rebuilt.position.copy(position);
+    rebuilt.rotation.y = rotationY;
+    rebuilt.userData.bendApplied = bendNext;
+    rebuilt.userData.actorColor = color;
+    ctx.root.add(rebuilt);
+    ctx.actors[name] = rebuilt;
+    return rebuilt;
+}
+
 /** 记下道具最长边，供尖端贴到另一件道具时量长度。没有 Box3 的测试桩跳过。 */
 function rememberPropSpan(THREE, group) {
     if (!THREE || typeof THREE.Box3 !== 'function' || typeof group.updateMatrixWorld !== 'function') return;
@@ -648,6 +695,8 @@ function createReplayContext(THREE, aspect) {
             const group = buildPreviewMannequin(THREE, color, String(name), Number(options.facing) || 0, options.pose);
             group.position.set(x, 0, z);
             applyPose(group, options.pose);
+            group.userData.bendApplied = resolvePose(options.pose).bend;
+            group.userData.actorColor = color;
             ctx.root.add(group);
             ctx.actors[name] = group;
             ctx.actorPoses[name] = options.pose || '';
@@ -721,8 +770,12 @@ function createReplayContext(THREE, aspect) {
                 group.position.set(Number(x), 0, Number(z));
             }
             if (options.facing != null) group.rotation.y = Number(options.facing) * Math.PI / 180;
+            const effectivePose = options.pose != null ? options.pose : ctx.actorPoses[name];
+            // GLB 人偶换姿态（站↔蹲/坐）需要重建骨骼；重建内部会更新 ctx.actors[name]
+            group = rebuildActorOnBendChange(ctx, THREE, name, group, effectivePose);
             if (options.pose != null) {
                 applyPose(group, options.pose);
+                group.userData.bendApplied = resolvePose(options.pose).bend;
                 ctx.actorPoses[name] = options.pose;
             } else {
                 applyPose(group, ctx.actorPoses[name]);
