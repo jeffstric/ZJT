@@ -490,27 +490,15 @@ LLM 直出的 `three_scene_code` 会把两个角色站位写到几乎重合（st
 - 前端端到端（浏览器内动态 import 实测）：截图→上传→写回→three_scene_code 保留。
   开发中修复 3 个 BUG：state 默认导入、ctx.root 挂载（无 ctx.scene）、GLB 模板预载。
 
-### 13.4 同一场景的空镜底图
+### 13.4 分镜图直接参考场景库照片和 3D 截图
 
-场景库照片是一个机位，3D 截图是灰块人偶。两张一起交给生图时，成图会跟着照片走。
-不改已保存的 `three_scene_code`，也不做 360。
+已有场景库 `reference_image` 时，人物图批次不再另生成一张去掉人的场景图。效果模式不再按视线夹角出空镜，速度模式和均衡模式也不再提交 `item_type=9` 的 2×2 空镜宫格。分镜上已经写下的 `scene_background_plate` 不参与出图，不顶替场景库照片，也不写回 `location.reference_image`。
 
-人物图批次里，带 `three_scene_code` 且能读到机位和场景照片的镜头，会先出空镜底图。
-同一 `location_id` 按镜序分组，每组最多 4 镜。2 到 4 镜都走一张 2×2 的 `item_type=9`
-（`storyboard_scene_plate_grid`）。整张宫格先落到 `upload/storyboard/temp`。2 或 3 镜时，空位涂成纯黑，切开仍按 4 格命名，占位格不写回。只剩 1 镜才逐张图生图。单张图例不写宫格位置。
-已经记下宫格任务的镜头，即使这一跳只剩不到 4 条待生成，也继续等原来那张宫格，不另开单张。
-场景照片只进一次，
-图例只锁定石材和灯光，不锁定机位。每一格的文字来自该镜 `setCamera`，并按故事板镜序
-重放前面的 `makeStage` / 未握在手里的 `makeProp`：哪面墙在画面左侧、走廊长边是否顺着视线、
-门在不在机位背后。不附 3D 截图，格内不要人。
+每个分镜图同时参考两张：场景库里已有的场景图，和这一镜的 3D 截图 `three_shot_ref_image`。截图插在图片参考图首位，场景库照片留在参考图里。缺截图时只留场景图和文字构图指令。不改已保存的 `three_scene_code`。
 
-切图写 `prompt_json.scene_background_plate`，不改 `location.reference_image`，
-也不把格子选成首帧。底图写回之前，这一镜保持待生成。写回之后再生人物图，参考图只留这张底图
-加上角色图和道具图。上游仍在处理或下载时继续等。宫格失败或超过 8 分钟仍无终态时，改逐镜单张底图；单张再失败只失败这一镜。底图失败不切断后面镜头的人物图，后面的镜头不引用前一镜首帧。
-不退回场景库照片加 3D 截图。没有机位或没有场景照片的镜头仍走原来的 3D 截图加场景照片。
-预览弹窗「生成参考图」仍可写入 `prompt_json.spatial_reference_image`。这一镜已有空镜底图或 `three_shot_ref_image` 时，人物图不再附上这张旧快照。两者都没有时，新鲜快照仍按参考图注入。
-效果模式和均衡模式里，写了 `three_scene_code` 的镜头不挂前一镜依赖，只等自己的底图，参考图不附前一镜成图。没有机位的镜头仍等待并引用前一镜，前一镜带机位时也一样。
-代码在 `services/storyboard_spatial/scene_plate_batch.py` 与 `services/storyboard_agent_cli_service.py` 的人物图规划。重启 Python 后，新的人物图批次才会按这条规则规划。
+预览弹窗「生成参考图」仍可写入 `prompt_json.spatial_reference_image`。这一镜已有 `three_shot_ref_image` 时，人物图不再附上这张旧快照。没有 3D 截图时，新鲜快照仍按参考图注入。
+效果模式和均衡模式里，写了 `three_scene_code` 的镜头不挂前一镜依赖，参考图不附前一镜成图。没有机位的镜头仍等待并引用前一镜，前一镜带机位时也一样。
+代码在 `services/storyboard_agent_cli_service.py` 的 `generate_image`。重启 Python 后，新的人物图批次才按这条规则出图。
 
 ## 14. 空间回看（2026-11-07）
 
@@ -592,18 +580,9 @@ LLM 直出的 `three_scene_code` 会把两个角色站位写到几乎重合（st
 赵右）。上轮参数化只改了校对器调用点漏了主链路——改函数签名必须 grep 全部
 调用方（与 TypeError 被吃事故同型教训）。
 
-### 16.2 双参考：有底图镜也传 3D 机位截图（配置开关）
+### 16.2 双参考：场景库照片和 3D 机位截图一起传
 
-`storyboard_spatial.pass_three_shot_ref_on_plated`（config_prod.yml /
-config_dev.yml，默认 true）：有底图的镜在底图之后追加
-`three_shot_ref_image`（彩色人偶机位截图），底图锁定环境、截图锁定站位排布；
-指令的「站位身份标识」颜色行同步对有底图镜生效（锚点即这张截图）。关掉回
-到历史行为（仅无底图镜传）。双参考对照实验（三镜×两组×3 张，18 张）：
-双人互动镜位置服从度 0/3 → 3/3（颜色行+截图压过描述叙事顺序）；三人档位
-接近镜（右 vs 中偏右）仍由叙事顺序主导，根治靠描述出场顺序重排（待并入
-校对器）。截图图例区分职责：底图「人物画在底图上」，截图「左右排布与远近
-以截图为准」。注入仍在图片链路（generate_image），不进 scene_context——
-视频 multi_reference 不收人偶截图。
+分镜出图不再生成空镜底图，也不再读取 `storyboard_spatial.pass_three_shot_ref_on_plated`。有 `three_shot_ref_image` 的镜一律把截图放在图片参考图首位，场景库照片留在后面。指令的「站位身份标识」颜色行在截图存在时写上。注入仍在图片链路（`generate_image`），不进 `scene_context`，视频 multi_reference 不收人偶截图。YAML 里的旧开关键可以留着，出图不读它。
 
 ### 16.3 取景守卫：拉远受景别距离上限钳制（方案A）
 

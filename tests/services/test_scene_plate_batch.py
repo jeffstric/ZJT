@@ -538,7 +538,7 @@ def test_store_plates_from_three_scenes_splits_four_cells(monkeypatch):
     )
 
 
-def test_image_batch_does_not_generate_while_plate_blocks(monkeypatch):
+def test_image_batch_submits_shots_without_empty_scene_plates(monkeypatch):
     import services.storyboard_agent_cli_service as cli_mod
 
     class FakeGridService:
@@ -550,7 +550,6 @@ def test_image_batch_does_not_generate_while_plate_blocks(monkeypatch):
 
     monkeypatch.setattr(cli_mod, "StoryboardFirstFrameGridService", FakeGridService)
     monkeypatch.setattr(cli_mod.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
-    monkeypatch.setattr(cli_mod, "advance_scene_plates", lambda job, items: {301})
     svc = cli_mod.StoryboardAgentCliService.__new__(cli_mod.StoryboardAgentCliService)
     monkeypatch.setattr(cli_mod.StoryboardAgentCliService, "_normalize_sequence_mode", lambda self, mode: mode or "quality")
     monkeypatch.setattr(cli_mod.StoryboardAgentCliService, "_collect_three_scene_ids", lambda self, job: {301, 302})
@@ -583,14 +582,12 @@ def test_image_batch_does_not_generate_while_plate_blocks(monkeypatch):
     monkeypatch.setattr(cli_mod.StoryboardImageBatchJobModel, "update", staticmethod(lambda *args, **kwargs: None), raising=False)
     monkeypatch.setattr(cli_mod.StoryboardImageBatchItemModel, "update", staticmethod(lambda *args, **kwargs: 1), raising=False)
     svc._process_one_image_batch_job(job)
-    assert submitted == [302]
+    assert submitted == [301, 302]
 
 
 def test_video_batch_does_not_wait_for_plates(monkeypatch):
     import services.storyboard_agent_cli_service as cli_mod
 
-    called = []
-    monkeypatch.setattr(cli_mod, "advance_scene_plates", lambda job, items: called.append(1) or {1})
     svc = cli_mod.StoryboardAgentCliService.__new__(cli_mod.StoryboardAgentCliService)
     monkeypatch.setattr(cli_mod.StoryboardAgentCliService, "_reconcile_running_image_batch_items", lambda self, job, items: None)
     monkeypatch.setattr(
@@ -600,5 +597,154 @@ def test_video_batch_does_not_wait_for_plates(monkeypatch):
     monkeypatch.setattr(cli_mod.StoryboardImageBatchJobModel, "update", staticmethod(lambda *args, **kwargs: None), raising=False)
     monkeypatch.setattr(cli_mod.StoryboardImageBatchItemModel, "list_by_job", staticmethod(lambda job_id: []))
     job = {"id": 7, "storyboard_id": 4, "asset_type": "video", "extra_json": {}}
-    svc._process_one_image_batch_job(job)
-    assert called == []
+    result = svc._process_one_image_batch_job(job)
+    assert result == {"submitted_count": 0}
+
+
+_VIEW_A = "setCamera(0.2, 1.5, 3.4, 0.2, 1.33, 2.0, 45);"
+_VIEW_A_NEAR = "setCamera(0.2, 1.55, 3.2, 0.2, 1.3, 1.1, 45);"
+_VIEW_B = "setCamera(1.4, 1.62, -0.6, 0.2, 1.45, 2.3, 45);"
+_VIEW_C = "setCamera(1.75, 1.45, -0.3, -0.55, 1.32, -1.4, 45);"
+
+
+def _quality_job():
+    job = _job()
+    job["sequence_mode"] = "quality"
+    return job
+
+
+def test_quality_same_view_submits_one_plate_not_a_grid(monkeypatch):
+    rows = [_prompt_row(11, 1, _VIEW_A), _prompt_row(12, 2, _VIEW_A_NEAR)]
+    batch = _bind(monkeypatch, rows)
+    calls = []
+    monkeypatch.setattr(batch, "submit_scene_plate_grid", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("grid")))
+    monkeypatch.setattr(
+        batch, "submit_quality_view_plate",
+        lambda scene_id, **kwargs: calls.append((scene_id, kwargs)) or {"success": True, "project_ids": [9]},
+    )
+    items = _items([11, 12])
+    blocked = advance_scene_plates(_quality_job(), items)
+    assert [call[0] for call in calls] == [11]
+    assert calls[0][1]["from_master"] is True
+    assert calls[0][1]["reference_url"] == "/upload/location/pic/hall.png"
+    assert blocked == {11, 12}
+    assert items[0]["extra_json"]["scene_plate"]["kind"] == "view"
+    assert items[1]["extra_json"] == {}
+
+
+def test_quality_different_views_wait_for_the_first_angle(monkeypatch):
+    rows = [_prompt_row(11, 1, _VIEW_B), _prompt_row(12, 2, _VIEW_C)]
+    batch = _bind(monkeypatch, rows)
+    calls = []
+    monkeypatch.setattr(
+        batch, "submit_quality_view_plate",
+        lambda scene_id, **kwargs: calls.append(scene_id) or {"success": True, "project_ids": [9]},
+    )
+    items = _items([11, 12])
+    blocked = advance_scene_plates(_quality_job(), items)
+    assert calls == [11]
+    assert blocked == {11, 12}
+    assert items[1]["extra_json"] == {}
+
+
+def test_quality_reuses_existing_plate_for_the_same_view(monkeypatch):
+    rows = [
+        _prompt_row(11, 1, _VIEW_A, plate_url="/upload/storyboard/scene_plate/a.png"),
+        _prompt_row(12, 2, _VIEW_A_NEAR),
+    ]
+    batch = _bind(monkeypatch, rows)
+    reused = []
+    monkeypatch.setattr(
+        batch, "reuse_scene_plate",
+        lambda source, targets: reused.append((source, list(targets))) or {"stored": True, "plates": []},
+    )
+    monkeypatch.setattr(
+        batch, "submit_quality_view_plate",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("submit")),
+    )
+    blocked = advance_scene_plates(_quality_job(), _items([12]))
+    assert reused == [(11, [12])]
+    assert blocked == set()
+
+
+def test_quality_regenerate_clears_old_plates_once(monkeypatch):
+    rows = [
+        _prompt_row(11, 1, _VIEW_A, plate_url="/upload/storyboard/scene_plate/old.png"),
+        _prompt_row(12, 2, _VIEW_A_NEAR, plate_url="/upload/storyboard/scene_plate/old2.png"),
+    ]
+    batch = _bind(monkeypatch, rows)
+    cleared = []
+
+    def fake_clear(scene_id):
+        cleared.append(int(scene_id))
+        for row in rows:
+            if int(row["id"]) != int(scene_id):
+                continue
+            prompt = json.loads(row["prompt_json"])
+            prompt.pop("scene_background_plate", None)
+            row["prompt_json"] = json.dumps(prompt, ensure_ascii=False)
+        return True
+
+    calls = []
+    monkeypatch.setattr(batch, "clear_scene_background_plate", fake_clear)
+    monkeypatch.setattr(
+        batch, "submit_quality_view_plate",
+        lambda scene_id, **kwargs: calls.append(kwargs.get("from_master")) or {"success": True, "project_ids": [9]},
+    )
+    job = _quality_job()
+    job["extra_json"]["existing_policy"] = "regenerate"
+    items = _items([11, 12])
+    blocked = advance_scene_plates(job, items)
+    assert cleared == [11, 12]
+    assert calls == [True]
+    assert blocked == {11, 12}
+    advance_scene_plates(job, items)
+    assert cleared == [11, 12]
+
+
+def test_quality_keeps_an_in_flight_grid_on_the_old_path(monkeypatch):
+    rows = [_prompt_row(11, 1, _VIEW_A), _prompt_row(12, 2, _VIEW_B)]
+    batch = _bind(monkeypatch, rows)
+    grids = []
+    monkeypatch.setattr(
+        batch, "submit_scene_plate_grid",
+        lambda scene_ids, **kwargs: grids.append(list(scene_ids)) or {
+            "success": True, "project_ids": [3], "grid_task_id": 8, "scene_ids": list(scene_ids),
+        },
+    )
+    monkeypatch.setattr(
+        batch, "submit_quality_view_plate",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("view")),
+    )
+    items = _items([11, 12])
+    for item in items:
+        item["extra_json"] = {"scene_plate": {"kind": "grid", "scene_ids": [11, 12]}}
+    blocked = advance_scene_plates(_quality_job(), items)
+    assert grids == [[11, 12]]
+    assert blocked == {11, 12}
+
+
+def test_balanced_mode_still_uses_the_grid(monkeypatch):
+    rows = [
+        _prompt_row(11, 1, _VIEW_A),
+        _prompt_row(12, 2, _VIEW_B),
+        _prompt_row(13, 3, _VIEW_C),
+        _prompt_row(14, 4, _VIEW_A_NEAR),
+    ]
+    batch = _bind(monkeypatch, rows)
+    grids = []
+    monkeypatch.setattr(
+        batch, "submit_scene_plate_grid",
+        lambda scene_ids, **kwargs: grids.append(list(scene_ids)) or {
+            "success": True, "project_ids": [3], "grid_task_id": 8, "scene_ids": list(scene_ids),
+        },
+    )
+    monkeypatch.setattr(
+        batch, "submit_quality_view_plate",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("view")),
+    )
+    job = _job()
+    job["sequence_mode"] = "balanced"
+    blocked = advance_scene_plates(job, _items([11, 12, 13, 14]))
+    assert grids == [[11, 12, 13, 14]]
+    assert blocked == {11, 12, 13, 14}

@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from config.config_util import get_config, get_config_value, get_current_env, get_dynamic_config_value
+from config.config_util import get_config, get_current_env, get_dynamic_config_value
 from config.constant import (
     Edition,
     StoryboardAgentCommandConstants,
@@ -56,12 +56,7 @@ from services.storyboard_spatial.three_framing import (
     parse_three_code,
 )
 from services.storyboard_spatial.scene_plate_batch import (
-    advance_scene_plates,
     character_image_continues_after_plate_failure,
-)
-from services.storyboard_spatial.scene_plate_prompt import (
-    drop_location_reference_items,
-    scene_plate_url,
 )
 from services.storyboard_reference_prompt_service import (
     append_reference_legend,
@@ -233,7 +228,7 @@ def _to_dict(value: Any) -> Dict[str, Any]:
 
 
 def _scene_has_three_scene_code(scene: Any) -> bool:
-    """镜头写了 three_scene_code 时，场景一致性由本镜空镜底图负责，不再挂前一镜。"""
+    """镜头写了 three_scene_code 时，用场景库照片和本镜 3D 截图锁场景，不再挂前一镜。"""
     prompt = _parse_json(_get_field(scene, "prompt_json"), {})
     if not isinstance(prompt, dict):
         return False
@@ -331,19 +326,6 @@ def _peek_snapshot_task_id(generation_snapshots: Dict[str, Dict[str, Any]]) -> O
             except (TypeError, ValueError):
                 continue
     return None
-
-
-def _pass_three_shot_ref_on_plated() -> bool:
-    """有底图的镜是否也传 3D 机位截图（双参考），读 YAML 开关。
-
-    config: ``storyboard_spatial.pass_three_shot_ref_on_plated``（默认 true）。
-    双参考对照实验（2026-11-16，三镜×两组×3 张）：双人互动镜位置服从度
-    0/3 → 3/3（颜色行+截图压过描述叙事顺序）；三人档位接近镜无增益但也
-    无干扰。默认开启，关掉即回到历史行为（仅无底图镜传截图）。
-    """
-    return bool(get_config_value(
-        "storyboard_spatial", "pass_three_shot_ref_on_plated", default=True
-    ))
 
 
 def _public_upload_url(url: Any) -> str:
@@ -920,23 +902,14 @@ class StoryboardAgentCliService:
                     if directive_camera else None
                 )
                 # 会传 3D 机位截图（three_shot_ref_image）的镜追加「站位身份
-                # 标识」行把人偶颜色与画面方位绑定：无底图镜必传；有底图镜
-                # 按 storyboard_spatial.pass_three_shot_ref_on_plated 开关
-                # 也传（双参考实验：双人互动镜位置服从度 0/3 → 3/3）。颜色行
-                # 必须以截图实际存在为前提——CLI 批量生成时前端未截图，参考
-                # 图里没有彩色人偶，「附加参考图中的彩色人偶」会变成无锚点的
-                # 误导信号（真机 2026-11-16：auto-generate 全 21 镜带了无锚
-                # 点颜色行）。
+                # 标识」行，把人偶颜色和画面方位绑在一起。颜色行必须以截图
+                # 实际存在为前提——CLI 批量生成时前端未截图，参考图里没有
+                # 彩色人偶，「附加参考图中的彩色人偶」会变成无锚点的误导信号
+                # （真机 2026-11-16：auto-generate 全 21 镜带了无锚点颜色行）。
                 three_shot_url_now = str(prompt_json.get("three_shot_ref_image") or "").strip()
                 composition_directive, _, _ = build_directive_for_scene(
                     three_code, chain_codes, tan_h=directive_tan_h,
-                    include_color_identity=(
-                        bool(three_shot_url_now)
-                        and (
-                            not scene_plate_url(prompt_json)
-                            or _pass_three_shot_ref_on_plated()
-                        )
-                    ),
+                    include_color_identity=bool(three_shot_url_now),
                 )
             except (TypeError, ValueError):
                 composition_directive = None
@@ -1029,51 +1002,18 @@ class StoryboardAgentCliService:
         ratio_value = ratio or storyboard.get("workflow_ratio") or "16:9"
         reference_items = list(context.get("reference_image_items") or [])
         prompt_json = context.get("prompt_json") or {}
-        # 已有空镜底图时，人物生图拿这张底图加人设图。
-        # 场景库照片和过期的空间快照（spatial_reference_image）不进这一次生图。
-        # 双参考（storyboard_spatial.pass_three_shot_ref_on_plated，默认开）：
-        # 有底图镜也追加 3D 机位截图（three_shot_ref_image）+ 指令颜色行——
-        # 底图锁定环境、截图锁定站位排布（双参考实验：双人互动镜位置服从
-        # 度 0/3 → 3/3）。截图插在底图之后、角色参考之前，图例分别声明职责。
-        plate_url = scene_plate_url(prompt_json)
-        if plate_url:
-            reference_items = drop_location_reference_items(reference_items)
+        # 已有场景库照片就直接用，不再另生成去掉人的空镜。
+        # 分镜上已存的 scene_background_plate 也不再顶替场景库照片。
+        # 3D 机位截图只进图片链路，不进 scene_context（视频 multi_reference 不收这张人偶图）。
+        # 有截图时插在参考图首位，场景库照片留在后面。图例为「图1是3D空间构图」。
+        # 文字构图指令仍由 scene_context 拼进 prompt，和这两张图一起用。
+        three_ref = self._three_shot_ref_item(prompt_json)
+        if three_ref:
             reference_items = [
                 item for item in reference_items
                 if item.get("source_type") != SPATIAL_REFERENCE_SOURCE_TYPE
             ]
-            reference_items.insert(0, {
-                "type": "场景底图",
-                "name": "本镜空镜。人物和手持道具画在这张底图上。不要改墙、门、走廊朝向，也不要左右对调",
-                "url": _public_upload_url(plate_url),
-                "source_type": "scene_plate",
-            })
-            if _pass_three_shot_ref_on_plated():
-                three_ref = self._three_shot_ref_item(prompt_json)
-                if three_ref:
-                    reference_items = [
-                        item for item in reference_items
-                        if item.get("source_type") != "three_shot"
-                    ]
-                    reference_items.insert(1, {
-                        **three_ref,
-                        "name": (
-                            "本镜 3D 空间机位视角，彩色人偶仅示意站位与身份：人物在画面里的"
-                            "左右排布与远近以这张图为准，不要左右对调；前面的场景底图只提供"
-                            "环境、墙面与光线，不决定人物站位"
-                        ),
-                    })
-        else:
-            # 3D 机位截图只进图片链路，不进 scene_context（视频 multi_reference 不收这张人偶图）。
-            # 插在参考图首位，图例为「图1是3D空间构图：本镜机位视角」。
-            # 文字构图指令仍由 scene_context 拼进 prompt，和这张图一起用。
-            three_ref = self._three_shot_ref_item(prompt_json)
-            if three_ref:
-                reference_items = [
-                    item for item in reference_items
-                    if item.get("source_type") != SPATIAL_REFERENCE_SOURCE_TYPE
-                ]
-                reference_items.insert(0, three_ref)
+            reference_items.insert(0, three_ref)
         reference_urls = [item["url"] for item in reference_items if item.get("url")]
 
         # 外部 location grid readiness check（Phase 6）：
@@ -2766,16 +2706,15 @@ class StoryboardAgentCliService:
                 )
 
     # ------------------------------------------------------------------
-    # quality 首帧按镜分流：3D 空间镜先等空镜底图，再单镜直出。
-    # 有底图时 generate_image 只用底图，不再附场景库照片和 3D 截图。
+    # quality 首帧按镜分流：有 3D 空间的镜单镜直出。
+    # 参考图用场景库照片和本镜 3D 截图，不再另出不含人物的场景图。
     # ------------------------------------------------------------------
 
     def _collect_three_scene_ids(self, job: Dict[str, Any]) -> set:
         """返回本批 storyboard 中 scene 带 three_scene_code（3D 空间）的 id 集合。
 
-        有 3D 的镜不进首帧宫格。人物图批次会先为有机位、有场景照片的镜出空镜底图；
-        底图写回前不调用 generate_image。没有底图时仍携带 3D 截图
-        （prompt_json.three_shot_ref_image）。
+        有 3D 的镜不进首帧宫格，直接单镜出图。参考图保留场景库照片，并附
+        prompt_json.three_shot_ref_image。
         """
         storyboard_id = job.get("storyboard_id")
         if not storyboard_id:
@@ -3024,9 +2963,8 @@ class StoryboardAgentCliService:
                     counts_updater=self._update_image_batch_job_counts
                 )
                 # 镜级分流（2026-11-03）：scene 带 three_scene_code（3D 空间）的镜
-                # 不进首帧宫格——落到下方单镜循环。循环前先等空镜底图；有底图后
-                # generate_image 只用底图。这些镜在规划时也不挂前一镜依赖。
-                # 没有机位或没有场景照片的镜仍用 3D 截图。
+                # 不进首帧宫格——落到下方单镜循环。参考图是场景库照片加本镜 3D
+                # 截图，不再先出不含人物的场景图。这些镜在规划时也不挂前一镜依赖。
                 # （E2：宫格后格构图服从度下降）。无 3D 的镜保持首帧宫格。
                 three_scene_ids = self._collect_three_scene_ids(job)
                 if three_scene_ids:
@@ -3063,15 +3001,8 @@ class StoryboardAgentCliService:
                 )
                 item["status"] = StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED
 
-        blocked_for_plate = advance_scene_plates(job, items)
         for item in items:
             if int(item.get("status") or 0) != StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING:
-                continue
-            if int(item.get("scene_id") or 0) in blocked_for_plate:
-                logger.info(
-                    "[batch-plate] item=#%s scene=%s 等待空镜底图，本跳不提交人物图",
-                    item.get("id"), item.get("scene_id"),
-                )
                 continue
             item_extra = item.get("extra_json") if isinstance(item.get("extra_json"), dict) else {}
             dependency = by_id.get(int(item.get("dependency_item_id") or 0))
@@ -3580,7 +3511,7 @@ class StoryboardAgentCliService:
                     project_ids = []
 
             dependency_scene_id = None
-            # 有机位的镜头用本镜空镜底图锁场景，不再等前一镜，也不附前一镜成图。
+            # 有机位的镜头用场景库照片和本镜 3D 截图锁场景，不再等前一镜，也不附前一镜成图。
             # 无 3D 的镜头仍按模式串：均衡同组，效果整集。有机位镜头仍计入 previous，
             # 这样排在它后面的无 3D 镜头继续引用它。
             if not _scene_has_three_scene_code(scene):

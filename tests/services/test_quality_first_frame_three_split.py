@@ -540,9 +540,7 @@ def test_batch_job_passes_skip_ids_and_falls_through(monkeypatch):
         module.StoryboardImageBatchItemModel, "update",
         staticmethod(lambda *a, **k: 1), raising=False,
     )
-    # 这组假分镜不查库、也不等空镜底图。底图门闩另有测试。
-    monkeypatch.setattr(module, "advance_scene_plates", lambda job, items: set())
-    # dependency 为空：单镜循环直接提交
+    # dependency 为空：单镜循环直接提交，不再等空镜底图。
     svc._process_one_image_batch_job(job)
     assert grid_calls["skip"] == {301, 302}
     # 3D 镜落到单镜循环被提交

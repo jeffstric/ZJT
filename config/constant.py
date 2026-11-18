@@ -2268,6 +2268,8 @@ class StoryboardAutoGenerateConstants:
     # 人物生图前等待空镜底图。上游仍在处理或下载时继续等。
     # 失败终态马上结束这次宫格；满 8 分钟仍无终态视为卡住。
     # 宫格失败后改逐镜单张，不退回场景库照片加 3D 截图。
+    # 效果模式改按视线夹角共用一张底图。夹角不超过该度数的镜头不重复生图。
+    SCENE_PLATE_SAME_VIEW_DEGREES = 15
     SCENE_PLATE_WAIT_TIMEOUT_SECONDS = 8 * 60
     SCENE_PLATE_WAIT_MAX_TICKS = (
         SCENE_PLATE_WAIT_TIMEOUT_SECONDS + BATCH_SCHEDULER_INTERVAL_SECONDS - 1

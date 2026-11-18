@@ -58,7 +58,27 @@ def write_scene_background_plates(
             "grid_index": entry.get("grid_index"),
             "grid_task_id": grid_task_id,
         }
+        if entry.get("plate_kind"):
+            plate["kind"] = str(entry.get("plate_kind"))
+        if entry.get("source_scene_id") not in (None, ""):
+            try:
+                plate["source_scene_id"] = int(entry.get("source_scene_id"))
+            except (TypeError, ValueError):
+                pass
         prompt["scene_background_plate"] = plate
         StoryboardSceneModel.update(int(scene_id), prompt_json=prompt)
         written.append({"scene_id": int(scene_id), "url": url, "grid_index": entry.get("grid_index")})
     return written
+
+
+def clear_scene_background_plate(scene_id: int) -> bool:
+    """去掉这一镜已存的空镜底图。没有底图时不写库。"""
+    scene = StoryboardSceneModel.get_by_id(int(scene_id))
+    if scene is None:
+        return False
+    prompt = _prompt_dict(scene)
+    if "scene_background_plate" not in prompt:
+        return False
+    prompt.pop("scene_background_plate", None)
+    StoryboardSceneModel.update(int(scene_id), prompt_json=prompt)
+    return True

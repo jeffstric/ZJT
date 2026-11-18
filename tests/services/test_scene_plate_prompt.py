@@ -1,4 +1,4 @@
-"""空镜底图：测量文案、底图写回、生图时不再带场景原图和 3D 截图。"""
+"""空镜底图文案和写回。分镜出图保留场景库照片和 3D 截图，不读已存空镜。"""
 import json
 
 from model.storyboard_scene import StoryboardScene
@@ -130,7 +130,7 @@ def test_write_plate_keeps_three_scene_code(monkeypatch):
     assert saved["prompt"]["scene_background_plate"]["grid_task_id"] == 77
 
 
-def test_generate_image_uses_plate_without_photo_or_three_still(monkeypatch):
+def test_generate_image_keeps_scene_photo_and_three_still(monkeypatch):
     import services.storyboard_agent_cli_service as cli_mod
 
     svc = StoryboardAgentCliService.__new__(StoryboardAgentCliService)
@@ -170,9 +170,9 @@ def test_generate_image_uses_plate_without_photo_or_three_still(monkeypatch):
     monkeypatch.setattr(svc, "_finalize_submission", lambda **kw: {"success": True})
     svc.generate_image(322, 1, auth_token="t", mode="image_edit", asset_type="first_frame")
     urls = (captured["image_url"] or "").split(",")
-    assert "scene_plate/cell.png" in urls[0]
-    assert urls[1] == "http://x/evan.png"
-    assert "hall.png" not in captured["image_url"]
-    assert "three_118" not in captured["image_url"]
-    assert "图1是场景底图" in (captured["prompt"] or "")
-    assert "3D空间构图" not in (captured["prompt"] or "")
+    assert "three_118" in urls[0]
+    assert "hall.png" in captured["image_url"]
+    assert "evan.png" in captured["image_url"]
+    assert "scene_plate/cell.png" not in captured["image_url"]
+    assert "图1是3D空间构图" in (captured["prompt"] or "")
+    assert "场景底图" not in (captured["prompt"] or "")
