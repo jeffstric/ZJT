@@ -11,6 +11,17 @@
 asyncio.Lock/后台协程会跨循环失效，因此本管理器必须用纯线程同步实现
 （threading.RLock + daemon 看门狗线程）；异步驱动经 asyncio.to_thread 调用本管理器。
 
+⚠️ fork 安全（pid 守卫，口径同 utils/download_io_pool.py 与 model/database.py _pool_pid）：
+- 本管理器持有一把跨入口共享的 threading.RLock 和一个 daemon 看门狗线程。sync worker
+  的 worker_start_method 可回退 fork（默认 spawn），fork 只复制调用线程：
+  - 子进程不继承看门狗线程，但继承 RLock——若父进程恰在 ensure_running（持锁可达分钟级）
+    时 fork，子进程拿到的是"永远锁死的锁"；
+  - 因此所有公开入口在触碰 self._lock 之前先做 pid 漂移检测（事故范式参照
+    2026-10-18 zjt_trial task 1186 假超时，见 docs/backend/sync_worker_spawn_cutover.md）：
+  - fork 子进程内：task_started/task_finished 为 no-op、ensure_running 直接抛错
+    （生命周期只允许主调度进程管理，防子进程与父进程竞态 boot/关机）、
+    query_instance_status 绕过共享缓存直查 API、看门狗永不启动。
+
 平台 API（认证：Authorization 头直接放开发者 Token，裸 token 无 Bearer 前缀）：
   - 实例状态：GET  {base_url}/open/instance/{uuid}      （data.status ∈ running/shutdown/...）
   - 开机：    POST {base_url}/open/instance/boot           body {"id": uuid}
@@ -18,6 +29,7 @@ asyncio.Lock/后台协程会跨循环失效，因此本管理器必须用纯线�
 ComfyUI 公网地址公式：https://{uuid}-{port}.container.x-gpu.com（端口默认 8188）
 """
 import logging
+import os
 import threading
 import time
 from typing import Optional
@@ -52,6 +64,7 @@ class XiangongyunInstanceManager:
     """仙宫云固定实例生命周期管理器（线程安全单例，见模块 docstring）"""
 
     def __init__(self):
+        self._owner_pid = os.getpid()
         self._lock = threading.RLock()
         # 活跃任务计数：驱动 submit_task 成功前 +1，check_status 终态 -1
         self._active_tasks = 0
@@ -60,6 +73,14 @@ class XiangongyunInstanceManager:
         self._status_cache: Optional[str] = None
         self._status_cached_at = 0.0
         self._watchdog_started = False
+
+    def _in_forked_child(self) -> bool:
+        """pid 漂移检测：当前进程不是创建本管理器的进程（fork 子进程）。
+
+        必须在触碰 self._lock 之前调用——fork 时父进程可能正持锁（ensure_running
+        可达分钟级），子进程继承的 RLock 是"永远锁死的锁"，先取锁再判 pid 必死锁。
+        """
+        return os.getpid() != self._owner_pid
 
     # ==================== 配置 ====================
 
@@ -98,20 +119,26 @@ class XiangongyunInstanceManager:
     # ==================== 任务计数 ====================
 
     def task_started(self) -> None:
-        """驱动提交任务前调用：计数 +1，推迟空闲关机"""
+        """驱动提交任务前调用：计数 +1，推迟空闲关机（fork 子进程 no-op）"""
+        if self._in_forked_child():
+            return  # 子进程不参与生命周期，也不碰继承的 RLock
         with self._lock:
             self._active_tasks += 1
             self._last_activity = time.time()
             self._ensure_watchdog()
 
     def task_finished(self) -> None:
-        """驱动任务到终态（SUCCESS/FAILED）时调用：计数 -1，重置空闲计时"""
+        """驱动任务到终态（SUCCESS/FAILED）时调用：计数 -1，重置空闲计时（fork 子进程 no-op）"""
+        if self._in_forked_child():
+            return
         with self._lock:
             self._active_tasks = max(0, self._active_tasks - 1)
             self._last_activity = time.time()
 
     @property
     def active_tasks(self) -> int:
+        if self._in_forked_child():
+            return 0  # 子进程计数无意义（fork 只复制调用线程，计数是主进程簿记）
         with self._lock:
             return self._active_tasks
 
@@ -145,20 +172,26 @@ class XiangongyunInstanceManager:
         return payload.get("data") or {}
 
     def query_instance_status(self, cfg: Optional[dict] = None) -> Optional[str]:
-        """查询实例状态；平台 API 不可达返回 None（交由调用方决定语义）"""
+        """查询实例状态；平台 API 不可达返回 None（交由调用方决定语义）
+
+        fork 子进程内绕过共享缓存直查 API（继承的缓存/锁属于父进程，子进程不读写）。
+        """
         cfg = cfg or self._read_config()
         if not cfg["instance_uuid"] or not cfg["api_key"]:
             return None
-        with self._lock:
-            if (self._status_cached_at
-                    and time.time() - self._status_cached_at < XGY_INSTANCE_STATUS_CACHE_SECONDS
-                    and self._status_cache is not None):
-                return self._status_cache
+        forked = self._in_forked_child()
+        if not forked:
+            with self._lock:
+                if (self._status_cached_at
+                        and time.time() - self._status_cached_at < XGY_INSTANCE_STATUS_CACHE_SECONDS
+                        and self._status_cache is not None):
+                    return self._status_cache
         data = self._api_get(cfg["base_url"], cfg["api_key"], f"/open/instance/{cfg['instance_uuid']}")
         status = str(data.get("status") or "").lower() or None
-        with self._lock:
-            self._status_cache = status
-            self._status_cached_at = time.time()
+        if not forked:
+            with self._lock:
+                self._status_cache = status
+                self._status_cached_at = time.time()
         return status
 
     # ==================== 开机保障 ====================
@@ -173,7 +206,16 @@ class XiangongyunInstanceManager:
           状态缓存立即返回
         - 平台 API 短暂不可达时，若缓存仍为 running 则放行（宽限语义，
           避免平台抖动打断已运行任务的提交）
+
+        Raises:
+            RuntimeError: 配置缺失，或当前处于 fork 子进程（生命周期只允许
+                主调度进程管理——子进程 boot/关机会与父进程竞态）
         """
+        if self._in_forked_child():
+            raise RuntimeError(
+                "仙宫云实例生命周期只在主调度进程管理（fork 子进程禁止 boot/关机，"
+                "防止与父进程竞态；驱动不应在子进程内提交任务）"
+            )
         cfg = self._read_config()
         if not cfg["api_key"] or not cfg["instance_uuid"]:
             raise RuntimeError(

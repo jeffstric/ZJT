@@ -216,3 +216,67 @@ def test_watchdog_shutdown_failure_keeps_retrying():
     mock_alert.assert_called_once()  # 关机失败发 Sentry 告警
     # 状态缓存未被置为 shutdown → 下一轮 tick 会再尝试
     assert manager._status_cache != "shutdown"
+
+
+# ==================== fork 安全（pid 守卫，口径同 download_io_pool） ====================
+
+def test_forked_child_task_counters_are_isolated_noop():
+    """fork 子进程的计数调用必须 no-op 且不污染父进程状态（先于取锁判 pid）"""
+    import os
+    manager = patch_config(make_manager())
+    manager.task_started()
+    assert manager.active_tasks == 1
+    # 模拟 fork 漂移：子进程内 pid 变了
+    manager._owner_pid = os.getpid() + 1
+    manager.task_started()
+    manager.task_finished()
+    manager.task_started()
+    # 回到父进程视角：子进程的调用全部被忽略，计数没有变化
+    manager._owner_pid = os.getpid()
+    assert manager.active_tasks == 1
+
+
+def test_forked_child_active_tasks_reads_zero():
+    import os
+    manager = patch_config(make_manager())
+    manager.task_started()
+    manager._owner_pid = os.getpid() + 1
+    assert manager.active_tasks == 0
+
+
+def test_forked_child_ensure_running_raises():
+    """fork 子进程禁止 boot/关机（防与父进程竞态操作同一实例）"""
+    import os
+    manager = patch_config(make_manager())
+    manager._owner_pid = os.getpid() + 1
+    with pytest.raises(RuntimeError, match="主调度进程"):
+        manager.ensure_running()
+
+
+def test_forked_child_query_bypasses_shared_cache():
+    """子进程查状态绕过继承的缓存，且不回写父进程状态"""
+    import os
+    manager = patch_config(make_manager())
+    manager._api_get = MagicMock(return_value={"status": "shutdown"})
+    with manager._lock:
+        manager._status_cache = "running"  # 模拟继承的父进程缓存
+        manager._status_cached_at = 0.0    # 置 0 排除 TTL 干扰，锁死缓存语义
+    manager._owner_pid = os.getpid() + 1
+    with patch(f"{MODULE}.time.sleep"):
+        status = manager.query_instance_status()
+    assert status == "shutdown"        # 直查 API，未用缓存
+    assert manager._status_cache == "running"  # 未回写继承的父进程缓存
+
+
+def test_forked_child_never_starts_watchdog():
+    """fork 子进程内 task_started 不得启动看门狗线程（继承的锁可能被父进程持有）"""
+    import os
+    import threading
+    manager = patch_config(make_manager())
+    manager._owner_pid = os.getpid() + 1
+    threads_before = threading.enumerate()
+    manager.task_started()
+    threads_after = threading.enumerate()
+    assert manager._watchdog_started is False
+    assert len(threads_after) == len(threads_before)  # 没有新线程
+

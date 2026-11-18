@@ -69,6 +69,14 @@
   （防计数丢失误杀）**且** 空闲超 `xiangongyun.idle_shutdown_minutes`（默认 10，热更新）
   → `shutdown_release_gpu`；失败发 Sentry 下轮重试
 - 服务重启自愈：`last_activity` 从进程启动起算，接管已 running 实例，无任务到期自动关停
+- **fork 安全（pid 守卫，口径同 download_io_pool/model/database _pool_pid）**：sync worker
+  可回退 fork 启动方式，fork 只复制调用线程——子进程不继承看门狗线程却继承 RLock
+  （父进程 ensure_running 持锁可达分钟级，fork 后即"永远锁死的锁"）。管理器全部公开
+  入口在触碰锁之前先做 pid 漂移检测：子进程内 `task_started/task_finished` no-op、
+  `ensure_running` 直接抛错（生命周期只允许主调度进程管理，防子进程与父进程竞态
+  boot/关机）、`query_instance_status` 绕过共享缓存直查 API、看门狗永不启动。
+  事故范式参照 2026-10-18 zjt_trial task 1186 假超时
+  （docs/backend/sync_worker_spawn_cutover.md）
 
 ## 算力
 
