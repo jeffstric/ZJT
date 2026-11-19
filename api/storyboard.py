@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Request, Header, File, Form, UploadFile
+from fastapi import Query as QueryParam
 from fastapi.responses import JSONResponse, StreamingResponse
 from perseids_server.utils.permission import require_permission
 from perseids_server.client import async_make_perseids_request
@@ -76,12 +77,14 @@ from model.ai_tools import AIToolsModel
 from model.ai_audio import AIAudioModel
 from model.tasks import TasksModel
 from model.character import CharacterModel
+from model.location import LocationModel
 from model.world import WorldModel
 from model.script import ScriptModel
 from model.user_tokens import UserTokensModel
 from model.user_preferences import UserPreferencesModel
 from model.video_voice_replace import VideoVoiceReplaceJobModel
 from services.voice_replace.enqueue import enqueue_scene_job
+from services.image_describe import describe_image
 from services.storyboard_reference_prompt_service import (
     append_storyboard_visual_suffix,
     append_voice_casting_note,
@@ -4636,6 +4639,169 @@ async def generate_scene_image(
         return JSONResponse(status_code=400, content=exc.to_dict())
 
     return JSONResponse(result)
+
+
+@router.post('/scene/{scene_id}/scene-plate/ensure')
+@require_permission("storyboard:generate")
+async def ensure_scene_plate(
+    request: Request,
+    scene_id: int,
+    auth_token: Optional[str] = Header(None, alias="Authorization"),
+    user_id: Optional[int] = Header(None, alias="X-User-Id"),
+):
+    """场景朝向分桶缓存 ensure（生图前置，见 docs/storyboard/scene_plate_angle_cache.md）。
+
+    机位与场景基准同向（|Δyaw| < SCENE_PLATE_DELTA_MIN，现 90°）→ not_needed（沿用默认照片）；
+    已有任意同画幅桶图 → ready 直接复用（每场景一张，优先桶3/180°，绝不重建）；
+    无桶图 → need_build：VLM 补材质描述（location.material_caption 空时生成一次并缓存），
+    随后提交空场景图。前端带 3D 俯视鸟瞰图（top_view_url）时走 image_edit（鸟瞰
+    示意图锚定空间结构；铁律仍禁止场景**照片**进链路），无鸟瞰或失败降级纯 t2i。
+    返回 submitted+project_id（含 ref_mode），前端轮询 scene-plate/status 等出图落库。
+
+    Body: { ratio: '9:16', top_view_url?: '/upload/...' }（与本次生图同画幅，桶按 ratio 分键）。
+    """
+    user_id = get_user_id_from_header(user_id)
+    scene, err = await _ensure_scene_access(scene_id, user_id, Action.EDIT)
+    if err:
+        return err
+
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    ratio = str(data.get('ratio') or '').strip()
+    # 鸟瞰参考图（前端 WebGL 顶视渲染上传）。上传接口返回带 host 的绝对 URL，
+    # 兼容 /upload/ 相对路径；其余形态（外链/相对非上传路径）一律弃用，
+    # service 层再做一次本站路径校验与公网化（edit_image 仅收 http(s)）。
+    top_view_url = str(data.get('top_view_url') or '').strip()
+    if top_view_url and not (
+        top_view_url.startswith('/upload/')
+        or top_view_url.startswith(('http://', 'https://'))
+    ):
+        top_view_url = ''
+
+    from services.storyboard_spatial.scene_plate_angle_service import (
+        ensure_scene_plate_phase1,
+        ensure_scene_plate_submit,
+        save_material_caption,
+    )
+
+    try:
+        state = await asyncio.to_thread(ensure_scene_plate_phase1, scene_id, ratio)
+    except Exception as exc:
+        logger.warning("[scene-plate] ensure phase1 失败 scene=%s: %s", scene_id, exc)
+        return JSONResponse({'status': 'not_needed', 'reason': 'error'})
+
+    if state.get('status') in ('not_needed', 'ready'):
+        return JSONResponse(state)
+
+    # need_build：材质描述缓存（location.material_caption 为空时 VLM 识图参考照片
+    # 生成一次并写库；VL 失败静默跳过，提交阶段用场景代码颜色词简化兜底）
+    location_id = int(state.get('location_id') or 0)
+    if not state.get('material_caption') and state.get('reference_image'):
+        try:
+            described = await describe_image(
+                str(state.get('reference_image')),
+                user_id=user_id,
+                purpose='location_material',
+            )
+            caption = str(described.get('description') or '').strip() if described.get('success') else ''
+            if caption:
+                await asyncio.to_thread(save_material_caption, location_id, caption)
+                state['material_caption'] = caption
+        except Exception as exc:
+            logger.warning("[scene-plate] 材质描述生成失败 location=%s: %s", location_id, exc)
+
+    try:
+        result = await asyncio.to_thread(
+            ensure_scene_plate_submit,
+            state,
+            auth_token=_normalize_auth_token(auth_token),
+            top_view_url=top_view_url,
+        )
+    except Exception as exc:
+        logger.warning("[scene-plate] 空场景图提交失败 scene=%s: %s", scene_id, exc)
+        return JSONResponse({'status': 'failed', 'error': str(exc)})
+
+    if result.get('status') == 'submitted':
+        logger.info(
+            "[scene-plate] 空场景图已提交 scene=%s location=%s bucket=%s ratio=%s "
+            "project=%s ref_mode=%s",
+            scene_id, location_id, result.get('bucket'), result.get('ratio'),
+            result.get('project_id'), result.get('ref_mode'),
+        )
+    return JSONResponse(result)
+
+
+@router.get('/scene/{scene_id}/scene-plate/status')
+@require_permission("storyboard:generate")
+async def get_scene_plate_status(
+    request: Request,
+    scene_id: int,
+    project_id: int = QueryParam(...),
+    ratio: str = QueryParam(''),
+    bucket: Optional[int] = QueryParam(None),
+    user_id: Optional[int] = Header(None, alias="X-User-Id"),
+):
+    """轮询空场景图 t2i 终态；完成即按 (bucket, ratio) 写回 location.reference_images。
+
+    前端拿到 ready 的 url 后写 prompt_json.scene_plate 分镜级缓存；
+    failed 时静默降级默认照片，不阻断生图。
+    """
+    user_id = get_user_id_from_header(user_id)
+    _scene, err = await _ensure_scene_access(scene_id, user_id, Action.EDIT)
+    if err:
+        return err
+
+    from services.storyboard_spatial.scene_plate_angle_service import scene_plate_status
+
+    try:
+        result = await asyncio.to_thread(
+            scene_plate_status,
+            scene_id,
+            int(project_id),
+            ratio=ratio,
+            bucket=bucket,
+        )
+    except Exception as exc:
+        logger.warning("[scene-plate] status 轮询失败 scene=%s project=%s: %s", scene_id, project_id, exc)
+        return JSONResponse({'status': 'failed', 'error': str(exc)})
+    return JSONResponse(result)
+
+
+@router.patch('/location/{location_id}/scene-plate-meta')
+@require_permission("location:update")
+async def update_scene_plate_meta(
+    request: Request,
+    location_id: int,
+    user_id: Optional[int] = Header(None, alias="X-User-Id"),
+):
+    """人工读写朝向基准 / 材质描述（reference_yaw / material_caption）。
+
+    Body: { reference_yaw?: number|null, material_caption?: string|null }。
+    reference_yaw 是全部桶位的锚点：改写会整体重排桶映射（既有桶图错位），
+    调用方需确认场景照片更换后才允许修改。
+    """
+    user_id = get_user_id_from_header(user_id)
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict) or not data:
+        return JSONResponse(status_code=400, content={'success': False, 'error': '请求体不能为空'})
+
+    from services.storyboard_spatial.scene_plate_angle_service import update_scene_plate_meta as _update_meta
+
+    location = await asyncio.to_thread(LocationModel.get_by_id, int(location_id))
+    if location is None:
+        return JSONResponse(status_code=404, content={'success': False, 'error': '场景不存在'})
+    ensure_resource_access(location, user_id, Action.EDIT, "场景")
+
+    result = await asyncio.to_thread(_update_meta, int(location_id), **data)
+    if not result.get('updated'):
+        return JSONResponse(status_code=400, content={'success': False, 'error': result.get('error')})
+    return JSONResponse({'success': True, **result})
+
 
 @router.post('/scene/{scene_id}/generate-video')
 @require_permission("storyboard:generate")

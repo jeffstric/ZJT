@@ -53,6 +53,7 @@ import { sceneToPromptPayload, sceneToUpdatePayload } from './adapters.js';
 import { ensureThreeShotRefImage } from './three_shot_capture.js';
 import { showToast, t } from './utils.js';
 import { ensureSpatialSnapshotsQuiet } from './spatial_snapshot.js';
+import { ensureScenePlatesQuiet } from './scene_plate_cache.js';
 import {
     findFrameMentionError,
     frameMentionErrorMessage,
@@ -1549,6 +1550,15 @@ async function sendDirectImage(current) {
     // 占用 running 态（禁用发送按钮防重复提交）；toast 就近确认 + 候选区乐观占位卡即时反馈
     // 3D 空间参考图保鲜：有 3D 空间的分镜先按机位重渲快照（失败不阻断生图）
     await ensureSpatialSnapshotsQuiet([sceneId]);
+    // 场景朝向分桶缓存 ensure：机位与场景基准差异大的镜先生成/复用该朝向的
+    // t2i 空场景图（桶已存在直接复用绝不重建）；失败静默降级默认照片。
+    // 首次建桶需等 t2i 出图（约 1 分钟），提交后 toast 说明等待原因。
+    await ensureScenePlatesQuiet([sceneId], {
+        onSubmitted: () => showToast(
+            t('msg_scene_plate_building', '正在首次生成该机位方向的空场景图（约 1 分钟，之后同朝向直接复用）'),
+            'info',
+        ),
+    });
     startSceneAgentRun(sceneId);
     const optimisticId = insertOptimisticGeneratingCandidate(sceneId, 'images');
     showToast(t('msg_image_submitted_generating', '生图任务已提交，右侧候选区生成中'), 'info');

@@ -20,12 +20,14 @@ class Location:
         self.parent_id = kwargs.get('parent_id')
         self.reference_image = kwargs.get('reference_image')
         self.reference_images = kwargs.get('reference_images')
+        self.reference_yaw = kwargs.get('reference_yaw')
+        self.material_caption = kwargs.get('material_caption')
         self.description = kwargs.get('description')
         self.plot_role = kwargs.get('plot_role')
         self.user_id = kwargs.get('user_id')
         self.create_time = kwargs.get('create_time')
         self.update_time = kwargs.get('update_time')
-    
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary"""
         reference_images = self.reference_images
@@ -42,6 +44,8 @@ class Location:
             'parent_id': self.parent_id,
             'reference_image': self.reference_image,
             'reference_images': reference_images,
+            'reference_yaw': self.reference_yaw,
+            'material_caption': self.material_caption,
             'description': self.description,
             'plot_role': self.plot_role,
             'user_id': self.user_id,
@@ -390,15 +394,19 @@ class LocationModel:
     ) -> int:
         """
         Update location record
-        
+
         Args:
             record_id: Record ID
-            **kwargs: Fields to update (world_id, name, parent_id, reference_image, reference_images, description, plot_role)
+            **kwargs: Fields to update (world_id, name, parent_id, reference_image, reference_images,
+                      reference_yaw, material_caption, description, plot_role)
 
         Returns:
             Number of affected rows
         """
-        allowed_fields = ['world_id', 'name', 'parent_id', 'reference_image', 'reference_images', 'description', 'plot_role']
+        allowed_fields = [
+            'world_id', 'name', 'parent_id', 'reference_image', 'reference_images',
+            'reference_yaw', 'material_caption', 'description', 'plot_role',
+        ]
         
         update_fields = []
         params = []
@@ -547,6 +555,8 @@ CREATE TABLE IF NOT EXISTS `location` (
   `name` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' COMMENT '地点名称',
   `parent_id` int unsigned DEFAULT NULL COMMENT '父级地点ID',
   `reference_image` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '参考图片',
+  `reference_yaw` float DEFAULT NULL COMMENT '朝向基准（度）：场景照片对应机位 yaw，首次启用时由首镜机位写入',
+  `material_caption` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT '材质描述缓存：t2i 空场景 prompt 的材质段，一次生成后写库复用，可人工修改',
   `description` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT '地点描述',
   `plot_role` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT '剧情作用',
   `user_id` int unsigned NOT NULL COMMENT '创建者用户ID',

@@ -2037,3 +2037,113 @@ def test_llm_refiner_receives_previous_grid_prompt_context(monkeypatch):
     payload = calls[0]["messages"][1]["content"]
     assert "previous_grid_prompt_context" in payload
     assert "上一幕最后一格，泡泡蒸汽车驶入浓雾" in payload
+
+
+def _single_scene_env(monkeypatch):
+    """一个待生成的无 3D 镜（依赖已完成）：单镜 chunk 环境复用。"""
+    from services import storyboard_first_frame_grid_service as grid_service_module
+
+    # 本地无商业许可证：quality 策略构造时的 license 校验打桩放行
+    import enterprise.services.license.runtime as license_runtime_module
+    monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
+
+    storyboard = SimpleNamespace(
+        id=23, world_id=99, workflow_ratio="9:16", style="", composition_preference="",
+    )
+    scenes = [{
+        "id": 201,
+        "storyboard_id": 23,
+        "sort_order": 1,
+        "title": "分镜13",
+        "act_name": "第一幕",
+        "prompt_json": {
+            "scene_desc": "【【李卫国】】拎着帆布包走向门口。",
+            "location": {"id": 33, "name": "保安更衣室"},
+            "source": {"group_id": "grp_001", "shot_number": 1},
+        },
+    }]
+    items = [{
+        "id": 9,
+        "job_id": 91,
+        "scene_id": 201,
+        "status": StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING,
+        "order_index": 1,
+        "extra_json": {"sort_order": 1},
+    }]
+    updates = {}
+    submissions = []
+
+    class FakeStoryboardModel:
+        @staticmethod
+        def get_by_id(record_id):
+            return storyboard if int(record_id) == 23 else None
+
+    class FakeSceneModel:
+        @staticmethod
+        def list_by_storyboard(storyboard_id):
+            return scenes
+
+    class FakeItemModel:
+        @staticmethod
+        def list_by_job(job_id):
+            return items
+
+        @staticmethod
+        def update(record_id, **kwargs):
+            updates[int(record_id)] = kwargs
+            for item in items:
+                if int(item["id"]) == int(record_id):
+                    item.update(kwargs)
+            return 1
+
+    class FakeLocationModel:
+        @staticmethod
+        def get_by_id(record_id):
+            return SimpleNamespace(
+                id=33, name="保安更衣室", reference_image="https://cdn.test/loc.png",
+                to_dict=lambda: {"id": 33, "name": "保安更衣室", "reference_image": "https://cdn.test/loc.png"},
+            )
+
+    class FakeCharacterModel:
+        @staticmethod
+        def get_by_id(record_id):
+            return None
+
+        @staticmethod
+        def get_by_name(world_id, name):
+            return SimpleNamespace(
+                id=1, name=str(name), reference_image="https://cdn.test/char.png",
+                to_dict=lambda: {"id": 1, "name": str(name), "reference_image": "https://cdn.test/char.png"},
+            )
+
+    monkeypatch.setattr(grid_service_module, "StoryboardModel", FakeStoryboardModel)
+    monkeypatch.setattr(grid_service_module, "StoryboardSceneModel", FakeSceneModel)
+    monkeypatch.setattr(grid_service_module, "StoryboardImageBatchItemModel", FakeItemModel)
+    monkeypatch.setattr(grid_service_module, "LocationModel", FakeLocationModel)
+    monkeypatch.setattr(grid_service_module, "CharacterModel", FakeCharacterModel)
+
+    def fake_submit(**kwargs):
+        submissions.append(kwargs)
+        return {"success": True, "project_ids": ["pid"], "task_key": "k", "grid_task_id": 1}
+
+    monkeypatch.setattr(grid_service_module, "submit_grid_image_task", fake_submit)
+    return grid_service_module, submissions, updates, items
+
+
+def test_single_scene_chunk_still_submits_grid(monkeypatch):
+    """纯宫格批（整批无 3D，调用方不跑单镜循环）保持原行为：仍交 1+3 占位宫格。
+
+    注：单镜 chunk 不交黑占位宫格的豁免逻辑（原 allow_single_fallback，补丁 B）
+    已随按批分流方案移除——分流批不再调宫格，本方法只服务纯宫格批。
+    """
+    module, submissions, updates, items = _single_scene_env(monkeypatch)
+    service = StoryboardFirstFrameGridService(enable_llm_refine=False)
+
+    result = service.process_job(
+        {"id": 91, "storyboard_id": 23, "user_id": 7, "auth_token": "token", "ratio": "9:16"},
+    )
+
+    assert len(submissions) == 1
+    assert submissions[0]["item_names"] == ["分镜13", "placeholder", "placeholder", "placeholder"]
+    assert result["submitted_count"] == 1
+    assert updates[9]["status"] == StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_RUNNING

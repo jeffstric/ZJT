@@ -1,4 +1,5 @@
 """3D 空间回看：实测坐标、坐标补丁，以及蹲姿贴地后的骨骼表。"""
+import json
 from pathlib import Path
 
 from config.constant import ScriptSplitConstants
@@ -8,10 +9,35 @@ from services.storyboard_spatial.three_space_review import (
     apply_review_response,
     build_space_digest,
     should_schedule_space_review,
+    verify_frame_coverage,
 )
 
 
 ROOT = Path(__file__).resolve().parents[2]
+# 真机 2026-11-18 第1集分镜1：描述三人中景，9:16 机位只框住王小胖。
+LOBBY_SHOT = (
+    "startScene('凌云大厦大堂');\n"
+    "makeActor('李卫国', -1.5, 0, {facing: 60, pose: 1});\n"
+    "makeActor('赵志高', 1.5, 1.5, {facing: -120, pose: 1});\n"
+    "makeActor('王小胖', 1.5, -1.2, {facing: -60, pose: 1});\n"
+    "setCamera(0.05, 1.6, 4.07, 0.5, 1.1, 0.1, 45);"
+)
+LOBBY_DESC = (
+    "中景：【【李卫国】】握着扫帚扫地，【【赵志高】】叉腰呵斥，"
+    "【【王小胖】】在旁紧张旁观。"
+)
+
+
+def _lobby_parsed():
+    return {"shot_groups": [{"shots": [
+        {
+            "shot_number": 1,
+            "shot_id": "s001",
+            "opening_frame_description": LOBBY_DESC,
+            "scene_detail": "",
+            "three_scene_code": LOBBY_SHOT,
+        },
+    ]}]}
 SHOT1 = """
 startScene('走廊');
 makeActor('哈利', 0, 0, {facing: 90, pose: 0.62});
@@ -111,3 +137,48 @@ def test_crouch_plants_feet_with_the_foot_bone():
     source = (ROOT / "web/js/storyboard/spatial_mannequin_glb.js").read_text(encoding="utf-8")
     assert "crouchedFootY - standingFootY" in source
     assert "蒙皮形变后 Box3 仍是站姿盒子" in source
+
+
+def test_digest_reports_offscreen_actors_with_coverage_width():
+    """入画实测：按画幅投影标出完全出画的角色和焦点处横向可视宽度（只报数）。"""
+    digest = build_space_digest(_lobby_parsed(), aspect=9.0 / 16.0)
+    assert "入画实测" in digest
+    assert "李卫国 完全出画" in digest
+    assert "赵志高 完全出画" in digest
+    assert "王小胖 画面右侧" in digest
+    assert "横向可视约 ±0.94 米" in digest
+
+
+def test_digest_coverage_degrades_to_behind_camera_without_aspect():
+    """未传画幅时只做相机后方判定：横向出画不报（与校对器退化语义一致）。"""
+    digest = build_space_digest(_lobby_parsed())
+    assert "完全出画" not in digest
+
+
+def test_verify_frame_coverage_flags_conflicts_and_clears_after_patch():
+    """复验：描述写进画面却被判出画的角色被标出；回看补丁收紧站位后清零。"""
+    conflicts = verify_frame_coverage(_lobby_parsed(), aspect=9.0 / 16.0)
+    assert len(conflicts) == 1
+    assert conflicts[0]["shot_ref"] == "s001"
+    assert conflicts[0]["conflicts"] == ["李卫国", "赵志高"]
+
+    response = json.dumps({"shots": [{"index": 0, "actors": [
+        {"name": "李卫国", "x": -0.5, "z": 0},
+        {"name": "赵志高", "x": 0.5, "z": 0.8},
+    ]}]}, ensure_ascii=False)
+    updated = apply_review_response(_lobby_parsed(), response)
+    assert verify_frame_coverage(updated, aspect=9.0 / 16.0) == []
+
+
+def test_verify_frame_coverage_ignores_unmentioned_offscreen():
+    """描述没写进画面的出画角色不算矛盾（画外交代是合法叙事）。"""
+    parsed = _lobby_parsed()
+    parsed["shot_groups"][0]["shots"][0]["opening_frame_description"] = (
+        "中景：【【王小胖】】站在大堂一侧紧张旁观。"
+    )
+    assert verify_frame_coverage(parsed, aspect=9.0 / 16.0) == []
+
+
+def test_review_system_prompt_covers_offscreen_guidance():
+    assert "入画实测" in SPACE_REVIEW_SYSTEM
+    assert "优先收紧站位" in SPACE_REVIEW_SYSTEM

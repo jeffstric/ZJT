@@ -170,11 +170,23 @@
     font-size: 12px;
     line-height: 1.4;
     box-shadow: 0 1px 4px rgba(15, 23, 42, 0.16);
-    white-space: nowrap;
-}
+    white-space: nowrap;}
 
 .spatial3d-prop-tip[hidden] {
     display: none;
+}
+
+/* 人偶模型 CC-BY 4.0 署名（法律要求：产品可见处注明） */
+.spatial3d-credit {
+    position: absolute;
+    left: 10px;
+    bottom: 8px;
+    z-index: 3;
+    font-size: 10px;
+    color: rgba(100, 116, 139, 0.75);
+    cursor: help;
+    pointer-events: auto;
+    user-select: none;
 }
 
 .spatial3d-loading {

@@ -386,6 +386,20 @@ export async function uploadSceneAsset(sceneId, file, {
 export async function generateSceneImage(sceneId, config = {}) {
     return request(`/scene/${sceneId}/generate-image`, { method: 'POST', body: JSON.stringify(config) });
 }
+
+// 场景朝向分桶缓存（scene_plate_angle_cache）：生图前置 ensure + 出图轮询。
+// ensure 返回 {status: not_needed|ready|need_build|submitted|failed, ...}；
+// config 可带 top_view_url（3D 俯视鸟瞰图，服务端据此走 image_edit 锚定空间
+// 结构，缺省/失败降级纯 t2i）；status 返回 {status: pending|ready|failed, ...}。
+export async function ensureScenePlate(sceneId, config = {}) {
+    return request(`/scene/${sceneId}/scene-plate/ensure`, { method: 'POST', body: JSON.stringify(config) });
+}
+export async function getScenePlateStatus(sceneId, { projectId, ratio = '', bucket = null } = {}) {
+    const params = new URLSearchParams({ project_id: String(projectId) });
+    if (ratio) params.set('ratio', ratio);
+    if (bucket != null) params.set('bucket', String(bucket));
+    return request(`/scene/${sceneId}/scene-plate/status?${params.toString()}`);
+}
 export async function autoGenerateMissingImages(storyboardId, config = {}) {
     return request(`/${storyboardId}/auto-generate-missing-images`, {
         method: 'POST',

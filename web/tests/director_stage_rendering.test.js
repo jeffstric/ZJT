@@ -223,29 +223,41 @@ describe('导演台渲染：驱动兼容性规避', () => {
     expect(riskWith(MAC, 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unmasked Renderer: Apple M1)')).toBe(false);
   });
 
-  it('编辑器接线：GLB 人台替换（骨骼映射/材质蒙皮/脚本挂载）', () => {
+  it('编辑器接线：GLB 人台替换（Manny 骨骼映射/贴图材质/脚本挂载）', () => {
     const src = fs.readFileSync(path.join(root, 'web/js/director_stage_editor.js'), 'utf8');
     // 预载与状态机
-    expect(src).toContain("var MALE_BASE_MESH_URL = '/assets/puppet/male_base_mesh.glb';");
+    expect(src).toContain("var MALE_BASE_MESH_URL = '/assets/puppet/manny_mannequin.glb';");
     expect(src).toContain('preloadMaleBaseMesh();');
     // 男人体型走 GLB，其余体型保留程序化
     expect(src).toContain("label: '男人', hipH: 0.92, labelY: 2.00, jointR: 0.036, useGlb: true,");
     expect(src).toContain("t.useGlb === true && MALE_BASE_MESH_STATE === 'ready'");
-    // GLTFLoader 会去掉节点名中的 "."，映射表必须使用加载后的骨骼名
-    expect(src).toContain("spine: 'spine001', chest: 'spine003', neck: 'spine005'");
-    expect(src).toContain("shoulderL: 'upper_armL', elbowL: 'forearmL', wristL: 'handL'");
-    expect(src).toContain("hipL: 'thighL', kneeL: 'shinL', ankleL: 'footL'");
-    // r128 蒙皮由 material.skinning 开关控制，自定义材质必须显式打开
+    // Manny UE 骨骼名（GLTFLoader r128 实测原样保留，勿改）
+    expect(src).toContain("head: 'head_0',");
+    expect(src).toContain("spine: 'spine_01_61', chest: 'spine_03_59', neck: 'neck_01_2'");
+    expect(src).toContain("shoulderL: 'upperarm_l_28', elbowL: 'lowerarm_l_25', wristL: 'hand_l_24'");
+    expect(src).toContain("hipL: 'thigh_l_77', kneeL: 'calf_l_74', ankleL: 'foot_l_71'");
+    // 髋锚用 pelvis_78（旧模型的 findBone('spine') 不存在于 Manny）
+    expect(src).toContain("findBone('pelvis_78')");
+    // r128 蒙皮由 material.skinning 开关控制；材质改克隆贴图 + tint 换色
     expect(src).toContain('mat.skinning = true;');
-    // 头骨增权手术：新 Bone + 转移 spine005 头侧权重
-    expect(src).toContain("findBone('spine005')");
-    expect(src).toContain("headBone.name = 'head.glb'");
+    expect(src).toContain('var mat = skinned.material.clone();');
+    // Manny 自带头骨：旧模型的补头骨/权重转移手术必须整体删除
+    expect(src).not.toContain("findBone('spine005')");
+    expect(src).not.toContain("headBone.name = 'head.glb'");
+    expect(src).not.toContain('skinned.geometry.clone()');
+    // 共享几何体 dispose 豁免（替代旧的几何独立副本方案）
+    expect(src).toContain('_sharedTemplateGeometry');
+    // 头部保持 Manny 原生五官，不附加任何五官小件（用户否决，2026-11-18）
+    expect(src).not.toContain('buildFaceFeatures');
     // 骨骼重挂载：attach 保持世界变换，关节组局部坐标 = 骨骼头世界坐标 - 父组世界坐标
     expect(src).toContain('var local = headW.clone().sub(parentW);');
     expect(src).toContain('rig.joints[attachPlan[i][0]].attach(attachPlan[i][1]);');
     const html = fs.readFileSync(path.join(root, 'web/video_workflow.html'), 'utf8');
     expect(html).toContain('/assets/vendor/three-examples/loaders/GLTFLoader.js');
     expect(html).toContain('/assets/vendor/three-examples/utils/SkeletonUtils.js');
+    // 旧模型文件已移除，资产目录只留 Manny
+    expect(fs.existsSync(path.join(root, 'web/assets/puppet/male_base_mesh.glb'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'web/assets/puppet/manny_mannequin.glb'))).toBe(true);
   });
 
   it('编辑器接线：风险后端预关阴影并同步 PiP 渲染器', () => {

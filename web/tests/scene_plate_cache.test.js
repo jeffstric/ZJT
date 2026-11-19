@@ -1,0 +1,259 @@
+/**
+ * 场景朝向分桶缓存（scene_plate_cache）单元测试。
+ *
+ * 行为覆盖：
+ * - ensure 全链：ready 直接写 prompt_json.scene_plate；submitted 轮询终态
+ *   （服务端完成落库后写分镜级缓存）；failed / not_needed 不写库。
+ * - 幂等：同 url/bucket/ratio 重复 ensure 不重复写库。
+ * - 静默降级：单镜失败不抛错、计入 failed 汇总并 toast。
+ * - 防重入：同镜进行中的 ensure 不重复提交（并发触发直接跳过）。
+ * - 无 three_scene_code 的分镜不触发任何请求。
+ */
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+
+const ensureScenePlateMock = vi.fn();
+const getScenePlateStatusMock = vi.fn();
+const updateScenePromptMock = vi.fn();
+const showToastMock = vi.fn();
+
+const stateMock = {
+    scenes: [],
+    storyboardId: 77,
+    workflowRatio: '9:16',
+};
+
+vi.mock('../js/storyboard/state.js', () => ({ default: stateMock }));
+vi.mock('../js/storyboard/api.js', () => ({
+    ensureScenePlate: ensureScenePlateMock,
+    getScenePlateStatus: getScenePlateStatusMock,
+    updateScenePrompt: updateScenePromptMock,
+}));
+vi.mock('../js/storyboard/utils.js', () => ({
+    showToast: showToastMock,
+    t: (key, fallback) => fallback,
+}));
+const ensureTopViewUrlMock = vi.fn();
+vi.mock('../js/storyboard/three_topview_capture.js', () => ({
+    ensureTopViewUrl: ensureTopViewUrlMock,
+}));
+
+const {
+    ensureScenePlateForScene,
+    ensureScenePlatesQuiet,
+    saveScenePlateRecord,
+    SCENE_PLATE_POLL_INTERVAL_MS,
+} = await import('../js/storyboard/scene_plate_cache.js');
+
+const CODE = 'startScene();\nmakeStage("门", 1, 0.2, 0, -5);\nsetCamera(0, 1.6, 10, 0, 1.6, 0, 50);';
+
+function makeScene(id, prompt) {
+    return { id, _fullPrompt: prompt };
+}
+
+beforeEach(() => {
+    ensureScenePlateMock.mockReset();
+    getScenePlateStatusMock.mockReset();
+    updateScenePromptMock.mockReset();
+    showToastMock.mockReset();
+    ensureTopViewUrlMock.mockReset();
+    stateMock.scenes = [];
+    vi.useFakeTimers();
+});
+
+afterEach(() => {
+    vi.useRealTimers();
+});
+
+/** 推进轮询 sleep（fakeTimers 下逐 tick 刷新微任务）。 */
+async function flushPolls(times) {
+    for (let i = 0; i < times; i += 1) {
+        await vi.advanceTimersByTimeAsync(SCENE_PLATE_POLL_INTERVAL_MS);
+    }
+}
+
+describe('saveScenePlateRecord', () => {
+    it('写回 prompt_json.scene_plate 并同步本地 state', async () => {
+        const scene = makeScene(1, { three_scene_code: CODE });
+        stateMock.scenes = [scene];
+        updateScenePromptMock.mockResolvedValue({ success: true });
+
+        const written = await saveScenePlateRecord(1, { url: '/upload/location/plate/a.png', bucket: 3, ratio: '9:16' });
+
+        expect(written).toBe(true);
+        expect(updateScenePromptMock).toHaveBeenCalledTimes(1);
+        const payload = updateScenePromptMock.mock.calls[0][1];
+        expect(payload.scene_plate).toMatchObject({
+            url: '/upload/location/plate/a.png',
+            bucket: 3,
+            ratio: '9:16',
+        });
+        expect(payload.scene_plate.generated_at).toBeTruthy();
+        expect(scene._fullPrompt.scene_plate.url).toBe('/upload/location/plate/a.png');
+    });
+
+    it('同 url/bucket/ratio 幂等不重复写库', async () => {
+        const scene = makeScene(1, {
+            three_scene_code: CODE,
+            scene_plate: { url: '/upload/location/plate/a.png', bucket: 3, ratio: '9:16', generated_at: 'x' },
+        });
+        stateMock.scenes = [scene];
+
+        const written = await saveScenePlateRecord(1, { url: '/upload/location/plate/a.png', bucket: 3, ratio: '9:16' });
+
+        expect(written).toBe(false);
+        expect(updateScenePromptMock).not.toHaveBeenCalled();
+    });
+});
+
+describe('ensureScenePlateForScene', () => {
+    it('无 three_scene_code 不触发任何请求', async () => {
+        stateMock.scenes = [makeScene(1, { scene_desc: '无空间' })];
+        const result = await ensureScenePlateForScene(1);
+        expect(result).toEqual({ status: 'not_needed' });
+        expect(ensureScenePlateMock).not.toHaveBeenCalled();
+    });
+
+    it('not_needed 直接跳过（同向镜零回归）', async () => {
+        stateMock.scenes = [makeScene(1, { three_scene_code: CODE })];
+        ensureScenePlateMock.mockResolvedValue({ status: 'not_needed', delta: 0 });
+        const result = await ensureScenePlateForScene(1);
+        expect(result).toEqual({ status: 'not_needed' });
+        expect(updateScenePromptMock).not.toHaveBeenCalled();
+    });
+
+    it('ready 复用命中：写分镜级缓存并带出 reused 标记', async () => {
+        const scene = makeScene(1, { three_scene_code: CODE });
+        stateMock.scenes = [scene];
+        ensureScenePlateMock.mockResolvedValue({
+            status: 'ready', url: '/upload/location/plate/b.png', bucket: 3, ratio: '9:16', reused: true,
+        });
+        updateScenePromptMock.mockResolvedValue({ success: true });
+
+        const result = await ensureScenePlateForScene(1);
+
+        expect(result).toEqual({ status: 'applied', url: '/upload/location/plate/b.png', reused: true });
+        expect(scene._fullPrompt.scene_plate.url).toBe('/upload/location/plate/b.png');
+        // ratio 默认取 state.workflowRatio
+        expect(ensureScenePlateMock.mock.calls[0][1]).toEqual({ ratio: '9:16' });
+    });
+
+    it('submitted 轮询到 ready 后写缓存', async () => {
+        const scene = makeScene(1, { three_scene_code: CODE });
+        stateMock.scenes = [scene];
+        ensureScenePlateMock.mockResolvedValue({
+            status: 'submitted', project_id: 9001, bucket: 3, ratio: '9:16',
+        });
+        getScenePlateStatusMock.mockResolvedValue({
+            status: 'ready', url: '/upload/location/plate/c.png', bucket: 3, ratio: '9:16',
+        });
+        updateScenePromptMock.mockResolvedValue({ success: true });
+
+        const pending = ensureScenePlateForScene(1);
+        const promise = pending instanceof Promise ? pending : Promise.resolve();
+        const result = await flushPolls(1).then(() => promise);
+
+        expect(result.status).toBe('applied');
+        expect(result.url).toBe('/upload/location/plate/c.png');
+        expect(getScenePlateStatusMock).toHaveBeenCalledWith(1, {
+            projectId: 9001, ratio: '9:16', bucket: 3,
+        });
+        expect(scene._fullPrompt.scene_plate.url).toBe('/upload/location/plate/c.png');
+    });
+
+    it('轮询到 failed 静默降级不写库', async () => {
+        stateMock.scenes = [makeScene(1, { three_scene_code: CODE })];
+        ensureScenePlateMock.mockResolvedValue({
+            status: 'submitted', project_id: 9002, bucket: 2, ratio: '9:16',
+        });
+        getScenePlateStatusMock.mockResolvedValue({ status: 'failed', error: '生成失败' });
+
+        const promise = ensureScenePlateForScene(1);
+        const result = await flushPolls(1).then(() => promise);
+
+        expect(result).toEqual({ status: 'failed' });
+        expect(updateScenePromptMock).not.toHaveBeenCalled();
+    });
+
+    it('网络异常按 failed 处理，绝不抛错', async () => {
+        stateMock.scenes = [makeScene(1, { three_scene_code: CODE })];
+        ensureScenePlateMock.mockRejectedValue(new Error('network down'));
+        const result = await ensureScenePlateForScene(1);
+        expect(result).toEqual({ status: 'failed' });
+    });
+
+    it('鸟瞰图 URL 随 ensure 请求透传（image_edit 参考图）', async () => {
+        stateMock.scenes = [makeScene(1, { three_scene_code: CODE })];
+        ensureTopViewUrlMock.mockResolvedValue('/upload/location/topview/t1.png');
+        ensureScenePlateMock.mockResolvedValue({ status: 'not_needed', delta: 120 });
+
+        await ensureScenePlateForScene(1);
+
+        expect(ensureScenePlateMock).toHaveBeenCalledWith(1, {
+            ratio: '9:16',
+            top_view_url: '/upload/location/topview/t1.png',
+        });
+    });
+
+    it('鸟瞰图渲染失败（空串）不带 top_view_url 字段（降级纯 t2i）', async () => {
+        stateMock.scenes = [makeScene(1, { three_scene_code: CODE })];
+        ensureTopViewUrlMock.mockResolvedValue('');
+        ensureScenePlateMock.mockResolvedValue({ status: 'not_needed', delta: 120 });
+
+        await ensureScenePlateForScene(1);
+
+        expect(ensureScenePlateMock).toHaveBeenCalledWith(1, { ratio: '9:16' });
+    });
+});
+
+describe('ensureScenePlatesQuiet', () => {
+    it('逐镜串行汇总统计，单镜失败不阻断其余', async () => {
+        stateMock.scenes = [
+            makeScene(1, { three_scene_code: CODE }),
+            makeScene(2, { three_scene_code: CODE }),
+            makeScene(3, { scene_desc: '无空间' }),
+        ];
+        ensureScenePlateMock.mockImplementation((sceneId) => {
+            if (sceneId === 1) {
+                return Promise.resolve({ status: 'ready', url: '/u/1.png', bucket: 3, ratio: '9:16', reused: true });
+            }
+            return Promise.resolve({ status: 'not_needed' });
+        });
+        updateScenePromptMock.mockResolvedValue({ success: true });
+
+        const progress = [];
+        const stats = await ensureScenePlatesQuiet([1, 2, 3], {
+            onProgress: (done, total, sceneId) => progress.push([done, total, sceneId]),
+        });
+
+        expect(stats).toEqual({ applied: 1, reused: 1, skipped: 1, failed: 0, total: 2 });
+        expect(progress).toEqual([[1, 2, 1], [2, 2, 2]]);
+        expect(showToastMock).not.toHaveBeenCalled();
+    });
+
+    it('失败计数并 toast 汇总（已按默认场景图生成）', async () => {
+        stateMock.scenes = [makeScene(1, { three_scene_code: CODE })];
+        ensureScenePlateMock.mockRejectedValue(new Error('boom'));
+
+        const stats = await ensureScenePlatesQuiet([1]);
+
+        expect(stats.failed).toBe(1);
+        expect(showToastMock).toHaveBeenCalledTimes(1);
+        expect(showToastMock.mock.calls[0][0]).toContain('场景朝向参考图');
+    });
+
+    it('同镜并发触发防重入：进行中的镜直接跳过', async () => {
+        stateMock.scenes = [makeScene(1, { three_scene_code: CODE })];
+        let release;
+        ensureScenePlateMock.mockReturnValue(new Promise((resolve) => { release = resolve; }));
+
+        const first = ensureScenePlatesQuiet([1]);
+        const second = await ensureScenePlatesQuiet([1]);
+        release({ status: 'ready', url: '/u/x.png', bucket: 3, ratio: '9:16', reused: false });
+        updateScenePromptMock.mockResolvedValue({ success: true });
+        await first;
+
+        // 第二次调用因防重入按 not_needed 跳过，不重复发请求
+        expect(ensureScenePlateMock).toHaveBeenCalledTimes(1);
+        expect(second.skipped).toBe(1);
+    });
+});

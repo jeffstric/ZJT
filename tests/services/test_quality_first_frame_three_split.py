@@ -450,13 +450,166 @@ def test_process_job_run_branch_filters_skipped_from_chunks(monkeypatch):
     assert captured["chunk_scene_ids"] == [11]
 
 
-def test_batch_job_passes_skip_ids_and_falls_through(monkeypatch):
-    """集成：quality 批任务带 3D 镜时，宫格收到 skip_scene_ids 且方法
-    不 return（falls through 到单镜循环提交 3D 镜）。"""
+def _patch_batch_loop_common(monkeypatch, module, svc):
+    """单镜循环需要的最小模型桩（quality 分流三用例共享）。"""
+    monkeypatch.setattr(
+        module.StoryboardAgentCliService, "_normalize_sequence_mode",
+        lambda self, m: m or "quality",
+    )
+    monkeypatch.setattr(
+        module.StoryboardAgentCliService, "_grid_single_fallback_enabled_for_job",
+        lambda self, job: False,
+    )
+    monkeypatch.setattr(
+        module.StoryboardAgentCliService, "_update_image_batch_job_counts",
+        lambda self, job_id: None,
+    )
+    monkeypatch.setattr(
+        module.StoryboardAgentCliService, "_reconcile_running_image_batch_items",
+        lambda self, job, items: None,
+    )
+    monkeypatch.setattr(
+        module.StoryboardAgentCliService, "_asset_info",
+        lambda self, asset_id: None,
+    )
+    monkeypatch.setattr(
+        module.StoryboardImageBatchJobModel, "update",
+        staticmethod(lambda *a, **k: None), raising=False,
+    )
+    monkeypatch.setattr(
+        module.StoryboardImageBatchItemModel, "update",
+        staticmethod(lambda *a, **k: 1), raising=False,
+    )
+    submitted = []
+
+    def fake_generate(scene_id, user_id, **kwargs):
+        submitted.append({"scene_id": scene_id, **kwargs})
+        return {"project_ids": [1], "asset_ids": [2], "selected_asset_id": None,
+                "reference_images": []}
+
+    svc.generate_image = fake_generate
+    return submitted
+
+
+def _make_batch_job(module):
+    return {
+        "id": 55,
+        "storyboard_id": 4,
+        "user_id": 1,
+        "auth_token": "t",
+        "asset_type": "first_frame",
+        "sequence_mode": "quality",
+        "mode": "auto",
+        "extra_json": {},
+    }
+
+
+def test_batch_job_three_scene_batch_skips_grid_and_submits_single(monkeypatch):
+    """核心用例（2026-11-19 按批分流）：quality 批存在 3D 镜 → 宫格一次都不调
+    （双路竞态按构造消除），全部场景落单镜循环；无 3D 镜用前一镜成图作参考。"""
+    import services.storyboard_agent_cli_service as cli_mod
+
+    module = cli_mod
+    grid_calls = []
+
+    class FakeGridService:
+        def __init__(self, counts_updater=None):
+            self.counts_updater = counts_updater
+
+        def process_job(self, job, skip_scene_ids=None):
+            grid_calls.append(dict(job))
+            return {"submitted_count": 0, "updated_counts": False}
+
+    monkeypatch.setattr(module, "StoryboardFirstFrameGridService", FakeGridService)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_3D_SINGLE_DIRECT_ONLY", True)
+
+    svc = module.StoryboardAgentCliService.__new__(module.StoryboardAgentCliService)
+    monkeypatch.setattr(
+        module.StoryboardAgentCliService, "_collect_three_scene_ids",
+        lambda self, job: {301},
+    )
+    submitted = _patch_batch_loop_common(monkeypatch, module, svc)
+
+    job = _make_batch_job(module)
+    pending = module.StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING
+    completed = module.StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_COMPLETED
+    items = [
+        {"id": 1, "scene_id": 301, "status": pending},  # 3D 镜 PENDING → 单镜直出
+        # 前一镜已完成（result_url 提供参考图）
+        {"id": 2, "scene_id": 302, "status": completed, "result_url": "http://x/prev.png"},
+        {"id": 3, "scene_id": 303, "status": pending, "dependency_item_id": 2},  # 无 3D 镜
+    ]
+    monkeypatch.setattr(
+        module.StoryboardImageBatchItemModel, "list_by_job",
+        staticmethod(lambda job_id: [dict(i) for i in items]),
+    )
+
+    svc._process_one_image_batch_job(job)
+
+    # 3D 批：宫格路径整体退出
+    assert grid_calls == []
+    assert [s["scene_id"] for s in submitted] == [301, 303]
+    # 无 3D 镜挂前一镜依赖：前一镜成图作参考（image_edit）
+    no_three_submit = submitted[1]
+    assert no_three_submit["mode"] == "image_edit"
+    assert no_three_submit["source_image"] == "http://x/prev.png"
+
+
+def test_batch_job_without_three_scene_returns_grid(monkeypatch):
+    """纯宫格批（整批无 3D）：仍 return grid_service.process_job（含降级链），
+    不进下方单镜循环（除宫格外不再提交任何单图）。"""
+    import services.storyboard_agent_cli_service as cli_mod
+
+    module = cli_mod
+    grid_calls = []
+
+    class FakeGridService:
+        def __init__(self, counts_updater=None):
+            self.counts_updater = counts_updater
+
+        def process_job(self, job, skip_scene_ids=None):
+            grid_calls.append(dict(job))
+            return {"submitted_count": 2, "updated_counts": True}
+
+    monkeypatch.setattr(module, "StoryboardFirstFrameGridService", FakeGridService)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_3D_SINGLE_DIRECT_ONLY", True)
+
+    svc = module.StoryboardAgentCliService.__new__(module.StoryboardAgentCliService)
+    monkeypatch.setattr(
+        module.StoryboardAgentCliService, "_collect_three_scene_ids",
+        lambda self, job: set(),
+    )
+    submitted = _patch_batch_loop_common(monkeypatch, module, svc)
+
+    job = _make_batch_job(module)
+    pending = module.StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING
+    items = [
+        {"id": 1, "scene_id": 301, "status": pending},
+        {"id": 2, "scene_id": 302, "status": pending},
+    ]
+    monkeypatch.setattr(
+        module.StoryboardImageBatchItemModel, "list_by_job",
+        staticmethod(lambda job_id: [dict(i) for i in items]),
+    )
+
+    result = svc._process_one_image_batch_job(job)
+
+    assert len(grid_calls) == 1
+    assert result["submitted_count"] == 2  # 透传宫格返回值，不走单镜循环
+    assert submitted == []
+
+
+def test_batch_job_rollback_flag_restores_legacy_split(monkeypatch):
+    """回滚开关 QUALITY_3D_SINGLE_DIRECT_ONLY=False：恢复 2026-11-03 按镜分流
+    旧行为——宫格收到 skip_scene_ids（只管无 3D 镜）且重拉 items 后
+    falls through 到单镜循环提交 3D 镜。"""
     import services.storyboard_agent_cli_service as cli_mod
 
     module = cli_mod
     grid_calls = {}
+    list_by_job_calls = []
 
     class FakeGridService:
         def __init__(self, counts_updater=None):
@@ -468,80 +621,36 @@ def test_batch_job_passes_skip_ids_and_falls_through(monkeypatch):
 
     monkeypatch.setattr(module, "StoryboardFirstFrameGridService", FakeGridService)
     monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_3D_SINGLE_DIRECT_ONLY", False)
 
     svc = module.StoryboardAgentCliService.__new__(module.StoryboardAgentCliService)
-    monkeypatch.setattr(
-        module.StoryboardAgentCliService, "_normalize_sequence_mode",
-        lambda self, m: m or "quality",
-    )
     monkeypatch.setattr(
         module.StoryboardAgentCliService, "_collect_three_scene_ids",
         lambda self, job: {301, 302},
     )
-    monkeypatch.setattr(
-        module.StoryboardAgentCliService, "_grid_single_fallback_enabled_for_job",
-        lambda self, job: False,
-    )
-    monkeypatch.setattr(
-        module.StoryboardAgentCliService, "_update_image_batch_job_counts",
-        lambda self, job_id: None,
-    )
+    submitted = _patch_batch_loop_common(monkeypatch, module, svc)
 
-    submitted = []
-
-    def fake_generate(scene_id, user_id, **kwargs):
-        submitted.append(scene_id)
-        return {"project_ids": [1], "asset_ids": [2], "selected_asset_id": None,
-                "reference_images": []}
-
-    svc.generate_image = fake_generate
-    # 单镜循环需要的最小模型桩
-    job = {
-        "id": 55,
-        "storyboard_id": 4,
-        "user_id": 1,
-        "auth_token": "t",
-        "asset_type": "first_frame",
-        "sequence_mode": "quality",
-        "mode": "auto",
-        "extra_json": {},
-    }
+    job = _make_batch_job(module)
     pending = module.StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING
     items = [
         {"id": 1, "scene_id": 301, "status": pending},  # 3D 镜 PENDING → 单镜
         {"id": 2, "scene_id": 302, "status": pending},  # 3D 镜 PENDING → 单镜
     ]
+
+    def fake_list_by_job(job_id):
+        list_by_job_calls.append(job_id)
+        return [dict(i) for i in items]
+
     monkeypatch.setattr(
         module.StoryboardImageBatchItemModel, "list_by_job",
-        staticmethod(lambda job_id: [dict(i) for i in items]),
+        staticmethod(fake_list_by_job),
     )
-    monkeypatch.setattr(
-        module.StoryboardImageBatchJobModel, "update",
-        staticmethod(lambda *a, **k: None), raising=False,
-    )
-    monkeypatch.setattr(
-        module.StoryboardAgentCliService, "_reconcile_running_image_batch_items",
-        lambda self, job, items: None,
-    )
-    by_id = {int(i["id"]): i for i in items}
 
-    def fake_get(item_id):
-        return by_id.get(int(item_id))
-
-    monkeypatch.setattr(
-        module.StoryboardAgentCliService, "_asset_info",
-        lambda self, asset_id: None,
-    )
-    monkeypatch.setattr(
-        module.StoryboardImageBatchItemModel, "get",
-        staticmethod(fake_get), raising=False,
-    )
-    monkeypatch.setattr(
-        module.StoryboardImageBatchItemModel, "update",
-        staticmethod(lambda *a, **k: 1), raising=False,
-    )
     # dependency 为空：单镜循环直接提交，不再等空镜底图。
     svc._process_one_image_batch_job(job)
     assert grid_calls["skip"] == {301, 302}
+    # 宫格调用后重拉 items（旧行为的双路竞态窗口修补，回滚态仍需要）：
+    # tick 开头 1 次 + 分流分支重拉 1 次
+    assert len(list_by_job_calls) == 2
     # 3D 镜落到单镜循环被提交
-    assert sorted(submitted) == [301, 302]
+    assert sorted(s["scene_id"] for s in submitted) == [301, 302]

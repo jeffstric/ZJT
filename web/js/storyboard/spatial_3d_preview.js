@@ -9,8 +9,9 @@
  *   得到该镜的完整空间状态后渲染。切镜时主视图对准本镜 setCamera，
  *   看到的就是这一镜的构图；拖动或滚轮后才回到自由观察。右下角画中画
  *   仍是本镜机位。
- *   人偶使用工作流导演台同款 male_base_mesh.glb 蒙皮人台（加载与构建
- *   见 spatial_mannequin_glb.js，失败回退程序化人偶）；
+ *   人偶使用工作流导演台同款 manny_mannequin.glb 蒙皮人台（UE5 Manny，
+ *   CC-BY 4.0 © sketchpunk；加载与构建见 spatial_mannequin_glb.js，
+ *   失败回退程序化人偶）；
  * - 机位可编辑（手动：主视图拖拽机位方块/对焦十字 + 侧栏滑杆/预设；
  *   对话：弹窗底部输入条走 /scene/{id}/camera-chat 单轮 LLM 参数提取）。
  *   所有修改统一经 rewriteSetCamera 写回本镜 three_scene_code 的 setCamera
@@ -1334,6 +1335,7 @@ function previewShellHtml() {
                 <div class="spatial3d-viewport" data-spatial3d-viewport>
                     <div class="spatial3d-loading" data-spatial3d-loading>正在加载 3D 引擎…</div>
                     <div class="spatial3d-prop-tip" data-spatial3d-prop-tip hidden></div>
+                    <div class="spatial3d-credit" title="Mannequin model: &quot;UE5 Male Mannequin - Manny - Web Ready&quot; by sketchpunk (sketchfab.com/sketchpunk) — CC-BY 4.0">人偶模型 Manny © sketchpunk · CC-BY 4.0</div>
                     <div class="spatial3d-pip-frame" data-spatial3d-pip hidden>
                         <span>镜头视角（本镜 setCamera）</span>
                     </div>
@@ -2170,14 +2172,16 @@ class Spatial3dSession {
 
     _disposeObject(obj) {
         obj.traverse((node) => {
-            // GLB 人偶的 geometry 是模板共享（SkeletonUtils.clone 不复制几何体），
-            // 只 dispose 每偶独立的材质；程序化人偶几何体每偶独立，照常 dispose。
+            // GLB 人偶的 geometry/贴图与模板共享（SkeletonUtils.clone 不复制几何体，
+            // 材质是克隆但 material.map 仍是模板贴图）——带 isGlbMannequin 标记的节点
+            // 跳过 geometry 与 map 的销毁，只 dispose 每偶独立克隆的材质。
+            // 程序化人偶几何体/贴图每偶独立，照常 dispose。
             const isGlbMannequin = node.userData && node.userData.isGlbMannequin;
             if (node.geometry && !isGlbMannequin) node.geometry.dispose();
             const materials = Array.isArray(node.material) ? node.material : [node.material];
             for (const material of materials) {
                 if (!material) continue;
-                if (material.map) material.map.dispose();
+                if (material.map && !isGlbMannequin) material.map.dispose();
                 material.dispose();
             }
         });

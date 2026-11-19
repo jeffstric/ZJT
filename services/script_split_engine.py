@@ -66,6 +66,7 @@ from services.storyboard_spatial.three_space_review import (
     build_space_digest,
     is_space_review_pending,
     should_schedule_space_review,
+    verify_frame_coverage,
 )
 from services.script_split_character_contract import (
     CHARACTER_CONTRACT_CONFIG_KEY,
@@ -803,6 +804,8 @@ async def step_generate_segment(
             task, seg, last_parsed_result, segment_context, cfg,
         )
         _repair_three_scene_framing(parsed, segment_context)
+        # 回看的补丁落地后再对描述：先看 _reconcile_desc_sides_logged 挂点说明。
+        await _reconcile_desc_sides_logged(task, seg, parsed, segment_context, cfg)
         await _store_parsed_segment(
             task=task,
             seg=seg,
@@ -1098,17 +1101,15 @@ async def step_generate_segment(
     # 画面描述方位词可能与机位投影左右相反（真机实锤：描述「画面左下前景」
     # vs 投影「画面右侧」，生图 2/2 服从描述），LLM 语义校对改写（一次段级
     # 调用，无词表，fail-open），见 llm/desc_side_reconciler.py 与设计文档 §15。
-    try:
-        desc_fixed = await _reconcile_desc_sides(parsed, segment_context, cfg, task)
-        if desc_fixed:
-            logger.info(
-                "task %s 段 %s 描述方位校对改写 %d 镜",
-                task.id, seg.segment_id, desc_fixed,
-            )
-    except Exception:
-        logger.exception("task %s 段 %s 描述方位校对异常，保留原描述", task.id, seg.segment_id)
+    # 挂点分两处：不进 3D 回看的段在落库前直接校对；进入回看的段须等回看
+    # 补丁（带入入画实测，可能收紧站位/动机位，见 three_space_review）落地
+    # 后再校对——先校对会被补丁作废（真机 2026-11-18 第1集分镜1：机位只框
+    # 一人，校对与回看各改各的，落库描述与 3D 仍矛盾）。
+    review_pending = should_schedule_space_review(parsed, segment_context)
+    if not review_pending:
+        await _reconcile_desc_sides_logged(task, seg, parsed, segment_context, cfg)
 
-    if should_schedule_space_review(parsed, segment_context):
+    if review_pending:
         ScriptSplitSegmentModel.save_failure(
             task.id,
             seg.segment_index,
@@ -1345,11 +1346,20 @@ def _call_space_review_llm(cfg: Dict[str, Any], task, digest: str) -> str:
 
 
 async def _run_three_space_review(task, seg, parsed, segment_context, cfg):
-    """对照实测改一版坐标。失败时保留第一稿。"""
+    """对照实测改一版坐标。失败时保留第一稿。
+
+    补丁落地后做确定性入画复验（verify_frame_coverage）：描述写进画面却
+    仍被机位判出画的镜不再回交模型（一个 tick 一次 LLM 的预算不变），
+    交由描述方位校对兜底对齐（调用方在校对前重跑，见分段处理主流程）。
+    """
     seed = None
+    aspect = None
     if isinstance(segment_context, dict):
         seed = segment_context.get("previous_three_scene_code")
-    digest = build_space_digest(parsed, seed)
+        # 与校对器同口径：缺失时必须传 None，不要兜底默认画幅——横向
+        # 出画误判会误导回看模型收紧正确的站位。
+        aspect = segment_context.get("three_code_aspect")
+    digest = build_space_digest(parsed, seed, aspect=aspect)
     if not digest.strip():
         return parsed
     try:
@@ -1357,7 +1367,21 @@ async def _run_three_space_review(task, seg, parsed, segment_context, cfg):
             asyncio.to_thread(_call_space_review_llm, cfg, task, digest),
             timeout=ScriptSplitConstants.SPACE_REVIEW_TIMEOUT_SECONDS,
         )
-        return apply_review_response(parsed, text, seed)
+        updated = apply_review_response(parsed, text, seed)
+        remaining = verify_frame_coverage(updated, seed, aspect=aspect)
+        if remaining:
+            logger.warning(
+                "task %s 段 %s 3D 回看后仍有 %d 镜描述-投影入画矛盾（%s），"
+                "交由描述方位校对兜底对齐",
+                getattr(task, "id", ""),
+                getattr(seg, "segment_id", ""),
+                len(remaining),
+                "、".join(
+                    f"{item['shot_ref']}:{'/'.join(item['conflicts'])}"
+                    for item in remaining
+                ),
+            )
+        return updated
     except Exception as exc:
         logger.warning(
             "task %s 段 %s 3D 空间回看失败，保留第一稿: %s",
@@ -2530,6 +2554,26 @@ async def _reconcile_desc_sides(
         enable_thinking=bool(cfg.get("enable_thinking", False)),
         thinking_effort=cfg.get("thinking_effort", "medium"),
     )
+
+
+async def _reconcile_desc_sides_logged(task, seg, parsed, segment_context, cfg) -> None:
+    """描述方位校对（fail-open 包裹 + 计数日志）。
+
+    两处挂点共用：不进 3D 回看的段在落库前直接校对；进入回看的段等回看
+    补丁落地后再校对（回看可能动机位/站位，先校对会被补丁作废）。
+    """
+    try:
+        desc_fixed = await _reconcile_desc_sides(parsed, segment_context, cfg, task)
+        if desc_fixed:
+            logger.info(
+                "task %s 段 %s 描述方位校对改写 %d 镜",
+                task.id, seg.segment_id, desc_fixed,
+            )
+    except Exception:
+        logger.exception(
+            "task %s 段 %s 描述方位校对异常，保留原描述",
+            task.id, seg.segment_id,
+        )
 
 
 def _strip_three_scene_code(parsed: Dict[str, Any]) -> int:

@@ -1,13 +1,14 @@
 /**
  * GLB 人偶（spatial_mannequin_glb）单元测试。
  *
- * 与工作流导演台同款形象的移植层：
+ * 与工作流导演台同款形象的移植层（Manny 人台）：
  * - 模板加载：幂等单例、就绪后同步可读、失败返回 null 且允许重试；
- * - buildGlbMannequin：克隆模板、染色树脂材质（r128 skinning 显式开）、
- *   归一化（-90° 转向、1.75m 缩放、脚底贴地）、上臂 T-pose→立正、
- *   整棵子树打 isGlbMannequin 标记（dispose 契约）、label 挂头顶上方；
- * - 接线：3D 预览 makeActor 优先 GLB 回退程序化、dispose 跳过共享
- *   geometry、弹窗/快照链路预载模板。
+ * - buildGlbMannequin：克隆模板、克隆贴图材质按角色色 tint（r128 skinning 显式开）、
+ *   归一化（Manny 原生面向 +Z 无需旋正、1.75m 缩放、脚底贴地）、上臂 A-pose→立正、
+ *   头部保持 Manny 原生五官不附加小件、整棵子树打 isGlbMannequin 标记（dispose 契约）、
+ *   label 挂头顶上方；
+ * - 接线：3D 预览 makeActor 优先 GLB 回退程序化、dispose 跳过共享 geometry/贴图
+ *   只回收每偶独立克隆材质、弹窗/快照链路预载模板。
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import fs from 'node:fs';
@@ -91,13 +92,14 @@ function makeFakeThree() {
   return {
     Vector3: Vec3,
     Matrix4: Mat4,
+    Quaternion: class {},
     Group: class extends Obj3d {},
     Bone: class extends Obj3d { constructor() { super(); this.isBone = true; } },
     Box3: class {
       setFromObject() { return { min: { x: -0.5, y: 0.1, z: -0.25 }, max: { x: 0.5, y: 2.1, z: 0.25 } }; }
     },
     Color: class { constructor(hex) { this.hex = hex; } convertSRGBToLinear() { return this; } },
-    MeshPhysicalMaterial: class { constructor(params) { Object.assign(this, params); } },
+    MeshStandardMaterial: class { constructor(params) { Object.assign(this, params); } },
     SkeletonUtils: {
       clone(source) {
         const cloneObj = (obj) => {
@@ -118,24 +120,28 @@ function makeFakeThree() {
   };
 }
 
-/** 构造模板：scene 含 SkinnedMesh + 左右上臂/前臂骨骼（matrixWorld 可设位置）。 */
+/** 构造模板：scene 含 SkinnedMesh + 左右上臂/前臂骨骼（Manny 名，matrixWorld 可设位置）。 */
 function makeTemplate(THREE, { withSkinned = true } = {}) {
   const scene = new THREE.Group();
   const skinned = new THREE.Group();
   skinned.isSkinnedMesh = !!withSkinned;
-  skinned.material = { __original: true };
+  skinned.material = {
+    __original: true,
+    clone() { return { __cloned: true }; },
+  };
   skinned.geometry = { __shared: true };
   scene.add(skinned);
 
-  const armPos = { L: [1, 0, 0], R: [-1, 0, 0] };
-  for (const suffix of ['L', 'R']) {
+  // Manny 骨骼名左右不对称：左 upperarm_l_28 / 右 upperarm_r_55（显式映射，禁止拼接）
+  const armPos = { l: [1, 0, 0], r: [-1, 0, 0] };
+  for (const side of ['l', 'r']) {
     const ua = new THREE.Bone();
-    ua.name = `upper_arm${suffix}`;
-    ua.matrixWorld.__position = { x: armPos[suffix][0], y: armPos[suffix][1], z: armPos[suffix][2] };
+    ua.name = side === 'l' ? 'upperarm_l_28' : 'upperarm_r_55';
+    ua.matrixWorld.__position = { x: armPos[side][0], y: armPos[side][1], z: armPos[side][2] };
     const forearm = new THREE.Bone();
-    forearm.name = `forearm${suffix}`;
-    // 前臂在肩外侧 +2X（T-pose 横举）
-    forearm.matrixWorld.__position = { x: armPos[suffix][0] + (suffix === 'L' ? 2 : -2), y: 0, z: 0 };
+    forearm.name = side === 'l' ? 'lowerarm_l_25' : 'lowerarm_r_52';
+    // 前臂在肩外侧 +2X（A-pose 偏水平，立正算法从任意起始姿态算最小旋转）
+    forearm.matrixWorld.__position = { x: armPos[side][0] + (side === 'l' ? 2 : -2), y: 0, z: 0 };
     ua.add(forearm);
     scene.add(ua);
   }
@@ -239,26 +245,27 @@ describe('buildGlbMannequin 构建（记录型 fake THREE）', () => {
     group.traverse((o) => { if (o.userData.isGlbMannequin) marked += 1; });
     expect(marked).toBeGreaterThan(3);
 
-    // SkinnedMesh：材质替换为染色蒙皮材质 + 关闭视锥剔除
+    // SkinnedMesh：克隆贴图材质 + 角色色 tint + 显式蒙皮开关 + 关闭视锥剔除
     let skinned = null;
     group.traverse((o) => { if (o.isSkinnedMesh) skinned = o; });
     expect(skinned).not.toBeNull();
+    expect(skinned.material.__cloned).toBe(true);
     expect(skinned.material.skinning).toBe(true);
     expect(skinned.material.color.hex).toBe(0x123456);
     expect(skinned.frustumCulled).toBe(false);
     // 共享 geometry 未被克隆替换（dispose 契约：模板几何体共享）
     expect(skinned.geometry.__shared).toBe(true);
 
-    // 归一化容器：面向 +Z（-90°）、1.75m 缩放（rawH=2.0 → 0.875）、脚底贴地
+    // 归一化容器：Manny 原生面向 +Z（无需旋正）、1.75m 缩放（rawH=2.0 → 0.875）、脚底贴地
     const container = group.children[0];
-    expect(container.rotation.y).toBeCloseTo(-Math.PI / 2);
+    expect(container.rotation.y).toBeCloseTo(0);
     expect(container.scale.y).toBeCloseTo(1.75 / 2.0);
     expect(container.position.y).toBeCloseTo(-0.1);
 
-    // 立正姿态：双臂骨骼 quaternion 均被 decompose 写入
+    // 立正姿态：双臂骨骼（Manny 名）quaternion 均被 decompose 写入
     let armCount = 0;
     group.traverse((o) => {
-      if (o.isBone && /^upper_arm[LR]$/.test(o.name)) {
+      if (o.isBone && /^upperarm_(l_28|r_55)$/.test(o.name)) {
         armCount += 1;
         expect(o.quaternion.__written).toBe(true);
       }
@@ -277,17 +284,17 @@ describe('buildGlbMannequin 构建（记录型 fake THREE）', () => {
     expect(() => mod.buildGlbMannequin(template, {})).toThrow(/SkinnedMesh/);
   });
 
-  it('握持时把指定侧上臂向前摆', async () => {
+  it('握持时把指定侧上臂向前摆（Manny 显式骨名）', async () => {
     const mod = await loadMod();
     const THREE = makeFakeThree();
     const group = mod.buildGlbMannequin(makeTemplate(THREE), { facing: 90 });
     group.traverse((node) => {
-      if (node.isBone && node.name === 'upper_armR') node.quaternion.__written = false;
+      if (node.isBone && node.name === 'upperarm_r_55') node.quaternion.__written = false;
     });
     expect(group.userData.swingHoldArm('right')).toBe(true);
     let written = false;
     group.traverse((node) => {
-      if (node.isBone && node.name === 'upper_armR' && node.quaternion.__written) written = true;
+      if (node.isBone && node.name === 'upperarm_r_55' && node.quaternion.__written) written = true;
     });
     expect(written).toBe(true);
     expect(group.userData.holdArmSwung.right).toBe(true);
@@ -303,6 +310,7 @@ describe('buildGlbMannequin 构建（记录型 fake THREE）', () => {
 
 describe('接线断言（3D 预览 / 空间快照链路）', () => {
   const previewSrc = readSource('js/storyboard/spatial_3d_preview.js');
+  const mannequinSrc = readSource('js/storyboard/spatial_mannequin_glb.js');
   const snapshotSrc = readSource('js/storyboard/spatial_snapshot.js');
 
   it('预览 makeActor 优先 GLB 人偶，模板未就绪回退程序化', () => {
@@ -314,8 +322,13 @@ describe('接线断言（3D 预览 / 空间快照链路）', () => {
     expect(previewSrc).toContain('const group = buildPreviewMannequin(THREE, color, String(name)');
   });
 
-  it('dispose 跳过 GLB 共享 geometry（模板复用不可销毁）', () => {
-    expect(previewSrc).toContain('!isGlbMannequin');
+  it('dispose 跳过 GLB 共享 geometry/贴图（材质是每偶独立克隆，仍要 dispose）', () => {
+    expect(previewSrc).toContain('if (node.geometry && !isGlbMannequin) node.geometry.dispose();');
+    expect(previewSrc).toContain('if (material.map && !isGlbMannequin) material.map.dispose();');
+  });
+
+  it('头部保持 Manny 原生五官，不附加任何五官小件（用户否决，2026-11-18）', () => {
+    expect(mannequinSrc).not.toContain('buildFaceFeatures');
   });
 
   it('弹窗打开与快照链路都预载模板', () => {

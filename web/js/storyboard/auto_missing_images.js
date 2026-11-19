@@ -12,6 +12,7 @@ import {
 import { loadSceneCandidates } from './scene_candidates.js';
 import { pollImageBatchStatus, pollSceneTaskStatus } from './polling.js';
 import { ensureThreeShotRefImages } from './three_shot_capture.js';
+import { ensureScenePlatesQuiet } from './scene_plate_cache.js';
 import {
     applyLocationReferencePreflight,
     applyImageBatchStatus,
@@ -240,6 +241,13 @@ async function submitMissingFirstFrameBatch({
     } catch (error) {
         console.warn('[three-shot] 3D 构图参考图批量生成异常:', error);
     }
+
+    // 场景朝向分桶缓存预热（fire-and-forget）：缺桶的镜后台提交 t2i 空场景图，
+    // 不阻塞批次提交——调度器逐镜推进需数分钟，先落桶的镜生图即用桶图，
+    // 未赶上的镜降级默认照片（服务端 scene_plate 缺失时原行为不变）。
+    ensureScenePlatesQuiet(missing.map(scene => scene.id)).catch((error) => {
+        console.warn('[scene-plate] 批量预热异常:', error);
+    });
 
     setAutoImageBatchSubmitting(true, existingPolicy);
     updateAutoCompleteHeader();

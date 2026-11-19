@@ -65,10 +65,31 @@ IMAGE_PROMPT_USER_TEXT = (
     "请看这张图片，反推出用于文生图复现它的中文提示词。只返回提示词本身。"
 )
 
+# 场景库材质描述：t2i 空场景图（scene_plate_angle_cache）prompt 的材质段。
+# 缓存到 location.material_caption 一次生成复用，桶与桶之间材质措辞必须稳定。
+LOCATION_MATERIAL_SYSTEM_PROMPT = (
+    "你是影视美术指导，负责为一处内景场景写「材质描述」，供文生图模型还原"
+    "同一空间的材质与光照。只返回一段中文描述文字，不要 JSON、Markdown、"
+    "标题、序号或任何解释。"
+    "\n"
+    "要求：\n"
+    "1) 只写空间本身：家具与固定陈设清单、各物件的颜色与材质（木/石/金属/"
+    "布艺/瓷砖等）、墙面与地面材质、灯光类型与氛围。\n"
+    "2) 100~200 字，一段话，逗号/顿号分隔；不写画面构图、镜头、人物。\n"
+    "3) 不写「图中可见」「这张图」等措辞；看不清的细节按同类空间的常见样式"
+    "合理推断，不要罗列不确定项。"
+)
+
+LOCATION_MATERIAL_USER_TEXT = (
+    "请看这张场景照片，写出它的材质描述（家具清单/颜色/材质/光照风格）。"
+    "只返回描述文字本身。"
+)
+
 # purpose → (system_prompt, user_text)；未知 purpose 回落全景描述（存量行为）
 _PURPOSE_PROMPTS = {
     "panorama": (SYSTEM_PROMPT, USER_TEXT),
     "image_prompt": (IMAGE_PROMPT_SYSTEM_PROMPT, IMAGE_PROMPT_USER_TEXT),
+    "location_material": (LOCATION_MATERIAL_SYSTEM_PROMPT, LOCATION_MATERIAL_USER_TEXT),
 }
 
 DEFAULT_PURPOSE = "panorama"

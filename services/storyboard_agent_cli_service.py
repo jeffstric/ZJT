@@ -58,6 +58,10 @@ from services.storyboard_spatial.three_framing import (
 from services.storyboard_spatial.scene_plate_batch import (
     character_image_continues_after_plate_failure,
 )
+from services.storyboard_spatial.scene_plate_angle_cache import (
+    SCENE_PLATE_LEGEND_NOTE,
+    resolve_scene_plate_override,
+)
 from services.storyboard_reference_prompt_service import (
     append_reference_legend,
     append_single_frame_guard,
@@ -837,7 +841,10 @@ class StoryboardAgentCliService:
             "type": "3D空间构图",
             "name": (
                 "本镜机位视角。成图的左右以这张图为准，不要左右对调；"
-                "后面的场景图只提供材质和气氛，不改走廊朝向，也不改人物在画面的哪一侧"
+                "人物朝向（正脸/侧脸/背影）也以这张图与构图指令的"
+                "正位/前侧3/4位/侧位/后侧3/4位/背位标注为准；"
+                "后面的场景图只提供材质和气氛，不改走廊朝向，"
+                "也不改人物在画面的哪一侧"
             ),
             "url": _public_upload_url(url),
             "source_type": "three_shot",
@@ -2962,17 +2969,27 @@ class StoryboardAgentCliService:
                 grid_service = StoryboardFirstFrameGridService(
                     counts_updater=self._update_image_batch_job_counts
                 )
-                # 镜级分流（2026-11-03）：scene 带 three_scene_code（3D 空间）的镜
-                # 不进首帧宫格——落到下方单镜循环。参考图是场景库照片加本镜 3D
-                # 截图，不再先出不含人物的场景图。这些镜在规划时也不挂前一镜依赖。
-                # （E2：宫格后格构图服从度下降）。无 3D 的镜保持首帧宫格。
+                # 按批分流（2026-11-19，推翻 2026-11-03 的按镜分流后半句）：
+                # 本批故事板存在 three_scene_code（3D 空间）镜 → 整批单镜直出，
+                # 宫格路径整体退出；整批无 3D → 保持首帧宫格（含降级链）。
                 three_scene_ids = self._collect_three_scene_ids(job)
-                if three_scene_ids:
-                    grid_service.process_job(job, skip_scene_ids=three_scene_ids)
-                    # 不 return：继续走下方单镜循环提交有 3D 的镜；
-                    # 宫格已提交的 item 状态非 PENDING，循环自动跳过。
-                else:
+                if not three_scene_ids:
+                    # 整批无 3D：保持首帧宫格（含降级链），到此为止不再走单镜循环。
                     return grid_service.process_job(job)
+                if not StoryboardFeatureFlags.QUALITY_3D_SINGLE_DIRECT_ONLY:
+                    # 回滚开关（2026-11-03 按镜分流旧行为）：宫格只管无 3D 的镜，
+                    # 3D 镜落下方单镜循环。⚠️ 宫格提交已把无 3D 镜的 item 置
+                    # RUNNING（DB），但下方循环用的是本 tick 开始时拉取的旧列表
+                    # （内存里仍 PENDING）——依赖已完成的无 3D 镜会被再交一张单图：
+                    # 同镜双路出图（真机 2026-11-19 故事板12 分镜13/14）。必须重拉
+                    # 最新状态再进循环。
+                    grid_service.process_job(job, skip_scene_ids=three_scene_ids)
+                    items = StoryboardImageBatchItemModel.list_by_job(job_id)
+                # 默认（QUALITY_3D_SINGLE_DIRECT_ONLY）：3D 批整批单镜直出，宫格
+                # 路径整体退出。不调用 grid_service → 单写者（单镜循环）→ 双路
+                # 竞态按构造消除。落到下方单镜循环，全部场景按既有依赖链与参考图
+                # 规则提交：3D 镜带 3D 截图参考（three_shot_ref_image），无 3D 镜
+                # 挂前一镜依赖、用前一镜成图作参考。
             # flag 关闭（E2 实验临时态）：整批单镜直出，直接走下方单镜循环。
 
         by_id = {int(item["id"]): item for item in items}
@@ -4777,6 +4794,39 @@ class StoryboardAgentCliService:
                 "label": display_label,
                 "url": url,
             })
+        # 场景朝向分桶缓存（scene_plate_angle_cache，docs/storyboard/scene_plate_angle_cache.md）：
+        # 机位与场景基准差异大的分镜，用该朝向桶的 t2i 空场景图替换场景库照片。
+        # 桶图存 location 级 reference_images，复用优先绝不重建；机位改过（桶不
+        # 匹配）/桶图被清/无基准时返回 None，保持默认照片原行为（零回归）。
+        plate_override = resolve_scene_plate_override(prompt_json, location)
+        if plate_override:
+            plate_url = _public_upload_url(plate_override.get("url"))
+            if plate_url and plate_url not in seen:
+                loc_item = next(
+                    (item for item in items if item.get("source_type") == "location"),
+                    None,
+                )
+                if loc_item is not None:
+                    seen.discard(loc_item.get("url"))
+                    seen.add(plate_url)
+                    loc_item["url"] = plate_url
+                    loc_item["variant_label"] = SCENE_PLATE_LEGEND_NOTE
+                    loc_item["label"] = (
+                        f"场景：{loc_item.get('name') or ''}，{SCENE_PLATE_LEGEND_NOTE}"
+                        if loc_item.get("name") else SCENE_PLATE_LEGEND_NOTE
+                    )
+                else:
+                    # 场景库无照片（未发过场景项）但桶图已建：补一张场景项
+                    loc_name = str((location or {}).get("name") or "")
+                    seen.add(plate_url)
+                    items.append({
+                        "type": "场景",
+                        "source_type": "location",
+                        "name": loc_name,
+                        "variant_label": SCENE_PLATE_LEGEND_NOTE,
+                        "label": f"场景：{loc_name}，{SCENE_PLATE_LEGEND_NOTE}" if loc_name else SCENE_PLATE_LEGEND_NOTE,
+                        "url": plate_url,
+                    })
         # 3D 空间参考图（three_scene_code 按机位渲染的快照）：排在角色/道具/场景
         # 参考之后，前一分镜（source_image）由 _with_source_image_legend 继续追加。
         spatial_item = build_spatial_reference_item(prompt_json)

@@ -168,6 +168,8 @@ class StoryboardFirstFrameGridService:
         （E2 实验 2026-11-03：宫格多格拼图对构图服从度随格子序号衰减）。
         skip 只缩小本方法的提交范围；幕级串行状态机仍把它们计入幕状态
         （单镜提交后 RUNNING/COMPLETED，strategy 一视同仁等待/推进）。
+        仅回滚开关 QUALITY_3D_SINGLE_DIRECT_ONLY=False 的旧分流仍传本参数；
+        默认路径下本方法只服务整批无 3D 的纯宫格批。
         """
         job_id = int(job["id"])
         storyboard_id = int(job["storyboard_id"])

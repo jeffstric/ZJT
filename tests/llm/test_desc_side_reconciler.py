@@ -119,6 +119,57 @@ def test_collect_shots_projects_stored_camera():
     assert repaired_text not in items[0]["directive"]
 
 
+def test_collect_shots_routes_mentioned_but_offscreen_shot():
+    """描述无方位词、全员提及，但机位只框住一人 → 投影级预筛命中（真机
+    2026-11-18 第1集分镜1：三人中景、竖屏机位只框住王小胖，旧预筛整镜
+    跳过，「画他」与「不要画」同时进生图提示词）。"""
+    parsed = _make_parsed(
+        code=(
+            "startScene('凌云大厦大堂');\n"
+            "makeActor('李卫国', -1.5, 0, {facing: 60, pose: 1});\n"
+            "makeActor('赵志高', 1.5, 1.5, {facing: -120, pose: 1});\n"
+            "makeActor('王小胖', 1.5, -1.2, {facing: -60, pose: 1});\n"
+            "setCamera(0.05, 1.6, 4.07, 0.5, 1.1, 0.1, 45);"
+        ),
+        desc=(
+            "中景：清晨大堂，【【李卫国】】握着扫帚扫地，【【赵志高】】叉腰大声"
+            "呵斥，【【王小胖】】站在稍远处紧张旁观。"
+        ),
+    )
+    parsed["characters"] = [
+        {"id": "char_1", "name": "李卫国"},
+        {"id": "char_2", "name": "赵志高"},
+        {"id": "char_3", "name": "王小胖"},
+    ]
+    items = _collect_desc_shots(parsed, None, aspect=9.0 / 16.0)
+    assert len(items) == 1
+    assert "李卫国位于画面外" in items[0]["directive"]
+    assert "赵志高位于画面外" in items[0]["directive"]
+    # 主体警告照常生成：描述主体李卫国出画 → 要求替换为画面内的王小胖
+    assert items[0]["in_frame_names"] == ["王小胖"]
+    assert "描述主体「李卫国」不在画面内" in (items[0]["subject_warning"] or "")
+
+
+def test_collect_shots_offscreen_route_needs_aspect():
+    """未传画幅时投影只做相机后方判定（安全退化）：横向出画检不出，
+    该镜退回跳过——与校对器既有退化语义一致。"""
+    parsed = _make_parsed(
+        code=(
+            "startScene('凌云大厦大堂');\n"
+            "makeActor('李卫国', -1.5, 0, {facing: 60, pose: 1});\n"
+            "makeActor('赵志高', 1.5, 1.5, {facing: -120, pose: 1});\n"
+            "makeActor('王小胖', 1.5, -1.2, {facing: -60, pose: 1});\n"
+            "setCamera(0.05, 1.6, 4.07, 0.5, 1.1, 0.1, 45);"
+        ),
+        desc=(
+            "中景：清晨大堂，【【李卫国】】握着扫帚扫地，【【赵志高】】叉腰大声"
+            "呵斥，【【王小胖】】站在稍远处紧张旁观。"
+        ),
+    )
+    items = _collect_desc_shots(parsed, None)
+    assert items == []
+
+
 def test_collect_shots_skips_desc_without_side_glyph():
     """描述无「左/右」二字素时预筛跳过（不进 LLM 候选），链状态仍推进。"""
     parsed = _make_parsed(desc="远景：夜色中的走廊，埃文蹲踞在石阶边缘。")
@@ -492,6 +543,35 @@ def test_replay_actor_colors_follows_palette():
     ]
     colors2 = replay_actor_colors(codes2)
     assert colors2 == {"李卫国": "蓝色", "王小胖": "橙色"}
+
+
+def test_replay_actor_colors_implicit_move_actor_create():
+    """moveActor 隐式创建（前端沙箱容错语义）同样消耗色号。
+
+    真机 2026-11-18 分镜4：王小胖在分镜3 才以 moveActor 首次登场（从未
+    makeActor），前端给他分配紫色，后端旧逻辑只数 makeActor → 「站位身份
+    标识」行漏掉王小胖（只剩橙色人偶=赵志高），颜色锚定少一人。
+    """
+    from services.storyboard_spatial.three_collision import replay_actor_colors
+    codes = [
+        "startScene('大厦大堂');\n"
+        "makeActor('李卫国', -1.2, 0.5);\n"     # idx0 → 蓝
+        "makeActor('赵志高', 2.2, -1.2);\n"     # idx1 → 橙
+        "makeActor('上班族们', 3.2, 3.0);",     # idx2 → 绿
+        "moveActor('王小胖', 1.9, 1.5, {facing: 223});",  # 隐式创建 → idx3 紫
+        "moveActor('赵志高', 0.9, 0.4);",        # 已存在，不消耗
+    ]
+    assert replay_actor_colors(codes) == {
+        "李卫国": "蓝色",
+        "赵志高": "橙色",
+        "上班族们": "绿色",
+        "王小胖": "紫色",
+    }
+    # startScene 重置后，隐式创建同样从蓝色重新数
+    assert replay_actor_colors([
+        "startScene('更衣室');",
+        "moveActor('李卫国', 0, 0);",  # 隐式创建 → 蓝
+    ]) == {"李卫国": "蓝色"}
 
 
 def test_directive_color_identity_line():

@@ -1768,12 +1768,19 @@ class StoryboardFeatureFlags:
     """Storyboard feature flags."""
     _CONSTANT_GROUP = True
 
-    # quality 首帧是否允许 2x2/3x3 宫格拼图（多分镜拼一张图再切图）。
-    # 2026-11-03 起为**按镜分流**：scene 带 three_scene_code（3D 空间）的镜
-    # 一律单镜直出+3D 截图参考图（宫格多格拼图构图服从度随格子序号衰减，
-    # E2 实验 3/3 复现格2+ 崩坏；单镜 9/9 正确），**无 3D 的镜保持宫格**。
-    # 本 flag 是宫格主路径总开关：False = 整批强制单镜直出（实验临时态）。
+    # quality 首帧宫格（2x2/3x3 拼图，多分镜拼一张图再切图）主路径总开关。
+    # 2026-11-19 起语义收窄为「纯宫格批总开关」：只对整批无 three_scene_code
+    # （3D 空间）的故事板生效（含降级链）。开启 3D 的批由
+    # QUALITY_3D_SINGLE_DIRECT_ONLY 决定是否整批单镜直出。
+    # False = 整批强制单镜直出（实验临时态）。
     QUALITY_GRID_FIRST_FRAME_ENABLED = True
+    # 3D 批（本批故事板存在 three_scene_code 镜）跑 quality 首帧时整批单镜直出、
+    # 宫格路径整体退出——单写者（单镜循环）按构造消除双路竞态
+    # （2026-11-19 故事板12 分镜13/14 同镜双图事故）。
+    # 无 3D 的镜由单镜循环既有路径处理（前一镜成图作参考）。
+    # False = 回退 2026-11-03 按镜分流旧行为（宫格只管无 3D 镜 + 单镜循环交 3D 镜，
+    # 存在双路竞态窗口），仅作紧急回滚用。
+    QUALITY_3D_SINGLE_DIRECT_ONLY = True
     # quality 宫格首帧失败后是否降级为逐场景单图直出。
     # 关闭后回到旧行为：宫格失败 → fail_downstream 级联判死整条串行链。
     # （仅宫格主路径开启时生效；宫格关闭后本降级链自然不触发，保留备查。）
@@ -2274,6 +2281,18 @@ class StoryboardAutoGenerateConstants:
     SCENE_PLATE_WAIT_MAX_TICKS = (
         SCENE_PLATE_WAIT_TIMEOUT_SECONDS + BATCH_SCHEDULER_INTERVAL_SECONDS - 1
     ) // BATCH_SCHEDULER_INTERVAL_SECONDS
+    # ---- 场景朝向分桶缓存（scene_plate_angle_cache，t2i/image_edit 空场景图） ----
+    # 机位 yaw 与 location.reference_yaw 的差按桶宽分 6 桶（60°/桶，180°=桶3）。
+    # 差值绝对值小于 DELTA_MIN（2026-11-19 起 90°，原 30°）视为与基准同向偏角，
+    # 直接用场景库照片——照片同向偏角的方位误导可接受，桶图越少越不易互相矛盾。
+    # 每场景 (location, 画幅) 只保留一张桶图：已有任意桶图时优先复用桶3（180° 对面
+    # 视角），绝不新建（桶图间无共同视觉锚，多图必然互相矛盾——真机故事板13教训）。
+    # 首张桶图按触发镜机位生成（方位清单按实机位程序化算出才准）；
+    # 生成带 3D 俯视鸟瞰图做参考（image_edit），无鸟瞰或失败降级纯 t2i。
+    SCENE_PLATE_BUCKET_DEG = 60
+    SCENE_PLATE_DELTA_MIN = 90
+    # t2i 出图等待上限（前端轮询 budget；超时前端静默降级默认照片，不阻断生图）
+    SCENE_PLATE_T2I_WAIT_TIMEOUT_SECONDS = 5 * 60
     BATCH_SCHEDULER_JOB_LIMIT = 10
     # BATCH_SCHEDULER_JOB_LIMIT 支持管理后台热更新（system_config:
     # storyboard.batch_scheduler_job_limit），此为其合法区间钳制边界。
