@@ -740,8 +740,18 @@ def _load_json_field(value) -> Dict:
     return value if isinstance(value, dict) else {}
 
 
-def _scene_to_shot(scene: Dict, shot_number: int, characters: Dict[int, str]) -> Tuple[Dict, List[Dict], List[Dict]]:
-    """故事板场景 → 工作流 shotJson。返回 (shot, script_props, db_character_info)。"""
+def _scene_to_shot(
+    scene: Dict,
+    shot_number: int,
+    characters: Dict[int, str],
+    segment_start: bool = False,
+) -> Tuple[Dict, List[Dict], List[Dict]]:
+    """故事板场景 → 工作流 shotJson。返回 (shot, script_props, db_character_info)。
+
+    segment_start：本镜是否 location 段起点（_location_segment_start_ids，
+    startScene 旧口径 ∪ location 变更新口径）——导演台前端按
+    three_scene_seq_start 切段重放，新拆分产物无 startScene 时不带它。
+    """
     prompt_json = _load_json_field(scene.get('prompt_json'))
     video_config = _load_json_field(scene.get('video_config_json'))
     location = prompt_json.get('location') or {}
@@ -828,48 +838,122 @@ def _scene_to_shot(scene: Dict, shot_number: int, characters: Dict[int, str]) ->
     }
     # 3D 空间透传：效果模式分镜的 three.js 场景代码随 shotJson 进入工作流
     # 分镜帧，供「打开导演台」按增量链重放还原该镜空间（体块/站位/机位）。
-    # 序列首镜标记与 spatial-previews 的 is_sequence_start 同一判定，
-    # 前端重放切段不猜语义；反向转换经 build_storyboard_scenes_from_parsed_script
-    # 原样回写 prompt_json.three_scene_code，往返稳定。
+    # 序列首镜标记：旧数据 = 代码带 startScene；新拆分产物（startScene 已
+    # 剥离）= location 变更段起点（segment_start 参数，见
+    # _location_segment_start_ids）。前端重放切段不猜语义；反向转换经
+    # build_storyboard_scenes_from_parsed_script 原样回写
+    # prompt_json.three_scene_code，往返稳定。
     three_code = normalize_three_scene_code(prompt_json.get('three_scene_code'))
     if three_code:
         shot['three_scene_code'] = three_code
-        shot['three_scene_seq_start'] = is_sequence_start_code(three_code)
+        shot['three_scene_seq_start'] = bool(
+            segment_start or is_sequence_start_code(three_code)
+        )
     return shot, script_props, db_character_info
 
 
+def _location_segment_start_ids(scenes: List[Dict]) -> Dict[int, bool]:
+    """按故事板顺序判定每镜是否 location 段起点（导演台 seq_start 用）。
+
+    段口径与 spatial-previews 一致（location_3d_space_design.md §2.3）：
+    代码显式 startScene（旧口径）或 prompt_json.location.id 变更
+    （新拆分产物口径，startScene 已剥离）。返回 {scene_id: bool}。
+    """
+    starts: Dict[int, bool] = {}
+    prev_location_id: Optional[int] = None
+    for scene in scenes or []:
+        prompt_json = scene.get('prompt_json') if isinstance(scene.get('prompt_json'), dict) else {}
+        code = str(prompt_json.get('three_scene_code') or '')
+        if not code.strip():
+            starts[int(scene.get('id') or 0)] = False
+            prev_location_id = None
+            continue
+        location = prompt_json.get('location') if isinstance(prompt_json.get('location'), dict) else {}
+        try:
+            location_id = int(location.get('id')) if location.get('id') is not None else None
+        except (TypeError, ValueError):
+            location_id = None
+        is_start = bool(
+            is_sequence_start_code(code)
+            or prev_location_id is None
+            or (location_id is not None and location_id != prev_location_id)
+        )
+        starts[int(scene.get('id') or 0)] = is_start
+        if location_id is not None:
+            prev_location_id = location_id
+    return starts
+
+
 def _repair_scene_three_framing(scenes: List[Dict], ratio: Any) -> int:
-    """场景列表的 three_scene_code 景别取景守卫（就地修 prompt_json），返回修复数。"""
-    items = []
-    owners = []
+    """场景列表的 three_scene_code 景别取景守卫（就地修 prompt_json），返回修复数。
+
+    链输入走合成重放（location_3d_space_design.md §8.2）：按 location 段
+    切片，composed 段以 location 布景世界作 seed（只贡献链头状态，修复
+    结果仍写回分镜）；legacy 段（段首带 startScene）保持现状。
+    """
+    segment_ids = _location_segment_start_ids(scenes)
+    # 按段分组收集（保持分镜顺序），composed 段记录 world
+    segments: List[List[Tuple[Dict, str, int]]] = []  # [(prompt_json, code, scene_id)]
+    segment_worlds: List[str] = []
     for scene in scenes or []:
         prompt_json = scene.get('prompt_json') if isinstance(scene.get('prompt_json'), dict) else None
         code = str((prompt_json or {}).get('three_scene_code') or '')
         if not code.strip():
             continue
-        items.append({
-            'code': code,
-            'shot_type': prompt_json.get('perspective'),
-            'in_frame_names': [
-                name.strip() for name in str(prompt_json.get('character_desc') or '').split('、')
-                if name.strip()
-            ],
-            'shot_ref': str(scene.get('id') or ''),
-            'scene_text': str(prompt_json.get('scene_desc') or ''),
-        })
-        owners.append(prompt_json)
-    if not items:
-        return 0
-    results = repair_code_sequence(items, aspect=aspect_from_ratio(ratio))
+        scene_id = int(scene.get('id') or 0)
+        if segment_ids.get(scene_id) or not segments:
+            segments.append([(prompt_json, code, scene_id)])
+            segment_worlds.append('')
+            if not is_sequence_start_code(code):
+                segment_worlds[-1] = _load_location_world(prompt_json)
+        else:
+            segments[-1].append((prompt_json, code, scene_id))
     repaired = 0
-    for prompt_json, result in zip(owners, results):
-        if not result['changed']:
-            continue
-        prompt_json['three_scene_code'] = result['code']
-        repaired += 1
+    for segment, world_code in zip(segments, segment_worlds):
+        owners = [prompt_json for prompt_json, _code, _sid in segment]
+        items = [
+            {
+                'code': code,
+                'shot_type': (prompt_json or {}).get('perspective'),
+                'in_frame_names': [
+                    name.strip() for name in str((prompt_json or {}).get('character_desc') or '').split('、')
+                    if name.strip()
+                ],
+                'shot_ref': str(scene_id or ''),
+                'scene_text': str((prompt_json or {}).get('scene_desc') or ''),
+            }
+            for prompt_json, code, scene_id in segment
+        ]
+        seed_codes = [world_code] if world_code else []
+        results = repair_code_sequence(items, aspect=aspect_from_ratio(ratio), seed_codes=seed_codes)
+        for prompt_json, result in zip(owners, results):
+            if not result['changed']:
+                continue
+            prompt_json['three_scene_code'] = result['code']
+            repaired += 1
     if repaired:
         logger.info("故事板→工作流转换：景别取景守卫修复 %d 镜机位", repaired)
     return repaired
+
+
+def _load_location_world(prompt_json: Optional[Dict]) -> str:
+    """本镜 location 的布景世界代码（缺失/读取失败返回空串，fail-open）。"""
+    if not prompt_json:
+        return ""
+    location = prompt_json.get('location') if isinstance(prompt_json.get('location'), dict) else {}
+    try:
+        location_id = int(location.get('id')) if location.get('id') is not None else None
+    except (TypeError, ValueError):
+        return ""
+    if location_id is None:
+        return ""
+    try:
+        from model.location import LocationModel
+        row = LocationModel.get_by_id(location_id)
+    except Exception:
+        logger.exception("location %s world load failed for conversion", location_id)
+        return ""
+    return str(getattr(row, 'three_scene_code', None) or '').strip()
 
 
 def _build_workflow_data_from_storyboard(
@@ -912,6 +996,10 @@ def _build_workflow_data_from_storyboard(
     # （存量拆分数据机位过近会导致导演台取景同样裁切；就地修 scene 内
     # prompt_json，不落库），见 docs/storyboard/spatial_3d_preview_design.md §11
     _repair_scene_three_framing(scenes, getattr(storyboard, 'workflow_ratio', None))
+    # 段起点判定（守卫改写代码后判定不受影响——startScene/location 段口径
+    # 与代码内容无关）：导演台重放切段用，新拆分产物无 startScene 时按
+    # location 变更判段（location_3d_space_design.md §2.3）
+    segment_ids = _location_segment_start_ids(scenes)
 
     # 按 act_name 分桶（保持场景顺序）
     group_order: List[str] = []
@@ -974,7 +1062,10 @@ def _build_workflow_data_from_storyboard(
         frame_entries = []
         for scene in act_scenes:
             shot_number += 1
-            shot, script_props, db_character_info = _scene_to_shot(scene, shot_number, characters)
+            shot, script_props, db_character_info = _scene_to_shot(
+                scene, shot_number, characters,
+                segment_start=segment_ids.get(int(scene.get('id') or 0), False),
+            )
             group_shots.append(shot)
             for prop in script_props:
                 prop_key = str(prop.get('id'))

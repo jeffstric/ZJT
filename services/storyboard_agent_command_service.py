@@ -213,6 +213,8 @@ class StoryboardAgentCommandService:
                         "max_shot_duration",
                         "language",
                         "force_overwrite_subscene_grids",
+                        "enable_director_stage",
+                        "sequence_mode",
                     ],
                 },
                 {

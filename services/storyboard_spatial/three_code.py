@@ -11,10 +11,21 @@
 本模块只做字符串级校验与分类（确定性、无 IO、无第三方依赖），社区版与企业版
 通用；预览端（web/js/storyboard/spatial_3d_preview.js）按相同约定在沙箱内
 顺序重放代码链。
+
+场景级 3D 空间（docs/storyboard/location_3d_space_design.md）：
+
+- ``location.three_scene_code`` = 布景世界（startScene + makeStage /
+  不带 hold 的 makeProp + 系统 setAnchor 双锚点），不含演员站位与逐镜机位；
+- ``shot.prompt_json.three_scene_code`` = 段内增量（makeActor/moveActor/
+  moveProp/带 hold 的 makeProp）+ 本镜 setCamera；
+- 分镜 3D 真源 = world ⊕ 段内增量链（段首..本镜）⊕ 本镜 setCamera
+  （``compose_chain``）。不能简化成 world ⊕ 本镜代码——链式继承有真机
+  反证（碰撞守卫修复分镜8 站位后，分镜9~14 自身代码不含站位、靠链继承）。
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import math
 import re
 
 # 数值参数正则（守卫解析共用；与前端沙箱的数值契约一致）
@@ -42,7 +53,38 @@ SCENE_BUILD_MARKERS = (
     "addGround(",
 )
 
+# 场景级 3D 空间：布景世界/段内增量的调用分类（两端同口径，见模块 docstring）
+# 布景构建调用（可上提到 location 世界）
+WORLD_BUILD_MARKERS = (
+    "makeStage(",
+    "addGround(",
+)
+# 叙事态调用（演员与手持/移动，永远留在分镜段链）
+NARRATIVE_CALL_MARKERS = (
+    "makeActor(",
+    "moveActor(",
+    "moveProp(",
+)
+# makeProp 参数里的手持标记（带 hold 的 makeProp 是叙事态）
+_PROP_HOLD_RE = re.compile(r"\bhold\s*[:=]\s*(['\"])([^'\"]*)\1")
+
 MAX_THREE_CODE_CHARS = 8000
+
+# 双锚点机位（location 布景世界末尾的系统 setAnchor 行，§2.4）：
+# setAnchor('default'|'opposite', ex,ey,ez, tx,ty,tz[, fov])，沙箱只记进
+# ctx.anchors 不影响渲染相机。
+ANCHOR_NAMES = ("default", "opposite")
+_SET_ANCHOR_RE = re.compile(
+    r"setAnchor\(\s*(['\"])(default|opposite)\1\s*,\s*"
+    r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*,\s*"
+    r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*,\s*"
+    r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*,\s*"
+    r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*,\s*"
+    r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*,\s*"
+    r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*"
+    r"(?:,\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*)?"
+    r"\)"
+)
 
 # setCamera(eyeX, eyeY, eyeZ, targetX, targetY, targetZ[, fov]) 参数提取
 # （与前端 spatial_camera_edit.findLastSetCameraCall 同口径，取最后一次调用）
@@ -280,15 +322,684 @@ def build_three_code_preview(three_scene_code: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+# ==================== 场景级 3D 空间：序列分解 / 合成（§3） ====================
+
+# 语句切割：LLM 契约是每行一个调用，但 makeProp 的 build 函数可能跨多行
+# （括号配对覆盖）。按「行 → 语句」扫描：语句从非空行首开始，到配对括号
+# 结束（该行内找不到闭合括号时吞掉后续行，跨行 build 参数就是这样）。
+_CALL_NAME_RE = re.compile(r"([A-Za-z_$][A-Za-z0-9_$]*)\s*\(")
+
+
+def _split_statements(code: str) -> List[str]:
+    """把 three.js 代码切成语句单元（每单元 = 一条完整调用语句，含注释/空行尾巴）。
+
+    保留原始文本（含缩进与换行），调用分类在语句单元上做；无法配对的残句
+    按单行返回（fail-open，不丢字符——丢字符会让重放状态与旧链不等价）。
+    """
+    text = code or ""
+    if not text.strip():
+        return []
+    lines = text.split("\n")
+    statements: List[str] = []
+    buffer: List[str] = []
+    depth = 0
+    for line in lines:
+        buffer.append(line)
+        depth += line.count("(") - line.count(")")
+        if depth <= 0:
+            statements.append("\n".join(buffer))
+            buffer = []
+            depth = 0
+    if buffer:
+        statements.append("\n".join(buffer))
+    return statements
+
+
+def _statement_call_name(statement: str) -> Optional[str]:
+    """语句的主调用名（首个出现的调用）。识别不了的返回 None。"""
+    match = _CALL_NAME_RE.search(statement or "")
+    return match.group(1) if match else None
+
+
+def _prop_call_has_hold(statement: str) -> bool:
+    """makeProp 语句是否带 hold（手持道具是叙事态，留分镜段链）。"""
+    open_index = statement.find("(")
+    if open_index == -1:
+        return False
+    close_index = _matching_paren(statement, open_index)
+    args = statement[open_index + 1: close_index] if close_index is not None else statement
+    match = _PROP_HOLD_RE.search(args)
+    return bool(match and str(match.group(2) or "").strip())
+
+
+def _classify_statement(statement: str) -> str:
+    """单条语句分类：'world'（布景构建）/ 'segment'（叙事态与机位）。
+
+    - startScene / makeStage / addGround / 不带 hold 的 makeProp → world；
+    - makeActor / moveActor / moveProp / 带 hold 的 makeProp /
+      setCamera / camera.* 直调 → segment。
+    """
+    name = _statement_call_name(statement)
+    if name == "startScene":
+        return "world"
+    if name in ("makeStage", "addGround"):
+        return "world"
+    if name == "makeProp":
+        return "segment" if _prop_call_has_hold(statement) else "world"
+    return "segment"
+
+
+def split_world_and_camera(code: Any) -> Tuple[str, str]:
+    """把「序列首镜 = 完整世界 + 机位」的代码分解成 (world_code, segment_code)。
+
+    world_code：startScene 起的布景构建调用（makeStage / 不带 hold 的
+    makeProp / addGround），剥离 setCamera、剥离 makeActor/moveActor/
+    moveProp/带 hold 的 makeProp（演员与手持/移动是叙事态，留段链）。
+    segment_code：剩余全部（段内增量 + 本镜 setCamera）。
+    空代码返回 ("", "")。语句顺序保持——分解只是把调用序列按归属切成
+    两段，重放顺序不变，world ⊕ segment 与原代码重放等价（对拍锚）。
+    """
+    text = normalize_three_scene_code(code)
+    if not text:
+        return "", ""
+    world_parts: List[str] = []
+    segment_parts: List[str] = []
+    for statement in _split_statements(text):
+        if _classify_statement(statement) == "world":
+            world_parts.append(statement)
+        else:
+            segment_parts.append(statement)
+    return "\n".join(world_parts).strip(), "\n".join(segment_parts).strip()
+
+
+def world_of_sequence(shot_codes: Sequence[Any]) -> str:
+    """同一 location 的分镜代码序列 → 首镜（含 startScene 的那镜）的布景构建部分。
+
+    其余镜只做增量不上提（世界只来自序列首镜）。无 startScene 首镜时
+    返回空串（调用方按 location_world_missing 处理）。
+    """
+    for code in shot_codes or []:
+        text = normalize_three_scene_code(code)
+        if not text:
+            continue
+        if SCENE_START_MARKER not in text:
+            continue
+        world, _segment = split_world_and_camera(text)
+        if world:
+            return world
+    return ""
+
+
+def compose_chain(world_code: Any, segment_codes: Sequence[Any]) -> List[str]:
+    """合成「location 布景世界 ⊕ 分镜段内增量链」的等价重放序列。
+
+    返回按序的代码列表，与前端 replayToIndex 同语义：调用方把返回值逐条
+    喂给现有链重放函数（parse_three_code / replay_actor_chain /
+    replay_actor_facings / repair_*_sequence 的 seed_codes）即可。
+
+    - world_code 非空 → [world, *segment_codes]（新拆分产物）；
+    - world_code 为空 → [segment_codes...]（空世界段：location 未资产化
+      或旧数据回退态）；
+    - 对拍语义：world ⊕ 段链重放 == 旧全链重放——分解只按语句归属切分，
+      不改变调用顺序；段链首镜若自带 startScene（旧完整序列），重放端
+      按其 reset 语义清空状态，两条路径自动归一。
+    """
+    chain: List[str] = []
+    world = normalize_three_scene_code(world_code)
+    if world:
+        chain.append(world)
+    for code in segment_codes or []:
+        text = normalize_three_scene_code(code)
+        if text:
+            chain.append(text)
+    return chain
+
+
+def segment_start_of_chain(codes: Sequence[Any], index: int) -> int:
+    """落库形态的段起点回溯：从 index 向前找本 location 段的首镜下标。
+
+    段边界 = 代码显式 startScene（旧数据口径，api/storyboard.py 既有
+    SCENE_START_MARKER 判定）。新拆分产物（startScene 已剥离）的段边界
+    按 prompt_json.location.id 变更判定，由调用方（读侧）传入同段 codes
+    ——本函数只负责「同段 codes 里回溯 startScene」这一层兜底。
+    """
+    start = 0
+    for i in range(min(index, len(codes) - 1), -1, -1):
+        if SCENE_START_MARKER in normalize_three_scene_code(codes[i]):
+            start = i
+            break
+    return start
+
+
+def audit_world_code(world_code: Any) -> List[Dict[str, Any]]:
+    """location 布景世界代码校验（场景 3D 编辑器保存时用，全 warning）。
+
+    - 残留 makeActor/moveActor/moveProp → warning（叙事态应移入分镜）；
+    - 无任何布景构建调用 → warning（空世界提示）；
+    - 无 setCamera 不报错（世界的机位由系统 setAnchor 承载，§2.4）。
+    """
+    diagnostics: List[Dict[str, Any]] = []
+    text = normalize_three_scene_code(world_code)
+    if not text:
+        diagnostics.append({
+            "code": "location_world_missing",
+            "severity": "warning",
+            "message": "场景暂无 3D 布景世界，可重新拆分本故事板自动上提，或在此手动绘制",
+        })
+        return diagnostics
+    if SCENE_START_MARKER not in text:
+        diagnostics.append({
+            "code": "location_world_no_start_scene",
+            "severity": "warning",
+            "message": "世界代码缺少 startScene(...)，预览会按空世界处理",
+        })
+    for marker in NARRATIVE_CALL_MARKERS:
+        if marker.rstrip("(") in text:
+            diagnostics.append({
+                "code": "location_world_has_narrative_calls",
+                "severity": "warning",
+                "message": f"世界代码包含叙事态调用 {marker.rstrip('(')}——"
+                           "演员站位/手持道具属分镜叙事态，请移入对应分镜的 three_scene_code",
+            })
+            break
+    if not any(marker in text for marker in WORLD_BUILD_MARKERS) and "makeProp(" not in text:
+        diagnostics.append({
+            "code": "location_world_empty_stage",
+            "severity": "warning",
+            "message": "世界代码没有 makeStage/makeProp 布景，预览将只有一个空地面网格",
+        })
+    return diagnostics
+
+
+# ==================== 双锚点机位（§2.4） ====================
+
+def extract_anchor_cameras(world_code: Any) -> Dict[str, Optional[Dict[str, Any]]]:
+    """提取布景世界末尾的双锚点机位 setAnchor('default'|'opposite', ...)。
+
+    返回 {'default': {'eye','target','fov'}|None, 'opposite': 同}；缺失项
+    返回 None（fail-open：存量 world 无锚点时桶图走现行为）。
+    """
+    text = normalize_three_scene_code(world_code)
+    anchors: Dict[str, Optional[Dict[str, Any]]] = {
+        "default": None,
+        "opposite": None,
+    }
+    for match in _SET_ANCHOR_RE.finditer(text or ""):
+        name = match.group(2)
+        ex, ey, ez, tx, ty, tz, fov = match.groups()[2:]
+        try:
+            anchors[name] = {
+                "eye": {"x": float(ex), "y": float(ey), "z": float(ez)},
+                "target": {"x": float(tx), "y": float(ty), "z": float(tz)},
+                "fov": float(fov) if fov else 45.0,
+            }
+        except (TypeError, ValueError):
+            continue
+    return anchors
+
+
+def format_set_anchor_line(name: str, eye: Dict[str, float], target: Dict[str, float], fov: float = 45.0) -> str:
+    """生成一条 setAnchor(...) 行（系统写入，LLM 契约不感知）。"""
+    return (
+        f"setAnchor('{name}', "
+        f"{float(eye['x']):.3f}, {float(eye['y']):.3f}, {float(eye['z']):.3f}, "
+        f"{float(target['x']):.3f}, {float(target['y']):.3f}, {float(target['z']):.3f}, "
+        f"{float(fov):.1f});"
+    )
+
+
+_STRING_ARG_RE = re.compile(r"(['\"]).*?\1", re.S)
+
+
+def _args_after_name(args_text: str) -> str:
+    """剥掉调用参数里的首个字符串参数（名字），避免名字里的数字
+    （'8号桌'、'prop_010'）污染数值解析。"""
+    match = _STRING_ARG_RE.search(args_text or "")
+    return args_text[match.end():] if match else (args_text or "")
+
+
+def _stage_geometry_from_world(world_code: str) -> List[Dict[str, float]]:
+    """从布景代码提取体块几何（XZ 包围盒素材）：makeStage 参数
+    ('名', 宽, 深, x, z, {h, y})。解析失败的调用忽略（fail-open）。"""
+    boxes: List[Dict[str, float]] = []
+    text = normalize_three_scene_code(world_code)
+    for match in re.finditer(r"(?<![A-Za-z0-9_$])makeStage\s*\(", text or ""):
+        open_index = match.end() - 1
+        close_index = _matching_paren(text, open_index)
+        if close_index is None:
+            continue
+        args_text = _args_after_name(text[open_index + 1: close_index])
+        nums = NUM_RE.findall(args_text)
+        if len(nums) < 4:
+            continue
+        try:
+            width, depth, x, z = (float(v) for v in nums[:4])
+        except (TypeError, ValueError):
+            continue
+        height = float(nums[4]) if len(nums) > 4 else 1.0
+        y_raw = float(nums[5]) if len(nums) > 5 else 0.0
+        boxes.append({
+            "min_x": x - abs(width) / 2.0,
+            "max_x": x + abs(width) / 2.0,
+            "min_z": z - abs(depth) / 2.0,
+            "max_z": z + abs(depth) / 2.0,
+            "h": abs(height),
+            "y": abs(y_raw),
+            "w": abs(width),
+            "d": abs(depth),
+        })
+    return boxes
+
+
+def world_bounds(world_code: Any) -> Optional[Dict[str, float]]:
+    """布景世界的 XZ 包围盒（含 makeStage 与 makeProp 落点），无体块返回 None。
+
+    makeProp 只贡献中心点 ±0.25m（LLM 契约里道具是小件，边界主要由
+    makeStage 体块决定）；包围盒供双锚点/入口审计用。
+    """
+    text = normalize_three_scene_code(world_code)
+    if not text:
+        return None
+    boxes = _stage_geometry_from_world(text)
+    prop_centers: List[Tuple[float, float]] = []
+    for match in re.finditer(r"(?<![A-Za-z0-9_$])makeProp\s*\(", text):
+        open_index = match.end() - 1
+        close_index = _matching_paren(text, open_index)
+        if close_index is None:
+            continue
+        args_text = _args_after_name(text[open_index + 1: close_index])
+        nums = NUM_RE.findall(args_text)
+        if len(nums) < 2:
+            continue
+        try:
+            prop_centers.append((float(nums[0]), float(nums[1])))
+        except (TypeError, ValueError):
+            continue
+    if not boxes and not prop_centers:
+        return None
+    min_x = min([b["min_x"] for b in boxes] + [x - 0.25 for x, _ in prop_centers])
+    max_x = max([b["max_x"] for b in boxes] + [x + 0.25 for x, _ in prop_centers])
+    min_z = min([b["min_z"] for b in boxes] + [z - 0.25 for _, z in prop_centers])
+    max_z = max([b["max_z"] for b in boxes] + [z + 0.25 for _, z in prop_centers])
+    return {"min_x": min_x, "max_x": max_x, "min_z": min_z, "max_z": max_z}
+
+
+def _shrink_bounds(bounds: Dict[str, float], inset: float) -> Dict[str, float]:
+    return {
+        "min_x": bounds["min_x"] + inset,
+        "max_x": bounds["max_x"] - inset,
+        "min_z": bounds["min_z"] + inset,
+        "max_z": bounds["max_z"] - inset,
+    }
+
+
+def _clamp_to_bounds(x: float, z: float, bounds: Dict[str, float]) -> Tuple[float, float]:
+    return (
+        min(max(x, bounds["min_x"]), bounds["max_x"]),
+        min(max(z, bounds["min_z"]), bounds["max_z"]),
+    )
+
+
+def _yaw_deg(eye: Dict[str, float], target: Dict[str, float]) -> float:
+    """机位朝向（度）：atan2(dx, dz) ∈ [0, 360)，与
+    scene_plate_angle_service.camera_yaw_deg 同口径。"""
+    dx = float(target["x"]) - float(eye["x"])
+    dz = float(target["z"]) - float(eye["z"])
+    return math.degrees(math.atan2(dx, dz)) % 360.0
+
+
+def derive_opposite_anchor(world_code: Any, default_anchor: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """按 §2.4 规则从布景包围盒 + default 锚点自动推导 180° 对面锚点。
+
+    - 常规：沿 default 视线方向推进到包围盒远端边缘（内缩 0.5m），朝向
+      回看 default；eye 高度沿用 default；
+    - 退化（推进点距 default < max(2m, 对角线×40%)，小房间/异形）：取离
+      default 最远的包围盒角（内缩 0.5m），朝向屋心（包围盒中心，高度 0.8）。
+    返回 {'eye','target','fov'}；无 default 或无包围盒时返回 None
+    （fail-open，调用方跳过 opposite 追加）。
+    """
+    if default_anchor is None:
+        default_anchor = extract_anchor_cameras(world_code).get("default")
+    if not default_anchor:
+        return None
+    bounds = world_bounds(world_code)
+    if not bounds:
+        return None
+    try:
+        eye = default_anchor["eye"]
+        target = default_anchor["target"]
+        dx = float(target["x"]) - float(eye["x"])
+        dz = float(target["z"]) - float(eye["z"])
+        norm = math.hypot(dx, dz)
+    except (KeyError, TypeError, ValueError):
+        return None
+    inner = _shrink_bounds(bounds, 0.5)
+    diag = math.hypot(bounds["max_x"] - bounds["min_x"], bounds["max_z"] - bounds["min_z"])
+    min_sep = max(2.0, diag * 0.4)
+    if norm > 1e-6:
+        ux, uz = dx / norm, dz / norm
+        # 视线方向与内缩包围盒求交：取各轴最紧的正向边界
+        ts: List[float] = []
+        if ux > 1e-9:
+            ts.append((inner["max_x"] - eye["x"]) / ux)
+        elif ux < -1e-9:
+            ts.append((inner["min_x"] - eye["x"]) / ux)
+        if uz > 1e-9:
+            ts.append((inner["max_z"] - eye["z"]) / uz)
+        elif uz < -1e-9:
+            ts.append((inner["min_z"] - eye["z"]) / uz)
+        positive = [t for t in ts if t > 0]
+        if positive:
+            t = min(positive)
+            ox = eye["x"] + ux * t
+            oz = eye["z"] + uz * t
+            ox, oz = _clamp_to_bounds(ox, oz, inner)
+            if math.hypot(ox - eye["x"], oz - eye["z"]) >= min_sep:
+                return {
+                    "eye": {"x": ox, "y": float(eye.get("y") or 1.55), "z": oz},
+                    "target": {"x": float(eye["x"]), "y": float(eye.get("y") or 1.55), "z": float(eye["z"])},
+                    "fov": 45.0,
+                }
+    # 退化：离 default 最远的包围盒角（内缩），朝向屋心
+    corner_candidates = (
+        (inner["min_x"], inner["min_z"]),
+        (inner["min_x"], inner["max_z"]),
+        (inner["max_x"], inner["min_z"]),
+        (inner["max_x"], inner["max_z"]),
+    )
+    cx, cz = max(corner_candidates, key=lambda p: math.hypot(p[0] - eye["x"], p[1] - eye["z"]))
+    center_x = (bounds["min_x"] + bounds["max_x"]) / 2.0
+    center_z = (bounds["min_z"] + bounds["max_z"]) / 2.0
+    return {
+        "eye": {"x": cx, "y": float(eye.get("y") or 1.55), "z": cz},
+        "target": {"x": center_x, "y": 0.8, "z": center_z},
+        "fov": 45.0,
+    }
+
+
+def append_anchor_lines(world_code: str, default_anchor: Optional[Dict[str, Any]] = None) -> str:
+    """给布景世界末尾追加系统双锚点（幂等：已有同名牌不重复追加）。
+
+    default 取段首镜 setCamera（调用方传入或从 world 现有锚点提取）；
+    opposite 由 derive_opposite_anchor 自动推导（LLM 契约不感知锚点）。
+    """
+    text = normalize_three_scene_code(world_code)
+    if not text:
+        return ""
+    existing = extract_anchor_cameras(text)
+    lines = [text]
+    default = default_anchor or existing.get("default")
+    if default and not existing.get("default"):
+        lines.append(format_set_anchor_line("default", default["eye"], default["target"], default.get("fov") or 45.0))
+    if not existing.get("opposite"):
+        opposite = derive_opposite_anchor(text, default)
+        if opposite:
+            lines.append(format_set_anchor_line(
+                "opposite", opposite["eye"], opposite["target"], opposite["fov"]))
+    return "\n".join(lines)
+
+
+def audit_anchor_constraints(world_code: Any) -> List[Dict[str, Any]]:
+    """§2.4 双锚点摆放约束校验（violation 只出 warning，不阻断保存）。
+
+    约束：包围盒内缩 ≥0.5m 且不嵌体块 / 边缘带（距某面墙 ≤ 短边×25%）/
+    相互距离 ≥ max(2m, 对角线×40%) / 朝向相对（±30° 容差）。锚点缺失
+    不在此报（extract 的 fail-open 语义由消费方处理）。
+    """
+    diagnostics: List[Dict[str, Any]] = []
+    text = normalize_three_scene_code(world_code)
+    if not text:
+        return diagnostics
+    anchors = extract_anchor_cameras(text)
+    default = anchors.get("default")
+    opposite = anchors.get("opposite")
+    if not default or not opposite:
+        return diagnostics
+    bounds = world_bounds(text)
+    if not bounds:
+        return diagnostics
+    ex, ez = float(default["eye"]["x"]), float(default["eye"]["z"])
+    ox, oz = float(opposite["eye"]["x"]), float(opposite["eye"]["z"])
+    inner = _shrink_bounds(bounds, 0.5)
+    width = bounds["max_x"] - bounds["min_x"]
+    depth = bounds["max_z"] - bounds["min_z"]
+    short_side = max(min(width, depth), 0.1)
+    diag = math.hypot(width, depth)
+
+    def _eye_warn(which: str, x: float, z: float) -> None:
+        if x < inner["min_x"] - 1e-6 or x > inner["max_x"] + 1e-6 or z < inner["min_z"] - 1e-6 or z > inner["max_z"] + 1e-6:
+            diagnostics.append({
+                "code": "anchor_not_inset",
+                "severity": "warning",
+                "message": f"{which} 锚点不在布景包围盒内缩 0.5m 的内部，建议拖到边缘带内",
+            })
+            return
+        dist_walls = min(x - bounds["min_x"], bounds["max_x"] - x, z - bounds["min_z"], bounds["max_z"] - z)
+        if dist_walls > short_side * 0.25 + 1e-6:
+            diagnostics.append({
+                "code": "anchor_not_edge_band",
+                "severity": "warning",
+                "message": f"{which} 锚点距最近的墙 {dist_walls:.2f}m 超过边缘带（短边×25%），"
+                           "贴边拍摄才能让分镜机位落到场景图可见范围内",
+            })
+
+    _eye_warn("default（0° 蓝标）", ex, ez)
+    _eye_warn("opposite（180° 红标）", ox, oz)
+    for label, anchor in (("default", default), ("opposite", opposite)):
+        eye_y = float(anchor["eye"].get("y") or 0)
+        if not (1.4 <= eye_y <= 1.8):
+            diagnostics.append({
+                "code": "anchor_eye_height",
+                "severity": "warning",
+                "message": f"{label} 锚点眼高 {eye_y:.2f}m 建议落在站姿眼高 1.5~1.6m",
+            })
+    sep = math.hypot(ox - ex, oz - ez)
+    min_sep = max(2.0, diag * 0.4)
+    if sep < min_sep - 1e-6:
+        diagnostics.append({
+            "code": "anchors_too_close",
+            "severity": "warning",
+            "message": f"两锚点相距 {sep:.2f}m < max(2m, 对角线×40%)={min_sep:.2f}m——"
+                       "0° 与 180° 要看到屋子两端，两张参考图才有互补价值",
+        })
+    try:
+        relative = (float(_yaw_deg(opposite["eye"], opposite["target"]))
+                    - float(_yaw_deg(default["eye"], default["target"]))) % 360.0
+        if relative > 180.0:
+            relative -= 360.0
+        dyaw = abs(abs(relative) - 180.0)
+        if dyaw > 30.0:
+            diagnostics.append({
+                "code": "anchors_not_opposite",
+                "severity": "warning",
+                "message": f"opposite 朝向与 default 相对偏角 {dyaw:.0f}° 超过 ±30° 容差",
+            })
+    except (TypeError, ValueError):
+        pass
+    return diagnostics
+
+
+# ==================== 入口完整性（§2.5，纯几何 fail-open） ====================
+
+# 墙状块判定阈值：薄（min 边 ≤0.6m）而长（max 边 ≥1.5m）、高 ≥1.2m、贴包围盒边
+_WALL_HEIGHT_MIN = 1.2
+_WALL_THIN_MAX = 0.6
+_WALL_LONG_MIN = 1.5
+# 房间类判定需要的最少墙状块数（少于即视为室外/开放/车内，跳过审计）
+_ROOM_WALL_MIN_COUNT = 3
+# 地面缺口宽度（≥ 即入口候选）与门体块上限
+_ENTRANCE_GAP_MIN = 0.9
+_DOOR_BLOCK_MAX = 1.3
+_DOOR_NEIGHBOR_MIN = 1.5
+
+
+def _is_wall_like(box: Dict[str, float], bounds: Dict[str, float]) -> bool:
+    """墙状块：薄而长、高 ≥1.2m、贴包围盒某条边（边距 ≤ 薄边 2 倍）。"""
+    if box["h"] < _WALL_HEIGHT_MIN:
+        return False
+    span_x = box["max_x"] - box["min_x"]
+    span_z = box["max_z"] - box["min_z"]
+    thin = min(span_x, span_z)
+    long_ = max(span_x, span_z)
+    if thin > _WALL_THIN_MAX or long_ < _WALL_LONG_MIN:
+        return False
+    edge_tol = thin * 2.0 + 0.1
+    near_left = abs(box["min_x"] - bounds["min_x"]) <= edge_tol
+    near_right = abs(box["max_x"] - bounds["max_x"]) <= edge_tol
+    near_top = abs(box["min_z"] - bounds["min_z"]) <= edge_tol
+    near_bottom = abs(box["max_z"] - bounds["max_z"]) <= edge_tol
+    return bool(near_left or near_right or near_top or near_bottom)
+
+
+def _merge_intervals(intervals: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
+    if not intervals:
+        return []
+    ordered = sorted(intervals)
+    merged = [ordered[0]]
+    for start, end in ordered[1:]:
+        last_start, last_end = merged[-1]
+        if start <= last_end + 1e-9:
+            merged[-1] = (last_start, max(last_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _gap_in_covered(covered: List[Tuple[float, float]], low: float, high: float) -> Optional[Tuple[float, float]]:
+    """汇合覆盖后在 [low, high] 上找第一个 ≥0.9m 的地面缺口。"""
+    cursor = low
+    for start, end in covered:
+        if start - cursor >= _ENTRANCE_GAP_MIN:
+            return (cursor, start)
+        cursor = max(cursor, end)
+        if cursor >= high:
+            return None
+    if high - cursor >= _ENTRANCE_GAP_MIN:
+        return (cursor, high)
+    return None
+
+
+def audit_entrance(world_code: Any) -> List[Dict[str, Any]]:
+    """封闭房间必须留门洞（角色不能凭空进屋）；纯几何、无 IO、全 warning。
+
+    - 墙状块 <3 → 非房间类（室外/开放/车内/楼梯），跳过（空诊断）；
+    - 汇合每条包围盒边的地面覆盖区间（抬高的块 y>0.2 如门楣不计）：
+      ≥0.9m 缺口 → entrance_candidates（记录缺口区间供编辑器标注）；
+      无缺口但存在「短门块」（沿边长度 ≤1.3m 且两侧接 ≥1.5m 长墙段）→
+      视为门体，算有入口；
+    - 全封闭且无门体 → entrance_missing（warning，不阻断拆分）。
+    """
+    diagnostics: List[Dict[str, Any]] = []
+    text = normalize_three_scene_code(world_code)
+    if not text:
+        return diagnostics
+    bounds = world_bounds(text)
+    if not bounds:
+        return diagnostics
+    boxes = _stage_geometry_from_world(text)
+    walls = [b for b in boxes if _is_wall_like(b, bounds)]
+    if len(walls) < _ROOM_WALL_MIN_COUNT:
+        return diagnostics
+
+    edge_defs = (
+        ("min_x", lambda b: (b["min_z"], b["max_z"]), lambda b: (b["min_x"], b["max_x"]), "x-"),
+        ("max_x", lambda b: (b["min_z"], b["max_z"]), lambda b: (b["min_x"], b["max_x"]), "x+"),
+        ("min_z", lambda b: (b["min_x"], b["max_x"]), lambda b: (b["min_z"], b["max_z"]), "z-"),
+        ("max_z", lambda b: (b["min_x"], b["max_x"]), lambda b: (b["min_z"], b["max_z"]), "z+"),
+    )
+    candidates: List[Dict[str, Any]] = []
+    sealed_edges = 0
+    for edge_key, span_of, extent_of, edge_label in edge_defs:
+        edge_line = bounds[edge_key]
+        on_edge = [
+            b for b in boxes
+            if b["y"] <= 0.2  # 抬高的块（门楣等）不计地面覆盖
+            and (
+                abs(extent_of(b)[0] - edge_line) <= 0.1
+                or abs(extent_of(b)[1] - edge_line) <= 0.1
+            )
+        ]
+        covered = _merge_intervals([span_of(b) for b in on_edge])
+        low, high = span_of({"min_x": bounds["min_x"], "max_x": bounds["max_x"],
+                             "min_z": bounds["min_z"], "max_z": bounds["max_z"]})
+        gap = _gap_in_covered(covered, low, high)
+        if gap:
+            candidates.append({
+                "edge": edge_label,
+                "from": round(gap[0], 3),
+                "to": round(gap[1], 3),
+            })
+            continue
+        # 短门块：无缺口时看本边原始分段——一个长度 ≤1.3m 的块，两侧邻块
+        # （相接）长度 ≥1.5m → 视为门体（merge 后短段会被吞掉，必须用原始
+        # 分段判定）。
+        spans_raw = sorted(span_of(b) for b in on_edge)
+        door_found = False
+        for idx, (start, end) in enumerate(spans_raw):
+            if end - start > _DOOR_BLOCK_MAX:
+                continue
+            has_left = any(
+                prev[1] - prev[0] >= _DOOR_NEIGHBOR_MIN and abs(prev[1] - start) <= 0.1
+                for prev in spans_raw[:idx]
+            )
+            has_right = any(
+                nxt[1] - nxt[0] >= _DOOR_NEIGHBOR_MIN and abs(nxt[0] - end) <= 0.1
+                for nxt in spans_raw[idx + 1:]
+            )
+            if has_left and has_right:
+                candidates.append({
+                    "edge": edge_label,
+                    "from": round(start, 3),
+                    "to": round(end, 3),
+                    "door_block": True,
+                })
+                door_found = True
+                break
+        if door_found:
+            continue
+        sealed_edges += 1
+    if candidates:
+        diagnostics.append({
+            "code": "entrance_candidates",
+            "severity": "info",
+            "message": f"检测到 {len(candidates)} 个入口候选（地面缺口/门体），"
+                       "供场景编辑器标注入场动线",
+            "candidates": candidates,
+        })
+        return diagnostics
+    if sealed_edges >= 4:
+        diagnostics.append({
+            "code": "entrance_missing",
+            "severity": "warning",
+            "message": "封闭房间没有检测到入口——两段墙拼出 ≥0.8m 的地面缺口"
+                       "（或画门框体块），否则角色入场没有来处、机位截图看不出进门动线；"
+                       "可在场景 3D 编辑器补画",
+        })
+    return diagnostics
+
+
 __all__ = [
     "MAX_THREE_CODE_CHARS",
     "NUM_RE",
     "SCENE_START_MARKER",
+    "ANCHOR_NAMES",
+    "audit_anchor_constraints",
+    "audit_entrance",
     "audit_three_scene_code",
     "audit_three_scene_codes_for_shots",
+    "audit_world_code",
+    "append_anchor_lines",
     "build_three_code_preview",
+    "compose_chain",
+    "derive_opposite_anchor",
+    "extract_anchor_cameras",
     "extract_last_set_camera",
+    "format_set_anchor_line",
     "is_sequence_start_code",
     "normalize_entity_name",
     "normalize_three_scene_code",
+    "segment_start_of_chain",
+    "split_world_and_camera",
+    "world_bounds",
+    "world_of_sequence",
 ]

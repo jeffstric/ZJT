@@ -51,6 +51,10 @@ from services.storyboard_spatial.three_composition import (
     build_directive_for_scene,
     tan_h_from,
 )
+from services.storyboard_spatial.three_code import (
+    SCENE_START_MARKER,
+    compose_chain,
+)
 from services.storyboard_spatial.three_framing import (
     aspect_from_ratio,
     parse_three_code,
@@ -237,6 +241,80 @@ def _scene_has_three_scene_code(scene: Any) -> bool:
     if not isinstance(prompt, dict):
         return False
     return bool(str(prompt.get("three_scene_code") or "").strip())
+
+
+def _scene_prompt_location_id(scene: Any) -> Optional[int]:
+    prompt = _parse_json(_get_field(scene, "prompt_json"), {}) or {}
+    location = prompt.get("location") if isinstance(prompt.get("location"), dict) else {}
+    try:
+        raw = location.get("id")
+        return int(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _compose_location_chain_for_scene(
+    scene: Any,
+    prompt_json: Dict[str, Any],
+    scene_sort: float,
+    ordered_scenes: List[Any],
+) -> List[str]:
+    """本镜的「location 布景世界 ⊕ 段内增量链」合成链（生图构图投影）。
+
+    链口径与 spatial-previews 一致（location_3d_space_design.md §2.3/§8.2）：
+    从本镜向前回溯到段首——段首判定 = 代码显式 startScene（旧数据口径）或
+    prompt_json.location.id 变更（新拆分产物口径）；world 读
+    location.three_scene_code 作链头。旧数据（段首带 startScene）回溯到
+    startScene 为止，replay 端 reset 语义自动归一，行为与旧全链等价。
+    """
+    def _prompt_of(row: Any) -> Dict[str, Any]:
+        return _parse_json(_get_field(row, "prompt_json"), {}) or {}
+
+    def _code_of(row: Any) -> str:
+        return str(_prompt_of(row).get("three_scene_code") or "").strip()
+
+    location_id = prompt_json.get("location") if isinstance(prompt_json.get("location"), dict) else {}
+    try:
+        location_id = int((location_id or {}).get("id")) if (location_id or {}).get("id") is not None else None
+    except (TypeError, ValueError):
+        location_id = None
+
+    # 从本镜向前收集段内 codes（从近到远）
+    seg_codes_desc: List[str] = []
+    prev_location_id = location_id
+    for prior in sorted(
+        ordered_scenes, key=lambda s: float(_get_field(s, "sort_order") or 0), reverse=True
+    ):
+        if float(_get_field(prior, "sort_order") or 0) >= scene_sort:
+            continue
+        prior_code = _code_of(prior)
+        if not prior_code:
+            continue
+        if SCENE_START_MARKER in prior_code:
+            seg_codes_desc.append(prior_code)
+            break
+        prior_location_id = _scene_prompt_location_id(prior)
+        if (
+            location_id is not None
+            and prev_location_id is not None
+            and prior_location_id is not None
+            and prior_location_id != prev_location_id
+        ):
+            break
+        seg_codes_desc.append(prior_code)
+        if prior_location_id is not None:
+            prev_location_id = prior_location_id
+
+    seg_codes = list(reversed(seg_codes_desc))
+    world_code = ""
+    if location_id is not None and seg_codes and SCENE_START_MARKER not in seg_codes[0]:
+        try:
+            location_row = LocationModel.get_by_id(location_id)
+        except Exception:
+            logger.exception("location %s world load failed for scene chain", location_id)
+            location_row = None
+        world_code = str(getattr(location_row, "three_scene_code", None) or "").strip()
+    return compose_chain(world_code, seg_codes)
 
 
 def _parse_json(value: Any, default: Any = None) -> Any:
@@ -882,16 +960,9 @@ class StoryboardAgentCliService:
                 storyboard_id_int = int(_get_field(storyboard, "id") or 0)
                 scene_sort = float(_get_field(scene, "sort_order") or 0)
                 ordered = StoryboardSceneModel.list_by_storyboard(storyboard_id_int) or []
-                chain_codes = []
-                for prior in sorted(
-                    ordered, key=lambda s: float(_get_field(s, "sort_order") or 0)
-                ):
-                    if float(_get_field(prior, "sort_order") or 0) >= scene_sort:
-                        continue
-                    prior_prompt = _parse_json(_get_field(prior, "prompt_json"), {}) or {}
-                    prior_code = str(prior_prompt.get("three_scene_code") or "").strip()
-                    if prior_code:
-                        chain_codes.append(prior_code)
+                chain_codes = _compose_location_chain_for_scene(
+                    scene, prompt_json, scene_sort, ordered,
+                )
                 # 落库 setCamera 是机位唯一真源。取景守卫只在拆分落库前跑一次，
                 # 这里不再重摆机位——否则 3D 截图按落库机位渲染，文字指令却按
                 # 守卫后的机位投影，生图模型收到两个矛盾机位。

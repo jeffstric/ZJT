@@ -11055,6 +11055,86 @@ async def get_location_detail(
         )
 
 
+@app.get('/api/locations/{location_id}/spatial')
+async def get_location_spatial(
+    location_id: int,
+    auth_token: str = Header(None, alias="Authorization"),
+    user_id: int = Header(None, alias="X-User-Id")
+):
+    """场景 3D 空间读取（location_3d_space_design.md §4.1）。
+
+    返回场景布景世界 three_scene_code（分镜 3D = world ⊕ 段内增量链 ⊕
+    本镜 setCamera 的世界真源）与双锚点解析结果。场景无世界时 three_scene_code
+    返回空串（调用方按 location_world_missing 处理，不报错——功能未上线
+    无存量，不做历史数据回填）。
+    """
+    try:
+        user_id = _get_user_id_from_header(user_id)
+        location = await asyncio.wait_for(
+            asyncio.to_thread(LocationModel.get_by_id, location_id),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+        if not location:
+            return JSONResponse(
+                status_code=404,
+                content={'success': False, 'code': -1, 'message': '场景不存在', 'data': None}
+            )
+        await asyncio.wait_for(
+            asyncio.to_thread(_ensure_world_access, int(location.world_id), user_id, Action.VIEW),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+
+        def _build_payload():
+            from services.storyboard_spatial.three_code import (
+                audit_anchor_constraints,
+                audit_entrance,
+                extract_anchor_cameras,
+                normalize_three_scene_code,
+            )
+            world_code = normalize_three_scene_code(location.three_scene_code)
+            children = LocationModel.get_children(location_id)
+            diagnostics = audit_anchor_constraints(world_code) + audit_entrance(world_code)
+            return {
+                'success': True,
+                'location': {
+                    'id': location.id,
+                    'name': location.name,
+                    'parent_id': location.parent_id,
+                    'world_id': location.world_id,
+                },
+                'three_scene_code': world_code,
+                'three_scene_code_initial': normalize_three_scene_code(
+                    location.three_scene_code_initial),
+                'anchors': extract_anchor_cameras(world_code),
+                'reference_image': location.reference_image,
+                'reference_images': location.to_dict().get('reference_images') or [],
+                'reference_yaw': location.reference_yaw,
+                'children': [
+                    {
+                        'id': child.id,
+                        'name': child.name,
+                        'reference_image': child.reference_image,
+                    }
+                    for child in children
+                ],
+                'diagnostics': diagnostics,
+            }
+
+        payload = await asyncio.wait_for(
+            asyncio.to_thread(_build_payload),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+        return JSONResponse(status_code=200, content=payload)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to get location spatial {location_id}: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={'success': False, 'code': -1, 'message': str(e), 'data': None}
+        )
+
+
 @app.patch('/api/locations/{location_id}')
 async def patch_location_json(
     location_id: int,
@@ -11278,6 +11358,7 @@ async def update_location(
     name: Optional[str] = Form(None, description="场景名称"),
     parent_id: Optional[int] = Form(None, description="父场景ID"),
     description: Optional[str] = Form(None, description="场景描述"),
+    three_scene_code: Optional[str] = Form(None, description="3D 布景世界代码（场景 3D 编辑器保存）"),
     reference_image: Optional[UploadFile] = File(None, description="参考图"),
     reference_images_labels: Optional[str] = Form(None, description="多参考图标签，JSON数组"),
     reference_images_angles: Optional[str] = Form(None, description="多参考图角度，JSON数组"),
@@ -11287,11 +11368,15 @@ async def update_location(
     user_id: int = Header(None, alias="X-User-Id")
 ):
     """
-    更新场景信息
+    更新场景信息。three_scene_code 为场景 3D 编辑器的世界保存通道
+    （location_3d_space_design.md §4.2）：保存前校验双锚点约束/入口完整性/
+    叙事态残留（violation 只出 warning 不阻断）；reference_yaw 仅空时由
+    default 锚点写入（已有值不自动改——桶图以它为 0 号桶中心，锚点一改
+    已生成桶图全部错位）。
     """
     try:
         user_id = _get_user_id_from_header(user_id)
-        
+
         # 检查场景是否存在
         location = LocationModel.get_by_id(location_id)
         if not location:
@@ -11303,18 +11388,66 @@ async def update_location(
                     'data': None
                 }
             )
-        
+
         # 准备更新数据
         update_data = {}
-        
+        world_warnings: list = []
+        world_updated = False
+
         if name is not None and name.strip():
             update_data['name'] = name.strip()
-        
+
         if parent_id is not None:
             update_data['parent_id'] = parent_id
-        
+
         if description is not None:
             update_data['description'] = description.strip() if description else None
+
+        # 场景 3D 布景世界保存（§4.2）：校验全 warning 不阻断；锚点缺失时
+        # 自动补齐——opposite 恒可从包围盒推导，default 无来源时跳过并告警
+        if three_scene_code is not None:
+            from services.storyboard_spatial.three_code import (
+                append_anchor_lines,
+                audit_anchor_constraints,
+                audit_entrance,
+                audit_world_code,
+                extract_anchor_cameras,
+                extract_last_set_camera,
+                normalize_three_scene_code,
+            )
+            from services.storyboard_spatial.scene_plate_angle_service import camera_yaw_deg
+
+            world_code = normalize_three_scene_code(three_scene_code)
+            existing_anchors = extract_anchor_cameras(world_code)
+            # default 缺失时从世界现有 setCamera 反推（编辑器保存的世界可能
+            # 带机位行，§5.2「锚点缺失自动补齐」）；真无机位才跳过并告警。
+            # append_anchor_lines 幂等：已有 default/opposite 不重复追加。
+            default_from_code = extract_last_set_camera(world_code)
+            world_code = append_anchor_lines(world_code, default_from_code)
+            world_warnings.extend(audit_world_code(world_code))
+            if world_code:
+                world_warnings.extend(audit_anchor_constraints(world_code))
+                world_warnings.extend(audit_entrance(world_code))
+                if not extract_anchor_cameras(world_code).get('default'):
+                    world_warnings.append({
+                        "code": "anchor_default_missing",
+                        "severity": "warning",
+                        "message": "世界没有 default 锚点（无任何机位可反推），"
+                                   "场景库照片将无法与空间建立朝向基准",
+                    })
+            update_data['three_scene_code'] = world_code
+            # 初始副本仅首次写入（「返回初始」回退点；后续编辑不覆盖）
+            if world_code and not str(getattr(location, 'three_scene_code_initial', None) or '').strip():
+                update_data['three_scene_code_initial'] = world_code
+            # reference_yaw 仅空写入：default 锚点 yaw（与现状「首镜机位反推
+            # reference_yaw」对齐）；已有值不自动改
+            if world_code and location.reference_yaw is None:
+                default_anchor = extract_anchor_cameras(world_code).get('default')
+                if default_anchor:
+                    yaw = camera_yaw_deg(default_anchor["eye"], default_anchor["target"])
+                    if yaw is not None:
+                        update_data['reference_yaw'] = float(yaw)
+            world_updated = True
         
         # 验证图片文件大小
         is_valid, error_msg = await _validate_image_size(reference_image)
@@ -11431,14 +11564,20 @@ async def update_location(
         
         # 获取更新后的场景
         updated_location = LocationModel.get_by_id(location_id)
-        
+
+        response = {
+            'code': 0,
+            'message': '更新成功',
+            'data': updated_location.to_dict() if updated_location else None
+        }
+        if world_updated:
+            # 世界编辑保存：前端据此失效 previewCache 并提示过期截图
+            # （已落库 three_shot_ref_image 是旧世界像素，按需 refresh:true 重截）
+            response['world_updated'] = True
+            response['world_warnings'] = world_warnings
         return JSONResponse(
             status_code=200,
-            content={
-                'code': 0,
-                'message': '更新成功',
-                'data': updated_location.to_dict() if updated_location else None
-            }
+            content=response
         )
     except Exception as e:
         logger.error(f"Failed to update location: {e}")

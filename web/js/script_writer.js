@@ -4934,9 +4934,40 @@
             const parentLabel = resolveParentName(data) || '无';
             document.getElementById('view-loc-parent').textContent = parentLabel;
             document.getElementById('view-loc-description').textContent = data.description || '未设置';
-            
+
             const imageContainer = document.getElementById('view-loc-image-container');
             displayImage(imageContainer, data.reference_image);
+
+            // 「3D 空间」入口（location_3d_space_design.md §5.2）：布景世界存在
+            // location 数据库行上。场景文件数据不带 db id——按场景名反查 DB
+            // 行（uk_world_name 同名唯一）；查不到（未入库）时按钮不显示。
+            const threeDContainer = document.getElementById('view-loc-3d-container');
+            if (threeDContainer && typeof window.openLocationWorldEditor === 'function') {
+                threeDContainer.style.display = 'none';
+                const locName = String(data.name || fileName || '').trim();
+                (async () => {
+                    try {
+                        const resp = await fetch(
+                            `/api/locations?page=1&page_size=5&world_id=${WORLD_ID}&keyword=${encodeURIComponent(locName)}`,
+                            { headers: { 'Authorization': `Bearer ${AUTH_TOKEN}`, 'X-User-Id': String(USER_ID || '') } },
+                        );
+                        const result = await resp.json();
+                        const rows = ((result || {}).data || {}).data || [];
+                        const hit = rows.find(
+                            (row) => String((row || {}).name || '').trim() === locName,
+                        );
+                        if (hit && hit.id) {
+                            window.__viewLocationEditorContext = {
+                                locationId: Number(hit.id),
+                                locationName: locName,
+                            };
+                            threeDContainer.style.display = 'block';
+                        }
+                    } catch (error) {
+                        console.warn('3D 空间入口：场景反查失败（按钮保持隐藏）', error);
+                    }
+                })();
+            }
         }
 
         // ==================== 场景父级（仅顶级可选） ====================

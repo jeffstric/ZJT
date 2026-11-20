@@ -6,6 +6,16 @@
 >
 > **⚠️ 当前生效口径以 §0.6（v2，2026-11-19 第三轮）为准**：阈值 90°、每场景一张
 > （优先桶3 复用）、3D 鸟瞰图作生成参考。§1-8 的 30°/每桶一张/纯 t2i 为 v1 历史方案。
+>
+> **✅ 计划变更（已生效，2026-11-20 实施）**：180° 桶图机位已改用 location 的
+> opposite 锚点（0°/180° 双锚点，场景边缘拍摄点），与触发镜机位解耦——见
+> `location_3d_space_design.md` §2.4 / 决策点 #6。落地：
+> `scene_plate_angle_service.ensure_scene_plate_phase1` 在触发镜落在桶3
+> （180° 对面）且 location 世界带 opposite 锚点时，机位/方位清单直接从
+> `setAnchor('opposite', ...)` 推导（布景状态取 location 世界代码）；锚点
+> 缺失（存量 world 无 setAnchor）回退本节现行为（触发镜机位）。
+> 鸟瞰图另画 opposite 红标（`three_topview_capture.js`
+> `buildOppositeAnchorMarker`，只进离屏渲染 scene、不进 root/取景框）。
 
 ---
 
@@ -116,8 +126,11 @@ ensure/status 全链路在运行中的服务器上真机走通（14 镜、双场
    记录桶号」校验，改判 |Δ|≥DELTA_MIN + 任意桶图存在；图例文案改中性
    「同场景的空场景参考图」（桶图可能来自其他桶的触发镜视角）。
 3. **3D 俯视鸟瞰图作生成参考**：前端新 `three_topview_capture.js`——重放场景代码后
-   把相机放到包围盒正上方（`topViewCameraPose` 按水平对角线自适应高度，+Z 0.02m
-   防 lookAt 退化，浅底 1024×1024），渲染上传，随 ensure 请求带 `top_view_url`。
+   把相机放到**内容包围盒**正上方（`collectContentObjects` 剔除地面网格/名牌标签/
+   机位辅助后取景，`topViewCameraPose` 按最长边外扩 12% 铺满画幅；2026-11-19 修复：
+   旧对角线取景被 startScene 的 12m 网格撑大，6m 房间只占画幅约 1/3，生图模型
+   看不清。+Z 0.02m 防 lookAt 退化，浅底 1024×1024），渲染上传，随 ensure 请求带
+   `top_view_url`。
    服务端 `ensure_scene_plate_submit` 带鸟瞰时走 `edit_image`（prompt 头部加图例
    「图1是俯视布局示意图：只定墙/门/窗/固定陈设的空间位置关系，成图必须是平视
    机位照片级空场景」），无鸟瞰、edit 抛错（含 image_edit 槽位未配模型）或返回

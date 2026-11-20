@@ -8,6 +8,12 @@
 - 相关文档：
   - `docs/script/script_split_quality_spatial_dependency_design.md`（效果模式空间依赖调度）
   - `docs/script/script_split_quality_incremental_spatial_state_design.md`
+  - `docs/storyboard/location_3d_space_design.md`（**场景级 3D 空间，已实施
+    2026-11-20，空间真源已上提到场景级**：`location.three_scene_code` 持有
+    布景世界、分镜只留段内增量 + setCamera；本文档的渲染/机位/沙箱契约
+    原样复用，逐镜完整序列成为存量数据的回退态——本文档描述的「每镜
+    three_scene_code = 完整空间状态」口径对拆分链路（分解前的 LLM 原始链）
+    继续成立，落库后的数据形态以场景级方案 §2.3 合成语义为准）
 
 ## 1. 决策记录：空间表达载体改为 three.js 代码（用户指令）
 
@@ -79,10 +85,13 @@ three_scene_code 是故事板「3D」预览与视频工作流「导演台」节�
 产品层新增独立开关控制是否生成该数据（2026-10-26，用户决策：默认关闭、
 关闭时连预览入口一并隐藏；仅效果模式消费，速度/均衡模式天然无此产物）：
 
-- **入口**：故事板「生成分镜」弹窗内嵌效果模式卡片（「生成3D空间」，勾选即选中
-  效果模式；社区版随卡片锁定禁用）与视频工作流剧本节点配置（分镜拆分模式旁，
-  存 `node.data.enableDirectorStage`）。
-- **后端链路**：两个入口透传 `enable_director_stage` → `create_split_task`
+- **入口**（三个，最终都汇入 `create_split_task` 的 `request_config` 归一化）：
+  故事板「生成分镜」弹窗内嵌效果模式卡片（「生成3D空间」，勾选即选中
+  效果模式；社区版随卡片锁定禁用）、视频工作流剧本节点配置（分镜拆分模式旁，
+  存 `node.data.enableDirectorStage`）、agent/CLI 拆分命令（split-from-script
+  请求直接带 `enable_director_stage` 与 `sequence_mode`；2026-11-17 `2c828cb3`
+  修复透传缺口——此前 agent/CLI 拆分永远拿不到 3D 产物）。
+- **后端链路**：三个入口透传 `enable_director_stage` → `create_split_task`
   的 `request_config`（`_normalize_request_config` 归一为 bool，缺省取
   `ScriptSplitConstants.ENABLE_DIRECTOR_STAGE_DEFAULT=False`，避免 active_key
   漂移）→ `_build_segment_context` 下发 `enable_three_scene_code=False`（同时
@@ -183,6 +192,17 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   同时认代码与存量 spatial_layout）。
 - LLM 偶发引用未创建实体（如 moveProp 引用没有 makeProp 过的道具），重放
   按契约报错收集（预览诊断/导演台 console.warn），不中断后续镜头。
+
+### 8.1 遗留清单（2026-11-19 汇总）
+
+接力时优先翻这里，避免散落各期实验记录：
+
+- **前后→左右（叙事顺序，E2 待落地）**：生图宫格 vs 单镜实验（§13.1）的遗留项；
+- **520 类 3D 缺摆人**：该类素材 3D 空间里角色缺摆（隐式创建的极端形态）；
+- **服装 makeProp**：服装尚不能以道具形式摆进 3D 空间；
+- **同脸两人**：同脸角色的区分未处理；
+- **存量测试待同步**：projection / 首帧宫格基线失败（见 §16.4），随本体系
+  后续重构处理。
 
 ## 9. 机位编辑（第三期，2026-10-16）
 
@@ -290,6 +310,15 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
   归一化（面向 +Z、1.75m、脚底贴地、水平居中）→ 上臂从 T-pose 旋成
   垂臂微外张（与导演台同一目标向量 `(0,-1,±0.07)`）→ 头顶 label。
   蹲姿弯膝后，蒙皮包围盒仍是站姿盒子，不能用来贴地。站姿脚骨离地的高度就是鞋底厚度，蹲姿把脚骨降回同一高度，鞋底回到 y=0。
+- **换 pose 必须重建**（2026-11-18 `760ea421`，`rebuildActorOnBendChange`）：
+  GLB 人偶的蹲/坐骨骼只在创建时烘入，`moveActor` 只改站位与朝向，对 GLB
+  骨骼是 no-op——增量镜把站姿角色改蹲姿，人偶仍站立（程序化回退人偶靠
+  scale 近似已生效，无此问题）。`moveActor` 检测到 bend 变化即销毁并按新
+  pose 重建该人偶：保留位置/朝向/色号，更新 `ctx.actors[name]` 引用，
+  dispose 契约同上（只回收独立材质，不碰共享 geometry）。重放结束
+  `placeHeldProps` 按最新引用统一放掌心，手持道具自动跟随重建。画中画与
+  机位截图走同一沙箱重放，重建自动同步；生图截图 `refresh:true` 时按重建
+  后的人偶重截。
 - **回退**：模板未就绪/构建失败回退原程序化人偶（`buildMannequin`），
   预览不阻塞。
 - **dispose 契约**：克隆实例共享模板 geometry（整棵子树打
@@ -456,7 +485,8 @@ LLM 直出的 `three_scene_code` 会把两个角色站位写到几乎重合（st
 
 **生图模式**（`storyboard_agent_cli_service._process_one_image_batch_job`）：
 
-- quality 首帧批任务**按批分流**（2026-11-19 起定稿；当天之前的按镜分流形态见 §13.6）：
+- quality 首帧批任务**按批分流**（2026-11-19 定稿；建议先读 §13.6 了解整批分流
+  的来由——同日早间的按镜分流中间形态存在双路竞态事故，已由本开关根治）：
   批内存在 `three_scene_code` 镜（`_collect_three_scene_ids` 非空）→ **整批单镜直出，
   宫格路径整体退出**——不调用 `grid_service.process_job`，全部场景走单镜循环
   （3D 镜带 3D 截图参考，无 3D 镜挂前一镜依赖、用前一镜成图作参考）；整批无 3D →
@@ -670,8 +700,10 @@ JSON/LLM 异常 fail-open、无候选不调 LLM、提示词规则静态防漂移
   （近景 2.2m 钳制用真机 463 数据、中景 4.0m 钳制），25/25 过；
 - `tests/llm/test_desc_side_reconciler.py`：tan_h 新语义断言同步（远景 14.6m
   埃文视觉居中、颜色行 fixture 改 16:9 tan_h 适配竖屏出画、tail 文案）；
-- 存量豁免：`test_storyboard_spatial_projection.py` 2 例、grid service 12 例
-  为改动前基线失败（stash 对比一致），随本体系后续重构处理。
+- 存量豁免（2026-11-19 复核）：`test_storyboard_spatial_projection.py` 3 例
+  （均 `LicenseAccessDenied`，无许可证环境的预存行为，见 §7）、首帧宫格
+  grid service 12 例，为改动前基线失败（stash 对比一致），随本体系后续
+  重构处理。
 
 ### 16.5 落库机位是唯一真源（2026-11-17）
 

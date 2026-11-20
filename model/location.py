@@ -24,6 +24,8 @@ class Location:
         self.material_caption = kwargs.get('material_caption')
         self.description = kwargs.get('description')
         self.plot_role = kwargs.get('plot_role')
+        self.three_scene_code = kwargs.get('three_scene_code')
+        self.three_scene_code_initial = kwargs.get('three_scene_code_initial')
         self.user_id = kwargs.get('user_id')
         self.create_time = kwargs.get('create_time')
         self.update_time = kwargs.get('update_time')
@@ -48,6 +50,8 @@ class Location:
             'material_caption': self.material_caption,
             'description': self.description,
             'plot_role': self.plot_role,
+            'three_scene_code': self.three_scene_code,
+            'three_scene_code_initial': self.three_scene_code_initial,
             'user_id': self.user_id,
             'create_time': self.create_time.isoformat() if self.create_time else None,
             'update_time': self.update_time.isoformat() if self.update_time else None
@@ -398,7 +402,8 @@ class LocationModel:
         Args:
             record_id: Record ID
             **kwargs: Fields to update (world_id, name, parent_id, reference_image, reference_images,
-                      reference_yaw, material_caption, description, plot_role)
+                      reference_yaw, material_caption, description, plot_role,
+                      three_scene_code, three_scene_code_initial)
 
         Returns:
             Number of affected rows
@@ -406,6 +411,7 @@ class LocationModel:
         allowed_fields = [
             'world_id', 'name', 'parent_id', 'reference_image', 'reference_images',
             'reference_yaw', 'material_caption', 'description', 'plot_role',
+            'three_scene_code', 'three_scene_code_initial',
         ]
         
         update_fields = []
@@ -563,6 +569,8 @@ CREATE TABLE IF NOT EXISTS `location` (
   `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   `reference_images` text COLLATE utf8mb4_unicode_ci COMMENT 'Multiple reference images JSON array',
+  `three_scene_code` text COLLATE utf8mb4_unicode_ci COMMENT '3D 布景世界代码：该场景的静态布景（体块/道具，不含演员站位），分镜 3D 读取此世界叠加段内增量与各自 setCamera',
+  `three_scene_code_initial` text COLLATE utf8mb4_unicode_ci COMMENT '3D 世界初始副本：首次写入 three_scene_code 时保存，场景 3D 编辑器「返回初始」用，不随后续编辑更新',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_world_name` (`world_id`,`name`),
   KEY `idx_world_id` (`world_id`),

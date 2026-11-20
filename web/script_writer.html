@@ -717,6 +717,10 @@
                             <label class="form-label"><span data-i18n="label_reference_image">参考图片</span></label>
                             <div class="view-image-container" id="view-loc-image-container"></div>
                         </div>
+                        <div class="form-group full-width" id="view-loc-3d-container" style="display: none;">
+                            <button type="button" class="btn btn-secondary" id="view-loc-3d-btn"
+                                onclick="openLocationWorldEditor(window.__viewLocationEditorContext)">🌍 3D 空间</button>
+                        </div>
                     </div>
                 </div>
 
@@ -1733,6 +1737,7 @@
     <script src="/js/asset_library.js?v=__VERSION__"></script>
     <script src="/js/script_writer.js?v=__VERSION__"></script>
     <script src="/js/script_writer_library.js?v=__VERSION__"></script>
+    <script src="/js/storyboard/location_world_editor.js?v=__VERSION__"></script>
     <!-- 导入剧本弹窗 -->
     <div id="import-script-modal" class="modal">
         <div class="modal-overlay" onclick="closeImportScriptModal()"></div>

@@ -2205,6 +2205,12 @@ async def step_publish(task: ScriptSplitTask) -> None:
         pending_character_variants=collect_pending_variant_map(final_result),
         video_gen_mode=str(cfg.get("video_gen_mode") or ""),
         max_shot_duration=cfg.get("max_shot_duration") or cfg.get("max_group_duration"),
+        # 场景世界分解（location_3d_space_design.md §8.1）：守卫/审计/回看/
+        # 校对已全部完成（段生成阶段），此处最后做「布景上提 location、
+        # 分镜只留段内增量 + setCamera」。分解含同步 DB 读写，随本调用
+        # 落在 to_thread 线程中，不阻塞事件循环。「生成 3D 导演台」关闭时
+        # 无 three_scene_code 产物，天然不分解。
+        decompose_locations=_director_stage_enabled(cfg),
     )
 
     # 3. 幂等创建分镜（带 script_split_task_id + source_shot_key）

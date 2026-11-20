@@ -615,6 +615,9 @@ function createReplayContext(THREE, aspect) {
         actorPoses: {},
         props: {},
         stage: {},
+        // 双锚点机位（location 布景世界的系统 setAnchor 行，location_3d_space_design.md
+        // §2.4）：只记录参数不进渲染相机——鸟瞰红标/预览 gizmo/桶图机位消费
+        anchors: {},        // {default: {eye,target,fov}, opposite: {...}}
         shotCamera: new THREE.PerspectiveCamera(50, ar, 0.05, 200),
         cameraInfo: null,       // setCamera 记录 {eye, target, fov}
         sceneLabel: '',
@@ -667,11 +670,24 @@ function createReplayContext(THREE, aspect) {
             for (const key of Object.keys(ctx.actorPoses)) delete ctx.actorPoses[key];
             for (const key of Object.keys(ctx.props)) delete ctx.props[key];
             for (const key of Object.keys(ctx.stage)) delete ctx.stage[key];
+            for (const key of Object.keys(ctx.anchors)) delete ctx.anchors[key];
             ctx.sceneLabel = String(label || '');
             ctx.actorColorIndex = 0;
             ctx.propShapeNotes.length = 0;
             const grid = new THREE.GridHelper(12, 24, 0xcbd5e1, 0xe5eaf1);
             ctx.root.add(grid);
+        },
+        // 双锚点机位（场景图拍摄点，§2.4）：只记进 ctx.anchors，不影响渲染
+        // 相机（与 setCamera 严格区分）。LLM 契约不输出 setAnchor，系统在
+        // 布景世界上提时追加（0° default 蓝 / 180° opposite 红）。
+        setAnchor(name, ex, ey, ez, tx, ty, tz, fov = 45) {
+            const key = String(name || '').trim();
+            if (!key) return;
+            ctx.anchors[key] = {
+                eye: { x: Number(ex), y: Number(ey), z: Number(ez) },
+                target: { x: Number(tx), y: Number(ty), z: Number(tz) },
+                fov: Number(fov) || 45,
+            };
         },
         makeStage(name, width = 2, depth = 2, x = 0, z = 0, options = {}) {
             const h = Number(options.h != null ? options.h : 1);
@@ -830,14 +846,14 @@ function runThreeCode(THREE, ctx, helpers, code, shotLabel) {
         const runner = new Function(
             'THREE', 'scene', 'camera', 'actors', 'props', 'stage',
             'startScene', 'makeStage', 'makeActor', 'makeProp',
-            'moveActor', 'moveProp', 'setCamera',
+            'moveActor', 'moveProp', 'setCamera', 'setAnchor',
             `"use strict";\n${code}`,
         );
         runner(
             THREE, ctx.root, ctx.shotCamera,
             ctx.actors, ctx.props, ctx.stage,
             helpers.startScene, helpers.makeStage, helpers.makeActor, helpers.makeProp,
-            helpers.moveActor, helpers.moveProp, helpers.setCamera,
+            helpers.moveActor, helpers.moveProp, helpers.setCamera, helpers.setAnchor,
         );
     } catch (error) {
         ctx.replayErrors.push({
@@ -1075,8 +1091,45 @@ function liftHandheldProps(ctx) {
  * 从当前镜往前找最近的序列起点（startScene），顺序重放到当前镜。
  * 存量 JSON 镜头（无代码）是链边界：从边界后第一镜开始重放。
  * 返回 {ctx, chainStart, chainLength}。
+ *
+ * 场景级 3D 空间合成（location_3d_space_design.md §2.3/§5.1）：本镜载荷
+ * 带 world_code 时走「world ⊕ 段内增量链」合成——world 按 location.id
+ * 缓存一次（重放布景代码的最重部分），切镜从缓存模板克隆布景（不重新
+ * 执行代码、共享 geometry/material），再重放段首..本镜的增量链，最后
+ * 应用本镜 setCamera。段起点按后端 is_segment_start（location 变更 ∪
+ * startScene 同口径）；旧数据（完整序列）走原路径零回归。
  */
 export function replayToIndex(THREE, previews, index) {
+    const preview = previews[index];
+    const composedWorld = (
+        isCodePreview(preview)
+        && typeof preview.three_scene.world_code === 'string'
+    ) ? preview.three_scene.world_code.trim() : '';
+    if (composedWorld) {
+        // 新拆分产物：段内增量链从段首开始（后端 is_segment_start 已判定
+        // location 变更 ∪ startScene 同口径）。形态边界防御：前一镜是
+        // legacy 完整序列（无 world_code 字段）时不并入本段——混合形态下
+        // legacy 镜没有 is_segment_start 字段，会漏判导致跨形态重放。
+        let start = index;
+        while (start > 0) {
+            const prev = previews[start - 1];
+            if (!isCodePreview(prev)) break;
+            if (prev.three_scene.is_segment_start) { start--; break; }
+            if (typeof prev.three_scene.world_code !== 'string') break;
+            start--;
+        }
+        const { ctx, helpers } = cloneWorldForShot(
+            THREE, composedWorld, preview.three_scene.location_id,
+        );
+        let chainLength = 0;
+        for (let j = start; j <= index; j++) {
+            if (!isCodePreview(previews[j])) continue;
+            runThreeCode(THREE, ctx, helpers, previews[j].three_scene.code, previews[j].title || `#${j + 1}`);
+            chainLength++;
+        }
+        finishReplay(ctx);
+        return { ctx, chainStart: start, chainLength };
+    }
     let i = index;
     while (
         i >= 0
@@ -1093,13 +1146,19 @@ export function replayToIndex(THREE, previews, index) {
         runThreeCode(THREE, ctx, helpers, previews[j].three_scene.code, previews[j].title || `#${j + 1}`);
         chainLength++;
     }
+    finishReplay(ctx);
+    return { ctx, chainStart: start, chainLength };
+}
+
+/** 机位兜底与手持道具摆放的公共收尾（legacy 与 compose 两路径共用）。 */
+function finishReplay(ctx) {
     liftHandheldProps(ctx);
     placeHeldProps(ctx);
     aimHeldProps(ctx);
     // 代码直接操作 camera.position/lookAt（未走 setCamera）时机位兜底：
     // 用相机朝向前方固定距离点作为 target，供机位视锥展示。
     if (!ctx.cameraInfo) {
-        const forward = new THREE.Vector3();
+        const forward = new ctx.THREE.Vector3();
         ctx.shotCamera.getWorldDirection(forward);
         const eye = ctx.shotCamera.position;
         const target = eye.clone().addScaledVector(forward, 2.5);
@@ -1109,7 +1168,78 @@ export function replayToIndex(THREE, previews, index) {
             fov: ctx.shotCamera.fov,
         };
     }
-    return { ctx, chainStart: start, chainLength };
+}
+
+// ============ 场景级世界缓存（location → 布景重放模板） ============
+
+// location.id → { ctx: 模板重放会话, worldCode }。世界布景代码（体块/道具
+// 构建，最重部分）每 location 只重放一次；切镜从模板克隆布景（共享
+// geometry/material，不重新执行代码），远比重建世界便宜。世界编辑保存后
+// 用 invalidateWorldReplayCache 失效。
+const worldReplayCache = new Map();
+
+/** 世界编辑保存/锚点拖改后失效本会话布景缓存（下次重放重新执行世界代码）。 */
+export function invalidateWorldReplayCache(locationId) {
+    if (locationId == null) worldReplayCache.clear();
+    else worldReplayCache.delete(String(locationId));
+}
+
+function getWorldTemplateCtx(THREE, worldCode, locationId) {
+    const key = String(locationId == null ? '_anon' : locationId);
+    const cached = worldReplayCache.get(key);
+    if (cached && cached.worldCode === worldCode) return cached.ctx;
+    const { ctx, helpers } = createReplayContext(THREE, previewAspect());
+    runThreeCode(THREE, ctx, helpers, worldCode, 'world');
+    if (worldReplayCache.size > 8) {
+        // 简单上限：超限时整体清空（场景级会话数量有限，整清成本可控）
+        worldReplayCache.clear();
+    }
+    worldReplayCache.set(key, { ctx, worldCode });
+    return ctx;
+}
+
+/** 独立重放一段世界代码（场景 3D 编辑器用）：新会话执行，返回 {ctx, helpers}。
+ * 世界编辑的代码真源在编辑器侧，不走分镜预览缓存。 */
+export function replayWorldCode(THREE, worldCode) {
+    const { ctx, helpers } = createReplayContext(THREE, previewAspect());
+    runThreeCode(THREE, ctx, helpers, worldCode, 'world');
+    return { ctx, helpers };
+}
+
+/**
+ * 从缓存的布景模板克隆出一个本镜会话：布景对象（体块/道具/网格/双锚点
+ * 记录）全部来自模板，段内增量（makeActor/moveActor/moveProp）在克隆体
+ * 上重放，不污染缓存模板。克隆共享 geometry/material（three.js clone 不
+ * 复制几何体），克隆对象打 isWorldClone 标记——销毁时跳过 geometry/
+ * material 的 dispose（模板还要复用）。
+ */
+function cloneWorldForShot(THREE, worldCode, locationId) {
+    const templateCtx = getWorldTemplateCtx(THREE, worldCode, locationId);
+    const fresh = createReplayContext(THREE, previewAspect());
+    const ctx = fresh.ctx;
+    ctx.sceneLabel = templateCtx.sceneLabel;
+    const templateChildren = templateCtx.root.children;
+    const cloneByIndex = new Map();
+    for (let i = 0; i < templateChildren.length; i++) {
+        const child = templateChildren[i].clone(true);
+        child.traverse((node) => {
+            node.userData = { ...(node.userData || {}), isWorldClone: true };
+        });
+        ctx.root.add(child);
+        cloneByIndex.set(i, child);
+    }
+    const registerClones = (sourceTable, targetTable) => {
+        for (const [key, obj] of Object.entries(sourceTable || {})) {
+            const idx = templateChildren.indexOf(obj);
+            const clone = idx >= 0 ? cloneByIndex.get(idx) : null;
+            if (clone) targetTable[key] = clone;
+        }
+    };
+    registerClones(templateCtx.stage, ctx.stage);
+    registerClones(templateCtx.props, ctx.props);
+    Object.assign(ctx.anchors, templateCtx.anchors || {});
+    ctx.propShapeNotes.push(...templateCtx.propShapeNotes);
+    return { ctx, helpers: fresh.helpers };
 }
 
 /**
@@ -1274,6 +1404,42 @@ function makeCameraGizmo(THREE, camera) {
         target: mappedTarget,
         fov: camera.fov_deg || 50,
     }, previewAspect());
+}
+
+/** 双锚点机位 gizmo（§2.4：0° default 蓝 / 180° opposite 红，场景图拍摄点）。
+ * 只读展示（编辑在场景 3D 编辑器）；打 isCameraGizmo 标记不进 PiP 画面。 */
+export function makeAnchorGizmo(THREE, name, anchorInfo) {
+    if (!anchorInfo || !anchorInfo.eye || !anchorInfo.target) return null;
+    const isDefault = name === 'default';
+    const color = isDefault ? 0x3b82f6 : 0xef4444;      // 蓝 0° / 红 180°
+    const group = new THREE.Group();
+    group.userData.isCameraGizmo = true;
+    const eye = new THREE.Vector3(anchorInfo.eye.x, anchorInfo.eye.y, anchorInfo.eye.z);
+    const target = new THREE.Vector3(anchorInfo.target.x, anchorInfo.target.y, anchorInfo.target.z);
+    // 地面圆片（eye 正下方投影）+ 站姿点到视线 target 的朝向短线
+    const disc = new THREE.Mesh(
+        new THREE.CircleGeometry(0.22, 20),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45, side: THREE.DoubleSide }),
+    );
+    disc.rotation.x = -Math.PI / 2;
+    disc.position.set(eye.x, 0.015, eye.z);
+    group.add(disc);
+    const line = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([eye, target]),
+        new THREE.LineDashedMaterial({ color, transparent: true, opacity: 0.75, dashSize: 0.12, gapSize: 0.08 }),
+    );
+    line.computeLineDistances();
+    group.add(line);
+    const pin = new THREE.Mesh(
+        new THREE.SphereGeometry(0.09, 12, 10),
+        new THREE.MeshLambertMaterial({ color }),
+    );
+    pin.position.copy(eye);
+    group.add(pin);
+    const label = makeLabel(THREE, isDefault ? '0°(场景照片)' : '180°(桶图)');
+    label.position.set(eye.x, eye.y + 0.35, eye.z);
+    group.add(label);
+    return group;
 }
 
 /** 按后端 three_scene JSON 构建 three.js 场景内容（不含灯光与观察相机）。 */
@@ -2177,6 +2343,10 @@ class Spatial3dSession {
             // 跳过 geometry 与 map 的销毁，只 dispose 每偶独立克隆的材质。
             // 程序化人偶几何体/贴图每偶独立，照常 dispose。
             const isGlbMannequin = node.userData && node.userData.isGlbMannequin;
+            // 场景级布景克隆（isWorldClone）：geometry/material 全部与
+            // location 世界模板共享，只 remove 不 dispose（模板复用中）
+            const isWorldClone = node.userData && node.userData.isWorldClone;
+            if (isWorldClone) return;
             if (node.geometry && !isGlbMannequin) node.geometry.dispose();
             const materials = Array.isArray(node.material) ? node.material : [node.material];
             for (const material of materials) {
@@ -2211,6 +2381,8 @@ class Spatial3dSession {
         let chainLength = 1;
         if (isCodePreview(preview)) {
             // three.js 代码方案：重放序列内 startScene → 本镜的代码链
+            // （新拆分产物带 world_code 时 replayToIndex 内部走
+            // 「location 世界 ⊕ 段内增量链」合成，worldGroup 从缓存克隆）
             const replay = replayToIndex(this.THREE, this.previews, this.index);
             replayCtx = replay.ctx;
             chainStart = replay.chainStart;
@@ -2221,6 +2393,12 @@ class Spatial3dSession {
             this.shotCamera = replayCtx.shotCamera;
             this.shotCameraInfo = normalizeCamera(replayCtx.cameraInfo);
             this.gizmoGroup = makeCameraGizmoFromInfo(this.THREE, this.shotCameraInfo, previewAspect());
+            // 双锚点机位标记（§5.1 只读展示：场景库照片/桶图的拍摄点）
+            const anchors = replayCtx.anchors || {};
+            for (const name of ['default', 'opposite']) {
+                const gizmo = makeAnchorGizmo(this.THREE, name, anchors[name]);
+                if (gizmo) this.gizmoGroup.add(gizmo);
+            }
             this.worldGroup.add(this.gizmoGroup);
         } else {
             this.worldGroup = buildWorldGroup(this.THREE, preview.three_scene);
