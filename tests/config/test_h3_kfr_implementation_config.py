@@ -21,6 +21,7 @@ from config.unified_config import (
 KFR_IMPL = DriverImplementation.MINIMAX_H3_KEYFRAME_REF_RUNNINGHUB_V1
 RH_REF_IMPL = DriverImplementation.MINIMAX_H3_REFERENCE_RUNNINGHUB_V1
 AUTODL_REF_IMPL = DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_V1
+XIANGONGYUN_REF_IMPL = DriverImplementation.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1
 
 
 class TestH3KeyframeRefAsImplementation(unittest.TestCase):
@@ -39,19 +40,21 @@ class TestH3KeyframeRefAsImplementation(unittest.TestCase):
         config = UnifiedConfigRegistry.get_by_id(TaskTypeId.MINIMAX_H3_REFERENCE_TO_VIDEO)
         self.assertEqual(
             config.implementations,
-            [KFR_IMPL, RH_REF_IMPL, AUTODL_REF_IMPL],
+            [KFR_IMPL, RH_REF_IMPL, AUTODL_REF_IMPL, XIANGONGYUN_REF_IMPL],
         )
         # 任务默认实现方仍是 RunningHub 参考生（未点名时的兜底）
         self.assertEqual(config.implementation, RH_REF_IMPL)
 
     def test_keyframe_ref_implementation_sorts_before_reference_impls(self):
-        """KFR sort=5204 排在 RH 参考生（5205）/ AutoDL 参考生（5208）之前"""
+        """KFR sort=5204 排在 RH 参考生（5205）/ AutoDL 参考生（5208）/ 仙宫云（5209）之前"""
         registry = UnifiedConfigRegistry
         kfr = registry.get_implementation(KFR_IMPL)
         rh = registry.get_implementation(RH_REF_IMPL)
         autodl = registry.get_implementation(AUTODL_REF_IMPL)
+        xiangongyun = registry.get_implementation(XIANGONGYUN_REF_IMPL)
         self.assertLess(kfr.sort_order, rh.sort_order)
         self.assertLess(rh.sort_order, autodl.sort_order)
+        self.assertLess(autodl.sort_order, xiangongyun.sort_order)
 
     def test_keyframe_ref_display_name_distinguished(self):
         """KFR 显示名带「首帧参考」，不再与普通 RunningHub 参考生同名"""
