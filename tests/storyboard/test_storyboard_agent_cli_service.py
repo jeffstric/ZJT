@@ -701,8 +701,11 @@ def test_generate_image_auto_uses_scene_references_for_image_edit(patched_storyb
     method, kwargs = patched_storyboard_cli.submitter.calls[0]
     assert result["project_ids"] == [702]
     assert method == "image_edit"
+    assert "图片风格：cinematic noir\n构图倾向：rule of thirds" in kwargs["prompt"]
+    # 风格行之后统一追加单幅画面守卫（远程 append_single_frame_guard，幂等）
     assert kwargs["prompt"].endswith(
-        "图片风格：cinematic noir\n构图倾向：rule of thirds"
+        "画面要求：单幅静止画面，只呈现一个定格瞬间的完整构图；"
+        "禁止宫格、多格拼图、分屏、对比图、连环画式多个画面。"
     )
     assert "https://cdn.test/umbrella.png" in kwargs["image_url"]
     assert "https://cdn.test/alley.png" in kwargs["image_url"]
