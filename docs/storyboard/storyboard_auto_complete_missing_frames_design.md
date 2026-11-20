@@ -232,6 +232,24 @@ pollImageBatchStatus(batchId, {
 - `failed`：清除恢复记录；所有仍无图场景恢复为可补全状态。
 - 终态后不自动创建下一轮补全任务。
 
+### 9.6 调度器登录轮换兜底（2026-11-20）
+
+登录会 `delete_by_user_id` 全量轮换 `user_tokens`，批次 job 快照的 `auth_token`
+可能在批次执行中途被删除（真机 2026-11-20 故事板15 分镜10/11：批次 09:30:53
+创建，09:31:16 用户重新登录，调度器 09:31:17 起提交尾镜被 ai_tools 鉴权 401
+「登录已过期」终态失败，前端显示「生成失败」且无自动恢复）。调度器兜底两条：
+
+1. **提交前重解析 token**：`_resolve_batch_submit_auth_token(job)` 以
+   `job.user_id`（创建请求鉴权解析，可信）为准——快照 token 仍有效则原样使用；
+   失效则取该用户当前最新有效 token（`UserTokensModel.get_latest_valid_token`，
+   等价用户重新登录后的身份，继续执行用户亲自发起的批次）；用户无任何有效
+   token（如重置密码后未再登录）时保持快照走原 401 失败路径，不越权。
+   图片链主循环/宫格降级/balanced 降级 t2i 与视频链统一走此解析。
+2. **存量失败复活**：`_revive_login_expired_failed_items` 把 `error_message`
+   含「登录已过期」的 FAILED item 复活为 PENDING，`extra_json` 一次性标记
+   `login_token_recovered_once` 防复活循环；依赖链级联失败（dependency_failed）
+   不在匹配范围，保持终态。
+
 ## 10. SessionStorage 设计
 
 沿用 storyboard 级 key：
@@ -283,6 +301,7 @@ storyboard_auto_missing_images_{storyboardId}
 | 恢复的 batch 返回 404 | 清除失效缓存，恢复当前缺图按钮状态 |
 | 分镜在批次运行时被删除 | 依赖后端已有 `scene_deleted` 收敛机制；前端忽略已不存在的 scene_id |
 | 批次运行时新增缺图分镜 | 不加入当前批次；当前批次终结后计入“待生成”数量 |
+| 批次执行中用户重新登录（token 轮换） | 调度器按 `job.user_id` 重解析当前有效 token 继续提交（§9.6）；存量「登录已过期」失败镜复活一次 |
 | 切换时间轴/网格视图 | 保留同一个内存批次状态，新视图立即渲染一致状态 |
 | 算力不足 | 展示后端错误，失败分镜保留“生成失败/待生成”，不自动重试 |
 

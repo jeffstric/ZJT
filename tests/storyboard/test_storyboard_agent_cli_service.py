@@ -353,6 +353,16 @@ def patched_storyboard_cli(monkeypatch):
         "UserPreferencesModel",
         SimpleNamespace(get=lambda *args: None, upsert=lambda *args: 1),
     )
+    # 批次调度提交前会按 job.user_id 校验/重解析 token（登录轮换兜底），
+    # fixture 约定快照 token 恒有效（user 7），避免现有用例连真实库语义漂移。
+    monkeypatch.setattr(
+        svc,
+        "UserTokensModel",
+        SimpleNamespace(
+            get_user_id_by_token=lambda token: 7 if token == "token" else None,
+            get_latest_valid_token=lambda user_id: "token" if int(user_id) == 7 else None,
+        ),
+    )
     monkeypatch.setattr(
         svc,
         "_build_cli_generation_snapshots",
@@ -3070,3 +3080,207 @@ def test_generate_video_multi_reference_falls_back_to_text_when_no_images(
     assert patched_storyboard_cli.submitter.calls[-1][0] == "text_to_video"
     prompt = patched_storyboard_cli.submitter.calls[-1][1]["prompt"]
     assert "图片风格：cinematic noir" in prompt
+
+
+# ---------------------------------------------------------------------------
+# 登录轮换兜底：调度器提交前重解析有效 token + 存量「登录已过期」item 复活
+# （真机 2026-11-20 故事板15 分镜10/11：批次执行中途用户重新登录，
+# AuthService.login delete_by_user_id 全量轮换 token，job 快照 token 失效，
+# 尾镜提交被 ai_tools 鉴权 401「登录已过期」终态失败。）
+# ---------------------------------------------------------------------------
+
+def _install_login_token_model(module, monkeypatch, *, snapshot_owner, latest_token):
+    calls = {"get_user_id_by_token": [], "get_latest_valid_token": []}
+
+    class FakeUserTokensModel:
+        @staticmethod
+        def get_user_id_by_token(token):
+            calls["get_user_id_by_token"].append(token)
+            return snapshot_owner
+
+        @staticmethod
+        def get_latest_valid_token(user_id):
+            calls["get_latest_valid_token"].append(user_id)
+            return latest_token
+
+    monkeypatch.setattr(module, "UserTokensModel", FakeUserTokensModel)
+    return calls
+
+
+def test_resolve_batch_submit_auth_token_prefers_valid_snapshot(patched_storyboard_cli, monkeypatch):
+    module = patched_storyboard_cli.module
+    calls = _install_login_token_model(
+        module, monkeypatch, snapshot_owner=7, latest_token="fresh-token",
+    )
+    service = module.StoryboardAgentCliService(submitter=patched_storyboard_cli.submitter)
+    token = service._resolve_batch_submit_auth_token(
+        {"id": 1, "user_id": 7, "auth_token": "token"},
+    )
+    assert token == "token"
+    assert calls["get_latest_valid_token"] == []
+
+
+def test_resolve_batch_submit_auth_token_falls_back_to_latest_token(patched_storyboard_cli, monkeypatch):
+    module = patched_storyboard_cli.module
+    calls = _install_login_token_model(
+        module, monkeypatch, snapshot_owner=None, latest_token="fresh-token",
+    )
+    service = module.StoryboardAgentCliService(submitter=patched_storyboard_cli.submitter)
+    token = service._resolve_batch_submit_auth_token(
+        {"id": 1, "user_id": 7, "auth_token": "expired-token"},
+    )
+    assert token == "fresh-token"
+    assert calls["get_latest_valid_token"] == [7]
+
+
+def test_resolve_batch_submit_auth_token_no_valid_token_keeps_snapshot(patched_storyboard_cli, monkeypatch):
+    module = patched_storyboard_cli.module
+    _install_login_token_model(
+        module, monkeypatch, snapshot_owner=None, latest_token=None,
+    )
+    service = module.StoryboardAgentCliService(submitter=patched_storyboard_cli.submitter)
+    token = service._resolve_batch_submit_auth_token(
+        {"id": 1, "user_id": 7, "auth_token": "expired-token"},
+    )
+    assert token == "expired-token"
+
+
+def _make_login_expired_job_items(module):
+    job = {
+        "id": 90,
+        "storyboard_id": 22,
+        "user_id": 7,
+        "auth_token": "expired-token",
+        "asset_type": "first_frame",
+        "sequence_mode": "balanced",
+        "mode": "auto",
+        "prompt": None,
+        "source_image": None,
+        "ratio": "16:9",
+        "image_size": "1K",
+        "count": 1,
+        "stop_on_error": 1,
+        "status": 1,
+        "extra_json": {},
+    }
+    item = {
+        "id": 1,
+        "job_id": 90,
+        "scene_id": 101,
+        "status": -1,
+        "error_code": "submit_failed",
+        "error_message": "登录已过期，请保存当前内容后重新登录",
+        "dependency_item_id": None,
+        "order_index": 1,
+        "group_key": "group:A",
+        "result_url": None,
+        "extra_json": {},
+    }
+    return job, {1: item}
+
+
+def test_process_image_batch_revives_login_expired_item_with_fresh_token(patched_storyboard_cli, monkeypatch):
+    module = patched_storyboard_cli.module
+    job, items = _make_login_expired_job_items(module)
+    updates = []
+    generate_calls = []
+
+    class FakeJobModel:
+        @staticmethod
+        def get_by_id(record_id):
+            return job if int(record_id) == 90 else None
+
+        @staticmethod
+        def update(job_id, **kwargs):
+            job.update(kwargs)
+            return 1
+
+    class FakeItemModel:
+        @staticmethod
+        def list_by_job(job_id):
+            return [items[1]]
+
+        @staticmethod
+        def update(record_id, **kwargs):
+            updates.append((record_id, dict(kwargs)))
+            items[record_id].update(kwargs)
+            return 1
+
+    monkeypatch.setattr(module, "StoryboardImageBatchJobModel", FakeJobModel)
+    monkeypatch.setattr(module, "StoryboardImageBatchItemModel", FakeItemModel)
+    _install_login_token_model(
+        module, monkeypatch, snapshot_owner=None, latest_token="fresh-token",
+    )
+    service = module.StoryboardAgentCliService(submitter=patched_storyboard_cli.submitter)
+
+    def fake_generate_image(**kwargs):
+        generate_calls.append(dict(kwargs))
+        return {
+            "project_ids": [9001],
+            "asset_ids": [9101],
+            "selected_asset_id": 9101,
+        }
+
+    monkeypatch.setattr(service, "generate_image", fake_generate_image)
+    result = service.process_image_batch_jobs(job_id=90)
+
+    assert result["submitted_count"] == 1
+    assert generate_calls, "登录轮换后的 item 应被复活并重新提交"
+    assert generate_calls[0]["auth_token"] == "fresh-token"
+    revived = items[1]
+    assert revived["status"] == module.StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_RUNNING
+    assert revived["extra_json"].get(
+        module.StoryboardAutoGenerateConstants.LOGIN_TOKEN_RECOVERED_ONCE_FLAG,
+    ) is True
+
+
+def test_revive_login_expired_items_skips_other_failures_and_once_flag(patched_storyboard_cli, monkeypatch):
+    module = patched_storyboard_cli.module
+    service = module.StoryboardAgentCliService(submitter=patched_storyboard_cli.submitter)
+    job = {"id": 91, "user_id": 7, "auth_token": "expired-token"}
+
+    def make_item(item_id, message, extra=None):
+        return {
+            "id": item_id,
+            "scene_id": 100 + item_id,
+            "status": -1,
+            "error_code": "submit_failed",
+            "error_message": message,
+            "extra_json": dict(extra or {}),
+        }
+
+    items = [
+        make_item(1, "生成失败：模型超时"),
+        make_item(2, "登录已过期，请保存当前内容后重新登录"),
+        make_item(
+            3,
+            "登录已过期，请保存当前内容后重新登录",
+            {module.StoryboardAutoGenerateConstants.LOGIN_TOKEN_RECOVERED_ONCE_FLAG: True},
+        ),
+    ]
+    updates = []
+
+    class FakeItemModel:
+        @staticmethod
+        def update(record_id, **kwargs):
+            updates.append((record_id, dict(kwargs)))
+            for item in items:
+                if int(item["id"]) == int(record_id):
+                    item.update(kwargs)
+            return 1
+
+    monkeypatch.setattr(module, "StoryboardImageBatchItemModel", FakeItemModel)
+    revived = service._revive_login_expired_failed_items(job, items)
+
+    assert revived is True
+    revived_ids = {record_id for record_id, _ in updates}
+    assert revived_ids == {2}, "仅「登录已过期」且未复活过的 item 复活"
+    assert items[0]["status"] == -1
+    assert items[1]["status"] == module.StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING
+    assert items[1]["error_code"] is None
+    assert items[2]["status"] == -1
+
+    # 全部处理过后再次调用：无新增复活
+    updates.clear()
+    assert service._revive_login_expired_failed_items(job, items) is False
+    assert updates == []

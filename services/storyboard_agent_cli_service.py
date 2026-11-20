@@ -45,6 +45,7 @@ from model.storyboard_dialogue_audio import StoryboardDialogueAudioModel
 from model.storyboard_image_batch import StoryboardImageBatchItemModel, StoryboardImageBatchJobModel
 from model.storyboard_scene import StoryboardSceneModel, compute_sort_between, is_precision_exhausted
 from model.storyboard_scene_asset import StoryboardSceneAssetModel
+from model.user_tokens import UserTokensModel
 from model.world import WorldModel
 from model.grid_image_tasks import GridImageTasksModel, GridImageTaskStatus
 from services.storyboard_spatial.three_composition import (
@@ -2783,6 +2784,83 @@ class StoryboardAgentCliService:
                     extra_json={"failure_source": "batch_running_timeout"},
                 )
 
+    def _resolve_batch_submit_auth_token(self, job: Dict[str, Any]) -> str:
+        """批次调度提交用的有效 auth_token。
+
+        登录会 delete_by_user_id 全量轮换 user_tokens（AuthService.login），job
+        快照的 auth_token 可能在批次执行中途被删——此后每镜提交都被 ai_tools
+        鉴权 401「登录已过期」终态失败（真机 2026-11-20 故事板15 分镜10/11）。
+        批次归属以 job.user_id（创建请求鉴权解析，可信）为准：
+        1) 快照 token 仍有效 → 原样使用（行为不变）；
+        2) 失效 → 取该用户当前最新有效 token（等价用户重新登录后的身份，继续
+           执行用户亲自发起的批次）；
+        3) 用户无任何有效 token（如重置密码后未再登录）→ 返回快照 token，
+           走原 401 失败路径，不越权。
+        """
+        snapshot_token = str(job.get("auth_token") or "")
+        user_id = int(job.get("user_id") or 0)
+        if snapshot_token and user_id:
+            owner_id = None
+            try:
+                owner_id = UserTokensModel.get_user_id_by_token(snapshot_token)
+            except Exception as exc:
+                logger.warning(
+                    "[batch-token] job=%s 快照 token 校验异常: %s", job.get("id"), exc,
+                )
+            if owner_id == user_id:
+                return snapshot_token
+            latest = UserTokensModel.get_latest_valid_token(user_id)
+            if latest:
+                if latest != snapshot_token:
+                    logger.warning(
+                        "[batch-token] job=%s user=%s 快照 token 已失效（登录轮换），改用该用户当前有效 token 提交",
+                        job.get("id"), user_id,
+                    )
+                return latest
+        return snapshot_token
+
+    def _revive_login_expired_failed_items(self, job: Dict[str, Any], items: List[Dict[str, Any]]) -> bool:
+        """把因「登录已过期」终态失败的 item 复活为 PENDING（每 item 仅一次）。
+
+        存量数据兜底（2026-11-20 故事板15 分镜10/11）：修复前 token 轮换已把
+        尾镜打成 FAILED(submit_failed)。用户重新登录后（当前存在有效 token），
+        复活走正常依赖链重提。extra_json 一次性标记防复活循环——复活后若再次
+        登录失败不再第三次尝试（依赖链级联失败 dependency_failed 不在匹配范围，
+        保持终态，避免放大重提面）。
+        """
+        revived = False
+        for item in items:
+            if int(item.get("status") or 0) != StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED:
+                continue
+            message = str(item.get("error_message") or "")
+            if StoryboardAutoGenerateConstants.LOGIN_EXPIRED_ERROR_KEYWORD not in message:
+                continue
+            extra = item.get("extra_json") if isinstance(item.get("extra_json"), dict) else {}
+            if extra.get(StoryboardAutoGenerateConstants.LOGIN_TOKEN_RECOVERED_ONCE_FLAG):
+                continue
+            next_extra = {
+                **extra,
+                StoryboardAutoGenerateConstants.LOGIN_TOKEN_RECOVERED_ONCE_FLAG: True,
+                "revived_from_error_code": str(item.get("error_code") or "")[:64],
+            }
+            StoryboardImageBatchItemModel.update(
+                int(item["id"]),
+                status=StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING,
+                error_code=None,
+                error_message=None,
+                extra_json=next_extra,
+            )
+            item["status"] = StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING
+            item["error_code"] = None
+            item["error_message"] = None
+            item["extra_json"] = next_extra
+            revived = True
+            logger.warning(
+                "[batch-revive] job=%s item=#%s scene=%s 因登录轮换失败的 item 复活为 PENDING（每 item 一次）",
+                job.get("id"), item.get("id"), item.get("scene_id"),
+            )
+        return revived
+
     # ------------------------------------------------------------------
     # quality 首帧按镜分流：有 3D 空间的镜单镜直出。
     # 参考图用场景库照片和本镜 3D 截图，不再另出不含人物的场景图。
@@ -2901,6 +2979,7 @@ class StoryboardAgentCliService:
         提交失败 → item FAILED(grid_fallback_submit_failed)，不再二次降级。
         返回本轮提交数。
         """
+        submit_auth_token = self._resolve_batch_submit_auth_token(job)
         job_extra = job.get("extra_json") if isinstance(job.get("extra_json"), dict) else {}
         job_snapshots = job_extra.get("generation_snapshots") or {}
         submitted_count = 0
@@ -2936,7 +3015,7 @@ class StoryboardAgentCliService:
                 result = self.generate_image(
                     scene_id=int(item["scene_id"]),
                     user_id=int(job["user_id"]),
-                    auth_token=job.get("auth_token") or "",
+                    auth_token=submit_auth_token,
                     mode=submit_mode,
                     asset_type=job.get("asset_type") or StoryboardAutoGenerateConstants.DEFAULT_ASSET_TYPE,
                     prompt=prompt,
@@ -3022,9 +3101,14 @@ class StoryboardAgentCliService:
         StoryboardImageBatchJobModel.update(job_id, status=StoryboardAutoGenerateConstants.BATCH_JOB_STATUS_RUNNING)
         items = StoryboardImageBatchItemModel.list_by_job(job_id)
         self._reconcile_running_image_batch_items(job, items)
+        # 登录轮换兜底：先复活存量「登录已过期」终态失败 item，再按 job.user_id
+        # 解析当前有效 token（快照 token 可能已被下次登录删除）。
+        if self._revive_login_expired_failed_items(job, items):
+            items = StoryboardImageBatchItemModel.list_by_job(job_id)
+        submit_auth_token = self._resolve_batch_submit_auth_token(job)
         asset_type = (job.get("asset_type") or StoryboardAutoGenerateConstants.DEFAULT_ASSET_TYPE)
         if asset_type == "video":
-            return self._process_one_video_batch_job(job, items)
+            return self._process_one_video_batch_job(job, items, submit_auth_token=submit_auth_token)
         if (
             asset_type == "first_frame"
             and self._normalize_sequence_mode(job.get("sequence_mode")) == StoryboardAutoGenerateConstants.SEQUENCE_MODE_QUALITY
@@ -3159,7 +3243,7 @@ class StoryboardAgentCliService:
                 result = self.generate_image(
                     scene_id=int(item["scene_id"]),
                     user_id=int(job["user_id"]),
-                    auth_token=job.get("auth_token") or "",
+                    auth_token=submit_auth_token,
                     mode=submit_mode,
                     asset_type=job.get("asset_type") or StoryboardAutoGenerateConstants.DEFAULT_ASSET_TYPE,
                     prompt=job.get("prompt"),
@@ -3225,7 +3309,7 @@ class StoryboardAgentCliService:
                         degraded_result = self.generate_image(
                             scene_id=int(item["scene_id"]),
                             user_id=int(job["user_id"]),
-                            auth_token=job.get("auth_token") or "",
+                            auth_token=submit_auth_token,
                             mode="text_to_image",
                             asset_type=job.get("asset_type") or StoryboardAutoGenerateConstants.DEFAULT_ASSET_TYPE,
                             prompt=job.get("prompt"),
@@ -3345,10 +3429,19 @@ class StoryboardAgentCliService:
             )
 
 
-    def _process_one_video_batch_job(self, job: Dict[str, Any], items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def _process_one_video_batch_job(
+        self,
+        job: Dict[str, Any],
+        items: List[Dict[str, Any]],
+        *,
+        submit_auth_token: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """推进视频批量任务。generate_video 内部按 scene.video_type 分流图生视频 / MiniMax 对口型。"""
         job_id = int(job["id"])
         submitted_count = 0
+        # 兼容直接调用（测试/外部）：未传入时按 job 现场解析（登录轮换兜底）
+        if submit_auth_token is None:
+            submit_auth_token = self._resolve_batch_submit_auth_token(job)
 
         # 从 job.extra_json 读取图生视频图片输入模式（兼容旧批次默认 first_last_frame）。
         job_extra = job.get("extra_json") if isinstance(job.get("extra_json"), dict) else {}
@@ -3400,7 +3493,7 @@ class StoryboardAgentCliService:
                 result = self.generate_video(
                     scene_id=scene_id,
                     user_id=int(job["user_id"]),
-                    auth_token=job.get("auth_token") or "",
+                    auth_token=submit_auth_token,
                     mode="image_to_video",
                     prompt=job.get("prompt"),
                     ratio=job.get("ratio"),

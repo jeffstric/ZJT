@@ -18,6 +18,23 @@ from services.storyboard_spatial.scene_plate_batch import (
 from services.storyboard_spatial.scene_plate_job import chain_plate_prompts
 from tests.services.test_scene_plate_prompt import SHOT1, SHOT2
 
+
+def _valid_snapshot_token(monkeypatch):
+    """调度器提交前会按 job.user_id 校验快照 token（登录轮换兜底）。
+
+    约定快照 token 恒属 user 1（= 测试 job 的 user_id），避免用例连真实库。
+    """
+    import services.storyboard_agent_cli_service as cli_mod
+
+    monkeypatch.setattr(
+        cli_mod,
+        "UserTokensModel",
+        SimpleNamespace(
+            get_user_id_by_token=lambda token: 1,
+            get_latest_valid_token=lambda user_id: None,
+        ),
+    )
+
 PENDING = StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING
 FAILED = StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED
 
@@ -550,6 +567,7 @@ def test_image_batch_submits_shots_without_empty_scene_plates(monkeypatch):
 
     monkeypatch.setattr(cli_mod, "StoryboardFirstFrameGridService", FakeGridService)
     monkeypatch.setattr(cli_mod.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    _valid_snapshot_token(monkeypatch)
     svc = cli_mod.StoryboardAgentCliService.__new__(cli_mod.StoryboardAgentCliService)
     monkeypatch.setattr(cli_mod.StoryboardAgentCliService, "_normalize_sequence_mode", lambda self, mode: mode or "quality")
     monkeypatch.setattr(cli_mod.StoryboardAgentCliService, "_collect_three_scene_ids", lambda self, job: {301, 302})
@@ -589,10 +607,11 @@ def test_video_batch_does_not_wait_for_plates(monkeypatch):
     import services.storyboard_agent_cli_service as cli_mod
 
     svc = cli_mod.StoryboardAgentCliService.__new__(cli_mod.StoryboardAgentCliService)
+    _valid_snapshot_token(monkeypatch)
     monkeypatch.setattr(cli_mod.StoryboardAgentCliService, "_reconcile_running_image_batch_items", lambda self, job, items: None)
     monkeypatch.setattr(
         cli_mod.StoryboardAgentCliService, "_process_one_video_batch_job",
-        lambda self, job, items: {"submitted_count": 0},
+        lambda self, job, items, **kwargs: {"submitted_count": 0},
     )
     monkeypatch.setattr(cli_mod.StoryboardImageBatchJobModel, "update", staticmethod(lambda *args, **kwargs: None), raising=False)
     monkeypatch.setattr(cli_mod.StoryboardImageBatchItemModel, "list_by_job", staticmethod(lambda job_id: []))

@@ -2250,6 +2250,13 @@ class StoryboardAutoGenerateConstants:
     # 空镜底图等待预算在 BATCH_SCHEDULER_INTERVAL_SECONDS 之后计算。
     QUALITY_GRID_BATCHES_PER_TICK = 2
     ERROR_GRID_FIRST_FRAME_FAILED = "grid_first_frame_failed"
+    # 登录会 delete_by_user_id 全量轮换 user_tokens（AuthService.login），批次 job
+    # 快照的 auth_token 可能在批次执行中途失效（真机 2026-11-20 故事板15 分镜10/11
+    # 尾镜 401「登录已过期」终态失败）。调度器提交前按 job.user_id 重新解析该用户
+    # 当前有效 token；存量「登录已过期」终态失败 item 允许复活一次，标记写进
+    # item.extra_json 防复活循环。
+    LOGIN_EXPIRED_ERROR_KEYWORD = "登录已过期"
+    LOGIN_TOKEN_RECOVERED_ONCE_FLAG = "login_token_recovered_once"
     # 宫格失败降级单图时，单图提交本身失败的错误码（与宫格失败码区分，不再二次降级）。
     ERROR_GRID_FALLBACK_SUBMIT_FAILED = "grid_fallback_submit_failed"
     ERROR_LOCATION_REFERENCE_GENERATION_FAILED = "location_reference_generation_failed"
