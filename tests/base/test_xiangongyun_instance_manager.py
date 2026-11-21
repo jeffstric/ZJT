@@ -1,11 +1,16 @@
-"""仙宫云实例生命周期管理器：开机保障、活跃任务保护、空闲自动关机。"""
+"""仙宫云实例生命周期管理器：开机保障、活跃任务保护、空闲自动关机、一键开通。"""
+import os
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
 
-from task.visual_drivers.xiangongyun_instance_manager import XiangongyunInstanceManager
+from task.visual_drivers.xiangongyun_instance_manager import (
+    XiangongyunApiError,
+    XiangongyunInstanceManager,
+)
 
 MODULE = "task.visual_drivers.xiangongyun_instance_manager"
 UUID = "u4w430fjwu5avcqw"
@@ -270,7 +275,6 @@ def test_forked_child_query_bypasses_shared_cache():
 
 def test_forked_child_never_starts_watchdog():
     """fork 子进程内 task_started 不得启动看门狗线程（继承的锁可能被父进程持有）"""
-    import os
     import threading
     manager = patch_config(make_manager())
     manager._owner_pid = os.getpid() + 1
@@ -279,4 +283,176 @@ def test_forked_child_never_starts_watchdog():
     threads_after = threading.enumerate()
     assert manager._watchdog_started is False
     assert len(threads_after) == len(threads_before)  # 没有新线程
+
+
+# ==================== 一键开通（deploy 公开镜像） ====================
+
+def test_xiangongyun_api_error_is_runtime_error_subclass():
+    """XiangongyunApiError 必须是 RuntimeError 子类：
+    既有 except (requests.RequestException, RuntimeError) 调用点兼容性锁定"""
+    assert issubclass(XiangongyunApiError, RuntimeError)
+
+
+def test_deploy_instance_sends_provision_body_and_parses_id():
+    manager = make_manager()
+    manager._api_post = MagicMock(return_value={"id": "newinst123"})
+    with patch(f"{MODULE}.XGY_PROVISION_GPU_MODEL", "Test GPU 4090"), \
+         patch(f"{MODULE}.XGY_PROVISION_GPU_COUNT", 2), \
+         patch(f"{MODULE}.XGY_PROVISION_IMAGE", "img-abc"), \
+         patch(f"{MODULE}.XGY_PROVISION_IMAGE_TYPE", "community"), \
+         patch(f"{MODULE}.XGY_PROVISION_NAME_PREFIX", "zjt-test"):
+        uuid = manager.deploy_instance("user-token", "https://api.xiangongyun.com")
+    assert uuid == "newinst123"
+    args, kwargs = manager._api_post.call_args
+    assert args[0] == "https://api.xiangongyun.com"
+    assert args[1] == "user-token"
+    assert args[2] == "/open/instance/deploy"
+    body = args[3]
+    assert body["gpu_model"] == "Test GPU 4090"
+    assert body["gpu_count"] == 2
+    assert body["image"] == "img-abc"
+    assert body["image_type"] == "community"
+    assert body["name"].startswith("zjt-test-")  # 未传 name 时默认前缀+日期
+
+
+@pytest.mark.parametrize("payload,expected", [
+    ({"id": "a1"}, "a1"),
+    ({"instance_id": "a2"}, "a2"),
+    ({"instanceId": "a3"}, "a3"),
+    ({"uuid": "a4"}, "a4"),
+    ({"instance": {"id": "a5"}}, "a5"),
+    ("a6", "a6"),
+])
+def test_deploy_instance_parses_alternative_response_shapes(payload, expected):
+    """deploy 响应字段名未见于平台文档：防御性解析多种形态"""
+    manager = make_manager()
+    manager._api_post = MagicMock(return_value=payload)
+    assert manager.deploy_instance("tok", "https://api.xiangongyun.com") == expected
+
+
+def test_deploy_instance_missing_instance_id_raises():
+    manager = make_manager()
+    manager._api_post = MagicMock(return_value={"foo": "bar"})
+    with pytest.raises(RuntimeError, match="实例 ID"):
+        manager.deploy_instance("tok", "https://api.xiangongyun.com")
+
+
+def test_deploy_instance_platform_error_propagates_with_code_msg():
+    manager = make_manager()
+    manager._api_post = MagicMock(side_effect=XiangongyunApiError(
+        "仙宫云 API 业务错误: code=1002, msg=余额不足", code=1002, msg="余额不足"))
+    with pytest.raises(XiangongyunApiError) as exc_info:
+        manager.deploy_instance("tok", "https://api.xiangongyun.com")
+    assert exc_info.value.code == 1002
+    assert exc_info.value.msg == "余额不足"
+
+
+def test_destroy_instance_calls_shutdown_destroy():
+    manager = make_manager()
+    manager._api_post = MagicMock(return_value={})
+    result = manager.destroy_instance("tok", "https://api.xiangongyun.com", "deadinst123")
+    assert result == {}
+    args, _ = manager._api_post.call_args
+    assert args[0] == "https://api.xiangongyun.com"
+    assert args[1] == "tok"
+    assert args[2] == "/open/instance/shutdown_destroy"
+    assert args[3] == {"id": "deadinst123"}
+
+
+def test_api_get_success_false_raises_api_error_with_code_msg():
+    """HTTP 200 但 success=false：错误响应 {code, msg} 需保留在异常上"""
+    manager = make_manager()
+    resp = MagicMock(status_code=200)
+    resp.json.return_value = {"success": False, "code": 1000, "msg": "访问令牌为空"}
+    with patch(f"{MODULE}.requests.get", return_value=resp):
+        with pytest.raises(XiangongyunApiError) as exc_info:
+            manager._api_get("https://api.xiangongyun.com", "tok", "/open/instance/x")
+    assert exc_info.value.code == 1000
+    assert exc_info.value.msg == "访问令牌为空"
+
+
+def test_api_get_http_error_with_platform_body_raises_api_error():
+    """平台业务错误随 4xx 状态码返回时，从响应体提取 code/msg（供端点层翻译文案）"""
+    manager = make_manager()
+    resp = MagicMock(status_code=401)
+    resp.json.return_value = {"success": False, "code": 1001, "msg": "令牌无效"}
+    resp.text = '{"success": false, "code": 1001, "msg": "令牌无效"}'
+    http_error = requests.HTTPError("401 Client Error")
+    http_error.response = resp
+    resp.raise_for_status.side_effect = http_error
+    with patch(f"{MODULE}.requests.get", return_value=resp):
+        with pytest.raises(XiangongyunApiError) as exc_info:
+            manager._api_get("https://api.xiangongyun.com", "bad", "/open/instance/x")
+    assert exc_info.value.code == 1001
+    assert exc_info.value.msg == "令牌无效"
+    assert "令牌无效" in exc_info.value.body  # body 保留原文（boot 幂等判定依赖）
+
+
+def test_api_get_non_platform_http_error_reraises_original():
+    """非平台形态的 HTTP 错误（非 JSON/非 success:false 体）维持原 HTTPError"""
+    manager = make_manager()
+    resp = MagicMock(status_code=502)
+    resp.json.side_effect = ValueError("not json")
+    http_error = requests.HTTPError("502 Bad Gateway")
+    http_error.response = resp
+    resp.raise_for_status.side_effect = http_error
+    with patch(f"{MODULE}.requests.get", return_value=resp):
+        with pytest.raises(requests.HTTPError):
+            manager._api_get("https://api.xiangongyun.com", "tok", "/open/instance/x")
+
+
+def test_probe_provision_status_booting_skips_comfy_probe():
+    manager = make_manager()
+    manager._api_get = MagicMock(return_value={"status": "booting"})
+    with patch(f"{MODULE}.requests.get") as mock_get:
+        result = manager.probe_provision_status("tok", "https://api.xiangongyun.com", UUID)
+    assert result == {"status": "booting", "comfy_ready": False}
+    mock_get.assert_not_called()  # 未 running 不探测 ComfyUI
+
+
+def test_probe_provision_status_running_and_comfy_ready():
+    manager = make_manager()
+    manager._api_get = MagicMock(return_value={"status": "running"})
+    with patch(f"{MODULE}.requests.get") as mock_get:
+        mock_get.return_value = SimpleNamespace(status_code=200)
+        result = manager.probe_provision_status("tok", "https://api.xiangongyun.com", UUID)
+    assert result == {"status": "running", "comfy_ready": True}
+    assert COMFYUI_BASE in str(mock_get.call_args)  # 探测地址用容器公式
+
+
+def test_probe_provision_status_comfy_not_ready_yet():
+    manager = make_manager()
+    manager._api_get = MagicMock(return_value={"status": "running"})
+    with patch(f"{MODULE}.requests.get", side_effect=requests.RequestException("warming up")):
+        result = manager.probe_provision_status("tok", "https://api.xiangongyun.com", UUID)
+    assert result == {"status": "running", "comfy_ready": False}
+
+
+def test_probe_provision_status_platform_failure_degrades():
+    """平台查询失败降级为未知状态（前端视为继续等待），不中断开通流程"""
+    manager = make_manager()
+    manager._api_get = MagicMock(side_effect=requests.RequestException("platform down"))
+    result = manager.probe_provision_status("tok", "https://api.xiangongyun.com", UUID)
+    assert result == {"status": "", "comfy_ready": False}
+
+
+def test_register_provisioned_instance_resets_state():
+    """开通完成登记：清状态缓存 + 重置空闲计时（防看门狗秒关闲置新实例）"""
+    manager = patch_config(make_manager())
+    manager._status_cache = "shutdown"
+    manager._status_cached_at = 123.0
+    manager._last_activity = 0.0
+    manager.register_provisioned_instance("newinst123")
+    assert manager._status_cache is None
+    assert manager._status_cached_at == 0.0
+    assert manager._last_activity == pytest.approx(time.time(), abs=5)
+
+
+def test_forked_child_register_provisioned_instance_noop():
+    """fork 子进程登记 no-op：先 pid 守卫再碰锁，不回写父进程状态"""
+    manager = patch_config(make_manager())
+    manager._status_cache = "running"
+    manager._owner_pid = os.getpid() + 1
+    manager.register_provisioned_instance("newinst123")
+    assert manager._status_cache == "running"
 

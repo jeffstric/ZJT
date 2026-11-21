@@ -26,13 +26,15 @@ asyncio.Lock/后台协程会跨循环失效，因此本管理器必须用纯线�
   - 实例状态：GET  {base_url}/open/instance/{uuid}      （data.status ∈ running/shutdown/...）
   - 开机：    POST {base_url}/open/instance/boot           body {"id": uuid}
   - 关机释放：POST {base_url}/open/instance/shutdown_release_gpu  body {"id": uuid}
+  - 部署实例：POST {base_url}/open/instance/deploy        （一键开通用，异步：提交即回实例 id，
+    镜像拉取数分钟，部署期间不计费；进度由 probe_provision_status 逐轮探测）
 ComfyUI 公网地址公式：https://{uuid}-{port}.container.x-gpu.com（端口默认 8188）
 """
 import logging
 import os
 import threading
 import time
-from typing import Optional
+from typing import Any, Optional
 
 import requests
 
@@ -44,6 +46,12 @@ from config.constant import (
     XGY_IDLE_CHECK_INTERVAL_SECONDS,
     XGY_IDLE_SHUTDOWN_MINUTES_DEFAULT,
     XGY_INSTANCE_STATUS_CACHE_SECONDS,
+    XGY_PROVISION_DEPLOY_TIMEOUT_SECONDS,
+    XGY_PROVISION_GPU_COUNT,
+    XGY_PROVISION_GPU_MODEL,
+    XGY_PROVISION_IMAGE,
+    XGY_PROVISION_IMAGE_TYPE,
+    XGY_PROVISION_NAME_PREFIX,
     XGY_STATUS_POLL_INTERVAL_SECONDS,
 )
 from utils.sentry_util import AlertLevel, SentryUtil
@@ -58,6 +66,48 @@ _STATUS_RUNNING = "running"
 
 def _send_alert(alert_type: str, message: str, context: Optional[dict] = None) -> None:
     SentryUtil.send_alert(alert_type=alert_type, message=message, level=AlertLevel.ERROR, context=context)
+
+
+class XiangongyunApiError(RuntimeError):
+    """仙宫云平台 API 业务失败（success=false，携带平台 code/msg）。
+
+    继承 RuntimeError 以兼容既有 ``except (requests.RequestException, RuntimeError)``
+    的全部调用点；一键开通端点层按 code/msg 翻译成可操作文案。body 保留原始
+    响应文本供 _boot_instance 的"已 running"幂等判定。
+    """
+
+    def __init__(self, message: str, code: Optional[int] = None, msg: str = "", body: str = ""):
+        super().__init__(message)
+        self.code = code
+        self.msg = msg
+        self.body = body
+
+
+def _parse_platform_error(exc: requests.HTTPError) -> Optional[XiangongyunApiError]:
+    """平台业务错误可能随 4xx/5xx 状态码返回（令牌无效/余额不足/GPU 无货等）：
+    尝试从响应体提取 {success: false, code, msg}，保留字段供端点层翻译文案；
+    非该形态（纯网络层 HTTP 错误/非 JSON 体）返回 None 维持原 HTTPError。"""
+    response = getattr(exc, "response", None)
+    if response is None:
+        return None
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    if not isinstance(payload, dict) or payload.get("success") is not False:
+        return None
+    code = payload.get("code")
+    msg = str(payload.get("msg") or "")
+    try:
+        body = response.text or ""
+    except Exception:
+        body = ""
+    return XiangongyunApiError(
+        f"仙宫云 API 业务错误: code={code}, msg={msg}",
+        code=code if isinstance(code, int) else None,
+        msg=msg,
+        body=body,
+    )
 
 
 class XiangongyunInstanceManager:
@@ -151,10 +201,22 @@ class XiangongyunInstanceManager:
             headers={"Authorization": api_key},
             timeout=timeout,
         )
-        resp.raise_for_status()
+        try:
+            resp.raise_for_status()
+        except requests.HTTPError as exc:
+            platform_error = _parse_platform_error(exc)
+            if platform_error is not None:
+                raise platform_error from exc
+            raise
         payload = resp.json()
         if not isinstance(payload, dict) or not payload.get("success"):
-            raise RuntimeError(f"仙宫云 API 响应异常: {str(payload)[:200]}")
+            error = payload if isinstance(payload, dict) else {}
+            code = error.get("code")
+            raise XiangongyunApiError(
+                f"仙宫云 API 响应异常: {str(payload)[:200]}",
+                code=code if isinstance(code, int) else None,
+                msg=str(error.get("msg") or ""),
+            )
         return payload.get("data") or {}
 
     @staticmethod
@@ -165,10 +227,22 @@ class XiangongyunInstanceManager:
             json=body,
             timeout=timeout,
         )
-        resp.raise_for_status()
+        try:
+            resp.raise_for_status()
+        except requests.HTTPError as exc:
+            platform_error = _parse_platform_error(exc)
+            if platform_error is not None:
+                raise platform_error from exc
+            raise
         payload = resp.json()
         if not isinstance(payload, dict) or not payload.get("success"):
-            raise RuntimeError(f"仙宫云 API 调用失败: {path} {str(payload)[:200]}")
+            error = payload if isinstance(payload, dict) else {}
+            code = error.get("code")
+            raise XiangongyunApiError(
+                f"仙宫云 API 调用失败: {path} {str(payload)[:200]}",
+                code=code if isinstance(code, int) else None,
+                msg=str(error.get("msg") or ""),
+            )
         return payload.get("data") or {}
 
     def query_instance_status(self, cfg: Optional[dict] = None) -> Optional[str]:
@@ -260,9 +334,10 @@ class XiangongyunInstanceManager:
         deadline = time.time() + XGY_BOOT_TIMEOUT_SECONDS
         try:
             self._api_post(cfg["base_url"], cfg["api_key"], "/open/instance/boot", {"id": uuid})
-        except requests.HTTPError as exc:
+        except (requests.HTTPError, XiangongyunApiError) as exc:
             # 幂等：已处于开机中/运行中时平台可能拒绝重复开机，视作继续轮询
-            body = getattr(getattr(exc, "response", None), "text", "") or ""
+            # （XiangongyunApiError.body 保留原始响应文本，供关键字判定）
+            body = getattr(exc, "body", "") or getattr(getattr(exc, "response", None), "text", "") or ""
             if "running" not in body.lower():
                 raise RuntimeError(f"仙宫云开机请求失败: {exc}; {body[:200]}") from exc
         while time.time() < deadline:
@@ -298,6 +373,114 @@ class XiangongyunInstanceManager:
     def _touch_activity(self) -> None:
         with self._lock:
             self._last_activity = time.time()
+
+    # ==================== 一键开通（deploy 公开镜像） ====================
+
+    def deploy_instance(self, api_key: str, base_url: str, name: str = "") -> str:
+        """用用户自己的仙宫云 Token deploy 公开 H3 镜像，返回新实例 UUID。
+
+        费用归属核心：必须用用户 token 调 deploy，实例与费用都归用户本人，
+        禁止用运营方 token 代开。deploy 为异步操作（响应用户提交、镜像拉取
+        数分钟且部署期间不计费），后续进度由 probe_provision_status 逐轮探测。
+
+        Raises:
+            XiangongyunApiError: 平台业务失败（令牌无效/余额不足/GPU 无货等，
+                code/msg 供端点层翻译成可操作文案）
+            RuntimeError: deploy 响应未包含可识别的实例 ID（响应形态未知时兜底）
+        """
+        body = {
+            "gpu_model": XGY_PROVISION_GPU_MODEL,
+            "gpu_count": XGY_PROVISION_GPU_COUNT,
+            "image": XGY_PROVISION_IMAGE,
+            "image_type": XGY_PROVISION_IMAGE_TYPE,
+            "name": name or f"{XGY_PROVISION_NAME_PREFIX}-{time.strftime('%Y%m%d')}",
+        }
+        data = self._api_post(
+            base_url, api_key, "/open/instance/deploy", body,
+            timeout=XGY_PROVISION_DEPLOY_TIMEOUT_SECONDS,
+        )
+        instance_uuid = self._extract_instance_id(data)
+        if not instance_uuid:
+            raise RuntimeError(
+                f"仙宫云 deploy 响应未包含实例 ID（响应形态需人工核对平台文档）: {str(data)[:200]}"
+            )
+        return instance_uuid
+
+    @staticmethod
+    def _extract_instance_id(data: Any) -> Optional[str]:
+        """deploy 响应实例 ID 防御性解析（playground 文档未展开，字段名未知）"""
+        if isinstance(data, str) and data.strip():
+            return data.strip()
+        if isinstance(data, dict):
+            for key in ("id", "instance_id", "instanceId", "uuid"):
+                value = data.get(key)
+                if isinstance(value, (str, int)) and str(value).strip():
+                    return str(value).strip()
+            # data 可能是 {"instance": {...}} / {"data": {...}} 的包裹结构
+            for key in ("instance", "data"):
+                nested = data.get(key)
+                if isinstance(nested, dict):
+                    found = XiangongyunInstanceManager._extract_instance_id(nested)
+                    if found:
+                        return found
+        return None
+
+    def probe_provision_status(self, api_key: str, base_url: str, instance_uuid: str) -> dict:
+        """一键开通进度单步探测（供端点轮询调用，每次请求只做一步不阻塞事件循环）。
+
+        Returns:
+            {"status": 平台状态小写（探测失败为空串，前端视为继续等待）,
+             "comfy_ready": ComfyUI /system_stats 是否就绪}
+        """
+        try:
+            data = self._api_get(base_url, api_key, f"/open/instance/{instance_uuid}")
+            status = str(data.get("status") or "").lower()
+        except (requests.RequestException, RuntimeError) as exc:
+            # 平台抖动不中断开通流程：返回未知状态，交由前端下一轮重试
+            logger.warning(f"仙宫云开通探测查询实例状态失败（下一轮重试）: uuid={instance_uuid}, {exc}")
+            return {"status": "", "comfy_ready": False}
+        comfy_ready = False
+        if status == _STATUS_RUNNING:
+            comfy_ready = self._probe_comfyui_ready(self.comfyui_base_url(instance_uuid))
+        return {"status": status, "comfy_ready": comfy_ready}
+
+    @staticmethod
+    def _probe_comfyui_ready(comfyui_base: str) -> bool:
+        """单次探测 ComfyUI /system_stats 是否就绪（不循环，进度由调用方逐轮推进）"""
+        try:
+            resp = requests.get(f"{comfyui_base}/system_stats", timeout=8)
+            return resp.status_code == 200
+        except requests.RequestException:
+            return False
+
+    def register_provisioned_instance(self, instance_uuid: str) -> None:
+        """一键开通完成后登记新实例（api_key/instance_uuid 已由端点写入 system_config）。
+
+        - 清状态缓存：避免旧实例（或空配置期）的缓存状态污染新实例判定
+        - 重置空闲计时：给新实例一个完整空闲窗口缓冲，防止看门狗把刚开通、
+          暂无任务的实例立刻关停
+        - fork 子进程 no-op（先 pid 守卫再碰锁，口径同其他公开入口）
+        """
+        if self._in_forked_child():
+            return
+        with self._lock:
+            self._status_cache = None
+            self._status_cached_at = 0.0
+            self._last_activity = time.time()
+        logger.info(f"仙宫云一键开通实例已登记: uuid={instance_uuid}")
+
+    def destroy_instance(self, api_key: str, base_url: str, instance_uuid: str) -> dict:
+        """销毁实例（数据全丢、不可恢复）：一键开通的实例不需要时释放资源。
+
+        平台契约：POST /open/instance/shutdown_destroy body {"id": uuid}。
+        必须用该实例所属账号的 token（与 deploy 同口径——实例归属谁，谁的 token 才能操作）。
+
+        Raises:
+            XiangongyunApiError: 平台业务失败（实例不存在/令牌无权操作该实例等）
+        """
+        return self._api_post(
+            base_url, api_key, "/open/instance/shutdown_destroy", {"id": instance_uuid}
+        )
 
     # ==================== 空闲看门狗 ====================
 
