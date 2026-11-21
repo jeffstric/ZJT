@@ -668,6 +668,12 @@ PROVIDER_DEFINITIONS.forEach(provider => {
     });
 });
 
+// 仙宫云一键开通：进行中的部署记录（sessionStorage——刷新页面可恢复续轮询，
+// 关闭标签页自动清除；token 是敏感凭据，不进 localStorage）
+const XGY_PROVISION_PENDING_KEY = 'xgy_provision_pending';
+// 平台实例终态失败关键字（deploy 提交后可能因无货/校验失败被平台终止）
+const XGY_PROVISION_FAILED_STATUS_HINTS = ['fail', 'error', 'destroy', 'expire'];
+
 const AdminApp = {
     mixins: [window.UserModulesAdminMixin, window.UserGroupsAdminMixin, window.ReportsAdminMixin].filter(Boolean),
     data() {
@@ -942,6 +948,25 @@ const AdminApp = {
                 secretRevealed: {},      // { baseName::fieldId: boolean } 密钥毛玻璃是否已揭开
                 leftPanelOpen: true,
                 userSwitchedCategory: false  // 用户是否在配置加载期间手动切换过分类 tab
+            },
+
+            // 仙宫云一键开通弹窗（deploy 公开镜像 → 轮询就绪 → 自动写配置）
+            xgyProvisionModal: {
+                show: false,
+                phase: 'idle',           // idle → deploying → polling → done / error
+                token: '',               // 用户自己的仙宫云访问令牌（敏感，仅内存+sessionStorage）
+                loading: false,          // deploy 提交请求进行中
+                confirmLoading: false,   // 轮询请求进行中（防重入）
+                instanceUuid: '',
+                startedAt: null,         // Date.now() 提交成功时刻（用于已耗时展示与恢复）
+                elapsedSeconds: 0,
+                statusText: '',          // 平台实例状态（booting/running/...）
+                error: '',
+                conflictUuid: '',        // 409 幂等提示：已绑定的实例 uuid（非空显示确认条）
+                destroyConfirm: false,   // 销毁入口两段确认的第二段
+                destroyLoading: false,   // 销毁请求进行中
+                pollTimer: null,
+                elapsedTimer: null
             },
 
             // 字段示例图灯箱（快速配置字段 helpImage 点击放大查看）
@@ -1462,6 +1487,12 @@ const AdminApp = {
 
         commissionTotalPages() {
             return Math.ceil(this.commission.total / this.commission.pageSize);
+        },
+
+        // 当前绑定的仙宫云实例 UUID（快速配置表单值；空 = 未绑定，销毁入口禁用）
+        boundXgyInstanceUuid() {
+            const fd = this.quickConfigModal.providerFormData['xiangongyun_video'] || {};
+            return (fd.instance_uuid || '').trim();
         }
     },
     
@@ -1485,6 +1516,7 @@ const AdminApp = {
         if (this.notificationsPollTimer) clearInterval(this.notificationsPollTimer);
         if (this.licensePollTimer) clearInterval(this.licensePollTimer);
         this.stopQueueBacklogPoll();
+        this.stopXgyProvisionTimers();
         Object.values(this.dashboard.modelAnalysis.charts || {}).forEach(chart => {
             if (chart) chart.dispose();
         });
@@ -4631,6 +4663,268 @@ const AdminApp = {
             } finally {
                 this.quickConfigModal.testLoading[providerId] = false;
             }
+        },
+
+        // ==================== 仙宫云一键开通 ====================
+
+        // 打开一键开通弹窗（表单复位 + 恢复进行中的部署）
+        openXgyProvisionModal() {
+            const m = this.xgyProvisionModal;
+            m.show = true;
+            m.token = '';
+            m.phase = 'idle';
+            m.loading = false;
+            m.confirmLoading = false;
+            m.instanceUuid = '';
+            m.startedAt = null;
+            m.elapsedSeconds = 0;
+            m.statusText = '';
+            m.error = '';
+            m.conflictUuid = '';
+            m.destroyConfirm = false;
+            m.destroyLoading = false;
+            this.restoreXgyProvisionPending();
+        },
+
+        closeXgyProvisionModal() {
+            // 关闭弹窗不停止轮询：部署继续在后台推进，完成后 toast + 回填表单；
+            // pending 记录保留在 sessionStorage（刷新页面重开仍可恢复）
+            this.xgyProvisionModal.show = false;
+        },
+
+        stopXgyProvisionTimers() {
+            const m = this.xgyProvisionModal;
+            if (m.pollTimer) { clearInterval(m.pollTimer); m.pollTimer = null; }
+            if (m.elapsedTimer) { clearInterval(m.elapsedTimer); m.elapsedTimer = null; }
+        },
+
+        saveXgyProvisionPending() {
+            const m = this.xgyProvisionModal;
+            if (!m.instanceUuid || !m.token) return;
+            try {
+                sessionStorage.setItem(XGY_PROVISION_PENDING_KEY, JSON.stringify({
+                    instance_uuid: m.instanceUuid,
+                    token: m.token,
+                    started_at: m.startedAt || Date.now()
+                }));
+            } catch (e) { /* sessionStorage 不可用时忽略：仅影响刷新恢复 */ }
+        },
+
+        clearXgyProvisionPending() {
+            try { sessionStorage.removeItem(XGY_PROVISION_PENDING_KEY); } catch (e) {}
+        },
+
+        restoreXgyProvisionPending() {
+            let pending = null;
+            try {
+                pending = JSON.parse(sessionStorage.getItem(XGY_PROVISION_PENDING_KEY) || 'null');
+            } catch (e) { pending = null; }
+            if (!pending || !pending.instance_uuid || !pending.token) return;
+            // 恢复进行中的开通（页面刷新后重开弹窗）：直接进入轮询阶段
+            this.xgyProvisionModal.token = pending.token;
+            this.startXgyProvisionPolling(pending.instance_uuid, pending.started_at);
+        },
+
+        // 提交开通（force=true 表示用户已确认替换已绑定实例）
+        async startXgyProvision(force = false) {
+            const m = this.xgyProvisionModal;
+            const token = (m.token || '').trim();
+            if (!token) {
+                m.error = this.t('xgy_provision_error_token_required');
+                return;
+            }
+            m.error = '';
+            m.conflictUuid = '';
+            m.loading = true;
+            m.phase = 'deploying';
+            try {
+                const response = await axios.post('/api/admin/xiangongyun/provision',
+                    { token, force },
+                    { headers: { 'Authorization': `Bearer ${this.authToken}` } }
+                );
+                if (response.data.code === 0) {
+                    const uuid = response.data.data?.instance_uuid || '';
+                    if (uuid) {
+                        this.startXgyProvisionPolling(uuid, Date.now());
+                    } else {
+                        m.phase = 'error';
+                        m.error = this.t('xgy_provision_error_generic');
+                    }
+                } else {
+                    m.phase = 'error';
+                    m.error = response.data.message || this.t('xgy_provision_error_generic');
+                }
+            } catch (error) {
+                const status = error?.response?.status;
+                const detail = error?.response?.data?.detail;
+                const msg = typeof detail === 'string' ? detail : (detail?.message || '');
+                if (status === 409) {
+                    // 幂等保护：已绑定实例，需用户显式确认后 force 重开
+                    m.phase = 'idle';
+                    m.conflictUuid = detail?.existing_uuid || '';
+                    if (!m.conflictUuid) {
+                        m.error = msg || this.t('xgy_provision_error_generic');
+                    }
+                } else {
+                    m.phase = 'error';
+                    m.error = msg || this.t('xgy_provision_error_generic');
+                }
+            } finally {
+                m.loading = false;
+            }
+        },
+
+        // 进入轮询阶段：立即探测一轮 + 15s 间隔轮询 + 已耗时计时
+        startXgyProvisionPolling(instanceUuid, startedAt) {
+            const m = this.xgyProvisionModal;
+            m.instanceUuid = instanceUuid;
+            m.startedAt = startedAt || Date.now();
+            m.phase = 'polling';
+            m.error = '';
+            this.saveXgyProvisionPending();
+            this.stopXgyProvisionTimers();
+            this.pollXgyProvisionConfirm();
+            m.pollTimer = setInterval(() => this.pollXgyProvisionConfirm(), 15000);
+            m.elapsedTimer = setInterval(() => {
+                m.elapsedSeconds = Math.floor((Date.now() - (m.startedAt || Date.now())) / 1000);
+            }, 1000);
+        },
+
+        // 单轮进度推进：查询实例状态；running 且 ComfyUI 就绪时后端已写配置 → done
+        async pollXgyProvisionConfirm() {
+            const m = this.xgyProvisionModal;
+            if (m.phase !== 'polling' || !m.instanceUuid || !m.token) return;
+            if (m.confirmLoading) return;  // 上一轮请求未返回则跳过本轮
+            m.confirmLoading = true;
+            try {
+                const response = await axios.post(
+                    `/api/admin/xiangongyun/provision/${encodeURIComponent(m.instanceUuid)}/confirm`,
+                    { token: m.token },
+                    { headers: { 'Authorization': `Bearer ${this.authToken}` } }
+                );
+                if (response.data.code !== 0) {
+                    m.error = response.data.message || this.t('xgy_provision_error_generic');
+                    return;
+                }
+                const data = response.data.data || {};
+                if (data.status) m.statusText = data.status;
+                // 平台终态失败（无货/校验失败被终止）：停止轮询并提示
+                const statusStr = String(data.status || '');
+                if (statusStr && XGY_PROVISION_FAILED_STATUS_HINTS.some(h => statusStr.includes(h))) {
+                    this.stopXgyProvisionTimers();
+                    m.phase = 'error';
+                    m.error = this.t('xgy_provision_failed_status') + `（${statusStr}）`;
+                    this.clearXgyProvisionPending();
+                    return;
+                }
+                if (data.done) {
+                    await this.finishXgyProvision();
+                } else {
+                    // 中间态清掉上轮的临时错误提示
+                    m.error = '';
+                }
+            } catch (error) {
+                const detail = error?.response?.data?.detail;
+                const msg = typeof detail === 'string' ? detail : (detail?.message || '');
+                // 单轮失败不终止开通（实例已在平台创建）：提示后等待下一轮重试
+                m.error = msg || this.t('xgy_provision_poll_retry_hint');
+            } finally {
+                m.confirmLoading = false;
+            }
+        },
+
+        // 开通完成：清 pending、回填快速配置表单（token/uuid 写入 formData 与 originalValues 基线）
+        async finishXgyProvision() {
+            const m = this.xgyProvisionModal;
+            this.stopXgyProvisionTimers();
+            m.phase = 'done';
+            m.error = '';
+            this.clearXgyProvisionPending();
+            const providerId = 'xiangongyun_video';
+            if (!this.quickConfigModal.providerFormData[providerId]) {
+                this.quickConfigModal.providerFormData[providerId] = {};
+            }
+            if (!this.quickConfigModal.originalValues[providerId]) {
+                this.quickConfigModal.originalValues[providerId] = {};
+            }
+            const pairs = [
+                { fieldId: 'api_key', value: m.token },
+                { fieldId: 'instance_uuid', value: m.instanceUuid }
+            ];
+            pairs.forEach(p => {
+                this.quickConfigModal.providerFormData[providerId][p.fieldId] = p.value;
+                this.quickConfigModal.originalValues[providerId][p.fieldId] = p.value;
+            });
+            this.showToast(this.t('xgy_provision_done_toast'), 'success');
+            this.loadConfigs();
+        },
+
+        // 停止追踪：仅停 UI 轮询；实例仍在平台创建，pending 保留供下次打开恢复
+        stopTrackingXgyProvision() {
+            const m = this.xgyProvisionModal;
+            this.stopXgyProvisionTimers();
+            m.phase = 'idle';
+            m.error = '';
+            m.show = false;
+        },
+
+        // 销毁当前绑定实例（两段确认后的第二段触发；后端会同步清空绑定配置）
+        async destroyBoundXgyInstance() {
+            const m = this.xgyProvisionModal;
+            const uuid = this.boundXgyInstanceUuid;
+            if (!uuid || m.destroyLoading) return;
+            m.destroyLoading = true;
+            m.error = '';
+            try {
+                const response = await axios.post(
+                    `/api/admin/xiangongyun/provision/${encodeURIComponent(uuid)}/destroy`,
+                    {},
+                    { headers: { 'Authorization': `Bearer ${this.authToken}` } }
+                );
+                if (response.data.code === 0) {
+                    m.destroyConfirm = false;
+                    // 后端已清空配置：同步清表单值与基线，避免"保存"时把旧 uuid 写回去
+                    if (this.quickConfigModal.providerFormData['xiangongyun_video']) {
+                        this.quickConfigModal.providerFormData['xiangongyun_video'].instance_uuid = '';
+                    }
+                    if (this.quickConfigModal.originalValues['xiangongyun_video']) {
+                        this.quickConfigModal.originalValues['xiangongyun_video'].instance_uuid = '';
+                    }
+                    this.showToast(this.t('xgy_destroy_done_toast', { uuid }), 'success');
+                    this.loadConfigs();
+                } else {
+                    m.error = response.data.message || this.t('xgy_provision_error_generic');
+                }
+            } catch (error) {
+                const detail = error?.response?.data?.detail;
+                const msg = typeof detail === 'string' ? detail : (detail?.message || '');
+                m.error = msg || this.t('xgy_destroy_failed');
+            } finally {
+                m.destroyLoading = false;
+            }
+        },
+
+        // 进度三步条（部署提交 → 实例启动 → 服务就绪写配置）的高亮/完成态
+        isXgyStepActive(step) {
+            const m = this.xgyProvisionModal;
+            if (m.phase === 'deploying') return step === 'deploy';
+            if (m.phase === 'polling') {
+                if (step === 'deploy') return false;
+                if (step === 'boot') return m.statusText !== 'running';
+                return m.statusText === 'running';
+            }
+            return false;
+        },
+
+        isXgyStepDone(step) {
+            const m = this.xgyProvisionModal;
+            if (m.phase === 'done') return true;
+            if (m.phase === 'polling') {
+                if (step === 'deploy') return true;
+                if (step === 'boot') return m.statusText === 'running';
+                return false;
+            }
+            return false;
         },
 
         // 批量保存所有已选服务商的配置

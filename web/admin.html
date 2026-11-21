@@ -3564,6 +3564,13 @@
                                               :class="quickConfigModal.testResults[provider.id].success ? 'success' : 'error'">
                                             {{ quickConfigModal.testResults[provider.id].success ? '&#10003; ' : '&#10007; ' }}{{ quickConfigModal.testResults[provider.id].message }}
                                         </span>
+                                        <!-- 仙宫云一键开通入口：粘贴用户自己的仙宫云 Token 自动 deploy 实例并绑定配置 -->
+                                        <button v-if="provider.id === 'xiangongyun_video'"
+                                                class="modal-btn confirm xgy-provision-btn"
+                                                @click="openXgyProvisionModal"
+                                                :disabled="quickConfigModal.saveLoading[provider.id]">
+                                            &#9889; {{ t('xgy_provision_btn') }}
+                                        </button>
                                         <button class="qc-remove-btn" @click="removeProvider(provider.id)" :title="t('btn_remove')">&#10005;</button>
                                     </div>
                                 </div>
@@ -3578,6 +3585,116 @@
                             {{ quickConfigModal.loading ? t('btn_save_loading') : t('btn_save_all_config') }}
                         </button>
                     </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 仙宫云一键开通弹窗（deploy 公开镜像 → 轮询就绪 → 自动写配置） -->
+        <div class="modal-overlay" v-if="xgyProvisionModal.show" @click.self="closeXgyProvisionModal">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>{{ t('xgy_provision_title') }}</h3>
+                    <button class="modal-close" @click="closeXgyProvisionModal">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <!-- 进度区（提交后/轮询中/完成） -->
+                    <div v-if="xgyProvisionModal.phase === 'deploying' || xgyProvisionModal.phase === 'polling' || xgyProvisionModal.phase === 'done'"
+                         class="xgy-provision-progress">
+                        <div class="xgy-provision-steps">
+                            <div class="xgy-step" :class="{ active: isXgyStepActive('deploy'), done: isXgyStepDone('deploy') }">
+                                <span class="xgy-step-dot"></span>
+                                <span>{{ t('xgy_provision_step_deploy') }}</span>
+                            </div>
+                            <div class="xgy-step" :class="{ active: isXgyStepActive('boot'), done: isXgyStepDone('boot') }">
+                                <span class="xgy-step-dot"></span>
+                                <span>{{ t('xgy_provision_step_boot') }}</span>
+                            </div>
+                            <div class="xgy-step" :class="{ active: isXgyStepActive('ready'), done: isXgyStepDone('ready') }">
+                                <span class="xgy-step-dot"></span>
+                                <span>{{ t('xgy_provision_step_ready') }}</span>
+                            </div>
+                        </div>
+                        <p class="xgy-provision-elapsed">
+                            {{ t('xgy_provision_elapsed', { seconds: xgyProvisionModal.elapsedSeconds }) }}
+                        </p>
+                        <p class="form-hint">{{ t('xgy_provision_waiting_hint') }}</p>
+                        <p class="xgy-provision-instance" v-if="xgyProvisionModal.instanceUuid">
+                            {{ t('xgy_provision_instance_label') }}: {{ xgyProvisionModal.instanceUuid }}
+                        </p>
+                        <p class="qc-test-result error" v-if="xgyProvisionModal.error">{{ xgyProvisionModal.error }}</p>
+                    </div>
+
+                    <!-- 表单区（初始 / 失败重试） -->
+                    <template v-if="xgyProvisionModal.phase === 'idle' || xgyProvisionModal.phase === 'error'">
+                        <div v-if="xgyProvisionModal.conflictUuid" class="xgy-provision-conflict">
+                            {{ t('xgy_provision_conflict_banner', { uuid: xgyProvisionModal.conflictUuid }) }}
+                        </div>
+                        <div class="form-group">
+                            <label>{{ t('xgy_provision_token_label') }} <span style="color: red;">*</span></label>
+                            <input type="text"
+                                   v-model="xgyProvisionModal.token"
+                                   :placeholder="t('xgy_provision_token_placeholder')"
+                                   :disabled="xgyProvisionModal.loading">
+                        </div>
+                        <div class="xgy-provision-guide">
+                            <p class="form-hint"><strong>{{ t('xgy_provision_guide_title') }}</strong></p>
+                            <ol class="xgy-provision-guide-steps">
+                                <li>{{ t('xgy_provision_guide_step1') }}</li>
+                                <li>{{ t('xgy_provision_guide_step2') }}</li>
+                                <li>{{ t('xgy_provision_guide_step3') }}</li>
+                            </ol>
+                            <p class="form-hint">{{ t('xgy_provision_billing_hint') }}</p>
+                        </div>
+                        <p class="qc-test-result error" v-if="xgyProvisionModal.error">{{ xgyProvisionModal.error }}</p>
+                        <!-- 危险操作：销毁当前绑定实例（数据全丢不可恢复，两段确认） -->
+                        <div class="xgy-provision-danger">
+                            <template v-if="!xgyProvisionModal.destroyConfirm">
+                                <button type="button"
+                                        class="xgy-destroy-btn"
+                                        @click="xgyProvisionModal.destroyConfirm = true"
+                                        :disabled="!boundXgyInstanceUuid || xgyProvisionModal.destroyLoading">
+                                    {{ t('xgy_destroy_btn') }}
+                                </button>
+                                <span class="form-hint">
+                                    {{ boundXgyInstanceUuid ? t('xgy_destroy_bound_hint', { uuid: boundXgyInstanceUuid }) : t('xgy_destroy_no_bound') }}
+                                </span>
+                            </template>
+                            <template v-else>
+                                <span class="xgy-destroy-warning">{{ t('xgy_destroy_confirm_text', { uuid: boundXgyInstanceUuid }) }}</span>
+                                <div class="xgy-destroy-actions">
+                                    <button type="button" class="modal-btn cancel" @click="xgyProvisionModal.destroyConfirm = false">
+                                        {{ t('xgy_destroy_cancel') }}
+                                    </button>
+                                    <button type="button"
+                                            class="xgy-destroy-btn"
+                                            @click="destroyBoundXgyInstance"
+                                            :disabled="xgyProvisionModal.destroyLoading">
+                                        {{ xgyProvisionModal.destroyLoading ? t('xgy_destroying') : t('xgy_destroy_confirm_btn') }}
+                                    </button>
+                                </div>
+                            </template>
+                        </div>
+                    </template>
+                </div>
+                <div class="modal-footer">
+                    <!-- 进度阶段：停止追踪（实例仍在创建，可稍后回来继续） -->
+                    <template v-if="xgyProvisionModal.phase === 'deploying' || xgyProvisionModal.phase === 'polling'">
+                        <button class="modal-btn cancel" @click="stopTrackingXgyProvision">{{ t('xgy_provision_btn_stop') }}</button>
+                    </template>
+                    <!-- 表单阶段：开通 -->
+                    <template v-if="xgyProvisionModal.phase === 'idle' || xgyProvisionModal.phase === 'error'">
+                        <button class="modal-btn cancel" @click="closeXgyProvisionModal">{{ t('close_btn') }}</button>
+                        <button class="modal-btn confirm"
+                                @click="startXgyProvision(!!xgyProvisionModal.conflictUuid)"
+                                :disabled="xgyProvisionModal.loading || !(xgyProvisionModal.token || '').trim()">
+                            <span v-if="xgyProvisionModal.loading" style="display:inline-block;width:12px;height:12px;border:2px solid #fff;border-top-color:transparent;border-radius:50%;animation:qc-spin 0.6s linear infinite;vertical-align:middle;margin-right:4px;"></span>
+                            {{ xgyProvisionModal.loading ? t('xgy_provision_btn_deploying') : (xgyProvisionModal.conflictUuid ? t('xgy_provision_btn_force') : t('xgy_provision_btn_start')) }}
+                        </button>
+                    </template>
+                    <!-- 完成 -->
+                    <template v-if="xgyProvisionModal.phase === 'done'">
+                        <button class="modal-btn confirm" @click="closeXgyProvisionModal">{{ t('close_btn') }}</button>
+                    </template>
                 </div>
             </div>
         </div>

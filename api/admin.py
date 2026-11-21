@@ -8,6 +8,7 @@ import logging
 import httpx
 import asyncio
 import json
+import re
 from datetime import datetime, timedelta
 
 from model.users import UsersModel, User
@@ -46,6 +47,11 @@ from services.queue_backlog import collect_queue_backlog
 from services.implementation_preference_cleanup import (
     cleanup_preferences_for_implementations,
     find_affected_implementations,
+)
+from task.visual_drivers.xiangongyun_instance_manager import (
+    XGY_API_BASE_DEFAULT,
+    XiangongyunApiError,
+    xiangongyun_instance_manager,
 )
 from config.model_catalog import (
     ModelScene,
@@ -1820,6 +1826,218 @@ async def admin_update_config(
     except Exception as e:
         logger.error(f"Failed to update config {config_key}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==================== 仙宫云一键开通（deploy 公开镜像） ====================
+# 流程：admin 粘贴用户自己的仙宫云 Token → deploy 提交（返回实例 id）→ 前端轮询
+# confirm 单步推进状态 → 实例 running 且 ComfyUI 就绪时写入 xiangongyun.api_key /
+# instance_uuid 两键配置。费用归属核心：deploy 必须用用户 token，实例与费用都归
+# 用户本人，禁止用运营方 token 代开。两个端点均为"每次请求只做一步"的非阻塞设计。
+
+_XGY_INSTANCE_UUID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+
+
+class XgyProvisionRequest(BaseModel):
+    token: str
+    force: bool = False
+
+
+class XgyProvisionConfirmRequest(BaseModel):
+    token: str
+
+
+def _validate_xgy_instance_uuid(instance_uuid: str) -> str:
+    uuid = (instance_uuid or "").strip()
+    if not _XGY_INSTANCE_UUID_RE.match(uuid):
+        raise HTTPException(status_code=400, detail="实例 UUID 格式不正确")
+    return uuid
+
+
+def _translate_xgy_provision_error(exc: Exception) -> str:
+    """把仙宫云平台错误翻译成用户可操作文案（优先保留平台原文，关键词映射兜底）。
+
+    只取 exc.msg / 异常消息，绝不包含 token。
+    """
+    msg = str(getattr(exc, "msg", "") or exc)
+    lowered = msg.lower()
+    if any(k in msg for k in ("令牌", "token", "Token")):
+        return ("仙宫云访问令牌无效或已过期：请到 www.xiangongyun.com → 控制台 → 账号管理"
+                " → 访问令牌 重新生成令牌后重新粘贴")
+    if "余额" in msg or "balance" in lowered:
+        return ("仙宫云账户余额不足：请先充值（建议 ≥¥10；GPU ¥1.59/时开机计费，"
+                "关机后磁盘约 ¥2.3/月）后重试")
+    if any(k in msg for k in ("库存", "无货", "售罄", "资源不足", "GPU不足", "GPU 不足")) or "stock" in lowered:
+        return "当前 GPU 型号暂时无货：请稍后重试，或到仙宫云控制台手动选择其他卡型"
+    return f"仙宫云平台返回错误：{msg}" if msg else "仙宫云平台调用失败，请稍后重试"
+
+
+def _xgy_provision_base_url() -> str:
+    base_url = get_dynamic_config_value("xiangongyun", "base_url", default=XGY_API_BASE_DEFAULT)
+    return (base_url or XGY_API_BASE_DEFAULT).rstrip("/")
+
+
+@router.post("/xiangongyun/provision")
+async def admin_provision_xiangongyun_instance(
+    request: XgyProvisionRequest,
+    auth_token: str = Header(None, alias="Authorization")
+):
+    """一键开通：用用户粘贴的仙宫云 Token deploy 公开 H3 镜像（费用归属该用户）。
+
+    deploy 为异步操作：本端点只负责提交并返回实例 id（秒级），镜像拉取数分钟
+    （部署期间不计费），就绪进度由前端轮询 confirm 端点逐步推进。
+    """
+    admin = await require_admin(auth_token)
+    token = (request.token or "").strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="请先粘贴仙宫云访问令牌")
+
+    # 幂等保护：已绑定实例时二次开通需显式 force，避免误开多台计费实例
+    current_uuid = (get_dynamic_config_value("xiangongyun", "instance_uuid", default="") or "").strip()
+    if current_uuid and not request.force:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": f"已绑定仙宫云实例 {current_uuid}；继续将开通新实例并替换绑定，请确认后再试",
+                "existing_uuid": current_uuid,
+            },
+        )
+
+    try:
+        instance_uuid = await asyncio.to_thread(
+            xiangongyun_instance_manager.deploy_instance, token, _xgy_provision_base_url()
+        )
+    except XiangongyunApiError as exc:
+        logger.warning(f"仙宫云一键开通 deploy 失败: code={exc.code}")
+        raise HTTPException(status_code=400, detail=_translate_xgy_provision_error(exc))
+    except Exception as exc:
+        logger.error(f"仙宫云一键开通 deploy 异常: {type(exc).__name__}")
+        raise HTTPException(status_code=502, detail="仙宫云平台调用失败，请稍后重试；若持续失败请检查网络与平台状态")
+
+    logger.info(f"仙宫云一键开通 deploy 已提交: uuid={instance_uuid}, admin={admin.id}")
+    return {
+        "code": 0,
+        "message": "实例部署已提交，镜像拉取约需数分钟（部署期间不计费），请保持本窗口开启",
+        "data": {"instance_uuid": instance_uuid},
+    }
+
+
+@router.post("/xiangongyun/provision/{instance_uuid}/confirm")
+async def admin_confirm_xiangongyun_provision(
+    instance_uuid: str = Path(...),
+    request: XgyProvisionConfirmRequest = None,
+    auth_token: str = Header(None, alias="Authorization")
+):
+    """一键开通进度单步推进：查询实例状态与 ComfyUI 就绪，就绪即写入配置。
+
+    前端约 15s 轮询一次；done=true 表示配置已写入、可直接提交 type 37 任务。
+    token 仅用于平台查询与写配置，绝不写入日志或 URL。
+    """
+    admin = await require_admin(auth_token)
+    token = ((request.token if request else "") or "").strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="缺少仙宫云访问令牌")
+    uuid = _validate_xgy_instance_uuid(instance_uuid)
+
+    probe = await asyncio.to_thread(
+        xiangongyun_instance_manager.probe_provision_status, token, _xgy_provision_base_url(), uuid
+    )
+    status = str(probe.get("status") or "")
+    comfy_ready = bool(probe.get("comfy_ready"))
+
+    config_written = False
+    if status == "running" and comfy_ready:
+        result = await asyncio.to_thread(
+            batch_update_system_configs,
+            env=get_current_env(),
+            configs=[
+                ("xiangongyun.api_key", token),
+                ("xiangongyun.instance_uuid", uuid),
+            ],
+            updated_by=admin.id,
+        )
+        if result.get("errors"):
+            raise HTTPException(
+                status_code=500,
+                detail="实例已就绪，但写入系统配置失败：请在管理后台手动填写仙宫云配置",
+            )
+        config_written = True
+        # 清实例状态缓存 + 重置空闲计时，防止看门狗把刚开通、暂无任务的实例立刻关停
+        await asyncio.to_thread(
+            xiangongyun_instance_manager.register_provisioned_instance, uuid
+        )
+        logger.info(f"仙宫云一键开通完成并写入配置: uuid={uuid}, admin={admin.id}")
+
+    return {
+        "code": 0,
+        "data": {
+            "status": status,
+            "comfy_ready": comfy_ready,
+            "config_written": config_written,
+            "done": config_written,
+        },
+    }
+
+
+@router.post("/xiangongyun/provision/{instance_uuid}/destroy")
+async def admin_destroy_xiangongyun_instance(
+    instance_uuid: str = Path(...),
+    auth_token: str = Header(None, alias="Authorization")
+):
+    """销毁仙宫云实例（数据全丢、不可恢复）：一键开通的实例不需要时释放资源。
+
+    用当前配置的 api_key（即实例所属账号的 token）调平台 shutdown_destroy；
+    销毁成功后若 system_config 绑定的正是该实例，同步清空绑定配置，
+    避免驱动指向已销毁实例持续报错。
+    """
+    admin = await require_admin(auth_token)
+    uuid = _validate_xgy_instance_uuid(instance_uuid)
+
+    api_key = (get_dynamic_config_value("xiangongyun", "api_key", default="") or "").strip()
+    if not api_key:
+        raise HTTPException(
+            status_code=400,
+            detail="未配置仙宫云访问令牌，无法销毁实例：请先在配置中填写该实例所属账号的令牌",
+        )
+
+    try:
+        await asyncio.to_thread(
+            xiangongyun_instance_manager.destroy_instance,
+            api_key, _xgy_provision_base_url(), uuid,
+        )
+    except XiangongyunApiError as exc:
+        logger.warning(f"仙宫云实例销毁失败: uuid={uuid}, code={exc.code}")
+        raise HTTPException(status_code=400, detail=_translate_xgy_provision_error(exc))
+    except Exception as exc:
+        logger.error(f"仙宫云实例销毁异常: uuid={uuid}, {type(exc).__name__}")
+        raise HTTPException(status_code=502, detail="仙宫云平台调用失败，请稍后重试")
+
+    # 若当前绑定配置指向被销毁实例，同步清空（避免驱动指向已销毁实例）
+    current_uuid = (get_dynamic_config_value("xiangongyun", "instance_uuid", default="") or "").strip()
+    binding_cleared = False
+    if current_uuid == uuid:
+        result = await asyncio.to_thread(
+            batch_update_system_configs,
+            env=get_current_env(),
+            configs=[("xiangongyun.instance_uuid", "")],
+            updated_by=admin.id,
+        )
+        if result.get("errors"):
+            raise HTTPException(
+                status_code=500,
+                detail="实例已销毁，但清理绑定配置失败：请手动清空仙宫云实例 UUID 配置",
+            )
+        binding_cleared = True
+
+    # 清实例状态缓存 + 重置空闲计时（缓存状态已随销毁失效）
+    await asyncio.to_thread(
+        xiangongyun_instance_manager.register_provisioned_instance, uuid
+    )
+    logger.info(f"仙宫云实例已销毁: uuid={uuid}, admin={admin.id}, binding_cleared={binding_cleared}")
+    return {
+        "code": 0,
+        "message": f"实例 {uuid} 已销毁" + ("，绑定配置已清空" if binding_cleared else ""),
+        "data": {"instance_uuid": uuid, "binding_cleared": binding_cleared},
+    }
 
 
 @router.post("/config/reload")

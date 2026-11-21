@@ -1497,6 +1497,15 @@ XGY_SUBMIT_TIMEOUT_SECONDS = 60         # 提交/上传素材单请求超时
 XGY_HISTORY_POLL_TIMEOUT_SECONDS = 30   # 历史查询单请求超时
 XGY_RESULT_DOWNLOAD_TIMEOUT_SECONDS = 120  # 成片从实例下载超时（5s 片 ~1.5MB）
 
+# 一键开通（admin 粘贴用户自己的仙宫云 Token 自动 deploy 公开镜像，费用归属该用户）
+# deploy 是异步操作：响应用户提交 → 返回实例 id → 镜像拉取数分钟（部署期间不计费）→ running
+XGY_PROVISION_GPU_MODEL = "NVIDIA GeForce RTX 4090 D"  # H3 参考生档位（24G 显存，¥1.59/时）
+XGY_PROVISION_GPU_COUNT = 1
+XGY_PROVISION_IMAGE = "fec1c28f-8408-4a4e-bf2a-b943d581a1e6"  # 公开镜像（ComfyUI 0.43.2 + H3 四模型，69.91GB）
+XGY_PROVISION_IMAGE_TYPE = "community"
+XGY_PROVISION_NAME_PREFIX = "zjt-auto-provision"       # 实例名前缀（拼接部署日期便于控制台辨认）
+XGY_PROVISION_DEPLOY_TIMEOUT_SECONDS = 30              # deploy 单请求超时（异步接口应秒回）
+
 # ==================== RunningHub 密钥池 / 熔断 ====================
 # 密钥池相关常量说明：
 #   密钥配置与运行态全部复用 system_config 动态配置（config_key 前缀 runninghub.key.{N}.*）

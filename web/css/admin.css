@@ -4144,3 +4144,159 @@ body {
 .ann-image-uploading {
     font-size: 12px;
 }
+
+/* ==================== 仙宫云一键开通弹窗 ==================== */
+.xgy-provision-btn {
+    background: linear-gradient(135deg, #f59e0b, #d97706);
+    border: none;
+    color: #fff;
+}
+
+.xgy-provision-btn:hover:not(:disabled) {
+    background: linear-gradient(135deg, #d97706, #b45309);
+    box-shadow: 0 2px 8px rgba(245, 158, 11, 0.3);
+}
+
+.xgy-provision-progress {
+    padding: 4px 0;
+}
+
+.xgy-provision-steps {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 10px;
+}
+
+.xgy-step {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: #94a3b8;
+}
+
+.xgy-step-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #e2e8f0;
+    flex-shrink: 0;
+}
+
+.xgy-step.active {
+    color: #f59e0b;
+    font-weight: 600;
+}
+
+.xgy-step.active .xgy-step-dot {
+    background: #f59e0b;
+    animation: xgy-pulse 1.2s ease-in-out infinite;
+}
+
+.xgy-step.done {
+    color: #22c55e;
+}
+
+.xgy-step.done .xgy-step-dot {
+    background: #22c55e;
+}
+
+@keyframes xgy-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.4); }
+    50% { box-shadow: 0 0 0 5px rgba(245, 158, 11, 0); }
+}
+
+.xgy-provision-elapsed {
+    font-size: 13px;
+    color: #475569;
+    margin: 0 0 4px;
+}
+
+.xgy-provision-instance {
+    font-size: 12px;
+    color: #64748b;
+    font-family: monospace;
+    margin: 6px 0 0;
+    word-break: break-all;
+}
+
+.xgy-provision-conflict {
+    padding: 10px 12px;
+    background: #fffbeb;
+    border: 1px solid #fcd34d;
+    border-radius: 8px;
+    font-size: 13px;
+    color: #92400e;
+    margin-bottom: 12px;
+    word-break: break-all;
+}
+
+.xgy-provision-guide {
+    padding: 10px 12px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    margin-top: 4px;
+}
+
+.xgy-provision-guide-steps {
+    margin: 6px 0;
+    padding-left: 20px;
+    font-size: 13px;
+    color: #475569;
+    line-height: 1.8;
+}
+
+.xgy-provision-guide .form-hint {
+    margin: 4px 0;
+}
+
+/* 仙宫云一键开通：销毁入口（危险操作，两段确认） */
+.xgy-provision-danger {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px dashed #fecaca;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.xgy-destroy-btn {
+    padding: 8px 14px;
+    background: #fff;
+    border: 1px solid #fca5a5;
+    border-radius: 8px;
+    color: #dc2626;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+    align-self: flex-start;
+}
+
+.xgy-destroy-btn:hover:not(:disabled) {
+    background: #fef2f2;
+    border-color: #ef4444;
+}
+
+.xgy-destroy-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.xgy-destroy-warning {
+    font-size: 13px;
+    color: #b91c1c;
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    border-radius: 8px;
+    padding: 8px 12px;
+    word-break: break-all;
+}
+
+.xgy-destroy-actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+}

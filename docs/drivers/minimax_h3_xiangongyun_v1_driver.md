@@ -14,9 +14,15 @@
 ## 驱动文件
 
 - `task/visual_drivers/minimax_h3_xiangongyun_v1_driver.py` — 驱动本体
-- `task/visual_drivers/xiangongyun_instance_manager.py` — 实例生命周期管理器
+- `task/visual_drivers/xiangongyun_instance_manager.py` — 实例生命周期管理器（含一键开通
+  `deploy_instance` / `probe_provision_status` / `register_provisioned_instance` 与
+  `XiangongyunApiError`）
 - `task/visual_drivers/templates/minimax_h3_xiangongyun_ref2v_api.json` — 工作流图模板（27 节点）
-- `tests/base/test_minimax_h3_xiangongyun_v1_driver.py` / `tests/base/test_xiangongyun_instance_manager.py`
+- `api/admin.py` — `POST /api/admin/xiangongyun/provision`（deploy 提交）/
+  `POST /api/admin/xiangongyun/provision/{uuid}/confirm`（进度单步推进 + 就绪写配置，
+  契约与时序见 [xiangongyun_comfyui_api_config.md](xiangongyun_comfyui_api_config.md) 一键开通章节）
+- `tests/base/test_minimax_h3_xiangongyun_v1_driver.py` / `tests/base/test_xiangongyun_instance_manager.py` /
+  `tests/api/test_admin_xgy_provision.py`
 
 ## 异步/同步形态（重要）
 
@@ -69,6 +75,8 @@
   （防计数丢失误杀）**且** 空闲超 `xiangongyun.idle_shutdown_minutes`（默认 10，热更新）
   → `shutdown_release_gpu`；失败发 Sentry 下轮重试
 - 服务重启自愈：`last_activity` 从进程启动起算，接管已 running 实例，无任务到期自动关停
+- **一键开通完成登记** `register_provisioned_instance(uuid)`：开通端点写配置后调用——清状态
+  缓存 + 重置空闲计时（防看门狗把刚开通、暂无任务的实例立刻关停）；fork 子进程 no-op
 - **fork 安全（pid 守卫，口径同 download_io_pool/model/database _pool_pid）**：sync worker
   可回退 fork 启动方式，fork 只复制调用线程——子进程不继承看门狗线程却继承 RLock
   （父进程 ensure_running 持锁可达分钟级，fork 后即"永远锁死的锁"）。管理器全部公开
@@ -96,12 +104,15 @@
 
 ```bash
 uv run --with-requirements pytest tests/base/test_minimax_h3_xiangongyun_v1_driver.py \
-  tests/base/test_xiangongyun_instance_manager.py -v --basetemp=.pytest_tmp/xgy
+  tests/base/test_xiangongyun_instance_manager.py tests/api/test_admin_xgy_provision.py \
+  -v --basetemp=.pytest_tmp/xgy
 ```
 
-41 用例：图补丁（时长/宽高/槽位增删/动态节点）、分辨率映射、兼容性、输出挑选
-（-audio 优先）、提交成功/USER/SYSTEM/测试模式、check_status 五态、注册链路四点、
-管理器（缓存复用/开机/就绪等待/计数平衡/看门狗五分支）。
+80 用例：图补丁（时长/宽高/槽位增删/动态节点）、分辨率映射、兼容性、输出挑选
+（-audio 优先）、提交成功/USER/SYSTEM/测试模式、check_status 五态、注册链路四点（27）、
+管理器（缓存复用/开机/就绪等待/计数平衡/看门狗五分支 + 一键开通 deploy 解析/
+XiangongyunApiError/探测降级/登记与 fork 隔离，38）、开通端点（幂等 409/force/错误文案
+映射/to_thread 隔离/就绪写配置/中间态不写，15）。
 
 ## 真实联调记录
 
