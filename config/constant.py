@@ -1499,12 +1499,38 @@ XGY_RESULT_DOWNLOAD_TIMEOUT_SECONDS = 120  # 成片从实例下载超时（5s �
 
 # 一键开通（admin 粘贴用户自己的仙宫云 Token 自动 deploy 公开镜像，费用归属该用户）
 # deploy 是异步操作：响应用户提交 → 返回实例 id → 镜像拉取数分钟（部署期间不计费）→ running
+# ⚠️ data_center_id 必传（2026-11-23 实测）：缺省时平台报误导性"可用GPU不足"，
+#    dc=1（浙江一区）实测有货——此前两天 544 次"无货"全是此参数缺失所致
+XGY_PROVISION_DATA_CENTER_ID = 1                     # 数据中心（1=浙江一区，H3 镜像所在区）
 XGY_PROVISION_GPU_MODEL = "NVIDIA GeForce RTX 4090 D"  # H3 参考生档位（24G 显存，¥1.59/时）
 XGY_PROVISION_GPU_COUNT = 1
 XGY_PROVISION_IMAGE = "fec1c28f-8408-4a4e-bf2a-b943d581a1e6"  # 公开镜像（ComfyUI 0.43.2 + H3 四模型，69.91GB）
 XGY_PROVISION_IMAGE_TYPE = "community"
 XGY_PROVISION_NAME_PREFIX = "zjt-auto-provision"       # 实例名前缀（拼接部署日期便于控制台辨认）
 XGY_PROVISION_DEPLOY_TIMEOUT_SECONDS = 30              # deploy 单请求超时（异步接口应秒回）
+
+# ==================== AutoDL Pro 自托管 ComfyUI（H3 参考生实现方） ====================
+# 实例生命周期常量（AutodlProInstanceManager 使用；金额/时长红线统一在本文件维护）。
+# 载体必须是"容器实例 Pro"（普通容器实例无开放 API，见官方 instance_pro 对比页）；
+# 固定实例模式：autodl_pro.instance_uuid 指向常驻实例，驱动按需 power_on / 空闲自动
+# power_off，不销毁实例。平台契约：https://www.autodl.com/docs/instance_pro_api/
+# （2026-11-22 调研与契约细节见 docs/autodl_provision_feasibility_20261122.md）。
+# ⚠️ 与仙宫云的关键差异：AutoDL 欠费不会自动停机（余额 0 继续扣，欠超 50 元才可能删数据），
+# 且无平台级"GPU 闲置自动关机"——防烧穿靠 ①开机前余额闸门 ②空闲看门狗 ③实例内自杀守护
+# （镜像内 /root/autodl_idle_shutdown.py，独立于智剧通进程）。
+AUTODL_PRO_BOOT_TIMEOUT_SECONDS = 240            # 开机等待上限（Pro 存算分离，首次含镜像挂载；待实测校准）
+AUTODL_PRO_COMFYUI_READY_TIMEOUT_SECONDS = 180   # ComfyUI /system_stats 就绪等待上限
+AUTODL_PRO_INSTANCE_STATUS_CACHE_SECONDS = 30    # 实例状态/ComfyUI 公网地址缓存 TTL
+AUTODL_PRO_IDLE_CHECK_INTERVAL_SECONDS = 60      # 空闲看门狗轮询间隔
+AUTODL_PRO_IDLE_SHUTDOWN_MINUTES_DEFAULT = 10    # 空闲关机默认阈值（可被 autodl_pro.idle_shutdown_minutes 覆盖）
+AUTODL_PRO_STATUS_POLL_INTERVAL_SECONDS = 5      # 开机/就绪轮询步长
+AUTODL_PRO_COMFYUI_PORT = 6006                   # ComfyUI 公网映射端口（平台仅 6006/6008 有公网域名映射，任意端口需企业认证）
+AUTODL_PRO_MIN_BALANCE_YUAN_DEFAULT = 2.0        # 余额防护阈值（元，可被 autodl_pro.min_balance_yuan 覆盖；≤0 视为禁用闸门）
+AUTODL_PRO_BALANCE_API_DIVISOR = 1000            # 平台余额字段 assets 除以该值 = 元（官方文档原文口径）
+AUTODL_PRO_BALANCE_ALERT_THROTTLE_SECONDS = 300  # 余额告警节流（避免看门狗每分钟重复上报）
+# power_on 附带启动命令：镜像内约定 /root/autodl_start.sh 幂等拉起 ComfyUI(6006 端口) + 空闲自杀守护。
+# 官方语义：start_command 开机后执行、失败不关机、会覆盖创建时的设置——固定传镜像内脚本路径保证确定性。
+AUTODL_PRO_START_COMMAND = "bash /root/autodl_start.sh"
 
 # ==================== RunningHub 密钥池 / 熔断 ====================
 # 密钥池相关常量说明：

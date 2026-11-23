@@ -78,14 +78,21 @@ deploy 公开 H3 镜像（fec1c28f，69.91GB）→ 轮询就绪 → 自动写入
 
 - 端点：`POST {base_url}/open/instance/deploy`，异步——响应用户提交并返回实例 id（秒级），
   镜像拉取数分钟，**部署期间不计费**
-- 请求体：`{"gpu_model": "NVIDIA GeForce RTX 4090 D", "gpu_count": 1, "image": "fec1c28f-...",
-  "image_type": "community", "name": "zjt-auto-provision-<YYYYMMDD>"}`
-- 响应：`{"success": true, "data": {...实例 id...}}`——实例 id 字段名未知，管理器按
-  `id / instance_id / instanceId / uuid`（含一层 `instance/data` 包裹）防御性解析，
-  解析不到则报"响应形态需人工核对平台文档"
-- 错误：`{"success": false, "code": int, "msg": str}`，可能随 HTTP 4xx 状态码返回——
+- 请求体：`{"gpu_model": "NVIDIA GeForce RTX 4090 D", "gpu_count": 1, "data_center_id": 1,
+  "image": "fec1c28f-...", "image_type": "community", "name": "zjt-auto-provision-<YYYYMMDD>"}`
+- **`data_center_id` 必传（2026-11-23 实测定位）**：缺省时平台返回误导性
+  `"可用GPU不足"`——曾被当成真库存问题挂机两天（544 次 deploy 全被拒）；补上
+  dc=1（浙江一区，H3 镜像所在区）立即创建成功。官方 playground 文档
+  （api-playground.xiangongyun.com → 部署实例）列明了该参数
+- `gpu_model` 白名单（官方文档）：`NVIDIA GeForce RTX 4090` / `4090 D` / `4090 D 48G`
+  （其余名字一律"GPU型号暂时不可用"；5090 不在白名单）
+- 响应：`{"success": true, "data": {"id": "实例ID"}}`——id 字段已实测确认，管理器仍按
+  `id / instance_id / instanceId / uuid` 防御性解析
+- 错误：`{"success": false, "code": int, "msg": str}`，可能随 HTTP 200 或 4xx 返回——
   `_parse_platform_error` 从 HTTPError 响应体提取 code/msg 抛 `XiangongyunApiError`
   （RuntimeError 子类，既有 except 兼容）
+- 实例部署状态：`GET /open/instance/{id}` → `data.status` 先经历 `deploying`
+  （含 `progress` 百分比，镜像拉取）再进 `booting` → `running`
 
 ### 时序（前端轮询式状态推进，无服务端后台任务）
 
