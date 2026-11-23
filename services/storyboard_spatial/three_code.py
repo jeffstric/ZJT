@@ -558,37 +558,126 @@ def _args_after_name(args_text: str) -> str:
     return args_text[match.end():] if match else (args_text or "")
 
 
-def _stage_geometry_from_world(world_code: str) -> List[Dict[str, float]]:
-    """从布景代码提取体块几何（XZ 包围盒素材）：makeStage 参数
-    ('名', 宽, 深, x, z, {h, y})。解析失败的调用忽略（fail-open）。"""
-    boxes: List[Dict[str, float]] = []
-    text = normalize_three_scene_code(world_code)
+def _skip_string(text: str, index: int) -> int:
+    """index 指向引号开头，返回字符串结尾引号之后的下标（未闭合返回 len）。"""
+    quote = text[index]
+    j = index + 1
+    while j < len(text):
+        ch = text[j]
+        if ch == "\\":
+            j += 2
+            continue
+        if ch == quote:
+            return j + 1
+        j += 1
+    return len(text)
+
+
+def _top_level_brace_index(text: str) -> Optional[int]:
+    """第一个顶层 '{' 的下标（字符串字面量与嵌套括号内不计）；无则 None。"""
+    depth = 0
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch in ("'", '"'):
+            i = _skip_string(text, i)
+            continue
+        if ch == "{" and depth == 0:
+            return i
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        i += 1
+    return None
+
+
+# makeStage options 里的数值键（h/y 按 key 读，参照 prop_build_registry
+# _object_number 按 key 取值的既有做法）：键名前不得是标识符字符（防
+# `shape_h:` 这类复合词误命中），值必须是数字字面量。
+_STAGE_OPT_VALUE_RE = re.compile(
+    r"(?<![A-Za-z0-9_$])(h|y)\s*:\s*"
+    r"([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)"
+)
+
+
+def _stage_option_number(options_text: str, key: str) -> Optional[float]:
+    """按 key 读 options 对象里的数值；键不存在或值非数字字面量返回 None。
+
+    字符串字面量先清空（防键名字样出现在串值里被误读，如 {note: 'h: 9'}）。
+    """
+    cleaned = _STRING_ARG_RE.sub("''", options_text or "")
+    for match in _STAGE_OPT_VALUE_RE.finditer(cleaned):
+        if match.group(1) == key:
+            try:
+                return float(match.group(2))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def parse_stage_blocks(code: Any) -> List[Dict[str, Any]]:
+    """解析布景代码中的全部 makeStage 体块（XZ 盒 + y 底 + h 高 + 名字）。
+
+    返回 [{'name', 'min_x', 'max_x', 'min_z', 'max_z', 'h', 'y', 'w', 'd'}]；
+    解析失败的调用忽略（fail-open）。宽/深/x/z 按位置参数读（契约形态
+    ('名', 宽, 深, x, z, {h, y})），h/y 一律按 options key 读——LLM 可能
+    换序（{y: 1.75, h: 0.9}），`color 0x9aa0a5` 的杂散数字会被按位置抓取
+    误当 h/y（2026-11-21 站位碰撞守卫红线）；options 缺失时回退位置参数
+    nums[4]/nums[5]（旧契约兼容）。段链与 world 代码同源可用。
+    """
+    boxes: List[Dict[str, Any]] = []
+    text = normalize_three_scene_code(code)
     for match in re.finditer(r"(?<![A-Za-z0-9_$])makeStage\s*\(", text or ""):
         open_index = match.end() - 1
         close_index = _matching_paren(text, open_index)
         if close_index is None:
             continue
-        args_text = _args_after_name(text[open_index + 1: close_index])
-        nums = NUM_RE.findall(args_text)
+        call_args = text[open_index + 1: close_index]
+        name_match = _STRING_ARG_RE.search(call_args)
+        name = name_match.group(0)[1:-1] if name_match else ""
+        args_text = _args_after_name(call_args)
+        brace_index = _top_level_brace_index(args_text)
+        if brace_index is None:
+            positional_text, options_text = args_text, None
+        else:
+            positional_text = args_text[:brace_index]
+            options_text = args_text[brace_index:]
+        nums = NUM_RE.findall(positional_text)
         if len(nums) < 4:
             continue
         try:
             width, depth, x, z = (float(v) for v in nums[:4])
         except (TypeError, ValueError):
             continue
-        height = float(nums[4]) if len(nums) > 4 else 1.0
-        y_raw = float(nums[5]) if len(nums) > 5 else 0.0
+        if options_text is not None:
+            height = _stage_option_number(options_text, "h")
+            y_raw = _stage_option_number(options_text, "y")
+            height = abs(height) if height is not None else 1.0
+            y_value = abs(y_raw) if y_raw is not None else 0.0
+        else:
+            height = abs(float(nums[4])) if len(nums) > 4 else 1.0
+            y_value = abs(float(nums[5])) if len(nums) > 5 else 0.0
         boxes.append({
+            "name": name,
             "min_x": x - abs(width) / 2.0,
             "max_x": x + abs(width) / 2.0,
             "min_z": z - abs(depth) / 2.0,
             "max_z": z + abs(depth) / 2.0,
-            "h": abs(height),
-            "y": abs(y_raw),
+            "h": height,
+            "y": y_value,
             "w": abs(width),
             "d": abs(depth),
         })
     return boxes
+
+
+def _stage_geometry_from_world(world_code: str) -> List[Dict[str, Any]]:
+    """从布景代码提取体块几何（XZ 包围盒素材）：makeStage 参数
+    ('名', 宽, 深, x, z, {h, y})。解析失败的调用忽略（fail-open）。
+    h/y 按 options key 读（parse_stage_blocks；2026-11-21 修复按位置抓取
+    在 {y, h} 换序与 color 十六进制下把 y 当 h 的解析坑）。"""
+    return parse_stage_blocks(world_code)
 
 
 def world_bounds(world_code: Any) -> Optional[Dict[str, float]]:
@@ -998,6 +1087,7 @@ __all__ = [
     "is_sequence_start_code",
     "normalize_entity_name",
     "normalize_three_scene_code",
+    "parse_stage_blocks",
     "segment_start_of_chain",
     "split_world_and_camera",
     "world_bounds",
