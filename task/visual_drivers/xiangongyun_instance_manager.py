@@ -46,6 +46,7 @@ from config.constant import (
     XGY_IDLE_CHECK_INTERVAL_SECONDS,
     XGY_IDLE_SHUTDOWN_MINUTES_DEFAULT,
     XGY_INSTANCE_STATUS_CACHE_SECONDS,
+    XGY_PROVISION_DATA_CENTER_ID,
     XGY_PROVISION_DEPLOY_TIMEOUT_SECONDS,
     XGY_PROVISION_GPU_COUNT,
     XGY_PROVISION_GPU_MODEL,
@@ -391,6 +392,8 @@ class XiangongyunInstanceManager:
         body = {
             "gpu_model": XGY_PROVISION_GPU_MODEL,
             "gpu_count": XGY_PROVISION_GPU_COUNT,
+            # data_center_id 必传：缺省时平台报误导性"可用GPU不足"（2026-11-23 实测）
+            "data_center_id": XGY_PROVISION_DATA_CENTER_ID,
             "image": XGY_PROVISION_IMAGE,
             "image_type": XGY_PROVISION_IMAGE_TYPE,
             "name": name or f"{XGY_PROVISION_NAME_PREFIX}-{time.strftime('%Y%m%d')}",

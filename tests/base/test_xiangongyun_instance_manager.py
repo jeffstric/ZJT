@@ -298,6 +298,7 @@ def test_deploy_instance_sends_provision_body_and_parses_id():
     manager._api_post = MagicMock(return_value={"id": "newinst123"})
     with patch(f"{MODULE}.XGY_PROVISION_GPU_MODEL", "Test GPU 4090"), \
          patch(f"{MODULE}.XGY_PROVISION_GPU_COUNT", 2), \
+         patch(f"{MODULE}.XGY_PROVISION_DATA_CENTER_ID", 5), \
          patch(f"{MODULE}.XGY_PROVISION_IMAGE", "img-abc"), \
          patch(f"{MODULE}.XGY_PROVISION_IMAGE_TYPE", "community"), \
          patch(f"{MODULE}.XGY_PROVISION_NAME_PREFIX", "zjt-test"):
@@ -310,6 +311,7 @@ def test_deploy_instance_sends_provision_body_and_parses_id():
     body = args[3]
     assert body["gpu_model"] == "Test GPU 4090"
     assert body["gpu_count"] == 2
+    assert body["data_center_id"] == 5  # 必传：缺省时平台误报"可用GPU不足"（2026-11-23 实测）
     assert body["image"] == "img-abc"
     assert body["image_type"] == "community"
     assert body["name"].startswith("zjt-test-")  # 未传 name 时默认前缀+日期
