@@ -1497,6 +1497,16 @@ XGY_SUBMIT_TIMEOUT_SECONDS = 60         # 提交/上传素材单请求超时
 XGY_HISTORY_POLL_TIMEOUT_SECONDS = 30   # 历史查询单请求超时
 XGY_RESULT_DOWNLOAD_TIMEOUT_SECONDS = 120  # 成片从实例下载超时（5s 片 ~1.5MB）
 
+# 通用自托管 ComfyUI 实例池（平台 adapter 只负责生命周期 API 与地址解析）
+COMFYUI_INSTANCE_POOL_MAX = 8                    # 全池实例上限（包含成员 0）
+COMFYUI_POOL_STRATEGY_LEAST_BUSY = "least_busy"
+COMFYUI_POOL_STRATEGY_ROUND_ROBIN = "round_robin"
+COMFYUI_INSTANCE_CIRCUIT_FAIL_THRESHOLD = 3      # 连续基础设施失败达到阈值后熔断
+COMFYUI_INSTANCE_CIRCUIT_COOLDOWN_SECONDS = 60   # 首次熔断冷却
+COMFYUI_INSTANCE_CIRCUIT_MAX_COOLDOWN_SECONDS = 1800  # 半开失败指数退避封顶
+COMFYUI_INSTANCE_BUSY_COOLDOWN_SECONDS = 30      # ComfyUI 队列拥堵冷却（与熔断独立）
+XGY_POOL_CONFIG_LOCK_TIMEOUT_SECONDS = 10        # Admin 跨进程池配置变更锁等待上限
+
 # 一键开通（admin 粘贴用户自己的仙宫云 Token 自动 deploy 公开镜像，费用归属该用户）
 # deploy 是异步操作：响应用户提交 → 返回实例 id → 镜像拉取数分钟（部署期间不计费）→ running
 # ⚠️ data_center_id 必传（2026-11-23 实测）：缺省时平台报误导性"可用GPU不足"，

@@ -52,6 +52,7 @@ from config.constant import (
     TASK_STATUS_WAITING_PARAM_PREPARE,
     TASK_STATUS_WAITING_BEFORE_FINISH,
     TASK_STATUS_CANCELLED,
+    COMFYUI_INSTANCE_BUSY_COOLDOWN_SECONDS,
     RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT,
     VIDEO_TASK_RETRY_DELAY_MAX_SECONDS,
     get_sync_orphan_grace_seconds
@@ -60,6 +61,7 @@ from model.ai_tool_pipeline_steps import (
     PipelineStepStatus, PipelineStage, PipelineStepType, PipelineStepModel,
 )
 from model.ai_tools_log import AIToolsLogModel, AIToolsLogEvent
+from model.ai_tools import parse_extra_config_dict
 from config.constant import (
     AI_TOOL_CANCELLABLE_STATUSES,
     AI_TOOL_ACTIVE_STATUSES,
@@ -69,9 +71,30 @@ from task.queued_cancel import cancel_requested_flag, commit_deferred_cancel
 from services.generated_video_face_grid_service import maybe_trim_generated_face_grid_prefix
 from utils.aigc_explicit_marker import await_explicit_burn
 from utils.content_moderation_error import classify_content_moderation
+from config.unified_config import DriverImplementationId
+from task.visual_drivers.xiangongyun_instance_manager import xiangongyun_instance_manager
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# 原视频 job 与 XGY 独立 job 共用的进程内任务认领，防止重叠 tick 重复轮询/转存。
+_TASK_IN_FLIGHT_LOCK = threading.Lock()
+_TASK_IN_FLIGHT = set()
+
+
+def _release_comfyui_instance_for_task(ai_tool) -> None:
+    """终态兜底回收自托管实例预留；驱动正常释放后再次调用为幂等 no-op。"""
+    if not ai_tool:
+        return
+    try:
+        binding = parse_extra_config_dict(getattr(ai_tool, "extra_config", None)).get("comfyui_instance")
+        if not isinstance(binding, dict):
+            return
+        if binding.get("provider") == "xiangongyun" and binding.get("instance_id"):
+            xiangongyun_instance_manager.release_instance(ai_tool.id, binding["instance_id"])
+    except Exception as exc:
+        logger.warning(f"释放 ComfyUI 实例预留失败: task={getattr(ai_tool, 'id', None)}, {exc}")
+
 
 # 企业版失败重试处理器钩子
 # 企业版模块加载时通过 register_enterprise_failure_handler() 注册
@@ -604,24 +627,24 @@ async def _submit_new_task(ai_tool):
             is_upstream_congested = (
                 result.get("retry") and result.get("retry_reason") == "UPSTREAM_CONGESTED"
             )
-            if not is_upstream_congested and is_runninghub_task(ai_tool, getattr(driver, 'driver_name', None)):
+            is_runninghub = is_runninghub_task(ai_tool, getattr(driver, 'driver_name', None))
+            is_xgy = ai_tool.implementation == DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1
+            if not is_upstream_congested and is_runninghub:
                 await runninghub_key_pool.report_failure_async(rh_key_index, error)
-            
-            # 上游并发超限/限流（api queue limit reached / TASK_QUEUE_MAXED 等）：
-            # 释放本地槽位、状态回 QUEUED、延迟重试，不消耗 try_count、不退算力、不切换实现方。
-            # 复用本地槽位满的延迟出队机制（list_by_type_and_status 带 next_trigger <= NOW 过滤）。
-            if result.get("retry") and result.get("retry_reason") == "UPSTREAM_CONGESTED" \
-                    and is_runninghub_task(ai_tool, getattr(driver, 'driver_name', None)):
-                rh_task = TasksModel.get_by_task_id(task_id)
-                if rh_task:
-                    RunningHubSlotsModel.release_slot(rh_task.id, source=RunningHubSlot.SOURCE_TASK)
-                # 反馈拥堵冷却：让 acquire_key 在冷却期内跳过该密钥，避免坏密钥粘连死锁
-                # （与 report_failure 独立：421 是「账号忙」而非「key 坏」，不计入熔断 fail_count）
-                await runninghub_key_pool.report_congested_async(rh_key_index)
-                delay = get_dynamic_config_value(
-                    "runninghub", "upstream_congest_retry_delay",
-                    default=RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT
-                )
+
+            # RH 上游限流 / XGY 实例池满：回 QUEUED 延迟重试，不消耗 try_count、
+            # 不退算力、不切换实现方。XGY 未真正 acquire 时本地没有实例预留可释放。
+            if is_upstream_congested and (is_runninghub or is_xgy):
+                delay = COMFYUI_INSTANCE_BUSY_COOLDOWN_SECONDS
+                if is_runninghub:
+                    rh_task = TasksModel.get_by_task_id(task_id)
+                    if rh_task:
+                        RunningHubSlotsModel.release_slot(rh_task.id, source=RunningHubSlot.SOURCE_TASK)
+                    await runninghub_key_pool.report_congested_async(rh_key_index)
+                    delay = get_dynamic_config_value(
+                        "runninghub", "upstream_congest_retry_delay",
+                        default=RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT
+                    )
                 next_trigger = datetime.now() + timedelta(seconds=delay)
                 # 回滚抢占的 PROCESSING(1) → PENDING(0)（CAS：不覆盖期间发生的取消/终态）
                 AIToolsModel.transition_status(
@@ -643,13 +666,12 @@ async def _submit_new_task(ai_tool):
                 # 返回 False，让 process_task_with_retry 增加重试计数并设置延迟
                 return False
             
-            # 提交失败：尝试通过 before_finish 切换备用实现方重试
-            # 无论是 USER 错误还是 SYSTEM 错误，都尝试重试
-            # 因为不同供应商的审核策略、网络状况、API 行为都不同
+            # 明确的提交失败可切换实现方；结果未知时上游可能已受理，禁止跨供应商重试。
             return _handle_task_failure(
                 task_id=task_id, ai_tool_type=ai_tool_type,
                 reason=_resolve_submit_failure_reason(error, error_type, error_detail),
-                user_id=ai_tool.user_id
+                user_id=ai_tool.user_id,
+                allow_implementation_retry=not result.get("submission_uncertain", False),
             )
         
         # 4. 提交成功，检查是否同步模式
@@ -743,12 +765,23 @@ async def _submit_new_task(ai_tool):
                 user_id=ai_tool.user_id
             )
         
+        # 自托管 ComfyUI 驱动可返回通用实例绑定；与 project_id 在同一次 CAS 落库。
+        persist_fields = {"project_id": project_id}
+        instance_binding = result.get("instance_binding")
+        if isinstance(instance_binding, dict) and instance_binding.get("instance_id"):
+            extra_config = parse_extra_config_dict(getattr(ai_tool, "extra_config", None))
+            extra_config["comfyui_instance"] = {
+                "provider": str(instance_binding.get("provider") or ""),
+                "instance_id": str(instance_binding["instance_id"]),
+            }
+            persist_fields["extra_config"] = json.dumps(extra_config, ensure_ascii=False)
+
         # 提交已成功。只在仍为 PROCESSING 时写下 project_id，避免覆盖期间落成的终态。
         if AIToolsModel.transition_status(
             task_id,
             [AI_TOOL_STATUS_PROCESSING],
             AI_TOOL_STATUS_PROCESSING,
-            project_id=project_id,
+            **persist_fields,
         ) == 0:
             logger.info(f"Task {task_id} project_id write skipped, status left PROCESSING")
             return PROCESS_RESULT_IN_FLIGHT
@@ -915,6 +948,13 @@ async def _check_task_status(ai_tool):
                     if rh_api_key and hasattr(driver, '_apply_api_key'):
                         driver._apply_api_key(rh_api_key)
 
+        # 自托管 ComfyUI：轮询前恢复提交时的实例绑定，服务重启后也不能跨实例查 prompt_id。
+        if hasattr(driver, '_apply_instance_binding'):
+            extra_config = parse_extra_config_dict(getattr(ai_tool, 'extra_config', None))
+            driver._apply_instance_binding(
+                ai_tool.id, project_id, extra_config.get('comfyui_instance')
+            )
+
         # 2. 调用驱动检查状态
         result = driver.check_status(project_id)
 
@@ -936,7 +976,10 @@ async def _check_task_status(ai_tool):
             result_url = result.get("result_url")        
             if not result_url:
                 logger.error(f"Task {task_id} succeeded but no result URL returned")
-                return _handle_task_failure(task_id, ai_tool_type, "任务成功但未返回结果URL", ai_tool.user_id, project_id=project_id)
+                return _handle_task_failure(
+                    task_id, ai_tool_type, "任务成功但未返回结果URL", ai_tool.user_id,
+                    project_id=project_id, allow_implementation_retry=False,
+                )
             
             logger.info(f"Task {task_id} completed successfully, result_url: {result_url}")
             AIToolsLogModel.log(task_id, AIToolsLogEvent.UPSTREAM_SUCCEEDED,
@@ -959,7 +1002,10 @@ async def _check_task_status(ai_tool):
                                implementation=ai_tool.implementation,
                                message=f"上游返回失败: {error}",
                                detail={'error': error, 'error_type': error_type})
-            return _handle_task_failure(task_id, ai_tool_type, error, ai_tool.user_id, project_id=project_id)
+            return _handle_task_failure(
+                task_id, ai_tool_type, error, ai_tool.user_id, project_id=project_id,
+                allow_implementation_retry=not result.get("result_uncertain", False),
+            )
             
         elif status == "RUNNING":
             # 任务仍在处理中
@@ -993,11 +1039,11 @@ async def _check_task_status(ai_tool):
                            user_id=getattr(ai_tool, 'user_id', None), project_id=project_id,
                            message=f"状态检查异常: {str(e)}")
 
-        # 尝试通过 before_finish 切换备用实现方重试
+        # 已有 project_id 时上游已接受任务，异常属于结果不确定，禁止跨实现方重试。
         return _handle_task_failure(
             task_id=task_id, ai_tool_type=ai_tool_type,
             reason=f"状态检查异常: {str(e)}", user_id=getattr(ai_tool, 'user_id', None),
-            project_id=project_id
+            project_id=project_id, allow_implementation_retry=not bool(project_id)
         )
 
 
@@ -1310,7 +1356,9 @@ async def _handle_task_success(project_id, task_id, media_url):
         logger.info(f"Released RunningHub slot for project_id: {project_id}")
 
 
-def _handle_task_failure(task_id, ai_tool_type, reason, user_id, project_id=None):
+def _handle_task_failure(
+    task_id, ai_tool_type, reason, user_id, project_id=None, allow_implementation_retry=True
+):
     """
     统一失败处理入口 - 所有任务失败最终汇聚于此
 
@@ -1344,6 +1392,7 @@ def _handle_task_failure(task_id, ai_tool_type, reason, user_id, project_id=None
     # 不触发企业版重试（重试会把任务推回 PENDING 导致取消后被重新提交）
     try:
         cancelled_check = AIToolsModel.get_by_id(task_id)
+        _release_comfyui_instance_for_task(cancelled_check)
         if cancelled_check and cancelled_check.status == AI_TOOL_STATUS_CANCELLED:
             logger.info(f"Task {task_id} already cancelled by user, skip failure handling")
             return True
@@ -1359,7 +1408,8 @@ def _handle_task_failure(task_id, ai_tool_type, reason, user_id, project_id=None
     except Exception as e:
         logger.warning(f"Cancel check failed for task {task_id}: {e}")
 
-    if _enterprise_failure_handler:
+    # submission_uncertain 时上游可能已生成，禁止切换实现方造成跨平台重复计费。
+    if allow_implementation_retry and _enterprise_failure_handler:
         try:
             result = _enterprise_failure_handler(task_id, ai_tool_type, reason, user_id, project_id=project_id)
             if result:
@@ -1563,7 +1613,9 @@ def _check_max_retry_exceeded(task):
     return False
 
 
-def process_task_with_retry(task_type, process_func):
+def process_task_with_retry(
+    task_type, process_func, implementation_id=None, exclude_implementation_id=None
+):
     """
     调度器主循环 - 每次触发时处理指定类型的所有待处理任务
 
@@ -1600,23 +1652,35 @@ def process_task_with_retry(task_type, process_func):
         Tuple of (has_task, any_succeeded) —— any_succeeded 仅统计真成功终态
     """
     try:
-        # Query tasks by type with status 0 (队列中) or 1 (处理中)
-        tasks = TasksModel.list_by_type_and_status(task_type, status_list=[0, 1])
-        
+        query_kwargs = {}
+        if implementation_id is not None:
+            query_kwargs["implementation_id"] = implementation_id
+        if exclude_implementation_id is not None:
+            query_kwargs["exclude_implementation_id"] = exclude_implementation_id
+        tasks = TasksModel.list_by_type_and_status(
+            task_type, status_list=[0, 1], **query_kwargs
+        )
+
         if not tasks:
             logger.info(f"No pending {task_type} tasks with status 0 or 1")
             return False, False
-        
+
         logger.info(f"Found {len(tasks)} tasks to process for type: {task_type}")
-        
-        # Loop through all tasks
+
         processed_count = 0
         success_count = 0
         delayed_count = 0
         expired_count = 0
         max_retry_exceeded_count = 0
-        
+
+
         for task in tasks:
+            claim_key = (task_type, task.id)
+            with _TASK_IN_FLIGHT_LOCK:
+                if claim_key in _TASK_IN_FLIGHT:
+                    logger.info(f"Skip already claimed task: type={task_type}, table_id={task.id}")
+                    continue
+                _TASK_IN_FLIGHT.add(claim_key)
             try:
                 logger.info(f"Start processing task: task_id={task.task_id}, table_id={task.id}, status={task.status}, try_count={task.try_count}")
                 ai_tool = None  # 预初始化，保证下方 except 中可安全引用
@@ -1658,6 +1722,7 @@ def process_task_with_retry(task_type, process_func):
                         logger.warning(f"Failed to mark attempt as failed for task {task.task_id}: {e}")
 
                     ai_tool = AIToolsModel.get_by_id(task.task_id)
+                    _release_comfyui_instance_for_task(ai_tool)
                     if ai_tool:
                         _refund_computing_power(ai_tool, failure_reason)
                         # 无条件释放，覆盖切换实现方之前已预占槽位的任务。
@@ -1831,7 +1896,10 @@ def process_task_with_retry(task_type, process_func):
                                    detail={'try_count': new_try_count,
                                            'delay_seconds': delay_seconds,
                                            'next_trigger': next_trigger.isoformat() if next_trigger else None})
-                
+            finally:
+                with _TASK_IN_FLIGHT_LOCK:
+                    _TASK_IN_FLIGHT.discard(claim_key)
+
         logger.info(
             f"Summary: processed={processed_count}, succeeded={success_count}, "
             f"delayed={delayed_count}, expired={expired_count}, "
@@ -1844,7 +1912,7 @@ def process_task_with_retry(task_type, process_func):
         # 修复：检测到 ai_tools 已 PENDING 但 tasks 仍 WAITING → 同步 tasks 为 QUEUED
         try:
             stuck_tasks = TasksModel.list_by_type_and_status(
-                task_type, status_list=[TASK_STATUS_WAITING_BEFORE_FINISH]
+                task_type, status_list=[TASK_STATUS_WAITING_BEFORE_FINISH], **query_kwargs
             )
             if stuck_tasks:
                 for st in stuck_tasks:
@@ -1876,5 +1944,18 @@ def process_task_with_retry(task_type, process_func):
 
 
 def generate_video_task(app=None):
-    """Video generation task entry point"""
-    process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, process_generate_video)
+    """原视频任务入口：排除仙宫云 112，未分配 implementation=0 仍由此首次分配。"""
+    process_task_with_retry(
+        TASK_TYPE_GENERATE_VIDEO,
+        process_generate_video,
+        exclude_implementation_id=DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,
+    )
+
+
+def generate_video_xgy_task(app=None):
+    """仙宫云独立入口：只处理已绑定 implementation=112 的提交与轮询。"""
+    process_task_with_retry(
+        TASK_TYPE_GENERATE_VIDEO,
+        process_generate_video,
+        implementation_id=DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,
+    )

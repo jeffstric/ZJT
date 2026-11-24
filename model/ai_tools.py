@@ -5,6 +5,7 @@ from typing import List, Optional, Dict, Any
 from datetime import datetime
 from .database import execute_query, execute_update, execute_insert
 from config.constant import (
+    AI_TOOL_ACTIVE_STATUSES,
     AI_TOOL_STATUS_PENDING,
     AI_TOOL_STATUS_PROCESSING,
     IMPLEMENTATION_LOCK_EXTRA_CONFIG_KEY,
@@ -482,7 +483,7 @@ class AIToolsModel:
                 开工/推进（0→1、3→1、4→0）不会抢走已请求取消的任务
             require_cancel_requested: 为真时附加 AND cancel_requested = 1，
                 延迟取消的终态落库只命中用户已经请求取消的行
-            **extra_fields: 其他允许字段（project_id、implementation、result_url）
+            **extra_fields: 其他允许字段（project_id、implementation、result_url、extra_config）
 
         Returns:
             影响的行数（0 表示当前状态不在 from_statuses，迁移未发生）
@@ -493,7 +494,7 @@ class AIToolsModel:
         if not from_statuses:
             return 0
 
-        allowed_extras = ('project_id', 'implementation', 'result_url')
+        allowed_extras = ('project_id', 'implementation', 'result_url', 'extra_config')
         update_fields = ["status = %s"]
         params = [to_status]
         if message is not None:
@@ -611,7 +612,43 @@ class AIToolsModel:
         except Exception as e:
             logger.error(f"Failed to get AI tool record by project_id {project_id}: {e}")
             raise
-     
+
+    @staticmethod
+    def count_active_comfyui_instance_tasks(
+        provider: str,
+        instance_id: str,
+        legacy_implementation_id: Optional[int] = None,
+    ) -> int:
+        """跨进程统计绑定到某实例的活跃任务；主实例可选包含池化前无绑定旧任务。"""
+        placeholders = ",".join(["%s"] * len(AI_TOOL_ACTIVE_STATUSES))
+        json_config = "IF(JSON_VALID(extra_config), extra_config, NULL)"
+        binding_clause = f"""
+            (COALESCE(JSON_UNQUOTE(JSON_EXTRACT({json_config}, '$.comfyui_instance.provider')), '') = %s
+             AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT({json_config}, '$.comfyui_instance.instance_id')), '') = %s)
+        """
+        params = list(AI_TOOL_ACTIVE_STATUSES) + [provider, instance_id]
+        if legacy_implementation_id is not None:
+            binding_clause = f"""(
+                {binding_clause}
+                OR (implementation = %s
+                    AND JSON_EXTRACT({json_config}, '$.comfyui_instance') IS NULL)
+            )"""
+            params.append(legacy_implementation_id)
+        sql = f"""
+            SELECT COUNT(*) AS total FROM ai_tools
+            WHERE status IN ({placeholders})
+            AND {binding_clause}
+        """
+        try:
+            result = execute_query(sql, tuple(params), fetch_one=True)
+            return int((result or {}).get("total") or 0)
+        except Exception as e:
+            logger.error(
+                "Failed to count active ComfyUI tasks for provider=%s instance=%s: %s",
+                provider, instance_id, e,
+            )
+            raise
+
     @staticmethod
     def list_by_user(
         user_id: int,

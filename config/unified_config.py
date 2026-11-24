@@ -5131,12 +5131,13 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         driver_class='MinimaxH3ReferenceXiangongyunV1Driver',
         default_computing_power=MINIMAX_H3_XIANGONGYUN_720P_COMPUTING_POWER,
         enabled=True,
-        description='仙宫云 MiniMax H3 参考生视频（自托管 ComfyUI 原生 ref2v 工作流，最多 9 参考图 + 3 参考音频；首帧锁定/真人语音参考/无字幕约束已实测；固定实例按需开关机）',
+        description='仙宫云 MiniMax H3 参考生视频（自托管 ComfyUI 原生 ref2v 工作流，最多 9 参考图 + 3 参考音频；支持多实例池分配、按需开关机）',
         sort_order=5209.0,
         # 跨供应商挂载：任务类型 37 原生供应商是 RunningHub，本实现方走仙宫云，
-        # 必须显式标注（口径同 AutoDL，防密钥池/槽位逻辑误伤）
+        # 必须显式标注（口径同 AutoDL，防密钥池/槽位逻辑误伤）。
+        # 实例可为成员 0 或任一 pool.N，具体至少一台的校验由驱动/池管理器完成。
         provider=TaskProvider.XIANGONGYUN,
-        required_config_keys=['xiangongyun.api_key', 'xiangongyun.instance_uuid'],
+        required_config_keys=['xiangongyun.api_key'],
         supported_video_resolutions=[
             {'value': VideoResolution.P480, 'label': VideoResolution.P480},
             {'value': VideoResolution.P720, 'label': VideoResolution.P720},

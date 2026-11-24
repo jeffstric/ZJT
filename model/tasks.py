@@ -265,32 +265,41 @@ class TasksModel:
     @staticmethod
     def list_by_type_and_status(
         task_type: str,
-        status_list: List[int] = None
+        status_list: List[int] = None,
+        implementation_id: int = None,
+        exclude_implementation_id: int = None,
     ) -> List[Task]:
-        """
-        Get tasks by type and status list
-        
-        Args:
-            task_type: Task type
-            status_list: List of status values to filter (default: [TASK_STATUS_QUEUED, TASK_STATUS_PROCESSING])
-        
-        Returns:
-            List of Task objects
-        """
+        """按任务类型/状态取任务，可选按 ai_tools.implementation 分流。"""
         if status_list is None:
             status_list = [TASK_STATUS_QUEUED, TASK_STATUS_PROCESSING]
-        
+
         placeholders = ','.join(['%s'] * len(status_list))
-        sql = f"""
-            SELECT * FROM tasks 
-            WHERE task_type = %s 
-            AND status IN ({placeholders})
-            AND next_trigger <= NOW()
-            ORDER BY created_at ASC
-        """
-        
         params = [task_type] + status_list
-        
+        if implementation_id is None and exclude_implementation_id is None:
+            # 无过滤时保留原 SQL/参数契约，避免影响其他任务类型与测试 fake。
+            sql = f"""
+                SELECT * FROM tasks
+                WHERE task_type = %s
+                AND status IN ({placeholders})
+                AND next_trigger <= NOW()
+                ORDER BY created_at ASC
+            """
+        else:
+            sql = f"""
+                SELECT t.* FROM tasks t
+                JOIN ai_tools a ON a.id = t.task_id
+                WHERE t.task_type = %s
+                AND t.status IN ({placeholders})
+                AND t.next_trigger <= NOW()
+            """
+            if implementation_id is not None:
+                sql += " AND a.implementation = %s"
+                params.append(implementation_id)
+            if exclude_implementation_id is not None:
+                sql += " AND (a.implementation <> %s OR a.implementation IS NULL)"
+                params.append(exclude_implementation_id)
+            sql += " ORDER BY t.created_at ASC"
+
         try:
             results = execute_query(sql, tuple(params), fetch_all=True)
             tasks = [Task(**row) for row in results] if results else []

@@ -164,8 +164,16 @@ xiangongyun:
   api_key: "unittest"
   base_url: "https://api.xiangongyun.com"
   instance_uuid: "unittest-instance-uuid"
+  pool:
+    strategy: "least_busy"
+    "1": {instance_uuid: "", note: ""}
+    "2": {instance_uuid: "", note: ""}
+    "3": {instance_uuid: "", note: ""}
+    "4": {instance_uuid: "", note: ""}
+    "5": {instance_uuid: "", note: ""}
+    "6": {instance_uuid: "", note: ""}
+    "7": {instance_uuid: "", note: ""}
   idle_shutdown_minutes: "10"
-
 
 
 # API Aggregator configuration

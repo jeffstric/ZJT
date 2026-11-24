@@ -1,11 +1,11 @@
 """
 MiniMax H3 仙宫云自托管 ComfyUI 参考生视频驱动
 
-与 AutoDL.Art 包装 API 不同，本驱动直接对接仙宫云固定实例上运行的原生 ComfyUI
+与 AutoDL.Art 包装 API 不同，本驱动直接对接仙宫云实例池中的原生 ComfyUI
 （镜像 fec1c28f-8408-4a4e-bf2a-b943d581a1e6：ComfyUI 0.43.2 + H3 全套模型 +
 KJNodes/rgthree/VideoHelperSuite，2026-11-12 实测 124帧/640×1152 全片 313.55s）：
 
-  1. 实例保障：XiangongyunInstanceManager.ensure_running()（关机自动开机，最长 ~3 分钟）
+  1. 实例保障：通用池 acquire 原子预留并自动开机；提交绑定立即持久化，轮询始终使用原实例
   2. 素材上传：POST {comfyui_base}/upload/image（multipart，本地/局域网/公网 URL 均支持）
   3. 任务提交：POST {comfyui_base}/prompt（原生 27 节点 ref2v 图打补丁）→ prompt_id
   4. 状态轮询：GET {comfyui_base}/history/{prompt_id}
@@ -36,13 +36,12 @@ from config.config_util import get_config, get_dynamic_config_value
 from config.constant import (
     LEGACY_RESOLUTION_EXTRA_CONFIG_KEY,
     VIDEO_RESOLUTION_EXTRA_CONFIG_KEY,
-    XGY_BOOT_TIMEOUT_SECONDS,
-    XGY_COMFYUI_READY_TIMEOUT_SECONDS,
     XGY_HISTORY_POLL_TIMEOUT_SECONDS,
     XGY_RESULT_DOWNLOAD_TIMEOUT_SECONDS,
     XGY_SUBMIT_TIMEOUT_SECONDS,
 )
 from config.unified_config import DriverImplementation, TaskTypeId, VideoResolution
+from model.ai_tools import AIToolsModel
 from task.pipeline_drivers.h3_prompt_optimize_util import (
     has_quoted_dialogue,
     h3_slot_source_prompt,
@@ -51,6 +50,7 @@ from utils.image_upload_utils import upload_media_to_cdn_sync
 from utils.sentry_util import AlertLevel, SentryUtil
 
 from .base_video_driver import BaseVideoDriver, ImageMode
+from .comfyui_instance_pool import InstancePoolBusyError
 from .xiangongyun_instance_manager import xiangongyun_instance_manager
 
 # ===== 工作流图模板（task/visual_drivers/templates/，与镜像内环境配套，勿单独改图） =====
@@ -115,15 +115,20 @@ class MinimaxH3ReferenceXiangongyunV1Driver(BaseVideoDriver):
         )
         self._config = get_config()
         self._api_key = get_dynamic_config_value("xiangongyun", "api_key", default="")
-        self._instance_uuid = (get_dynamic_config_value("xiangongyun", "instance_uuid", default="") or "").strip()
+        configured_members = xiangongyun_instance_manager.pool_members()
+        primary_uuid = (get_dynamic_config_value("xiangongyun", "instance_uuid", default="") or "").strip()
+        self._instance_uuid = primary_uuid or (configured_members[0].instance_id if configured_members else "")
         self._timeout = get_dynamic_config_value("timeout", "request_timeout", default=30)
+        self._task_key = None
+        self._bound_instance_id = None
+        self._binding_error = None
 
         self._test_mode_enabled = get_dynamic_config_value("test_mode", "enabled", default=False)
         self._mock_video_url = get_dynamic_config_value("test_mode", "mock_videos", default={}).get("image_to_video")
 
         self._validate_required({
             "仙宫云 API Token": self._api_key,
-            "仙宫云实例 UUID": self._instance_uuid,
+            "仙宫云实例 UUID（主实例或 pool.N）": self._instance_uuid,
         })
 
     # ==================== 报警 / 通用辅助 ====================
@@ -244,39 +249,21 @@ class MinimaxH3ReferenceXiangongyunV1Driver(BaseVideoDriver):
     # ==================== 提交 ====================
 
     async def submit_task(self, ai_tool) -> Dict[str, Any]:
-        """
-        提交参考生任务到仙宫云自托管 ComfyUI
-
-        Returns:
-            {"success": True, "project_id": <comfyui prompt_id>} 供上层轮询 check_status
-        """
+        """提交到池内实例；明确未受理的实例故障最多换机一次。"""
         task_id = getattr(ai_tool, "id", None)
-        tracked = False
+        tracked_instance = None
         submitted = False
         try:
-            # 测试模式：返回 mock 数据，避免实际开机与费用
             if self._test_mode_enabled:
                 mock_project_id = f"test-xiangongyun-{ai_tool.id}"
                 self.logger.info(f"[TEST MODE] 返回模拟prompt_id: {mock_project_id}")
                 return {"success": True, "project_id": mock_project_id}
 
-            # 1. 实例保障（冷启动自动开机，最长 ~3 分钟；to_thread 避免阻塞事件循环，
-            #    wait_for 外层兜底防 to_thread 线程卡死拖垮提交）
-            xiangongyun_instance_manager.task_started()
-            tracked = True
-            ensure_running_budget = XGY_BOOT_TIMEOUT_SECONDS + XGY_COMFYUI_READY_TIMEOUT_SECONDS + 60
-            comfyui_base = await asyncio.wait_for(
-                asyncio.to_thread(xiangongyun_instance_manager.ensure_running),
-                timeout=ensure_running_budget,
-            )
-            self.logger.info(f"仙宫云实例就绪: {comfyui_base}")
-
-            # 2. 素材解析（口径同 AutoDL 参考生驱动）
+            # 用户输入先校验，避免无参考图等确定性错误触发无意义开机。
             extra_config = self._parse_extra_config(ai_tool)
             image_info = self.get_all_images_by_mode(ai_tool)
             img_mode = image_info['mode']
             reference_images = image_info.get('reference_images', [])
-
             if not reference_images and img_mode in (ImageMode.FIRST_LAST_FRAME, ImageMode.FIRST_LAST_WITH_REF):
                 first_frame = image_info.get('first_frame')
                 last_frame = image_info.get('last_frame')
@@ -284,56 +271,160 @@ class MinimaxH3ReferenceXiangongyunV1Driver(BaseVideoDriver):
                     reference_images = [first_frame]
                     if last_frame:
                         reference_images.append(last_frame)
-                    self.logger.warning(f"仙宫云参考生视频收到 {img_mode} 模式，已将首尾帧作为参考图处理")
-
             if not reference_images:
                 return {
                     "success": False,
                     "error": "仙宫云参考生视频任务需要至少1张参考图",
                     "error_type": "USER",
-                    "retry": False
+                    "retry": False,
                 }
-            if len(reference_images) > MAX_REFERENCE_IMAGES:
-                self.logger.warning(
-                    f"仙宫云参考生视频最多支持{MAX_REFERENCE_IMAGES}张参考图，已忽略多余的图"
-                )
-                reference_images = reference_images[:MAX_REFERENCE_IMAGES]
-
+            reference_images = reference_images[:MAX_REFERENCE_IMAGES]
             prompt_text, audios = self._resolve_prompt_and_audios(ai_tool, extra_config)
 
-            # 3. 素材上传到实例（外网 URL 先下载，multipart 进 ComfyUI input 目录）
-            async with httpx.AsyncClient(timeout=XGY_SUBMIT_TIMEOUT_SECONDS) as client:
-                image_names = []
-                for idx, image_path in enumerate(reference_images):
-                    name, err = await self._upload_media_to_comfyui(
-                        client, comfyui_base, image_path, f"xgy_ref_{task_id}_{idx}", f"参考图{idx + 1}"
+            excluded = set()
+            pool_size = len(xiangongyun_instance_manager.pool_members())
+            for attempt in range(2):
+                try:
+                    # acquire 内部已有平台/ComfyUI 超时；外层 wait_for 只会造成后台预留泄漏。
+                    instance_id, comfyui_base = await asyncio.to_thread(
+                        xiangongyun_instance_manager.acquire_instance,
+                        task_id,
+                        tuple(excluded),
+                        on_reserved=lambda reserved_id: self._persist_instance_binding(
+                            ai_tool, extra_config, reserved_id
+                        ),
                     )
-                    if err:
-                        return {"success": False, "error": err, "error_type": "USER", "retry": False}
-                    image_names.append(name)
+                except (requests.RequestException, RuntimeError) as exc:
+                    if isinstance(exc, InstancePoolBusyError):
+                        return {
+                            "success": False,
+                            "error": "仙宫云实例池当前已满，任务将延迟重试",
+                            "error_type": "SYSTEM",
+                            "error_detail": str(exc),
+                            "retry": True,
+                            "retry_reason": "UPSTREAM_CONGESTED",
+                        }
+                    failed_id = getattr(exc, "instance_id", None)
+                    if failed_id:
+                        excluded.add(failed_id)
+                    if attempt == 0 and pool_size > 1 and failed_id:
+                        continue
+                    raise
 
-                audio_names = []
-                for idx, audio_path in enumerate(audios):
-                    name, err = await self._upload_media_to_comfyui(
-                        client, comfyui_base, audio_path, f"xgy_audio_{task_id}_{idx}", f"参考音频{idx + 1}"
-                    )
-                    if err:
-                        return {"success": False, "error": err, "error_type": "USER", "retry": False}
-                    audio_names.append(name)
-
-                # 4. 构建工作流图并提交
-                graph = self._build_graph(
+                tracked_instance = instance_id
+                self._task_key = task_id
+                self._bound_instance_id = instance_id
+                result = await self._submit_to_single_instance(
+                    ai_tool=ai_tool,
+                    comfyui_base=comfyui_base,
+                    reference_images=reference_images,
                     prompt_text=prompt_text,
-                    duration=self._clamp_duration(ai_tool),
+                    audios=audios,
                     extra_config=extra_config,
-                    ratio=getattr(ai_tool, "ratio", None) or '9:16',
-                    image_names=image_names,
-                    audio_names=audio_names,
                 )
+                instance_fault = bool(result.pop("_instance_fault", False))
+                if instance_fault:
+                    xiangongyun_instance_manager.report_instance_failure(
+                        instance_id, str(result.get("error_detail") or result.get("error") or "")
+                    )
+                if not result.get("success"):
+                    if instance_fault and attempt == 0 and pool_size > 1:
+                        xiangongyun_instance_manager.release_instance(task_id, instance_id)
+                        tracked_instance = None
+                        excluded.add(instance_id)
+                        continue
+                    return result
+
+                xiangongyun_instance_manager.report_instance_success(instance_id)
+                submitted = True
                 self.logger.info(
-                    f"仙宫云提交参考生任务: task_id={task_id}, images={len(image_names)}, "
-                    f"audios={len(audio_names)}, duration={self._clamp_duration(ai_tool)}s"
+                    f"仙宫云任务提交成功: task_id={task_id}, instance={instance_id}, "
+                    f"prompt_id={result['project_id']}"
                 )
+                return {
+                    **result,
+                    "instance_binding": {
+                        "provider": "xiangongyun",
+                        "instance_id": instance_id,
+                    },
+                }
+
+            raise RuntimeError("仙宫云实例池提交失败：已达到最大换机次数")
+
+        except RuntimeError as exc:
+            self._send_alert(
+                "XIANGONGYUN_SUBMIT_RUNTIME_ERROR",
+                f"仙宫云提交失败: {exc}", {"task_id": task_id},
+            )
+            return {
+                "success": False,
+                "error": "视频生成服务暂不可用（实例启动失败），请稍后重试",
+                "error_type": "SYSTEM",
+                "error_detail": str(exc),
+                "retry": True,
+            }
+        except Exception as exc:
+            self.logger.error(f"仙宫云提交异常: {traceback.format_exc()}")
+            self._send_alert(
+                "XIANGONGYUN_SUBMIT_UNEXPECTED_ERROR",
+                f"仙宫云提交未预期异常: {exc}", {"task_id": task_id},
+            )
+            return {
+                "success": False,
+                "error": "服务异常，请联系技术支持",
+                "error_type": "SYSTEM",
+                "error_detail": str(exc),
+                "retry": False,
+            }
+        finally:
+            if tracked_instance is not None and not submitted:
+                xiangongyun_instance_manager.release_instance(task_id, tracked_instance)
+
+    def _persist_instance_binding(self, ai_tool, extra_config: dict, instance_id: str) -> None:
+        """在池锁内同步落库；后续提交成功 CAS 再用同值写 project_id。"""
+        merged = dict(extra_config)
+        merged["comfyui_instance"] = {
+            "provider": "xiangongyun",
+            "instance_id": instance_id,
+        }
+        serialized = json.dumps(merged, ensure_ascii=False)
+        AIToolsModel.update_only_fields(ai_tool.id, extra_config=serialized)
+        ai_tool.extra_config = serialized
+
+    async def _submit_to_single_instance(
+        self, ai_tool, comfyui_base: str, reference_images: list,
+        prompt_text: str, audios: list, extra_config: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """在一次 acquire 预留内上传全部素材并提交；私有 _instance_fault 不传出驱动。"""
+        task_id = getattr(ai_tool, "id", None)
+        async with httpx.AsyncClient(timeout=XGY_SUBMIT_TIMEOUT_SECONDS) as client:
+            image_names = []
+            for idx, image_path in enumerate(reference_images):
+                name, err, error_kind = await self._upload_media_to_comfyui(
+                    client, comfyui_base, image_path, f"xgy_ref_{task_id}_{idx}", f"参考图{idx + 1}"
+                )
+                if err:
+                    return self._submit_upload_error(err, error_kind)
+                image_names.append(name)
+
+            audio_names = []
+            for idx, audio_path in enumerate(audios):
+                name, err, error_kind = await self._upload_media_to_comfyui(
+                    client, comfyui_base, audio_path, f"xgy_audio_{task_id}_{idx}", f"参考音频{idx + 1}"
+                )
+                if err:
+                    return self._submit_upload_error(err, error_kind)
+                audio_names.append(name)
+
+            graph = self._build_graph(
+                prompt_text=prompt_text,
+                duration=self._clamp_duration(ai_tool),
+                extra_config=extra_config,
+                ratio=getattr(ai_tool, "ratio", None) or '9:16',
+                image_names=image_names,
+                audio_names=audio_names,
+            )
+            try:
                 submit_resp = await asyncio.wait_for(
                     client.post(
                         f"{comfyui_base}/prompt",
@@ -341,87 +432,120 @@ class MinimaxH3ReferenceXiangongyunV1Driver(BaseVideoDriver):
                     ),
                     timeout=XGY_SUBMIT_TIMEOUT_SECONDS,
                 )
-                if submit_resp.status_code != 200:
-                    body = (submit_resp.text or "")[:300]
-                    self._send_alert(
-                        "XIANGONGYUN_SUBMIT_HTTP_ERROR",
-                        f"ComfyUI /prompt HTTP {submit_resp.status_code}: {body}",
-                        {"task_id": task_id},
-                    )
-                    return {
-                        "success": False,
-                        "error": "视频生成服务提交异常，请稍后重试",
-                        "error_type": "SYSTEM",
-                        "error_detail": f"HTTP {submit_resp.status_code}: {body}",
-                        "retry": False
-                    }
-                result = submit_resp.json()
-            is_valid, error_msg = self._validate_submit_response(result)
-            if not is_valid:
-                self._send_alert(
-                    "XIANGONGYUN_SUBMIT_INVALID_RESPONSE",
-                    f"ComfyUI /prompt 响应格式异常: {error_msg}",
-                    {"task_id": task_id, "response": result},
-                )
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                # 建连失败说明请求未进入 ComfyUI，可安全换机。
+                return {
+                    "success": False, "error": "视频生成服务连接失败",
+                    "error_type": "SYSTEM", "error_detail": str(exc),
+                    "retry": False, "_instance_fault": True,
+                }
+            except (asyncio.TimeoutError, httpx.HTTPError) as exc:
+                # 读写超时/中断时上游可能已受理，驱动与外层供应商均禁止重试。
                 return {
                     "success": False,
-                    "error": "视频生成服务响应异常，请稍后重试",
-                    "error_type": "SYSTEM",
-                    "error_detail": error_msg,
-                    "retry": False
+                    "error": "视频生成服务提交结果未知，请按原任务核查",
+                    "error_type": "SYSTEM", "error_detail": str(exc), "retry": False,
+                    "submission_uncertain": True,
                 }
 
-            prompt_id = str(result.get("prompt_id"))
-            self.logger.info(f"仙宫云任务提交成功: task_id={task_id}, prompt_id={prompt_id}")
-            submitted = True
-            return {"success": True, "project_id": prompt_id}
+            if submit_resp.status_code != 200:
+                body = (submit_resp.text or "")[:300]
+                self._send_alert(
+                    "XIANGONGYUN_SUBMIT_HTTP_ERROR",
+                    f"ComfyUI /prompt HTTP {submit_resp.status_code}: {body}", {"task_id": task_id},
+                )
+                # 已收到 HTTP 响应也不能证明未入队（可能代理转发后 502），禁止盲目换机。
+                return {
+                    "success": False,
+                    "error": "视频生成服务提交异常，请按原任务核查",
+                    "error_type": "SYSTEM",
+                    "error_detail": f"HTTP {submit_resp.status_code}: {body}",
+                    "retry": False,
+                    "submission_uncertain": True,
+                }
+            try:
+                result = submit_resp.json()
+            except ValueError as exc:
+                return {
+                    "success": False,
+                    "error": "视频生成服务提交结果未知，请按原任务核查",
+                    "error_type": "SYSTEM", "error_detail": str(exc), "retry": False,
+                    "submission_uncertain": True,
+                }
 
-        except RuntimeError as exc:
-            # ensure_running / 素材准备阶段的确定性失败（配置缺失、开机超时等）
+        is_valid, error_msg = self._validate_submit_response(result)
+        if not is_valid:
             self._send_alert(
-                "XIANGONGYUN_SUBMIT_RUNTIME_ERROR",
-                f"仙宫云提交失败: {exc}",
-                {"task_id": task_id},
+                "XIANGONGYUN_SUBMIT_INVALID_RESPONSE",
+                f"ComfyUI /prompt 响应格式异常: {error_msg}",
+                {"task_id": task_id, "response": result},
             )
             return {
                 "success": False,
-                "error": "视频生成服务暂不可用（实例启动失败），请稍后重试",
-                "error_type": "SYSTEM",
-                "error_detail": str(exc),
-                "retry": True
+                "error": "视频生成服务响应异常，请稍后重试",
+                "error_type": "SYSTEM", "error_detail": error_msg, "retry": False,
+                # 只有明确节点/参数拒绝才允许外层切换实现方。
+                "submission_uncertain": not isinstance(result, dict) or not (
+                    result.get("node_errors") or result.get("error")
+                ),
             }
-        except Exception as exc:
-            self.logger.error(f"仙宫云提交异常: {traceback.format_exc()}")
-            self._send_alert(
-                "XIANGONGYUN_SUBMIT_UNEXPECTED_ERROR",
-                f"仙宫云提交未预期异常: {exc}",
-                {"task_id": task_id},
-            )
+        return {"success": True, "project_id": str(result.get("prompt_id"))}
+
+    @staticmethod
+    def _submit_upload_error(error: str, error_kind: str) -> Dict[str, Any]:
+        if error_kind == "INSTANCE":
             return {
-                "success": False,
-                "error": "服务异常，请联系技术支持",
-                "error_type": "SYSTEM",
-                "error_detail": str(exc),
-                "retry": False
+                "success": False, "error": "素材上传到生成实例失败",
+                "error_type": "SYSTEM", "error_detail": error,
+                "retry": False, "_instance_fault": True,
             }
-        finally:
-            # 提交未落地（任何失败路径）都回收活跃计数；提交成功后由 check_status 终态回收
-            if tracked and not submitted:
-                xiangongyun_instance_manager.task_finished()
+        return {"success": False, "error": error, "error_type": "USER", "retry": False}
 
     # ==================== 状态轮询 ====================
 
-    def check_status(self, project_id: str) -> Dict[str, Any]:
-        """
-        轮询 ComfyUI /history（调度器同步调用，同 AutoDL 驱动的阻塞口径）
+    def _apply_instance_binding(self, task_key, project_id: str, binding) -> None:
+        """调度器轮询前注入持久化绑定；不修改通用 BaseVideoDriver 签名。"""
+        self._task_key = task_key
+        self._binding_error = None
+        self._bound_instance_id = None
+        if not binding:
+            return
+        if not isinstance(binding, dict) or binding.get("provider") != "xiangongyun":
+            self._binding_error = "ComfyUI 实例绑定 provider 与当前驱动不匹配"
+            return
+        instance_id = str(binding.get("instance_id") or "").strip()
+        if not instance_id:
+            self._binding_error = "ComfyUI 实例绑定缺少 instance_id"
+            return
+        self._bound_instance_id = instance_id
+        xiangongyun_instance_manager.restore_task_binding(task_key, instance_id)
 
-        - RUNNING：尚未完成
-        - SUCCESS：已把成片转存七牛（实例空闲关机后 ComfyUI 地址失效，必须先转存）
-        - FAILED：error_type 区分 USER/SYSTEM
-        """
+    def _resolve_status_binding(self, project_id: str) -> tuple[Any, str]:
+        if self._binding_error:
+            raise RuntimeError(self._binding_error)
+        task_key = self._task_key if self._task_key is not None else project_id
+        instance_id = self._bound_instance_id or xiangongyun_instance_manager.task_binding(task_key)
+        members = xiangongyun_instance_manager.pool_members()
+        if not instance_id and len(members) == 1:
+            # 池化前的单实例在途任务没有 comfyui_instance，兼容回退成员 0。
+            instance_id = members[0].instance_id
+        if not instance_id:
+            raise RuntimeError("多实例任务缺少持久化实例绑定，不能盲目切换实例轮询")
+        if instance_id not in {member.instance_id for member in members}:
+            raise RuntimeError(f"任务绑定实例已摘池: {instance_id}")
+        self._task_key = task_key
+        self._bound_instance_id = instance_id
+        xiangongyun_instance_manager.restore_task_binding(task_key, instance_id)
+        return task_key, instance_id
+
+    def check_status(self, project_id: str) -> Dict[str, Any]:
+        """始终轮询提交时的同一实例，并在终态幂等释放该实例。"""
+        task_key = self._task_key if self._task_key is not None else project_id
+        instance_id = self._bound_instance_id
         try:
-            comfyui_base = xiangongyun_instance_manager.comfyui_base_url()
-            history = self._fetch_history(comfyui_base, project_id)
+            task_key, instance_id = self._resolve_status_binding(project_id)
+            comfyui_base = xiangongyun_instance_manager.comfyui_base_url(instance_id)
+            history = self._fetch_history(comfyui_base, project_id, instance_id)
             if history is None:
                 return {"status": "RUNNING", "message": "实例短暂不可达，下一轮重试"}
 
@@ -432,22 +556,18 @@ class MinimaxH3ReferenceXiangongyunV1Driver(BaseVideoDriver):
             status_info = entry.get("status") or {}
             status_str = str(status_info.get("status_str") or "").lower()
             completed = bool(status_info.get("completed"))
-
             if status_str == "error":
                 detail = self._extract_execution_errors(entry)
                 self.logger.warning(f"仙宫云任务执行失败: prompt_id={project_id}, {detail}")
-                xiangongyun_instance_manager.task_finished()
+                xiangongyun_instance_manager.release_instance(task_key, instance_id)
                 return {
                     "status": "FAILED",
                     "error": f"ComfyUI 工作流执行失败: {detail}",
-                    "error_type": "SYSTEM",
-                    "error_detail": detail,
+                    "error_type": "SYSTEM", "error_detail": detail,
                 }
-
             if not completed:
                 return {"status": "RUNNING"}
 
-            # 成功：挑输出 → 下载 → 转存七牛
             chosen = self._pick_output_video(entry.get("outputs") or {})
             if not chosen:
                 self._send_alert(
@@ -455,25 +575,25 @@ class MinimaxH3ReferenceXiangongyunV1Driver(BaseVideoDriver):
                     f"ComfyUI 输出中未找到 mp4 产物: prompt_id={project_id}",
                     {"outputs_keys": list((entry.get("outputs") or {}).keys())},
                 )
-                xiangongyun_instance_manager.task_finished()
+                xiangongyun_instance_manager.release_instance(task_key, instance_id)
                 return {
-                    "status": "FAILED",
-                    "error": "工作流执行完成但未找到视频输出",
+                    "status": "FAILED", "error": "工作流执行完成但未找到视频输出",
                     "error_type": "SYSTEM",
                 }
 
             filename, subfolder = chosen
             mp4_bytes = self._download_output(comfyui_base, filename, subfolder)
             cdn_url = self._upload_result_to_cdn(mp4_bytes, project_id)
-            xiangongyun_instance_manager.task_finished()
+            xiangongyun_instance_manager.release_instance(task_key, instance_id)
             self.logger.info(
-                f"仙宫云任务成功并已转存: prompt_id={project_id}, file={filename}, cdn={cdn_url}"
+                f"仙宫云任务成功并已转存: prompt_id={project_id}, instance={instance_id}, "
+                f"file={filename}, cdn={cdn_url}"
             )
             return {"status": "SUCCESS", "result_url": cdn_url}
 
         except Exception as exc:
-            # 终态回收（转存/下载等失败按系统错误处理，上层重试或报失败）
-            xiangongyun_instance_manager.task_finished()
+            if instance_id:
+                xiangongyun_instance_manager.release_instance(task_key, instance_id)
             self._send_alert(
                 "XIANGONGYUN_CHECK_STATUS_ERROR",
                 f"仙宫云状态轮询异常: prompt_id={project_id}, {exc}",
@@ -481,26 +601,24 @@ class MinimaxH3ReferenceXiangongyunV1Driver(BaseVideoDriver):
             return {
                 "status": "FAILED",
                 "error": "视频生成结果处理异常，请联系技术支持",
-                "error_type": "SYSTEM",
-                "error_detail": str(exc),
+                "error_type": "SYSTEM", "error_detail": str(exc),
+                # prompt 已提交后，下载/转存抖动属于结果不确定，禁止跨供应商重试。
+                "result_uncertain": bool(instance_id),
             }
 
-    def _fetch_history(self, comfyui_base: str, project_id: str) -> Optional[dict]:
-        """
-        拉取 /history/{project_id}；实例不可达时尝试 ensure_running 拉起一次再重试。
-
-        Returns:
-            history dict；两次均失败返回 None（保持 RUNNING 交下一轮，不误判 FAILED）
-        """
+    def _fetch_history(
+        self, comfyui_base: str, project_id: str, instance_id: str
+    ) -> Optional[dict]:
+        """实例不可达时只拉起原绑定实例，绝不重新 acquire。"""
         url = f"{comfyui_base}/history/{project_id}"
         try:
             resp = requests.get(url, timeout=XGY_HISTORY_POLL_TIMEOUT_SECONDS)
             resp.raise_for_status()
             return resp.json()
         except (requests.RequestException, ValueError):
-            self.logger.warning(f"仙宫云 history 查询失败，尝试重新拉起实例: prompt_id={project_id}")
+            self.logger.warning(f"仙宫云 history 查询失败，尝试拉起原实例: prompt_id={project_id}")
         try:
-            comfyui_base = xiangongyun_instance_manager.ensure_running()
+            comfyui_base = xiangongyun_instance_manager.ensure_instance_running(instance_id)
             resp = requests.get(
                 f"{comfyui_base}/history/{project_id}", timeout=XGY_HISTORY_POLL_TIMEOUT_SECONDS
             )
@@ -578,14 +696,10 @@ class MinimaxH3ReferenceXiangongyunV1Driver(BaseVideoDriver):
     async def _upload_media_to_comfyui(
         self, client: "httpx.AsyncClient", comfyui_base: str, media_path: str,
         base_name: str, description: str,
-    ) -> Tuple[Optional[str], Optional[str]]:
-        """
-        把素材送进 ComfyUI input 目录，返回 (文件名, None) 或 (None, 错误)
-
-        外网 URL 先下载到临时文件；本地/局域网路径直接读取。
-        上传文件名带随机后缀避免并发任务互相覆盖。
-        """
+    ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+        """返回 (文件名, 错误, 类别)；类别为 USER 或 INSTANCE，决定是否可换机。"""
         tmp_path = None
+        phase = "USER"
         try:
             lower = str(media_path).lower()
             if lower.startswith("http://") or lower.startswith("https://"):
@@ -593,7 +707,7 @@ class MinimaxH3ReferenceXiangongyunV1Driver(BaseVideoDriver):
                 fd, tmp_path = tempfile.mkstemp(prefix="xgy_src_", suffix=ext or ".bin")
                 async with client.stream("GET", str(media_path)) as resp:
                     if resp.status_code != 200:
-                        return None, f"{description}下载失败: HTTP {resp.status_code}"
+                        return None, f"{description}下载失败: HTTP {resp.status_code}", "USER"
                     with os.fdopen(fd, "wb") as tmp_file:
                         fd = None
                         async for chunk in resp.aiter_bytes():
@@ -602,25 +716,31 @@ class MinimaxH3ReferenceXiangongyunV1Driver(BaseVideoDriver):
             else:
                 source = str(media_path)
                 if not os.path.exists(source):
-                    return None, f"{description}文件不存在: {media_path}"
+                    return None, f"{description}文件不存在: {media_path}", "USER"
 
             ext = os.path.splitext(source)[1] or ".bin"
             upload_name = f"{base_name}_{uuid_module.uuid4().hex[:8]}{ext}"
             with open(source, "rb") as media_file:
                 files = {"image": (upload_name, media_file, "application/octet-stream")}
+                phase = "INSTANCE"
                 resp = await client.post(
                     f"{comfyui_base}/upload/image",
                     files=files,
                     data={"overwrite": "true", "type": "input"},
                 )
             if resp.status_code != 200:
-                return None, f"{description}上传实例失败: HTTP {resp.status_code} {(resp.text or '')[:120]}"
+                return (
+                    None,
+                    f"{description}上传实例失败: HTTP {resp.status_code} {(resp.text or '')[:120]}",
+                    "INSTANCE",
+                )
             payload = resp.json()
             uploaded_name = payload.get("name") or upload_name
             subfolder = str(payload.get("subfolder") or "")
-            return (f"{subfolder}/{uploaded_name}" if subfolder else uploaded_name), None
-        except (httpx.HTTPError, OSError) as exc:
-            return None, f"{description}上传实例异常: {exc}"
+            return (f"{subfolder}/{uploaded_name}" if subfolder else uploaded_name), None, None
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            prefix = "上传实例异常" if phase == "INSTANCE" else "读取/下载异常"
+            return None, f"{description}{prefix}: {exc}", phase
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 try:

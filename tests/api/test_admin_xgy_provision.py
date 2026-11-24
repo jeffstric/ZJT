@@ -8,6 +8,7 @@
 import asyncio
 import logging
 import threading
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -24,29 +25,51 @@ EXISTING_UUID = "u4w430fjwu5avcqw"
 NEW_UUID = "newinst12345"
 
 
-def make_manager_stub(*, deploy=None, probe=None, destroy=None):
-    return SimpleNamespace(
+def make_snapshot(primary="", pool=None, api_key=USER_TOKEN):
+    slots = []
+    if primary:
+        slots.append(SimpleNamespace(instance_id=primary, slot=0))
+    for slot, instance_id in (pool or []):
+        slots.append(SimpleNamespace(instance_id=instance_id, slot=slot))
+    return {
+        "members": list(slots),
+        "slots": list(slots),
+        "base_url": "https://api.xiangongyun.com",
+        "api_key": api_key,
+    }
+
+
+def make_manager_stub(*, deploy=None, probe=None, destroy=None, snapshot=None):
+    stub = SimpleNamespace(
         deploy_instance=deploy or MagicMock(return_value=NEW_UUID),
         probe_provision_status=probe or MagicMock(return_value={"status": "booting", "comfy_ready": False}),
         destroy_instance=destroy or MagicMock(return_value={}),
         register_provisioned_instance=MagicMock(),
+        unregister_instance=MagicMock(),
+        instance_active_tasks=MagicMock(return_value=0),
+        suspend_instance=MagicMock(),
+        resume_instance=MagicMock(),
     )
+    stub.snapshot = snapshot or make_snapshot()
+    stub.get_pool_snapshot = MagicMock(side_effect=lambda: stub.snapshot)
+    return stub
 
 
 def patch_common(monkeypatch, *, existing_uuid="", manager_stub=None, batch=None):
     async def require_admin(_auth_token):
         return SimpleNamespace(id=ADMIN_ID)
 
-    def fake_get_dynamic(*keys, default=""):
-        key = ".".join(keys)
-        if key == "xiangongyun.instance_uuid":
-            return existing_uuid
-        return default  # base_url 等走默认值
-
     monkeypatch.setattr(admin_api, "require_admin", require_admin)
-    monkeypatch.setattr(admin_api, "get_dynamic_config_value", fake_get_dynamic)
     monkeypatch.setattr(admin_api, "get_current_env", lambda: "test")
+    monkeypatch.setattr(admin_api, "_xgy_pool_db_lock", lambda: nullcontext())
+    monkeypatch.setattr(
+        admin_api.AIToolsModel,
+        "count_active_comfyui_instance_tasks",
+        MagicMock(return_value=0),
+    )
     if manager_stub is not None:
+        if existing_uuid:
+            manager_stub.snapshot = make_snapshot(existing_uuid)
         monkeypatch.setattr(admin_api, "xiangongyun_instance_manager", manager_stub)
     if batch is not None:
         monkeypatch.setattr(admin_api, "batch_update_system_configs", batch)
@@ -258,31 +281,123 @@ def test_confirm_route_config_write_error_surfaces(monkeypatch):
     stub.register_provisioned_instance.assert_not_called()
 
 
+def _ready_stub(snapshot):
+    return make_manager_stub(
+        probe=MagicMock(return_value={"status": "running", "comfy_ready": True}),
+        snapshot=snapshot,
+    )
+
+
+def test_confirm_route_adds_new_instance_to_first_pool_slot(monkeypatch):
+    stub = _ready_stub(make_snapshot(EXISTING_UUID))
+    batch = MagicMock(return_value={"results": [], "errors": []})
+    patch_common(monkeypatch, manager_stub=stub, batch=batch)
+    response = asyncio.run(admin_api.admin_confirm_xiangongyun_provision(
+        instance_uuid=NEW_UUID,
+        request=admin_api.XgyProvisionConfirmRequest(token=USER_TOKEN),
+        auth_token="token"))
+    assert response["data"]["config_key"] == "xiangongyun.pool.1.instance_uuid"
+    assert response["data"]["pool_size"] == 2
+    assert batch.call_args.kwargs["configs"] == [
+        ("xiangongyun.api_key", USER_TOKEN),
+        ("xiangongyun.pool.1.instance_uuid", NEW_UUID),
+    ]
+
+
+def test_confirm_route_existing_uuid_is_idempotent(monkeypatch):
+    stub = _ready_stub(make_snapshot(NEW_UUID))
+    batch = MagicMock(return_value={"results": [], "errors": []})
+    patch_common(monkeypatch, manager_stub=stub, batch=batch)
+    response = asyncio.run(admin_api.admin_confirm_xiangongyun_provision(
+        instance_uuid=NEW_UUID,
+        request=admin_api.XgyProvisionConfirmRequest(token=USER_TOKEN),
+        auth_token="token"))
+    assert response["data"]["done"] is True
+    assert response["data"]["already_bound"] is True
+    batch.assert_not_called()
+
+
+def test_confirm_route_full_pool_without_force_rejects(monkeypatch):
+    snapshot = make_snapshot("primary0", pool=[(slot, f"instance{slot}") for slot in range(1, 8)])
+    stub = _ready_stub(snapshot)
+    batch = MagicMock(return_value={"results": [], "errors": []})
+    patch_common(monkeypatch, manager_stub=stub, batch=batch)
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(admin_api.admin_confirm_xiangongyun_provision(
+            instance_uuid=NEW_UUID,
+            request=admin_api.XgyProvisionConfirmRequest(token=USER_TOKEN),
+            auth_token="token"))
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail["pool_full"] is True
+    batch.assert_not_called()
+
+
+def test_confirm_route_full_pool_force_replaces_primary(monkeypatch):
+    snapshot = make_snapshot("primary0", pool=[(slot, f"instance{slot}") for slot in range(1, 8)])
+    stub = _ready_stub(snapshot)
+    batch = MagicMock(return_value={"results": [], "errors": []})
+    patch_common(monkeypatch, manager_stub=stub, batch=batch)
+    response = asyncio.run(admin_api.admin_confirm_xiangongyun_provision(
+        instance_uuid=NEW_UUID,
+        request=admin_api.XgyProvisionConfirmRequest(token=USER_TOKEN, force=True),
+        auth_token="token"))
+    assert response["data"]["config_key"] == "xiangongyun.instance_uuid"
+    assert response["data"]["replaced_uuid"] == "primary0"
+    assert batch.call_args.kwargs["configs"][1] == ("xiangongyun.instance_uuid", NEW_UUID)
+
+
+def test_confirm_route_full_pool_force_rejects_busy_primary(monkeypatch):
+    snapshot = make_snapshot("primary0", pool=[(slot, f"instance{slot}") for slot in range(1, 8)])
+    stub = _ready_stub(snapshot)
+    stub.instance_active_tasks.return_value = 1
+    patch_common(monkeypatch, manager_stub=stub)
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(admin_api.admin_confirm_xiangongyun_provision(
+            instance_uuid=NEW_UUID,
+            request=admin_api.XgyProvisionConfirmRequest(token=USER_TOKEN, force=True),
+            auth_token="token"))
+    assert exc_info.value.status_code == 409
+
+
+def test_provision_route_full_pool_rejected_before_deploy(monkeypatch):
+    snapshot = make_snapshot("primary0", pool=[(slot, f"instance{slot}") for slot in range(1, 8)])
+    stub = make_manager_stub(snapshot=snapshot)
+    patch_common(monkeypatch, manager_stub=stub)
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(admin_api.admin_provision_xiangongyun_instance(
+            admin_api.XgyProvisionRequest(token=USER_TOKEN), auth_token="token"))
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail["pool_full"] is True
+    stub.deploy_instance.assert_not_called()
+
+
 # ==================== POST /xiangongyun/provision/{uuid}/destroy ====================
 
-def _patch_destroy_common(monkeypatch, *, api_key=USER_TOKEN, bound_uuid="", manager_stub=None, batch=None):
+def _patch_destroy_common(
+    monkeypatch, *, api_key=USER_TOKEN, bound_uuid="", manager_stub=None, batch=None, snapshot=None,
+):
     async def require_admin(_auth_token):
         return SimpleNamespace(id=ADMIN_ID)
 
-    def fake_get_dynamic(*keys, default=""):
-        key = ".".join(keys)
-        if key == "xiangongyun.api_key":
-            return api_key
-        if key == "xiangongyun.instance_uuid":
-            return bound_uuid
-        return default
-
     monkeypatch.setattr(admin_api, "require_admin", require_admin)
-    monkeypatch.setattr(admin_api, "get_dynamic_config_value", fake_get_dynamic)
     monkeypatch.setattr(admin_api, "get_current_env", lambda: "test")
+    monkeypatch.setattr(admin_api, "_xgy_pool_db_lock", lambda: nullcontext())
+    monkeypatch.setattr(
+        admin_api.AIToolsModel,
+        "count_active_comfyui_instance_tasks",
+        MagicMock(return_value=0),
+    )
     if manager_stub is not None:
+        manager_stub.snapshot = (
+            snapshot if snapshot is not None else make_snapshot(bound_uuid, api_key=api_key)
+        )
         monkeypatch.setattr(admin_api, "xiangongyun_instance_manager", manager_stub)
     if batch is not None:
         monkeypatch.setattr(admin_api, "batch_update_system_configs", batch)
 
 
 def test_destroy_route_destroys_and_clears_binding(monkeypatch):
-    """销毁成功且绑定配置指向该实例：同步清空配置 + 清状态缓存"""
+    """销毁主实例后清主槽并注销该实例运行态。"""
     stub = make_manager_stub()
     batch_calls = []
 
@@ -291,37 +406,67 @@ def test_destroy_route_destroys_and_clears_binding(monkeypatch):
         return {"results": [{"key": k, "status": "updated"} for k, _ in configs], "errors": []}
 
     _patch_destroy_common(monkeypatch, bound_uuid=NEW_UUID, manager_stub=stub, batch=run_batch)
-
     response = asyncio.run(admin_api.admin_destroy_xiangongyun_instance(
         instance_uuid=NEW_UUID, auth_token="token"))
     assert response["code"] == 0
     assert response["data"]["binding_cleared"] is True
-    stub.deploy_instance.assert_not_called()
     stub.destroy_instance.assert_called_once()
-    assert NEW_UUID in str(stub.destroy_instance.call_args)
     assert batch_calls == [[("xiangongyun.instance_uuid", "")]]
-    stub.register_provisioned_instance.assert_called_once_with(NEW_UUID)
+    stub.unregister_instance.assert_called_once_with(NEW_UUID)
 
 
 def test_destroy_route_keeps_binding_when_other_instance(monkeypatch):
-    """销毁的实例不是当前绑定实例：不动配置"""
-    stub = SimpleNamespace(
-        destroy_instance=MagicMock(return_value={}),
-        register_provisioned_instance=MagicMock(),
-    )
+    """销毁 UUID 不在池配置中：不动现有绑定。"""
+    stub = make_manager_stub()
     batch = MagicMock(return_value={"results": [], "errors": []})
     _patch_destroy_common(monkeypatch, bound_uuid=EXISTING_UUID, manager_stub=stub, batch=batch)
-
     response = asyncio.run(admin_api.admin_destroy_xiangongyun_instance(
         instance_uuid=NEW_UUID, auth_token="token"))
     assert response["data"]["binding_cleared"] is False
     batch.assert_not_called()
 
 
+def test_destroy_route_removes_extension_slot_and_note(monkeypatch):
+    stub = make_manager_stub()
+    batch = MagicMock(return_value={"results": [], "errors": []})
+    snapshot = make_snapshot(EXISTING_UUID, pool=[(1, NEW_UUID)])
+    _patch_destroy_common(monkeypatch, manager_stub=stub, batch=batch, snapshot=snapshot)
+    response = asyncio.run(admin_api.admin_destroy_xiangongyun_instance(
+        instance_uuid=NEW_UUID, auth_token="token"))
+    assert response["data"]["binding_cleared"] is True
+    assert response["data"]["pool_size"] == 1
+    assert batch.call_args.kwargs["configs"] == [
+        ("xiangongyun.pool.1.instance_uuid", ""),
+        ("xiangongyun.pool.1.note", ""),
+    ]
+
+
+def test_destroy_route_rejects_active_instance(monkeypatch):
+    stub = make_manager_stub()
+    stub.instance_active_tasks.return_value = 1
+    _patch_destroy_common(monkeypatch, bound_uuid=NEW_UUID, manager_stub=stub)
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(admin_api.admin_destroy_xiangongyun_instance(
+            instance_uuid=NEW_UUID, auth_token="token"))
+    assert exc_info.value.status_code == 409
+    stub.destroy_instance.assert_not_called()
+
+
+def test_destroy_route_rejects_persistent_active_binding_from_other_process(monkeypatch):
+    stub = make_manager_stub()
+    stub.instance_active_tasks.return_value = 0
+    _patch_destroy_common(monkeypatch, bound_uuid=NEW_UUID, manager_stub=stub)
+    admin_api.AIToolsModel.count_active_comfyui_instance_tasks.return_value = 1
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(admin_api.admin_destroy_xiangongyun_instance(
+            instance_uuid=NEW_UUID, auth_token="token"))
+    assert exc_info.value.status_code == 409
+    stub.destroy_instance.assert_not_called()
+
+
 def test_destroy_route_rejects_missing_api_key(monkeypatch):
     stub = make_manager_stub()
     _patch_destroy_common(monkeypatch, api_key="", manager_stub=stub)
-
     with pytest.raises(HTTPException) as exc_info:
         asyncio.run(admin_api.admin_destroy_xiangongyun_instance(
             instance_uuid=NEW_UUID, auth_token="token"))
@@ -338,12 +483,8 @@ def test_destroy_route_offloads_to_worker_thread(monkeypatch):
         worker_thread_ids.append(threading.get_ident())
         return {}
 
-    stub = SimpleNamespace(
-        destroy_instance=destroy,
-        register_provisioned_instance=MagicMock(),
-    )
+    stub = make_manager_stub(destroy=destroy)
     _patch_destroy_common(monkeypatch, bound_uuid=EXISTING_UUID, manager_stub=stub)
-
     asyncio.run(admin_api.admin_destroy_xiangongyun_instance(
         instance_uuid=NEW_UUID, auth_token="token"))
     assert worker_thread_ids and worker_thread_ids[0] != main_thread_id

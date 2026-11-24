@@ -918,6 +918,34 @@ const AdminApp = {
                 keyType: 'standard', // standard=普通密钥, wallet=钱包密钥（并发满时兜底）
                 loading: false
             },
+
+            // 通用自托管 ComfyUI 实例池（provider 注册表驱动）
+            selfHostedPools: {
+                providers: [],
+                providersLoading: false,
+                currentProvider: '',
+                label: '',
+                list: [],
+                loading: false,
+                saving: false,
+                strategy: 'least_busy',
+                apiKeyConfigured: false,
+                poolMax: 8,
+                capabilities: {},
+                editModal: {
+                    show: false,
+                    slot: null,
+                    instanceId: '',
+                    note: '',
+                    loading: false
+                },
+                destroyConfirm: {
+                    show: false,
+                    slot: null,
+                    instanceId: '',
+                    loading: false
+                }
+            },
             
             // 配置历史弹窗
             configHistoryModal: {
@@ -962,7 +990,11 @@ const AdminApp = {
                 elapsedSeconds: 0,
                 statusText: '',          // 平台实例状态（booting/running/...）
                 error: '',
+                force: false,            // 当前开通是否经二次确认；confirm 轮询需保持同一语义
                 conflictUuid: '',        // 409 幂等提示：已绑定的实例 uuid（非空显示确认条）
+                conflictPoolSize: 0,
+                conflictMaxInstances: 8,
+                conflictPoolFull: false,
                 destroyConfirm: false,   // 销毁入口两段确认的第二段
                 destroyLoading: false,   // 销毁请求进行中
                 pollTimer: null,
@@ -1986,6 +2018,8 @@ const AdminApp = {
                 if (this.runninghubKeyPoolAvailable) {
                     this.loadRunninghubKeyPool();
                 }
+            } else if (page === 'selfHostedPools') {
+                this.loadSelfHostedPoolProviders();
             } else if (page === 'marketingPublications') {
                 this.loadMarketingPublications();
             } else if (page === 'announcements') {
@@ -4208,6 +4242,248 @@ const AdminApp = {
             }
         },
         
+        // ==================== 通用自托管 ComfyUI 实例池 ====================
+
+        async loadSelfHostedPoolProviders() {
+            const state = this.selfHostedPools;
+            state.providersLoading = true;
+            try {
+                const response = await axios.get('/api/admin/comfyui-instance-pools', {
+                    headers: { 'Authorization': `Bearer ${this.authToken}` }
+                });
+                if (response.data.code !== 0) return;
+                state.providers = response.data.data?.providers || [];
+                const currentExists = state.providers.some(item => item.provider === state.currentProvider);
+                if (!currentExists) {
+                    state.currentProvider = state.providers[0]?.provider || '';
+                }
+                await this.loadSelfHostedPool();
+            } catch (error) {
+                this.showToast(error?.response?.data?.detail || this.t('operation_failed'), 'error');
+            } finally {
+                state.providersLoading = false;
+            }
+        },
+
+        async switchSelfHostedPool(provider) {
+            if (this.selfHostedPools.currentProvider === provider) return;
+            this.selfHostedPools.currentProvider = provider;
+            await this.loadSelfHostedPool();
+        },
+
+        async loadSelfHostedPool() {
+            const state = this.selfHostedPools;
+            if (!state.currentProvider) {
+                state.list = [];
+                return;
+            }
+            state.loading = true;
+            try {
+                const response = await axios.get(
+                    `/api/admin/comfyui-instance-pools/${encodeURIComponent(state.currentProvider)}`,
+                    { headers: { 'Authorization': `Bearer ${this.authToken}` } }
+                );
+                if (response.data.code !== 0) return;
+                const data = response.data.data || {};
+                state.label = data.label || state.currentProvider;
+                state.list = data.members || [];
+                state.strategy = data.strategy || 'least_busy';
+                state.apiKeyConfigured = !!data.api_key_configured;
+                state.poolMax = data.pool_max || 8;
+                state.capabilities = data.capabilities || {};
+
+                // 仙宫云主槽与快速配置主字段保持一致，但不覆盖 Token。
+                if (state.currentProvider === 'xiangongyun') {
+                    const primary = state.list.find(item => item.slot === 0);
+                    const formData = this.quickConfigModal.providerFormData['xiangongyun_video'];
+                    const originalValues = this.quickConfigModal.originalValues['xiangongyun_video'];
+                    if (formData) formData.instance_uuid = primary?.instance_id || '';
+                    if (originalValues) originalValues.instance_uuid = primary?.instance_id || '';
+                }
+            } catch (error) {
+                this.showToast(error?.response?.data?.detail || this.t('operation_failed'), 'error');
+            } finally {
+                state.loading = false;
+            }
+        },
+
+        selfHostedPoolStateText(state) {
+            const map = {
+                empty: this.t('shp_state_empty'),
+                enabled: this.t('shp_state_enabled'),
+                busy: this.t('shp_state_busy'),
+                circuit_open: this.t('shp_state_circuit_open'),
+                half_open: this.t('shp_state_half_open'),
+                removing: this.t('shp_state_removing')
+            };
+            return map[state] || state || '-';
+        },
+
+        selfHostedPoolStateClass(state) {
+            const map = {
+                enabled: 'active',
+                busy: 'pending',
+                circuit_open: 'inactive',
+                half_open: 'pending',
+                removing: 'inactive'
+            };
+            return map[state] || '';
+        },
+
+        formatSelfHostedPoolTime(epochSeconds) {
+            if (!epochSeconds) return '—';
+            return this.formatDate(new Date(epochSeconds * 1000).toISOString());
+        },
+
+        openSelfHostedPoolEditModal(item) {
+            const state = this.selfHostedPools;
+            state.editModal = {
+                show: true,
+                slot: item.slot,
+                instanceId: item.instance_id || '',
+                note: item.note || '',
+                isNew: !item.configured,
+                loading: false
+            };
+        },
+
+        closeSelfHostedPoolEditModal() {
+            this.selfHostedPools.editModal.show = false;
+        },
+
+        async submitSelfHostedPoolEdit() {
+            const state = this.selfHostedPools;
+            const modal = state.editModal;
+            const instanceId = (modal.instanceId || '').trim();
+            if (!instanceId) {
+                this.showToast(this.t('shp_instance_required'), 'error');
+                return;
+            }
+            modal.loading = true;
+            try {
+                const response = await axios.put(
+                    `/api/admin/comfyui-instance-pools/${encodeURIComponent(state.currentProvider)}/members/${modal.slot}`,
+                    { instance_id: instanceId, note: (modal.note || '').trim() },
+                    { headers: { 'Authorization': `Bearer ${this.authToken}` } }
+                );
+                if (response.data.code === 0) {
+                    this.showToast(this.t('operation_success'), 'success');
+                    this.closeSelfHostedPoolEditModal();
+                    await this.loadSelfHostedPoolProviders();
+                }
+            } catch (error) {
+                this.showToast(error?.response?.data?.detail || this.t('operation_failed'), 'error');
+            } finally {
+                modal.loading = false;
+            }
+        },
+
+        async removeSelfHostedPoolMember(item) {
+            if (!item.configured && !item.note) return;
+            if (!confirm(this.t('shp_remove_confirm'))) return;
+            const state = this.selfHostedPools;
+            try {
+                const response = await axios.delete(
+                    `/api/admin/comfyui-instance-pools/${encodeURIComponent(state.currentProvider)}/members/${item.slot}`,
+                    { headers: { 'Authorization': `Bearer ${this.authToken}` } }
+                );
+                if (response.data.code === 0) {
+                    this.showToast(response.data.message || this.t('operation_success'), 'success');
+                    await this.loadSelfHostedPoolProviders();
+                }
+            } catch (error) {
+                this.showToast(error?.response?.data?.detail || this.t('operation_failed'), 'error');
+            }
+        },
+
+        async resetSelfHostedPoolCircuit(item) {
+            const state = this.selfHostedPools;
+            try {
+                const response = await axios.post(
+                    `/api/admin/comfyui-instance-pools/${encodeURIComponent(state.currentProvider)}/members/${item.slot}/reset-circuit`,
+                    {},
+                    { headers: { 'Authorization': `Bearer ${this.authToken}` } }
+                );
+                if (response.data.code === 0) {
+                    this.showToast(response.data.message || this.t('operation_success'), 'success');
+                    await this.loadSelfHostedPool();
+                }
+            } catch (error) {
+                this.showToast(error?.response?.data?.detail || this.t('operation_failed'), 'error');
+            }
+        },
+
+        openSelfHostedPoolDestroyConfirm(item) {
+            const state = this.selfHostedPools;
+            if (!state.capabilities.destroy) {
+                this.showToast(this.t('shp_destroy_not_supported'), 'error');
+                return;
+            }
+            state.destroyConfirm = {
+                show: true,
+                slot: item.slot,
+                instanceId: item.instance_id,
+                loading: false
+            };
+        },
+
+        cancelSelfHostedPoolDestroy() {
+            this.selfHostedPools.destroyConfirm.show = false;
+        },
+
+        async confirmSelfHostedPoolDestroy() {
+            const state = this.selfHostedPools;
+            const confirmState = state.destroyConfirm;
+            const template = state.capabilities.destroy_url_template || '';
+            if (!template) return;
+            confirmState.loading = true;
+            try {
+                const url = template.replace('{instance_id}', encodeURIComponent(confirmState.instanceId));
+                const response = await axios.post(url, {}, {
+                    headers: { 'Authorization': `Bearer ${this.authToken}` }
+                });
+                if (response.data.code === 0) {
+                    this.showToast(response.data.message || this.t('operation_success'), 'success');
+                    confirmState.show = false;
+                    await this.loadSelfHostedPoolProviders();
+                }
+            } catch (error) {
+                this.showToast(error?.response?.data?.detail || this.t('operation_failed'), 'error');
+            } finally {
+                confirmState.loading = false;
+            }
+        },
+
+        async saveSelfHostedPoolStrategy() {
+            const state = this.selfHostedPools;
+            state.saving = true;
+            try {
+                const response = await axios.put(
+                    `/api/admin/comfyui-instance-pools/${encodeURIComponent(state.currentProvider)}/settings`,
+                    { strategy: state.strategy },
+                    { headers: { 'Authorization': `Bearer ${this.authToken}` } }
+                );
+                if (response.data.code === 0) {
+                    this.showToast(response.data.message || this.t('operation_success'), 'success');
+                    await this.loadSelfHostedPool();
+                }
+            } catch (error) {
+                this.showToast(error?.response?.data?.detail || this.t('operation_failed'), 'error');
+            } finally {
+                state.saving = false;
+            }
+        },
+
+        openSelfHostedPoolProvision() {
+            const state = this.selfHostedPools;
+            if (state.currentProvider === 'xiangongyun' &&
+                state.capabilities.provision_action === 'xgy_provision_modal') {
+                this.openXgyProvisionModal();
+                return;
+            }
+            this.showToast(this.t('shp_provision_not_supported'), 'error');
+        },
+
         // 弹框显示敏感配置值（从后端获取完整值）
         async showSensitiveValue(item) {
             try {
@@ -4680,7 +4956,10 @@ const AdminApp = {
             m.elapsedSeconds = 0;
             m.statusText = '';
             m.error = '';
+            m.force = false;
             m.conflictUuid = '';
+            m.conflictPoolSize = 0;
+            m.conflictPoolFull = false;
             m.destroyConfirm = false;
             m.destroyLoading = false;
             this.restoreXgyProvisionPending();
@@ -4705,6 +4984,7 @@ const AdminApp = {
                 sessionStorage.setItem(XGY_PROVISION_PENDING_KEY, JSON.stringify({
                     instance_uuid: m.instanceUuid,
                     token: m.token,
+                    force: !!m.force,
                     started_at: m.startedAt || Date.now()
                 }));
             } catch (e) { /* sessionStorage 不可用时忽略：仅影响刷新恢复 */ }
@@ -4720,12 +5000,14 @@ const AdminApp = {
                 pending = JSON.parse(sessionStorage.getItem(XGY_PROVISION_PENDING_KEY) || 'null');
             } catch (e) { pending = null; }
             if (!pending || !pending.instance_uuid || !pending.token) return;
-            // 恢复进行中的开通（页面刷新后重开弹窗）：直接进入轮询阶段
+            // 刷新恢复必须保留 force，否则池满替换会在 confirm 时丢失上下文。
             this.xgyProvisionModal.token = pending.token;
-            this.startXgyProvisionPolling(pending.instance_uuid, pending.started_at);
+            this.startXgyProvisionPolling(
+                pending.instance_uuid, pending.started_at, !!pending.force
+            );
         },
 
-        // 提交开通（force=true 表示用户已确认替换已绑定实例）
+        // force 未满表示确认新增入池，满池表示确认替换主绑定。
         async startXgyProvision(force = false) {
             const m = this.xgyProvisionModal;
             const token = (m.token || '').trim();
@@ -4734,7 +5016,9 @@ const AdminApp = {
                 return;
             }
             m.error = '';
+            m.force = !!force;
             m.conflictUuid = '';
+            m.conflictPoolFull = false;
             m.loading = true;
             m.phase = 'deploying';
             try {
@@ -4745,7 +5029,7 @@ const AdminApp = {
                 if (response.data.code === 0) {
                     const uuid = response.data.data?.instance_uuid || '';
                     if (uuid) {
-                        this.startXgyProvisionPolling(uuid, Date.now());
+                        this.startXgyProvisionPolling(uuid, Date.now(), force);
                     } else {
                         m.phase = 'error';
                         m.error = this.t('xgy_provision_error_generic');
@@ -4759,9 +5043,12 @@ const AdminApp = {
                 const detail = error?.response?.data?.detail;
                 const msg = typeof detail === 'string' ? detail : (detail?.message || '');
                 if (status === 409) {
-                    // 幂等保护：已绑定实例，需用户显式确认后 force 重开
                     m.phase = 'idle';
+                    m.force = false;
                     m.conflictUuid = detail?.existing_uuid || '';
+                    m.conflictPoolSize = detail?.pool_size || 0;
+                    m.conflictMaxInstances = detail?.max_instances || 8;
+                    m.conflictPoolFull = !!detail?.pool_full;
                     if (!m.conflictUuid) {
                         m.error = msg || this.t('xgy_provision_error_generic');
                     }
@@ -4775,10 +5062,11 @@ const AdminApp = {
         },
 
         // 进入轮询阶段：立即探测一轮 + 15s 间隔轮询 + 已耗时计时
-        startXgyProvisionPolling(instanceUuid, startedAt) {
+        startXgyProvisionPolling(instanceUuid, startedAt, force = false) {
             const m = this.xgyProvisionModal;
             m.instanceUuid = instanceUuid;
             m.startedAt = startedAt || Date.now();
+            m.force = !!force;
             m.phase = 'polling';
             m.error = '';
             this.saveXgyProvisionPending();
@@ -4794,12 +5082,12 @@ const AdminApp = {
         async pollXgyProvisionConfirm() {
             const m = this.xgyProvisionModal;
             if (m.phase !== 'polling' || !m.instanceUuid || !m.token) return;
-            if (m.confirmLoading) return;  // 上一轮请求未返回则跳过本轮
+            if (m.confirmLoading) return;
             m.confirmLoading = true;
             try {
                 const response = await axios.post(
                     `/api/admin/xiangongyun/provision/${encodeURIComponent(m.instanceUuid)}/confirm`,
-                    { token: m.token },
+                    { token: m.token, force: !!m.force },
                     { headers: { 'Authorization': `Bearer ${this.authToken}` } }
                 );
                 if (response.data.code !== 0) {
@@ -4808,7 +5096,6 @@ const AdminApp = {
                 }
                 const data = response.data.data || {};
                 if (data.status) m.statusText = data.status;
-                // 平台终态失败（无货/校验失败被终止）：停止轮询并提示
                 const statusStr = String(data.status || '');
                 if (statusStr && XGY_PROVISION_FAILED_STATUS_HINTS.some(h => statusStr.includes(h))) {
                     this.stopXgyProvisionTimers();
@@ -4818,23 +5105,21 @@ const AdminApp = {
                     return;
                 }
                 if (data.done) {
-                    await this.finishXgyProvision();
+                    await this.finishXgyProvision(data);
                 } else {
-                    // 中间态清掉上轮的临时错误提示
                     m.error = '';
                 }
             } catch (error) {
                 const detail = error?.response?.data?.detail;
                 const msg = typeof detail === 'string' ? detail : (detail?.message || '');
-                // 单轮失败不终止开通（实例已在平台创建）：提示后等待下一轮重试
                 m.error = msg || this.t('xgy_provision_poll_retry_hint');
             } finally {
                 m.confirmLoading = false;
             }
         },
 
-        // 开通完成：清 pending、回填快速配置表单（token/uuid 写入 formData 与 originalValues 基线）
-        async finishXgyProvision() {
+        // 开通完成：扩展槽不能覆盖主 instance_uuid 表单，否则下次保存会错误换绑。
+        async finishXgyProvision(data = {}) {
             const m = this.xgyProvisionModal;
             this.stopXgyProvisionTimers();
             m.phase = 'done';
@@ -4847,10 +5132,10 @@ const AdminApp = {
             if (!this.quickConfigModal.originalValues[providerId]) {
                 this.quickConfigModal.originalValues[providerId] = {};
             }
-            const pairs = [
-                { fieldId: 'api_key', value: m.token },
-                { fieldId: 'instance_uuid', value: m.instanceUuid }
-            ];
+            const pairs = [{ fieldId: 'api_key', value: m.token }];
+            if (data.config_key === 'xiangongyun.instance_uuid') {
+                pairs.push({ fieldId: 'instance_uuid', value: m.instanceUuid });
+            }
             pairs.forEach(p => {
                 this.quickConfigModal.providerFormData[providerId][p.fieldId] = p.value;
                 this.quickConfigModal.originalValues[providerId][p.fieldId] = p.value;
@@ -4883,12 +5168,16 @@ const AdminApp = {
                 );
                 if (response.data.code === 0) {
                     m.destroyConfirm = false;
-                    // 后端已清空配置：同步清表单值与基线，避免"保存"时把旧 uuid 写回去
-                    if (this.quickConfigModal.providerFormData['xiangongyun_video']) {
-                        this.quickConfigModal.providerFormData['xiangongyun_video'].instance_uuid = '';
-                    }
-                    if (this.quickConfigModal.originalValues['xiangongyun_video']) {
-                        this.quickConfigModal.originalValues['xiangongyun_video'].instance_uuid = '';
+                    const data = response.data.data || {};
+                    const removedKeys = data.removed_config_keys || [];
+                    // 只有主槽被清理时才清主表单；扩展槽销毁不得覆盖主绑定。
+                    if (removedKeys.includes('xiangongyun.instance_uuid')) {
+                        if (this.quickConfigModal.providerFormData['xiangongyun_video']) {
+                            this.quickConfigModal.providerFormData['xiangongyun_video'].instance_uuid = '';
+                        }
+                        if (this.quickConfigModal.originalValues['xiangongyun_video']) {
+                            this.quickConfigModal.originalValues['xiangongyun_video'].instance_uuid = '';
+                        }
                     }
                     this.showToast(this.t('xgy_destroy_done_toast', { uuid }), 'success');
                     this.loadConfigs();
