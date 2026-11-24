@@ -131,6 +131,20 @@ xiangongyun:
   # 空闲多少分钟后自动 shutdown_release_gpu 关机停费
   idle_shutdown_minutes: "10"
 
+# AutoDL.com 容器实例 Pro 自托管 ComfyUI（H3 参考生视频，固定实例按需开关机，空闲自动关机停费）
+# ⚠️ 与 AutoDL.Art 托管工作流 API 是两套平台：本段前缀 autodl_pro 指 AutoDL.com 开放 API
+# （api.autodl.com），严禁混用 art 的端点与 Token 语义。
+# Token 获取：登录 www.autodl.com 控制台 → 账号 → 设置 → 开发者 Token（需个人实名认证）
+autodl_pro:
+  api_key: ""
+  base_url: "https://api.autodl.com"
+  # 固定实例 UUID（pro- 开头；实例内需预装 ComfyUI(6006 端口) + H3 模型）
+  instance_uuid: ""
+  # 空闲多少分钟后自动 power_off 关机停费
+  idle_shutdown_minutes: "10"
+  # 余额防护阈值（元）：低于拒绝开机；运行期低于阈值持续告警；≤0 禁用闸门
+  min_balance_yuan: "2.0"
+
 
 # 适配云雾 comfly这类聚合站
 api_aggregator:
