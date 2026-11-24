@@ -114,3 +114,12 @@ xiangongyun:
     "7": {instance_uuid: "", note: ""}
   idle_shutdown_minutes: "10"
 
+# AutoDL.com 容器实例 Pro 自托管 ComfyUI（H3 参考生视频，固定实例按需开关机，空闲自动关机停费）
+# 前缀 autodl_pro 指 AutoDL.com 开放 API（api.autodl.com），与 AutoDL.Art 托管 API 是两套平台
+autodl_pro:
+  api_key: ""
+  base_url: "https://api.autodl.com"
+  instance_uuid: ""
+  idle_shutdown_minutes: "10"
+  min_balance_yuan: "2.0"
+

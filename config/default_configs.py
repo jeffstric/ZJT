@@ -724,6 +724,51 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'quick_config': False
     },
 
+    # ==================== AutoDL Pro 自托管 ComfyUI 配置 ====================
+    # 注意：与 AutoDL.Art 托管工作流 API（autodl.* 前缀，impl 108/109）是两套平台，
+    # 本段前缀 autodl_pro.* 指 AutoDL.com 容器实例 Pro（api.autodl.com），严禁混用。
+    {
+        'key': 'autodl_pro.api_key',
+        'value_type': 'string',
+        'description': 'AutoDL 开发者 Token（H3 参考生视频自托管 Pro 实例；获取：www.autodl.com 控制台 → 账号 → 设置 → 开发者 Token，需个人实名认证）',
+        'editable': True,
+        'is_sensitive': True,
+        'quick_config': True,
+        'user_module_grantable': True
+    },
+    {
+        'key': 'autodl_pro.base_url',
+        'value_type': 'string',
+        'description': 'AutoDL 开放 API 基础 URL（默认 https://api.autodl.com）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': True
+    },
+    {
+        'key': 'autodl_pro.instance_uuid',
+        'value_type': 'string',
+        'description': 'AutoDL 容器实例 Pro UUID（pro- 开头；实例内需预装 ComfyUI(6006 端口) + H3 模型；驱动按需开机、空闲自动关机停费，不销毁实例）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': True
+    },
+    {
+        'key': 'autodl_pro.idle_shutdown_minutes',
+        'value_type': 'string',
+        'description': 'AutoDL Pro 实例空闲多少分钟后自动关机停费（默认 10 分钟，热更新）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'autodl_pro.min_balance_yuan',
+        'value_type': 'string',
+        'description': 'AutoDL 余额防护阈值（元）：开机前余额低于阈值拒绝开机；运行期低于阈值持续告警；≤0 禁用闸门。AutoDL 欠费不会自动停机，请保持余额充足（默认 2.0）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+
     # ==================== API 聚合站配置（部分兼容comfly 等中转站）====================
     {
         'key': 'api_aggregator.site_0.api_key',

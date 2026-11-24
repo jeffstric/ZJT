@@ -1,0 +1,141 @@
+# AutoDL Pro 自托管 ComfyUI 接入配置（H3 参考生视频）
+
+> **平台区分**：本文档的 `autodl_pro.*` 指 **AutoDL.com 开放 API**（容器实例 Pro，HOST
+> `api.autodl.com`）——自托管 ComfyUI 实例，与仙宫云同类。**AutoDL.Art 托管工作流 API**
+> （`autodl.art`，impl 108/109，见 `autodl_comfyui_api_config.md`）是另一套平台，前缀
+> `autodl.*`，两者账号同源（视拓云）但端点/语义严禁混用。
+
+## 概述
+
+固定实例模式（与仙宫云同架构）：`autodl_pro.instance_uuid` 指向常驻**容器实例 Pro**
+（普通容器实例无开放 API，一键开通/程序化开关机只有 Pro 支持），实例内预装
+ComfyUI（**6006 端口**，平台仅 6006/6008 有公网域名映射）+ MiniMax H3 四模型 +
+KJNodes/rgthree/VHS + sageattention。驱动按需开机、空闲自动关机停费，不销毁实例。
+
+- **平台 API 契约**：https://www.autodl.com/docs/instance_pro_api/（2026-11-22 调研
+  核实，完整能力矩阵与仙宫云对照见 `docs/autodl_provision_feasibility_20261122.md`）
+- **管理器**：`task/visual_drivers/autodl_pro_instance_manager.py`（纯线程实现 +
+  fork pid 守卫，口径同 `xiangongyun_instance_manager`）
+- **镜像构建工具包**：`temp/autodl_build_image.py`（不入仓；一次性构建 H3 环境并
+  `image/save` 固化）
+
+## API 端点与鉴权
+
+HOST `https://api.autodl.com`；鉴权 `Authorization: <裸 token>`（无 Bearer 前缀）。
+**Token 获取**：登录 www.autodl.com 控制台 → 账号 → 设置 → 开发者 Token（**需个人实名
+认证**，Pro API 硬性前提；Token 长期有效）。
+
+| 操作 | 方法 | URL（`{base}=https://api.autodl.com`） | 说明 |
+|---|---|---|---|
+| 开机 | POST | `{base}/api/v1/dev/instance/pro/power_on` | body `{"instance_uuid","payload":"gpu","start_command"}`；API 暂不支持无卡开机；start_command 开机后执行、失败不关机、**会覆盖创建时设置** |
+| 关机 | POST | `{base}/api/v1/dev/instance/pro/power_off` | body `{"instance_uuid"}`；关机即停 GPU 计费（按秒计费以开关机时间为准） |
+| 释放 | POST | `{base}/api/v1/dev/instance/pro/release` | body `{"instance_uuid"}`；**须先 power_off**；数据全丢不可恢复 |
+| 状态 | GET | `{base}/api/v1/dev/instance/pro/status?instance_uuid=...` | 官方为 GET+JSON body 设计，第三方实测 Go 后端同时接受 query string；响应 `data` 为状态字符串（官方仅示例 `"running"`，完整枚举未公布） |
+| 详情 | GET | `{base}/api/v1/dev/instance/pro/snapshot?instance_uuid=...` | 含 ssh/root_password、payg_price、pull_image_progress、**`service_6006_domain`**（6006 公网地址，样例 `u1-xxx.xxx.autodl.com:8443`） |
+| 余额 | POST | `{base}/api/v1/dev/wallet/balance` | 无参数；`data.assets / 1000 = 元` |
+| 保存镜像 | POST | `{base}/api/v1/dev/instance/pro/image/save` | body `{"instance_uuid","image_name"}`，须关机状态；返回 `image_uuid` |
+| 私有镜像列表 | POST | `{base}/api/v1/dev/instance/pro/image/private/list` | 分页；含 `status`（finished/failed）/`image_size` |
+
+响应统一封装 `{"code": "Success", "data": ..., "msg": "", "request_id": ...}`；
+`code != "Success"` 为业务失败（错误响应形态官方未展开，管理器防御性解析并保留原文）。
+
+### 与仙宫云的关键差异（实现必须吸收）
+
+1. **欠费不停机**：余额到 0 实例继续计费，欠超 ¥50 平台才保留删除数据权利（仙宫云欠费
+   自动销毁）→ 管理器内置**开机前余额闸门**（`autodl_pro.min_balance_yuan`，低于阈值
+   拒绝开机）+ 看门狗运行期**余额告警**（节流 5 分钟）
+2. **无平台级"GPU 闲置自动关机"**（定时关机仅控制台单次入口、无 API）→ 防烧穿第二道
+   防线改为**实例内自杀守护**（镜像内 `/root/autodl_idle_shutdown.py`：queue 空 + GPU
+   低利用率持续 15 分钟 → `/usr/bin/shutdown`，独立于智剧通进程）
+3. **ComfyUI 地址非公式**：仙宫云是 `https://{uuid}-8188.container.x-gpu.com` 可计算，
+   AutoDL 必须查 snapshot 的 `service_6006_domain`（开机后缓存；每次开机刷新规避地址
+   跨开关机漂移——该稳定性未实测）；协议未实测，管理器 https 探活失败自动降级 http
+4. **关机语义**：power_off 期间不收 GPU 费也不收磁盘费（磁盘费按日结算、与开关机无关），
+   数据保留 **60 天**后释放（仙宫云 shutdown_release_gpu 收微量磁盘费但数据无限保留）
+5. **Pro 系统盘**：30GB 基础 ¥0.1/日起 + 扩容按日付费且**不可缩容**——H3 环境 ~110GB
+   系统盘关机闲置约 ¥0.6-0.9/日（≈¥20/月，显著高于仙宫云 ~¥2.3/月）；长期不用可销毁
+   实例（镜像保留，镜像费 (70-30)×¥0.01 ≈ ¥0.4/日）
+
+## 智剧通侧配置
+
+配置键（`config/default_configs.py` + `config.example.yml` + 三 base 文件已同步）：
+
+| 键 | 说明 | 默认 |
+|---|---|---|
+| `autodl_pro.api_key` | AutoDL 开发者 Token（is_sensitive，热更新） | — |
+| `autodl_pro.base_url` | 开放 API 基础 URL | `https://api.autodl.com` |
+| `autodl_pro.instance_uuid` | 固定实例 UUID（`pro-` 开头） | — |
+| `autodl_pro.idle_shutdown_minutes` | 空闲自动关机阈值（分钟） | 10 |
+| `autodl_pro.min_balance_yuan` | 余额防护阈值（元）：开机前低于拒绝开机、运行期低于持续告警；≤0 禁用闸门 | 2.0 |
+
+配置方式：管理后台 system_config 搜索 `autodl_pro.` / 本地 config.yml。（快速配置弹窗
+卡片与一键开通端点尚未实现，见文末"后续待办"。）
+
+管理器生命周期（与仙宫云版接口对齐，供后续驱动复用）：
+
+```
+任务到达 → task_started()（计数+1）→ ensure_running()
+  ├─ 缓存 running+地址 → 直接返回 ComfyUI 地址
+  ├─ 开机前余额闸门：assets/1000 < min_balance_yuan → RuntimeError 拒绝开机
+  └─ power_on(payload=gpu, start_command="bash /root/autodl_start.sh")
+       → 轮询 status → running → snapshot.service_6006_domain → /system_stats 就绪
+任务终态 → task_finished()（计数-1）
+空闲看门狗（daemon 线程，60s/tick）：计数=0 且 /queue 空 且超阈值 → power_off
+  （失败 Sentry 告警下一轮重试；运行期余额 < 阈值 → 节流告警）
+智剧通进程死亡 → 实例内 autodl_idle_shutdown.py 兜底关机（15 分钟空闲）
+```
+
+## 镜像构建（一次性，工具包 temp/autodl_build_image.py）
+
+**执行前提（烧钱红线）**：用户 AutoDL 账号已完成个人实名 + 充值（建议 ≥¥10）+
+**单独向用户确认花费**（预估 ¥3-8：构建期 4090D 约 1h + 镜像保存 + 系统盘日费）。
+
+```bash
+uv run --with-requirements requirements.txt pip install paramiko   # 工具包依赖
+python temp/autodl_build_image.py --token <Token> --yes
+# 常用参数：--gpu-spec 4090D（默认）/5090-p；--datacenter westDC3|beijingDC2（默认自动；
+# Pro 只能这两区）；--disk-expand 80（默认）；--instance-uuid pro-xxx 断点续跑；--release 完成后销毁实例
+```
+
+工具包步骤：create（**非幂等，失败不自动重试**——第三方实测重试可能租到第二张卡）
+→ 等 running → SSH 装环境（miniconda py3.12 + torch cu126 + ComfyUI v0.43.2 +
+KJNodes/rgthree/VHS + sageattention + **H3 四模型 ModelScope 镜像源** aria2 下载含
+stat 完整性校验）→ 写入 `/root/autodl_start.sh`（幂等启动 ComfyUI:6006 + 自杀守护）
++ `/root/autodl_idle_shutdown.py` → 本地 curl `/system_stats` 验证 → power_off →
+`image/save` → 轮询 finished → 输出 `image_uuid`。默认保留实例（固定实例模式用）。
+
+模型清单（ModelScope `Comfy-Org/MiniMax-H3`，共 ~42G）：
+diffusion_models/minimax_h3_ref2va_pruned_int8_convrot（~21G）、
+text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq（~15.7G）、
+vae/minimax_h3_video_vae_fp16、vae/minimax_h3_audio_vae_fp32。
+
+镜像共享：保存后可在控制台「共享」给指定用户 ID（无公开社区市场）；共享镜像能否直接
+被 API create 引用**未实测**（`docs/autodl_provision_feasibility_20261122.md` 实测项 T1）。
+
+## 已知限制与红线
+
+1. **防持续计费三层防线**：开机余额闸门 + 空闲看门狗（10 分钟）+ 实例内自杀守护
+   （15 分钟）——AutoDL 无平台闲置关机且欠费不停机，三层缺一不可；最坏情况（三层全灭）
+   烧钱上限 ≈ 余额 + ¥50 欠费额度（4090D 约 ¥52/日）
+2. **载体必须 Pro**：普通容器实例零开放 API；Pro 只能 westDC3/beijingDC2 两区、仅按量
+   计费、create 非幂等（调用层防重）
+3. **6006 端口**：ComfyUI 启动必须 `--port 6006`（公网映射固定端口）；实例 running 期间
+   ComfyUI 公网无鉴权（与仙宫云同，空闲关机限制暴露窗口）
+4. **显存天花板同仙宫云**：24G 档 640×1152@124帧 峰值 23.8G 压线；P480/P720 两档
+   收窄；5090 32G（¥2.78/时）有余量
+5. Token 是敏感凭据：is_sensitive 存储、日志脱敏、不进 URL
+6. 管理器纯线程实现 + fork pid 守卫（口径同仙宫云：调度器每任务新建事件循环，asyncio
+   锁跨循环失效禁用；fork 子进程禁碰生命周期）
+
+## 后续待办
+
+- [x] 实例生命周期管理器（power_on/空闲自动关机/余额防护/fork 安全；39 测试用例）
+- [x] 配置键注册（default_configs + example + 三 base）
+- [x] 镜像构建工具包（temp/autodl_build_image.py，待用户 Token + 确认花费后执行）
+- [ ] 镜像构建实际执行 + H3 环境验证（烧钱操作，执行前单独确认）
+- [ ] 驱动 `minimax_h3_autodl_pro_v1`（挂任务 37 新实现方；复用仙宫云驱动模板
+  `templates/minimax_h3_xiangongyun_ref2v_api.json`，ComfyUI API 同构；追加后须同步
+  tests/config 断言任务 37 implementations 精确列表的测试）
+- [ ] 一键开通三端点（provision/confirm/destroy，蓝本 fb2518e89；前置实测项 T1-T8 见调研报告）
+- [ ] ComfyUI 鉴权启动命令（消除公网暴露窗口）
+- [ ] `service_6006_domain` 跨开关机稳定性实测（T5，决定地址缓存策略是否需要加固）

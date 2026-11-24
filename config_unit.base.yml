@@ -175,6 +175,15 @@ xiangongyun:
     "7": {instance_uuid: "", note: ""}
   idle_shutdown_minutes: "10"
 
+# AutoDL.com 容器实例 Pro 自托管 ComfyUI（前缀 autodl_pro ≠ AutoDL.Art 托管 API 的 autodl 段）
+autodl_pro:
+  api_key: "unittest"
+  base_url: "https://api.autodl.com"
+  instance_uuid: "pro-unittest-uuid"
+  idle_shutdown_minutes: "10"
+  min_balance_yuan: "2.0"
+
+
 
 # API Aggregator configuration
 api_aggregator:
