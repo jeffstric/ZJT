@@ -118,6 +118,16 @@ xiangongyun:
   base_url: "https://api.xiangongyun.com"
   # 固定实例 UUID（实例内需预装 ComfyUI + H3 模型，镜像 fec1c28f-8408-4a4e-bf2a-b943d581a1e6）
   instance_uuid: ""
+  # 多实例池扩展成员；全池含成员 0 最多 8 台
+  pool:
+    strategy: "least_busy"
+    "1": {instance_uuid: "", note: ""}
+    "2": {instance_uuid: "", note: ""}
+    "3": {instance_uuid: "", note: ""}
+    "4": {instance_uuid: "", note: ""}
+    "5": {instance_uuid: "", note: ""}
+    "6": {instance_uuid: "", note: ""}
+    "7": {instance_uuid: "", note: ""}
   # 空闲多少分钟后自动 shutdown_release_gpu 关机停费
   idle_shutdown_minutes: "10"
 

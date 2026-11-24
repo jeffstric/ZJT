@@ -97,7 +97,7 @@ def test_ensure_running_boot_timeout_raises():
     manager._api_get = MagicMock(return_value={"status": "shutdown"})
     with patch(f"{MODULE}.requests.get") as mock_get, \
          patch(f"{MODULE}.time.sleep"), \
-         patch(f"{MODULE}.XGY_BOOT_TIMEOUT_SECONDS", 0.01):
+         patch.object(manager, "boot_timeout_seconds", 0.01):
         mock_get.return_value = SimpleNamespace(status_code=200)
         with pytest.raises(RuntimeError, match="开机超时"):
             manager.ensure_running()
@@ -142,11 +142,14 @@ def test_task_finished_never_negative():
 
 # ==================== 空闲看门狗 ====================
 
+def _state(manager, instance_uuid=UUID):
+    with manager._lock:
+        return manager._state(instance_uuid)
+
+
 def _prime_idle(manager, idle_seconds=3600):
-    """把 last_activity 拨回过去，构造已空闲状态"""
-    with patch(f"{MODULE}.time") as mock_time:
-        mock_time.time.return_value = 1000.0
-        manager._last_activity = 1000.0 - idle_seconds
+    """把该实例 last_activity 拨回过去，构造已空闲状态。"""
+    _state(manager).last_activity = time.time() - idle_seconds
 
 
 def test_watchdog_no_shutdown_when_tasks_active():
@@ -193,7 +196,7 @@ def test_watchdog_shutdowns_when_idle_and_queue_empty():
     manager._api_post.assert_called_once()
     assert "/open/instance/shutdown_release_gpu" in str(manager._api_post.call_args)
     # 关机后状态缓存失效（下一轮查询不会再误判 running）
-    assert manager._status_cache == "shutdown"
+    assert _state(manager).status_cache == "shutdown"
 
 
 def test_watchdog_skips_when_instance_not_running():
@@ -220,7 +223,7 @@ def test_watchdog_shutdown_failure_keeps_retrying():
     manager._api_post.assert_called_once()
     mock_alert.assert_called_once()  # 关机失败发 Sentry 告警
     # 状态缓存未被置为 shutdown → 下一轮 tick 会再尝试
-    assert manager._status_cache != "shutdown"
+    assert _state(manager).status_cache != "shutdown"
 
 
 # ==================== fork 安全（pid 守卫，口径同 download_io_pool） ====================
@@ -264,13 +267,13 @@ def test_forked_child_query_bypasses_shared_cache():
     manager = patch_config(make_manager())
     manager._api_get = MagicMock(return_value={"status": "shutdown"})
     with manager._lock:
-        manager._status_cache = "running"  # 模拟继承的父进程缓存
-        manager._status_cached_at = 0.0    # 置 0 排除 TTL 干扰，锁死缓存语义
+        _state(manager).status_cache = "running"  # 模拟继承的父进程缓存
+        _state(manager).status_cached_at = 0.0    # 置 0 排除 TTL 干扰，锁死缓存语义
     manager._owner_pid = os.getpid() + 1
     with patch(f"{MODULE}.time.sleep"):
         status = manager.query_instance_status()
     assert status == "shutdown"        # 直查 API，未用缓存
-    assert manager._status_cache == "running"  # 未回写继承的父进程缓存
+    assert _state(manager).status_cache == "running"  # 未回写继承的父进程缓存
 
 
 def test_forked_child_never_starts_watchdog():
@@ -439,22 +442,24 @@ def test_probe_provision_status_platform_failure_degrades():
 
 
 def test_register_provisioned_instance_resets_state():
-    """开通完成登记：清状态缓存 + 重置空闲计时（防看门狗秒关闲置新实例）"""
+    """开通完成登记：清该实例状态缓存 + 重置独立空闲计时。"""
     manager = patch_config(make_manager())
-    manager._status_cache = "shutdown"
-    manager._status_cached_at = 123.0
-    manager._last_activity = 0.0
+    state = _state(manager, "newinst123")
+    state.status_cache = "shutdown"
+    state.status_cached_at = 123.0
+    state.last_activity = 0.0
     manager.register_provisioned_instance("newinst123")
-    assert manager._status_cache is None
-    assert manager._status_cached_at == 0.0
-    assert manager._last_activity == pytest.approx(time.time(), abs=5)
+    assert state.status_cache is None
+    assert state.status_cached_at == 0.0
+    assert state.last_activity == pytest.approx(time.time(), abs=5)
 
 
 def test_forked_child_register_provisioned_instance_noop():
-    """fork 子进程登记 no-op：先 pid 守卫再碰锁，不回写父进程状态"""
+    """fork 子进程登记 no-op：先 pid 守卫再碰锁，不回写父进程状态。"""
     manager = patch_config(make_manager())
-    manager._status_cache = "running"
+    state = _state(manager, "newinst123")
+    state.status_cache = "running"
     manager._owner_pid = os.getpid() + 1
     manager.register_provisioned_instance("newinst123")
-    assert manager._status_cache == "running"
+    assert state.status_cache == "running"
 

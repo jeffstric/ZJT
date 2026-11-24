@@ -13,24 +13,30 @@
 
 ## 驱动文件
 
-- `task/visual_drivers/minimax_h3_xiangongyun_v1_driver.py` — 驱动本体
-- `task/visual_drivers/xiangongyun_instance_manager.py` — 实例生命周期管理器（含一键开通
+- `task/visual_drivers/minimax_h3_xiangongyun_v1_driver.py` — 驱动本体（acquire/绑定/failover）
+- `task/visual_drivers/comfyui_instance_pool.py` — 通用实例池基类（选择/熔断/绑定/看门狗）
+- `task/visual_drivers/comfyui_instance_pool_registry.py` — provider 注册表（管理页/API 按 provider 泛化）
+- `task/visual_drivers/xiangongyun_instance_manager.py` — 仙宫云平台 hook（一键开通
   `deploy_instance` / `probe_provision_status` / `register_provisioned_instance` 与
   `XiangongyunApiError`）
+- `services/comfyui_instance_pool_db.py` — 调度预留与管理端池变更的跨进程命名锁
 - `task/visual_drivers/templates/minimax_h3_xiangongyun_ref2v_api.json` — 工作流图模板（27 节点）
-- `api/admin.py` — `POST /api/admin/xiangongyun/provision`（deploy 提交）/
-  `POST /api/admin/xiangongyun/provision/{uuid}/confirm`（进度单步推进 + 就绪写配置，
-  契约与时序见 [xiangongyun_comfyui_api_config.md](xiangongyun_comfyui_api_config.md) 一键开通章节）
-- `tests/base/test_minimax_h3_xiangongyun_v1_driver.py` / `tests/base/test_xiangongyun_instance_manager.py` /
-  `tests/api/test_admin_xgy_provision.py`
+- `api/admin.py` — 仙宫云 `provision/confirm/destroy` 端点 + 通用
+  `/api/admin/comfyui-instance-pools*` 实例池管理端点
+- `tests/base/test_comfyui_instance_pool.py`（通用池 fake adapter）/
+  `tests/base/test_comfyui_instance_pool_registry.py` / `tests/api/test_admin_comfyui_instance_pool.py` /
+  `tests/base/test_minimax_h3_xiangongyun_v1_driver.py` / `tests/base/test_xiangongyun_instance_manager.py` /
+  `tests/api/test_admin_xgy_provision.py` / `tests/task/test_visual_task_uncertain_submission.py` /
+  `web/tests/admin_self_hosted_instance_pool.test.js`
 
 ## 异步/同步形态（重要）
 
-- `submit_task` 为 **async**（httpx.AsyncClient；实例保障经 `asyncio.to_thread` 进线程，
-  R4/R5 合规；`visual_task.py` L575 按 `iscoroutinefunction` 分派）
-- `check_status` 为**同步 def**（`visual_task.py` L912 无 async 分派，同 AutoDL 驱动口径）；
+- `submit_task` 为 **async**（httpx.AsyncClient；通用池 acquire 经 `asyncio.to_thread` 进线程，
+  R4/R5 合规；`visual_task.py` 按 `iscoroutinefunction` 分派）。acquire 内部已有平台/ComfyUI
+  超时，不再套外层 `asyncio.wait_for`，避免后台线程完成预留但结果超时被丢弃
+- `check_status` 为**同步 def**（`visual_task.py` 无 async 分派，同 AutoDL 驱动口径）；
   SUCCESS 前在调度线程内完成 `/view` 下载 + 七牛转存（几秒级阻塞，与 AutoDL 阻塞口径一致）
-- 生命周期管理器为**纯线程实现**（threading.RLock + daemon 看门狗）：调度器每次任务新建
+- 实例池运行态为**纯线程实现**（池锁 + 每实例锁 + daemon 看门狗）：调度器每次任务新建
   事件循环（`scheduler.py` `_run_async_task`），asyncio 锁/后台协程跨循环失效，禁用
 
 ## 素材槽位
@@ -65,25 +71,32 @@
 1.06MP 必 OOM。非原生比例（4:3/3:2/21:9→横、3:4/2:3→竖）按方向归并并留 warning。
 时长收窄 4-10s（15s/360 帧同因 OOM 不开放）。
 
-## 实例生命周期（XiangongyunInstanceManager）
+## 实例池与绑定（通用 BaseComfyUIInstanceManager + XGY adapter）
 
-- `task_started()`（submit 前计数 +1）/ `task_finished()`（check_status 终态 -1）：
-  计数 > 0 时看门狗不关机；提交失败路径 finally 回收，提交成功后计数留给终态回收
-- `ensure_running()`：30s 状态缓存 → 查状态 → 关机则 boot（超时 180s）→ 轮询 ComfyUI
-  `/system_stats` 就绪（超时 120s）；并发任务在 RLock 串行，首任务开机后其余命中缓存
-- **空闲看门狗**（daemon 线程，60s 一轮）：`活跃任务==0` **且** ComfyUI `/queue` 空
-  （防计数丢失误杀）**且** 空闲超 `xiangongyun.idle_shutdown_minutes`（默认 10，热更新）
-  → `shutdown_release_gpu`；失败发 Sentry 下轮重试
-- 服务重启自愈：`last_activity` 从进程启动起算，接管已 running 实例，无任务到期自动关停
-- **一键开通完成登记** `register_provisioned_instance(uuid)`：开通端点写配置后调用——清状态
-  缓存 + 重置空闲计时（防看门狗把刚开通、暂无任务的实例立刻关停）；fork 子进程 no-op
-- **fork 安全（pid 守卫，口径同 download_io_pool/model/database _pool_pid）**：sync worker
-  可回退 fork 启动方式，fork 只复制调用线程——子进程不继承看门狗线程却继承 RLock
-  （父进程 ensure_running 持锁可达分钟级，fork 后即"永远锁死的锁"）。管理器全部公开
-  入口在触碰锁之前先做 pid 漂移检测：子进程内 `task_started/task_finished` no-op、
-  `ensure_running` 直接抛错（生命周期只允许主调度进程管理，防子进程与父进程竞态
-  boot/关机）、`query_instance_status` 绕过共享缓存直查 API、看门狗永不启动。
-  事故范式参照 2026-10-18 zjt_trial task 1186 假超时
+- `acquire_instance(task_key, exclude=(), on_reserved=None)` 在 provider DB 命名锁内原子
+  选择并预留实例，随后立即调用 `on_reserved(instance_id)` 同步持久化
+  `extra_config.comfyui_instance`；网络开机/就绪在释放锁后执行。单实例配置保留旧排队
+  行为，多实例默认每台一个活跃生成任务
+- `release_instance(task_key, instance_id)` 只扣减该任务自己的预留，重复终态/跨实例
+  释放为 no-op；恢复绑定只计数一次，避免重启后的旧任务扣减新任务计数
+- `ensure_running(instance_uuid="")` / `comfyui_base_url(instance_uuid="")` 为旧公开入口
+  兼容包装；状态缓存 30s，boot 超时 180s，ComfyUI 就绪超时 120s
+- **空闲看门狗**（daemon 线程，60s 一轮）逐实例独立判断：无活跃/预留计数 **且**
+  ComfyUI `/queue` 空 **且** 空闲超 `xiangongyun.idle_shutdown_minutes`（默认 10，热更新）
+  → `shutdown_release_gpu`；关机前复查计数，单实例异常不阻断其他实例
+- **熔断与拥堵**：连续基础设施失败 3 次熔断，冷却后半开单探测、失败指数退避封顶；
+  `/queue` 忙碌只设置 short busy cooldown。实例就绪不会提前清零 fail_count，只有驱动
+  获得有效 `prompt_id` 才 `report_instance_success`
+- **failover**：目标实例上传失败/建连失败最多换一台并重新上传全部素材；HTTP 响应、
+  读写超时或已获 prompt_id 后绝不换机，防止重复生成
+- **轮询恢复**：`_apply_instance_binding(task_id, project_id, extra_config.comfyui_instance)`
+  恢复内存绑定并按原实例轮询 `/history`、`/view`；服务重启后不能跨实例查 prompt_id。
+  多实例缺绑定或绑定已摘池直接 FAILED；旧单实例任务可回退成员 0
+- **一键开通登记** `register_provisioned_instance(uuid)`：清该实例状态缓存 + 重置独立
+  空闲计时；fork 子进程 no-op
+- **fork 安全（pid 守卫，口径同 download_io_pool/model/database _pool_pid）**：所有碰锁
+  公开入口先 pid 漂移检测；子进程 acquire/ensure 抛错、release/report no-op、看门狗
+  永不启动。事故范式参照 2026-10-18 zjt_trial task 1186 假超时
   （docs/backend/sync_worker_spawn_cutover.md）
 
 ## 算力
@@ -94,25 +107,36 @@
 
 ## 错误处理
 
-- `error_type="USER"`：无参考图、素材上传失败等参数类错误，retry=False
-- `error_type="SYSTEM"` + `retry=True`：实例开机失败/超时（ensure_running RuntimeError）
-- `error_type="SYSTEM"` + `retry=False`：HTTP 非 200、响应格式异常、工作流执行失败、无视频输出
-- check_status 中实例不可达：`ensure_running()` 拉起一次再重试，仍失败保持 RUNNING
+- `error_type="USER"`：无参考图等参数类错误，retry=False，不换实例
+- `error_type="SYSTEM"` + `retry=True`：实例开机失败/超时（含目标实例上传、建连失败且仍
+  有备选实例），最多换机一次
+- `InstancePoolBusyError`：池内实例全部忙碌/冷却，返回 `retry_reason="UPSTREAM_CONGESTED"`，
+  上层延迟重试且不消耗任务失败次数
+- `submission_uncertain=True`：读写超时、HTTP 非 200/异常体、JSON 解析失败等上游可能已
+  受理场景；驱动不换实例，`_handle_task_failure(..., allow_implementation_retry=False)`
+  也禁止企业版切换实现方
+- `result_uncertain=True`：prompt 已提交后成片下载/转存失败；终态 FAILED 同样禁止跨实现方
+  重试，避免仙宫云与其他供应商重复计费
+- 明确工作流执行失败、无视频输出或节点校验拒绝可按既有失败/企业版重试链路处理
+- check_status 中实例不可达：只拉起绑定实例再重试，仍失败保持 RUNNING
   （交下一轮，不误判 FAILED——同 AutoDL 429/5xx 口径）
 
 ## 测试
 
 ```bash
-uv run --with-requirements pytest tests/base/test_minimax_h3_xiangongyun_v1_driver.py \
-  tests/base/test_xiangongyun_instance_manager.py tests/api/test_admin_xgy_provision.py \
+uv run --no-python-downloads --python bin/python/cpython-3.10.20-windows-x86_64-none/python.exe \
+  --with-requirements requirements.txt -m pytest \
+  tests/base/test_comfyui_instance_pool.py \
+  tests/base/test_minimax_h3_xiangongyun_v1_driver.py \
+  tests/base/test_xiangongyun_instance_manager.py \
+  tests/api/test_admin_xgy_provision.py \
+  tests/task/test_visual_task_uncertain_submission.py \
   -v --basetemp=.pytest_tmp/xgy
 ```
 
-80 用例：图补丁（时长/宽高/槽位增删/动态节点）、分辨率映射、兼容性、输出挑选
-（-audio 优先）、提交成功/USER/SYSTEM/测试模式、check_status 五态、注册链路四点（27）、
-管理器（缓存复用/开机/就绪等待/计数平衡/看门狗五分支 + 一键开通 deploy 解析/
-XiangongyunApiError/探测降级/登记与 fork 隔离，38）、开通端点（幂等 409/force/错误文案
-映射/to_thread 隔离/就绪写配置/中间态不写，15）。
+覆盖图补丁、分辨率、素材槽位、acquire/release、原子并发分配、熔断/半开、busy 独立、
+预留回调顺序、一次 failover、不确定提交/下载禁止重试、绑定持久化与重启恢复、同实例
+轮询、独立看门狗、开通/销毁池化及跨进程活跃保护。测试数量以实际 `pytest -q` 输出为准。
 
 ## 真实联调记录
 

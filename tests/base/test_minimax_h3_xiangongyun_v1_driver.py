@@ -3,15 +3,18 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 import requests
 
+from task.visual_drivers.comfyui_instance_pool import InstancePoolBusyError
 from task.visual_drivers.minimax_h3_xiangongyun_v1_driver import (
     MinimaxH3ReferenceXiangongyunV1Driver,
 )
 
 MODULE = "task.visual_drivers.minimax_h3_xiangongyun_v1_driver"
-COMFYUI_BASE = "https://u4w430fjwu5avcqw-8188.container.x-gpu.com"
+INSTANCE_UUID = "u4w430fjwu5avcqw"
+COMFYUI_BASE = f"https://{INSTANCE_UUID}-8188.container.x-gpu.com"
 
 
 def make_driver():
@@ -21,11 +24,14 @@ def make_driver():
     )
     driver._base_url = "https://api.xiangongyun.com"
     driver._api_key = "test-token"
-    driver._instance_uuid = "u4w430fjwu5avcqw"
+    driver._instance_uuid = INSTANCE_UUID
     driver._timeout = 30
     driver._config = {}
     driver._test_mode_enabled = False
     driver._mock_video_url = None
+    driver._task_key = None
+    driver._bound_instance_id = None
+    driver._binding_error = None
     driver.logger = MagicMock()
     return driver
 
@@ -51,31 +57,39 @@ def make_ai_tool(**overrides):
 
 def make_manager_mock():
     manager = MagicMock()
-    manager.ensure_running.return_value = COMFYUI_BASE
+    manager.acquire_instance.return_value = (INSTANCE_UUID, COMFYUI_BASE)
+    manager.pool_members.return_value = [SimpleNamespace(instance_id=INSTANCE_UUID)]
+    manager.task_binding.return_value = INSTANCE_UUID
     manager.comfyui_base_url.return_value = COMFYUI_BASE
+    manager.ensure_instance_running.return_value = COMFYUI_BASE
     return manager
 
 
 def patch_driver_upload(driver):
     """绕过真实素材上传（本地路径/HTTP 下载），按 base_name 返回固定文件名"""
     driver._upload_media_to_comfyui = AsyncMock(
-        side_effect=lambda client, base, path, name, desc: (f"{name}.png", None)
+        side_effect=lambda client, base, path, name, desc: (f"{name}.png", None, None)
     )
     return driver
 
 
-def run_submit(driver, ai_tool, manager):
+def run_submit(driver, ai_tool, manager, post_side_effect=None):
     patch_driver_upload(driver)
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
          patch(f"{MODULE}.httpx.AsyncClient") as mock_client_cls, \
+         patch(f"{MODULE}.AIToolsModel.update_only_fields", return_value=1), \
          patch(f"{MODULE}._send_alert"):
         client = AsyncMock()
         mock_client_cls.return_value.__aenter__ = AsyncMock(return_value=client)
         mock_client_cls.return_value.__aexit__ = AsyncMock(return_value=False)
-        client.post = AsyncMock(return_value=SimpleNamespace(
+        success_response = SimpleNamespace(
             status_code=200,
             json=lambda: {"prompt_id": "pid-123", "number": 1, "node_errors": {}},
-        ))
+        )
+        client.post = AsyncMock(
+            side_effect=post_side_effect if post_side_effect is not None else None,
+            return_value=success_response,
+        )
         result = asyncio.run(driver.submit_task(ai_tool))
     return result, client
 
@@ -216,38 +230,55 @@ def test_pick_output_video_empty():
 
 # ==================== 提交 ====================
 
-def test_submit_success_returns_prompt_id_and_keeps_counter():
+def test_submit_success_returns_prompt_id_and_keeps_reservation():
     driver = make_driver()
     manager = make_manager_mock()
     result, client = run_submit(driver, make_ai_tool(), manager)
-    assert result == {"success": True, "project_id": "pid-123"}
-    manager.task_started.assert_called_once()
-    manager.task_finished.assert_not_called()  # 提交成功 → 计数留给 check_status 终态回收
-    manager.ensure_running.assert_called_once()
-    # 提交体为 {"prompt": graph, "client_id": ...}
+    assert result == {
+        "success": True,
+        "project_id": "pid-123",
+        "instance_binding": {"provider": "xiangongyun", "instance_id": INSTANCE_UUID},
+    }
+    assert manager.acquire_instance.call_args.args == (1, ())
+    assert callable(manager.acquire_instance.call_args.kwargs["on_reserved"])
+    manager.release_instance.assert_not_called()  # 提交成功 → 留给 check_status 终态回收
     body = client.post.call_args.kwargs["json"]
     assert body["client_id"] == "zjt-xiangongyun-driver"
     assert body["prompt"]["136"]["inputs"]["width"] == 704
 
 
-def test_submit_user_error_without_images_releases_counter():
+def test_persist_instance_binding_preserves_existing_extra_config():
+    driver = make_driver()
+    ai_tool = make_ai_tool()
+    with patch(f"{MODULE}.AIToolsModel.update_only_fields", return_value=1) as update:
+        driver._persist_instance_binding(
+            ai_tool, {"image_mode": "multi_reference"}, "instance-b",
+        )
+    serialized = update.call_args.kwargs["extra_config"]
+    assert '"image_mode": "multi_reference"' in serialized
+    assert '"provider": "xiangongyun"' in serialized
+    assert '"instance_id": "instance-b"' in serialized
+    assert ai_tool.extra_config == serialized
+
+
+def test_submit_user_error_without_images_never_acquires_instance():
     driver = make_driver()
     manager = make_manager_mock()
     result, _ = run_submit(driver, make_ai_tool(reference_images="[]"), manager)
     assert result["success"] is False
     assert result["error_type"] == "USER"
-    manager.task_finished.assert_called_once()  # 提交未落地 → 回收计数
+    manager.acquire_instance.assert_not_called()
+    manager.release_instance.assert_not_called()
 
 
 def test_submit_runtime_error_is_retryable():
     driver = make_driver()
-    manager = MagicMock()
-    manager.ensure_running.side_effect = RuntimeError("开机超时")
+    manager = make_manager_mock()
+    manager.acquire_instance.side_effect = RuntimeError("开机超时")
     result, _ = run_submit(driver, make_ai_tool(), manager)
     assert result["success"] is False
     assert result["error_type"] == "SYSTEM"
     assert result["retry"] is True
-    manager.task_finished.assert_called_once()
 
 
 def test_submit_test_mode_short_circuits():
@@ -258,7 +289,7 @@ def test_submit_test_mode_short_circuits():
         result = asyncio.run(driver.submit_task(make_ai_tool()))
     assert result["success"] is True
     assert result["project_id"].startswith("test-xiangongyun-")
-    manager.task_started.assert_not_called()  # mock 路径不占活跃计数
+    manager.acquire_instance.assert_not_called()  # mock 路径不占活跃计数
 
 
 def test_submit_rejects_video_input():
@@ -268,6 +299,80 @@ def test_submit_rejects_video_input():
     # 兼容性在候选选择阶段拦截；驱动兜底按参考图补数后仍可提交（口径同 AutoDL）
     # 这里验证的是提交路径不因 video_path 报错
     assert result["success"] is True
+
+
+def test_submit_connect_failure_failovers_once_and_reuploads_all_media():
+    driver = make_driver()
+    manager = make_manager_mock()
+    manager.pool_members.return_value = [
+        SimpleNamespace(instance_id="a"), SimpleNamespace(instance_id="b")
+    ]
+    manager.acquire_instance.side_effect = [
+        ("a", "https://a.example"), ("b", "https://b.example")
+    ]
+    success_response = SimpleNamespace(
+        status_code=200,
+        json=lambda: {"prompt_id": "pid-b", "number": 1, "node_errors": {}},
+    )
+    result, _ = run_submit(
+        driver, make_ai_tool(), manager,
+        post_side_effect=[httpx.ConnectError("connect failed"), success_response],
+    )
+    assert result["success"] is True
+    assert result["instance_binding"]["instance_id"] == "b"
+    assert manager.acquire_instance.call_count == 2
+    assert manager.acquire_instance.call_args_list[1].args == (1, ("a",))
+    manager.report_instance_failure.assert_called_once()
+    manager.release_instance.assert_called_once_with(1, "a")
+    # 每个实例都重新上传 3 张参考图，而不是复用 A 的实例本地文件名。
+    assert driver._upload_media_to_comfyui.await_count == 6
+
+
+def test_submit_uncertain_timeout_never_failovers():
+    driver = make_driver()
+    manager = make_manager_mock()
+    manager.pool_members.return_value = [
+        SimpleNamespace(instance_id="a"), SimpleNamespace(instance_id="b")
+    ]
+    manager.acquire_instance.return_value = ("a", "https://a.example")
+    result, _ = run_submit(
+        driver, make_ai_tool(), manager,
+        post_side_effect=asyncio.TimeoutError("read timeout"),
+    )
+    assert result["success"] is False
+    assert result["retry"] is False
+    assert manager.acquire_instance.call_count == 1
+    manager.report_instance_failure.assert_not_called()
+    manager.release_instance.assert_called_once_with(1, "a")
+
+
+def test_submit_http_500_is_uncertain_and_never_failovers():
+    driver = make_driver()
+    manager = make_manager_mock()
+    manager.pool_members.return_value = [
+        SimpleNamespace(instance_id="a"), SimpleNamespace(instance_id="b")
+    ]
+    manager.acquire_instance.return_value = ("a", "https://a.example")
+    result, _ = run_submit(
+        driver, make_ai_tool(), manager,
+        post_side_effect=SimpleNamespace(status_code=500, text="upstream accepted then failed"),
+    )
+    assert result["success"] is False
+    assert manager.acquire_instance.call_count == 1
+    manager.report_instance_failure.assert_not_called()
+    manager.release_instance.assert_called_once_with(1, "a")
+
+
+def test_submit_pool_busy_returns_congestion_without_trying_again():
+    driver = make_driver()
+    manager = make_manager_mock()
+    manager.acquire_instance.side_effect = InstancePoolBusyError("all busy")
+    result, _ = run_submit(driver, make_ai_tool(), manager)
+    assert result["success"] is False
+    assert result["retry"] is True
+    assert result["retry_reason"] == "UPSTREAM_CONGESTED"
+    assert manager.acquire_instance.call_count == 1
+    manager.release_instance.assert_not_called()
 
 
 # ==================== 状态轮询 ====================
@@ -297,7 +402,7 @@ def test_check_status_running_when_history_empty():
     driver = make_driver()
     result, manager, _ = _run_check(driver, {})
     assert result["status"] == "RUNNING"
-    manager.task_finished.assert_not_called()
+    manager.release_instance.assert_not_called()
 
 
 def test_check_status_running_when_not_completed():
@@ -305,7 +410,7 @@ def test_check_status_running_when_not_completed():
     history = {"pid-123": {"status": {"status_str": "running", "completed": False}, "outputs": {}}}
     result, manager, _ = _run_check(driver, history)
     assert result["status"] == "RUNNING"
-    manager.task_finished.assert_not_called()
+    manager.release_instance.assert_not_called()
 
 
 def test_check_status_success_uploads_cdn_and_picks_audio():
@@ -320,10 +425,34 @@ def test_check_status_success_uploads_cdn_and_picks_audio():
     result, manager, mock_upload = _run_check(driver, history)
     assert result["status"] == "SUCCESS"
     assert result["result_url"] == "https://cdn.example/out.mp4"
-    manager.task_finished.assert_called_once()
+    manager.release_instance.assert_called_once()
     # 转存走的是 -audio.mp4（/view 下载参数校验在 _download_output 内）
     call_kwargs = mock_upload.call_args
     assert call_kwargs is not None
+
+
+def test_check_status_download_failure_marks_result_uncertain():
+    driver = make_driver()
+    manager = make_manager_mock()
+    history = {"pid-123": {
+        "status": {"status_str": "success", "completed": True},
+        "outputs": {"145": {"gifs": [
+            {"filename": "out.mp4", "subfolder": "", "type": "output"},
+        ]}},
+    }}
+    history_resp = SimpleNamespace(
+        status_code=200, json=lambda: history, content=b"",
+        raise_for_status=lambda: None,
+    )
+    with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
+         patch(f"{MODULE}.requests.get") as mock_get, \
+         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MODULE}._send_alert"):
+        mock_get.side_effect = [history_resp, requests.RequestException("download failed")]
+        result = driver.check_status("pid-123")
+    assert result["status"] == "FAILED"
+    assert result["result_uncertain"] is True
+    manager.release_instance.assert_called_once_with("pid-123", INSTANCE_UUID)
 
 
 def test_check_status_error_returns_failed_and_releases_counter():
@@ -332,7 +461,7 @@ def test_check_status_error_returns_failed_and_releases_counter():
     result, manager, _ = _run_check(driver, history)
     assert result["status"] == "FAILED"
     assert result["error_type"] == "SYSTEM"
-    manager.task_finished.assert_called_once()
+    manager.release_instance.assert_called_once()
 
 
 def test_check_status_success_without_video_output_fails():
@@ -344,24 +473,66 @@ def test_check_status_success_without_video_output_fails():
     result, manager, _ = _run_check(driver, history)
     assert result["status"] == "FAILED"
     assert "未找到视频输出" in result["error"]
-    manager.task_finished.assert_called_once()
+    manager.release_instance.assert_called_once()
 
 
 def test_check_status_instance_down_keeps_polling():
     driver = make_driver()
     manager = make_manager_mock()
-    manager.ensure_running.return_value = COMFYUI_BASE
+    manager.ensure_instance_running.return_value = COMFYUI_BASE
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
          patch(f"{MODULE}.requests.get") as mock_get, \
          patch(f"{MODULE}.upload_media_to_cdn_sync") as mock_upload, \
          patch(f"{MODULE}._send_alert"):
-        # 第一次 ConnectionError → ensure_running 拉起 → 第二次仍失败 → RUNNING 不误判
+        # 第一次 ConnectionError → 只拉起原绑定实例 → 第二次仍失败则继续轮询。
         mock_get.side_effect = requests.RequestException("conn refused")
         mock_upload.return_value = (True, "https://cdn.example/out.mp4", None)
         result = driver.check_status("pid-123")
     assert result["status"] == "RUNNING"
-    manager.ensure_running.assert_called_once()
-    manager.task_finished.assert_not_called()
+    manager.ensure_instance_running.assert_called_once_with(INSTANCE_UUID)
+    manager.release_instance.assert_not_called()
+
+
+def test_check_status_restores_persistent_binding_after_driver_restart():
+    driver = make_driver()
+    manager = make_manager_mock()
+    manager.pool_members.return_value = [
+        SimpleNamespace(instance_id="a"), SimpleNamespace(instance_id="b")
+    ]
+    driver._apply_instance_binding(
+        99, "pid-123", {"provider": "xiangongyun", "instance_id": "b"}
+    )
+    result, _, _ = _run_check(driver, {}, manager)
+    assert result["status"] == "RUNNING"
+    manager.restore_task_binding.assert_called_with(99, "b")
+    manager.comfyui_base_url.assert_called_with("b")
+    manager.release_instance.assert_not_called()
+
+
+def test_check_status_multi_instance_without_binding_fails_instead_of_switching():
+    driver = make_driver()
+    manager = make_manager_mock()
+    manager.task_binding.return_value = None
+    manager.pool_members.return_value = [
+        SimpleNamespace(instance_id="a"), SimpleNamespace(instance_id="b")
+    ]
+    result, _, _ = _run_check(driver, {}, manager)
+    assert result["status"] == "FAILED"
+    assert "缺少持久化实例绑定" in result["error_detail"]
+    manager.ensure_instance_running.assert_not_called()
+
+
+def test_check_status_removed_binding_fails_without_polling_another_instance():
+    driver = make_driver()
+    manager = make_manager_mock()
+    manager.pool_members.return_value = [SimpleNamespace(instance_id="a")]
+    driver._apply_instance_binding(
+        99, "pid-123", {"provider": "xiangongyun", "instance_id": "b"}
+    )
+    result, _, _ = _run_check(driver, {}, manager)
+    assert result["status"] == "FAILED"
+    assert "已摘池" in result["error_detail"]
+    manager.comfyui_base_url.assert_not_called()
 
 
 # ==================== 响应校验 ====================
@@ -409,7 +580,7 @@ def test_xiangongyun_registration_chain():
     impl_cfg = [i for i in ALL_IMPLEMENTATIONS
                 if i.name == 'minimax_h3_reference_xiangongyun_v1'][0]
     assert impl_cfg.provider == TaskProvider.XIANGONGYUN
-    assert impl_cfg.required_config_keys == ['xiangongyun.api_key', 'xiangongyun.instance_uuid']
+    assert impl_cfg.required_config_keys == ['xiangongyun.api_key']
     assert impl_cfg.supported_durations == list(range(4, 11))
 
     # 工厂注册表（create_driver_by_implementation 会在配置缺失时过滤返回 None，
