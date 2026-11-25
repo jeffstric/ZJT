@@ -125,6 +125,19 @@ Agent 模式中的视频生成能力由 `enterprise/` 模块提供。企业版�
 
 当用户的普通视频描述已经足够明确时，PM Agent 应直接调用视频专家提交生成任务；只有缺少主体、动作、场景或必要素材时，才使用 `ask_user` 补充关键生成信息。
 
+#### 「继续」按钮 = 自动触发轮次
+
+「继续」按钮的点击**不是用户指令**。前端 `web/js/marketing_agent.js::sendContinue` 发送的消息为 `window.t('continue') + AUTO_CONTINUE_DIRECTIVE`，后端常量 `config/constant.py::AUTO_CONTINUE_DIRECTIVE`（`（本轮由“继续”按钮自动触发，不是用户指令：…先用 ask_user 让用户确认下一步）`）与前端括号文字**必须逐字一致**（由 `tests/script_writer_core/test_pm_auto_continue_guard.py` 校验），PM 以该指令出现在 `task.user_message` 中识别本轮为自动触发。
+
+设计原则：自动触发轮次中，用户在本轮通过 `ask_user` 给出明确回答之前，PM 不执行 `call_agent`，也不执行任何计费生成工具（`GENERATION_TOOLS_BILLABLE`）。实现要点：
+
+- `pm_agent.execute()` 开头调用 `_init_auto_turn_state(task)` 重置本轮两个标记（PM 实例按会话复用）；`ask_user` 结果带非空 `user_input` 时置 `_explicit_user_answer_in_turn=True` 解除限制，超时（`user_input` 为空）不解除。
+- 拦截点在 `pm_agent._execute_tool`（`_handle_agent_call` 的唯一调用点，所有委托必经）：`_block_auto_triggered_generation` 对 `call_agent` 与计费生成工具直接返回工具错误，引导 PM 先 `ask_user`。该拦截是策略行为，不计入 `consecutive_failures / total_failures`，不会误触"连续失败停止"。
+- PM 即使无视消息里的说明直接委托也会被拦截（兜底）；用户手打的"继续"不含指令后缀，不受影响；英文界面按钮文案为 Continue，拦截认的是括号内文字，不受 locale 影响。
+- 入库后该轮 `agent_tasks.user_message` 为"继续（本轮由…）"，用户气泡会显示这段文字，产品已确认接受。
+
+（2026-11-25，事故会话 `ffefba7a`：按钮发送裸文本"继续"被 PM 当作用户同意，自动委托视频专家提交了 23 算力任务——根因即按钮消息与用户指令不可区分。）
+
 ### 会话管理
 
 #### 创建会话
@@ -779,11 +792,13 @@ Agent 模式的消息通过 PM Agent（`pm_agent.py`）处理：
 
 ### 任务失败通知大模型（2026-11-12）
 
-营销会话的视频生成任务到达 FAILED 终态（企业版换供应商重试耗尽、无可用候选）后，失败原因会回传给发起会话的大模型，由 PM 主动向用户解释并按 SOP 引导（音频版权失败 → 询问是否去音轨重试）。此前终态失败只有前端轮询 `reason` 展示，大模型完全不知道任务失败（用户追问"为什么失败"时模型无上下文）。
+营销会话的图片/视频生成任务到达 FAILED 终态（企业版换供应商重试耗尽、无可用候选）后，失败原因会回传给发起会话的大模型，由 PM 主动向用户解释并按 SOP 引导（音频版权失败 → 询问是否去音轨重试）。此前终态失败只有前端轮询 `reason` 展示，大模型完全不知道任务失败（用户追问"为什么失败"时模型无上下文）。
+
+**通知文案按任务类型分流（2026-11-25）**：`notify_agent_task_failure` 通过 `_resolve_media_kind` 将 `ai_tools.id` → `ai_tools.type` → `UnifiedTaskConfig.category` → `config/constant.py::TASK_FAILURE_NOTIFY_MEDIA_KIND_BY_CATEGORY` 解析为媒体类型，图片任务出"图片生成任务"称呼与图片向建议选项（更换参考图片/修改描述重试），视频任务出"视频生成任务"与视频向选项（更换素材/去音轨重试）；数字人、音频等未登记分类与任何解析异常均回落中性文案"生成任务"，不影响通知触发。此前文案把任务名硬编码为"视频生成任务"，生图任务失败时 PM 被误导去追问视频处理（事故会话 `ffefba7a`）。
 
 - **钩子**：`task/visual_task.py::register_agent_failure_notifier`（仿 `register_enterprise_failure_handler` 注册模式）。`_handle_task_failure` 在社区版 FAILED 落库 CAS 获胜后以 daemon 线程调用通知器；企业版重试接管的任务（进 WAITING_BEFORE_FINISH）提前 return 不会触发——只有真正终态失败才通知。社区版不注册，零影响。
 - **通知器**：`enterprise/services/agent_failure_notifier.py::notify_agent_task_failure`。project_id → session_id 反查走 chat_messages pending 行的幂等键 `pending:{session_id}:{event_type}:{ids}`（前端 `replace_pending_task` 原位替换 content 后幂等键仍保留），兜底查未替换行的 `__PENDING_TASK__` content；仅 `session_type=2`（营销会话）注入；防重复标记 `task-failed-notify:{project_id}` 随消息文本落库。
-- **触发一轮**：通知器内部 HTTP 自调用 `POST /api/session/{session_id}/task`（复用完整建任务链路：消息落库、SSE、PM daemon 线程执行），auth_token 取 `chat_sessions.auth_token` 走 Authorization 头（X3 红线：不拼 URL）。大模型读到 `[系统通知] 视频生成任务（ID: xxx）生成失败：{reason}` 后按 `sop-video-clone` 引导用户。
+- **触发一轮**：通知器内部 HTTP 自调用 `POST /api/session/{session_id}/task`（复用完整建任务链路：消息落库、SSE、PM daemon 线程执行），auth_token 取 `chat_sessions.auth_token` 走 Authorization 头（X3 红线：不拼 URL）。大模型读到 `[系统通知] {任务称呼}（ID: xxx）生成失败：{reason}`（任务称呼按类型分流，见上）后按 SOP 引导用户。
 - **去音轨重试**：`enterprise/tools/video_tools.py::strip_reference_audio`（LLM 可见工具）。ffmpeg `-c:v copy -an` 流复制去音轨（不重编码），本系统 `/upload/` URL 直接本地映射、远程 URL 下载临时文件（try/finally 清理）；本地环境直出 `/upload/marketing/video/strip_audio/` URL，生产上传 CDN（30 天签名，失败降级本地 URL）。大模型用新 URL 作为 `video_urls` 重新提交克隆。超时常量 `config/constant.py::STRIP_AUDIO_*`。
 - 测试：`tests/task/test_agent_failure_notifier.py`（钩子注册/异常吞掉/反查双通道/营销过滤/幂等跳过/Authorization 头断言）。
 
