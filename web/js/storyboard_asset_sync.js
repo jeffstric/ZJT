@@ -18,6 +18,13 @@
 //   previewImageUrl + 首帧端口连线指向选中图；选中视频连线重排到首位
 //   （W→S 回转落库选中取连线第一，往返闭环）
 // - 画布上删除过的节点会被再次补回（只增语义）；匹配不到分镜帧的场景跳过
+// - 新建节点走画布的「带数据恢复」构造器（createImageNodeWithData /
+//   createVideoNodeWithData，与重新加载画布同一条路径）：裸构造器只建空
+//   节点，事后改 data.url 不会刷新标题与缩略图。数据形态与后端一次性转换
+//   生成的节点一致（api/storyboard_conversion.py）
+// - 新图通知分镜帧刷新候选菜单（notifyNewImages）；只在写入了选中首帧时才
+//   updatePreview——没有选中首帧时它会从已连图片里随机挑一张当首帧，
+//   故事板「已生成未确认」的候选不能被画布代选
 // ============================
 
 (function () {
@@ -137,6 +144,7 @@
     };
     var plan = planFrameSync(scenePayload, frameUrls);
     var addedImages = 0, addedVideos = 0;
+    var addedImageIds = [];
 
     function createAssetNode(type, url, index) {
       var multi = (type === 'image'
@@ -145,21 +153,25 @@
       var label = type === 'image'
         ? '分镜' + shotNum + '图' + (multi ? String(index + 1) : '')
         : '分镜' + shotNum + '视频' + (multi ? String(index + 1) : '');
-      var newX = frame.x + (type === 'image' ? 900 : 1340);
-      var newY = nextColumnY(st, frame, type);
-      var newNodeId = type === 'image'
-        ? ctx.createImageNode({ x: newX, y: newY, checkCollision: true })
-        : ctx.createVideoNode({ x: newX, y: newY, checkCollision: true });
-      var node = (st.nodes || []).find(function (n) { return n.id === newNodeId; });
-      if (node) {
-        node.data.url = url;
-        node.data.name = label;
-        node.title = type === 'video' ? '分镜视频' : label;
-        if (type === 'image') node.data.preview = url;
-        if (type === 'video') node.data.project_id = null;
+      var nodeData = {
+        id: st.nextNodeId,
+        type: type,
+        title: type === 'video' ? '分镜视频' : label,
+        x: frame.x + (type === 'image' ? 900 : 1340),
+        y: nextColumnY(st, frame, type),
+        data: type === 'image'
+          ? { url: url, preview: url, name: label }
+          : { url: url, name: label, project_id: null },
+      };
+      if (type === 'image') {
+        ctx.createImageNodeWithData(nodeData);
+        addedImageIds.push(nodeData.id);
+      } else {
+        ctx.createVideoNodeWithData(nodeData);
       }
-      st.connections.push({ id: st.nextConnId++, from: frame.id, to: newNodeId });
-      return newNodeId;
+      // nextNodeId 由构造器推进（≥ id + 1）
+      st.connections.push({ id: st.nextConnId++, from: frame.id, to: nodeData.id });
+      return nodeData.id;
     }
 
     plan.addImages.forEach(function (url, i) {
@@ -174,10 +186,13 @@
     // 选中跟随故事板：首帧槽 + 首帧端口连线只指向选中图。
     // 实际变更检测：画布当前值已一致则不置 changed（避免每次跳转白保存）
     var selectionChanged = false;
+    // 仅首帧槽/首帧端口连线发生变化时为 true（决定是否 updatePreview）
+    var firstFrameChanged = false;
     if (plan.selectFirstFrameUrl) {
       if (frame.data.previewImageUrl !== plan.selectFirstFrameUrl) {
         frame.data.previewImageUrl = plan.selectFirstFrameUrl;
         selectionChanged = true;
+        firstFrameChanged = true;
       }
       var selImgEntry = connectedNodesOf(st, frame.id, 'image').find(function (e) {
         return e.url === plan.selectFirstFrameUrl;
@@ -192,6 +207,7 @@
             id: st.nextFirstFrameConnId++, from: selImgEntry.node.id, to: frame.id,
           });
           selectionChanged = true;
+          firstFrameChanged = true;
         }
       }
     }
@@ -225,6 +241,17 @@
       selectionChanged = true;
     }
 
+    // 刷新分镜帧：新建的节点不在恢复期，没有 restoreWorkflow 的统一回刷。
+    // updatePreview 仅在本次改动了选中首帧时调用（此时 previewImageUrl 已有值，
+    // 不会走到随机挑选分支）；notifyNewImages 与原生分镜图生成完成同款，
+    // 只刷新候选菜单并打新图角标
+    if (firstFrameChanged && typeof frame.updatePreview === 'function') {
+      frame.updatePreview();
+    }
+    if (addedImageIds.length && typeof frame.notifyNewImages === 'function') {
+      frame.notifyNewImages(addedImageIds);
+    }
+
     return {
       images: addedImages,
       videos: addedVideos,
@@ -233,7 +260,7 @@
   }
 
   /**
-   * 应用整个资产包。ctx: {state, createImageNode, createVideoNode,
+   * 应用整个资产包。ctx: {state, createImageNodeWithData, createVideoNodeWithData,
    * renderAllConnections, renderMinimap, safeAutoSave, showToast}（测试注入用；
    * 生产默认取画布全局函数）。返回 {addedImages, addedVideos, skippedScenes}。
    */
@@ -264,8 +291,8 @@
   function defaultCtx() {
     return {
       state: (typeof state !== 'undefined' && state && Array.isArray(state.nodes)) ? state : null,
-      createImageNode: (typeof createImageNode === 'function') ? createImageNode : null,
-      createVideoNode: (typeof createVideoNode === 'function') ? createVideoNode : null,
+      createImageNodeWithData: (typeof createImageNodeWithData === 'function') ? createImageNodeWithData : null,
+      createVideoNodeWithData: (typeof createVideoNodeWithData === 'function') ? createVideoNodeWithData : null,
       renderAllConnections: (typeof renderAllConnections === 'function') ? renderAllConnections : null,
       renderMinimap: (typeof renderMinimap === 'function') ? renderMinimap : null,
       safeAutoSave: (typeof safeAutoSave === 'function') ? safeAutoSave : null,
@@ -297,7 +324,7 @@
         if (!payload || Number(payload.workflow_id) !== Number(workflowId)) return null;
         try { sessionStorage.removeItem(STORAGE_KEY); } catch (e) { /* 尽力清理 */ }
         var ctx = defaultCtx();
-        if (!ctx.state || !ctx.createImageNode || !ctx.createVideoNode) {
+        if (!ctx.state || !ctx.createImageNodeWithData || !ctx.createVideoNodeWithData) {
           console.warn('[故事板资产同步] 画布环境不完整，跳过合并');
           return null;
         }

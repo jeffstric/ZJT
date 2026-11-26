@@ -22,7 +22,7 @@
 | 方向 | 入口 | 行为 |
 | --- | --- | --- |
 | 工作流 → 故事板 | 画布顶栏「转故事板」图标按钮（`#toStoryboardBtn`，`web/js/workflow_storyboard_switch.js`） | 先 `flushAutoSave()` 落盘挂起的自动保存，`POST /api/storyboard/from-workflow`，成功后跳 `/storyboard?id={storyboard_id}` |
-| 故事板 → 工作流 | 编辑器头部「画布」按钮（`handleRoute('canvas')`，`web/js/storyboard/events.js`） | 已关联画布直接跳转；未关联时 `POST /api/storyboard/{id}/to-workflow` 创建画布后跳转 |
+| 故事板 → 工作流 | 编辑器头部「画布」按钮（`handleRoute('canvas')`，`web/js/storyboard/events.js`） | 统一 `POST /api/storyboard/{id}/to-workflow`（幂等）：已关联且画布仍存在 → 返回既有画布并附带增量资产包 `sync_assets`；未关联或画布已删除 → 创建/重建画布后跳转 |
 
 ## 后端接口
 
@@ -117,9 +117,16 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
 
 **已关联增量同步**（入口动作触发，选中跟随最后操作端）：
 
-- **S→W 已关联**：`to-workflow` 返回 `sync_assets`（`_assemble_sync_payload`：每场景全量候选 URL + 选中 URL，只读）→ 故事板页 `sessionStorage` 暂存（`StoryboardAssetSync.stash`）→ 画布页 `loadWorkflow` 后 `applyPending` 合并：缺失 URL 补 image/video 节点（纵向 280 追加、URL 去重幂等）、`previewImageUrl`/首帧端口连线指向选中图、选中视频连线重排首位、尾帧有值才覆盖；实际变更检测避免"已最新"时白保存（PUT 全量写放大）。多标签页并发交由既有 409 会话互判机制兜底。
+- **S→W 已关联**：`to-workflow` 返回 `sync_assets`（`_assemble_sync_payload`：每场景全量候选 URL + 选中 URL，只读）→ 故事板页 `sessionStorage` 暂存（`StoryboardAssetSync.stash`）→ 画布页 `loadWorkflow` 收尾处 `applyPending` 合并：缺失 URL 补 image/video 节点（纵向 280 追加、URL 去重幂等）、`previewImageUrl`/首帧端口连线指向选中图、选中视频连线重排首位、尾帧有值才覆盖；实际变更检测避免"已最新"时白保存（PUT 全量写放大）。多标签页并发交由既有 409 会话互判机制兜底。
+  - **调用点约束**（`web/js/workflow.js` 的 `loadWorkflow`，位于去重基线 `setConfirmedBody` 与自动保存恢复重放 `maybeRecoverPendingAutoSave` 之后）：
+    - 必须晚于去重基线建立。基线须是「服务端已确认内容」，合并新增的节点才会被随后的自动保存判为未确认修改而落库；若在 `restoreWorkflow` 内合并，基线已含新节点，防抖保存会被去重门判为「与服务端一致」跳过上传，合并只留在内存、关页即丢。
+    - 工作流 id 取 `loadWorkflow` 的形参。`restoreWorkflow` 是顶层函数，该形参在其中不可见。2026-11-26 前调用点写在 `restoreWorkflow` 内并直接引用 `workflowId`，`ReferenceError` 被调用点的 `try/catch` 吞成 `console.warn`，`applyPending` 从未执行——现象为已关联画布后故事板新生成的分镜图/视频不出现在画布上。
+    - 暂存包的 `workflow_id` 与当前画布不一致时不合并、不清暂存。
+  - **新建节点走「带数据恢复」构造器**（`createImageNodeWithData` / `createVideoNodeWithData`，与重新加载画布同一条路径）：裸构造器只建空节点，事后改 `data.url` 不会刷新标题与缩略图，同步进来的节点会显示成空壳。数据形态与一次性转换生成的节点一致：image `{url, preview, name}`、video `{url, name, project_id}`，标题 `分镜N图1/2…` / `分镜视频`。
+  - **刷新分镜帧**：新图经 `notifyNewImages` 进候选菜单顶部并打新图角标（与原生分镜图生成完成一致）；`updatePreview` 只在本次写入了选中首帧时调用——没有选中首帧时它会从已连图片里随机挑一张当首帧，故事板「已生成未确认」的候选不能被画布代选。
 - **W→S 已关联**：`from-workflow` 内 `_sync_assets_to_existing_storyboard` 直接落库：画布产物 URL（同源字符串口径，本机地址剥 origin 归一）按 `source_shot_key` 匹配场景，缺失 INSERT（无 `ai_tool_id` 纯 URL 引用）、选中 `set_selected`（画布有对应产物才覆盖：首帧=选中槽、视频=连线首位、尾帧=lastFrameUrl）；画布行锁串行化 + 幂等可重跑。
 - 往返收敛：用户在 A 端改选中后跳 B 端 → 同步以 A 端为准；两边对齐后重复同步无副作用。
+- S→W 增量同步不替用户选首帧：故事板场景有候选首帧但未显式选中（图已生成、尚未确认）时，只补候选节点，分镜帧的选中首帧保持不变；一次性转换在同样状态下则取首位候选作选中。
 
 ## 时间轴柱子（S→W 转换与兜底链）
 
@@ -171,6 +178,8 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
 comfyui_env=prod python -c "from api.storyboard_conversion import router; print([r.path for r in router.routes])"
 # 纯函数单测
 comfyui_env=unit python -m pytest tests/api/test_storyboard_conversion.py -v
+# 前端：合并纯逻辑 + 接线（真实 loadWorkflow → 合并 → 自动保存落库）
+npx vitest run web/tests/storyboard_asset_sync.test.js
 ```
 
 手工路径：
@@ -179,3 +188,4 @@ comfyui_env=unit python -m pytest tests/api/test_storyboard_conversion.py -v
 2. 原生"生成分镜图"的画布（图只在连线 image 节点上，分镜帧 imageUrl 为空）→ 「转故事板」→ 验证连线图作为首帧候选迁移。
 3. 故事板选中首帧/尾帧/视频 → 「画布」按钮 → 验证画布分镜「视频首帧」是首帧图且有连到该端口的线、尾帧槽只有真正的尾帧（没有尾帧时为空）、独立图片节点挂普通连线下、视频节点挂在分镜下。
 4. 对已转换过的对象再次点击转换按钮 → 应直接打开既有对象、不重复创建（数据条数不变）。
+5. 已关联画布后在故事板新生成首帧/视频 → 再点「画布」→ 画布应提示「已从故事板同步 N 张分镜图 / M 个视频」，新产物作为 image/video 节点挂在对应分镜帧下，选中图进「视频首帧」槽；停留约 2 秒（防抖自动保存）后刷新页面或从工作流列表直接打开，新节点仍在（已落库）。
