@@ -2048,6 +2048,16 @@ async def replace_pending_task(request: Request, session_id: str):
                 session_id,
                 project_ids
             )
+            if not duplicate:
+                # 失败终态判重：pending 行已被替换为失败文案（不含结果卡片 HTML，
+                # has_generated_result 识别不了），凭幂等键识别"终态已写入过"，
+                # 防止刷新/切换会话后的恢复轮询重复追加"视频生成失败"
+                duplicate = await asyncio.to_thread(
+                    ChatMessagesModel.has_replaced_pending_task,
+                    session_id,
+                    task_type,
+                    project_ids
+                )
 
         if affected > 0:
             session_storage.invalidate_cache(session_id)
