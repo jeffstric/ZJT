@@ -1700,6 +1700,20 @@
         await maybeRecoverPendingAutoSave(workflowId);
       }
 
+      // 故事板跳转带入的增量资产包：加载链路收尾时在内存态合并（见
+      // storyboard_asset_sync.js；后端只读返回，避免与前端整体覆盖保存互踩）。
+      // 必须晚于上面的去重基线建立（setConfirmedBody）与自动保存恢复重放：
+      // 基线须是「服务端已确认内容」，合并新增的节点才会被判为未确认修改而
+      // 由自动保存落库；放回 restoreWorkflow 里会被去重门当成"与服务端一致"
+      // 跳过上传，合并结果只留在内存、关页即丢
+      if(success && window.StoryboardAssetSync){
+        try {
+          window.StoryboardAssetSync.applyPending(workflowId);
+        } catch (syncError) {
+          console.warn('[故事板资产同步] 合并失败:', syncError);
+        }
+      }
+
       // ========== 自动创建剧本节点功能 ==========
       const urlParamsForAutoCreate = new URLSearchParams(window.location.search);
       const autoLoadScript = urlParamsForAutoCreate.get('auto_load_script') === 'true';
@@ -2259,17 +2273,6 @@
             }
           });
         }, 100);
-
-        // 故事板跳转带入的增量资产包：节点恢复完成后在内存态合并
-        // （见 storyboard_asset_sync.js；后端只读返回，避免与前端整体
-        // 覆盖保存互踩）
-        if (window.StoryboardAssetSync) {
-          try {
-            window.StoryboardAssetSync.applyPending(workflowId);
-          } catch (syncError) {
-            console.warn('[故事板资产同步] 合并失败:', syncError);
-          }
-        }
       } catch(error) {
         console.error('[恢复工作流] 恢复失败:', error);
         // workflowReady 保持 false，所有保存路径都不会写入

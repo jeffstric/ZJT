@@ -367,9 +367,10 @@
       </div>
       <button class="conn-delete-btn" id="connDeleteBtn" title="删除连接线" data-i18n="delete_connection:title">×</button>
       <div class="zoom-controls">
+        <!-- 自动排列：Lucide network（层级节点图）。不可用 layout-grid 田字格——那是顶栏「转故事板」的图标，两者同屏撞图 -->
         <button class="zoom-btn" id="autoArrangeBtn" type="button" title="自动排列节点" data-i18n="auto_arrange_nodes:title" aria-label="自动排列节点">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>
+            <rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/>
           </svg>
         </button>
         <div class="zoom-menu-wrap">
