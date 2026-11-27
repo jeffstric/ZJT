@@ -182,3 +182,66 @@ def test_verify_frame_coverage_ignores_unmentioned_offscreen():
 def test_review_system_prompt_covers_offscreen_guidance():
     assert "入画实测" in SPACE_REVIEW_SYSTEM
     assert "优先收紧站位" in SPACE_REVIEW_SYSTEM
+
+
+# ---- 2026-11-25 竖屏同框事实 + 场景布景范围（真机故事板18 分镜4/5） ----
+
+CHANGING_ROOM_WORLD = (
+    "startScene(\"保安更衣室\");\n"
+    "makeStage('地面', 6, 9, 0, 0, {h: 0.05});\n"
+    "makeStage('右墙', 0.2, 9, -3, 0, {h: 3});\n"
+)
+
+
+def test_review_system_prompt_tells_how_to_tighten_staging():
+    """收紧站位的具体做法 + 机位不得出场景范围；回看只能改坐标，不提拆镜。"""
+    assert "相对机位横向并排" in SPACE_REVIEW_SYSTEM
+    assert "不是把他往镜头跟前挪" in SPACE_REVIEW_SYSTEM
+    assert "机位 eye 不得写出场景布景范围" in SPACE_REVIEW_SYSTEM
+    assert "以它给的数字为准" in SPACE_REVIEW_SYSTEM
+    assert "拆成两个单人镜" not in SPACE_REVIEW_SYSTEM
+
+
+def test_digest_carries_portrait_coframe_facts_and_scene_bounds():
+    """摘要头部带两条事实：竖屏同框数字（与取景守卫同源）+ 场景布景范围。
+    真机 2026-11-25 故事板18：回看模型已算出「两人相距 4.7 米要同框得退到
+    10 米」，但摘要里没有数字与墙的范围可依。"""
+    worlds = [{"name": "保安更衣室", "world_code": CHANGING_ROOM_WORLD}]
+    digest = build_space_digest(
+        _lobby_parsed(), aspect=9.0 / 16.0, scene_worlds=worlds, ratio_text="9:16",
+    )
+    assert "本故事板画幅 9:16（竖屏） · 多人同框硬约束" in digest
+    assert "画面宽度 ≈ 0.47 × 机位距离" in digest
+    assert "只让画面描述里的主体一人入画" in digest
+    assert "拆成两个单人镜" not in digest
+    # 布景包围盒含墙厚：地面 x∈[-3,3] ∪ 右墙 x∈[-3.1,-2.9] → x∈[-3.1,3]
+    assert "场景「保安更衣室」布景范围 x∈[-3.1, 3]、z∈[-4.5, 4.5]" in digest
+    assert "机位 eye 和角色站位都必须落在这个范围内" in digest
+    # 两条事实都在逐镜实测之前
+    assert digest.index("多人同框硬约束") < digest.index("场景「保安更衣室」布景范围") < digest.index(
+        "【镜头 0】"
+    )
+
+
+def test_digest_omits_coframe_facts_for_landscape_or_without_world():
+    # 未传画幅（should_schedule_space_review 的调用形态）：两条事实都不写
+    plain = build_space_digest(_lobby_parsed())
+    assert "多人同框硬约束" not in plain and "布景范围 x∈" not in plain
+    assert "完全出画" not in plain
+    # 只有宽高比、没有画幅原文（旧任务配置）：同框数字照给，标签退化为「竖屏画幅」
+    portrait = build_space_digest(_lobby_parsed(), aspect=9.0 / 16.0)
+    assert "本故事板是竖屏画幅 · 多人同框硬约束" in portrait
+    assert "布景范围 x∈" not in portrait
+    # 横屏：同框不是问题，不写同框数字；场景范围照写
+    worlds = [{"name": "保安更衣室", "world_code": CHANGING_ROOM_WORLD}]
+    landscape = build_space_digest(
+        _lobby_parsed(), aspect=16.0 / 9.0, scene_worlds=worlds, ratio_text="16:9",
+    )
+    assert "多人同框硬约束" not in landscape
+    assert "场景「保安更衣室」布景范围 x∈" in landscape
+    # 世界为空 / 解析不出体块 / 条目不是 dict：不写范围，不抛错
+    empty_world = build_space_digest(
+        _lobby_parsed(), aspect=9.0 / 16.0,
+        scene_worlds=[{"name": "空场景", "world_code": ""}, "not-a-dict"], ratio_text="9:16",
+    )
+    assert "布景范围 x∈" not in empty_world and "多人同框硬约束" in empty_world

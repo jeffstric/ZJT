@@ -20,15 +20,31 @@ spatial_mannequin_glb.js 把 GLB 人台归一化为 1.75m，且 makeActor 无身
 反推最小距离。投影数学与 web/js/storyboard/spatial_camera_edit.js 的
 cameraSeesActors / findLastSetCameraCall / rewriteSetCamera 互为镜像，
 改动需两侧同步。
+
+机位后退限位（2026-11-25，真机故事板18 分镜4/5）：主路径拉远与「0 人可见」
+救援共用 retreat_limit_dist——沿视线水平反方向后退时，射线遇到挡视线的
+布景体块（墙/高柜）即停在其内侧，不把机位推出房间；限位只阻止继续后退，
+原机位本来就越过的（模型写在了墙外）不因此往前挪。
+
+入画口径唯一（同次）：主路径的「部分覆盖保留」与救援的停止条件都读
+covered_actor_count（景别 band 完整入画的角色数，≥1 = 构图成立）。此前
+救援按「躯干单点可见」停在画缘细条，主路径按「band 完整入画」判太远再
+推近，同一镜每跑一次翻转一次（9 米 ↔ 4.5 米）。
 """
 import math
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from config.three_scene_constants import (
+    ThreeSceneEntranceConstants,
+    ThreeSceneFramingConstants,
+)
 from .three_code import NUM_RE as _NUM_RE
 from .three_code import normalize_entity_name, normalize_three_scene_code
 from .three_collision import (
     DIAG_ACTORS_REPAIRED,
+    DIAG_ACTOR_IN_STAGE,
+    apply_actor_pose_events,
     parse_actor_poses,
     parse_prop_positions,
     repair_collision_step,
@@ -53,6 +69,7 @@ SHOT_TYPE_KEYWORDS = ("特写", "近景", "中景", "全景", "远景")
 # ---- 修复几何参数 ----
 FRAMING_ACTOR_HALF_WIDTH = 0.35   # 人偶含手臂半宽 + 余量（水平采样半宽）
 FRAMING_MARGIN = 1.12             # 视锥安全边（各向再留 12% 余量）
+FRAMING_PUSH_GUARD_MARGIN = 1.0   # 过远推进的保护口径：推进后主体必须仍在不放宽的真实画框内
 FRAMING_MIN_DEPTH = 0.10          # 采样点至少在相机前该深度（近似 near 平面）
 FRAMING_MIN_EYE_DIST = 0.6        # 拉远迭代的起始距离下限
 FRAMING_OTS_NEAR_DIST = 0.8       # 越肩前景判定：角色距机位小于此值不参与取景检查
@@ -355,8 +372,12 @@ def band_sample_points(x: float, z: float, band: Tuple[float, float]) -> List[_P
     ]
 
 
-def _frustum_tans(fov: float, aspect: float) -> Tuple[float, float]:
-    tan_v = math.tan(math.radians(max(float(fov), 1.0)) / 2.0) * FRAMING_MARGIN
+def _frustum_tans(
+    fov: float,
+    aspect: float,
+    margin: float = FRAMING_MARGIN,
+) -> Tuple[float, float]:
+    tan_v = math.tan(math.radians(max(float(fov), 1.0)) / 2.0) * margin
     return tan_v, tan_v * max(float(aspect), 1e-3)
 
 
@@ -373,13 +394,163 @@ def _point_in_frustum(eye: _POINT, basis, point: _POINT, tan_v: float, tan_h: fl
     return abs(vy / -vz) <= tan_v
 
 
-def camera_covers(camera: Dict[str, Any], points: Sequence[_POINT], aspect: float) -> bool:
-    """全部采样点是否都落在机位视锥内（含安全边）。"""
+def camera_covers(
+    camera: Dict[str, Any],
+    points: Sequence[_POINT],
+    aspect: float,
+    margin: float = FRAMING_MARGIN,
+) -> bool:
+    """全部采样点是否都落在机位视锥内（含安全边）。margin=1.0 即不放宽的真实画框。"""
     basis = _camera_basis(camera["eye"], camera["target"])
     if basis is None:
         return False
-    tan_v, tan_h = _frustum_tans(camera["fov"], aspect)
+    tan_v, tan_h = _frustum_tans(camera["fov"], aspect, margin)
     return all(_point_in_frustum(camera["eye"], basis, p, tan_v, tan_h) for p in points)
+
+
+def covered_actor_count(
+    camera: Dict[str, Any],
+    actor_positions: Sequence[Tuple[float, float]],
+    band: Tuple[float, float],
+    aspect: float,
+) -> int:
+    """景别 band 完整入画（含安全边）的必须入画角色数——「构图成立」的唯一口径。
+
+    主路径的「部分覆盖保留」（≥1 即保留原机位）与救援的停止条件都读这一个
+    数。2026-11-25 之前救援按 visible_actor_count（躯干单点、真实画框）停在
+    画缘细条，主路径却按 band 完整入画判「太远」再推近，同一镜每跑一次翻转
+    一次（真机故事板18 分镜5：9 米 ↔ 4.5 米）。
+    """
+    count = 0
+    for pos in actor_positions or []:
+        if camera_covers(
+            camera,
+            band_sample_points(float(pos[0]), float(pos[1]), band),
+            aspect,
+        ):
+            count += 1
+    return count
+
+
+# ---- 机位后退限位（挡视线的布景体块） ----
+
+def _blocks_sight(block: Dict[str, Any], low: float, high: float) -> bool:
+    """体块竖直区间 [y, y+h] 是否与视线高度带 [low, high] 相交。
+
+    墙、高柜、隔断相交（挡视线）；地面、长凳、台面在视线下方，门楣、吊顶在
+    上方，都不相交。
+    """
+    try:
+        base = float(block.get("y") or 0.0)
+        top = base + abs(float(block.get("h") or 0.0))
+    except (TypeError, ValueError):
+        return False
+    return base < high and top > low
+
+
+def retreat_limit_dist(
+    target_xz: Tuple[float, float],
+    horizontal_dir: Tuple[float, float],
+    eye_y: float,
+    target_y: float,
+    stage_blocks: Sequence[Dict[str, Any]],
+) -> Optional[float]:
+    """机位沿视线水平反方向后退、视线被布景体块挡住前的最大水平后退量。
+
+    eye(D) = target + horizontal_dir·D（D 自焦点量起，horizontal_dir 为
+    焦点→机位的水平单位方向）。对每个挡视线体块求射线自焦点沿
+    horizontal_dir 进入其 XZ 盒的入射距离 t0——eye 越过 t0 后「机位→焦点」
+    线段必穿过它（穿墙 / 进柜 / 退到柜后）。取最小 t0 内缩
+    RETREAT_WALL_CLEARANCE。焦点自身在体块内（限位 D 无济于事）、无体块或
+    射线不进任何体块时返回 None（不限制，fail-open）。
+    """
+    tx, tz = float(target_xz[0]), float(target_xz[1])
+    hx, hz = float(horizontal_dir[0]), float(horizontal_dir[1])
+    low, high = (eye_y, target_y) if eye_y <= target_y else (target_y, eye_y)
+    eps = ThreeSceneEntranceConstants.FLOAT_EPS
+    clearance = ThreeSceneFramingConstants.RETREAT_WALL_CLEARANCE
+    limit: Optional[float] = None
+    for block in stage_blocks or ():
+        if not isinstance(block, dict) or not _blocks_sight(block, low, high):
+            continue
+        try:
+            min_x, max_x = float(block["min_x"]), float(block["max_x"])
+            min_z, max_z = float(block["min_z"]), float(block["max_z"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        t_enter, t_exit = -math.inf, math.inf
+        hit = True
+        for origin, direction, lo, hi in (
+            (tx, hx, min_x, max_x),
+            (tz, hz, min_z, max_z),
+        ):
+            if abs(direction) < 1e-9:
+                if origin < lo or origin > hi:
+                    hit = False
+                    break
+                continue
+            t1 = (lo - origin) / direction
+            t2 = (hi - origin) / direction
+            t_enter = max(t_enter, min(t1, t2))
+            t_exit = min(t_exit, max(t1, t2))
+        # 不相交，或焦点自己就在体块内（t_enter≤0<t_exit）：限位无意义
+        if not hit or t_enter <= eps or t_enter > t_exit:
+            continue
+        candidate = t_enter - clearance
+        if limit is None or candidate < limit:
+            limit = candidate
+    return limit
+
+
+def _retreat_limit_for(
+    target: _POINT,
+    horizontal_dir: Tuple[float, float],
+    eye_y: float,
+    start_dist: float,
+    stage_blocks: Sequence[Dict[str, Any]],
+) -> Optional[float]:
+    """后退限位（自焦点量起的水平距离）；不超过起始距离——原机位本来就在
+    体块另一侧（模型把机位写在了墙外）时，限位只许停、不许把它往前挪。"""
+    wall = retreat_limit_dist(
+        (target[0], target[2]), horizontal_dir, eye_y, float(target[1]),
+        stage_blocks,
+    )
+    if wall is None:
+        return None
+    return max(wall, start_dist)
+
+
+# 躯干代表点高度（米）：与前端 web/js/storyboard/spatial_camera_edit.js
+# cameraSeesActors 的空景诊断口径一致（dx=x-ex, dy=1.1-ey, dz=z-ez）。
+VISIBILITY_TORSO_Y = 1.1
+
+
+def visible_actor_count(
+    camera: Dict[str, Any],
+    actor_positions: Sequence[Tuple[float, float]],
+    aspect: float = DEFAULT_FRAMING_ASPECT,
+) -> int:
+    """机位视锥内可见的躯干点数（「整镜 0 人可见」不变量口径）。
+
+    每角色取躯干代表点 (x, 1.1, z) 单点、无余量——tan = tan(fov/2)、
+    tan_h = tan × aspect（与前端 cameraSeesActors 同公式，两侧同步义务
+    同 _frustum_tans 既有镜像惯例）；近深复用 FRAMING_MIN_DEPTH（比前端
+    的 vz>=-1e-6 略保守，方向正确：宁可多判不可见多救援）。
+    注意与「完整入画」（band 四角 + FRAMING_MARGIN 余量）是两个口径：
+    本函数只服务「至少一人躯干可见」不变量与诊断，不改动 band 修复
+    几何（scene_3d_world_binding_design.md §2.2）。
+    """
+    basis = _camera_basis(camera["eye"], camera["target"])
+    if basis is None:
+        return 0
+    tan_v = math.tan(math.radians(max(float(camera["fov"]), 1.0)) / 2.0)
+    tan_h = tan_v * max(float(aspect), 1e-3)
+    count = 0
+    for pos in actor_positions or []:
+        point = (float(pos[0]), VISIBILITY_TORSO_Y, float(pos[1]))
+        if _point_in_frustum(camera["eye"], basis, point, tan_v, tan_h):
+            count += 1
+    return count
 
 
 # ---- 机位修复 ----
@@ -390,23 +561,91 @@ def repair_camera_framing(
     band: Tuple[float, float],
     aspect: float = DEFAULT_FRAMING_ASPECT,
     shot_type: Any = None,
+    visibility_rescue: Optional[Dict[str, Any]] = None,
+    stage_blocks: Sequence[Dict[str, Any]] = (),
 ) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
-    """按景别区间修复机位；返回 (新机位|None, 修复详情)。
+    """按景别区间修复机位；返回 (新机位|None, 修复详情)。主路径见
+    _repair_framing_main_path；本函数负责两处「整镜空景」分流：
 
-    新机位为 None 表示无需修复（已覆盖）。修复动作：
+    - 入口：visibility_rescue 非空（{'aspect': 画幅, 'names': 角色名表}）且
+      当前机位是空景 → 直接走 _rescue_camera_framing（P0-B，
+      scene_3d_world_binding_design.md §2.2）。
+    - 出口：主路径产物反而是空景（重瞄 + 触顶/到墙后全员出画）→ 对产物
+      再走一次救援，不落库空景。救援与下一轮守卫看到这台机位时做的完全
+      相同，同一输入每轮结果一致（幂等）。
+
+    「空景」= 躯干可见数（visible_actor_count）为 0 **且** 完整入画角色数
+    （covered_actor_count）为 0。只看躯干点会误伤紧特写：只拍到头肩时
+    躯干点 (y=1.1) 本来就在画框下方，band 却完整入画——这不是空景，不动。
+
+    visibility_rescue 为 None / 空表时不分流，行为与 P0-B 之前一致——
+    部分覆盖保留、过远推进、景别上限触顶即停等既有拍板语义全部不动。
+    stage_blocks：本镜布景体块（parse_stage_blocks 产物），只用于后退限位
+    （retreat_limit_dist）；拿不到传空 = 不限制（fail-open）。
+    """
+    positions = [(float(x), float(z)) for x, z in actor_positions or []]
+    if not positions:
+        return None, {
+            "changed": False, "aimed": False, "retarget_y": False, "capped": False,
+        }
+    rescue = visibility_rescue or {}
+
+    def _frame_empty(cam: Dict[str, Any]) -> bool:
+        return (
+            visible_actor_count(cam, positions, rescue_aspect) == 0
+            and covered_actor_count(cam, positions, band, rescue_aspect) == 0
+        )
+
+    if rescue:
+        rescue_aspect = float(rescue.get("aspect") or aspect)
+        rescue_ctx = {
+            "names": [str(name) for name in (rescue.get("names") or [])],
+            "stage_blocks": stage_blocks,
+        }
+        if _frame_empty(camera):
+            # 函数内复探是防御性冗余（调用方已探过；OTS 救援时本名单是
+            # 剔除贴肩者后的幸存者，可见数只会更小）。
+            return _rescue_camera_framing(
+                camera, positions, band, rescue_aspect,
+                shot_type=shot_type, **rescue_ctx,
+            )
+    else:
+        rescue_aspect = aspect
+    new_cam, info = _repair_framing_main_path(
+        camera, positions, band, aspect, shot_type, stage_blocks=stage_blocks,
+    )
+    if rescue and new_cam is not None and _frame_empty(new_cam):
+        return _rescue_camera_framing(
+            new_cam, positions, band, rescue_aspect,
+            shot_type=shot_type, **rescue_ctx,
+        )
+    return new_cam, info
+
+
+def _repair_framing_main_path(
+    camera: Dict[str, Any],
+    positions: List[Tuple[float, float]],
+    band: Tuple[float, float],
+    aspect: float,
+    shot_type: Any = None,
+    stage_blocks: Sequence[Dict[str, Any]] = (),
+) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+    """景别取景主路径（调用方 repair_camera_framing）。修复动作：
+
     1. 必须入画角色完全在视锥外时，焦点水平对准角色质心（否则保留原构图）；
     2. 焦点高度对准景别区间中心；
     3. 机位保持高度与水平角度沿视线反方向后退（只拉远不推近），直到区间
-       完整入画；达到上限仍未覆盖时返回最远机位（严格优于原机位）。
+       完整入画；达到景别上限 / 后退限位（墙）仍未覆盖时返回最远机位
+       （严格优于原机位）。
     4. 过远推进（双边守卫的另一半）：band 完整入画但人物在画面中的高度
        占比低于该景别的最低要求（如「中景」被 6.5 米机位拍成全景）时，
        沿视线推近到占比达标。只对明确分镜（特写/近景/中景）生效——全景/
-       远景本就要求人小，不推进；shot_type 未提供或未知时不检查。
+       远景本就要求人小，不推进；shot_type 未提供或未知时不检查。推进受
+       完整入画保护：推近后只要有人出画就停在上一个仍全员入画的位置
+       （一步都推不动则视为无需修复）——否则推出来的机位下一轮又被判
+       「0 人可见」救援回去，每轮翻转。
     """
     info: Dict[str, Any] = {"changed": False, "aimed": False, "retarget_y": False, "capped": False}
-    positions = [(float(x), float(z)) for x, z in actor_positions or []]
-    if not positions:
-        return None, info
     eye = tuple(float(v) for v in camera["eye"])
     target = tuple(float(v) for v in camera["target"])
     fov = float(camera["fov"])
@@ -434,7 +673,10 @@ def repair_camera_framing(
                     target = (target[0], band_center, target[2])
                     info["retarget_y"] = True
                 # 推进：沿视线水平向目标靠近（保持机位高度与水平角度），
-                # 迭代到占比达标或达到最近距离下限。
+                # 迭代到占比达标或达到最近距离下限。每一步都必须仍全员完整
+                # 入画——用不放宽的真实画框判（FRAMING_PUSH_GUARD_MARGIN），
+                # 比入画判定的 1.12 放宽视锥多留一圈回滞带：落库 setCamera
+                # 只留两位小数，卡线的机位下一轮读回来会漂到画外。
                 direction = (target[0] - eye[0], target[2] - eye[2])
                 horizontal_len = math.hypot(direction[0], direction[1])
                 if horizontal_len < 1e-3:
@@ -446,16 +688,29 @@ def repair_camera_framing(
                 new_dist = max(horizontal_len, FRAMING_MIN_EYE_DIST)
                 eye_y = max(eye[1], 0.05)
                 probe = {"eye": eye, "target": target, "fov": fov}
+                accepted = 0
                 for _ in range(FRAMING_MAX_ITERS):
-                    new_dist *= FRAMING_PUSH_STEP_FACTOR
-                    if new_dist < FRAMING_MIN_EYE_DIST:
-                        new_dist = FRAMING_MIN_EYE_DIST
+                    step = max(new_dist * FRAMING_PUSH_STEP_FACTOR, FRAMING_MIN_EYE_DIST)
+                    step_probe = {"eye": (target[0] - hx * step, eye_y, target[2] - hz * step),
+                                  "target": target, "fov": fov}
+                    if not camera_covers(
+                        step_probe, old_points, aspect, margin=FRAMING_PUSH_GUARD_MARGIN,
+                    ):
+                        break
+                    if step <= FRAMING_MIN_EYE_DIST:
                         info["capped"] = True
-                    probe = {"eye": (target[0] - hx * new_dist, eye_y, target[2] - hz * new_dist),
-                             "target": target, "fov": fov}
+                    new_dist = step
+                    probe = step_probe
+                    accepted += 1
                     cover_h = 2.0 * new_dist * tan_v_raw
                     if band_h / cover_h >= min_fill:
                         break
+                if not accepted:
+                    # 一步都推不动（再近就有人出画）：机位偏远但构图完整，保留原机位
+                    info["changed"] = False
+                    info.pop("pushed", None)
+                    info["push_blocked"] = True
+                    return None, info
                 info["new_dist"] = round(new_dist, 2)
                 info["new_fill"] = round(band_h / (2.0 * new_dist * tan_v_raw), 3)
                 return probe, info
@@ -472,14 +727,7 @@ def repair_camera_framing(
     # 成图角色错乱并幻觉出无关人物。
     basis = _camera_basis(eye, target)
     tan_v, tan_h = _frustum_tans(fov, aspect)
-    if basis and any(
-        camera_covers(
-            {"eye": eye, "target": target, "fov": fov},
-            band_sample_points(pos[0], pos[1], band),
-            aspect,
-        )
-        for pos in positions
-    ):
+    if covered_actor_count({"eye": eye, "target": target, "fov": fov}, positions, band, aspect) >= 1:
         info["kept_partial_coverage"] = True
         return None, info
 
@@ -529,12 +777,22 @@ def repair_camera_framing(
     max_dist = SHOT_TYPE_MAX_DIST.get(
         extract_shot_type(shot_type) if shot_type is not None else None
     )
+    # 后退限位：视线被墙/高柜挡住处即停（原机位已越过限位时 = 起始距离，不再后退）
+    wall_limit = _retreat_limit_for(target, (hx, hz), eye_y, dist, stage_blocks)
     while True:
         dist *= FRAMING_STEP_FACTOR
         if max_dist is not None and dist > max_dist:
             dist = max_dist
             info["capped"] = True
             info["capped_by_shot_type"] = True
+            probe = {"eye": (target[0] + hx * dist, eye_y, target[2] + hz * dist),
+                     "target": target, "fov": fov}
+            break
+        if wall_limit is not None and dist > wall_limit:
+            # 已到墙内侧：仍未全员入画则接受部分出画，不把机位推出房间
+            dist = wall_limit
+            info["capped"] = True
+            info["wall_limited"] = True
             probe = {"eye": (target[0] + hx * dist, eye_y, target[2] + hz * dist),
                      "target": target, "fov": fov}
             break
@@ -545,6 +803,168 @@ def repair_camera_framing(
                  "target": target, "fov": fov}
         if camera_covers(probe, old_points, aspect):
             return _finish(probe)
+    return _finish(probe)
+
+
+def _rescue_camera_framing(
+    camera: Dict[str, Any],
+    positions: Sequence[Tuple[float, float]],
+    band: Tuple[float, float],
+    aspect: float,
+    shot_type: Any = None,
+    names: Sequence[str] = (),
+    stage_blocks: Sequence[Dict[str, Any]] = (),
+) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+    """「整镜 0 人可见」救援：以「至少一人完整入画」为停止条件沿视线后退。
+
+    与 repair_camera_framing 主路径的差别（P0-B，scene_3d_world_binding_
+    design.md §2.2；仅由 repair_camera_framing 在整镜空景时分流进入）：
+    - 不做「部分覆盖保留」（0 人可见时机位已无可看主体，保留语义失效）与
+      「过远推进」（推近只会更看不到）；
+    - 后退停止条件 = covered_actor_count ≥ 1（至少一名必须入画角色 band
+      完整入画）——与主路径「部分覆盖保留」同一口径，救援产物下一轮守卫
+      才会原样接受。此前按「躯干单点可见」停在画缘细条，下一轮被判太远
+      推近，每轮翻转（2026-11-25 真机故事板18 分镜5）；
+    - 景别上限 SHOT_TYPE_MAX_DIST 触顶后**不停止**——继续放宽后退直到
+      有人完整入画或全局上限 FRAMING_MAX_EYE_DIST（不变量「至少一人可见」
+      优先于景别距离语义；真实成片景别走 shot_type 文字提示词、不消费
+      setCamera，放宽后退不破坏成片）；
+    - 后退不越过挡视线的布景体块（retreat_limit_dist，墙/高柜）。到墙或
+      退满仍无人完整入画 → 焦点改为对准离原焦点最近的一名角色（只拍他，
+      其余角色在画外）重探一轮；仍不成立 → info['rescue_failed']=True
+      （error 诊断）。
+    names：与 positions 对齐的角色名表（诊断文案用）；stage_blocks：本镜
+    布景体块（拿不到 = 不限位，fail-open）。
+    """
+    info: Dict[str, Any] = {
+        "changed": True, "rescue": True, "aimed": False, "retarget_y": False, "capped": False,
+    }
+    eye = tuple(float(v) for v in camera["eye"])
+    target = tuple(float(v) for v in camera["target"])
+    fov = float(camera["fov"])
+    old_dist = math.dist(eye, target)
+    positions = [(float(x), float(z)) for x, z in positions or []]
+    if not positions:
+        info["changed"] = False
+        return None, info
+    max_dist = SHOT_TYPE_MAX_DIST.get(
+        extract_shot_type(shot_type) if shot_type is not None else None
+    )
+    eye_y = max(eye[1], 0.05)
+
+    def _finish(cam: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+        info["old_dist"] = round(old_dist, 2)
+        info["new_dist"] = round(math.dist(cam["eye"], cam["target"]), 2)
+        return cam, info
+
+    def _holds(cam: Dict[str, Any]) -> bool:
+        return covered_actor_count(cam, positions, band, aspect) >= 1
+
+    def _aim_direction(focus: _POINT) -> Tuple[float, float, float]:
+        """焦点→机位的水平单位方向 (hx, hz) 与水平距离（正俯/正仰退化沿用
+        原视线三维方向）。"""
+        direction = (eye[0] - focus[0], eye[2] - focus[2])
+        horizontal_len = math.hypot(direction[0], direction[1])
+        if horizontal_len < 1e-3:
+            vec = (eye[0] - focus[0], eye[1] - focus[1], eye[2] - focus[2])
+            length = math.sqrt(sum(v * v for v in vec)) or 1.0
+            direction = (vec[0] / length, vec[2] / length)
+            horizontal_len = math.hypot(direction[0], direction[1]) or 1.0
+        return direction[0] / horizontal_len, direction[1] / horizontal_len, horizontal_len
+
+    def _pullback(focus: _POINT, hx: float, hz: float, start_dist: float) -> bool:
+        """沿 (hx, hz) 后退到至少一人完整入画；景别上限触顶后继续放宽，
+        但不越过挡视线的体块。
+
+        触顶（probe_dist 越过 SHOT_TYPE_MAX_DIST）后才成立 →
+        info['rescue_relaxed']=True（触顶语义：上限 X 米后画面内无角色，
+        放宽后退保证主体可见）；中途（未触顶）成立 → False（走普通修复
+        诊断）。到墙 / 退满仍不成立 → False（info['capped']=True）。
+        """
+        nonlocal probe
+        touched_cap = False
+        dist = start_dist
+        wall_limit = _retreat_limit_for(focus, (hx, hz), eye_y, dist, stage_blocks)
+        for _ in range(FRAMING_MAX_ITERS):
+            dist *= FRAMING_STEP_FACTOR
+            probe_dist = dist
+            if max_dist is not None and dist > max_dist:
+                # 触顶只做标记不钳制——救援语义：景别上限触顶后**继续**
+                # 放宽后退（钳回触顶点会永远停在原地，0 人可见永不解除）。
+                touched_cap = True
+            at_wall = wall_limit is not None and probe_dist > wall_limit
+            if at_wall:
+                probe_dist = wall_limit
+                info["wall_limited"] = True
+            if probe_dist > FRAMING_MAX_EYE_DIST:
+                probe_dist = FRAMING_MAX_EYE_DIST
+            probe = {"eye": (focus[0] + hx * probe_dist, eye_y, focus[2] + hz * probe_dist),
+                     "target": focus, "fov": fov}
+            if _holds(probe):
+                info["rescue_relaxed"] = touched_cap
+                return True
+            if at_wall or probe_dist >= FRAMING_MAX_EYE_DIST:
+                info["capped"] = True
+                return False
+        info["capped"] = True
+        return False
+
+    # 1) 必须入画角色整体在视锥外 → 焦点水平对准质心（与主路径 aimed 同几何）；
+    #    仅局部出画不触发，保留 LLM 原构图交给后退步解决
+    basis = _camera_basis(eye, target)
+    tan_v, tan_h = _frustum_tans(fov, aspect)
+    if basis and any(
+        all(
+            not _point_in_frustum(eye, basis, p, tan_v, tan_h)
+            for p in band_sample_points(pos[0], pos[1], band)
+        )
+        for pos in positions
+    ):
+        centroid_x = sum(p[0] for p in positions) / len(positions)
+        centroid_z = sum(p[1] for p in positions) / len(positions)
+        target = (centroid_x, target[1], centroid_z)
+        info["aimed"] = True
+    # 2) 焦点高度对准景别区间中心（与主路径一致）
+    band_center = (band[0] + band[1]) / 2.0
+    if abs(target[1] - band_center) > 0.05:
+        target = (target[0], band_center, target[2])
+        info["retarget_y"] = True
+
+    probe = {"eye": eye, "target": target, "fov": fov}
+    if _holds(probe):
+        # aimed/焦点对齐已让主体完整入画：无需后退（未触顶，非 relaxed）
+        info["rescue_aimed_only"] = True
+        return _finish(probe)
+
+    # 3) 沿视线水平反方向后退（保持机位高度与水平拍摄角度）
+    hx, hz, horizontal_len = _aim_direction(target)
+    if not _pullback(target, hx, hz, max(horizontal_len, FRAMING_MIN_EYE_DIST)):
+        # 到墙 / 退满仍无人完整入画：焦点改为离**原焦点**最近的一名角色
+        # （只拍他，其余在画外）重探一轮。按原焦点而不是重瞄后的质心选人：
+        # 原焦点是模型认定的「这一镜真正要拍的东西」，离它最近的角色就是
+        # 这一镜的主体。
+        origin_focus = (float(camera["target"][0]), float(camera["target"][2]))
+        nearest_index = min(
+            range(len(positions)),
+            key=lambda i: math.hypot(
+                positions[i][0] - origin_focus[0], positions[i][1] - origin_focus[1],
+            ),
+        )
+        nearest = positions[nearest_index]
+        target = (nearest[0], target[1], nearest[1])
+        info["rescue_retarget"] = True
+        if nearest_index < len(names):
+            info["rescue_focus_name"] = names[nearest_index]
+        probe = {"eye": eye, "target": target, "fov": fov}
+        if _holds(probe):
+            info["rescue_retargeted"] = True
+            return _finish(probe)
+        # target 变了视线就变了：重算后退方向再探一轮
+        hx, hz, horizontal_len = _aim_direction(target)
+        if _pullback(target, hx, hz, max(horizontal_len, FRAMING_MIN_EYE_DIST)):
+            info["rescue_retargeted"] = True
+        else:
+            info["rescue_failed"] = True
     return _finish(probe)
 
 
@@ -584,6 +1004,8 @@ def repair_code_sequence(
     items: Sequence[Dict[str, Any]],
     aspect: float = DEFAULT_FRAMING_ASPECT,
     seed_codes: Sequence[Any] = (),
+    stage_blocks: Sequence[Dict[str, Any]] = (),
+    stage_diagnose_only: bool = False,
 ) -> List[Dict[str, Any]]:
     """按镜头顺序做站位碰撞守卫；返回与 items 等长的修复结果。
 
@@ -591,6 +1013,11 @@ def repair_code_sequence(
     调用方仍可能传入 shot_type、in_frame_names、scene_text，本函数不读取它们，
     也不据此改写 setCamera。
     seed_codes: 跨段链头（上游尾镜代码），只贡献链状态不参与修复。
+    stage_blocks: 本序列共用的 makeStage 体块（parse_stage_blocks 产物，
+        2026-11-21 体块碰撞守卫输入：站立角色嵌家具自动挪出）；逐镜体块
+        不同的跨场景段用 item['stage_blocks'] 覆盖（优先于本参数）。缺省
+        空 → 体块守卫整体跳过，行为与既有版本逐字节一致（fail-open）。
+    stage_diagnose_only: True 时体块守卫只出诊断不改坐标（预览口径）。
     返回: [{'code': 修复后代码（未变则原样）, 'diagnostics': [...], 'changed': bool}]
     """
     # 签名保留 aspect：拆分和预览仍传入画幅。本函数不再按画幅或景别改机位。
@@ -598,6 +1025,7 @@ def repair_code_sequence(
     state: Dict[str, Tuple[float, float]] = {}
     prop_state: Dict[str, Tuple[float, float]] = {}
     prop_warn_keys: set = set()
+    pose_state: Dict[str, float] = {}   # 链姿态（体块碰撞站立判定用）
     for seed in seed_codes or ():
         seed_text = normalize_three_scene_code(seed)
         if not seed_text:
@@ -608,6 +1036,7 @@ def repair_code_sequence(
             prop_state.clear()
         state.update(parsed["actors"])
         prop_state.update(parse_prop_positions(seed_text))
+        apply_actor_pose_events(pose_state, seed_text)
 
     results: List[Dict[str, Any]] = []
     for index, item in enumerate(items or []):
@@ -622,11 +1051,20 @@ def repair_code_sequence(
             state.clear()
             prop_state.clear()
         state.update(parsed["actors"])
+        apply_actor_pose_events(pose_state, code)
+
+        # 逐镜体块：item['stage_blocks'] 优先（跨场景段每镜对应 location），
+        # 缺省用序列级 stage_blocks。
+        item_blocks = (item or {}).get("stage_blocks")
+        blocks = item_blocks if item_blocks is not None else stage_blocks
 
         # 站位碰撞守卫：先修站位（修复位置写回链状态，后续镜继承修复结果）。
         # 不根据景别词或背位词改写 setCamera，机位以模型写出的为准。
         code, collision_diagnostics, actor_fixes = repair_collision_step(
             code, state, prop_state, shot_ref, prop_warn_keys,
+            stage_blocks=blocks or (),
+            pose_state=pose_state,
+            stage_diagnose_only=stage_diagnose_only,
         )
         state.update(actor_fixes)
         diagnostics.extend(collision_diagnostics)
@@ -635,6 +1073,7 @@ def repair_code_sequence(
             "diagnostics": diagnostics,
             "changed": any(
                 d["code"] == DIAG_ACTORS_REPAIRED
+                or (not stage_diagnose_only and d["code"] == DIAG_ACTOR_IN_STAGE)
                 for d in diagnostics
             ),
         })
@@ -654,7 +1093,9 @@ def repair_framing_sequence(
     与 repair_code_sequence（站位碰撞）并列：碰撞先修站位，本函数在其结果
     之后跑，只按景别 band 修机位（焦点高度对准 band 中心、必要时后退）。
     items: [{'code': **碰撞修复后**的 three_scene_code, 'shot_type': 景别,
-             'in_frame_names': 必须入画角色名, 'shot_ref': 定位用}]；
+             'in_frame_names': 必须入画角色名, 'shot_ref': 定位用,
+             'stage_blocks': 本镜布景体块（可选，parse_stage_blocks 产物，
+             只用于后退限位；缺省不限制）}]；
     in_frame_names 缺失（characters_present 缺失且描述无【【名】】）的镜
     fail-open 跳过。c858f8e0 重构曾意外丢失本守卫的全部挂点（commit
     message 声称保留「预览取景修正」），2026-11-14 第2集真机 10 轮审查
@@ -715,7 +1156,27 @@ def repair_framing_sequence(
                 state[name][0] - eye_xz[0], state[name][1] - eye_xz[1]
             ) < FRAMING_OTS_NEAR_DIST
         ]
-        if ots_excluded:
+        # —— P0-B「整镜空景」前置探测（scene_3d_world_binding_design.md
+        # §2.2）——口径：躯干点 y=1.1、无余量（visible_actor_count，与前端
+        # cameraSeesActors 同公式）。≥1 → 一切维持现状（OTS 贴肩豁免、部分
+        # 覆盖保留等 2026-11-17 拍板语义全部不动）；==0 → 贴肩者剔除出
+        # band 名单（前景肩膀语义保留，不纳入 band），剩余（或全员）交给
+        # repair_camera_framing 判定：既无躯干可见也无人完整入画才算空景、
+        # 才进救援后退——宁破坏贴肩构图不出空景；band 已完整入画（紧特写
+        # 只拍到头肩）则原样保留。
+        positions = [state[name] for name in matched if name in state]
+        rescue_enabled = bool(positions) and visible_actor_count(
+            camera, positions, aspect,
+        ) == 0
+        if rescue_enabled:
+            survivors = [
+                name for name in matched
+                if name not in ots_excluded and name in state
+            ]
+            band_names = survivors or matched
+        else:
+            band_names = matched
+        if ots_excluded and not rescue_enabled:
             diagnostics.append({
                 "code": "framing_ots_skipped",
                 "severity": "info",
@@ -727,7 +1188,8 @@ def repair_framing_sequence(
             })
             results.append({"code": code, "diagnostics": diagnostics, "changed": False})
             continue
-        positions = [state[name] for name in matched if name in state]
+        band_list = [(name, state[name]) for name in band_names if name in state]
+        positions = [pos for _, pos in band_list]
         if not positions:
             results.append({"code": code, "diagnostics": diagnostics, "changed": False})
             continue
@@ -737,40 +1199,186 @@ def repair_framing_sequence(
         # 笑脸特写，焦点 1.5 对蹲姿头 1.08 过高，PiP 人物偏小偏下）。
         # 多角色取最小 pose——最低的必须入画角色决定区间下缘，保守正确。
         # 只缩放守卫的检查区间数字，人偶渲染（GLB 骨骼真蹲）不动。
-        matched_poses = [pose_state.get(name, 1.0) for name in matched]
+        matched_poses = [pose_state.get(name, 1.0) for name, _ in band_list]
         pose_scale = min(matched_poses) if matched_poses else 1.0
         pose_scale = min(max(pose_scale, 0.4), 1.0)
         band = (band[0] * pose_scale, band[1] * pose_scale)
+        # 救援上下文恒传：入口分流仍只看「整镜 0 人可见」（rescue_enabled），
+        # 另外兜住主路径产出空景的情形（见 repair_camera_framing 出口分流）。
         new_cam, info = repair_camera_framing(
             camera, positions, band, aspect, shot_type=(item or {}).get("shot_type"),
+            visibility_rescue={"aspect": aspect, "names": [name for name, _ in band_list]},
+            stage_blocks=(item or {}).get("stage_blocks") or (),
         )
         if new_cam is None:
             results.append({"code": code, "diagnostics": diagnostics, "changed": False})
             continue
         new_code = rewrite_set_camera(code, new_cam)
-        pushed = bool(info.get("pushed"))
-        action_word = "推进" if pushed else "后退"
-        limit_note = (
-            "（达到距离下限）" if (pushed and info.get("capped"))
-            else ("（后退达到上限）" if (not pushed and info.get("capped")) else "")
-        )
-        diagnostics.append({
-            "code": DIAG_FRAMING_REPAIRED,
-            "severity": "warning",
-            "message": (
-                f"机位距焦点 {info.get('old_dist')} 米不符合「{(item or {}).get('shot_type') or ''}」景别，"
-                f"焦点高度对准区间中心并{action_word}至 {info.get('new_dist')} 米{limit_note}"
-            ),
-            "shot_ref": shot_ref,
-            "old_dist": info.get("old_dist"),
-            "new_dist": info.get("new_dist"),
-        })
+        shot_label = (item or {}).get("shot_type") or ""
+        wall_note = "（已到墙体）" if info.get("wall_limited") else ""
+        if info.get("rescue_failed"):
+            # 救援到墙 / 退满（FRAMING_MAX_EYE_DIST）仍无人完整入画：error
+            # 诊断 + 落库最远机位（严格优于原机位），修不动由预览诊断面板兜底提示
+            diagnostics.append({
+                "code": "framing_no_actor_in_frame",
+                "severity": "error",
+                "message": (
+                    f"0 人可见救援失败：沿视线后退至 {info.get('new_dist')} 米"
+                    f"{'、被场景墙体挡住' if info.get('wall_limited') else '上限'}"
+                    f"仍无必须入画角色完整入画（站位离机位过近或全部在相机后方等极端形态），"
+                    f"已保留最远机位，请到 3D 编辑器手动调整"
+                ),
+                "shot_ref": shot_ref,
+                "new_dist": info.get("new_dist"),
+            })
+        elif info.get("rescue_aimed_only"):
+            # 只重瞄就成立：机位没动，别报成「后退至 X 米」
+            diagnostics.append({
+                "code": "framing_visibility_rescued",
+                "severity": "warning",
+                "message": (
+                    f"整镜 0 人可见救援：焦点对准"
+                    f"{'角色质心' if info.get('aimed') else '景别区间中心'}后"
+                    f"「{'、'.join(name for name, _ in band_list)}」至少一人完整入画，机位未后退"
+                ),
+                "shot_ref": shot_ref,
+                "old_dist": info.get("old_dist"),
+                "new_dist": info.get("new_dist"),
+            })
+        elif info.get("rescue_retargeted"):
+            # 同框在场景范围内无解：只拍离原焦点最近的一名角色，其余在画外
+            focus_name = str(info.get("rescue_focus_name") or "")
+            others = [name for name, _ in band_list if name != focus_name]
+            diagnostics.append({
+                "code": "framing_rescue_retargeted",
+                "severity": "warning",
+                "message": (
+                    f"整镜 0 人可见救援：{'、'.join(name for name, _ in band_list)} "
+                    f"在场景范围内无法同框{wall_note}，机位改为只拍「{focus_name}」"
+                    + (f"，{'、'.join(others)} 在画面外，请核对画面描述" if others else "")
+                ),
+                "shot_ref": shot_ref,
+                "old_dist": info.get("old_dist"),
+                "new_dist": info.get("new_dist"),
+            })
+        elif info.get("rescue_relaxed"):
+            cap_dist = SHOT_TYPE_MAX_DIST.get(extract_shot_type(shot_label))
+            diagnostics.append({
+                "code": "framing_visibility_relaxed",
+                "severity": "warning",
+                "message": (
+                    f"「{shot_label}」上限 {cap_dist} 米触顶后"
+                    f"画面内无角色，放宽后退至 {info.get('new_dist')} 米{wall_note}保证主体可见"
+                ),
+                "shot_ref": shot_ref,
+                "old_dist": info.get("old_dist"),
+                "new_dist": info.get("new_dist"),
+            })
+        else:
+            pushed = bool(info.get("pushed"))
+            action_word = "推进" if pushed else "后退"
+            if pushed and info.get("capped"):
+                limit_note = "（达到距离下限）"
+            elif not pushed and info.get("wall_limited"):
+                limit_note = "（已退至墙体）"
+            elif not pushed and info.get("capped"):
+                limit_note = "（后退达到上限）"
+            else:
+                limit_note = ""
+            diagnostics.append({
+                "code": DIAG_FRAMING_REPAIRED,
+                "severity": "warning",
+                "message": (
+                    f"机位距焦点 {info.get('old_dist')} 米不符合「{shot_label}」景别，"
+                    f"焦点高度对准区间中心并{action_word}至 {info.get('new_dist')} 米{limit_note}"
+                ),
+                "shot_ref": shot_ref,
+                "old_dist": info.get("old_dist"),
+                "new_dist": info.get("new_dist"),
+            })
         results.append({
             "code": new_code,
             "diagnostics": diagnostics,
             "changed": True,
         })
     return results
+
+
+# ---- 竖屏同框提示（拆分提示词与空间回看摘要共用，数值真源 = 本模块几何常量） ----
+
+def portrait_coframe_facts(aspect: Any) -> str:
+    """竖屏同框的量化事实；横屏（宽高比 ≥1）或画幅未知返回空串（不占提示词）。
+
+    数值与守卫同源：视场角取 ThreeSceneFramingConstants.PROMPT_FOV_DEG
+    （拆分提示词第 7 条景别-距离表的 FOV 45），画面宽度 =
+    2·tan(fov/2)·宽高比·距离，一人占位宽 = 2·FRAMING_ACTOR_HALF_WIDTH
+    （与 band 采样半宽一致），中景上限取 SHOT_TYPE_MAX_DIST。
+    """
+    try:
+        ratio = float(aspect or 0)
+    except (TypeError, ValueError):
+        return ""
+    if not 0 < ratio < 1.0:
+        return ""
+    fov = ThreeSceneFramingConstants.PROMPT_FOV_DEG
+    tan_v = math.tan(math.radians(fov) / 2.0)
+    tan_h = tan_v * ratio
+    width_per_m = 2.0 * tan_h
+    body = FRAMING_ACTOR_HALF_WIDTH * 2.0
+    medium_max = SHOT_TYPE_MAX_DIST.get("中景") or 0.0
+    medium_width = width_per_m * medium_max
+    min_sep = ThreeSceneFramingConstants.COFRAME_MIN_SEPARATION
+    two_shot_min_dist = (min_sep + body) / width_per_m
+    return (
+        f"FOV {fov:g} 时水平视野只有约 {math.degrees(math.atan(tan_h)) * 2:.0f}°，"
+        f"画面宽度 ≈ {width_per_m:.2f} × 机位距离"
+        f"（中景 {medium_max:g} 米处约 {medium_width:.1f} 米宽）；"
+        f"两人并肩同框机位要到约 {two_shot_min_dist:.1f} 米以外才装得下，"
+        f"所以竖屏中景双人同框时机位取中景距离区间的远端、"
+        f"两人间距约 {min_sep:g}～{medium_width - body:.1f} 米"
+    )
+
+
+def portrait_coframe_hint(
+    aspect: Any,
+    ratio_text: str = "",
+    staging_only: bool = False,
+) -> str:
+    """竖屏同框硬约束文案（拆分提示词 / 空间回看摘要共用）。
+
+    staging_only=False（拆分提示词，可以拆镜）：保留一近一远的纵深站位时，
+    只让近处一人完整入画（过肩镜）或拆成两个单人镜。
+    staging_only=True（空间回看，只能改坐标）：同不了框就只让画面描述里的
+    主体一人入画。两种都在结尾声明「不要靠拉远机位凑同框」——与守卫的
+    景别上限、后退限位一致。
+    """
+    facts = portrait_coframe_facts(aspect)
+    if not facts:
+        return ""
+    label = f"本故事板画幅 {ratio_text}（竖屏）" if ratio_text else "本故事板是竖屏画幅"
+    depth_max = ThreeSceneFramingConstants.COFRAME_DEPTH_DIFF_MAX
+    medium_max = SHOT_TYPE_MAX_DIST.get("中景") or 0.0
+    head = (
+        f"【{label} · 多人同框硬约束】{facts}。"
+        f"同一镜要同框的两人必须相对机位横向并排——各自到机位的距离差不超过 "
+        f"{depth_max:g} 米。一人在近处（门口、镜头前）、另一人在纵深深处"
+        f"（房间另一头）时，竖屏里拍不到一起。"
+    )
+    if staging_only:
+        tail = (
+            "要同框就把出画的人挪到另一人相对机位的侧边（两人到机位的距离接近），"
+            "不是把他往镜头跟前挪；同不了框就只让画面描述里的主体一人入画。"
+            f"不要靠拉远机位凑同框：中景机位不超过 {medium_max:g} 米，"
+            "机位不得放到场景布景范围（墙）之外。"
+        )
+    else:
+        tail = (
+            "要同框就把其中一人挪到另一人相对机位的侧边；要保留一近一远的纵深站位，"
+            "就只让近处一人完整入画（过肩镜）或拆成两个单人镜。"
+            f"不要靠拉远机位凑同框：中景机位不超过 {medium_max:g} 米，"
+            "系统守卫也不会把机位放到墙体之外。"
+        )
+    return head + tail
 
 
 __all__ = [
@@ -784,12 +1392,18 @@ __all__ = [
     "aspect_from_ratio",
     "band_sample_points",
     "camera_covers",
+    "covered_actor_count",
     "extract_shot_type",
     "framing_band",
     "match_actor_names",
     "normalize_entity_name",
     "parse_three_code",
+    "portrait_coframe_facts",
+    "portrait_coframe_hint",
     "repair_camera_framing",
     "repair_code_sequence",
+    "retreat_limit_dist",
     "rewrite_set_camera",
+    "visible_actor_count",
+    "VISIBILITY_TORSO_Y",
 ]

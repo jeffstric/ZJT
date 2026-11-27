@@ -26,9 +26,15 @@ A/B 实验（image-edit，808 真实 prompt+同参考图构成）：
 
 ## 2. 设计
 
-- **触发**：机位→画面内角色的 xz 视线在到达角色前穿过某 makeStage 体块足印
-  （`_segment_hits_box_before_actor` slab 相交；角色在足印内不判——那是
-  碰撞守卫的管辖；出画角色不判——关系句无画面锚点）。
+- **触发（2026-11-24 三维收紧）**：机位→画面内角色的脚底/小腿/躯干/头顶采样射线，
+  在到达角色前穿过某 makeStage 的 **xyz 三维体积**，且至少一个相交点落在当前相机
+  视锥内（`_segment_hits_box_before_actor` 三轴 slab 相交 + 视锥判定；角色在足印内
+  不判——那是碰撞守卫的管辖；出画角色不判——关系句无画面锚点）。高度采样比例由
+  `ThreeSceneStageRelationConstants.ACTOR_HEIGHT_SAMPLE_RATIOS` 统一维护。
+- **为什么不能只看 xz**：storyboard 18 分镜2（scene827）的机位→人物俯视连线确实
+  穿过矮凳足印，但真实相交段低于画面，3D 截图没有可辨认的长凳。旧规则仍写「长凳位于
+  人物与镜头之间」，诱导模型把画外长凳补成大前景。新规则保留 scene808 的可见矮凳遮腿
+  正例，同时不再为 scene827 输出关系行。
 - **文本**（每块×每被遮挡角色一句，独立【人物与家具关系】段插在指令主句后）：
   `{块名}（高约{h}米、约到站立者的{档词}）位于{角色}与镜头之间，最近处距机位约{近距}米——
   {块名}最多遮挡{角色}的{档词}以下，{角色}的上半身与双腿完整可见、双腿和鞋不被{块名}挡住，
@@ -50,11 +56,16 @@ A/B 实验（image-edit，808 真实 prompt+同参考图构成）：
 
 ## 4. 验证
 
-- 单测 `tests/services/test_storyboard_spatial_stage_relation.py` 8/8
+- 初版单测 `tests/services/test_storyboard_spatial_stage_relation.py` 8/8
   （808 主案例/背景块不触发/无块兼容/块内角色不触发/档词映射/同名覆盖/防噪上限/双角色）。
-- 邻域回归 153 passed + 1 环境级 tmp_path 权限 error（`--basetemp` 绕过后通过，存量坑与本次无关）。
-- 真实链路抽验：scene_context(808/809/810) 三镜关系行均正确生成（近距按各镜机位独立计算）。
-- CI lint：blocking R4/R6/R7 无新违例（纯函数改动），migration lint OK。
+- 三维收紧后（2026-11-24）：专项 **10/10 passed**，新增「悬空块被 Y 轴排除」与
+  「scene827 画外矮凳不触发」；原 808 正例保持。空间/构图/描述邻域回归
+  **201 passed**；另 3 个 `test_storyboard_spatial_projection.py` 用例因商业授权未验证
+  抛 `LicenseAccessDenied`，调用栈不经过本次修改文件。
+- 初版真实链路抽验：scene_context(808/809/810) 三镜关系行均正确生成（近距按各镜机位独立计算）。
+  这些旧分镜已在重拆后删除；三维收紧另对现存 scene827 执行 `scene_context`，确认最终
+  `image_prompt` 不再含【人物与家具关系】。本次未重新生图。
+- 初版 CI lint：blocking R4/R6/R7 无新违例（纯函数改动），migration lint OK。
 - 真机验收（正常 `generate-image` 链路，各 1 张）：808 / project 1323 PASS，双腿与鞋完整、
   躯干未接凳面；809 / project 1324 PASS，端头机位凳—人关系无回归。两镜最终 prompt 均确认
   关系行位于构图指令段中段。图片、prompt 与逐镜判定存档于
@@ -62,5 +73,6 @@ A/B 实验（image-edit，808 真实 prompt+同参考图构成）：
 
 ## 5. 生效与后续
 
-- 生效状态：13003 服务已于 2026-11-23 重启并加载本功能，验收后页面 HTTP 200。
+- 初版生效状态：13003 服务已于 2026-11-23 重启并加载本功能，验收后页面 HTTP 200。
+- **2026-11-24 三维收紧需再次重启 Web 进程后才会进入在线生图**；本次未重启、未重新生图。
 - 后续可选：B 档成图后 VL 校验（对比 3D 截图与成图中家具相对人物高度带）作并行兜底，未实施。
