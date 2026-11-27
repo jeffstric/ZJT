@@ -354,6 +354,39 @@ IMAGE_DESCRIBE_FETCH_TIMEOUT = 45
 IMAGE_DESCRIBE_PREFERRED_VENDOR = "volcengine"
 IMAGE_DESCRIBE_PREFERRED_MODEL = "doubao-seed-2-0-lite"
 
+# ===== 场景照片机位推导（photo_camera_solver，§2.4 default 锚点 VL 口径）=====
+# 布景世界上提时多模态模型看照片推导 0°（default）锚点；失败回退首镜机位。
+# 模型偏好复用 IMAGE_DESCRIBE_PREFERRED_*（同一 VL 通道）。
+# 照片获取（本地压缩/远程下载）超时（秒）。
+PHOTO_CAMERA_FETCH_TIMEOUT = 30
+# 单次 VL 推导调用超时（秒）。
+PHOTO_CAMERA_LLM_TIMEOUT = 60
+# 挑模型 + 取图 + 推导整链外层总超时（秒），超过即回退首镜机位。
+PHOTO_CAMERA_TOTAL_TIMEOUT = 100
+
+# ===== 场景 3D 空间「根据默认图生成」（services/storyboard_spatial/location_world_generate.py）=====
+# 剧本工作台场景编辑处一键按默认图生成布景世界，不依赖剧本拆分上提。
+# 生成参数/提示词在 config/location_world_generate_constants.py；模型偏好复用
+# IMAGE_DESCRIBE_PREFERRED_*（世界默认对话模型支持视觉时优先用它）。
+# 默认图获取（本地压缩/远程下载）超时（秒）。
+LOCATION_WORLD_GEN_IMAGE_TIMEOUT = 30
+# 单次生成调用超时（秒）：输出是一整份世界代码，比识图 JSON 慢。
+LOCATION_WORLD_GEN_LLM_TIMEOUT = 240
+# 整个生成流程外层总超时（秒）：含一次重试与照片机位推导，超过即返回失败。
+LOCATION_WORLD_GEN_TOTAL_TIMEOUT = 420
+
+# ===== 对面图机位隔离 VL 自检（plate_isolation_check，路线A兜底）=====
+# 分镜成图完成后 VL 判定「点名实体（真机位身后/身旁不可见）是否入画」；
+# FAIL 自动重试一次、仍 FAIL 降级不传写实图（阈值在
+# config/scene_plate_isolation_constants.py）。模型偏好复用
+# IMAGE_DESCRIBE_PREFERRED_*（同一 VL 通道）。
+# 成图获取（本地压缩/远程下载）超时（秒）。
+PLATE_ISOLATION_FETCH_TIMEOUT = 30
+# 单次 VL 判定调用超时（秒）。
+PLATE_ISOLATION_LLM_TIMEOUT = 60
+# 挑模型 + 取图 + 判定整链外层总超时（秒），超过按无判定处理（fail-open）。
+PLATE_ISOLATION_TOTAL_TIMEOUT = 100
+
 # ===== 角色形象图历史归档（暂存区 character_*.json 的 image_history 字段）=====
 # 替换 reference_image 时旧图自动插入 image_history 头部；超过上限后丢弃最旧的。
 CHARACTER_IMAGE_HISTORY_FIELD = "image_history"
@@ -2036,7 +2069,10 @@ class ScriptSplitConstants:
     # 3D 空间回看单独占一个调度 tick，因此可以用接近段级调用的预算。
     # 必须小于 WORKER_STEP_TIMEOUT_SECONDS。失败则保留第一稿。
     SPACE_REVIEW_TIMEOUT_SECONDS = 420
-    SPACE_REVIEW_MAX_OUTPUT_TOKENS = 4096
+    # 回看的输出额度（含推理模型的思维链）。4096 时真机出现过推理 11421
+    # 字符耗尽额度、正文 0 字符的空补丁（2026-11-25 故事板18 seg_0002：模型
+    # 已算出要收紧站位却没来得及输出）——与描述校对等段级调用同档 16384。
+    SPACE_REVIEW_MAX_OUTPUT_TOKENS = 16384
     # 3D 拆分附场景参考图。口径与 script_writer_core/mcp_tool.py
     # fetch_image_as_base64 一致：max_pixels=250_000、max_size_mb=2.0。
     # 像素封顶用来限制视觉 token（DeepSeek 视觉每张图服务端再封顶约 1024 token）。
@@ -2289,15 +2325,13 @@ class StoryboardAutoGenerateConstants:
         SCENE_PLATE_WAIT_TIMEOUT_SECONDS + BATCH_SCHEDULER_INTERVAL_SECONDS - 1
     ) // BATCH_SCHEDULER_INTERVAL_SECONDS
     # ---- 场景朝向分桶缓存（scene_plate_angle_cache，t2i/image_edit 空场景图） ----
-    # 机位 yaw 与 location.reference_yaw 的差按桶宽分 6 桶（60°/桶，180°=桶3）。
-    # 差值绝对值小于 DELTA_MIN（2026-11-19 起 90°，原 30°）视为与基准同向偏角，
-    # 直接用场景库照片——照片同向偏角的方位误导可接受，桶图越少越不易互相矛盾。
-    # 每场景 (location, 画幅) 只保留一张桶图：已有任意桶图时优先复用桶3（180° 对面
-    # 视角），绝不新建（桶图间无共同视觉锚，多图必然互相矛盾——真机故事板13教训）。
-    # 首张桶图按触发镜机位生成（方位清单按实机位程序化算出才准）；
+    # 偏角 = normalize180(机位 yaw - location.reference_yaw)，范围 (-180°, 180°]。
+    # |Δ| < DELTA_MIN（90°）用场景库默认照片；|Δ| ≥ 90° 用该场景该画幅的一张对面图。
+    # 对面半圈不再按 60° 分格起名或分库存。标签固定为 SCENE_PLATE_OPPOSITE_LABEL。
+    # 每场景 (location, 画幅) 只保留这一张，已有则复用，绝不另建（多图会互相矛盾）。
     # 生成带 3D 俯视鸟瞰图做参考（image_edit），无鸟瞰或失败降级纯 t2i。
-    SCENE_PLATE_BUCKET_DEG = 60
     SCENE_PLATE_DELTA_MIN = 90
+    SCENE_PLATE_OPPOSITE_LABEL = "对面"
     # t2i 出图等待上限（前端轮询 budget；超时前端静默降级默认照片，不阻断生图）
     SCENE_PLATE_T2I_WAIT_TIMEOUT_SECONDS = 5 * 60
     BATCH_SCHEDULER_JOB_LIMIT = 10

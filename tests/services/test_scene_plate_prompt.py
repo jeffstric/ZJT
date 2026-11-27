@@ -176,3 +176,158 @@ def test_generate_image_keeps_scene_photo_and_three_still(monkeypatch):
     assert "scene_plate/cell.png" not in captured["image_url"]
     assert "图1是3D空间构图" in (captured["prompt"] or "")
     assert "场景底图" not in (captured["prompt"] or "")
+
+
+# ==================== 对面图镜机位隔离注入（路线A，2026-11-21 拍板） ====================
+
+import services.storyboard_agent_cli_service as cli_mod
+
+ISO_WORLD = (
+    "startScene('保安更衣室');\n"
+    "makeStage('地面', 4.2, 6.0, 0, 0, {h: 0.1});\n"
+    "makeStage('洗手台', 0.5, 0.9, 1.75, 1.6, {h: 0.9});\n"
+    "makeStage('更衣柜', 0.7, 4.0, -1.75, -0.2, {h: 2.2});\n"
+)
+ISO_CODE = ISO_WORLD + "setCamera(1.87, 1.5, 1.5, 0, 1.2, -3, 50);"
+PLATE_ENTRY = {
+    "url": "/upload/location/plate/plate_iso.png",
+    "label": "对面",
+    "ratio": "9:16",
+    "source": "scene_plate_t2i",
+}
+ISO_CAMERA_SNAPSHOT = {
+    "eye": {"x": 1.87, "y": 1.5, "z": 1.5},
+    "target": {"x": 0.0, "y": 1.2, "z": -3.0},
+    "fov": 50.0,
+}
+
+
+def _iso_prompt_json():
+    return {
+        "three_scene_code": ISO_CODE,
+        "scene_desc": "更衣室内长凳、排开的更衣柜与洗手台依次退入景深。",
+        "three_shot_ref_image": "upload/marketing/pic/storyboard/three_805.png",
+        "shot_top_view_image": {
+            "url": "/upload/storyboard/topview/shot805.png",
+            "camera": ISO_CAMERA_SNAPSHOT,
+            "generated_at": "2026-11-21T00:00:00Z",
+        },
+        "scene_plate": {"url": "/upload/location/plate/plate_iso.png", "ratio": "9:16"},
+    }
+
+
+def _iso_location():
+    return {
+        "id": 10,
+        "name": "保安更衣室",
+        "reference_yaw": 0,
+        "reference_images": [PLATE_ENTRY],
+        "three_scene_code": ISO_WORLD,
+    }
+
+
+def _run_iso_generate(monkeypatch, *, prompt_json, location, **extra):
+    svc = StoryboardAgentCliService.__new__(StoryboardAgentCliService)
+    # 模拟真实 scene_context 产出（_collect_reference_image_items 已把场景项
+    # 替换为对面图并挂图例——generate_image 只负责注入序重排）
+    base_items = [
+        {"type": "角色", "name": "李卫国", "url": "http://x/li.png"},
+        {
+            "type": "场景", "name": "保安更衣室",
+            "url": "/upload/location/plate/plate_iso.png",
+            "source_type": "location",
+            "variant_label": "同场景对面视角空场景图",
+        },
+    ]
+
+    def fake_scene_context(self, scene_id, user_id=None):
+        return {
+            "storyboard": {"world_id": 5, "workflow_ratio": "9:16", "style": "", "composition_preference": ""},
+            "image_prompt": "更衣室门口",
+            "prompt_json": prompt_json,
+            "reference_image_items": [dict(item) for item in base_items],
+            "location": location,
+        }
+
+    captured = {}
+    monkeypatch.setattr(cli_mod.StoryboardAgentCliService, "scene_context", fake_scene_context)
+    monkeypatch.setattr(
+        cli_mod.StoryboardAgentCliService, "_check_location_grid_readiness",
+        lambda self, ctx, sequence_mode=None, force_bypass=False: None,
+    )
+    monkeypatch.setattr(cli_mod, "_build_cli_generation_snapshots", lambda *a, **k: {})
+
+    class FakeSubmitter:
+        def image_edit(self, **kwargs):
+            captured["image_url"] = kwargs.get("image_url")
+            captured["prompt"] = kwargs.get("prompt")
+            return {"project_ids": [900], "asset_ids": [901], "selected_asset_id": None}
+
+    svc.submitter = FakeSubmitter()
+    monkeypatch.setattr(
+        svc, "_finalize_submission", lambda **kw: {"success": True, "project_ids": [900]},
+    )
+    stamped = {}
+    monkeypatch.setattr(
+        cli_mod.StoryboardAgentCliService, "_stamp_plate_isolation_meta",
+        lambda self, pids, entities, meta: stamped.update(
+            {"pids": list(pids), "entities": list(entities), "meta": dict(meta)}
+        ),
+    )
+    svc.generate_image(805, 1, auth_token="t", mode="image_edit", asset_type="first_frame", **extra)
+    return captured, stamped
+
+
+def test_generate_image_plate_injects_topview_and_isolation(monkeypatch):
+    captured, stamped = _run_iso_generate(
+        monkeypatch, prompt_json=_iso_prompt_json(), location=_iso_location(),
+    )
+    urls = (captured["image_url"] or "").split(",")
+    # 注入序 = [3D构图截图, 鸟瞰, 对面图, 角色]（G2' 实验验证序，对面图提到角色之前）
+    assert "three_805" in urls[0]
+    assert "shot805" in urls[1]
+    assert "plate_iso" in urls[2]
+    assert "li.png" in urls[3]
+    prompt = captured["prompt"] or ""
+    # 图例与隔离指令图号联动：图1构图 / 图2鸟瞰 / 图3写实
+    assert "图1是3D空间构图" in prompt
+    assert "图2是3D俯视鸟瞰" in prompt
+    assert "图3是场景" in prompt
+    assert "【机位归属" in prompt
+    assert "图2（俯视鸟瞰示意图）" in prompt
+    assert "图3（写实空场景参考图）" in prompt
+    assert "不得出现洗手台" in prompt
+    # 提交时盖自检元数据（点名清单 + attempt）
+    assert stamped["pids"] == [900]
+    assert stamped["entities"][0] == "洗手台"
+    assert stamped["meta"]["attempt"] == 1
+
+
+def test_generate_image_plate_isolation_without_topview(monkeypatch):
+    prompt_json = _iso_prompt_json()
+    prompt_json.pop("shot_top_view_image")
+    captured, stamped = _run_iso_generate(
+        monkeypatch, prompt_json=prompt_json, location=_iso_location(),
+    )
+    urls = (captured["image_url"] or "").split(",")
+    # 无鸟瞰 → [构图, 对面图, 角色]，隔离指令去鸟瞰图号引用
+    assert "shot805" not in captured["image_url"]
+    assert "plate_iso" in urls[1]
+    assert "俯视鸟瞰示意图" not in (captured["prompt"] or "")
+    assert "【机位归属" in (captured["prompt"] or "")
+
+
+def test_generate_image_suppress_scene_plate_downgrade(monkeypatch):
+    # VL 自检降级路径：suppress_scene_plate=True → 写实场景图整项不传
+    # （含默认照片与对面图），也不注入鸟瞰与隔离指令
+    captured, stamped = _run_iso_generate(
+        monkeypatch, prompt_json=_iso_prompt_json(), location=_iso_location(),
+        suppress_scene_plate=True,
+    )
+    urls = (captured["image_url"] or "").split(",")
+    assert "plate_iso" not in captured["image_url"]
+    assert "room.png" not in captured["image_url"]
+    assert "shot805" not in captured["image_url"]
+    assert "li.png" in captured["image_url"]
+    assert "【机位归属" not in (captured["prompt"] or "")
+    assert stamped == {}

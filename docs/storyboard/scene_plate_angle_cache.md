@@ -4,18 +4,85 @@
 > 实验证据（勿重复踩坑）：`.tmp_e2e/` 下 `scene_plate14_v*.png`（v1/v2/v3 同向失败、v4 翻转成功）、
 > `annot14.html/png`（方位清单渲染器）、`plan14.html/png`（顶视平面图）、`gen_scene_plate14_v4.py`（t2i 参考实现）
 >
-> **⚠️ 当前生效口径以 §0.6（v2，2026-11-19 第三轮）为准**：阈值 90°、每场景一张
-> （优先桶3 复用）、3D 鸟瞰图作生成参考。§1-8 的 30°/每桶一张/纯 t2i 为 v1 历史方案。
+> **⚠️ 当前生效口径（2026-11-21，§0.9 / §0.10）**：偏角 Δ ∈ (-180°, 180°]。
+> |Δ| < 90° 用默认照片；|Δ| ≥ 90°（含正好 ±90°）用该场景、该画幅的一张对面图，
+> 标签固定为「对面」。不再按 60° 分格起名或分库存。图见 §0.9。
+> §0.6 的「优先桶3」和 §1–8 的 30°/每桶一张/纯 t2i 是历史方案。
 >
-> **✅ 计划变更（已生效，2026-11-20 实施）**：180° 桶图机位已改用 location 的
-> opposite 锚点（0°/180° 双锚点，场景边缘拍摄点），与触发镜机位解耦——见
-> `location_3d_space_design.md` §2.4 / 决策点 #6。落地：
-> `scene_plate_angle_service.ensure_scene_plate_phase1` 在触发镜落在桶3
-> （180° 对面）且 location 世界带 opposite 锚点时，机位/方位清单直接从
+> **偏角图（2026-11-21）**：`docs/storyboard/yaw-delta.png`，读图见 §0.9。
+>
+> **✅ 计划变更（已生效，2026-11-20 实施，2026-11-21 放宽到整个对面半圈）**：
+> 对面图机位用 location 的 opposite 锚点（0°/180° 双锚点，场景边缘拍摄点），
+> 与触发镜机位解耦——见 `location_3d_space_design.md` §2.4 / 决策点 #6。落地：
+> `scene_plate_angle_service.ensure_scene_plate_phase1` 在 |Δ| ≥ 90° 且
+> location 世界带 opposite 锚点时，机位/方位清单直接从
 > `setAnchor('opposite', ...)` 推导（布景状态取 location 世界代码）；锚点
-> 缺失（存量 world 无 setAnchor）回退本节现行为（触发镜机位）。
-> 鸟瞰图另画 opposite 红标（`three_topview_capture.js`
-> `buildOppositeAnchorMarker`，只进离屏渲染 scene、不进 root/取景框）。
+> 缺失（存量 world 无 setAnchor）回退触发镜机位。
+> 鸟瞰图改画双机位标注（`three_topview_capture.js` `buildAnchorMarkers`：
+> 蓝=default 场景照片机位 0x3b82f6 / 红=opposite 对角机位 0xe0342b，default
+> 缺失 fail-open 只画红标；只进离屏渲染 scene、不进 root/取景框）。
+>
+> **✅ 对面图三参考 + 手性自检（已实施，2026-11-23，见 §0.12）**：
+> 参考序列按实际可用项注入 [opposite 平视 3D 截图, 俯视图, 默认场景照片]。
+> 3D 截图是机位/左右/构图真源；俯视图只辅助墙门窗布局；照片只锚定材质/
+> 脏旧/外观。只有照片时走纯 t2i。落库前 VL 手性自检，明确反侧最多重试一次。
+> 坐标约定见 [world_chirality_convention.md](./world_chirality_convention.md)。
+>
+> **✅ 生成输入增强（2026-11-20 用户拍板，§0.7 文档曾写「鸟瞰+照片」但生产
+> 实际只传俯视图）**：已被 §0.12 取代。旧口径把照片当构图锚会失败；新口径
+> 照片只作材质，构图由 opposite 3D 首位承担。
+>
+> **✅ 2026-11-20 复现修复**：鸟瞰只重放 location 布景世界（`replayWorldCode`），
+> 人偶、名牌不进图；没有世界代码时才回退分镜链并藏起人偶。拆分附图说明对任何
+> 场景通用（内景/外景），具体家具与陈设一切以照片为准、文案不写死场景特有
+> 家具清单：照片里的大块按相对位置摆（画面左/右/深处对应视线左/右/远端，
+> 大件分段、颜色与墙明显不同、不与墙合成一体；长条家具长轴写「深」），
+> 叙事 `setCamera` 仍不抄照片机位。门的位置以照片为准：照片里看得到门/门框
+> 在哪面墙（含贴画面边缘的近处门），门洞就写在哪面墙；照片看不到门时才默认
+> 放镜头这一端（近墙两段+门楣），露天无墙场景不硬造门，不能把入口整面省掉。
+> 180° 成图固定用布景世界的 opposite 锚点和世界代码做方位清单，不再用触发镜里的道具增量。0° 照片不进 image_edit 参考，只留鸟瞰图，避免成图被照片吸成同一张。照片机位推导补上 `call_vl(..., llm_timeout=)`，
+> 避免缺参后静默回退首镜机位。已有 `three_scene_code` 的场景重新拆分不会覆盖世界，
+> 复现须先清空该场景的布景世界、`reference_yaw` 和同画幅对面图。
+>
+> **✅ 门洞显式行（2026-11-21 门位纠偏）**：方位清单只列体块名（近墙左段/
+> 近墙右段/门楣），图像模型不知道两段墙之间的缺口是门洞——真机更衣室对面
+> 图把门画到右侧墙中部（默认照片的门在右墙近端、3D 的门洞在正前方尽头中央，
+> 两个参照都对不上）。**门位走结构化登记**（用户方案）：拆分落库/场景编辑器
+> 保存时把 `audit_entrance` 的入口候选固化成 `location.entrances`
+> （`extract_entrances`：{code_hash, entries[{edge,from,to,center,width,kind}]}），
+> 对面图生成（`build_orientation_lines(stored_entrances=…)`）优先读登记快照，
+> code_hash 与当前布景代码一致才采用；未登记（存量 location）或场景被编辑过
+> （hash 不匹配）回退实时 `audit_entrance`——「拆分时认可的门」与「对面图
+> 画出的门」永久同口径，绝不用过期门位。输出行：`门洞（{方位词}）：在「A」
+> 和「B」之间…门扇必须画在缺口正中，禁止画在画面左右两侧的墙上`。
+> 过滤规则：door_block（实心门体）跳过——门体自身是可见体块已有清单行；
+> 缺口宽 >3.5m 是整面开放侧不是门；缺口在机位背后/贴机位带不输出；
+> 墙角重叠零点几米不吞相邻墙段名。
+> 登记依赖的 audit_entrance 两处修复（同日）：①边覆盖排除矮块（地面端点距
+> 包围盒边恰 0.1m，浮点噪声决定地面是否吞掉整个缺口——靠尾数工作不可接受）；
+> ②`_gap_in_covered`/`_is_wall_like` 浮点容差（1.5m 墙段 span 实测
+> 1.4999999999999996 卡线被排除，三面墙房间凑不满墙数直接跳过审计）+边端
+> 开放不再遮蔽真门洞（优先两段墙之间的缺口）。
+>
+> **✅ 画幅口径（⚠️ 2026-11-22 两次反复后定稿：固定 16:9，见 §0.11.1）**：
+> 2026-11-21 调查后改为固定 16:9（用户预期场景库资产横屏）；2026-11-22 上午按
+> handoff §4.7 改跟 workflow_ratio（分镜生图同画幅参考），真机产出竖屏对面图
+> 与用户预期不符；**2026-11-22 晚用户二次拍板回退固定 16:9**。分镜生图输出
+> 画幅由请求 workflow_ratio 锁定，16:9 参考注入 9:16 生图的画幅差由机位隔离
+> 指令「严禁照抄视角构图」+ 请求画幅参数兜底。
+> 落库（`merge_bucket_plate`）时清掉全部旧 `scene_plate_t2i` 条目（含其他
+> 画幅的存量竖图），每场景（每画幅）只留最新一张「对面」，手传多角度图不受
+> 影响；旧画幅分镜级缓存因条目被清经 `resolve_scene_plate_override` 自动失效
+> （下次 ensure 按 16:9 重建）。
+> **批次预热同步等待（2026-11-21）**：`auto_missing_images.js` 原先
+> fire-and-forget 的前提「调度器逐镜推进需数分钟」已被打破（实际每镜约
+> 10 秒提交完，对面图约 85 秒出图，真机 job=121：8 镜 0 张用上）——改为
+> `await ensureScenePlatesQuiet(...)` 等预热完成再提交批次；预热失败仍不
+> 阻断批次（降级路径不变）。`scene_plate_batch.py` 的等待机制
+> （`plate_followup` 等）仍是死代码，未接线。
+> 桶仍按 ratio 分键：旧画幅图自然不再复用、不会被误删；分镜生图拿 16:9
+> 对面图做参考时构图先验与竖幅成片略有差异（鸟瞰 image_edit 图例已声明
+> 「不锚定任何参考图的像素构图」，机位语义不受影响）。
 
 ---
 
@@ -27,7 +94,7 @@
 |---|---|---|
 | 迁移 | `alembic/versions/no_167_20261119_location_scene_plate_fields.py` | location 加 `reference_yaw` / `material_caption`（幂等，information_schema 判存） |
 | 模型 | `model/location.py` | 两新字段进 `__init__`/`to_dict`/`update` 白名单/末尾建表 SQL |
-| 常量 | `config/constant.py` | `StoryboardAutoGenerateConstants.SCENE_PLATE_BUCKET_DEG=60`、`SCENE_PLATE_DELTA_MIN=30`、`SCENE_PLATE_T2I_WAIT_TIMEOUT_SECONDS=300` |
+| 常量 | `config/constant.py` | 当日快照：`SCENE_PLATE_BUCKET_DEG=60`、`SCENE_PLATE_DELTA_MIN=30`。现行只留 `SCENE_PLATE_DELTA_MIN=90` 与 `SCENE_PLATE_OPPOSITE_LABEL`，见 §0.10 |
 | 纯函数 | `services/storyboard_spatial/scene_plate_angle_cache.py` | 角度换算（桶 0 以基准为中心）/ 桶图条目与合并 / 方位清单（程序化）/ prompt 组装 / 简化材质兜底 / `resolve_scene_plate_override`（生图注入侧校验） |
 | 编排 | `services/storyboard_spatial/scene_plate_angle_service.py` | `ensure_scene_plate_phase1`（判定+复用）/ `ensure_scene_plate_submit`（t2i 提交）/ `scene_plate_status`（轮询终态+落盘+写回）/ `update_scene_plate_meta` |
 | VLM | `services/image_describe.py` | 新 purpose `location_material`：材质描述（家具清单/颜色/材质/光照，100~200 字） |
@@ -135,8 +202,9 @@ ensure/status 全链路在运行中的服务器上真机走通（14 镜、双场
    「图1是俯视布局示意图：只定墙/门/窗/固定陈设的空间位置关系，成图必须是平视
    机位照片级空场景」），无鸟瞰、edit 抛错（含 image_edit 槽位未配模型）或返回
    失败 → 降级纯 t2i（prompt 同步去掉图例——图例与参考图必须同进退）。
-   **铁律边界重申**：场景**照片**仍绝不进链路（v1/v2/v3 实验失败的是照片像素锚定）；
-   鸟瞰是程序渲染示意图，属新用法，真机效果待验证。
+   **铁律边界重申（已被 §0.7 新口径取代）**：~~场景**照片**仍绝不进链路~~
+   （v1/v2/v3 实验失败的是照片像素**构图**锚定；2026-11-20 起照片以【材质/外观】
+   参考身份进链路，见 §0.7）；鸟瞰是程序渲染示意图，属新用法，真机效果待验证。
 
 存档佐证（真机故事板13，ai_tools 1101/1113-1116）：桶图任务 `reference_images=NULL`
 且 prompt 为纯文字——印证 v1 纯 t2i 无参考的现状，即桶间漂移根因。
@@ -147,7 +215,372 @@ ensure/status 全链路在运行中的服务器上真机走通（14 镜、双场
 `scene_plate_cache.test.js` 24 例全绿（机位纯函数、location 键口径、降级路径、
 top_view_url 透传）。真机验收（image_edit 服从度 + 桶间一致性）待重启后执行。
 
----
+### 0.7 v3：鸟瞰双机位标注 + 照片材质参考入链路（2026-11-20 用户拍板）
+
+桶图纯 t2i 无共同视觉锚（§0.6 第七轮调查：60° 与 120° 对不上的根因是没传顶视图，
+桶间漂移必然）；鸟瞰图已作 image_edit 参考后，本轮再补两处生成输入增强。
+**只动生成输入，判定/复用/存储全部不动**（±90° 门槛、每场景一张、find_reusable_plate
+优先桶3、画幅锁键、opposite 推导回退链、scene_plate 绑定/过期/回退语义原样）：
+
+1. **鸟瞰图双机位标注**（`three_topview_capture.js`）：
+   `buildOppositeAnchorMarker` 泛化为 `buildAnchorMarkers(default, opposite)`——
+   蓝 = `anchors.default`（场景照片机位，0x3b82f6 与预览 gizmo 同约定）、
+   红 = `anchors.opposite`（对角机位，0xe0342b）。任一锚点缺失跳过该标记
+   （fail-open），两个都缺返回 null；仍只进离屏渲染 scene、不进
+   replayCtx.root（预览/取景框/机位截图零影响，方案 A 原则不变）。
+   取景余量：锚点在边缘带内缩 ≥0.5m + 圆片半径 0.5m，顶视 padding 1.12
+   （正方形画幅视锥与地面交两方向同宽）理论覆盖；vitest 加守护用例锁
+   「锚点标记不被裁出画幅」常量契约。
+2. **image_edit 参考序列加场景照片**（`ensure_scene_plate_submit`）：
+   `[鸟瞰（双标）, 场景照片]`（`edit_image` 的 image_url 逗号拼接，序即图1/图2）。
+   照片地址走与鸟瞰同一本站 `/upload/` 校验（`_absolute_site_upload_url`，
+   原 `_absolute_top_view_url` 泛化改名）；缺失或非本站路径 fail-open 只传鸟瞰。
+   prompt 角色描述区分（`scene_plate_angle_cache.py`）：鸟瞰 = 空间结构示意
+   （`SCENE_PLATE_TOPVIEW_LEGEND` 强化：红标=本次拍摄机位、蓝标=照片机位对照）；
+   照片 = 材质/外观/家具参考（新 `SCENE_PLATE_PHOTO_REFERENCE_ROLE`：
+   「仅取材质与陈设外观……机位与视角以图1红色标记为准，禁止照抄照片视角」）。
+   `build_scene_plate_prompt` 加 `photo_reference` 参数；ref_mode 细化为
+   `top_view_photo` / `top_view` / `t2i`（供日志）。edit 失败仍降级纯 t2i
+   （prompt 图例同进退原则不变）。
+   ⚠️ **有意推翻旧铁律「场景照片不进链路」**（§1 实验三次同向失败）：旧失败
+   根因是把照片当【构图】锚定（像素构图不可撼动）；新用法照片只作【材质/外观】
+   参考，构图与机位由鸟瞰双标 + 方位清单承载。真机效果待验证，若仍出现照抄
+   照片构图则回退本条。
+
+测试：pytest 80 例全绿（原 76 + 新增 prompt 照片段 1、双参考提交断言 1、
+照片缺失 fail-open 1、照片非本站 fail-open 1；旧 submit 两例断言更新为
+双参考口径）；vitest `three_topview_capture.test.js` 19 例全绿（原 14 +
+双标记结构/缺 default fail-open/取景余量守护 5）。真机验收：故事板 15
+（world_id=3，9:16）选 |Δ|≥90° 镜（分镜8，yaw≈114.7° vs 基准 280.46°，
+|Δ|≈166°）触发生成，确认鸟瞰带蓝红双标、成图视角与照片相反、第二个同场景
+背对镜直接复用不重生成。
+
+### 0.8 追加：0°（default）锚点改 VL 看照片推导 + reference_yaw 对齐（2026-11-20）
+
+真机验收发现系统性缺陷：0° 蓝标（default 锚点）与照片视角**反向约 180°**
+（照片从门口看向窗户，蓝标却在窗侧朝门口看）。根因（见
+`location_3d_space_design.md` §2.4 口径升级）：
+
+- default 锚点旧口径 = 段首镜 `setCamera`（`append_anchor_lines`），实现
+  假设「拆分 LLM 给首镜写机位时参照照片」不成立——首镜机位是叙事机位；
+- `reference_yaw` 旧口径 = 同 location 首镜 yaw（280.46°），与照片真实
+  朝向（几何上 ≈0°，从门洞朝 +z 看窗）差约 80°；
+- 「非空则复用」把错误固化（世界代码与初始副本一致，从未拖改过）。
+
+修复（用户拍板：多模态模型推导，不接受手动操作）：
+1. **`photo_camera_solver`（新模块）**：布景世界上提时，照片 + 程序化
+   布局清单（`build_layout_brief`：坐标系统一标注 +z=后/-z=前/+x=右/-x=左，
+   墙段/门洞缺口（前墙左+右两段）/高窗离地/靠墙物/道具逐行坐标）→ VL
+   输出 JSON `{eye,target}` → `parse_camera_json` 容错解析 →
+   `sanitize_photo_camera` 几何钳制（eye 钳进内缩 0.5m 边缘带、高度
+   1.2~2.2、视线 ≥1m）。VL 失败/非法 fail-open 回退段首镜机位（诊断
+   `location_anchor_from_photo` / `location_anchor_fallback_first_shot`）。
+   只可在 to_thread worker 线程调用（`asyncio.run` 包装异步 VL 链）。
+2. **`_init_reference_yaw` 优先取世界 default 锚点 yaw**（照片机位语义
+   闭环；桶判定基准与照片朝向对齐），无锚点（存量世界）回退同 location
+   首镜（旧口径）。
+3. `decompose` 空则上提分支接入（`api/storyboard.py`）。
+
+测试：`tests/services/test_photo_camera_solver.py`。
+
+### 0.12 对面图三参考、动态图号与手性自检（2026-11-23）
+
+world 3 真机：180° 对面图柜子仍在左（默认照片柜子在左，旋转后应到右），墙地
+质感变成奶黄新装修。根因有两层：
+
+1. **手性**：拆分提示词写「x+ 为画面右、z+ 朝观众」，与 Three lookAt 实际投影
+   相反，布景世界相对默认照片是镜像世界。opposite 算法没有转错，是世界本身
+   镜像。只加 opposite 3D 截图救不了旧 world，必须先统一坐标约定并重拆。
+2. **质感**：生产链实际只传俯视图，`SCENE_PLATE_PHOTO_REFERENCE_ROLE` 是死代码，
+   墙白/地面脏旧只有文字没有像素锚定。
+
+实施：
+
+1. **唯一坐标约定**见 [world_chirality_convention.md](./world_chirality_convention.md)。
+   不翻转 `_camera_basis` / `screen_side` / `derive_opposite_anchor` / 俯视图。
+2. **三参考** `ensure_scene_plate_submit`：
+   `[opposite_view, top_view, photo]`，prompt 图号与 URL 由同一 `reference_kinds`
+   列表生成。单项非法 URL 只丢本项；同 host 非 `/upload/` 也拒绝。只有照片时
+   纯 t2i。`ref_mode` 如 `opposite_view+top_view+photo`。
+3. **前端** `ensureOppositeViewUrl`：opposite 锚点 16:9 平视 3D 截图，藏人偶，
+   只返回 URL，不写 `spatial_reference_image`。`ensureScenePlateForScene` 独立
+   透传 `opposite_view_url` / `top_view_url`。
+4. **手性自检** `plate_chirality_check.py`：从方位清单提取强侧别实体，VL 判定
+   实际 left/right。只有明确反侧才 FAIL。首次 FAIL 不把坏图写桶，用原 3D URL
+   重提交一次（`chirality_attempt=2`）；二次 FAIL / error fail-open 接受。
+   元数据在对面图自己的 `ai_tools.extra_config.plate_chirality`。
+   **不并入** `plate_isolation_check.py`（那是分镜首帧隔离）。
+5. **前端轮询**：status 返回 `submitted` + 新 `project_id` 时改跟新任务，
+   最终 ready 才写 `prompt_json.scene_plate`。
+
+测试：pytest `test_scene_plate_angle_cache.py` / `test_plate_chirality_check.py` /
+`test_photo_camera_solver.py` / `test_scene_ref_images.py` /
+`test_script_parser_scene_ref.py`；vitest `three_topview_capture.test.js` /
+`scene_plate_cache.test.js` / `world_chirality_projection.test.js`。
+首帧隔离 `test_plate_isolation_check.py` 原样回归。
+
+测试：`tests/services/test_photo_camera_solver.py` 11 例（brief 纯函数/
+解析容错/钳制/VL mock 回退链）+ `test_decompose_locations.py` 增 2 例
+（照片机位入锚点 / 失败回退首镜）+ `test_scene_plate_angle_cache.py` 增
+1 例（基准优先锚点 yaw）。**真机验收待办**：重启服务后重新拆分故事板15
+（世界已存在会被「非空则复用」——需清掉 location.three_scene_code 才会
+走「空则上提 + VL 推导」；或用场景编辑器「返回初始」前先删除世界），
+确认 0° 蓝标落在门洞侧朝窗。
+
+### 0.9 偏角示意图（2026-11-21）
+
+偏角是本镜水平朝向减去照片基准朝向。换算在
+`services/storyboard_spatial/scene_plate_angle_cache.py`：
+
+```
+delta = normalize180(yaw_shot - location.reference_yaw)
+```
+
+`normalize180` 把结果折进 **(-180°, 180°]**。左端开着，-180° 不会出现；右端关着，
++180° 可以取到。190° 折成 -170°，-190° 折成 +170°，-180° 与 +180° 都记成 +180°。
+
+选图只看这条差的绝对值，阈值是 `SCENE_PLATE_DELTA_MIN = 90`：
+
+- |Δ| < 90°：用 `location.reference_image`（默认照片）
+- |Δ| ≥ 90°：用该场景、该画幅的那一张对面图（没有才新建）。标签是「对面」
+
+60° 六格是 v1 给「每桶一张」起的名字。v2 起选图已经按 90° 半圈决定用照片还是对面图，但落库仍把第一张的槽位（例如 120°）写进标签，所以同一张图会显示成 120°/180°/240° 三种名字。2026-11-21 起槽位不再参与判定、命名或库存。§3.1 的桶号公式只作历史。
+
+图文件：[`docs/storyboard/yaw-delta.png`](./yaw-delta.png)
+
+![偏角 Δ 的取值范围](./yaw-delta.png)
+
+读图约定和鸟瞰一致：画面上方是门，下方是窗；+X 向画面右，+Z 向画面下。
+
+- 蓝箭头朝下，是照片视线，记 0°。它对着当前记下的照片基准朝向（default 锚点 / `reference_yaw`）。基准一变，整圈一起转。
+- 红箭头朝上，是对面视线，记 +180°。-180° 也折到这根箭头上。
+- 正偏角从照片视线往画面右侧转，负偏角往左侧转。
+- 下半圆（不到 90°）用默认照片。上半圆（达到或超过 90°）用对面图。正好 ±90° 用对面图。
+
+`spatial_3d_preview_design.md` §13.5 指向本节。改偏角口径时两处一起改。
+
+### 0.10 对面半圈一张图（2026-11-21）
+
+60° 格子和「对面覆盖 180°」是两套口径叠在一起：
+
+| 层 | 旧行为 | 现在 |
+|---|---|---|
+| 选图 | \|Δ\| ≥ 90° 用对面那一张 | 不变 |
+| 生成机位 | 有 opposite 锚点就用锚点 | 不变，整个对面半圈都走锚点 |
+| 库存与标签 | 仍按 60° 槽位记 `angle_bucket` / `朝向桶N(中心°)`，第一张越过 90° 的镜决定名字 | 只认 `source=scene_plate_t2i` + `ratio`。标签固定 `SCENE_PLATE_OPPOSITE_LABEL = "对面"`。不写桶号 |
+
+常量只留 `SCENE_PLATE_DELTA_MIN = 90` 与 `SCENE_PLATE_OPPOSITE_LABEL`。`SCENE_PLATE_BUCKET_DEG` 已删除。
+
+已入库编辑写回（`web/js/location_ref_images.js`，`collectLocationData` 调用；2026-11-21 用户拍板：删哪个格子删哪条，不做跨角度/跨画幅连带）：
+
+- 留下的格子按原始条目写回，字段不降级成 label/angle/url。
+- 删掉的格子（原始条目在页面上已无对应格子）做两件事：
+  1. 去掉与该格子同一个 url 的条目；
+  2. 若该条目能识别出角度（优先 `bucket_center_delta`，其次 label 里的度数如「朝向桶2(120°)」，再次条目自己的 angle：90/180/270 或 right/back/left），再去掉该场景**该角度**的全部 `scene_plate_t2i` 条目，含其它画幅；相邻 60° 桶不算同一角度（删 180° 不动 120°/240°）。
+- 手传图之间不互相删除（角度级删除只作用 `scene_plate_t2i` 条目）：删 180° 手传图，用户上传的 120° 图照常保留。
+- 对面图条目标签固定「对面」、无角度字段，删它的格子只按 url 精确去掉，不做跨画幅连带。
+- 全部删光写回 `[]`。PATCH 省略该字段会保留旧列，所以空列表必须显式带上。
+- 编辑器给无角度格子补的 `angle=front` 不参与判定。
+
+某角度的桶被删掉之后，以后偏角落到该角度且 ≥90° 的镜仍按现规则新建，属预期。
+开发库里的旧桶图行（带 `bucket_center_delta` / `朝向桶N(中心°)` 标签）按上述角度规则精确删除；png 文件保留，行没了就不会再被复用。
+
+### 0.11 机位隔离三件套：鸟瞰 shot 绿标 + 隔离指令 + VL 自检兜底（2026-11-22 路线A实施）
+
+> 依据：`temp/scene_plate_shot_camera_impl_handoff_20261121.md`（用户拍板实施路线A）
+> 与 `temp/scene4_camera_reference_agent_review_20261121.md`（G2' 靶点实验 2/2 消除照抄）。
+
+**问题**：|Δ|≥90° 分镜注入固定 180° 对面图后，**远档全景镜**（人物占幅小、无锚定力）
+成图机位被对面图带偏——真机 storyboard16 分镜6（task 1291）实锤：真机位紧邻洗手台、
+方镜在身后，成图却把洗手台+方镜+挂衣钩全景搬进画面（构图=对面图元素布局+塞人）。
+失败是双重来源：①scene_desc 按上帝视角写景与真机位矛盾；②对面图给出现成的全景构图
+模板。近/中景档靠 3D 站位图首位+构图指令数字已基本正确（A/B 天花板效应）。
+
+**拍板边界**：不生成每镜专属空场景图；写实场景图继续用现有固定选图（|Δ|≥90° 一律
+对面图，桶机制不动）；**「按机位接近度选图」明确不实现**（防同场景写实图来源摇摆）。
+
+**实施三件套**：
+
+1. **鸟瞰 shot 绿标（前端 `three_topview_capture.js`）**：`buildAnchorMarkers` 第三参
+   shot 机位（绿 0x22c55e），`renderTopViewImage` options 接 `shotCamera`/`legendText`
+   （2D canvas 图例叠加：「绿=本镜机位；蓝/红=写实照片机位（仅材质）」）；
+   `ensureShotTopViewUrl(sceneId)` 渲染上传后写回
+   `prompt_json.shot_top_view_image = {url, camera, generated_at}`。缓存分两级：
+   location 级（无 shot 标，对面图 ensure 用，行为不变）+ 分镜级
+   `shotTopViewCacheKey = location|sceneId|机位摘要`（机位两位小数摘要，机位改过
+   key 变化旧缓存自动失效，绝不串图）；重载复原走 `shotTopViewFresh` 保鲜契约
+   （camera 与代码机位一致直接复用）。挂点：`scene_plate_cache.js` ensureScenePlateForScene
+   在 ensure 结果非 not_needed（该镜真用对面图）时 await ensureShotTopViewUrl
+   （写在 saveScenePlateRecord 之前，同镜串行写 prompt_json 防互相覆盖）。
+2. **机位隔离指令（后端程序化，`scene_plate_angle_cache.py`）**：
+   - `compute_isolation_entities(world_code, camera)`：点名清单——布景世界
+     （makeStage/makeProp）中对本镜机位不可见的实体。判定采样化：体块全部采样点
+     前向投影 ≤0.4m 判「身后」（复用 _stage_placement 口径，纯中心判定会把横跨
+     画面的长墙误点名）；最近前向距离 <0.8m（NEAR_CAMERA_DISTANCE，紧贴机身被挡）
+     且最大边 ≤1.6m（NEAR_ENTITY_MAX_SIZE，长墙透视边是合法画面内容）判「身旁」；
+     道具按点实体。按距机位由近到远排序截断 6 个（真机 scene805 同构样例实算
+     点名 = [洗手台, 方镜, 挂衣钩]，与实验手写清单一致）。
+   - `build_isolation_geometry_line`：机位几何描述（布局分区 + 距焦点距离 + 视线朝向）。
+   - `build_plate_isolation_prompt`：G2' 实验模板程序化参数化——图号与实际注入序
+     联动（3D构图截图→鸟瞰→写实图，缺失项整体去句）；点名句「不得出现 X、Y、Z」；
+     scene_desc 命中点名实体词时追加显式覆盖句（引用原句「以本段为准，忽略该句」）。
+     fail-open：world 缺失/解析不出实体只声明机位归属不点名；无鸟瞰去图号引用。
+   - `resolve_scene_plate_override` 返回结构追加 `entities` + `isolation_prompt`。
+3. **注入序与指令落位（`storyboard_agent_cli_service.generate_image`）**：
+   注入序 = **[3D构图截图, 鸟瞰, 对面图, 角色, 道具]**（G2' 实验验证序——把对面图
+   location 项提到角色之前），图例与隔离指令图号按此序联动；隔离指令追加在参考
+   图说明之后、视觉后缀之前。仅影响 image_edit 分镜生图链路（generate_image 内
+   重排），视频参考 bundle 与 context 条目不动。`suppress_scene_plate=True`（降级
+   路径）整项摘除写实场景图（含默认照片，宁缺毋错）。提交时把自检元数据盖进
+   `ai_tools.extra_config.plate_isolation = {entities, attempt, plate_suppressed}`。
+
+**VL 自检兜底（`services/storyboard_spatial/plate_isolation_check.py`）**：
+生图完成后（延迟选中切换 / 批次对账完成回写，双触发幂等）VL 判定点名实体是否入画。
+**自动重提默认关闭**（2026-11-24，`ScenePlateIsolationConstants.AUTO_RESUBMIT_ON_FAIL
+= False`，见 §0.11.3）：FAIL 只回写 verdict 与日志、保留成图，是否重新生成由用户
+决定。开关打开时的原链路：FAIL → 带图重试一次（attempt=2，task_type 锁原模型）；
+仍 FAIL → 降级 attempt=3 不传写实图重新生成，降级镜不再自检。判定结果回写同键
+`{..., verdict: pass|fail|error, visible, checked_at}`（后端自有字段无前端写竞争，
+verdict 存在即短路）。执行模型同 photo_camera_solver：同步检查链只跑在 worker 线程
+（to_thread / 调度器线程），内部 `asyncio.run(asyncio.wait_for(...))`（AGENTS.md
+#1/#9/#10）；任何失败 fail-open 只记日志。触发点：`get_scene_task_status` 轮询
+（create_task + to_thread，不阻塞轮询）与批次 `_complete_image_batch_item`
+（daemon 线程，覆盖无页面轮询的批次）。
+
+**相关（独立模块，2026-11-26）**：首帧图就绪后另有一道覆盖面更广的「成图 3D
+一致性审查」——视觉大模型对照本镜 3D 机位截图 / 场景图 / 角色参考图，判断成图的
+人物、机位视角、场景是否符合 3D 空间，结论显示在分镜卡徽标与 3D 预览弹窗。它与
+本节自检在同一处触发、写在 `extra_config` 的不同键上，彼此独立、互不影响；实现为
+可整体搬走的独立模块，见 [shot_conformity_review.md](shot_conformity_review.md)。
+
+**图例文案升级**：`SCENE_PLATE_LEGEND_NOTE` 升级为逐图归属表述
+（「同场景对面视角空场景图，仅提供材质与空间结构，严禁照抄它的视角与构图；
+本镜机位与画面左右以3D构图截图为准」）。
+
+**画幅口径再修正（§0.10「固定 16:9」作废）**：对面图 ensure 改为跟故事板
+`workflow_ratio`（`ensureScenePlatesQuiet` 新增 ratio 透传，events.js /
+auto_missing_images.js 传 `state.workflowRatio`，空值回退 16:9）——对面图是分镜
+生图的 image_edit 参考，必须与成图同画幅，防横图注入竖版（handoff §4.7 顺带
+存量缺陷修复；桶仍按 ratio 分键，旧画幅图自然失效）。场景库同画幅一张的约束不变。
+
+**常量**：`config/scene_plate_isolation_constants.py`（点名阈值/清单上限/重试上限/
+自动重提开关 `AUTO_RESUBMIT_ON_FAIL`，AGENTS.md #5 功能级独立）；VL 自检超时在
+`config/constant.py`（PLATE_ISOLATION_*，AGENTS.md #9 超时统一）。
+
+**测试**：pytest `test_scene_plate_angle_cache.py`（点名三态/长墙豁免/几何行/图号
+联动/矛盾覆盖/保鲜）+ `test_scene_plate_prompt.py`（generate_image 注入序/无鸟瞰
+降级/suppress 降级/盖章）+ `test_plate_isolation_check.py`（VL 回复解析/守卫短路/
+重试-降级链）+ `test_storyboard_reference_prompt_service.py`（shot 鸟瞰保鲜）；
+vitest `three_topview_capture.test.js`（三机位标注/缓存 key/保鲜/复原）+
+`scene_plate_cache.test.js`（绿标 ensure 接线/ratio 透传）。
+
+**真机验收**（待重启验证）：分镜6（scene805）重生图无洗手台/方镜/挂衣钩入画；
+分镜4（scene803）中景构图不劣化；每镜鸟瞰带自己的绿标；自检 FAIL 链路日志可查。
+
+#### 0.11.1 真机验收与点名校准（2026-11-22 实测闭环）
+
+真机复验（storyboard16 分镜4/6 重生图，任务 1304/1305）：
+
+**链路全部生效**：`shot_top_view_image` 落库且 camera=本镜机位；绿标鸟瞰图渲染
+正确（绿=本镜机位、蓝/红=照片机位、底部图例）；scene_plate 重建为 9:16（ratio
+透传生效，旧 16:9 条目失效）；注入序 = 图1 3D构图截图 → 图2 3D俯视鸟瞰 →
+图3 对面图 → 图4/5 角色（ai_tools.prompt 图例实证）；隔离指令在 prompt 尾部
+（点名+矛盾覆盖句）；`extra_config.plate_isolation` 盖章。
+
+**成图验收 PASS**：分镜6 成图无洗手台/方镜/挂衣钩（对照失败基线 1291 全部入画）；
+分镜4 中景构图与已验收基线 1289 同水平（柜/凳/顶灯均自然元素，无洗手台/方镜）。
+
+**点名校准（真机干跑 VL 判定揪出两类假 FAIL，已修）**：
+1. **吊顶类身旁候选豁免**：旧口径复用带俯仰的 3D 相机基，把 1m 前方头顶的
+   顶灯二算成「0.44m 身旁」点名 → VL 把成图天花板上的灯判为入画。改为
+   **xz 水平投影**（回归 handoff §4.2 原口径 view_dir 仅 x,z）+ 身旁候选底面
+   高于视点（y > eye_y）豁免——自然照片本就会带到天花板，出现不构成照抄证据。
+2. **同款孪生整基豁免**：顶灯一/顶灯二、更衣柜N——同基名（去尾号）下任一实体
+   明显在前方（前向 > 0.8m，大概率入画）时整基不点名：VL 无法区分孪生个体，
+   且柜子/灯入画常是文字（scene_desc）自然的构成，不是对面图证据。
+3. **墙类结构面豁免**：「尽头墙」被 VL 泛化匹配到画面里任意背墙（1304 干跑
+   误 FAIL 实锤）——任何室内照片都有「尽头的墙」，不具判别力；名字含
+   墙/天花板/吊顶/地面/地板的实体不点名。窗/门是可判别的开口，保留。
+
+校准后 `compute_isolation_entities` 返回 `{"prompt": [...], "check": [...]}`，
+`resolve_scene_plate_override` 追加 `check_entities`（自检盖章用，与 prompt
+清单当前一致）。**校准后干跑复验：1304/1305 双 PASS**（清单 = [洗手台, 方镜,
+尽头小窗]）。
+
+**自检触发条件（实测确认）**：直连提交（storyboard_ui 单镜）不产生批次 item，
+批次对账钩子不触发；页面关闭/停轮询时延迟选中不切换、轮询钩子不触发——自检
+惰性等下次轮询（fail-open 设计）。**注意**：校准前已盖章的任务（1304/1305 的
+extra_config 存旧清单）在旧服务进程下若触发自检会误 FAIL 重试——重启服务后
+建议把这两条旧盖章更新为新清单（或接受一次重试+降级链）。
+
+**遗留观察（非本功能缺陷）**：①同 location 并发 ensure 会重复建桶（1302/1303
+两张 9:16 对面图同时提交，浪费一张算力；终态一致——location 只留最后合并的
+一张，`resolve` 以条目为真源，两镜注入同图）——`inFlightScenes` 按镜守卫不按
+location，存量竞态，建议后续加 location 级在途守卫；②成图构图与 3D 投影仍有
+模型服从度偏差（1305 柜/门的左右与 3D 截图镜像、人物距离档偏近）——隔离指令
+压不住的随机长尾，正是 VL 自检兜底的目标场景。
+
+#### 0.11.2 晚间补充：自检真机触发 + 两 bug 修复 + 画幅回退（2026-11-22 20:57）
+
+当晚用户重建故事板（16 → 17，分镜换 id）期间页面轮询触发了一次真实自检
+（20:57:55，任务 1304），暴露两个 bug（均已修）：
+
+1. **取图路径误拒**：自检把轮询者 user_id 传给 `resolve_upload_path`，被限进
+   `workflow/<uid>` 目录，而成图在 `/upload/cache/` →「非法的图片路径」
+   verdict=error。修复：自检取图不带用户目录限定（成图是站级生成资产，路径
+   安全由 resolve_upload_path 防穿越校验承担），`run_plate_isolation_check_sync`
+   去掉 user_id 参数。
+2. **判定回写平铺**：`_stamp_verdict` 曾把 `{**iso, **patch}` 整体写进
+   extra_config，丢掉 `plate_isolation` 包裹键（下次检查读到 None 按非隔离镜
+   跳过）且覆盖掉 `generation_snapshot` 等兄弟键。修复：读-改-写全量、只覆盖
+   包裹键（pytest 回归 `test_stamp_verdict_preserves_wrapper_and_siblings`）。
+   被 1304/1305 上被平铺污染的 extra_config 不恢复——其分镜已随重建删除，
+   盖章/判定失效无副作用。
+
+**画幅二次拍板回退**：真机竖屏对面图（1302/1303, 9:16）与用户预期不符——
+handoff §4.7 的「跟 workflow_ratio」口径作废，回退**固定 16:9**（场景库口径，
+2026-11-21 用户首次拍板 + 2026-11-22 晚二次确认）。分镜生图输出画幅由请求
+workflow_ratio 锁定，画幅差由隔离指令+请求画幅兜底；现有 9:16 条目在下次
+16:9 建桶写回时被 `merge_bucket_plate` 自动清掉。**重启服务后生效**（同批
+携带点名校准 + 两 bug 修复）——新故事板 17 生图前必须重启。
+
+#### 0.11.3 自动重提开关默认关闭（2026-11-24）
+
+**起因**：storyboard18 分镜1（scene 834）成图出现 3D 里没有的洗手台。根因三环：
+
+- 用户只发起一次批次（job 129，首帧条目 #1429 → ai_tool 1356），自检两次判
+  FAIL 后**自动重提两次**（ai_tool 1363 / 1370，不挂批次条目、用故事板主人令牌
+  提交、页面无提示），最终选中的首帧是 attempt=3 的降级图；
+- 两次 FAIL 均为误判：点名清单里的「储物柜C/储物柜D」——`_base_name` 正则
+  `[0-9０-９一二三四五六七八九十]+$` 不剥字母尾号，储物柜A/B/C/D 成四个独立
+  基名，同款孪生整基豁免失效（前两次成图里洗手台/镜子/长凳/窗框均未入画）；
+- 降级镜只保留 3D 截图 + 角色/道具：本镜机位朝门口拍、竖屏水平半视角仅 13°，
+  世界 8 件陈设全在视野外，3D 截图是一片空墙；scene_desc 却是房间全貌文字
+  （「两侧分别是储物柜列与白色洗手台、长方镜…」），而隔离指令段随底图一起被
+  摘掉 → 模型按文字脑补全屋陈设；且降级镜不盖章、不再自检，直接被延迟选中为
+  首帧。同批次分镜2（835）/分镜9（842）同病。
+
+**用户决定**：未经用户同意不得自动重新生成；误判率过高（当日 13 次自检 11 次
+FAIL，其中 10 次「入画」只有储物柜C/D）——**先临时新增开关关闭自动重提**。
+
+**改动**：`config/scene_plate_isolation_constants.py` 新增
+`ScenePlateIsolationConstants.AUTO_RESUBMIT_ON_FAIL = False`。
+`run_plate_isolation_check_sync` 在 FAIL 且开关关闭时只回写 verdict 与日志
+（`[plate-isolation] … 自动重提开关已关闭，保留成图不重试`），不调用
+`_resubmit_for_retry`。自检本身、提交盖章、隔离指令注入（前两件套）全部不变；
+前端不读 verdict、后端无其它读取方，关闭自动重提无副作用。
+**改的是代码常量，需重启服务生效。**
+
+**重新打开前必须先修（未修）**：
+
+1. `_base_name` 兼容字母尾号（A/B/C/D…），止住同款孪生误点名；
+2. 降级路径（`generate_image(suppress_scene_plate=True)`）只摘写实图，保留点名
+   禁令与矛盾覆盖句——当前 `plate_override=None` 时 `isolation_prompt` 为空；
+3. 降级镜继续盖章并自检——`generate_image` 末尾盖章条件依赖 `plate_override`，
+   降级提交恒为假。
+
+证据：`temp/_invest_sb18_pool/`（复算脚本与世界布景代码）、
+`logs/app.2026-11-24.log`（20:12:07 / 20:23:10 / 20:23:12）。
 
 ---
 

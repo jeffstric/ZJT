@@ -1,28 +1,33 @@
 /**
- * 场景朝向分桶缓存（Scene Plate Angle Cache）ensure 模块。
+ * 对面空场景图（Scene Plate Angle Cache）ensure 模块。
  *
- * 机位朝向与场景基准差异 ≥ 阈值（90°，2026-11-19 起）的分镜，生成分镜图前
- * 用空场景图替换场景库照片。生成带 3D 俯视鸟瞰图做参考（前端渲染上传，
- * 服务端 image_edit 锚定空间结构；铁律仍禁止场景照片进链路），无鸟瞰或
- * 失败降级纯 t2i。复用优先：桶图存 location 级 reference_images，每场景
- * (location × 画幅) 只保留一张——已有任意桶图直接复用（优先桶3/180°），
- * 绝不重建（桶图间无共同视觉锚，多图必然互相矛盾）。
+ * 机位偏角 |Δ| ≥ 90° 的分镜，生成分镜图前用一张空场景图替换场景库照片。
+ * 这一张覆盖整个对面半圈（90°～180° 与 -180°～-90°），不再按 60° 分格。
+ * 标签固定为「对面」。生成带 opposite 平视 3D 截图 + 俯视鸟瞰 + 默认照片
+ * （前端渲染上传，服务端按实际可用项 image_edit），缺图或失败单项降级。复用优先：对面图存
+ * location 级 reference_images，每场景 (location × 画幅) 只保留这一张，
+ * 已有则直接复用，绝不另建（多图没有共同视觉锚，必然互相矛盾）。
+ * 画幅固定 16:9（2026-11-22 用户二次拍板，场景库口径）：对面图是场景级
+ * 资产，与照片/角色图同为横屏展示；分镜生图输出画幅由请求 workflow_ratio
+ * 锁定，16:9 参考注入 9:16 生图的画幅差由机位隔离指令「严禁照抄视角构图」
+ * 与请求画幅参数兜底（2026-11-22 上午试行的「跟 workflow_ratio」口径作废——
+ * 真机产出竖屏对面图与用户预期不符）。
  *
- * 分工：桶判定/方位清单/提交/落库全部在服务端（方位清单程序化生成，
+ * 分工：偏角判定/方位清单/提交/落库全部在服务端（方位清单程序化生成，
  * 不经 LLM）；前端只做编排——生图前渲染鸟瞰 + 调 ensure、轮询出图终态、
- * 把桶图写回 prompt_json.scene_plate 分镜级缓存（后端
- * _collect_reference_image_items 据此把场景项替换为桶图）。
- * 任何失败静默降级默认照片，不阻断生图。
+ * 把对面图写回 prompt_json.scene_plate 分镜级缓存（后端
+ * _collect_reference_image_items 据此把场景项替换为对面图）；命中对面图的
+ * 镜再渲染本镜绿标鸟瞰写回 prompt_json.shot_top_view_image（后端注入图2位
+ * + 机位隔离指令，路线A三件套）。任何失败静默降级默认照片，不阻断生图。
  *
  * 分镜级缓存的新鲜度由服务端保证（每次 ensure 都按当前机位重算偏角，
- * 机位改过/桶图被清时服务端返回 not_needed 或重新提交），前端不做本地
- * 保鲜判定——与 spatial_snapshot 的「本地比对机位」不同，这里判定真源
- * （reference_yaw + 场景代码）只有服务端齐全。
+ * 机位改过或对面图被清时服务端返回 not_needed 或重新提交），前端不做本地
+ * 保鲜判定。判定真源（reference_yaw + 场景代码）只有服务端齐全。
  */
 import state from './state.js';
 import { ensureScenePlate, getScenePlateStatus, updateScenePrompt } from './api.js';
 import { showToast, t } from './utils.js';
-import { ensureTopViewUrl } from './three_topview_capture.js';
+import { ensureTopViewUrl, ensureOppositeViewUrl, ensureShotTopViewUrl } from './three_topview_capture.js';
 
 // t2i 出图轮询节奏与预算（与后端 SCENE_PLATE_T2I_WAIT_TIMEOUT_SECONDS 对齐）
 export const SCENE_PLATE_POLL_INTERVAL_MS = 3000;
@@ -37,7 +42,7 @@ function promptOf(sceneId) {
     return prompt;
 }
 
-/** 把桶图写回分镜级缓存（幂等：url/bucket/ratio 全同则不写库）。返回是否落库。 */
+/** 把对面图写回分镜级缓存（幂等：url/ratio 全同则不写库）。返回是否落库。 */
 export async function saveScenePlateRecord(sceneId, plate) {
     const scene = state.scenes.find((item) => item.id === sceneId);
     const prompt = scene && scene._fullPrompt;
@@ -46,7 +51,6 @@ export async function saveScenePlateRecord(sceneId, plate) {
     if (
         current && typeof current === 'object'
         && current.url === plate.url
-        && Number(current.bucket) === Number(plate.bucket)
         && String(current.ratio || '') === String(plate.ratio || '')
     ) {
         return false;
@@ -55,7 +59,6 @@ export async function saveScenePlateRecord(sceneId, plate) {
         ...prompt,
         scene_plate: {
             url: plate.url,
-            bucket: Number(plate.bucket),
             ratio: String(plate.ratio || ''),
             generated_at: new Date().toISOString(),
         },
@@ -79,7 +82,7 @@ const inFlightScenes = new Set();
  * 返回 {status:'applied'|'not_needed'|'failed', url?}；网络异常按 failed 处理，
  * 绝不抛错（生图主流程不因前置缓存中断）。
  */
-export async function ensureScenePlateForScene(sceneId, { ratio = '', onSubmitted = null } = {}) {
+export async function ensureScenePlateForScene(sceneId, { onSubmitted = null } = {}) {
     if (inFlightScenes.has(sceneId)) {
         return { status: 'not_needed' };
     }
@@ -87,21 +90,30 @@ export async function ensureScenePlateForScene(sceneId, { ratio = '', onSubmitte
     try {
         const prompt = promptOf(sceneId);
         if (!prompt) return { status: 'not_needed' };
-        const ratioText = String(ratio || state.workflowRatio || '').trim() || '16:9';
-        // 鸟瞰参考图（location 级会话缓存，仅无桶图需要新建时才真正渲染上传）；
-        // 失败返回空串 → 不带字段 → 服务端降级纯 t2i
+        // 对面图画幅固定 16:9（场景库口径，2026-11-22 用户二次拍板，见文件头）。
+        // 桶按 ratio 分键：旧画幅图（如 9:16 竖图）在下次 16:9 建桶写回时
+        // 被 merge_bucket_plate 一并清掉，资产库不会一竖一横两条「对面」并存。
+        const ratioText = '16:9';
+        // opposite 平视 3D 与俯视鸟瞰独立 fail-open：任一为空不阻断另一图和 ensure。
+        const oppositeViewUrl = await ensureOppositeViewUrl(sceneId);
         const topViewUrl = await ensureTopViewUrl(sceneId);
         const ensureConfig = { ratio: ratioText };
+        if (oppositeViewUrl) ensureConfig.opposite_view_url = oppositeViewUrl;
         if (topViewUrl) ensureConfig.top_view_url = topViewUrl;
         const ensured = await ensureScenePlate(sceneId, ensureConfig);
         if (!ensured || typeof ensured !== 'object') return { status: 'failed' };
 
         if (ensured.status === 'not_needed') return { status: 'not_needed' };
 
+        // 本镜带绿标机位的鸟瞰（路线A，分镜生图注入图2位）：只在该镜真用对面图
+        // 时渲染（ready=已复用 / submitted=新建中），失败返回空串不阻断——后端
+        // 无鸟瞰时隔离指令去掉图号引用。写库在前（shot_top_view_image），随后
+        // saveScenePlateRecord 写 scene_plate，同镜串行写避免互相覆盖。
+        await ensureShotTopViewUrl(sceneId);
+
         if (ensured.status === 'ready') {
             await saveScenePlateRecord(sceneId, {
                 url: ensured.url,
-                bucket: ensured.bucket,
                 ratio: ensured.ratio || ratioText,
             });
             return { status: 'applied', url: ensured.url, reused: ensured.reused === true };
@@ -113,19 +125,23 @@ export async function ensureScenePlateForScene(sceneId, { ratio = '', onSubmitte
             try { onSubmitted(sceneId); } catch (_) { /* 提示回调不阻断 */ }
         }
 
-        // t2i 提交成功，轮询出图终态（服务端完成时自动落盘+写回 location）
+        // t2i 提交成功，轮询出图终态（服务端完成时自动落盘+写回 location）。
+        // 手性 FAIL 会重提交并返回新 project_id，必须跟过去，否则页面一直轮询旧任务。
         const deadline = Date.now() + SCENE_PLATE_POLL_TIMEOUT_MS;
+        let projectId = ensured.project_id;
         while (Date.now() < deadline) {
             await sleep(SCENE_PLATE_POLL_INTERVAL_MS);
             const status = await getScenePlateStatus(sceneId, {
-                projectId: ensured.project_id,
+                projectId,
                 ratio: ensured.ratio || ratioText,
-                bucket: ensured.bucket,
             });
+            if (status && status.status === 'submitted' && status.project_id) {
+                projectId = status.project_id;
+                continue;
+            }
             if (status && status.status === 'ready') {
                 await saveScenePlateRecord(sceneId, {
                     url: status.url,
-                    bucket: status.bucket,
                     ratio: status.ratio || ensured.ratio || ratioText,
                 });
                 return { status: 'applied', url: status.url };
@@ -144,7 +160,7 @@ export async function ensureScenePlateForScene(sceneId, { ratio = '', onSubmitte
 }
 
 /**
- * 生图前的静默 ensure 入口：逐镜串行（同场景同桶的后续镜直接命中复用，
+ * 生图前的静默 ensure 入口：逐镜串行（同场景同画幅的后续镜直接命中复用，
  * 不会重复提交 t2i）。单镜失败只计数汇总，不阻断生图提交。
  * options.onSubmitted：某镜首次提交 t2i 时的回调（单镜生图路径用来提示等待原因）。
  */
