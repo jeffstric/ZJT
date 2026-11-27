@@ -126,6 +126,93 @@ def try_map_url_to_local_file(url: str, config: Dict[str, Any], project_root: st
         return None
 
 
+# 视为"本站上传文件"的 URL 路径前缀（映射后落在项目根内这些目录下才做存在性校验）
+_LOCAL_UPLOAD_PREFIXES = ('upload/', 'files/')
+
+
+def resolve_upload_url_to_local_path(
+    url: str,
+    config: Dict[str, Any] = None,
+    project_root: str = None,
+    _depth: int = 0,
+) -> Optional[str]:
+    """把"指向本站上传目录"的图片 URL 映射为本地文件绝对路径（仅映射，不判断存在性）。
+
+    支持形态：
+    - 相对路径：/upload/xxx.png（LLM 工具参数、ai_tools.image_path 的常见形态）
+    - 代理路径：/api/proxy-image?url=<urlencoded 内层 URL>（前端结果卡片形态）
+    - 完整 URL 且域名与 server.host 配置匹配：http(s)://<host>/upload/xxx.png
+
+    无法映射（外链 CDN、非上传目录路径等）返回 None；映射结果经 realpath 约束在
+    project_root 内（防目录穿越），越界同样返回 None。
+    """
+    if not url or not isinstance(url, str):
+        return None
+    url = url.strip()
+    if not url:
+        return None
+
+    parsed = urlparse(url)
+
+    # 代理形态：解开内层 URL 再按同一规则映射（限 1 层，防循环）
+    if parsed.path == '/api/proxy-image' and _depth == 0:
+        inner = parse_qs(parsed.query).get('url', [None])[0]
+        if inner:
+            return resolve_upload_url_to_local_path(
+                unquote(inner), config=config, project_root=project_root, _depth=_depth + 1
+            )
+        return None
+
+    if parsed.scheme in ('http', 'https'):
+        # 完整 URL：仅当域名与 server.host 匹配才视为本站文件
+        server_host = (config or {}).get('server', {}).get('host', '')
+        if not server_host:
+            return None
+        if urlparse(server_host).netloc.lower() != parsed.netloc.lower():
+            return None
+        url_path = unquote(parsed.path)
+    elif not parsed.scheme and url.startswith('/'):
+        url_path = unquote(parsed.path)
+    else:
+        return None
+
+    rel_path = url_path.lstrip('/')
+    # 只校验声称是上传/文件目录的路径，其余（如 API 路由）不映射、维持现状行为
+    if not rel_path.startswith(_LOCAL_UPLOAD_PREFIXES):
+        return None
+
+    if project_root is None:
+        project_root = os.getcwd()
+    local_path = os.path.realpath(os.path.join(project_root, rel_path.replace('/', os.sep)))
+    root_real = os.path.realpath(project_root)
+    if not local_path.startswith(root_real + os.sep):
+        return None
+    return local_path
+
+
+async def find_missing_local_image_urls(
+    urls: List[str],
+    config: Dict[str, Any] = None,
+    project_root: str = None,
+) -> List[str]:
+    """返回"映射到本站本地文件、但文件不存在"的 URL 列表。
+
+    用于图生视频等提交入口的存在性预校验：LLM/前端可能传入幻觉路径
+    （如 /upload/asset_library/xxx.png），缺失文件会拖到驱动层上传图床时
+    才失败——任务白建、算力白扣、用户只看到"服务异常"。外链（非本站）
+    URL 不在此校验，驱动层自会下载并上报错误。
+    """
+    missing = []
+    for url in urls or []:
+        local_path = resolve_upload_url_to_local_path(url, config=config, project_root=project_root)
+        if not local_path:
+            continue
+        exists = await asyncio.to_thread(os.path.isfile, local_path)
+        if not exists:
+            missing.append(url)
+    return missing
+
+
 async def download_url_to_temp(url: str, app_dir: str = None) -> Optional[str]:
     """
     下载URL到临时文件（使用 files/tmp/pic/年月日/ 目录）

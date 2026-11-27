@@ -3464,7 +3464,21 @@ async def ai_app_run_image(
             for ref_img in reference_images:
                 saved_url = await asyncio.to_thread(_save_uploaded_image, ref_img)
                 ref_image_list.append(saved_url)
-        
+
+        # 提交前校验：声称是本站上传文件的图片 URL 必须真实存在。
+        # LLM/前端可能传入幻觉路径（如 /upload/asset_library/xxx.png），缺失文件
+        # 会拖到驱动层上传图床时才失败——任务白建、算力白扣，用户只看到"服务异常"。
+        # 在扣费/建任务之前 400 拒绝，把可纠正的错误直接还给调用方。
+        from utils.image_upload_utils import find_missing_local_image_urls
+        missing_image_urls = await find_missing_local_image_urls(
+            main_image_list + ref_image_list, get_config()
+        )
+        if missing_image_urls:
+            raise HTTPException(
+                status_code=400,
+                detail=f"图片不存在或已被删除，请重新上传或选择有效图片: {', '.join(missing_image_urls)}"
+            )
+
         # 纯音视频参考（无图片）：模型支持参考音视频时，自动改判为多参考模式放行
         # 后续 multi_reference 分支已对 supports_ref_audio_video=True 放行空参考图，
         # 驱动 MULTI_REFERENCE 分支会据此下发 reference_audio/reference_video。

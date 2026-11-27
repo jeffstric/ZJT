@@ -1,9 +1,15 @@
 # 营销助手「视频生成失败」反复输出 修复方案
 
-> 状态：**待实施**（根因已定位，方案已定，代码尚未改动）
-> 关联文件：`web/marketing_agent.html`、`server.py`
+> 状态：**已实施**（2026-11-26，随会话 ae0435d2 事故一并修复）
+> 关联文件：`web/js/marketing_agent.js`（前端代码已从 `web/marketing_agent.html` 迁出）、`api/script_writer.py`、`model/chat_messages.py`
 > 创建日期：2026-06-19
-> 行号基准：当前 `develop_427` 分支（已含「会话隔离 / 轮询守卫」修复）；实施时以函数名 + 逻辑定位为准，行号仅作辅助。
+> 实施说明：按本方案落地 `terminalGenerationKeys` 终态幂等（声明/重置/终态分支查重/提交与恢复入口守卫，
+> 见 `tests/js/test_marketing_agent_terminal_result_idempotency.js`）；跨刷新场景由服务端判重兜底——
+> `replace-pending-task` 在 `has_generated_result` 之外新增 `has_replaced_pending_task`（凭 pending 行
+> 幂等键识别失败终态已写入，见 `tests/api/test_script_writer_replace_pending_dedupe.py`）。
+> 方案中的「(C) clearAllTaskIntervals 重置」等条目均已实施；行号以当前 `web/js/marketing_agent.js` 为准。
+> 同事故另修复源头问题：`POST /api/ai-app-run-image` 提交前校验本站图片 URL 存在性
+> （`utils/image_upload_utils.find_missing_local_image_urls`），幻觉路径直接 400，不再建任务扣费。
 
 ---
 

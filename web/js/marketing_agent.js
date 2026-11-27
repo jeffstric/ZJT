@@ -136,6 +136,11 @@
             const TASK_ERROR_BACKOFF_INTERVAL = 30000;
             const taskErrorCounts = new Map();
             const activeGenerationPollKeys = new Set();
+            // 已处理过终态（成功/失败）的生成任务 pollKey：防止恢复路径（切换会话/
+            // 刷新/流式 chunk）把已终结任务重新拉起轮询、重复写入终态消息。
+            // 仅存活于页面内存，跨刷新的重复追加由后端 replace-pending-task 的
+            // duplicate 判重兜底（见 api/script_writer.py replace_pending_task）
+            const terminalGenerationKeys = new Set();
             const directGenerationTasks = new Map();
 
             function generateMsgUid() {
@@ -158,6 +163,7 @@
                 activeIntervals.clear();
                 taskErrorCounts.clear();
                 activeGenerationPollKeys.clear();
+                terminalGenerationKeys.clear();
                 directGenerationTasks.clear();
             }
 
@@ -3606,6 +3612,9 @@
                         if (task.type === 'video') videoResults.value = resultRows;
 
                         if (allSuccess) {
+                            // 幂等：同一任务终态只处理一次（并发轮询只放行首个）
+                            if (terminalGenerationKeys.has(task.pollKey)) return;
+                            terminalGenerationKeys.add(task.pollKey);
                             if (task.type === 'image') imageStatus.value = 'SUCCESS';
                             if (task.type === 'video') videoStatus.value = 'SUCCESS';
                             clearDirectGenerationTask(task);
@@ -3617,6 +3626,9 @@
                             }
                             await persistDirectGenerationResult(task, finalContent);
                         } else if (anyFailed && !anyRunning) {
+                            // 幂等：同一任务终态只处理一次（并发轮询只放行首个）
+                            if (terminalGenerationKeys.has(task.pollKey)) return;
+                            terminalGenerationKeys.add(task.pollKey);
                             if (task.type === 'image') imageStatus.value = 'FAILED';
                             if (task.type === 'video') videoStatus.value = 'FAILED';
                             clearDirectGenerationTask(task);
@@ -3748,6 +3760,8 @@
                 const pollSessionId = explicitSessionId || currentSessionId.value;
                 if (hasGeneratedImageResult(project_ids)) return;
                 const pollKey = getGenerationPollKey('image', project_ids, pollSessionId);
+                // 已终结（成功/失败）的任务不再重启轮询，防止恢复路径重复追加终态消息
+                if (terminalGenerationKeys.has(pollKey)) return;
                 if (activeGenerationPollKeys.has(pollKey)) return;
                 activeGenerationPollKeys.add(pollKey);
 
@@ -3805,6 +3819,9 @@
                             const imageUrls = collectGenerationUrlsByType(tasks, 'image');
 
                             if (allDone) {
+                                // 幂等：同一任务终态只处理一次（并发 checkStatus / 重复轮询实例只放行首个）
+                                if (terminalGenerationKeys.has(pollKey)) return;
+                                terminalGenerationKeys.add(pollKey);
                                 shouldContinuePolling = false;
                                 if (interval) trackedClearInterval(interval);
                                 activeGenerationPollKeys.delete(pollKey);
@@ -3882,6 +3899,8 @@
                 const pollSessionId = explicitSessionId || currentSessionId.value;
                 if (hasGeneratedVideoResult(project_ids)) return;
                 const pollKey = getGenerationPollKey('video', project_ids, pollSessionId);
+                // 已终结（成功/失败）的任务不再重启轮询，防止恢复路径重复追加终态消息
+                if (terminalGenerationKeys.has(pollKey)) return;
                 if (activeGenerationPollKeys.has(pollKey)) return;
                 activeGenerationPollKeys.add(pollKey);
 
@@ -3937,6 +3956,9 @@
                             const videoUrls = collectGenerationUrlsByType(tasks, 'video');
 
                             if (allDone) {
+                                // 幂等：同一任务终态只处理一次（并发 checkStatus / 重复轮询实例只放行首个）
+                                if (terminalGenerationKeys.has(pollKey)) return;
+                                terminalGenerationKeys.add(pollKey);
                                 shouldContinuePolling = false;
                                 if (interval) trackedClearInterval(interval);
                                 activeGenerationPollKeys.delete(pollKey);
@@ -5487,6 +5509,9 @@
                         const res = await axios.get(`/api/get-status/${msg._projectIds.join(',')}`);
 
                         if (res.data.tasks && res.data.tasks.every(isGenerationTerminal)) {
+                            // 幂等：该任务终态已处理过则跳过（防止刷新/切换会话重复写入终态消息）
+                            if (terminalGenerationKeys.has(pollKey)) continue;
+                            terminalGenerationKeys.add(pollKey);
                             // 任务已完成：替换为结果
                             const content = buildResultContent(msg._taskType, res.data.tasks);
                             msg.role = 'ai';
