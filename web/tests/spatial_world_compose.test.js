@@ -287,3 +287,46 @@ describe('mixed legacy/composed previews (形态边界防御)', () => {
         }
     });
 });
+
+describe('same-name actor replacement (storyboard18 scene830)', () => {
+    it('段首再次 makeActor 只替换旧实例，后续重放不残留两个李卫国', () => {
+        const restoreCanvas = installCanvas();
+        try {
+            const THREE = fakeThree();
+            const shot = (title, code, isSegmentStart = false) => ({
+                title,
+                three_scene: {
+                    kind: 'three_code',
+                    world_code: WORLD_CODE,
+                    location_id: 11,
+                    is_segment_start: isSegmentStart,
+                    code,
+                },
+            });
+            const previews = [
+                shot('分镜1', "makeActor('李卫国', 1.1, -1.2, {facing: 0, pose: 1});\nsetCamera(0, 1.6, 4, 0, 1, 0, 45);", true),
+                shot('分镜2', "moveActor('李卫国', 1.3, 1.5, {facing: 90, pose: 1});\nsetCamera(0, 1.6, 4, 0, 1, 0, 45);"),
+                shot('分镜3', "moveActor('李卫国', 1.3, 1.5, {facing: 90, pose: 1});\nsetCamera(0, 1.6, 4, 0, 1, 0, 45);"),
+                // 原始段首的 startScene 已被发布分解剥离，同 location 链继续重放。
+                shot('分镜4', "makeActor('李卫国', 1.5, -1.0, {facing: 0, pose: 1});\nmakeActor('王小胖', 0, -3.6, {facing: 0, pose: 1});\nsetCamera(2.9, 1.65, -2, 0.2, 1.15, -3.6, 45);"),
+                shot('分镜5', "moveActor('李卫国', 1.5, -1.0, {facing: 180, pose: 1});\nsetCamera(1.99, 1.55, -2.59, 1.5, 1.5, -1, 40);"),
+            ];
+
+            const { ctx } = replayToIndex(THREE, previews, 4);
+            const renderedActors = ctx.root.children.filter(
+                (child) => child.userData && child.userData.actorColor != null,
+            );
+
+            expect(Object.keys(ctx.actors).sort()).toEqual(['李卫国', '王小胖'].sort());
+            expect(renderedActors).toHaveLength(2);  // 李卫国 + 王小胖；旧蓝色李卫国已移除
+            expect(ctx.actors['李卫国'].position.x).toBe(1.5);
+            expect(ctx.actors['李卫国'].position.z).toBe(-1.0);
+            expect(ctx.actors['王小胖'].position.z).toBe(-3.6);
+            expect(ctx.replayWarnings).toContain(
+                'makeActor("李卫国")：同名角色已存在，已替换旧实例',
+            );
+        } finally {
+            restoreCanvas();
+        }
+    });
+});

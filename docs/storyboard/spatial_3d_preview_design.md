@@ -25,7 +25,7 @@ token）。**该决策已被用户否决并反转**：空间表达必须直接�
    窗、柱，以及这一镜能看见的灯列或南瓜列。每一盏灯、每一个南瓜各自一个
    `makeProp` id。只写体块，不贴图。然后是角色站位（makeActor）和机位
    （setCamera）。用户打开 3D 空间生成时，拆分会附上剧本里点到名字的场景参考图
-   （最多两张）。图只用来判断这些大块在哪一侧，不抄照片机位，也不当贴图。
+   （最多两张）。附图说明对任何场景通用，具体家具与陈设一切以照片为准、文案不写死场景特有清单：照片里的大块按相对位置摆——画面左/右/深处对应视线左/右/远端，大件分段、不与墙合成一体；长条家具长轴写 makeStage 的「深」、短轴写「宽」。门的位置以照片为准：照片里看得到门/门框在哪面墙（含贴画面边缘的近处门）就写在哪面墙，照片看不到门时才默认放镜头这一端（近墙两段加门楣，中间留门洞），露天无墙场景不硬造门，不要把入口那一端整面省掉。叙事机位不抄照片机位，照片也不当贴图。
 2. **每个分镜必须确定镜头位置**：每镜必须调用 `setCamera(...)`。
 3. **空间关系保持的下一个分镜必须基于前一个分镜增量调整**（如人物运动
    `moveActor`），禁止重建场景；场景切换（硬切）才以 `startScene(...)` 重建
@@ -63,9 +63,16 @@ LLM 在效果模式拆分时为每个 shot 输出。执行环境（沙箱）注�
 
 - `THREE_SCENE_CODE_REQUIREMENTS`：效果模式分段 prompt 硬约束块（规则 +
   正例），v2/v3 链路共用，随 `segment_context_block` 注入。
-- v3 增量链：`_build_incremental_spatial_prompt` 注入上一镜
-  `three_scene_code`（来自 spatial handoff），要求继承段首镜基于它增量调整。
+- 上一镜 `three_scene_code`（来自 spatial handoff）与「场景权威 3D 布景世界」小节
+  （重拆场景才有）都注入 three.js 代码条款块内，顺序为 条款 → 上一镜代码 → 世界
+  小节 → 道具锁；要求继承段首镜基于上一镜增量调整、不写 `startScene`。v2/v3 共用
+  这一处（2026-11-24 去重：此前 `_build_incremental_spatial_prompt` 末尾还有一份
+  重复的世界小节与上一镜代码；该函数现在只声明二维空间意图）。
 - v2 链路：handoff JSON 序列化文本中自然携带上游末镜代码。
+- 效果模式且开 3D 时，JSON 输出示例的两个示例镜头各补一行 `three_scene_code`
+  （`_inject_three_code_example`，首镜 startScene、后续镜增量，都以 setCamera 收尾）；
+  非 3D 调用不做替换，示例逐字节不变。system prompt（script-parser SKILL.md）本身
+  不提该字段，示例是模型判断「必须输出哪些字段」的依据之一。
 - 道具外形不靠把历史 `build` 源码反复塞进 prompt。效果模式且「生成 3D 导演台」开启时，`_build_segment_context` 按已完成段的顺序登记每件道具的唯一 id，prompt 只追加「id + 显示名」（`locked_prop_entries`）。网格源码留在 `locked_prop_builds`，供 `script_split_engine._lock_prop_builds` 在实体 ID 改写之后、取景守卫之前写回：同一 id 的后续镜改成 `moveProp`，换场 `startScene` 则填回第一次的 `build`。模型没写 id 时补 `p3d_N`，并避开本镜已经写出的 id。同一镜里如果先 `makeProp` 再用中文名 `moveProp`，会改成刚才那个 id。同名且不止一件时不按名字猜测；换场时同一个旧名字只接回一次，多出来的同名道具另给新 id。导演台关闭时不登记、不改写。
 
 ### 2.3 透传链路
@@ -124,6 +131,14 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
 必须自建序列由依赖类型决定（`strategy.materialize_segment_result`：继承段且
 上游末镜带代码 → 增量；否则 → 必须 startScene）。error 诊断进入
 `_spatial_diagnostics`，`validate_materialized_segment` 收集后触发质检重拆。
+
+是否真的重拆取决于拆分任务的质检配置：`enable_qc=false`（默认）时
+`qc_max_rounds` 被强制为 1，error **首次失败即被强制采用、不重拆**
+（2026-11-24 故事板 18 分镜 6/7/8 的 3 条 `three_code_missing` 即走此路径）。
+此类 error 落库后，对应分镜在 3D 预览里退回旧版 `spatial_layout` 示意图且不叠加
+场景世界。诊断日志与放行规则见
+[剧本拆分质检](storyboard_script_split_qc.md)的「开关语义」「质检耗尽」
+「three_scene_code 缺失诊断」。
 
 ## 4. API
 
@@ -192,6 +207,10 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   同时认代码与存量 spatial_layout）。
 - LLM 偶发引用未创建实体（如 moveProp 引用没有 makeProp 过的道具），重放
   按契约报错收集（预览诊断/导演台 console.warn），不中断后续镜头。
+- 效果模式开了 3D 拆分的故事板里，个别分镜可能因拆分漏写而没有
+  `three_scene_code`（校验报 `three_code_missing` 后仍被强制采用发布，见
+  [剧本拆分质检](storyboard_script_split_qc.md)「质检耗尽」）。这类镜仍走存量
+  JSON 渲染路径、生图不带 3D 参考；界面上的明确标识见 §19。
 
 ### 8.1 遗留清单（2026-11-19 汇总）
 
@@ -373,6 +392,56 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 
 ### 11.4 挂点
 
+> **2026-11-21 取景下限不变量与「0 人可见」救援（scene_3d_world_binding_
+> design.md P0-B/P1-D/P1-E）**：
+> - **新口径纯函数** `three_framing.visible_actor_count(camera, positions,
+>   aspect)`：每角色躯干代表点 `(x, 1.1, z)` 单点、无余量（tan=tan(fov/2)、
+>   tan_h=tan×aspect）、近深复用 `FRAMING_MIN_DEPTH`——与前端
+>   `cameraSeesActors`（spatial_camera_edit.js:211）同公式，两侧同步义务同
+>   `_frustum_tans` 镜像惯例。与「完整入画」（band 四角 + 1.12 余量）是两个
+>   口径，只服务不变量与诊断，不改 band 修复几何。
+> - **救援语义**（既有拍板全部不动）：OTS 整镜跳过分支与「全员贴机位」
+>   分支前先探可见数——≥1 维持现状；==0 进救援：贴肩者（<0.8m）从 band
+>   名单剔除，剩余（或全员）走 aimed+后退，**景别上限 SHOT_TYPE_MAX_DIST
+>   触顶后不停止**，继续放宽后退直到躯干可见或 `FRAMING_MAX_EYE_DIST`(28m)；
+>   退满仍 0 → target 对准最近角色重探一轮；仍 0 → error 诊断。
+>   取舍记录：宁破坏贴肩构图不出空景（`test_ots_all_foreground_fail_open`
+>   预期已翻转为 changed=True）；部分覆盖保留、OTS 豁免（躯干可见时）、
+>   screen_side 0.35m 口径、「非空则复用」全部不变；真实成片景别走
+>   shot_type 文字提示词、不消费 setCamera，放宽后退不影响成片。
+> - **发布整链终检**：`step_publish` 在分解显式执行后、落库前对 final_result
+>   （真实落库链）全链重放 `repair_code_sequence + repair_framing_sequence`
+>   （幂等、零 LLM）——预览/守卫当年验证的链与发布落库链（裁镜后）在此
+>   对齐。
+> - **诊断码清单**（随分解/发布经 `prompt_json['location_diagnostics']` 落库
+>   + logger.info，预览诊断面板自动可达）：
+>   | 码 | 级别 | 含义 |
+>   | --- | --- | --- |
+>   | `framing_visibility_relaxed` | warning | 景别上限触顶后画面内无角色，放宽后退保证主体可见（2026-11-25 起到墙时带「(已到墙体)」） |
+>   | `framing_rescue_retargeted` | warning | 2026-11-25 新增：场景范围内无法同框，机位改为只拍离原焦点最近的一名角色，其余在画外 |
+>   | `framing_visibility_rescued` | warning | 2026-11-25 新增：只把焦点对准角色质心就有人完整入画，机位未后退 |
+>   | `framing_no_actor_in_frame` | error | 救援到墙/退满仍无任何必须入画角色完整入画（文案点明是否被墙体挡住） |
+>   | `location_stage_conflict` | error | world 已存在而段首镜仍写 makeStage（LLM 违约重摆布景，剥离照旧） |
+>   | `location_actor_out_of_bounds` | warning | 站位超出 world_bounds 内缩 0.2m |
+>   | `location_camera_outside_world` | warning | 机位 eye 超出地面 bounds 外扩 0.5m（穿墙机位）。**注意**：该诊断在发布终检之前算，终检改过的机位不重算（2026-11-25 未改，见 scene_3d_world_binding_design.md §2.2.1 末） |
+>   | `prop_build_reinstated` | info | 被裁镜丢失的 makeProp 定义已从段检查点回收注入 |
+>   | `collision_actor_in_stage` | warning | 站立角色嵌 makeStage 家具体块（§12.6 体块碰撞，2026-11-21） |
+>   加既有 `location_world_created` / `location_world_reused(_drift)` /
+>   `location_anchor_from_photo` / `entrance_missing` 等。
+>
+> **2026-11-25 后退限位与入画口径统一（真机故事板18 分镜4/5 机位被推出房间，
+> 详见 scene_3d_world_binding_design.md §2.2.1）**：
+> - **后退不出房间**：主路径拉远与救援共用 `retreat_limit_dist`——沿视线水平
+>   反方向后退，射线遇到挡视线的布景体块（墙/高柜，按竖直区间与视线高度带
+>   是否相交判）即停在其内侧 0.1m；限位不低于起始距离（模型原本写在墙外的
+>   机位只许停、不往前挪）。体块由 `item['stage_blocks']` 提供：拆分侧
+>   `_attach_stage_blocks_to_items`，预览侧 `_repair_preview_framing_chain` 自
+>   本次起传入段头 world 的体块（两侧诊断同口径）；拿不到体块 = 不限制。
+> - **一把尺子** `covered_actor_count`（band 完整入画的角色数）：主路径
+>   「部分覆盖保留」与救援停止条件同读；进救援的条件 = 躯干可见数为 0
+>   **且** 完整入画数为 0（紧特写只拍到头肩不再被拉远）。过远推进每一步
+>   都必须仍全员完整入画（真实画框口径），否则停。守卫对同一输入幂等。
+
 | 挂点 | 位置 | 画幅来源 | 说明 |
 | --- | --- | --- | --- |
 | 拆分落库（唯一改写机位） | `script_split_engine._repair_three_scene_framing`（实体 ID 改写、道具 id 锁定之后） | `workflow_ratio`（generate-from-script 注入 request_config → `_build_segment_context.three_code_aspect`；直连拆分缺省按 9:16 保守） | 落库前 `repair_framing_sequence` 改写 `setCamera`。坏机位在用户看到 3D 之前修好。跨段继承首镜用 `previous_three_scene_code` 播种 |
@@ -416,7 +485,7 @@ LLM 直出的 `three_scene_code` 会把两个角色站位写到几乎重合（st
 | 人-人碰撞阈值 | 中心距 < 0.65m | 人偶半宽 0.35m×2=0.70，留 5cm 紧贴余量 |
 | 推开目标 | 0.70m | 肩并肩不穿模 |
 | 人-道具嵌身提示 | < 0.12m | 按道具中心距。缺省外形是半径 0.16m 球，rod/box 不改变这条距离判断 |
-| 体块（makeStage） | 不参与 | 容器语义（车内/楼梯站位必然嵌在体块里），几何判定必误伤 |
+| 体块（makeStage） | **站立角色参与**（2026-11-21 演进，见 §12.6；坐姿豁免 + y 区间预筛 + 贴地薄块豁免） | 原拍板「不参与」（容器语义）由用户指令「避免物体出现碰撞」更新，案例=故事板16 分镜1 站立进长凳 |
 
 **人-道具不做自动修复**：手持/拿起是合法贴身语义（真实素材魔杖@哈利
 0.16m 就是「手捏魔杖」），与穿模在坐标上不可分，只出 warning 提示
@@ -436,9 +505,15 @@ LLM 直出的 `three_scene_code` 会把两个角色站位写到几乎重合（st
    `collision_unresolved` 提示人工处理；
 5. 修复位置写回链状态：同镜取景按修复后站位校验，后续镜继承修复结果
    （不重复修复）；诊断 `collision_actors_repaired` 汇总各对间距变化。
+6. 2026-11-21 增补：体块守卫（站立角色嵌家具）在**人-人修复之前**先跑
+   （家具是物理落位前提），人-人推开后**再重查一轮体块**（推开方向可能
+   把站立角色压回家具），返回值合并顺序=执行顺序（同人以最后一次触碰
+   为准，防止链状态 update 把正确位置覆写回旧值）。
 
 诊断 code：`collision_actors_repaired` / `collision_prop_embedded` /
-`collision_unresolved`（均 warning，前端诊断列表通用渲染，无前端改动）。
+`collision_prop_relocated` / `collision_unresolved` /
+`collision_actor_in_stage`（§12.6 新增，均 warning，前端诊断列表通用
+渲染，无前端改动）。
 
 ### 12.4 提示词配套
 
@@ -452,6 +527,11 @@ LLM 直出的 `three_scene_code` 会把两个角色站位写到几乎重合（st
 第 10 条是镜头语言：机位 = 景别 × 垂直角度 × 水平环位。环位相对脸，
 0° 在脸的正前方，45° 前侧 3/4 适合讲情节，180° 背位能看见后脑。
 预览不扫描这些词，机位以模型写的 `setCamera` 为准。正例里的 `setCamera` 都落在脸的前方。
+2026-11-21 第 8 条**追加**（不改既有文案）：站立角色不穿家具——pose 为 1
+或未写（默认站立）的角色站位禁止落在任何 makeStage 家具体块范围内
+（长凳/椅/柜/桌等），与体块边缘至少留人偶半宽 0.35 米；只有坐/蹲（pose<1）
+才允许把站位写进坐具（凳/椅/沙发/床）范围；写进家具会被守卫自动挪出并
+产生返工。
 
 ### 12.5 测试与验证
 
@@ -464,8 +544,105 @@ LLM 直出的 `three_scene_code` 会把两个角色站位写到几乎重合（st
   （首现修复，分镜9~14 链继承不再报）、分镜15/16 哈利~德拉科 0.64m→0.71m；
   魔杖@哈利 0.16m 全程未误伤；取景守卫 18/19 镜修复不受影响；修复仅体现
   在接口响应，DB 逐字节无写。UI 弹窗角标「提示 3」、画中画人偶明显分开。
+- `tests/services/test_storyboard_spatial_collision.py`：解析（含 color
+  十六进制不污染、fail-open）、改写（末次调用、facing 保留、setCamera
+  不受影响、归一化名匹配）、推开策略（单方/对半/连锁/无解保底）、手持
+  道具不误伤、道具提示链内去重、startScene 重置、与取景守卫串接顺序、
+  seed 播种、体块碰撞（§12.6：本案回归夹具/坐姿豁免/y 区间豁免/地面
+  豁免/连锁推出/无解保底/写回形态/预览只诊断/零回归门）。31/31 通过
+  （含原 22 用例无回归）。
+- 真实数据（storyboard 4，19 镜 9:16）：分镜8 潘西~德拉科 0.10m→0.71m
+  （首现修复，分镜9~14 链继承不再报）、分镜15/16 哈利~德拉科 0.64m→0.71m；
+  魔杖@哈利 0.16m 全程未误伤；取景守卫 18/19 镜修复不受影响；修复仅体现
+  在接口响应，DB 逐字节无写。UI 弹窗角标「提示 3」、画中画人偶明显分开。
 - 已知边界：人-道具手持语义不可判（守卫不自动修）；站位无解挤在 <1.3m
-  间隙时保留部分推开并提示人工调整；体块容器语义不做碰撞。
+  间隙时保留部分推开并提示人工调整；体块碰撞见 §12.6（坐姿豁免是
+  宁漏勿误伤的硬边界，楼梯/车内容器语义靠 y 区间与贴地豁免放行，
+  仍误伤时按真机实测微调豁免线）。
+
+### 12.6 体块碰撞演进（2026-11-21，站立角色不穿家具）
+
+**拍板更新**：原「体块（makeStage）不参与碰撞」（容器语义：车内/楼梯
+站位必然嵌在体块里）由用户指令「避免物体出现碰撞」更新为**站立角色 vs
+体块参与碰撞**。实锤案例：故事板16（world 3 第1集）scene 800 分镜1，
+`makeActor('李卫国', 0.4, -0.5, {pose: 1})` 站位中心落在长凳
+`makeStage('长凳', 0.6, 2.6, 0.4, 0.4, {h: 0.45})` 盒内（x∈[-0.1,0.7]、
+z∈[-0.9,1.7]），1.75m 站立人偶下半身插进 0.45m 凳体——「脚在椅子里」。
+**关键对照**：分镜2/3 `moveActor('李卫国', 0.4, 0.3, {pose: 0.55})` 坐
+同一条长凳是合法语义（坐着换衣服），任何「一刀切禁止站位进体块」的
+口径都会把坐姿镜改坏——这是本演进的最高设计约束。
+
+**判定口径**（按序短路，全部 fail-open；`three_collision.py` 模块内
+常量）：
+
+1. **坐姿豁免（硬边界）**：pose < 1（坐/蹲）豁免全部体块 XZ 判定——
+   「坐在上面」与「嵌进去」在只有 XZ 盒的几何里不可分，第一期宁漏勿
+   误伤。站立判定 = pose ≥ 1 **或链上无 pose 记录**（未写按站立渲染，
+   与前端沙箱 makeActor 缺省同口径；姿态链经 `apply_actor_pose_events`
+   增量维护，`repair_code_sequence` 逐镜重放，moveActor 不带 pose 沿用）。
+2. **y 区间预筛**：体块 y 区间 `[y, y+h]` 与人偶区间 `[0, 1.75×pose]`
+   不相交 → 豁免。顶灯（y 2.78）、窗（y 1.75 起）、门楣（y 2.5）自动
+   豁免，不需要名字黑名单。
+3. **贴地薄块豁免**：`h ≤ 0.15 且 y ≤ 0.15`（`STAGE_GROUND_MAX_H/Y`）
+   ——地面（本案 h=0.06、4.2×6 全屋）是承载面不是碰撞物；豁免线取
+   0.15 覆盖本案地面 0.06 与常见地台 0.1~0.15，太高会把矮垫/地垫当
+   碰撞物，可按真机实测微调。
+4. **站立判定**：站位**中心点**落在体块 XZ 盒内 → 碰撞。中心嵌入=
+   明显穿模，边缘接触=贴靠合法（不用半宽外扩，避免误伤贴靠构图）。
+5. **推出修复**：沿「体块中心→站位点」方向推到体外缘 + 人偶半宽余量
+   （0.35 = `ACTOR_HALF_WIDTH`）；该方向落进另一体块时改选位移最小的
+   可行边（四边轴向候选，落点不嵌任何其他可碰撞体块）；全部受阻
+   fail-open 保留主方向，重查迭代 ≤ `COLLISION_MAX_ITERS`，耗尽仍嵌出
+   `collision_unresolved`。facing/pose 选项原样保留；房间 bounds 不在
+   守卫输入内，「出房间」不判（由 `location_actor_out_of_bounds` 等
+   世界一致性诊断兜底）。站位修复后**机位不重摆**：取景守卫
+   `repair_framing_sequence` 在碰撞守卫之后跑，既有顺序天然兜底。
+
+**体块解析（C-1）**：`three_code.parse_stage_blocks(code)` 公开函数，
+返回每块 `{name, min_x, max_x, min_z, max_z, h, y, w, d}`（名字被
+`_args_after_name` 剥掉，此处保留）。h/y 一律**按 options key 读**
+（`_stage_option_number`）：LLM 可能换序 `{y: 1.75, h: 0.9}`，旧实现按
+`NUM_RE` 位置抓 nums[4]/nums[5] 会把 y 当 h，且 `color 0x9aa0a5` 的
+杂散数字同污染——按 key 读一并规避（字符串字面量先清空防键名出现在
+串值里）。options 缺失回退位置参数（旧契约兼容）。
+`_stage_geometry_from_world` 改为委托它（消费方 world_bounds /
+audit_entrance / 墙状块判定自动受益于换序修复）。
+
+**数据流（C-3，挂点顺序重要）**：
+
+| 挂点 | 体块来源 | 说明 |
+| --- | --- | --- |
+| 发布终检（必做保底） | `step_publish` 分解后每镜 `db_location_id` 已知 → `_load_stage_blocks_by_location`（to_thread 查各 location 的 `three_scene_code` 解析成 `{location_id: [blocks]}` 纯数据）→ `segment_context['location_blocks']` → `_repair_three_scene_framing` 逐镜命中 | 作用于真实落库链（与 P1-C 同挂点），修复写回 final_result 后入库 |
+| 段生成守卫（尽力做） | `_attach_stage_blocks_to_items`：链上代码自带 makeStage（首拆段首镜布景，startScene 重置链累积）+ `segment_context['location_worlds']`（重拆场景 P0-A 注入，按镜 location 名对应） | 拿不到传空（fail-open）；发布路径未命中（未资产化场景）同样回落链源 |
+| 预览诊断（C-5） | 段头 `world_code`（预览分段 = startScene ∪ location 变更，一段一世界）`parse_stage_blocks` | **只诊断不改坐标**（`stage_diagnose_only=True`）：守卫写回挂点唯一（拆分落库前/发布终检），落库代码是生图构图指令与 3D 所见的唯一真源；legacy 段（无 world_code）跳过 |
+| 导演台转换 | 不传体块（缺省空） | 行为与既有版本一致 |
+
+**签名兼容（C-2，最大回归风险面）**：`repair_collision_step` /
+`repair_code_sequence` 新增关键字参数 `stage_blocks=()` /
+`pose_state=None` / `stage_diagnose_only=False`（缺省全部关闭体块守卫，
+既有行为逐字节一致——含人-人推开语义、道具嵌身提示、道具重合偏移）。
+导演台转换等未传体块的调用点零影响。
+
+**诊断**：`collision_actor_in_stage`（warning，含角色名/体块名/前后
+坐标；预览口径消息为「重拆/发布时守卫会自动挪出」）经既有
+`prompt_json['location_diagnostics']` 通道落库 + logger.info，预览诊断
+面板自动可达；体块残余未解复用 `collision_unresolved`。
+
+**测试**（`tests/services/test_storyboard_spatial_collision.py` +9、
+`tests/services/test_script_split_world_binding.py` +2）：本案回归夹具
+（推出到长凳盒外 0.35、facing/pose 保留、诊断出现）、坐姿豁免（同坐标
+零改写零诊断）、y 区间豁免（顶灯/门楣盒心）、地面豁免（全屋地面中心）、
+连锁推出（柜阵 fail-open 主方向→重查二次推出）、无解保底（5×5 柱阵
+迭代耗尽 unresolved）、写回形态（本镜改写调用 / seed 带入 setCamera 前
+插入增量行）、预览只诊断（代码与链状态零改动）、零回归门（缺省空对
+本案夹具不触发）、发布终检面（12 镜夹具 mock LocationModel，站立嵌
+家具镜修复、坐姿镜不变、镜级幂等）。
+
+**遗留与已知边界**：楼梯/车内等容器体块在 y 区间与贴地豁免下仍可能
+误伤（单一实心大楼梯块 h>0.15），出现时优先微调豁免线或按体块名加
+坐具词扩展豁免（第一期未做名字黑名单，见下）；坐具词（凳|椅|沙发|床）
+增强豁免（坐姿仅豁免坐具、非坐具仍判）暂不实施——需先核实坐姿镜在
+非坐具体块上的真实分布，避免第二期误伤。
 
 ## 13. 3D 空间 → 分镜生图：机位截图构图参考（2026-11-03）
 
@@ -540,17 +717,23 @@ LLM 直出的 `three_scene_code` 会把两个角色站位写到几乎重合（st
 照片的空间方位会误导生图模型（真机案例：分镜13/14 与照片朝向差约 180°，成图朝向错乱；
 image_edit 模式下照片像素构图锚定不可撼动，连顶视平面图和画面内勿画清单都拦不住）。
 
-方案：按朝向分 6 桶（60°/桶，桶 0 以 `location.reference_yaw` 为中心）。**v2 口径
-（2026-11-19 第三轮）**：|Δyaw| < 90° 走 13.4 原行为（同向偏角的照片误导可接受）；
-≥90° 的镜，参考图里的场景项替换为空场景图。**每场景 (location × 画幅) 只保留一张
-桶图**——已有任意桶图直接复用（优先桶3/180° 对面视角），绝不新建（纯生成无共同
-视觉锚，多张必然互相矛盾）；首张按触发镜机位生成（方位清单程序化 + 材质描述文本
-缓存），并带前端渲染的 **3D 俯视鸟瞰图**作 image_edit 参考图锚定空间结构（无鸟瞰
-或失败降级纯 t2i；场景照片仍绝不进链路）。机位截图（图1）与文字构图指令不变——
-「人物站位与朝向以 3D 空间构图为基准，场景图只提供材质与结构」的分工在桶图下依然成立。
+方案（2026-11-21）：|Δyaw| < 90° 走 13.4 原行为（同向偏角的照片误导可接受）；
+≥90° 的镜，参考图里的场景项替换为这一张对面空场景图。**每场景 (location × 画幅)
+只保留一张**，标签「对面」，已有则复用，绝不另建（纯生成无共同视觉锚，多张必然
+互相矛盾）。60° 六格只是 v1 的起名方式，不再参与判定或库存。生成机位用布景世界的
+opposite 锚点（没有锚点才回退触发镜），方位清单程序化，材质描述文本缓存，并带
+前端渲染的 **opposite 平视 3D 截图**作构图真源、**3D 俯视鸟瞰图**辅助墙门窗布局、
+默认照片只锚定材质（无 3D 或失败单项降级；只有照片时纯 t2i）。
+`ensureOppositeViewUrl` 只返回上传 URL，**不写**本镜
+`prompt_json.spatial_reference_image`，避免把 opposite 机位误记为本镜机位。
+机位截图与文字构图指令不变——「人物站位与朝向以 3D 空间构图为基准，场景图只提供
+材质与结构」的分工不变。坐标约定见
+[world_chirality_convention.md](./world_chirality_convention.md)。
 
 细节（数据契约、prompt 模板、API、测试、v1 真机记录与 v2 决策）见
 [scene_plate_angle_cache.md](./scene_plate_angle_cache.md) §0 实施记录（当前口径 §0.6）。
+偏角的取值范围和俯视读图见同文档 §0.9，图文件
+[`yaw-delta.png`](./yaw-delta.png)。
 
 ### 13.6 quality 批双路出图：当日补丁与根治（2026-11-19）
 
@@ -574,6 +757,51 @@ image_edit 模式下照片像素构图锚定不可撼动，连顶视平面图和
 默认路径触发（A 仅随回滚开关保留，B 整体移除）。整批无 3D 的故事板保持宫格 + 降级链。
 见 [quality_first_frame_3d_single_direct_plan.md](./quality_first_frame_3d_single_direct_plan.md)（含实施记录）。
 
+### 13.7 对面图镜机位归属通道：鸟瞰 shot 绿标 + 机位隔离指令 + VL 自检（2026-11-22）
+
+13.5 的对面图机制遗留问题：远档全景镜（人物占幅小、无锚定力）成图机位被对面图
+带偏（真机 storyboard16 分镜6/1291 实锤：真机位紧邻洗手台、方镜在身后，成图却
+把对面图元素全景搬进画面）。用户拍板路线A（不新增每镜专属空场景图、选图逻辑
+不动），三件套实施（细节与数据契约见
+[scene_plate_angle_cache.md](./scene_plate_angle_cache.md) §0.11）：
+
+1. **鸟瞰 shot 绿标**（`three_topview_capture.js`）：`buildAnchorMarkers` 支持第三
+   shot 标（绿 0x22c55e，与蓝 default/红 opposite 同款地面圆片+朝向短线）；带
+   `shotCamera`/`legendText` 的渲染走 2D canvas 图例叠加（「绿=本镜机位；
+   蓝/红=写实照片机位（仅材质）」）。分镜级链路 `ensureShotTopViewUrl`：上传后
+   写回 `prompt_json.shot_top_view_image = {url, camera, generated_at}`，缓存 key
+   `location|sceneId|机位摘要`（机位摘要两位小数，机位改过自动失效防串图），
+   重载复原走保鲜契约（快照 camera 与代码最后 setCamera 一致直接复用，与
+   `spatial_reference_image` 同约定）。location 级无 shot 标鸟瞰（对面图 ensure
+   用）行为不变；shot 标只进离屏 scene，预览/取景框/机位截图零影响。
+2. **机位隔离指令**（后端程序化，不经 LLM）：点名机位身后/身旁不可见实体
+   （布景世界+本镜 setCamera 几何判定），追加到生图 prompt 尾部（最高优先级
+   声明 + scene_desc 矛盾句显式覆盖）。注入序 = [3D构图截图, 鸟瞰, 对面图,
+   角色, 道具]（G2' 实验验证序），图例与指令图号联动。
+3. **VL 自检兜底**（`plate_isolation_check.py`）：成图后 VL 判定点名实体是否入画，
+   FAIL 重试一次、仍 FAIL 降级不传写实图（宁缺毋错）；判定元数据与结果存
+   `ai_tools.extra_config.plate_isolation`，幂等可查，fail-open。
+
+### 13.8 同名角色幂等替换（2026-11-24）
+
+**事故**：storyboard18 分镜5（scene830）的图1 3D 机位截图出现蓝/橙两个李卫国。
+分镜4（scene829）原始段首代码含 `startScene + makeActor('李卫国')`；发布分解复用已有
+location 世界时剥离 `startScene`，同 location 的后续重放因此保留旧链。旧前端
+`makeActor` 只覆盖 `ctx.actors[name]`，没有把旧人偶从 `ctx.root` 移除；后端字典又按
+名字覆盖，导致图片有两偶而文字只描述最新橙色人偶。
+
+**规则**：一个角色名在同一空间中只允许一个实例。`makeActor` 对同名调用执行
+**替换而非新增**：新人偶构建成功后，从 root 移除旧实例并调用 `disposeGlbSafe`
+（GLB 模板共享 geometry 不释放，独立材质正常释放），再登记最新位置、朝向、姿态与
+颜色，并写 `replayWarnings`。手持道具仍由 `ctx.props` 独立管理，不随旧人偶释放。
+`startScene` 原有清场语义不变；不同角色仍可正常共存；道具的同名多实例规则不受影响。
+后端 `replay_actor_chain` 本来就是同名最后覆盖，因此图文两侧现在语义一致。
+
+**回归**：`web/tests/spatial_world_compose.test.js` 新增 storyboard18「分镜1创建 →
+分镜4剥离 startScene 后再次创建 → 分镜5移动」全链重放，断言 root 只有李卫国/王小胖
+两个实例、最新坐标生效、旧蓝色李卫国不残留。本文件 8/8 passed；空间/截图/导演台
+相关前端回归 130 passed。已有上传截图不会被代码修改，需在页面刷新后重拍才会消失。
+
 ## 14. 空间回看（2026-11-07）
 
 第一稿不必一次写准身体上的高度。效果模式且开启 3D 导演台时，段生成写出 `three_scene_code` 后先落检查点，下一个调度 tick 只做一次回看。这样一次调度里仍然只有一次模型调用，不会和段生成抢 `WORKER_STEP_TIMEOUT_SECONDS`。
@@ -584,7 +812,7 @@ image_edit 模式下照片像素构图锚定不可撼动，连顶视平面图和
 
 同一段里，画面信息不同的两镜不要写成同一个机位。眼睛只挪几厘米，或移动不到本镜拍摄距离的两成、焦点仍是同一个点，观众看到的还是同一个画面。要分开就换距离、高度，或站到主体另一侧。只有这一镜明确延续上一镜、没有新的视觉信息时，才沿用那一镜的眼睛和焦点。一镜内部的「镜头固定」只表示不要在这一镜里推拉。回看会写出本镜眼睛、焦点离上一镜多远；如果更早的某一镜比上一镜更近，把那个距离也写上。模型自己决定改不改 `setCamera`，服务端不按景别词改机位。
 
-场景参考图只附在生成 `three_scene_code` 的那一次拆分上，空间回看不附。条件是效果模式、3D 导演台开启、并且当前拆分模型 `supports_vl=1`。图片来自数据库场景的 `reference_image`（没有单图时用 `reference_images` 的第一张），场景名必须出现在本段剧本里，同一地址只附一次，最多两张。更长的场景名优先；短名如果是某个更长已匹配名字的子串就略过。上一镜已经用过的场景不再附图：用上一段最后一镜的 `location_id` 对照已接受场景注册表，同名或同一个 `location_db_id` 都视为没换场。本段正文里点到的新场景才附图。第一段没有上一镜，仍按名字附图。读取本机 `upload` 目录，解析时不传 `user_id`，避免被限制到 `upload/workflow/{用户}`。压缩复用营销 Agent `fetch_image_as_base64` 的口径：`compress_local_image_to_base64`，`SCENE_REF_IMAGE_MAX_PIXELS=250000`、`SCENE_REF_IMAGE_MAX_SIZE_MB=2.0`，超时用 `IMAGE_STYLE_COMPRESS_TIMEOUT`。交给模型的是 `image_url` 的 data URL，不是 localhost 链接。压缩失败、文件不在本机、或模型不支持视觉时保持纯文字，拆分不因此失败。已生成的分镜不会自动改写，要重新拆分并重启 Python 后才会带上场景图。
+场景参考图只附在生成 `three_scene_code` 的那一次拆分上，空间回看不附。条件是效果模式、3D 导演台开启、并且当前拆分模型 `supports_vl=1`。图片来自数据库场景的 `reference_image`（没有单图时用 `reference_images` 的第一张），场景名必须出现在本段剧本里，同一地址只附一次，最多两张。更长的场景名优先；短名如果是某个更长已匹配名字的子串就略过。上一镜已经用过的场景不再附图：用上一段最后一镜的 `location_id` 对照已接受场景注册表，同名或同一个 `location_db_id` 都视为没换场。本段正文里点到的新场景才附图。第一段没有上一镜，仍按名字附图。读取本机 `upload` 目录，解析时不传 `user_id`，避免被限制到 `upload/workflow/{用户}`。压缩复用营销 Agent `fetch_image_as_base64` 的口径：`compress_local_image_to_base64`，`SCENE_REF_IMAGE_MAX_PIXELS=250000`、`SCENE_REF_IMAGE_MAX_SIZE_MB=2.0`，超时用 `IMAGE_STYLE_COMPRESS_TIMEOUT`。交给模型的是 `image_url` 的 data URL，不是 localhost 链接。压缩失败、文件不在本机、或模型不支持视觉时保持纯文字，拆分不因此失败。附图说明要求房间纵深按照片摆（长凳长轴与门口视线平行，较大尺寸写在 makeStage 的「深」上、不要写在「宽」上；默认照片左物体 x 为正、右物体 x 为负、近处 z 为负、深处 z 为正），叙事机位不抄照片机位。已生成的分镜不会自动改写，要重新拆分并重启 Python 后才会带上场景图。已有布景世界的场景重新拆分不会覆盖 `three_scene_code`，要看到新轴线须先清空该场景的布景世界。
 
 ### 14.1 入画实测与确定性复验（2026-11-18）
 
@@ -602,6 +830,36 @@ image_edit 模式下照片像素构图锚定不可撼动，连顶视平面图和
 `mentioned_frame_conflicts`：描述【【】】提及 ∩ 指令标注出画）：剩余矛盾
 不再回交模型（一个 tick 一次 LLM 的预算不变），交由描述方位校对兜底对齐。
 落库不变量：**描述声称在场的角色 ⊆ 3D 机位画面**。
+
+### 14.2 竖屏同框事实与场景范围（2026-11-25）
+
+真机故事板18 分镜4/5：拆分模型把两人摆成一近一远（长凳旁 / 门口，纵深差
+4.3 米），9:16 下分居视轴两侧各 30°，中景内同不了框。空间回看那次其实已经
+算出「两人相距 4.7 米要同框得退到 10 米、应收紧站位」，但推理 11421 字符
+耗尽了 4096 的输出额度，正文 0 字符——补丁为空，静默成「无需修改」。四处修订：
+
+- **摘要头部补两条事实**（`build_space_digest` 新增可选参数 `scene_worlds` /
+  `ratio_text`，不传时摘要与原来逐字节一致）：
+  1. 竖屏同框数字——画幅已知且为竖屏时写 `portrait_coframe_hint(aspect,
+     ratio_text, staging_only=True)`：FOV45 水平视野约 26°、画面宽度 ≈ 0.47×
+     机位距离、中景 4 米处约 1.9 米宽、两人并肩同框机位要 3.2 米以外、
+     间距 0.8～1.2 米、两人到机位距离差不超过 1 米（数值与取景守卫同源，
+     见 §16.6）。回看只能改坐标，文案不提拆镜。
+  2. 场景布景范围——`segment_context['location_worlds']` 的 `world_bounds`
+     （含墙厚）：机位 eye 与站位都不得出这个范围。取不到世界（首拆）不写。
+- **系统 prompt** 把「优先收紧站位」写成具体做法：把出画的人挪到另一人相对
+  机位的侧边，不是往镜头跟前挪，也不要靠把机位一路退远凑同框；机位不得写出
+  场景布景范围；用户消息给了数字以它为准。
+- **输出额度** `ScriptSplitConstants.SPACE_REVIEW_MAX_OUTPUT_TOKENS` 4096 →
+  16384（推理模型的思维链计入 `max_tokens`；与描述校对的段级调用同档）。
+- **空补丁告警**：`_call_space_review_llm` 在正文为空时记 warning
+  「3D 空间回看返回空补丁（推理 N 字符，输出上限 M tokens），保留第一稿」，
+  不再与「模型认为无需修改」混为一谈。
+
+测试：`tests/services/test_storyboard_spatial_space_review.py`（摘要两条事实、
+横屏/未传世界不写同框数字、系统 prompt 文案）、`tests/services/
+test_script_split_engine.py`（回看摘要收到画幅与场景范围、空补丁告警与
+16384 额度）。
 
 ## 15. 描述方位校对（2026-11-14，LLM 语义级，无词表）
 
@@ -718,6 +976,41 @@ JSON/LLM 异常 fail-open、无候选不调 LLM、提示词规则静态防漂移
 在 3D 编辑器里手动调整。`tan_h`（fov + 画幅）保留，那是投影归一化。
 
 §16.3 的景别距离上限仍约束**拆分落库前**那一次守卫，不在读取侧或生图侧重跑。
+
+### 16.6 后退不出房间 + 竖屏同框约束（2026-11-25）
+
+真机故事板18 分镜4/5 的机位被守卫推出房间（右墙外 4.8 米、9.47 米）并在
+「救援后退 9 米 ↔ 过远推进 4.5 米」之间每跑一次翻一次——根因是救援不读墙
+且救援与主路径用了两套入画口径，详见 §11.4 的 2026-11-25 段与
+[scene_3d_world_binding_design.md](scene_3d_world_binding_design.md) §2.2.1。
+守卫侧（`retreat_limit_dist` / `covered_actor_count` / 推进保护）不改提示词语义，
+本节只记**源头侧**：
+
+- **拆分提示词规则 7 改口**：旧句「画幅可能是竖屏，水平视野窄，主体多、离得
+  远时把机位拉远，避免裁切你选定的主体」与同条的景别-距离自洽、§16.3 的景别
+  上限、§11.4 的后退限位直接冲突，改为「同框的两人相对机位横向并排（各自到
+  机位的距离接近）；竖屏里装不下就只让这一镜的主体入画，不要靠拉远机位凑
+  同框」。
+- **按画幅注入「多人同框硬约束」**（`_build_incremental_spatial_prompt`，紧跟
+  静态代码条款、在上一镜代码之前）：`portrait_coframe_hint(three_code_aspect,
+  workflow_ratio)`——画幅已知且为竖屏才注入，横屏 / 画幅未知零开销（静态
+  条款常量对任何画幅逐字节不变）。9:16 下的文案：FOV45 水平视野约 26°、画面
+  宽度 ≈ 0.47 × 机位距离、中景 4 米处约 1.9 米宽、两人并肩同框机位要 3.2 米
+  以外、间距 0.8～1.2 米、两人到机位距离差不超过 1 米；保留纵深站位就只让
+  近处一人完整入画或拆成两个单人镜。末尾给规则 8 的「阶梯分布」消歧：只用于
+  避免互相遮挡，不是让同框的人一近一远。
+- **数值真源**：`config/three_scene_constants.py` 的 `ThreeSceneFramingConstants`
+  （`PROMPT_FOV_DEG` 45 与规则 7 景别-距离表同口径、`COFRAME_DEPTH_DIFF_MAX`
+  1.0、`COFRAME_MIN_SEPARATION` 0.8 与规则 8 的 0.8 米同源），画面宽度与中景
+  上限在 `three_framing.portrait_coframe_facts` 里按 `SHOT_TYPE_MAX_DIST` /
+  `FRAMING_ACTOR_HALF_WIDTH` 现算——提示词与守卫改一处即同步。
+- **画幅原文下发**：`_build_segment_context` 在 `three_code_aspect` 之外另带
+  `workflow_ratio`（宽高比拼不回「9:16」这样的原文）。
+
+提示词效果属软约束，需真机重拆验证（守卫侧已有真机几何重放，见
+scene_3d_world_binding_design.md §2.2.1）。测试：`tests/llm/
+test_script_parser_three_prompt.py`（竖屏注入一次且落在代码条款内、横屏/未知
+画幅不注入、无画幅原文时标签退化、规则 7 不再出现「把机位拉远」）。
 
 ## 17. 描述-3D 入画一致性闭环（2026-11-18）
 
@@ -856,3 +1149,63 @@ build_directive_for_scene）输出档位。
 `test_vertical_label_pitch_buckets`、
 `test_directive_shot4_real_chain_vertical_facing_and_color`（整链集成：
 微仰档 + 背位标注 + 紫色人偶身份行）。
+
+## 19. 缺 3D 空间代码的界面标识（2026-11-25）
+
+**问题**：效果模式开了 3D 导演台的故事板，某段拆分 LLM 整段漏写
+`three_scene_code` 而被强制采用发布（2026-11-24 故事板 18 分镜 6/7/8，根因见
+[剧本拆分质检](storyboard_script_split_qc.md)「质检耗尽」）。这类分镜只有
+`spatial_layout`，`hasSpatialLayout` 仍为真 → 3D 入口照常显示，点开后走 §5 的
+存量 JSON 渲染路径（圆柱 + 球头占位、不叠加场景世界），观感与相邻分镜完全不同，
+界面上却没有任何说明。
+
+**判定**（`isMissingThreeSceneCode(scene, scenes)` 与
+`markMissingThreeCode(previews)`，同一口径的两份数据源——前者读分镜的
+`_fullPrompt`，后者读 `/spatial-previews` 条目的 `three_scene.kind`）：
+
+- 自身没有 `three_scene_code`（不是代码方案），只有布局数据；
+- 同一故事板里**另有**带代码的分镜。
+
+后半条用来区分「拆分漏写」与两种正常情况：旧 JSON 方案时代的存量故事板、关闭
+3D 导演台拆分的故事板——这两种全板都没有代码，不属于缺失，不标。接口只返回
+携带空间数据的镜，所以预览侧「不是代码方案」等价于「只有布局数据」。
+
+**标识位置**：
+
+1. 分镜卡状态行：`missingThreeCodeBadge`（`web/js/storyboard/render.js`）→
+   `<span class="status failed">缺 3D 代码</span>`，hover 说明后果；文案走
+   i18n `label_shot_missing_three_code` / `title_shot_missing_three_code`
+   （中英均已登记）。
+2. 3D 预览弹窗（`web/js/storyboard/spatial_3d_preview.js`）：
+   - 视口顶部常驻警示条 `.spatial3d-missing-code`（文案
+     `MISSING_THREE_CODE_NOTICE`，不拦截指针，不挡视口拖拽）；
+   - 「一致性诊断」面板补一条 error 级记录「缺失 …」（`diagnosticsHtml`）——
+     后端没有代码可诊断，这条由前端补上，避免显示「未发现空间矛盾」；
+   - 头部角标计数含这一条（`_syncBadge`：原先 `show()` 与
+     `_refreshDiagnostics()` 两处重复的角标逻辑合并于此）。
+
+**范围**：只做标识。不改变放行规则（缺代码的段仍被强制采用）、预览渲染（仍走
+存量 JSON 路径）与生图行为（仍不带 3D 参考）。
+
+**测试**：`web/tests/spatial_missing_code.test.js`——判定真值表、预览标记与缓存、
+诊断面板输出、界面挂点源码约定、中英 key 登记。上线前用真实库数据核对过：
+重拆前的故事板 18 恰好标出分镜 6/7/8（分镜 4 不标），重拆后的故事板 18 与故事板
+5/6（全部带代码）一个都不标。
+
+## 20. 成图 3D 一致性审查（独立模块，2026-11-26）
+
+§13 的生图链路之后新增一道**由视觉大模型判断**的审查：对照本镜 3D 机位截图
+（§13.2 `three_shot_ref_image`）、场景图（§13.5）与角色参考图，判断分镜成图是否
+符合 3D 空间——人不对或多出人、机位视角不对（照抄了场景图视角）、多出 / 缺失物品
+等。判定规则全在提示词里，代码不含任何判定逻辑。
+
+界面：分镜卡状态行多一个徽标（不符3D / 符合3D / 3D审查中 / 3D已改·待复审 /
+3D审查失败）；本弹窗侧栏在「一致性诊断」之前多一个「成图一致性审查（3D 空间）」
+面板，头部多一个「审查成图」按钮（点击：先落盘挂起的机位修改 → 重拍本镜 3D 截图
+→ 调视觉模型）。审查之后用户再改机位，旧结论标成「待复审」（§9 机位保存处对账）。
+
+实现为**可整体搬走的独立模块**（`services/shot_conformity/` +
+`web/js/storyboard/shot_conformity.js`），对 3D 链路只读复用（`scene_context`
+参考图清单、`build_directive_for_scene` 构图指令、本镜 3D 截图），现有代码里只有
+带 `[shot-conformity]` 标记的挂点。设计、数据契约与迁移步骤见
+[shot_conformity_review.md](shot_conformity_review.md)。
