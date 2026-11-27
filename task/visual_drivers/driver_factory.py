@@ -1206,12 +1206,14 @@ def register_all_drivers():
             Seedance20TopenrouterV1Driver,
             Seedance20MiniTopenrouterV1Driver,
             Seedance25TopenrouterV1Driver,
+            Seedance25FlashTopenrouterV1Driver,
         )
-        # 注册 Seedance TopenRouter v1 版本（4 个模型：2.0 / 2.0 Fast / 2.0 Mini / 2.5）
+        # 注册 Seedance TopenRouter v1 版本（5 个模型：2.0 / 2.0 Fast / 2.0 Mini / 2.5 / 2.5 Flash）
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_0_FAST_TOPENROUTER_V1, Seedance20FastTopenrouterV1Driver)
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_0_TOPENROUTER_V1, Seedance20TopenrouterV1Driver)
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_0_MINI_TOPENROUTER_V1, Seedance20MiniTopenrouterV1Driver)
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_5_TOPENROUTER_V1, Seedance25TopenrouterV1Driver)
+        VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_5_FLASH_TOPENROUTER_V1, Seedance25FlashTopenrouterV1Driver)
     except ImportError as e:
         logger.warning(f"Failed to import Seedance topenrouter drivers: {e}")
 

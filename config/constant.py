@@ -264,10 +264,32 @@ SEEDANCE_ASSET_GROUP_DEFAULT_BASE_URL = {
 # 计费时长须按参考视频总时长吸附档位，而非用户输入时长。
 # 判定唯一入口：utils/computing_power.is_video_edit_billing_task（驱动层下发 edit
 # 与计价层计费时长共用），禁止调用方自写条件；新增任务类型只改此集合。
-VIDEO_EDIT_BILLING_TASK_TYPES = {TaskTypeId.SEEDANCE_2_5_IMAGE_TO_VIDEO}
-# 火山 Seedance 2.5 全模态参考任务类型：显式 edit 使接口提交时提前校验参数限制，
+VIDEO_EDIT_BILLING_TASK_TYPES = {
+    TaskTypeId.SEEDANCE_2_5_IMAGE_TO_VIDEO,
+    # Flash 与 2.5 同接口同约束：视频编辑 duration 仅 -1、ratio 仅 adaptive，
+    # 计费时长同样按参考视频总时长吸附档位（Seedance 2.5 Flash 接口文档 2.1 节）
+    TaskTypeId.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO,
+}
+# 火山 Seedance 2.5 / 2.5 Flash 全模态参考任务类型：显式 edit 使接口提交时提前校验参数限制，
 # 消除 auto 自动判定错型导致的异步报错（InvalidParameter.TaskTypeConstraint/Mismatch）
 OMNI_REFERENCE_TASK_TYPE_EDIT = "edit"
+# 全模态参考子任务类型（接口文档 3.1 节 omni_reference_task_type；auto 为缺省行为，不显式上送）
+OMNI_REFERENCE_TASK_TYPE_AUTO = "auto"
+OMNI_REFERENCE_TASK_TYPE_REFERENCE = "reference"
+OMNI_REFERENCE_TASK_TYPE_EXTEND = "extend"
+SEEDANCE_VALID_OMNI_REFERENCE_TASK_TYPES = (
+    OMNI_REFERENCE_TASK_TYPE_AUTO,
+    OMNI_REFERENCE_TASK_TYPE_REFERENCE,
+    OMNI_REFERENCE_TASK_TYPE_EDIT,
+    OMNI_REFERENCE_TASK_TYPE_EXTEND,
+)
+# Seedance 2.5 / 2.5 Flash 可选生成参数（接口文档 3.1 节，extra_config 透传，驱动按白名单校验，
+# 非法值告警后忽略，不 fail 任务；output_format 复用通用键 IMAGE_OUTPUT_FORMAT_EXTRA_CONFIG_KEY）
+SEEDANCE_VALID_OUTPUT_FORMATS = ("mp4", "mov")
+SEEDANCE_VALID_BITRATE_MODES = ("standard", "high")
+OMNI_REFERENCE_TASK_TYPE_EXTRA_CONFIG_KEY = "omni_reference_task_type"
+VIDEO_BITRATE_MODE_EXTRA_CONFIG_KEY = "bitrate_mode"
+WEB_SEARCH_EXTRA_CONFIG_KEY = "web_search"
 # 计费前 ffprobe 探测单个参考视频时长的超时（秒）
 REFERENCE_VIDEO_DURATION_PROBE_TIMEOUT = 10
 
@@ -1264,7 +1286,8 @@ DRIVER_IMPLEMENTATION_MAPPING = {
         DriverImplementation.SEEDANCE_2_5_TOPENROUTER_V1,   # TopenRouter 网关
     ],
     DriverKey.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO: [
-        DriverImplementation.SEEDANCE_2_5_FLASH_VOLCENGINE_V1,  # 火山引擎国内版（暂仅国内）
+        DriverImplementation.SEEDANCE_2_5_FLASH_VOLCENGINE_V1,   # 火山引擎国内版
+        DriverImplementation.SEEDANCE_2_5_FLASH_TOPENROUTER_V1,  # TopenRouter 网关
     ],
 
     # GPT Image 相关驱动
