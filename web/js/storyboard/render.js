@@ -53,7 +53,9 @@ import {
     getAutoVideoCompleteButtonViewModel,
     getAutoVideoCompleteSummary,
 } from './auto_missing_videos_state.js';
-import { hasSpatialLayout } from './spatial_3d_preview.js';
+import { hasSpatialLayout, isMissingThreeSceneCode } from './spatial_3d_preview.js';
+// [shot-conformity] 独立模块挂点：分镜卡「成图是否符合 3D 空间」徽标
+import { shotConformityBadgeHtml } from './shot_conformity.js';
 import {
     onDomWillRerender,
     updatePlayheadPosition,
@@ -510,6 +512,14 @@ function audioProgressBadge(scene) {
     return `<span class="status ${cls}" title="${i18nT('title_voiceover_progress', '配音进度')}">${i18nT('label_voice_progress_short', '配')} ${p.done}/${p.total}</span>`;
 }
 
+// 「缺 3D 空间代码」徽标：效果模式开了 3D 拆分、同板其他分镜有 three_scene_code 而本镜
+// 没有（拆分时整段漏写，2026-11-24 故事板 18 分镜 6/7/8）。点开 3D 预览会静默退回旧
+// 布局示意图，生图也不带 3D 参考——在卡片上标出来（判定见 isMissingThreeSceneCode）。
+function missingThreeCodeBadge(scene) {
+    if (!isMissingThreeSceneCode(scene, state.scenes)) return '';
+    return `<span class="status failed" title="${i18nT('title_shot_missing_three_code', '本镜缺少 3D 空间代码（人物站位与机位）：3D 预览显示的是布局示意图，不是真实 3D 空间；生成图片时也不会参考 3D 空间')}">${i18nT('label_shot_missing_three_code', '缺 3D 代码')}</span>`;
+}
+
 function digitalHumanAudioHint(scene) {
     const dialogues = scene?.dialogues || [];
     const hasReadyAudio = dialogues.some((dialogue) =>
@@ -645,7 +655,7 @@ function renderStoryboardCardCell(scene, nextScene) {
                             <h3>${escapeHtml(scene.title)}</h3>
                             ${difficultyBadge(scene)}
                         </div>
-                        <div class="card-status">${assetBadge(scene, 'first_frame', i18nT('label_image_short', '图'))} ${assetBadge(scene, 'video', i18nT('video_type_video', '视频'))} ${audioProgressBadge(scene)}</div>
+                        <div class="card-status">${assetBadge(scene, 'first_frame', i18nT('label_image_short', '图'))} ${assetBadge(scene, 'video', i18nT('video_type_video', '视频'))} ${audioProgressBadge(scene)} ${missingThreeCodeBadge(scene)} ${shotConformityBadgeHtml(scene)}</div>
                         ${renderGridLocationRow(scene)}
                         ${renderGridCharactersRow(scene)}
                         ${renderGridPerspective(scene)}

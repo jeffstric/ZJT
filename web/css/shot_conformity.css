@@ -1,0 +1,19 @@
+/* 分镜成图「3D 一致性审查」独立模块（web/js/storyboard/shot_conformity.js）专用样式。
+
+   徽标复用 storyboard.css 的 .status.ready / .running / .failed / .idle；
+   3D 预览弹窗里的结论面板复用 spatial_3d_preview.css 的
+   .spatial3d-diag-list / .spatial3d-diag / .spatial3d-ok / .spatial3d-chain-note。
+   这里只放模块自己需要的少量补充，随模块整体可搬走。
+ */
+
+/* 3D 预览弹窗头部的「审查成图」按钮：与「生成参考图」同排，绿色区别于参考图的蓝色 */
+.spatial3d-conformity-btn {
+    margin-left: 4px;
+    border-color: #34c38f !important;
+    color: #047857 !important;
+}
+
+.spatial3d-conformity-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
+}

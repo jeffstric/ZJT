@@ -524,6 +524,25 @@
     border: 1px solid #fca5a5;
 }
 
+/* 缺 3D 空间代码的镜：视口顶部常驻警示（与底部对话反馈条同色系，位置不重叠；
+   不拦截指针，免得挡住视口里的拖拽） */
+.spatial3d-missing-code {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    max-width: min(72%, 560px);
+    padding: 8px 12px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: #7f1d1d;
+    background: rgba(254, 226, 226, 0.97);
+    border: 1px solid #fca5a5;
+    border-radius: 8px;
+    z-index: 3;
+    pointer-events: none;
+    word-break: break-all;
+}
+
 @media (max-width: 900px) {
     .spatial3d-dialog {
         grid-template-columns: 1fr;

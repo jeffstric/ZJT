@@ -134,6 +134,14 @@ from services.storyboard_spatial import (
     normalize_three_scene_code,
     repair_code_sequence,
 )
+from services.storyboard_spatial.plate_isolation_check import (
+    run_plate_isolation_check_sync,
+)
+# [shot-conformity] 独立模块（services/shot_conformity）挂点：路由挂载 + 首帧就绪后的后台审查派发
+from services.shot_conformity import (
+    build_shot_conformity_router,
+    spawn_shot_conformity_review,
+)
 from services.storyboard_spatial.three_code import (
     SCENE_START_MARKER,
     append_anchor_lines,
@@ -142,12 +150,18 @@ from services.storyboard_spatial.three_code import (
     audit_three_scene_code,
     audit_world_code,
     extract_anchor_cameras,
+    extract_entrances,
     extract_last_set_camera,
+    parse_stage_blocks,
     split_world_and_camera,
     world_bounds,
 )
-from services.storyboard_spatial.three_framing import repair_framing_sequence
+from services.storyboard_spatial.three_framing import (
+    parse_three_code,
+    repair_framing_sequence,
+)
 from services.storyboard_spatial.exceptions import StoryboardEnterpriseFeatureRequired
+from config.three_world_binding_constants import ThreeWorldBindingConstants
 from services.storyboard_camera_chat import parse_camera_instruction
 from services.media_generation_preference_service import (
     MediaGenerationErrorCode,
@@ -880,6 +894,54 @@ def _shot_db_location_id(shot: dict, location_map: Dict[str, dict]) -> Optional[
         return None
 
 
+def _world_binding_diagnostics(code: str, world_code: str) -> List[Dict[str, Any]]:
+    """P1-E 世界一致性几何校验（scene_3d_world_binding_design.md §2.5）。
+
+    world 非空（重拆/复用）场景的每镜追加，warning 起步、fail-open、
+    只诊断不改坐标（与全案口径一致）：
+    - location_actor_out_of_bounds：makeActor/moveActor 的 x/z 超出
+      world_bounds 内缩 ACTOR_BOUNDS_INSET（站到墙外/屋外）；
+    - location_camera_outside_world：最后 setCamera 的 eye 超出地面
+      bounds 外扩 CAMERA_OUTSIDE_MARGIN（穿墙机位——真机分镜5 的 eye
+      z=3.76 在墙 z=3.0 外 0.76m 即此形态）。
+    """
+    bounds = world_bounds(world_code)
+    if not bounds:
+        return []
+    diagnostics: List[Dict[str, Any]] = []
+    parsed = parse_three_code(code)
+    inset = ThreeWorldBindingConstants.ACTOR_BOUNDS_INSET
+    min_x, max_x = bounds["min_x"] + inset, bounds["max_x"] - inset
+    min_z, max_z = bounds["min_z"] + inset, bounds["max_z"] - inset
+    out_actors = [
+        f"{name}({x:g},{z:g})"
+        for name, (x, z) in (parsed.get("actors") or {}).items()
+        if x < min_x or x > max_x or z < min_z or z > max_z
+    ]
+    if out_actors:
+        diagnostics.append({
+            "code": "location_actor_out_of_bounds",
+            "severity": "warning",
+            "message": "站位超出场景世界地面范围（内缩 "
+                       f"{ThreeWorldBindingConstants.ACTOR_BOUNDS_INSET:g}m）："
+                       + "、".join(out_actors)
+                       + "；重拆场景的站位应落在世界内",
+        })
+    camera = parsed.get("camera")
+    if camera:
+        ex, ez = float(camera["eye"][0]), float(camera["eye"][2])
+        margin = ThreeWorldBindingConstants.CAMERA_OUTSIDE_MARGIN
+        if (ex < bounds["min_x"] - margin or ex > bounds["max_x"] + margin
+                or ez < bounds["min_z"] - margin or ez > bounds["max_z"] + margin):
+            diagnostics.append({
+                "code": "location_camera_outside_world",
+                "severity": "warning",
+                "message": f"机位 eye({ex:g},{ez:g}) 在场景世界地面范围外"
+                           f"（外扩 {margin:g}m），疑似穿墙机位；建议到 3D 编辑器调整",
+            })
+    return diagnostics
+
+
 def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
     """拆分落库前的「场景世界分解」（location_3d_space_design.md §8.1 步骤 2~6）。
 
@@ -902,8 +964,28 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
     """
     location_map = _build_location_map(parsed_data)
     world_cache: Dict[int, Optional[str]] = {}  # location_id -> 现值（None 未查）
+    location_rows: Dict[int, Any] = {}  # location_id -> Location 行（VL 锚点推导用）
     summary: List[Dict[str, Any]] = []
     prev_location_key: Optional[int] = None
+
+    def _load_world(location_db_id: int) -> str:
+        """惰性读取 location 行与 three_scene_code（同一 id 只查一次库）。
+
+        P1-E 每镜一致性校验与非段首镜也需要世界现值，统一走此入口；
+        段首镜复用缓存（photo VL 锚点推导的 row 从 location_rows 取）。
+        """
+        if location_db_id not in world_cache:
+            try:
+                row = LocationModel.get_by_id(location_db_id)
+            except Exception:
+                logger.exception(
+                    "decompose: load location %s failed", location_db_id)
+                row = None
+            location_rows[location_db_id] = row
+            world_cache[location_db_id] = normalize_three_scene_code(
+                getattr(row, 'three_scene_code', None)) or ''
+        return world_cache[location_db_id]
+
     for group in parsed_data.get('shot_groups') or []:
         if not isinstance(group, dict):
             continue
@@ -923,9 +1005,17 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
             if location_db_id is not None:
                 prev_location_key = location_db_id
             shot_diagnostics: List[Dict[str, Any]] = []
+            # P1-E 世界一致性几何校验（scene_3d_world_binding_design.md
+            # §2.5）：world 非空场景的**每镜**追加（含段内增量镜），
+            # warning 起步、fail-open、只诊断不改坐标。
+            if location_db_id is not None:
+                shot_diagnostics.extend(
+                    _world_binding_diagnostics(code, _load_world(location_db_id)))
             if not is_segment_start:
                 # 段内增量镜：布景应已不在（LLM 契约），代码原样即可
                 shot['three_scene_code_initial'] = code
+                if shot_diagnostics:
+                    shot['location_diagnostics'] = shot_diagnostics
                 continue
             if location_db_id is None:
                 # 场景未资产化：无法上提，保留完整链走预览 legacy 回退态
@@ -945,21 +1035,26 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
             world, segment = split_world_and_camera(code)
             if not world:
                 # startScene 后无布景（异常形态）：保留原样
+                # （P0-A 新契约下「只有 startScene 行」的段首镜也走此路径，
+                # 无布景可剥天然 fail-open——这正是设计 §2.1 要求兼容的
+                # 「无布景可剥」路径）
                 shot['three_scene_code_initial'] = code
                 continue
-            if location_db_id not in world_cache:
-                try:
-                    row = LocationModel.get_by_id(location_db_id)
-                except Exception:
-                    logger.exception(
-                        "decompose: load location %s failed", location_db_id)
-                    row = None
-                world_cache[location_db_id] = normalize_three_scene_code(
-                    getattr(row, 'three_scene_code', None)) or ''
-            existing_world = world_cache[location_db_id]
+            existing_world = _load_world(location_db_id)
             if existing_world:
                 # 决策点 #5：非空则复用——剥离本镜布景、共享既有世界，
                 # 绝不静默覆盖（用户手编过的世界永不自动改）。
+                if re.search(r"(?<![A-Za-z0-9_$])makeStage\s*\(", world):
+                    # P1-E：world 已存在而本镜仍写 makeStage（LLM 违约重摆
+                    # 布景；剥离照旧）——error 诊断。P0-A 世界注入后此形态
+                    # 应消失，出现即说明注入链路失效，必须显式暴露。
+                    shot_diagnostics.append({
+                        "code": "location_stage_conflict",
+                        "severity": "error",
+                        "message": "场景已有权威 3D 布景世界，本段段首镜仍写了 "
+                                   "makeStage（LLM 违约重摆布景）——已按既有规则剥离；"
+                                   "重拆场景应以世界为唯一布景真源",
+                    })
                 shot_diagnostics.append({
                     "code": "location_world_reused",
                     "severity": "info",
@@ -983,15 +1078,39 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
                     pass
                 world_cache[location_db_id] = existing_world
             else:
-                # 空则上提：世界追加系统双锚点（default=段首镜机位，
-                # opposite=自动推导）并存初始副本（「返回初始」用）
+                # 空则上提：世界追加系统双锚点。default 锚点 2026-11-20 起
+                # 优先用多模态模型看场景照片推导（照片机位语义，旧口径取
+                # 首镜叙事机位与照片视角无关，真机故事板15 反向 180° 教训）；
+                # VL 失败/照片缺失 fail-open 回退段首镜机位，绝不阻断拆分。
                 default_camera = extract_last_set_camera(code)
+                camera_source = "segment_first_shot"
+                try:
+                    from services.storyboard_spatial.photo_camera_solver import (
+                        solve_photo_camera_sync,
+                    )
+                    row = location_rows.get(location_db_id)
+                    photo_camera = solve_photo_camera_sync(
+                        getattr(row, 'reference_image', None),
+                        world,
+                        user_id=getattr(row, 'user_id', None),
+                    )
+                except Exception:
+                    logger.exception(
+                        "decompose: photo camera solve failed location %s", location_db_id)
+                    photo_camera = None
+                if photo_camera:
+                    default_camera = photo_camera
+                    camera_source = "photo_vl"
                 new_world = append_anchor_lines(world, default_camera)
                 try:
                     affected = LocationModel.update(
                         location_db_id,
                         three_scene_code=new_world,
                         three_scene_code_initial=new_world,
+                        # 门位登记（2026-11-21 门位纠偏）：拆分时认可的入口
+                        # 结构化固化，对面图生成直接读取确定门位置
+                        entrances=json.dumps(
+                            extract_entrances(new_world), ensure_ascii=False),
                     )
                 except Exception:
                     logger.exception(
@@ -1005,6 +1124,19 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
                         "message": "场景 3D 布景世界已从本镜上提（含系统双锚点机位），"
                                    "同场景所有分镜从此共享",
                     })
+                    if camera_source == "photo_vl":
+                        shot_diagnostics.append({
+                            "code": "location_anchor_from_photo",
+                            "severity": "info",
+                            "message": "0°（场景照片）锚点已由多模态模型按场景照片推导",
+                        })
+                    else:
+                        shot_diagnostics.append({
+                            "code": "location_anchor_fallback_first_shot",
+                            "severity": "info",
+                            "message": "照片机位推导不可用（无照片或模型失败），"
+                                       "0° 锚点回退本段首镜机位",
+                        })
                     for diag in audit_entrance(new_world):
                         shot_diagnostics.append(diag)
                     for diag in audit_anchor_constraints(new_world):
@@ -1273,6 +1405,25 @@ def build_storyboard_scenes_from_parsed_script(
                 prompt_payload['spatial_world'] = spatial_world
             if isinstance(shot.get('spatial_layout'), dict):
                 prompt_payload['spatial_layout'] = shot.get('spatial_layout')
+            # P1-D 诊断可见性（scene_3d_world_binding_design.md §2.4）：
+            # 分解/世界一致性诊断（location_world_created / location_world_
+            # reused(_drift) / location_stage_conflict / location_actor_out_
+            # of_bounds / location_camera_outside_world 等）此前只挂内存
+            # shot 字典，prompt_json 落库不含该字段、日志不打——「由用户在
+            # 场景编辑器裁决」一环从未发生（scene 792 实测无此键）。现在
+            # 落库（预览诊断面板 :3943 已有读侧，落库即自动可达）+ 逐条日志。
+            location_diagnostics = shot.get('location_diagnostics')
+            if location_diagnostics:
+                prompt_payload['location_diagnostics'] = location_diagnostics
+                for diag in location_diagnostics:
+                    logger.info(
+                        "[location-diag] scene=%s shot=%s %s/%s: %s",
+                        scene_index,
+                        shot.get('shot_id') or shot.get('shot_number'),
+                        diag.get('severity'),
+                        diag.get('code'),
+                        diag.get('message'),
+                    )
             # three.js 空间代码（效果模式 LLM 直出）：规范化围栏后透传，
             # 3D 空间预览按序重放执行（见 docs/storyboard/spatial_3d_preview_design.md）
             three_scene_code = normalize_three_scene_code(shot.get('three_scene_code'))
@@ -3991,6 +4142,13 @@ def _repair_preview_framing_chain(previews: List[Dict], ratio: str) -> None:
         head = (segment[0].get('three_scene') or {})
         # composed 段：world 作为链头 seed；legacy/missing_world 段链头自足
         seed_codes = compose_chain(head.get('world_code'), []) if head.get('world_code') else []
+        # C-5 体块数据流（actor_stage_collision_handoff.md）：段头 world_code
+        # 即该镜 location 的布景世界（预览分段 = startScene ∪ location 变更，
+        # 一段一世界），解析成体块供碰撞守卫判定「站立角色嵌家具」。
+        # world_code 拿不到（legacy 段）就传空（fail-open）。stage_diagnose
+        # _only=True：预览只诊断不改坐标——守卫写回挂点唯一（拆分落库前/
+        # 发布终检），落库代码才是生图构图指令与 3D 所见的唯一真源。
+        segment_blocks = parse_stage_blocks(head.get('world_code')) if head.get('world_code') else []
         items = [
             {
                 'code': preview['three_scene'].get('code'),
@@ -4004,7 +4162,13 @@ def _repair_preview_framing_chain(previews: List[Dict], ratio: str) -> None:
             }
             for preview in segment
         ]
-        results = repair_code_sequence(items, aspect=aspect, seed_codes=seed_codes)
+        results = repair_code_sequence(
+            items,
+            aspect=aspect,
+            seed_codes=seed_codes,
+            stage_blocks=segment_blocks,
+            stage_diagnose_only=True,
+        )
         for preview, result in zip(segment, results):
             three_scene = preview['three_scene']
             if result['changed']:
@@ -4037,6 +4201,9 @@ def _repair_preview_framing_chain(previews: List[Dict], ratio: str) -> None:
                 'shot_type': preview.get('perspective'),
                 'in_frame_names': in_frame_names,
                 'shot_ref': str(preview.get('scene_id') or ''),
+                # 后退限位输入（与拆分落库前的守卫同源）：墙/高柜体块，
+                # 拿不到（legacy 段）传空 = 不限制
+                'stage_blocks': segment_blocks,
             })
         framing_results = repair_framing_sequence(framing_items, aspect=aspect, seed_codes=seed_codes)
         for preview, result in zip(segment, framing_results):
@@ -5000,13 +5167,16 @@ async def ensure_scene_plate(
     """场景朝向分桶缓存 ensure（生图前置，见 docs/storyboard/scene_plate_angle_cache.md）。
 
     机位与场景基准同向（|Δyaw| < SCENE_PLATE_DELTA_MIN，现 90°）→ not_needed（沿用默认照片）；
-    已有任意同画幅桶图 → ready 直接复用（每场景一张，优先桶3/180°，绝不重建）；
+    已有同画幅对面图 → ready 直接复用（每场景每画幅一张，绝不重建）；
     无桶图 → need_build：VLM 补材质描述（location.material_caption 空时生成一次并缓存），
-    随后提交空场景图。前端带 3D 俯视鸟瞰图（top_view_url）时走 image_edit（鸟瞰
-    示意图锚定空间结构；铁律仍禁止场景**照片**进链路），无鸟瞰或失败降级纯 t2i。
+    随后提交空场景图。前端可带 opposite_view_url（对面平视 3D 截图）与
+    top_view_url（俯视鸟瞰）；默认场景照片只作材质参考。参考按实际可用项
+    注入，缺图或非法 URL 单项降级，只有照片时走纯 t2i。
     返回 submitted+project_id（含 ref_mode），前端轮询 scene-plate/status 等出图落库。
 
-    Body: { ratio: '9:16', top_view_url?: '/upload/...' }（与本次生图同画幅，桶按 ratio 分键）。
+    Body: { ratio?: '16:9', opposite_view_url?: '/upload/...',
+    top_view_url?: '/upload/...' }（对面图画幅固定跟场景库口径 16:9，
+    前端不再传故事板 workflow_ratio；桶仍按 ratio 分键）。
     """
     user_id = get_user_id_from_header(user_id)
     scene, err = await _ensure_scene_access(scene_id, user_id, Action.EDIT)
@@ -5018,15 +5188,20 @@ async def ensure_scene_plate(
     except Exception:
         data = {}
     ratio = str(data.get('ratio') or '').strip()
-    # 鸟瞰参考图（前端 WebGL 顶视渲染上传）。上传接口返回带 host 的绝对 URL，
+    # 参考图（前端 WebGL 渲染上传）。上传接口返回带 host 的绝对 URL，
     # 兼容 /upload/ 相对路径；其余形态（外链/相对非上传路径）一律弃用，
     # service 层再做一次本站路径校验与公网化（edit_image 仅收 http(s)）。
-    top_view_url = str(data.get('top_view_url') or '').strip()
-    if top_view_url and not (
-        top_view_url.startswith('/upload/')
-        or top_view_url.startswith(('http://', 'https://'))
-    ):
-        top_view_url = ''
+    def _filter_upload_url(raw: Any) -> str:
+        text = str(raw or '').strip()
+        if text and (
+            text.startswith('/upload/')
+            or text.startswith(('http://', 'https://'))
+        ):
+            return text
+        return ''
+
+    opposite_view_url = _filter_upload_url(data.get('opposite_view_url'))
+    top_view_url = _filter_upload_url(data.get('top_view_url'))
 
     from services.storyboard_spatial.scene_plate_angle_service import (
         ensure_scene_plate_phase1,
@@ -5065,6 +5240,7 @@ async def ensure_scene_plate(
             ensure_scene_plate_submit,
             state,
             auth_token=_normalize_auth_token(auth_token),
+            opposite_view_url=opposite_view_url,
             top_view_url=top_view_url,
         )
     except Exception as exc:
@@ -5073,9 +5249,9 @@ async def ensure_scene_plate(
 
     if result.get('status') == 'submitted':
         logger.info(
-            "[scene-plate] 空场景图已提交 scene=%s location=%s bucket=%s ratio=%s "
+            "[scene-plate] 空场景图已提交 scene=%s location=%s ratio=%s "
             "project=%s ref_mode=%s",
-            scene_id, location_id, result.get('bucket'), result.get('ratio'),
+            scene_id, location_id, result.get('ratio'),
             result.get('project_id'), result.get('ref_mode'),
         )
     return JSONResponse(result)
@@ -5091,7 +5267,8 @@ async def get_scene_plate_status(
     bucket: Optional[int] = QueryParam(None),
     user_id: Optional[int] = Header(None, alias="X-User-Id"),
 ):
-    """轮询空场景图 t2i 终态；完成即按 (bucket, ratio) 写回 location.reference_images。
+    """轮询空场景图终态；完成即按画幅写回 location.reference_images，标签为「对面」。
+    bucket 查询参数已忽略。
 
     前端拿到 ready 的 url 后写 prompt_json.scene_plate 分镜级缓存；
     failed 时静默降级默认照片，不阻断生图。
@@ -6529,6 +6706,35 @@ async def bind_agent_image_task(
     })
 
 
+# 机位隔离自检的在途任务强引用集（asyncio.create_task 返回值若无强引用可能
+# 被事件循环 GC，fire-and-forget 任务必须持引用；完成即自动移除）。
+_PLATE_ISOLATION_CHECK_TASKS: set = set()
+
+
+def _spawn_plate_isolation_check(scene_id: int, asset_id: Any) -> None:
+    """后台自检派发（fire-and-forget）：to_thread 包同步检查链，绝不抛错。"""
+    try:
+        scene_id_int = int(scene_id)
+        asset_id_int = int(asset_id)
+    except (TypeError, ValueError):
+        return
+
+    async def _run() -> None:
+        try:
+            await asyncio.to_thread(
+                run_plate_isolation_check_sync, scene_id_int, asset_id_int,
+            )
+        except Exception as exc:  # fail-open：自检兜底绝不影响轮询
+            logger.warning(
+                "[plate-isolation] scene=%s asset=%s 自检任务异常: %s",
+                scene_id_int, asset_id_int, exc,
+            )
+
+    task = asyncio.create_task(_run())
+    _PLATE_ISOLATION_CHECK_TASKS.add(task)
+    task.add_done_callback(_PLATE_ISOLATION_CHECK_TASKS.discard)
+
+
 @router.get('/scene/{scene_id}/task-status')
 @require_permission("storyboard:view")
 async def get_scene_task_status(
@@ -6572,6 +6778,17 @@ async def get_scene_task_status(
                 last_frame = await _asset_task_info(scene, 'last_frame')
             else:
                 video = await _asset_task_info(scene, 'video')
+
+    # 对面图机位隔离自检兜底（路线A第三层，plate_isolation_check）：延迟选中
+    # 切换到新首帧后，后台判定点名实体（真机位身后/身旁不可见）是否入画；
+    # FAIL 自动重试一次、仍 FAIL 降级不传写实图。to_thread + create_task
+    # 不阻塞轮询；内部幂等（extra_config.verdict），失败 fail-open 不抛错。
+    first_binding = binding.get('first_frame') or {}
+    if first_binding.get('switched') and first_binding.get('selected_asset_id'):
+        _spawn_plate_isolation_check(scene_id, first_binding['selected_asset_id'])
+        # [shot-conformity] 独立模块挂点：新首帧就绪后后台审查成图是否符合 3D 空间
+        # （daemon 线程派发不阻塞轮询，模块内自带开关与 fail-open）。
+        spawn_shot_conformity_review(scene_id, first_binding['selected_asset_id'])
 
     # 对话配音状态
     dialogues = await asyncio.to_thread(StoryboardDialogueModel.list_by_scene, scene_id)
@@ -7378,3 +7595,11 @@ async def export_all_scenes(
     finally:
         if work:
             await asyncio.to_thread(cleanup_dir, work)
+
+
+# [shot-conformity] 独立模块（services/shot_conformity）挂点：挂载模块自带路由
+# （/api/storyboard/shot-conformity/*）。分镜访问校验在此注入，模块本身不 import
+# 本文件。迁移/摘除模块时删除本段与上方 import、get_scene_task_status 内的派发一行。
+router.include_router(build_shot_conformity_router(
+    ensure_scene_access=_ensure_scene_access,
+))

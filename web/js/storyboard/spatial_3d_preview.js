@@ -22,7 +22,9 @@
  *   prompt_json.spatial_reference_image（渲染/上传链路见 spatial_snapshot.js），
  *   生成分镜图时作为构图/站位参考注入；
  * - 存量分镜只有结构化 spatial_layout（旧 JSON 方案）时回退确定性渲染，
- *   不开放机位编辑。
+ *   不开放机位编辑。同一故事板另有分镜带代码而本镜没有的（拆分漏写），在
+ *   分镜卡与弹窗里明确标出「缺 3D 空间代码」，不让示意图被当成真实 3D 空间
+ *   （见 isMissingThreeSceneCode / markMissingThreeCode）。
  *
  * 代码在 Function 作用域沙箱内执行：只注入 THREE / scene / camera /
  * actors / props / stage 与构建 helper，不暴露 window/document。
@@ -44,6 +46,8 @@ import {
     sameSetCamera,
 } from './spatial_camera_edit.js';
 import { ensureMannequinTemplate, getReadyMannequinTemplate, buildGlbMannequin } from './spatial_mannequin_glb.js';
+// [shot-conformity] 独立模块挂点：「审查成图」按钮、结论面板、机位保存后对账
+import { mountShotConformityPanel, reviewShotConformity, syncShotConformity } from './shot_conformity.js';
 
 // 转义统一收敛到 web/js/escape.js（window.escapeHtml，经典 script 先于本 module 执行）
 const escapeHtml = (typeof window !== 'undefined' && typeof window.escapeHtml === 'function')
@@ -81,14 +85,49 @@ let activePreview = null;      // 当前打开的预览会话（见 openSpatial3
 
 // ============ 数据获取 ============
 
+/** 分镜自身是否带 three_scene_code（3D 空间代码：人物站位/走位 + 机位）。 */
+export function hasThreeSceneCode(scene) {
+    const prompt = scene && scene._fullPrompt;
+    return !!(prompt && typeof prompt.three_scene_code === 'string' && prompt.three_scene_code.trim());
+}
+
 /** 分镜是否携带空间数据（three.js 代码或存量 spatial_layout，决定 3D 入口按钮）。 */
 export function hasSpatialLayout(scene) {
     const prompt = scene && scene._fullPrompt;
     if (!prompt) return false;
-    if (typeof prompt.three_scene_code === 'string' && prompt.three_scene_code.trim()) {
+    if (hasThreeSceneCode(scene)) {
         return true;
     }
     return !!(typeof prompt.spatial_layout === 'object' && prompt.spatial_layout);
+}
+
+/** 分镜是否「本应有 3D 空间代码却缺失」——界面上要明确标出的那种。
+ *
+ * 自身只有布局数据（spatial_layout）没有 three_scene_code，且同一故事板里另有分镜带
+ * three_scene_code：后者说明这个故事板拆分时开了 3D 导演台，本镜缺代码是拆分漏写
+ * （真机 2026-11-24 故事板 18 分镜 6/7/8：整段漏写，被强制采用发布；3D 预览静默
+ * 退回旧布局示意图，界面上没有任何提示）。旧 JSON 方案时代的存量故事板、关闭 3D
+ * 导演台拆分的故事板全板都没有代码，不属于缺失，不标。
+ */
+export function isMissingThreeSceneCode(scene, scenes) {
+    if (!scene || hasThreeSceneCode(scene)) return false;
+    if (!hasSpatialLayout(scene)) return false;
+    return (scenes || []).some(hasThreeSceneCode);
+}
+
+/** 给预览列表的每一镜标上 missing_three_code（isMissingThreeSceneCode 的预览版，就地写入）。
+ *
+ * 接口只返回携带空间数据的镜，所以「不是代码方案」等价于「只有布局数据」。
+ */
+export function markMissingThreeCode(previews) {
+    const list = Array.isArray(previews) ? previews : [];
+    const anyCode = list.some((item) => isCodePreview(item));
+    for (const item of list) {
+        if (item && typeof item === 'object') {
+            item.missing_three_code = anyCode && !isCodePreview(item);
+        }
+    }
+    return previews;
 }
 
 /** 缓存的 previews 是否还匹配当前分镜列表。
@@ -127,6 +166,7 @@ export async function fetchSpatialPreviews(storyboardId, { forceRefresh = false 
         throw new Error('获取空间预览数据失败');
     }
     fillPreviewSceneDesc(previews);
+    markMissingThreeCode(previews);
     previewCache = { storyboardId: String(storyboardId), previews };
     return previews;
 }
@@ -714,6 +754,18 @@ function createReplayContext(THREE, aspect) {
             applyPose(group, options.pose);
             group.userData.bendApplied = resolvePose(options.pose).bend;
             group.userData.actorColor = color;
+            // 一个角色在场景里只能有一个实例。段首的 startScene 被世界上提
+            // 剥离后，同 location 的新段仍会重放旧链；此时段首再次 makeActor
+            // 是重定义，不是新增人物。旧版只覆盖注册表而把旧人偶留在 root，
+            // 分镜截图便出现两个李卫国（storyboard18 分镜5，scene830）。
+            const previous = ctx.actors[name];
+            if (previous) {
+                ctx.root.remove(previous);
+                disposeGlbSafe(previous);
+                ctx.replayWarnings.push(
+                    `makeActor("${name}")：同名角色已存在，已替换旧实例`,
+                );
+            }
             ctx.root.add(group);
             ctx.actors[name] = group;
             ctx.actorPoses[name] = options.pose || '';
@@ -1480,6 +1532,16 @@ function buildWorldGroup(THREE, threeScene) {
 
 // ============ 弹窗与交互 ============
 
+/** 缺 3D 空间代码的镜在视口顶部的常驻警示（见 markMissingThreeCode）。 */
+export const MISSING_THREE_CODE_NOTICE =
+    '本镜缺少 3D 空间代码（人物站位与机位）：当前显示的是布局示意图，不是真实 3D 空间，'
+    + '也不叠加场景布景；生成图片时同样不会参考 3D 空间。';
+
+/** 同一问题在「一致性诊断」里的条目：后端没有代码可诊断，由前端补上。 */
+export const MISSING_THREE_CODE_DIAGNOSIS =
+    '本镜缺少 three_scene_code（3D 空间代码：人物站位与机位）。3D 预览显示的是布局示意图，'
+    + '人物不是人偶、不叠加场景布景，也无法调整机位或生成空间参考图；生图时同样不带 3D 空间参考。';
+
 function previewShellHtml() {
     return `
         <div class="spatial3d-overlay" data-spatial3d-overlay>
@@ -1495,11 +1557,13 @@ function previewShellHtml() {
                         <button type="button" class="btn-ghost" data-spatial3d-next>下一镜 ›</button>
                         <button type="button" class="btn-ghost spatial3d-initial-btn" data-spatial3d-initial hidden title="恢复到本镜最初保存的 3D 布局">返回初始</button>
                         <button type="button" class="btn-ghost spatial3d-snapshot-btn" data-spatial3d-snapshot hidden>生成参考图</button>
+                        <button type="button" class="btn-ghost spatial3d-conformity-btn" data-spatial3d-conformity-review hidden>审查成图</button>
                     </div>
                     <button type="button" class="spatial3d-close" data-spatial3d-close aria-label="关闭">×</button>
                 </header>
                 <div class="spatial3d-viewport" data-spatial3d-viewport>
                     <div class="spatial3d-loading" data-spatial3d-loading>正在加载 3D 引擎…</div>
+                    <div class="spatial3d-missing-code" data-spatial3d-missing-code hidden role="note"></div>
                     <div class="spatial3d-prop-tip" data-spatial3d-prop-tip hidden></div>
                     <div class="spatial3d-credit" title="Mannequin model: &quot;UE5 Male Mannequin - Manny - Web Ready&quot; by sketchpunk (sketchfab.com/sketchpunk) — CC-BY 4.0">人偶模型 Manny © sketchpunk · CC-BY 4.0</div>
                     <div class="spatial3d-pip-frame" data-spatial3d-pip hidden>
@@ -1517,6 +1581,7 @@ function previewShellHtml() {
                     <section class="spatial3d-section" data-spatial3d-camctl hidden></section>
                     <section class="spatial3d-section" data-spatial3d-entities></section>
                     <section class="spatial3d-section" data-spatial3d-code hidden></section>
+                    <section class="spatial3d-section" data-spatial3d-conformity hidden></section>
                     <section class="spatial3d-section" data-spatial3d-diagnostics></section>
                     <section class="spatial3d-legend">
                         <span><i style="background:#4f8ef7"></i>角色</span>
@@ -1586,8 +1651,15 @@ function codeHtml(preview, chainStart, chainLength, total) {
         <pre class="spatial3d-code">${escapeHtml(code)}</pre>`;
 }
 
-function diagnosticsHtml(preview, replayCtx, cameraDiag) {
+export function diagnosticsHtml(preview, replayCtx, cameraDiag) {
     const diags = [...(preview.three_scene && preview.three_scene.diagnostics) || []];
+    if (preview.missing_three_code) {
+        diags.unshift({
+            severity: 'error',
+            code: 'three_code_missing',
+            message: MISSING_THREE_CODE_DIAGNOSIS,
+        });
+    }
     if (cameraDiag) {
         // 空镜诊断（LLM 产出的机位与站位矛盾，前端重放后校验，见 §8 已知边界）
         diags.unshift({ severity: 'warning', message: cameraDiag });
@@ -1615,7 +1687,7 @@ function diagnosticsHtml(preview, replayCtx, cameraDiag) {
     if (!unique.length) return `${header}<p class="spatial3d-ok">✓ 未发现空间矛盾</p>`;
     const items = unique.map((d) => `
         <li class="spatial3d-diag severity-${escapeHtml(d.severity || 'warning')}">
-            <b>${d.severity === 'error' ? '矛盾' : '提示'}</b> ${escapeHtml(d.message || '')}
+            <b>${d.code === 'three_code_missing' ? '缺失' : d.severity === 'error' ? '矛盾' : '提示'}</b> ${escapeHtml(d.message || '')}
         </li>`).join('');
     return `${header}<ul class="spatial3d-diag-list">${items}</ul>`;
 }
@@ -1681,6 +1753,7 @@ class Spatial3dSession {
             badge: this.overlay.querySelector('[data-spatial3d-diag-badge]'),
             viewport: this.overlay.querySelector('[data-spatial3d-viewport]'),
             loading: this.overlay.querySelector('[data-spatial3d-loading]'),
+            missingCode: this.overlay.querySelector('[data-spatial3d-missing-code]'),
             pip: this.overlay.querySelector('[data-spatial3d-pip]'),
             pos: this.overlay.querySelector('[data-spatial3d-pos]'),
             camctl: this.overlay.querySelector('[data-spatial3d-camctl]'),
@@ -1691,6 +1764,8 @@ class Spatial3dSession {
             next: this.overlay.querySelector('[data-spatial3d-next]'),
             snapshotBtn: this.overlay.querySelector('[data-spatial3d-snapshot]'),
             initialBtn: this.overlay.querySelector('[data-spatial3d-initial]'),
+            conformityBtn: this.overlay.querySelector('[data-spatial3d-conformity-review]'),
+            conformityPanel: this.overlay.querySelector('[data-spatial3d-conformity]'),
             close: this.overlay.querySelector('[data-spatial3d-close]'),
             chat: this.overlay.querySelector('[data-spatial3d-chat]'),
             chatInput: this.overlay.querySelector('[data-spatial3d-chat-input]'),
@@ -1698,6 +1773,7 @@ class Spatial3dSession {
             chatNote: this.overlay.querySelector('[data-spatial3d-chat-note]'),
             propTip: this.overlay.querySelector('[data-spatial3d-prop-tip]'),
         };
+        this.el.missingCode.textContent = MISSING_THREE_CODE_NOTICE;
 
         this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
         this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -1739,6 +1815,7 @@ class Spatial3dSession {
         this.el.next.addEventListener('click', () => this.show(this.index + 1));
         this.el.snapshotBtn.addEventListener('click', () => this._generateSnapshot());
         this.el.initialBtn.addEventListener('click', () => this._restoreInitialCode());
+        this.el.conformityBtn.addEventListener('click', () => this._reviewShotConformity());
 
         const dom = this.renderer.domElement;
         this._onDown = (event) => {
@@ -1967,15 +2044,20 @@ class Spatial3dSession {
     _refreshDiagnostics() {
         this._cameraDiag = this._computeCameraDiag();
         this.el.diagnostics.innerHTML = diagnosticsHtml(this.previews[this.index], this.replayCtx, this._cameraDiag);
-        // 角标同步（含空镜诊断计数）
-        const preview = this.previews[this.index];
+        this._syncBadge();
+    }
+
+    /** 头部诊断角标：后端诊断计数 + 空镜诊断 + 缺 3D 空间代码（条目见 diagnosticsHtml）。 */
+    _syncBadge() {
+        const preview = this.previews[this.index] || {};
         const summary = preview.diagnostic_summary || { errors: 0, warnings: 0 };
+        const errors = summary.errors + (preview.missing_three_code ? 1 : 0);
         const totalWarnings = summary.warnings + (this._cameraDiag ? 1 : 0);
         const badge = this.el.badge;
-        if (summary.errors || totalWarnings) {
+        if (errors || totalWarnings) {
             badge.hidden = false;
-            badge.textContent = summary.errors ? `矛盾 ${summary.errors}` : `提示 ${totalWarnings}`;
-            badge.className = `spatial3d-diag-badge ${summary.errors ? 'has-error' : 'has-warning'}`;
+            badge.textContent = errors ? `矛盾 ${errors}` : `提示 ${totalWarnings}`;
+            badge.className = `spatial3d-diag-badge ${errors ? 'has-error' : 'has-warning'}`;
         } else {
             badge.hidden = true;
         }
@@ -2178,12 +2260,27 @@ class Spatial3dSession {
             });
             this._refreshCodeSection();
             this._syncInitialButton();
+            // [shot-conformity] 独立模块挂点：机位已改，向服务端对账（旧结论会标成「待复审」）
+            syncShotConformity(sceneId);
         } catch (error) {
             preview.three_scene.code = oldCode;
             this._refreshCodeSection();
             this._syncInitialButton();
             showToast(error.message || '机位保存失败', 'error');
         }
+    }
+
+    /** [shot-conformity] 弹窗「审查成图」：先落盘挂起的机位修改（审查对照的必须是
+     *  当前 3D），再交给独立模块重拍 3D 截图并调用视觉模型。 */
+    async _reviewShotConformity() {
+        const preview = this.previews[this.index];
+        if (!preview) return;
+        try {
+            await this._saveCameraNow();
+        } catch (error) {
+            // 机位保存失败不阻断审查
+        }
+        await reviewShotConformity(preview.scene_id);
     }
 
     // ---- 空间参考图：按本镜机位渲染快照并落库（动态 import 防循环依赖） ----
@@ -2424,17 +2521,10 @@ class Spatial3dSession {
         this.el.title.textContent = `${preview.title || '分镜'}`;
         // 空镜诊断（_refreshDiagnostics 内计算并渲染，含角标）
         this._cameraDiag = null;
-
-        const summary = preview.diagnostic_summary || { errors: 0, warnings: 0 };
-        const totalWarnings = summary.warnings + (this._cameraDiag ? 1 : 0);
-        const badge = this.el.badge;
-        if (summary.errors || totalWarnings) {
-            badge.hidden = false;
-            badge.textContent = summary.errors ? `矛盾 ${summary.errors}` : `提示 ${totalWarnings}`;
-            badge.className = `spatial3d-diag-badge ${summary.errors ? 'has-error' : 'has-warning'}`;
-        } else {
-            badge.hidden = true;
-        }
+        this._syncBadge();
+        // 缺 3D 空间代码的镜（见 markMissingThreeCode）：视口顶部常驻警示，
+        // 别让旧布局示意图被当成真实 3D 空间
+        this.el.missingCode.hidden = !preview.missing_three_code;
         this.el.pos.textContent = `${this.index + 1} / ${total}`;
         this.el.prev.disabled = total <= 1;
         this.el.next.disabled = total <= 1;
@@ -2467,6 +2557,8 @@ class Spatial3dSession {
         // 预览响应里的 code 可能被站位碰撞改过，不能当作「初始」。
         if (isCodePreview(preview)) this._rememberInitialCode(preview);
         this._syncInitialButton();
+        // [shot-conformity] 独立模块挂点：渲染「成图一致性审查」面板并向服务端对账
+        mountShotConformityPanel(this.el.conformityPanel, this.el.conformityBtn, preview);
     }
 
     destroy() {

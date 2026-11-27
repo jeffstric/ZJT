@@ -175,6 +175,20 @@ export async function getStoryboard(storyboardId) {
 export async function getSpatialPreviews(storyboardId) {
     return request(`/${storyboardId}/spatial-previews`);
 }
+// [shot-conformity] 独立模块（shot_conformity.js）的接口封装：分镜成图 3D 一致性审查
+export async function getStoryboardShotConformity(storyboardId) {
+    return request(`/shot-conformity/storyboards/${storyboardId}`);
+}
+export async function getSceneShotConformity(sceneId, assetId = null) {
+    const qs = assetId ? `?asset_id=${encodeURIComponent(assetId)}` : '';
+    return request(`/shot-conformity/scenes/${sceneId}${qs}`);
+}
+export async function reviewSceneShotConformity(sceneId, { assetId = null, force = true } = {}) {
+    return request(`/shot-conformity/scenes/${sceneId}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ asset_id: assetId ?? undefined, force }),
+    });
+}
 export async function updateStoryboard(storyboardId, data) {
     return request(`/${storyboardId}`, { method: 'PUT', body: JSON.stringify(data) });
 }
@@ -389,8 +403,9 @@ export async function generateSceneImage(sceneId, config = {}) {
 
 // 场景朝向分桶缓存（scene_plate_angle_cache）：生图前置 ensure + 出图轮询。
 // ensure 返回 {status: not_needed|ready|need_build|submitted|failed, ...}；
-// config 可带 top_view_url（3D 俯视鸟瞰图，服务端据此走 image_edit 锚定空间
-// 结构，缺省/失败降级纯 t2i）；status 返回 {status: pending|ready|failed, ...}。
+// config 可带 opposite_view_url（对面平视 3D 截图）与 top_view_url（俯视鸟瞰），
+// 服务端按实际可用项走 image_edit，缺省/失败降级纯 t2i；status 返回
+// {status: pending|ready|failed|submitted, ...}，submitted 时带新 project_id。
 export async function ensureScenePlate(sceneId, config = {}) {
     return request(`/scene/${sceneId}/scene-plate/ensure`, { method: 'POST', body: JSON.stringify(config) });
 }

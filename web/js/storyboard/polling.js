@@ -26,6 +26,8 @@ import {
     Region,
 } from './render.js';
 import scheduler from '../poll_scheduler.js';
+// [shot-conformity] 独立模块挂点：图就绪后守望后台的「成图 3D 一致性审查」结果
+import { watchShotConformity } from './shot_conformity.js';
 
 const POLL_INTERVAL = 4000;
 // 场景/批量/配音轮询共用节拍：首轮 2s 保留生成初期的响应感，无进展逐步放大到 15s，
@@ -409,6 +411,8 @@ async function finishScenePolling(sceneId) {
                 if (selImage.id) scene.selectedFirstFrameId = selImage.id;
             }
             applySceneUpdate(scene, []);
+            // [shot-conformity] 独立模块挂点：新首帧就绪，守望后台审查结果（自带容错）
+            watchShotConformity(sceneId);
         }
     } catch (e) { /* 收尾失败不影响主流程 */ }
 }

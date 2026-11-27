@@ -25,6 +25,8 @@ import { resumePollingTasks, pollScriptSplitTask, stopScriptSplitTaskPolling } f
 import { autoGenerateMissingFirstFrames } from './auto_missing_images.js';
 import { resumeAutoMissingVideos } from './auto_missing_videos.js';
 import { stopPlayback, updatePlayheadPosition } from './playback.js';
+// [shot-conformity] 独立模块挂点：进页面时取一次全板「成图 3D 一致性审查」结论
+import { loadShotConformityMap } from './shot_conformity.js';
 import { t as i18nT } from './utils.js';
 
 let pageLifecycleBound = false;
@@ -216,6 +218,8 @@ export async function finishBootstrapAfterStoryboardReady(data) {
     }
 
     await Promise.all([
+        // [shot-conformity] 独立模块挂点：首次渲染前取全板「成图 3D 一致性审查」结论（自带容错）
+        loadShotConformityMap(state.storyboardId),
         loadAssets().catch(() => {}),
         api.fetchComputingPower().then((power) => {
             state.computingPower = power.computing_power ?? power.balance ?? null;

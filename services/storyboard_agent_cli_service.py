@@ -33,7 +33,7 @@ from services.storyboard_frame_mention import (
     prompt_has_frame_mention,
     url_key,
 )
-from model.ai_tools import AIToolsModel
+from model.ai_tools import AIToolsModel, parse_extra_config_dict
 from model.character import CharacterModel
 from model.location import LocationModel
 from model.props import PropsModel
@@ -73,6 +73,7 @@ from services.storyboard_reference_prompt_service import (
     append_storyboard_visual_suffix,
     append_voice_casting_note,
     append_voice_reference_note,
+    build_shot_top_view_item,
     build_spatial_reference_item,
     build_storyboard_reference_items,
     build_voice_casting_note,
@@ -1068,6 +1069,8 @@ class StoryboardAgentCliService:
         task_type: Optional[int] = None,
         generation_snapshots: Optional[Dict[str, Dict[str, Any]]] = None,
         preference_surface: str = MediaGenerationSurface.STORYBOARD_CLI,
+        suppress_scene_plate: bool = False,
+        plate_isolation_meta: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         if mode not in VALID_IMAGE_MODES:
             raise StoryboardCliError("invalid_mode", f"invalid image mode: {mode}")
@@ -1093,6 +1096,48 @@ class StoryboardAgentCliService:
                 if item.get("source_type") != SPATIAL_REFERENCE_SOURCE_TYPE
             ]
             reference_items.insert(0, three_ref)
+        # 对面图镜（|Δ|≥90°）机位隔离注入（路线A，2026-11-21 拍板，见
+        # docs/storyboard/scene_plate_angle_cache.md 计划变更）：
+        # 远档全景镜成图机位会被对面图带偏（真机分镜6/1291 实锤）。注入带本镜
+        # 机位绿标的俯视鸟瞰图（前端渲染上传，shot_top_view_image）+ prompt 尾部
+        # 机位隔离指令（点名机位身后/身旁不可见实体）。
+        # 注入序 = [3D构图截图, 鸟瞰, 对面图, 角色, 道具]（G2' 实验验证序）——
+        # 把对面图（location 项）提到角色之前，图例与隔离指令的图号按此序联动。
+        # suppress_scene_plate（VL 自检降级路径）：整个场景写实图不传（宁缺毋错），
+        # 也不注入鸟瞰与隔离指令；只影响本次提交，不改 prompt_json.scene_plate。
+        isolation_prompt = ""
+        plate_override = (
+            None if suppress_scene_plate
+            else resolve_scene_plate_override(prompt_json, context.get("location"))
+        )
+        if plate_override:
+            plate_idx = next(
+                (idx for idx, item in enumerate(reference_items) if item.get("source_type") == "location"),
+                None,
+            )
+            if plate_idx is not None:
+                plate_item = reference_items.pop(plate_idx)
+                insert_at = 1 if three_ref else 0
+                shot_top_item = build_shot_top_view_item(prompt_json)
+                shot_top_url = _public_upload_url((shot_top_item or {}).get("url"))
+                if shot_top_item and shot_top_url:
+                    reference_items.insert(insert_at, {
+                        "type": shot_top_item["type"],
+                        "source_type": shot_top_item["source_type"],
+                        "name": "",
+                        "label": shot_top_item["type"],
+                        "url": shot_top_url,
+                    })
+                    insert_at += 1
+                reference_items.insert(insert_at, plate_item)
+                isolation_prompt = str(plate_override.get("isolation_prompt") or "")
+        elif suppress_scene_plate:
+            # 降级重生成的"写实图不传"含默认场景库照片（handoff §3 降级路线：
+            # 仅保留本镜3D截图 + 角色/道具 + 场景材质文字），把场景项整项摘除。
+            reference_items = [
+                item for item in reference_items
+                if item.get("source_type") != "location"
+            ]
         reference_urls = [item["url"] for item in reference_items if item.get("url")]
 
         # 外部 location grid readiness check（Phase 6）：
@@ -1150,6 +1195,10 @@ class StoryboardAgentCliService:
                     prompt_text,
                     self._with_source_image_legend(reference_items, context, source_image),
                 )
+                if isolation_prompt:
+                    # 机位隔离指令段放图例之后（图号引用与图例行对齐）、
+                    # 视觉后缀之前——最高优先级声明，与任何上文矛盾时以本段为准。
+                    prompt_text = f"{prompt_text}\n\n{isolation_prompt}"
                 prompt_text = append_single_frame_guard(append_storyboard_visual_suffix(
                     prompt_text,
                     style=storyboard.get("style"),
@@ -1176,6 +1225,26 @@ class StoryboardAgentCliService:
             reference_images=reference_urls if mode == "image_edit" else [],
             select_result=select_result,
         )
+        # 对面图机位隔离镜：把自检元数据（点名清单/attempt/是否降级）盖进
+        # ai_tools.extra_config.plate_isolation——VL 自检
+        # （plate_isolation_check）轮询/批次完成时读同一键判定并回写 verdict，
+        # 后端自有字段无前端写竞争，verdict 存在即幂等短路。
+        # 首次提交自动盖章 attempt=1（meta 未传）；重试/降级路径经
+        # plate_isolation_meta 覆盖 attempt 与 suppress 标记。
+        if plate_override and asset_type == "first_frame" and submission.get("project_ids"):
+            isolation_meta = dict(plate_isolation_meta) if plate_isolation_meta else {
+                "attempt": 1, "plate_suppressed": False,
+            }
+            # 自检判定清单用 check_entities（真机校准：吊顶类/同款孪生豁免后的
+            # "出现即照抄证据"子集）；空则整镜跳过自检（_stamp 内部兜底）
+            check_entities = plate_override.get("check_entities")
+            if check_entities is None:
+                check_entities = plate_override.get("entities") or []
+            self._stamp_plate_isolation_meta(
+                submission["project_ids"],
+                entities=list(check_entities),
+                meta=isolation_meta,
+            )
         # 参考图未生效名单回传前端做可见提示（未入库/缺参考图不再静默降级）
         if context.get("missing_characters"):
             submission["missing_characters"] = list(context["missing_characters"])
@@ -2692,6 +2761,43 @@ class StoryboardAgentCliService:
         )
         item["status"] = StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_COMPLETED
         item["result_url"] = result_url
+        # 对面图机位隔离自检兜底（路线A第三层）：批次完成回写时同步派发。
+        # daemon 线程跑同步检查链（内部 asyncio.run 包装 VL，自带超时），
+        # 不阻塞对账节拍；无页面轮询的批次也覆盖。内部幂等
+        # （extra_config.plate_isolation.verdict），失败 fail-open。
+        if item.get("scene_id") and item.get("asset_id"):
+            self._spawn_plate_isolation_check_thread(
+                int(item["scene_id"]), int(item["asset_id"]),
+            )
+            # [shot-conformity] 独立模块挂点：批次首帧完成回写后后台审查成图是否
+            # 符合 3D 空间（模块内自带开关与 fail-open）。函数内 import 与上一行
+            # 同理：模块复用本类的 scene_context，模块顶层 import 会循环导入。
+            from services.shot_conformity import spawn_shot_conformity_review
+            spawn_shot_conformity_review(int(item["scene_id"]), int(item["asset_id"]))
+
+    def _spawn_plate_isolation_check_thread(self, scene_id: int, asset_id: int) -> None:
+        from services.storyboard_spatial.plate_isolation_check import run_plate_isolation_check_sync
+
+        def _run() -> None:
+            try:
+                run_plate_isolation_check_sync(int(scene_id), int(asset_id))
+            except Exception as exc:
+                logger.warning(
+                    "[plate-isolation] scene=%s asset=%s 批次自检线程异常: %s",
+                    scene_id, asset_id, exc,
+                )
+
+        try:
+            threading.Thread(
+                target=_run,
+                name=f"plate-isolation-check-{asset_id}",
+                daemon=True,
+            ).start()
+        except Exception as exc:
+            logger.warning(
+                "[plate-isolation] scene=%s asset=%s 自检线程派发失败（fail-open）: %s",
+                scene_id, asset_id, exc,
+            )
 
     def _reconcile_running_image_batch_items(self, job: Dict[str, Any], items: List[Dict[str, Any]]) -> None:
         job_id = int(job["id"])
@@ -4400,6 +4506,42 @@ class StoryboardAgentCliService:
             "submission": result,
         }
 
+    def _stamp_plate_isolation_meta(
+        self,
+        project_ids: Sequence[int],
+        *,
+        entities: Sequence[str],
+        meta: Dict[str, Any],
+    ) -> None:
+        """把机位隔离自检元数据盖进 ai_tools.extra_config.plate_isolation。
+
+        只盖有点名清单的镜（entities 为空的镜没有可判定特征，自检无事可做）。
+        盖章失败只打日志：自检兜底是增强路径，不得影响已提交的生成任务。
+        """
+        if not entities:
+            return
+        payload = {
+            "entities": [str(name) for name in entities],
+            "attempt": int(meta.get("attempt") or 1),
+            "plate_suppressed": bool(meta.get("plate_suppressed")),
+        }
+        for tool_id in project_ids:
+            try:
+                tool = AIToolsModel.get_by_id(int(tool_id))
+                if tool is None:
+                    continue
+                extra = parse_extra_config_dict(getattr(tool, "extra_config", None))
+                extra["plate_isolation"] = payload
+                AIToolsModel.update_only_fields(
+                    int(tool_id),
+                    extra_config=json.dumps(extra, ensure_ascii=False),
+                )
+            except Exception as exc:
+                logger.warning(
+                    "[plate-isolation] ai_tools=%s 盖章失败（自检兜底跳过）: %s",
+                    tool_id, exc,
+                )
+
     def _load_scene_pair(self, scene_id: int) -> Tuple[Any, Any]:
         scene = StoryboardSceneModel.get_by_id(int(scene_id))
         if not scene:
@@ -4958,10 +5100,10 @@ class StoryboardAgentCliService:
                 "label": display_label,
                 "url": url,
             })
-        # 场景朝向分桶缓存（scene_plate_angle_cache，docs/storyboard/scene_plate_angle_cache.md）：
-        # 机位与场景基准差异大的分镜，用该朝向桶的 t2i 空场景图替换场景库照片。
-        # 桶图存 location 级 reference_images，复用优先绝不重建；机位改过（桶不
-        # 匹配）/桶图被清/无基准时返回 None，保持默认照片原行为（零回归）。
+        # 对面空场景图（scene_plate_angle_cache，docs/storyboard/scene_plate_angle_cache.md）：
+        # |Δ|≥90° 的分镜，用该场景该画幅的一张对面图替换场景库照片。
+        # 对面图存 location 级 reference_images，复用优先绝不另建；偏角不到 90°、
+        # 对面图被清或无基准时返回 None，保持默认照片。
         plate_override = resolve_scene_plate_override(prompt_json, location)
         if plate_override:
             plate_url = _public_upload_url(plate_override.get("url"))

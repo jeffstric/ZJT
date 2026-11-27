@@ -12,6 +12,8 @@ import {
 import { loadSceneCandidates } from './scene_candidates.js';
 import { pollImageBatchStatus, pollSceneTaskStatus } from './polling.js';
 import { ensureThreeShotRefImages } from './three_shot_capture.js';
+// [shot-conformity] 独立模块挂点：批次补图完成后守望后台的「成图 3D 一致性审查」结果
+import { watchShotConformity } from './shot_conformity.js';
 import { ensureScenePlatesQuiet } from './scene_plate_cache.js';
 import {
     applyLocationReferencePreflight,
@@ -131,6 +133,8 @@ async function refreshSceneCandidatesAfterBatchComplete(sceneId) {
         updateCurrentSceneDetail(scene);
     }
     updateSceneThumb(scene);
+    // [shot-conformity] 独立模块挂点：批次新首帧就绪，守望后台审查结果（自带容错）
+    watchShotConformity(sceneId);
 }
 
 function handleBatchUpdate(batchStatus) {
@@ -242,12 +246,18 @@ async function submitMissingFirstFrameBatch({
         console.warn('[three-shot] 3D 构图参考图批量生成异常:', error);
     }
 
-    // 场景朝向分桶缓存预热（fire-and-forget）：缺桶的镜后台提交 t2i 空场景图，
-    // 不阻塞批次提交——调度器逐镜推进需数分钟，先落桶的镜生图即用桶图，
-    // 未赶上的镜降级默认照片（服务端 scene_plate 缺失时原行为不变）。
-    ensureScenePlatesQuiet(missing.map(scene => scene.id)).catch((error) => {
+    // 场景朝向对面图预热（2026-11-21 改为同步等待）：原先 fire-and-forget 的
+    // 前提「调度器逐镜推进需数分钟」已被打破——批次每镜约 10 秒就提交完，
+    // 而对面图出图约 85 秒，后台预热一张都赶不上（真机 job=121：8 镜 0 张
+    // 用上，全部降级默认照片）。这里 await 等预热完成再提交批次：首个
+    // need_build 的镜等出图落库（约 1 分钟/张，location 级复用，同场景只建
+    // 一张），其余镜 ready/not_needed 立即返回；预热失败不阻断批次
+    // （catch 后继续，降级路径与原行为一致）。
+    try {
+        await ensureScenePlatesQuiet(missing.map(scene => scene.id));
+    } catch (error) {
         console.warn('[scene-plate] 批量预热异常:', error);
-    });
+    }
 
     setAutoImageBatchSubmitting(true, existingPolicy);
     updateAutoCompleteHeader();

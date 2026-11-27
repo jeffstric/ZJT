@@ -1,0 +1,233 @@
+# 分镜成图「3D 一致性审查」独立模块（LLM 判定）
+
+> 2026-11-26 实施。模块可整体搬走（如移到商业版），对现有代码只有若干带
+> `[shot-conformity]` 标记的一行挂点。
+
+## 1. 背景与目标
+
+分镜成图经常与 3D 空间对不上：人不对或多出人、机位视角不对（照抄了场景照片 /
+对面图的视角）、幻觉出 3D 里没有的家具、该入画的人缺失。此前没有任何环节发现这些
+问题——拆分期 QC（`enable_qc`）查的是 LLM 输出的文本；生图后只有两个很窄的 VL
+自检（机位身后实体是否入画、对面图左右手性），结论也不显示在界面上。
+
+本模块新增一个**由视觉大模型判断**的审查环节：对照 3D 机位截图、场景图、角色
+参考图，逐镜判断成图是否符合 3D 空间与场景图，结论显示在分镜卡与 3D 预览弹窗。
+
+**判定 100% 由模型完成**：判断规则全在提示词
+`config/shot_conformity_constants.py::ShotConformityPrompts`。模块代码只做
+取材料 → 调模型 → 解析结构化结论 → 落库 → 展示，**不含任何**
+「人数不符 / 角度偏差超过阈值」式的代码判定（用户要求）。
+
+## 2. 对照材料从哪来
+
+审查对照的就是**生图当时实际注入的那批空间参考**，全部只读复用现有能力：
+
+| 序 | 材料 | 来源 |
+|---|---|---|
+| 图1 | 分镜成图（待审） | `storyboard_scene_asset.result_url`，空时 `ai_tools.result_url` 兜底 |
+| 图2 | 本镜 3D 机位截图 | `StoryboardAgentCliService.scene_context().reference_image_items` 里 `source_type=three_shot` 的项（即 `prompt_json.three_shot_ref_image`） |
+| 图3 | 场景图 | 同上 `source_type=location` 的项——已含「机位偏角≥90° 换对面图」的替换逻辑 |
+| 图4.. | 在场角色参考图（上限 4 张） | 同上 `source_type=character` 的项 |
+| 末尾 | 带本镜机位绿标的鸟瞰图（已存在才带） | `build_shot_top_view_item(prompt_json)`（自带保鲜校验） |
+| 文字 | 构图指令 | `build_directive_for_scene(...)`，与生图提示词里的构图指令同一函数产出：机位、每人的画面方位 / 距离 / 朝向、颜色人偶身份行 |
+| 文字 | 景别、在场角色、画面描述 | `prompt_json`（画面描述仅作背景参考，截断 600 字） |
+
+没有 3D 截图时（CLI / 批次生图时前端未截图）：系统提示词追加「材料不全」段，
+模型被要求降低 confidence、不硬下结论；结论里记 `inputs.has_three_ref=false`，
+界面在悬停与面板里注明「把握有限」。单张参考图读取失败只跳过该图，不终止审查。
+
+## 3. 检查维度与输出
+
+提示词要求模型先分别写下「成图里看到什么」「3D 截图里看到什么」，再逐项对比：
+
+1. **人物身份**：人数与对应关系、长相 / 发型 / 服装是否与角色参考图相符；有无
+   3D 里不存在的人；有无本应入画却没画的人。
+2. **人物位置与朝向**：画面左 / 中 / 右、离镜头远近（占幅）、正脸 / 侧脸 / 背影
+   是否与 3D 截图一致；是否站在 3D 的位置上（没穿进家具、没悬空）。
+3. **机位视角**：景别、机位高度、拍摄角度与朝向是否与 3D 截图是同一机位；特别
+   留意成图是否其实是场景图的视角（机位被场景图带偏）。
+4. **场景空间**：墙 / 门窗 / 固定陈设的方位；陈设外观是否符合场景图；有无 3D 里
+   没有的大件；有无清晰可见却没画的大件；有无画进机位背后 / 身旁的东西。
+
+不算问题：姿势细节、表情、服装细节、手持小道具、光影色调、灰盒方块的具体形状
+（3D 表达不了，属正常发挥）。
+
+输出 JSON：`{verdict: pass|fail, summary, confidence, observations{shot_image,
+three_ref}, issues[{dimension, severity, expected, actual, evidence}]}`。
+`dimension` 取 `actor_identity / actor_position / camera / scene_layout /
+scene_appearance / extra_object / missing_object`，`severity` 取 `major / minor`；
+verdict 由模型给出（有任一 major → fail）。代码侧 `parse_review` 只校验结构、归一
+枚举、裁剪长度；verdict 不是 pass/fail 或 JSON 非法时记 `error`，**不由代码推断**。
+
+## 4. 模块结构
+
+```
+services/shot_conformity/            独立模块包（可整体搬走）
+  __init__.py      对外门面：build_shot_conformity_router / get_shot_conformity /
+                   list_storyboard_conformity / review_shot_conformity /
+                   spawn_shot_conformity_review / is_enabled
+  inputs.py        取材料：参考图清单、构图指令、3D 空间指纹
+  judge.py         调模型 + 解析（plan_images / build_user_text / parse_review 纯函数）
+  store.py         结论落库 ai_tools.extra_config.shot_conformity（不建表、无迁移）
+  service.py       编排：守卫 → 取材料 → 判定 → 落库；只读查询；后台派发
+  api.py           模块自带路由（相对前缀 /shot-conformity）
+config/shot_conformity_constants.py  开关 / 限额 / 超时 / 全部提示词
+web/js/storyboard/shot_conformity.js 前端独立模块（取数、徽标、面板、守望、手动审查）
+web/css/shot_conformity.css          仅「审查成图」按钮样式；徽标与面板复用既有类
+```
+
+模块对现有代码的依赖全是**只读调用**：`StoryboardAgentCliService.scene_context`、
+`_compose_location_chain_for_scene`、`build_directive_for_scene`、`build_shot_top_view_item`、
+`vl_gateway`（`call_vl / pick_vl_model / image_url_to_base64`）、模型层。模块不
+import `api.storyboard`——分镜访问校验由挂载方注入（`ensure_scene_access`）。
+
+## 5. 数据契约
+
+`ai_tools.extra_config.shot_conformity`（后端自有键，无前端写竞争；结论跟着
+「生成这张图的任务」走，同一分镜的每张候选图各有自己的结论）：
+
+```
+{verdict: pending|pass|fail|error, trigger: auto|manual, checked_at, model,
+ summary, confidence, observations, issues,
+ inputs: {has_three_ref, actor_ref_count, has_top_view},
+ space_fingerprint,            # 审查时的 3D 空间指纹（过期判定）
+ started_at, error}            # 仅 pending / error 态
+```
+
+写回一律全量读-改-写、只覆盖本键（兄弟键如 `plate_isolation`、`generation_snapshot`
+保留）——沿用 2026-11-22 机位隔离自检事故的教训。
+
+**3D 空间指纹** = sha1(布景世界 ⊕ 段内增量链全部代码 ⊕ **本镜代码** ⊕ 本镜 3D 截图
+URL)。读取时与当前指纹比较，不一致 → `stale=true`（界面标「3D 已改·待复审」）。
+本镜代码必须单独计入：合成链不含本镜，漏掉它用户改了机位结论也不会过期（首轮
+单测抓出的漏项）。
+
+## 6. 接口
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/storyboard/shot-conformity/storyboards/{id}` | storyboard:view | 全板每镜「当前选中首帧」的结论摘要 `{items: {scene_id: {scene_id, asset_id, report}}}`，不调模型 |
+| GET | `/api/storyboard/shot-conformity/scenes/{id}?asset_id=` | storyboard:view | 单镜结论 `{eligible, reason, report}`，不调模型 |
+| POST | `/api/storyboard/shot-conformity/scenes/{id}/review` | storyboard:update | 发起审查并等待，body `{asset_id?, force?}`；等待超时返回 `{success:false, pending:true}`（后台仍在跑） |
+
+无 3D 代码的镜不进全板结果（界面不出徽标）。接口内每个 `await` 都包
+`asyncio.wait_for`（`READ_TIMEOUT`），审查链走 `to_thread`，不阻塞事件循环。
+
+⚠️ 模块路由用**相对前缀** `/shot-conformity`，挂进故事板主路由后才是完整路径。
+路由自带完整前缀再被 `include_router` 会拼成 `/api/storyboard/api/storyboard/...`
+（实施时首轮测试抓出）。处理函数必须声明 `request: Request`——权限装饰器靠它在
+参数里找到 Request，否则 500。
+
+## 7. 触发与前端
+
+**自动**（`AUTO_REVIEW_ON_COMPLETE=True`）：首帧图就绪的两处挂点各一行
+`spawn_shot_conformity_review(scene_id, asset_id)`——入队派发（模块内固定工作线程
+逐个消费，批次多镜同时触发只排队、不丢），fail-open：
+- `get_scene_task_status` 轮询到延迟选中切换；
+- 批次对账 `_complete_image_batch_item`（覆盖无页面轮询的批次）。
+
+**手动**：3D 预览弹窗头部「审查成图」按钮 → 先落盘挂起的机位修改 → 重拍本镜 3D
+截图（`ensureThreeShotRefImage(refresh:true)`，让审查对照当前 3D）→ 调审查接口。
+
+**前端展示**：
+- 分镜卡状态行徽标：红「不符3D」/ 绿「符合3D」/ 黄「3D审查中」「3D已改·待复审」/
+  灰「3D审查失败」，悬停给摘要与第一条问题。未审查不出徽标。
+- 3D 预览弹窗侧栏「成图一致性审查（3D 空间）」面板：结论、逐条问题（明显不符标红、
+  轻微偏差标黄）、应为 / 成图 / 依据、观察描述、把握、模型、时间。
+- 图就绪后前端每 4 秒问一次后台审查结果（上限 150 秒）；机位保存后向服务端对一次账
+  （旧结论标成待复审）。
+
+徽标元素自带 `data-shot-conformity-badge` 标记，结论变化时模块**原位替换**该元素，
+不依赖 `render.js` 重绘——前端模块不静态依赖 `render.js` / `spatial_3d_preview.js` /
+`three_shot_capture.js`（后者用动态 import），不引入导入环。
+
+## 8. 并发、幂等与过期
+
+- **幂等**：同一张图已有未过期的 `pending`、或指纹未变的最终结论时直接返回，不重复
+  调模型（轮询侧 + 批次侧双触发只跑一次）。手动审查 `force=true` 跳过短路。
+- **并发与排队**：后台派发入模块级队列 `_REVIEW_QUEUE`，由固定 `MAX_CONCURRENT_REVIEWS=2`
+  条工作线程逐个消费（2026-11-27 事故修复：原先每镜开线程抢信号量，等 20 秒拿不到
+  名额就把批次尾部的镜永久落库成 busy error，分镜卡钉上「审查失败」再也翻不了身）。
+  名额现在只约束「手动审查 vs 后台审查」的争用：名额等不到（`CLAIM_WAIT_TIMEOUT=120s`）
+  **不落 error**——恢复领取前的旧结论（首次审查无旧结论则清掉 pending 戳），返回
+  `skipped busy`，等下次触发或手动复审。
+- **pending 有效期**：`PENDING_TTL_SECONDS=420`，超过视为中断（进程被杀留下的永久
+  pending），界面不再转圈，可重新发起。
+- **上传的图**（没有生成任务 / `ai_tool`）照常审查但无处落库，返回 `persisted=false`。
+- **fail-open**：任何失败只记日志与 `error` 态结论，不影响生图、轮询、批次。
+
+## 9. 配置（`config/shot_conformity_constants.py::ShotConformityConstants`）
+
+| 常量 | 默认 | 说明 |
+|---|---|---|
+| `ENABLED` | True | 模块总开关（后期接商业版门控改 `service.is_enabled()` 一处即可） |
+| `AUTO_REVIEW_ON_COMPLETE` | True | 图就绪后是否自动审查 |
+| `MAX_ACTOR_REFS` | 4 | 角色参考图上限 |
+| `MAX_CONCURRENT_REVIEWS` / `CLAIM_WAIT_TIMEOUT` | 2 / 120s | 后台工作线程数与并发名额 / 等名额时限（超时不落 error，见 §8） |
+| `FETCH_TIMEOUT` / `LLM_TIMEOUT` / `TOTAL_TIMEOUT` / `READ_TIMEOUT` | 30 / 150 / 240 / 15s | 取图 / 模型调用 / 整链 / 接口只读 |
+| `PREFERRED_VENDOR` / `PREFERRED_MODEL` | 同全站首选 VL | 需要更强的多图对比能力时只改这两项 |
+| `MAX_OUTPUT_TOKENS` / `TEMPERATURE` | 2000 / 0.2 | |
+
+常量（含超时）随模块放在一起、不进 `config/constant.py`，以保证模块自包含；
+本模块不使用 `Future.result()` / 进程线程池提交。
+
+## 10. 迁移到商业版 / 摘除步骤
+
+**要搬走的文件**（自成一体）：
+
+```
+services/shot_conformity/                      后端模块包
+config/shot_conformity_constants.py            常量 + 提示词
+web/js/storyboard/shot_conformity.js           前端模块
+web/css/shot_conformity.css                    样式
+tests/services/test_shot_conformity_review.py  后端测试
+web/tests/shot_conformity.test.js              前端测试
+web/i18n/locales/{zh-CN,en}/index.json         里 shot_conformity_* 开头的 42 个键
+```
+
+**现有代码里的挂点**（全部带 `[shot-conformity]` 标记，全局搜索即可定位；摘除模块
+时删掉即可，主流程零依赖）：
+
+| 文件 | 挂点 |
+|---|---|
+| `api/storyboard.py` | import；`get_scene_task_status` 内 `spawn_shot_conformity_review(...)` 一行；文件末尾 `router.include_router(build_shot_conformity_router(...))` |
+| `services/storyboard_agent_cli_service.py` | `_complete_image_batch_item` 内函数内 import + `spawn_shot_conformity_review(...)` 一行 |
+| `web/js/storyboard/render.js` | import；状态行 `${shotConformityBadgeHtml(scene)}` |
+| `web/js/storyboard/polling.js` | import；`finishScenePolling` 内 `watchShotConformity(sceneId);` |
+| `web/js/storyboard/auto_missing_images.js` | import；`refreshSceneCandidatesAfterBatchComplete` 内 `watchShotConformity(sceneId);` |
+| `web/js/storyboard/bootstrap.js` | import；`finishBootstrapAfterStoryboardReady` 的 `Promise.all` 里 `loadShotConformityMap(state.storyboardId)` |
+| `web/js/storyboard/spatial_3d_preview.js` | import；模板里按钮与面板两个元素；`this.el` 两条；按钮点击绑定；`show()` 末尾 `mountShotConformityPanel(...)`；`_reviewShotConformity()` 方法；`_saveCameraNow` 成功后 `syncShotConformity(sceneId);` |
+| `web/js/storyboard/api.js` | 三个接口封装函数 |
+| `web/storyboard.html` | 一行 `<link rel="stylesheet" href="/css/shot_conformity.css...">` |
+
+`services/vl_gateway.call_vl` 的可选参数 `extra_images` 是通用基础设施增强，其它
+VL 调用方不传时行为不变，**不随模块摘除**。
+
+门控参考：社区 / 企业分流 facade 的现成写法见
+`services/storyboard_spatial/__init__.py`（`_impl()`）；四种商业门控模式见记忆
+`digital-human-community-core-not-enterprise`。
+
+## 11. 测试
+
+- `tests/services/test_shot_conformity_review.py`（59 例，不触真库 / 不调真 VL）：
+  解析容错与规整、图片计划与用户消息、指纹（含本镜代码）、判定链（多图顺序、单图
+  读失败跳过、无 3D 截图降把握、取图超时有界）、编排（守卫 / 幂等 / 过期重审 / force /
+  判定失败落 error / busy 恢复旧结论或清 pending 不落 error / 上传图不落库）、只读查询、
+  后台派发（队列排队与工作线程消费、fail-open）、路由（含**挂载后
+  真实请求**路径校验）、落库只覆盖单键、现有代码挂点在位。
+- `tests/services/test_vl_gateway.py`：`extra_images` 多图消息形状。
+- `web/tests/shot_conformity.test.js`（23 例）：徽标各状态与原位替换、面板与按钮、
+  取全板结论、守望、手动审查、对账、XSS 转义、挂点在位与「无静态导入环」约束。
+
+## 12. 已知边界与后续
+
+- **真机验证未做**：模型的判断准确率（尤其 `doubao-seed-2-0-lite` 这类轻量 VL 的
+  多图对比能力）尚未实测。建议先用故事板 18 的已知问题镜与正常镜对比，再按结果
+  调提示词或把 `PREFERRED_MODEL` 换成更强的多图模型。
+- **页面关闭时的非批次生图不会自动审查**（轮询侧挂点依赖页面轮询；批次侧已覆盖）。
+- 判「不符合」后**只标记不重提**（沿用 2026-11-24 关闭自动重提的决定）。
+- `extra_config` 的读-改-写与机位隔离自检的回写存在极小概率的互相覆盖（既有设计的
+  固有竞态；后果只是丢一条信息性结论，可手动复审）。
+- 审查调用不传用户令牌，模型消耗由平台承担（与两个既有 VL 自检同口径）。
+- 外部智能体（storyboard-agent-api）尚不能主动调用审查；分镜助手对话出图后也不会
+  自动审查。需要时在 `StoryboardAgentCommandService` 加一个 `review-shot-image` 命令即可。
