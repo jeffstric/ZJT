@@ -373,5 +373,130 @@ class TestLocationReferenceImagesModel(DatabaseTestCase):
         self.assertEqual(result[0]['reference_image'], 'https://example.com/main-back.jpg')
 
 
+class TestLocationReferenceImagesEditWriteback(DatabaseTestCase):
+    """编辑场景删除多角度图后的写回落库语义（2026-11-21 修复）。
+
+    剧本创作页「已入库 → 编辑场景」保存走 PATCH /api/locations/{id}
+    （LocationJsonUpdateRequest，exclude_unset=True）→ LocationModel.update。
+    锁定三条服务端语义：
+    1. 全部删光：请求显式带 reference_images=[] 时，列写成 '[]'（空列表不能被
+       当 falsy 跳过，否则被删角度的桶图继续被 find_reusable_plate 复用）；
+    2. 省略该字段（exclude_unset 下未传）：列保持原值不变；
+    3. 部分删除：写回列表保留桶条目完整字段（source/angle_bucket/
+       bucket_center_delta/ratio/generated_at/material_caption_version）。
+    """
+
+    # 与线上 location.reference_images 三个代表性条目同构：
+    # 90° 手传（angle 词）、120° 桶图（带 bucket 元数据）、180° 手传
+    ORIG_ENTRIES = [
+        {'label': '右侧 (90°)', 'angle': 'right', 'url': '/upload/location/pic/manual_90.png'},
+        {
+            'url': '/upload/location/plate/scene_plate_0dbc5017884a4e599202a05e700df4ef.png',
+            'label': '朝向桶2(120°)',
+            'angle_bucket': 2,
+            'bucket_center_delta': 120,
+            'ratio': '9:16',
+            'source': 'scene_plate_t2i',
+            'material_caption_version': 1,
+            'generated_at': '2026-11-20 10:00:00',
+        },
+        {'label': '背面', 'angle': 'back', 'url': '/upload/location/pic/manual_180.png'},
+    ]
+
+    def setUp(self):
+        """测试前准备"""
+        super().setUp()
+        # 本类走 Model 层写库（LocationModel.update），父行必须同样经 Model 层
+        # 连接创建——insert_fixture 是测试连接事务，与连接池外键/锁语义不兼容
+        # （与 TestLocationReferenceImagesModel 同模式）
+        from model.world import WorldModel
+        self.test_world_id = WorldModel.create(
+            name='测试世界_loc_ref_writeback',
+            user_id=1
+        )
+
+    def _create_location_with_entries(self, name):
+        from model.location import LocationModel
+        # 直接传 list：LocationModel.create 内部自行 json.dumps（传字符串会双重编码）
+        return LocationModel.create(
+            world_id=self.test_world_id,
+            name=name,
+            user_id=1,
+            reference_images=list(self.ORIG_ENTRIES),
+        )
+
+    def _stored_images(self, location_id):
+        # 读必须走 Model 层连接：测试连接（autocommit=False）第一条 SELECT 建
+        # REPEATABLE READ 快照后，看不到池连接（autocommit）后续提交的更新
+        from model.location import LocationModel
+        raw = LocationModel.get_by_id(location_id).reference_images
+        return json.loads(raw) if raw else raw
+
+    def test_update_with_empty_list_writes_empty_array(self):
+        """全部删光：显式 [] 写成 '[]'，find_reusable_plate 不再返回旧桶图"""
+        from model.location import LocationModel
+        from services.storyboard_spatial.scene_plate_angle_cache import find_reusable_plate
+
+        location_id = self._create_location_with_entries('全部删光场景')
+        # 前置：删除前桶图可被复用
+        self.assertEqual(
+            find_reusable_plate(self._stored_images(location_id), '9:16')['bucket_center_delta'], 120
+        )
+
+        LocationModel.update(location_id, reference_images=[])
+
+        stored = self._stored_images(location_id)
+        self.assertEqual(stored, [])
+        self.assertIsNone(find_reusable_plate(stored, '9:16'))
+        self.assertIsNone(find_reusable_plate(json.dumps(stored, ensure_ascii=False), '9:16'))
+
+    def test_update_without_field_keeps_old_value(self):
+        """省略 reference_images（exclude_unset 未传该字段）：列保持原值不变"""
+        from model.location import LocationModel
+
+        location_id = self._create_location_with_entries('省略字段场景')
+        LocationModel.update(location_id, description='只改描述')
+
+        result = self.execute_query(
+            "SELECT description, reference_images FROM `location` WHERE id = %s",
+            (location_id,)
+        )
+        self.assertEqual(result[0]['description'], '只改描述')
+        self.assertEqual(json.loads(result[0]['reference_images']), self.ORIG_ENTRIES)
+
+    def test_partial_writeback_preserves_surviving_entries(self):
+        """部分删除：只删 120° 桶图格子，写回列表里 90°/180° 原样保留；
+        删除后场景列表中不再有 scene_plate_t2i 条目"""
+        from model.location import LocationModel
+
+        location_id = self._create_location_with_entries('部分删除场景')
+        # 前端写回：删掉 120° 桶图那一格后，仍留在页面上的格子按原始条目写回
+        writeback = [self.ORIG_ENTRIES[0], self.ORIG_ENTRIES[2]]
+        LocationModel.update(location_id, reference_images=writeback)
+
+        stored = self._stored_images(location_id)
+        self.assertEqual(stored, [self.ORIG_ENTRIES[0], self.ORIG_ENTRIES[2]])
+        self.assertEqual(
+            [e for e in stored if e.get('source') == 'scene_plate_t2i'],
+            [],
+            '120° 桶条目必须已被去掉'
+        )
+
+    def test_keep_without_field_then_clear_with_empty_list(self):
+        """省略字段 → 原值不变；随后显式 [] → 写成 '[]'（两次保存的组合）"""
+        from model.location import LocationModel
+
+        location_id = self._create_location_with_entries('组合保存场景')
+        LocationModel.update(location_id, description='第一次只改描述')
+        result = self.execute_query(
+            "SELECT reference_images FROM `location` WHERE id = %s",
+            (location_id,)
+        )
+        self.assertEqual(json.loads(result[0]['reference_images']), self.ORIG_ENTRIES)
+
+        LocationModel.update(location_id, reference_images=[])
+        self.assertEqual(self._stored_images(location_id), [])
+
+
 if __name__ == '__main__':
     unittest.main()

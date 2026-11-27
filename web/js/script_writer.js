@@ -4938,37 +4938,137 @@
             const imageContainer = document.getElementById('view-loc-image-container');
             displayImage(imageContainer, data.reference_image);
 
-            // 「3D 空间」入口（location_3d_space_design.md §5.2）：布景世界存在
-            // location 数据库行上。场景文件数据不带 db id——按场景名反查 DB
-            // 行（uk_world_name 同名唯一）；查不到（未入库）时按钮不显示。
-            const threeDContainer = document.getElementById('view-loc-3d-container');
-            if (threeDContainer && typeof window.openLocationWorldEditor === 'function') {
-                threeDContainer.style.display = 'none';
-                const locName = String(data.name || fileName || '').trim();
-                (async () => {
-                    try {
-                        const resp = await fetch(
-                            `/api/locations?page=1&page_size=5&world_id=${WORLD_ID}&keyword=${encodeURIComponent(locName)}`,
-                            { headers: { 'Authorization': `Bearer ${AUTH_TOKEN}`, 'X-User-Id': String(USER_ID || '') } },
-                        );
-                        const result = await resp.json();
-                        const rows = ((result || {}).data || {}).data || [];
-                        const hit = rows.find(
-                            (row) => String((row || {}).name || '').trim() === locName,
-                        );
-                        if (hit && hit.id) {
-                            window.__viewLocationEditorContext = {
-                                locationId: Number(hit.id),
-                                locationName: locName,
-                            };
-                            threeDContainer.style.display = 'block';
-                        }
-                    } catch (error) {
-                        console.warn('3D 空间入口：场景反查失败（按钮保持隐藏）', error);
-                    }
-                })();
-            }
+            // 「3D 空间」入口（location_3d_space_design.md §5.2）：查看弹窗只读
+            setupLocationWorldEntry('view-loc', data, fileName, { readonly: true });
         }
+
+        // ==================== 场景 3D 空间入口（查看弹窗 / 编辑表单） ====================
+        /** 入口解析序号：只让最后一次解析结果生效（快速切换场景时旧结果作废） */
+        let locationWorldEntrySeq = 0;
+
+        function locationWorldText(key, fallback) {
+            const text = window.t ? window.t(key) : '';
+            return (text && text !== key) ? text : fallback;
+        }
+
+        /** 解析场景的数据库行上下文：已入库数据带 db_id 直接用；暂存文件数据不带，
+         *  按场景名反查 DB 行（uk_world_name 同名唯一）。查不到返回 null。 */
+        async function resolveLocationWorldContext(data, fileName) {
+            const name = String((data && data.name) || fileName || '').trim();
+            if (!name) return null;
+            let row = null;
+            if (data && data.db_id != null && data.db_id !== '') {
+                row = {
+                    id: data.db_id,
+                    user_id: data.user_id,
+                    three_scene_code: data.three_scene_code,
+                    reference_image: data.reference_image,
+                };
+            } else {
+                const response = await fetch(
+                    `/api/locations?page=1&page_size=5&world_id=${WORLD_ID}&keyword=${encodeURIComponent(name)}`,
+                    { headers: { 'Authorization': `Bearer ${AUTH_TOKEN}`, 'X-User-Id': String(USER_ID || '') } },
+                );
+                const result = await response.json();
+                const rows = ((result || {}).data || {}).data || [];
+                row = rows.find((item) => String((item || {}).name || '').trim() === name) || null;
+            }
+            if (!row || !row.id) return null;
+            return {
+                id: Number(row.id),
+                userId: row.user_id,
+                name,
+                worldCode: row.three_scene_code,
+                // 默认图是「生成 3D 空间」的输入（取库里已保存的，不看表单未保存的改动）
+                referenceImage: String((row || {}).reference_image || '').trim(),
+            };
+        }
+
+        function renderLocationWorldStatus(statusEl, worldCode, referenceImage) {
+            const summary = window.LocationWorldEditor.summarizeWorldCode(worldCode);
+            statusEl.className = 'lwe-entry-status' + (summary.hasWorld ? ' is-present' : '');
+            statusEl.textContent = summary.hasWorld || referenceImage
+                ? window.LocationWorldEditor.describeWorld(worldCode)
+                : locationWorldText('lwe_entry_absent_no_image', '暂无 3D 空间（需先上传并保存默认图才能生成）');
+        }
+
+        /** 各入口最近一次解析出的上下文：编辑器保存/删除/生成后，按新的世界
+         *  状态重渲染按钮与状态行（前缀 view-loc / loc → {context, readonly}） */
+        const locationWorldEntryContexts = {};
+
+        /** 「3D 空间」入口（location_3d_space_design.md §5.2）：布景世界存在
+         *  location 数据库行上。按前缀定位容器/按钮/状态行（view-loc / loc），
+         *  解析出 DB 行后显示入口；查不到（未入库）时整行不显示。
+         *  查看弹窗只读；编辑表单仅创建者可改（与后端 DELETE /spatial 同口径）。
+         *  场景还没有 3D 空间且有默认图时，按钮直接是「生成 3D 空间」——打开
+         *  编辑器后自动按默认图生成（§4.6）。 */
+        async function setupLocationWorldEntry(prefix, data, fileName, options) {
+            const readonly = !!(options && options.readonly);
+            const container = document.getElementById(`${prefix}-3d-container`);
+            if (!container) return;
+            const seq = ++locationWorldEntrySeq;
+            delete locationWorldEntryContexts[prefix];
+            container.style.display = 'none';
+            delete container.dataset.locationId;
+            let context = null;
+            try {
+                context = await resolveLocationWorldContext(data, fileName);
+            } catch (error) {
+                console.warn('3D 空间入口：场景反查失败（入口保持隐藏）', error);
+            }
+            if (seq !== locationWorldEntrySeq) return;
+            if (!context) return;
+            applyLocationWorldEntry(prefix, context, { readonly, worldCode: context.worldCode });
+        }
+
+        /** 按当前世界状态渲染入口（按钮文案 / 样式 / 点击行为 + 状态行）。 */
+        function applyLocationWorldEntry(prefix, context, options) {
+            const readonly = !!(options && options.readonly);
+            const worldCode = (options && options.worldCode) || '';
+            const container = document.getElementById(`${prefix}-3d-container`);
+            const button = document.getElementById(`${prefix}-3d-btn`);
+            const status = document.getElementById(`${prefix}-3d-status`);
+            const editor = window.LocationWorldEditor;
+            if (!container || !button || !status || !editor) return;
+            const canEdit = !readonly && String(context.userId) === String(USER_ID);
+            const hasWorld = editor.summarizeWorldCode(worldCode).hasWorld;
+            const canGenerate = canEdit && !hasWorld && !!context.referenceImage;
+            locationWorldEntryContexts[prefix] = { context, readonly };
+            container.dataset.locationId = String(context.id);
+            container.dataset.referenceImage = context.referenceImage ? '1' : '0';
+            container.style.display = 'block';
+            renderLocationWorldStatus(status, worldCode, context.referenceImage);
+            button.textContent = canGenerate
+                ? locationWorldText('lwe_btn_generate', '✨ 生成 3D 空间')
+                : (canEdit
+                    ? locationWorldText('lwe_btn_edit', '🌍 编辑 3D 空间')
+                    : locationWorldText('lwe_btn_view', '🌍 查看 3D 空间'));
+            // 可生成时是这一行的主动作，用主按钮样式
+            button.classList.toggle('btn-primary', canGenerate);
+            button.classList.toggle('btn-secondary', !canGenerate);
+            button.onclick = () => editor.open({
+                locationId: context.id,
+                locationName: context.name,
+                authToken: AUTH_TOKEN,
+                userId: USER_ID,
+                readonly: !canEdit,
+                autoGenerate: canGenerate,
+            });
+        }
+
+        // 场景 3D 编辑器保存/删除/生成后，按新的世界状态重渲染各入口
+        document.addEventListener('location-world-changed', (event) => {
+            const detail = event && event.detail;
+            if (!detail || !window.LocationWorldEditor) return;
+            for (const prefix of ['loc', 'view-loc']) {
+                const entry = locationWorldEntryContexts[prefix];
+                if (!entry || String(entry.context.id) !== String(detail.locationId)) continue;
+                applyLocationWorldEntry(prefix, entry.context, {
+                    readonly: entry.readonly,
+                    worldCode: detail.worldCode,
+                });
+            }
+        });
 
         // ==================== 场景父级（仅顶级可选） ====================
         /** 缓存本世界场景 JSON 列表：[{name, parent_name, parent_id, ...}] */
@@ -5736,6 +5836,12 @@
             }
         }
 
+        // 场景编辑器打开时的 reference_images 原始快照（每次 showLocationEditor 重置）。
+        // collectLocationData 以它为底写回：删掉的格子按 url 去掉，落在对面半圈
+        // 时再去掉全部对面图（scene_plate_t2i，不限画幅）。留下的格子保留原始
+        // 条目完整字段，不降级成简化对象。
+        let locationEditorOriginalRefImages = [];
+
         async function showLocationEditor(fileName, data) {
             document.getElementById('edit-modal-title').textContent = `✏️ 编辑场景 - ${fileName}`;
             document.getElementById('location-edit-form').style.display = 'block';
@@ -5760,9 +5866,15 @@
             // 填充多角度参考图
             const multiImageList = document.getElementById('loc-multi-image-list');
             multiImageList.innerHTML = '';
+            // 打开编辑器时的原始 reference_images 快照（含桶图条目完整字段）。
+            // 保存时以它为底做删除写回：见 web/js/location_ref_images.js 与
+            // docs/storyboard/scene_plate_angle_cache.md §0.10。
+            locationEditorOriginalRefImages = Array.isArray(data.reference_images)
+                ? JSON.parse(JSON.stringify(data.reference_images))
+                : [];
             if (data.reference_images && Array.isArray(data.reference_images)) {
                 data.reference_images.forEach(img => {
-                    addLocMultiImageItem(multiImageList, img.label || img.angle || '正面', img.url, img.angle || 'front', img.id);
+                    addLocMultiImageItem(multiImageList, img.label || img.angle || '正面', img.url, img.angle || 'front', img.id, img);
                 });
             }
 
@@ -5776,6 +5888,9 @@
                     btn.classList.remove('disabled');
                 }
             }
+
+            // 「3D 空间」入口（location_3d_space_design.md §5.2）：仅创建者可改
+            setupLocationWorldEntry('loc', data, fileName, { readonly: false });
         }
 
         // 触发场景多角度图片上传
@@ -5842,13 +5957,17 @@
             event.target.value = '';
         }
 
-        function addLocMultiImageItem(container, label, url, angle, imgId) {
+        function addLocMultiImageItem(container, label, url, angle, imgId, rawEntry) {
             const wrapper = document.createElement('div');
             wrapper.dataset.multiLocImage = '';
             wrapper.dataset.id = imgId || '';
             wrapper.dataset.label = label;
             wrapper.dataset.angle = angle;
             wrapper.dataset.url = url;
+            // 该格子对应的原始条目（新上传/资产库选入为空）。保存写回时用 raw
+            // 恢复桶图条目完整字段，并识别被删角度；dataset.angle 对桶图是编辑器
+            // 补的 front，不能参与角度判定（见 location_ref_images.js）。
+            wrapper.dataset.raw = rawEntry && typeof rawEntry === 'object' ? JSON.stringify(rawEntry) : '';
             wrapper.style.cssText = 'position:relative;width:80px;height:80px;border-radius:8px;overflow:hidden;border:1px solid #d1d5db;';
             wrapper.innerHTML = `
                 <img src="${escapeHtml(url)}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none'" />
@@ -8073,20 +8192,36 @@
                 description: document.getElementById('loc-description').value.trim(),
                 reference_image: document.getElementById('loc-image').value.trim()
             };
-            // 收集多角度参考图
-            const multiImageItems = document.querySelectorAll('#loc-multi-image-list [data-multi-loc-image]');
-            if (multiImageItems.length > 0) {
-                data.reference_images = [];
-                multiImageItems.forEach(item => {
-                    const imgData = {
-                        label: item.dataset.label || '',
-                        angle: item.dataset.angle || 'front',
-                        url: item.dataset.url
-                    };
-                    if (item.dataset.id) {
-                        imgData.id = item.dataset.id;
-                    }
-                    data.reference_images.push(imgData);
+            // 收集多角度参考图。写回以打开编辑器时的原始条目为底
+            // （locationEditorOriginalRefImages）：删掉的格子按 url 去掉；若删的是
+            // 对面图或对面半圈（|Δ|≥90°）的手传图，再去掉全部 scene_plate_t2i。
+            // 留下的格子保留原始条目完整字段；本次新上传/资产库选入的格子按
+            // label/angle/url/id 追加。空列表也要显式带 []——
+            // PATCH /api/locations/{id} 是 exclude_unset 语义，省略字段会保留旧值，
+            // 被删的对面图会继续被 find_reusable_plate 复用（2026-11-21 修复）。
+            const refImageCells = [];
+            document.querySelectorAll('#loc-multi-image-list [data-multi-loc-image]').forEach(item => {
+                let raw = null;
+                if (item.dataset.raw) {
+                    try { raw = JSON.parse(item.dataset.raw); } catch (e) { raw = null; }
+                }
+                refImageCells.push({
+                    label: item.dataset.label || '',
+                    angle: item.dataset.angle || 'front',
+                    url: item.dataset.url || '',
+                    id: item.dataset.id || '',
+                    raw: raw
+                });
+            });
+            if (window.LocationRefImages) {
+                data.reference_images = window.LocationRefImages.buildWritebackList(locationEditorOriginalRefImages, refImageCells);
+            } else {
+                // 模块缺失兜底：至少保留原始条目完整字段并恒输出列表（不做角度级删除）
+                data.reference_images = refImageCells.map(item => {
+                    if (item.raw) return item.raw;
+                    const entry = { label: item.label, angle: item.angle, url: item.url };
+                    if (item.id) entry.id = item.id;
+                    return entry;
                 });
             }
             return JSON.stringify(data, null, 2);

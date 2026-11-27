@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/css/asset_library.css?v=__VERSION__">
     <link rel="stylesheet" href="css/script_writer.css?v=__VERSION__">
     <link rel="stylesheet" href="css/script_writer_library.css?v=__VERSION__">
+    <link rel="stylesheet" href="css/location_world_editor.css?v=__VERSION__">
     <link rel="stylesheet" href="/css/model_catalog.css">
     <link rel="stylesheet" href="/css/subscription.css?v=__VERSION__">
     <!-- Markdown渲染支持 -->
@@ -718,8 +719,11 @@
                             <div class="view-image-container" id="view-loc-image-container"></div>
                         </div>
                         <div class="form-group full-width" id="view-loc-3d-container" style="display: none;">
-                            <button type="button" class="btn btn-secondary" id="view-loc-3d-btn"
-                                onclick="openLocationWorldEditor(window.__viewLocationEditorContext)">🌍 3D 空间</button>
+                            <label class="form-label"><span data-i18n="label_scene_3d_space">3D 空间</span></label>
+                            <div class="lwe-entry">
+                                <button type="button" class="btn btn-secondary btn-sm" id="view-loc-3d-btn" data-i18n="lwe_btn_view">🌍 查看 3D 空间</button>
+                                <span class="lwe-entry-status" id="view-loc-3d-status"></span>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -1048,6 +1052,18 @@
                         <div class="form-group full-width">
                             <label class="form-label"><span data-i18n="label_scene_desc">场景描述</span></label>
                             <textarea id="loc-description" class="form-textarea" rows="5" placeholder="详细描述场景环境、氛围、特色等" data-i18n-placeholder="placeholder_loc_desc"></textarea>
+                        </div>
+                        <!-- 场景 3D 空间入口（location_3d_space_design.md §5.2）：
+                             世界代码存在 location 数据库行上，场景文件数据不带 db id——
+                             已入库行直接用 db_id，暂存文件按场景名反查（uk_world_name 同名唯一）；
+                             查不到（未入库）时整行不显示。接线见 script_writer.js setupLocationWorldEntry -->
+                        <div class="form-group full-width" id="loc-3d-container" style="display: none;">
+                            <label class="form-label"><span data-i18n="label_scene_3d_space">3D 空间</span></label>
+                            <div class="lwe-entry">
+                                <button type="button" class="btn btn-secondary btn-sm" id="loc-3d-btn">🌍 编辑 3D 空间</button>
+                                <span class="lwe-entry-status" id="loc-3d-status"></span>
+                            </div>
+                            <span class="form-hint" style="font-size: 12px; color: var(--muted, #6b7280); margin-top: 4px; display: block;" data-i18n="hint_scene_3d_space">布景世界由故事板拆分时自动上提，引用本场景的所有分镜共享同一份空间</span>
                         </div>
                         <div class="form-group full-width">
                             <label class="form-label"><span data-i18n="label_reference_image">参考图片</span></label>
@@ -1735,6 +1751,7 @@
     <script src="/js/sse_client.js?v=__VERSION__"></script>
     <script src="/js/recharge_center.js?v=__VERSION__"></script>
     <script src="/js/asset_library.js?v=__VERSION__"></script>
+    <script src="/js/location_ref_images.js?v=__VERSION__"></script>
     <script src="/js/script_writer.js?v=__VERSION__"></script>
     <script src="/js/script_writer_library.js?v=__VERSION__"></script>
     <script src="/js/storyboard/location_world_editor.js?v=__VERSION__"></script>
