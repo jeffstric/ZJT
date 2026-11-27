@@ -16,6 +16,7 @@ from config.constant import (
     VL_GATEWAY_DB_TIMEOUT,
     ScriptSplitConstants,
 )
+from config.three_scene_constants import ThreeSceneEntranceConstants
 from model.model import ModelModel
 from services.vl_gateway import resolve_upload_path
 from utils.image_compressor import compress_local_image_to_base64
@@ -239,6 +240,41 @@ async def load_scene_ref_images(
         return []
 
 
+def scene_ref_image_caption(image_name: str, index: int = 1) -> str:
+    """单张场景参考照片的附图说明（照片 → 世界坐标映射、按照片摆体块、门洞规则）。
+
+    拆分附图（scene_ref_message_content）与场景 3D 空间按默认图生成
+    （location_world_generate，经 vl_gateway.call_vl 的 image_caption）共用，
+    文案单一真源——两处对「照片怎么映射成世界坐标」的说法必须一字不差。
+    """
+    # 门洞宽区间单一真源 = ThreeSceneEntranceConstants(拆分文案与 audit 校验
+    # 同源,见 config/three_scene_constants.py 模块说明)
+    gap_range = (
+        f"{ThreeSceneEntranceConstants.GAP_MIN:g} 到 "
+        f"{ThreeSceneEntranceConstants.GAP_MAX:g}"
+    )
+    return (
+        f"图{index}是场景「{image_name}」的参考照片。"
+        "这段说明对任何场景通用（内景/外景都适用）；具体有哪些家具和陈设，"
+        "一切以照片为准，规则文案不列举任何场景特有的家具。"
+        "用它定房间纵深与朝向，不要为了这一镜的叙事机位把房间转 90 度。"
+        "照片里的大块（墙、门窗、固定陈设）按照片里的相对位置摆："
+        "默认照片机位在 -Z 朝 +Z 看：照片左物体 x 为正、照片右物体 x 为负、近处 z 为负、深处 z 为正。"
+        "画面左侧的沿 +X 摆（大件分成多段，颜色与墙明显不同，不要和墙合成同一块浅色长方体），"
+        "画面右侧的贴 -X 侧的墙，画面深处的靠 +Z 远端；"
+        "照片里没有的大件不要发明，照片里明显的大件不要漏掉。"
+        "makeStage 的第一个尺寸是宽（左右），第二个尺寸是深（纵深）。"
+        "顺着视线的长条家具长轴写在深上，短轴写在宽上，例如 makeStage('长凳', 0.6, 2.4, 0, 0)，"
+        "不要写成 makeStage('长凳', 2.4, 0.6, 0, 0)（长凳只是写法示例，不是要求每个场景都摆长凳）。"
+        "门的位置以照片为准：照片里能看到门或门框在哪面墙（包括贴着画面左右边缘的近处门），"
+        "就把门洞写在哪面墙上；只有照片里看不到门时，才把门洞默认放在镜头这一端——"
+        f"近墙拆成左右两段，中间留 {gap_range} 米门洞，并写门楣；"
+        "露天或没有墙的场景自然没有门，不需要硬造。"
+        "封闭房间必须至少留一个入口，禁止把入口那一端整面墙省掉、做成没有墙的开放侧。"
+        "setCamera 仍写这一镜的叙事机位，不要把照片机位原样抄进去，也不要把照片贴到体块上。"
+    )
+
+
 def scene_ref_message_content(
     user_prompt: str,
     images: Optional[List[Dict[str, str]]],
@@ -248,14 +284,7 @@ def scene_ref_message_content(
         return user_prompt
     parts: List[Dict[str, Any]] = [{"type": "text", "text": user_prompt}]
     for index, image in enumerate(images, start=1):
-        parts.append({
-            "type": "text",
-            "text": (
-                f"图{index}是场景「{image['name']}」的参考照片。"
-                "它只决定墙、门、窗和灯列在哪一侧。"
-                "不要把照片机位抄进 setCamera，也不要把照片贴到体块上。"
-            ),
-        })
+        parts.append({"type": "text", "text": scene_ref_image_caption(image["name"], index)})
         parts.append({
             "type": "image_url",
             "image_url": {"url": image["data_url"]},

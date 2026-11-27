@@ -111,9 +111,27 @@ def test_three_scene_prompt_places_large_blocks_from_the_location():
     assert "极简场景" not in text
     assert "场景骨架保持简短" not in text
     assert "地面范围" in text
-    assert "不要把照片的机位抄进 `setCamera`" in text
+    assert "不要把照片机位原样抄进 `setCamera`" in text
+    assert "长轴写在深上" in text
+    # 门位置跟照片（2026-11-21 保安更衣室事故：门洞被无条件钉在镜头端，照片里门在右墙近端）
+    assert "门的位置以照片为准" in text
+    assert "就把门洞写在哪面墙上" in text
+    assert "才把门洞默认放在镜头这一端" in text
+    assert "禁止把入口那一端整面墙省掉" in text
+    # 文案对一切场景通用：不得写死任何场景特有家具清单（更衣室事故遗留问题）
+    assert "洗脸台" not in text
+    assert "洗手台" not in text
+    assert "柜子" not in text
+    assert "尽头那面墙" not in text
+    assert "makeStage('长凳', 2.4, 0.6, 0, 0)" in text
     assert "不要共用" in text
     assert "TextureLoader" in text
+    assert "照片左物体 x 为正" in text
+    assert "默认照片左侧 = +X" in text
+    assert "x+ 为画面右" not in text
+    assert "z+ 朝观众" not in text
+    assert "0=+Z 朝镜头" not in text
+    assert "90=+X 朝右" not in text
 
 
 def test_quality_3d_split_attaches_compressed_scene_image(monkeypatch):
@@ -247,3 +265,43 @@ def test_empty_model_is_filled_before_the_vision_check(monkeypatch):
 
     assert captured["model"] == "deepseek-v4-flash"
     assert ("lookup", "deepseek-v4-flash") in compress_calls
+
+
+# ---- P0-A 生成侧世界绑定提示词（scene_3d_world_binding_design.md §2.1） ----
+
+def test_location_worlds_prompt_carries_world_and_rules():
+    """「场景权威 3D 布景世界」小节：含世界代码全文 + 禁止重摆布景/门洞
+    口径/setAnchor 禁写/照片降级规则，并显式声明对注入场景优先于静态
+    首镜「摆出布景」条款（静态 THREE_SCENE_CODE_REQUIREMENTS 文本不改）。"""
+    from llm.script_parser import _build_location_worlds_prompt
+
+    block = _build_location_worlds_prompt([
+        {"name": "更衣室", "world_code": "makeStage('地板', 4.2, 6, 0, 0, {h: 0.1})"},
+    ])
+    assert "更衣室" in block
+    assert "makeStage('地板', 4.2, 6, 0, 0, {h: 0.1})" in block
+    # 禁止重摆布景（段首镜 startScene 行之后）
+    assert "禁止写任何" in block and "makeStage" in block
+    # 门洞 = 世界代码中相邻墙段之间的地面缺口
+    assert "门洞 = 世界代码中相邻墙段之间的地面缺口" in block
+    # setAnchor 由系统管理
+    assert "setAnchor" in block and "禁止" in block
+    # 照片降级为材质参考（优先级：世界代码 > 照片）
+    assert "世界代码 > 照片" in block
+    # 与静态条款的冲突消解显式声明
+    assert "不适用" in block
+    # 未列出场景维持现条款的声明
+    assert "未列出" in block
+
+
+def test_location_worlds_prompt_empty_inputs_stay_silent():
+    """未注入场景（首拆/导演台关闭/world 为空）返回空串——提示词与现状
+    逐字节一致，静态条款行为不变。"""
+    from llm.script_parser import _build_location_worlds_prompt
+
+    assert _build_location_worlds_prompt(None) == ""
+    assert _build_location_worlds_prompt([]) == ""
+    assert _build_location_worlds_prompt([{"name": "A", "world_code": ""}]) == ""
+    assert _build_location_worlds_prompt([{"name": "A", "world_code": "   "}]) == ""
+    # 静态条款不含世界注入文案（文本未改）
+    assert "场景权威 3D 布景世界" not in THREE_SCENE_CODE_REQUIREMENTS

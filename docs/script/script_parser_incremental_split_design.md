@@ -976,6 +976,20 @@ QC 日志开关为 `ScriptSplitQcConstants.DIAGNOSTIC_LOGGING_ENABLED`，目录�
 `ScriptParserConstants.DIAGNOSTIC_LOGGING_ENABLED` 控制，默认关闭；目录为
 `ScriptParserConstants.DIAGNOSTIC_LOG_DIR`。模块内仍保留别名 `ENABLE_SCRIPT_PARSER_LOGGING` 供测试 monkeypatch。
 
+效果模式拆分另有一套**不受上述开关约束**的 3D 代码对账日志：每次调用记一条
+`[split-three-diag]` 形态摘要，有镜缺 `three_scene_code` 时在
+`logs/script_parser/three_code_missing/` 落提示词、原始响应与推理内容的现场快照，
+见 [剧本拆分质检](../storyboard/storyboard_script_split_qc.md)「three_scene_code 缺失诊断」。
+
+**竖屏同框硬约束（2026-11-25）**：效果模式且画幅已知为竖屏时，three.js 代码条款
+之后注入一段按画幅现算的同框约束（FOV45 水平视野约 26°、画面宽度 ≈ 0.47×机位
+距离、中景 4 米处约 1.9 米宽、两人到机位距离差不超过 1 米）——同框的人相对
+机位横向并排，装不下只让主体入画，不靠拉远凑同框；规则 7 的旧句「主体多、离得
+远时把机位拉远」同步改口。画幅原文经 `segment_context['workflow_ratio']` 下发。
+空间回看的摘要同步补这条事实与场景布景范围，回看输出额度 4096 → 16384。动机、
+数值真源与测试见 [空间 3D 预览设计](../storyboard/spatial_3d_preview_design.md)
+§14.2 / §16.6。
+
 ## 24. 效果模式：空间契约前置与并发拆分
 
 `sequence_mode=quality` 为商业版专属路径。第一阶段仍由 LLM 按语义边界分段，但会同时输出 schema v2 的全局实体、`spatial_world`，以及每段的 `continuity_in/state_changes/continuity_out`。后端编译稳定的全局实体 ID，并验证相邻段边界状态完全衔接；任何段的原文超过 1500 字时，规划整体重试，不再在后端生成缺少空间语义的 `_part_NN`。

@@ -15,12 +15,14 @@ Script split engine - 两阶段编排、上下文构建、合并、局部重试�
 import logging
 import asyncio
 import functools
+import json
 import re
 from copy import deepcopy
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple
 
 from config.constant import ScriptSplitConstants, ScriptSplitQcConstants
+from config.three_world_binding_constants import ThreeWorldBindingConstants
 from llm.llm_client_factory import get_llm_client
 from llm.script_parser import (
     apply_dialogue_matched_shot_durations,
@@ -51,8 +53,15 @@ from services.script_split_strategy import get_script_split_strategy
 from services.storyboard_quality_sequence import (
     get_storyboard_quality_sequence_strategy,
 )
-from services.storyboard_spatial.prop_build_registry import PropBuildRegistry
-from services.storyboard_spatial.three_code import normalize_three_scene_code
+from services.storyboard_spatial.prop_build_registry import (
+    PropBuildRegistry,
+    list_prop_calls,
+)
+from services.storyboard_spatial.three_code import (
+    normalize_entity_name,
+    normalize_three_scene_code,
+    parse_stage_blocks,
+)
 from services.storyboard_spatial.three_framing import (
     DEFAULT_FRAMING_ASPECT,
     aspect_from_ratio,
@@ -239,6 +248,86 @@ async def _load_current_db_locations(config: Dict[str, Any]) -> List[Dict[str, A
         int(world_id),
         None,
     ) or []
+
+
+async def _load_location_worlds_for_task(config: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """读取当前世界下已有 3D 布景世界的场景（P0-A 生成侧世界绑定）。
+
+    重拆（场景 world 已存在）时注入 segment_context['location_worlds']，
+    让拆分 LLM 看得到 world 代码、以世界为唯一布景真源
+    （scene_3d_world_binding_design.md §2.1——根因②的修复：此前 LLM 拆分
+    全程看不到 location.three_scene_code，按场景照片重新发明房间，发布
+    「非空则复用」丢弃新布景却保留坐标，导致世界坐标系脱钩）。
+    首段同样注入：首段无 previous_three_scene_code，世界是它唯一的房间
+    依据。DB 读取放 to_thread 线程（AGENTS.md 规则 1）；
+    「生成 3D 导演台」关闭或无 world_id 时返回空表（零开销，不查库）。
+    """
+    if not _director_stage_enabled(config or {}):
+        return []
+    world_id = (config or {}).get("world_id")
+    if world_id in (None, ""):
+        return []
+    from model.location import LocationModel
+
+    max_chars = ThreeWorldBindingConstants.WORLD_CODE_PROMPT_MAX_CHARS
+
+    def _query() -> List[Dict[str, Any]]:
+        result = LocationModel.list_by_world(int(world_id), 1, 500)
+        worlds: List[Dict[str, Any]] = []
+        for row in (result or {}).get("data") or []:
+            code = normalize_three_scene_code(row.get("three_scene_code")) or ""
+            if not code:
+                continue
+            if len(code) > max_chars:
+                logger.warning(
+                    "location %s world_code %d 字符超过注入上限 %d，已截断",
+                    row.get("id"), len(code), max_chars,
+                )
+                code = code[:max_chars]
+            worlds.append({"name": row.get("name") or "", "world_code": code})
+        return worlds
+
+    return await asyncio.to_thread(_query)
+
+
+def _load_stage_blocks_by_location(parsed: Dict[str, Any]) -> Dict[int, List[Dict[str, Any]]]:
+    """发布终检体块数据流（actor_stage_collision_handoff.md C-3①）：
+    分解已完成、每镜 db_location_id 已知，查各 location 的 three_scene_code
+    并解析成 {location_id: [体块]} 纯数据，供碰撞守卫判定「站立角色嵌家具」。
+
+    同步 DB 调用，调用方必须放 to_thread（AGENTS.md 规则 1）；
+    无带 db_location_id 的镜返回空表（零查询开销）。
+    """
+    location_ids: set = set()
+    for group in (parsed.get("shot_groups") or []):
+        if not isinstance(group, dict):
+            continue
+        for shot in (group.get("shots") or []):
+            if not isinstance(shot, dict):
+                continue
+            raw = shot.get("db_location_id")
+            if raw in (None, ""):
+                continue
+            try:
+                location_ids.add(int(raw))
+            except (TypeError, ValueError):
+                continue
+    blocks_by_id: Dict[int, List[Dict[str, Any]]] = {}
+    if not location_ids:
+        return blocks_by_id
+    from model.location import LocationModel
+
+    for location_id in sorted(location_ids):
+        try:
+            row = LocationModel.get_by_id(location_id)
+        except Exception:
+            logger.exception("发布终检读取 location %s 体块失败", location_id)
+            continue
+        code = normalize_three_scene_code(getattr(row, "three_scene_code", None) or "")
+        if not code:
+            continue
+        blocks_by_id[location_id] = parse_stage_blocks(code)
+    return blocks_by_id
 
 
 async def _ensure_task_character_contract(
@@ -753,7 +842,12 @@ async def step_generate_segment(
     )
 
     # 构建段上下文
-    segment_context = _build_segment_context(task, seg, registry)
+    # P0-A 生成侧世界绑定：先在 to_thread 线程中读权威布景世界（重拆场景
+    # 非 world_code 为空的 location；导演台关闭时返回空表零开销）。
+    location_worlds = await _load_location_worlds_for_task(cfg)
+    segment_context = _build_segment_context(
+        task, seg, registry, location_worlds=location_worlds,
+    )
     segment_context.update(strategy.build_segment_context(plan, seg.segment_id))
     if _parallel_child:
         # 依赖感知：优先用 build_runtime_segment_context（按依赖类型注入真实 handoff，
@@ -1342,7 +1436,20 @@ def _call_space_review_llm(cfg: Dict[str, Any], task, digest: str) -> str:
     choices = getattr(response, "choices", None) or []
     if not choices:
         return ""
-    return getattr(choices[0].message, "content", "") or ""
+    message = choices[0].message
+    content = getattr(message, "content", "") or ""
+    if not str(content).strip():
+        # 推理模型的思维链计入 max_tokens：推理把额度耗尽时正文是空的，
+        # 等于这一轮回看白跑（真机 2026-11-25 故事板18 seg_0002：推理
+        # 11421 字符、正文 0 字符）。留一条告警，别让它静默成「无需修改」。
+        reasoning_chars = len(getattr(message, "reasoning_content", "") or "")
+        logger.warning(
+            "task %s 3D 空间回看返回空补丁（推理 %d 字符，输出上限 %d tokens），保留第一稿",
+            getattr(task, "id", ""),
+            reasoning_chars,
+            ScriptSplitConstants.SPACE_REVIEW_MAX_OUTPUT_TOKENS,
+        )
+    return content
 
 
 async def _run_three_space_review(task, seg, parsed, segment_context, cfg):
@@ -1354,12 +1461,20 @@ async def _run_three_space_review(task, seg, parsed, segment_context, cfg):
     """
     seed = None
     aspect = None
+    ratio_text = ""
+    scene_worlds = None
     if isinstance(segment_context, dict):
         seed = segment_context.get("previous_three_scene_code")
         # 与校对器同口径：缺失时必须传 None，不要兜底默认画幅——横向
         # 出画误判会误导回看模型收紧正确的站位。
         aspect = segment_context.get("three_code_aspect")
-    digest = build_space_digest(parsed, seed, aspect=aspect)
+        ratio_text = str(segment_context.get("workflow_ratio") or "").strip()
+        # 场景布景范围（P0-A 注入的 location_worlds）：回看模型改机位 /
+        # 站位时知道墙在哪；取不到（首拆）时摘要不写这一条。
+        scene_worlds = segment_context.get("location_worlds")
+    digest = build_space_digest(
+        parsed, seed, aspect=aspect, scene_worlds=scene_worlds, ratio_text=ratio_text,
+    )
     if not digest.strip():
         return parsed
     try:
@@ -2163,7 +2278,10 @@ async def step_publish(task: ScriptSplitTask) -> None:
     #     使用新形象：reference_selections → select_reference_variant_for_asset）。
     #     已生成的变体写 reference_selections；仍未终态的记 pending_reference_
     #     selections，由宫格任务终态回填（见文档 §5）。
-    from api.storyboard import build_storyboard_scenes_from_parsed_script
+    from api.storyboard import (
+        build_storyboard_scenes_from_parsed_script,
+        decompose_parsed_three_codes,
+    )
     from services.script_split_character_variant_service import (
         SUMMARY_METADATA_KEY,
         build_character_variant_summary,
@@ -2192,12 +2310,71 @@ async def step_publish(task: ScriptSplitTask) -> None:
                 second_summary.get("skipped"),
             )
     style = ""
+    workflow_ratio = ""
     try:
         sb = await asyncio.to_thread(StoryboardModel.get_by_id, storyboard_id)
         if sb:
             style = sb.style or ""
+            workflow_ratio = str(getattr(sb, "workflow_ratio", "") or "")
     except Exception:
         pass
+
+    # 场景世界分解（location_3d_space_design.md §8.1）显式执行（原在
+    # build_storyboard_scenes_from_parsed_script 内部）：P1-C 发布终检与
+    # P2-F 道具回收注入必须作用于**分解后的真实落库链**（段首镜布景已
+    # 上提/剥离，分镜只留段内增量 + setCamera）——在分解前的链上终检，
+    # 验证的就不是落库产物；注入的 makeProp 定义写进段首镜布景区会被
+    # 「非空则复用」分支剥离丢弃。分解含同步 DB 读写，落在 to_thread
+    # 线程中，不阻塞事件循环。「生成 3D 导演台」关闭时无 three_scene_code
+    # 产物，天然不分解。
+    if _director_stage_enabled(cfg):
+        await asyncio.to_thread(decompose_parsed_three_codes, final_result)
+
+    # C-3① 体块数据流（actor_stage_collision_handoff.md）：分解已完成、
+    # 每镜 db_location_id 已知，查各 location 的布景世界并解析成体块纯数据
+    # （{location_id: [体块]}），供发布终检的碰撞守卫判定「站立角色嵌家具」。
+    # 同步 DB 调用放 to_thread（AGENTS.md 规则 1）；无带 db_location_id 的
+    # 镜返回空表（零查询开销，守卫按缺省 fail-open 跳过体块判定）。
+    location_stage_blocks = await asyncio.to_thread(
+        _load_stage_blocks_by_location, final_result,
+    )
+
+    # P1-C 发布整链终检（scene_3d_world_binding_design.md §2.3）：发布
+    # 合并/候选取舍会裁镜，被裁镜的 moveActor/makeProp 从链上消失，后镜
+    # 继承的链状态与守卫当年验证的版本不同；QC 修正轮、回看补丁、裁镜与
+    # 未来新增写路径全部在此闭环——对 final_result（= 真实落库链）按
+    # 发布顺序整链重放 repair_code_sequence + repair_framing_sequence
+    # （纯函数、幂等、零 LLM，to_thread 不阻塞事件循环）。修复写回
+    # final_result（随后入库），诊断逐条 logger.info（复用函数内日志）。
+    recheck_repaired = await asyncio.to_thread(
+        _repair_three_scene_framing,
+        final_result,
+        {
+            "segment_id": "发布终检",
+            "three_code_aspect": aspect_from_ratio(workflow_ratio),
+            "location_blocks": location_stage_blocks,
+        },
+    )
+
+    # P2-F 道具 makeProp 回收注入（§2.6）：从各段 checkpoint 重建
+    # PropBuildRegistry，把随被裁镜丢失的 makeProp（含 build 外形）在链上
+    # 首次引用镜补回；找不到 build 的道具保持现状（占位球 + 既有隐式创建
+    # 诊断）。数据源核实结论见函数 docstring（真机任务 69：完整注入可行）。
+    reinstated = 0
+    if _director_stage_enabled(cfg):
+        reinstated = await asyncio.to_thread(
+            _reinstate_prop_builds_from_checkpoints, task.id, final_result,
+        )
+    if recheck_repaired or reinstated:
+        # 修复/注入写回检查点：发布中断重入时幂等复放，结果一致
+        await asyncio.to_thread(
+            ScriptSplitTaskModel.save_field, task.id, final_result_json=final_result,
+        )
+        logger.info(
+            "task %s 发布前整链终检修复 %d 镜、道具定义回收注入 %d 镜",
+            task.id, recheck_repaired, reinstated,
+        )
+
     scenes_payload = await asyncio.to_thread(
         build_storyboard_scenes_from_parsed_script,
         final_result, style,
@@ -2205,12 +2382,8 @@ async def step_publish(task: ScriptSplitTask) -> None:
         pending_character_variants=collect_pending_variant_map(final_result),
         video_gen_mode=str(cfg.get("video_gen_mode") or ""),
         max_shot_duration=cfg.get("max_shot_duration") or cfg.get("max_group_duration"),
-        # 场景世界分解（location_3d_space_design.md §8.1）：守卫/审计/回看/
-        # 校对已全部完成（段生成阶段），此处最后做「布景上提 location、
-        # 分镜只留段内增量 + setCamera」。分解含同步 DB 读写，随本调用
-        # 落在 to_thread 线程中，不阻塞事件循环。「生成 3D 导演台」关闭时
-        # 无 three_scene_code 产物，天然不分解。
-        decompose_locations=_director_stage_enabled(cfg),
+        # 场景世界分解已在上方显式执行（见注释），此处不再重复
+        decompose_locations=False,
     )
 
     # 3. 幂等创建分镜（带 script_split_task_id + source_shot_key）
@@ -2423,6 +2596,101 @@ def _lock_prop_builds(parsed: Dict[str, Any], segment_context: Dict[str, Any]) -
 _BRACKET_NAME_RE = re.compile(r"【【(.+?)】】")
 
 
+def _reinstate_prop_builds_from_checkpoints(
+    task_id: int,
+    parsed_data: Dict[str, Any],
+) -> int:
+    """P2-F 道具 makeProp 回收注入（scene_3d_world_binding_design.md §2.6）。
+
+    发布链上「moveProp('prop_xxx') 引用但无 makeProp 定义」的道具，前端
+    隐式创建回退 0.16m 青绿占位球（spatial_3d_preview.js moveProp 回退）。
+    根因：合并裁镜把被裁镜里的 makeProp（含 build 外形）一起裁掉，落库
+    链只剩 moveProp。发布时从各段 checkpoint 的 accepted parsed_result
+    （ScriptSplitSegmentModel.get_parsed_result）重建 PropBuildRegistry
+    ——数据源已真机核实（拆分任务 69）：段 checkpoint 保留全部 12 镜
+    （含未落库镜），prop_002 旧帆布包的 build 可完整回收；prop_006 保安
+    制服连被裁镜也未写出定义，按设计保持现状（占位球 + 既有隐式创建
+    诊断）。
+
+    注入位置：该道具**首次被 moveProp 引用的镜**里、该 moveProp 行之前
+    （x/z/y 沿用 moveProp 参数，build 用 registry 锁定的外形；显示名用
+    registry 登记名）。找不到 build 的道具不注入。必须在 to_thread 线程
+    中执行（同步 DB）。返回注入镜数。
+    """
+    segments = ScriptSplitSegmentModel.get_completed(task_id)
+    registry = PropBuildRegistry()
+    for seg in segments or []:
+        seg_parsed = seg.get_parsed_result() or {}
+        if not isinstance(seg_parsed, dict):
+            continue
+        for shot in _iter_parsed_shots(seg_parsed):
+            code = str(shot.get("three_scene_code") or "")
+            if code.strip():
+                registry.remember_code(code)
+    build_by_key: Dict[str, Optional[str]] = {}
+    name_by_key: Dict[str, str] = {}
+    for key, name, build in registry.to_context_list():
+        build_by_key[key] = build
+        name_by_key[key] = name
+    if not any(build_by_key.values()):
+        return 0
+
+    injected_shots = 0
+    defined: set = set()
+    for shot in _iter_parsed_shots(parsed_data):
+        code = normalize_three_scene_code(shot.get("three_scene_code"))
+        if not code:
+            continue
+        for call in list_prop_calls(code):
+            if call.kind == "make":
+                defined.add(call.prop_id or call.name)
+        parts: List[str] = []
+        cursor = 0
+        changed = False
+        shot_diagnostics = shot.get("location_diagnostics")
+        if not isinstance(shot_diagnostics, list):
+            shot_diagnostics = []
+        for call in list_prop_calls(code):
+            if call.kind != "move":
+                continue
+            key = call.prop_id or call.name
+            if key not in build_by_key:
+                # 显示名反查（唯一才认，与 PropBuildRegistry._known_key 同口径）
+                matches = [k for k, n in name_by_key.items() if n == key]
+                key = matches[0] if len(matches) == 1 else None
+            if not key or key in defined:
+                continue
+            build = build_by_key.get(key)
+            if not build:
+                # 找不到 build：保持现状（占位球 + 既有隐式创建诊断）
+                continue
+            fields = [f"id: {json.dumps(key, ensure_ascii=False)}", f"build: {build}"]
+            if call.y_src:
+                fields.append(f"y: {call.y_src}")
+            inject = (
+                f"makeProp({json.dumps(name_by_key.get(key) or key, ensure_ascii=False)}, "
+                f"{call.x_src}, {call.z_src}, {{{', '.join(fields)}}})"
+            )
+            parts.append(code[cursor:call.start])
+            parts.append(inject + "\n")
+            cursor = call.start
+            defined.add(key)
+            changed = True
+            shot_diagnostics.append({
+                "code": "prop_build_reinstated",
+                "severity": "info",
+                "message": f"道具「{name_by_key.get(key) or key}」的 makeProp 定义"
+                           f"（含外形 build）随被裁镜丢失，已从段检查点回收并注入本镜",
+            })
+        if changed:
+            parts.append(code[cursor:])
+            shot["three_scene_code"] = "".join(parts)
+            if shot_diagnostics:
+                shot["location_diagnostics"] = shot_diagnostics
+            injected_shots += 1
+    return injected_shots
+
+
 def _in_frame_names_for_shot(shot: Dict[str, Any], characters: Dict[str, str]) -> List[str]:
     """必须入画角色名：characters_present(id→name) 优先，缺失时从描述
     文本的【【角色名】】标记兜底提取。
@@ -2449,6 +2717,74 @@ def _in_frame_names_for_shot(shot: Dict[str, Any], characters: Dict[str, str]) -
         if name and name not in extracted:
             extracted.append(name)
     return extracted
+
+
+def _stage_blocks_by_location_name(segment_context: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+    """segment_context['location_worlds']（P0-A 注入）→ {归一化场景名: 体块}。
+
+    重拆场景（world 已存在）的体块来源：世界 = 唯一布景真源，守卫按
+    段首镜 location 名对应。world_code 解析失败/为空 → 该场景无体块
+    （fail-open）。
+    """
+    blocks_by_name: Dict[str, List[Dict[str, Any]]] = {}
+    for entry in segment_context.get("location_worlds") or []:
+        if not isinstance(entry, dict):
+            continue
+        name = normalize_entity_name(str(entry.get("name") or ""))
+        world_code = entry.get("world_code")
+        if not name or not world_code:
+            continue
+        blocks_by_name.setdefault(name, []).extend(parse_stage_blocks(world_code))
+    return blocks_by_name
+
+
+def _attach_stage_blocks_to_items(
+    parsed: Dict[str, Any],
+    segment_context: Dict[str, Any],
+    shots: List[Dict[str, Any]],
+    items: List[Dict[str, Any]],
+) -> None:
+    """逐镜解析体块并写进 item['stage_blocks']（actor_stage_collision_handoff
+    .md C-3②，全部 fail-open：拿不到就传空，守卫按现状跳过体块判定）。
+
+    来源优先级：
+    1. segment_context['location_blocks']（发布终检传入，{location_id: [体块]}
+       纯数据，分解后真实落库链——db_location_id 命中即用它）；
+    2. 链上代码自带的 makeStage（首拆场景段首镜自带布景；startScene 重开
+       场景时重置链累积）；
+    3. segment_context['location_worlds']（重拆场景，P0-A 已注入，按镜
+       location 名对应）。
+    """
+    blocks_by_name = _stage_blocks_by_location_name(segment_context)
+    publish_blocks = segment_context.get("location_blocks") or {}
+    location_names = {
+        str(location.get("id")): normalize_entity_name(str(location.get("name") or ""))
+        for location in (parsed.get("locations") or [])
+        if isinstance(location, dict) and location.get("id")
+    }
+    chain_blocks: List[Dict[str, Any]] = []
+    for shot, item in zip(shots, items):
+        code_text = str(item.get("code") or "")
+        if "startScene(" in code_text:
+            chain_blocks = []
+        shot_blocks = parse_stage_blocks(code_text)
+        if shot_blocks:
+            chain_blocks = chain_blocks + shot_blocks
+        blocks: List[Dict[str, Any]] = []
+        db_id = shot.get("db_location_id")
+        if db_id is not None:
+            try:
+                db_key = int(db_id)
+            except (TypeError, ValueError):
+                db_key = None
+            if db_key is not None and db_key in publish_blocks:
+                blocks = list(publish_blocks[db_key])
+        if not blocks:
+            blocks = list(chain_blocks)
+            loc_name = location_names.get(str(shot.get("location_id") or ""))
+            if loc_name and loc_name in blocks_by_name:
+                blocks = blocks + blocks_by_name[loc_name]
+        item["stage_blocks"] = blocks
 
 
 def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[str, Any]) -> int:
@@ -2493,6 +2829,10 @@ def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[st
     aspect = segment_context.get("three_code_aspect") or DEFAULT_FRAMING_ASPECT
     seed_code = segment_context.get("previous_three_scene_code")
     seed_codes = [seed_code] if seed_code else ()
+    # C-3② 体块数据流（站立角色嵌家具守卫输入）：发布终检用
+    # location_blocks（分解后真实落库链），段生成用链上 makeStage +
+    # location_worlds；拿不到传空（fail-open，行为与既有版本一致）。
+    _attach_stage_blocks_to_items(parsed, segment_context, shots, items)
     results = repair_code_sequence(
         items,
         aspect=aspect,
@@ -2601,7 +2941,12 @@ def _strip_three_scene_code(parsed: Dict[str, Any]) -> int:
     return stripped
 
 
-def _build_segment_context(task: ScriptSplitTask, seg, registry: AcceptedRegistry) -> Dict[str, Any]:
+def _build_segment_context(
+    task: ScriptSplitTask,
+    seg,
+    registry: AcceptedRegistry,
+    location_worlds: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     """构建传给 parse_script_to_shots 的 segment_context。"""
     cfg = task.get_request_config() or {}
     # 上一段尾部镜头摘要
@@ -2644,6 +2989,11 @@ def _build_segment_context(task: ScriptSplitTask, seg, registry: AcceptedRegistr
     }
     if previous_three_code:
         context["previous_three_scene_code"] = previous_three_code
+    if location_worlds:
+        # P0-A 生成侧世界绑定（scene_3d_world_binding_design.md §2.1）：
+        # 重拆场景（world 已存在）时注入权威布景世界，LLM 以世界为唯一
+        # 布景真源、禁止重摆布景；空表（首拆/导演台关闭）时零开销不注入。
+        context["location_worlds"] = location_worlds
     if locked_props is not None and locked_props.entries():
         context["locked_prop_builds"] = locked_props.to_context_list()
         context["locked_prop_entries"] = locked_props.entries()
@@ -2653,6 +3003,10 @@ def _build_segment_context(task: ScriptSplitTask, seg, registry: AcceptedRegistr
     workflow_ratio = str(cfg.get("workflow_ratio") or "").strip()
     if workflow_ratio:
         context["three_code_aspect"] = aspect_from_ratio(workflow_ratio)
+        # 画幅原文给拆分提示词用（竖屏同框硬约束的文案标签，见
+        # llm/script_parser._build_incremental_spatial_prompt 与
+        # three_framing.portrait_coframe_hint）；守卫只读上面的宽高比。
+        context["workflow_ratio"] = workflow_ratio
     if not _director_stage_enabled(cfg):
         # 「生成 3D 导演台」关闭：段上下文显式置 False，效果模式据此跳过
         # three.js 空间代码的 prompt 要求与物化校验（见 llm/script_parser.py

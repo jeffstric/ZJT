@@ -1,4 +1,50 @@
-"""3D 场景（three_scene_code）构图指令常量。"""
+"""3D 场景（three_scene_code）门位/入口检测专用常量。
+
+独立于 config/constant.py 维护（AGENTS.md 规则 5 的"必要时新增"分支，
+惯例同 volcengine_tts_constants.py）：门洞阈值曾散落在拆分提示词、
+audit_entrance 校验、对面图门洞行三处且数值互相矛盾（文案 0.8~1.4 vs
+校验 0.9/1.3），是「拆分认可的门」与「对面图画出的门」口径漂移的根源。
+本文件是唯一真源——三处全部引用这里，改一处即全局同步。
+
+语义说明（2026-11-21 门位纠偏）：
+- GAP_MIN/GAP_MAX 与拆分提示词「中间留 0.8～1.4 米门洞」同源：LLM 按提示
+  写出的门洞（≥GAP_MIN）在 audit_entrance 一定被认可为入口候选，不会再
+  被 entrance_missing 误告警；
+- WALL_* 是「墙状块」几何判定（audit 与对面图门洞行共用），与门洞宽无
+  直接关系；DOOR_NEIGHBOR_MIN 语义=「邻墙也算墙」的最短长度，与
+  WALL_LONG_MIN 同概念同值；
+- 浮点比较一律带 FLOAT_EPS：1.5m 墙段的包围盒 span 实测会算出
+  1.4999999999999996，裸比较会卡线误判（真机更衣室近墙段即如此）。
+
+按功能面分类（每面一个类）：门位/入口检测 ThreeSceneEntranceConstants、
+构图关系行 ThreeSceneStageRelationConstants、拆分缺代码诊断 ThreeCodeDiagConstants、
+取景守卫后退限位与竖屏同框 ThreeSceneFramingConstants。
+"""
+
+
+class ThreeSceneEntranceConstants:
+    """门位/入口检测阈值（audit_entrance、extract_entrances、对面图门洞行共用）。"""
+    _CONSTANT_GROUP = True
+
+    # —— 墙状块判定：薄而长、高达标、落地（y≤0.2 由调用处固定，不在配置）——
+    WALL_HEIGHT_MIN = 1.2      # 地面 0.05 / 台面 0.85 / 长凳 0.45 都不是墙
+    WALL_THIN_MAX = 0.6        # 薄边上限：墙体常规 0.2，柜体 0.7 起排除
+    WALL_LONG_MIN = 1.5        # 长边下限：短于此视为柱/小块，不是墙段
+    ROOM_WALL_MIN_COUNT = 3    # 少于此墙状块视为室外/开放/车内，跳过审计
+
+    # —— 缺口/门体宽度：与拆分提示词「0.8～1.4 米门洞」同源 ——
+    GAP_MIN = 0.8              # 入口候选最小缺口宽（两段墙之间）
+    GAP_MAX = 1.4              # 门体（短门块）宽度上限：超宽是开放侧不是门
+    DOOR_NEIGHBOR_MIN = 1.5    # 门体两侧邻墙的最短长度（= WALL_LONG_MIN 语义）
+
+    # —— 贴边与浮点容差 ——
+    EDGE_TOL = 0.1             # 体块端点距包围盒边 ≤ 此值视为「贴该条边」
+    FLOAT_EPS = 1e-6           # 浮点比较容差（span 卡线/缺口宽度的统一容差）
+
+    # —— 对面图门洞行（scene_plate_angle_cache 消费侧）——
+    DOOR_LINE_NAME_TOL = 0.15  # 缺口两侧墙段名反查的贴边容差（audit 0.1 + 解析浮点差）
+    DOOR_LINE_WIDTH_MAX = 3.5  # 超宽视为整面开放侧（房间缺一面墙），不是门
+    DOOR_LINE_MAX = 2          # 单场景最多输出的门洞行数（多入口防噪）
 
 
 class ThreeSceneStageRelationConstants:
@@ -30,6 +76,55 @@ class ThreeSceneStageRelationConstants:
     # 前景遮挡的前 N 个，按近缘距机位从近到远排序）。
     MAX_BLOCKS_PER_SCENE = 2
 
+    # 角色身体高度采样比例（脚底→小腿→躯干→头顶）：机位到这些高度的三维
+    # 射线必须与家具体积相交，且交点落在当前视锥内，才判前景遮挡。
+    # 只看脚底会漏掉高台面对上半身的遮挡；只看头顶会漏掉矮凳对下肢的遮挡。
+    ACTOR_HEIGHT_SAMPLE_RATIOS = (0.0, 0.3, 0.6, 1.0)
+
     # 视线参数容差：块进入点须明显先于角色（t_enter < t_actor - EPS）才算
     # 前景遮挡；贴着角色中心的重合由碰撞守卫管辖，不在这里出关系句。
     T_EPS = 1e-3
+
+
+class ThreeCodeDiagConstants:
+    """拆分 LLM 漏写 three_scene_code 的诊断日志常量（llm/script_parser.py）。
+
+    背景（真机 2026-11-24 故事板18 分镜6/7/8）：效果模式某段 LLM 整段未输出
+    three_scene_code，段校验当场报 three_code_missing 却被强制采用发布；事后
+    提示词正文、原始响应、推理过程均未落盘，漏写诱因无法判定。本组控制
+    「缺代码现场快照」——仅在对账失败时写，不受 DIAGNOSTIC_LOGGING_ENABLED
+    门控（后者每次调用全量落盘、磁盘占用大，默认关闭）。
+    """
+    _CONSTANT_GROUP = True
+
+    # 快照子目录：位于 ScriptParserConstants.DIAGNOSTIC_LOG_DIR 之下，
+    # 与全量诊断日志分开存放，便于单独清理。
+    SNAPSHOT_SUBDIR = "three_code_missing"
+
+    # 单个快照文件的字符上限。提示词各块自带截断上限（注册表 8 万、尾部
+    # 摘要 2 万…），推理内容受 max_tokens 约束，正常远低于此值；只防异常膨胀。
+    SNAPSHOT_MAX_CHARS = 600_000
+
+
+class ThreeSceneFramingConstants:
+    """取景守卫（three_framing）后退限位与拆分/空间回看提示词共用的竖屏同框常量。
+
+    背景（真机 2026-11-25 故事板18 分镜4/5）：9:16 竖屏水平视场只有约 26°，
+    两人一近一远相距 4.3 米时分居视轴两侧各 30°，「0 人可见救援」沿视线放宽
+    后退且不读墙体，机位被推出右墙 4.8 米、退到 9.47 米；拆分模型与空间回看
+    模型也都缺少「竖屏同框要横向并排」的量化约束。
+    """
+    _CONSTANT_GROUP = True
+
+    # 机位后退到「挡视线体块」（墙/高柜/隔断）内侧的水平留距（米）。eye 不
+    # 贴体块面——贴面会渲染进墙体里侧。只阻止继续后退，不把原机位往前挪。
+    RETREAT_WALL_CLEARANCE = 0.1
+
+    # —— 提示词侧竖屏同框参考（three_framing.portrait_coframe_* 消费）——
+    # 参考视场角（度）：与拆分提示词第 7 条景别-距离表的「FOV 45」同口径。
+    PROMPT_FOV_DEG = 45.0
+    # 同框的两人到机位的距离差上限（米）：超过即「一近一远」，竖屏里拍不到一起。
+    COFRAME_DEPTH_DIFF_MAX = 1.0
+    # 同框两人站位间距下限（米）：与拆分提示词第 8 条「任意两个站位 ≥0.8 米」
+    # 同源；上限由画面宽度反推（画面宽度 − 一人占位宽 2×FRAMING_ACTOR_HALF_WIDTH）。
+    COFRAME_MIN_SEPARATION = 0.8

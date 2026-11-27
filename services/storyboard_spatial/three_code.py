@@ -25,8 +25,12 @@
 
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import hashlib
+import json
 import math
 import re
+
+from config.three_scene_constants import ThreeSceneEntranceConstants as _ENT
 
 # 数值参数正则（守卫解析共用；与前端沙箱的数值契约一致）
 NUM_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
@@ -144,6 +148,49 @@ def normalize_three_scene_code(raw: Any) -> str:
         if code.rstrip().endswith("```"):
             code = code.rstrip()[: code.rstrip().rfind("```")]
     return code.strip()
+
+
+def strip_json_code_fence(text: Any) -> str:
+    """剥掉模型回复外层的 markdown 围栏（```json … ```）。
+
+    拆分解析（llm/script_parser.parse_script_to_shots）与场景 3D 空间按默认图
+    生成（location_world_generate）共用的同一套清洗：只认「整体被围栏包裹」
+    的形态——开头 ```json 或 ```、结尾 ```；围栏内原样保留。
+    """
+    content = str(text or "").strip()
+    if content.startswith("```json"):
+        content = content[7:]
+    if content.startswith("```"):
+        content = content[3:]
+    if content.endswith("```"):
+        content = content[:-3]
+    return content.strip()
+
+
+def extract_three_scene_code_reply(reply: Any) -> str:
+    """从「只要 three_scene_code」的模型回复里取代码（场景 3D 空间按默认图生成用）。
+
+    与拆分解析同一套口径，不另写提取规则：回复是 JSON（可带 ```json 围栏）
+    时取 three_scene_code 字段——单对象直接取，拆分形态取 shot_groups 首镜；
+    不是 JSON 时按代码原文交给 normalize_three_scene_code 剥 ```js 围栏。
+    取不到返回空串（调用方按无效输出重试）。
+    """
+    content = strip_json_code_fence(reply)
+    try:
+        data = json.loads(content)
+    except (TypeError, ValueError):
+        return normalize_three_scene_code(reply)
+    code: Any = None
+    if isinstance(data, dict):
+        code = data.get("three_scene_code")
+        if not isinstance(code, str):
+            code = None
+            groups = data.get("shot_groups")
+            if isinstance(groups, list) and groups:
+                shots = groups[0].get("shots") if isinstance(groups[0], dict) else None
+                if isinstance(shots, list) and shots and isinstance(shots[0], dict):
+                    code = shots[0].get("three_scene_code")
+    return normalize_three_scene_code(code if isinstance(code, str) else "")
 
 
 def is_sequence_start_code(code: str) -> bool:
@@ -509,6 +556,38 @@ def audit_world_code(world_code: Any) -> List[Dict[str, Any]]:
             "message": "世界代码没有 makeStage/makeProp 布景，预览将只有一个空地面网格",
         })
     return diagnostics
+
+
+def cleared_world_fields() -> Dict[str, Any]:
+    """场景「无 3D 空间」的落库字段集（删除 3D 空间 / 世界代码清空时写回）。
+
+    three_scene_code / three_scene_code_initial / entrances 三者同源同版本：
+    世界由拆分落库「空则上提」一次性写入（decompose_parsed_three_codes），
+    删除必须整体回到 NULL，只清 three_scene_code 会留两处残留——
+    旧初始副本占住「初始副本仅首次写入」判定，下次保存世界后「返回初始」
+    会恢复出已删除的旧世界；旧门位登记让对面图生成读到已删除世界的门。
+
+    不含 reference_yaw / reference_images：朝向基准与参考图是场景照片资产，
+    新世界上提后 reference_yaw 按 default 锚点自愈（差值超 1° 即改写）。
+    """
+    return {
+        "three_scene_code": None,
+        "three_scene_code_initial": None,
+        "entrances": None,
+    }
+
+
+def unify_code_newlines(raw: Any) -> str:
+    """归一化代码并把换行统一为 LF（场景 3D 编辑器保存落库前调用）。
+
+    浏览器用 FormData（multipart/form-data）发文本字段时，规范要求把换行
+    统一成 CRLF；拆分上提的世界则是 LF。同一份世界若以 CRLF 落库，而
+    textarea 读出恒为 LF，「与库中代码逐字比较」的判定（未保存修改 /
+    已是初始世界）永远不成立。只在世界保存的写路径调用——读路径的
+    normalize_three_scene_code 不动（存量 CRLF 世界解析不受影响）。
+    """
+    text = normalize_three_scene_code(raw)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 # ==================== 双锚点机位（§2.4） ====================
@@ -909,17 +988,15 @@ def audit_anchor_constraints(world_code: Any) -> List[Dict[str, Any]]:
 
 
 # ==================== 入口完整性（§2.5，纯几何 fail-open） ====================
-
-# 墙状块判定阈值：薄（min 边 ≤0.6m）而长（max 边 ≥1.5m）、高 ≥1.2m、贴包围盒边
-_WALL_HEIGHT_MIN = 1.2
-_WALL_THIN_MAX = 0.6
-_WALL_LONG_MIN = 1.5
-# 房间类判定需要的最少墙状块数（少于即视为室外/开放/车内，跳过审计）
-_ROOM_WALL_MIN_COUNT = 3
-# 地面缺口宽度（≥ 即入口候选）与门体块上限
-_ENTRANCE_GAP_MIN = 0.9
-_DOOR_BLOCK_MAX = 1.3
-_DOOR_NEIGHBOR_MIN = 1.5
+# 阈值单一真源在 config/three_scene_constants.py（拆分提示词/audit/对面图
+# 门洞行三处共用，数值与语义说明见该文件——不在本模块重复定义）。
+_WALL_HEIGHT_MIN = _ENT.WALL_HEIGHT_MIN
+_WALL_THIN_MAX = _ENT.WALL_THIN_MAX
+_WALL_LONG_MIN = _ENT.WALL_LONG_MIN
+_ROOM_WALL_MIN_COUNT = _ENT.ROOM_WALL_MIN_COUNT
+_ENTRANCE_GAP_MIN = _ENT.GAP_MIN
+_DOOR_BLOCK_MAX = _ENT.GAP_MAX
+_DOOR_NEIGHBOR_MIN = _ENT.DOOR_NEIGHBOR_MIN
 
 
 def _is_wall_like(box: Dict[str, float], bounds: Dict[str, float]) -> bool:
@@ -930,9 +1007,11 @@ def _is_wall_like(box: Dict[str, float], bounds: Dict[str, float]) -> bool:
     span_z = box["max_z"] - box["min_z"]
     thin = min(span_x, span_z)
     long_ = max(span_x, span_z)
-    if thin > _WALL_THIN_MAX or long_ < _WALL_LONG_MIN:
+    # 浮点容差：1.5m 墙段的 span 实测会算出 1.4999999999999996，卡线
+    # 排除会让 3 面墙的房间凑不满 _ROOM_WALL_MIN_COUNT 直接跳过审计
+    if thin > _WALL_THIN_MAX or long_ + _ENT.FLOAT_EPS < _WALL_LONG_MIN:
         return False
-    edge_tol = thin * 2.0 + 0.1
+    edge_tol = thin * 2.0 + _ENT.EDGE_TOL
     near_left = abs(box["min_x"] - bounds["min_x"]) <= edge_tol
     near_right = abs(box["max_x"] - bounds["max_x"]) <= edge_tol
     near_top = abs(box["min_z"] - bounds["min_z"]) <= edge_tol
@@ -955,16 +1034,23 @@ def _merge_intervals(intervals: List[Tuple[float, float]]) -> List[Tuple[float, 
 
 
 def _gap_in_covered(covered: List[Tuple[float, float]], low: float, high: float) -> Optional[Tuple[float, float]]:
-    """汇合覆盖后在 [low, high] 上找第一个 ≥0.9m 的地面缺口。"""
-    cursor = low
-    for start, end in covered:
-        if start - cursor >= _ENTRANCE_GAP_MIN:
-            return (cursor, start)
-        cursor = max(cursor, end)
-        if cursor >= high:
-            return None
-    if high - cursor >= _ENTRANCE_GAP_MIN:
-        return (cursor, high)
+    """汇合覆盖后在 [low, high] 上找第一个 ≥0.9m 的地面缺口（含浮点容差）。
+
+    优先「两段墙之间的缺口」（真门洞）；没有相邻缺口时才回退边端开放
+    （三面墙房间的敞开侧也算入口候选，供编辑器标注动线——但它不是门洞，
+    门洞行消费侧按宽度过滤）。边端开放若先扫，会把真门洞遮蔽掉。
+    """
+    for i in range(len(covered) - 1):
+        gap_start, gap_end = covered[i][1], covered[i + 1][0]
+        if gap_end - gap_start >= _ENTRANCE_GAP_MIN + _ENT.FLOAT_EPS:
+            return (gap_start, gap_end)
+    if covered:
+        if covered[0][0] - low >= _ENTRANCE_GAP_MIN + _ENT.FLOAT_EPS:
+            return (low, covered[0][0])
+        if high - covered[-1][1] >= _ENTRANCE_GAP_MIN + _ENT.FLOAT_EPS:
+            return (covered[-1][1], high)
+    elif high - low >= _ENTRANCE_GAP_MIN + _ENT.FLOAT_EPS:
+        return (low, high)
     return None
 
 
@@ -1003,9 +1089,12 @@ def audit_entrance(world_code: Any) -> List[Dict[str, Any]]:
         on_edge = [
             b for b in boxes
             if b["y"] <= 0.2  # 抬高的块（门楣等）不计地面覆盖
+            and b["h"] >= _WALL_HEIGHT_MIN  # 地面/台面等矮块不是墙：真机更衣室
+            # 地面端点距包围盒边恰好 EDGE_TOL，容差内计入曾把整个缺口吞掉
+            # （缺口是否检出取决于浮点尾数），靠噪声工作不可接受
             and (
-                abs(extent_of(b)[0] - edge_line) <= 0.1
-                or abs(extent_of(b)[1] - edge_line) <= 0.1
+                abs(extent_of(b)[0] - edge_line) <= _ENT.EDGE_TOL
+                or abs(extent_of(b)[1] - edge_line) <= _ENT.EDGE_TOL
             )
         ]
         covered = _merge_intervals([span_of(b) for b in on_edge])
@@ -1021,18 +1110,18 @@ def audit_entrance(world_code: Any) -> List[Dict[str, Any]]:
             continue
         # 短门块：无缺口时看本边原始分段——一个长度 ≤1.3m 的块，两侧邻块
         # （相接）长度 ≥1.5m → 视为门体（merge 后短段会被吞掉，必须用原始
-        # 分段判定）。
+        # 分段判定）。比较带浮点容差，同 _is_wall_like/_gap_in_covered。
         spans_raw = sorted(span_of(b) for b in on_edge)
         door_found = False
         for idx, (start, end) in enumerate(spans_raw):
-            if end - start > _DOOR_BLOCK_MAX:
+            if end - start > _DOOR_BLOCK_MAX + _ENT.FLOAT_EPS:
                 continue
             has_left = any(
-                prev[1] - prev[0] >= _DOOR_NEIGHBOR_MIN and abs(prev[1] - start) <= 0.1
+                prev[1] - prev[0] + _ENT.FLOAT_EPS >= _DOOR_NEIGHBOR_MIN and abs(prev[1] - start) <= _ENT.EDGE_TOL
                 for prev in spans_raw[:idx]
             )
             has_right = any(
-                nxt[1] - nxt[0] >= _DOOR_NEIGHBOR_MIN and abs(nxt[0] - end) <= 0.1
+                nxt[1] - nxt[0] + _ENT.FLOAT_EPS >= _DOOR_NEIGHBOR_MIN and abs(nxt[0] - end) <= _ENT.EDGE_TOL
                 for nxt in spans_raw[idx + 1:]
             )
             if has_left and has_right:
@@ -1060,11 +1149,57 @@ def audit_entrance(world_code: Any) -> List[Dict[str, Any]]:
         diagnostics.append({
             "code": "entrance_missing",
             "severity": "warning",
-            "message": "封闭房间没有检测到入口——两段墙拼出 ≥0.8m 的地面缺口"
+            "message": f"封闭房间没有检测到入口——两段墙拼出 ≥{_ENT.GAP_MIN:g}m 的地面缺口"
                        "（或画门框体块），否则角色入场没有来处、机位截图看不出进门动线；"
                        "可在场景 3D 编辑器补画",
         })
     return diagnostics
+
+
+def extract_entrances(world_code: Any) -> List[Dict[str, Any]]:
+    """门位结构化登记（2026-11-21 门位纠偏）：把「3D 认可的门」一次性固化。
+
+    拆分落库 / 场景编辑器保存时调用，audit_entrance 的入口候选转成可持久化
+    的门位记录，写入 location.entrances；对面图生成（scene_plate_angle_cache）
+    直接读这份登记确定门的位置——不再每次生成时重跑几何检测，拆分时认可
+    的门与对面图画出的门永久同口径。code_hash 记录登记时的布景代码指纹，
+    消费侧不匹配（场景被编辑过）自动回退实时检测，不会用过期门位。
+    """
+    text = normalize_three_scene_code(world_code)
+    if not text:
+        return []
+    bounds = world_bounds(text)
+    if not bounds:
+        return []
+    entries: List[Dict[str, Any]] = []
+    for diag in audit_entrance(text):
+        if diag.get("code") != "entrance_candidates":
+            continue
+        for cand in diag.get("candidates") or []:
+            edge = str(cand.get("edge") or "")
+            lo = float(cand.get("from") or 0.0)
+            hi = float(cand.get("to") or 0.0)
+            mid = (lo + hi) / 2
+            if edge == "x-":
+                cx, cz = bounds["min_x"], mid
+            elif edge == "x+":
+                cx, cz = bounds["max_x"], mid
+            elif edge == "z-":
+                cx, cz = mid, bounds["min_z"]
+            elif edge == "z+":
+                cx, cz = mid, bounds["max_z"]
+            else:
+                continue
+            entries.append({
+                "edge": edge,
+                "from": round(lo, 3),
+                "to": round(hi, 3),
+                "center": {"x": round(cx, 3), "z": round(cz, 3)},
+                "width": round(hi - lo, 3),
+                "kind": "door_block" if cand.get("door_block") else "gap",
+                "code_hash": hashlib.md5(text.encode("utf-8")).hexdigest()[:8],
+            })
+    return entries
 
 
 __all__ = [
@@ -1082,6 +1217,7 @@ __all__ = [
     "compose_chain",
     "derive_opposite_anchor",
     "extract_anchor_cameras",
+    "extract_entrances",
     "extract_last_set_camera",
     "format_set_anchor_line",
     "is_sequence_start_code",

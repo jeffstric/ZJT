@@ -133,7 +133,21 @@ def test_message_appends_image_url_parts():
     assert content[0] == {"type": "text", "text": "纯文字"}
     assert content[1]["type"] == "text"
     assert "长走廊" in content[1]["text"]
-    assert "哪一侧" in content[1]["text"]
+    assert "纵深" in content[1]["text"]
+    assert "长轴写在深上" in content[1]["text"]
+    assert "照片左物体 x 为正" in content[1]["text"]
+    assert "x+ 为画面右" not in content[1]["text"]
+    # 门位置跟照片（2026-11-21 保安更衣室事故：门洞被无条件钉在镜头端，照片里门在右墙近端）
+    assert "门的位置以照片为准" in content[1]["text"]
+    assert "就把门洞写在哪面墙上" in content[1]["text"]
+    assert "才把门洞默认放在镜头这一端" in content[1]["text"]
+    assert "禁止把入口那一端整面墙省掉" in content[1]["text"]
+    assert "叙事机位" in content[1]["text"]
+    # 文案对一切场景通用：不得写死任何场景特有家具清单（更衣室事故遗留问题）
+    assert "洗脸台" not in content[1]["text"]
+    assert "洗手台" not in content[1]["text"]
+    assert "柜子" not in content[1]["text"]
+    assert "尽头那面墙" not in content[1]["text"]
     assert content[2] == {
         "type": "image_url",
         "image_url": {"url": "data:image/jpeg;base64,QQ"},

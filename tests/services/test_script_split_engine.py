@@ -2423,6 +2423,17 @@ class TestDirectorStageSwitch:
         assert "locked_prop_builds" not in ctx
         assert "locked_prop_entries" not in ctx
 
+    def test_segment_context_carries_workflow_ratio_text(self, monkeypatch):
+        """画幅原文随宽高比一起下发：拆分提示词的竖屏同框约束要写
+        「本故事板画幅 9:16」（宽高比只是数字，拼不回原文）。"""
+        ctx = self._context(
+            monkeypatch, {"enable_director_stage": True, "workflow_ratio": "9:16"},
+        )
+        assert ctx["three_code_aspect"] == 9 / 16
+        assert ctx["workflow_ratio"] == "9:16"
+        blank = self._context(monkeypatch, {"enable_director_stage": True})
+        assert "three_code_aspect" not in blank and "workflow_ratio" not in blank
+
     def test_segment_context_locks_previous_prop_ids(self, monkeypatch):
         code = (
             "startScene('走廊');\n"
@@ -2521,3 +2532,96 @@ class TestDirectorStageSwitch:
         )
         assert changed == 0
         assert "p3d_" not in parsed["shot_groups"][0]["shots"][0]["three_scene_code"]
+
+
+# ---- 3D 空间回看：场景范围 / 画幅下发 + 空补丁告警（2026-11-25 真机故事板18 分镜4/5） ----
+
+def test_space_review_digest_carries_scene_bounds_and_ratio(monkeypatch):
+    """回看摘要带上画幅原文与场景布景范围：回看模型改机位 / 站位时知道墙在哪、
+    竖屏里两人并排要留多宽。"""
+    seen = {}
+
+    def fake_digest(parsed, seed=None, aspect=None, seed_chain_codes=None,
+                    scene_worlds=None, ratio_text=""):
+        seen.update(aspect=aspect, scene_worlds=scene_worlds, ratio_text=ratio_text)
+        return "digest"
+
+    monkeypatch.setattr(script_split_engine, "build_space_digest", fake_digest)
+    monkeypatch.setattr(
+        script_split_engine, "_call_space_review_llm", lambda cfg, task, digest: "",
+    )
+    monkeypatch.setattr(
+        script_split_engine, "apply_review_response", lambda parsed, text, seed: parsed,
+    )
+    monkeypatch.setattr(
+        script_split_engine, "verify_frame_coverage",
+        lambda parsed, seed, aspect=None: [],
+    )
+    worlds = [{"name": "保安更衣室", "world_code": "makeStage('地面', 6, 9, 0, 0, {h: 0.05});"}]
+    parsed = {"shot_groups": []}
+    result = asyncio.run(script_split_engine._run_three_space_review(
+        SimpleNamespace(id=91),
+        SimpleNamespace(segment_id="seg_0002"),
+        parsed,
+        {
+            "three_code_aspect": 9 / 16,
+            "workflow_ratio": "9:16",
+            "location_worlds": worlds,
+        },
+        {},
+    ))
+    assert result is parsed
+    assert seen == {"aspect": 9 / 16, "scene_worlds": worlds, "ratio_text": "9:16"}
+
+
+def test_space_review_llm_warns_when_reasoning_starves_the_patch(monkeypatch, caplog):
+    """推理模型的思维链计入 max_tokens：推理把额度耗尽时正文为空。返回空串
+    并告警，不再静默成「无需修改」（真机：推理 11421 字符、正文 0 字符）；
+    输出额度提到与描述校对同档 16384。"""
+    import logging
+
+    calls = {}
+
+    class _Client:
+        def call_api(self, **kwargs):
+            calls.update(kwargs)
+            message = SimpleNamespace(
+                content="", reasoning_content="推演" * 5000, tool_calls=None,
+            )
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    monkeypatch.setattr(
+        script_split_engine, "get_llm_client", lambda model, vendor_id=None: _Client(),
+    )
+    with caplog.at_level(logging.WARNING, logger="services.script_split_engine"):
+        text = script_split_engine._call_space_review_llm(
+            {"model": "deepseek-v4-flash", "enable_thinking": True},
+            SimpleNamespace(id=91),
+            "digest",
+        )
+    assert text == ""
+    assert calls["max_tokens"] == ScriptSplitConstants.SPACE_REVIEW_MAX_OUTPUT_TOKENS
+    assert ScriptSplitConstants.SPACE_REVIEW_MAX_OUTPUT_TOKENS >= 16384
+    assert any("空补丁" in record.getMessage() for record in caplog.records)
+
+
+def test_space_review_llm_returns_patch_without_warning_when_model_answers(monkeypatch, caplog):
+    """正文非空（含模型明确回 {"shots":[]}）：不告警，原样返回。"""
+    import logging
+
+    class _Client:
+        def call_api(self, **kwargs):
+            message = SimpleNamespace(
+                content='{"shots":[]}', reasoning_content="想一想", tool_calls=None,
+            )
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    monkeypatch.setattr(
+        script_split_engine, "get_llm_client", lambda model, vendor_id=None: _Client(),
+    )
+    with caplog.at_level(logging.WARNING, logger="services.script_split_engine"):
+        text = script_split_engine._call_space_review_llm(
+            {"model": "deepseek-v4-flash"}, SimpleNamespace(id=91), "digest",
+        )
+    assert text == '{"shots":[]}'
+    assert not [record for record in caplog.records if "空补丁" in record.getMessage()]
