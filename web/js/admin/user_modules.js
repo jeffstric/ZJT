@@ -98,6 +98,14 @@
                     error: '',
                 },
                 userModuleSecretCatalog: [],
+                userModuleConfirmDialog: {
+                    show: false,
+                    title: '',
+                    message: '',
+                    confirmText: '',
+                    danger: false,
+                    resolver: null,
+                },
                 userModuleDetailModal: {
                     show: false,
                     loading: false,
@@ -210,6 +218,10 @@
                 return state.status === 'validated'
                     && Boolean(validation && validation.ok)
                     && reviewPublishable;
+            },
+            canDeleteUserModuleGeneration() {
+                const state = this.userModuleGenerationModal.generation || {};
+                return Boolean(state.generation_id) && WRITABLE_GENERATION_STATES.has(state.status);
             },
         },
 
@@ -733,6 +745,49 @@
             },
             closeUserModuleGenerationModal() {
                 if (!this.userModuleGenerationModal.actionLoading) this.userModuleGenerationModal.show = false;
+            },
+            showUserModuleConfirm({ title = '', message = '', confirmText = '', danger = false } = {}) {
+                return new Promise((resolve) => {
+                    this.userModuleConfirmDialog = {
+                        show: true,
+                        title,
+                        message,
+                        confirmText,
+                        danger,
+                        resolver: resolve,
+                    };
+                });
+            },
+            resolveUserModuleConfirm(result) {
+                const dialog = this.userModuleConfirmDialog;
+                if (!dialog.show) return;
+                dialog.show = false;
+                if (typeof dialog.resolver === 'function') dialog.resolver(Boolean(result));
+                dialog.resolver = null;
+            },
+            async deleteUserModuleGeneration() {
+                const generation = this.userModuleGenerationModal.generation;
+                if (!generation || !generation.generation_id) return;
+                if (!this.canDeleteUserModuleGeneration) return;
+                const confirmed = await this.showUserModuleConfirm({
+                    title: this.t('um_generation_delete_title'),
+                    message: this.t('um_generation_delete_confirm', { module: generation.module_id }),
+                    confirmText: this.t('um_generation_delete'),
+                    danger: true,
+                });
+                if (!confirmed) return;
+                this.userModuleGenerationModal.actionLoading = true;
+                this.userModuleGenerationModal.error = '';
+                try {
+                    await axios.delete(`${API_ROOT}/generations/${encodeURIComponent(generation.generation_id)}`, { headers: this.userModuleHeaders() });
+                    this.showToast(this.t('um_generation_delete_success'), 'success');
+                    this.userModuleGenerationModal.show = false;
+                    await this.loadUserModules();
+                } catch (error) {
+                    this.userModuleGenerationModal.error = this.handleUserModuleError(error, 'um_generation_delete_failed');
+                } finally {
+                    this.userModuleGenerationModal.actionLoading = false;
+                }
             },
             async selectUserModuleFile(file) {
                 if (!file || !this.userModuleGenerationModal.generation?.generation_id) return;

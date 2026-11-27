@@ -378,6 +378,7 @@ GET  /api/admin/user-modules/project-code/search
 GET  /api/admin/user-modules/project-code/file
 POST /api/admin/user-modules/generations/<generation_id>/validate
 POST /api/admin/user-modules/generations/<generation_id>/approve
+DELETE /api/admin/user-modules/generations/<generation_id>   # 物理删除未发布草稿（见下）
 GET  /api/admin/user-modules/agent/tasks              # 最近生成任务摘要（弹窗恢复入口）
 GET  /api/admin/user-modules/<module_id>/releases
 GET  /api/admin/user-modules/<module_id>/releases/<release_id>/files         # 已发布代码文件清单
@@ -417,6 +418,13 @@ SDK 又发生变化，本次校验会失败并要求重试。基线还包含实�
 - **草稿卡片摘要**：生成草稿卡片只显示需求首句（首个换行/80 字内首个句号，超长截断加省略
   号），避免把需求原文中的 URL、鉴权方式、密钥名等技术细节铺在卡片上；完整需求在点击卡片
   后的审阅弹窗中查看。
+- **删除草稿（物理删除）**：草稿审阅弹窗底部为「删除」按钮（关闭统一走右上角 ×），点击后
+  弹出居中确认弹窗（`userModuleConfirmDialog`，通用二次确认组件，层级高于普通弹窗），
+  确认后调用 `DELETE /generations/<generation_id>` 物理删除 staging 目录，不可
+  恢复。仅允许删除 `draft / validation_failed / validated / runtime_validation_failed`
+  状态；审批中（`runtime_validation`）或已批准（`approved`）返回 400，AI 安全审核进行中
+  返回 409，非本人草稿按 404 处理。删除经 review 单航班锁 + generation 锁保护，不与写入、
+  校验或后台审核并发。
 
 AST 校验通过后必须执行 AI 安全审核。创建 generation 时会把本次生成所选的
 `model + model_id + vendor_id` 三元组保存为不含凭据的 `review_target`；若未配置独立审核模型，

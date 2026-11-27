@@ -62,6 +62,11 @@ logger = logging.getLogger(__name__)
 
 
 GENERATION_STATE_FILE = ".generation-state.json"
+# 允许物理删除的草稿状态：尚未进入审批/发布流程的工作区。
+# runtime_validation（审批进行中）与 approved（已发布 Release）必须保留现场。
+DELETABLE_GENERATION_STATES = frozenset(
+    {"draft", "validation_failed", "validated", "runtime_validation_failed"}
+)
 # 运行时与合同已随用户模块子系统迁入主仓（develop_f1214 起）。
 # 根路径失效会让生成智能体的检索永远空结果，LLM 反复换词死循环后放弃写码
 # （runninghub.image2videov9 真实事故），新增根时务必确认路径存在。
@@ -445,6 +450,23 @@ class GenerationWorkspace:
             for path in sorted(staging.rglob("*"))
             if path.is_file() and path.name not in {GENERATION_STATE_FILE, ".generation.lock"}
         ]
+
+    def delete(self, generation_id: str) -> Dict:
+        """物理删除未发布的草稿工作区。
+
+        review_singleflight 是 timeout=0 的非阻塞锁：AI 审核进行中直接拒绝删除，
+        避免后台审核 worker 往已删除的目录落盘；generation 锁保证删除不与
+        写入/校验并发。锁文件位于 staging 内，rmtree 后 finally 的 unlink
+        会捕获 FileNotFoundError，无需额外处理。
+        """
+
+        with self.review_singleflight(generation_id):
+            with self._generation_lock(generation_id) as staging:
+                state = self.read_state(generation_id)
+                if state.get("status") not in DELETABLE_GENERATION_STATES:
+                    raise ValueError("当前 generation 状态不允许删除")
+                shutil.rmtree(staging)
+        return {"generation_id": generation_id, "deleted": True}
 
     def read_manifest(self, generation_id: str) -> Optional[Dict]:
         """读取 staging 的 manifest.json（审核需要看声明）。"""
@@ -1088,6 +1110,12 @@ class AsyncGenerationService:
     async def list_files(self, generation_id: str):
         return await asyncio.wait_for(
             asyncio.to_thread(self.workspace.list_files, generation_id),
+            timeout=USER_MODULE_GENERATION_IO_TIMEOUT_SECONDS,
+        )
+
+    async def delete(self, generation_id: str):
+        return await asyncio.wait_for(
+            asyncio.to_thread(self.workspace.delete, generation_id),
             timeout=USER_MODULE_GENERATION_IO_TIMEOUT_SECONDS,
         )
 

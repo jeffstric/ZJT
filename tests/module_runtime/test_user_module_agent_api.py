@@ -744,6 +744,62 @@ def test_delete_module_rejects_enabled_module(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_delete_generation_removes_draft(monkeypatch):
+    async def scenario():
+        _patch_admin(monkeypatch)
+
+        class FakeService:
+            def __init__(self):
+                self.deleted = []
+                self.owner_checks = []
+
+            async def assert_owner(self, generation_id, requester_id):
+                self.owner_checks.append((generation_id, requester_id))
+
+            async def delete(self, generation_id):
+                self.deleted.append(generation_id)
+                return {"generation_id": generation_id, "deleted": True}
+
+        service = FakeService()
+        monkeypatch.setattr(module_admin_api, "generation_service", service)
+        transport = httpx.ASGITransport(app=_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.delete(
+                "/api/admin/user-modules/generations/g-1",
+                headers={"Authorization": "Bearer test"},
+            )
+        assert response.status_code == 200
+        assert response.json()["data"] == {"generation_id": "g-1", "deleted": True}
+        assert service.owner_checks == [("g-1", "7")]
+        assert service.deleted == ["g-1"]
+
+    asyncio.run(scenario())
+
+
+def test_delete_generation_maps_review_busy_to_conflict(monkeypatch):
+    async def scenario():
+        _patch_admin(monkeypatch)
+
+        class BusyService:
+            async def assert_owner(self, generation_id, requester_id):
+                return None
+
+            async def delete(self, generation_id):
+                raise UserModuleReviewBusyError("该草稿的 AI 安全审核正在进行，请稍后刷新")
+
+        monkeypatch.setattr(module_admin_api, "generation_service", BusyService())
+        transport = httpx.ASGITransport(app=_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.delete(
+                "/api/admin/user-modules/generations/g-1",
+                headers={"Authorization": "Bearer test"},
+            )
+        assert response.status_code == 409
+        assert response.json()["error_code"] == "review_in_progress"
+
+    asyncio.run(scenario())
+
+
 def test_release_file_content_read_and_escape_rejected(tmp_path, monkeypatch):
     async def scenario():
         _patch_admin(monkeypatch)
