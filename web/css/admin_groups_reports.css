@@ -126,6 +126,25 @@
     gap: 8px;
 }
 
+/* 分组名列：整行可点击下钻，组名以链接样式（蓝字 + 下划线）提示可交互 */
+.report-group-link {
+    color: var(--admin-primary, #4f46e5);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-color: rgba(79, 70, 229, 0.45);
+    transition: color 0.15s ease, text-decoration-color 0.15s ease;
+}
+
+.report-group-link:hover {
+    color: var(--admin-primary-hover, #4338ca);
+    text-decoration-color: currentColor;
+}
+
+/* 未分组行同样保留链接提示（灰色系，与"未分组"徽章一致） */
+tr.clickable:hover .report-group-link {
+    text-decoration-color: currentColor;
+}
+
 .report-group-dot {
     width: 10px;
     height: 10px;
