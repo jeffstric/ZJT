@@ -26,6 +26,7 @@ class Location:
         self.plot_role = kwargs.get('plot_role')
         self.three_scene_code = kwargs.get('three_scene_code')
         self.three_scene_code_initial = kwargs.get('three_scene_code_initial')
+        self.entrances = kwargs.get('entrances')
         self.user_id = kwargs.get('user_id')
         self.create_time = kwargs.get('create_time')
         self.update_time = kwargs.get('update_time')
@@ -38,6 +39,13 @@ class Location:
                 reference_images = json.loads(reference_images)
             except:
                 pass
+
+        entrances = self.entrances
+        if isinstance(entrances, str):
+            try:
+                entrances = json.loads(entrances)
+            except (TypeError, ValueError):
+                entrances = None
 
         return {
             'id': self.id,
@@ -52,6 +60,7 @@ class Location:
             'plot_role': self.plot_role,
             'three_scene_code': self.three_scene_code,
             'three_scene_code_initial': self.three_scene_code_initial,
+            'entrances': entrances,
             'user_id': self.user_id,
             'create_time': self.create_time.isoformat() if self.create_time else None,
             'update_time': self.update_time.isoformat() if self.update_time else None
@@ -403,7 +412,7 @@ class LocationModel:
             record_id: Record ID
             **kwargs: Fields to update (world_id, name, parent_id, reference_image, reference_images,
                       reference_yaw, material_caption, description, plot_role,
-                      three_scene_code, three_scene_code_initial)
+                      three_scene_code, three_scene_code_initial, entrances)
 
         Returns:
             Number of affected rows
@@ -411,7 +420,7 @@ class LocationModel:
         allowed_fields = [
             'world_id', 'name', 'parent_id', 'reference_image', 'reference_images',
             'reference_yaw', 'material_caption', 'description', 'plot_role',
-            'three_scene_code', 'three_scene_code_initial',
+            'three_scene_code', 'three_scene_code_initial', 'entrances',
         ]
         
         update_fields = []
@@ -571,6 +580,7 @@ CREATE TABLE IF NOT EXISTS `location` (
   `reference_images` text COLLATE utf8mb4_unicode_ci COMMENT 'Multiple reference images JSON array',
   `three_scene_code` text COLLATE utf8mb4_unicode_ci COMMENT '3D 布景世界代码：该场景的静态布景（体块/道具，不含演员站位），分镜 3D 读取此世界叠加段内增量与各自 setCamera',
   `three_scene_code_initial` text COLLATE utf8mb4_unicode_ci COMMENT '3D 世界初始副本：首次写入 three_scene_code 时保存，场景 3D 编辑器「返回初始」用，不随后续编辑更新',
+  `entrances` text COLLATE utf8mb4_unicode_ci COMMENT '门位登记（2026-11-21 门位纠偏）：拆分落库/编辑器保存时 audit_entrance 的入口候选结构化固化 {code_hash, entries[]}，对面图生成直接读取确定门位置，hash 不匹配自动回退实时检测',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_world_name` (`world_id`,`name`),
   KEY `idx_world_id` (`world_id`),

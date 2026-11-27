@@ -186,6 +186,18 @@ from services.media_generation_preference_service import (
 )
 from services.director_stage_env_fit import fit_environment_from_image
 from services.storyboard_camera_chat import parse_camera_instruction
+from services.storyboard_spatial.three_code import (
+    cleared_world_fields,
+    normalize_three_scene_code,
+    unify_code_newlines,
+)
+from config.constant import LOCATION_WORLD_GEN_TOTAL_TIMEOUT
+from services.storyboard_spatial.location_world_generate import (
+    LocationWorldGenerateError,
+    build_model_hint,
+    generate_location_world,
+    persist_generated_world,
+)
 from services.video_frame_extract_service import (
     FrameExtractError,
     extract_first_frame,
@@ -647,7 +659,7 @@ async def startup_event():
     asyncio.create_task(check_asset_library_files())
 
 # 导入并注册 script_writer API 路由
-from api.script_writer import router as script_writer_router
+from api.script_writer import get_default_llm_model, router as script_writer_router
 app.include_router(script_writer_router)
 
 # 导入并注册故事板 API 路由
@@ -11135,6 +11147,185 @@ async def get_location_spatial(
         )
 
 
+@app.delete('/api/locations/{location_id}/spatial')
+async def delete_location_spatial(
+    location_id: int,
+    auth_token: str = Header(None, alias="Authorization"),
+    user_id: int = Header(None, alias="X-User-Id")
+):
+    """删除场景 3D 空间（location_3d_space_design.md §4.5）。
+
+    清空 three_scene_code / three_scene_code_initial / entrances
+    （cleared_world_fields），场景回到「从未上提世界」的状态：引用本场景的
+    分镜 3D 预览显示空世界（location_world_missing），重新拆分时按「空则
+    上提」从段首镜布景重建世界。参考图与 reference_yaw 不动。仅创建者可删；
+    幂等（本就无世界也返回成功，cleared=false）。
+    """
+    try:
+        user_id = _get_user_id_from_header(user_id)
+        location = await asyncio.wait_for(
+            asyncio.to_thread(LocationModel.get_by_id, location_id),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+        if not location:
+            return JSONResponse(
+                status_code=404,
+                content={'code': -1, 'message': '场景不存在', 'data': None}
+            )
+
+        # 验证权限：仅创建者可删（与 DELETE /api/locations/{id} 同口径）
+        if not owner_user_id_matches(location.user_id, user_id):
+            return _asset_not_owner_response('无权限删除此场景的 3D 空间')
+
+        had_world = bool(normalize_three_scene_code(location.three_scene_code))
+        await asyncio.wait_for(
+            asyncio.to_thread(
+                LocationModel.update, location_id, **cleared_world_fields()),
+            timeout=ASSET_MUTATION_DB_TIMEOUT,
+        )
+        updated_location = await asyncio.wait_for(
+            asyncio.to_thread(LocationModel.get_by_id, location_id),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                'code': 0,
+                'message': '场景 3D 空间已删除',
+                'data': updated_location.to_dict() if updated_location else None,
+                # 与世界编辑保存同形：前端据此失效预览/世界重放/鸟瞰缓存
+                'world_updated': True,
+                'cleared': had_world,
+            }
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to delete location spatial {location_id}: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={'code': -1, 'message': str(e), 'data': None}
+        )
+
+
+@app.post('/api/locations/{location_id}/spatial/generate')
+async def generate_location_spatial(
+    location_id: int,
+    request: Request,
+    auth_token: str = Header(None, alias="Authorization"),
+    user_id: int = Header(None, alias="X-User-Id")
+):
+    """根据场景默认图生成 3D 空间（location_3d_space_design.md §4.6）。
+
+    视觉模型看默认图 + 场景描述生成布景世界；生成逻辑复用效果模式拆分的
+    同一套（代码要求 / 附图说明 / 回复提取 / 分解与锚点），落库与拆分上提
+    同形态（世界 + 初始副本 + 门位登记），后续拆分按「非空则复用」直接使用。
+    请求体（JSON，均可选）：overwrite（已有世界时必须显式 true）、model /
+    model_id / vendor_id（未指定时用世界默认对话模型，不支持视觉则回退首选
+    VL 模型）。仅创建者可操作。同步等待，整体超时
+    LOCATION_WORLD_GEN_TOTAL_TIMEOUT。
+    """
+    try:
+        user_id = _get_user_id_from_header(user_id)
+        location = await asyncio.wait_for(
+            asyncio.to_thread(LocationModel.get_by_id, location_id),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+        if not location:
+            return JSONResponse(
+                status_code=404,
+                content={'code': -1, 'message': '场景不存在', 'data': None}
+            )
+
+        # 验证权限：仅创建者可操作（与 DELETE /spatial 同口径）
+        if not owner_user_id_matches(location.user_id, user_id):
+            return _asset_not_owner_response('无权限为此场景生成 3D 空间')
+
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        # 已有世界：显式动作才覆盖（用户手编过的世界不被一键静默替换）
+        if normalize_three_scene_code(location.three_scene_code) and body.get('overwrite') is not True:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    'code': -1,
+                    'error_code': 'world_exists',
+                    'message': '场景已有 3D 空间；覆盖重新生成请在确认后传 overwrite=true',
+                    'data': None,
+                }
+            )
+
+        def _resolve_model_hint():
+            # 请求指定了模型就不查世界默认；世界默认对话模型的回退逻辑内部
+            # 会 asyncio.run，只能在 worker 线程里跑
+            world_default = None
+            if not str(body.get('model') or '').strip():
+                world_default = get_default_llm_model(str(user_id), str(location.world_id))
+            return build_model_hint(body, world_default)
+
+        model_hint = await asyncio.wait_for(
+            asyncio.to_thread(_resolve_model_hint),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+
+        try:
+            generated = await asyncio.wait_for(
+                generate_location_world(
+                    location,
+                    # 剥掉 Bearer 前缀：LLM 客户端会自行拼 Bearer 调内部用量/熔断端点
+                    auth_token=extract_bearer_token(auth_token),
+                    model_hint=model_hint,
+                ),
+                timeout=LOCATION_WORLD_GEN_TOTAL_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            return JSONResponse(
+                status_code=504,
+                content={'code': -1, 'error_code': 'generate_timeout',
+                         'message': '生成 3D 空间超时，请稍后重试', 'data': None}
+            )
+        except LocationWorldGenerateError as exc:
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={'code': -1, 'error_code': exc.code, 'message': str(exc), 'data': None}
+            )
+
+        updated_location = await asyncio.wait_for(
+            asyncio.to_thread(
+                persist_generated_world, location_id, generated['world_code'], previous=location),
+            timeout=ASSET_MUTATION_DB_TIMEOUT,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                'code': 0,
+                'message': '场景 3D 空间已根据默认图生成',
+                'data': updated_location,
+                # 与世界编辑保存/删除同形：前端据此失效预览/世界重放/鸟瞰缓存
+                'world_updated': True,
+                'world_warnings': generated['diagnostics'],
+                'generated': {
+                    'model': generated['model'],
+                    'attempts': generated['attempts'],
+                    'camera_source': generated['camera_source'],
+                    'stage_count': generated['stage_count'],
+                },
+            }
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to generate location spatial {location_id}: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={'code': -1, 'message': str(e), 'data': None}
+        )
+
+
 @app.patch('/api/locations/{location_id}')
 async def patch_location_json(
     location_id: int,
@@ -11372,7 +11563,8 @@ async def update_location(
     （location_3d_space_design.md §4.2）：保存前校验双锚点约束/入口完整性/
     叙事态残留（violation 只出 warning 不阻断）；reference_yaw 仅空时由
     default 锚点写入（已有值不自动改——桶图以它为 0 号桶中心，锚点一改
-    已生成桶图全部错位）。
+    已生成桶图全部错位）。three_scene_code 传空 = 删除 3D 空间（§4.5，
+    与 DELETE /spatial 同一语义）。
     """
     try:
         user_id = _get_user_id_from_header(user_id)
@@ -11412,20 +11604,29 @@ async def update_location(
                 audit_entrance,
                 audit_world_code,
                 extract_anchor_cameras,
+                extract_entrances,
                 extract_last_set_camera,
                 normalize_three_scene_code,
             )
             from services.storyboard_spatial.scene_plate_angle_service import camera_yaw_deg
 
-            world_code = normalize_three_scene_code(three_scene_code)
-            existing_anchors = extract_anchor_cameras(world_code)
-            # default 缺失时从世界现有 setCamera 反推（编辑器保存的世界可能
-            # 带机位行，§5.2「锚点缺失自动补齐」）；真无机位才跳过并告警。
-            # append_anchor_lines 幂等：已有 default/opposite 不重复追加。
-            default_from_code = extract_last_set_camera(world_code)
-            world_code = append_anchor_lines(world_code, default_from_code)
-            world_warnings.extend(audit_world_code(world_code))
-            if world_code:
+            # 换行统一 LF 落库：浏览器 FormData 发文本字段时规范要求换行为
+            # CRLF，而拆分上提的世界是 LF（见 unify_code_newlines）
+            world_code = unify_code_newlines(three_scene_code)
+            if not world_code:
+                # 世界代码清空 = 删除 3D 空间：与 DELETE /spatial 同一语义
+                # （只清 three_scene_code 会留下旧初始副本与门位登记）
+                world_warnings.extend(audit_world_code(world_code))
+                update_data.update(cleared_world_fields())
+                world_updated = True
+            else:
+                existing_anchors = extract_anchor_cameras(world_code)
+                # default 缺失时从世界现有 setCamera 反推（编辑器保存的世界可能
+                # 带机位行，§5.2「锚点缺失自动补齐」）；真无机位才跳过并告警。
+                # append_anchor_lines 幂等：已有 default/opposite 不重复追加。
+                default_from_code = extract_last_set_camera(world_code)
+                world_code = append_anchor_lines(world_code, default_from_code)
+                world_warnings.extend(audit_world_code(world_code))
                 world_warnings.extend(audit_anchor_constraints(world_code))
                 world_warnings.extend(audit_entrance(world_code))
                 if not extract_anchor_cameras(world_code).get('default'):
@@ -11435,19 +11636,23 @@ async def update_location(
                         "message": "世界没有 default 锚点（无任何机位可反推），"
                                    "场景库照片将无法与空间建立朝向基准",
                     })
-            update_data['three_scene_code'] = world_code
-            # 初始副本仅首次写入（「返回初始」回退点；后续编辑不覆盖）
-            if world_code and not str(getattr(location, 'three_scene_code_initial', None) or '').strip():
-                update_data['three_scene_code_initial'] = world_code
-            # reference_yaw 仅空写入：default 锚点 yaw（与现状「首镜机位反推
-            # reference_yaw」对齐）；已有值不自动改
-            if world_code and location.reference_yaw is None:
-                default_anchor = extract_anchor_cameras(world_code).get('default')
-                if default_anchor:
-                    yaw = camera_yaw_deg(default_anchor["eye"], default_anchor["target"])
-                    if yaw is not None:
-                        update_data['reference_yaw'] = float(yaw)
-            world_updated = True
+                update_data['three_scene_code'] = world_code
+                # 门位登记（2026-11-21 门位纠偏）：编辑器保存即重算固化，与
+                # three_scene_code 始终同版本（code_hash 校验，不匹配自动回退实时检测）
+                update_data['entrances'] = json.dumps(
+                    extract_entrances(world_code), ensure_ascii=False)
+                # 初始副本仅首次写入（「返回初始」回退点；后续编辑不覆盖）
+                if not str(getattr(location, 'three_scene_code_initial', None) or '').strip():
+                    update_data['three_scene_code_initial'] = world_code
+                # reference_yaw 仅空写入：default 锚点 yaw（与现状「首镜机位反推
+                # reference_yaw」对齐）；已有值不自动改
+                if location.reference_yaw is None:
+                    default_anchor = extract_anchor_cameras(world_code).get('default')
+                    if default_anchor:
+                        yaw = camera_yaw_deg(default_anchor["eye"], default_anchor["target"])
+                        if yaw is not None:
+                            update_data['reference_yaw'] = float(yaw)
+                world_updated = True
         
         # 验证图片文件大小
         is_valid, error_msg = await _validate_image_size(reference_image)

@@ -143,8 +143,19 @@ DDL 注释建议：
   4. 朝向相对：`opposite` yaw = `default` yaw ± 180°（±30° 容差），target
      在屋内；eye 高度 1.5~1.6m（站姿眼高），fov 45（与景别距离表同口径）。
 - **生成规则（LLM 契约不变，锚点由系统写）**：
-  - `default`：分解时取**段首镜 `setCamera`**（与现状「首镜机位反推
-    `reference_yaw`」对齐）；场景编辑器可手动拖改；
+  - `default`（**2026-11-20 口径升级**）：分解上提时由**多模态模型看场景
+    照片推导**（`photo_camera_solver.solve_photo_camera_sync`）——照片 +
+    程序化布局清单（`build_layout_brief`：坐标系标注 + 墙段/门洞缺口/
+    高窗/靠墙物逐行坐标）→ VL 输出 JSON 机位 → 几何校验钳制
+    （`sanitize_photo_camera`：eye 钳进内缩 0.5m 边缘带、高度 1.2~2.2、
+    视线距离 ≥1m，越界钳拉、非法拒绝）。**旧口径废除**：取段首镜
+    `setCamera` 的实现假设「拆分 LLM 给首镜写机位时参照照片」不成立——
+    LLM 首镜机位是叙事机位，真机故事板15 与照片视角反向 180°（用户
+    真机发现 0° 蓝标反向）。VL 失败/照片缺失/结果非法一律 fail-open
+    回退段首镜机位（诊断 `location_anchor_from_photo` /
+    `location_anchor_fallback_first_shot`），绝不阻断拆分；服务重启须
+    重启后生效。VL 通道复用 `vl_gateway`（偏好 `IMAGE_DESCRIBE_PREFERRED_*`，
+    超时常量 `PHOTO_CAMERA_*` 在 `config/constant.py`）；
   - `opposite`：`derive_opposite_anchor(world_code)` 自动推导——沿 default
     视线方向推进到包围盒远端边缘（内缩 0.5m），朝向回看 default；小房间/
     异形房间退化取**离 default 最远的包围盒角**（内缩），朝向屋心；编辑器
@@ -178,10 +189,23 @@ DDL 注释建议：
   - 场景含 ≥3 个墙状块（贴包围盒边、薄而长、高 ≥1.2m）才判定为「房间类」；
     否则（室外/开放/车内/楼梯）跳过；
   - 汇合每条包围盒边的**地面覆盖区间**（墙体块沿边投影合并；抬高的块如
-    门楣 `y>0` 不计地面覆盖）：存在 ≥0.9m 地面缺口 → 入口候选（记录缺口
-    位置，供编辑器标注）；无缺口但存在「短门块」（沿边长度 ≤1.3m 且两侧
+    门楣 `y>0` 不计地面覆盖）：存在 ≥0.8m 地面缺口 → 入口候选（记录缺口
+    位置，供编辑器标注）；无缺口但存在「短门块」（沿边长度 ≤1.4m 且两侧
     接 ≥1.5m 长墙段）→ 视为门体，也算有入口；
   - 全封闭且无门体 → `entrance_missing`（warning，fail-open，不阻断拆分）。
+
+> **✅ 门位登记 entrances（2026-11-21 门位纠偏追加）**：入口候选不再只是
+> 诊断信息——拆分落库（`api/storyboard.py` 空则上提分支）与场景编辑器保存
+> （`server.py` PUT /api/locations/{id}）时经 `extract_entrances(world_code)`
+> 把入口候选固化成 `location.entrances`（JSON：{code_hash, entries[
+> {edge,from,to,center,width,kind}]}，迁移 no_169）。对面图生成
+> （`scene_plate_angle_cache.build_orientation_lines(stored_entrances=)`）
+> 优先读登记快照确定门的位置并输出显式门洞行，code_hash 与布景代码一致才
+> 采用、否则回退实时 `audit_entrance`——「拆分时认可的门」与「对面图画出的
+> 门」永久同口径，场景被编辑过绝不用过期门位。同日 audit_entrance 两处修复：
+> 边覆盖排除矮块（地面端点距包围盒边恰 0.1m 时靠浮点噪声决定是否吞缺口）、
+> `_is_wall_like`/`_gap_in_covered` 浮点容差（1.5m 墙段 span 卡线被排除）+
+> 边端开放不遮蔽两段墙之间的真缺口。
 - **编辑器**：入口候选在缺口处标注（绿色标记），缺入口时提示补画；
   与 §2.4 双锚点互不干扰。
 
@@ -252,6 +276,15 @@ DDL 注释建议：
   `reference_yaw` 为 0 号桶中心，锚点一改已生成桶图全部错位（见
   `scene_plate_angle_cache.md` §0.6）；锚点与世界明显不一致时出 warning
   诊断，由用户决定是否重置朝向缓存。
+- **换行统一 LF 落库**（2026-11-24）：浏览器用 FormData（multipart/form-data）
+  发文本字段时，规范要求把换行统一成 CRLF，而拆分上提的世界是 LF。同一份
+  世界若以 CRLF 落库，textarea 读出恒为 LF，编辑器「与库中代码逐字比较」
+  的判定（未保存修改 / 已是初始世界）永远不成立。保存前过
+  `three_code.unify_code_newlines`（只在世界保存的写路径调用；读路径的
+  `normalize_three_scene_code` 不动，存量 CRLF 世界解析不受影响）。
+- **`three_scene_code` 传空 = 删除 3D 空间**（2026-11-24）：与 §4.5 同一
+  语义（世界 / 初始副本 / 门位登记整体回到 NULL）。旧实现只把
+  `three_scene_code` 置空，初始副本与门位登记残留。
 
 > 世界编辑的**前端入口**见 §5。后端保存通道复用现有 `LocationModel.update`
 > （`model/location.py:391`），无需新表。
@@ -307,6 +340,98 @@ DDL 注释建议：
 - `POST /api/storyboard/scene/{scene_id}/camera-chat`（`api/storyboard.py:4515`）：
   不变，单轮 LLM 提取 `{eye, target, fov}` 不落库，前端应用后走上一条。
 
+### 4.5 删除场景 3D 空间（新增，2026-11-24）
+
+`DELETE /api/locations/{location_id}/spatial`
+
+- 权限：仅创建者可删（`owner_user_id_matches`，与 `DELETE /api/locations/{id}`
+  同口径）。
+- 语义：场景回到「从未上提世界」的状态——
+  `three_scene_code` / `three_scene_code_initial` / `entrances` 三字段整体回到
+  NULL（`three_code.cleared_world_fields`）。三者同源同版本，只清
+  `three_scene_code` 会留两处残留：旧初始副本占住「初始副本仅首次写入」
+  判定，下次保存世界后「返回初始」会恢复出已删除的旧世界；旧门位登记让
+  对面图生成读到已删除世界的门。
+- **不动** `reference_yaw` / `reference_image` / `reference_images`：朝向基准
+  与参考图是场景照片资产。新世界上提后 `reference_yaw` 按 default 锚点
+  自愈（差值超 1° 即改写，见 `scene_plate_angle_service._photo_reference_yaw`）。
+- 幂等：本就无世界也返回成功，响应 `cleared=false`。
+- 响应：`{code: 0, message, data: <location.to_dict()>, world_updated: true,
+  cleared: <bool>}`；`world_updated` 与世界编辑保存同形，前端据此失效
+  previewCache / worldReplayCache / 鸟瞰缓存。
+- 对存量故事板的影响：引用本场景的分镜 3D 预览显示空世界
+  （`location_world_missing`），直到重新拆分按「空则上提」从段首镜布景重建
+  世界（§8.1）。已落库的分镜 `setCamera` 机位不受影响。
+- 典型用途：用户对拆分上提的世界不满意时「清世界重拆」——非空则复用
+  （决策点 #5）意味着不删就永远换不掉。
+
+### 4.6 根据默认图生成场景 3D 空间（新增，2026-11-24）
+
+`POST /api/locations/{location_id}/spatial/generate`（`server.py`，逻辑在
+`services/storyboard_spatial/location_world_generate.py`）
+
+剧本工作台场景编辑处一键按**场景默认图**（`reference_image`）生成布景世界，
+不再依赖剧本拆分上提——拆分之前就能有 3D 空间，拆分时按「非空则复用」
+直接使用。
+
+```
+默认图 + 场景名称/描述 ──VL──▶ 世界代码 ──校验──▶ 布景世界
+                                                 │
+           照片机位 default 锚点（VL 推导，失败回退代码里的 setCamera）
+                                                 │
+                     append_anchor_lines（双锚点）+ 入口/锚点审计
+```
+
+**生成逻辑复用效果模式拆分（`storyboard.html`「生成3D空间」）的同一套，
+不另立契约**（用户指令：提取代码要复用拆分生成场景 3D 空间的逻辑）：
+
+| 环节 | 复用的拆分逻辑 | 说明 |
+| --- | --- | --- |
+| 代码要求 | `THREE_SCENE_CODE_REQUIREMENTS`（`llm/script_parser.py`） | 坐标系、照片→世界映射、门洞规则、`makeStage` 语义的单一真源，原样带入用户提示词 |
+| 附图说明 | `scene_ref_image_caption`（`scene_ref_images.py`） | 拆分附图的同一份文案；经 `vl_gateway.call_vl(image_caption=)` 带入，消息形状与 `scene_ref_message_content` 一致 |
+| 回复提取 | `extract_three_scene_code_reply` / `strip_json_code_fence`（`three_code.py`） | `strip_json_code_fence` 由 `parse_script_to_shots` 的内联围栏剥离抽出，两处共用 |
+| 分解 / 锚点 | `split_world_and_camera` / `solve_photo_camera` / `append_anchor_lines` | 与 `decompose_parsed_three_codes`「空则上提」分支同一组函数、同一顺序 |
+| 落库 | `persist_generated_world` | 世界 / 初始副本 / 门位登记；`reference_yaw` 仅空写入 |
+
+本模块只多一层薄包装（`config/location_world_generate_constants.py`）：任务
+形态（不拆分、只生成布景世界）、模型挑选、无效输出重试、落库。
+
+- 权限：仅创建者（`owner_user_id_matches`，与 §4.5 同口径）。
+- 请求体（JSON，均可选）：
+  - `overwrite`：场景**已有世界时必须显式 `true`**，否则返回 409
+    `error_code=world_exists`（用户手编过的世界不被一键静默替换；前端二次
+    确认后才带）；
+  - `model` / `model_id` / `vendor_id`：指定生成模型。未指定时用**世界默认
+    对话模型**（`api.script_writer.get_default_llm_model`），不支持视觉则
+    回退首选 VL（`IMAGE_DESCRIBE_PREFERRED_*`）——只在 `supports_vl` 的模型
+    里选（`pick_vl_model`）。
+- 输入：`location.reference_image`（没有返回 400 `no_reference_image`）+
+  场景名称 + 描述（截断到 800 字符）。取的是**库里已保存**的默认图，不看
+  编辑表单里未保存的改动。
+- 输出格式：要求模型只回一个 JSON 对象 `{"three_scene_code": "..."}`（与拆分
+  「three_scene_code 是 JSON 字符串字段」同口径）；回复不是 JSON 时退回按
+  代码原文处理（`normalize_three_scene_code` 剥 ```js 围栏）。
+- 校验（`build_world_from_generated_code`）：有 `startScene`、`makeStage`
+  体块 ≥2（地面之外还要有墙或陈设）、尺寸/跨度不超真实范围（60 米，拦把
+  厘米当米的数量级错误）。不通过则带上具体原因重试，`MAX_ATTEMPTS=2` 次仍
+  无效返回 502 `invalid_output`；传输失败同样占用尝试次数。
+- 后处理：首行场景名统一成本场景的名字（模型常按照片描述另起名）→
+  `split_world_and_camera` 取布景 → VL 照片机位 default 锚点（失败回退生成
+  代码里的 `setCamera`）→ `append_anchor_lines` 补双锚点 →
+  `audit_world_code` / `audit_anchor_constraints` / `audit_entrance`。
+- 响应：`{code: 0, message, data: <location.to_dict()>, world_updated: true,
+  world_warnings: [...], generated: {model, attempts, camera_source,
+  stage_count}}`。`world_warnings` 含 info（生成摘要、锚点来源）、warning
+  （锚点约束 / 封闭无门）、error。
+- 计费：带用户 `auth_token`（剥 Bearer）与 `model_id` 调用，由 LLM 客户端
+  上报用量（算力计费，与拆分等调用同口径）。
+- 执行模型：**同步请求**（与「对话改机位」同先例），整体超时
+  `LOCATION_WORLD_GEN_TOTAL_TIMEOUT`（420 秒）→ 504 `generate_timeout`；
+  单次生成调用 240 秒、取图 30 秒（`config/constant.py`）。
+- 真机：世界 3「保安更衣室」默认图，`deepseek-v4-flash` 26.5 秒一次成功，
+  13～17 个体块，左右手性与照片一致（更衣柜在 +X 照片左、洗手台在 -X
+  照片右），照片机位锚点由 VL 推导。
+
 ## 5. 前端
 
 ### 5.1 复用与改造（`web/js/storyboard/`）
@@ -335,27 +460,71 @@ DDL 注释建议：
   `world_updated: true`，前端提示「本场景 N 个分镜的 3D 截图已过期，
   建议重新生成」（按需 `refresh:true` 重截，不自动批量重烧算力）。
 
-### 5.2 场景 3D 编辑器入口（新增）
+### 5.2 场景 3D 编辑器入口（新增；2026-11-24 按真机验收重做）
 
-- 位置：剧本工作台 `web/script_writer.html` 场景查看/编辑
-  （`web/js/script_writer.js` 的 `showLocationViewer` :4920 /
-  `showLocationEditor` :5698）加一个「3D 空间」按钮。
-- 复用 `spatial_3d_preview.js` 的渲染 / 机位 gizmo / GLB 人偶
-  （`spatial_mannequin_glb.js`），新增一个 **location 级世界编辑模式**（或从
-  `Spatial3dSession` 抽出可复用的世界编辑会话，避免分镜会话的逐镜耦合）。
-- 可编辑：体块/布景道具的增删移、**双锚点机位**（§2.4：蓝 0° default /
-  红 180° opposite 两个可拖 gizmo，拖拽实时校验边缘带/相互距离约束；
-  不含演员——演员站位在分镜里，§2.1）。入口候选按 §2.5 在缺口处绿色标注，
-  封闭无门时提示补画。
-- 保存：`PUT /api/locations/{location_id}`，body 带 `three_scene_code`
-  （世界代码）；保存时 `three_code.py` 校验世界（`audit_three_scene_code` 的
-  布景构建部分，无 `setCamera` 不报错；残留 `makeActor` 出 warning 提示
-  移入分镜）；锚点缺失时自动补齐——`opposite` 恒可从包围盒推导，
-  `default` 无来源（世界无任何机位）时跳过并出 warning。
-- **世界初始快照**：机位有「返回初始」（`three_scene_code_initial`），
-  世界同理——location 首次写入世界时存一份初始副本（location 加列或
-  prompt 侧车，实施时定），世界编辑器提供「返回初始」；若本期不做，
-  须在文档与 UI 写明「手编后无法一键回退」。
+- 位置：剧本工作台 `web/script_writer.html` 两处入口，都由
+  `web/js/script_writer.js` 的 `setupLocationWorldEntry` 接线：
+  - **「查看场景」弹窗**（`showLocationViewer`）：按钮「查看 3D 空间」，
+    编辑器以**只读**模式打开（可旋转/缩放/平移、看世界代码与诊断；无保存 /
+    删除 / 返回初始）；
+  - **「编辑场景」表单**（`showLocationEditor`）：按钮「编辑 3D 空间」，仅
+    创建者可改（与 `DELETE /spatial` 同口径）；非创建者退化为「查看」。
+    **场景还没有 3D 空间且有默认图时，按钮直接是主样式的「✨ 生成 3D 空间」**
+    ——打开编辑器并带 `autoGenerate`，加载完成后自动按默认图生成（§4.6）；
+    没有默认图时状态行提示「需先上传并保存默认图才能生成」。
+  - 入口旁状态行：`已有 3D 空间（布景 N · 道具 M）` / `暂无 3D 空间` /
+    `暂无 3D 空间（需先上传并保存默认图才能生成）`。
+- 入口上下文解析（`resolveLocationWorldContext`）：已入库列表行自带
+  `db_id` / `user_id` / `three_scene_code` / `reference_image`
+  （`script_writer_library.toViewerData` 透传）直接用；暂存草稿文件数据不带
+  db id，按场景名反查 DB 行（`uk_world_name` 同名唯一）；查不到（未入库）时
+  整行不显示。解析带序号，快速切换场景时旧结果作废。入口渲染拆成「解析」
+  （`setupLocationWorldEntry`）与「按当前世界状态渲染」
+  （`applyLocationWorldEntry`）两步，世界变更后按钮文案一起刷新。
+- **鉴权上下文由入口显式传入**（`opts.authToken` / `opts.userId`，缺 token
+  回退 localStorage）。`script_writer.js` 的 `AUTH_TOKEN` / `USER_ID` 是经典
+  脚本顶层 `const`（词法作用域，**不挂 window**）——编辑器读
+  `window.AUTH_TOKEN` 只会得到 `undefined`，拼出 `Bearer undefined` 被服务端
+  当作无效 token 且跳过 cookie 翻译（2026-11-23 真机复现：`GET /spatial`
+  422、弹窗全黑）。`buildAuthHeaders` 保证没有 token 就不带 Authorization、
+  没有 user_id 就不带 `X-User-Id`。
+- 编辑器（`web/js/storyboard/location_world_editor.js`，样式独立在
+  `web/css/location_world_editor.css`，文案走 `lwe_*` i18n 键）：
+  - 渲染：复用 `spatial_3d_preview.js` 的 `replayWorldCode` 沙箱重放；左键
+    旋转 / 滚轮缩放 / 右键或 Shift 拖拽平移 / 「复位视角」取景到布景包围盒；
+  - 双锚点 gizmo（§2.4）可拖：眼高点位放透明大球做拖拽把手（`dragKind` 与
+    `anchorName` 写在把手自身 userData 上，不依赖 gizmo 子节点顺序），拖拽
+    沿「眼高」水平面改 eye 的 XZ、target 不动，实时写回 `setAnchor` 行。
+    边缘带 / 相互距离等约束**在保存时由后端校验**并以诊断显示（拖拽过程不
+    实时校验）；
+  - 世界代码文本编辑 = 布景增删移，「重放预览」即时出图。空态 / 锚点提示看
+    **代码框当前内容**而非库中状态（空态场景手写布景后预览不盖浮层）；
+  - 「保存世界」`PUT /api/locations/{id}`（§4.2），以服务端规范化后的世界
+    回填（自动补齐双锚点）；世界代码清空后保存 = 删除（二次确认）；
+  - 「返回初始」载入 `three_scene_code_initial`（尚未保存）；已是初始时只
+    提示不重放；
+  - 「删除 3D 空间」`DELETE /api/locations/{id}/spatial`（§4.5，二次确认）；
+  - 「生成 3D 空间 / 按默认图重新生成」`POST /api/locations/{id}/spatial/generate`
+    （§4.6）：工具栏最左侧的主按钮，没有默认图时禁用（悬停提示先上传默认图）。
+    已有世界、或代码框有未保存修改时先走二次确认条；生成中按钮显示「生成中」、
+    其余编辑按钮禁用、画布盖加载浮层（说明通常 30～90 秒）；失败时回到生成前
+    的画面（库没变）。生成中允许关闭弹窗——请求在后台继续，完成后照样落库并
+    通知入口刷新。成功后以服务端落库的世界回填并重放，状态行给出所用模型与
+    体块数；
+  - 暂无 3D 空间的空态：引导「生成 3D 空间」，或重新拆分自动上提 / 手写布景；
+  - 有未保存修改时关闭 / Esc 走二次确认（放弃修改）；比较前换行归一化
+    （§4.2），存量 CRLF 世界不误判；
+  - 诊断：`GET /spatial` 的 `diagnostics` 与保存 / 生成响应的 `world_warnings`
+    显示在画布左下，按严重级别分色——`error` 红、`warning` 黄、`info` 灰
+    （入口候选、锚点来源等说明；此前 info 被降级成 warning 渲染成黄色告警）；
+    操作结果写弹窗内状态行（本页没有 `showToast`，旧实现的提示全部静默落到
+    控制台）；
+  - 渲染器只建一次并复用：每次打开都 `new WebGLRenderer` 会在同一 canvas
+    上累积 WebGL 上下文，反复开关后浏览器会强制回收最旧的上下文。
+- 变更通知：保存 / 删除 / 生成后在 `document` 上派发 `location-world-changed`
+  （`detail.locationId / action / hasWorld / worldCode`），入口按新的世界状态
+  重渲染按钮与状态行。
+- **未做**：§2.5 入口候选的绿色标注——当前只在诊断行文字提示，画布内无标注。
 - `three.js` 仍用本地 r128 UMD（`web/assets/vendor/three.min.js`），
   `loadThree()` 懒加载不变。
 
@@ -395,6 +564,26 @@ DDL 注释建议：
 一条，其余不动）。变化只在
 **落库时做「分解」**，且分解必须排在守卫与审计**之后**：
 
+> **2026-11-21 生成侧世界绑定（scene_3d_world_binding_design.md P0-A）修订**：
+> 「LLM 契约基本不变」仅在**首拆**（world 空）场景下成立。重拆（world 已存在）
+> 时，`script_split_engine._build_segment_context` 新增注入
+> `location_worlds`（该 world 下 three_scene_code 非空的 location 全量，
+> 单个 world_code 超 8192 字符截断告警，`enable_three_scene_code=False` 零开销
+> 跳过），`llm/script_parser.py` 据此追加「场景权威 3D 布景世界」上下文小节：
+> 已列出场景禁止重摆布景（段首镜只写 startScene 行 + makeActor/setCamera）、
+> 坐标必须落在世界地面内、门洞=世界代码相邻墙段地面缺口、setAnchor 禁写、
+> 场景照片降级为材质参考（优先级：世界代码 > 照片）；未列出场景维持原条款。
+> 静态 `THREE_SCENE_CODE_REQUIREMENTS` 文本不改（行为对未注入场景完全一致）。
+> 动机：真机分镜5（scene 796）空景——LLM 拆分全程看不到 world，按照片重新
+> 发明房间，发布「非空则复用」丢弃新布景却保留坐标，世界坐标系脱钩。
+> 分解剥离逻辑对「段首镜无布景可剥」（只有 startScene 行）天然 fail-open 兼容。
+>
+> **2026-11-24 再修订**：世界小节与「上一镜 three_scene_code」只注入一处（three.js
+> 代码条款内，此前 v3 增量空间意图块里还有一份重复）；「段首镜只写 startScene 行」改为
+> 「只有空间序列首镜写 startScene，与上一镜同场景连续的本段第一镜只写增量」——与本文
+> 核心语义（段起点 = location 变更）一致。详见 scene_3d_world_binding_design.md §2.1
+> 的 2026-11-24 修订。
+
 ### 8.1 落库顺序（写死）
 
 ```
@@ -418,6 +607,29 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
       6. 新建 world 时跑 `audit_entrance`（§2.5），封闭无门出
          `entrance_missing` warning（不阻断，用户在场景编辑器补画）。
 ```
+
+> **2026-11-21 发布链追加步骤（scene_3d_world_binding_design.md P1-C/P1-D/
+> P1-E/P2-F）**：分解从 `build_storyboard_scenes_from_parsed_script` 内部
+> 拆出来在 `step_publish` 显式执行（`decompose_parsed_three_codes`），
+> 随后、落库 `build_storyboard_scenes_from_parsed_script(decompose_locations=
+> False)` 之前追加三步，全部作用于**分解后的真实落库链**：
+> ① **发布整链终检**（P1-C）：`_repair_three_scene_framing(final_result,
+> {'three_code_aspect': workflow_ratio 画幅})` 全链重放
+> `repair_code_sequence + repair_framing_sequence`（纯函数、幂等、零 LLM、
+> to_thread）——发布合并裁镜/QC 修正轮/回看补丁等一切写路径在真实落库
+> 链上闭环；含 P0-B「整镜 0 人可见」救援（触顶后放宽后退）。
+> ② **道具 makeProp 回收注入**（P2-F）：`_reinstate_prop_builds_from_
+> checkpoints` 从各段 checkpoint accepted parsed_result 重建
+> `PropBuildRegistry`，对链上「moveProp 引用但无 makeProp 定义」的道具在
+> 首次引用镜注入 makeProp（含 build）；找不到 build 保持现状（占位球）。
+> 修复/注入写回 `final_result_json` 检查点（发布中断重入幂等）。
+> ③ **诊断落库**（P1-D）：分解/一致性诊断写入每镜
+> `prompt_json['location_diagnostics']` 并逐条 logger.info（此前只挂内存
+> shot 字典，落库不含该字段；预览诊断面板读侧既有，落库即自动可达）。
+> P1-E 世界一致性校验（`location_stage_conflict` error / 
+> `location_actor_out_of_bounds` / `location_camera_outside_world` warning，
+> world_bounds 内缩 0.2m / 外扩 0.5m，fail-open 只诊断不改坐标）在分解循环
+> 内对 world 非空场景**每镜**追加，经同一通道落库。
 
 分解**前**的链是现有全部校验器/守卫的输入：物化器
 `audit_three_scene_codes_for_shots` 的 startScene 语义、
@@ -504,12 +716,30 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
 - 前端：同 location 多分镜切换 worldGroup 不重建；场景编辑器保存后分镜 3D
   同步更新、previewCache 失效、过期截图提示；存量数据（完整序列）3D 预览
   不回归。
+- 删除 3D 空间 / 保存语义（2026-11-24）：`tests/api/test_location_spatial_delete.py`
+  （10 例——删除清三字段 / 不碰照片资产 / 幂等 / 非创建者 403 / 不存在 404 /
+  缺 user_id 400 / PUT 空代码同语义 / PUT 非空保持初始副本与门位同版本 /
+  PUT 落库 LF / `unify_code_newlines`）；编辑器纯逻辑
+  `web/tests/location_world_editor.test.js`（29 例，含 `Bearer undefined`
+  回归锚、FastAPI 422 错误体扁平化、换行归一化、世界概览、诊断级别保留 info、
+  生成按钮状态、生成请求与错误码映射）。
+- 根据默认图生成（2026-11-24）：`tests/services/test_location_world_generate.py`
+  （29 例——回复提取与拆分共用 / `strip_json_code_fence` 与 `parse_script_to_shots`
+  原内联逻辑逐分支等价 / 世界构建与无效原因 / 提示词带入拆分条款原文 /
+  附图说明与拆分同一份文案 / 模型提示解析（含未指定 vendor 哨兵）/ 重试一次 /
+  锚点来源两级 / 各失败分支错误码 / 落库字段）；`tests/api/test_location_spatial_generate.py`
+  （10 例——创建者生成并落库 / 请求指定模型跳过世界默认查询 / 已有世界必须
+  显式 `overwrite=true` / 非创建者 403 / 不存在 404 / 缺 user_id 400 / 生成错误
+  码透传且不落库 / 超时 504 / 畸形请求体按空处理）。
 
 ## 11. 已知边界 / 风险
 
 - **链式继承靠段链保留**：`makeActor`/`moveActor`/`moveProp` 全部留在分镜
   （§2.3），world ⊕ 段链合成的结果与旧全链重放等价（§10 对拍测试锚定）；
-  world 只提供布景基座，不承载演员状态。
+  world 只提供布景基座，不承载演员状态。段首 `startScene` 被剥离后，同 location
+  新段再次 `makeActor` 同名角色表示**幂等替换旧实例**，不是新增人物；前端必须同时
+  从 root 移除旧人偶，不能只覆盖注册表（2026-11-24 scene830 双李卫国修复，详见
+  `spatial_3d_preview_design.md` §13.8）。
 - **跨集布景漂移**：同 location 跨集段首镜布景不同时，按决策点 #5 处理——
   先到者为共享世界，后拆方复用并出诊断；真差异由用户在场景编辑器裁决。
   后续如需「每集独立世界」需再引入 (location, 集) 维度——当前先做
@@ -524,7 +754,32 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
   属预期（无回填、不迁移，§6）。用户在场景编辑器改的世界不会反映到旧
   故事板的 3D 预览，重拆后生效。
 - **世界无自动覆盖**：拆分永远「空则上提、非空则复用」（决策点 #5），
-  用户手编过的世界不受任何拆分影响。
+  用户手编过的世界不受任何拆分影响。想换掉上提的世界只能先在场景 3D
+  编辑器「删除 3D 空间」（§4.5）再重拆。
+- **删除 3D 空间后的存量故事板**：引用该场景的分镜 3D 预览立即变成空世界
+  （`location_world_missing`），已落库的 `three_shot_ref_image` 是旧世界像素，
+  重拆前这些分镜的 3D 参考图不可信。对面桶图（`reference_images` 里
+  `source=scene_plate_t2i`）是按旧世界俯视图渲染的，删除不连带清理——新
+  世界布景变化大时需手动删掉该条目才会重新生成。
+- **存量 CRLF 世界**：2026-11-24 之前经编辑器保存的世界在库里是 CRLF
+  （§4.2）。解析不受影响，编辑器比较前归一化；重新保存一次即落成 LF，
+  不做批量迁移。
+- **按默认图生成是单视角估计**（§4.6）：只有一张照片，房间进深、被遮挡的
+  墙面和拍摄者身后的部分靠模型按常识补全，体块尺寸是粗估——产出是白模
+  体块世界，供分镜定位用，不是精确测绘。真机两次生成（同一张照片）进深都
+  估成 9 米（拆分上提的旧世界是 6 米），左右手性两次都正确。尺寸明显不对时
+  在编辑器里改代码或拖锚点。
+- **生成的左右手性依赖提示词契约**：照片左 = +X 的映射写在
+  `THREE_SCENE_CODE_REQUIREMENTS` 与 `scene_ref_image_caption` 里（单一真源，
+  `world_chirality_convention.md`）。改这两处文案时生成与拆分会同时变——
+  这是刻意的，两边不许分叉。
+- **生成必须用支持视觉的模型**：世界默认对话模型不支持视觉时回退首选 VL
+  （`IMAGE_DESCRIBE_PREFERRED_*`），一个可用视觉模型都没有则 400
+  `no_vl_model`。
+- **同步请求的长等待**：§4.6 是一次 HTTP 请求等到生成完成（真机 26.5 秒；
+  重试 + 照片机位推导最坏数分钟，上限 420 秒）。部署必须是 uvicorn 直出或
+  网关读超时足够长；部署在有 60 秒默认读超时的反向代理后面会先于服务端
+  断开（此时服务端仍会完成并落库，刷新页面即可看到）。
 - **双锚点退化**：小房间/异形房间（L 形等）包围盒推导可能放不出满足全部
   约束的 opposite 锚点——放宽到「包围盒内缩 + 距 default 尽量远」，
   violation 只 warning（fail-open，与全案口径一致）；存量 world 无锚点时
@@ -542,10 +797,81 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
 | 1 schema | `alembic/versions/no_168_20261119_add_location_three_scene_code.py`（`three_scene_code` + `three_scene_code_initial` 两列，幂等）；`model/location.py` 四件套同步 |
 | 2 纯函数 | `services/storyboard_spatial/three_code.py`：`split_world_and_camera` / `world_of_sequence` / `compose_chain` / `segment_start_of_chain` / `extract_anchor_cameras` / `derive_opposite_anchor` / `append_anchor_lines` / `audit_anchor_constraints` / `audit_entrance` / `audit_world_code` / `world_bounds`；单测 `tests/services/test_storyboard_spatial_location_world.py`（19 例，含 compose_chain 对拍锚） |
 | 3 读路径 | `_build_location_segment_map` / `_build_spatial_scene_preview`（§4.3 三态载荷）/ `_repair_preview_framing_chain`（按段分组 + world seed）/ `_split_preview_segments`；`desc_side_reconciler` 与 `three_space_review` 加 `seed_chain_codes`（compose_chain 归一化链头）；`scene_context` 走 `_compose_location_chain_for_scene`（段内回溯 + world 链头）；`storyboard_conversion._location_segment_start_ids` + `_repair_scene_three_framing` 段分组 + `_scene_to_shot` 的 seq_start 双口径；`GET /api/locations/{id}/spatial`（server.py） |
-| 4 落库分解 | `api/storyboard.py `decompose_parsed_three_codes``（§8.1 全部 6 步：段首识别/空则上提/非空复用绝不覆盖/双锚点/entrance 审计/three_scene_code_initial）；挂 `build_storyboard_scenes_from_parsed_script(decompose_locations=)`，仅拆分 publish（`script_split_engine`，`_director_stage_enabled(cfg)`）开启；`THREE_SCENE_CODE_REQUIREMENTS` 第 1 条补封闭房间留门洞规则 |
+| 4 落库分解 | `api/storyboard.py `decompose_parsed_three_codes``（§8.1 全部 6 步：段首识别/空则上提/非空复用绝不覆盖/双锚点/entrance 审计/three_scene_code_initial）；双锚点 default 2026-11-20 起由 `photo_camera_solver.solve_photo_camera_sync` 看场景照片推导（失败回退段首镜机位，见 §2.4 口径升级）；挂 `build_storyboard_scenes_from_parsed_script(decompose_locations=)`，仅拆分 publish（`script_split_engine`，`_director_stage_enabled(cfg)`）开启；`THREE_SCENE_CODE_REQUIREMENTS` 第 1 条补封闭房间留门洞规则 |
 | 5 前端 | `spatial_3d_preview.js`：沙箱 `setAnchor`（写 `ctx.anchors` 不碰渲染相机）；`replayToIndex` 合成路径（`world_code` → world ⊕ 段链）；`worldReplayCache` 按 location 缓存布景重放模板 + `cloneWorldForShot` 克隆隔离（`isWorldClone` 标记，dispose 跳过共享 geometry/material）；`makeAnchorGizmo` 蓝/红锚点标记（`isCameraGizmo` 不进 PiP）；`finishReplay` 收尾两路径共用；截图/快照/鸟瞰三条链路统一走 `replayToIndex` 零改动接入 |
 | 6 场景编辑器 | `web/js/storyboard/location_world_editor.js`（新）：世界渲染/双锚点 3D 拖拽（XZ 平面改 eye，拖改实时写回 setAnchor 行）/代码文本编辑（布景增删移）/「返回初始」/保存 PUT（响应 `world_updated` → 失效 previewCache + worldReplayCache + resetTopViewCache + 过期截图提示）；`PUT /api/locations/{id}` 加 `three_scene_code`（校验全 warning + `reference_yaw` 仅空写入）；`script_writer.html` 按钮入口 + `script_writer.js showLocationViewer` 注入 |
-| 7 桶图+鸟瞰 | `scene_plate_angle_service.ensure_scene_plate_phase1`：桶3 触发时机位改用 opposite 锚点（缺失回退现行为），orientation 布景状态取世界代码；`three_topview_capture.js buildOppositeAnchorMarker`（红标只进离屏 scene 不进 root/取景框）；锚点拖改保存后 `resetTopViewCache()` |
+| 7 桶图+鸟瞰 | `scene_plate_angle_service.ensure_scene_plate_phase1`：桶3 触发时机位改用 opposite 锚点（缺失回退现行为），orientation 布景状态取世界代码；`three_topview_capture.js buildAnchorMarkers`（双机位标注：蓝=default / 红=opposite，只进离屏 scene 不进 root/取景框；2026-11-20 双参考增强见 scene_plate_angle_cache.md §0.7）；锚点拖改保存后 `resetTopViewCache()` |
 | 8 文档 | 本文档状态改已实施；`spatial_3d_preview_design.md` 头部交叉引用（空间真源改场景级）；`scene_plate_angle_cache.md` 顶部指针改已生效 |
 
 测试：pytest 新增 30 例（`test_storyboard_spatial_location_world` 19 + `test_decompose_locations` 5 + `test_spatial_preview_compose` 6）全过；vitest 新增 16 例（`spatial_world_compose` 6 + `location_world_editor` 3 + 鸟瞰红标 2 + 既有）；桶图 75 例、three_code 25 例既有零回归。
+
+### 12.2 追加（2026-11-24）：入口真机修复 + 删除 3D 空间
+
+起因：用户在剧本工作台打不开场景 3D 空间（弹窗全黑）。真机复现 `GET /api/locations/10/spatial` 带 `Bearer undefined` 返回 422——上表第 6 步的编辑器只做过注入冒烟（整页未在真机验证），实际有五处缺陷：
+
+| # | 缺陷 | 修法 |
+| --- | --- | --- |
+| 1 | 鉴权头读 `window.AUTH_TOKEN` / `window.USER_ID`（经典脚本顶层 `const` 不挂 window，实为 `undefined`）→ `Bearer undefined` 被当无效 token 且跳过 cookie 翻译 → 422 | 入口显式传 `authToken` / `userId`（§5.2），`buildAuthHeaders` 缺值不带头 |
+| 2 | 提示走 `window.showToast`（本页不存在）→ 所有反馈静默落控制台 | 弹窗内状态行 + 画布诊断浮层 |
+| 3 | 锚点拖拽失效：`anchorName` 写在 gizmo 组上，命中的是子节点 pin → `undefined` 直接 return | 透明大球把手，`dragKind` / `anchorName` 写在把手自身 |
+| 4 | 弹窗 `display:block` + 通用 `.modal-dialog` `max-width:700px` → 贴左上角且被压窄；内联样式 | `.modal.show` 居中 + `.lwe-dialog` 1080px；样式独立 `location_world_editor.css` |
+| 5 | 每次打开 `new WebGLRenderer` 不释放，反复开关累积 WebGL 上下文 | 渲染器只建一次复用 |
+
+同批新增：
+
+- `DELETE /api/locations/{id}/spatial`（§4.5）+ 编辑器「删除 3D 空间」；`PUT`
+  传空代码走同一语义（旧实现残留初始副本与门位登记）。
+- 「编辑场景」表单加入口（之前只有「查看场景」有）；查看=只读、编辑=可改。
+- 空态（暂无 3D 空间）提示；手写布景后重放 / 保存。
+- 未保存修改关闭二次确认。
+- 保存落库换行统一 LF（§4.2）——浏览器 FormData 发文本字段换行即 CRLF，
+  用户保存过一次的世界再打开就会被误判「有未保存修改」。
+- i18n：`label_scene_3d_space` / `hint_scene_3d_space` / `lwe_*` 共 46 键
+  （zh-CN + en `index.json`）。
+
+验证：pytest 新增 10 例 + 空间相关回归；vitest 全量 140 文件 1467 例；
+四个红线 lint 通过。真机（新前端 + 新后端临时实例 + 真实库）走通查看 /
+编辑 / 锚点拖拽 / 未保存保护 / 删除 / 空态手写保存 / 返回初始 / 清空保存；
+并用该功能删除了世界 3「保安更衣室」(location 10) 的 3D 空间。
+
+落地文件：`server.py`（DELETE 路由、PUT 空代码与换行归一化）、
+`services/storyboard_spatial/three_code.py`（`cleared_world_fields` /
+`unify_code_newlines`）、`web/js/storyboard/location_world_editor.js`（重写）、
+`web/css/location_world_editor.css`（新）、`web/script_writer.html`、
+`web/js/script_writer.js`（`setupLocationWorldEntry`）、
+`web/js/script_writer_library.js`（`toViewerData` 透传 `db_id`）、
+`web/i18n/locales/{zh-CN,en}/index.json`。
+
+### 12.3 追加（2026-11-24）：根据默认图生成 3D 空间
+
+用户指令：场景要能**基于已有的默认图生成 3D 空间**，不再依赖剧本拆分时才
+重建；并且「提取代码要复用 `storyboard.html` 生成场景 3D 空间的逻辑」——
+不另写一套提示词和正则提取。
+
+为此先做了三处**抽公共函数的复用改造**（行为不变，既有测试零回归）：
+
+| 抽出的公共函数 | 原位置 | 现在的使用方 |
+| --- | --- | --- |
+| `three_code.strip_json_code_fence` | `parse_script_to_shots` 内联的围栏剥离 | 拆分解析 + `extract_three_scene_code_reply` |
+| `three_code.extract_three_scene_code_reply` | （新） | 按默认图生成：JSON 取字段 / 裸代码走 `normalize_three_scene_code` |
+| `scene_ref_images.scene_ref_image_caption` | `scene_ref_message_content` 内联的附图说明 | 拆分附图 + 按默认图生成（`call_vl(image_caption=)`） |
+| `vl_gateway.call_vl` 的 `image_caption` 参数 | （新，可选） | 消息形状与拆分附图一致；其余调用方不变 |
+| `photo_camera_solver.solve_photo_camera`（异步版） | `solve_photo_camera_sync` 的函数体 | 同步版委托给它；按默认图生成直接 `await` |
+
+新增：`config/location_world_generate_constants.py`（参数 + 薄包装提示词）、
+`config/constant.py`（`LOCATION_WORLD_GEN_*` 超时）、
+`services/storyboard_spatial/location_world_generate.py`、
+`POST /api/locations/{id}/spatial/generate`（§4.6）、入口与编辑器的「生成」
+按钮（§5.2）、i18n 新增 17 键（另有空态说明 1 键文案更新）。
+
+验证：pytest 新增 39 例（服务 29 + 接口 10）；空间相关回归 411 例、
+`tests/llm` 273 例通过（3 例「许可证尚未启动」门控失败，未改动的基线上同样
+失败）；vitest 全量 140 文件 1477 例；四个红线 lint 通过。真机（临时实例 +
+真实库 + 临时场景）接口直调一次成功，界面走通「入口行生成 → 自动生成 →
+重新生成覆盖确认（取消不发请求 / 确认后重新生成）」，两次生成的左右手性均与
+照片一致。
+
+测试集已知顺序串扰（非本次引入，未改动基线上可复现）：
+`tests/services/test_vl_gateway.py` / `test_photo_camera_solver.py` 在主线程跑
+过 `asyncio.run` 后，同批后面的 `tests/llm/test_desc_side_reconciler.py` 8 例会
+报 `There is no current event loop in thread 'MainThread'`；分开运行全绿。

@@ -39,22 +39,30 @@ THIRD_SHOT = (
 
 
 class FakeLocationRow:
-    def __init__(self, three_scene_code=None):
+    def __init__(self, three_scene_code=None, reference_image=None, user_id=None):
         self.three_scene_code = three_scene_code
+        self.reference_image = reference_image
+        self.user_id = user_id
 
 
 @pytest.fixture()
 def fake_locations(monkeypatch):
-    """内存 location 存储：{'three_scene_code': str, 'updates': [...]}"""
+    """内存 location 存储：{'three_scene_code': str, 'reference_image': str, ...}"""
     store = {}
 
     def get_by_id(location_id):
         record = store.get(int(location_id))
-        return FakeLocationRow(record["three_scene_code"]) if record else FakeLocationRow(None)
+        if record:
+            return FakeLocationRow(
+                record.get("three_scene_code"),
+                reference_image=record.get("reference_image"),
+                user_id=record.get("user_id"),
+            )
+        return FakeLocationRow(None)
 
     def update(location_id, **kwargs):
-        record = store.setdefault(int(location_id), {"three_scene_code": None, "updates": []})
-        record["updates"].append(dict(kwargs))
+        record = store.setdefault(int(location_id), {"three_scene_code": None})
+        record.setdefault("updates", []).append(dict(kwargs))
         for key, value in kwargs.items():
             record[key] = value
         return 1
@@ -148,6 +156,60 @@ def test_decompose_location_change_starts_new_segment(fake_locations):
     assert "makeActor('李卫国'" in shots[2]["three_scene_code"]
 
 
+PHOTO_CAMERA = {
+    "eye": {"x": 0.0, "y": 1.6, "z": -2.5},
+    "target": {"x": 0.0, "y": 1.2, "z": 2.8},
+}
+
+
+def test_decompose_default_anchor_from_photo_camera(fake_locations, monkeypatch):
+    # 2026-11-20 口径升级：VL 看照片推导 default（0°）锚点成功 → 世界用照片
+    # 机位（不再用首镜叙事机位 eye=(0,1.6,4)），诊断报 location_anchor_from_photo
+    import services.storyboard_spatial.photo_camera_solver as solver
+
+    fake_locations[11] = {"reference_image": "/upload/location/pic/room.png", "user_id": 1}
+    captured = {}
+
+    def fake_solve(image_url, world_code, **kwargs):
+        captured["image_url"] = image_url
+        captured["world_head"] = str(world_code)[:60]
+        captured["user_id"] = kwargs.get("user_id")
+        return dict(PHOTO_CAMERA)
+
+    monkeypatch.setattr(solver, "solve_photo_camera_sync", fake_solve)
+    parsed = _parsed([
+        {"shot_id": "s001", "db_location_id": 11, "three_scene_code": FIRST_SHOT},
+    ])
+    decompose_parsed_three_codes(parsed)
+    world = fake_locations[11]["three_scene_code"]
+    # 照片机位入 setAnchor（format_set_anchor_line 三位小数），opposite 仍自动推导
+    assert "setAnchor('default', 0.000, 1.600, -2.500, 0.000, 1.200, 2.800" in world
+    assert "setAnchor('opposite'" in world
+    # VL 收到的是场景照片地址 + 剥离布景后的世界代码 + location 归属用户
+    assert captured["image_url"] == "/upload/location/pic/room.png"
+    assert "startScene" in captured["world_head"]
+    assert captured["user_id"] == 1
+    diag_codes = [d["code"] for d in parsed["shot_groups"][0]["shots"][0]["location_diagnostics"]]
+    assert "location_anchor_from_photo" in diag_codes
+
+
+def test_decompose_photo_camera_failure_falls_back_to_first_shot(fake_locations, monkeypatch):
+    # VL 失败（无照片/模型挂/返回非法）→ fail-open 回退段首镜 setCamera（旧口径）
+    import services.storyboard_spatial.photo_camera_solver as solver
+
+    fake_locations[11] = {"reference_image": "/upload/location/pic/room.png"}
+    monkeypatch.setattr(solver, "solve_photo_camera_sync", lambda *a, **k: None)
+    parsed = _parsed([
+        {"shot_id": "s001", "db_location_id": 11, "three_scene_code": FIRST_SHOT},
+    ])
+    decompose_parsed_three_codes(parsed)
+    world = fake_locations[11]["three_scene_code"]
+    # default = 首镜 setCamera eye=(0,1.6,4) → target=(0,1,0)，fov 45
+    assert "setAnchor('default', 0.000, 1.600, 4.000, 0.000, 1.000, 0.000, 45.0)" in world
+    diag_codes = [d["code"] for d in parsed["shot_groups"][0]["shots"][0]["location_diagnostics"]]
+    assert "location_anchor_fallback_first_shot" in diag_codes
+
+
 def test_build_scenes_with_decompose_writes_prompt_payload(fake_locations):
     parsed = {
         "shot_groups": [{
@@ -186,3 +248,134 @@ def test_build_scenes_with_decompose_writes_prompt_payload(fake_locations):
     scenes2 = build_storyboard_scenes_from_parsed_script(parsed2, style="")
     assert scenes2[0]["prompt"]["three_scene_code"] == FIRST_SHOT
     assert len(fake_locations[11].get("updates", [])) == updates_before
+
+
+# ---- P1-E 世界一致性校验 + P0-A 分解兼容 + P1-D 诊断落库
+# （scene_3d_world_binding_design.md §2.4/§2.5）----
+
+EXISTING_WORLD = (
+    "startScene('更衣室');\n"
+    "makeStage('地板', 6, 4, 0, 0, {h: 0.1});\n"
+    "makeStage('后墙', 6, 0.2, 0, -2, {h: 2.8});"
+)
+
+
+def test_decompose_stage_conflict_when_world_exists(fake_locations):
+    """world 已存在而段首镜仍写 makeStage（LLM 违约重摆布景）→ 剥离照旧 +
+    error 诊断 location_stage_conflict；无 makeStage 的段首镜（P0-A 新契约
+    「只有 startScene 行」）不触发（无布景可剥天然兼容）。"""
+    fake_locations[11] = {"three_scene_code": EXISTING_WORLD}
+    parsed = _parsed([
+        # 违约：段首镜重摆布景
+        {
+            "shot_id": "s001", "db_location_id": 11,
+            "three_scene_code": (
+                "startScene('更衣室');\n"
+                "makeStage('地板', 6, 4, 0, 0, {h: 0.1});\n"
+                "makeActor('李卫国', -1, 1, {facing: 0});\n"
+                "setCamera(0, 1.6, 4, 0, 1, 0, 45);"
+            ),
+        },
+    ])
+    decompose_parsed_three_codes(parsed)
+    shots = parsed["shot_groups"][0]["shots"]
+    # 剥离照旧（复用共享世界，不覆盖）
+    assert "startScene" not in shots[0]["three_scene_code"]
+    assert "makeStage" not in shots[0]["three_scene_code"]
+    diag_codes = [d["code"] for d in shots[0].get("location_diagnostics") or []]
+    assert "location_stage_conflict" in diag_codes
+    conflict = next(d for d in shots[0]["location_diagnostics"]
+                    if d["code"] == "location_stage_conflict")
+    assert conflict["severity"] == "error"
+    assert "location_world_reused" in diag_codes
+
+    # P0-A 新契约：段首镜只有 startScene 行（无布景可剥）——不复用诊断里
+    # 的违约 error，剥离后段内增量 + setCamera 照常
+    parsed2 = _parsed([
+        {
+            "shot_id": "s001", "db_location_id": 11,
+            "three_scene_code": (
+                "startScene('更衣室');\n"
+                "makeActor('李卫国', -1, 1, {facing: 0});\n"
+                "setCamera(0, 1.6, 1.5, 0, 1, 0, 45);"
+            ),
+        },
+    ])
+    decompose_parsed_three_codes(parsed2)
+    shots2 = parsed2["shot_groups"][0]["shots"]
+    assert "startScene" not in shots2[0]["three_scene_code"]
+    assert "makeActor" in shots2[0]["three_scene_code"]
+    diag2 = [d["code"] for d in shots2[0].get("location_diagnostics") or []]
+    assert "location_stage_conflict" not in diag2
+
+
+def test_decompose_world_binding_geometry_diagnostics(fake_locations):
+    """world 非空场景每镜追加一致性校验：站位越界（world_bounds 内缩 0.2m）
+    warning、穿墙机位（地面 bounds 外扩 0.5m）warning——段内增量镜同样
+    被校验（真机分镜5：eye z=3.76 在墙 z=3.0 外 0.76m）。"""
+    fake_locations[11] = {"three_scene_code": EXISTING_WORLD}
+    parsed = _parsed([
+        {
+            "shot_id": "s001", "db_location_id": 11,
+            "three_scene_code": (
+                "startScene('更衣室');\n"
+                "makeActor('李卫国', -1, 1, {facing: 0});\n"
+                "setCamera(0, 1.6, 1.5, 0, 1, 0, 45);"
+            ),
+        },
+        # 段内增量镜：站位站到屋外 + 机位穿墙
+        {
+            "shot_id": "s002", "db_location_id": 11,
+            "three_scene_code": (
+                "moveActor('李卫国', 10, 5, {facing: 90});\n"
+                "setCamera(0, 1.6, 3.76, 0, 1, 0, 45);"
+            ),
+        },
+    ])
+    decompose_parsed_three_codes(parsed)
+    shots = parsed["shot_groups"][0]["shots"]
+    diag1 = [d["code"] for d in shots[0].get("location_diagnostics") or []]
+    assert "location_actor_out_of_bounds" not in diag1
+    assert "location_camera_outside_world" not in diag1
+    diag2 = [d["code"] for d in shots[1].get("location_diagnostics") or []]
+    assert "location_actor_out_of_bounds" in diag2
+    assert "location_camera_outside_world" in diag2
+    oob = next(d for d in shots[1]["location_diagnostics"]
+               if d["code"] == "location_actor_out_of_bounds")
+    assert oob["severity"] == "warning"
+    assert "李卫国" in oob["message"]
+    cam_oob = next(d for d in shots[1]["location_diagnostics"]
+                   if d["code"] == "location_camera_outside_world")
+    assert "3.76" in cam_oob["message"]
+
+
+def test_build_scenes_prompt_json_carries_location_diagnostics(fake_locations):
+    """P1-D：分解诊断写入 prompt_json['location_diagnostics']——此前只挂
+    内存 shot 字典，落库不含该字段、日志不打（scene 792 实测无此键）；
+    预览诊断面板读侧既有，落库即自动可达。"""
+    fake_locations[11] = {"three_scene_code": EXISTING_WORLD}
+    parsed = {
+        "shot_groups": [{
+            "group_id": "grp_001",
+            "group_name": "开场",
+            "shots": [
+                {
+                    "shot_id": "s001", "shot_number": 1, "duration": 5.0,
+                    "characters_present": [],
+                    "db_location_id": 11,
+                    "three_scene_code": (
+                        "startScene('更衣室');\n"
+                        "makeActor('李卫国', -1, 1, {facing: 0});\n"
+                        "setCamera(0, 1.6, 1.5, 0, 1, 0, 45);"
+                    ),
+                },
+            ],
+        }],
+    }
+    scenes = build_storyboard_scenes_from_parsed_script(
+        parsed, style="", decompose_locations=True)
+    prompt0 = scenes[0]["prompt"]
+    diag = prompt0.get("location_diagnostics")
+    assert diag, "prompt_json 必须携带 location_diagnostics"
+    codes = [d["code"] for d in diag]
+    assert "location_world_reused" in codes
