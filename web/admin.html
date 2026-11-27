@@ -4127,10 +4127,23 @@
                     <div v-if="userModuleGenerationModal.error" class="um-alert um-alert-error">{{ userModuleGenerationModal.error }}</div>
                 </div>
                 <div class="modal-footer">
-                    <button class="modal-btn cancel" @click="closeUserModuleGenerationModal">{{ t('close_btn') }}</button>
+                    <button class="modal-btn danger" @click="deleteUserModuleGeneration" :disabled="!canDeleteUserModuleGeneration || userModuleGenerationModal.actionLoading">{{ t('um_generation_delete') }}</button>
                     <button class="modal-btn confirm" @click="approveUserModuleGeneration" :disabled="!canApproveUserModuleGeneration || userModuleGenerationModal.actionLoading">
                         {{ userModuleGenerationModal.actionLoading ? t('um_processing') : t('um_approve_publish') }}
                     </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 危险操作二次确认弹窗：居中醒目，覆盖在其他弹窗之上。 -->
+        <div class="modal-overlay um-confirm-overlay" v-if="userModuleConfirmDialog.show" @click.self="resolveUserModuleConfirm(false)">
+            <div class="modal um-confirm-dialog" role="alertdialog" aria-modal="true">
+                <div class="um-confirm-icon" v-if="userModuleConfirmDialog.danger">!</div>
+                <h3 class="um-confirm-title">{{ userModuleConfirmDialog.title }}</h3>
+                <p class="um-confirm-message">{{ userModuleConfirmDialog.message }}</p>
+                <div class="um-confirm-actions">
+                    <button class="modal-btn cancel" @click="resolveUserModuleConfirm(false)">{{ t('cancel_btn') }}</button>
+                    <button class="modal-btn danger" @click="resolveUserModuleConfirm(true)">{{ userModuleConfirmDialog.confirmText || t('confirm_btn') }}</button>
                 </div>
             </div>
         </div>

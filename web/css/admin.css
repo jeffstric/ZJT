@@ -1444,6 +1444,62 @@ body {
     background: var(--admin-primary-hover);
 }
 
+.modal-btn.danger {
+    background: var(--admin-danger);
+    border: 1px solid var(--admin-danger);
+    color: #fff;
+}
+
+.modal-btn.danger:hover {
+    background: #b91c1c;
+    border-color: #b91c1c;
+}
+
+/* 二次确认弹窗：层级高于普通弹窗（1000），居中醒目展示 */
+.um-confirm-overlay {
+    z-index: 1200;
+}
+
+.um-confirm-dialog {
+    max-width: 420px;
+    padding: 28px 24px 20px;
+    text-align: center;
+}
+
+.um-confirm-icon {
+    width: 48px;
+    height: 48px;
+    margin: 0 auto;
+    border-radius: 50%;
+    background: #fee2e2;
+    color: var(--admin-danger);
+    font-size: 28px;
+    font-weight: 700;
+    line-height: 48px;
+}
+
+.um-confirm-title {
+    margin: 14px 0 8px;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--admin-text);
+}
+
+.um-confirm-message {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.7;
+    color: var(--admin-text-muted);
+    word-break: break-word;
+}
+
+.um-confirm-actions {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+    margin-top: 22px;
+}
+
 .modal-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;

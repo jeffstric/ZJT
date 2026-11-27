@@ -767,6 +767,38 @@ async def approve_generation(
         return _failure(exc)
 
 
+@router.delete("/generations/{generation_id}")
+async def delete_generation(
+    generation_id: str,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    """物理删除未发布的接口模块草稿（staging 目录），不可恢复。
+
+    仅允许删除 draft / validation_failed / validated / runtime_validation_failed
+    状态；审批中或已批准的 generation 返回 400，AI 安全审核进行中返回 409。
+    """
+    admin, error = await _require_admin_user(authorization)
+    if error:
+        return error
+    try:
+        await generation_service.assert_owner(generation_id, str(admin.id))
+        result = await generation_service.delete(generation_id)
+        return {"success": True, "data": result}
+    except UserModuleReviewBusyError as exc:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "success": False,
+                "error_code": "review_in_progress",
+                "error": str(exc),
+            },
+        )
+    except (FileNotFoundError, PermissionError) as exc:
+        return _failure(exc, 404)
+    except Exception as exc:
+        return _failure(exc)
+
+
 @router.get("/{module_id}/releases")
 async def list_module_releases(
     module_id: str,
