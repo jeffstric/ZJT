@@ -8,6 +8,8 @@
 
 > **功能开关**（system_config，admin「资产管理」配置，默认关闭）：`asset_library.enabled` 总开关（关闭时所有用户侧接口 403）、`asset_library.allow_all_users` 全员可用（关闭时按 `asset_library_quota.enabled` 逐用户放行，用户管理「资产库容量」弹窗内开关）、`asset_library.total_quota_gb` 全站总磁盘上限（0=不限，超限新资产拒绝加入；入库时 SUM(file_size) 校验，软限制）。前端 `window.AssetLibrary` 的 promptAdd/openModal 经 `GET /api/asset-library/status` 前置拦截（**30s TTL 缓存探测**，过期后下次访问重新探测——管理员开启功能后页面无需刷新即可恢复）。
 >
+> **总磁盘上限管理交互（admin「资产管理」页，单位换算）**：管理界面以 **MB** 为单位——滑块（range 10~1024）+ number 输入框联动，范围 **10MB~1GB**，「不限制（0）」勾选框对应存量 0=不限语义（滑块无法表达 0，防止存量 0 打开页面被静默改为 10MB）。接口/存储口径仍是 `total_quota_gb`（GB float）：前端读入 ×1024、保存 ÷1024 换算；服务端回读精度 4 位小数（~0.1MB，2 位在 MB 级配置下回读误差可达 ±2MB）。
+>
 > **入库按钮置灰**：功能关闭或用户无权限时，资产库公共模块为各页入库按钮设置置灰样式、`aria-disabled` 和对应的悬停原因。按钮仍可点击，`ensureEnabled` 会给出提示并拦截入库。探测成功后广播 `al-status-change`，同步已渲染按钮和营销智能体的 Vue 状态。
 
 - **入库**：各页面生成图片卡片上的「入库」按钮 → 弹窗设置名称/分组/权限 → 服务端把源文件**复制/下载到本地永久目录**（`upload/asset_library/<user_id>/`），资产文件不受媒体缓存清理策略影响（`utils/media_cache.py` 不扫描该目录）；删除限属主/管理员。测试不得直写该目录（单测经 fixture 重定向到临时目录；历史上 `_cleanup_asset_dir` glob 清理曾误删生产资产文件）。
