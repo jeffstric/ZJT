@@ -4281,7 +4281,9 @@
             // 继续按钮
             async function sendContinue() {
                 showContinue.value = false;
-                await sendMessageToApi(window.t('continue'));
+                // ⚠️ 括号内文字与后端 config/constant.py 的 AUTO_CONTINUE_DIRECTIVE 必须逐字一致，
+                //    PM 靠它识别本轮是自动触发（不是用户指令）。入库后用户气泡会显示这段文字，产品已确认接受。
+                await sendMessageToApi(window.t('continue') + '（本轮由“继续”按钮自动触发，不是用户指令：不要据此发起新的生成任务；上一轮未完成的，先用 ask_user 让用户确认下一步）');
             }
 
             // 调用 API 发送消息

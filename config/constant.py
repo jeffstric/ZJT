@@ -701,6 +701,29 @@ VIDEO_GENERATION_EXPERT_SKILLS = (
     "digital-human-creator",
 )
 
+# ============ 营销智能体「继续」按钮：自动触发轮次 ============
+# 「继续」按钮不是用户指令。前端 sendContinue 把这段文字原样拼在按钮文案后，
+# 作为一条消息发送（入库即「继续（…）」）；PM 以它出现在 task.user_message 中
+# 为准识别本轮为自动触发：用户在本轮通过 ask_user 明确回答前，不执行
+# call_agent 与任何计费生成工具（见 pm_agent._block_auto_triggered_generation）。
+# ⚠️ web/js/marketing_agent.js 里有一份逐字相同的副本，两边必须同步修改，
+#    由 tests/script_writer_core/test_pm_auto_continue_guard.py 校验一致。
+AUTO_CONTINUE_DIRECTIVE = (
+    "（本轮由“继续”按钮自动触发，不是用户指令："
+    "不要据此发起新的生成任务；上一轮未完成的，先用 ask_user 让用户确认下一步）"
+)
+
+# 失败通知文案分流：UnifiedTaskConfig.category → 媒体类型
+# （enterprise/services/agent_failure_notifier.py）。未登记的分类走中性文案「生成任务」。
+TASK_FAILURE_NOTIFY_MEDIA_KIND_BY_CATEGORY = {
+    TaskCategory.TEXT_TO_IMAGE: "image",
+    TaskCategory.IMAGE_EDIT: "image",
+    TaskCategory.VISUAL_ENHANCE: "image",
+    TaskCategory.TEXT_TO_VIDEO: "video",
+    TaskCategory.IMAGE_TO_VIDEO: "video",
+    TaskCategory.VIDEO_EDIT: "video",
+}
+
 
 class MediaGenerationSurface:
     """媒体生成模型偏好的调用入口。"""
