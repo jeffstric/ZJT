@@ -1672,6 +1672,7 @@ class DriverImplementation:
     SEEDANCE_2_0_TOPENROUTER_V1 = 'seedance_2_0_topenrouter_v1'
     SEEDANCE_2_0_MINI_TOPENROUTER_V1 = 'seedance_2_0_mini_topenrouter_v1'
     SEEDANCE_2_5_TOPENROUTER_V1 = 'seedance_2_5_topenrouter_v1'
+    SEEDANCE_2_5_FLASH_TOPENROUTER_V1 = 'seedance_2_5_flash_topenrouter_v1'
 
     # Seedance 2.5 Flash（2026-11-12 发布，火山引擎国内站；480P/720P 不支持 1080P，
     # 单段最长 30s，单次最多 10 个参考；文生/图生视频 46 元/百万 tokens）
@@ -1844,6 +1845,8 @@ class DriverImplementationId:
     # Seedance 2.5 Flash（2026-11-12 发布，火山引擎国内站）
     # 112 已由先合入的 GPT Image 2.6 Sunburst 占用，顺延到当前最大 ID 之后
     SEEDANCE_2_5_FLASH_VOLCENGINE_V1 = 126
+    # Seedance 2.5 Flash TopenRouter 网关（与火山国内版共用 Task 58，实现方不同）
+    SEEDANCE_2_5_FLASH_TOPENROUTER_V1 = 127
     SEEDANCE_2_5_HUIMENGI_V1 = 69
 
     # Grok huimengi 网关
@@ -2004,6 +2007,7 @@ IMPLEMENTATION_TO_ID = {
     'seedance_2_0_topenrouter_v1': DriverImplementationId.SEEDANCE_2_0_TOPENROUTER_V1,
     'seedance_2_0_mini_topenrouter_v1': DriverImplementationId.SEEDANCE_2_0_MINI_TOPENROUTER_V1,
     'seedance_2_5_topenrouter_v1': DriverImplementationId.SEEDANCE_2_5_TOPENROUTER_V1,
+    'seedance_2_5_flash_topenrouter_v1': DriverImplementationId.SEEDANCE_2_5_FLASH_TOPENROUTER_V1,
     'seedance_2_5_flash_volcengine_v1': DriverImplementationId.SEEDANCE_2_5_FLASH_VOLCENGINE_V1,
     'minimax_h3_runninghub_v1': DriverImplementationId.MINIMAX_H3_RUNNINGHUB_V1,
     'minimax_h3_turbo_runninghub_v1': DriverImplementationId.MINIMAX_H3_TURBO_RUNNINGHUB_V1,
@@ -3618,7 +3622,8 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         driver_name=DriverKey.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO,
         implementation=DriverImplementation.SEEDANCE_2_5_FLASH_VOLCENGINE_V1,
         implementations=[
-            DriverImplementation.SEEDANCE_2_5_FLASH_VOLCENGINE_V1,  # 暂仅国内站
+            DriverImplementation.SEEDANCE_2_5_FLASH_VOLCENGINE_V1,   # 火山引擎国内版
+            DriverImplementation.SEEDANCE_2_5_FLASH_TOPENROUTER_V1,  # TopenRouter 网关
         ],
         supported_ratios=['9:16', '16:9'],
         # 输出视频时长 [4,30]s 或 -1（与 2.5 一致；官方从未放开 2~4s 输出，
@@ -5437,6 +5442,21 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         sort_order=11080.0,
         required_config_keys=['topenrouter.api_key'],
         supported_video_resolutions=SEEDANCE_2_5_VIDEO_RESOLUTIONS,
+        default_video_resolution=VideoResolution.P720
+    ),
+    ImplementationConfig(
+        name='seedance_2_5_flash_topenrouter_v1',
+        display_name='TopenRouter',
+        driver_class='Seedance25FlashTopenrouterV1Driver',
+        # 算力口径与任务级 computing_power / 火山国内版实现方一致：
+        # 720P 基价 0.99 元/秒 ÷ 0.04 = 24.75 算力/秒（ceil），480P 由任务级
+        # SEEDANCE_480P_PRICE_MULTIPLIER 倍率折算；仅 480P/720P（不支持 1080P）
+        default_computing_power={4: 99, 5: 124, 6: 149, 7: 174, 8: 198, 9: 223, 10: 248, 11: 273, 12: 297, 13: 322, 14: 347, 15: 372, 16: 396, 17: 421, 18: 446, 19: 471, 20: 495, 21: 520, 22: 545, 23: 570, 24: 594, 25: 619, 26: 644, 27: 669, 28: 693, 29: 718, 30: 743},
+        enabled=True,
+        description='TopenRouter Seedance 2.5 Flash 图生视频接口（火山方舟同构协议，仅 480P/720P）',
+        sort_order=11090.0,
+        required_config_keys=['topenrouter.api_key'],
+        supported_video_resolutions=SEEDANCE_FAST_MINI_VIDEO_RESOLUTIONS,  # Flash 不支持 1080P
         default_video_resolution=VideoResolution.P720
     ),
     ImplementationConfig(

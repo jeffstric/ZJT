@@ -424,6 +424,106 @@ class TestSubclassInstantiation(unittest.TestCase):
             self.assertEqual(d25._model, 'doubao-seedance-2-5-260628')
 
 
+class TestSeedance25FlashTopenrouterDriver(unittest.TestCase):
+    """Seedance 2.5 Flash TopenRouter 驱动：初始化、注册表挂载、可选参数透传"""
+
+    def _create_flash_driver(self):
+        from task.visual_drivers.seedance_topenrouter_v1_driver import (
+            Seedance25FlashTopenrouterV1Driver,
+        )
+        with patch('task.visual_drivers.seedance_topenrouter_v1_driver.get_dynamic_config_value') as mock_config, \
+             patch('task.visual_drivers.seedance_topenrouter_v1_driver.get_config', return_value={}):
+            mock_config.side_effect = lambda *keys, default=None: {
+                ('topenrouter', 'api_key'): 'k',
+                ('topenrouter', 'base_url'): '',
+                ('topenrouter', 'model_aliases'): {},
+                ('timeout', 'request_timeout'): 30,
+                ('server', 'is_local'): False,
+                ('test_mode', 'enabled'): False,
+                ('test_mode', 'mock_videos'): {},
+            }.get(keys, default)
+            return Seedance25FlashTopenrouterV1Driver()
+
+    def test_init_constants(self):
+        """模型名 / 任务类型 / 实现方名应为 Flash 专属值"""
+        from config.unified_config import TaskTypeId, DriverImplementation
+        driver = self._create_flash_driver()
+        self.assertEqual(driver._model, 'doubao-seedance-2-5-flash-261115')
+        self.assertEqual(driver.driver_type, TaskTypeId.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO)
+        self.assertEqual(driver.driver_name, DriverImplementation.SEEDANCE_2_5_FLASH_TOPENROUTER_V1)
+
+    def test_inherits_25_audio_budget(self):
+        """参考音频预算沿用 2.5 口径：总时长 30s / 10 段"""
+        driver = self._create_flash_driver()
+        self.assertEqual(driver.R2V_AUDIO_MAX_TOTAL_SECONDS, 30.0)
+        self.assertEqual(driver.R2V_AUDIO_MAX_COUNT, 10)
+
+    def test_factory_registration(self):
+        """实现方管理（实现方注册表）可见：registry / ID 映射 / Task 58 实现方列表"""
+        from config.unified_config import (
+            UnifiedConfigRegistry, IMPLEMENTATION_TO_ID, IMPLEMENTATION_FROM_ID,
+            TaskTypeId, DriverImplementationId,
+        )
+        impl = UnifiedConfigRegistry.get_implementation('seedance_2_5_flash_topenrouter_v1')
+        self.assertIsNotNone(impl)
+        self.assertEqual(impl.driver_class, 'Seedance25FlashTopenrouterV1Driver')
+        self.assertEqual(impl.required_config_keys, ['topenrouter.api_key'])
+        # 分辨率档位仅 480P/720P（Flash 不支持 1080P）
+        self.assertEqual(
+            [r['value'] for r in impl.supported_video_resolutions],
+            ['480P', '720P'],
+        )
+        # ID 127 正反向映射
+        self.assertEqual(
+            IMPLEMENTATION_TO_ID['seedance_2_5_flash_topenrouter_v1'],
+            DriverImplementationId.SEEDANCE_2_5_FLASH_TOPENROUTER_V1,
+        )
+        self.assertEqual(
+            IMPLEMENTATION_FROM_ID[DriverImplementationId.SEEDANCE_2_5_FLASH_TOPENROUTER_V1],
+            'seedance_2_5_flash_topenrouter_v1',
+        )
+        # Task 58 实现方列表含 TopenRouter（供应商轮换可命中）
+        task_config = UnifiedConfigRegistry.get_by_id(TaskTypeId.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO)
+        self.assertIn('seedance_2_5_flash_topenrouter_v1', task_config.implementations)
+
+    @patch('task.visual_drivers.seedance_volcengine_v1_driver.compress_and_upload_image_sync')
+    def test_build_create_request_uses_flash_model(self, mock_compress):
+        """图生视频 payload 的 model 字段为 flash 原名（网关无需别名映射），
+        且创建任务 URL 走平台接口文档明确的 ark 原生路径（/v1/video/tasks
+        渠道组未接入 Flash，实测 400 model_not_found）"""
+        mock_compress.return_value = (True, 'https://cdn.example.com/first.png', None)
+        driver = self._create_flash_driver()
+        ai_tool = _make_ai_tool(extra_config={'image_mode': 'first_last_frame'})
+        result = driver.build_create_request(ai_tool)
+        self.assertEqual(result['json']['model'], 'doubao-seedance-2-5-flash-261115')
+        self.assertTrue(result['url'].endswith('/api/v3/contents/generations/tasks'))
+        self.assertNotIn('/v1/video/tasks', result['url'])
+        self.assertEqual(result['timeout'], TOPENROUTER_SUBMIT_TIMEOUT_SECONDS)
+
+    def test_flash_uses_native_ark_task_paths(self):
+        """Flash 任务创建/查询路径均为 /api/v3/contents/generations/tasks
+        （平台接口文档 1 节；2.0/2.5 仍走 /v1/video/tasks，不受影响）"""
+        driver = self._create_flash_driver()
+        self.assertEqual(driver._create_task_path, '/api/v3/contents/generations/tasks')
+        self.assertEqual(driver._query_task_path, '/api/v3/contents/generations/tasks')
+        from task.visual_drivers.seedance_topenrouter_v1_driver import Seedance25TopenrouterV1Driver
+        self.assertEqual(Seedance25TopenrouterV1Driver._create_task_path, '/v1/video/tasks')
+
+    def test_optional_generation_params_pass_through(self):
+        """第二基座引入 2.5 可选参数钩子：output_format / bitrate_mode / web_search
+        经 extra_config 透传（接口文档 3.1 节）"""
+        driver = self._create_flash_driver()
+        ai_tool = _make_ai_tool(image_path=None, extra_config={
+            'output_format': 'mov',
+            'bitrate_mode': 'high',
+            'web_search': True,
+        })
+        payload = driver.build_create_request(ai_tool)['json']
+        self.assertEqual(payload['output_format'], 'mov')
+        self.assertEqual(payload['bitrate_mode'], 'high')
+        self.assertEqual(payload['tools'], [{'type': 'web_search'}])
+
+
 class TestSubmitTimeoutInjection(unittest.TestCase):
     """创建任务接口单独超时（2026-11-12 dev3：全局 10s 导致提交反复 Read timed out，
     上游网关同步预审实测 9~10s+，仅放宽提交这一处，轮询 GET 仍走全局超时）"""
