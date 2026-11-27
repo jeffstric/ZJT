@@ -282,3 +282,280 @@ def test_parse_camera_untouched_by_collision_rewrite():
     new_code, _, fixes = repair_collision_step(code, actor_state, {}, "1", set())
     assert fixes
     assert parse_three_code(new_code)["camera"] == parse_three_code(code)["camera"]
+
+
+# ---- 体块（makeStage）碰撞：站立角色不穿家具（2026-11-21） ----
+# 坏例数据取自故事板16真机案例（scene 800 分镜1 李卫国站立进长凳，
+# 站位中心 (0.4, -0.5) 落在长凳盒 x∈[-0.1,0.7]、z∈[-0.9,1.7] 内）；
+# 分镜2/3 同一条长凳坐姿（pose 0.55）是合法语义，为活体回归夹具。
+from services.storyboard_spatial.three_code import parse_stage_blocks
+from services.storyboard_spatial.three_collision import (
+    ACTOR_HALF_WIDTH,
+    DIAG_ACTOR_IN_STAGE,
+    DIAG_UNRESOLVED,
+    find_stage_block_collisions,
+    plan_stage_block_escapes,
+)
+
+# 本案布景：地板(4.2×6 全屋 h0.06) + 长凳 + 顶灯 + 门楣（y 区间豁免夹具）
+_WORLD_BENCH = (
+    "startScene('保安更衣室');\n"
+    "makeStage('地板', 4.2, 6, 0, 0, {h: 0.06});\n"
+    "makeStage('长凳', 0.6, 2.6, 0.4, 0.4, {h: 0.45});\n"
+    "makeStage('顶灯', 0.5, 0.5, 0, 0, {y: 2.78, h: 0.2});\n"
+    "makeStage('门楣', 1.0, 0.3, 2.0, -2.9, {y: 2.5, h: 0.3});\n"
+)
+_BENCH_BLOCKS = parse_stage_blocks(_WORLD_BENCH)
+_BENCH = next(b for b in _BENCH_BLOCKS if b["name"] == "长凳")
+
+
+def _in_box(x, z, block):
+    """站位中心点是否落在体块 XZ 盒内（与守卫判定同口径：严格不等）。"""
+    return (block["min_x"] < x < block["max_x"]
+            and block["min_z"] < z < block["max_z"])
+
+
+def test_stage_parse_blocks_keeps_name_and_reads_options_by_key():
+    """C-1 体块解析：名字保留（_args_after_name 会剥掉）、h/y 按 options key
+    读（换序 {y, h} 与 color 0x... 十六进制不污染）。"""
+    blocks = parse_stage_blocks(
+        "makeStage('窗', 1.2, 0.15, 0, -3, {y: 1.75, h: 0.9, color: 0x9aa0a5});"
+    )
+    assert blocks[0]["name"] == "窗"
+    assert blocks[0]["h"] == 0.9
+    assert blocks[0]["y"] == 1.75
+    # 位置参数旧契约（无 options）兼容
+    legacy = parse_stage_blocks("makeStage('台', 1.0, 1.0, 0, 0, 0.4, 0.2);")
+    assert legacy[0]["h"] == 0.4 and legacy[0]["y"] == 0.2
+
+
+def test_stage_actor_in_bench_repaired_real_case():
+    """本案回归夹具：站立（pose:1）李卫国在 (0.4, -0.5) 嵌长凳 → 推出到
+    全部可碰撞体块盒外 + 半宽余量，facing/pose 保留，诊断码出现。"""
+    code = (
+        "moveActor('李卫国', 0.4, -0.5, {facing: 0, pose: 1});\n"
+        "setCamera(2.0, 1.5, 3.0, 0.4, 1.0, 0.0, 45);"
+    )
+    state = {"李卫国": (0.4, -0.5)}
+    new_code, diagnostics, fixes = repair_collision_step(
+        code, state, {}, "800", set(),
+        stage_blocks=_BENCH_BLOCKS, pose_state={"李卫国": 1.0},
+    )
+    assert fixes and state["李卫国"] == fixes["李卫国"]
+    nx, nz = state["李卫国"]
+    assert not _in_box(nx, nz, _BENCH)
+    # 推出目标 = 体外缘 + 人偶半宽余量（逃离方向 -z）
+    assert nz <= _BENCH["min_z"] - ACTOR_HALF_WIDTH + 1e-6
+    assert "{facing: 0, pose: 1}" in new_code          # facing/pose 保留
+    assert f"{nx:g}, {nz:g}" in new_code               # 调用参数写回
+    in_stage = [d for d in diagnostics if d["code"] == DIAG_ACTOR_IN_STAGE]
+    assert in_stage and "李卫国" in in_stage[0]["message"]
+    assert "长凳" in in_stage[0]["message"]
+    assert "(0.4, -0.5)" in in_stage[0]["message"] and f"{nz:g}" in in_stage[0]["message"]
+    # setCamera 不受影响
+    assert parse_three_code(new_code)["camera"] == parse_three_code(code)["camera"]
+
+
+def test_stage_sitting_pose_exempt_same_spot():
+    """坐姿豁免（硬边界）：同一条长凳、同一坐标 pose 0.55 → 零改写零诊断
+    （真机分镜2/3 坐长凳换衣服是合法语义）。"""
+    code = "moveActor('李卫国', 0.4, -0.5, {facing: 0, pose: 0.55});"
+    state = {"李卫国": (0.4, -0.5)}
+    new_code, diagnostics, fixes = repair_collision_step(
+        code, state, {}, "801", set(),
+        stage_blocks=_BENCH_BLOCKS, pose_state={"李卫国": 0.55},
+    )
+    assert not fixes
+    assert not diagnostics
+    assert new_code == code
+
+
+def test_stage_high_y_blocks_exempt():
+    """y 区间豁免：站位嵌顶灯/门楣 XZ 盒（块底高于人偶头顶 1.75）→ 不触发。"""
+    lamp = next(b for b in _BENCH_BLOCKS if b["name"] == "顶灯")
+    lintel = next(b for b in _BENCH_BLOCKS if b["name"] == "门楣")
+    # 顶灯 (±0.25) 盒心 (0, 0)
+    _, diagnostics, fixes = repair_collision_step(
+        "makeActor('李卫国', 0.0, 0.0, {pose: 1});",
+        {"李卫国": (0.0, 0.0)}, {}, "1", set(),
+        stage_blocks=[lamp, lintel], pose_state={},
+    )
+    assert not fixes and not diagnostics
+    # 门楣盒心 (2.0, -2.9) 同理
+    _, diagnostics2, fixes2 = repair_collision_step(
+        "makeActor('李卫国', 2.0, -2.9, {pose: 1});",
+        {"李卫国": (2.0, -2.9)}, {}, "2", set(),
+        stage_blocks=[lamp, lintel], pose_state={},
+    )
+    assert not fixes2 and not diagnostics2
+
+
+def test_stage_ground_block_exempt():
+    """地面豁免：站立在全屋地面块（4.2×6 h0.06）中心 → 承载面不判碰撞。"""
+    ground = next(b for b in _BENCH_BLOCKS if b["name"] == "地板")
+    _, diagnostics, fixes = repair_collision_step(
+        "makeActor('李卫国', 0.0, 0.0, {pose: 1});",
+        {"李卫国": (0.0, 0.0)}, {}, "1", set(),
+        stage_blocks=[ground], pose_state={},
+    )
+    assert not fixes and not diagnostics
+
+
+def test_stage_chain_escape_between_cabinets():
+    """连锁推出：柜阵夹具（本案更衣柜 -1.75 列语义）里主方向与四边全受阻
+    → fail-open 保留主方向，重查后二次推出，终态在全部体块盒外。"""
+    cabinets = parse_stage_blocks(
+        "makeStage('柜A', 0.8, 2.0, -1.75, 0.0, {h: 2.0});\n"
+        "makeStage('柜B', 0.8, 2.0, -1.75, 2.0, {h: 2.0});\n"
+        "makeStage('柜C', 0.8, 2.0, -1.75, -2.0, {h: 2.0});\n"
+        "makeStage('柜D', 1.8, 2.0, -3.05, 0.0, {h: 2.0});\n"
+        "makeStage('柜E', 1.8, 2.0, -0.45, 0.0, {h: 2.0});\n"
+    )
+    # 站在柜A中心：逃离方向退化默认 +x（_DEGENERATE_DIR），主目标落进柜E，
+    # 四边分别落进 柜D/柜E/柜C/柜B → 全受阻 → fail-open 主方向 → 重查二次推出
+    fixes, escaped = plan_stage_block_escapes({"李卫国": (-1.75, 0.0)}, {}, cabinets)
+    assert fixes and set(escaped) == {"李卫国"}
+    nx, nz = fixes["李卫国"]
+    assert not any(_in_box(nx, nz, b) for b in cabinets)
+    # 走完整 repair 链路：诊断出现且终态在全部体块盒外
+    code = "makeActor('李卫国', -1.75, 0.0, {pose: 1});"
+    state = {"李卫国": (-1.75, 0.0)}
+    _, diagnostics, _ = repair_collision_step(
+        code, state, {}, "1", set(), stage_blocks=cabinets, pose_state={},
+    )
+    assert any(d["code"] == DIAG_ACTOR_IN_STAGE for d in diagnostics)
+    in_stage_msgs = "；".join(
+        d["message"] for d in diagnostics if d["code"] == DIAG_ACTOR_IN_STAGE
+    )
+    assert "柜A" in in_stage_msgs
+    nx2, nz2 = state["李卫国"]
+    assert not any(_in_box(nx2, nz2, b) for b in cabinets)
+
+
+def test_stage_writeback_forms_call_and_insert():
+    """写回形态：本镜 moveActor 改写该调用；上游带入（seed）角色在最后
+    setCamera 前追加增量 moveActor 行。"""
+    # 本镜有调用 → 原地改写（不新增调用行）
+    code = (
+        "moveActor('李卫国', 0.4, -0.5, {pose: 1});\n"
+        "setCamera(2.0, 1.5, 3.0, 0.4, 1.0, 0.0, 45);"
+    )
+    new_code, diagnostics, _ = repair_collision_step(
+        code, {"李卫国": (0.4, -0.5)}, {}, "800", set(),
+        stage_blocks=_BENCH_BLOCKS, pose_state={"李卫国": 1.0},
+    )
+    assert new_code.count("moveActor('李卫国'") == 1
+    assert new_code.index("moveActor('李卫国',") < new_code.index("setCamera(")
+    assert any(d["code"] == DIAG_ACTOR_IN_STAGE for d in diagnostics)
+    # 上游带入（seed 播种、本镜无调用）→ setCamera 前插入增量行
+    results = repair_code_sequence(
+        [{"code": "setCamera(2.0, 1.5, 3.0, 0.4, 1.0, 0.0, 45);",
+          "shot_ref": "802", "stage_blocks": _BENCH_BLOCKS}],
+        seed_codes=["makeActor('李卫国', 0.4, -0.5, {pose: 1});"],
+    )
+    assert results[0]["changed"] is True
+    fixed_code = results[0]["code"]
+    assert "moveActor('李卫国'," in fixed_code
+    assert fixed_code.index("moveActor('李卫国',") < fixed_code.index("setCamera(")
+    assert any(d["code"] == DIAG_ACTOR_IN_STAGE for d in results[0]["diagnostics"])
+
+
+def test_stage_default_no_blocks_is_fail_open():
+    """零回归门：stage_blocks 缺省（空）时不触发体块守卫——本案站立夹具
+    代码原样、零诊断（无体块输入 fail-open，行为与既有版本一致）。"""
+    code = "moveActor('李卫国', 0.4, -0.5, {facing: 0, pose: 1});"
+    state = {"李卫国": (0.4, -0.5)}
+    new_code, diagnostics, fixes = repair_collision_step(code, state, {}, "800", set())
+    assert not fixes and not diagnostics
+    assert new_code == code
+
+
+def test_stage_diagnose_only_keeps_code_and_state():
+    """预览口径（stage_diagnose_only=True）：只出 collision_actor_in_stage
+    诊断，不改代码、不推进链状态（守卫写回挂点唯一）。"""
+    code = "moveActor('李卫国', 0.4, -0.5, {pose: 1});"
+    state = {"李卫国": (0.4, -0.5)}
+    new_code, diagnostics, fixes = repair_collision_step(
+        code, state, {}, "800", set(),
+        stage_blocks=_BENCH_BLOCKS, pose_state={"李卫国": 1.0},
+        stage_diagnose_only=True,
+    )
+    assert new_code == code
+    assert not fixes and state["李卫国"] == (0.4, -0.5)
+    assert any(d["code"] == DIAG_ACTOR_IN_STAGE for d in diagnostics)
+    assert not any(d["code"] == DIAG_UNRESOLVED for d in diagnostics)
+
+
+def test_stage_sequence_chain_inherits_and_pose_inherits():
+    """序列链语义：首镜修复写回链状态，后续镜继承（不再重复报）；
+    moveActor 不带 pose 沿用链姿态（坐姿豁免跨镜生效）。"""
+    first = (
+        "makeActor('李卫国', 0.4, -0.5, {facing: 0, pose: 1});\n"
+        "setCamera(2.0, 1.5, 3.0, 0.4, 1.0, 0.0, 45);"
+    )
+    second = "setCamera(2.0, 1.5, 3.2, 0.4, 1.0, 0.0, 45);"   # 无调用，链继承
+    results = repair_code_sequence(
+        [
+            {"code": first, "shot_ref": "1", "stage_blocks": _BENCH_BLOCKS},
+            {"code": second, "shot_ref": "2", "stage_blocks": _BENCH_BLOCKS},
+        ],
+    )
+    assert any(d["code"] == DIAG_ACTOR_IN_STAGE for d in results[0]["diagnostics"])
+    assert results[0]["changed"] is True
+    assert not any(d["code"] == DIAG_ACTOR_IN_STAGE for d in results[1]["diagnostics"])
+    # 坐姿链继承：第三镜 moveActor 不带 pose，此前 pose 0.55 → 豁免
+    sit_first = "makeActor('李卫国', 0.4, -0.5, {facing: 0, pose: 0.55});"
+    third = (
+        "moveActor('李卫国', 0.4, -0.5);\n"                    # 不带 pose → 沿用 0.55
+        "setCamera(2.0, 1.5, 3.4, 0.4, 1.0, 0.0, 45);"
+    )
+    results_sit = repair_code_sequence(
+        [
+            {"code": sit_first, "shot_ref": "1", "stage_blocks": _BENCH_BLOCKS},
+            {"code": third, "shot_ref": "2", "stage_blocks": _BENCH_BLOCKS},
+        ],
+    )
+    assert not any(
+        d["code"] in (DIAG_ACTOR_IN_STAGE, DIAG_UNRESOLVED)
+        for d in results_sit[1]["diagnostics"]
+    )
+
+
+def test_stage_unresolved_when_no_escape_possible():
+    """无解保底：迭代耗尽仍有站立角色嵌体块 → collision_unresolved 提示
+    （保留已推结果，交人工处理，与既有语义同构）。
+
+    5×5 柱阵（1×1×2 实心柱密排）：中心柱内的人偶每次 fail-open 推送都在
+    阵内弹跳（四边候选全落进邻柱、主方向来回振荡），COLLISION_MAX_ITERS
+    耗尽仍嵌在阵内 → 出 unresolved。"""
+    grid_blocks = []
+    for ix in range(-2, 3):
+        for iz in range(-2, 3):
+            grid_blocks.extend(parse_stage_blocks(
+                f"makeStage('柱{ix}_{iz}', 1, 1, {ix}, {iz}, {{h: 2.0}});"
+            ))
+    assert len(grid_blocks) == 25
+    # 柜阵可解对照：单柜 + 四邻（主方向与四边受阻 → fail-open 主方向，
+    # 重查一轮后从邻柱自由边逃出，终态在全部体块盒外）
+    cell = parse_stage_blocks(
+        "makeStage('柜A', 0.8, 0.8, -1.75, 0.0, {h: 2.0});\n"
+        "makeStage('墙B', 0.4, 0.4, -1.75, 0.75, {h: 2.0});\n"
+        "makeStage('墙C', 0.4, 0.4, -1.75, -0.75, {h: 2.0});\n"
+        "makeStage('墙D', 0.4, 0.4, -2.5, 0.0, {h: 2.0});\n"
+        "makeStage('墙E', 0.4, 0.4, -1.0, 0.0, {h: 2.0});\n"
+    )
+    fixes, escaped = plan_stage_block_escapes({"李卫国": (-1.75, 0.0)}, {}, cell)
+    assert fixes and "柜A" in escaped["李卫国"]
+    nx, nz = fixes["李卫国"]
+    assert not any(_in_box(nx, nz, b) for b in cell)
+    # 5×5 柱阵：迭代耗尽 → repair 链路出 collision_unresolved
+    state = {"李卫国": (0.0, 0.0)}
+    _, diagnostics, _ = repair_collision_step(
+        "makeActor('李卫国', 0.0, 0.0, {pose: 1});",
+        state, {}, "1", set(), stage_blocks=grid_blocks, pose_state={},
+    )
+    assert any(d["code"] == DIAG_UNRESOLVED for d in diagnostics)
+    stuck_msgs = [d["message"] for d in diagnostics if d["code"] == DIAG_UNRESOLVED]
+    assert any("仍嵌在体块" in m for m in stuck_msgs)
+
+
