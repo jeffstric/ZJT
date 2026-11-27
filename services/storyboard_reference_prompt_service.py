@@ -633,6 +633,45 @@ def has_spatial_reference_item(items: List[Dict[str, Any]]) -> bool:
     return any(item.get("source_type") == SPATIAL_REFERENCE_SOURCE_TYPE for item in items or [])
 
 
+# 带本镜机位绿标的俯视鸟瞰图（对面图镜注入用，路线A三件套之一，2026-11-21 拍板）。
+# 与 SPATIAL_REFERENCE_* 分键：两者同镜并存（3D构图截图=构图真源、鸟瞰=布局辅助），
+# 复用 source_type 会被 generate_image 的 spatial 过滤误删。
+SHOT_TOP_VIEW_SOURCE_TYPE = "shot_top_view"
+SHOT_TOP_VIEW_LEGEND_TYPE = "3D俯视鸟瞰"
+
+
+def build_shot_top_view_item(prompt_json: Any) -> Optional[Dict[str, str]]:
+    """从 prompt_json 解析可用的带本镜机位绿标的俯视鸟瞰图（生图注入用）。
+
+    数据契约：``prompt_json.shot_top_view_image = {url, camera, generated_at}``，
+    由前端按 location 布景世界渲染鸟瞰、叠加本镜 setCamera 绿色机位标记与
+    图例后上传写回（three_topview_capture.ensureShotTopViewUrl）。
+    保鲜契约与 build_spatial_reference_item 相同：快照 camera 与
+    ``three_scene_code`` 最后一次 setCamera 参数不一致（用户改过机位未重渲）
+    时返回 None，不注入过期鸟瞰误导生图模型。
+    仅 |Δ|≥90° 对面图镜注入（resolve_scene_plate_override 判定），0° 照片镜
+    不带鸟瞰——旧实验证明鸟瞰对无误导风险的镜是冗余信号。
+    """
+    prompt = _as_dict(prompt_json)
+    snapshot = prompt.get("shot_top_view_image")
+    if not isinstance(snapshot, dict):
+        return None
+    url = str(snapshot.get("url") or "").strip()
+    if not url:
+        return None
+    code = prompt.get("three_scene_code")
+    if isinstance(code, str) and code.strip():
+        code_camera = extract_last_set_camera(code)
+        if code_camera is not None and not cameras_match(snapshot.get("camera"), code_camera):
+            return None
+    return {
+        "type": SHOT_TOP_VIEW_LEGEND_TYPE,
+        "name": "",
+        "url": url,
+        "source_type": SHOT_TOP_VIEW_SOURCE_TYPE,
+    }
+
+
 def _normalize_audio_urls(existing: Any) -> List[str]:
     """接受逗号拼接字符串或列表，归一为去空白、保序去重的 URL 列表。"""
     if not existing:

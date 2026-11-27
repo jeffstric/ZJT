@@ -654,3 +654,47 @@ def test_has_spatial_reference_item_detector():
     assert has_spatial_reference_item([{"source_type": "spatial"}]) is True
     assert has_spatial_reference_item([{"source_type": "character"}]) is False
     assert has_spatial_reference_item([]) is False
+
+
+# ==================== 本镜绿标鸟瞰注入项（路线A，2026-11-21 拍板） ====================
+
+def test_build_shot_top_view_item_returns_item_when_fresh():
+    from services.storyboard_reference_prompt_service import build_shot_top_view_item
+
+    prompt = {"three_scene_code": "setCamera(-1.8, 1.2, 0.5, 0, 0.9, 0, 55);"}
+    prompt["shot_top_view_image"] = _snapshot(_shot_camera(), url="https://cdn.test/topview.png")
+    item = build_shot_top_view_item(prompt)
+    assert item == {
+        "type": "3D俯视鸟瞰",
+        "name": "",
+        "url": "https://cdn.test/topview.png",
+        "source_type": "shot_top_view",
+    }
+
+
+def test_build_shot_top_view_item_skips_stale_snapshot():
+    from services.storyboard_reference_prompt_service import build_shot_top_view_item
+
+    prompt = {"three_scene_code": "setCamera(-1.8, 1.2, 0.5, 0, 0.9, 0, 55);"}
+    # 机位已改未重渲 → 过期不注入（与 build_spatial_reference_item 同保鲜契约）
+    prompt["shot_top_view_image"] = _snapshot({
+        "eye": {"x": 9.0, "y": 1.2, "z": 0.5},
+        "target": {"x": 0.0, "y": 0.9, "z": 0.0},
+        "fov": 55,
+    })
+    assert build_shot_top_view_item(prompt) is None
+
+
+def test_build_shot_top_view_item_edge_cases():
+    from services.storyboard_reference_prompt_service import build_shot_top_view_item
+
+    code = "setCamera(-1.8, 1.2, 0.5, 0, 0.9, 0, 55);"
+    assert build_shot_top_view_item({}) is None
+    assert build_shot_top_view_item({"three_scene_code": code}) is None
+    assert build_shot_top_view_item({"three_scene_code": code, "shot_top_view_image": _snapshot(url="")}) is None
+    # 代码无 setCamera（无法比对）：有快照即注入
+    unverifiable = {
+        "three_scene_code": "camera.position.set(1, 2, 3);",
+        "shot_top_view_image": _snapshot(_shot_camera()),
+    }
+    assert build_shot_top_view_item(unverifiable) is not None
