@@ -875,7 +875,10 @@ async def auth_cookie_translation_middleware(request: Request, call_next):
     无显式凭证的轮询请求 401 → 401 自愈误清仍有效的 localStorage token，
     活跃用户被"假过期"踢到登录页）。
     """
-    path = request.url.path
+    # 门控路径用 scope["path"]（与路由一致），不能用 request.url.path：
+    # starlette < 1.0.1 用原始 Host 头重建 URL（CVE-2026-48710），恶意 Host
+    # 会让本中间件看到被污染的路径而跳过 cookie 翻译
+    path = request.scope.get("path", "")
     cookie_token = request.cookies.get(get_auth_cookie_name(request))
     bearer_token = None
     if path == "/api" or path.startswith("/api/"):
@@ -938,7 +941,9 @@ _MEDIA_EXTENSIONS = frozenset({'.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp',
 
 @app.middleware("http")
 async def cdn_redirect_middleware(request: Request, call_next):
-    path = request.url.path
+    # 门控路径用 scope["path"]（与路由一致），防恶意 Host 头污染
+    # request.url.path 绕过 CDN 重定向判断（starlette < 1.0.1，CVE-2026-48710）
+    path = request.scope.get("path", "")
     if not path.startswith("/upload/"):
         return await call_next(request)
 
@@ -982,7 +987,10 @@ _API_PATH_MARKERS = ("storyboard-agent-api", "/v1/", "script-split", "agent-auth
 
 @app.middleware("http")
 async def api_path_prefix_guard_middleware(request: Request, call_next):
-    path = request.url.path
+    # 门控路径用 scope["path"]（与路由一致），防恶意 Host 头污染
+    # request.url.path 使真实 /api/ 请求被误判为非 API 路径
+    # （starlette < 1.0.1，CVE-2026-48710）
+    path = request.scope.get("path", "")
     # /api/ 下的请求正常放行，交由对应 handler 处理（含合法的 404）
     if path == "/api" or path.startswith("/api/"):
         return await call_next(request)
@@ -1853,24 +1861,58 @@ def _get_local_upload_file(asset_url: Optional[str], origin: Optional[str]) -> O
 def _save_uploaded_audio(upload_file: UploadFile) -> str:
     """
     Save uploaded audio to files/tmp/tts/tmp_ref_audio directory and return the file path
+
+    安全校验：扩展名白名单 + 魔数校验 + 分块大小上限（音频 50MB），
+    与上传安全漏斗（utils/media_upload.py）保持一致；超限抛
+    UploadValidationError（端点层映射 400），半成品文件自动清理。
     """
     # Get audio directory (auto-creates if not exists)
     audio_dir = FilePathConstants.get_tts_audio_dir(APP_DIR)
-    
+
     # Generate unique filename
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     unique_id = str(uuid.uuid4())[:8]
-    file_extension = os.path.splitext(upload_file.filename or "audio.wav")[1]
+    file_extension = resolve_media_extension(upload_file.filename or "audio.wav")
     filename = f"ref_audio_{timestamp}_{unique_id}{file_extension}"
-    
+
     # Save file
     file_path = os.path.join(audio_dir, filename)
-    with open(file_path, "wb") as f:
-        content = upload_file.file.read()
-        f.write(content)
-    
+    save_upload_chunked(upload_file, file_path, file_extension)
+
     # Return relative path from upload directory
     return file_path
+
+
+def _is_local_voice_reference_url(audio_url: Optional[str], request: Optional[Request] = None) -> bool:
+    """判断参考音频 URL 是否为本服务自身产出的音频（允许下载落盘）。
+
+    合法来源（与前端音色库试听/快速合成的产出形态一一对应）：
+    - 站内相对路径 /voice_presets/*（音色库预置样例约定，web/voice_presets/）；
+    - /upload/ 开头的本站相对路径（火山 TTS 结果落盘缓存）；
+    - 绝对 URL：host 为配置 server.host、本次请求的 Host 或本机环回地址
+      （试听接口返回 {server_host}/voice_presets/... 或 {server_host}/upload/...）。
+
+    其余 URL 一律透传给远端服务自行拉取，不再由本服务代为下载。
+    """
+    raw = (audio_url or "").strip()
+    if not raw:
+        return False
+    if raw.startswith("/voice_presets/") or raw.startswith("/upload/"):
+        return True
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    hostname = (parsed.hostname or "").lower()
+    if not hostname:
+        return False
+    if _is_loopback_or_unspecified_host(hostname):
+        return True
+    if request is not None:
+        return hostname in _site_hostnames(request)
+    return False
 
 
 def _trim_audio_if_needed(audio_path: str, max_duration: float = 20.0) -> str:
@@ -1964,31 +2006,85 @@ def _trim_audio_if_needed(audio_path: str, max_duration: float = 20.0) -> str:
         return audio_path
 
 
-async def _download_audio_url_to_tmp(audio_url: str) -> str:
+async def _download_audio_url_to_tmp(audio_url: str, request: Optional[Request] = None) -> str:
     """
-    下载音频 URL 到本地临时目录并返回本地路径。
+    下载本服务产出的音频 URL 到本地临时目录并返回本地路径。
 
-    用于 ref_audio_url 为本服务产出的音频（如音色库预置样例 /voice_presets/*、
-    火山 TTS 结果）等场景：IndexTTS 远端服务无法访问本服务的 localhost 地址，
-    须先落盘为本地文件，由 upload_reference 上传文件内容。
+    仅允许两类来源（IndexTTS 远端无法访问本服务地址，须先落盘为本地文件，
+    由 upload_reference 上传文件内容）：
+    - 站内相对路径（/voice_presets/*、/upload/*）：直接读取本地文件复制；
+    - 指向本站（配置 server.host / 本次请求 Host / 环回地址）的绝对 URL：
+      httpx 下载。
+
+    安全校验：扩展名限音频白名单（不再取自任意 URL 后缀），下载边下边限
+    50MB，超限/校验失败即中断并清理半成品。
 
     Returns:
         下载后的本地文件路径
 
     Raises:
-        HTTPException: 下载失败或文件过大
+        HTTPException: URL 非本站音频、下载失败或文件过大
     """
+    if not _is_local_voice_reference_url(audio_url, request):
+        raise HTTPException(status_code=400, detail="参考音频 URL 仅支持本站音色样例或本服务产出的音频")
+
     audio_dir = FilePathConstants.get_tts_audio_dir(APP_DIR)
     os.makedirs(audio_dir, exist_ok=True)
-    parsed = urlparse(audio_url)
-    ext = os.path.splitext(parsed.path)[1].lower() or ".mp3"
+    raw = (audio_url or "").strip()
+
+    def _sanitize_ext(candidate: str) -> str:
+        ext = os.path.splitext(candidate)[1].lower() or ".mp3"
+        if ext not in MediaUploadSafetyConstants.AUDIO_EXTS:
+            raise HTTPException(status_code=400, detail="参考音频仅支持 mp3/wav/m4a/aac/ogg/flac 格式")
+        return ext
+
+    local_path = None
+    if raw.startswith("/"):
+        # 站内相对路径：确定性读取本地文件（voice_presets 静态目录 / upload 树），
+        # 不再发起 HTTP 自抓取
+        try:
+            if raw.startswith("/voice_presets/"):
+                parts = [p for p in raw.lstrip("/").split("/") if p]
+                if any(p in (".", "..") for p in parts):
+                    raise ValueError("非法的音色样例路径")
+                source_path = os.path.join(APP_DIR, "web", *parts)
+            else:
+                source_path = resolve_upload_url_to_local_path(raw)
+        except (ValueError, HTTPException):
+            raise HTTPException(status_code=400, detail="参考音频路径不合法")
+        ext = _sanitize_ext(source_path)
+        if not os.path.isfile(source_path):
+            raise HTTPException(status_code=400, detail="参考音频文件不存在")
+        local_path = os.path.join(audio_dir, f"ref_dl_{uuid.uuid4().hex[:8]}{ext}")
+        max_bytes = MediaUploadSafetyConstants.MAX_AUDIO_SIZE
+        if os.path.getsize(source_path) > max_bytes:
+            raise HTTPException(status_code=400, detail="参考音频文件超过大小上限")
+
+        def _copy():
+            shutil.copyfile(source_path, local_path)
+
+        try:
+            await asyncio.to_thread(_copy)
+        except Exception as e:
+            if os.path.exists(local_path):
+                os.remove(local_path)
+            raise HTTPException(status_code=400, detail=f"参考音频复制失败: {str(e)}")
+        return local_path
+
+    # 本站绝对 URL：host 已限定本站/环回，仅剩余下载与大小风险
+    ext = _sanitize_ext(urlparse(raw).path)
     local_path = os.path.join(audio_dir, f"ref_dl_{uuid.uuid4().hex[:8]}{ext}")
+    max_bytes = MediaUploadSafetyConstants.MAX_AUDIO_SIZE
 
     def _download():
-        with httpx.stream("GET", audio_url, timeout=60, follow_redirects=True) as resp:
+        received = 0
+        with httpx.stream("GET", raw, timeout=60, follow_redirects=True) as resp:
             resp.raise_for_status()
             with open(local_path, "wb") as f:
                 for chunk in resp.iter_bytes(65536):
+                    received += len(chunk)
+                    if received > max_bytes:
+                        raise ValueError("参考音频文件超过大小上限")
                     f.write(chunk)
 
     try:
@@ -2001,10 +2097,6 @@ async def _download_audio_url_to_tmp(audio_url: str) -> str:
         if os.path.exists(local_path):
             os.remove(local_path)
         raise HTTPException(status_code=400, detail=f"参考音频下载失败: {str(e)}")
-
-    if os.path.getsize(local_path) > 20 * 1024 * 1024:
-        os.remove(local_path)
-        raise HTTPException(status_code=400, detail="参考音频文件不能超过 20MB")
     return local_path
 
 
@@ -2023,8 +2115,11 @@ async def _download_and_extract_audio_from_video(video_url: str) -> str:
     """
     video_path = None
     audio_path = None
-    
+
     try:
+        # SSRF 收口：本服务代抓的视频 URL 不得指向内网/环回/链路本地/保留地址
+        # （与 _assert_proxy_fetch_target 同一防线，此处为下载前的前置校验）
+        await _assert_proxy_fetch_target(video_url)
         # Create temp directory for video processing
         temp_dir = tempfile.mkdtemp(prefix="video_audio_extract_")
         video_path = os.path.join(temp_dir, "temp_video.mp4")
@@ -2685,6 +2780,17 @@ async def runninghub_status(
         task_record = AIToolsModel.get_by_project_id(project_id)
         if task_record is None:
             raise HTTPException(status_code=404, detail="未找到对应的图片记录")
+        # 属主断言：与 /api/ai-tools/detail、/api/ai-tool/{id}/cancel 同规则，
+        # 非本人记录一律 404（防枚举）。project_id 是供应商侧任务号，一旦外泄
+        # 即可跨租户驱动状态机写入（提前 COMPLETED 落供应商 URL / 翻 FAILED），
+        # 绝不能只凭登录态放行。
+        caller_user_id = getattr(request.state, "user_id", None)
+        if (
+            caller_user_id is not None
+            and task_record.user_id
+            and int(task_record.user_id) != int(caller_user_id)
+        ):
+            raise HTTPException(status_code=404, detail="未找到对应的图片记录")
         client = RunningHubClient()
         status = await asyncio.to_thread(client.check_status, project_id)
         
@@ -2736,7 +2842,9 @@ async def runninghub_status(
                 "status": status.value,
                 "results": []
             })
-            
+
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to check runninghub status: {str(e)}")
 
@@ -6695,10 +6803,11 @@ async def audio_generate(
         if ref_audio:
             ref_path = await asyncio.to_thread(_save_uploaded_audio, ref_audio)  # Reuse upload function for audio
         elif ref_audio_url:
-            # 本服务产出的音频 URL（如音色库预置样例）：IndexTTS 远端无法访问
-            # localhost 地址，先下载为本地文件再由 upload_reference 上传文件内容
-            if "/voice_presets/" in ref_audio_url or "localhost" in ref_audio_url:
-                ref_path = await _download_audio_url_to_tmp(ref_audio_url)
+            # 本服务产出的音频 URL（音色库样例/本站 TTS 结果）：IndexTTS 远端
+            # 无法访问本服务地址，先落盘为本地文件再由 upload_reference 上传
+            # 文件内容。精确判断 URL 归属，其余 URL 原样透传给远端自行拉取
+            if _is_local_voice_reference_url(ref_audio_url, request):
+                ref_path = await _download_audio_url_to_tmp(ref_audio_url, request)
             else:
                 ref_path = ref_audio_url
         
@@ -6747,6 +6856,8 @@ async def audio_generate(
             "status": "submitted",
             "message": "Successfully submitted audio generation task"
         })
+    except UploadValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
         raise
     except Exception as e:
@@ -9200,6 +9311,23 @@ async def parse_script(
         if model_id and not numeric_model_id:
             logger.warning(f"无法解析模型标识: {model_id}，拆分任务将回退默认模型")
 
+        # 计费完整性：客户端回传的 vendor_id/model_id 只作为路由提示，
+        # 显式传入的组合必须命中 vendor_model 计费配置，否则 token_log
+        # 永远计价为 0（LLM 免费白嫖）。所有种子模型（含 ollama/vllm 本地
+        # 模型）均有 vendor_model 行，命不中的组合只会是调用方伪造的。
+        if model_id not in (None, '') or vendor_id not in (None, ''):
+            from model.vendor_model import VendorModelModel
+            bill_model_id = numeric_model_id or 1
+            has_pricing = await asyncio.to_thread(
+                VendorModelModel.get_by_vendor_model_for_billing,
+                real_vendor_id, bill_model_id, 0,
+            )
+            if not has_pricing:
+                return JSONResponse(
+                    status_code=400,
+                    content={"code": -1, "message": f"所选模型缺少计费配置(vendor={real_vendor_id}, model={bill_model_id})", "data": None},
+                )
+
         # 改为异步任务：创建持久化拆分任务后立即返回 202，前端轮询状态。
         # 见 docs/script/script_parser_incremental_split_design.md §10 §13.1。
         # db_location/db_character 后处理在 worker 的 merge 阶段完成
@@ -9293,9 +9421,19 @@ async def _rewrite_with_llm(messages, request, auth_token):
     # get_llm_client 内含同步查库（vendor_id 路由 / 动态配置），放线程池避免阻塞事件循环
     client = await asyncio.to_thread(get_llm_client, model, request.vendor_id)
 
-    # 用于计费的 vendor_id / model_id：跟随实际调用的模型，默认回退到请求传入值
+    # 用于计费的 vendor_id / model_id 必须服务端从实际调用的模型解析；
+    # 直接信任请求体回传值，调用方不传或传无计费配置的组合会让 token_log
+    # 缺失/计价为 0，LLM 调用永不扣费。
+    from model.model import ModelModel
+    from model.vendor_model import VendorModelModel
     bill_vendor_id = request.vendor_id
     bill_model_id = request.model_id
+    actual_model_row = await asyncio.to_thread(ModelModel.get_by_name, str(model).strip())
+    if actual_model_row:
+        bill_model_id = actual_model_row.id
+        bill_vendor_id = await asyncio.to_thread(
+            VendorModelModel.get_vendor_id_by_model_id, actual_model_row.id
+        ) or bill_vendor_id
 
     # 所选拆分模型的供应商未配置 api_key 时，切兜底模型重试一次
     if not is_llm_client_configured(client):
@@ -9327,8 +9465,10 @@ async def _rewrite_with_llm(messages, request, auth_token):
 
 
 @app.post('/api/reduce-violation')
+@require_permission("script:reduce_violation")
 async def reduce_violation(
-    request: ReduceViolationRequest,
+    request: Request,
+    payload: ReduceViolationRequest,
     auth_token: str = Header(None, alias="Authorization"),
     user_id: Optional[int] = Header(None, alias="X-User-Id")
 ):
@@ -9338,9 +9478,12 @@ async def reduce_violation(
     兼容仅传 prompt；可选 failure_reason / source 用于结合内容审核失败上下文改写。
     model / vendor_id / model_id 可选，用于跟随剧本拆分模型改写。
     设计见 docs/image/content_moderation_error_design.md 方案 D。
+
+    鉴权：本接口产生真实 LLM 成本，匿名调用等于免费消耗运营方供应商
+    API Key（此前无任何鉴权与计量），必须登录后调用。
     """
     try:
-        prompt_text = (request.prompt or "").strip()
+        prompt_text = (payload.prompt or "").strip()
         if not prompt_text:
             return JSONResponse(
                 status_code=400,
@@ -9348,10 +9491,10 @@ async def reduce_violation(
             )
 
         context_parts = []
-        if request.failure_reason:
-            context_parts.append(f"上游/任务失败原因：{request.failure_reason.strip()}")
-        if request.source:
-            context_parts.append(f"判定来源：{request.source.strip()}")
+        if payload.failure_reason:
+            context_parts.append(f"上游/任务失败原因：{payload.failure_reason.strip()}")
+        if payload.source:
+            context_parts.append(f"判定来源：{payload.source.strip()}")
         context_block = ("\n".join(context_parts) + "\n\n") if context_parts else ""
 
         user_prompt = f"""你是内容安全提示词改写助手。下列提示词在调用生图/生视频模型时可能触发内容审核
@@ -9369,7 +9512,7 @@ async def reduce_violation(
             {"role": "user", "content": user_prompt}
         ]
 
-        rewritten_prompt = await _rewrite_with_llm(messages, request, auth_token)
+        rewritten_prompt = await _rewrite_with_llm(messages, payload, auth_token)
 
         return JSONResponse({
             "code": 0,
@@ -10335,7 +10478,7 @@ async def get_scripts(
     根据世界ID获取剧本列表
     """
     try:
-        user_id = _get_user_id_from_header(user_id)
+        user_id = await resolve_authenticated_user_id(auth_token, user_id)
         await asyncio.wait_for(
             asyncio.to_thread(_ensure_world_access, world_id, user_id, Action.VIEW),
             timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
@@ -10384,7 +10527,7 @@ async def get_script_by_id(
 ):
     """获取单个剧本。协作者可查看。"""
     try:
-        user_id = _get_user_id_from_header(user_id)
+        user_id = await resolve_authenticated_user_id(auth_token, user_id)
         script = await asyncio.wait_for(
             asyncio.to_thread(ScriptModel.get_by_id, script_id),
             timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
@@ -10544,7 +10687,12 @@ async def get_characters(
     获取角色列表
     """
     try:
-        user_id = _get_user_id_from_header(user_id)
+        user_id = await resolve_authenticated_user_id(auth_token, user_id)
+        # 世界属主/协作者校验：列表此前无任何 gate，任何整数 world_id 均可读
+        await asyncio.wait_for(
+            asyncio.to_thread(_ensure_world_access, world_id, user_id, Action.VIEW),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
         result = await asyncio.wait_for(
             asyncio.to_thread(
                 CharacterModel.list_by_world,
@@ -10563,6 +10711,8 @@ async def get_characters(
                 'data': result
             }
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to get characters: {e}")
         return JSONResponse(
@@ -10583,7 +10733,7 @@ async def get_character_by_id(
 ):
     """获取单个角色。协作者可查看。"""
     try:
-        user_id = _get_user_id_from_header(user_id)
+        user_id = await resolve_authenticated_user_id(auth_token, user_id)
         character = await asyncio.wait_for(
             asyncio.to_thread(CharacterModel.get_by_id, character_id),
             timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
@@ -10676,15 +10826,26 @@ async def update_character_json(
 
 
 @app.get('/api/character/search')
+@require_permission("character:view")
 async def search_character(
-    user_id: int = Query(..., description="用户ID"),
+    request: Request,
     world_id: int = Query(..., description="世界ID"),
     name: str = Query(..., description="角色名称")
 ):
     """
     根据角色名称和世界ID搜索角色，返回角色的sora_character字段
+
+    鉴权 + 世界属主/协作者校验（与 GET /api/characters/{character_id} 同规则）：
+    未登录由 require_permission 拦 401；非本世界（或无协作者查看权限）一律 404
+    （防枚举）。原 user_id Query 参数是死参数（从未被读取），已删除；前端
+    多传的 ?user_id=... 会被 FastAPI 忽略，不破坏现有调用。
     """
     try:
+        await asyncio.wait_for(
+            asyncio.to_thread(
+                _ensure_world_access, world_id, request.state.user_id, Action.VIEW),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
         result = CharacterModel.list_by_world(
             world_id=world_id,
             page=1,
@@ -10713,6 +10874,8 @@ async def search_character(
                 'data': None
             }
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to search character: {e}")
         return JSONResponse(
@@ -10746,6 +10909,15 @@ async def create_character(
     """
     try:
         user_id = _get_user_id_from_header(user_id)
+
+        # 世界归属校验：与分镜/剧本侧 create 家族一致（docs/storyboard/
+        # storyboard_design.md §3.1.2.C）。独立空间模式仅世界属主可写入；
+        # 共享空间维持 VIEW 放行的协作者语义。防止跨租户向他人世界注入
+        # 无法被受害者删除的资产记录（创建者专属改删规则）。
+        await asyncio.wait_for(
+            asyncio.to_thread(_ensure_world_access, world_id, user_id, Action.VIEW),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
 
         if not name or not name.strip():
             return JSONResponse(
@@ -10873,6 +11045,8 @@ async def create_character(
                 'data': character.to_dict() if character else None
             }
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to create character: {e}")
         return JSONResponse(
@@ -11166,7 +11340,12 @@ async def get_locations(
     获取场景列表
     """
     try:
-        user_id = _get_user_id_from_header(user_id)
+        user_id = await resolve_authenticated_user_id(auth_token, user_id)
+        # 世界属主/协作者校验：列表此前无任何 gate，任何整数 world_id 均可读
+        await asyncio.wait_for(
+            asyncio.to_thread(_ensure_world_access, world_id, user_id, Action.VIEW),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
         result = await asyncio.wait_for(
             asyncio.to_thread(
                 LocationModel.list_by_world,
@@ -11185,6 +11364,8 @@ async def get_locations(
                 'data': result
             }
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to get locations: {e}")
         return JSONResponse(
@@ -11207,7 +11388,7 @@ async def get_location_by_id(
     根据ID获取场景信息
     """
     try:
-        user_id = _get_user_id_from_header(user_id)
+        user_id = await resolve_authenticated_user_id(auth_token, user_id)
         location = LocationModel.get_by_id(location_id)
         
         if not location:
@@ -11231,6 +11412,8 @@ async def get_location_by_id(
                 'data': location.to_dict()
             }
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to get location {location_id}: {e}")
         return JSONResponse(
@@ -11252,7 +11435,12 @@ async def get_locations_tree(
     当指定 limit 时，优先保留顶层场景（parent_id 为 null），然后是一级子场景，以此类推
     """
     try:
-        user_id = _get_user_id_from_header(user_id)
+        user_id = await resolve_authenticated_user_id(auth_token, user_id)
+        # 世界属主/协作者校验：列表此前无任何 gate，任何整数 world_id 均可读
+        await asyncio.wait_for(
+            asyncio.to_thread(_ensure_world_access, world_id, user_id, Action.VIEW),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
         tree = LocationModel.get_tree_by_world(world_id=world_id, limit=limit)
         return JSONResponse(
             status_code=200,
@@ -11262,6 +11450,8 @@ async def get_locations_tree(
                 'data': tree
             }
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to get location tree: {e}")
         return JSONResponse(
@@ -11282,7 +11472,7 @@ async def get_location_detail(
 ):
     """获取单个场景。协作者可查看（世界 VIEW）。"""
     try:
-        user_id = _get_user_id_from_header(user_id)
+        user_id = await resolve_authenticated_user_id(auth_token, user_id)
         location = await asyncio.wait_for(
             asyncio.to_thread(LocationModel.get_by_id, location_id),
             timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
@@ -11406,6 +11596,12 @@ async def create_location(
     try:
         user_id = _get_user_id_from_header(user_id)
 
+        # 世界归属校验：与角色/道具 create 家族一致，防跨租户注入场景记录
+        await asyncio.wait_for(
+            asyncio.to_thread(_ensure_world_access, world_id, user_id, Action.VIEW),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+
         if not name or not name.strip():
             return JSONResponse(
                 status_code=400,
@@ -11519,6 +11715,8 @@ async def create_location(
                 'data': location.to_dict() if location else None
             }
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to create location: {e}")
         return JSONResponse(
@@ -11532,6 +11730,7 @@ async def create_location(
 
 
 @app.put('/api/locations/{location_id}')
+
 async def update_location(
     location_id: int,
     name: Optional[str] = Form(None, description="场景名称"),
@@ -12110,7 +12309,12 @@ async def get_props(
     获取道具列表
     """
     try:
-        user_id = _get_user_id_from_header(user_id)
+        user_id = await resolve_authenticated_user_id(auth_token, user_id)
+        # 世界属主/协作者校验：列表此前无任何 gate，任何整数 world_id 均可读
+        await asyncio.wait_for(
+            asyncio.to_thread(_ensure_world_access, world_id, user_id, Action.VIEW),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
         logger.info(f"Getting props list - world_id: {world_id}, page: {page}, page_size: {page_size}, keyword: {keyword}")
         
         result = await asyncio.wait_for(
@@ -12134,6 +12338,8 @@ async def get_props(
                 'data': result
             }
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to get props: {e}")
         return JSONResponse(
@@ -12156,7 +12362,7 @@ async def get_props_by_id(
     获取单个道具详情
     """
     try:
-        user_id = _get_user_id_from_header(user_id)
+        user_id = await resolve_authenticated_user_id(auth_token, user_id)
         logger.info(f"Getting props detail - props_id: {props_id}")
         
         props = await asyncio.wait_for(
@@ -12279,7 +12485,13 @@ async def create_props(
     """
     try:
         user_id = _get_user_id_from_header(user_id)
-        
+
+        # 世界归属校验：与角色/场景 create 家族一致，防跨租户注入道具记录
+        await asyncio.wait_for(
+            asyncio.to_thread(_ensure_world_access, world_id, user_id, Action.VIEW),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+
         if not name or not name.strip():
             return JSONResponse(
                 status_code=400,
@@ -12340,6 +12552,8 @@ async def create_props(
                 'data': props.to_dict() if props else None
             }
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to create props: {e}")
         return JSONResponse(
@@ -12527,6 +12741,37 @@ class _TimelineMediaExportError(Exception):
         self.error = message
 
 
+def _check_timeline_fetch_target_sync(media_url: str) -> None:
+    """时间轴素材下载的 SSRF 防线（同步实现，须在工作线程执行）。
+
+    clip.url 直接进入服务端 httpx 抓取并打包进调用者可下载的导出 zip，
+    必须拒绝环回/链路本地/私网/保留/CGNAT 目标，否则任何登录用户都能
+    借导出让服务器抓取内网/云元数据并带出响应字节。
+    """
+    parsed = urlparse(media_url)
+    if parsed.scheme not in ('http', 'https'):
+        raise _TimelineMediaExportError(400, f'素材地址协议不受支持: {media_url[:80]}')
+    host = parsed.hostname
+    if not host:
+        raise _TimelineMediaExportError(400, f'素材地址缺少主机名: {media_url[:80]}')
+    try:
+        addr_infos = socket.getaddrinfo(host, None)
+    except OSError:
+        raise _TimelineMediaExportError(400, f'素材地址无法解析: {media_url[:80]}')
+    for info in addr_infos:
+        try:
+            _reject_unfetchable_ip(ipaddress.ip_address(info[4][0]))
+        except HTTPException as e:
+            raise _TimelineMediaExportError(
+                400,
+                f'素材 {media_url[:80]} 指向内网/保留地址，服务器不能代为下载（{e.detail}）')
+
+
+async def _assert_timeline_fetch_target_allowed(media_url: str) -> None:
+    """异步包装：getaddrinfo/DNS 查询属阻塞调用，必须移出事件循环执行。"""
+    await asyncio.to_thread(_check_timeline_fetch_target_sync, media_url)
+
+
 async def _download_timeline_media_clips(clips, media_kind, temp_download_dir, request_origin):
     """
     下载时间轴素材（视频/音频）到 temp_download_dir，供草稿导出与素材包导出共用。
@@ -12589,9 +12834,17 @@ async def _download_timeline_media_clips(clips, media_kind, temp_download_dir, r
                             400,
                             f'素材 {media_name} 无法导出（{media_url[:80]}）：{hint}')
 
+                    # SSRF 防线：服务器不得代抓环回/链路本地/私网/保留地址
+                    # （导出 zip 会被调用者原样取回，等同全响应回显）
+                    await _assert_timeline_fetch_target_allowed(media_url)
+
                     # 刷新 CDN URL 签名（防止 token 过期导致 403）
                     download_url = await asyncio.to_thread(
                         CDNUtil.refresh_cdn_signed_url, media_url)
+
+                    # CDN 重签名可能改写 URL（仅同 host 换签名参数），逐次复核
+                    if download_url and download_url != media_url:
+                        await _assert_timeline_fetch_target_allowed(download_url)
 
                     # 下载媒体 (异步)
                     async with httpx.AsyncClient(timeout=300.0) as http_client:
@@ -12618,8 +12871,20 @@ async def _download_timeline_media_clips(clips, media_kind, temp_download_dir, r
                             safe_name = f"{prefix}_{idx:03d}_{uuid.uuid4().hex[:8]}{file_ext}"
                             file_path = os.path.join(temp_download_dir, safe_name)
 
+                            received = 0
+                            max_bytes = ProxyFetchSafetyConstants.MAX_BYTES
                             with open(file_path, 'wb') as f:
                                 async for chunk in response.aiter_bytes(chunk_size=8192):
+                                    received += len(chunk)
+                                    if received > max_bytes:
+                                        # 超限中断并清理半成品，防止无上限落盘
+                                        f.close()
+                                        try:
+                                            os.remove(file_path)
+                                        except OSError:
+                                            pass
+                                        raise _TimelineMediaExportError(
+                                            413, f'素材 {media_name} 文件过大，导出中止')
                                     f.write(chunk)
 
                     logger.info(f"{kind_label}下载完成: {safe_name}")
