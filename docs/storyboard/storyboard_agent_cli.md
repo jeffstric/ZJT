@@ -12,6 +12,9 @@ python -m scripts.storyboard_agent_cli create-storyboard-from-script --script-id
 python -m scripts.storyboard_agent_cli list-llm-models --user-id 1
 python -m scripts.storyboard_agent_cli scene-context --scene-id 123 --user-id 1
 python -m scripts.storyboard_agent_cli split-from-script --storyboard-id 10 --user-id 1 --auth-token "<auth_token>" --model deepseek-v4-flash --model-id 11 --vendor-id 4
+# 3D 空间拆分（效果模式，商业版限定）：--enable-director-stage + --sequence-mode quality 两个都要传
+python -m scripts.storyboard_agent_cli split-from-script --storyboard-id 10 --user-id 1 --auth-token "<auth_token>" --model deepseek-v4-flash --enable-director-stage --sequence-mode quality
+python -m scripts.storyboard_agent_cli delete-storyboard --storyboard-id 10 --user-id 1
 python -m scripts.storyboard_agent_cli list-scenes --storyboard-id 10 --user-id 1
 python -m scripts.storyboard_agent_cli generate-image --scene-id 123 --user-id 1
 python -m scripts.storyboard_agent_cli generate-image --scene-id 123 --user-id 1 --mode text_to_image
@@ -42,6 +45,21 @@ python -m scripts.storyboard_agent_cli list-llm-models --user-id 1
   供下一步 `split-from-script` 使用；重复调用同一 `user_id + world_id + episode_number` 会返回既有 storyboard。可显式传 `model/model_id/vendor_id`；未传时继承当前用户在该世界的拆分模型偏好，没有偏好时使用服务端默认模型，并写入 `config_json.selectedScriptSplitLlmModel`。
 - `split-from-script` 复用 `api.storyboard.build_storyboard_scenes_from_parsed_script` 和
   `StoryboardModel.create_scenes`，把已关联剧本拆分为分镜。`storyboard.html` 在空分镜弹框中提供“拆分剧本模型”和“生图模型”选择，前端会把用户选择的 `model`、`model_id`、`vendor_id` 传给后端，避免落回服务端默认模型；“生图模型”选择写入 `state.selectedImageTaskId` 并持久化到 `config_json`，拆分完成后由 `auto-generate-missing-images` 直接读取，无需改动拆分接口本身。
+- **3D 空间拆分**（2026-11-28）：CLI/命令面拆分透传 `--enable-director-stage`（store_true）与
+  `--sequence-mode`（speed/balanced/quality）。three_scene_code（分镜级 3D 空间代码 + location
+  world 上提）的生成前提是两者**同时**传 `enable_director_stage=true` + `sequence_mode=quality`
+  （效果模式，仅商业版，社区版返回 `enterprise_only`——命令入口与 web 路由双层拦截）。此前
+  CLI 缺这两个参数，agent/CLI 拆分永远拿不到 3D（HTTP 命令面 2026-11-18 已修，本次补齐 CLI 侧）。
+- **`delete-storyboard`**（2026-11-28）：删除故事板及**全部分镜**（scene 表 FK CASCADE，素材/
+  批次条目/审查结论随板删除，不可恢复）。访问校验与 web 路由 `DELETE /api/storyboard/{id}` 同口径
+  （`ensure_resource_access(Action.DELETE)`，仅创建者，非创建者返回 `forbidden`）。**破坏性操作**：
+  命令描述与 schema note 都写明 CASCADE 语义，调用前自行确认 storyboard_id。重新拆分（重拆）=
+  `delete-storyboard` → `create-storyboard-from-script`（幂等复用 script 绑定）→ `split-from-script`
+  带 3D 两参数；故事板 id 会变（与 web 端重拆行为一致），已有分镜的板直接 split 仍返回 `scenes_exist`。
+- **3D 审查预判字段**（2026-11-28）：`list-scenes` 每镜摘要与 `scene-context` 返回均新增
+  `has_three_scene_code` / `has_three_ref`（与 shot_conformity 模块字段同名同口径）。code 有而截图无
+  → 批次生图完成后的自动 3D 一致性审查将**降级**（无机位截图，机位判断把握有限）；code 无 → 审查
+  不受理。详见 `docs/storyboard/shot_conformity_review.md` §6/§7 与 SKILL.md「3D conformity review」节。
 - `generate-image` 支持 `auto`、`text_to_image` 和 `image_edit`，默认 `auto`。`auto` 会先收集当前分镜涉及的画风、角色、场景、道具和已有分镜图参考；只要存在参考图，就把这些 URL 按顺序发送给 `edit_image`，并把“图 1 是角色/场景/道具”的说明追加到 prompt；没有参考图时才调用 `generate_text_to_image`。`upload/...` 和 `/upload/...` 会按 `server.host` 转为 HTTP/HTTPS URL 后再暴露给智能体和工具。提交成功后把返回的 `project_ids` 绑定为 `storyboard_scene_asset`，默认选中第一条素材。
 - `generate-video` 支持 `text_to_video` 和 `image_to_video`，图生视频默认使用当前首帧，也可用
   `first_last_with_ref` 或 `multi_reference` 汇入参考图。`--task-type`（可选）显式指定图生视频模型
@@ -75,6 +93,10 @@ python -m scripts.storyboard_agent_cli create-storyboard-from-script --script-id
 python -m scripts.storyboard_agent_cli split-from-script --storyboard-id <storyboard_id> --user-id 1
 python -m scripts.storyboard_agent_cli list-scenes --storyboard-id <storyboard_id> --user-id 1
 ```
+
+要拆出带 3D 空间的故事板（效果模式，商业版），split 加 `--enable-director-stage --sequence-mode quality`；
+拆分完成后 `list-scenes` 逐镜核对 `has_three_scene_code:true`。重拆已有故事板：`delete-storyboard` →
+`create-storyboard-from-script` → `split-from-script`（id 会变）。
 
 `insert-scene` / `update-scene` 的 `--duration` 支持小数秒，会按 `DECIMAL(10,3)` 写入分镜；视频生成时再统一向上取整提交给视频模型。
 

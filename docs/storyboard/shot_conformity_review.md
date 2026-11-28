@@ -110,8 +110,21 @@ URL)。读取时与当前指纹比较，不一致 → `stale=true`（界面标�
 | GET | `/api/storyboard/shot-conformity/scenes/{id}?asset_id=` | storyboard:view | 单镜结论 `{eligible, reason, report}`，不调模型 |
 | POST | `/api/storyboard/shot-conformity/scenes/{id}/review` | storyboard:update | 发起审查并等待，body `{asset_id?, force?}`；等待超时返回 `{success:false, pending:true}`（后台仍在跑） |
 
+**用户解析（2026-11-28）**：三个接口的 user_id 一律优先取 `require_permission` 从
+Authorization（或 `?auth_token=`）解析注入的 `request.state.user_id`；`X-User-Id` 头仅作
+兜底。此前处理器只认 X-User-Id，纯 Bearer 的外部智能体调用被 400「user_id is required」
+卡死轮询（真机验收抓出，测试 `test_read_endpoints_resolve_user_from_authorization_without_x_user_id`）。
+摘要只读「当前选中首帧」——批次生图后选中指针靠 task-status 轮询切换，agent 先调一次
+`GET /api/storyboard/{id}/task-status?asset_type=first_frame` 再拉摘要即可看到结论。
+
 无 3D 代码的镜不进全板结果（界面不出徽标）。接口内每个 `await` 都包
 `asyncio.wait_for`（`READ_TIMEOUT`），审查链走 `to_thread`，不阻塞事件循环。
+
+**外部智能体轮询口径**（2026-11-28，`.agents/skills/storyboard-agent-api/SKILL.md`
+「3D conformity review」节）：批次生图自动审查已覆盖 agent 路径，agent 只需轮询上面
+两个只读 GET（建议间隔 10s、总上限镜数×6min），`verdict=fail` 时引用 `report.issues[]`。
+生图前可用 `list-scenes` / `scene-context` 的 `has_three_scene_code` / `has_three_ref`
+预判会否降级（`has_three_ref=false` = 无 3D 机位截图，审查降级为纯文字判断）。
 
 ⚠️ 模块路由用**相对前缀** `/shot-conformity`，挂进故事板主路由后才是完整路径。
 路由自带完整前缀再被 `include_router` 会拼成 `/api/storyboard/api/storyboard/...`
@@ -209,12 +222,12 @@ VL 调用方不传时行为不变，**不随模块摘除**。
 
 ## 11. 测试
 
-- `tests/services/test_shot_conformity_review.py`（59 例，不触真库 / 不调真 VL）：
+- `tests/services/test_shot_conformity_review.py`（60 例，不触真库 / 不调真 VL）：
   解析容错与规整、图片计划与用户消息、指纹（含本镜代码）、判定链（多图顺序、单图
   读失败跳过、无 3D 截图降把握、取图超时有界）、编排（守卫 / 幂等 / 过期重审 / force /
   判定失败落 error / busy 恢复旧结论或清 pending 不落 error / 上传图不落库）、只读查询、
   后台派发（队列排队与工作线程消费、fail-open）、路由（含**挂载后
-  真实请求**路径校验）、落库只覆盖单键、现有代码挂点在位。
+  真实请求**路径校验、纯 Bearer 无 X-User-Id 亦可读）、落库只覆盖单键、现有代码挂点在位。
 - `tests/services/test_vl_gateway.py`：`extra_images` 多图消息形状。
 - `web/tests/shot_conformity.test.js`（23 例）：徽标各状态与原位替换、面板与按钮、
   取全板结论、守望、手动审查、对账、XSS 转义、挂点在位与「无静态导入环」约束。
@@ -229,5 +242,10 @@ VL 调用方不传时行为不变，**不随模块摘除**。
 - `extra_config` 的读-改-写与机位隔离自检的回写存在极小概率的互相覆盖（既有设计的
   固有竞态；后果只是丢一条信息性结论，可手动复审）。
 - 审查调用不传用户令牌，模型消耗由平台承担（与两个既有 VL 自检同口径）。
-- 外部智能体（storyboard-agent-api）尚不能主动调用审查；分镜助手对话出图后也不会
-  自动审查。需要时在 `StoryboardAgentCommandService` 加一个 `review-shot-image` 命令即可。
+- **agent 路径已可读结论**（2026-11-28）：批次生图自动触发 + 两个只读 GET 已写入
+  SKILL.md「3D conformity review」节；CLI/agent 拆分的镜没有 3D 机位截图
+  （截图由前端浏览器沙箱回传），审查自动降级（`has_three_ref=false`，confidence 不得
+  high）。服务端 headless 渲染截图是独立立项，本模块未做。
+- 外部智能体仍不能**主动发起**一次审查（只读 + 自动触发已覆盖批次闭环）；需要时在
+  `StoryboardAgentCommandService` 加一个 `review-shot-image` 命令即可。分镜助手对话出图后
+  也不会自动审查。

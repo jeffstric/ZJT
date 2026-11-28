@@ -60,6 +60,8 @@ Fixed v1 endpoint paths:
 - `GET /api/script-split/tasks/{task_id}/result` — fetch final result (409 unless completed)
 - `POST /api/script-split/tasks/{task_id}/resume` — resume a paused / waiting_auth task
 - `POST /api/script-split/tasks/{task_id}/cancel` — cooperatively cancel a running task
+- `GET /api/storyboard/shot-conformity/storyboards/{storyboard_id}` — per-scene 3D-conformity review summary (read-only, no model call)
+- `GET /api/storyboard/shot-conformity/scenes/{scene_id}` — single-scene review detail (read-only, no model call)
 
 All `status_url` / endpoint paths above are **relative** to `base_url`; prepend `base_url` when calling.
 
@@ -192,7 +194,7 @@ curl -s -X POST "$BASE_URL/api/storyboard/agent/commands/create-storyboard-from-
 一致。若需调整画风/构图/画幅，请让用户在世界设置页修改，不要按分镜方案（如 A/B/C 版本）差异化
 覆盖——否则同世界不同集会出现画风不一致。
 
-Split linked script into storyboard scenes:
+Split linked script into storyboard scenes (add `"enable_director_stage":true,"sequence_mode":"quality"` for 3D-space splits — see below):
 
 ```bash
 curl -s -X POST "$BASE_URL/api/storyboard/agent/commands/split-from-script" \
@@ -202,9 +204,36 @@ curl -s -X POST "$BASE_URL/api/storyboard/agent/commands/split-from-script" \
 
 `video_gen_mode`：`first_last_frame`（默认，先画分镜图）或 `multi_reference`（参考生视频：不生分镜图，同一场短镜打包到 `max_shot_duration`，默认与 `max_group_duration` 相同）。参考生拆完不要再跑 `auto-generate-missing-images`，直接 `generate-video` + `image_mode=multi_reference`。
 
-`model` is **required** on the CLI/agent path (the server no longer falls back to a default model here). Call `list-llm-models` first to pick a reachable model, and pass `model_id` + `vendor_id` to pin the exact route when the same name is served by multiple vendors. If the storyboard already has scenes, the command returns `scenes_exist` (re-splitting an already-populated storyboard is not allowed) — create a new storyboard from the script, or clear existing scenes first.
+`model` is **required** on the CLI/agent path (the server no longer falls back to a default model here). Call `list-llm-models` first to pick a reachable model, and pass `model_id` + `vendor_id` to pin the exact route when the same name is served by multiple vendors. If the storyboard already has scenes, the command returns `scenes_exist` (re-splitting an already-populated storyboard is not allowed) — see **Re-split a storyboard (with 3D)** below.
+
+**3D 空间（导演台）参数** —— 拆分时生成分镜级 3D 空间代码（`prompt_json.three_scene_code`）并把布景世界（location world）上提：
+
+- `enable_director_stage`（bool，默认 false）：three_scene_code 生成的**唯一前提**。要 3D 空间必须显式传 `true`。
+- `sequence_mode`（`speed` / `balanced` / `quality`，默认 `speed`）：`quality` = 效果模式，拆分生成 3D 空间代码并上提 location world；`speed`/`balanced` 拆分**不产生** 3D 产物。**`quality` 仅商业版可用**，社区版调用返回 `enterprise_only`。
+- 要拆出「带 3D 空间」的故事板：`enable_director_stage:true` + `sequence_mode:"quality"` 两个都要传（只传其一拿不到 3D）。
+- 拆分完成后用 `list-scenes` 验收：每镜 `has_three_scene_code:true`（对应 location 行出现 world）。`has_three_ref` 表示该镜是否已有前端回传的 3D 机位截图（详见下方「3D 一致性审查」）。
 
 This is an **asynchronous** command. It creates a persistent split task and returns immediately with `task_id` and `status_url` (it does **not** block for the ~7-minute LLM parse).
+
+### Delete a storyboard
+
+```bash
+curl -s -X POST "$BASE_URL/api/storyboard/agent/commands/delete-storyboard" \
+  -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"storyboard_id":10}'
+```
+
+⚠️ **DESTRUCTIVE, irreversible**: deletes the storyboard AND all its scenes (FK CASCADE) — scene assets, batch entries, 3D review verdicts, voiceover bindings are all gone. Only the creator can delete (`forbidden` otherwise; `not_found` for unknown ids). There is no confirmation flag — double-check `storyboard_id` before calling.
+
+### Re-split a storyboard (with 3D)
+
+A populated storyboard cannot be split again (`scenes_exist`). The supported re-split flow deletes and recreates (storyboard id **changes**, same as the web UI behavior):
+
+1. `delete-storyboard {"storyboard_id":OLD}` — cascade-drops the old board and its scenes.
+2. `create-storyboard-from-script {"script_id":...}` — idempotent; returns the (new) `storyboard_id`. Pass the same `model`/`model_id`/`vendor_id` selection as before, or rely on the world-level preference.
+3. `split-from-script {"storyboard_id":NEW, "enable_director_stage":true, "sequence_mode":"quality", ...}` — poll the split task to `completed` (see *Poll split tasks*).
+
+If the user asks to keep the same storyboard id, tell them that is not supported by the agent surface and needs a manual web-side operation.
 
 ### Poll split tasks
 
@@ -344,6 +373,22 @@ curl -s "$BASE_URL/api/storyboard/image-batches/<batch_id>/status" -H "$AUTH"
 
 The status response carries aggregated fields computed from `items[]`, so you do not need to recount items yourself: `total`, `pending`, `running`, `completed`, `failed`, `skipped`, and `progress` (= `completed / total`). `submitted_count` mirrors the fixed planned count. Keep polling until `status` is terminal (`completed` / `failed` / `partial`) and `pending` + `running` are both `0`.
 
+### 3D conformity review (automatic after batch image generation)
+
+You do **not** need to call any command to trigger the review: when each batch item's first-frame image completes, the server automatically spawns a 3D-conformity review (an LLM judge compares the generated image against the scene's 3D space / camera view). While the batch runs, poll the read-only summary endpoint:
+
+```bash
+curl -s "$BASE_URL/api/storyboard/shot-conformity/storyboards/<storyboard_id>" -H "$AUTH"
+```
+
+Response: `{items: {<scene_id>: {scene_id, asset_id, report}}}` — only scenes that have 3D space code (`three_scene_code`) appear here. `report.verdict` ∈ `pending` | `pass` | `fail` | `error`; `report.stale=true` means the 3D space changed after the review and the verdict needs a manual re-review. Poll every ~10s until no scene is stuck in `pending` (a review takes ~30s–5min per scene; cap the total wait at scenes × 6 minutes). For a single scene, `GET /api/storyboard/shot-conformity/scenes/<scene_id>` returns `{eligible, reason, report}`.
+
+Tip: the summary reads each scene's **selected** first frame. Batch completion leaves the selection pointer unswitched until a task-status poll — if a scene shows `asset_id: null` with `report: null` right after the batch finished, call `GET /api/storyboard/<storyboard_id>/task-status?asset_type=first_frame` once (it auto-switches the selection), then re-poll the summary.
+
+When `verdict=fail`, `report.issues[]` carries one entry per problem: `dimension`, `severity`, `expected`, `actual`, `evidence` — quote these when reporting to the user, and spot-check at least one issue against the actual image (`scenes[].selected_assets.first_frame.result_url` from the task-status endpoint).
+
+**Degraded review (`has_three_ref=false`)**: the review compares the image against the scene's 3D camera screenshot (`prompt_json.three_shot_ref_image`), which the web frontend captures from the browser 3D sandbox. Scenes split purely via this API have **no** such screenshot, so `has_three_ref=false` — the review then judges only from text facts (composition directive, shot size, staging data) plus the scene plate: character identity/count and scene furnishing checks are still reliable, but camera-angle judgment is weak and `confidence` will never be `high`. You can predict this before generating images: `list-scenes` returns per-scene `has_three_scene_code` / `has_three_ref`, and `scene-context` returns the same two flags. Mention "本次审查无 3D 机位截图，机位判断把握有限" in your report when `has_three_ref=false`.
+
 You can also query it through the command endpoint:
 
 ```bash
@@ -448,6 +493,9 @@ python -m scripts.storyboard_agent_cli world-context --world-id 1 --user-id 1
 python -m scripts.storyboard_agent_cli world-context --world-id 1 --user-id 1 --include-full-story-outline
 python -m scripts.storyboard_agent_cli get-script --script-id 20 --user-id 1
 python -m scripts.storyboard_agent_cli split-from-script --storyboard-id 10 --user-id 1 --auth-token "<auth_token>" --model deepseek-v4-flash --video-gen-mode multi_reference --max-shot-duration 15
+# 3D 空间拆分（效果模式，商业版限定）：--enable-director-stage + --sequence-mode quality 两个都要传
+python -m scripts.storyboard_agent_cli split-from-script --storyboard-id 10 --user-id 1 --auth-token "<auth_token>" --model deepseek-v4-flash --model-id 11 --vendor-id 4 --enable-director-stage --sequence-mode quality
+python -m scripts.storyboard_agent_cli delete-storyboard --storyboard-id 10 --user-id 1
 python -m scripts.storyboard_agent_cli list-scenes --storyboard-id 10 --user-id 1
 python -m scripts.storyboard_agent_cli insert-scene --storyboard-id 10 --user-id 1 --after-scene-id 123 --title "Reaction shot" --duration 4 --prompt-json '{"scene_desc":"A quiet reaction shot."}'
 python -m scripts.storyboard_agent_cli update-scene --scene-id 123 --user-id 1 --duration 8 --title "Reaction shot"
@@ -469,4 +517,7 @@ After submitting generation, poll status every 3-5 seconds. Stop when no selecte
 - `missing_project_ids`: submission failed before creating generation tasks.
 - `invalid_asset_type`: use `first_frame`, `last_frame`, or `video` depending on command.
 - `not_found`: verify storyboard or scene ID.
+- `scenes_exist`: the storyboard already has scenes; split is rejected. Use the **Re-split a storyboard (with 3D)** flow (delete → create → split).
+- `enterprise_only`: the requested feature (e.g. `sequence_mode=quality` 效果模式) requires the commercial edition; on community deployments pick `speed`/`balanced` and skip 3D.
+- `forbidden`: you are not the creator of the resource (e.g. `delete-storyboard` only allows the creator).
 - Failed generation statuses should be reported with `message`/`error` from the status payload.
