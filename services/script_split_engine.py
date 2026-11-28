@@ -62,9 +62,14 @@ from services.storyboard_spatial.three_code import (
     normalize_three_scene_code,
     parse_stage_blocks,
 )
+from services.storyboard_spatial.three_composition import (
+    desc_stage_conflicts,
+    stage_block_visibility,
+)
 from services.storyboard_spatial.three_framing import (
     DEFAULT_FRAMING_ASPECT,
     aspect_from_ratio,
+    parse_three_code,
     repair_code_sequence,
     repair_framing_sequence,
 )
@@ -1262,6 +1267,9 @@ async def _store_parsed_segment(
     generation_attempt,
 ) -> None:
     """段结果校验、质检和落库。空间回看与直接生成共用。"""
+    # 描述-布景冲突诊断（纯几何，2026-11-28）：校对器是 LLM、可能 fail-open；
+    # 落库前确定性复核一遍，残留冲突挂 location_diagnostics 供前端可见。
+    _append_desc_stage_conflict_diagnostics(task, parsed, segment_context)
     hard_structure_errors = await _validate_segment_location_structure(
         parsed, cfg, plan=plan,
     )
@@ -2375,6 +2383,21 @@ async def step_publish(task: ScriptSplitTask) -> None:
             task.id, recheck_repaired, reinstated,
         )
 
+    # 描述-布景冲突诊断（发布终检后口径，2026-11-28 task 82 缺口）：终检
+    # 修完的机位才是真实落库机位；校对器在回看时刻的机位上判定，终检再改
+    # 机位后残留的描述-机位矛盾由本检测兜底可见。诊断写进 final_result 的
+    # shot.location_diagnostics，随 build_storyboard_scenes 落库。
+    await asyncio.to_thread(
+        _append_desc_stage_conflict_diagnostics,
+        task,
+        final_result,
+        {
+            "segment_id": "发布终检",
+            "three_code_aspect": aspect_from_ratio(workflow_ratio),
+            "location_blocks": location_stage_blocks,
+        },
+    )
+
     scenes_payload = await asyncio.to_thread(
         build_storyboard_scenes_from_parsed_script,
         final_result, style,
@@ -2893,6 +2916,7 @@ async def _reconcile_desc_sides(
         # 横屏（16:9）剧本落到竖屏缺省会把画面内实体误判成「画面外」，
         # 校对模型据此前删正确的描述。None 时校对只做相机后方判定（安全退化）。
         aspect=segment_context.get("three_code_aspect"),
+        stage_blocks_by_location=_stage_blocks_by_location_name(segment_context) or None,
         model=cfg.get("model"),
         vendor_id=cfg.get("vendor_id"),
         model_id=cfg.get("model_id"),
@@ -2900,6 +2924,92 @@ async def _reconcile_desc_sides(
         enable_thinking=bool(cfg.get("enable_thinking", False)),
         thinking_effort=cfg.get("thinking_effort", "medium"),
     )
+
+
+def _append_desc_stage_conflict_diagnostics(
+    task,
+    parsed: Dict[str, Any],
+    segment_context: Dict[str, Any],
+) -> int:
+    """描述-布景冲突确定性检测（2026-11-28 故事板19分镜1，纯函数）。
+
+    校对器（desc_side_reconciler）是 LLM 改写、fail-open 可能失败；本检测
+    用纯几何复核：描述点名了本镜机位按真实视锥看不到/只露一角的布景大件时，
+    往 shot['location_diagnostics'] 追加 desc_stage_conflict 警告——前端 3D
+    预览诊断列表直接显示，不阻断拆分、不改写任何字段。冲突仍在（校对失败
+    或 LLM 没改干净）才报；改写成功后冲突消失，重复落库不会堆叠（按 message
+    去重）。
+
+    挂点两处：①_store_parsed_segment 开头（回看/直落两条路径共用）；②发布
+    整链终检之后（真机 task 82：回看改写机位后校对时刻无冲突，发布终检又
+    修 1 镜机位——终检后的最终机位与描述的一致性此前无人再查）。体块数据
+    流复用 _attach_stage_blocks_to_items（location_blocks 发布口径 / 链上
+    makeStage / location_worlds 段内口径同源）；缺画幅 fail-open 跳过。
+    返回追加诊断的镜头数。
+    """
+    if not segment_context.get("three_code_aspect"):
+        return 0
+    shots = [
+        shot
+        for shot in _iter_parsed_shots(parsed)
+        if str(shot.get("three_scene_code") or "").strip()
+    ]
+    if not shots:
+        return 0
+    items = [{"code": str(shot.get("three_scene_code") or "")} for shot in shots]
+    _attach_stage_blocks_to_items(parsed, segment_context, shots, items)
+    aspect = segment_context["three_code_aspect"]
+    touched = 0
+    for shot, item in zip(shots, items):
+        code = str(item.get("code") or "")
+        desc = "\n".join(
+            str(shot.get(key) or "")
+            for key in ("opening_frame_description", "scene_detail", "scene_desc")
+        ).strip()
+        blocks = item.get("stage_blocks")
+        if not code.strip() or not desc or not blocks:
+            continue
+        try:
+            camera = parse_three_code(code)["camera"]
+        except Exception:
+            camera = None
+        if not camera:
+            continue
+        vis_list = stage_block_visibility(camera, blocks, aspect)
+        conflicts = desc_stage_conflicts(desc, vis_list)
+        if not conflicts:
+            continue
+        diagnostics = shot.get("location_diagnostics")
+        if not isinstance(diagnostics, list):
+            diagnostics = []
+        seen_messages = {
+            str(entry.get("message") or "")
+            for entry in diagnostics
+            if isinstance(entry, dict)
+        }
+        appended = False
+        for conflict in conflicts:
+            message = (
+                f"画面描述写「{conflict['clause']}」，但按本镜 3D 机位与画幅，"
+                f"{conflict['fact']}"
+            )
+            if message in seen_messages:
+                continue
+            diagnostics.append({
+                "code": "desc_stage_conflict",
+                "severity": "warning",
+                "message": message,
+            })
+            appended = True
+        if appended:
+            shot["location_diagnostics"] = diagnostics
+            touched += 1
+    if touched:
+        logger.info(
+            "task %s 段 %s 描述-布景冲突诊断 %d 镜（desc_stage_conflict）",
+            task.id, segment_context.get("segment_id"), touched,
+        )
+    return touched
 
 
 async def _reconcile_desc_sides_logged(task, seg, parsed, segment_context, cfg) -> None:
