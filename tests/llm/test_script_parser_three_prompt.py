@@ -261,3 +261,55 @@ def test_static_rules_no_longer_tell_model_to_pull_back_for_crowds():
     assert "把机位拉远" not in THREE_SCENE_CODE_REQUIREMENTS
     assert "相对机位横向并排" in THREE_SCENE_CODE_REQUIREMENTS
     assert "不要靠拉远机位凑同框" in THREE_SCENE_CODE_REQUIREMENTS
+
+
+# ---- 画面描述与 3D 机位的分工（第 12 条 + 第 6 条让位指针 + 字段说明 3D 口径，
+#      2026-11-28 故事板19分镜1：描述写「房间中央横着长凳」与自身机位投影相反）----
+
+DESC_ANCHOR_REMOVED = "场景布局、物品摆放、光线方向和强度；构图信息如三分法、景深、视角等"
+DESC_ANCHOR_3D = "见 3D 条款第 12 条"
+
+
+def test_static_rules_carry_desc_camera_division():
+    """3D 条款第 12 条：画面描述不写布局构图、机位落点只进 camera_anchor。"""
+    assert "画面描述与 3D 机位的分工" in THREE_SCENE_CODE_REQUIREMENTS
+    assert "不写布局与构图" in THREE_SCENE_CODE_REQUIREMENTS
+    assert "spatial_layout.camera_anchor" in THREE_SCENE_CODE_REQUIREMENTS
+
+
+def test_rule6_yields_to_rule12_pointer_present(prompt_of):
+    """第 6 条带让位指针；开/关 3D 都在（指针是条件句，非 3D 语义不变）。"""
+    pointer = "以 3D 空间代码条款第 12 条为准"
+    _system, user_on = prompt_of(_segment())
+    assert pointer in user_on
+    _system, user_off = prompt_of(_segment(enable_three_scene_code=False))
+    assert pointer in user_off
+
+
+def test_json_example_desc_field_switches_for_3d(prompt_of):
+    """3D 模式：JSON 示例的字段说明换成 3D 口径（不写布局构图）。"""
+    _system, user = prompt_of(_segment())
+    assert DESC_ANCHOR_REMOVED not in user
+    assert DESC_ANCHOR_3D in user
+
+
+@pytest.mark.parametrize(
+    "segment_context",
+    [
+        None,
+        {"segment_id": "seg_0001", "quality_mode": True, "enable_three_scene_code": False},
+    ],
+)
+def test_json_example_desc_field_untouched_without_3d(prompt_of, segment_context):
+    """非 3D：字段说明保持原样（没有机位代码时构图只能靠描述承载）。"""
+    _system, user = prompt_of(segment_context)
+    assert DESC_ANCHOR_REMOVED in user
+    assert DESC_ANCHOR_3D not in user
+
+
+def test_apply_desc_style_example_reports_missing_anchor(caplog):
+    """示例模板改动导致锚点失效：原样返回并告警，不阻断拆分。"""
+    from llm.script_parser import _apply_three_code_desc_style_example
+    with caplog.at_level(logging.WARNING, logger="llm.script_parser"):
+        assert _apply_three_code_desc_style_example("模板已改，没有锚点") == "模板已改，没有锚点"
+    assert [record.getMessage() for record in caplog.records if "字段说明未切换" in record.getMessage()]

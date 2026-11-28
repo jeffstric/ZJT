@@ -636,6 +636,11 @@ setCamera(2.9, 1.45, 20.2, 1.0, 1.05, 18.8, 38);
 moveActor('奶酪', -1.2, 1.6, {facing: 180});
 setCamera(0, 1.6, 4.6, -0.8, 1.0, 1.2, 45);
 ```
+12. **画面描述与 3D 机位的分工（本条优先于前文对画面描述的「场景布局/构图信息/相机位置/画面落点」相关要求）**：镜头从哪里朝哪里拍、人与家具落在画面什么位置，由 `three_scene_code` 的 `setCamera` 与站位唯一决定，服务端按机位投影生成构图事实注入生图；你无法从 `setCamera` 的数字推算当前画幅里装得下什么，凭想象写的布局几乎必然与机位投影相反（真机实锤：竖屏机位下长凳只在画面角落露出一角，描述却写「房间中央横着长凳」，成图跟着描述画错，3D 审查 fail）。因此画面描述（opening_frame_description / scene_detail）：
+   - **不写布局与构图**：不写「房间中央」「沿墙排开」「远端墙上」「纵深处」「前景」「贯穿画面」「三分线」「透视线条」这类画面位置/构图表述；
+   - 环境只写**镜头看得到的大件**，并以角色身体为参照（「他身后的门洞」「他手边的长凳一端」）；画幅为竖屏时水平视野只有约 26°（FOV 45、9:16），沿房间长轴取景时两侧墙上的大件多半在画面外，更不要逐件罗列；
+   - 相机位置、拍摄方向、主要角色的画面落点只写进 `spatial_layout.camera_anchor`，不写进画面描述正文；
+   - 画面描述写：角色动作、姿态、表情、手中物件、光影与景别氛围。
 """
 
 def _entrance_gap_range_text() -> str:
@@ -2035,6 +2040,39 @@ def _inject_three_code_example(example: str) -> str:
     return example
 
 
+# JSON 示例 opening_frame_description 字段说明的 3D 口径替换（2026-11-28
+# 故事板19分镜1 病根）：基础示例要求描述「场景布局、物品摆放…构图信息如
+# 三分法」，与 3D 条款第 12 条（布局构图由机位代码承载）冲突且无消解——
+# 拆分 LLM 两条都照做，凭想象写布局，与自身 setCamera 投影相反。3D 模式
+# 下把字段说明换成 3D 口径（非 3D 不替换，示例逐字节不变）。锚点失效时
+# 只告警不阻断（与 _inject_three_code_example 同款防御）。
+_DESC_EXAMPLE_ANCHOR = (
+    "镜头起始画面的详细描述（用于AI生成首帧图像,必须详细到能让AI准确还原画面,包括："
+    "画面中所有在场角色（用【【角色名】】格式）的位置、姿态、表情或动作"
+    "（固有外貌如发型/体型/标志服装不要写，交给角色库）；场景布局、物品摆放、"
+    "光线方向和强度；构图信息如三分法、景深、视角等。"
+)
+_DESC_EXAMPLE_3D = (
+    "镜头起始画面的详细描述（用于AI生成首帧图像,必须详细到能让AI准确还原画面,包括："
+    "画面中所有在场角色（用【【角色名】】格式）的位置、姿态、表情或动作"
+    "（固有外貌如发型/体型/标志服装不要写，交给角色库）；镜头看得到的环境大件、"
+    "光线方向和强度（开启 3D 空间代码时环境布局与构图由机位代码决定，"
+    "见 3D 条款第 12 条：不写陈设在画面中的位置、不写三分法/透视等构图词）；"
+    "景别与氛围。"
+)
+
+
+def _apply_three_code_desc_style_example(example: str) -> str:
+    """3D 模式下把 JSON 示例的 opening_frame_description 字段说明换成 3D 口径。"""
+    if _DESC_EXAMPLE_ANCHOR not in example:
+        logger.warning(
+            "JSON 输出示例锚点未命中，画面描述字段说明未切换 3D 口径: %r",
+            _DESC_EXAMPLE_ANCHOR[:48],
+        )
+        return example
+    return example.replace(_DESC_EXAMPLE_ANCHOR, _DESC_EXAMPLE_3D, 1)
+
+
 async def parse_script_to_shots(
     script_content: str,
     max_group_duration: int = 15,
@@ -2715,6 +2753,7 @@ async def parse_script_to_shots(
         # _inject_three_code_example）。非 3D 调用不做替换，示例逐字节不变。
         if _three_code_requested(segment_context):
             json_format_example = _inject_three_code_example(json_format_example)
+            json_format_example = _apply_three_code_desc_style_example(json_format_example)
 
         # 总分镜时长预算块（总分镜时长控制开启时注入，见
         # docs/script/script_split_total_duration_control.md）
@@ -2850,7 +2889,7 @@ async def parse_script_to_shots(
    - **【近景/特写连续性】近景、特写只改变构图焦点，不自动改变角色是否在场。如果上一镜头中另一个角色仍在同一车舱/房间/座位，且本镜头没有在 `spatial_layout.continuity.changed_positions` 声明真实空间变化，必须说明他在本镜头中是边缘可见、背景模糊、局部可见，还是因裁切处于镜头外；禁止让角色凭空消失。**
    - **【真实空间变化】角色离开原容器/原场景、换座、进入其他区域等语义必须由你在同一次 JSON 输出的 `spatial_layout.continuity.changed_positions[]` 中结构化表达；后处理只读取这个结构化字段，不会从自然语言描述里猜测。**
    - 必须与 `focus_character_ids`、`spatial_layout.slots[].visibility`、`spatial_layout.slots[].framing_role` 保持一致：主角写充分，secondary_continuity 角色弱化但保留空间关系。
-   - 必须与 `spatial_layout.camera_anchor` 保持一致：首帧描述要写清相机在真实空间中的位置、拍摄方向、相对主要角色的方位角度，以及主要角色在画面左右/前后/边界上的落点。禁止只写"从车内拍摄"、"室内视角"这类无法复原机位的笼统描述。
+   - 必须与 `spatial_layout.camera_anchor` 保持一致：首帧描述要写清相机在真实空间中的位置、拍摄方向、相对主要角色的方位角度，以及主要角色在画面左右/前后/边界上的落点。禁止只写"从车内拍摄"、"室内视角"这类无法复原机位的笼统描述。（开启 3D 空间代码时，本条中「场景布局/构图信息/相机位置/画面落点」相关要求以 3D 空间代码条款第 12 条为准：布局与构图由机位代码承载，画面描述不写）
    - 如果首帧描述使用"透过车窗可见"、"隔着玻璃看到车内"、"窗外看向车内"等外部观察措辞，`spatial_layout.camera_anchor.camera_position` 必须写成车外/窗外位置；禁止同时输出车内后排、车内中央扶手区等内部机位。
    - 遵守 `seat_source_constraint`：载具内角色座位必须继承原文或上一镜头已建立的物理座位。若角色原本是左右并排/副驾驶位/驾驶室左侧或右侧，不能因为近景、单人焦点或机位变化而改成后排座位；后排座位只有原文明确写出或 `changed_positions[]` 声明真实换座时才可出现。
    - **涉及角色名称时必须用【【角色名】】格式包裹（注意：只对角色名称使用，场景名称不要使用）**

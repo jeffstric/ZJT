@@ -5,6 +5,7 @@ LLM 校对器：确定性投影打包、字素预筛、JSON 解析应用、fail-
 生成侧提示词规则（THREE_SCENE_CODE_REQUIREMENTS 第 11 条）的静态断言。
 LLM 判断本身不可单测，真机验证走真实拆分。
 """
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -627,3 +628,107 @@ def test_prompt_rule_quantifies_shot_distance():
     assert "距离必须与景别文字自洽" in THREE_SCENE_CODE_REQUIREMENTS
     for kw in ("特写 0.6", "近景 1.2", "中景 2.2", "全景 4", "远景 7"):
         assert kw in THREE_SCENE_CODE_REQUIREMENTS
+
+
+# ===== 布景可见性预筛（2026-11-28 故事板19分镜1：竖屏 26° 视场，描述写
+# 「房间中央横着长凳」「沿墙排开储物柜」，旧三条预筛全不触发整镜跳过）=====
+
+_STAGE_WORLD = """startScene('保安更衣室');
+makeStage('地面', 6.0, 9.0, 0, 0, {h: 0.05});
+makeStage('储物柜A', 0.5, 1.8, 2.7, -3.2, {h: 2.0});
+makeStage('储物柜B', 0.5, 1.8, 2.7, -1.4, {h: 2.0});
+makeStage('长凳', 0.6, 2.6, 0.6, 1.2, {h: 0.45});
+makeStage('洗手台', 0.6, 0.5, -2.6, 3.6, {h: 0.85});"""
+
+_STAGE_CODE = (
+    "makeActor('李卫国', 0.0, -3.4, {facing: 0, pose: 1});\n"
+    "setCamera(-1.9, 1.65, 3.6, 0.0, 1.15, -2.4, 45);"
+)
+
+_STAGE_DESC = (
+    "全景：【【李卫国】】站在门内侧的通道上，前方沿墙排开一组灰色金属储物柜，"
+    "房间中央横着一张深色木质长凳，画面以纵深透视线条延伸。"
+)
+
+
+def _make_stage_parsed(desc=_STAGE_DESC):
+    return {
+        "characters": [{"id": "char_1", "name": "李卫国"}],
+        "locations": [{"id": "loc_001", "name": "保安更衣室"}],
+        "shot_groups": [
+            {
+                "group_id": "g1",
+                "shots": [
+                    {
+                        "shot_number": 1,
+                        "shot_id": "s1",
+                        "location_id": "loc_001",
+                        "three_scene_code": _STAGE_CODE,
+                        "opening_frame_description": desc,
+                        "scene_detail": "",
+                        "characters_present": ["char_1"],
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def _stage_blocks_by_location():
+    from services.storyboard_spatial.three_code import parse_stage_blocks
+    return {"保安更衣室": parse_stage_blocks(_STAGE_WORLD)}
+
+
+def test_collect_shots_routes_stage_conflict_without_side_glyph():
+    """描述无左右字素、角色都在场，但点名的布景在画外/擦边 → 第 4 条预筛命中。"""
+    items = _collect_desc_shots(
+        _make_stage_parsed(), None, aspect=9.0 / 16.0,
+        stage_blocks_by_location=_stage_blocks_by_location(),
+    )
+    assert len(items) == 1
+    labels = {c["label"] for c in items[0]["stage_conflicts"]}
+    assert "储物柜" in labels
+    assert "长凳" in labels
+    assert items[0]["stage_facts"]
+
+
+def test_collect_shots_skips_when_stage_visible_landscape():
+    """横屏下同描述：储物柜/长凳入画 → 无布景冲突，旧预筛也不命中 → 整镜跳过。"""
+    items = _collect_desc_shots(
+        _make_stage_parsed(), None, aspect=16.0 / 9.0,
+        stage_blocks_by_location=_stage_blocks_by_location(),
+    )
+    assert items == []
+
+
+def test_collect_shots_stage_fail_open_without_blocks():
+    """无世界/缺画幅：不出布景事实也不触发第 4 条预筛（fail-open）。"""
+    assert _collect_desc_shots(
+        _make_stage_parsed(), None, aspect=9.0 / 16.0,
+        stage_blocks_by_location=None,
+    ) == []
+    assert _collect_desc_shots(
+        _make_stage_parsed(), None, aspect=None,
+        stage_blocks_by_location=_stage_blocks_by_location(),
+    ) == []
+
+
+def test_reconcile_payload_carries_stage_facts(monkeypatch):
+    """payload 在投影事实外携带「布景可见性事实」，供模型按事实改写布局句。"""
+    calls = _mock_llm(monkeypatch, json.dumps({"fixed": {}, "unchanged": ["1"]}))
+    applied = asyncio.run(reconcile_desc_sides(
+        _make_stage_parsed(), aspect=9.0 / 16.0,
+        stage_blocks_by_location=_stage_blocks_by_location(),
+    ))
+    assert applied == 0
+    user_content = calls[0]["messages"][1]["content"]
+    assert "布景可见性事实" in user_content
+    assert "长凳" in user_content
+
+
+def test_system_prompt_covers_env_layout_alignment():
+    """系统提示词新增「环境布局对齐」改写规则；旧口径不再把环境布局列为不可动。"""
+    from llm.desc_side_reconciler import _RECONCILE_SYSTEM_PROMPT
+    assert "环境布局对齐" in _RECONCILE_SYSTEM_PROMPT
+    assert "布景可见性事实" in _RECONCILE_SYSTEM_PROMPT
+    assert "环境布局陈述（墙在左侧）" not in _RECONCILE_SYSTEM_PROMPT
