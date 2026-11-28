@@ -3287,3 +3287,87 @@ def test_revive_login_expired_items_skips_other_failures_and_once_flag(patched_s
     updates.clear()
     assert service._revive_login_expired_failed_items(job, items) is False
     assert updates == []
+
+
+def test_delete_storyboard_deletes_and_reports_affected(patched_storyboard_cli, monkeypatch):
+    """delete_storyboard：创建者可删 → 走 StoryboardModel.delete 并返回 affected；
+    不存在 → not_found；非创建者（ensure_resource_access 403）→ forbidden。"""
+    from fastapi import HTTPException
+
+    from services.storyboard_agent_cli_service import StoryboardCliError
+
+    harness = patched_storyboard_cli
+    module = harness.module
+    deletes = []
+    monkeypatch.setattr(
+        harness.storyboard_model,
+        "delete",
+        staticmethod(lambda record_id: deletes.append(int(record_id)) or 1),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        module,
+        "ensure_resource_access",
+        lambda resource, user_id, action, resource_name="资源": None,
+    )
+
+    service = module.StoryboardAgentCliService(submitter=harness.submitter)
+    result = service.delete_storyboard(22, 7)
+
+    assert result["success"] is True
+    assert result["storyboard_id"] == 22
+    assert result["affected"] == 1
+    assert deletes == [22]
+
+    with pytest.raises(StoryboardCliError) as exc_info:
+        service.delete_storyboard(999, 7)
+    assert exc_info.value.error_code == "not_found"
+
+    def _deny(resource, user_id, action, resource_name="资源"):
+        raise HTTPException(status_code=403, detail=f"仅创建者可删除该{resource_name}")
+
+    monkeypatch.setattr(module, "ensure_resource_access", _deny)
+    with pytest.raises(StoryboardCliError) as exc_info:
+        service.delete_storyboard(22, 8)
+    assert exc_info.value.error_code == "forbidden"
+    assert "仅创建者" in exc_info.value.message
+    assert deletes == [22], "403 时不应触发删除"
+
+
+def test_scene_three_flags_exposed_in_list_scenes_and_scene_context(
+    patched_storyboard_cli, monkeypatch
+):
+    """list-scenes / scene-context 暴露 has_three_scene_code + has_three_ref，
+    agent 生图前即可预判 3D 一致性审查会否降级（code 有而截图无）。"""
+    module = patched_storyboard_cli.module
+    scene = module.StoryboardSceneModel.get_by_id(11)
+    scene.prompt_json["three_scene_code"] = "setCamera(0, 1.6, 4)"
+    scene.prompt_json.pop("three_shot_ref_image", None)
+    monkeypatch.setattr(
+        module.StoryboardSceneModel,
+        "list_by_storyboard",
+        staticmethod(lambda storyboard_id: [scene]),
+    )
+    service = module.StoryboardAgentCliService(submitter=patched_storyboard_cli.submitter)
+
+    summary = service.list_scenes(22, 7)["scenes"][0]
+    assert summary["has_three_scene_code"] is True
+    assert summary["has_three_ref"] is False
+
+    context = service.scene_context(11, 7)
+    assert context["has_three_scene_code"] is True
+    assert context["has_three_ref"] is False
+
+    # 前端已回传机位截图后：预判审查完整（不降级）
+    scene.prompt_json["three_shot_ref_image"] = "upload/agent/three_shot/s11.png"
+    summary = service.list_scenes(22, 7)["scenes"][0]
+    context = service.scene_context(11, 7)
+    assert summary["has_three_ref"] is True
+    assert context["has_three_ref"] is True
+
+    # 无 3D 代码的镜：审查不受理（not_eligible），两个标记同为 False
+    scene.prompt_json.pop("three_scene_code")
+    scene.prompt_json.pop("three_shot_ref_image")
+    summary = service.list_scenes(22, 7)["scenes"][0]
+    assert summary["has_three_scene_code"] is False
+    assert summary["has_three_ref"] is False

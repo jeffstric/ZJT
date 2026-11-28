@@ -201,6 +201,23 @@ class StoryboardAgentCommandService:
                     # 已移除：画风与构图由世界表继承，禁止命令行差异化覆盖。
                 },
                 {
+                    "name": "delete-storyboard",
+                    "permission": "storyboard:delete",
+                    "params": ["storyboard_id"],
+                    "response": {
+                        "success": "bool",
+                        "storyboard_id": "int",
+                        "affected": "int",
+                    },
+                    # ⚠️ 破坏性操作：scene 表对 storyboard 有 FK ON DELETE CASCADE，
+                    # 分镜及其素材/审查结论/配音条目随板删除，不可恢复。
+                    "note": (
+                        "DESTRUCTIVE: deletes the storyboard AND all its scenes (CASCADE), "
+                        "including scene assets, image batches entries and review verdicts. "
+                        "Only the creator may delete. Re-splitting needs this + create + split."
+                    ),
+                },
+                {
                     "name": "split-from-script",
                     "permission": "storyboard:update",
                     "params": [
@@ -511,6 +528,12 @@ class StoryboardAgentCommandService:
                 model=data.get("model"),
                 model_id=_to_int(data.get("model_id"), "model_id"),
                 vendor_id=_to_int(data.get("vendor_id"), "vendor_id"),
+            )
+
+        if command == "delete-storyboard":
+            return self.service.delete_storyboard(
+                storyboard_id=_to_required_int(data.get("storyboard_id"), "storyboard_id"),
+                user_id=_to_required_int(data.get("user_id"), "user_id"),
             )
 
         if command == "split-from-script":

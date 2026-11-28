@@ -165,6 +165,13 @@ def build_parser() -> argparse.ArgumentParser:
     create_storyboard.add_argument("--model-id", type=int)
     create_storyboard.add_argument("--vendor-id", type=int)
 
+    delete_storyboard = subparsers.add_parser(
+        "delete-storyboard",
+        help="Delete a storyboard AND all its scenes (CASCADE, destructive; creator only).",
+    )
+    delete_storyboard.add_argument("--storyboard-id", type=int, required=True)
+    delete_storyboard.add_argument("--user-id", type=int, required=True)
+
     split_script = subparsers.add_parser(
         "split-from-script",
         help="Parse linked script into storyboard scenes (async: returns task_id, poll GET /api/script-split/tasks/{task_id}).",
@@ -202,6 +209,19 @@ def build_parser() -> argparse.ArgumentParser:
     split_script.add_argument("--language", default="")
     split_script.add_argument("--dialogue-language", default="")
     split_script.add_argument("--prompt-language", default="")
+    # 「生成 3D 导演台」开关 + 参考图链路模式：three_scene_code（3D 空间）生成的
+    # 唯一前提 = enable_director_stage=true 且 sequence_mode=quality（效果模式，
+    # 商业版限定）。CLI 此前漏传这两个参数，导致 agent/CLI 拆分永远拿不到 3D。
+    split_script.add_argument(
+        "--enable-director-stage", action="store_true",
+        help="Enable 3D director stage (prerequisite for three_scene_code generation).",
+    )
+    split_script.add_argument(
+        "--sequence-mode",
+        choices=["speed", "balanced", "quality"],
+        default="speed",
+        help="quality=效果模式（拆分生成 3D 空间代码并上提 location world，商业版限定）；speed/balanced 无 3D 产物。",
+    )
 
     generate_image = subparsers.add_parser("generate-image", help="Generate a storyboard frame.")
     generate_image.add_argument("--scene-id", type=int, required=True)

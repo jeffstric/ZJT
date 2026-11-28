@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from config.config_util import get_config, get_current_env, get_dynamic_config_value
 from config.constant import (
+    Action,
     Edition,
     StoryboardAgentCommandConstants,
     StoryboardAgentReadConstants,
@@ -102,7 +103,9 @@ from services.storyboard_asset_service import (
     asset_result_url as _asset_row_result_url,
     resolve_scene_generation_bindings,
 )
+from fastapi import HTTPException
 from utils.computing_power import get_computing_power_for_task
+from utils.resource_access import ensure_resource_access
 
 
 VALID_IMAGE_MODES = {"auto", "text_to_image", "image_edit"}
@@ -906,6 +909,31 @@ class StoryboardAgentCliService:
             result["warning"] = preference_warning
         return result
 
+    def delete_storyboard(self, storyboard_id: int, user_id: int) -> Dict[str, Any]:
+        """删除故事板及全部分镜（CASCADE，破坏性操作）。
+
+        访问校验与 web 路由 DELETE /api/storyboard/{id} 同口径：
+        get_by_id → 404 兜底 → ensure_resource_access(Action.DELETE，仅创建者) →
+        StoryboardModel.delete。scene 表对 storyboard 有 FK ON DELETE CASCADE，
+        分镜及其素材/审查结论随板删除；script_id 无 FK，无需 unlink（那是删剧本的路径）。
+        ensure_resource_access 抛的是 fastapi HTTPException，这里转成
+        StoryboardCliError("forbidden")，CLI/命令面拿统一错误信封。
+        """
+        storyboard = StoryboardModel.get_by_id(int(storyboard_id))
+        if not storyboard:
+            raise StoryboardCliError("not_found", f"storyboard not found: {storyboard_id}")
+        try:
+            ensure_resource_access(storyboard, int(user_id), Action.DELETE, "故事板")
+        except HTTPException as exc:
+            raise StoryboardCliError("forbidden", str(getattr(exc, "detail", "") or exc))
+        affected = StoryboardModel.delete(int(storyboard_id))
+        return {
+            "success": True,
+            "storyboard_id": int(storyboard_id),
+            "affected": int(affected),
+            "message": "故事板及全部分镜已删除（CASCADE）",
+        }
+
     def _three_shot_ref_item(self, prompt_json: Dict[str, Any]) -> Optional[Dict[str, str]]:
         """scene 有 3D 空间代码且前端已上传机位截图时，返回构图参考图 item。
 
@@ -1047,6 +1075,12 @@ class StoryboardAgentCliService:
             "reference_image_items": reference_image_items,
             "missing_characters": missing_characters,
             "characters_without_reference": characters_without_reference,
+            # 3D 一致性审查预判（与 shot_conformity 模块字段同名）：
+            # has_three_scene_code=False → 审查不受理（reason=not_eligible）；
+            # code 有而截图无 → 批次生图后会自动审查，但降级为纯文字判断
+            # （无机位截图，机位与站位把握有限，confidence 不会为 high）。
+            "has_three_scene_code": bool(three_code),
+            "has_three_ref": bool(str(prompt_json.get("three_shot_ref_image") or "").strip()),
             "user_id": user_id,
         }
 
@@ -4350,6 +4384,14 @@ class StoryboardAgentCliService:
         scene_id = int(_get_field(scene, "id"))
         prompt_json = _parse_json(_get_field(scene, "prompt_json"), {}) or {}
         scene_desc = prompt_json.get("scene_desc") if isinstance(prompt_json, dict) else None
+        # 3D 空间/审查预判标记（与 shot_conformity 模块 has_three_ref 同名同口径）：
+        # has_three_scene_code=False → 审查不受理；code 有而截图无 → 审查降级
+        # （无机位截图，把握有限），agent 生图前即可预判。
+        has_three_code = _scene_has_three_scene_code(scene)
+        has_three_ref = bool(
+            isinstance(prompt_json, dict)
+            and str(prompt_json.get("three_shot_ref_image") or "").strip()
+        )
         return {
             "scene_id": scene_id,
             "index": index,
@@ -4357,6 +4399,8 @@ class StoryboardAgentCliService:
             "summary": scene_desc or _get_field(scene, "video_prompt") or "",
             "duration": _get_field(scene, "duration"),
             "sort_order": _get_field(scene, "sort_order"),
+            "has_three_scene_code": has_three_code,
+            "has_three_ref": has_three_ref,
             "asset_status": {
                 "first_frame": self._scene_asset_summary(scene, "first_frame"),
                 "last_frame": self._scene_asset_summary(scene, "last_frame"),
