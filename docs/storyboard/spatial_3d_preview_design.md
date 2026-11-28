@@ -418,6 +418,7 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 >   | 码 | 级别 | 含义 |
 >   | --- | --- | --- |
 >   | `framing_visibility_relaxed` | warning | 景别上限触顶后画面内无角色，放宽后退保证主体可见（2026-11-25 起到墙时带「(已到墙体)」） |
+>   | `framing_embedded_actor_pushed` | warning | 2026-11-28 新增：镜头嵌入人物（角色距机位 <0.35m），已推离到 0.75m 前景位，请到 3D 编辑器核对构图 |
 >   | `framing_rescue_retargeted` | warning | 2026-11-25 新增：场景范围内无法同框，机位改为只拍离原焦点最近的一名角色，其余在画外 |
 >   | `framing_visibility_rescued` | warning | 2026-11-25 新增：只把焦点对准角色质心就有人完整入画，机位未后退 |
 >   | `framing_no_actor_in_frame` | error | 救援到墙/退满仍无任何必须入画角色完整入画（文案点明是否被墙体挡住） |
@@ -452,6 +453,28 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 
 `workflow_ratio` 进 generate-from-script 的 request_config（即 active_key）：
 改画幅即视为新生成意图，幂等键语义正确。
+
+> **2026-11-28 镜头嵌入人物：OTS 豁免的下限（板23 分镜3）**：
+> 豁免的前提是「贴机位角色只占画面边缘的前景肩膀」；角色贴到镜头上
+> （< `FRAMING_OTS_EMBEDDED_DIST`(0.35m)，真机 0.21m，人偶占满 3D 截图）
+> 时前提不成立，跳过守卫等于把「镜头怼进身体」原样落库。`repair_framing_sequence`
+> 在 OTS 判定前先把嵌入角色沿「机位→角色」方向推离到 `FRAMING_OTS_PUSH_DIST`
+> (0.75m，严格留在 OTS 带内 → 下一轮幂等跳过)；推后若仍在视轴中央
+> （|x_norm| < 0.75）再横向挪到画缘成前景肩膀。写回形态与碰撞守卫同
+> （增量 `moveActor`），朝向/姿态不动，方向退化 fail-open。
+> 配套两处口径：①构图指令 `screen_side` 贴机位带（前方 ≤0.3m）不再一律
+> 判「画面外」——近侧边缘仍在视锥内（|lateral|−半宽 ≤ forward·tan_h）的
+> 实体改判新档 `SIDE_NEAR_LENS`「镜头正前方（贴脸遮挡画面）」，横向已离开
+> 视锥的贴脸实体（从镜头旁经过）仍判画面外——旧口径与 3D 截图相反，
+> 生图按文字画出无遮挡全景；②3D 回看补丁落地前校验「镜头嵌入人物」：
+> 角色坐标距机位 <0.35m 或机位补丁贴进任意在场角色 <0.35m → 该条拒收
+> （fail-open，其余照常），system prompt 同步写明会被拒收（§14.3）。
+> 测试：`test_embedded_actor_is_pushed_off_the_lens`（含幂等）、
+> `test_embedded_on_axis_actor_is_nudged_to_frame_edge`、
+> `test_screen_side_near_lens_axis_vs_off_axis`、
+> `test_directive_near_lens_phrase_not_marked_offscreen`、
+> `test_review_patch_rejects_actor_landed_on_lens`、
+> `test_review_patch_rejects_camera_landed_on_actor`。
 
 ### 11.5 测试与验证
 
@@ -860,6 +883,16 @@ location 世界时剥离 `startScene`，同 location 的后续重放因此保留
 横屏/未传世界不写同框数字、系统 prompt 文案）、`tests/services/
 test_script_split_engine.py`（回看摘要收到画幅与场景范围、空补丁告警与
 16384 额度）。
+
+### 14.3 回看补丁的「镜头嵌入人物」拒收（2026-11-28）
+
+真机板23 分镜3：回看提示词明令「不是把他往镜头跟前挪」，模型仍把王小胖
+挪到镜头正前方 0.21m（提示词是软约束）。`apply_review_response` 落地补丁前
+按确定性校验把关：角色坐标距机位 eye(xz) < `FRAMING_OTS_EMBEDDED_DIST`
+(0.35m)、或机位补丁 eye 贴进任意在场角色 <0.35m → **只拒收该条坐标**
+（fail-open，同补丁其余条目照常落地），logger.warning 汇总拒收明细；
+system prompt 同步写明「会被系统拒收」。拒收后站位保留原值，出画矛盾由
+描述校对兜底（描述对齐到 3D）。取景守卫的推离修复见 §11.4 2026-11-28 块。
 
 ## 15. 描述方位校对（2026-11-14，LLM 语义级，无词表）
 
