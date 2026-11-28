@@ -4,6 +4,7 @@ from pathlib import Path
 
 from config.constant import ScriptSplitConstants
 from llm.script_parser import THREE_SCENE_CODE_REQUIREMENTS
+from services.storyboard_spatial.three_framing import parse_three_code
 from services.storyboard_spatial.three_space_review import (
     SPACE_REVIEW_SYSTEM,
     apply_review_response,
@@ -245,3 +246,41 @@ def test_digest_omits_coframe_facts_for_landscape_or_without_world():
         scene_worlds=[{"name": "空场景", "world_code": ""}, "not-a-dict"], ratio_text="9:16",
     )
     assert "布景范围 x∈" not in empty_world and "多人同框硬约束" in empty_world
+
+
+# ---- 回看补丁「镜头嵌入人物」拒收（2026-11-28 板23 分镜3） ----
+
+def test_review_patch_rejects_actor_landed_on_lens():
+    """把角色挪到镜头正前方 0.21m 的补丁被拒收（真机：回看把王小胖挪到
+    镜头跟前，人偶占满 3D 截图），同补丁里的正常条目照常落地。"""
+    parsed = _lobby_parsed()  # 机位 eye (0.05, 1.6, 4.07)，王小胖 (1.5, -1.2)
+    text = json.dumps({"shots": [{
+        "index": 0,
+        "camera": {"eye": [0.05, 1.6, 4.07], "target": [0.5, 1.1, 0.1], "fov": 45},
+        "actors": [
+            {"name": "王小胖", "x": 0.05, "z": 3.86},   # 距机位 0.21m → 拒收
+            {"name": "赵志高", "x": 1.2, "z": 1.0},     # 正常 → 落地
+        ],
+    }]})
+    out = apply_review_response(parsed, text)
+    code = out["shot_groups"][0]["shots"][0]["three_scene_code"]
+    actors = parse_three_code(code)["actors"]
+    assert actors["王小胖"] == (1.5, -1.2)   # 原站位保留
+    assert actors["赵志高"] == (1.2, 1.0)    # 正常补丁已应用
+
+
+def test_review_patch_rejects_camera_landed_on_actor():
+    """机位补丁贴进角色身体（<0.35m）同样拒收：机位保留原值，角色补丁
+    按原机位校验后照常落地。"""
+    parsed = _lobby_parsed()  # 赵志高 (1.5, 1.5)
+    text = json.dumps({"shots": [{
+        "index": 0,
+        "camera": {"eye": [1.4, 1.6, 1.4], "target": [0.5, 1.1, 0.1], "fov": 45},
+        "actors": [{"name": "王小胖", "x": 2.0, "z": -1.5}],
+    }]})
+    out = apply_review_response(parsed, text)
+    code = out["shot_groups"][0]["shots"][0]["three_scene_code"]
+    camera = parse_three_code(code)["camera"]
+    assert camera["eye"] == (0.05, 1.6, 4.07)          # 机位补丁被拒收
+    actors = parse_three_code(code)["actors"]
+    assert actors["王小胖"] == (2.0, -1.5)             # 角色补丁仍落地
