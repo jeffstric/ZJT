@@ -45,6 +45,7 @@ from .three_collision import (
     DIAG_ACTORS_REPAIRED,
     DIAG_ACTOR_IN_STAGE,
     apply_actor_pose_events,
+    insert_move_actor_before_camera,
     parse_actor_poses,
     parse_prop_positions,
     repair_collision_step,
@@ -73,6 +74,16 @@ FRAMING_PUSH_GUARD_MARGIN = 1.0   # 过远推进的保护口径：推进后主�
 FRAMING_MIN_DEPTH = 0.10          # 采样点至少在相机前该深度（近似 near 平面）
 FRAMING_MIN_EYE_DIST = 0.6        # 拉远迭代的起始距离下限
 FRAMING_OTS_NEAR_DIST = 0.8       # 越肩前景判定：角色距机位小于此值不参与取景检查
+# 越肩豁免的下限（2026-11-28 板23 分镜3）：豁免的前提是「贴机位角色只占画面
+# 边缘的前景肩膀」；角色贴到镜头上（< 此值，真机 0.21m，人偶占满 3D 截图）
+# 时前提不成立，跳过守卫等于把「镜头怼进身体」原样落库——先推离再走豁免。
+FRAMING_OTS_EMBEDDED_DIST = 0.35
+# 嵌入修复的目标距离：严格留在 OTS 带内（< NEAR），下一轮守卫按前景肩膀
+# 幂等跳过，不再翻转。
+FRAMING_OTS_PUSH_DIST = 0.75
+# 推离后若仍在视轴中央（|x_norm| 低于此值会整体挡住画面），再横向挪到画缘
+# 成前景肩膀（±1 = 画面左右边缘，与 screen_side 归一化口径一致）。
+FRAMING_OTS_EDGE_XNORM = 0.75
 FRAMING_MAX_EYE_DIST = 28.0       # 拉远上限（与机位 clamp 的 posAbsMax=30 匹配）
 FRAMING_STEP_FACTOR = 1.07        # 每次迭代机位后退步长（×1.07）
 FRAMING_MAX_ITERS = 80
@@ -1081,6 +1092,72 @@ def repair_code_sequence(
 
 
 DIAG_FRAMING_REPAIRED = "framing_repaired"
+DIAG_EMBEDDED_ACTOR_PUSHED = "framing_embedded_actor_pushed"
+
+
+def _push_embedded_actors_off_lens(
+    code: str,
+    camera: Dict[str, Any],
+    names: Sequence[str],
+    state: Dict[str, Tuple[float, float]],
+    aspect: float,
+) -> Tuple[str, List[str]]:
+    """镜头嵌入人物修复：把距机位 < FRAMING_OTS_EMBEDDED_DIST 的角色推离镜头。
+
+    沿「机位→角色」水平方向推到 FRAMING_OTS_PUSH_DIST（严格留在 OTS 带内，
+    下一轮守卫按前景肩膀幂等跳过）；推后若仍在视轴中央（|x_norm| <
+    FRAMING_OTS_EDGE_XNORM，会整体挡住画面），再沿相机 x 轴横向挪到画缘，
+    成前景肩膀构图。横向侧别取角色既有横向偏移的符号，恰在视轴上时取画面
+    右侧（确定性，不用随机）。方向退化（角色与机位同点）时该角色原样保留
+    （fail-open）。返回 (新代码, 诊断消息列表)；写回用增量 moveActor
+    （insert_move_actor_before_camera，与碰撞守卫同形态），不改朝向与姿态。
+    """
+    messages: List[str] = []
+    try:
+        eye = tuple(float(v) for v in camera["eye"])
+        target = tuple(float(v) for v in camera["target"])
+        fov = float(camera["fov"])
+    except (TypeError, ValueError):
+        return code, messages
+    basis = _camera_basis(eye, target)
+    if basis is None:
+        return code, messages
+    x_axis, _y_axis, z_axis = basis
+    tan_h = math.tan(math.radians(max(fov, 1.0)) / 2.0) * max(float(aspect), 1e-3)
+    pushed: List[str] = []
+    for name in names:
+        pos = state.get(name)
+        if pos is None:
+            continue
+        dx, dz = pos[0] - eye[0], pos[1] - eye[2]
+        dist = math.hypot(dx, dz)
+        if dist < 1e-6:
+            continue  # 与机位同点方向退化，不推（fail-open）
+        ux, uz = dx / dist, dz / dist
+        nx = eye[0] + ux * FRAMING_OTS_PUSH_DIST
+        nz = eye[2] + uz * FRAMING_OTS_PUSH_DIST
+        # 画缘检查（投影口径与 screen_side 同：x_norm = tan(横向偏角)/tan_h）
+        lateral = (nx - eye[0]) * x_axis[0] + (nz - eye[2]) * x_axis[2]
+        forward = -((nx - eye[0]) * z_axis[0] + (nz - eye[2]) * z_axis[2])
+        if forward > 0.3:
+            x_norm = (lateral / forward) / tan_h
+            if abs(x_norm) < FRAMING_OTS_EDGE_XNORM:
+                sign = 1.0 if lateral >= 0 else -1.0
+                want = sign * FRAMING_OTS_EDGE_XNORM * forward * tan_h
+                nx += x_axis[0] * (want - lateral)
+                nz += x_axis[2] * (want - lateral)
+        new_code = insert_move_actor_before_camera(code, name, nx, nz)
+        if new_code == code:
+            continue
+        code = new_code
+        pushed.append(name)
+    if pushed:
+        messages.append(
+            f"镜头嵌入人物：{'、'.join(pushed)} 距机位不足 {FRAMING_OTS_EMBEDDED_DIST} 米"
+            f"（贴在镜头前、遮挡画面），已推离到 {FRAMING_OTS_PUSH_DIST} 米前景位，"
+            f"请到 3D 编辑器核对构图"
+        )
+    return code, messages
 
 
 def repair_framing_sequence(
@@ -1126,6 +1203,7 @@ def repair_framing_sequence(
         if not code:
             results.append({"code": code, "diagnostics": diagnostics, "changed": False})
             continue
+        original_code = code
         parsed = parse_three_code(code)
         if parsed["reset"]:
             state.clear()
@@ -1140,6 +1218,35 @@ def repair_framing_sequence(
             results.append({"code": code, "diagnostics": diagnostics, "changed": False})
             continue
         matched = match_actor_names(list(state.keys()), in_frame_names)
+        # 镜头嵌入人物（OTS 豁免的下限，2026-11-28 板23 分镜3）：豁免的前提是
+        # 「贴机位角色只占画面边缘的前景肩膀」；角色贴到镜头上时前提不成立
+        # （真机 0.21m，人偶占满 3D 截图，构图指令还把人标成「画面外」）。
+        # 先把嵌入角色推离到前景位，再走既有的 OTS / band 判定。
+        if camera:
+            embedded = [
+                name for name in matched
+                if name in state
+                and math.hypot(
+                    state[name][0] - float(camera["eye"][0]),
+                    state[name][1] - float(camera["eye"][2]),
+                ) < FRAMING_OTS_EMBEDDED_DIST
+            ]
+            if embedded:
+                code, push_messages = _push_embedded_actors_off_lens(
+                    code, camera, embedded, state, aspect,
+                )
+                for message in push_messages:
+                    diagnostics.append({
+                        "code": DIAG_EMBEDDED_ACTOR_PUSHED,
+                        "severity": "warning",
+                        "message": message,
+                        "shot_ref": shot_ref,
+                    })
+                if code != original_code:
+                    parsed = parse_three_code(code)
+                    state.update(parsed["actors"])
+                    chain[-1] = code
+                    camera = parsed.get("camera") or camera
         # 越肩镜头（OTS）整体跳过守卫：距机位过近的角色是「前景肩膀」——
         # 拆分 LLM 摆越肩镜头时故意让该角色贴近机位、占画面边缘甚至部分
         # 出画。守卫的「全员完整入画」与 OTS 语义天然冲突：无论是把贴肩者
@@ -1186,12 +1293,15 @@ def repair_framing_sequence(
                 ),
                 "shot_ref": shot_ref,
             })
-            results.append({"code": code, "diagnostics": diagnostics, "changed": False})
+            # 本轮若已推离嵌入角色（代码被改写），即使机位保留也要把新代码写回
+            results.append({"code": code, "diagnostics": diagnostics,
+                            "changed": code != original_code})
             continue
         band_list = [(name, state[name]) for name in band_names if name in state]
         positions = [pos for _, pos in band_list]
         if not positions:
-            results.append({"code": code, "diagnostics": diagnostics, "changed": False})
+            results.append({"code": code, "diagnostics": diagnostics,
+                            "changed": code != original_code})
             continue
         band = framing_band((item or {}).get("shot_type"))
         # pose 感知 band：蹲/坐人偶的实际身高按 pose 比例缩小，站姿尺子
@@ -1211,7 +1321,8 @@ def repair_framing_sequence(
             stage_blocks=(item or {}).get("stage_blocks") or (),
         )
         if new_cam is None:
-            results.append({"code": code, "diagnostics": diagnostics, "changed": False})
+            results.append({"code": code, "diagnostics": diagnostics,
+                            "changed": code != original_code})
             continue
         new_code = rewrite_set_camera(code, new_cam)
         shot_label = (item or {}).get("shot_type") or ""

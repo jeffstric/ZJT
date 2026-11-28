@@ -17,6 +17,8 @@ if str(PROJECT_ROOT) not in sys.path:
 from services.storyboard_spatial.three_code import parse_stage_blocks
 from services.storyboard_spatial.three_framing import (
     DEFAULT_FRAMING_ASPECT,
+    FRAMING_OTS_EMBEDDED_DIST,
+    FRAMING_OTS_NEAR_DIST,
     SHOT_TYPE_FRAMING_BANDS,
     aspect_from_ratio,
     band_sample_points,
@@ -904,3 +906,68 @@ def test_portrait_coframe_hint_numbers_and_gating():
     assert portrait_coframe_hint(None, "") == ""
     assert portrait_coframe_hint("abc", "") == ""
     assert portrait_coframe_facts(16 / 9) == ""
+
+
+# ---- 镜头嵌入人物（OTS 豁免下限，2026-11-28 板23 分镜3） ----
+
+def test_embedded_actor_is_pushed_off_the_lens():
+    """角色贴在镜头正前方 0.21m 不再按前景肩膀跳过：推离到 OTS 带内前景位，
+    机位不再原样落库「镜头怼进身体」（真机：王小胖 (0.55,-3.6)，机位
+    (0.6,1.6,-3.8)，人偶占满 3D 截图、构图指令却标「画面外」）。"""
+    code = (
+        "makeActor('李卫国', 1.25, 1.2, {facing: 0, pose: 1});\n"
+        "makeActor('王小胖', 0.55, -3.6, {facing: 0, pose: 1});\n"
+        "setCamera(0.6, 1.6, -3.8, 0.6, 1.3, 4, 45);"
+    )
+    items = [{
+        "code": code,
+        "shot_type": "平视 / 中景",
+        "in_frame_names": ["李卫国", "王小胖"],
+        "shot_ref": "embedded",
+    }]
+    r0 = repair_framing_sequence(items, aspect=PORTRAIT)[0]
+    assert r0["changed"] is True, r0.get("diagnostics")
+    codes = [d["code"] for d in r0.get("diagnostics") or []]
+    assert "framing_embedded_actor_pushed" in codes
+    parsed = parse_three_code(r0["code"])
+    eye = parsed["camera"]["eye"]
+    wang = parsed["actors"]["王小胖"]
+    dist = math.hypot(wang[0] - eye[0], wang[1] - eye[2])
+    # 推离后落在 OTS 带内（≥ 嵌入下限、< 越肩阈值）→ 下一轮幂等跳过
+    assert FRAMING_OTS_EMBEDDED_DIST <= dist < FRAMING_OTS_NEAR_DIST
+    # 推离方向沿机位→角色原方向（略偏画面右缘），李卫国站位不动
+    assert wang[0] < 0.6 and wang[1] > -3.6
+    assert parsed["actors"]["李卫国"] == (1.25, 1.2)
+    # 幂等：再跑一轮走 OTS 豁免，不再改动
+    again = repair_framing_sequence([{**items[0], "code": r0["code"]}], aspect=PORTRAIT)
+    assert again[0]["changed"] is False, again[0].get("diagnostics")
+    again_codes = [d["code"] for d in again[0]["diagnostics"] or []]
+    assert "framing_embedded_actor_pushed" not in again_codes
+    assert "framing_ots_skipped" in again_codes
+
+
+def test_embedded_on_axis_actor_is_nudged_to_frame_edge():
+    """恰在视轴正中的嵌入角色：推离后仍在画面中央（会整体挡住画面）时，
+    再横向挪到画缘（|x_norm| ≥ 0.65）成前景肩膀。"""
+    code = (
+        "makeActor('李卫国', 1.25, 1.2, {facing: 0, pose: 1});\n"
+        "makeActor('王小胖', 0.6, -3.6, {facing: 0, pose: 1});\n"
+        "setCamera(0.6, 1.6, -3.8, 0.6, 1.3, 4, 45);"
+    )
+    items = [{
+        "code": code,
+        "shot_type": "平视 / 中景",
+        "in_frame_names": ["李卫国", "王小胖"],
+        "shot_ref": "embedded-axis",
+    }]
+    r0 = repair_framing_sequence(items, aspect=PORTRAIT)[0]
+    assert r0["changed"] is True, r0.get("diagnostics")
+    parsed = parse_three_code(r0["code"])
+    eye = parsed["camera"]["eye"]
+    wang = parsed["actors"]["王小胖"]
+    dist = math.hypot(wang[0] - eye[0], wang[1] - eye[2])
+    assert FRAMING_OTS_EMBEDDED_DIST <= dist < FRAMING_OTS_NEAR_DIST
+    # 竖屏水平半视场 tan_h 下 |x_norm| ≥ 画缘档（不再整体挡住画面）
+    tan_h = math.tan(math.radians(45) / 2) * PORTRAIT
+    x_norm = abs(wang[0] - eye[0]) / dist / tan_h
+    assert x_norm >= 0.65
