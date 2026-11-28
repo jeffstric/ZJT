@@ -14,11 +14,16 @@ from services.storyboard_spatial.three_collision import (
     replay_actor_facings,
 )
 from services.storyboard_spatial.three_composition import (
+    SIDE_NEAR_LENS,
+    SIDE_OFFSCREEN_SIDE,
     build_composition_directive,
     build_directive_for_scene,
     facing_camera_label,
+    mentioned_frame_conflicts,
+    screen_side,
+    tan_h_from,
 )
-from services.storyboard_spatial.three_framing import parse_three_code
+from services.storyboard_spatial.three_framing import _camera_basis, parse_three_code
 
 
 def _eye_at(bearing_deg: float, dist: float = 5.0) -> tuple:
@@ -157,3 +162,35 @@ def test_directive_shot4_real_chain_vertical_facing_and_color():
     assert "机位距焦点约 2.7 米、机位高 1.2 米、微仰" in directive
     assert "王小胖位于画面中偏右、距机位约 1.9 米、背位（背对镜头）" in directive
     assert "紫色人偶=王小胖（画面中偏右）" in directive
+
+
+def test_screen_side_near_lens_axis_vs_off_axis():
+    """贴机位带分档（2026-11-28 板23 分镜3）：视轴附近的贴脸实体挡在镜头
+    正前方、占满画面，不再误标「画面外」；横向离开视锥的贴脸实体（从镜头
+    旁经过）仍按画面外处理。"""
+    camera = {"eye": (0.6, 1.6, -3.8), "target": (0.6, 1.3, 4), "fov": 45}
+    basis = _camera_basis(camera["eye"], camera["target"])
+    tan_h = tan_h_from(45, 9 / 16)
+    # 视轴上贴脸（正前方 0.05m）：贴脸遮挡画面
+    assert screen_side(basis, camera["eye"], (0.6, -3.75), tan_h=tan_h) == SIDE_NEAR_LENS
+    # 镜头旁 0.6m、前方 0.05m：近侧边缘已出视锥，仍是画面外
+    assert screen_side(basis, camera["eye"], (0.0, -3.75), tan_h=tan_h) == SIDE_OFFSCREEN_SIDE
+    # 不传 tan_h：退化口径（横向不超过人偶半宽算贴脸）
+    assert screen_side(basis, camera["eye"], (0.6, -3.75)) == SIDE_NEAR_LENS
+    assert screen_side(basis, camera["eye"], (0.0, -3.75)) == SIDE_OFFSCREEN_SIDE
+
+
+def test_directive_near_lens_phrase_not_marked_offscreen():
+    """贴脸档位进入构图指令后不得被当「画面外」解析（校对器预筛 /
+    mentioned_frame_conflicts 口径）：视轴贴脸的角色在描述里提及不算矛盾。"""
+    camera = {"eye": (0.6, 1.6, -3.8), "target": (0.6, 1.3, 4), "fov": 45}
+    directive = build_composition_directive(
+        camera,
+        {"李卫国": (1.25, 1.2), "王小胖": (0.6, -3.6)},
+        {},
+        tan_h=tan_h_from(45, 9 / 16),
+    )
+    assert "王小胖位于" + SIDE_NEAR_LENS in directive
+    assert "王小胖位于画面外" not in directive and "王小胖位于相机后方" not in directive
+    desc = "【【王小胖】】贴在镜头前，【【李卫国】】站在长凳旁。"
+    assert mentioned_frame_conflicts(desc, directive) == []
