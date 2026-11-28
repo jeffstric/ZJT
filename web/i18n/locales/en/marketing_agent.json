@@ -77,6 +77,8 @@
   "select_ratio": "Select Ratio",
   "ratio_smart": "Smart",
   "generation_method": "Generation Method",
+  "video_mode_auto": "Smart Adapt",
+  "video_mode_auto_desc": "Agent automatically picks the generation method based on your intent and materials",
   "first_last_frame": "First & Last Frame",
   "multi_reference": "Full Reference",
   "first_last_frame_desc": "First image as start frame, second as end frame (optional)",

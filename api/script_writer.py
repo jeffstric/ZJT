@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from perseids_server.utils.permission import require_permission
 from config.config_util import get_dynamic_config_value, get_config
-from config.unified_config import TaskCategory, UnifiedConfigRegistry
+from config.unified_config import ImageMode, TaskCategory, UnifiedConfigRegistry
 from config.constant import (
     Action,
     StoryType,
@@ -2423,6 +2423,10 @@ def _build_marketing_task_execution_context_sync(
         )
 
     video_preferences = dict(task_request.video_preferences or {})
+    # 智能适配(auto)不是可落库的具体模式：快照槽位只存具体值，先摘除，
+    # 避免 'auto' 经 save_profile/validate_model 持久化进槽位 profile。
+    if video_preferences.get('image_mode') == ImageMode.AUTO:
+        video_preferences.pop('image_mode', None)
     explicit_video_task_id = video_preferences.get('task_id')
     if explicit_video_task_id in (None, '') and video_preferences.get('model_name'):
         wanted = str(video_preferences.get('model_name') or '').strip()
@@ -4576,7 +4580,16 @@ async def create_agent_task(request: Request, session_id: str, task_request: Tas
                 else:
                     v_pref_parts.append(f"视频时长: {v_prefs['duration']}秒")
             if v_prefs.get('image_mode'):
-                v_pref_parts.append(f"图片模式: {v_prefs['image_mode']}")
+                if v_prefs['image_mode'] == ImageMode.AUTO:
+                    # 智能适配：未指定具体模式，改为给 LLM 的意图判定指令，
+                    # 让大模型按用户意图与素材自行选择 image_mode。
+                    v_pref_parts.append(
+                        "图片模式: 智能适配（用户未指定，请根据用户意图与素材判断："
+                        "控制起止画面选 first_last_frame，多素材融合参考选 multi_reference；"
+                        "素材形态超出所选模式硬约束时系统会自动纠正）"
+                    )
+                else:
+                    v_pref_parts.append(f"图片模式: {v_prefs['image_mode']}")
             if v_prefs.get('resolution'):
                 v_pref_parts.append(f"视频分辨率: {v_prefs['resolution']}")
             if v_prefs.get('count'):

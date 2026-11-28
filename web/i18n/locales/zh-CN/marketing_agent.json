@@ -77,6 +77,8 @@
   "select_ratio": "选择比例",
   "ratio_smart": "智能",
   "generation_method": "生成方式",
+  "video_mode_auto": "智能适配",
+  "video_mode_auto_desc": "由智能体根据您的意图与素材自动选择生成方式",
   "first_last_frame": "首尾帧",
   "multi_reference": "全能参考",
   "first_last_frame_desc": "第一张为首帧，第二张为尾帧（可选）",

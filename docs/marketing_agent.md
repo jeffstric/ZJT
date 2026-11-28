@@ -428,8 +428,20 @@ Agent 模式下，如果用户没有在本轮偏好、历史对话或明确指�
 
 | 模式 | key | 说明 |
 |------|-----|------|
+| 智能适配 | `auto` | **智能体模式默认**。不预设图片角色，由大模型根据用户意图与素材自动判定首尾帧或全能参考（详见下节） |
 | 首尾帧 | `first_last_frame` | 第一张为首帧，第二张为尾帧（可选） |
 | 全能参考 | `multi_reference` | 所有图片作为风格参考，上限按所选模型的 `max_multi_ref_images`（如 Seedance 2.5 最多 30 张，其余模型 3~10 张不等）；前后端均在提交前校验 |
+
+##### 首尾帧/全能参考智能适配（auto，2026-11-28）
+
+智能体模式下"生成方式"默认为 `auto`（智能适配），用户仍可手动切回首尾帧/全能参考强制指定。数据流：
+
+1. **前端**：`videoImageMode = ref('auto')`（三值）。`auto` 状态下：模型列表不过滤（`currentModels` 展示全部图生视频模型）、`@主体`按钮可用、上传分支按参考图处理、`watch(videoImageMode)` 不切模型不裁图。`buildAgentVideoPreferences` 将 `auto` 原样写入 `video_preferences.image_mode` 下发。
+2. **后端偏好注入**（`api/script_writer.py::create_agent_task`）：`[用户视频偏好]` 中 `image_mode=auto` 翻译为指令文案"图片模式: 智能适配（用户未指定，请根据用户意图与素材判断：控制起止画面选 first_last_frame，多素材融合参考选 multi_reference…）"；`_build_marketing_task_execution_context_sync` 在写执行上下文槽位前摘除 `auto`（`auto` 不是可落库的具体模式，避免污染 `save_profile`/快照）。
+3. **LLM 判定**：`enterprise/skills/marketing-video/SKILL.md` 注意事项 9 提供意图判定表（参考视频/音频或图片>2 张 → 必须 multi_reference；用户偏好明确指定 → 遵循；控制起止画面/单图动起来 → first_last_frame；多图融合参考 → multi_reference；2 张图意图模糊 → 先 ask_user；无法判定 → 传 auto），工具 schema（`script_writer_core/mcp_tool.py::image_to_video`）同步该指引。
+4. **工具层兜底**（`enterprise/tools/video_tools.py::image_to_video`）：调 `MediaGenerationPreferenceService.resolve_image_mode_for_materials(image_mode, image_count, has_reference_audio_video)` 归一化——`auto`/空值按素材形态落定（有参考音视频或图>2 张 → `multi_reference`，否则 `first_last_frame`）；显式 `first_last_frame` 与素材硬约束冲突（带参考音视频或图>2 张）时纠正为 `multi_reference`（INFO 日志记录，当次不报错保证提交成功）。归一化先于 `determine_mode`，保证模型槽位判定口径一致。
+
+直连视频模式不提供 auto 选项：`videoImageModeDisplay` 计算属性在 `selectedType !== 'agent'` 且状态为 `auto` 时按素材形态显示落定后的具体模式，`/api/ai-app-run-image` 提交时经 `resolveConcreteVideoImageMode()` 落定具体值（避免接口层 422）；算力预估 context 同口径（2 张图按 `first_last_with_tail` 保守预估）。URL 参数 `?video_mode=auto` 合法（用于灵感页跳转智能体模式）。
 
 ### 素材输出语言（output_language）
 

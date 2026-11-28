@@ -4197,7 +4197,7 @@ MCP_TOOLS = [
                 },
                 "image_mode": {
                     "type": "string",
-                    "description": "图片模式（可选，默认 first_last_frame）：first_last_frame（首尾帧）或 multi_reference（全能参考）"
+                    "description": "图片模式（可选）：first_last_frame（首尾帧，1~2张图控制起止画面）/ multi_reference（全能参考，多素材融合参考）/ auto（智能适配，按素材形态自动判定）。判定依据：用户要求控制起止画面或让单张图动起来→first_last_frame；参考视频/音频或2张以上图片或用户要求多图风格/人物/商品参考→multi_reference；[用户视频偏好] 中图片模式为具体值时必须遵循；2张图意图模糊先 ask_user 确认；无法判定传 auto。"
                 },
                 "video_urls": {
                     "type": "string",
