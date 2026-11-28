@@ -838,3 +838,66 @@ def test_batch_completion_hook_spawns_review(monkeypatch):
         fake_service, {"id": 5, "scene_id": 7, "asset_id": 9}, result_url="http://x/a.png",
     )
     assert calls == [(7, 9)]
+
+
+def test_read_endpoints_resolve_user_from_authorization_without_x_user_id(monkeypatch):
+    """纯 Bearer（无 X-User-Id 头）也必须能调只读接口——agent/HTTP 轮询形态。
+
+    2026-11-28 验收发现：处理器原来只认 X-User-Id 头，agent 只带 Authorization
+    时 400「user_id is required」，轮询全板结论的闭环被卡死。修复后 uid 取
+    require_permission 注入的 request.state.user_id，X-User-Id 仅作兜底。
+    """
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import perseids_server.utils.permission as permission_mod
+    from services.shot_conformity import api as conformity_api
+
+    async def fake_resolve(_auth_value):
+        return 7, None
+
+    monkeypatch.setattr(permission_mod, "resolve_authorization_user_id", fake_resolve)
+
+    class FakeStoryboard:
+        user_id = 7
+
+    monkeypatch.setattr(
+        conformity_api.StoryboardModel, "get_by_id",
+        staticmethod(lambda record_id: FakeStoryboard()),
+    )
+
+    def fake_list(storyboard_id):
+        return {"887": {"scene_id": 887, "asset_id": 1, "report": {"verdict": "pass"}}}
+
+    monkeypatch.setattr(conformity_api, "list_storyboard_conformity", fake_list)
+    monkeypatch.setattr(
+        conformity_api, "get_shot_conformity",
+        lambda scene_id, asset_id=None: {"eligible": True, "reason": None, "report": None},
+    )
+
+    async def fake_scene_access(scene_id, uid, action):
+        return object(), None
+
+    app = FastAPI()
+    app.include_router(
+        conformity_api.build_shot_conformity_router(ensure_scene_access=fake_scene_access),
+        prefix="/api/storyboard",
+    )
+    client = TestClient(app)
+
+    headers = {"Authorization": "Bearer short-lived-token"}  # 不带 X-User-Id
+
+    resp = client.get("/api/storyboard/shot-conformity/storyboards/21", headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["items"]["887"]["report"]["verdict"] == "pass"
+
+    resp = client.get("/api/storyboard/shot-conformity/scenes/887", headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["eligible"] is True
+
+    # 旧形态（前端 X-User-Id + token）继续可用
+    resp = client.get(
+        "/api/storyboard/shot-conformity/scenes/887",
+        headers={"Authorization": "Bearer short-lived-token", "X-User-Id": "7"},
+    )
+    assert resp.status_code == 200, resp.text
