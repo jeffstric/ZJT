@@ -108,7 +108,16 @@ URL)。读取时与当前指纹比较，不一致 → `stale=true`（界面标�
 |---|---|---|---|
 | GET | `/api/storyboard/shot-conformity/storyboards/{id}` | storyboard:view | 全板每镜「当前选中首帧」的结论摘要 `{items: {scene_id: {scene_id, asset_id, report}}}`，不调模型 |
 | GET | `/api/storyboard/shot-conformity/scenes/{id}?asset_id=` | storyboard:view | 单镜结论 `{eligible, reason, report}`，不调模型 |
+| GET | `/api/storyboard/shot-conformity/scenes/{id}/inputs?asset_id=` | storyboard:view | 「成图 vs 3D」对比 + 生成输入（徽标弹窗数据源），不调模型 |
 | POST | `/api/storyboard/shot-conformity/scenes/{id}/review` | storyboard:update | 发起审查并等待，body `{asset_id?, force?}`；等待超时返回 `{success:false, pending:true}`（后台仍在跑） |
+
+**inputs 只读接口**（2026-11-28，徽标点击弹窗的数据源）：成图与 3D 侧与审查同源
+（`build_review_inputs` 同一函数产出：3D 机位截图 / 鸟瞰 / 场景图 / 角色参考 /
+文字事实）；`generation` 读 `ai_tools` 行——生成时刻落库的**最终完整提示词**
+（含图例、构图指令、机位隔离指令等系统注入段）与**实际传入的参考图 URL 清单**
+（序号与提示词图号对应），另带模型名 / 模式 / 比例 / 分辨率 / 时间（取自
+`extra_config.generation_snapshot` 与行字段）。上传图没有生成任务，
+`generation.source="uploaded"`。
 
 **用户解析（2026-11-28）**：三个接口的 user_id 一律优先取 `require_permission` 从
 Authorization（或 `?auth_token=`）解析注入的 `request.state.user_id`；`X-User-Id` 头仅作
@@ -145,6 +154,13 @@ Authorization（或 `?auth_token=`）解析注入的 `request.state.user_id`；`
 **前端展示**：
 - 分镜卡状态行徽标：红「不符3D」/ 绿「符合3D」/ 黄「3D审查中」「3D已改·待复审」/
   灰「3D审查失败」，悬停给摘要与第一条问题。未审查不出徽标。
+- **徽标点击 → 「成图 vs 3D 空间」对比弹窗**（2026-11-28）：有最终结论的徽标可点击
+  （不符 / 符合 / 审查失败 / 待复审都行，审查中不可点）。弹窗自管理（`shot_conformity.js`
+  插入 body、document 级点击委托，不依赖 render.js）：上排左右对比**分镜成图与 3D
+  机位截图**（附鸟瞰小图），下方依次为**审查结论**（复用结论面板）与**生成输入**——
+  生成时刻完整提示词、输入参考图网格（序号对应提示词图号）、本镜信息与文字事实；
+  「在 3D 预览中打开」按钮动态 import `openSpatial3dPreview`，关闭本弹窗后跳 3D 预览。
+  数据来自两个只读接口（结论 + `/inputs`），不调模型。
 - 3D 预览弹窗侧栏「成图一致性审查（3D 空间）」面板：结论、逐条问题（明显不符标红、
   轻微偏差标黄）、应为 / 成图 / 依据、观察描述、把握、模型、时间。
 - 图就绪后前端每 4 秒问一次后台审查结果（上限 150 秒）；机位保存后向服务端对一次账
@@ -222,15 +238,17 @@ VL 调用方不传时行为不变，**不随模块摘除**。
 
 ## 11. 测试
 
-- `tests/services/test_shot_conformity_review.py`（60 例，不触真库 / 不调真 VL）：
+- `tests/services/test_shot_conformity_review.py`（66 例，不触真库 / 不调真 VL）：
   解析容错与规整、图片计划与用户消息、指纹（含本镜代码）、判定链（多图顺序、单图
   读失败跳过、无 3D 截图降把握、取图超时有界）、编排（守卫 / 幂等 / 过期重审 / force /
   判定失败落 error / busy 恢复旧结论或清 pending 不落 error / 上传图不落库）、只读查询、
+  **生成输入查询（对比两侧同源 / ai_tools 行回读 / 上传图 / 守卫 / 路由）**、
   后台派发（队列排队与工作线程消费、fail-open）、路由（含**挂载后
   真实请求**路径校验、纯 Bearer 无 X-User-Id 亦可读）、落库只覆盖单键、现有代码挂点在位。
 - `tests/services/test_vl_gateway.py`：`extra_images` 多图消息形状。
-- `web/tests/shot_conformity.test.js`（23 例）：徽标各状态与原位替换、面板与按钮、
-  取全板结论、守望、手动审查、对账、XSS 转义、挂点在位与「无静态导入环」约束。
+- `web/tests/shot_conformity.test.js`（30 例）：徽标各状态与原位替换、面板与按钮、
+  取全板结论、守望、手动审查、对账、**徽标点击对比弹窗（开合方式 / 两侧对比 /
+  生成输入 / 上传图说明 / XSS 转义）**、挂点在位与「无静态导入环」约束。
 
 ## 12. 已知边界与后续
 

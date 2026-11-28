@@ -183,6 +183,10 @@ export async function getSceneShotConformity(sceneId, assetId = null) {
     const qs = assetId ? `?asset_id=${encodeURIComponent(assetId)}` : '';
     return request(`/shot-conformity/scenes/${sceneId}${qs}`);
 }
+export async function getSceneGenerationInputs(sceneId, assetId = null) {
+    const qs = assetId ? `?asset_id=${encodeURIComponent(assetId)}` : '';
+    return request(`/shot-conformity/scenes/${sceneId}/inputs${qs}`);
+}
 export async function reviewSceneShotConformity(sceneId, { assetId = null, force = true } = {}) {
     return request(`/shot-conformity/scenes/${sceneId}/review`, {
         method: 'POST',

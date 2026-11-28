@@ -37,6 +37,7 @@ from services.shot_conformity.judge import (
     plan_images,
 )
 from services.shot_conformity.service import (
+    get_generation_inputs,
     get_shot_conformity,
     list_storyboard_conformity,
     review_shot_conformity,
@@ -617,7 +618,7 @@ def _route(router, method):
     return next(r for r in router.routes if getattr(r, "methods", None) == {method})
 
 
-def test_router_exposes_three_endpoints():
+def test_router_exposes_four_endpoints():
     async def _ensure(scene_id, user_id, action):
         return object(), None
 
@@ -625,6 +626,7 @@ def test_router_exposes_three_endpoints():
     # 模块路由只写相对前缀（挂进 /api/storyboard 主路由后才是完整路径）
     assert sorted(r.path for r in router.routes) == [
         "/shot-conformity/scenes/{scene_id:int}",
+        "/shot-conformity/scenes/{scene_id:int}/inputs",
         "/shot-conformity/scenes/{scene_id:int}/review",
         "/shot-conformity/storyboards/{storyboard_id:int}",
     ]
@@ -901,3 +903,95 @@ def test_read_endpoints_resolve_user_from_authorization_without_x_user_id(monkey
         headers={"Authorization": "Bearer short-lived-token", "X-User-Id": "7"},
     )
     assert resp.status_code == 200, resp.text
+
+
+# ==================== get_generation_inputs（徽标弹窗数据源） ====================
+
+def test_generation_inputs_full_chain(world, monkeypatch):
+    """有生成任务的镜：对比两侧与审查同源，生成输入读 ai_tools 行。"""
+    tool = SimpleNamespace(
+        id=900, result_url="", status=2, prompt="FINAL PROMPT",
+        image_path="http://x/three.png,http://x/scene.png",
+        ratio="16:9", image_size="1K", create_time="2026-11-28 10:00:00",
+        type=31,
+        extra_config=json.dumps(
+            {"generation_snapshot": {"model_name": "nano-banana", "mode": "image_edit"}},
+            ensure_ascii=False,
+        ),
+    )
+    monkeypatch.setattr(svc.AIToolsModel, "get_by_id", staticmethod(lambda _id: tool))
+    out = get_generation_inputs(1)
+    assert out["eligible"] is True and out["reason"] is None
+    assert out["asset_id"] == 2
+    assert out["shot_url"] == "http://x/shot.png"
+    # 3D 侧来自审查同一函数（_FakeCliService 的 three_shot 项）
+    assert out["three_ref_url"] == "http://x/three.png"
+    assert out["composition_directive"] == "DIRECTIVE"
+    assert out["actor_refs"][0]["name"] == "王小胖"
+    gen = out["generation"]
+    assert gen["source"] == "generated"
+    assert gen["task_label"] == "nano-banana"
+    assert gen["mode"] == "image_edit"
+    assert gen["prompt"] == "FINAL PROMPT"
+    assert gen["ref_images"] == ["http://x/three.png", "http://x/scene.png"]
+    assert gen["ratio"] == "16:9"
+    assert gen["created_at"] == "2026-11-28 10:00:00"
+
+
+def test_generation_inputs_uploaded_image(world, monkeypatch):
+    """上传图没有生成任务：照常出对比两侧，generation.source=uploaded。"""
+    asset = SimpleNamespace(id=2, scene_id=1, asset_type="first_frame", ai_tool_id=None,
+                            result_url="http://x/shot.png")
+    monkeypatch.setattr(svc.StoryboardSceneAssetModel, "get_by_id", staticmethod(lambda _id: asset))
+    out = get_generation_inputs(1)
+    assert out["eligible"] is True
+    assert out["shot_url"] == "http://x/shot.png"
+    assert out["generation"]["source"] == "uploaded"
+    assert out["generation"]["prompt"] == ""
+    assert out["generation"]["ref_images"] == []
+
+
+def test_generation_inputs_guards(world):
+    """与只读结论同样的守卫：无 3D 代码 / 图未就绪 / 镜不存在。"""
+    world.scene["prompt_json"] = {"scene_desc": "x"}
+    assert get_generation_inputs(1)["reason"] == "no_three_code"
+
+    world.scene["prompt_json"] = {"three_scene_code": "setCamera(0,1.6,3,0,1.0,0,50)"}
+    world.asset = SimpleNamespace(id=2, scene_id=1, asset_type="first_frame",
+                                  ai_tool_id=None, result_url="")
+    assert get_generation_inputs(1)["reason"] == "image_not_ready"
+
+
+def test_generation_inputs_scene_missing(world, monkeypatch):
+    monkeypatch.setattr(svc.StoryboardSceneModel, "get_by_id", staticmethod(lambda _id: None))
+    out = get_generation_inputs(1)
+    assert out["eligible"] is False and out["reason"] == "scene_not_found"
+
+
+def test_generation_inputs_route(monkeypatch):
+    """新只读路由：访问校验走注入的 ensure_scene_access，透传 asset_id。"""
+    calls = []
+    monkeypatch.setattr(
+        api_mod, "get_generation_inputs",
+        lambda sid, aid=None: calls.append(("inputs", sid, aid)) or {"scene_id": sid, "eligible": True},
+    )
+
+    async def _ensure(scene_id, user_id, action):
+        calls.append(("access", scene_id, user_id, action))
+        return object(), None
+
+    router = api_mod.build_shot_conformity_router(ensure_scene_access=_ensure)
+    route = next(r for r in router.routes if r.path.endswith("/scenes/{scene_id:int}/inputs"))
+    response = asyncio.run(route.endpoint.__wrapped__(None, 3, asset_id=9, user_id=11))
+    assert json.loads(response.body) == {"success": True, "scene_id": 3, "eligible": True}
+    assert ("inputs", 3, 9) in calls
+    assert ("access", 3, 11, "view") in calls
+
+
+def test_generation_inputs_route_access_denied(monkeypatch):
+    async def _ensure(scene_id, user_id, action):
+        return None, "ERR"
+
+    router = api_mod.build_shot_conformity_router(ensure_scene_access=_ensure)
+    route = next(r for r in router.routes if r.path.endswith("/scenes/{scene_id:int}/inputs"))
+    assert asyncio.run(route.endpoint.__wrapped__(None, 3, user_id=11)) == "ERR"

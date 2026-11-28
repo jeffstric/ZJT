@@ -3,8 +3,9 @@
  *
  * 后端独立模块 services/shot_conformity 用视觉大模型判断分镜图是否符合 3D 空间与
  * 场景图（人不对、机位视角不对、多出/缺失物品等），结论跟着「生成这张图的任务」走。
- * 本模块负责：取数与写回、分镜卡徽标、3D 预览弹窗里的「审查成图」按钮与结论面板、
- * 图就绪后守望后台自动审查的结果。
+ * 本模块负责：取数与写回、分镜卡徽标（有结论时可点击打开「成图 vs 3D 空间」
+ * 对比弹窗）、3D 预览弹窗里的「审查成图」按钮与结论面板、图就绪后守望后台
+ * 自动审查的结果。
  *
  * 独立约定（与后端模块同等可整体搬走）：
  * - 不静态依赖 render.js / spatial_3d_preview.js（防循环依赖）：徽标自带
@@ -95,11 +96,14 @@ function badgeView(sceneId) {
     const limitedNote = report.inputs && report.inputs.has_three_ref === false
         ? i18nT('shot_conformity_no_three_ref_note', '本次审查没有 3D 机位截图，机位与站位的判断把握有限。')
         : '';
+    // 有最终结论的徽标可点击：打开「成图 vs 3D 空间」对比弹窗
+    const clickHint = i18nT('shot_conformity_badge_click_hint', '点击查看成图与 3D 空间对比');
     if (isFinalAndStale(report)) {
         return {
             cls: 'running',
+            clickable: true,
             label: i18nT('shot_conformity_badge_stale', '3D已改·待复审'),
-            title: i18nT('shot_conformity_title_stale', '审查之后 3D 空间已修改，这条结论可能已过期：请在 3D 预览里重新审查'),
+            title: [i18nT('shot_conformity_title_stale', '审查之后 3D 空间已修改，这条结论可能已过期：请在 3D 预览里重新审查'), clickHint].filter(Boolean).join('\n'),
         };
     }
     if (report.verdict === 'fail') {
@@ -107,22 +111,25 @@ function badgeView(sceneId) {
         const detail = first ? `${dimensionLabel(first.dimension)}：${first.actual || first.expected || ''}` : '';
         return {
             cls: 'failed',
+            clickable: true,
             label: i18nT('shot_conformity_badge_fail', '不符3D'),
-            title: [report.summary, detail, limitedNote].filter(Boolean).join('\n'),
+            title: [report.summary, detail, limitedNote, clickHint].filter(Boolean).join('\n'),
         };
     }
     if (report.verdict === 'pass') {
         return {
             cls: 'ready',
+            clickable: true,
             label: i18nT('shot_conformity_badge_pass', '符合3D'),
-            title: [report.summary, limitedNote].filter(Boolean).join('\n'),
+            title: [report.summary, limitedNote, clickHint].filter(Boolean).join('\n'),
         };
     }
     if (report.verdict === 'error') {
         return {
             cls: 'idle',
+            clickable: true,
             label: i18nT('shot_conformity_badge_error', '3D审查失败'),
-            title: [i18nT('shot_conformity_title_error', '审查未完成'), report.error].filter(Boolean).join('：'),
+            title: [i18nT('shot_conformity_title_error', '审查未完成'), report.error, clickHint].filter(Boolean).join('：'),
         };
     }
     return null;
@@ -131,16 +138,230 @@ function badgeView(sceneId) {
 /**
  * 分镜卡状态行的徽标 HTML。可审查（有图 + 有 3D 空间代码）但还没有结论时输出一个
  * 隐藏占位——结论到达后 shot_conformity 直接原位替换它，不需要整卡重绘。
+ * 有最终结论时徽标可点击（打开「成图 vs 3D 空间」对比弹窗）。
  */
 export function shotConformityBadgeHtml(scene) {
     const id = String(scene?.id ?? '');
     if (!id || !scene?.firstFrameUrl || !hasThreeCode(scene)) return '';
+    ensureBadgeClickBinding();
     const view = badgeView(id);
     if (!view) {
         return `<span class="status" data-shot-conformity-badge="${window.escapeHtmlAttr(id)}" hidden></span>`;
     }
-    return `<span class="status ${view.cls}" data-shot-conformity-badge="${window.escapeHtmlAttr(id)}" `
+    const clickable = view.clickable ? ' clickable' : '';
+    return `<span class="status ${view.cls}${clickable}" data-shot-conformity-badge="${window.escapeHtmlAttr(id)}" `
         + `title="${window.escapeHtmlAttr(view.title)}">${window.escapeHtml(view.label)}</span>`;
+}
+
+// ==================== 「成图 vs 3D 空间」对比弹窗 ====================
+//
+// 分镜卡徽标（不符3D/符合3D/审查失败）点击打开：左右对比分镜成图与 3D 机位
+// 截图，下方展示审查结论与生成输入（生成时刻的完整提示词 + 实际传入的参考图，
+// 序号与提示词图例对应）。数据来自审查只读接口 + 生成输入只读接口，不调模型。
+//
+// 弹窗由本模块自管理（插入 body、自绑事件、关闭时整体摘除），不依赖 render.js /
+// spatial_3d_preview.js——「在 3D 预览中打开」按钮用动态 import（与本模块既有
+// 手法一致，防循环依赖）。
+
+let activeDialog = null;       // { overlay, sceneId } 弹窗打开期间有效
+let badgeClicksBound = false;
+
+/** document 级事件委托：徽标由本模块原位重绘（repaintBadge），委托不依赖元素生命周期。 */
+function ensureBadgeClickBinding() {
+    if (badgeClicksBound || typeof document === 'undefined') return;
+    badgeClicksBound = true;
+    document.addEventListener('click', (event) => {
+        const badge = event.target.closest?.('[data-shot-conformity-badge]');
+        if (!badge || !badge.classList.contains('clickable')) return;
+        openShotConformityDialog(badge.getAttribute('data-shot-conformity-badge'));
+    });
+}
+
+function closeShotConformityDialog() {
+    if (!activeDialog) return;
+    const { overlay } = activeDialog;
+    activeDialog = null;
+    overlay.remove();
+}
+
+function dialogShellHtml() {
+    return `
+        <div class="scf-dialog-overlay">
+            <div class="scf-dialog" role="dialog" aria-modal="true"
+                aria-label="${window.escapeHtmlAttr(i18nT('shot_conformity_dialog_title', '成图 vs 3D 空间对比'))}">
+                <header class="scf-dialog-header">
+                    <div class="scf-dialog-title">
+                        ${window.escapeHtml(i18nT('shot_conformity_dialog_title', '成图 vs 3D 空间对比'))}
+                        <span class="scf-dialog-scene" data-scf-dialog-scene></span>
+                    </div>
+                    <button type="button" class="btn-ghost scf-open3d-btn" data-scf-dialog-open3d hidden>
+                        ${window.escapeHtml(i18nT('shot_conformity_dialog_open_3d', '在 3D 预览中打开'))}
+                    </button>
+                    <button type="button" class="spatial3d-close" data-scf-dialog-close
+                        aria-label="${window.escapeHtmlAttr(i18nT('shot_conformity_dialog_close', '关闭'))}">×</button>
+                </header>
+                <div class="scf-dialog-body" data-scf-dialog-body>
+                    <p class="spatial3d-chain-note">${window.escapeHtml(i18nT('shot_conformity_dialog_loading', '正在加载…'))}</p>
+                </div>
+            </div>
+        </div>`;
+}
+
+function compareSideHtml(labelText, url, emptyText) {
+    const caption = `<figcaption>${window.escapeHtml(labelText)}</figcaption>`;
+    if (!url) {
+        return `<figure class="scf-compare-side">${caption}`
+            + `<div class="scf-compare-empty">${window.escapeHtml(emptyText)}</div></figure>`;
+    }
+    return `<figure class="scf-compare-side">${caption}`
+        + `<a href="${window.escapeHtmlAttr(url)}" target="_blank" rel="noopener noreferrer">`
+        + `<img src="${window.escapeHtmlAttr(url)}" alt="${window.escapeHtmlAttr(labelText)}" loading="lazy"></a>`
+        + `</figure>`;
+}
+
+function refGridHtml(refs) {
+    const labelTpl = i18nT('shot_conformity_dialog_ref_img', '图{n}');
+    return `<div class="scf-ref-grid">` + refs.map((url, index) =>
+        `<figure class="scf-ref-item">`
+        + `<a href="${window.escapeHtmlAttr(url)}" target="_blank" rel="noopener noreferrer">`
+        + `<img src="${window.escapeHtmlAttr(url)}" alt="" loading="lazy"></a>`
+        + `<figcaption>${window.escapeHtml(labelTpl.replace('{n}', String(index + 1)))}</figcaption>`
+        + `</figure>`
+    ).join('') + `</div>`;
+}
+
+function generationSectionHtml(gen) {
+    const title = `<h4>${window.escapeHtml(i18nT('shot_conformity_dialog_section_inputs', '生成输入'))}</h4>`;
+    if (!gen) return '';
+    if (gen.source !== 'generated') {
+        return title + noteHtml(i18nT('shot_conformity_dialog_source_uploaded',
+            '本图为上传图，没有生成任务记录（无提示词与参考图存档）'));
+    }
+    const meta = [
+        gen.task_label,
+        gen.mode,
+        gen.ratio,
+        gen.image_size,
+        gen.created_at,
+    ].filter(Boolean).join(' · ');
+    const promptBlock = gen.prompt
+        ? `<details open class="scf-details"><summary>${window.escapeHtml(i18nT('shot_conformity_dialog_prompt_label', '提示词（生成时刻完整版）'))}</summary>`
+            + `<pre class="scf-prompt">${window.escapeHtml(gen.prompt)}</pre></details>`
+        : '';
+    const refsBlock = (gen.ref_images || []).length
+        ? `<details open class="scf-details"><summary>${window.escapeHtml(i18nT('shot_conformity_dialog_refs_label', '输入参考图（序号对应提示词里的图号）'))}</summary>`
+            + refGridHtml(gen.ref_images) + `</details>`
+        : '';
+    return title
+        + (meta ? `<p class="scf-gen-meta">${window.escapeHtml(meta)}</p>` : '')
+        + promptBlock + refsBlock;
+}
+
+function infoDetailsHtml(data) {
+    const rows = [
+        [i18nT('shot_conformity_dialog_info_perspective', '景别'), data.perspective],
+        [i18nT('shot_conformity_dialog_info_characters', '在场角色'), data.character_desc],
+        [i18nT('shot_conformity_dialog_info_desc', '画面描述'), data.scene_desc],
+        [i18nT('shot_conformity_dialog_info_directive', '构图指令（文字事实）'), data.composition_directive],
+    ].filter(([, text]) => String(text || '').trim());
+    if (!rows.length) return '';
+    return `<details class="scf-details"><summary>${window.escapeHtml(i18nT('shot_conformity_dialog_info_details', '本镜信息与文字事实'))}</summary>`
+        + `<dl class="scf-info-list">` + rows.map(([label, text]) =>
+            `<div class="scf-info-row"><dt>${window.escapeHtml(label)}</dt><dd>${window.escapeHtml(String(text))}</dd></div>`
+        ).join('') + `</dl></details>`;
+}
+
+/** 组装弹窗正文（纯函数，全部文本/属性经 escape；样式复用 3D 预览既有类）。 */
+export function buildDialogBodyHtml({ sceneTitle, report, reviewing, inputs, inputsError }) {
+    const sceneName = sceneTitle
+        ? `<span class="scf-dialog-scene-name">${window.escapeHtml(sceneTitle)}</span>` : '';
+    const compare = `<section class="scf-compare-row">`
+        + compareSideHtml(i18nT('shot_conformity_dialog_shot', '分镜成图'),
+            (inputs && inputs.shot_url) || '',
+            i18nT('shot_conformity_dialog_no_image', '这张镜当前没有分镜图'))
+        + compareSideHtml(i18nT('shot_conformity_dialog_three_ref', '3D 机位截图（灰盒布局图；彩色人偶=人物）'),
+            (inputs && inputs.three_ref_url) || '',
+            i18nT('shot_conformity_dialog_no_three_ref', '本镜没有 3D 机位截图（生成与审查时也未提供）'))
+        + `</section>`;
+    const topView = inputs && inputs.top_view_url
+        ? `<figure class="scf-topview"><figcaption>${window.escapeHtml(i18nT('shot_conformity_dialog_top_view', '俯视鸟瞰（绿色标记=本镜机位的位置与朝向）'))}</figcaption>`
+            + `<img src="${window.escapeHtmlAttr(inputs.top_view_url)}" alt="" loading="lazy"></figure>`
+        : '';
+    const reportSection = (report || reviewing)
+        ? `<section class="scf-dialog-section">${buildPanelHtml({ hasImage: true, report, reviewing })}</section>`
+        : '';
+    const inputsSection = inputsError
+        ? `<section class="scf-dialog-section">${diagHtml('warning',
+            i18nT('shot_conformity_label_hint', '提示'), inputsError)}</section>`
+        : `<section class="scf-dialog-section">${generationSectionHtml(inputs && inputs.generation)}`
+            + infoDetailsHtml(inputs || {}) + `</section>`;
+    return sceneName + compare + topView + reportSection + inputsSection;
+}
+
+/** 打开对比弹窗：先出骨架立即返回，两组只读数据并行到位后原地渲染。 */
+export function openShotConformityDialog(sceneId) {
+    const id = String(sceneId);
+    if (typeof document === 'undefined') return;
+    if (activeDialog) closeShotConformityDialog();
+    const overlay = document.createElement('div');
+    overlay.innerHTML = dialogShellHtml();
+    const root = overlay.firstElementChild;
+    document.body.appendChild(root);
+    activeDialog = { overlay: root, sceneId: id };
+
+    const sceneTitle = findScene(id)?.title || '';
+    const sceneNameEl = root.querySelector('[data-scf-dialog-scene]');
+    if (sceneNameEl && sceneTitle) sceneNameEl.textContent = sceneTitle;
+    const entry = entryOf(id);
+    const report = entry ? entry.report : null;
+    const reviewing = Boolean(entry && entry.reviewing);
+
+    root.querySelector('[data-scf-dialog-close]').addEventListener('click', closeShotConformityDialog);
+    root.addEventListener('click', (event) => {
+        // 点遮罩空白处关闭（点在弹窗内容上不关）
+        if (event.target === root) closeShotConformityDialog();
+    });
+    _bindDialogEscape(root);
+    const open3dBtn = root.querySelector('[data-scf-dialog-open3d]');
+    open3dBtn.hidden = !findScene(id)?.firstFrameUrl;
+    open3dBtn.addEventListener('click', async () => {
+        closeShotConformityDialog();
+        // 动态 import：spatial_3d_preview 静态引入本模块会成环（防循环依赖）
+        const { openSpatial3dPreview } = await import('./spatial_3d_preview.js');
+        openSpatial3dPreview(parseInt(id, 10));
+    });
+
+    const bodyEl = root.querySelector('[data-scf-dialog-body]');
+    const render = (inputs, inputsError) => {
+        if (!activeDialog || activeDialog.sceneId !== id) return;   // 已关闭/已切镜
+        bodyEl.innerHTML = buildDialogBodyHtml({ sceneTitle, report, reviewing, inputs, inputsError });
+    };
+    render(null, null);
+    api.getSceneGenerationInputs(id).then((payload) => {
+        render(payload && payload.eligible !== false ? payload : null, null);
+    }).catch((error) => {
+        render(null, error?.message || i18nT('shot_conformity_dialog_load_failed', '生成输入加载失败'));
+    });
+}
+
+/** Escape 关闭弹窗（弹窗生命周期内有效，关闭时摘除）。 */
+function _bindDialogEscape(root) {
+    const onKey = (event) => {
+        if (!activeDialog || activeDialog.overlay !== root) return;
+        if (event.key === 'Escape') {
+            event.stopPropagation();
+            closeShotConformityDialog();
+        }
+    };
+    document.addEventListener('keydown', onKey, true);
+    const observer = new MutationObserver(() => {
+        if (!root.isConnected) {
+            observer.disconnect();
+            document.removeEventListener('keydown', onKey, true);
+            if (activeDialog && activeDialog.overlay === root) activeDialog = null;
+        }
+    });
+    observer.observe(document.body, { childList: true });
 }
 
 /** 结论变化后原位替换分镜卡上的徽标元素（没有该元素的卡交给常规重绘）。 */
@@ -426,4 +647,5 @@ export function resetShotConformityForTests() {
     entries.clear();
     for (const id of Array.from(watchers.keys())) stopWatch(id);
     activePanel = null;
+    closeShotConformityDialog();
 }

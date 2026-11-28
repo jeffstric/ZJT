@@ -15,30 +15,41 @@ import '../js/escape.js';
 const {
     getStoryboardShotConformityMock,
     getSceneShotConformityMock,
+    getSceneGenerationInputsMock,
     reviewSceneShotConformityMock,
     ensureThreeShotRefImageMock,
+    openSpatial3dPreviewMock,
 } = vi.hoisted(() => ({
     getStoryboardShotConformityMock: vi.fn(),
     getSceneShotConformityMock: vi.fn(),
+    getSceneGenerationInputsMock: vi.fn(),
     reviewSceneShotConformityMock: vi.fn(),
     ensureThreeShotRefImageMock: vi.fn(),
+    openSpatial3dPreviewMock: vi.fn(),
 }));
 
 vi.mock('../js/storyboard/api.js', async (importOriginal) => ({
     ...(await importOriginal()),
     getStoryboardShotConformity: getStoryboardShotConformityMock,
     getSceneShotConformity: getSceneShotConformityMock,
+    getSceneGenerationInputs: getSceneGenerationInputsMock,
     reviewSceneShotConformity: reviewSceneShotConformityMock,
 }));
 // three_shot_capture 依赖 spatial_3d_preview（three.js 懒加载），这里只需要确认它被调用
 vi.mock('../js/storyboard/three_shot_capture.js', () => ({
     ensureThreeShotRefImage: ensureThreeShotRefImageMock,
 }));
+// 对比弹窗的「在 3D 预览中打开」按钮动态 import 该模块；three.js 不进测试环境
+vi.mock('../js/storyboard/spatial_3d_preview.js', () => ({
+    openSpatial3dPreview: openSpatial3dPreviewMock,
+}));
 
 import state from '../js/storyboard/state.js';
 import {
+    buildDialogBodyHtml,
     buildPanelHtml,
     loadShotConformityMap,
+    openShotConformityDialog,
     renderShotConformityPanel,
     resetShotConformityForTests,
     reviewShotConformity,
@@ -97,8 +108,10 @@ beforeEach(() => {
     resetShotConformityForTests();
     getStoryboardShotConformityMock.mockReset();
     getSceneShotConformityMock.mockReset();
+    getSceneGenerationInputsMock.mockReset();
     reviewSceneShotConformityMock.mockReset();
     ensureThreeShotRefImageMock.mockReset();
+    openSpatial3dPreviewMock.mockReset();
     state.scenes = [shot(1), shot(2), shot(3, { _fullPrompt: {} }), shot(4, { firstFrameUrl: '' })];
     document.body.innerHTML = '';
 });
@@ -124,7 +137,7 @@ describe('分镜卡徽标', () => {
         getSceneShotConformityMock.mockResolvedValue({ eligible: true, reason: null, report: FAIL_REPORT });
         syncShotConformity(1);
         await flush();
-        expect(badge().className).toBe('status failed');
+        expect(badge().className).toBe('status failed clickable');
         expect(badge().textContent).toBe('不符3D');
         expect(badge().hasAttribute('hidden')).toBe(false);
         expect(badge().getAttribute('title')).toContain('成图多画了一个人');
@@ -173,7 +186,7 @@ describe('分镜卡徽标', () => {
         const html = shotConformityBadgeHtml(shot(1));
         document.body.innerHTML = html;
         expect(document.querySelector('img')).toBeNull();
-        expect(badge().getAttribute('title')).toBe(evil);
+        expect(badge().getAttribute('title')).toContain(evil);
     });
 });
 
@@ -340,7 +353,7 @@ describe('手动审查', () => {
         expect(ensureThreeShotRefImageMock).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }), { refresh: true });
         expect(reviewSceneShotConformityMock).toHaveBeenCalledWith('1', { force: true });
         expect(report.verdict).toBe('fail');
-        expect(badge().className).toBe('status failed');
+        expect(badge().className).toBe('status failed clickable');
         expect(document.querySelector('.sb-toast').textContent).toContain('与 3D 空间不符');
     });
 
@@ -364,7 +377,7 @@ describe('手动审查', () => {
         expect(reviewSceneShotConformityMock).toHaveBeenCalledTimes(1);
         release({ success: true, report: PASS_REPORT });
         expect((await first).verdict).toBe('pass');
-        expect(badge().className).toBe('status ready');
+        expect(badge().className).toBe('status ready clickable');
     });
 
     it('接口等待超时（后台仍在审查）转为守望', async () => {
@@ -402,6 +415,132 @@ describe('机位保存后的对账', () => {
     });
 });
 
+describe('徽标点击 → 成图 vs 3D 对比弹窗', () => {
+    /** 生成输入接口的完整返回（生成链路正常出图的镜）。 */
+    const INPUTS = {
+        success: true, eligible: true, reason: null, scene_id: 1, asset_id: 9,
+        shot_url: '/upload/shot-1.png', three_ref_url: '/upload/three-1.png',
+        top_view_url: '/upload/top-1.png',
+        scene_url: '/upload/scene-1.png', scene_label: '场景：更衣室',
+        actor_refs: [{ name: '王小胖', url: '/upload/a.png' }],
+        perspective: '中景', character_desc: '王小胖', scene_desc: '王小胖站在储物柜前',
+        composition_directive: '【构图指令】机位距焦点约 2.0 米',
+        generation: {
+            source: 'generated', task_label: 'nano-banana', mode: 'image_edit',
+            ratio: '9:16', image_size: '1K', created_at: '2026-11-28 10:00:00',
+            prompt: 'FINAL PROMPT',
+            ref_images: ['/upload/three-1.png', '/upload/scene-1.png'],
+        },
+    };
+
+    /** 把 fail 结论挂到模块、渲染徽标并点击，返回打开的弹窗元素。 */
+    async function openDialogFor(sceneId = 1, inputs = INPUTS) {
+        getSceneGenerationInputsMock.mockResolvedValue(inputs);
+        await seedReports({ [sceneId]: { scene_id: sceneId, asset_id: 9, report: FAIL_REPORT } });
+        document.body.innerHTML = `<div>${shotConformityBadgeHtml(shot(sceneId))}</div>`;
+        badge().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await flush();
+        return document.querySelector('.scf-dialog');
+    }
+
+    it('有最终结论的徽标带 clickable 类与点击提示；占位徽标不可点', async () => {
+        const html = shotConformityBadgeHtml(shot(1));      // 绑定 document 级点击委托
+        expect(html).toContain('hidden');                   // 尚无结论：占位
+        expect(html).not.toContain('clickable');
+        await seedReports({ 1: { scene_id: 1, asset_id: 9, report: FAIL_REPORT } });
+        const failHtml = shotConformityBadgeHtml(shot(1));
+        expect(failHtml).toContain('clickable');
+        expect(failHtml).toContain('点击查看成图与 3D 空间对比');
+        expect(shotConformityBadgeHtml(shot(2))).not.toContain('clickable');   // 无结论的镜
+    });
+
+    it('点击徽标打开弹窗：左右对比 + 鸟瞰 + 审查结论 + 生成输入', async () => {
+        const dialog = await openDialogFor();
+        expect(dialog).toBeTruthy();
+        const imgs = [...dialog.querySelectorAll('.scf-compare-side img')];
+        expect(imgs.map((img) => img.getAttribute('src'))).toEqual(['/upload/shot-1.png', '/upload/three-1.png']);
+        expect(dialog.querySelector('.scf-topview img').getAttribute('src')).toBe('/upload/top-1.png');
+        // 审查结论区复用 3D 预览面板
+        expect(dialog.textContent).toContain('与 3D 空间不符');
+        expect(dialog.textContent).toContain('明显不符·人物身份');
+        // 生成输入：完整提示词 + 参考图序号与图例对应
+        expect(dialog.querySelector('.scf-prompt').textContent).toBe('FINAL PROMPT');
+        const refCaps = [...dialog.querySelectorAll('.scf-ref-item figcaption')].map((el) => el.textContent);
+        expect(refCaps).toEqual(['图1', '图2']);
+        expect(dialog.textContent).toContain('nano-banana');
+        // 本镜信息
+        expect(dialog.textContent).toContain('【构图指令】机位距焦点约 2.0 米');
+        expect(dialog.querySelector('[data-scf-dialog-open3d]').hidden).toBe(false);
+        resetShotConformityForTests();
+    });
+
+    it('上传图没有生成任务：显示无存档说明，仍出对比两侧', async () => {
+        const dialog = await openDialogFor(1, {
+            ...INPUTS,
+            generation: { source: 'uploaded', task_label: '', mode: '', ratio: '', image_size: '', created_at: '', prompt: '', ref_images: [] },
+        });
+        expect(dialog.textContent).toContain('没有生成任务记录');
+        expect(dialog.querySelector('.scf-prompt')).toBeNull();
+        expect(dialog.querySelectorAll('.scf-compare-side img')).toHaveLength(2);
+        resetShotConformityForTests();
+    });
+
+    it('接口失败只在弹窗内提示，弹窗仍能打开', async () => {
+        getSceneGenerationInputsMock.mockRejectedValue(new Error('HTTP 500'));
+        await seedReports({ 1: { scene_id: 1, asset_id: 9, report: FAIL_REPORT } });
+        document.body.innerHTML = `<div>${shotConformityBadgeHtml(shot(1))}</div>`;
+        badge().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await flush();
+        const dialog = document.querySelector('.scf-dialog');
+        expect(dialog).toBeTruthy();
+        expect(dialog.textContent).toContain('HTTP 500');
+        resetShotConformityForTests();
+    });
+
+    it('× 按钮 / Escape / 点遮罩空白处都能关闭；打开 3D 预览按钮先关自己再跳转', async () => {
+        // × 按钮
+        let dialog = await openDialogFor();
+        dialog.querySelector('[data-scf-dialog-close]').click();
+        expect(document.querySelector('.scf-dialog')).toBeNull();
+        // Escape
+        dialog = await openDialogFor();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        expect(document.querySelector('.scf-dialog')).toBeNull();
+        // 遮罩空白处（.scf-dialog-overlay 才是接收空白点击的遮罩层）
+        dialog = await openDialogFor();
+        document.querySelector('.scf-dialog-overlay')
+            .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(document.querySelector('.scf-dialog')).toBeNull();
+        // 在 3D 预览中打开
+        dialog = await openDialogFor();
+        dialog.querySelector('[data-scf-dialog-open3d]').click();
+        await flush();
+        expect(openSpatial3dPreviewMock).toHaveBeenCalledWith(1);
+        expect(document.querySelector('.scf-dialog')).toBeNull();
+        resetShotConformityForTests();
+    });
+
+    it('提示词等不可信文本一律转义', () => {
+        const evil = '<script>alert(1)</script>';
+        const html = buildDialogBodyHtml({
+            sceneTitle: evil,
+            report: FAIL_REPORT,
+            reviewing: false,
+            inputs: { ...INPUTS, generation: { ...INPUTS.generation, prompt: evil } },
+        });
+        expect(html).not.toContain('<script>');
+        expect(html).toContain('&lt;script&gt;');
+    });
+
+    it('直接调用 openShotConformityDialog（无徽标路径）同样可用', async () => {
+        getSceneGenerationInputsMock.mockResolvedValue(INPUTS);
+        openShotConformityDialog(1);
+        await flush();
+        expect(document.querySelector('.scf-dialog')).toBeTruthy();
+        resetShotConformityForTests();
+    });
+});
+
 describe('现有文件只留挂点', () => {
     it('挂点都在且带 [shot-conformity] 标记', () => {
         const marked = (source, needle) => {
@@ -418,7 +557,9 @@ describe('现有文件只留挂点', () => {
         marked(preview, 'syncShotConformity(sceneId);');
         marked(readSource('web/storyboard.html'), '/css/shot_conformity.css?v=__VERSION__');
         marked(readSource('web/js/storyboard/api.js'), 'export async function getStoryboardShotConformity(storyboardId)');
+        marked(readSource('web/js/storyboard/api.js'), 'export async function getSceneGenerationInputs(sceneId, assetId = null)');
         expect(readSource('web/css/shot_conformity.css')).toContain('.spatial3d-conformity-btn');
+        expect(readSource('web/css/shot_conformity.css')).toContain('.scf-dialog-overlay');
     });
 
     it('模块不静态依赖 render.js / spatial_3d_preview.js / three_shot_capture.js（防循环依赖）', () => {
