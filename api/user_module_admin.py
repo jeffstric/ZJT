@@ -782,8 +782,17 @@ async def delete_generation(
         return error
     try:
         await generation_service.assert_owner(generation_id, str(admin.id))
+        # 先级联停止引用该草稿的生成任务（协作式取消，任务立即脱离「生成中」），再删除 staging；
+        # 任务记录保留可回看，get_task 对缺失草稿返回 generation_deleted 标记。
+        agent_service = await asyncio.wait_for(
+            asyncio.to_thread(get_user_module_agent_service),
+            timeout=USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
+        )
+        cancelled_tasks = await agent_service.cancel_tasks_for_generation(
+            generation_id, requester_id=str(admin.id)
+        )
         result = await generation_service.delete(generation_id)
-        return {"success": True, "data": result}
+        return {"success": True, "data": {**result, "cancelled_tasks": cancelled_tasks}}
     except UserModuleReviewBusyError as exc:
         return JSONResponse(
             status_code=409,

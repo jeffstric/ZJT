@@ -242,6 +242,8 @@ Supervisor/RPC 的可重试故障会让提交回到队列、轮询延后重试�
 
 绑定到 `computing_power=0` 的任务条目时，动态实现方默认算力为 1（`USER_MODULE_DEFAULT_COMPUTING_POWER`），避免提交时扣费接口返回「算力值必须大于 0」。管理员可在实现方管理页覆盖。
 
+实现方的**分辨率档位声明来自模块激活 Release 的 manifest**（`capabilities[].request_schema.properties.resolution.enum`，绑定注册时读取，见 `user_module_binding_service._resolution_options`）。修改模块分辨率档位（如 `vendor.test_i2v_api` 从仅 `720p` 扩到 `480p`/`720p`）需要：改 Release 目录内的 manifest + 代码 → 重算 `code_digest` → 注册新 Release 并激活 → 重启 web/scheduler 进程（或等绑定重载周期）让实现方重新注册；Runner 进程重启后按新 digest 校验加载新代码。仅改 manifest 不改代码时 digest 不变，可直接在库内更新激活 Release 的 manifest。
+
 绑定数据存于 `user_module_task_binding` 表（alembic 迁移 `20260820_module_binding`）。
 实现方数字 ID 从 `USER_MODULE_IMPL_ID_BASE`（9000）预留区间顺序分配且不回收，与核心
 数字 `implementation` ID 不冲突；实现方名形如 `user_module:<module_id>:<operation>`。
@@ -319,6 +321,10 @@ DeepSeek 官方供应商的 `deepseek-v4-flash`（`USER_MODULE_GENERATION_PREFER
 - 等待期间任务状态保持 `running`，管理页根据 pending question 显示「等待管理员回答」。
 - 提问等待会暂停墙钟预算（墙钟仍只约束 LLM 工作时间），但占用全局生成并发槽。
   关闭进度窗口后短轮询继续；出现 pending 问题时会再打开窗口。
+- 分辨率/清晰度类提问与声明只使用整型档位（`480p`/`720p`/`1080p`/`1K`/`2K`/`4K`），禁止
+  百万像素（`2MP`/`200万像素`）或小数（`1.5K`）写法；供应商以像素尺寸/百万像素标称时
+  换算为最接近的整型档位，映射写入 README，驱动内部按供应商原值传参（生成合同
+  `module-contract.md` 与任务提示词 `_resolution_tier_prompt` 双重约束）。
 
 ### 停止生成
 
@@ -424,7 +430,10 @@ SDK 又发生变化，本次校验会失败并要求重试。基线还包含实�
   恢复。仅允许删除 `draft / validation_failed / validated / runtime_validation_failed`
   状态；审批中（`runtime_validation`）或已批准（`approved`）返回 400，AI 安全审核进行中
   返回 409，非本人草稿按 404 处理。删除经 review 单航班锁 + generation 锁保护，不与写入、
-  校验或后台审核并发。
+  校验或后台审核并发。删除前先级联停止引用该草稿的未完成任务
+  （`cancel_tasks_for_generation`，协作式取消，任务立即脱离「生成中」，响应带
+  `cancelled_tasks` 计数）；任务记录保留可回看，`get_task` 对缺失草稿返回
+  `generation=null` 与 `generation_deleted=true`，不再把 FileNotFoundError 抛给管理页。
 
 AST 校验通过后必须执行 AI 安全审核。创建 generation 时会把本次生成所选的
 `model + model_id + vendor_id` 三元组保存为不含凭据的 `review_target`；若未配置独立审核模型，

@@ -1,10 +1,12 @@
 import asyncio
 import json
 import threading
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from module_runtime.paths import atomic_write_json
 from services.user_module_agent_service import (
     UserModuleAgentBusyError,
     UserModuleAgentService,
@@ -42,7 +44,11 @@ class FakeGenerationService:
         return state
 
     async def get(self, generation_id):
-        return self.states[generation_id]
+        try:
+            return self.states[generation_id]
+        except KeyError as exc:
+            # 与真实 GenerationWorkspace.read_state 行为一致：staging 缺失抛 FileNotFoundError
+            raise FileNotFoundError(generation_id) from exc
 
     async def list_files(self, generation_id):
         files = self.files.get(generation_id) or {}
@@ -378,6 +384,116 @@ def test_grantable_secret_prompt_lists_catalog_without_values():
     # 编号/共用槽位必须 ask_user 向管理员确认，禁止猜测
     assert "必须用 ask_user 请管理员确认" in prompt
     assert "禁止按编号顺序" in prompt
+
+
+def test_resolution_tier_prompt_requires_integer_tiers():
+    """分辨率提示词：整型档位（480p/720p/1080p/1K/2K），禁止百万像素与小数。"""
+    prompt = UserModuleAgentService._resolution_tier_prompt()
+
+    assert "整型档位" in prompt
+    assert "480p" in prompt
+    assert "720p" in prompt
+    assert "1080p" in prompt
+    assert "2K" in prompt
+    assert "百万像素" in prompt
+    assert "小数" in prompt
+    assert "ask_user" in prompt
+    assert "request_schema" in prompt
+
+
+def _write_agent_task_file(
+    service,
+    *,
+    task_id,
+    generation_id,
+    created_by="7",
+    status="running",
+):
+    now = datetime.now(timezone.utc).isoformat()
+    state = {
+        "task_id": task_id,
+        "generation_id": generation_id,
+        "module_id": "vendor.demo",
+        "created_by": created_by,
+        "status": status,
+        "messages": [{"id": 1, "type": status, "content": "x", "created_at": now}],
+        "next_message_id": 2,
+        "created_at": now,
+        "updated_at": now,
+    }
+    atomic_write_json(service._task_path(task_id), state)
+    return state
+
+
+def test_cancel_tasks_for_generation_cascades_to_unfinished_tasks(tmp_path):
+    """删除草稿级联取消：仅取消本人、引用该草稿且未终态的任务，幂等。"""
+    async def scenario():
+        service = UserModuleAgentService(
+            module_root=tmp_path / "user-modules",
+            generation_service=FakeGenerationService(),
+        )
+        running_id = str(uuid.uuid4())
+        done_id = str(uuid.uuid4())
+        other_generation_id = str(uuid.uuid4())
+        other_owner_id = str(uuid.uuid4())
+        _write_agent_task_file(service, task_id=running_id, generation_id="gen-1", status="running")
+        _write_agent_task_file(service, task_id=done_id, generation_id="gen-1", status="completed")
+        _write_agent_task_file(service, task_id=other_generation_id, generation_id="gen-2", status="running")
+        _write_agent_task_file(
+            service, task_id=other_owner_id, generation_id="gen-1", status="running", created_by="8"
+        )
+
+        cancelled = await service.cancel_tasks_for_generation("gen-1", requester_id="7")
+
+        assert cancelled == 1
+        cascaded = service._read_task_sync(running_id)
+        assert cascaded["status"] == "cancelled"
+        assert cascaded["error_code"] == "agent_task_cancelled"
+        assert "草稿已删除" in cascaded["error"]
+        assert service._read_task_sync(done_id)["status"] == "completed"
+        assert service._read_task_sync(other_generation_id)["status"] == "running"
+        assert service._read_task_sync(other_owner_id)["status"] == "running"
+        # 再次调用幂等：已终态的任务不再重复取消
+        assert await service.cancel_tasks_for_generation("gen-1", requester_id="7") == 0
+
+    asyncio.run(scenario())
+
+
+def test_get_task_tolerates_deleted_generation(tmp_path, monkeypatch):
+    """草稿被删除后任务进度仍可回看：generation 标记缺失而不是抛 WinError 2。"""
+    async def scenario():
+        generation_service = FakeGenerationService()
+        service = UserModuleAgentService(
+            module_root=tmp_path / "user-modules",
+            generation_service=generation_service,
+        )
+
+        def fake_execute(*, state, auth_token):
+            generation_service.states[state["generation_id"]]["status"] = "validated"
+            generation_service.states[state["generation_id"]]["validation"] = {"ok": True}
+            return {"success": True, "result": "ok"}
+
+        monkeypatch.setattr(service, "_execute_expert", fake_execute)
+        created = await service.create_task(
+            module_id="vendor.demo",
+            requirement="实现一个异步图片生成接口",
+            created_by="7",
+            auth_token="secret-admin-token",
+            model="demo-model",
+            model_id=12,
+            vendor_id=3,
+        )
+        terminal = await _wait_terminal(service, created["task_id"])
+        assert terminal["status"] == "completed"
+
+        generation_service.states.pop(created["generation_id"])
+        loaded = await service.get_task(created["task_id"], requester_id="7")
+        assert loaded["status"] == "completed"
+        assert loaded["generation"] is None
+        assert loaded["generation_deleted"] is True
+        assert loaded["files"] == []
+
+    asyncio.run(scenario())
 
 
 def test_list_tasks_returns_summaries_newest_first(tmp_path):

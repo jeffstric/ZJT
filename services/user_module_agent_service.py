@@ -769,6 +769,50 @@ class UserModuleAgentService:
             return True
         return state.get("status") == "cancelled"
 
+    async def cancel_tasks_for_generation(self, generation_id: str, *, requester_id: str) -> int:
+        """草稿删除时级联停止引用它的未完成任务，返回取消数量（终态任务不动）。"""
+        return await asyncio.wait_for(
+            asyncio.to_thread(
+                self._cancel_tasks_for_generation_sync,
+                generation_id,
+                requester_id=str(requester_id),
+            ),
+            timeout=USER_MODULE_GENERATION_IO_TIMEOUT_SECONDS,
+        )
+
+    def _cancel_tasks_for_generation_sync(self, generation_id: str, *, requester_id: str) -> int:
+        try:
+            candidates = list(self.task_root.glob("*.json"))
+        except OSError:
+            return 0
+        cancelled = 0
+        for path in candidates:
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            if str(payload.get("generation_id") or "") != str(generation_id):
+                continue
+            if str(payload.get("created_by") or "") != str(requester_id):
+                continue
+            if payload.get("status") in TERMINAL_STATUSES:
+                continue
+            task_id = str(payload.get("task_id") or path.stem)
+            # _update_task_sync 有终态保护：与执行线程的完成/失败更新竞争时先到者生效
+            self._update_task_sync(
+                task_id,
+                {
+                    "status": "cancelled",
+                    "error_code": "agent_task_cancelled",
+                    "error": "关联草稿已删除，生成任务已停止",
+                    "completed_at": _utc_now(),
+                },
+            )
+            cancelled += 1
+        return cancelled
+
     def _reconcile_interrupted_task_sync(self, task_id: str) -> Dict[str, Any]:
         """读取时收敛失去执行 worker 的任务；活跃 worker 通过心跳避免误判。"""
 
@@ -1004,8 +1048,16 @@ class UserModuleAgentService:
             asyncio.to_thread(self._reconcile_interrupted_task_sync, task_id),
             timeout=USER_MODULE_GENERATION_IO_TIMEOUT_SECONDS,
         )
-        generation = await self.generation_service.get(state["generation_id"])
-        files = await self.generation_service.list_files(state["generation_id"])
+        try:
+            generation = await self.generation_service.get(state["generation_id"])
+            files = await self.generation_service.list_files(state["generation_id"])
+            generation_deleted = False
+        except FileNotFoundError:
+            # 草稿已被管理员删除（staging 不存在）：任务记录仍可回看，明确标记草稿缺失，
+            # 不能把 WinError 2 之类的原始异常抛给管理页。
+            generation = None
+            files = []
+            generation_deleted = True
         return {
             **state,
             "messages": [
@@ -1014,6 +1066,7 @@ class UserModuleAgentService:
                 if int(message.get("id") or 0) > int(after_id)
             ],
             "generation": generation,
+            "generation_deleted": generation_deleted,
             "files": files,
         }
 
@@ -1080,9 +1133,12 @@ class UserModuleAgentService:
             if timed_out.is_set():
                 return
             result_text = str(result.get("result") or "")[:USER_MODULE_AGENT_TASK_RESULT_MAX_CHARS]
-            final_generation = asyncio.run(
-                self.generation_service.get(state["generation_id"])
-            )
+            try:
+                final_generation = asyncio.run(
+                    self.generation_service.get(state["generation_id"])
+                )
+            except FileNotFoundError as exc:
+                raise RuntimeError("关联草稿已被删除，无法确认校验结果") from exc
             if not result.get("success"):
                 raise RuntimeError(str(result.get("error") or "模块生成智能体执行失败"))
             if (
@@ -1191,6 +1247,7 @@ class UserModuleAgentService:
                 "不要创建新的 generation；先查询公开协议，再使用 generation read/write 工具在该草稿中"
                 "生成 manifest.json、src/driver.py、README.md 和测试，最后运行校验并总结风险。"
             )
+            description += self._resolution_tier_prompt()
             if state.get("connector") == USER_MODULE_COMFYUI_CONNECTOR:
                 description += (
                     "\n\n本任务 connector=local_comfyui。"
@@ -1212,6 +1269,18 @@ class UserModuleAgentService:
                     "conversation_history": [],
                 }
             )
+
+    @staticmethod
+    def _resolution_tier_prompt() -> str:
+        """分辨率档位格式硬性要求：整型档位，禁止百万像素与小数写法。"""
+        return (
+            "\n\n分辨率档位硬性要求：涉及分辨率/清晰度（resolution/image_size/清晰度档位）的 "
+            "ask_user 选项、request_schema 枚举与 default、README 参数规格表，一律使用整型档位"
+            "写法（480p/720p/1080p/1K/2K/4K 等），禁止出现百万像素（2MP、200万像素）或小数"
+            "（1.5K、0.5K）写法。供应商文档以像素尺寸或百万像素标称档位时，换算为最接近的"
+            "标准整型档位再提问与声明，换算映射写入 README；驱动内部按映射表把整型档位翻译回"
+            "供应商文档原值传参。"
+        )
 
     @staticmethod
     def _grantable_secret_prompt() -> str:
