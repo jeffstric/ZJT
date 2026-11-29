@@ -16,7 +16,7 @@ alibabacloud_dysmsapi20170525>=3.0.0
 alibabacloud_tea_openapi>=0.3.0
 alibabacloud_tea_util>=0.3.0
 alibabacloud_captcha20230305>=1.0.0
-sentry-sdk>=2.0.0
+sentry-sdk>=2.0.0,<3
 Pillow>=10.0.0
 # 世界数据导出 Word 文档（/api/export-world-doc）
 python-docx>=1.1.0
