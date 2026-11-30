@@ -222,7 +222,7 @@ def test_reconcile_applies_llm_fix(monkeypatch):
 def _run(parsed, **kwargs):
     import asyncio
 
-    return asyncio.get_event_loop().run_until_complete(
+    return asyncio.run(
         reconcile_desc_sides(
             parsed,
             seed_chain_code=None,
@@ -413,10 +413,9 @@ def test_screen_side_honours_real_fov_for_lateral_offscreen():
     tan_h_narrow = tan_h_from(30, 0.5625)   # ≈ 0.15（水平半角 ≈ 8.6°）
     tan_h_wide = tan_h_from(50, 1.0)        # ≈ 0.47（水平半角 ≈ 25°）
     assert tan_h_narrow is not None and tan_h_narrow < 0.2
-    # 出画判定用实体近侧边缘（中心出画但半身入画 = 前景擦边，给位置档）：
-    # 窄视场下该位置近边缘擦过（pos 正世界 x 在此机位是画面左）→ 画面左侧；
-    # 远超边界才画面外
-    assert screen_side(basis, eye, pos, tan_h=tan_h_narrow) == "画面左侧"
+    # 无实测网格可见性时按实体中心投影：窄视场下中心已出画，不再用
+    # 固定人宽猜「可能露边」；远超边界同样画面外。
+    assert screen_side(basis, eye, pos, tan_h=tan_h_narrow) == "画面外"
     assert screen_side(basis, eye, (-2.0, 0.0), tan_h=tan_h_narrow) == "画面外"
     # 宽视场下同一位置留在画面内（档位随真实视场变化）
     assert screen_side(basis, eye, pos, tan_h=tan_h_wide) in (
@@ -732,3 +731,40 @@ def test_system_prompt_covers_env_layout_alignment():
     assert "环境布局对齐" in _RECONCILE_SYSTEM_PROMPT
     assert "布景可见性事实" in _RECONCILE_SYSTEM_PROMPT
     assert "环境布局陈述（墙在左侧）" not in _RECONCILE_SYSTEM_PROMPT
+
+
+# ===== 正反面矛盾（2026-11-28 板24 分镜2/3/5/7，temp/_invest_facing/）=====
+#
+# 调查结论：拆分 LLM 声明「机位在角色正前方」却把机位写进角色背后（facing
+# 与 setCamera 环位不自洽）——描述照写脸/表情，成图与 3D 相反。该修的是
+# 3D（回看/终检诊断），不是描述：正反面矛盾不预筛送检、不改描述。
+
+
+def test_collect_shots_directive_carries_facing_label():
+    """投影事实带每人水平朝向档位（P0-A）：背位机位 + 面部描述可见。"""
+    code = (
+        "makeActor('李卫国', 0.0, 0.0, {facing: 0, pose: 1});\n"
+        "setCamera(0, 1.6, -1.37, 0, 1.6, 0, 45);"
+    )
+    desc = "近景，画面左侧的【【李卫国】】面部特写，眼神沉静。"
+    items = _collect_desc_shots(_make_parsed(code=code, desc=desc), None, aspect=9.0 / 16.0)
+    assert len(items) == 1
+    assert "背位（背对镜头）" in items[0]["directive"]
+
+
+def test_facing_conflict_alone_does_not_route_shot():
+    """正反面矛盾不预筛送检：脸词+背位若无其他矛盾类型 → 整镜跳过（修 3D
+    归回看/终检诊断，描述保持叙事原样）。"""
+    code = (
+        "makeActor('李卫国', 0.0, 0.0, {facing: 0, pose: 1});\n"
+        "setCamera(0, 1.6, -1.37, 0, 1.6, 0, 45);"
+    )
+    desc = "【【李卫国】】的面部特写，眼神沉静而锐利，嘴角的笑意收敛。"
+    assert _collect_desc_shots(_make_parsed(code=code, desc=desc), None, aspect=9.0 / 16.0) == []
+
+
+def test_system_prompt_protects_facing_conflicts_from_rewrite():
+    """系统提示词：正反面矛盾不改描述（改写成背影会固化摆错的机位）。"""
+    from llm.desc_side_reconciler import _RECONCILE_SYSTEM_PROMPT
+    assert "正反面矛盾不改描述" in _RECONCILE_SYSTEM_PROMPT
+    assert "背位（背对镜头）" in _RECONCILE_SYSTEM_PROMPT
