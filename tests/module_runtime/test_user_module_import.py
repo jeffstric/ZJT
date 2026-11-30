@@ -123,7 +123,12 @@ def _manifest(module_id: str = "vendor.demo", version: str = "1.0.0") -> ModuleM
 
 
 def _use_root(monkeypatch, tmp_path):
-    monkeypatch.setattr(import_service, "get_user_module_root", lambda: tmp_path)
+    # resolve 与生产环境 get_user_module_root 行为一致，规避 Windows junction 路径差异
+    monkeypatch.setattr(
+        import_service,
+        "get_user_module_root",
+        lambda: Path(tmp_path).resolve(strict=False),
+    )
 
 
 def test_scan_marks_valid_and_invalid_releases(monkeypatch, tmp_path):
@@ -748,3 +753,101 @@ def test_digest_mismatch_error_suggests_repacking(monkeypatch, tmp_path, fake_mo
     report = import_service.import_uploaded_archive(data)
     assert report.items[0].status == "invalid"
     assert "重新打包" in report.items[0].error
+
+
+# ---------- 真实压缩工具兼容性回归（7-Zip/WinRAR 生成的包） ----------
+
+
+def test_precheck_tolerates_none_size_entries():
+    """部分 7z 文件的目录条目体积字段为 None，预检不得抛 TypeError。"""
+    import_service._precheck_archive_entries(
+        [
+            ("release-dir", True, None, False),
+            ("release-dir/manifest.json", False, 120, False),
+            ("release-dir/src", True, None, False),
+            ("release-dir/src/driver.py", False, 60, False),
+        ]
+    )
+
+
+def test_import_7z_with_explicit_directory_entries(monkeypatch, tmp_path, fake_model):
+    """7-Zip 图形界面打包会写入显式目录条目（writeall 复现），必须能导入。"""
+    import py7zr
+
+    _use_root(monkeypatch, tmp_path)
+    data = _build_release_zip(tmp_path, archive_format="7z")
+
+    # 重新用 writeall 方式打包（包含显式目录条目），内容与摘要保持一致
+    release_dir = tmp_path / "release-src"
+    buffer = io.BytesIO()
+    with py7zr.SevenZipFile(buffer, "w") as archive:
+        archive.writeall(release_dir, "release-dir")
+    data = buffer.getvalue()
+
+    report = import_service.import_uploaded_archive(data, "release.7z")
+    item = report.items[0]
+    assert item.status == "valid"
+    assert item.action == "marked_ready"
+    assert (tmp_path / item.release_path / "src" / "driver.py").is_file()
+
+
+def test_import_zip_with_explicit_directory_entries(monkeypatch, tmp_path, fake_model):
+    """zip 同样可能存在显式目录条目，行为应与 7z 一致。"""
+    _use_root(monkeypatch, tmp_path)
+    data = _build_release_zip(tmp_path)
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("release-dir/", b"")
+        archive.writestr("release-dir/src/", b"")
+        with zipfile.ZipFile(io.BytesIO(data)) as source:
+            for name in source.namelist():
+                archive.writestr("release-dir/" + name, source.read(name))
+    report = import_service.import_uploaded_archive(buffer.getvalue(), "release.zip")
+    assert report.items[0].action == "marked_ready"
+
+
+def test_import_7z_unsupported_method_has_actionable_message(monkeypatch, tmp_path, fake_model):
+    """7-Zip 24+ 的新压缩算法（如 zstd）py7zr 不支持，报错须给出重新打包指引。"""
+    import py7zr
+
+    _use_root(monkeypatch, tmp_path)
+
+    class _Fake7z:
+        def list(self):
+            raise py7zr.exceptions.UnsupportedCompressionMethodError("zstd", "method not supported")
+
+        def extractall(self, path=None):
+            return None
+
+        def close(self):
+            return None
+
+    data = _build_release_zip(tmp_path, archive_format="7z")
+    monkeypatch.setattr(py7zr, "SevenZipFile", lambda *a, **k: _Fake7z())
+    report = import_service.import_uploaded_archive(data, "new-algo.7z")
+    assert report.items[0].status == "invalid"
+    assert "不支持的压缩算法" in report.items[0].error
+    assert "LZMA2" in report.items[0].error
+
+
+def test_import_7z_encrypted_archive_has_actionable_message(monkeypatch, tmp_path, fake_model):
+    import py7zr
+
+    _use_root(monkeypatch, tmp_path)
+
+    class _Fake7z:
+        def list(self):
+            raise py7zr.exceptions.PasswordRequired()
+
+        def extractall(self, path=None):
+            return None
+
+        def close(self):
+            return None
+
+    data = _build_release_zip(tmp_path, archive_format="7z")
+    monkeypatch.setattr(py7zr, "SevenZipFile", lambda *a, **k: _Fake7z())
+    report = import_service.import_uploaded_archive(data, "encrypted.7z")
+    assert report.items[0].status == "invalid"
+    assert "密码" in report.items[0].error
