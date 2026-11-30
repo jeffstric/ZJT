@@ -226,3 +226,20 @@
 /* 版本行「查看代码」入口：次操作描边按钮 */
 .um-code-view-btn { display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; border: 1px solid var(--admin-border); border-radius: 6px; background: transparent; color: #475569; font-size: 12px; cursor: pointer; transition: all 0.2s; }
 .um-code-view-btn:hover { border-color: var(--admin-primary); color: var(--admin-primary); background: #f8fafc; }
+
+/* 从磁盘导入弹窗：截断提示与激活选项 */
+.um-import-warning { margin: 10px 0 0; color: #b45309; font-size: 12px; }
+.um-import-activate { display: flex; align-items: center; gap: 8px; margin-top: 14px; color: #334155; font-size: 13px; cursor: pointer; }
+.um-import-activate input[type="checkbox"] { width: 15px; height: 15px; cursor: pointer; }
+
+/* 上传导入弹窗：文件选择、进度条与提示 */
+.um-import-file-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.um-import-file-btn { position: relative; overflow: hidden; cursor: pointer; }
+.um-import-file-input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.um-import-hint { margin: 10px 0 0; color: #64748b; font-size: 12px; line-height: 1.6; }
+.um-import-progress { margin-top: 14px; height: 6px; border-radius: 3px; background: rgba(148, 163, 184, 0.25); overflow: hidden; }
+.um-import-progress-bar { height: 100%; border-radius: 3px; background: var(--admin-primary); transition: width 0.2s ease; }
+
+/* 上传导入结果：失败提示条与原因列换行 */
+.um-import-result-error { margin-bottom: 10px; color: #b45309; border-color: #f59e0b; background: rgba(245, 158, 11, 0.08); }
+.um-import-reason { display: inline-block; max-width: 420px; white-space: normal; word-break: break-all; line-height: 1.5; }

@@ -185,6 +185,20 @@ USER_MODULE_OPERATION_MEDIA_KINDS = {
 # scheduler 周期性重载绑定注册的间隔：web 进程创建/删除绑定即时生效，
 # scheduler 等其他进程最长经过该间隔后感知。
 USER_MODULE_BINDING_RELOAD_INTERVAL_SECONDS = 60
+# 接口模块「从磁盘导入」单次扫描的 Release 目录上限（防误配/恶意目录拖垮扫描）。
+USER_MODULE_IMPORT_MAX_SCAN_ENTRIES = 500
+# 接口模块「上传导入」的 zip 安全限制（防 zip 炸弹/超大文件/路径穿越）。
+USER_MODULE_IMPORT_MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+USER_MODULE_IMPORT_MAX_TOTAL_UNCOMPRESSED_BYTES = 128 * 1024 * 1024
+USER_MODULE_IMPORT_MAX_FILES = 2000
+USER_MODULE_IMPORT_MAX_FILE_BYTES = 16 * 1024 * 1024
+# 导入 Release 的顶层内容白名单（与发布产物布局一致）；其余一律视为杂物拒绝。
+USER_MODULE_IMPORT_ALLOWED_TOP_LEVEL = frozenset({"manifest.json", "README.md", "src", "tests", "vendor"})
+# 导入拒绝的可执行/二进制后缀（防止压缩包夹带可执行杂物）。大小写不敏感。
+USER_MODULE_IMPORT_FORBIDDEN_SUFFIXES = frozenset({
+    ".exe", ".dll", ".so", ".dylib", ".bat", ".cmd", ".ps1", ".com",
+    ".msi", ".scr", ".pif", ".apk", ".deb", ".rpm", ".jar", ".war",
+})
 POWER_MODIFIER_ATTRIBUTE_RESOLUTION = "resolution"
 POWER_MODIFIER_MIN = 0.01
 POWER_MODIFIER_MAX = 100.0

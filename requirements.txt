@@ -4,6 +4,9 @@ uvicorn[standard]==0.30.1
 gunicorn>=21.2.0
 requests==2.32.3
 python-multipart>=0.0.18,<1.0.0
+# 接口模块上传导入：7z 解压（纯 Python）；rar 解析（解压需系统装 unrar/7z/bsdtar）
+py7zr>=0.21.0
+rarfile>=4.2
 pyyaml==6.0.1
 openai>=1.0.0
 httpx>=0.24.0

@@ -114,6 +114,16 @@
                     releases: [],
                     error: '',
                 },
+                userModuleImportModal: {
+                    show: false,
+                    importing: false,
+                    progress: 0,
+                    file: null,
+                    resultItems: [],
+                    resultError: '',
+                    activateLatest: true,
+                    error: '',
+                },
                 userModuleBindings: {
                     bindings: [],
                     targets: null,
@@ -1039,6 +1049,110 @@
                 // 否则启用按钮（v-else）永远不渲染，模块没有任何入口恢复启用。
                 if (!this.isUserModuleEnabled(module)) return false;
                 return Number(module.active_release_id) === Number(release.id) || release.status === 'active';
+            },
+            userModuleImportStatusClass(status) {
+                if (status === 'valid') return 'success';
+                if (status === 'exists_db') return 'neutral';
+                return 'danger';
+            },
+            userModuleImportStatusText(status) {
+                const key = `um_import_status_${status}`;
+                const translated = this.t(key);
+                return translated === key ? String(status || '-') : translated;
+            },
+            openUserModuleImportModal() {
+                const modal = this.userModuleImportModal;
+                modal.show = true;
+                modal.importing = false;
+                modal.progress = 0;
+                modal.file = null;
+                modal.resultItems = [];
+                modal.resultError = '';
+                modal.activateLatest = true;
+                modal.error = '';
+            },
+            closeUserModuleImportModal() {
+                if (this.userModuleImportModal.importing) return;
+                this.userModuleImportModal.show = false;
+            },
+            onUserModuleImportFileChange(event) {
+                const input = event?.target;
+                const file = input && input.files ? input.files[0] : null;
+                // 允许选择同一文件再次触发 change
+                if (input) input.value = '';
+                this.userModuleImportModal.error = '';
+                if (!file) {
+                    this.userModuleImportModal.file = null;
+                    return;
+                }
+                const lowerName = String(file.name || '').toLowerCase();
+                if (!['.zip', '.7z', '.rar'].some((suffix) => lowerName.endsWith(suffix))) {
+                    this.userModuleImportModal.file = null;
+                    this.showToast(this.t('um_import_bad_file_type', { name: file.name }), 'warning');
+                    return;
+                }
+                this.userModuleImportModal.file = file;
+            },
+            async runUserModuleImport() {
+                const modal = this.userModuleImportModal;
+                if (modal.importing || !modal.file) return;
+                modal.importing = true;
+                modal.progress = 0;
+                modal.error = '';
+                modal.resultItems = [];
+                modal.resultError = '';
+                try {
+                    const formData = new FormData();
+                    formData.append('activate', modal.activateLatest ? 'true' : 'false');
+                    formData.append('file', modal.file);
+                    const payload = unwrap(await axios.post(
+                        `${API_ROOT}/import/upload`,
+                        formData,
+                        {
+                            headers: this.userModuleHeaders(),
+                            onUploadProgress: (event) => {
+                                if (!event.total) return;
+                                modal.progress = Math.min(99, Math.round((event.loaded / event.total) * 100));
+                            },
+                        },
+                    )) || {};
+                    modal.progress = 100;
+                    this.presentUserModuleImportResult(payload);
+                    await this.loadUserModules();
+                } catch (error) {
+                    // 503（导入成功但 Supervisor 重载失败）也带 data，优先展示结果再刷新
+                    const data = error?.response?.data?.data;
+                    if (data) {
+                        this.presentUserModuleImportResult(data);
+                        this.showToast(this.t('um_import_reload_failed'), 'warning');
+                        await this.loadUserModules();
+                    } else {
+                        modal.error = this.handleUserModuleError(error, 'um_import_failed');
+                    }
+                } finally {
+                    modal.importing = false;
+                }
+            },
+            presentUserModuleImportResult(payload) {
+                const modal = this.userModuleImportModal;
+                const items = payload.items || [];
+                modal.resultItems = items;
+                const failedItems = items.filter((item) => item.action === 'failed' || item.status === 'invalid');
+                const readyItems = items.filter((item) => item.action === 'marked_ready');
+                const summary = this.t('um_import_result_summary', {
+                    created: readyItems.filter((item) => item.status === 'valid').length,
+                    ready: readyItems.length,
+                    existed: items.filter((item) => item.action === 'existed').length,
+                    failed: failedItems.length,
+                });
+                const activated = (payload.activated || []).length;
+                this.showToast(
+                    activated ? `${summary}；${this.t('um_import_activated', { count: activated })}` : summary,
+                    failedItems.length ? 'warning' : 'success',
+                );
+                modal.resultError = failedItems.length
+                    ? this.t('um_import_has_failures', { count: failedItems.length })
+                    : '';
             },
             async activateUserModuleRelease(release) {
                 const module = this.userModuleDetailModal.module;

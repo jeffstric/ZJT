@@ -182,6 +182,63 @@ sequenceDiagram
 
 Supervisor 按 `module_id + version + code_digest` 管理 Runner。每个 Runner 绑定随机本机端口，使用
 独立随机令牌，只导入一个不可变 Release。Runner 环境变量使用白名单构造，不继承数据库账号、
+## 导入 Release（跨环境复用）
+
+Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/`）可以打包复制到
+另一个部署，但注册信息在 MySQL（`user_module` / `user_module_release`），光有文件不会出现在
+接口模块列表。后台「接口模块」页的「导入模块」弹窗（`services/user_module_import_service.py`）
+支持上传 zip 一键复用：
+
+- 把已发布 Release 目录的内容（含 `manifest.json`）打成压缩包上传，支持
+  **zip / 7z / rar** 三种格式（按文件魔数识别，不依赖上传文件名；
+  `POST /api/admin/user-modules/import/upload`，multipart 字段 `file` + `activate`；
+  把 Release 目录本身作为唯一内层目录打包同样兼容）。7z 由纯 Python 的
+  py7zr 解压；rar 由 rarfile 解析，但实际解压需要系统在 PATH 中提供
+  unrar / 7z / bsdtar 之一（Windows 常装 7-Zip、Linux/macOS 常装 unrar），
+  未安装时返回明确错误提示改用 zip/7z。
+- 服务端解压到临时目录并做压缩包安全校验（路径穿越/软链接拒绝、条目数/单文件/总解压体积/
+  压缩包体积上限，常量 `USER_MODULE_IMPORT_MAX_*` 见 config/constant.py），随后依次执行：
+  1. **内容结构校验**（`validate_release_content`）：顶层白名单
+     `USER_MODULE_IMPORT_ALLOWED_TOP_LEVEL`（`manifest.json` 必需，`README.md` / `src` /
+     `tests` / `vendor` 可选），任何位置禁止可执行/二进制后缀
+     `USER_MODULE_IMPORT_FORBIDDEN_SUFFIXES`（.exe/.dll/.sh 等），`src/` 必须存在且
+     `manifest.entrypoint` 指向的模块文件必须存在——防止压缩包夹带与接口模块无关的
+     杂物或伪装内容；`__pycache__`/`.pyc` 噪声按摘要语义一致地跳过；
+     每条拒绝原因都指明具体文件、检测到的格式/后缀、期望内容与修正方式
+     （如"应打包 Release 目录内容""请原样重新打包"），前端在结果表中逐条展示；
+  2. **完整性校验**：`compute_release_digest` 重算摘要与 `manifest.code_digest` 比对
+     （防止复制损坏/篡改）；
+  3. **病毒扫描**（可选，见下）；
+  4. 复制到标准 Release 位置（已存在同摘要目录则复用，内容不同则报错）→
+     `register_release`（按 `module_id+code_digest` 幂等）→ 软删除模块恢复为 `disabled` →
+     ABI 兼容性校验（不兼容登记 `incompatible` 并附原因，跳过 ready）→ `mark_release_ready`。
+     病毒扫描在复制之前完成，带毒内容不会落进模块标准目录。
+- `activate=true` 时导入完成后激活该模块最新一个可激活（ready/active/draining）的
+  Release（与后台「激活」同一原子指针切换），随后触发 Supervisor 重载与绑定重载；
+  Supervisor 重载失败返回 503 但导入结果保留，服务恢复后生效。
+
+病毒扫描（`services/user_module_virus_scan.py`，ClamAV clamd INSTREAM 协议最小实现，
+无第三方依赖）：
+
+- 开关 `user_module_runtime.import_virus_scan`（unified_config，默认关闭），环境变量
+  `ZJT_USER_MODULE_IMPORT_VIRUS_SCAN` 可覆盖；`ZJT_USER_MODULE_IMPORT_CLAMD_HOST` /
+  `_PORT` 覆盖 clamd 地址（默认 127.0.0.1:3310，超时常量
+  `import_clamd_timeout_seconds`）。
+- **fail-closed**：开启后 clamd 不可达、协议错误或发现病毒，导入一律失败并给出原因；
+  不会"扫不了就当干净"放行。
+
+除上传外，`POST /api/admin/user-modules/import`（body `{module_id?, activate?}`）保留
+整目录复制场景的磁盘扫描导入，内容结构/完整性/病毒扫描与登记逻辑完全一致。
+
+已知约束：
+
+- 绑定关系（`user_module_task_binding`）不随导入创建：目标环境的任务条目 ID 与源环境
+  可能不同，导入后需在模块详情中重新绑定任务。
+- 模块声明的 `network_hosts`（如本地 ComfyUI 地址）在目标环境必须可达，否则激活后
+  Runner 健康检查会隔离模块。
+- 上传导入把管理员视为代码来源可信方（与后台审批发布同一信任级），不经过大模型审阅；
+  摘要校验保证的是文件与 manifest 自洽、未被传输过程破坏。
+
 核心服务密钥或业务 API Key；业务密钥由 Supervisor 在每次 RPC 时从动态配置解析后写入当次
 context。Supervisor 重启时同时加载当前激活 Release 和仍被非终态任务引用的旧 Release。
 
