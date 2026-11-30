@@ -562,19 +562,27 @@ def _extract_rar(data: bytes) -> Path:
 
 
 def _locate_release_root(extract_dir: Path) -> Path:
-    """定位解压目录中的 Release 根：根级 manifest.json，或唯一的内层目录。"""
+    """定位解压目录中的 Release 根：根级 manifest.json，或沿唯一内层目录向下找。
 
-    if (extract_dir / "manifest.json").is_file():
-        return extract_dir
-    subdirs = [entry for entry in extract_dir.iterdir() if entry.is_dir()]
-    if len(subdirs) == 1 and (subdirs[0] / "manifest.json").is_file():
-        return subdirs[0]
+    兼容常见打包习惯：打包 Release 目录本身（单顶层目录）、从项目目录打包导致
+    多层前缀（modules/<模块>/releases/<版本>/）。只允许"每层都是唯一目录"的
+    链式下钻（上限 5 层），避免在含糊的目录结构里瞎猜。
+    """
+
+    current = Path(extract_dir)
+    for _ in range(8):
+        if (current / "manifest.json").is_file():
+            return current
+        subdirs = [entry for entry in current.iterdir() if entry.is_dir()]
+        if len(subdirs) != 1:
+            break
+        current = subdirs[0]
     found = sorted(entry.name for entry in extract_dir.iterdir())[:8]
     raise ValueError(
         "压缩包中找不到 manifest.json，无法确认这是接口模块的 Release"
         f"（解压后顶层内容: {'、'.join(found) or '空'}）；"
         "请打包 modules/<模块>/releases/<版本>/ 目录内的文件，"
-        "若打包了整个外层目录，请确保压缩包内只有这一个顶层目录"
+        "若打包了外层目录，请确保从该目录到 Release 之间没有分叉"
     )
 
 

@@ -851,3 +851,21 @@ def test_import_7z_encrypted_archive_has_actionable_message(monkeypatch, tmp_pat
     report = import_service.import_uploaded_archive(data, "encrypted.7z")
     assert report.items[0].status == "invalid"
     assert "密码" in report.items[0].error
+
+
+def test_import_zip_with_deep_nested_prefix(monkeypatch, tmp_path, fake_model):
+    """从项目目录打包产生的多层前缀（modules/<m>/releases/<v>/）也能定位 Release。"""
+    _use_root(monkeypatch, tmp_path)
+    data = _build_release_zip(tmp_path)
+    prefix = "modules/vendor.demo/releases/1.0.0-aaa/"
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        with zipfile.ZipFile(io.BytesIO(data)) as source:
+            for name in source.namelist():
+                archive.writestr(prefix + name, source.read(name))
+    report = import_service.import_uploaded_archive(buffer.getvalue(), "deep.zip")
+    item = report.items[0]
+    assert item.status == "valid"
+    assert item.action == "marked_ready"
+    assert item.module_id == "vendor.demo"
