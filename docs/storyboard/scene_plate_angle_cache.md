@@ -92,7 +92,7 @@
 
 | 层 | 文件 | 内容 |
 |---|---|---|
-| 迁移 | `alembic/versions/no_167_20261119_location_scene_plate_fields.py` | location 加 `reference_yaw` / `material_caption`（幂等，information_schema 判存） |
+| 迁移 | `alembic/versions/no_170_20261119_location_scene_plate_fields.py` | location 加 `reference_yaw` / `material_caption`（幂等，information_schema 判存） |
 | 模型 | `model/location.py` | 两新字段进 `__init__`/`to_dict`/`update` 白名单/末尾建表 SQL |
 | 常量 | `config/constant.py` | 当日快照：`SCENE_PLATE_BUCKET_DEG=60`、`SCENE_PLATE_DELTA_MIN=30`。现行只留 `SCENE_PLATE_DELTA_MIN=90` 与 `SCENE_PLATE_OPPOSITE_LABEL`，见 §0.10 |
 | 纯函数 | `services/storyboard_spatial/scene_plate_angle_cache.py` | 角度换算（桶 0 以基准为中心）/ 桶图条目与合并 / 方位清单（程序化）/ prompt 组装 / 简化材质兜底 / `resolve_scene_plate_override`（生图注入侧校验） |

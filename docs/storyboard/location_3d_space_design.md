@@ -794,7 +794,7 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
 
 | 步 | 落点 |
 | --- | --- |
-| 1 schema | `alembic/versions/no_168_20261119_add_location_three_scene_code.py`（`three_scene_code` + `three_scene_code_initial` 两列，幂等）；`model/location.py` 四件套同步 |
+| 1 schema | `alembic/versions/no_171_20261119_add_location_three_scene_code.py`（`three_scene_code` + `three_scene_code_initial` 两列，幂等）；`model/location.py` 四件套同步 |
 | 2 纯函数 | `services/storyboard_spatial/three_code.py`：`split_world_and_camera` / `world_of_sequence` / `compose_chain` / `segment_start_of_chain` / `extract_anchor_cameras` / `derive_opposite_anchor` / `append_anchor_lines` / `audit_anchor_constraints` / `audit_entrance` / `audit_world_code` / `world_bounds`；单测 `tests/services/test_storyboard_spatial_location_world.py`（19 例，含 compose_chain 对拍锚） |
 | 3 读路径 | `_build_location_segment_map` / `_build_spatial_scene_preview`（§4.3 三态载荷）/ `_repair_preview_framing_chain`（按段分组 + world seed）/ `_split_preview_segments`；`desc_side_reconciler` 与 `three_space_review` 加 `seed_chain_codes`（compose_chain 归一化链头）；`scene_context` 走 `_compose_location_chain_for_scene`（段内回溯 + world 链头）；`storyboard_conversion._location_segment_start_ids` + `_repair_scene_three_framing` 段分组 + `_scene_to_shot` 的 seq_start 双口径；`GET /api/locations/{id}/spatial`（server.py） |
 | 4 落库分解 | `api/storyboard.py `decompose_parsed_three_codes``（§8.1 全部 6 步：段首识别/空则上提/非空复用绝不覆盖/双锚点/entrance 审计/three_scene_code_initial）；双锚点 default 2026-11-20 起由 `photo_camera_solver.solve_photo_camera_sync` 看场景照片推导（失败回退段首镜机位，见 §2.4 口径升级）；挂 `build_storyboard_scenes_from_parsed_script(decompose_locations=)`，仅拆分 publish（`script_split_engine`，`_director_stage_enabled(cfg)`）开启；`THREE_SCENE_CODE_REQUIREMENTS` 第 1 条补封闭房间留门洞规则 |
