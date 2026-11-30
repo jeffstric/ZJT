@@ -1,13 +1,22 @@
-"""仙宫云独立视频 job 的分流与同任务防重入。"""
+"""自托管 ComfyUI（仙宫云/优云智算）独立视频 job 的分流与同任务防重入。"""
 import threading
 from types import SimpleNamespace
 
 from task import visual_task
 
-XGY_ID = visual_task.DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1
+
+def _hosted_ids():
+    """测试内现取（顶层快照与运行时现取在 stub 污染环境下可能不一致）。"""
+    return frozenset(visual_task.SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS)
 
 
 def test_video_entrypoints_route_by_implementation(monkeypatch):
+    from config.unified_config import DriverImplementationId
+
+    xgy_id = DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1
+    cs_id = DriverImplementationId.MINIMAX_H3_REFERENCE_COMPSHARE_V1
+    hosted_ids = _hosted_ids()
+
     calls = []
     monkeypatch.setattr(
         visual_task, "process_task_with_retry",
@@ -15,14 +24,17 @@ def test_video_entrypoints_route_by_implementation(monkeypatch):
     )
     visual_task.generate_video_task()
     visual_task.generate_video_xgy_task()
-    assert calls[0][1] == {"exclude_implementation_id": XGY_ID}
-    assert calls[1][1] == {"implementation_id": XGY_ID}
+    assert calls[0][1] == {"exclude_implementation_id": hosted_ids}
+    assert calls[1][1] == {"implementation_id": hosted_ids}
+    assert xgy_id in hosted_ids
+    assert cs_id in hosted_ids
 
 
 def _patch_minimal_loop(monkeypatch, task, query_calls=None):
     ai_tool = SimpleNamespace(
         id=task.task_id, type=-1, user_id=1, project_id="p1",
-        implementation=XGY_ID, status=visual_task.AI_TOOL_STATUS_PROCESSING,
+        implementation=visual_task.DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,
+        status=visual_task.AI_TOOL_STATUS_PROCESSING,
     )
 
     def fake_list(_task_type, status_list=None, **kwargs):
@@ -46,12 +58,13 @@ def test_implementation_filter_applies_to_main_and_recovery_queries(monkeypatch)
     )
     query_calls = []
     _patch_minimal_loop(monkeypatch, task, query_calls)
+    xgy_id = visual_task.DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1
     visual_task.process_task_with_retry(
         "generate_video", lambda _task: visual_task.PROCESS_RESULT_IN_FLIGHT,
-        implementation_id=XGY_ID,
+        implementation_id=xgy_id,
     )
     assert len(query_calls) == 2
-    assert all(call[1] == {"implementation_id": XGY_ID} for call in query_calls)
+    assert all(call[1] == {"implementation_id": xgy_id} for call in query_calls)
 
 
 def test_parallel_ticks_claim_same_task_only_once_and_always_release(monkeypatch):

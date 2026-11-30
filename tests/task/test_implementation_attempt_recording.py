@@ -26,6 +26,10 @@ _STUB_NAMES = [
     'perseids_server.client',
     'task.visual_drivers',
     'task.visual_drivers.driver_factory',
+    'task.visual_drivers.xiangongyun_instance_manager',
+    'task.queued_cancel',
+    'services.generated_video_face_grid_service',
+    'utils.content_moderation_error',
     'task.pipeline_processor',
     'task.sync_task_executor',
     'task.mock_interceptor',
@@ -68,6 +72,8 @@ def _install_module_stubs():
 
     ai_tools = types.ModuleType('model.ai_tools')
     ai_tools.AIToolsModel = model_pkg.AIToolsModel
+    # visual_task 顶层引用（extra_config.comfyui_instance 绑定读取用）
+    ai_tools.parse_extra_config_dict = MagicMock(return_value={})
     sys.modules['model.ai_tools'] = ai_tools
 
     tasks = types.ModuleType('model.tasks')
@@ -107,6 +113,10 @@ def _install_module_stubs():
     constant.RUNNINGHUB_TASK_TYPES = []
     constant.RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT = 30
     constant.VIDEO_TASK_RETRY_DELAY_MAX_SECONDS = 96
+    # XGY 双队列分流 + 池拥堵回队延迟（visual_task 顶层引用；本测试不涉分流，给真实形态）
+    constant.XIANGONGYUN_IMPLEMENTATION_IDS = frozenset({112, 113, 114, 115})
+    constant.SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS = frozenset({112, 113, 114, 115})
+    constant.COMFYUI_INSTANCE_BUSY_COOLDOWN_SECONDS = 30
     # AIGC 烧录超时（visual_task 顶层引用，本测试不涉烧录流程，给真实值即可）
     constant.AIGC_EXPLICIT_BURN_TIMEOUT_SECONDS = 600
     # f668 孤儿宽限：0 = 禁用（本测试只关注 attempt 写入，不涉及孤儿恢复）
@@ -122,6 +132,13 @@ def _install_module_stubs():
     unified.get_implementation_id = MagicMock(return_value=17)
     unified.get_implementation_name = MagicMock(return_value='ltx2.3_runninghub_v1')
     unified.is_runninghub_task = MagicMock(return_value=False)
+    # visual_task 顶层引用（DriverImplementationId，本测试给真实枚举形态即可）
+    unified.DriverImplementationId = MagicMock(
+        MINIMAX_H3_REFERENCE_XIANGONGYUN_V1=112,
+        MINIMAX_H3_I2V_XIANGONGYUN_V1=113,
+        MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1=114,
+        DIGITAL_HUMAN_MINIMAX_H3_XIANGONGYUN_V1=115,
+    )
     sys.modules['config.unified_config'] = unified
 
     perseids_client = types.ModuleType('perseids_server.client')
@@ -135,6 +152,24 @@ def _install_module_stubs():
     factory_mod = types.ModuleType('task.visual_drivers.driver_factory')
     factory_mod.VideoDriverFactory = factory
     sys.modules['task.visual_drivers.driver_factory'] = factory_mod
+    # visual_task 顶层引用的 XGY 实例管理器单例（真实版连平台 API，mock 掉）
+    xgy_manager_mod = types.ModuleType('task.visual_drivers.xiangongyun_instance_manager')
+    xgy_manager_mod.xiangongyun_instance_manager = MagicMock()
+    sys.modules['task.visual_drivers.xiangongyun_instance_manager'] = xgy_manager_mod
+
+    # visual_task 顶层引用：队列取消 / 人脸网格门面 / 内容审核
+    queued_cancel = types.ModuleType('task.queued_cancel')
+    queued_cancel.cancel_requested_flag = MagicMock(return_value=False)
+    queued_cancel.commit_deferred_cancel = MagicMock()
+    sys.modules['task.queued_cancel'] = queued_cancel
+
+    face_grid = types.ModuleType('services.generated_video_face_grid_service')
+    face_grid.maybe_trim_generated_face_grid_prefix = MagicMock()
+    sys.modules['services.generated_video_face_grid_service'] = face_grid
+
+    moderation = types.ModuleType('utils.content_moderation_error')
+    moderation.classify_content_moderation = MagicMock(return_value=None)
+    sys.modules['utils.content_moderation_error'] = moderation
 
     pipeline_mod = types.ModuleType('task.pipeline_processor')
     pipeline_mod.PipelineProcessor = MagicMock()
@@ -195,7 +230,12 @@ class TestImplementationAttemptRecording(unittest.TestCase):
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = mod
-        sys.modules.pop('task.visual_task', None)
+        # setUpClass 在 stub 模块环境下 reload/import 过 task.visual_task，其模块属性
+        # （如 SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS）仍绑定 stub 常量；其他已 import
+        # visual_task 的测试模块持有同一对象引用，pop sys.modules 救不到它们。必须在
+        # 还原 stub 后对同一模块对象再 reload 一次，让属性重新绑定真实依赖。
+        sys.modules['task.visual_task'] = cls.visual_task
+        importlib.reload(cls.visual_task)
 
     def setUp(self):
         self.AIToolsModel = self.model_pkg.AIToolsModel

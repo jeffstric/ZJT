@@ -239,7 +239,10 @@ def resolve_h3_prompt_variant(ai_tool: Any, task_key: Optional[str] = None) -> O
     的兜底读成 FL2VA，Picture 2 会被写成尾帧。
     """
     impl_name = _resolve_ai_tool_implementation_name(ai_tool)
-    if impl_name == DriverImplementation.MINIMAX_H3_KEYFRAME_REF_RUNNINGHUB_V1:
+    if impl_name in (
+        DriverImplementation.MINIMAX_H3_KEYFRAME_REF_RUNNINGHUB_V1,
+        DriverImplementation.MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1,
+    ):
         counts = resolve_h3_reference_asset_counts(ai_tool)
         if not (counts["images"] or counts["audios"]):
             return None

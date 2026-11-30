@@ -1,5 +1,6 @@
-"""仙宫云 H3 参考生驱动：图构建补丁、素材槽位、提交/轮询协议、输出挑选。"""
+"""仙宫云 H3 参考生驱动：图构建补丁、素材槽位、提交/轮询协议、输出挑选、判死链路。"""
 import asyncio
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -11,10 +12,24 @@ from task.visual_drivers.comfyui_instance_pool import InstancePoolBusyError
 from task.visual_drivers.minimax_h3_xiangongyun_v1_driver import (
     MinimaxH3ReferenceXiangongyunV1Driver,
 )
+from task.visual_drivers.xiangongyun_comfy_base_driver import XiangongyunComfyBaseDriver
 
-MODULE = "task.visual_drivers.minimax_h3_xiangongyun_v1_driver"
+# 提交/轮询/转存机制位于公共基类模块，httpx/requests/实例管理器等符号 patch 一律指向基类
+MODULE = "task.visual_drivers.xiangongyun_comfy_base_driver"
 INSTANCE_UUID = "u4w430fjwu5avcqw"
 COMFYUI_BASE = f"https://{INSTANCE_UUID}-8188.container.x-gpu.com"
+
+
+@pytest.fixture(autouse=True)
+def _clear_driver_observations():
+    """判死观测状态挂在驱动类上（跨实例共享），测试间必须清零防串味。"""
+    XiangongyunComfyBaseDriver._MISSING_OBSERVATIONS.clear()
+    XiangongyunComfyBaseDriver._UNREACHABLE_OBSERVATIONS.clear()
+    XiangongyunComfyBaseDriver._SUBMIT_ANCHORS.clear()
+    yield
+    XiangongyunComfyBaseDriver._MISSING_OBSERVATIONS.clear()
+    XiangongyunComfyBaseDriver._UNREACHABLE_OBSERVATIONS.clear()
+    XiangongyunComfyBaseDriver._SUBMIT_ANCHORS.clear()
 
 
 def make_driver():
@@ -55,13 +70,14 @@ def make_ai_tool(**overrides):
     return SimpleNamespace(**base)
 
 
-def make_manager_mock():
+def make_manager_mock(instance_status="running"):
     manager = MagicMock()
     manager.acquire_instance.return_value = (INSTANCE_UUID, COMFYUI_BASE)
     manager.pool_members.return_value = [SimpleNamespace(instance_id=INSTANCE_UUID)]
     manager.task_binding.return_value = INSTANCE_UUID
     manager.comfyui_base_url.return_value = COMFYUI_BASE
     manager.ensure_instance_running.return_value = COMFYUI_BASE
+    manager.query_instance_status.return_value = instance_status
     return manager
 
 
@@ -377,30 +393,59 @@ def test_submit_pool_busy_returns_congestion_without_trying_again():
 
 # ==================== 状态轮询 ====================
 
-def _run_check(driver, history_payload, manager=None, download_content=b"MP4BYTES"):
-    """check_status 测试脚手架：第 1 次 requests.get=history，第 2 次=/view 下载"""
+def _resp(payload=None, content=b"", status_code=200):
+    return SimpleNamespace(
+        status_code=status_code,
+        json=lambda: payload if payload is not None else {},
+        content=content,
+        raise_for_status=lambda: None,
+    )
+
+
+def _gateway_error(status_code=502):
+    """构造 raise_for_status 抛出的网关 5xx（response 带 status_code 供分类）"""
+    exc = requests.HTTPError(f"{status_code} Server Error")
+    exc.response = SimpleNamespace(status_code=status_code)
+    return exc
+
+
+def _run_check(
+    driver, history_payload, manager=None, download_content=b"MP4BYTES",
+    queue_payload=None, download_error=None,
+):
+    """check_status 测试脚手架：requests.get 按 URL 分发
+    /history/{id} → (无条目时) /queue → /view 下载"""
     manager = manager or make_manager_mock()
-    history_resp = SimpleNamespace(
-        status_code=200, json=lambda: history_payload, content=b"",
-        raise_for_status=lambda: None,
-    )
-    view_resp = SimpleNamespace(
-        status_code=200, json=lambda: {}, content=download_content,
-        raise_for_status=lambda: None,
-    )
+    if queue_payload is None:
+        # 默认队列里仍有该任务（在跑）；missing 场景显式传空队列
+        queue_payload = {"queue_running": [], "queue_pending": [[0, "pid-123", {}, {}, []]]}
+    history_resp = _resp(history_payload)
+    queue_resp = _resp(queue_payload)
+    view_resp = _resp(content=download_content)
+
+    def _fake_get(url, timeout=None, **kwargs):
+        if "/history/" in url:
+            return history_resp
+        if url.endswith("/queue"):
+            return queue_resp
+        if download_error is not None:
+            raise download_error
+        return view_resp
+
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
          patch(f"{MODULE}.requests.get") as mock_get, \
          patch(f"{MODULE}.upload_media_to_cdn_sync") as mock_upload, \
-         patch(f"{MODULE}._send_alert"):
-        mock_get.side_effect = [history_resp, view_resp]
+         patch(f"{MODULE}._send_alert") as mock_alert:
+        mock_get.side_effect = _fake_get
         mock_upload.return_value = (True, "https://cdn.example/out.mp4", None)
         result = driver.check_status("pid-123")
-    return result, manager, mock_upload
+    return result, manager, mock_alert, mock_upload
 
 
 def test_check_status_running_when_history_empty():
+    """history 只收终态：无条目但仍在 /queue（排队/执行中）→ RUNNING"""
     driver = make_driver()
-    result, manager, _ = _run_check(driver, {})
+    result, manager, _, _ = _run_check(driver, {})
     assert result["status"] == "RUNNING"
     manager.release_instance.assert_not_called()
 
@@ -408,7 +453,7 @@ def test_check_status_running_when_history_empty():
 def test_check_status_running_when_not_completed():
     driver = make_driver()
     history = {"pid-123": {"status": {"status_str": "running", "completed": False}, "outputs": {}}}
-    result, manager, _ = _run_check(driver, history)
+    result, manager, _, _ = _run_check(driver, history)
     assert result["status"] == "RUNNING"
     manager.release_instance.assert_not_called()
 
@@ -422,7 +467,7 @@ def test_check_status_success_uploads_cdn_and_picks_audio():
             {"filename": "out-audio.mp4", "subfolder": "", "type": "output"},
         ]}},
     }}
-    result, manager, mock_upload = _run_check(driver, history)
+    result, manager, _, mock_upload = _run_check(driver, history)
     assert result["status"] == "SUCCESS"
     assert result["result_url"] == "https://cdn.example/out.mp4"
     manager.release_instance.assert_called_once()
@@ -433,23 +478,15 @@ def test_check_status_success_uploads_cdn_and_picks_audio():
 
 def test_check_status_download_failure_marks_result_uncertain():
     driver = make_driver()
-    manager = make_manager_mock()
     history = {"pid-123": {
         "status": {"status_str": "success", "completed": True},
         "outputs": {"145": {"gifs": [
             {"filename": "out.mp4", "subfolder": "", "type": "output"},
         ]}},
     }}
-    history_resp = SimpleNamespace(
-        status_code=200, json=lambda: history, content=b"",
-        raise_for_status=lambda: None,
+    result, manager, _, _ = _run_check(
+        driver, history, download_error=requests.RequestException("download failed")
     )
-    with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
-         patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
-         patch(f"{MODULE}._send_alert"):
-        mock_get.side_effect = [history_resp, requests.RequestException("download failed")]
-        result = driver.check_status("pid-123")
     assert result["status"] == "FAILED"
     assert result["result_uncertain"] is True
     manager.release_instance.assert_called_once_with("pid-123", INSTANCE_UUID)
@@ -458,7 +495,7 @@ def test_check_status_download_failure_marks_result_uncertain():
 def test_check_status_error_returns_failed_and_releases_counter():
     driver = make_driver()
     history = {"pid-123": {"status": {"status_str": "error", "completed": False}, "outputs": {}}}
-    result, manager, _ = _run_check(driver, history)
+    result, manager, _, _ = _run_check(driver, history)
     assert result["status"] == "FAILED"
     assert result["error_type"] == "SYSTEM"
     manager.release_instance.assert_called_once()
@@ -470,26 +507,25 @@ def test_check_status_success_without_video_output_fails():
         "status": {"status_str": "success", "completed": True},
         "outputs": {"145": {"gifs": [{"filename": "out.png", "subfolder": "", "type": "output"}]}},
     }}
-    result, manager, _ = _run_check(driver, history)
+    result, manager, _, _ = _run_check(driver, history)
     assert result["status"] == "FAILED"
     assert "未找到视频输出" in result["error"]
     manager.release_instance.assert_called_once()
 
 
-def test_check_status_instance_down_keeps_polling():
+def test_check_status_network_glitch_keeps_polling_without_boot():
+    """超时/建连失败属瞬时网络抖动：温和重试，不判死、不盲目拉起实例。"""
     driver = make_driver()
     manager = make_manager_mock()
-    manager.ensure_instance_running.return_value = COMFYUI_BASE
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
          patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.upload_media_to_cdn_sync") as mock_upload, \
+         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
          patch(f"{MODULE}._send_alert"):
-        # 第一次 ConnectionError → 只拉起原绑定实例 → 第二次仍失败则继续轮询。
-        mock_get.side_effect = requests.RequestException("conn refused")
-        mock_upload.return_value = (True, "https://cdn.example/out.mp4", None)
+        mock_get.side_effect = requests.Timeout("connect timeout")
         result = driver.check_status("pid-123")
     assert result["status"] == "RUNNING"
-    manager.ensure_instance_running.assert_called_once_with(INSTANCE_UUID)
+    manager.ensure_instance_running.assert_not_called()
+    manager.query_instance_status.assert_not_called()  # 非 5xx 不查实例状态
     manager.release_instance.assert_not_called()
 
 
@@ -502,7 +538,7 @@ def test_check_status_restores_persistent_binding_after_driver_restart():
     driver._apply_instance_binding(
         99, "pid-123", {"provider": "xiangongyun", "instance_id": "b"}
     )
-    result, _, _ = _run_check(driver, {}, manager)
+    result, _, _, _ = _run_check(driver, {}, manager)
     assert result["status"] == "RUNNING"
     manager.restore_task_binding.assert_called_with(99, "b")
     manager.comfyui_base_url.assert_called_with("b")
@@ -516,7 +552,7 @@ def test_check_status_multi_instance_without_binding_fails_instead_of_switching(
     manager.pool_members.return_value = [
         SimpleNamespace(instance_id="a"), SimpleNamespace(instance_id="b")
     ]
-    result, _, _ = _run_check(driver, {}, manager)
+    result, _, _, _ = _run_check(driver, {}, manager)
     assert result["status"] == "FAILED"
     assert "缺少持久化实例绑定" in result["error_detail"]
     manager.ensure_instance_running.assert_not_called()
@@ -529,10 +565,129 @@ def test_check_status_removed_binding_fails_without_polling_another_instance():
     driver._apply_instance_binding(
         99, "pid-123", {"provider": "xiangongyun", "instance_id": "b"}
     )
-    result, _, _ = _run_check(driver, {}, manager)
+    result, _, _, _ = _run_check(driver, {}, manager)
     assert result["status"] == "FAILED"
     assert "已摘池" in result["error_detail"]
     manager.comfyui_base_url.assert_not_called()
+
+
+# ==================== 轮询判死（queue+history 双查 / 网关 5xx / 绝对时限） ====================
+
+def test_check_status_missing_first_round_stays_running():
+    """queue+history 均无第 1 轮：容忍出队→写 history 竞态，继续 RUNNING"""
+    driver = make_driver()
+    result, manager, _, _ = _run_check(
+        driver, {}, queue_payload={"queue_running": [], "queue_pending": []}
+    )
+    assert result["status"] == "RUNNING"
+    manager.release_instance.assert_not_called()
+
+
+def test_check_status_missing_two_rounds_marks_failed_and_releases():
+    """queue+history 连续两轮均无 = ComfyUI 服务重启清空内存态，任务必丢 → FAILED"""
+    driver = make_driver()
+    empty_queue = {"queue_running": [], "queue_pending": []}
+    r1, manager, mock_alert, _ = _run_check(driver, {}, queue_payload=empty_queue)
+    assert r1["status"] == "RUNNING"
+    r2, manager, mock_alert, _ = _run_check(driver, {}, manager=manager, queue_payload=empty_queue)
+    assert r2["status"] == "FAILED"
+    assert "已中断" in r2["error"]
+    manager.release_instance.assert_called_once_with("pid-123", INSTANCE_UUID)
+    assert mock_alert.call_args.args[0] == "XIANGONGYUN_TASK_LOST_AFTER_RESTART"
+
+
+def test_check_status_gateway_5xx_running_instance_first_round_polls():
+    """实例 running 但 8188 网关 502（ComfyUI 进程死）第 1 轮：确认中，不白等开机"""
+    driver = make_driver()
+    manager = make_manager_mock(instance_status="running")
+    with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
+         patch(f"{MODULE}.requests.get") as mock_get, \
+         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MODULE}._send_alert"):
+        mock_get.side_effect = _gateway_error(502)
+        result = driver.check_status("pid-123")
+    assert result["status"] == "RUNNING"
+    manager.ensure_instance_running.assert_not_called()  # running 实例不再 120s 就绪死等
+    manager.release_instance.assert_not_called()
+
+
+def test_check_status_gateway_5xx_running_instance_two_rounds_marks_failed():
+    """实例 running + 网关 502 连续两轮 = ComfyUI 进程死亡不自愈 → FAILED + 告警"""
+    driver = make_driver()
+    manager = make_manager_mock(instance_status="running")
+    with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
+         patch(f"{MODULE}.requests.get") as mock_get, \
+         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MODULE}._send_alert") as mock_alert:
+        mock_get.side_effect = _gateway_error(502)
+        assert driver.check_status("pid-123")["status"] == "RUNNING"
+        assert driver.check_status("pid-123")["status"] == "FAILED"
+        assert mock_alert.call_args.args[0] == "XIANGONGYUN_COMFYUI_DEAD"
+    manager.release_instance.assert_called_once_with("pid-123", INSTANCE_UUID)
+
+
+def test_check_status_gateway_5xx_stopped_instance_marks_failed():
+    """实例非 running（关机）连续两轮：在途任务随容器终止必丢 → FAILED（不再开机烧费）"""
+    driver = make_driver()
+    manager = make_manager_mock(instance_status="shutdown")
+    with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
+         patch(f"{MODULE}.requests.get") as mock_get, \
+         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MODULE}._send_alert") as mock_alert:
+        mock_get.side_effect = _gateway_error(503)
+        assert driver.check_status("pid-123")["status"] == "RUNNING"
+        result = driver.check_status("pid-123")
+    assert result["status"] == "FAILED"
+    assert "已关机" in result["error"]
+    assert mock_alert.call_args.args[0] == "XIANGONGYUN_INSTANCE_STOPPED"
+    manager.ensure_instance_running.assert_not_called()
+    manager.release_instance.assert_called_once_with("pid-123", INSTANCE_UUID)
+
+
+def test_check_status_queue_probe_failure_keeps_polling():
+    """history 无条目但 /queue 请求失败（未知）：不判死，温和重试"""
+    driver = make_driver()
+    manager = make_manager_mock()
+    history_resp = _resp({})
+    with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
+         patch(f"{MODULE}.requests.get") as mock_get, \
+         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MODULE}._send_alert"):
+        def _fake_get(url, timeout=None, **kwargs):
+            if "/history/" in url:
+                return history_resp
+            raise requests.Timeout("queue timeout")
+        mock_get.side_effect = _fake_get
+        result = driver.check_status("pid-123")
+    assert result["status"] == "RUNNING"
+    manager.release_instance.assert_not_called()
+
+
+def test_check_status_age_limit_marks_failed():
+    """提交成功后超绝对时限仍未终态 → FAILED「生成超时」（未知失败模式的兜底）"""
+    driver = make_driver()
+    manager = make_manager_mock()
+    with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
+         patch(f"{MODULE}.requests.get"), \
+         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MODULE}._send_alert"):
+        XiangongyunComfyBaseDriver._SUBMIT_ANCHORS["pid-123"] = time.time() - 1801
+        result = driver.check_status("pid-123")
+    assert result["status"] == "FAILED"
+    assert "生成超时" in result["error"]
+    manager.release_instance.assert_called_once_with("pid-123", INSTANCE_UUID)
+
+
+def test_submit_success_records_age_anchor():
+    """提交成功记录绝对时限锚点；轮询恢复 RUNNING（在 queue）后计数被清零"""
+    driver = make_driver()
+    ai_tool = make_ai_tool()
+    manager = make_manager_mock()
+    result, _ = run_submit(driver, ai_tool, manager)
+    assert result["success"] is True
+    assert "pid-123" in XiangongyunComfyBaseDriver._SUBMIT_ANCHORS
+    _run_check(driver, {})  # 在 queue → RUNNING，清判死观测
+    assert "pid-123" not in XiangongyunComfyBaseDriver._MISSING_OBSERVATIONS
 
 
 # ==================== 响应校验 ====================

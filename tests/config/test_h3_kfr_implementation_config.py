@@ -22,6 +22,9 @@ KFR_IMPL = DriverImplementation.MINIMAX_H3_KEYFRAME_REF_RUNNINGHUB_V1
 RH_REF_IMPL = DriverImplementation.MINIMAX_H3_REFERENCE_RUNNINGHUB_V1
 AUTODL_REF_IMPL = DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_V1
 XIANGONGYUN_REF_IMPL = DriverImplementation.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1
+XIANGONGYUN_KFR_IMPL = DriverImplementation.MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1
+AUTODL_PRO_REF_IMPL = DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1
+# 优云智算实现方 2026-11-27 已摘除注册（搁置），断言不含其挂载
 
 
 class TestH3KeyframeRefAsImplementation(unittest.TestCase):
@@ -36,25 +39,30 @@ class TestH3KeyframeRefAsImplementation(unittest.TestCase):
         UnifiedConfigRegistry.restore(getattr(self, "_registry_snapshot", None))
 
     def test_reference_task_includes_keyframe_ref_implementation(self):
-        """类型 37 implementations 含 KFR，且顺序与 sort_order 一致（KFR 最前）"""
+        """类型 37 implementations 含 KFR/仙宫云 KFR/AutoDL Pro，顺序与 sort_order 一致（KFR 最前）"""
         config = UnifiedConfigRegistry.get_by_id(TaskTypeId.MINIMAX_H3_REFERENCE_TO_VIDEO)
         self.assertEqual(
             config.implementations,
-            [KFR_IMPL, RH_REF_IMPL, AUTODL_REF_IMPL, XIANGONGYUN_REF_IMPL],
+            [KFR_IMPL, RH_REF_IMPL, AUTODL_REF_IMPL, XIANGONGYUN_REF_IMPL, XIANGONGYUN_KFR_IMPL,
+             AUTODL_PRO_REF_IMPL],
         )
         # 任务默认实现方仍是 RunningHub 参考生（未点名时的兜底）
         self.assertEqual(config.implementation, RH_REF_IMPL)
 
     def test_keyframe_ref_implementation_sorts_before_reference_impls(self):
-        """KFR sort=5204 排在 RH 参考生（5205）/ AutoDL 参考生（5208）/ 仙宫云（5209）之前"""
+        """KFR sort=5204 排在 RH 参考生（5205）/ AutoDL 参考生（5208）/ 仙宫云（5209/5213）/ AutoDL Pro（5215）之前"""
         registry = UnifiedConfigRegistry
         kfr = registry.get_implementation(KFR_IMPL)
         rh = registry.get_implementation(RH_REF_IMPL)
         autodl = registry.get_implementation(AUTODL_REF_IMPL)
         xiangongyun = registry.get_implementation(XIANGONGYUN_REF_IMPL)
+        xiangongyun_kfr = registry.get_implementation(XIANGONGYUN_KFR_IMPL)
+        autodl_pro = registry.get_implementation(AUTODL_PRO_REF_IMPL)
         self.assertLess(kfr.sort_order, rh.sort_order)
         self.assertLess(rh.sort_order, autodl.sort_order)
         self.assertLess(autodl.sort_order, xiangongyun.sort_order)
+        self.assertLess(xiangongyun.sort_order, xiangongyun_kfr.sort_order)
+        self.assertLess(xiangongyun_kfr.sort_order, autodl_pro.sort_order)
 
     def test_keyframe_ref_display_name_distinguished(self):
         """KFR 显示名带「首帧参考」，不再与普通 RunningHub 参考生同名"""
