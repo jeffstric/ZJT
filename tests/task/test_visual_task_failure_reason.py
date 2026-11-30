@@ -1,90 +1,18 @@
 """
 visual_task 失败原因归一化单元测试
 
-依赖 stub 全部通过 tests/base/test_isolation.py 官方工具安装：
+依赖 stub 统一在 tests/base/visual_task_stubs.py 维护（visual_task 顶层导入面宽，
+各测试自带 stub 表会随顶层新增导入陆续失修——2026-11-25 已收敛到共享表）：
 - with 块内即使 import 中断，离开时也必然恢复 sys.modules 与父包属性；
 - purged_modules 保证 stub 绑定版 task.visual_task 不会驻留，
   后续测试重新 import 时按真实依赖加载。
 """
 import unittest
-from unittest.mock import MagicMock
 
-from tests.base.test_isolation import module_stub, purged_modules, stub_modules
+from tests.base.test_isolation import purged_modules, stub_modules
+from tests.base.visual_task_stubs import visual_task_stub_table
 
-_runninghub_slot_mock = MagicMock()
-_runninghub_slot_mock.SOURCE_TASK = 'task'
-
-with purged_modules('task.visual_task'), stub_modules({
-    'model': module_stub(
-        'model',
-        TasksModel=MagicMock(),
-        AIToolsModel=MagicMock(),
-        RunningHubSlotsModel=MagicMock(),
-    ),
-    'model.runninghub_slots': module_stub(
-        'model.runninghub_slots',
-        RunningHubSlot=_runninghub_slot_mock,
-    ),
-    'model.ai_tool_pipeline_steps': module_stub(
-        'model.ai_tool_pipeline_steps',
-        PipelineStepStatus=MagicMock(),
-        PipelineStage=MagicMock(),
-        PipelineStepType=MagicMock(),
-        PipelineStepModel=MagicMock(),
-    ),
-    'model.ai_tools_log': module_stub(
-        'model.ai_tools_log',
-        AIToolsLogModel=MagicMock(),
-        AIToolsLogEvent=MagicMock(),
-    ),
-    'config.constant': module_stub(
-        'config.constant',
-        TASK_COMPUTING_POWER={},
-        TASK_TYPE_GENERATE_VIDEO='generate_video',
-        AI_TOOL_STATUS_PENDING=0,
-        AI_TOOL_STATUS_PROCESSING=1,
-        AI_TOOL_STATUS_COMPLETED=2,
-        AI_TOOL_STATUS_FAILED=-1,
-        AI_TOOL_STATUS_SYNC_QUEUED=3,
-        AI_TOOL_STATUS_WAITING_PARAM_PREPARE=4,
-        AI_TOOL_STATUS_WAITING_BEFORE_FINISH=5,
-        AI_TOOL_STATUS_DOWNLOADING=6,
-        AI_TOOL_STATUS_CANCELLED=-2,
-        AI_TOOL_CANCELLABLE_STATUSES=(0, 3, 4),
-        AI_TOOL_ACTIVE_STATUSES=(0, 1, 3, 4, 5, 6),
-        # tasks 表非终态集合（visual_task 顶层引用；补齐调度状态时做 CAS 前置条件）
-        TASK_STATUS_ACTIVE_STATUSES=(0, 1, 3, 4, 5),
-        TASK_STATUS_QUEUED=0,
-        TASK_STATUS_PROCESSING=1,
-        TASK_STATUS_COMPLETED=2,
-        TASK_STATUS_FAILED=-1,
-        TASK_STATUS_SYNC_QUEUED=3,
-        TASK_STATUS_WAITING_PARAM_PREPARE=4,
-        TASK_STATUS_WAITING_BEFORE_FINISH=5,
-        TASK_STATUS_CANCELLED=-2,
-        RUNNINGHUB_TASK_TYPES=[],
-        RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT=30,
-        VIDEO_TASK_RETRY_DELAY_MAX_SECONDS=96,
-        # AIGC 烧录超时（visual_task 顶层引用，本测试不涉烧录流程，给真实值即可）
-        AIGC_EXPLICIT_BURN_TIMEOUT_SECONDS=600,
-        # f668 孤儿宽限：0 = 禁用（本测试只关注失败原因归一化，不涉及孤儿恢复）
-        get_sync_orphan_grace_seconds=MagicMock(return_value=0),
-    ),
-    'config.config_util': module_stub(
-        'config.config_util',
-        get_dynamic_config_value=MagicMock(return_value=False),
-    ),
-    # AIGC 显式标识烧录（visual_task 落盘后调用）：真实模块依赖 config 常量全量清单，mock 掉
-    'utils.aigc_explicit_marker': module_stub(
-        'utils.aigc_explicit_marker',
-        maybe_burn_generated_media=MagicMock(),
-        await_explicit_burn=MagicMock(),
-    ),
-    'perseids_server.client': module_stub(
-        'perseids_server.client',
-        make_perseids_request=MagicMock(),
-    ),
-}):
+with purged_modules('task.visual_task'), stub_modules(visual_task_stub_table()):
     from task.visual_task import _normalize_failure_reason, _resolve_submit_failure_reason
 
 

@@ -1,0 +1,383 @@
+{
+ "nodes": {
+  "119": {
+   "class_type": "VAELoader",
+   "inputs": {
+    "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+   },
+   "_meta": {
+    "title": "VAELoader"
+   }
+  },
+  "120": {
+   "class_type": "VAELoader",
+   "inputs": {
+    "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+   },
+   "_meta": {
+    "title": "VAELoader"
+   }
+  },
+  "121": {
+   "class_type": "VAEDecodeAudio",
+   "inputs": {
+    "samples": [
+     "125",
+     0
+    ],
+    "vae": [
+     "120",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "VAEDecodeAudio"
+   }
+  },
+  "122": {
+   "class_type": "VAEDecode",
+   "inputs": {
+    "samples": [
+     "125",
+     0
+    ],
+    "vae": [
+     "119",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "VAEDecode"
+   }
+  },
+  "123": {
+   "class_type": "KSamplerSelect",
+   "inputs": {
+    "sampler_name": "res_multistep"
+   },
+   "_meta": {
+    "title": "KSamplerSelect"
+   }
+  },
+  "124": {
+   "class_type": "BasicScheduler",
+   "inputs": {
+    "model": [
+     "175",
+     0
+    ],
+    "scheduler": "simple",
+    "steps": 22,
+    "denoise": 1
+   },
+   "_meta": {
+    "title": "BasicScheduler"
+   }
+  },
+  "125": {
+   "class_type": "SamplerCustomAdvanced",
+   "inputs": {
+    "noise": [
+     "129",
+     0
+    ],
+    "guider": [
+     "126",
+     0
+    ],
+    "sampler": [
+     "123",
+     0
+    ],
+    "sigmas": [
+     "124",
+     0
+    ],
+    "latent_image": [
+     "172",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "SamplerCustomAdvanced"
+   }
+  },
+  "126": {
+   "class_type": "BasicGuider",
+   "inputs": {
+    "model": [
+     "175",
+     0
+    ],
+    "conditioning": [
+     "247",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "BasicGuider"
+   }
+  },
+  "128": {
+   "class_type": "CLIPLoader",
+   "inputs": {
+    "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+    "type": "minimax",
+    "device": "default"
+   },
+   "_meta": {
+    "title": "CLIPLoader"
+   }
+  },
+  "129": {
+   "class_type": "RandomNoise",
+   "inputs": {
+    "noise_seed": 6565623
+   },
+   "_meta": {
+    "title": "RandomNoise"
+   }
+  },
+  "131": {
+   "class_type": "ComfyMathExpression",
+   "inputs": {
+    "values.a": [
+     "132",
+     0
+    ],
+    "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17"
+   },
+   "_meta": {
+    "title": "ComfyMathExpression"
+   }
+  },
+  "132": {
+   "class_type": "PrimitiveFloat",
+   "inputs": {
+    "value": [
+     "217",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "Float (Duration)"
+   }
+  },
+  "172": {
+   "class_type": "VRGDG_MiniMaxH3AudioDrive",
+   "inputs": {
+    "av_latent": [
+     "247",
+     1
+    ],
+    "source_audio": [
+     "224",
+     0
+    ],
+    "audio_vae": [
+     "120",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "LOCK SOURCE AUDIO / GENERATE VIDEO ONLY"
+   }
+  },
+  "174": {
+   "class_type": "UNETLoader",
+   "inputs": {
+    "unet_name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+    "weight_dtype": "default"
+   },
+   "_meta": {
+    "title": "UNETLoader（ref2va 非 pruned int8，源 webapp 2111473047642398722 原值；不可换成 pruned 版——本工作流用 pruned 成片画面冻结）"
+   }
+  },
+  "175": {
+   "class_type": "PathchSageAttentionKJ",
+   "inputs": {
+    "model": [
+     "236",
+     0
+    ],
+    "sage_attention": "auto",
+    "allow_compile": false
+   },
+   "_meta": {
+    "title": "PathchSageAttentionKJ"
+   }
+  },
+  "195": {
+   "class_type": "ImageResizeKJv2",
+   "inputs": {
+    "image": [
+     "209",
+     0
+    ],
+    "width": [
+     "213",
+     0
+    ],
+    "height": [
+     "213",
+     0
+    ],
+    "upscale_method": "lanczos",
+    "keep_proportion": "resize",
+    "pad_color": "0, 0, 0",
+    "crop_position": "center",
+    "divisible_by": 32,
+    "device": "cpu"
+   },
+   "_meta": {
+    "title": "ImageResizeKJv2"
+   }
+  },
+  "207": {
+   "class_type": "VHS_VideoCombine",
+   "inputs": {
+    "images": [
+     "122",
+     0
+    ],
+    "audio": [
+     "224",
+     0
+    ],
+    "frame_rate": 24,
+    "loop_count": 0,
+    "filename_prefix": "MiniMax_H3_XGY_DH",
+    "format": "video/h264-mp4",
+    "pingpong": false,
+    "save_output": true,
+    "no_preview": false
+   },
+   "_meta": {
+    "title": "VHS_VideoCombine"
+   }
+  },
+  "209": {
+   "class_type": "LoadImage",
+   "inputs": {
+    "image": "example.png"
+   },
+   "_meta": {
+    "title": "LoadImage 人台图"
+   }
+  },
+  "213": {
+   "class_type": "PrimitiveInt",
+   "inputs": {
+    "value": 1280
+   },
+   "_meta": {
+    "title": "设置分辨率最长边"
+   }
+  },
+  "214": {
+   "class_type": "PrimitiveStringMultiline",
+   "inputs": {
+    "value": ""
+   },
+   "_meta": {
+    "title": "动作提示词"
+   }
+  },
+  "215": {
+   "class_type": "LoadAudio",
+   "inputs": {
+    "audio": "example.wav"
+   },
+   "_meta": {
+    "title": "上传音频（语音或歌曲）"
+   }
+  },
+  "217": {
+   "class_type": "ZJTAudioLengthSeconds",
+   "inputs": {
+    "audio": [
+     "224",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "音频实长秒数（自研节点，等价替代已下架的 SoundFlow_GetLength）"
+   }
+  },
+  "224": {
+   "class_type": "AudioCrop",
+   "inputs": {
+    "audio": [
+     "215",
+     0
+    ],
+    "start_time": "0",
+    "end_time": "10"
+   },
+   "_meta": {
+    "title": "AudioCrop（start/end 由驱动按 开始说话秒数/时长 直写）"
+   }
+  },
+  "236": {
+   "class_type": "EasyCache",
+   "inputs": {
+    "model": [
+     "174",
+     0
+    ],
+    "reuse_threshold": 0.3,
+    "start_percent": 0.2,
+    "end_percent": 0.9,
+    "verbose": false
+   },
+   "_meta": {
+    "title": "EasyCache"
+   }
+  },
+  "247": {
+   "class_type": "MiniMaxH3ReferenceToVideo",
+   "inputs": {
+    "clip": [
+     "128",
+     0
+    ],
+    "vae": [
+     "119",
+     0
+    ],
+    "audio_vae": [
+     "120",
+     0
+    ],
+    "ref_images.ref_image_0": [
+     "195",
+     0
+    ],
+    "ref_video_audios.ref_video_audio_0": [
+     "224",
+     0
+    ],
+    "prompt": [
+     "214",
+     0
+    ],
+    "width": [
+     "195",
+     1
+    ],
+    "height": [
+     "195",
+     2
+    ],
+    "length": [
+     "131",
+     1
+    ],
+    "ref_image_size": "match"
+   },
+   "_meta": {
+    "title": "MiniMaxH3ReferenceToVideo"
+   }
+  }
+ }
+}

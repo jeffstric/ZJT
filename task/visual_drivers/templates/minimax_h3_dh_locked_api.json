@@ -1,0 +1,403 @@
+{
+ "nodes": {
+  "209": {
+   "class_type": "LoadImage",
+   "inputs": {
+    "image": "example.png"
+   },
+   "_meta": {
+    "title": "人物形象图 Portrait"
+   }
+  },
+  "195": {
+   "class_type": "ImageResizeKJv2",
+   "inputs": {
+    "image": [
+     "209",
+     0
+    ],
+    "width": 704,
+    "height": 1280,
+    "upscale_method": "lanczos",
+    "keep_proportion": "resize",
+    "pad_color": "0, 0, 0",
+    "crop_position": "center",
+    "divisible_by": 32,
+    "device": "cpu"
+   },
+   "_meta": {
+    "title": "形象图对齐画布 (KJNodes)"
+   }
+  },
+  "214": {
+   "class_type": "PrimitiveStringMultiline",
+   "inputs": {
+    "value": "A fixed camera medium close-up of the person from <Picture 1>, standing still and facing the camera while speaking naturally with subtle head motion, occasional blinks and hand gestures. The camera stays locked on a tripod at eye level; background, lighting and framing never change."
+   },
+   "_meta": {
+    "title": "动作提示词 (固定机位 integrated_multimodal_description)"
+   }
+  },
+  "215": {
+   "class_type": "LoadAudio",
+   "inputs": {
+    "audio": "example.wav"
+   },
+   "_meta": {
+    "title": "驱动音频 (语音/歌曲)"
+   }
+  },
+  "229": {
+   "class_type": "PrimitiveInt",
+   "inputs": {
+    "value": 0
+   },
+   "_meta": {
+    "title": "起始秒数 start_second"
+   }
+  },
+  "212": {
+   "class_type": "PrimitiveInt",
+   "inputs": {
+    "value": 10
+   },
+   "_meta": {
+    "title": "生成秒数 Duration (s)"
+   }
+  },
+  "225": {
+   "class_type": "Any To String (mtb)",
+   "inputs": {
+    "input": [
+     "229",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "start_time 字符串化"
+   }
+  },
+  "226": {
+   "class_type": "Any To String (mtb)",
+   "inputs": {
+    "input": [
+     "212",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "end_time 字符串化"
+   }
+  },
+  "224": {
+   "class_type": "AudioCrop",
+   "inputs": {
+    "audio": [
+     "215",
+     0
+    ],
+    "start_time": [
+     "225",
+     0
+    ],
+    "end_time": [
+     "226",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "音频裁剪"
+   }
+  },
+  "217": {
+   "class_type": "SoundFlow_GetLength",
+   "inputs": {
+    "audio": [
+     "224",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "音频时长 → 帧数源"
+   }
+  },
+  "132": {
+   "class_type": "PrimitiveFloat",
+   "inputs": {
+    "value": [
+     "217",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "时长 Float (来自音频实际长度)"
+   }
+  },
+  "131": {
+   "class_type": "ComfyMathExpression",
+   "inputs": {
+    "values.a": [
+     "132",
+     0
+    ],
+    "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17"
+   },
+   "_meta": {
+    "title": "秒数转帧数 (24fps, 17k+5 grid)"
+   }
+  },
+  "174": {
+   "class_type": "UNETLoader",
+   "inputs": {
+    "unet_name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+    "weight_dtype": "default"
+   },
+   "_meta": {
+    "title": "MiniMax H3 REF2VA DiT"
+   }
+  },
+  "236": {
+   "class_type": "EasyCache",
+   "inputs": {
+    "model": [
+     "174",
+     0
+    ],
+    "reuse_threshold": 0.3,
+    "start_percent": 0.2,
+    "end_percent": 0.9,
+    "verbose": false
+   },
+   "_meta": {
+    "title": "EasyCache (启用)"
+   }
+  },
+  "175": {
+   "class_type": "PathchSageAttentionKJ",
+   "inputs": {
+    "model": [
+     "236",
+     0
+    ],
+    "sage_attention": "auto",
+    "allow_compile": false
+   },
+   "_meta": {
+    "title": "SageAttention Patch (KJNodes)"
+   }
+  },
+  "1": {
+   "class_type": "CLIPLoader",
+   "inputs": {
+    "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+    "type": "minimax",
+    "device": "default"
+   },
+   "_meta": {
+    "title": "Qwen3-VL-32B Text Encoder"
+   }
+  },
+  "119": {
+   "class_type": "VAELoader",
+   "inputs": {
+    "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+   },
+   "_meta": {
+    "title": "Video VAE"
+   }
+  },
+  "120": {
+   "class_type": "VAELoader",
+   "inputs": {
+    "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+   },
+   "_meta": {
+    "title": "Audio VAE"
+   }
+  },
+  "247": {
+   "class_type": "MiniMaxH3ReferenceToVideo",
+   "inputs": {
+    "clip": [
+     "1",
+     0
+    ],
+    "vae": [
+     "119",
+     0
+    ],
+    "audio_vae": [
+     "120",
+     0
+    ],
+    "prompt": [
+     "214",
+     0
+    ],
+    "width": [
+     "195",
+     1
+    ],
+    "height": [
+     "195",
+     2
+    ],
+    "length": [
+     "131",
+     1
+    ],
+    "ref_image_size": "match",
+    "ref_images.ref_image_0": [
+     "195",
+     0
+    ],
+    "ref_video_audios.ref_video_audio_0": [
+     "224",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "MiniMax H3 Reference to Video"
+   }
+  },
+  "172": {
+   "class_type": "VRGDG_MiniMaxH3AudioDrive",
+   "inputs": {
+    "av_latent": [
+     "247",
+     1
+    ],
+    "source_audio": [
+     "224",
+     0
+    ],
+    "audio_vae": [
+     "120",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "锁定源音频 / 只生成视频 (口型驱动)"
+   }
+  },
+  "129": {
+   "class_type": "RandomNoise",
+   "inputs": {
+    "noise_seed": 6565623
+   },
+   "_meta": {
+    "title": "RandomNoise"
+   }
+  },
+  "123": {
+   "class_type": "KSamplerSelect",
+   "inputs": {
+    "sampler_name": "res_multistep"
+   },
+   "_meta": {
+    "title": "KSamplerSelect"
+   }
+  },
+  "124": {
+   "class_type": "BasicScheduler",
+   "inputs": {
+    "model": [
+     "175",
+     0
+    ],
+    "scheduler": "simple",
+    "steps": 22,
+    "denoise": 1
+   },
+   "_meta": {
+    "title": "BasicScheduler"
+   }
+  },
+  "126": {
+   "class_type": "BasicGuider",
+   "inputs": {
+    "model": [
+     "175",
+     0
+    ],
+    "conditioning": [
+     "247",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "BasicGuider"
+   }
+  },
+  "125": {
+   "class_type": "SamplerCustomAdvanced",
+   "inputs": {
+    "noise": [
+     "129",
+     0
+    ],
+    "guider": [
+     "126",
+     0
+    ],
+    "sampler": [
+     "123",
+     0
+    ],
+    "sigmas": [
+     "124",
+     0
+    ],
+    "latent_image": [
+     "172",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "SamplerCustomAdvanced"
+   }
+  },
+  "122": {
+   "class_type": "VAEDecode",
+   "inputs": {
+    "samples": [
+     "125",
+     0
+    ],
+    "vae": [
+     "119",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "VAEDecode (video)"
+   }
+  },
+  "207": {
+   "class_type": "VHS_VideoCombine",
+   "inputs": {
+    "images": [
+     "122",
+     0
+    ],
+    "audio": [
+     "224",
+     0
+    ],
+    "frame_rate": 24,
+    "loop_count": 0,
+    "filename_prefix": "video/zjt_h3_dh",
+    "format": "video/h264-mp4",
+    "pix_fmt": "yuv420p",
+    "crf": 19,
+    "save_metadata": true,
+    "pingpong": false,
+    "save_output": true,
+    "no_preview": false
+   },
+   "_meta": {
+    "title": "成片输出 (源音频直 mux)"
+   }
+  }
+ }
+}

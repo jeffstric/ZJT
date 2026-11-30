@@ -55,6 +55,7 @@ from config.constant import (
     COMFYUI_INSTANCE_BUSY_COOLDOWN_SECONDS,
     RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT,
     VIDEO_TASK_RETRY_DELAY_MAX_SECONDS,
+    SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS,
     get_sync_orphan_grace_seconds
 )
 from model.ai_tool_pipeline_steps import (
@@ -72,7 +73,7 @@ from services.generated_video_face_grid_service import maybe_trim_generated_face
 from utils.aigc_explicit_marker import await_explicit_burn
 from utils.content_moderation_error import classify_content_moderation
 from config.unified_config import DriverImplementationId
-from task.visual_drivers.xiangongyun_instance_manager import xiangongyun_instance_manager
+from task.visual_drivers.comfyui_instance_pool_registry import get_pool_provider
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -83,15 +84,24 @@ _TASK_IN_FLIGHT = set()
 
 
 def _release_comfyui_instance_for_task(ai_tool) -> None:
-    """终态兜底回收自托管实例预留；驱动正常释放后再次调用为幂等 no-op。"""
+    """终态兜底回收自托管实例预留；驱动正常释放后再次调用为幂等 no-op。
+
+    provider 经实例池注册表解析（仙宫云/优云智算/后续 AutoDL 池统一入口），
+    未知 provider 静默跳过。"""
     if not ai_tool:
         return
     try:
         binding = parse_extra_config_dict(getattr(ai_tool, "extra_config", None)).get("comfyui_instance")
         if not isinstance(binding, dict):
             return
-        if binding.get("provider") == "xiangongyun" and binding.get("instance_id"):
-            xiangongyun_instance_manager.release_instance(ai_tool.id, binding["instance_id"])
+        provider = str(binding.get("provider") or "").strip()
+        instance_id = str(binding.get("instance_id") or "").strip()
+        if not provider or not instance_id:
+            return
+        spec = get_pool_provider(provider)
+        if spec is None:
+            return
+        spec.manager.release_instance(ai_tool.id, instance_id)
     except Exception as exc:
         logger.warning(f"释放 ComfyUI 实例预留失败: task={getattr(ai_tool, 'id', None)}, {exc}")
 
@@ -628,7 +638,7 @@ async def _submit_new_task(ai_tool):
                 result.get("retry") and result.get("retry_reason") == "UPSTREAM_CONGESTED"
             )
             is_runninghub = is_runninghub_task(ai_tool, getattr(driver, 'driver_name', None))
-            is_xgy = ai_tool.implementation == DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1
+            is_xgy = ai_tool.implementation in SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS
             if not is_upstream_congested and is_runninghub:
                 await runninghub_key_pool.report_failure_async(rh_key_index, error)
 
@@ -1944,18 +1954,18 @@ def process_task_with_retry(
 
 
 def generate_video_task(app=None):
-    """原视频任务入口：排除仙宫云 112，未分配 implementation=0 仍由此首次分配。"""
+    """原视频任务入口：排除全部自托管 ComfyUI 实现方，未分配 implementation=0 仍由此首次分配。"""
     process_task_with_retry(
         TASK_TYPE_GENERATE_VIDEO,
         process_generate_video,
-        exclude_implementation_id=DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,
+        exclude_implementation_id=SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS,
     )
 
 
 def generate_video_xgy_task(app=None):
-    """仙宫云独立入口：只处理已绑定 implementation=112 的提交与轮询。"""
+    """自托管 ComfyUI 独立入口：只处理已绑定仙宫云/优云智算实现方（112-119）的提交与轮询。"""
     process_task_with_retry(
         TASK_TYPE_GENERATE_VIDEO,
         process_generate_video,
-        implementation_id=DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,
+        implementation_id=SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS,
     )

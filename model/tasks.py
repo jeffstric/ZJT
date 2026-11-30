@@ -7,7 +7,7 @@ Tasks Model - ComfyUI 视频/图片生成任务调度队列
   - async_tasks: 外部服务异步任务（RunningHub 等），有 implementation 字段
   - grid_image_tasks: 宫格生图专用轮询，有 CANCELLED/DOWNLOAD_FAILED 状态
 """
-from typing import List, Optional, Dict, Any
+from typing import Collection, List, Optional, Dict, Any, Union
 from .database import execute_query, execute_update, execute_insert, execute_insert_in_transaction
 from config.constant import (
     TASK_STATUS_QUEUED,
@@ -266,12 +266,28 @@ class TasksModel:
     def list_by_type_and_status(
         task_type: str,
         status_list: List[int] = None,
-        implementation_id: int = None,
-        exclude_implementation_id: int = None,
+        implementation_id: Union[int, Collection[int], None] = None,
+        exclude_implementation_id: Union[int, Collection[int], None] = None,
     ) -> List[Task]:
-        """按任务类型/状态取任务，可选按 ai_tools.implementation 分流。"""
+        """按任务类型/状态取任务，可选按 ai_tools.implementation 分流。
+
+        implementation_id / exclude_implementation_id 支持单个 int 或集合
+        （list/tuple/set/frozenset；集合生成 IN / NOT IN 子句）。单值保持原
+        SQL 形态不变，集合为仙宫云实现方多队列分流（112-115）新增。
+        """
         if status_list is None:
             status_list = [TASK_STATUS_QUEUED, TASK_STATUS_PROCESSING]
+
+        def _as_tuple(value):
+            if value is None or isinstance(value, int):
+                return None, value
+            ids = tuple(value)
+            if not ids:
+                return None, None  # 空集合视为无过滤，避免生成非法 IN ()
+            return ids, None
+
+        include_ids, include_single = _as_tuple(implementation_id)
+        exclude_ids, exclude_single = _as_tuple(exclude_implementation_id)
 
         placeholders = ','.join(['%s'] * len(status_list))
         params = [task_type] + status_list
@@ -292,12 +308,20 @@ class TasksModel:
                 AND t.status IN ({placeholders})
                 AND t.next_trigger <= NOW()
             """
-            if implementation_id is not None:
+            if include_single is not None:
                 sql += " AND a.implementation = %s"
-                params.append(implementation_id)
-            if exclude_implementation_id is not None:
+                params.append(include_single)
+            elif include_ids is not None:
+                in_placeholders = ','.join(['%s'] * len(include_ids))
+                sql += f" AND a.implementation IN ({in_placeholders})"
+                params.extend(include_ids)
+            if exclude_single is not None:
                 sql += " AND (a.implementation <> %s OR a.implementation IS NULL)"
-                params.append(exclude_implementation_id)
+                params.append(exclude_single)
+            elif exclude_ids is not None:
+                nin_placeholders = ','.join(['%s'] * len(exclude_ids))
+                sql += f" AND (a.implementation NOT IN ({nin_placeholders}) OR a.implementation IS NULL)"
+                params.extend(exclude_ids)
             sql += " ORDER BY t.created_at ASC"
 
         try:
