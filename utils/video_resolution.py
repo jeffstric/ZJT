@@ -15,6 +15,7 @@ def validate_video_resolution(resolution: Optional[str], impl_name: Optional[str
 
     - 实现方不支持分辨率选择时返回 None
     - 未传入时使用实现方默认值或首个支持值
+    - 大小写不敏感：与声明档位仅大小写不同时，归一到实现方声明的写法
     - 传入非法值时降级到默认值
     """
     if not impl_name:
@@ -40,6 +41,12 @@ def validate_video_resolution(resolution: Optional[str], impl_name: Optional[str
         return default_resolution
 
     if resolution not in valid_values:
+        # 大小写不敏感归一：提交值与实现方声明写法不同（如 480P vs 480p）但
+        # 语义相同时，归一到实现方声明的写法，保证落库与计费口径一致
+        folded = str(resolution).lower()
+        for value in valid_values:
+            if value.lower() == folded:
+                return value
         logger.warning(
             "Unsupported video resolution '%s' for implementation '%s'. Valid: %s. Falling back to '%s'.",
             resolution,

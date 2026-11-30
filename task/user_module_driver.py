@@ -88,8 +88,8 @@ class UserModuleMediaDriver(BaseVideoDriver):
             return {}
 
     def _collect_media_urls(self, ai_tool) -> Dict[str, List[str]]:
-        """按图片模式收集 http 引用 URL，返回 {first, last, reference, direct}。"""
-        collected: Dict[str, List[str]] = {"first": [], "last": [], "reference": [], "direct": []}
+        """按图片模式收集 http 引用 URL，返回 {first, last, reference, direct, audio}。"""
+        collected: Dict[str, List[str]] = {"first": [], "last": [], "reference": [], "direct": [], "audio": []}
         try:
             frames = self.get_all_images_by_mode(ai_tool)
             collected["first"] = _http_urls(frames.get("first_frame"))
@@ -98,6 +98,10 @@ class UserModuleMediaDriver(BaseVideoDriver):
         except Exception:
             self.logger.warning("解析图片模式失败，退化为直接读取 image_path/reference_images")
         collected["direct"] = _http_urls(getattr(ai_tool, "image_path", None))
+        # 参考音频（参考生视频自动带入的角色音色等）：契约内以 media_kind=audio
+        # 的 inputs 下发；不并入上方图片公网化（CDN 图床是图片通道，不适用音频，
+        # 本地模块可直连原始 URL）
+        collected["audio"] = _http_urls(getattr(ai_tool, "audio_path", None))
         return collected
 
     def _build_inputs(self, media_kind: str, urls: List[str]) -> List[Dict[str, Any]]:
@@ -168,6 +172,8 @@ class UserModuleMediaDriver(BaseVideoDriver):
             parameters.setdefault("last_frame_image", urls["last"][0])
         if urls["reference"]:
             parameters.setdefault("reference_images", urls["reference"])
+        if urls.get("audio"):
+            parameters.setdefault("reference_audio", urls["audio"])
         if not urls["first"] and not urls["last"] and not urls["reference"] and urls["direct"]:
             parameters.setdefault("image_url", urls["direct"][0])
 
@@ -279,6 +285,10 @@ class UserModuleMediaDriver(BaseVideoDriver):
         # 全类别统一公网化（含 direct），否则 parameters.image_url 会泄漏局域网地址
         url_map = await self._publicize_media_urls(urls)
         ordered = urls["first"] + urls["last"] + urls["reference"] or urls["direct"]
+        inputs = self._build_inputs(media_kind, ordered)
+        if urls["audio"]:
+            # 参考音频按契约以 media_kind=audio 的 inputs 下发（MediaRequest 上限 32 条）
+            inputs = (inputs + self._build_inputs("audio", urls["audio"]))[:32]
         parameters = self._remap_parameter_urls(self._build_parameters(ai_tool, urls), url_map)
 
         try:
@@ -289,7 +299,7 @@ class UserModuleMediaDriver(BaseVideoDriver):
                 operation=self.operation,
                 media_kind=media_kind,
                 prompt=ai_tool.prompt,
-                inputs=self._build_inputs(media_kind, ordered),
+                inputs=inputs,
                 parameters=parameters,
                 # 幂等键保证调度层重试提交时复用同一作业，不会重复扣费/生成
                 idempotency_key=f"aitool-{ai_tool.id}",

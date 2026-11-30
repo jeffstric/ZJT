@@ -175,13 +175,6 @@ sequenceDiagram
 新任务；旧任务的轮询、回调和结果解析继续路由到原 Release。只要某个 Release 仍有非终态任务，
 就不能物理删除该 Release。
 
-## 进程与 RPC
-
-`scripts/running/run_prod.py` 在数据库迁移完成后生成本次启动专用的随机令牌和本机端口，并显式
-启动唯一 Supervisor。scheduler 与全部 Web Worker 只继承 Supervisor URL/令牌，不启动 Runner。
-
-Supervisor 按 `module_id + version + code_digest` 管理 Runner。每个 Runner 绑定随机本机端口，使用
-独立随机令牌，只导入一个不可变 Release。Runner 环境变量使用白名单构造，不继承数据库账号、
 ## 导入 Release（跨环境复用）
 
 Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/`）可以打包复制到
@@ -239,6 +232,13 @@ Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/
 - 上传导入把管理员视为代码来源可信方（与后台审批发布同一信任级），不经过大模型审阅；
   摘要校验保证的是文件与 manifest 自洽、未被传输过程破坏。
 
+## 进程与 RPC
+
+`scripts/running/run_prod.py` 在数据库迁移完成后生成本次启动专用的随机令牌和本机端口，并显式
+启动唯一 Supervisor。scheduler 与全部 Web Worker 只继承 Supervisor URL/令牌，不启动 Runner。
+
+Supervisor 按 `module_id + version + code_digest` 管理 Runner。每个 Runner 绑定随机本机端口，使用
+独立随机令牌，只导入一个不可变 Release。Runner 环境变量使用白名单构造，不继承数据库账号、
 核心服务密钥或业务 API Key；业务密钥由 Supervisor 在每次 RPC 时从动态配置解析后写入当次
 context。Supervisor 重启时同时加载当前激活 Release 和仍被非终态任务引用的旧 Release。
 
@@ -301,6 +301,8 @@ Supervisor/RPC 的可重试故障会让提交回到队列、轮询延后重试�
 
 实现方的**分辨率档位声明来自模块激活 Release 的 manifest**（`capabilities[].request_schema.properties.resolution.enum`，绑定注册时读取，见 `user_module_binding_service._resolution_options`）。修改模块分辨率档位（如 `vendor.test_i2v_api` 从仅 `720p` 扩到 `480p`/`720p`）需要：改 Release 目录内的 manifest + 代码 → 重算 `code_digest` → 注册新 Release 并激活 → 重启 web/scheduler 进程（或等绑定重载周期）让实现方重新注册；Runner 进程重启后按新 digest 校验加载新代码。仅改 manifest 不改代码时 digest 不变，可直接在库内更新激活 Release 的 manifest。
 
+manifest 档位写法与任务 `power_modifiers` 键大小写不同时（如 `480p` vs `480P`），平台按大小写不敏感归并：提交校验归一到 manifest 写法、计费按同档倍率匹配、实现方管理页同一档位只显示一行。口径细节见 `docs/video/video_resolution.md`「大小写口径」。
+
 绑定数据存于 `user_module_task_binding` 表（alembic 迁移 `20260820_module_binding`）。
 实现方数字 ID 从 `USER_MODULE_IMPL_ID_BASE`（9000）预留区间顺序分配且不回收，与核心
 数字 `implementation` ID 不冲突；实现方名形如 `user_module:<module_id>:<operation>`。
@@ -318,6 +320,12 @@ Supervisor/RPC 的可重试故障会让提交回到队列、轮询延后重试�
   `extra_config` 中重复携带的已知媒体 URL 按同一映射替换——历史上只回填前三类，
   `parameters.image_url` 残留局域网地址被模块透传给外部供应商，导致 RunningHub 拉图失败
   （aitool-1129 事故，见生成合同「图片输入与图床：平台默认图床优先，供应商图床仅兜底」）。
+  `ai_tools.audio_path`（参考音频/角色音色）以 `media_kind=audio` 的 `inputs` 下发，
+  并冗余 `parameters.reference_audio`；音频不并入图片 CDN 公网化（图床为图片通道，
+  本地模块可直连原始 URL）——此前桥接层整体丢弃音频，模块收不到参考音频会把
+  LoadAudio 置为 `"None"`，ComfyUI 校验 400（aitool-34/35 事故）。模块侧约定：
+  无音频/未用参考图槽位一律置空字符串（ComfyUI 0.46 把 `"None"` 当文件名拒绝，
+  空串才合法），参考图下限按能力实际定（vendor.ref2v_api 已放宽为 1 张，aitool-40 事故）。
   该公网化即模块生成智能体所称的「系统默认图床」：生成合同约定，供应商是 RunningHub
   或需求文档已详细说明其图片上传方式时继续用供应商图床；其余情况默认直接透传
   公网化后的 URL，禁止再问或自行实现供应商上传接口。

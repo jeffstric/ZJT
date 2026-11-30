@@ -3138,10 +3138,16 @@ function renderVideoResolutionChips(model, { label = i18nT('label_resolution', '
 }
 
 function renderVideoModelConfig() {
-    // 齿轮弹窗：分辨率绑定「图生视频模型」（分镜主路径 i2v / 对口型共用偏好），
-    // 不再用 getSelectedVideoModel()（会随输入图落到文生视频导致分辨率空白/跟错模型）。
+    // 齿轮弹窗：分辨率跟「当前生成模式实际使用的模型」走，与
+    // ensureVideoGenerationPrefsSupported / 拆分弹窗同口径——首帧模式绑定「图生视频模型」
+    // （分镜主路径 i2v / 对口型共用偏好；不用 getSelectedVideoModel 是避免无输入图时
+    // 落到文生视频导致分辨率空白/跟错模型），参考模式绑定「参考视频模型」：
+    // 否则参考模式会显示首帧模型的档位（如 seedance 1080P/4K），提交给只支持
+    // 480P/720P 的参考模型（minimax_h3_r2v）后被驱动静默回落，成片与选择不一致。
     const models = getImageToVideoSlotModels();
     const i2vModel = getSelectedImageToVideoModel();
+    const isRefMode = state.videoImageMode === 'multi_reference' || state.videoImageMode === 'first_last_with_ref';
+    const resolutionModel = isRefMode ? (getSelectedVideoModel() || i2vModel) : i2vModel;
     const scene = getCurrentScene();
     const durations = getVideoSupportedDurations(i2vModel);
     const resolvedAuto = resolveVideoDurationSeconds(scene, i2vModel, 'auto');
@@ -3156,9 +3162,11 @@ function renderVideoModelConfig() {
     ) + renderMediaModelSelect(
         i18nT('label_image_to_video_model', '图生视频模型'), i18nT('hint_i2v_input', '首帧或首尾帧输入时使用；对口型数字人也使用此处分辨率偏好'), 'imageToVideo', models,
         state.selectedImageToVideoTaskId,
-    ) + renderVideoResolutionChips(i2vModel, {
+    ) + renderVideoResolutionChips(resolutionModel, {
         label: i18nT('label_resolution', '分辨率'),
-        hint: i18nT('hint_i2v_resolution_map', '随当前「图生视频模型」变化；对口型 MiniMax 将映射为最长边（480P→720 / 720P→1280 / 1080P→1920）'),
+        hint: isRefMode
+            ? i18nT('hint_ref_resolution', '参考生视频分辨率；随上方参考视频模型变化')
+            : i18nT('hint_i2v_resolution_map', '随当前「图生视频模型」变化；对口型 MiniMax 将映射为最长边（480P→720 / 720P→1280 / 1080P→1920）'),
     }) + renderFaceMaskToggle() + renderMediaModelSelect(
         i18nT('label_reference_video_model', '参考视频模型'), i18nT('hint_reference_video_model', '多参考图、参考音视频或首尾帧加参考图时使用'), 'referenceToVideo', referenceModels,
         state.selectedReferenceToVideoTaskId,

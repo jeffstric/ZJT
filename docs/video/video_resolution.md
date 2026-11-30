@@ -33,6 +33,14 @@
 - `ImplementationConfig.default_video_resolution` 定义默认分辨率。
 - `UnifiedTaskConfig.power_modifiers` 使用 `PowerModifier(attribute='resolution')` 承载算力倍率。
 
+## 大小写口径
+
+实现方声明的分辨率写法可能与任务修饰符键不同（如用户模块 manifest 声明 `480p`/`720p`，任务 `power_modifiers` 键为 `480P`/`720P`）。平台统一按大小写不敏感处理，语义相同的档位视为同一档：
+
+- `validate_video_resolution`（`utils/video_resolution.py`）：提交值与声明档位仅大小写不同时，归一到实现方声明的写法后落库，不再降级到默认值。
+- `get_computing_power`（`config/unified_config.py`）：修饰符取值精确匹配未命中时按小写归并匹配，避免 `480p` 错走 default 倍率而多收算力。
+- 实现方管理页（`utils/computing_power.py` 的 `resolution_options_for_driver_key` / `effective_resolution_multipliers`）：档位按大小写不敏感去重，DB 覆盖键归并到已有档位，同一档位只显示一行、倍率不分裂。
+
 ## 接口
 
 `/api/ai-app-run` 和 `/api/ai-app-run-image` 接收可选表单字段 `resolution`。

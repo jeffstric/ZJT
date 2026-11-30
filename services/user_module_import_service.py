@@ -381,6 +381,7 @@ def _precheck_archive_entries(entries) -> None:
     """7z/rar 解压前的条目级校验（路径安全、软链接、数量与体积上限）。
 
     entries: 可迭代的 (name, is_dir, size, is_link) 元组。
+    size 对目录条目可能为 None（部分 7z 文件的文件夹条目没有体积字段），按 0 处理。
     """
 
     total_bytes = 0
@@ -393,6 +394,7 @@ def _precheck_archive_entries(entries) -> None:
             continue
         if is_link:
             raise ValueError(f"压缩包不允许软链接条目: {name!r}")
+        size = int(size or 0)
         if size > USER_MODULE_IMPORT_MAX_FILE_BYTES:
             raise ValueError(f"压缩包内单文件超过大小限制: {name!r}")
         file_count += 1
@@ -455,6 +457,23 @@ def _extract_zip(data: bytes) -> Path:
     return temp_dir
 
 
+def _friendly_7z_archive_error(exc: Exception) -> ValueError:
+    """把 py7zr 的底层异常翻译成可操作的错误提示。"""
+
+    import py7zr
+
+    if isinstance(exc, py7zr.exceptions.PasswordRequired):
+        return ValueError("7z 压缩包使用了密码或加密文件头，无法导入；请去掉密码/加密后重新打包")
+    if isinstance(exc, py7zr.exceptions.UnsupportedCompressionMethodError):
+        return ValueError(
+            "7z 压缩包使用了服务器不支持的压缩算法"
+            f"（{exc}）；请用 7-Zip 默认的 LZMA2 压缩等级重新打包"
+        )
+    if isinstance(exc, py7zr.exceptions.DecompressionBombError):
+        return ValueError("7z 压缩包解压体积异常（疑似压缩炸弹），已拒绝导入")
+    return ValueError(f"7z 压缩包解压失败: {exc}")
+
+
 def _extract_7z(data: bytes) -> Path:
     try:
         import py7zr
@@ -467,15 +486,27 @@ def _extract_7z(data: bytes) -> Path:
 
     temp_dir = _new_temp_dir()
     try:
-        entries = [
-            (info.filename, info.is_directory, info.uncompressed, bool(info.is_symlink))
-            for info in archive.list()
-        ]
+        try:
+            # 目录条目的 uncompressed 在部分 7z 文件里是 None，且旧版 py7zr 无 is_symlink 字段
+            entries = [
+                (
+                    info.filename,
+                    bool(info.is_directory),
+                    info.uncompressed,
+                    bool(getattr(info, "is_symlink", False)),
+                )
+                for info in archive.list()
+            ]
+        except (py7zr.exceptions.ArchiveError, py7zr.exceptions.PasswordRequired) as exc:
+            raise _friendly_7z_archive_error(exc) from exc
         _precheck_archive_entries(entries)
         archive.extractall(path=temp_dir)
     except ValueError:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
+    except (py7zr.exceptions.ArchiveError, py7zr.exceptions.PasswordRequired) as exc:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise _friendly_7z_archive_error(exc) from exc
     except Exception as exc:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise ValueError(f"7z 压缩包解压失败: {exc}") from exc
@@ -517,6 +548,9 @@ def _extract_rar(data: bytes) -> Path:
         raise ValueError(
             "服务器未安装 RAR 解压组件（unrar 或 7z），请将压缩包转换为 zip/7z 后上传"
         )
+    except rarfile.PasswordRequired:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise ValueError("rar 压缩包使用了密码，无法导入；请去掉密码后重新打包")
     except rarfile.Error as exc:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise ValueError(f"rar 压缩包解压失败: {exc}") from exc
@@ -531,26 +565,36 @@ def _extract_rar(data: bytes) -> Path:
 
 
 def _locate_release_root(extract_dir: Path) -> Path:
-    """定位解压目录中的 Release 根：根级 manifest.json，或唯一的内层目录。"""
+    """定位解压目录中的 Release 根：根级 manifest.json，或沿唯一内层目录向下找。
 
-    if (extract_dir / "manifest.json").is_file():
-        return extract_dir
-    subdirs = [entry for entry in extract_dir.iterdir() if entry.is_dir()]
-    if len(subdirs) == 1 and (subdirs[0] / "manifest.json").is_file():
-        return subdirs[0]
+    兼容常见打包习惯：打包 Release 目录本身（单顶层目录）、从项目目录打包导致
+    多层前缀（modules/<模块>/releases/<版本>/）。只允许"每层都是唯一目录"的
+    链式下钻（上限 5 层），避免在含糊的目录结构里瞎猜。
+    """
+
+    current = Path(extract_dir)
+    for _ in range(8):
+        if (current / "manifest.json").is_file():
+            return current
+        subdirs = [entry for entry in current.iterdir() if entry.is_dir()]
+        if len(subdirs) != 1:
+            break
+        current = subdirs[0]
     found = sorted(entry.name for entry in extract_dir.iterdir())[:8]
     raise ValueError(
         "压缩包中找不到 manifest.json，无法确认这是接口模块的 Release"
         f"（解压后顶层内容: {'、'.join(found) or '空'}）；"
         "请打包 modules/<模块>/releases/<版本>/ 目录内的文件，"
-        "若打包了整个外层目录，请确保压缩包内只有这一个顶层目录"
+        "若打包了外层目录，请确保从该目录到 Release 之间没有分叉"
     )
 
 
 def _copy_release_to_module_root(source: Path, manifest: Dict[str, Any]) -> DiskReleaseItem:
     """把校验通过的 Release 复制到标准位置并返回填充好的扫描项（不登记）。"""
 
-    module_root = get_user_module_root()
+    # module_root 必须解析后使用：Windows 上 Temp/用户目录可能是 junction，
+    # 解析前后路径文本不同会导致 relative_to 误判越界
+    module_root = Path(get_user_module_root()).resolve(strict=False)
     module_id = str(manifest["module_id"])
     digest = str(manifest["code_digest"])
     release_name = f"{manifest['version']}-{digest.split(':', 1)[1][:16]}"
