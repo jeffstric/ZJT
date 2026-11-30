@@ -13,7 +13,12 @@
 
 ## 驱动文件
 
-- `task/visual_drivers/minimax_h3_xiangongyun_v1_driver.py` — 驱动本体（acquire/绑定/failover）
+- `task/visual_drivers/xiangongyun_comfy_base_driver.py` — 仙宫云驱动公共基类
+  `XiangongyunComfyBaseDriver`（acquire/绑定/failover/上传/轮询/转存机制；
+  2026-11-25 自本驱动抽取，i2v/kfref/数字人三个实现方共用，本驱动改为继承）
+- `task/visual_drivers/minimax_h3_xiangongyun_v1_driver.py` — 驱动本体（参考生特有
+  素材解析 + 图构建；同族实现方见
+  [xiangongyun_h3_workflows.md](../video/xiangongyun_h3_workflows.md)）
 - `task/visual_drivers/comfyui_instance_pool.py` — 通用实例池基类（选择/熔断/绑定/看门狗）
 - `task/visual_drivers/comfyui_instance_pool_registry.py` — provider 注册表（管理页/API 按 provider 泛化）
 - `task/visual_drivers/xiangongyun_instance_manager.py` — 仙宫云平台 hook（一键开通
@@ -27,7 +32,9 @@
   `tests/base/test_comfyui_instance_pool_registry.py` / `tests/api/test_admin_comfyui_instance_pool.py` /
   `tests/base/test_minimax_h3_xiangongyun_v1_driver.py` / `tests/base/test_xiangongyun_instance_manager.py` /
   `tests/api/test_admin_xgy_provision.py` / `tests/task/test_visual_task_uncertain_submission.py` /
-  `web/tests/admin_self_hosted_instance_pool.test.js`
+  `tests/base/test_comfyui_instance_pool_db_lock.py`（真实测试库执行池锁；其余池测试把锁
+  替换为 `nullcontext`）/ `web/tests/admin_self_hosted_instance_pool.test.js`
+  排查入口见 [self_hosted_comfyui_instance_pool.md](self_hosted_comfyui_instance_pool.md) 的「故障排查」。
 
 ## 异步/同步形态（重要）
 
