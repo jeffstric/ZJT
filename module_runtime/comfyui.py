@@ -225,6 +225,32 @@ def outputs_from_history(history: Mapping[str, Any], mapping: Mapping[str, Any])
     return result
 
 
+def prompt_error_details(response: httpx.Response) -> tuple[str, Dict[str, Any]]:
+    """从 /prompt 错误响应提取可读摘要与 node_errors（ComfyUI 400 时返回）。"""
+    try:
+        payload = response.json()
+    except ValueError:
+        text = (response.text or "").strip()
+        return (text[:1000] or f"HTTP {response.status_code}"), {}
+    details: Dict[str, Any] = {}
+    parts: List[str] = []
+    error = payload.get("error") if isinstance(payload, Mapping) else None
+    if isinstance(error, Mapping):
+        message = error.get("message") or error.get("type")
+        if message:
+            parts.append(str(message))
+    elif error:
+        parts.append(str(error))
+    node_errors = payload.get("node_errors") if isinstance(payload, Mapping) else None
+    if node_errors:
+        details["node_errors"] = node_errors
+        parts.append(f"node_errors={node_errors}")
+    if not parts:
+        text = (response.text or "").strip()
+        parts.append(text[:1000] or f"HTTP {response.status_code}")
+    return "; ".join(parts)[:2000], details
+
+
 def history_failed(history: Mapping[str, Any]) -> Optional[str]:
     payload = history
     if "status" not in payload and len(payload) == 1:
@@ -291,6 +317,15 @@ class LocalComfyUIClient:
                 response = await client.post(f"{self.base_url}/prompt", json=body)
                 response.raise_for_status()
                 payload = response.json()
+            except httpx.HTTPStatusError as exc:
+                # ComfyUI 校验失败（4xx）时响应体带 error/node_errors，必须带进
+                # 错误信息，否则上游只看到 "400 Bad Request" 无法定位是哪个节点
+                summary, details = prompt_error_details(exc.response)
+                raise ComfyUIError(
+                    f"提交 ComfyUI 工作流失败: HTTP {exc.response.status_code}: {summary}",
+                    retryable=True,
+                    details=details,
+                ) from exc
             except httpx.HTTPError as exc:
                 raise ComfyUIError(f"提交 ComfyUI 工作流失败: {exc}", retryable=True) from exc
             except ValueError as exc:
