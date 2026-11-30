@@ -144,6 +144,14 @@ export function buildScenePlan(scene) {
         videoHasAudio: scene?.videoHasAudio,
     });
 
+    // 非 TTS 模式（视频原声/静音）没有配音音频驱动字幕，改用视频进度驱动；
+    // 台词文本不依赖 audioUrl（兼容只写台词、未生成配音的场景）
+    const subtitleText = [...(scene?.dialogues || [])]
+        .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0))
+        .map(d => (d?.text || '').trim())
+        .filter(Boolean)
+        .join('\n');
+
     return {
         sceneId: scene?.id ?? null,
         title: scene?.title || '',
@@ -154,6 +162,7 @@ export function buildScenePlan(scene) {
         audioEmbedded,
         audioMode,
         fallbackHold,
+        subtitleText,
     };
 }
 
@@ -634,10 +643,30 @@ function isVisualActive(gen, session) {
 /**
  * 并行播视频：不阻塞切镜。session 失效（切镜）或 gen 失效时退出。
  * 视频先于本镜结束则定格末帧，直到本镜 session 结束。
+ * 非 TTS 模式（视频原声/静音）没有配音队列驱动字幕，这里按视频进度同步字幕。
  */
 async function runVideoVisual(videoEl, gen, session, options = {}) {
     if (!videoEl) return;
     const audible = options.audible === true;
+    // 与 TTS 模式同一套分页器（版式/逐句/整段设置一致），时长基准优先视频实际时长
+    const subtitlePager = (options.subtitleText || '').trim()
+        ? createSubtitlePager(options.subtitleText, resolveSubtitleMaxChars(), {
+            mode: state.subtitleMode === 'block' ? 'block' : 'smart',
+        })
+        : null;
+    let lastSubtitleText = null;
+    const syncSubtitle = () => {
+        if (!subtitlePager) return;
+        const videoDuration = Number.isFinite(videoEl.duration) && videoEl.duration > 0
+            ? videoEl.duration
+            : options.sceneSpan;
+        subtitlePager.setDuration(videoDuration);
+        const next = subtitlePager.textAt(videoEl.currentTime || 0);
+        if (next !== lastSubtitleText) {
+            lastSubtitleText = next;
+            setSubtitle(next);
+        }
+    };
     try {
         videoEl.loop = false;
         videoEl.currentTime = 0;
@@ -651,6 +680,7 @@ async function runVideoVisual(videoEl, gen, session, options = {}) {
                 }
             }
         }
+        syncSubtitle();
         while (isVisualActive(gen, session) && !videoEl.ended) {
             await checkpoint(gen);
             if (!isVisualActive(gen, session)) return;
@@ -666,9 +696,12 @@ async function runVideoVisual(videoEl, gen, session, options = {}) {
                     // ignore
                 }
             }
+            syncSubtitle();
             await sleep(TICK_MS);
         }
         if (videoEl.ended && isVisualActive(gen, session)) {
+            // 定格末帧期间不残留末页字幕
+            setSubtitle('');
             freezeVideoAtEnd(videoEl);
             while (isVisualActive(gen, session)) {
                 await checkpoint(gen);
@@ -885,6 +918,9 @@ async function playOneScene(scene, index, gen) {
     if (plan.visualType === 'video' && videoEl) {
         runVideoVisual(videoEl, gen, session, {
             audible: plan.audioMode === SCENE_AUDIO_MODE.VIDEO,
+            // TTS 模式字幕由 runAudioQueue 按音频进度驱动，无需视频侧重复驱动
+            subtitleText: plan.audioMode === SCENE_AUDIO_MODE.TTS ? '' : plan.subtitleText,
+            sceneSpan,
         }).catch(() => {});
     }
     const audioTask = (plan.audioMode === SCENE_AUDIO_MODE.TTS

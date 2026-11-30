@@ -125,6 +125,19 @@ Agent 模式中的视频生成能力由 `enterprise/` 模块提供。企业版�
 
 当用户的普通视频描述已经足够明确时，PM Agent 应直接调用视频专家提交生成任务；只有缺少主体、动作、场景或必要素材时，才使用 `ask_user` 补充关键生成信息。
 
+#### 「继续」按钮 = 自动触发轮次
+
+「继续」按钮的点击**不是用户指令**。前端 `web/js/marketing_agent.js::sendContinue` 发送的消息为 `window.t('continue') + AUTO_CONTINUE_DIRECTIVE`，后端常量 `config/constant.py::AUTO_CONTINUE_DIRECTIVE`（`（本轮由“继续”按钮自动触发，不是用户指令：…先用 ask_user 让用户确认下一步）`）与前端括号文字**必须逐字一致**（由 `tests/script_writer_core/test_pm_auto_continue_guard.py` 校验），PM 以该指令出现在 `task.user_message` 中识别本轮为自动触发。
+
+设计原则：自动触发轮次中，用户在本轮通过 `ask_user` 给出明确回答之前，PM 不执行 `call_agent`，也不执行任何计费生成工具（`GENERATION_TOOLS_BILLABLE`）。实现要点：
+
+- `pm_agent.execute()` 开头调用 `_init_auto_turn_state(task)` 重置本轮两个标记（PM 实例按会话复用）；`ask_user` 结果带非空 `user_input` 时置 `_explicit_user_answer_in_turn=True` 解除限制，超时（`user_input` 为空）不解除。
+- 拦截点在 `pm_agent._execute_tool`（`_handle_agent_call` 的唯一调用点，所有委托必经）：`_block_auto_triggered_generation` 对 `call_agent` 与计费生成工具直接返回工具错误，引导 PM 先 `ask_user`。该拦截是策略行为，不计入 `consecutive_failures / total_failures`，不会误触"连续失败停止"。
+- PM 即使无视消息里的说明直接委托也会被拦截（兜底）；用户手打的"继续"不含指令后缀，不受影响；英文界面按钮文案为 Continue，拦截认的是括号内文字，不受 locale 影响。
+- 入库后该轮 `agent_tasks.user_message` 为"继续（本轮由…）"，用户气泡会显示这段文字，产品已确认接受。
+
+（2026-11-25，事故会话 `ffefba7a`：按钮发送裸文本"继续"被 PM 当作用户同意，自动委托视频专家提交了 23 算力任务——根因即按钮消息与用户指令不可区分。）
+
 ### 会话管理
 
 #### 创建会话
@@ -307,12 +320,14 @@ Agent 提交图片/视频生成任务后，前端通过 `setInterval` 轮询 `GE
 - 直接发起模式（`checkDirectGenerationStatus`）的轮询在每次 `await` 获取状态返回后，会再次校验 `currentSessionId` 是否仍等于任务实例的 `task.sessionId`：任务进行中切换会话时，旧轮询回调立即停止并清理，不再向当前（已切换的）`messages` 或全局 `imageResults/videoResults` 写入，杜绝"视频生成失败/图片生成失败"提示串到其他对话
 - 直接发起模式的轮询错误兜底与 Agent 路径对齐：连续 `MAX_CONSECUTIVE_TASK_ERRORS`（3）次错误后**不判死**——占位气泡转中性「生成中...」（`generating_placeholder`），高频 interval 降频为 `TASK_ERROR_BACKOFF_INTERVAL`（30s）继续探测；任一次轮询成功后照常走结果/失败分支。修复前此处是显示「请求超时，请稍后重试」并彻底停掉轮询，页面不刷新就永远拿不到结果（2026-10-28 事故，会话 3941fc69：视频服务端已生成完成，前端轮询已死，结果未回传对话）
 - `handleImageTaskSubmitted` / `handleVideoTaskSubmitted` 支持显式 `explicitSessionId` 入参；由 SSE 流派发任务时传入该流的 `streamSessionId`，使轮询与结果持久化归属发起会话，而非事件被处理时的"当前会话"
+- 生成任务终态处理幂等（`terminalGenerationKeys`，2026-11-26 会话 ae0435d2 事故修复）：已处理过终态（成功/失败）的任务 pollKey 记入该集合，`pollAgentVideoStatus` / `pollAgentImageStatus` / `checkDirectGenerationStatus` 的终态分支先查重再写入（并发轮询实例只放行首个），`handleVideoTaskSubmitted` / `handleImageTaskSubmitted` 与 `recoverPendingTasks` 拒绝重启已终结任务的轮询。修复前失败任务的去重键在终态时被删除，切换会话/刷新触发的恢复扫描（历史「工作总结」消息含 `project_ids`）会把已失败任务重新拉起轮询，get-status 秒回 FAILED 后 fallback append 又写一条「视频生成失败」，刷新几次冒几条。该集合仅存活于页面内存、随 `clearAllTaskIntervals`（切换会话）重置，跨刷新的重复追加由服务端判重兜底（见「任务恢复机制」第 2 条）
+- 图生视频提交前图片存在性校验（`POST /api/ai-app-run-image`，同事故修复）：LLM/前端可能传入幻觉路径（如 `/upload/asset_library/xxx.png`），缺失文件会拖到驱动层上传图床时才失败——任务白建、算力白扣，用户只看到「服务异常」。端点在扣费/建任务前用 `utils/image_upload_utils.find_missing_local_image_urls` 校验 `image_urls` + `reference_image_urls`：映射到本站 `upload/`、`files/` 目录的 URL（含 `/api/proxy-image?url=` 代理形态与 server.host 同域绝对 URL）必须真实存在于本地，缺失即 400 返回「图片不存在或已被删除」；外链 CDN URL 不预检（驱动层自会下载上报）
 
 #### 生成结果卡：参数元数据与重新编辑/重新生成（2026-10-30）
 
 针对「生成后忘记参数选择、重新生成需重贴提示词/重传参考图」的痛点，每张生成结果卡（Agent 轮询与直连轮询共用 `buildGeneratedMediaRowsHtml`）新增两层能力：
 
-1. **参数元数据条**（`.gen-meta-bar`，样式对齐即梦结果卡）：`模型名 | 时长s | 比例 | 分辨率 | 详细信息ⓘ`。数据来自 `GET /api/get-status` 新增的 `task.meta`（后端 `server.py::_build_task_meta_payload`，从 ai_tools 记录提取 `task_type`/`model_name`/`ratio`/`duration`/`image_size`/`resolution`(extra_config)/`image_mode`/`enable_face_mask`/`prompt`/`reference_images`(多参考 JSON)/`frame_images`(image_path 逗号分隔，即图片编辑参考图与图生视频首尾帧)/`reference_video`/`reference_audio`；任何字段异常仅告警不抛，不影响状态轮询主流程）。同时元数据写入卡片 `data-gen-type/model/ratio/duration/resolution` 属性随结果 HTML 持久化到会话历史，刷新/重进会话后元数据条仍可展示（属性已加入 `web/js/security.js` DOMPurify 白名单）。旧消息无 data-gen-* 属性时自然降级为不显示元数据条。
+1. **参数元数据条**（`.gen-meta-bar`，样式对齐即梦结果卡）：`模型名 | 时长s | 比例 | 分辨率 | 详细信息ⓘ`。数据来自 `GET /api/get-status` 新增的 `task.meta`（后端 `server.py::_build_task_meta_payload`，从 ai_tools 记录提取 `task_type`/`model_name`/`ratio`/`duration`/`image_size`/`resolution`(extra_config)/`image_mode`/`enable_face_mask`/`output_format`(extra_config)/`quality`(extra_config)/`prompt`/`reference_images`(多参考 JSON)/`frame_images`(image_path 逗号分隔，即图片编辑参考图与图生视频首尾帧)/`reference_video`/`reference_audio`；任何字段异常仅告警不抛，不影响状态轮询主流程）。同时元数据写入卡片 `data-gen-type/model/ratio/duration/resolution` 属性随结果 HTML 持久化到会话历史，刷新/重进会话后元数据条仍可展示（属性已加入 `web/js/security.js` DOMPurify 白名单）。旧消息无 data-gen-* 属性时自然降级为不显示元数据条。
 2. **详细信息面板**：点击「详细信息」按 `data-tool-id` 懒加载 `get-status` 拉全量参数（含完整提示词），以 DOM `textContent` 渲染（提示词是不可信文本，不拼 HTML），再次点击收起。
 3. **重新编辑**（`data-regen-edit` + 事件委托 `handleGeneratedResultEdit`）：点击时按 `data-tool-id` 拉取元数据，并**先把底部创作类型从智能体切到图片模式或视频模式**（`selectType`），再把该次生成的参数写进对应模式的输入栏。提示词回填输入框；模型按 `task_type` 经 `TaskConfig.getTaskById` 反查，在当前模式的模型池里按 key / short_key / 显示名匹配（Seedream 5.0 与 5.0 Pro 不会互相串）。比例、时长、分辨率在切到目标模型并刷新可选项之后再写入，因此 9:16、2K、3K 会落在该模型自己的档位上，而不是沿用智能体模式里另一套模型的选项。图片分辨率回填要经过界面文案映射：落库 `2K`/`4K` 对应「高清 2K」「超清 4K」，`3K`（Seedream 5.0 / 5.0 Pro）保持 `3K`。视频同时恢复 `image_mode`（多参考 / 首尾帧）和人脸遮盖开关。参考图/视频/音频以服务端 URL 直接加入媒体条（不重新上传）；图片编辑的 URL 再发送时走 `/api/image-edit` 的 `ref_image_urls`，图生视频的 URL 再发送时走 `image_urls`。回填期间 `restoringGenerationParams` 挡住模式、参考图和模型监听，避免它们把刚恢复的模型改回偏好默认值。成功后绿色 notice-toast 提示（`noticeMessage` / `.notice-toast`，区别于红色 error-toast）。用户接着点发送时，请求使用这套已恢复的模型、比例、分辨率和参考图。
 4. **重新生成**（`data-regen-submit` + `handleGeneratedResultRegenerate`）：不经 LLM 编排，按原参数直接重提任务——图片按有无参考图走 `/api/image-edit`（`ref_image_urls`，需 task 类别含 image_edit）或 `/api/text-to-image`，`image_size` 经同一档位映射提交（`2K`/`3K`/`4K` 与重新编辑一致）；视频按 `image_mode` 走 `/api/ai-app-run-image`（首尾帧→`image_urls`、多参考→`reference_image_urls`，附 `audio_urls`/`video_urls`/`enable_face_mask`）或 `/api/ai-app-run`，`task_id` 直接复用 ai_tools.type，比例、时长、分辨率沿用 meta，count 固定 1。提交后复用直连链路：占位气泡 → `__PENDING_TASK__` 标记入库 → `startImage/VideoStatusCheck` 轮询 → `persistDirectGenerationResult` 替换为含元数据条与操作按钮的结果卡。
@@ -330,7 +345,7 @@ Agent 提交图片/视频生成任务后，前端通过 `setInterval` 轮询 `GE
 页面刷新或切换会话时，系统通过以下机制恢复未完成的任务：
 
 1. **`__PENDING_TASK__` 标记**：后端在 `chat_messages` 表中保存 `__PENDING_TASK__:{type}:{project_ids}` 标记（`message_type='pending_task'`）。写入方有两处——pm_agent 后端落库，以及前端直连模式经 `POST /session/{id}/message` 追加（该接口对 `__PENDING_TASK__` 开头内容统一存为 `pending_task`，与 pm_agent 路径一致；修复前存为 `normal`，导致 `replace_pending_task` 永远匹配 0 行只能 append 兜底）。这是内部恢复用行，前端解析后标为 `_isPendingTask`，模板不渲染；切回会话时不会把 `__PENDING_TASK__` 交给 Markdown（否则两侧 `__` 会被收成加粗的 `PENDING_TASK`）
-2. **`recoverPendingTasks()`**：加载历史后先恢复 pending 轮询，再跑工作总结文本兜底，避免同一 `project_ids` 再插一条「生成中」。完成时优先替换 pending 消息（通过 `PUT /session/{id}/message/{message_id}`），替换失败则 fallback 追加新消息。追加前有服务端判重兜底：`POST /session/{id}/replace-pending-task` 未找到 pending 行时，由 `ChatMessagesModel.has_generated_result` 检查会话历史中是否已含该批 project 的结果卡片（匹配 `data-publish-tool-id="{pid}"` 属性或 `{pid}_` 文件名片段），命中则返回 `duplicate: true`，前端视为已处理、跳过追加，防止跨页签双写或恢复流程重复触发时重复写入"视频已生成"消息
+2. **`recoverPendingTasks()`**：加载历史后先恢复 pending 轮询，再跑工作总结文本兜底，避免同一 `project_ids` 再插一条「生成中」。完成时优先替换 pending 消息（通过 `PUT /session/{id}/message/{message_id}`），替换失败则 fallback 追加新消息。追加前有服务端判重兜底：`POST /session/{id}/replace-pending-task` 未找到 pending 行时做两层判重——① `ChatMessagesModel.has_generated_result` 检查会话历史中是否已含该批 project 的结果卡片（匹配 `data-publish-tool-id="{pid}"` 属性或 `{pid}_` 文件名片段）；② `ChatMessagesModel.has_replaced_pending_task` 凭 pending 行幂等键（`pending:{session}:{event_type}:{sorted ids}`，pm_agent 建键）识别"pending 行已被替换为终态内容"——失败文案（"视频生成失败"）不含结果卡片 HTML，①识别不了，必须靠②兜住，否则恢复轮询会对已失败任务重复追加失败消息。任一命中返回 `duplicate: true`，前端视为已处理、跳过追加，防止跨页签双写或恢复流程重复触发时重复写入终态消息
 3. **`sessionActiveTaskId` 注册表**：记录每个 session 的活跃 Agent task_id，切换回来时检查任务状态并重连 SSE
 4. **`directGenerationTasks` / Agent 轮询注册表**：直接生成任务在内存中按任务实例跟踪 project_ids；Agent 图片/视频轮询按 `sessionId:type:project_ids` 去重，支持会话内恢复和并发任务隔离
 5. **并发安全**：`clean-pending-tasks` 支持按 `task_type` + `project_ids` 精确清理，并发任务互不影响。轮询和 `recoverPendingTasks(sessionId)` 的 fallback 追加也必须显式传入原始 sessionId，避免用户切换会话后把上一会话的图片/视频结果写入当前会话。
@@ -385,6 +400,12 @@ Agent 模式下，如果用户没有在本轮偏好、历史对话或明确指�
 前端选择 `auto` 时会显式把 `resolution: "auto"` 同步到后端，用于覆盖旧的固定分辨率偏好；直接图片生成/编辑请求会在提交前将 `auto` 解析为当前模型支持的最低输出分辨率，避免落入接口层的通用 1K 默认值。
 
 分辨率选项表示生成或编辑结果的目标输出清晰度，不用于校验用户上传原图的像素尺寸。例如 Seedream 5.0 支持 2K/3K 时，用户上传 1K 或普通尺寸照片仍可发起图片编辑；系统应将 2K/3K 作为 `image_size` 输出参数传递，而不是要求用户重新上传 2K/3K 原图。
+
+### 输出格式选择（GPT Image 2.6）
+
+图片模式下，若当前模型的 task-configs `params_schema` 配置了 `output_format`（`type === 'select'`，目前仅 GPT Image 2.6 系列），Agent 模式「自定义」设置面板和直连模式底部比例面板的图片分辨率附近会显示「输出格式」选项（`png`/`jpeg`/`webp`/`gif`/`svg`，选项与默认值以后端下发为准）。选中值由 `imageOutputFormat` ref 保存，切换模型时经 watcher 自动重置为该模型 schema 的 `default`（无 schema 的模型清空、不显示选择器）。
+
+直连文生图请求（`/api/text-to-image`）在选中值非空时以 `extra_config={"output_format":"..."}` 随表单提交，由通用站点驱动透传上游；图片编辑（`/api/image-edit`）分支不支持 gif/svg，**不携带** `extra_config`。结果卡「重新生成」按 meta 回放：原任务 `meta.output_format` 有值时随重提请求携带（编辑任务同样不传）。`get-status` meta（`server.py::_build_task_meta_payload`）从 `ai_tools.extra_config` 解析 `output_format`/`quality` 字段返回。
 
 ### 视频时长和生成方式
 
@@ -773,11 +794,13 @@ Agent 模式的消息通过 PM Agent（`pm_agent.py`）处理：
 
 ### 任务失败通知大模型（2026-11-12）
 
-营销会话的视频生成任务到达 FAILED 终态（企业版换供应商重试耗尽、无可用候选）后，失败原因会回传给发起会话的大模型，由 PM 主动向用户解释并按 SOP 引导（音频版权失败 → 询问是否去音轨重试）。此前终态失败只有前端轮询 `reason` 展示，大模型完全不知道任务失败（用户追问"为什么失败"时模型无上下文）。
+营销会话的图片/视频生成任务到达 FAILED 终态（企业版换供应商重试耗尽、无可用候选）后，失败原因会回传给发起会话的大模型，由 PM 主动向用户解释并按 SOP 引导（音频版权失败 → 询问是否去音轨重试）。此前终态失败只有前端轮询 `reason` 展示，大模型完全不知道任务失败（用户追问"为什么失败"时模型无上下文）。
+
+**通知文案按任务类型分流（2026-11-25）**：`notify_agent_task_failure` 通过 `_resolve_media_kind` 将 `ai_tools.id` → `ai_tools.type` → `UnifiedTaskConfig.category` → `config/constant.py::TASK_FAILURE_NOTIFY_MEDIA_KIND_BY_CATEGORY` 解析为媒体类型，图片任务出"图片生成任务"称呼与图片向建议选项（更换参考图片/修改描述重试），视频任务出"视频生成任务"与视频向选项（更换素材/去音轨重试）；数字人、音频等未登记分类与任何解析异常均回落中性文案"生成任务"，不影响通知触发。此前文案把任务名硬编码为"视频生成任务"，生图任务失败时 PM 被误导去追问视频处理（事故会话 `ffefba7a`）。
 
 - **钩子**：`task/visual_task.py::register_agent_failure_notifier`（仿 `register_enterprise_failure_handler` 注册模式）。`_handle_task_failure` 在社区版 FAILED 落库 CAS 获胜后以 daemon 线程调用通知器；企业版重试接管的任务（进 WAITING_BEFORE_FINISH）提前 return 不会触发——只有真正终态失败才通知。社区版不注册，零影响。
 - **通知器**：`enterprise/services/agent_failure_notifier.py::notify_agent_task_failure`。project_id → session_id 反查走 chat_messages pending 行的幂等键 `pending:{session_id}:{event_type}:{ids}`（前端 `replace_pending_task` 原位替换 content 后幂等键仍保留），兜底查未替换行的 `__PENDING_TASK__` content；仅 `session_type=2`（营销会话）注入；防重复标记 `task-failed-notify:{project_id}` 随消息文本落库。
-- **触发一轮**：通知器内部 HTTP 自调用 `POST /api/session/{session_id}/task`（复用完整建任务链路：消息落库、SSE、PM daemon 线程执行），auth_token 取 `chat_sessions.auth_token` 走 Authorization 头（X3 红线：不拼 URL）。大模型读到 `[系统通知] 视频生成任务（ID: xxx）生成失败：{reason}` 后按 `sop-video-clone` 引导用户。
+- **触发一轮**：通知器内部 HTTP 自调用 `POST /api/session/{session_id}/task`（复用完整建任务链路：消息落库、SSE、PM daemon 线程执行），auth_token 取 `chat_sessions.auth_token` 走 Authorization 头（X3 红线：不拼 URL）。大模型读到 `[系统通知] {任务称呼}（ID: xxx）生成失败：{reason}`（任务称呼按类型分流，见上）后按 SOP 引导用户。
 - **去音轨重试**：`enterprise/tools/video_tools.py::strip_reference_audio`（LLM 可见工具）。ffmpeg `-c:v copy -an` 流复制去音轨（不重编码），本系统 `/upload/` URL 直接本地映射、远程 URL 下载临时文件（try/finally 清理）；本地环境直出 `/upload/marketing/video/strip_audio/` URL，生产上传 CDN（30 天签名，失败降级本地 URL）。大模型用新 URL 作为 `video_urls` 重新提交克隆。超时常量 `config/constant.py::STRIP_AUDIO_*`。
 - 测试：`tests/task/test_agent_failure_notifier.py`（钩子注册/异常吞掉/反查双通道/营销过滤/幂等跳过/Authorization 头断言）。
 

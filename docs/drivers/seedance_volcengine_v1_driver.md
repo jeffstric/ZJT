@@ -13,10 +13,13 @@
 | 23 | doubao-seedance-2-0-260128 | `Seedance20VolcengineV1Driver` | first_last_frame, multi_reference | 支持 |
 | 31 | doubao-seedance-2-0-mini-260615 | `Seedance20MiniVolcengineV1Driver` | first_last_frame, multi_reference | 支持 |
 | 36 | doubao-seedance-2-5-260628 | `Seedance25VolcengineV1Driver` | first_last_frame, multi_reference | 支持（含纯音频） |
+| 58 | doubao-seedance-2-5-flash-261115 | `Seedance25FlashVolcengineV1Driver` | first_last_frame, multi_reference | 支持（含纯音频） |
 
 > **Seedance 2.0 Mini**：价格为 Seedance 2.0 的一半，功能与 Seedance 2.0 一致。
 >
-> **Seedance 2.5**：接口协议与 2.0 系列完全一致（content 数组结构、role 取值、状态轮询），仅 `model` 名不同。额外支持：纯音频输入（无图无视频）、最多 30 张参考图 / 10 个参考视频 / 10 段参考音频、视频时长 [4,30]s。支持分辨率 480P / 720P / 1080P（不支持 4K），1080P 算力为 720P 的 1.78 倍。火山国内版实现方 `seedance_2_5_volcengine_v1` 的数字 ID 为 **68**，huimengi 网关实现方 `seedance_2_5_huimengi_v1` 为 **69**，均不可复用 MiniMax H3 参考生视频的 67。
+> **Seedance 2.5**：接口协议与 2.0 系列完全一致（content 数组结构、role 取值、状态轮询），仅 `model` 名不同。额外支持：纯音频输入（无图无视频）、最多 30 张参考图 / 10 个参考视频 / 10 段参考音频、视频时长 [4,30]s 或 -1。**注意**：官方文档中的「2~30s」是**参考视频/音频素材**的时长限制，不是输出时长放开 2~4s——2026-11 曾据此误上线 2/3s 输出档，实测被 API 拒绝、任务直接失败，已收回。支持分辨率 480P / 720P / 1080P（不支持 4K），1080P 算力为 720P 的 1.78 倍。火山国内版实现方 `seedance_2_5_volcengine_v1` 的数字 ID 为 **68**，huimengi 网关实现方 `seedance_2_5_huimengi_v1` 为 **69**，均不可复用 MiniMax H3 参考生视频的 67。
+>
+> **Seedance 2.5 Flash**（2026-11-12 发布，Task 58）：接口与 2.5 完全兼容，仅 model 名不同（`doubao-seedance-2-5-flash-261115`）。生成速度约 2 倍；官方价 46 元/百万 tokens（文生/图生，不含视频输入），720P ≈ 0.99 元/秒（较 2.5 便宜约 34%）。**仅 480P / 720P（不支持 1080P）**，480P 由 `SEEDANCE_480P_PRICE_MULTIPLIER` 倍率折算；单次最多 10 个参考；时长 4–30s（官方输出下限 4s，2/3s 档实测被 API 拒绝已收回）。代码侧算力兜底按 `ceil(秒 × 0.99 ÷ 0.04)`（720P 基价，贴本口径）：4s=99、5s=124、10s=248、30s=743，上线实测后可在后台热调。实现方 `seedance_2_5_flash_volcengine_v1` 数字 ID 为 **126**（112 已被 GPT Image 2.6 Sunburst 占用）；另挂载 TopenRouter 网关实现方 `seedance_2_5_flash_topenrouter_v1`（数字 ID **127**，2026-11-25 接入，配置 `topenrouter.*` 组，见 docs/backend/topenrouter_seedance_integration.md 3.6）。
 
 ## 720p 默认算力配置
 
@@ -44,6 +47,7 @@ Seedance 2.0 系列默认算力按 720p、输入包含视频且输入视频 15 �
 
 | 输出时长 | seedance-2.5 | | 输出时长 | seedance-2.5 |
 |---------:|-------------:|---|---------:|-------------:|
+| 4 秒 | 413 | | 17 秒 | 944 |
 | 5 秒 | 454 | | 18 秒 | 985 |
 | 6 秒 | 495 | | 19 秒 | 1026 |
 | 7 秒 | 536 | | 20 秒 | 1066 |
@@ -56,11 +60,11 @@ Seedance 2.0 系列默认算力按 720p、输入包含视频且输入视频 15 �
 | 14 秒 | 822 | | 27 秒 | 1352 |
 | 15 秒 | 862 | | 28 秒 | 1393 |
 | 16 秒 | 903 | | 29 秒 | 1434 |
-| 17 秒 | 944 | | 30 秒 | 1475 |
+|  |  | | 30 秒 | 1475 |
 
 > 2.5 支持 480P / 720P / 1080P。480P 通过 `SEEDANCE_480P_PRICE_MULTIPLIER` 换算（与 2.0 共用）；1080P 通过 `SEEDANCE_2_5_1080P_PRICE_MULTIPLIER = 1.78` 换算。
 >
-> **视频编辑（2.5 + 参考视频）计费时长**：输出时长由参考视频决定（API 下发 `duration=-1`），计费「输出秒」取**参考视频总时长**（多视频求和 → 向上取整 → clamp 5–30，零头按 1 秒计），而非用户输入时长；探测失败回退用户输入。统一入口 `utils/computing_power.py::resolve_video_edit_billing_duration`，见下文「计费口径」说明。
+> **视频编辑（2.5 + 参考视频）计费时长**：输出时长由参考视频决定（API 下发 `duration=-1`），计费「输出秒」取**参考视频总时长**（多视频求和 → 向上取整 → clamp 到 supported_durations 区间 4–30，零头按 1 秒计），而非用户输入时长；探测失败回退用户输入。统一入口 `utils/computing_power.py::resolve_video_edit_billing_duration`，见下文「计费口径」说明。
 
 ## 特性
 
@@ -193,9 +197,38 @@ Seedance API 使用 content 数组传递输入：
 
 > `ratio` 只在文生视频、多参考（multi_reference）模式下下发。首帧/首尾帧模式（含未知模式降级为首尾帧）输出比例跟随首帧图片，火山会拒绝显式 `ratio`（400 `InvalidParameter.TaskTypeConstraint`），驱动构建 payload 时自动省略该字段。
 >
-> **Seedance 2.5 参考视频（视频克隆/编辑）**：火山会按提示词把任务判成 video editing，此时 `ratio` 必须为 `adaptive`、`duration` 必须为 `-1`，输出画幅和时长跟随参考视频（参考视频须 4–30 秒）。驱动命中视频编辑判定时显式下发 `omni_reference_task_type: "edit"`（常量 `config/constant.py::OMNI_REFERENCE_TASK_TYPE_EDIT`）并自动改写 `ratio`/`duration`，接口提交时即提前校验参数限制，消除 auto 自动判定错型导致的异步报错（`InvalidParameter.TaskTypeConstraint` / `TaskTypeMismatch`）；普通文生/图生仍下发用户选择的比例和时长，且不下发 `omni_reference_task_type`。edit 判定以「实际进入 content 的参考视频**恰好 1 个**」为准（火山 edit 要求 exactly one）：多视频走 auto 判定、下发用户时长（此时 `ai_tool.duration` 已是计价层吸附的视频总时长）；参考视频规范化/上传 CDN 失败直接 fail-fast 返回 USER 错误（"参考视频处理失败，请重新上传视频"），不再 warning 跳过——跳过会产生「标 edit 却无视频」的必死请求（火山 400），个别网关放行时更糟（按编辑计费、实际按图生视频出片，事故任务 78）。
+> **Seedance 2.5 / 2.5 Flash 参考视频（视频克隆/编辑）**：火山会按提示词把任务判成 video editing，此时 `ratio` 必须为 `adaptive`、`duration` 必须为 `-1`，输出画幅和时长跟随参考视频（参考视频须 4–30 秒）。驱动命中视频编辑判定时显式下发 `omni_reference_task_type: "edit"`（常量 `config/constant.py::OMNI_REFERENCE_TASK_TYPE_EDIT`）并自动改写 `ratio`/`duration`，接口提交时即提前校验参数限制，消除 auto 自动判定错型导致的异步报错（`InvalidParameter.TaskTypeConstraint` / `TaskTypeMismatch`）；普通文生/图生仍下发用户选择的比例和时长，且不下发 `omni_reference_task_type`。edit 判定以「实际进入 content 的参考视频**恰好 1 个**」为准（火山 edit 要求 exactly one）：多视频走 auto 判定、下发用户时长（此时 `ai_tool.duration` 已是计价层吸附的视频总时长）；参考视频规范化/上传 CDN 失败直接 fail-fast 返回 USER 错误（"参考视频处理失败，请重新上传视频"），不再 warning 跳过——跳过会产生「标 edit 却无视频」的必死请求（火山 400），个别网关放行时更糟（按编辑计费、实际按图生视频出片，事故任务 78）。命中任务集合 `VIDEO_EDIT_BILLING_TASK_TYPES` 含 2.5 与 2.5 Flash（Flash 接口文档 2.1 节：视频编辑 duration 仅 -1、ratio 仅 adaptive，约束与 2.5 一致）。
 >
-> **计费口径（视频编辑）**：视频编辑任务的输出时长由参考视频决定，算力按**参考视频总时长**计，不再按用户输入时长。判定与解析的唯一入口为 `utils/computing_power.py::resolve_video_edit_billing_duration`（内部先调共享谓词 `is_video_edit_billing_task`，命中任务集合见 `config/constant.py::VIDEO_EDIT_BILLING_TASK_TYPES`，驱动层下发 edit 与计价层共用，禁止调用方自写条件）：ffprobe 探测参考视频总时长 → 向上取整到整数秒（不足 1 秒的零头按 1 秒计，含 1µs 浮点容差防整数秒误加）→ clamp 到任务 `supported_durations` 区间（2.5 为 5–30）；探测失败回退用户输入时长。扣费（`/api/ai-app-run-image`，探测经 `asyncio.to_thread` 包装）、`ai_tools.duration` 落库、企业工具估算（`enterprise/tools/video_tools.py`）、Agent 算力确认估算（`power_confirm.py`）均调用同一函数；`extra_config` 落库 `user_duration_seconds` 与 `billing_duration_source`（`reference_video`/`user_input`）供审计。WebM/MKV 缺容器 duration 元数据时（浏览器 MediaRecorder 录制产物）自动转码 MP4 后重探，避免计费静默回退用户输入时长（曾致 10s 视频只扣 5s 档算力）。退费不受影响：第一优先级按扣费流水原额退还（免疫供应商切换/价格热更新），兜底重算用 `ai_tools.duration`（与扣费同源）。
+> **计费口径（视频编辑）**：视频编辑任务的输出时长由参考视频决定，算力按**参考视频总时长**计，不再按用户输入时长。判定与解析的唯一入口为 `utils/computing_power.py::resolve_video_edit_billing_duration`（内部先调共享谓词 `is_video_edit_billing_task`，命中任务集合见 `config/constant.py::VIDEO_EDIT_BILLING_TASK_TYPES`，驱动层下发 edit 与计价层共用，禁止调用方自写条件）：ffprobe 探测参考视频总时长 → 向上取整到整数秒（不足 1 秒的零头按 1 秒计，含 1µs 浮点容差防整数秒误加）→ clamp 到任务 `supported_durations` 区间（2.5 / 2.5 Flash 为 4–30）；探测失败回退用户输入时长。扣费（`/api/ai-app-run-image`，探测经 `asyncio.to_thread` 包装）、`ai_tools.duration` 落库、企业工具估算（`enterprise/tools/video_tools.py`）、Agent 算力确认估算（`power_confirm.py`）均调用同一函数；`extra_config` 落库 `user_duration_seconds` 与 `billing_duration_source`（`reference_video`/`user_input`）供审计。WebM/MKV 缺容器 duration 元数据时（浏览器 MediaRecorder 录制产物）自动转码 MP4 后重探，避免计费静默回退用户输入时长（曾致 10s 视频只扣 5s 档算力）。退费不受影响：第一优先级按扣费流水原额退还（免疫供应商切换/价格热更新），兜底重算用 `ai_tools.duration`（与扣费同源）。
+
+## 2.5 / 2.5 Flash 可选生成参数（extra_config 透传）
+
+按 Seedance 2.5 Flash 接口文档 3.1 节，2.5 系列子类（`Seedance25VolcengineV1Driver` /
+`Seedance25FlashVolcengineV1Driver`）在基类钩子 `_apply_generation_params` 中从
+`ai_tool.extra_config` 读取下列可选参数并透传上游，白名单校验、非法值告警后忽略
+（不 fail 任务，与 `generate_audio` / `watermark` 同风格；常量见 `config/constant.py`）：
+
+| extra_config 键 | 上送字段 | 合法值 | 说明 |
+|----------------|---------|--------|------|
+| `output_format` | `output_format` | `mp4` / `mov` | 缺省 mp4；mov 播放兼容性较低，适用于后期制作 |
+| `bitrate_mode` | `bitrate_mode` | `standard` / `high` | 码率档位 |
+| `web_search` | `tools` | 真值 → `[{"type":"web_search"}]` | 联网搜索 |
+| `omni_reference_task_type` | `omni_reference_task_type` | `auto` / `reference` / `edit` / `extend` | 显式指定全模态参考子任务类型 |
+
+`omni_reference_task_type` 行为细则：
+
+- 缺省 / `auto`：不显式上送，由上游按输入素材与提示词自动判定（默认行为不变）。
+- 显式 `reference` / `extend`：直接透传，`ratio` / `duration` 保留用户值
+  （extend 延长意图由提示词表达）。
+- 显式 `edit`：受接口约束，强制 `ratio=adaptive`、`duration=-1`（同自动 edit 判定）。
+- 与自动 edit 判定冲突时（恰 1 个参考视频命中 `is_video_edit_billing_task`），
+  以自动判定的 `edit` 为准——驱动下发与计价层必须同源（`VIDEO_EDIT_BILLING_TASK_TYPES`），
+  显式值不可绕过，否则会出现「API 按 edit 下发、算力按用户时长扣」的错位。
+
+文档中的 `priority` / `execution_expires_after` / `callback_url` / `safety_identifier`
+为运营侧参数（排队优先级 / 任务超时 / 回调地址 / 终端用户标识），本平台以轮询获取
+结果、无回调基础设施，暂不透传；`return_last_frame`（返回尾帧）的结果链路
+（`content.last_frame_url` 落库）尚未接入，如需使用另行补链。
 
 ## 纯音频输入
 

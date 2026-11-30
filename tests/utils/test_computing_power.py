@@ -697,6 +697,19 @@ class TestVideoEditBillingPredicate(unittest.TestCase):
             is_video_edit_billing_task(TaskTypeId.SEEDANCE_2_5_IMAGE_TO_VIDEO, 'a.mp4,b.mp4')
         )
 
+    def test_seedance_2_5_flash_with_video_hits(self):
+        """Flash 与 2.5 同接口同约束，视频编辑计费判定同样命中（接口文档 2.1 节：
+        视频编辑 duration 仅 -1、ratio 仅 adaptive，计费时长按参考视频总时长吸附）"""
+        from utils.computing_power import is_video_edit_billing_task
+        from config.unified_config import TaskTypeId
+
+        self.assertTrue(
+            is_video_edit_billing_task(TaskTypeId.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO, 'http://x/v.mp4')
+        )
+        self.assertFalse(
+            is_video_edit_billing_task(TaskTypeId.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO, None)
+        )
+
     def test_empty_video_path_misses(self):
         from utils.computing_power import is_video_edit_billing_task
         from config.unified_config import TaskTypeId

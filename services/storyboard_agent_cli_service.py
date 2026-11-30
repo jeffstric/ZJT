@@ -70,6 +70,7 @@ from services.storyboard_spatial.scene_plate_angle_cache import (
 )
 from services.storyboard_reference_prompt_service import (
     append_reference_legend,
+    append_limb_integrity_guard,
     append_single_frame_guard,
     append_storyboard_visual_suffix,
     append_voice_casting_note,
@@ -1213,10 +1214,12 @@ class StoryboardAgentCliService:
         from script_writer_core.mcp_tool import scoped_image_generation_snapshot
         with scoped_image_generation_snapshot(generation_snapshot):
             if mode == "text_to_image":
-                prompt_text = append_single_frame_guard(append_storyboard_visual_suffix(
-                    prompt_text,
-                    style=storyboard.get("style"),
-                    composition_preference=storyboard.get("composition_preference"),
+                prompt_text = append_limb_integrity_guard(append_single_frame_guard(
+                    append_storyboard_visual_suffix(
+                        prompt_text,
+                        style=storyboard.get("style"),
+                        composition_preference=storyboard.get("composition_preference"),
+                    )
                 ))
                 result = self.submitter.text_to_image(
                     user_id=str(user_id),
@@ -1238,10 +1241,12 @@ class StoryboardAgentCliService:
                     # 机位隔离指令段放图例之后（图号引用与图例行对齐）、
                     # 视觉后缀之前——最高优先级声明，与任何上文矛盾时以本段为准。
                     prompt_text = f"{prompt_text}\n\n{isolation_prompt}"
-                prompt_text = append_single_frame_guard(append_storyboard_visual_suffix(
-                    prompt_text,
-                    style=storyboard.get("style"),
-                    composition_preference=storyboard.get("composition_preference"),
+                prompt_text = append_limb_integrity_guard(append_single_frame_guard(
+                    append_storyboard_visual_suffix(
+                        prompt_text,
+                        style=storyboard.get("style"),
+                        composition_preference=storyboard.get("composition_preference"),
+                    )
                 ))
                 result = self.submitter.image_edit(
                     user_id=str(user_id),

@@ -10,8 +10,9 @@ TopenRouter（topenrouter.chinadatapay.com）是支持 Seedance 2.x 系列模型
 平台，视频任务接口与素材接口共用 `https://tp-api.chinadatapay.com:8000`。
 本次接入包含两部分：
 
-1. **TopenRouter 视频供应商**：作为 Seedance 2.0 Fast / 2.0 / 2.0 Mini / 2.5 四个任务
-   的新实现方（`seedance_*_topenrouter_v1`）
+1. **TopenRouter 视频供应商**：作为 Seedance 2.0 Fast / 2.0 / 2.0 Mini / 2.5 /
+   2.5 Flash 五个任务的新实现方（`seedance_*_topenrouter_v1`，2.5 Flash 为
+   2026-11-25 追加，见 3.6）
 2. **Seedance 素材 Action 接口客户端**：火山方舟真人库标准接口的平台形态
    （`/v1/api/assets/?Action=...`，Bearer 鉴权），用于真人素材上传加白
 
@@ -61,6 +62,7 @@ TopenRouter（topenrouter.chinadatapay.com）是支持 Seedance 2.x 系列模型
 | `Seedance20TopenrouterV1Driver` | 23 (2.0) | `doubao-seedance-2-0-260128` |
 | `Seedance20MiniTopenrouterV1Driver` | 31 (2.0 Mini) | `doubao-seedance-2-0-mini-260615` |
 | `Seedance25TopenrouterV1Driver` | 36 (2.5) | `doubao-seedance-2-5-260628` |
+| `Seedance25FlashTopenrouterV1Driver` | 58 (2.5 Flash) | `doubao-seedance-2-5-flash-261115` |
 
 要点：
 
@@ -130,6 +132,34 @@ TopenRouter（topenrouter.chinadatapay.com）是支持 Seedance 2.x 系列模型
   `_human_asset_mode_fixed` 写死）；素材客户端按组凭据自动分派 Bearer /
   火山 AK/SK 签名形态（见 docs/drivers/seedance_volcengine_v1_driver.md）
 
+### 3.6 Seedance 2.5 Flash 实现方（2026-11-25 追加）
+
+Task 58（Seedance 2.5 Flash，原仅挂火山国内版）追加 TopenRouter 实现方
+`seedance_2_5_flash_topenrouter_v1`（实现方 ID **127**，当前最大 ID 126 之后）：
+系统配置中 `topenrouter.*` 配置组与本实现方共用，无需新增配置键，配置完成后
+实现方管理即显示（`required_config_keys=['topenrouter.api_key']`）。
+
+- 驱动类 `Seedance25FlashTopenrouterV1Driver` 以
+  `Seedance25TopenrouterV1Driver` 为第一基座、**`Seedance25VolcengineV1Driver`
+  为第二基座**：仅复用其 2.5 可选生成参数钩子 `_apply_generation_params`
+  （output_format/bitrate_mode/web_search/omni_reference_task_type 透传，
+  见 docs/drivers/seedance_volcengine_v1_driver.md「2.5 / 2.5 Flash 可选生成参数」），
+  其 `__init__` 不会被调用（显式直调 `SeedanceTopenrouterV1Driver.__init__`），
+  不会加载火山国内版配置
+- **任务路径例外（2026-11-26 修复）**：Flash 覆盖任务路径为火山方舟原生
+  `/api/v3/contents/generations/tasks`（创建/查询同路径），不走 `/v1/video/tasks`——
+  平台接口文档《Seedance 2.5 Flash 视频生成接口》明确 Flash 经 ark 原生路径调用；
+  实测 `/v1/video/tasks` 返回 400 `model_not_found`（"No available channel for
+  model doubao-seedance-2-5-flash-261115 under group default"，`X-Oneapi-Request-Id`
+  头证实为 oneapi 渠道路由层拒绝：该渠道组未接入 Flash）。响应协议两者一致
+  （创建 `{"id"}`；查询 `status` + `content.video_url`），2.0/2.5 的
+  `/v1/video/tasks` 不受影响
+- 注册表条目：`supported_video_resolutions` 用 `SEEDANCE_FAST_MINI_VIDEO_RESOLUTIONS`
+  （仅 480P/720P，Flash 不支持 1080P）；`default_computing_power` 对齐任务级
+  720P 基价表（4s=99 … 30s=743）
+- Task 58 `implementations` 追加本实现方（供应商轮换/实现方管理可见的前提）；
+  视频编辑计费判定沿用 `VIDEO_EDIT_BILLING_TASK_TYPES` 按 driver_type=58 命中
+
 ## 4. 配置说明
 
 ```yaml
@@ -163,8 +193,9 @@ AK/SK 签名直连官方素材库），见 docs/drivers/seedance_volcengine_v1_d
 - `tests/utils/test_seedance_asset_client.py`（23 例）：Action 请求构造（query/大驼峰
   body/Bearer）、两类错误结构、工厂按组解析（地址/Token 回落与缺失报错）、
   wait_asset_active 三分支
-- `tests/drivers/test_seedance_topenrouter_v1_driver.py`（29 例）：模型别名映射、
+- `tests/drivers/test_seedance_topenrouter_v1_driver.py`（36 例）：模型别名映射、
   任务路径、expired/cancelled 状态、三模式分派（勾选上传/残留 human_review 重算/
   face_mask 不介入/param_pass 注入/上传失败 SYSTEM 错误/终态素材回收）、
-  模式解析回落语义、4 子类实例化
+  模式解析回落语义、5 子类实例化（含 2.5 Flash：初始化常量/音频预算/注册表挂载/
+  分辨率档位/ID 正反向映射/Task 58 实现方列表/可选参数透传）
 - 火山/海外版回归：`tests/drivers/test_seedance_volcengine_v1_driver.py` 等既有测试

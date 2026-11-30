@@ -431,6 +431,42 @@ class ChatMessagesModel:
         return bool(row and row['cnt'])
 
     @staticmethod
+    def has_replaced_pending_task(session_id: str, event_type: str, project_ids: list) -> bool:
+        """判断某批 project 的 pending 行是否已被替换为终态内容（成功结果或失败文案）。
+
+        pending 行创建时携带确定性幂等键
+        `pending:{session_id}:{event_type}:{逗号连接的 sorted ids}`
+        （见 script_writer_core/agents/pm_agent.py）；replace_pending_task 替换后
+        幂等键不变、content 不再是 __PENDING_TASK__ 标记。据此可识别"终态已写入过"，
+        弥补 has_generated_result 只能识别成功结果卡片、识别不了失败文案
+        （"视频生成失败"等不含 project_id 与卡片 HTML）的盲区，
+        防止恢复流程对已终结任务重复追加失败消息。
+        """
+        if not session_id or not event_type or not project_ids:
+            return False
+        try:
+            # 与 pm_agent 建键时的 sorted(project_ids) 数值序对齐；
+            # 任一 id 无法转 int 时无法用幂等键定位，保守返回 False
+            sorted_ids = sorted(int(pid) for pid in project_ids)
+        except (TypeError, ValueError):
+            return False
+        idempotency_key = (
+            f"pending:{session_id}:{event_type}:"
+            + ",".join(str(pid) for pid in sorted_ids)
+        )
+        sql = (
+            "SELECT COUNT(*) AS cnt FROM `chat_messages` "
+            "WHERE session_id = %s AND idempotency_key = %s "
+            "AND context_state = 'active' "
+            "AND content NOT LIKE %s"
+        )
+        # LIKE 模式走参数（与 has_generated_result 同风格）：下划线转义匹配字面
+        # __PENDING_TASK__ 前缀；仍是 pending 标记的行不算"终态已写入"
+        pending_marker_pattern = '\\_\\_PENDING\\_TASK\\_\\_:%'
+        row = execute_query(sql, (session_id, idempotency_key, pending_marker_pattern), fetch_one=True)
+        return bool(row and row['cnt'])
+
+    @staticmethod
     def count_for_session(session_id: str) -> int:
         """Count messages for a session"""
         row = execute_query(

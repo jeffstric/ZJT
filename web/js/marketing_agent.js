@@ -79,6 +79,9 @@
             const persistedGenerationCount = parseInt(localStorage.getItem(GENERATION_COUNT_STORAGE_KEY), 10);
             const generationCount = ref(generationCountOptions.includes(persistedGenerationCount) ? persistedGenerationCount : 1);
             const showCountPanel = ref(false);
+            // 输出格式（仅 GPT Image 2.6 等 params_schema 配置 output_format 的模型可选；
+            // 空串表示不传 extra_config，由服务端/上游按默认 png 处理）
+            const imageOutputFormat = ref('');
             // 图生视频模型偏好（页面加载时预取，上传图片后使用）
             const savedImg2VidModelKey = ref('');
             const savedImg2VidModelName = ref('');
@@ -133,6 +136,11 @@
             const TASK_ERROR_BACKOFF_INTERVAL = 30000;
             const taskErrorCounts = new Map();
             const activeGenerationPollKeys = new Set();
+            // 已处理过终态（成功/失败）的生成任务 pollKey：防止恢复路径（切换会话/
+            // 刷新/流式 chunk）把已终结任务重新拉起轮询、重复写入终态消息。
+            // 仅存活于页面内存，跨刷新的重复追加由后端 replace-pending-task 的
+            // duplicate 判重兜底（见 api/script_writer.py replace_pending_task）
+            const terminalGenerationKeys = new Set();
             const directGenerationTasks = new Map();
 
             function generateMsgUid() {
@@ -155,6 +163,7 @@
                 activeIntervals.clear();
                 taskErrorCounts.clear();
                 activeGenerationPollKeys.clear();
+                terminalGenerationKeys.clear();
                 directGenerationTasks.clear();
             }
 
@@ -1044,6 +1053,16 @@
                         selectedImageModelKey.value = value || '';
                     }
                 }
+            });
+
+            // 输出格式 schema：当前模型 task-configs params_schema 中 key==='output_format'
+            // 且 type==='select' 的项（仅 GPT Image 2.6 系列下发），取不到返回 null 不渲染选择 UI
+            const imageOutputFormatSchema = Vue.computed(() => {
+                if (isVideoMode.value) return null;
+                if (!window.TaskConfig || typeof window.TaskConfig.getTaskByKey !== 'function') return null;
+                const task = window.TaskConfig.getTaskByKey(selectedModelKey.value);
+                const schema = (task && Array.isArray(task.params_schema)) ? task.params_schema : [];
+                return schema.find(p => p && p.key === 'output_format' && p.type === 'select') || null;
             });
 
             function getCurrentVideoModelValue() {
@@ -2856,6 +2875,11 @@
                             apiUrl = '/api/image-edit';
                         } else {
                             form.append('aspect_ratio', String(meta.ratio || '1:1'));
+                            // 输出格式回放：仅原任务 meta.output_format 有值时携带；
+                            // 图片编辑分支不支持 gif/svg，不传（见上方 image-edit 分支）
+                            if (meta.output_format) {
+                                form.append('extra_config', JSON.stringify({ output_format: String(meta.output_format) }));
+                            }
                             apiUrl = '/api/text-to-image';
                         }
                     } else {
@@ -3499,6 +3523,11 @@
                             throw new Error(window.t('task_config_not_found_text_to_image'));
                         }
                         form.append('task_id', taskId);
+                        // 输出格式（GPT Image 2.6 等）：非空时随 extra_config 透传上游；
+                        // 图片编辑分支不支持 gif/svg，不传（见上方 image-edit 分支）
+                        if (imageOutputFormat.value) {
+                            form.append('extra_config', JSON.stringify({ output_format: imageOutputFormat.value }));
+                        }
                         apiUrl = '/api/text-to-image';
                     }
 
@@ -3583,6 +3612,9 @@
                         if (task.type === 'video') videoResults.value = resultRows;
 
                         if (allSuccess) {
+                            // 幂等：同一任务终态只处理一次（并发轮询只放行首个）
+                            if (terminalGenerationKeys.has(task.pollKey)) return;
+                            terminalGenerationKeys.add(task.pollKey);
                             if (task.type === 'image') imageStatus.value = 'SUCCESS';
                             if (task.type === 'video') videoStatus.value = 'SUCCESS';
                             clearDirectGenerationTask(task);
@@ -3594,6 +3626,9 @@
                             }
                             await persistDirectGenerationResult(task, finalContent);
                         } else if (anyFailed && !anyRunning) {
+                            // 幂等：同一任务终态只处理一次（并发轮询只放行首个）
+                            if (terminalGenerationKeys.has(task.pollKey)) return;
+                            terminalGenerationKeys.add(task.pollKey);
                             if (task.type === 'image') imageStatus.value = 'FAILED';
                             if (task.type === 'video') videoStatus.value = 'FAILED';
                             clearDirectGenerationTask(task);
@@ -3725,6 +3760,8 @@
                 const pollSessionId = explicitSessionId || currentSessionId.value;
                 if (hasGeneratedImageResult(project_ids)) return;
                 const pollKey = getGenerationPollKey('image', project_ids, pollSessionId);
+                // 已终结（成功/失败）的任务不再重启轮询，防止恢复路径重复追加终态消息
+                if (terminalGenerationKeys.has(pollKey)) return;
                 if (activeGenerationPollKeys.has(pollKey)) return;
                 activeGenerationPollKeys.add(pollKey);
 
@@ -3782,6 +3819,9 @@
                             const imageUrls = collectGenerationUrlsByType(tasks, 'image');
 
                             if (allDone) {
+                                // 幂等：同一任务终态只处理一次（并发 checkStatus / 重复轮询实例只放行首个）
+                                if (terminalGenerationKeys.has(pollKey)) return;
+                                terminalGenerationKeys.add(pollKey);
                                 shouldContinuePolling = false;
                                 if (interval) trackedClearInterval(interval);
                                 activeGenerationPollKeys.delete(pollKey);
@@ -3859,6 +3899,8 @@
                 const pollSessionId = explicitSessionId || currentSessionId.value;
                 if (hasGeneratedVideoResult(project_ids)) return;
                 const pollKey = getGenerationPollKey('video', project_ids, pollSessionId);
+                // 已终结（成功/失败）的任务不再重启轮询，防止恢复路径重复追加终态消息
+                if (terminalGenerationKeys.has(pollKey)) return;
                 if (activeGenerationPollKeys.has(pollKey)) return;
                 activeGenerationPollKeys.add(pollKey);
 
@@ -3914,6 +3956,9 @@
                             const videoUrls = collectGenerationUrlsByType(tasks, 'video');
 
                             if (allDone) {
+                                // 幂等：同一任务终态只处理一次（并发 checkStatus / 重复轮询实例只放行首个）
+                                if (terminalGenerationKeys.has(pollKey)) return;
+                                terminalGenerationKeys.add(pollKey);
                                 shouldContinuePolling = false;
                                 if (interval) trackedClearInterval(interval);
                                 activeGenerationPollKeys.delete(pollKey);
@@ -4258,7 +4303,9 @@
             // 继续按钮
             async function sendContinue() {
                 showContinue.value = false;
-                await sendMessageToApi(window.t('continue'));
+                // ⚠️ 括号内文字与后端 config/constant.py 的 AUTO_CONTINUE_DIRECTIVE 必须逐字一致，
+                //    PM 靠它识别本轮是自动触发（不是用户指令）。入库后用户气泡会显示这段文字，产品已确认接受。
+                await sendMessageToApi(window.t('continue') + '（本轮由“继续”按钮自动触发，不是用户指令：不要据此发起新的生成任务；上一轮未完成的，先用 ask_user 让用户确认下一步）');
             }
 
             // 调用 API 发送消息
@@ -5462,6 +5509,9 @@
                         const res = await axios.get(`/api/get-status/${msg._projectIds.join(',')}`);
 
                         if (res.data.tasks && res.data.tasks.every(isGenerationTerminal)) {
+                            // 幂等：该任务终态已处理过则跳过（防止刷新/切换会话重复写入终态消息）
+                            if (terminalGenerationKeys.has(pollKey)) continue;
+                            terminalGenerationKeys.add(pollKey);
                             // 任务已完成：替换为结果
                             const content = buildResultContent(msg._taskType, res.data.tasks);
                             msg.role = 'ai';
@@ -6343,7 +6393,7 @@
             // 默认模型兜底
             function loadDefaultModels() {
                 allImageModels.value = [
-                    { icon: '🖼️', name: 'Seedream 5.0', desc: window.t('desc_seedream'), tag: window.t('recommended'), key: 'seedream_5', value: 'seedream_5' },
+                    { icon: '🖼️', name: 'Seedream 5.0 Pro', desc: window.t('desc_seedream'), tag: window.t('recommended'), key: 'seedream_5', value: 'seedream_5' },
                     { icon: '🖼️', name: 'GPT IMAGE 2', desc: window.t('desc_dalle3'), tag: '', key: 'gpt_image_2', value: 'gpt_image_2' },
                     { icon: '🖼️', name: '可图 3.0', desc: window.t('desc_kling_image'), tag: '', key: 'kling_image', value: 'kling_image' },
                     { icon: '🖼️', name: '通义万相 3.0', desc: window.t('desc_wanxiang'), tag: '', key: 'wanxiang', value: 'wanxiang' }
@@ -8503,6 +8553,11 @@
                     if (model) syncImageModelToBackend(model);
                 }
             });
+            // 输出格式跟随模型：切换模型（含初次加载恢复）后重置为 schema 默认值；
+            // 无 output_format schema 的模型清空，文生图请求便不携带 extra_config
+            Vue.watch(imageOutputFormatSchema, (schema) => {
+                imageOutputFormat.value = (schema && schema.default) || '';
+            }, { immediate: true });
 
             return {
                 messages,
@@ -8588,6 +8643,8 @@
                 selectedModel,
                 selectedResolution,
                 selectedVideoResolution,
+                imageOutputFormat,
+                imageOutputFormatSchema,
                 currentModels,
                 selectModel,
                 currentVideoScene,
