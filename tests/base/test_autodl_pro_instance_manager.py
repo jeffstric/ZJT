@@ -1,4 +1,14 @@
-"""AutoDL Pro 实例生命周期管理器：开机保障、余额防护、活跃任务保护、空闲自动关机、销毁。"""
+"""AutoDL Pro（api.autodl.com 容器实例 Pro）实例池适配器：平台 hook、余额防护、
+协议降级、销毁契约。
+
+打桩边界统一在 ``manager._api_post`` / ``manager._api_get_query``（模块内 requests
+封装），不触网；就绪探测打桩 ``requests.get``，开机轮询的 sleep 打桩在通用池模块
+（``comfyui_instance_pool.time``）。通用池行为（成员解析/预留/熔断/看门狗）由
+tests/base/test_comfyui_instance_pool.py 的 fake adapter 覆盖，本文件只锁 AutoDL
+平台契约。平台契约（2026-11-22 调研）：power_on 收 payload=gpu + start_command；
+power_off 关机停费；status/snapshot 为 GET + query string；响应封装
+{"code": "Success", "data": ...}；ComfyUI 地址 = snapshot.service_6006_domain。
+"""
 import os
 import threading
 import time
@@ -8,18 +18,37 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
+import task.visual_drivers.autodl_pro_instance_manager as autodl_pro_module
 from task.visual_drivers.autodl_pro_instance_manager import (
     AUTODL_PRO_API_BASE_DEFAULT,
     AutodlProApiError,
     AutodlProInstanceManager,
+    autodl_pro_instance_manager,
+)
+from task.visual_drivers.comfyui_instance_pool import InstanceMember
+from task.visual_drivers.comfyui_instance_pool_registry import (
+    get_pool_provider,
+    list_pool_providers,
 )
 
 MODULE = "task.visual_drivers.autodl_pro_instance_manager"
+POOL_MODULE = "task.visual_drivers.comfyui_instance_pool"
 UUID = "pro-76419909953e"
+SLOT1_ID = "pro-slot1abcd"
 # snapshot.service_6006_domain 样例形态（域名自带 :8443 端口，官方端口文档示例为 https）
 SNAPSHOT_DOMAIN = "u1-h1tr7dnhvxyvm4uacvq9.autodl.com:8443"
 COMFYUI_BASE = f"https://{SNAPSHOT_DOMAIN}"
 SNAPSHOT_DATA = {"service_6006_domain": SNAPSHOT_DOMAIN, "ssh_port": 34222}
+
+FULL_CONFIG = {
+    "api_key": "test-token",
+    "base_url": AUTODL_PRO_API_BASE_DEFAULT,
+    "instance_uuid": UUID,
+    "instances": [InstanceMember("autodl_pro", UUID, 0)],
+    "pool_strategy": "least_busy",
+    "idle_shutdown_minutes": 10.0,
+    "min_balance_yuan": 2.0,
+}
 
 
 def make_manager():
@@ -29,206 +58,298 @@ def make_manager():
     return manager
 
 
-def patch_config(manager, idle_minutes=10.0, min_balance=2.0):
+def patch_config(manager, **overrides):
     """固定 _read_config 输出（绕过动态配置读取）"""
-    manager._read_config = MagicMock(return_value={
-        "api_key": "test-token",
-        "base_url": AUTODL_PRO_API_BASE_DEFAULT,
-        "instance_uuid": UUID,
-        "idle_shutdown_minutes": idle_minutes,
-        "min_balance_yuan": min_balance,
+    cfg = dict(FULL_CONFIG)
+    cfg.update(overrides)
+    manager._read_config = MagicMock(return_value=cfg)
+    return manager
+
+
+def install_fake_dynamic_config(monkeypatch, values):
+    """同时替换通用池与 autodl_pro 两处模块级绑定（均为 from-import 固定绑定）"""
+
+    def fake(prefix, *keys, default=None):
+        dotted = ".".join((prefix,) + tuple(str(k) for k in keys))
+        if dotted in values:
+            return values[dotted]
+        return default
+
+    import task.visual_drivers.comfyui_instance_pool as pool_mod
+
+    monkeypatch.setattr(pool_mod, "get_dynamic_config_value", fake)
+    monkeypatch.setattr(autodl_pro_module, "get_dynamic_config_value", fake)
+    return fake
+
+
+def prime_running_state(manager):
+    """预置成员 0 的 running 缓存（命中后 ensure_instance_running 不打平台）"""
+    state = manager._state(UUID)
+    state.status_cache = "running"
+    state.status_cached_at = time.time()
+    state.comfyui_base = COMFYUI_BASE
+    return manager
+
+
+class SimpleNamespaceResp:
+    """requests.get 的最小响应替身（只用到 status_code）"""
+
+    def __init__(self, status_code):
+        self.status_code = status_code
+
+
+# ==================== 配置与成员 ====================
+
+def test_read_config_includes_min_balance_yuan(monkeypatch):
+    install_fake_dynamic_config(monkeypatch, {
+        "autodl_pro.api_key": "tok",
+        "autodl_pro.instance_uuid": UUID,
+        "autodl_pro.min_balance_yuan": "5.5",
     })
-    return manager
-
-
-def prime_running_cache(manager):
-    """预置 running 状态 + ComfyUI 地址缓存（命中后 ensure_running 不打平台）"""
-    now = time.time()
-    manager._status_cache = "running"
-    manager._status_cached_at = now
-    manager._comfyui_base_cache = COMFYUI_BASE
-    manager._comfyui_base_cached_at = now
-    return manager
-
-
-def _prime_idle(manager, idle_seconds=3600):
-    """把 last_activity 拨回过去，构造已空闲状态（用真实时钟，避免 patch-time 失真）"""
-    manager._last_activity = time.time() - idle_seconds
-
-
-# ==================== 配置 ====================
-
-def test_is_configured_requires_api_key_and_uuid():
     manager = make_manager()
-    manager._read_config = MagicMock(return_value={
-        "api_key": "t", "base_url": AUTODL_PRO_API_BASE_DEFAULT,
-        "instance_uuid": UUID, "idle_shutdown_minutes": 10.0, "min_balance_yuan": 2.0,
+    cfg = manager._read_config()
+    assert cfg["api_key"] == "tok"
+    assert cfg["min_balance_yuan"] == 5.5
+    assert cfg["base_url"].rstrip("/") == AUTODL_PRO_API_BASE_DEFAULT
+
+
+def test_read_config_min_balance_invalid_falls_back_default(monkeypatch):
+    install_fake_dynamic_config(monkeypatch, {
+        "autodl_pro.api_key": "tok",
+        "autodl_pro.instance_uuid": UUID,
+        "autodl_pro.min_balance_yuan": "abc",
     })
+    manager = make_manager()
+    assert manager._read_config()["min_balance_yuan"] == 2.0
+
+
+def test_read_config_collects_pool_slots(monkeypatch):
+    install_fake_dynamic_config(monkeypatch, {
+        "autodl_pro.api_key": "tok",
+        "autodl_pro.instance_uuid": UUID,
+        "autodl_pro.pool.1.instance_uuid": SLOT1_ID,
+        "autodl_pro.pool.1.note": "5090 32G 档",
+    })
+    manager = make_manager()
+    members = manager.pool_members()
+    assert [m.instance_id for m in members] == [UUID, SLOT1_ID]
+    assert members[1].note == "5090 32G 档"
+    assert members[1].slot == 1
+
+
+def test_is_configured_requires_api_key_and_member():
+    manager = patch_config(make_manager())
     assert manager.is_configured() is True
-    manager._read_config = MagicMock(return_value={
-        "api_key": "", "base_url": AUTODL_PRO_API_BASE_DEFAULT,
-        "instance_uuid": UUID, "idle_shutdown_minutes": 10.0, "min_balance_yuan": 2.0,
-    })
+    manager = patch_config(make_manager(), api_key="")
+    assert manager.is_configured() is False
+    manager = patch_config(make_manager(), instances=[])
     assert manager.is_configured() is False
 
 
-def test_ensure_running_raises_without_config():
-    manager = make_manager()
-    manager._read_config = MagicMock(return_value={
-        "api_key": "", "base_url": AUTODL_PRO_API_BASE_DEFAULT,
-        "instance_uuid": "", "idle_shutdown_minutes": 10.0, "min_balance_yuan": 2.0,
-    })
-    with pytest.raises(RuntimeError, match="autodl_pro"):
-        manager.ensure_running()
+# ==================== 平台 hook 契约 ====================
+
+def test_query_instance_status_normalizes_and_uses_query_string():
+    manager = patch_config(make_manager())
+    manager._api_get_query = MagicMock(return_value="Running")
+    member = InstanceMember("autodl_pro", UUID, 0)
+    assert manager._query_instance_status(member, FULL_CONFIG) == "running"
+    args = manager._api_get_query.call_args.args
+    assert args[2].endswith("/status")
+    assert args[3] == {"instance_uuid": UUID}  # query string 形态
 
 
-# ==================== 开机保障 ====================
+def test_request_boot_power_on_body_contract():
+    """power_on 请求体契约锁定（payload=gpu + start_command 幂等脚本）"""
+    manager = patch_config(make_manager())
+    captured = {}
+    manager._api_post = MagicMock(
+        side_effect=lambda base, key, path, body=None, timeout=30.0: captured.update(path=path, body=body)
+    )
+    member = InstanceMember("autodl_pro", UUID, 0)
+    manager._request_boot(member, FULL_CONFIG)
+    assert captured["path"].endswith("/power_on")
+    assert captured["body"]["instance_uuid"] == UUID
+    assert captured["body"]["payload"] == "gpu"
+    assert captured["body"]["start_command"] == "bash /root/autodl_start.sh"
 
-def test_ensure_running_reuses_cached_running_state():
-    manager = prime_running_cache(patch_config(make_manager()))
-    manager._api_get_query = MagicMock()
+
+def test_request_boot_tolerates_already_running_error():
+    """已 running 时平台拒绝重复开机（body 含 running）→ 幂等成功继续轮询"""
+    manager = patch_config(make_manager())
+    manager._api_post = MagicMock(side_effect=AutodlProApiError(
+        "business rejected", code="Error", msg="running", body='{"msg":"instance is running"}'
+    ))
+    member = InstanceMember("autodl_pro", UUID, 0)
+    manager._request_boot(member, FULL_CONFIG)  # 不抛异常即幂等通过
+
+
+def test_request_boot_raises_on_other_errors():
+    manager = patch_config(make_manager())
+    manager._api_post = MagicMock(side_effect=AutodlProApiError(
+        "business rejected", code="Error", msg="无库存", body='{"msg":"无库存"}'
+    ))
+    member = InstanceMember("autodl_pro", UUID, 0)
+    with pytest.raises(RuntimeError, match="开机请求失败"):
+        manager._request_boot(member, FULL_CONFIG)
+
+
+def test_request_shutdown_sends_power_off():
+    manager = patch_config(make_manager())
     manager._api_post = MagicMock()
-    url = manager.ensure_running()
-    assert url == COMFYUI_BASE
-    manager._api_get_query.assert_not_called()  # 状态与地址缓存均命中，无平台调用
-    manager._api_post.assert_not_called()       # 已 running，无需开机
+    member = InstanceMember("autodl_pro", UUID, 0)
+    manager._request_shutdown(member, FULL_CONFIG)
+    args = manager._api_post.call_args.args
+    assert args[2].endswith("/power_off")
+    assert args[3] == {"instance_uuid": UUID}
 
 
-def test_ensure_running_boots_when_shutdown():
+def test_resolve_comfyui_base_from_snapshot():
     manager = patch_config(make_manager())
-    # 初始查询 shutdown → 触发开机 → 轮询 running → snapshot 返回 6006 域名
-    manager._api_get_query = MagicMock(side_effect=["shutdown", "running", SNAPSHOT_DATA])
-    manager._api_post = MagicMock(return_value={"assets": 5000})  # 余额 5 元 > 阈值 2 元
-    with patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.time.sleep") as mock_sleep:
-        mock_get.return_value = SimpleNamespace(status_code=200)
-        mock_sleep.side_effect = lambda s: None
-        url = manager.ensure_running()
-    assert url == COMFYUI_BASE
-    # _api_post 依次调用：余额查询（开机闸门）→ power_on
-    power_on_calls = [c for c in manager._api_post.call_args_list if "/power_on" in str(c)]
-    assert len(power_on_calls) == 1
-    # power_on 契约（位置参数：base_url, api_key, path, body）：payload=gpu + start_command
-    sent = power_on_calls[0].args[3]
-    assert sent["payload"] == "gpu"
-    assert "/root/autodl_start.sh" in sent["start_command"]
-    assert manager._api_get_query.call_count >= 3  # 状态 + 轮询 + snapshot
+    manager._api_get_query = MagicMock(return_value=SNAPSHOT_DATA)
+    member = InstanceMember("autodl_pro", UUID, 0)
+    assert manager._resolve_comfyui_base(member, FULL_CONFIG) == COMFYUI_BASE
+    args = manager._api_get_query.call_args.args
+    assert args[2].endswith("/snapshot")
+    assert args[3] == {"instance_uuid": UUID}
 
 
-def test_ensure_running_boot_timeout_raises():
+def test_resolve_comfyui_base_empty_domain_raises():
     manager = patch_config(make_manager())
-    # 轮询期间始终 shutdown（用 return_value 避免 mock 序列耗尽抛 StopIteration）
-    manager._api_get_query = MagicMock(return_value="shutdown")
-    manager._api_post = MagicMock(return_value={"assets": 5000})
-    with patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.time.sleep"), \
-         patch(f"{MODULE}.AUTODL_PRO_BOOT_TIMEOUT_SECONDS", 0.01):
-        mock_get.return_value = SimpleNamespace(status_code=200)
-        with pytest.raises(RuntimeError, match="开机超时"):
-            manager.ensure_running()
+    manager._api_get_query = MagicMock(return_value={})
+    member = InstanceMember("autodl_pro", UUID, 0)
+    with pytest.raises(RuntimeError, match="service_6006_domain"):
+        manager._resolve_comfyui_base(member, FULL_CONFIG)
 
 
-def test_ensure_running_waits_for_comfyui_ready():
+def test_resolve_comfyui_base_snapshot_failure_falls_back_to_state_cache():
+    """snapshot 查询失败但实例仍缓存有上次就绪地址 → 宽限放行（平台抖动不打断任务）"""
     manager = patch_config(make_manager())
-    manager._api_get_query = MagicMock(side_effect=["shutdown", "running", SNAPSHOT_DATA])
-    manager._api_post = MagicMock(return_value={"assets": 5000})
-    # ComfyUI 前两次不可达（502 / 网络异常），第三次 200
-    responses = [
-        SimpleNamespace(status_code=502),
-        requests.RequestException("boom"),
-        SimpleNamespace(status_code=200),
-    ]
-    with patch(f"{MODULE}.requests.get", side_effect=responses) as mock_get, \
-         patch(f"{MODULE}.time.sleep") as mock_sleep:
-        mock_sleep.side_effect = lambda s: None
-        url = manager.ensure_running()
-    assert url == COMFYUI_BASE
-    assert mock_get.call_count == 3  # /system_stats 轮询到就绪
-    assert manager._comfyui_base_cache == COMFYUI_BASE  # 就绪地址回写缓存
+    prime_running_state(manager)
+    manager._api_get_query = MagicMock(side_effect=requests.RequestException("net down"))
+    member = InstanceMember("autodl_pro", UUID, 0)
+    assert manager._resolve_comfyui_base(member, FULL_CONFIG) == COMFYUI_BASE
 
 
-def test_ensure_running_falls_back_to_http_when_https_fails():
-    """协议未实测：https 连接类失败每轮降级 http 重试，成功后缓存 http 地址"""
-    manager = patch_config(make_manager())
-    manager._api_get_query = MagicMock(side_effect=["shutdown", "running", SNAPSHOT_DATA])
-    manager._api_post = MagicMock(return_value={"assets": 5000})
-    http_base = COMFYUI_BASE.replace("https://", "http://", 1)
-    # https 每轮都网络异常，http 第一次就 200
-    responses = [requests.RequestException("ssl broken"),
-                 SimpleNamespace(status_code=200)]
-    with patch(f"{MODULE}.requests.get", side_effect=responses), \
-         patch(f"{MODULE}.time.sleep") as mock_sleep:
-        mock_sleep.side_effect = lambda s: None
-        url = manager.ensure_running()
-    assert url == http_base
-    assert manager._comfyui_base_cache == http_base  # 降级地址同步进缓存
-
-
-def test_ensure_running_raises_without_snapshot_domain():
-    manager = patch_config(make_manager())
-    manager._api_get_query = MagicMock(side_effect=["shutdown", "running", {}])
-    manager._api_post = MagicMock(return_value={"assets": 5000})
-    with patch(f"{MODULE}.requests.get"), \
-         patch(f"{MODULE}.time.sleep"):
-        with pytest.raises(RuntimeError, match="service_6006_domain"):
-            manager.ensure_running()
-
-
-def test_ensure_running_snapshot_failure_falls_back_to_cached_base():
-    """snapshot 查询失败但地址缓存仍有效 → 宽限使用缓存地址（平台抖动不打断任务）"""
-    manager = patch_config(make_manager())
-    prime_running_cache(manager)
-    # 状态缓存过期（30s TTL）→ 重新查状态（仍 running）→ snapshot 查询失败 → 缓存放行
-    manager._status_cached_at = time.time() - 60
-    manager._api_get_query = MagicMock(side_effect=["running", requests.RequestException("net down")])
-    with patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.time.sleep"):
-        mock_get.return_value = SimpleNamespace(status_code=200)  # 就绪探测立即成功
-        url = manager.ensure_running()
-    assert url == COMFYUI_BASE
-
-
-def test_ensure_running_raises_when_status_query_fails_without_cache():
+def test_resolve_comfyui_base_snapshot_failure_without_cache_raises():
     manager = patch_config(make_manager())
     manager._api_get_query = MagicMock(side_effect=requests.RequestException("net down"))
-    with pytest.raises(RuntimeError, match="查询 AutoDL 实例状态失败"):
-        manager.ensure_running()
+    member = InstanceMember("autodl_pro", UUID, 0)
+    with pytest.raises(RuntimeError, match="snapshot"):
+        manager._resolve_comfyui_base(member, FULL_CONFIG)
+
+
+# ==================== 开机流程（通用层驱动 + 平台 hook） ====================
+
+def test_ensure_instance_running_boots_when_shutdown():
+    """关机 → 余额闸门 → power_on → 轮询 running → snapshot 地址 → ComfyUI 就绪"""
+    manager = patch_config(make_manager())
+    # _api_get_query 消费序列：状态查询 shutdown → 开机轮询 running → snapshot
+    manager._api_get_query = MagicMock(side_effect=["shutdown", "running", SNAPSHOT_DATA])
+    manager._api_post = MagicMock(return_value={"assets": 5000})
+    manager._query_balance_yuan = MagicMock(return_value=5.0)  # 5 元 > 阈值 2 元
+    with patch(f"{MODULE}.requests.get", return_value=SimpleNamespaceResp(200)) as mock_get, \
+         patch(f"{POOL_MODULE}.time.sleep"), \
+         patch(f"{MODULE}.time.sleep"):
+        url = manager.ensure_instance_running(UUID)
+    assert url == COMFYUI_BASE
+    power_on_calls = [c for c in manager._api_post.call_args_list if "/power_on" in str(c)]
+    assert len(power_on_calls) == 1
+    mock_get.assert_called()  # /system_stats 就绪探测
+
+
+def test_ensure_instance_running_reuses_cached_running_state():
+    manager = patch_config(make_manager())
+    prime_running_state(manager)
+    manager._api_get_query = MagicMock()
+    manager._api_post = MagicMock()
+    assert manager.ensure_instance_running(UUID) == COMFYUI_BASE
+    manager._api_get_query.assert_not_called()
+    manager._api_post.assert_not_called()
+
+
+def test_ensure_instance_running_boot_timeout_raises():
+    manager = patch_config(make_manager())
+    manager._api_get_query = MagicMock(return_value="shutdown")  # 轮询始终未 running
+    manager._api_post = MagicMock()
+    manager._query_balance_yuan = MagicMock(return_value=5.0)
+    with patch(f"{MODULE}.requests.get"), \
+         patch(f"{POOL_MODULE}.time.sleep"), \
+         patch(f"{MODULE}.time.sleep"), \
+         patch.object(manager, "boot_timeout_seconds", 0.01):
+        with pytest.raises(RuntimeError, match="开机超时"):
+            manager.ensure_instance_running(UUID)
+
+
+def test_ensure_instance_running_waits_comfyui_ready():
+    """ComfyUI 前两次不可达（502 / 网络异常），第三次 200"""
+    manager = patch_config(make_manager())
+    manager._api_get_query = MagicMock(side_effect=["shutdown", "running", SNAPSHOT_DATA])
+    manager._api_post = MagicMock()
+    manager._query_balance_yuan = MagicMock(return_value=5.0)
+    responses = [
+        SimpleNamespaceResp(502),
+        requests.RequestException("boom"),
+        SimpleNamespaceResp(200),
+    ]
+    with patch(f"{MODULE}.requests.get", side_effect=responses) as mock_get, \
+         patch(f"{POOL_MODULE}.time.sleep"), \
+         patch(f"{MODULE}.time.sleep"):
+        url = manager.ensure_instance_running(UUID)
+    assert url == COMFYUI_BASE
+    assert mock_get.call_count == 3
+
+
+def test_ensure_instance_running_falls_back_to_http_when_https_fails():
+    """协议未实测：https 连接类失败每轮降级 http 重试，成功后通用层缓存 http 地址"""
+    manager = patch_config(make_manager())
+    manager._api_get_query = MagicMock(side_effect=["shutdown", "running", SNAPSHOT_DATA])
+    manager._api_post = MagicMock()
+    manager._query_balance_yuan = MagicMock(return_value=5.0)
+    http_base = COMFYUI_BASE.replace("https://", "http://", 1)
+    responses = [requests.RequestException("ssl broken"), SimpleNamespaceResp(200)]
+    with patch(f"{MODULE}.requests.get", side_effect=responses), \
+         patch(f"{POOL_MODULE}.time.sleep"), \
+         patch(f"{MODULE}.time.sleep"):
+        url = manager.ensure_instance_running(UUID)
+    assert url == http_base
+    assert manager._state(UUID).comfyui_base == http_base  # 降级地址由通用层存入 state
+
+
+def test_ensure_instance_running_raises_without_snapshot_domain():
+    manager = patch_config(make_manager())
+    manager._api_get_query = MagicMock(side_effect=["shutdown", "running", {}])
+    manager._api_post = MagicMock()
+    manager._query_balance_yuan = MagicMock(return_value=5.0)
+    with patch(f"{MODULE}.requests.get"), \
+         patch(f"{POOL_MODULE}.time.sleep"), \
+         patch(f"{MODULE}.time.sleep"):
+        with pytest.raises(RuntimeError, match="service_6006_domain"):
+            manager.ensure_instance_running(UUID)
 
 
 # ==================== 余额防护（AutoDL 欠费不停机，开机前必须拦截） ====================
 
-def test_boot_blocked_when_balance_below_threshold():
-    manager = patch_config(make_manager(), min_balance=2.0)
-    manager._api_get_query = MagicMock(return_value="shutdown")
-    manager._api_post = MagicMock()
+def test_before_boot_blocked_when_balance_below_threshold():
+    manager = patch_config(make_manager(), min_balance_yuan=2.0)
     manager._query_balance_yuan = MagicMock(return_value=1.0)  # 1 元 < 2 元阈值
+    member = InstanceMember("autodl_pro", UUID, 0)
     with pytest.raises(RuntimeError, match="余额不足"):
-        manager.ensure_running()
-    manager._api_post.assert_not_called()  # 开机请求未发出
-
-
-def test_boot_allowed_when_balance_above_threshold():
-    manager = patch_config(make_manager(), min_balance=2.0)
-    manager._api_get_query = MagicMock(side_effect=["shutdown", "running", SNAPSHOT_DATA])
-    manager._api_post = MagicMock(return_value={"assets": 5000})
-    manager._query_balance_yuan = MagicMock(return_value=5.0)
-    with patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.time.sleep"):
-        mock_get.return_value = SimpleNamespace(status_code=200)
-        url = manager.ensure_running()
-    assert url == COMFYUI_BASE
+        manager._before_boot(member, manager._read_config())
     manager._query_balance_yuan.assert_called_once()
 
 
-def test_boot_gate_disabled_when_threshold_zero():
-    manager = patch_config(make_manager(), min_balance=0.0)
-    manager._api_get_query = MagicMock(side_effect=["shutdown", "running", SNAPSHOT_DATA])
-    manager._api_post = MagicMock(return_value={"assets": 5000})
+def test_before_boot_allowed_when_balance_above_threshold():
+    manager = patch_config(make_manager(), min_balance_yuan=2.0)
+    manager._query_balance_yuan = MagicMock(return_value=5.0)
+    member = InstanceMember("autodl_pro", UUID, 0)
+    manager._before_boot(member, manager._read_config())  # 不抛
+
+
+def test_before_boot_disabled_when_threshold_zero():
+    manager = patch_config(make_manager(), min_balance_yuan=0.0)
     manager._query_balance_yuan = MagicMock()
-    with patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.time.sleep"):
-        mock_get.return_value = SimpleNamespace(status_code=200)
-        manager.ensure_running()
+    member = InstanceMember("autodl_pro", UUID, 0)
+    manager._before_boot(member, manager._read_config())
     manager._query_balance_yuan.assert_not_called()  # 阈值 ≤0 禁用闸门，不查余额
 
 
@@ -244,145 +365,80 @@ def test_balance_query_failure_returns_none():
     assert manager._query_balance_yuan(manager._read_config()) is None
 
 
-# ==================== 任务计数 ====================
+# ==================== 看门狗平台扩展（余额告警） ====================
 
-def test_task_started_finishes_balance():
-    manager = patch_config(make_manager())
-    assert manager.active_tasks == 0
-    manager.task_started()
-    assert manager.active_tasks == 1
-    manager.task_started()
-    assert manager.active_tasks == 2
-    manager.task_finished()
-    manager.task_finished()
-    assert manager.active_tasks == 0
-
-
-def test_task_finished_never_negative():
-    manager = patch_config(make_manager())
-    manager.task_finished()
-    assert manager.active_tasks == 0
-
-
-# ==================== 空闲看门狗 ====================
-
-def test_watchdog_no_shutdown_when_tasks_active():
-    manager = patch_config(make_manager())
-    manager._api_get_query = MagicMock()
-    manager._api_post = MagicMock()
-    manager._query_balance_yuan = MagicMock()
-    manager.task_started()
-    _prime_idle(manager)
-    manager._watchdog_tick()
-    manager._api_get_query.assert_not_called()  # 活跃任务 >0 时连状态查询都不做
-    manager._api_post.assert_not_called()
-
-
-def test_watchdog_no_shutdown_within_idle_window():
-    manager = patch_config(make_manager(), idle_minutes=10.0)
-    manager._api_get_query = MagicMock()
-    manager._api_post = MagicMock()
-    _prime_idle(manager, idle_seconds=60)  # 仅空闲 1 分钟
-    manager._watchdog_tick()
-    manager._api_get_query.assert_not_called()
-    manager._api_post.assert_not_called()
-
-
-def test_watchdog_no_shutdown_when_comfyui_queue_busy():
-    manager = patch_config(make_manager())
-    manager._api_get_query = MagicMock(return_value="running")
-    manager._api_post = MagicMock()
-    manager._query_balance_yuan = MagicMock(return_value=None)
-    manager._comfyui_base_cache = COMFYUI_BASE
-    _prime_idle(manager)
-    with patch(f"{MODULE}.requests.get") as mock_get:
-        mock_get.return_value = SimpleNamespace(
-            status_code=200,
-            json=lambda: {"queue_running": [{"x": 1}], "queue_pending": []},
-        )
-        manager._watchdog_tick()
-    manager._api_post.assert_not_called()
-
-
-def test_watchdog_no_shutdown_when_comfyui_base_not_cached():
-    """地址未缓存（从未成功开机过）时保守不关机"""
-    manager = patch_config(make_manager())
-    manager._api_get_query = MagicMock(return_value="running")
-    manager._api_post = MagicMock()
-    manager._query_balance_yuan = MagicMock(return_value=None)
-    _prime_idle(manager)
-    manager._watchdog_tick()
-    manager._api_post.assert_not_called()
-
-
-def test_watchdog_shutdowns_when_idle_and_queue_empty():
-    manager = patch_config(make_manager())
-    manager._api_get_query = MagicMock(return_value="running")
-    manager._api_post = MagicMock()
-    manager._query_balance_yuan = MagicMock(return_value=None)
-    manager._comfyui_base_cache = COMFYUI_BASE
-    _prime_idle(manager)
-    with patch(f"{MODULE}.requests.get") as mock_get:
-        mock_get.return_value = SimpleNamespace(
-            status_code=200, json=lambda: {"queue_running": [], "queue_pending": []},
-        )
-        manager._watchdog_tick()
-    manager._api_post.assert_called_once()
-    assert "/power_off" in str(manager._api_post.call_args)
-    # 关机后状态缓存失效（下一轮查询不会再误判 running）
-    assert manager._status_cache == "shutdown"
-
-
-def test_watchdog_skips_when_instance_not_running():
-    manager = patch_config(make_manager())
-    manager._api_get_query = MagicMock(return_value="shutdown")
-    manager._api_post = MagicMock()
-    _prime_idle(manager)
-    with patch(f"{MODULE}.requests.get"):
-        manager._watchdog_tick()
-    manager._api_post.assert_not_called()
-
-
-def test_watchdog_shutdown_failure_keeps_retrying():
-    manager = patch_config(make_manager())
-    manager._api_get_query = MagicMock(return_value="running")
-    manager._api_post = MagicMock(side_effect=requests.RequestException("network down"))
-    manager._query_balance_yuan = MagicMock(return_value=None)
-    manager._comfyui_base_cache = COMFYUI_BASE
-    _prime_idle(manager)
-    with patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}._send_alert") as mock_alert:
-        mock_get.return_value = SimpleNamespace(
-            status_code=200, json=lambda: {"queue_running": [], "queue_pending": []},
-        )
-        manager._watchdog_tick()
-    manager._api_post.assert_called_once()
-    mock_alert.assert_called_once()  # 关机失败发 Sentry 告警
-    # 状态缓存未被置为 shutdown → 下一轮 tick 会再尝试
-    assert manager._status_cache != "shutdown"
-
-
-def test_watchdog_alerts_low_balance_throttled():
+def test_on_watchdog_alerts_low_balance_throttled():
     """余额低于阈值时告警（AutoDL 欠费不停机），且节流防止看门狗每分钟刷屏"""
-    manager = patch_config(make_manager(), min_balance=2.0)
-    manager._api_get_query = MagicMock(return_value="running")
-    manager._api_post = MagicMock()
-    manager._query_balance_yuan = MagicMock(return_value=1.0)  # 1 元 < 2 元
-    manager._comfyui_base_cache = COMFYUI_BASE
-    _prime_idle(manager)
-    with patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}._send_alert") as mock_alert:
-        mock_get.return_value = SimpleNamespace(
-            status_code=200, json=lambda: {"queue_running": [], "queue_pending": []},
-        )
-        manager._watchdog_tick()  # 低余额告警 + 正常空闲关机
+    manager = patch_config(make_manager(), min_balance_yuan=2.0)
+    manager._query_balance_yuan = MagicMock(return_value=1.0)
+    member = InstanceMember("autodl_pro", UUID, 0)
+    with patch(f"{MODULE}._send_alert") as mock_alert:
+        manager._on_watchdog(member, manager._read_config())
         assert mock_alert.call_count == 1
-        # 节流：紧接的第二轮告警被抑制
-        manager._last_balance_alert_at = 0.0  # 重置节流窗口再触发一次
-        manager._alert_low_balance(1.0, 2.0)
-        manager._alert_low_balance(1.0, 2.0)  # 300s 内第二次 → 被节流
-        assert mock_alert.call_count == 2
-    manager._api_post.assert_called_once()  # 低余额走告警而非强杀，关机仍按空闲路径
+        manager._on_watchdog(member, manager._read_config())  # 300s 内第二次 → 被节流
+        assert mock_alert.call_count == 1
+
+
+def test_on_watchdog_no_alert_when_balance_ok_or_gate_disabled():
+    manager = patch_config(make_manager(), min_balance_yuan=2.0)
+    manager._query_balance_yuan = MagicMock(return_value=5.0)
+    member = InstanceMember("autodl_pro", UUID, 0)
+    with patch(f"{MODULE}._send_alert") as mock_alert:
+        manager._on_watchdog(member, manager._read_config())
+        mock_alert.assert_not_called()
+
+    manager = patch_config(make_manager(), min_balance_yuan=0.0)
+    manager._query_balance_yuan = MagicMock()
+    with patch(f"{MODULE}._send_alert") as mock_alert:
+        manager._on_watchdog(member, manager._read_config())
+        mock_alert.assert_not_called()
+        manager._query_balance_yuan.assert_not_called()
+
+
+def test_on_watchdog_balance_query_failure_degrades():
+    """余额查询失败防护降级：不告警也不影响正常空闲关机（不得抛错打断看门狗）"""
+    manager = patch_config(make_manager(), min_balance_yuan=2.0)
+    manager._query_balance_yuan = MagicMock(return_value=None)
+    member = InstanceMember("autodl_pro", UUID, 0)
+    with patch(f"{MODULE}._send_alert") as mock_alert:
+        manager._on_watchdog(member, manager._read_config())  # 不抛
+        mock_alert.assert_not_called()
+
+
+def test_on_shutdown_error_sends_alert():
+    manager = patch_config(make_manager())
+    member = InstanceMember("autodl_pro", UUID, 0)
+    with patch(f"{MODULE}._send_alert") as mock_alert:
+        manager._on_shutdown_error(member, RuntimeError("power_off rejected"))
+    mock_alert.assert_called_once()
+    assert mock_alert.call_args.args[0] == "AUTODL_PRO_IDLE_SHUTDOWN_FAILED"
+
+
+# ==================== 旧单实例公开入口 ====================
+
+def test_ensure_running_compat_delegates_to_pool_member_zero():
+    manager = patch_config(make_manager())
+    prime_running_state(manager)
+    manager._api_get_query = MagicMock()
+    assert manager.ensure_running() == COMFYUI_BASE
+    manager._api_get_query.assert_not_called()
+
+
+def test_comfyui_base_url_resolves_via_snapshot_without_boot():
+    """轮询地址入口：snapshot 现查地址，不触发开机/就绪等待"""
+    manager = patch_config(make_manager())
+    manager._api_get_query = MagicMock(return_value=SNAPSHOT_DATA)
+    manager._api_post = MagicMock()
+    with patch(f"{MODULE}.requests.get") as mock_get:
+        assert manager.comfyui_base_url() == COMFYUI_BASE
+    manager._api_post.assert_not_called()
+    mock_get.assert_not_called()
+
+
+def test_comfyui_base_url_unknown_instance_raises():
+    manager = patch_config(make_manager())
+    with pytest.raises(RuntimeError, match="未配置或已摘池"):
+        manager.comfyui_base_url("pro-not-exists")
 
 
 # ==================== 销毁（power_off → release，一键开通/清理配套） ====================
@@ -422,7 +478,7 @@ def test_destroy_instance_power_off_error_propagates():
 
 def test_autodl_pro_api_error_is_runtime_error_subclass():
     """AutodlProApiError 必须是 RuntimeError 子类：
-    既有 except (requests.RequestException, RuntimeError) 调用点兼容性锁定"""
+    通用池层 except (requests.RequestException, RuntimeError) 调用点兼容性锁定"""
     assert issubclass(AutodlProApiError, RuntimeError)
 
 
@@ -485,37 +541,18 @@ def test_api_post_http_error_non_platform_reraises_original():
             )
 
 
-def test_power_on_body_includes_start_command_contract():
-    """power_on 请求体契约锁定（payload=gpu + start_command 幂等脚本）"""
-    manager = patch_config(make_manager())
-    captured = {}
-    manager._api_post = MagicMock(side_effect=lambda base, key, path, body=None, timeout=30.0:
-                                  captured.update(path=path, body=body))
-    manager._query_balance_yuan = MagicMock(return_value=10.0)
-    manager._api_get_query = MagicMock(side_effect=["shutdown", "running"])
-    with patch(f"{MODULE}.time.sleep"):
-        manager._boot_instance(manager._read_config())
-    assert captured["path"].endswith("/power_on")
-    assert captured["body"]["instance_uuid"] == UUID
-    assert captured["body"]["payload"] == "gpu"
-    assert captured["body"]["start_command"] == "bash /root/autodl_start.sh"
-
-
-# ==================== fork 安全（pid 守卫，口径同 xiangongyun/download_io_pool） ====================
+# ==================== fork 安全（pid 守卫，口径同通用层） ====================
 
 def test_forked_child_task_counters_are_isolated_noop():
     """fork 子进程的计数调用必须 no-op 且不污染父进程状态（先于取锁判 pid）"""
     manager = patch_config(make_manager())
     manager.task_started()
     assert manager.active_tasks == 1
-    # 模拟 fork 漂移：子进程内 pid 变了
-    manager._owner_pid = os.getpid() + 1
+    manager._owner_pid = os.getpid() + 1  # 模拟 fork 漂移
     manager.task_started()
     manager.task_finished()
-    manager.task_started()
-    # 回到父进程视角：子进程的调用全部被忽略，计数没有变化
     manager._owner_pid = os.getpid()
-    assert manager.active_tasks == 1
+    assert manager.active_tasks == 1  # 子进程的调用全部被忽略
 
 
 def test_forked_child_active_tasks_reads_zero():
@@ -537,14 +574,13 @@ def test_forked_child_query_bypasses_shared_cache():
     """子进程查状态绕过继承的缓存，且不回写父进程状态"""
     manager = patch_config(make_manager())
     manager._api_get_query = MagicMock(return_value="shutdown")
-    with manager._lock:
-        manager._status_cache = "running"  # 模拟继承的父进程缓存
-        manager._status_cached_at = 0.0    # 置 0 排除 TTL 干扰，锁死缓存语义
+    state = manager._state(UUID)
+    state.status_cache = "running"   # 模拟继承的父进程缓存
+    state.status_cached_at = 0.0     # 置 0 排除 TTL 干扰，锁死缓存语义
     manager._owner_pid = os.getpid() + 1
-    with patch(f"{MODULE}.time.sleep"):
-        status = manager.query_instance_status()
-    assert status == "shutdown"        # 直查 API，未用缓存
-    assert manager._status_cache == "running"  # 未回写继承的父进程缓存
+    status = manager.query_instance_status()
+    assert status == "shutdown"           # 直查 API，未用缓存
+    assert state.status_cache == "running"  # 未回写继承的父进程缓存
 
 
 def test_forked_child_never_starts_watchdog():
@@ -556,3 +592,24 @@ def test_forked_child_never_starts_watchdog():
     threads_after = threading.enumerate()
     assert manager._watchdog_started is False
     assert len(threads_after) == len(threads_before)  # 没有新线程
+
+
+# ==================== 注册表与单例 ====================
+
+def test_module_singleton_exists():
+    assert isinstance(autodl_pro_instance_manager, AutodlProInstanceManager)
+
+
+def test_autodl_pro_registered_in_pool_registry():
+    spec = get_pool_provider("autodl_pro")
+    assert spec is not None
+    assert spec.label == "AutoDL Pro"
+    assert spec.config_prefix == "autodl_pro"
+    assert spec.manager is autodl_pro_instance_manager
+    # 一键开通/销毁端点尚未实现：管理页不展示开通/销毁按钮（capabilities 全 False）
+    assert spec.capabilities.provision is False
+    assert spec.capabilities.destroy is False
+    assert spec.capabilities.provision_action is None
+    assert spec.capabilities.destroy_url_template is None
+    assert spec.legacy_implementation_id is None
+    assert "autodl_pro" in [item.provider for item in list_pool_providers()]
