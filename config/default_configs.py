@@ -680,7 +680,7 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
     {
         'key': 'xiangongyun.instance_uuid',
         'value_type': 'string',
-        'description': '仙宫云固定实例 UUID（需预装 ComfyUI + H3 模型，镜像 fec1c28f-8408-4a4e-bf2a-b943d581a1e6；驱动按需开机、空闲自动关机停费，不销毁实例）',
+        'description': '仙宫云固定实例 UUID（需预装 ComfyUI + H3 模型；一键开通默认部署的镜像见 xiangongyun.provision.image；驱动按需开机、空闲自动关机停费，不销毁实例）',
         'editable': True,
         'is_sensitive': False,
         'quick_config': True
@@ -719,6 +719,44 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'key': 'xiangongyun.idle_shutdown_minutes',
         'value_type': 'string',
         'description': '仙宫云实例空闲多少分钟后自动关机停费（默认 10 分钟，热更新）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'xiangongyun.provision.image',
+        'value_type': 'string',
+        'description': '仙宫云一键开通部署的镜像 ID。须是终端用户自己的 Token 也能部署的镜像'
+                       '（社区/公共镜像；私有镜像只有所有者账号能部署）。默认 fec1c28f，仅支持 H3 '
+                       '参考生/首帧参考；四工作流镜像 10dce1bb 需先在仙宫云控制台分享为社区镜像，'
+                       '且它的图生视频要 48G 显存档才跑得动',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'xiangongyun.provision.image_type',
+        'value_type': 'string',
+        'description': '仙宫云一键开通镜像类型：public（公共）/ community（社区）/ private（私有），'
+                       '默认 community；填了这三个以外的值按默认处理',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'xiangongyun.provision.gpu_model',
+        'value_type': 'string',
+        'description': '仙宫云一键开通的 GPU 型号，须用平台长格式名：NVIDIA GeForce RTX 4090 D'
+                       '（24G 显存，默认，¥1.59/时）/ NVIDIA GeForce RTX 4090 D 48G（¥2.59/时，'
+                       'H3 图生视频 i2v 需要这一档）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'xiangongyun.provision.data_center_id',
+        'value_type': 'string',
+        'description': '仙宫云数据中心 ID（默认 1=浙江一区）。必传，缺省时平台会误报「可用GPU不足」',
         'editable': True,
         'is_sensitive': False,
         'quick_config': False
@@ -764,6 +802,162 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'key': 'autodl_pro.min_balance_yuan',
         'value_type': 'string',
         'description': 'AutoDL 余额防护阈值（元）：开机前余额低于阈值拒绝开机；运行期低于阈值持续告警；≤0 禁用闸门。AutoDL 欠费不会自动停机，请保持余额充足（默认 2.0）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+
+    # ==================== 优云智算（Compshare）自托管 ComfyUI 配置 ====================
+    # UCloud 旗下 GPU 云（api.compshare.cn）：凭据是控制台「账户中心 → API 密钥」的
+    # AccessKey ID/Secret（键名沿用 public_key/private_key，仅内部标识）
+    {
+        'key': 'compshare.public_key',
+        'value_type': 'string',
+        'description': '优云智算 AccessKey ID（H3 四工作流自托管实例；获取：console.compshare.cn 控制台 → 账户中心 → API 密钥 → 创建 AccessKey）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': True,
+        'user_module_grantable': True
+    },
+    {
+        'key': 'compshare.private_key',
+        'value_type': 'string',
+        'description': '优云智算 AccessKey Secret（与 AccessKey ID 配对使用；只在创建时展示一次，请妥善保存）',
+        'editable': True,
+        'is_sensitive': True,
+        'quick_config': True,
+        'user_module_grantable': True
+    },
+    {
+        'key': 'compshare.base_url',
+        'value_type': 'string',
+        'description': '优云智算 API 基础 URL（默认 https://api.compshare.cn）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': True
+    },
+    {
+        'key': 'compshare.instance_uuid',
+        'value_type': 'string',
+        'description': '优云智算固定实例 ID（uhost- 开头；实例内需预装 ComfyUI(8188 端口) + H3 模型，社区镜像 compshareImage-1y50vmx6jtie 开箱即用；驱动按需开机、空闲自动关机停费，不销毁实例）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': True
+    },
+    {
+        'key': 'compshare.project_id',
+        'value_type': 'string',
+        'description': '优云智算项目 ID（留空 = 使用凭据所属账号的默认项目；换账号一般无需填写，控制台 GetProjectList 可查）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'compshare.region',
+        'value_type': 'string',
+        'description': '优云智算地域（默认 cn-wlcb 华北二）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'compshare.zone',
+        'value_type': 'string',
+        'description': '优云智算可用区（默认 cn-wlcb-01 华北二A；开关机/销毁等接口必传 Zone）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'compshare.pool.strategy',
+        'value_type': 'string',
+        'description': '优云智算实例池分配策略：least_busy（最少忙碌优先，默认）或 round_robin（轮询）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    *[
+        {
+            'key': f'compshare.pool.{slot}.instance_uuid',
+            'value_type': 'string',
+            'description': f'优云智算实例池扩展成员 {slot} 实例 ID（全池含主实例最多 8 台）',
+            'editable': True,
+            'is_sensitive': False,
+            'quick_config': False
+        }
+        for slot in range(1, 8)
+    ],
+    *[
+        {
+            'key': f'compshare.pool.{slot}.note',
+            'value_type': 'string',
+            'description': f'优云智算实例池扩展成员 {slot} 备注（卡型/用途）',
+            'editable': True,
+            'is_sensitive': False,
+            'quick_config': False
+        }
+        for slot in range(1, 8)
+    ],
+    {
+        'key': 'compshare.idle_shutdown_minutes',
+        'value_type': 'string',
+        'description': '优云智算实例空闲多少分钟后自动关机停费（默认 10 分钟，热更新；Postpay 关机不收计算费）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'compshare.ssh_password',
+        'value_type': 'string',
+        'description': '优云智算实例 SSH root 密码（端口 23）：开机后经 SSH 拉起 ComfyUI（镜像容器不自启）必须用到；一键开通也会用该密码创建实例',
+        'editable': True,
+        'is_sensitive': True,
+        'quick_config': False
+    },
+    {
+        'key': 'compshare.provision.image_id',
+        'value_type': 'string',
+        'description': '优云智算一键开通部署的社区镜像 ID（默认 compshareImage-1y50vmx6jtie：ComfyUI 0.43.2 + H3 四模型 190G，四条工作流开箱即跑）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'compshare.provision.gpu_type',
+        'value_type': 'string',
+        'description': '优云智算一键开通 GPU 型号：4090（24G 显存，默认——产品以参考生为主，24G 够用）/ 4090_48G（48G 显存 + 96G 主机内存，约 ¥3.61/时，跑 i2v 时改用这一档）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'compshare.provision.cpu',
+        'value_type': 'string',
+        'description': '优云智算一键开通 CPU 核数（默认 16，4090 各档位单卡实测均为 16 核）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'compshare.provision.memory_mb',
+        'value_type': 'string',
+        'description': '优云智算一键开通主机内存（MB，默认 96256=94G，4090 24G 档区间 64–94G 的上限；改用 4090_48G 档时固定 98304=96G）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'compshare.provision.disk_size_gb',
+        'value_type': 'string',
+        'description': '优云智算一键开通系统盘大小（GB，默认 300；镜像 190G，¥0.09/时）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'compshare.provision.name_prefix',
+        'value_type': 'string',
+        'description': '优云智算一键开通实例名前缀（拼接部署日期便于控制台辨认，默认 zjt-auto-compshare）',
         'editable': True,
         'is_sensitive': False,
         'quick_config': False

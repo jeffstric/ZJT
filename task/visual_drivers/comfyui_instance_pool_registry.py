@@ -8,6 +8,8 @@ from typing import Dict, List, Optional
 
 from config.constant import COMFYUI_INSTANCE_POOL_MAX
 
+from .autodl_pro_instance_manager import autodl_pro_instance_manager
+from .compshare_instance_manager import compshare_instance_manager
 from .comfyui_instance_pool import BaseComfyUIInstanceManager
 from .xiangongyun_instance_manager import xiangongyun_instance_manager
 
@@ -57,7 +59,7 @@ def list_pool_providers() -> List[PoolProviderSpec]:
     return sorted(_PROVIDERS.values(), key=lambda item: item.label)
 
 
-# 当前生产 provider：仙宫云。后续 CompShare/AutoDL Pro 等在此追加注册。
+# 当前注册 provider：仙宫云、优云智算、AutoDL Pro。新增 provider 在此追加注册。
 register_pool_provider(PoolProviderSpec(
     provider="xiangongyun",
     label="仙宫云",
@@ -70,4 +72,31 @@ register_pool_provider(PoolProviderSpec(
         provision_action="xgy_provision_modal",
         destroy_url_template="/api/admin/xiangongyun/provision/{instance_id}/destroy",
     ),
+))
+
+# 优云智算（Compshare，UCloud 旗下 GPU 云）：凭据用运营方 AccessKey ID/Secret（系统配置），
+# 开通无需用户粘贴 token，前端走 confirm + 轮询的轻流程（见 admin.js openCompshareProvisionFlow）。
+register_pool_provider(PoolProviderSpec(
+    provider="compshare",
+    label="优云智算",
+    manager=compshare_instance_manager,
+    config_prefix="compshare",
+    capabilities=PoolProviderCapabilities(
+        provision=True,
+        destroy=True,
+        provision_action="compshare_provision_flow",
+        destroy_url_template="/api/admin/compshare/provision/{instance_id}/destroy",
+    ),
+))
+
+# AutoDL Pro（api.autodl.com 容器实例 Pro，2026-11-30 入池）：凭据为开发者 Token
+#（autodl_pro.api_key，is_sensitive）；一键开通/销毁端点尚未实现
+#（见 docs/drivers/autodl_pro_comfyui_api_config.md 后续待办），capabilities 全 False——
+# 管理页可做成员编辑/摘池/重置熔断，但不展示开通/销毁按钮；实例销毁走
+# 平台控制台或 autodl_pro_instance_manager.destroy_instance。
+register_pool_provider(PoolProviderSpec(
+    provider="autodl_pro",
+    label="AutoDL Pro",
+    manager=autodl_pro_instance_manager,
+    config_prefix="autodl_pro",
 ))

@@ -7,6 +7,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
+from config.constant import (
+    XGY_PROVISION_DATA_CENTER_ID,
+    XGY_PROVISION_IMAGE,
+    XGY_PROVISION_IMAGE_TYPE,
+    XGY_PROVISION_GPU_COUNT,
+)
 from task.visual_drivers.xiangongyun_instance_manager import (
     XiangongyunApiError,
     XiangongyunInstanceManager,
@@ -15,6 +21,24 @@ from task.visual_drivers.xiangongyun_instance_manager import (
 MODULE = "task.visual_drivers.xiangongyun_instance_manager"
 UUID = "u4w430fjwu5avcqw"
 COMFYUI_BASE = f"https://{UUID}-8188.container.x-gpu.com"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_provision_config():
+    """本文件不读真实动态配置：一律回落调用方传入的默认值。
+
+    deploy_instance 的机型/机房/镜像走 get_dynamic_config_value；不隔离的话测试会去连
+    真实数据库或读 YAML，断言就不再只取决于被 patch 的常量。覆盖用例自行 patch 返回值。
+    """
+    with patch(f"{MODULE}.get_dynamic_config_value", side_effect=lambda *keys, default=None: default):
+        yield
+
+
+def patch_provision_config(**overrides):
+    """让 deploy_instance 的动态配置读取返回指定值；未覆盖的字段回落传入的默认值。"""
+    def fake(*keys, default=None):
+        return overrides.get(".".join(keys[2:]), default)
+    return patch(f"{MODULE}.get_dynamic_config_value", side_effect=fake)
 
 
 def make_manager():
@@ -318,6 +342,49 @@ def test_deploy_instance_sends_provision_body_and_parses_id():
     assert body["image"] == "img-abc"
     assert body["image_type"] == "community"
     assert body["name"].startswith("zjt-test-")  # 未传 name 时默认前缀+日期
+
+
+def test_deploy_instance_takes_provision_settings_from_dynamic_config():
+    """镜像/类型/机型/机房以后台动态配置为准：换镜像不需要改代码发版"""
+    manager = make_manager()
+    manager._api_post = MagicMock(return_value={"id": "cfg-driven"})
+    with patch_provision_config(
+        image="img-10dce1bb", image_type="private",
+        gpu_model="NVIDIA GeForce RTX 4090 D 48G", data_center_id="2",
+    ):
+        uuid = manager.deploy_instance("tok", "https://api.xiangongyun.com")
+    assert uuid == "cfg-driven"
+    body = manager._api_post.call_args.args[3]
+    assert body["image"] == "img-10dce1bb"
+    assert body["image_type"] == "private"
+    assert body["gpu_model"] == "NVIDIA GeForce RTX 4090 D 48G"
+    assert body["data_center_id"] == 2  # 后台存的是字符串，发给平台必须是整数
+    assert body["gpu_count"] == XGY_PROVISION_GPU_COUNT  # 卡数不开放配置，保持常量
+    assert body["name"].startswith("zjt-auto-provision-")
+
+
+def test_deploy_instance_falls_back_to_defaults_on_blank_or_invalid_settings():
+    """空值、非法镜像类型、非整数机房一律回落常量默认值，不把坏配置透传给平台"""
+    manager = make_manager()
+    manager._api_post = MagicMock(return_value={"id": "fallback"})
+    with patch_provision_config(image="  ", image_type="whatever", gpu_model="", data_center_id="zhejiang"):
+        manager.deploy_instance("tok", "https://api.xiangongyun.com")
+    body = manager._api_post.call_args.args[3]
+    assert body["image"] == XGY_PROVISION_IMAGE
+    assert body["image_type"] == XGY_PROVISION_IMAGE_TYPE
+    assert body["data_center_id"] == XGY_PROVISION_DATA_CENTER_ID
+
+
+def test_deploy_instance_normalizes_case_and_spaces_in_settings():
+    """后台录入的大小写与首尾空格不原样透传给平台"""
+    manager = make_manager()
+    manager._api_post = MagicMock(return_value={"id": "normalized"})
+    with patch_provision_config(image_type=" Community ", image=" img-x ", data_center_id=" 3 "):
+        manager.deploy_instance("tok", "https://api.xiangongyun.com")
+    body = manager._api_post.call_args.args[3]
+    assert body["image_type"] == "community"
+    assert body["image"] == "img-x"
+    assert body["data_center_id"] == 3
 
 
 @pytest.mark.parametrize("payload,expected", [

@@ -562,10 +562,62 @@ const PROVIDER_DEFINITIONS = [
         impactsKey: 'provider_xiangongyun_video_impacts',
         fields: [
             { id: 'api_key', labelKey: 'field_api_key_label', type: 'text', placeholderKey: 'field_api_key_placeholder_xiangongyun', required: true, helpTextKey: 'field_api_key_help_xiangongyun' },
-            { id: 'instance_uuid', labelKey: 'field_instance_uuid_label', type: 'text', placeholderKey: 'field_instance_uuid_placeholder_xiangongyun', required: true, helpTextKey: 'field_instance_uuid_help_xiangongyun' },
             { id: 'base_url', labelKey: 'field_base_url_label_optional', type: 'url', placeholder: 'https://api.xiangongyun.com', required: false, helpTextKey: 'field_base_url_help_xiangongyun' }
         ],
-        configKeyMap: { api_key: 'xiangongyun.api_key', instance_uuid: 'xiangongyun.instance_uuid', base_url: 'xiangongyun.base_url' },
+        // instance_uuid 不在快速配置管理：主实例（槽位 0）统一由「自托管实例池」页
+        // 管理（添加/编辑/一键开通），写同一个配置键 xiangongyun.instance_uuid。
+        configKeyMap: { api_key: 'xiangongyun.api_key', base_url: 'xiangongyun.base_url' },
+        testEndpoint: null
+    },
+
+    {
+        // 优云智算（Compshare，UCloud 旗下 GPU 云）自托管 ComfyUI：H3 四工作流
+        // （固定实例按需开关机，空闲自动关机停费）。AccessKey ID/Secret 在
+        // console.compshare.cn 控制台 → 账户中心 → API 密钥 创建（非裸 token）
+        id: 'compshare_video',
+        nameKey: 'provider_compshare_name',
+        descKey: 'provider_compshare_video_desc',
+        category: 'multimedia',
+        icon: '⚡',
+        docUrl: 'https://www.compshare.cn',
+        lazyRecommended: false,
+        displayOrder: 25,
+        baseName: 'compshare',
+        isOfficialAPI: false,
+        impactsKey: 'provider_compshare_video_impacts',
+        fields: [
+            { id: 'public_key', labelKey: 'field_compshare_public_key_label', type: 'text', placeholderKey: 'field_public_key_placeholder_compshare', required: true, helpTextKey: 'field_public_key_help_compshare' },
+            { id: 'private_key', labelKey: 'field_compshare_private_key_label', type: 'text', placeholderKey: 'field_private_key_placeholder_compshare', required: true, helpTextKey: 'field_private_key_help_compshare' },
+            { id: 'base_url', labelKey: 'field_base_url_label_optional', type: 'url', placeholder: 'https://api.compshare.cn', required: false, helpTextKey: 'field_base_url_help_compshare' }
+        ],
+        // instance_uuid 不在快速配置管理：主实例（槽位 0）统一由「自托管实例池」页
+        // 管理（添加/编辑/一键开通），写同一个配置键 compshare.instance_uuid。
+        configKeyMap: { public_key: 'compshare.public_key', private_key: 'compshare.private_key', base_url: 'compshare.base_url' },
+        testEndpoint: null
+    },
+    {
+        // AutoDL Pro 自托管 ComfyUI（api.autodl.com 容器实例 Pro，自托管实例池 provider
+        // autodl_pro）：与上面的 AutoDL.Art 托管工作流 API（autodl.*，impl 108/109）是
+        // 两套平台，前缀严禁混用（本卡片 autodl_pro.*）。开发者 Token 需个人实名认证；
+        // AutoDL 欠费不停机，管理器有开机前余额闸门（autodl_pro.min_balance_yuan）。
+        id: 'autodl_pro_video',
+        nameKey: 'provider_autodl_pro_name',
+        descKey: 'provider_autodl_pro_video_desc',
+        category: 'multimedia',
+        icon: '🖥️',
+        docUrl: 'https://www.autodl.com/console/center/settings/token',
+        lazyRecommended: false,
+        displayOrder: 26,
+        baseName: 'autodl_pro',
+        isOfficialAPI: false,
+        impactsKey: 'provider_autodl_pro_video_impacts',
+        fields: [
+            { id: 'api_key', labelKey: 'field_api_key_label', type: 'text', placeholderKey: 'field_api_key_placeholder_autodl_pro', required: true, helpTextKey: 'field_api_key_help_autodl_pro' },
+            { id: 'base_url', labelKey: 'field_base_url_label_optional', type: 'url', placeholder: 'https://api.autodl.com', required: false, helpTextKey: 'field_base_url_help_autodl_pro' }
+        ],
+        // instance_uuid 不在快速配置管理：主实例（槽位 0）统一由「自托管实例池」页
+        // 管理（添加/编辑），写同一个配置键 autodl_pro.instance_uuid。
+        configKeyMap: { api_key: 'autodl_pro.api_key', base_url: 'autodl_pro.base_url' },
         testEndpoint: null
     },
 
@@ -578,7 +630,7 @@ const PROVIDER_DEFINITIONS = [
         icon: '🎬',
         docUrl: 'https://platform.vidu.cn/api-keys',
         lazyRecommended: false,
-        displayOrder: 26,
+        displayOrder: 27,
         baseName: 'vidu',
         isOfficialAPI: false,
         impactsKey: 'provider_vidu_impacts',
@@ -671,6 +723,9 @@ PROVIDER_DEFINITIONS.forEach(provider => {
 // 仙宫云一键开通：进行中的部署记录（sessionStorage——刷新页面可恢复续轮询，
 // 关闭标签页自动清除；token 是敏感凭据，不进 localStorage）
 const XGY_PROVISION_PENDING_KEY = 'xgy_provision_pending';
+// 优云智算一键开通总超时：实例创建成功但一直未就绪（如公网 8188 未放行）时停止轮询，
+// 避免无限空转；实例不销毁，按提示处理后可手动填 ID 或重试
+const COMPSHARE_PROVISION_TIMEOUT_MS = 20 * 60 * 1000;
 // 平台实例终态失败关键字（deploy 提交后可能因无货/校验失败被平台终止）
 const XGY_PROVISION_FAILED_STATUS_HINTS = ['fail', 'error', 'destroy', 'expire'];
 
@@ -997,8 +1052,20 @@ const AdminApp = {
                 conflictPoolFull: false,
                 destroyConfirm: false,   // 销毁入口两段确认的第二段
                 destroyLoading: false,   // 销毁请求进行中
+                boundUuid: '',           // 当前绑定的主实例 UUID（打开弹窗时从配置实时加载）
                 pollTimer: null,
                 elapsedTimer: null
+            },
+
+            // 优云智算一键开通轻流程（无弹窗：运营方 AccessKey ID/Secret 已在系统配置，无需用户输入，
+            // 用 confirm 二次确认 + toast 汇报进度；admin.html 零改动）
+            compshareProvisionFlow: {
+                submitting: false,       // create 提交请求进行中
+                instanceId: '',
+                startedAt: null,
+                confirmLoading: false,   // 轮询请求进行中（防重入）
+                pollTimer: null,
+                failedPolls: 0           // 连续失败计数（超上限停止轮询，避免无限空转）
             },
 
             // 字段示例图灯箱（快速配置字段 helpImage 点击放大查看）
@@ -1519,12 +1586,6 @@ const AdminApp = {
 
         commissionTotalPages() {
             return Math.ceil(this.commission.total / this.commission.pageSize);
-        },
-
-        // 当前绑定的仙宫云实例 UUID（快速配置表单值；空 = 未绑定，销毁入口禁用）
-        boundXgyInstanceUuid() {
-            const fd = this.quickConfigModal.providerFormData['xiangongyun_video'] || {};
-            return (fd.instance_uuid || '').trim();
         }
     },
     
@@ -4291,15 +4352,6 @@ const AdminApp = {
                 state.apiKeyConfigured = !!data.api_key_configured;
                 state.poolMax = data.pool_max || 8;
                 state.capabilities = data.capabilities || {};
-
-                // 仙宫云主槽与快速配置主字段保持一致，但不覆盖 Token。
-                if (state.currentProvider === 'xiangongyun') {
-                    const primary = state.list.find(item => item.slot === 0);
-                    const formData = this.quickConfigModal.providerFormData['xiangongyun_video'];
-                    const originalValues = this.quickConfigModal.originalValues['xiangongyun_video'];
-                    if (formData) formData.instance_uuid = primary?.instance_id || '';
-                    if (originalValues) originalValues.instance_uuid = primary?.instance_id || '';
-                }
             } catch (error) {
                 this.showToast(error?.response?.data?.detail || this.t('operation_failed'), 'error');
             } finally {
@@ -4343,12 +4395,30 @@ const AdminApp = {
                 instanceId: item.instance_id || '',
                 note: item.note || '',
                 isNew: !item.configured,
+                provider: state.currentProvider,
                 loading: false
             };
         },
 
         closeSelfHostedPoolEditModal() {
             this.selfHostedPools.editModal.show = false;
+        },
+
+        async onSelfHostedPoolEditProviderChange() {
+            const state = this.selfHostedPools;
+            const modal = state.editModal;
+            const target = modal.provider;
+            if (!target || target === state.currentProvider) return;
+            const slot = modal.slot;
+            modal.show = false;
+            await this.switchSelfHostedPool(target);
+            // 按目标平台的同槽位状态重建弹窗：未配置→新建表单，已配置→编辑表单
+            const item = (state.list || []).find(entry => entry.slot === slot);
+            if (!item) {
+                this.showToast(this.t('operation_failed'), 'error');
+                return;
+            }
+            this.openSelfHostedPoolEditModal(item);
         },
 
         async submitSelfHostedPoolEdit() {
@@ -4479,6 +4549,11 @@ const AdminApp = {
             if (state.currentProvider === 'xiangongyun' &&
                 state.capabilities.provision_action === 'xgy_provision_modal') {
                 this.openXgyProvisionModal();
+                return;
+            }
+            if (state.currentProvider === 'compshare' &&
+                state.capabilities.provision_action === 'compshare_provision_flow') {
+                this.openCompshareProvisionFlow();
                 return;
             }
             this.showToast(this.t('shp_provision_not_supported'), 'error');
@@ -4763,9 +4838,9 @@ const AdminApp = {
         },
 
         // 密钥类字段判定：这类字段默认覆盖毛玻璃遮罩，点击眼睛按钮才显示完整密钥
-        // （app_key/access_key 为火山语音合成凭证，同属敏感密钥）
+        // （app_key/access_key 为火山语音合成凭证，private_key 为优云智算 AccessKey Secret，同属敏感密钥）
         isSecretField(field) {
-            return !field.readOnly && ['api_key', 'token', 'app_key', 'access_key', 'secret_key', 'asset_api_key'].includes(field.id);
+            return !field.readOnly && ['api_key', 'token', 'app_key', 'access_key', 'secret_key', 'asset_api_key', 'private_key'].includes(field.id);
         },
 
         // 条件显示字段：visibleIf: { field: '<fieldId>', truthy?: true, equals?: '<value>' }
@@ -4962,6 +5037,16 @@ const AdminApp = {
             m.conflictPoolFull = false;
             m.destroyConfirm = false;
             m.destroyLoading = false;
+            m.boundUuid = '';
+            // 主实例绑定情况从配置实时读取（槽位 0 由自托管池页管理，不在快速配置表单里）
+            axios.get('/api/admin/config/raw', {
+                headers: { 'Authorization': `Bearer ${this.authToken}` },
+                params: { key: 'xiangongyun.instance_uuid' }
+            }).then(response => {
+                if (response.data.code === 0) {
+                    m.boundUuid = (response.data.data.config_value || '').trim();
+                }
+            }).catch(() => { /* 读取失败仅影响销毁入口可用性，静默降级 */ });
             this.restoreXgyProvisionPending();
         },
 
@@ -5118,7 +5203,7 @@ const AdminApp = {
             }
         },
 
-        // 开通完成：扩展槽不能覆盖主 instance_uuid 表单，否则下次保存会错误换绑。
+        // 开通完成：回填凭据；主实例（槽位 0）由自托管池页管理，这里只刷新销毁入口的绑定显示
         async finishXgyProvision(data = {}) {
             const m = this.xgyProvisionModal;
             this.stopXgyProvisionTimers();
@@ -5132,14 +5217,11 @@ const AdminApp = {
             if (!this.quickConfigModal.originalValues[providerId]) {
                 this.quickConfigModal.originalValues[providerId] = {};
             }
-            const pairs = [{ fieldId: 'api_key', value: m.token }];
+            this.quickConfigModal.providerFormData[providerId].api_key = m.token;
+            this.quickConfigModal.originalValues[providerId].api_key = m.token;
             if (data.config_key === 'xiangongyun.instance_uuid') {
-                pairs.push({ fieldId: 'instance_uuid', value: m.instanceUuid });
+                m.boundUuid = m.instanceUuid;
             }
-            pairs.forEach(p => {
-                this.quickConfigModal.providerFormData[providerId][p.fieldId] = p.value;
-                this.quickConfigModal.originalValues[providerId][p.fieldId] = p.value;
-            });
             this.showToast(this.t('xgy_provision_done_toast'), 'success');
             this.loadConfigs();
         },
@@ -5153,10 +5235,112 @@ const AdminApp = {
             m.show = false;
         },
 
+        // ==================== 优云智算一键开通（轻流程） ====================
+        // 与仙宫云的差异：凭据用运营方 AccessKey（系统配置 compshare.*），无 token 输入
+        // 环节，因此不开弹窗——confirm 二次确认计费 + 15s 轮询 + toast 汇报进度。
+
+        stopCompshareProvisionTimers() {
+            const f = this.compshareProvisionFlow;
+            if (f.pollTimer) { clearInterval(f.pollTimer); f.pollTimer = null; }
+        },
+
+        async openCompshareProvisionFlow() {
+            const f = this.compshareProvisionFlow;
+            if (f.submitting) return;
+            // 计费红线：Postpay 按小时后付费归运营方账号，必须二次确认
+            if (!confirm(this.t('compshare_provision_confirm_billing'))) return;
+            await this.submitCompshareProvision(false);
+        },
+
+        async submitCompshareProvision(force) {
+            const f = this.compshareProvisionFlow;
+            f.submitting = true;
+            try {
+                const response = await axios.post('/api/admin/compshare/provision',
+                    { force },
+                    { headers: { 'Authorization': `Bearer ${this.authToken}` } }
+                );
+                if (response.data.code === 0) {
+                    const instanceId = response.data.data?.instance_uuid || '';
+                    if (!instanceId) {
+                        this.showToast(this.t('compshare_provision_error_generic'), 'error');
+                        return;
+                    }
+                    f.instanceId = instanceId;
+                    f.startedAt = Date.now();
+                    f.failedPolls = 0;
+                    this.showToast(this.t('compshare_provision_submitted', { instance_id: instanceId }), 'success');
+                    this.stopCompshareProvisionTimers();
+                    this.pollCompshareProvisionConfirm();
+                    f.pollTimer = setInterval(() => this.pollCompshareProvisionConfirm(), 15000);
+                }
+            } catch (error) {
+                const status = error?.response?.status;
+                const detail = error?.response?.data?.detail;
+                const msg = typeof detail === 'string' ? detail : (detail?.message || '');
+                if (status === 409 && !force) {
+                    // 池已有成员/满池：展示后端冲突文案，二次确认后强制继续（语义同仙宫云 force）
+                    if (msg && confirm(msg + '\n\n' + this.t('compshare_provision_force_confirm'))) {
+                        await this.submitCompshareProvision(true);
+                        return;
+                    }
+                    if (msg) this.showToast(msg, 'error');
+                } else {
+                    this.showToast(msg || this.t('compshare_provision_error_generic'), 'error');
+                }
+            } finally {
+                f.submitting = false;
+            }
+        },
+
+        async pollCompshareProvisionConfirm() {
+            const f = this.compshareProvisionFlow;
+            if (!f.instanceId || f.confirmLoading) return;
+            f.confirmLoading = true;
+            try {
+                const response = await axios.post(
+                    `/api/admin/compshare/provision/${encodeURIComponent(f.instanceId)}/confirm`,
+                    {},
+                    { headers: { 'Authorization': `Bearer ${this.authToken}` } }
+                );
+                if (response.data.code !== 0) {
+                    f.failedPolls += 1;
+                    if (f.failedPolls >= 20) this.stopCompshareProvisionTimers();
+                    return;
+                }
+                f.failedPolls = 0;
+                const data = response.data.data || {};
+                // 总超时：超过上限仍未就绪（done）则停止轮询并给出可操作提示
+                if (!data.done && f.startedAt && Date.now() - f.startedAt > COMPSHARE_PROVISION_TIMEOUT_MS) {
+                    this.stopCompshareProvisionTimers();
+                    this.showToast(this.t('compshare_provision_timeout'), 'error');
+                    return;
+                }
+                const statusStr = String(data.status || '');
+                if (statusStr && XGY_PROVISION_FAILED_STATUS_HINTS.some(h => statusStr.includes(h))) {
+                    this.stopCompshareProvisionTimers();
+                    this.showToast(this.t('compshare_provision_failed_status') + `（${statusStr}）`, 'error');
+                    return;
+                }
+                if (data.done) {
+                    this.stopCompshareProvisionTimers();
+                    // 主实例（槽位 0）由自托管池页管理，开通完成仅提示 + 刷新配置列表
+                    this.showToast(this.t('compshare_provision_done_toast', { instance_id: f.instanceId }), 'success');
+                    this.loadConfigs();
+                }
+            } catch (error) {
+                // 平台抖动容忍：连续失败超上限才停止轮询
+                f.failedPolls += 1;
+                if (f.failedPolls >= 20) this.stopCompshareProvisionTimers();
+            } finally {
+                f.confirmLoading = false;
+            }
+        },
+
         // 销毁当前绑定实例（两段确认后的第二段触发；后端会同步清空绑定配置）
         async destroyBoundXgyInstance() {
             const m = this.xgyProvisionModal;
-            const uuid = this.boundXgyInstanceUuid;
+            const uuid = m.boundUuid;
             if (!uuid || m.destroyLoading) return;
             m.destroyLoading = true;
             m.error = '';
@@ -5168,16 +5352,10 @@ const AdminApp = {
                 );
                 if (response.data.code === 0) {
                     m.destroyConfirm = false;
-                    const data = response.data.data || {};
-                    const removedKeys = data.removed_config_keys || [];
-                    // 只有主槽被清理时才清主表单；扩展槽销毁不得覆盖主绑定。
+                    // 主槽被清理（扩展槽销毁不清主绑定）：同步刷新销毁入口的绑定显示
+                    const removedKeys = (response.data.data || {}).removed_config_keys || [];
                     if (removedKeys.includes('xiangongyun.instance_uuid')) {
-                        if (this.quickConfigModal.providerFormData['xiangongyun_video']) {
-                            this.quickConfigModal.providerFormData['xiangongyun_video'].instance_uuid = '';
-                        }
-                        if (this.quickConfigModal.originalValues['xiangongyun_video']) {
-                            this.quickConfigModal.originalValues['xiangongyun_video'].instance_uuid = '';
-                        }
+                        m.boundUuid = '';
                     }
                     this.showToast(this.t('xgy_destroy_done_toast', { uuid }), 'success');
                     this.loadConfigs();

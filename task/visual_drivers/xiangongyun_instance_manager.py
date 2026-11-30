@@ -26,6 +26,7 @@ from config.constant import (
     XGY_PROVISION_NAME_PREFIX,
     XGY_STATUS_POLL_INTERVAL_SECONDS,
 )
+from config.config_util import get_dynamic_config_value
 from utils.sentry_util import AlertLevel, SentryUtil
 
 from .comfyui_instance_pool import BaseComfyUIInstanceManager, InstanceMember
@@ -187,16 +188,49 @@ class XiangongyunInstanceManager(BaseComfyUIInstanceManager):
             )
         return payload.get("data") or {}
 
-    # ==================== 一键开通（deploy 公开镜像） ====================
+    # ==================== 一键开通（deploy 配置的镜像） ====================
+
+    _PROVISION_IMAGE_TYPES = frozenset({"public", "community", "private"})
+
+    def _provision_setting(self, field: str, default: Any) -> Any:
+        """一键开通参数读动态配置 ``xiangongyun.provision.<field>``，空值/非法值回落默认值。
+
+        调用方在 ``asyncio.to_thread`` 里执行（同步读库，不阻塞事件循环）。
+        """
+        value = get_dynamic_config_value("xiangongyun", "provision", field, default=default)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return default
+        if isinstance(default, int) and not isinstance(default, bool):
+            try:
+                return int(str(value).strip())
+            except (TypeError, ValueError):
+                logger.warning(
+                    "仙宫云一键开通配置 xiangongyun.provision.%s=%r 不是整数，回落 %r", field, value, default
+                )
+                return default
+        if isinstance(default, str):
+            return str(value).strip()  # 后台录入常带首尾空格，原样发给平台会被拒
+        return value
 
     def deploy_instance(self, api_key: str, base_url: str, name: str = "") -> str:
-        """用用户自己的 Token deploy；实例与费用均归该 Token 所属账号。"""
+        """用用户自己的 Token deploy；实例与费用均归该 Token 所属账号。
+
+        机型 / 机房 / 镜像取动态配置 ``xiangongyun.provision.*``（后台「系统配置」可改，热更新），
+        未配置时回落 config/constant.py 的 ``XGY_PROVISION_*`` 默认值。
+        """
+        image_type = str(self._provision_setting("image_type", XGY_PROVISION_IMAGE_TYPE)).strip().lower()
+        if image_type not in self._PROVISION_IMAGE_TYPES:
+            logger.warning(
+                "仙宫云一键开通镜像类型 %r 非法（应为 public/community/private），回落 %r",
+                image_type, XGY_PROVISION_IMAGE_TYPE,
+            )
+            image_type = XGY_PROVISION_IMAGE_TYPE
         body = {
-            "gpu_model": XGY_PROVISION_GPU_MODEL,
+            "gpu_model": self._provision_setting("gpu_model", XGY_PROVISION_GPU_MODEL),
             "gpu_count": XGY_PROVISION_GPU_COUNT,
-            "data_center_id": XGY_PROVISION_DATA_CENTER_ID,
-            "image": XGY_PROVISION_IMAGE,
-            "image_type": XGY_PROVISION_IMAGE_TYPE,
+            "data_center_id": self._provision_setting("data_center_id", XGY_PROVISION_DATA_CENTER_ID),
+            "image": self._provision_setting("image", XGY_PROVISION_IMAGE),
+            "image_type": image_type,
             "name": name or f"{XGY_PROVISION_NAME_PREFIX}-{time.strftime('%Y%m%d')}",
         }
         data = self._api_post(

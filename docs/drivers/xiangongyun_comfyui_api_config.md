@@ -67,27 +67,49 @@ ComfyUI 应用 API（任务执行，实例内自启，无鉴权）：
 | `xiangongyun.pool.{1..7}.instance_uuid` | 池扩展成员 UUID（全池含成员 0 最多 8 台） | 否 | 否 |
 | `xiangongyun.pool.{1..7}.note` | 池扩展成员备注（卡型/用途） | 否 | 否 |
 | `xiangongyun.idle_shutdown_minutes` | 每台实例独立空闲关机阈值分钟数（默认 10，热更新） | 否 | 否 |
+| `xiangongyun.provision.image` | 一键开通部署的镜像 ID（默认 fec1c28f，仅支持参考生/首帧参考） | 否 | 否 |
+| `xiangongyun.provision.image_type` | 一键开通镜像类型：`public` / `community` / `private`（默认 community） | 否 | 否 |
+| `xiangongyun.provision.gpu_model` | 一键开通 GPU 型号，平台长格式名（默认 NVIDIA GeForce RTX 4090 D） | 否 | 否 |
+| `xiangongyun.provision.data_center_id` | 数据中心 ID（默认 1=浙江一区；缺省时平台误报「可用GPU不足」） | 否 | 否 |
 
-涉及文件：`config.example.yml`、`config/default_configs.py`、`config_prod.base.yaml`、`config_dev.base.yml`、`config_unit.base.yml`（**三 base 文件必须同步，否则存量部署 init 导入 0 条**）、`web/js/admin.js`（PROVIDER_DEFINITIONS `xiangongyun_video` 卡，displayOrder 24）、`web/i18n/locales/{zh-CN,en}/admin.json`。新增池槽配置通过 `alembic/versions/no_167_20261123_add_xiangongyun_instance_pool_config.py` 幂等种入。
+涉及文件：`config.example.yml`、`config/default_configs.py`、`config_prod.base.yaml`、`config_dev.base.yml`、`config_unit.base.yml`（**三 base 文件必须同步，否则存量部署 init 导入 0 条**）、`web/js/admin.js`（PROVIDER_DEFINITIONS `xiangongyun_video` 卡，displayOrder 24）、`web/i18n/locales/{zh-CN,en}/admin.json`。新增池槽配置通过 `alembic/versions/no_167_20261123_add_xiangongyun_instance_pool_config.py` 幂等种入；`xiangongyun.provision.*` 四键与 `idle_shutdown_minutes` 同一路径——登记进 `DEFAULT_CONFIGS` 并写进各 base YAML，应用启动时由 `init_default_configs` 按 YAML 值种入（`tests/config/test_xiangongyun_provision_config.py` 守着两边一致），不需要迁移。
 
 配置方式优先使用「管理后台 → 自托管实例池 → 仙宫云」可视化管理页：添加/编辑实例 UUID 与备注、切换策略、查看活跃/熔断/忙碌、重置熔断、从池移除或平台销毁，均无需接触配置键。系统配置搜索 `xiangongyun.` 与本地 config.yml 仅作为兜底。YAML 数字槽位必须写 `"1"` 等字符串。快速配置弹窗仙宫云卡片也提供**「一键开通实例」**入口（粘贴自己的 Token 自动 deploy + 入池，见下节）。
 
 ## 一键开通（自助部署并入池，2026-11-23）
 
 admin 快速配置弹窗仙宫云卡片「⚡一键开通实例」：用户粘贴**自己的**仙宫云 Token，系统自动
-deploy 公开 H3 镜像（fec1c28f，69.91GB）→ 轮询就绪 → 在实例池中分配最低空槽
+deploy 配置的镜像（默认公开 H3 镜像 fec1c28f，69.91GB）→ 轮询就绪 → 在实例池中分配最低空槽
 （空池写主 `instance_uuid`，非空写 `pool.{N}.instance_uuid`）→ 立即可提交 type 37 任务。
 重复 confirm 同一 UUID 幂等完成，不重复占槽。
 
 **费用归属核心**：deploy 必须用用户自己的 token——实例与费用都归用户本人；
-禁止用运营方 token 代开（`XGY_PROVISION_*` 常量只描述目标卡型/镜像，不含任何凭据）。
+禁止用运营方 token 代开（目标机型 / 机房 / 镜像来自 `xiangongyun.provision.*` 配置与
+`XGY_PROVISION_*` 常量默认值，都不含任何凭据）。
+
+### 换镜像 / 换机型（后台改配置，不需要改代码）
+
+`deploy_instance` 的机型、机房、镜像、镜像类型读动态配置 `xiangongyun.provision.{gpu_model,
+data_center_id,image,image_type}`，热更新；留空或填了非法值（镜像类型不在三个枚举里、机房不是
+整数）回落 `config/constant.py` 的 `XGY_PROVISION_*` 默认值，字符串会去掉首尾空格。
+卡数 `gpu_count` 固定为常量 `XGY_PROVISION_GPU_COUNT`。后台入口：管理后台 → 系统配置，搜索
+`xiangongyun.provision`。
+
+换镜像时注意两点，否则一键开通会直接失败或开出不能用的实例：
+
+- 镜像必须是**终端用户自己的 Token 也能部署的**（社区/公共镜像）。私有镜像只有所有者账号能
+  部署，所以自建镜像要先在仙宫云控制台分享为社区镜像，再把 `image_type` 配成 `community`。
+- 机型要配得起这个镜像。四工作流镜像 `10dce1bb`（参考生/首帧参考/图生视频/数字人）在默认
+  24G 档上跑不了图生视频，且会把实例的 ComfyUI 进程杀掉；要在默认档上用它，需先有图生视频
+  的准入保护（见 `docs/video/xiangongyun_h3_workflows.md` 第七节）。
 
 ### deploy 契约（playground 文档未展开，以实测为准）
 
 - 端点：`POST {base_url}/open/instance/deploy`，异步——响应用户提交并返回实例 id（秒级），
   镜像拉取数分钟，**部署期间不计费**
-- 请求体：`{"gpu_model": "NVIDIA GeForce RTX 4090 D", "gpu_count": 1, "data_center_id": 1,
-  "image": "fec1c28f-...", "image_type": "community", "name": "zjt-auto-provision-<YYYYMMDD>"}`
+- 请求体（默认配置下的取值）：`{"gpu_model": "NVIDIA GeForce RTX 4090 D", "gpu_count": 1,
+  "data_center_id": 1, "image": "fec1c28f-...", "image_type": "community",
+  "name": "zjt-auto-provision-<YYYYMMDD>"}`
 - **`data_center_id` 必传（2026-11-23 实测定位）**：缺省时平台返回误导性
   `"可用GPU不足"`——曾被当成真库存问题挂机两天（544 次 deploy 全被拒）；补上
   dc=1（浙江一区，H3 镜像所在区）立即创建成功。官方 playground 文档
@@ -185,6 +207,40 @@ admin 粘贴 token → POST /api/admin/xiangongyun/provision {token, force?}
 - `process_task_with_retry` 增加跨两个 video job 共享的进程内任务认领，重叠 tick
   不会重复下载、转存或重复 release 同一任务
 
+## 状态轮询与判死（2026-11-27，四实现方共用 base 驱动）
+
+背景事故：i2v 落 24G 档 OOM 杀死 ComfyUI 进程（实例仍 running），旧逻辑每轮
+`/history` 查询失败后调 `ensure_instance_running` → `_wait_comfyui_ready` 死等 120s →
+永远返回 RUNNING「实例短暂不可达」，任务卡到全局 30 次重试上限（数小时），
+且同步阻塞拖垮整个 XGY 调度 job。ComfyUI 的 queue 与 history 均为**内存态**，
+进程重启即清零——「已提交的 prompt_id 在两处均不存在」即任务必丢的铁证
+（出队与写 history 在 `execution.py PromptQueue.task_done` 同锁原子，无竞态窗口）。
+
+现行判定矩阵（`xiangongyun_comfy_base_driver.check_status`）：
+
+| 探测结果 | 判定 |
+|---|---|
+| history 有条目 `error` | FAILED（既有逻辑） |
+| history 有条目未 completed / 在 `/queue`（running/pending） | RUNNING，正常在跑 |
+| history 无条目 + `/queue` 也无（连续 `XGY_DEAD_CONFIRM_ROUNDS`=2 轮） | FAILED「生成服务重启，任务已中断」+ `XIANGONGYUN_TASK_LOST_AFTER_RESTART` 告警 |
+| `/history` 网关 502/503/504 + 实例 running（连续 2 轮） | FAILED「生成服务异常退出」+ `XIANGONGYUN_COMFYUI_DEAD` 告警（进程死亡不自愈） |
+| 网关 5xx + 实例非 running（连续 2 轮） | FAILED「生成实例已关机」+ `XIANGONGYUN_INSTANCE_STOPPED` 告警 |
+| 请求超时/建连失败（网络抖动） | RUNNING 温和重试，不判死、不计数 |
+| 提交成功后超 `XGY_TASK_MAX_AGE_SECONDS`=1800s 仍未终态 | FAILED「生成超时」+ `XIANGONGYUN_TASK_AGE_TIMEOUT` 告警（未知失败模式兜底） |
+
+- 判死观测计数挂在驱动类级 dict（prompt_id 键），任务确认在跑或进入终态即清零；
+  进程重启丢观测 → 退化为温和重试，由全局 `task_queue.max_retry_count` 兜底
+- **轮询期不再调 `ensure_instance_running`**：实例 running 时 120s 就绪等待是纯白等
+  （ComfyUI 死了不会自愈）；实例关机时在途任务必丢（history 随进程消失），
+  拉起也救不回本任务、白烧开机费——开机拉起只发生在提交路径
+- 判死 FAILED **不带** `result_uncertain`（任务已确认丢失，非结果未知），
+  允许外层换实现方重试，用户更快拿到成片
+- 常量统一在 `config/constant.py`：`XGY_DEAD_CONFIRM_ROUNDS`、`XGY_TASK_MAX_AGE_SECONDS`、
+  `XGY_QUEUE_POLL_TIMEOUT_SECONDS`
+- 测试：`tests/base/test_minimax_h3_xiangongyun_v1_driver.py`「轮询判死」组
+  （missing 两轮判死 / 5xx×running 两轮判死 / 5xx×关机判死 / queue 探测失败不判死 /
+  超时兜底 / 提交记锚点 / 网络抖动不拉起）
+
 ## 已知限制与红线
 
 1. **运行期 ComfyUI 公网无鉴权**：`--enable-cors-header` 启动，实例 running 期间任何人可访问 8188 端口提交任务。空闲 10 分钟自动关机限制了暴露窗口；后续可改用带鉴权的启动命令
@@ -208,4 +264,4 @@ admin 粘贴 token → POST /api/admin/xiangongyun/provision {token, force?}
 - [ ] 两台真实实例并发 E2E（确认费用后执行；验证不同 uuid 并行、failover、独立关机与重启恢复）
 - [ ] 长视频/1344×768 在 48G 卡上的显存与时长适配
 - [ ] ComfyUI 鉴权启动命令（消除公网暴露窗口）
-- [ ] 优云智算 CompShare 平台 adapter（按通用池契约实现平台 hook）
+- [x] 优云智算 CompShare 平台 adapter（2026-11-26 接入：4 hook + SSH 拉起 + 端口自愈 + 一键开通；见 compshare_comfyui_api_config.md）

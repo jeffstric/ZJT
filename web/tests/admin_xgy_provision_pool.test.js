@@ -24,13 +24,12 @@ function makeAdmin({ sessionStorage, axios }) {
             xgyProvisionModal: {
                 token: 'token', instanceUuid: 'new-instance', force: false,
                 phase: 'polling', destroyLoading: false, destroyConfirm: true,
-                pollTimer: null, elapsedTimer: null,
+                pollTimer: null, elapsedTimer: null, boundUuid: 'primary-old',
             },
             quickConfigModal: {
-                providerFormData: { xiangongyun_video: { instance_uuid: 'primary-old' } },
-                originalValues: { xiangongyun_video: { instance_uuid: 'primary-old' } },
+                providerFormData: { xiangongyun_video: {} },
+                originalValues: { xiangongyun_video: {} },
             },
-            boundXgyInstanceUuid: 'primary-old',
             authToken: 'auth',
             t: (key) => key,
             showToast: vi.fn(),
@@ -66,20 +65,20 @@ describe('XGY 实例池开通 pending 与表单保护', () => {
         );
     });
 
-    it('扩展槽完成不覆盖主 instance_uuid 表单', async () => {
+    it('扩展槽完成只回填凭据，不影响绑定显示', async () => {
         const admin = makeAdmin({ sessionStorage: { removeItem: vi.fn() } });
         await admin.finishXgyProvision({ config_key: 'xiangongyun.pool.1.instance_uuid' });
-        expect(admin.quickConfigModal.providerFormData.xiangongyun_video.instance_uuid).toBe('primary-old');
         expect(admin.quickConfigModal.providerFormData.xiangongyun_video.api_key).toBe('token');
+        expect(admin.xgyProvisionModal.boundUuid).toBe('primary-old');
     });
 
-    it('主槽完成才回填新 instance_uuid', async () => {
+    it('主槽完成刷新绑定显示（主实例由自托管池页管理，不再回填快速配置表单）', async () => {
         const admin = makeAdmin({ sessionStorage: { removeItem: vi.fn() } });
         await admin.finishXgyProvision({ config_key: 'xiangongyun.instance_uuid' });
-        expect(admin.quickConfigModal.providerFormData.xiangongyun_video.instance_uuid).toBe('new-instance');
+        expect(admin.xgyProvisionModal.boundUuid).toBe('new-instance');
     });
 
-    it('扩展槽销毁不清空主实例表单', async () => {
+    it('扩展槽销毁不清空主绑定显示', async () => {
         const axios = {
             post: vi.fn().mockResolvedValue({ data: {
                 code: 0,
@@ -88,6 +87,6 @@ describe('XGY 实例池开通 pending 与表单保护', () => {
         };
         const admin = makeAdmin({ sessionStorage: {}, axios });
         await admin.destroyBoundXgyInstance();
-        expect(admin.quickConfigModal.providerFormData.xiangongyun_video.instance_uuid).toBe('primary-old');
+        expect(admin.xgyProvisionModal.boundUuid).toBe('primary-old');
     });
 });
