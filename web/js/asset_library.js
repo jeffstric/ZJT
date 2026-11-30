@@ -243,31 +243,87 @@
 
     // ============ 功能开关前置拦截 ============
 
-    var featureStatusCache = null; // {enabled, allowed} | null
+    var featureStatusCache = null; // {enabled, allowed, message} | null
+    var statusRequest = null;      // 进行中的 /status 探测（去重，避免并发重复请求）
+
+    function buildStatusCache(d) {
+        return {
+            enabled: !!d.enabled,
+            allowed: !!d.allowed,
+            message: !d.enabled ? '资产库功能未开启，请联系管理员' : '您还没有资产库使用权限，请联系管理员开启'
+        };
+    }
+
+    // 各页面「入库」按钮选择器（置灰 + 原因提示用；点击提示统一由 ensureEnabled toast 负责）
+    var DISABLED_BUTTON_SELECTOR = [
+        '.image-add-asset-lib-btn',                                        // video_workflow 图片节点
+        '.publish-result-btn[data-asset-add-src]',                         // marketing_agent 生成图卡片（含历史回放补齐）
+        '.preview-tool-btn[data-action="add-scene-image-to-asset-library"]', // storyboard 分镜预览工具条
+        '#preview-add-asset-library-btn',                                  // script_writer 形象图「加入资产库」
+        '.history-asset-add-btn'                                           // marketing_agent 素材库卡片
+    ].join(',');
+
+    /**
+     * 同步「入库」按钮置灰态：
+     * - body 级 class：对之后动态渲染的按钮同样生效（CSS 见 asset_library.css）
+     * - 逐个补 title 原因提示（原 title 存 data-al-orig-title，恢复时还原）
+     */
+    function syncDisabledButtons() {
+        var disallowed = !!(featureStatusCache && !featureStatusCache.allowed);
+        if (document.body) {
+            document.body.classList.toggle('al-feature-disabled', disallowed);
+        }
+        document.querySelectorAll(DISABLED_BUTTON_SELECTOR).forEach(function (btn) {
+            if (disallowed) {
+                if (btn.getAttribute('data-al-orig-title') === null) {
+                    btn.setAttribute('data-al-orig-title', btn.getAttribute('title') || '');
+                }
+                btn.setAttribute('title', featureStatusCache.message);
+            } else {
+                var orig = btn.getAttribute('data-al-orig-title');
+                if (orig !== null) {
+                    if (orig) btn.setAttribute('title', orig);
+                    else btn.removeAttribute('title');
+                    btn.removeAttribute('data-al-orig-title');
+                }
+            }
+        });
+    }
+
+    /**
+     * 探测功能状态（force=true 跳过缓存重新拉取，用于运行期被后台关闭的场景），
+     * 完成后同步按钮置灰态。探测失败返回 null 且不覆盖已有缓存（放行策略同 ensureEnabled）。
+     */
+    function loadFeatureStatus(force) {
+        if (!force && featureStatusCache) return Promise.resolve(featureStatusCache);
+        if (!force && statusRequest) return statusRequest;
+        statusRequest = api('/status').then(function (res) {
+            featureStatusCache = buildStatusCache(res.data || {});
+            syncDisabledButtons();
+            return featureStatusCache;
+        }).catch(function () {
+            return null;
+        }).finally(function () {
+            statusRequest = null;
+        });
+        return statusRequest;
+    }
 
     /**
      * 入口前置检查：功能未开启/无权限时 toast 并返回 false（缓存一次探测）。
      */
     function ensureEnabled(done) {
-        if (featureStatusCache) {
-            if (!featureStatusCache.allowed) toast(featureStatusCache.message || '资产库功能未开启', true);
-            done(!!featureStatusCache.allowed);
-            return;
-        }
-        api('/status').then(function (res) {
-            var d = res.data || {};
-            var allowed = !!d.allowed;
-            featureStatusCache = {
-                enabled: !!d.enabled,
-                allowed: allowed,
-                message: !d.enabled ? '资产库功能未开启，请联系管理员' : '您还没有资产库使用权限，请联系管理员开启'
-            };
-            if (!allowed) toast(featureStatusCache.message, true);
+        loadFeatureStatus(false).then(function (cache) {
+            var allowed = cache ? !!cache.allowed : true;
+            if (!allowed) toast(cache.message, true);
             done(allowed);
-        }).catch(function () {
-            // 状态探测失败：放行（后端接口仍有强校验，不至于误伤可用功能）
-            done(true);
         });
+    }
+
+    // 模块加载即探测一次（有登录态才探测；失败静默，不影响各入口可用性），
+    // 探测返回前用户即点击入口时由 ensureEnabled 的并发去重兜底
+    if (getAuthToken()) {
+        loadFeatureStatus(false);
     }
 
     // ============ 分组下拉（含「新建分组」） ============
@@ -384,6 +440,8 @@
                 submitBtn.disabled = false;
                 submitBtn.textContent = '加入资产库';
                 errBox.textContent = e.message || '加入失败';
+                // 403 可能是运行期被后台关闭功能/回收权限：强制刷新置灰态（/status 为判定源）
+                if (e.status === 403) loadFeatureStatus(true);
             });
         });
     }
