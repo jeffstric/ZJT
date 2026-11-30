@@ -601,6 +601,44 @@ def cameras_match(
     return True
 
 
+THREE_SHOT_ACTOR_VISIBILITY_KEY = "three_shot_actor_visibility"
+
+
+def resolve_three_shot_actor_visibility(prompt_json: Any, aspect: Any = None) -> Optional[Dict[str, bool]]:
+    """读取前端截图时写入的真实角色视锥可见性（{角色名: bool}）。
+
+    数据契约：``prompt_json.three_shot_actor_visibility = {camera, aspect,
+    actors}``，与 ``three_shot_ref_image`` 同一次渲染产出。机位或画幅已经
+    过期、元数据残缺时返回 None，调用方退回坐标投影，绝不沿用旧结果。
+    """
+    prompt = _as_dict(prompt_json)
+    snapshot = prompt.get(THREE_SHOT_ACTOR_VISIBILITY_KEY)
+    if not isinstance(snapshot, dict):
+        return None
+    code = prompt.get("three_scene_code")
+    if isinstance(code, str) and code.strip():
+        code_camera = extract_last_set_camera(code)
+        if code_camera is not None and not cameras_match(snapshot.get("camera"), code_camera):
+            return None
+    if aspect is not None:
+        try:
+            snapshot_aspect = float(snapshot.get("aspect"))
+            current_aspect = float(aspect)
+        except (TypeError, ValueError):
+            return None
+        if snapshot_aspect <= 0 or current_aspect <= 0 or abs(snapshot_aspect - current_aspect) > 1e-6:
+            return None
+    actors = snapshot.get("actors")
+    if not isinstance(actors, dict):
+        return None
+    visibility = {
+        str(name): visible
+        for name, visible in actors.items()
+        if isinstance(visible, bool)
+    }
+    return visibility or None
+
+
 def build_spatial_reference_item(prompt_json: Any) -> Optional[Dict[str, str]]:
     """从 prompt_json 解析可用的 3D 空间参考图（生图注入用）。
 

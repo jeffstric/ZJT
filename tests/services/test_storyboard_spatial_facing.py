@@ -175,9 +175,57 @@ def test_screen_side_near_lens_axis_vs_off_axis():
     assert screen_side(basis, camera["eye"], (0.6, -3.75), tan_h=tan_h) == SIDE_NEAR_LENS
     # 镜头旁 0.6m、前方 0.05m：近侧边缘已出视锥，仍是画面外
     assert screen_side(basis, camera["eye"], (0.0, -3.75), tan_h=tan_h) == SIDE_OFFSCREEN_SIDE
-    # 不传 tan_h：退化口径（横向不超过人偶半宽算贴脸）
+    # 不传 tan_h：只做视轴附近贴脸判定，不再用固定人宽猜横向余量
     assert screen_side(basis, camera["eye"], (0.6, -3.75)) == SIDE_NEAR_LENS
     assert screen_side(basis, camera["eye"], (0.0, -3.75)) == SIDE_OFFSCREEN_SIDE
+
+
+def test_screen_side_shot5_center_outside_portrait_is_offscreen():
+    """板24分镜5回归：李卫国中心在 9:16 竖屏左界外，无实测元数据时不得误报画面左侧。"""
+    camera = {"eye": (1.2, 1.6, 0.5), "target": (0.1, 1.5, -2.0), "fov": 45}
+    basis = _camera_basis(camera["eye"], camera["target"])
+    tan_h = tan_h_from(45, 9 / 16)
+
+    assert screen_side(basis, camera["eye"], (0.15, -0.45), tan_h=tan_h) == SIDE_OFFSCREEN_SIDE
+    assert screen_side(basis, camera["eye"], (0.0, -2.0), tan_h=tan_h) == "画面中央"
+
+
+def test_directive_uses_shot_visibility_over_center_projection():
+    """three_shot_ref_image 同次实测可见性优先：出画角色不进文字位置和颜色身份行。"""
+    code = (
+        "startScene('保安更衣室');\n"
+        "makeActor('李卫国', 0.15, -0.45, {facing: 0, pose: 1});\n"
+        "makeActor('王小胖', 0.0, -2.0, {facing: 0, pose: 1});\n"
+        "setCamera(1.2, 1.6, 0.5, 0.1, 1.5, -2.0, 45);"
+    )
+    directive, _, _ = build_directive_for_scene(
+        code, [], tan_h=tan_h_from(45, 9 / 16), include_color_identity=True,
+        actor_visibility={"李卫国": False, "王小胖": True},
+    )
+
+    assert directive
+    assert "李卫国位于画面外、镜头拍不到" in directive
+    assert "李卫国位于画面左侧" not in directive
+    assert "蓝色人偶=李卫国" not in directive
+    assert "橙色人偶=王小胖（画面中央）" in directive
+
+
+def test_directive_visible_actor_at_frame_edge_gets_side_label():
+    """实测网格部分入画但中心出画：按横向符号写左/右侧，不误标画面外。"""
+    code = (
+        "startScene('走廊');\n"
+        "makeActor('李卫国', -1.5, 0, {facing: 0});\n"
+        "setCamera(0, 1.6, -4, 0, 1.1, 0, 45);"
+    )
+    directive, _, _ = build_directive_for_scene(
+        code, [], tan_h=tan_h_from(45, 9 / 16), include_color_identity=True,
+        actor_visibility={"李卫国": True},
+    )
+
+    assert directive
+    assert "李卫国位于画面右侧" in directive
+    assert "李卫国位于画面外" not in directive
+    assert "蓝色人偶=李卫国（画面右侧）" in directive
 
 
 def test_directive_near_lens_phrase_not_marked_offscreen():
@@ -194,3 +242,121 @@ def test_directive_near_lens_phrase_not_marked_offscreen():
     assert "王小胖位于画面外" not in directive and "王小胖位于相机后方" not in directive
     desc = "【【王小胖】】贴在镜头前，【【李卫国】】站在长凳旁。"
     assert mentioned_frame_conflicts(desc, directive) == []
+
+
+# ============ 正反面矛盾检测器（desc_facing_back_conflicts，2026-11-28） ============
+#
+# 真机板24 分镜2/3/5/7（调查数据 temp/_invest_facing/）：拆分 LLM 声明
+# 「机位在角色正前方」，代码却 facing 0 + 机位在 -Z 侧 = 背位——描述照写
+# 「面部特写/眼神/笑容」，成图跟描述画出正脸，与 3D 相反。
+
+from services.storyboard_spatial.three_composition import desc_facing_back_conflicts
+from services.storyboard_spatial.three_framing import ring_degrees
+from services.storyboard_spatial.three_space_review import (
+    SPACE_REVIEW_SYSTEM,
+    build_space_digest,
+)
+
+# 板24 分镜3 真机代码与描述：facing 0 + 机位在 -Z 侧 = 背位。
+_SHOT_935_CODE = (
+    "moveActor('李卫国', 0.0, 0.0, {facing: 0, pose: 1});\n"
+    "setCamera(0, 1.6, -1.37, 0, 1.6, 0, 45);"
+)
+_DESC_935 = (
+    "【【李卫国】】的面部特写，〖〖金丝细框眼镜〗〗架在鼻梁上，镜片反射着顶灯的白光，"
+    "眼神沉静而锐利，嘴角的憨厚笑意收敛。"
+)
+
+
+def _facing_conflicts(code, desc, tan_h=None):
+    camera = parse_three_code(code)["camera"]
+    _, actors, _ = build_directive_for_scene(code, [], tan_h=tan_h)
+    facings = replay_actor_facings([code])
+    return desc_facing_back_conflicts(desc, camera, actors, facings, tan_h=tan_h)
+
+
+def test_board24_shot3_face_desc_back_camera_hits():
+    """真机板24 分镜3 夹具：面部特写描述 + 背位机位 → 命中，环位近 180°。"""
+    conflicts = _facing_conflicts(_SHOT_935_CODE, _DESC_935)
+    assert len(conflicts) == 1
+    assert conflicts[0]["name"] == "李卫国"
+    assert abs(conflicts[0]["ring_degrees"]) >= 157.5
+
+
+def test_front_camera_with_face_desc_no_conflict():
+    """机位在脸前（facing 0 + 机位 +Z 侧）→ 不命中。"""
+    code = (
+        "moveActor('李卫国', 0.0, 0.0, {facing: 0, pose: 1});\n"
+        "setCamera(0, 1.6, 1.37, 0, 1.6, 0, 45);"
+    )
+    assert _facing_conflicts(code, _DESC_935) == []
+
+
+def test_back_camera_without_face_glyphs_no_conflict():
+    """描述无脸/表情字素（叙述只要动作）→ 不命中。"""
+    desc = "【【李卫国】】站在长凳旁，把外套搭在凳上慢慢整理袖口。"
+    assert _facing_conflicts(_SHOT_935_CODE, desc) == []
+
+
+def test_unmentioned_actor_not_reported():
+    """角色未被【【】】点名（正文直呼）→ 不命中（点名过滤，防误报）。"""
+    desc = "李卫国的面部特写，眼神沉静而锐利，嘴角的笑意收敛。"
+    assert _facing_conflicts(_SHOT_935_CODE, desc) == []
+
+
+def test_offscreen_actor_not_reported():
+    """角色在机位身后（screen_side 相机后方）→ 出画矛盾另有检测器，不在此报。"""
+    code = (
+        "moveActor('李卫国', 0.0, 0.0, {facing: 0, pose: 1});\n"
+        "setCamera(0, 1.6, 1.37, 0, 1.6, 3.5, 45);"
+    )
+    assert _facing_conflicts(code, _DESC_935) == []
+
+
+def test_multiple_actors_reports_only_conflicted():
+    """同镜两人一背一正 → 只报背位者。"""
+    code = (
+        "makeActor('李卫国', 0.0, 0.0, {facing: 0, pose: 1});\n"
+        "makeActor('王小胖', 1.2, 0.0, {facing: 180, pose: 1});\n"
+        "setCamera(0.6, 1.6, -1.37, 0.6, 1.6, 0, 45);"
+    )
+    desc = "【【李卫国】】和【【王小胖】】相视而笑，眼神交错。"
+    conflicts = _facing_conflicts(code, desc)
+    assert [c["name"] for c in conflicts] == ["李卫国"]
+
+
+def test_digest_in_frame_line_carries_facing_label():
+    """回看实测行带朝向档位（与构图指令 facing_camera_label 同源）。"""
+    parsed = {"shot_groups": [{"shots": [
+        {"scene_desc": "面部特写", "three_scene_code": _SHOT_935_CODE},
+    ]}]}
+    digest = build_space_digest(parsed, aspect=9.0 / 16.0)
+    assert "李卫国 画面中央、背位（背对镜头）" in digest
+
+
+def test_digest_front_camera_label_positive():
+    code = (
+        "moveActor('李卫国', 0.0, 0.0, {facing: 0, pose: 1});\n"
+        "setCamera(0, 1.6, 1.37, 0, 1.6, 0, 45);"
+    )
+    parsed = {"shot_groups": [{"shots": [
+        {"scene_desc": "面部特写", "three_scene_code": code},
+    ]}]}
+    digest = build_space_digest(parsed)
+    assert "正位（面向镜头）" in digest
+
+
+def test_space_review_system_has_facing_fix_rule():
+    """回看系统提示词：机位在背后时的修法规则（要脸动机位、要背影转身）。"""
+    assert "水平朝向档位" in SPACE_REVIEW_SYSTEM
+    assert "把机位绕到该角色的脸前" in SPACE_REVIEW_SYSTEM
+    assert "要脸就动机位，要背影就转身" in SPACE_REVIEW_SYSTEM
+
+
+def test_ring_degrees_board24_geometry():
+    """板24 几何锚：分镜3 背位（-180°）、分镜6 形态正位（0° 附近）——守卫
+    沿视线推拉距离不改变环位角，重复拆分不漂移。"""
+    back = ring_degrees((0.0, 1.6, -1.37), (0.0, 0.0), 0.0)
+    front = ring_degrees((0.0, 1.5, -3.0), (0.0, -4.5), 0.0)
+    assert abs(back) > 157.5
+    assert abs(front) < 22.5

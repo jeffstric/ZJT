@@ -85,6 +85,7 @@ from services.storyboard_reference_prompt_service import (
     load_known_character_names,
     normalize_character_mention_tokens,
     reference_urls,
+    resolve_three_shot_actor_visibility,
 )
 from task.pipeline_drivers import PipelineDriverFactory
 from task.pipeline_drivers.h3_prompt_optimize_util import (
@@ -1015,9 +1016,13 @@ class StoryboardAgentCliService:
                 # 彩色人偶，「附加参考图中的彩色人偶」会变成无锚点的误导信号
                 # （真机 2026-11-16：auto-generate 全 21 镜带了无锚点颜色行）。
                 three_shot_url_now = str(prompt_json.get("three_shot_ref_image") or "").strip()
+                actor_visibility = resolve_three_shot_actor_visibility(
+                    prompt_json, aspect=directive_aspect,
+                )
                 composition_directive, _, _ = build_directive_for_scene(
                     three_code, chain_codes, tan_h=directive_tan_h,
                     include_color_identity=bool(three_shot_url_now),
+                    actor_visibility=actor_visibility,
                 )
             except (TypeError, ValueError):
                 composition_directive = None

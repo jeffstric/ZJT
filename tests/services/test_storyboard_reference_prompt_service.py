@@ -698,3 +698,54 @@ def test_build_shot_top_view_item_edge_cases():
         "shot_top_view_image": _snapshot(_shot_camera()),
     }
     assert build_shot_top_view_item(unverifiable) is not None
+
+
+# ==================== 机位截图真实角色可见性（three_shot_actor_visibility） ====================
+
+def test_resolve_three_shot_actor_visibility_returns_fresh_actors():
+    from services.storyboard_reference_prompt_service import resolve_three_shot_actor_visibility
+
+    prompt = {
+        "three_scene_code": "setCamera(-1.8, 1.2, 0.5, 0, 0.9, 0, 55);",
+        "three_shot_actor_visibility": {
+            "camera": _shot_camera(),
+            "aspect": 9 / 16,
+            "actors": {"李卫国": False, "王小胖": True, "坏值": "yes"},
+        },
+    }
+
+    assert resolve_three_shot_actor_visibility(prompt, aspect=9 / 16) == {
+        "李卫国": False,
+        "王小胖": True,
+    }
+
+
+def test_resolve_three_shot_actor_visibility_rejects_stale_camera_or_aspect():
+    from services.storyboard_reference_prompt_service import resolve_three_shot_actor_visibility
+
+    prompt = {
+        "three_scene_code": "setCamera(-1.8, 1.2, 0.5, 0, 0.9, 0, 55);",
+        "three_shot_actor_visibility": {
+            "camera": _shot_camera(),
+            "aspect": 9 / 16,
+            "actors": {"李卫国": False},
+        },
+    }
+    assert resolve_three_shot_actor_visibility(prompt, aspect=16 / 9) is None
+
+    prompt["three_shot_actor_visibility"]["camera"] = {
+        "eye": {"x": 9.0, "y": 1.2, "z": 0.5},
+        "target": {"x": 0.0, "y": 0.9, "z": 0.0},
+        "fov": 55,
+    }
+    assert resolve_three_shot_actor_visibility(prompt, aspect=9 / 16) is None
+
+
+def test_resolve_three_shot_actor_visibility_rejects_malformed_payload():
+    from services.storyboard_reference_prompt_service import resolve_three_shot_actor_visibility
+
+    assert resolve_three_shot_actor_visibility({}) is None
+    assert resolve_three_shot_actor_visibility({"three_shot_actor_visibility": "bad"}) is None
+    assert resolve_three_shot_actor_visibility({
+        "three_shot_actor_visibility": {"actors": {"甲": "false"}},
+    }) is None
