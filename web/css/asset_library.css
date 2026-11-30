@@ -790,3 +790,28 @@ html.theme-dark .al-toast {
 html.theme-dark .al-add-preview {
     background: #262626;
 }
+
+
+/* ============ 功能未开启：各页面「入库」按钮置灰 ============
+ * body.al-feature-disabled 由 web/js/asset_library.js 在 /status 探测返回
+ * 「未开启/无权限」时打上（body 级 class，对之后动态渲染的按钮同样生效）。
+ * 按钮保持可点击（不用 disabled 属性）：点击后由 ensureEnabled toast 给出原因提示。
+ */
+body.al-feature-disabled .image-add-asset-lib-btn,
+body.al-feature-disabled .publish-result-btn[data-asset-add-src],
+body.al-feature-disabled .preview-tool-btn[data-action="add-scene-image-to-asset-library"],
+body.al-feature-disabled #preview-add-asset-library-btn,
+body.al-feature-disabled .history-asset-add-btn {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* 置灰态下压制各页面按钮的 hover 高亮，避免「看起来可点」 */
+body.al-feature-disabled .image-add-asset-lib-btn:hover,
+body.al-feature-disabled .publish-result-btn[data-asset-add-src]:hover,
+body.al-feature-disabled .preview-tool-btn[data-action="add-scene-image-to-asset-library"]:hover,
+body.al-feature-disabled #preview-add-asset-library-btn:hover,
+body.al-feature-disabled .history-asset-add-btn:hover {
+    opacity: 0.5;
+    border-color: inherit;
+}
