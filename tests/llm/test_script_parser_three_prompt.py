@@ -275,6 +275,9 @@ def test_static_rules_carry_desc_camera_division():
     assert "画面描述与 3D 机位的分工" in THREE_SCENE_CODE_REQUIREMENTS
     assert "不写布局与构图" in THREE_SCENE_CODE_REQUIREMENTS
     assert "spatial_layout.camera_anchor" in THREE_SCENE_CODE_REQUIREMENTS
+    assert "orbit_degrees" in THREE_SCENE_CODE_REQUIREMENTS
+    assert "服务端会按角色最终站位与 `facing` 重写 `setCamera` 的 eye" in THREE_SCENE_CODE_REQUIREMENTS
+    assert "背不背对由 `orbit_degrees` 决定" in THREE_SCENE_CODE_REQUIREMENTS
 
 
 def test_rule6_yields_to_rule12_pointer_present(prompt_of):

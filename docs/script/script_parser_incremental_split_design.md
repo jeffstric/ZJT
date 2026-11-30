@@ -294,6 +294,8 @@ strict_json: bool = False
 
 该策略把复杂度放在明确的引用完整性校验上，避免对 `space_unit_refs`、containers、slots、loose positions 和 changed positions 做不可靠的批量重写。
 
+2026-11-29 起，`camera_anchor.relative_to_character` 的角色相对机位不再使用自由文本 `position/distance` 作为真源，改为必填数值 `orbit_degrees`（0°=角色脸正前方，正值=角色右侧，负值=左侧，±180°=正背面；`distance_m`/`eye_height_m` 可选）。段级硬校验由 `services/storyboard_spatial/three_orbit.validate_camera_orbit_structure()` 执行；通过校验后，`three_orbit.apply_orbit_sequence()` 在碰撞与景别取景修复之后按最终 actor 站位/facing 重写 `setCamera` 的 eye。3D 回看的 `camera.orbit` 补丁遵循同一契约，详见 `docs/storyboard/spatial_3d_preview_design.md` §22。
+
 ## 8. 单段校验与重试
 
 每段生成后按顺序执行：

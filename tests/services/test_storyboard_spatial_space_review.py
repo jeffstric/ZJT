@@ -164,7 +164,7 @@ def test_verify_frame_coverage_flags_conflicts_and_clears_after_patch():
     assert conflicts[0]["conflicts"] == ["李卫国", "赵志高"]
 
     response = json.dumps({"shots": [{"index": 0, "actors": [
-        {"name": "李卫国", "x": -0.5, "z": 0},
+        {"name": "李卫国", "x": 0.0, "z": 0},
         {"name": "赵志高", "x": 0.5, "z": 0.8},
     ]}]}, ensure_ascii=False)
     updated = apply_review_response(_lobby_parsed(), response)

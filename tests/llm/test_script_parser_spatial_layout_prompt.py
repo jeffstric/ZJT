@@ -3,6 +3,7 @@ from pathlib import Path
 import math
 
 from llm.script_parser import (
+    JSON_FORMAT_EXAMPLE,
     SCRIPT_PARSER_SYSTEM_PROMPT,
     THREE_SCENE_CODE_REQUIREMENTS,
     _should_repair_spatial_layout,
@@ -23,6 +24,14 @@ def test_script_parser_prompt_requires_spatial_layout_schema():
     assert "shooting_direction" in prompt
     assert "relative_to_character" in prompt
     assert "screen_composition" in prompt
+
+    example = JSON_FORMAT_EXAMPLE
+    assert "orbit_degrees" in example
+    assert "distance_m" in example
+    assert "eye_height_m" in example
+    source = Path("llm/script_parser.py").read_text(encoding="utf-8")
+    assert "0°=角色脸正前方" in source
+    assert "±180°=正背面" in source
     assert "seat_source_constraint" in prompt
     assert "真实" in prompt and "场景" in prompt and "道具" in prompt
     assert "透过车窗" in prompt
@@ -370,3 +379,40 @@ def test_repair_spatial_layout_preserves_physical_slot_identity_without_copying_
     assert slot["position_basis"] == "physical_slot"
     assert slot["screen_position"] == "画面中央偏左（透过挡风玻璃）"
     assert "front_driver_seat" in result["shot_groups"][0]["shots"][1]["spatial_layout"]["continuity"]["unchanged_slots"]
+
+
+# ===== facing 与照片机位对照（2026-11-28 板24 分镜2/3/5/7，temp/_invest_facing/）=====
+#
+# 「面朝照片机位写 180」此前从未显式写出；JSON 输出示例两镜的机位都在角色
+# 背后（ring_degrees 实算 -145.8°/173.7°），示例被逐字模仿，声明「正前方」
+# 落地背位的全库反转率约五成。
+
+
+def test_prompt_rule_facing_180_means_facing_photo_camera():
+    assert "面对照片机位、面向镜头，写 `facing: 180`" in THREE_SCENE_CODE_REQUIREMENTS
+    assert "`facing: 0` 是背对照片机位" in THREE_SCENE_CODE_REQUIREMENTS
+    assert "环位角与 `facing` 数值无关" in THREE_SCENE_CODE_REQUIREMENTS
+
+
+def test_three_code_examples_camera_in_front_of_actor():
+    """JSON 输出示例两镜的机位必须在角色脸前（环位 |角| ≤ 67.5°）。"""
+    from llm.script_parser import (
+        _THREE_CODE_EXAMPLE_FIRST_SHOT,
+        _THREE_CODE_EXAMPLE_NEXT_SHOT,
+    )
+    from services.storyboard_spatial.three_collision import replay_actor_facings
+    from services.storyboard_spatial.three_composition import replay_actor_chain
+    from services.storyboard_spatial.three_framing import parse_three_code, ring_degrees
+
+    for snippet in (_THREE_CODE_EXAMPLE_FIRST_SHOT, _THREE_CODE_EXAMPLE_NEXT_SHOT):
+        # 示例常量的源码转义 \\n 在运行时是「字面反斜杠+n」两字符（拼进 JSON
+        # 示例文本必须是转义序列，不能是裸换行）；喂解析器前转回真实换行。
+        code = snippet.replace("\\n", "\n")
+        actors = replay_actor_chain([code])
+        facings = replay_actor_facings([code])
+        camera = parse_three_code(code)["camera"]
+        assert camera, snippet
+        assert actors, snippet
+        for name, pos in actors.items():
+            ring = ring_degrees(camera["eye"], pos, facings[name])
+            assert ring is not None and abs(ring) <= 67.5, (name, ring, snippet)

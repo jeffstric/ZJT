@@ -10,6 +10,7 @@ from config.constant import ScriptSplitConstants
 from model.script_split_segment import ScriptSplitSegment
 from model.script_split_task import ScriptSplitTask
 from services import script_split_engine
+from services.storyboard_spatial.three_framing import ring_degrees
 
 
 PLAN_ANCHORS = [
@@ -2576,8 +2577,8 @@ def test_space_review_digest_carries_scene_bounds_and_ratio(monkeypatch):
 
 def test_space_review_llm_warns_when_reasoning_starves_the_patch(monkeypatch, caplog):
     """推理模型的思维链计入 max_tokens：推理把额度耗尽时正文为空。返回空串
-    并告警，不再静默成「无需修改」（真机：推理 11421 字符、正文 0 字符）；
-    输出额度提到与描述校对同档 16384。"""
+    并告警，不再静默成「无需修改」。输出额度提到 163840 后仍保留该告警，
+    防止供应商上限或异常长推理再次造成空补丁。"""
     import logging
 
     calls = {}
@@ -2601,7 +2602,7 @@ def test_space_review_llm_warns_when_reasoning_starves_the_patch(monkeypatch, ca
         )
     assert text == ""
     assert calls["max_tokens"] == ScriptSplitConstants.SPACE_REVIEW_MAX_OUTPUT_TOKENS
-    assert ScriptSplitConstants.SPACE_REVIEW_MAX_OUTPUT_TOKENS >= 16384
+    assert ScriptSplitConstants.SPACE_REVIEW_MAX_OUTPUT_TOKENS == 163840
     assert any("空补丁" in record.getMessage() for record in caplog.records)
 
 
@@ -2625,3 +2626,53 @@ def test_space_review_llm_returns_patch_without_warning_when_model_answers(monke
         )
     assert text == '{"shots":[]}'
     assert not [record for record in caplog.records if "空补丁" in record.getMessage()]
+
+
+def test_repair_three_scene_framing_rewrites_camera_from_structured_orbit():
+    """首稿 setCamera 在角色背后，但 orbit=0 时最终机位必须回到脸前。"""
+    parsed = {
+        "characters": [],
+        "shot_groups": [{"shots": [{
+            "shot_id": "s001",
+            "three_scene_code": (
+                "startScene('更衣室');\n"
+                "makeActor('李卫国', 0, 0, {facing: 90});\n"
+                "setCamera(-2, 1.6, 0, 0, 1.2, 0, 45);"
+            ),
+            "spatial_layout": {
+                "camera_anchor": {
+                    "relative_to_character": {
+                        "name": "李卫国",
+                        "orbit_degrees": 0,
+                    }
+                }
+            },
+        }]}],
+    }
+
+    repaired = script_split_engine._repair_three_scene_framing(parsed, {})
+
+    assert repaired == 1
+    camera = script_split_engine.parse_three_code(
+        parsed["shot_groups"][0]["shots"][0]["three_scene_code"]
+    )["camera"]
+    assert camera["eye"] == pytest.approx((2.0, 1.6, 0.0))
+    assert ring_degrees(camera["eye"], (0.0, 0.0), 90.0) == pytest.approx(0.0)
+
+
+def test_camera_orbit_structure_validation_blocks_missing_orbit():
+    parsed = {
+        "shot_groups": [{"shots": [{
+            "shot_id": "s001",
+            "spatial_layout": {
+                "camera_anchor": {
+                    "relative_to_character": {"name": "李卫国"}
+                }
+            },
+        }]}],
+    }
+
+    errors = script_split_engine.validate_camera_orbit_structure(parsed)
+
+    assert [error["code"] for error in errors] == ["camera_orbit_missing"]
+    assert errors[0]["severity"] == "error"

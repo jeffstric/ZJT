@@ -63,8 +63,12 @@ from services.storyboard_spatial.three_code import (
     parse_stage_blocks,
 )
 from services.storyboard_spatial.three_composition import (
+    desc_facing_back_conflicts,
     desc_stage_conflicts,
+    replay_actor_chain,
+    replay_actor_facings,
     stage_block_visibility,
+    tan_h_from,
 )
 from services.storyboard_spatial.three_framing import (
     DEFAULT_FRAMING_ASPECT,
@@ -72,6 +76,11 @@ from services.storyboard_spatial.three_framing import (
     parse_three_code,
     repair_code_sequence,
     repair_framing_sequence,
+)
+from services.storyboard_spatial.three_orbit import (
+    apply_orbit_sequence,
+    get_camera_orbit_anchor,
+    validate_camera_orbit_structure,
 )
 from services.storyboard_spatial.three_space_review import (
     SPACE_REVIEW_PENDING_CODE,
@@ -1270,9 +1279,16 @@ async def _store_parsed_segment(
     # 描述-布景冲突诊断（纯几何，2026-11-28）：校对器是 LLM、可能 fail-open；
     # 落库前确定性复核一遍，残留冲突挂 location_diagnostics 供前端可见。
     _append_desc_stage_conflict_diagnostics(task, parsed, segment_context)
+    # 正反面矛盾诊断（纯几何，2026-11-28 板24 分镜2/3/5/7）：回看可能修也
+    # 可能不修「机位在角色背后」，落库前确定性复核一遍，残留矛盾挂
+    # location_diagnostics 供前端可见。
+    _append_desc_facing_back_diagnostics(task, parsed, segment_context)
     hard_structure_errors = await _validate_segment_location_structure(
         parsed, cfg, plan=plan,
     )
+    # 结构化角色环位硬校验（2026-11-29）：relative_to_character 存在时必须带
+    # 数值 orbit_degrees，否则 orbit 求解器无法成为机位真源，走既有 QC/重试。
+    hard_structure_errors.extend(validate_camera_orbit_structure(parsed))
     errors: List[Dict[str, Any]] = list(
         strategy.validate_segment_result(parsed, plan, seg.segment_id) or []
     )
@@ -2397,6 +2413,19 @@ async def step_publish(task: ScriptSplitTask) -> None:
             "location_blocks": location_stage_blocks,
         },
     )
+    # 正反面矛盾诊断（发布终检后口径，与 desc_stage_conflict 同缺口）：终检
+    # 修完的机位才是真实落库机位；回看没修的「机位在角色背后」在此最终复核
+    # 可见。整链无段间播种（重放跨段顺序推进，与 repair_framing_sequence
+    # 的整链 items 同口径），诊断随 build_storyboard_scenes 落库。
+    await asyncio.to_thread(
+        _append_desc_facing_back_diagnostics,
+        task,
+        final_result,
+        {
+            "segment_id": "发布终检",
+            "three_code_aspect": aspect_from_ratio(workflow_ratio),
+        },
+    )
 
     scenes_payload = await asyncio.to_thread(
         build_storyboard_scenes_from_parsed_script,
@@ -2811,9 +2840,11 @@ def _attach_stage_blocks_to_items(
 
 
 def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[str, Any]) -> int:
-    """段内 three_scene_code 景别取景守卫，就地修复并返回修复镜头数。
+    """段内 three_scene_code 守卫链，就地修复并返回修复镜头数。
 
-    链状态跨镜保持（重放语义与前端一致）；段首镜继承上游时用
+    顺序：站位碰撞修复 → 景别取景修复 → 结构化 orbit 机位重算。orbit 放最后，
+    保证最终 actor 站位/facing 与最终 setCamera 一致；target/fov 仍由取景守卫
+    与模型代码承载。链状态跨镜保持（重放语义与前端一致）；段首镜继承上游时用
     previous_three_scene_code 播种链状态（拿不到时该镜 fail-open 跳过。
     预览读取侧不再改写机位，只把取景诊断挂到响应上）。必须入画角色取
     characters_present（id→name 经 parsed['characters'] 映射），缺失时
@@ -2841,6 +2872,7 @@ def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[st
                 "shot_type": shot.get("shot_type"),
                 "in_frame_names": in_frame_names,
                 "shot_ref": str(shot.get("shot_id") or shot.get("shot_number") or ""),
+                "orbit_anchor": get_camera_orbit_anchor(shot.get("spatial_layout")),
                 "scene_text": " ".join(
                     str(shot.get(key) or "")
                     for key in ("opening_frame_description", "scene_detail", "scene_desc")
@@ -2874,15 +2906,33 @@ def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[st
         aspect=aspect,
         seed_codes=seed_codes,
     )
+    # 结构化 orbit 机位重算（最后执行）：以 framing 后最终 actor 站位/facing
+    # 为准，重写 setCamera 的 eye；target/fov 与缺省距离/高度沿用 framing 结果。
+    orbit_results = apply_orbit_sequence(
+        [
+            {**item, "code": result["code"]}
+            for item, result in zip(items, framing_results)
+        ],
+        seed_codes=seed_codes,
+    )
     repaired = 0
-    for shot, collision_result, framing_result in zip(shots, results, framing_results):
-        if framing_result["changed"]:
+    for shot, collision_result, framing_result, orbit_result in zip(
+        shots, results, framing_results, orbit_results,
+    ):
+        if orbit_result["changed"]:
+            shot["three_scene_code"] = orbit_result["code"]
+            repaired += 1
+        elif framing_result["changed"]:
             shot["three_scene_code"] = framing_result["code"]
             repaired += 1
         elif collision_result["changed"]:
             shot["three_scene_code"] = collision_result["code"]
             repaired += 1
-        for diagnostic in list(collision_result["diagnostics"]) + list(framing_result["diagnostics"]):
+        for diagnostic in (
+            list(collision_result["diagnostics"])
+            + list(framing_result["diagnostics"])
+            + list(orbit_result["diagnostics"])
+        ):
             logger.info(
                 "task 段 %s 镜 %s： %s",
                 segment_context.get("segment_id"),
@@ -3007,6 +3057,94 @@ def _append_desc_stage_conflict_diagnostics(
     if touched:
         logger.info(
             "task %s 段 %s 描述-布景冲突诊断 %d 镜（desc_stage_conflict）",
+            task.id, segment_context.get("segment_id"), touched,
+        )
+    return touched
+
+
+def _append_desc_facing_back_diagnostics(
+    task,
+    parsed: Dict[str, Any],
+    segment_context: Dict[str, Any],
+) -> int:
+    """正反面矛盾确定性检测（2026-11-28 故事板24 分镜2/3/5/7，纯函数）。
+
+    拆分 LLM 在 camera_anchor 声明「机位在角色正前方」，three_scene_code 却
+    把机位写进角色背后（facing 与 setCamera 环位不自洽；全库统计声明「正前
+    方」落地背位约五成，调查数据 temp/_invest_facing/）——描述照写脸/表情，
+    成图跟描述画出正脸，与 3D 相反，审查 fail。3D 回看（LLM 补丁，fail-open
+    可能不修）之后本检测在最终代码上复核：描述以【【】】点名且写了脸/表情词
+    的在画角色，机位环位仍在其背后（|角| > RING_BACK_DEG）时往
+    shot['location_diagnostics'] 追加 desc_facing_back_conflict 警告——前端
+    3D 预览诊断列表直接显示，不阻断拆分、不改写任何字段；重复落库按
+    message 去重。挂点与 _append_desc_stage_conflict_diagnostics 相同两处。
+    链状态跨镜保持（与校对器同口径：段首镜继承上游时用
+    previous_three_scene_code 播种）。返回追加诊断的镜头数。
+    """
+    if not segment_context.get("three_code_aspect"):
+        return 0
+    shots = [
+        shot
+        for shot in _iter_parsed_shots(parsed)
+        if str(shot.get("three_scene_code") or "").strip()
+    ]
+    if not shots:
+        return 0
+    aspect = segment_context["three_code_aspect"]
+    seed = str(segment_context.get("previous_three_scene_code") or "").strip()
+    chain = [seed] if seed else []
+    touched = 0
+    for shot in shots:
+        code = str(shot.get("three_scene_code") or "")
+        desc = "\n".join(
+            str(shot.get(key) or "")
+            for key in ("opening_frame_description", "scene_detail", "scene_desc")
+        ).strip()
+        chain.append(code)
+        if not code.strip() or not desc:
+            continue
+        try:
+            camera = parse_three_code(code)["camera"]
+        except Exception:
+            camera = None
+        if not camera:
+            continue
+        codes = [c for c in chain if normalize_three_scene_code(c)]
+        actors = replay_actor_chain(codes)
+        facings = replay_actor_facings(codes)
+        tan_h = tan_h_from(camera.get("fov"), aspect)
+        conflicts = desc_facing_back_conflicts(desc, camera, actors, facings, tan_h=tan_h)
+        if not conflicts:
+            continue
+        diagnostics = shot.get("location_diagnostics")
+        if not isinstance(diagnostics, list):
+            diagnostics = []
+        seen_messages = {
+            str(entry.get("message") or "")
+            for entry in diagnostics
+            if isinstance(entry, dict)
+        }
+        appended = False
+        for conflict in conflicts:
+            message = (
+                f"画面描述写「{conflict['name']}」的脸/表情，但本镜机位在其背后约"
+                f"{abs(conflict['ring_degrees']):.0f}°（只能拍到后脑）——成图会跟描述"
+                "画出正脸，与 3D 空间相反；机位应绕到该角色脸前，或按叙事让该角色转身"
+            )
+            if message in seen_messages:
+                continue
+            diagnostics.append({
+                "code": "desc_facing_back_conflict",
+                "severity": "warning",
+                "message": message,
+            })
+            appended = True
+        if appended:
+            shot["location_diagnostics"] = diagnostics
+            touched += 1
+    if touched:
+        logger.info(
+            "task %s 段 %s 正反面矛盾诊断 %d 镜（desc_facing_back_conflict）",
             task.id, segment_context.get("segment_id"), touched,
         )
     return touched

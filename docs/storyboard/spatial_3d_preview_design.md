@@ -425,6 +425,7 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 >   | `location_stage_conflict` | error | world 已存在而段首镜仍写 makeStage（LLM 违约重摆布景，剥离照旧） |
 >   | `location_actor_out_of_bounds` | warning | 站位超出 world_bounds 内缩 0.2m |
 >   | `location_camera_outside_world` | warning | 机位 eye 超出地面 bounds 外扩 0.5m（穿墙机位）。**注意**：该诊断在发布终检之前算，终检改过的机位不重算（2026-11-25 未改，见 scene_3d_world_binding_design.md §2.2.1 末） |
+>   | `desc_facing_back_conflict` | warning | 2026-11-28 新增：描述要拍某角色的脸/表情但机位在其背后约180°（只能拍到后脑），成图会与 3D 相反；应把机位绕到该角色脸前或按叙事转身（§21） |
 >   | `prop_build_reinstated` | info | 被裁镜丢失的 makeProp 定义已从段检查点回收注入 |
 >   | `collision_actor_in_stage` | warning | 站立角色嵌 makeStage 家具体块（§12.6 体块碰撞，2026-11-21） |
 >   加既有 `location_world_created` / `location_world_reused(_drift)` /
@@ -462,11 +463,11 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 > (0.75m，严格留在 OTS 带内 → 下一轮幂等跳过)；推后若仍在视轴中央
 > （|x_norm| < 0.75）再横向挪到画缘成前景肩膀。写回形态与碰撞守卫同
 > （增量 `moveActor`），朝向/姿态不动，方向退化 fail-open。
-> 配套两处口径：①构图指令 `screen_side` 贴机位带（前方 ≤0.3m）不再一律
-> 判「画面外」——近侧边缘仍在视锥内（|lateral|−半宽 ≤ forward·tan_h）的
-> 实体改判新档 `SIDE_NEAR_LENS`「镜头正前方（贴脸遮挡画面）」，横向已离开
-> 视锥的贴脸实体（从镜头旁经过）仍判画面外——旧口径与 3D 截图相反，
-> 生图按文字画出无遮挡全景；②3D 回看补丁落地前校验「镜头嵌入人物」：
+> 配套两处口径：①构图指令 `screen_side` 贴机位带（前方 ≤0.3m）只认实体
+> 中心是否压到视轴——压上改判新档 `SIDE_NEAR_LENS`「镜头正前方（贴脸遮挡画面）」，
+> 横向已离开视锥的贴脸实体（从镜头旁经过）仍判画面外；后续修订（板24 分镜5）
+> 又把一般横向出画从「固定人宽近侧边缘」改为中心点兜底 + 截图链路真实网格
+> 实测覆盖，避免把取景安全余量当成人体轮廓；②3D 回看补丁落地前校验「镜头嵌入人物」：
 > 角色坐标距机位 <0.35m 或机位补丁贴进任意在场角色 <0.35m → 该条拒收
 > （fail-open，其余照常），system prompt 同步写明会被拒收（§14.3）。
 > 测试：`test_embedded_actor_is_pushed_off_the_lens`（含幂等）、
@@ -700,7 +701,10 @@ audit_entrance / 墙状块判定自动受益于换序修复）。
   本镜。道具按 `build` 画出的网格渲染，没有外形时退回圆球，都不把世界库参考图贴进场景。按 `setCamera`
   （读取侧若修过站位碰撞，截图用修复后的代码；机位仍是模型写的 `setCamera`）渲染一帧 → 上传
   （`/api/upload-agent-image`）→ URL 写回 `prompt_json.three_shot_ref_image`
-  （经 `sceneToPromptPayload` 全量写回，three_scene_code 不丢）；
+  （经 `sceneToPromptPayload` 全量写回，three_scene_code 不丢）。同一次渲染还按
+  真实角色网格顶点做视锥检测（蒙皮人偶先经 `boneTransform` 取当前姿态），写回
+  `prompt_json.three_shot_actor_visibility = {camera, aspect, actors}`——不再用
+  固定人宽猜「中心出画但身体可能入画」；
 - ensure 时机：批量生成（`submitMissingFirstFrameBatch`，仅补缺失）+ 单镜直填生图
   （`sendDirectImage`）+ 3D 预览之外的任何生图入口都会自动补齐；
 - 服务端 `generate_image` 把该截图插到**图片链路参考图首位**+图例「图1是3D空间构图：
@@ -710,7 +714,10 @@ audit_entrance / 墙状块判定自动受益于换序修复）。
   人和道具的画面左右。不写「右前 / 右后」（旧词表把脸前方误写成右后方），
   不按距离写成特写或中景，不按距离写成在手中或在身旁，
   也不要求离焦点最近的人物当构图中心。画面描述里的三分线不能把左右改到另一侧。
-  图1的图例要求成图左右跟这张 3D 截图，场景图只提供材质和气氛。
+  角色可见性优先消费 `three_shot_actor_visibility`（机位与画幅新鲜校验通过才用）；
+  缺失或过期时只按角色中心点投影，不再复用取景守卫的 `FRAMING_ACTOR_HALF_WIDTH`
+  猜人体轮廓——该常量仍只服务取景修复。图1的图例要求成图左右跟这张 3D 截图，
+  场景图只提供材质和气氛。
 
 ### 13.3 测试
 
@@ -882,7 +889,13 @@ location 世界时剥离 `startScene`，同 location 的后续重放因此保留
 测试：`tests/services/test_storyboard_spatial_space_review.py`（摘要两条事实、
 横屏/未传世界不写同框数字、系统 prompt 文案）、`tests/services/
 test_script_split_engine.py`（回看摘要收到画幅与场景范围、空补丁告警与
-16384 额度）。
+输出额度）。
+
+**2026-11-29 输出额度再提高 10 倍**：任务88 seg_0001 在 16384 额度下再次出现
+同类空补丁——模型已在 45939 字符推理中算出分镜2/3的前侧机位，但正文 JSON
+未输出便封顶，系统保留第一稿。`SPACE_REVIEW_MAX_OUTPUT_TOKENS` 因此由 16384
+调为 **163840**。该值只是本端请求预算，供应商自身最大输出上限仍需以其接口
+能力为准；空补丁告警与「保留第一稿」行为不变。
 
 ### 14.3 回看补丁的「镜头嵌入人物」拒收（2026-11-28）
 
@@ -1281,8 +1294,9 @@ build_directive_for_scene）输出档位。
 符合 3D 空间——人不对或多出人、机位视角不对（照抄了场景图视角）、多出 / 缺失物品
 等。判定规则全在提示词里，代码不含任何判定逻辑。
 
-界面：分镜卡状态行多一个徽标（不符3D / 符合3D / 3D审查中 / 3D已改·待复审 /
-3D审查失败）；本弹窗侧栏在「一致性诊断」之前多一个「成图一致性审查（3D 空间）」
+界面：分镜卡状态行多一个徽标（不符3D / 有瑕疵 / 符合3D / 3D审查中 /
+3D已改·待复审 / 3D审查失败，2026-11-28 新增黄色 `flawed` 档）；本弹窗侧栏在
+「一致性诊断」之前多一个「成图一致性审查（3D 空间）」
 面板，头部多一个「审查成图」按钮（点击：先落盘挂起的机位修改 → 重拍本镜 3D 截图
 → 调视觉模型）。审查之后用户再改机位，旧结论标成「待复审」（§9 机位保存处对账）。
 
@@ -1291,3 +1305,154 @@ build_directive_for_scene）输出档位。
 参考图清单、`build_directive_for_scene` 构图指令、本镜 3D 截图），现有代码里只有
 带 `[shot-conformity]` 标记的挂点。设计、数据契约与迁移步骤见
 [shot_conformity_review.md](shot_conformity_review.md)。
+## 21. 正反面矛盾：「声明正前方」落地背位（2026-11-28，故事板24 分镜2/3/5/7 病根）
+
+### 21.1 调查结论（先于修复）
+
+真机板24（拆分任务 84，8 镜）与全库统计（4 个带 3D 代码的故事板、78 个画面
+内角色样本，`temp/_invest_facing/stats_facing.py` 可复跑）钉死：
+
+- **拆分 LLM 的意图是拍正脸，是 3D 落地摆反了**——LLM 在
+  `spatial_layout.camera_anchor` 声明「机位在角色正前方」的 38 个样本里
+  19 个（50%）的 `three_scene_code` 实际把机位写进角色背后（`facing: 0` +
+  机位在 -Z 侧 → `facing_camera_label` 判背位、3D 截图人偶后脑对镜头）；
+  声明「后方」的 4 个里 2 个实际正位。几何规律干净：`facing: 0` + 机位在
+  角色 -Z 侧 19/19 背位，+Z 侧 20/20 露脸——渲染/后端/沙箱三方约定一致，
+  不存在前后算反。
+- 病根不是「LLM 抱着一套相反的约定」：按「LLM 把 facing 0 当成面向 -Z」
+  解读的自洽率仅 62%——它对 `facing: 0` 朝哪边**没有稳定认知**。提示词
+  规则 10「环位从角色的脸量起，避免机位跑到后脑」自 2026-11-13 就在，
+  之后四个板反转率始终五成上下——口头警告对该模型无效。土壤（推测）：
+  「照片机位在 -Z 侧 ⇒ 面向照片机位写 `facing: 180`」这条对照从未显式写出；
+  环位角（0°/180°）与 `facing` 值共用同一组数字易串线；JSON 输出示例两镜的
+  机位都被写在角色背后（`ring_degrees` 实算 -145.8°/173.7°），示例被逐字
+  模仿。
+- **链路此前零校验**：`three_framing.ring_degrees` / 
+  `swing_back_camera_to_front`（背后机位绕到脸前）自引入起只有测试调用，
+  生产零挂点；3D 回看实测行只给角色世界朝向角、不给「机位在谁背后」；
+  校对器不传朝向且规则 3 明文不动脸朝向。
+- 连带修正 2026-11-18 §18 的归因：至少板5 的 12 例、板24 的 5 例里
+  「3D 背影」本身就是误摆，成图画正脸是**跟着正确的描述**走；朝向档位
+  指令越强越是在拿 3D 的错误压描述。
+
+修复原则（与「描述对齐到 3D」的边界）：3D 摆反时**修 3D，不改描述**——
+把「面部特写」改写成「后脑勺特写」会固化摆错的机位、毁掉叙事（板24 分镜3
+的 narrative_purpose 明写「通过面部特写揭示锐利气质」）；描述保真 + 3D 修正
+后，成图自然两边都对；3D 没修成时终检诊断让矛盾对人可见（审查照常 fail，
+flag 的是真问题）。
+
+### 21.2 四件套
+
+1. **终检诊断**（确定性，不阻断）：`three_composition.desc_facing_back_conflicts`
+   ——描述以【【】】点名且含脸/表情字素（脸/面/眼/笑/眸/眉/神情/表情/目光/
+   眼神/回头/正脸/侧脸，宽召回立场：诊断只告警）的在画角色中，机位环位角
+   （`three_framing.ring_degrees`，0=脸正前方）|角| > `RING_BACK_DEG`(115°，
+   后侧 3/4 深区与背位) 即冲突，返回 `[{name, ring_degrees}]`。引擎
+   `_append_desc_facing_back_diagnostics`（与 `_append_desc_stage_conflict_diagnostics`
+   同两挂点：`_store_parsed_segment` 开头 + 发布整链终检后；链重放与校对器
+   同口径，段首镜用 `previous_three_scene_code` 播种；按 message 幂等去重）
+   追加 `desc_facing_back_conflict`(warning)：message 点名角色与环位度数，
+   给出修法（机位绕到脸前 / 按叙事转身）。回看修好的镜不报。
+2. **3D 回看扩围**（肇事者自修）：`_coverage_lines` 的「入画实测」每画面内
+   角色追加朝向档位（复用构图指令 `facing_camera_label` 五档，出画角色不标）；
+   `SPACE_REVIEW_SYSTEM` 新规则——描述明显在拍某人的脸而档位是后侧/背位
+   ⇒ 机位被写到了他背后，写 camera 补丁把机位**绕到脸前**（保持距离/高度/
+   fov 只改水平方位，不拉远）；描述明确要背影而档位是正位 ⇒ actors 补丁
+   转身（facing）。要脸动机位、要背影转身，由描述叙事裁决；描述没提正反面
+   不为朝向本身动补丁。
+3. **提示词补漏**（`THREE_SCENE_CODE_REQUIREMENTS`）：规则 9 与规则 10 各补
+   对照——「默认照片机位在 -Z 侧：要面对照片机位/面向镜头写 `facing: 180`，
+   `facing: 0` 是背对照片机位」「环位角与 `facing` 数值无关：机位在脸正前方
+   就是 0° 正位，与 facing 无关」。JSON 输出示例两镜机位改到角色脸前
+   （环位约 17°/4°，`test_three_code_examples_camera_in_front_of_actor`
+   用 `ring_degrees` 断言，改示例坐标必须同步）。
+4. **校对器防护**：`_collect_desc_shots` 投影事实带朝向档位（P0-A，
+   `actor_facings=replay_actor_facings`，**不新增正反面预筛**）；system
+   prompt 规则 3 加「正反面矛盾不改描述」——该修的是 3D（回看/终检诊断），
+   描述改写成背影会固化摆错、毁叙事。
+
+### 21.3 测试与真机验证
+
+- `tests/services/test_desc_facing_back_diagnostics.py`：引擎诊断挂
+  location_diagnostics、幂等去重、不覆盖既有诊断、fail-open（缺画幅/缺描述/
+  无机位/不播种）、段间播种、背影叙述不报。
+- `tests/services/test_storyboard_spatial_facing.py` 追加：检测器板24 分镜3
+  夹具命中/正位不命中/无脸词不命中/未点名不命中/出画不报/多人只报冲突者、
+  回看实测行档位、回看 system 规则文案、板24 环位几何锚。
+- `tests/llm/test_desc_side_reconciler.py`：payload 带背位档位；正反面矛盾
+  不预筛送检（整镜跳过）；system prompt 防护句断言。
+- `tests/llm/test_script_parser_spatial_layout_prompt.py`：规则 9/10 文案；
+  JSON 示例环位断言。
+- 回归：tests/services 23F+37E、tests/llm 3F+40E，失败集合与 HEAD 基线
+  diff 一致（全部存量）；lint R4/R6/R7 零违例。
+- 真机验证：重拆板24（或任意板）后①拆分日志/分镜诊断出现
+  `desc_facing_back_conflict` 的镜数应较重拆前显著下降（回看修掉大部分）；
+  ②复跑 `temp/_invest_facing/stats_facing.py` 看「声明前实际后」比例；
+  ③审查不再出现「expected 背位 / actual 正脸」类 actor_position fail。
+
+## 22. 结构化角色环位（orbit_degrees，2026-11-29）
+
+§21 的四件套能发现「描述要脸、机位在背后」，但修复仍依赖 3D 回看 LLM 输出
+坐标补丁；任务88 的回看已在推理中算出正确机位，却因输出 token 耗尽正文为空，
+错误第一稿继续落库。根因是机位语义仍由 `setCamera eye` 和自由文本
+`camera_anchor.relative_to_character.position` 双通道承载。本次把角色相对
+机位改成结构化字段，后端确定性求解，不再靠 `scene_desc` 正则判断是否「要脸」。
+
+### 22.1 字段契约
+
+`prompt_json.spatial_layout.camera_anchor.relative_to_character`：
+
+```json
+{
+  "character_id": "char_001",
+  "name": "李卫国",
+  "orbit_degrees": -30,
+  "distance_m": 1.5,
+  "eye_height_m": 1.55
+}
+```
+
+- `orbit_degrees` 必填：0°=角色脸正前方，正值=角色右侧，负值=角色左侧，
+  ±45°=前侧 3/4，±90°=侧位，±135°=后侧 3/4，±180°=正背面；归一区间
+  `(-180, 180]`。
+- `distance_m` / `eye_height_m` 可选：缺省时沿用当前 `setCamera` 到角色的
+  水平距离与 eyeY。`target/fov` 仍由 `setCamera` 承载。
+- 自由文本 `position` / `distance` 不再作为机位真源；背影镜写 ±180°，
+  不会被误改成正面。
+
+### 22.2 确定性求解与挂点
+
+新增 `services/storyboard_spatial/three_orbit.py`：
+
+```text
+forward = (sin(facing°), cos(facing°))
+right   = (-cos(facing°), sin(facing°))
+eye     = actor + distance × (cos(orbit°) × forward + sin(orbit°) × right)
+```
+
+- 首稿：`_repair_three_scene_framing()` 的顺序为碰撞修复 → 景别取景修复 →
+  `apply_orbit_sequence()`。orbit 最后执行，保证使用最终 actor 站位/facing；
+  `rewrite_set_camera()` 只改 eye，target/fov 保留。
+- 校验：`validate_camera_orbit_structure()` 在 `_store_parsed_segment()` 硬门禁
+  中执行；`relative_to_character` 存在但缺/错 `orbit_degrees` 时走既有 QC/重试，
+  不静默落库。
+- 3D 回看：`SPACE_REVIEW_SYSTEM` 要求带「机位意图」的镜头用
+  `camera.orbit={orbit_degrees,distance_m,eye_height_m}` 表达水平环位；
+  `apply_review_response()` 先应用 actor/raw camera 补丁，再按 orbit 重算 eye，
+  并把补丁写回 `spatial_layout`，避免代码与意图字段分裂。raw `eye` 与 orbit
+  同时出现时 orbit 优先；非角色相对机位仍可用 raw `eye/target/fov`。
+- 回看摘要同时给出当前环位实测（`ring_degrees()`）与结构化 orbit 意图，
+  模型不需要从 eye/target 自行反推「机位在谁背后」。
+
+### 22.3 测试
+
+- `tests/services/test_storyboard_spatial_orbit.py`：角度符号、缺省距离/高度、
+  链重放、fail-open、硬校验。
+- `tests/services/test_storyboard_spatial_orbit_review.py`：回看摘要、orbit
+  补丁写回代码与 `spatial_layout`、orbit 优先于 raw eye、actor 补丁后的最终
+  站位参与求解。
+- `tests/services/test_script_split_engine.py`：首稿错误机位被 orbit 重写、
+  缺 orbit 触发校验错误。
+- `tests/llm/test_script_parser_spatial_layout_prompt.py` /
+  `tests/llm/test_script_parser_three_prompt.py`：JSON 示例字段、五档定义与
+  「后端重写 setCamera eye」说明。

@@ -2069,10 +2069,11 @@ class ScriptSplitConstants:
     # 3D 空间回看单独占一个调度 tick，因此可以用接近段级调用的预算。
     # 必须小于 WORKER_STEP_TIMEOUT_SECONDS。失败则保留第一稿。
     SPACE_REVIEW_TIMEOUT_SECONDS = 420
-    # 回看的输出额度（含推理模型的思维链）。4096 时真机出现过推理 11421
-    # 字符耗尽额度、正文 0 字符的空补丁（2026-11-25 故事板18 seg_0002：模型
-    # 已算出要收紧站位却没来得及输出）——与描述校对等段级调用同档 16384。
-    SPACE_REVIEW_MAX_OUTPUT_TOKENS = 16384
+    # 回看的输出额度（含推理模型的思维链）。4096 与 16384 都在真机出现过
+    # 推理耗尽额度、正文 0 字符的空补丁（故事板18 seg_0002、任务88 seg_0001：
+    # 模型已算出机位补丁却没来得及输出）。2026-11-29 将 16384 提高 10 倍，
+    # 降低长段多镜回看时思维链挤占正文额度的风险。
+    SPACE_REVIEW_MAX_OUTPUT_TOKENS = 163840
     # 3D 拆分附场景参考图。口径与 script_writer_core/mcp_tool.py
     # fetch_image_as_base64 一致：max_pixels=250_000、max_size_mb=2.0。
     # 像素封顶用来限制视觉 token（DeepSeek 视觉每张图服务端再封顶约 1024 token）。
