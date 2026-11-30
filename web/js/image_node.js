@@ -204,6 +204,12 @@
       el.style.left = node.x + 'px';
       el.style.top = node.y + 'px';
 
+      // 「入库」按钮置灰态：资产库未开启时渲染即灰，开启后由
+      // AssetLibrary.applyAddButtonState 全局刷新还原（见 web/js/asset_library.js）
+      const alDisabled = !!(window.AssetLibrary && window.AssetLibrary.isAddDisabled && window.AssetLibrary.isAddDisabled());
+      const alLabel = window.t ? window.t('image_node_add_asset_btn') : '入库';
+      const alTitle = alDisabled ? window.AssetLibrary.getAddDisabledTitle() : alLabel;
+
       el.innerHTML = `
         <div class="port reference" title="${window.t ? window.t('image_node_reference_port') : '参考端口（接收其他图片作为参考）'}"></div>
         <div class="port input" title="${window.t ? window.t('image_node_input_port') : '输入（连接分镜节点）'}"></div>
@@ -236,7 +242,7 @@
                 <input class="image-file" type="file" accept="image/*,.tif,.tiff" />
                 <button class="mini-btn image-clear" type="button" data-i18n="image_node_clear_btn">${window.t ? window.t('image_node_clear_btn') : '清除'}</button>
                 <button class="mini-btn image-download-icon-btn" type="button" data-i18n="image_node_download_btn">${window.t ? window.t('image_node_download_btn') : '下载'}</button>
-                <button class="mini-btn image-add-asset-lib-btn" type="button" data-i18n="image_node_add_asset_btn" title="${window.t ? window.t('image_node_add_asset_btn') : '入库'}">${window.t ? window.t('image_node_add_asset_btn') : '入库'}</button>
+                <button class="mini-btn image-add-asset-lib-btn${alDisabled ? ' al-add-disabled' : ''}" type="button" data-i18n="image_node_add_asset_btn" data-al-add-btn data-al-add-title="${window.escapeHtmlAttr(alLabel)}" title="${window.escapeHtmlAttr(alTitle)}"${alDisabled ? ' aria-disabled="true"' : ''}>${window.escapeHtml(alLabel)}</button>
               </div>
             </div>
             <div class="image-form-prompt field">

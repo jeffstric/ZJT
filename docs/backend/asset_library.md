@@ -6,7 +6,11 @@
 
 资产库让用户把 **marketing_agent / video_workflow / storyboard** 三个页面中生成的图片（首期仅图片，表结构已预留 video/audio）收藏为可复用资产：
 
-> **功能开关**（system_config，admin「资产管理」配置，默认关闭）：`asset_library.enabled` 总开关（关闭时所有用户侧接口 403）、`asset_library.allow_all_users` 全员可用（关闭时按 `asset_library_quota.enabled` 逐用户放行，用户管理「资产库容量」弹窗内开关）、`asset_library.total_quota_gb` 全站总磁盘上限（0=不限，超限新资产拒绝加入；入库时 SUM(file_size) 校验，软限制）。前端 `window.AssetLibrary` 的 promptAdd/openModal 经 `GET /api/asset-library/status` 前置拦截（缓存探测）。
+> **功能开关**（system_config，admin「资产管理」配置，默认关闭）：`asset_library.enabled` 总开关（关闭时所有用户侧接口 403）、`asset_library.allow_all_users` 全员可用（关闭时按 `asset_library_quota.enabled` 逐用户放行，用户管理「资产库容量」弹窗内开关）、`asset_library.total_quota_gb` 全站总磁盘上限（0=不限，超限新资产拒绝加入；入库时 SUM(file_size) 校验，软限制）。前端 `window.AssetLibrary` 的 promptAdd/openModal 经 `GET /api/asset-library/status` 前置拦截（**30s TTL 缓存探测**，过期后下次访问重新探测——管理员开启功能后页面无需刷新即可恢复）。
+>
+> **总磁盘上限管理交互（admin「资产管理」页，单位换算）**：管理界面以 **MB** 为单位——滑块（range 10~1024）+ number 输入框联动，范围 **10MB~1GB**，「不限制（0）」勾选框对应存量 0=不限语义（滑块无法表达 0，防止存量 0 打开页面被静默改为 10MB）。接口/存储口径仍是 `total_quota_gb`（GB float）：前端读入 ×1024、保存 ÷1024 换算；服务端回读精度 4 位小数（~0.1MB，2 位在 MB 级配置下回读误差可达 ±2MB）。
+>
+> **入库按钮置灰**：功能关闭或用户无权限时，资产库公共模块为各页入库按钮设置置灰样式、`aria-disabled` 和对应的悬停原因。按钮仍可点击，`ensureEnabled` 会给出提示并拦截入库。探测成功后广播 `al-status-change`，同步已渲染按钮和营销智能体的 Vue 状态。
 
 - **入库**：各页面生成图片卡片上的「入库」按钮 → 弹窗设置名称/分组/权限 → 服务端把源文件**复制/下载到本地永久目录**（`upload/asset_library/<user_id>/`），资产文件不受媒体缓存清理策略影响（`utils/media_cache.py` 不扫描该目录）；删除限属主/管理员。测试不得直写该目录（单测经 fixture 重定向到临时目录；历史上 `_cleanup_asset_dir` glob 清理曾误删生产资产文件）。
 - **权限**：每个资产独立的「查看」与「编辑」权限，各自支持 `private`（仅自己）/ `specified`（指定成员）/ `public`（所有人）；编辑权限隐含查看权限。
@@ -104,9 +108,9 @@
 
 **索引**：`asset_library` 现有 `idx_user_create(user_id,create_at)`（本人资产按时间翻页）、`idx_group(group_id)`、`idx_type(asset_type)`，新增 `idx_group_create(group_id,create_at)`（迁移 `no_158_20261027_add_asset_group_create_index`）——分组目录懒加载的组内 `ORDER BY create_at DESC` 分页走索引免 filesort；可见性 `EXISTS` 子查询走 `asset_permission_member.uk_asset_user_perm(asset_id,user_id,perm_type)`。`keyword` 为 `LIKE '%kw%'` 无法用普通 B-tree 索引，靠 lite 模式的小页size控制单次查询成本。
 
-公共模块 `window.AssetLibrary`：`promptAdd`（入库弹窗）、`openModal`（浏览/分组/搜索/分页/权限编辑）、`fetchMentionItems`（单次 50 条兼容入口，现仅图生视频节点使用）、`fetchMentionGroups`/`fetchMentionItemsPaged`（目录两级分页，marketing_agent @ 下拉与 video_workflow 提示词下拉使用）、`buildMentionToken`、`resolveMentionTokens`、`toast`。所有动态 HTML 经 `window.escapeHtml` 转义（XSS 红线）；历史消息回放的新增 `data-asset-add-src` 已加入 `web/js/security.js` 白名单。
+公共模块 `window.AssetLibrary`：`promptAdd`（入库弹窗）、`openModal`（浏览/分组/搜索/分页/权限编辑）、`getStatus(force)`（功能状态 TTL 探测）、`isAddDisabled()`（渲染点同步查询置灰态）、`applyAddButtonState(root)`（同步页面或指定容器内的入库按钮状态）、`fetchMentionItems`（单次 50 条兼容入口，现仅图生视频节点使用）、`fetchMentionGroups`/`fetchMentionItemsPaged`（目录两级分页，marketing_agent @ 下拉与 video_workflow 提示词下拉使用）、`buildMentionToken`、`resolveMentionTokens`、`toast`。所有动态 HTML 经 `window.escapeHtml` 转义（XSS 红线）；历史消息回放的新增 `data-asset-add-src` 已加入 `web/js/security.js` 白名单。
 
-**功能未开启置灰（2026-11-30）**：后台未开启资产库（`enabled=false`）或当前用户无权限（`GET /status` 返回 `allowed=false`）时，各页面「入库」按钮统一置灰——`asset_library.js` 模块加载（有登录态）即探测 `/status`（并发去重），返回不可用就给 `document.body` 打 `al-feature-disabled`：body 级 class 使之后动态渲染的按钮同样生效（CSS 在 `asset_library.css` 尾部，覆盖 video_workflow 图片节点 `.image-add-asset-lib-btn` / marketing_agent 生成图卡 `[data-asset-add-src]` 与素材库卡 `.history-asset-add-btn` / storyboard 分镜工具条 `[data-action="add-scene-image-to-asset-library"]` / script_writer `#preview-add-asset-library-btn`），已渲染按钮另补 title 原因提示（原 title 存 `data-al-orig-title`，恢复时还原）。按钮不用 `disabled` 属性、保持可点击：点击仍走 `promptAdd → ensureEnabled` toast 提示「资产库功能未开启，请联系管理员 / 您还没有资产库使用权限，请联系管理员开启」。入库提交被后端 403 拒绝时强制刷新一次状态（运行期被关闭/回收权限，无需刷新页面即可置灰）；`/status` 探测失败不置灰（放行策略，后端接口仍有强校验）。
+**入库状态更新**：有登录态时页面加载即探测 `/status`，并发探测合并，成功结果缓存 30 秒。点击入口时缓存已过期会重新探测，入库提交收到 403 时立即重新探测。功能恢复后还原按钮原有标题。页面级 `al-feature-disabled` 样式同时覆盖动态加入的工作流图片节点、营销智能体生成图和素材卡、分镜工具条及剧本页形象图按钮。状态探测失败时入口临时放行，已知置灰状态保留，后端继续校验权限。
 
 ## 7. 相关常量与文档
 

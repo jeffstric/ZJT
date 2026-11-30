@@ -1206,7 +1206,9 @@ async def admin_get_asset_library_config(
             "data": {
                 "enabled": cfg["enabled"],
                 "allow_all_users": cfg["allow_all_users"],
-                "total_quota_gb": round(cfg["total_quota_bytes"] / (1024 ** 3), 2),
+                # 保留 4 位小数（~0.1MB 精度）：管理界面以 MB 滑块展示（10MB~1GB），
+                # 2 位小数在 MB 级配置（如 0.0098GB）下回读误差可达 ±2MB
+                "total_quota_gb": round(cfg["total_quota_bytes"] / (1024 ** 3), 4),
                 "used_bytes": used,
             }
         }

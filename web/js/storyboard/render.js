@@ -625,6 +625,13 @@ function renderFirstFrameColoringToolbar(scene) {
     if (!scene || state.isPlaying) return '';
     const previewMedia = choosePreviewMedia(scene);
     if (previewMedia.kind !== 'image' || !previewMedia.url) return '';
+    // 「入库」按钮置灰态：资产库未开启时渲染即灰，开启后由
+    // AssetLibrary.applyAddButtonState 全局刷新还原（见 web/js/asset_library.js）
+    const alDisabled = !!(window.AssetLibrary && window.AssetLibrary.isAddDisabled && window.AssetLibrary.isAddDisabled());
+    const alLabel = i18nT('btn_add_to_asset_library', '入库');
+    const alTitle = alDisabled
+        ? window.AssetLibrary.getAddDisabledTitle()
+        : i18nT('title_add_to_asset_library', '加入资产库');
     return `
         <div class="preview-image-toolbar">
             <button
@@ -635,12 +642,15 @@ function renderFirstFrameColoringToolbar(scene) {
             >${icon('edit', 14)} ${i18nT('btn_color_edit', '涂鸦编辑')}</button>
             <button
                 type="button"
-                class="preview-tool-btn"
+                class="preview-tool-btn${alDisabled ? ' al-add-disabled' : ''}"
                 data-action="add-scene-image-to-asset-library"
                 data-image-url="${escapeHtml(previewMedia.url)}"
                 data-asset-name="${escapeHtml(scene.title || '')}"
-                title="${i18nT('title_add_to_asset_library', '加入资产库')}"
-            >${icon('star', 14)} ${i18nT('btn_add_to_asset_library', '入库')}</button>
+                data-al-add-btn
+                data-al-add-title="${escapeHtmlAttr(i18nT('title_add_to_asset_library', '加入资产库'))}"
+                title="${escapeHtmlAttr(alTitle)}"
+                ${alDisabled ? 'aria-disabled="true"' : ''}
+            >${icon('star', 14)} ${alLabel}</button>
         </div>`;
 }
 

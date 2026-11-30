@@ -12,6 +12,10 @@
  *  - AssetLibrary.buildMentionToken(asset)           生成 `@资产:{id}` token
  *  - AssetLibrary.resolveMentionTokens(text)         提交前把 token 解析为 ![名称](/upload/相对路径)
  *  - AssetLibrary.toast(message, isError)            轻提示
+ *  - AssetLibrary.getStatus(force?)                  功能状态探测（TTL 缓存，返回 Promise）
+ *  - AssetLibrary.isAddDisabled()                    同步查询「加入资产库」按钮是否应置灰（渲染点用）
+ *  - AssetLibrary.applyAddButtonState(root?)         刷新当前页面或指定容器内入库按钮的置灰态
+ *  - AssetLibrary.getAddDisabledTitle()              当前置灰原因的悬停提示文案
  *
  * 后端接口见 api/asset_library.py（/api/asset-library/*）与 docs/backend/asset_library.md。
  */
@@ -243,87 +247,87 @@
 
     // ============ 功能开关前置拦截 ============
 
-    var featureStatusCache = null; // {enabled, allowed, message} | null
-    var statusRequest = null;      // 进行中的 /status 探测（去重，避免并发重复请求）
+    // 缓存过期后，下次访问入口时重新探测。
+    var STATUS_TTL_MS = 30 * 1000;
+    var ADD_DISABLED_TITLE = '资产库功能未开启，开启后恢复使用';
+    var ADD_BUTTON_SELECTOR = [
+        '[data-al-add-btn]',
+        '.image-add-asset-lib-btn',
+        '.publish-result-btn[data-asset-add-src]',
+        '.preview-tool-btn[data-action="add-scene-image-to-asset-library"]',
+        '#preview-add-asset-library-btn',
+        '.history-asset-add-btn'
+    ].join(',');
+    var featureStatusCache = null;
+    var statusPending = null;
 
-    function buildStatusCache(d) {
-        return {
-            enabled: !!d.enabled,
-            allowed: !!d.allowed,
-            message: !d.enabled ? '资产库功能未开启，请联系管理员' : '您还没有资产库使用权限，请联系管理员开启'
-        };
+    function getStatus(force) {
+        if (statusPending) return statusPending;
+        if (!force && featureStatusCache &&
+            Date.now() - featureStatusCache.fetchedAt < STATUS_TTL_MS) {
+            return Promise.resolve(featureStatusCache);
+        }
+        statusPending = Promise.resolve().then(function () {
+            return api('/status');
+        }).then(function (res) {
+            var d = res.data || {};
+            featureStatusCache = {
+                enabled: !!d.enabled,
+                allowed: !!d.allowed,
+                message: !d.enabled ? '资产库功能未开启，请联系管理员' : '您还没有资产库使用权限，请联系管理员开启',
+                fetchedAt: Date.now()
+            };
+            applyAddButtonState();
+            document.dispatchEvent(new CustomEvent('al-status-change', { detail: featureStatusCache }));
+            return featureStatusCache;
+        }).catch(function () {
+            // 探测失败时入口临时放行，界面保留最近一次成功探测的状态。
+            return { enabled: true, allowed: true, message: '' };
+        }).finally(function () {
+            statusPending = null;
+        });
+        return statusPending;
     }
 
-    // 各页面「入库」按钮选择器（置灰 + 原因提示用；点击提示统一由 ensureEnabled toast 负责）
-    var DISABLED_BUTTON_SELECTOR = [
-        '.image-add-asset-lib-btn',                                        // video_workflow 图片节点
-        '.publish-result-btn[data-asset-add-src]',                         // marketing_agent 生成图卡片（含历史回放补齐）
-        '.preview-tool-btn[data-action="add-scene-image-to-asset-library"]', // storyboard 分镜预览工具条
-        '#preview-add-asset-library-btn',                                  // script_writer 形象图「加入资产库」
-        '.history-asset-add-btn'                                           // marketing_agent 素材库卡片
-    ].join(',');
+    function isAddDisabled() {
+        return !!(featureStatusCache && !featureStatusCache.allowed);
+    }
 
-    /**
-     * 同步「入库」按钮置灰态：
-     * - body 级 class：对之后动态渲染的按钮同样生效（CSS 见 asset_library.css）
-     * - 逐个补 title 原因提示（原 title 存 data-al-orig-title，恢复时还原）
-     */
-    function syncDisabledButtons() {
-        var disallowed = !!(featureStatusCache && !featureStatusCache.allowed);
-        if (document.body) {
-            document.body.classList.toggle('al-feature-disabled', disallowed);
+    function getAddDisabledTitle() {
+        return featureStatusCache && featureStatusCache.enabled
+            ? featureStatusCache.message
+            : ADD_DISABLED_TITLE;
+    }
+
+    function applyAddButtonState(root) {
+        var scope = root || document;
+        var disabled = isAddDisabled();
+        if (!root && document.body) {
+            document.body.classList.toggle('al-feature-disabled', disabled);
         }
-        document.querySelectorAll(DISABLED_BUTTON_SELECTOR).forEach(function (btn) {
-            if (disallowed) {
-                if (btn.getAttribute('data-al-orig-title') === null) {
-                    btn.setAttribute('data-al-orig-title', btn.getAttribute('title') || '');
+        scope.querySelectorAll(ADD_BUTTON_SELECTOR).forEach(function (btn) {
+            var originalTitle = btn.getAttribute('data-al-add-title');
+            if (disabled) {
+                if (originalTitle === null) {
+                    btn.setAttribute('data-al-add-title', btn.getAttribute('title') || '');
                 }
-                btn.setAttribute('title', featureStatusCache.message);
-            } else {
-                var orig = btn.getAttribute('data-al-orig-title');
-                if (orig !== null) {
-                    if (orig) btn.setAttribute('title', orig);
-                    else btn.removeAttribute('title');
-                    btn.removeAttribute('data-al-orig-title');
-                }
+                btn.classList.add('al-add-disabled');
+                btn.setAttribute('aria-disabled', 'true');
+                btn.setAttribute('title', getAddDisabledTitle());
+            } else if (btn.classList.contains('al-add-disabled')) {
+                btn.classList.remove('al-add-disabled');
+                btn.removeAttribute('aria-disabled');
+                if (originalTitle) btn.setAttribute('title', originalTitle);
+                else btn.removeAttribute('title');
             }
         });
     }
 
-    /**
-     * 探测功能状态（force=true 跳过缓存重新拉取，用于运行期被后台关闭的场景），
-     * 完成后同步按钮置灰态。探测失败返回 null 且不覆盖已有缓存（放行策略同 ensureEnabled）。
-     */
-    function loadFeatureStatus(force) {
-        if (!force && featureStatusCache) return Promise.resolve(featureStatusCache);
-        if (!force && statusRequest) return statusRequest;
-        statusRequest = api('/status').then(function (res) {
-            featureStatusCache = buildStatusCache(res.data || {});
-            syncDisabledButtons();
-            return featureStatusCache;
-        }).catch(function () {
-            return null;
-        }).finally(function () {
-            statusRequest = null;
-        });
-        return statusRequest;
-    }
-
-    /**
-     * 入口前置检查：功能未开启/无权限时 toast 并返回 false（缓存一次探测）。
-     */
     function ensureEnabled(done) {
-        loadFeatureStatus(false).then(function (cache) {
-            var allowed = cache ? !!cache.allowed : true;
-            if (!allowed) toast(cache.message, true);
-            done(allowed);
+        getStatus().then(function (status) {
+            if (!status.allowed) toast(status.message, true);
+            done(status.allowed);
         });
-    }
-
-    // 模块加载即探测一次（有登录态才探测；失败静默，不影响各入口可用性），
-    // 探测返回前用户即点击入口时由 ensureEnabled 的并发去重兜底
-    if (getAuthToken()) {
-        loadFeatureStatus(false);
     }
 
     // ============ 分组下拉（含「新建分组」） ============
@@ -441,7 +445,7 @@
                 submitBtn.textContent = '加入资产库';
                 errBox.textContent = e.message || '加入失败';
                 // 403 可能是运行期被后台关闭功能/回收权限：强制刷新置灰态（/status 为判定源）
-                if (e.status === 403) loadFeatureStatus(true);
+                if (e.status === 403) getStatus(true);
             });
         });
     }
@@ -895,11 +899,16 @@
     window.AssetLibrary = {
         MENTION_PREFIX: MENTION_PREFIX,
         TOKEN_RE_SOURCE: '@资产:(\\d+)',
+        ADD_DISABLED_TITLE: ADD_DISABLED_TITLE,
+        getAddDisabledTitle: getAddDisabledTitle,
         api: api,
         toast: toast,
         promptAdd: promptAdd,
         promptEdit: promptEdit,
         openModal: openModal,
+        getStatus: getStatus,
+        isAddDisabled: isAddDisabled,
+        applyAddButtonState: applyAddButtonState,
         fetchMentionItems: fetchMentionItems,
         fetchMentionGroups: fetchMentionGroups,
         fetchMentionItemsPaged: fetchMentionItemsPaged,
@@ -907,4 +916,8 @@
         resolveMentionTokens: resolveMentionTokens,
         absoluteUrl: absoluteUrl
     };
+
+    // 模块加载即探测一次功能状态：探测完成后自动刷新页面上已渲染的
+    // 「加入资产库」按钮置灰态（晚于此渲染的按钮由渲染点同步读 isAddDisabled()）。
+    if (getAuthToken()) getStatus();
 })();

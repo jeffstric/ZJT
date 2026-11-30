@@ -49,6 +49,23 @@ def test_get_config_offloads_sync_calls(monkeypatch):
     assert calls == [asset_svc.get_feature_config, asset_svc.total_used_bytes]
 
 
+def test_get_config_keeps_mb_precision(monkeypatch):
+    """管理界面以 MB 滑块展示（10MB~1GB，前端 ×1024 换算）：
+    回读精度需到 4 位小数（~0.1MB），2 位小数在 MB 级配置下误差可达 ±2MB。"""
+    _mock_admin_and_user(monkeypatch)
+    _record_to_thread(monkeypatch)
+    monkeypatch.setattr(asset_svc, "get_feature_config", MagicMock(return_value={
+        "enabled": True,
+        "allow_all_users": False,
+        "total_quota_bytes": 10 * 1024 * 1024,  # 10MB
+    }))
+    monkeypatch.setattr(asset_svc, "total_used_bytes", MagicMock(return_value=0))
+
+    result = asyncio.run(admin_api.admin_get_asset_library_config("Bearer test"))
+
+    assert round(result["data"]["total_quota_gb"] * 1024) == 10  # 整数 MB 回读不失真
+
+
 def test_set_config_offloads_upsert_and_cache_invalidation(monkeypatch):
     _mock_admin_and_user(monkeypatch)
     calls = _record_to_thread(monkeypatch)

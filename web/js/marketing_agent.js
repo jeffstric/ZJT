@@ -40,6 +40,14 @@
             const assetsPage = ref(1);
             const assetsPageSize = 60;
             const assetsTotal = ref(0);
+            // 资产库功能是否可用（未开启时历史页「加入资产库」按钮置灰，
+            // 由 AssetLibrary.getStatus 探测驱动，30s TTL 自动刷新）
+            const assetLibraryAllowed = ref(true);
+            const assetLibraryDisabledTitle = ref('');
+            const syncAssetLibraryStatus = () => {
+                assetLibraryAllowed.value = !window.AssetLibrary.isAddDisabled();
+                assetLibraryDisabledTitle.value = window.AssetLibrary.getAddDisabledTitle();
+            };
 
             // 创作类型与模型选择
             const showDropdown = ref(false);
@@ -532,9 +540,11 @@
             }
 
             // 「入库」按钮：把生成图加入共享资产库（弹窗走 web/js/asset_library.js）
+            // 生成图卡会写入消息历史，按钮状态在渲染后的 DOM 中同步。
             function buildAddToAssetLibraryButton(sourceUrl) {
                 if (!sourceUrl || !window.AssetLibrary) return '';
-                return `<button class="publish-result-btn" data-asset-add-src="${escapeHtml(sourceUrl)}" title="${window.t('add_to_asset_library')}">${window.t('add_to_asset_library')}</button>`;
+                const label = window.t('add_to_asset_library');
+                return `<button class="publish-result-btn" data-asset-add-src="${window.escapeHtmlAttr(sourceUrl)}" title="${window.escapeHtmlAttr(label)}">${escapeHtml(label)}</button>`;
             }
 
             function buildGeneratedMediaRowsHtml(type, rows) {
@@ -1368,6 +1378,7 @@
                 document.removeEventListener('click', onDocumentClick);
                 document.removeEventListener('click', _closeMenuHandler);
                 document.removeEventListener('paste', handleDocumentPaste);
+                document.removeEventListener('al-status-change', syncAssetLibraryStatus);
                 cleanup();
             });
 
@@ -2412,6 +2423,7 @@
                     }
                     actions.insertAdjacentHTML('beforeend', buildAddToAssetLibraryButton(sourceUrl));
                 });
+                window.AssetLibrary.applyAddButtonState(root);
             }
 
             // 聊天容器随视图切换 v-if 销毁重建：watch template ref，容器出现/重建后重挂
@@ -5804,6 +5816,13 @@
                 // 生成结果点击放大/发布按钮的事件委托（内联 onclick 已被净化剥离）
                 bindGeneratedMediaDelegation();
 
+                // 探测资产库功能状态：未开启时历史页/生成卡片「入库」按钮置灰
+                // （al-status-change 监听让 TTL 后的重新探测也同步 Vue 状态）
+                if (window.AssetLibrary) {
+                    document.addEventListener('al-status-change', syncAssetLibraryStatus);
+                    window.AssetLibrary.getStatus().then(syncAssetLibraryStatus);
+                }
+
                 // 历史存量生成图卡片补「入库」按钮（见 augmentGeneratedImageCards）
                 bindGeneratedImageCardAugmenter();
 
@@ -8582,6 +8601,8 @@
                 assetsLoading,
                 assetsPage,
                 assetsTotalPages,
+                assetLibraryAllowed,
+                assetLibraryDisabledTitle,
                 loadAssets,
                 isAssetVideo,
                 assetPreviewStyle,
