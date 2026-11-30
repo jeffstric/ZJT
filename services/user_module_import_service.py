@@ -548,6 +548,9 @@ def _extract_rar(data: bytes) -> Path:
         raise ValueError(
             "服务器未安装 RAR 解压组件（unrar 或 7z），请将压缩包转换为 zip/7z 后上传"
         )
+    except rarfile.PasswordRequired:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise ValueError("rar 压缩包使用了密码，无法导入；请去掉密码后重新打包")
     except rarfile.Error as exc:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise ValueError(f"rar 压缩包解压失败: {exc}") from exc

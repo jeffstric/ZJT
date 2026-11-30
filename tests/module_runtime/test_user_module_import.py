@@ -869,3 +869,49 @@ def test_import_zip_with_deep_nested_prefix(monkeypatch, tmp_path, fake_model):
     assert item.status == "valid"
     assert item.action == "marked_ready"
     assert item.module_id == "vendor.demo"
+
+
+def test_import_rar_password_protected_has_actionable_message(monkeypatch, tmp_path, fake_model):
+    _use_root(monkeypatch, tmp_path)
+    fake_rarfile = types.ModuleType("rarfile")
+
+    class RarError(Exception):
+        pass
+
+    class RarCannotExec(RarError):
+        pass
+
+    class PasswordRequired(RarError):
+        pass
+
+    class _FakeInfo:
+        filename = "manifest.json"
+        file_size = 2
+
+        def isdir(self):
+            return False
+
+    class _FakeRarFile:
+        def __init__(self, _stream):
+            pass
+
+        def infolist(self):
+            return [_FakeInfo()]
+
+        def extractall(self, _path):
+            raise PasswordRequired("password required")
+
+        def close(self):
+            pass
+
+    fake_rarfile.RarFile = _FakeRarFile
+    fake_rarfile.Error = RarError
+    fake_rarfile.RarCannotExec = RarCannotExec
+    fake_rarfile.PasswordRequired = PasswordRequired
+    monkeypatch.setitem(sys.modules, "rarfile", fake_rarfile)
+
+    data = b"Rar!\x1a\x07\x01\x00" + b"\0" * 64
+    report = import_service.import_uploaded_archive(data, "locked.rar")
+    assert report.items[0].status == "invalid"
+    assert "密码" in report.items[0].error
+    assert "去掉密码" in report.items[0].error
