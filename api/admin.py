@@ -64,6 +64,10 @@ from task.visual_drivers.comfyui_instance_pool_registry import (
     get_pool_provider,
     list_pool_providers,
 )
+from task.visual_drivers.compshare_instance_manager import (
+    CompshareApiError,
+    compshare_instance_manager,
+)
 from task.visual_drivers.xiangongyun_instance_manager import (
     XGY_API_BASE_DEFAULT,
     XiangongyunApiError,
@@ -2487,6 +2491,341 @@ async def admin_update_comfyui_instance_pool_settings(
         raise HTTPException(status_code=400, detail="请求体不能为空")
     data = await asyncio.to_thread(_update_pool_settings, spec, request, admin.id)
     return {"code": 0, "message": "实例池策略已更新", "data": data}
+
+
+# ==================== 优云智算一键开通（运营方 AccessKey 创建 Postpay 实例） ====================
+# 与仙宫云一键开通（用户粘贴自己的 token，费用归用户）的关键差异：compshare 用运营方
+# AccessKey ID/Secret（系统配置 compshare.public_key/private_key，UI 称 AccessKey）创建实例，费用归运营方账号，
+# 因此无 token 输入环节；SSH 密码取 compshare.ssh_password（开通后开机拉起 ComfyUI
+# 与池共用同一密码）。流程：provision 提交（秒回实例 ID）→ 前端约 15s 轮询 confirm
+# → 实例 running 且 ComfyUI 就绪时写入 compshare 槽位配置 → destroy 销毁并摘池。
+
+_COMPSHARE_POOL_CONFIG_LOCK = threading.RLock()
+
+
+class CompshareProvisionRequest(BaseModel):
+    force: bool = False
+
+
+class CompshareProvisionConfirmRequest(BaseModel):
+    force: bool = False
+
+
+def _validate_compshare_instance_id(instance_id: str) -> str:
+    uuid = (instance_id or "").strip()
+    if not _POOL_INSTANCE_ID_RE.match(uuid):
+        raise HTTPException(status_code=400, detail="实例 ID 格式不正确")
+    return uuid
+
+
+def _translate_compshare_provision_error(exc: Exception) -> str:
+    """只保留平台可操作错误信息，绝不包含 AccessKey/SSH 密码。"""
+    msg = str(getattr(exc, "msg", "") or exc)
+    lowered = msg.lower()
+    if "签名" in msg or any(k in lowered for k in ("signature", "credential", "public key", "private key", "auth")):
+        return ("优云智算 API 密钥无效：请到 console.compshare.cn 控制台 → 账户中心 → API 密钥"
+                " 核对 AccessKey ID/Secret 后重新填写")
+    if "余额" in msg or "balance" in lowered or "arrear" in lowered or "欠费" in msg:
+        return ("优云智算账户余额不足或已欠费：请先充值后重试（Postpay 按小时计费，"
+                "关机不收计算费；当前档位见系统配置 compshare.provision.*）")
+    if any(k in msg for k in ("库存", "无货", "售罄", "资源不足", "不足")) or "stock" in lowered:
+        return "当前 GPU 型号暂时无货：请稍后重试，或到优云智算控制台手动选择其他卡型"
+    if "ProjectId" in msg or "project" in lowered:
+        return "项目 ID 校验失败：请核对 compshare.project_id 是否为该账号的默认项目"
+    return f"优云智算平台返回错误：{msg}" if msg else "优云智算平台调用失败，请稍后重试"
+
+
+def _compshare_slot_config_key(slot: int, field: str = "instance_uuid") -> str:
+    return "compshare.instance_uuid" if slot == 0 else f"compshare.pool.{slot}.{field}"
+
+
+def _compshare_assert_instance_idle(instance_id: str) -> None:
+    """同时检查 DB 持久化绑定和本进程计数，覆盖 acquire→提交全窗口。"""
+    active = AIToolsModel.count_active_comfyui_instance_tasks(
+        "compshare", instance_id, legacy_implementation_id=None
+    )
+    active = max(active, compshare_instance_manager.instance_active_tasks(instance_id))
+    if active > 0:
+        raise HTTPException(status_code=409, detail="实例仍有活跃任务，待任务完成后才能变更绑定")
+
+
+def _compshare_conflict_detail(snapshot: dict, pool_full: bool = False) -> dict:
+    members = snapshot["members"]
+    return {
+        "message": (
+            f"优云智算实例池已满（{len(members)}/{COMFYUI_INSTANCE_POOL_MAX}）"
+            if pool_full else
+            f"已绑定 {len(members)} 台优云智算实例；继续将新开一台加入实例池，请确认后再试"
+        ),
+        "existing_uuid": members[0].instance_id if members else "",
+        "pool_size": len(members),
+        "max_instances": COMFYUI_INSTANCE_POOL_MAX,
+        "pool_full": pool_full,
+    }
+
+
+def _compshare_assert_primary_replaceable(snapshot: dict) -> None:
+    primary = next((m for m in snapshot["slots"] if m.slot == 0), None)
+    if primary:
+        _compshare_assert_instance_idle(primary.instance_id)
+
+
+def _compshare_provision_preflight(force: bool) -> dict:
+    """同步 DB 预检（凭据/满池/二次确认），整个函数由 Web 路由在线程中调用。"""
+    readiness = compshare_instance_manager.provision_readiness()
+    if not readiness["has_public_key"] or not readiness["has_private_key"]:
+        raise HTTPException(
+            status_code=400,
+            detail="未配置优云智算 API 密钥：请先在系统配置填写 AccessKey ID/Secret（费用计入运营方账号）",
+        )
+    if not readiness["has_ssh_password"]:
+        raise HTTPException(
+            status_code=400,
+            detail="未配置优云智算 SSH 密码：请先在系统配置填写 compshare.ssh_password"
+                   "（创建实例的 root 密码，开机后拉起 ComfyUI 也用该密码）",
+        )
+    snapshot = compshare_instance_manager.get_pool_snapshot()
+    members = snapshot["members"]
+    if members and not force:
+        raise HTTPException(
+            status_code=409,
+            detail=_compshare_conflict_detail(snapshot, len(members) >= COMFYUI_INSTANCE_POOL_MAX),
+        )
+    if len(members) >= COMFYUI_INSTANCE_POOL_MAX:
+        _compshare_assert_primary_replaceable(snapshot)
+    return snapshot
+
+
+def _compshare_allocate_binding(instance_id: str, force: bool, updated_by: int) -> dict:
+    """confirm 就绪后重新读池并分配最低空槽（凭据键不动）；池满 force 仅替换主绑定。"""
+    with _COMPSHARE_POOL_CONFIG_LOCK, _pool_db_lock("compshare"):
+        snapshot = compshare_instance_manager.get_pool_snapshot()
+        slots = snapshot["slots"]
+        members = snapshot["members"]
+        existing = next((m for m in slots if m.instance_id == instance_id), None)
+        if existing:
+            return {
+                "config_key": _compshare_slot_config_key(existing.slot),
+                "pool_index": existing.slot,
+                "pool_size": len(members),
+                "already_bound": True,
+                "replaced_uuid": "",
+            }
+
+        primary = next((m for m in slots if m.slot == 0), None)
+        target_slot = None
+        replaced_uuid = ""
+        if primary is None and len(members) < COMFYUI_INSTANCE_POOL_MAX:
+            target_slot = 0
+        else:
+            used_slots = {m.slot for m in slots}
+            target_slot = next(
+                (slot for slot in range(1, COMFYUI_INSTANCE_POOL_MAX) if slot not in used_slots),
+                None,
+            )
+        if target_slot is None:
+            if not force:
+                raise HTTPException(
+                    status_code=409,
+                    detail=_compshare_conflict_detail(snapshot, pool_full=True),
+                )
+            _compshare_assert_primary_replaceable(snapshot)
+            target_slot = 0
+            replaced_uuid = primary.instance_id if primary else ""
+
+        config_key = _compshare_slot_config_key(target_slot)
+        result = batch_update_system_configs(
+            env=get_current_env(),
+            configs=[(config_key, instance_id)],
+            updated_by=updated_by,
+        )
+        if result.get("errors"):
+            raise HTTPException(
+                status_code=500,
+                detail="实例已就绪，但写入系统配置失败：请在管理后台手动填写优云智算配置",
+            )
+        return {
+            "config_key": config_key,
+            "pool_index": target_slot,
+            "pool_size": len(members) if replaced_uuid else len(members) + 1,
+            "already_bound": False,
+            "replaced_uuid": replaced_uuid,
+        }
+
+
+def _compshare_remove_pool_bindings(instance_id: str, updated_by: int) -> dict:
+    """在调用方持有的锁内清除该实例 ID 的主/扩展槽及备注，并注销运行态。"""
+    with _COMPSHARE_POOL_CONFIG_LOCK:
+        snapshot = compshare_instance_manager.get_pool_snapshot()
+        matched = [m for m in snapshot["slots"] if m.instance_id == instance_id]
+        configs = []
+        for member in matched:
+            configs.append((_compshare_slot_config_key(member.slot), ""))
+            if member.slot > 0:
+                configs.append((_compshare_slot_config_key(member.slot, "note"), ""))
+        if configs:
+            result = batch_update_system_configs(
+                env=get_current_env(), configs=configs, updated_by=updated_by,
+            )
+            if result.get("errors"):
+                raise HTTPException(
+                    status_code=500,
+                    detail="实例已销毁，但清理池配置失败：请手动清空对应优云智算实例槽位",
+                )
+        compshare_instance_manager.unregister_instance(instance_id)
+        return {
+            "binding_cleared": bool(matched),
+            "removed_config_keys": [key for key, _value in configs],
+            "pool_size": max(0, len(snapshot["members"]) - (1 if matched else 0)),
+        }
+
+
+def _compshare_prepare_destroy(instance_id: str) -> None:
+    try:
+        compshare_instance_manager.suspend_instance(instance_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    try:
+        _compshare_assert_instance_idle(instance_id)
+    except Exception:
+        compshare_instance_manager.resume_instance(instance_id)
+        raise
+
+
+def _compshare_destroy_instance_with_guard(instance_id: str, updated_by: int) -> dict:
+    """与调度器预留共用 DB 锁，覆盖活跃检查、平台销毁和摘池全过程。"""
+    with _COMPSHARE_POOL_CONFIG_LOCK, _pool_db_lock("compshare"):
+        snapshot = compshare_instance_manager.get_pool_snapshot()
+        # get_pool_snapshot 的 api_key 即映射后的 AccessKey Secret（通用层凭据闸门）
+        if not snapshot.get("api_key"):
+            raise HTTPException(
+                status_code=400,
+                detail="未配置优云智算 AccessKey Secret，无法销毁实例：请先在系统配置填写 AccessKey ID/Secret",
+            )
+        _compshare_prepare_destroy(instance_id)
+        try:
+            compshare_instance_manager.destroy_instance(instance_id)
+        except Exception:
+            compshare_instance_manager.resume_instance(instance_id)
+            raise
+        return _compshare_remove_pool_bindings(instance_id, updated_by)
+
+
+@router.post("/compshare/provision")
+async def admin_provision_compshare_instance(
+    request: CompshareProvisionRequest,
+    auth_token: str = Header(None, alias="Authorization")
+):
+    """提交新实例创建（运营方账号 Postpay 计费）；confirm 就绪后才加入池。"""
+    admin = await require_admin(auth_token)
+
+    # 凭据校验与容量检查也离开事件循环；满池/二次确认在产生费用前拦截。
+    snapshot = await asyncio.to_thread(_compshare_provision_preflight, request.force)
+    try:
+        instance_id = await asyncio.to_thread(compshare_instance_manager.create_instance)
+    except CompshareApiError as exc:
+        logger.warning(f"优云智算一键开通 create 失败: action={exc.action}, code={exc.code}")
+        raise HTTPException(status_code=400, detail=_translate_compshare_provision_error(exc))
+    except RuntimeError as exc:
+        logger.error(f"优云智算一键开通 create 异常: {type(exc).__name__}")
+        raise HTTPException(status_code=502, detail=str(exc))
+
+    logger.info(f"优云智算一键开通 create 已提交: instance={instance_id}, admin={admin.id}")
+    return {
+        "code": 0,
+        "message": "实例创建已提交，通常 1～3 分钟进入运行中（Postpay 关机不收计算费），请保持本窗口开启",
+        "data": {
+            "instance_uuid": instance_id,
+            "pool_size": len(snapshot["members"]),
+            "max_instances": COMFYUI_INSTANCE_POOL_MAX,
+        },
+    }
+
+
+@router.post("/compshare/provision/{instance_uuid}/confirm")
+async def admin_confirm_compshare_provision(
+    instance_uuid: str = Path(...),
+    request: CompshareProvisionConfirmRequest = None,
+    auth_token: str = Header(None, alias="Authorization")
+):
+    """一键开通进度单步推进：查询实例状态与 ComfyUI 就绪，就绪即写入配置。
+
+    前端约 15s 轮询一次；done=true 表示配置已写入。凭据用系统配置的运营方 AccessKey，
+    敏感值绝不写入日志或 URL。
+    """
+    admin = await require_admin(auth_token)
+    instance_id = _validate_compshare_instance_id(instance_uuid)
+    force = bool(request.force if request else False)
+
+    snapshot = await asyncio.to_thread(compshare_instance_manager.get_pool_snapshot)
+    probe = await asyncio.to_thread(
+        compshare_instance_manager.probe_provision_status, instance_id
+    )
+    status = str(probe.get("status") or "")
+    comfy_ready = bool(probe.get("comfy_ready"))
+
+    config_written = False
+    binding = None
+    if status == "running" and comfy_ready:
+        binding = await asyncio.to_thread(
+            _compshare_allocate_binding, instance_id, force, admin.id
+        )
+        config_written = True
+        await asyncio.to_thread(
+            compshare_instance_manager.register_provisioned_instance, instance_id
+        )
+        logger.info(
+            f"优云智算实例已就绪并入池: instance={instance_id}, "
+            f"slot={binding['pool_index']}, admin={admin.id}"
+        )
+
+    data = {
+        "status": status,
+        "comfy_ready": comfy_ready,
+        "public_ip": str(probe.get("public_ip") or ""),
+        "config_written": config_written,
+        "done": config_written,
+        "config_key": "",
+        "pool_index": None,
+        "pool_size": len(snapshot["members"]),
+    }
+    if binding:
+        data.update(binding)
+    return {"code": 0, "data": data}
+
+
+@router.post("/compshare/provision/{instance_uuid}/destroy")
+async def admin_destroy_compshare_instance(
+    instance_uuid: str = Path(...),
+    auth_token: str = Header(None, alias="Authorization")
+):
+    """销毁平台实例并移除所有匹配池槽；活跃实例拒绝销毁。"""
+    admin = await require_admin(auth_token)
+    instance_id = _validate_compshare_instance_id(instance_uuid)
+
+    try:
+        removal = await asyncio.to_thread(
+            _compshare_destroy_instance_with_guard, instance_id, admin.id
+        )
+    except CompshareApiError as exc:
+        logger.warning(
+            f"优云智算实例销毁失败: instance={instance_id}, action={exc.action}, code={exc.code}"
+        )
+        raise HTTPException(status_code=400, detail=_translate_compshare_provision_error(exc))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(f"优云智算实例销毁异常: instance={instance_id}, {type(exc).__name__}")
+        raise HTTPException(status_code=502, detail="优云智算平台调用失败，请稍后重试")
+    logger.info(
+        f"优云智算实例已销毁并摘池: instance={instance_id}, admin={admin.id}, "
+        f"binding_cleared={removal['binding_cleared']}"
+    )
+    return {
+        "code": 0,
+        "message": f"实例 {instance_id} 已销毁" + ("，池配置已清理" if removal["binding_cleared"] else ""),
+        "data": {"instance_uuid": instance_id, **removal},
+    }
 
 
 @router.post("/config/reload")

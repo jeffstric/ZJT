@@ -20,6 +20,7 @@ from config.unified_config import (
     TaskProvider,
     DriverKey,
     DriverImplementation,
+    DriverImplementationId,
     UnifiedConfigRegistry,
     UnifiedTaskConfig,
     AGENT_POWER_CONFIRM_THRESHOLD,
@@ -1237,12 +1238,15 @@ DRIVER_IMPLEMENTATION_MAPPING = {
     # RunningHub 相关驱动
     DriverKey.LTX2_IMAGE_TO_VIDEO: DriverImplementation.LTX2_RUNNINGHUB_V1,  # 使用 RunningHub 的 LTX2 v1 版本
     DriverKey.LTX2_3_IMAGE_TO_VIDEO: DriverImplementation.LTX2_3_RUNNINGHUB_V1,  # 使用 RunningHub 的 LTX2.3 v1 版本
-    # 使用 RunningHub 的 MiniMax H3（标准版 / 加速版可切换）+ AutoDL.Art 首尾帧
+    # 使用 RunningHub 的 MiniMax H3（标准版 / 加速版可切换）+ AutoDL.Art 首尾帧 + 仙宫云自托管
     DriverKey.MINIMAX_H3_IMAGE_TO_VIDEO: [
         DriverImplementation.MINIMAX_H3_RUNNINGHUB_V1,       # 标准版（默认）
         DriverImplementation.MINIMAX_H3_TURBO_RUNNINGHUB_V1,  # 加速版
         DriverImplementation.MINIMAX_H3_FIRST_LAST_AUTODL_V1,  # AutoDL.Art 首尾帧（lightx2v，代码级默认关闭）
         DriverImplementation.MINIMAX_H3_CHENYU_V1,             # 晨羽智云（仅首帧）
+        DriverImplementation.MINIMAX_H3_I2V_XIANGONGYUN_V1,    # 仙宫云自托管 FL2VA（尾帧可选，sort 5211）
+        DriverImplementation.MINIMAX_H3_I2V_AUTODL_PRO_V1,     # AutoDL Pro 自托管 FL2VA（尾帧可选，sort 5216）
+        # [搁置 2026-11-27] 优云智算实现方已摘除注册（不自启+仅 SSH 拉起，复杂度过高），见 unified_config 顶部说明
     ],
     # MiniMax H3 参考生视频（RunningHub 默认 + AutoDL.Art zm_u24 + 首帧参考混合实现方）
     DriverKey.MINIMAX_H3_REFERENCE_TO_VIDEO: [
@@ -1250,6 +1254,9 @@ DRIVER_IMPLEMENTATION_MAPPING = {
         DriverImplementation.MINIMAX_H3_REFERENCE_RUNNINGHUB_V1,  # RunningHub（未点名时默认）
         DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_V1,      # AutoDL.Art 参考生（9图+3音频）
         DriverImplementation.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,  # 仙宫云自托管 ComfyUI（固定实例按需开关机，sort 5209）
+        DriverImplementation.MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1,  # 仙宫云自托管首帧参考混合（6图槽+2音频，sort 5213）
+        DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1,  # AutoDL Pro 自托管 ComfyUI（复用仙宫云 ref2v 模板，sort 5215）
+        # [搁置 2026-11-27] 优云智算实现方已摘除注册（不自启+仅 SSH 拉起，复杂度过高），见 unified_config 顶部说明
     ],
     DriverKey.MINIMAX_H3_TEXT_TO_VIDEO: DriverImplementation.MINIMAX_H3_TEXT_RUNNINGHUB_V1,  # 使用 RunningHub 的 MiniMax H3 文生视频（复用参考生工作流）
     # 注意：历史类型 50（KFRef）不在此映射挂条目——它在实现方管理页会渲染出
@@ -1259,7 +1266,11 @@ DRIVER_IMPLEMENTATION_MAPPING = {
     DriverKey.WAN22_IMAGE_TO_VIDEO: DriverImplementation.WAN22_RUNNINGHUB_V1, # 使用 RunningHub 的 Wan22 v1 版本
     DriverKey.DIGITAL_HUMAN: DriverImplementation.DIGITAL_HUMAN_RUNNINGHUB_V1,  # 使用 RunningHub 的数字人 v1 版本
     DriverKey.DIGITAL_HUMAN_LTX2_3_VOICE: DriverImplementation.LTX2_3_WITH_VOICE_RUNNINGHUB_V1,  # 使用 RunningHub 的 LTX2.3 With Voice 版本
-    DriverKey.DIGITAL_HUMAN_MINIMAX_H3: DriverImplementation.DIGITAL_HUMAN_MINIMAX_H3_RUNNINGHUB_V1,  # 使用 RunningHub 的 MiniMax H3 数字人
+    DriverKey.DIGITAL_HUMAN_MINIMAX_H3: [
+        DriverImplementation.DIGITAL_HUMAN_MINIMAX_H3_RUNNINGHUB_V1,   # RunningHub 数字人（默认，sort 7002）
+        DriverImplementation.DIGITAL_HUMAN_MINIMAX_H3_XIANGONGYUN_V1,  # 仙宫云自托管固定镜头（音频驱动口型，sort 7003）
+        # [搁置 2026-11-27] 优云智算实现方已摘除注册（不自启+仅 SSH 拉起，复杂度过高），见 unified_config 顶部说明
+    ],
     DriverKey.VIDEO_WATERMARK_REMOVE: DriverImplementation.VIDEO_WATERMARK_RUNNINGHUB_V1,  # RunningHub 视频去水印
     DriverKey.VIDEO_ENHANCE: DriverImplementation.VIDEO_ENHANCE_RUNNINGHUB_V1,  # RunningHub 视频高清修复（OpenAPI v2 AI App）
     DriverKey.QWEN_2_1_IMAGE: DriverImplementation.RUNNINGHUB_AI_APP_IMAGE_V1,  # qwenimage2.1（图片编辑 + 文生图）
@@ -1496,6 +1507,52 @@ XGY_STATUS_POLL_INTERVAL_SECONDS = 5    # 开机/就绪轮询步长
 XGY_SUBMIT_TIMEOUT_SECONDS = 60         # 提交/上传素材单请求超时
 XGY_HISTORY_POLL_TIMEOUT_SECONDS = 30   # 历史查询单请求超时
 XGY_RESULT_DOWNLOAD_TIMEOUT_SECONDS = 120  # 成片从实例下载超时（5s 片 ~1.5MB）
+XGY_QUEUE_POLL_TIMEOUT_SECONDS = 30     # 队列查询单请求超时（/queue 与 history 同级）
+# 轮询判死常量：ComfyUI 的 queue/history 均为内存态，服务重启即清零；
+# 「实例 running 但 8188 网关 5xx」= ComfyUI 进程死亡（平台不会自愈拉起）。
+# 连续 N 轮（轮询退避间隔下约数分钟）确认缺失/5xx/实例非 running 才判 FAILED，
+# 防毫秒级竞态与平台 API 抖动误杀；任何未预见失败模式由绝对时限兜底，
+# 保证智剧通最迟 MAX_AGE 内必见终态（720P 冷启动全程约 10 分钟，默认 30 分钟留足余量）。
+XGY_DEAD_CONFIRM_ROUNDS = 2             # 判死连续确认轮数（missing / 网关 5xx / 实例非 running）
+XGY_TASK_MAX_AGE_SECONDS = 1800         # 提交成功后任务绝对时限（超时判 FAILED「生成超时」）
+
+# 仙宫云实现方全集（ai_tools.implementation 的 int id）：
+# 112=参考生 ref2v、113=图生 i2v、114=首帧参考混合 kfref、115=数字人固定镜头 dh。
+# 视频调度双队列（visual_task.generate_video_task / generate_video_xgy_task）与
+# 提交失败拥堵判定均按本集合分流——新增仙宫云实现方必须登记到这里，否则任务
+# 会被普通队列拿走（普通队列会在驱动 init 阶段失败）或漏掉 XGY 拥堵回队逻辑。
+XIANGONGYUN_IMPLEMENTATION_IDS = frozenset({
+    DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,
+    DriverImplementationId.MINIMAX_H3_I2V_XIANGONGYUN_V1,
+    DriverImplementationId.MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1,
+    DriverImplementationId.DIGITAL_HUMAN_MINIMAX_H3_XIANGONGYUN_V1,
+})
+
+# 优云智算（Compshare）实现方全集：116=参考生 ref2v、117=图生 i2v、
+# 118=首帧参考混合 kfref、119=数字人固定镜头 dh。登记口径同仙宫云
+# （双队列分流/拥堵回队，见 SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS）。
+COMPSHARE_IMPLEMENTATION_IDS = frozenset({
+    DriverImplementationId.MINIMAX_H3_REFERENCE_COMPSHARE_V1,
+    DriverImplementationId.MINIMAX_H3_I2V_COMPSHARE_V1,
+    DriverImplementationId.MINIMAX_H3_KEYFRAME_REF_COMPSHARE_V1,
+    DriverImplementationId.DIGITAL_HUMAN_MINIMAX_H3_COMPSHARE_V1,
+})
+
+# AutoDL Pro 自托管 ComfyUI 实现方全集：120=参考生 ref2v。登记口径同仙宫云
+# （双队列分流/拥堵回队，见 SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS）。
+AUTODL_PRO_IMPLEMENTATION_IDS = frozenset({
+    DriverImplementationId.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1,
+    DriverImplementationId.MINIMAX_H3_I2V_AUTODL_PRO_V1,
+})
+
+# 自托管 ComfyUI 实现方全集（仙宫云 ∪ 优云智算 ∪ AutoDL Pro）：视频调度双队列
+# （visual_task.generate_video_task / generate_video_xgy_task）与提交失败
+# 拥堵回队判定按本集合分流——新增自托管实现方（如 AutoDL 池）必须登记进
+# SELF_HOSTED 集合（其 provider 专属集合仅用于 provider 自身的聚合查询）。
+SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS = (
+    XIANGONGYUN_IMPLEMENTATION_IDS | COMPSHARE_IMPLEMENTATION_IDS
+    | AUTODL_PRO_IMPLEMENTATION_IDS
+)
 
 # 通用自托管 ComfyUI 实例池（平台 adapter 只负责生命周期 API 与地址解析）
 COMFYUI_INSTANCE_POOL_MAX = 8                    # 全池实例上限（包含成员 0）
@@ -1511,13 +1568,22 @@ XGY_POOL_CONFIG_LOCK_TIMEOUT_SECONDS = 10        # Admin 跨进程池配置变�
 # deploy 是异步操作：响应用户提交 → 返回实例 id → 镜像拉取数分钟（部署期间不计费）→ running
 # ⚠️ data_center_id 必传（2026-11-23 实测）：缺省时平台报误导性"可用GPU不足"，
 #    dc=1（浙江一区）实测有货——此前两天 544 次"无货"全是此参数缺失所致
+# 下面四项是默认值，可被动态配置 xiangongyun.provision.{gpu_model,data_center_id,image,image_type}
+# 覆盖（后台「系统配置」可改，热更新，换镜像/机型不需要改代码发版）。
 XGY_PROVISION_DATA_CENTER_ID = 1                     # 数据中心（1=浙江一区，H3 镜像所在区）
-XGY_PROVISION_GPU_MODEL = "NVIDIA GeForce RTX 4090 D"  # H3 参考生档位（24G 显存，¥1.59/时）
+XGY_PROVISION_GPU_MODEL = "NVIDIA GeForce RTX 4090 D"  # 默认档位（24G 显存，¥1.59/时）；须用平台长格式卡名
 XGY_PROVISION_GPU_COUNT = 1
-XGY_PROVISION_IMAGE = "fec1c28f-8408-4a4e-bf2a-b943d581a1e6"  # 公开镜像（ComfyUI 0.43.2 + H3 四模型，69.91GB）
-XGY_PROVISION_IMAGE_TYPE = "community"
+XGY_PROVISION_IMAGE = "fec1c28f-8408-4a4e-bf2a-b943d581a1e6"  # 默认镜像（ComfyUI 0.43.2 + H3 四模型，69.91GB；仅支持参考生/首帧参考）
+XGY_PROVISION_IMAGE_TYPE = "community"               # public | community | private
 XGY_PROVISION_NAME_PREFIX = "zjt-auto-provision"       # 实例名前缀（拼接部署日期便于控制台辨认）
 XGY_PROVISION_DEPLOY_TIMEOUT_SECONDS = 30              # deploy 单请求超时（异步接口应秒回）
+# 切换到全工作流镜像 10dce1bb-da11-47b0-b8ce-89e1485a6ae9（ref2v/kfref/i2v/dh，173.7GB，
+# 2026-11-25 构建）：把后台配置 xiangongyun.provision.image / image_type 改掉即可。两个前置条件：
+# ① 须先在仙宫云控制台把它分享为社区镜像——一键开通用的是终端用户自己的 Token，私有镜像
+#    别人部署不了；② 默认的 24G 档跑不了 i2v（主机内存 OOM 会杀掉 ComfyUI 进程且不自恢复，
+#    实例瘫到重启），需先有 i2v 准入保护；ref2v/kfref/dh 在该档已实测可用。
+#    详见 docs/video/xiangongyun_h3_workflows.md 第六、七节。
+
 
 # ==================== AutoDL Pro 自托管 ComfyUI（H3 参考生实现方） ====================
 # 实例生命周期常量（AutodlProInstanceManager 使用；金额/时长红线统一在本文件维护）。
@@ -1541,6 +1607,56 @@ AUTODL_PRO_BALANCE_ALERT_THROTTLE_SECONDS = 300  # 余额告警节流（避免�
 # power_on 附带启动命令：镜像内约定 /root/autodl_start.sh 幂等拉起 ComfyUI(6006 端口) + 空闲自杀守护。
 # 官方语义：start_command 开机后执行、失败不关机、会覆盖创建时的设置——固定传镜像内脚本路径保证确定性。
 AUTODL_PRO_START_COMMAND = "bash /root/autodl_start.sh"
+
+# ==================== 优云智算（Compshare）自托管 ComfyUI（H3 四工作流） ====================
+# 实例生命周期常量（CompshareInstanceManager 使用）。优云智算是 UCloud 旗下 GPU 云
+# （api.compshare.cn，Region cn-wlcb），Postpay 按小时后付费、关机不收计算费；凭据是
+# 控制台「账户中心 → API 密钥」的公钥/私钥对（非裸 token）。调研与 E2E 记录见
+# docs/video/compshare_h3_deployment.md（2026-11-25 实测）。
+COMPSHARE_BOOT_TIMEOUT_SECONDS = 300            # 开机等待上限（含平台 Starting→Running 轮询）
+COMPSHARE_COMFYUI_READY_TIMEOUT_SECONDS = 180   # ComfyUI /system_stats 就绪等待上限
+COMPSHARE_INSTANCE_STATUS_CACHE_SECONDS = 30    # 实例状态/ComfyUI 公网地址缓存 TTL
+COMPSHARE_IDLE_CHECK_INTERVAL_SECONDS = 60      # 空闲看门狗轮询间隔
+COMPSHARE_IDLE_SHUTDOWN_MINUTES_DEFAULT = 10    # 空闲关机默认阈值（可被 compshare.idle_shutdown_minutes 覆盖）
+COMPSHARE_STATUS_POLL_INTERVAL_SECONDS = 5      # 开机/就绪轮询步长
+COMPSHARE_COMFYUI_PORT = 8188                   # ComfyUI 端口（地址 = http://{公网IP}:8188，无域名公式）
+COMPSHARE_SSH_PORT = 23                         # SSH 端口（平台固定 23，不是 22；root 密码登录）
+# 自托管实例供应商 → ComfyUI 端口注册表（地址解析/端口放行统一引用，禁止散落硬编码端口）。
+# TODO(后续)：优云智算平台默认防火墙仅放行 8888（8188 被拦截且 uhost 型无官方放行接口，
+# 见 docs/drivers/compshare_comfyui_api_config.md 已知限制 1），后续把 compshare 默认启动
+# 端口切到 8888——涉及镜像启动脚本 COMPSHARE_START_COMMAND、地址解析、端口放行三处，
+# 切完只需把 COMPSHARE_COMFYUI_PORT 改为 8888，即可免控制台手动放行。
+SELF_HOSTED_PROVIDER_COMFYUI_PORTS = {
+    "xiangongyun": XGY_COMFYUI_PORT,       # 8188（地址公式 https://{uuid}-{port}.container.x-gpu.com）
+    "compshare": COMPSHARE_COMFYUI_PORT,   # 当前 8188；后续切 8888（平台默认防火墙放行口）
+    "autodl_pro": AUTODL_PRO_COMFYUI_PORT, # 6006（平台仅 6006/6008 有公网域名映射）
+}
+COMPSHARE_REGION_DEFAULT = "cn-wlcb"            # 默认地域（华北二）
+COMPSHARE_ZONE_DEFAULT = "cn-wlcb-01"           # 默认可用区（华北二A；社区镜像仅此区可部署）
+COMPSHARE_PROJECT_ID_DEFAULT = ""              # 项目 ID 默认留空（SDK 用凭据所属账号的默认项目；多账号换钥无需改代码，可被 compshare.project_id 覆盖）
+# 镜像内社区镜像不自启 ComfyUI（容器 sleep infinity）：开机后 SSH 执行该脚本拉起
+# （脚本先 pkill 再启动——重启式，必须在 8188 未就绪时才允许调用，见管理器幂等闸门）
+COMPSHARE_START_COMMAND = "bash /root/start_comfy.sh"
+COMPSHARE_SSH_COMMAND_TIMEOUT_SECONDS = 60      # SSH 拉起单命令超时
+COMPSHARE_API_TIMEOUT_SECONDS = 30              # 平台 API 单请求超时
+COMPSHARE_PROVISION_TIMEOUT_SECONDS = 60        # 一键开通 create 单请求超时（异步接口应秒回）
+# 一键开通默认机型档（2026-11-26 按产品口径定为 4090 24G：产品绝大部分是参考生，
+# 24G 显存够用；i2v 需要时后台把 compshare.provision.gpu_type 改成 4090_48G）。
+# 4090 24G 档单卡 CPU 16 核、内存 64–94G 可选（DescribeAvailableCompShareInstanceTypes
+# 2026-11-26 实测），内存取区间上限 94G=96256MB——最接近已通过 E2E 的 96G 内存配置，
+# i2v 的约束主要在主机内存（≥80G）。可被 compshare.provision.* 动态配置覆盖。
+# 参数名注意：create 收 GPU（大写），价格接口才是 Gpu。
+COMPSHARE_PROVISION_MACHINE_TYPE = "G"
+COMPSHARE_PROVISION_GPU_TYPE = "4090"
+COMPSHARE_PROVISION_GPU_COUNT = 1
+COMPSHARE_PROVISION_CPU = 16                    # 4090 各档位单卡 16 核（2026-11-25/26 实测）
+COMPSHARE_PROVISION_MEMORY_MB = 96256           # 94G 主机内存（4090 24G 档区间 64–94G 上限）
+COMPSHARE_PROVISION_DISK_SIZE_GB = 300          # 系统盘 300G（¥0.09/时；镜像 190G + 模型余量）
+COMPSHARE_PROVISION_DISK_TYPE = "CLOUD_SSD"
+COMPSHARE_PROVISION_CHARGE_TYPE = "Postpay"     # 按小时后付费：关机不收计算费
+COMPSHARE_PROVISION_LOGIN_MODE = "Password"
+COMPSHARE_PROVISION_IMAGE_ID = "compshareImage-1y50vmx6jtie"  # 社区镜像：ComfyUI 0.43.2 + H3 四模型（minimax-h3-4in1-comfyui-0432）
+COMPSHARE_PROVISION_NAME_PREFIX = "zjt-auto-compshare"         # 实例名前缀（拼接部署日期便于控制台辨认）
 
 # ==================== RunningHub 密钥池 / 熔断 ====================
 # 密钥池相关常量说明：
