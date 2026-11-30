@@ -56,6 +56,18 @@ VALID = {
     }],
 }
 
+FLAWED = {
+    "verdict": "flawed",
+    "summary": "整体空间关系一致，头脸朝向细节存疑",
+    "confidence": "medium",
+    "observations": {"shot_image": "人物略微侧头", "three_ref": "人偶颈部细节无法确认"},
+    "issues": [{
+        "dimension": "actor_position", "severity": "minor",
+        "expected": "整体朝向一致", "actual": "头脸角度略有偏差",
+        "evidence": "灰盒人偶无法提供颈部细节真源",
+    }],
+}
+
 
 def _now_text():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -99,6 +111,25 @@ def test_parse_review_pass_without_issues():
     # 缺省枚举归一到安全值，不由代码推断
     assert out["confidence"] == "medium"
     assert out["observations"] == {"shot_image": "", "three_ref": ""}
+
+
+def test_parse_review_accepts_flawed_with_minor_issue():
+    out = parse_review(json.dumps(FLAWED, ensure_ascii=False))
+    assert out["verdict"] == "flawed"
+    assert out["summary"] == FLAWED["summary"]
+    assert out["issues"] == FLAWED["issues"]
+
+
+def test_prompt_contract_separates_minor_flaws_from_clear_mismatch():
+    assert '"verdict": "pass 或 flawed 或 fail"' in P.OUTPUT_SCHEMA
+    assert "只有 minor 时不得给 pass 或 fail" in P.OUTPUT_SCHEMA
+    for rule in (
+        "透视、纵深与遮挡",       # 不把「前方」机械等同于画面正前方
+        "相机在哪里", "镜头朝哪里",  # 机位位置与拍摄方向分别找证据
+        "脖子前伸", "头颈比例",      # 人偶不能提供这些细节真源
+        "证据不足、无法可靠判断",   # 存疑落入 flawed，不猜成 fail
+    ):
+        assert rule in P.SYSTEM_PROMPT
 
 
 @pytest.mark.parametrize("content", [
@@ -194,6 +225,45 @@ def test_scene_fingerprints_skips_scenes_without_code(monkeypatch):
     out = inputs_mod.scene_fingerprints(rows)
     assert set(out) == {1, 2}
     assert out[1] != out[2]
+
+
+def test_build_review_inputs_uses_shot_actor_visibility(monkeypatch):
+    """审查文字事实与生图同源：three_shot 实测出画的角色不进颜色身份行。"""
+    class _Cli:
+        def scene_context(self, scene_id):
+            return {"reference_image_items": []}
+
+    monkeypatch.setattr(inputs_mod, "StoryboardAgentCliService", lambda: _Cli())
+    monkeypatch.setattr(inputs_mod, "build_shot_top_view_item", lambda prompt: None)
+    prompt = {
+        "three_scene_code": (
+            "startScene('保安更衣室');\n"
+            "makeActor('李卫国', 0.15, -0.45, {facing: 0, pose: 1});\n"
+            "makeActor('王小胖', 0.0, -2.0, {facing: 0, pose: 1});\n"
+            "setCamera(1.2, 1.6, 0.5, 0.1, 1.5, -2.0, 45);"
+        ),
+        "three_shot_ref_image": "/upload/three.png",
+        "three_shot_actor_visibility": {
+            "camera": {
+                "eye": {"x": 1.2, "y": 1.6, "z": 0.5},
+                "target": {"x": 0.1, "y": 1.5, "z": -2.0},
+                "fov": 45,
+            },
+            "aspect": 9 / 16,
+            "actors": {"李卫国": False, "王小胖": True},
+        },
+    }
+    scene = {"id": 963, "storyboard_id": 24, "prompt_json": prompt}
+    storyboard = {"id": 24, "workflow_ratio": "9:16"}
+
+    review_inputs = inputs_mod.build_review_inputs(
+        scene, prompt, storyboard, shot_url="/upload/shot.png", chain_codes=[],
+    )
+
+    assert review_inputs is not None
+    assert "李卫国位于画面外、镜头拍不到" in review_inputs.composition_directive
+    assert "蓝色人偶=李卫国" not in review_inputs.composition_directive
+    assert "橙色人偶=王小胖（画面中央）" in review_inputs.composition_directive
 
 
 # ==================== judge_review ====================
@@ -405,6 +475,24 @@ def test_review_returns_cached_when_fingerprint_unchanged(world):
     again = review_shot_conformity(1, 2)
     assert again["verdict"] == "fail"
     assert len(world.judge_calls) == 1               # 指纹未变：不再调模型
+
+
+def test_review_flawed_is_cached_final_and_can_become_stale(world):
+    world.judge_result = FLAWED
+    out = review_shot_conformity(1, 2)
+    assert out["verdict"] == "flawed" and out["major_count"] == 0
+    assert out["summary"] == FLAWED["summary"]
+    assert out["observations"] == FLAWED["observations"]
+    assert out["issues"] == FLAWED["issues"]
+    assert [w[EXTRA_KEY]["verdict"] for w in world.writes] == ["pending", "flawed"]
+
+    cached = review_shot_conformity(1, 2)
+    assert cached["verdict"] == "flawed" and cached["summary"] == FLAWED["summary"]
+    assert len(world.judge_calls) == 1
+
+    world.scene["prompt_json"]["three_shot_ref_image"] = "/upload/storyboard/pic/new.png"
+    stale = get_shot_conformity(1)["report"]
+    assert stale["verdict"] == "flawed" and stale["stale"] is True
 
 
 def test_review_reruns_when_space_changed(world):

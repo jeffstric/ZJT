@@ -90,6 +90,17 @@ const PASS_REPORT = {
     observations: {}, issues: [],
 };
 
+const FLAWED_REPORT = {
+    verdict: 'flawed', stale: false, summary: '整体一致，头脸朝向细节存疑', confidence: 'medium',
+    model: 'vl-x', checked_at: '2026-11-26 12:00:00',
+    inputs: { has_three_ref: true, actor_ref_count: 1, has_top_view: false },
+    observations: { shot_image: '人物略微侧头', three_ref: '人偶颈部细节无法确认' },
+    issues: [{
+        dimension: 'actor_position', severity: 'minor', expected: '整体朝向一致',
+        actual: '头脸角度略有偏差', evidence: '灰盒人偶无法提供颈部细节真源',
+    }],
+};
+
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** 经「进页面取全板结论」把结论写进模块（唯一的批量写入口）。 */
@@ -143,7 +154,7 @@ describe('分镜卡徽标', () => {
         expect(badge().getAttribute('title')).toContain('成图多画了一个人');
     });
 
-    it('按结论出对应状态：审查中 / 不符 / 符合 / 失败 / 已过期', async () => {
+    it('按结论出对应状态：审查中 / 不符 / 有瑕疵 / 符合 / 失败 / 已过期', async () => {
         const item = (report) => ({ scene_id: 1, asset_id: 9, report });
         // 审查中的镜会接着守望（真定时器，由下一个用例的 reset 清掉）
         await seedReports({ 1: item({ verdict: 'pending', trigger: 'auto', started_at: 'x' }) });
@@ -157,6 +168,13 @@ describe('分镜卡徽标', () => {
         expect(failHtml).toContain('status failed');
         expect(failHtml).toContain('不符3D');
         expect(failHtml).toContain('人物身份：出现两个人');      // 悬停能看到第一条问题
+
+        await seedReports({ 1: item(FLAWED_REPORT) });
+        const flawedHtml = shotConformityBadgeHtml(shot(1));
+        expect(flawedHtml).toContain('status warning clickable');
+        expect(flawedHtml).toContain('有瑕疵');
+        expect(flawedHtml).toContain('人物位置与朝向：头脸角度略有偏差');
+        expect(flawedHtml).not.toContain('不符3D');
 
         await seedReports({ 1: item(PASS_REPORT) });
         const passHtml = shotConformityBadgeHtml(shot(1));
@@ -173,6 +191,9 @@ describe('分镜卡徽标', () => {
         const staleHtml = shotConformityBadgeHtml(shot(1));
         expect(staleHtml).toContain('3D已改·待复审');
         expect(staleHtml).toContain('status running');
+
+        await seedReports({ 1: item({ ...FLAWED_REPORT, stale: true }) });
+        expect(shotConformityBadgeHtml(shot(1))).toContain('3D已改·待复审');
     });
 
     it('没有 3D 截图的结论在悬停里注明把握有限', async () => {
@@ -219,6 +240,17 @@ describe('3D 预览弹窗的结论面板', () => {
         expect(html).toContain('成图里看到：画面里有两个人');
         expect(html).toContain('把握：高');
         expect(html).toContain('vl-x');
+    });
+
+    it('有瑕疵结论：总体与 minor 问题标黄，不落入红色不符合', () => {
+        const html = buildPanelHtml({ hasImage: true, report: FLAWED_REPORT });
+        expect(html).toContain('基本符合 3D 空间，但有瑕疵');
+        expect(html).toContain('整体一致，头脸朝向细节存疑');
+        expect(html).toContain('轻微偏差·人物位置与朝向');
+        expect(html).toContain('灰盒人偶无法提供颈部细节真源');
+        expect(html).toContain('spatial3d-diag severity-warning');
+        expect(html).not.toContain('与 3D 空间不符');
+        expect(html).not.toContain('severity-error');
     });
 
     it('符合结论、过期提示、无 3D 截图提示', () => {
@@ -355,6 +387,18 @@ describe('手动审查', () => {
         expect(report.verdict).toBe('fail');
         expect(badge().className).toBe('status failed clickable');
         expect(document.querySelector('.sb-toast').textContent).toContain('与 3D 空间不符');
+    });
+
+    it('有瑕疵是立即完成终态：写回黄色徽标并显示独立提示', async () => {
+        ensureThreeShotRefImageMock.mockResolvedValue(true);
+        reviewSceneShotConformityMock.mockResolvedValue({ success: true, report: FLAWED_REPORT });
+        document.body.innerHTML = `<div>${shotConformityBadgeHtml(shot(1))}</div>`;
+        const report = await reviewShotConformity(1);
+        expect(report.verdict).toBe('flawed');
+        expect(badge().className).toBe('status warning clickable');
+        expect(badge().textContent).toBe('有瑕疵');
+        expect(document.querySelector('.sb-toast').textContent).toContain('轻微瑕疵或存疑项');
+        expect(getSceneShotConformityMock).not.toHaveBeenCalled();
     });
 
     it('截图重拍失败不阻断审查（沿用已有截图）', async () => {

@@ -1,6 +1,7 @@
 /* 分镜成图「3D 一致性审查」独立模块（web/js/storyboard/shot_conformity.js）专用样式。
 
-   徽标复用 storyboard.css 的 .status.ready / .running / .failed / .idle；
+   徽标复用 storyboard.css 的 .status.ready / .running / .failed / .idle，
+   黄色「有瑕疵」使用本模块自己的 .warning；
    3D 预览弹窗里的结论面板复用 spatial_3d_preview.css 的
    .spatial3d-diag-list / .spatial3d-diag / .spatial3d-ok / .spatial3d-chain-note。
    这里只放模块自己需要的少量补充，随模块整体可搬走。
@@ -19,6 +20,11 @@
 }
 
 /* ==================== 分镜卡徽标（有结论时可点击） ==================== */
+
+.status[data-shot-conformity-badge].warning {
+    color: var(--warning);
+    background: #fef3c7;
+}
 
 .status[data-shot-conformity-badge].clickable {
     cursor: pointer;

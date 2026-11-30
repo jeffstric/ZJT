@@ -29,7 +29,7 @@
 | 图3 | 场景图 | 同上 `source_type=location` 的项——已含「机位偏角≥90° 换对面图」的替换逻辑 |
 | 图4.. | 在场角色参考图（上限 4 张） | 同上 `source_type=character` 的项 |
 | 末尾 | 带本镜机位绿标的鸟瞰图（已存在才带） | `build_shot_top_view_item(prompt_json)`（自带保鲜校验） |
-| 文字 | 构图指令 | `build_directive_for_scene(...)`，与生图提示词里的构图指令同一函数产出：机位、每人的画面方位 / 距离 / 朝向、颜色人偶身份行 |
+| 文字 | 构图指令 | `build_directive_for_scene(...)`，与生图提示词里的构图指令同一函数产出：机位、每人的画面方位 / 距离 / 朝向、颜色人偶身份行；有新鲜的 `three_shot_actor_visibility` 时按截图同次真实网格视锥检测结果判定角色入画，缺失/过期时退回中心点投影 |
 | 文字 | 景别、在场角色、画面描述 | `prompt_json`（画面描述仅作背景参考，截断 600 字） |
 
 没有 3D 截图时（CLI / 批次生图时前端未截图）：系统提示词追加「材料不全」段，
@@ -43,21 +43,33 @@
 1. **人物身份**：人数与对应关系、长相 / 发型 / 服装是否与角色参考图相符；有无
    3D 里不存在的人；有无本应入画却没画的人。
 2. **人物位置与朝向**：画面左 / 中 / 右、离镜头远近（占幅）、正脸 / 侧脸 / 背影
-   是否与 3D 截图一致；是否站在 3D 的位置上（没穿进家具、没悬空）。
+   是否与 3D 截图一致；是否站在 3D 的位置上（没穿进家具、没悬空）。前后左右必须
+   结合当前机位的透视、纵深与遮挡理解，不能把「前方」机械等同于画面正前方。
 3. **机位视角**：景别、机位高度、拍摄角度与朝向是否与 3D 截图是同一机位；特别
-   留意成图是否其实是场景图的视角（机位被场景图带偏）。
+   留意成图是否其实是场景图的视角（机位被场景图带偏）。判机位反向必须有门窗、
+   墙体、储物柜等固定参照物证据，分别确认「相机在哪里」「镜头朝哪里」，不凭感觉猜。
 4. **场景空间**：墙 / 门窗 / 固定陈设的方位；陈设外观是否符合场景图；有无 3D 里
    没有的大件；有无清晰可见却没画的大件；有无画进机位背后 / 身旁的东西。
 
 不算问题：姿势细节、表情、服装细节、手持小道具、光影色调、灰盒方块的具体形状
-（3D 表达不了，属正常发挥）。
+（3D 表达不了，属正常发挥）。灰盒人偶只能提供整体头身朝向，不能提供真人五官、
+脖子前伸、头颈比例等细节的真源；这些存疑项不得构造 `major`，但整体头身朝向有
+清晰反证时仍按实际证据判断。
 
-输出 JSON：`{verdict: pass|fail, summary, confidence, observations{shot_image,
+输出 JSON：`{verdict: pass|flawed|fail, summary, confidence, observations{shot_image,
 three_ref}, issues[{dimension, severity, expected, actual, evidence}]}`。
 `dimension` 取 `actor_identity / actor_position / camera / scene_layout /
-scene_appearance / extra_object / missing_object`，`severity` 取 `major / minor`；
-verdict 由模型给出（有任一 major → fail）。代码侧 `parse_review` 只校验结构、归一
-枚举、裁剪长度；verdict 不是 pass/fail 或 JSON 非法时记 `error`，**不由代码推断**。
+scene_appearance / extra_object / missing_object`，`severity` 取 `major / minor`。
+三档业务结论（2026-11-28）：
+
+- `pass`（符合）：没有问题；
+- `flawed`（有瑕疵）：只有 `minor` 问题，或关键项证据不足、无法可靠判断；
+- `fail`（不符合）：存在有直接清晰图像证据的 `major` 问题。
+
+只有 `minor` 时不得给 `pass` 或 `fail`；看不清、无法判断不得标 `major`。同镜若另有
+证据明确的 `major`，总体仍为 `fail`。verdict 由模型给出，代码侧 `parse_review` 只
+校验结构、归一枚举、裁剪长度；verdict 不是 pass/flawed/fail 或 JSON 非法时记
+`error`，**不由代码推断**。
 
 ## 4. 模块结构
 
@@ -87,7 +99,7 @@ import `api.storyboard`——分镜访问校验由挂载方注入（`ensure_scen
 「生成这张图的任务」走，同一分镜的每张候选图各有自己的结论）：
 
 ```
-{verdict: pending|pass|fail|error, trigger: auto|manual, checked_at, model,
+{verdict: pending|pass|flawed|fail|error, trigger: auto|manual, checked_at, model,
  summary, confidence, observations, issues,
  inputs: {has_three_ref, actor_ref_count, has_top_view},
  space_fingerprint,            # 审查时的 3D 空间指纹（过期判定）
@@ -131,7 +143,8 @@ Authorization（或 `?auth_token=`）解析注入的 `request.state.user_id`；`
 
 **外部智能体轮询口径**（2026-11-28，`.agents/skills/storyboard-agent-api/SKILL.md`
 「3D conformity review」节）：批次生图自动审查已覆盖 agent 路径，agent 只需轮询上面
-两个只读 GET（建议间隔 10s、总上限镜数×6min），`verdict=fail` 时引用 `report.issues[]`。
+两个只读 GET（建议间隔 10s、总上限镜数×6min），`verdict=fail` 或 `flawed` 时引用
+`report.issues[]`，并明确区分「明确不符合」与「轻微瑕疵 / 存疑」。
 生图前可用 `list-scenes` / `scene-context` 的 `has_three_scene_code` / `has_three_ref`
 预判会否降级（`has_three_ref=false` = 无 3D 机位截图，审查降级为纯文字判断）。
 
@@ -152,10 +165,10 @@ Authorization（或 `?auth_token=`）解析注入的 `request.state.user_id`；`
 截图（`ensureThreeShotRefImage(refresh:true)`，让审查对照当前 3D）→ 调审查接口。
 
 **前端展示**：
-- 分镜卡状态行徽标：红「不符3D」/ 绿「符合3D」/ 黄「3D审查中」「3D已改·待复审」/
-  灰「3D审查失败」，悬停给摘要与第一条问题。未审查不出徽标。
+- 分镜卡状态行徽标：红「不符3D」/ 绿「符合3D」/ 黄「有瑕疵」「3D审查中」
+  「3D已改·待复审」/ 灰「3D审查失败」，悬停给摘要与第一条问题。未审查不出徽标。
 - **徽标点击 → 「成图 vs 3D 空间」对比弹窗**（2026-11-28）：有最终结论的徽标可点击
-  （不符 / 符合 / 审查失败 / 待复审都行，审查中不可点）。弹窗自管理（`shot_conformity.js`
+  （不符 / 有瑕疵 / 符合 / 审查失败 / 待复审都行，审查中不可点）。弹窗自管理（`shot_conformity.js`
   插入 body、document 级点击委托，不依赖 render.js）：上排左右对比**分镜成图与 3D
   机位截图**（附鸟瞰小图），下方依次为**审查结论**（复用结论面板）与**生成输入**——
   生成时刻完整提示词、输入参考图网格（序号对应提示词图号）、本镜信息与文字事实；
@@ -173,7 +186,9 @@ Authorization（或 `?auth_token=`）解析注入的 `request.state.user_id`；`
 ## 8. 并发、幂等与过期
 
 - **幂等**：同一张图已有未过期的 `pending`、或指纹未变的最终结论时直接返回，不重复
-  调模型（轮询侧 + 批次侧双触发只跑一次）。手动审查 `force=true` 跳过短路。
+  调模型（轮询侧 + 批次侧双触发只跑一次）。手动审查 `force=true` 跳过短路。提示词版本
+  不计入空间指纹：三档规则上线前的旧 `pass/fail` 不会自动重审，需在 3D 预览中点
+  「重新审查」才会按新规则判定。
 - **并发与排队**：后台派发入模块级队列 `_REVIEW_QUEUE`，由固定 `MAX_CONCURRENT_REVIEWS=2`
   条工作线程逐个消费（2026-11-27 事故修复：原先每镜开线程抢信号量，等 20 秒拿不到
   名额就把批次尾部的镜永久落库成 busy error，分镜卡钉上「审查失败」再也翻不了身）。
@@ -211,7 +226,7 @@ web/js/storyboard/shot_conformity.js           前端模块
 web/css/shot_conformity.css                    样式
 tests/services/test_shot_conformity_review.py  后端测试
 web/tests/shot_conformity.test.js              前端测试
-web/i18n/locales/{zh-CN,en}/index.json         里 shot_conformity_* 开头的 42 个键
+web/i18n/locales/{zh-CN,en}/index.json         里 shot_conformity_* 开头的 45 个键
 ```
 
 **现有代码里的挂点**（全部带 `[shot-conformity]` 标记，全局搜索即可定位；摘除模块
@@ -238,16 +253,17 @@ VL 调用方不传时行为不变，**不随模块摘除**。
 
 ## 11. 测试
 
-- `tests/services/test_shot_conformity_review.py`（66 例，不触真库 / 不调真 VL）：
-  解析容错与规整、图片计划与用户消息、指纹（含本镜代码）、判定链（多图顺序、单图
-  读失败跳过、无 3D 截图降把握、取图超时有界）、编排（守卫 / 幂等 / 过期重审 / force /
-  判定失败落 error / busy 恢复旧结论或清 pending 不落 error / 上传图不落库）、只读查询、
+- `tests/services/test_shot_conformity_review.py`（69 例，不触真库 / 不调真 VL）：
+  解析容错与规整（含 `flawed`）、三档提示词与防误报契约、图片计划与用户消息、指纹
+  （含本镜代码）、判定链（多图顺序、单图读失败跳过、无 3D 截图降把握、取图超时有界）、
+  编排（守卫 / 幂等 / 瑕疵终态缓存与过期 / 过期重审 / force / 判定失败落 error / busy
+  恢复旧结论或清 pending 不落 error / 上传图不落库）、只读查询、
   **生成输入查询（对比两侧同源 / ai_tools 行回读 / 上传图 / 守卫 / 路由）**、
   后台派发（队列排队与工作线程消费、fail-open）、路由（含**挂载后
   真实请求**路径校验、纯 Bearer 无 X-User-Id 亦可读）、落库只覆盖单键、现有代码挂点在位。
 - `tests/services/test_vl_gateway.py`：`extra_images` 多图消息形状。
-- `web/tests/shot_conformity.test.js`（30 例）：徽标各状态与原位替换、面板与按钮、
-  取全板结论、守望、手动审查、对账、**徽标点击对比弹窗（开合方式 / 两侧对比 /
+- `web/tests/shot_conformity.test.js`（32 例）：徽标各状态（含黄色有瑕疵）与原位替换、
+  面板与按钮、取全板结论、守望、手动审查、对账、**徽标点击对比弹窗（开合方式 / 两侧对比 /
   生成输入 / 上传图说明 / XSS 转义）**、挂点在位与「无静态导入环」约束。
 
 ## 12. 已知边界与后续

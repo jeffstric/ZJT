@@ -32,7 +32,7 @@ const WATCH_FIRST_DELAY_MS = 800;   // 首次查询前稍等，给服务端派�
 const WATCH_INTERVAL_MS = 4000;
 // 守望上限：后台审查走队列逐个消费，批次尾部排队 + 多图调用可达数分钟
 const WATCH_MAX_MS = 300000;
-const FINAL_VERDICTS = ['pass', 'fail'];
+const FINAL_VERDICTS = ['pass', 'flawed', 'fail'];
 
 const DIMENSION_TEXT = {
     actor_identity: ['shot_conformity_dim_actor_identity', '人物身份'],
@@ -116,6 +116,16 @@ function badgeView(sceneId) {
             title: [report.summary, detail, limitedNote, clickHint].filter(Boolean).join('\n'),
         };
     }
+    if (report.verdict === 'flawed') {
+        const first = (report.issues || [])[0];
+        const detail = first ? `${dimensionLabel(first.dimension)}：${first.actual || first.expected || ''}` : '';
+        return {
+            cls: 'warning',
+            clickable: true,
+            label: i18nT('shot_conformity_badge_flawed', '有瑕疵'),
+            title: [report.summary, detail, limitedNote, clickHint].filter(Boolean).join('\n'),
+        };
+    }
     if (report.verdict === 'pass') {
         return {
             cls: 'ready',
@@ -155,7 +165,7 @@ export function shotConformityBadgeHtml(scene) {
 
 // ==================== 「成图 vs 3D 空间」对比弹窗 ====================
 //
-// 分镜卡徽标（不符3D/符合3D/审查失败）点击打开：左右对比分镜成图与 3D 机位
+// 分镜卡徽标（不符3D/有瑕疵/符合3D/审查失败）点击打开：左右对比分镜成图与 3D 机位
 // 截图，下方展示审查结论与生成输入（生成时刻的完整提示词 + 实际传入的参考图，
 // 序号与提示词图例对应）。数据来自审查只读接口 + 生成输入只读接口，不调模型。
 //
@@ -424,7 +434,9 @@ export function buildPanelHtml({ hasImage, report, reviewing }) {
 
     const verdictHtml = report.verdict === 'pass'
         ? `<div class="spatial3d-ok">✓ ${window.escapeHtml(i18nT('shot_conformity_verdict_pass', '符合 3D 空间'))}</div>`
-        : diagHtml('error', i18nT('shot_conformity_verdict_fail', '与 3D 空间不符'), report.summary || '');
+        : (report.verdict === 'flawed'
+            ? diagHtml('warning', i18nT('shot_conformity_verdict_flawed', '基本符合 3D 空间，但有瑕疵'), report.summary || '')
+            : diagHtml('error', i18nT('shot_conformity_verdict_fail', '与 3D 空间不符'), report.summary || ''));
     const observations = report.observations || {};
     const meta = [
         `${i18nT('shot_conformity_confidence', '把握')}：${confidenceLabel(report.confidence)}`,
@@ -614,11 +626,13 @@ export async function reviewShotConformity(sceneId) {
         }
         const data = await api.reviewSceneShotConformity(id, { force: true });
         const report = (data && data.report) || null;
-        if (report && ['pass', 'fail', 'error'].includes(report.verdict)) {
+        if (report && ['pass', 'flawed', 'fail', 'error'].includes(report.verdict)) {
             entry.reviewing = false;
             applyReport(id, report);
             if (report.verdict === 'pass') {
                 showToast(i18nT('shot_conformity_toast_pass', '审查完成：分镜图符合 3D 空间'), 'info');
+            } else if (report.verdict === 'flawed') {
+                showToast(i18nT('shot_conformity_toast_flawed', '审查完成：分镜图基本符合 3D 空间，但有轻微瑕疵或存疑项'), 'info');
             } else if (report.verdict === 'fail') {
                 showToast(i18nT('shot_conformity_toast_fail', '审查完成：分镜图与 3D 空间不符，详见 3D 预览的结论面板'), 'info');
             } else {
