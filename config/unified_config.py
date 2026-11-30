@@ -112,6 +112,13 @@ class UserModuleRuntimeConfig:
     # 接口模块生成弹窗默认推荐的 LLM（vendor 名为 deepseek）。
     generation_preferred_model: str = "deepseek-v4-flash"
     generation_preferred_vendor: str = "deepseek"
+    # 接口模块上传导入的病毒扫描（ClamAV clamd INSTREAM 协议）。
+    # 开启后扫描服务不可用时导入失败（fail-closed）；关闭则跳过扫描。
+    # 可用环境变量覆盖：ZJT_USER_MODULE_IMPORT_VIRUS_SCAN / _CLAMD_HOST / _CLAMD_PORT。
+    import_virus_scan: bool = False
+    import_clamd_host: str = "127.0.0.1"
+    import_clamd_port: int = 3310
+    import_clamd_timeout_seconds: float = 30.0
 
 
 USER_MODULE_RUNTIME_CONFIG = UserModuleRuntimeConfig()
