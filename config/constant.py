@@ -1108,13 +1108,13 @@ class Edition:
         """
         判断是否为独立空间模式（用户数据隔离）
 
-        - 社区版：始终为共享空间（返回 False）
+        - 社区版：默认为共享空间，可在 YAML 配置 edition.shared_space=false 启用独立空间。
         - 商业版：默认为独立空间（返回 True），
           但可通过 edition.shared_space=true 配置为共享空间（返回 False）
         """
+        from config.config_util import get_config_value, get_dynamic_config_value
         if Edition.is_community():
-            return False
-        from config.config_util import get_dynamic_config_value
+            return get_config_value('edition', 'shared_space', default=True) is False
         shared = get_dynamic_config_value('edition', 'shared_space', default=False)
         return not shared
 
@@ -2910,6 +2910,12 @@ class ProxyFetchSafetyConstants:
     """
     # 单次代理抓取响应体上限（防内存耗尽 DoS）
     MAX_BYTES = 256 * 1024 * 1024
+    TIMELINE_DOWNLOAD_TIMEOUT = 300.0
+    REFERENCE_VIDEO_DOWNLOAD_TIMEOUT = 30.0
+    REFERENCE_VIDEO_PROBE_TIMEOUT = 10.0
+    REFERENCE_VIDEO_EXTRACT_TIMEOUT = 60.0
+    REFERENCE_VIDEO_MAX_BYTES = 40 * 1024 * 1024
+    REFERENCE_VIDEO_MAX_SECONDS = 20
     # 重定向跳数上限（每一跳都会重新做目标校验）
     MAX_REDIRECTS = 5
 
@@ -3814,6 +3820,17 @@ class MediaUploadSafetyConstants:
     IMAGE_EXTS = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.tif', '.tiff', '.jfif')
     VIDEO_EXTS = ('.mp4', '.mov', '.webm', '.avi', '.mkv')
     AUDIO_EXTS = ('.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac')
+    DOWNLOAD_MEDIA_MIMES = {
+        ".mov": ("video/quicktime",),
+        ".avi": ("video/x-msvideo",),
+        ".webm": ("video/webm",),
+        ".mkv": ("video/x-matroska",),
+        ".wav": ("audio/wav", "audio/x-wav", "audio/wave"),
+        ".m4a": ("audio/mp4", "audio/x-m4a"),
+        ".aac": ("audio/aac",),
+        ".ogg": ("audio/ogg", "application/ogg"),
+        ".flac": ("audio/flac", "audio/x-flac"),
+    }
 
     # 大小上限（按媒体类别分档；分块读取累计校验，超限即中断并清理半成品）
     MAX_IMAGE_SIZE = 10 * 1024 * 1024                             # 图片 10MB（与公告上传一致）

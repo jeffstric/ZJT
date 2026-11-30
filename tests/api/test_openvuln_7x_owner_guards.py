@@ -4,6 +4,8 @@
 monkeypatch token 解析 + 模型静态方法，把路由函数挂到独立 FastAPI app，
 TestClient 验证伪造身份/匿名/跨租户请求一律 401/403/404，不再触达数据层。
 """
+from types import SimpleNamespace
+
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -65,7 +67,7 @@ def test_consistency_gate_uses_scope_path_not_poisoned_url():
         url_path='/x/api/scripts',
         headers={'x-user-id': '7'},
     )
-    result = asyncio.get_event_loop().run_until_complete(
+    result = asyncio.run(
         enforce_x_user_id_consistency(poisoned)
     )
     assert result is not None and result.status_code == 401
@@ -77,7 +79,7 @@ def test_consistency_gate_passes_without_header():
     import asyncio
 
     req = _FakeRequest(scope_path='/api/scripts', url_path='/api/scripts')
-    result = asyncio.get_event_loop().run_until_complete(
+    result = asyncio.run(
         enforce_x_user_id_consistency(req)
     )
     assert result is None
@@ -93,7 +95,7 @@ def test_consistency_gate_non_api_path_untouched():
         url_path='/index.html',
         headers={'x-user-id': '7'},
     )
-    result = asyncio.get_event_loop().run_until_complete(
+    result = asyncio.run(
         enforce_x_user_id_consistency(req)
     )
     assert result is None
@@ -354,11 +356,12 @@ def test_parse_script_forged_vendor_400(monkeypatch):
         return True, '', {'computing_power': 100}
 
     monkeypatch.setattr('server.async_make_perseids_request', _power_ok)
-    monkeypatch.setattr(
-        'llm.llm_client_factory.normalize_model_selection_refs',
-        lambda model_id, vendor_id: (1, 999),
-    )
+    from model.model import ModelModel
     from model.vendor_model import VendorModelModel
+    monkeypatch.setattr(
+        ModelModel, "get_by_name",
+        lambda name: SimpleNamespace(id=45, model_name=name, enabled=1),
+    )
     monkeypatch.setattr(
         VendorModelModel,
         'get_by_vendor_model_for_billing',
@@ -420,7 +423,7 @@ def test_rewrite_with_llm_billing_ids_resolved_server_side(monkeypatch):
         vendor_id = 999   # 伪造
         model_id = 888    # 伪造
 
-    result = asyncio.get_event_loop().run_until_complete(
+    result = asyncio.run(
         server_mod._rewrite_with_llm([{'role': 'user', 'content': 'x'}], _Req(), 'tok')
     )
     assert result == 'rewritten'
@@ -660,3 +663,58 @@ def test_marketing_my_own_ok(monkeypatch):
         headers={'X-User-Id': '7', 'Authorization': 'Bearer valid-token'},
     )
     assert resp.status_code == 200
+
+
+def test_parse_script_uses_registered_default_model_for_billing(monkeypatch):
+    from model.model import ModelModel
+    from model.vendor_model import VendorModelModel
+
+    _token(monkeypatch, token_user_id=7)
+    registered = SimpleNamespace(id=45, model_name="deepseek-v4-flash", enabled=1)
+    monkeypatch.setattr(ModelModel, "get_by_name", lambda name: registered)
+    monkeypatch.setattr(VendorModelModel, "get_vendor_id_by_model_id", lambda model_id: 8)
+    monkeypatch.setattr(
+        VendorModelModel, "get_by_vendor_model_for_billing",
+        lambda vendor_id, model_id, raw: (vendor_id, model_id) == (8, 45),
+    )
+    queued = {}
+
+    async def power_ok(**kwargs):
+        return True, '', {'computing_power': 100}
+
+    async def create_task(**kwargs):
+        queued.update(kwargs["request_config"])
+        return 12, True
+
+    monkeypatch.setattr(server, "async_make_perseids_request", power_ok)
+    monkeypatch.setattr(server, "create_split_task", create_task)
+    app = FastAPI()
+    app.post('/api/parse-script')(server.parse_script)
+    response = TestClient(app).post(
+        '/api/parse-script',
+        headers=_auth(user_id=7),
+        json={"script_content": "一段待拆分的剧本。"},
+    )
+    assert response.status_code == 202
+    assert (queued["model"], queued["vendor_id"], queued["model_id"]) == (
+        registered.model_name, 8, 45,
+    )
+
+
+
+def test_community_can_enable_world_isolation(monkeypatch):
+    from config.constant import Action, Edition
+    from model.world import WorldModel
+    from utils.resource_access import ensure_world_access
+
+    monkeypatch.setattr(Edition, "is_community", staticmethod(lambda: True))
+    monkeypatch.setattr(
+        WorldModel, "get_by_id", lambda world_id: SimpleNamespace(user_id=7),
+    )
+    monkeypatch.setattr("config.config_util.get_config_value", lambda *key, default: default)
+    assert ensure_world_access(1, 8, Action.VIEW).user_id == 7
+    monkeypatch.setattr("config.config_util.get_config_value", lambda *key, default: False)
+    assert ensure_world_access(1, 7, Action.VIEW).user_id == 7
+    with pytest.raises(HTTPException) as exc:
+        ensure_world_access(1, 8, Action.VIEW)
+    assert exc.value.status_code == 403

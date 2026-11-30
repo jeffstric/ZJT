@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
@@ -83,6 +84,10 @@ async def create_marketing_publication(
     user_id: int = Header(None, alias="X-User-Id"),
 ):
     owner_user_id = await _request_user_id(auth_token, user_id)
+    return await asyncio.to_thread(_create_publication, request, owner_user_id)
+
+
+def _create_publication(request: CreatePublicationRequest, owner_user_id: int):
     ai_tool = AIToolsModel.get_by_id(request.ai_tool_id)
     if not ai_tool:
         raise HTTPException(status_code=404, detail="ai tool not found")
@@ -136,7 +141,7 @@ async def list_my_marketing_publications(
     owner_user_id = await _request_user_id(auth_token, user_id)
     return {
         "success": True,
-        "data": MarketingPublicationModel.list_by_owner(owner_user_id, page=page, page_size=page_size),
+        "data": await asyncio.to_thread(MarketingPublicationModel.list_by_owner, owner_user_id, page=page, page_size=page_size),
     }
 
 
@@ -147,7 +152,7 @@ async def cancel_marketing_publication(
     user_id: int = Header(None, alias="X-User-Id"),
 ):
     owner_user_id = await _request_user_id(auth_token, user_id)
-    affected = MarketingPublicationModel.cancel(publication_id, owner_user_id)
+    affected = await asyncio.to_thread(MarketingPublicationModel.cancel, publication_id, owner_user_id)
     if affected <= 0:
         raise HTTPException(status_code=400, detail="publication cannot be cancelled")
     return {"success": True}

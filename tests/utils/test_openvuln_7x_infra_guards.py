@@ -3,7 +3,9 @@
 覆盖：上传写入漏斗接入（参考音频 multipart/URL 下载）、时间轴导出 SSRF
 防线、staging 路径分量校验（沙箱逃逸）。
 """
+import asyncio
 import io
+from pathlib import Path
 import socket
 from types import SimpleNamespace
 
@@ -68,6 +70,46 @@ def test_save_uploaded_audio_rejects_missing_extension(tts_dir):
         _save_uploaded_audio(_FakeUploadFile('noext', wav_bytes))
 
 
+def test_reference_upload_accepts_only_audio(tts_dir):
+    from server import _save_uploaded_audio
+
+    with pytest.raises(UploadValidationError):
+        _save_uploaded_audio(_FakeUploadFile('image.png', b'\x89PNG\r\n\x1a\n'))
+    assert not list(tts_dir.iterdir())
+
+
+def test_configured_voice_reference_is_copied_locally(tts_dir, tmp_path, monkeypatch):
+    from server import _download_audio_url_to_tmp
+
+    presets = tmp_path / 'web' / 'voice_presets'
+    presets.mkdir(parents=True)
+    sample = b'ID3' + b'\x00' * 20
+    (presets / 'sample.mp3').write_bytes(sample)
+    monkeypatch.setattr('server.APP_DIR', str(tmp_path))
+    monkeypatch.setattr('server.SERVER_HOST', 'https://app.example.com')
+
+    path = asyncio.run(_download_audio_url_to_tmp(
+        'https://app.example.com/voice_presets/sample.mp3?v=1'
+    ))
+    assert Path(path).parent == tts_dir
+    assert Path(path).read_bytes() == sample
+
+
+def test_invalid_local_voice_reference_leaves_no_copy(tts_dir, tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from server import _download_audio_url_to_tmp
+
+    presets = tmp_path / 'web' / 'voice_presets'
+    presets.mkdir(parents=True)
+    (presets / 'sample.mp3').write_bytes(b'invalid audio')
+    monkeypatch.setattr('server.APP_DIR', str(tmp_path))
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(_download_audio_url_to_tmp('/voice_presets/sample.mp3'))
+    assert exc.value.status_code == 400
+    assert not list(tts_dir.iterdir())
+
+
 # ==================== A2-H3：ref_audio_url 下载变体收口 ====================
 
 def test_local_voice_ref_url_substring_bypass_closed():
@@ -91,22 +133,20 @@ def test_local_voice_ref_url_accepts_legit_sources():
 
 def test_download_audio_url_to_tmp_rejects_foreign_url():
     """非本站 URL 一律 400（下载原语只服务本站产出音频）"""
-    import asyncio
     from fastapi import HTTPException
     from server import _download_audio_url_to_tmp
     with pytest.raises(HTTPException) as exc:
-        asyncio.get_event_loop().run_until_complete(
+        asyncio.run(
             _download_audio_url_to_tmp('http://attacker.com/poc.html?localhost=1'))
     assert exc.value.status_code == 400
 
 
 def test_download_audio_url_to_tmp_rejects_bad_ext():
     """站内相对路径但扩展名不在音频白名单 → 400"""
-    import asyncio
     from fastapi import HTTPException
     from server import _download_audio_url_to_tmp
     with pytest.raises(HTTPException) as exc:
-        asyncio.get_event_loop().run_until_complete(
+        asyncio.run(
             _download_audio_url_to_tmp('/voice_presets/evil.html'))
     assert exc.value.status_code == 400
 
@@ -214,3 +254,46 @@ def test_user_world_path_accepts_plain_ids(tmp_path):
     resolved = path.resolve()
     sandbox_root = (tmp_path / 'files' / 'script_writer').resolve()
     assert resolved.is_relative_to(sandbox_root)
+
+
+
+@pytest.mark.parametrize(
+    ("body", "length", "limit", "expected"),
+    [
+        (b"ID3" + bytes(1) * 20, 23, 32, None),
+        (b"ID3" + bytes(1) * 20, 23, 10, 413),
+        (b"ID3" + bytes(1) * 20, None, 10, 413),
+        (b"invalid audio data", None, 32, 400),
+    ],
+)
+def test_downloaded_media_validates_size_and_format(tmp_path, body, length, limit, expected):
+    import httpx
+    from fastapi import HTTPException
+    from server import _save_downloaded_media
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield body
+
+    headers = {"Content-Length": str(length)} if length is not None else {}
+    response = httpx.Response(200, headers=headers, stream=Stream())
+    path = tmp_path / "audio.mp3"
+
+    if expected is None:
+        asyncio.run(_save_downloaded_media(response, str(path), ".mp3", limit))
+        assert path.read_bytes() == body
+    else:
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(_save_downloaded_media(response, str(path), ".mp3", limit))
+        assert exc.value.status_code == expected
+        assert not path.exists()
+
+
+def test_external_voice_reference_keeps_its_url(monkeypatch):
+    from utils.index_tts_util import _resolve_local_reference
+
+    def no_local_lookup(reference):
+        pytest.fail("外部音频不应查找本地文件")
+
+    monkeypatch.setattr("utils.index_tts_util.resolve_upload_url_to_local_path", no_local_lookup)
+    assert _resolve_local_reference("https://audio.example.com/upload/sample.mp3") is None
