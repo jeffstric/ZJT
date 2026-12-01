@@ -337,8 +337,8 @@ class TestEstimateLlmTimeout(unittest.TestCase):
         self.assertEqual(estimate_llm_timeout(20), expected)
 
     def test_capped_at_max(self):
-        # 57 镜按线性算超过上限，应封顶（实测 84.2s 视频 57 镜生成 336s，
-        # 上限 480s 留有波动余量）
+        # 57 镜按线性算超过上限，应封顶（实测 84.2s 视频 57 镜生成 336s；
+        # 2.1-pro 默认深度思考后按 12s/镜 放宽，上限 960s 留有波动余量）
         self.assertGreater(C.LLM_TIMEOUT + 57 * C.LLM_TIMEOUT_PER_SCENE_SECOND, C.LLM_TIMEOUT_MAX)
         self.assertEqual(estimate_llm_timeout(57), C.LLM_TIMEOUT_MAX)
         self.assertEqual(estimate_llm_timeout(10_000), C.LLM_TIMEOUT_MAX)
@@ -349,6 +349,13 @@ class TestEstimateLlmTimeout(unittest.TestCase):
     def test_outage_window_above_observed_generation_time(self):
         # 复盘 2026-11-12 事故：57 镜实测生成 336s，动态上限必须大于实测耗时
         self.assertGreater(estimate_llm_timeout(57), 336)
+
+    def test_regression_20261201_workflow292(self):
+        # 复盘 2026-12-01 workflow 292 事故：35.2s 视频 9 个切换点，旧公式
+        # 仅 180 + 9×6 = 234s，2.1-pro 单次请求 234s 未返回即判失败。
+        # 新公式必须显著高于旧值，且 9 镜未触顶。
+        self.assertEqual(estimate_llm_timeout(9), 360 + 9 * 12)
+        self.assertGreater(estimate_llm_timeout(9), 234)
 
 
 class TestTaskRegistry(unittest.TestCase):

@@ -308,11 +308,13 @@ def frame_budget(frame_height: int) -> Tuple[int, float]:
 def estimate_llm_timeout(scene_point_count: int) -> float:
     """按镜头切换点数量估算剧本生成 LLM 超时（秒）。
 
-    分镜级剧本的输出规模随镜头数线性增长：实测 84.2s 视频 57 镜 pro 档
-    生成耗时 336s（含模型默认思考），固定 LLM_TIMEOUT=180s 时该场景必然
-    超时失败。故在保底 LLM_TIMEOUT 上按每镜 LLM_TIMEOUT_PER_SCENE_SECOND
-    秒线性放宽，封顶 LLM_TIMEOUT_MAX（对应 max_tokens=8000 最坏生成速率
-    + 思考余量）。"""
+    分镜级剧本的输出规模随镜头数线性增长：2026-11-12 实测 84.2s 视频 57 镜
+    pro 档生成耗时 336s（含模型默认思考），固定 LLM_TIMEOUT=180s 时必然超时。
+    2026-11-20 起 doubao-seed-2-0-pro 映射到 doubao-seed-2-1-pro-260915，该
+    模型默认开启深度思考（enable_thinking=False 不会关闭），2026-12-01 实测
+    35.2s 视频 9 个切换点按旧公式仅 234s，单次请求 234s 未返回即判失败。
+    故保底抬到 LLM_TIMEOUT=360s、每镜追加 12s，封顶 960s（覆盖
+    max_tokens=8000 最坏生成速率 + 深度思考与波动余量）。"""
     est = C.LLM_TIMEOUT + max(0, int(scene_point_count)) * C.LLM_TIMEOUT_PER_SCENE_SECOND
     return min(est, C.LLM_TIMEOUT_MAX)
 

@@ -145,7 +145,7 @@ LLM 调用带 `auth_token` + `model_id` + `vendor_id`，token 用量经 `BaseLLM
 | `ASR_SLICE_SECONDS` | 60 | 音频分段转写每段时长（SenseVoice 单次读超时 60s） |
 | `ASR_CONCURRENCY` | 3 | 分段转写并发上限 |
 | `FRAME_COMPRESS_TIMEOUT` | 20 | 单帧压缩外层超时（秒） |
-| `LLM_TIMEOUT` / `LLM_TIMEOUT_PER_SCENE_SECOND` / `LLM_TIMEOUT_MAX` | 180 / 6.0 / 480 | 剧本生成超时按镜头切换点数动态放宽：`min(180 + 镜数×6, 480)` 秒（`estimate_llm_timeout`；外层 `wait_for` 在此基础上 +15s）。实测依据：84.2s 视频 57 镜 pro 档生成耗时 336s（含模型默认思考），固定 180s 时长视频必然超时失败（2026-11-12 事故复盘） |
+| `LLM_TIMEOUT` / `LLM_TIMEOUT_PER_SCENE_SECOND` / `LLM_TIMEOUT_MAX` | 360 / 12.0 / 960 | 剧本生成超时按镜头切换点数动态放宽：`min(360 + 镜数×12, 960)` 秒（`estimate_llm_timeout`；外层 `wait_for` 在此基础上 +15s）。实测依据：① 84.2s 视频 57 镜 pro 档生成耗时 336s（含模型默认思考），固定 180s 时长视频必然超时失败（2026-11-12 事故复盘）；② 2026-11-20 起 `doubao-seed-2-0-pro` 映射到 `doubao-seed-2-1-pro-260915`（默认深度思考），35.2s 视频 9 个切换点按旧公式仅 234s，单次请求 234s 未返回即失败（2026-12-01 workflow 292 事故）。保底与每镜余量均已抬高 |
 | `LLM_MAX_TOKENS` / `LLM_TEMPERATURE` | 8000 / 0.4 | 剧本生成输出 token 上限与温度 |
 | `MAX_SCRIPT_CHARS` | 30000 | 剧本文本截断上限（与前端 textarea maxlength 一致） |
 | `TASK_TTL_SECONDS` | 1800 | 任务记录保留时长；running 记录超期未更新判执行进程失联（过期 404 / 释放并发占用），历史记录惰性清理 |

@@ -3027,13 +3027,20 @@ class VideoScriptExtractConstants:
     # LLM_TIMEOUT 为保底超时（短视频/少镜头场景）；长视频分镜数多，剧本输出
     # 规模随镜头数线性增长，超时按镜头切换点数动态放宽（见
     # estimate_llm_timeout：每镜追加 LLM_TIMEOUT_PER_SCENE_SECOND 秒，
-    # 上限 LLM_TIMEOUT_MAX）。实测依据：84.2s 视频 57 镜 pro 档生成耗时
-    # 336s（含模型默认思考），固定 180s 时该场景必然超时失败。
-    LLM_TIMEOUT = 180
-    # 动态超时：每镜头切换点追加的超时秒数（57 镜实测 336s ≈ 5.9s/镜，取整留波动余量）。
-    LLM_TIMEOUT_PER_SCENE_SECOND = 6.0
-    # 动态超时上限（秒）：LLM_MAX_TOKENS=8000 在最坏生成速率（约 20 token/s）+ 思考余量。
-    LLM_TIMEOUT_MAX = 480
+    # 上限 LLM_TIMEOUT_MAX）。实测依据：
+    # - 2026-11-12：84.2s 视频 57 镜 pro 档生成耗时 336s（含模型默认思考），
+    #   固定 180s 时该场景必然超时失败；
+    # - 2026-12-01：doubao-seed-2-0-pro 已映射到 doubao-seed-2-1-pro-260915
+    #   （默认深度思考），35.2s 视频 9 个切换点按旧公式仅 234s，单次请求
+    #   234s 未返回即判失败（workflow 292 剧本提取事故）。深度思考 token
+    #   随分镜数增长，旧 180s + 6s/镜 不足以覆盖。
+    LLM_TIMEOUT = 360
+    # 动态超时：每镜头切换点追加的超时秒数。旧 57 镜实测 336s ≈ 5.9s/镜，
+    # 2.1-pro 默认思考后单镜耗时更高，取 12s/镜留足思考与输出余量。
+    LLM_TIMEOUT_PER_SCENE_SECOND = 12.0
+    # 动态超时上限（秒）：LLM_MAX_TOKENS=8000 在最坏生成速率（约 20 token/s，
+    # 即 400s）之上叠加 2.1-pro 深度思考与波动余量。
+    LLM_TIMEOUT_MAX = 960
     LLM_MAX_TOKENS = 8000
     LLM_TEMPERATURE = 0.4
     # 剧本文本长度上限（字符），超出截断，防止异常输出撑爆 workflow JSON。
