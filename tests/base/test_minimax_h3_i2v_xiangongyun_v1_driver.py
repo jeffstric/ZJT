@@ -241,8 +241,8 @@ def test_i2v_xiangongyun_registration_chain():
 
     register_all_drivers()
 
-    assert DriverImplementationId.MINIMAX_H3_I2V_XIANGONGYUN_V1 == 113
-    assert IMPLEMENTATION_TO_ID['minimax_h3_i2v_xiangongyun_v1'] == 113
+    assert DriverImplementationId.MINIMAX_H3_I2V_XIANGONGYUN_V1 == 129
+    assert IMPLEMENTATION_TO_ID['minimax_h3_i2v_xiangongyun_v1'] == 129
 
     task_cfg = [t for t in ALL_TASK_CONFIGS if t.id == 34][0]
     assert DriverImplementation.MINIMAX_H3_I2V_XIANGONGYUN_V1 in task_cfg.implementations

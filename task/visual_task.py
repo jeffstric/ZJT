@@ -1979,7 +1979,8 @@ def generate_video_task(app=None):
 
 
 def generate_video_xgy_task(app=None):
-    """自托管 ComfyUI 独立入口：只处理已绑定仙宫云/优云智算实现方（112-119）的提交与轮询。"""
+    """自托管 ComfyUI 独立入口：只处理已绑定仙宫云/优云智算/AutoDL Pro 实现方
+    （128-137）的提交与轮询。"""
     process_task_with_retry(
         TASK_TYPE_GENERATE_VIDEO,
         process_generate_video,

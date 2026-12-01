@@ -363,8 +363,8 @@ def test_autodl_pro_registration_chain():
     register_all_drivers()
 
     # 实现方名 ↔ ID（120，紧接优云智算段）
-    assert IMPLEMENTATION_TO_ID['minimax_h3_reference_autodl_pro_v1'] == 120
-    assert DriverImplementationId.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1 == 120
+    assert IMPLEMENTATION_TO_ID['minimax_h3_reference_autodl_pro_v1'] == 136
+    assert DriverImplementationId.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1 == 136
 
     # 任务类型 37 挂载（追加在仙宫云之后），默认实现方不变
     ref_cfg = [t for t in ALL_TASK_CONFIGS if t.id == 37][0]
@@ -400,8 +400,8 @@ def test_autodl_pro_registration_chain():
 
 def test_autodl_pro_i2v_registration_chain():
     name = 'minimax_h3_i2v_autodl_pro_v1'
-    assert IMPLEMENTATION_TO_ID[name] == 121
-    assert DriverImplementationId.MINIMAX_H3_I2V_AUTODL_PRO_V1 == 121
+    assert IMPLEMENTATION_TO_ID[name] == 137
+    assert DriverImplementationId.MINIMAX_H3_I2V_AUTODL_PRO_V1 == 137
     assert DriverImplementation.MINIMAX_H3_I2V_AUTODL_PRO_V1 == name
 
     task_cfg = next(t for t in ALL_TASK_CONFIGS if t.id == TaskTypeId.MINIMAX_H3_IMAGE_TO_VIDEO)

@@ -235,8 +235,8 @@ def test_kfref_xiangongyun_registration_chain():
 
     register_all_drivers()
 
-    assert DriverImplementationId.MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1 == 114
-    assert IMPLEMENTATION_TO_ID['minimax_h3_keyframe_ref_xiangongyun_v1'] == 114
+    assert DriverImplementationId.MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1 == 130
+    assert IMPLEMENTATION_TO_ID['minimax_h3_keyframe_ref_xiangongyun_v1'] == 130
 
     task_cfg = [t for t in ALL_TASK_CONFIGS if t.id == 37][0]
     assert DriverImplementation.MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1 in task_cfg.implementations
