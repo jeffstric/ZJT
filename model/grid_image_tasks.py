@@ -493,18 +493,71 @@ class GridImageTasksModel:
             raise
     
     @staticmethod
+    def mark_stale_processing_tasks(stale_seconds: int, limit: int = 100) -> List[GridImageTask]:
+        """把心跳超时的 QUEUED/PROCESSING 任务标记为 TIMEOUT 终态（僵死任务自愈）。
+
+        正常轮询时每轮都会 increment_try_count（刷新 updated_at）；updated_at
+        冻结超过 stale_seconds 说明轮询链已断，继续占着「生成中」互斥只会误拒
+        重新提交。返回被标记的任务列表（调用方据此同步状态文件 / 联动下游）。
+
+        Args:
+            stale_seconds: updated_at 冻结阈值（秒）
+            limit: 每轮最多处理条数（防御性上限）
+
+        Returns:
+            被标记为 TIMEOUT 的 GridImageTask 列表
+        """
+        sql = """
+            SELECT * FROM grid_image_tasks
+            WHERE status IN (%s, %s)
+              AND updated_at < DATE_SUB(NOW(), INTERVAL %s SECOND)
+            ORDER BY updated_at ASC
+            LIMIT %s
+        """
+        error_message = (
+            f"任务心跳超时：updated_at 冻结超过 {stale_seconds} 秒，"
+            f"轮询链已中断，由僵死检测标记为超时（可重新提交）"
+        )
+        try:
+            results = execute_query(
+                sql,
+                (GridImageTaskStatus.QUEUED, GridImageTaskStatus.PROCESSING, int(stale_seconds), int(limit)),
+                fetch_all=True,
+            )
+            stale_tasks = [GridImageTask(**row) for row in results] if results else []
+        except Exception as e:
+            logger.error(f"Failed to query stale grid image tasks: {e}")
+            return []
+        marked: List[GridImageTask] = []
+        for task in stale_tasks:
+            try:
+                GridImageTasksModel.update_status(
+                    task_key=task.task_key,
+                    status=GridImageTaskStatus.TIMEOUT,
+                    error_message=error_message,
+                )
+                marked.append(task)
+                logger.warning(
+                    "僵死宫格任务已标记超时: task_key=%s status=%s updated_at=%s",
+                    task.task_key, task.status, task.updated_at,
+                )
+            except Exception as e:
+                logger.error(f"Failed to mark stale grid image task {task.task_key}: {e}")
+        return marked
+
+    @staticmethod
     def increment_try_count(task_key: str) -> int:
         """
         增加任务尝试次数
-        
+
         Args:
             task_key: 任务唯一键
-        
+
         Returns:
             影响的行数
         """
         sql = "UPDATE grid_image_tasks SET try_count = try_count + 1 WHERE task_key = %s"
-        
+
         try:
             affected_rows = execute_update(sql, (task_key,))
             logger.info(f"Incremented try_count for task {task_key}, affected rows: {affected_rows}")

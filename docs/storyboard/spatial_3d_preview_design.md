@@ -146,8 +146,20 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
 
 - 优先返回代码载荷：`previews[].three_scene = {kind: "three_code", code,
   is_sequence_start, diagnostics}`；`diagnostic_summary` 汇总 error/warning。
-- 存量分镜（只有结构化 spatial_layout，无代码）回退第一期 JSON 载荷
-  （企业版空间引擎转换，无许可证 403——预存行为）。
+- 存量分镜（只有结构化 spatial_layout，无代码）回退第一期 JSON 载荷。转换
+  是纯确定性几何计算（`services/storyboard_spatial/three_scene.py`，相机投影
+  推导画面左右 + 世界点/锚点解析），**社区版/企业版行为一致，不进 edition
+  分发**（facade 直接导出，与 three_code 同惯例；2026-11-30 修复：此前经
+  facade 分发到企业包，老投递包缺 three_scene 模块导致接口 AttributeError
+  500）。站位解析顺序：`position_3d` → `point_id`（世界
+  `space_units[].points` 规划值）→ 内联 `position_2d` → `anchor_id` →
+  `container_id(+slot_id)` 经世界 points 精确/同容器唯一匹配（真机分镜 1-5：
+  slot 只有容器引用且槽位名与规划点不一致，如 doorstep → door_outside），
+  二维坐标按 §7.5 视为本局部空间 z=0 平面；手持道具（`holder_character_id`）
+  无自身坐标时继承持有角色站位；世界 points 同时作为空间标记输出（存量
+  anchors 兼容）。真实数据里 `position_3d` 常缺省（物化器明确禁止伪造坐标），
+  2D + point_id 是主体形态（2026-11-30 真机修复：旧实现只认 position_3d，
+  真实分镜实体全部无法定位 → 场景空白；同日复修容器引用型 slot 的定位）。
 - 纯计算经 `asyncio.to_thread` 包装（非阻塞红线）。
 
 ## 5. 前端预览（`web/js/storyboard/spatial_3d_preview.js`）
@@ -189,7 +201,12 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   带代码链，新增 4 例物化器集成（缺码 error、缺相机 error、首镜缺构建、
   继承段免自建）。
 - `tests/services/test_storyboard_spatial_three_scene.py`：第一期 JSON 转换器
-  测试保留（存量回退路径仍用）。
+  测试保留（存量回退路径仍用）。实现为社区确定性模块
+  `services/storyboard_spatial/three_scene.py`（唯一真源，不进 edition 分发），
+  测试直接导入模块 + facade 导出，全版本环境（含 Community CI）执行；
+  `TestFacadeExport` 为 facade 回归用例：断言 facade 直接导出社区实现
+  （`assertIs` 恒等），防止再被改回 edition 分发导致企业老包 500
+  （2026-11-30 真机事故回归）。
 - 注意：涉及企业版门禁的用例在无许可证本地环境会 `LicenseAccessDenied`
   （预存行为，与本功能无关）。
 
@@ -668,6 +685,114 @@ audit_entrance / 墙状块判定自动受益于换序修复）。
 增强豁免（坐姿仅豁免坐具、非坐具仍判）暂不实施——需先核实坐姿镜在
 非坐具体块上的真实分布，避免第二期误伤。
 
+### 12.7 判定升级（2026-12-01，手穿门板案）与存量收敛
+
+**真机案例**：故事板3（world 2 第1集）分镜16，程婉
+`moveActor('程婉', 0.3, 2.9, {facing: -25, pose: 0.8})`「半蹲半站伸手触
+门把」——站位中心在门板盒（x∈[-0.25,0.65]、z∈[3.02,3.08]）**外** 0.12m，
+旧口径（中心在盒内才判 + pose<1 全豁免）双重放行，GLB 人偶前伸手
+z+0.33~0.39，整条前臂穿进门板模型，3D 预览肉眼可见。
+
+**判定升级**（`three_collision.py`，两层）：
+
+1. **躯干嵌入线**（`STAGE_TORSO_RADIUS=0.20`）：站位中心在盒外、但到盒面
+   距离 < 躯干半径即判碰撞（身体躯干/前伸手已穿进体块表面）；手指轻触
+   （≥0.20m）不触发，贴靠合法不误伤。盒内嵌入深度按负距离并入同一判据
+   （`_signed_dist_to_stage_block`）。
+2. **坐姿豁免收窄**（`STAGE_SEAT_TOP_MAX=0.80`）：pose<1 不再全豁免，仅豁免
+   「坐具级矮块」（块顶 ≤0.8m：凳/椅/沙发/床/桌面）；门/墙/高柜等高块
+   pose<1 仍参与碰撞（本案 pose 0.8 被旧全豁免放行）。§12.6 关键对照
+   （分镜2/3 坐长凳 pose 0.55、块顶 0.45）仍是合法语义，活体回归夹具不动。
+
+推出目标口径不变（体块表面外 + 人偶半宽余量 0.35，含手臂/前伸手）；盒外
+触发的推出方向为「盒面最近点→站位点」（`_plan_stage_escape_target` 两形态
+落点一致）。人-人 0.65/0.70、道具嵌身只提示、道具重合偏移、预览只诊断
+（`stage_diagnose_only=True`）等既有拍板全部不动。
+
+**提示词预防（C-4 同步升级）**：`llm/script_parser.py`
+`THREE_SCENE_CODE_REQUIREMENTS` 第 8 条追加——站位中心距任何体块表面
+≥0.35m（躯干厚约 0.4m、前伸手约 0.4m）；伸手触门把/按门铃/够墙上物件时
+角色站目标前 0.4~0.6m 靠伸手够到，不要整个人贴上去；pose<1 只豁免坐具级
+矮块。
+
+**存量收敛**：守卫写回挂点唯一（拆分落库前/发布终检），升级前已发布的
+故事板 DB 仍是坏站位且不再经过终检——一次性脚本
+`scripts/repair_storyboard_stage_collision.py` 按发布终检同一守卫链
+（`repair_code_sequence` + `stage_diagnose_only=False`，体块取段头
+world_code ⊕ 链上 makeStage 累积）收敛存量：默认 dry-run 报告，`--execute`
+写回 `prompt_json.three_scene_code`（`three_scene_code_initial`「返回初始」
+副本不动），写库前自动备份原码到 `data/runtime/stage_collision_backup_*.json`；
+幂等（修复达不动点后重复运行零改动）。支持 `--storyboard-id` /
+`--world-id [--episode-number]` / `--all`。
+
+**测试**（`tests/services/test_storyboard_spatial_collision.py` +5）：
+盒外躯干嵌入真机回归（本案 0.12m 触发并推出到盒面外 0.35）、手指轻触
+（≥0.20m）不触发、半径边界恰等不触发、坐姿贴高块（门/墙）不再豁免、
+坐具高度边界（块顶 0.8 豁免 / 更高不豁免）。
+
+**持握前伸层（2026-12-01 第三层，故事板6 分镜12 陆鸣持握穿门案）**：
+躯干半径 0.20 只覆盖身体——持握角色扬起的前伸手掌（GLB 实测掌距站位
+0.36~0.43m，`mannequin_landmarks.json` raised hand）越盒面即穿模
+（陆鸣 facing -90 距门 0.30m，躯干不触发，右手掌 (-0.66,1.61) 穿进
+307墨绿门）。判定：角色持有道具（hold 链与前端 assignHold/clearHold 同
+语义——moveProp 不带 hold = 放下）+ 体块 y 区间与手臂带相交（站
+[0.80,1.30] / 坐 [0.40,0.90]：站姿伸手越过桌面不判、坐姿伸向坐具由
+坐具豁免放行）+ 手掌（GLB raised hand 局部坐标按 facing 旋转）落入体块
+XZ 盒 → 推出 = 手掌沿「体块中心→手掌」射线出盒 + 净距 0.05，角色同步
+平移（手臂保持前伸）。落点验收看**手掌**（窄走廊门/墙/门框 z 向相邻，
+沿墙推会在块间震荡——真机回归夹具）：手掌仍嵌他块或站位躯干嵌他块时
+改选位移最小的可行边（含垂直墙面整体后撤的 X 边）。链状态经
+`apply_actor_facing_events` / `apply_prop_hold_events` 逐镜重放
+（`repair_code_sequence` 与姿态链同挂点）。测试 +9：真机回归（推出后
+手掌零命中、facing/pose/hold 保留）、未持握不触发、背向不触发、坐姿
+坐具豁免、站姿越过桌面不触发、moveProp 放下链语义、预览只诊断、
+seed 链继承、窄走廊防震荡。
+
+### 12.8 防再现（2026-12-01，故事板8 分镜15/16 世界漂移再现案）
+
+**真机案例**：故事板8（world 2 第3集）分镜15/16，程婉被发布终检挪到
+(0.21, 1.11)——对**当时**的 309门前 世界合法；15 分钟后该 location 的共享
+3D 世界被再次保存（`location.update_time` 14:48 > 分镜发布 14:33，门框体块
+改名/挪位），已发布站位对**新世界**重新变成穿模（躯干圈 1.11+0.20 > 门
+z=1.28），3D 预览肉眼可见。同板分镜5~7 则暴露另两个收敛缺陷（见下）。
+
+**根因三条与修复**：
+
+1. **世界漂移无重守卫**：场景 3D 世界的保存通道（`PUT /api/locations/{id}`
+   编辑器保存、`POST /api/locations/{id}/spatial/generate` 覆盖重建）只写
+   location 行，引用它的已发布分镜不会重跑守卫。修复：两通道落库后自动
+   `reguard_storyboards_for_location_world(location_id)`
+   （`api/storyboard.py`，`asyncio.to_thread` 执行、失败 fail-open 不影响
+   保存）——按 `prompt_json.location.id` 反查全部引用故事板
+   （`StoryboardSceneModel.list_storyboard_ids_by_location`），逐板跑守卫链
+   并写回 `three_scene_code`，响应附 `stage_reguard` 统计。拆分上提
+   （世界为空才写入）与自动生成（仅世界为空触发）无漂移，不挂钩。
+2. **躯干逃逸落点验收与检测不同口径（震荡）**：旧验收只查「落点不在其他
+   体块**盒内**」，但检测口径是躯干半径 0.20 贴面圈——落点贴到相邻墙/桌
+   0.20m 圈内仍被接受，下一轮重查又触发推出，两相邻体块间 A→B→A 震荡至
+   迭代上限，遗留「未完全解开」坏站位直接发布（分镜5~7 旧木桌/远端墙左段
+   夹缝 `(1,1.69)→(1,1.85)→(1,1.69)` 实锤）。修复
+   （`three_collision._plan_stage_escape_target` / `plan_stage_block_escapes`）：
+   主方向与四边候选统一按**躯干净空**验收（不嵌任何可碰撞体块、不在任何
+   贴面圈内），受阻改选位移最小的躯干净空边（含沿墙横滑）；再加逐角色
+   落点**访问集**，重访即停推该角色（unresolved 诊断兜底），保证有界收敛。
+   持握前伸 `_landing_ok` 同步把被逃逸块自身纳入躯干验收。
+3. **守卫链单趟不达不动点**：单趟内「人-人推开 → 体块二查」之后不再重查
+   人-人，且本镜改写改变下游镜继承的链状态——单趟输出再重放仍可能有残余
+   （程婉被端墙二次挪走后与韩露间距再度越线 0.48m）。修复
+   （`three_framing.repair_code_sequence`）：写回模式按趟重放至无改动
+   （不动点）或 `STAGE_REPAIR_MAX_PASSES=3` 上限，诊断跨趟累积去重；
+   预览 `stage_diagnose_only=True` 仍单趟。发布终检/重守卫/存量脚本
+   共用此函数，全部自动获得不动点语义。
+
+**存量脚本重构**：`scripts/repair_storyboard_stage_collision.py` 的守卫计算
+改为复用 `api.storyboard.compute_storyboard_stage_collision_repairs`（与
+自动重守卫同一实现，防双份逻辑漂移），CLI/备份/写库职责不变。
+
+**测试**（`test_storyboard_spatial_collision.py` +2）：桌墙夹缝横滑一次收敛
+（旧代码返回震荡落点 (1,1.85)）、同现场走单镜修复链无 unresolved 遗留；
+5×5 柱阵密封无解仍 fail-open 出 unresolved（既有夹具，访问集下行为不变）。
+
 ## 13. 3D 空间 → 分镜生图：机位截图构图参考（2026-11-03）
 
 ### 13.1 问题与实验依据
@@ -718,6 +843,11 @@ audit_entrance / 墙状块判定自动受益于换序修复）。
   缺失或过期时只按角色中心点投影，不再复用取景守卫的 `FRAMING_ACTOR_HALF_WIDTH`
   猜人体轮廓——该常量仍只服务取景修复。图1的图例要求成图左右跟这张 3D 截图，
   场景图只提供材质和气氛。
+  指令尾部禁则（2026-11-30 缺陷修复：成图人物悬浮/机位偏移）：
+  ①落地——每个人物脚底接触地面（或所站家具顶面）、重心落在双脚之间，
+  不得悬浮/漂浮/离地、不得半截陷入地面或家具，前后遮挡符合实际站位；
+  ②机位锚定——拍摄视角以本镜机位为准，不得抬降视点、绕到另一侧或切换成
+  场景参考图的视角站位。
 
 ### 13.3 测试
 
@@ -1281,6 +1411,14 @@ build_directive_for_scene）输出档位。
 
 **范围**：只做标识。不改变放行规则（缺代码的段仍被强制采用）、预览渲染（仍走
 存量 JSON 路径）与生图行为（仍不带 3D 参考）。
+
+> 2026-12-01 起新增**补建**通道：补全分镜图前的 3D 覆盖检测会对缺代码的目标镜
+> 调 `POST /scene/{id}/supplement-three-scene` 按需补建 3D 场景（复用拆分同一套
+> 生成契约与守卫链），补建后该镜走 3D 单镜直出。本节标识口径不变（仍按
+> `isMissingThreeSceneCode` 判定并展示「缺 3D 代码」徽标），补建成功后徽标随
+> `_fullPrompt.three_scene_code` 写回而消失。详见
+> [storyboard_auto_missing_images.md](storyboard_auto_missing_images.md)
+> 「分镜 3D 场景补建接口」。
 
 **测试**：`web/tests/spatial_missing_code.test.js`——判定真值表、预览标记与缓存、
 诊断面板输出、界面挂点源码约定、中英 key 登记。上线前用真实库数据核对过：

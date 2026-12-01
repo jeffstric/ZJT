@@ -225,8 +225,9 @@ export async function ensureThreeShotRefImage(scene, { refresh = false } = {}) {
     return true;
 }
 
-/** 批量 ensure。refresh 时每镜都重拍，单个失败不阻断（打日志继续）。 */
-export async function ensureThreeShotRefImages(scenes, { refresh = false } = {}) {
+/** 批量 ensure。refresh 时每镜都重拍，单个失败不阻断（打日志继续）。
+ * options.onProgress(done, total)：每完成一镜回调一次（含失败镜），供调用方展示进度。 */
+export async function ensureThreeShotRefImages(scenes, { refresh = false, onProgress = null } = {}) {
     const targets = (scenes || []).filter(scene => {
         const prompt = scene?._fullPrompt || {};
         if (!String(prompt.three_scene_code || '').trim()) return false;
@@ -239,6 +240,9 @@ export async function ensureThreeShotRefImages(scenes, { refresh = false } = {})
             if (await ensureThreeShotRefImage(scene, { refresh })) done++;
         } catch (error) {
             console.warn('[three-shot] 截图生成失败 scene=%s:', scene.id, error);
+        }
+        if (typeof onProgress === 'function') {
+            try { onProgress(done, targets.length); } catch (_) { /* 进度回调不阻断 */ }
         }
     }
     return done;

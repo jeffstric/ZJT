@@ -4217,6 +4217,108 @@ def _repair_preview_framing_chain(previews: List[Dict], ratio: str) -> None:
             }
 
 
+def compute_storyboard_stage_collision_repairs(storyboard_id: int) -> Dict[str, Dict]:
+    """按当前 location 世界对整板分镜跑站位碰撞守卫链（不落库）。
+
+    返回 {scene_id: {'original': 原代码, 'code': 修复后代码, 'messages': [...]}}；
+    只含发生改写的镜。世界保存/重建后的自动重守卫与存量收敛脚本
+    （scripts/repair_storyboard_stage_collision.py）共用本计算，口径与
+    预览渲染一致（同一套段切片/世界合成/体块链累积）。
+    """
+    scenes = StoryboardSceneModel.list_by_storyboard(storyboard_id)
+    if not scenes:
+        return {}
+    segment_map = _build_location_segment_map(scenes)
+    previews: List[Dict] = []
+    for scene in scenes:
+        preview = _build_spatial_scene_preview(scene, segment_map.get(str(scene.get('id'))))
+        if preview is not None:
+            previews.append(preview)
+    repairs: Dict[str, Dict] = {}
+    for segment in _split_preview_segments(previews):
+        head = segment[0].get('three_scene') or {}
+        world_code = str(head.get('world_code') or '')
+        seed_codes = compose_chain(world_code, []) if world_code else []
+        # 体块链：composed 段从 world 布景起累积，段内代码 makeStage 增量并入；
+        # legacy 段（startScene 在段首代码里）由链上代码自行累积/重置。
+        chain_blocks: List[Dict] = parse_stage_blocks(world_code) if world_code else []
+        items: List[Dict] = []
+        for preview in segment:
+            three_scene = preview['three_scene']
+            code = str(three_scene.get('code') or '')
+            if 'startScene(' in code:
+                chain_blocks = []
+            chain_blocks = chain_blocks + parse_stage_blocks(code)
+            items.append({
+                'code': code,
+                'shot_ref': str(preview.get('scene_id') or ''),
+                'stage_blocks': list(chain_blocks),
+            })
+        results = repair_code_sequence(
+            items, seed_codes=seed_codes, stage_diagnose_only=False)
+        for preview, result in zip(segment, results):
+            scene_id = str(preview.get('scene_id') or '')
+            original = str((preview.get('three_scene') or {}).get('code') or '')
+            if not result.get('changed') or result.get('code') == original:
+                continue
+            repairs[scene_id] = {
+                'original': original,
+                'code': result['code'],
+                'messages': [
+                    str(d.get('message') or '')
+                    for d in result.get('diagnostics') or []
+                    if d.get('severity') != 'error'
+                ],
+            }
+    return repairs
+
+
+def reguard_storyboards_for_location_world(location_id: int) -> Dict[str, int]:
+    """场景 3D 世界保存/重建后的自动重守卫：世界漂移（体块挪动/增删）会把
+    已修复的分镜站位重新变成穿模（2026-12-01 故事板8 分镜15/16 朱红防盗门
+    再现案），这里对引用该 location 的全部故事板重跑守卫链并落库修复。
+
+    同步 DB/几何计算（纯内存几何 + 少量写库），调用方须在 asyncio.to_thread
+    中执行。返回统计 {'storyboards', 'scenes', 'written'}；单故事板失败只记
+    日志不拖垮其余（fail-open，保存接口不受守卫影响）。
+    """
+    stats = {'storyboards': 0, 'scenes': 0, 'written': 0}
+    storyboard_ids = StoryboardSceneModel.list_storyboard_ids_by_location(location_id)
+    for storyboard_id in storyboard_ids:
+        try:
+            repairs = compute_storyboard_stage_collision_repairs(storyboard_id)
+        except Exception:
+            logger.exception(
+                "[world-reguard] storyboard=%s location=%s 重守卫计算失败",
+                storyboard_id, location_id)
+            continue
+        stats['storyboards'] += 1
+        if not repairs:
+            continue
+        scenes = StoryboardSceneModel.list_by_storyboard(storyboard_id)
+        scene_by_id = {str(s.get('id')): s for s in scenes}
+        for scene_id, repair in repairs.items():
+            scene = scene_by_id.get(scene_id)
+            if scene is None:
+                continue
+            prompt = scene.get('prompt_json')
+            prompt = dict(prompt) if isinstance(prompt, dict) else {}
+            prompt['three_scene_code'] = repair['code']
+            try:
+                StoryboardSceneModel.update(int(scene_id), prompt_json=prompt)
+            except Exception:
+                logger.exception(
+                    "[world-reguard] scene=%s 写库失败", scene_id)
+                continue
+            stats['written'] += 1
+            logger.info(
+                "[world-reguard] scene=%s（storyboard=%s location=%s）世界保存后"
+                "站位重守卫：%s", scene_id, storyboard_id, location_id,
+                "；".join(repair['messages']) or '已改写站位')
+        stats['scenes'] += len(repairs)
+    return stats
+
+
 @router.get('/{storyboard_id:int}/spatial-previews')
 @require_permission("storyboard:view")
 async def get_storyboard_spatial_previews(
@@ -5325,6 +5427,64 @@ async def update_scene_plate_meta(
     result = await asyncio.to_thread(_update_meta, int(location_id), **data)
     if not result.get('updated'):
         return JSONResponse(status_code=400, content={'success': False, 'error': result.get('error')})
+    return JSONResponse({'success': True, **result})
+
+
+@router.post('/scene/{scene_id}/supplement-three-scene')
+@require_permission("storyboard:generate")
+async def supplement_scene_three_scene(
+    request: Request,
+    scene_id: int,
+    auth_token: Optional[str] = Header(None, alias="Authorization"),
+    user_id: Optional[int] = Header(None, alias="X-User-Id"),
+):
+    """为单个既有分镜补建 3D 空间代码（three_scene_code）。
+
+    补全分镜图前的 3D 覆盖检测：效果模式拆分（「生成3D空间」）漏写 3D 代码的
+    分镜，在生成图片前按需补建（复用拆分同一套生成契约与守卫链），补建后该镜
+    走 3D 单镜直出。分镜已有代码时幂等返回 reused=True；故事板未开启 3D
+    （全板无代码）返回 409 three_not_enabled。
+
+    Body（均可选）：{ model, model_id, vendor_id }——缺省按故事板
+    config_json.selectedScriptSplitLlmModel → 服务端默认拆分模型解析。
+    """
+    user_id = get_user_id_from_header(user_id)
+    scene, err = await _ensure_scene_access(scene_id, user_id, Action.EDIT)
+    if err:
+        return err
+
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+
+    from services.storyboard_spatial.shot_three_scene_generate import (
+        ShotThreeSceneGenerateError,
+        supplement_scene_three_scene as _supplement,
+    )
+
+    try:
+        result = await _supplement(
+            scene_id,
+            auth_token=_normalize_auth_token(auth_token),
+            user_id=user_id,
+            model=data.get('model'),
+            model_id=data.get('model_id'),
+            vendor_id=data.get('vendor_id'),
+        )
+    except ShotThreeSceneGenerateError as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={'success': False, 'error_code': exc.code, 'error': str(exc)},
+        )
+    except Exception as exc:
+        logger.warning("[three-supplement] 补建失败 scene=%s: %s", scene_id, exc)
+        return JSONResponse(
+            status_code=500,
+            content={'success': False, 'error_code': 'generate_failed', 'error': str(exc)},
+        )
     return JSONResponse({'success': True, **result})
 
 

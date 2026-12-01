@@ -6,6 +6,7 @@ import {
     getAutoCompleteButtonViewModel,
     getFirstFrameDisplayStatus,
     resetAutoImageBatchState,
+    setAutoImageBatchSubmitting,
 } from '../js/storyboard/auto_missing_images_state.js';
 
 describe('quality location reference preflight state', () => {
@@ -37,5 +38,40 @@ describe('quality location reference preflight state', () => {
         expect(state.autoImageBatch.batchId).toBeNull();
         expect(state.autoImageLocationGate.status).toBe('waiting');
         expect(getFirstFrameDisplayStatus(state.scenes[1])).toBe('waiting_location');
+    });
+});
+
+describe('submitting 阶段进度文案（提交前置：3D 场景覆盖检测与补建）', () => {
+    beforeEach(() => {
+        state.scenes = [];
+        resetAutoImageBatchState();
+    });
+
+    it('submitting 带阶段文案时按钮直接展示该文案并锁定', () => {
+        setAutoImageBatchSubmitting(true, 'skip', '正在为 3/25 个分镜补充 3D 场景');
+        const vm = getAutoCompleteButtonViewModel();
+        expect(vm.label).toBe('正在为 3/25 个分镜补充 3D 场景');
+        expect(vm.busy).toBe(true);
+        expect(vm.locked).toBe(true);
+        expect(state.autoImageBatch.status).toBe('submitting');
+    });
+
+    it('无阶段文案时回退默认提交文案', () => {
+        setAutoImageBatchSubmitting(true);
+        expect(getAutoCompleteButtonViewModel().label).toBe('正在提交补全任务');
+    });
+
+    it('regenerate 策略无阶段文案时回退重新生成文案', () => {
+        setAutoImageBatchSubmitting(true, 'regenerate');
+        expect(getAutoCompleteButtonViewModel().label).toBe('正在提交重新生成任务');
+    });
+
+    it('取消 submitting 清空阶段文案并解除锁定', () => {
+        setAutoImageBatchSubmitting(true, 'skip', '正在为 5/25 个分镜补充 3D 场景');
+        setAutoImageBatchSubmitting(false);
+        expect(state.autoImageBatch.message).toBe('');
+        const vm = getAutoCompleteButtonViewModel();
+        expect(vm.locked).toBe(false);
+        expect(vm.busy).toBe(false);
     });
 });

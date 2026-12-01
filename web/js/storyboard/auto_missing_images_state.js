@@ -124,18 +124,16 @@ export function applyLocationReferencePreflight(payload = {}) {
     return state.autoImageLocationGate;
 }
 
-export function setAutoImageBatchSubmitting(submitting, existingPolicy = 'skip') {
+export function setAutoImageBatchSubmitting(submitting, existingPolicy = 'skip', stageMessage = '') {
     state.autoImageBatch = {
         ...emptyBatchState(),
         ...state.autoImageBatch,
         status: submitting ? 'submitting' : 'idle',
         submitting: Boolean(submitting),
         existingPolicy,
-        message: submitting
-            ? (existingPolicy === 'regenerate'
-                ? t('status_submitting_regeneration', '正在提交重新生成任务')
-                : t('status_submitting_autofill', '正在提交补全任务'))
-            : '',
+        // 提交前置阶段（3D 场景覆盖检测与补建）的进度文案；空串表示无阶段
+        // 信息，按钮回退到默认「正在提交…」文案。
+        message: submitting ? String(stageMessage || '') : '',
     };
 }
 
@@ -315,9 +313,13 @@ export function getAutoCompleteButtonViewModel() {
     const batch = summary.batch;
     if (batch.submitting || batch.status === 'submitting') {
         const regenerating = batch.existingPolicy === 'regenerate';
+        const fallbackLabel = regenerating
+            ? t('status_submitting_regeneration', '正在提交重新生成任务')
+            : t('status_submitting_autofill', '正在提交补全任务');
         return {
             icon: 'loading',
-            label: regenerating ? t('status_submitting_regeneration', '正在提交重新生成任务') : t('status_submitting_autofill', '正在提交补全任务'),
+            // 前置阶段有进度文案时直接展示（如「正在准备 3D 构图参考图 3/25」）
+            label: batch.message ? batch.message : fallbackLabel,
             locked: true,
             disabled: false,
             busy: true,

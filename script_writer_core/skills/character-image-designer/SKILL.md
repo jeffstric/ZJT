@@ -474,6 +474,11 @@ Japanese anime style, Ancient Chinese setting, Warm earthy color palette. A char
 - ✅ 当 N >= 2 时，优先使用 `generate_4grid_character_images()`
 - ✅ 如果4宫格生成失败，允许降级为 `generate_text_to_image()` 逐个生成
 - ❌ 禁止未尝试4宫格就直接逐个生成
+- ✅ **等待纪律（重要）**：生图是后台任务，单张通常 30-120 秒；多个项目排队
+  时整体可能需要数分钟，这是正常现象。提交后应耐心轮询等待（状态查询服务端
+  单次会自动等待约 60 秒），**不要因为「等了一会儿还没好」就调用 ask_user
+  向用户提问**——排队慢不是需要用户决策的事。只有任务返回 failed/timeout
+  终态时才需要处理失败（记录原因、按降级路径重试）。
 
 **4宫格批量生成（当角色数量 >= 2 时的唯一正确方式）：**
 - 调用 `generate_4grid_character_images()` 函数（一站式解决方案）

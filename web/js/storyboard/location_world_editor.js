@@ -71,6 +71,24 @@
 
   // ---------- 纯逻辑（window.__lweInternals 暴露给 vitest） ----------
 
+  /** 初始轨道方位角（纯函数，供 vitest）：优先取 default 锚点（=0° 场景照片
+   *  拍摄点，setAnchor 双锚点 §2.4）相对取景中心的方位——编辑器一打开就从
+   *  「照片那一侧」看向房间，左右/0°180° 与故事板预览及参考照片一致。
+   *  2026-12-01 真机：固定 theta=0.6 从对角看，几何正确的世界也呈现「桌右
+   *  床左、0°/180° 颠倒」的镜像观感（305室内投诉根因）。无锚点/退化时回退 0.6。 */
+  function initialOrbitTheta(anchorEye, center) {
+    const cx = Number(center && center.x) || 0;
+    const cz = Number(center && center.z) || 0;
+    const ex = Number(anchorEye && anchorEye.x);
+    const ez = Number(anchorEye && anchorEye.z);
+    const dx = ex - cx;
+    const dz = ez - cz;
+    if (!Number.isFinite(dx) || !Number.isFinite(dz) || Math.hypot(dx, dz) < 1e-3) {
+      return 0.6;
+    }
+    return Math.atan2(dx, dz);
+  }
+
   /** 归一化文本：null/undefined/空串/'undefined'/'null' 一律视为「没有」。 */
   function cleanText(value) {
     if (value == null) return '';
@@ -668,11 +686,16 @@
       }
     }
     const diagonal = Math.hypot(maxX - minX, maxZ - minZ);
+    const centerX = (minX + maxX) / 2;
+    const centerZ = (minZ + maxZ) / 2;
+    // 初始方位从 0° 锚点（照片拍摄点）一侧看进房间：与故事板预览/参考照片
+    // 左右一致；无 default 锚点时回退原固定值 0.6（见 initialOrbitTheta）。
+    const anchorEye = s.anchors && s.anchors.default && s.anchors.default.eye;
     s.orbit = {
-      theta: 0.6,
+      theta: initialOrbitTheta(anchorEye, { x: centerX, z: centerZ }),
       phi: 1.08,
       radius: Math.min(Math.max(diagonal * 1.2, 6), ORBIT_MAX_RADIUS),
-      target: { x: (minX + maxX) / 2, y: 0.9, z: (minZ + maxZ) / 2 },
+      target: { x: centerX, y: 0.9, z: centerZ },
     };
     applyOrbit();
   }
@@ -1211,6 +1234,7 @@
   window.__lweInternals = {
     buildAuthHeaders,
     cleanText,
+    initialOrbitTheta,
     formatSetAnchorLine,
     normalizeCodeText,
     normalizeDiagnostics,

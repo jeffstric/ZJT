@@ -311,6 +311,22 @@ QUEUED (0) → PROCESSING (1)
     (2)        (-1)      (-2)
 ```
 
+### 僵死任务心跳检测（2026-11-30）
+
+scheduler 每轮轮询都会对 QUEUED/PROCESSING 任务 `increment_try_count`（刷新
+`updated_at`）。若 `updated_at` 冻结超过 `GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS`
+（默认 1800 秒），说明轮询链已断（scheduler 重启丢任务/进程卡死/任务行沦为孤儿），
+继续占着「生成中」互斥只会把重新提交永久挡在门外（真机事故：任务 `2_309门前`
+卡在 running、`update_time` 冻结，用户重提被拒「该项目正在生成图片中」）。
+
+两处自愈：
+
+- **提交侧**：`TaskManager.is_item_generating` 发现活跃任务心跳冻结时，先把它
+  标记为 TIMEOUT 终态（同步状态文件），再返回 `False` 放行重新提交；
+- **调度侧**：`task/grid_image_task.py::process_grid_image_tasks` 每轮开头调用
+  `GridImageTasksModel.mark_stale_processing_tasks` 批量标记僵死任务，并联动
+  状态文件、分镜 batch item 失败回写、角色变体 pending 清理。
+
 ### 任务创建
 
 **位置**：`script_writer_core/mcp_tool.py:2641`

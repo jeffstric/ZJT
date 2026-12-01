@@ -118,6 +118,22 @@ def test_directive_without_facings_keeps_old_shape():
     assert "李卫国位于画面中央、距机位约 4.0 米" in directive
 
 
+def test_directive_tail_anchors_grounding_and_camera():
+    """缺陷修复：构图指令尾部必须包含「脚踏实地（防悬浮）」与「机位视角锚定」禁则。"""
+    camera = parse_three_code(
+        "setCamera(0, 1.6, -4, 0, 1.1, 0, 45);"
+    )["camera"]
+    directive = build_composition_directive(
+        camera, {"李卫国": (0, 0)}, tan_h=0.233,
+    )
+    assert directive
+    assert "每个人物都必须脚踏实地" in directive
+    assert "不得悬浮、漂浮" in directive
+    assert "不得半截陷入地面" in directive
+    assert "拍摄视角以本镜机位为准" in directive
+    assert "不得切换成场景参考图的视角站位" in directive
+
+
 def test_vertical_label_pitch_buckets():
     """垂直描述 = 机位绝对高度（米）+ 俯仰档（eye→target 仰俯角）。"""
     from services.storyboard_spatial.three_composition import _vertical_label

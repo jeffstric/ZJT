@@ -419,6 +419,13 @@ export async function getScenePlateStatus(sceneId, { projectId, ratio = '', buck
     if (bucket != null) params.set('bucket', String(bucket));
     return request(`/scene/${sceneId}/scene-plate/status?${params.toString()}`);
 }
+// 补建分镜 3D 空间代码（three_scene_code）：效果模式拆分漏写 3D 的分镜，在补全
+// 分镜图前按需补建（复用拆分同一套生成契约与守卫链）。返回
+// {success, scene_id, three_scene_code, prompt_json, reused, diagnostics}；
+// 故事板未开启 3D 时 409 three_not_enabled。
+export async function supplementThreeScene(sceneId, config = {}) {
+    return request(`/scene/${sceneId}/supplement-three-scene`, { method: 'POST', body: JSON.stringify(config) });
+}
 export async function autoGenerateMissingImages(storyboardId, config = {}) {
     return request(`/${storyboardId}/auto-generate-missing-images`, {
         method: 'POST',

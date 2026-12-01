@@ -62,6 +62,7 @@ from perseids_server.utils.auth_identity import (
 from config.model_catalog import ModelScene, annotate_llm_models, build_tracks_payload
 from utils.resource_access import get_user_id_from_header, ensure_world_access
 from task.audio_task import analyze_character_voice
+from services.storyboard_spatial.location_world_generate import schedule_auto_generate_world
 from task.async_drivers.runninghub_audio_driver import RunningHubAudioConfig
 from llm.llm_client_factory import get_available_models, get_llm_client
 
@@ -3410,6 +3411,7 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
             pending_parent_id_raw: Dict[str, Any] = {}
 
             # Phase A：upsert 全部场景；已存在不覆盖 parent_id，新建 parent=None
+            spatial_auto_gen_ids: List[int] = []
             for loc in locations:
                 try:
                     loc_data = loc.get('json_data')
@@ -3443,6 +3445,10 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                             description=description,
                         )
                     name_to_db_id[name] = int(loc_id)
+                    # 「生成完场景」同步出 3D 空间：带默认图的场景登记待后台生成
+                    # （worker 复核 默认图非空+世界为空 后才真正生成，见 §4.6）
+                    if reference_image:
+                        spatial_auto_gen_ids.append(int(loc_id))
                     try:
                         if reference_image:
                             from utils.media_mapping_util import ensure_entity_image_mapping
@@ -3587,7 +3593,18 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                 message_parts.append(f"跳过未改动 {', '.join(skipped_details)}")
             
             final_message = '；'.join(message_parts) if message_parts else "没有需要提交的内容"
-            
+
+            # 场景入库完成后，后台同步生成 3D 空间（不阻塞提交响应，失败仅记
+            # 日志；场景编辑器仍可手动生成/覆盖）
+            if spatial_auto_gen_ids:
+                auto_gen_token = request.headers.get("authorization")
+                for loc_id in spatial_auto_gen_ids:
+                    schedule_auto_generate_world(
+                        loc_id,
+                        auth_token=auto_gen_token,
+                        resolve_world_default=get_default_llm_model,
+                    )
+
             return JSONResponse({
                 'success': True,
                 'total': results['total'],

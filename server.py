@@ -209,7 +209,9 @@ from services.storyboard_spatial.location_world_generate import (
     LocationWorldGenerateError,
     build_model_hint,
     generate_location_world,
+    is_auto_generate_world_inflight,
     persist_generated_world,
+    schedule_auto_generate_world,
 )
 from services.video_frame_extract_service import (
     FrameExtractError,
@@ -678,6 +680,7 @@ app.include_router(script_writer_router)
 
 # 导入并注册故事板 API 路由
 from api.storyboard import router as storyboard_router
+from api.storyboard import reguard_storyboards_for_location_world
 app.include_router(storyboard_router)
 
 # 故事板 ↔ 工作流画布互转（见 docs/storyboard/storyboard_workflow_conversion.md）
@@ -11534,6 +11537,17 @@ async def generate_location_spatial(
                     'data': None,
                 }
             )
+        # 后台自动生成进行中：手动点生成会与任务双跑，提示稍后刷新查看
+        if is_auto_generate_world_inflight(location_id):
+            return JSONResponse(
+                status_code=409,
+                content={
+                    'code': -1,
+                    'error_code': 'world_generating',
+                    'message': '3D 空间正在自动生成中，请稍后刷新查看',
+                    'data': None,
+                }
+            )
 
         def _resolve_model_hint():
             # 请求指定了模型就不查世界默认；世界默认对话模型的回退逻辑内部
@@ -11575,6 +11589,15 @@ async def generate_location_spatial(
                 persist_generated_world, location_id, generated['world_code'], previous=location),
             timeout=ASSET_MUTATION_DB_TIMEOUT,
         )
+        # 世界漂移重守卫（覆盖重新生成会把已发布分镜站位重新变成穿模）：
+        # 对引用本场景的全部故事板重跑站位碰撞守卫链并落库修复；失败不阻断。
+        stage_reguard = None
+        try:
+            stage_reguard = await asyncio.to_thread(
+                reguard_storyboards_for_location_world, location_id)
+        except Exception:
+            logger.exception(
+                "[world-reguard] location=%s 世界重建后重守卫失败", location_id)
         return JSONResponse(
             status_code=200,
             content={
@@ -11584,6 +11607,7 @@ async def generate_location_spatial(
                 # 与世界编辑保存/删除同形：前端据此失效预览/世界重放/鸟瞰缓存
                 'world_updated': True,
                 'world_warnings': generated['diagnostics'],
+                'stage_reguard': stage_reguard,
                 'generated': {
                     'model': generated['model'],
                     'attempts': generated['attempts'],
@@ -11660,6 +11684,14 @@ async def patch_location_json(
             asyncio.to_thread(LocationModel.get_by_id, location_id),
             timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
         )
+        # 「生成完场景」同步出 3D 空间：配图字段落库且世界为空时后台自动生成
+        # （fire-and-forget，不阻塞保存；失败可手动重试，见 §4.6 自动挂接）
+        if {'reference_image', 'reference_images'} & set(update_fields):
+            schedule_auto_generate_world(
+                location_id,
+                auth_token=auth_token,
+                resolve_world_default=get_default_llm_model,
+            )
         return JSONResponse(
             status_code=200,
             content={'code': 0, 'message': '更新成功', 'data': updated.to_dict() if updated else None}
@@ -11798,7 +11830,16 @@ async def create_location(
         )
 
         location = LocationModel.get_by_id(location_id)
-        
+
+        # 「生成完场景」同步出 3D 空间：创建即带默认图且世界为空时后台自动生成
+        # （fire-and-forget，不阻塞创建；失败可手动重试，见 §4.6 自动挂接）
+        if image_path:
+            schedule_auto_generate_world(
+                location_id,
+                auth_token=auth_token,
+                resolve_world_default=get_default_llm_model,
+            )
+
         return JSONResponse(
             status_code=200,
             content={
@@ -12060,6 +12101,22 @@ async def update_location(
             # （已落库 three_shot_ref_image 是旧世界像素，按需 refresh:true 重截）
             response['world_updated'] = True
             response['world_warnings'] = world_warnings
+            # 世界漂移重守卫（2026-12-01 故事板8 穿模再现案）：体块挪动/增删会把
+            # 已发布分镜的站位重新变成穿模，保存即对引用本场景的全部故事板重跑
+            # 站位碰撞守卫链并落库修复；守卫失败不影响保存本身（fail-open）。
+            new_world_code = str(update_data.get('three_scene_code') or '').strip()
+            if new_world_code:
+                try:
+                    reguard_stats = await asyncio.to_thread(
+                        reguard_storyboards_for_location_world, location_id)
+                    response['stage_reguard'] = reguard_stats
+                    if reguard_stats.get('written'):
+                        logger.info(
+                            "[world-reguard] location=%s 世界保存后重守卫：%s",
+                            location_id, reguard_stats)
+                except Exception:
+                    logger.exception(
+                        "[world-reguard] location=%s 世界保存后重守卫失败", location_id)
         return JSONResponse(
             status_code=200,
             content=response
@@ -14026,7 +14083,7 @@ if not os.path.exists(static_dir):
 # Catch-all route for SPA - returns index.html for all unmatched routes
 # This supports Vue Router history mode
 @app.get("/{full_path:path}")
-async def serve_spa(full_path: str):
+async def serve_spa(full_path: str, request: Request):
     """
     Serve index.html for all routes to support Vue Router history mode.
     This allows refreshing on routes like /nanobanana-edit, /ai-video-gen, etc.
@@ -14041,13 +14098,33 @@ async def serve_spa(full_path: str):
     file_path = os.path.join(static_dir, full_path)
     if os.path.isfile(file_path):
         response = FileResponse(file_path)
+        _, ext = os.path.splitext(full_path)
         # cache_bust 关闭时，对静态资源禁用浏览器缓存，确保改动立即生效
         if not CACHE_BUST_ENABLED:
-            _, ext = os.path.splitext(full_path)
             if ext in ('.js', '.css', '.html', '.json'):
                 response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
                 response.headers["Pragma"] = "no-cache"
                 response.headers["Expires"] = "0"
+        elif ext in ('.js', '.css', '.json'):
+            # ES 模块相对导入（import './x.js'）不经过 HTML 指纹替换，URL 永远不变，
+            # 浏览器启发式缓存会在部署新代码后提供旧模块，与新入口混搭导致模块图
+            # 实例化失败（页面永久停在"正在打开故事板…"，无任何报错、无 API 请求）。
+            # 带指纹 ?v=<version>.<hash> 的引用内容变即 URL 变，保持启发式缓存；
+            # 裸 URL 强制协商缓存（未变更时回 304，代价 ~1ms）。
+            if 'v=' not in (request.url.query or ''):
+                response.headers["Cache-Control"] = "no-cache"
+                # FileResponse 只生成 ETag 不做条件求值，这里按其算法补 304 协商
+                try:
+                    stat = os.stat(file_path)
+                    etag_base = str(stat.st_mtime) + "-" + str(stat.st_size)
+                    etag = '"%s"' % hashlib.md5(
+                        etag_base.encode(), usedforsecurity=False
+                    ).hexdigest()
+                    inm = request.headers.get('if-none-match')
+                    if inm and etag in [t.strip() for t in inm.split(',')]:
+                        return Response(status_code=304, headers=dict(response.headers))
+                except OSError:
+                    pass
         return response
 
     # 检查是否有对应的 .html 文件（支持 /admin -> admin.html）

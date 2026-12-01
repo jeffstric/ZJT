@@ -1063,7 +1063,7 @@ def check_image_status(user_id: str, world_id: str, auth_token: str, project_id:
     通过 project_id 查询图片生成结果（任务仍生成中时会同步等待一段时间再返回）
 
     后台 scheduler 会自动轮询 ComfyUI 状态并更新数据库，本函数直接读取数据库状态；
-    若任务仍为 queued/processing，会在服务端同步等待并重查（最长约 20 秒），
+    若任务仍为 queued/processing，会在服务端同步等待并重查（最长约 60 秒），
     尽量在单次调用内拿到终态，无需高频重复查询。
 
     Args:
@@ -1093,7 +1093,8 @@ def check_image_status(user_id: str, world_id: str, auth_token: str, project_id:
             if _is_in_progress_status(result):
                 result['message'] = (
                     f'任务仍在处理中（本次已等待约 {waited} 秒）。图片生成通常需要 30-120 秒，'
-                    f'请稍后再次查询，无需高频重试。'
+                    f'排队任务较多时可能需要数分钟，这是正常现象——请过 30-60 秒再调用本查询，'
+                    f'任务完成后会自动落库，无需重发生成、也不要就此向用户提问打断创作流程。'
                 )
 
         return result
@@ -4101,7 +4102,7 @@ MCP_TOOLS = [
     },
     {
         "name": "check_image_status",
-        "description": "通过 project_id 查询图片生成结果。后台会自动跟踪生图进度，调用此函数直接从数据库读取最终状态和图片URL。适用于不绑定item的通用生图场景（如营销图片）。若图片仍在生成中，本函数会在服务端自动等待并重查（最长约20秒）后才返回，因此无需高频重复调用；返回 processing 时稍等片刻再查即可。",
+        "description": "通过 project_id 查询图片生成结果。后台会自动跟踪生图进度，调用此函数直接从数据库读取最终状态和图片URL。适用于不绑定item的通用生图场景（如营销图片）。若图片仍在生成中，本函数会在服务端自动等待并重查（最长约60秒）后才返回，因此无需高频重复调用；返回 processing 时稍等片刻再查即可。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4293,7 +4294,7 @@ MCP_TOOLS = [
     },
     {
         "name": "check_reference_audio_status",
-        "description": "查询参考音频生成任务状态。后台 scheduler 会自动轮询 RunningHub 状态并更新数据库。若音频仍在生成中（queued/processing），本函数会在服务端自动等待并重查（最长约20秒）后才返回，因此无需高频重复调用；返回 processing 时稍等片刻再查即可。",
+        "description": "查询参考音频生成任务状态。后台 scheduler 会自动轮询 RunningHub 状态并更新数据库。若音频仍在生成中（queued/processing），本函数会在服务端自动等待并重查（最长约60秒）后才返回，因此无需高频重复调用；返回 processing 时稍等片刻再查即可。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4773,7 +4774,7 @@ def check_reference_audio_status(user_id: str, world_id: str, auth_token: str,
     查询参考音频生成任务状态 - MCP工具函数（任务仍生成中时会同步等待一段时间再返回）
 
     后台 scheduler 会自动轮询 RunningHub 状态并更新数据库，本函数直接读取数据库中的任务状态；
-    若任务仍为 queued/processing，会在服务端同步等待并重查（最长约 20 秒），
+    若任务仍为 queued/processing，会在服务端同步等待并重查（最长约 60 秒），
     尽量在单次调用内拿到终态，无需高频重复查询。
     task_id 为 create_and_schedule 返回的 async_tasks 表主键。
 
@@ -4802,7 +4803,7 @@ def check_reference_audio_status(user_id: str, world_id: str, auth_token: str,
             if _is_in_progress_status(result):
                 result['message'] = (
                     f'任务仍在处理中（本次已等待约 {waited} 秒）。音频生成通常需要 30-90 秒，'
-                    f'请稍后再次查询，无需高频重试。'
+                    f'请过 30-60 秒再调用本查询，无需高频重试、也不要就此向用户提问。'
                 )
 
         return result

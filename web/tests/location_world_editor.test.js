@@ -12,12 +12,35 @@ const {
     cleanText,
     formatSetAnchorLine,
     generateButtonState,
+    initialOrbitTheta,
     normalizeCodeText,
     normalizeDiagnostics,
     responseErrorMessage,
     rewriteAnchorLines,
     summarizeWorldCode,
 } = window.__lweInternals;
+
+describe('initialOrbitTheta（编辑器初始视角从 0° 照片机位一侧看进房间）', () => {
+    it('相机在 -Z 端（照片拍摄点在近端）：theta≈π，从照片侧看向房间', () => {
+        // 305室内真机数据：default 锚点 eye=(0.2,-2.7)，房间中心≈(0,0)
+        const theta = initialOrbitTheta({ x: 0.2, z: -2.7 }, { x: 0, z: 0 });
+        expect(theta).toBeCloseTo(Math.atan2(0.2, -2.7), 5);
+        expect(Math.abs(theta)).toBeGreaterThan(Math.PI / 2);
+    });
+
+    it('相机在 +Z 端（如 305门前锚点 (0.58,1.48)）：theta≈0，同样从照片侧看', () => {
+        const theta = initialOrbitTheta({ x: 0.58, z: 1.48 }, { x: 0.6, z: 0 });
+        expect(theta).toBeCloseTo(Math.atan2(-0.02, 1.48), 5);
+        expect(Math.abs(theta)).toBeLessThan(Math.PI / 2);
+    });
+
+    it('无锚点 / 锚点退化时回退固定值 0.6（旧行为）', () => {
+        expect(initialOrbitTheta(null, { x: 0, z: 0 })).toBe(0.6);
+        expect(initialOrbitTheta(undefined, { x: 0, z: 0 })).toBe(0.6);
+        expect(initialOrbitTheta({ x: 0, z: 0 }, { x: 0, z: 0 })).toBe(0.6);
+        expect(initialOrbitTheta({ x: 'a', z: 1 }, { x: 0, z: 0 })).toBe(0.6);
+    });
+});
 
 afterEach(() => {
     vi.unstubAllGlobals();

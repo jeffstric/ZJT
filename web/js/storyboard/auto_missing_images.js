@@ -1,6 +1,6 @@
 import state, { getSelectedImageTaskId, refreshSceneFirstFrameSlot } from './state.js';
 import * as api from './api.js';
-import { showToast } from './utils.js';
+import { showToast, t } from './utils.js';
 import {
     patchHeaderPower,
     updateAutoCompleteHeader,
@@ -11,10 +11,9 @@ import {
 } from './render.js';
 import { loadSceneCandidates } from './scene_candidates.js';
 import { pollImageBatchStatus, pollSceneTaskStatus } from './polling.js';
-import { ensureThreeShotRefImages } from './three_shot_capture.js';
+import { hasThreeSceneCode } from './spatial_3d_preview.js';
 // [shot-conformity] 独立模块挂点：批次补图完成后守望后台的「成图 3D 一致性审查」结果
 import { watchShotConformity } from './shot_conformity.js';
-import { ensureScenePlatesQuiet } from './scene_plate_cache.js';
 import {
     applyLocationReferencePreflight,
     applyImageBatchStatus,
@@ -234,33 +233,52 @@ async function submitMissingFirstFrameBatch({
         return null;
     }
 
-    // 3D 空间镜的构图参考图就绪（效果模式按镜分流依赖它，2026-11-03）：
-    // 有 three_scene_code 且缺 three_shot_ref_image 的镜先离屏截图+上传+写回。
-    // 单镜失败不阻断批次（服务端对缺截图的 3D 镜降级纯文字并打日志）。
-    // 不在这里再写 spatial_reference_image。已有机位截图或空镜底图时，
-    // 服务端不再附上那张旧快照。
-    try {
-        const ensured = await ensureThreeShotRefImages(missing, { refresh: true });
-        if (ensured) console.info('[three-shot] 已为 %d 镜生成 3D 构图参考图', ensured);
-    } catch (error) {
-        console.warn('[three-shot] 3D 构图参考图批量生成异常:', error);
+    // 先置 submitting 再跑提交前置（3D 场景覆盖检测与补建）：头部按钮立即转 busy
+    // 并锁定（点击处理器按 data-batch-locked 拦截重复发起），进度写入 message 展示，
+    // 避免「后端已在生成、前端毫无显示」。
+    const stage = (stageMessage) => {
+        setAutoImageBatchSubmitting(true, existingPolicy, stageMessage);
+        updateAutoCompleteHeader();
+    };
+    stage('');
+
+    // 3D 场景覆盖检测（2026-12-01 优化）：生成分镜图前检测各分镜是否有对应 3D 场景
+    // （three_scene_code）。效果模式拆分「生成3D空间」已为每镜产出 3D 场景；拆分漏写
+    // 的镜先补建 3D 场景再生成，全部已覆盖则直接生成——不再做 3D 构图参考图重拍与
+    // 场景朝向参考图预热（那两项与拆分「生成3D空间」功能重复，且阻塞提交数分钟）。
+    // 仅 3D 故事板（任一分镜带代码）需要检测；逐镜串行补建（后端按当前库内链式上下文
+    // 生成，按 sortOrder 排序保证前一镜先补、后一镜可继承）；单镜失败不阻断批次
+    // （该镜按无 3D 空间降级生成，与既有缺代码行为一致）。
+    if (state.scenes.some(hasThreeSceneCode)) {
+        const missingCodeScenes = missing
+            .filter(scene => !hasThreeSceneCode(scene))
+            .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+        let supplemented = 0;
+        for (let index = 0; index < missingCodeScenes.length; index += 1) {
+            const scene = missingCodeScenes[index];
+            stage(t('status_supplementing_three_scenes', '正在为 {done}/{total} 个分镜补充 3D 场景')
+                .replace('{done}', String(index + 1))
+                .replace('{total}', String(missingCodeScenes.length)));
+            try {
+                const resp = await api.supplementThreeScene(scene.id);
+                if (resp && resp.success && resp.prompt_json) {
+                    scene._fullPrompt = resp.prompt_json;
+                    supplemented += 1;
+                }
+            } catch (error) {
+                console.warn('[three-supplement] 分镜 %s 3D 场景补建失败:', scene.id, error);
+            }
+        }
+        if (missingCodeScenes.length && supplemented < missingCodeScenes.length) {
+            showToast(
+                t('msg_three_supplement_partial', '部分分镜 3D 场景补建失败（已按无 3D 空间生成）'),
+                'error',
+            );
+        }
     }
 
-    // 场景朝向对面图预热（2026-11-21 改为同步等待）：原先 fire-and-forget 的
-    // 前提「调度器逐镜推进需数分钟」已被打破——批次每镜约 10 秒就提交完，
-    // 而对面图出图约 85 秒，后台预热一张都赶不上（真机 job=121：8 镜 0 张
-    // 用上，全部降级默认照片）。这里 await 等预热完成再提交批次：首个
-    // need_build 的镜等出图落库（约 1 分钟/张，location 级复用，同场景只建
-    // 一张），其余镜 ready/not_needed 立即返回；预热失败不阻断批次
-    // （catch 后继续，降级路径与原行为一致）。
-    try {
-        await ensureScenePlatesQuiet(missing.map(scene => scene.id));
-    } catch (error) {
-        console.warn('[scene-plate] 批量预热异常:', error);
-    }
-
-    setAutoImageBatchSubmitting(true, existingPolicy);
-    updateAutoCompleteHeader();
+    // 前置完成，恢复默认提交文案后调用提交接口
+    stage('');
 
     try {
         const result = await api.autoGenerateMissingImages(state.storyboardId, {

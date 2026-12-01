@@ -44,7 +44,9 @@ from .three_code import normalize_entity_name, normalize_three_scene_code
 from .three_collision import (
     DIAG_ACTORS_REPAIRED,
     DIAG_ACTOR_IN_STAGE,
+    apply_actor_facing_events,
     apply_actor_pose_events,
+    apply_prop_hold_events,
     insert_move_actor_before_camera,
     parse_actor_poses,
     parse_prop_positions,
@@ -87,6 +89,9 @@ FRAMING_OTS_EDGE_XNORM = 0.75
 FRAMING_MAX_EYE_DIST = 28.0       # 拉远上限（与机位 clamp 的 posAbsMax=30 匹配）
 FRAMING_STEP_FACTOR = 1.07        # 每次迭代机位后退步长（×1.07）
 FRAMING_MAX_ITERS = 80
+STAGE_REPAIR_MAX_PASSES = 3       # 站位碰撞守卫序列级不动点迭代上限（单趟
+                                  # 「人-人→体块二查」顺序修复后残余碰撞重放
+                                  # 收敛用；一般第 2 趟即达不动点）
 FRAMING_PUSH_STEP_FACTOR = 0.93   # 过远推进的步长（×0.93 逐次拉近）
 # 景别 → 人物入画高度占画面高的最低比例（band 高 / 画面高覆盖）。
 # 双边守卫的另一半：过近（主体被切）后退、过远（景别不符）推进。
@@ -1011,6 +1016,79 @@ def match_actor_names(actor_names: Sequence[str], wanted: Sequence[str]) -> List
 
 # ---- 整段顺序修复（链状态与前端重放语义一致） ----
 
+def _repair_code_sequence_once(
+    items: Sequence[Dict[str, Any]],
+    seed_codes: Sequence[Any] = (),
+    stage_blocks: Sequence[Dict[str, Any]] = (),
+    stage_diagnose_only: bool = False,
+) -> List[Dict[str, Any]]:
+    """单趟顺序守卫（repair_code_sequence 的一次迭代）；语义见外层 docstring。"""
+    state: Dict[str, Tuple[float, float]] = {}
+    prop_state: Dict[str, Tuple[float, float]] = {}
+    prop_warn_keys: set = set()
+    pose_state: Dict[str, float] = {}   # 链姿态（体块碰撞站立判定用）
+    facing_state: Dict[str, float] = {}  # 链朝向（持握前伸判定用）
+    hold_state: Dict[str, Tuple[str, str]] = {}  # 链持握（持握前伸判定用）
+    for seed in seed_codes or ():
+        seed_text = normalize_three_scene_code(seed)
+        if not seed_text:
+            continue
+        parsed = parse_three_code(seed_text)
+        if parsed["reset"]:
+            state.clear()
+            prop_state.clear()
+        state.update(parsed["actors"])
+        prop_state.update(parse_prop_positions(seed_text))
+        apply_actor_pose_events(pose_state, seed_text)
+        apply_actor_facing_events(facing_state, seed_text)
+        apply_prop_hold_events(hold_state, seed_text)
+
+    results: List[Dict[str, Any]] = []
+    for index, item in enumerate(items or []):
+        code = normalize_three_scene_code((item or {}).get("code"))
+        shot_ref = str((item or {}).get("shot_ref") or f"shot_{index + 1}")
+        diagnostics: List[Dict[str, Any]] = []
+        if not code:
+            results.append({"code": code, "diagnostics": diagnostics, "changed": False})
+            continue
+        parsed = parse_three_code(code)
+        if parsed["reset"]:
+            state.clear()
+            prop_state.clear()
+        state.update(parsed["actors"])
+        apply_actor_pose_events(pose_state, code)
+        apply_actor_facing_events(facing_state, code)
+        apply_prop_hold_events(hold_state, code)
+
+        # 逐镜体块：item['stage_blocks'] 优先（跨场景段每镜对应 location），
+        # 缺省用序列级 stage_blocks。
+        item_blocks = (item or {}).get("stage_blocks")
+        blocks = item_blocks if item_blocks is not None else stage_blocks
+
+        # 站位碰撞守卫：先修站位（修复位置写回链状态，后续镜继承修复结果）。
+        # 不根据景别词或背位词改写 setCamera，机位以模型写出的为准。
+        code, collision_diagnostics, actor_fixes = repair_collision_step(
+            code, state, prop_state, shot_ref, prop_warn_keys,
+            stage_blocks=blocks or (),
+            pose_state=pose_state,
+            stage_diagnose_only=stage_diagnose_only,
+            facing_state=facing_state,
+            hold_state=hold_state,
+        )
+        state.update(actor_fixes)
+        diagnostics.extend(collision_diagnostics)
+        results.append({
+            "code": code,
+            "diagnostics": diagnostics,
+            "changed": any(
+                d["code"] == DIAG_ACTORS_REPAIRED
+                or (not stage_diagnose_only and d["code"] == DIAG_ACTOR_IN_STAGE)
+                for d in diagnostics
+            ),
+        })
+    return results
+
+
 def repair_code_sequence(
     items: Sequence[Dict[str, Any]],
     aspect: float = DEFAULT_FRAMING_ASPECT,
@@ -1030,65 +1108,59 @@ def repair_code_sequence(
         空 → 体块守卫整体跳过，行为与既有版本逐字节一致（fail-open）。
     stage_diagnose_only: True 时体块守卫只出诊断不改坐标（预览口径）。
     返回: [{'code': 修复后代码（未变则原样）, 'diagnostics': [...], 'changed': bool}]
+
+    不动点迭代（2026-12-01 故事板8 单趟不收敛案）：单趟内「人-人推开 →
+    体块二查」之后不再重查人-人，且本镜改写会改变下游镜的继承链状态——
+    单趟输出再重放一遍仍可能有残余碰撞（程婉被端墙二次挪走后与韩露间距
+    再度越线）。写回模式（非 diagnose_only）按趟重放至无改动（不动点）或
+    STAGE_REPAIR_MAX_PASSES 上限；诊断跨趟累积（按 code+message+shot_ref
+    去重），changed 为任一趟改动的并集。diagnose_only 单趟即返回（不改
+    代码，重放无意义）。
     """
     # 签名保留 aspect：拆分和预览仍传入画幅。本函数不再按画幅或景别改机位。
     del aspect
-    state: Dict[str, Tuple[float, float]] = {}
-    prop_state: Dict[str, Tuple[float, float]] = {}
-    prop_warn_keys: set = set()
-    pose_state: Dict[str, float] = {}   # 链姿态（体块碰撞站立判定用）
-    for seed in seed_codes or ():
-        seed_text = normalize_three_scene_code(seed)
-        if not seed_text:
-            continue
-        parsed = parse_three_code(seed_text)
-        if parsed["reset"]:
-            state.clear()
-            prop_state.clear()
-        state.update(parsed["actors"])
-        prop_state.update(parse_prop_positions(seed_text))
-        apply_actor_pose_events(pose_state, seed_text)
-
+    max_passes = 1 if stage_diagnose_only else STAGE_REPAIR_MAX_PASSES
+    current_items = list(items or [])
+    aggregated: List[List[Dict[str, Any]]] = [[] for _ in current_items]
+    seen_messages: List[set] = [set() for _ in current_items]
+    changed_any = [False] * len(current_items)
     results: List[Dict[str, Any]] = []
-    for index, item in enumerate(items or []):
-        code = normalize_three_scene_code((item or {}).get("code"))
-        shot_ref = str((item or {}).get("shot_ref") or f"shot_{index + 1}")
-        diagnostics: List[Dict[str, Any]] = []
-        if not code:
-            results.append({"code": code, "diagnostics": diagnostics, "changed": False})
-            continue
-        parsed = parse_three_code(code)
-        if parsed["reset"]:
-            state.clear()
-            prop_state.clear()
-        state.update(parsed["actors"])
-        apply_actor_pose_events(pose_state, code)
-
-        # 逐镜体块：item['stage_blocks'] 优先（跨场景段每镜对应 location），
-        # 缺省用序列级 stage_blocks。
-        item_blocks = (item or {}).get("stage_blocks")
-        blocks = item_blocks if item_blocks is not None else stage_blocks
-
-        # 站位碰撞守卫：先修站位（修复位置写回链状态，后续镜继承修复结果）。
-        # 不根据景别词或背位词改写 setCamera，机位以模型写出的为准。
-        code, collision_diagnostics, actor_fixes = repair_collision_step(
-            code, state, prop_state, shot_ref, prop_warn_keys,
-            stage_blocks=blocks or (),
-            pose_state=pose_state,
+    for _ in range(max_passes):
+        results = _repair_code_sequence_once(
+            current_items,
+            seed_codes=seed_codes,
+            stage_blocks=stage_blocks,
             stage_diagnose_only=stage_diagnose_only,
         )
-        state.update(actor_fixes)
-        diagnostics.extend(collision_diagnostics)
-        results.append({
-            "code": code,
-            "diagnostics": diagnostics,
-            "changed": any(
-                d["code"] == DIAG_ACTORS_REPAIRED
-                or (not stage_diagnose_only and d["code"] == DIAG_ACTOR_IN_STAGE)
-                for d in diagnostics
-            ),
-        })
-    return results
+        round_changed = False
+        next_items: List[Dict[str, Any]] = []
+        for index, (item, result) in enumerate(zip(current_items, results)):
+            for diag in result.get("diagnostics") or []:
+                key = (str(diag.get("code") or ""),
+                       str(diag.get("message") or ""),
+                       str(diag.get("shot_ref") or ""))
+                if key in seen_messages[index]:
+                    continue
+                seen_messages[index].add(key)
+                aggregated[index].append(diag)
+            if result.get("changed"):
+                changed_any[index] = True
+            new_code = result.get("code")
+            if new_code != (item or {}).get("code"):
+                round_changed = True
+                item = {**(item or {}), "code": new_code}
+            next_items.append(item)
+        current_items = next_items
+        if not round_changed or stage_diagnose_only:
+            break
+    return [
+        {
+            "code": (item or {}).get("code"),
+            "diagnostics": aggregated[index],
+            "changed": changed_any[index],
+        }
+        for index, item in enumerate(current_items)
+    ]
 
 
 DIAG_FRAMING_REPAIRED = "framing_repaired"

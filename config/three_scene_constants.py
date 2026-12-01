@@ -18,7 +18,8 @@ audit_entrance 校验、对面图门洞行三处且数值互相矛盾（文案 0
 
 按功能面分类（每面一个类）：门位/入口检测 ThreeSceneEntranceConstants、
 构图关系行 ThreeSceneStageRelationConstants、拆分缺代码诊断 ThreeCodeDiagConstants、
-取景守卫后退限位与竖屏同框 ThreeSceneFramingConstants。
+取景守卫后退限位与竖屏同框 ThreeSceneFramingConstants、
+存量布局转换 ThreeSceneLayoutConvConstants、分镜 3D 代码补建 ShotThreeSceneGenerateConstants。
 """
 
 
@@ -128,3 +129,55 @@ class ThreeSceneFramingConstants:
     # 同框两人站位间距下限（米）：与拆分提示词第 8 条「任意两个站位 ≥0.8 米」
     # 同源；上限由画面宽度反推（画面宽度 − 一人占位宽 2×FRAMING_ACTOR_HALF_WIDTH）。
     COFRAME_MIN_SEPARATION = 0.8
+
+
+class ThreeSceneLayoutConvConstants:
+    """存量 spatial_layout JSON → three_scene 场景载荷转换常量（three_scene.py）。
+
+    three_scene 转换为纯确定性几何计算，社区版/企业版行为一致、不进 edition
+    分发（facade 直接导出社区实现，2026-11-30 起为唯一真源）；常量供测试与
+    实现共用同一契约数值。
+    """
+    _CONSTANT_GROUP = True
+
+    # camera_pose.fov 词汇（LLM 输出的字符串）→ 垂直视场角（度）。
+    # medium=50 与 three.js 代码契约 setCamera 默认 fov 同源；数值型 fov 原样
+    # 采用并 clamp 到 [MIN, MAX]（与 storyboard_camera_chat 的机位参数范围同源）。
+    FOV_DEG_CLOSE = 35.0       # close / closeup / narrow / 特写
+    FOV_DEG_MEDIUM = 50.0      # medium / 中景
+    FOV_DEG_WIDE = 65.0        # wide / 全景
+    FOV_DEG_MIN = 15.0
+    FOV_DEG_MAX = 120.0
+
+    # 推导画面方位「中央」带：|screen_x| ≤ CENTER_TAN × depth 判中央（约 ±5.7°
+    # 死区，避免贴视轴抖动），超出按符号判左/右；边界两侧的对立诊断
+    # （screen_position_conflict=error、screen_position_center_mismatch=warning）
+    # 由 three_scene.py 依据 written/derived 两侧是否含中央分别发出。
+    CENTER_TAN = 0.1
+    FLOAT_EPS = 1e-6
+
+
+class ShotThreeSceneGenerateConstants:
+    """既有分镜 three_scene_code 补建（shot_three_scene_generate）生成参数。
+
+    背景：效果模式拆分（「生成3D空间」）为每镜产出 three_scene_code；个别分镜
+    因拆分漏写而缺失（「缺 3D 代码」徽标口径 isMissingThreeSceneCode）。补全
+    分镜图前检测覆盖，缺失镜先按本组参数补建 3D 场景再生成图片。生成契约复用
+    拆分同一套（THREE_SCENE_CODE_REQUIREMENTS / 回复提取 / 校验 / 守卫链），
+    本组只控生成与重试预算。
+    """
+    _CONSTANT_GROUP = True
+
+    # 生成温度：空间布局要稳定可复现，取低值（与按默认图生成世界同源）。
+    TEMPERATURE = 0.2
+    # 单次生成的输出 token 上限：单镜代码通常 <1KB，留足余量防截断。
+    MAX_OUTPUT_TOKENS = 8192
+    # 生成尝试上限：模型输出不构成有效代码（缺 setCamera / 序列首镜未
+    # startScene 等 audit error）时带错误原因重试；传输层失败同样占次数。
+    MAX_ATTEMPTS = 2
+    # 单次 LLM 调用超时（秒）：文本生成，远小于世界生成（含图像）。
+    LLM_TIMEOUT_SECONDS = 180
+    # 画面描述/角色描述注入提示词的长度上限（字符）：超长截断防撑爆提示词。
+    DESC_MAX_CHARS = 800
+    # 对白注入条数上限：只取前 N 条帮助理解站位，避免长对白撑爆提示词。
+    DIALOGUE_MAX_LINES = 6

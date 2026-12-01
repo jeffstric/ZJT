@@ -396,6 +396,9 @@ LOCATION_WORLD_GEN_IMAGE_TIMEOUT = 30
 LOCATION_WORLD_GEN_LLM_TIMEOUT = 240
 # 整个生成流程外层总超时（秒）：含一次重试与照片机位推导，超过即返回失败。
 LOCATION_WORLD_GEN_TOTAL_TIMEOUT = 420
+# 保存后自动生成（剧本/资产库「生成完场景」同步出 3D 空间）的全局并发上限：
+# 批量提交入库可能带几十个场景，VL 生成按此信号量排队，避免并发打满供应商。
+LOCATION_WORLD_GEN_AUTO_MAX_CONCURRENT = 2
 
 # ===== 对面图机位隔离 VL 自检（plate_isolation_check，路线A兜底）=====
 # 分镜成图完成后 VL 判定「点名实体（真机位身后/身旁不可见）是否入画」；
@@ -455,9 +458,13 @@ AGENT_LLM_IMAGE_TOKEN_ESTIMATE = 2048
 # 同时 _check_progress 豁免"纯状态轮询"轮次，双保险防误杀。）
 # check_*_status 工具在任务仍为 queued/processing 时，服务端同步等待终态的最长时间（秒）。
 # agent 循环跑在 task_manager 的 daemon 线程，同步 sleep 不阻塞事件循环。
-AGENT_CHECK_TOOL_WAIT_SECONDS = 20
+# 60s：图片生成通常 30-120s，排队场景更久；20s 时单次调用几乎永远等不到终态，
+# LLM 只能高频重查、很快失去耐心转 ask_user 打断创作（真机 2026-11-30 缺陷：
+# 排队生图较多时「场景道具设计 向您提问」误报）。单次等满 60s 配合 5s 重查间隔
+# 把 LLM 轮询节奏压到 1 次/分钟左右，远低于死循环保护阈值。
+AGENT_CHECK_TOOL_WAIT_SECONDS = 60
 # 等待期间重新查库的间隔（秒）。
-AGENT_CHECK_TOOL_POLL_INTERVAL_SECONDS = 3
+AGENT_CHECK_TOOL_POLL_INTERVAL_SECONDS = 5
 # 纯状态轮询轮次的独立豁免上限：轮询类工具 + 结果仍在进行中时不计入
 # consecutive_no_progress，改计连续轮询轮数，达到本值才判死循环。
 # 须小于相关专家的 max_iterations（数字人专家为 20）。
@@ -2770,6 +2777,15 @@ class GridConfig:
     # 401 WARNING（生产事故见 app.2026-09-29：任务 1337_0_50937 连续 401 共 105 次）。
     # 3 次 × 10s 轮询间隔 ≈ 30s，足以排除 ComfyUI 侧瞬时 401 误伤（如网关抖动）。
     AUTH_FAILURE_TERMINATION_LIMIT = 3
+
+    # 任务心跳超时（秒）：scheduler 每轮轮询都会对 QUEUED/PROCESSING 任务
+    # increment_try_count（会刷新 updated_at），正常进行时 updated_at 最多
+    # 落后一个轮询周期。若 updated_at 长时间（默认 30 分钟）未变，说明轮询
+    # 链已断（scheduler 重启丢任务/进程卡死/任务行沦为孤儿），此时
+    # 「该项目正在生成图片中」的互斥拒绝是误报——把这种僵死任务标记为
+    # TIMEOUT 终态并放行重新提交（真机 2026-11-30：任务 2_309门前 卡在
+    # running、update_time 冻结，用户无法覆盖提交）。
+    STALE_PROCESSING_TIMEOUT_SECONDS = 1800
 
     # 分镜首帧宫格（i2i）目标分辨率映射：4宫格→2K，9宫格→4K。
     # 模型不支持目标值时，由 _pick_grid_image_size 自动降级到不超过目标的最大支持档位。

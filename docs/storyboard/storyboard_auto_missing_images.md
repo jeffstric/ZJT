@@ -240,11 +240,41 @@ Both timeline and grid views render the same `renderAutoCompleteHeader()` contro
 The button is driven by `state.autoImageBatch`, not by ad-hoc DOM state:
 
 - no active batch and missing first frames: `自动补全未生成分镜`;
-- `submitting=true`: `正在提交补全任务`;
+- `submitting=true`: `正在提交补全任务`（提交前置阶段展示各阶段进度，见下）;
 - active `pending/running` batch: `补全中 {completed}/{target}`;
 - no missing frames: `分镜已全部生成`.
 
 Running buttons use `aria-disabled="true"` and `data-batch-locked="true"` instead of native `disabled`, so a duplicate click can show a clear message without submitting a second request. The target count excludes `already_ready` and `limit_reached` batch items; progress is computed only from real current-round targets (`plan_status in {pending, already_running}`).
+
+### 提交前置：3D 场景覆盖检测与补建（2026-12-01 优化）
+
+`submitMissingFirstFrameBatch` 在调用 `auto-generate-missing-images` 接口前的提交前置（pre-flight）为 **3D 场景覆盖检测与补建**：生成分镜图前检测各分镜是否有对应 3D 场景（`three_scene_code`）——效果模式拆分「生成3D空间」已为每镜产出 3D 场景；拆分漏写的镜先补建 3D 场景再生成，全部已覆盖则直接生成。
+
+> 该前置替代了原先的「3D 构图参考图重拍（`ensureThreeShotRefImages(refresh:true)`）+ 场景朝向参考图预热（`ensureScenePlatesQuiet`）」两段——那两项与拆分「生成3D空间」功能重复，且逐镜离屏渲染/同步等出图会阻塞提交数分钟。3D 镜的生图构图由服务端按 `three_scene_code` 链重放生成文字构图指令（缺机位截图时降级纯文字，不阻断）；单镜手动生图路径（`sendDirectImage`）仍保留 3D 截图/朝向图 ensure，不受影响。
+
+检测与补建口径：
+
+- **仅 3D 故事板需要检测**：任一分镜带 `three_scene_code`（`state.scenes.some(hasThreeSceneCode)`，即拆分时开了「生成3D空间」）才进入；全板无代码的故事板（旧 JSON 方案存量 / 关闭 3D 导演台拆分）不检测、直接生成。
+- **补建对象**：目标镜（缺首帧）中无 `three_scene_code` 的镜，按 `sortOrder` 逐镜串行补建——后端按当前库内链式上下文（场景布景世界 + 上一镜代码）生成，排序保证前一镜先补、后一镜可继承。
+- **补建接口**：`POST /api/storyboard/scene/{scene_id}/supplement-three-scene`（见下节）；成功后把返回的 `prompt_json` 写回 `scene._fullPrompt`。
+- **失败降级**：单镜补建失败不阻断批次（该镜按无 3D 空间降级生成，与既有缺代码行为一致），汇总 toast 提示。
+
+busy 与阶段进度约定：计算完 `missing` 集合后**立即** `setAutoImageBatchSubmitting(true)` 并刷新头部，前置全程保持 submitting：
+
+- 按钮转 loading 并锁定（`data-batch-locked`），重复点击被拦截并提示；
+- 补建阶段把进度写入 `state.autoImageBatch.message`（「正在为 i/n 个分镜补充 3D 场景」），按钮有 message 时直接展示该文案，无 message 回退默认「正在提交补全任务」；
+- 所有出口（gate 202/409、成功、异常）均复位 submitting，不会把按钮永久锁死。
+
+### 分镜 3D 场景补建接口（supplement-three-scene）
+
+`POST /api/storyboard/scene/{scene_id}/supplement-three-scene` 为单个既有分镜补建 `three_scene_code`（`services/storyboard_spatial/shot_three_scene_generate.py`）。生成契约复用效果模式拆分同一套，不另立规则：
+
+- 代码要求 `THREE_SCENE_CODE_REQUIREMENTS`、回复提取 `extract_three_scene_code_reply`、校验 `audit_three_scene_code`、取景/碰撞守卫 `repair_code_sequence`（seed = 场景布景世界 + 段内增量链，与前端重放同口径）；
+- 链式上下文：场景权威布景世界（`location.three_scene_code`）+ 上一镜代码；有世界时按增量形态（禁 startScene），无世界且无上一镜时按「空间序列首镜」自建；
+- 模型解析优先级与拆分一致：显式入参 > 故事板 `config_json.selectedScriptSplitLlmModel` > 服务端默认拆分模型；
+- 无效输出（空 / audit error）带原因重试（上限 `ShotThreeSceneGenerateConstants.MAX_ATTEMPTS`），达上限抛 `invalid_output`；落库写 `prompt_json.three_scene_code` + `three_scene_code_initial`。
+
+幂等与门控：分镜已有代码返回 `reused=true`（不调 LLM）；故事板未开启 3D（全板无代码）返回 `409 three_not_enabled`。前端在补全分镜图前置中逐镜调用（见上节）；防回归测试 `tests/services/test_shot_three_scene_generate.py`、`web/tests/storyboard_three_supplement.test.js`。
 
 Thumbnail status is derived through `getFirstFrameDisplayStatus(scene)`:
 

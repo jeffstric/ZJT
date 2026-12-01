@@ -132,6 +132,17 @@ def test_prompt_contract_separates_minor_flaws_from_clear_mismatch():
         assert rule in P.SYSTEM_PROMPT
 
 
+def test_prompt_contract_covers_floating_and_camera_offset():
+    """缺陷强化：审查必须逐项核对画面排位、脚底落地（防悬浮）与两类机位偏移。"""
+    for rule in (
+        "逐人核对",               # 每人画面排位与文字事实对齐
+        "脚底与地面/家具",         # 落地检查看脚底接触，不得悬浮
+        "机位被场景图带偏",        # 视角被场景参考图带跑
+        "左右排布整体镜像",        # 机位绕轴偏移的系统性证据
+    ):
+        assert rule in P.SYSTEM_PROMPT
+
+
 @pytest.mark.parametrize("content", [
     "", None, "看不出什么", '{"verdict":"maybe"}', "[]", '{"verdict":"pass"',
 ])

@@ -1,39 +1,16 @@
 """three.js 场景转换与空间一致性审计单测。
 
-Community CI does not ship the `enterprise` package (gitignored). Skip cleanly
-when the module is unavailable so services discovery still succeeds.
+实现为社区确定性模块 services/storyboard_spatial/three_scene.py（唯一真源，
+社区版/企业版行为一致，不进 edition 分发）；测试直接导入该模块与 facade
+导出，任何版本环境都执行（含 Community CI）。
 """
 import copy
-import importlib.util
 import unittest
 
-def _detect_enterprise_spatial() -> bool:
-    """探测 three_scene 模块是否可导入。
-
-    find_spec 带点路径会先导入父包：enterprise 整体缺失时抛
-    ModuleNotFoundError 而非返回 None（Community CI 无 enterprise 目录
-    即此场景）；父包 __init__ 或其依赖在部分精简镜像下也可能抛异常。
-    模块级异常会让 unittest 收集直接报 _FailedTest，必须降级为 False，
-    让用例干净跳过。
-    """
-    try:
-        if (
-            importlib.util.find_spec("enterprise.services.storyboard_spatial.three_scene")
-            is None
-        ):
-            return False
-        from enterprise.services.storyboard_spatial.three_scene import (
-            audit_spatial_layout,
-            build_three_scene,
-        )
-        globals()["audit_spatial_layout"] = audit_spatial_layout
-        globals()["build_three_scene"] = build_three_scene
-        return True
-    except Exception:
-        return False
-
-
-_HAS_ENTERPRISE_SPATIAL = _detect_enterprise_spatial()
+from services.storyboard_spatial.three_scene import (
+    audit_spatial_layout,
+    build_three_scene,
+)
 
 
 def _cabin_layout():
@@ -105,10 +82,89 @@ def _cabin_world():
     }
 
 
-@unittest.skipUnless(
-    _HAS_ENTERPRISE_SPATIAL,
-    "enterprise.services.storyboard_spatial not available",
-)
+def _room403_layout():
+    """真实数据形态（storyboard 2 / scene 47 简化）：slot 只有 position_2d
+    + point_id，camera_pose.fov 为词汇 "close"。"""
+    return {
+        "schema_version": 2,
+        "space_unit_refs": ["space_unit:room_403"],
+        "camera_pose": {
+            "space_unit_id": "space_unit:room_403",
+            "eye": {"x": -1.2, "y": 3.2, "z": 1.2},
+            "target": {"x": -1.5, "y": 3.5, "z": 1.1},
+            "up": {"x": 0, "y": 0, "z": 1},
+            "fov": "close",
+        },
+        "containers": [
+            {
+                "name": "403房门",
+                "container_id": "container:door_403",
+                "space_unit_id": "space_unit:room_403",
+                "slots": [
+                    {
+                        "name": "程野",
+                        "slot_id": "inside_handle_side",
+                        "point_id": "point:403_door_inside",
+                        "visibility": "visible",
+                        "entity_type": "character",
+                        "position_2d": {"x": -1.5, "y": 3.5},
+                        "character_id": "char_001",
+                        "container_id": "container:door_403",
+                        "framing_role": "primary_subject",
+                        "occupant_type": "character",
+                        "space_unit_id": "space_unit:room_403",
+                        "position_basis": "planned_point_2d",
+                        "screen_position": "画面中心",
+                    },
+                ],
+            },
+        ],
+        "loose_positions": [
+            {
+                "name": "作业本纸条",
+                "prop_id": "prop_011",
+                "visibility": "visible",
+                "entity_type": "prop",
+                "framing_role": "primary_subject",
+                "occupant_type": "prop",
+                "space_unit_id": "space_unit:room_403",
+                "holder_character_id": "char_001",
+            },
+        ],
+    }
+
+
+def _room403_world():
+    """真实世界形态：anchors 为空，几何全在 points。"""
+    return {
+        "space_units": [
+            {
+                "name": "403室",
+                "space_unit_id": "space_unit:room_403",
+                "coordinate_frame_2d": {"x_positive": "east", "y_positive": "north"},
+                "points": [
+                    {
+                        "label": "403门内侧把手处",
+                        "slot_id": "inside_handle_side",
+                        "point_id": "point:403_door_inside",
+                        "position_2d": {"x": -1.5, "y": 3.5},
+                        "container_id": "container:door_403",
+                    },
+                    {
+                        "label": "403室中央",
+                        "slot_id": "center",
+                        "point_id": "point:403_floor_center",
+                        "position_2d": {"x": 0.0, "y": 2.2},
+                        "container_id": "container:floor_403",
+                    },
+                ],
+                "anchors": [],
+                "containers": [],
+            }
+        ]
+    }
+
+
 class TestBuildThreeScene(unittest.TestCase):
     def test_entities_projected_to_expected_screen_sides(self):
         scene = build_three_scene(_cabin_layout(), _cabin_world())
@@ -194,10 +250,6 @@ class TestBuildThreeScene(unittest.TestCase):
         json.dumps(scene, ensure_ascii=False)  # 不抛错即可
 
 
-@unittest.skipUnless(
-    _HAS_ENTERPRISE_SPATIAL,
-    "enterprise.services.storyboard_spatial not available",
-)
 class TestAuditSpatialLayout(unittest.TestCase):
     def test_visible_entity_behind_camera_reported(self):
         layout = _cabin_layout()
@@ -220,6 +272,172 @@ class TestAuditSpatialLayout(unittest.TestCase):
         snapshot = copy.deepcopy(layout)
         audit_spatial_layout(layout, _cabin_world())
         self.assertEqual(layout, snapshot)
+
+
+class TestRealWorldShape(unittest.TestCase):
+    """真实数据形态回归（storyboard 2 / scene 47 简化）：slot 只有 position_2d
+    + point_id，世界以 points 为载体、anchors 为空，存在手持道具。"""
+
+    def test_position_2d_resolves_to_z0_plane(self):
+        scene = build_three_scene(_room403_layout(), _room403_world())
+        by_id = {e["id"]: e for e in scene["entities"]}
+        char = by_id["char_001"]
+        self.assertEqual(char["kind"], "character")
+        self.assertEqual(char["position"], {"x": -1.5, "y": 3.5, "z": 0.0})
+        self.assertTrue(char["derived_screen_position"])
+        self.assertEqual(scene["camera"]["fov_deg"], 35.0)  # fov "close"
+
+    def test_point_id_resolves_via_world_points_when_inline_2d_missing(self):
+        layout = _room403_layout()
+        layout["containers"][0]["slots"][0].pop("position_2d")
+        scene = build_three_scene(layout, _room403_world())
+        by_id = {e["id"]: e for e in scene["entities"]}
+        self.assertEqual(by_id["char_001"]["position"], {"x": -1.5, "y": 3.5, "z": 0.0})
+
+    def test_held_prop_inherits_holder_position(self):
+        scene = build_three_scene(_room403_layout(), _room403_world())
+        by_id = {e["id"]: e for e in scene["entities"]}
+        prop = by_id["prop_011"]
+        self.assertEqual(prop["kind"], "prop")
+        self.assertEqual(prop["position"], by_id["char_001"]["position"])
+        codes = [d["code"] for d in scene["diagnostics"]]
+        self.assertNotIn("entity_position_missing", codes)
+
+    def test_world_points_surface_as_anchor_markers(self):
+        scene = build_three_scene(_room403_layout(), _room403_world())
+        anchor_ids = {a["id"] for a in scene["anchors"]}
+        self.assertEqual(anchor_ids, {"point:403_door_inside", "point:403_floor_center"})
+        by_id = {a["id"]: a for a in scene["anchors"]}
+        self.assertEqual(by_id["point:403_door_inside"]["position"], {"x": -1.5, "y": 3.5, "z": 0.0})
+        self.assertEqual(by_id["point:403_door_inside"]["name"], "403门内侧把手处")
+
+    def test_slot_resolves_via_container_unique_point_when_slot_id_differs(self):
+        """真机形态（分镜1-5）：slot 只有 container_id+slot_id，槽位名与规划点
+        不一致（doorstep vs door_outside）但容器只有一个点 → 解析到该点。"""
+        layout = _room403_layout()
+        slot = layout["containers"][0]["slots"][0]
+        slot.pop("position_2d")
+        slot.pop("point_id")
+        slot["container_id"] = "container:corridor_403_doorway"
+        slot["slot_id"] = "doorstep"
+        slot["space_unit_id"] = "space_unit:anheli_corridor"
+        world = _room403_world()
+        corridor = {
+            "name": "安和里楼道",
+            "space_unit_id": "space_unit:anheli_corridor",
+            "points": [{
+                "label": "403房门外",
+                "slot_id": "door_outside",
+                "point_id": "point:corridor_403_door",
+                "position_2d": {"x": -4.0, "y": 0.0},
+                "container_id": "container:corridor_403_doorway",
+            }],
+            "anchors": [],
+        }
+        world["space_units"].insert(0, corridor)
+
+        scene = build_three_scene(layout, world)
+        by_id = {e["id"]: e for e in scene["entities"]}
+        self.assertEqual(by_id["char_001"]["position"], {"x": -4.0, "y": 0.0, "z": 0.0})
+
+    def test_slot_resolves_via_exact_container_slot_point_match(self):
+        layout = _room403_layout()
+        slot = layout["containers"][0]["slots"][0]
+        slot.pop("position_2d")
+        slot.pop("point_id")
+        slot["container_id"] = "container:corridor_403_doorway"
+        slot["slot_id"] = "door_outside"
+        slot["space_unit_id"] = "space_unit:anheli_corridor"
+        world = _room403_world()
+        corridor = {
+            "name": "安和里楼道",
+            "space_unit_id": "space_unit:anheli_corridor",
+            "points": [
+                {
+                    "label": "403房门外",
+                    "slot_id": "door_outside",
+                    "point_id": "point:corridor_403_door",
+                    "position_2d": {"x": -4.0, "y": 0.0},
+                    "container_id": "container:corridor_403_doorway",
+                },
+                {
+                    "label": "走廊中段",
+                    "slot_id": "mid_corridor",
+                    "point_id": "point:corridor_mid",
+                    "position_2d": {"x": 0.0, "y": 0.0},
+                    "container_id": "container:corridor_passage",
+                },
+            ],
+            "anchors": [],
+        }
+        world["space_units"].insert(0, corridor)
+
+        scene = build_three_scene(layout, world)
+        by_id = {e["id"]: e for e in scene["entities"]}
+        self.assertEqual(by_id["char_001"]["position"], {"x": -4.0, "y": 0.0, "z": 0.0})
+
+    def test_ambiguous_container_with_unmatched_slot_stays_unresolved(self):
+        """同容器多个规划点且槽位名对不上 → 不猜，出 entity_position_missing。"""
+        layout = _room403_layout()
+        slot = layout["containers"][0]["slots"][0]
+        slot.pop("position_2d")
+        slot.pop("point_id")
+        slot["container_id"] = "container:corridor_passage"
+        slot["slot_id"] = "doorstep"
+        slot["space_unit_id"] = "space_unit:anheli_corridor"
+        world = _room403_world()
+        corridor = {
+            "name": "安和里楼道",
+            "space_unit_id": "space_unit:anheli_corridor",
+            "points": [
+                {
+                    "label": "走廊中段",
+                    "slot_id": "mid_corridor",
+                    "point_id": "point:corridor_mid",
+                    "position_2d": {"x": 0.0, "y": 0.0},
+                    "container_id": "container:corridor_passage",
+                },
+                {
+                    "label": "走廊尽头",
+                    "slot_id": "far_end",
+                    "point_id": "point:corridor_end",
+                    "position_2d": {"x": 12.0, "y": 0.0},
+                    "container_id": "container:corridor_passage",
+                },
+            ],
+            "anchors": [],
+        }
+        world["space_units"].insert(0, corridor)
+
+        scene = build_three_scene(layout, world)
+        by_id = {e["id"]: e for e in scene["entities"]}
+        self.assertIsNone(by_id["char_001"]["position"])
+        codes = [d["code"] for d in scene["diagnostics"]]
+        self.assertIn("entity_position_missing", codes)
+
+
+class TestFacadeExport(unittest.TestCase):
+    """回归：facade 必须直接导出社区 three_scene 实现（不进 edition 分发）。
+
+    真机事故（2026-11-30）：facade 把 build_three_scene 分发到企业包，老投递包
+    缺 three_scene 模块 → AttributeError 冒成 spatial-previews 接口 500。
+    """
+
+    def test_facade_exports_community_impl(self):
+        import services.storyboard_spatial as facade
+        from services.storyboard_spatial import three_scene
+
+        self.assertIs(facade.build_three_scene, three_scene.build_three_scene)
+        self.assertIs(facade.audit_spatial_layout, three_scene.audit_spatial_layout)
+
+    def test_facade_build_three_scene_smoke(self):
+        from services.storyboard_spatial import build_three_scene
+
+        scene = build_three_scene(_cabin_layout(), _cabin_world())
+        self.assertEqual(scene["kind"], "three_scene")
+        self.assertEqual(len(scene["entities"]), 2)
+        self.assertTrue(scene["camera"]["present"])
+        self.assertEqual(scene["camera"]["fov_deg"], 50.0)
 
 
 if __name__ == "__main__":

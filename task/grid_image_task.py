@@ -908,6 +908,27 @@ def process_grid_image_tasks(app=None):
     try:
         _cleanup_orphan_grid_split_steps()
 
+        # 僵死任务自愈：QUEUED/PROCESSING 但 updated_at 冻结超过心跳阈值的
+        # 任务说明轮询链已断（重启丢任务/进程卡死），标记 TIMEOUT 终态——
+        # 既解除「生成中」互斥误拒，也不让死任务无限占用 pending 列表。
+        try:
+            stale_tasks = GridImageTasksModel.mark_stale_processing_tasks(
+                GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS
+            )
+            for stale_task in stale_tasks:
+                _update_task_status_file(
+                    stale_task.item_type, stale_task.item_name, 'timeout',
+                    stale_task.user_id, stale_task.world_id,
+                )
+                _mark_storyboard_grid_batch_items_failed(
+                    stale_task,
+                    f"宫格生图僵死: updated_at 冻结超过 "
+                    f"{GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS} 秒，标记为超时",
+                )
+                _settle_pending_character_variants(stale_task)
+        except Exception as e:
+            logger.error(f"僵死宫格任务扫描失败: {e}")
+
         # 获取待处理的任务
         pending_tasks = GridImageTasksModel.get_pending_tasks(limit=50)
         

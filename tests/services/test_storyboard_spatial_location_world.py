@@ -28,6 +28,7 @@ from services.storyboard_spatial.three_code import (
     derive_opposite_anchor,
     extract_anchor_cameras,
     extract_last_set_camera,
+    format_set_anchor_line,
     normalize_three_scene_code,
     split_world_and_camera,
     world_bounds,
@@ -211,8 +212,8 @@ def test_extract_anchor_missing_fail_open():
 
 
 def test_derive_opposite_anchor_degenerate_small_room():
-    """小房间（内缩包围盒上推进点距 default < max(2m, 对角线×40%)）退化
-    取离 default 最远的包围盒角、朝向屋心。"""
+    """小房间（推进点距 default < 2m）退化取离 default 最远的包围盒角、
+    回看 default（保证与 default 相对 180°，在 ±30° 容差内）。"""
     small_room = (
         "startScene('小间');\n"
         "makeStage('地板', 2, 1.5, 0, 0, {h: 0.1});\n"
@@ -228,10 +229,44 @@ def test_derive_opposite_anchor_degenerate_small_room():
     # 退化点是包围盒内缩后的角
     assert opposite["eye"]["x"] >= inner["min_x"] - 1e-6
     assert opposite["eye"]["x"] <= inner["max_x"] + 1e-6
-    # 朝向屋心（target 是包围盒中心而非 default eye）
-    assert opposite["target"]["x"] == (bounds["min_x"] + bounds["max_x"]) / 2.0
+    # 回看 default（target = default eye，而非包围盒中心）
+    assert opposite["target"]["x"] == default["eye"]["x"]
+    assert opposite["target"]["z"] == default["eye"]["z"]
     # 无 default / 无包围盒 fail-open
     assert derive_opposite_anchor("", None) is None
+
+
+def test_derive_opposite_anchor_outdoor_facade_stops_before_wall():
+    """外景立面（大地面 + 高相邻楼体）：opposite 必须停在楼体墙前并回看
+    default——旧实现被大包围盒对角线阈值甩进远角/埋进楼体（3号楼楼下实锤）。"""
+    facade = (
+        "startScene('3号楼楼下');\n"
+        "makeStage('楼前地面', 14, 8, 0, -3, {h: 0.02});\n"
+        "makeStage('楼体左段', 6.1, 1.2, 3.95, 1.2, {h: 12});\n"
+        "makeStage('楼体右段', 6.1, 1.2, -3.95, 1.2, {h: 12});\n"
+        "makeStage('门楣墙', 1.8, 1.2, 0, 1.2, {h: 9.2, y: 2.8});\n"
+        "makeStage('单元门', 1.5, 0.1, 0, 0.72, {h: 2.1, y: 0.5});\n"
+        "setCamera(0.1, 1.5, -4.0, 0, 2.2, 0.9, 45);"
+    )
+    world, _ = split_world_and_camera(facade)
+    default = extract_last_set_camera(facade)
+    opposite = derive_opposite_anchor(world, default)
+    assert opposite is not None
+    # 楼体前脸 z=0.6：opposite 停在墙外（含 0.35m 间隙），不埋进楼体
+    assert opposite["eye"]["z"] < 0.6
+    # 回看 default（180° 正反打）
+    assert opposite["target"]["x"] == default["eye"]["x"]
+    assert opposite["target"]["z"] == default["eye"]["z"]
+    # 推进距离 ≥ 2m（不被大包围盒对角线×40% 虚高阈值判负）
+    sep = ((opposite["eye"]["x"] - 0.1) ** 2 + (opposite["eye"]["z"] + 4.0) ** 2) ** 0.5
+    assert sep >= 2.0
+    # 室外场景审计放宽：大地面撑大的包围盒不报边缘带/间距告警
+    anchored = world + "\n" + format_set_anchor_line("default", default["eye"], default["target"], 45.0) \
+        + "\n" + format_set_anchor_line("opposite", opposite["eye"], opposite["target"], 45.0)
+    codes = [d["code"] for d in audit_anchor_constraints(anchored)]
+    assert "anchor_not_edge_band" not in codes
+    assert "anchors_too_close" not in codes
+    assert "anchors_not_opposite" not in codes
 
 
 def test_anchor_constraints_warnings():

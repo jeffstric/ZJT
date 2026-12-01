@@ -179,16 +179,56 @@ class TaskManager:
             print(f"同步任务状态失败: {str(e)}")
     
     def is_item_generating(self, item_type: int, item_name: str, user_id: str) -> bool:
-        """检查指定item是否正在生成图片（全局唯一性约束）"""
+        """检查指定item是否正在生成图片（全局唯一性约束）
+
+        僵死防御：正常轮询每轮都会刷新 updated_at；QUEUED/PROCESSING 但
+        updated_at 冻结超过 GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS 的任务
+        视为轮询链已断，先标记 TIMEOUT 终态再返回 False——避免旧任务卡死时
+        「该项目正在生成图片中」把重新提交永久挡在门外（真机 2026-11-30
+        任务 2_309门前 update_time 冻结误拒重提）。
+        """
         task_key = self._generate_task_key(item_type, item_name)
         try:
             task = GridImageTasksModel.get_by_task_key(task_key)
-            if task and task.status in [GridImageTaskStatus.QUEUED, GridImageTaskStatus.PROCESSING]:
-                return True
-            return False
+            if not task:
+                return False
+            if task.status not in [GridImageTaskStatus.QUEUED, GridImageTaskStatus.PROCESSING]:
+                return False
+            stale = self._is_stale_task(task)
+            if stale:
+                GridImageTasksModel.update_status(
+                    task_key=task_key,
+                    status=GridImageTaskStatus.TIMEOUT,
+                    error_message=(
+                        f"任务心跳超时：updated_at 冻结超过 "
+                        f"{GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS} 秒，"
+                        f"轮询链已中断，由僵死检测标记为超时（可重新提交）"
+                    ),
+                )
+                self._update_task_status_file(item_type, item_name, 'timeout', user_id)
+                logger.warning(
+                    "僵死宫格任务拦截时自愈: task_key=%s updated_at=%s",
+                    task_key, getattr(task, 'updated_at', None),
+                )
+                return False
+            return True
         except Exception as e:
             logger.error(f"检查任务状态失败: {e}")
             return False
+
+    @staticmethod
+    def _is_stale_task(task) -> bool:
+        """判断任务 updated_at 是否已冻结超过心跳阈值（scheduler 轮询链已断）。"""
+        updated_at = getattr(task, 'updated_at', None) or getattr(task, 'updatedAt', None)
+        if updated_at is None:
+            return False
+        try:
+            if not isinstance(updated_at, datetime):
+                return False
+            age_seconds = (datetime.now() - updated_at).total_seconds()
+        except Exception:
+            return False
+        return age_seconds > GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS
     
     def get_active_tasks(self, user_id: str = None) -> Dict[str, Any]:
         """获取活跃任务列表"""

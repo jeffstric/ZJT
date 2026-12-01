@@ -528,6 +528,12 @@ Physical characteristics: approximately 25cm in total length with 15cm handle an
 - ✅ 当 N_locations >= 2 或 N_props >= 2 时，优先使用4宫格批量生成
 - ✅ 如果4宫格生成失败，允许降级为 `generate_text_to_image()` 逐个生成
 - ❌ 禁止未尝试4宫格就直接逐个生成
+- ✅ **等待纪律（重要）**：生图是后台任务，单张通常 30-120 秒；多个项目排队
+  时整体可能需要数分钟，这是正常现象。提交后应耐心轮询等待（用
+  `check_image_status` 等状态查询，服务端单次查询会自动等待约 60 秒），
+  **不要因为「等了一会儿还没好」就调用 ask_user 向用户提问**——排队慢不是
+  需要用户决策的事，提问只会打断创作流程。只有任务返回 failed/timeout 终态
+  时才需要处理失败（记录原因、按降级路径重试）。
 
 **4宫格批量生成场景（当场景数量 >= 2 时的唯一正确方式）：**
 - 调用 `generate_4grid_location_images()` 函数（一站式解决方案）

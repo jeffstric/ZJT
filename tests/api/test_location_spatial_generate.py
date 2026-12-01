@@ -158,6 +158,15 @@ def test_generate_timeout_is_504(monkeypatch):
     assert persist_calls == []
 
 
+def test_manual_generate_conflicts_with_auto_inflight(monkeypatch):
+    """后台自动生成进行中，手动生成返回 409 world_generating（防双跑）。"""
+    monkeypatch.setattr(server, "is_auto_generate_world_inflight", lambda _id: True)
+    response, gen_calls, persist_calls = _call(monkeypatch, row=_row())
+    assert response.status_code == 409
+    assert json.loads(response.body)["error_code"] == "world_generating"
+    assert gen_calls == [] and persist_calls == []
+
+
 def test_malformed_body_is_treated_as_empty(monkeypatch):
     monkeypatch.setattr(server, "get_default_llm_model", lambda uid, wid: None)
     hints = []

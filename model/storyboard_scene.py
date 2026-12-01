@@ -195,6 +195,28 @@ class StoryboardSceneModel:
             raise
 
     @staticmethod
+    def list_storyboard_ids_by_location(location_id: int) -> List[int]:
+        """引用指定场景（prompt_json.location.id）的分镜所属故事板 id 去重列表。
+
+        场景 3D 世界保存/重建后的站位碰撞重守卫用（世界漂移会把已修复站位
+        重新变成穿模，见 spatial_3d_preview_design.md §12.8）。
+        """
+        sql = """
+            SELECT DISTINCT sc.storyboard_id
+            FROM storyboard_scene sc
+            WHERE CAST(JSON_UNQUOTE(JSON_EXTRACT(sc.prompt_json, '$.location.id'))
+                       AS UNSIGNED) = %s
+            ORDER BY sc.storyboard_id
+        """
+        try:
+            rows = execute_query(sql, (int(location_id),), fetch_all=True)
+            return [int(r['storyboard_id']) for r in (rows or [])]
+        except Exception as e:
+            logger.error(
+                f"Failed to list storyboards referencing location {location_id}: {e}")
+            raise
+
+    @staticmethod
     def list_prompt_json_by_world(world_id: int, prompt_key: str) -> List[Dict]:
         """按 world_id 查 prompt_json 含指定 key 的场景（id + prompt_json）。
 

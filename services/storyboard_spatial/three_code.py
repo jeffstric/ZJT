@@ -816,13 +816,62 @@ def _yaw_deg(eye: Dict[str, float], target: Dict[str, float]) -> float:
     return math.degrees(math.atan2(dx, dz)) % 360.0
 
 
+# opposite 推进点与高体块（墙/楼体）之间保留的间隙：贴墙但不嵌墙
+_OPPOSITE_WALL_MARGIN = 0.35
+# 推进点可接受的最小推进距离（与 audit 的绝对下限 2m 同口径；原实现用
+# max(2m, 对角线×40%)，外景大地面把包围盒撑到 14m+ 后该阈值变成 6m+，
+# 推进点被判「太近」落入远角退化分支——真机：3号楼楼下 opposite 被甩到
+# 院子对角、朝向偏 119°）
+_OPPOSITE_MIN_PUSH = 2.0
+
+
+def _first_tall_block_t(
+    world_text: str, ex: float, ez: float, ux: float, uz: float,
+) -> Optional[float]:
+    """沿 (ex,ez)+t·(ux,uz) 射线找第一个高体块（h≥墙高阈值）的进入参数 t。
+
+    只统计墙状高体块：外景立面场景里推进点会穿进楼体/围墙内部（真机：
+    3号楼楼下 opposite 埋进 1.2m 厚楼墙），必须在墙前停下。家具等矮块
+    （h<1.2）不拦。无命中返回 None。
+    """
+    best: Optional[float] = None
+    for box in _stage_geometry_from_world(world_text):
+        if box["h"] < _WALL_HEIGHT_MIN:
+            continue
+        # 射线与轴对齐矩形的进入/离开参数（slab 法）
+        t_enter, t_exit = 0.0, math.inf
+        ok = True
+        for e, u, lo, hi in ((ex, ux, box["min_x"], box["max_x"]),
+                             (ez, uz, box["min_z"], box["max_z"])):
+            if abs(u) < 1e-9:
+                if e < lo or e > hi:
+                    ok = False
+                    break
+                continue
+            t1, t2 = (lo - e) / u, (hi - e) / u
+            if t1 > t2:
+                t1, t2 = t2, t1
+            t_enter, t_exit = max(t_enter, t1), min(t_exit, t2)
+            if t_enter > t_exit:
+                ok = False
+                break
+        if not ok or t_exit <= 1e-6:
+            continue
+        t_hit = max(t_enter, 0.0)
+        if best is None or t_hit < best:
+            best = t_hit
+    return best
+
+
 def derive_opposite_anchor(world_code: Any, default_anchor: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """按 §2.4 规则从布景包围盒 + default 锚点自动推导 180° 对面锚点。
 
-    - 常规：沿 default 视线方向推进到包围盒远端边缘（内缩 0.5m），朝向
-      回看 default；eye 高度沿用 default；
-    - 退化（推进点距 default < max(2m, 对角线×40%)，小房间/异形）：取离
-      default 最远的包围盒角（内缩 0.5m），朝向屋心（包围盒中心，高度 0.8）。
+    - 常规：沿 default 视线方向推进，止于内缩包围盒边缘**或途中第一面
+      高体块墙前**（_OPPOSITE_WALL_MARGIN 间隙，外景楼体不会埋相机），
+      朝向回看 default；eye 高度沿用 default；
+    - 退化（推进点距 default < _OPPOSITE_MIN_PUSH，小房间/异形）：取离
+      default 最远的包围盒角（内缩 0.5m），**回看 default**（保证与
+      default 相对 180°，不再朝屋心——远角朝屋心实测偏出 ±30° 容差）。
     返回 {'eye','target','fov'}；无 default 或无包围盒时返回 None
     （fail-open，调用方跳过 opposite 追加）。
     """
@@ -830,7 +879,8 @@ def derive_opposite_anchor(world_code: Any, default_anchor: Optional[Dict[str, A
         default_anchor = extract_anchor_cameras(world_code).get("default")
     if not default_anchor:
         return None
-    bounds = world_bounds(world_code)
+    text = normalize_three_scene_code(world_code)
+    bounds = world_bounds(text)
     if not bounds:
         return None
     try:
@@ -842,8 +892,6 @@ def derive_opposite_anchor(world_code: Any, default_anchor: Optional[Dict[str, A
     except (KeyError, TypeError, ValueError):
         return None
     inner = _shrink_bounds(bounds, 0.5)
-    diag = math.hypot(bounds["max_x"] - bounds["min_x"], bounds["max_z"] - bounds["min_z"])
-    min_sep = max(2.0, diag * 0.4)
     if norm > 1e-6:
         ux, uz = dx / norm, dz / norm
         # 视线方向与内缩包围盒求交：取各轴最紧的正向边界
@@ -859,16 +907,19 @@ def derive_opposite_anchor(world_code: Any, default_anchor: Optional[Dict[str, A
         positive = [t for t in ts if t > 0]
         if positive:
             t = min(positive)
+            t_wall = _first_tall_block_t(text, float(eye["x"]), float(eye["z"]), ux, uz)
+            if t_wall is not None:
+                t = min(t, t_wall - _OPPOSITE_WALL_MARGIN)
             ox = eye["x"] + ux * t
             oz = eye["z"] + uz * t
             ox, oz = _clamp_to_bounds(ox, oz, inner)
-            if math.hypot(ox - eye["x"], oz - eye["z"]) >= min_sep:
+            if t > 0 and math.hypot(ox - eye["x"], oz - eye["z"]) >= _OPPOSITE_MIN_PUSH:
                 return {
                     "eye": {"x": ox, "y": float(eye.get("y") or 1.55), "z": oz},
                     "target": {"x": float(eye["x"]), "y": float(eye.get("y") or 1.55), "z": float(eye["z"])},
                     "fov": 45.0,
                 }
-    # 退化：离 default 最远的包围盒角（内缩），朝向屋心
+    # 退化：离 default 最远的包围盒角（内缩），回看 default（保证 ±30° 容差内）
     corner_candidates = (
         (inner["min_x"], inner["min_z"]),
         (inner["min_x"], inner["max_z"]),
@@ -876,11 +927,9 @@ def derive_opposite_anchor(world_code: Any, default_anchor: Optional[Dict[str, A
         (inner["max_x"], inner["max_z"]),
     )
     cx, cz = max(corner_candidates, key=lambda p: math.hypot(p[0] - eye["x"], p[1] - eye["z"]))
-    center_x = (bounds["min_x"] + bounds["max_x"]) / 2.0
-    center_z = (bounds["min_z"] + bounds["max_z"]) / 2.0
     return {
         "eye": {"x": cx, "y": float(eye.get("y") or 1.55), "z": cz},
-        "target": {"x": center_x, "y": 0.8, "z": center_z},
+        "target": {"x": float(eye["x"]), "y": float(eye.get("y") or 1.55), "z": float(eye["z"])},
         "fov": 45.0,
     }
 
@@ -933,6 +982,12 @@ def audit_anchor_constraints(world_code: Any) -> List[Dict[str, Any]]:
     depth = bounds["max_z"] - bounds["min_z"]
     short_side = max(min(width, depth), 0.1)
     diag = math.hypot(width, depth)
+    # 封闭房间判定（与入口审计同口径）：外景/开放场景的包围盒被大地面
+    # 撑大，「贴边拍摄」「对角线×40% 间距」这类室内规则会误报——真机：
+    # 3号楼楼下 default 站院子中央拍楼体被报「距墙 4.10m 超边缘带」。
+    wall_like_count = sum(1 for b in _stage_geometry_from_world(text)
+                          if _is_wall_like(b, bounds))
+    enclosed = wall_like_count >= _ROOM_WALL_MIN_COUNT
 
     def _eye_warn(which: str, x: float, z: float) -> None:
         if x < inner["min_x"] - 1e-6 or x > inner["max_x"] + 1e-6 or z < inner["min_z"] - 1e-6 or z > inner["max_z"] + 1e-6:
@@ -941,6 +996,8 @@ def audit_anchor_constraints(world_code: Any) -> List[Dict[str, Any]]:
                 "severity": "warning",
                 "message": f"{which} 锚点不在布景包围盒内缩 0.5m 的内部，建议拖到边缘带内",
             })
+            return
+        if not enclosed:
             return
         dist_walls = min(x - bounds["min_x"], bounds["max_x"] - x, z - bounds["min_z"], bounds["max_z"] - z)
         if dist_walls > short_side * 0.25 + 1e-6:
@@ -962,12 +1019,15 @@ def audit_anchor_constraints(world_code: Any) -> List[Dict[str, Any]]:
                 "message": f"{label} 锚点眼高 {eye_y:.2f}m 建议落在站姿眼高 1.5~1.6m",
             })
     sep = math.hypot(ox - ex, oz - ez)
-    min_sep = max(2.0, diag * 0.4)
+    # 封闭房间才按对角线比例要求「看到屋子两端」；外景大地面包围盒会让
+    # 比例阈值虚高（对角线 16m → 6.6m），楼门口的正反打 2m+ 已有效。
+    min_sep = max(2.0, diag * 0.4) if enclosed else 2.0
     if sep < min_sep - 1e-6:
+        rule = "max(2m, 对角线×40%)" if enclosed else "2m（室外/开放场景）"
         diagnostics.append({
             "code": "anchors_too_close",
             "severity": "warning",
-            "message": f"两锚点相距 {sep:.2f}m < max(2m, 对角线×40%)={min_sep:.2f}m——"
+            "message": f"两锚点相距 {sep:.2f}m < {rule}={min_sep:.2f}m——"
                        "0° 与 180° 要看到屋子两端，两张参考图才有互补价值",
         })
     try:
