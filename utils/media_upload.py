@@ -123,6 +123,79 @@ def check_media_magic(ext: str, head: bytes) -> bool:
     return check is not None and check(head)
 
 
+# 同一底层格式的扩展名归一化目标（嗅探结果按"规范扩展名"输出）
+_MAGIC_CANONICAL_EXTS = {
+    ".jpeg": ".jpg",
+    ".jfif": ".jpg",
+    ".tiff": ".tif",
+}
+
+# 嗅探优先顺序：mp4/mov/m4a 共用 ftyp 魔数、webm/mkv 共用 EBML 魔数，
+# 声明扩展名未通过校验时才按此顺序取第一个命中的规范扩展名。
+_MAGIC_SNIFF_ORDER = (
+    ".jpg", ".png", ".gif", ".webp", ".bmp", ".tif",
+    ".mp4", ".mov", ".m4a", ".webm", ".mkv", ".avi",
+    ".mp3", ".aac", ".wav", ".ogg", ".flac",
+)
+
+
+def sniff_media_extension(head: bytes) -> Optional[str]:
+    """按文件头魔数嗅探真实媒体扩展名（无法识别返回 None）。
+
+    用于上传端点"能传上来但提交时魔数校验炸"的口径对齐：浏览器/
+    客户端给的文件名扩展名可能与真实内容不符（如 JPEG 存成 .png），
+    此时按内容纠正扩展名而不是让下游静默失败。
+    """
+    if not head:
+        return None
+    for ext in _MAGIC_SNIFF_ORDER:
+        check = _MAGIC_CHECKS.get(ext)
+        if check is not None and check(head):
+            return ext
+    return None
+
+
+def resolve_upload_extension(
+    declared_ext: str,
+    head: bytes,
+    allowed_exts=None,
+) -> str:
+    """校验声明扩展名与文件内容是否一致，不一致时按内容自动纠正。
+
+    上传端点统一入口（/upload-agent-image / -video / -audio）：
+    - 声明扩展名魔数校验通过 → 原样返回（保留 .jpeg/.jfif 等声明）；
+    - 不通过但内容可嗅探且嗅探结果在允许集合内 → 返回纠正后的扩展名；
+    - 无法纠正 → 抛 UploadValidationError（端点映射为 400 可读文案）。
+
+    Args:
+        declared_ext: 客户端文件名扩展名（含点号，可为空）
+        head: 文件前 MAGIC_SCAN_BYTES 字节
+        allowed_exts: 该端点允许的扩展名集合；None 表示模块全量白名单
+
+    Returns:
+        最终落盘应使用的扩展名（含点号）
+    """
+    ext = (declared_ext or "").lower()
+    allowed = set(allowed_exts) if allowed_exts else set(_ALLOWED_EXTS)
+    # 声明扩展名本身合法且魔数匹配：保留声明（.jpeg 等由调用方决定是否归一化）
+    if ext and check_media_magic(ext, head):
+        return ext
+    # .jfif/.tiff 等按规范扩展名校验魔数（内容相同）
+    canonical = _MAGIC_CANONICAL_EXTS.get(ext, ext)
+    if ext and check_media_magic(canonical, head):
+        return ext if ext in allowed else canonical
+    sniffed = sniff_media_extension(head)
+    if sniffed and sniffed in allowed:
+        logger.warning(
+            f"上传文件扩展名与内容不符，已按实际格式纠正: {ext or '(无扩展名)'} -> {sniffed}"
+        )
+        return sniffed
+    raise UploadValidationError(
+        f"文件内容与 {ext or '未知'} 格式不符（魔数校验失败），"
+        "请重新导出后再上传"
+    )
+
+
 def save_upload_chunked(upload_file, file_path: str, ext: str) -> int:
     """分块读取上传文件写盘，带魔数校验与大小上限。
 

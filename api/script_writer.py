@@ -106,7 +106,8 @@ from script_writer_core.skill_loader import SkillLoader
 from utils.file_storage import get_file_storage
 from utils.conversation_history import append_message_if_not_duplicate
 from utils.sse import format_sse_event, parse_last_event_id
-from config.constant import MediaConstants
+from config.constant import MediaConstants, MediaUploadSafetyConstants
+from utils.media_upload import UploadValidationError, resolve_upload_extension
 from utils.video_compressor import get_video_info, is_reference_video_pixel_count_valid
 logger = logging.getLogger(__name__)
 
@@ -567,6 +568,35 @@ def _auth_error_status_code(error_response: dict) -> int:
     if isinstance(error_response, dict) and error_response.get('error_code') == ERROR_CODE_AUTH_SERVICE_UNAVAILABLE:
         return 502
     return 401
+
+
+def _sync_session_auth_token(session, auth_token: str) -> bool:
+    """把本次请求解析出的最新 auth_token 同步到会话及其长期对象。
+
+    ChatSession 走内存缓存（SessionStorage.use_cache），其内部 PMAgent /
+    FileOperationHandler 在构造时拿的是 DB 会话存档里的旧 token（见
+    session_storage._deserialize_session → ChatSession(auth_token=entity.auth_token)）。
+    用户重新登录（单会话顶号会删旧 token）或 token 过期后，请求头带的是新
+    token；若只更新 session.auth_token，pm_agent.auth_token 仍是旧值 →
+    PM 每轮 observe_and_check 都返回"无效的认证信息"并被 fail-open 吞掉
+    （算力护栏失效、日志刷警告）。这里统一刷新，返回是否发生变更。
+    """
+    if not auth_token:
+        return False
+    changed = False
+    if getattr(session, "auth_token", None) != auth_token:
+        session.auth_token = auth_token
+        changed = True
+    pm_agent = getattr(session, "pm_agent", None)
+    if pm_agent is not None and getattr(pm_agent, "auth_token", None) != auth_token:
+        pm_agent.auth_token = auth_token
+        changed = True
+    file_handler = getattr(session, "file_handler", None)
+    if file_handler is not None and getattr(file_handler, "auth_token", None) != auth_token:
+        file_handler.auth_token = auth_token
+        changed = True
+    return changed
+
 
 async def check_computing_power(auth_token: str) -> tuple[bool, int, Optional[str]]:
     """
@@ -4376,8 +4406,10 @@ async def create_agent_task(request: Request, session_id: str, task_request: Tas
         auth_token = resolve_request_auth_token(
             request, task_request.auth_token, getattr(session, "auth_token", "") or ""
         )
-        if auth_token and getattr(session, "auth_token", None) != auth_token:
-            session.auth_token = auth_token
+        if _sync_session_auth_token(session, auth_token):
+            logger.info(
+                f"会话鉴权 token 已刷新（pm_agent/file_handler 同步）: session={session_id}"
+            )
 
         # 验证 auth_token
         is_valid, error_response = await verify_auth_token(user_id, auth_token)
@@ -6011,6 +6043,20 @@ async def upload_agent_image(
                 'error': f'图片大小不能超过 {max_size_mb}MB'
             }, status_code=400)
 
+        # 魔数校验 + 按真实内容纠正扩展名：与提交阶段 _save_uploaded_image 的严格
+        # 校验口径对齐，避免"上传 200、提交 400/500（魔数不符）"的割裂体验。
+        try:
+            file_extension = resolve_upload_extension(
+                file_extension,
+                content[:MediaUploadSafetyConstants.MAGIC_SCAN_BYTES],
+                allowed_extensions,
+            )
+        except UploadValidationError as exc:
+            return JSONResponse({
+                'success': False,
+                'error': str(exc)
+            }, status_code=400)
+
         # 存储路径: upload/marketing/pic/{session_id}/
         upload_dir = os.path.join('upload', 'marketing', 'pic', session_id)
         app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -6129,6 +6175,21 @@ async def upload_agent_video(
             return JSONResponse({
                 'success': False,
                 'error': f'视频大小不能超过 {max_size_mb}MB'
+            }, status_code=400)
+
+        # 容器魔数校验 + 扩展名纠正（如浏览器录制的 WebM 被命名成 .mp4）：
+        # 下游 _save_uploaded_image / 驱动转码按扩展名分派，扩展名与容器不符时
+        # 只会在提交阶段失败，故在上传入口先按内容纠正。
+        try:
+            file_extension = resolve_upload_extension(
+                file_extension,
+                content[:MediaUploadSafetyConstants.MAGIC_SCAN_BYTES],
+                allowed_extensions,
+            )
+        except UploadValidationError as exc:
+            return JSONResponse({
+                'success': False,
+                'error': str(exc)
             }, status_code=400)
 
         upload_dir = os.path.join('upload', 'marketing', 'video', session_id)
@@ -6281,6 +6342,19 @@ async def upload_agent_audio(
             return JSONResponse({
                 'success': False,
                 'error': f'音频大小不能超过 {max_size_mb}MB'
+            }, status_code=400)
+
+        # 魔数校验 + 扩展名纠正：与下游严格校验口径对齐（同图片/视频上传）
+        try:
+            file_extension = resolve_upload_extension(
+                file_extension,
+                content[:MediaUploadSafetyConstants.MAGIC_SCAN_BYTES],
+                allowed_extensions,
+            )
+        except UploadValidationError as exc:
+            return JSONResponse({
+                'success': False,
+                'error': str(exc)
             }, status_code=400)
 
         upload_dir = os.path.join('upload', 'marketing', 'audio', session_id)

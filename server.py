@@ -3338,6 +3338,61 @@ async def ai_app_run(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to submit AI app task: {str(e)}")
 
+def _parse_media_references(media_references: Optional[str]):
+    """解析 @ 引用的 media_references。
+
+    返回 (displayName→url 映射, 参考视频 URL 列表, 参考音频 URL 列表)。视频/音频
+    URL 用于提交兜底（2026-12-01）：前端因重新编辑/上传态丢失等原因漏传
+    video_urls/audio_urls 时，@ 引用里已上传的地址仍能进入构参，避免用户挂的
+    参考视频被静默丢弃（退化成图生视频甚至被上游 400）。
+    """
+    refs_map = {}
+    ref_video_urls = []
+    ref_audio_urls = []
+    if not media_references:
+        return refs_map, ref_video_urls, ref_audio_urls
+    try:
+        refs = json.loads(media_references)
+    except (json.JSONDecodeError, TypeError):
+        return refs_map, ref_video_urls, ref_audio_urls
+    if not isinstance(refs, list):
+        return refs_map, ref_video_urls, ref_audio_urls
+    for r in refs:
+        if not isinstance(r, dict):
+            continue
+        display_name = r.get('displayName')
+        file_url = str(r.get('fileUrl') or '').strip()
+        if display_name and file_url:
+            refs_map[display_name] = file_url
+        ref_type = str(r.get('type') or '').strip().lower()
+        if not file_url or not ref_type:
+            continue
+        if ref_type == 'video' and file_url not in ref_video_urls:
+            ref_video_urls.append(file_url)
+        elif ref_type == 'audio' and file_url not in ref_audio_urls:
+            ref_audio_urls.append(file_url)
+    return refs_map, ref_video_urls, ref_audio_urls
+
+
+def _resolve_reference_media_inputs(
+    video_urls, audio_urls, video, audio, ref_video_urls, ref_audio_urls
+):
+    """参考音视频输入兜底：显式 URL/文件优先，缺省时用 media_references 补齐。
+
+    Returns:
+        (video_urls, audio_urls, video_fallback_used, audio_fallback_used)
+    """
+    video_fallback = False
+    audio_fallback = False
+    if not audio_urls and not audio and ref_audio_urls:
+        audio_urls = ','.join(ref_audio_urls)
+        audio_fallback = True
+    if not video_urls and not video and ref_video_urls:
+        video_urls = ','.join(ref_video_urls)
+        video_fallback = True
+    return video_urls, audio_urls, video_fallback, audio_fallback
+
+
 @app.post("/api/ai-app-run-image")
 @require_permission("image:ai_app_run")
 async def ai_app_run_image(
@@ -3449,18 +3504,13 @@ async def ai_app_run_image(
         # 记录输入的图片信息
         logger.info(f"AI app run image request - prompt: {prompt}, task_id: {task_id}, ratio: {ratio}, duration: {duration_seconds}, count: {count}, user_id: {user_id}, image_mode: {image_mode}, resolution: {resolution}")
 
-        # 解析 @ 引用（如果有 media_references）
-        media_refs_map = {}  # {displayName: fileUrl}
-        if media_references:
-            try:
-                refs = json.loads(media_references)
-                if isinstance(refs, list):
-                    for r in refs:
-                        if r.get('displayName') and r.get('fileUrl'):
-                            media_refs_map[r['displayName']] = r['fileUrl']
-                    logger.info(f"Media references: {list(media_refs_map.keys())}")
-            except (json.JSONDecodeError, TypeError):
-                pass
+        # 解析 @ 引用（如果有 media_references），并按媒体类型收集参考视频/音频
+        # URL 作为提交兜底（见 _parse_media_references）。
+        media_refs_map, media_ref_video_urls, media_ref_audio_urls = _parse_media_references(
+            media_references
+        )
+        if media_refs_map:
+            logger.info(f"Media references: {list(media_refs_map.keys())}")
         
         if image_urls:
             url_list = [url.strip() for url in image_urls.split(',') if url.strip()]
@@ -3561,6 +3611,16 @@ async def ai_app_run_image(
         # 处理音频和视频文件/URL
         audio_path = None
         video_path = None
+        # @ 引用兜底：未显式传 URL/文件时，用 media_references 中同类型的已上传
+        # 地址补齐（参考视频丢失会退化成图生视频甚至被上游 400，用户无感知）。
+        video_urls, audio_urls, video_fallback, audio_fallback = _resolve_reference_media_inputs(
+            video_urls, audio_urls, video, audio,
+            media_ref_video_urls, media_ref_audio_urls,
+        )
+        if audio_fallback:
+            logger.warning(f"media_references 兜底参考音频: {audio_urls}")
+        if video_fallback:
+            logger.warning(f"media_references 兜底参考视频: {video_urls}")
         if audio_urls:
             audio_path = audio_urls.strip()
             logger.info(f"Using reference audio URL: {audio_path}")
@@ -3884,6 +3944,10 @@ async def ai_app_run_image(
         
     except HTTPException:
         raise
+    except UploadValidationError as e:
+        # 上传文件格式/大小校验失败是用户可纠正错误：400 + 可读中文，
+        # 不要落 500 让前端只显示"提交失败"（文件内容与扩展名不符等场景）。
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to submit AI app task: {str(e)}")
 

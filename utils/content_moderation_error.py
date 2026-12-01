@@ -14,11 +14,17 @@ from typing import Any, Dict, List, Optional, Tuple
 
 SOURCE_PROMPT = "prompt"
 SOURCE_REFERENCE_IMAGE = "reference_image"
+SOURCE_REFERENCE_VIDEO = "reference_video"
 SOURCE_OUTPUT = "output"
 SOURCE_COPYRIGHT = "copyright"
 SOURCE_GENERAL = "general"
 
 FRIENDLY_PREFIX = "内容审核未通过"
+
+# 网关（TopenRouter 等）把上游错误码加了 upstream_ 前缀后原样透传
+# （如 upstream_InputVideoSensitiveContentDetected.PolicyViolation），
+# 分类前必须剥掉，否则精确表匹配与来源推断都会退化。
+_UPSTREAM_CODE_PREFIXES = ("upstream_", "upstream:", "upstream.")
 
 _ERROR_CODE_SOURCE = {
     "moderation_blocked": SOURCE_GENERAL,
@@ -28,7 +34,7 @@ _ERROR_CODE_SOURCE = {
     "content_policy": SOURCE_GENERAL,
     "inputtextsensitivecontentdetected": SOURCE_PROMPT,
     "inputimagesensitivecontentdetected": SOURCE_REFERENCE_IMAGE,
-    "inputvideosensitivecontentdetected": SOURCE_REFERENCE_IMAGE,
+    "inputvideosensitivecontentdetected": SOURCE_REFERENCE_VIDEO,
     "outputtextsensitivecontentdetected": SOURCE_OUTPUT,
     "outputimagesensitivecontentdetected": SOURCE_OUTPUT,
     "outputvideosensitivecontentdetected": SOURCE_OUTPUT,
@@ -94,6 +100,15 @@ _MESSAGE_SOURCE_HINTS = (
         "输出图片",
         "输出图像",
         "输出音频",
+    )),
+    (SOURCE_REFERENCE_VIDEO, (
+        "input video",
+        "inputvideo",
+        "reference video",
+        "video sensitive",
+        "参考视频",
+        "输入视频",
+        "输入影片",
     )),
     (SOURCE_REFERENCE_IMAGE, (
         "input image",
@@ -170,10 +185,20 @@ _MODERATION_MESSAGE_MARKERS = (
 _SOURCE_HINT_MESSAGES = {
     SOURCE_PROMPT: f"{FRIENDLY_PREFIX}：提示词包含敏感/违禁内容，请修改提示词后重试",
     SOURCE_REFERENCE_IMAGE: f"{FRIENDLY_PREFIX}：参考图片包含敏感内容，请更换参考图后重试",
+    SOURCE_REFERENCE_VIDEO: f"{FRIENDLY_PREFIX}：参考视频包含敏感内容，请更换参考视频后重试",
     SOURCE_OUTPUT: f"{FRIENDLY_PREFIX}：生成结果可能包含敏感内容，请调整提示词或参考图后重试",
     SOURCE_COPYRIGHT: f"{FRIENDLY_PREFIX}（版权/商标）：提示词或参考内容可能涉及受保护形象/标识，请修改后重试",
     SOURCE_GENERAL: f"{FRIENDLY_PREFIX}：请求被安全系统拦截，请检查提示词和参考图后重试",
 }
+
+# 输入参考视频版权限制专属文案（与前端 web/js/content_violation.js
+# SOURCE_MESSAGES.video_copyright 对齐）：Seedance 等视频模型对输入视频做
+# 版权风控（InputVideoSensitiveContentDetected.PolicyViolation），真实原因
+# 是"参考视频疑似影视/他人作品"，给"换参考图"的提示会误导用户。
+_INPUT_VIDEO_COPYRIGHT_MESSAGE = (
+    f"{FRIENDLY_PREFIX}（参考视频版权）：参考视频可能涉及受版权保护的影视/动漫/他人作品，"
+    "请更换参考视频或去掉参考视频后重试"
+)
 
 # 输出音频版权限制专属文案（与前端 web/js/content_violation.js SOURCE_MESSAGES 对齐）
 _OUTPUT_AUDIO_COPYRIGHT_MESSAGE = (
@@ -194,6 +219,42 @@ def _is_output_audio_copyright(code: str, message: str) -> bool:
     )
     return has_output_audio and has_copyright
 
+
+def _is_input_video_copyright(code: str, message: str) -> bool:
+    """识别"输入参考视频 + 版权限制"组合错误（Seedance 等视频模型特有）。
+
+    上游原文示例（火山方舟经 TopenRouter 中转）：
+        upstream_InputVideoSensitiveContentDetected.PolicyViolation
+        The request failed because the input video 'content[3]'
+        may be related to copyright restrictions.
+    """
+    text = f"{_normalize_code(code)} {_normalize_code(message)}".lower().replace(" ", "")
+    has_input_video = (
+        "inputvideo" in text
+        or "referencevideo" in text
+        or "input video" in text
+        or "参考视频" in text
+        or "输入视频" in text
+    )
+    has_copyright = (
+        "copyright" in text
+        or "trademark" in text
+        or "版权" in text
+        or "商标" in text
+    )
+    return has_input_video and has_copyright
+
+
+def _strip_upstream_prefix(code: str) -> str:
+    """剥掉网关加的上游错误码前缀（upstream_/upstream:/upstream.）。"""
+    text = _normalize_code(code)
+    lowered = text.lower()
+    for prefix in _UPSTREAM_CODE_PREFIXES:
+        if lowered.startswith(prefix):
+            return text[len(prefix):]
+    return text
+
+
 _SAFETY_VIOLATIONS_RE = re.compile(
     r"safety_violations\s*=\s*\[([^\]]*)\]",
     re.IGNORECASE,
@@ -210,8 +271,10 @@ _CODE_IN_TEXT_RE = re.compile(
     r"\b(moderation_blocked|invalid_prompt|content_filter|"
     r"channel:image_generation_failed|"
     r"OutputImageSensitiveContentDetected|InputImageSensitiveContentDetected|"
+    r"InputVideoSensitiveContentDetected|"
+    r"OutputVideoSensitiveContentDetected|"
     r"InputTextSensitiveContentDetected|OutputTextSensitiveContentDetected|"
-    r"OutputVideoSensitiveContentDetected|OutputAudioSensitiveContentDetected|"
+    r"OutputAudioSensitiveContentDetected|"
     r"SensitiveContentDetected|"
     r"IMAGE_SAFETY|IMAGE_OTHER|IMAGE_PROHIBITED_CONTENT|PROHIBITED_CONTENT)\b",
     re.IGNORECASE,
@@ -245,6 +308,7 @@ def is_content_moderation_user_message(message: Optional[str]) -> bool:
 def _infer_source_from_code(code: str) -> Optional[str]:
     if not code:
         return None
+    code = _strip_upstream_prefix(code)
     raw_key = code.strip().lower()
     if raw_key in _ERROR_CODE_SOURCE:
         return _ERROR_CODE_SOURCE[raw_key]
@@ -254,7 +318,9 @@ def _infer_source_from_code(code: str) -> Optional[str]:
             return source
     if "input" in compact and "text" in compact:
         return SOURCE_PROMPT
-    if "input" in compact and ("image" in compact or "video" in compact):
+    if "input" in compact and "video" in compact:
+        return SOURCE_REFERENCE_VIDEO
+    if "input" in compact and "image" in compact:
         return SOURCE_REFERENCE_IMAGE
     if "output" in compact and ("image" in compact or "video" in compact or "text" in compact or "audio" in compact):
         return SOURCE_OUTPUT
@@ -354,6 +420,8 @@ def _source_action_hint(source: str) -> str:
         return "提示词包含敏感/违禁内容，请修改提示词后重试"
     if source == SOURCE_REFERENCE_IMAGE:
         return "参考图片包含敏感内容，请更换参考图后重试"
+    if source == SOURCE_REFERENCE_VIDEO:
+        return "参考视频包含敏感/受版权保护内容，请更换参考视频后重试"
     if source == SOURCE_OUTPUT:
         return "生成结果可能包含敏感内容，请调整提示词或参考图后重试"
     if source == SOURCE_COPYRIGHT:
@@ -416,7 +484,7 @@ def classify_content_moderation(
         source = SOURCE_PROMPT
 
     if message and ("copyright" in message.lower() or "trademark" in message.lower()):
-        if parse_gemini_block_reason(message) or source == SOURCE_COPYRIGHT:
+        if parse_gemini_block_reason(message) or source in (SOURCE_COPYRIGHT, SOURCE_REFERENCE_VIDEO):
             source = SOURCE_COPYRIGHT
 
     violations = parse_safety_violations(message)
@@ -431,6 +499,18 @@ def classify_content_moderation(
             "violations": violations or ["音频版权"],
             "error_code": code,
             "friendly_message": _OUTPUT_AUDIO_COPYRIGHT_MESSAGE,
+        }
+
+    # 输入参考视频版权细分（2026-12-01）：Seedance 2.0/2.5 对输入视频做版权
+    # 风控（InputVideoSensitiveContentDetected.PolicyViolation；TopenRouter 等
+    # 网关透传时带 upstream_ 前缀），真实原因是参考视频疑似影视/动漫/他人作品。
+    # 若沿用 reference_image 文案会提示"更换参考图"，用户换图无效 → 单独成文案。
+    if _is_input_video_copyright(code, message):
+        return {
+            "source": SOURCE_COPYRIGHT,
+            "violations": violations or ["版权/商标"],
+            "error_code": code,
+            "friendly_message": _INPUT_VIDEO_COPYRIGHT_MESSAGE,
         }
 
     if source == SOURCE_COPYRIGHT:
@@ -517,6 +597,43 @@ def build_user_error_from_api_error(
     return f"{fallback_prefix}: 未知错误"
 
 
+def build_submit_error_from_http_exception(
+    exc: Any,
+    driver_label: str = "任务提交失败",
+) -> Optional[Dict[str, Any]]:
+    """把驱动层 HTTP 4xx/5xx 业务错误转成统一的提交失败结构。
+
+    base_video_driver._request 在 HTTPError 上挂了 response_body（网关返回的
+    JSON 业务错误），但驱动如果只 str(e) 当 error，真实原因（如内容审核/版权
+    拦截码）会丢到 error_detail，最终被兜底成"服务异常，请联系技术支持"。
+    本函数在驱动 except 分支统一调用：命中内容审核返回 USER 友好错误（不可
+    重试），非审核返回 None 由驱动走原有兜底。
+
+    Returns:
+        None 或 {"success": False, "error": friendly, "error_type": "USER",
+                 "retry": False, "error_code": code}
+    """
+    body = getattr(exc, "response_body", None)
+    if not isinstance(body, dict) or not body:
+        return None
+    code, message, err_type = extract_api_error_fields(body)
+    friendly = format_user_facing_moderation_error(
+        error_code=code,
+        error_message=message,
+        error_type=err_type,
+    )
+    if not friendly:
+        return None
+    return {
+        "success": False,
+        "error": friendly,
+        "error_type": "USER",
+        "retry": False,
+        "error_code": code,
+        "error_detail": f"{driver_label}被内容安全审核拦截: [{code}] {message}".strip(),
+    }
+
+
 def rewrite_failure_reason_if_moderation(reason: str) -> str:
     if not reason or not isinstance(reason, str):
         return reason
@@ -544,13 +661,13 @@ def should_suggest_reduce_violation(source: Optional[str] = None, message: Optio
     """
     if source in (SOURCE_PROMPT, SOURCE_GENERAL, SOURCE_OUTPUT):
         return True
-    if source == SOURCE_REFERENCE_IMAGE:
+    if source in (SOURCE_REFERENCE_IMAGE, SOURCE_REFERENCE_VIDEO):
         return False
     if source == SOURCE_COPYRIGHT:
         return True  # 可选改写，UI 可弱提示
     if message and isinstance(message, str):
         if message.startswith(FRIENDLY_PREFIX):
-            if "参考图片" in message:
+            if "参考图片" in message or "参考视频" in message:
                 return False
             return True
     return False

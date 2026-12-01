@@ -466,6 +466,15 @@ Prompt 侧配套规则（`[输出语言要求]` 优先于「提示词用英文�
 | 视频 | 3 个 | 100MB（可配置） | 15 秒（可配置） | 前端按 480px 目标短边和 409600 最低总像素转码后上传到 `/api/upload-agent-video` |
 | 音频 | 5 个 | 20MB | 15 秒（可配置） | 上传到 `/api/upload-agent-audio` |
 
+**上传即做魔数校验（2026-12-01）**：三个上传端点统一走
+`utils/media_upload.resolve_upload_extension`——声明扩展名与文件内容魔数一致才放行；
+不一致但内容可嗅探且在该端点白名单内时**按真实格式自动纠正扩展名**（如 JPEG 存成
+`.png`、浏览器录制的 WebM 被命名成 `.mp4`），无法纠正则 400 + 中文可读原因。
+此前上传端点只查扩展名、而提交阶段 `_save_uploaded_image` 强制魔数校验，会出现
+"能传上来但一提交就 500（文件内容与 .png 格式不符）"的口径割裂；提交入口现在把
+`UploadValidationError` 映射为 400，不再落 500。
+
+
 除文件选择和拖拽外，支持直接粘贴剪贴板媒体文件（截图/视频/音频，文件管理器多选复制后可一次粘贴多张/多个，Agent 对话模式按各自上限累积：图片 9 张、视频 3 个、音频 5 个）。实现要点：`marketing_agent.js` 在 `document` 上全局监听 `paste` 事件（`handleDocumentPaste`），由 `extractClipboardMediaFiles` 从 `clipboardData` 提取 `kind === 'file'` 且 MIME 为 `image/*`/`video/*`/`audio/*` 的文件；因 Chromium 在 Windows 从文件管理器复制多文件时文件列表只在 `files` 暴露而 `items` 可能为空（chromium:41071856），提取时合并 `files` 与 `items` 两个来源并按 名字|大小|修改时间 去重；截图等来源的 File 常缺少文件名扩展名，图片按扩展名白名单、音视频按"名字无扩展名"判断，命中时按 MIME 映射重建带扩展名的 File（`clipboard_<时间戳>_<序号>.<ext>`）。提取到媒体时拦截默认粘贴行为并走统一上传链路 `processSelectedFiles`（与文件选择/拖拽共用的校验与上传逻辑，数量、格式、大小、时长限制一致；非 Agent 模式按既有规则只取第一个文件）；剪贴板无媒体文件时不干预，纯文本/富文本粘贴行为不变。注意系统剪贴板同一时刻只保存最后一次复制的内容：逐个复制的文件需逐个粘贴累积，"一次粘贴多个"依赖源端一次性放入多文件（如文件管理器多选复制）。视频粘贴同样经过压缩（Canvas+MediaRecorder）与上传链路，要求页面处于前台（浏览器对后台标签页会暂停视频播放导致压缩失败，与文件选择上传行为一致）。页面卸载时随 `onUnmounted` 移除监听。
 
 #### Agent 视频模式
@@ -482,6 +491,17 @@ Agent 视频模式下，主图和后续参考图都会等待上传完成并转�
 3. `appendMessageToBackend()` 入口经 `stripNonPersistentMediaTags()` 兜底清洗：src 为 blob:/data: 的 img/video/audio 标签一律替换为占位文本，拦截任何绕过上游守卫的路径。
 
 纯视频参考文件上传到 `/api/upload-agent-video`，只进入 `video_urls` 流程，不会设置图片上传状态，也不会触发图片 HTTP URL 等待。
+
+**参考视频不静默丢（2026-12-01）**：三层保证——
+1. 前端已有可复用 `serverUrl`/`fileUrl` 的音视频项不再重复上传原文件（后端 `video_urls`
+   优先于文件字段，重复传几十上百 MB 只是白耗带宽）；
+2. 后端 `/api/ai-app-run-image` 在未收到 `video_urls`/`audio_urls` 且无对应文件时，用
+   `media_references` 中 `type=video/audio` 的已上传 URL 兜底（此前 `media_references`
+   只打日志不参与构参，"挂了参考视频但根本没带上"的提交会被当成图生视频）；
+3. 当前视频模型 `supports_ref_audio_video=false` 且用户只挂了音视频时，前端显式提示
+   `video_ref_not_supported`（"当前视频模型不支持参考视频/音频，请更换模型…"）并中止，
+   不再静默落到文生视频丢掉素材。
+
 
 会话历史从 `chat_messages` 恢复时依赖媒体标签重新渲染图片、视频和音频。`/api/session/{session_id}/task` 写入用户消息时必须把上传接口返回的 URL 拼入 `[图片N]（URL: ... thumb: ...）`、`[视频N]（URL: ...）`、`[音频N]（URL: ...）` 标签后再落库；上传接口已经根据 `server.is_local` 决定返回本地 URL 还是 CDN URL，历史持久化层只保存返回值，不重新判断或改写 CDN。
 
@@ -525,6 +545,18 @@ Agent 视频模式下，主图和后续参考图都会等待上传完成并转�
 | >= 1000 | `.high-power` | 绿色 |
 
 点击余额打开算力日志弹窗（iframe 加载 `/computing_power_logs.html`）。
+
+#### 会话 token 刷新（算力护栏，2026-12-01）
+
+`ChatSession` 走内存缓存，其内部 `PMAgent` / `FileOperationHandler` 在构造时拿的是
+DB 会话存档里的旧 `auth_token`（`session_storage._deserialize_session` →
+`ChatSession(auth_token=entity.auth_token)`）。用户重新登录（单会话顶号会删旧 token）
+或 token 过期后，请求头带的是新 token；`POST /api/session/{id}/task` 解析出最新 token
+后必须调用 `_sync_session_auth_token(session, auth_token)` 同步到 `session.auth_token`、
+`session.pm_agent.auth_token`、`session.file_handler.auth_token`。此前只更新
+`session.auth_token`，导致 PM 每轮 `observe_and_check` 的算力核对拿到失效 token →
+`check_computing_power_sync` fail-open 返回 999999（"无效的认证信息, 继续执行"刷日志），
+余额护栏形同虚设。回归见 `tests/api/test_script_writer_auth.py::test_sync_session_auth_token_*`。
 
 #### 消耗预估
 

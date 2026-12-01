@@ -37,6 +37,10 @@ echo.
 set "SCRIPT_DIR=%~dp0"
 cd /d "%SCRIPT_DIR%"
 
+REM 受限环境临时目录兜底：uv 在 %TEMP% 解包/下载 wheel 被拒（os error 5）时
+REM 改用包内 bin\tmp。逻辑见 scripts\windows\temp_guard.bat（ASCII-only）。
+call "%~dp0scripts\windows\temp_guard.bat"
+
 REM Prefer the relocatable Python bundled with this package.
 REM If missing, bundled uv downloads the same build into bin\python.
 REM A system Python must never be selected.

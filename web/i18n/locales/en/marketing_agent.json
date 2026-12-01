@@ -211,6 +211,7 @@
   "video_upload_failed_delete": "Video upload failed. Please delete failed videos and re-upload.",
   "video_processing_timeout": "Video processing timeout. Please try again later.",
   "video_not_ready": "Video upload not complete. Please try again later.",
+  "video_ref_not_supported": "The current video model does not support reference video/audio. Switch model or remove the reference media and try again.",
   "audio_not_ready": "Audio upload not complete. Please try again later.",
   "image_mode_only_images": "Only image files can be uploaded in image generation mode",
   "audio_size_limit": "Audio size cannot exceed 20MB",

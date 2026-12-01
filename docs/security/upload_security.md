@@ -76,6 +76,13 @@
 - **老接口**：`api/script_writer.py` 参考图上传 / `upload-agent-image`、
   `api/storyboard.py` 分镜资产上传在保存前直接把 `.jfif` 扩展名归一为
   `.jpg`（内容即 JPEG，无需后处理）。
+- **上传即魔数校验（2026-12-01）**：`upload-agent-image/-video/-audio` 统一调用
+  `resolve_upload_extension(declared_ext, head, allowed_exts)`——声明扩展名与内容
+  魔数一致才放行；不一致但可嗅探出真实格式时按内容纠正扩展名（JPEG→`.jpg`、
+  WebM→`.webm` 等，落盘扩展名与内容始终一致）；无法纠正抛
+  `UploadValidationError` → 端点 400。此前这三个端点只查扩展名白名单，与提交阶段
+  `_save_uploaded_image` 的严格魔数校验口径不一致，会出现"上传成功、提交 500"
+  （`/api/ai-app-run-image` 已把 `UploadValidationError` 映射为 400）。
 - **前端**：marketing_agent（2 处 accept + 4 处 `ALLOWED_IMAGE_EXTENSIONS*`）、
   storyboard（`events.js` `validateCandidateUploadFile` + `render.js`
   candidate accept）、涂鸦编辑器（`image_doodle_editor.js` `UPLOAD_ACCEPT`）

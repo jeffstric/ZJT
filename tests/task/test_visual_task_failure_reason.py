@@ -150,6 +150,39 @@ class TestResolveSubmitFailureReason(unittest.TestCase):
             '服务异常，请联系技术支持'
         )
 
+    def test_system_error_detail_moderation_rewritten(self):
+        """error 被兜底成"服务异常"但 error_detail 命中参考视频版权 → 透出可操作文案。
+
+        火山 Seedance 对输入参考视频的版权拦截以 HTTP 400 返回，驱动把响应体
+        放进 error_detail；若只看 error，用户与 Agent 只会看到"服务异常"。
+        """
+        detail = (
+            "400 Client Error: Bad Request for url: "
+            "https://tp-api.chinadatapay.com:8000/v1/video/tasks"
+            " | 响应体: {'code': 'upstream_InputVideoSensitiveContentDetected.PolicyViolation', "
+            "'message': \"status_code=400, The request failed because the input video "
+            "'content[3]' may be related to copyright restrictions.\"}"
+        )
+        reason = _resolve_submit_failure_reason(
+            '服务异常，请联系技术支持', 'SYSTEM', detail
+        )
+        self.assertIn('参考视频', reason)
+        self.assertIn('版权', reason)
+
+    def test_system_error_non_moderation_detail_keeps_generic(self):
+        self.assertEqual(
+            _resolve_submit_failure_reason(
+                '服务异常，请联系技术支持', 'SYSTEM', 'model_not_found: foo'
+            ),
+            '服务异常，请联系技术支持'
+        )
+
+    def test_user_error_with_detail_keeps_error(self):
+        self.assertEqual(
+            _resolve_submit_failure_reason('参数错误', 'USER', '任意详情'),
+            '参数错误'
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -7,6 +7,8 @@
   （旧行为跳过全部校验当成功放行，是 0 字节视频入库的直接原因）
 - 正常视频 → 200 success
 - 时长超限 → 400 且文件被删除
+- 扩展名与容器不符（WebM 内容命名为 .mp4）→ 按内容纠正扩展名后落盘
+- 内容完全非法（HTML 伪装视频）→ 400 魔数校验失败
 """
 import os
 import shutil
@@ -21,11 +23,16 @@ from model.user_tokens import UserTokensModel
 # 正常视频的 ffprobe 结果（854x480=409920 像素 ≥ 最低 409600，duration/fps 合法）
 VALID_VIDEO_INFO = {"width": 854, "height": 480, "duration": 10.0, "fps": 30.0}
 
+# 真实 WebM/Matroska 容器头（EBML 魔数），上传入口现在先做魔数校验
+WEBM_BYTES = b"\x1a\x45\xdf\xa3" + b"\x00" * 64
+HTML_BYTES = b"<!DOCTYPE html><html><script>alert(1)</script></html>"
+
 UPLOAD_ROOT = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "upload", "marketing", "video",
 )
-SESSION_ID = "ut_upload_agent_video"
+# 必须是服务端生成形态的 UUID（否则目录穿越校验 400）
+SESSION_ID = "3f1c0a52-6d1e-4f2b-9a77-0b8c6d4e5f10"
 
 
 @pytest.fixture
@@ -62,7 +69,7 @@ def _cleanup_session_dir():
         shutil.rmtree(session_dir, ignore_errors=True)
 
 
-def _post_video(client, content=b"fake-webm-bytes", filename="a.webm"):
+def _post_video(client, content=WEBM_BYTES, filename="a.webm"):
     return client.post(
         "/api/upload-agent-video",
         files={"file": (filename, content, "video/webm")},
@@ -138,3 +145,32 @@ def test_missing_token_rejected(client):
         data={"session_id": SESSION_ID},
     )
     assert resp.status_code == 401
+
+
+def test_container_mismatch_extension_corrected(client, monkeypatch):
+    """WebM 内容被命名成 .mp4：按内容纠正扩展名后正常落盘（P1 口径统一）"""
+    async def _ok_probe(path):
+        return dict(VALID_VIDEO_INFO)
+
+    monkeypatch.setattr(script_writer, "get_video_info", _ok_probe)
+    resp = _post_video(client, content=WEBM_BYTES, filename="clip.mp4")
+
+    assert resp.status_code == 200
+    assert resp.json()["success"] is True
+    files = _session_files()
+    assert len(files) == 1
+    assert files[0].endswith(".webm"), files
+
+
+def test_invalid_container_rejected(client, monkeypatch):
+    """HTML 伪装成视频：魔数校验失败 400，不落盘"""
+    async def _ok_probe(path):
+        return dict(VALID_VIDEO_INFO)
+
+    monkeypatch.setattr(script_writer, "get_video_info", _ok_probe)
+    resp = _post_video(client, content=HTML_BYTES, filename="evil.webm")
+
+    assert resp.status_code == 400
+    assert resp.json()["success"] is False
+    assert "格式不符" in resp.json()["error"]
+    assert _session_files() == []
