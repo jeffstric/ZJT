@@ -1,7 +1,7 @@
 """新增仙宫云 ComfyUI 实例池配置键。
 
 Revision ID: 20261123_add_xiangongyun_instanc
-Revises: 20261111_add_aigc_popup_notice
+Revises: 20261120_update_gpt_image_2_6_po
 Create Date: 2026-11-23
 """
 import logging
@@ -13,7 +13,7 @@ from sqlalchemy import text
 logger = logging.getLogger(__name__)
 
 revision: str = '20261123_add_xiangongyun_instanc'
-down_revision: Union[str, None] = '20261111_add_aigc_popup_notice'
+down_revision: Union[str, None] = '20261120_update_gpt_image_2_6_po'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
