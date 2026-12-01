@@ -822,7 +822,7 @@
 
 
             const selectedDuration = ref('auto');
-            const videoImageMode = ref('first_last_frame'); // 'first_last_frame' | 'multi_reference'
+            const videoImageMode = ref('auto'); // 'auto'(智能适配) | 'first_last_frame' | 'multi_reference'，智能体模式默认由大模型按意图判定
 
             // 素材输出语言：控制图片/视频/数字人/文案素材中的文字与口播语言
             // 'auto' 跟随界面语言（中文界面不注入，英文界面由后端回落 English）
@@ -955,6 +955,11 @@
                                     (selectedType.value === 'agent' && mediaType.value === 'video');
                 if (isVideoMode) {
                     if (hasUploadedImage.value) {
+                        // 智能适配(auto)：不按模式过滤，展示全部图生视频模型，
+                        // 由大模型判定意图后再在快照层选择兼容模型
+                        if (videoImageMode.value === 'auto') {
+                            return allImageToVideoModels.value;
+                        }
                         // 有图片时根据 videoImageMode 过滤支持的图生视频模型
                         const imageModes = videoImageMode.value === 'multi_reference'
                             ? ['multi_reference', 'first_last_with_ref']
@@ -1237,9 +1242,9 @@
                 syncDurationInputFromSelection();
             }, { immediate: true });
 
-            // 是否显示参考图上传（全能参考模式下）
+            // 是否显示参考图上传（全能参考/智能适配模式下）
             const showAddSubject = Vue.computed(() => {
-                return isVideoMode.value && videoImageMode.value === 'multi_reference';
+                return isVideoMode.value && ['multi_reference', 'auto'].includes(videoImageMode.value);
             });
 
             // 当前模型是否支持尾帧
@@ -1286,7 +1291,8 @@
 
                     const context = {};
                     // 首尾帧模式且有2张图时，使用 first_last_with_tail 修饰符
-                    if (videoImageMode.value === 'first_last_frame') {
+                    // 智能适配(auto)：按素材形态落定具体模式后同样适用该修饰规则
+                    if (resolveConcreteVideoImageMode() === 'first_last_frame') {
                         const imageCount = mediaItems.value.filter(m => m.type === 'image').length;
                         if (imageCount > 1) {
                             context.image_mode = 'first_last_with_tail';
@@ -1294,7 +1300,7 @@
                             context.image_mode = 'first_last_frame';
                         }
                     } else {
-                        context.image_mode = videoImageMode.value;
+                        context.image_mode = resolveConcreteVideoImageMode();
                     }
                     const videoResolution = ensureSelectedVideoResolution();
                     if (videoResolution) {
@@ -1810,6 +1816,15 @@
             const showVideoModeBtn = Vue.computed(() => {
                 const hasMedia = hasUploadedImage.value || mediaItems.value.length > 0;
                 return isVideoMode.value && hasMedia;
+            });
+
+            // 视频模式显示值：直连视频模式不提供 auto 选项，
+            // 默认的智能适配按素材形态显示落定后的具体模式；智能体模式原样显示
+            const videoImageModeDisplay = Vue.computed(() => {
+                if (selectedType.value !== 'agent' && videoImageMode.value === 'auto') {
+                    return resolveConcreteVideoImageMode();
+                }
+                return videoImageMode.value;
             });
 
             // 用户信息
@@ -2687,6 +2702,16 @@
                 if (frames.length > 0) return 'first_last_frame';
                 if (isReusableMediaUrl(meta && meta.reference_video) || isReusableMediaUrl(meta && meta.reference_audio)) return 'multi_reference';
                 return '';
+            }
+
+            // 智能适配落定：auto 按当前素材形态映射为具体 image_mode（直连提交/算力预估用）。
+            // 智能体模式不落定——'auto' 原样随 video_preferences 下发，由大模型按用户意图判定。
+            function resolveConcreteVideoImageMode() {
+                if (videoImageMode.value !== 'auto') return videoImageMode.value;
+                const imageCount = mediaItems.value.filter(m => m.type === 'image').length;
+                const hasVideoOrAudio = mediaItems.value.some(m => m.type === 'video' || m.type === 'audio');
+                if (imageCount > 2 || hasVideoOrAudio) return 'multi_reference';
+                return 'first_last_frame';
             }
 
             function restoreGenerationReferenceMedia(meta, genType) {
@@ -4073,8 +4098,8 @@
                     const modelConfig = shortKey ? videoModelConfigs.value[shortKey] : null;
                     const supportsRefAudioVideo = modelConfig?.supports_ref_audio_video === true;
                     if (hasAnyImage || (hasVideoOrAudio && supportsRefAudioVideo)) {
-                        // 图生视频
-                        form.append('image_mode', videoImageMode.value);
+                        // 图生视频（直连模式不支持 auto 语义，智能适配按素材形态落定具体值）
+                        form.append('image_mode', resolveConcreteVideoImageMode());
 
                         if (hasFileImage) {
                             // 有文件对象的情况：统一收集所有图片文件
@@ -5982,7 +6007,7 @@
                         mediaType.value = mediaTypeParam;
                     }
                     const videoModeParam = getUrlParam('video_mode');
-                    if (videoModeParam && ['first_last_frame', 'multi_reference'].includes(videoModeParam)) {
+                    if (videoModeParam && ['auto', 'first_last_frame', 'multi_reference'].includes(videoModeParam)) {
                         videoImageMode.value = videoModeParam;
                     }
                 }
@@ -6765,8 +6790,8 @@
                     if (!imgItem) addMediaItem(file, 'image', refUrl);
                     return;
                 }
-                // 视频+全能参考模式下，已有主图时添加为参考图
-                if (isVideoModeVal && videoImageMode.value === 'multi_reference' && hasUploadedImage.value) {
+                // 视频+全能参考/智能适配模式下，已有主图时添加为参考图
+                if (isVideoModeVal && ['multi_reference', 'auto'].includes(videoImageMode.value) && hasUploadedImage.value) {
                     // 参考图名额 = 当前模型上限 - 主图 1 张（与 handleReferenceFileChange 口径一致）
                     const maxRefImages = maxImageCount.value - 1;
                     if (referenceImageFiles.value.length >= maxRefImages) {
@@ -7863,8 +7888,8 @@
                     if (!imgItem) addMediaItem(file, 'image', refUrl);
                     return;
                 }
-                // 视频+全能参考模式下，已有主图时添加为参考图
-                if (isVideoMode && videoImageMode.value === 'multi_reference' && hasUploadedImage.value) {
+                // 视频+全能参考/智能适配模式下，已有主图时添加为参考图
+                if (isVideoMode && ['multi_reference', 'auto'].includes(videoImageMode.value) && hasUploadedImage.value) {
                     // 参考图名额 = 当前模型上限 - 主图 1 张（与 handleReferenceFileChange 口径一致）
                     const maxRefImages = maxImageCount.value - 1;
                     if (referenceImageFiles.value.length >= maxRefImages) {
@@ -8507,6 +8532,9 @@
             Vue.watch(videoImageMode, (newMode, oldMode) => {
                 if (restoringGenerationParams) return;
                 if (oldMode === newMode) return;
+                // 智能适配(auto)：不预设素材角色，不切换模型、不裁剪图片；
+                // 提交时由大模型按意图判定（智能体）或按素材形态落定（直连）
+                if (newMode === 'auto') return;
                 if (isVideoMode.value && hasUploadedImage.value) {
                     const slot = ['multi_reference', 'first_last_with_ref'].includes(newMode)
                         ? 'video.reference_to_video'
@@ -8800,6 +8828,7 @@
                 backToMentionGroups,
                 onMentionDropdownScroll,
                 showVideoModeBtn,
+                videoImageModeDisplay,
                 supportsLastFrame,
                 maxImageCount,
                 addMediaItem,

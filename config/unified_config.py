@@ -399,10 +399,14 @@ class ImageMode:
         'FIRST_LAST_FRAME': '首尾帧模式',
         'MULTI_REFERENCE': '多参考图模式',
         'FIRST_LAST_WITH_REF': '首尾帧+参考图模式',
+        'AUTO': '智能适配（由智能体按用户意图与素材自动判定）',
     }
     FIRST_LAST_FRAME = 'first_last_frame'
     MULTI_REFERENCE = 'multi_reference'
     FIRST_LAST_WITH_REF = 'first_last_with_ref'
+    # 智能适配：营销智能体模式下的"未指定"语义。不是可落库的具体模式，
+    # 不进 ALL_MODES；仅在工具入口层归一化为具体值后提交。
+    AUTO = 'auto'
 
     ALL_MODES = [FIRST_LAST_FRAME, MULTI_REFERENCE, FIRST_LAST_WITH_REF]
 
