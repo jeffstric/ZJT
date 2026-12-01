@@ -11,7 +11,8 @@ import {
 } from './render.js';
 import { loadSceneCandidates } from './scene_candidates.js';
 import { pollImageBatchStatus, pollSceneTaskStatus } from './polling.js';
-import { hasThreeSceneCode } from './spatial_3d_preview.js';
+import { hasThreeSceneCode, invalidateSpatialPreviewCache } from './spatial_3d_preview.js';
+import { ensureThreeShotRefImages } from './three_shot_capture.js';
 // [shot-conformity] 独立模块挂点：批次补图完成后守望后台的「成图 3D 一致性审查」结果
 import { watchShotConformity } from './shot_conformity.js';
 import {
@@ -244,8 +245,8 @@ async function submitMissingFirstFrameBatch({
 
     // 3D 场景覆盖检测（2026-12-01 优化）：生成分镜图前检测各分镜是否有对应 3D 场景
     // （three_scene_code）。效果模式拆分「生成3D空间」已为每镜产出 3D 场景；拆分漏写
-    // 的镜先补建 3D 场景再生成，全部已覆盖则直接生成——不再做 3D 构图参考图重拍与
-    // 场景朝向参考图预热（那两项与拆分「生成3D空间」功能重复，且阻塞提交数分钟）。
+    // 的镜先补建 3D 场景再生成，全部已覆盖则直接生成——不再做场景朝向参考图预热
+    // （LLM 生成，与拆分「生成3D空间」功能重复，且阻塞提交数分钟）。
     // 仅 3D 故事板（任一分镜带代码）需要检测；逐镜串行补建（后端按当前库内链式上下文
     // 生成，按 sortOrder 排序保证前一镜先补、后一镜可继承）；单镜失败不阻断批次
     // （该镜按无 3D 空间降级生成，与既有缺代码行为一致）。
@@ -274,6 +275,26 @@ async function submitMissingFirstFrameBatch({
                 t('msg_three_supplement_partial', '部分分镜 3D 场景补建失败（已按无 3D 空间生成）'),
                 'error',
             );
+        }
+        // 补建改写了 three_scene_code：失效预览缓存，否则下方截图仍按旧缓存
+        // 查找 preview，新补建的镜会截不到图。
+        if (supplemented) invalidateSpatialPreviewCache();
+
+        // 3D 机位截图就绪（2026-12-01 恢复）：截图是本地离屏渲染（无 LLM、无算力，
+        // 每镜亚秒级），不与拆分「生成3D空间」重复——它是生图的最强空间参考，缺失时
+        // 服务端降级纯文字生图（成图易与 3D 空间大幅偏差），审查也只能降级为文字事实
+        // 判断（明显矛盾不敢判 fail，见 305室内 分镜2 便签墙方位颠倒误判有瑕疵案）。
+        // refresh:false 只拍缺截图的镜（含上方补建成功的镜），已有截图复用不重拍。
+        const shotRefTargets = missing.filter(hasThreeSceneCode);
+        if (shotRefTargets.length) {
+            stage(t('status_preparing_three_shot_refs', '正在准备 {total} 个分镜的 3D 构图参考图')
+                .replace('{total}', String(shotRefTargets.length)));
+            try {
+                const ensured = await ensureThreeShotRefImages(shotRefTargets, { refresh: false });
+                if (ensured) console.info('[three-shot] 已为 %d 镜生成 3D 构图参考图', ensured);
+            } catch (error) {
+                console.warn('[three-shot] 3D 构图参考图批量生成异常:', error);
+            }
         }
     }
 

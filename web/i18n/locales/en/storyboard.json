@@ -669,6 +669,7 @@
     "status_step_splitting": "Splitting scenes",
     "status_step_stopped": "Stopped",
     "status_submitting": "Submitting…",
+    "status_preparing_three_shot_refs": "Preparing 3D composition references for {total} shots",
     "status_supplementing_three_scenes": "Building 3D scenes for shots {done}/{total}",
     "status_submitting_autofill": "Submitting auto-fill...",
     "status_submitting_regeneration": "Submitting regeneration...",

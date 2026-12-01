@@ -3,14 +3,17 @@
  *
  * 优化口径：生成分镜图前检测各分镜是否有对应 3D 场景（three_scene_code）——
  * 拆分「生成3D空间」漏写的镜先补建 3D 场景再生成；全部已覆盖则直接生成，
- * 不再做 3D 构图参考图重拍与场景朝向参考图预热（与拆分「生成3D空间」重复）。
+ * 不再做场景朝向参考图预热（LLM 生成，与拆分「生成3D空间」重复）。
+ * 3D 机位截图（本地离屏渲染，无 LLM）保留：提交前对缺截图的 3D 镜补拍
+ * （refresh:false），它是生图的最强空间参考、也是审查对照材料。
  *
  * 行为覆盖：
- * - 3D 故事板全部有代码 → 不补建，直接提交生图批次；
- * - 3D 故事板部分缺代码 → 按 sortOrder 逐镜补建（写回 _fullPrompt）后提交批次；
- * - 非 3D 故事板（全板无代码）→ 不补建，直接提交批次；
+ * - 3D 故事板全部有代码 → 不补建，提交前补拍缺截图镜的 3D 机位截图；
+ * - 3D 故事板部分缺代码 → 按 sortOrder 逐镜补建（写回 _fullPrompt）后提交批次，
+ *   补建成功的镜一并截图，且预览缓存被失效（新代码可被截图查到）；
+ * - 非 3D 故事板（全板无代码）→ 不补建不截图，直接提交批次；
  * - 单镜补建失败 → 不阻断批次（该镜按无 3D 降级），并 toast 汇总；
- * - 批次提交不再调用 3D 构图参考图重拍 / 场景朝向参考图预热。
+ * - 截图异常 → 不阻断批次提交。
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
@@ -30,6 +33,8 @@ const patchHeaderPowerMock = vi.fn();
 const refreshMock = vi.fn();
 const loadSceneCandidatesMock = vi.fn();
 const refreshSceneFirstFrameSlotMock = vi.fn();
+const ensureThreeShotRefImagesMock = vi.fn();
+const invalidateSpatialPreviewCacheMock = vi.fn();
 
 const stateMock = {
     scenes: [],
@@ -81,6 +86,10 @@ vi.mock('../js/storyboard/spatial_3d_preview.js', () => ({
         const prompt = scene && scene._fullPrompt;
         return !!(prompt && typeof prompt.three_scene_code === 'string' && prompt.three_scene_code.trim());
     },
+    invalidateSpatialPreviewCache: invalidateSpatialPreviewCacheMock,
+}));
+vi.mock('../js/storyboard/three_shot_capture.js', () => ({
+    ensureThreeShotRefImages: ensureThreeShotRefImagesMock,
 }));
 vi.mock('../js/storyboard/shot_conformity.js', () => ({
     watchShotConformity: watchShotConformityMock,
@@ -120,10 +129,11 @@ beforeEach(() => {
         prompt_json: { three_scene_code: CODE },
         reused: false,
     }));
+    ensureThreeShotRefImagesMock.mockResolvedValue(0);
 });
 
 describe('补全分镜图 · 3D 场景覆盖检测与补建', () => {
-    it('3D 故事板全部有代码：不补建，直接提交生图批次', async () => {
+    it('3D 故事板全部有代码：不补建，提交前对缺截图镜补拍 3D 机位截图', async () => {
         stateMock.scenes = [
             makeScene(1, 1, { code: CODE }),
             makeScene(2, 2, { code: CODE }),
@@ -132,7 +142,16 @@ describe('补全分镜图 · 3D 场景覆盖检测与补建', () => {
         await autoCompleteMissingFirstFrames();
 
         expect(supplementThreeSceneMock).not.toHaveBeenCalled();
+        // 缺截图的 3D 目标镜先补拍截图（refresh:false 复用已有截图），再提交批次
+        expect(ensureThreeShotRefImagesMock).toHaveBeenCalledTimes(1);
+        expect(ensureThreeShotRefImagesMock.mock.calls[0][0].map(s => s.id)).toEqual([1, 2]);
+        expect(ensureThreeShotRefImagesMock.mock.calls[0][1]).toEqual({ refresh: false });
         expect(autoGenerateMissingImagesMock).toHaveBeenCalledTimes(1);
+        // 截图先于批次提交
+        expect(ensureThreeShotRefImagesMock.mock.invocationCallOrder[0])
+            .toBeLessThan(autoGenerateMissingImagesMock.mock.invocationCallOrder[0]);
+        // 无补建则不失效预览缓存
+        expect(invalidateSpatialPreviewCacheMock).not.toHaveBeenCalled();
     });
 
     it('3D 故事板部分缺代码：按 sortOrder 逐镜补建并写回后再提交批次', async () => {
@@ -151,11 +170,16 @@ describe('补全分镜图 · 3D 场景覆盖检测与补建', () => {
         // 补建结果写回 _fullPrompt
         expect(stateMock.scenes[1]._fullPrompt.three_scene_code).toBe(CODE);
         expect(stateMock.scenes[2]._fullPrompt.three_scene_code).toBe(CODE);
+        // 补建后失效预览缓存（新代码可被截图步骤查到）
+        expect(invalidateSpatialPreviewCacheMock).toHaveBeenCalledTimes(1);
+        // 补建成功的镜一并补拍截图
+        expect(ensureThreeShotRefImagesMock).toHaveBeenCalledTimes(1);
+        expect(ensureThreeShotRefImagesMock.mock.calls[0][0].map(s => s.id)).toEqual([1, 2, 3]);
         // 补建完成后提交生图批次
         expect(autoGenerateMissingImagesMock).toHaveBeenCalledTimes(1);
     });
 
-    it('非 3D 故事板（全板无代码）：不补建，直接提交批次', async () => {
+    it('非 3D 故事板（全板无代码）：不补建不截图，直接提交批次', async () => {
         stateMock.scenes = [
             makeScene(1, 1),
             makeScene(2, 2),
@@ -164,6 +188,7 @@ describe('补全分镜图 · 3D 场景覆盖检测与补建', () => {
         await autoCompleteMissingFirstFrames();
 
         expect(supplementThreeSceneMock).not.toHaveBeenCalled();
+        expect(ensureThreeShotRefImagesMock).not.toHaveBeenCalled();
         expect(autoGenerateMissingImagesMock).toHaveBeenCalledTimes(1);
     });
 
@@ -185,7 +210,20 @@ describe('补全分镜图 · 3D 场景覆盖检测与补建', () => {
         expect(stateMock.scenes[1]._fullPrompt.three_scene_code).toBeUndefined();
         expect(stateMock.scenes[2]._fullPrompt.three_scene_code).toBe(CODE);
         expect(showToastMock).toHaveBeenCalledWith('部分分镜 3D 场景补建失败（已按无 3D 空间生成）', 'error');
+        // 截图只覆盖有代码的镜（1 与补建成功的 3，失败镜 2 不参与）
+        expect(ensureThreeShotRefImagesMock.mock.calls[0][0].map(s => s.id)).toEqual([1, 3]);
         // 批次仍提交
+        expect(autoGenerateMissingImagesMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('3D 截图批量生成异常：不阻断批次提交', async () => {
+        stateMock.scenes = [
+            makeScene(1, 1, { code: CODE }),
+        ];
+        ensureThreeShotRefImagesMock.mockRejectedValue(new Error('WebGL 不可用'));
+
+        await autoCompleteMissingFirstFrames();
+
         expect(autoGenerateMissingImagesMock).toHaveBeenCalledTimes(1);
     });
 
@@ -201,6 +239,8 @@ describe('补全分镜图 · 3D 场景覆盖检测与补建', () => {
         // 只有缺首帧且缺代码的镜 3 需要补建
         expect(supplementThreeSceneMock).toHaveBeenCalledTimes(1);
         expect(supplementThreeSceneMock.mock.calls[0][0]).toBe(3);
+        // 截图同样只覆盖缺首帧目标镜（1 已有首帧不在批次内）
+        expect(ensureThreeShotRefImagesMock.mock.calls[0][0].map(s => s.id)).toEqual([2, 3]);
         expect(autoGenerateMissingImagesMock).toHaveBeenCalledTimes(1);
     });
 });

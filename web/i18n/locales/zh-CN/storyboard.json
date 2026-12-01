@@ -666,6 +666,7 @@
     "status_step_planning": "规划分段",
     "status_step_publishing": "发布分镜",
     "status_step_running": "执行中",
+    "status_preparing_three_shot_refs": "正在准备 {total} 个分镜的 3D 构图参考图",
     "status_supplementing_three_scenes": "正在为 {done}/{total} 个分镜补充 3D 场景",
     "status_step_splitting": "逐段拆分",
     "status_step_stopped": "已停止",
