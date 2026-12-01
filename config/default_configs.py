@@ -686,6 +686,14 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'quick_config': True
     },
     {
+        'key': 'xiangongyun.disabled',
+        'value_type': 'string',
+        'description': f'仙宫云实例池主实例（槽位 0）是否禁用（1=禁用，不再分配新任务，配置保留）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
         'key': 'xiangongyun.pool.strategy',
         'value_type': 'string',
         'description': '仙宫云实例池分配策略：least_busy（最少忙碌优先，默认）或 round_robin（轮询）',
@@ -715,10 +723,29 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         }
         for slot in range(1, 8)
     ],
+    *[
+        {
+            'key': f'xiangongyun.pool.{slot}.disabled',
+            'value_type': 'string',
+            'description': f'仙宫云实例池扩展成员 {slot} 是否禁用（1=禁用，不再分配新任务，配置保留）',
+            'editable': True,
+            'is_sensitive': False,
+            'quick_config': False
+        }
+        for slot in range(1, 8)
+    ],
     {
         'key': 'xiangongyun.idle_shutdown_minutes',
         'value_type': 'string',
         'description': '仙宫云实例空闲多少分钟后自动关机停费（默认 10 分钟，热更新）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'xiangongyun.idle_shutdown_enabled',
+        'value_type': 'string',
+        'description': '是否启用仙宫云空闲自动关机（1=启用，0=关闭）。关闭后实例不会因空闲自动关机、会持续计费（仙宫云欠费自动销毁前的缓冲），请自行到控制台关机',
         'editable': True,
         'is_sensitive': False,
         'quick_config': False
@@ -791,9 +818,67 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'quick_config': True
     },
     {
+        'key': 'autodl_pro.disabled',
+        'value_type': 'string',
+        'description': f'AutoDL Pro实例池主实例（槽位 0）是否禁用（1=禁用，不再分配新任务，配置保留）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        # 缺失会导致管理页保存策略时 batch_update_system_configs 报「配置不存在且无默认定义」
+        'key': 'autodl_pro.pool.strategy',
+        'value_type': 'string',
+        'description': 'AutoDL Pro 实例池分配策略：least_busy（最少忙碌优先，默认）或 round_robin（轮询）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    *[
+        {
+            'key': f'autodl_pro.pool.{slot}.instance_uuid',
+            'value_type': 'string',
+            'description': f'AutoDL Pro 实例池扩展成员 {slot} 实例 UUID（全池含主实例最多 8 台）',
+            'editable': True,
+            'is_sensitive': False,
+            'quick_config': False
+        }
+        for slot in range(1, 8)
+    ],
+    *[
+        {
+            'key': f'autodl_pro.pool.{slot}.note',
+            'value_type': 'string',
+            'description': f'AutoDL Pro 实例池扩展成员 {slot} 备注（卡型/用途）',
+            'editable': True,
+            'is_sensitive': False,
+            'quick_config': False
+        }
+        for slot in range(1, 8)
+    ],
+    *[
+        {
+            'key': f'autodl_pro.pool.{slot}.disabled',
+            'value_type': 'string',
+            'description': f'AutoDL Pro 实例池扩展成员 {slot} 是否禁用（1=禁用，不再分配新任务，配置保留）',
+            'editable': True,
+            'is_sensitive': False,
+            'quick_config': False
+        }
+        for slot in range(1, 8)
+    ],
+    {
         'key': 'autodl_pro.idle_shutdown_minutes',
         'value_type': 'string',
         'description': 'AutoDL Pro 实例空闲多少分钟后自动关机停费（默认 10 分钟，热更新）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'autodl_pro.idle_shutdown_enabled',
+        'value_type': 'string',
+        'description': '是否启用 AutoDL Pro 空闲自动关机（1=启用，0=关闭）。关闭后实例不会因空闲自动关机、会持续计费，请自行到控制台关机或设置定时关机；余额告警不受影响',
         'editable': True,
         'is_sensitive': False,
         'quick_config': False
@@ -843,6 +928,14 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'editable': True,
         'is_sensitive': False,
         'quick_config': True
+    },
+    {
+        'key': 'compshare.disabled',
+        'value_type': 'string',
+        'description': '优云智算实例池主实例（槽位 0）是否禁用（1=禁用，不再分配新任务，配置保留）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
     },
     {
         'key': 'compshare.project_id',
@@ -898,10 +991,29 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         }
         for slot in range(1, 8)
     ],
+    *[
+        {
+            'key': f'compshare.pool.{slot}.disabled',
+            'value_type': 'string',
+            'description': f'优云智算实例池扩展成员 {slot} 是否禁用（1=禁用，不再分配新任务，配置保留）',
+            'editable': True,
+            'is_sensitive': False,
+            'quick_config': False
+        }
+        for slot in range(1, 8)
+    ],
     {
         'key': 'compshare.idle_shutdown_minutes',
         'value_type': 'string',
         'description': '优云智算实例空闲多少分钟后自动关机停费（默认 10 分钟，热更新；Postpay 关机不收计算费）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'compshare.idle_shutdown_enabled',
+        'value_type': 'string',
+        'description': '是否启用优云智算空闲自动关机（1=启用，0=关闭）。关闭后实例不会因空闲自动关机、会持续计费，请自行到控制台关机',
         'editable': True,
         'is_sensitive': False,
         'quick_config': False

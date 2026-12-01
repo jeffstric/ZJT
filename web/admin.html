@@ -1805,7 +1805,7 @@
                     <div style="display:flex; gap:12px; align-items:end; flex-wrap:wrap; margin-bottom:14px;">
                         <div class="form-group" style="margin-bottom:0; min-width:180px;">
                             <label>{{ t('shp_provider') }}</label>
-                            <select v-model="selfHostedPools.currentProvider" @change="switchSelfHostedPool(selfHostedPools.currentProvider)" :disabled="selfHostedPools.providersLoading">
+                            <select v-model="selfHostedPools.currentProvider" @change="switchSelfHostedPool($event.target.value)" :disabled="selfHostedPools.providersLoading">
                                 <option v-for="provider in selfHostedPools.providers" :key="provider.provider" :value="provider.provider">
                                     {{ provider.label }}（{{ provider.pool_size }}/{{ provider.pool_max }}）
                                 </option>
@@ -1818,16 +1818,32 @@
                                 <option value="round_robin">{{ t('shp_strategy_round_robin') }}</option>
                             </select>
                         </div>
+                        <div class="form-group" style="margin-bottom:0; min-width:170px;">
+                            <label>{{ t('shp_idle_shutdown') }}</label>
+                            <span style="display:flex; align-items:center; gap:6px; height:38px; font-weight:normal;">
+                                <input type="checkbox" v-model="selfHostedPools.idleShutdownEnabled" :disabled="selfHostedPools.saving">
+                                <span>{{ selfHostedPools.idleShutdownEnabled ? t('shp_idle_shutdown_on') : t('shp_idle_shutdown_off') }}</span>
+                            </span>
+                        </div>
+                        <div class="form-group" style="margin-bottom:0; min-width:150px;">
+                            <label>{{ t('shp_idle_shutdown_minutes') }}</label>
+                            <input type="number" min="1" max="1440" v-model.number="selfHostedPools.idleShutdownMinutes"
+                                   :disabled="selfHostedPools.saving || !selfHostedPools.idleShutdownEnabled" style="height:38px;">
+                        </div>
                         <button class="action-btn primary" style="height:38px;" @click="saveSelfHostedPoolStrategy" :disabled="selfHostedPools.saving || !selfHostedPools.currentProvider">
                             {{ selfHostedPools.saving ? t('btn_save_loading') : t('shp_save_strategy') }}
                         </button>
-                        <span class="form-hint" style="margin-left:auto;">
-                            {{ t('shp_pool_count', {
+                        <span class="form-hint" style="margin-left:auto; display:flex; gap:12px; align-items:center;">
+                            <span>{{ t('shp_active_total', { count: selfHostedPools.activeTasksTotal }) }}</span>
+                            <span>{{ t('shp_pool_count', {
                                 count: selfHostedPools.list.filter(item => item.configured).length,
                                 max: selfHostedPools.poolMax
-                            }) }}
+                            }) }}</span>
                         </span>
                     </div>
+                    <p v-if="!selfHostedPools.idleShutdownEnabled" class="form-hint" style="margin-bottom:12px;color:#e67e22;">
+                        {{ t('shp_idle_shutdown_warning') }}
+                    </p>
 
                     <p v-if="!selfHostedPools.apiKeyConfigured" class="form-hint" style="margin-bottom:12px;color:#e67e22;">
                         {{ t('shp_no_api_key') }}
@@ -1842,6 +1858,7 @@
                                 <th>{{ t('shp_col_note') }}</th>
                                 <th>{{ t('shp_col_active') }}</th>
                                 <th>{{ t('shp_col_platform_status') }}</th>
+                                <th>{{ t('shp_col_comfyui') }}</th>
                                 <th>{{ t('shp_col_state') }}</th>
                                 <th>{{ t('shp_col_failures') }}</th>
                                 <th>{{ t('shp_col_last_activity') }}</th>
@@ -1850,7 +1867,7 @@
                         </thead>
                         <tbody>
                             <tr v-if="selfHostedPools.list.length === 0">
-                                <td colspan="9" style="text-align:center;">{{ t('shp_empty') }}</td>
+                                <td colspan="10" style="text-align:center;">{{ t('shp_empty') }}</td>
                             </tr>
                             <tr v-for="item in selfHostedPools.list" :key="item.slot" :style="{ opacity: item.configured ? 1 : 0.55 }">
                                 <td>
@@ -1862,13 +1879,32 @@
                                     <span v-else style="color:#999;">—</span>
                                 </td>
                                 <td>{{ item.note || '—' }}</td>
-                                <td>{{ item.configured ? item.runtime.active_tasks : '—' }}</td>
+                                <td>
+                                    <template v-if="item.configured">
+                                        <strong>{{ item.active_tasks_db || 0 }}</strong>
+                                        <span v-if="(item.active_task_ids || []).length" class="form-hint" style="display:block;">
+                                            {{ t('shp_active_task_ids', { ids: item.active_task_ids.join(', ') }) }}
+                                        </span>
+                                    </template>
+                                    <span v-else style="color:#999;">—</span>
+                                </td>
                                 <td>{{ item.configured ? (item.runtime.status_cache || '—') : '—' }}</td>
+                                <td>
+                                    <!-- 平台 running ≠ 服务就绪：分开展示，避免"实例开着但 ComfyUI 没起"被误判为正常 -->
+                                    <span v-if="item.configured && item.runtime.comfyui_ready" class="status-badge active">
+                                        {{ t('shp_comfyui_ready') }}
+                                    </span>
+                                    <span v-else-if="item.configured && item.runtime.status_cache === 'running'" class="status-badge pending">
+                                        {{ t('shp_comfyui_not_ready') }}
+                                    </span>
+                                    <span v-else style="color:#999;">—</span>
+                                </td>
                                 <td>
                                     <span v-if="item.configured" :class="['status-badge', selfHostedPoolStateClass(item.state)]">
                                         {{ selfHostedPoolStateText(item.state) }}
                                     </span>
                                     <span v-else style="color:#999;">—</span>
+                                    <span v-if="item.disabled" class="status-badge inactive" style="margin-left:4px;">{{ t('shp_disabled_badge') }}</span>
                                 </td>
                                 <td>{{ item.configured ? item.runtime.fail_count : '—' }}</td>
                                 <td>{{ item.configured ? formatSelfHostedPoolTime(item.runtime.last_activity) : '—' }}</td>
@@ -1878,6 +1914,12 @@
                                     </button>
                                     <template v-else>
                                         <button class="action-btn primary" @click="openSelfHostedPoolEditModal(item)" :disabled="!selfHostedPools.apiKeyConfigured">{{ t('edit_btn') }}</button>
+                                        <button class="action-btn" @click="toggleSelfHostedPoolMemberDisabled(item)">
+                                            {{ item.disabled ? t('shp_enable') : t('shp_disable') }}
+                                        </button>
+                                        <button class="action-btn" @click="shutdownSelfHostedPoolMember(item)" :disabled="(item.active_tasks_db || 0) > 0">
+                                            {{ t('shp_shutdown') }}
+                                        </button>
                                         <button class="action-btn" @click="resetSelfHostedPoolCircuit(item)">{{ t('shp_reset_circuit') }}</button>
                                         <button class="action-btn" @click="removeSelfHostedPoolMember(item)">{{ t('shp_remove') }}</button>
                                         <button v-if="selfHostedPools.capabilities.destroy" class="action-btn" style="color:#e74c3c;" @click="openSelfHostedPoolDestroyConfirm(item)">
@@ -3453,6 +3495,13 @@
                     <div v-if="selfHostedPools.editModal.slot > 0" class="form-group">
                         <label>{{ t('shp_col_note') }}</label>
                         <input type="text" v-model="selfHostedPools.editModal.note" :placeholder="t('shp_note_placeholder')">
+                    </div>
+                    <div class="form-group">
+                        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                            <input type="checkbox" v-model="selfHostedPools.editModal.disabled">
+                            {{ t('shp_disable_label') }}
+                        </label>
+                        <p class="form-hint">{{ t('shp_disable_hint') }}</p>
                     </div>
                     <p class="form-hint">{{ t('shp_edit_hint') }}</p>
                 </div>

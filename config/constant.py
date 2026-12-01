@@ -1505,6 +1505,11 @@ XGY_IDLE_SHUTDOWN_MINUTES_DEFAULT = 10  # 空闲关机默认阈值（可被动�
 XGY_COMFYUI_PORT = 8188                 # ComfyUI 容器公网端口（地址公式 https://{uuid}-{port}.container.x-gpu.com）
 XGY_STATUS_POLL_INTERVAL_SECONDS = 5    # 开机/就绪轮询步长
 XGY_SUBMIT_TIMEOUT_SECONDS = 60         # 提交/上传素材单请求超时
+# 素材上传到实例的重试次数与退避基数：AutoDL 公网代理上传大文件偶发中途连接重置
+# （2026-12-01 实测：同一张 2MB 参考图一次 45s 被 reset、一次 3.3s 成功），单次失败
+# 会让整个任务落终态。重试是幂等的（文件名固定 + overwrite=true，不产生孤儿文件）。
+XGY_UPLOAD_MAX_ATTEMPTS = 3             # 单件素材上传最大尝试次数（含首次）
+XGY_UPLOAD_RETRY_DELAY_SECONDS = 2      # 第 N 次失败后等待 base×N 秒再试
 XGY_HISTORY_POLL_TIMEOUT_SECONDS = 30   # 历史查询单请求超时
 XGY_RESULT_DOWNLOAD_TIMEOUT_SECONDS = 120  # 成片从实例下载超时（5s 片 ~1.5MB）
 XGY_QUEUE_POLL_TIMEOUT_SECONDS = 30     # 队列查询单请求超时（/queue 与 history 同级）
@@ -1562,6 +1567,11 @@ COMFYUI_INSTANCE_CIRCUIT_FAIL_THRESHOLD = 3      # 连续基础设施失败达�
 COMFYUI_INSTANCE_CIRCUIT_COOLDOWN_SECONDS = 60   # 首次熔断冷却
 COMFYUI_INSTANCE_CIRCUIT_MAX_COOLDOWN_SECONDS = 1800  # 半开失败指数退避封顶
 COMFYUI_INSTANCE_BUSY_COOLDOWN_SECONDS = 30      # ComfyUI 队列拥堵冷却（与熔断独立）
+# 空闲看门狗区分「队列繁忙」与「服务探不通」：探不通不刷新 last_activity，
+# 连续 N 次（N×idle_check_interval）仍不可达 → 判定服务已死，直接关机止烧。
+# 2026-12-01 事故：平台 running 但实例内 ComfyUI 未启动，旧逻辑把探不通当繁忙，
+# 实例永远不关机（¥1.68/时空烧）。
+COMFYUI_INSTANCE_UNREACHABLE_SHUTDOWN_TICKS = 3
 XGY_POOL_CONFIG_LOCK_TIMEOUT_SECONDS = 10        # Admin 跨进程池配置变更锁等待上限
 
 # 一键开通（admin 粘贴用户自己的仙宫云 Token 自动 deploy 公开镜像，费用归属该用户）
@@ -1592,8 +1602,9 @@ XGY_PROVISION_DEPLOY_TIMEOUT_SECONDS = 30              # deploy 单请求超时�
 # power_off，不销毁实例。平台契约：https://www.autodl.com/docs/instance_pro_api/
 # （2026-11-22 调研与契约细节见 docs/autodl_provision_feasibility_20261122.md）。
 # ⚠️ 与仙宫云的关键差异：AutoDL 欠费不会自动停机（余额 0 继续扣，欠超 50 元才可能删数据），
-# 且无平台级"GPU 闲置自动关机"——防烧穿靠 ①开机前余额闸门 ②空闲看门狗 ③实例内自杀守护
-# （镜像内 /root/autodl_idle_shutdown.py，独立于智剧通进程）。
+# 且无平台级"GPU 闲置自动关机"——防烧穿靠 ①开机前余额闸门 ②空闲看门狗（唯一关机来源）。
+# 2026-12-01 起镜像**不再内置实例内自杀守护**（旧 /root/autodl_idle_shutdown.py 已改为
+# 停用存根）：避免双重关机语义，代价是智剧通进程死亡时实例不会自行关机。
 AUTODL_PRO_BOOT_TIMEOUT_SECONDS = 240            # 开机等待上限（Pro 存算分离，首次含镜像挂载；待实测校准）
 AUTODL_PRO_COMFYUI_READY_TIMEOUT_SECONDS = 180   # ComfyUI /system_stats 就绪等待上限
 AUTODL_PRO_INSTANCE_STATUS_CACHE_SECONDS = 30    # 实例状态/ComfyUI 公网地址缓存 TTL
@@ -1606,7 +1617,15 @@ AUTODL_PRO_BALANCE_API_DIVISOR = 1000            # 平台余额字段 assets 除
 AUTODL_PRO_BALANCE_ALERT_THROTTLE_SECONDS = 300  # 余额告警节流（避免看门狗每分钟重复上报）
 # power_on 附带启动命令：镜像内约定 /root/autodl_start.sh 幂等拉起 ComfyUI(6006 端口) + 空闲自杀守护。
 # 官方语义：start_command 开机后执行、失败不关机、会覆盖创建时的设置——固定传镜像内脚本路径保证确定性。
+# ⚠️ 只有 create/power_on 能带 start_command；控制台手动开机走的是实例上持久化的启动命令
+#   （控制台新建时未填则为空）→ 平台状态 running 但实例内无服务（2026-12-01 事故）。
+#   驱动因此增加 SSH 兜底：地址可达性探活失败时直接 SSH 执行本命令（幂等入口，见 _ensure_service_started）。
 AUTODL_PRO_START_COMMAND = "bash /root/autodl_start.sh"
+# SSH 兜底拉起（snapshot 的 ssh_command/root_password，无需新配置项）：同一实例两次拉起尝试
+# 的最小间隔，避免就绪轮询窗口内反复 SSH。
+AUTODL_PRO_SSH_START_RETRY_COOLDOWN_SECONDS = 60
+AUTODL_PRO_SSH_CONNECT_TIMEOUT_SECONDS = 15      # SSH 连接/横幅/鉴权各阶段超时
+AUTODL_PRO_SSH_COMMAND_TIMEOUT_SECONDS = 60      # 单条启动命令执行上限（脚本内后台起服务，应秒回）
 
 # ==================== 优云智算（Compshare）自托管 ComfyUI（H3 四工作流） ====================
 # 实例生命周期常量（CompshareInstanceManager 使用）。优云智算是 UCloud 旗下 GPU 云

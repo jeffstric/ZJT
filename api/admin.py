@@ -64,6 +64,8 @@ from task.visual_drivers.comfyui_instance_pool_registry import (
     get_pool_provider,
     list_pool_providers,
 )
+from task.visual_drivers.comfyui_instance_pool import InstancePoolDeadError
+from model.ai_tools import parse_extra_config_dict
 from task.visual_drivers.compshare_instance_manager import (
     CompshareApiError,
     compshare_instance_manager,
@@ -2195,10 +2197,18 @@ _POOL_INSTANCE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 class ComfyUIInstancePoolMemberRequest(BaseModel):
     instance_id: str
     note: str = ""
+    # 管理员禁用：实例保留在池里但不再分配新任务（None = 不改动该字段）。
+    disabled: Optional[bool] = None
+    # 强制解绑：实例上仍有活跃任务时，是否解除绑定并继续改配置。
+    force: bool = False
 
 
 class ComfyUIInstancePoolSettingsRequest(BaseModel):
-    strategy: str
+    strategy: Optional[str] = None
+    # 空闲自动关机总开关 / 阈值（None = 不修改）。关闭后实例不会因空闲自动关机、
+    # 会持续计费，需人工或控制台定时关机。
+    idle_shutdown_enabled: Optional[bool] = None
+    idle_shutdown_minutes: Optional[int] = None
 
 
 def _require_pool_provider(provider: str) -> PoolProviderSpec:
@@ -2218,11 +2228,20 @@ def _pool_capabilities_payload(spec: PoolProviderSpec) -> dict:
     }
 
 
-def _pool_member_payload(spec: PoolProviderSpec, slot: int, member, runtime: dict) -> dict:
+def _pool_member_payload(
+    spec: PoolProviderSpec,
+    slot: int,
+    member,
+    runtime: dict,
+    active_tasks_db: int = 0,
+    active_task_ids: Optional[list] = None,
+) -> dict:
     now = datetime.now().timestamp()
     configured = bool(member and member.instance_id)
     if runtime.get("shutdown_in_progress"):
         state = "removing"
+    elif runtime.get("permanently_dead"):
+        state = "dead"
     elif runtime.get("circuit_open_until", 0) > now:
         state = "circuit_open"
     elif runtime.get("half_open_in_flight"):
@@ -2231,13 +2250,19 @@ def _pool_member_payload(spec: PoolProviderSpec, slot: int, member, runtime: dic
         state = "busy"
     else:
         state = "enabled"
+    disabled = bool(getattr(member, "disabled", False)) if member else False
     return {
         "slot": slot,
         "primary": slot == 0,
         "configured": configured,
         "instance_id": member.instance_id if configured else "",
         "note": member.note if configured else "",
+        "disabled": disabled,
         "runtime": runtime,
+        # DB 侧跨进程活跃任务数（与 409 拦截口径一致）；runtime.active_tasks
+        # 是本进程内存计数，两者可能不同，管理页以 DB 口径为准。
+        "active_tasks_db": active_tasks_db,
+        "active_task_ids": list(active_task_ids or []),
         "state": state if configured else "empty",
     }
 
@@ -2245,23 +2270,41 @@ def _pool_member_payload(spec: PoolProviderSpec, slot: int, member, runtime: dic
 def _pool_snapshot_payload(spec: PoolProviderSpec) -> dict:
     snapshot = spec.manager.get_pool_snapshot()
     members = []
+    active_tasks_total = 0
     for slot in range(spec.pool_max):
         member = next((item for item in snapshot["slots"] if item.slot == slot), None)
         runtime = (
             spec.manager.get_instance_runtime(member.instance_id)
             if member and member.instance_id else spec.manager.get_instance_runtime("")
         )
-        members.append(_pool_member_payload(spec, slot, member, runtime))
+        active_tasks_db = 0
+        active_task_ids = []
+        if member and member.instance_id:
+            active_rows = AIToolsModel.list_active_comfyui_instance_tasks(
+                spec.provider, member.instance_id,
+                legacy_implementation_id=spec.legacy_implementation_id,
+            )
+            active_tasks_db = len(active_rows)
+            active_task_ids = [row.get("id") for row in active_rows if row.get("id")]
+            active_tasks_total += active_tasks_db
+        members.append(
+            _pool_member_payload(spec, slot, member, runtime, active_tasks_db, active_task_ids)
+        )
     return {
         "provider": spec.provider,
         "label": spec.label,
         "config_prefix": spec.config_prefix,
         "strategy": snapshot.get("strategy") or COMFYUI_POOL_STRATEGY_LEAST_BUSY,
+        # 空闲自动关机设置（管理页开关初始化用；关闭后实例不会自动关机）
+        "idle_shutdown_enabled": bool(snapshot.get("idle_shutdown_enabled", True)),
+        "idle_shutdown_minutes": snapshot.get("idle_shutdown_minutes"),
         "api_key_configured": bool(snapshot.get("api_key")),
         "pool_size": len(snapshot["members"]),
         "pool_max": spec.pool_max,
         "capabilities": _pool_capabilities_payload(spec),
         "members": members,
+        # 本池当前并发任务数（DB 跨进程口径，与 409 拦截一致）。
+        "active_tasks_total": active_tasks_total,
     }
 
 
@@ -2279,10 +2322,12 @@ def _pool_provider_summary_payload(spec: PoolProviderSpec) -> dict:
 
 
 def _pool_member_config_key(spec: PoolProviderSpec, slot: int, field: str = "instance_uuid") -> str:
-    return (
-        f"{spec.config_prefix}.instance_uuid"
-        if slot == 0 else f"{spec.config_prefix}.pool.{slot}.{field}"
-    )
+    """槽位配置键；槽位 0 是主实例（{prefix}.instance_uuid），其余字段走 {prefix}.{field}。"""
+    if slot == 0:
+        if field == "instance_uuid":
+            return f"{spec.config_prefix}.instance_uuid"
+        return f"{spec.config_prefix}.{field}"
+    return f"{spec.config_prefix}.pool.{slot}.{field}"
 
 
 def _validate_pool_slot(spec: PoolProviderSpec, slot: int) -> None:
@@ -2297,15 +2342,100 @@ def _validate_pool_instance_id(instance_id: str) -> str:
     return value
 
 
-def _assert_pool_instance_idle(spec: PoolProviderSpec, instance_id: str) -> None:
-    active = AIToolsModel.count_active_comfyui_instance_tasks(
+def _pool_active_task_rows(spec: PoolProviderSpec, instance_id: str) -> list:
+    """列出绑定到某实例的活跃任务（DB 跨进程口径，与 409 判定一致）。"""
+    return AIToolsModel.list_active_comfyui_instance_tasks(
         spec.provider,
         instance_id,
         legacy_implementation_id=spec.legacy_implementation_id,
     )
-    active = max(active, spec.manager.instance_active_tasks(instance_id))
-    if active > 0:
-        raise HTTPException(status_code=409, detail="实例仍有活跃任务，待任务完成后才能变更")
+
+
+def _pool_instance_platform_alive(spec: PoolProviderSpec, instance_id: str) -> Optional[bool]:
+    """探测实例在平台侧是否还存在；None = 探测失败/未配置凭据（不阻断 409）。"""
+    try:
+        spec.manager.query_instance_status(instance_id)
+    except InstancePoolDeadError:
+        return False
+    except Exception:
+        return None
+    return True
+
+
+def _pool_instance_idle_conflict_detail(
+    spec: PoolProviderSpec, instance_id: str, active_rows: list, mem_active: int,
+) -> str:
+    """构造带上下文的 409 文案：阻塞任务号 + 平台侧实例是否还存在。"""
+    task_ids = [row.get("id") for row in active_rows if row.get("id")]
+    ids_text = ", ".join(f"#{tid}" for tid in task_ids[:10]) or "未知"
+    if len(task_ids) > 10:
+        ids_text += f" 等 {len(task_ids)} 个"
+    alive = _pool_instance_platform_alive(spec, instance_id)
+    if alive is False:
+        alive_text = "该实例在平台侧已不存在，建议强制摘池并重新配置实例"
+    elif alive is None:
+        alive_text = "平台侧状态探测失败，若实例已被释放请强制摘池"
+    else:
+        alive_text = "该实例在平台侧仍存在，可等待任务完成后重试，或强制解绑"
+    count = max(len(active_rows), mem_active)
+    return (
+        f"实例 {instance_id} 仍有 {count} 个活跃任务（{ids_text}）；{alive_text}"
+    )
+
+
+def _assert_pool_instance_idle(
+    spec: PoolProviderSpec, instance_id: str, force: bool = False,
+) -> list:
+    """校验实例无活跃任务；返回活跃任务行（供 force 解绑使用）。
+
+    force=True 时不抛 409，交由调用方解绑后继续改配置。
+    """
+    active_rows = _pool_active_task_rows(spec, instance_id)
+    mem_active = spec.manager.instance_active_tasks(instance_id)
+    if len(active_rows) > 0 or mem_active > 0:
+        if not force:
+            raise HTTPException(
+                status_code=409,
+                detail=_pool_instance_idle_conflict_detail(
+                    spec, instance_id, active_rows, mem_active,
+                ),
+            )
+        return active_rows
+    return active_rows
+
+
+def _unbind_pool_instance_tasks(
+    spec: PoolProviderSpec, instance_id: str, active_rows: list,
+) -> list:
+    """强制解绑：解除任务与实例的绑定（任务本身继续重试），并归还进程内计数。
+
+    按决策口径：只解绑，不改任务 status —— 任务下一轮重试会重新 acquire 到
+    池内其他实例；若实例在平台侧已不存在，由永久失效判定负责最终收敛。
+    """
+    unbound = []
+    for row in active_rows:
+        task_id = row.get("id")
+        if not task_id:
+            continue
+        try:
+            spec.manager.release_instance(task_id, instance_id)
+        except Exception as exc:  # 计数归还失败不阻断解绑
+            logger.warning(
+                "强制解绑时归还实例计数失败: provider=%s, instance=%s, task=%s, error=%s",
+                spec.provider, instance_id, task_id, exc,
+            )
+        ai_tool = AIToolsModel.get_by_id(task_id)
+        if ai_tool is None:
+            continue
+        extra = parse_extra_config_dict(getattr(ai_tool, "extra_config", None))
+        binding = extra.get("comfyui_instance")
+        if isinstance(binding, dict) and binding.get("instance_id") == instance_id:
+            extra.pop("comfyui_instance", None)
+            AIToolsModel.update_only_fields(
+                task_id, extra_config=json.dumps(extra, ensure_ascii=False),
+            )
+        unbound.append(task_id)
+    return unbound
 
 
 def _set_pool_member(
@@ -2322,7 +2452,10 @@ def _set_pool_member(
         current = next((item for item in snapshot["slots"] if item.slot == slot), None)
         current_id = current.instance_id if current else ""
         current_note = current.note if current else ""
+        current_disabled = bool(getattr(current, "disabled", False)) if current else False
+        disabled = current_disabled if request.disabled is None else bool(request.disabled)
 
+        unbound_tasks = []
         if instance_id != current_id:
             duplicated = next(
                 (item for item in snapshot["slots"] if item.slot != slot and item.instance_id == instance_id),
@@ -2331,11 +2464,22 @@ def _set_pool_member(
             if duplicated:
                 raise HTTPException(status_code=409, detail=f"实例已配置在槽位 {duplicated.slot}")
             if current_id:
-                _assert_pool_instance_idle(spec, current_id)
+                active_rows = _assert_pool_instance_idle(
+                    spec, current_id, force=request.force,
+                )
+                if request.force:
+                    unbound_tasks = _unbind_pool_instance_tasks(
+                        spec, current_id, active_rows,
+                    )
 
         configs = [(_pool_member_config_key(spec, slot), instance_id)]
         if slot > 0:
             configs.append((_pool_member_config_key(spec, slot, "note"), note))
+        if disabled != current_disabled:
+            configs.append((
+                _pool_member_config_key(spec, slot, "disabled"),
+                "1" if disabled else "0",
+            ))
         result = batch_update_system_configs(
             env=get_current_env(), configs=configs, updated_by=updated_by,
         )
@@ -2344,12 +2488,20 @@ def _set_pool_member(
 
         if current_id and current_id != instance_id:
             spec.manager.unregister_instance(current_id)
-        if instance_id != current_id or current_note != note:
+        if instance_id != current_id or current_note != note or disabled != current_disabled:
             spec.manager.register_provisioned_instance(instance_id)
-        return {"updated": True, "slot": slot, "instance_id": instance_id}
+        return {
+            "updated": True,
+            "slot": slot,
+            "instance_id": instance_id,
+            "disabled": disabled,
+            "unbound_tasks": unbound_tasks,
+        }
 
 
-def _remove_pool_member(spec: PoolProviderSpec, slot: int, updated_by: int) -> dict:
+def _remove_pool_member(
+    spec: PoolProviderSpec, slot: int, updated_by: int, force: bool = False,
+) -> dict:
     with _XGY_POOL_CONFIG_LOCK, _pool_db_lock(spec.provider):
         _validate_pool_slot(spec, slot)
         snapshot = spec.manager.get_pool_snapshot()
@@ -2358,8 +2510,11 @@ def _remove_pool_member(spec: PoolProviderSpec, slot: int, updated_by: int) -> d
         current_note = current.note if current else ""
         if not current_id and not current_note:
             raise HTTPException(status_code=404, detail="该槽位未配置实例")
+        unbound_tasks = []
         if current_id:
-            _assert_pool_instance_idle(spec, current_id)
+            active_rows = _assert_pool_instance_idle(spec, current_id, force=force)
+            if force:
+                unbound_tasks = _unbind_pool_instance_tasks(spec, current_id, active_rows)
 
         configs = []
         if current_id:
@@ -2374,7 +2529,12 @@ def _remove_pool_member(spec: PoolProviderSpec, slot: int, updated_by: int) -> d
                 raise HTTPException(status_code=500, detail="实例池配置清理失败，请稍后重试")
         if current_id:
             spec.manager.unregister_instance(current_id)
-        return {"removed": True, "slot": slot, "instance_id": current_id}
+        return {
+            "removed": True,
+            "slot": slot,
+            "instance_id": current_id,
+            "unbound_tasks": unbound_tasks,
+        }
 
 
 def _reset_pool_member_circuit(spec: PoolProviderSpec, slot: int) -> dict:
@@ -2388,26 +2548,78 @@ def _reset_pool_member_circuit(spec: PoolProviderSpec, slot: int) -> dict:
         return {"reset": True, "slot": slot, "instance_id": current.instance_id}
 
 
+def _shutdown_pool_member(spec: PoolProviderSpec, slot: int) -> dict:
+    """手动关机：要求该实例上没有任何活跃任务（DB 跨进程 + 本进程内存都查）。
+
+    与「销毁实例」不同：这里只停机（GPU 停费），实例与数据都保留，后续可再次
+    开机使用。池锁覆盖"查活跃 → 平台关机"全过程，避免与调度器预留竞争。
+    """
+    with _XGY_POOL_CONFIG_LOCK, _pool_db_lock(spec.provider):
+        _validate_pool_slot(spec, slot)
+        snapshot = spec.manager.get_pool_snapshot()
+        current = next((item for item in snapshot["slots"] if item.slot == slot), None)
+        if not current or not current.instance_id:
+            raise HTTPException(status_code=404, detail="该槽位未配置实例")
+        instance_id = current.instance_id
+        active_rows = _pool_active_task_rows(spec, instance_id)
+        mem_active = spec.manager.instance_active_tasks(instance_id)
+        if active_rows or mem_active:
+            ids_text = ", ".join(
+                f"#{row.get('id')}" for row in active_rows[:10] if row.get("id")
+            ) or "未知"
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"实例 {instance_id} 仍有 {max(len(active_rows), mem_active)} 个活跃任务"
+                    f"（{ids_text}），无法关机；可先禁用该实例，等任务跑完后再关机"
+                ),
+            )
+        try:
+            result = spec.manager.shutdown_instance(instance_id)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"slot": slot, "instance_id": instance_id, **result}
+
+
 def _update_pool_settings(
     spec: PoolProviderSpec,
     request: ComfyUIInstancePoolSettingsRequest,
     updated_by: int,
 ) -> dict:
-    strategy = (request.strategy or "").strip().lower()
-    if strategy not in (COMFYUI_POOL_STRATEGY_LEAST_BUSY, COMFYUI_POOL_STRATEGY_ROUND_ROBIN):
-        raise HTTPException(
-            status_code=400,
-            detail=f"strategy 必须为 {COMFYUI_POOL_STRATEGY_LEAST_BUSY} 或 {COMFYUI_POOL_STRATEGY_ROUND_ROBIN}",
-        )
+    configs = []
+    response = {}
+    if request.strategy is not None:
+        strategy = (request.strategy or "").strip().lower()
+        if strategy not in (COMFYUI_POOL_STRATEGY_LEAST_BUSY, COMFYUI_POOL_STRATEGY_ROUND_ROBIN):
+            raise HTTPException(
+                status_code=400,
+                detail=f"strategy 必须为 {COMFYUI_POOL_STRATEGY_LEAST_BUSY} 或 {COMFYUI_POOL_STRATEGY_ROUND_ROBIN}",
+            )
+        configs.append((f"{spec.config_prefix}.pool.strategy", strategy))
+        response["strategy"] = strategy
+    if request.idle_shutdown_enabled is not None:
+        configs.append((
+            f"{spec.config_prefix}.idle_shutdown_enabled",
+            "1" if request.idle_shutdown_enabled else "0",
+        ))
+        response["idle_shutdown_enabled"] = bool(request.idle_shutdown_enabled)
+    if request.idle_shutdown_minutes is not None:
+        minutes = int(request.idle_shutdown_minutes)
+        if minutes < 1 or minutes > 1440:
+            raise HTTPException(status_code=400, detail="idle_shutdown_minutes 必须在 1~1440 之间")
+        configs.append((f"{spec.config_prefix}.idle_shutdown_minutes", str(minutes)))
+        response["idle_shutdown_minutes"] = minutes
+    if not configs:
+        raise HTTPException(status_code=400, detail="未提供任何设置项（strategy / idle_shutdown_*）")
     with _XGY_POOL_CONFIG_LOCK, _pool_db_lock(spec.provider):
         result = batch_update_system_configs(
             env=get_current_env(),
-            configs=[(f"{spec.config_prefix}.pool.strategy", strategy)],
+            configs=configs,
             updated_by=updated_by,
         )
         if result.get("errors"):
-            raise HTTPException(status_code=500, detail="实例池策略写入失败，请稍后重试")
-        return {"strategy": strategy}
+            raise HTTPException(status_code=500, detail="实例池设置写入失败，请稍后重试")
+        return response
 
 
 @router.get("/comfyui-instance-pools")
@@ -2455,16 +2667,38 @@ async def admin_set_comfyui_instance_pool_member(
 async def admin_remove_comfyui_instance_pool_member(
     provider: str = Path(...),
     slot: int = Path(..., ge=0),
+    force: bool = False,
     auth_token: str = Header(None, alias="Authorization")
 ):
     admin = await require_admin(auth_token)
     spec = _require_pool_provider(provider)
-    data = await asyncio.to_thread(_remove_pool_member, spec, slot, admin.id)
+    data = await asyncio.to_thread(_remove_pool_member, spec, slot, admin.id, force)
     logger.info(
-        "ComfyUI 实例池成员已移除: provider=%s, slot=%s, admin=%s",
-        provider, slot, admin.id,
+        "ComfyUI 实例池成员已移除: provider=%s, slot=%s, admin=%s, force=%s, unbound=%s",
+        provider, slot, admin.id, force, data.get("unbound_tasks"),
     )
-    return {"code": 0, "message": "实例已从池移除（平台实例未销毁）", "data": data}
+    message = "实例已从池移除（平台实例未销毁）"
+    if data.get("unbound_tasks"):
+        message += f"；已解绑 {len(data['unbound_tasks'])} 个活跃任务"
+    return {"code": 0, "message": message, "data": data}
+
+
+@router.post("/comfyui-instance-pools/{provider}/members/{slot}/shutdown")
+async def admin_shutdown_comfyui_instance_pool_member(
+    provider: str = Path(...),
+    slot: int = Path(..., ge=0),
+    auth_token: str = Header(None, alias="Authorization")
+):
+    """手动关机（仅停机省 GPU 费，实例与数据保留）；与「销毁实例」语义不同。"""
+    admin = await require_admin(auth_token)
+    spec = _require_pool_provider(provider)
+    data = await asyncio.to_thread(_shutdown_pool_member, spec, slot)
+    logger.info(
+        "ComfyUI 实例池成员已手动关机: provider=%s, slot=%s, admin=%s, result=%s",
+        provider, slot, admin.id, data,
+    )
+    message = "实例已关机（实例与数据保留，可再次开机使用）" if data.get("shutdown") else "实例当前无需关机"
+    return {"code": 0, "message": message, "data": data}
 
 
 @router.post("/comfyui-instance-pools/{provider}/members/{slot}/reset-circuit")

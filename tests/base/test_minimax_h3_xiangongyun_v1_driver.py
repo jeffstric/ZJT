@@ -12,6 +12,7 @@ from task.visual_drivers.comfyui_instance_pool import InstancePoolBusyError
 from task.visual_drivers.minimax_h3_xiangongyun_v1_driver import (
     MinimaxH3ReferenceXiangongyunV1Driver,
 )
+import task.visual_drivers.xiangongyun_comfy_base_driver as base_driver_module
 from task.visual_drivers.xiangongyun_comfy_base_driver import XiangongyunComfyBaseDriver
 
 # 提交/轮询/转存机制位于公共基类模块，httpx/requests/实例管理器等符号 patch 一律指向基类
@@ -525,7 +526,7 @@ def test_check_status_network_glitch_keeps_polling_without_boot():
         result = driver.check_status("pid-123")
     assert result["status"] == "RUNNING"
     manager.ensure_instance_running.assert_not_called()
-    manager.query_instance_status.assert_not_called()  # 非 5xx 不查实例状态
+    manager.query_instance_status.assert_not_called()  # 首轮网络抖动不查实例状态
     manager.release_instance.assert_not_called()
 
 
@@ -663,6 +664,89 @@ def test_check_status_queue_probe_failure_keeps_polling():
     manager.release_instance.assert_not_called()
 
 
+# ==================== 关机/404 判死（2026-12-01：AutoDL 关机返回 404 而非 5xx） ====================
+
+def test_check_status_404_running_instance_two_rounds_marks_comfyui_dead():
+    """HTTP 404 = 后端无监听：实例 running 时 = ComfyUI 进程死（活着的 ComfyUI 不会 404）。"""
+    driver = make_driver()
+    manager = make_manager_mock(instance_status="running")
+    with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
+         patch(f"{MODULE}.requests.get") as mock_get, \
+         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MODULE}._send_alert") as mock_alert:
+        mock_get.side_effect = _gateway_error(404)
+        assert driver.check_status("pid-123")["status"] == "RUNNING"
+        result = driver.check_status("pid-123")
+    assert result["status"] == "FAILED"
+    assert "已中断" in result["error"]
+    assert mock_alert.call_args.args[0] == "XIANGONGYUN_COMFYUI_DEAD"
+    manager.release_instance.assert_called_once_with("pid-123", INSTANCE_UUID)
+
+
+def test_check_status_404_stopped_instance_marks_failed_as_shutdown():
+    """HTTP 404 + 实例 shutdown（AutoDL 关机实测）：第二轮即判「实例已关机」，不再空转。"""
+    driver = make_driver()
+    manager = make_manager_mock(instance_status="shutdown")
+    with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
+         patch(f"{MODULE}.requests.get") as mock_get, \
+         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MODULE}._send_alert") as mock_alert:
+        mock_get.side_effect = _gateway_error(404)
+        assert driver.check_status("pid-123")["status"] == "RUNNING"
+        result = driver.check_status("pid-123")
+    assert result["status"] == "FAILED"
+    assert "已关机" in result["error"]
+    assert mock_alert.call_args.args[0] == "XIANGONGYUN_INSTANCE_STOPPED"
+
+
+def test_check_status_network_two_rounds_probes_instance_and_fails_when_stopped():
+    """超时/断连连续两轮：补一次平台状态探测，实例已关机 → 判 FAILED（不再等到 30 轮）。"""
+    driver = make_driver()
+    manager = make_manager_mock(instance_status="shutdown")
+    with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
+         patch(f"{MODULE}.requests.get") as mock_get, \
+         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MODULE}._send_alert") as mock_alert:
+        mock_get.side_effect = requests.ConnectionError("connection refused")
+        assert driver.check_status("pid-123")["status"] == "RUNNING"
+        result = driver.check_status("pid-123")
+    assert result["status"] == "FAILED"
+    assert "已关机" in result["error"]
+    assert mock_alert.call_args.args[0] == "XIANGONGYUN_INSTANCE_STOPPED"
+    manager.release_instance.assert_called_once_with("pid-123", INSTANCE_UUID)
+
+
+def test_check_status_network_two_rounds_running_instance_keeps_polling():
+    """实例 running 时连续超时只当作网络抖动，不误判 ComfyUI 死亡。"""
+    driver = make_driver()
+    manager = make_manager_mock(instance_status="running")
+    with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
+         patch(f"{MODULE}.requests.get") as mock_get, \
+         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MODULE}._send_alert"):
+        mock_get.side_effect = requests.Timeout("connect timeout")
+        for _ in range(3):
+            assert driver.check_status("pid-123")["status"] == "RUNNING"
+    manager.release_instance.assert_not_called()
+
+
+def test_check_status_base_url_error_probes_instance_before_failing():
+    """公网地址解析失败（实例关机后域名为空）+ 实例 shutdown → 判「已关机」而非通用异常。"""
+    driver = make_driver()
+    manager = make_manager_mock(instance_status="shutdown")
+    manager.comfyui_base_url.side_effect = RuntimeError("实例未返回 6006 端口公网地址")
+    with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
+         patch(f"{MODULE}.requests.get") as mock_get, \
+         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MODULE}._send_alert") as mock_alert:
+        assert driver.check_status("pid-123")["status"] == "RUNNING"
+        result = driver.check_status("pid-123")
+    assert result["status"] == "FAILED"
+    assert "已关机" in result["error"]
+    mock_get.assert_not_called()  # 地址都拿不到，不应发请求
+    assert mock_alert.call_args.args[0] == "XIANGONGYUN_INSTANCE_STOPPED"
+
+
 def test_check_status_age_limit_marks_failed():
     """提交成功后超绝对时限仍未终态 → FAILED「生成超时」（未知失败模式的兜底）"""
     driver = make_driver()
@@ -745,3 +829,148 @@ def test_xiangongyun_registration_chain():
     )
     assert registered is not None
     assert registered.__name__ == 'MinimaxH3ReferenceXiangongyunV1Driver'
+
+
+# ==================== 素材上传重试（2026-12-01 任务 573：代理中途重置导致提交失败） ====================
+
+class _FakeUploadClient:
+    """按脚本化的结果序列模拟 httpx.AsyncClient.post"""
+
+    def __init__(self, results):
+        self.results = list(results)
+        self.calls = 0
+
+    async def post(self, url, files=None, data=None):
+        self.calls += 1
+        item = self.results.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def _upload_resp(status_code=200, payload=None, text=""):
+    return SimpleNamespace(
+        status_code=status_code,
+        text=text,
+        json=lambda: payload if payload is not None else {"name": "ok.png", "subfolder": ""},
+    )
+
+
+def test_upload_retries_after_connection_reset_then_succeeds(tmp_path, monkeypatch):
+    """连接中途重置（httpx 异常 str 为空）→ 重试一次成功（AutoDL 代理实测行为）。"""
+    monkeypatch.setattr(base_driver_module, "XGY_UPLOAD_RETRY_DELAY_SECONDS", 0)
+    src = tmp_path / "ref.png"
+    src.write_bytes(b"\x89PNG" + b"0" * 64)
+    driver = make_driver()
+    client = _FakeUploadClient([
+        httpx.RemoteProtocolError(""),  # 断连，str 为空
+        _upload_resp(200, {"name": "ref_abc.png", "subfolder": ""}),
+    ])
+    name, err, kind = asyncio.run(driver._upload_media_to_comfyui(
+        client, COMFYUI_BASE, str(src), "ref", "参考图2"))
+    assert (name, err, kind) == ("ref_abc.png", None, None)
+    assert client.calls == 2
+
+
+def test_upload_all_attempts_fail_reports_exception_class(tmp_path, monkeypatch):
+    """全部尝试失败：错误信息带异常类名（httpx 空消息时可诊断）且仍为 INSTANCE 类。"""
+    monkeypatch.setattr(base_driver_module, "XGY_UPLOAD_RETRY_DELAY_SECONDS", 0)
+    monkeypatch.setattr(base_driver_module, "XGY_UPLOAD_MAX_ATTEMPTS", 3)
+    src = tmp_path / "ref.png"
+    src.write_bytes(b"\x89PNG" + b"0" * 64)
+    driver = make_driver()
+    client = _FakeUploadClient([httpx.WriteError("") for _ in range(3)])
+    name, err, kind = asyncio.run(driver._upload_media_to_comfyui(
+        client, COMFYUI_BASE, str(src), "ref", "参考图2"))
+    assert name is None and kind == "INSTANCE"
+    assert "参考图2上传实例失败" in err
+    assert "WriteError" in err
+    assert client.calls == 3
+
+
+def test_upload_retries_gateway_5xx_but_not_4xx(tmp_path, monkeypatch):
+    """502/503 视为网关抖动重试；4xx（参数错误）不重试，避免无效等待。"""
+    monkeypatch.setattr(base_driver_module, "XGY_UPLOAD_RETRY_DELAY_SECONDS", 0)
+    src = tmp_path / "ref.png"
+    src.write_bytes(b"\x89PNG" + b"0" * 64)
+    driver = make_driver()
+
+    client = _FakeUploadClient([_upload_resp(502, text="bad gateway"), _upload_resp(200)])
+    name, err, _kind = asyncio.run(driver._upload_media_to_comfyui(
+        client, COMFYUI_BASE, str(src), "ref", "参考图1"))
+    assert err is None and name is not None and client.calls == 2
+
+    # 404（AutoDL 代理「后端没挂载」）也重试
+    client = _FakeUploadClient([_upload_resp(404, text="Not Found"), _upload_resp(200)])
+    name, err, _kind = asyncio.run(driver._upload_media_to_comfyui(
+        client, COMFYUI_BASE, str(src), "ref", "参考图1"))
+    assert err is None and name is not None and client.calls == 2
+
+    client = _FakeUploadClient([_upload_resp(400, text="invalid image")])
+    name, err, kind = asyncio.run(driver._upload_media_to_comfyui(
+        client, COMFYUI_BASE, str(src), "ref", "参考图1"))
+    assert name is None and kind == "INSTANCE" and "HTTP 400" in err
+    assert client.calls == 1
+
+
+# ==================== 提交前模型预检（2026-12-01 任务 577：跨区实例空模型） ====================
+
+class _FakeGetClient:
+    def __init__(self, resp=None, exc=None):
+        self.resp, self.exc = resp, exc
+
+    async def get(self, url, **kwargs):
+        if self.exc:
+            raise self.exc
+        return self.resp
+
+
+def _object_info_resp(vae_names):
+    return SimpleNamespace(
+        status_code=200,
+        json=lambda: {"VAELoader": {"input": {"required": {"vae_name": [vae_names, {}]}}}},
+    )
+
+
+def test_preflight_models_detects_empty_instance():
+    """VAE 列表只剩内置 pixel_space = 实例上个模型都没有（任务 577 现场签名）。"""
+    driver = make_driver()
+    err = asyncio.run(driver._preflight_instance_models(
+        _FakeGetClient(_object_info_resp(["pixel_space"])), COMFYUI_BASE))
+    assert err and "pixel_space" in err and "模型" in err
+
+
+def test_preflight_models_passes_when_model_files_present():
+    driver = make_driver()
+    err = asyncio.run(driver._preflight_instance_models(
+        _FakeGetClient(_object_info_resp(
+            ["pixel_space", "minimax_h3_video_vae_fp16.safetensors"])), COMFYUI_BASE))
+    assert err is None
+
+
+def test_preflight_models_probe_failure_passes_through():
+    """探测失败不得误杀提交：网络异常/响应形态变化一律放行。"""
+    driver = make_driver()
+    assert asyncio.run(driver._preflight_instance_models(
+        _FakeGetClient(exc=httpx.ConnectError("boom")), COMFYUI_BASE)) is None
+    assert asyncio.run(driver._preflight_instance_models(
+        _FakeGetClient(SimpleNamespace(status_code=500, json=lambda: {})), COMFYUI_BASE)) is None
+    assert asyncio.run(driver._preflight_instance_models(
+        _FakeGetClient(_object_info_resp("not-a-list")), COMFYUI_BASE)) is None
+
+
+def test_submit_short_circuits_when_instance_models_missing():
+    """预检失败直接返回 INSTANCE 故障（可换机），不上传素材、不提交 /prompt。"""
+    driver = make_driver()
+    driver._preflight_instance_models = AsyncMock(
+        return_value="实例 VAE 模型列表为空（仅 pixel_space），ComfyUI 未挂载任何模型文件")
+    driver._upload_media_to_comfyui = AsyncMock()
+    with patch(f"{MODULE}._send_alert") as mock_alert:
+        result = asyncio.run(driver._submit_to_single_instance(
+            SimpleNamespace(id=1), COMFYUI_BASE, {"task_id": 1}))
+    assert result["success"] is False
+    assert result["_instance_fault"] is True
+    assert "缺少模型" in result["error"]
+    assert "autodl_fill_models.sh" in result["error_detail"]
+    driver._upload_media_to_comfyui.assert_not_called()
+    assert mock_alert.call_args.args[0].endswith("_INSTANCE_MODELS_MISSING")

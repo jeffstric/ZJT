@@ -64,8 +64,31 @@ python main.py --enable-cors-header --listen 0.0.0.0 --port 6006 \
 
 - **`--cache-none` 是 62G 内存档跑 i2v 的生存开关**（见 5.3 实测）；代价 = 每单冷读模型 +1~3 分钟
 - **不锁配置**：≥96G 内存档（48G 显存 4090-48G 等）可去掉 `--cache-none`，模型驻留缓存、多单连跑最快，720P×10s 无压力（ref2v 主机内存峰值估算 35~45G）
-- 空闲自杀守护 `/root/autodl_idle_shutdown.py`（15 分钟空闲 → 关机；**AutoDL 欠费不停机，必须内置**）。⚠️ 平台坑：`/usr/bin/shutdown` 是**缺 shebang 的文本脚本**，须 `bash /usr/bin/shutdown` 调起，直接 execve 报 Exec format error
+- 空闲自杀守护 `/root/autodl_idle_shutdown.py`：**2026-12-01 起停用**（镜像不再自动关机）。
+  旧行为是 15 分钟空闲 → `bash /usr/bin/shutdown`（`/usr/bin/shutdown` 缺 shebang，须 bash 调起）。
+  停用原因：与智剧通看门狗（10 分钟）双重关机语义、实例自行关机后平台侧/管理页无法解释。
+  现在文件里是**停用存根**（启动打印一行即退出），自动关机只由智剧通
+  `autodl_pro.idle_shutdown_minutes` 看门狗负责；代价是智剧通服务死亡时实例不自停。
 - 开机自启两层：Pro API `power_on` 的 `start_command` 参数（`bash /root/autodl_start.sh`）+ 幂等入口兜底（管理器 SSH 反复调用安全：守护活着 `GUARD_ALIVE` 秒回）
+- **create 也必须带 `start_command`**（2026-12-01 起 `temp/autodl_build_image.py` 已加）：
+  `start_command` 只在 create/power_on 时进平台，控制台手动开机走的是创建时持久化的命令。
+  漏传的后果：平台状态 running 但实例内 ComfyUI 不启动（`/root/autodl_start.sh` 没被执行），
+  智剧通侧会表现为任务反复「实例启动失败/就绪超时」而实例 GPU 利用率 0% 空烧。
+- ⚠️ 填充脚本已知缺陷（**存镜像前先修**）：`autodl_fill_models.sh` 的 stage2 非 pruned DiT
+  先下到 `/root/ms_np/MiniMax-H3-Ref2VA-int8_convrot.safetensors` 再 `mv` 改名成
+  `models/diffusion_models/minimax_h3_ref2va_int8_convrot.safetensors`，而 `dl()` 只检查
+  中转名——只要 `stage2_done` 标记不在（换台新实例/标记被清），就会**重下 34G，且落在
+  30G 系统盘上**（2026-12-01 实测下载到 20G 即会写满盘）。修法：`dl()` 之前先判最终目标
+  `$M/diffusion_models/minimax_h3_ref2va_int8_convrot.safetensors` 存在则 SKIP。
+  把 `stage1_done`/`stage2_done` 标记烙进镜像可绕过该路径，但标记是「文件已就绪」的
+  断言——**只对同区、且 autodl-fs 已有模型的实例成立**，换区实例会因模型缺失而失败。
+  ⚠️ 2026-12-01 实测踩坑（任务 577）：从西北B区实例存出的镜像含两个完成标记，在**北京B区**
+  新实例上被沿用 → 启动脚本跳过填充、ComfyUI 空模型起来 → `/prompt` 400
+  `vae_name ... not in ['pixel_space']`，任务终态失败。
+  **存镜像前删掉 `/root/autodl_fill_stage*_done`**（填充脚本按文件存在性跳过，同区开机补跑
+  约 1 分钟），或在新区实例先手工跑 `/root/autodl_fill_models.sh` 完成填充。
+  驱动侧已加提交前模型预检（`/object_info/VAELoader` 只剩 `pixel_space` 即拒绝提交并换机），
+  详见 `docs/drivers/xiangongyun_comfyui_api_config.md`「提交前模型预检」。
 
 ## 四、平台坑实录（构建过程实测）
 

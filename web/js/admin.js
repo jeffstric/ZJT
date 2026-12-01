@@ -984,14 +984,19 @@ const AdminApp = {
                 loading: false,
                 saving: false,
                 strategy: 'least_busy',
+                // 空闲自动关机设置（后端 snapshot 下发；关闭后实例不会自动关机、持续计费）
+                idleShutdownEnabled: true,
+                idleShutdownMinutes: 10,
                 apiKeyConfigured: false,
                 poolMax: 8,
                 capabilities: {},
+                activeTasksTotal: 0,
                 editModal: {
                     show: false,
                     slot: null,
                     instanceId: '',
                     note: '',
+                    disabled: false,
                     loading: false
                 },
                 destroyConfirm: {
@@ -4327,7 +4332,10 @@ const AdminApp = {
         },
 
         async switchSelfHostedPool(provider) {
-            if (this.selfHostedPools.currentProvider === provider) return;
+            // ⚠️ v-model 的 change 监听早于模板 @change 触发，调用方传入的已是新值；
+            // 因此这里不能拿 currentProvider 做"没变化就跳过"的判断，否则表格不刷新
+            // 且会与当前平台错配。统一按传入值加载。
+            if (!provider) return;
             this.selfHostedPools.currentProvider = provider;
             await this.loadSelfHostedPool();
         },
@@ -4336,6 +4344,7 @@ const AdminApp = {
             const state = this.selfHostedPools;
             if (!state.currentProvider) {
                 state.list = [];
+                state.activeTasksTotal = 0;
                 return;
             }
             state.loading = true;
@@ -4349,9 +4358,13 @@ const AdminApp = {
                 state.label = data.label || state.currentProvider;
                 state.list = data.members || [];
                 state.strategy = data.strategy || 'least_busy';
+                state.idleShutdownEnabled = data.idle_shutdown_enabled !== false;
+                const minutes = Number(data.idle_shutdown_minutes);
+                state.idleShutdownMinutes = Number.isFinite(minutes) && minutes >= 1 ? minutes : 10;
                 state.apiKeyConfigured = !!data.api_key_configured;
                 state.poolMax = data.pool_max || 8;
                 state.capabilities = data.capabilities || {};
+                state.activeTasksTotal = data.active_tasks_total || 0;
             } catch (error) {
                 this.showToast(error?.response?.data?.detail || this.t('operation_failed'), 'error');
             } finally {
@@ -4366,7 +4379,8 @@ const AdminApp = {
                 busy: this.t('shp_state_busy'),
                 circuit_open: this.t('shp_state_circuit_open'),
                 half_open: this.t('shp_state_half_open'),
-                removing: this.t('shp_state_removing')
+                removing: this.t('shp_state_removing'),
+                dead: this.t('shp_state_dead')
             };
             return map[state] || state || '-';
         },
@@ -4377,7 +4391,8 @@ const AdminApp = {
                 busy: 'pending',
                 circuit_open: 'inactive',
                 half_open: 'pending',
-                removing: 'inactive'
+                removing: 'inactive',
+                dead: 'inactive'
             };
             return map[state] || '';
         },
@@ -4394,6 +4409,7 @@ const AdminApp = {
                 slot: item.slot,
                 instanceId: item.instance_id || '',
                 note: item.note || '',
+                disabled: !!item.disabled,
                 isNew: !item.configured,
                 provider: state.currentProvider,
                 loading: false
@@ -4421,7 +4437,15 @@ const AdminApp = {
             this.openSelfHostedPoolEditModal(item);
         },
 
-        async submitSelfHostedPoolEdit() {
+        // 409（实例仍有活跃任务）二次确认：管理员确认后带 force 重试。
+        // 语义：只解除任务与该实例的绑定，任务本身继续重试（可改派到池内其他实例）。
+        confirmSelfHostedPoolForce(detail, force) {
+            if (force) return true;
+            const message = detail || this.t('shp_force_confirm');
+            return confirm(this.t('shp_force_confirm_with_detail', { detail: message }));
+        },
+
+        async submitSelfHostedPoolEdit(force = false) {
             const state = this.selfHostedPools;
             const modal = state.editModal;
             const instanceId = (modal.instanceId || '').trim();
@@ -4433,7 +4457,12 @@ const AdminApp = {
             try {
                 const response = await axios.put(
                     `/api/admin/comfyui-instance-pools/${encodeURIComponent(state.currentProvider)}/members/${modal.slot}`,
-                    { instance_id: instanceId, note: (modal.note || '').trim() },
+                    {
+                        instance_id: instanceId,
+                        note: (modal.note || '').trim(),
+                        disabled: !!modal.disabled,
+                        force: !!force
+                    },
                     { headers: { 'Authorization': `Bearer ${this.authToken}` } }
                 );
                 if (response.data.code === 0) {
@@ -4442,23 +4471,90 @@ const AdminApp = {
                     await this.loadSelfHostedPoolProviders();
                 }
             } catch (error) {
-                this.showToast(error?.response?.data?.detail || this.t('operation_failed'), 'error');
+                const status = error?.response?.status;
+                const detail = error?.response?.data?.detail;
+                if (status === 409 && !force) {
+                    if (this.confirmSelfHostedPoolForce(detail, force)) {
+                        modal.loading = false;
+                        await this.submitSelfHostedPoolEdit(true);
+                    }
+                    return;
+                }
+                this.showToast(detail || this.t('operation_failed'), 'error');
             } finally {
                 modal.loading = false;
             }
         },
 
-        async removeSelfHostedPoolMember(item) {
+        async removeSelfHostedPoolMember(item, force = false) {
             if (!item.configured && !item.note) return;
-            if (!confirm(this.t('shp_remove_confirm'))) return;
+            if (!force && !confirm(this.t('shp_remove_confirm'))) return;
             const state = this.selfHostedPools;
+            const config = { headers: { 'Authorization': `Bearer ${this.authToken}` } };
+            if (force) config.params = { force: true };
             try {
                 const response = await axios.delete(
                     `/api/admin/comfyui-instance-pools/${encodeURIComponent(state.currentProvider)}/members/${item.slot}`,
+                    config
+                );
+                if (response.data.code === 0) {
+                    this.showToast(response.data.message || this.t('operation_success'), 'success');
+                    await this.loadSelfHostedPoolProviders();
+                }
+            } catch (error) {
+                const status = error?.response?.status;
+                const detail = error?.response?.data?.detail;
+                if (status === 409 && !force) {
+                    if (this.confirmSelfHostedPoolForce(detail, force)) {
+                        await this.removeSelfHostedPoolMember(item, true);
+                    }
+                    return;
+                }
+                this.showToast(detail || this.t('operation_failed'), 'error');
+            }
+        },
+
+        async shutdownSelfHostedPoolMember(item) {
+            const state = this.selfHostedPools;
+            if (!item.configured) return;
+            if ((item.active_tasks_db || 0) > 0) {
+                this.showToast(this.t('shp_shutdown_busy', { count: item.active_tasks_db }), 'error');
+                return;
+            }
+            if (!confirm(this.t('shp_shutdown_confirm', { instance_id: item.instance_id }))) return;
+            try {
+                const response = await axios.post(
+                    `/api/admin/comfyui-instance-pools/${encodeURIComponent(state.currentProvider)}/members/${item.slot}/shutdown`,
+                    {},
                     { headers: { 'Authorization': `Bearer ${this.authToken}` } }
                 );
                 if (response.data.code === 0) {
                     this.showToast(response.data.message || this.t('operation_success'), 'success');
+                    await this.loadSelfHostedPoolProviders();
+                }
+            } catch (error) {
+                this.showToast(error?.response?.data?.detail || this.t('operation_failed'), 'error');
+            }
+        },
+
+        async toggleSelfHostedPoolMemberDisabled(item) {
+            const state = this.selfHostedPools;
+            const nextDisabled = !item.disabled;
+            try {
+                const response = await axios.put(
+                    `/api/admin/comfyui-instance-pools/${encodeURIComponent(state.currentProvider)}/members/${item.slot}`,
+                    {
+                        instance_id: item.instance_id,
+                        note: item.note || '',
+                        disabled: nextDisabled
+                    },
+                    { headers: { 'Authorization': `Bearer ${this.authToken}` } }
+                );
+                if (response.data.code === 0) {
+                    this.showToast(
+                        nextDisabled ? this.t('shp_disabled_on') : this.t('shp_disabled_off'),
+                        'success'
+                    );
                     await this.loadSelfHostedPoolProviders();
                 }
             } catch (error) {
@@ -4530,7 +4626,11 @@ const AdminApp = {
             try {
                 const response = await axios.put(
                     `/api/admin/comfyui-instance-pools/${encodeURIComponent(state.currentProvider)}/settings`,
-                    { strategy: state.strategy },
+                    {
+                        strategy: state.strategy,
+                        idle_shutdown_enabled: !!state.idleShutdownEnabled,
+                        idle_shutdown_minutes: Number(state.idleShutdownMinutes) || 10,
+                    },
                     { headers: { 'Authorization': `Bearer ${this.authToken}` } }
                 );
                 if (response.data.code === 0) {

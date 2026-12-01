@@ -14,10 +14,15 @@ from task.visual_drivers.comfyui_instance_pool import (
     BaseComfyUIInstanceManager,
     InstanceMember,
     InstancePoolBusyError,
+    InstancePoolDeadError,
     InstancePoolUnavailableError,
 )
 
 MODULE = "task.visual_drivers.comfyui_instance_pool"
+
+
+class InstanceGoneError(RuntimeError):
+    """模拟平台侧"实例已不存在"的业务错误。"""
 
 
 class FakeInstanceManager(BaseComfyUIInstanceManager):
@@ -28,11 +33,13 @@ class FakeInstanceManager(BaseComfyUIInstanceManager):
     boot_timeout_seconds = 1
     comfyui_ready_timeout_seconds = 1
 
-    def __init__(self, instance_ids=("a", "b"), strategy="least_busy"):
+    def __init__(self, instance_ids=("a", "b"), strategy="least_busy", disabled_ids=()):
         super().__init__()
         self.statuses = {instance_id: "running" for instance_id in instance_ids}
         self.queue_depths = {instance_id: 0 for instance_id in instance_ids}
         self.fail_boot = set()
+        # 模拟"平台侧实例已不存在"：查询状态时抛 InstanceGoneError。
+        self.gone = set()
         self.boot_calls = []
         self.shutdown_calls = []
         self._cfg = {
@@ -40,7 +47,10 @@ class FakeInstanceManager(BaseComfyUIInstanceManager):
             "base_url": self.api_base_default,
             "instance_uuid": instance_ids[0] if instance_ids else "",
             "instances": [
-                InstanceMember(self.provider_name, instance_id, slot)
+                InstanceMember(
+                    self.provider_name, instance_id, slot, "",
+                    instance_id in set(disabled_ids),
+                )
                 for slot, instance_id in enumerate(instance_ids)
             ],
             "pool_strategy": strategy,
@@ -55,7 +65,12 @@ class FakeInstanceManager(BaseComfyUIInstanceManager):
         self._watchdog_started = True
 
     def _query_instance_status(self, member, cfg):
+        if member.instance_id in self.gone:
+            raise InstanceGoneError(f"未查询到相关实例: {member.instance_id}")
         return self.statuses.get(member.instance_id)
+
+    def _is_permanent_failure(self, exc):
+        return isinstance(exc, InstanceGoneError)
 
     def _request_boot(self, member, cfg):
         self.boot_calls.append(member.instance_id)
@@ -272,3 +287,252 @@ def test_restored_terminal_task_cannot_decrement_new_tasks_reservation():
     assert manager.instance_active_tasks("a") == 1
     manager.release_instance("new-task", "a")
     assert manager.instance_active_tasks("a") == 0
+
+
+# ==================== 永久失效实例（平台侧已不存在） ====================
+
+
+def test_permanent_failure_marks_dead_and_raises_dead_error():
+    manager = FakeInstanceManager(("a",))
+    manager.gone.add("a")
+    with pytest.raises(InstancePoolDeadError):
+        manager.query_instance_status("a")
+    assert manager._states["a"].permanently_dead is True
+    assert manager._states["a"].dead_reason
+
+
+def test_dead_instance_is_skipped_and_live_instance_takes_over():
+    manager = FakeInstanceManager(("a", "b"))
+    manager.gone.add("a")
+    # 探测 a 时被标记为永久失效，随后分配应直接落到 b。
+    with pytest.raises(InstancePoolDeadError):
+        manager.query_instance_status("a")
+    assert manager.acquire_instance("task-1")[0] == "b"
+
+
+def test_all_dead_instances_raise_dead_error_not_busy_error():
+    manager = FakeInstanceManager(("a",))
+    manager.gone.add("a")
+    with pytest.raises(InstancePoolDeadError):
+        manager.acquire_instance("task-1")
+    # 不可重试语义：不是 BusyError（BusyError 会走拥堵回队、不消耗 try_count）。
+    assert not isinstance(InstancePoolDeadError("x"), InstancePoolBusyError)
+
+
+def test_dead_instance_does_not_reopen_circuit_on_repeated_failures():
+    manager = FakeInstanceManager(("a",))
+    manager.gone.add("a")
+    with pytest.raises(InstancePoolDeadError):
+        manager.query_instance_status("a")
+    for _ in range(5):
+        manager.report_instance_failure("a", "gone")
+    assert manager._states["a"].fail_count == 0
+    assert manager._states["a"].circuit_open_until == 0
+
+
+def test_watchdog_skips_dead_instance_without_querying_platform():
+    manager = FakeInstanceManager(("a",))
+    manager.gone.add("a")
+    with manager._lock:
+        manager._state("a")
+    manager._states["a"].last_activity = 0
+    manager._watchdog_tick()
+    assert manager.shutdown_calls == []
+
+
+def test_register_provisioned_instance_clears_dead_marker():
+    manager = FakeInstanceManager(("a",))
+    manager.gone.add("a")
+    with pytest.raises(InstancePoolDeadError):
+        manager.query_instance_status("a")
+    assert manager._states["a"].permanently_dead is True
+    # 管理员重新保存槽位 = 显式表达"继续用这台"，允许重新探测平台侧状态。
+    manager.register_provisioned_instance("a")
+    assert manager._states["a"].permanently_dead is False
+
+
+# ==================== 禁用实例 ====================
+
+
+def test_disabled_instance_is_not_assigned():
+    manager = FakeInstanceManager(("a", "b"), disabled_ids=("a",))
+    assert manager.acquire_instance("task-1")[0] == "b"
+
+
+def test_all_disabled_instances_raise_unavailable_error():
+    manager = FakeInstanceManager(("a",), disabled_ids=("a",))
+    with pytest.raises(InstancePoolUnavailableError) as excinfo:
+        manager.acquire_instance("task-1")
+    # 全部禁用属"等管理员恢复"，不能是 DeadError（那会立刻判死退款）。
+    assert not isinstance(excinfo.value, InstancePoolDeadError)
+    assert not isinstance(excinfo.value, InstancePoolBusyError)
+
+
+# ==================== 看门狗：探不通 ≠ 繁忙 ====================
+
+
+def test_watchdog_shuts_down_after_consecutive_unreachable_checks():
+    """ComfyUI 探不通时不能刷新 last_activity（否则永不关机、实例空烧）。"""
+    from config.constant import COMFYUI_INSTANCE_UNREACHABLE_SHUTDOWN_TICKS
+
+    manager = FakeInstanceManager(("a",))
+    with manager._lock:
+        manager._state("a")
+    manager.queue_depths["a"] = None  # /queue 不可达 = 服务已死
+    manager._states["a"].last_activity = 0
+
+    for _ in range(COMFYUI_INSTANCE_UNREACHABLE_SHUTDOWN_TICKS - 1):
+        manager._watchdog_tick()
+        assert manager.shutdown_calls == []
+        assert manager._states["a"].last_activity == 0  # 探不通不得续命
+    assert manager._states["a"].queue_unreachable_checks == (
+        COMFYUI_INSTANCE_UNREACHABLE_SHUTDOWN_TICKS - 1
+    )
+
+    manager._watchdog_tick()
+    assert manager.shutdown_calls == ["a"]
+    assert manager.statuses["a"] == "shutdown"
+    assert manager._states["a"].queue_unreachable_checks == 0
+    # 关机后地址失效：就绪标记必须清空，否则管理页会显示「已关机但 ComfyUI 就绪」
+    assert manager._states["a"].comfyui_base is None
+    assert manager.get_instance_runtime("a")["comfyui_ready"] is False
+
+
+def test_watchdog_unreachable_counter_resets_when_queue_reachable_again():
+    manager = FakeInstanceManager(("a",))
+    with manager._lock:
+        manager._state("a")
+    manager._states["a"].last_activity = 0
+    manager.queue_depths["a"] = None
+    manager._watchdog_tick()
+    assert manager._states["a"].queue_unreachable_checks == 1
+
+    # 服务恢复且队列有任务 → 计数清零、last_activity 续命、不关机
+    manager.queue_depths["a"] = 2
+    manager._watchdog_tick()
+    assert manager._states["a"].queue_unreachable_checks == 0
+    assert manager._states["a"].last_activity > 0
+    assert manager.shutdown_calls == []
+
+
+def test_watchdog_busy_queue_refreshes_activity_not_shutdown():
+    manager = FakeInstanceManager(("a",))
+    with manager._lock:
+        manager._state("a")
+    manager._states["a"].last_activity = 0
+    manager.queue_depths["a"] = 2
+    manager._watchdog_tick()
+    assert manager.shutdown_calls == []
+    assert manager._states["a"].last_activity > 0
+    # 探活成功要缓存地址：管理页「ComfyUI 服务」列 = comfyui_ready（bool(comfyui_base)）
+    assert manager._states["a"].comfyui_base == "https://a.comfyui.example"
+    assert manager.get_instance_runtime("a")["comfyui_ready"] is True
+
+
+# ==================== 自动关机总开关（idle_shutdown_enabled） ====================
+
+
+def test_watchdog_skips_shutdown_when_idle_shutdown_disabled():
+    """关闭自动关机后：即使空闲 + 队列空/探不通，也不关机、不探队列。"""
+    manager = FakeInstanceManager(("a",))
+    manager._cfg["idle_shutdown_enabled"] = False
+    with manager._lock:
+        manager._state("a")
+    manager._states["a"].last_activity = 0
+
+    # 队列空（正常关机条件）不关
+    manager.queue_depths["a"] = 0
+    manager._watchdog_tick()
+    assert manager.shutdown_calls == []
+
+    # 队列探不通（服务死亡路径）也不关
+    manager.queue_depths["a"] = None
+    for _ in range(5):
+        manager._watchdog_tick()
+    assert manager.shutdown_calls == []
+    assert manager._states["a"].queue_unreachable_checks == 0  # 压根没探队列
+
+
+def test_read_idle_shutdown_enabled_parses_switch(monkeypatch):
+    manager = FakeInstanceManager(("a",))
+    values = {"raw": True}
+
+    def fake_dynamic(prefix, *keys, default=None):
+        return values["raw"]
+
+    monkeypatch.setattr(
+        "task.visual_drivers.comfyui_instance_pool.get_dynamic_config_value", fake_dynamic,
+    )
+    assert manager._read_idle_shutdown_enabled() is True  # 未配置/布尔 True
+    values["raw"] = "1"
+    assert manager._read_idle_shutdown_enabled() is True
+    for raw in ("0", "false", "OFF", "no"):
+        values["raw"] = raw
+        assert manager._read_idle_shutdown_enabled() is False
+
+
+# ==================== 平台 running 但服务未起：兜底拉起 hook ====================
+
+
+def test_ensure_running_invokes_service_start_hook_when_platform_already_running():
+    """平台说 running（缓存过期）→ 通用层不再开机，但必须给平台一次兜底拉起机会。"""
+    calls = []
+
+    class HookManager(FakeInstanceManager):
+        def _ensure_service_started(self, member, cfg, comfyui_base):
+            calls.append((member.instance_id, comfyui_base))
+            return True
+
+    manager = HookManager(("a",))
+    # 状态缓存过期，迫使走平台查询（返回 running）
+    manager._states = {}
+    manager.acquire_instance("task-1")
+    manager.release_instance("task-1", "a")
+    assert calls == [("a", "https://a.comfyui.example")]
+    assert manager.boot_calls == []  # 已是 running，不重复开机
+
+
+def test_ensure_running_does_not_call_service_start_hook_after_boot():
+    """平台原本关机 → 本次开机已下发 start_command，不再走 SSH 兜底。"""
+    calls = []
+
+    class HookManager(FakeInstanceManager):
+        def _ensure_service_started(self, member, cfg, comfyui_base):
+            calls.append(member.instance_id)
+            return True
+
+    manager = HookManager(("a",))
+    manager.statuses["a"] = "shutdown"
+    manager.acquire_instance("task-1")
+    assert manager.boot_calls == ["a"]
+    assert calls == []
+
+
+
+# ==================== 管理端手动关机 ====================
+
+
+def test_shutdown_instance_stops_instance_and_keeps_it_in_pool():
+    manager = FakeInstanceManager(("a",))
+    result = manager.shutdown_instance("a")
+    assert result["shutdown"] is True
+    assert manager.shutdown_calls == ["a"]
+    assert manager.statuses["a"] == "shutdown"
+    # 实例仍在池里（没有被摘掉）。
+    assert manager.configured_instance_count() == 1
+
+
+def test_shutdown_instance_rejects_when_active_tasks_exist():
+    manager = FakeInstanceManager(("a",))
+    manager.acquire_instance("task-1")
+    with pytest.raises(RuntimeError, match="活跃任务"):
+        manager.shutdown_instance("a")
+    assert manager.shutdown_calls == []
+
+
+def test_shutdown_instance_is_noop_when_already_stopped():
+    manager = FakeInstanceManager(("a",))
+    manager.statuses["a"] = "shutdown"
+    result = manager.shutdown_instance("a")
+    assert result["shutdown"] is False
+    assert manager.shutdown_calls == []

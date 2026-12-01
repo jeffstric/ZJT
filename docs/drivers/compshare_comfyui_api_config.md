@@ -188,6 +188,12 @@ destroy → suspend + 活跃检查 → terminate → 清槽位配置 → 摘池
    resize 受 CPU:内存比例白名单限制（`8333: cpu memory ratio not in 2:1 - 1:12`），
    4090_48G ↔ 4090 24G 无法在线互换；账号仅开通 cn-wlcb-01（其他区 230）。
    详见 docs/video/compshare_h3_deployment.md 第八/九节。
+9. **实例不存在 = 永久失效**（2026-12-01 随通用池固化）：
+   `describe_comp_share_instance` 查不到实例（已销毁，或不属于当前 AccessKey 账号/
+   项目）时抛的 `CompshareApiError` 由 `_is_permanent_failure` 判为永久失效
+   （`permanently_dead`），后续分配/看门狗跳过、驱动返回 `retry=False` 使任务立即
+   FAILED + 退款。**「不属于当前 AccessKey」也会命中**——换账号后旧实例 ID 会立即
+   被判死，这是期望行为（该实例对本系统确实不可用）。
 
 ## 后续待办
 

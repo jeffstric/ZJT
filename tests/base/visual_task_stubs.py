@@ -73,7 +73,12 @@ def visual_task_stub_table() -> dict:
             VIDEO_TASK_RETRY_DELAY_MAX_SECONDS=96,
             # XGY 双队列分流（visual_task 顶层引用）：本表消费者不涉队列分流
             XIANGONGYUN_IMPLEMENTATION_IDS=frozenset({112, 113, 114, 115}),
-            SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS=frozenset({112, 113, 114, 115}),
+            # 自托管实现方全集 = 仙宫云 112-115 ∪ 优云智算 116-119 ∪ AutoDL Pro 120-121。
+            # ⚠️ 必须与 config/constant.py 的 SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS
+            #    保持同步：本 stub 值会覆盖重建后的 visual_task 模块属性，若只写仙宫云段，
+            #    后续用例断言「优云智算/AutoDL Pro 实现方属于自托管集合」会失败
+            #    （tests/task/test_visual_task_xgy_routing.py:30）。
+            SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS=frozenset(range(112, 122)),
             # XGY 实例池拥堵回队延迟
             COMFYUI_INSTANCE_BUSY_COOLDOWN_SECONDS=30,
             # AIGC 烧录超时（visual_task 顶层引用，本表消费者不涉烧录流程）

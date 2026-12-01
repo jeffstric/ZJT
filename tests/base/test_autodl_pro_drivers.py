@@ -344,6 +344,19 @@ def test_submit_pool_busy_returns_congestion():
     assert "AutoDL Pro" in result["error"]
 
 
+def test_submit_dead_instance_is_not_retryable():
+    """实例在平台侧已不存在：必须 retry=False，让调度器落终态失败并退款，
+    而不是按瞬时抖动无限退避重试（2026-12-01 事故：任务卡 17 小时）。"""
+    from task.visual_drivers.comfyui_instance_pool import InstancePoolDeadError
+    driver = make_driver()
+    manager = make_manager_mock()
+    manager.acquire_instance.side_effect = InstancePoolDeadError("实例在平台侧已不存在")
+    result, _ = run_submit(driver, make_ai_tool(), manager)
+    assert result["success"] is False
+    assert result["retry"] is False
+    assert "retry_reason" not in result
+
+
 # ==================== 注册链路 ====================
 
 def test_autodl_pro_registration_chain():

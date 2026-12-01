@@ -650,6 +650,47 @@ class AIToolsModel:
             raise
 
     @staticmethod
+    def list_active_comfyui_instance_tasks(
+        provider: str,
+        instance_id: str,
+        legacy_implementation_id: Optional[int] = None,
+    ) -> list:
+        """列出绑定到某实例的活跃任务（管理端展示阻塞任务号 / 强制解绑用）。
+
+        与 :meth:`count_active_comfyui_instance_tasks` 共用同一套 WHERE 口径，
+        保证"页面显示的活跃任务数"与"409 拦截判定"永远是同一个数字。
+        """
+        placeholders = ",".join(["%s"] * len(AI_TOOL_ACTIVE_STATUSES))
+        json_config = "IF(JSON_VALID(extra_config), extra_config, NULL)"
+        binding_clause = f"""
+            (COALESCE(JSON_UNQUOTE(JSON_EXTRACT({json_config}, '$.comfyui_instance.provider')), '') = %s
+             AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT({json_config}, '$.comfyui_instance.instance_id')), '') = %s)
+        """
+        params = list(AI_TOOL_ACTIVE_STATUSES) + [provider, instance_id]
+        if legacy_implementation_id is not None:
+            binding_clause = f"""(
+                {binding_clause}
+                OR (implementation = %s
+                    AND JSON_EXTRACT({json_config}, '$.comfyui_instance') IS NULL)
+            )"""
+            params.append(legacy_implementation_id)
+        sql = f"""
+            SELECT id, implementation, status, message, user_id, create_time, update_time
+            FROM ai_tools
+            WHERE status IN ({placeholders})
+            AND {binding_clause}
+            ORDER BY id ASC
+        """
+        try:
+            return execute_query(sql, tuple(params), fetch_all=True) or []
+        except Exception as e:
+            logger.error(
+                "Failed to list active ComfyUI tasks for provider=%s instance=%s: %s",
+                provider, instance_id, e,
+            )
+            raise
+
+    @staticmethod
     def list_by_user(
         user_id: int,
         page: int = 1,
