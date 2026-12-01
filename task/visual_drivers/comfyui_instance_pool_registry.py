@@ -65,7 +65,9 @@ register_pool_provider(PoolProviderSpec(
     label="仙宫云",
     manager=xiangongyun_instance_manager,
     config_prefix="xiangongyun",
-    legacy_implementation_id=112,
+    # 池化前的旧任务以 implementation=112 落库（2026-12-01 已随自托管 ID 顺延迁移到
+    # 128，此处必须保持一致，否则旧任务会被漏统计进「活跃任务数」）
+    legacy_implementation_id=128,
     capabilities=PoolProviderCapabilities(
         provision=True,
         destroy=True,

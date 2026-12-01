@@ -24,7 +24,7 @@ def test_transition_status_persists_project_and_extra_config_in_one_update(execu
 @patch("model.ai_tools.execute_query", return_value={"total": 2})
 def test_active_instance_count_uses_persistent_binding_and_legacy_implementation(execute):
     count = AIToolsModel.count_active_comfyui_instance_tasks(
-        "xiangongyun", "instance-a", legacy_implementation_id=112,
+        "xiangongyun", "instance-a", legacy_implementation_id=128,
     )
     assert count == 2
     sql = execute.call_args.args[0]
@@ -32,4 +32,4 @@ def test_active_instance_count_uses_persistent_binding_and_legacy_implementation
     assert "$.comfyui_instance.provider" in sql
     assert "$.comfyui_instance.instance_id" in sql
     assert "implementation = %s" in sql
-    assert params[-3:] == ("xiangongyun", "instance-a", 112)
+    assert params[-3:] == ("xiangongyun", "instance-a", 128)
