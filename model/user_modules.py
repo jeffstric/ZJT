@@ -458,6 +458,21 @@ class UserModulesModel:
                 raise ValueError("模块不存在")
 
     @staticmethod
+    def revive_deleted(module_id: str) -> int:
+        """导入复用场景：把软删除模块恢复为 disabled，重新出现在列表中。
+
+        不影响 enabled（恢复后仍为 0，是否启用由管理员决定）；非 deleted 状态不改动。
+        """
+        return execute_update(
+            """
+            UPDATE user_module
+            SET status = %s, update_at = NOW()
+            WHERE module_id = %s AND status = %s
+            """,
+            (UserModuleStatus.DISABLED, module_id, UserModuleStatus.DELETED),
+        )
+
+    @staticmethod
     def disable(module_id: str) -> int:
         return execute_update(
             """

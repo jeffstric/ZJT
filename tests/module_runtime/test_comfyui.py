@@ -153,3 +153,51 @@ async def _run_transport_scenario():
 
 def test_client_prompt_history_via_transport():
     asyncio.run(_run_transport_scenario())
+
+
+def test_submit_prompt_surfaces_400_node_errors():
+    """ComfyUI 400 响应体中的 error/node_errors 必须带进 ComfyUIError。"""
+
+    async def scenario():
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                400,
+                json={
+                    "error": {"type": "prompt_outputs_failed_validation", "message": "Prompt outputs failed validation"},
+                    "node_errors": {
+                        "136": {
+                            "errors": [
+                                {
+                                    "type": "value_not_in_list",
+                                    "message": "Value not in list",
+                                    "details": "width: 481 not in [...]",
+                                }
+                            ],
+                            "class_type": "MiniMaxH3ImageToVideo",
+                        }
+                    },
+                },
+            )
+
+        transport = httpx.MockTransport(handler)
+
+        class TransportClient(httpx.AsyncClient):
+            def __init__(self, **kwargs):
+                kwargs["transport"] = transport
+                super().__init__(**kwargs)
+
+        original = httpx.AsyncClient
+        httpx.AsyncClient = TransportClient  # type: ignore
+        try:
+            api = LocalComfyUIClient("http://192.168.10.187:8188", allowed_input_urls=[])
+            with pytest.raises(ComfyUIError) as exc_info:
+                await api.submit_prompt({"1": {"class_type": "X", "inputs": {}}})
+            err = exc_info.value
+            assert "HTTP 400" in str(err)
+            assert "Prompt outputs failed validation" in str(err)
+            assert "136" in str(err)
+            assert err.details.get("node_errors", {}).get("136")
+        finally:
+            httpx.AsyncClient = original
+
+    asyncio.run(scenario())

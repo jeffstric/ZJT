@@ -1118,12 +1118,22 @@
                         </div>
                         <div class="form-group">
                             <label>{{ t('asset_lib_total_quota') }}</label>
-                            <input type="number" v-model.number="assetLib.totalQuotaGB" min="0" step="1" style="width: 220px;">
+                            <div style="display: flex; align-items: center; gap: 10px;">
+                                <input type="range" v-model.number="assetLib.totalQuotaMB" min="10" max="1024" step="1"
+                                       :disabled="assetLib.quotaUnlimited" style="flex: 1;">
+                                <input type="number" v-model.number="assetLib.totalQuotaMB" min="10" max="1024" step="1"
+                                       :disabled="assetLib.quotaUnlimited" style="width: 90px;">
+                                <span style="white-space: nowrap;">MB</span>
+                            </div>
+                            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-top: 8px;">
+                                <input type="checkbox" v-model="assetLib.quotaUnlimited" style="width: auto;">
+                                <span>{{ t('asset_lib_quota_unlimited') }}</span>
+                            </label>
                             <p class="form-hint">{{ t('asset_lib_total_quota_hint') }}</p>
                         </div>
                         <div class="form-group">
                             <label>{{ t('asset_lib_used') }}</label>
-                            <input type="text" :value="assetLib.usedText + (assetLib.totalQuotaGB > 0 ? ' / ' + assetLib.totalQuotaGB + ' GB' : '')" disabled style="width: 220px;">
+                            <input type="text" :value="assetLib.usedText + (assetLib.quotaUnlimited ? '' : ' / ' + assetLib.totalQuotaMB + ' MB')" disabled style="width: 220px;">
                         </div>
                         <div class="form-group">
                             <p class="form-hint">{{ t('asset_lib_user_perm_hint') }}</p>
@@ -1587,6 +1597,9 @@
                         <div class="um-hero-actions">
                             <button class="action-btn" @click="loadUserModules" :disabled="userModules.loading">
                                 {{ userModules.loading ? t('um_refreshing') : t('btn_refresh') }}
+                            <button class="action-btn" @click="openUserModuleImportModal" :disabled="userModules.loading">
+                                {{ t('um_import') }}
+                            </button>
                             </button>
                             <button class="action-btn primary" @click="openUserModuleCreateModal">
                                 {{ t('um_create') }}
@@ -4147,6 +4160,57 @@
                 </div>
             </div>
         </div>
+        <!-- 上传导入 Release：选择 zip → 服务端校验并登记。 -->
+        <div class="modal-overlay" v-if="userModuleImportModal.show" @click.self="closeUserModuleImportModal">
+            <div class="modal modal-wide um-release-modal">
+                <div class="modal-header"><div><h3>{{ t('um_import_title') }}</h3><p class="um-modal-subtitle">{{ t('um_import_desc') }}</p></div><button class="modal-close" @click="closeUserModuleImportModal" :disabled="userModuleImportModal.importing">&times;</button></div>
+                <div class="modal-body">
+                    <div class="um-import-file-row">
+                        <label class="action-btn um-import-file-btn" :class="{ primary: !userModuleImportModal.file }">
+                            {{ userModuleImportModal.file ? userModuleImportModal.file.name : t('um_import_select_file') }}
+                            <input type="file" accept=".zip,.7z,.rar,application/zip,application/x-7z-compressed,application/vnd.rar,application/x-rar-compressed" class="um-import-file-input" @change="onUserModuleImportFileChange">
+                        </label>
+                        <small v-if="userModuleImportModal.file">{{ formatUserModuleBytes(userModuleImportModal.file.size) }}</small>
+                    </div>
+                    <p class="um-import-hint">{{ t('um_import_file_hint') }}</p>
+                    <div v-if="userModuleImportModal.importing" class="um-import-progress">
+                        <div class="um-import-progress-bar" :style="{ width: userModuleImportModal.progress + '%' }"></div>
+                    </div>
+                    <div v-if="userModuleImportModal.error" class="um-alert um-alert-error">{{ userModuleImportModal.error }}</div>
+                    <label class="um-import-activate">
+                        <input type="checkbox" v-model="userModuleImportModal.activateLatest" :disabled="userModuleImportModal.importing">
+                        {{ t('um_import_activate_latest') }}
+                    </label>
+                    <template v-if="userModuleImportModal.resultItems.length">
+                        <h4 class="um-section-title">{{ t('um_import_result_title') }}</h4>
+                        <div v-if="userModuleImportModal.resultError" class="um-alert um-import-result-error">{{ userModuleImportModal.resultError }}</div>
+                        <div class="um-table-scroll">
+                            <table class="admin-table um-table">
+                                <thead><tr>
+                                    <th>{{ t('um_import_col_module') }}</th><th>{{ t('um_import_col_version') }}</th>
+                                    <th>{{ t('um_import_col_status') }}</th><th>{{ t('um_import_col_reason') }}</th>
+                                </tr></thead>
+                                <tbody>
+                                    <tr v-for="(item, index) in userModuleImportModal.resultItems" :key="index">
+                                        <td><strong>{{ item.module_id || '-' }}</strong></td>
+                                        <td>{{ item.version || '-' }}</td>
+                                        <td><span class="um-status" :class="userModuleImportStatusClass(item.status)">{{ userModuleImportStatusText(item.status) }}</span></td>
+                                        <td><small class="um-import-reason">{{ item.error || item.release_path }}</small></td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </template>
+                </div>
+                <div class="modal-footer">
+                    <button class="action-btn" @click="closeUserModuleImportModal" :disabled="userModuleImportModal.importing">{{ t('close_btn') }}</button>
+                    <button class="action-btn primary" @click="runUserModuleImport" :disabled="userModuleImportModal.importing || !userModuleImportModal.file">
+                        {{ userModuleImportModal.importing ? t('um_import_importing') : t('um_import_confirm') }}
+                    </button>
+                </div>
+            </div>
+        </div>
+
 
         <!-- 模块发布历史、启用与回滚。 -->
         <div class="modal-overlay" v-if="userModuleDetailModal.show" @click.self="closeUserModuleDetailModal">

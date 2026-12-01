@@ -57,3 +57,14 @@ def test_generate_user_api_module_documents_platform_parameter_keys():
     assert "前缀 + 大小写不敏感匹配" in contract
     assert "禁止静默回落默认值" in contract
     assert "先读平台标准键" in skill
+
+
+def test_generate_user_api_module_documents_resolution_integer_tiers():
+    """Skill 与合同必须约束分辨率档位为整型写法，禁止百万像素与小数。"""
+    skill = SKILL.read_text(encoding="utf-8")
+    contract = CONTRACT.read_text(encoding="utf-8")
+    for text in (skill, contract):
+        assert "整型" in text
+        assert "百万像素" in text
+        assert "480p" in text
+        assert "2K" in text

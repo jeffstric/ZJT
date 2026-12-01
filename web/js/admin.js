@@ -768,12 +768,16 @@ const AdminApp = {
             },
 
             // 资产管理页（功能开关/全员权限/总磁盘上限，system_config 热生效）
+            // 总磁盘上限管理界面以 MB 为单位滑块调节（10MB~1GB）；后端接口/存储
+            // 口径仍为 total_quota_gb（GB float），读入 ×1024、保存 ÷1024 换算。
+            // 「不限制」勾选对应存量 0=不限语义（滑块无法表达 0）。
             assetLib: {
                 loading: false,
                 saving: false,
                 enabled: false,
                 allowAllUsers: false,
-                totalQuotaGB: 0,
+                totalQuotaMB: 10,
+                quotaUnlimited: false,
                 usedText: ''
             },
 
@@ -3140,7 +3144,10 @@ const AdminApp = {
                     const d = response.data.data;
                     this.assetLib.enabled = !!d.enabled;
                     this.assetLib.allowAllUsers = !!d.allow_all_users;
-                    this.assetLib.totalQuotaGB = Number(d.total_quota_gb) || 0;
+                    // GB → MB：0（或缺失）=不限制；正值换算为整数 MB 展示
+                    const gb = Number(d.total_quota_gb) || 0;
+                    this.assetLib.quotaUnlimited = gb <= 0;
+                    this.assetLib.totalQuotaMB = Math.round(gb * 1024) || 10;
                     this.assetLib.usedText = this.formatBytes(d.used_bytes);
                 }
             } catch (error) {
@@ -3153,8 +3160,9 @@ const AdminApp = {
         },
 
         async saveAssetLibConfig() {
-            if (this.assetLib.totalQuotaGB === null || this.assetLib.totalQuotaGB === undefined
-                || this.assetLib.totalQuotaGB < 0) {
+            if (!this.assetLib.quotaUnlimited
+                && (this.assetLib.totalQuotaMB === null || this.assetLib.totalQuotaMB === undefined
+                    || Number(this.assetLib.totalQuotaMB) < 0)) {
                 this.showToast(this.t('asset_lib_total_quota_hint'), 'error');
                 return;
             }
@@ -3165,7 +3173,10 @@ const AdminApp = {
                     {
                         enabled: !!this.assetLib.enabled,
                         allow_all_users: !!this.assetLib.allowAllUsers,
-                        total_quota_gb: parseFloat(this.assetLib.totalQuotaGB) || 0
+                        // MB → GB（后端/存储口径不变）；不限制勾选 = 0
+                        total_quota_gb: this.assetLib.quotaUnlimited
+                            ? 0
+                            : (Number(this.assetLib.totalQuotaMB) || 0) / 1024
                     },
                     { headers: { 'Authorization': `Bearer ${this.authToken}` } }
                 );

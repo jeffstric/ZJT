@@ -168,6 +168,104 @@ describe('secureSanitize 入库按钮存活（历史消息回放）', () => {
   });
 });
 
+describe('加入资产库按钮置灰（资产库未开启标识为待恢复）', () => {
+  function mockStatus(enabled, allowed) {
+    return mockFetch((url) => {
+      if (String(url).includes('/status')) {
+        return jsonResponse({ code: 0, data: { enabled, allowed } });
+      }
+      return jsonResponse({ code: 0, data: {} });
+    });
+  }
+
+  // 模拟各页渲染点输出的按钮：data-al-add-btn + data-al-add-title（原 title 备份）
+  function buildAddBtn() {
+    const btn = document.createElement('button');
+    btn.className = 'preview-tool-btn';
+    btn.setAttribute('data-al-add-btn', '');
+    btn.setAttribute('data-al-add-title', '加入资产库');
+    btn.setAttribute('title', '加入资产库');
+    document.body.appendChild(btn);
+    return btn;
+  }
+
+  afterEach(() => {
+    document.querySelectorAll('[data-al-add-btn], #preview-add-asset-library-btn').forEach(el => el.remove());
+  });
+
+  test('未开启：探测后按钮置灰 + aria-disabled + title 换为「开启后恢复使用」', async () => {
+    mockStatus(false, false);
+    const btn = buildAddBtn();
+    const status = await window.AssetLibrary.getStatus(true); // force 绕过 TTL 缓存
+    expect(status.allowed).toBe(false);
+    expect(window.AssetLibrary.isAddDisabled()).toBe(true);
+    expect(btn.className).toContain('al-add-disabled');
+    expect(btn.getAttribute('aria-disabled')).toBe('true');
+    expect(btn.getAttribute('title')).toBe(window.AssetLibrary.ADD_DISABLED_TITLE);
+    expect(btn.getAttribute('title')).toContain('开启后恢复使用');
+    expect(btn.getAttribute('data-al-add-title')).toBe('加入资产库'); // 原 title 备份仍在
+  });
+
+  test('开启后：按钮自动恢复原 title 且不置灰', async () => {
+    mockStatus(false, false);
+    const btn = buildAddBtn();
+    btn.removeAttribute('data-al-add-btn');
+    btn.removeAttribute('data-al-add-title');
+    btn.id = 'preview-add-asset-library-btn';
+    await window.AssetLibrary.getStatus(true);
+    expect(btn.classList.contains('al-add-disabled')).toBe(true);
+    expect(document.body.classList.contains('al-feature-disabled')).toBe(true);
+    mockStatus(true, true);
+    const status = await window.AssetLibrary.getStatus(true);
+    expect(status.allowed).toBe(true);
+    expect(window.AssetLibrary.isAddDisabled()).toBe(false);
+    expect(btn.className).not.toContain('al-add-disabled');
+    expect(btn.getAttribute('title')).toBe('加入资产库');
+    expect(btn.hasAttribute('aria-disabled')).toBe(false);
+    expect(document.body.classList.contains('al-feature-disabled')).toBe(false);
+  });
+
+  test('状态探测完成后广播 al-status-change（Vue 响应式状态同步用）', async () => {
+    mockStatus(false, false);
+    const events = [];
+    const handler = (e) => events.push(e.detail);
+    document.addEventListener('al-status-change', handler);
+    try {
+      await window.AssetLibrary.getStatus(true);
+    } finally {
+      document.removeEventListener('al-status-change', handler);
+    }
+    expect(events.length).toBe(1);
+    expect(events[0].allowed).toBe(false);
+    expect(typeof events[0].enabled).toBe('boolean');
+  });
+
+  test('渲染点同步查询 isAddDisabled：开启时 false（按钮渲染即正常可点）', async () => {
+    mockStatus(true, true);
+    await window.AssetLibrary.getStatus(true);
+    expect(window.AssetLibrary.isAddDisabled()).toBe(false);
+  });
+
+  test('总开关开启但用户无权限（allowed=false）同样置灰', async () => {
+    mockStatus(true, false);
+    const status = await window.AssetLibrary.getStatus(true);
+    expect(status.enabled).toBe(true);
+    expect(status.allowed).toBe(false);
+    expect(window.AssetLibrary.isAddDisabled()).toBe(true);
+    expect(status.message).toContain('权限');
+  });
+
+  test('ensureEnabled：未开启时 toast 拦截，浏览弹窗不打开', async () => {
+    mockStatus(false, false);
+    await window.AssetLibrary.getStatus(true); // force 使缓存为「未开启」
+    window.AssetLibrary.openModal({});
+    await new Promise(r => setTimeout(r, 0));
+    await new Promise(r => setTimeout(r, 0));
+    expect(document.querySelector('.al-overlay')).toBeFalsy(); // 未开启：弹窗不打开
+    expect(document.querySelector('.al-toast')).toBeTruthy();  // 且有 toast 提示
+  });
+});
+
 describe('指定成员：完整账号精确添加', () => {
   function mockUserApi(handler) {
     return mockFetch((url) => {

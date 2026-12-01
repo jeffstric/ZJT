@@ -6,7 +6,7 @@ import asyncio
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Header, Query
+from fastapi import APIRouter, File, Form, Header, Query, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -565,6 +565,186 @@ async def get_user_module_overview(
         return _failure(exc, 503)
 
 
+class ModuleImportRequest(BaseModel):
+    """从磁盘导入 Release：跨环境复用已复制的 Release 文件夹。"""
+
+    model_config = ConfigDict(extra="forbid")
+    module_id: Optional[str] = Field(
+        default=None,
+        min_length=3,
+        max_length=128,
+        pattern=r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$",
+    )
+    # 导入后为每个模块激活最新一个可激活的 Release（与后台「激活」同一原子切换）
+    activate: bool = False
+
+
+def _import_item_payload(item) -> dict:
+    return {
+        "module_id": item.module_id,
+        "release_name": item.release_name,
+        "release_path": item.release_path,
+        "version": item.version,
+        "status": item.status,
+        "action": item.action,
+        "release_id": item.release_id,
+        "error": item.error,
+    }
+
+
+def _import_report_payload(report, activated, activation_errors) -> dict:
+    return {
+        "items": [_import_item_payload(item) for item in report.items],
+        "truncated": report.truncated,
+        "activated": activated,
+        "activation_errors": activation_errors,
+    }
+
+
+async def _activate_imported_modules(report) -> tuple[list, list, Optional[str]]:
+    """导入后为涉及的模块激活最新可激活 Release；返回 (activated, errors, reload_error)。"""
+
+    from model.user_modules import UserModulesModel
+    from services.user_module_import_service import newest_ready_release_id
+
+    activated: list = []
+    activation_errors: list = []
+    imported_module_ids = list(
+        dict.fromkeys(
+            item.module_id
+            for item in report.items
+            if item.action in {"marked_ready", "existed"}
+        )
+    )
+    for module_id in imported_module_ids:
+        try:
+            release_id = await asyncio.wait_for(
+                asyncio.to_thread(newest_ready_release_id, module_id),
+                timeout=USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
+            )
+            if not release_id:
+                activation_errors.append(
+                    {"module_id": module_id, "error": "没有可激活的 Release"}
+                )
+                continue
+            await asyncio.wait_for(
+                asyncio.to_thread(UserModulesModel.activate_release, module_id, release_id),
+                timeout=USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
+            )
+            activated.append({"module_id": module_id, "release_id": release_id})
+        except Exception as exc:
+            activation_errors.append({"module_id": module_id, "error": str(exc)})
+    if not activated:
+        return activated, activation_errors, None
+    try:
+        await SupervisorClient().reload()
+    except Exception as exc:
+        return activated, activation_errors, str(exc)
+    await _reload_binding_registrations()
+    return activated, activation_errors, None
+
+
+def _supervisor_reload_failed_response(payload: dict, exc: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={
+            "success": False,
+            "error_code": "module_imported_supervisor_reload_failed",
+            "error": (
+                "导入完成，但 Supervisor 重载失败；新模块会在 Supervisor 恢复后可用: "
+                f"{exc}"
+            ),
+            "data": payload,
+        },
+    )
+
+
+@router.post("/import")
+async def import_user_module_releases(
+    body: ModuleImportRequest,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    """把磁盘上校验通过（manifest + 摘要一致）的 Release 登记进数据库。
+
+    幂等：按 module_id+code_digest 复用已有记录。activate=true 时导入完成后
+    为每个模块激活最新一个可激活的 Release，并触发 Supervisor 重载。
+    """
+
+    _admin, error = await _require_admin_user(authorization)
+    if error:
+        return error
+    from services.user_module_import_service import import_disk_releases
+
+    try:
+        report = await asyncio.wait_for(
+            asyncio.to_thread(import_disk_releases, body.module_id),
+            timeout=USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:
+        return _failure(exc, 503)
+
+    activated: list = []
+    activation_errors: list = []
+    reload_error: Optional[str] = None
+    if body.activate:
+        activated, activation_errors, reload_error = await _activate_imported_modules(report)
+    payload = _import_report_payload(report, activated, activation_errors)
+    if reload_error:
+        return _supervisor_reload_failed_response(payload, reload_error)
+    return {"success": True, "data": payload}
+
+
+@router.post("/import/upload")
+async def import_user_module_upload(
+    activate: bool = Form(default=False),
+    file: UploadFile = File(...),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    """上传 Release 的 zip 压缩包，校验后导入并可选激活。
+
+    zip 内应是 Release 目录的内容（根级 manifest.json；也兼容把 Release 目录
+    本身作为唯一内层目录打包）。服务端做 zip 安全校验（路径穿越/软链接/
+    大小上限，常量见 config/constant.py）与发布流程同一套摘要完整性校验。
+    """
+
+    _admin, error = await _require_admin_user(authorization)
+    if error:
+        return error
+    from config.constant import USER_MODULE_IMPORT_MAX_UPLOAD_BYTES
+    from services.user_module_import_service import import_uploaded_archive
+
+    data = await file.read(USER_MODULE_IMPORT_MAX_UPLOAD_BYTES + 1)
+    if len(data) > USER_MODULE_IMPORT_MAX_UPLOAD_BYTES:
+        return JSONResponse(
+            status_code=413,
+            content={
+                "success": False,
+                "error_code": "module_import_file_too_large",
+                "error": (
+                    f"压缩包超过大小限制 "
+                    f"{USER_MODULE_IMPORT_MAX_UPLOAD_BYTES // (1024 * 1024)}MB"
+                ),
+            },
+        )
+    try:
+        report = await asyncio.wait_for(
+            asyncio.to_thread(import_uploaded_archive, data, file.filename or ""),
+            timeout=USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:
+        return _failure(exc, 503)
+
+    activated: list = []
+    activation_errors: list = []
+    reload_error: Optional[str] = None
+    if activate:
+        activated, activation_errors, reload_error = await _activate_imported_modules(report)
+    payload = _import_report_payload(report, activated, activation_errors)
+    if reload_error:
+        return _supervisor_reload_failed_response(payload, reload_error)
+    return {"success": True, "data": payload}
+
+
 @router.post("/generations")
 async def create_generation(
     body: GenerationCreateRequest,
@@ -782,8 +962,17 @@ async def delete_generation(
         return error
     try:
         await generation_service.assert_owner(generation_id, str(admin.id))
+        # 先级联停止引用该草稿的生成任务（协作式取消，任务立即脱离「生成中」），再删除 staging；
+        # 任务记录保留可回看，get_task 对缺失草稿返回 generation_deleted 标记。
+        agent_service = await asyncio.wait_for(
+            asyncio.to_thread(get_user_module_agent_service),
+            timeout=USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
+        )
+        cancelled_tasks = await agent_service.cancel_tasks_for_generation(
+            generation_id, requester_id=str(admin.id)
+        )
         result = await generation_service.delete(generation_id)
-        return {"success": True, "data": result}
+        return {"success": True, "data": {**result, "cancelled_tasks": cancelled_tasks}}
     except UserModuleReviewBusyError as exc:
         return JSONResponse(
             status_code=409,

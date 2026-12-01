@@ -943,7 +943,7 @@
                             </div>
                             <div class="asset-card-actions">
                                 <a :href="asset.result_url" target="_blank" rel="noopener">{{ $t('view_original') }}</a>
-                                <button v-if="!isAssetVideo(asset)" @click="addHistoryAssetToLibrary(asset)">{{ $t('add_to_asset_library') }}</button>
+                                <button v-if="!isAssetVideo(asset)" class="history-asset-add-btn" :class="{ 'al-add-disabled': !assetLibraryAllowed }" :aria-disabled="assetLibraryAllowed ? null : 'true'" :title="assetLibraryAllowed ? $t('add_to_asset_library') : assetLibraryDisabledTitle" data-al-add-btn :data-al-add-title="$t('add_to_asset_library')" @click="addHistoryAssetToLibrary(asset)">{{ $t('add_to_asset_library') }}</button>
                                 <button v-if="!isAssetVideo(asset)" @click="useAssetForVideo(asset)">{{ $t('generate_video') }}</button>
                                 <button class="publish-asset-btn" @click="publishAsset(asset)" :disabled="asset.published">{{ asset.published ? '已发布' : '发布' }}</button>
                             </div>

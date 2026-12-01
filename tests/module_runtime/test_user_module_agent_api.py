@@ -760,8 +760,20 @@ def test_delete_generation_removes_draft(monkeypatch):
                 self.deleted.append(generation_id)
                 return {"generation_id": generation_id, "deleted": True}
 
+        class FakeAgentService:
+            def __init__(self):
+                self.cancelled = []
+
+            async def cancel_tasks_for_generation(self, generation_id, *, requester_id):
+                self.cancelled.append((generation_id, requester_id))
+                return 2
+
         service = FakeService()
+        agent_service = FakeAgentService()
         monkeypatch.setattr(module_admin_api, "generation_service", service)
+        monkeypatch.setattr(
+            module_admin_api, "get_user_module_agent_service", lambda: agent_service
+        )
         transport = httpx.ASGITransport(app=_app())
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.delete(
@@ -769,9 +781,15 @@ def test_delete_generation_removes_draft(monkeypatch):
                 headers={"Authorization": "Bearer test"},
             )
         assert response.status_code == 200
-        assert response.json()["data"] == {"generation_id": "g-1", "deleted": True}
+        assert response.json()["data"] == {
+            "generation_id": "g-1",
+            "deleted": True,
+            "cancelled_tasks": 2,
+        }
         assert service.owner_checks == [("g-1", "7")]
         assert service.deleted == ["g-1"]
+        # 删除草稿前级联停止引用它的生成任务
+        assert agent_service.cancelled == [("g-1", "7")]
 
     asyncio.run(scenario())
 
@@ -787,7 +805,14 @@ def test_delete_generation_maps_review_busy_to_conflict(monkeypatch):
             async def delete(self, generation_id):
                 raise UserModuleReviewBusyError("该草稿的 AI 安全审核正在进行，请稍后刷新")
 
+        class FakeAgentService:
+            async def cancel_tasks_for_generation(self, generation_id, *, requester_id):
+                return 0
+
         monkeypatch.setattr(module_admin_api, "generation_service", BusyService())
+        monkeypatch.setattr(
+            module_admin_api, "get_user_module_agent_service", lambda: FakeAgentService()
+        )
         transport = httpx.ASGITransport(app=_app())
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.delete(

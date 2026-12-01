@@ -112,6 +112,13 @@ class UserModuleRuntimeConfig:
     # 接口模块生成弹窗默认推荐的 LLM（vendor 名为 deepseek）。
     generation_preferred_model: str = "deepseek-v4-flash"
     generation_preferred_vendor: str = "deepseek"
+    # 接口模块上传导入的病毒扫描（ClamAV clamd INSTREAM 协议）。
+    # 开启后扫描服务不可用时导入失败（fail-closed）；关闭则跳过扫描。
+    # 可用环境变量覆盖：ZJT_USER_MODULE_IMPORT_VIRUS_SCAN / _CLAMD_HOST / _CLAMD_PORT。
+    import_virus_scan: bool = False
+    import_clamd_host: str = "127.0.0.1"
+    import_clamd_port: int = 3310
+    import_clamd_timeout_seconds: float = 30.0
 
 
 USER_MODULE_RUNTIME_CONFIG = UserModuleRuntimeConfig()
@@ -879,10 +886,20 @@ class UnifiedTaskConfig:
             multiplier = 1.0
             for modifier in effective_modifiers:
                 attr_value = context.get(modifier.attribute)
-                if attr_value and attr_value in modifier.values:
-                    multiplier *= modifier.values[attr_value]
-                else:
-                    multiplier *= modifier.default
+                matched = None
+                if attr_value:
+                    if attr_value in modifier.values:
+                        matched = modifier.values[attr_value]
+                    elif isinstance(attr_value, str):
+                        # 大小写不敏感兜底：实现方 manifest 声明的档位写法
+                        # （如 480p）与任务修饰符键（如 480P）语义相同，
+                        # 精确匹配未命中时按小写归并，避免错走 default 倍率
+                        folded = attr_value.lower()
+                        for key, value in modifier.values.items():
+                            if isinstance(key, str) and key.lower() == folded:
+                                matched = value
+                                break
+                multiplier *= matched if matched is not None else modifier.default
             base_power = math.ceil(base_power * multiplier)
 
         return int(base_power)
@@ -952,6 +969,36 @@ class UnifiedTaskConfig:
         """
         all_categories = [self.category] + self.categories
         implementations_info = self._get_implementations_info()
+        if not implementations_info and self.implementation:
+            # 运行时实现方全部被过滤（驱动未注册 / 依赖配置键缺失）时，前端拿到空
+            # 列表会导致分辨率档位等能力选项整体消失（独立图生视频页/画布节点直接
+            # 隐藏分辨率下拉）。回落到默认实现方的静态能力声明并标记
+            # runtime_unavailable——「能力展示」不随运行时可用性丢失，可用性由
+            # 驱动解析阶段（resolve_implementation_for_user）负责拦截。
+            impl_cfg = UnifiedConfigRegistry.get_implementation(self.implementation)
+            if impl_cfg is not None:
+                static_params = getattr(impl_cfg, "driver_params", None)
+                implementations_info = [{
+                    'name': self.implementation,
+                    'display_name': impl_cfg.get_display_name(),
+                    'computing_power': impl_cfg.default_computing_power,
+                    'description': impl_cfg.description,
+                    'is_default': True,
+                    'sort_order': impl_cfg.sort_order,
+                    'supported_video_resolutions': impl_cfg.supported_video_resolutions,
+                    'default_video_resolution': impl_cfg.default_video_resolution,
+                    'supported_durations': list(impl_cfg.supported_durations or self.supported_durations or []),
+                    'operation': static_params.get("operation") if isinstance(static_params, dict) else None,
+                    'power_modifiers': [
+                        {
+                            'attribute': modifier.attribute,
+                            'values': modifier.values,
+                            'default': modifier.default,
+                        }
+                        for modifier in self.effective_power_modifiers(self.implementation)
+                    ],
+                    'runtime_unavailable': True,
+                }]
         # 任务级未配置算力（0）时，回落默认实现方的算力（与 get_computing_power
         # 的实现方回退语义一致），避免前端价格展示为 0。
         # 典型场景：GPT Image 2.6 按实现方计价（多米 2 / 通用站点 7）。

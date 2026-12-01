@@ -185,6 +185,20 @@ USER_MODULE_OPERATION_MEDIA_KINDS = {
 # scheduler 周期性重载绑定注册的间隔：web 进程创建/删除绑定即时生效，
 # scheduler 等其他进程最长经过该间隔后感知。
 USER_MODULE_BINDING_RELOAD_INTERVAL_SECONDS = 60
+# 接口模块「从磁盘导入」单次扫描的 Release 目录上限（防误配/恶意目录拖垮扫描）。
+USER_MODULE_IMPORT_MAX_SCAN_ENTRIES = 500
+# 接口模块「上传导入」的 zip 安全限制（防 zip 炸弹/超大文件/路径穿越）。
+USER_MODULE_IMPORT_MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+USER_MODULE_IMPORT_MAX_TOTAL_UNCOMPRESSED_BYTES = 128 * 1024 * 1024
+USER_MODULE_IMPORT_MAX_FILES = 2000
+USER_MODULE_IMPORT_MAX_FILE_BYTES = 16 * 1024 * 1024
+# 导入 Release 的顶层内容白名单（与发布产物布局一致）；其余一律视为杂物拒绝。
+USER_MODULE_IMPORT_ALLOWED_TOP_LEVEL = frozenset({"manifest.json", "README.md", "src", "tests", "vendor"})
+# 导入拒绝的可执行/二进制后缀（防止压缩包夹带可执行杂物）。大小写不敏感。
+USER_MODULE_IMPORT_FORBIDDEN_SUFFIXES = frozenset({
+    ".exe", ".dll", ".so", ".dylib", ".bat", ".cmd", ".ps1", ".com",
+    ".msi", ".scr", ".pif", ".apk", ".deb", ".rpm", ".jar", ".war",
+})
 POWER_MODIFIER_ATTRIBUTE_RESOLUTION = "resolution"
 POWER_MODIFIER_MIN = 0.01
 POWER_MODIFIER_MAX = 100.0
@@ -3150,13 +3164,20 @@ class VideoScriptExtractConstants:
     # LLM_TIMEOUT 为保底超时（短视频/少镜头场景）；长视频分镜数多，剧本输出
     # 规模随镜头数线性增长，超时按镜头切换点数动态放宽（见
     # estimate_llm_timeout：每镜追加 LLM_TIMEOUT_PER_SCENE_SECOND 秒，
-    # 上限 LLM_TIMEOUT_MAX）。实测依据：84.2s 视频 57 镜 pro 档生成耗时
-    # 336s（含模型默认思考），固定 180s 时该场景必然超时失败。
-    LLM_TIMEOUT = 180
-    # 动态超时：每镜头切换点追加的超时秒数（57 镜实测 336s ≈ 5.9s/镜，取整留波动余量）。
-    LLM_TIMEOUT_PER_SCENE_SECOND = 6.0
-    # 动态超时上限（秒）：LLM_MAX_TOKENS=8000 在最坏生成速率（约 20 token/s）+ 思考余量。
-    LLM_TIMEOUT_MAX = 480
+    # 上限 LLM_TIMEOUT_MAX）。实测依据：
+    # - 2026-11-12：84.2s 视频 57 镜 pro 档生成耗时 336s（含模型默认思考），
+    #   固定 180s 时该场景必然超时失败；
+    # - 2026-12-01：doubao-seed-2-0-pro 已映射到 doubao-seed-2-1-pro-260915
+    #   （默认深度思考），35.2s 视频 9 个切换点按旧公式仅 234s，单次请求
+    #   234s 未返回即判失败（workflow 292 剧本提取事故）。深度思考 token
+    #   随分镜数增长，旧 180s + 6s/镜 不足以覆盖。
+    LLM_TIMEOUT = 360
+    # 动态超时：每镜头切换点追加的超时秒数。旧 57 镜实测 336s ≈ 5.9s/镜，
+    # 2.1-pro 默认思考后单镜耗时更高，取 12s/镜留足思考与输出余量。
+    LLM_TIMEOUT_PER_SCENE_SECOND = 12.0
+    # 动态超时上限（秒）：LLM_MAX_TOKENS=8000 在最坏生成速率（约 20 token/s，
+    # 即 400s）之上叠加 2.1-pro 深度思考与波动余量。
+    LLM_TIMEOUT_MAX = 960
     LLM_MAX_TOKENS = 8000
     LLM_TEMPERATURE = 0.4
     # 剧本文本长度上限（字符），超出截断，防止异常输出撑爆 workflow JSON。

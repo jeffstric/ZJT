@@ -3437,6 +3437,40 @@ async def ai_app_run_image(
         if task_config.category not in [TaskCategory.IMAGE_TO_VIDEO, TaskCategory.DIGITAL_HUMAN]:
             raise HTTPException(status_code=400, detail=f"task_id {task_id} 不是图生视频或数字人任务")
 
+        # 分辨率按任务运行时实现方的支持列表校验（并集）：参考生视频任务
+        # （如 minimax_h3_r2v）只支持 480P/720P，旧前端/旧工作流可能残留首帧模型
+        # 的高档位（如 1080P/4K）提交进来，此前驱动静默回落 720P，成片分辨率与
+        # 用户选择不一致。这里明确拒绝并提示合法档位。任务无任何实现方声明
+        # 分辨率列表（如 wan22/sora2 等老模型）时不校验，保持原行为。
+        if resolution:
+            try:
+                impls_info = task_config._get_implementations_info()
+                if not impls_info and getattr(task_config, 'implementation', None):
+                    # 与 to_frontend_dict 同口径：运行时实现方全被过滤时回落默认
+                    # 实现方的静态能力声明，分辨率档位校验不失效
+                    impl_cfg = UnifiedConfigRegistry.get_implementation(task_config.implementation)
+                    impls_info = (
+                        [{'supported_video_resolutions': impl_cfg.supported_video_resolutions}]
+                        if impl_cfg is not None else []
+                    )
+                supported_res_values = set()
+                for impl_info in impls_info:
+                    for item in impl_info.get('supported_video_resolutions') or []:
+                        v = str((item or {}).get('value') or '').strip().upper()
+                        if v:
+                            supported_res_values.add(v)
+            except Exception as e:
+                logger.warning(f"分辨率支持列表校验失败，放行不阻断: {e}")
+                supported_res_values = set()
+            if supported_res_values and str(resolution).strip().upper() not in supported_res_values:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"该模型不支持分辨率 {resolution}，仅支持："
+                        + "/".join(sorted(supported_res_values))
+                    ),
+                )
+
         image_to_video_type = task_id
 
         # 验证 image_mode 参数

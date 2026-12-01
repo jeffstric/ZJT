@@ -780,15 +780,23 @@ def sort_resolution_options(options: List[str]) -> List[str]:
 
 
 def resolution_options_for_driver_key(driver_key: str, impl_config: Any = None) -> List[str]:
-    """该 DriverKey 下可配置的分辨率档位（任务修饰符 + supported_sizes + 实现方视频档位）。"""
+    """该 DriverKey 下可配置的分辨率档位（任务修饰符 + supported_sizes + 实现方视频档位）。
+
+    档位按大小写不敏感去重：任务修饰符键（如 480P）与实现方 manifest 声明
+    （如 480p）写法不同但语义相同，保留先出现的写法，避免管理页同一档位
+    分裂成多行、倍率配置不一致。
+    """
     options: List[str] = []
     seen = set()
 
     def add(value: Any) -> None:
         text = str(value or "").strip()
-        if not text or text == "_default" or text in seen:
+        if not text or text == "_default":
             return
-        seen.add(text)
+        folded = text.lower()
+        if folded in seen:
+            return
+        seen.add(folded)
         options.append(text)
 
     if not driver_key:
@@ -853,12 +861,18 @@ def effective_resolution_multipliers(
             if key == "_default":
                 continue
             try:
-                current[str(key)] = float(value)
-                if str(key) not in options:
-                    options.append(str(key))
-                    defaults.setdefault(str(key), 1.0)
+                number = float(value)
             except (TypeError, ValueError):
                 continue
+            text = str(key)
+            # 大小写不敏感归并到已有档位（如 DB 存 480p、任务修饰符为 480P），
+            # 避免同一档位在管理页分裂成两行、倍率互相覆盖
+            target = next((o for o in options if o.lower() == text.lower()), None)
+            if target is None:
+                target = text
+                options.append(target)
+                defaults.setdefault(target, 1.0)
+            current[target] = number
     options = sort_resolution_options(options)
     return {
         "resolution_options": options,

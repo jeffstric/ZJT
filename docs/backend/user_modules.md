@@ -175,6 +175,63 @@ sequenceDiagram
 新任务；旧任务的轮询、回调和结果解析继续路由到原 Release。只要某个 Release 仍有非终态任务，
 就不能物理删除该 Release。
 
+## 导入 Release（跨环境复用）
+
+Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/`）可以打包复制到
+另一个部署，但注册信息在 MySQL（`user_module` / `user_module_release`），光有文件不会出现在
+接口模块列表。后台「接口模块」页的「导入模块」弹窗（`services/user_module_import_service.py`）
+支持上传 zip 一键复用：
+
+- 把已发布 Release 目录的内容（含 `manifest.json`）打成压缩包上传，支持
+  **zip / 7z / rar** 三种格式（按文件魔数识别，不依赖上传文件名；
+  `POST /api/admin/user-modules/import/upload`，multipart 字段 `file` + `activate`；
+  把 Release 目录本身作为唯一内层目录打包同样兼容）。7z 由纯 Python 的
+  py7zr 解压；rar 由 rarfile 解析，但实际解压需要系统在 PATH 中提供
+  unrar / 7z / bsdtar 之一（Windows 常装 7-Zip、Linux/macOS 常装 unrar），
+  未安装时返回明确错误提示改用 zip/7z。
+- 服务端解压到临时目录并做压缩包安全校验（路径穿越/软链接拒绝、条目数/单文件/总解压体积/
+  压缩包体积上限，常量 `USER_MODULE_IMPORT_MAX_*` 见 config/constant.py），随后依次执行：
+  1. **内容结构校验**（`validate_release_content`）：顶层白名单
+     `USER_MODULE_IMPORT_ALLOWED_TOP_LEVEL`（`manifest.json` 必需，`README.md` / `src` /
+     `tests` / `vendor` 可选），任何位置禁止可执行/二进制后缀
+     `USER_MODULE_IMPORT_FORBIDDEN_SUFFIXES`（.exe/.dll/.sh 等），`src/` 必须存在且
+     `manifest.entrypoint` 指向的模块文件必须存在——防止压缩包夹带与接口模块无关的
+     杂物或伪装内容；`__pycache__`/`.pyc` 噪声按摘要语义一致地跳过；
+     每条拒绝原因都指明具体文件、检测到的格式/后缀、期望内容与修正方式
+     （如"应打包 Release 目录内容""请原样重新打包"），前端在结果表中逐条展示；
+  2. **完整性校验**：`compute_release_digest` 重算摘要与 `manifest.code_digest` 比对
+     （防止复制损坏/篡改）；
+  3. **病毒扫描**（可选，见下）；
+  4. 复制到标准 Release 位置（已存在同摘要目录则复用，内容不同则报错）→
+     `register_release`（按 `module_id+code_digest` 幂等）→ 软删除模块恢复为 `disabled` →
+     ABI 兼容性校验（不兼容登记 `incompatible` 并附原因，跳过 ready）→ `mark_release_ready`。
+     病毒扫描在复制之前完成，带毒内容不会落进模块标准目录。
+- `activate=true` 时导入完成后激活该模块最新一个可激活（ready/active/draining）的
+  Release（与后台「激活」同一原子指针切换），随后触发 Supervisor 重载与绑定重载；
+  Supervisor 重载失败返回 503 但导入结果保留，服务恢复后生效。
+
+病毒扫描（`services/user_module_virus_scan.py`，ClamAV clamd INSTREAM 协议最小实现，
+无第三方依赖）：
+
+- 开关 `user_module_runtime.import_virus_scan`（unified_config，默认关闭），环境变量
+  `ZJT_USER_MODULE_IMPORT_VIRUS_SCAN` 可覆盖；`ZJT_USER_MODULE_IMPORT_CLAMD_HOST` /
+  `_PORT` 覆盖 clamd 地址（默认 127.0.0.1:3310，超时常量
+  `import_clamd_timeout_seconds`）。
+- **fail-closed**：开启后 clamd 不可达、协议错误或发现病毒，导入一律失败并给出原因；
+  不会"扫不了就当干净"放行。
+
+除上传外，`POST /api/admin/user-modules/import`（body `{module_id?, activate?}`）保留
+整目录复制场景的磁盘扫描导入，内容结构/完整性/病毒扫描与登记逻辑完全一致。
+
+已知约束：
+
+- 绑定关系（`user_module_task_binding`）不随导入创建：目标环境的任务条目 ID 与源环境
+  可能不同，导入后需在模块详情中重新绑定任务。
+- 模块声明的 `network_hosts`（如本地 ComfyUI 地址）在目标环境必须可达，否则激活后
+  Runner 健康检查会隔离模块。
+- 上传导入把管理员视为代码来源可信方（与后台审批发布同一信任级），不经过大模型审阅；
+  摘要校验保证的是文件与 manifest 自洽、未被传输过程破坏。
+
 ## 进程与 RPC
 
 `scripts/running/run_prod.py` 在数据库迁移完成后生成本次启动专用的随机令牌和本机端口，并显式
@@ -242,6 +299,10 @@ Supervisor/RPC 的可重试故障会让提交回到队列、轮询延后重试�
 
 绑定到 `computing_power=0` 的任务条目时，动态实现方默认算力为 1（`USER_MODULE_DEFAULT_COMPUTING_POWER`），避免提交时扣费接口返回「算力值必须大于 0」。管理员可在实现方管理页覆盖。
 
+实现方的**分辨率档位声明来自模块激活 Release 的 manifest**（`capabilities[].request_schema.properties.resolution.enum`，绑定注册时读取，见 `user_module_binding_service._resolution_options`）。修改模块分辨率档位（如 `vendor.test_i2v_api` 从仅 `720p` 扩到 `480p`/`720p`）需要：改 Release 目录内的 manifest + 代码 → 重算 `code_digest` → 注册新 Release 并激活 → 重启 web/scheduler 进程（或等绑定重载周期）让实现方重新注册；Runner 进程重启后按新 digest 校验加载新代码。仅改 manifest 不改代码时 digest 不变，可直接在库内更新激活 Release 的 manifest。
+
+manifest 档位写法与任务 `power_modifiers` 键大小写不同时（如 `480p` vs `480P`），平台按大小写不敏感归并：提交校验归一到 manifest 写法、计费按同档倍率匹配、实现方管理页同一档位只显示一行。口径细节见 `docs/video/video_resolution.md`「大小写口径」。
+
 绑定数据存于 `user_module_task_binding` 表（alembic 迁移 `20260820_module_binding`）。
 实现方数字 ID 从 `USER_MODULE_IMPL_ID_BASE`（9000）预留区间顺序分配且不回收，与核心
 数字 `implementation` ID 不冲突；实现方名形如 `user_module:<module_id>:<operation>`。
@@ -259,6 +320,12 @@ Supervisor/RPC 的可重试故障会让提交回到队列、轮询延后重试�
   `extra_config` 中重复携带的已知媒体 URL 按同一映射替换——历史上只回填前三类，
   `parameters.image_url` 残留局域网地址被模块透传给外部供应商，导致 RunningHub 拉图失败
   （aitool-1129 事故，见生成合同「图片输入与图床：平台默认图床优先，供应商图床仅兜底」）。
+  `ai_tools.audio_path`（参考音频/角色音色）以 `media_kind=audio` 的 `inputs` 下发，
+  并冗余 `parameters.reference_audio`；音频不并入图片 CDN 公网化（图床为图片通道，
+  本地模块可直连原始 URL）——此前桥接层整体丢弃音频，模块收不到参考音频会把
+  LoadAudio 置为 `"None"`，ComfyUI 校验 400（aitool-34/35 事故）。模块侧约定：
+  无音频/未用参考图槽位一律置空字符串（ComfyUI 0.46 把 `"None"` 当文件名拒绝，
+  空串才合法），参考图下限按能力实际定（vendor.ref2v_api 已放宽为 1 张，aitool-40 事故）。
   该公网化即模块生成智能体所称的「系统默认图床」：生成合同约定，供应商是 RunningHub
   或需求文档已详细说明其图片上传方式时继续用供应商图床；其余情况默认直接透传
   公网化后的 URL，禁止再问或自行实现供应商上传接口。
@@ -319,6 +386,10 @@ DeepSeek 官方供应商的 `deepseek-v4-flash`（`USER_MODULE_GENERATION_PREFER
 - 等待期间任务状态保持 `running`，管理页根据 pending question 显示「等待管理员回答」。
 - 提问等待会暂停墙钟预算（墙钟仍只约束 LLM 工作时间），但占用全局生成并发槽。
   关闭进度窗口后短轮询继续；出现 pending 问题时会再打开窗口。
+- 分辨率/清晰度类提问与声明只使用整型档位（`480p`/`720p`/`1080p`/`1K`/`2K`/`4K`），禁止
+  百万像素（`2MP`/`200万像素`）或小数（`1.5K`）写法；供应商以像素尺寸/百万像素标称时
+  换算为最接近的整型档位，映射写入 README，驱动内部按供应商原值传参（生成合同
+  `module-contract.md` 与任务提示词 `_resolution_tier_prompt` 双重约束）。
 
 ### 停止生成
 
@@ -424,7 +495,10 @@ SDK 又发生变化，本次校验会失败并要求重试。基线还包含实�
   恢复。仅允许删除 `draft / validation_failed / validated / runtime_validation_failed`
   状态；审批中（`runtime_validation`）或已批准（`approved`）返回 400，AI 安全审核进行中
   返回 409，非本人草稿按 404 处理。删除经 review 单航班锁 + generation 锁保护，不与写入、
-  校验或后台审核并发。
+  校验或后台审核并发。删除前先级联停止引用该草稿的未完成任务
+  （`cancel_tasks_for_generation`，协作式取消，任务立即脱离「生成中」，响应带
+  `cancelled_tasks` 计数）；任务记录保留可回看，`get_task` 对缺失草稿返回
+  `generation=null` 与 `generation_deleted=true`，不再把 FileNotFoundError 抛给管理页。
 
 AST 校验通过后必须执行 AI 安全审核。创建 generation 时会把本次生成所选的
 `model + model_id + vendor_id` 三元组保存为不含凭据的 `review_target`；若未配置独立审核模型，
