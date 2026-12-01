@@ -359,10 +359,10 @@ def test_compshare_registration_chain():
     register_all_drivers()
 
     expected_ids = {
-        'minimax_h3_reference_compshare_v1': 116,
-        'minimax_h3_i2v_compshare_v1': 117,
-        'minimax_h3_keyframe_ref_compshare_v1': 118,
-        'digital_human_minimax_h3_compshare_v1': 119,
+        'minimax_h3_reference_compshare_v1': 132,
+        'minimax_h3_i2v_compshare_v1': 133,
+        'minimax_h3_keyframe_ref_compshare_v1': 134,
+        'digital_human_minimax_h3_compshare_v1': 135,
     }
     for name, num in expected_ids.items():
         assert IMPLEMENTATION_TO_ID[name] == num

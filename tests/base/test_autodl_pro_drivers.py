@@ -362,7 +362,7 @@ def test_submit_dead_instance_is_not_retryable():
 def test_autodl_pro_registration_chain():
     register_all_drivers()
 
-    # 实现方名 ↔ ID（120，紧接优云智算段）
+    # 实现方名 ↔ ID（136，紧接优云智算段）
     assert IMPLEMENTATION_TO_ID['minimax_h3_reference_autodl_pro_v1'] == 136
     assert DriverImplementationId.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1 == 136
 
@@ -424,8 +424,8 @@ def test_autodl_pro_i2v_registration_chain():
     assert impl_cfg.power_modifiers == xiangongyun_cfg.power_modifiers
 
     assert DRIVER_IMPLEMENTATION_MAPPING[DriverKey.MINIMAX_H3_IMAGE_TO_VIDEO][-1] == name
-    assert 121 in AUTODL_PRO_IMPLEMENTATION_IDS
-    assert 121 in SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS
+    assert 137 in AUTODL_PRO_IMPLEMENTATION_IDS
+    assert 137 in SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS
 
     register_all_drivers()
     registered = VideoDriverFactory._registered_drivers[name]
