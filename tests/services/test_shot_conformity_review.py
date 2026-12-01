@@ -143,6 +143,22 @@ def test_prompt_contract_covers_floating_and_camera_offset():
         assert rule in P.SYSTEM_PROMPT
 
 
+def test_prompt_contract_cross_validated_contradiction_is_major():
+    """305室内 分镜2 误判案（2026-12-01）：文字事实与场景图相互印证、成图却直接
+    矛盾（方位颠倒/对调）属证据明确的 major，必须判 fail；缺 3D 截图不豁免。"""
+    for rule in (
+        "相互印证",               # severity 定义承认交叉印证为明确证据
+        "方位颠倒或对调",          # 规则4：颠倒/对调不是「字面差异」
+        "不属猜报",               # 三档结论：交叉印证的矛盾不属猜报
+    ):
+        assert rule in P.SYSTEM_PROMPT
+    for rule in (
+        "相互印证",               # 缺截图时交叉印证的矛盾仍可判 major
+        "不豁免",
+    ):
+        assert rule in P.NO_THREE_REF_NOTE
+
+
 @pytest.mark.parametrize("content", [
     "", None, "看不出什么", '{"verdict":"maybe"}', "[]", '{"verdict":"pass"',
 ])

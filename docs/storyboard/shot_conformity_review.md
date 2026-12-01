@@ -69,7 +69,14 @@ scene_appearance / extra_object / missing_object`，`severity` 取 `major / mino
 
 - `pass`（符合）：没有问题；
 - `flawed`（有瑕疵）：只有 `minor` 问题，或关键项证据不足、无法可靠判断；
-- `fail`（不符合）：存在有直接清晰图像证据的 `major` 问题。
+- `fail`（不符合）：存在有明确证据的 `major` 问题。
+
+`major` 的证据口径（2026-12-01 修正，305室内 分镜2 误判案）：既可以是 3D 截图/场景图
+直接显示，也可以是**文字事实与场景图相互印证、且与成图直接矛盾**（两条独立材料说
+同一关系，成图相反，即为证据明确，不属猜报）。方位颠倒或对调（左↔右、前↔后、所在
+墙面或参照物互换、人物与关键陈设的相对方位对调）不是「字面差异」，交叉印证一致时
+必须判 `major`/`fail`。缺 3D 机位截图（`NO_THREE_REF_NOTE`）只降低机位视角类判断的
+把握（confidence 不得为 high），不豁免这类交叉印证的明确矛盾。
 
 只有 `minor` 时不得给 `pass` 或 `fail`；看不清、无法判断不得标 `major`。同镜若另有
 证据明确的 `major`，总体仍为 `fail`。verdict 由模型给出，代码侧 `parse_review` 只
