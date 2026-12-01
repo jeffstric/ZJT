@@ -31,8 +31,9 @@
  * three.min.js（r128 UMD）懒加载；弹窗 DOM 自管理，关闭时完整 dispose。
  */
 import state, { resolveSelectedLlmModel } from './state.js';
-import { getSpatialPreviews, updateScenePrompt, cameraChat } from './api.js';
+import { getSpatialPreviews, regenerateThreeScene, threeSceneChat, updateScenePrompt } from './api.js';
 import { showToast } from './utils.js';
+import { applyEntityMovesToCode } from './three_scene_code_edit.js';
 import {
     CAMERA_LIMITS,
     CAMERA_PRESETS,
@@ -1556,6 +1557,7 @@ function previewShellHtml() {
                         <span class="spatial3d-nav-pos" data-spatial3d-pos></span>
                         <button type="button" class="btn-ghost" data-spatial3d-next>下一镜 ›</button>
                         <button type="button" class="btn-ghost spatial3d-initial-btn" data-spatial3d-initial hidden title="恢复到本镜最初保存的 3D 布局">返回初始</button>
+                        <button type="button" class="btn-ghost spatial3d-regen-btn" data-spatial3d-regen hidden title="按本镜画面与场景世界重新生成 3D 空间代码（覆盖现有站位/机位）">重新生成3D场景</button>
                         <button type="button" class="btn-ghost spatial3d-snapshot-btn" data-spatial3d-snapshot hidden>生成参考图</button>
                         <button type="button" class="btn-ghost spatial3d-conformity-btn" data-spatial3d-conformity-review hidden>审查成图</button>
                     </div>
@@ -1572,7 +1574,7 @@ function previewShellHtml() {
                     <div class="spatial3d-chat-note" data-spatial3d-chat-note hidden></div>
                     <div class="spatial3d-chatbar" data-spatial3d-chat hidden>
                         <input type="text" data-spatial3d-chat-input
-                            placeholder="对话调整机位，如：把机位移到角色正面稍高处"
+                            placeholder="对话调整机位/站位，如：把机位移到角色正面、让张三站到李四左边"
                             maxlength="300">
                         <button type="button" class="spatial3d-chat-send" data-spatial3d-chat-send>发送</button>
                     </div>
@@ -1763,6 +1765,7 @@ class Spatial3dSession {
             prev: this.overlay.querySelector('[data-spatial3d-prev]'),
             next: this.overlay.querySelector('[data-spatial3d-next]'),
             snapshotBtn: this.overlay.querySelector('[data-spatial3d-snapshot]'),
+            regenBtn: this.overlay.querySelector('[data-spatial3d-regen]'),
             initialBtn: this.overlay.querySelector('[data-spatial3d-initial]'),
             conformityBtn: this.overlay.querySelector('[data-spatial3d-conformity-review]'),
             conformityPanel: this.overlay.querySelector('[data-spatial3d-conformity]'),
@@ -1814,6 +1817,7 @@ class Spatial3dSession {
         this.el.prev.addEventListener('click', () => this.show(this.index - 1));
         this.el.next.addEventListener('click', () => this.show(this.index + 1));
         this.el.snapshotBtn.addEventListener('click', () => this._generateSnapshot());
+        this.el.regenBtn.addEventListener('click', () => this._regenerateThreeScene());
         this.el.initialBtn.addEventListener('click', () => this._restoreInitialCode());
         this.el.conformityBtn.addEventListener('click', () => this._reviewShotConformity());
 
@@ -1959,19 +1963,22 @@ class Spatial3dSession {
         const llm = resolveSelectedLlmModel();
         const model = typeof llm === 'string' ? llm : ((llm && (llm.model || llm.name)) || '');
         const modelId = typeof llm === 'object' ? (llm && (llm.model_id || llm.id)) : null;
-        const vendorId = typeof llm === 'object' ? (llm && llm.vendor_id) : null;
+        const vendorId = typeof llm === 'object' ? (llm && (llm.vendor_id)) : null;
         if (!model || modelId == null) {
             showToast('请先在故事板顶部选择对话模型', 'error');
             return;
         }
         const preview = this.previews[this.index];
+        if (!preview || !isCodePreview(preview)) return;
         this.camBusy = true;
         this.el.chatSend.disabled = true;
         this.el.chatInput.disabled = true;
         this.el.chatSend.textContent = '思考中…';
-        this._showChatNote('正在根据指令计算新机位…', 'info');
+        this._showChatNote('正在根据指令计算站位/机位调整…', 'info');
         try {
-            const result = await cameraChat(preview.scene_id, {
+            // 对话调整站位/机位：服务端单轮 LLM 提取实体移动补丁 + 可选新机位
+            //（three-scene-chat 是 camera-chat 的扩展版，机位口径一致）。
+            const result = await threeSceneChat(preview.scene_id, {
                 message,
                 current_camera: this.shotCameraInfo,
                 entities: this._collectEntities(),
@@ -1979,22 +1986,123 @@ class Spatial3dSession {
                 model_id: modelId,
                 vendor_id: vendorId,
             });
-            // 服务端返回扁平结构 {success, eye, target, fov, reason}；兼容嵌套 camera:{} 形态
-            const cam = result && (result.camera || result);
-            if (result && result.success && cam && cam.eye && cam.target) {
-                this._applyShotCamera({ eye: cam.eye, target: cam.target, fov: cam.fov }, { commit: true });
-                this._showChatNote(result.reason ? `✓ ${result.reason}` : '✓ 机位已更新', 'ok');
+            if (!result || !result.success) {
+                this._showChatNote((result && result.error) || '调整失败，请重试', 'error');
+                return;
+            }
+            const moves = Array.isArray(result.moves) ? result.moves : [];
+            const cam = result.camera || null;
+            if (!moves.length && !cam) {
+                this._showChatNote(result.reason ? `未能调整：${result.reason}` : '指令未产生空间改动', 'error');
+                return;
+            }
+            // 1) 应用实体移动到代码（本镜有调用就改写，链上实体插增量 moveActor/moveProp）
+            let newCode = preview.three_scene.code || '';
+            let applied = 0;
+            if (moves.length) {
+                const appliedResult = applyEntityMovesToCode(newCode, moves);
+                newCode = appliedResult.code;
+                applied = appliedResult.applied;
+            }
+            // 2) 新机位先应用到预览状态（shotCameraInfo），保存时统一 rewrite setCamera
+            if (cam && cam.eye && cam.target) {
+                this._applyShotCamera({ eye: cam.eye, target: cam.target, fov: cam.fov }, { commit: false });
+            }
+            // 3) 一次落盘：移动后的代码 + 当前（可能已更新）机位
+            newCode = rewriteSetCamera(newCode, this.shotCameraInfo);
+            if (newCode === (preview.three_scene.code || '') && !cam) {
+                this._showChatNote('指令未产生空间改动', 'error');
+                return;
+            }
+            const sceneId = preview.scene_id;
+            const oldCode = preview.three_scene.code || '';
+            const scene = this._sceneForPreview(preview);
+            if (!scene || !scene._fullPrompt) {
+                showToast('调整保存失败：分镜数据缺失', 'error');
+                return;
+            }
+            preview.three_scene.code = newCode;
+            try {
+                await this._enqueuePromptSave(sceneId, (payload) => {
+                    payload.three_scene_code = newCode;
+                    return payload;
+                });
+                this.show(this.index);
+                syncShotConformity(sceneId);
+                const parts = [];
+                if (applied) parts.push(`已移动 ${applied} 个对象`);
+                if (cam) parts.push('机位已更新');
+                this._showChatNote(`✓ ${parts.join('，')}${result.reason ? `（${result.reason}）` : ''}`, 'ok');
                 this.el.chatInput.value = '';
-            } else {
-                this._showChatNote((result && result.error) || '机位调整失败，请重试', 'error');
+            } catch (error) {
+                preview.three_scene.code = oldCode;
+                this.show(this.index);
+                showToast(error.message || '调整保存失败', 'error');
             }
         } catch (error) {
-            this._showChatNote(error.message || '机位调整失败，请重试', 'error');
+            this._showChatNote(error.message || '调整失败，请重试', 'error');
         } finally {
             this.camBusy = false;
             this.el.chatSend.disabled = false;
             this.el.chatInput.disabled = false;
             this.el.chatSend.textContent = '发送';
+        }
+    }
+
+    /** 弹窗「重新生成 3D 场景」：按本镜画面/世界/链式上下文重跑生成 + 守卫链。 */
+    async _regenerateThreeScene() {
+        const preview = this.previews[this.index];
+        if (this._regenBusy || !preview || !isCodePreview(preview)) return;
+        const confirmed = window.confirm(
+            '将按本镜画面描述与场景世界重新生成 3D 空间代码，'
+            + '现有站位/机位会被覆盖（不影响其他分镜），且「返回初始」基准会重置为新代码。确定重新生成吗？'
+        );
+        if (!confirmed) return;
+        // 挂起的机位保存必须清掉：旧代码 + 旧机位不能在新代码落库后再写回去
+        clearTimeout(this._saveTimer);
+        this._saveTimer = 0;
+        const sceneId = preview.scene_id;
+        const scene = this._sceneForPreview(preview);
+        if (!scene) {
+            showToast('重新生成失败：分镜数据缺失', 'error');
+            return;
+        }
+        this._regenBusy = true;
+        const btn = this.el.regenBtn;
+        btn.disabled = true;
+        const originalText = btn.textContent;
+        btn.textContent = '生成中…';
+        this._showChatNote('正在重新生成本镜 3D 场景…', 'info');
+        try {
+            const llm = resolveSelectedLlmModel();
+            const model = typeof llm === 'string' ? llm : ((llm && (llm.model || llm.name)) || '');
+            const modelId = typeof llm === 'object' ? (llm && (llm.model_id || llm.id)) : null;
+            const vendorId = typeof llm === 'object' ? (llm && llm.vendor_id) : null;
+            // 未选对话模型时传空：服务端按故事板 selectedScriptSplitLlmModel 解析
+            const result = await regenerateThreeScene(sceneId, model && modelId != null
+                ? { model, model_id: modelId, vendor_id: vendorId }
+                : {});
+            const newCode = result && result.three_scene_code;
+            if (!result || !result.success || !String(newCode || '').trim()) {
+                showToast((result && result.error) || '重新生成失败，请重试', 'error');
+                return;
+            }
+            // 服务端已落库（与补建同路径），前端只同步本地状态，不重复写库
+            const promptJson = (result.prompt_json && typeof result.prompt_json === 'object')
+                ? result.prompt_json
+                : { ...scene._fullPrompt, three_scene_code: newCode, three_scene_code_initial: newCode };
+            preview.three_scene.code = newCode;
+            scene._fullPrompt = { ...scene._fullPrompt, ...promptJson };
+            invalidateSpatialPreviewCache();
+            this.show(this.index);
+            syncShotConformity(sceneId);
+            this._showChatNote('✓ 本镜 3D 场景已重新生成', 'ok');
+        } catch (error) {
+            showToast(error.message || '重新生成失败，请重试', 'error');
+        } finally {
+            this._regenBusy = false;
+            btn.disabled = false;
+            btn.textContent = originalText;
         }
     }
 
@@ -2010,7 +2118,11 @@ class Spatial3dSession {
             const label = (group.userData && group.userData.propName) || key;
             const id = (group.userData && group.userData.propId) || '';
             const name = id && id !== label ? `${label} (${id})` : label;
-            entities.push({ name, kind: 'prop', x: group.position.x, z: group.position.z });
+            entities.push({
+                name, kind: 'prop',
+                x: group.position.x, z: group.position.z,
+                y: Math.round(group.position.y * 100) / 100,
+            });
         }
         for (const [name, mesh] of Object.entries(ctx.stage || {})) {
             entities.push({ name, kind: 'stage', x: mesh.position.x, z: mesh.position.z });
@@ -2543,6 +2655,8 @@ class Spatial3dSession {
         this.el.chat.hidden = !editable;
         // 空间参考图生成仅代码方案分镜可用（快照渲染依赖机位重放）
         this.el.snapshotBtn.hidden = !isCodePreview(preview);
+        // 重新生成 3D 场景同样仅代码方案分镜可用（无代码分镜走补建链路）
+        this.el.regenBtn.hidden = !isCodePreview(preview);
         if (editable) {
             this.el.camctl.innerHTML = camControlHtml(this.shotCameraInfo);
             this._syncCamSliders();

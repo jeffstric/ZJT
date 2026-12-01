@@ -181,3 +181,39 @@ class ShotThreeSceneGenerateConstants:
     DESC_MAX_CHARS = 800
     # 对白注入条数上限：只取前 N 条帮助理解站位，避免长对白撑爆提示词。
     DIALOGUE_MAX_LINES = 6
+
+
+class ThreeSlotAnchorConstants:
+    """站位-槽位锚定守卫（three_slot_anchor）参数。
+
+    背景：拆分 LLM 直出 three_scene_code 的站位坐标无确定性锚点，模型常把
+    角色写到离其 spatial_layout 指派槽位（如「309门体表面/猫眼外侧」）一米
+    开外（真机 2026-12-01 故事板8 分镜15/16：程婉指派贴猫眼，代码写在
+    (1.42, 1.02) 墙边；同板分镜18 同槽位 (0.18, 0.92) 正确——同板自相矛盾）。
+    本组常量控槽位→世界固定装置（fixture）的关键词绑定、期望站位候选生成
+    与修复容差；只认「唯一匹配」的强绑定，模糊一律 fail-open 不动坐标。
+    """
+    _CONSTANT_GROUP = True
+
+    # makeProp 落点按点 fixture 处理时的默认半宽（米）：道具是小件，候选站位
+    # 从落点外该距离处起算（与 world_bounds 的 ±0.25m 道具边界同理取小值）。
+    PROP_FIXTURE_RADIUS = 0.12
+    # 贴靠类槽位（猫眼/门把/门铃——角色要碰到它）的期望站位距 fixture 面距离。
+    TOUCH_REACH_METERS = 0.30
+    # 邻近类槽位（床/桌/柜/沙发——角色坐/站边上）的期望站位距 fixture 面距离。
+    ADJACENT_REACH_METERS = 0.55
+    # 修复容差（米）：角色当前站位与任一有效候选的距离 ≤ 该值视为已到位，
+    # 不挪动（候选本身已含 reach 距离，容差只吸收朝向差异带来的横向偏移）。
+    REPAIR_TOLERANCE_METERS = 0.45
+    # 站位候选点判定：体块高度 ≥ 该值为实心体块（墙/门/家具），候选点
+    # 不得落在其内（外扩 SOLID_MARGIN）；低于该值视为地面类（地板/地垫），
+    # 候选点须至少落在一块地面类体块范围内（墙外没有可站的空间）。
+    SOLID_MIN_HEIGHT = 0.45
+    FLOOR_MAX_HEIGHT = 0.20
+    SOLID_MARGIN = 0.05
+    # 「坐姿/卧姿在家具上」判定的槽位 pose 关键词：命中后期望位置是 fixture
+    # 盒内（坐进家具），而非盒外候选点（站去旁边）。
+    ON_FURNITURE_POSE_KEYWORDS = ("坐", "躺", "卧", "倚", "靠坐", "蜷缩", "蜷")
+    # 出画推移：布局标记 offscreen 的角色入画判定已收窄为「只看事实、不自动
+    # 推移」（three_slot_anchor 只出诊断与回看摘要事实，自动推移在 16:9 宽画幅
+    # 下对画外连续性角色误伤率高，真机 2026-12-01 验证后移除）。

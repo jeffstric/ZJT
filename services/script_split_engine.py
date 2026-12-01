@@ -89,7 +89,12 @@ from services.storyboard_spatial.three_space_review import (
     build_space_digest,
     is_space_review_pending,
     should_schedule_space_review,
+    iter_code_shots,
     verify_frame_coverage,
+)
+from services.storyboard_spatial.three_slot_anchor import (
+    repair_slot_anchor_sequence,
+    verify_slot_anchor_conflicts,
 )
 from services.script_split_character_contract import (
     CHARACTER_CONTRACT_CONFIG_KEY,
@@ -342,6 +347,48 @@ def _load_stage_blocks_by_location(parsed: Dict[str, Any]) -> Dict[int, List[Dic
             continue
         blocks_by_id[location_id] = parse_stage_blocks(code)
     return blocks_by_id
+
+
+def _load_location_worlds_by_id(parsed: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """发布终检站位-槽位锚定数据流：查各 db_location_id 的布景世界代码原文，
+    供 _repair_slot_anchor_pass 匹配 fixture（槽位锚定的世界唯一真源）。
+
+    返回 [{'name': location 名, 'world_code': 代码}]；同步 DB 调用，调用方必须
+    放 to_thread；无带 db_location_id 的镜返回空表（锚定 pass fail-open）。
+    """
+    location_ids: set = set()
+    for group in (parsed.get("shot_groups") or []):
+        if not isinstance(group, dict):
+            continue
+        for shot in (group.get("shots") or []):
+            if not isinstance(shot, dict):
+                continue
+            raw = shot.get("db_location_id")
+            if raw in (None, ""):
+                continue
+            try:
+                location_ids.add(int(raw))
+            except (TypeError, ValueError):
+                continue
+    worlds: List[Dict[str, Any]] = []
+    if not location_ids:
+        return worlds
+    from model.location import LocationModel
+
+    for location_id in sorted(location_ids):
+        try:
+            row = LocationModel.get_by_id(location_id)
+        except Exception:
+            logger.exception("发布终检读取 location %s 世界失败", location_id)
+            continue
+        code = normalize_three_scene_code(getattr(row, "three_scene_code", None) or "")
+        if not code:
+            continue
+        worlds.append({
+            "name": str(getattr(row, "name", "") or "").strip(),
+            "world_code": code,
+        })
+    return worlds
 
 
 async def _ensure_task_character_contract(
@@ -1520,6 +1567,20 @@ async def _run_three_space_review(task, seg, parsed, segment_context, cfg):
                     for item in remaining
                 ),
             )
+        remaining_anchors = _verify_slot_anchor_remaining(updated, segment_context)
+        if remaining_anchors:
+            anchor_desc = []
+            for item in remaining_anchors:
+                gap = "缺站位" if item.get("distance") is None else f"偏 {item['distance']}m"
+                anchor_desc.append(f"{item['shot_ref']}:{item['name']}@{item['slot']} {gap}")
+            logger.warning(
+                "task %s 段 %s 3D 回看后仍有 %d 条槽位指派站位偏离（%s），"
+                "交由落库后守卫链收敛",
+                getattr(task, "id", ""),
+                getattr(seg, "segment_id", ""),
+                len(remaining_anchors),
+                "、".join(anchor_desc),
+            )
         return updated
     except Exception as exc:
         logger.warning(
@@ -1529,6 +1590,60 @@ async def _run_three_space_review(task, seg, parsed, segment_context, cfg):
             exc,
         )
         return parsed
+
+
+def _verify_slot_anchor_remaining(
+    parsed: Dict[str, Any],
+    segment_context: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """回看补丁后确定性复验：可见触碰类槽位指派是否仍偏离（只报不修）。
+
+    与 verify_frame_coverage 同位置同口径（肇事者自修之后的验收）；落库前
+    守卫链（_repair_three_scene_framing 内的锚定 pass）会做最终收敛。
+    """
+    worlds: List[Dict[str, Any]] = [
+        w for w in (segment_context or {}).get("location_worlds") or []
+        if isinstance(w, dict) and str(w.get("world_code") or "").strip()
+    ]
+    if not worlds:
+        return []
+    world_by_name = {str(w.get("name") or "").strip(): str(w.get("world_code") or "") for w in worlds}
+    single_world = str(worlds[0].get("world_code") or "") if len(worlds) == 1 else ""
+    spatial_world = (segment_context or {}).get("spatial_world")
+
+    conflicts: List[Dict[str, Any]] = []
+    # 按「解析出的世界代码」分组重放（连续同世界的镜共用一条链）
+    groups: List[Tuple[str, List[Dict[str, Any]]]] = []
+    for shot in iter_code_shots(parsed):
+        world_code = ""
+        if isinstance(shot, dict):
+            world_code = world_by_name.get(str(shot.get("location_name") or "").strip(), "")
+        if not world_code:
+            world_code = single_world
+        if groups and groups[-1][0] == world_code:
+            groups[-1][1].append(shot)
+        else:
+            groups.append((world_code, [shot]))
+    from services.storyboard_spatial.three_slot_anchor import (
+        _empty_chain_state,
+        _replay_positions,
+    )
+    for world_code, shots in groups:
+        if not world_code:
+            continue
+        state = _empty_chain_state()
+        shots_state: List[Tuple[Any, Dict[str, Any]]] = []
+        for shot in shots:
+            _replay_positions(str(shot.get("three_scene_code") or ""), state)
+            shots_state.append((shot, dict(state["actors"])))
+        try:
+            conflicts.extend(verify_slot_anchor_conflicts(
+                shots_state, world_code=world_code, spatial_world=spatial_world,
+            ))
+        except Exception:
+            logger.exception("段 %s 槽位锚定复验异常（fail-open）",
+                             (segment_context or {}).get("segment_id"))
+    return conflicts
 
 
 def _mark_forced_accept_errors(
@@ -2362,6 +2477,11 @@ async def step_publish(task: ScriptSplitTask) -> None:
     location_stage_blocks = await asyncio.to_thread(
         _load_stage_blocks_by_location, final_result,
     )
+    # 站位-槽位锚定数据流：各 location 布景世界代码原文（fixture 唯一真源），
+    # 供发布终检的锚定 pass 按 shot['location_name'] 匹配（合并阶段已回填）。
+    location_worlds = await asyncio.to_thread(
+        _load_location_worlds_by_id, final_result,
+    )
 
     # P1-C 发布整链终检（scene_3d_world_binding_design.md §2.3）：发布
     # 合并/候选取舍会裁镜，被裁镜的 moveActor/makeProp 从链上消失，后镜
@@ -2377,6 +2497,7 @@ async def step_publish(task: ScriptSplitTask) -> None:
             "segment_id": "发布终检",
             "three_code_aspect": aspect_from_ratio(workflow_ratio),
             "location_blocks": location_stage_blocks,
+            "location_worlds": location_worlds,
         },
     )
 
@@ -2915,11 +3036,21 @@ def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[st
         ],
         seed_codes=seed_codes,
     )
+    # 站位-槽位锚定（three_slot_anchor，2026-12-01 故事板8 分镜15/16 真机案）：
+    # LLM 直出坐标无确定性锚点，触碰类指派（贴猫眼/按门把）会写飞；抓布景
+    # 固定件（把门上猫眼写进手里）同属确定性可判违背。放在 orbit 之后，看到
+    # 最终站位；按 location 分组、连续同世界的镜共用一条链（与前端重放同口径）。
+    slot_anchor_results = _repair_slot_anchor_pass(
+        shots, orbit_results, segment_context,
+    )
     repaired = 0
-    for shot, collision_result, framing_result, orbit_result in zip(
-        shots, results, framing_results, orbit_results,
+    for shot, collision_result, framing_result, orbit_result, anchor_result in zip(
+        shots, results, framing_results, orbit_results, slot_anchor_results,
     ):
-        if orbit_result["changed"]:
+        if anchor_result["changed"]:
+            shot["three_scene_code"] = anchor_result["code"]
+            repaired += 1
+        elif orbit_result["changed"]:
             shot["three_scene_code"] = orbit_result["code"]
             repaired += 1
         elif framing_result["changed"]:
@@ -2932,6 +3063,7 @@ def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[st
             list(collision_result["diagnostics"])
             + list(framing_result["diagnostics"])
             + list(orbit_result["diagnostics"])
+            + list(anchor_result["diagnostics"])
         ):
             logger.info(
                 "task 段 %s 镜 %s： %s",
@@ -2940,6 +3072,74 @@ def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[st
                 diagnostic.get("message"),
             )
     return repaired
+
+
+def _repair_slot_anchor_pass(
+    shots: List[Dict[str, Any]],
+    code_results: List[Dict[str, Any]],
+    segment_context: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """站位-槽位锚定 pass：按 location 世界分组跑 repair_slot_anchor_sequence。
+
+    shots 与 code_results 等长对齐；code_results[i]['code'] 是本镜经碰撞/
+    取景/orbit 守卫后的代码（锚定以它为输入，其 changed 与上游守卫叠加由
+    调用方处理）。世界匹配：shot['location_name']（合并后回填）对
+    segment_context['location_worlds'] 的 name；段生成期未回填时退化为
+    「location_worlds 只有一个世界则全段用它」；拿不到世界的镜跳过（fail-open）。
+    """
+    default_result = [{"code": str(r.get("code") or ""), "changed": False, "diagnostics": []}
+                      for r in code_results]
+    worlds: List[Dict[str, Any]] = [
+        w for w in (segment_context or {}).get("location_worlds") or []
+        if isinstance(w, dict) and str(w.get("world_code") or "").strip()
+    ]
+    if not worlds:
+        return default_result
+    world_by_name = {str(w.get("name") or "").strip(): str(w.get("world_code") or "") for w in worlds}
+    single_world = str(worlds[0].get("world_code") or "") if len(worlds) == 1 else ""
+    spatial_world = (segment_context or {}).get("spatial_world")
+
+    # 按「解析出的世界代码」分组（连续同世界的镜组成一条链）
+    groups: List[Tuple[str, List[int]]] = []
+    for index, shot in enumerate(shots):
+        world_code = ""
+        if isinstance(shot, dict):
+            name = str(shot.get("location_name") or "").strip()
+            world_code = world_by_name.get(name, "")
+        if not world_code:
+            world_code = single_world
+        if groups and groups[-1][0] == world_code:
+            groups[-1][1].append(index)
+        else:
+            groups.append((world_code, [index]))
+
+    out = [dict(r) for r in default_result]
+    for world_code, indexes in groups:
+        if not world_code:
+            continue
+        items = [{
+            "code": str(code_results[i].get("code") or ""),
+            "spatial_layout": shots[i].get("spatial_layout"),
+            "shot_ref": str(code_results[i].get("shot_ref") or ""),
+        } for i in indexes]
+        try:
+            results = repair_slot_anchor_sequence(
+                items, world_code=world_code,
+                seed_codes=[world_code], spatial_world=spatial_world,
+            )
+        except Exception:
+            logger.exception(
+                "段 %s 站位-槽位锚定守卫异常（保留上游守卫结果）",
+                (segment_context or {}).get("segment_id"),
+            )
+            continue
+        for i, result in zip(indexes, results):
+            if result.get("changed"):
+                out[i] = {"code": result["code"], "changed": True,
+                          "diagnostics": list(result.get("diagnostics") or [])}
+            else:
+                out[i]["diagnostics"] = list(result.get("diagnostics") or [])
+    return out
 
 
 async def _reconcile_desc_sides(

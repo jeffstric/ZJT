@@ -280,6 +280,54 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   保证「代码唯一真源」不被第二条写路破坏。
 - 模型取故事板顶栏当前选中的对话模型（`resolveSelectedLlmModel`）。
 
+### 9.2.1 对话调整站位/机位（2026-12-01，输入条扩展）
+
+同一输入条升级为「对话调整站位/机位」：指令既可以是机位（原能力），
+也可以是实体移动——「让张三站到李四的左边」「把黄铜猫眼道具挪到门边」。
+
+```
+输入指令 + 当前 cameraInfo + 重放对象清单（actors 含朝向、props 含落点 y）
+  → POST /api/storyboard/scene/{id}/three-scene-chat（storyboard:update）
+  → services/storyboard_scene_adjust_chat.py：单轮文本 LLM 提取补丁
+    {moves:[{name,kind,x,z,facing?,y?}], camera?, reason}
+    相对语义（左/右/靠近）由 LLM 用清单坐标 + 当前机位投影换算成绝对坐标
+  → 确定性校验：实体白名单（只许动清单内实体，防 LLM 发明新实体）、
+    坐标 clamp ±30m、道具 y∈[0,3]、facing 归一 0~360、moves ≤ 8
+  → 前端 applyEntityMovesToCode（web/js/storyboard/three_scene_code_edit.js，
+    纯函数）：本镜已有 makeActor/moveActor/makeProp/moveProp 就地改写坐标
+    （保留其余 options），链上实体插增量 moveActor/moveProp 到 setCamera 前
+  → rewriteSetCamera 带上新机位（如有）→ 一次 _enqueuePromptSave 落盘
+    → show(index) 重放刷新（3D 场景即时呈现新站位）
+```
+
+- 机位-only 指令走同一补丁（moves=[] + camera），原 camera-chat 端点保留
+  （导演台等其它调用方在用）。
+- 常量在 `config/constant.py` `SB_SCENE_ADJUST_*`；测试
+  `tests/services/test_storyboard_scene_adjust_chat.py`（11 例）+
+  `web/tests/three_scene_code_edit.test.js`（13 例）。
+
+### 9.2.2 重新生成 3D 场景（2026-12-01，弹窗头部按钮）
+
+头部工具栏新增「重新生成3D场景」（仅代码方案分镜可见）：
+
+```
+确认（覆盖提示）→ POST /api/storyboard/scene/{id}/regenerate-three-scene
+  （storyboard:generate，与补建共用 supplement_scene_three_scene(force=True)）
+  → 本镜画面描述/场景权威布景世界/段内链式上下文不变，重跑生成契约
+    + 校验 + 碰撞/取景/槽位锚定守卫链
+  → 覆盖 prompt_json.three_scene_code 并同步刷新 three_scene_code_initial
+    （重新生成是换基准，区别于「返回初始」的改动语义）
+  → 前端清挂起的机位保存定时器（旧代码 + 旧机位不能在新代码落库后再写
+    回去）→ 更新 scene._fullPrompt/preview → show(index) 重放
+```
+
+- Body `{model, model_id, vendor_id}` 均可选：缺省按故事板
+  `config_json.selectedScriptSplitLlmModel` → 服务端默认拆分模型。
+- force=True 跳过补建的「已有代码幂等 reused」短路（幂等保护仍在
+  force=False 缺省路径）；响应带 `regenerated=true`。
+- 测试：`tests/services/test_shot_three_scene_generate.py` +2
+  （force 覆盖并刷新 initial 基准 / force=False 保持幂等）。
+
 ### 9.3 返回初始（2026-11-17）
 
 顶栏「返回初始」在「生成参考图」左侧，只对 three.js 代码分镜显示。
@@ -794,6 +842,55 @@ z=1.28），3D 预览肉眼可见。同板分镜5~7 则暴露另两个收敛缺�
 **测试**（`test_storyboard_spatial_collision.py` +2）：桌墙夹缝横滑一次收敛
 （旧代码返回震荡落点 (1,1.85)）、同现场走单镜修复链无 unresolved 遗留；
 5×5 柱阵密封无解仍 fail-open 出 unresolved（既有夹具，访问集下行为不变）。
+
+### 12.9 站位-槽位锚定守卫（2026-12-01，故事板8 分镜15/16 站位写飞案）
+
+**真机案例**：故事板8（world 2 第3集）分镜15/16，spatial_layout 指派程婉
+「309门体表面/猫眼外侧」（剧本=手机压在猫眼上），three_scene_code 却写在
+(1.42, 1.02) 走廊侧墙边——同板分镜18 同槽位 (0.18, 0.92) 正确，同板自相
+矛盾；纯靠 LLM 空间回看自修不可复现（回看摘要没有装置坐标可对照）。同两
+镜与分镜19 还有一类确定性可判的违背：把世界里定义的门上「黄铜猫眼」
+(prop_001) 写进程婉手里（hold）——世界 makeProp 是布景固定件，被当手机
+抓起。
+
+**方案**（`services/storyboard_spatial/three_slot_anchor.py`，常量
+`config/three_scene_constants.py` `ThreeSlotAnchorConstants`）：
+
+- **触碰类槽位锚定**：槽位文本（容器名 + slot_id + spatial_world 槽位
+  label）按关键词规则（猫眼/门把/门铃）绑世界 fixture（makeStage 体块 +
+  makeProp 落点），**唯一匹配**才成立；期望站位 = fixture 盒四边外扩
+  `TOUCH_REACH_METERS=0.30` 的边中点，过滤落入实心体块（h≥0.45，外扩
+  0.05）或不在地面类体块（h<0.45）内的候选（墙外没有可站的空间）。可见
+  角色实测落点距最近有效候选 > `REPAIR_TOLERANCE_METERS=0.45` 时，增量
+  `moveActor`（带 facing 指向 fixture）插在 setCamera 前，与碰撞守卫同形态。
+- **布景道具抓持撤销**：本镜 `moveProp` 把世界 makeProp 定义的道具写上
+  `hold` 时，撤销 hold/hand 并还原世界落点。只处理 moveProp——makeProp
+  是新定义（哪怕 id 撞名）不碰。
+- **刻意收窄的口径**：家具邻接类（床/桌/柜）与泛容器（门前区域/走廊）
+  **不做自动修正**——真人坐位/走位途中与家具有正当距离变化，硬锚会误伤
+  （真机 305室内：程婉拉椅子去抵门，途中坐标离电脑桌一米是剧情）。这些
+  只进回看摘要事实，交给回看模型语义自修；画外角色入画同理只出诊断。
+
+**挂点**（与碰撞/取景/orbit 守卫同链，锚定跑最后看最终站位）：
+拆分守卫链 `_repair_three_scene_framing`（段生成 + 发布终检 + 回看恢复）、
+3D 空间回看（`build_space_digest` 注入每镜「槽位指派」事实行——含装置名
+与实测坐标、`SPACE_REVIEW_SYSTEM` 加指派一致性规则、补丁后
+`verify_slot_anchor_conflicts` 复验告警）、补建
+（`shot_three_scene_generate`）、世界保存自动重守卫
+（`reguard_storyboards_for_location_world` 并跑碰撞+锚定两条链，双命中
+先碰撞后锚定）、存量收敛脚本
+`scripts/repair_storyboard_slot_anchor.py`（dry-run 默认，--execute 写库
+前备份 data/runtime/slot_anchor_backup_<id>.json）。
+
+**存量收敛结果**（2026-12-01）：全库 6 板 81 镜扫描，11 镜修复——故事板8
+分镜15/16/19（3 镜，站位锚定 + 猫眼抓持）已写库；故事板4（5 镜）/故事板6
+（6 镜）全部为布景道具抓持撤销，待确认后同样脚本收敛。
+
+**测试**（`test_storyboard_spatial_slot_anchor.py` 15 例）：fixture 解析
+与分类、peephole→猫眼唯一绑定、多义不绑、泛容器不绑、候选点唯一有效性
+（门内/门框内/门板内被排除）、真机案复现修复、容差内不动、画外槽位跳过、
+链上无站位出诊断、链继承不误伤、无世界 fail-open、moveProp 抓持撤销、
+makeProp 新定义不碰、摘要事实行、复验偏离/缺站位。
 
 ## 13. 3D 空间 → 分镜生图：机位截图构图参考（2026-11-03）
 

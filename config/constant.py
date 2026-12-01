@@ -4149,6 +4149,19 @@ SB_CAMERA_CHAT_FOV_MAX = 120
 SB_CAMERA_CHAT_TEMPERATURE = 0.2
 SB_CAMERA_CHAT_MAX_TOKENS = 400
 
+# ── 故事板 3D 预览「对话调整站位/机位」（单轮 LLM 参数提取，扩展 camera_chat 到实体移动）──
+# 与 SB_CAMERA_CHAT_* 同口径：Y-up 米制，坐标 clamp 到 ±POS_ABS_MAX；moves 只许动
+# 清单内已有实体（角色站位/朝向、道具落点），机位可同帧一起改（null=不改）。
+SB_SCENE_ADJUST_LLM_TIMEOUT = 60            # LLM 请求超时（秒），wait_for 整体兜底 = +15
+SB_SCENE_ADJUST_MAX_MESSAGE_CHARS = 300     # 用户指令最大长度
+SB_SCENE_ADJUST_MAX_ENTITIES = 40           # 注入 prompt 的空间对象清单上限
+SB_SCENE_ADJUST_MAX_MOVES = 8               # 单条指令最多移动的实体数（防批量漂移）
+SB_SCENE_ADJUST_POS_ABS_MAX = 30.0          # x/z/y 任意分量绝对值上限（米）
+SB_SCENE_ADJUST_PROP_Y_MIN = 0.0            # 道具落点高度下限（地面）
+SB_SCENE_ADJUST_PROP_Y_MAX = 3.0            # 道具落点高度上限（高柜/墙挂）
+SB_SCENE_ADJUST_TEMPERATURE = 0.2
+SB_SCENE_ADJUST_MAX_TOKENS = 800
+
 # ── 图文抓取（article_to_video，公众号/小红书 → 营销视频脚本）──
 # 公众号：mp.weixin.qq.com 服务端渲染页免登录可抓（2026-09 实测）；图片 mmbiz.qpic.cn 服务端下载无防盗链拦截，仍统一带 Referer 保险
 # 小红书：免登录纯 HTTP 不可行（WAF 按 TLS 指纹拦截 + PC web 强制登录态），本期仅保留 XhsProvider 抽象接口

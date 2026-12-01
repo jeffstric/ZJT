@@ -314,6 +314,10 @@ export async function updateScenePrompt(sceneId, promptJson) {
 export async function cameraChat(sceneId, payload) {
     return request(`/scene/${sceneId}/camera-chat`, { method: 'POST', body: JSON.stringify(payload) });
 }
+/** 对话调整站位/机位：单轮 LLM 提取实体移动补丁 + 可选新机位（不落库，前端应用后写回）。 */
+export async function threeSceneChat(sceneId, payload) {
+    return request(`/scene/${sceneId}/three-scene-chat`, { method: 'POST', body: JSON.stringify(payload) });
+}
 export async function deleteScene(sceneId) {
     return request(`/scene/${sceneId}`, { method: 'DELETE' });
 }
@@ -425,6 +429,11 @@ export async function getScenePlateStatus(sceneId, { projectId, ratio = '', buck
 // 故事板未开启 3D 时 409 three_not_enabled。
 export async function supplementThreeScene(sceneId, config = {}) {
     return request(`/scene/${sceneId}/supplement-three-scene`, { method: 'POST', body: JSON.stringify(config) });
+}
+// 重新生成本镜 3D 场景代码（force 覆盖既有代码并刷新「返回初始」基准）；
+// 响应同 supplementThreeScene，另带 regenerated=true。
+export async function regenerateThreeScene(sceneId, config = {}) {
+    return request(`/scene/${sceneId}/regenerate-three-scene`, { method: 'POST', body: JSON.stringify(config) });
 }
 export async function autoGenerateMissingImages(storyboardId, config = {}) {
     return request(`/${storyboardId}/auto-generate-missing-images`, {

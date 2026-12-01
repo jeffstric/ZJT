@@ -156,6 +156,41 @@ def test_reused_when_code_exists(monkeypatch):
     assert updates == []
 
 
+def test_force_regenerates_existing_code(monkeypatch):
+    """force=True（「重新生成 3D 场景」按钮）跳过幂等短路，覆盖既有代码并
+    同步刷新 three_scene_code_initial 基准。"""
+    old_code = "moveActor('甲', 1, 1);\nsetCamera(1, 1.5, 1, 0, 1.4, 0, 45);"
+    scene = _scene_obj(2, code=old_code)
+    ordered = [
+        _scene_dict(1, 1, code=INC_CODE),
+        _scene_dict(2, 2, code=old_code),
+    ]
+    updates, llm_calls = _install_fakes(monkeypatch, scene_obj=scene, ordered=ordered)
+
+    result = asyncio.run(stg.supplement_scene_three_scene(2, auth_token="t", user_id=1, force=True))
+
+    assert result["reused"] is False
+    assert result.get("regenerated") is True
+    assert result["three_scene_code"] == INC_CODE  # 假 LLM 回复覆盖旧代码
+    assert len(llm_calls) == 1
+    assert len(updates) == 1
+    written = updates[0]["prompt_json"]
+    assert written["three_scene_code"] == INC_CODE
+    assert written["three_scene_code_initial"] == INC_CODE
+
+
+def test_force_false_keeps_idempotent(monkeypatch):
+    """显式 force=False 与缺省一致：已有代码仍幂等返回，不调 LLM。"""
+    scene = _scene_obj(2, code=INC_CODE)
+    updates, llm_calls = _install_fakes(monkeypatch, scene_obj=scene, ordered=[_scene_dict(2, 1, code=INC_CODE)])
+
+    result = asyncio.run(stg.supplement_scene_three_scene(2, auth_token="t", user_id=1, force=False))
+
+    assert result["reused"] is True
+    assert llm_calls == []
+    assert updates == []
+
+
 def test_not_enabled_storyboard_rejected(monkeypatch):
     scene = _scene_obj(2)
     _install_fakes(

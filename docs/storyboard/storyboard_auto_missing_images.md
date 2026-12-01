@@ -274,7 +274,7 @@ busy 与阶段进度约定：计算完 `missing` 集合后**立即** `setAutoIma
 - 模型解析优先级与拆分一致：显式入参 > 故事板 `config_json.selectedScriptSplitLlmModel` > 服务端默认拆分模型；
 - 无效输出（空 / audit error）带原因重试（上限 `ShotThreeSceneGenerateConstants.MAX_ATTEMPTS`），达上限抛 `invalid_output`；落库写 `prompt_json.three_scene_code` + `three_scene_code_initial`。
 
-幂等与门控：分镜已有代码返回 `reused=true`（不调 LLM）；故事板未开启 3D（全板无代码）返回 `409 three_not_enabled`。前端在补全分镜图前置中逐镜调用（见上节）；防回归测试 `tests/services/test_shot_three_scene_generate.py`、`web/tests/storyboard_three_supplement.test.js`。
+幂等与门控：分镜已有代码返回 `reused=true`（不调 LLM，显式 `force=true` 时跳过短路重新生成，供 3D 预览弹窗「重新生成3D场景」用，覆盖落库并同步刷新 `three_scene_code_initial` 基准）；故事板未开启 3D（全板无代码）返回 `409 three_not_enabled`。前端在补全分镜图前置中逐镜调用（见上节）；防回归测试 `tests/services/test_shot_three_scene_generate.py`、`web/tests/storyboard_three_supplement.test.js`。
 
 Thumbnail status is derived through `getFirstFrameDisplayStatus(scene)`:
 
