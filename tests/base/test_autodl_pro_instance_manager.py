@@ -25,7 +25,10 @@ from task.visual_drivers.autodl_pro_instance_manager import (
     AutodlProInstanceManager,
     autodl_pro_instance_manager,
 )
-from task.visual_drivers.comfyui_instance_pool import InstanceMember
+from task.visual_drivers.comfyui_instance_pool import (
+    InstanceMember,
+    InstancePoolDeadError,
+)
 from task.visual_drivers.comfyui_instance_pool_registry import (
     get_pool_provider,
     list_pool_providers,
@@ -111,6 +114,31 @@ def test_read_config_includes_min_balance_yuan(monkeypatch):
     assert cfg["api_key"] == "tok"
     assert cfg["min_balance_yuan"] == 5.5
     assert cfg["base_url"].rstrip("/") == AUTODL_PRO_API_BASE_DEFAULT
+
+
+def test_read_config_idle_shutdown_enabled_switch(monkeypatch):
+    """自动关机总开关：默认启用；配置 0/false/off 关闭（关闭后看门狗不关机）。"""
+    install_fake_dynamic_config(monkeypatch, {
+        "autodl_pro.api_key": "tok",
+        "autodl_pro.instance_uuid": UUID,
+    })
+    manager = make_manager()
+    assert manager._read_config()["idle_shutdown_enabled"] is True
+
+    for raw in ("0", "false", "off"):
+        install_fake_dynamic_config(monkeypatch, {
+            "autodl_pro.api_key": "tok",
+            "autodl_pro.instance_uuid": UUID,
+            "autodl_pro.idle_shutdown_enabled": raw,
+        })
+        assert manager._read_config()["idle_shutdown_enabled"] is False
+
+    install_fake_dynamic_config(monkeypatch, {
+        "autodl_pro.api_key": "tok",
+        "autodl_pro.instance_uuid": UUID,
+        "autodl_pro.idle_shutdown_enabled": "1",
+    })
+    assert manager._read_config()["idle_shutdown_enabled"] is True
 
 
 def test_read_config_min_balance_invalid_falls_back_default(monkeypatch):
@@ -455,6 +483,128 @@ def test_destroy_instance_powers_off_then_releases():
         paths.index([p for p in paths if "/release" in p][0])  # 先关机后释放
 
 
+# ==================== ComfyUI 兜底拉起（平台 running ≠ 服务就绪） ====================
+# 2026-12-01 事故：控制台开机（create 未带 start_command）→ 实例内 ComfyUI 未启动，
+# 通用层见 running 直接等就绪 → 永远超时。平台 side 用 SSH 执行镜像内幂等入口兜底。
+
+SSH_SNAPSHOT = dict(SNAPSHOT_DATA, ssh_command="ssh -p 47193 root@connect.weste.seetacloud.com",
+                    root_password="pw")
+
+
+def test_parse_ssh_command_variants():
+    from task.visual_drivers.autodl_pro_instance_manager import _parse_ssh_command
+
+    assert _parse_ssh_command("ssh -p 47193 root@connect.weste.seetacloud.com") == (
+        "connect.weste.seetacloud.com", 47193,
+    )
+    assert _parse_ssh_command("ssh root@1.2.3.4") == ("1.2.3.4", 22)
+    assert _parse_ssh_command("") == ("", 0)
+
+
+def test_ensure_service_started_ready_skips_ssh():
+    manager = patch_config(make_manager())
+    member = InstanceMember("autodl_pro", UUID, 0)
+    manager._start_comfyui_via_ssh = MagicMock()
+    with patch.object(manager, "_probe_comfyui_ready", return_value=True):
+        assert manager._ensure_service_started(member, FULL_CONFIG, COMFYUI_BASE) is True
+    manager._start_comfyui_via_ssh.assert_not_called()
+
+
+def test_ensure_service_started_ssh_fallback_and_cooldown():
+    """探不通 → SSH 执行启动入口；冷却窗口内重复调用不再 SSH。"""
+    manager = patch_config(make_manager())
+    member = InstanceMember("autodl_pro", UUID, 0)
+    manager._start_comfyui_via_ssh = MagicMock()
+    with patch.object(manager, "_probe_comfyui_ready", return_value=False):
+        assert manager._ensure_service_started(member, FULL_CONFIG, COMFYUI_BASE) is False
+        manager._start_comfyui_via_ssh.assert_called_once()
+        # 冷却闸门：就绪轮询下一轮（status_poll_interval=5s）不得重复 SSH
+        assert manager._ensure_service_started(member, FULL_CONFIG, COMFYUI_BASE) is False
+    manager._start_comfyui_via_ssh.assert_called_once()
+
+
+def test_ensure_service_started_ssh_failure_degrades_without_raising():
+    manager = patch_config(make_manager())
+    member = InstanceMember("autodl_pro", UUID, 0)
+    manager._start_comfyui_via_ssh = MagicMock(side_effect=RuntimeError("ssh refused"))
+    with patch.object(manager, "_probe_comfyui_ready", return_value=False):
+        assert manager._ensure_service_started(member, FULL_CONFIG, COMFYUI_BASE) is False
+
+
+def test_start_comfyui_via_ssh_uses_snapshot_credentials():
+    manager = patch_config(make_manager())
+    member = InstanceMember("autodl_pro", UUID, 0)
+    manager._api_get_query = MagicMock(return_value=SSH_SNAPSHOT)
+    manager._ssh_run_command = MagicMock(return_value="START_ENTRY_OK")
+    manager._start_comfyui_via_ssh(member, FULL_CONFIG)
+    args = manager._ssh_run_command.call_args.args
+    assert args[0] == "connect.weste.seetacloud.com"
+    assert args[1] == 47193
+    assert args[2] == "pw"
+    assert args[3] == "bash /root/autodl_start.sh"
+
+
+def test_start_comfyui_via_ssh_without_credentials_raises():
+    manager = patch_config(make_manager())
+    member = InstanceMember("autodl_pro", UUID, 0)
+    manager._api_get_query = MagicMock(return_value=SNAPSHOT_DATA)  # 无 ssh_command/root_password
+    manager._ssh_run_command = MagicMock()
+    with pytest.raises(RuntimeError, match="SSH"):
+        manager._start_comfyui_via_ssh(member, FULL_CONFIG)
+    manager._ssh_run_command.assert_not_called()
+
+
+def test_ensure_instance_running_running_but_unreachable_triggers_ssh_then_ready():
+    """端到端：平台 running + /system_stats 不通 → SSH 兜底 → 就绪成功。"""
+    manager = patch_config(make_manager())
+    manager._api_get_query = MagicMock(side_effect=["running", SNAPSHOT_DATA, SSH_SNAPSHOT])
+    manager._query_balance_yuan = MagicMock(return_value=5.0)
+    manager._ssh_run_command = MagicMock(return_value="START_ENTRY_OK")
+    # 第 1 次 probe（兜底前）不通；之后 _wait_comfyui_ready 的 requests.get 返 200
+    with patch.object(manager, "_probe_comfyui_ready", return_value=False), \
+         patch(f"{MODULE}.requests.get", return_value=SimpleNamespaceResp(200)), \
+         patch(f"{POOL_MODULE}.time.sleep"), \
+         patch(f"{MODULE}.time.sleep"):
+        assert manager.ensure_instance_running(UUID) == COMFYUI_BASE
+    manager._ssh_run_command.assert_called_once()
+    assert manager._ssh_run_command.call_args.args[3] == "bash /root/autodl_start.sh"
+
+
+def test_probe_comfyui_ready_falls_back_to_http():
+    """仅支持 http 的实例不能被误判未就绪（否则会触发无效 SSH 拉起）。"""
+    manager = make_manager()
+    calls = []
+
+    def fake_get(url, timeout=None):
+        calls.append(url)
+        if url.startswith("http://"):
+            return SimpleNamespaceResp(200)
+        raise requests.ConnectionError("ssl handshake failed")
+
+    with patch(f"{MODULE}.requests.get", side_effect=fake_get):
+        assert manager._probe_comfyui_ready("https://x.autodl.com:8443") is True
+    assert calls[0].startswith("https://") and calls[1].startswith("http://")
+
+
+def test_on_comfyui_unreachable_sends_alert():
+    manager = patch_config(make_manager())
+    member = InstanceMember("autodl_pro", UUID, 0)
+    with patch(f"{MODULE}._send_alert") as mock_alert:
+        manager._on_comfyui_unreachable(member, FULL_CONFIG, COMFYUI_BASE, 3)
+    mock_alert.assert_called_once()
+    assert mock_alert.call_args.args[0] == "AUTODL_PRO_COMFYUI_UNREACHABLE"
+
+
+def test_get_instance_runtime_exposes_comfyui_ready():
+    manager = patch_config(make_manager())
+    with manager._lock:
+        manager._state(UUID)
+    assert manager.get_instance_runtime(UUID)["comfyui_ready"] is False
+    with manager._lock:
+        manager._states[UUID].comfyui_base = COMFYUI_BASE
+    assert manager.get_instance_runtime(UUID)["comfyui_ready"] is True
+
+
 def test_destroy_instance_tolerates_already_shutdown_error():
     """已关机时重复 power_off 的平台拒绝被容忍，继续 release"""
     manager = make_manager()
@@ -613,3 +763,43 @@ def test_autodl_pro_registered_in_pool_registry():
     assert spec.capabilities.destroy_url_template is None
     assert spec.legacy_implementation_id is None
     assert "autodl_pro" in [item.provider for item in list_pool_providers()]
+
+
+# ==================== 永久失效判定（实例在平台侧已不存在） ====================
+
+def test_record_not_found_is_permanent_failure():
+    """RecordNotFoundError = 实例已被释放/销毁，重试永远不会成功。"""
+    manager = make_manager()
+    exc = AutodlProApiError("AutoDL API 响应异常", code="RecordNotFoundError", msg="未查询到相关实例")
+    assert manager._is_permanent_failure(exc) is True
+
+
+def test_other_platform_errors_are_not_permanent():
+    manager = make_manager()
+    assert manager._is_permanent_failure(
+        AutodlProApiError("boom", code="SomeOtherError", msg="余额不足")
+    ) is False
+    assert manager._is_permanent_failure(RuntimeError("网络抖动")) is False
+
+
+def test_missing_instance_message_without_code_is_permanent():
+    manager = make_manager()
+    exc = AutodlProApiError("boom", code=None, msg="未查询到相关实例")
+    assert manager._is_permanent_failure(exc) is True
+
+
+def test_query_instance_status_raises_dead_error_and_marks_dead():
+    """查询到实例不存在时：标记 permanently_dead 并抛不可重试的 InstancePoolDeadError。"""
+    manager = patch_config(make_manager())
+    manager._api_get_query = MagicMock(
+        side_effect=AutodlProApiError(
+            "AutoDL API 响应异常: /api/v1/dev/instance/pro/status",
+            code="RecordNotFoundError",
+            msg="未查询到相关实例",
+        )
+    )
+    member = InstanceMember("autodl_pro", UUID, 0)
+    with pytest.raises(InstancePoolDeadError):
+        manager.query_instance_status(UUID)
+    assert manager._states[UUID].permanently_dead is True
+    assert manager._states[UUID].dead_reason

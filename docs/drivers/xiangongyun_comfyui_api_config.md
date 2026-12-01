@@ -223,10 +223,20 @@ admin 粘贴 token → POST /api/admin/xiangongyun/provision {token, force?}
 | history 有条目 `error` | FAILED（既有逻辑） |
 | history 有条目未 completed / 在 `/queue`（running/pending） | RUNNING，正常在跑 |
 | history 无条目 + `/queue` 也无（连续 `XGY_DEAD_CONFIRM_ROUNDS`=2 轮） | FAILED「生成服务重启，任务已中断」+ `XIANGONGYUN_TASK_LOST_AFTER_RESTART` 告警 |
-| `/history` 网关 502/503/504 + 实例 running（连续 2 轮） | FAILED「生成服务异常退出」+ `XIANGONGYUN_COMFYUI_DEAD` 告警（进程死亡不自愈） |
-| 网关 5xx + 实例非 running（连续 2 轮） | FAILED「生成实例已关机」+ `XIANGONGYUN_INSTANCE_STOPPED` 告警 |
-| 请求超时/建连失败（网络抖动） | RUNNING 温和重试，不判死、不计数 |
+| `/history` 网关 502/503/504 或 **404** + 实例 running（连续 2 轮） | FAILED「生成服务异常退出」+ `XIANGONGYUN_COMFYUI_DEAD` 告警（进程死亡不自愈） |
+| 网关 5xx / **404** + 实例非 running（连续 2 轮） | FAILED「生成实例已关机」+ `XIANGONGYUN_INSTANCE_STOPPED` 告警 |
+| 请求超时/建连失败（网络抖动） | 首轮 RUNNING 温和重试；**连续 2 轮后补一次实例状态探测**：非 running → FAILED「实例已关机」，running → 继续 RUNNING（不误判） |
+| 公网地址解析失败（关机后域名缺失/查询失败） | 走「不可达」通道 → 同样按实例状态判关机，而不是通用「结果处理异常」 |
 | 提交成功后超 `XGY_TASK_MAX_AGE_SECONDS`=1800s 仍未终态 | FAILED「生成超时」+ `XIANGONGYUN_TASK_AGE_TIMEOUT` 告警（未知失败模式兜底） |
+
+> **2026-12-01 补充（任务 572 事故）**：AutoDL Pro 实例关机后，公网 6006 域名实测返回
+> **HTTP 404**（不是 5xx）。旧实现只把 502/503/504 当服务死亡信号、404/超时一律归为
+> 「网络抖动」且**从不探测实例状态** → 已关机的实例上，在途任务每轮都返回 RUNNING，
+> 一直空转到 `task_queue.max_retry_count`(30) 或绝对时限 1800s 才失败。现修复：
+> ① `/history` 404 归为 `service_down`（活着的 ComfyUI 对未知 prompt 返回 200 `{}`，
+> 404 只可能是代理后端无监听）；② `network` 连续 2 轮也补一次平台状态探测；
+> ③ `comfyui_base_url` 抛错改走「不可达」通道。三个分支都在第 2 轮落终态
+> （「实例已关机」/「服务异常退出」），不再耗到 30 轮。
 
 - 判死观测计数挂在驱动类级 dict（prompt_id 键），任务确认在跑或进入终态即清零；
   进程重启丢观测 → 退化为温和重试，由全局 `task_queue.max_retry_count` 兜底
@@ -239,7 +249,80 @@ admin 粘贴 token → POST /api/admin/xiangongyun/provision {token, force?}
   `XGY_QUEUE_POLL_TIMEOUT_SECONDS`
 - 测试：`tests/base/test_minimax_h3_xiangongyun_v1_driver.py`「轮询判死」组
   （missing 两轮判死 / 5xx×running 两轮判死 / 5xx×关机判死 / queue 探测失败不判死 /
-  超时兜底 / 提交记锚点 / 网络抖动不拉起）
+  超时兜底 / 提交记锚点 / 网络抖动不拉起；
+  2026-12-01 新增：404×running→COMFYUI_DEAD / 404×关机→INSTANCE_STOPPED /
+  网络连续两轮+关机→INSTANCE_STOPPED / 网络连续两轮+running→继续等待 /
+  地址解析失败→按实例状态判关机）
+
+## 素材上传重试（2026-12-01，任务 573）
+
+背景事故：AutoDL Pro 实例上提交 ref2v（2 张参考图 0.7MB / 2.0MB），参考图 2 上传失败：
+
+```
+Task 573 submission failed: 素材上传到生成实例失败
+Error detail: 参考图2上传实例异常:            ← 异常消息为空
+```
+
+实测根因（同一张 2MB 图经实例公网 8443 代理连传两次）：
+
+| 尝试 | 耗时 | 结果 |
+|---|---|---|
+| #1 | 45.2s | 连接被中途重置（`Recv failure`，等效 httpx `RemoteProtocolError`） |
+| #2 | 3.3s | 200 OK |
+
+即**公网代理上传大文件偶发中途断连/极慢**，而驱动原实现是单次 POST、无重试；更麻烦的是
+httpx 的超时/断连异常 `str(exc)` 常为空，日志只剩「上传实例异常: 」，无法判断。
+
+修复（`_upload_media_to_comfyui`，三家 provider 共用）：
+
+- 上传失败自动重试：`XGY_UPLOAD_MAX_ATTEMPTS`（默认 3）次，`XGY_UPLOAD_RETRY_DELAY_SECONDS`
+  × 第几次 的线性退避；仅对网络/超时异常和 `429/502/503/504` 重试，4xx 参数错误不重试。
+- 重试幂等：文件名在循环外生成一次 + `overwrite=true`，实例 `input/` 不产生孤儿文件。
+- 错误信息带异常类名：`参考图2上传实例失败: RemoteProtocolError: `（空消息也能定位）。
+- 200 但响应体截断（`resp.json()` 失败）也按可重试处理。
+
+测试：`tests/base/test_minimax_h3_xiangongyun_v1_driver.py` 新增
+`test_upload_retries_after_connection_reset_then_succeeds` /
+`test_upload_all_attempts_fail_reports_exception_class` /
+`test_upload_retries_gateway_5xx_but_not_4xx`。
+
+## 提交前模型预检（2026-12-01，任务 577）
+
+背景事故：AutoDL 北京B区新实例（镜像从西北B区实例保存，内含
+`/root/autodl_fill_stage1_done`、`stage2_done` 两个填充完成标记）——跨区文件存储
+`/autodl-fs/data` 是空的，但标记让启动脚本跳过模型填充、ComfyUI 直接空模型启动：
+
+```
+/prompt → HTTP 400 {"error": {"type": "prompt_outputs_failed_validation"},
+                    "node_errors": {"119": {"errors": [{"type": "value_not_in_list",
+                    "details": "vae_name: 'minimax_h3_video_vae_fp16.safetensors' not in ..."}}]}}
+```
+
+驱动原逻辑把 `/prompt` 的 400 归为「提交结果不确定」→ 任务终态失败（扣费后退款），
+用户只看到「视频生成服务提交异常」，且素材上传白做。
+
+修复：`_submit_to_single_instance` 在**上传素材之前**先做模型预检
+`_preflight_instance_models`——GET `/object_info/VAELoader`，若 `vae_name` 列表
+只剩内置伪 VAE `pixel_space`，说明实例一个模型文件都没有：
+
+- 直接返回 INSTANCE 故障（`_instance_fault`，可换机），**不上传素材、不提交 /prompt**；
+- 错误文案明确给出处置：`请在实例内运行 /root/autodl_fill_models.sh 完成模型填充，
+  或改派同区已填充实例`；同时发 `*_INSTANCE_MODELS_MISSING` 告警；
+- 探测失败（网络异常/响应形态变化/非 200）**一律放行**，预检只为提前暴露「实例没模型」，
+  不得因探测本身失败误杀正常提交。
+
+实测两端响应（2026-12-01）：
+
+| 实例 | `/object_info/VAELoader` 的 vae_name | 预检结论 |
+|---|---|---|
+| 北京B区（跨区空存储） | `[["pixel_space"]]` | 拒绝提交 |
+| 西北B区（已填充） | `[["minimax_h3_audio_vae_fp32…", "minimax_h3_video_vae_fp16…", "pixel_space"]]` | 放行 |
+
+⚠️ 根因仍在使用侧：**不要把带填充完成标记的镜像用于其它区域**。标记是「文件已就绪」的
+断言，只在同区且 autodl-fs 已有模型时成立；存镜像前删掉 `/root/autodl_fill_stage*_done`
+（填充脚本按文件存在性跳过，同区实例开机补跑一遍只要 1 分钟左右），或在新区实例上先
+执行 `/root/autodl_fill_models.sh` 完成填充。预检只是把「跑完生成才失败」提前成
+「提交前明确报错 + 自动换机」。
 
 ## 已知限制与红线
 
@@ -251,6 +334,10 @@ admin 粘贴 token → POST /api/admin/xiangongyun/provision {token, force?}
    `max_instances` 在 scheduler 重启后才变化
 6. **欠费自动销毁**：调度侧应关注账户余额
 7. `/usr/bin/shutdown`、boot 接口 `gpu_model/gpu_count` 传空字符串会 Validate error（省略字段即可）
+8. **实例不存在 = 永久失效**（2026-12-01 随通用池固化）：`/open/instance/{id}` 返回 404 或
+   业务错误 msg 含「不存在/已删除/已销毁」时，`_is_permanent_failure` 判为永久失效
+   （`permanently_dead`），后续分配/看门狗跳过，驱动返回 `retry=False` 使任务立即
+   FAILED + 退款。注意与「实例关机（shutdown）」区分——关机是可恢复状态，不是永久失效
 
 ## 后续待办
 

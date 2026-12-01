@@ -304,6 +304,21 @@ class CompshareInstanceManager(BaseComfyUIInstanceManager):
 
     # ==================== 通用池平台 hook ====================
 
+    def _is_permanent_failure(self, exc: Exception) -> bool:
+        """优云智算「实例在平台侧不可见」判定。
+
+        ``describe_comp_share_instance`` 查不到实例（已销毁、或不属于当前
+        AccessKey 账号/项目）时抛的 CompshareApiError 属永久性故障：重试永远
+        不会成功，任务必须尽快落终态失败（并退款）。
+        """
+        if not isinstance(exc, CompshareApiError):
+            return False
+        message = f"{exc} {getattr(exc, 'msg', '') or ''}"
+        return any(
+            token in message
+            for token in ("实例不存在", "不存在或不可见", "NotFound", "not found")
+        )
+
     def _query_instance_status(self, member: InstanceMember, cfg: dict) -> Optional[str]:
         host = self._describe_instance(cfg, member.instance_id)
         return str(host.get("State") or "").strip().lower() or None

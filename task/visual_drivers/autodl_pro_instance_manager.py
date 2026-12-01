@@ -25,8 +25,11 @@ docs/drivers/autodl_pro_comfyui_api_config.md）：
     详情：GET .../snapshot（含 ssh/root_password、service_6006_domain 等）
   - **欠费不停机**：余额到 0 实例继续计费，欠超 ¥50 平台才保留删除数据权利（仙宫云欠费
     自动销毁）→ 开机前余额闸门（autodl_pro.min_balance_yuan，低于阈值拒绝开机）+
-    看门狗运行期余额告警（节流 5 分钟）；无平台级闲置自动关机 → 实例内自杀守护兜底
-    （镜像内 /root/autodl_idle_shutdown.py，独立于智剧通进程）
+    看门狗运行期余额告警（节流 5 分钟）；无平台级闲置自动关机 → 由本系统空闲看门狗
+    唯一负责关机（阈值可调，最小 1 分钟）。**镜像不做实例内自动关机**（2026-12-01 调整：
+    旧版 /root/autodl_idle_shutdown.py 的空闲自杀已改为停用存根，避免双重关机语义
+    与"实例自行关机后平台侧/管理页无法解释"）。代价：智剧通进程死亡时实例不会自行
+    关机，需靠余额告警 + 控制台手动/定时关机。
   - 响应统一封装 {"code": "Success", "data": ..., "msg": ...}；code != "Success" 为
     业务失败（错误响应形态官方未展开，防御性解析并保留原文）
 
@@ -40,6 +43,11 @@ from typing import Any, Optional
 
 import requests
 
+try:  # 可选依赖：缺失时仅 SSH 兜底拉起不可用（平台 API 路径不受影响）
+    import paramiko
+except ImportError:  # pragma: no cover - 依赖缺失分支
+    paramiko = None
+
 from config.config_util import get_dynamic_config_value
 from config.constant import (
     AUTODL_PRO_BALANCE_ALERT_THROTTLE_SECONDS,
@@ -51,6 +59,9 @@ from config.constant import (
     AUTODL_PRO_IDLE_SHUTDOWN_MINUTES_DEFAULT,
     AUTODL_PRO_INSTANCE_STATUS_CACHE_SECONDS,
     AUTODL_PRO_MIN_BALANCE_YUAN_DEFAULT,
+    AUTODL_PRO_SSH_COMMAND_TIMEOUT_SECONDS,
+    AUTODL_PRO_SSH_CONNECT_TIMEOUT_SECONDS,
+    AUTODL_PRO_SSH_START_RETRY_COOLDOWN_SECONDS,
     AUTODL_PRO_START_COMMAND,
     AUTODL_PRO_STATUS_POLL_INTERVAL_SECONDS,
 )
@@ -69,6 +80,35 @@ _STATUS_RUNNING = "running"
 
 # snapshot 响应中的 ComfyUI 公网地址字段（端口与平台公网映射端口一致，6006）
 _SNAPSHOT_SERVICE_DOMAIN_KEY = f"service_{AUTODL_PRO_COMFYUI_PORT}_domain"
+
+# snapshot.ssh_command 缺省端口（官方样例 ssh -p 47193 root@host，端口随实例分配）
+_SSH_DEFAULT_PORT = 22
+
+
+def _parse_ssh_command(ssh_command: str) -> tuple[str, int]:
+    """解析 snapshot 的 ``ssh_command``（如 ``ssh -p 47193 root@connect.weste...``）。
+
+    返回 (host, port)；解析失败返回 ("", 0)，由调用方降级告警。
+    """
+    tokens = str(ssh_command or "").split()
+    if not tokens:
+        return "", 0
+    host = ""
+    port = _SSH_DEFAULT_PORT
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "-p" and index + 1 < len(tokens):
+            try:
+                port = int(tokens[index + 1])
+            except ValueError:
+                port = _SSH_DEFAULT_PORT
+            index += 2
+            continue
+        if "@" in token:
+            host = token.rsplit("@", 1)[1]
+        index += 1
+    return host, port
 
 
 def _send_alert(alert_type: str, message: str, context: Optional[dict] = None) -> None:
@@ -137,6 +177,8 @@ class AutodlProInstanceManager(BaseComfyUIInstanceManager):
         super().__init__()
         # 余额告警节流基准（看门狗每分钟 tick，避免 Sentry 刷屏）
         self._last_balance_alert_at = 0.0
+        # SSH 兜底拉起最近一次尝试时间（按实例 ID；见 AUTODL_PRO_SSH_START_RETRY_COOLDOWN_SECONDS）
+        self._ssh_start_attempted_at: dict[str, float] = {}
 
     # ==================== 配置 ====================
 
@@ -246,6 +288,22 @@ class AutodlProInstanceManager(BaseComfyUIInstanceManager):
 
     # ==================== 通用池平台 hook ====================
 
+    def _is_permanent_failure(self, exc: Exception) -> bool:
+        """AutoDL 业务错误码判定「实例在平台侧已不存在」。
+
+        RecordNotFoundError 表示实例已被释放/销毁（控制台删除、到期自动释放），
+        重试永远不会成功 —— 必须让任务尽快落终态失败并退款，而不是被熔断指数
+        退避拖成数小时的假活跃任务。
+        """
+        if not isinstance(exc, AutodlProApiError):
+            return False
+        code = str(getattr(exc, "code", "") or "")
+        msg = str(getattr(exc, "msg", "") or "")
+        if code == "RecordNotFoundError":
+            return True
+        # 兜底：部分接口路径不带 code，只在 msg 里说明实例不存在。
+        return bool(msg) and "未查询到相关实例" in msg
+
     def _query_instance_status(self, member: InstanceMember, cfg: dict) -> Optional[str]:
         data = self._api_get_query(
             cfg["base_url"], cfg["api_key"], f"{_PRO_API_PREFIX}/status",
@@ -260,7 +318,8 @@ class AutodlProInstanceManager(BaseComfyUIInstanceManager):
                 {
                     "instance_uuid": member.instance_id,
                     "payload": "gpu",
-                    # start_command 幂等拉起 ComfyUI(6006) + 空闲自杀守护（镜像内约定路径）
+                    # start_command 幂等拉起 ComfyUI(6006)（镜像内约定路径；2026-12-01 起
+                    # 镜像不再带实例内空闲自杀守护，关机只由本系统看门狗负责）
                     "start_command": AUTODL_PRO_START_COMMAND,
                 },
             )
@@ -310,6 +369,155 @@ class AutodlProInstanceManager(BaseComfyUIInstanceManager):
             )
         return f"https://{domain}"
 
+    # ==================== ComfyUI 服务兜底拉起（平台 running ≠ 服务就绪） ====================
+
+    def _ensure_service_started(self, member: InstanceMember, cfg: dict,
+                                comfyui_base: str) -> bool:
+        """平台状态 running 但 ComfyUI 探测不通时，SSH 执行镜像内幂等启动入口兜底。
+
+        2026-12-01 事故：实例在 AutoDL 控制台开机（create 未带 start_command、开机动作
+        也没经过本系统）→ 镜像里 /root/autodl_start.sh 不会被执行；通用层见 running 就
+        跳过开机命令，于是每次重试都白等 180s 就绪超时，且因状态永远 running 而永不自愈。
+        这里直接 SSH 执行 ``AUTODL_PRO_START_COMMAND``（脚本幂等：守护活着秒回 GUARD_ALIVE），
+        凭据取自 snapshot 的 ssh_command/root_password，无需新增配置项。
+
+        冷却闸门：同一实例 AUTODL_PRO_SSH_START_RETRY_COOLDOWN_SECONDS 内只尝试一次
+        （就绪轮询每 status_poll_interval 走一轮）。失败降级为继续等待——服务可能正在
+        启动，由就绪超时提示引导人工排查，不打断上层重试节奏。
+        """
+        if self._probe_comfyui_ready(comfyui_base):
+            self._ssh_start_attempted_at.pop(member.instance_id, None)
+            return True
+        now = time.time()
+        last = self._ssh_start_attempted_at.get(member.instance_id, 0.0)
+        if now - last < AUTODL_PRO_SSH_START_RETRY_COOLDOWN_SECONDS:
+            logger.info(
+                "AutoDL 实例 ComfyUI 未就绪且距上次 SSH 拉起不足 %ss，仅继续等待: id=%s",
+                int(AUTODL_PRO_SSH_START_RETRY_COOLDOWN_SECONDS), member.instance_id,
+            )
+            return False
+        self._ssh_start_attempted_at[member.instance_id] = now
+        try:
+            self._start_comfyui_via_ssh(member, cfg)
+        except RuntimeError as exc:
+            logger.warning(
+                "AutoDL 实例 ComfyUI SSH 兜底拉起失败（继续等待就绪）: id=%s, %s",
+                member.instance_id, exc,
+            )
+        return False
+
+    def _start_comfyui_via_ssh(self, member: InstanceMember, cfg: dict) -> None:
+        """SSH 执行镜像内启动入口（snapshot 现查 ssh_command/root_password）。"""
+        snapshot = self._api_get_query(
+            cfg["base_url"], cfg["api_key"], f"{_PRO_API_PREFIX}/snapshot",
+            {"instance_uuid": member.instance_id},
+        )
+        host, port = _parse_ssh_command(str((snapshot or {}).get("ssh_command") or ""))
+        password = str((snapshot or {}).get("root_password") or "")
+        if not host or not password:
+            raise RuntimeError(
+                "AutoDL snapshot 未返回 SSH 地址/密码，无法兜底拉起 ComfyUI：请确认实例为"
+                "容器实例 Pro 且已完成开机（或到控制台手动执行 "
+                f"{AUTODL_PRO_START_COMMAND}）"
+            )
+        logger.info(
+            "AutoDL 实例 ComfyUI 未就绪，SSH 兜底拉起中: id=%s, host=%s:%s",
+            member.instance_id, host, port,
+        )
+        output = self._ssh_run_command(host, port, password, AUTODL_PRO_START_COMMAND)
+        logger.info(
+            "AutoDL 实例 ComfyUI 兜底拉起命令已执行: id=%s, output=%s",
+            member.instance_id, (output or "")[:120],
+        )
+
+    @staticmethod
+    def _probe_comfyui_ready(comfyui_base: str) -> bool:
+        """探活 /system_stats；https 不通时降级 http（平台协议未实测，见 _wait_comfyui_ready）。
+
+        不能只看 https：若实例只支持 http，单协议探测会一直失败 → 每 60s 误判未就绪并触发
+        一次无效 SSH 拉起。
+        """
+        candidates = [comfyui_base]
+        fallback = comfyui_base.replace("https://", "http://", 1)
+        if fallback != comfyui_base:
+            candidates.append(fallback)
+        for base in candidates:
+            try:
+                resp = requests.get(f"{base}/system_stats", timeout=8)
+            except requests.RequestException:
+                continue
+            if resp.status_code == 200:
+                return True
+        return False
+
+    @staticmethod
+    def _ssh_run_command(host: str, port: int, password: str, command: str) -> str:
+        """paramiko 单命令执行（连接即用即断；启动脚本内 setsid/nohup 后台进程不受断连影响）。
+
+        exec_command 的 timeout 只作用于 channel 读，不约束 recv_exit_status——远端命令
+        挂起时必须按 deadline 轮询退出状态，否则调用线程（调度/看门狗）会被无限挂起。
+        paramiko 异常不在通用池层 ``except (RequestException, RuntimeError)`` 名单里，
+        统一包装成 RuntimeError 才能被正确计失败。
+        """
+        if paramiko is None:
+            raise RuntimeError(
+                "paramiko 未安装，无法 SSH 兜底拉起 ComfyUI："
+                "请先 pip install paramiko（requirements.txt 已声明）"
+            )
+        client = paramiko.SSHClient()
+        try:
+            client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            client.connect(
+                hostname=host,
+                port=port,
+                username="root",
+                password=password,
+                timeout=AUTODL_PRO_SSH_CONNECT_TIMEOUT_SECONDS,
+                banner_timeout=AUTODL_PRO_SSH_CONNECT_TIMEOUT_SECONDS,
+                auth_timeout=AUTODL_PRO_SSH_CONNECT_TIMEOUT_SECONDS,
+                allow_agent=False,
+                look_for_keys=False,
+            )
+            _stdin, stdout, _stderr = client.exec_command(
+                command, timeout=AUTODL_PRO_SSH_COMMAND_TIMEOUT_SECONDS,
+            )
+            channel = stdout.channel
+            deadline = time.time() + AUTODL_PRO_SSH_COMMAND_TIMEOUT_SECONDS
+            while not channel.exit_status_ready():
+                if time.time() >= deadline:
+                    raise RuntimeError(
+                        f"SSH 命令执行超时（{AUTODL_PRO_SSH_COMMAND_TIMEOUT_SECONDS}s）: {command}"
+                    )
+                # 持续排空 stdout/stderr，防止远端写满管道后命令本身卡死
+                while channel.recv_ready():
+                    channel.recv(4096)
+                while channel.recv_stderr_ready():
+                    channel.recv_stderr(4096)
+                time.sleep(0.2)
+            exit_status = channel.recv_exit_status()
+            output = stdout.read().decode("utf-8", errors="replace").strip()
+            if exit_status != 0:
+                raise RuntimeError(
+                    f"SSH 拉起命令退出码非 0（exit={exit_status}）: {command}"
+                )
+            return output
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(
+                f"AutoDL SSH 执行失败: {type(exc).__name__}: {exc}"
+            ) from exc
+        finally:
+            client.close()
+
+    def _on_comfyui_unreachable(self, member: InstanceMember, cfg: dict,
+                                comfyui_base: str, consecutive_checks: int) -> None:
+        _send_alert(
+            "AUTODL_PRO_COMFYUI_UNREACHABLE",
+            f"AutoDL Pro 实例 ComfyUI 连续 {consecutive_checks} 次不可达，"
+            f"已判定服务停止并执行空闲关机止烧: uuid={member.instance_id}, base={comfyui_base}",
+        )
+
     def _wait_comfyui_ready(self, comfyui_base: str) -> str:
         """轮询 ComfyUI /system_stats 直至服务可访问（开机后 start_command 自启服务）。
 
@@ -332,6 +540,9 @@ class AutodlProInstanceManager(BaseComfyUIInstanceManager):
             time.sleep(self.status_poll_interval_seconds)
         raise RuntimeError(
             f"ComfyUI 服务就绪等待超时（{self.comfyui_ready_timeout_seconds}s）: {comfyui_base}"
+            f"（AutoDL 提示：平台状态 running 不代表服务已启动——控制台手动开机的实例不会"
+            f"执行 start_command，此场景已尝试 SSH 兜底执行 {AUTODL_PRO_START_COMMAND}；"
+            f"仍超时请检查实例内 /root/comfyui_guard.log、/root/comfyui_daemon.log 与显存/内存是否充足）"
         )
 
     def _before_boot(self, member: InstanceMember, cfg: dict) -> None:

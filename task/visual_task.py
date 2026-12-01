@@ -656,14 +656,7 @@ async def _submit_new_task(ai_tool):
                         default=RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT
                     )
                 next_trigger = datetime.now() + timedelta(seconds=delay)
-                # 回滚抢占的 PROCESSING(1) → PENDING(0)（CAS：不覆盖期间发生的取消/终态）
-                AIToolsModel.transition_status(
-                    task_id, [AI_TOOL_STATUS_PROCESSING], AI_TOOL_STATUS_PENDING
-                )
-                TasksModel.update_by_task_id(
-                    task_id, status=TASK_STATUS_QUEUED, next_trigger=next_trigger
-                )
-                logger.info(f"Task {task_id} upstream congested, re-queued, will retry in {delay}s")
+                _requeue_upstream_congested(task_id, delay, next_trigger)
                 return PROCESS_RESULT_IN_FLIGHT  # 已自行设置 next_trigger，外层不得再退避覆盖
 
             # 处理需要重试的情况（通常是网络异常）
@@ -1364,6 +1357,29 @@ async def _handle_task_success(project_id, task_id, media_url):
         # 无论如何都释放 RunningHub 槽位
         RunningHubSlotsModel.release_slot_by_project_id(project_id)
         logger.info(f"Released RunningHub slot for project_id: {project_id}")
+
+
+def _requeue_upstream_congested(task_id, delay_seconds: int, next_trigger=None) -> None:
+    """上游拥堵回队：任务回 QUEUED + 推后 next_trigger。
+
+    ⚠️ 本函数**不得**修改 try_count：平台限流 / 自托管实例池满不是用户的失败，
+    按失败次数判死会让任务在平台恢复前就被判死退款。也不退算力、不切换实现方。
+
+    独立成模块级函数是为了让这条"不消耗 try_count"的契约可被单测锁住
+    （2026-12-01 事故：实例在平台侧被释放后任务在此路径无限回队 691 次）。
+    """
+    if next_trigger is None:
+        next_trigger = datetime.now() + timedelta(seconds=delay_seconds)
+    # 回滚抢占的 PROCESSING(1) → PENDING(0)（CAS：不覆盖期间发生的取消/终态）
+    AIToolsModel.transition_status(
+        task_id, [AI_TOOL_STATUS_PROCESSING], AI_TOOL_STATUS_PENDING
+    )
+    TasksModel.update_by_task_id(
+        task_id, status=TASK_STATUS_QUEUED, next_trigger=next_trigger
+    )
+    logger.info(
+        f"Task {task_id} upstream congested, re-queued, will retry in {delay_seconds}s"
+    )
 
 
 def _handle_task_failure(

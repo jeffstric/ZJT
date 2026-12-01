@@ -31,6 +31,14 @@
 - `_before_boot`：开机前置检查（如 AutoDL 余额闸门）。
 - `_on_watchdog`：看门狗平台扩展，不得改变通用空闲关机判定。
 - `_on_shutdown_error`：关机失败告警。
+- `_ensure_service_started(member, cfg, comfyui_base)`：**平台 running 但 ComfyUI 未就绪时的
+  兜底拉起**（`ensure_instance_running` 在平台状态已是 running 的分支调用）。返回当前是否
+  已就绪；实现方必须自带冷却闸门（就绪轮询每 `status_poll_interval` 走一轮）。默认 no-op。
+  AutoDL Pro 用 SSH 执行镜像内幂等入口（2026-12-01 事故：控制台手动开机的实例不会执行
+  `start_command`，平台 running 但服务永远不起、且因状态恒为 running 而不自愈）；
+  优云智算在 `_resolve_comfyui_base` 内已实现同等兜底（含端口放行三态判定），未接入本 hook。
+- `_on_comfyui_unreachable(member, cfg, base, consecutive_checks)`：看门狗判定服务死亡
+  （连续 N 次 `/queue` 探不通）时的告警扩展，关机动作由通用层执行。
 
 通用层负责 `/system_stats` 就绪探测与 `/queue` 深度查询；平台 hook 返回的具体地址
 可带端口/协议差异。
@@ -88,6 +96,40 @@ Admin 的入池、替换、销毁也使用同一把 provider 锁，因此调度�
 - 平台连接错误可安全换实例；HTTP 响应或读写超时等“结果未知”场景不得换实例，也不得
   跨供应商切换实现方。
 
+### 永久性故障（实例在平台侧已不存在）
+
+熔断指数退避只适用于**瞬时**故障。实例被释放/销毁属**不可重试**故障：重试永远不会
+成功，若按瞬时故障处理会被退避拖成数小时的「假活跃任务」（2026-12-01 事故：AutoDL Pro
+槽位 0 的死实例让任务 #569 重试 30 次、跨 17 小时才落终态，同期管理端改槽位被 409
+锁死）。
+
+判定与处置链路：
+
+1. 平台 adapter 覆写 `_is_permanent_failure(exc)` 声明自己的口径：
+   - AutoDL Pro：`AutodlProApiError.code == "RecordNotFoundError"`，或 msg 含
+     「未查询到相关实例」。
+   - 仙宫云：`XiangongyunApiError.msg` 含「不存在/not found/已删除/已销毁」，或 HTTP 404。
+   - 优云智算：`CompshareApiError` 含「实例不存在/不存在或不可见」。
+2. 通用层 `query_instance_status` 命中后调 `_mark_dead()` 置 `permanently_dead`，
+   抛 `InstancePoolDeadError`（`InstancePoolUnavailableError` 子类，
+   **与可重试的 `InstancePoolBusyError` 严格分开**）。
+3. 已标记 dead 的实例：候选选择跳过、看门狗跳过（不再刷「状态查询失败」日志）、
+   `report_instance_failure` 直接返回（不再重开熔断）。
+4. 池内**全部**实例 dead → `_reserve_candidate` 抛 `InstancePoolDeadError`；驱动把它翻成
+   `retry=False`，调度器走 `_handle_task_failure`：CAS 置 FAILED + 退算力 + 释放绑定，
+   用户约 1 分钟内看到失败与退款。
+5. 提交后在途任务轮询期遇到 dead → `_handle_unreachable` 立即判 `TASK_LOST`，不等
+   `XGY_DEAD_CONFIRM_ROUNDS`。
+6. 管理员在管理页重新保存该槽位（`register_provisioned_instance`）会清除 dead 标记，
+   允许重新探测——对应「已在平台侧重建同名实例」的场景。
+
+### 拥堵回队的边界
+
+`retry_reason=UPSTREAM_CONGESTED` 回队（`task/visual_task.py:_requeue_upstream_congested`）
+**不消耗 try_count**、不退算力——平台忙/池满不是用户的失败。因此这条路径必须由
+「池内是否还有可用实例」来兜底：全部 dead 时抛 DeadError 直接判死，不会无限回队。
+仍会「池内有活实例但全忙」而反复回队（真实容量不足），保持现状语义。
+
 ## 任务绑定与重启恢复
 
 驱动在 acquire 的 `on_reserved` 回调内把通用绑定写入 `ai_tools.extra_config`：
@@ -123,6 +165,33 @@ compshare_comfyui_api_config.md「驱动对接」。
 ComfyUI `/queue` 空，才执行平台关机；关机前在实例锁与池锁内复查计数。单实例异常
 不阻断其他实例；fork 子进程必须先 pid 守卫，不碰共享锁、不启动看门狗。
 
+### 「探不通」≠「繁忙」（2026-12-01 修正）
+
+`/queue` 查询分三态：**深度 >0** = 繁忙（刷新 `last_activity`，不关机）；**深度 =0** =
+空闲（走关机）；**查询失败（None）** = 服务探不通。旧实现把探不通并入繁忙，导致
+「实例开着但 ComfyUI 已死」永远不会被空闲关机，实例空烧计费（真实事故：AutoDL Pro
+¥1.68/时，GPU 利用率 0%）。
+
+现行为：探不通**不刷新** `last_activity`，`InstanceState.queue_unreachable_checks` 连续
+累加，达到 `COMFYUI_INSTANCE_UNREACHABLE_SHUTDOWN_TICKS`（3 tick × 60s）后判定服务
+死亡 → 调 `_on_comfyui_unreachable` 告警（平台可覆写）→ 执行关机；期间只要有一次
+可读即清零。平台若在看门狗前自己拉起服务（如 compshare `_on_watchdog` 未就绪抛错
+跳过关机），不会进入该判定。
+
+### 自动关机总开关
+
+`{prefix}.idle_shutdown_enabled`（缺省启用；`0/false/off/no` 关闭，热更新）。关闭后
+看门狗在空闲阈值到达时只执行平台扩展 hook（余额告警等），**不探测 `/queue`、不关机**；
+实例会持续计费直到人工/控制台关机。当前仅 AutoDL Pro 注册了该配置键
+（`autodl_pro.idle_shutdown_enabled`），其它 provider 读取同名字段、缺省仍为启用。
+
+**管理界面**：「自托管实例池」页面设置行有「空闲自动关机」勾选框 + 「空闲阈值（分钟）」
+输入框，与分配策略一起通过
+`PUT /api/admin/comfyui-instance-pools/{provider}/settings` 保存（请求体
+`{strategy, idle_shutdown_enabled, idle_shutdown_minutes}`，三者均可单独提交）；
+写入走 `batch_update_system_configs` upsert，键未落库时会自动创建，因此也同步出现在
+后台「系统配置」列表里。关闭后页面会展示持续计费告警文案。
+
 ## 管理界面与 provider 注册
 
 `task/visual_drivers/comfyui_instance_pool_registry.py` 维护 provider 注册表；管理后台
@@ -148,6 +217,63 @@ provider 的套路：实现四个平台 hook（平台特有逻辑放子类，如
 从池移除、能力内的平台销毁。「从池移除」只清除本系统绑定，绝不调用云平台销毁。
 添加/编辑成员的弹窗内含平台字段：新建时可直接切换目标平台（切换后按目标平台
 同槽位状态重建表单），编辑时平台只读（实例已绑定该平台，更换平台需移除后重加）。
+
+### 「平台状态」与「ComfyUI 服务」分开展示（2026-12-01）
+
+- **平台状态**列 = `runtime.status_cache`，即云平台 `/status` 原值（`running`/`shutdown`），
+  语义只是「机器开着」。
+- **ComfyUI 服务**列 = `runtime.comfyui_ready`（`comfyui_base` 是否已探活成功缓存）：
+  就绪 / 未就绪 / —。平台 running 但该列为「未就绪」即为「实例开着、服务没起」，
+  通常是控制台手动开机后实例内启动脚本未经 `start_command` 执行。
+
+### 并发任务数口径
+
+页面「活跃任务」列与顶部「本池并发任务 N」都用 **DB 跨进程计数**
+（`AIToolsModel.list_active_comfyui_instance_tasks` / `count_active_comfyui_instance_tasks`），
+与 409 拦截判定**完全同口径**。`runtime.active_tasks` 只是本进程内存计数，两者可能不同
+（多 worker / fork 子进程场景），不要拿它判断「为什么改不了槽位」。
+payload 字段：每个 member 带 `active_tasks_db` + `active_task_ids`，快照带
+`active_tasks_total`。
+
+### 实例禁用
+
+`{prefix}.disabled`（槽位 0）与 `{prefix}.pool.{slot}.disabled`（扩展槽位）为字符串
+配置（`1`/`0`），三家 provider 均已注册。禁用后：
+
+- `_reserve_candidate` 跳过该实例，不再分配新任务；
+- 实例仍留在池里、配置与运行态都保留；
+- 全部实例被禁用 → 抛 `InstancePoolUnavailableError`（可重试，等管理员恢复），
+  **不是** DeadError（不能因为管理员禁用就判死用户任务）。
+
+典型用法：把实例设为禁用 → 等在途任务跑完（并发归 0）→ 手动关机省 GPU 费。
+
+### 手动关机（与销毁的区别）
+
+`POST /api/admin/comfyui-instance-pools/{provider}/members/{slot}/shutdown` →
+`BaseComfyUIInstanceManager.shutdown_instance()`：
+
+| 操作 | 平台侧效果 | 数据 | 可恢复 |
+|---|---|---|---|
+| 手动关机 | 停机，GPU 停止计费 | 保留 | 可再次开机 |
+| 从池移除 | 平台侧无动作 | 保留 | 重新添加即可 |
+| 销毁实例 | 真实释放云资源 | **丢失** | 不可恢复 |
+
+关机前置校验：DB 跨进程活跃任务数与本进程内存计数**都**必须为 0，否则 409 并列出任务号。
+已处于非运行状态时返回 `shutdown: false`（幂等，不报错）。
+
+### 强制解绑摘池
+
+`PUT .../members/{slot}`（body `force: true`）与 `DELETE .../members/{slot}?force=true`
+在实例仍有活跃任务时不再直接 409，而是：
+
+1. 列出阻塞任务号（`#569` 形式）；
+2. 探测实例在平台侧是否还存在（`_is_permanent_failure` 通路），在 409 文案里明确
+   「该实例在平台侧已不存在，建议强制摘池」/「仍存在，可等待任务完成或强制解绑」；
+3. 管理员二次确认后带 `force` 重试：对每个活跃任务
+   `release_instance` 归还计数 + 从 `extra_config` 删除 `comfyui_instance` 绑定，
+   **不改任务 status**；
+4. 任务下一轮重试重新 acquire，可改派到池内其他实例；若原实例已 dead，
+   由永久失效判定负责最终收敛（置 FAILED + 退款）。
 
 ## 静态局域网实例（jeffS7，2026-11-25 机器侧就绪）
 
@@ -221,18 +347,29 @@ ComfyUI 就绪约 2 分钟 → 上传 2 张参考图（png 经本地 URL 下载 
 - `tests/base/test_comfyui_instance_pool_db_lock.py`：真实测试库 + 真实连接池执行锁函数
   （获取/释放、临界区异常释放、锁被占 503、缓存失效、561 的 acquire 调用栈）。
 - `tests/base/test_comfyui_instance_pool.py`：fake adapter 覆盖成员解析、并发预留、
-  策略、熔断/半开、busy 独立、回调顺序、恢复计数与看门狗。
+  策略、熔断/半开、busy 独立、回调顺序、恢复计数与看门狗；**另覆盖永久失效
+  （dead 标记 / 跳过分配 / 全 dead 抛 DeadError / 不重开熔断 / 看门狗跳过 /
+  重新保存清除标记）、禁用实例（跳过 / 全禁用抛 Unavailable 而非 Dead）与
+  手动关机（成功 / 有活跃任务拒绝 / 已停机幂等）**。
 - `tests/base/test_comfyui_instance_pool_registry.py`：provider 注册/查询/重复注册。
 - `tests/api/test_admin_comfyui_instance_pool.py`：fake provider 复用通用管理 API，
-  证明界面与接口未绑定仙宫云。
+  证明界面与接口未绑定仙宫云；**另覆盖 409 带任务号与平台存活判定、force 解绑摘池
+  （任务 status 不变）、disabled 写入（含槽位 0 不覆盖 instance_uuid）、
+  `active_tasks_db`/`active_task_ids` 口径、手动关机的并发校验**。
+- `tests/task/test_visual_task_pool_congested_requeue.py`：拥堵回队契约——
+  不消耗 try_count、延迟取 `COMFYUI_INSTANCE_BUSY_COOLDOWN_SECONDS`、
+  DeadError 与 BusyError 语义分离（2026-12-01 事故补覆盖）。
 - `tests/base/test_xiangongyun_instance_manager.py` / `tests/api/test_admin_xgy_provision.py`：
   仙宫云 adapter 与开通/销毁端点。
 - `tests/base/test_autodl_pro_instance_manager.py`：AutoDL Pro adapter（四 hook 契约、
   开机前余额闸门、看门狗余额告警节流、https→http 协议降级、销毁、注册表 capabilities
-  全 False；通用池行为由本文件 fake adapter 用例覆盖，不重复测）。
+  全 False；**另覆盖 `RecordNotFoundError` → DeadError**）。
 - `tests/base/test_autodl_pro_drivers.py` 覆盖 AutoDL Pro ref2v 和 i2v 的 provider 归属、
-  注册链路和构造时的配置校验，并验证 ref2v 的 queue/history 双查判死。
-- `web/tests/admin_self_hosted_instance_pool.test.js`：管理页 provider 切换、槽位编辑、
-  摘池/销毁分流与策略保存。
+  注册链路和构造时的配置校验，并验证 ref2v 的 queue/history 双查判死；
+  **另验证 `InstancePoolDeadError` → `retry=False`（不可重试）**。
+- `web/tests/admin_self_hosted_instance_pool.test.js`：管理页 provider 切换（含切换后
+  重新拉取槽位）、槽位编辑（含 disabled/force 字段）、摘池/销毁分流与策略保存；
+  **另覆盖 409 二次确认后带 force 重试（PUT 与 DELETE 两条）、并发非 0 拒绝关机、
+  并发为 0 调用关机端点、禁用/启用提交 disabled**。
 - `tests/task/test_visual_task_uncertain_submission.py`：结果未知时禁止企业版跨实现方
   重试。

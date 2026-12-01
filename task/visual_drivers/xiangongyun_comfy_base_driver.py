@@ -49,6 +49,8 @@ from config.constant import (
     XGY_RESULT_DOWNLOAD_TIMEOUT_SECONDS,
     XGY_SUBMIT_TIMEOUT_SECONDS,
     XGY_TASK_MAX_AGE_SECONDS,
+    XGY_UPLOAD_MAX_ATTEMPTS,
+    XGY_UPLOAD_RETRY_DELAY_SECONDS,
 )
 from config.unified_config import DriverImplementation, VideoResolution
 from model.ai_tools import AIToolsModel
@@ -56,7 +58,7 @@ from utils.image_upload_utils import upload_media_to_cdn_sync
 from utils.sentry_util import AlertLevel, SentryUtil
 
 from .base_video_driver import BaseVideoDriver
-from .comfyui_instance_pool import InstancePoolBusyError
+from .comfyui_instance_pool import InstancePoolBusyError, InstancePoolDeadError
 from .xiangongyun_instance_manager import xiangongyun_instance_manager
 
 # 模板目录（task/visual_drivers/templates/，与镜像内环境配套）
@@ -311,6 +313,22 @@ class XiangongyunComfyBaseDriver(BaseVideoDriver):
                         ),
                     )
                 except (requests.RequestException, RuntimeError) as exc:
+                    if isinstance(exc, InstancePoolDeadError):
+                        # 实例在平台侧已不存在：重试永远不会成功，直接落终态失败
+                        # （调度器按 retry=False 走 _handle_task_failure 退款）。
+                        self._send_alert(
+                            f"{self._ALERT_PREFIX}_INSTANCE_GONE",
+                            f"{self._PROVIDER_LABEL}实例在平台侧已不存在，任务终止: "
+                            f"task_id={task_id}, error={exc}",
+                            {"task_id": task_id},
+                        )
+                        return {
+                            "success": False,
+                            "error": "生成实例已被平台释放，请联系管理员处理",
+                            "error_type": "SYSTEM",
+                            "error_detail": str(exc),
+                            "retry": False,
+                        }
                     if isinstance(exc, InstancePoolBusyError):
                         return {
                             "success": False,
@@ -412,6 +430,24 @@ class XiangongyunComfyBaseDriver(BaseVideoDriver):
         """在一次 acquire 预留内上传全部素材并提交；私有 _instance_fault 不传出驱动。"""
         task_id = ctx.get("task_id")
         async with httpx.AsyncClient(timeout=XGY_SUBMIT_TIMEOUT_SECONDS) as client:
+            # 提交前模型预检：实例刚起、/system_stats 已 200 但模型目录可能为空
+            # （跨区实例的 autodl-fs 无数据、镜像里烙了填充标记跳过下载）。不做预检会在
+            # /prompt 阶段拿到 400 value_not_in_list，按「提交结果不确定」终态失败。
+            model_error = await self._preflight_instance_models(client, comfyui_base)
+            if model_error:
+                self._send_alert(
+                    f"{self._ALERT_PREFIX}_INSTANCE_MODELS_MISSING",
+                    f"{self._PROVIDER_LABEL}实例缺少模型，拒绝提交: {model_error}",
+                    {"task_id": task_id, "instance_base": comfyui_base},
+                )
+                return {
+                    "success": False, "error": "生成实例缺少模型文件",
+                    "error_type": "SYSTEM",
+                    "error_detail": f"{model_error}（请在实例内运行 /root/autodl_fill_models.sh "
+                                    f"完成模型填充，或改派同区已填充实例）",
+                    "retry": False, "_instance_fault": True,
+                }
+
             uploaded: Dict[str, str] = {}
             for item in self._material_uploads(ctx):
                 name, err, error_kind = await self._upload_media_to_comfyui(
@@ -557,7 +593,15 @@ class XiangongyunComfyBaseDriver(BaseVideoDriver):
                 self._clear_task_state(project_id)
                 return self._task_lost_failure("视频生成超时，请重新发起")
 
-            comfyui_base = manager.comfyui_base_url(instance_id)
+            try:
+                comfyui_base = manager.comfyui_base_url(instance_id)
+            except (requests.RequestException, RuntimeError) as exc:
+                # 地址解析失败（平台侧实例关机后公网域名可能为空/查询失败）：
+                # 走「不可达」判定而非直接判失败——由实例状态探测确认关机/释放。
+                self.logger.warning(
+                    f"{self._PROVIDER_LABEL}实例地址解析失败: instance={instance_id}, {exc}"
+                )
+                return self._handle_unreachable(task_key, instance_id, project_id, "network")
             history, failure_kind = self._probe_history(comfyui_base, project_id)
             if history is None:
                 return self._handle_unreachable(task_key, instance_id, project_id, failure_kind)
@@ -685,7 +729,11 @@ class XiangongyunComfyBaseDriver(BaseVideoDriver):
 
         failure_kind 仅在请求失败时非空：
           - "gateway_5xx"：网关 502/503/504，后端 8188 无进程监听 = ComfyUI 进程死亡信号
-          - "network"：超时/建连失败等瞬时网络抖动（不能据此判死）
+          - "service_down"：HTTP 404——活着的 ComfyUI 对 /history/{id} 永远返回 200（未知 id
+            返回 {}），404 只可能来自平台代理「后端没监听」：实例关机或 ComfyUI 进程死亡。
+            2026-12-01 实测 AutoDL Pro 关机后公网 6006 域名返回 404（不是 5xx），旧实现把它
+            归为 network → 不查实例状态 → 任务一直 RUNNING 空转直到 30 轮重试/绝对时限。
+          - "network"：超时/建连失败等瞬时网络抖动（不能单次据此判死）
         """
         url = f"{comfyui_base}/history/{project_id}"
         try:
@@ -696,6 +744,8 @@ class XiangongyunComfyBaseDriver(BaseVideoDriver):
             status_code = getattr(getattr(exc, "response", None), "status_code", None)
             if status_code in (502, 503, 504):
                 return None, "gateway_5xx"
+            if status_code == 404:
+                return None, "service_down"
             return None, "network"
         except (requests.RequestException, ValueError):
             return None, "network"
@@ -719,21 +769,38 @@ class XiangongyunComfyBaseDriver(BaseVideoDriver):
     def _handle_unreachable(
         self, task_key, instance_id: str, project_id: str, failure_kind: Optional[str]
     ) -> Dict[str, Any]:
-        """history 请求失败：网络抖动温和重试；网关 5xx 区分实例关机与 ComfyUI 进程死亡。
+        """history 请求失败：区分「实例已关机/释放」「ComfyUI 进程死亡」「瞬时网络抖动」。
+
+        判死分层（2026-12-01 修复「关机后在途任务空转到 30 轮重试」）：
+        - gateway_5xx / service_down（404）：首轮容忍、第二轮起同时探测实例平台状态——
+          非 running → 判「实例已关机」；running → 判「ComfyUI 进程死亡」。
+        - network（超时/建连失败）：连续 XGY_DEAD_CONFIRM_ROUNDS 轮后补一次平台状态探测
+          （部分平台关机后代理直接断连/给非 5xx，单看 HTTP 码分不出来），非 running 同样
+          判关机；running 则继续等待，不把瞬时网络抖动误判成服务死亡。
 
         轮询期绝不调 ensure_instance_running：实例 running 时 120s 就绪死等纯白等
         （ComfyUI 死了不会自愈）；实例关机时在途任务必丢，拉起也救不回、白烧开机费。
         """
-        if failure_kind != "gateway_5xx":
+        rounds = self._bump_observation(self._UNREACHABLE_OBSERVATIONS, project_id)
+        if failure_kind == "network" and rounds < XGY_DEAD_CONFIRM_ROUNDS:
             return {"status": "RUNNING", "message": "实例短暂不可达，下一轮重试"}
 
         try:
             instance_status = self._get_instance_manager().query_instance_status(instance_id)
+        except InstancePoolDeadError as exc:
+            # 实例在平台侧已被释放：在途任务必丢，继续轮询没有意义，立即判失败。
+            self._send_alert(
+                f"{self._ALERT_PREFIX}_INSTANCE_GONE",
+                f"{self._PROVIDER_LABEL}实例在平台侧已不存在，在途任务中断: instance={instance_id}",
+                {"prompt_id": project_id, "instance_id": instance_id},
+            )
+            self._get_instance_manager().release_instance(task_key, instance_id)
+            self._clear_task_state(project_id)
+            return self._task_lost_failure("生成实例已被平台释放，任务已中断，请重新发起")
         except (requests.RequestException, RuntimeError) as exc:
             self.logger.warning(f"{self._PROVIDER_LABEL}实例状态查询失败: instance={instance_id}, {exc}")
             return {"status": "RUNNING", "message": "实例状态查询失败，下一轮重试"}
 
-        rounds = self._bump_observation(self._UNREACHABLE_OBSERVATIONS, project_id)
         if str(instance_status or "").lower() != "running":
             if rounds < XGY_DEAD_CONFIRM_ROUNDS:
                 return {"status": "RUNNING", "message": "实例非运行状态，等待下一轮确认"}
@@ -748,14 +815,18 @@ class XiangongyunComfyBaseDriver(BaseVideoDriver):
             self._clear_task_state(project_id)
             return self._task_lost_failure("生成实例已关机，任务已中断，请重新发起")
 
+        if failure_kind == "network":
+            # 实例 running 但网络连续不可达：继续等待，不判 ComfyUI 死亡
+            return {"status": "RUNNING", "message": "实例网络不可达，下一轮重试"}
         if rounds < XGY_DEAD_CONFIRM_ROUNDS:
             return {"status": "RUNNING", "message": "实例短暂不可达，下一轮重试"}
-        # 实例 running 但 8188 网关 5xx = ComfyUI 进程死亡（平台不会自愈拉起），结果不可恢复
+        # 实例 running 但网关 5xx/404 = ComfyUI 进程死亡（平台不会自愈拉起），结果不可恢复
         self._send_alert(
             f"{self._ALERT_PREFIX}_COMFYUI_DEAD",
-            f"{self._PROVIDER_LABEL}实例 ComfyUI 服务死亡（实例 running、8188 网关 5xx）: "
-            f"instance={instance_id}",
-            {"prompt_id": project_id, "instance_id": instance_id},
+            f"{self._PROVIDER_LABEL}实例 ComfyUI 服务死亡（实例 running、请求不可达: "
+            f"{failure_kind}）: instance={instance_id}",
+            {"prompt_id": project_id, "instance_id": instance_id,
+             "failure_kind": failure_kind},
         )
         self._get_instance_manager().release_instance(task_key, instance_id)
         self._clear_task_state(project_id)
@@ -871,34 +942,93 @@ class XiangongyunComfyBaseDriver(BaseVideoDriver):
                     return None, f"{description}文件不存在: {media_path}", "USER"
 
             ext = os.path.splitext(source)[1] or ".bin"
+            # 文件名只生成一次：重试复用同名 + overwrite=true，实例 input 目录不产生孤儿文件
             upload_name = f"{base_name}_{uuid_module.uuid4().hex[:8]}{ext}"
-            with open(source, "rb") as media_file:
-                files = {"image": (upload_name, media_file, "application/octet-stream")}
-                phase = "INSTANCE"
-                resp = await client.post(
-                    f"{comfyui_base}/upload/image",
-                    files=files,
-                    data={"overwrite": "true", "type": "input"},
-                )
-            if resp.status_code != 200:
-                return (
-                    None,
-                    f"{description}上传实例失败: HTTP {resp.status_code} {(resp.text or '')[:120]}",
-                    "INSTANCE",
-                )
-            payload = resp.json()
-            uploaded_name = payload.get("name") or upload_name
-            subfolder = str(payload.get("subfolder") or "")
-            return (f"{subfolder}/{uploaded_name}" if subfolder else uploaded_name), None, None
+            phase = "INSTANCE"
+            last_error = ""
+            for attempt in range(1, XGY_UPLOAD_MAX_ATTEMPTS + 1):
+                retryable = False
+                try:
+                    with open(source, "rb") as media_file:
+                        files = {"image": (upload_name, media_file, "application/octet-stream")}
+                        resp = await client.post(
+                            f"{comfyui_base}/upload/image",
+                            files=files,
+                            data={"overwrite": "true", "type": "input"},
+                        )
+                except (httpx.HTTPError, OSError) as exc:
+                    # AutoDL/优云智算公网代理上传大文件偶发中途断连；httpx 超时/断连异常
+                    # 的 str 常为空，必须带类名否则日志只剩「上传实例异常: 」
+                    last_error = f"{type(exc).__name__}: {exc}"
+                    retryable = True
+                else:
+                    if resp.status_code == 200:
+                        try:
+                            payload = resp.json()
+                        except ValueError as exc:
+                            # 200 但响应体被截断（连接中途重置）：重试幂等
+                            last_error = f"响应解析失败({type(exc).__name__})"
+                            retryable = True
+                        else:
+                            uploaded_name = payload.get("name") or upload_name
+                            subfolder = str(payload.get("subfolder") or "")
+                            return (
+                                f"{subfolder}/{uploaded_name}" if subfolder else uploaded_name
+                            ), None, None
+                    else:
+                        last_error = f"HTTP {resp.status_code} {(resp.text or '')[:120]}"
+                        # 网关/限流/无后端(404：AutoDL 代理在实例关机或后端未挂载时返回)可重试；
+                        # 其余 4xx 属参数类错误，重试无意义
+                        retryable = resp.status_code in (404, 429, 502, 503, 504)
+                if retryable and attempt < XGY_UPLOAD_MAX_ATTEMPTS:
+                    self.logger.warning(
+                        f"{description}上传实例失败（第 {attempt}/{XGY_UPLOAD_MAX_ATTEMPTS} 次，"
+                        f"{last_error}），{XGY_UPLOAD_RETRY_DELAY_SECONDS * attempt}s 后重试"
+                    )
+                    await asyncio.sleep(XGY_UPLOAD_RETRY_DELAY_SECONDS * attempt)
+                    continue
+                break
+            return None, f"{description}上传实例失败: {last_error}", "INSTANCE"
         except (httpx.HTTPError, OSError, ValueError) as exc:
             prefix = "上传实例异常" if phase == "INSTANCE" else "读取/下载异常"
-            return None, f"{description}{prefix}: {exc}", phase
+            return None, f"{description}{prefix}({type(exc).__name__}: {exc})", phase
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 try:
                     os.remove(tmp_path)
                 except OSError:
                     self.logger.warning(f"临时素材文件清理失败: {tmp_path}")
+
+    async def _preflight_instance_models(
+        self, client: "httpx.AsyncClient", comfyui_base: str,
+    ) -> Optional[str]:
+        """提交前模型预检：实例是否至少挂着真实模型文件（查 ComfyUI /object_info/VAELoader）。
+
+        背景（2026-12-01 任务 577）：跨区新实例的 autodl-fs 为空，但镜像里烙了填充完成
+        标记 → 启动脚本跳过下载、ComfyUI 空模型起来了；提交时 /prompt 才返回
+        ``400 value_not_in_list: vae_name ... not in ['pixel_space']``，任务按「提交结果
+        不确定」终态失败（全额扣费后再退款）。VAELoader 内置的 ``pixel_space`` 是伪 VAE，
+        列表只剩它即说明实例上一个模型都没有。
+
+        返回错误描述或 None；探测失败（网络/接口变更）一律放行——预检只为提前暴露
+        「实例没模型」，不得因探测本身失败误杀正常提交。
+        """
+        try:
+            resp = await client.get(f"{comfyui_base}/object_info/VAELoader")
+        except (httpx.HTTPError, RuntimeError):
+            return None
+        if getattr(resp, "status_code", None) != 200:
+            return None
+        try:
+            info = resp.json()
+            names = info["VAELoader"]["input"]["required"]["vae_name"][0]
+        except (ValueError, KeyError, TypeError, IndexError):
+            return None
+        if not isinstance(names, list):
+            return None
+        if any(str(name) and str(name) != "pixel_space" for name in names):
+            return None
+        return "实例 VAE 模型列表为空（仅 pixel_space），ComfyUI 未挂载任何模型文件"
 
     # ==================== 工作流图构建 ====================
 

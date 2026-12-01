@@ -105,6 +105,21 @@ class XiangongyunInstanceManager(BaseComfyUIInstanceManager):
 
     # ==================== 仙宫云生命周期 hook ====================
 
+    def _is_permanent_failure(self, exc: Exception) -> bool:
+        """仙宫云「实例在平台侧已不存在」判定。
+
+        实例被销毁后查询接口会返回 404 或 success=false 的业务错误；这类故障
+        重试永远不会成功，任务必须尽快落终态失败（并退款）。
+        """
+        if isinstance(exc, XiangongyunApiError):
+            msg = str(getattr(exc, "msg", "") or "")
+            if any(token in msg for token in ("不存在", "not found", "NotFound", "已删除", "已销毁")):
+                return True
+            return False
+        response = getattr(exc, "response", None)
+        status_code = getattr(response, "status_code", None)
+        return status_code == 404
+
     def _query_instance_status(self, member: InstanceMember, cfg: dict) -> Optional[str]:
         data = self._api_get(
             cfg["base_url"], cfg["api_key"], f"/open/instance/{member.instance_id}"

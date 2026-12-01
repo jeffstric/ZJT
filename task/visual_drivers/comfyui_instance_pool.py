@@ -21,6 +21,7 @@ from config.constant import (
     COMFYUI_INSTANCE_CIRCUIT_FAIL_THRESHOLD,
     COMFYUI_INSTANCE_CIRCUIT_MAX_COOLDOWN_SECONDS,
     COMFYUI_INSTANCE_POOL_MAX,
+    COMFYUI_INSTANCE_UNREACHABLE_SHUTDOWN_TICKS,
     COMFYUI_POOL_STRATEGY_LEAST_BUSY,
     COMFYUI_POOL_STRATEGY_ROUND_ROBIN,
 )
@@ -39,12 +40,22 @@ class InstancePoolBusyError(InstancePoolUnavailableError):
     """池内实例均在忙碌/冷却中；调用方应延迟重试且不计任务失败次数。"""
 
 
+class InstancePoolDeadError(InstancePoolUnavailableError):
+    """池内实例在平台侧已永久失效（实例被释放/销毁）。
+
+    与 :class:`InstancePoolBusyError` 的关键差别是**不可重试**：实例已不存在，
+    重试永远不会成功，调用方应把任务落终态失败（并退款），而不是无限回队。
+    """
+
+
 @dataclass(frozen=True)
 class InstanceMember:
     provider: str
     instance_id: str
     slot: int
     note: str = ""
+    # 管理员禁用：实例仍留在池里保留配置，但不再被分配新任务。
+    disabled: bool = False
 
 
 @dataclass
@@ -63,7 +74,12 @@ class InstanceState:
     half_open_in_flight: bool = False
     busy_until: float = 0.0
     queue_depth: int = 0
+    # 看门狗连续「/queue 探不通」次数（区分服务死亡与队列繁忙；见 _watchdog_member）
+    queue_unreachable_checks: int = 0
     shutdown_in_progress: bool = False
+    # 平台侧实例已不存在（被释放/销毁）：重试无意义，跳过分配并快速判死。
+    permanently_dead: bool = False
+    dead_reason: str = ""
 
 
 class BaseComfyUIInstanceManager:
@@ -112,8 +128,50 @@ class BaseComfyUIInstanceManager:
     def _on_watchdog(self, member: InstanceMember, cfg: dict) -> None:
         """平台可选看门狗扩展；不得改变通用空闲关机判定。"""
 
+    def _ensure_service_started(self, member: InstanceMember, cfg: dict,
+                                comfyui_base: str) -> bool:
+        """平台可选：地址已知但 ComfyUI 可能没起时的兜底拉起，返回当前是否已就绪。
+
+        触发场景：平台状态 ``running``（控制台手动开机/平台重启/进程 OOM）但实例内
+        没有任何东西把 ComfyUI 拉起来——通用层见 running 就不再下发开机命令，若无
+        本 hook 会一直等到就绪超时，且因状态永远 running 而**永不自愈**。
+        实现方必须自带冷却闸门（就绪轮询每 status_poll_interval 走一轮，不得反复拉起）。
+        优云智算已在 ``_resolve_comfyui_base`` 内实现同等兜底（含端口放行三态判定），
+        故未接入本 hook。
+        """
+        return False
+
+    def _on_comfyui_unreachable(self, member: InstanceMember, cfg: dict,
+                                comfyui_base: str, consecutive_checks: int) -> None:
+        """平台可选：看门狗判定服务死亡（连续 N 次探不通）时的告警扩展。"""
+
     def _on_shutdown_error(self, member: InstanceMember, exc: Exception) -> None:
         """平台可选关机失败告警。"""
+
+    def _is_permanent_failure(self, exc: Exception) -> bool:
+        """平台可选判定：异常是否代表「实例在平台侧已永久不存在」。
+
+        实例被释放/销毁属于**不可重试**故障：重试永远不会成功，必须让任务尽快
+        落终态失败（并退款），否则会被熔断指数退避拖成数小时的假活跃任务，
+        连带把管理端「改槽位」锁死。子类按各自平台的错误码覆写。
+        """
+
+        return False
+
+    def _mark_dead(self, instance_id: str, reason: str) -> None:
+        """标记实例永久失效；后续分配直接跳过，不再做指数退避探测。"""
+        final_reason = reason or "实例在平台侧已不存在"
+        with self._lock:
+            state = self._state(instance_id)
+            state.permanently_dead = True
+            state.dead_reason = final_reason
+            state.half_open_in_flight = False
+            state.circuit_open_until = 0.0
+            state.busy_until = 0.0
+        logger.warning(
+            "ComfyUI 实例已永久失效（平台侧不存在），后续不再分配: provider=%s, id=%s, reason=%s",
+            self.provider_name, instance_id, final_reason,
+        )
 
     # ==================== 配置与成员 ====================
 
@@ -131,6 +189,20 @@ class BaseComfyUIInstanceManager:
             minutes = float(self.idle_shutdown_minutes_default)
         return max(1.0, minutes)
 
+    def _read_idle_shutdown_enabled(self) -> bool:
+        """空闲自动关机总开关（``{prefix}.idle_shutdown_enabled``）。
+
+        默认启用；``0/false/off/no`` 关闭。关闭后看门狗不再做关机判定
+        （也不探测 /queue），但平台扩展 hook（如余额告警）照常执行。
+        ⚠️ 关闭即放弃「无任务时自动停费」保护，实例会持续计费。
+        """
+        raw = get_dynamic_config_value(
+            self.config_prefix, "idle_shutdown_enabled", default=True
+        )
+        if isinstance(raw, bool):
+            return raw
+        return str(raw or "").strip().lower() not in {"0", "false", "off", "no"}
+
     def _read_config(self) -> dict:
         prefix = self.config_prefix
         base_url = get_dynamic_config_value(prefix, "base_url", default=self.api_base_default)
@@ -144,7 +216,9 @@ class BaseComfyUIInstanceManager:
 
         instances = []
         if primary:
-            instances.append(InstanceMember(self.provider_name, primary, 0))
+            instances.append(InstanceMember(
+                self.provider_name, primary, 0, "", self._read_disabled(prefix, 0),
+            ))
         for slot in range(1, self.pool_max):
             instance_id = (get_dynamic_config_value(
                 prefix, "pool", str(slot), "instance_uuid", default=""
@@ -154,7 +228,9 @@ class BaseComfyUIInstanceManager:
             note = str(get_dynamic_config_value(
                 prefix, "pool", str(slot), "note", default=""
             ) or "").strip()
-            instances.append(InstanceMember(self.provider_name, instance_id, slot, note))
+            instances.append(InstanceMember(
+                self.provider_name, instance_id, slot, note, self._read_disabled(prefix, slot),
+            ))
         return {
             "api_key": get_dynamic_config_value(prefix, "api_key", default=""),
             "base_url": (base_url or self.api_base_default).rstrip("/"),
@@ -162,7 +238,16 @@ class BaseComfyUIInstanceManager:
             "instances": instances,
             "pool_strategy": strategy,
             "idle_shutdown_minutes": self._read_idle_minutes(),
+            "idle_shutdown_enabled": self._read_idle_shutdown_enabled(),
         }
+
+    def _read_disabled(self, prefix: str, slot: int) -> bool:
+        """读取槽位禁用标记；槽位 0 走 {prefix}.disabled，扩展槽位走 pool.{slot}.disabled。"""
+        if slot == 0:
+            raw = get_dynamic_config_value(prefix, "disabled", default="")
+        else:
+            raw = get_dynamic_config_value(prefix, "pool", str(slot), "disabled", default="")
+        return str(raw or "").strip().lower() in ("1", "true", "yes", "on")
 
     @staticmethod
     def _configured_members(cfg: dict) -> list[InstanceMember]:
@@ -197,6 +282,8 @@ class BaseComfyUIInstanceManager:
             "base_url": cfg.get("base_url") or self.api_base_default,
             "api_key": cfg.get("api_key") or "",
             "strategy": cfg.get("pool_strategy") or COMFYUI_POOL_STRATEGY_LEAST_BUSY,
+            "idle_shutdown_enabled": bool(cfg.get("idle_shutdown_enabled", True)),
+            "idle_shutdown_minutes": cfg.get("idle_shutdown_minutes"),
         }
 
     def find_instance_slots(self, instance_id: str) -> list[InstanceMember]:
@@ -359,11 +446,22 @@ class BaseComfyUIInstanceManager:
         with self._lock:
             candidates = []
             half_open_candidates = []
+            live_count = 0
+            disabled_count = 0
             for member in members:
                 instance_id = member.instance_id
                 if instance_id in excluded:
+                    # 本次排除只是不用它，不代表实例已失效。
+                    live_count += 1
                     continue
                 state = self._state(instance_id)
+                if state.permanently_dead:
+                    continue
+                live_count += 1
+                if member.disabled:
+                    # 管理员禁用：保留在池里但不再派活。
+                    disabled_count += 1
+                    continue
                 if state.shutdown_in_progress or state.half_open_in_flight:
                     continue
                 if multi_instance and (state.active_tasks >= 1 or state.busy_until > now):
@@ -377,6 +475,16 @@ class BaseComfyUIInstanceManager:
             if not candidates:
                 candidates = half_open_candidates
             if not candidates:
+                # 池内实例全部永久失效：不可重试，调用方应落终态失败（并退款）。
+                if live_count == 0:
+                    raise InstancePoolDeadError(
+                        f"{self.provider_name} 池内实例在平台侧均已不存在，请管理员重新配置实例池"
+                    )
+                # 全部实例被管理员禁用：等管理员恢复即可，按可重试处理（退避后重试）。
+                if disabled_count == live_count:
+                    raise InstancePoolUnavailableError(
+                        f"{self.provider_name} 实例池内全部实例已被管理员禁用，暂无可用实例"
+                    )
                 raise InstancePoolBusyError(
                     f"{self.provider_name} 当前无可用 ComfyUI 实例（忙碌或熔断中）"
                 )
@@ -502,6 +610,9 @@ class BaseComfyUIInstanceManager:
         now = time.time()
         with self._lock:
             state = self._state(instance_id)
+            if state.permanently_dead:
+                # 永久失效实例不做指数退避探测：重试永远不会成功。
+                return
             was_half_open = state.half_open_in_flight or (
                 0 < state.circuit_open_until <= now
             )
@@ -542,8 +653,12 @@ class BaseComfyUIInstanceManager:
                 "half_open_in_flight": False,
                 "status_cache": None,
                 "comfyui_base": None,
+                "comfyui_ready": False,
+                "queue_unreachable_checks": 0,
                 "last_activity": now,
                 "shutdown_in_progress": False,
+                "permanently_dead": False,
+                "dead_reason": "",
             }
         with self._lock:
             state = self._states.get(str(instance_id))
@@ -556,8 +671,12 @@ class BaseComfyUIInstanceManager:
                     "half_open_in_flight": False,
                     "status_cache": None,
                     "comfyui_base": None,
+                    "comfyui_ready": False,
+                    "queue_unreachable_checks": 0,
                     "last_activity": now,
                     "shutdown_in_progress": False,
+                    "permanently_dead": False,
+                    "dead_reason": "",
                 }
             return {
                 "active_tasks": state.active_tasks,
@@ -567,8 +686,13 @@ class BaseComfyUIInstanceManager:
                 "half_open_in_flight": state.half_open_in_flight,
                 "status_cache": state.status_cache,
                 "comfyui_base": state.comfyui_base,
+                # 就绪判据 = 曾经探活成功并缓存过地址（平台 running 不代表服务在跑）
+                "comfyui_ready": bool(state.comfyui_base),
+                "queue_unreachable_checks": state.queue_unreachable_checks,
                 "last_activity": state.last_activity,
                 "shutdown_in_progress": state.shutdown_in_progress,
+                "permanently_dead": state.permanently_dead,
+                "dead_reason": state.dead_reason,
             }
 
     def reset_instance_circuit(self, instance_id: str) -> None:
@@ -602,7 +726,18 @@ class BaseComfyUIInstanceManager:
                         and time.time() - state.status_cached_at < self.status_cache_seconds
                         and state.status_cache is not None):
                     return state.status_cache
-        status = self._query_instance_status(member, cfg)
+        try:
+            status = self._query_instance_status(member, cfg)
+        except Exception as exc:
+            # 实例在平台侧已不存在属于永久性故障：标记后抛不可重试异常，
+            # 让调用方立刻落终态失败（并退款），而不是按瞬时抖动退避重试。
+            if self._is_permanent_failure(exc):
+                if not forked:
+                    self._mark_dead(member.instance_id, str(exc))
+                raise InstancePoolDeadError(
+                    f"{self.provider_name} 实例在平台侧已不存在: id={member.instance_id}"
+                ) from exc
+            raise
         status = str(status or "").lower() or None
         if not forked:
             with self._lock:
@@ -629,15 +764,24 @@ class BaseComfyUIInstanceManager:
                     return state.comfyui_base
             try:
                 status = self.query_instance_status(member.instance_id, cfg=cfg)
+            except InstancePoolDeadError:
+                # 永久失效必须原样上抛：不可重试语义不能被降级成普通 RuntimeError。
+                raise
             except (requests.RequestException, RuntimeError) as exc:
                 with self._lock:
                     if state.status_cache == _STATUS_RUNNING and state.comfyui_base:
                         state.last_activity = time.time()
                         return state.comfyui_base
                 raise RuntimeError(f"查询 ComfyUI 实例状态失败: {exc}") from exc
-            if status != _STATUS_RUNNING:
+            already_running = status == _STATUS_RUNNING
+            if not already_running:
                 self._boot_instance(member, cfg)
             comfyui_base = self._resolve_comfyui_base(member, cfg)
+            if already_running:
+                # 平台说 running ≠ 服务就绪：控制台手动开机/平台重启后实例内可能没有
+                # 任何东西拉起 ComfyUI（start_command 只在 create/power_on 时存进平台）。
+                # 交给平台 hook 幂等兜底（自带冷却闸门），失败降级为继续等待就绪。
+                self._ensure_service_started(member, cfg, comfyui_base)
             comfyui_base = self._wait_comfyui_ready(comfyui_base)
             with self._lock:
                 state.status_cache = _STATUS_RUNNING
@@ -712,6 +856,10 @@ class BaseComfyUIInstanceManager:
             state.fail_count = 0
             state.circuit_open_until = 0.0
             state.busy_until = 0.0
+            # 管理员重新保存槽位 = 显式表达"我要继续用这台实例"，允许重新探测
+            # 平台侧状态（可能管理员已在平台侧修复/重建了同名实例）。
+            state.permanently_dead = False
+            state.dead_reason = ""
 
     def unregister_instance(self, instance_id: str) -> None:
         if self._in_forked_child():
@@ -728,6 +876,71 @@ class BaseComfyUIInstanceManager:
             for key, bound in list(self._task_reservations.items()):
                 if bound == target:
                     self._task_reservations.pop(key, None)
+
+    # ==================== 管理端手动关机 ====================
+
+    def shutdown_instance(self, instance_id: str) -> dict:
+        """管理员手动关机（停机省 GPU 费，**实例与数据保留**，与"销毁实例"不同）。
+
+        与空闲看门狗共用平台关机通路；要求本进程计数无活跃任务，且调用方已
+        在外层用 DB 侧活跃绑定做过跨进程校验。已处于非运行状态时视为成功。
+        """
+        if self._in_forked_child():
+            raise RuntimeError("ComfyUI 实例生命周期只允许主调度进程管理")
+        cfg = self._read_config()
+        member = self._member_for_id(cfg, instance_id)
+        if not cfg.get("api_key"):
+            raise RuntimeError(f"{self.provider_name} API Token 未配置")
+        with self._lock:
+            state = self._state(member.instance_id)
+            if state.active_tasks > 0:
+                raise RuntimeError(
+                    f"实例仍有 {state.active_tasks} 个活跃任务，不能关机: {member.instance_id}"
+                )
+            if state.shutdown_in_progress:
+                raise RuntimeError(f"实例正在变更中，请稍后重试: {member.instance_id}")
+
+        with state.lifecycle_lock:
+            with self._lock:
+                if state.active_tasks > 0:
+                    raise RuntimeError(
+                        f"实例仍有 {state.active_tasks} 个活跃任务，不能关机: {member.instance_id}"
+                    )
+                state.shutdown_in_progress = True
+            try:
+                status = self.query_instance_status(member.instance_id, cfg=cfg)
+                if status != _STATUS_RUNNING:
+                    with self._lock:
+                        state.status_cache = status or _STATUS_SHUTDOWN
+                        state.status_cached_at = time.time()
+                    return {"shutdown": False, "status": status, "instance_id": member.instance_id}
+                self._request_shutdown(member, cfg)
+                with self._lock:
+                    state.status_cache = _STATUS_SHUTDOWN
+                    state.status_cached_at = time.time()
+                    state.comfyui_base = None
+                logger.info(
+                    "ComfyUI 实例已由管理员手动关机: provider=%s, id=%s",
+                    self.provider_name, member.instance_id,
+                )
+                return {"shutdown": True, "status": _STATUS_SHUTDOWN, "instance_id": member.instance_id}
+            except InstancePoolDeadError:
+                # 实例在平台侧已不存在，等同于已关机。
+                with self._lock:
+                    state.status_cache = _STATUS_SHUTDOWN
+                    state.status_cached_at = time.time()
+                    state.comfyui_base = None
+                return {"shutdown": False, "status": _STATUS_SHUTDOWN, "instance_id": member.instance_id}
+            except (requests.RequestException, RuntimeError) as exc:
+                logger.error(
+                    "ComfyUI 实例手动关机失败: provider=%s, id=%s, error=%s",
+                    self.provider_name, member.instance_id, exc,
+                )
+                self._on_shutdown_error(member, exc)
+                raise
+            finally:
+                with self._lock:
+                    state.shutdown_in_progress = False
 
     # ==================== 空闲看门狗 ====================
 
@@ -769,6 +982,9 @@ class BaseComfyUIInstanceManager:
         instance_id = member.instance_id
         with self._lock:
             state = self._state(instance_id)
+            if state.permanently_dead:
+                # 实例在平台侧已不存在：关机/状态查询都无意义，跳过避免刷错误日志。
+                return
             if state.active_tasks > 0 or state.shutdown_in_progress:
                 return
             idle_seconds = time.time() - state.last_activity
@@ -776,12 +992,18 @@ class BaseComfyUIInstanceManager:
             return
         try:
             status = self.query_instance_status(instance_id, cfg=cfg)
+        except InstancePoolDeadError:
+            return
         except (requests.RequestException, RuntimeError) as exc:
             logger.error("ComfyUI 空闲关机前查询状态失败: id=%s, error=%s", instance_id, exc)
             return
         if status != _STATUS_RUNNING:
             return
         self._on_watchdog(member, cfg)
+        if not cfg.get("idle_shutdown_enabled", True):
+            # 自动关机总开关关闭：不探测 /queue、不关机（余额告警等平台 hook 已在上面执行）。
+            # 注意：此时实例不会因空闲停费，需人工/控制台定时关机。
+            return
 
         with state.lifecycle_lock:
             with self._lock:
@@ -792,14 +1014,44 @@ class BaseComfyUIInstanceManager:
                 state.shutdown_in_progress = True
             try:
                 comfyui_base = state.comfyui_base or self._resolve_comfyui_base(member, cfg)
-                if self._comfyui_queue_busy(comfyui_base):
+                depth = self._comfyui_queue_depth(comfyui_base)
+                if depth is None:
+                    # 探不通 ≠ 繁忙：服务已死（进程退出/地址失效）时绝不能刷新
+                    # last_activity，否则空闲关机永远无法执行、实例空烧计费。
+                    # 连续 N 次仍不可达才判死关机，容忍偶发网络抖动。
                     with self._lock:
+                        state.queue_unreachable_checks += 1
+                        unreachable = state.queue_unreachable_checks
+                    if unreachable < COMFYUI_INSTANCE_UNREACHABLE_SHUTDOWN_TICKS:
+                        logger.warning(
+                            "ComfyUI 服务探不通（%s/%s 次），继续观察: provider=%s, id=%s, base=%s",
+                            unreachable, COMFYUI_INSTANCE_UNREACHABLE_SHUTDOWN_TICKS,
+                            self.provider_name, instance_id, comfyui_base,
+                        )
+                        return
+                    logger.error(
+                        "ComfyUI 服务连续 %s 次不可达，判定已停止，执行空闲关机: provider=%s, id=%s",
+                        unreachable, self.provider_name, instance_id,
+                    )
+                    self._on_comfyui_unreachable(member, cfg, comfyui_base, unreachable)
+                elif depth > 0:
+                    with self._lock:
+                        # 探活成功：记录可用地址，管理页「ComfyUI 服务」列据此展示就绪
+                        state.comfyui_base = comfyui_base
                         state.last_activity = time.time()
+                        state.queue_unreachable_checks = 0
                     return
+                else:
+                    with self._lock:
+                        state.comfyui_base = comfyui_base
+                        state.queue_unreachable_checks = 0
                 self._request_shutdown(member, cfg)
                 with self._lock:
                     state.status_cache = _STATUS_SHUTDOWN
                     state.status_cached_at = time.time()
+                    # 关机后地址失效：清空就绪标记，管理页「ComfyUI 服务」列随之归零
+                    state.comfyui_base = None
+                    state.queue_unreachable_checks = 0
                 logger.info(
                     "ComfyUI 实例空闲 %.0f 分钟，已自动关机: provider=%s, id=%s",
                     cfg["idle_shutdown_minutes"], self.provider_name, instance_id,
