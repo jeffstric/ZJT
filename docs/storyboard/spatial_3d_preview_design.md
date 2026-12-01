@@ -765,8 +765,10 @@ z=1.28），3D 预览肉眼可见。同板分镜5~7 则暴露另两个收敛缺�
    （`api/storyboard.py`，`asyncio.to_thread` 执行、失败 fail-open 不影响
    保存）——按 `prompt_json.location.id` 反查全部引用故事板
    （`StoryboardSceneModel.list_storyboard_ids_by_location`），逐板跑守卫链
-   并写回 `three_scene_code`，响应附 `stage_reguard` 统计。拆分上提
-   （世界为空才写入）与自动生成（仅世界为空触发）无漂移，不挂钩。
+   并写回 `three_scene_code`，响应附 `stage_reguard` 统计；自动生成通道
+   （`location_world_generate` 后台任务，世界空→非空——按「无世界」盲排的
+   已发布分镜对新体块同样会穿模）落库后同钩子。拆分上提（发布流程内世界
+   空才写入）由发布终检的链上体块守卫覆盖，不另挂钩。
 2. **躯干逃逸落点验收与检测不同口径（震荡）**：旧验收只查「落点不在其他
    体块**盒内**」，但检测口径是躯干半径 0.20 贴面圈——落点贴到相邻墙/桌
    0.20m 圈内仍被接受，下一轮重查又触发推出，两相邻体块间 A→B→A 震荡至
