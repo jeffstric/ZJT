@@ -1522,7 +1522,7 @@ XGY_DEAD_CONFIRM_ROUNDS = 2             # 判死连续确认轮数（missing / �
 XGY_TASK_MAX_AGE_SECONDS = 1800         # 提交成功后任务绝对时限（超时判 FAILED「生成超时」）
 
 # 仙宫云实现方全集（ai_tools.implementation 的 int id）：
-# 112=参考生 ref2v、113=图生 i2v、114=首帧参考混合 kfref、115=数字人固定镜头 dh。
+# 128=参考生 ref2v、129=图生 i2v、130=首帧参考混合 kfref、131=数字人固定镜头 dh。
 # 视频调度双队列（visual_task.generate_video_task / generate_video_xgy_task）与
 # 提交失败拥堵判定均按本集合分流——新增仙宫云实现方必须登记到这里，否则任务
 # 会被普通队列拿走（普通队列会在驱动 init 阶段失败）或漏掉 XGY 拥堵回队逻辑。
@@ -1533,8 +1533,8 @@ XIANGONGYUN_IMPLEMENTATION_IDS = frozenset({
     DriverImplementationId.DIGITAL_HUMAN_MINIMAX_H3_XIANGONGYUN_V1,
 })
 
-# 优云智算（Compshare）实现方全集：116=参考生 ref2v、117=图生 i2v、
-# 118=首帧参考混合 kfref、119=数字人固定镜头 dh。登记口径同仙宫云
+# 优云智算（Compshare）实现方全集：132=参考生 ref2v、133=图生 i2v、
+# 134=首帧参考混合 kfref、135=数字人固定镜头 dh。登记口径同仙宫云
 # （双队列分流/拥堵回队，见 SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS）。
 COMPSHARE_IMPLEMENTATION_IDS = frozenset({
     DriverImplementationId.MINIMAX_H3_REFERENCE_COMPSHARE_V1,
@@ -1543,7 +1543,7 @@ COMPSHARE_IMPLEMENTATION_IDS = frozenset({
     DriverImplementationId.DIGITAL_HUMAN_MINIMAX_H3_COMPSHARE_V1,
 })
 
-# AutoDL Pro 自托管 ComfyUI 实现方全集：120=参考生 ref2v。登记口径同仙宫云
+# AutoDL Pro 自托管 ComfyUI 实现方全集：136=参考生 ref2v、137=图生 i2v。登记口径同仙宫云
 # （双队列分流/拥堵回队，见 SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS）。
 AUTODL_PRO_IMPLEMENTATION_IDS = frozenset({
     DriverImplementationId.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1,

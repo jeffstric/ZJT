@@ -215,8 +215,8 @@ def test_dh_xiangongyun_registration_chain():
 
     register_all_drivers()
 
-    assert DriverImplementationId.DIGITAL_HUMAN_MINIMAX_H3_XIANGONGYUN_V1 == 115
-    assert IMPLEMENTATION_TO_ID['digital_human_minimax_h3_xiangongyun_v1'] == 115
+    assert DriverImplementationId.DIGITAL_HUMAN_MINIMAX_H3_XIANGONGYUN_V1 == 131
+    assert IMPLEMENTATION_TO_ID['digital_human_minimax_h3_xiangongyun_v1'] == 131
 
     task_cfg = [t for t in ALL_TASK_CONFIGS if t.id == 35][0]
     assert DriverImplementation.DIGITAL_HUMAN_MINIMAX_H3_XIANGONGYUN_V1 in task_cfg.implementations

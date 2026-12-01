@@ -809,8 +809,8 @@ def test_xiangongyun_registration_chain():
     # 注册函数在生产启动时调用；测试环境显式触发（幂等，重复注册无害）
     register_all_drivers()
 
-    assert DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1 == 112
-    assert IMPLEMENTATION_TO_ID['minimax_h3_reference_xiangongyun_v1'] == 112
+    assert DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1 == 128
+    assert IMPLEMENTATION_TO_ID['minimax_h3_reference_xiangongyun_v1'] == 128
     assert TaskProvider.XIANGONGYUN == 'xiangongyun'
 
     task_cfg = [t for t in ALL_TASK_CONFIGS if t.id == 37][0]
