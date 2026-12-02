@@ -86,6 +86,8 @@ USER_MODULE_SUPERVISOR_STARTUP_TIMEOUT_SECONDS = USER_MODULE_RUNTIME_CONFIG.supe
 USER_MODULE_RUNNER_SHUTDOWN_TIMEOUT_SECONDS = USER_MODULE_RUNTIME_CONFIG.runner_shutdown_timeout_seconds
 USER_MODULE_MAX_OPERATION_TIMEOUT_SECONDS = USER_MODULE_RUNTIME_CONFIG.max_operation_timeout_seconds
 USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS = USER_MODULE_RUNTIME_CONFIG.db_operation_timeout_seconds
+USER_MODULE_IMPORT_TIMEOUT_SECONDS = USER_MODULE_RUNTIME_CONFIG.import_timeout_seconds
+USER_MODULE_IMPORT_OUTER_GRACE_SECONDS = USER_MODULE_RUNTIME_CONFIG.import_outer_grace_seconds
 USER_MODULE_SCHEDULER_INTERVAL_SECONDS = USER_MODULE_RUNTIME_CONFIG.scheduler_interval_seconds
 USER_MODULE_SCHEDULER_BATCH_SIZE = USER_MODULE_RUNTIME_CONFIG.scheduler_batch_size
 USER_MODULE_MAX_PREFER_WAIT_SECONDS = USER_MODULE_RUNTIME_CONFIG.max_prefer_wait_seconds
@@ -1661,6 +1663,19 @@ AI_TOOL_ACTIVE_STATUSES = (
     AI_TOOL_STATUS_WAITING_PARAM_PREPARE,
     AI_TOOL_STATUS_WAITING_BEFORE_FINISH,
     AI_TOOL_STATUS_DOWNLOADING,
+)
+
+# 非终态（活跃）tasks 状态集合：补齐调度状态（ai_tools 已终态、tasks 还停在
+# 活跃态）时以此集合做条件更新（CAS）。
+# ⚠️ 不可用调度循环的快照状态（task.status）当 CAS 前置条件：快照是循环开始
+# 时的读值，期间可能已被别的 worker 改成另一个活跃态，用它做前置条件会 CAS
+# 不命中，tasks 状态永远补不上，任务卡在非终态、槽位不释放。
+TASK_STATUS_ACTIVE_STATUSES = (
+    TaskStatus.QUEUED,
+    TaskStatus.PROCESSING,
+    TaskStatus.SYNC_QUEUED,
+    TaskStatus.WAITING_PARAM_PREPARE,
+    TaskStatus.WAITING_BEFORE_FINISH,
 )
 
 # 取消落库后的用户可见文案。退款未完成时写入 message，轮询/重载据此展示，

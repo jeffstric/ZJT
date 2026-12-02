@@ -15,6 +15,8 @@ from config.constant import (
     USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
     USER_MODULE_GENERATION_MAX_FILE_BYTES,
     USER_MODULE_HTTP_CONNECTOR,
+    USER_MODULE_IMPORT_OUTER_GRACE_SECONDS,
+    USER_MODULE_IMPORT_TIMEOUT_SECONDS,
     USER_MODULE_REQUIREMENT_MAX_LENGTH,
     USER_MODULE_REVIEW_ENABLED,
     USER_MODULE_REVIEW_MODEL,
@@ -593,12 +595,18 @@ def _import_item_payload(item) -> dict:
 
 
 def _import_report_payload(report, activated, activation_errors) -> dict:
-    return {
+    payload = {
         "items": [_import_item_payload(item) for item in report.items],
         "truncated": report.truncated,
         "activated": activated,
         "activation_errors": activation_errors,
     }
+    # 整体级错误（如导入预算用尽）必须透出：items 只含已完成部分，
+    # 前端不展示它会让人以为「本次什么都没导入」而重试。
+    report_error = getattr(report, "error", None)
+    if report_error:
+        payload["error"] = report_error
+    return payload
 
 
 async def _activate_imported_modules(report) -> tuple[list, list, Optional[str]]:
@@ -659,6 +667,41 @@ def _supervisor_reload_failed_response(payload: dict, exc: str) -> JSONResponse:
     )
 
 
+def _import_timeout_response() -> JSONResponse:
+    """导入外层兜底超时的响应。
+
+    ⚠️ 不能报成「导入失败」：外层 wait_for 超时只取消等待，工作线程仍在跑，
+    导入可能已经落库完成（历史上「假失败真成功」让管理员反复重试）。文案必须
+    表达「结果待确认」，引导刷新列表核对，而不是让管理员以为导入没发生。
+    """
+    budget = int(USER_MODULE_IMPORT_TIMEOUT_SECONDS + USER_MODULE_IMPORT_OUTER_GRACE_SECONDS)
+    return JSONResponse(
+        status_code=503,
+        content={
+            "success": False,
+            "error_code": "module_import_timeout",
+            "error": (
+                f"导入处理超过 {budget} 秒仍未返回，后台可能仍在继续处理。"
+                "请稍后刷新模块列表确认导入结果，不要重复提交。"
+            ),
+        },
+    )
+
+
+async def _run_import_blocking(func, *args):
+    """在工作线程执行导入，并施加外层兜底超时。
+
+    内层 services/user_module_import_service 用 USER_MODULE_IMPORT_TIMEOUT_SECONDS
+    做软截止（到点自行收尾并返回结构化结果），外层再加一段余量兜底「内层彻底卡死」
+    （如 DB 锁等待）。余量必须为正，否则外层会先于内层超时，重现「接口报失败但
+    后台仍在导入」的幽灵导入。
+    """
+    return await asyncio.wait_for(
+        asyncio.to_thread(func, *args),
+        timeout=USER_MODULE_IMPORT_TIMEOUT_SECONDS + USER_MODULE_IMPORT_OUTER_GRACE_SECONDS,
+    )
+
+
 @router.post("/import")
 async def import_user_module_releases(
     body: ModuleImportRequest,
@@ -676,10 +719,9 @@ async def import_user_module_releases(
     from services.user_module_import_service import import_disk_releases
 
     try:
-        report = await asyncio.wait_for(
-            asyncio.to_thread(import_disk_releases, body.module_id),
-            timeout=USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
-        )
+        report = await _run_import_blocking(import_disk_releases, body.module_id)
+    except asyncio.TimeoutError:
+        return _import_timeout_response()
     except Exception as exc:
         return _failure(exc, 503)
 
@@ -727,10 +769,9 @@ async def import_user_module_upload(
             },
         )
     try:
-        report = await asyncio.wait_for(
-            asyncio.to_thread(import_uploaded_archive, data, file.filename or ""),
-            timeout=USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
-        )
+        report = await _run_import_blocking(import_uploaded_archive, data, file.filename or "")
+    except asyncio.TimeoutError:
+        return _import_timeout_response()
     except Exception as exc:
         return _failure(exc, 503)
 
