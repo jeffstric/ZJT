@@ -136,10 +136,12 @@
   视频播完定格末帧时清除末页字幕；TTS 模式仍由配音队列驱动，视频侧不重复驱动；
 - `playOneScene()` 按 `audioMode` 传参：TTS 传空 `subtitleText`，
   VIDEO/SILENCE 传 `plan.subtitleText`。
+- 播放引擎在切镜或停播时使当前分镜的会话失效。字幕只接受当前会话的更新，
+  上一镜的 TTS 队列即使延迟收尾，也不会清空当前镜的视频字幕。
 
 **回归测试**：`web/tests/storyboard_playback_subtitle_video_mode_repro.test.js`
-（真实 `playback.js` 引擎跑完整播放流程采样 `.preview-subtitle`）：
-TTS 对照组、视频原声显式选择、无配音兜底、无台词边界、字幕开关关闭共 5 例。
+使用真实 `playback.js` 引擎和可控的定时器，覆盖 TTS、视频原声按媒体时钟翻页、
+无配音兜底、上一镜 TTS 延迟收尾、无台词和关闭字幕共 6 例。
 
 **浏览器实测（2026-11-26 闭环验证）**：无头 Chrome 加载真实 `playback.js` 模块 +
 ffmpeg 生成的带音轨测试视频（`<video>.currentTime` 自然推进），5 场景全部符合预期：

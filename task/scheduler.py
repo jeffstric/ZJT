@@ -6,7 +6,8 @@ import os
 import signal
 from typing import Optional
 import sys
-from task.visual_task import generate_video_task
+from task.visual_task import generate_video_task, generate_video_xgy_task
+from task.visual_drivers.xiangongyun_instance_manager import xiangongyun_instance_manager
 from task.audio_task import generate_audio_task
 from task.token_task import process_token_task
 from task.download_queue_task import process_download_queue
@@ -419,6 +420,7 @@ def init_scheduler(app):
 
     # 创建一个带有app参数的任务函数
     task_with_app_video = partial(generate_video_task, app=app)
+    task_with_app_video_xgy = partial(generate_video_xgy_task, app=app)
     task_with_app_audio = partial(_run_async_task, generate_audio_task, app=app)
     task_with_app_token = partial(process_token_task, app=app)
 
@@ -427,9 +429,23 @@ def init_scheduler(app):
         func=task_with_app_video,
         trigger=IntervalTrigger(seconds=5),
         id='generate_video',
-        name='Generate video every 5 seconds',  # ⚠️ 实际间隔5秒，之前name描述错误
+        name='Generate video every 5 seconds',
         replace_existing=True,
         max_instances=1,
+        coalesce=True
+    )
+
+    # 仙宫云实现方独立分流，不影响 RH/AutoDL/晨羽等原 job 的并发节奏。
+    # max_instances 是 job 重叠上限而非上游配额；实际分配由实例池原子 acquire 决定。
+    xgy_pool_size = max(1, xiangongyun_instance_manager.configured_instance_count())
+    logger.info(f'启用仙宫云视频任务独立调度（池大小快照={xgy_pool_size}）')
+    scheduler.add_job(
+        func=task_with_app_video_xgy,
+        trigger=IntervalTrigger(seconds=5),
+        id='generate_video_xgy',
+        name='Generate Xiangongyun video every 5 seconds',
+        replace_existing=True,
+        max_instances=xgy_pool_size,
         coalesce=True
     )
 

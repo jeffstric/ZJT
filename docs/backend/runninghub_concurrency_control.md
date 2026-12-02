@@ -126,8 +126,8 @@ pending = AsyncTasksModel.get_pending_tasks(implementation=impl_id, limit=50)
 ```python
 from model.runninghub_slots import RunningHubSlot
 
-# 如果是 RunningHub 任务且状态为0（未提交）
-if is_runninghub and task.status == 0:
+# 如果是 RunningHub 任务且仍在排队
+if is_runninghub and task.status == TASK_STATUS_QUEUED:
     # 尝试获取槽位
     slot_acquired = RunningHubSlotsModel.try_acquire_slot(
         task_id=task.id,
@@ -136,21 +136,23 @@ if is_runninghub and task.status == 0:
     )
 
     if not slot_acquired:
-        # 槽位已满，延迟此任务
-        delay_seconds = 30  # 延迟30秒
-        next_trigger = datetime.now() + timedelta(seconds=delay_seconds)
-        TasksModel.update_by_task_id(
-            task.task_id,
-            next_trigger=next_trigger
+        # 槽位已满，延迟此任务；只改仍是「到期的排队行」的那一条记录（按主键 + 状态前置条件）
+        next_trigger = datetime.now() + timedelta(seconds=RUNNINGHUB_SLOT_FULL_RETRY_DELAY_SECONDS)
+        delayed = TasksModel.update(
+            task.id,
+            next_trigger=next_trigger,
+            expected_statuses=(TASK_STATUS_QUEUED,),
+            due_only=True,
         )
         continue  # 跳过此任务，处理下一个
 ```
 
 **工作原理**：
-1. 槽位满时，将任务的 `next_trigger` 延迟30秒
+1. 槽位满时，将任务的 `next_trigger` 推后 `RUNNINGHUB_SLOT_FULL_RETRY_DELAY_SECONDS`（默认 30 秒）
 2. 延迟后的任务暂时退出查询范围（`next_trigger <= NOW()`）
-3. 30秒后任务重新进入查询范围，再次尝试获取槽位
+3. 延迟到期后任务重新进入查询范围，再次尝试获取槽位
 4. 这样既避免了队列挤压，又保证了任务最终会被处理
+5. 延迟写入带状态前置条件：期间该行已被别的轮次接管或已终态时写入 0 行，不覆盖也不记 `slot_delayed`
 
 ## 工作流程
 
@@ -463,8 +465,8 @@ print(f"Cleaned {cleaned_count} stale slots")
    - 配置文件：`config.yml` 中的 `runninghub.slot_timeout_minutes`
    - 超时后，系统自动将槽位状态设置为已完成，释放占用
 
-3. **延迟时间**：默认30秒
-   - 位置：`process_task_with_retry` 函数中的 `delay_seconds = 30`
+3. **槽位满延迟时间**：默认30秒
+   - 位置：常量 `config/constant.py: RUNNINGHUB_SLOT_FULL_RETRY_DELAY_SECONDS`，由 `process_task_with_retry` 使用（改值需发版，不是动态配置）
    - 建议：根据任务处理速度调整，太短会频繁查询，太长会影响响应速度
 
 4. **上游拥堵自动重试延迟**：默认30秒
