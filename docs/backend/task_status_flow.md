@@ -283,6 +283,23 @@ sequenceDiagram
 
 > **注意**：主调度器通过 `tasks.status IN (0, 1)` 查询，因此 WAITING_PARAM_PREPARE(4)、WAITING_BEFORE_FINISH(5)、SYNC_QUEUED(3) 的任务**不会**被主调度器拾取。它们由各自的专用处理器推进。
 
+### 7.0 认领后重查与条件写入（2026-12-02）
+
+同一 job 的轮次会重叠（`generate_video_xgy` 的 `max_instances` 大于 1），循环开头的队列快照
+只用来决定认领谁。被认领的任务按下面的顺序处理，详见
+`docs/drivers/xiangongyun_comfyui_api_config.md` 的「调度与并行」：
+
+1. 按主键重查（`TasksModel.list_by_type_and_status(..., record_id=)`）：期间被取消、推迟到未来、
+   切到另一条实现方队列的记录直接跳过；读库异常也只跳过。
+2. 先读 `ai_tools`：已是 COMPLETED / FAILED / CANCELLED 时，只把 `tasks` 行补齐到对应终态
+   （`TasksModel.update(id, status=..., expected_statuses=TASK_STATUS_ACTIVE_STATUSES)`），
+   不分发、不退费、不计成功。上表中「不进入调度」因此多了一层含义：`tasks` 仍停留在活跃态的
+   历史差异记录会被拾取一次，但只做补齐。
+3. `QUEUED → PROCESSING` 用带状态前置条件的更新，命中才分发；未命中按最新状态收尾。
+4. 调度循环内的其余写入——过期 / 超限失败、退避、异常退避、槽位延时和末尾的卡死恢复——同样
+   按 `tasks.id` 写入并带状态前置条件，只有写入命中才记事件。不按 `task_id` 写：`tasks` 表混存
+   多种业务行，`task_id` 数值会跨业务重合。处理函数内部对 `tasks` 的写入仍是按 `task_id` 的存量写法。
+
 ### 7.1 主调度器 process_func 返回值契约
 
 `process_task_with_retry` 依据 process_func（`process_generate_video`）的返回值统计与调度（常量定义于 `task/visual_task.py` 模块级）：
@@ -292,7 +309,7 @@ sequenceDiagram
 | `PROCESS_RESULT_SUCCESS` | 任务到达成功终态（COMPLETED/DOWNLOADING） | 计入 `success_count`，打 `Task completed successfully` |
 | `PROCESS_RESULT_FAILED` | 已被 `_handle_task_failure` 处理为终态失败（社区版标 FAILED+退费，或企业版接管进入重试流水线） | 不干预、不再安排退避重试 |
 | `PROCESS_RESULT_IN_FLIGHT` | 提交/流转成功但在途（pipeline 转入/sync 提交/异步提交/拥堵重排队/轮询宽限/孤儿重置） | 不干预，处理函数已自行维护状态与 `next_trigger` |
-| `False` / `None` | transient 失败或仍在轮询（RUNNING/未知状态） | `try_count+1` 并按退避延迟再调度 |
+| `False` / `None` | transient 失败或仍在轮询（RUNNING/未知状态） | `try_count+1` 并按退避延迟再调度（写入限定 `tasks` 仍是到期的排队/处理中）；若此时 `ai_tools` 已是终态，则只补齐 `tasks` 状态，不涨 `try_count`、不记 `RETRY_SCHEDULED` |
 | `True`（遗留兼容） | 旧调用点 | 按成功计（新代码勿再返回裸 `True`） |
 
 > 事故背景：此前 `_handle_task_failure` 处理完的终态失败、提交成功在途、pipeline 流转、

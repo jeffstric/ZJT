@@ -1,0 +1,261 @@
+{
+ "nodes": {
+  "114": {
+   "class_type": "LoadImage",
+   "inputs": {
+    "image": "example.png"
+   },
+   "_meta": {
+    "title": "首帧 First Frame"
+   }
+  },
+  "145": {
+   "class_type": "LoadImage",
+   "inputs": {
+    "image": "example.png"
+   },
+   "_meta": {
+    "title": "尾帧 Last Frame"
+   }
+  },
+  "143": {
+   "class_type": "PrimitiveStringMultiline",
+   "inputs": {
+    "value": "A cinematic shot."
+   },
+   "_meta": {
+    "title": "提示词 Prompt"
+   }
+  },
+  "136": {
+   "class_type": "PrimitiveFloat",
+   "inputs": {
+    "value": 5
+   },
+   "_meta": {
+    "title": "时长 Duration (s)"
+   }
+  },
+  "137": {
+   "class_type": "ComfyMathExpression",
+   "inputs": {
+    "values.a": [
+     "136",
+     0
+    ],
+    "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17"
+   },
+   "_meta": {
+    "title": "秒数转帧数 (24fps, 17k+5 grid)"
+   }
+  },
+  "1": {
+   "class_type": "CLIPLoader",
+   "inputs": {
+    "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+    "type": "minimax",
+    "device": "default"
+   },
+   "_meta": {
+    "title": "Qwen3-VL-32B Text Encoder"
+   }
+  },
+  "2": {
+   "class_type": "UNETLoader",
+   "inputs": {
+    "unet_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+    "weight_dtype": "default"
+   },
+   "_meta": {
+    "title": "MiniMax H3 FL2VA DiT"
+   }
+  },
+  "3": {
+   "class_type": "VAELoader",
+   "inputs": {
+    "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+   },
+   "_meta": {
+    "title": "Video VAE"
+   }
+  },
+  "5": {
+   "class_type": "VAELoader",
+   "inputs": {
+    "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+   },
+   "_meta": {
+    "title": "Audio VAE"
+   }
+  },
+  "4": {
+   "class_type": "MiniMaxH3ImageToVideo",
+   "inputs": {
+    "clip": [
+     "1",
+     0
+    ],
+    "vae": [
+     "3",
+     0
+    ],
+    "prompt": [
+     "143",
+     0
+    ],
+    "width": 704,
+    "height": 1280,
+    "length": [
+     "137",
+     1
+    ],
+    "first_frame": [
+     "114",
+     0
+    ],
+    "last_frame": [
+     "145",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "MiniMax H3 Image to Video (FL2VA)"
+   }
+  },
+  "6": {
+   "class_type": "RandomNoise",
+   "inputs": {
+    "noise_seed": 42
+   },
+   "_meta": {
+    "title": "RandomNoise"
+   }
+  },
+  "7": {
+   "class_type": "KSamplerSelect",
+   "inputs": {
+    "sampler_name": "res_multistep"
+   },
+   "_meta": {
+    "title": "KSamplerSelect"
+   }
+  },
+  "8": {
+   "class_type": "BasicScheduler",
+   "inputs": {
+    "model": [
+     "2",
+     0
+    ],
+    "scheduler": "simple",
+    "steps": 20,
+    "denoise": 1
+   },
+   "_meta": {
+    "title": "BasicScheduler"
+   }
+  },
+  "9": {
+   "class_type": "BasicGuider",
+   "inputs": {
+    "model": [
+     "2",
+     0
+    ],
+    "conditioning": [
+     "4",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "BasicGuider"
+   }
+  },
+  "10": {
+   "class_type": "SamplerCustomAdvanced",
+   "inputs": {
+    "noise": [
+     "6",
+     0
+    ],
+    "guider": [
+     "9",
+     0
+    ],
+    "sampler": [
+     "7",
+     0
+    ],
+    "sigmas": [
+     "8",
+     0
+    ],
+    "latent_image": [
+     "4",
+     1
+    ]
+   },
+   "_meta": {
+    "title": "SamplerCustomAdvanced"
+   }
+  },
+  "11": {
+   "class_type": "VAEDecode",
+   "inputs": {
+    "samples": [
+     "10",
+     0
+    ],
+    "vae": [
+     "3",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "VAEDecode (video)"
+   }
+  },
+  "12": {
+   "class_type": "VAEDecodeAudio",
+   "inputs": {
+    "samples": [
+     "10",
+     0
+    ],
+    "vae": [
+     "5",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "VAEDecodeAudio"
+   }
+  },
+  "13": {
+   "class_type": "VHS_VideoCombine",
+   "inputs": {
+    "images": [
+     "11",
+     0
+    ],
+    "audio": [
+     "12",
+     0
+    ],
+    "frame_rate": 24,
+    "loop_count": 0,
+    "filename_prefix": "video/zjt_h3_i2v",
+    "format": "video/h264-mp4",
+    "pix_fmt": "yuv420p",
+    "crf": 19,
+    "save_metadata": false,
+    "pingpong": false,
+    "save_output": true,
+    "no_preview": false
+   },
+   "_meta": {
+    "title": "VHS_VideoCombine"
+   }
+  }
+ }
+}

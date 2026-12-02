@@ -73,6 +73,11 @@ subprocess.run(
 工具自身行为由 `tests/utils/test_isolation_tools.py` 覆盖（含 import 中断恢复、
 父包属性还原、stub 被覆盖时不误删等场景）。
 
+`visual_task` 的失败原因、退避封顶和首次 attempt 写入测试共用
+`tests/base/visual_task_stubs.py`。该表同时提供驱动包和自托管 ComfyUI 实例池注册表的替身。
+新增需要隔离的外部依赖时，在共享表中维护替身。测试在 `stubbed_visual_task` 上下文中加载独立的
+任务模块，退出时恢复原来的模块缓存及父包属性。
+
 ### 4.2 lint R8 红线
 
 `scripts/lint_blocking_calls.py` 新增 R8（仅作用于 tests/ 目录）：
@@ -97,7 +102,7 @@ subprocess.run(
 | tests/utils/test_video_resolution.py | tearDown 留空 → 恢复快照 |
 | tests/api/test_script_writer_image_model_task_snapshot.py | 结尾三清不恢复 → unified_registry_guard |
 | tests/agents/test_video_tools_resolution.py | fixture/函数内 clear 不恢复 → 快照恢复 |
-| tests/task/test_visual_task_failure_reason.py | 手工 stub + reload 驻留 → stub_modules + purged_modules |
+| tests/task/test_visual_task_failure_reason.py | 使用共享替身并加载独立的 visual_task 模块 |
 | tests/task/test_audio_task_utils.py | 尾部恢复 → stub_modules |
 | tests/task/test_recalc_scene_duration.py | 同上 |
 | tests/model/test_async_task.py | 注入无恢复 → stub_modules |

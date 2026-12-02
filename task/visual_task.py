@@ -52,14 +52,19 @@ from config.constant import (
     TASK_STATUS_WAITING_PARAM_PREPARE,
     TASK_STATUS_WAITING_BEFORE_FINISH,
     TASK_STATUS_CANCELLED,
+    COMFYUI_INSTANCE_BUSY_COOLDOWN_SECONDS,
+    RUNNINGHUB_SLOT_FULL_RETRY_DELAY_SECONDS,
+    RUNNINGHUB_SLOT_SKIP_GLOBAL_LIMIT,
     RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT,
     VIDEO_TASK_RETRY_DELAY_MAX_SECONDS,
+    SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS,
     get_sync_orphan_grace_seconds
 )
 from model.ai_tool_pipeline_steps import (
     PipelineStepStatus, PipelineStage, PipelineStepType, PipelineStepModel,
 )
 from model.ai_tools_log import AIToolsLogModel, AIToolsLogEvent
+from model.ai_tools import parse_extra_config_dict
 from config.constant import (
     AI_TOOL_CANCELLABLE_STATUSES,
     AI_TOOL_ACTIVE_STATUSES,
@@ -69,9 +74,39 @@ from task.queued_cancel import cancel_requested_flag, commit_deferred_cancel
 from services.generated_video_face_grid_service import maybe_trim_generated_face_grid_prefix
 from utils.aigc_explicit_marker import await_explicit_burn
 from utils.content_moderation_error import classify_content_moderation
+from config.unified_config import DriverImplementationId
+from task.visual_drivers.comfyui_instance_pool_registry import get_pool_provider
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# 原视频 job 与 XGY 独立 job 共用的进程内任务认领，防止重叠 tick 重复轮询/转存。
+_TASK_IN_FLIGHT_LOCK = threading.Lock()
+_TASK_IN_FLIGHT = set()
+
+
+def _release_comfyui_instance_for_task(ai_tool) -> None:
+    """终态兜底回收自托管实例预留；驱动正常释放后再次调用为幂等 no-op。
+
+    provider 经实例池注册表解析（仙宫云/优云智算/后续 AutoDL 池统一入口），
+    未知 provider 静默跳过。"""
+    if not ai_tool:
+        return
+    try:
+        binding = parse_extra_config_dict(getattr(ai_tool, "extra_config", None)).get("comfyui_instance")
+        if not isinstance(binding, dict):
+            return
+        provider = str(binding.get("provider") or "").strip()
+        instance_id = str(binding.get("instance_id") or "").strip()
+        if not provider or not instance_id:
+            return
+        spec = get_pool_provider(provider)
+        if spec is None:
+            return
+        spec.manager.release_instance(ai_tool.id, instance_id)
+    except Exception as exc:
+        logger.warning(f"释放 ComfyUI 实例预留失败: task={getattr(ai_tool, 'id', None)}, {exc}")
+
 
 # 企业版失败重试处理器钩子
 # 企业版模块加载时通过 register_enterprise_failure_handler() 注册
@@ -604,33 +639,26 @@ async def _submit_new_task(ai_tool):
             is_upstream_congested = (
                 result.get("retry") and result.get("retry_reason") == "UPSTREAM_CONGESTED"
             )
-            if not is_upstream_congested and is_runninghub_task(ai_tool, getattr(driver, 'driver_name', None)):
+            is_runninghub = is_runninghub_task(ai_tool, getattr(driver, 'driver_name', None))
+            is_xgy = ai_tool.implementation in SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS
+            if not is_upstream_congested and is_runninghub:
                 await runninghub_key_pool.report_failure_async(rh_key_index, error)
-            
-            # 上游并发超限/限流（api queue limit reached / TASK_QUEUE_MAXED 等）：
-            # 释放本地槽位、状态回 QUEUED、延迟重试，不消耗 try_count、不退算力、不切换实现方。
-            # 复用本地槽位满的延迟出队机制（list_by_type_and_status 带 next_trigger <= NOW 过滤）。
-            if result.get("retry") and result.get("retry_reason") == "UPSTREAM_CONGESTED" \
-                    and is_runninghub_task(ai_tool, getattr(driver, 'driver_name', None)):
-                rh_task = TasksModel.get_by_task_id(task_id)
-                if rh_task:
-                    RunningHubSlotsModel.release_slot(rh_task.id, source=RunningHubSlot.SOURCE_TASK)
-                # 反馈拥堵冷却：让 acquire_key 在冷却期内跳过该密钥，避免坏密钥粘连死锁
-                # （与 report_failure 独立：421 是「账号忙」而非「key 坏」，不计入熔断 fail_count）
-                await runninghub_key_pool.report_congested_async(rh_key_index)
-                delay = get_dynamic_config_value(
-                    "runninghub", "upstream_congest_retry_delay",
-                    default=RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT
-                )
+
+            # RH 上游限流 / XGY 实例池满：回 QUEUED 延迟重试，不消耗 try_count、
+            # 不退算力、不切换实现方。XGY 未真正 acquire 时本地没有实例预留可释放。
+            if is_upstream_congested and (is_runninghub or is_xgy):
+                delay = COMFYUI_INSTANCE_BUSY_COOLDOWN_SECONDS
+                if is_runninghub:
+                    rh_task = TasksModel.get_by_task_id(task_id)
+                    if rh_task:
+                        RunningHubSlotsModel.release_slot(rh_task.id, source=RunningHubSlot.SOURCE_TASK)
+                    await runninghub_key_pool.report_congested_async(rh_key_index)
+                    delay = get_dynamic_config_value(
+                        "runninghub", "upstream_congest_retry_delay",
+                        default=RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT
+                    )
                 next_trigger = datetime.now() + timedelta(seconds=delay)
-                # 回滚抢占的 PROCESSING(1) → PENDING(0)（CAS：不覆盖期间发生的取消/终态）
-                AIToolsModel.transition_status(
-                    task_id, [AI_TOOL_STATUS_PROCESSING], AI_TOOL_STATUS_PENDING
-                )
-                TasksModel.update_by_task_id(
-                    task_id, status=TASK_STATUS_QUEUED, next_trigger=next_trigger
-                )
-                logger.info(f"Task {task_id} upstream congested, re-queued, will retry in {delay}s")
+                _requeue_upstream_congested(task_id, delay, next_trigger)
                 return PROCESS_RESULT_IN_FLIGHT  # 已自行设置 next_trigger，外层不得再退避覆盖
 
             # 处理需要重试的情况（通常是网络异常）
@@ -643,13 +671,12 @@ async def _submit_new_task(ai_tool):
                 # 返回 False，让 process_task_with_retry 增加重试计数并设置延迟
                 return False
             
-            # 提交失败：尝试通过 before_finish 切换备用实现方重试
-            # 无论是 USER 错误还是 SYSTEM 错误，都尝试重试
-            # 因为不同供应商的审核策略、网络状况、API 行为都不同
+            # 明确的提交失败可切换实现方；结果未知时上游可能已受理，禁止跨供应商重试。
             return _handle_task_failure(
                 task_id=task_id, ai_tool_type=ai_tool_type,
                 reason=_resolve_submit_failure_reason(error, error_type, error_detail),
-                user_id=ai_tool.user_id
+                user_id=ai_tool.user_id,
+                allow_implementation_retry=not result.get("submission_uncertain", False),
             )
         
         # 4. 提交成功，检查是否同步模式
@@ -743,12 +770,23 @@ async def _submit_new_task(ai_tool):
                 user_id=ai_tool.user_id
             )
         
+        # 自托管 ComfyUI 驱动可返回通用实例绑定；与 project_id 在同一次 CAS 落库。
+        persist_fields = {"project_id": project_id}
+        instance_binding = result.get("instance_binding")
+        if isinstance(instance_binding, dict) and instance_binding.get("instance_id"):
+            extra_config = parse_extra_config_dict(getattr(ai_tool, "extra_config", None))
+            extra_config["comfyui_instance"] = {
+                "provider": str(instance_binding.get("provider") or ""),
+                "instance_id": str(instance_binding["instance_id"]),
+            }
+            persist_fields["extra_config"] = json.dumps(extra_config, ensure_ascii=False)
+
         # 提交已成功。只在仍为 PROCESSING 时写下 project_id，避免覆盖期间落成的终态。
         if AIToolsModel.transition_status(
             task_id,
             [AI_TOOL_STATUS_PROCESSING],
             AI_TOOL_STATUS_PROCESSING,
-            project_id=project_id,
+            **persist_fields,
         ) == 0:
             logger.info(f"Task {task_id} project_id write skipped, status left PROCESSING")
             return PROCESS_RESULT_IN_FLIGHT
@@ -915,6 +953,13 @@ async def _check_task_status(ai_tool):
                     if rh_api_key and hasattr(driver, '_apply_api_key'):
                         driver._apply_api_key(rh_api_key)
 
+        # 自托管 ComfyUI：轮询前恢复提交时的实例绑定，服务重启后也不能跨实例查 prompt_id。
+        if hasattr(driver, '_apply_instance_binding'):
+            extra_config = parse_extra_config_dict(getattr(ai_tool, 'extra_config', None))
+            driver._apply_instance_binding(
+                ai_tool.id, project_id, extra_config.get('comfyui_instance')
+            )
+
         # 2. 调用驱动检查状态
         result = driver.check_status(project_id)
 
@@ -936,7 +981,10 @@ async def _check_task_status(ai_tool):
             result_url = result.get("result_url")        
             if not result_url:
                 logger.error(f"Task {task_id} succeeded but no result URL returned")
-                return _handle_task_failure(task_id, ai_tool_type, "任务成功但未返回结果URL", ai_tool.user_id, project_id=project_id)
+                return _handle_task_failure(
+                    task_id, ai_tool_type, "任务成功但未返回结果URL", ai_tool.user_id,
+                    project_id=project_id, allow_implementation_retry=False,
+                )
             
             logger.info(f"Task {task_id} completed successfully, result_url: {result_url}")
             AIToolsLogModel.log(task_id, AIToolsLogEvent.UPSTREAM_SUCCEEDED,
@@ -959,7 +1007,10 @@ async def _check_task_status(ai_tool):
                                implementation=ai_tool.implementation,
                                message=f"上游返回失败: {error}",
                                detail={'error': error, 'error_type': error_type})
-            return _handle_task_failure(task_id, ai_tool_type, error, ai_tool.user_id, project_id=project_id)
+            return _handle_task_failure(
+                task_id, ai_tool_type, error, ai_tool.user_id, project_id=project_id,
+                allow_implementation_retry=not result.get("result_uncertain", False),
+            )
             
         elif status == "RUNNING":
             # 任务仍在处理中
@@ -993,11 +1044,11 @@ async def _check_task_status(ai_tool):
                            user_id=getattr(ai_tool, 'user_id', None), project_id=project_id,
                            message=f"状态检查异常: {str(e)}")
 
-        # 尝试通过 before_finish 切换备用实现方重试
+        # 已有 project_id 时上游已接受任务，异常属于结果不确定，禁止跨实现方重试。
         return _handle_task_failure(
             task_id=task_id, ai_tool_type=ai_tool_type,
             reason=f"状态检查异常: {str(e)}", user_id=getattr(ai_tool, 'user_id', None),
-            project_id=project_id
+            project_id=project_id, allow_implementation_retry=not bool(project_id)
         )
 
 
@@ -1310,7 +1361,32 @@ async def _handle_task_success(project_id, task_id, media_url):
         logger.info(f"Released RunningHub slot for project_id: {project_id}")
 
 
-def _handle_task_failure(task_id, ai_tool_type, reason, user_id, project_id=None):
+def _requeue_upstream_congested(task_id, delay_seconds: int, next_trigger=None) -> None:
+    """上游拥堵回队：任务回 QUEUED + 推后 next_trigger。
+
+    ⚠️ 本函数**不得**修改 try_count：平台限流 / 自托管实例池满不是用户的失败，
+    按失败次数判死会让任务在平台恢复前就被判死退款。也不退算力、不切换实现方。
+
+    独立成模块级函数是为了让这条"不消耗 try_count"的契约可被单测锁住
+    （2026-12-01 事故：实例在平台侧被释放后任务在此路径无限回队 691 次）。
+    """
+    if next_trigger is None:
+        next_trigger = datetime.now() + timedelta(seconds=delay_seconds)
+    # 回滚抢占的 PROCESSING(1) → PENDING(0)（CAS：不覆盖期间发生的取消/终态）
+    AIToolsModel.transition_status(
+        task_id, [AI_TOOL_STATUS_PROCESSING], AI_TOOL_STATUS_PENDING
+    )
+    TasksModel.update_by_task_id(
+        task_id, status=TASK_STATUS_QUEUED, next_trigger=next_trigger
+    )
+    logger.info(
+        f"Task {task_id} upstream congested, re-queued, will retry in {delay_seconds}s"
+    )
+
+
+def _handle_task_failure(
+    task_id, ai_tool_type, reason, user_id, project_id=None, allow_implementation_retry=True
+):
     """
     统一失败处理入口 - 所有任务失败最终汇聚于此
 
@@ -1344,6 +1420,7 @@ def _handle_task_failure(task_id, ai_tool_type, reason, user_id, project_id=None
     # 不触发企业版重试（重试会把任务推回 PENDING 导致取消后被重新提交）
     try:
         cancelled_check = AIToolsModel.get_by_id(task_id)
+        _release_comfyui_instance_for_task(cancelled_check)
         if cancelled_check and cancelled_check.status == AI_TOOL_STATUS_CANCELLED:
             logger.info(f"Task {task_id} already cancelled by user, skip failure handling")
             return True
@@ -1359,7 +1436,8 @@ def _handle_task_failure(task_id, ai_tool_type, reason, user_id, project_id=None
     except Exception as e:
         logger.warning(f"Cancel check failed for task {task_id}: {e}")
 
-    if _enterprise_failure_handler:
+    # submission_uncertain 时上游可能已生成，禁止切换实现方造成跨平台重复计费。
+    if allow_implementation_retry and _enterprise_failure_handler:
         try:
             result = _enterprise_failure_handler(task_id, ai_tool_type, reason, user_id, project_id=project_id)
             if result:
@@ -1563,19 +1641,227 @@ def _check_max_retry_exceeded(task):
     return False
 
 
-def process_task_with_retry(task_type, process_func):
+# ai_tools 终态 → tasks 对应终态。业务终态以 ai_tools 为准：调度循环认领后先读
+# ai_tools，已终态只把 tasks 行补齐，不再分发/退避/退款（副作用由写终态的那一轮负责）。
+_AI_TOOL_TERMINAL_TASK_STATUS = {
+    AI_TOOL_STATUS_COMPLETED: TASK_STATUS_COMPLETED,
+    AI_TOOL_STATUS_FAILED: TASK_STATUS_FAILED,
+    AI_TOOL_STATUS_CANCELLED: TASK_STATUS_CANCELLED,
+}
+
+
+def _refresh_claimed_task(task_type, record_id, query_kwargs):
+    """进程内认领之后按主键重查单行，返回数据库当前记录；None 表示跳过本条。
+
+    ⚠️ 认领后必须重查，不能沿用循环开头的候选快照：同一 job 的轮次会重叠
+    （generate_video_xgy 的 max_instances>1），本轮等待上游/实例期间，较晚的
+    轮次可能已把快照里「排队」的任务提交并做完，旧快照会把终态写回处理中。
+
+    重查沿用候选查询的同一组条件（任务类型、活跃状态、next_trigger<=NOW()、
+    实现方分流），所以期间被取消 / 推迟到未来 / 切到另一条队列的记录都返回 None。
+
+    刷新异常同样返回 None：调用方只跳过，绝不能拿候选快照进入退避回写。
+    """
+    try:
+        rows = TasksModel.list_by_type_and_status(
+            task_type,
+            status_list=[TASK_STATUS_QUEUED, TASK_STATUS_PROCESSING],
+            record_id=record_id,
+            **query_kwargs,
+        )
+    except Exception as e:
+        logger.warning(
+            f"Refresh claimed task failed, skip: type={task_type}, table_id={record_id}: {e}"
+        )
+        return None
+    if not rows:
+        logger.info(
+            f"Claimed task no longer eligible, skip: type={task_type}, table_id={record_id}"
+        )
+        return None
+    return rows[0]
+
+
+def _backfill_terminal_task_status(task, ai_tool) -> bool:
+    """ai_tools 已是终态时，把 tasks 行按主键补齐到对应终态（只写状态）。
+
+    前置条件用活跃状态集合而非快照状态（见 TASK_STATUS_ACTIVE_STATUSES 注释）。
+    不改 try_count / next_trigger / 结果，不派发、不退费、不释放资源。
+
+    Returns:
+        ai_tools 是否终态（与补齐是否命中无关）
+    """
+    target = _AI_TOOL_TERMINAL_TASK_STATUS.get(getattr(ai_tool, "status", None))
+    if target is None:
+        return False
+    affected = TasksModel.update(
+        task.id, status=target, expected_statuses=TASK_STATUS_ACTIVE_STATUSES,
+    )
+    logger.info(
+        f"Task {task.task_id} already terminal in ai_tools "
+        f"(status={ai_tool.status}), tasks backfilled to {target}: affected={affected}"
+    )
+    return True
+
+
+def _write_retry_backoff(task, new_try_count, next_trigger) -> bool:
+    """退避落库：try_count 与 next_trigger 只在 tasks 行仍是「到期的排队/处理中」时写入。
+
+    排队状态也要允许：同步任务入池失败后处理函数会把行改回 QUEUED 并返回 False。
+    Returns: 是否写入命中（0 行 = 期间已被别处推进，调用方不得再记重试事件）
+    """
+    affected = TasksModel.update(
+        task.id,
+        try_count=new_try_count,
+        next_trigger=next_trigger,
+        expected_statuses=(TASK_STATUS_QUEUED, TASK_STATUS_PROCESSING),
+        due_only=True,
+    )
+    logger.info(
+        f"Task {task.task_id} backoff write: affected={affected}, "
+        f"retry count: {new_try_count}, next trigger: {next_trigger}"
+    )
+    return bool(affected)
+
+
+def _apply_transient_backoff(task, ai_tool) -> bool:
+    """处理函数返回 False/None（transient 失败或仍在轮询）后的退避。
+
+    处理期间 ai_tools 已落终态时只补齐调度表（事故：对已完成任务虚增 try_count）。
+
+    Returns:
+        是否记录了重试事件
+    """
+    latest_ai_tool = AIToolsModel.get_by_id(task.task_id)
+    if latest_ai_tool is not None and _backfill_terminal_task_status(task, latest_ai_tool):
+        return False
+
+    new_try_count = (task.try_count or 0) + 1
+    delay_seconds = calculate_next_retry_delay(new_try_count)
+    next_trigger = datetime.now() + timedelta(seconds=delay_seconds)
+    if not _write_retry_backoff(task, new_try_count, next_trigger):
+        logger.info(
+            f"Task {task.task_id} backoff skipped: scheduler row no longer active or due"
+        )
+        return False
+
+    # 轮询中（RUNNING）的处理函数同样返回 False（见 _check_task_status_with_driver），
+    # 与真实失败区分文案，避免任务时间线误报"处理失败"
+    still_polling = bool(
+        latest_ai_tool
+        and latest_ai_tool.status == AI_TOOL_STATUS_PROCESSING
+        and latest_ai_tool.project_id
+    )
+    retry_message = (
+        f"任务处理中，安排下次轮询（第 {new_try_count} 次）"
+        if still_polling
+        else f"处理失败，安排重试（第 {new_try_count} 次）"
+    )
+    logger.info(f"Task failed: {task.task_id}, retry count: {new_try_count}, next trigger: {next_trigger}")
+    AIToolsLogModel.log(task.task_id, AIToolsLogEvent.RETRY_SCHEDULED,
+                       user_id=ai_tool.user_id if ai_tool else None,
+                       project_id=ai_tool.project_id if ai_tool else None,
+                       try_count=new_try_count,
+                       message=retry_message,
+                       detail={'try_count': new_try_count,
+                               'delay_seconds': delay_seconds,
+                               'next_trigger': next_trigger.isoformat() if next_trigger else None})
+    return True
+
+
+def _apply_exception_backoff(task, error) -> bool:
+    """处理函数抛异常后的退避（口径同 _apply_transient_backoff，事件为 EXCEPTION）。"""
+    try:
+        latest_ai_tool = AIToolsModel.get_by_id(task.task_id)
+    except Exception as e:
+        logger.warning(f"Task {task.task_id} latest status read failed in exception backoff: {e}")
+        latest_ai_tool = None
+    if latest_ai_tool is not None and _backfill_terminal_task_status(task, latest_ai_tool):
+        return False
+
+    new_try_count = (task.try_count or 0) + 1
+    delay_seconds = calculate_next_retry_delay(new_try_count)
+    next_trigger = datetime.now() + timedelta(seconds=delay_seconds)
+    if not _write_retry_backoff(task, new_try_count, next_trigger):
+        logger.info(
+            f"Task {task.task_id} exception backoff skipped: "
+            f"scheduler row no longer active or due"
+        )
+        return False
+
+    logger.info(
+        f"Task exception backoff: {task.task_id}, retry count: {new_try_count}, next trigger: {next_trigger}"
+    )
+    AIToolsLogModel.log(task.task_id, AIToolsLogEvent.EXCEPTION,
+                       user_id=latest_ai_tool.user_id if latest_ai_tool else None,
+                       project_id=latest_ai_tool.project_id if latest_ai_tool else None,
+                       try_count=new_try_count,
+                       message=f"处理异常退避: {str(error)}",
+                       detail={'try_count': new_try_count,
+                               'delay_seconds': delay_seconds,
+                               'next_trigger': next_trigger.isoformat() if next_trigger else None})
+    return True
+
+
+def _settle_unclaimed_task(task, *, uses_runninghub_slot: bool) -> None:
+    """QUEUED→PROCESSING 条件写入未命中后的收尾（行已被别处推进，本轮不分发）。
+
+    - ai_tools 已终态：补齐调度表，并幂等释放该任务的 RunningHub 槽位。
+    - 仍在执行（另一轮接管 / 已被退避到未来）：保留其已有的槽位预留。
+      try_acquire_slot 返回 True 也可能表示槽位早已存在，不能据此判断由本轮新建。
+    """
+    logger.info(
+        f"Task {task.task_id} claim missed (table_id={task.id} no longer due QUEUED), "
+        f"settle by latest state"
+    )
+    try:
+        latest_ai_tool = AIToolsModel.get_by_id(task.task_id)
+    except Exception as e:
+        logger.warning(f"Task {task.task_id} latest status read failed while settling claim: {e}")
+        return
+    if latest_ai_tool is None:
+        return
+    if _backfill_terminal_task_status(task, latest_ai_tool) and uses_runninghub_slot:
+        RunningHubSlotsModel.release_slot(task.id, source=RunningHubSlot.SOURCE_TASK)
+
+
+def _recover_stuck_waiting_row(st, status: int) -> int:
+    """卡死恢复：把仍停留在 WAITING_BEFORE_FINISH 的 tasks 行按主键改为 status。
+
+    限定「仍是 5」才改，不覆盖期间已被别的轮次推进的行；按主键而非 task_id，
+    理由同 _backfill_terminal_task_status。
+    """
+    return TasksModel.update(
+        st.id, status=status, expected_statuses=(TASK_STATUS_WAITING_BEFORE_FINISH,),
+    )
+
+
+def process_task_with_retry(
+    task_type, process_func, implementation_id=None, exclude_implementation_id=None
+):
     """
     调度器主循环 - 每次触发时处理指定类型的所有待处理任务
 
     ⚠️ 处理顺序（每个 task 按此顺序检查）：
+      0. 认领后按主键重查（_refresh_claimed_task）→ 以数据库当前状态处理。
+         同一 job 的轮次会重叠，循环开头的候选快照只用来决定认领谁；期间被取消 /
+         推迟到未来 / 切到另一条队列的记录直接跳过，绝不用旧快照回写
+      0b. ai_tools 已终态（COMPLETED/FAILED/CANCELLED）→ 只补齐 tasks 状态后结束本轮，
+          不分发、不退费、不计成功（业务终态以 ai_tools 为准）
       1. 过期检查 → FAILED + 退费 + 释放槽位
       2. 最大重试次数 → FAILED + 退费 + 释放槽位
       3. RunningHub 槽位控制（QUEUED 任务需先获取槽位才能提交）
+      3b. QUEUED→PROCESSING 条件写入：仍是「到期的排队行」才命中并分发；
+          未命中说明重查后行已被别处推进，按最新状态收尾
       4. 状态分发：
          - QUEUED(0) → _submit_new_task() 提交
          - PROCESSING(1) → _check_task_status() 轮询状态
          - WAITING_PARAM_PREPARE/WAITING_BEFORE_FINISH → _check_pipeline_stage()
       5. 失败处理 → _handle_task_failure()
+
+    ⚠️ 调度表写入纪律：本函数对 tasks 表的认领 / 延时 / 退避写入一律带状态前置条件
+    （TasksModel.update 的 expected_statuses / due_only），命中行数决定后续动作；
+    业务状态仍由 ai_tools 的条件更新决定，tasks 只跟随。
 
     ⚠️ RunningHub 槽位机制：
       QUEUED 状态的 RunningHub 任务必须先通过 try_acquire_slot 获取槽位
@@ -1600,26 +1886,50 @@ def process_task_with_retry(task_type, process_func):
         Tuple of (has_task, any_succeeded) —— any_succeeded 仅统计真成功终态
     """
     try:
-        # Query tasks by type with status 0 (队列中) or 1 (处理中)
-        tasks = TasksModel.list_by_type_and_status(task_type, status_list=[0, 1])
-        
+        query_kwargs = {}
+        if implementation_id is not None:
+            query_kwargs["implementation_id"] = implementation_id
+        if exclude_implementation_id is not None:
+            query_kwargs["exclude_implementation_id"] = exclude_implementation_id
+        tasks = TasksModel.list_by_type_and_status(
+            task_type, status_list=[TASK_STATUS_QUEUED, TASK_STATUS_PROCESSING], **query_kwargs
+        )
+
         if not tasks:
             logger.info(f"No pending {task_type} tasks with status 0 or 1")
             return False, False
-        
+
         logger.info(f"Found {len(tasks)} tasks to process for type: {task_type}")
-        
-        # Loop through all tasks
+
         processed_count = 0
         success_count = 0
         delayed_count = 0
         expired_count = 0
         max_retry_exceeded_count = 0
-        
-        for task in tasks:
+
+        for candidate in tasks:
+            claim_key = (task_type, candidate.id)
+            with _TASK_IN_FLIGHT_LOCK:
+                if claim_key in _TASK_IN_FLIGHT:
+                    logger.info(f"Skip already claimed task: type={task_type}, table_id={candidate.id}")
+                    continue
+                _TASK_IN_FLIGHT.add(claim_key)
+            # 刷新后的当前记录；保持 None 表示刷新失败/已不适用，异常分支不得拿候选快照退避
+            task = None
             try:
+                task = _refresh_claimed_task(task_type, candidate.id, query_kwargs)
+                if task is None:
+                    continue
                 logger.info(f"Start processing task: task_id={task.task_id}, table_id={task.id}, status={task.status}, try_count={task.try_count}")
-                ai_tool = None  # 预初始化，保证下方 except 中可安全引用
+
+                # 业务终态以 ai_tools 为准，先于过期/重试/槽位/分发读取：已终态只补齐
+                # 调度表，避免对已完成/失败/取消的任务重复分发、退款或计入成功数
+                ai_tool = AIToolsModel.get_by_id(task.task_id)
+                if not ai_tool:
+                    logger.error(f"AI tool {task.task_id} not found")
+                    continue
+                if _backfill_terminal_task_status(task, ai_tool):
+                    continue
                 
                 expired = _check_task_expiration(task)
                 if expired:
@@ -1636,18 +1946,18 @@ def process_task_with_retry(task_type, process_func):
                         message=failure_reason, completed_time=datetime.now(),
                     )
                     if not failed_affected:
+                        # 上次可能在写入 ai_tools 后中断，或期间被取消/完成：仅补齐调度状态。
+                        # 前置条件用活跃状态集合而非调度快照，且按 tasks.id 定位——
+                        # 按 task_id 写会撞上共享 tasks 表的其他业务行（见 get_by_type_and_task_id）。
                         ai_tool = AIToolsModel.get_by_id(task.task_id)
-                        if ai_tool and ai_tool.status == AI_TOOL_STATUS_FAILED:
-                            # 上次可能在写入 ai_tools 后中断，仅补齐调度状态。
-                            # CAS 前置条件用活跃状态集合而非调度快照（task.status）：
-                            # 快照是循环开始时的读值，期间可能已被别的 worker 改成
-                            # 另一个活跃态，用快照会让 CAS 永远不命中，任务卡在非终态。
-                            TasksModel.transition_status_by_task_id(
-                                task.task_id, list(TASK_STATUS_ACTIVE_STATUSES), TASK_STATUS_FAILED,
-                            )
+                        if ai_tool:
+                            _backfill_terminal_task_status(task, ai_tool)
                         logger.info(f"Task {task.task_id} failure CAS missed, keep current state")
                         continue
-                    TasksModel.update_by_task_id(task.task_id, status=TASK_STATUS_FAILED)
+                    TasksModel.update(
+                        task.id, status=TASK_STATUS_FAILED,
+                        expected_statuses=TASK_STATUS_ACTIVE_STATUSES,
+                    )
 
                     try:
                         from model.implementation_attempts import ImplementationAttemptModel, ATTEMPT_STATUS_FAILED
@@ -1658,6 +1968,7 @@ def process_task_with_retry(task_type, process_func):
                         logger.warning(f"Failed to mark attempt as failed for task {task.task_id}: {e}")
 
                     ai_tool = AIToolsModel.get_by_id(task.task_id)
+                    _release_comfyui_instance_for_task(ai_tool)
                     if ai_tool:
                         _refund_computing_power(ai_tool, failure_reason)
                         # 无条件释放，覆盖切换实现方之前已预占槽位的任务。
@@ -1679,12 +1990,6 @@ def process_task_with_retry(task_type, process_func):
                     logger.info(f"Task {task.task_id} marked as failed: {failure_reason}")
                     continue
                 
-                # 获取 AI 工具详情
-                ai_tool = AIToolsModel.get_by_id(task.task_id)
-                if not ai_tool:
-                    logger.error(f"AI tool {task.task_id} not found")
-                    continue
-                
                 # 槽位按实现方级供应商判定：任务类型挂载的非 RunningHub 实现方
                 # （如 H3 的 AutoDL、用户模块实现方）不占用也不受制于 RunningHub 槽位。
                 # 实现方未记录时 is_runninghub_task 回退任务类型默认供应商（预占场景），
@@ -1693,7 +1998,7 @@ def process_task_with_retry(task_type, process_func):
                 is_runninghub = is_runninghub_task(ai_tool)
 
                 # ⚠️ RunningHub 槽位控制：QUEUED 状态必须先获取槽位
-                # 获取失败 → 延迟30秒后重试，不计入 try_count
+                # 获取失败 → 延迟 RUNNINGHUB_SLOT_FULL_RETRY_DELAY_SECONDS 后重试，不计入 try_count
                 # 非 RunningHub 任务（如火山引擎等同步/异步 API）不经过此逻辑
                 if is_runninghub and task.status == TASK_STATUS_QUEUED:
                     # 多密钥轮换：先从密钥池领用密钥
@@ -1701,7 +2006,7 @@ def process_task_with_retry(task_type, process_func):
                     acquired = runninghub_key_pool.acquire_key()
                     if acquired is not None:
                         api_key_index, _api_key, _ = acquired
-                        slot_max_slots = 999999  # 单密钥上限已由 acquire_key 检查，跳过全局检查
+                        slot_max_slots = RUNNINGHUB_SLOT_SKIP_GLOBAL_LIMIT
                     else:
                         api_key_index = runninghub_key_pool.RUNNINGHUB_GLOBAL_KEY_INDEX
                         slot_max_slots = None  # 用默认全局值
@@ -1716,26 +2021,40 @@ def process_task_with_retry(task_type, process_func):
                     )
                     
                     if not slot_acquired:
-                        # 槽位已满，延迟此任务
-                        delay_seconds = 30  # 延迟30秒
+                        # 槽位已满，延迟此任务。延时同样限定「仍是到期的排队行」：
+                        # 期间已被别处推进（接管/终态/已退避）则不动它，也不记延时事件
+                        delay_seconds = RUNNINGHUB_SLOT_FULL_RETRY_DELAY_SECONDS
                         next_trigger = datetime.now() + timedelta(seconds=delay_seconds)
-                        TasksModel.update_by_task_id(
-                            task.task_id,
-                            next_trigger=next_trigger
+                        delayed = TasksModel.update(
+                            task.id,
+                            next_trigger=next_trigger,
+                            expected_statuses=(TASK_STATUS_QUEUED,),
+                            due_only=True,
                         )
-                        logger.info(f"Task {task.task_id} delayed by {delay_seconds}s due to slot limit, next_trigger: {next_trigger}")
-                        AIToolsLogModel.log(task.task_id, AIToolsLogEvent.SLOT_DELAYED,
-                                           user_id=ai_tool.user_id, project_id=ai_tool.project_id,
-                                           message=f"槽位已满，延迟 {delay_seconds}s",
-                                           detail={'delay_seconds': delay_seconds})
-                        delayed_count += 1
+                        if delayed:
+                            logger.info(f"Task {task.task_id} delayed by {delay_seconds}s due to slot limit, next_trigger: {next_trigger}")
+                            AIToolsLogModel.log(task.task_id, AIToolsLogEvent.SLOT_DELAYED,
+                                               user_id=ai_tool.user_id, project_id=ai_tool.project_id,
+                                               message=f"槽位已满，延迟 {delay_seconds}s",
+                                               detail={'delay_seconds': delay_seconds})
+                            delayed_count += 1
                         continue  # 跳过此任务，处理下一个
 
-                # ⚠️ 关键状态转换：QUEUED → PROCESSING
+                # ⚠️ 关键状态转换：QUEUED → PROCESSING（条件写入）
                 # 此处仅更新 tasks 表，ai_tools 表的状态由 _submit_new_task / _check_task_status 内部更新
                 # 两表状态必须同步，否则会导致调度器重复提交或遗漏任务
+                # 只有仍是「到期的排队行」才命中并分发：重查之后、写入之前被别处
+                # 推进的行（另一轮接管 / 已终态 / 已退避）不得再调用处理函数
                 if task.status == TASK_STATUS_QUEUED:
-                    TasksModel.update_by_task_id(task.task_id, status=TASK_STATUS_PROCESSING)
+                    claimed = TasksModel.update(
+                        task.id,
+                        status=TASK_STATUS_PROCESSING,
+                        expected_statuses=(TASK_STATUS_QUEUED,),
+                        due_only=True,
+                    )
+                    if not claimed:
+                        _settle_unclaimed_task(task, uses_runninghub_slot=is_runninghub)
+                        continue
                     logger.info(f"Updated task {task.task_id} status to TASK_STATUS_PROCESSING (处理中)")
                     AIToolsLogModel.log(task.task_id, AIToolsLogEvent.TASK_STARTED,
                                        user_id=ai_tool.user_id, project_id=ai_tool.project_id,
@@ -1774,64 +2093,22 @@ def process_task_with_retry(task_type, process_func):
                     logger.info(f"Task {task.task_id} in flight "
                                 f"(state transitions handled by processing function)")
                 else:
-                    # Failed - increment retry count and update status to -1 (处理失败)
-                    new_try_count = (task.try_count or 0) + 1
-                    delay_seconds = calculate_next_retry_delay(new_try_count)
-                    next_trigger = datetime.now() + timedelta(seconds=delay_seconds)
-
-                    TasksModel.update_by_task_id(
-                        task.task_id,
-                        try_count=new_try_count,
-                        next_trigger=next_trigger
-                    )
-
-                    # 轮询中（RUNNING）的处理函数同样返回 False（见 _check_task_status_with_driver），
-                    # 与真实失败区分文案，避免任务时间线误报"处理失败"
-                    latest_ai_tool = AIToolsModel.get_by_id(task.task_id)
-                    still_polling = bool(
-                        latest_ai_tool
-                        and latest_ai_tool.status == AI_TOOL_STATUS_PROCESSING
-                        and latest_ai_tool.project_id
-                    )
-                    retry_message = (
-                        f"任务处理中，安排下次轮询（第 {new_try_count} 次）"
-                        if still_polling
-                        else f"处理失败，安排重试（第 {new_try_count} 次）"
-                    )
-                    logger.info(f"Task failed: {task.task_id}, retry count: {new_try_count}, next trigger: {next_trigger}")
-                    AIToolsLogModel.log(task.task_id, AIToolsLogEvent.RETRY_SCHEDULED,
-                                       user_id=ai_tool.user_id if ai_tool else None,
-                                       project_id=ai_tool.project_id if ai_tool else None,
-                                       try_count=new_try_count,
-                                       message=retry_message,
-                                       detail={'try_count': new_try_count,
-                                               'delay_seconds': delay_seconds,
-                                               'next_trigger': next_trigger.isoformat() if next_trigger else None})
+                    # Failed / 仍在轮询 → 以刷新过的记录为基准退避；写入带状态前置条件，
+                    # 处理期间 ai_tools 已终态时只补齐调度表（见 _apply_transient_backoff）
+                    _apply_transient_backoff(task, ai_tool)
 
             except Exception as e:
-                logger.error(f"Error processing task {task.task_id}: {str(e)}")
+                logger.error(f"Error processing task {candidate.task_id}: {str(e)}")
                 import traceback
                 logger.error(traceback.format_exc())
-                new_try_count = (task.try_count or 0) + 1
-                delay_seconds = calculate_next_retry_delay(new_try_count)
-                next_trigger = datetime.now() + timedelta(seconds=delay_seconds)
-                TasksModel.update_by_task_id(
-                    task.task_id,
-                    try_count=new_try_count,
-                    next_trigger=next_trigger,
-                )
-                logger.info(
-                    f"Task exception backoff: {task.task_id}, retry count: {new_try_count}, next trigger: {next_trigger}"
-                )
-                AIToolsLogModel.log(task.task_id, AIToolsLogEvent.EXCEPTION,
-                                   user_id=ai_tool.user_id if ai_tool else None,
-                                   project_id=ai_tool.project_id if ai_tool else None,
-                                   try_count=new_try_count,
-                                   message=f"处理异常退避: {str(e)}",
-                                   detail={'try_count': new_try_count,
-                                           'delay_seconds': delay_seconds,
-                                           'next_trigger': next_trigger.isoformat() if next_trigger else None})
-                
+                if task is None:
+                    # 认领后尚未拿到当前记录（刷新失败）：只跳过，不拿候选快照退避
+                    continue
+                _apply_exception_backoff(task, e)
+            finally:
+                with _TASK_IN_FLIGHT_LOCK:
+                    _TASK_IN_FLIGHT.discard(claim_key)
+
         logger.info(
             f"Summary: processed={processed_count}, succeeded={success_count}, "
             f"delayed={delayed_count}, expired={expired_count}, "
@@ -1844,7 +2121,7 @@ def process_task_with_retry(task_type, process_func):
         # 修复：检测到 ai_tools 已 PENDING 但 tasks 仍 WAITING → 同步 tasks 为 QUEUED
         try:
             stuck_tasks = TasksModel.list_by_type_and_status(
-                task_type, status_list=[TASK_STATUS_WAITING_BEFORE_FINISH]
+                task_type, status_list=[TASK_STATUS_WAITING_BEFORE_FINISH], **query_kwargs
             )
             if stuck_tasks:
                 for st in stuck_tasks:
@@ -1853,15 +2130,15 @@ def process_task_with_retry(task_type, process_func):
                         continue
                     if st_ai_tool.status == AI_TOOL_STATUS_PENDING:
                         # pipeline 步骤已完成但 tasks.status 未更新 → 修复
-                        TasksModel.update_by_task_id(st.task_id, status=TASK_STATUS_QUEUED)
+                        _recover_stuck_waiting_row(st, TASK_STATUS_QUEUED)
                         logger.info(f"Recovered stuck task {st.task_id}: tasks.status 5->0")
                     elif st_ai_tool.status == AI_TOOL_STATUS_FAILED:
                         # 任务已失败但 tasks.status 未同步
-                        TasksModel.update_by_task_id(st.task_id, status=TASK_STATUS_FAILED)
+                        _recover_stuck_waiting_row(st, TASK_STATUS_FAILED)
                         logger.info(f"Recovered stuck task {st.task_id}: tasks.status 5->FAILED")
                     elif st_ai_tool.status == AI_TOOL_STATUS_CANCELLED:
                         # 任务已取消但 tasks.status 未同步（取消落在 pipeline 阶段中途）
-                        TasksModel.update_by_task_id(st.task_id, status=TASK_STATUS_CANCELLED)
+                        _recover_stuck_waiting_row(st, TASK_STATUS_CANCELLED)
                         logger.info(f"Recovered stuck task {st.task_id}: tasks.status 5->CANCELLED")
         except Exception as e:
             logger.warning(f"Recovery check error: {e}")
@@ -1876,5 +2153,19 @@ def process_task_with_retry(task_type, process_func):
 
 
 def generate_video_task(app=None):
-    """Video generation task entry point"""
-    process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, process_generate_video)
+    """原视频任务入口：排除全部自托管 ComfyUI 实现方，未分配 implementation=0 仍由此首次分配。"""
+    process_task_with_retry(
+        TASK_TYPE_GENERATE_VIDEO,
+        process_generate_video,
+        exclude_implementation_id=SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS,
+    )
+
+
+def generate_video_xgy_task(app=None):
+    """自托管 ComfyUI 独立入口：只处理已绑定仙宫云/优云智算/AutoDL Pro 实现方
+    （128-137）的提交与轮询。"""
+    process_task_with_retry(
+        TASK_TYPE_GENERATE_VIDEO,
+        process_generate_video,
+        implementation_id=SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS,
+    )
