@@ -12,6 +12,7 @@ from task.visual_drivers.minimax_h3_i2v_xiangongyun_v1_driver import (
 
 # 提交/轮询机制在公共基类模块，patch 目标指向基类
 MODULE = "task.visual_drivers.xiangongyun_comfy_base_driver"
+MECH_MODULE = "task.visual_drivers.self_hosted_comfy_base_driver"
 INSTANCE_UUID = "u4w430fjwu5avcqw"
 COMFYUI_BASE = f"https://{INSTANCE_UUID}-8188.container.x-gpu.com"
 
@@ -62,9 +63,9 @@ def run_submit(driver, ai_tool, manager, post_side_effect=None):
         side_effect=lambda client, base, path, name, desc: (f"{name}.png", None, None)
     )
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
-         patch(f"{MODULE}.httpx.AsyncClient") as mock_client_cls, \
-         patch(f"{MODULE}.AIToolsModel.update_only_fields", return_value=1), \
-         patch(f"{MODULE}._send_alert"):
+         patch(f"{MECH_MODULE}.httpx.AsyncClient") as mock_client_cls, \
+         patch(f"{MECH_MODULE}.AIToolsModel.update_only_fields", return_value=1), \
+         patch(f"{MECH_MODULE}._send_alert"):
         client = AsyncMock()
         mock_client_cls.return_value.__aenter__ = AsyncMock(return_value=client)
         mock_client_cls.return_value.__aexit__ = AsyncMock(return_value=False)

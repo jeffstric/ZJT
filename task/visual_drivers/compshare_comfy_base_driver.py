@@ -1,9 +1,10 @@
 """
 优云智算（Compshare）自托管 ComfyUI 驱动 provider 归属层
 
-继承 XiangongyunComfyBaseDriver（自托管 ComfyUI 通用基类：实例池提交/
-queue+history 双查判死/成片转存），仅覆盖 provider 归属类属性，机制零差异：
-Compshare 守护重启会清内存态队列/历史，判死语义与仙宫云完全一致。
+继承 SelfHostedComfyBaseDriver（自托管 ComfyUI 通用机制基类：实例池提交/
+queue+history 双查判死/成片转存，见 self_hosted_comfy_base_driver.py），
+仅覆盖 provider 归属类属性，机制零差异：Compshare 守护重启会清内存态队列/
+历史，判死语义与仙宫云完全一致。
 
 四个实现方（ref2v/i2v/kfref/dh）以多重继承组合本层与对应仙宫云子类
 （素材解析/图构建全复用，模板与镜像内工作流同一份）：
@@ -21,11 +22,11 @@ from typing import Dict
 from config.config_util import get_dynamic_config_value
 
 from .compshare_instance_manager import compshare_instance_manager
-from .xiangongyun_comfy_base_driver import XiangongyunComfyBaseDriver
+from .self_hosted_comfy_base_driver import SelfHostedComfyBaseDriver
 
 
-class CompshareComfyBaseDriver(XiangongyunComfyBaseDriver):
-    """优云智算 provider 归属：覆盖仙宫云基类的全部 provider 类属性。"""
+class CompshareComfyBaseDriver(SelfHostedComfyBaseDriver):
+    """优云智算 provider 归属：覆盖通用基类的全部 provider 类属性。"""
 
     _PROVIDER = "compshare"
     _CONFIG_PREFIX = "compshare"

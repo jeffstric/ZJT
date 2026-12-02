@@ -13,9 +13,11 @@
 
 ## 驱动文件
 
-- `task/visual_drivers/xiangongyun_comfy_base_driver.py` — 仙宫云驱动公共基类
-  `XiangongyunComfyBaseDriver`（acquire/绑定/failover/上传/轮询/转存机制；
-  2026-11-25 自本驱动抽取，i2v/kfref/数字人三个实现方共用，本驱动改为继承）
+- `task/visual_drivers/self_hosted_comfy_base_driver.py` — 自托管 ComfyUI 通用机制基类
+  `SelfHostedComfyBaseDriver`（acquire/绑定/failover/上传/轮询/转存机制；2026-11-25
+  自本驱动抽取、2026-12-02 去 provider 化为中立基类，仙宫云/优云智算/AutoDL Pro 共用）
+- `task/visual_drivers/xiangongyun_comfy_base_driver.py` — 仙宫云 provider 归属薄层
+  `XiangongyunComfyBaseDriver`（provider 类属性 + 实例管理器，机制零差异）
 - `task/visual_drivers/minimax_h3_xiangongyun_v1_driver.py` — 驱动本体（参考生特有
   素材解析 + 图构建；同族实现方见
   [xiangongyun_h3_workflows.md](../video/xiangongyun_h3_workflows.md)）
@@ -26,8 +28,8 @@
   `XiangongyunApiError`）
 - `services/comfyui_instance_pool_db.py` — 调度预留与管理端池变更的跨进程命名锁
 - `task/visual_drivers/templates/minimax_h3_xiangongyun_ref2v_api.json` — 工作流图模板（27 节点）
-- `api/admin.py` — 仙宫云 `provision/confirm/destroy` 端点 + 通用
-  `/api/admin/comfyui-instance-pools*` 实例池管理端点
+- `api/admin_comfyui_instance_pool.py` — 仙宫云 `provision/confirm/destroy` 端点 + 通用
+  `/api/admin/comfyui-instance-pools*` 实例池管理端点（从 `api/admin.py` 拆出）
 - `tests/base/test_comfyui_instance_pool.py`（通用池 fake adapter）/
   `tests/base/test_comfyui_instance_pool_registry.py` / `tests/api/test_admin_comfyui_instance_pool.py` /
   `tests/base/test_minimax_h3_xiangongyun_v1_driver.py` / `tests/base/test_xiangongyun_instance_manager.py` /

@@ -305,9 +305,9 @@ FL2VA 33.98G / qwen3-vl 27.14G / video_vae×2 5.21G / audio_vae×2 0.61G / TE 15
 2. **64G 档（若有货）只够 ref2v/kfref/dh**（产品主力），i2v 需指定
    `compshare.provision.gpu_type=4090_48G` 或 24G+94G 档。
 3. 通用内存韧性的落点回到**实例内守护循环**（8.2 已做）：进程死了 5s 拉起，
-   在途任务由驱动侧判死逻辑善后（仙宫云 `xiangongyun_comfy_base_driver.check_status`
-   的 queue/history 双查判死已真实验证；**Compshare 二期产品对接时应把该判死
-   逻辑泛化过去**——当前 Compshare 无驱动接入，判死不覆盖）。
+   在途任务由驱动侧判死逻辑善后（`self_hosted_comfy_base_driver.check_status`
+   的 queue/history 双查判死已真实验证并泛化；Compshare 驱动已经接入
+   `CompshareComfyBaseDriver` 复用同一判死机制）。
 
 ### 附：24G+64G 真实档尝试记录（2026-11-27，全部走不通）
 
