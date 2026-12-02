@@ -66,6 +66,13 @@ eventSource.onmessage = (event) => { ... };      // 回调内不创建气泡
 
 修复：将上述声明整体移回 `createEventStream` 调用之前（Promise 构造器作用域）。
 
+> **后续变更（2026-12-02）**：上文"每条 message 事件新建占位气泡"如今是 `handleStream` 的
+> **有意行为**——每个 SSE `message` 事件是一条完整的 assistant 消息，按事件独立成气泡
+> （不再 `fullContent +=` 累加），缘由见 `docs/marketing_agent.md`「去重与续传」。
+> 该回归的危害始终是**状态声明的位置**（卷入回调体后每条事件被重置、`onError` / 超时
+> 清理引用不到变量触发 ReferenceError），而非分条本身；声明仍须位于
+> `createEventStream` 之前，`tests/js/test_sse_stream_state_scope.js` 的静态断言不变。
+
 ## 防回归测试
 
 `tests/js/test_sse_stream_state_scope.js`（node 直接运行，静态断言风格）：

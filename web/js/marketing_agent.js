@@ -4693,11 +4693,18 @@
                             if (data.type === 'message') {
                                 hasReceivedData = true;
                                 resetTaskErrorCount(streamErrorKey);
-                                if (window.AgentMessageDedupe?.hasDisplayedAssistantMessage(messages.value, data.content, msgUid)) {
+                                // 每个 message 事件是一条完整的 assistant 消息（后端 push_message 只推
+                                // 整段内容、无流式分片），按事件独立成气泡，不累加到同一条。累加会让
+                                // 气泡变成多条落库记录的拼接体，与会话对账（_historyMessageOnScreen
+                                // 全等比对）的任何一条都不相等，watcher 遂把专家总结与 PM 续写各补
+                                // 渲染一遍（2026-12-02 会话 b4a14e1e 实测：双份工作总结）。
+                                // 去重不排除上一条气泡：PM 续写若与透传的专家输出完全相同，仍应拦下。
+                                if (window.AgentMessageDedupe?.hasDisplayedAssistantMessage(messages.value, data.content)) {
                                     console.log('[SSE] 跳过历史中已展示的消息:', data.id);
                                     return;
                                 }
-                                fullContent += data.content || '';
+                                fullContent = data.content || '';
+                                msgUid = '';  // 重置占位，ensurePlaceholder 为本条消息开新气泡
                                 const uid = ensurePlaceholder();
                                 const idx = findMsgByIdx(uid);
                                 if (idx !== -1) messages.value[idx].content = fullContent;

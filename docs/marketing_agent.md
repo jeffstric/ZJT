@@ -289,7 +289,8 @@ Agent 模式下发送消息的完整流程：
 
 - `/api/task/{task_id}/stream` 会为数据库中的任务消息输出 SSE `id`，取值为 `agent_task_messages.id`。
 - 浏览器原生重连时，后端会读取 `Last-Event-ID`；手动恢复连接时也可通过 `last_id` 查询参数指定已处理的最后一条消息。
-- 前端维护已处理的 SSE 消息 id 集合，重复 id 会被跳过，避免重连重放时把同一条完整 `message` 再次拼接到 AI 气泡中。
+- 前端维护已处理的 SSE 消息 id 集合，重复 id 会被跳过，避免重连重放时把同一条完整 `message` 再次渲染为 AI 气泡。
+- `handleStream` 对每个 `message` 事件**独立成一条气泡**，不累加到同一条：后端 `push_message` 只推整段内容、无流式分片，而 PM 在一次任务里会推送多条完整 `message`（透传的专家输出、「专家 X 执行完成」、PM 自己的收尾等）。曾按 `fullContent +=` 累加，气泡内容成为多条落库记录的拼接体，与会话对账 `_historyMessageOnScreen` 的全等比对任何一条都不相等，watcher 便把专家总结与 PM 续写各补渲染一遍（2026-12-02 会话 `b4a14e1e` 双份工作总结事故）。内容去重 `AgentMessageDedupe.hasDisplayedAssistantMessage` 比对屏幕上全部已有气泡，PM 续写与透传的专家输出完全相同时不重复成泡。回归测试：`web/tests/marketing_agent_sse_message_bubbles.test.js`。
 - 当页面或会话切换后恢复活跃 Agent 任务时，前端还会对比当前历史中已展示的 assistant 内容；如果恢复流重放了同样的完整 `message`，会跳过该消息，避免“历史气泡 + 恢复流气泡”重复显示。
 - Agent SSE 文本回复的持久化以任务完成回调中的 `session_storage.save_session()` 为准；前端收到 `done` 后不再调用 `/session/{session_id}/message` 追加同一段 assistant 文本，避免“后端保存 + 前端追加”产生相邻重复历史。
 - Agent 模式下用户消息的持久化以后端增强版为准：前端发送时只在当前页面即时展示用户气泡，不再调用 `/session/{session_id}/message` 保存展示版；任务完成后 PM Agent 保存包含媒体 URL 标签和用户偏好的增强版 user 消息。历史加载时前端会把 `[用户图片偏好]`、`[用户视频偏好]` 折叠为“查看发送偏好”，避免同一用户输入以 UI 展示版和 LLM 增强版各保存一次。
