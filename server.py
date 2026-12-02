@@ -228,6 +228,7 @@ from config.constant import (
 )
 from perseids_server.utils.permission import require_permission
 from api.admin import router as admin_router
+from api.admin_comfyui_instance_pool import router as admin_comfyui_instance_pool_router
 from api.system import router as system_router
 from api.user import apply_nickname_change
 
@@ -701,6 +702,9 @@ app.include_router(agent_auth_router)
 
 # 注册管理员 API 路由
 app.include_router(admin_router)
+
+# 注册管理员 API 路由：自托管 ComfyUI 实例池（从 api/admin.py 拆出，URL 前缀相同）
+app.include_router(admin_comfyui_instance_pool_router)
 
 # 注册系统状态 API 路由
 app.include_router(system_router)

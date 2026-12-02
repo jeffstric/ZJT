@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import HTTPException
 
-from api import admin as admin_api
+from api import admin_comfyui_instance_pool as admin_api
 from task.visual_drivers.comfyui_instance_pool import InstancePoolDeadError
 from task.visual_drivers.comfyui_instance_pool_registry import (
     PoolProviderCapabilities,
