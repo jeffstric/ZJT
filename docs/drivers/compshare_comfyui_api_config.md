@@ -143,15 +143,13 @@ destroy → suspend + 活跃检查 → terminate → 清槽位配置 → 摘池
   `/queue`，两处均无连续 2 轮判 FAILED）——Compshare 守护重启 ComfyUI 清内存态
   队列/历史，判死语义与仙宫云完全一致，这正是待办要求泛化的原因。
 - **注册**：`DriverImplementation` 4 个枚举（`*_compshare_v1`）、
-  `DriverImplementationId` 116-119、`TaskProvider.COMPSHARE`、4 个
+  `DriverImplementationId` 132–135、`TaskProvider.COMPSHARE`、4 个
   `ImplementationConfig`（凭据键 `compshare.public_key/private_key`，算力/档位
   照抄仙宫云同档）、driver_factory 注册、任务类型 34/37/35 的 implementations
   挂载（排在仙宫云之后作次级备选）、`DRIVER_IMPLEMENTATION_MAPPING` 三键同步。
-- **调度分流**：`config.constant.COMPSHARE_IMPLEMENTATION_IDS = {116,117,118,119}`；
-  双队列与拥堵回队改用并集 `SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS`
-  （仙宫云 ∪ 优云智算，visual_task 三处引用）；终态兜底释放
-  `_release_comfyui_instance_for_task` 改经实例池注册表按 binding.provider 解析
-  （未来 AutoDL 池自动覆盖）。
+- **调度分流**：优云智算使用 `132–135`。队列拆分和拥堵回队按
+  `SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS`（仙宫云、优云智算和 AutoDL Pro）判断。
+  终态兜底通过实例池注册表按 `binding.provider` 释放实例预留。
 
 ## 已知限制与未验证清单
 

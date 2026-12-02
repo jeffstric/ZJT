@@ -9,23 +9,24 @@
 
 | 实现方 | ID | 任务类型 | RunningHub webapp | 模板（原生 API 图） | 驱动文件 |
 |---|---|---|---|---|---|
-| `minimax_h3_reference_xiangongyun_v1` | 112 | 37 参考生 | 2086470155902734337（39 节点） | `minimax_h3_xiangongyun_ref2v_api.json`（27 节点，存量） | `minimax_h3_xiangongyun_v1_driver.py` |
-| `minimax_h3_i2v_xiangongyun_v1` | 113 | 34 图生 | 2086436470516174849（19 节点） | `minimax_h3_xiangongyun_i2v_api.json`（15 节点） | `minimax_h3_i2v_xiangongyun_v1_driver.py` |
-| `minimax_h3_keyframe_ref_xiangongyun_v1` | 114 | 37 参考生 | 2108549232725680129（31 节点） | `minimax_h3_xiangongyun_kfref_api.json`（27 节点） | `minimax_h3_keyframe_ref_xiangongyun_v1_driver.py` |
-| `digital_human_minimax_h3_xiangongyun_v1` | 115 | 35 数字人 | 2111473047642398722（41 节点） | `minimax_h3_xiangongyun_dh_api.json`（25 节点） | `digital_human_minimax_h3_xiangongyun_v1_driver.py` |
+| `minimax_h3_reference_xiangongyun_v1` | 128 | 37 参考生 | 2086470155902734337（39 节点） | `minimax_h3_xiangongyun_ref2v_api.json`（27 节点，存量） | `minimax_h3_xiangongyun_v1_driver.py` |
+| `minimax_h3_i2v_xiangongyun_v1` | 129 | 34 图生 | 2086436470516174849（19 节点） | `minimax_h3_xiangongyun_i2v_api.json`（15 节点） | `minimax_h3_i2v_xiangongyun_v1_driver.py` |
+| `minimax_h3_keyframe_ref_xiangongyun_v1` | 130 | 37 参考生 | 2108549232725680129（31 节点） | `minimax_h3_xiangongyun_kfref_api.json`（27 节点） | `minimax_h3_keyframe_ref_xiangongyun_v1_driver.py` |
+| `digital_human_minimax_h3_xiangongyun_v1` | 131 | 35 数字人 | 2111473047642398722（41 节点） | `minimax_h3_xiangongyun_dh_api.json`（25 节点） | `digital_human_minimax_h3_xiangongyun_v1_driver.py` |
 
 公共机制（acquire/绑定/failover/上传/轮询/转存七牛/输出挑选）在
 `task/visual_drivers/self_hosted_comfy_base_driver.py`（`SelfHostedComfyBaseDriver`，
-2026-11-25 自 112 驱动抽取、2026-12-02 去 provider 化；仙宫云经
+2026-11-25 自参考生驱动抽取、2026-12-02 去 provider 化；仙宫云经
 `XiangongyunComfyBaseDriver` 薄归属层继承，行为不变，存量测试全过）。
 
 ### 调度路由
 
-- 仙宫云实现方全集 `config.constant.XIANGONGYUN_IMPLEMENTATION_IDS = {112,113,114,115}`。
-- `generate_video_task`（普通视频队列）排除全集；`generate_video_xgy_task`（仙宫云独立
-  队列）只取全集内的行。`TasksModel.list_by_type_and_status` 的
-  `implementation_id/exclude_implementation_id` 参数支持单值或集合（集合生成 IN/NOT IN）。
-- 提交失败拥堵判定（`is_xgy` → 回 QUEUED 延迟重试，不消耗 try_count）同样按全集判断。
+- 仙宫云实现方使用 `128–131`。普通队列 `generate_video_task` 排除自托管 H3 全集
+  `SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS`（`128–137`），自托管队列
+  `generate_video_xgy_task` 只取全集内的行。
+- `TasksModel.list_by_type_and_status` 的 `implementation_id` 和
+  `exclude_implementation_id` 支持单值或集合。自托管实例池拥堵时任务回到 `QUEUED`，
+  延迟重试并保留原 `try_count`。
 
 ## 二、RunningHub webapp → 自托管 API 图的转换结论
 
@@ -482,7 +483,7 @@ RHMiniMaxH3FL2VAModelLoader` 的 `transformer_path` 首项应是
 
 ### 档位矩阵（实测）
 
-| 档位 | ref2v / kfref（112/114） | dh（115，非 pruned） | i2v（113） |
+| 档位 | ref2v / kfref（128/130） | dh（131，非 pruned） | i2v（129） |
 |---|---|---|---|
 | RTX 4090 D 24G / 56G 内存（¥1.59/h） | ✅ 生产在用（任务 559/560/562、kfref 623abdd0）；最终镜像复验 101s / 101s | ✅ 63s（非 pruned，最终镜像复验） | ❌ 约 7 分钟后 ComfyUI 被杀且不自恢复 |
 | RTX 4090 D 48G / 120G 内存（¥2.59/h） | ✅ 111s / 81s | ✅ 65s | ✅ 235–343s（冷启动含加载） |
@@ -490,7 +491,7 @@ RHMiniMaxH3FL2VAModelLoader` 的 `transformer_path` 首项应是
 对生产的影响：
 
 - 一键开通（`XGY_PROVISION_GPU_MODEL`）默认 24G 档。该档用最终镜像可跑 ref2v / kfref /
-  dh 三条；i2v（113）任务若落到该档实例，会在约 7 分钟后把 ComfyUI 进程 OOM 掉，实例
+  dh 三条；i2v（129）任务若落到该档实例，会在约 7 分钟后把 ComfyUI 进程 OOM 掉，实例
   瘫到下次重启，期间 GPU 照常计费。所以换镜像之前必须有 i2v 的准入保护（第七节）。
 
 ## 七、遗留
