@@ -2,7 +2,12 @@ import logging
 import re
 from typing import Dict, Any, List, Optional
 from datetime import datetime
-from config.constant import AGENT_LLM_IMAGE_TOKEN_ESTIMATE, VIDEO_GENERATION_EXPERT_SKILLS
+from config.constant import (
+    AGENT_LLM_IMAGE_TOKEN_ESTIMATE,
+    AUTO_CONTINUE_DIRECTIVE,
+    GENERATION_TOOLS_BILLABLE,
+    VIDEO_GENERATION_EXPERT_SKILLS,
+)
 from .base_agent import BaseAgent, InsufficientComputingPowerError, check_computing_power_sync
 from .expert_agent import ExpertAgent
 from .ask_user_mixin import AskUserMixin
@@ -255,6 +260,9 @@ class PMAgent(BaseAgent, AskUserMixin):
         # 重置失败计数器，确保每个新任务独立（避免算力不足停止后残留计数导致新任务立即失败）
         self.consecutive_failures = 0
         self.total_failures = 0
+
+        # PM 实例按会话复用，自动触发轮次标记必须在每次 execute() 开头重置
+        self._init_auto_turn_state(task)
 
         try:
             # 记录当前任务的介入程度档位（指令已由 API 层拼入 task.user_message，
@@ -569,6 +577,8 @@ class PMAgent(BaseAgent, AskUserMixin):
                 })
                 user_input = result.get("user_input", "")
                 if user_input:
+                    # 用户的明确回答即指令，解除自动触发轮次的委托限制
+                    self._explicit_user_answer_in_turn = True
                     deferred_user_inputs.append((user_input, verification_id_for_answer))
 
             tool_history_entry = {
@@ -593,6 +603,36 @@ class PMAgent(BaseAgent, AskUserMixin):
         for expert_output in deferred_expert_outputs:
             self.add_to_history("assistant", expert_output, extra_meta={"visibility": "llm"})
 
+    def _init_auto_turn_state(self, task: AgentTask) -> None:
+        """识别本轮是否由「继续」按钮自动触发（指令随用户消息原文进入，见 config.constant.AUTO_CONTINUE_DIRECTIVE）"""
+        self._auto_triggered_turn = AUTO_CONTINUE_DIRECTIVE in (task.user_message or "")
+        # 本轮用户是否通过 ask_user 给出过明确回答（自动触发轮次下委托专家的放行条件）
+        self._explicit_user_answer_in_turn = False
+        if self._auto_triggered_turn:
+            logger.info(f"{self.agent_id}: 本轮由「继续」按钮自动触发，用户确认前禁止委托专家与生成工具")
+
+    def _block_auto_triggered_generation(self, tool_name: str) -> Optional[Dict[str, Any]]:
+        """自动触发轮次（「继续」按钮）的委托拦截。
+
+        「继续」按钮不是用户指令：用户在本轮通过 ask_user 明确回答前，不执行
+        call_agent 与任何计费生成工具，直接以工具错误返回，引导 PM 先问用户。
+        这是策略拦截，不计入 consecutive_failures / total_failures。
+        """
+        if not getattr(self, "_auto_triggered_turn", False):
+            return None
+        if getattr(self, "_explicit_user_answer_in_turn", False):
+            return None
+        if tool_name != "call_agent" and tool_name not in GENERATION_TOOLS_BILLABLE:
+            return None
+        logger.warning(f"{self.agent_id}: 自动触发轮次拦截 {tool_name}（用户尚未通过 ask_user 确认）")
+        return {
+            "success": False,
+            "error": (
+                "本轮由「继续」按钮自动触发，不是用户指令，不能据此委托专家或发起生成任务。"
+                "请先使用 ask_user 向用户确认接下来要做什么，用户确认后再执行。"
+            ),
+        }
+
     def _execute_tool(
         self,
         tool_name: str,
@@ -603,6 +643,10 @@ class PMAgent(BaseAgent, AskUserMixin):
         """执行工具调用"""
         if tool_name not in self.allowed_tools:
             return {"error": f"工具 {tool_name} 不在允许列表中"}
+
+        blocked = self._block_auto_triggered_generation(tool_name)
+        if blocked is not None:
+            return blocked
 
         try:
             if tool_name == "call_agent":

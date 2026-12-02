@@ -2,6 +2,7 @@
 视频驱动工厂类
 根据驱动类型或驱动名称创建相应的驱动实例
 """
+from importlib import import_module
 from typing import Optional, Tuple, Dict, Any, Union
 import json
 import logging
@@ -1092,6 +1093,107 @@ def register_all_drivers():
         logger.warning(f"Failed to import MinimaxH3ChenyuV1Driver: {e}")
 
     try:
+        from .minimax_h3_xiangongyun_v1_driver import MinimaxH3ReferenceXiangongyunV1Driver
+        # 注册 MiniMax H3 仙宫云自托管 ComfyUI（固定实例按需开关机，空闲自动关机停费）
+        VideoDriverFactory.register_driver(
+            DriverImplementation.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,
+            MinimaxH3ReferenceXiangongyunV1Driver,
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import MinimaxH3ReferenceXiangongyunV1Driver: {e}")
+
+    try:
+        from .minimax_h3_i2v_xiangongyun_v1_driver import MinimaxH3I2vXiangongyunV1Driver
+        # 注册 MiniMax H3 仙宫云标准图生视频（FL2VA 首尾帧工作流自托管）
+        VideoDriverFactory.register_driver(
+            DriverImplementation.MINIMAX_H3_I2V_XIANGONGYUN_V1,
+            MinimaxH3I2vXiangongyunV1Driver,
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import MinimaxH3I2vXiangongyunV1Driver: {e}")
+
+    try:
+        from .minimax_h3_keyframe_ref_xiangongyun_v1_driver import MinimaxH3KeyframeRefXiangongyunV1Driver
+        # 注册 MiniMax H3 仙宫云首帧参考混合生视频（6 图槽 + 2 音频）
+        VideoDriverFactory.register_driver(
+            DriverImplementation.MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1,
+            MinimaxH3KeyframeRefXiangongyunV1Driver,
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import MinimaxH3KeyframeRefXiangongyunV1Driver: {e}")
+
+    try:
+        from .digital_human_minimax_h3_xiangongyun_v1_driver import DigitalHumanMinimaxH3XiangongyunV1Driver
+        # 注册 MiniMax H3 仙宫云数字人固定镜头（音频驱动口型工作流自托管）
+        VideoDriverFactory.register_driver(
+            DriverImplementation.DIGITAL_HUMAN_MINIMAX_H3_XIANGONGYUN_V1,
+            DigitalHumanMinimaxH3XiangongyunV1Driver,
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import DigitalHumanMinimaxH3XiangongyunV1Driver: {e}")
+
+    try:
+        from .minimax_h3_compshare_v1_driver import MinimaxH3ReferenceCompshareV1Driver
+        # 注册 MiniMax H3 优云智算自托管 ComfyUI 参考生（与仙宫云同 ref2v 工作流）
+        VideoDriverFactory.register_driver(
+            DriverImplementation.MINIMAX_H3_REFERENCE_COMPSHARE_V1,
+            MinimaxH3ReferenceCompshareV1Driver,
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import MinimaxH3ReferenceCompshareV1Driver: {e}")
+
+    try:
+        from .minimax_h3_i2v_compshare_v1_driver import MinimaxH3I2vCompshareV1Driver
+        # 注册 MiniMax H3 优云智算标准图生视频（FL2VA 首尾帧工作流自托管）
+        VideoDriverFactory.register_driver(
+            DriverImplementation.MINIMAX_H3_I2V_COMPSHARE_V1,
+            MinimaxH3I2vCompshareV1Driver,
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import MinimaxH3I2vCompshareV1Driver: {e}")
+
+    try:
+        from .minimax_h3_keyframe_ref_compshare_v1_driver import MinimaxH3KeyframeRefCompshareV1Driver
+        # 注册 MiniMax H3 优云智算首帧参考混合生视频（6 图槽 + 2 音频）
+        VideoDriverFactory.register_driver(
+            DriverImplementation.MINIMAX_H3_KEYFRAME_REF_COMPSHARE_V1,
+            MinimaxH3KeyframeRefCompshareV1Driver,
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import MinimaxH3KeyframeRefCompshareV1Driver: {e}")
+
+    try:
+        from .digital_human_minimax_h3_compshare_v1_driver import DigitalHumanMinimaxH3CompshareV1Driver
+        # 注册 MiniMax H3 优云智算数字人固定镜头（音频驱动口型工作流自托管）
+        VideoDriverFactory.register_driver(
+            DriverImplementation.DIGITAL_HUMAN_MINIMAX_H3_COMPSHARE_V1,
+            DigitalHumanMinimaxH3CompshareV1Driver,
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import DigitalHumanMinimaxH3CompshareV1Driver: {e}")
+
+    try:
+        from .minimax_h3_autodl_pro_v1_driver import MinimaxH3ReferenceAutodlProV1Driver
+        # 注册 MiniMax H3 AutoDL Pro 自托管 ComfyUI 参考生（与仙宫云同 ref2v 工作流，
+        # 实例池 autodl_pro：开发者 Token + 固定实例按需开关机，空闲自动关机停费）
+        VideoDriverFactory.register_driver(
+            DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1,
+            MinimaxH3ReferenceAutodlProV1Driver,
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import MinimaxH3ReferenceAutodlProV1Driver: {e}")
+
+    try:
+        driver_module = import_module(".minimax_h3_i2v_autodl_pro_v1_driver", __package__)
+        # 注册 MiniMax H3 AutoDL Pro 自托管 ComfyUI 首尾帧（复用仙宫云 FL2VA 工作流）
+        VideoDriverFactory.register_driver(
+            DriverImplementation.MINIMAX_H3_I2V_AUTODL_PRO_V1,
+            driver_module.MinimaxH3I2vAutodlProV1Driver,
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import MinimaxH3I2vAutodlProV1Driver: {e}")
+
+    try:
         from .video_watermark_runninghub_v1_driver import VideoWatermarkRunninghubV1Driver
         VideoDriverFactory.register_driver(
             DriverImplementation.VIDEO_WATERMARK_RUNNINGHUB_V1,
@@ -1206,12 +1308,14 @@ def register_all_drivers():
             Seedance20TopenrouterV1Driver,
             Seedance20MiniTopenrouterV1Driver,
             Seedance25TopenrouterV1Driver,
+            Seedance25FlashTopenrouterV1Driver,
         )
-        # 注册 Seedance TopenRouter v1 版本（4 个模型：2.0 / 2.0 Fast / 2.0 Mini / 2.5）
+        # 注册 Seedance TopenRouter v1 版本（5 个模型：2.0 / 2.0 Fast / 2.0 Mini / 2.5 / 2.5 Flash）
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_0_FAST_TOPENROUTER_V1, Seedance20FastTopenrouterV1Driver)
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_0_TOPENROUTER_V1, Seedance20TopenrouterV1Driver)
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_0_MINI_TOPENROUTER_V1, Seedance20MiniTopenrouterV1Driver)
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_5_TOPENROUTER_V1, Seedance25TopenrouterV1Driver)
+        VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_5_FLASH_TOPENROUTER_V1, Seedance25FlashTopenrouterV1Driver)
     except ImportError as e:
         logger.warning(f"Failed to import Seedance topenrouter drivers: {e}")
 

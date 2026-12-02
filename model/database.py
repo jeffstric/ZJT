@@ -120,7 +120,9 @@ def get_db_connection():
         connection = _get_pool().connection()
         yield connection
     except Exception as e:
-        logger.error(f"Database connection error: {e}")
+        # with 体内的业务异常同样走到这里：带上异常类型，避免把 KeyError 等
+        # 非 DB 错误误读成连接故障（任务 561 事故排查被 "error: 0" 带偏）。
+        logger.error(f"Database connection error: {type(e).__name__}: {e}")
         raise
     finally:
         if connection:

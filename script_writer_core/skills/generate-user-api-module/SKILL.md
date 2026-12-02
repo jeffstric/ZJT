@@ -36,6 +36,10 @@ allowed-tools: ["user_module_generation_create", "user_module_project_search", "
    白名单必须与文档取值逐字一致（含大小写），关键枚举参数声明进 capability 的
    `request_schema`，供应商默认档位写入 README。文档缺失或模糊时用 `ask_user` 向管理员
    确认（界面回答），只问缺的那一项枚举/默认值，不得猜测，也不得顺带问无关能力。
+   **分辨率/清晰度档位只使用整型写法**（`480p`/`720p`/`1080p`/`1K`/`2K`/`4K` 等）：
+   `ask_user` 选项、`request_schema` 枚举与 README 规格表禁止出现百万像素（`2MP`/
+   `200万像素`）或小数（`1.5K`）写法；文档以像素尺寸或百万像素标称时，换算为最接近的
+   标准整型档位再提问与声明，映射写入 README，驱动内部按供应商原值传参。
 5. 如果任务上下文已经提供 `generation_id`，直接使用该草稿；否则调用
    `user_module_generation_create`。不得在已有 `generation_id` 时另建重复草稿。
 6. 只通过 `user_module_generation_read`/`user_module_generation_write` 读写 staging；不得写项目根目录、`modules/*/releases` 或数据库。

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
@@ -19,6 +20,7 @@ from services.marketing_publication_asset_service import (
     MarketingPublicationAssetService,
     PublicationAssetError,
 )
+from utils.resource_access import resolve_authenticated_user_id
 
 router = APIRouter(tags=["marketing-publications"])
 
@@ -34,10 +36,9 @@ class ReviewPublicationRequest(BaseModel):
     review_note: Optional[str] = None
 
 
-def _request_user_id(user_id: Optional[int]) -> int:
-    if user_id is None:
-        raise HTTPException(status_code=401, detail="login required")
-    return int(user_id)
+async def _request_user_id(auth_token: Optional[str], user_id: Optional[int]) -> int:
+    """身份以 Authorization token 解析为准；X-User-Id 仅作一致性参考（防伪造冒名）。"""
+    return await resolve_authenticated_user_id(auth_token, user_id)
 
 
 def _default_title(prompt: Optional[str]) -> str:
@@ -79,9 +80,14 @@ def _build_template_media(params: Dict[str, Any], result_url: Optional[str]) -> 
 @router.post("/api/marketing-publications")
 async def create_marketing_publication(
     request: CreatePublicationRequest,
+    auth_token: Optional[str] = Header(None, alias="Authorization"),
     user_id: int = Header(None, alias="X-User-Id"),
 ):
-    owner_user_id = _request_user_id(user_id)
+    owner_user_id = await _request_user_id(auth_token, user_id)
+    return await asyncio.to_thread(_create_publication, request, owner_user_id)
+
+
+def _create_publication(request: CreatePublicationRequest, owner_user_id: int):
     ai_tool = AIToolsModel.get_by_id(request.ai_tool_id)
     if not ai_tool:
         raise HTTPException(status_code=404, detail="ai tool not found")
@@ -129,22 +135,24 @@ async def create_marketing_publication(
 async def list_my_marketing_publications(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    auth_token: Optional[str] = Header(None, alias="Authorization"),
     user_id: int = Header(None, alias="X-User-Id"),
 ):
-    owner_user_id = _request_user_id(user_id)
+    owner_user_id = await _request_user_id(auth_token, user_id)
     return {
         "success": True,
-        "data": MarketingPublicationModel.list_by_owner(owner_user_id, page=page, page_size=page_size),
+        "data": await asyncio.to_thread(MarketingPublicationModel.list_by_owner, owner_user_id, page=page, page_size=page_size),
     }
 
 
 @router.post("/api/marketing-publications/{publication_id}/cancel")
 async def cancel_marketing_publication(
     publication_id: int = ApiPath(...),
+    auth_token: Optional[str] = Header(None, alias="Authorization"),
     user_id: int = Header(None, alias="X-User-Id"),
 ):
-    owner_user_id = _request_user_id(user_id)
-    affected = MarketingPublicationModel.cancel(publication_id, owner_user_id)
+    owner_user_id = await _request_user_id(auth_token, user_id)
+    affected = await asyncio.to_thread(MarketingPublicationModel.cancel, publication_id, owner_user_id)
     if affected <= 0:
         raise HTTPException(status_code=400, detail="publication cannot be cancelled")
     return {"success": True}

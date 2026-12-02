@@ -53,7 +53,8 @@ source_id 记录 ai_audio 的 task_id。
 > 读到同一批文件，`trigger_cdn_upload` 才能上传成功。本地文件不存在时注册被跳过
 > （避免产出 `cloud_path` 永远为 NULL 的死记录），日志输出
 > `TTS 音频本地不可读...跳过 CDN 注册` 提示检查共享卷配置；播放仍走本地直出回退，
-> 不影响配音任务。
+> 不影响配音任务。无共享卷环境（Windows 本机开发、独立部署）由第 8 节的
+> 「本地加标」下载回退补齐：注册前先把远端音频下载回该目录。
 
 ### 5. `server.py` `/api/download` 本站 `/upload/` URL 改写为 CDN（2026-10）
 
@@ -198,6 +199,49 @@ upload-token（token 绑定 key + fsizeLimit + insertOnly + returnBody，30min �
 （5 用例）+ `tests/utils/test_qiniu_storage.py`（直传信息颁发含 insertOnly/
 基类默认 None/域名解析覆盖/UC v4 domains 缓存/domains 为空走 up.old/
 旧版 up.acc.main 不解析且不缓存/UC 失败回退）。
+
+### 8. TTS 配音「本地加标」：远端音频补下载回本机（2026-11-28，develop_f1251）
+
+**背景**：TTS 合成委托给远端 IndexTTS 服务（`tts.api_url`，Linux ECS），
+WAV 在远端落盘（`audio_task.py` 的 `UPLOAD_DIR` 是发给远端的指令路径），
+Windows 本机/无共享卷环境从来没有音频文件。此前 §4 的 AIGC 两层标识
+（隐式元数据 + 开头节奏提示音）、CDN mapping 注册、分镜时长探测三步全部
+静默跳过（日志「文件不存在」「烧录跳过」「跳过 CDN 注册」）。播放不受影响
+（`result_url` 由远端 nginx 直出），但带标文件缺失意味着成片导出与 CDN
+分发源未携带 AIGC 标识。
+
+**改动**（`task/audio_task.py`，在 AIGC 标识挂点之前插入补下载，不新建平行链路）：
+
+- `result_url` 构造提前到标识前，成功分支调用
+  `_ensure_local_tts_audio()`：本机已有文件（共享卷/本机落盘部署）原样返回；
+  否则调用 `_download_tts_audio_to_local()` 下载
+  `tts.upload_url + <filename>` 到
+  `resolve_upload_url_to_local_path(result_url)`（即
+  `<项目根>/upload/tts/result_audio/<filename>`，含拒绝绝对路径/dot
+  segment/反斜杠的安全校验）
+- 下载实现：异步 `httpx.AsyncClient` 流式下载（非阻塞红线，禁止同步
+  requests），显式 `httpx.Timeout`（常量 `config/tts_constants.py`
+  `TtsAudioDownloadConstants.TIMEOUT_SECONDS=120`），响应体大小上限
+  `MAX_BYTES=100MB`（Content-Length 预检 + 流式累计双保险），临时文件 +
+  `os.replace` 原子落盘（先例 `aigc_marking._atomic_replace`），
+  try/finally 清理临时文件
+- **降级口径**：HTTP 错误/超时/落盘失败/URL 非法只打 WARNING 返回 None，
+  `audio_file_path` 保持原值，后续 mark/burn/register 的「文件不存在则
+  跳过」既有逻辑自然兜底，不阻断配音交付
+- 下载无条件执行（在 `AIGC_MARK_ENABLED`/opt-out 判断之前）：即使标识
+  被跳过，CDN 注册与分镜时长探测仍受益于本地文件
+- 成功后既有链路零改动全部生效：隐式标识（wav 元数据）、显式开头节奏
+  提示音（重编码只发生在本机副本，远端原始文件与 `result_url` 落库值
+  均不变）、CDN mapping 注册（`_tts_file_exists` 为 True）、ffprobe
+  时长探测（顺带修复 Windows 上探测失败）。公网试听 URL 返回的远端原始
+  文件保持无标（试听属交互场景，边界用户已接受）
+- 新增常量 `config/tts_constants.py`（参考 `volcengine_tts_constants.py`
+  风格）；`UPLOAD_DIR` 硬编码保持不动（仍是发给远端 TTS 的指令路径）
+
+测试：`tests/task/test_audio_task_tts_download.py`（15 用例，mock httpx
+不真发网络请求：下载成功落盘/HTTP 404/超时/落盘异常/超上限/本地已有短路/
+穿越 URL 拒绝/显式超时常量、挂点三分支切换语义、真实
+`resolve_upload_url_to_local_path` 映射与穿越拒绝）。
 
 ## 生效链路
 

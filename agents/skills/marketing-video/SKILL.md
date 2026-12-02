@@ -38,9 +38,10 @@ allowed-tools: ["generate_text_to_video", "image_to_video", "get_user_computing_
 - `duration_seconds`（可选，默认 5）：视频时长（秒）
 - `count`（可选，默认 1）：生成数量
 - `image_mode`（可选，默认 first_last_frame）：图片模式
-  - `first_last_frame`：首尾帧模式（适合生成两张图片之间的过渡）
+  - `first_last_frame`：首尾帧模式（适合生成两张图片之间的过渡、控制视频起止画面）
   - `multi_reference`：全能参考模式（适合多张参考图的综合驱动）
   - `first_last_with_ref`：首尾帧+参考模式
+  - `auto`：智能适配（不确定用户意图时传 `auto`，系统按素材形态自动判定；意图明确时请直接传具体模式）
 
 ## ⚠️ 重要：前端自动轮询（禁止跟踪视频生成结果）
 

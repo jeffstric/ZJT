@@ -376,3 +376,31 @@ def test_default_model_falls_back_when_value_track_missing(monkeypatch):
         MediaGenerationMode.IMAGE_TO_VIDEO,
     )
     assert config.id == 20
+
+
+@pytest.mark.parametrize(
+    ("image_mode", "image_count", "has_ref_av", "expected"),
+    [
+        # auto / 空值：按素材形态归一化
+        (ImageMode.AUTO, 0, False, ImageMode.FIRST_LAST_FRAME),
+        (ImageMode.AUTO, 1, False, ImageMode.FIRST_LAST_FRAME),
+        (ImageMode.AUTO, 2, False, ImageMode.FIRST_LAST_FRAME),
+        (ImageMode.AUTO, 3, False, ImageMode.MULTI_REFERENCE),
+        (ImageMode.AUTO, 1, True, ImageMode.MULTI_REFERENCE),
+        (None, 2, False, ImageMode.FIRST_LAST_FRAME),
+        ("", 3, False, ImageMode.MULTI_REFERENCE),
+        # 显式 first_last_frame 与素材硬约束冲突时纠正为 multi_reference
+        (ImageMode.FIRST_LAST_FRAME, 3, False, ImageMode.MULTI_REFERENCE),
+        (ImageMode.FIRST_LAST_FRAME, 1, True, ImageMode.MULTI_REFERENCE),
+        (ImageMode.FIRST_LAST_FRAME, 2, False, ImageMode.FIRST_LAST_FRAME),
+        # 其余显式值原样透传
+        (ImageMode.MULTI_REFERENCE, 1, False, ImageMode.MULTI_REFERENCE),
+        (ImageMode.FIRST_LAST_WITH_REF, 2, False, ImageMode.FIRST_LAST_WITH_REF),
+        # 大小写与空白归一化
+        ("  AUTO ", 2, False, ImageMode.FIRST_LAST_FRAME),
+    ],
+)
+def test_resolve_image_mode_for_materials(image_mode, image_count, has_ref_av, expected):
+    assert MediaGenerationPreferenceService.resolve_image_mode_for_materials(
+        image_mode, image_count, has_ref_av
+    ) == expected

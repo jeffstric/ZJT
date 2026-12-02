@@ -80,7 +80,7 @@
 
 ### 自动排列
 
-- 点击右下角 `排` 按钮
+- 点击左下角缩放控件上方的「自动排列节点」图标按钮（`#autoArrangeBtn`，Lucide `network` 层级节点图）。田字格图标属于顶栏「转故事板」，两者同屏出现，不可混用
 - 自动整理节点布局，避免重叠
 - 排列完成后所有分组框会跟随成员节点重新计算包围盒（实现见 `web/js/workflow_layout.js`）：
   - 分镜节点（shot_frame）的上下顺序按父幕节点 `data.shots` 的数组顺序排列，与 `syncShotFramesToShots` 的权威顺序一致；不在 shots 中的孤儿分镜追加到末尾。不以节点标题排序（标题是 shot_id / shot_number / 兜底文案的混用，无统一顺序语义）

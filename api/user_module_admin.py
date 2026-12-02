@@ -6,7 +6,7 @@ import asyncio
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Header, Query
+from fastapi import APIRouter, File, Form, Header, Query, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -15,6 +15,8 @@ from config.constant import (
     USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
     USER_MODULE_GENERATION_MAX_FILE_BYTES,
     USER_MODULE_HTTP_CONNECTOR,
+    USER_MODULE_IMPORT_OUTER_GRACE_SECONDS,
+    USER_MODULE_IMPORT_TIMEOUT_SECONDS,
     USER_MODULE_REQUIREMENT_MAX_LENGTH,
     USER_MODULE_REVIEW_ENABLED,
     USER_MODULE_REVIEW_MODEL,
@@ -565,6 +567,225 @@ async def get_user_module_overview(
         return _failure(exc, 503)
 
 
+class ModuleImportRequest(BaseModel):
+    """从磁盘导入 Release：跨环境复用已复制的 Release 文件夹。"""
+
+    model_config = ConfigDict(extra="forbid")
+    module_id: Optional[str] = Field(
+        default=None,
+        min_length=3,
+        max_length=128,
+        pattern=r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$",
+    )
+    # 导入后为每个模块激活最新一个可激活的 Release（与后台「激活」同一原子切换）
+    activate: bool = False
+
+
+def _import_item_payload(item) -> dict:
+    return {
+        "module_id": item.module_id,
+        "release_name": item.release_name,
+        "release_path": item.release_path,
+        "version": item.version,
+        "status": item.status,
+        "action": item.action,
+        "release_id": item.release_id,
+        "error": item.error,
+    }
+
+
+def _import_report_payload(report, activated, activation_errors) -> dict:
+    payload = {
+        "items": [_import_item_payload(item) for item in report.items],
+        "truncated": report.truncated,
+        "activated": activated,
+        "activation_errors": activation_errors,
+    }
+    # 整体级错误（如导入预算用尽）必须透出：items 只含已完成部分，
+    # 前端不展示它会让人以为「本次什么都没导入」而重试。
+    report_error = getattr(report, "error", None)
+    if report_error:
+        payload["error"] = report_error
+    return payload
+
+
+async def _activate_imported_modules(report) -> tuple[list, list, Optional[str]]:
+    """导入后为涉及的模块激活最新可激活 Release；返回 (activated, errors, reload_error)。"""
+
+    from model.user_modules import UserModulesModel
+    from services.user_module_import_service import newest_ready_release_id
+
+    activated: list = []
+    activation_errors: list = []
+    imported_module_ids = list(
+        dict.fromkeys(
+            item.module_id
+            for item in report.items
+            if item.action in {"marked_ready", "existed"}
+        )
+    )
+    for module_id in imported_module_ids:
+        try:
+            release_id = await asyncio.wait_for(
+                asyncio.to_thread(newest_ready_release_id, module_id),
+                timeout=USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
+            )
+            if not release_id:
+                activation_errors.append(
+                    {"module_id": module_id, "error": "没有可激活的 Release"}
+                )
+                continue
+            await asyncio.wait_for(
+                asyncio.to_thread(UserModulesModel.activate_release, module_id, release_id),
+                timeout=USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
+            )
+            activated.append({"module_id": module_id, "release_id": release_id})
+        except Exception as exc:
+            activation_errors.append({"module_id": module_id, "error": str(exc)})
+    if not activated:
+        return activated, activation_errors, None
+    try:
+        await SupervisorClient().reload()
+    except Exception as exc:
+        return activated, activation_errors, str(exc)
+    await _reload_binding_registrations()
+    return activated, activation_errors, None
+
+
+def _supervisor_reload_failed_response(payload: dict, exc: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={
+            "success": False,
+            "error_code": "module_imported_supervisor_reload_failed",
+            "error": (
+                "导入完成，但 Supervisor 重载失败；新模块会在 Supervisor 恢复后可用: "
+                f"{exc}"
+            ),
+            "data": payload,
+        },
+    )
+
+
+def _import_timeout_response() -> JSONResponse:
+    """导入外层兜底超时的响应。
+
+    ⚠️ 不能报成「导入失败」：外层 wait_for 超时只取消等待，工作线程仍在跑，
+    导入可能已经落库完成（历史上「假失败真成功」让管理员反复重试）。文案必须
+    表达「结果待确认」，引导刷新列表核对，而不是让管理员以为导入没发生。
+    """
+    budget = int(USER_MODULE_IMPORT_TIMEOUT_SECONDS + USER_MODULE_IMPORT_OUTER_GRACE_SECONDS)
+    return JSONResponse(
+        status_code=503,
+        content={
+            "success": False,
+            "error_code": "module_import_timeout",
+            "error": (
+                f"导入处理超过 {budget} 秒仍未返回，后台可能仍在继续处理。"
+                "请稍后刷新模块列表确认导入结果，不要重复提交。"
+            ),
+        },
+    )
+
+
+async def _run_import_blocking(func, *args):
+    """在工作线程执行导入，并施加外层兜底超时。
+
+    内层 services/user_module_import_service 用 USER_MODULE_IMPORT_TIMEOUT_SECONDS
+    做软截止（到点自行收尾并返回结构化结果），外层再加一段余量兜底「内层彻底卡死」
+    （如 DB 锁等待）。余量必须为正，否则外层会先于内层超时，重现「接口报失败但
+    后台仍在导入」的幽灵导入。
+    """
+    return await asyncio.wait_for(
+        asyncio.to_thread(func, *args),
+        timeout=USER_MODULE_IMPORT_TIMEOUT_SECONDS + USER_MODULE_IMPORT_OUTER_GRACE_SECONDS,
+    )
+
+
+@router.post("/import")
+async def import_user_module_releases(
+    body: ModuleImportRequest,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    """把磁盘上校验通过（manifest + 摘要一致）的 Release 登记进数据库。
+
+    幂等：按 module_id+code_digest 复用已有记录。activate=true 时导入完成后
+    为每个模块激活最新一个可激活的 Release，并触发 Supervisor 重载。
+    """
+
+    _admin, error = await _require_admin_user(authorization)
+    if error:
+        return error
+    from services.user_module_import_service import import_disk_releases
+
+    try:
+        report = await _run_import_blocking(import_disk_releases, body.module_id)
+    except asyncio.TimeoutError:
+        return _import_timeout_response()
+    except Exception as exc:
+        return _failure(exc, 503)
+
+    activated: list = []
+    activation_errors: list = []
+    reload_error: Optional[str] = None
+    if body.activate:
+        activated, activation_errors, reload_error = await _activate_imported_modules(report)
+    payload = _import_report_payload(report, activated, activation_errors)
+    if reload_error:
+        return _supervisor_reload_failed_response(payload, reload_error)
+    return {"success": True, "data": payload}
+
+
+@router.post("/import/upload")
+async def import_user_module_upload(
+    activate: bool = Form(default=False),
+    file: UploadFile = File(...),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    """上传 Release 的 zip 压缩包，校验后导入并可选激活。
+
+    zip 内应是 Release 目录的内容（根级 manifest.json；也兼容把 Release 目录
+    本身作为唯一内层目录打包）。服务端做 zip 安全校验（路径穿越/软链接/
+    大小上限，常量见 config/constant.py）与发布流程同一套摘要完整性校验。
+    """
+
+    _admin, error = await _require_admin_user(authorization)
+    if error:
+        return error
+    from config.constant import USER_MODULE_IMPORT_MAX_UPLOAD_BYTES
+    from services.user_module_import_service import import_uploaded_archive
+
+    data = await file.read(USER_MODULE_IMPORT_MAX_UPLOAD_BYTES + 1)
+    if len(data) > USER_MODULE_IMPORT_MAX_UPLOAD_BYTES:
+        return JSONResponse(
+            status_code=413,
+            content={
+                "success": False,
+                "error_code": "module_import_file_too_large",
+                "error": (
+                    f"压缩包超过大小限制 "
+                    f"{USER_MODULE_IMPORT_MAX_UPLOAD_BYTES // (1024 * 1024)}MB"
+                ),
+            },
+        )
+    try:
+        report = await _run_import_blocking(import_uploaded_archive, data, file.filename or "")
+    except asyncio.TimeoutError:
+        return _import_timeout_response()
+    except Exception as exc:
+        return _failure(exc, 503)
+
+    activated: list = []
+    activation_errors: list = []
+    reload_error: Optional[str] = None
+    if activate:
+        activated, activation_errors, reload_error = await _activate_imported_modules(report)
+    payload = _import_report_payload(report, activated, activation_errors)
+    if reload_error:
+        return _supervisor_reload_failed_response(payload, reload_error)
+    return {"success": True, "data": payload}
+
+
 @router.post("/generations")
 async def create_generation(
     body: GenerationCreateRequest,
@@ -763,6 +984,47 @@ async def approve_generation(
     except SupervisorClientError as exc:
         safe_exc = sanitize_release_validation_error(exc)
         return _failure(safe_exc, safe_exc.status_code)
+    except Exception as exc:
+        return _failure(exc)
+
+
+@router.delete("/generations/{generation_id}")
+async def delete_generation(
+    generation_id: str,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    """物理删除未发布的接口模块草稿（staging 目录），不可恢复。
+
+    仅允许删除 draft / validation_failed / validated / runtime_validation_failed
+    状态；审批中或已批准的 generation 返回 400，AI 安全审核进行中返回 409。
+    """
+    admin, error = await _require_admin_user(authorization)
+    if error:
+        return error
+    try:
+        await generation_service.assert_owner(generation_id, str(admin.id))
+        # 先级联停止引用该草稿的生成任务（协作式取消，任务立即脱离「生成中」），再删除 staging；
+        # 任务记录保留可回看，get_task 对缺失草稿返回 generation_deleted 标记。
+        agent_service = await asyncio.wait_for(
+            asyncio.to_thread(get_user_module_agent_service),
+            timeout=USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
+        )
+        cancelled_tasks = await agent_service.cancel_tasks_for_generation(
+            generation_id, requester_id=str(admin.id)
+        )
+        result = await generation_service.delete(generation_id)
+        return {"success": True, "data": {**result, "cancelled_tasks": cancelled_tasks}}
+    except UserModuleReviewBusyError as exc:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "success": False,
+                "error_code": "review_in_progress",
+                "error": str(exc),
+            },
+        )
+    except (FileNotFoundError, PermissionError) as exc:
+        return _failure(exc, 404)
     except Exception as exc:
         return _failure(exc)
 

@@ -89,7 +89,8 @@ describe('getMonthlyReportSummary 空数据', () => {
     });
 });
 
-const groupsSource = fs.readFileSync(path.join(root, 'web/js/admin/user_groups.js'), 'utf8');
+// 源码读取后统一换行为 \n：Windows 检出为 CRLF 时，下方 indexOf('\n') 多行匹配才不会失配（三系统兼容）
+const groupsSource = fs.readFileSync(path.join(root, 'web/js/admin/user_groups.js'), 'utf8').replace(/\r\n/g, '\n');
 const groupsStart = groupsSource.indexOf('userGroupMembersTotalPages() {');
 const groupsEnd = groupsSource.indexOf('        },\n    };', groupsStart);
 const groupsMethodsSrc = groupsSource.slice(groupsStart, groupsEnd);

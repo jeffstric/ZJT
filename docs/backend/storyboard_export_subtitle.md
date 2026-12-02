@@ -116,10 +116,44 @@
 
 > 确认后按 1 → 2 顺序实施（1 是几十行的低风险修改，2 涉及 cue 构建重构约 100 行）。
 
-## 六、测试
+## 六、预览播放：视频原声/静音模式下字幕按视频进度显示（2026-11-26）
+
+**问题**：分镜生成视频后（音频模式为「视频原声」或无配音兜底走视频原声），
+播放界面即使勾选"字幕"也不显示任何字幕。
+
+**根因**：预览字幕同步（`setSubtitle`）原本只挂在 TTS 配音队列里
+（`runAudioQueue` → `playOneAudio` 按 `<audio>.currentTime` 翻页，
+`playback.js`）；视频原声模式跳过整个配音队列，`runVideoVisual` 只播画面，
+全程没有字幕驱动。
+
+**修复**（`web/js/storyboard/playback.js`）：
+
+- `buildScenePlan()` 新增 `subtitleText`：取该镜全部对白文本
+  （按 `sortOrder` 排序拼接，**不依赖 `audioUrl`**，兼容只写台词未生成配音的场景）；
+- `runVideoVisual()` 非 TTS 模式且 `subtitleText` 非空时，用同一套
+  `createSubtitlePager`（smart/block、折行、边距与 TTS 模式及导出 ASS 完全一致）
+  按 `videoEl.currentTime` 翻页，时长基准优先 `video.duration`、兜底本镜 span；
+  视频播完定格末帧时清除末页字幕；TTS 模式仍由配音队列驱动，视频侧不重复驱动；
+- `playOneScene()` 按 `audioMode` 传参：TTS 传空 `subtitleText`，
+  VIDEO/SILENCE 传 `plan.subtitleText`。
+- 播放引擎在切镜或停播时使当前分镜的会话失效。字幕只接受当前会话的更新，
+  上一镜的 TTS 队列即使延迟收尾，也不会清空当前镜的视频字幕。
+
+**回归测试**：`web/tests/storyboard_playback_subtitle_video_mode_repro.test.js`
+使用真实 `playback.js` 引擎和可控的定时器，覆盖 TTS、视频原声按媒体时钟翻页、
+无配音兜底、上一镜 TTS 延迟收尾、无台词和关闭字幕共 6 例。
+
+**浏览器实测（2026-11-26 闭环验证）**：无头 Chrome 加载真实 `playback.js` 模块 +
+ffmpeg 生成的带音轨测试视频（`<video>.currentTime` 自然推进），5 场景全部符合预期：
+视频原声模式下字幕可见、长文本按视频进度翻页（0.9s 首页 → 1.7s 末页）、
+无配音兜底可见、定格末帧后字幕清除、开关关闭时不显示。
+
+## 七、测试
 
 - `tests/storyboard/test_storyboard_subtitle_smart.py`：占比切分/标点吸附/时间缩放/
   smart 与 block 模式/ASR 缺失回退/边距透传；
 - `tests/storyboard/test_asr_sentence_client.py`：成功解析/禁用回退/请求失败回退/
   非法项过滤（mock 网络，不发真实请求）；
 - 存量 `test_storyboard_subtitle.py` 全部保持通过。
+- `web/tests/storyboard_playback_subtitle_video_mode_repro.test.js`：预览播放字幕
+  三种音频模式（TTS/视频原声/无配音兜底）+ 无台词边界 + 开关关闭（见第六节）。

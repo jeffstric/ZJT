@@ -52,6 +52,13 @@ class UserModuleRuntimeConfig:
     runner_shutdown_timeout_seconds: float = 10.0
     max_operation_timeout_seconds: int = 1800
     db_operation_timeout_seconds: float = 15.0
+    import_timeout_seconds: float = 120.0
+    # 导入接口外层兜底预算相对内层导入预算的余量。
+    # 内层（services/user_module_import_service.py）用 import_timeout_seconds
+    # 做软截止，到点自行收尾并返回结构化结果；外层再加一段余量，保证正常路径下
+    # 内层先返回，外层只用于「内层彻底卡死（如 DB 锁等待）」的兜底。
+    # 余量必须 > 0，否则外层会先于内层超时，重现「接口报失败但后台仍在导入」。
+    import_outer_grace_seconds: float = 30.0
     scheduler_interval_seconds: int = 3
     scheduler_batch_size: int = 50
     max_prefer_wait_seconds: int = 10
@@ -112,6 +119,13 @@ class UserModuleRuntimeConfig:
     # 接口模块生成弹窗默认推荐的 LLM（vendor 名为 deepseek）。
     generation_preferred_model: str = "deepseek-v4-flash"
     generation_preferred_vendor: str = "deepseek"
+    # 接口模块上传导入的病毒扫描（ClamAV clamd INSTREAM 协议）。
+    # 开启后扫描服务不可用时导入失败（fail-closed）；关闭则跳过扫描。
+    # 可用环境变量覆盖：ZJT_USER_MODULE_IMPORT_VIRUS_SCAN / _CLAMD_HOST / _CLAMD_PORT。
+    import_virus_scan: bool = False
+    import_clamd_host: str = "127.0.0.1"
+    import_clamd_port: int = 3310
+    import_clamd_timeout_seconds: float = 30.0
 
 
 USER_MODULE_RUNTIME_CONFIG = UserModuleRuntimeConfig()
@@ -208,6 +222,19 @@ MINIMAX_H3_AUTODL_768P_COMPUTING_POWER = {
     11: 14, 12: 15, 13: 17, 14: 18, 15: 19,
 }
 MINIMAX_H3_AUTODL_480P_PRICE_MULTIPLIER = 0.8
+# H3 仙宫云自托管 ComfyUI 算力（4090D 24G ¥1.59/h，2026-11-12 实测 124帧/640×1152 全片
+# 313.55s ≈ ¥0.0268/视频秒；720p 档 0.9MP 成本 ~0.032 元/秒，上浮覆盖冷启动/空闲摊销
+# → 0.044 元/秒：算力 = ceil(秒×0.044/0.04)。DB implementation_power 可再覆盖。
+# 480p 档（0.41MP）成本 ~0.017 元/秒，倍率 0.5 ≈ 0.022 元/秒 收价（毛利 ~25%）。
+MINIMAX_H3_XIANGONGYUN_720P_COMPUTING_POWER = {4: 5, 5: 6, 6: 7, 7: 8, 8: 9, 9: 10, 10: 11}
+MINIMAX_H3_XIANGONGYUN_480P_PRICE_MULTIPLIER = 0.5
+# H3 仙宫云数字人固定镜头算力：按 RunningHub 数字人表（上面）口径平移到自托管成本线
+# ——4-15s 档，与 RUNNINGHUB 版数字人同梯度（时长=音频裁剪长度，计费按请求时长）。
+# 11-15s 档在 24G 显存上未实测，E2E 验证前收价保守跟随（后台 implementation_power 可覆盖）。
+MINIMAX_H3_XIANGONGYUN_DH_COMPUTING_POWER = {
+    4: 5, 5: 6, 6: 8, 7: 9, 8: 10, 9: 11, 10: 13,
+    11: 14, 12: 16, 13: 17, 14: 18, 15: 20,
+}
 # H3 数字人按时长算力：4-10 与上表同价；11-15 为显存充裕后恢复的档位
 # （2026-10-19 起分段段长 15s，11-15s 单段重新可用），按既有梯度外推。
 # 独立成表避免扩档连带放开去水印任务的时长范围。后台 implementation_power 可覆盖。
@@ -392,10 +419,14 @@ class ImageMode:
         'FIRST_LAST_FRAME': '首尾帧模式',
         'MULTI_REFERENCE': '多参考图模式',
         'FIRST_LAST_WITH_REF': '首尾帧+参考图模式',
+        'AUTO': '智能适配（由智能体按用户意图与素材自动判定）',
     }
     FIRST_LAST_FRAME = 'first_last_frame'
     MULTI_REFERENCE = 'multi_reference'
     FIRST_LAST_WITH_REF = 'first_last_with_ref'
+    # 智能适配：营销智能体模式下的"未指定"语义。不是可落库的具体模式，
+    # 不进 ALL_MODES；仅在工具入口层归一化为具体值后提交。
+    AUTO = 'auto'
 
     ALL_MODES = [FIRST_LAST_FRAME, MULTI_REFERENCE, FIRST_LAST_WITH_REF]
 
@@ -424,6 +455,9 @@ class TaskProvider:
         'ZJT': 'ZJT API',
         'AUTODL': 'AutoDL.Art 供应商',
         'CHENYU': '晨羽智云供应商',
+        'XIANGONGYUN': '仙宫云供应商',
+        'COMPSHARE': '优云智算供应商',
+        'AUTODL_PRO': 'AutoDL Pro 供应商',
     }
     DUOMI = 'duomi'
     RUNNINGHUB = 'runninghub'
@@ -433,6 +467,9 @@ class TaskProvider:
     ZJT = 'zjt'
     AUTODL = 'autodl'
     CHENYU = 'chenyu'
+    XIANGONGYUN = 'xiangongyun'
+    COMPSHARE = 'compshare'
+    AUTODL_PRO = 'autodl_pro'
 
 
 class SceneVideoType:
@@ -879,10 +916,20 @@ class UnifiedTaskConfig:
             multiplier = 1.0
             for modifier in effective_modifiers:
                 attr_value = context.get(modifier.attribute)
-                if attr_value and attr_value in modifier.values:
-                    multiplier *= modifier.values[attr_value]
-                else:
-                    multiplier *= modifier.default
+                matched = None
+                if attr_value:
+                    if attr_value in modifier.values:
+                        matched = modifier.values[attr_value]
+                    elif isinstance(attr_value, str):
+                        # 大小写不敏感兜底：实现方 manifest 声明的档位写法
+                        # （如 480p）与任务修饰符键（如 480P）语义相同，
+                        # 精确匹配未命中时按小写归并，避免错走 default 倍率
+                        folded = attr_value.lower()
+                        for key, value in modifier.values.items():
+                            if isinstance(key, str) and key.lower() == folded:
+                                matched = value
+                                break
+                multiplier *= matched if matched is not None else modifier.default
             base_power = math.ceil(base_power * multiplier)
 
         return int(base_power)
@@ -952,6 +999,36 @@ class UnifiedTaskConfig:
         """
         all_categories = [self.category] + self.categories
         implementations_info = self._get_implementations_info()
+        if not implementations_info and self.implementation:
+            # 运行时实现方全部被过滤（驱动未注册 / 依赖配置键缺失）时，前端拿到空
+            # 列表会导致分辨率档位等能力选项整体消失（独立图生视频页/画布节点直接
+            # 隐藏分辨率下拉）。回落到默认实现方的静态能力声明并标记
+            # runtime_unavailable——「能力展示」不随运行时可用性丢失，可用性由
+            # 驱动解析阶段（resolve_implementation_for_user）负责拦截。
+            impl_cfg = UnifiedConfigRegistry.get_implementation(self.implementation)
+            if impl_cfg is not None:
+                static_params = getattr(impl_cfg, "driver_params", None)
+                implementations_info = [{
+                    'name': self.implementation,
+                    'display_name': impl_cfg.get_display_name(),
+                    'computing_power': impl_cfg.default_computing_power,
+                    'description': impl_cfg.description,
+                    'is_default': True,
+                    'sort_order': impl_cfg.sort_order,
+                    'supported_video_resolutions': impl_cfg.supported_video_resolutions,
+                    'default_video_resolution': impl_cfg.default_video_resolution,
+                    'supported_durations': list(impl_cfg.supported_durations or self.supported_durations or []),
+                    'operation': static_params.get("operation") if isinstance(static_params, dict) else None,
+                    'power_modifiers': [
+                        {
+                            'attribute': modifier.attribute,
+                            'values': modifier.values,
+                            'default': modifier.default,
+                        }
+                        for modifier in self.effective_power_modifiers(self.implementation)
+                    ],
+                    'runtime_unavailable': True,
+                }]
         # 任务级未配置算力（0）时，回落默认实现方的算力（与 get_computing_power
         # 的实现方回退语义一致），避免前端价格展示为 0。
         # 典型场景：GPT Image 2.6 按实现方计价（多米 2 / 通用站点 7）。
@@ -1618,8 +1695,24 @@ class DriverImplementation:
     MINIMAX_H3_CHAR_REPLACE_AUTODL_V1 = 'minimax_h3_character_replace_autodl_v1'
     MINIMAX_H3_CHENYU_V1 = 'minimax_h3_chenyu_v1'                          # 图生视频仅首帧（晨羽智云工作流 API v2）
 
+    # MiniMax H3 仙宫云自托管 ComfyUI（固定实例按需开关机，原生 API 图直提交）
+    MINIMAX_H3_REFERENCE_XIANGONGYUN_V1 = 'minimax_h3_reference_xiangongyun_v1'  # 参考生视频（27 节点原生图，9图+3音频，首帧/语音/无字幕约束已实测）
+    MINIMAX_H3_I2V_XIANGONGYUN_V1 = 'minimax_h3_i2v_xiangongyun_v1'            # 标准图生视频 FL2VA（首尾帧可选，RHMiniMaxH3FL2VA 节点族）
+    MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1 = 'minimax_h3_keyframe_ref_xiangongyun_v1'  # 首帧参考混合（6 图槽 + 2 音频，混合 webapp 自托管版）
+
+    # MiniMax H3 优云智算（Compshare）自托管 ComfyUI（与仙宫云同工作流同机制，仅池归属不同）
+    MINIMAX_H3_REFERENCE_COMPSHARE_V1 = 'minimax_h3_reference_compshare_v1'  # 参考生视频（复用仙宫云 ref2v 图与素材逻辑）
+    MINIMAX_H3_I2V_COMPSHARE_V1 = 'minimax_h3_i2v_compshare_v1'              # 标准图生视频 FL2VA（复用仙宫云 i2v 逻辑）
+    MINIMAX_H3_KEYFRAME_REF_COMPSHARE_V1 = 'minimax_h3_keyframe_ref_compshare_v1'  # 首帧参考混合（复用仙宫云 kfref 逻辑）
+
+    # MiniMax H3 AutoDL Pro 自托管 ComfyUI（api.autodl.com 容器实例 Pro，与仙宫云同 ref2v 图）
+    MINIMAX_H3_REFERENCE_AUTODL_PRO_V1 = 'minimax_h3_reference_autodl_pro_v1'  # 参考生视频（复用仙宫云 ref2v 模板，实例池 autodl_pro）
+    MINIMAX_H3_I2V_AUTODL_PRO_V1 = 'minimax_h3_i2v_autodl_pro_v1'  # 标准图生视频（复用仙宫云 FL2VA 模板，实例池 autodl_pro）
+
     # MiniMax H3 数字人
     DIGITAL_HUMAN_MINIMAX_H3_RUNNINGHUB_V1 = 'digital_human_minimax_h3_runninghub_v1'
+    DIGITAL_HUMAN_MINIMAX_H3_XIANGONGYUN_V1 = 'digital_human_minimax_h3_xiangongyun_v1'  # 数字人固定镜头（音频驱动口型，仙宫云自托管）
+    DIGITAL_HUMAN_MINIMAX_H3_COMPSHARE_V1 = 'digital_human_minimax_h3_compshare_v1'  # 数字人固定镜头（音频驱动口型，优云智算自托管）
 
     # 视频去水印
     VIDEO_WATERMARK_RUNNINGHUB_V1 = 'video_watermark_runninghub_v1'
@@ -1672,6 +1765,7 @@ class DriverImplementation:
     SEEDANCE_2_0_TOPENROUTER_V1 = 'seedance_2_0_topenrouter_v1'
     SEEDANCE_2_0_MINI_TOPENROUTER_V1 = 'seedance_2_0_mini_topenrouter_v1'
     SEEDANCE_2_5_TOPENROUTER_V1 = 'seedance_2_5_topenrouter_v1'
+    SEEDANCE_2_5_FLASH_TOPENROUTER_V1 = 'seedance_2_5_flash_topenrouter_v1'
 
     # Seedance 2.5 Flash（2026-11-12 发布，火山引擎国内站；480P/720P 不支持 1080P，
     # 单段最长 30s，单次最多 10 个参考；文生/图生视频 46 元/百万 tokens）
@@ -1844,6 +1938,8 @@ class DriverImplementationId:
     # Seedance 2.5 Flash（2026-11-12 发布，火山引擎国内站）
     # 112 已由先合入的 GPT Image 2.6 Sunburst 占用，顺延到当前最大 ID 之后
     SEEDANCE_2_5_FLASH_VOLCENGINE_V1 = 126
+    # Seedance 2.5 Flash TopenRouter 网关（与火山国内版共用 Task 58，实现方不同）
+    SEEDANCE_2_5_FLASH_TOPENROUTER_V1 = 127
     SEEDANCE_2_5_HUIMENGI_V1 = 69
 
     # Grok huimengi 网关
@@ -1929,6 +2025,23 @@ class DriverImplementationId:
     GPT_IMAGE_2_6_COMMON_FLARE_SITE4_V1 = 124
     GPT_IMAGE_2_6_COMMON_FLARE_SITE5_V1 = 125
 
+    # MiniMax H3 仙宫云自托管 ComfyUI（128 起：112-127 已被上游 GPT Image 2.6 /
+    # Seedance 2.5 Flash 占用，本线自 2026-11-19 起与之撞号，故整体顺延）
+    MINIMAX_H3_REFERENCE_XIANGONGYUN_V1 = 128
+    MINIMAX_H3_I2V_XIANGONGYUN_V1 = 129
+    MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1 = 130
+    DIGITAL_HUMAN_MINIMAX_H3_XIANGONGYUN_V1 = 131
+
+    # MiniMax H3 优云智算（Compshare）自托管 ComfyUI（132 起，紧接仙宫云段）
+    MINIMAX_H3_REFERENCE_COMPSHARE_V1 = 132
+    MINIMAX_H3_I2V_COMPSHARE_V1 = 133
+    MINIMAX_H3_KEYFRAME_REF_COMPSHARE_V1 = 134
+    DIGITAL_HUMAN_MINIMAX_H3_COMPSHARE_V1 = 135
+
+    # MiniMax H3 AutoDL Pro 自托管 ComfyUI（136 起，紧接优云智算段）
+    MINIMAX_H3_REFERENCE_AUTODL_PRO_V1 = 136
+    MINIMAX_H3_I2V_AUTODL_PRO_V1 = 137
+
 
 # implementation 字符串到 ID 的映射
 IMPLEMENTATION_TO_ID = {
@@ -2004,6 +2117,7 @@ IMPLEMENTATION_TO_ID = {
     'seedance_2_0_topenrouter_v1': DriverImplementationId.SEEDANCE_2_0_TOPENROUTER_V1,
     'seedance_2_0_mini_topenrouter_v1': DriverImplementationId.SEEDANCE_2_0_MINI_TOPENROUTER_V1,
     'seedance_2_5_topenrouter_v1': DriverImplementationId.SEEDANCE_2_5_TOPENROUTER_V1,
+    'seedance_2_5_flash_topenrouter_v1': DriverImplementationId.SEEDANCE_2_5_FLASH_TOPENROUTER_V1,
     'seedance_2_5_flash_volcengine_v1': DriverImplementationId.SEEDANCE_2_5_FLASH_VOLCENGINE_V1,
     'minimax_h3_runninghub_v1': DriverImplementationId.MINIMAX_H3_RUNNINGHUB_V1,
     'minimax_h3_turbo_runninghub_v1': DriverImplementationId.MINIMAX_H3_TURBO_RUNNINGHUB_V1,
@@ -2014,6 +2128,16 @@ IMPLEMENTATION_TO_ID = {
     'minimax_h3_first_last_autodl_v1': DriverImplementationId.MINIMAX_H3_FIRST_LAST_AUTODL_V1,
     'minimax_h3_character_replace_autodl_v1': DriverImplementationId.MINIMAX_H3_CHAR_REPLACE_AUTODL_V1,
     'minimax_h3_chenyu_v1': DriverImplementationId.MINIMAX_H3_CHENYU_V1,
+    'minimax_h3_reference_xiangongyun_v1': DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,
+    'minimax_h3_i2v_xiangongyun_v1': DriverImplementationId.MINIMAX_H3_I2V_XIANGONGYUN_V1,
+    'minimax_h3_keyframe_ref_xiangongyun_v1': DriverImplementationId.MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1,
+    'digital_human_minimax_h3_xiangongyun_v1': DriverImplementationId.DIGITAL_HUMAN_MINIMAX_H3_XIANGONGYUN_V1,
+    'minimax_h3_reference_compshare_v1': DriverImplementationId.MINIMAX_H3_REFERENCE_COMPSHARE_V1,
+    'minimax_h3_i2v_compshare_v1': DriverImplementationId.MINIMAX_H3_I2V_COMPSHARE_V1,
+    'minimax_h3_keyframe_ref_compshare_v1': DriverImplementationId.MINIMAX_H3_KEYFRAME_REF_COMPSHARE_V1,
+    'digital_human_minimax_h3_compshare_v1': DriverImplementationId.DIGITAL_HUMAN_MINIMAX_H3_COMPSHARE_V1,
+    'minimax_h3_reference_autodl_pro_v1': DriverImplementationId.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1,
+    'minimax_h3_i2v_autodl_pro_v1': DriverImplementationId.MINIMAX_H3_I2V_AUTODL_PRO_V1,
     'digital_human_minimax_h3_runninghub_v1': DriverImplementationId.DIGITAL_HUMAN_MINIMAX_H3_RUNNINGHUB_V1,
     'wan3_video_dashscope_v1': DriverImplementationId.WAN3_VIDEO_DASHSCOPE_V1,
     'wan3_video_dashscope_r2v_v1': DriverImplementationId.WAN3_VIDEO_DASHSCOPE_R2V_V1,
@@ -3142,6 +3266,9 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
             DriverImplementation.MINIMAX_H3_TURBO_RUNNINGHUB_V1,    # 加速版
             DriverImplementation.MINIMAX_H3_FIRST_LAST_AUTODL_V1,   # AutoDL.Art 首尾帧（lightx2v，首尾帧双必填）
             DriverImplementation.MINIMAX_H3_CHENYU_V1,               # 晨羽智云（仅首帧，无尾帧/音频槽）
+            DriverImplementation.MINIMAX_H3_I2V_XIANGONGYUN_V1,     # 仙宫云自托管 FL2VA（尾帧可选，需 xiangongyun 配置）
+            DriverImplementation.MINIMAX_H3_I2V_AUTODL_PRO_V1,      # AutoDL Pro 自托管 FL2VA（尾帧可选，需 autodl_pro 配置）
+            # [搁置 2026-11-27] DriverImplementation.MINIMAX_H3_I2V_COMPSHARE_V1,  # 优云智算自托管 FL2VA（与仙宫云同工作流，需 compshare 凭据）
         ],
         computing_power=0,
         supported_ratios=['9:16', '16:9', '1:1', '4:3', '3:4'],
@@ -3183,6 +3310,11 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
             DriverImplementation.MINIMAX_H3_KEYFRAME_REF_RUNNINGHUB_V1,  # RunningHub 首帧参考（混合 webapp，默认）
             DriverImplementation.MINIMAX_H3_REFERENCE_RUNNINGHUB_V1,   # RunningHub 参考生（重试/固定备选）
             DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_V1,       # AutoDL.Art 参考生（zm_u24，9图+3音频）
+            DriverImplementation.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,  # 仙宫云自托管 ComfyUI（固定实例按需开关机，空闲 10 分钟自动关机停费）
+            DriverImplementation.MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1,  # 仙宫云自托管首帧参考混合（6图槽+2音频，与 KFR 同语义）
+            DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1,  # AutoDL Pro 自托管 ComfyUI（复用仙宫云 ref2v 模板，空闲自动关机停费）
+            # [搁置 2026-11-27] DriverImplementation.MINIMAX_H3_REFERENCE_COMPSHARE_V1,  # 优云智算自托管参考生（与仙宫云同图，需 compshare 凭据）
+            # [搁置 2026-11-27] DriverImplementation.MINIMAX_H3_KEYFRAME_REF_COMPSHARE_V1,  # 优云智算自托管首帧参考混合（仙宫云兜底后的次级备选）
         ],
         computing_power=0,
         supported_ratios=['9:16', '16:9', '1:1', '4:3', '3:4', '2:3', '3:2', '21:9'],
@@ -3618,7 +3750,8 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         driver_name=DriverKey.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO,
         implementation=DriverImplementation.SEEDANCE_2_5_FLASH_VOLCENGINE_V1,
         implementations=[
-            DriverImplementation.SEEDANCE_2_5_FLASH_VOLCENGINE_V1,  # 暂仅国内站
+            DriverImplementation.SEEDANCE_2_5_FLASH_VOLCENGINE_V1,   # 火山引擎国内版
+            DriverImplementation.SEEDANCE_2_5_FLASH_TOPENROUTER_V1,  # TopenRouter 网关
         ],
         supported_ratios=['9:16', '16:9'],
         # 输出视频时长 [4,30]s 或 -1（与 2.5 一致；官方从未放开 2~4s 输出，
@@ -3982,6 +4115,11 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         provider=TaskProvider.RUNNINGHUB,
         driver_name=DriverKey.DIGITAL_HUMAN_MINIMAX_H3,
         implementation=DriverImplementation.DIGITAL_HUMAN_MINIMAX_H3_RUNNINGHUB_V1,
+        implementations=[
+            DriverImplementation.DIGITAL_HUMAN_MINIMAX_H3_RUNNINGHUB_V1,   # RunningHub（默认）
+            DriverImplementation.DIGITAL_HUMAN_MINIMAX_H3_XIANGONGYUN_V1,  # 仙宫云自托管固定镜头（需 xiangongyun 配置）
+            # [搁置 2026-11-27] DriverImplementation.DIGITAL_HUMAN_MINIMAX_H3_COMPSHARE_V1,  # 优云智算自托管固定镜头（需 compshare 凭据）
+        ],
         computing_power=0,
         # 显存充裕后恢复 4-15（官方规格）；>15s 走营销分段拼接
         supported_durations=[4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
@@ -5043,6 +5181,147 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
             )
         ]
     ),
+    # MiniMax H3 仙宫云自托管 ComfyUI（原生 ref2v 27 节点图直提交；实例生命周期
+    # 由 XiangongyunInstanceManager 托管：任务到达自动开机、空闲 10 分钟自动关机停费）
+    ImplementationConfig(
+        name='minimax_h3_reference_xiangongyun_v1',
+        display_name='仙宫云',
+        driver_class='MinimaxH3ReferenceXiangongyunV1Driver',
+        default_computing_power=MINIMAX_H3_XIANGONGYUN_720P_COMPUTING_POWER,
+        enabled=True,
+        description='仙宫云 MiniMax H3 参考生视频（自托管 ComfyUI 原生 ref2v 工作流，最多 9 参考图 + 3 参考音频；支持多实例池分配、按需开关机）',
+        sort_order=5209.0,
+        # 跨供应商挂载：任务类型 37 原生供应商是 RunningHub，本实现方走仙宫云，
+        # 必须显式标注（口径同 AutoDL，防密钥池/槽位逻辑误伤）。
+        # 实例可为成员 0 或任一 pool.N，具体至少一台的校验由驱动/池管理器完成。
+        provider=TaskProvider.XIANGONGYUN,
+        required_config_keys=['xiangongyun.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+        ],
+        default_video_resolution=VideoResolution.P720,
+        # 4-10s 收窄：24G 显存实测 640×1152@124帧 压线 23.8G，15s/360 帧必 OOM 不开放
+        supported_durations=list(range(4, 11)),
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={VideoResolution.P480: MINIMAX_H3_XIANGONGYUN_480P_PRICE_MULTIPLIER},
+                default=1.0
+            )
+        ]
+    ),
+    # MiniMax H3 仙宫云标准图生视频（FL2VA 首尾帧工作流，RHMiniMaxH3FL2VA 节点族自托管）
+    ImplementationConfig(
+        name='minimax_h3_i2v_xiangongyun_v1',
+        display_name='仙宫云',
+        driver_class='MinimaxH3I2vXiangongyunV1Driver',
+        default_computing_power=MINIMAX_H3_XIANGONGYUN_720P_COMPUTING_POWER,
+        enabled=True,
+        description='仙宫云 MiniMax H3 标准图生视频（FL2VA 首帧+可选尾帧，模型生成音频；分辨率档位表与参考生一致 0.41/0.90MP）',
+        sort_order=5211.0,
+        # 跨供应商挂载：任务类型 34 原生供应商是 RunningHub，本实现方走仙宫云，
+        # 必须显式标注（口径同 AutoDL，防密钥池/槽位逻辑误伤）。
+        provider=TaskProvider.XIANGONGYUN,
+        required_config_keys=['xiangongyun.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+        ],
+        default_video_resolution=VideoResolution.P720,
+        # 4-10s：与 RunningHub 版同口径（webapp 11-15s 段 OOM 风险 + 算力表无该档）
+        supported_durations=list(range(4, 11)),
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={VideoResolution.P480: MINIMAX_H3_XIANGONGYUN_480P_PRICE_MULTIPLIER},
+                default=1.0
+            )
+        ]
+    ),
+    # MiniMax H3 仙宫云首帧参考混合（6 图槽 + 2 音频，与 RunningHub KFR 同语义的自托管版）
+    ImplementationConfig(
+        name='minimax_h3_keyframe_ref_xiangongyun_v1',
+        display_name='仙宫云（首帧参考）',
+        driver_class='MinimaxH3KeyframeRefXiangongyunV1Driver',
+        default_computing_power=MINIMAX_H3_XIANGONGYUN_720P_COMPUTING_POWER,
+        enabled=True,
+        description='仙宫云 MiniMax H3 首帧参考混合生视频（与 RunningHub 混合 webapp 同构：点名首尾帧锁帧/未点名全参考图，6 图槽 + 2 路音频）',
+        sort_order=5213.0,
+        # 跨供应商挂载口径同上；排序在仙宫云参考生（5209）之后，重试链末端兜底
+        provider=TaskProvider.XIANGONGYUN,
+        required_config_keys=['xiangongyun.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+        ],
+        default_video_resolution=VideoResolution.P720,
+        # 4-10s 收窄：与 ref2v 同一张 27 节点图，24G 显存约束一致
+        supported_durations=list(range(4, 11)),
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={VideoResolution.P480: MINIMAX_H3_XIANGONGYUN_480P_PRICE_MULTIPLIER},
+                default=1.0
+            )
+        ]
+    ),
+    # MiniMax H3 AutoDL Pro 自托管参考生（api.autodl.com 容器实例 Pro；与仙宫云同一
+    # 张 ref2v 工作流图与素材逻辑（多重继承复用），仅实例池归属不同：autodl_pro 池
+    # （开发者 Token 凭据、按需开关机、空闲自动关机停费）。算力口径照抄仙宫云同档
+    # （同为自托管 4090 成本线，DB implementation_power 可覆盖）。
+    ImplementationConfig(
+        name='minimax_h3_reference_autodl_pro_v1',
+        display_name='AutoDL Pro',
+        driver_class='MinimaxH3ReferenceAutodlProV1Driver',
+        default_computing_power=MINIMAX_H3_XIANGONGYUN_720P_COMPUTING_POWER,
+        enabled=True,
+        description='AutoDL Pro MiniMax H3 参考生视频（自托管 ComfyUI 原生 ref2v 工作流，与仙宫云同图；开发者 Token + 固定实例按需开关机，空闲自动关机停费）',
+        sort_order=5215.0,
+        # 跨供应商挂载：任务类型 37 原生供应商是 RunningHub，本实现方走 AutoDL Pro，
+        # 必须显式标注（口径同仙宫云/AutoDL.Art，防密钥池/槽位逻辑误伤）。
+        provider=TaskProvider.AUTODL_PRO,
+        required_config_keys=['autodl_pro.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+        ],
+        default_video_resolution=VideoResolution.P720,
+        # 4-10s：与仙宫云同口径（同一张 27 节点 ref2v 图，显存约束一致）
+        supported_durations=list(range(4, 11)),
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={VideoResolution.P480: MINIMAX_H3_XIANGONGYUN_480P_PRICE_MULTIPLIER},
+                default=1.0
+            )
+        ]
+    ),
+    # MiniMax H3 AutoDL Pro 标准图生视频（复用仙宫云 FL2VA 工作流及算力档位）
+    ImplementationConfig(
+        name='minimax_h3_i2v_autodl_pro_v1',
+        display_name='AutoDL Pro',
+        driver_class='MinimaxH3I2vAutodlProV1Driver',
+        default_computing_power=MINIMAX_H3_XIANGONGYUN_720P_COMPUTING_POWER,
+        enabled=True,
+        description='AutoDL Pro MiniMax H3 标准图生视频（自托管 ComfyUI FL2VA 工作流，首帧必填、尾帧可选，按需开关机）',
+        sort_order=5216.0,
+        provider=TaskProvider.AUTODL_PRO,
+        required_config_keys=['autodl_pro.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+        ],
+        default_video_resolution=VideoResolution.P720,
+        supported_durations=list(range(4, 11)),
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={VideoResolution.P480: MINIMAX_H3_XIANGONGYUN_480P_PRICE_MULTIPLIER},
+                default=1.0
+            )
+        ]
+    ),
     ImplementationConfig(
         name='minimax_h3_character_replace_autodl_v1',
         display_name='AutoDL.Art',
@@ -5113,6 +5392,33 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         ],
         default_video_resolution=VideoResolution.P720,
     ),
+    # MiniMax H3 仙宫云数字人固定镜头（音频驱动口型工作流自托管；成片时长=裁剪后音频实长）
+    ImplementationConfig(
+        name='digital_human_minimax_h3_xiangongyun_v1',
+        display_name='仙宫云',
+        driver_class='DigitalHumanMinimaxH3XiangongyunV1Driver',
+        default_computing_power=MINIMAX_H3_XIANGONGYUN_DH_COMPUTING_POWER,
+        enabled=True,
+        description='仙宫云 MiniMax H3 数字人固定镜头（人台图+驱动音频+动作提示词；AudioCrop 裁剪 + VRGDG 口型驱动，成片时长严格等于音频实长）',
+        sort_order=7003.0,
+        # 跨供应商挂载：任务类型 35 原生供应商是 RunningHub，本实现方走仙宫云，
+        # 必须显式标注（口径同 AutoDL，防密钥池/槽位逻辑误伤）。
+        provider=TaskProvider.XIANGONGYUN,
+        required_config_keys=['xiangongyun.api_key'],
+        # 1080P（最长边 1920）在 24G 显存未实测，暂不开放（RunningHub 版保留 1080P）
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+        ],
+        default_video_resolution=VideoResolution.P720,
+        # 4-15 与 RunningHub 版同口径（时长=音频裁剪长度，计费按请求时长；
+        # 11-15s 长片在 24G 显存待 E2E 验证，先保持档位开放由实现方配置兜底）
+        supported_durations=list(range(4, 16)),
+    ),
+    # [搁置 2026-11-27] 优云智算（Compshare）四实现方已摘除注册：不挂入 ALL_IMPLEMENTATIONS，
+    # 管理页不显示、调度不可达；定义整体移至文件尾部 COMPSHARE_IMPLEMENTATION_CONFIGS_SUSPENDED，
+    # 重新启用时并回本列表，且恢复任务类型 implementations 与 constant.py
+    # DRIVER_IMPLEMENTATION_MAPPING 中带 [搁置 2026-11-27] 注释的 compshare 行。
     ImplementationConfig(
         name='video_watermark_runninghub_v1',
         display_name='RunningHub',
@@ -5437,6 +5743,21 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         sort_order=11080.0,
         required_config_keys=['topenrouter.api_key'],
         supported_video_resolutions=SEEDANCE_2_5_VIDEO_RESOLUTIONS,
+        default_video_resolution=VideoResolution.P720
+    ),
+    ImplementationConfig(
+        name='seedance_2_5_flash_topenrouter_v1',
+        display_name='TopenRouter',
+        driver_class='Seedance25FlashTopenrouterV1Driver',
+        # 算力口径与任务级 computing_power / 火山国内版实现方一致：
+        # 720P 基价 0.99 元/秒 ÷ 0.04 = 24.75 算力/秒（ceil），480P 由任务级
+        # SEEDANCE_480P_PRICE_MULTIPLIER 倍率折算；仅 480P/720P（不支持 1080P）
+        default_computing_power={4: 99, 5: 124, 6: 149, 7: 174, 8: 198, 9: 223, 10: 248, 11: 273, 12: 297, 13: 322, 14: 347, 15: 372, 16: 396, 17: 421, 18: 446, 19: 471, 20: 495, 21: 520, 22: 545, 23: 570, 24: 594, 25: 619, 26: 644, 27: 669, 28: 693, 29: 718, 30: 743},
+        enabled=True,
+        description='TopenRouter Seedance 2.5 Flash 图生视频接口（火山方舟同构协议，仅 480P/720P）',
+        sort_order=11090.0,
+        required_config_keys=['topenrouter.api_key'],
+        supported_video_resolutions=SEEDANCE_FAST_MINI_VIDEO_RESOLUTIONS,  # Flash 不支持 1080P
         default_video_resolution=VideoResolution.P720
     ),
     ImplementationConfig(
@@ -5767,3 +6088,112 @@ def validate_configs() -> List[str]:
 init_unified_config()
 # 注意：init_api_aggregator_implementations() 延迟到 register_all_drivers() 中调用
 # 以避免循环导入问题（因为 get_dynamic_config_value -> model.system_config -> config.constant -> config.unified_config）
+
+
+# ==================== 已搁置：优云智算（Compshare）实现方注册（2026-11-27 决定） ====================
+# 搁置原因：优云智算镜像不自启 ComfyUI，且平台无命令执行通道（SDK 未实现
+# RunCompShareInstanceCommand），只能 SSH 密码拉起；而手工创建的实例 root 密码各不相同，
+# 多实例池运维复杂度过高（2026-11-27 任务 568 卡死循环事故复盘结论）。
+# 处置：实现方摘除注册——本列表不并入 ALL_IMPLEMENTATIONS，任务类型 implementations 与
+# constant.py DRIVER_IMPLEMENTATION_MAPPING 的 compshare 行已注释；管理页不显示、调度不可达。
+# 驱动/管理器/池代码保留 dormant；枚举（DriverImplementation*/ID 116-119）与
+# COMPSHARE_IMPLEMENTATION_IDS 常量保留以兼容历史任务行（如 568）的 ID 解析。
+# 重新启用步骤：① 本列表并入 ALL_IMPLEMENTATIONS；② 恢复两处任务类型挂载与 mapping 行；
+# ③ 配置 compshare.public_key/private_key + 池实例 + ssh_password；④ 补 E2E。
+COMPSHARE_IMPLEMENTATION_CONFIGS_SUSPENDED = [
+    # MiniMax H3 优云智算（Compshare）自托管四实现方：与仙宫云同一批工作流图与
+    # 素材逻辑（CompshareComfyBaseDriver 多重继承复用），机制/双查判死全共用，
+    # 仅实例池归属不同（compshare 池：公钥/私钥凭据、SSH 拉起 ComfyUI、空闲关机停费）。
+    # 算力口径照抄仙宫云同档（同为 4090 24G 自托管，DB implementation_power 可覆盖）。
+    ImplementationConfig(
+        name='minimax_h3_reference_compshare_v1',
+        display_name='优云智算',
+        driver_class='MinimaxH3ReferenceCompshareV1Driver',
+        default_computing_power=MINIMAX_H3_XIANGONGYUN_720P_COMPUTING_POWER,
+        enabled=True,
+        description='优云智算 MiniMax H3 参考生视频（自托管 ComfyUI 原生 ref2v 工作流，与仙宫云同图；支持多实例池、按需开关机）',
+        sort_order=5209.5,
+        # 跨供应商挂载口径同仙宫云；凭据为公钥+私钥对，两把都配齐才算配置完整
+        provider=TaskProvider.COMPSHARE,
+        required_config_keys=['compshare.public_key', 'compshare.private_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+        ],
+        default_video_resolution=VideoResolution.P720,
+        # 4-10s 与仙宫云同口径（24G 显存约束）
+        supported_durations=list(range(4, 11)),
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={VideoResolution.P480: MINIMAX_H3_XIANGONGYUN_480P_PRICE_MULTIPLIER},
+                default=1.0
+            )
+        ]
+    ),
+    ImplementationConfig(
+        name='minimax_h3_i2v_compshare_v1',
+        display_name='优云智算',
+        driver_class='MinimaxH3I2vCompshareV1Driver',
+        default_computing_power=MINIMAX_H3_XIANGONGYUN_720P_COMPUTING_POWER,
+        enabled=True,
+        description='优云智算 MiniMax H3 标准图生视频（FL2VA 首帧+可选尾帧，模型生成音频；与仙宫云同工作流）',
+        sort_order=5211.5,
+        provider=TaskProvider.COMPSHARE,
+        required_config_keys=['compshare.public_key', 'compshare.private_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+        ],
+        default_video_resolution=VideoResolution.P720,
+        supported_durations=list(range(4, 11)),
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={VideoResolution.P480: MINIMAX_H3_XIANGONGYUN_480P_PRICE_MULTIPLIER},
+                default=1.0
+            )
+        ]
+    ),
+    ImplementationConfig(
+        name='minimax_h3_keyframe_ref_compshare_v1',
+        display_name='优云智算（首帧参考）',
+        driver_class='MinimaxH3KeyframeRefCompshareV1Driver',
+        default_computing_power=MINIMAX_H3_XIANGONGYUN_720P_COMPUTING_POWER,
+        enabled=True,
+        description='优云智算 MiniMax H3 首帧参考混合生视频（与仙宫云同构：点名首尾帧锁帧/未点名全参考图，6 图槽 + 2 路音频）',
+        sort_order=5213.5,
+        provider=TaskProvider.COMPSHARE,
+        required_config_keys=['compshare.public_key', 'compshare.private_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+        ],
+        default_video_resolution=VideoResolution.P720,
+        supported_durations=list(range(4, 11)),
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={VideoResolution.P480: MINIMAX_H3_XIANGONGYUN_480P_PRICE_MULTIPLIER},
+                default=1.0
+            )
+        ]
+    ),
+    ImplementationConfig(
+        name='digital_human_minimax_h3_compshare_v1',
+        display_name='优云智算',
+        driver_class='DigitalHumanMinimaxH3CompshareV1Driver',
+        default_computing_power=MINIMAX_H3_XIANGONGYUN_DH_COMPUTING_POWER,
+        enabled=True,
+        description='优云智算 MiniMax H3 数字人固定镜头（人台图+驱动音频+动作提示词；与仙宫云同工作流，成片时长=音频实长）',
+        sort_order=7003.5,
+        provider=TaskProvider.COMPSHARE,
+        required_config_keys=['compshare.public_key', 'compshare.private_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+        ],
+        default_video_resolution=VideoResolution.P720,
+        supported_durations=list(range(4, 16)),
+    ),
+]

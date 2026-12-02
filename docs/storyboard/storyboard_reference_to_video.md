@@ -48,6 +48,19 @@
 - 重新进入故事板时 `restoreUiConfig(config_json)` 恢复该模式；进入「视频生成」助手模式触发的 `ensureVideoImageModeSupported()` 按**参考视频槽模型**校验能力（`getSelectedVideoModel` 在参考模式下固定解析参考槽，不因「尚无输入图」落到文生视频模型），参考生视频模式不会被误重置回首尾帧
 - 行为级回归见 `web/tests/storyboard_reference_mode_restore.test.js`
 
+## 分辨率口径（2026-11-25 修正）
+
+分辨率选项与提交前校验按**当前生成模式实际使用的槽位模型**取值，与拆分弹窗 `getSplitVideoModel` / 提交链路同口径：
+
+- 首帧模式 → 「图生视频模型」槽（`getSelectedImageToVideoModel`；不用 `getSelectedVideoModel` 是避免无输入图时落到文生视频模型导致分辨率列表为空）
+- 参考模式 → 「参考视频模型」槽（`getSelectedVideoModel`，参考模式下固定解析该槽）
+
+修正前齿轮弹窗（`renderVideoModelConfig`）与提交前校正（`ensureVideoGenerationPrefsSupported`）一律取首帧槽模型档位：首帧模型的高档位（如 seedance 1080P/4K）在参考模式下仍可选/被保留，提交给只支持 480P/720P 的参考模型（如 `minimax_h3_r2v`）后被驱动静默回落，成片分辨率与界面选择不一致。行为级回归见 `web/tests/storyboard_ref_mode_resolution.test.js`
+
+**后端兜底**：`/api/ai-app-run-image` 提交时按任务运行时实现方的支持列表（并集）校验分辨率，越界值直接 400「该模型不支持分辨率 X，仅支持：…」（旧前端/旧工作流残留的 1080P/4K 不再被驱动静默回落）；任务无任何实现方声明分辨率列表时不校验。分镜直连 `generate-video` 本就按支持列表收敛（`api/storyboard.py` `_video_resolution_options_from_task`）。回归见 `tests/api/test_ai_app_run_image_resolution_validation.py`
+
+**能力选项不随运行时可用性丢失**（`to_frontend_dict` 回退）：运行时实现方全部被过滤（驱动未注册 / 依赖配置键缺失）时，`_get_implementations_info()` 返回空列表，直接下发会让独立图生视频页/画布节点的分辨率下拉整体消失。`to_frontend_dict` 在空列表时回落默认实现方的静态能力声明（`supported_video_resolutions`/`default_video_resolution` 等，标记 `runtime_unavailable=True`）——能力展示与运行时可用性解耦，可用性仍由驱动解析阶段（`resolve_implementation_for_user`）拦截。注意 `_get_implementations_info` 本身语义不变（实现方解析/管线的运行时清单不能包含不可用的实现方）。
+
 ## 参考模式下分镜图的状态展示
 
 参考生视频模式下分镜图**非必需**（拆分时也不自动补全首帧），为避免「待生成」误导用户必须补图：

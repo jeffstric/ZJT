@@ -16,11 +16,19 @@ from .base_video_driver import BaseVideoDriver, ImageMode
 from .seedance_human_asset_mixin import SeedanceHumanAssetMixin
 from config.config_util import get_config, get_dynamic_config_value
 from config.constant import (
+    IMAGE_OUTPUT_FORMAT_EXTRA_CONFIG_KEY,
     LEGACY_RESOLUTION_EXTRA_CONFIG_KEY,
+    OMNI_REFERENCE_TASK_TYPE_AUTO,
     OMNI_REFERENCE_TASK_TYPE_EDIT,
+    OMNI_REFERENCE_TASK_TYPE_EXTRA_CONFIG_KEY,
     SEEDANCE_2_5_AUDIO_MAX_TOTAL_DURATION,
     SEEDANCE_R2V_AUDIO_MAX_TOTAL_DURATION,
+    SEEDANCE_VALID_BITRATE_MODES,
+    SEEDANCE_VALID_OMNI_REFERENCE_TASK_TYPES,
+    SEEDANCE_VALID_OUTPUT_FORMATS,
+    VIDEO_BITRATE_MODE_EXTRA_CONFIG_KEY,
     VIDEO_RESOLUTION_EXTRA_CONFIG_KEY,
+    WEB_SEARCH_EXTRA_CONFIG_KEY,
 )
 from config.unified_config import DriverImplementation, VideoResolution, TaskTypeId
 from utils.sentry_util import SentryUtil, AlertLevel
@@ -31,6 +39,7 @@ from utils.audio_duration_util import (
 from utils.computing_power import is_video_edit_billing_task
 from utils.image_upload_utils import compress_and_upload_image_sync, upload_media_to_cdn_sync
 from utils.video_compressor import prepare_seedance_reference_video_sync
+from utils.content_moderation_error import build_submit_error_from_http_exception
 from model.ai_tool_pipeline_steps import PipelineStepModel, PipelineStepStatus, PipelineStepType, PipelineStage
 from .face_mask_prompt import ensure_face_mask_hint
 
@@ -84,6 +93,11 @@ class SeedanceVolcengineV1Driver(SeedanceHumanAssetMixin, BaseVideoDriver):
     def _map_task_status(self, status: str) -> str:
         """查询状态到判定状态的映射（默认恒等，子类按需覆盖，如 expired → failed）"""
         return status
+
+    def _apply_generation_params(self, payload: Dict[str, Any], extra_config: Dict[str, Any],
+                                 is_video_edit: bool = False) -> None:
+        """模型可选生成参数钩子（基类无额外参数；2.5 系列子类覆盖透传接口文档参数）"""
+        return
 
     def __init__(self, driver_type: int, model_name: str, impl_name: str = DriverImplementation.SEEDANCE_2_0_VOLCENGINE_V1):
         """
@@ -560,6 +574,9 @@ class SeedanceVolcengineV1Driver(SeedanceHumanAssetMixin, BaseVideoDriver):
             if ai_tool.duration:
                 payload["duration"] = ai_tool.duration
 
+        # 4. 模型可选生成参数（2.5 系列透传接口文档参数，基类为 no-op）
+        self._apply_generation_params(payload, extra_config, is_video_edit=is_25_video_edit)
+
         self.logger.info(f"使用模型: {self._model}, driver_type: {self.driver_type}, 模式: {img_mode}, content 元素数: {len(content)}")
 
         headers = {
@@ -677,6 +694,19 @@ class SeedanceVolcengineV1Driver(SeedanceHumanAssetMixin, BaseVideoDriver):
             error_msg = str(e)
             self.logger.error(f"Seedance submit_task error: {error_msg}")
             self.logger.error(traceback.format_exc())
+
+            # 网关 4xx 业务错误（内容审核/版权拦截等）优先转成 USER 友好文案：
+            # 只 str(e) 会丢掉 response_body 里的真实原因，最终被兜底成
+            # "服务异常，请联系技术支持"，用户与 Agent 都无法知道该换素材。
+            moderation_error = build_submit_error_from_http_exception(
+                e, driver_label="Seedance 任务提交"
+            )
+            if moderation_error:
+                self.logger.warning(
+                    f"Seedance 提交被内容审核拦截: "
+                    f"{moderation_error.get('error_detail', '')}"
+                )
+                return moderation_error
 
             if "timeout" in error_msg.lower() or "connection" in error_msg.lower():
                 return {
@@ -862,6 +892,69 @@ class Seedance25VolcengineV1Driver(SeedanceVolcengineV1Driver):
             impl_name=DriverImplementation.SEEDANCE_2_5_VOLCENGINE_V1,
         )
 
+    def _apply_generation_params(self, payload: Dict[str, Any], extra_config: Dict[str, Any],
+                                 is_video_edit: bool = False) -> None:
+        """
+        2.5 / 2.5 Flash 可选生成参数透传（Seedance 2.5 Flash 接口文档 3.1 节）。
+
+        全部来自 extra_config，白名单校验，非法值告警后忽略（不 fail 任务，
+        与 generate_audio / watermark 同风格）：
+        - output_format: mp4 / mov（缺省 mp4，mov 适用于后期制作）
+        - bitrate_mode: standard / high
+        - web_search: 真值 → tools=[{"type": "web_search"}]（联网搜索）
+        - omni_reference_task_type: auto / reference / edit / extend 显式指定；
+          显式 edit 同样强制 ratio=adaptive、duration=-1（接口对 edit 的约束）。
+          与自动 edit 判定（is_video_edit）冲突时以自动判定为准：计费层按
+          VIDEO_EDIT_BILLING_TASK_TYPES 同源计费，显式值不可绕过（否则会出现
+          「API 按 edit 下发、算力按用户时长扣」的错位）。
+        """
+        output_format = str(extra_config.get(IMAGE_OUTPUT_FORMAT_EXTRA_CONFIG_KEY) or "").strip().lower()
+        if output_format:
+            if output_format in SEEDANCE_VALID_OUTPUT_FORMATS:
+                payload["output_format"] = output_format
+            else:
+                self.logger.warning(
+                    f"无效的 output_format 值: {output_format}，有效值: {SEEDANCE_VALID_OUTPUT_FORMATS}，已忽略"
+                )
+
+        bitrate_mode = str(extra_config.get(VIDEO_BITRATE_MODE_EXTRA_CONFIG_KEY) or "").strip().lower()
+        if bitrate_mode:
+            if bitrate_mode in SEEDANCE_VALID_BITRATE_MODES:
+                payload["bitrate_mode"] = bitrate_mode
+            else:
+                self.logger.warning(
+                    f"无效的 bitrate_mode 值: {bitrate_mode}，有效值: {SEEDANCE_VALID_BITRATE_MODES}，已忽略"
+                )
+
+        if extra_config.get(WEB_SEARCH_EXTRA_CONFIG_KEY):
+            payload["tools"] = [{"type": "web_search"}]
+
+        explicit_type = str(extra_config.get(OMNI_REFERENCE_TASK_TYPE_EXTRA_CONFIG_KEY) or "").strip().lower()
+        if explicit_type and explicit_type not in SEEDANCE_VALID_OMNI_REFERENCE_TASK_TYPES:
+            self.logger.warning(
+                f"无效的 omni_reference_task_type 值: {explicit_type}，"
+                f"有效值: {SEEDANCE_VALID_OMNI_REFERENCE_TASK_TYPES}，已忽略"
+            )
+            explicit_type = None
+
+        if is_video_edit:
+            # 自动判定命中视频编辑（恰 1 个参考视频 + 计费任务类型）：基类已下发
+            # omni_reference_task_type=edit / ratio=adaptive / duration=-1，
+            # 显式冲突值不得覆盖（驱动下发与计价层必须同源）
+            if explicit_type and explicit_type != OMNI_REFERENCE_TASK_TYPE_EDIT:
+                self.logger.warning(
+                    f"显式 omni_reference_task_type={explicit_type} 与视频编辑判定冲突，"
+                    "以 edit 为准（驱动下发与计价层同源）"
+                )
+            return
+
+        if explicit_type and explicit_type != OMNI_REFERENCE_TASK_TYPE_AUTO:
+            payload["omni_reference_task_type"] = explicit_type
+            if explicit_type == OMNI_REFERENCE_TASK_TYPE_EDIT:
+                # 显式 edit（自动判定未命中）：同样受接口约束，强制 adaptive / -1
+                payload["ratio"] = "adaptive"
+                payload["duration"] = -1
+
 
 class Seedance25FlashVolcengineV1Driver(Seedance25VolcengineV1Driver):
     """
@@ -873,6 +966,11 @@ class Seedance25FlashVolcengineV1Driver(Seedance25VolcengineV1Driver):
     - 仅 480P / 720P（不支持 1080P，配置层不含该档位）
     - 单次最多 10 个参考（配置层 max_multi_ref_images=10）
     - 视频时长 [4, 30]s 或 -1（与 2.5 一致，官方下限 4s，2/3s 档实测被 API 拒绝）
+    - 视频编辑（omni_reference_task_type=edit）与 2.5 同一判定/计费入口
+      （VIDEO_EDIT_BILLING_TASK_TYPES 含本任务类型）
+    - 可选生成参数经 extra_config 透传（_apply_generation_params 钩子继承 2.5）：
+      output_format(mp4/mov) / bitrate_mode(standard/high) / web_search /
+      omni_reference_task_type(reference/extend/edit 显式指定)
     """
 
     def __init__(self):

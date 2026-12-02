@@ -56,6 +56,13 @@ class TestValidateVideoResolution(unittest.TestCase):
 
         self.assertIsNone(validate_video_resolution('1080P', 'test_plain_impl'))
 
+    def test_resolution_case_insensitive_matches_canonical_value(self):
+        from utils.video_resolution import validate_video_resolution
+
+        # 提交值与实现方声明仅大小写不同时，归一到声明写法而非降级到默认值
+        self.assertEqual(validate_video_resolution('720p', 'test_video_impl'), '720P')
+        self.assertEqual(validate_video_resolution('1080p', 'test_video_impl'), '1080P')
+
 
 if __name__ == '__main__':
     unittest.main()

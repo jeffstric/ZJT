@@ -77,6 +77,8 @@
   "select_ratio": "选择比例",
   "ratio_smart": "智能",
   "generation_method": "生成方式",
+  "video_mode_auto": "智能适配",
+  "video_mode_auto_desc": "由智能体根据您的意图与素材自动选择生成方式",
   "first_last_frame": "首尾帧",
   "multi_reference": "全能参考",
   "first_last_frame_desc": "第一张为首帧，第二张为尾帧（可选）",
@@ -259,5 +261,6 @@
   "gen_edit_restored_with_refs": "已恢复生成参数，并带回 {count} 张参考图，可修改后重新发送",
   "gen_regen_submitted": "已按原参数重新提交生成任务",
   "gen_regen_failed": "重新生成失败，请稍后重试",
+  "gen_regen_dh_segment_unsupported": "数字人长视频（分段拼接）暂不支持一键重新生成，请在对话中重新发起",
   "gen_regen_need_session": "请先选择或创建一个会话后再重新生成"
 }

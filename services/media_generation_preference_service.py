@@ -135,6 +135,34 @@ class MediaGenerationPreferenceService:
         return MediaGenerationMode.TEXT_TO_VIDEO
 
     @staticmethod
+    def resolve_image_mode_for_materials(
+        image_mode: Optional[str],
+        image_count: int,
+        has_reference_audio_video: bool = False,
+    ) -> str:
+        """把"智能适配(auto)"或与素材硬约束冲突的 image_mode 归一化为可提交的具体值。
+
+        规则（与 determine_mode 的素材判定口径一致）：
+        - auto/空值：有参考音频/视频或图片>2 张 → multi_reference；
+          图片 1~2 张 → first_last_frame（0 张时调用方已在更早处拦截，此处按
+          first_last_frame 兜底，与工具参数默认值一致）。
+        - first_last_frame 但素材超出其硬约束（参考音视频或图片>2 张）→
+          纠正为 multi_reference，避免请求被模型/接口层拒绝。
+        - 其余显式值原样返回（调用方负责合法性校验）。
+        """
+        normalized = str(image_mode or "").strip().lower()
+        overloaded = has_reference_audio_video or image_count > 2
+        if normalized in ("", ImageMode.AUTO):
+            return (
+                ImageMode.MULTI_REFERENCE
+                if overloaded
+                else ImageMode.FIRST_LAST_FRAME
+            )
+        if normalized == ImageMode.FIRST_LAST_FRAME and overloaded:
+            return ImageMode.MULTI_REFERENCE
+        return normalized
+
+    @staticmethod
     def _material_count(value: Optional[Iterable[Any]]) -> int:
         if value is None:
             return 0

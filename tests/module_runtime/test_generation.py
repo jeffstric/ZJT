@@ -7,7 +7,14 @@ from types import SimpleNamespace
 import pytest
 
 from module_runtime.client import SupervisorClientError
-from module_runtime.generation import AsyncGenerationService, GenerationWorkspace, should_block_publish
+from module_runtime.generation import (
+    GENERATION_STATE_FILE,
+    AsyncGenerationService,
+    GenerationWorkspace,
+    UserModuleReviewBusyError,
+    should_block_publish,
+)
+from module_runtime.paths import atomic_write_json
 from module_runtime.validation import validate_staging
 
 
@@ -427,6 +434,42 @@ def test_generation_owner_is_enforced(tmp_path: Path):
     workspace.assert_owner(generation_id, "admin-1")
     with pytest.raises(PermissionError, match="不属于"):
         workspace.assert_owner(generation_id, "another-admin")
+
+
+def test_generation_delete_removes_unpublished_draft(tmp_path: Path):
+    workspace, generation_id, _service = _create_valid_generation(tmp_path, HealthySupervisor())
+    staging = workspace.staging_path(generation_id)
+
+    result = workspace.delete(generation_id)
+
+    assert result == {"generation_id": generation_id, "deleted": True}
+    assert not staging.exists()
+    assert workspace.list_generations() == []
+    with pytest.raises(FileNotFoundError):
+        workspace.read_state(generation_id)
+
+
+def test_generation_delete_rejects_approved_generation(tmp_path: Path):
+    workspace, generation_id, _service = _create_valid_generation(tmp_path, HealthySupervisor())
+    staging = workspace.staging_path(generation_id)
+    state = workspace.read_state(generation_id)
+    state["status"] = "approved"
+    atomic_write_json(staging / GENERATION_STATE_FILE, state)
+
+    with pytest.raises(ValueError, match="不允许删除"):
+        workspace.delete(generation_id)
+
+    assert staging.exists()
+
+
+def test_generation_delete_rejects_running_review(tmp_path: Path):
+    workspace, generation_id, _service = _create_valid_generation(tmp_path, HealthySupervisor())
+
+    with workspace.review_singleflight(generation_id):
+        with pytest.raises(UserModuleReviewBusyError):
+            workspace.delete(generation_id)
+
+    assert workspace.staging_path(generation_id).exists()
 
 
 def test_generation_uses_pyproject_version_for_server_owned_release_fields(tmp_path: Path):

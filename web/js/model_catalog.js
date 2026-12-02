@@ -64,6 +64,7 @@
     if (mode === 'multi_reference' || mode === 'first_last_with_ref') {
       return SCENES.VIDEO_REFERENCE_TO_VIDEO;
     }
+    // 'auto'（智能适配）等未定值：中性兜底图生视频场景，模型最终由后端快照按意图选择
     return SCENES.VIDEO_IMAGE_TO_VIDEO;
   }
 

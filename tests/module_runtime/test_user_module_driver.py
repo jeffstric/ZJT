@@ -138,6 +138,32 @@ def test_submit_maps_media_urls_to_compat_parameters(monkeypatch):
     assert request2["parameters"]["image_url"] == "https://cdn.example.com/first.jpg"
 
 
+def test_submit_forwards_audio_path_as_audio_inputs(monkeypatch):
+    """参考音频：audio_path 以 media_kind=audio 的 inputs 下发，并冗余 reference_audio 参数。
+
+    回归：桥接层此前完全丢弃 audio_path，模块收不到音频会把 LoadAudio 置为
+    "None"，ComfyUI 校验 400（任务 34/35 事故）。
+    """
+    import asyncio
+
+    fake = _FakeService()
+    _patch_service(monkeypatch, fake)
+    upload_calls = _patch_cdn_upload(monkeypatch, lambda urls: urls)
+
+    asyncio.run(
+        _make_driver("image_to_video").submit_task(
+            _make_ai_tool(audio_path="http://localhost:13008/upload/a.mp3")
+        )
+    )
+
+    (request,) = fake.created
+    audio_inputs = [item for item in request["inputs"] if item["media_kind"] == "audio"]
+    assert [item["url"] for item in audio_inputs] == ["http://localhost:13008/upload/a.mp3"]
+    assert request["parameters"]["reference_audio"] == ["http://localhost:13008/upload/a.mp3"]
+    # 音频不并入图片公网化（CDN 图床为图片通道），保留原始 URL
+    assert "http://localhost:13008/upload/a.mp3" not in upload_calls[0]
+
+
 def test_submit_skips_non_http_media_references(monkeypatch):
     import asyncio
 

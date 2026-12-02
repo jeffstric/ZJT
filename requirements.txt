@@ -4,6 +4,9 @@ uvicorn[standard]==0.30.1
 gunicorn>=21.2.0
 requests==2.32.3
 python-multipart>=0.0.18,<1.0.0
+# 接口模块上传导入：7z 解压（纯 Python）；rar 解析（解压需系统装 unrar/7z/bsdtar）
+py7zr>=0.21.0
+rarfile>=4.2
 pyyaml==6.0.1
 openai>=1.0.0
 httpx>=0.24.0
@@ -16,7 +19,7 @@ alibabacloud_dysmsapi20170525>=3.0.0
 alibabacloud_tea_openapi>=0.3.0
 alibabacloud_tea_util>=0.3.0
 alibabacloud_captcha20230305>=1.0.0
-sentry-sdk>=2.0.0
+sentry-sdk>=2.0.0,<3
 Pillow>=10.0.0
 # 世界数据导出 Word 文档（/api/export-world-doc）
 python-docx>=1.1.0
@@ -44,3 +47,7 @@ pydantic>=2.0.0,<3.0.0
 curl_cffi>=0.7.0
 beautifulsoup4>=4.12.0
 lxml>=5.0.0
+# 优云智算（Compshare/UCloud）自托管 ComfyUI 实例池：平台 API SDK（ucompshare 子服务）
+ucloud-sdk-python3>=0.11.162
+# 同上：开机后 SSH(root@公网IP:23) 拉起 ComfyUI（镜像容器不自启）
+paramiko>=3.4.0

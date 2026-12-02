@@ -333,3 +333,168 @@ class TestAgentFailureNotifierService:
         assert "secret-token" not in captured["url"]
         assert captured["headers"] == {"Authorization": "Bearer secret-token"}
         assert "[系统通知]" in captured["json"]["message"]
+
+
+class TestResolveMediaKind:
+    """_resolve_media_kind：ai_tools.type → 分类 → 媒体类型分流（2026-11-25）"""
+
+    @pytest.fixture
+    def notifier(self):
+        from enterprise.services import agent_failure_notifier
+
+        return agent_failure_notifier
+
+    @staticmethod
+    def _patch_type(monkeypatch, tool, cfg_by_id):
+        import model.ai_tools as ai_tools_mod
+        import config.unified_config as uc_mod
+
+        monkeypatch.setattr(ai_tools_mod.AIToolsModel, "get_by_id", staticmethod(lambda tid: tool))
+        monkeypatch.setattr(uc_mod.UnifiedConfigRegistry, "get_by_id", staticmethod(cfg_by_id))
+
+    def test_image_type_resolves_image(self, monkeypatch, notifier):
+        from types import SimpleNamespace
+
+        from config.unified_config import TaskCategory
+
+        self._patch_type(
+            monkeypatch,
+            SimpleNamespace(type=55),  # GPT Image 2.6 生图
+            lambda tid: SimpleNamespace(category=TaskCategory.TEXT_TO_IMAGE),
+        )
+        assert notifier._resolve_media_kind(14172) == "image"
+
+    def test_video_type_resolves_video(self, monkeypatch, notifier):
+        from types import SimpleNamespace
+
+        from config.unified_config import TaskCategory
+
+        self._patch_type(
+            monkeypatch,
+            SimpleNamespace(type=34),  # MiniMax H3 首尾帧
+            lambda tid: SimpleNamespace(category=TaskCategory.IMAGE_TO_VIDEO),
+        )
+        assert notifier._resolve_media_kind(14174) == "video"
+
+    def test_unregistered_category_resolves_unknown(self, monkeypatch, notifier):
+        # 数字人等未登记分类走中性文案
+        from types import SimpleNamespace
+
+        self._patch_type(
+            monkeypatch,
+            SimpleNamespace(type=88),
+            lambda tid: SimpleNamespace(category="digital_human"),
+        )
+        assert notifier._resolve_media_kind(1) == "unknown"
+
+    def test_registry_miss_resolves_unknown(self, monkeypatch, notifier):
+        from types import SimpleNamespace
+
+        self._patch_type(monkeypatch, SimpleNamespace(type=99), lambda tid: None)
+        assert notifier._resolve_media_kind(1) == "unknown"
+
+    def test_tool_without_type_resolves_unknown(self, monkeypatch, notifier):
+        from types import SimpleNamespace
+
+        self._patch_type(monkeypatch, SimpleNamespace(type=None), lambda tid: None)
+        assert notifier._resolve_media_kind(1) == "unknown"
+
+    def test_db_error_resolves_unknown_with_warning_only(self, monkeypatch, notifier, caplog):
+        import model.ai_tools as ai_tools_mod
+
+        def boom(tid):
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(ai_tools_mod.AIToolsModel, "get_by_id", staticmethod(boom))
+        with caplog.at_level("WARNING"):
+            assert notifier._resolve_media_kind(1) == "unknown"
+        assert "解析任务 1 类型失败" in caplog.text
+
+
+class TestNotifyMessageByMediaType:
+    """notify_agent_task_failure 按任务类型出通知文案（2026-11-25）"""
+
+    @pytest.fixture
+    def notifier(self):
+        from enterprise.services import agent_failure_notifier
+
+        return agent_failure_notifier
+
+    def _notify_capture(self, monkeypatch, notifier, tool, cfg_by_id, task_id):
+        from types import SimpleNamespace
+
+        import model.ai_tools as ai_tools_mod
+        import config.unified_config as uc_mod
+
+        # project → session 反查命中幂等键主通道
+        from model import chat_messages
+
+        def fake_execute_query(sql, params=None, fetch_one=False):
+            return {"idempotency_key": f"pending:s-mkt:video_task_submitted:{task_id}"}
+
+        monkeypatch.setattr(chat_messages, "execute_query", fake_execute_query)
+
+        class _Sess:
+            session_type = 2
+            user_id = "7"
+            auth_token = "tok"
+
+        import model.chat_sessions as cs_mod
+        monkeypatch.setattr(cs_mod.ChatSessionsModel, "get_by_session_id", staticmethod(lambda sid: _Sess()))
+        import model.user_tokens as ut_mod
+        monkeypatch.setattr(ut_mod.UserTokensModel, "get_token_by_user_id", staticmethod(lambda uid: "tok-fresh"))
+
+        monkeypatch.setattr(ai_tools_mod.AIToolsModel, "get_by_id", staticmethod(lambda tid: tool))
+        monkeypatch.setattr(uc_mod.UnifiedConfigRegistry, "get_by_id", staticmethod(cfg_by_id))
+
+        captured = {}
+        monkeypatch.setattr(
+            notifier, "_trigger_agent_turn",
+            lambda sid, tok, msg, session=None: captured.update(message=msg) or True,
+        )
+        notifier.notify_agent_task_failure(task_id, "上游返回失败", project_id="cgt-1")
+        return captured["message"]
+
+    def test_image_task_message(self, monkeypatch, notifier):
+        from types import SimpleNamespace
+
+        from config.unified_config import TaskCategory
+
+        message = self._notify_capture(
+            monkeypatch, notifier,
+            SimpleNamespace(type=55),
+            lambda tid: SimpleNamespace(category=TaskCategory.TEXT_TO_IMAGE),
+            task_id=101,
+        )
+        assert "图片生成任务（ID: 101" in message
+        assert "更换参考图片" in message
+        assert "视频" not in message
+
+    def test_video_task_message(self, monkeypatch, notifier):
+        from types import SimpleNamespace
+
+        from config.unified_config import TaskCategory
+
+        message = self._notify_capture(
+            monkeypatch, notifier,
+            SimpleNamespace(type=34),
+            lambda tid: SimpleNamespace(category=TaskCategory.IMAGE_TO_VIDEO),
+            task_id=102,
+        )
+        assert "视频生成任务（ID: 102" in message
+        assert "去除参考视频音轨" in message
+
+    def test_unknown_type_message_is_neutral(self, monkeypatch, notifier):
+        # 类型未知：中性文案，不出现"视频/图片"称呼，通知照常触发
+        from types import SimpleNamespace
+
+        message = self._notify_capture(
+            monkeypatch, notifier,
+            SimpleNamespace(type=None),
+            lambda tid: None,
+            task_id=103,
+        )
+        assert "生成任务（ID: 103" in message
+        assert "视频生成任务" not in message
+        assert "图片生成任务" not in message
+        assert notifier.NOTIFY_MARKER_PREFIX + "103" in message

@@ -67,14 +67,25 @@ class FileManager:
     def _get_user_world_path(self, user_id: str, world_id: str) -> Path:
         """
         获取用户世界的基础路径
-        
+
         Args:
             user_id: 用户ID
             world_id: 世界ID
-            
+
         Returns:
             用户世界的基础路径
+
+        Raises:
+            EntityNameValidationError: user_id/world_id 含路径形状（分隔符、
+                dot segment、绝对路径、盘符）——两个身份分量会直接拼入文件
+                系统路径，任何一处不合法都足以逃出 per-user staging 沙箱
+                （与 import_world 的分量校验同规则）。
         """
+        # 安全校验必须在创建任何目录之前拦截（_ensure_directories 等调用方
+        # 会沿该路径 mkdir(parents=True)，先建后校验会留下任意目录链）
+        if not self._is_safe_path_component(str(user_id)) or not self._is_safe_path_component(str(world_id)):
+            raise EntityNameValidationError(f'非法的 user_id/world_id: {user_id!r}/{world_id!r}')
+
         return self.base_dir / FilePathConstants._SCRIPT_WRITER_USER_DATA_SUBDIR / str(user_id) / str(world_id)
     
     def _ensure_directories(self, user_id: str, world_id: str):

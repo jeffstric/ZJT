@@ -502,15 +502,16 @@
                                             </div>
                                         </div>
 
-                                        <!-- 生成方式选择（仅视频模式） -->
+                                        <!-- 生成方式选择（仅视频模式；智能体模式默认智能适配，由大模型按意图判定） -->
                                         <div v-if="mediaType === 'video'" style="margin-bottom: 20px;">
                                             <span style="font-size: 14px; font-weight: 500; color: #1a1a1a; display: block; margin-bottom: 12px;">{{ $t('generation_method') }}</span>
                                             <div style="display: flex; background: #f5f5f5; border-radius: 12px; padding: 4px;">
+                                                <div @click.stop="videoImageMode = 'auto'" :style="{ flex: 1, textAlign: 'center', padding: '8px 0', borderRadius: '8px', cursor: 'pointer', fontSize: '14px', fontWeight: 500, transition: 'all 0.2s', background: videoImageMode === 'auto' ? '#fff' : 'transparent', color: videoImageMode === 'auto' ? '#1a1a1a' : '#999', boxShadow: videoImageMode === 'auto' ? '0 1px 4px rgba(0,0,0,0.08)' : 'none' }">{{ $t('video_mode_auto') }}</div>
                                                 <div @click.stop="videoImageMode = 'first_last_frame'" :style="{ flex: 1, textAlign: 'center', padding: '8px 0', borderRadius: '8px', cursor: 'pointer', fontSize: '14px', fontWeight: 500, transition: 'all 0.2s', background: videoImageMode === 'first_last_frame' ? '#fff' : 'transparent', color: videoImageMode === 'first_last_frame' ? '#1a1a1a' : '#999', boxShadow: videoImageMode === 'first_last_frame' ? '0 1px 4px rgba(0,0,0,0.08)' : 'none' }">{{ $t('first_last_frame') }}</div>
                                                 <div @click.stop="videoImageMode = 'multi_reference'" :style="{ flex: 1, textAlign: 'center', padding: '8px 0', borderRadius: '8px', cursor: 'pointer', fontSize: '14px', fontWeight: 500, transition: 'all 0.2s', background: videoImageMode === 'multi_reference' ? '#fff' : 'transparent', color: videoImageMode === 'multi_reference' ? '#1a1a1a' : '#999', boxShadow: videoImageMode === 'multi_reference' ? '0 1px 4px rgba(0,0,0,0.08)' : 'none' }">{{ $t('multi_reference') }}</div>
                                             </div>
                                             <div style="font-size: 12px; color: #999; margin-top: 6px;">
-                                                {{ videoImageMode === 'first_last_frame' ? $t('first_last_frame_desc') : $t('multi_reference_desc') }}
+                                                {{ videoImageMode === 'auto' ? $t('video_mode_auto_desc') : videoImageMode === 'first_last_frame' ? $t('first_last_frame_desc') : $t('multi_reference_desc') }}
                                             </div>
                                         </div>
 
@@ -846,30 +847,38 @@
                                     </div>
                                 </div>
                             </div>
-                            <!-- 视频模式选择（视频模式+有图片时显示） -->
+                            <!-- 视频模式选择（视频模式+有图片时显示；智能体模式额外提供智能适配） -->
                             <div v-if="showVideoModeBtn" class="marketing-dropdown" style="position: relative;">
                                 <button class="marketing-bar-btn" @click.stop="showVideoModePanel = !showVideoModePanel">
                                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                         <rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>
                                     </svg>
-                                    <span>{{ videoImageMode === 'first_last_frame' ? $t('first_last_frame') : $t('multi_reference') }}</span>
+                                    <span>{{ videoImageModeDisplay === 'auto' ? $t('video_mode_auto') : videoImageModeDisplay === 'first_last_frame' ? $t('first_last_frame') : $t('multi_reference') }}</span>
                                 </button>
                                 <div v-if="showVideoModePanel" class="marketing-panel" @click.stop style="position: absolute; bottom: 100%; left: 0; margin-bottom: 8px; background: #fff; border: 1px solid #e8e8e8; border-radius: 12px; box-shadow: 0 -4px 20px rgba(0,0,0,0.1); padding: 8px; min-width: 180px; z-index: 100;">
-                                    <div @click.stop="videoImageMode = 'first_last_frame'; showVideoModePanel = false" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; cursor: pointer; transition: background 0.2s;" :style="{ background: videoImageMode === 'first_last_frame' ? '#e6f7ff' : 'transparent' }">
+                                    <div v-if="selectedType === 'agent'" @click.stop="videoImageMode = 'auto'; showVideoModePanel = false" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; cursor: pointer; transition: background 0.2s;" :style="{ background: videoImageMode === 'auto' ? '#e6f7ff' : 'transparent' }">
+                                        <span style="font-size: 14px;">✨</span>
+                                        <div>
+                                            <div style="font-size: 13px; font-weight: 500; color: #1a1a1a;">{{ $t('video_mode_auto') }}</div>
+                                            <div style="font-size: 11px; color: #999;">{{ $t('video_mode_auto_desc') }}</div>
+                                        </div>
+                                        <span v-if="videoImageMode === 'auto'" style="margin-left: auto; color: #00a8e6;">✓</span>
+                                    </div>
+                                    <div @click.stop="videoImageMode = 'first_last_frame'; showVideoModePanel = false" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; cursor: pointer; transition: background 0.2s;" :style="{ background: videoImageModeDisplay === 'first_last_frame' ? '#e6f7ff' : 'transparent' }">
                                         <span style="font-size: 14px;">🎬</span>
                                         <div>
                                             <div style="font-size: 13px; font-weight: 500; color: #1a1a1a;">{{ $t('first_last_frame_mode') }}</div>
                                             <div style="font-size: 11px; color: #999;">{{ $t('first_last_frame_mode_desc') }}</div>
                                         </div>
-                                        <span v-if="videoImageMode === 'first_last_frame'" style="margin-left: auto; color: #00a8e6;">✓</span>
+                                        <span v-if="videoImageModeDisplay === 'first_last_frame'" style="margin-left: auto; color: #00a8e6;">✓</span>
                                     </div>
-                                    <div @click.stop="videoImageMode = 'multi_reference'; showVideoModePanel = false" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; cursor: pointer; transition: background 0.2s;" :style="{ background: videoImageMode === 'multi_reference' ? '#e6f7ff' : 'transparent' }">
+                                    <div @click.stop="videoImageMode = 'multi_reference'; showVideoModePanel = false" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; cursor: pointer; transition: background 0.2s;" :style="{ background: videoImageModeDisplay === 'multi_reference' ? '#e6f7ff' : 'transparent' }">
                                         <span style="font-size: 14px;">🖼</span>
                                         <div>
                                             <div style="font-size: 13px; font-weight: 500; color: #1a1a1a;">{{ $t('full_reference') }}</div>
                                             <div style="font-size: 11px; color: #999;">{{ $t('full_reference_desc') }}</div>
                                         </div>
-                                        <span v-if="videoImageMode === 'multi_reference'" style="margin-left: auto; color: #00a8e6;">✓</span>
+                                        <span v-if="videoImageModeDisplay === 'multi_reference'" style="margin-left: auto; color: #00a8e6;">✓</span>
                                     </div>
                                 </div>
                             </div>
@@ -943,7 +952,7 @@
                             </div>
                             <div class="asset-card-actions">
                                 <a :href="asset.result_url" target="_blank" rel="noopener">{{ $t('view_original') }}</a>
-                                <button v-if="!isAssetVideo(asset)" @click="addHistoryAssetToLibrary(asset)">{{ $t('add_to_asset_library') }}</button>
+                                <button v-if="!isAssetVideo(asset)" class="history-asset-add-btn" :class="{ 'al-add-disabled': !assetLibraryAllowed }" :aria-disabled="assetLibraryAllowed ? null : 'true'" :title="assetLibraryAllowed ? $t('add_to_asset_library') : assetLibraryDisabledTitle" data-al-add-btn :data-al-add-title="$t('add_to_asset_library')" @click="addHistoryAssetToLibrary(asset)">{{ $t('add_to_asset_library') }}</button>
                                 <button v-if="!isAssetVideo(asset)" @click="useAssetForVideo(asset)">{{ $t('generate_video') }}</button>
                                 <button class="publish-asset-btn" @click="publishAsset(asset)" :disabled="asset.published">{{ asset.published ? '已发布' : '发布' }}</button>
                             </div>

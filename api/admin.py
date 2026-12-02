@@ -8,6 +8,7 @@ import logging
 import httpx
 import asyncio
 import json
+import re
 from datetime import datetime, timedelta
 
 from model.users import UsersModel, User
@@ -19,7 +20,11 @@ from model.video_workflow import VideoWorkflowModel
 from model.ai_tools import AIToolsModel
 from model.ai_tools_log import AIToolsLogModel
 from model.implementation_attempts import ImplementationAttemptModel
-from config.unified_config import UnifiedConfigRegistry, TaskCategory, get_implementation_name
+from config.unified_config import (
+    UnifiedConfigRegistry,
+    TaskCategory,
+    get_implementation_name,
+)
 from model.system_config import SystemConfigModel
 from model.system_config_history import SystemConfigHistoryModel
 from config.config_util import get_current_env, get_dynamic_config_value, invalidate_dynamic_cache, normalize_aliyun_bailian_base_url
@@ -1206,7 +1211,9 @@ async def admin_get_asset_library_config(
             "data": {
                 "enabled": cfg["enabled"],
                 "allow_all_users": cfg["allow_all_users"],
-                "total_quota_gb": round(cfg["total_quota_bytes"] / (1024 ** 3), 2),
+                # 保留 4 位小数（~0.1MB 精度）：管理界面以 MB 滑块展示（10MB~1GB），
+                # 2 位小数在 MB 级配置（如 0.0098GB）下回读误差可达 ±2MB
+                "total_quota_gb": round(cfg["total_quota_bytes"] / (1024 ** 3), 4),
                 "used_bytes": used,
             }
         }

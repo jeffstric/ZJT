@@ -744,6 +744,87 @@ def test_delete_module_rejects_enabled_module(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_delete_generation_removes_draft(monkeypatch):
+    async def scenario():
+        _patch_admin(monkeypatch)
+
+        class FakeService:
+            def __init__(self):
+                self.deleted = []
+                self.owner_checks = []
+
+            async def assert_owner(self, generation_id, requester_id):
+                self.owner_checks.append((generation_id, requester_id))
+
+            async def delete(self, generation_id):
+                self.deleted.append(generation_id)
+                return {"generation_id": generation_id, "deleted": True}
+
+        class FakeAgentService:
+            def __init__(self):
+                self.cancelled = []
+
+            async def cancel_tasks_for_generation(self, generation_id, *, requester_id):
+                self.cancelled.append((generation_id, requester_id))
+                return 2
+
+        service = FakeService()
+        agent_service = FakeAgentService()
+        monkeypatch.setattr(module_admin_api, "generation_service", service)
+        monkeypatch.setattr(
+            module_admin_api, "get_user_module_agent_service", lambda: agent_service
+        )
+        transport = httpx.ASGITransport(app=_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.delete(
+                "/api/admin/user-modules/generations/g-1",
+                headers={"Authorization": "Bearer test"},
+            )
+        assert response.status_code == 200
+        assert response.json()["data"] == {
+            "generation_id": "g-1",
+            "deleted": True,
+            "cancelled_tasks": 2,
+        }
+        assert service.owner_checks == [("g-1", "7")]
+        assert service.deleted == ["g-1"]
+        # 删除草稿前级联停止引用它的生成任务
+        assert agent_service.cancelled == [("g-1", "7")]
+
+    asyncio.run(scenario())
+
+
+def test_delete_generation_maps_review_busy_to_conflict(monkeypatch):
+    async def scenario():
+        _patch_admin(monkeypatch)
+
+        class BusyService:
+            async def assert_owner(self, generation_id, requester_id):
+                return None
+
+            async def delete(self, generation_id):
+                raise UserModuleReviewBusyError("该草稿的 AI 安全审核正在进行，请稍后刷新")
+
+        class FakeAgentService:
+            async def cancel_tasks_for_generation(self, generation_id, *, requester_id):
+                return 0
+
+        monkeypatch.setattr(module_admin_api, "generation_service", BusyService())
+        monkeypatch.setattr(
+            module_admin_api, "get_user_module_agent_service", lambda: FakeAgentService()
+        )
+        transport = httpx.ASGITransport(app=_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.delete(
+                "/api/admin/user-modules/generations/g-1",
+                headers={"Authorization": "Bearer test"},
+            )
+        assert response.status_code == 409
+        assert response.json()["error_code"] == "review_in_progress"
+
+    asyncio.run(scenario())
+
+
 def test_release_file_content_read_and_escape_rejected(tmp_path, monkeypatch):
     async def scenario():
         _patch_admin(monkeypatch)

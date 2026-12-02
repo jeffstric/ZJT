@@ -2,7 +2,7 @@
 """
 Seedance TopenRouter 供应商 v1 版本驱动实现
 异步 API - 创建任务后轮询状态
-支持 Seedance 2.0 Fast / 2.0 / 2.0 Mini / 2.5 四个模型
+支持 Seedance 2.0 Fast / 2.0 / 2.0 Mini / 2.5 / 2.5 Flash 五个模型
 
 TopenRouter（topenrouter.chinadatapay.com）的视频接口与火山方舟协议同构：
 - 请求体一致（model + content[] 带 role + ratio/duration/resolution/seed/watermark）
@@ -20,7 +20,10 @@ import json
 from typing import Any, Dict
 
 from .base_video_driver import BaseVideoDriver
-from .seedance_volcengine_v1_driver import SeedanceVolcengineV1Driver
+from .seedance_volcengine_v1_driver import (
+    Seedance25VolcengineV1Driver,
+    SeedanceVolcengineV1Driver,
+)
 from config.config_util import get_config, get_dynamic_config_value
 from config.constant import (
     SEEDANCE_2_5_AUDIO_MAX_TOTAL_DURATION,
@@ -29,7 +32,7 @@ from config.constant import (
     TOPENROUTER_SEEDANCE_MODEL_ALIASES,
     TOPENROUTER_SUBMIT_TIMEOUT_SECONDS,
 )
-from config.unified_config import DriverImplementation
+from config.unified_config import DriverImplementation, TaskTypeId
 
 
 class SeedanceTopenrouterV1Driver(SeedanceVolcengineV1Driver):
@@ -168,4 +171,47 @@ class Seedance25TopenrouterV1Driver(SeedanceTopenrouterV1Driver):
             driver_type=36,
             model_name="doubao-seedance-2-5-260628",
             impl_name=DriverImplementation.SEEDANCE_2_5_TOPENROUTER_V1,
+        )
+
+
+class Seedance25FlashTopenrouterV1Driver(Seedance25TopenrouterV1Driver, Seedance25VolcengineV1Driver):
+    """
+    Seedance 2.5 Flash 全模态 TopenRouter 驱动（2026-11-12 发布）
+
+    接口与 2.5 完全兼容，仅 model 名不同（网关渠道按火山原名
+    doubao-seedance-2-5-flash-261115 注册，平台接口文档《Seedance 2.5 Flash
+    视频生成接口》确认，无需别名映射，可被 topenrouter.model_aliases 配置热修正）。
+    与 2.5 的差异同火山国内版：
+    - 仅 480P / 720P（不支持 1080P，注册表分辨率档位不含 1080P）
+    - 单次最多 10 个参考（参考图上限由任务级 max_multi_ref_images=10 约束）
+    - 视频时长 [4, 30]s 或 -1（官方下限 4s，2/3s 档实测被 API 拒绝）
+    - 视频编辑（omni_reference_task_type=edit）与 2.5 同一判定/计费入口
+      （VIDEO_EDIT_BILLING_TASK_TYPES 按 driver_type 命中 Task 58）
+    - 可选生成参数（output_format/bitrate_mode/web_search/omni_reference_task_type）
+      经 _apply_generation_params 透传（第二基座引入，见
+      Seedance25VolcengineV1Driver._apply_generation_params）
+
+    第二基座 Seedance25VolcengineV1Driver 仅用于复用 2.5 可选参数钩子，
+    其 __init__ 不会被调用（显式直调 SeedanceTopenrouterV1Driver.__init__），
+    不会加载火山国内版配置。
+
+    任务路径覆盖为火山方舟原生 /api/v3/contents/generations/tasks：
+    平台接口文档明确 Flash 经该路径调用（2026-11-26 实测网关 /v1/video/tasks
+    返回 400 model_not_found "No available channel for model ... under group
+    default"——/v1/video/tasks 渠道组未接入 Flash）。响应/状态协议与
+    /v1/video/tasks 一致（创建 {"id"}；查询 status + content.video_url），
+    cancelled/expired 状态映射与素材库逻辑继承不变。
+    """
+
+    # Flash 在网关侧仅注册于 ark 原生路径（平台接口文档 1 节；
+    # /v1/video/tasks 渠道组无 Flash，实测 400 model_not_found）
+    _create_task_path = "/api/v3/contents/generations/tasks"
+    _query_task_path = "/api/v3/contents/generations/tasks"
+
+    def __init__(self):
+        SeedanceTopenrouterV1Driver.__init__(
+            self,
+            driver_type=TaskTypeId.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO,
+            model_name="doubao-seedance-2-5-flash-261115",
+            impl_name=DriverImplementation.SEEDANCE_2_5_FLASH_TOPENROUTER_V1,
         )

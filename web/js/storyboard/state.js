@@ -1429,8 +1429,13 @@ export function getDefaultVideoResolution(model = null) {
 }
 
 /** 切换视频模型后校正时长模式与分辨率。
- *  分辨率以「图生视频模型」为准（齿轮配置与对口型共用），避免 getSelectedVideoModel
- *  在无输入图时落到文生视频导致分辨率列表为空。
+ *  分辨率模型与提交链路同口径：参考模式（multi_reference / first_last_with_ref）用
+ *  「参考生视频槽位模型」——getSelectedVideoModel 在参考模式固定解析该槽位，不会落到
+ *  文生视频；首帧模式用「图生视频模型」（避免无输入图时落到文生视频导致分辨率列表为空；
+ *  齿轮配置与对口型共用）。
+ *  不能用首帧槽模型统一校验：首帧模型的高档位（如 seedance 1080P/4K）会被保留下来，
+ *  提交给只支持 480P/720P 的参考模型（如 minimax_h3_r2v）后被驱动静默回落，
+ *  成片分辨率与界面选择不一致。
  */
 export function ensureVideoGenerationPrefsSupported() {
     const durationModel = getSelectedImageToVideoModel() || getSelectedVideoModel();
@@ -1443,7 +1448,10 @@ export function ensureVideoGenerationPrefsSupported() {
             state.videoDurationMode = Math.round(n);
         }
     }
-    const resModel = getSelectedImageToVideoModel() || getSelectedVideoModel();
+    const isRefMode = state.videoImageMode === 'multi_reference' || state.videoImageMode === 'first_last_with_ref';
+    const resModel = isRefMode
+        ? (getSelectedVideoModel() || getSelectedImageToVideoModel())
+        : (getSelectedImageToVideoModel() || getSelectedVideoModel());
     const resOpts = getVideoResolutionOptions(resModel);
     if (!resOpts.length) {
         state.videoResolution = null;
