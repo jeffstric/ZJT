@@ -11,6 +11,9 @@
   R 系列（屏障竞态）：两个线程在同一行上同时发起条件 UPDATE，验证
     「每轮恰好一方成功」的行锁串行化（I1/I2 的竞争窗口实证）。
   I3 系列：退费幂等键（refund-{扣费流水}）DB 层防重复退费。
+  C 系列（2026-12-02 调度旧快照修复）：调度循环的 QUEUED→PROCESSING 认领与退避
+    写入带状态前置条件，认领后按主键重查。mock 单测只锁 SQL 文本，这里验证
+    「状态不匹配 / 未到期命中 0 行」「相同 task_id 只更新目标 tasks.id」与并发认领互斥。
 
 运行方式（独立库，不触碰 zjt 开发数据）：
   python -m pytest tests/integration/test_cancel_concurrency.py --basetemp=.pytest_tmp/integ -q
@@ -59,9 +62,14 @@ from config.constant import (  # noqa: E402
     AI_TOOL_STATUS_WAITING_BEFORE_FINISH, AI_TOOL_STATUS_DOWNLOADING,
     AI_TOOL_STATUS_CANCELLED, AI_TOOL_CANCELLABLE_STATUSES,
     AI_TOOL_ACTIVE_STATUSES,
+    TASK_STATUS_QUEUED, TASK_STATUS_PROCESSING, TASK_STATUS_COMPLETED,
+    TASK_STATUS_FAILED, TASK_STATUS_CANCELLED, TASK_STATUS_ACTIVE_STATUSES,
+    TASK_TYPE_GENERATE_VIDEO, TASK_TYPE_COMPOSE_JOB,
+    SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS,
 )
 from model.ai_tools import AIToolsModel  # noqa: E402
-from model.database import execute_query, execute_update  # noqa: E402
+from model.tasks import TasksModel  # noqa: E402
+from model.database import execute_query, execute_update, execute_insert  # noqa: E402
 
 _NEXT_ID = [None]
 
@@ -105,6 +113,40 @@ def _cancel(row_id: int) -> int:
 def _gate(row_id: int, frm, to) -> int:
     """调度器侧提交闸门（与 visual_task 三处闸门同一原语）。"""
     return AIToolsModel.transition_status(row_id, [frm], to)
+
+
+def _new_task_row(task_id: int, *, task_type=TASK_TYPE_GENERATE_VIDEO,
+                  status=TASK_STATUS_QUEUED, next_trigger=None, try_count=0) -> int:
+    """在测试库插入一条 tasks 行并返回主键；默认已到期（数据库时钟 NOW()）。"""
+    if next_trigger is None:
+        next_trigger = datetime.now() - timedelta(seconds=1)
+    return execute_insert(
+        "INSERT INTO tasks (task_type, task_id, status, next_trigger, try_count) "
+        "VALUES (%s, %s, %s, %s, %s)",
+        (task_type, task_id, status, next_trigger, try_count))
+
+
+def _task_row(record_id: int):
+    row = execute_query(
+        "SELECT status, try_count, next_trigger FROM tasks WHERE id = %s",
+        (record_id,), fetch_one=True)
+    return row
+
+
+def _claim_due_queued(record_id: int) -> int:
+    """调度循环 QUEUED→PROCESSING 认领（与 visual_task 同一原语）。"""
+    return TasksModel.update(
+        record_id, status=TASK_STATUS_PROCESSING,
+        expected_statuses=(TASK_STATUS_QUEUED,), due_only=True,
+    )
+
+
+def _set_task(record_id: int, **fields) -> int:
+    """无条件直改 tasks 行，模拟另一轮调度 / 取消接口的落库。"""
+    assignments = ", ".join(f"{name} = %s" for name in fields)
+    return execute_update(
+        f"UPDATE tasks SET {assignments} WHERE id = %s",
+        tuple(fields.values()) + (record_id,))
 
 
 class TestSequentialDeterminism(unittest.TestCase):
@@ -182,9 +224,23 @@ class TestBarrierRaces(unittest.TestCase):
 
     ROUNDS = 100
 
+    def setUp(self):
+        self._task_rows = []
+
+    def tearDown(self):
+        # tasks 行必须清理：留下到期的 generate_video 排队/处理中行，拿测试库起应用时
+        # 会被真实调度器拾取。ai_tools 行沿用 _next_id 起跳式容忍残留的既有约定。
+        if self._task_rows:
+            execute_update(
+                f"DELETE FROM tasks WHERE id IN ({','.join(['%s'] * len(self._task_rows))})",
+                tuple(self._task_rows))
+
     def _race(self, ops):
         """ops: [(fn) -> affected, ...]；返回各线程 affected 与最终状态。"""
-        rid = _new_ai_tool(AI_TOOL_STATUS_PENDING)
+        return self._race_on(_new_ai_tool(AI_TOOL_STATUS_PENDING), ops, _get_status)
+
+    def _race_on(self, target_id, ops, read_status):
+        """屏障同步：对同一目标行（ai_tools 或 tasks）同时发起条件更新。"""
         n = len(ops)
         barrier = threading.Barrier(n)
         results = [None] * n
@@ -193,7 +249,7 @@ class TestBarrierRaces(unittest.TestCase):
         def runner(i, fn):
             try:
                 barrier.wait(timeout=10)
-                results[i] = fn(rid)
+                results[i] = fn(target_id)
             except Exception as e:  # noqa: BLE001
                 errors.append((i, repr(e)))
 
@@ -204,7 +260,7 @@ class TestBarrierRaces(unittest.TestCase):
             t.join(timeout=30)
         self.assertFalse(errors, f"竞态线程异常: {errors}")
         self.assertTrue(all(t.is_alive() is False for t in threads), "线程未退出（疑似死锁）")
-        return rid, results, _get_status(rid)
+        return target_id, results, read_status(target_id)
 
     def test_r1_cancel_vs_main_submit_gate(self):
         """I1/I2 核心：取消 vs 0→1 主提交，每轮恰好一方成功。"""
@@ -275,6 +331,18 @@ class TestBarrierRaces(unittest.TestCase):
             self.assertEqual(c1 + c2, 1, f"双取消互斥破坏: {c1}+{c2}")
             self.assertEqual(final, AI_TOOL_STATUS_CANCELLED)
 
+    def test_r5_overlapping_rounds_claim_same_queued_row_exactly_once(self):
+        """两个重叠的调度轮次同时对同一到期的排队行做 QUEUED→PROCESSING 认领：
+        每轮恰好一方命中，最终处理中——条件更新是进程内认领之外的最后一道闸。"""
+        for _ in range(self.ROUNDS):
+            task_id = _new_ai_tool(AI_TOOL_STATUS_PENDING)
+            record_id = _new_task_row(task_id)
+            self._task_rows.append(record_id)
+            _, (a, b), final = self._race_on(
+                record_id, [_claim_due_queued, _claim_due_queued], _task_row)
+            self.assertEqual(a + b, 1, f"认领互斥破坏: {a}+{b} final={final}")
+            self.assertEqual(final["status"], TASK_STATUS_PROCESSING)
+
 
 class TestRefundIdempotency(unittest.TestCase):
     """I3：退费幂等键 DB 层验证（不触发真实 perseids 退款 HTTP）。"""
@@ -328,6 +396,182 @@ class TestTasksTableConvergence(unittest.TestCase):
         pending = TasksModel.list_by_type_and_status("generate_video", status_list=[0, 1])
         self.assertNotIn(rid, [t.task_id for t in pending],
                          "CANCELLED 任务仍会被调度器拾取")
+
+
+class TestSchedulerConditionalWrites(unittest.TestCase):
+    """C 系列：调度循环的认领 / 退避 / 终态补齐条件写入与按主键重查（真实 MySQL）。
+
+    对应 task/visual_task.py:process_task_with_retry（2026-12-02 旧快照覆盖终态修复）。
+    本类创建的 ai_tools / tasks 行在 tearDown 中删除，避免留下会被调度器拾取的
+    generate_video 排队行。
+    """
+
+    HOSTED = SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS
+
+    def setUp(self):
+        self._task_rows = []
+        self._ai_tools = []
+
+    def tearDown(self):
+        if self._task_rows:
+            execute_update(
+                f"DELETE FROM tasks WHERE id IN ({','.join(['%s'] * len(self._task_rows))})",
+                tuple(self._task_rows))
+        if self._ai_tools:
+            execute_update(
+                f"DELETE FROM ai_tools WHERE id IN ({','.join(['%s'] * len(self._ai_tools))})",
+                tuple(self._ai_tools))
+
+    def _new(self, *, implementation=128, **task_fields):
+        """建一对 ai_tools(PENDING) + tasks 行，返回 (ai_tools.id, tasks.id)。"""
+        task_id = _new_ai_tool(AI_TOOL_STATUS_PENDING, implementation=implementation)
+        self._ai_tools.append(task_id)
+        record_id = _new_task_row(task_id, **task_fields)
+        self._task_rows.append(record_id)
+        return task_id, record_id
+
+    def _refresh_ids(self, record_id, **routing):
+        """调度循环认领后的按主键重查（同一原语），返回命中的 tasks.id 列表。"""
+        rows = TasksModel.list_by_type_and_status(
+            TASK_TYPE_GENERATE_VIDEO,
+            status_list=[TASK_STATUS_QUEUED, TASK_STATUS_PROCESSING],
+            record_id=record_id, **routing)
+        return [row.id for row in rows]
+
+    def test_claim_hits_due_queued_row_then_misses(self):
+        _task_id, record_id = self._new()
+        self.assertEqual(_claim_due_queued(record_id), 1)
+        self.assertEqual(_task_row(record_id)["status"], TASK_STATUS_PROCESSING)
+        # 已不是排队：再次认领 0 行（同一行不会被认领两次）
+        self.assertEqual(_claim_due_queued(record_id), 0)
+
+    def test_claim_misses_cancelled_row(self):
+        """取消先落库（ai_tools CAS 成功后同步 tasks）→ 认领必 0 行，终态不被覆盖。"""
+        task_id, record_id = self._new()
+        self.assertEqual(_cancel(task_id), 1)
+        TasksModel.update_by_task_id(task_id, status=TASK_STATUS_CANCELLED)
+        self.assertEqual(_claim_due_queued(record_id), 0)
+        self.assertEqual(_task_row(record_id)["status"], TASK_STATUS_CANCELLED)
+
+    def test_claim_misses_completed_row_and_keeps_counters(self):
+        """旧快照事故：行已被后续轮次写成完成 → 较早一轮的认领 0 行，计数与触发时间原样。"""
+        _task_id, record_id = self._new()
+        # DATETIME(0) 对带微秒的值四舍五入，写入前先截到秒，读回才能逐字段比对
+        finished = (datetime.now() - timedelta(seconds=3)).replace(microsecond=0)
+        _set_task(record_id, status=TASK_STATUS_COMPLETED, try_count=7, next_trigger=finished)
+        self.assertEqual(_claim_due_queued(record_id), 0)
+        row = _task_row(record_id)
+        self.assertEqual(row["status"], TASK_STATUS_COMPLETED)
+        self.assertEqual(row["try_count"], 7)
+        self.assertEqual(row["next_trigger"], finished)
+
+    def test_due_only_skips_future_trigger(self):
+        _task_id, record_id = self._new(
+            next_trigger=datetime.now() + timedelta(seconds=120))
+        self.assertEqual(_claim_due_queued(record_id), 0)
+        self.assertEqual(_task_row(record_id)["status"], TASK_STATUS_QUEUED)
+        # 对照：去掉到期条件后同一行可写，证明 0 行来自到期条件而非谓词写错
+        self.assertEqual(TasksModel.update(
+            record_id, status=TASK_STATUS_PROCESSING,
+            expected_statuses=(TASK_STATUS_QUEUED,)), 1)
+
+    def test_backoff_write_allows_queued_and_processing_only(self):
+        _task_id, record_id = self._new(try_count=3)
+        backoff = datetime.now() + timedelta(seconds=30)
+
+        def write_backoff(new_try_count):
+            return TasksModel.update(
+                record_id, try_count=new_try_count, next_trigger=backoff,
+                expected_statuses=(TASK_STATUS_QUEUED, TASK_STATUS_PROCESSING), due_only=True)
+
+        # 排队态允许退避（同步任务入池失败会回到 QUEUED 并返回 False）
+        self.assertEqual(write_backoff(4), 1)
+        self.assertEqual(_task_row(record_id)["try_count"], 4)
+        _set_task(record_id, status=TASK_STATUS_PROCESSING, next_trigger=datetime.now() - timedelta(seconds=1))
+        self.assertEqual(write_backoff(5), 1)
+        # 终态：退避 0 行，计数保持
+        _set_task(record_id, status=TASK_STATUS_COMPLETED, next_trigger=datetime.now() - timedelta(seconds=1))
+        self.assertEqual(write_backoff(6), 0)
+        self.assertEqual(_task_row(record_id)["try_count"], 5)
+        # 未到期：0 行
+        _set_task(record_id, status=TASK_STATUS_PROCESSING,
+                  next_trigger=datetime.now() + timedelta(seconds=60))
+        self.assertEqual(write_backoff(7), 0)
+        self.assertEqual(_task_row(record_id)["try_count"], 5)
+
+    def test_terminal_backfill_requires_active_status(self):
+        """终态补齐以活跃状态集合为前置条件：已终态的行不会被另一种终态回写。"""
+        _task_id, record_id = self._new()
+        self.assertEqual(TasksModel.update(
+            record_id, status=TASK_STATUS_COMPLETED,
+            expected_statuses=TASK_STATUS_ACTIVE_STATUSES), 1)
+        self.assertEqual(TasksModel.update(
+            record_id, status=TASK_STATUS_FAILED,
+            expected_statuses=TASK_STATUS_ACTIVE_STATUSES), 0)
+        self.assertEqual(_task_row(record_id)["status"], TASK_STATUS_COMPLETED)
+        # 显式空集合：0 行且不报错
+        self.assertEqual(TasksModel.update(
+            record_id, status=TASK_STATUS_FAILED, expected_statuses=()), 0)
+
+    def test_primary_key_update_leaves_colliding_task_id_alone(self):
+        """tasks 表混存多种业务行：generate_video 与 compose_job 的 task_id 数值重合时，
+        按主键的认领只改目标行；按 task_id 的旧写法会同时改两行。"""
+        task_id, video_row = self._new()
+        other_row = _new_task_row(task_id, task_type=TASK_TYPE_COMPOSE_JOB)
+        self._task_rows.append(other_row)
+
+        self.assertEqual(_claim_due_queued(video_row), 1)
+        self.assertEqual(_task_row(video_row)["status"], TASK_STATUS_PROCESSING)
+        self.assertEqual(_task_row(other_row)["status"], TASK_STATUS_QUEUED)
+
+        self.assertEqual(
+            TasksModel.update_by_task_id(task_id, status=TASK_STATUS_FAILED), 2)
+        self.assertEqual(_task_row(other_row)["status"], TASK_STATUS_FAILED)
+
+    def test_refresh_by_record_id_follows_status_trigger_and_implementation(self):
+        """认领后重查沿用候选查询的全部条件：类型、活跃状态、到期、实现方分流。"""
+        task_id, record_id = self._new(implementation=128)
+        same_task_id_other_type = _new_task_row(task_id, task_type=TASK_TYPE_COMPOSE_JOB)
+        self._task_rows.append(same_task_id_other_type)
+
+        # 自托管队列（generate_video_xgy）命中；相同 task_id 的另一业务行不命中
+        self.assertEqual(self._refresh_ids(record_id, implementation_id=self.HOSTED), [record_id])
+        self.assertEqual(
+            self._refresh_ids(same_task_id_other_type, implementation_id=self.HOSTED), [])
+        # 不存在的主键
+        self.assertEqual(self._refresh_ids(0, implementation_id=self.HOSTED), [])
+
+        # 取消 → 不命中
+        _set_task(record_id, status=TASK_STATUS_CANCELLED)
+        self.assertEqual(self._refresh_ids(record_id, implementation_id=self.HOSTED), [])
+
+        # 重新排队到未来 → 不命中；到期 → 命中
+        _set_task(record_id, status=TASK_STATUS_QUEUED,
+                  next_trigger=datetime.now() + timedelta(seconds=120))
+        self.assertEqual(self._refresh_ids(record_id, implementation_id=self.HOSTED), [])
+        _set_task(record_id, next_trigger=datetime.now() - timedelta(seconds=1))
+        self.assertEqual(self._refresh_ids(record_id, implementation_id=self.HOSTED), [record_id])
+
+        # 切到另一条实现方队列（108 属普通 generate_video 队列）→ 自托管队列不再命中
+        execute_update("UPDATE ai_tools SET implementation = %s WHERE id = %s", (108, task_id))
+        self.assertEqual(self._refresh_ids(record_id, implementation_id=self.HOSTED), [])
+        self.assertEqual(
+            self._refresh_ids(record_id, exclude_implementation_id=self.HOSTED), [record_id])
+
+        # 未分配（0）同样留在普通队列
+        execute_update("UPDATE ai_tools SET implementation = 0 WHERE id = %s", (task_id,))
+        self.assertEqual(self._refresh_ids(record_id, implementation_id=self.HOSTED), [])
+        self.assertEqual(
+            self._refresh_ids(record_id, exclude_implementation_id=self.HOSTED), [record_id])
+
+        # 候选查询（不带 record_id）仍返回整条队列，且同一 task_id 的另一业务行不在其中
+        queue_ids = [
+            row.id for row in TasksModel.list_by_type_and_status(
+                TASK_TYPE_GENERATE_VIDEO, status_list=[TASK_STATUS_QUEUED, TASK_STATUS_PROCESSING],
+                exclude_implementation_id=self.HOSTED)
+        ]
+        self.assertIn(record_id, queue_ids)
+        self.assertNotIn(same_task_id_other_type, queue_ids)
 
 
 if __name__ == "__main__":
