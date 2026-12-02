@@ -1101,6 +1101,63 @@ class TestSubmitTaskNetworkError(unittest.TestCase):
                 self.assertTrue(result['retry'])
 
 
+class TestSubmitTaskHttpModeration(unittest.TestCase):
+    """网关 4xx 内容审核/版权拦截：必须转 USER 友好文案，不能吞成 SYSTEM"服务异常"。"""
+
+    def setUp(self):
+        self.driver = _create_driver(test_mode=False)
+
+    @staticmethod
+    def _http_error(body):
+        import requests
+
+        err = requests.exceptions.HTTPError(
+            "400 Client Error: Bad Request for url: "
+            "https://tp-api.chinadatapay.com:8000/v1/video/tasks"
+        )
+        err.response_body = body
+        return err
+
+    def test_input_video_copyright_returns_user_error(self):
+        body = {
+            "code": "upstream_InputVideoSensitiveContentDetected.PolicyViolation",
+            "message": (
+                "status_code=400, The request failed because the input video "
+                "'content[3]' may be related to copyright restrictions."
+            ),
+            "data": None,
+        }
+        ai_tool = _make_ai_tool(
+            image_path='http://example.com/first.jpg',
+            extra_config={'image_mode': 'first_last_frame'}
+        )
+        with patch('task.visual_drivers.seedance_volcengine_v1_driver.compress_and_upload_image_sync',
+                   return_value=(True, 'https://cdn.example.com/first.jpg', None)):
+            with patch.object(self.driver, '_request', side_effect=self._http_error(body)):
+                result = self.driver.submit_task(ai_tool)
+
+        self.assertFalse(result['success'])
+        self.assertEqual(result['error_type'], 'USER')
+        self.assertFalse(result['retry'])
+        self.assertIn('参考视频', result['error'])
+        self.assertIn('版权', result['error'])
+
+    def test_non_moderation_http_error_keeps_system_fallback(self):
+        body = {"code": "model_not_found", "message": "model not found"}
+        ai_tool = _make_ai_tool(
+            image_path='http://example.com/first.jpg',
+            extra_config={'image_mode': 'first_last_frame'}
+        )
+        with patch('task.visual_drivers.seedance_volcengine_v1_driver.compress_and_upload_image_sync',
+                   return_value=(True, 'https://cdn.example.com/first.jpg', None)):
+            with patch.object(self.driver, '_request', side_effect=self._http_error(body)):
+                result = self.driver.submit_task(ai_tool)
+
+        self.assertFalse(result['success'])
+        self.assertEqual(result['error_type'], 'SYSTEM')
+        self.assertIn('服务异常', result['error'])
+
+
 class TestSubclassDrivers(unittest.TestCase):
     """测试子类实例化"""
 

@@ -5,12 +5,25 @@ from utils.content_moderation_error import (
     SOURCE_OUTPUT,
     SOURCE_PROMPT,
     SOURCE_REFERENCE_IMAGE,
+    SOURCE_REFERENCE_VIDEO,
+    build_submit_error_from_http_exception,
     build_user_error_from_api_error,
     classify_content_moderation,
     format_user_facing_moderation_error,
     is_content_moderation_user_message,
     rewrite_failure_reason_if_moderation,
     should_suggest_reduce_violation,
+)
+
+# 输入参考视频版权拦截（火山 Seedance 经 TopenRouter 中转的真实返回，2026-12-01）
+INPUT_VIDEO_COPYRIGHT_CODE = "upstream_InputVideoSensitiveContentDetected.PolicyViolation"
+INPUT_VIDEO_COPYRIGHT_MESSAGE = (
+    "status_code=400, The request failed because the input video "
+    "'content[3]' may be related to copyright restrictions."
+)
+INPUT_VIDEO_COPYRIGHT_FRIENDLY = (
+    "内容审核未通过（参考视频版权）：参考视频可能涉及受版权保护的影视/动漫/他人作品，"
+    "请更换参考视频或去掉参考视频后重试"
 )
 
 
@@ -67,6 +80,87 @@ class TestSeedreamModeration:
         )
         assert info is not None
         assert info["source"] == SOURCE_PROMPT
+
+
+class TestInputVideoCopyright:
+    """输入参考视频版权拦截（Seedance InputVideoSensitiveContentDetected.PolicyViolation）。
+
+    该错误由网关以 HTTP 400 返回、错误码带 upstream_ 前缀，驱动把响应体放进
+    error_detail；此前被整体吞成"服务异常"，修复后必须给出"换参考视频"的可操作文案。
+    """
+
+    def test_classify_upstream_prefixed_code(self):
+        info = classify_content_moderation(
+            error_code=INPUT_VIDEO_COPYRIGHT_CODE,
+            error_message=INPUT_VIDEO_COPYRIGHT_MESSAGE,
+        )
+        assert info is not None
+        assert info["source"] == SOURCE_COPYRIGHT
+        assert info["friendly_message"] == INPUT_VIDEO_COPYRIGHT_FRIENDLY
+
+    def test_rewrite_driver_error_detail_string(self):
+        raw = (
+            "400 Client Error: Bad Request for url: "
+            "https://tp-api.chinadatapay.com:8000/v1/video/tasks"
+            " | 响应体: {'code': 'upstream_InputVideoSensitiveContentDetected.PolicyViolation', "
+            "'message': \"status_code=400, The request failed because the input video "
+            "'content[3]' may be related to copyright restrictions.\", 'data': None}"
+        )
+        assert rewrite_failure_reason_if_moderation(raw) == INPUT_VIDEO_COPYRIGHT_FRIENDLY
+
+    def test_input_video_sensitive_without_copyright_uses_video_copy(self):
+        info = classify_content_moderation(
+            error_code="InputVideoSensitiveContentDetected.PrivacyInformation",
+            error_message="the input video may contain sensitive information",
+        )
+        assert info is not None
+        assert info["source"] == SOURCE_REFERENCE_VIDEO
+        assert "参考视频" in info["friendly_message"]
+        assert "参考图片" not in info["friendly_message"]
+
+    def test_input_image_message_unchanged(self):
+        info = classify_content_moderation(
+            error_code="InputImageSensitiveContentDetected",
+            error_message="input image sensitive",
+        )
+        assert info is not None
+        assert info["source"] == SOURCE_REFERENCE_IMAGE
+        assert "参考图" in info["friendly_message"]
+
+    def test_reduce_violation_hint_not_suggested(self):
+        assert should_suggest_reduce_violation(
+            message=INPUT_VIDEO_COPYRIGHT_FRIENDLY
+        ) is False
+
+
+class TestBuildSubmitErrorFromHttpException:
+    """驱动层 4xx → USER 友好错误（避免只 str(e) 丢 response_body）。"""
+
+    class _FakeHttpError(Exception):
+        def __init__(self, response_body=None):
+            super().__init__("400 Client Error: Bad Request")
+            self.response_body = response_body
+
+    def test_moderation_body_returns_user_error(self):
+        result = build_submit_error_from_http_exception(
+            self._FakeHttpError({
+                "code": INPUT_VIDEO_COPYRIGHT_CODE,
+                "message": INPUT_VIDEO_COPYRIGHT_MESSAGE,
+            })
+        )
+        assert result is not None
+        assert result["success"] is False
+        assert result["error_type"] == "USER"
+        assert result["retry"] is False
+        assert result["error"] == INPUT_VIDEO_COPYRIGHT_FRIENDLY
+
+    def test_non_moderation_body_returns_none(self):
+        assert build_submit_error_from_http_exception(
+            self._FakeHttpError({"code": "model_not_found", "message": "model not found"})
+        ) is None
+
+    def test_missing_response_body_returns_none(self):
+        assert build_submit_error_from_http_exception(self._FakeHttpError(None)) is None
 
 
 class TestGeminiCustomerLogPatterns:

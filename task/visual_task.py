@@ -193,14 +193,31 @@ def _normalize_failure_reason(reason):
         return rewrite_failure_reason_if_moderation(str(reason))
 
 
-def _resolve_submit_failure_reason(error, error_type):
+def _resolve_submit_failure_reason(error, error_type, error_detail=None):
     """提交失败时计算写入 ai_tools.message 的失败原因。
 
     驱动归类为 SYSTEM 时也可能命中内容审核特征（部分供应商把审核拒绝归为系统错误），
     此时同样保留原文，避免违规信息被「服务异常」屏蔽导致前端无法识别。
+
+    error_detail 参与判定（2026-12-01）：驱动把网关 4xx 业务错误响应体放进
+    error_detail，而 error 固定成「服务异常，请联系技术支持」。例如火山 Seedance
+    对输入参考视频的版权拦截（InputVideoSensitiveContentDetected.PolicyViolation）
+    只存在于 error_detail 中，此前被整体吞成"服务异常"，用户与 Agent 均无法得知
+    需要更换参考视频。详情命中审核特征时优先返回友好文案。
     """
+    from utils.content_moderation_error import (
+        is_content_moderation_user_message,
+        rewrite_failure_reason_if_moderation,
+    )
+
     if error_type == "USER" or classify_content_moderation(error_message=error or ""):
         return error
+
+    if error_detail:
+        rewritten = rewrite_failure_reason_if_moderation(str(error_detail))
+        if is_content_moderation_user_message(rewritten):
+            return rewritten
+
     return "服务异常，请联系技术支持"
 
 if _is_test_mode_enabled():
@@ -627,7 +644,7 @@ async def _submit_new_task(ai_tool):
             # 因为不同供应商的审核策略、网络状况、API 行为都不同
             return _handle_task_failure(
                 task_id=task_id, ai_tool_type=ai_tool_type,
-                reason=_resolve_submit_failure_reason(error, error_type),
+                reason=_resolve_submit_failure_reason(error, error_type, error_detail),
                 user_id=ai_tool.user_id
             )
         
