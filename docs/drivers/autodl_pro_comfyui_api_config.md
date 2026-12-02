@@ -81,14 +81,14 @@ HOST `https://api.autodl.com`；鉴权 `Authorization: <裸 token>`（无 Bearer
 成员编辑/摘池/重置熔断走管理后台「自托管实例池」页面（provider 选 AutoDL Pro）；
 一键开通/销毁端点尚未实现（capabilities 全 False，见文末「后续待办」）。
 
-任务侧实现方 `minimax_h3_reference_autodl_pro_v1`（ID 120，sort 5215）已挂进类型 37
+任务侧实现方 `minimax_h3_reference_autodl_pro_v1`（ID 136，sort 5215）已挂进类型 37
 参考生视频（重试链末端，仙宫云之后）：驱动 `MinimaxH3ReferenceAutodlProV1Driver`
 多重继承复用仙宫云 ref2v 子类（同一模板 `minimax_h3_xiangongyun_ref2v_api.json`，
 ComfyUI API 同构），仅实例池归属 AutoDL Pro。配置 `autodl_pro.api_key` + 池成员后，
 实现方管理页「MiniMax H3 参考生视频」组内显示「AutoDL Pro」条目（管理页会真实
 实例化驱动做配置校验：Token 或实例缺失时条目隐藏，与仙宫云同口径）。
 
-任务 34 的「MiniMax H3 首尾帧」组新增 `minimax_h3_i2v_autodl_pro_v1`（ID 121，sort 5216）。
+任务 34 的「MiniMax H3 首尾帧」组新增 `minimax_h3_i2v_autodl_pro_v1`（ID 137，sort 5216）。
 驱动 `MinimaxH3I2vAutodlProV1Driver` 使用 AutoDL Pro 实例池，复用仙宫云 FL2VA 模板
 `minimax_h3_xiangongyun_i2v_api.json` 和素材处理逻辑。支持 4–10 秒、P480 / P720，
 首帧必填、尾帧可选。配置 `autodl_pro.api_key` 和池成员后，该组显示「AutoDL Pro」条目。
@@ -234,7 +234,7 @@ vae/minimax_h3_video_vae_fp16、vae/minimax_h3_audio_vae_fp32。
 - [x] 快速配置弹窗卡片（`autodl_pro_video`，填开发者 Token + base_url；instance_uuid
   仍由「自托管实例池」页管理）
 - [ ] 镜像构建实际执行 + H3 环境验证（烧钱操作，执行前单独确认）
-- [x] 驱动 `minimax_h3_autodl_pro_v1`（挂任务 37 新实现方，ID 120/sort 5215；多重继承
+- [x] 驱动 `minimax_h3_autodl_pro_v1`（挂任务 37 新实现方，ID 136/sort 5215；多重继承
   复用仙宫云 ref2v 驱动与模板 `templates/minimax_h3_xiangongyun_ref2v_api.json`，ComfyUI
   API 同构；tests/config 任务 37 implementations 精确列表已同步，新增
   tests/base/test_autodl_pro_drivers.py）

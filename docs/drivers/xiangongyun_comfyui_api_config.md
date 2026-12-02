@@ -197,14 +197,14 @@ admin 粘贴 token → POST /api/admin/xiangongyun/provision {token, force?}
 - 测试：`tests/api/test_admin_xgy_provision.py`、`tests/base/test_xiangongyun_instance_manager.py`、
   `tests/base/test_comfyui_instance_pool.py`（实际数量以 `pytest -q` 输出为准）
 
-## 调度与并行（implementation=112 分流）
+## 调度与并行
 
-- `model/tasks.py:list_by_type_and_status` 支持按 `ai_tools.implementation` 过滤/排除；
-  原 `generate_video` job 排除 112 且保持 `max_instances=1`，其他供应商节奏不变
-- 新增 `generate_video_xgy` job 每 5s 只处理 implementation=112 的提交与轮询，
-  `max_instances` 取 scheduler 启动时的去重池大小（至少 1）；存量任务无需迁移
-- `implementation=0` 的历史/内部未分配任务仍由原 job 首次选择；若选到 112，后续
-  PROCESSING 轮询自动进入 XGY job
+- `model/tasks.py:list_by_type_and_status` 支持按 `ai_tools.implementation` 过滤。
+  普通 `generate_video` 每 5 秒执行一次，排除自托管 H3 实现方 `128–137`，并保持 `max_instances=1`。
+- `generate_video_xgy` 每 5 秒处理已分配给自托管 H3 的任务。它的 `max_instances`
+  取调度器启动时去重后的仙宫云池大小，最小为 1。
+- `implementation=0` 的未分配任务由普通队列首次选择实现方。选到自托管 H3 后，
+  后续轮询进入 `generate_video_xgy`。存量图片任务沿用原实现方编号。
 - 单个调度进程也会用线程池执行任务。启动时仙宫云池有至少两台实例且一轮耗时超过 5 秒时，
   `generate_video_xgy` 可以重叠执行。进程内任务认领（`_TASK_IN_FLIGHT`）只保证同一任务
   同时最多被一轮处理；较早一轮手里的队列快照仍会过期，所以调度循环

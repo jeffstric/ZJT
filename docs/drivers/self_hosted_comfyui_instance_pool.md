@@ -11,6 +11,10 @@
 通用契约，平台专属 API/镜像/计费见对应平台文档（如
 [xiangongyun_comfyui_api_config.md](xiangongyun_comfyui_api_config.md)）。
 
+新建自托管 H3 任务使用实现方 ID `128–137`，GPT Image 2.6 沿用已发布的 `112–125`。
+Alembic `no_171` 保留原 revision，升级和回滚均为无数据变更的操作。早期开发分支若曾用
+冲突编号写入测试任务，不能仅凭实现方数字识别来源。
+
 ## 平台 adapter 契约
 
 子类继承 `BaseComfyUIInstanceManager`，设置：
@@ -200,7 +204,7 @@ ComfyUI `/queue` 空，才执行平台关机；关机前在实例锁与池锁内
 不写死仙宫云。注册字段包括：
 
 - `provider/config_prefix/label/pool_max`。
-- `legacy_implementation_id`：仅迁移期平台需要（如仙宫云 112）。
+- `legacy_implementation_id`：用于识别未写入实例绑定的旧任务（如仙宫云参考生 128）。
 - `capabilities`：声明 `provision/destroy` 能力及 provider 特有端点模板/前端动作。
 
 仙宫云、优云智算（compshare，2026-11-26 接入）与 AutoDL Pro（autodl_pro，2026-11-30

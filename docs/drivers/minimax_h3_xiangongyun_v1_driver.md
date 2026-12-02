@@ -2,7 +2,7 @@
 
 ## 概述
 
-仙宫云自托管 ComfyUI 的 MiniMax H3 参考生视频驱动（实现方 ID **112**，挂载任务类型 37
+仙宫云自托管 ComfyUI 的 MiniMax H3 参考生视频驱动（实现方 ID **128**，挂载任务类型 37
 `MINIMAX_H3_REFERENCE_TO_VIDEO`，供应商 `TaskProvider.XIANGONGYUN`）。
 
 与 AutoDL.Art 驱动的本质差异：AutoDL 是托管工作流 API（简单参数表），本驱动直接对接
