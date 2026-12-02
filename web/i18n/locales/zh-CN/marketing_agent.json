@@ -261,5 +261,6 @@
   "gen_edit_restored_with_refs": "已恢复生成参数，并带回 {count} 张参考图，可修改后重新发送",
   "gen_regen_submitted": "已按原参数重新提交生成任务",
   "gen_regen_failed": "重新生成失败，请稍后重试",
+  "gen_regen_dh_segment_unsupported": "数字人长视频（分段拼接）暂不支持一键重新生成，请在对话中重新发起",
   "gen_regen_need_session": "请先选择或创建一个会话后再重新生成"
 }
