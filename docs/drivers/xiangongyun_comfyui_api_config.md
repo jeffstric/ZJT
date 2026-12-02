@@ -205,8 +205,42 @@ admin 粘贴 token → POST /api/admin/xiangongyun/provision {token, force?}
   `max_instances` 取 scheduler 启动时的去重池大小（至少 1）；存量任务无需迁移
 - `implementation=0` 的历史/内部未分配任务仍由原 job 首次选择；若选到 112，后续
   PROCESSING 轮询自动进入 XGY job
-- `process_task_with_retry` 增加跨两个 video job 共享的进程内任务认领，重叠 tick
-  不会重复下载、转存或重复 release 同一任务
+- 单个调度进程也会用线程池执行任务。启动时仙宫云池有至少两台实例且一轮耗时超过 5 秒时，
+  `generate_video_xgy` 可以重叠执行。进程内任务认领（`_TASK_IN_FLIGHT`）只保证同一任务
+  同时最多被一轮处理；较早一轮手里的队列快照仍会过期，所以调度循环
+  （`task/visual_task.py:process_task_with_retry`，2026-12-02）按下面的规则处理每个被认领的任务：
+  - **认领后重查**：拿到认领后，用候选的 `tasks.id` 和同一组分流参数调用
+    `TasksModel.list_by_type_and_status(..., record_id=)` 重查单行。任务类型、活跃状态、
+    `next_trigger <= NOW()`、实现方分流任一不满足即跳过，覆盖期间被取消、推迟到未来、
+    切到另一条实现方队列的任务。重查读库异常同样只跳过，不拿旧快照回写退避。
+  - **终态以 `ai_tools` 为准**：重查后先读 `ai_tools`。已是 `COMPLETED` / `FAILED` /
+    `CANCELLED` 时，只用 `tasks.id` 加 `TASK_STATUS_ACTIVE_STATUSES` 把 `tasks` 行补齐到对应
+    终态并结束本轮，不分发、不退费、不释放资源、不计入成功数，这些副作用由写终态的那一轮负责。
+    已存在的双表差异（如 `ai_tools=COMPLETED`、`tasks=PROCESSING`）在到期被拾取时自动收敛。
+  - **条件写入**：`QUEUED → PROCESSING` 走
+    `TasksModel.update(id, status=PROCESSING, expected_statuses=(QUEUED,), due_only=True)`，
+    命中才记 `TASK_STARTED` 并调用处理函数。未命中说明重查之后行已被别处推进：
+    `ai_tools` 已终态则补齐并幂等释放该任务的 RunningHub 槽位；仍在执行则保留其已有的
+    槽位预留，`try_acquire_slot()` 返回 `True` 也可能表示槽位早已存在，不能据此判断由本轮新建。
+  - **退避与延时**：`False/None` 退避和异常退避以重查后的 `try_count` 为基准，写入限定
+    `tasks` 仍是到期的排队或处理中。排队态要允许，因为同步任务入池失败会回到 `QUEUED`
+    并返回 `False`。只有写入命中才记 `RETRY_SCHEDULED` / `EXCEPTION`；处理期间 `ai_tools`
+    已落终态则只补齐调度表。`IN_FLIGHT` 仍由处理函数维护触发时间（拥堵回队、孤儿恢复）。
+    RunningHub 槽位已满的 30 秒延时同样限定「仍是到期的排队行」。
+  - 仍到期的 `PROCESSING` 行直接交给 `process_generate_video` 按业务状态分发，包括正常轮询，
+    以及网络失败后 `ai_tools` 回到 `PENDING` 的提交重试。提交抢占仍由 `_submit_new_task`
+    里 `ai_tools` 的条件更新和 `cancel_requested` 闸门负责。
+  - **调度循环内的写入一律按主键**：过期 / 超过最大重试次数的失败落库、失败 CAS 未命中后的补齐，
+    以及末尾的卡死恢复（`WAITING_BEFORE_FINISH` 行按 `ai_tools` 状态回到排队 / 失败 / 取消），
+    同样用 `tasks.id` 加状态前置条件。不按 `task_id` 写，因为 `tasks` 表混存多种业务行，
+    `generate_video` 的 `task_id`（`ai_tools.id`）会与 `compose_job` 的 `task_id`
+    （`compose_jobs.id`）数值重合，按 `task_id` 的 `UPDATE` 会同时改到另一业务的行。
+    处理函数内部（`_submit_new_task`、`_handle_task_failure`、`_handle_task_success` 等）对 `tasks`
+    的写入仍是按 `task_id` 的存量写法，本次未改。
+  - 回归测试：`tests/task/test_visual_task_xgy_routing.py` 覆盖重叠轮次时序、快照后改写、
+    重查后写入前落终态、历史终态补齐；`tests/task/test_process_task_with_retry_contract.py`
+    覆盖返回值契约与退避、异常、槽位收敛；`tests/model/test_tasks_implementation_filter.py`
+    覆盖主键重查与条件写入的 SQL。
 
 ## 状态轮询与判死（2026-11-27，四实现方共用 base 驱动）
 

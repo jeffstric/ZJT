@@ -268,12 +268,18 @@ class TasksModel:
         status_list: List[int] = None,
         implementation_id: Union[int, Collection[int], None] = None,
         exclude_implementation_id: Union[int, Collection[int], None] = None,
+        record_id: int = None,
     ) -> List[Task]:
         """按任务类型/状态取任务，可选按 ai_tools.implementation 分流。
 
         implementation_id / exclude_implementation_id 支持单个 int 或集合
         （list/tuple/set/frozenset；集合生成 IN / NOT IN 子句）。单值保持原
         SQL 形态不变，集合为仙宫云实现方多队列分流（112-115）新增。
+
+        record_id 指定时按 tasks.id 限定单行（调度循环认领后的重查）：任务类型、
+        活跃状态、next_trigger <= NOW()（数据库时钟）与实现方分流条件照常生效，
+        任一不满足即返回空列表。按主键而非 task_id 定位，因为 tasks 表混存多种
+        业务行，task_id 数值可重合（见 get_by_type_and_task_id）。
         """
         if status_list is None:
             status_list = [TASK_STATUS_QUEUED, TASK_STATUS_PROCESSING]
@@ -298,8 +304,11 @@ class TasksModel:
                 WHERE task_type = %s
                 AND status IN ({placeholders})
                 AND next_trigger <= NOW()
-                ORDER BY created_at ASC
             """
+            if record_id is not None:
+                sql += " AND id = %s"
+                params.append(record_id)
+            sql += " ORDER BY created_at ASC"
         else:
             sql = f"""
                 SELECT t.* FROM tasks t
@@ -308,6 +317,9 @@ class TasksModel:
                 AND t.status IN ({placeholders})
                 AND t.next_trigger <= NOW()
             """
+            if record_id is not None:
+                sql += " AND t.id = %s"
+                params.append(record_id)
             if include_single is not None:
                 sql += " AND a.implementation = %s"
                 params.append(include_single)
@@ -335,6 +347,9 @@ class TasksModel:
     @staticmethod
     def update(
         record_id: int,
+        *,
+        expected_statuses: Union[int, Collection[int], None] = None,
+        due_only: bool = False,
         **kwargs
     ) -> int:
         """
@@ -342,7 +357,14 @@ class TasksModel:
         
         Args:
             record_id: Record ID
+            expected_statuses: 允许的当前状态集合（单个 int 或集合）。指定时作为
+                WHERE 前置条件，0 行表示状态已被其他 worker 改走，调用方不得
+                按写入成功继续处理；显式传空集合视为无状态可满足，直接返回 0。
+            due_only: True 时附加 next_trigger <= NOW()（数据库时钟），未到期的
+                行不更新。
             **kwargs: Fields to update (task_type, task_id, try_count, status, next_trigger)
+
+        省略 expected_statuses / due_only 时 SQL 与原接口完全一致。
         
         Returns:
             Number of affected rows
@@ -360,9 +382,21 @@ class TasksModel:
         if not update_fields:
             logger.warning("No valid fields to update")
             return 0
-        
+
+        conditions = ["id = %s"]
         params.append(record_id)
-        sql = f"UPDATE tasks SET {', '.join(update_fields)} WHERE id = %s"
+        if expected_statuses is not None:
+            if isinstance(expected_statuses, int):
+                expected_statuses = [expected_statuses]
+            expected_statuses = [int(s) for s in expected_statuses]
+            if not expected_statuses:
+                return 0
+            placeholders = ','.join(['%s'] * len(expected_statuses))
+            conditions.append(f"status IN ({placeholders})")
+            params.extend(expected_statuses)
+        if due_only:
+            conditions.append("next_trigger <= NOW()")
+        sql = f"UPDATE tasks SET {', '.join(update_fields)} WHERE {' AND '.join(conditions)}"
         
         try:
             affected_rows = execute_update(sql, tuple(params))
