@@ -175,12 +175,28 @@ sequenceDiagram
 新任务；旧任务的轮询、回调和结果解析继续路由到原 Release。只要某个 Release 仍有非终态任务，
 就不能物理删除该 Release。
 
-## 导入 Release（跨环境复用）
+## 导出与导入 Release（跨环境复用）
 
-Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/`）可以打包复制到
+后台「接口模块」列表的「操作」栏可选择 **ZIP / 7z / RAR** 格式并点击「导出模块」，
+快速导出当前实现；进入「版本与启用」后也可为任意历史 Release 选择格式并导出。
+接口为 `GET /api/admin/user-modules/{module_id}/releases/{release_id}/export?format=zip`
+（`format` 可取 `zip`、`7z`、`rar`），仅管理员可用，浏览器通过 Authorization 头认证并下载文件。
+
+- 包内直接包含 Release 根级的 `manifest.json`、`src/` 等内容，可直接通过本页「导入模块」
+  上传，不需要手工调整目录；`__pycache__` 和 `.pyc` 缓存不进入压缩包。
+- 导出前重新执行内容结构和摘要校验，并比对数据库中的模块 ID、版本与摘要；损坏、篡改或
+  指向错误目录的 Release 不会导出。文件数、单文件、总体积和压缩包大小限制与上传导入一致。
+- ZIP 使用 Python 标准库、7z 使用 py7zr 生成。RAR 写入是专有功能，服务端调用 RAR/WinRAR
+  命令行工具（自动查找 PATH 和 Windows 标准安装目录），可用
+  `ZJT_USER_MODULE_RAR_EXECUTABLE` 显式指定 `Rar.exe`；未安装时返回明确错误，可改用 ZIP/7z。
+  外部压缩进程超时常量为 `USER_MODULE_EXPORT_ARCHIVE_TIMEOUT_SECONDS`。
+- 打包在工作线程执行，不阻塞其他 Web 请求；临时压缩包通过文件响应传输，响应完成后自动清理。
+- 导出仅包含该 Release 的代码、Manifest 和随附文档，不包含绑定关系、密钥、模块任务或生成草稿。
+
+Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/`）也可以手工打包复制到
 另一个部署，但注册信息在 MySQL（`user_module` / `user_module_release`），光有文件不会出现在
 接口模块列表。后台「接口模块」页的「导入模块」弹窗（`services/user_module_import_service.py`）
-支持上传 zip 一键复用：
+支持上传压缩包一键复用：
 
 - 把已发布 Release 目录的内容（含 `manifest.json`）打成压缩包上传，支持
   **zip / 7z / rar** 三种格式（按文件魔数识别，不依赖上传文件名；

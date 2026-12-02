@@ -4,7 +4,7 @@
 而 Release 文件在 data/user_modules/modules/<module_id>/releases/<release_name>/。
 把模块复用到另一个部署有两条等价路径，最终都走同一套登记逻辑：
 
-- import_uploaded_archive: 管理员上传 Release 目录内容打成的 zip，后台
+- import_uploaded_archive: 管理员上传 Release 目录内容打成的 zip/7z/rar，后台
   「接口模块」页的导入弹窗使用此路径（见 api/user_module_admin.py 的
   /import/upload）。
 - import_disk_releases: 扫描 modules/ 下已复制好的 Release 目录
