@@ -418,6 +418,149 @@ def test_import_uploaded_archive_supports_nested_folder_zip(monkeypatch, tmp_pat
     assert report.items[0].action == "marked_ready"
 
 
+def test_upload_import_budget_expires_before_publication(monkeypatch, tmp_path, fake_model):
+    target_root = tmp_path / "target"
+    _use_root(monkeypatch, target_root)
+    data = _build_release_zip(tmp_path)
+    now = [0.0]
+    extracted = []
+    monkeypatch.setattr(import_service, "monotonic", lambda: now[0], raising=False)
+
+    def slow_scan(release_root, _deadline):
+        extracted.append(release_root)
+        now[0] = 121.0
+
+    monkeypatch.setattr(import_service, "_virus_scan_if_enabled", slow_scan)
+    report = import_service.import_uploaded_archive(data)
+
+    assert report.items[0].action == "failed"
+    assert "超时" in report.items[0].error
+    assert FAKE_RELEASES == []
+    assert not (target_root / "modules").exists()
+    assert not extracted[0].exists()
+
+
+def test_disk_import_budget_keeps_already_registered_releases(monkeypatch, tmp_path, fake_model):
+    _use_root(monkeypatch, tmp_path)
+    _write_release(tmp_path, "vendor.first", "first", _manifest("vendor.first"))
+    _write_release(tmp_path, "vendor.second", "second", _manifest("vendor.second"))
+    _write_release(tmp_path, "vendor.third", "third", _manifest("vendor.third"))
+    now = [0.0]
+    monkeypatch.setattr(import_service, "monotonic", lambda: now[0], raising=False)
+
+    def slow_scan(release_root, _deadline):
+        if release_root.name == "second":
+            now[0] = 121.0
+
+    monkeypatch.setattr(import_service, "_virus_scan_if_enabled", slow_scan)
+    report = import_service.import_disk_releases()
+
+    assert report.truncated
+    assert [(item.module_id, item.action) for item in report.items] == [
+        ("vendor.first", "marked_ready"),
+        ("vendor.second", "failed"),
+    ]
+    assert "超时" in report.items[1].error
+    assert [release.module_id for release in FAKE_RELEASES] == ["vendor.first"]
+
+
+def test_upload_endpoint_waits_for_started_publication_before_activating(monkeypatch, tmp_path, fake_model):
+    from api import user_module_admin as admin_api
+
+    _use_root(monkeypatch, tmp_path / "target")
+    data = _build_release_zip(tmp_path)
+    now = [0.0]
+    activated = []
+    register_release = fake_model.register_release
+    monkeypatch.setattr(import_service, "monotonic", lambda: now[0])
+    monkeypatch.setattr(admin_api, "USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS", 0)
+
+    async def authenticated(_authorization):
+        return types.SimpleNamespace(id=1), None
+
+    def slow_registration(manifest, release_path):
+        now[0] = 121.0
+        return register_release(manifest, release_path)
+
+    async def activate(report):
+        item = report.items[0]
+        assert item.release_id in fake_model.ready_calls
+        assert (tmp_path / "target" / item.release_path).is_dir()
+        activated.append({"module_id": item.module_id, "release_id": item.release_id})
+        return activated, [], None
+
+    monkeypatch.setattr(admin_api, "_require_admin_user", authenticated)
+    monkeypatch.setattr(admin_api, "_activate_imported_modules", activate)
+    monkeypatch.setattr(fake_model, "register_release", staticmethod(slow_registration))
+    result = asyncio.run(admin_api.import_user_module_upload(
+        activate=True, file=admin_api.UploadFile(io.BytesIO(data), filename="release.zip"),
+    ))
+
+    assert result["success"]
+    assert result["data"]["activated"] == [{"module_id": "vendor.demo", "release_id": 1001}]
+
+
+def test_import_endpoint_outer_timeout_reports_pending_not_failure(monkeypatch, tmp_path, fake_model):
+    """外层兜底超时时不得报「导入失败」——后台线程可能仍在导入。
+
+    历史事故：15s 的 DB 操作超时罩住解压+摘要+扫描+复制的重活，接口报失败、
+    后台却把 Release 登记进库，管理员重试只会得到「已存在」。此处固化语义：
+    超时响应用 error_code=module_import_timeout，文案引导刷新确认。
+    """
+    from api import user_module_admin as admin_api
+
+    _use_root(monkeypatch, tmp_path / "target")
+    data = _build_release_zip(tmp_path)
+
+    async def authenticated(_authorization):
+        return types.SimpleNamespace(id=1), None
+
+    def never_finishes(*_args, **_kwargs):
+        import time
+
+        time.sleep(1)  # 模拟内层彻底卡死（DB 锁等待）；外层 0.1s 即超时
+        return None
+
+    monkeypatch.setattr(admin_api, "_require_admin_user", authenticated)
+    monkeypatch.setattr(admin_api, "USER_MODULE_IMPORT_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(admin_api, "USER_MODULE_IMPORT_OUTER_GRACE_SECONDS", 0.05)
+    monkeypatch.setattr(admin_api, "import_uploaded_archive", never_finishes, raising=False)
+    monkeypatch.setattr(import_service, "import_uploaded_archive", never_finishes)
+
+    response = asyncio.run(admin_api.import_user_module_upload(
+        activate=False, file=admin_api.UploadFile(io.BytesIO(data), filename="release.zip"),
+    ))
+
+    assert response.status_code == 503
+    content = json.loads(response.body)
+    assert content["success"] is False
+    assert content["error_code"] == "module_import_timeout"
+    assert "不要重复提交" in content["error"]
+
+
+def test_disk_import_budget_exhaustion_returns_structured_error(monkeypatch, tmp_path, fake_model):
+    """扫描阶段预算用尽要转成结构化报告，不能以异常冒泡到 API 层。
+
+    冒泡会被 API 层的 except asyncio.TimeoutError 误判成「后台仍在处理」。
+    """
+    _use_root(monkeypatch, tmp_path)
+    _write_release(tmp_path, "vendor.first", "first", _manifest("vendor.first"))
+    now = [0.0]
+    monkeypatch.setattr(import_service, "monotonic", lambda: now[0])
+
+    def expired_scan(*_args, **_kwargs):
+        now[0] = 121.0
+        raise import_service._ImportDeadlineExceeded("模块导入处理超时，请缩小导入范围后重试")
+
+    monkeypatch.setattr(import_service, "scan_disk_releases", expired_scan)
+    report = import_service.import_disk_releases()
+
+    assert report.truncated is True
+    assert "超时" in report.error
+    assert report.items == []
+    assert FAKE_RELEASES == []
+
+
 def test_import_uploaded_archive_reports_invalid_payload(monkeypatch, tmp_path, fake_model):
     _use_root(monkeypatch, tmp_path)
     buffer = io.BytesIO()
@@ -643,6 +786,29 @@ def test_virus_scan_clean_files_pass(monkeypatch, tmp_path):
     assert bytes(sockets[0].sent).endswith(b"\0\0\0\0")
 
 
+def test_virus_scan_uses_one_clamd_connection_per_file(monkeypatch, tmp_path):
+    from services import user_module_virus_scan as virus_scan
+
+    paths = [tmp_path / "driver.py", tmp_path / "manifest.json"]
+    for path in paths:
+        path.write_text("sample", encoding="utf-8")
+    sockets = []
+
+    def connect(address, *, timeout):
+        assert address == ("127.0.0.1", 3310)
+        assert timeout > 0
+        connection = _FakeClamdSocket([b"stream: OK\0"])
+        sockets.append(connection)
+        return connection
+
+    monkeypatch.setattr(virus_scan.socket, "create_connection", connect)
+    monkeypatch.setattr(virus_scan, "_clamd_target", lambda: ("127.0.0.1", 3310))
+    virus_scan.scan_files_for_viruses(paths)
+
+    assert len(sockets) == 2
+    assert all(connection.sent.startswith(b"zINSTREAM\0") for connection in sockets)
+
+
 def test_virus_scan_found_blocks_import(monkeypatch, tmp_path):
     from services import user_module_virus_scan as virus_scan
 
@@ -686,7 +852,7 @@ def test_import_uploaded_archive_scans_when_enabled(monkeypatch, tmp_path, fake_
     data = _build_release_zip(tmp_path)
     monkeypatch.setenv("ZJT_USER_MODULE_IMPORT_VIRUS_SCAN", "true")
 
-    def _infected(_release_dir):
+    def _infected(_release_dir, *, check_deadline=None):
         raise virus_scan.VirusScanError("发现病毒，导入已中止: driver.py（stream: X FOUND）")
 
     monkeypatch.setattr(virus_scan, "scan_release_for_viruses", _infected)

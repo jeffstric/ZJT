@@ -502,14 +502,16 @@ def power_change_settled(success: bool, message: Optional[str]) -> bool:
     return bool(message) and "该交易已处理" in str(message)
 
 
-def apply_power_increase_internal(
+def _apply_power_change_internal(
     user_id: int,
     computing_power: int,
     transaction_id: str,
     message: Optional[str] = None,
     note: Optional[str] = None,
+    *,
+    behavior: str,
 ) -> Tuple[bool, str, Dict[str, Any]]:
-    """系统侧算力入账（退款补偿、任务失败退费、订阅权益发放等内部路径）。
+    """系统侧算力变更（退费、权益发放、供应商切换差价结算）。
 
     历史实现先 get_auth_token_by_user_id 再带 Bearer token 走
     user/calculate_computing_power 路由；该路由里 token 的唯一作用是换出 user_id
@@ -534,7 +536,7 @@ def apply_power_increase_internal(
     result = ComputingPowerService.calculate_computing_power(
         user_id=user_id,
         computing_power=computing_power,
-        behavior="increase",
+        behavior=behavior,
         transaction_id=transaction_id,
         message=message,
         note=note,
@@ -543,6 +545,19 @@ def apply_power_increase_internal(
         bool(result.get("success")),
         str(result.get("message") or ""),
         result.get("data") or {},
+    )
+
+
+def apply_power_increase_internal(
+    user_id: int,
+    computing_power: int,
+    transaction_id: str,
+    message: Optional[str] = None,
+    note: Optional[str] = None,
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """系统侧算力入账，按用户 ID 直接调用算力服务。"""
+    return _apply_power_change_internal(
+        user_id, computing_power, transaction_id, message, note, behavior="increase",
     )
 
 
@@ -655,7 +670,7 @@ def settle_task_success_diff(ai_tool, task_type: Optional[int] = None) -> Option
       3. 实扣金额可查（ai_tools.transaction_id 对应扣费流水，与创建扣费同源）
 
     幂等：diff-refund-{原扣费流水号} / diff-charge-{原扣费流水号}，任一已存在即跳过。
-    补收 best-effort：余额不足或 perseids 扣费失败仅记日志（本次让利），不重试不追债。
+    退差与补收按 user_id 调用内部算力服务，无需用户会话。补收失败仅记日志，不重试。
 
     ⚠️ 调用时 ai_tools.implementation 必须已是最终完成供应商（切换驱动在提交前
     已改写；无切换任务该字段即首供应商，会被前提2过滤）。
@@ -710,24 +725,13 @@ def settle_task_success_diff(ai_tool, task_type: Optional[int] = None) -> Option
         if diff == 0:
             return None
 
-        # 5. 发起结算（与退费相同的两步 perseids 调用）
-        from perseids_server.client import make_perseids_request
-        success, message, response_data = make_perseids_request(
-            endpoint='get_auth_token_by_user_id', method='POST', data={"user_id": user_id}
-        )
-        if not success:
-            logger.error(f"[SettleDiff] task {task_id} get auth token failed: {message}")
-            return None
-        headers = {'Authorization': f"Bearer {response_data['token']}"}
-
         if diff > 0:
             txn, behavior, amount = refund_txn, 'increase', diff
         else:
             txn, behavior, amount = charge_txn, 'deduct', -diff
 
-        success, message, _ = make_perseids_request(
-            endpoint='user/calculate_computing_power', method='POST', headers=headers,
-            data={"computing_power": amount, "behavior": behavior, "transaction_id": txn}
+        success, message, _ = _apply_power_change_internal(
+            user_id=user_id, computing_power=amount, behavior=behavior, transaction_id=txn,
         )
         if success:
             logger.info(
@@ -735,7 +739,9 @@ def settle_task_success_diff(ai_tool, task_type: Optional[int] = None) -> Option
                 f"actual={actual}, {'refund' if diff > 0 else 'charge'} {amount}"
             )
             return diff
-        # 补收失败（如余额不足）best-effort：仅告警，本次让利；退差失败则待审计脚本补偿
+        if power_change_settled(success, message):
+            return None  # 并发重放已入账，本次未产生新流水
+        # 补收失败（如余额不足）本次让利；退差失败留待对账
         logger.error(f"[SettleDiff] task {task_id} settle {behavior} {amount} failed: {message}")
         return None
     except Exception as e:

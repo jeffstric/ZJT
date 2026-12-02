@@ -31,14 +31,9 @@ def _make_ai_tool(implementation=70, transaction_id='txn-sw-1', duration=10,
     return m
 
 
-def _mock_perseids():
-    """perseids 两步调用 mock：取 token + 结算"""
-    req = MagicMock()
-    req.side_effect = [
-        (True, 'ok', {'token': 'fake-token'}),
-        (True, 'ok', {}),
-    ]
-    return req
+_CALCULATE_POWER = (
+    'perseids_server.services.computing_power_service.ComputingPowerService.calculate_computing_power'
+)
 
 
 class TestSettleTaskSuccessDiff(unittest.TestCase):
@@ -67,32 +62,30 @@ class TestSettleTaskSuccessDiff(unittest.TestCase):
                   return_value=deducted),
         ]
 
-    @patch('perseids_server.client.make_perseids_request')
-    def test_overcharge_refunds_diff(self, mock_request):
+    @patch('perseids_server.client.make_perseids_request',
+           return_value=(False, 'NO_VALID_TOKEN', {}))
+    @patch(_CALCULATE_POWER, return_value={'success': True, 'message': 'ok'})
+    def test_overcharge_refunds_diff_for_logged_out_user(self, mock_calculate, mock_request):
         """多扣退差：扣55（site1价）、慧梦(70,10秒=14)完成 → 退41"""
         from utils.computing_power import settle_task_success_diff
 
-        mock_request.side_effect = [
-            (True, 'ok', {'token': 'fake-token'}),
-            (True, 'ok', {}),
-        ]
         for p in self._patches(deducted=55):
             p.start()
         try:
             result = settle_task_success_diff(_make_ai_tool(implementation=70, duration=10))
         finally:
-            for p in self._patches():
-                pass
             patch.stopall()
 
         self.assertEqual(result, 41)
-        settle_call = mock_request.call_args_list[1]
-        self.assertEqual(settle_call.kwargs['data']['computing_power'], 41)
-        self.assertEqual(settle_call.kwargs['data']['behavior'], 'increase')
-        self.assertEqual(settle_call.kwargs['data']['transaction_id'], 'diff-refund-txn-sw-1')
+        mock_request.assert_not_called()
+        settle_call = mock_calculate.call_args
+        self.assertEqual(settle_call.kwargs['user_id'], 1534)
+        self.assertEqual(settle_call.kwargs['computing_power'], 41)
+        self.assertEqual(settle_call.kwargs['behavior'], 'increase')
+        self.assertEqual(settle_call.kwargs['transaction_id'], 'diff-refund-txn-sw-1')
 
-    @patch('perseids_server.client.make_perseids_request')
-    def test_undercharge_charges_diff(self, mock_request):
+    @patch(_CALCULATE_POWER, return_value={'success': True, 'message': 'ok'})
+    def test_undercharge_charges_diff(self, mock_calculate):
         """少扣补收：扣16（duomi 15秒价）、site0(42,15秒=80)完成 → 补收64
 
         注：使用 site0 而非 site1，因 site1 的 {6:35,10:55,15:80} 是生产库
@@ -100,10 +93,6 @@ class TestSettleTaskSuccessDiff(unittest.TestCase):
         """
         from utils.computing_power import settle_task_success_diff
 
-        mock_request.side_effect = [
-            (True, 'ok', {'token': 'fake-token'}),
-            (True, 'ok', {}),
-        ]
         for p in self._patches(deducted=16):
             p.start()
         try:
@@ -112,12 +101,12 @@ class TestSettleTaskSuccessDiff(unittest.TestCase):
             patch.stopall()
 
         self.assertEqual(result, -64)
-        settle_call = mock_request.call_args_list[1]
-        self.assertEqual(settle_call.kwargs['data']['computing_power'], 64)
-        self.assertEqual(settle_call.kwargs['data']['behavior'], 'deduct')
-        self.assertEqual(settle_call.kwargs['data']['transaction_id'], 'diff-charge-txn-sw-1')
+        mock_calculate.assert_called_once_with(
+            user_id=1534, computing_power=64, behavior='deduct',
+            transaction_id='diff-charge-txn-sw-1', message=None, note=None,
+        )
 
-    @patch('perseids_server.client.make_perseids_request')
+    @patch(_CALCULATE_POWER)
     def test_no_switch_skipped(self, mock_request):
         """未切换任务跳过（不发起任何请求）"""
         from utils.computing_power import settle_task_success_diff
@@ -130,7 +119,7 @@ class TestSettleTaskSuccessDiff(unittest.TestCase):
             patch.stopall()
         mock_request.assert_not_called()
 
-    @patch('perseids_server.client.make_perseids_request')
+    @patch(_CALCULATE_POWER)
     def test_zero_diff_skipped(self, mock_request):
         """无差价跳过：扣16、duomi(48,15秒=16)完成 → diff=0"""
         from utils.computing_power import settle_task_success_diff
@@ -144,7 +133,7 @@ class TestSettleTaskSuccessDiff(unittest.TestCase):
             patch.stopall()
         mock_request.assert_not_called()
 
-    @patch('perseids_server.client.make_perseids_request')
+    @patch(_CALCULATE_POWER)
     def test_already_settled_skipped(self, mock_request):
         """幂等：任一方向流水已存在则跳过"""
         from utils.computing_power import settle_task_success_diff
@@ -157,7 +146,7 @@ class TestSettleTaskSuccessDiff(unittest.TestCase):
             patch.stopall()
         mock_request.assert_not_called()
 
-    @patch('perseids_server.client.make_perseids_request')
+    @patch(_CALCULATE_POWER)
     def test_no_deduct_log_skipped(self, mock_request):
         """实扣流水缺失跳过"""
         from utils.computing_power import settle_task_success_diff
@@ -170,7 +159,7 @@ class TestSettleTaskSuccessDiff(unittest.TestCase):
             patch.stopall()
         mock_request.assert_not_called()
 
-    @patch('perseids_server.client.make_perseids_request')
+    @patch(_CALCULATE_POWER)
     def test_switch_disabled_skipped(self, mock_request):
         """灰度开关关闭跳过"""
         from utils.computing_power import settle_task_success_diff
@@ -179,38 +168,35 @@ class TestSettleTaskSuccessDiff(unittest.TestCase):
             self.assertIsNone(settle_task_success_diff(_make_ai_tool()))
         mock_request.assert_not_called()
 
-    @patch('perseids_server.client.make_perseids_request')
-    def test_charge_failure_swallowed(self, mock_request):
+    @patch(_CALCULATE_POWER, return_value={'success': False, 'message': '算力不足'})
+    def test_charge_failure_swallowed(self, mock_calculate):
         """补收失败（余额不足）不抛异常、返回 None（best-effort 让利）"""
         from utils.computing_power import settle_task_success_diff
 
-        mock_request.side_effect = [
-            (True, 'ok', {'token': 'fake-token'}),
-            (False, 'insufficient balance', {}),
-        ]
         for p in self._patches(deducted=16):
             p.start()
         try:
-            result = settle_task_success_diff(_make_ai_tool(implementation=43, duration=15))
+            result = settle_task_success_diff(_make_ai_tool(implementation=42, duration=15))
         finally:
             patch.stopall()
 
         self.assertIsNone(result)  # 不抛异常
+        self.assertEqual(mock_calculate.call_args.kwargs['behavior'], 'deduct')
 
-    @patch('perseids_server.client.make_perseids_request')
-    def test_charge_http_error_swallowed(self, mock_request):
-        """结算过程 HTTP 异常不抛出"""
+    @patch(_CALCULATE_POWER, side_effect=RuntimeError('db down'))
+    def test_settlement_service_error_swallowed(self, mock_calculate):
+        """算力服务异常不影响已完成任务。"""
         from utils.computing_power import settle_task_success_diff
 
-        mock_request.side_effect = Exception('network down')
         for p in self._patches(deducted=55):
             p.start()
         try:
             self.assertIsNone(settle_task_success_diff(_make_ai_tool()))
         finally:
             patch.stopall()
+        mock_calculate.assert_called_once()
 
-    @patch('perseids_server.client.make_perseids_request')
+    @patch(_CALCULATE_POWER)
     def test_missing_fields_skipped(self, mock_request):
         """缺 transaction_id / user_id 直接跳过"""
         from utils.computing_power import settle_task_success_diff

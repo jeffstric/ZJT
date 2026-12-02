@@ -52,6 +52,13 @@ class UserModuleRuntimeConfig:
     runner_shutdown_timeout_seconds: float = 10.0
     max_operation_timeout_seconds: int = 1800
     db_operation_timeout_seconds: float = 15.0
+    import_timeout_seconds: float = 120.0
+    # 导入接口外层兜底预算相对内层导入预算的余量。
+    # 内层（services/user_module_import_service.py）用 import_timeout_seconds
+    # 做软截止，到点自行收尾并返回结构化结果；外层再加一段余量，保证正常路径下
+    # 内层先返回，外层只用于「内层彻底卡死（如 DB 锁等待）」的兜底。
+    # 余量必须 > 0，否则外层会先于内层超时，重现「接口报失败但后台仍在导入」。
+    import_outer_grace_seconds: float = 30.0
     scheduler_interval_seconds: int = 3
     scheduler_batch_size: int = 50
     max_prefer_wait_seconds: int = 10

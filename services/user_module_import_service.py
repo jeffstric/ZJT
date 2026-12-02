@@ -32,6 +32,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import monotonic
 from typing import Any, Dict, List, Optional
 
 from config.constant import (
@@ -42,11 +43,28 @@ from config.constant import (
     USER_MODULE_IMPORT_MAX_SCAN_ENTRIES,
     USER_MODULE_IMPORT_MAX_TOTAL_UNCOMPRESSED_BYTES,
     USER_MODULE_IMPORT_MAX_UPLOAD_BYTES,
+    USER_MODULE_IMPORT_TIMEOUT_SECONDS,
 )
 from module_runtime.manifest import ModuleManifest, compute_release_digest, load_manifest
 from module_runtime.paths import get_user_module_root, resolve_within_root
 
 logger = logging.getLogger(__name__)
+
+
+class _ImportDeadlineExceeded(Exception):
+    """导入预算用尽，尚未开始写入当前 Release。
+
+    ⚠️ 刻意不继承 TimeoutError：Python 3.11 起 asyncio.TimeoutError 就是
+    TimeoutError 的别名，若本异常继承 TimeoutError，API 层捕获 wait_for 超时的
+    `except asyncio.TimeoutError` 会把「内层预算用尽、已干净收尾」误判成
+    「外层兜底超时、后台仍在跑」，返回误导性提示。
+    """
+
+
+def _check_import_deadline(deadline: Optional[float]) -> None:
+    if deadline is not None and monotonic() >= deadline:
+        raise _ImportDeadlineExceeded("模块导入处理超时，请缩小导入范围后重试")
+
 
 _WINDOWS_DRIVE_PREFIX = tuple(chr(code) + ":" for code in range(ord("a"), ord("z") + 1)) + tuple(
     chr(code) + ":" for code in range(ord("A"), ord("Z") + 1)
@@ -92,6 +110,9 @@ class DiskReleaseItem:
 class DiskScanReport:
     items: List[DiskReleaseItem] = field(default_factory=list)
     truncated: bool = False  # 目录数超过扫描上限，未全部检查
+    # 整体级错误（如导入预算用尽），与单个 Release 的 item.error 区分：
+    # 整体错误意味着本次导入未完成，items 只是已完成部分的结果。
+    error: Optional[str] = None
 
 
 def _load_manifest_dict(manifest_path: Path) -> Dict[str, Any]:
@@ -183,14 +204,14 @@ def validate_release_dir(release_dir: Path) -> Dict[str, Any]:
     return manifest
 
 
-def _virus_scan_if_enabled(release_dir: Path) -> None:
+def _virus_scan_if_enabled(release_dir: Path, deadline: float) -> None:
     """开关开启时对整个 Release 目录做病毒扫描；发现病毒或不可用则抛错。"""
 
     from services.user_module_virus_scan import scan_release_for_viruses, virus_scan_enabled
 
     if not virus_scan_enabled():
         return
-    scan_release_for_viruses(release_dir)
+    scan_release_for_viruses(release_dir, check_deadline=lambda: _check_import_deadline(deadline))
 
 
 def _scan_release_dir(release_dir: Path, module_root: Path) -> DiskReleaseItem:
@@ -217,7 +238,9 @@ def _scan_release_dir(release_dir: Path, module_root: Path) -> DiskReleaseItem:
     return item
 
 
-def scan_disk_releases(module_id: Optional[str] = None) -> DiskScanReport:
+def scan_disk_releases(
+    module_id: Optional[str] = None, *, deadline: Optional[float] = None,
+) -> DiskScanReport:
     """扫描用户模块根目录下的 Release 目录（只读）。
 
     module_id 为空时扫描全部模块目录。损坏/不一致的目录标记 invalid 并附原因。
@@ -237,6 +260,7 @@ def scan_disk_releases(module_id: Optional[str] = None) -> DiskScanReport:
         module_dirs = [entry for entry in module_dirs if entry.name == module_id]
     scanned = 0
     for module_dir in module_dirs:
+        _check_import_deadline(deadline)
         releases_dir = module_dir / "releases"
         if not releases_dir.is_dir():
             continue
@@ -249,6 +273,7 @@ def scan_disk_releases(module_id: Optional[str] = None) -> DiskScanReport:
             key=lambda entry: entry.name,
         )
         for release_dir in release_dirs:
+            _check_import_deadline(deadline)
             if scanned >= USER_MODULE_IMPORT_MAX_SCAN_ENTRIES:
                 report.truncated = True
                 logger.warning(
@@ -309,22 +334,40 @@ def import_disk_releases(module_id: Optional[str] = None) -> DiskScanReport:
 
     from module_runtime.compatibility import load_core_abi
 
-    report = scan_disk_releases(module_id)
+    deadline = monotonic() + USER_MODULE_IMPORT_TIMEOUT_SECONDS
+    # 扫描阶段同样受预算约束；超时转成结构化报告（truncated）而不是异常冒泡，
+    # 免得 API 层把它当成「后台仍在处理」的外层超时。
+    try:
+        report = scan_disk_releases(module_id, deadline=deadline)
+        _check_import_deadline(deadline)
+    except _ImportDeadlineExceeded as exc:
+        logger.warning("磁盘导入预算用尽: %s", exc)
+        return DiskScanReport(
+            items=[],
+            truncated=True,
+            error=str(exc),
+        )
     abi = load_core_abi()
     module_root = get_user_module_root()
-    for item in report.items:
+    for index, item in enumerate(report.items):
         if item.status != "valid":
             continue
         manifest = item.manifest or {}
         try:
+            _check_import_deadline(deadline)
             release_dir = resolve_within_root(module_root, *item.release_path.split("/"), must_exist=True)
-            _virus_scan_if_enabled(release_dir)
+            _virus_scan_if_enabled(release_dir, deadline)
+            _check_import_deadline(deadline)
             _register_manifest(item, manifest, abi)
         except Exception as exc:  # noqa: BLE001 - 单个失败不应阻断其余 Release
             logger.exception("导入 Release 失败: %s/%s", item.module_id, item.release_name)
             item.status = "invalid"
             item.action = "failed"
             item.error = str(exc)[:1000]
+            if isinstance(exc, _ImportDeadlineExceeded):
+                del report.items[index + 1:]
+                report.truncated = True
+                break
     return report
 
 
@@ -635,17 +678,23 @@ def import_uploaded_archive(data: bytes, filename: str = "") -> DiskScanReport:
         release_path="",
     )
     extract_dir: Optional[Path] = None
+    deadline = monotonic() + USER_MODULE_IMPORT_TIMEOUT_SECONDS
     try:
         extract_dir = extract_upload_archive(data, filename)
+        _check_import_deadline(deadline)
         release_root = _locate_release_root(extract_dir)
         manifest = validate_release_dir(release_root)
         item.module_id = str(manifest["module_id"])
         item.version = str(manifest["version"])
         item.manifest = manifest
         # 复制进模块区之前完成病毒扫描，带毒内容不会落进标准目录
-        _virus_scan_if_enabled(release_root)
+        _check_import_deadline(deadline)
+        _virus_scan_if_enabled(release_root, deadline)
+        abi = load_core_abi()
+        # 写入开始后等待本次发布结束，确保响应和实际导入结果一致。
+        _check_import_deadline(deadline)
         item = _copy_release_to_module_root(release_root, manifest)
-        _register_manifest(item, manifest, load_core_abi())
+        _register_manifest(item, manifest, abi)
     except Exception as exc:  # noqa: BLE001 - 统一转为结构化结果，交由 API 层呈现
         logger.exception("上传导入 Release 失败")
         item.status = "invalid"
