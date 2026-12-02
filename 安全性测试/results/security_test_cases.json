@@ -1,0 +1,146 @@
+[
+  {
+    "category": "鉴权",
+    "case": "随机Bearer",
+    "value": "Bearer 63af49efddee83c86507e8310cf4d280",
+    "expected": "401"
+  },
+  {
+    "category": "鉴权",
+    "case": "随机Bearer",
+    "value": "Bearer 04395b588d32e6b6ab5f7a6221bb6fd0",
+    "expected": "401"
+  },
+  {
+    "category": "鉴权",
+    "case": "随机Bearer",
+    "value": "Bearer 6b1e37d1f4e0aa21537f0ed0a8abf9a7",
+    "expected": "401"
+  },
+  {
+    "category": "鉴权",
+    "case": "随机Bearer",
+    "value": "Bearer 973ebbe9c2ad33af41e06a3536362407",
+    "expected": "401"
+  },
+  {
+    "category": "鉴权",
+    "case": "随机Bearer",
+    "value": "Bearer d6768dd596365b05a27097e73719a2f2",
+    "expected": "401"
+  },
+  {
+    "category": "鉴权",
+    "case": "空Bearer",
+    "value": "Authorization: Bearer",
+    "expected": "401"
+  },
+  {
+    "category": "鉴权",
+    "case": "alg=none",
+    "value": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJ0ZXN0LXVzZXIifQ.",
+    "expected": "拒绝"
+  },
+  {
+    "category": "越权",
+    "case": "替换user_id",
+    "value": "?user_id=1002",
+    "expected": "403/400"
+  },
+  {
+    "category": "越权",
+    "case": "替换user_id",
+    "value": "?user_id=0",
+    "expected": "403/400"
+  },
+  {
+    "category": "越权",
+    "case": "替换user_id",
+    "value": "?user_id=-1",
+    "expected": "403/400"
+  },
+  {
+    "category": "越权",
+    "case": "替换user_id",
+    "value": "?user_id=999999999",
+    "expected": "403/400"
+  },
+  {
+    "category": "越权",
+    "case": "替换user_id",
+    "value": "?user_id=1002%00",
+    "expected": "403/400"
+  },
+  {
+    "category": "越权",
+    "case": "替换user_id",
+    "value": "?user_id=01002",
+    "expected": "403/400"
+  },
+  {
+    "category": "越权",
+    "case": "跨租户",
+    "value": "X-Tenant-ID: tenant-b",
+    "expected": "403"
+  },
+  {
+    "category": "越权",
+    "case": "提升角色",
+    "value": "role=admin",
+    "expected": "403"
+  },
+  {
+    "category": "越权",
+    "case": "随机资源UUID",
+    "value": "5d2246ab-c1ab-4f7c-89e7-a68b82f16b48",
+    "expected": "403"
+  },
+  {
+    "category": "Token",
+    "case": "随机hex-16",
+    "value": "5776c98872c2a4d7",
+    "expected": "401"
+  },
+  {
+    "category": "Token",
+    "case": "随机hex-32",
+    "value": "0b6b5260aac07470ec155732856025d2",
+    "expected": "401"
+  },
+  {
+    "category": "Token",
+    "case": "随机hex-64",
+    "value": "82882226c139a8d0c6c7367aae9a4c3fd5d1e898cc2a8bdc153dd3db1210e776",
+    "expected": "401"
+  },
+  {
+    "category": "Token",
+    "case": "随机hex-128",
+    "value": "c7c20759eb602481de1c1512b2c351d625799710fa8bdb261741c03cd34cdd61b2eeef0e3ad1c6c03edff1c4034a62a9db0d5a7cf4463681b7221974471108fc",
+    "expected": "401"
+  },
+  {
+    "category": "Token",
+    "case": "过期JWT",
+    "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0LXVzZXIiLCJleHAiOjE2MDAwMDAwMDB9.vIs2vta-9u6i3ArOosyjq-yO",
+    "expected": "401"
+  },
+  {
+    "category": "Token",
+    "case": "nbf未来JWT",
+    "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0LXVzZXIiLCJuYmYiOjQxMDI0NDQ4MDB9.Mh0iVG4X3s9TF4Iv7HTyBjs_",
+    "expected": "401"
+  },
+  {
+    "category": "Token",
+    "case": "错误aud",
+    "value": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0LXVzZXIiLCJhdWQiOiJvdGhlci1hcGkifQ.SCY38x9NTbTu5p6MMZJKtbMM",
+    "expected": "401"
+  },
+  {
+    "category": "Token",
+    "case": "不存在kid",
+    "value": "eyJhbGciOiJIUzI1NiIsImtpZCI6Im5vbmV4aXN0ZW50LWtleSJ9.eyJzdWIiOiJ0ZXN0In0.invalid_signature",
+    "expected": "401"
+  }
+]
