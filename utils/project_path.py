@@ -3,13 +3,16 @@
 提供统一的项目根目录获取和验证功能，以及上传路径管理
 """
 
+import ipaddress
 import os
 import sys
 import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
-from urllib.parse import unquote, urlparse
+from urllib.parse import ParseResult, unquote, urlparse
+
+from config.config_util import get_config_value
 
 
 def get_project_root():
@@ -246,6 +249,35 @@ def build_upload_url(*relative_parts: str, host: str = "") -> str:
     relative_path = "/".join(part.strip("/") for part in relative_parts)
     base = host.rstrip("/") if host else ""
     return f"{base}/upload/{relative_path}"
+
+
+def is_configured_site_url(parsed: ParseResult, primary_host: str = "") -> bool:
+    """判断绝对 URL 是否属于本服务，可映射到本站文件路径。"""
+    host = parsed.hostname
+    if parsed.scheme not in ("http", "https") or not host or parsed.username is not None:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if isinstance(literal, ipaddress.IPv6Address):
+            literal = literal.ipv4_mapped or literal
+        if literal.is_loopback or literal.is_unspecified:
+            return True
+
+    for configured in (
+        primary_host,
+        get_config_value("server", "host", default=""),
+        get_config_value("server", "https_host", default=""),
+    ):
+        if configured:
+            base = str(configured).strip()
+            if urlparse(base if "://" in base else f"//{base}").hostname == host:
+                return True
+    return False
 
 
 def resolve_upload_url_to_local_path(url_or_relative_path: str) -> str:

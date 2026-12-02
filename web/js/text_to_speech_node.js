@@ -608,12 +608,7 @@
             if (node.data.refAudioFile) {
               form.append('ref_audio', node.data.refAudioFile);
             } else if (node.data.refAudioUrl) {
-              var refRes = await fetch((typeof proxyDownloadUrl === 'function') ? proxyDownloadUrl(node.data.refAudioUrl) : node.data.refAudioUrl);
-              if (!refRes.ok) {
-                throw new Error('获取参考音频失败: ' + refRes.status);
-              }
-              var refBlob = await refRes.blob();
-              form.append('ref_audio', refBlob, 'ref_audio.wav');
+              form.append('ref_audio_url', node.data.refAudioUrl);
             }
 
             if (node.data.emoControlMethod === 1) {

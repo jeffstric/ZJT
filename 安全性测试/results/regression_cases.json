@@ -1,0 +1,137 @@
+[
+  {
+    "id": "R1",
+    "area": "回归",
+    "name": "合法mp3上传",
+    "expected": "200 submitted",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"audio_id\":7,\"status\":\"submitted\",\"message\":\"Successfully submitted audio generation task\"}"
+  },
+  {
+    "id": "R2",
+    "area": "回归",
+    "name": "站内相对路径音色样例",
+    "expected": "200 submitted",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"audio_id\":8,\"status\":\"submitted\",\"message\":\"Successfully submitted audio generation task\"}"
+  },
+  {
+    "id": "R3",
+    "area": "回归",
+    "name": "合法wav情感参考",
+    "expected": "200 submitted",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"audio_id\":9,\"status\":\"submitted\",\"message\":\"Successfully submitted audio generation task\"}"
+  },
+  {
+    "id": "R4",
+    "area": "回归",
+    "name": "外部URL透传",
+    "expected": "200 submitted",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"audio_id\":10,\"status\":\"submitted\",\"message\":\"Successfully submitted audio generation task\"}"
+  },
+  {
+    "id": "R5",
+    "area": "回归",
+    "name": "本人列角色",
+    "expected": "200 含本人角色",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":3,\"page\":1,\"page_size\":100,\"data\":[{\"id\":15,\"world_id\":6,\"name\":\"sec-h1-re"
+  },
+  {
+    "id": "R6",
+    "area": "回归",
+    "name": "本人角色明细",
+    "expected": "200",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"id\":12,\"world_id\":6,\"name\":\"sec-victim-character-96183736\",\"a"
+  },
+  {
+    "id": "R7",
+    "area": "回归",
+    "name": "本人character/search",
+    "expected": "200 返回角色",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"id\":12,\"world_id\":6,\"name\":\"sec-victim-character-96183736\",\"age\":null,\"identity\":null,\"appearance\":null,\"person"
+  },
+  {
+    "id": "R8",
+    "area": "回归",
+    "name": "本人世界列表",
+    "expected": "200",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":3,\"page\":1,\"page_size\":100,\"data\":[{\"id\":6,\"name\":\"sec"
+  },
+  {
+    "id": "R9",
+    "area": "回归",
+    "name": "本人列场景",
+    "expected": "200",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":2,\"page\":1,\"page_size\":100,\"data\":[{\"id\":7,\"world_id\":"
+  },
+  {
+    "id": "R10",
+    "area": "回归",
+    "name": "本人列道具",
+    "expected": "200",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":2,\"page\":1,\"page_size\":100,\"data\":[{\"id\":7,\"world_id\":"
+  },
+  {
+    "id": "R11",
+    "area": "回归",
+    "name": "本人列剧本",
+    "expected": "200(或权限语义码)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":0,\"page\":1,\"page_size\":20,\"data\":[]}}"
+  },
+  {
+    "id": "R12",
+    "area": "回归",
+    "name": "本人创建营销发布",
+    "expected": "200/400(资产提升失败可接受)",
+    "actual": 400,
+    "passed": true,
+    "evidence": "{\"detail\":\"Source file not found: http://127.0.0.1:13099/upload/sec/test.mp4\"}"
+  },
+  {
+    "id": "R15",
+    "area": "回归",
+    "name": "登录调用reduce-violation",
+    "expected": "200 改写成功(或供应商配置错误)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"改写成功\",\"data\":{\"prompt\":\"阳光明媚的海边小镇，宁静的街道与海岸线，温暖的自然光，远处有渔船与低矮房屋\"}}"
+  },
+  {
+    "id": "R16",
+    "area": "回归",
+    "name": "parse-script 默认模型",
+    "expected": "200(或算力/供应商配置错误)",
+    "actual": 400,
+    "passed": true,
+    "evidence": "{\"code\":-1,\"message\":\"算力检查失败: 无效的认证信息\",\"data\":null}"
+  },
+  {
+    "id": "R17",
+    "area": "回归",
+    "name": "导出已清理素材的可行动报错",
+    "expected": "400 带提示",
+    "actual": 400,
+    "passed": true,
+    "evidence": "{\"success\":false,\"error\":\"素材 x 无法导出（/upload/expired/file.mp4）：该素材的源文件已被服务器到期清理（生成视频缓存只保留有限天数），请重新生成或重新上传后再导出\"}"
+  }
+]
