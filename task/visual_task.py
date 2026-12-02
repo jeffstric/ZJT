@@ -53,6 +53,8 @@ from config.constant import (
     TASK_STATUS_WAITING_BEFORE_FINISH,
     TASK_STATUS_CANCELLED,
     COMFYUI_INSTANCE_BUSY_COOLDOWN_SECONDS,
+    RUNNINGHUB_SLOT_FULL_RETRY_DELAY_SECONDS,
+    RUNNINGHUB_SLOT_SKIP_GLOBAL_LIMIT,
     RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT,
     VIDEO_TASK_RETRY_DELAY_MAX_SECONDS,
     SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS,
@@ -1890,7 +1892,7 @@ def process_task_with_retry(
         if exclude_implementation_id is not None:
             query_kwargs["exclude_implementation_id"] = exclude_implementation_id
         tasks = TasksModel.list_by_type_and_status(
-            task_type, status_list=[0, 1], **query_kwargs
+            task_type, status_list=[TASK_STATUS_QUEUED, TASK_STATUS_PROCESSING], **query_kwargs
         )
 
         if not tasks:
@@ -1996,7 +1998,7 @@ def process_task_with_retry(
                 is_runninghub = is_runninghub_task(ai_tool)
 
                 # ⚠️ RunningHub 槽位控制：QUEUED 状态必须先获取槽位
-                # 获取失败 → 延迟30秒后重试，不计入 try_count
+                # 获取失败 → 延迟 RUNNINGHUB_SLOT_FULL_RETRY_DELAY_SECONDS 后重试，不计入 try_count
                 # 非 RunningHub 任务（如火山引擎等同步/异步 API）不经过此逻辑
                 if is_runninghub and task.status == TASK_STATUS_QUEUED:
                     # 多密钥轮换：先从密钥池领用密钥
@@ -2004,7 +2006,7 @@ def process_task_with_retry(
                     acquired = runninghub_key_pool.acquire_key()
                     if acquired is not None:
                         api_key_index, _api_key, _ = acquired
-                        slot_max_slots = 999999  # 单密钥上限已由 acquire_key 检查，跳过全局检查
+                        slot_max_slots = RUNNINGHUB_SLOT_SKIP_GLOBAL_LIMIT
                     else:
                         api_key_index = runninghub_key_pool.RUNNINGHUB_GLOBAL_KEY_INDEX
                         slot_max_slots = None  # 用默认全局值
@@ -2021,7 +2023,7 @@ def process_task_with_retry(
                     if not slot_acquired:
                         # 槽位已满，延迟此任务。延时同样限定「仍是到期的排队行」：
                         # 期间已被别处推进（接管/终态/已退避）则不动它，也不记延时事件
-                        delay_seconds = 30  # 延迟30秒
+                        delay_seconds = RUNNINGHUB_SLOT_FULL_RETRY_DELAY_SECONDS
                         next_trigger = datetime.now() + timedelta(seconds=delay_seconds)
                         delayed = TasksModel.update(
                             task.id,

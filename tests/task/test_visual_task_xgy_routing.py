@@ -17,10 +17,22 @@ from config.constant import (
     TASK_STATUS_FAILED,
     TASK_STATUS_PROCESSING,
     TASK_STATUS_QUEUED,
+    TASK_TYPE_GENERATE_VIDEO,
 )
+from config.unified_config import DriverImplementationId
 from model.ai_tools_log import AIToolsLogEvent
 from task import visual_task
-from tests.base.scheduler_fake_store import SchedulerFakeStore
+from tests.base.scheduler_fake_store import (
+    DEFAULT_USER_ID,
+    NON_RUNNINGHUB_AI_TOOL_TYPE,
+    SchedulerFakeStore,
+)
+
+# 自托管队列（generate_video_xgy）的两个 provider 各取一个参考生实现方
+XGY_REF2V = DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1
+AUTODL_PRO_REF2V = DriverImplementationId.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1
+# AutoDL.Art 托管工作流，走普通 generate_video 队列
+AUTODL_ART_REF2V = DriverImplementationId.MINIMAX_H3_REFERENCE_AUTODL_V1
 
 
 def _hosted_ids():
@@ -29,8 +41,6 @@ def _hosted_ids():
 
 
 def test_video_entrypoints_route_by_implementation(monkeypatch):
-    from config.unified_config import DriverImplementationId
-
     xgy_id = DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1
     cs_id = DriverImplementationId.MINIMAX_H3_REFERENCE_COMPSHARE_V1
     hosted_ids = _hosted_ids()
@@ -50,7 +60,7 @@ def test_video_entrypoints_route_by_implementation(monkeypatch):
 
 def _patch_minimal_loop(monkeypatch, task, query_calls=None):
     ai_tool = SimpleNamespace(
-        id=task.task_id, type=-1, user_id=1, project_id="p1",
+        id=task.task_id, type=NON_RUNNINGHUB_AI_TOOL_TYPE, user_id=DEFAULT_USER_ID, project_id="p1",
         implementation=visual_task.DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,
         status=visual_task.AI_TOOL_STATUS_PROCESSING,
     )
@@ -78,7 +88,7 @@ def test_implementation_filter_applies_to_main_and_recovery_queries(monkeypatch)
     _patch_minimal_loop(monkeypatch, task, query_calls)
     xgy_id = visual_task.DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1
     visual_task.process_task_with_retry(
-        "generate_video", lambda _task: visual_task.PROCESS_RESULT_IN_FLIGHT,
+        TASK_TYPE_GENERATE_VIDEO, lambda _task: visual_task.PROCESS_RESULT_IN_FLIGHT,
         implementation_id=xgy_id,
     )
     # 候选查询 / 认领后按主键重查 / 末尾卡死恢复查询，三次都带同一组分流参数
@@ -107,10 +117,10 @@ def test_parallel_ticks_claim_same_task_only_once_and_always_release(monkeypatch
         return visual_task.PROCESS_RESULT_IN_FLIGHT
 
     first = threading.Thread(
-        target=lambda: results.append(visual_task.process_task_with_retry("generate_video", process))
+        target=lambda: results.append(visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, process))
     )
     second = threading.Thread(
-        target=lambda: results.append(visual_task.process_task_with_retry("generate_video", process))
+        target=lambda: results.append(visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, process))
     )
     first.start()
     assert entered.wait(timeout=5)
@@ -160,7 +170,8 @@ def _install_fake_upstream(monkeypatch, store, calls, *, block_task_id=None,
     monkeypatch.setattr(visual_task, "_check_task_status", fake_check)
 
 
-@pytest.mark.parametrize("implementation_id", [128, 136], ids=["xgy-128", "autodl-pro-136"])
+@pytest.mark.parametrize("implementation_id", [XGY_REF2V, AUTODL_PRO_REF2V],
+                         ids=["xiangongyun", "autodl-pro"])
 def test_overlapping_rounds_keep_completed_task_terminal(monkeypatch, implementation_id):
     """第一轮读到 A、B 都在排队后卡在 A；后续两轮提交 B 并写入完成。
     放行第一轮后，它手里的 B 仍是 QUEUED 快照——不得写回处理中、不得再次分发。"""
@@ -213,8 +224,8 @@ def _requeue_b_into_future(store):
 
 
 def _move_b_to_plain_queue(store):
-    # 切到 AutoDL.Art 托管工作流（108），此后由普通 generate_video 队列处理
-    store.set_ai_tool(102, implementation=108)
+    # 切到 AutoDL.Art 托管工作流，此后由普通 generate_video 队列处理
+    store.set_ai_tool(102, implementation=AUTODL_ART_REF2V)
 
 
 @pytest.mark.parametrize("mutate", [_cancel_b, _requeue_b_into_future, _move_b_to_plain_queue],
@@ -223,7 +234,7 @@ def test_claimed_task_skipped_when_row_changed_after_snapshot(monkeypatch, mutat
     """候选快照之后记录被取消 / 重新排队到未来 / 切到另一条实现方队列：
     认领后按主键重查不命中即跳过，保留新状态与触发时间，不做任何写入。"""
     store = SchedulerFakeStore()
-    store.add_task(2, 102, implementation=128)
+    store.add_task(2, 102, implementation=XGY_REF2V)
     store.install(monkeypatch, visual_task)
     calls = []
     _install_fake_upstream(monkeypatch, store, calls)
@@ -244,7 +255,7 @@ def test_claimed_task_skipped_when_row_changed_after_snapshot(monkeypatch, mutat
         assert row["try_count"] == 3
         assert row["next_trigger"] > datetime.now()
     else:
-        assert store.tool_row(102)["implementation"] == 108
+        assert store.tool_row(102)["implementation"] == AUTODL_ART_REF2V
         assert row["status"] == TASK_STATUS_QUEUED
 
 
@@ -252,7 +263,7 @@ def test_terminal_landed_between_refresh_and_claim_is_not_dispatched(monkeypatch
     """重查命中时仍是排队，但条件写入之前别处已把任务写成完成：
     QUEUED→PROCESSING 的条件更新必须 0 行，且不调用处理函数。"""
     store = SchedulerFakeStore()
-    store.add_task(2, 102, implementation=128)
+    store.add_task(2, 102, implementation=XGY_REF2V)
     store.install(monkeypatch, visual_task)
     calls = []
     _install_fake_upstream(monkeypatch, store, calls)
@@ -285,7 +296,7 @@ def test_terminal_ai_tool_only_backfills_scheduler_row(monkeypatch, ai_status, t
     只补齐调度表状态，不分发、不退避、不退款、不释放资源、不计入本轮成功数。"""
     store = SchedulerFakeStore()
     store.add_task(2, 102, task_status=TASK_STATUS_PROCESSING, ai_status=ai_status,
-                   implementation=128, try_count=5, project_id="p-102",
+                   implementation=XGY_REF2V, try_count=5, project_id="p-102",
                    result_url="https://example.invalid/done.mp4")
     original_trigger = store.tasks[2]["next_trigger"]
     store.install(monkeypatch, visual_task)
@@ -296,7 +307,7 @@ def test_terminal_ai_tool_only_backfills_scheduler_row(monkeypatch, ai_status, t
     monkeypatch.setattr(visual_task, "_release_comfyui_instance_for_task", release_instance)
 
     result = visual_task.process_task_with_retry(
-        "generate_video", process,
+        TASK_TYPE_GENERATE_VIDEO, process,
         implementation_id=visual_task.SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS,
     )
 
