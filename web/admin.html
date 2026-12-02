@@ -1597,9 +1597,9 @@
                         <div class="um-hero-actions">
                             <button class="action-btn" @click="loadUserModules" :disabled="userModules.loading">
                                 {{ userModules.loading ? t('um_refreshing') : t('btn_refresh') }}
+                            </button>
                             <button class="action-btn" @click="openUserModuleImportModal" :disabled="userModules.loading">
                                 {{ t('um_import') }}
-                            </button>
                             </button>
                             <button class="action-btn primary" @click="openUserModuleCreateModal">
                                 {{ t('um_create') }}

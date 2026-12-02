@@ -1146,13 +1146,21 @@
                     failed: failedItems.length,
                 });
                 const activated = (payload.activated || []).length;
+                // 整体级错误（如导入预算用尽）：items 只含已完成部分，
+                // 只按失败项数播报会让人以为本次什么都没导入而重复提交。
+                const reportError = payload.error || '';
+                const toastParts = [summary];
+                if (activated) toastParts.push(this.t('um_import_activated', { count: activated }));
+                if (reportError) toastParts.push(reportError);
                 this.showToast(
-                    activated ? `${summary}；${this.t('um_import_activated', { count: activated })}` : summary,
-                    failedItems.length ? 'warning' : 'success',
+                    toastParts.join('；'),
+                    (failedItems.length || reportError) ? 'warning' : 'success',
                 );
-                modal.resultError = failedItems.length
-                    ? this.t('um_import_has_failures', { count: failedItems.length })
-                    : '';
+                modal.resultError = reportError
+                    ? reportError
+                    : (failedItems.length
+                        ? this.t('um_import_has_failures', { count: failedItems.length })
+                        : '');
             },
             async activateUserModuleRelease(release) {
                 const module = this.userModuleDetailModal.module;

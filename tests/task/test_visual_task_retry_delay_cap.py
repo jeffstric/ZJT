@@ -55,6 +55,8 @@ with purged_modules('task.visual_task'), stub_modules({
         AI_TOOL_STATUS_CANCELLED=-2,
         AI_TOOL_CANCELLABLE_STATUSES=(0, 3, 4),
         AI_TOOL_ACTIVE_STATUSES=(0, 1, 3, 4, 5, 6),
+        # tasks 表非终态集合（visual_task 顶层引用；补齐调度状态时做 CAS 前置条件）
+        TASK_STATUS_ACTIVE_STATUSES=(0, 1, 3, 4, 5),
         TASK_STATUS_QUEUED=0,
         TASK_STATUS_PROCESSING=1,
         TASK_STATUS_COMPLETED=2,

@@ -16,7 +16,11 @@ try_count、打 RETRY_SCHEDULED 假重试日志。既有测试只覆盖各处理
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
+from model.implementation_attempts import ImplementationAttemptModel
 from task import visual_task
+from utils import computing_power
 
 
 def _setup(monkeypatch, result_value, *, ai_status=None, project_id="p1", try_count=0):
@@ -72,6 +76,65 @@ def _retry_logs(logs):
         for a, kw in logs
         if len(a) > 1 and a[1] == visual_task.AIToolsLogEvent.RETRY_SCHEDULED
     ]
+
+
+@pytest.mark.parametrize("expired", [True, False], ids=["expired", "retry-limit"])
+@pytest.mark.parametrize("status", [
+    visual_task.AI_TOOL_STATUS_COMPLETED,
+    visual_task.AI_TOOL_STATUS_FAILED,
+    visual_task.AI_TOOL_STATUS_PROCESSING,
+], ids=["completed", "already-failed", "active"])
+def test_scheduler_only_refunds_when_failure_transition_wins(monkeypatch, expired, status):
+    func, updates, logs = _setup(monkeypatch, True, ai_status=status)
+    ai_tool = visual_task.AIToolsModel.get_by_id(101)
+    ai_tool.transaction_id = "original-charge"
+    monkeypatch.setattr(visual_task, "_check_task_expiration", lambda _task: expired)
+    monkeypatch.setattr(visual_task, "_check_max_retry_exceeded", lambda _task: not expired)
+    monkeypatch.setattr(visual_task, "_get_max_retry_count", lambda: 10)
+
+    def transition(_task_id, from_statuses, to_status, **_fields):
+        if ai_tool.status not in from_statuses:
+            return 0
+        ai_tool.status = to_status
+        return 1
+
+    monkeypatch.setattr(visual_task.AIToolsModel, "transition_status", transition)
+    attempt_completed = MagicMock()
+    release_slot = MagicMock()
+    refund = MagicMock(return_value=(True, "ok", {}))
+    repair_task_status = MagicMock()
+    monkeypatch.setattr(ImplementationAttemptModel, "mark_active_attempt_completed", attempt_completed)
+    monkeypatch.setattr(visual_task.RunningHubSlotsModel, "release_slot_by_project_id", release_slot)
+    monkeypatch.setattr(visual_task.TasksModel, "transition_status_by_task_id", repair_task_status)
+    monkeypatch.setattr(computing_power, "is_already_refunded", lambda _tool: False)
+    monkeypatch.setattr(computing_power, "resolve_refund_amount", lambda _tool, **_kwargs: 55)
+    monkeypatch.setattr(computing_power, "apply_power_increase_internal", refund)
+
+    visual_task.process_task_with_retry("tt", func)
+
+    if status != visual_task.AI_TOOL_STATUS_PROCESSING:
+        assert ai_tool.status == status
+        refund.assert_not_called()
+        assert updates == []
+        attempt_completed.assert_not_called()
+        release_slot.assert_not_called()
+        assert logs == []
+        if status == visual_task.AI_TOOL_STATUS_FAILED:
+            # CAS 前置条件必须是 tasks 活跃状态集合，不能用调度快照 task.status：
+            # 快照是循环开始时的读值，期间可能已被别的 worker 改成别的活跃态，
+            # 用快照会让补齐永远不命中，任务卡在非终态。
+            repair_task_status.assert_called_once_with(
+                "t-contract-1", list(visual_task.TASK_STATUS_ACTIVE_STATUSES),
+                visual_task.TASK_STATUS_FAILED,
+            )
+        else:
+            repair_task_status.assert_not_called()
+    else:
+        assert ai_tool.status == visual_task.AI_TOOL_STATUS_FAILED
+        assert updates == [(("t-contract-1",), {"status": visual_task.TASK_STATUS_FAILED})]
+        refund.assert_called_once_with(user_id=9, computing_power=55, transaction_id="refund-original-charge")
+        attempt_completed.assert_called_once()
+        release_slot.assert_called_once_with("p1")
 
 
 def test_success_result_counts_as_succeeded(monkeypatch):
