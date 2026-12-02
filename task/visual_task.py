@@ -60,7 +60,11 @@ from model.ai_tool_pipeline_steps import (
     PipelineStepStatus, PipelineStage, PipelineStepType, PipelineStepModel,
 )
 from model.ai_tools_log import AIToolsLogModel, AIToolsLogEvent
-from config.constant import AI_TOOL_CANCELLABLE_STATUSES, AI_TOOL_ACTIVE_STATUSES
+from config.constant import (
+    AI_TOOL_CANCELLABLE_STATUSES,
+    AI_TOOL_ACTIVE_STATUSES,
+    TASK_STATUS_ACTIVE_STATUSES,
+)
 from task.queued_cancel import cancel_requested_flag, commit_deferred_cancel
 from services.generated_video_face_grid_service import maybe_trim_generated_face_grid_prefix
 from utils.aigc_explicit_marker import await_explicit_burn
@@ -1564,7 +1568,7 @@ def process_task_with_retry(task_type, process_func):
     调度器主循环 - 每次触发时处理指定类型的所有待处理任务
 
     ⚠️ 处理顺序（每个 task 按此顺序检查）：
-      1. 过期检查 → FAILED + 释放槽位
+      1. 过期检查 → FAILED + 退费 + 释放槽位
       2. 最大重试次数 → FAILED + 退费 + 释放槽位
       3. RunningHub 槽位控制（QUEUED 任务需先获取槽位才能提交）
       4. 状态分发：
@@ -1610,140 +1614,69 @@ def process_task_with_retry(task_type, process_func):
         success_count = 0
         delayed_count = 0
         expired_count = 0
+        max_retry_exceeded_count = 0
         
         for task in tasks:
             try:
                 logger.info(f"Start processing task: task_id={task.task_id}, table_id={task.id}, status={task.status}, try_count={task.try_count}")
                 ai_tool = None  # 预初始化，保证下方 except 中可安全引用
                 
-                # 检查任务是否过期
-                if _check_task_expiration(task):
-                    # 标记任务为失败（CAS：调度循环拿着旧快照期间任务可能已被用户取消，
-                    # 条件更新保证不覆盖 CANCELLED 终态）
-                    TasksModel.update_by_task_id(task.task_id, status=TASK_STATUS_FAILED)
-                    AIToolsModel.transition_status(
-                        task.task_id, list(AI_TOOL_ACTIVE_STATUSES), AI_TOOL_STATUS_FAILED,
-                        message="任务已过期", completed_time=datetime.now()
-                    )
+                expired = _check_task_expiration(task)
+                if expired:
+                    failure_reason = "任务已过期"
+                elif _check_max_retry_exceeded(task):
+                    failure_reason = f"超过最大重试次数({_get_max_retry_count()})"
+                else:
+                    failure_reason = None
 
-                    # 标记当前实现方尝试为失败
+                if failure_reason:
+                    # ai_tools 终态 CAS 决定哪个 worker 可以执行失败后的副作用。
+                    failed_affected = AIToolsModel.transition_status(
+                        task.task_id, list(AI_TOOL_ACTIVE_STATUSES), AI_TOOL_STATUS_FAILED,
+                        message=failure_reason, completed_time=datetime.now(),
+                    )
+                    if not failed_affected:
+                        ai_tool = AIToolsModel.get_by_id(task.task_id)
+                        if ai_tool and ai_tool.status == AI_TOOL_STATUS_FAILED:
+                            # 上次可能在写入 ai_tools 后中断，仅补齐调度状态。
+                            # CAS 前置条件用活跃状态集合而非调度快照（task.status）：
+                            # 快照是循环开始时的读值，期间可能已被别的 worker 改成
+                            # 另一个活跃态，用快照会让 CAS 永远不命中，任务卡在非终态。
+                            TasksModel.transition_status_by_task_id(
+                                task.task_id, list(TASK_STATUS_ACTIVE_STATUSES), TASK_STATUS_FAILED,
+                            )
+                        logger.info(f"Task {task.task_id} failure CAS missed, keep current state")
+                        continue
+                    TasksModel.update_by_task_id(task.task_id, status=TASK_STATUS_FAILED)
+
                     try:
                         from model.implementation_attempts import ImplementationAttemptModel, ATTEMPT_STATUS_FAILED
                         ImplementationAttemptModel.mark_active_attempt_completed(
-                            task.task_id, ATTEMPT_STATUS_FAILED, error_message="任务已过期"
+                            task.task_id, ATTEMPT_STATUS_FAILED, error_message=failure_reason,
                         )
                     except Exception as e:
-                        logger.warning(f"Failed to mark attempt as failed for expired task {task.task_id}: {e}")
+                        logger.warning(f"Failed to mark attempt as failed for task {task.task_id}: {e}")
 
-                    # 释放 RunningHub 槽位（无条件幂等 no-op，理由同 _handle_task_failure）
                     ai_tool = AIToolsModel.get_by_id(task.task_id)
                     if ai_tool:
+                        _refund_computing_power(ai_tool, failure_reason)
+                        # 无条件释放，覆盖切换实现方之前已预占槽位的任务。
                         if ai_tool.project_id:
                             RunningHubSlotsModel.release_slot_by_project_id(ai_tool.project_id)
                         else:
                             RunningHubSlotsModel.release_slot(task.id, source=RunningHubSlot.SOURCE_TASK)
-
-                    # 过期任务退费（与超最大重试分支同模式：原额+幂等；
-                    # 此前该路径漏退费，卡死 7 天的任务用户被白扣）
-                    if ai_tool:
-                        try:
-                            from utils.computing_power import (
-                                resolve_refund_amount,
-                                build_refund_transaction_id,
-                                is_already_refunded,
-                                power_change_settled,
-                                apply_power_increase_internal,
+                        if not expired:
+                            AIToolsLogModel.log(
+                                task.task_id, AIToolsLogEvent.MAX_RETRY_EXCEEDED,
+                                user_id=ai_tool.user_id, project_id=ai_tool.project_id,
+                                status_to=AI_TOOL_STATUS_FAILED,
+                                message=f"{failure_reason}，终态失败",
                             )
-                            if not is_already_refunded(ai_tool):
-                                expired_refund = resolve_refund_amount(ai_tool)
-                                if expired_refund:
-                                    refund_txn = build_refund_transaction_id(ai_tool) or str(uuid.uuid4())
-                                    # 原实现取 token 失败时整段静默跳过（过期任务白扣不退）
-                                    success, message, _ = apply_power_increase_internal(
-                                        user_id=ai_tool.user_id,
-                                        computing_power=expired_refund,
-                                        transaction_id=refund_txn,
-                                    )
-                                    if power_change_settled(success, message):
-                                        logger.info(f"Expired task {task.task_id} refunded {expired_refund} computing power")
-                                    else:
-                                        logger.warning(
-                                            f"Expired task {task.task_id} refund ({expired_refund}) failed: {message}"
-                                        )
-                        except Exception as e:
-                            logger.warning(f"Failed to refund expired task {task.task_id}: {e}")
-
-                    expired_count += 1
-                    logger.info(f"Task {task.task_id} marked as expired")
-                    continue
-                
-                # 检查是否超过最大重试次数
-                if _check_max_retry_exceeded(task):
-                    # 标记任务为失败（CAS：不覆盖期间发生的用户取消终态，同过期分支）
-                    TasksModel.update_by_task_id(task.task_id, status=TASK_STATUS_FAILED)
-                    AIToolsModel.transition_status(
-                        task.task_id, list(AI_TOOL_ACTIVE_STATUSES), AI_TOOL_STATUS_FAILED,
-                        message=f"超过最大重试次数({_get_max_retry_count()})", completed_time=datetime.now()
-                    )
-
-                    # 标记当前实现方尝试为失败
-                    try:
-                        from model.implementation_attempts import ImplementationAttemptModel, ATTEMPT_STATUS_FAILED
-                        ImplementationAttemptModel.mark_active_attempt_completed(
-                            task.task_id, ATTEMPT_STATUS_FAILED, error_message=f"超过最大重试次数({_get_max_retry_count()})"
-                        )
-                    except Exception as e:
-                        logger.warning(f"Failed to mark attempt as failed for max-retry task {task.task_id}: {e}")
-
-                    # 获取 AI 工具详情用于退还算力和释放槽位
-                    ai_tool = AIToolsModel.get_by_id(task.task_id)
-                    if ai_tool:
-                        # 退还算力（优先按扣费流水原额退还，见 resolve_refund_amount）
-                        try:
-                            from utils.computing_power import (
-                                resolve_refund_amount,
-                                build_refund_transaction_id,
-                                is_already_refunded,
-                                power_change_settled,
-                                apply_power_increase_internal,
-                            )
-
-                            if is_already_refunded(ai_tool):
-                                logger.info(f"Task {task.task_id} already refunded (idempotent transaction), skipping")
-                            else:
-                                computing_power = resolve_refund_amount(ai_tool)
-
-                                if computing_power:
-                                    transaction_id = build_refund_transaction_id(ai_tool) or str(uuid.uuid4())
-                                    logger.info(f"Refunding computing power for user {ai_tool.user_id}")
-
-                                    # 原实现取 token 失败时整段静默跳过（超限任务白扣不退）
-                                    success, message, _ = apply_power_increase_internal(
-                                        user_id=ai_tool.user_id,
-                                        computing_power=computing_power,
-                                        transaction_id=transaction_id,
-                                    )
-                                    if power_change_settled(success, message):
-                                        logger.info(f"Task {task.task_id} exceeded max retry, refunded {computing_power} computing power")
-                                    else:
-                                        logger.error(
-                                            f"Task {task.task_id} max-retry refund ({computing_power}) failed: {message}"
-                                        )
-                        except Exception as e:
-                            logger.error(f"Failed to refund computing power for task {task.task_id}: {e}")
-                        
-                        # 释放 RunningHub 槽位（无条件幂等 no-op，理由同 _handle_task_failure）
-                        if ai_tool.project_id:
-                            RunningHubSlotsModel.release_slot_by_project_id(ai_tool.project_id)
-                        else:
-                            RunningHubSlotsModel.release_slot(task.id, source=RunningHubSlot.SOURCE_TASK)
-                    
-                    expired_count += 1
-                    logger.info(f"Task {task.task_id} marked as failed due to max retry exceeded")
-                    AIToolsLogModel.log(task.task_id, AIToolsLogEvent.MAX_RETRY_EXCEEDED,
-                                       user_id=ai_tool.user_id, project_id=ai_tool.project_id,
-                                       status_to=AI_TOOL_STATUS_FAILED,
-                                       message=f"超过最大重试次数({_get_max_retry_count()})，终态失败")
+                    if expired:
+                        expired_count += 1
+                    else:
+                        max_retry_exceeded_count += 1
+                    logger.info(f"Task {task.task_id} marked as failed: {failure_reason}")
                     continue
                 
                 # 获取 AI 工具详情
@@ -1899,7 +1832,11 @@ def process_task_with_retry(task_type, process_func):
                                            'delay_seconds': delay_seconds,
                                            'next_trigger': next_trigger.isoformat() if next_trigger else None})
                 
-        logger.info(f"Summary: processed={processed_count}, succeeded={success_count}, delayed={delayed_count}, expired={expired_count}")
+        logger.info(
+            f"Summary: processed={processed_count}, succeeded={success_count}, "
+            f"delayed={delayed_count}, expired={expired_count}, "
+            f"max_retry_exceeded={max_retry_exceeded_count}"
+        )
 
         # ⚠️ 卡死恢复机制：修复 tasks 表与 ai_tools 表状态不同步的问题
         # 场景：pipeline before_finish 步骤完成后，implementation_retry_driver 更新了 ai_tools.status

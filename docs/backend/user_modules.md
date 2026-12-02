@@ -223,6 +223,20 @@ Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/
 除上传外，`POST /api/admin/user-modules/import`（body `{module_id?, activate?}`）保留
 整目录复制场景的磁盘扫描导入，内容结构/完整性/病毒扫描与登记逻辑完全一致。
 
+上传和磁盘导入在线程中执行，使用独立的 120 秒处理预算
+（`USER_MODULE_IMPORT_TIMEOUT_SECONDS`）。预算耗尽时停止开始新的 Release 写入。
+已开始的复制和登记会完成，接口随后返回实际结果，并按 `activate` 处理已导入的 Release。
+磁盘批次在登记途中用尽预算时会返回已处理的结果，`truncated=true`，可按 `module_id` 分批重试。
+
+API 层另有外层兜底超时（内层预算 + `USER_MODULE_IMPORT_OUTER_GRACE_SECONDS`
+余量，默认 30 秒），只用于内层彻底卡死（如 DB 锁等待）的极端场景。外层超时返回
+503 `module_import_timeout`，文案明确提示「后台可能仍在处理，请刷新列表确认，
+不要重复提交」——绝不报成「导入失败」，避免管理员重试撞上「已存在」。
+余量必须为正：外层先于内层超时会重现「接口报失败但后台仍在导入」的幽灵导入
+（`_ImportDeadlineExceeded` 刻意不继承 `TimeoutError`，防止 Python 3.11+ 的
+`asyncio.TimeoutError` 别名把内层干净收尾误判成外层超时）。
+整体级错误通过响应的 `data.error` 透出，前端导入弹窗会展示该文案。
+
 已知约束：
 
 - 绑定关系（`user_module_task_binding`）不随导入创建：目标环境的任务条目 ID 与源环境
