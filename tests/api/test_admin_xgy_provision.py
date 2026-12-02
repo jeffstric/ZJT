@@ -16,7 +16,7 @@ import pytest
 import requests
 from fastapi import HTTPException
 
-from api import admin as admin_api
+from api import admin_comfyui_instance_pool as admin_api
 from task.visual_drivers.xiangongyun_instance_manager import XiangongyunApiError
 
 ADMIN_ID = 23
