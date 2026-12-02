@@ -7,8 +7,9 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, File, Form, Header, Query, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from starlette.background import BackgroundTask
 
 from config.constant import (
     USER_MODULE_COMFYUI_CONNECTOR,
@@ -742,7 +743,7 @@ async def import_user_module_upload(
     file: UploadFile = File(...),
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ):
-    """上传 Release 的 zip 压缩包，校验后导入并可选激活。
+    """上传 Release 的 zip/7z/rar 压缩包，校验后导入并可选激活。
 
     zip 内应是 Release 目录的内容（根级 manifest.json；也兼容把 Release 目录
     本身作为唯一内层目录打包）。服务端做 zip 安全校验（路径穿越/软链接/
@@ -1106,6 +1107,41 @@ def _read_release_file_sync(release_dir: Path, relative_path: str):
         "size": size,
         "content": path.read_text(encoding="utf-8"),
     }
+
+
+@router.get("/{module_id}/releases/{release_id}/export")
+async def export_release(
+    module_id: str,
+    release_id: int,
+    archive_format: str = Query(default="zip", alias="format", pattern="^(zip|7z|rar)$"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    """把指定 Release 导出为可直接上传导入的 zip/7z/rar 压缩包。"""
+    _admin, error = await _require_admin_user(authorization)
+    if error:
+        return error
+    from services.user_module_export_service import create_release_export
+
+    try:
+        release, release_dir = await _resolve_release_dir(module_id, release_id)
+        artifact = await asyncio.to_thread(
+            create_release_export,
+            release_dir,
+            module_id=module_id,
+            version=release.version,
+            code_digest=release.code_digest,
+            archive_format=archive_format,
+        )
+        return FileResponse(
+            path=artifact.path,
+            media_type=artifact.media_type,
+            filename=artifact.filename,
+            background=BackgroundTask(artifact.cleanup),
+        )
+    except FileNotFoundError:
+        return _failure(ValueError("Release 目录不存在"), 404)
+    except Exception as exc:
+        return _failure(exc)
 
 
 @router.get("/{module_id}/releases/{release_id}/files")
