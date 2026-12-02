@@ -39,6 +39,7 @@ from utils.audio_duration_util import (
 from utils.computing_power import is_video_edit_billing_task
 from utils.image_upload_utils import compress_and_upload_image_sync, upload_media_to_cdn_sync
 from utils.video_compressor import prepare_seedance_reference_video_sync
+from utils.content_moderation_error import build_submit_error_from_http_exception
 from model.ai_tool_pipeline_steps import PipelineStepModel, PipelineStepStatus, PipelineStepType, PipelineStage
 from .face_mask_prompt import ensure_face_mask_hint
 
@@ -693,6 +694,19 @@ class SeedanceVolcengineV1Driver(SeedanceHumanAssetMixin, BaseVideoDriver):
             error_msg = str(e)
             self.logger.error(f"Seedance submit_task error: {error_msg}")
             self.logger.error(traceback.format_exc())
+
+            # 网关 4xx 业务错误（内容审核/版权拦截等）优先转成 USER 友好文案：
+            # 只 str(e) 会丢掉 response_body 里的真实原因，最终被兜底成
+            # "服务异常，请联系技术支持"，用户与 Agent 都无法知道该换素材。
+            moderation_error = build_submit_error_from_http_exception(
+                e, driver_label="Seedance 任务提交"
+            )
+            if moderation_error:
+                self.logger.warning(
+                    f"Seedance 提交被内容审核拦截: "
+                    f"{moderation_error.get('error_detail', '')}"
+                )
+                return moderation_error
 
             if "timeout" in error_msg.lower() or "connection" in error_msg.lower():
                 return {

@@ -229,8 +229,9 @@ policy violation, please modify your prompt and try again (request id: ...)
 |--------|------|----------|
 | `prompt` | 提示词 / 输入文本敏感 | 修改提示词；引导「降低违规」 |
 | `reference_image` | 参考图 / 输入图敏感 | 更换参考图 |
+| `reference_video` | 参考视频 / 输入视频敏感 | 更换参考视频 |
 | `output` | 生成结果被判敏感 | 调整提示词或参考图后重试 |
-| `copyright` | 版权 / 商标 | 去掉受保护形象 / 品牌描述或素材 |
+| `copyright` | 版权 / 商标 | 去掉受保护形象 / 品牌描述或素材；输入参考视频版权时给出「换参考视频」专属文案 |
 | `general` | 能判定为审核失败，无法细分 | 检查提示词和参考图 |
 
 ### 5.2 识别优先级
@@ -239,9 +240,11 @@ policy violation, please modify your prompt and try again (request id: ...)
    - `invalid_prompt` → `prompt`  
    - `moderation_blocked` → `general`（可用 safety_violations 补标签）  
    - `InputTextSensitiveContentDetected` → `prompt`  
-   - `InputImageSensitiveContentDetected` / `InputVideoSensitiveContentDetected` → `reference_image`  
+   - `InputImageSensitiveContentDetected` → `reference_image`  
+   - `InputVideoSensitiveContentDetected` → `reference_video`（叠加 copyright/trademark 时进一步细分为「参考视频版权」专属文案）  
    - `OutputImageSensitiveContentDetected` / `OutputVideoSensitiveContentDetected` / `OutputTextSensitiveContentDetected` / `OutputAudioSensitiveContentDetected` → `output`  
-   - `SensitiveContentDetected` → `general`  
+   - `SensitiveContentDetected` → `general`
+   - 网关（TopenRouter 等）透传的 `upstream_<code>` 前缀在分类前剥离（`_strip_upstream_prefix`），不影响上表匹配
 2. **Gemini 内嵌原因码**（`image generation blocked [REASON]`）  
    - `IMAGE_SAFETY` → `output`（+ 标签 safety）  
    - `IMAGE_PROHIBITED_CONTENT` / `PROHIBITED_CONTENT` → `prompt`（+ prohibited）  
@@ -252,6 +255,21 @@ policy violation, please modify your prompt and try again (request id: ...)
    - `channel_error`：**必须**结合 blocked / safety / prohibited / copyright 类 message，不能全盘当审核  
 
 **注意：** `code=channel:image_generation_failed` **单独不足**以判定审核失败。
+
+### 5.2.1 提交阶段 HTTP 4xx 的审核错误（2026-12-01 补强）
+
+网关把内容审核拦截以 **HTTP 400** 返回（典型：火山 Seedance 参考视频版权
+`upstream_InputVideoSensitiveContentDetected.PolicyViolation`），响应体不会进入
+`_validate_submit_response` 的 `{"error": ...}` 分支。链路约定：
+
+1. `base_video_driver._request` 在 HTTPError 上挂 `e.response_body`；
+2. Seedance 三实现（volcengine/topenrouter、huimengi、kkidc）的 `submit_task`
+   异常分支统一调用 `build_submit_error_from_http_exception(e)`，命中审核时返回
+   `error_type=USER`、`retry=False`、`error=友好文案`（与 200+error 分支口径一致）；
+3. `task/visual_task._resolve_submit_failure_reason(error, error_type, error_detail)`
+   在 error 被兜底成「服务异常」时，用 `error_detail` 再做一次审核分类，命中即
+   写入友好文案（历史数据同样适用：`ai_tools_logs.detail.error_detail` 里已有原文）。
+
 
 ### 5.3 标签映射（violations → 中文）
 
@@ -551,3 +569,4 @@ else:
 | 2026-09-03 | **故事板违规提示补漏**：`mapSceneAssetCandidates` 透传候选 `error`；卡片角标（`assetBadge`）、主预览空态（`mediaFrame`）、时间轴首帧占位（`renderTimelineMediaFrame`）失败态命中违规时显示「内容违规」红色变体（hover 友好文案）；智能体流 `error` 分支接入 `ContentViolation.notify` 弹框 |
 | 2026-09-03 | **HTTP 4xx/5xx 响应体保留 + GPT Image 2 驱动接入**：`base_video_driver._request` 在 `raise_for_status()` 抛出 HTTPError 时把已解析的响应体挂到 `e.response_body`（此前 4xx 原文直接丢失，审核/额度错误只能显示「服务异常」）；`gpt_image_common_v1_driver` / `gpt_image_duomi_v1_driver` 提交失败的通用异常分支优先解析 `response_body.error`，经 `build_user_error_from_api_error` 产出审核友好文案或真实业务错误（如 `user quota is not enough`），按 USER 错误透传。修复了 sync_mode 链路（`sync_task_executor` 原样透传驱动 error，无需改动）下审核/额度信息被吞的问题。前端 `web/js/image_node.js` 图片编辑 onComplete 补充失败任务原因展示（违规时弹 `ContentViolation.notify`），不再误报「生成成功，但未获取到图片地址」 |
 | 2026-09-03 | **轮询中文案与 duomi 上游原因透传**：`process_task_with_retry` 的 RETRY_SCHEDULED 时间线文案区分「任务处理中，安排下次轮询」（RUNNING 轮询返回 False 的正常调度，该机制自 2026-02 存在）与「处理失败，安排重试」（真实失败），消除误报；`gpt_image_duomi_v1_driver.check_status` 上游 `state=error` 时透传 `message` 字段（如「抱歉，任务处理遇到了一点小问题」），不再只返回写死的「图片生成失败」 |
+| 2026-12-01 | **参考视频版权拦截不再被吞成「服务异常」**：`utils/content_moderation_error.py` 新增 `SOURCE_REFERENCE_VIDEO`、`upstream_` 前缀剥离、`_is_input_video_copyright` 与「参考视频版权」专属文案（`build_submit_error_from_http_exception` 统一 4xx 转换）；Seedance volcengine/topenrouter、huimengi、kkidc 三驱动的 `submit_task` 异常分支接入；`task/visual_task._resolve_submit_failure_reason` 增加 `error_detail` 入参并参与分类（修复前 `InputVideoSensitiveContentDetected.PolicyViolation` 只存在于 error_detail，最终写库/展示为「服务异常，请联系技术支持」）；前端 `web/js/content_violation.js` 同步 `reference_video` / `video_copyright` 文案，避免提示「更换参考图」误导用户。补充单测：`tests/utils/test_content_moderation_error.py`、`tests/task/test_visual_task_failure_reason.py`、`tests/drivers/test_seedance_volcengine_v1_driver.py` |
