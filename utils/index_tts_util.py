@@ -1,14 +1,16 @@
 """
 Index TTS Utility - Functions for interacting with TTS API
 """
+import asyncio
 import logging
 import httpx
 import traceback
 import os
 from typing import Optional, List
+from urllib.parse import urlparse
 import yaml
 from config.config_util import get_config_path
-from utils.project_path import resolve_upload_url_to_local_path
+from utils.project_path import is_configured_site_url, resolve_upload_url_to_local_path
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +43,22 @@ def get_tts_api_url() -> str:
     except Exception as e:
         logger.warning(f"Failed to read TTS API URL from config: {e}, using default")
         return "http://47.98.190.124"
+
+def _resolve_local_reference(reference: Optional[str]) -> Optional[str]:
+    if not reference:
+        return None
+    if reference.lower().startswith(("http://", "https://")):
+        parsed = urlparse(reference)
+        if not parsed.path.startswith("/upload/") or not is_configured_site_url(parsed):
+            return None
+    try:
+        local_path = resolve_upload_url_to_local_path(reference)
+    except ValueError:
+        local_path = None
+    if local_path and os.path.isfile(local_path):
+        return local_path
+    return reference if os.path.isfile(reference) else None
+
 
 async def generate_audio(
     text: str,
@@ -83,26 +101,15 @@ async def generate_audio(
     """
     try:
         # Get TTS API URL from config
-        tts_api_url = get_tts_api_url()
+        tts_api_url = await asyncio.to_thread(get_tts_api_url)
         
         # Step 1: Upload reference audio to TTS server if it's a local file path
         # ref_path 在数据库中可能存为 /upload/...、upload/... 或完整 URL（含 host），
         # 直接 os.path.isfile() 会对带前导斜杠的路径在文件系统根解析而误判为 False，
         # 导致跳过上传、把不可达的路径透传给远程 TTS。这里先归一化为本地绝对路径再判断。
         uploaded_spk_audio_path = spk_audio_path
-        local_spk_path = None
-        if spk_audio_path:
-            try:
-                local_spk_path = resolve_upload_url_to_local_path(spk_audio_path)
-            except ValueError:
-                # 非法/绝对路径等解析失败时走下方 isfile 兜底（原逻辑中兜底不可达）
-                local_spk_path = None
-            if not (local_spk_path and os.path.isfile(local_spk_path)):
-                if os.path.isfile(spk_audio_path):
-                    local_spk_path = spk_audio_path
-                else:
-                    local_spk_path = None
-        if local_spk_path and os.path.isfile(local_spk_path):
+        local_spk_path = await asyncio.to_thread(_resolve_local_reference, spk_audio_path)
+        if local_spk_path:
             logger.info(f"Uploading reference audio to TTS server: {local_spk_path}")
             upload_url = f"{tts_api_url}/upload_reference"
             
@@ -131,18 +138,8 @@ async def generate_audio(
         
         # Step 2: Upload emotion reference audio if provided and is a local file
         uploaded_emo_ref_path = emo_ref_path
-        local_emo_path = None
-        if emo_ref_path:
-            try:
-                local_emo_path = resolve_upload_url_to_local_path(emo_ref_path)
-            except ValueError:
-                local_emo_path = None
-            if not (local_emo_path and os.path.isfile(local_emo_path)):
-                if os.path.isfile(emo_ref_path):
-                    local_emo_path = emo_ref_path
-                else:
-                    local_emo_path = None
-        if local_emo_path and os.path.isfile(local_emo_path):
+        local_emo_path = await asyncio.to_thread(_resolve_local_reference, emo_ref_path)
+        if local_emo_path:
             logger.info(f"Uploading emotion reference audio to TTS server: {local_emo_path}")
             upload_url = f"{tts_api_url}/upload_reference"
             

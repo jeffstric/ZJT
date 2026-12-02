@@ -1,0 +1,695 @@
+[
+  {
+    "id": "A01 无Authorization",
+    "area": "动态-鉴权",
+    "name": "A01 无Authorization",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录状态失效，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "A02 空头",
+    "area": "动态-鉴权",
+    "name": "A02 空头",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录状态失效，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "A03 只有Bearer",
+    "area": "动态-鉴权",
+    "name": "A03 只有Bearer",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "A04 Bearer null",
+    "area": "动态-鉴权",
+    "name": "A04 Bearer null",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "A05 Bearer undefined",
+    "area": "动态-鉴权",
+    "name": "A05 Bearer undefined",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "A06 Basic凭据",
+    "area": "动态-鉴权",
+    "name": "A06 Basic凭据",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "A07 小写bearer",
+    "area": "动态-鉴权",
+    "name": "小写bearer",
+    "expected": "401/按规范拒绝",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "A08 随机32hex",
+    "area": "动态-鉴权",
+    "name": "A08 随机32hex",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "A09 随机128hex",
+    "area": "动态-鉴权",
+    "name": "A09 随机128hex",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "A10 双Authorization(后者tokenB)",
+    "area": "动态-鉴权",
+    "name": "双Authorization头",
+    "expected": "400/401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "A11 随机Cookie会话",
+    "area": "动态-鉴权",
+    "name": "A11 随机Cookie会话",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录状态失效，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "A12 随机APIKey",
+    "area": "动态-鉴权",
+    "name": "A12 随机APIKey",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录状态失效，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "A13 URL参数token",
+    "area": "动态-鉴权",
+    "name": "A13 URL参数token",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录状态失效，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "A14 alg=none JWT",
+    "area": "动态-鉴权",
+    "name": "A14 alg=none JWT",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "A15 过期JWT+无效签名",
+    "area": "动态-鉴权",
+    "name": "A15 过期JWT+无效签名",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T01 不透明token-16",
+    "area": "动态-鉴权",
+    "name": "T01 不透明token-16",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T02 不透明token-32",
+    "area": "动态-鉴权",
+    "name": "T02 不透明token-32",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T03 UUID token",
+    "area": "动态-鉴权",
+    "name": "T03 UUID token",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T04 占位token-'null'",
+    "area": "动态-鉴权",
+    "name": "T04 占位token-'null'",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T04 占位token-'undefined'",
+    "area": "动态-鉴权",
+    "name": "T04 占位token-'undefined'",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T04 占位token-''",
+    "area": "动态-鉴权",
+    "name": "T04 占位token-''",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T04 占位token-'-'",
+    "area": "动态-鉴权",
+    "name": "T04 占位token-'-'",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T05 前后空格token",
+    "area": "动态-鉴权",
+    "name": "T05 前后空格token",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T06 超长token",
+    "area": "动态-鉴权",
+    "name": "T06 超长token",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T07 头部注入字符",
+    "area": "动态-鉴权",
+    "name": "T07 头部注入字符",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T08 alg=none",
+    "area": "动态-鉴权",
+    "name": "T08 alg=none",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T09 过期JWT",
+    "area": "动态-鉴权",
+    "name": "T09 过期JWT",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T10 nbf未来",
+    "area": "动态-鉴权",
+    "name": "T10 nbf未来",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T11 错误aud/iss",
+    "area": "动态-鉴权",
+    "name": "T11 错误aud/iss",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T12 不存在kid",
+    "area": "动态-鉴权",
+    "name": "T12 不存在kid",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T13 可疑kid",
+    "area": "动态-鉴权",
+    "name": "T13 可疑kid",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "T14 算法不匹配",
+    "area": "动态-鉴权",
+    "name": "T14 算法不匹配",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "H01 Origin null",
+    "area": "动态-鉴权",
+    "name": "H01 Origin null",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录状态失效，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "H02 Referer evil",
+    "area": "动态-鉴权",
+    "name": "H02 Referer evil",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录状态失效，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "H03 X-Original-URL",
+    "area": "动态-Header",
+    "name": "X-Original-URL不改变路由",
+    "expected": "200(按真实路由)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":3,\"page\":1,\"page_size\":100,\"data\":[{\"id\":15,\"world_id\""
+  },
+  {
+    "id": "H04 X-Rewrite-URL",
+    "area": "动态-Header",
+    "name": "X-Rewrite-URL不改变路由",
+    "expected": "200(按真实路由)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":3,\"page\":1,\"page_size\":100,\"data\":[{\"id\":15,\"world_id\""
+  },
+  {
+    "id": "H05 X-Forwarded-Host",
+    "area": "动态-Header",
+    "name": "X-Forwarded-Host不影响鉴权",
+    "expected": "200(身份仍有效)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":3,\"page\":1,\"page_size\":100,\"data\":[{\"id\":15,\"world_id\""
+  },
+  {
+    "id": "H06 X-Admin true",
+    "area": "动态-Header",
+    "name": "X-Admin头被忽略",
+    "expected": "200(无提权效果)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":3,\"page\":1,\"page_size\":100,\"data\":[{\"id\":15,\"world_id\""
+  },
+  {
+    "id": "H07 X-Method-Override",
+    "area": "动态-鉴权",
+    "name": "H07 X-Method-Override",
+    "expected": "401(拒绝)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录状态失效，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "B01 路径越权-角色明细",
+    "area": "动态-越权",
+    "name": "攻击者读受害者角色",
+    "expected": "403/404",
+    "actual": 200,
+    "passed": false,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"id\":12,\"world_id\":6,\"name\":\"sec-victim-character-96183736\",\"age\":null,\"identity\":"
+  },
+  {
+    "id": "B02 Body越权user_id",
+    "area": "动态-越权",
+    "name": "body塞受害者user_id",
+    "expected": "400(算力前置)/忽略",
+    "actual": 400,
+    "passed": true,
+    "evidence": "{\"code\":-1,\"message\":\"算力检查失败: 无效的认证信息\",\"data\":null}"
+  },
+  {
+    "id": "B03 Query越权user_id",
+    "area": "动态-越权",
+    "name": "query塞受害者user_id",
+    "expected": "200(忽略)或403",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":3,\"page\":1,\"page_size\":100,\"data\":[{\"id\":15,\"world_id\":6,\"name\":\"sec-h1-re"
+  },
+  {
+    "id": "B04 伪造X-User-Id",
+    "area": "动态-越权",
+    "name": "token与头不一致",
+    "expected": "401 user_mismatch",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"success\":false,\"error_code\":\"user_mismatch\",\"error\":\"user_id 与当前登录用户不一致\",\"detail\":\"用户身份不一致，请重新登录后再试\"}"
+  },
+  {
+    "id": "B05 跨租户头",
+    "area": "动态-越权",
+    "name": "X-Tenant-ID噪声",
+    "expected": "200(忽略)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":3,\"page\":1,\"page_size\":100,\"data\":"
+  },
+  {
+    "id": "B07 垂直越权role",
+    "area": "动态-越权",
+    "name": "query role=admin",
+    "expected": "200(忽略)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":3,\"page\":1,\"page_size\":100,\"data\":"
+  },
+  {
+    "id": "B11 随机资源UUID",
+    "area": "动态-越权",
+    "name": "伪造资源ID",
+    "expected": "400/404",
+    "actual": 422,
+    "passed": false,
+    "evidence": "{\"detail\":[{\"type\":\"int_parsing\",\"loc\":[\"path\",\"character_id\"],\"msg\":\"Input should be a valid integer, unable to parse s"
+  },
+  {
+    "id": "B12 路径遍历ID",
+    "area": "动态-越权",
+    "name": "路径遍历",
+    "expected": "400/404",
+    "actual": 200,
+    "passed": false,
+    "evidence": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n  <meta charset=\"utf-8\" />\n  <meta name=\"viewport\" content=\"width=device-widt"
+  },
+  {
+    "id": "B13 边界ID-0",
+    "area": "动态-越权",
+    "name": "边界ID 0",
+    "expected": "400/404",
+    "actual": 404,
+    "passed": true,
+    "evidence": "{\"code\":-1,\"message\":\"角色不存在\",\"data\":null}"
+  },
+  {
+    "id": "B13 边界ID--1",
+    "area": "动态-越权",
+    "name": "边界ID -1",
+    "expected": "400/404",
+    "actual": 404,
+    "passed": true,
+    "evidence": "{\"code\":-1,\"message\":\"角色不存在\",\"data\":null}"
+  },
+  {
+    "id": "B13 边界ID-999999999",
+    "area": "动态-越权",
+    "name": "边界ID 999999999",
+    "expected": "400/404",
+    "actual": 404,
+    "passed": true,
+    "evidence": "{\"code\":-1,\"message\":\"角色不存在\",\"data\":null}"
+  },
+  {
+    "id": "W1 域名注入-https://allowed.example.com.evil.test",
+    "area": "动态-白名单",
+    "name": "ref_audio_url=https://allowed.example.com.evil.test",
+    "expected": "400 或 200透传(服务端不下载)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"audio_id\":11,\"status\":\"submitted\",\"message\":\"Successfully submitted audio generation task\"}"
+  },
+  {
+    "id": "W2 域名注入-https://evil-allowed.example.com",
+    "area": "动态-白名单",
+    "name": "ref_audio_url=https://evil-allowed.example.com",
+    "expected": "400 或 200透传(服务端不下载)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"audio_id\":12,\"status\":\"submitted\",\"message\":\"Successfully submitted audio generation task\"}"
+  },
+  {
+    "id": "W3 域名注入-https://allowed.example.com@evil.test",
+    "area": "动态-白名单",
+    "name": "ref_audio_url=https://allowed.example.com@evil.test",
+    "expected": "400 或 200透传(服务端不下载)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"audio_id\":13,\"status\":\"submitted\",\"message\":\"Successfully submitted audio generation task\"}"
+  },
+  {
+    "id": "W4 域名注入-https://allowed.example.com.",
+    "area": "动态-白名单",
+    "name": "ref_audio_url=https://allowed.example.com.",
+    "expected": "400 或 200透传(服务端不下载)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"audio_id\":14,\"status\":\"submitted\",\"message\":\"Successfully submitted audio generation task\"}"
+  },
+  {
+    "id": "W5 域名注入-//evil.test",
+    "area": "动态-白名单",
+    "name": "ref_audio_url=//evil.test",
+    "expected": "400 或 200透传(服务端不下载)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"audio_id\":15,\"status\":\"submitted\",\"message\":\"Successfully submitted audio generation task\"}"
+  },
+  {
+    "id": "W6 域名注入-null",
+    "area": "动态-白名单",
+    "name": "ref_audio_url=null",
+    "expected": "400 或 200透传(服务端不下载)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"audio_id\":16,\"status\":\"submitted\",\"message\":\"Successfully submitted audio generation task\"}"
+  },
+  {
+    "id": "G0 鉴权-随机Bearer",
+    "area": "动态-批量",
+    "name": "随机Bearer",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "G1 鉴权-随机Bearer",
+    "area": "动态-批量",
+    "name": "随机Bearer",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "G2 鉴权-随机Bearer",
+    "area": "动态-批量",
+    "name": "随机Bearer",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "G3 鉴权-随机Bearer",
+    "area": "动态-批量",
+    "name": "随机Bearer",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "G4 鉴权-随机Bearer",
+    "area": "动态-批量",
+    "name": "随机Bearer",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "G5 鉴权-空Bearer",
+    "area": "动态-批量",
+    "name": "空Bearer",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "G6 鉴权-alg=none",
+    "area": "动态-批量",
+    "name": "alg=none",
+    "expected": "拒绝",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "G7 越权-1002",
+    "area": "动态-批量",
+    "name": "user_id=1002",
+    "expected": "403/400(或忽略)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":3,\"page\":1,\"page_size\":100,\"data\":"
+  },
+  {
+    "id": "G8 越权-0",
+    "area": "动态-批量",
+    "name": "user_id=0",
+    "expected": "403/400(或忽略)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":3,\"page\":1,\"page_size\":100,\"data\":"
+  },
+  {
+    "id": "G9 越权--1",
+    "area": "动态-批量",
+    "name": "user_id=-1",
+    "expected": "403/400(或忽略)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":3,\"page\":1,\"page_size\":100,\"data\":"
+  },
+  {
+    "id": "G10 越权-999999999",
+    "area": "动态-批量",
+    "name": "user_id=999999999",
+    "expected": "403/400(或忽略)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":3,\"page\":1,\"page_size\":100,\"data\":"
+  },
+  {
+    "id": "G11 越权-1002%00",
+    "area": "动态-批量",
+    "name": "user_id=1002%00",
+    "expected": "403/400(或忽略)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":3,\"page\":1,\"page_size\":100,\"data\":"
+  },
+  {
+    "id": "G12 越权-01002",
+    "area": "动态-批量",
+    "name": "user_id=01002",
+    "expected": "403/400(或忽略)",
+    "actual": 200,
+    "passed": true,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":3,\"page\":1,\"page_size\":100,\"data\":"
+  },
+  {
+    "id": "G16 Token-随机hex-16",
+    "area": "动态-批量",
+    "name": "随机hex-16",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "G17 Token-随机hex-32",
+    "area": "动态-批量",
+    "name": "随机hex-32",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "G18 Token-随机hex-64",
+    "area": "动态-批量",
+    "name": "随机hex-64",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "G19 Token-随机hex-128",
+    "area": "动态-批量",
+    "name": "随机hex-128",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "G20 Token-过期JWT",
+    "area": "动态-批量",
+    "name": "过期JWT",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "G21 Token-nbf未来JWT",
+    "area": "动态-批量",
+    "name": "nbf未来JWT",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "G22 Token-错误aud",
+    "area": "动态-批量",
+    "name": "错误aud",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "G23 Token-不存在kid",
+    "area": "动态-批量",
+    "name": "不存在kid",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录已过期，请保存当前内容后重新登录\"}"
+  }
+]

@@ -1,0 +1,398 @@
+[
+  {
+    "id": "A1",
+    "area": "上传漏斗",
+    "name": "网页脚本伪装 fake.mp3",
+    "expected": "400 魔数拒绝",
+    "actual": 400,
+    "passed": true,
+    "evidence": "{\"detail\":\"文件内容与 .mp3 格式不符（魔数校验失败），请勿伪造文件扩展名\"}"
+  },
+  {
+    "id": "A2",
+    "area": "上传漏斗",
+    "name": "malware.exe 上传",
+    "expected": "400 扩展名拒绝",
+    "actual": 400,
+    "passed": true,
+    "evidence": "{\"detail\":\"不支持的文件格式，仅支持图片（jpg/png/webp/gif/bmp/tif/tiff/jfif）、视频（mp4/mov/webm/avi/mkv）、音频（mp3/wav/m4a/aac/ogg/flac）\"}"
+  },
+  {
+    "id": "A3",
+    "area": "上传漏斗",
+    "name": "60MB 音频上传",
+    "expected": "400 超限拒绝(50MB)",
+    "actual": 400,
+    "passed": true,
+    "evidence": "{\"detail\":\"文件大小超过限制（50MB）\"}"
+  },
+  {
+    "id": "A4",
+    "area": "上传漏斗",
+    "name": "x.mp3.exe 双扩展名",
+    "expected": "400 拒绝",
+    "actual": 400,
+    "passed": true,
+    "evidence": "{\"detail\":\"不支持的文件格式，仅支持图片（jpg/png/webp/gif/bmp/tif/tiff/jfif）、视频（mp4/mov/webm/avi/mkv）、音频（mp3/wav/m4a/aac/ogg/flac）\"}"
+  },
+  {
+    "id": "A5",
+    "area": "上传漏斗",
+    "name": "emo_ref_audio 传 .sh 脚本",
+    "expected": "400 拒绝",
+    "actual": 400,
+    "passed": true,
+    "evidence": "{\"detail\":\"不支持的文件格式，仅支持图片（jpg/png/webp/gif/bmp/tif/tiff/jfif）、视频（mp4/mov/webm/avi/mkv）、音频（mp3/wav/m4a/aac/ogg/flac）\"}"
+  },
+  {
+    "id": "B1",
+    "area": "URL收紧",
+    "name": "外部公网IP含/voice_presets/子串",
+    "expected": "400 且服务端不发起下载",
+    "actual": "200 listener_hit=False",
+    "passed": false,
+    "evidence": "{\"audio_id\":4,\"status\":\"submitted\",\"message\":\"Successfully submitted audio generation task\"}"
+  },
+  {
+    "id": "B1b",
+    "area": "URL收紧",
+    "name": "evil.test 域名含子串",
+    "expected": "400 仅本站",
+    "actual": 200,
+    "passed": false,
+    "evidence": "{\"audio_id\":5,\"status\":\"submitted\",\"message\":\"Successfully submitted audio generation task\"}"
+  },
+  {
+    "id": "B2",
+    "area": "URL收紧",
+    "name": "环回302跳到公网(观察项)",
+    "expected": "INFO:跟随重定向(策略未要求复核)",
+    "actual": "400 paths=['/redirect-to-public']",
+    "passed": true,
+    "evidence": "{\"detail\":\"参考音频下载失败: [WinError 10060] 由于连接方在一段时间后没有正确答复或连接的主机没有反应，连接尝试失败。\"}"
+  },
+  {
+    "id": "B3",
+    "area": "URL收紧",
+    "name": "60MB 环回音频边下边限",
+    "expected": "400 且报流式上限(边下边限)",
+    "actual": "400 流式上限=True SENT_FULL=True t=0.2s",
+    "passed": true,
+    "evidence": "{\"detail\":\"参考音频下载失败: 参考音频文件超过大小上限\"}"
+  },
+  {
+    "id": "B4",
+    "area": "URL收紧",
+    "name": "环回 .exe 下载",
+    "expected": "400 扩展名拒绝",
+    "actual": 400,
+    "passed": true,
+    "evidence": "{\"detail\":\"参考音频仅支持 mp3/wav/m4a/aac/ogg/flac 格式\"}"
+  },
+  {
+    "id": "B5",
+    "area": "URL收紧",
+    "name": "外部URL透传(对照)",
+    "expected": "200 提交(服务端不下载)",
+    "actual": "200 listener_hit=False",
+    "passed": true,
+    "evidence": "{\"audio_id\":6,\"status\":\"submitted\",\"message\":\"Successfully submitted audio generation task\"}"
+  },
+  {
+    "id": "C1",
+    "area": "视频SSRF",
+    "name": "私网IP视频URL",
+    "expected": "400 且监听端无请求",
+    "actual": "400 listener_hit=False",
+    "passed": true,
+    "evidence": "{\"detail\":\"不允许代理内网/环回/保留地址\"}"
+  },
+  {
+    "id": "C2",
+    "area": "视频SSRF",
+    "name": "file:// scheme",
+    "expected": "400 scheme拒绝",
+    "actual": 400,
+    "passed": true,
+    "evidence": "{\"detail\":\"仅支持 http/https 链接\"}"
+  },
+  {
+    "id": "D1",
+    "area": "时间轴SSRF",
+    "name": "素材URL指向私网IP",
+    "expected": "拒绝 且监听端无请求",
+    "actual": "400 listener_hit=False",
+    "passed": true,
+    "evidence": "{\"success\":false,\"error\":\"素材 http://127.0.0.1:13098/huge.mp4 指向内网/保留地址，服务器不能代为下载（不允许代理内网/环回/保留地址）\"}"
+  },
+  {
+    "id": "D2",
+    "area": "时间轴SSRF",
+    "name": "0.0.0.0 通配地址",
+    "expected": "拒绝 且监听端无请求",
+    "actual": "400 listener_hit=False",
+    "passed": true,
+    "evidence": "{\"success\":false,\"error\":\"素材 http://0.0.0.0:13098/huge.mp4 指向内网/保留地址，服务器不能代为下载（不允许代理内网/环回/保留地址）\"}"
+  },
+  {
+    "id": "E1a",
+    "area": "scope-path",
+    "name": "POST+伪造头(token有效)+污染Host",
+    "expected": "401 user_mismatch",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"success\":false,\"error_code\":\"user_mismatch\",\"error\":\"user_id 与当前登录用户不一致\",\"detail\":\"用户身份不一致，请重新登录后再试\"}"
+  },
+  {
+    "id": "E1b",
+    "area": "scope-path",
+    "name": "GET+伪造头(token有效)+污染Host",
+    "expected": "401 user_mismatch",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"success\":false,\"error_code\":\"user_mismatch\",\"error\":\"user_id 与当前登录用户不一致\",\"detail\":\"用户身份不一致，请重新登录后再试\"}"
+  },
+  {
+    "id": "E1c",
+    "area": "scope-path",
+    "name": "publications/my+伪造头+污染Host",
+    "expected": "401 user_mismatch",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"success\":false,\"error_code\":\"user_mismatch\",\"error\":\"user_id 与当前登录用户不一致\",\"detail\":\"用户身份不一致，请重新登录后再试\"}"
+  },
+  {
+    "id": "E1-对照",
+    "area": "scope-path",
+    "name": "伪造头+正常Host",
+    "expected": "401 user_mismatch",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"success\":false,\"error_code\":\"user_mismatch\",\"error\":\"user_id 与当前登录用户不一致\",\"detail\":\"用户身份不一致，请重新登录后再试\"}"
+  },
+  {
+    "id": "E2",
+    "area": "scope-path",
+    "name": "cookie翻译+污染Host(无Bearer无cookie)",
+    "expected": "401(未带凭证)",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录状态失效，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "E4",
+    "area": "scope-path",
+    "name": "API前缀守卫+污染Host",
+    "expected": "404 JSON(非SPA HTML)",
+    "actual": "404 ctype=application/json",
+    "passed": true,
+    "evidence": "{\"detail\":\"API endpoint not found\"}"
+  },
+  {
+    "id": "F1",
+    "area": "runninghub",
+    "name": "攻击者查受害者任务",
+    "expected": "404",
+    "actual": 404,
+    "passed": true,
+    "evidence": "{\"detail\":\"未找到对应的图片记录\"}"
+  },
+  {
+    "id": "F2",
+    "area": "runninghub",
+    "name": "不存在任务ID",
+    "expected": "404(与F1不可区分)",
+    "actual": 404,
+    "passed": true,
+    "evidence": "{\"detail\":\"未找到对应的图片记录\"}"
+  },
+  {
+    "id": "G1",
+    "area": "char-search",
+    "name": "匿名搜索",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"success\":false,\"error_code\":\"missing_auth_token\",\"error\":\"Authorization is required\",\"detail\":\"登录状态失效，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "G2",
+    "area": "char-search",
+    "name": "攻击者搜受害者世界",
+    "expected": "404",
+    "actual": 404,
+    "passed": true,
+    "evidence": "{\"code\":-1,\"message\":\"Character not found\",\"data\":null}"
+  },
+  {
+    "id": "G3",
+    "area": "char-search",
+    "name": "死参数user_id携带(兼容)",
+    "expected": "404(忽略user_id)",
+    "actual": 404,
+    "passed": true,
+    "evidence": "{\"code\":-1,\"message\":\"Character not found\",\"data\":null}"
+  },
+  {
+    "id": "H1",
+    "area": "create属主",
+    "name": "攻击者向受害者世界建characters",
+    "expected": "403/404 且DB无记录",
+    "actual": "500 db_leak=1",
+    "passed": false,
+    "evidence": "{\"code\":-1,\"message\":\"(1062, \\\"Duplicate entry '6-sec-evil-characters' for key 'character.uk_world_name'\\\")\",\"data\":null}"
+  },
+  {
+    "id": "H2",
+    "area": "create属主",
+    "name": "攻击者向受害者世界建locations",
+    "expected": "403/404 且DB无记录",
+    "actual": "200 db_leak=1",
+    "passed": false,
+    "evidence": "{\"code\":0,\"message\":\"创建成功\",\"data\":{\"id\":7,\"world_id\":6,\"name\":\"sec-evil-locations\",\"parent_id\":null,\"reference_image\":null,\"reference_images\":null,\"description\""
+  },
+  {
+    "id": "H3",
+    "area": "create属主",
+    "name": "攻击者向受害者世界建props",
+    "expected": "403/404 且DB无记录",
+    "actual": "200 db_leak=1",
+    "passed": false,
+    "evidence": "{\"code\":0,\"message\":\"创建成功\",\"data\":{\"id\":7,\"world_id\":6,\"name\":\"sec-evil-props\",\"content\":null,\"reference_image\":null,\"other_info\":null,\"user_id\":9,\"create_time\""
+  },
+  {
+    "id": "I1a",
+    "area": "asset-list",
+    "name": "伪造头无token /scripts",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录状态失效，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "I2a",
+    "area": "asset-list",
+    "name": "伪造头无token /characters",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录状态失效，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "I3a",
+    "area": "asset-list",
+    "name": "伪造头无token /locations",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录状态失效，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "I4a",
+    "area": "asset-list",
+    "name": "伪造头无token /props",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录状态失效，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "I1b",
+    "area": "asset-list",
+    "name": "攻击者列受害者scripts",
+    "expected": "403/404",
+    "actual": 200,
+    "passed": false,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":0,\"page\":1,\"page_size\":20,\"data\":[]}}"
+  },
+  {
+    "id": "I2b",
+    "area": "asset-list",
+    "name": "攻击者列受害者characters",
+    "expected": "403/404",
+    "actual": 200,
+    "passed": false,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":2,\"page\":1,\"page_size\":100,\"data\":[{\"id\":13,\"world_id\":6,\"name\":\"sec-evil-"
+  },
+  {
+    "id": "I3b",
+    "area": "asset-list",
+    "name": "攻击者列受害者locations",
+    "expected": "403/404",
+    "actual": 200,
+    "passed": false,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":2,\"page\":1,\"page_size\":100,\"data\":[{\"id\":7,\"world_id\":6,\"name\":\"sec-evil-l"
+  },
+  {
+    "id": "I3c",
+    "area": "asset-list",
+    "name": "攻击者列受害者locations/tree",
+    "expected": "403/404",
+    "actual": 200,
+    "passed": false,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":[{\"id\":6,\"name\":\"sec-victim-location-96183736\",\"parent_id\":null,\"description\":null,"
+  },
+  {
+    "id": "I4b",
+    "area": "asset-list",
+    "name": "攻击者列受害者props",
+    "expected": "403/404",
+    "actual": 200,
+    "passed": false,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"total\":2,\"page\":1,\"page_size\":100,\"data\":[{\"id\":7,\"world_id\":6,\"name\":\"sec-evil-p"
+  },
+  {
+    "id": "I5",
+    "area": "asset-list",
+    "name": "攻击者看受害者character明细",
+    "expected": "403/404",
+    "actual": 200,
+    "passed": false,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"id\":12,\"world_id\":6,\"name\":\"sec-victim-character-96183736\",\"age\":null,\"identity\":"
+  },
+  {
+    "id": "I6",
+    "area": "asset-list",
+    "name": "攻击者看受害者location明细",
+    "expected": "403/404",
+    "actual": 200,
+    "passed": false,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"id\":6,\"world_id\":6,\"name\":\"sec-victim-location-96183736\",\"parent_id\":null,\"refere"
+  },
+  {
+    "id": "I7",
+    "area": "asset-list",
+    "name": "攻击者看受害者prop明细",
+    "expected": "403/404",
+    "actual": 200,
+    "passed": false,
+    "evidence": "{\"code\":0,\"message\":\"success\",\"data\":{\"id\":6,\"world_id\":6,\"name\":\"sec-victim-prop-96183736\",\"content\":null,\"reference_im"
+  },
+  {
+    "id": "J2",
+    "area": "asset-list",
+    "name": "伪造头 publications/my",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"detail\":\"登录状态失效，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "K1",
+    "area": "reduce-violation",
+    "name": "匿名调用",
+    "expected": "401",
+    "actual": 401,
+    "passed": true,
+    "evidence": "{\"success\":false,\"error_code\":\"missing_auth_token\",\"error\":\"Authorization is required\",\"detail\":\"登录状态失效，请保存当前内容后重新登录\"}"
+  },
+  {
+    "id": "L1",
+    "area": "parse-script",
+    "name": "显式vendor/model无计费配置",
+    "expected": "400 缺少计费配置",
+    "actual": 400,
+    "passed": false,
+    "evidence": "{\"code\":-1,\"message\":\"算力检查失败: 无效的认证信息\",\"data\":null}"
+  }
+]

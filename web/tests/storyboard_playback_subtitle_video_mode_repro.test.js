@@ -34,7 +34,10 @@ function makeScene(overrides = {}) {
     return {
         id: 101,
         title: '实测分镜',
-        duration: 0.4,
+        // 时长给足 3s：字幕可见窗口 = 整个镜头时长。CI 满负载时测试侧单次 setTimeout
+        // 可能被推迟远超名义值（如 200ms 实跑 1s+），若镜头过短（原 0.4s），采样点会越过
+        // 播放收尾（finishPlayback 会 setSubtitle('') 清空字幕）导致 flaky。
+        duration: 3,
         videoUrl: 'https://cdn.example.com/scene101.mp4',
         firstFrameUrl: 'https://cdn.example.com/scene101.jpg',
         audioEmbedded: false,
@@ -55,24 +58,37 @@ function subtitleEl() {
     return document.querySelector('.preview-subtitle');
 }
 
-/** 播放中采样一次字幕状态，等本镜自然播完引擎完全收尾后再返回（避免异步播放引擎跨用例泄漏） */
-async function sampleSubtitleDuringPlayback() {
+/**
+ * 播放中采样一次字幕状态，等本镜自然播完引擎完全收尾后再返回（避免异步播放引擎跨用例泄漏）。
+ * expectVisible=true（显示类用例）：采样若踩空（负载导致固定 sleep 漂移越过显示起点），
+ * 在本镜剩余窗口内轮询等待字幕出现后再快照，消除对真实定时器精度的依赖（CI 满 CPU 时 flaky）。
+ */
+async function sampleSubtitleDuringPlayback({ expectVisible = false } = {}) {
     // 等播放真正进入本镜（字幕层已挂载、时钟已启动）
     await vi.waitFor(() => {
         expect(state.playback.status).toBe('playing');
     }, { timeout: 2000, interval: 20 });
-    // 取镜中间时刻采样（本镜时长 0.4s）
+    // 取镜内一拍采样（本镜时长 3s，200ms 远在窗口内）
     await new Promise(resolve => setTimeout(resolve, 200));
+    if (expectVisible) {
+        // 本镜 3s，此处 200ms 起轮询 + 2500ms 上限，始终收在窗口内
+        await vi.waitFor(() => {
+            const el = subtitleEl();
+            expect(el).toBeTruthy();
+            expect(el.hidden).toBe(false);
+        }, { timeout: 2500, interval: 20 });
+    }
     const el = subtitleEl();
     const sampled = {
         exists: Boolean(el),
         hidden: el ? el.hidden : null,
         text: el ? (el.querySelector('.preview-subtitle-text')?.textContent ?? el.textContent) : null,
     };
-    // 等本镜自然播完（状态回到 ended/idle），确保模块级播放引擎不在用例间残留
+    // 等本镜自然播完（状态回到 ended/idle），确保模块级播放引擎不在用例间残留；
+    // timeout 按 CI 满负载（每 tick 可能放大数倍）放宽
     await vi.waitFor(() => {
         expect(['ended', 'idle']).toContain(state.playback.status);
-    }, { timeout: 3000, interval: 20 });
+    }, { timeout: 12000, interval: 20 });
     return sampled;
 }
 
@@ -99,7 +115,7 @@ describe('故事板播放界面字幕实测（真实 playback.js）', () => {
         state.scenes = [makeScene({ audioEmbedded: false })];
         state.currentSceneId = 101;
         startPlayback();
-        const sampled = await sampleSubtitleDuringPlayback();
+        const sampled = await sampleSubtitleDuringPlayback({ expectVisible: true });
         expect(sampled.exists).toBe(true);
         expect(sampled.hidden).toBe(false);
         expect(sampled.text.length).toBeGreaterThan(0);
@@ -109,7 +125,7 @@ describe('故事板播放界面字幕实测（真实 playback.js）', () => {
         state.scenes = [makeScene({ audioEmbedded: true })];
         state.currentSceneId = 101;
         startPlayback();
-        const sampled = await sampleSubtitleDuringPlayback();
+        const sampled = await sampleSubtitleDuringPlayback({ expectVisible: true });
         expect(sampled.exists).toBe(true);
         expect(sampled.hidden).toBe(false);
         expect(sampled.text.length).toBeGreaterThan(0);
@@ -121,7 +137,7 @@ describe('故事板播放界面字幕实测（真实 playback.js）', () => {
         ] })];
         state.currentSceneId = 101;
         startPlayback();
-        const sampled = await sampleSubtitleDuringPlayback();
+        const sampled = await sampleSubtitleDuringPlayback({ expectVisible: true });
         expect(sampled.exists).toBe(true);
         expect(sampled.hidden).toBe(false);
         expect(sampled.text.length).toBeGreaterThan(0);
