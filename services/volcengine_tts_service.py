@@ -229,6 +229,9 @@ async def synthesize_speech_for_user(
         try:
             if not AigcExplicitOptOutModel.has_opt_out_user(user_id):
                 burn_explicit_label(file_path, filename, user_id=user_id)
+            else:
+                logger.info(
+                    f"TTS 显式标识跳过（用户已申请全局关闭，第9条留痕）: {filename} (user={user_id})")
         except Exception as e:  # noqa: BLE001
             logger.warning(f"TTS 显式标识烧录异常(不阻断交付): {filename}: {e}")
 

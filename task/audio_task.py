@@ -3,15 +3,18 @@ Audio generation task processing
 """
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta
 import uuid
 import json
 from typing import Optional, Dict, Any
+import httpx
 from model import TasksModel, AIAudioModel
 from model.storyboard import StoryboardModel, StoryboardSceneModel
 from model.storyboard_dialogue_audio import StoryboardDialogueAudioModel
 from model.storyboard_dialogue import StoryboardDialogueModel
 from config.media_file_policy import MediaFilePolicy
+from config.tts_constants import TtsAudioDownloadConstants
 from model.media_file_mapping import MediaFileEntity
 from config.constant import (
     TASK_TYPE_GENERATE_AUDIO,
@@ -53,6 +56,111 @@ def _is_expire_check_enabled():
 
 # Get upload directory path
 UPLOAD_DIR = "/home/appuser/comfyui_upload/tts/result_audio/"
+
+
+async def _download_tts_audio_to_local(
+    task_id, audio_filename: str, result_url: str
+) -> Optional[str]:
+    """
+    远端 TTS 落盘的音频下载回本机标准 upload 目录（「本地加标」前置步骤）。
+
+    默认部署下 TTS 合成委托给远端 IndexTTS 服务，WAV 落在远端磁盘，
+    本机没有文件，AIGC 标识/CDN 注册/时长探测全部依赖本地文件，故先补下载。
+    下载源为公网 result_url（tts.upload_url + filename，实测可下载），
+    落盘目标为 resolve_upload_url_to_local_path(result_url)。
+
+    全容错：HTTP 错误/超时/落盘失败只打 WARNING 返回 None，由调用方降级
+    （保持原路径，后续 mark/burn/register 的「文件不存在则跳过」逻辑兜底），
+    不阻断配音交付。异步 httpx 流式下载 + 临时文件 os.replace 原子落盘，
+    try/finally 清理临时文件（AGENTS.md 红线 1/9/10）。
+
+    Returns:
+        Optional[str]: 成功返回本地绝对路径；失败或路径非法返回 None。
+    """
+    try:
+        local_path = resolve_upload_url_to_local_path(result_url)
+    except (ValueError, TypeError) as e:
+        logger.warning(
+            "Task %s: TTS 音频 result_url 无法解析为本地路径（%s），跳过下载: %s",
+            task_id, result_url, e,
+        )
+        return None
+    if os.path.isfile(local_path):
+        return local_path
+
+    try:
+        os.makedirs(os.path.dirname(local_path), exist_ok=True)
+    except OSError as e:
+        logger.warning(
+            "Task %s: TTS 音频落盘目录创建失败（%s），跳过下载: %s",
+            task_id, os.path.dirname(local_path), e,
+        )
+        return None
+
+    # 临时文件与目标同目录，保证 os.replace 原子性（同盘）
+    tmp_path = f"{local_path}.ttsdl_{os.getpid()}.tmp"
+    started_at = time.monotonic()
+    try:
+        timeout = httpx.Timeout(TtsAudioDownloadConstants.TIMEOUT_SECONDS)
+        async with httpx.AsyncClient(
+            timeout=timeout, follow_redirects=True,
+        ) as client:
+            async with client.stream("GET", result_url) as response:
+                response.raise_for_status()
+                content_length = response.headers.get("content-length")
+                if content_length and content_length.isdigit() and \
+                        int(content_length) > TtsAudioDownloadConstants.MAX_BYTES:
+                    raise ValueError(
+                        f"响应体超过大小上限 {TtsAudioDownloadConstants.MAX_BYTES} 字节"
+                    )
+                total_bytes = 0
+                with open(tmp_path, "wb") as f:
+                    async for chunk in response.aiter_bytes(
+                        TtsAudioDownloadConstants.CHUNK_SIZE
+                    ):
+                        total_bytes += len(chunk)
+                        if total_bytes > TtsAudioDownloadConstants.MAX_BYTES:
+                            raise ValueError(
+                                f"响应体超过大小上限 {TtsAudioDownloadConstants.MAX_BYTES} 字节"
+                            )
+                        f.write(chunk)
+        os.replace(tmp_path, local_path)
+        elapsed_ms = int((time.monotonic() - started_at) * 1000)
+        logger.info(
+            "Task %s: TTS 音频下载回本地成功 %s（%d 字节，%dms）",
+            task_id, local_path, total_bytes, elapsed_ms,
+        )
+        return local_path
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "Task %s: TTS 音频下载失败（降级为远端直链交付，不阻断）: %s",
+            task_id, e,
+        )
+        return None
+    finally:
+        # 临时文件兜底清理：成功时已被 os.replace 移走，失败时清掉残留
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+
+
+async def _ensure_local_tts_audio(
+    task_id, audio_filename: str, result_url: str, audio_file_path: str
+) -> str:
+    """
+    确保 TTS 音频在本机可用：已有本地文件则原样返回；否则下载远端音频，
+    成功后切换为本地路径（供 AIGC 标识/CDN 注册/时长探测使用），
+    失败保持原值（降级，不阻断交付）。
+
+    注意：下载发生在 AIGC 标识挂点之前、无条件执行——即使 AIGC_MARK_ENABLED
+    关闭或用户 opt-out 跳过标识，CDN 注册与时长探测仍受益于本地文件。
+    """
+    if os.path.isfile(audio_file_path):
+        return audio_file_path
+    downloaded = await _download_tts_audio_to_local(task_id, audio_filename, result_url)
+    return downloaded or audio_file_path
 
 
 async def recalc_scene_duration_if_all_completed(scene_id: int) -> Optional[float]:
@@ -335,6 +443,17 @@ async def _submit_new_task(ai_audio):
 
         logger.info(f"Task {task_id}: Audio saved to {audio_file_path}")
 
+        # 落库播放 URL（提前构造，供下方「本地加标」下载与末尾落库共用）
+        upload_url = get_dynamic_config_value("tts", "upload_url")
+        result_url = f"{upload_url}{audio_filename}"
+
+        # 本地加标（远端 TTS 落盘场景）：本机无音频文件时先下载回标准 upload
+        # 目录，让下方 AIGC 两层标识、CDN 注册、分镜时长探测在 Windows/
+        # 无共享卷环境也能真正执行。失败降级保持原路径，不阻断交付。
+        audio_file_path = await _ensure_local_tts_audio(
+            task_id, audio_filename, result_url, audio_file_path
+        )
+
         # AIGC 标识（深度合成合规）：隐式元数据 + L1 显式开头节奏提示（第4条），
         # 与 volcengine_tts_service._write_file 同口径；须在下方 CDN 注册/上传前
         # 完成，保证云端对象与本地文件一致带标。用户 opt-out（第9条留痕）跳过显式。
@@ -342,14 +461,17 @@ async def _submit_new_task(ai_audio):
         try:
             tts_uid = getattr(ai_audio, 'user_id', None)
             await asyncio.to_thread(mark_file_for_task, audio_file_path, audio_filename, 'audio')
-            if tts_uid and not await asyncio.to_thread(AigcExplicitOptOutModel.has_opt_out_user, tts_uid):
+            opted_out = await asyncio.to_thread(
+                AigcExplicitOptOutModel.has_opt_out_user, tts_uid) if tts_uid else False
+            if not opted_out:
                 await asyncio.to_thread(
                     burn_explicit_label, audio_file_path, audio_filename, 'audio', tts_uid)
+            else:
+                logger.info(
+                    f"Task {task_id}: AIGC 显式标识跳过（用户已申请全局关闭，第9条留痕）: "
+                    f"{audio_filename} (user={tts_uid})")
         except Exception as e:  # noqa: BLE001
             logger.warning(f"Task {task_id}: AIGC 标识写入异常(不阻断交付): {e}")
-
-        upload_url = get_dynamic_config_value("tts", "upload_url")
-        result_url = f"{upload_url}{audio_filename}"
 
         # 配音结果注册 CDN mapping 并异步上传七牛：此前 /upload/tts/ 从不建
         # mapping，音频播放全部从本机经 frp 隧道全量吐出。注册后
