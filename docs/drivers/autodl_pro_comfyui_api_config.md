@@ -16,7 +16,7 @@ KJNodes/rgthree/VHS + sageattention。驱动按需开机、空闲自动关机停
 （least_busy/round_robin）；与仙宫云/优云智算共用同一个「自托管实例池」管理页面。
 
 - **平台 API 契约**：https://www.autodl.com/docs/instance_pro_api/（2026-11-22 调研
-  核实，完整能力矩阵与仙宫云对照见 `docs/autodl_provision_feasibility_20261122.md`）
+  核实）
 - **管理器**：`task/visual_drivers/autodl_pro_instance_manager.py`（继承通用池基类
   `BaseComfyUIInstanceManager` 的平台 adapter，通用层零改动，套路同 compshare；
   2026-11-30 起注册进实例池 provider 注册表，label「AutoDL Pro」）
@@ -197,7 +197,7 @@ text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq（~15.7G）、
 vae/minimax_h3_video_vae_fp16、vae/minimax_h3_audio_vae_fp32。
 
 镜像共享：保存后可在控制台「共享」给指定用户 ID（无公开社区市场）；共享镜像能否直接
-被 API create 引用**未实测**（`docs/autodl_provision_feasibility_20261122.md` 实测项 T1）。
+被 API create 引用**未实测**。
 
 ## 已知限制与红线
 

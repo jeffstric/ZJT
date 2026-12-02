@@ -3,7 +3,7 @@
 > 对齐 Compshare 守护版镜像 `compshareImage-1y7cc1543q2f` 的经验，在 AutoDL.com 上构建
 > MiniMax H3 四合一（ref2v / kfref / i2v / dh）ComfyUI 镜像。驱动与模板与仙宫云/Compshare
 > 完全同一套（`task/visual_drivers/*xiangongyun*`），换平台只换「实例地址从哪来」。
-> 构建依据：`temp/autodl_h3_image_prompt.md`；平台能力调研：`docs/autodl_provision_feasibility_20261122.md`。
+> 构建依据：`temp/autodl_h3_image_prompt.md`；平台 API 契约：https://www.autodl.com/docs/instance_pro_api/。
 
 ## 一、结论速览
 

@@ -6,8 +6,7 @@ compshare）；本文件只实现平台差异部分：实例状态查询/开关�
 四个 hook + 开机前余额闸门 + 看门狗余额告警 + 平台 API 封装（含 https/http
 协议降级）+ 实例销毁（一键开通配套，当前无调用方）。
 
-平台事实（2026-11-22 调研，完整能力矩阵与仙宫云对照见
-docs/autodl_provision_feasibility_20261122.md；接入配置见
+平台事实（2026-11-22 调研；接入配置见
 docs/drivers/autodl_pro_comfyui_api_config.md）：
   - 载体必须是"容器实例 Pro"（普通容器实例无开放 API），HOST https://api.autodl.com；
     鉴权 ``Authorization: <裸 token>``（无 Bearer 前缀，需个人实名认证）

@@ -1599,8 +1599,7 @@ XGY_PROVISION_DEPLOY_TIMEOUT_SECONDS = 30              # deploy 单请求超时�
 # 实例生命周期常量（AutodlProInstanceManager 使用；金额/时长红线统一在本文件维护）。
 # 载体必须是"容器实例 Pro"（普通容器实例无开放 API，见官方 instance_pro 对比页）；
 # 固定实例模式：autodl_pro.instance_uuid 指向常驻实例，驱动按需 power_on / 空闲自动
-# power_off，不销毁实例。平台契约：https://www.autodl.com/docs/instance_pro_api/
-# （2026-11-22 调研与契约细节见 docs/autodl_provision_feasibility_20261122.md）。
+# power_off，不销毁实例。平台契约：https://www.autodl.com/docs/instance_pro_api/。
 # ⚠️ 与仙宫云的关键差异：AutoDL 欠费不会自动停机（余额 0 继续扣，欠超 50 元才可能删数据），
 # 且无平台级"GPU 闲置自动关机"——防烧穿靠 ①开机前余额闸门 ②空闲看门狗（唯一关机来源）。
 # 2026-12-01 起镜像**不再内置实例内自杀守护**（旧 /root/autodl_idle_shutdown.py 已改为
