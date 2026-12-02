@@ -188,8 +188,9 @@ admin 粘贴 token → POST /api/admin/xiangongyun/provision {token, force?}
   `deploy_instance` / `probe_provision_status` / `register_provisioned_instance` /
   `destroy_instance`（fork 安全口径同其他公开入口）
 - `services/comfyui_instance_pool_db.py` — 跨进程 provider 命名锁
-- `api/admin.py` — `POST /xiangongyun/provision`、`POST /xiangongyun/provision/{uuid}/confirm`、
-  `POST /xiangongyun/provision/{uuid}/destroy`
+- `api/admin_comfyui_instance_pool.py` — `POST /xiangongyun/provision`、
+  `POST /xiangongyun/provision/{uuid}/confirm`、`POST /xiangongyun/provision/{uuid}/destroy`
+  （实例池 API 已从 `api/admin.py` 拆出）
 - `web/admin.html` / `web/js/admin.js` / `web/css/admin.css` — 开通弹窗（三步进度条）与轮询、
   销毁入口（两段确认）
 - `web/i18n/locales/{zh-CN,en}/admin.json` — `xgy_provision_*` / `xgy_destroy_*` 文案（admin 命名空间）
@@ -216,7 +217,7 @@ admin 粘贴 token → POST /api/admin/xiangongyun/provision {token, force?}
 进程重启即清零——「已提交的 prompt_id 在两处均不存在」即任务必丢的铁证
 （出队与写 history 在 `execution.py PromptQueue.task_done` 同锁原子，无竞态窗口）。
 
-现行判定矩阵（`xiangongyun_comfy_base_driver.check_status`）：
+现行判定矩阵（`self_hosted_comfy_base_driver.check_status`，2026-12-02 自仙宫云基类拆出）：
 
 | 探测结果 | 判定 |
 |---|---|

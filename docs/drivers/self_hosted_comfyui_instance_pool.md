@@ -152,8 +152,9 @@ Admin 的入池、替换、销毁也使用同一把 provider 锁，因此调度�
 两处均无 / 网关 5xx（实例 running）/ 实例非 running，连续 2 轮确认即判 FAILED
 并告警释放实例；提交后 30 分钟绝对时限兜底。**轮询期不再 ensure_instance_running**
 （running 实例的 120s 就绪等待是白等，关机实例的在途任务已必丢）——开机拉起只属于
-提交路径。判死逻辑已随 base 驱动泛化：`XiangongyunComfyBaseDriver` 的 provider 归属
-（实例管理器/告警前缀/文案/绑定 provider）全部是类属性，优云智算经
+提交路径。判死逻辑已随 base 驱动泛化：机制在 `SelfHostedComfyBaseDriver`
+（self_hosted_comfy_base_driver.py，2026-12-02 拆出，provider 中立），provider 归属
+（实例管理器/告警前缀/文案/绑定 provider）全部是 provider 层类属性，优云智算经
 `CompshareComfyBaseDriver` 覆盖归属后整机制复用（判死观测表独立一份，两池解耦）；
 Compshare 镜像内守护重启 ComfyUI 同样清内存态队列/历史，判死语义与仙宫云完全一致。
 详见 xiangongyun_comfyui_api_config.md「状态轮询与判死」与

@@ -1,8 +1,9 @@
 """
 AutoDL Pro（api.autodl.com 容器实例 Pro）自托管 ComfyUI 驱动 provider 归属层
 
-继承 XiangongyunComfyBaseDriver（自托管 ComfyUI 通用基类：实例池提交/
-queue+history 双查判死/成片转存），仅覆盖 provider 归属类属性，机制零差异：
+继承 SelfHostedComfyBaseDriver（自托管 ComfyUI 通用机制基类：实例池提交/
+queue+history 双查判死/成片转存，见 self_hosted_comfy_base_driver.py），
+仅覆盖 provider 归属类属性，机制零差异：
 AutoDL Pro 实例由 power_on 的 start_command 幂等拉起 ComfyUI(6006)，
 判死语义与仙宫云完全一致（实例 running 但服务 5xx/**404** = 进程死亡；实例关机/
 释放 = 在途任务必丢，连续 2 轮确认后判 FAILED）。
@@ -24,11 +25,11 @@ MRO 保证本层排在仙宫云子类之前：provider 属性/实例管理器取
 from typing import Dict
 
 from .autodl_pro_instance_manager import autodl_pro_instance_manager
-from .xiangongyun_comfy_base_driver import XiangongyunComfyBaseDriver
+from .self_hosted_comfy_base_driver import SelfHostedComfyBaseDriver
 
 
-class AutodlProComfyBaseDriver(XiangongyunComfyBaseDriver):
-    """AutoDL Pro provider 归属：覆盖仙宫云基类的全部 provider 类属性。"""
+class AutodlProComfyBaseDriver(SelfHostedComfyBaseDriver):
+    """AutoDL Pro provider 归属：覆盖通用基类的全部 provider 类属性。"""
 
     _PROVIDER = "autodl_pro"
     _CONFIG_PREFIX = "autodl_pro"

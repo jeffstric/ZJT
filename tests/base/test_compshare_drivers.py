@@ -35,6 +35,7 @@ from task.visual_drivers.xiangongyun_comfy_base_driver import XiangongyunComfyBa
 # 提交/轮询/转存机制位于公共基类模块：requests/httpx/CDN/告警符号一律 patch 基类模块；
 # Compshare 实例管理器符号在 provider 归属层模块
 BASE_MODULE = "task.visual_drivers.xiangongyun_comfy_base_driver"
+MECH_MODULE = "task.visual_drivers.self_hosted_comfy_base_driver"
 PROVIDER_MODULE = "task.visual_drivers.compshare_comfy_base_driver"
 INSTANCE_ID = "uhost-abcdef123456"
 COMFYUI_BASE = "http://203.0.113.10:8188"
@@ -137,9 +138,9 @@ def _run_check(driver, history_payload, manager=None, queue_payload=None):
         return _resp(content=b"MP4BYTES")
 
     with patch(f"{PROVIDER_MODULE}.compshare_instance_manager", manager), \
-         patch(f"{BASE_MODULE}.requests.get") as mock_get, \
-         patch(f"{BASE_MODULE}.upload_media_to_cdn_sync") as mock_upload, \
-         patch(f"{BASE_MODULE}._send_alert") as mock_alert:
+         patch(f"{MECH_MODULE}.requests.get") as mock_get, \
+         patch(f"{MECH_MODULE}.upload_media_to_cdn_sync") as mock_upload, \
+         patch(f"{MECH_MODULE}._send_alert") as mock_alert:
         mock_get.side_effect = _fake_get
         mock_upload.return_value = (True, "https://cdn.example/out.mp4", None)
         result = driver.check_status("pid-123")
@@ -151,9 +152,9 @@ def run_submit(driver, ai_tool, manager):
         side_effect=lambda client, base, path, name, desc: (f"{name}.png", None, None)
     )
     with patch(f"{PROVIDER_MODULE}.compshare_instance_manager", manager), \
-         patch(f"{BASE_MODULE}.httpx.AsyncClient") as mock_client_cls, \
-         patch(f"{BASE_MODULE}.AIToolsModel.update_only_fields", return_value=1), \
-         patch(f"{BASE_MODULE}._send_alert"):
+         patch(f"{MECH_MODULE}.httpx.AsyncClient") as mock_client_cls, \
+         patch(f"{MECH_MODULE}.AIToolsModel.update_only_fields", return_value=1), \
+         patch(f"{MECH_MODULE}._send_alert"):
         client = AsyncMock()
         mock_client_cls.return_value.__aenter__ = AsyncMock(return_value=client)
         mock_client_cls.return_value.__aexit__ = AsyncMock(return_value=False)
@@ -243,7 +244,7 @@ def test_apply_binding_accepts_compshare_rejects_xiangongyun():
 def test_persist_instance_binding_writes_compshare_provider():
     driver = make_driver()
     ai_tool = make_ai_tool(extra_config='{"k": 1}')
-    with patch(f"{BASE_MODULE}.AIToolsModel.update_only_fields", return_value=1) as mock_update:
+    with patch(f"{MECH_MODULE}.AIToolsModel.update_only_fields", return_value=1) as mock_update:
         driver._persist_instance_binding(ai_tool, {"k": 1}, INSTANCE_ID)
     persisted = json.loads(mock_update.call_args.kwargs["extra_config"])
     assert persisted["comfyui_instance"] == {"provider": "compshare", "instance_id": INSTANCE_ID}
@@ -437,8 +438,8 @@ def _real_init_patches(config: dict, pool_members):
     manager = make_manager_mock()
     manager.pool_members.return_value = list(pool_members)
     patches = (
-        patch(f"{BASE_MODULE}.get_config", lambda: {}),
-        patch(f"{BASE_MODULE}.get_dynamic_config_value", fake_get),
+        patch(f"{MECH_MODULE}.get_config", lambda: {}),
+        patch(f"{MECH_MODULE}.get_dynamic_config_value", fake_get),
         patch(f"{PROVIDER_MODULE}.get_dynamic_config_value", fake_get),
         patch(f"{PROVIDER_MODULE}.compshare_instance_manager", manager),
     )
@@ -497,15 +498,15 @@ def test_real_init_empty_pool_raises_config_error():
 def test_xiangongyun_real_init_still_validates_api_token():
     """泛化回归：仙宫云凭据仍只认 xiangongyun.api_key（行为与泛化前一致）。"""
     fake_ok = _fake_get_dynamic({"xiangongyun": {"api_key": "tok", "instance_uuid": "u-1"}})
-    with patch(f"{BASE_MODULE}.get_config", lambda: {}), \
-         patch(f"{BASE_MODULE}.get_dynamic_config_value", fake_ok), \
+    with patch(f"{MECH_MODULE}.get_config", lambda: {}), \
+         patch(f"{MECH_MODULE}.get_dynamic_config_value", fake_ok), \
          patch(f"{BASE_MODULE}.xiangongyun_instance_manager") as manager:
         manager.pool_members.return_value = []
         assert MinimaxH3ReferenceXiangongyunV1Driver()._instance_uuid == "u-1"
 
     fake_no_key = _fake_get_dynamic({"xiangongyun": {"instance_uuid": "u-1"}})
-    with patch(f"{BASE_MODULE}.get_config", lambda: {}), \
-         patch(f"{BASE_MODULE}.get_dynamic_config_value", fake_no_key), \
+    with patch(f"{MECH_MODULE}.get_config", lambda: {}), \
+         patch(f"{MECH_MODULE}.get_dynamic_config_value", fake_no_key), \
          patch(f"{BASE_MODULE}.xiangongyun_instance_manager") as manager:
         manager.pool_members.return_value = []
         with pytest.raises(DriverConfigError) as exc_info:

@@ -6,14 +6,13 @@ MinimaxH3ReferenceXiangongyunV1Driver），仅实例池归属不同：优云智�
 （compshare_instance_manager：固定实例按需开关机，空闲自动关机停费，
 ComfyUI 由实例内守护循环自愈拉起）。
 
-提交/轮询/转存机制与 queue/history 双查判死见 XiangongyunComfyBaseDriver
+提交/轮询/转存机制与 queue/history 双查判死见 SelfHostedComfyBaseDriver
 （自托管 ComfyUI 通用基类，仙宫云/优云智算共用）。
 """
 from config.unified_config import DriverImplementation, TaskTypeId
 
 from .compshare_comfy_base_driver import CompshareComfyBaseDriver
 from .minimax_h3_xiangongyun_v1_driver import MinimaxH3ReferenceXiangongyunV1Driver
-from .xiangongyun_comfy_base_driver import XiangongyunComfyBaseDriver
 
 
 class MinimaxH3ReferenceCompshareV1Driver(
@@ -23,7 +22,7 @@ class MinimaxH3ReferenceCompshareV1Driver(
 
     def __init__(self):
         # 显式调通用基类 __init__：仙宫云子类 __init__ 写死了仙宫云 driver_name，不能复用
-        XiangongyunComfyBaseDriver.__init__(
+        CompshareComfyBaseDriver.__init__(
             self,
             driver_name=DriverImplementation.MINIMAX_H3_REFERENCE_COMPSHARE_V1,
             driver_type=TaskTypeId.MINIMAX_H3_REFERENCE_TO_VIDEO,

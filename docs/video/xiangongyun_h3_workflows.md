@@ -15,8 +15,9 @@
 | `digital_human_minimax_h3_xiangongyun_v1` | 115 | 35 数字人 | 2111473047642398722（41 节点） | `minimax_h3_xiangongyun_dh_api.json`（25 节点） | `digital_human_minimax_h3_xiangongyun_v1_driver.py` |
 
 公共机制（acquire/绑定/failover/上传/轮询/转存七牛/输出挑选）在
-`task/visual_drivers/xiangongyun_comfy_base_driver.py`（`XiangongyunComfyBaseDriver`，
-2026-11-25 自 112 驱动抽取；112 同步改为继承基类，行为不变，36 个存量测试全过）。
+`task/visual_drivers/self_hosted_comfy_base_driver.py`（`SelfHostedComfyBaseDriver`，
+2026-11-25 自 112 驱动抽取、2026-12-02 去 provider 化；仙宫云经
+`XiangongyunComfyBaseDriver` 薄归属层继承，行为不变，存量测试全过）。
 
 ### 调度路由
 

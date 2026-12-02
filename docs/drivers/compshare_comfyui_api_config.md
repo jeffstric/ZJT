@@ -112,7 +112,7 @@ ensure_instance_running
 （DescribeAvailableCompShareInstanceTypes 实测），默认取上限 94G——最接近已通过 E2E
 的 96G 内存配置，i2v 的瓶颈主要在主机内存（≥80G）。
 
-一键开通流程（`api/admin.py` `/compshare/provision*` 三端点，全部 `asyncio.to_thread`
+一键开通流程（`api/admin_comfyui_instance_pool.py` `/compshare/provision*` 三端点，全部 `asyncio.to_thread`
 隔离；凭据走系统配置，无用户 token 环节）：
 
 ```
@@ -129,7 +129,7 @@ destroy → suspend + 活跃检查 → terminate → 清槽位配置 → 摘池
 与仙宫云共用同一批工作流模板与素材逻辑，机制零差异：
 
 - **provider 归属层**：`compshare_comfy_base_driver.py` 的 `CompshareComfyBaseDriver`
-  继承 `XiangongyunComfyBaseDriver`，仅覆盖 provider 类属性（`_PROVIDER="compshare"`/
+  继承 `SelfHostedComfyBaseDriver`（通用机制基类，2026-12-02 拆出），仅覆盖 provider 类属性（`_PROVIDER="compshare"`/
   配置前缀/文案「优云智算」/告警前缀 `COMPSHARE_`/上传文件名前缀 `cs`）、
   `_get_instance_manager()`（经类方法读模块符号，保持单测 patch 生效）与
   `_provider_credentials()`（必需凭据校验表：AccessKey ID/Secret，即

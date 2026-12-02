@@ -13,10 +13,12 @@ from task.visual_drivers.minimax_h3_xiangongyun_v1_driver import (
     MinimaxH3ReferenceXiangongyunV1Driver,
 )
 import task.visual_drivers.xiangongyun_comfy_base_driver as base_driver_module
+import task.visual_drivers.self_hosted_comfy_base_driver as mech_driver_module
 from task.visual_drivers.xiangongyun_comfy_base_driver import XiangongyunComfyBaseDriver
 
 # 提交/轮询/转存机制位于公共基类模块，httpx/requests/实例管理器等符号 patch 一律指向基类
 MODULE = "task.visual_drivers.xiangongyun_comfy_base_driver"
+MECH_MODULE = "task.visual_drivers.self_hosted_comfy_base_driver"
 INSTANCE_UUID = "u4w430fjwu5avcqw"
 COMFYUI_BASE = f"https://{INSTANCE_UUID}-8188.container.x-gpu.com"
 
@@ -93,9 +95,9 @@ def patch_driver_upload(driver):
 def run_submit(driver, ai_tool, manager, post_side_effect=None):
     patch_driver_upload(driver)
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
-         patch(f"{MODULE}.httpx.AsyncClient") as mock_client_cls, \
-         patch(f"{MODULE}.AIToolsModel.update_only_fields", return_value=1), \
-         patch(f"{MODULE}._send_alert"):
+         patch(f"{MECH_MODULE}.httpx.AsyncClient") as mock_client_cls, \
+         patch(f"{MECH_MODULE}.AIToolsModel.update_only_fields", return_value=1), \
+         patch(f"{MECH_MODULE}._send_alert"):
         client = AsyncMock()
         mock_client_cls.return_value.__aenter__ = AsyncMock(return_value=client)
         mock_client_cls.return_value.__aexit__ = AsyncMock(return_value=False)
@@ -267,7 +269,7 @@ def test_submit_success_returns_prompt_id_and_keeps_reservation():
 def test_persist_instance_binding_preserves_existing_extra_config():
     driver = make_driver()
     ai_tool = make_ai_tool()
-    with patch(f"{MODULE}.AIToolsModel.update_only_fields", return_value=1) as update:
+    with patch(f"{MECH_MODULE}.AIToolsModel.update_only_fields", return_value=1) as update:
         driver._persist_instance_binding(
             ai_tool, {"image_mode": "multi_reference"}, "instance-b",
         )
@@ -434,9 +436,9 @@ def _run_check(
         return view_resp
 
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
-         patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.upload_media_to_cdn_sync") as mock_upload, \
-         patch(f"{MODULE}._send_alert") as mock_alert:
+         patch(f"{MECH_MODULE}.requests.get") as mock_get, \
+         patch(f"{MECH_MODULE}.upload_media_to_cdn_sync") as mock_upload, \
+         patch(f"{MECH_MODULE}._send_alert") as mock_alert:
         mock_get.side_effect = _fake_get
         mock_upload.return_value = (True, "https://cdn.example/out.mp4", None)
         result = driver.check_status("pid-123")
@@ -519,9 +521,9 @@ def test_check_status_network_glitch_keeps_polling_without_boot():
     driver = make_driver()
     manager = make_manager_mock()
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
-         patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
-         patch(f"{MODULE}._send_alert"):
+         patch(f"{MECH_MODULE}.requests.get") as mock_get, \
+         patch(f"{MECH_MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MECH_MODULE}._send_alert"):
         mock_get.side_effect = requests.Timeout("connect timeout")
         result = driver.check_status("pid-123")
     assert result["status"] == "RUNNING"
@@ -602,9 +604,9 @@ def test_check_status_gateway_5xx_running_instance_first_round_polls():
     driver = make_driver()
     manager = make_manager_mock(instance_status="running")
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
-         patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
-         patch(f"{MODULE}._send_alert"):
+         patch(f"{MECH_MODULE}.requests.get") as mock_get, \
+         patch(f"{MECH_MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MECH_MODULE}._send_alert"):
         mock_get.side_effect = _gateway_error(502)
         result = driver.check_status("pid-123")
     assert result["status"] == "RUNNING"
@@ -617,9 +619,9 @@ def test_check_status_gateway_5xx_running_instance_two_rounds_marks_failed():
     driver = make_driver()
     manager = make_manager_mock(instance_status="running")
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
-         patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
-         patch(f"{MODULE}._send_alert") as mock_alert:
+         patch(f"{MECH_MODULE}.requests.get") as mock_get, \
+         patch(f"{MECH_MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MECH_MODULE}._send_alert") as mock_alert:
         mock_get.side_effect = _gateway_error(502)
         assert driver.check_status("pid-123")["status"] == "RUNNING"
         assert driver.check_status("pid-123")["status"] == "FAILED"
@@ -632,9 +634,9 @@ def test_check_status_gateway_5xx_stopped_instance_marks_failed():
     driver = make_driver()
     manager = make_manager_mock(instance_status="shutdown")
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
-         patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
-         patch(f"{MODULE}._send_alert") as mock_alert:
+         patch(f"{MECH_MODULE}.requests.get") as mock_get, \
+         patch(f"{MECH_MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MECH_MODULE}._send_alert") as mock_alert:
         mock_get.side_effect = _gateway_error(503)
         assert driver.check_status("pid-123")["status"] == "RUNNING"
         result = driver.check_status("pid-123")
@@ -651,9 +653,9 @@ def test_check_status_queue_probe_failure_keeps_polling():
     manager = make_manager_mock()
     history_resp = _resp({})
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
-         patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
-         patch(f"{MODULE}._send_alert"):
+         patch(f"{MECH_MODULE}.requests.get") as mock_get, \
+         patch(f"{MECH_MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MECH_MODULE}._send_alert"):
         def _fake_get(url, timeout=None, **kwargs):
             if "/history/" in url:
                 return history_resp
@@ -671,9 +673,9 @@ def test_check_status_404_running_instance_two_rounds_marks_comfyui_dead():
     driver = make_driver()
     manager = make_manager_mock(instance_status="running")
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
-         patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
-         patch(f"{MODULE}._send_alert") as mock_alert:
+         patch(f"{MECH_MODULE}.requests.get") as mock_get, \
+         patch(f"{MECH_MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MECH_MODULE}._send_alert") as mock_alert:
         mock_get.side_effect = _gateway_error(404)
         assert driver.check_status("pid-123")["status"] == "RUNNING"
         result = driver.check_status("pid-123")
@@ -688,9 +690,9 @@ def test_check_status_404_stopped_instance_marks_failed_as_shutdown():
     driver = make_driver()
     manager = make_manager_mock(instance_status="shutdown")
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
-         patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
-         patch(f"{MODULE}._send_alert") as mock_alert:
+         patch(f"{MECH_MODULE}.requests.get") as mock_get, \
+         patch(f"{MECH_MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MECH_MODULE}._send_alert") as mock_alert:
         mock_get.side_effect = _gateway_error(404)
         assert driver.check_status("pid-123")["status"] == "RUNNING"
         result = driver.check_status("pid-123")
@@ -704,9 +706,9 @@ def test_check_status_network_two_rounds_probes_instance_and_fails_when_stopped(
     driver = make_driver()
     manager = make_manager_mock(instance_status="shutdown")
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
-         patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
-         patch(f"{MODULE}._send_alert") as mock_alert:
+         patch(f"{MECH_MODULE}.requests.get") as mock_get, \
+         patch(f"{MECH_MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MECH_MODULE}._send_alert") as mock_alert:
         mock_get.side_effect = requests.ConnectionError("connection refused")
         assert driver.check_status("pid-123")["status"] == "RUNNING"
         result = driver.check_status("pid-123")
@@ -721,9 +723,9 @@ def test_check_status_network_two_rounds_running_instance_keeps_polling():
     driver = make_driver()
     manager = make_manager_mock(instance_status="running")
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
-         patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
-         patch(f"{MODULE}._send_alert"):
+         patch(f"{MECH_MODULE}.requests.get") as mock_get, \
+         patch(f"{MECH_MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MECH_MODULE}._send_alert"):
         mock_get.side_effect = requests.Timeout("connect timeout")
         for _ in range(3):
             assert driver.check_status("pid-123")["status"] == "RUNNING"
@@ -736,9 +738,9 @@ def test_check_status_base_url_error_probes_instance_before_failing():
     manager = make_manager_mock(instance_status="shutdown")
     manager.comfyui_base_url.side_effect = RuntimeError("实例未返回 6006 端口公网地址")
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
-         patch(f"{MODULE}.requests.get") as mock_get, \
-         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
-         patch(f"{MODULE}._send_alert") as mock_alert:
+         patch(f"{MECH_MODULE}.requests.get") as mock_get, \
+         patch(f"{MECH_MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MECH_MODULE}._send_alert") as mock_alert:
         assert driver.check_status("pid-123")["status"] == "RUNNING"
         result = driver.check_status("pid-123")
     assert result["status"] == "FAILED"
@@ -752,9 +754,9 @@ def test_check_status_age_limit_marks_failed():
     driver = make_driver()
     manager = make_manager_mock()
     with patch(f"{MODULE}.xiangongyun_instance_manager", manager), \
-         patch(f"{MODULE}.requests.get"), \
-         patch(f"{MODULE}.upload_media_to_cdn_sync"), \
-         patch(f"{MODULE}._send_alert"):
+         patch(f"{MECH_MODULE}.requests.get"), \
+         patch(f"{MECH_MODULE}.upload_media_to_cdn_sync"), \
+         patch(f"{MECH_MODULE}._send_alert"):
         XiangongyunComfyBaseDriver._SUBMIT_ANCHORS["pid-123"] = time.time() - 1801
         result = driver.check_status("pid-123")
     assert result["status"] == "FAILED"
@@ -858,7 +860,7 @@ def _upload_resp(status_code=200, payload=None, text=""):
 
 def test_upload_retries_after_connection_reset_then_succeeds(tmp_path, monkeypatch):
     """连接中途重置（httpx 异常 str 为空）→ 重试一次成功（AutoDL 代理实测行为）。"""
-    monkeypatch.setattr(base_driver_module, "XGY_UPLOAD_RETRY_DELAY_SECONDS", 0)
+    monkeypatch.setattr(mech_driver_module, "XGY_UPLOAD_RETRY_DELAY_SECONDS", 0)
     src = tmp_path / "ref.png"
     src.write_bytes(b"\x89PNG" + b"0" * 64)
     driver = make_driver()
@@ -874,8 +876,8 @@ def test_upload_retries_after_connection_reset_then_succeeds(tmp_path, monkeypat
 
 def test_upload_all_attempts_fail_reports_exception_class(tmp_path, monkeypatch):
     """全部尝试失败：错误信息带异常类名（httpx 空消息时可诊断）且仍为 INSTANCE 类。"""
-    monkeypatch.setattr(base_driver_module, "XGY_UPLOAD_RETRY_DELAY_SECONDS", 0)
-    monkeypatch.setattr(base_driver_module, "XGY_UPLOAD_MAX_ATTEMPTS", 3)
+    monkeypatch.setattr(mech_driver_module, "XGY_UPLOAD_RETRY_DELAY_SECONDS", 0)
+    monkeypatch.setattr(mech_driver_module, "XGY_UPLOAD_MAX_ATTEMPTS", 3)
     src = tmp_path / "ref.png"
     src.write_bytes(b"\x89PNG" + b"0" * 64)
     driver = make_driver()
@@ -890,7 +892,7 @@ def test_upload_all_attempts_fail_reports_exception_class(tmp_path, monkeypatch)
 
 def test_upload_retries_gateway_5xx_but_not_4xx(tmp_path, monkeypatch):
     """502/503 视为网关抖动重试；4xx（参数错误）不重试，避免无效等待。"""
-    monkeypatch.setattr(base_driver_module, "XGY_UPLOAD_RETRY_DELAY_SECONDS", 0)
+    monkeypatch.setattr(mech_driver_module, "XGY_UPLOAD_RETRY_DELAY_SECONDS", 0)
     src = tmp_path / "ref.png"
     src.write_bytes(b"\x89PNG" + b"0" * 64)
     driver = make_driver()
@@ -965,7 +967,7 @@ def test_submit_short_circuits_when_instance_models_missing():
     driver._preflight_instance_models = AsyncMock(
         return_value="实例 VAE 模型列表为空（仅 pixel_space），ComfyUI 未挂载任何模型文件")
     driver._upload_media_to_comfyui = AsyncMock()
-    with patch(f"{MODULE}._send_alert") as mock_alert:
+    with patch(f"{MECH_MODULE}._send_alert") as mock_alert:
         result = asyncio.run(driver._submit_to_single_instance(
             SimpleNamespace(id=1), COMFYUI_BASE, {"task_id": 1}))
     assert result["success"] is False
