@@ -1,19 +1,15 @@
 """
 visual_task 失败原因归一化单元测试
 
-依赖 stub 统一在 tests/base/visual_task_stubs.py 维护（visual_task 顶层导入面宽，
-各测试自带 stub 表会随顶层新增导入陆续失修——2026-11-25 已收敛到共享表）：
-- with 块内即使 import 中断，离开时也必然恢复 sys.modules 与父包属性；
-- purged_modules 保证 stub 绑定版 task.visual_task 不会驻留，
-  后续测试重新 import 时按真实依赖加载。
+依赖替身由 tests/base/visual_task_stubs.py 提供，内容审核使用真实规则。
 """
 import unittest
 
-from tests.base.test_isolation import purged_modules, stub_modules
-from tests.base.visual_task_stubs import visual_task_stub_table
+from tests.base.visual_task_stubs import stubbed_visual_task, visual_task_stub_table
 
-with purged_modules('task.visual_task'), stub_modules(visual_task_stub_table()):
-    from task.visual_task import _normalize_failure_reason, _resolve_submit_failure_reason
+with stubbed_visual_task(visual_task_stub_table()) as visual_task:
+    _normalize_failure_reason = visual_task._normalize_failure_reason
+    _resolve_submit_failure_reason = visual_task._resolve_submit_failure_reason
 
 
 class TestNormalizeFailureReason(unittest.TestCase):

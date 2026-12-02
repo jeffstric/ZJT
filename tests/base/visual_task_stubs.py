@@ -1,19 +1,20 @@
 """task.visual_task 顶层导入的共享 stub 表。
 
-visual_task 顶层 import 面很宽（config 常量全清单、model 三件套、队列取消、
-AIGC 烧录、内容审核、XGY 实例管理器……），真实版会连带加载 DB 配置与驱动
-工厂重依赖。归一化/退避这类纯函数测试只需要模块可导入，不需要真实依赖。
+visual_task 顶层会加载 DB 配置、队列取消、AIGC 烧录和自托管实例池等依赖。
+归一化、退避和提交逻辑测试共用此处的外部依赖替身。
 
 历史教训（2026-11-25）：visual_task 顶层每次新增导入，各测试文件自带的
 stub 表就会缺名字、模块级 collection error。集中到本表后只需改一处。
 """
+from contextlib import contextmanager
+from importlib.util import find_spec, module_from_spec
 from unittest.mock import MagicMock
 
-from tests.base.test_isolation import module_stub
+from tests.base.test_isolation import module_stub, stub_modules
 
 
 def visual_task_stub_table() -> dict:
-    """返回 stub_modules({...}) 需要的完整 stub 字典（配合 purged_modules('task.visual_task')）。"""
+    """返回 visual_task 导入时需要的依赖替身。"""
     runninghub_slot_mock = MagicMock()
     runninghub_slot_mock.SOURCE_TASK = 'task'
     return {
@@ -41,7 +42,7 @@ def visual_task_stub_table() -> dict:
         ),
         'model.ai_tools': module_stub(
             'model.ai_tools',
-            parse_extra_config_dict=MagicMock(),
+            parse_extra_config_dict=MagicMock(return_value={}),
         ),
         'config.constant': module_stub(
             'config.constant',
@@ -73,11 +74,7 @@ def visual_task_stub_table() -> dict:
             VIDEO_TASK_RETRY_DELAY_MAX_SECONDS=96,
             # XGY 双队列分流（visual_task 顶层引用）：本表消费者不涉队列分流
             XIANGONGYUN_IMPLEMENTATION_IDS=frozenset({128, 129, 130, 131}),
-            # 自托管实现方全集 = 仙宫云 128-131 ∪ 优云智算 132-135 ∪ AutoDL Pro 136-137。
-            # ⚠️ 必须与 config/constant.py 的 SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS
-            #    保持同步：本 stub 值会覆盖重建后的 visual_task 模块属性，若只写仙宫云段，
-            #    后续用例断言「优云智算/AutoDL Pro 实现方属于自托管集合」会失败
-            #    （tests/task/test_visual_task_xgy_routing.py:30）。
+            # 自托管实现方包含仙宫云、优云智算和 AutoDL Pro，与 config/constant.py 对齐。
             SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS=frozenset(range(128, 138)),
             # XGY 实例池拥堵回队延迟
             COMFYUI_INSTANCE_BUSY_COOLDOWN_SECONDS=30,
@@ -96,10 +93,6 @@ def visual_task_stub_table() -> dict:
             maybe_burn_generated_media=MagicMock(),
             await_explicit_burn=MagicMock(),
         ),
-        'perseids_server.client': module_stub(
-            'perseids_server.client',
-            make_perseids_request=MagicMock(),
-        ),
         'task.queued_cancel': module_stub(
             'task.queued_cancel',
             cancel_requested_flag=MagicMock(return_value=False),
@@ -109,24 +102,13 @@ def visual_task_stub_table() -> dict:
             'services.generated_video_face_grid_service',
             maybe_trim_generated_face_grid_prefix=MagicMock(),
         ),
-        'utils.content_moderation_error': module_stub(
-            'utils.content_moderation_error',
-            # 形态级 fake：审核类文案返回 truthy、其余返回 None——保持真实函数的
-            # 分支语义（SYSTEM + 审核特征 → 保留原文；SYSTEM 普通 → 屏蔽）
-            classify_content_moderation=lambda error_message=None, **_: (
-                {'category': 'stub'} if error_message and (
-                    'safety system' in str(error_message) or '内容审核未通过' in str(error_message)
-                ) else None
-            ),
-        ),
         'task.visual_drivers': module_stub(
             'task.visual_drivers',
             VideoDriverFactory=MagicMock(),
-            register_all_drivers=MagicMock(),
         ),
-        'task.visual_drivers.xiangongyun_instance_manager': module_stub(
-            'task.visual_drivers.xiangongyun_instance_manager',
-            xiangongyun_instance_manager=MagicMock(),
+        'task.visual_drivers.comfyui_instance_pool_registry': module_stub(
+            'task.visual_drivers.comfyui_instance_pool_registry',
+            get_pool_provider=MagicMock(return_value=None),
         ),
         # 自托管实例池 provider 注册表（visual_task 顶层引用；消费者不涉实例池）
         'task.visual_drivers.comfyui_instance_pool_registry': module_stub(
@@ -134,3 +116,13 @@ def visual_task_stub_table() -> dict:
             get_pool_provider=MagicMock(),
         ),
     }
+
+
+@contextmanager
+def stubbed_visual_task(stubs: dict):
+    """加载一份独立的 visual_task，退出时恢复原模块与依赖。"""
+    spec = find_spec('task.visual_task')
+    module = module_from_spec(spec)
+    with stub_modules({**stubs, spec.name: module}):
+        spec.loader.exec_module(module)
+        yield module

@@ -46,13 +46,17 @@ let runPromise = null;
 let playedOffsetSec = 0;
 /** 当前镜计划占用（秒），时钟与 playhead 镜内比例用 */
 let currentSceneSpan = 0;
-/** 画面会话令牌：切镜时递增，使上一镜 runVideoVisual 退出 */
-let visualSession = 0;
+/** 分镜会话令牌：切镜时递增，使上一镜的异步音画任务退出 */
+let sceneSession = 0;
 /** 本镜预加载的 Audio 实例（切镜时释放） */
 let preloadedAudioEls = [];
 
 function isActive(gen) {
     return gen === generation && state.isPlaying;
+}
+
+function isSceneActive(gen, session) {
+    return isActive(gen) && session === sceneSession;
 }
 
 function notifyPauseWaiters() {
@@ -636,10 +640,6 @@ function freezeVideoAtEnd(videoEl) {
     }
 }
 
-function isVisualActive(gen, session) {
-    return isActive(gen) && session === visualSession;
-}
-
 /**
  * 并行播视频：不阻塞切镜。session 失效（切镜）或 gen 失效时退出。
  * 视频先于本镜结束则定格末帧，直到本镜 session 结束。
@@ -656,7 +656,7 @@ async function runVideoVisual(videoEl, gen, session, options = {}) {
         : null;
     let lastSubtitleText = null;
     const syncSubtitle = () => {
-        if (!subtitlePager) return;
+        if (!subtitlePager || !isSceneActive(gen, session)) return;
         const videoDuration = Number.isFinite(videoEl.duration) && videoEl.duration > 0
             ? videoEl.duration
             : options.sceneSpan;
@@ -681,9 +681,9 @@ async function runVideoVisual(videoEl, gen, session, options = {}) {
             }
         }
         syncSubtitle();
-        while (isVisualActive(gen, session) && !videoEl.ended) {
+        while (isSceneActive(gen, session) && !videoEl.ended) {
             await checkpoint(gen);
-            if (!isVisualActive(gen, session)) return;
+            if (!isSceneActive(gen, session)) return;
             if (paused) {
                 if (!videoEl.paused) videoEl.pause();
                 await sleep(TICK_MS);
@@ -699,13 +699,13 @@ async function runVideoVisual(videoEl, gen, session, options = {}) {
             syncSubtitle();
             await sleep(TICK_MS);
         }
-        if (videoEl.ended && isVisualActive(gen, session)) {
+        if (videoEl.ended && isSceneActive(gen, session)) {
             // 定格末帧期间不残留末页字幕
             setSubtitle('');
             freezeVideoAtEnd(videoEl);
-            while (isVisualActive(gen, session)) {
+            while (isSceneActive(gen, session)) {
                 await checkpoint(gen);
-                if (!isVisualActive(gen, session)) return;
+                if (!isSceneActive(gen, session)) return;
                 await sleep(TICK_MS);
             }
         }
@@ -715,7 +715,7 @@ async function runVideoVisual(videoEl, gen, session, options = {}) {
 }
 
 function stopActiveMedia() {
-    visualSession += 1;
+    sceneSession += 1;
     setPlaybackBuffering(false);
     if (activeVideoEl) {
         try {
@@ -743,10 +743,12 @@ function stopActiveMedia() {
 /**
  * @param {object} item
  * @param {number} gen
+ * @param {number} session 分镜会话令牌
  * @param {HTMLAudioElement} [preloadedEl] 预加载好的实例，避免起播再缓冲
  */
-async function playOneAudio(item, gen, preloadedEl) {
+async function playOneAudio(item, gen, session, preloadedEl) {
     await checkpoint(gen);
+    if (!isSceneActive(gen, session)) return;
     state.playback.audioDialogueId = item.dialogueId;
     // 字幕分页与导出 ASS 硬烧一致（折行算法见 subtitle_wrap.js），随音频进度翻页；
     // 逐句/整段与字幕设置（state.subtitleMode）联动
@@ -764,6 +766,7 @@ async function playOneAudio(item, gen, preloadedEl) {
 
     let lastSubtitleText = null;
     const syncSubtitle = () => {
+        if (!isSceneActive(gen, session)) return;
         if (Number.isFinite(audio.duration) && audio.duration > 0) {
             subtitlePager.setDuration(audio.duration);
         }
@@ -789,7 +792,7 @@ async function playOneAudio(item, gen, preloadedEl) {
             });
         }
 
-        while (isActive(gen) && !audio.ended && activeAudioEl === audio) {
+        while (isSceneActive(gen, session) && !audio.ended && activeAudioEl === audio) {
             await checkpoint(gen);
             if (activeAudioEl !== audio) break;
             if (paused) {
@@ -826,23 +829,19 @@ async function playOneAudio(item, gen, preloadedEl) {
     }
 }
 
-async function runAudioQueue(audios, gen, preloadedEls = []) {
-    if (!audios.length) {
-        state.playback.audioDialogueId = null;
-        setSubtitle('');
-        return;
-    }
+async function runAudioQueue(audios, gen, session, preloadedEls = []) {
     for (let i = 0; i < audios.length; i += 1) {
-        if (!isActive(gen)) return;
+        if (!isSceneActive(gen, session)) return;
         const item = audios[i];
         const pre = preloadedEls[i] || null;
         try {
-            await playOneAudio(item, gen, pre);
+            await playOneAudio(item, gen, session, pre);
         } catch (err) {
             if (err?.name === 'PlaybackAbortError') throw err;
             showToast(t('msg_skip_unplayable_voiceover', '跳过一条无法播放的配音'), 'info');
         }
     }
+    if (!isSceneActive(gen, session)) return;
     state.playback.audioDialogueId = null;
     setSubtitle('');
 }
@@ -914,7 +913,7 @@ async function playOneScene(scene, index, gen) {
     // 媒体就绪后再开时钟与音画，避免时间轴空转
     startClock(gen);
 
-    const session = ++visualSession;
+    const session = ++sceneSession;
     if (plan.visualType === 'video' && videoEl) {
         runVideoVisual(videoEl, gen, session, {
             audible: plan.audioMode === SCENE_AUDIO_MODE.VIDEO,
@@ -924,7 +923,7 @@ async function playOneScene(scene, index, gen) {
         }).catch(() => {});
     }
     const audioTask = (plan.audioMode === SCENE_AUDIO_MODE.TTS
-        ? runAudioQueue(plan.audios, gen, audioEls)
+        ? runAudioQueue(plan.audios, gen, session, audioEls)
         : Promise.resolve()
     ).catch((err) => {
         if (err?.name !== 'PlaybackAbortError') {
