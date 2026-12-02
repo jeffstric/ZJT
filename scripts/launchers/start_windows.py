@@ -26,7 +26,6 @@ import socket
 import atexit
 import signal
 import shutil
-import tempfile
 import yaml
 import webbrowser
 from pathlib import Path
@@ -131,90 +130,6 @@ def get_current_dir():
         current_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
     return current_dir
-
-
-def get_user_license_cache_dir():
-    """返回企业版授权缓存根目录（与 enterprise.services.license.cache 默认解析一致）。"""
-    if os.name == "nt":
-        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-        return os.path.join(base, "ZJT", "license")
-    return os.path.expanduser("~/.local/share/ZJT/license")
-
-
-def _is_path_writable(path):
-    """探测目录是否可创建/写入/删除探测文件。"""
-    try:
-        os.makedirs(path, exist_ok=True)
-        probe = os.path.join(path, f".write-probe-{os.getpid()}")
-        with open(probe, "wb") as handle:
-            handle.write(b"0")
-        os.remove(probe)
-        return True
-    except OSError as exc:
-        logger.warning(f"路径不可写: {path} ({exc})")
-        return False
-
-
-def _seed_license_cache(source_dir, target_dir):
-    """把用户级授权缓存复制到重定向后的 LOCALAPPDATA（只补齐缺失文件，不覆盖）。"""
-    if not os.path.isdir(source_dir):
-        return 0
-    copied = 0
-    for dirpath, _dirnames, filenames in os.walk(source_dir):
-        rel = os.path.relpath(dirpath, source_dir)
-        target = target_dir if rel == "." else os.path.join(target_dir, rel)
-        os.makedirs(target, exist_ok=True)
-        for name in filenames:
-            src_file = os.path.join(dirpath, name)
-            dst_file = os.path.join(target, name)
-            if os.path.exists(dst_file):
-                continue
-            try:
-                shutil.copy2(src_file, dst_file)
-                copied += 1
-            except OSError as exc:
-                logger.warning(f"复制授权缓存失败: {src_file} -> {dst_file} ({exc})")
-    return copied
-
-
-def build_app_subprocess_env(current_dir):
-    """构造应用服务子进程环境变量（含授权缓存目录兜底）。
-
-    企业版授权缓存固定落在用户 %LOCALAPPDATA%\\ZJT\\license，启动时必须能在
-    <hash> 目录内创建 enterprise_license.lock（filelock）。沙箱 / 受控文件夹访问 /
-    只读账户下该目录不可写时，应用启动直接失败：
-        PermissionError: [WinError 5] ...\\ZJT\\license\\<hash>\\enterprise_license.lock
-        LicenseCacheError: 安装标识文件损坏，请联系管理员处理：...\\installation.json
-    这里的兜底：检测到用户级授权目录不可写时，仅对应用服务子进程把 LOCALAPPDATA
-    重定向到包内 data/runtime/localappdata，并把已有授权缓存复制过去（不修改系统
-    环境变量，不影响 MySQL 等其它子进程）。
-    """
-    env = os.environ.copy()
-    env['PYTHONUTF8'] = '1'
-    env['UV_PYTHON_DOWNLOADS'] = 'never'
-    env['UV_PYTHON_INSTALL_DIR'] = os.path.join(current_dir, "bin", "python")
-
-    if os.name != "nt":
-        return env
-
-    license_dir = get_user_license_cache_dir()
-    if _is_path_writable(license_dir):
-        return env
-
-    relocated_root = os.path.join(current_dir, "data", "runtime", "localappdata")
-    relocated_license = os.path.join(relocated_root, "ZJT", "license")
-    try:
-        os.makedirs(relocated_license, exist_ok=True)
-    except OSError as exc:
-        logger.warning(f"无法创建授权缓存重定向目录 {relocated_license}: {exc}")
-        return env
-    copied = _seed_license_cache(license_dir, relocated_license)
-    env["LOCALAPPDATA"] = relocated_root
-    logger.warning(
-        "用户 AppData 授权缓存不可写，本次应用服务使用重定向 LOCALAPPDATA: "
-        f"{relocated_root}（已复制 {copied} 个授权缓存文件）"
-    )
-    return env
 
 
 def create_config_from_example(config_file):
@@ -481,54 +396,13 @@ def get_server_port(config=None):
         return 9003
 
 
-def _lock_dir_candidates():
-    """按优先级返回 MySQL 启动锁目录候选。
-
-    默认仍是用户级目录（保证同一端口跨项目副本互斥）；但沙箱 / 受控文件夹
-    访问 / 受限账户下用户 AppData 可能不可写（PermissionError: ...\\zjt\\locks
-    \\mysql-port-*.lock），此时回退到包内 data/runtime（随安装目录、可写，
-    已被 .gitignore 忽略）与系统临时目录，避免启动被锁文件写法直接打断。
-    """
-    override = os.environ.get("ZJT_LOCK_DIR")
-    if override:
-        yield override
-    if os.name == "nt":
-        runtime_root = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
-        yield os.path.join(runtime_root, "zjt", "locks")
-    else:
-        yield os.path.expanduser("~/.local/share/zjt/locks")
-    yield os.path.join(get_current_dir(), "data", "runtime", "zjt", "locks")
-    yield os.path.join(tempfile.gettempdir(), "zjt-locks")
-
-
-def _is_lock_dir_writable(lock_dir):
-    """探测锁目录是否可创建/写入/删除探测文件。"""
-    try:
-        os.makedirs(lock_dir, exist_ok=True)
-        probe = os.path.join(lock_dir, f".write-probe-{os.getpid()}")
-        with open(probe, "wb") as handle:
-            handle.write(b"0")
-        os.remove(probe)
-        return True
-    except OSError as exc:
-        logger.warning(f"锁目录不可写，尝试下一个候选: {lock_dir} ({exc})")
-        return False
-
-
-def resolve_runtime_lock_dir():
-    """返回第一个可写的运行期锁目录。"""
-    candidates = list(_lock_dir_candidates())
-    for index, lock_dir in enumerate(candidates):
-        if _is_lock_dir_writable(lock_dir):
-            if index > 0:
-                logger.info(f"使用备用运行期锁目录: {lock_dir}")
-            return lock_dir
-    return candidates[-1]
-
-
 def get_mysql_startup_lock(port):
     """Serialize MySQL startup by TCP port across all local project copies."""
-    lock_dir = resolve_runtime_lock_dir()
+    if os.name == "nt":
+        runtime_root = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
+        lock_dir = os.path.join(runtime_root, "zjt", "locks")
+    else:
+        lock_dir = os.path.expanduser("~/.local/share/zjt/locks")
     return InterProcessFileLock(
         os.path.join(lock_dir, f"mysql-port-{int(port)}.lock"),
         timeout=MYSQL_STARTUP_LOCK_TIMEOUT_SECONDS,
@@ -1010,8 +884,11 @@ def start_app_service(config=None):
 
         logger.info(f"执行命令: {' '.join(cmd)}")
 
-        # 设置环境变量（含企业版授权缓存目录兜底，见 build_app_subprocess_env）
-        subprocess_env = build_app_subprocess_env(current_dir)
+        # 设置环境变量
+        subprocess_env = os.environ.copy()
+        subprocess_env['PYTHONUTF8'] = '1'
+        subprocess_env['UV_PYTHON_DOWNLOADS'] = 'never'
+        subprocess_env['UV_PYTHON_INSTALL_DIR'] = os.path.join(current_dir, "bin", "python")
 
         app_process = subprocess.Popen(
             cmd,

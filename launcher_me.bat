@@ -9,10 +9,6 @@ title ZhiJuTong Launcher
 set "SCRIPT_DIR=%~dp0"
 cd /d "%SCRIPT_DIR%"
 
-REM Route TEMP/TMP into package-local bin\tmp so uv never depends on a writable
-REM system %TEMP% (sandbox / Controlled Folder Access / AV). See temp_guard.bat.
-call "%~dp0scripts\windows\temp_guard.bat"
-
 REM ============================================================
 REM ZhiJuTong launcher - persistent runtime managed by bundled uv.
 REM Keep this file ASCII-only so every Windows code page parses it.

@@ -174,20 +174,6 @@ uv run start_windows.py
    ```
    解决：检查 `config_{env}.yml` 中的密码配置
 
-5. **锁文件写入被拒（受限环境 / 沙箱）**
-   ```
-   启动MySQL服务时发生错误: [Errno 13] Permission denied:
-   'C:\Users\<用户>\AppData\Local\zjt\locks\mysql-port-<端口>.lock'
-   ```
-   原因：MySQL 启动采用跨进程文件锁（同一端口只允许一个实例启动），默认锁目录
-   在用户级 `%LOCALAPPDATA%\zjt\locks`（Windows）/ `~/.local/share/zjt/locks`。
-   沙箱、受控文件夹访问或受限账户下该目录可能不可写。
-   处理（2026-12-01 起已内置）：`start_windows.py::resolve_runtime_lock_dir()` 会
-   依次探测「`ZJT_LOCK_DIR` 显式覆盖 → 用户级目录 → 包内
-   `data/runtime/zjt/locks` → 系统临时目录」，取第一个可写目录并打日志
-   `使用备用运行期锁目录: ...`。无需手工处理；如需固定位置，启动前设置
-   `ZJT_LOCK_DIR=<目录>` 即可。
-
 ### 日志输出
 
 脚本使用标准日志格式输出：

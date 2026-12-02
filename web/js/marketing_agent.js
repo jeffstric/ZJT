@@ -4072,18 +4072,6 @@
                     const shortKey = selectedModelKey.value ? selectedModelKey.value.split('_image_to_video')[0].split('_text_to_video')[0] : '';
                     const modelConfig = shortKey ? videoModelConfigs.value[shortKey] : null;
                     const supportsRefAudioVideo = modelConfig?.supports_ref_audio_video === true;
-                    if (!hasAnyImage && hasVideoOrAudio && !supportsRefAudioVideo) {
-                        // 当前视频模型不支持参考音视频：此前会静默落到"文生视频"，
-                        // 用户挂的视频/音频被丢弃且无提示（P2 参考视频丢失残留路径）。
-                        showError(window.t('video_ref_not_supported'));
-                        messages.value.push({
-                            role: 'ai',
-                            content: window.t('video_ref_not_supported'),
-                            timestamp: new Date().toISOString()
-                        });
-                        scrollToBottom();
-                        return;
-                    }
                     if (hasAnyImage || (hasVideoOrAudio && supportsRefAudioVideo)) {
                         // 图生视频
                         form.append('image_mode', videoImageMode.value);
@@ -4134,17 +4122,12 @@
                         }
 
                         // 添加参考音频/视频（从 mediaItems 获取已上传的文件）
-                        // 已有可复用 URL 的项不再重复上传原文件：后端 video_urls 优先于
-                        // 文件字段，重复传几十上百 MB 只是白耗带宽（上传文案走下方 URL 分支）。
-                        const hasReusableUrl = (item) => !!item && (
-                            isReusableMediaUrl(item.serverUrl) || isReusableMediaUrl(item.fileUrl)
-                        );
                         const audioItem = mediaItems.value.find(m => m.type === 'audio' && m.originalFile);
                         const videoItem = mediaItems.value.find(m => m.type === 'video' && m.originalFile);
-                        if (audioItem?.originalFile && !hasReusableUrl(audioItem)) {
+                        if (audioItem?.originalFile) {
                             form.append('audio', audioItem.originalFile);
                         }
-                        if (videoItem?.originalFile && !hasReusableUrl(videoItem)) {
+                        if (videoItem?.originalFile) {
                             form.append('video', videoItem.originalFile);
                         }
 

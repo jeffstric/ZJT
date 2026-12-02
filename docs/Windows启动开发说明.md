@@ -331,26 +331,6 @@ bin:
    - 点击「更多信息」→「仍要运行」
    - 或右键 `.exe` → 属性 → 勾选「解除阻止」→ 确定（清除下载标记）
 
-### 8. 受限环境（沙箱/受控文件夹访问/只读账户）启动失败
-
-在受限运行环境（IDE/Agent 沙箱、杀软"受控文件夹访问"、只读账户）里，程序无法写
-用户目录，典型报错与内置兜底如下（2026-12-01 起由启动脚本自动处理，正常桌面环境
-行为不变）：
-
-| 现象 | 原因 | 内置处理（会自动打印提示） |
-|------|------|--------------------------|
-| `Failed to install: ... Access is denied. (os error 5) at ...\Temp\.tmpXXXX` | uv 解包 wheel 需要可写 `%TEMP%` | `scripts\windows\temp_guard.bat` 把 `TEMP`/`TMP` 指向包内 `bin\tmp`、uv 缓存指向 `bin\uv-cache`；打印 `[INFO] package temp dir: ...` |
-| `Permission denied: ...\AppData\Local\zjt\locks\mysql-port-<port>.lock` | MySQL 启动锁默认在用户目录 | `start_windows.py::resolve_runtime_lock_dir()` 依次探测 `ZJT_LOCK_DIR` → 用户目录 → 包内 `data\runtime\zjt\locks` → 系统临时目录；打印 `[INFO] 使用备用运行期锁目录: ...` |
-| `PermissionError: ...\AppData\Local\ZJT\license\<hash>\enterprise_license.lock` + `LicenseCacheError: 安装标识文件损坏` | 企业版授权缓存（filelock + 安装标识）必须可写用户目录，且该模块为 PyArmor 编译产物无法改路径 | `start_windows.py::build_app_subprocess_env()` 检测到用户级授权目录不可写时，**仅对应用服务子进程**把 `LOCALAPPDATA` 重定向到包内 `data\runtime\localappdata`，并复制已有授权缓存；打印 `[WARNING] 用户 AppData 授权缓存不可写，本次应用服务使用重定向 LOCALAPPDATA: ...` |
-
-注意事项：
-- 授权缓存重定向后使用**同一安装标识**（machine hash 不变），只是换了一个可写目录；
-  若该目录被清理，首次启动会重新生成/校验授权，可能需要重新登录或联网激活。
-- 生产部署建议仍使用普通桌面终端/双击 `点我启动.exe`（不受上述限制，直接使用
-  系统用户目录）；受限环境兜底主要解决开发/演示场景。
-- 需要强制恢复系统临时目录：启动前设置 `ZJT_USE_SYSTEM_TEMP=1`。
-- 需要固定 MySQL 锁目录：启动前设置 `ZJT_LOCK_DIR=<可写目录>`。
-
 ## 🛑 停止服务
 
 ### 方式一：控制台窗口

@@ -27,9 +27,7 @@ from utils.media_upload import (
     normalize_jfif_file_to_jpg,
     normalize_uploaded_image_file,
     resolve_media_extension,
-    resolve_upload_extension,
     save_upload_chunked,
-    sniff_media_extension,
 )
 
 
@@ -356,42 +354,6 @@ class TestCheckMediaMagic:
     def test_unknown_ext_rejected(self):
         # 无对应魔数表的扩展名直接拒绝（防御未知格式混入）
         assert check_media_magic(".xyz", PNG_BYTES[:32]) is False
-
-
-# ============ resolve_upload_extension / sniff_media_extension ============
-
-class TestResolveUploadExtension:
-    """上传端点（upload-agent-*）魔数口径与提交阶段对齐：按内容纠正扩展名。"""
-
-    def test_declared_ext_matching_content_kept(self):
-        assert resolve_upload_extension(".png", PNG_BYTES[:32]) == ".png"
-        assert resolve_upload_extension(".jpg", JPEG_BYTES[:32]) == ".jpg"
-
-    def test_jfif_content_declared_as_jpg_kept(self):
-        assert resolve_upload_extension(".jpg", JFIF_BYTES[:32]) == ".jpg"
-
-    def test_jpeg_content_declared_as_png_corrected(self):
-        # 客户端把 JPEG 存成 .png：上传阶段纠正为 .jpg，避免提交时魔数不符 400/500
-        assert resolve_upload_extension(
-            ".png", JPEG_BYTES[:32], {".jpg", ".jpeg", ".png", ".webp"}
-        ) == ".jpg"
-
-    def test_webm_content_declared_as_mp4_corrected(self):
-        webm_bytes = b'\x1a\x45\xdf\xa3' + b'\x00' * 64
-        assert resolve_upload_extension(
-            ".mp4", webm_bytes[:32], {".mp4", ".mov", ".webm", ".mkv"}
-        ) == ".webm"
-
-    def test_unknown_content_rejected(self):
-        with pytest.raises(UploadValidationError):
-            resolve_upload_extension(".png", HTML_BYTES[:32], {".jpg", ".png"})
-
-    def test_empty_head_rejected(self):
-        with pytest.raises(UploadValidationError):
-            resolve_upload_extension(".jpg", b"", {".jpg"})
-
-    def test_sniff_media_extension_unknown_returns_none(self):
-        assert sniff_media_extension(HTML_BYTES[:32]) is None
 
 
 # ============ _validate_image_size 收口守卫 ============
