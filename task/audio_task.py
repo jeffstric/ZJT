@@ -461,9 +461,15 @@ async def _submit_new_task(ai_audio):
         try:
             tts_uid = getattr(ai_audio, 'user_id', None)
             await asyncio.to_thread(mark_file_for_task, audio_file_path, audio_filename, 'audio')
-            if tts_uid and not await asyncio.to_thread(AigcExplicitOptOutModel.has_opt_out_user, tts_uid):
+            opted_out = await asyncio.to_thread(
+                AigcExplicitOptOutModel.has_opt_out_user, tts_uid) if tts_uid else False
+            if not opted_out:
                 await asyncio.to_thread(
                     burn_explicit_label, audio_file_path, audio_filename, 'audio', tts_uid)
+            else:
+                logger.info(
+                    f"Task {task_id}: AIGC 显式标识跳过（用户已申请全局关闭，第9条留痕）: "
+                    f"{audio_filename} (user={tts_uid})")
         except Exception as e:  # noqa: BLE001
             logger.warning(f"Task {task_id}: AIGC 标识写入异常(不阻断交付): {e}")
 
