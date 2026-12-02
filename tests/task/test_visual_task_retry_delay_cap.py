@@ -1,16 +1,14 @@
 """
 visual_task 退避封顶单元测试
 
-依赖 stub 统一在 tests/base/visual_task_stubs.py 维护（visual_task 顶层导入面宽，
-各测试自带 stub 表会随顶层新增导入陆续失修——2026-11-25 已收敛到共享表）。
+依赖替身由 tests/base/visual_task_stubs.py 提供。
 """
 import unittest
 
-from tests.base.test_isolation import purged_modules, stub_modules
-from tests.base.visual_task_stubs import visual_task_stub_table
+from tests.base.visual_task_stubs import stubbed_visual_task, visual_task_stub_table
 
-with purged_modules('task.visual_task'), stub_modules(visual_task_stub_table()):
-    from task.visual_task import calculate_next_retry_delay
+with stubbed_visual_task(visual_task_stub_table()) as visual_task:
+    calculate_next_retry_delay = visual_task.calculate_next_retry_delay
 
 
 class TestRetryDelayCap(unittest.TestCase):
