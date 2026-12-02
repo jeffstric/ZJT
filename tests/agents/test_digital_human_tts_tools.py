@@ -619,6 +619,88 @@ class TestPrepareTool(_VoiceModelMockBase):
         self.assertIn("voice_id 必须是数字", result["error"])
         self.assertNotIn("准备数字人草案异常", result["error"])
 
+    def test_reference_audio_clones_voice_via_indextts(self):
+        """用户提供音色参考音频 + 口播文案 → IndexTTS 克隆音色朗读文案（d66446d3 修复：
+        此前此类音频被当驱动音频跳过 TTS，数字人复述音频台词而非口播文案）"""
+        tts_called = []
+        clone_calls = []
+
+        async def fake_tts(**kw):
+            tts_called.append(1)
+            return {"success": True, "audio_url": "http://x/tts.mp3", "duration": 5,
+                    "computing_power": 1, "voice_name": "v", "voice_type": "zh", "voice_id": 1}
+
+        async def fake_clone(text, spk_audio_path, result_path, timeout):
+            clone_calls.append({"text": text, "spk_audio_path": spk_audio_path})
+            return True, "/server/result_audio/audio_x.wav"
+
+        async def fake_probe(url):
+            return 8.0
+
+        async def fake_locked_prompt(*a, **k):
+            return {"success": True, "prompt": "LOCKED"}
+
+        with patch("script_writer_core.digital_human_tts_tools.synthesize_speech_for_user", fake_tts), \
+             patch("script_writer_core.digital_human_tts_tools._resolve_local_media_path",
+                   return_value="/local/upload/ref.mp3"), \
+             patch("script_writer_core.digital_human_tts_tools.indextts_generate_audio", fake_clone), \
+             patch("script_writer_core.digital_human_tts_tools.probe_audio_duration", fake_probe), \
+             patch("script_writer_core.digital_human_tts_tools.get_dynamic_config_value",
+                   lambda *a, **k: "http://tts-server/result_audio/"), \
+             patch("script_writer_core.digital_human_tts_tools._generate_locked_camera_prompt",
+                   fake_locked_prompt):
+            result = asyncio.run(prepare_digital_human_draft(
+                user_id="1", world_id="w", auth_token="t",
+                image_url="http://x/img.png", script_text="大家好，我是东霞",
+                reference_audio_url="http://localhost:13005/upload/marketing/audio/s/ref.mp3",
+                motion_prompt="角色面向镜头说话，固定镜头"))
+
+        self.assertTrue(result["success"], result.get("error"))
+        draft = result["draft"]
+        # 口播文案驱动克隆合成，而不是复述参考音频
+        self.assertEqual(clone_calls[0]["text"], "大家好，我是东霞")
+        self.assertEqual(clone_calls[0]["spk_audio_path"], "/local/upload/ref.mp3")
+        # 合成产物 URL = tts.upload_url + 随机文件名（非参考音频原 URL）
+        self.assertTrue(draft["audio_url"].startswith("http://tts-server/result_audio/audio_"))
+        self.assertTrue(draft["audio_url"].endswith(".wav"))
+        self.assertNotEqual(draft["audio_url"], "http://localhost:13005/upload/marketing/audio/s/ref.mp3")
+        self.assertIn("克隆", draft["voice_selection_reason"])
+        self.assertEqual(draft["tts_computing_power"], 0)
+        self.assertEqual(draft["audio_duration"], 8.0)
+        self.assertEqual(tts_called, [], "音色克隆走 IndexTTS，不应调用火山 TTS")
+        self.assertIn("克隆", result["message"])
+
+    def test_audio_url_and_reference_audio_url_mutually_exclusive(self):
+        """驱动音频与音色参考音频同时传入 → 明确报错（两种语义互斥）"""
+        result = asyncio.run(prepare_digital_human_draft(
+            user_id="1", world_id="w", auth_token="t",
+            image_url="http://x/img.png", script_text="文案",
+            audio_url="http://x/drive.mp3",
+            reference_audio_url="http://x/ref.mp3"))
+
+        self.assertFalse(result["success"])
+        self.assertIn("二选一", result["error"])
+        self.assertEqual(len(_DRAFT_STORE), 0)
+
+    def test_reference_audio_unresolvable_rejected(self):
+        """音色参考音频无法解析为本站文件时返回明确错误，不产出草案"""
+        async def fake_locked_prompt(*a, **k):
+            return {"success": True, "prompt": "LOCKED"}
+
+        with patch("script_writer_core.digital_human_tts_tools._resolve_local_media_path",
+                   return_value=None), \
+             patch("script_writer_core.digital_human_tts_tools._generate_locked_camera_prompt",
+                   fake_locked_prompt):
+            result = asyncio.run(prepare_digital_human_draft(
+                user_id="1", world_id="w", auth_token="t",
+                image_url="http://x/img.png", script_text="文案",
+                reference_audio_url="https://external.example.com/ref.mp3",
+                motion_prompt="固定镜头"))
+
+        self.assertFalse(result["success"])
+        self.assertIn("音色参考音频", result["error"])
+        self.assertEqual(len(_DRAFT_STORE), 0)
+
 
 class TestConfirmTool(_VoiceModelMockBase):
 

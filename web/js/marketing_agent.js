@@ -2919,6 +2919,30 @@
                             }
                             apiUrl = '/api/text-to-image';
                         }
+                    } else if (categories.includes('digital_human')) {
+                        // 数字人结果卡「重新生成」：按原参数重提 /api/digital-human-minimax-h3。
+                        // ai_tools 落库的 prompt 即 H3 锁镜头提示词，frame_images/reference_audio
+                        // 即角色图与驱动音频，URL 直传无需重新上传；task_type 35 属数字人类，
+                        // 误投 /api/ai-app-run 会被 400「不是文生视频任务」拒绝（d66446d3 实证）
+                        const dhImage = frameImages[0] || '';
+                        const dhAudio = isReusableMediaUrl(meta.reference_audio) ? String(meta.reference_audio) : '';
+                        if (!dhImage || !dhAudio || !meta.prompt) {
+                            showError(window.t('gen_details_unavailable'));
+                            return;
+                        }
+                        const dhDuration = parseInt(meta.duration, 10);
+                        if (!Number.isInteger(dhDuration) || dhDuration < 4 || dhDuration > 15) {
+                            // 分段拼接（>15s）驱动音频已按段切分，直连重提口径不一致，引导对话内重发
+                            showError(window.t('gen_regen_dh_segment_unsupported'));
+                            return;
+                        }
+                        form.append('text', String(meta.prompt));
+                        form.append('duration', String(dhDuration));
+                        form.append('max_edge', String(meta.max_edge || 1280));
+                        form.append('start_second', '0');
+                        form.append('image_url', dhImage);
+                        form.append('audio_url', dhAudio);
+                        apiUrl = '/api/digital-human-minimax-h3';
                     } else {
                         form.append('ratio', String(meta.ratio || '9:16'));
                         if (meta.duration != null && meta.duration !== '') form.append('duration_seconds', String(meta.duration));
@@ -2948,7 +2972,11 @@
                     const res = await axios.post(apiUrl, form, {
                         headers: { 'Authorization': 'Bearer ' + authToken.value }
                     });
-                    const projectIds = (res.data && Array.isArray(res.data.project_ids)) ? res.data.project_ids : [];
+                    let projectIds = (res.data && Array.isArray(res.data.project_ids)) ? res.data.project_ids : [];
+                    if (projectIds.length === 0 && res.data && res.data.project_id != null) {
+                        // 数字人 H3 端点返回单数 project_id（非 project_ids 数组）
+                        projectIds = [String(res.data.project_id)];
+                    }
                     if (projectIds.length === 0) {
                         throw new Error((res.data && (res.data.message || res.data.error)) || window.t('gen_regen_failed'));
                     }

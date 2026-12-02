@@ -261,5 +261,6 @@
   "gen_edit_restored_with_refs": "Parameters restored with {count} reference image(s). Edit and send again.",
   "gen_regen_submitted": "Regeneration task submitted with original parameters",
   "gen_regen_failed": "Regeneration failed, please try again later",
+  "gen_regen_dh_segment_unsupported": "Segmented digital human videos can't be regenerated here. Please re-submit in the conversation.",
   "gen_regen_need_session": "Select or create a session before regenerating"
 }

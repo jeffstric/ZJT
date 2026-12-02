@@ -4337,7 +4337,7 @@ MCP_TOOLS = [
     },
     {
         "name": "prepare_digital_human_draft",
-        "description": "准备数字人口播草案（确认制，不直接生成视频）。确定音色（VL 看角色图挑选/用户指定/默认，同时生成固定镜头动作提示词）→ 用火山 TTS 合成驱动音频（立即消耗字符算力）→ 产出草案 draft_id。生成方式按口播时长自动路由：≤15 秒用 MiniMax H3 单段直出；15 秒以上用 MiniMax H3 分段拼接（每段 15 秒、固定镜头，切点落在句间停顿，后端自动拼接，段数随时长增加；草案按每段 4-10 分钟给出总耗时区间）；口播文案上限 2000 字。用户确认草案后必须调用 confirm_digital_human 提交视频生成。注意：script_text 必须是最终口播文案（用户未提供时请先自行撰写）；image_url 必须来自对话中用户上传或已生成的真实图片。",
+        "description": "准备数字人口播草案（确认制，不直接生成视频）。确定音色（VL 看角色图挑选/用户指定/默认，同时生成固定镜头动作提示词）→ 用火山 TTS 合成驱动音频（立即消耗字符算力）→ 产出草案 draft_id。生成方式按口播时长自动路由：≤15 秒用 MiniMax H3 单段直出；15 秒以上用 MiniMax H3 分段拼接（每段 15 秒、固定镜头，切点落在句间停顿，后端自动拼接，段数随时长增加；草案按每段 4-10 分钟给出总耗时区间）；口播文案上限 2000 字。用户确认草案后必须调用 confirm_digital_human 提交视频生成。注意：script_text 必须是最终口播文案（用户未提供时请先自行撰写）；image_url 必须来自对话中用户上传或已生成的真实图片。用户上传音频有两种语义，必须按意图区分：想让人物复述音频内容 → audio_url；想用音频的音色说口播文案 → reference_audio_url（克隆音色，文案驱动）。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4363,7 +4363,11 @@ MCP_TOOLS = [
                 },
                 "audio_url": {
                     "type": "string",
-                    "description": "用户上传的驱动音频 URL（可选）。用户提供音频且想让人物说这段音频时传入（跳过 TTS）；此时不再需要音色"
+                    "description": "用户上传的驱动音频 URL（可选）。仅当用户想让人物原样说出这段音频的内容时传入（跳过 TTS，口播文案不驱动说话内容）；若用户是想用这段音频的音色说口播文案，必须改用 reference_audio_url。与 reference_audio_url 互斥"
+                },
+                "reference_audio_url": {
+                    "type": "string",
+                    "description": "用户上传的音色参考音频 URL（可选）。用户说'参考这个音色/用这个声音说'并提供口播文案时传入：克隆该音频音色朗读 script_text（口播内容由文案驱动，自建 IndexTTS 合成，无 TTS 字符消耗）。与 audio_url 互斥"
                 },
                 "resolution": {
                     "type": "string",
