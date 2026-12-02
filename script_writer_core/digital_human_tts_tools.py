@@ -2,12 +2,17 @@
 营销数字人口播工具：TTS 选音色 + 音频合成 + MiniMax H3 数字人提交（单段/分段拼接）
 
 两段式（确认制）：
-- prepare_digital_human_draft：确定音色（VL 看图/指定/默认）→ 火山 TTS 合成
-  驱动音频（扣 TTS 字符算力）→ 产出草案（draft_id），不提交视频
+- prepare_digital_human_draft：确定音色（VL 看图/指定/默认/用户上传音频克隆）→ 合成
+  驱动音频（火山 TTS 扣字符算力；IndexTTS 克隆零算力；用户直供驱动音频跳过合成）
+  → 产出草案（draft_id），不提交视频
 - confirm_digital_human：draft_id → 按口播时长路由提交（扣视频时长算力）：
   ≤15s 走 H3 单段；15-30s 走 H3 分段拼接（每段 15s，段间用角色图统一首帧+
   固定镜头提示词，后端 driver 编排拼接）；>30s 拒绝并提示拆分文案。
   LTX2.3 数字人因效果问题自 2026-10-16 起不再参与营销路由。
+
+用户上传音频的两种语义（互斥，d66446d3 事故后显式拆分）：
+- audio_url：驱动音频——人物复述这段音频的内容，跳过 TTS；
+- reference_audio_url：音色参考——IndexTTS 克隆其音色朗读 script_text，口播内容由文案驱动。
 
 草案存内存（TTL 30 分钟），会话内确认后即消费；服务重启失效可重新准备。
 SOP 场景判定规则见 agents/skills/marketing-pm/sops/sop-digital-human.md。
@@ -23,7 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
-from config.config_util import get_config
+from config.config_util import get_config, get_dynamic_config_value
 from config.constant import IMAGE_DESCRIBE_PREFERRED_MODEL, IMAGE_DESCRIBE_PREFERRED_VENDOR
 from config.constant import (
     DIGITAL_HUMAN_H3_MAX_DURATION_SECONDS,
@@ -321,17 +326,9 @@ def _resolve_preset_local_path(audio_url: str) -> str:
     return os.path.join(get_project_root(), "web", *parts)
 
 
-async def _synthesize_via_indextts(user_id: int, text: str, ref_voice: Dict[str, Any]) -> Dict[str, Any]:
-    """用预置音色（reference_audio）作克隆参考，经自建 IndexTTS 合成驱动音频。
-
-    零火山依赖（TTS 未配置环境的降级路径）。返回与 volcengine 合成同构的 tts dict。
-    """
-    local_ref = _resolve_preset_local_path(ref_voice["audio_url"])
-    if not os.path.isfile(local_ref):
-        return {'success': False, 'error': f'预置音色音频缺失: {ref_voice["audio_url"]}',
-                'computing_power': 0, 'audio_url': None, 'duration': None,
-                'voice_name': ref_voice.get("name"), 'voice_type': None, 'voice_id': ref_voice.get("id")}
-
+async def _run_indextts_clone(user_id: int, text: str, local_ref: str,
+                              voice_name: str, voice_type, voice_id) -> Dict[str, Any]:
+    """IndexTTS 克隆合成公共流程：本地参考音频 → 合成 → 探测时长。零火山依赖、零算力。"""
     filename = f"audio_{uuid.uuid4().hex[:8]}.wav"
     result_path = f"/home/appuser/comfyui_upload/tts/result_audio/{filename}"
 
@@ -344,9 +341,8 @@ async def _synthesize_via_indextts(user_id: int, text: str, ref_voice: Dict[str,
     if not ok:
         return {'success': False, 'error': f'IndexTTS 克隆合成失败: {path_or_err}',
                 'computing_power': 0, 'audio_url': None, 'duration': None,
-                'voice_name': ref_voice.get("name"), 'voice_type': None, 'voice_id': ref_voice.get("id")}
+                'voice_name': voice_name, 'voice_type': voice_type, 'voice_id': voice_id}
 
-    from config.config_util import get_dynamic_config_value
     upload_url = get_dynamic_config_value("tts", "upload_url") or ''
     audio_url = f"{upload_url}{filename}"
 
@@ -355,9 +351,41 @@ async def _synthesize_via_indextts(user_id: int, text: str, ref_voice: Dict[str,
     return {
         'success': True, 'audio_url': audio_url, 'duration': duration,
         'computing_power': 0,  # IndexTTS 为自建服务，不计字符算力
-        'voice_name': ref_voice.get("name"), 'voice_type': ref_voice.get("audio_url"),
-        'voice_id': ref_voice.get("id"),
+        'voice_name': voice_name, 'voice_type': voice_type,
+        'voice_id': voice_id,
     }
+
+
+async def _synthesize_via_indextts(user_id: int, text: str, ref_voice: Dict[str, Any]) -> Dict[str, Any]:
+    """用预置音色（reference_audio）作克隆参考，经自建 IndexTTS 合成驱动音频。
+
+    零火山依赖（TTS 未配置环境的降级路径）。返回与 volcengine 合成同构的 tts dict。
+    """
+    local_ref = _resolve_preset_local_path(ref_voice["audio_url"])
+    if not os.path.isfile(local_ref):
+        return {'success': False, 'error': f'预置音色音频缺失: {ref_voice["audio_url"]}',
+                'computing_power': 0, 'audio_url': None, 'duration': None,
+                'voice_name': ref_voice.get("name"), 'voice_type': None, 'voice_id': ref_voice.get("id")}
+    return await _run_indextts_clone(
+        user_id, text, local_ref,
+        ref_voice.get("name"), ref_voice.get("audio_url"), ref_voice.get("id"))
+
+
+async def _synthesize_clone_from_user_audio(user_id: int, text: str, ref_audio_url: str) -> Dict[str, Any]:
+    """用户上传音频作音色参考：IndexTTS 克隆该音色朗读口播文案。
+
+    与 _synthesize_via_indextts 同构，但参考音频来自用户上传（/upload/...）
+    而非预置音色库；口播内容由 text 驱动，音频仅提供音色。
+    """
+    local_ref = _resolve_local_media_path(ref_audio_url)
+    if not local_ref:
+        return {'success': False,
+                'error': f'音色参考音频无法解析为本站文件: {ref_audio_url}（仅支持本站上传的音频）',
+                'computing_power': 0, 'audio_url': None, 'duration': None,
+                'voice_name': '用户上传音频克隆音色', 'voice_type': ref_audio_url, 'voice_id': None}
+    return await _run_indextts_clone(
+        user_id, text, local_ref,
+        '用户上传音频克隆音色', ref_audio_url, None)
 
 
 async def _pick_voice_by_image(
@@ -508,6 +536,7 @@ async def prepare_digital_human_draft(
     image_url: str,
     script_text: str,
     audio_url: str = None,
+    reference_audio_url: str = None,
     voice_id: int = None,
     voice_requirement: str = "",
     motion_prompt: str = "",
@@ -517,10 +546,13 @@ async def prepare_digital_human_draft(
 ) -> Dict[str, Any]:
     """准备数字人口播草案：确定音色 → TTS 合成驱动音频 → 产出草案（不提交视频）。
 
-    用户提供驱动音频（audio_url，想让人物说这段音频）时跳过 TTS 与音色选择，
+    用户提供驱动音频（audio_url，想让人物复述这段音频的内容）时跳过 TTS 与音色选择，
     直接以该音频出草案（不消耗 TTS 算力）。
+    用户提供音色参考音频（reference_audio_url，想用这段音频的音色说口播文案）时，
+    经自建 IndexTTS 克隆该音色朗读 script_text（口播内容由文案驱动，零字符算力）。
+    两者互斥，同时传入会被拒绝。
 
-    音色确定优先级（无 audio_url 时）：voice_id 显式指定 > VL 看角色图挑选 > 默认音色。
+    音色确定优先级（无 audio_url / reference_audio_url 时）：voice_id 显式指定 > VL 看角色图挑选 > 默认音色。
     动作提示词（H3 的 text 参数，描述说话情绪与镜头方式，不是口播内容）
     确定优先级：motion_prompt 显式指定 > VL 看角色图生成 > 默认
     （"角色面向镜头深情的说话，固定镜头。"）。
@@ -529,7 +561,8 @@ async def prepare_digital_human_draft(
     Args:
         image_url: 角色图片 URL（必填，须来自对话中用户上传或已生成的真实图片）
         script_text: 口播文案（必填，即数字人要说的内容，≤2000 字）
-        audio_url: 用户提供的驱动音频 URL（可选；提供时跳过 TTS）
+        audio_url: 用户提供的驱动音频 URL（可选；人物复述这段音频的内容，跳过 TTS）
+        reference_audio_url: 用户上传的音色参考音频 URL（可选；克隆其音色说口播文案）
         voice_id: 音色库音色 ID（可选；给定则跳过 VL 挑选）
         voice_requirement: 对声音的要求描述（可选，如"成熟男性、纪录片感"）
         motion_prompt: 动作提示词（可选；如"角色面向镜头深情的说话，固定镜头。"）
@@ -561,14 +594,20 @@ async def prepare_digital_human_draft(
                         'error': f'voice_id 必须是数字音色 ID，收到: {voice_id!r}'}
             voice_id = voice_id or None  # 0/负数视为未指定，走 VL 挑选/默认音色
 
-        # 1. 用户提供驱动音频：跳过音色选择与 TTS
+        # 1. 用户音频的两种语义互斥：audio_url=驱动音频（人物复述音频内容，跳过 TTS）；
+        #    reference_audio_url=音色参考（IndexTTS 克隆其音色朗读口播文案）
         user_audio_url = (audio_url or '').strip() or None
+        ref_audio_url = (reference_audio_url or '').strip() or None
+        if user_audio_url and ref_audio_url:
+            return {'success': False,
+                    'error': 'audio_url（驱动音频，人物复述音频内容）与 reference_audio_url'
+                             '（音色参考，用其音色说口播文案）只能二选一，请按用户意图选择后重试'}
 
         # 2. 确定音色与动作提示词（有用户音频时音色不需要，但动作提示词仍看图生成）
         volcengine_configured = is_tts_configured(get_volcengine_tts_config())
         selection_reason = "用户指定音色"
         motion_from_vl = None
-        need_voice = not user_audio_url
+        need_voice = not user_audio_url and not ref_audio_url
         # 是否 VL 分析与"显式参数是否已齐"挂钩：缺音色（需声音且未指定）或缺动作提示词
         # 才看图分析；motion_prompt 是独立参数，传了不应阻断 VL 选音色——750aba96 实证
         # 旧条件 (not motion_prompt) 整体跳过 VL 选音色，voice_id 为 None 流到下游
@@ -600,9 +639,10 @@ async def prepare_digital_human_draft(
         # 降级规则，也误导专家/用户以为是语音服务故障
         if need_voice and not voice_id:
             return {'success': False,
-                    'error': '未能确定音色：请显式指定 voice_id，或提供驱动音频（audio_url）后重试'}
+                    'error': '未能确定音色：请显式指定 voice_id，或提供驱动音频（audio_url）/'
+                             '音色参考音频（reference_audio_url）后重试'}
 
-        # 3. 合成驱动音频（三个引擎按音色 provider 与配置分派）
+        # 3. 合成驱动音频（四个来源按用户意图与音色 provider 分派）
         voice_row = VoiceModel.get_by_id(int(voice_id)) if voice_id else None
         if user_audio_url:
             tts = {
@@ -610,6 +650,10 @@ async def prepare_digital_human_draft(
                 'computing_power': 0, 'voice_name': '用户提供的驱动音频',
                 'voice_type': None, 'voice_id': None,
             }
+        elif ref_audio_url:
+            # 用户上传音频作音色参考：克隆其音色朗读口播文案（口播内容由 script_text 驱动）
+            tts = await _synthesize_clone_from_user_audio(
+                int(user_id or 0), script_text, ref_audio_url)
         elif voice_row and voice_row.provider == 'reference_audio' and voice_row.audio_url:
             # 免费预置音色：经自建 IndexTTS 克隆合成（零火山依赖、零算力）
             tts = await _synthesize_via_indextts(
@@ -683,7 +727,10 @@ async def prepare_digital_human_draft(
             "voice_id": int(voice_id) if voice_id else None,
             "voice_name": tts.get('voice_name'),
             "voice_type": tts.get('voice_type'),
-            "voice_selection_reason": selection_reason if not user_audio_url else "用户提供的驱动音频",
+            "voice_selection_reason": (
+                "用户提供的驱动音频" if user_audio_url
+                else "用户上传音频克隆音色" if ref_audio_url
+                else selection_reason),
             "motion_prompt": motion_prompt,
             "effective_motion_prompt": effective_motion,
             "h3_locked_prompt": locked_prompt,
@@ -706,8 +753,12 @@ async def prepare_digital_human_draft(
         draft_id = _store_draft(draft)
         draft["draft_id"] = draft_id
 
-        tts_cost_note = (f"已消耗 TTS 算力 {tts.get('computing_power')}；"
-                         if not user_audio_url else "驱动音频由用户提供（无 TTS 消耗）；")
+        if user_audio_url:
+            tts_cost_note = "驱动音频由用户提供（无 TTS 消耗）；"
+        elif ref_audio_url:
+            tts_cost_note = "音色克隆自用户上传音频（自建 IndexTTS 合成，无 TTS 字符消耗）；"
+        else:
+            tts_cost_note = f"已消耗 TTS 算力 {tts.get('computing_power')}；"
         mode_note = ""
         if segment_mode:
             seg_count = len(segment_durations_est)

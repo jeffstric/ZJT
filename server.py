@@ -2889,6 +2889,7 @@ def _build_task_meta_payload(task_record) -> dict:
         "duration": None,           # 视频时长（秒）
         "image_size": None,         # 图片分辨率档位（1K/2K/4K）
         "resolution": None,         # 视频分辨率（extra_config.resolution，如 720P/1080P）
+        "max_edge": None,           # 数字人最长边像素（extra_config.max_edge，重新生成重提用）
         "image_mode": None,         # 图生视频模式（first_last_frame/multi_reference）
         "enable_face_mask": None,
         "output_format": None,      # 图片输出格式（extra_config.output_format，如 png/gif/svg）
@@ -2935,6 +2936,7 @@ def _build_task_meta_payload(task_record) -> dict:
         from model.ai_tools import parse_extra_config_dict
         extra = parse_extra_config_dict(record_dict.get("extra_config"))
         meta["resolution"] = extra.get("resolution")
+        meta["max_edge"] = extra.get("max_edge")
         meta["image_mode"] = extra.get("image_mode")
         meta["enable_face_mask"] = bool(extra.get("enable_face_mask")) if "enable_face_mask" in extra else None
         meta["output_format"] = extra.get("output_format")
@@ -6533,13 +6535,40 @@ async def _submit_segmented_digital_human(
         raise HTTPException(status_code=500, detail=f"分段数字人提交失败: {str(e)}")
 
 
+async def _resolve_digital_human_media_param(file_obj: Optional[UploadFile],
+                                             url_value: Optional[str], *, kind: str) -> str:
+    """数字人素材二选一：上传文件优先，其次本站 /upload/ URL（结果卡「重新生成」按原参数重提）。
+
+    URL 归一化为 /upload/... 相对路径（host 无关标准形态），并校验本地文件存在——
+    驱动按 URL 映射本地文件读取，提前拦截失效素材比在驱动期失败更友好。
+    """
+    label = "角色图片" if kind == "image" else "驱动音频"
+    if file_obj is not None and getattr(file_obj, "filename", None):
+        return await asyncio.to_thread(_save_uploaded_image, file_obj)
+    candidate = (url_value or "").strip()
+    if not candidate:
+        raise HTTPException(status_code=400, detail=f"请提供{label}（上传文件或本站 /upload/ URL）")
+    normalized = normalize_site_upload_image_url(candidate)
+    if not normalized:
+        raise HTTPException(status_code=400, detail=f"{label} URL 仅支持本站 /upload/ 资源")
+    try:
+        local_path = resolve_upload_url_to_local_path(normalized)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{label} URL 非法: {candidate}")
+    if not os.path.isfile(local_path):
+        raise HTTPException(status_code=400, detail=f"{label}文件不存在或已过期，请重新上传后再生成")
+    return normalized
+
+
 @app.post("/api/digital-human-minimax-h3")
 @require_permission("digital_human:create")
 async def digital_human_minimax_h3_generate(
     request: Request,
-    image: UploadFile = File(..., description="Input image for digital human"),
+    image: UploadFile = File(None, description="Input image for digital human"),
     text: str = Form(..., description=f"Prompt text for digital human motion (max {H3_LOCKED_PROMPT_MAX_CHARS} characters)"),
-    audio: UploadFile = File(..., description="Speaking audio file"),
+    audio: UploadFile = File(None, description="Speaking audio file"),
+    image_url: Optional[str] = Form(None, description="本站 /upload/ 图片 URL（替代 image 文件上传，供结果卡重新生成按原参数重提）"),
+    audio_url: Optional[str] = Form(None, description="本站 /upload/ 音频 URL（替代 audio 文件上传，供结果卡重新生成按原参数重提）"),
     duration: int = Form(10, description="Total video duration in seconds (4-15 single; 16-30 segmented)"),
     max_edge: int = Form(1280, description="Video max edge length: 720, 1280, 1920"),
     start_second: int = Form(0, description="Second when digital human starts speaking"),
@@ -6623,8 +6652,9 @@ async def digital_human_minimax_h3_generate(
                 detail="开始说话秒数不能为负数"
             )
 
-        image_url = await asyncio.to_thread(_save_uploaded_image, image)
-        audio_url = await asyncio.to_thread(_save_uploaded_image, audio)
+        # 素材二选一：文件上传（对话内首次生成）或本站 /upload/ URL（结果卡重新生成重提）
+        image_url = await _resolve_digital_human_media_param(image, image_url, kind="image")
+        audio_url = await _resolve_digital_human_media_param(audio, audio_url, kind="audio")
 
         # 分段音频落盘（wav/mp3 白名单由 media_upload 校验；每段作为独立 ai_tools.audio_path）
         segment_paths: list = []

@@ -133,3 +133,74 @@ def test_motion_prompt_over_limit_rejected(client):
     resp = _post_with_text(client, "x" * (H3_LOCKED_PROMPT_MAX_CHARS + 1))
     assert resp.status_code == 400
     assert str(H3_LOCKED_PROMPT_MAX_CHARS) in resp.json()["detail"]
+
+
+class TestUrlMediaParams:
+    """结果卡「重新生成」URL 直传（d66446d3 事故修复）：
+    image_url/audio_url 替代文件上传，仅接受本站 /upload/ 资源且文件须存在。"""
+
+    @pytest.fixture
+    def url_client(self, client, monkeypatch):
+        import server
+
+        # URL → 本地路径解析指向真实存在的文件（本测试文件自身），聚焦校验逻辑
+        monkeypatch.setattr(
+            server, "resolve_upload_url_to_local_path", lambda url: __file__
+        )
+        return client
+
+    def _post_urls(self, client, **overrides):
+        data = {
+            "text": "fixed camera digital human",
+            "duration": "10",
+            "user_id": "1",
+            "image_url": "http://localhost:13005/upload/temp/20261202/person.png",
+            "audio_url": "/upload/temp/20261202/voice.mp3",
+        }
+        data.update(overrides)
+        return client.post(
+            "/api/digital-human-minimax-h3",
+            data=data,
+            headers={"Authorization": "Bearer valid-token", "X-User-Id": "1"},
+        )
+
+    def test_url_params_accepted_and_normalized(self, url_client, monkeypatch):
+        """URL 直传放行，且绝对 URL 归一化为 /upload/... 相对路径落库。"""
+        import server
+
+        created = {}
+        monkeypatch.setattr(
+            server.AIToolsModel, "create",
+            staticmethod(lambda **kwargs: created.update(kwargs) or 999),
+        )
+        resp = self._post_urls(url_client)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["success"] is True
+        assert created["image_path"] == "/upload/temp/20261202/person.png"
+        assert created["audio_path"] == "/upload/temp/20261202/voice.mp3"
+
+    def test_missing_both_file_and_url_rejected(self, url_client):
+        resp = url_client.post(
+            "/api/digital-human-minimax-h3",
+            data={"text": "t", "duration": "10", "user_id": "1",
+                  "audio_url": "/upload/temp/20261202/voice.mp3"},
+            headers={"Authorization": "Bearer valid-token", "X-User-Id": "1"},
+        )
+        assert resp.status_code == 400
+        assert "角色图片" in resp.json()["detail"]
+
+    def test_external_url_rejected(self, url_client):
+        resp = self._post_urls(url_client, image_url="https://evil.example.com/x.png")
+        assert resp.status_code == 400
+        assert "/upload/" in resp.json()["detail"]
+
+    def test_nonexistent_local_file_rejected(self, url_client, monkeypatch):
+        import server
+
+        monkeypatch.setattr(
+            server, "resolve_upload_url_to_local_path",
+            lambda url: "/nonexistent/path/x.png",
+        )
+        resp = self._post_urls(url_client)
+        assert resp.status_code == 400
+        assert "不存在或已过期" in resp.json()["detail"]
