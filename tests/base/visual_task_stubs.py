@@ -71,6 +71,9 @@ def visual_task_stub_table() -> dict:
             TASK_STATUS_CANCELLED=-2,
             RUNNINGHUB_TASK_TYPES=[],
             RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT=30,
+            # 调度循环 RunningHub 槽位常量（visual_task 顶层引用），值与 config/constant.py 对齐
+            RUNNINGHUB_SLOT_FULL_RETRY_DELAY_SECONDS=30,
+            RUNNINGHUB_SLOT_SKIP_GLOBAL_LIMIT=999999,
             VIDEO_TASK_RETRY_DELAY_MAX_SECONDS=96,
             # XGY 双队列分流（visual_task 顶层引用）：本表消费者不涉队列分流
             XIANGONGYUN_IMPLEMENTATION_IDS=frozenset({128, 129, 130, 131}),

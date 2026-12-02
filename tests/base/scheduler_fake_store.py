@@ -15,10 +15,16 @@ from types import SimpleNamespace
 
 from config.constant import (
     AI_TOOL_STATUS_PENDING,
+    TASK_STATUS_PROCESSING,
     TASK_STATUS_QUEUED,
+    TASK_TYPE_GENERATE_VIDEO,
 )
+from config.unified_config import DriverImplementationId
 
-TASK_TYPE_GENERATE_VIDEO = "generate_video"
+# 替身里的固定取值：ai_tools 行的属主；任务类型 -1 表示「不属于任何 RunningHub 类型」，
+# 槽位判定因此只看实现方
+DEFAULT_USER_ID = 1
+NON_RUNNINGHUB_AI_TOOL_TYPE = -1
 
 
 def _sec(value):
@@ -49,9 +55,11 @@ class SchedulerFakeStore:
     # ---- 造数据 ----
     def add_task(
         self, record_id, task_id, *, task_status=TASK_STATUS_QUEUED,
-        ai_status=AI_TOOL_STATUS_PENDING, implementation=128, try_count=0,
-        next_trigger=None, created_at=None, project_id=None, result_url=None,
-        task_type=TASK_TYPE_GENERATE_VIDEO, ai_tool_type=-1, **ai_tool_extra,
+        ai_status=AI_TOOL_STATUS_PENDING,
+        implementation=DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,
+        try_count=0, next_trigger=None, created_at=None, project_id=None, result_url=None,
+        task_type=TASK_TYPE_GENERATE_VIDEO, ai_tool_type=NON_RUNNINGHUB_AI_TOOL_TYPE,
+        **ai_tool_extra,
     ):
         now = datetime.now()
         self.tasks[record_id] = {
@@ -60,8 +68,9 @@ class SchedulerFakeStore:
             "next_trigger": next_trigger or now, "created_at": created_at or now,
         }
         self.ai_tools[task_id] = {
-            "id": task_id, "type": ai_tool_type, "user_id": 1, "project_id": project_id,
-            "implementation": implementation, "status": ai_status, "result_url": result_url,
+            "id": task_id, "type": ai_tool_type, "user_id": DEFAULT_USER_ID,
+            "project_id": project_id, "implementation": implementation,
+            "status": ai_status, "result_url": result_url,
         }
         self.ai_tools[task_id].update(ai_tool_extra)
 
@@ -93,7 +102,7 @@ class SchedulerFakeStore:
             self.fail_refresh_for.discard(record_id)
             raise RuntimeError("refresh read failed")
         if status_list is None:
-            status_list = [TASK_STATUS_QUEUED, 1]
+            status_list = [TASK_STATUS_QUEUED, TASK_STATUS_PROCESSING]
         now = _sec(datetime.now())
         with self._lock:
             rows = []

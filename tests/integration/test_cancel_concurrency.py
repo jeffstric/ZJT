@@ -67,11 +67,18 @@ from config.constant import (  # noqa: E402
     TASK_TYPE_GENERATE_VIDEO, TASK_TYPE_COMPOSE_JOB,
     SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS,
 )
+from config.unified_config import DriverImplementationId  # noqa: E402
 from model.ai_tools import AIToolsModel  # noqa: E402
 from model.tasks import TasksModel  # noqa: E402
 from model.database import execute_query, execute_update, execute_insert  # noqa: E402
 
 _NEXT_ID = [None]
+
+# 自托管队列（仙宫云 / AutoDL Pro）与普通队列（AutoDL.Art）各取一个参考生实现方
+XGY_REF2V = DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1
+AUTODL_ART_REF2V = DriverImplementationId.MINIMAX_H3_REFERENCE_AUTODL_V1
+# ai_tools.implementation 列的默认值：项目里没有对应常量，调度按 falsy 判定「未分配」
+UNASSIGNED_IMPLEMENTATION_ID = 0
 
 
 def _next_id() -> int:
@@ -393,7 +400,8 @@ class TestTasksTableConvergence(unittest.TestCase):
         self.assertEqual(_cancel(rid), 1)
         # 模拟取消接口对 tasks 的同步写
         TasksModel.update_by_task_id(rid, status=-2)
-        pending = TasksModel.list_by_type_and_status("generate_video", status_list=[0, 1])
+        pending = TasksModel.list_by_type_and_status(
+            TASK_TYPE_GENERATE_VIDEO, status_list=[TASK_STATUS_QUEUED, TASK_STATUS_PROCESSING])
         self.assertNotIn(rid, [t.task_id for t in pending],
                          "CANCELLED 任务仍会被调度器拾取")
 
@@ -422,7 +430,7 @@ class TestSchedulerConditionalWrites(unittest.TestCase):
                 f"DELETE FROM ai_tools WHERE id IN ({','.join(['%s'] * len(self._ai_tools))})",
                 tuple(self._ai_tools))
 
-    def _new(self, *, implementation=128, **task_fields):
+    def _new(self, *, implementation=XGY_REF2V, **task_fields):
         """建一对 ai_tools(PENDING) + tasks 行，返回 (ai_tools.id, tasks.id)。"""
         task_id = _new_ai_tool(AI_TOOL_STATUS_PENDING, implementation=implementation)
         self._ai_tools.append(task_id)
@@ -530,7 +538,7 @@ class TestSchedulerConditionalWrites(unittest.TestCase):
 
     def test_refresh_by_record_id_follows_status_trigger_and_implementation(self):
         """认领后重查沿用候选查询的全部条件：类型、活跃状态、到期、实现方分流。"""
-        task_id, record_id = self._new(implementation=128)
+        task_id, record_id = self._new(implementation=XGY_REF2V)
         same_task_id_other_type = _new_task_row(task_id, task_type=TASK_TYPE_COMPOSE_JOB)
         self._task_rows.append(same_task_id_other_type)
 
@@ -552,14 +560,16 @@ class TestSchedulerConditionalWrites(unittest.TestCase):
         _set_task(record_id, next_trigger=datetime.now() - timedelta(seconds=1))
         self.assertEqual(self._refresh_ids(record_id, implementation_id=self.HOSTED), [record_id])
 
-        # 切到另一条实现方队列（108 属普通 generate_video 队列）→ 自托管队列不再命中
-        execute_update("UPDATE ai_tools SET implementation = %s WHERE id = %s", (108, task_id))
+        # 切到另一条实现方队列（AutoDL.Art 参考生属普通 generate_video 队列）→ 自托管队列不再命中
+        execute_update("UPDATE ai_tools SET implementation = %s WHERE id = %s",
+                       (AUTODL_ART_REF2V, task_id))
         self.assertEqual(self._refresh_ids(record_id, implementation_id=self.HOSTED), [])
         self.assertEqual(
             self._refresh_ids(record_id, exclude_implementation_id=self.HOSTED), [record_id])
 
-        # 未分配（0）同样留在普通队列
-        execute_update("UPDATE ai_tools SET implementation = 0 WHERE id = %s", (task_id,))
+        # 未分配（列默认值）同样留在普通队列
+        execute_update("UPDATE ai_tools SET implementation = %s WHERE id = %s",
+                       (UNASSIGNED_IMPLEMENTATION_ID, task_id))
         self.assertEqual(self._refresh_ids(record_id, implementation_id=self.HOSTED), [])
         self.assertEqual(
             self._refresh_ids(record_id, exclude_implementation_id=self.HOSTED), [record_id])

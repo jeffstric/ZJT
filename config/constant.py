@@ -1493,6 +1493,14 @@ VIDEO_CHAR_REPLACE_MAX_REF_IMAGES = 9
 # 可通过动态配置 runninghub.upstream_congest_retry_delay 覆盖
 RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT = 30
 
+# 调度循环（visual_task.process_task_with_retry）侧的 RunningHub 槽位常量
+# 本地槽位表（runninghub_slots）已满时，把排队任务推后的时长（秒）：
+# 只推迟 next_trigger，不计 try_count，不退算力
+RUNNINGHUB_SLOT_FULL_RETRY_DELAY_SECONDS = 30
+# 多密钥模式下传给 try_acquire_slot(max_slots=) 的「实际上限」：单密钥并发上限
+# 已由 runninghub_key_pool.acquire_key() 检查，这里跳过全局槽位总数检查
+RUNNINGHUB_SLOT_SKIP_GLOBAL_LIMIT = 999999
+
 # ==================== 仙宫云自托管 ComfyUI（H3 参考生实现方） ====================
 # 实例生命周期常量（XiangongyunInstanceManager 使用；金额/时长红线统一在本文件维护）
 # 固定实例模式：xiangongyun.instance_uuid 指向常驻实例（镜像 fec1c28f-8408-4a4e-bf2a-b943d581a1e6），

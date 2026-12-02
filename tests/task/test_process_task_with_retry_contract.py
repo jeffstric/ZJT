@@ -23,16 +23,20 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from config.constant import RUNNINGHUB_SLOT_FULL_RETRY_DELAY_SECONDS, TASK_TYPE_GENERATE_VIDEO
+from config.unified_config import DriverImplementationId
 from model.ai_tools_log import AIToolsLogEvent
 from model.implementation_attempts import ImplementationAttemptModel
 from model.runninghub_slots import RunningHubSlot
 from task import visual_task
-from tests.base.scheduler_fake_store import SchedulerFakeStore
+from tests.base.scheduler_fake_store import DEFAULT_USER_ID, SchedulerFakeStore
 from utils import computing_power
 
 TID = "t-contract-1"  # ai_tools.id 用字符串，强调调度写入按 tasks.id 主键而非 task_id
 RID = 101
 ACTIVE = tuple(visual_task.TASK_STATUS_ACTIVE_STATUSES)
+# 自托管队列成员（仙宫云参考生），用于带实现方分流的调度循环
+XGY_REF2V = DriverImplementationId.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1
 
 
 def _setup(monkeypatch, result_value, *, ai_status=None, project_id="p1", try_count=0,
@@ -87,7 +91,7 @@ def test_scheduler_only_refunds_when_failure_transition_wins(monkeypatch, expire
     monkeypatch.setattr(computing_power, "resolve_refund_amount", lambda _tool, **_kwargs: 55)
     monkeypatch.setattr(computing_power, "apply_power_increase_internal", refund)
 
-    visual_task.process_task_with_retry("generate_video", func)
+    visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func)
 
     if status != visual_task.AI_TOOL_STATUS_PROCESSING:
         assert store.tool_row(TID)["status"] == status
@@ -103,7 +107,8 @@ def test_scheduler_only_refunds_when_failure_transition_wins(monkeypatch, expire
         assert store.tool_row(TID)["status"] == visual_task.AI_TOOL_STATUS_FAILED
         # 失败终态按 tasks.id 写入，前置条件为活跃状态集合（不按 task_id：会撞其他业务行）
         assert store.updates == [(RID, {"status": visual_task.TASK_STATUS_FAILED}, ACTIVE, False, 1)]
-        refund.assert_called_once_with(user_id=1, computing_power=55, transaction_id="refund-original-charge")
+        refund.assert_called_once_with(
+            user_id=DEFAULT_USER_ID, computing_power=55, transaction_id="refund-original-charge")
         attempt_completed.assert_called_once()
         release_slot.assert_called_once_with("p1")
 
@@ -123,7 +128,7 @@ def test_cancel_landing_during_failure_cas_is_not_overwritten(monkeypatch):
     monkeypatch.setattr(ImplementationAttemptModel, "mark_active_attempt_completed", MagicMock())
     monkeypatch.setattr(visual_task.RunningHubSlotsModel, "release_slot_by_project_id", MagicMock())
 
-    visual_task.process_task_with_retry("generate_video", func)
+    visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func)
 
     refund.assert_not_called()
     assert store.updates == [(
@@ -135,7 +140,7 @@ def test_cancel_landing_during_failure_cas_is_not_overwritten(monkeypatch):
 
 def test_success_result_counts_as_succeeded(monkeypatch):
     store, func = _setup(monkeypatch, visual_task.PROCESS_RESULT_SUCCESS)
-    has_task, any_succeeded = visual_task.process_task_with_retry("generate_video", func)
+    has_task, any_succeeded = visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func)
     assert (has_task, any_succeeded) == (True, True)
     assert not _retry_logs(store)
     assert not _retry_writes(store)
@@ -143,7 +148,7 @@ def test_success_result_counts_as_succeeded(monkeypatch):
 
 def test_legacy_true_still_counts_as_success(monkeypatch):
     store, func = _setup(monkeypatch, True)
-    has_task, any_succeeded = visual_task.process_task_with_retry("generate_video", func)
+    has_task, any_succeeded = visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func)
     assert (has_task, any_succeeded) == (True, True)
     assert not _retry_logs(store)
 
@@ -151,7 +156,7 @@ def test_legacy_true_still_counts_as_success(monkeypatch):
 def test_failed_result_not_counted_as_success(monkeypatch):
     """FAILED 不得计入 success_count（回归 36b927be 修复的统计 bug）。"""
     store, func = _setup(monkeypatch, visual_task.PROCESS_RESULT_FAILED)
-    has_task, any_succeeded = visual_task.process_task_with_retry("generate_video", func)
+    has_task, any_succeeded = visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func)
     assert (has_task, any_succeeded) == (True, False)
     # 已是终态失败：不得虚增 try_count / 打假 RETRY_SCHEDULED 日志
     assert not _retry_logs(store)
@@ -160,7 +165,7 @@ def test_failed_result_not_counted_as_success(monkeypatch):
 
 def test_in_flight_leaves_retry_state_untouched(monkeypatch):
     store, func = _setup(monkeypatch, visual_task.PROCESS_RESULT_IN_FLIGHT)
-    has_task, any_succeeded = visual_task.process_task_with_retry("generate_video", func)
+    has_task, any_succeeded = visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func)
     assert (has_task, any_succeeded) == (True, False)
     assert not store.updates  # 状态由处理函数自行维护
     assert not _retry_logs(store)
@@ -175,7 +180,7 @@ def test_in_flight_keeps_delay_set_by_processing_function(monkeypatch):
         store.set_task(RID, next_trigger=own_trigger)
         return visual_task.PROCESS_RESULT_IN_FLIGHT
 
-    visual_task.process_task_with_retry("generate_video", process)
+    visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, process)
     assert store.task_row(RID)["next_trigger"] == own_trigger
     assert store.task_row(RID)["try_count"] == 0
     assert not store.updates
@@ -187,7 +192,7 @@ def test_false_transient_schedules_backoff_retry(monkeypatch):
         monkeypatch, False,
         ai_status=visual_task.AI_TOOL_STATUS_PENDING, project_id=None,
     )
-    has_task, any_succeeded = visual_task.process_task_with_retry("generate_video", func)
+    has_task, any_succeeded = visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func)
     assert (has_task, any_succeeded) == (True, False)
 
     writes = _retry_writes(store)
@@ -214,7 +219,7 @@ def test_false_after_sync_pool_failure_backs_off_requeued_row(monkeypatch):
         store.set_task(RID, status=visual_task.TASK_STATUS_QUEUED)
         return False
 
-    visual_task.process_task_with_retry("generate_video", process)
+    visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, process)
     writes = _retry_writes(store)
     assert len(writes) == 1
     assert writes[0][4] == 1
@@ -229,7 +234,7 @@ def test_none_while_polling_uses_polling_copy(monkeypatch):
         monkeypatch, None,
         ai_status=visual_task.AI_TOOL_STATUS_PROCESSING, project_id="p1",
     )
-    has_task, any_succeeded = visual_task.process_task_with_retry("generate_video", func)
+    has_task, any_succeeded = visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func)
     assert (has_task, any_succeeded) == (True, False)
 
     messages = _retry_logs(store)
@@ -245,7 +250,7 @@ def test_try_count_increments_from_existing(monkeypatch):
         monkeypatch, False, try_count=3,
         ai_status=visual_task.AI_TOOL_STATUS_PENDING, project_id=None,
     )
-    visual_task.process_task_with_retry("generate_video", func)
+    visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func)
     assert _retry_writes(store)[0][1]["try_count"] == 4
 
 
@@ -256,7 +261,7 @@ def test_try_count_increments_from_refreshed_row_not_snapshot(monkeypatch):
         ai_status=visual_task.AI_TOOL_STATUS_PENDING, project_id=None,
     )
     store.after_candidates = lambda: store.set_task(RID, try_count=7)
-    visual_task.process_task_with_retry("generate_video", func)
+    visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func)
     assert _retry_writes(store)[0][1]["try_count"] == 8
 
 
@@ -277,7 +282,7 @@ def test_transient_result_on_terminal_ai_tool_only_backfills(monkeypatch, ai_sta
         return False
 
     has_task, any_succeeded = visual_task.process_task_with_retry(
-        "generate_video", lands_terminal_then_returns_false)
+        TASK_TYPE_GENERATE_VIDEO, lands_terminal_then_returns_false)
     assert (has_task, any_succeeded) == (True, False)
     assert store.task_row(RID)["status"] == task_status
     assert store.task_row(RID)["try_count"] == 4
@@ -294,7 +299,7 @@ def test_backoff_write_miss_logs_no_retry_event(monkeypatch):
     other_trigger = datetime.now() + timedelta(seconds=120)
     store.before_update = lambda: store.set_task(RID, next_trigger=other_trigger)
 
-    visual_task.process_task_with_retry("generate_video", func)
+    visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func)
     writes = _retry_writes(store)
     assert len(writes) == 1 and writes[0][4] == 0
     assert not _retry_logs(store)
@@ -310,7 +315,7 @@ def test_process_func_exception_backoff(monkeypatch):
         raise RuntimeError("driver exploded")
 
     # 异常发生在 processed_count += 1 之前 → has_task=False，但退避更新仍落库
-    has_task, any_succeeded = visual_task.process_task_with_retry("generate_video", boom)
+    has_task, any_succeeded = visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, boom)
     assert (has_task, any_succeeded) == (False, False)
     writes = _retry_writes(store)
     assert len(writes) == 1
@@ -331,7 +336,7 @@ def test_exception_after_terminal_landing_only_backfills(monkeypatch):
         store.set_ai_tool(TID, status=visual_task.AI_TOOL_STATUS_COMPLETED)
         raise RuntimeError("late failure after completion")
 
-    visual_task.process_task_with_retry("generate_video", lands_terminal_then_booms)
+    visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, lands_terminal_then_booms)
     assert store.task_row(RID)["status"] == visual_task.TASK_STATUS_COMPLETED
     assert store.task_row(RID)["try_count"] == 2
     assert not _retry_writes(store)
@@ -344,7 +349,7 @@ def test_refresh_failure_skips_task_without_backoff(monkeypatch):
                          project_id=None, task_status=visual_task.TASK_STATUS_QUEUED)
     store.fail_refresh_for.add(RID)
 
-    assert visual_task.process_task_with_retry("generate_video", func) == (False, False)
+    assert visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func) == (False, False)
     assert store.updates == []
     assert store.logs == []
     assert store.task_row(RID)["status"] == visual_task.TASK_STATUS_QUEUED
@@ -356,7 +361,7 @@ def test_no_pending_tasks_returns_false_false(monkeypatch):
     store = SchedulerFakeStore()
     store.install(monkeypatch, visual_task)
     has_task, any_succeeded = visual_task.process_task_with_retry(
-        "generate_video", lambda _t: visual_task.PROCESS_RESULT_SUCCESS)
+        TASK_TYPE_GENERATE_VIDEO, lambda _t: visual_task.PROCESS_RESULT_SUCCESS)
     assert (has_task, any_succeeded) == (False, False)
 
 
@@ -370,12 +375,12 @@ def test_slot_full_delays_only_due_queued_row(monkeypatch):
     store, func = _setup(monkeypatch, None, task_status=visual_task.TASK_STATUS_QUEUED)
     store.max_slots = 0
 
-    visual_task.process_task_with_retry("generate_video", func)
+    visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func)
     delay_writes = [u for u in store.updates if "next_trigger" in u[1]]
     assert len(delay_writes) == 1
     _rid, fields, expected, due_only, affected = delay_writes[0]
     assert expected == (visual_task.TASK_STATUS_QUEUED,) and due_only is True and affected == 1
-    assert 0 < (fields["next_trigger"] - datetime.now()).total_seconds() <= 30
+    assert 0 < (fields["next_trigger"] - datetime.now()).total_seconds() <= RUNNINGHUB_SLOT_FULL_RETRY_DELAY_SECONDS
     assert store.task_row(RID)["try_count"] == 0
     assert store.task_row(RID)["status"] == visual_task.TASK_STATUS_QUEUED
     assert len(store.log_events(TID, AIToolsLogEvent.SLOT_DELAYED)) == 1
@@ -389,7 +394,7 @@ def test_slot_full_delay_miss_logs_nothing(monkeypatch):
     store.max_slots = 0
     store.before_update = lambda: store.set_task(RID, status=visual_task.TASK_STATUS_PROCESSING)
 
-    visual_task.process_task_with_retry("generate_video", func)
+    visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func)
     delay_writes = [u for u in store.updates if "next_trigger" in u[1]]
     assert len(delay_writes) == 1 and delay_writes[0][4] == 0
     assert store.logs == []
@@ -424,7 +429,7 @@ def test_claim_miss_with_terminal_ai_tool_releases_slot(monkeypatch):
 
     store.before_update = cancel_elsewhere
 
-    visual_task.process_task_with_retry("generate_video", func)
+    visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func)
     claim_writes = [u for u in store.updates if u[1].get("status") == visual_task.TASK_STATUS_PROCESSING]
     assert len(claim_writes) == 1 and claim_writes[0][4] == 0
     assert store.task_row(RID)["status"] == visual_task.TASK_STATUS_CANCELLED
@@ -444,7 +449,7 @@ def test_claim_miss_with_running_ai_tool_keeps_slot(monkeypatch):
     releases = _spy_slot_release(monkeypatch, store)
     store.before_update = lambda: store.set_task(RID, status=visual_task.TASK_STATUS_PROCESSING)
 
-    visual_task.process_task_with_retry("generate_video", func)
+    visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func)
     assert releases == []
     assert (RID, RunningHubSlot.SOURCE_TASK) in store.slots
     assert store.task_row(RID)["status"] == visual_task.TASK_STATUS_PROCESSING
@@ -455,7 +460,7 @@ def test_queued_claim_hit_dispatches_and_logs_task_started_once(monkeypatch):
     """对照：正常排队行条件写入命中 → 记一次 TASK_STARTED 并分发。"""
     store, func = _setup(monkeypatch, visual_task.PROCESS_RESULT_IN_FLIGHT,
                          task_status=visual_task.TASK_STATUS_QUEUED)
-    has_task, any_succeeded = visual_task.process_task_with_retry("generate_video", func)
+    has_task, any_succeeded = visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func)
     assert (has_task, any_succeeded) == (True, False)
     claim_writes = [u for u in store.updates if u[1].get("status") == visual_task.TASK_STATUS_PROCESSING]
     assert claim_writes == [(
@@ -478,9 +483,9 @@ WAITING = visual_task.TASK_STATUS_WAITING_BEFORE_FINISH
 def _setup_stuck_row(monkeypatch, ai_status):
     """一条正常处理中的记录 + 一条停在 WAITING_BEFORE_FINISH 的记录（不在候选里）。"""
     store, func = _setup(monkeypatch, visual_task.PROCESS_RESULT_IN_FLIGHT,
-                         ai_status=visual_task.AI_TOOL_STATUS_PROCESSING, implementation=128)
+                         ai_status=visual_task.AI_TOOL_STATUS_PROCESSING, implementation=XGY_REF2V)
     store.add_task(STUCK_ID, STUCK_TID, task_status=WAITING, ai_status=ai_status,
-                   implementation=128)
+                   implementation=XGY_REF2V)
     return store, func
 
 
@@ -492,7 +497,7 @@ def _setup_stuck_row(monkeypatch, ai_status):
 def test_stuck_recovery_rewrites_waiting_row_by_primary_key(monkeypatch, ai_status, recovered):
     store, func = _setup_stuck_row(monkeypatch, ai_status)
 
-    visual_task.process_task_with_retry("generate_video", func, implementation_id=128)
+    visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func, implementation_id=XGY_REF2V)
 
     stuck_writes = [u for u in store.updates if u[0] == STUCK_ID]
     assert stuck_writes == [(STUCK_ID, {"status": recovered}, (WAITING,), False, 1)]
@@ -504,7 +509,7 @@ def test_stuck_recovery_leaves_row_already_moved_on(monkeypatch):
     store, func = _setup_stuck_row(monkeypatch, visual_task.AI_TOOL_STATUS_PENDING)
     store.before_update = lambda: store.set_task(STUCK_ID, status=visual_task.TASK_STATUS_PROCESSING)
 
-    visual_task.process_task_with_retry("generate_video", func, implementation_id=128)
+    visual_task.process_task_with_retry(TASK_TYPE_GENERATE_VIDEO, func, implementation_id=XGY_REF2V)
 
     stuck_writes = [u for u in store.updates if u[0] == STUCK_ID]
     assert len(stuck_writes) == 1 and stuck_writes[0][4] == 0
