@@ -172,8 +172,18 @@ def _normalized_text_bytes(data: bytes) -> bytes:
     return text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
 
 
-def compute_release_digest(release_dir: Path, *, legacy: bool = False) -> str:
-    """计算不可变 Release 摘要；Manifest 仅排除自身的 code_digest 字段。"""
+def compute_release_digest(
+    release_dir: Path, *, legacy: bool = False, windows_order: bool = False
+) -> str:
+    """计算不可变 Release 摘要；Manifest 仅排除自身的 code_digest 字段。
+
+    文件顺序参与哈希，排序必须与平台无关：一律按相对 posix 路径字符串排序。
+    legacy=True 复现旧算法（原始字节 + 原始路径）；旧代码用 Path 对象排序，
+    而 Windows 的路径比较大小写不敏感（README.md 与 manifest.json 的先后
+    在两个平台相反），因此旧算法在 Windows 与 Linux 上对同一批文件会得到
+    不同摘要。windows_order=True 复现"发布机为 Windows"的旧版排序，供
+    release_digest_matches 兜底校验 Windows 上发布的存量摘要。
+    """
 
     root = Path(release_dir).resolve(strict=True)
     digest = hashlib.sha256()
@@ -197,14 +207,14 @@ def compute_release_digest(release_dir: Path, *, legacy: bool = False) -> str:
         )
         and "__pycache__" not in path.parts
     ]
-    if legacy:
-        files.sort()
-    else:
-        files.sort(
-            key=lambda path: unicodedata.normalize(
-                "NFC", path.relative_to(root).as_posix()
-            )
-        )
+
+    def _order_key(path: Path) -> str:
+        relative = path.relative_to(root).as_posix()
+        if legacy:
+            return relative.lower() if windows_order else relative
+        return unicodedata.normalize("NFC", relative)
+
+    files.sort(key=_order_key)
     for path in files:
         resolved_path = path.resolve(strict=True)
         try:
@@ -250,12 +260,19 @@ def compute_release_digest(release_dir: Path, *, legacy: bool = False) -> str:
 
 
 def release_digest_matches(release_dir: Path, expected: str) -> bool:
-    if compute_release_digest(release_dir) == expected:
-        return True
-    try:
-        return compute_release_digest(release_dir, legacy=True) == expected
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return False
+    """校验 Release 摘要：规范化 → 旧算法(Linux 序) → 旧算法(Windows 序)。
+
+    旧算法的文件排序随发布机的平台而异（Path 比较在 Windows 上大小写不
+    敏感），两种排序都要兜底，Windows 上发布的存量 Release 在 Linux 导入
+    端才能验过；规范化算法本身按 NFC posix 字符串排序，天然平台无关。
+    """
+    for kwargs in ({}, {"legacy": True}, {"legacy": True, "windows_order": True}):
+        try:
+            if compute_release_digest(release_dir, **kwargs) == expected:
+                return True
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            continue
+    return False
 
 
 def write_manifest_schema(path: Path) -> None:

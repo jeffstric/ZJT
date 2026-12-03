@@ -521,7 +521,7 @@ def test_import_uploaded_archive_rejects_real_content_change(
     assert item.status == "invalid"
     assert item.action == "failed"
     assert "不一致" in item.error
-    assert "平台差异已自动兼容" in item.error
+    assert "旧格式摘要已自动兼容" in item.error
 
 
 def test_import_uploaded_archive_supports_nested_folder_zip(monkeypatch, tmp_path, fake_model):
@@ -762,7 +762,7 @@ def test_import_upload_endpoint_accepts_zip(monkeypatch):
         monkeypatch.setattr(
             import_service,
             "import_uploaded_archive",
-            lambda data, filename="": import_service.DiskScanReport(
+            lambda data, filename="", allow_reseal=False: import_service.DiskScanReport(
                 items=[
                     import_service.DiskReleaseItem(
                         module_id="vendor.demo",
@@ -790,6 +790,54 @@ def test_import_upload_endpoint_accepts_zip(monkeypatch):
         payload = response.json()
         assert payload["data"]["items"][0]["action"] == "marked_ready"
         assert payload["data"]["activated"] == []
+
+    asyncio.run(scenario())
+
+
+def test_import_upload_endpoint_passes_reseal_flag(monkeypatch):
+    import api.user_module_admin as admin_api
+    from fastapi import FastAPI
+    import httpx
+
+    received = {}
+
+    async def scenario():
+        async def authenticated(_authorization):
+            return types.SimpleNamespace(id=1), None
+
+        def fake_import(data, filename="", allow_reseal=False):
+            received["allow_reseal"] = allow_reseal
+            return import_service.DiskScanReport(
+                items=[
+                    import_service.DiskReleaseItem(
+                        module_id="vendor.demo",
+                        release_name="1.0.0-aaaa1111bbbb2222",
+                        release_path="modules/vendor.demo/releases/1.0.0-aaaa1111bbbb2222",
+                        version="1.0.0",
+                        status="valid",
+                        action="marked_ready",
+                        release_id=9,
+                        resealed=True,
+                    )
+                ]
+            )
+
+        monkeypatch.setattr(admin_api, "_require_admin_user", authenticated)
+        monkeypatch.setattr(import_service, "import_uploaded_archive", fake_import)
+        app = FastAPI()
+        app.include_router(admin_api.router)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/api/admin/user-modules/import/upload",
+                headers={"Authorization": "Bearer test"},
+                data={"activate": "false", "reseal": "true"},
+                files={"file": ("release.zip", b"PK\x05\x06" + b"\0" * 18, "application/zip")},
+            )
+        assert response.status_code == 200
+        payload = response.json()
+        assert received["allow_reseal"] is True
+        assert payload["data"]["items"][0]["resealed"] is True
 
     asyncio.run(scenario())
 
@@ -1032,6 +1080,91 @@ def test_digest_mismatch_error_suggests_repacking(monkeypatch, tmp_path, fake_mo
     report = import_service.import_uploaded_archive(data)
     assert report.items[0].status == "invalid"
     assert "重新打包" in report.items[0].error
+
+
+def test_import_accepts_windows_published_legacy_digest(monkeypatch, tmp_path, fake_model):
+    """Windows 上以旧算法发布的 Release 必须能在 Linux 导入端验过。
+
+    旧代码用 Path 对象排序，Windows 路径比较大小写不敏感（manifest.json
+    先于 README.md），Linux 按字节序（README.md 在前）——同一批文件在
+    两个平台算出的旧格式摘要不同。release_digest_matches 需兜底 Windows 序。
+    """
+    _use_root(monkeypatch, tmp_path)
+    release_dir = tmp_path / "release-src-win"
+    release_dir.mkdir()
+    (release_dir / "src").mkdir()
+    # Windows 文本模式写出 CRLF 文件（paths.py 的 atomic_write_* 文本模式转换）
+    (release_dir / "src" / "driver.py").write_bytes(b"print('demo')\r\n")
+    (release_dir / "README.md").write_bytes(b"# demo\r\n")
+    payload = _manifest().model_dump(mode="json", round_trip=True)
+    payload["code_digest"] = None
+    atomic_write_json(release_dir / "manifest.json", payload)
+    windows_digest = compute_release_digest(
+        release_dir, legacy=True, windows_order=True
+    )
+    payload["code_digest"] = windows_digest
+    atomic_write_json(release_dir / "manifest.json", payload)
+    # 前置条件：Windows 序与 Linux 序旧算法摘要确实不同（排序差异生效）
+    assert windows_digest != compute_release_digest(release_dir, legacy=True)
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(release_dir.rglob("*")):
+            if path.is_file():
+                archive.writestr(
+                    path.relative_to(release_dir).as_posix(), path.read_bytes()
+                )
+
+    report = import_service.import_uploaded_archive(buffer.getvalue(), "win.zip")
+    item = report.items[0]
+    assert item.status == "valid"
+    assert item.action == "marked_ready"
+    assert item.resealed is False
+
+
+def test_upload_reseal_on_digest_mismatch(monkeypatch, tmp_path, fake_model):
+    """摘要不匹配的包在显式授权（allow_reseal）下按当前字节重封并导入。
+
+    安装区 manifest.code_digest、登记摘要与文件内容三者重新自洽，
+    运行时四层完整性校验（与 validate_release_dir 同一套）可正常通过。
+    """
+    _use_root(monkeypatch, tmp_path)
+    data = _build_release_zip(tmp_path, extra_files={"src/extra-notes.md": b"regenerated\n"})
+
+    # 未授权：仍拒绝，且错误提示指明 reseal 出路
+    report = import_service.import_uploaded_archive(data)
+    item = report.items[0]
+    assert item.status == "invalid"
+    assert item.resealed is False
+    assert "reseal" in item.error
+
+    # 授权重封：导入成功并带标记
+    report = import_service.import_uploaded_archive(data, allow_reseal=True)
+    item = report.items[0]
+    assert item.status == "valid"
+    assert item.action == "marked_ready"
+    assert item.resealed is True
+    target = tmp_path / item.release_path
+    assert (target / "src" / "extra-notes.md").is_file()
+    assert compute_release_digest(target) == item.manifest["code_digest"]
+    # 安装后的目录通过同一套校验（Runner 加载时按它做完整性校验）
+    assert import_service.validate_release_dir(target)["code_digest"] == item.manifest["code_digest"]
+
+    # 幂等：同一包再次授权导入复用已有登记
+    again = import_service.import_uploaded_archive(data, allow_reseal=True)
+    assert again.items[0].action == "existed"
+    assert again.items[0].resealed is True
+
+
+def test_upload_reseal_does_not_bypass_content_checks(monkeypatch, tmp_path, fake_model):
+    """重封只针对摘要失配；布局/后缀等内容校验失败时授权也无效。"""
+    _use_root(monkeypatch, tmp_path)
+    data = _build_release_zip(tmp_path, extra_files={"src/evil.exe": b"MZ"})
+    report = import_service.import_uploaded_archive(data, allow_reseal=True)
+    item = report.items[0]
+    assert item.status == "invalid"
+    assert item.resealed is False
+    assert "不允许可执行" in item.error
 
 
 # ---------- 真实压缩工具兼容性回归（7-Zip/WinRAR 生成的包） ----------

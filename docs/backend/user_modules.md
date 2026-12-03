@@ -207,8 +207,12 @@ Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/
 规范化摘要会忽略它们，旧格式摘要则能重新计入这些字节，保证含杂物的存量包仍可导入。
 
 导入、发布幂等检查、Supervisor 启动和 Runner 加载统一通过 `release_digest_matches` 校验：
-先比对规范化摘要，不匹配时回退旧算法，因此存量 Release 的旧格式 `code_digest` 仍可使用；
-新发布一律写入规范化摘要。干净存量 Release（LF、无 BOM、无噪声）的新旧摘要完全相同。
+先比对规范化摘要，不匹配时回退旧算法（Linux 序与 Windows 序两种排序各试一次），因此
+存量 Release 的旧格式 `code_digest` 仍可使用；新发布一律写入规范化摘要。旧算法用
+`Path` 对象排序，而 Windows 的路径比较大小写不敏感（`manifest.json` 先于 `README.md`，
+Linux 相反），同一批文件在两个平台算出的旧格式摘要不同——Windows 上发布的存量包必须
+经 Windows 序兜底才能在 Linux 导入端验过。规范化算法按 NFC posix 字符串排序，天然
+平台无关。干净存量 Release（LF、无 BOM、无噪声）的新旧摘要完全相同。
 部署升级时已在途的 generation 校验/审阅可能绑定了旧摘要，需要重新校验后再发布。
 
 - 把已发布 Release 目录的内容（含 `manifest.json`）打成压缩包上传，支持
@@ -238,6 +242,16 @@ Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/
 - `activate=true` 时导入完成后激活该模块最新一个可激活（ready/active/draining）的
   Release（与后台「激活」同一原子指针切换），随后触发 Supervisor 重载与绑定重载；
   Supervisor 重载失败返回 503 但导入结果保留，服务恢复后生效。
+
+**摘要不匹配时的管理员重新签发（reseal）**：三种摘要变体（规范化 / Linux 序旧算法 /
+Windows 序旧算法）都对不上 `manifest.code_digest` 时，说明内容与任何已知发布形态都
+不对应（真实改动或经外部工具重新生成）。上传接口支持 multipart 字段 `reseal=true`
+由管理员显式授权按当前字节重新签发摘要：内容结构校验（布局白名单、入口、后缀黑名单）、
+病毒扫描、ABI 校验等全部照常执行，仅把摘要按当前字节重算并写回安装区 manifest 与
+登记记录（`_reseal_release_digest`），导入结果中该条目带 `resealed=true`，服务端
+记录 WARNING 审计日志（含原摘要与新摘要）。重新签发后安装区文件、manifest 与数据库
+三者自洽，Runner 运行时四层完整性校验不受影响。不传 `reseal` 时行为与之前完全一致
+（拒绝并提示重新打包或使用 reseal）。
 
 病毒扫描（`services/user_module_virus_scan.py`，ClamAV clamd INSTREAM 协议最小实现，
 无第三方依赖）：
