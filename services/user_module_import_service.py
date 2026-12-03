@@ -384,7 +384,7 @@ def _safe_archive_parts(raw_name: str) -> Optional[List[str]]:
     """把 zip 条目名解析为安全的路径片段；噪声条目返回 None，非法路径抛错。
 
     - 统一按 posix 处理（zip 内允许反斜杠写法），路径片段归一化为 NFC；
-    - 跳过 macOS/Windows 打包噪声与 AppleDouble 资源叉文件；
+    - 跳过 __MACOSX 目录，其他噪声原样落盘以兼容旧格式摘要；
     - 拒绝绝对路径、盘符（C: 等）与 .. 穿越（resolve_within_root 兜底）。
     """
 
@@ -398,11 +398,7 @@ def _safe_archive_parts(raw_name: str) -> Optional[List[str]]:
     ]
     if not parts:
         return None
-    if (
-        parts[0] == "__MACOSX"
-        or parts[-1] in USER_MODULE_RELEASE_NOISE_FILENAMES
-        or parts[-1].startswith(USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX)
-    ):
+    if parts[0] == "__MACOSX":
         return None
     return parts
 
