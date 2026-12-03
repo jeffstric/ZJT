@@ -29,7 +29,7 @@ from config.constant import (
 # 与用户模块代码共享同一份 `module_runtime.protocol` 协议类——pydantic 对实例做
 # 类身份判定，双模块键会让协议 union 整体拒绝）。主进程/测试进程直接导入本模块；
 # 与用户模块实例的差异由 `_validate_result` 的结构化校验兜底。
-from module_runtime.manifest import ModuleManifest, compute_release_digest, load_manifest
+from module_runtime.manifest import ModuleManifest, load_manifest, release_digest_matches
 from module_runtime.protocol import (
     Accepted,
     CallbackEvent,
@@ -81,10 +81,9 @@ class RunnerRuntime:
     def __init__(self, release_path: Path):
         self.release_path = Path(release_path).resolve(strict=True)
         self.manifest = load_manifest(self.release_path / "manifest.json")
-        actual_digest = compute_release_digest(self.release_path)
-        if actual_digest != self.manifest.code_digest:
+        if not release_digest_matches(self.release_path, self.manifest.code_digest or ""):
             raise ValueError(
-                f"Release 摘要不匹配: manifest={self.manifest.code_digest}, actual={actual_digest}"
+                f"Release 摘要不匹配: manifest={self.manifest.code_digest}"
             )
         self.driver = self._load_driver()
         self._concurrency = asyncio.Semaphore(self.manifest.resource_limits.max_concurrency)

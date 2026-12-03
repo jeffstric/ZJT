@@ -47,7 +47,11 @@ from module_runtime.health_security import (
     release_validation_safe_message,
     sanitize_health_details,
 )
-from module_runtime.manifest import ModuleManifest, compute_release_digest
+from module_runtime.manifest import (
+    ModuleManifest,
+    compute_release_digest,
+    release_digest_matches,
+)
 from module_runtime.paths import (
     atomic_write_json,
     atomic_write_text,
@@ -848,7 +852,9 @@ class GenerationWorkspace:
             existing_manifest = ModuleManifest.model_validate_json(
                 (release / "manifest.json").read_text(encoding="utf-8")
             )
-            if existing_manifest.code_digest != digest or compute_release_digest(release) != digest:
+            if existing_manifest.code_digest != digest or not release_digest_matches(
+                release, digest
+            ):
                 raise ValueError("已存在的同名 Release 内容与摘要不一致")
         else:
             release.parent.mkdir(parents=True, exist_ok=True)

@@ -49,6 +49,8 @@
                     loading: false,
                     loaded: false,
                     busy: false,
+                    exportingModuleId: '',
+                    exportFormat: 'zip',
                     error: '',
                 },
                 userModuleCreateModal: {
@@ -110,6 +112,7 @@
                     show: false,
                     loading: false,
                     actionLoading: false,
+                    exportingReleaseId: 0,
                     module: null,
                     releases: [],
                     error: '',
@@ -1161,6 +1164,72 @@
                     : (failedItems.length
                         ? this.t('um_import_has_failures', { count: failedItems.length })
                         : '');
+            },
+            async downloadUserModuleRelease(module, release, archiveFormat) {
+                try {
+                    const response = await axios.get(
+                        `${API_ROOT}/${encodeURIComponent(module.module_id)}/releases/${encodeURIComponent(release.id)}/export`,
+                        {
+                            params: { format: archiveFormat },
+                            headers: this.userModuleHeaders(),
+                            responseType: 'blob',
+                        },
+                    );
+                    const downloadUrl = URL.createObjectURL(response.data);
+                    const link = document.createElement('a');
+                    link.href = downloadUrl;
+                    link.download = `${module.module_id}-${release.version || release.id}.${archiveFormat}`;
+                    link.style.display = 'none';
+                    document.body.appendChild(link);
+                    link.click();
+                    document.body.removeChild(link);
+                    setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+                } catch (error) {
+                    let normalizedError = error;
+                    const data = error?.response?.data;
+                    if (data instanceof Blob) {
+                        try {
+                            const payload = JSON.parse(await data.text());
+                            normalizedError = {
+                                ...error,
+                                response: { ...error.response, data: payload },
+                            };
+                        } catch (_parseError) {
+                            // 非 JSON 下载错误保留原始响应。
+                        }
+                    }
+                    throw normalizedError;
+                }
+            },
+            async exportUserModule(module) {
+                if (!module?.active_release_id || this.userModules.exportingModuleId) return;
+                this.userModules.exportingModuleId = module.module_id;
+                try {
+                    await this.downloadUserModuleRelease(module, {
+                        id: module.active_release_id,
+                        version: module.active_version || module.version,
+                    }, this.userModules.exportFormat || 'zip');
+                    this.showToast(this.t('um_export_success'), 'success');
+                } catch (error) {
+                    this.showToast(this.handleUserModuleError(error, 'um_export_failed'), 'error');
+                } finally {
+                    this.userModules.exportingModuleId = '';
+                }
+            },
+            async exportUserModuleRelease(release) {
+                const modal = this.userModuleDetailModal;
+                const module = modal.module;
+                if (!module || !release || modal.exportingReleaseId) return;
+                modal.exportingReleaseId = release.id;
+                modal.error = '';
+                try {
+                    await this.downloadUserModuleRelease(module, release, this.userModules.exportFormat || 'zip');
+                    this.showToast(this.t('um_export_success'), 'success');
+                } catch (error) {
+                    modal.error = this.handleUserModuleError(error, 'um_export_failed');
+                } finally {
+                    modal.exportingReleaseId = 0;
+                }
             },
             async activateUserModuleRelease(release) {
                 const module = this.userModuleDetailModal.module;
