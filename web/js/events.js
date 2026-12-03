@@ -819,6 +819,8 @@
       if(state.connecting){
         const fromNode = state.nodes.find(n => n.id === state.connecting.fromId);
         const draggingVoice = state.connecting.fromPort === 'voice';
+        // 角色音频条目输出口拖线：只吸附音频类输入口，不参与图片/视频吸附
+        const draggingCharAudio = state.connecting.fromPort === 'char_audio' && !!state.connecting.audioId;
         const fromPos = getOutputPortPos(state.connecting.fromId);
         const containerRect = canvasContainer.getBoundingClientRect();
         const toX = (e.clientX - containerRect.left - state.panX) / state.zoom;
@@ -860,9 +862,9 @@
 
         
         // 如果从角色/场景/道具节点拖拽：优先吸附生视频图片口，其次图片节点参考口
-        // 角色音色输出口不参与图片吸附
+        // 角色音色输出口/音频输出口不参与图片吸附
         let nearestRefPort = null;
-        if(fromNode && !draggingVoice && (fromNode.type === 'character' || fromNode.type === 'location' || fromNode.type === 'props')){
+        if(fromNode && !draggingVoice && !draggingCharAudio && (fromNode.type === 'character' || fromNode.type === 'location' || fromNode.type === 'props')){
           const registryPort = findNearestConnectablePort(toX, toY, fromNode.type, 50);
           let nearestRefDist = 50;
           if(registryPort){
@@ -887,7 +889,7 @@
         // 如果从图生视频节点拖拽，查找视频节点输入端口
         // 如果从剧本节点拖拽，查找分镜组节点输入端口
         // 如果从角色节点拖拽，查找视频节点输入端口
-        if(fromNode && !draggingVoice && (fromNode.type === 'image_to_video' || fromNode.type === 'video_watermark' || fromNode.type === 'script' || fromNode.type === 'character')){
+        if(fromNode && !draggingVoice && !draggingCharAudio && (fromNode.type === 'image_to_video' || fromNode.type === 'video_watermark' || fromNode.type === 'script' || fromNode.type === 'character')){
           let nearestDist = 50;
           const targetType = fromNode.type === 'script' ? 'shot_group' : 'video';
           for(const targetNode of state.nodes){
@@ -959,10 +961,11 @@
           }
         }
 
-        // 音频节点，或角色音色输出口：吸附文字转语音音色口，以及其它接受 audio 的输入口
+        // 音频节点、角色音色输出口或角色音频输出口：吸附文字转语音音色口，以及其它接受 audio 的输入口
         let nearestAudioInputPort = null;
-        if(draggingVoice || (fromNode && fromNode.type === 'audio')){
-          const registryAudioPort = findNearestConnectablePort(toX, toY, draggingVoice ? 'voice' : 'audio', 50);
+        if(draggingVoice || draggingCharAudio || (fromNode && fromNode.type === 'audio')){
+          const dragAudioFromType = draggingVoice ? 'voice' : (draggingCharAudio ? 'char_audio' : 'audio');
+          const registryAudioPort = findNearestConnectablePort(toX, toY, dragAudioFromType, 50);
           if(registryAudioPort){
             nearestAudioInputPort = {
               nodeId: registryAudioPort.nodeId,
@@ -1274,6 +1277,37 @@
             window.attachDialogueLineVoice(fromNode, voicePort, state.connecting.voiceLineIndex);
           } else if(voicePort && typeof window.attachVoiceConnection === 'function'){
             window.attachVoiceConnection(fromNode, voicePort);
+          }
+        } else if(fromNode && state.connecting.fromPort === 'char_audio'){
+          // 角色音频条目输出口：只连接受音频源节点的音频输入口（生视频/数字人等）。
+          // 不写入目标 audioUrls——生成时按连线实时收集，角色替换/删除音频不出脏数据
+          const charAudioPort = findNearestConnectablePort(mouseX, mouseY, 'char_audio', PROXIMITY_DIST);
+          if(charAudioPort && fromNode.data && Array.isArray(fromNode.data.audios)
+              && fromNode.data.audios.some(a => a && a.id === state.connecting.audioId)){
+            const connArray = state[charAudioPort.portCfg.connectionType] || state.audioConnections;
+            const exists = connArray.some(c =>
+              c.from === fromNode.id && c.to === charAudioPort.nodeId
+              && c.portType === 'char_audio' && c.audioId === state.connecting.audioId
+            );
+            if(!exists){
+              const conn = {
+                id: state.nextAudioConnId++,
+                from: fromNode.id,
+                to: charAudioPort.nodeId,
+                portType: 'char_audio',
+                audioId: state.connecting.audioId
+              };
+              connArray.push(conn);
+              if(typeof charAudioPort.portCfg.onConnect === 'function'){
+                charAudioPort.portCfg.onConnect(fromNode, charAudioPort.node, { conn: conn, audioId: conn.audioId });
+              }
+              renderAudioConnections();
+              const targetEl = canvasEl.querySelector(`.node[data-node-id="${charAudioPort.nodeId}"]`);
+              if(targetEl && typeof targetEl._updateAudioPreview === 'function') {
+                targetEl._updateAudioPreview();
+              }
+              safeAutoSave()
+            }
           }
         } else if(fromNode && (fromNode.type === 'character' || fromNode.type === 'location' || fromNode.type === 'props')){
           let assetConnected = false;
@@ -2062,6 +2096,104 @@
       }
     }
     
+    // ===== 角色节点音频输出 =====
+    // 角色可新增多个音频条目，每个条目带独立输出口，可连线到生视频/数字人节点的音频输入。
+    // 音频存 node.data.audios = [{ id, name, url }]（画布本地数据，随工作流序列化持久化）；
+    // 连线存 audioConnections（portType:'char_audio' + audioId 稳定标识条目，删除条目连带删线）
+    function genCharacterAudioId(){
+      return 'ca_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+    }
+
+    function characterAudioListHtml(){
+      return `
+        <div class="field field-always-visible character-audio-field">
+          <div class="label" data-i18n="character_audio_section">${window.t ? window.t('character_audio_section') : '角色音频'}</div>
+          <div class="character-audio-list"></div>
+          <div style="margin-top: 4px;">
+            <button class="mini-btn character-audio-add-btn" type="button" data-i18n="character_audio_add">${window.t ? window.t('character_audio_add') : '+ 新增音频'}</button>
+            <input class="character-audio-file-input" type="file" accept="audio/*" multiple style="display:none;" />
+          </div>
+        </div>
+      `;
+    }
+
+    // 渲染角色音频条目列表（条目输出口 class 带 data-audio-id，供连线渲染按 audioId 定位）
+    function renderCharacterAudioList(el, node){
+      const listEl = el.querySelector('.character-audio-list');
+      if(!listEl) return;
+      const audios = (node.data && Array.isArray(node.data.audios)) ? node.data.audios : [];
+      listEl.innerHTML = audios.map(audio => `
+        <div class="character-audio-item" data-audio-id="${escapeHtml(audio.id)}">
+          <div class="character-audio-info">
+            <div class="character-audio-name" title="${escapeHtml(audio.name || '音频')}">🎵 ${escapeHtml(audio.name || '音频')}</div>
+            ${audio.url ? `<audio controls src="${escapeHtml(audio.url)}" preload="none" style="width: 100%; height: 28px; border-radius: 4px; margin-top: 2px;"></audio>` : ''}
+          </div>
+          <button class="mini-btn char-audio-delete" type="button" title="${window.t ? window.t('node_delete_btn') : '删除'}">×</button>
+          <div class="port output char-audio-output-port" data-audio-id="${escapeHtml(audio.id)}" data-port="char_audio" data-i18n="character_audio_output_port:title" title="${window.t ? window.t('character_audio_output_port') : '音频输出（连接到生视频节点）'}"></div>
+        </div>
+      `).join('');
+
+      listEl.querySelectorAll('.character-audio-item').forEach(itemEl => {
+        const audioId = itemEl.dataset.audioId;
+        const deleteBtn = itemEl.querySelector('.char-audio-delete');
+        if(deleteBtn){
+          deleteBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if(!node.data || !Array.isArray(node.data.audios)) return;
+            node.data.audios = node.data.audios.filter(a => a.id !== audioId);
+            // 删除条目连带删除该音频的连线
+            state.audioConnections = state.audioConnections.filter(c =>
+              !(c.from === node.id && c.portType === 'char_audio' && c.audioId === audioId));
+            renderCharacterAudioList(el, node);
+            renderAllConnections();
+            safeAutoSave();
+          });
+        }
+        const outputPort = itemEl.querySelector('.char-audio-output-port');
+        if(outputPort){
+          outputPort.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            state.connecting = { fromId: node.id, startX: e.clientX, startY: e.clientY, fromPort: 'char_audio', audioId: audioId };
+            canvasEl.style.cursor = 'crosshair';
+          });
+        }
+      });
+    }
+
+    // 绑定「新增音频」按钮与文件选择上传
+    function bindCharacterAudioEvents(el, node){
+      const addBtn = el.querySelector('.character-audio-add-btn');
+      const fileInput = el.querySelector('.character-audio-file-input');
+      if(!addBtn || !fileInput) return;
+      addBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        fileInput.click();
+      });
+      fileInput.addEventListener('change', async () => {
+        const files = Array.from(fileInput.files || []);
+        fileInput.value = '';
+        if(!files.length) return;
+        if(!node.data.audios || !Array.isArray(node.data.audios)) node.data.audios = [];
+        for(const file of files){
+          try{
+            showToast(window.t ? window.t('uploading_audio') : '正在上传音频...', 'info');
+            const permanentUrl = await uploadFile(file);
+            if(permanentUrl){
+              node.data.audios.push({ id: genCharacterAudioId(), name: file.name, url: permanentUrl });
+              showToast(window.t ? window.t('audio_upload_success') : '音频上传成功', 'success');
+            }
+          }catch(error){
+            console.error('音频上传失败:', error);
+            showToast(window.t ? window.t('audio_upload_failed') : '音频上传失败', 'error');
+          }
+        }
+        renderCharacterAudioList(el, node);
+        renderAllConnections();
+        safeAutoSave();
+      });
+    }
+
     // 带数据创建角色节点（用于恢复工作流）
     function createCharacterNodeWithData(nodeData) {
       const savedNextNodeId = state.nextNodeId;
@@ -2123,6 +2255,7 @@
           ${character.personality ? `<div class="field"><div class="label">性格</div><div style="font-size: 12px; line-height: 1.4;">${escapeHtml(character.personality.slice(0, 100))}${character.personality.length > 100 ? '...' : ''}</div></div>` : ''}
           ${character.behavior ? `<div class="field"><div class="label">行为习惯</div><div style="font-size: 12px; line-height: 1.4;">${escapeHtml(character.behavior.slice(0, 100))}${character.behavior.length > 100 ? '...' : ''}</div></div>` : ''}
           ${character.other_info ? `<div class="field"><div class="label">其他信息</div><div style="font-size: 12px; line-height: 1.4;">${escapeHtml(character.other_info.slice(0, 100))}${character.other_info.length > 100 ? '...' : ''}</div></div>` : ''}
+          ${characterAudioListHtml()}
           <div class="field btn-row">
             <button class="mini-btn character-edit-btn" type="button">编辑</button>
           </div>
@@ -2130,9 +2263,12 @@
         <div class="port output" data-port="output" title="输出"></div>
         <div class="port output voice-output-port" data-port="voice" data-i18n="character_voice_output_port:title" title="${window.t ? window.t('character_voice_output_port') : '音色输出'}"></div>
       `;
-      
+
       // 添加调试按钮
       addDebugButtonToNode(el, node);
+
+      renderCharacterAudioList(el, node);
+      bindCharacterAudioEvents(el, node);
 
       canvasEl.appendChild(el);
 
@@ -2287,6 +2423,7 @@
               <audio controls style="width: 100%; height: 32px; border-radius: 4px;" src="${escapeHtml(character.default_voice)}" preload="none"></audio>
             </div>
           ` : ''}
+          ${characterAudioListHtml()}
           <div class="field field-collapsible">
             <button class="mini-btn character-download-btn" type="button" data-img-url="${escapeHtml(character.reference_image)}" style="width: 100%;">下载图片</button>
           </div>
@@ -2300,6 +2437,9 @@
 
       // 添加调试按钮
       addDebugButtonToNode(el, node);
+
+      renderCharacterAudioList(el, node);
+      bindCharacterAudioEvents(el, node);
 
       canvasEl.appendChild(el);
 
@@ -4644,6 +4784,8 @@
         
         if (result.code === 0) {
           showToast('角色更新成功', 'success');
+          // 角色音频是画布本地数据（服务端角色表无此字段），整体替换 data 时须保留
+          result.data.audios = (node.data && Array.isArray(node.data.audios)) ? node.data.audios : [];
           node.data = result.data;
           node.title = result.data.name;
           
@@ -4679,6 +4821,7 @@
                 ${character.personality ? `<div class="field field-always-visible"><div class="label">性格</div><div style="font-size: 12px; line-height: 1.4;">${escapeHtml(character.personality.slice(0, 100))}${character.personality.length > 100 ? '...' : ''}</div></div>` : ''}
                 ${character.behavior ? `<div class="field field-always-visible"><div class="label">行为习惯</div><div style="font-size: 12px; line-height: 1.4;">${escapeHtml(character.behavior.slice(0, 100))}${character.behavior.length > 100 ? '...' : ''}</div></div>` : ''}
                 ${character.other_info ? `<div class="field field-always-visible"><div class="label">其他信息</div><div style="font-size: 12px; line-height: 1.4;">${escapeHtml(character.other_info.slice(0, 100))}${character.other_info.length > 100 ? '...' : ''}</div></div>` : ''}
+                ${characterAudioListHtml()}
                 <div class="field field-collapsible">
                   <button class="mini-btn character-download-btn" type="button" data-img-url="${escapeHtml(character.reference_image)}" style="width: 100%;">下载图片</button>
                 </div>
@@ -4686,6 +4829,10 @@
                   <button class="mini-btn character-edit-btn" type="button">编辑</button>
                 </div>
               `;
+
+              // 重新绑定角色音频区（新增/删除/输出口拖线）
+              renderCharacterAudioList(el, node);
+              bindCharacterAudioEvents(el, node);
 
               // 重新绑定按钮事件
               const editBtn = nodeBody.querySelector('.character-edit-btn');

@@ -2441,6 +2441,8 @@
         } else {
           portSelector = '.port.voice-output-port';
         }
+      } else if (state.connecting && Number(state.connecting.fromId) === nid && state.connecting.fromPort === 'char_audio' && state.connecting.audioId) {
+        portSelector = '.char-audio-output-port[data-audio-id="' + state.connecting.audioId + '"]';
       }
       const portEl = el.querySelector(portSelector) || el.querySelector('.port.output');
       if(portEl){

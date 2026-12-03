@@ -79,7 +79,7 @@
       for(var j = 0; j < conns.length; j++){
         var c = conns[j];
         if(idSet[c.from] && idSet[c.to]){
-          connCopies.push({ array: arr, from: c.from, to: c.to, portType: c.portType, voiceLineIndex: c.voiceLineIndex });
+          connCopies.push({ array: arr, from: c.from, to: c.to, portType: c.portType, voiceLineIndex: c.voiceLineIndex, audioId: c.audioId });
         }
       }
     }
@@ -160,6 +160,7 @@
         portType: cc.portType
       };
       if (cc.voiceLineIndex != null) pastedConn.voiceLineIndex = cc.voiceLineIndex;
+      if (cc.audioId != null) pastedConn.audioId = cc.audioId;
       connArray.push(pastedConn);
     }
     for (var si = 0; si < newIds.length; si++) {
