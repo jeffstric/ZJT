@@ -241,11 +241,13 @@ def _build_release_zip(
     extra_files: Optional[Dict[str, bytes]] = None,
     entrypoint: str = "src.driver:Driver",
     release_files: Optional[Dict[str, bytes]] = None,
+    legacy_digest: bool = False,
 ) -> bytes:
     """构造一个内容完整、摘要自洽的 Release 压缩包（zip/7z）。
 
     extra_files: 摘要计算后额外注入或覆盖的文件，用于杂物/恶意内容用例。
     release_files: 摘要计算前加入的 Release 正式内容。
+    legacy_digest: 按旧算法登记摘要，用于存量含噪声 Release 兼容用例。
     """
     release_dir = tmp_path / "release-src"
     release_dir.mkdir()
@@ -260,7 +262,7 @@ def _build_release_zip(
     payload["entrypoint"] = entrypoint
     payload["code_digest"] = None
     atomic_write_json(release_dir / "manifest.json", payload)
-    digest = compute_release_digest(release_dir)
+    digest = compute_release_digest(release_dir, legacy=legacy_digest)
     payload["code_digest"] = digest
     atomic_write_json(release_dir / "manifest.json", payload)
 
@@ -370,7 +372,7 @@ def test_import_uploaded_rar_reports_missing_tool(monkeypatch, tmp_path, fake_mo
     assert "unrar 或 7z" in report.items[0].error
 
 
-def test_extract_skips_macos_noise_and_enforces_limits(monkeypatch, tmp_path):
+def test_extract_skips_macosx_directory_and_enforces_limits(monkeypatch, tmp_path):
     _use_root(monkeypatch, tmp_path)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
@@ -381,7 +383,7 @@ def test_extract_skips_macos_noise_and_enforces_limits(monkeypatch, tmp_path):
     try:
         assert (extract_dir / "manifest.json").is_file()
         assert not (extract_dir / "__MACOSX").exists()
-        assert not (extract_dir / ".DS_Store").exists()
+        assert (extract_dir / ".DS_Store").is_file()
     finally:
         import shutil
         shutil.rmtree(extract_dir, ignore_errors=True)
@@ -467,11 +469,41 @@ def test_import_uploaded_macos_archive_with_nfd_and_noise(
     target = tmp_path / item.release_path
     assert (target / nfc_name).is_file()
     assert not (target / "__MACOSX").exists()
-    assert not (target / ".DS_Store").exists()
-    assert not (target / "Thumbs.db").exists()
-    assert not (target / "desktop.ini").exists()
-    assert not (target / "src" / "._driver.py").exists()
+    assert (target / ".DS_Store").is_file()
+    assert (target / "Thumbs.db").is_file()
+    assert (target / "desktop.ini").is_file()
+    assert (target / "src" / "._driver.py").is_file()
     assert compute_release_digest(target) == item.manifest["code_digest"]
+
+
+@pytest.mark.parametrize("archive_format", ["zip", "7z"])
+def test_import_legacy_release_preserves_noise_for_digest(
+    monkeypatch, tmp_path, fake_model, archive_format
+):
+    _use_root(monkeypatch, tmp_path)
+    noise_files = {
+        ".DS_Store": b"macos noise",
+        "Thumbs.db": b"windows noise",
+        "desktop.ini": b"windows noise",
+        "src/._driver.py": b"apple double",
+        "src/driver.pyo": b"old bytecode",
+    }
+    data = _build_release_zip(
+        tmp_path,
+        archive_format=archive_format,
+        release_files=noise_files,
+        legacy_digest=True,
+    )
+
+    report = import_service.import_uploaded_archive(data)
+    item = report.items[0]
+    assert item.status == "valid"
+    assert item.action == "marked_ready"
+    target = tmp_path / item.release_path
+    for name in noise_files:
+        assert (target / name).is_file()
+    assert compute_release_digest(target) != item.manifest["code_digest"]
+    assert compute_release_digest(target, legacy=True) == item.manifest["code_digest"]
 
 
 def test_import_uploaded_archive_rejects_real_content_change(

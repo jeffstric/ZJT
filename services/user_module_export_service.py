@@ -18,6 +18,8 @@ from config.constant import (
     USER_MODULE_IMPORT_MAX_TOTAL_UNCOMPRESSED_BYTES,
     USER_MODULE_IMPORT_MAX_UPLOAD_BYTES,
     USER_MODULE_RAR_EXECUTABLE_ENV_NAME,
+    USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX,
+    USER_MODULE_RELEASE_NOISE_FILENAMES,
 )
 from services.user_module_import_service import detect_archive_format, validate_release_dir
 
@@ -48,7 +50,12 @@ def _release_files(release_dir: Path) -> list[Path]:
         if not path.is_file():
             continue
         relative = path.relative_to(root)
-        if "__pycache__" in relative.parts or path.suffix.lower() == ".pyc":
+        if (
+            "__pycache__" in relative.parts
+            or path.suffix.lower() in {".pyc", ".pyo"}
+            or path.name in USER_MODULE_RELEASE_NOISE_FILENAMES
+            or path.name.startswith(USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX)
+        ):
             continue
         if path.is_symlink():
             raise ValueError(f"Release 不允许软链接: {relative.as_posix()}")
@@ -117,6 +124,10 @@ def _write_archive(
             "-ep1",
             "-x*__pycache__*",
             "-x*.pyc",
+            "-x*.pyo",
+            *(f"-x*{name}" for name in sorted(USER_MODULE_RELEASE_NOISE_FILENAMES)),
+            "-x._*",
+            "-x*/._*",
             str(archive_path),
             ".",
         ]

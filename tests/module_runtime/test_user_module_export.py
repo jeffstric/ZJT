@@ -53,6 +53,15 @@ def _release_identity(release_dir: Path) -> tuple[str, str]:
 @pytest.mark.parametrize("archive_format", ["zip", "7z"])
 def test_exported_archive_can_be_imported(archive_format, tmp_path):
     release_dir = _write_release(tmp_path)
+    noise_files = (
+        ".DS_Store",
+        "Thumbs.db",
+        "desktop.ini",
+        "src/._driver.py",
+        "src/driver.pyo",
+    )
+    for name in noise_files:
+        (release_dir / name).write_bytes(b"noise")
     version, digest = _release_identity(release_dir)
     artifact = export_service.create_release_export(
         release_dir,
@@ -71,6 +80,8 @@ def test_exported_archive_can_be_imported(archive_format, tmp_path):
         assert manifest["module_id"] == "vendor.demo"
         assert manifest["code_digest"] == digest
         assert not (imported_root / "src" / "__pycache__").exists()
+        for name in noise_files:
+            assert not (imported_root / name).exists()
     finally:
         artifact.cleanup()
         if extract_dir is not None:
@@ -100,6 +111,9 @@ def test_rar_export_invokes_external_encoder(monkeypatch, tmp_path):
         assert artifact.media_type == "application/vnd.rar"
         assert artifact.filename.endswith(".rar")
         assert calls[0][0][0] == "C:/Tools/Rar.exe"
+        assert "-x*.pyo" in calls[0][0]
+        assert "-x._*" in calls[0][0]
+        assert "-x*/._*" in calls[0][0]
         assert calls[0][1]["timeout"] == export_service.USER_MODULE_EXPORT_ARCHIVE_TIMEOUT_SECONDS
     finally:
         artifact.cleanup()

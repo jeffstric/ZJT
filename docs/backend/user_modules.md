@@ -183,7 +183,8 @@ sequenceDiagram
 （`format` 可取 `zip`、`7z`、`rar`），仅管理员可用，浏览器通过 Authorization 头认证并下载文件。
 
 - 包内直接包含 Release 根级的 `manifest.json`、`src/` 等内容，可直接通过本页「导入模块」
-  上传，不需要手工调整目录；`__pycache__` 和 `.pyc` 缓存不进入压缩包。
+  上传，不需要手工调整目录；`__pycache__`、`.pyc`/`.pyo`、`.DS_Store`、`Thumbs.db`、
+  `desktop.ini` 和 `._*` AppleDouble 文件不进入压缩包。
 - 导出前重新执行内容结构和摘要校验，并比对数据库中的模块 ID、版本与摘要；损坏、篡改或
   指向错误目录的 Release 不会导出。文件数、单文件、总体积和压缩包大小限制与上传导入一致。
 - ZIP 使用 Python 标准库、7z 使用 py7zr 生成。RAR 写入是专有功能，服务端调用 RAR/WinRAR
@@ -202,7 +203,8 @@ Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/
 可解码为 UTF-8 且不含 NUL 的文本统一去除开头 BOM，并把 CRLF/孤立 CR 统一为 LF；
 `.DS_Store`、`Thumbs.db`、`desktop.ini`、`._*` AppleDouble 文件和 `.pyo` 不参与摘要。
 含 NUL 的文件以及非 UTF-8 内容始终按原始字节计算，真实内容增删改仍会校验失败。解压时仅把
-路径片段归一化为 NFC 并跳过 `__MACOSX` 与上述噪声，不改写源文件内容。
+路径片段归一化为 NFC 并跳过 `__MACOSX` 目录，不改写源文件内容；其他噪声文件原样落盘，
+规范化摘要会忽略它们，旧格式摘要则能重新计入这些字节，保证含杂物的存量包仍可导入。
 
 导入、发布幂等检查、Supervisor 启动和 Runner 加载统一通过 `release_digest_matches` 校验：
 先比对规范化摘要，不匹配时回退旧算法，因此存量 Release 的旧格式 `code_digest` 仍可使用；
