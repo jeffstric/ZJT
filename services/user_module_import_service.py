@@ -25,6 +25,7 @@ UserModulesModel.activate_release，与后台「激活」走完全一致的校�
 from __future__ import annotations
 
 import io
+import json
 import logging
 import shutil
 import stat
@@ -50,12 +51,24 @@ from config.constant import (
 )
 from module_runtime.manifest import (
     ModuleManifest,
+    compute_release_digest,
     load_manifest,
     release_digest_matches,
 )
-from module_runtime.paths import get_user_module_root, resolve_within_root
+from module_runtime.paths import (
+    atomic_write_json,
+    get_user_module_root,
+    resolve_within_root,
+)
 
 logger = logging.getLogger(__name__)
+
+
+class ReleaseDigestMismatch(ValueError):
+    """Release 内容与 manifest.code_digest 不一致（含规范化/旧格式两套算法均不匹配）。"""
+
+    # 独立类型便于上传导入在管理员显式授权（reseal）时精确捕获并重封，
+    # 其余调用方（磁盘扫描、导出前校验）仍按普通 ValueError 处理。
 
 
 class _ImportDeadlineExceeded(Exception):
@@ -111,6 +124,8 @@ class DiskReleaseItem:
     release_id: Optional[int] = None
     error: str = ""
     manifest: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    # 摘要不匹配但经管理员显式授权重封后导入成功（内容按当前字节重新计算摘要）
+    resealed: bool = False
 
 
 @dataclass
@@ -205,12 +220,41 @@ def validate_release_dir(release_dir: Path) -> Dict[str, Any]:
     manifest = _load_manifest_dict(manifest_path)
     validate_release_content(release_dir, manifest)
     if not release_digest_matches(release_dir, manifest["code_digest"]):
-        raise ValueError(
+        raise ReleaseDigestMismatch(
             "压缩包内容疑似被修改或不完整：文件摘要与 manifest.code_digest 不一致。"
-            "换行符/BOM 等平台差异已自动兼容，仍失败即内容确被改动。"
-            "请从发布环境原样重新打包 Release 目录，不要改动、增删或重新保存其中任何文件"
+            "换行符/BOM、Windows/Linux 发布的旧格式摘要已自动兼容，仍失败即内容确被改动。"
+            "请从发布环境原样重新打包 Release 目录，不要改动、增删或重新保存其中任何文件；"
+            "若确认包来源可信，可在导入接口显式传 reseal=true 由管理员按当前字节重新签发摘要"
         )
     return manifest
+
+
+def _reseal_release_digest(release_root: Path) -> Dict[str, Any]:
+    """按当前字节重算 Release 摘要并写回 manifest（管理员显式授权的重新签发）。
+
+    仅在上传导入摘要不匹配且管理员显式授权（reseal=true）时调用：此时包
+    已通过布局/入口/后缀等内容校验，但三种摘要变体（规范化/Linux 序旧算法/
+    Windows 序旧算法）均对不上 manifest 声明，即内容与任何已知发布形态都
+    不对应。重签后安装区、登记摘要与文件内容重新自洽，Runner 运行时四层
+    完整性校验全部按新摘要闭环，不降低已安装模块的防护。
+    """
+    manifest_path = resolve_within_root(release_root, "manifest.json", must_exist=True)
+    payload = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    if not isinstance(payload, dict):
+        raise ValueError("manifest.json 必须是 JSON 对象")
+    original_digest = str(payload.get("code_digest") or "")
+    new_digest = compute_release_digest(release_root)
+    payload["code_digest"] = new_digest
+    atomic_write_json(manifest_path, payload)
+    logger.warning(
+        "上传导入重封 Release 摘要: module=%s version=%s 原摘要=%s 新摘要=%s"
+        "（包内容与原发布摘要不对应，已按管理员授权按当前字节重封）",
+        payload.get("module_id"),
+        payload.get("version"),
+        original_digest or "(空)",
+        new_digest,
+    )
+    return validate_release_dir(release_root)
 
 
 def _virus_scan_if_enabled(release_dir: Path, deadline: float) -> None:
@@ -709,12 +753,17 @@ def _copy_release_to_module_root(source: Path, manifest: Dict[str, Any]) -> Disk
     )
 
 
-def import_uploaded_archive(data: bytes, filename: str = "") -> DiskScanReport:
+def import_uploaded_archive(
+    data: bytes, filename: str = "", *, allow_reseal: bool = False
+) -> DiskScanReport:
     """导入上传的 Release 压缩包：解压 → 校验 → 复制到标准位置 → 登记（幂等）。
 
     filename 仅用于错误提示（原始上传文件名）。先复制后登记：DB 中的
     release_path 指向标准位置，Runner 按它加载代码；已存在同摘要目录时
     复制步骤天然复用，文件丢失时会顺带恢复。
+
+    allow_reseal=True 时，摘要校验失败的包在管理员显式授权下按当前字节
+    重封摘要后继续导入（见 _reseal_release_digest）；其余校验一视同仁。
     """
 
     from module_runtime.compatibility import load_core_abi
@@ -725,12 +774,20 @@ def import_uploaded_archive(data: bytes, filename: str = "") -> DiskScanReport:
         release_path="",
     )
     extract_dir: Optional[Path] = None
+    resealed = False
     deadline = monotonic() + USER_MODULE_IMPORT_TIMEOUT_SECONDS
     try:
         extract_dir = extract_upload_archive(data, filename)
         _check_import_deadline(deadline)
         release_root = _locate_release_root(extract_dir)
-        manifest = validate_release_dir(release_root)
+        try:
+            manifest = validate_release_dir(release_root)
+        except ReleaseDigestMismatch:
+            if not allow_reseal:
+                raise
+            _check_import_deadline(deadline)
+            manifest = _reseal_release_digest(release_root)
+            resealed = True
         item.module_id = str(manifest["module_id"])
         item.version = str(manifest["version"])
         item.manifest = manifest
@@ -741,6 +798,8 @@ def import_uploaded_archive(data: bytes, filename: str = "") -> DiskScanReport:
         # 写入开始后等待本次发布结束，确保响应和实际导入结果一致。
         _check_import_deadline(deadline)
         item = _copy_release_to_module_root(release_root, manifest)
+        # 复制会换新 item，重封标记回写，供 API 层在响应中透出
+        item.resealed = resealed
         _register_manifest(item, manifest, abi)
     except Exception as exc:  # noqa: BLE001 - 统一转为结构化结果，交由 API 层呈现
         logger.exception("上传导入 Release 失败")
@@ -773,6 +832,7 @@ def newest_ready_release_id(module_id: str) -> Optional[int]:
 __all__ = [
     "DiskReleaseItem",
     "DiskScanReport",
+    "ReleaseDigestMismatch",
     "scan_disk_releases",
     "import_disk_releases",
     "validate_release_dir",
