@@ -1260,8 +1260,12 @@
           let allAudioUrls = [...(node.data.audioUrls || []).map(a => a.url)];
           state.audioConnections.filter(c => c.to === id).forEach(c => {
             const fromNode = state.nodes.find(n => n.id === c.from);
-            if(fromNode?.data?.url && !allAudioUrls.includes(fromNode.data.url)){
-              allAudioUrls.push(fromNode.data.url);
+            // 角色音频条目来源：按连线 audioId 实时取 data.audios 里的 URL
+            const audioUrl = (fromNode && fromNode.type === 'character' && typeof resolveCharacterAudioUrl === 'function')
+              ? resolveCharacterAudioUrl(fromNode, c.audioId)
+              : (fromNode && fromNode.data ? fromNode.data.url : null);
+            if(audioUrl && !allAudioUrls.includes(audioUrl)){
+              allAudioUrls.push(audioUrl);
             }
           });
 
