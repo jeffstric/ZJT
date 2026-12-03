@@ -6,6 +6,7 @@ import json
 import struct
 import sys
 import types
+import unicodedata
 import zipfile
 from pathlib import Path
 from typing import Dict, Optional
@@ -239,15 +240,21 @@ def _build_release_zip(
     archive_format: str = "zip",
     extra_files: Optional[Dict[str, bytes]] = None,
     entrypoint: str = "src.driver:Driver",
+    release_files: Optional[Dict[str, bytes]] = None,
 ) -> bytes:
     """构造一个内容完整、摘要自洽的 Release 压缩包（zip/7z）。
 
-    extra_files: 额外注入的文件（相对路径 -> 内容），用于杂物/恶意内容用例。
+    extra_files: 摘要计算后额外注入或覆盖的文件，用于杂物/恶意内容用例。
+    release_files: 摘要计算前加入的 Release 正式内容。
     """
     release_dir = tmp_path / "release-src"
     release_dir.mkdir()
     (release_dir / "src").mkdir()
     (release_dir / "src" / "driver.py").write_text("print('demo')\n", encoding="utf-8")
+    for name, content in (release_files or {}).items():
+        target = release_dir / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
     manifest = _manifest(module_id)
     payload = manifest.model_dump(mode="json", round_trip=True)
     payload["entrypoint"] = entrypoint
@@ -409,6 +416,80 @@ def test_import_uploaded_archive_registers_and_copies(monkeypatch, tmp_path, fak
     assert again.items[0].action == "existed"
     assert again.items[0].status == "exists_db"
     assert len(FAKE_RELEASES) == 1
+
+
+def test_import_uploaded_windows_repacked_archive(monkeypatch, tmp_path, fake_model):
+    _use_root(monkeypatch, tmp_path)
+    original = _build_release_zip(tmp_path)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(original)) as source, zipfile.ZipFile(
+        buffer, "w", zipfile.ZIP_DEFLATED
+    ) as archive:
+        for info in source.infolist():
+            content = source.read(info).replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+            if info.filename == "manifest.json":
+                content = b"\xef\xbb\xbf" + content
+            archive.writestr(info.filename, content)
+
+    report = import_service.import_uploaded_archive(buffer.getvalue())
+    item = report.items[0]
+    assert item.status == "valid"
+    assert item.action == "marked_ready"
+    target = tmp_path / item.release_path
+    assert b"\r\n" in (target / "src" / "driver.py").read_bytes()
+    assert (target / "manifest.json").read_bytes().startswith(b"\xef\xbb\xbf")
+
+
+@pytest.mark.parametrize("archive_format", ["zip", "7z"])
+def test_import_uploaded_macos_archive_with_nfd_and_noise(
+    monkeypatch, tmp_path, fake_model, archive_format
+):
+    _use_root(monkeypatch, tmp_path)
+    nfc_name = "src/caf\u00e9.py"
+    nfd_name = unicodedata.normalize("NFD", nfc_name)
+    data = _build_release_zip(
+        tmp_path,
+        archive_format=archive_format,
+        release_files={nfd_name: b"display_name = 'cafe'\n"},
+        extra_files={
+            "__MACOSX/._manifest.json": b"noise",
+            ".DS_Store": b"noise",
+            "Thumbs.db": b"noise",
+            "desktop.ini": b"noise",
+            "src/._driver.py": b"noise",
+        },
+    )
+
+    report = import_service.import_uploaded_archive(data)
+    item = report.items[0]
+    assert item.status == "valid"
+    assert item.action == "marked_ready"
+    target = tmp_path / item.release_path
+    assert (target / nfc_name).is_file()
+    assert not (target / "__MACOSX").exists()
+    assert not (target / ".DS_Store").exists()
+    assert not (target / "Thumbs.db").exists()
+    assert not (target / "desktop.ini").exists()
+    assert not (target / "src" / "._driver.py").exists()
+    assert compute_release_digest(target) == item.manifest["code_digest"]
+
+
+def test_import_uploaded_archive_rejects_real_content_change(
+    monkeypatch, tmp_path, fake_model
+):
+    _use_root(monkeypatch, tmp_path)
+    data = _build_release_zip(
+        tmp_path,
+        release_files={"README.md": b"Original documentation\n"},
+        extra_files={"README.md": b"Original documentation \n"},
+    )
+
+    report = import_service.import_uploaded_archive(data)
+    item = report.items[0]
+    assert item.status == "invalid"
+    assert item.action == "failed"
+    assert "不一致" in item.error
+    assert "平台差异已自动兼容" in item.error
 
 
 def test_import_uploaded_archive_supports_nested_folder_zip(monkeypatch, tmp_path, fake_model):

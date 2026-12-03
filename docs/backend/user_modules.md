@@ -198,6 +198,17 @@ Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/
 接口模块列表。后台「接口模块」页的「导入模块」弹窗（`services/user_module_import_service.py`）
 支持上传压缩包一键复用：
 
+跨平台摘要由 `compute_release_digest` 默认的规范化模式计算：相对路径统一为 Unicode NFC，
+可解码为 UTF-8 且不含 NUL 的文本统一去除开头 BOM，并把 CRLF/孤立 CR 统一为 LF；
+`.DS_Store`、`Thumbs.db`、`desktop.ini`、`._*` AppleDouble 文件和 `.pyo` 不参与摘要。
+含 NUL 的文件以及非 UTF-8 内容始终按原始字节计算，真实内容增删改仍会校验失败。解压时仅把
+路径片段归一化为 NFC 并跳过 `__MACOSX` 与上述噪声，不改写源文件内容。
+
+导入、发布幂等检查、Supervisor 启动和 Runner 加载统一通过 `release_digest_matches` 校验：
+先比对规范化摘要，不匹配时回退旧算法，因此存量 Release 的旧格式 `code_digest` 仍可使用；
+新发布一律写入规范化摘要。干净存量 Release（LF、无 BOM、无噪声）的新旧摘要完全相同。
+部署升级时已在途的 generation 校验/审阅可能绑定了旧摘要，需要重新校验后再发布。
+
 - 把已发布 Release 目录的内容（含 `manifest.json`）打成压缩包上传，支持
   **zip / 7z / rar** 三种格式（按文件魔数识别，不依赖上传文件名；
   `POST /api/admin/user-modules/import/upload`，multipart 字段 `file` + `activate`；
@@ -212,11 +223,11 @@ Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/
      `tests` / `vendor` 可选），任何位置禁止可执行/二进制后缀
      `USER_MODULE_IMPORT_FORBIDDEN_SUFFIXES`（.exe/.dll/.sh 等），`src/` 必须存在且
      `manifest.entrypoint` 指向的模块文件必须存在——防止压缩包夹带与接口模块无关的
-     杂物或伪装内容；`__pycache__`/`.pyc` 噪声按摘要语义一致地跳过；
+     杂物或伪装内容；字节码缓存和跨平台噪声按摘要语义一致地跳过；
      每条拒绝原因都指明具体文件、检测到的格式/后缀、期望内容与修正方式
      （如"应打包 Release 目录内容""请原样重新打包"），前端在结果表中逐条展示；
-  2. **完整性校验**：`compute_release_digest` 重算摘要与 `manifest.code_digest` 比对
-     （防止复制损坏/篡改）；
+  2. **完整性校验**：`release_digest_matches` 重算规范化摘要与 `manifest.code_digest`
+     比对，并回退兼容旧格式摘要（防止复制损坏/真实篡改）；
   3. **病毒扫描**（可选，见下）；
   4. 复制到标准 Release 位置（已存在同摘要目录则复用，内容不同则报错）→
      `register_release`（按 `module_id+code_digest` 幂等）→ 软删除模块恢复为 `disabled` →
@@ -260,7 +271,9 @@ API 层另有外层兜底超时（内层预算 + `USER_MODULE_IMPORT_OUTER_GRACE
 - 模块声明的 `network_hosts`（如本地 ComfyUI 地址）在目标环境必须可达，否则激活后
   Runner 健康检查会隔离模块。
 - 上传导入把管理员视为代码来源可信方（与后台审批发布同一信任级），不经过大模型审阅；
-  摘要校验保证的是文件与 manifest 自洽、未被传输过程破坏。
+  摘要校验保证的是文件与 manifest 自洽，除上述平台差异外不存在真实内容改动。
+- ZIP 内未声明 UTF-8 旗标的 GBK/cp437 文件名不做启发式恢复；请使用 7-Zip、WinRAR、
+  macOS 归档等现代工具重新打包。RAR 解压所需 unrar/unar/7z 属于服务器运维依赖。
 
 ## 进程与 RPC
 

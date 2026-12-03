@@ -11,7 +11,7 @@
   （api 层 POST /import），供整目录复制的自动化场景使用。
 
 导入对每个 Release 依次执行：validate_release_dir 校验（manifest 格式 +
-compute_release_digest 重算摘要，防止复制损坏或篡改的代码被登记）→
+release_digest_matches 规范化/旧格式摘要校验，防止复制损坏或篡改的代码被登记）→
 register_release（按 module_id+code_digest 幂等）→ 软删除模块恢复为
 disabled → ABI 兼容性校验（不兼容登记 incompatible 并附原因，跳过 ready）→
 mark_release_ready。激活不在本服务内做：由 API 层复用
@@ -29,6 +29,7 @@ import logging
 import shutil
 import stat
 import tempfile
+import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,8 +45,14 @@ from config.constant import (
     USER_MODULE_IMPORT_MAX_TOTAL_UNCOMPRESSED_BYTES,
     USER_MODULE_IMPORT_MAX_UPLOAD_BYTES,
     USER_MODULE_IMPORT_TIMEOUT_SECONDS,
+    USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX,
+    USER_MODULE_RELEASE_NOISE_FILENAMES,
 )
-from module_runtime.manifest import ModuleManifest, compute_release_digest, load_manifest
+from module_runtime.manifest import (
+    ModuleManifest,
+    load_manifest,
+    release_digest_matches,
+)
 from module_runtime.paths import get_user_module_root, resolve_within_root
 
 logger = logging.getLogger(__name__)
@@ -121,12 +128,14 @@ def _load_manifest_dict(manifest_path: Path) -> Dict[str, Any]:
 
 
 def _is_release_noise(path: Path) -> bool:
-    """摘要计算与内容校验都忽略的噪声：__pycache__ 目录与字节码缓存文件。
+    """摘要计算与内容校验共同忽略的字节码缓存和操作系统噪声文件。"""
 
-    对已运行的 Release 目录直接打包时通常会带上它们，属于良性杂物。
-    """
-
-    return "__pycache__" in path.parts or path.suffix.lower() in {".pyc", ".pyo"}
+    return (
+        "__pycache__" in path.parts
+        or path.suffix.lower() in {".pyc", ".pyo"}
+        or path.name in USER_MODULE_RELEASE_NOISE_FILENAMES
+        or path.name.startswith(USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX)
+    )
 
 
 def validate_release_content(release_dir: Path, manifest: Dict[str, Any]) -> None:
@@ -136,7 +145,7 @@ def validate_release_content(release_dir: Path, manifest: Dict[str, Any]) -> Non
     - 顶层只能是发布产物的标准布局（白名单），manifest.json/src 必须存在；
     - 任何位置不允许可执行/二进制后缀（.exe/.dll/.sh 等）；
     - manifest.entrypoint 指向的模块文件必须存在（如 src.driver:Driver → src/driver.py）。
-    __pycache__/.pyc 噪声按摘要语义一致地跳过。
+    字节码缓存与跨平台噪声按摘要语义一致地跳过。
     每条错误都指明具体文件与期望内容，便于管理员修正压缩包。
     """
 
@@ -187,7 +196,7 @@ def validate_release_dir(release_dir: Path) -> Dict[str, Any]:
 
     校验项：manifest 存在且格式合法（load_manifest，含 code_digest）、
     内容为合规的模块布局（validate_release_content）、
-    compute_release_digest 重算摘要与 manifest.code_digest 一致。
+    release_digest_matches 校验规范化摘要，并兼容存量旧格式摘要。
     与发布流程同一套完整性校验，防止复制损坏或篡改的代码被登记。
     """
 
@@ -195,10 +204,10 @@ def validate_release_dir(release_dir: Path) -> Dict[str, Any]:
     manifest_path = resolve_within_root(release_dir, "manifest.json", must_exist=True)
     manifest = _load_manifest_dict(manifest_path)
     validate_release_content(release_dir, manifest)
-    digest = compute_release_digest(release_dir)
-    if digest != manifest["code_digest"]:
+    if not release_digest_matches(release_dir, manifest["code_digest"]):
         raise ValueError(
             "压缩包内容疑似被修改或不完整：文件摘要与 manifest.code_digest 不一致。"
+            "换行符/BOM 等平台差异已自动兼容，仍失败即内容确被改动。"
             "请从发布环境原样重新打包 Release 目录，不要改动、增删或重新保存其中任何文件"
         )
     return manifest
@@ -374,18 +383,26 @@ def import_disk_releases(module_id: Optional[str] = None) -> DiskScanReport:
 def _safe_archive_parts(raw_name: str) -> Optional[List[str]]:
     """把 zip 条目名解析为安全的路径片段；噪声条目返回 None，非法路径抛错。
 
-    - 统一按 posix 处理（zip 内允许反斜杠写法）；
-    - 跳过 macOS 打包噪声（__MACOSX、.DS_Store）；
+    - 统一按 posix 处理（zip 内允许反斜杠写法），路径片段归一化为 NFC；
+    - 跳过 macOS/Windows 打包噪声与 AppleDouble 资源叉文件；
     - 拒绝绝对路径、盘符（C: 等）与 .. 穿越（resolve_within_root 兜底）。
     """
 
     normalized = raw_name.replace("\\", "/")
     if normalized.startswith("/") or normalized.startswith(_WINDOWS_DRIVE_PREFIX):
         raise ValueError(f"压缩包包含非法的绝对路径: {raw_name!r}")
-    parts = [part for part in normalized.split("/") if part not in ("", ".")]
+    parts = [
+        unicodedata.normalize("NFC", part)
+        for part in normalized.split("/")
+        if part not in ("", ".")
+    ]
     if not parts:
         return None
-    if parts[0] == "__MACOSX" or parts[-1] == ".DS_Store":
+    if (
+        parts[0] == "__MACOSX"
+        or parts[-1] in USER_MODULE_RELEASE_NOISE_FILENAMES
+        or parts[-1].startswith(USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX)
+    ):
         return None
     return parts
 
@@ -460,6 +477,38 @@ def _verify_extracted_tree(root: Path) -> None:
             resolved.relative_to(root)
         except ValueError as exc:
             raise ValueError(f"压缩包包含越界路径: {path.name!r}") from exc
+
+
+def _normalize_extracted_tree(root: Path) -> None:
+    """统一 7z/RAR extractall 落盘内容的 NFC 路径与噪声清理语义。"""
+
+    root = Path(root).resolve(strict=True)
+    files = [path for path in root.rglob("*") if path.is_file()]
+    for path in files:
+        relative = path.relative_to(root).as_posix()
+        parts = _safe_archive_parts(relative)
+        if parts is None:
+            path.unlink()
+            continue
+        target = resolve_within_root(root, *parts, must_exist=False)
+        if path == target:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            if path.samefile(target):
+                continue
+            raise ValueError(f"压缩包包含 NFC 规范化后重名的文件: {relative!r}")
+        path.rename(target)
+    directories = sorted(
+        (path for path in root.rglob("*") if path.is_dir()),
+        key=lambda path: len(path.parts),
+        reverse=True,
+    )
+    for path in directories:
+        try:
+            path.rmdir()
+        except OSError:
+            pass
 
 
 def _extract_zip(data: bytes) -> Path:
@@ -557,6 +606,7 @@ def _extract_7z(data: bytes) -> Path:
         archive.close()
     try:
         _verify_extracted_tree(temp_dir)
+        _normalize_extracted_tree(temp_dir)
     except Exception:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
@@ -601,6 +651,7 @@ def _extract_rar(data: bytes) -> Path:
         archive.close()
     try:
         _verify_extracted_tree(temp_dir)
+        _normalize_extracted_tree(temp_dir)
     except Exception:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
@@ -645,12 +696,12 @@ def _copy_release_to_module_root(source: Path, manifest: Dict[str, Any]) -> Disk
         module_root, "modules", module_id, "releases", release_name, must_exist=False
     )
     if target.exists():
-        if compute_release_digest(target) != digest:
+        if not release_digest_matches(target, digest):
             raise ValueError(f"已存在同名但内容不同的 Release 目录: {release_name}")
     else:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source, target)
-        if compute_release_digest(target) != digest:
+        if not release_digest_matches(target, digest):
             shutil.rmtree(target, ignore_errors=True)
             raise ValueError("复制后的 Release 摘要不一致，已回滚复制")
     return DiskReleaseItem(
