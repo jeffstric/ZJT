@@ -211,7 +211,12 @@ def compute_release_digest(
     def _order_key(path: Path) -> str:
         relative = path.relative_to(root).as_posix()
         if legacy:
-            return relative.lower() if windows_order else relative
+            if windows_order:
+                # 复现 Windows 的 PureWindowsPath 排序：路径分隔符是反斜杠，
+                # 且整体小写比较。反斜杠(0x5C)与正斜杠(0x2F)在和数字/大写
+                # 字母等字符比较时大小关系相反，必须按 Windows 的写法拼接。
+                return relative.replace("/", "\\").lower()
+            return relative
         return unicodedata.normalize("NFC", relative)
 
     files.sort(key=_order_key)

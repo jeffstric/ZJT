@@ -176,6 +176,55 @@ def test_normalized_digest_preserves_binary_bytes(tmp_path: Path):
     assert compute_release_digest(original) != compute_release_digest(variant)
 
 
+def test_windows_order_legacy_digest_matches_windows_path_sorting(tmp_path: Path):
+    """windows_order 必须精确复现旧算法在 Windows 上的文件顺序。
+
+    旧代码用 Path 对象排序，Windows 侧等价于 PureWindowsPath 的大小写
+    不敏感比较（反斜杠分隔符）。分隔符与数字/大写字母的大小关系和正斜杠
+    相反（'\\'=0x5C > '/'=0x2F），因此这些名字的先后在两种排序里不同。
+    """
+    import hashlib
+    from pathlib import PureWindowsPath
+
+    release = tmp_path / "release"
+    (release / "src").mkdir(parents=True)
+    (release / "src" / "driver.py").write_bytes(b"value = 1\n")
+    (release / "src0.py").write_bytes(b"value = 0\n")
+    (release / "manifest.json").write_text(
+        json.dumps(valid_manifest(code_digest=None), ensure_ascii=False), encoding="utf-8"
+    )
+
+    # 参照实现：旧算法（原始字节 + 原始相对路径），但按 Windows 路径顺序排序
+    files = sorted(
+        (path for path in release.rglob("*") if path.is_file()),
+        key=lambda path: str(PureWindowsPath(path)).lower(),
+    )
+    reference = hashlib.sha256()
+    for path in files:
+        reference.update(path.relative_to(release).as_posix().encode("utf-8"))
+        reference.update(b"\0")
+        if path.name == "manifest.json":
+            payload = ModuleManifest.model_validate_json(
+                path.read_text(encoding="utf-8")
+            ).model_dump(mode="json", round_trip=True)
+            for capability in payload.get("capabilities", []):
+                capability["completion_modes"] = sorted(capability["completion_modes"])
+            payload.pop("code_digest", None)
+            reference.update(
+                json.dumps(
+                    payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                ).encode("utf-8")
+            )
+        else:
+            reference.update(path.read_bytes())
+        reference.update(b"\0")
+    expected = f"sha256:{reference.hexdigest()}"
+
+    assert compute_release_digest(release, legacy=True, windows_order=True) == expected
+    # 该布局下两种排序结果确实不同，说明 windows_order 不是 legacy 的别名
+    assert compute_release_digest(release, legacy=True) != expected
+
+
 def test_normalized_digest_tolerates_nfd_filenames(tmp_path: Path):
     nfc_name = "src/caf\u00e9.py"
     nfd_name = unicodedata.normalize("NFD", nfc_name)
