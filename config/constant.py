@@ -197,6 +197,8 @@ USER_MODULE_IMPORT_MAX_FILES = 2000
 USER_MODULE_IMPORT_MAX_FILE_BYTES = 16 * 1024 * 1024
 USER_MODULE_EXPORT_ARCHIVE_TIMEOUT_SECONDS = 120
 USER_MODULE_RAR_EXECUTABLE_ENV_NAME = "ZJT_USER_MODULE_RAR_EXECUTABLE"
+USER_MODULE_RELEASE_NOISE_FILENAMES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini"})
+USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX = "._"
 # 导入 Release 的顶层内容白名单（与发布产物布局一致）；其余一律视为杂物拒绝。
 USER_MODULE_IMPORT_ALLOWED_TOP_LEVEL = frozenset({"manifest.json", "README.md", "src", "tests", "vendor"})
 # 导入拒绝的可执行/二进制后缀（防止压缩包夹带可执行杂物）。大小写不敏感。
