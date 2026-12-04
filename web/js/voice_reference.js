@@ -55,9 +55,11 @@ function collectVoiceReferences(modelKey, characterEntries, existingAudioUrls){
     .split(',')
     .forEach(function(url){
       const trimmed = url.trim();
-      if(trimmed && !seen[trimmed]){
-        seen[trimmed] = true;
-        existing.push(trimmed);
+      // 已有角色连线音频常存相对路径，统一成绝对 URL 后再与 default_voice 去重
+      const normalized = trimmed ? resolveVoiceUrl(trimmed) : '';
+      if(normalized && !seen[normalized]){
+        seen[normalized] = true;
+        existing.push(normalized);
       }
     });
 
