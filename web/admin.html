@@ -108,6 +108,14 @@
                     </a>
                 </li>
                 <li>
+                    <a href="#" :class="{ active: currentPage === 'selfHostedPools' }" @click.prevent="switchPage('selfHostedPools')">
+                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12v6a2 2 0 002 2h10a2 2 0 002-2v-6" />
+                        </svg>
+                        <span>{{ t('nav_self_hosted_pools') }}</span>
+                    </a>
+                </li>
+                <li>
                     <a href="#" :class="{ active: currentPage === 'checkin' }" @click.prevent="switchPage('checkin')">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
@@ -211,6 +219,7 @@
                 <h2 v-else-if="currentPage === 'models'">{{ t('nav_models') }}</h2>
                 <h2 v-else-if="currentPage === 'userModules'">{{ t('nav_user_modules') }}</h2>
                 <h2 v-else-if="currentPage === 'runninghubKeyPool'">{{ t('nav_runninghub_key_pool') }}</h2>
+                <h2 v-else-if="currentPage === 'selfHostedPools'">{{ t('nav_self_hosted_pools') }}</h2>
                 <h2 v-else-if="currentPage === 'checkin'">{{ t('nav_checkin') }}</h2>
                 <h2 v-else-if="currentPage === 'notifications'">{{ t('nav_notifications') }}</h2>
                 <h2 v-else-if="currentPage === 'announcements'">{{ t('nav_announcements') }}</h2>
@@ -1597,9 +1606,9 @@
                         <div class="um-hero-actions">
                             <button class="action-btn" @click="loadUserModules" :disabled="userModules.loading">
                                 {{ userModules.loading ? t('um_refreshing') : t('btn_refresh') }}
+                            </button>
                             <button class="action-btn" @click="openUserModuleImportModal" :disabled="userModules.loading">
                                 {{ t('um_import') }}
-                            </button>
                             </button>
                             <button class="action-btn primary" @click="openUserModuleCreateModal">
                                 {{ t('um_create') }}
@@ -1654,6 +1663,14 @@
                                             <td><span class="um-runtime-dot" :class="moduleRuntimeOnline(module.module_id) ? 'online' : 'offline'"></span>{{ moduleRuntimeOnline(module.module_id) ? t('um_runtime_online') : t('um_runtime_offline') }}</td>
                                             <td class="um-actions">
                                                 <button class="action-btn primary" @click="openUserModuleDetail(module)">{{ t('um_view_releases') }}</button>
+                                                <select v-model="userModules.exportFormat" class="form-control um-export-format-select" :title="t('um_export_format')" :disabled="Boolean(userModules.exportingModuleId)">
+                                                    <option value="zip">ZIP</option>
+                                                    <option value="7z">7z</option>
+                                                    <option value="rar">RAR</option>
+                                                </select>
+                                                <button class="action-btn" @click="exportUserModule(module)" :title="t('um_export_current')" :disabled="!module.active_release_id || Boolean(userModules.exportingModuleId)">
+                                                    {{ userModules.exportingModuleId === module.module_id ? t('um_exporting') : t('um_export') }}
+                                                </button>
                                                 <button class="action-btn danger" v-if="module.enabled || module.status === 'active'" @click="disableUserModule(module)" :disabled="userModules.busy">{{ t('um_disable') }}</button>
                                                 <template v-else>
                                                     <button class="action-btn success" v-if="module.active_release_id" @click="enableUserModule(module)" :disabled="userModules.busy">{{ t('um_enable_module') }}</button>
@@ -1776,6 +1793,151 @@
                         </tbody>
                     </table>
                     <p v-if="!runninghubKeyPool.globalApiKeyConfigured" class="form-hint" style="margin-top:12px;color:#e67e22;">{{ t('rh_pool_no_global_key') }}</p>
+                </div>
+            </section>
+
+            <!-- 通用自托管 ComfyUI 实例池管理页面 -->
+            <section v-if="currentPage === 'selfHostedPools'">
+                <div class="table-container">
+                    <div class="table-header">
+                        <h3>{{ t('shp_title') }} · {{ selfHostedPools.label }}</h3>
+                        <div class="table-actions">
+                            <button v-if="selfHostedPools.capabilities.provision" class="action-btn primary" @click="openSelfHostedPoolProvision">
+                                {{ t('shp_provision') }}
+                            </button>
+                            <button class="action-btn" @click="loadSelfHostedPool">{{ t('btn_refresh') }}</button>
+                        </div>
+                    </div>
+                    <p class="form-hint" style="margin-bottom:12px;">{{ t('shp_desc') }}</p>
+
+                    <div style="display:flex; gap:12px; align-items:end; flex-wrap:wrap; margin-bottom:14px;">
+                        <div class="form-group" style="margin-bottom:0; min-width:180px;">
+                            <label>{{ t('shp_provider') }}</label>
+                            <select v-model="selfHostedPools.currentProvider" @change="switchSelfHostedPool($event.target.value)" :disabled="selfHostedPools.providersLoading">
+                                <option v-for="provider in selfHostedPools.providers" :key="provider.provider" :value="provider.provider">
+                                    {{ provider.label }}（{{ provider.pool_size }}/{{ provider.pool_max }}）
+                                </option>
+                            </select>
+                        </div>
+                        <div class="form-group" style="margin-bottom:0; min-width:180px;">
+                            <label>{{ t('shp_strategy') }}</label>
+                            <select v-model="selfHostedPools.strategy" :disabled="selfHostedPools.saving">
+                                <option value="least_busy">{{ t('shp_strategy_least_busy') }}</option>
+                                <option value="round_robin">{{ t('shp_strategy_round_robin') }}</option>
+                            </select>
+                        </div>
+                        <div class="form-group" style="margin-bottom:0; min-width:170px;">
+                            <label>{{ t('shp_idle_shutdown') }}</label>
+                            <span style="display:flex; align-items:center; gap:6px; height:38px; font-weight:normal;">
+                                <input type="checkbox" v-model="selfHostedPools.idleShutdownEnabled" :disabled="selfHostedPools.saving">
+                                <span>{{ selfHostedPools.idleShutdownEnabled ? t('shp_idle_shutdown_on') : t('shp_idle_shutdown_off') }}</span>
+                            </span>
+                        </div>
+                        <div class="form-group" style="margin-bottom:0; min-width:150px;">
+                            <label>{{ t('shp_idle_shutdown_minutes') }}</label>
+                            <input type="number" min="1" max="1440" v-model.number="selfHostedPools.idleShutdownMinutes"
+                                   :disabled="selfHostedPools.saving || !selfHostedPools.idleShutdownEnabled" style="height:38px;">
+                        </div>
+                        <button class="action-btn primary" style="height:38px;" @click="saveSelfHostedPoolStrategy" :disabled="selfHostedPools.saving || !selfHostedPools.currentProvider">
+                            {{ selfHostedPools.saving ? t('btn_save_loading') : t('shp_save_strategy') }}
+                        </button>
+                        <span class="form-hint" style="margin-left:auto; display:flex; gap:12px; align-items:center;">
+                            <span>{{ t('shp_active_total', { count: selfHostedPools.activeTasksTotal }) }}</span>
+                            <span>{{ t('shp_pool_count', {
+                                count: selfHostedPools.list.filter(item => item.configured).length,
+                                max: selfHostedPools.poolMax
+                            }) }}</span>
+                        </span>
+                    </div>
+                    <p v-if="!selfHostedPools.idleShutdownEnabled" class="form-hint" style="margin-bottom:12px;color:#e67e22;">
+                        {{ t('shp_idle_shutdown_warning') }}
+                    </p>
+
+                    <p v-if="!selfHostedPools.apiKeyConfigured" class="form-hint" style="margin-bottom:12px;color:#e67e22;">
+                        {{ t('shp_no_api_key') }}
+                    </p>
+
+                    <div v-if="selfHostedPools.loading || selfHostedPools.providersLoading" class="loading">{{ t('loading') }}</div>
+                    <table v-else class="admin-table">
+                        <thead>
+                            <tr>
+                                <th>{{ t('shp_col_slot') }}</th>
+                                <th>{{ t('shp_col_instance') }}</th>
+                                <th>{{ t('shp_col_note') }}</th>
+                                <th>{{ t('shp_col_active') }}</th>
+                                <th>{{ t('shp_col_platform_status') }}</th>
+                                <th>{{ t('shp_col_comfyui') }}</th>
+                                <th>{{ t('shp_col_state') }}</th>
+                                <th>{{ t('shp_col_failures') }}</th>
+                                <th>{{ t('shp_col_last_activity') }}</th>
+                                <th>{{ t('col_actions') }}</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-if="selfHostedPools.list.length === 0">
+                                <td colspan="10" style="text-align:center;">{{ t('shp_empty') }}</td>
+                            </tr>
+                            <tr v-for="item in selfHostedPools.list" :key="item.slot" :style="{ opacity: item.configured ? 1 : 0.55 }">
+                                <td>
+                                    {{ item.slot }}
+                                    <span v-if="item.primary" class="status-badge admin" style="margin-left:4px;">{{ t('shp_primary') }}</span>
+                                </td>
+                                <td class="config-value">
+                                    <code v-if="item.instance_id">{{ item.instance_id }}</code>
+                                    <span v-else style="color:#999;">—</span>
+                                </td>
+                                <td>{{ item.note || '—' }}</td>
+                                <td>
+                                    <template v-if="item.configured">
+                                        <strong>{{ item.active_tasks_db || 0 }}</strong>
+                                        <span v-if="(item.active_task_ids || []).length" class="form-hint" style="display:block;">
+                                            {{ t('shp_active_task_ids', { ids: item.active_task_ids.join(', ') }) }}
+                                        </span>
+                                    </template>
+                                    <span v-else style="color:#999;">—</span>
+                                </td>
+                                <td>{{ item.configured ? (item.runtime.status_cache || '—') : '—' }}</td>
+                                <td>
+                                    <!-- 平台 running ≠ 服务就绪：分开展示，避免"实例开着但 ComfyUI 没起"被误判为正常 -->
+                                    <span v-if="item.configured && item.runtime.comfyui_ready" class="status-badge active">
+                                        {{ t('shp_comfyui_ready') }}
+                                    </span>
+                                    <span v-else-if="item.configured && item.runtime.status_cache === 'running'" class="status-badge pending">
+                                        {{ t('shp_comfyui_not_ready') }}
+                                    </span>
+                                    <span v-else style="color:#999;">—</span>
+                                </td>
+                                <td>
+                                    <span v-if="item.configured" :class="['status-badge', selfHostedPoolStateClass(item.state)]">
+                                        {{ selfHostedPoolStateText(item.state) }}
+                                    </span>
+                                    <span v-else style="color:#999;">—</span>
+                                    <span v-if="item.disabled" class="status-badge inactive" style="margin-left:4px;">{{ t('shp_disabled_badge') }}</span>
+                                </td>
+                                <td>{{ item.configured ? item.runtime.fail_count : '—' }}</td>
+                                <td>{{ item.configured ? formatSelfHostedPoolTime(item.runtime.last_activity) : '—' }}</td>
+                                <td>
+                                    <button v-if="!item.configured" class="action-btn primary" @click="openSelfHostedPoolEditModal(item)" :disabled="!selfHostedPools.apiKeyConfigured">
+                                        {{ t('shp_add') }}
+                                    </button>
+                                    <template v-else>
+                                        <button class="action-btn primary" @click="openSelfHostedPoolEditModal(item)" :disabled="!selfHostedPools.apiKeyConfigured">{{ t('edit_btn') }}</button>
+                                        <button class="action-btn" @click="toggleSelfHostedPoolMemberDisabled(item)">
+                                            {{ item.disabled ? t('shp_enable') : t('shp_disable') }}
+                                        </button>
+                                        <button class="action-btn" @click="shutdownSelfHostedPoolMember(item)" :disabled="(item.active_tasks_db || 0) > 0">
+                                            {{ t('shp_shutdown') }}
+                                        </button>
+                                        <button class="action-btn" @click="resetSelfHostedPoolCircuit(item)">{{ t('shp_reset_circuit') }}</button>
+                                        <button class="action-btn" @click="removeSelfHostedPoolMember(item)">{{ t('shp_remove') }}</button>
+                                        <button v-if="selfHostedPools.capabilities.destroy" class="action-btn" style="color:#e74c3c;" @click="openSelfHostedPoolDestroyConfirm(item)">
+                                            {{ t('shp_destroy') }}
+                                        </button>
+                                    </template>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
                 </div>
             </section>
 
@@ -3253,6 +3415,13 @@
                         <p class="form-hint" v-if="configEditModal.isSensitive" style="color: #f59e0b;">
                             {{ t('config_sensitive_hint') }}
                         </p>
+                        <div v-if="shouldWarnRunninghubGlobalKey(configEditModal.configKey)"
+                             class="rh-global-key-warning">
+                            <span>&#9888;&#65039; {{ t('rh_global_key_pool_warning', { count: getRunninghubPoolConfiguredCount() }) }}</span>
+                            <button type="button" class="rh-global-key-warning-link" @click="goToRunninghubKeyPool">
+                                {{ t('rh_go_to_key_pool') }}
+                            </button>
+                        </div>
                     </div>
                 </div>
                 <div class="modal-footer">
@@ -3310,6 +3479,73 @@
                     <button class="modal-btn cancel" @click="closeRhKeyEditModal">{{ t('cancel_btn') }}</button>
                     <button class="modal-btn confirm" @click="submitRhKeyEdit" :disabled="rhKeyEditModal.loading">
                         {{ rhKeyEditModal.loading ? t('btn_save_loading') : t('save_btn') }}
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 通用自托管实例池编辑弹窗 -->
+        <div class="modal-overlay" v-if="selfHostedPools.editModal.show" @click.self="closeSelfHostedPoolEditModal">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>{{ selfHostedPools.editModal.isNew ? t('shp_edit_modal_add') : t('shp_edit_modal_edit') }} #{{ selfHostedPools.editModal.slot }}</h3>
+                    <button class="modal-close" @click="closeSelfHostedPoolEditModal">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <div class="form-group">
+                        <label>{{ t('shp_provider') }}</label>
+                        <select v-model="selfHostedPools.editModal.provider"
+                                :disabled="!selfHostedPools.editModal.isNew || selfHostedPools.editModal.loading"
+                                @change="onSelfHostedPoolEditProviderChange">
+                            <option v-for="provider in selfHostedPools.providers" :key="provider.provider" :value="provider.provider">
+                                {{ provider.label }}
+                            </option>
+                        </select>
+                        <p v-if="!selfHostedPools.editModal.isNew" class="form-hint">{{ t('shp_edit_provider_locked') }}</p>
+                    </div>
+                    <div class="form-group">
+                        <label>{{ t('shp_col_instance') }} <span style="color: red;">*</span></label>
+                        <input type="text" v-model="selfHostedPools.editModal.instanceId" :placeholder="t('shp_instance_placeholder')">
+                    </div>
+                    <div v-if="selfHostedPools.editModal.slot > 0" class="form-group">
+                        <label>{{ t('shp_col_note') }}</label>
+                        <input type="text" v-model="selfHostedPools.editModal.note" :placeholder="t('shp_note_placeholder')">
+                    </div>
+                    <div class="form-group">
+                        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                            <input type="checkbox" v-model="selfHostedPools.editModal.disabled">
+                            {{ t('shp_disable_label') }}
+                        </label>
+                        <p class="form-hint">{{ t('shp_disable_hint') }}</p>
+                    </div>
+                    <p class="form-hint">{{ t('shp_edit_hint') }}</p>
+                </div>
+                <div class="modal-footer">
+                    <button class="modal-btn cancel" @click="closeSelfHostedPoolEditModal">{{ t('cancel_btn') }}</button>
+                    <button class="modal-btn confirm" @click="submitSelfHostedPoolEdit" :disabled="selfHostedPools.editModal.loading">
+                        {{ selfHostedPools.editModal.loading ? t('btn_save_loading') : t('save_btn') }}
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 通用自托管实例池平台销毁确认（两段确认） -->
+        <div class="modal-overlay" v-if="selfHostedPools.destroyConfirm.show" @click.self="cancelSelfHostedPoolDestroy">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>{{ t('shp_destroy_title') }}</h3>
+                    <button class="modal-close" @click="cancelSelfHostedPoolDestroy">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <p class="qc-test-result error" style="margin-bottom:12px;">
+                        {{ t('shp_destroy_warning', { instance_id: selfHostedPools.destroyConfirm.instanceId }) }}
+                    </p>
+                    <p class="form-hint">{{ t('shp_destroy_hint') }}</p>
+                </div>
+                <div class="modal-footer">
+                    <button class="modal-btn cancel" @click="cancelSelfHostedPoolDestroy">{{ t('cancel_btn') }}</button>
+                    <button class="modal-btn confirm" style="background:#dc2626;" @click="confirmSelfHostedPoolDestroy" :disabled="selfHostedPools.destroyConfirm.loading">
+                        {{ selfHostedPools.destroyConfirm.loading ? t('shp_destroying') : t('shp_destroy_confirm') }}
                     </button>
                 </div>
             </div>
@@ -3535,6 +3771,13 @@
                                         <a v-if="field.helpImage" class="qc-example-link" @click="openImagePreview(field.helpImage)">
                                             &#128247; {{ t('btn_view_example_image') }}
                                         </a>
+                                        <div v-if="field.id === 'api_key' &amp;&amp; isRunninghubGlobalKeyProvider(provider) &amp;&amp; shouldWarnRunninghubGlobalKey()"
+                                             class="rh-global-key-warning">
+                                            <span>&#9888;&#65039; {{ t('rh_global_key_pool_warning', { count: getRunninghubPoolConfiguredCount() }) }}</span>
+                                            <button type="button" class="rh-global-key-warning-link" @click="goToRunninghubKeyPool">
+                                                {{ t('rh_go_to_key_pool') }}
+                                            </button>
+                                        </div>
                                     </div>
 
                                     <!-- 操作按钮 -->
@@ -3564,6 +3807,13 @@
                                               :class="quickConfigModal.testResults[provider.id].success ? 'success' : 'error'">
                                             {{ quickConfigModal.testResults[provider.id].success ? '&#10003; ' : '&#10007; ' }}{{ quickConfigModal.testResults[provider.id].message }}
                                         </span>
+                                        <!-- 仙宫云一键开通入口：粘贴用户自己的仙宫云 Token 自动 deploy 实例并绑定配置 -->
+                                        <button v-if="provider.id === 'xiangongyun_video'"
+                                                class="modal-btn confirm xgy-provision-btn"
+                                                @click="openXgyProvisionModal"
+                                                :disabled="quickConfigModal.saveLoading[provider.id]">
+                                            &#9889; {{ t('xgy_provision_btn') }}
+                                        </button>
                                         <button class="qc-remove-btn" @click="removeProvider(provider.id)" :title="t('btn_remove')">&#10005;</button>
                                     </div>
                                 </div>
@@ -3578,6 +3828,116 @@
                             {{ quickConfigModal.loading ? t('btn_save_loading') : t('btn_save_all_config') }}
                         </button>
                     </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 仙宫云一键开通弹窗（deploy 公开镜像 → 轮询就绪 → 自动写配置） -->
+        <div class="modal-overlay" v-if="xgyProvisionModal.show" @click.self="closeXgyProvisionModal">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>{{ t('xgy_provision_title') }}</h3>
+                    <button class="modal-close" @click="closeXgyProvisionModal">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <!-- 进度区（提交后/轮询中/完成） -->
+                    <div v-if="xgyProvisionModal.phase === 'deploying' || xgyProvisionModal.phase === 'polling' || xgyProvisionModal.phase === 'done'"
+                         class="xgy-provision-progress">
+                        <div class="xgy-provision-steps">
+                            <div class="xgy-step" :class="{ active: isXgyStepActive('deploy'), done: isXgyStepDone('deploy') }">
+                                <span class="xgy-step-dot"></span>
+                                <span>{{ t('xgy_provision_step_deploy') }}</span>
+                            </div>
+                            <div class="xgy-step" :class="{ active: isXgyStepActive('boot'), done: isXgyStepDone('boot') }">
+                                <span class="xgy-step-dot"></span>
+                                <span>{{ t('xgy_provision_step_boot') }}</span>
+                            </div>
+                            <div class="xgy-step" :class="{ active: isXgyStepActive('ready'), done: isXgyStepDone('ready') }">
+                                <span class="xgy-step-dot"></span>
+                                <span>{{ t('xgy_provision_step_ready') }}</span>
+                            </div>
+                        </div>
+                        <p class="xgy-provision-elapsed">
+                            {{ t('xgy_provision_elapsed', { seconds: xgyProvisionModal.elapsedSeconds }) }}
+                        </p>
+                        <p class="form-hint">{{ t('xgy_provision_waiting_hint') }}</p>
+                        <p class="xgy-provision-instance" v-if="xgyProvisionModal.instanceUuid">
+                            {{ t('xgy_provision_instance_label') }}: {{ xgyProvisionModal.instanceUuid }}
+                        </p>
+                        <p class="qc-test-result error" v-if="xgyProvisionModal.error">{{ xgyProvisionModal.error }}</p>
+                    </div>
+
+                    <!-- 表单区（初始 / 失败重试） -->
+                    <template v-if="xgyProvisionModal.phase === 'idle' || xgyProvisionModal.phase === 'error'">
+                        <div v-if="xgyProvisionModal.conflictUuid" class="xgy-provision-conflict">
+                            {{ t(xgyProvisionModal.conflictPoolFull ? 'xgy_provision_conflict_full_banner' : 'xgy_provision_conflict_banner', { uuid: xgyProvisionModal.conflictUuid, count: xgyProvisionModal.conflictPoolSize, max: xgyProvisionModal.conflictMaxInstances }) }}
+                        </div>
+                        <div class="form-group">
+                            <label>{{ t('xgy_provision_token_label') }} <span style="color: red;">*</span></label>
+                            <input type="text"
+                                   v-model="xgyProvisionModal.token"
+                                   :placeholder="t('xgy_provision_token_placeholder')"
+                                   :disabled="xgyProvisionModal.loading">
+                        </div>
+                        <div class="xgy-provision-guide">
+                            <p class="form-hint"><strong>{{ t('xgy_provision_guide_title') }}</strong></p>
+                            <ol class="xgy-provision-guide-steps">
+                                <li>{{ t('xgy_provision_guide_step1') }}</li>
+                                <li>{{ t('xgy_provision_guide_step2') }}</li>
+                                <li>{{ t('xgy_provision_guide_step3') }}</li>
+                            </ol>
+                            <p class="form-hint">{{ t('xgy_provision_billing_hint') }}</p>
+                        </div>
+                        <p class="qc-test-result error" v-if="xgyProvisionModal.error">{{ xgyProvisionModal.error }}</p>
+                        <!-- 危险操作：销毁当前绑定实例（数据全丢不可恢复，两段确认） -->
+                        <div class="xgy-provision-danger">
+                            <template v-if="!xgyProvisionModal.destroyConfirm">
+                                <button type="button"
+                                        class="xgy-destroy-btn"
+                                        @click="xgyProvisionModal.destroyConfirm = true"
+                                        :disabled="!xgyProvisionModal.boundUuid || xgyProvisionModal.destroyLoading">
+                                    {{ t('xgy_destroy_btn') }}
+                                </button>
+                                <span class="form-hint">
+                                    {{ xgyProvisionModal.boundUuid ? t('xgy_destroy_bound_hint', { uuid: xgyProvisionModal.boundUuid }) : t('xgy_destroy_no_bound') }}
+                                </span>
+                            </template>
+                            <template v-else>
+                                <span class="xgy-destroy-warning">{{ t('xgy_destroy_confirm_text', { uuid: xgyProvisionModal.boundUuid }) }}</span>
+                                <div class="xgy-destroy-actions">
+                                    <button type="button" class="modal-btn cancel" @click="xgyProvisionModal.destroyConfirm = false">
+                                        {{ t('xgy_destroy_cancel') }}
+                                    </button>
+                                    <button type="button"
+                                            class="xgy-destroy-btn"
+                                            @click="destroyBoundXgyInstance"
+                                            :disabled="xgyProvisionModal.destroyLoading">
+                                        {{ xgyProvisionModal.destroyLoading ? t('xgy_destroying') : t('xgy_destroy_confirm_btn') }}
+                                    </button>
+                                </div>
+                            </template>
+                        </div>
+                    </template>
+                </div>
+                <div class="modal-footer">
+                    <!-- 进度阶段：停止追踪（实例仍在创建，可稍后回来继续） -->
+                    <template v-if="xgyProvisionModal.phase === 'deploying' || xgyProvisionModal.phase === 'polling'">
+                        <button class="modal-btn cancel" @click="stopTrackingXgyProvision">{{ t('xgy_provision_btn_stop') }}</button>
+                    </template>
+                    <!-- 表单阶段：开通 -->
+                    <template v-if="xgyProvisionModal.phase === 'idle' || xgyProvisionModal.phase === 'error'">
+                        <button class="modal-btn cancel" @click="closeXgyProvisionModal">{{ t('close_btn') }}</button>
+                        <button class="modal-btn confirm"
+                                @click="startXgyProvision(!!xgyProvisionModal.conflictUuid)"
+                                :disabled="xgyProvisionModal.loading || !(xgyProvisionModal.token || '').trim()">
+                            <span v-if="xgyProvisionModal.loading" style="display:inline-block;width:12px;height:12px;border:2px solid #fff;border-top-color:transparent;border-radius:50%;animation:qc-spin 0.6s linear infinite;vertical-align:middle;margin-right:4px;"></span>
+                            {{ xgyProvisionModal.loading ? t('xgy_provision_btn_deploying') : (xgyProvisionModal.conflictUuid ? t(xgyProvisionModal.conflictPoolFull ? 'xgy_provision_btn_force_replace' : 'xgy_provision_btn_force') : t('xgy_provision_btn_start')) }}
+                        </button>
+                    </template>
+                    <!-- 完成 -->
+                    <template v-if="xgyProvisionModal.phase === 'done'">
+                        <button class="modal-btn confirm" @click="closeXgyProvisionModal">{{ t('close_btn') }}</button>
+                    </template>
                 </div>
             </div>
         </div>
@@ -4160,7 +4520,7 @@
                 </div>
             </div>
         </div>
-        <!-- 上传导入 Release：选择 zip → 服务端校验并登记。 -->
+        <!-- 上传导入 Release：选择压缩包 → 服务端校验并登记。 -->
         <div class="modal-overlay" v-if="userModuleImportModal.show" @click.self="closeUserModuleImportModal">
             <div class="modal modal-wide um-release-modal">
                 <div class="modal-header"><div><h3>{{ t('um_import_title') }}</h3><p class="um-modal-subtitle">{{ t('um_import_desc') }}</p></div><button class="modal-close" @click="closeUserModuleImportModal" :disabled="userModuleImportModal.importing">&times;</button></div>
@@ -4219,7 +4579,17 @@
                 <div class="modal-body">
                     <div v-if="userModuleDetailModal.loading" class="loading"><div class="loading-spinner"></div></div>
                     <template v-else>
-                        <h4 class="um-section-title">{{ t('um_releases_section') }}</h4>
+                        <div class="um-release-toolbar">
+                            <h4 class="um-section-title">{{ t('um_releases_section') }}</h4>
+                            <label class="um-release-format">
+                                <span>{{ t('um_export_format') }}</span>
+                                <select v-model="userModules.exportFormat" class="form-control" :disabled="Boolean(userModuleDetailModal.exportingReleaseId)">
+                                    <option value="zip">ZIP</option>
+                                    <option value="7z">7z</option>
+                                    <option value="rar">RAR</option>
+                                </select>
+                            </label>
+                        </div>
                         <div v-if="!userModuleDetailModal.releases.length" class="empty-state">{{ t('um_no_releases') }}</div>
                         <div v-else class="um-release-list">
                             <article v-for="release in userModuleDetailModal.releases" :key="release.id" class="um-release-item" :class="{current: isCurrentUserModuleRelease(release)}">
@@ -4227,6 +4597,9 @@
                                 <div class="um-release-actions">
                                     <span v-if="isCurrentUserModuleRelease(release)" class="um-current-label">{{ t('um_current_release') }}</span>
                                     <button v-else class="action-btn success" @click="activateUserModuleRelease(release)" :disabled="userModuleDetailModal.actionLoading">{{ isUserModuleEnabled(userModuleDetailModal.module) && userModuleDetailModal.module?.active_release_id ? t('um_rollback_to') : t('um_enable_release') }}</button>
+                                    <button class="action-btn" @click="exportUserModuleRelease(release)" :disabled="Boolean(userModuleDetailModal.exportingReleaseId)">
+                                        {{ userModuleDetailModal.exportingReleaseId === release.id ? t('um_exporting') : t('um_export') }}
+                                    </button>
                                     <button class="um-code-view-btn" @click="openUserModuleReleaseCode(userModuleDetailModal.module, release)" :title="t('um_code_view')">&lt;/&gt; {{ t('um_code_view') }}</button>
                                 </div>
                             </article>

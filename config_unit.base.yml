@@ -159,6 +159,64 @@ chenyu:
   api_key: "unittest"
   base_url: "https://www.chenyu.cn"
 
+# 仙宫云自托管 ComfyUI workflow API
+xiangongyun:
+  api_key: "unittest"
+  base_url: "https://api.xiangongyun.com"
+  instance_uuid: "unittest-instance-uuid"
+  pool:
+    strategy: "least_busy"
+    "1": {instance_uuid: "", note: ""}
+    "2": {instance_uuid: "", note: ""}
+    "3": {instance_uuid: "", note: ""}
+    "4": {instance_uuid: "", note: ""}
+    "5": {instance_uuid: "", note: ""}
+    "6": {instance_uuid: "", note: ""}
+    "7": {instance_uuid: "", note: ""}
+  idle_shutdown_minutes: "10"
+  # 一键开通（自助部署）参数：后台「系统配置」可改，热更新；留空则用 config/constant.py 的 XGY_PROVISION_* 默认值
+  provision:
+    image: "fec1c28f-8408-4a4e-bf2a-b943d581a1e6"  # 须是终端用户自己的 Token 也能部署的镜像（社区/公共）；私有镜像别人部署不了
+    image_type: "community"                         # public | community | private
+    gpu_model: "NVIDIA GeForce RTX 4090 D"          # 平台长格式卡名；H3 图生视频 i2v 需要 "NVIDIA GeForce RTX 4090 D 48G"
+    data_center_id: "1"                             # 必传；缺省时平台误报"可用GPU不足"
+
+# AutoDL.com 容器实例 Pro 自托管 ComfyUI（前缀 autodl_pro ≠ AutoDL.Art 托管 API 的 autodl 段）
+autodl_pro:
+  api_key: "unittest"
+  base_url: "https://api.autodl.com"
+  instance_uuid: "pro-unittest-uuid"
+  idle_shutdown_minutes: "10"
+  min_balance_yuan: "2.0"
+
+# 优云智算（Compshare，UCloud 旗下 GPU 云）自托管 ComfyUI（H3 四工作流，固定实例按需开关机，空闲自动关机停费）
+compshare:
+  public_key: "unittest-public-key"
+  private_key: "unittest-private-key"
+  project_id: "org-unittest"
+  base_url: "https://api.compshare.cn"
+  region: "cn-wlcb"
+  zone: "cn-wlcb-01"
+  instance_uuid: "uhost-unittest-uuid"
+  pool:
+    strategy: "least_busy"
+    "1": {instance_uuid: "", note: ""}
+    "2": {instance_uuid: "", note: ""}
+    "3": {instance_uuid: "", note: ""}
+    "4": {instance_uuid: "", note: ""}
+    "5": {instance_uuid: "", note: ""}
+    "6": {instance_uuid: "", note: ""}
+    "7": {instance_uuid: "", note: ""}
+  idle_shutdown_minutes: "10"
+  ssh_password: "unittest-ssh-password"
+  provision:
+    image_id: "compshareImage-unittest"
+    gpu_type: "4090"
+    cpu: "16"
+    memory_mb: "96256"
+    disk_size_gb: "300"
+    name_prefix: "zjt-auto-compshare"
+
 
 
 # API Aggregator configuration

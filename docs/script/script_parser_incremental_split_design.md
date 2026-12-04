@@ -1214,3 +1214,8 @@ v3 不再要求分镜 LLM 重复生成规划期 `continuity_in/out` 和每镜完
 ## 29. 角色形象变化变体（发布不等待终态，落库后回填）
 
 拆分开启 `enable_character_variant`（默认开）时，LLM 在 `shot.character_appearance_changes` 输出角色形象"变化点"（换装/变身等持续造型改变，仅数据库角色）；merge 末尾由 `sanitize_and_propagate_appearance_changes` 清洗并向前传播持续状态到 `shot._effective_appearance_changes`。发布阶段在幂等恢复检查与场景冲突检查之后、结构硬门禁之前，按 `(character_db_id, label)` 去重建计划并复用 item_type=7 角色变体图生图管线自动生成新形象参考图：发布**不等待**变体图终态——第一次推进只提交尚未提交的变体并保存 `final_result.metadata.character_variant_plan` 检查点；场景资产化之后、构造 scenes_payload 之前再推进一轮，已完成的变体写入各分镜 `prompt_json.reference_selections`，仍未终态的记入 `prompt_json.pending_reference_selections` 待回填标记，随后照常落库、配音入队、完成任务。宫格任务 item_type=7 终态时由 `grid_image_task` 回填：成功写 `{url, label}` 并删该 pending（有人工选择不覆盖）；FAILED/TIMEOUT/CANCELLED/DOWNLOAD_FAILED 只删 pending。单变体失败/超时/缺主图一律降级用主参考图，不阻塞拆分。详见 `docs/storyboard/script_split_character_variant.md`。
+
+
+### 工作流剧本拆分的模型计费
+
+`POST /api/parse-script` 从登录凭据确定任务属主。模型名称、模型 ID 与供应商 ID 在任务创建前按已启用的模型及计费配置解析，显式组合不匹配或缺少计费配置时返回 HTTP 400。未指定模型时，服务端解析默认模型对应的注册记录。持久化任务使用解析出的模型名称和计费 ID，历史复合模型 ID 仍可解析为注册记录。

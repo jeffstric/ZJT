@@ -198,6 +198,81 @@ chenyu:
   api_key: ""
   base_url: "https://www.chenyu.cn"  # 晨羽开放 API 基础 URL
 
+xiangongyun:
+  # 仙宫云自托管 ComfyUI（H3 参考生视频，固定实例按需开关机，空闲自动关机停费）
+  # Token 获取：登录 www.xiangongyun.com 控制台 → 账号管理 → 访问令牌 → 新增令牌
+  api_key: ""
+  base_url: "https://api.xiangongyun.com"
+  # 固定实例 UUID（实例内需预装 ComfyUI + H3 模型，镜像 fec1c28f-8408-4a4e-bf2a-b943d581a1e6）
+  instance_uuid: ""
+  # 多实例池：成员 0 使用上面的 instance_uuid；全池含成员 0 最多 8 台
+  pool:
+    strategy: "least_busy"  # least_busy | round_robin
+    "1": {instance_uuid: "", note: ""}
+    "2": {instance_uuid: "", note: ""}
+    "3": {instance_uuid: "", note: ""}
+    "4": {instance_uuid: "", note: ""}
+    "5": {instance_uuid: "", note: ""}
+    "6": {instance_uuid: "", note: ""}
+    "7": {instance_uuid: "", note: ""}
+  # 空闲多少分钟后自动 shutdown_release_gpu 关机停费
+  idle_shutdown_minutes: "10"
+  # 一键开通（自助部署）参数：后台「系统配置」可改，热更新；留空则用 config/constant.py 的 XGY_PROVISION_* 默认值
+  provision:
+    image: "fec1c28f-8408-4a4e-bf2a-b943d581a1e6"  # 须是终端用户自己的 Token 也能部署的镜像（社区/公共）；私有镜像别人部署不了
+    image_type: "community"                         # public | community | private
+    gpu_model: "NVIDIA GeForce RTX 4090 D"          # 平台长格式卡名；H3 图生视频 i2v 需要 "NVIDIA GeForce RTX 4090 D 48G"
+    data_center_id: "1"                             # 必传；缺省时平台误报"可用GPU不足"
+
+# AutoDL.com 容器实例 Pro 自托管 ComfyUI（H3 参考生视频，固定实例按需开关机，空闲自动关机停费）
+# ⚠️ 与 AutoDL.Art 托管工作流 API 是两套平台：本段前缀 autodl_pro 指 AutoDL.com 开放 API
+# （api.autodl.com），严禁混用 art 的端点与 Token 语义。
+autodl_pro:
+  # Token 获取：登录 www.autodl.com 控制台 → 账号 → 设置 → 开发者 Token（需个人实名认证）
+  api_key: ""
+  base_url: "https://api.autodl.com"
+  # 固定实例 UUID（pro- 开头；实例内需预装 ComfyUI(6006 端口) + H3 模型）
+  instance_uuid: ""
+  # 空闲多少分钟后自动 power_off 关机停费
+  idle_shutdown_minutes: "10"
+  # 余额防护阈值（元）：低于拒绝开机；运行期低于阈值持续告警；≤0 禁用闸门（AutoDL 欠费不会自动停机）
+  min_balance_yuan: "2.0"
+
+# 优云智算（Compshare，UCloud 旗下 GPU 云）自托管 ComfyUI（H3 四工作流，固定实例按需开关机，空闲自动关机停费）
+# 凭据获取：登录 console.compshare.cn 控制台 → 账户中心 → API 密钥，创建 AccessKey ID/Secret（非裸 token）
+compshare:
+  public_key: ""
+  private_key: ""
+  # 项目 ID（实测账号默认项目 org-weg4nc；换账号时须改成新账号默认项目，GetProjectList 可查）
+  project_id: "org-weg4nc"
+  base_url: "https://api.compshare.cn"
+  region: "cn-wlcb"
+  zone: "cn-wlcb-01"
+  # 固定实例 ID（uhost- 开头；实例内需预装 ComfyUI(8188 端口) + H3 模型，社区镜像 compshareImage-1y50vmx6jtie 开箱即用）
+  instance_uuid: ""
+  # 多实例池：成员 0 使用上面的 instance_uuid；全池含成员 0 最多 8 台
+  pool:
+    strategy: "least_busy"  # least_busy | round_robin
+    "1": {instance_uuid: "", note: ""}
+    "2": {instance_uuid: "", note: ""}
+    "3": {instance_uuid: "", note: ""}
+    "4": {instance_uuid: "", note: ""}
+    "5": {instance_uuid: "", note: ""}
+    "6": {instance_uuid: "", note: ""}
+    "7": {instance_uuid: "", note: ""}
+  # 空闲多少分钟后自动 stop_comp_share_instance 关机停费（Postpay 关机不收计算费）
+  idle_shutdown_minutes: "10"
+  # SSH root 密码（端口 23）：开机后拉起 ComfyUI（镜像容器不自启）必须用到
+  ssh_password: ""
+  # 一键开通参数：后台「系统配置」可改，热更新；留空则用 config/constant.py 的 COMPSHARE_PROVISION_* 默认值
+  provision:
+    image_id: "compshareImage-1y50vmx6jtie"  # 社区镜像（ComfyUI 0.43.2 + H3 四模型，190G）
+    gpu_type: "4090"                         # 默认 4090（24G 显存，参考生够用）；跑 i2v 改 "4090_48G"（48G 显存 + 96G 内存）
+    cpu: "16"
+    memory_mb: "96256"                       # 94G：4090 24G 档内存区间 64–94G 的上限；48G 档填 "98304"
+    disk_size_gb: "300"
+    name_prefix: "zjt-auto-compshare"
+
 pay:
   wxpay:
       #公众账号ID

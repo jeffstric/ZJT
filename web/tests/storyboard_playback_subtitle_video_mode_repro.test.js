@@ -34,7 +34,10 @@ function makeScene(overrides = {}) {
     return {
         id: 101,
         title: '实测分镜',
-        duration: 0.4,
+        // 时长给足 3s：字幕可见窗口 = 整个镜头时长。CI 满负载时测试侧单次 setTimeout
+        // 可能被推迟远超名义值（如 200ms 实跑 1s+），若镜头过短（原 0.4s），采样点会越过
+        // 播放收尾（finishPlayback 会 setSubtitle('') 清空字幕）导致 flaky。
+        duration: 3,
         videoUrl: 'https://cdn.example.com/scene101.mp4',
         firstFrameUrl: 'https://cdn.example.com/scene101.jpg',
         audioEmbedded: false,
@@ -55,42 +58,38 @@ function subtitleEl() {
     return document.querySelector('.preview-subtitle');
 }
 
-/** 播放中采样一次字幕状态，等本镜自然播完引擎完全收尾后再返回（避免异步播放引擎跨用例泄漏） */
+/** 推进播放时钟后读取当前字幕，避免依赖 CI 的真实定时器调度 */
 async function sampleSubtitleDuringPlayback() {
-    // 等播放真正进入本镜（字幕层已挂载、时钟已启动）
-    await vi.waitFor(() => {
-        expect(state.playback.status).toBe('playing');
-    }, { timeout: 2000, interval: 20 });
-    // 取镜中间时刻采样（本镜时长 0.4s）
-    await new Promise(resolve => setTimeout(resolve, 200));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(state.playback.status).toBe('playing');
+    expect(state.playback.buffering).toBe(false);
     const el = subtitleEl();
-    const sampled = {
+    return {
         exists: Boolean(el),
         hidden: el ? el.hidden : null,
         text: el ? (el.querySelector('.preview-subtitle-text')?.textContent ?? el.textContent) : null,
     };
-    // 等本镜自然播完（状态回到 ended/idle），确保模块级播放引擎不在用例间残留
-    await vi.waitFor(() => {
-        expect(['ended', 'idle']).toContain(state.playback.status);
-    }, { timeout: 3000, interval: 20 });
-    return sampled;
 }
 
 describe('故事板播放界面字幕实测（真实 playback.js）', () => {
     beforeEach(() => {
+        vi.useFakeTimers();
         stubMediaElements();
         setupDom();
         state.scenes = [];
         state.currentSceneId = null;
         state.isPlaying = false;
         state.viewMode = 'timeline';
+        state.workflowRatio = '16:9';
         state.subtitleEnabled = true;
         state.subtitleMode = 'smart';
         state.playback.status = 'idle';
     });
 
-    afterEach(() => {
+    afterEach(async () => {
         stopPlayback();
+        await vi.runOnlyPendingTimersAsync();
+        vi.useRealTimers();
         vi.restoreAllMocks();
         document.body.innerHTML = '';
     });
@@ -99,20 +98,30 @@ describe('故事板播放界面字幕实测（真实 playback.js）', () => {
         state.scenes = [makeScene({ audioEmbedded: false })];
         state.currentSceneId = 101;
         startPlayback();
-        const sampled = await sampleSubtitleDuringPlayback();
+        const sampled = await sampleSubtitleDuringPlayback({ expectVisible: true });
         expect(sampled.exists).toBe(true);
         expect(sampled.hidden).toBe(false);
         expect(sampled.text.length).toBeGreaterThan(0);
     });
 
     it('回归：视频生成后选「视频原声」，开启字幕播放时字幕按视频进度显示', async () => {
-        state.scenes = [makeScene({ audioEmbedded: true })];
+        const firstPage = '视频开始后应当显示这句覆盖两行的首页字幕。';
+        const secondPage = '视频进入后半段时应当显示这句后续的末页字幕。';
+        state.workflowRatio = '9:16';
+        const scene = makeScene({ audioEmbedded: true, duration: 5 });
+        scene.dialogues[0].text = firstPage + secondPage;
+        state.scenes = [scene];
         state.currentSceneId = 101;
         startPlayback();
-        const sampled = await sampleSubtitleDuringPlayback();
-        expect(sampled.exists).toBe(true);
-        expect(sampled.hidden).toBe(false);
-        expect(sampled.text.length).toBeGreaterThan(0);
+        const first = await sampleSubtitleDuringPlayback();
+        expect(first.hidden).toBe(false);
+        expect(first.text.replaceAll('\n', '')).toBe(firstPage);
+
+        // jsdom 不推进媒体时钟。将视频切到后半段，时间轴仍在本镜的开头。
+        document.querySelector('.preview-wrapper video').currentTime = 4;
+        const second = await sampleSubtitleDuringPlayback();
+        expect(second.hidden).toBe(false);
+        expect(second.text.replaceAll('\n', '')).toBe(secondPage);
     });
 
     it('回归：视频生成后无 TTS 配音（兜底走视频原声），开启字幕播放时字幕按视频进度显示', async () => {
@@ -121,10 +130,38 @@ describe('故事板播放界面字幕实测（真实 playback.js）', () => {
         ] })];
         state.currentSceneId = 101;
         startPlayback();
-        const sampled = await sampleSubtitleDuringPlayback();
+        const sampled = await sampleSubtitleDuringPlayback({ expectVisible: true });
         expect(sampled.exists).toBe(true);
         expect(sampled.hidden).toBe(false);
         expect(sampled.text.length).toBeGreaterThan(0);
+    });
+
+    it('上一镜 TTS 延迟收尾时保留当前分镜的视频原声字幕', async () => {
+        let finishAudioStart;
+        const audioStart = new Promise(resolve => { finishAudioStart = resolve; });
+        vi.mocked(window.HTMLMediaElement.prototype.play).mockImplementation(function play() {
+            return this instanceof window.HTMLAudioElement ? audioStart : Promise.resolve();
+        });
+        state.scenes = [
+            makeScene(),
+            makeScene({ id: 102, audioEmbedded: true }),
+        ];
+        state.currentSceneId = 101;
+
+        try {
+            startPlayback();
+            // 镜 101 时长 3s（makeScene 默认，上游稳定性修复从 0.4s 加长）：
+            // 推进跨过本镜时长触发切镜，此刻镜 101 的 TTS 音频仍停在 play() pending（延迟收尾）
+            await vi.advanceTimersByTimeAsync(3200);
+            expect(state.playback.sceneId).toBe(102);
+            expect(subtitleEl().hidden).toBe(false);
+
+            finishAudioStart();
+            await vi.advanceTimersByTimeAsync(50);
+            expect(subtitleEl().hidden).toBe(false);
+        } finally {
+            finishAudioStart();
+        }
     });
 
     it('边界：视频原声模式下该镜没有任何台词文本，字幕层保持隐藏', async () => {

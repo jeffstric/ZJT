@@ -7,14 +7,17 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, File, Form, Header, Query, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from starlette.background import BackgroundTask
 
 from config.constant import (
     USER_MODULE_COMFYUI_CONNECTOR,
     USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
     USER_MODULE_GENERATION_MAX_FILE_BYTES,
     USER_MODULE_HTTP_CONNECTOR,
+    USER_MODULE_IMPORT_OUTER_GRACE_SECONDS,
+    USER_MODULE_IMPORT_TIMEOUT_SECONDS,
     USER_MODULE_REQUIREMENT_MAX_LENGTH,
     USER_MODULE_REVIEW_ENABLED,
     USER_MODULE_REVIEW_MODEL,
@@ -589,16 +592,24 @@ def _import_item_payload(item) -> dict:
         "action": item.action,
         "release_id": item.release_id,
         "error": item.error,
+        # 摘要不匹配但经管理员授权重封后导入成功的内容标记，前端应提示用户确认
+        "resealed": bool(getattr(item, "resealed", False)),
     }
 
 
 def _import_report_payload(report, activated, activation_errors) -> dict:
-    return {
+    payload = {
         "items": [_import_item_payload(item) for item in report.items],
         "truncated": report.truncated,
         "activated": activated,
         "activation_errors": activation_errors,
     }
+    # 整体级错误（如导入预算用尽）必须透出：items 只含已完成部分，
+    # 前端不展示它会让人以为「本次什么都没导入」而重试。
+    report_error = getattr(report, "error", None)
+    if report_error:
+        payload["error"] = report_error
+    return payload
 
 
 async def _activate_imported_modules(report) -> tuple[list, list, Optional[str]]:
@@ -659,6 +670,41 @@ def _supervisor_reload_failed_response(payload: dict, exc: str) -> JSONResponse:
     )
 
 
+def _import_timeout_response() -> JSONResponse:
+    """导入外层兜底超时的响应。
+
+    ⚠️ 不能报成「导入失败」：外层 wait_for 超时只取消等待，工作线程仍在跑，
+    导入可能已经落库完成（历史上「假失败真成功」让管理员反复重试）。文案必须
+    表达「结果待确认」，引导刷新列表核对，而不是让管理员以为导入没发生。
+    """
+    budget = int(USER_MODULE_IMPORT_TIMEOUT_SECONDS + USER_MODULE_IMPORT_OUTER_GRACE_SECONDS)
+    return JSONResponse(
+        status_code=503,
+        content={
+            "success": False,
+            "error_code": "module_import_timeout",
+            "error": (
+                f"导入处理超过 {budget} 秒仍未返回，后台可能仍在继续处理。"
+                "请稍后刷新模块列表确认导入结果，不要重复提交。"
+            ),
+        },
+    )
+
+
+async def _run_import_blocking(func, *args, **kwargs):
+    """在工作线程执行导入，并施加外层兜底超时。
+
+    内层 services/user_module_import_service 用 USER_MODULE_IMPORT_TIMEOUT_SECONDS
+    做软截止（到点自行收尾并返回结构化结果），外层再加一段余量兜底「内层彻底卡死」
+    （如 DB 锁等待）。余量必须为正，否则外层会先于内层超时，重现「接口报失败但
+    后台仍在导入」的幽灵导入。
+    """
+    return await asyncio.wait_for(
+        asyncio.to_thread(func, *args, **kwargs),
+        timeout=USER_MODULE_IMPORT_TIMEOUT_SECONDS + USER_MODULE_IMPORT_OUTER_GRACE_SECONDS,
+    )
+
+
 @router.post("/import")
 async def import_user_module_releases(
     body: ModuleImportRequest,
@@ -676,10 +722,9 @@ async def import_user_module_releases(
     from services.user_module_import_service import import_disk_releases
 
     try:
-        report = await asyncio.wait_for(
-            asyncio.to_thread(import_disk_releases, body.module_id),
-            timeout=USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
-        )
+        report = await _run_import_blocking(import_disk_releases, body.module_id)
+    except asyncio.TimeoutError:
+        return _import_timeout_response()
     except Exception as exc:
         return _failure(exc, 503)
 
@@ -697,14 +742,19 @@ async def import_user_module_releases(
 @router.post("/import/upload")
 async def import_user_module_upload(
     activate: bool = Form(default=False),
+    reseal: bool = Form(default=False),
     file: UploadFile = File(...),
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ):
-    """上传 Release 的 zip 压缩包，校验后导入并可选激活。
+    """上传 Release 的 zip/7z/rar 压缩包，校验后导入并可选激活。
 
     zip 内应是 Release 目录的内容（根级 manifest.json；也兼容把 Release 目录
     本身作为唯一内层目录打包）。服务端做 zip 安全校验（路径穿越/软链接/
     大小上限，常量见 config/constant.py）与发布流程同一套摘要完整性校验。
+
+    reseal=true：摘要校验失败时，管理员显式授权按当前字节重封摘要后导入
+    （用于经外部工具中转后内容被重新生成、摘要声明与字节不再对应的包）。
+    布局/入口/后缀/病毒扫描等其余校验不受影响；导入结果里 resealed=true。
     """
 
     _admin, error = await _require_admin_user(authorization)
@@ -727,10 +777,11 @@ async def import_user_module_upload(
             },
         )
     try:
-        report = await asyncio.wait_for(
-            asyncio.to_thread(import_uploaded_archive, data, file.filename or ""),
-            timeout=USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
+        report = await _run_import_blocking(
+            import_uploaded_archive, data, file.filename or "", allow_reseal=reseal
         )
+    except asyncio.TimeoutError:
+        return _import_timeout_response()
     except Exception as exc:
         return _failure(exc, 503)
 
@@ -1065,6 +1116,41 @@ def _read_release_file_sync(release_dir: Path, relative_path: str):
         "size": size,
         "content": path.read_text(encoding="utf-8"),
     }
+
+
+@router.get("/{module_id}/releases/{release_id}/export")
+async def export_release(
+    module_id: str,
+    release_id: int,
+    archive_format: str = Query(default="zip", alias="format", pattern="^(zip|7z|rar)$"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+):
+    """把指定 Release 导出为可直接上传导入的 zip/7z/rar 压缩包。"""
+    _admin, error = await _require_admin_user(authorization)
+    if error:
+        return error
+    from services.user_module_export_service import create_release_export
+
+    try:
+        release, release_dir = await _resolve_release_dir(module_id, release_id)
+        artifact = await asyncio.to_thread(
+            create_release_export,
+            release_dir,
+            module_id=module_id,
+            version=release.version,
+            code_digest=release.code_digest,
+            archive_format=archive_format,
+        )
+        return FileResponse(
+            path=artifact.path,
+            media_type=artifact.media_type,
+            filename=artifact.filename,
+            background=BackgroundTask(artifact.cleanup),
+        )
+    except FileNotFoundError:
+        return _failure(ValueError("Release 目录不存在"), 404)
+    except Exception as exc:
+        return _failure(exc)
 
 
 @router.get("/{module_id}/releases/{release_id}/files")

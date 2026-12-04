@@ -585,6 +585,41 @@ def test_reference_task_with_keyframe_ref_impl_and_mention_token_is_kfref():
     ) == H3_PROMPT_OPTIMIZE_VARIANT_KF_REF
 
 
+def test_reference_task_with_compshare_kfref_impl_dispatches_by_marks():
+    """优云智算 kfref（134，继承仙宫云混合 webapp）与 100/130 同口径按点名分派。
+
+    实现方 2026-11-27 起搁置出选择列表，但驱动已注册、偏好可锁定：点名首尾帧
+    必须走 KFRef（槽位锁帧），不能掉进任务键分支被硬分派 Ref2VA。
+    """
+    named = SimpleNamespace(
+        type=37,
+        implementation=134,
+        prompt="图1是首帧，图3是尾帧。",
+        image_path=None,
+        reference_images='["a.png", "b.png"]',
+        video_path=None,
+        audio_path=None,
+        extra_config='{"image_mode": "multi_reference"}',
+    )
+    assert resolve_h3_prompt_variant(
+        named, task_key=DriverKey.MINIMAX_H3_REFERENCE_TO_VIDEO
+    ) == H3_PROMPT_OPTIMIZE_VARIANT_KF_REF
+
+    unnamed = SimpleNamespace(
+        type=37,
+        implementation=134,
+        prompt="一只猫在草地上奔跑",
+        image_path=None,
+        reference_images='["a.png", "b.png"]',
+        video_path=None,
+        audio_path=None,
+        extra_config='{"image_mode": "multi_reference"}',
+    )
+    assert resolve_h3_prompt_variant(
+        unnamed, task_key=DriverKey.MINIMAX_H3_REFERENCE_TO_VIDEO
+    ) == H3_PROMPT_OPTIMIZE_VARIANT_REF2VA
+
+
 def test_reference_task_without_impl_id_falls_back_to_task_key():
     """旧行（implementation=0）按任务键兜底：37 → Ref2VA，50 → KFRef"""
     tool = SimpleNamespace(

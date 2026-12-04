@@ -6,7 +6,7 @@ reference_yaw（朝向基准，度）与 material_caption（材质描述文本�
 桶图条目继续存已有字段 reference_images（JSON text）。
 
 Revision ID: 20261119_location_scene_plate_fi
-Revises: 20261120_update_gpt_image_2_6_po
+Revises: 20261201_remap_self_hosted_imple
 Create Date: 2026-11-19
 """
 from typing import Sequence, Union
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 # revision identifiers, used by Alembic.
 # ⚠️ revision 长度必须 <= 32 字符 (alembic_version.version_num 为 varchar(32))
 revision: str = '20261119_location_scene_plate_fi'
-down_revision: Union[str, None] = '20261120_update_gpt_image_2_6_po'
+down_revision: Union[str, None] = '20261201_remap_self_hosted_imple'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

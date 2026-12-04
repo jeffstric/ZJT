@@ -8,6 +8,7 @@ import logging
 import httpx
 import asyncio
 import json
+import re
 from datetime import datetime, timedelta
 
 from model.users import UsersModel, User
@@ -19,7 +20,11 @@ from model.video_workflow import VideoWorkflowModel
 from model.ai_tools import AIToolsModel
 from model.ai_tools_log import AIToolsLogModel
 from model.implementation_attempts import ImplementationAttemptModel
-from config.unified_config import UnifiedConfigRegistry, TaskCategory, get_implementation_name
+from config.unified_config import (
+    UnifiedConfigRegistry,
+    TaskCategory,
+    get_implementation_name,
+)
 from model.system_config import SystemConfigModel
 from model.system_config_history import SystemConfigHistoryModel
 from config.config_util import get_current_env, get_dynamic_config_value, invalidate_dynamic_cache, normalize_aliyun_bailian_base_url

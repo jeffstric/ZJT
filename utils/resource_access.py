@@ -217,7 +217,11 @@ async def enforce_x_user_id_consistency(request):
     """
     from fastapi.responses import JSONResponse
 
-    path = request.url.path
+    # 前缀门控必须使用与路由一致的 scope["path"]，而非 request.url.path：
+    # starlette < 1.0.1 会用原始 Host 头重建 URL（CVE-2026-48710），恶意 Host
+    # （如 "v.com/x"）使 request.url.path 偏离路由实际匹配的路径，携带
+    # X-User-Id 的真实 /api/ 请求将静默绕过本一致性校验。
+    path = request.scope.get("path", "")
     if path != "/api" and not path.startswith("/api/"):
         return None
     claimed = (request.headers.get("x-user-id") or "").strip()

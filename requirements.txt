@@ -19,7 +19,7 @@ alibabacloud_dysmsapi20170525>=3.0.0
 alibabacloud_tea_openapi>=0.3.0
 alibabacloud_tea_util>=0.3.0
 alibabacloud_captcha20230305>=1.0.0
-sentry-sdk>=2.0.0
+sentry-sdk>=2.0.0,<3
 Pillow>=10.0.0
 # 世界数据导出 Word 文档（/api/export-world-doc）
 python-docx>=1.1.0
@@ -47,3 +47,7 @@ pydantic>=2.0.0,<3.0.0
 curl_cffi>=0.7.0
 beautifulsoup4>=4.12.0
 lxml>=5.0.0
+# 优云智算（Compshare/UCloud）自托管 ComfyUI 实例池：平台 API SDK（ucompshare 子服务）
+ucloud-sdk-python3>=0.11.162
+# 同上：开机后 SSH(root@公网IP:23) 拉起 ComfyUI（镜像容器不自启）
+paramiko>=3.4.0

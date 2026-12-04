@@ -58,6 +58,7 @@ from utils.audio_duration_util import (
 from utils.computing_power import is_video_edit_billing_task
 from utils.image_upload_utils import compress_and_upload_image_sync, upload_media_to_cdn_sync
 from utils.video_compressor import prepare_seedance_reference_video_sync
+from utils.content_moderation_error import build_submit_error_from_http_exception
 from model.ai_tool_pipeline_steps import PipelineStepModel, PipelineStepStatus, PipelineStepType, PipelineStage
 from .face_mask_prompt import strip_face_mask_hint
 
@@ -659,6 +660,16 @@ class SeedanceHuimengiV1Driver(SeedanceHumanAssetMixin, BaseVideoDriver):
                     timeout=request_params.get("timeout", self._timeout)
                 )
             except requests.exceptions.HTTPError as http_error:
+                # 内容审核/版权拦截：响应体经 _request 挂到 response_body，先转 USER 友好文案
+                moderation_error = build_submit_error_from_http_exception(
+                    http_error, driver_label="huimengi 任务提交"
+                )
+                if moderation_error:
+                    self.logger.warning(
+                        f"huimengi 提交被内容审核拦截: "
+                        f"{moderation_error.get('error_detail', '')}"
+                    )
+                    return moderation_error
                 # huimengi 的 400/429 返回结构化错误体，提取后走响应校验的 error 分支
                 status_code = getattr(getattr(http_error, "response", None), "status_code", None)
                 error_body = self._extract_http_error_body(http_error)
@@ -760,6 +771,13 @@ class SeedanceHuimengiV1Driver(SeedanceHumanAssetMixin, BaseVideoDriver):
             error_msg = str(e)
             self.logger.error(f"huimengi submit_task error: {error_msg}")
             self.logger.error(traceback.format_exc())
+
+            # 内容审核/版权拦截（可能发生在未走 HTTPError 分支的异常包装层）
+            moderation_error = build_submit_error_from_http_exception(
+                e, driver_label="huimengi 任务提交"
+            )
+            if moderation_error:
+                return moderation_error
 
             if "timeout" in error_msg.lower() or "connection" in error_msg.lower():
                 return {

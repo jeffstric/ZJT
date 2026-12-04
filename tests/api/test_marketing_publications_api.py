@@ -25,6 +25,17 @@ def _seed_config_cache(monkeypatch):
     }
 
 
+def _token(monkeypatch, token_user_id=7):
+    from model.user_tokens import UserTokensModel
+    monkeypatch.setattr(
+        UserTokensModel,
+        "get_user_id_by_token",
+        staticmethod(
+            lambda token: token_user_id if token == "valid-token" else None
+        ),
+    )
+
+
 def _client(monkeypatch):
     _seed_config_cache(monkeypatch)
     from api.marketing_publications import router
@@ -35,6 +46,7 @@ def _client(monkeypatch):
 
 
 def test_create_publication_rejects_unfinished_ai_tool(monkeypatch):
+    _token(monkeypatch)
     client = _client(monkeypatch)
 
     monkeypatch.setattr(
@@ -45,7 +57,7 @@ def test_create_publication_rejects_unfinished_ai_tool(monkeypatch):
     response = client.post(
         "/api/marketing-publications",
         json={"ai_tool_id": 12, "title": "Draft"},
-        headers={"X-User-Id": "7"},
+        headers={"X-User-Id": "7", "Authorization": "Bearer valid-token"},
     )
 
     assert response.status_code == 400
@@ -53,6 +65,7 @@ def test_create_publication_rejects_unfinished_ai_tool(monkeypatch):
 
 
 def test_create_publication_promotes_assets_and_returns_pending(monkeypatch):
+    _token(monkeypatch)
     client = _client(monkeypatch)
 
     ai_tool = SimpleNamespace(
@@ -92,7 +105,7 @@ def test_create_publication_promotes_assets_and_returns_pending(monkeypatch):
     response = client.post(
         "/api/marketing-publications",
         json={"ai_tool_id": 12, "title": "Public title", "tags": ["poster"]},
-        headers={"X-User-Id": "7"},
+        headers={"X-User-Id": "7", "Authorization": "Bearer valid-token"},
     )
 
     assert response.status_code == 200

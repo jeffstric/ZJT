@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from perseids_server.utils.permission import require_permission
 from config.config_util import get_dynamic_config_value, get_config
-from config.unified_config import TaskCategory, UnifiedConfigRegistry
+from config.unified_config import ImageMode, TaskCategory, UnifiedConfigRegistry
 from config.constant import (
     Action,
     StoryType,
@@ -2426,6 +2426,10 @@ def _build_marketing_task_execution_context_sync(
         )
 
     video_preferences = dict(task_request.video_preferences or {})
+    # 智能适配(auto)不是可落库的具体模式：快照槽位只存具体值，先摘除，
+    # 避免 'auto' 经 save_profile/validate_model 持久化进槽位 profile。
+    if video_preferences.get('image_mode') == ImageMode.AUTO:
+        video_preferences.pop('image_mode', None)
     explicit_video_task_id = video_preferences.get('task_id')
     if explicit_video_task_id in (None, '') and video_preferences.get('model_name'):
         wanted = str(video_preferences.get('model_name') or '').strip()
@@ -2573,12 +2577,16 @@ async def get_text_to_image_models(scene: Optional[str] = None):
 
 
 @router.post('/text-to-image-model')
+@require_permission("script_session:update")
 async def set_text_to_image_model(request: Request):
     """设置生图模型。
 
     scope:
       - session（默认）：本对话草稿 chat_sessions.text_to_image_model_id
       - world_default：世界默认（legacy + media_pref），供新会话种子；不改当前会话草稿
+
+    鉴权 + 属主断言：user_id 必须与登录身份一致；scope=session 时会话归属
+    也须一致（防跨用户改写他人会话生图草稿）。
     """
     try:
         data = await request.json()
@@ -2613,6 +2621,24 @@ async def set_text_to_image_model(request: Request):
                 'success': False,
                 'error': 'user_id 和 world_id 不能为空'
             }, status_code=400)
+
+        # 属主断言：user_id 必须与登录身份一致（防匿名/跨用户改他人偏好与会话草稿）
+        claimed_error = check_claimed_user_id(user_id, get_auth_user_id(request))
+        if claimed_error:
+            return claimed_error
+        # scope=session 时会话归属也须与登录身份一致（防跨用户写他人会话草稿）
+        if session_id and scope == IMAGE_MODEL_SCOPE_SESSION:
+            def _session_owner():
+                from model.chat_sessions import ChatSessionsModel
+                chat_session = ChatSessionsModel.get_by_session_id(str(session_id))
+                return getattr(chat_session, 'user_id', None) if chat_session else None
+
+            session_owner = await asyncio.to_thread(_session_owner)
+            if session_owner is None or str(session_owner) != str(get_auth_user_id(request)):
+                return JSONResponse({
+                    'success': False,
+                    'error': '会话不存在或不属于当前用户',
+                }, status_code=404)
 
         if task_id is None:
             return JSONResponse({
@@ -2698,7 +2724,9 @@ async def set_text_to_image_model(request: Request):
 
 
 @router.get('/text-to-image-model')
+@require_permission("script_session:view")
 async def get_current_text_to_image_model(
+    request: Request,
     user_id: str = QueryParam(...),
     world_id: str = QueryParam(...),
     session_id: Optional[str] = QueryParam(None)
@@ -2708,8 +2736,14 @@ async def get_current_text_to_image_model(
     读取优先级：会话草稿（session_id 对应的 chat_sessions.text_to_image_model_id）
     > 世界默认 legacy 偏好（text_to_image_model / media_pref 回填源）。
     显式传入 session_id 可让前端回显与用户在本对话内的切换保持一致，避免刷新后被世界默认覆盖。
+
+    鉴权 + 属主断言：user_id 必须与登录身份一致（防匿名/跨用户读他人模型配置）。
     """
     try:
+        claimed_error = check_claimed_user_id(user_id, get_auth_user_id(request))
+        if claimed_error:
+            return claimed_error
+
         # 优先读取会话草稿：用户在本对话内切换的生图模型
         session_task_id = None
         if session_id:
@@ -2745,12 +2779,17 @@ async def get_current_text_to_image_model(
 
 
 @router.get('/world-defaults/llm')
+@require_permission("script_session:view")
 async def get_world_default_llm(
+    request: Request,
     user_id: str = QueryParam(...),
     world_id: str = QueryParam(...),
 ):
-    """获取世界级默认对话模型。"""
+    """获取世界级默认对话模型（user_id 须与登录身份一致，防跨用户读他人配置）。"""
     try:
+        claimed_error = check_claimed_user_id(user_id, get_auth_user_id(request))
+        if claimed_error:
+            return claimed_error
         pref = await asyncio.to_thread(get_default_llm_model, user_id, world_id)
         return JSONResponse({
             'success': True,
@@ -2762,8 +2801,13 @@ async def get_world_default_llm(
 
 
 @router.put('/world-defaults/llm')
+@require_permission("script_session:update")
 async def put_world_default_llm(request: Request):
-    """设置世界级默认对话模型（新会话种子；不改当前会话）。"""
+    """设置世界级默认对话模型（新会话种子；不改当前会话）。
+
+    鉴权 + 属主断言：user_id 必须与登录身份一致（防跨用户改他人默认 LLM，
+    含植入不存在的模型名致智能插入持续 500）。
+    """
     try:
         data = await request.json()
         user_id = str(data.get('user_id') or '')
@@ -2773,6 +2817,9 @@ async def put_world_default_llm(request: Request):
                 {'success': False, 'error': 'user_id 和 world_id 不能为空'},
                 status_code=400,
             )
+        claimed_error = check_claimed_user_id(user_id, get_auth_user_id(request))
+        if claimed_error:
+            return claimed_error
         model = data.get('model')
         if not model:
             return JSONResponse({'success': False, 'error': 'model 不能为空'}, status_code=400)
@@ -2800,7 +2847,9 @@ async def put_world_default_llm(request: Request):
 
 
 @router.get('/video-model')
+@require_permission("script_session:view")
 async def get_video_models(
+    request: Request,
     category: str = QueryParam("text_to_video"),
     user_id: Optional[str] = QueryParam(None),
     world_id: Optional[str] = QueryParam(None)
@@ -2830,9 +2879,12 @@ async def get_video_models(
                     'computing_power': c.get_computing_power() if c.computing_power else 0
                 })
 
-        # 获取当前用户的偏好
+        # 获取当前用户的偏好（带 user_id 时须与登录身份一致，防跨用户读他人偏好）
         current_task_id = None
         if user_id and world_id:
+            claimed_error = check_claimed_user_id(user_id, get_auth_user_id(request))
+            if claimed_error:
+                return claimed_error
             if category == TaskCategory.TEXT_TO_VIDEO:
                 current_task_id = get_text_to_video_model_id(user_id, world_id)
             else:
@@ -2853,8 +2905,9 @@ async def get_video_models(
 
 
 @router.post('/video-model')
+@require_permission("script_session:update")
 async def set_video_model(request: Request):
-    """设置视频模型偏好"""
+    """设置视频模型偏好（鉴权 + 属主断言：user_id 必须与登录身份一致）"""
     from config.unified_config import UnifiedConfigRegistry, TaskCategory
     try:
         data = await request.json()
@@ -2868,6 +2921,11 @@ async def set_video_model(request: Request):
                 'success': False,
                 'error': 'user_id 和 world_id 不能为空'
             }, status_code=400)
+
+        # 属主断言：user_id 必须与登录身份一致（防跨用户改他人视频模型偏好）
+        claimed_error = check_claimed_user_id(user_id, get_auth_user_id(request))
+        if claimed_error:
+            return claimed_error
 
         if task_id is None:
             return JSONResponse({
@@ -3924,6 +3982,15 @@ async def save_world_file(
 ):
     """保存世界文件"""
     try:
+        # 属主断言：staging 树必须写本人目录（与 sync-files/submit-to-database 同规则）
+        auth_user_id = get_auth_user_id(request)
+        claimed_error = check_claimed_user_id(user_id, auth_user_id)
+        if claimed_error:
+            return claimed_error
+        owner_error = await _ensure_world_owner(world_id, auth_user_id)
+        if owner_error:
+            return owner_error
+
         data = await request.json()
         content = data.get('content')
         
@@ -3958,6 +4025,8 @@ async def save_world_file(
             'success': True,
             'message': '世界文件保存成功'
         })
+    except EntityNameValidationError as e:
+        return JSONResponse({'success': False, 'error': str(e)}, status_code=400)
     except Exception as e:
         logger.error(f'保存世界文件失败: {str(e)}')
         return JSONResponse({
@@ -4333,6 +4402,15 @@ async def apply_world_style(request: Request, body: ApplyWorldStyleRequest):
     仅更新 visual_style，不覆盖已有 composition_preference。
     """
     try:
+        # 属主断言：staging 树必须写本人目录（与 sync-files/submit-to-database 同规则）
+        auth_user_id = get_auth_user_id(request)
+        claimed_error = check_claimed_user_id(body.user_id, auth_user_id)
+        if claimed_error:
+            return claimed_error
+        owner_error = await _ensure_world_owner(body.world_id, auth_user_id)
+        if owner_error:
+            return owner_error
+
         visual_style = (body.visual_style or '').strip()
         if not visual_style:
             return JSONResponse({'success': False, 'error': '画面风格不能为空'}, status_code=400)
@@ -4595,7 +4673,16 @@ async def create_agent_task(request: Request, session_id: str, task_request: Tas
                 else:
                     v_pref_parts.append(f"视频时长: {v_prefs['duration']}秒")
             if v_prefs.get('image_mode'):
-                v_pref_parts.append(f"图片模式: {v_prefs['image_mode']}")
+                if v_prefs['image_mode'] == ImageMode.AUTO:
+                    # 智能适配：未指定具体模式，改为给 LLM 的意图判定指令，
+                    # 让大模型按用户意图与素材自行选择 image_mode。
+                    v_pref_parts.append(
+                        "图片模式: 智能适配（用户未指定，请根据用户意图与素材判断："
+                        "控制起止画面选 first_last_frame，多素材融合参考选 multi_reference；"
+                        "素材形态超出所选模式硬约束时系统会自动纠正）"
+                    )
+                else:
+                    v_pref_parts.append(f"图片模式: {v_prefs['image_mode']}")
             if v_prefs.get('resolution'):
                 v_pref_parts.append(f"视频分辨率: {v_prefs['resolution']}")
             if v_prefs.get('count'):
@@ -5189,6 +5276,14 @@ async def get_character(
 async def save_character(request: Request, character_name: str, file_request: FileContentRequest):
     """保存角色卡"""
     try:
+        # 属主断言：staging 树必须写本人目录（与 sync-files/submit-to-database 同规则）
+        auth_user_id = get_auth_user_id(request)
+        claimed_error = check_claimed_user_id(file_request.user_id, auth_user_id)
+        if claimed_error:
+            return claimed_error
+        owner_error = await _ensure_world_owner(file_request.world_id, auth_user_id)
+        if owner_error:
+            return owner_error
         content = file_request.content.strip()
 
         ok, err = _validate_entity_content(content, '角色卡内容')
@@ -5288,6 +5383,14 @@ async def get_script(
 async def save_script(request: Request, script_name: str, file_request: FileContentRequest):
     """保存剧本"""
     try:
+        # 属主断言：staging 树必须写本人目录（与 sync-files/submit-to-database 同规则）
+        auth_user_id = get_auth_user_id(request)
+        claimed_error = check_claimed_user_id(file_request.user_id, auth_user_id)
+        if claimed_error:
+            return claimed_error
+        owner_error = await _ensure_world_owner(file_request.world_id, auth_user_id)
+        if owner_error:
+            return owner_error
         content = file_request.content.strip()
 
         ok, err = _validate_entity_content(content, '剧本内容')
@@ -5387,6 +5490,14 @@ async def get_location(
 async def save_location(request: Request, location_name: str, file_request: FileContentRequest):
     """保存场景"""
     try:
+        # 属主断言：staging 树必须写本人目录（与 sync-files/submit-to-database 同规则）
+        auth_user_id = get_auth_user_id(request)
+        claimed_error = check_claimed_user_id(file_request.user_id, auth_user_id)
+        if claimed_error:
+            return claimed_error
+        owner_error = await _ensure_world_owner(file_request.world_id, auth_user_id)
+        if owner_error:
+            return owner_error
         content = file_request.content
 
         ok, err = _validate_entity_content(content, '场景内容')
@@ -5441,6 +5552,15 @@ async def update_location_reference_images(
                 'success': False,
                 'error': 'reference_images 不能为空'
             }, status_code=400)
+
+        # 属主断言：staging 树与 DB 行必须属于本人（与 sync-files 同规则）
+        auth_user_id = get_auth_user_id(request)
+        claimed_error = check_claimed_user_id(user_id, auth_user_id)
+        if claimed_error:
+            return claimed_error
+        owner_error = await _ensure_world_owner(world_id, auth_user_id)
+        if owner_error:
+            return owner_error
 
         # 生成安全的文件名
         safe_name = _sanitize_filename(location_name)
@@ -5732,6 +5852,14 @@ async def get_prop(
 async def save_prop(request: Request, prop_name: str, file_request: FileContentRequest):
     """保存道具"""
     try:
+        # 属主断言：staging 树必须写本人目录（与 sync-files/submit-to-database 同规则）
+        auth_user_id = get_auth_user_id(request)
+        claimed_error = check_claimed_user_id(file_request.user_id, auth_user_id)
+        if claimed_error:
+            return claimed_error
+        owner_error = await _ensure_world_owner(file_request.world_id, auth_user_id)
+        if owner_error:
+            return owner_error
         content = file_request.content
 
         ok, err = _validate_entity_content(content, '道具内容')

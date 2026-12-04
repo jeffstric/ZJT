@@ -6,6 +6,7 @@ import json
 import struct
 import sys
 import types
+import unicodedata
 import zipfile
 from pathlib import Path
 from typing import Dict, Optional
@@ -239,21 +240,29 @@ def _build_release_zip(
     archive_format: str = "zip",
     extra_files: Optional[Dict[str, bytes]] = None,
     entrypoint: str = "src.driver:Driver",
+    release_files: Optional[Dict[str, bytes]] = None,
+    legacy_digest: bool = False,
 ) -> bytes:
     """构造一个内容完整、摘要自洽的 Release 压缩包（zip/7z）。
 
-    extra_files: 额外注入的文件（相对路径 -> 内容），用于杂物/恶意内容用例。
+    extra_files: 摘要计算后额外注入或覆盖的文件，用于杂物/恶意内容用例。
+    release_files: 摘要计算前加入的 Release 正式内容。
+    legacy_digest: 按旧算法登记摘要，用于存量含噪声 Release 兼容用例。
     """
     release_dir = tmp_path / "release-src"
     release_dir.mkdir()
     (release_dir / "src").mkdir()
     (release_dir / "src" / "driver.py").write_text("print('demo')\n", encoding="utf-8")
+    for name, content in (release_files or {}).items():
+        target = release_dir / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
     manifest = _manifest(module_id)
     payload = manifest.model_dump(mode="json", round_trip=True)
     payload["entrypoint"] = entrypoint
     payload["code_digest"] = None
     atomic_write_json(release_dir / "manifest.json", payload)
-    digest = compute_release_digest(release_dir)
+    digest = compute_release_digest(release_dir, legacy=legacy_digest)
     payload["code_digest"] = digest
     atomic_write_json(release_dir / "manifest.json", payload)
 
@@ -363,7 +372,7 @@ def test_import_uploaded_rar_reports_missing_tool(monkeypatch, tmp_path, fake_mo
     assert "unrar 或 7z" in report.items[0].error
 
 
-def test_extract_skips_macos_noise_and_enforces_limits(monkeypatch, tmp_path):
+def test_extract_skips_macosx_directory_and_enforces_limits(monkeypatch, tmp_path):
     _use_root(monkeypatch, tmp_path)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
@@ -374,7 +383,7 @@ def test_extract_skips_macos_noise_and_enforces_limits(monkeypatch, tmp_path):
     try:
         assert (extract_dir / "manifest.json").is_file()
         assert not (extract_dir / "__MACOSX").exists()
-        assert not (extract_dir / ".DS_Store").exists()
+        assert (extract_dir / ".DS_Store").is_file()
     finally:
         import shutil
         shutil.rmtree(extract_dir, ignore_errors=True)
@@ -411,11 +420,258 @@ def test_import_uploaded_archive_registers_and_copies(monkeypatch, tmp_path, fak
     assert len(FAKE_RELEASES) == 1
 
 
+def test_import_uploaded_windows_repacked_archive(monkeypatch, tmp_path, fake_model):
+    _use_root(monkeypatch, tmp_path)
+    original = _build_release_zip(tmp_path)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(original)) as source, zipfile.ZipFile(
+        buffer, "w", zipfile.ZIP_DEFLATED
+    ) as archive:
+        for info in source.infolist():
+            content = source.read(info).replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+            if info.filename == "manifest.json":
+                content = b"\xef\xbb\xbf" + content
+            archive.writestr(info.filename, content)
+
+    report = import_service.import_uploaded_archive(buffer.getvalue())
+    item = report.items[0]
+    assert item.status == "valid"
+    assert item.action == "marked_ready"
+    target = tmp_path / item.release_path
+    assert b"\r\n" in (target / "src" / "driver.py").read_bytes()
+    assert (target / "manifest.json").read_bytes().startswith(b"\xef\xbb\xbf")
+
+
+@pytest.mark.parametrize("archive_format", ["zip", "7z"])
+def test_import_uploaded_macos_archive_with_nfd_and_noise(
+    monkeypatch, tmp_path, fake_model, archive_format
+):
+    _use_root(monkeypatch, tmp_path)
+    nfc_name = "src/caf\u00e9.py"
+    nfd_name = unicodedata.normalize("NFD", nfc_name)
+    data = _build_release_zip(
+        tmp_path,
+        archive_format=archive_format,
+        release_files={nfd_name: b"display_name = 'cafe'\n"},
+        extra_files={
+            "__MACOSX/._manifest.json": b"noise",
+            ".DS_Store": b"noise",
+            "Thumbs.db": b"noise",
+            "desktop.ini": b"noise",
+            "src/._driver.py": b"noise",
+        },
+    )
+
+    report = import_service.import_uploaded_archive(data)
+    item = report.items[0]
+    assert item.status == "valid"
+    assert item.action == "marked_ready"
+    target = tmp_path / item.release_path
+    assert (target / nfc_name).is_file()
+    assert not (target / "__MACOSX").exists()
+    assert (target / ".DS_Store").is_file()
+    assert (target / "Thumbs.db").is_file()
+    assert (target / "desktop.ini").is_file()
+    assert (target / "src" / "._driver.py").is_file()
+    assert compute_release_digest(target) == item.manifest["code_digest"]
+
+
+@pytest.mark.parametrize("archive_format", ["zip", "7z"])
+def test_import_legacy_release_preserves_noise_for_digest(
+    monkeypatch, tmp_path, fake_model, archive_format
+):
+    _use_root(monkeypatch, tmp_path)
+    noise_files = {
+        ".DS_Store": b"macos noise",
+        "Thumbs.db": b"windows noise",
+        "desktop.ini": b"windows noise",
+        "src/._driver.py": b"apple double",
+        "src/driver.pyo": b"old bytecode",
+    }
+    data = _build_release_zip(
+        tmp_path,
+        archive_format=archive_format,
+        release_files=noise_files,
+        legacy_digest=True,
+    )
+
+    report = import_service.import_uploaded_archive(data)
+    item = report.items[0]
+    assert item.status == "valid"
+    assert item.action == "marked_ready"
+    target = tmp_path / item.release_path
+    for name in noise_files:
+        assert (target / name).is_file()
+    assert compute_release_digest(target) != item.manifest["code_digest"]
+    assert compute_release_digest(target, legacy=True) == item.manifest["code_digest"]
+
+
+def test_import_uploaded_archive_rejects_real_content_change(
+    monkeypatch, tmp_path, fake_model
+):
+    _use_root(monkeypatch, tmp_path)
+    data = _build_release_zip(
+        tmp_path,
+        release_files={"README.md": b"Original documentation\n"},
+        extra_files={"README.md": b"Original documentation \n"},
+    )
+
+    report = import_service.import_uploaded_archive(data)
+    item = report.items[0]
+    assert item.status == "invalid"
+    assert item.action == "failed"
+    assert "不一致" in item.error
+    assert "旧格式摘要已自动兼容" in item.error
+
+
 def test_import_uploaded_archive_supports_nested_folder_zip(monkeypatch, tmp_path, fake_model):
     _use_root(monkeypatch, tmp_path)
     data = _build_release_zip(tmp_path, nested=True)
     report = import_service.import_uploaded_archive(data)
     assert report.items[0].action == "marked_ready"
+
+
+def test_upload_import_budget_expires_before_publication(monkeypatch, tmp_path, fake_model):
+    target_root = tmp_path / "target"
+    _use_root(monkeypatch, target_root)
+    data = _build_release_zip(tmp_path)
+    now = [0.0]
+    extracted = []
+    monkeypatch.setattr(import_service, "monotonic", lambda: now[0], raising=False)
+
+    def slow_scan(release_root, _deadline):
+        extracted.append(release_root)
+        now[0] = 121.0
+
+    monkeypatch.setattr(import_service, "_virus_scan_if_enabled", slow_scan)
+    report = import_service.import_uploaded_archive(data)
+
+    assert report.items[0].action == "failed"
+    assert "超时" in report.items[0].error
+    assert FAKE_RELEASES == []
+    assert not (target_root / "modules").exists()
+    assert not extracted[0].exists()
+
+
+def test_disk_import_budget_keeps_already_registered_releases(monkeypatch, tmp_path, fake_model):
+    _use_root(monkeypatch, tmp_path)
+    _write_release(tmp_path, "vendor.first", "first", _manifest("vendor.first"))
+    _write_release(tmp_path, "vendor.second", "second", _manifest("vendor.second"))
+    _write_release(tmp_path, "vendor.third", "third", _manifest("vendor.third"))
+    now = [0.0]
+    monkeypatch.setattr(import_service, "monotonic", lambda: now[0], raising=False)
+
+    def slow_scan(release_root, _deadline):
+        if release_root.name == "second":
+            now[0] = 121.0
+
+    monkeypatch.setattr(import_service, "_virus_scan_if_enabled", slow_scan)
+    report = import_service.import_disk_releases()
+
+    assert report.truncated
+    assert [(item.module_id, item.action) for item in report.items] == [
+        ("vendor.first", "marked_ready"),
+        ("vendor.second", "failed"),
+    ]
+    assert "超时" in report.items[1].error
+    assert [release.module_id for release in FAKE_RELEASES] == ["vendor.first"]
+
+
+def test_upload_endpoint_waits_for_started_publication_before_activating(monkeypatch, tmp_path, fake_model):
+    from api import user_module_admin as admin_api
+
+    _use_root(monkeypatch, tmp_path / "target")
+    data = _build_release_zip(tmp_path)
+    now = [0.0]
+    activated = []
+    register_release = fake_model.register_release
+    monkeypatch.setattr(import_service, "monotonic", lambda: now[0])
+    monkeypatch.setattr(admin_api, "USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS", 0)
+
+    async def authenticated(_authorization):
+        return types.SimpleNamespace(id=1), None
+
+    def slow_registration(manifest, release_path):
+        now[0] = 121.0
+        return register_release(manifest, release_path)
+
+    async def activate(report):
+        item = report.items[0]
+        assert item.release_id in fake_model.ready_calls
+        assert (tmp_path / "target" / item.release_path).is_dir()
+        activated.append({"module_id": item.module_id, "release_id": item.release_id})
+        return activated, [], None
+
+    monkeypatch.setattr(admin_api, "_require_admin_user", authenticated)
+    monkeypatch.setattr(admin_api, "_activate_imported_modules", activate)
+    monkeypatch.setattr(fake_model, "register_release", staticmethod(slow_registration))
+    result = asyncio.run(admin_api.import_user_module_upload(
+        activate=True, file=admin_api.UploadFile(io.BytesIO(data), filename="release.zip"),
+    ))
+
+    assert result["success"]
+    assert result["data"]["activated"] == [{"module_id": "vendor.demo", "release_id": 1001}]
+
+
+def test_import_endpoint_outer_timeout_reports_pending_not_failure(monkeypatch, tmp_path, fake_model):
+    """外层兜底超时时不得报「导入失败」——后台线程可能仍在导入。
+
+    历史事故：15s 的 DB 操作超时罩住解压+摘要+扫描+复制的重活，接口报失败、
+    后台却把 Release 登记进库，管理员重试只会得到「已存在」。此处固化语义：
+    超时响应用 error_code=module_import_timeout，文案引导刷新确认。
+    """
+    from api import user_module_admin as admin_api
+
+    _use_root(monkeypatch, tmp_path / "target")
+    data = _build_release_zip(tmp_path)
+
+    async def authenticated(_authorization):
+        return types.SimpleNamespace(id=1), None
+
+    def never_finishes(*_args, **_kwargs):
+        import time
+
+        time.sleep(1)  # 模拟内层彻底卡死（DB 锁等待）；外层 0.1s 即超时
+        return None
+
+    monkeypatch.setattr(admin_api, "_require_admin_user", authenticated)
+    monkeypatch.setattr(admin_api, "USER_MODULE_IMPORT_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(admin_api, "USER_MODULE_IMPORT_OUTER_GRACE_SECONDS", 0.05)
+    monkeypatch.setattr(admin_api, "import_uploaded_archive", never_finishes, raising=False)
+    monkeypatch.setattr(import_service, "import_uploaded_archive", never_finishes)
+
+    response = asyncio.run(admin_api.import_user_module_upload(
+        activate=False, file=admin_api.UploadFile(io.BytesIO(data), filename="release.zip"),
+    ))
+
+    assert response.status_code == 503
+    content = json.loads(response.body)
+    assert content["success"] is False
+    assert content["error_code"] == "module_import_timeout"
+    assert "不要重复提交" in content["error"]
+
+
+def test_disk_import_budget_exhaustion_returns_structured_error(monkeypatch, tmp_path, fake_model):
+    """扫描阶段预算用尽要转成结构化报告，不能以异常冒泡到 API 层。
+
+    冒泡会被 API 层的 except asyncio.TimeoutError 误判成「后台仍在处理」。
+    """
+    _use_root(monkeypatch, tmp_path)
+    _write_release(tmp_path, "vendor.first", "first", _manifest("vendor.first"))
+    now = [0.0]
+    monkeypatch.setattr(import_service, "monotonic", lambda: now[0])
+
+    def expired_scan(*_args, **_kwargs):
+        now[0] = 121.0
+        raise import_service._ImportDeadlineExceeded("模块导入处理超时，请缩小导入范围后重试")
+
+    monkeypatch.setattr(import_service, "scan_disk_releases", expired_scan)
+    report = import_service.import_disk_releases()
+
+    assert report.truncated is True
+    assert "超时" in report.error
+    assert report.items == []
+    assert FAKE_RELEASES == []
 
 
 def test_import_uploaded_archive_reports_invalid_payload(monkeypatch, tmp_path, fake_model):
@@ -506,7 +762,7 @@ def test_import_upload_endpoint_accepts_zip(monkeypatch):
         monkeypatch.setattr(
             import_service,
             "import_uploaded_archive",
-            lambda data, filename="": import_service.DiskScanReport(
+            lambda data, filename="", allow_reseal=False: import_service.DiskScanReport(
                 items=[
                     import_service.DiskReleaseItem(
                         module_id="vendor.demo",
@@ -534,6 +790,54 @@ def test_import_upload_endpoint_accepts_zip(monkeypatch):
         payload = response.json()
         assert payload["data"]["items"][0]["action"] == "marked_ready"
         assert payload["data"]["activated"] == []
+
+    asyncio.run(scenario())
+
+
+def test_import_upload_endpoint_passes_reseal_flag(monkeypatch):
+    import api.user_module_admin as admin_api
+    from fastapi import FastAPI
+    import httpx
+
+    received = {}
+
+    async def scenario():
+        async def authenticated(_authorization):
+            return types.SimpleNamespace(id=1), None
+
+        def fake_import(data, filename="", allow_reseal=False):
+            received["allow_reseal"] = allow_reseal
+            return import_service.DiskScanReport(
+                items=[
+                    import_service.DiskReleaseItem(
+                        module_id="vendor.demo",
+                        release_name="1.0.0-aaaa1111bbbb2222",
+                        release_path="modules/vendor.demo/releases/1.0.0-aaaa1111bbbb2222",
+                        version="1.0.0",
+                        status="valid",
+                        action="marked_ready",
+                        release_id=9,
+                        resealed=True,
+                    )
+                ]
+            )
+
+        monkeypatch.setattr(admin_api, "_require_admin_user", authenticated)
+        monkeypatch.setattr(import_service, "import_uploaded_archive", fake_import)
+        app = FastAPI()
+        app.include_router(admin_api.router)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/api/admin/user-modules/import/upload",
+                headers={"Authorization": "Bearer test"},
+                data={"activate": "false", "reseal": "true"},
+                files={"file": ("release.zip", b"PK\x05\x06" + b"\0" * 18, "application/zip")},
+            )
+        assert response.status_code == 200
+        payload = response.json()
+        assert received["allow_reseal"] is True
+        assert payload["data"]["items"][0]["resealed"] is True
 
     asyncio.run(scenario())
 
@@ -643,6 +947,29 @@ def test_virus_scan_clean_files_pass(monkeypatch, tmp_path):
     assert bytes(sockets[0].sent).endswith(b"\0\0\0\0")
 
 
+def test_virus_scan_uses_one_clamd_connection_per_file(monkeypatch, tmp_path):
+    from services import user_module_virus_scan as virus_scan
+
+    paths = [tmp_path / "driver.py", tmp_path / "manifest.json"]
+    for path in paths:
+        path.write_text("sample", encoding="utf-8")
+    sockets = []
+
+    def connect(address, *, timeout):
+        assert address == ("127.0.0.1", 3310)
+        assert timeout > 0
+        connection = _FakeClamdSocket([b"stream: OK\0"])
+        sockets.append(connection)
+        return connection
+
+    monkeypatch.setattr(virus_scan.socket, "create_connection", connect)
+    monkeypatch.setattr(virus_scan, "_clamd_target", lambda: ("127.0.0.1", 3310))
+    virus_scan.scan_files_for_viruses(paths)
+
+    assert len(sockets) == 2
+    assert all(connection.sent.startswith(b"zINSTREAM\0") for connection in sockets)
+
+
 def test_virus_scan_found_blocks_import(monkeypatch, tmp_path):
     from services import user_module_virus_scan as virus_scan
 
@@ -686,7 +1013,7 @@ def test_import_uploaded_archive_scans_when_enabled(monkeypatch, tmp_path, fake_
     data = _build_release_zip(tmp_path)
     monkeypatch.setenv("ZJT_USER_MODULE_IMPORT_VIRUS_SCAN", "true")
 
-    def _infected(_release_dir):
+    def _infected(_release_dir, *, check_deadline=None):
         raise virus_scan.VirusScanError("发现病毒，导入已中止: driver.py（stream: X FOUND）")
 
     monkeypatch.setattr(virus_scan, "scan_release_for_viruses", _infected)
@@ -753,6 +1080,91 @@ def test_digest_mismatch_error_suggests_repacking(monkeypatch, tmp_path, fake_mo
     report = import_service.import_uploaded_archive(data)
     assert report.items[0].status == "invalid"
     assert "重新打包" in report.items[0].error
+
+
+def test_import_accepts_windows_published_legacy_digest(monkeypatch, tmp_path, fake_model):
+    """Windows 上以旧算法发布的 Release 必须能在 Linux 导入端验过。
+
+    旧代码用 Path 对象排序，Windows 路径比较大小写不敏感（manifest.json
+    先于 README.md），Linux 按字节序（README.md 在前）——同一批文件在
+    两个平台算出的旧格式摘要不同。release_digest_matches 需兜底 Windows 序。
+    """
+    _use_root(monkeypatch, tmp_path)
+    release_dir = tmp_path / "release-src-win"
+    release_dir.mkdir()
+    (release_dir / "src").mkdir()
+    # Windows 文本模式写出 CRLF 文件（paths.py 的 atomic_write_* 文本模式转换）
+    (release_dir / "src" / "driver.py").write_bytes(b"print('demo')\r\n")
+    (release_dir / "README.md").write_bytes(b"# demo\r\n")
+    payload = _manifest().model_dump(mode="json", round_trip=True)
+    payload["code_digest"] = None
+    atomic_write_json(release_dir / "manifest.json", payload)
+    windows_digest = compute_release_digest(
+        release_dir, legacy=True, windows_order=True
+    )
+    payload["code_digest"] = windows_digest
+    atomic_write_json(release_dir / "manifest.json", payload)
+    # 前置条件：Windows 序与 Linux 序旧算法摘要确实不同（排序差异生效）
+    assert windows_digest != compute_release_digest(release_dir, legacy=True)
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(release_dir.rglob("*")):
+            if path.is_file():
+                archive.writestr(
+                    path.relative_to(release_dir).as_posix(), path.read_bytes()
+                )
+
+    report = import_service.import_uploaded_archive(buffer.getvalue(), "win.zip")
+    item = report.items[0]
+    assert item.status == "valid"
+    assert item.action == "marked_ready"
+    assert item.resealed is False
+
+
+def test_upload_reseal_on_digest_mismatch(monkeypatch, tmp_path, fake_model):
+    """摘要不匹配的包在显式授权（allow_reseal）下按当前字节重封并导入。
+
+    安装区 manifest.code_digest、登记摘要与文件内容三者重新自洽，
+    运行时四层完整性校验（与 validate_release_dir 同一套）可正常通过。
+    """
+    _use_root(monkeypatch, tmp_path)
+    data = _build_release_zip(tmp_path, extra_files={"src/extra-notes.md": b"regenerated\n"})
+
+    # 未授权：仍拒绝，且错误提示指明 reseal 出路
+    report = import_service.import_uploaded_archive(data)
+    item = report.items[0]
+    assert item.status == "invalid"
+    assert item.resealed is False
+    assert "reseal" in item.error
+
+    # 授权重封：导入成功并带标记
+    report = import_service.import_uploaded_archive(data, allow_reseal=True)
+    item = report.items[0]
+    assert item.status == "valid"
+    assert item.action == "marked_ready"
+    assert item.resealed is True
+    target = tmp_path / item.release_path
+    assert (target / "src" / "extra-notes.md").is_file()
+    assert compute_release_digest(target) == item.manifest["code_digest"]
+    # 安装后的目录通过同一套校验（Runner 加载时按它做完整性校验）
+    assert import_service.validate_release_dir(target)["code_digest"] == item.manifest["code_digest"]
+
+    # 幂等：同一包再次授权导入复用已有登记
+    again = import_service.import_uploaded_archive(data, allow_reseal=True)
+    assert again.items[0].action == "existed"
+    assert again.items[0].resealed is True
+
+
+def test_upload_reseal_does_not_bypass_content_checks(monkeypatch, tmp_path, fake_model):
+    """重封只针对摘要失配；布局/后缀等内容校验失败时授权也无效。"""
+    _use_root(monkeypatch, tmp_path)
+    data = _build_release_zip(tmp_path, extra_files={"src/evil.exe": b"MZ"})
+    report = import_service.import_uploaded_archive(data, allow_reseal=True)
+    item = report.items[0]
+    assert item.status == "invalid"
+    assert item.resealed is False
+    assert "不允许可执行" in item.error
 
 
 # ---------- 真实压缩工具兼容性回归（7-Zip/WinRAR 生成的包） ----------

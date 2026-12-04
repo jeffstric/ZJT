@@ -1,0 +1,237 @@
+{
+ "nodes": {
+  "1": {
+   "class_type": "RHMiniMaxH3FL2VATextEncoderLoader",
+   "inputs": {
+    "model_root": "MiniMax-H3",
+    "dtype": "auto",
+    "text_encoder_path": "qwen3-vl-32b-int8_convrot.safetensors"
+   },
+   "_meta": {
+    "title": "FL2VA Qwen3-VL Loader"
+   }
+  },
+  "2": {
+   "class_type": "RHMiniMaxH3FL2VAModelLoader",
+   "inputs": {
+    "model_root": "MiniMax-H3",
+    "dtype": "auto",
+    "transformer_path": "MiniMax-H3-FL2VA-int8_convrot.safetensors",
+    "attention_backend": "auto"
+   },
+   "_meta": {
+    "title": "FL2VA DiT Loader"
+   }
+  },
+  "3": {
+   "class_type": "RHMiniMaxH3FL2VAVAELoader",
+   "inputs": {
+    "model_root": "MiniMax-H3",
+    "video_vae_path": "MiniMax-H3-video_vae.safetensors",
+    "audio_vae_path": "MiniMax-H3-audio_vae.safetensors"
+   },
+   "_meta": {
+    "title": "FL2VA Dual VAE Loader"
+   }
+  },
+  "5": {
+   "class_type": "RHMiniMaxH3FL2VAFirstFrameCondition",
+   "inputs": {
+    "first_frame": [
+     "114",
+     0
+    ],
+    "last_frame": [
+     "145",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "First / First+Last"
+   }
+  },
+  "6": {
+   "class_type": "RHMiniMaxH3FL2VATarget",
+   "inputs": {
+    "keyframes": [
+     "5",
+     0
+    ],
+    "aspect_ratio": "auto",
+    "duration_seconds": [
+     "136",
+     0
+    ],
+    "width": [
+     "115",
+     0
+    ],
+    "height": [
+     "115",
+     1
+    ]
+   },
+   "_meta": {
+    "title": "RHMiniMaxH3FL2VATarget"
+   }
+  },
+  "7": {
+   "class_type": "RHMiniMaxH3FL2VAEncode",
+   "inputs": {
+    "h3_text_encoder": [
+     "1",
+     0
+    ],
+    "h3_vae_bundle": [
+     "3",
+     0
+    ],
+    "target": [
+     "6",
+     0
+    ],
+    "keyframes": [
+     "5",
+     0
+    ],
+    "prompt": [
+     "143",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "RHMiniMaxH3FL2VAEncode"
+   }
+  },
+  "8": {
+   "class_type": "RHMiniMaxH3EmptyAVLatent",
+   "inputs": {
+    "target": [
+     "6",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "RHMiniMaxH3EmptyAVLatent"
+   }
+  },
+  "9": {
+   "class_type": "RHMiniMaxH3DualSigmaSampler",
+   "inputs": {
+    "h3_model": [
+     "2",
+     0
+    ],
+    "conditioning": [
+     "7",
+     0
+    ],
+    "av_latent": [
+     "8",
+     0
+    ],
+    "seed": 42,
+    "sigma_points": 50,
+    "video_shift": 12,
+    "audio_shift": 3,
+    "accel": "manual-velocity",
+    "denoise_video": true,
+    "cache_dit_rdt": 0.12,
+    "cache_dit_mc": 2,
+    "cache_dit_warmup": 4,
+    "velocity_stride": 4,
+    "sampler_mode": "euler",
+    "allow_accel_with_res_multistep": false
+   },
+   "_meta": {
+    "title": "RHMiniMaxH3DualSigmaSampler"
+   }
+  },
+  "10": {
+   "class_type": "RHMiniMaxH3DecodeAV",
+   "inputs": {
+    "h3_vae_bundle": [
+     "3",
+     0
+    ],
+    "sampled_av_latent": [
+     "9",
+     0
+    ]
+   },
+   "_meta": {
+    "title": "Decode Video + Audio"
+   }
+  },
+  "114": {
+   "class_type": "LoadImage",
+   "inputs": {
+    "image": "example.png"
+   },
+   "_meta": {
+    "title": "LoadImage"
+   }
+  },
+  "115": {
+   "class_type": "ResolutionSelector",
+   "inputs": {
+    "aspect_ratio": "9:16 (Portrait Widescreen)",
+    "megapixels": 0.9,
+    "multiple": 32
+   },
+   "_meta": {
+    "title": "ResolutionSelector（模板保节点，驱动直写 6.width/height 字面量后悬空）"
+   }
+  },
+  "136": {
+   "class_type": "PrimitiveFloat",
+   "inputs": {
+    "value": 5
+   },
+   "_meta": {
+    "title": "时长Float (Duration)"
+   }
+  },
+  "139": {
+   "class_type": "VHS_VideoCombine",
+   "inputs": {
+    "images": [
+     "10",
+     0
+    ],
+    "audio": [
+     "10",
+     1
+    ],
+    "frame_rate": 24,
+    "loop_count": 0,
+    "filename_prefix": "MiniMax_H3_XGY_I2V",
+    "format": "video/h264-mp4",
+    "pingpong": false,
+    "save_output": true,
+    "no_preview": false
+   },
+   "_meta": {
+    "title": "VHS_VideoCombine"
+   }
+  },
+  "143": {
+   "class_type": "PrimitiveStringMultiline",
+   "inputs": {
+    "value": ""
+   },
+   "_meta": {
+    "title": "提示词 (Prompt)"
+   }
+  },
+  "145": {
+   "class_type": "LoadImage",
+   "inputs": {
+    "image": "example.png"
+   },
+   "_meta": {
+    "title": "LoadImage 尾帧（无尾帧任务由驱动移除本节点及 5.last_frame 引用）"
+   }
+  }
+ }
+}

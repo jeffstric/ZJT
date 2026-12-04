@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
@@ -14,6 +15,8 @@ from config.constant import (
     USER_MODULE_MANIFEST_SCHEMA_VERSION,
     USER_MODULE_MAX_MANIFEST_BYTES,
     USER_MODULE_MEDIA_DRIVER_PROTOCOL,
+    USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX,
+    USER_MODULE_RELEASE_NOISE_FILENAMES,
     USER_MODULE_RPC_PROTOCOL_VERSION,
     USER_MODULE_SDK_VERSION,
 )
@@ -150,15 +153,37 @@ def load_manifest(path: Path, *, require_digest: bool = True) -> ModuleManifest:
     size = manifest_path.stat().st_size
     if size > USER_MODULE_MAX_MANIFEST_BYTES:
         raise ValueError(f"manifest 超过大小限制: {size} bytes")
-    raw = manifest_path.read_text(encoding="utf-8")
+    raw = manifest_path.read_text(encoding="utf-8-sig")
     manifest = ModuleManifest.model_validate_json(raw)
     if require_digest and not manifest.code_digest:
         raise ValueError("已安装模块必须包含 code_digest")
     return manifest
 
 
-def compute_release_digest(release_dir: Path) -> str:
-    """计算不可变 Release 摘要；Manifest 仅排除自身的 code_digest 字段。"""
+def _normalized_text_bytes(data: bytes) -> bytes:
+    if b"\x00" in data:
+        return data
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    return text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
+
+
+def compute_release_digest(
+    release_dir: Path, *, legacy: bool = False, windows_order: bool = False
+) -> str:
+    """计算不可变 Release 摘要；Manifest 仅排除自身的 code_digest 字段。
+
+    文件顺序参与哈希，排序必须与平台无关：一律按相对 posix 路径字符串排序。
+    legacy=True 复现旧算法（原始字节 + 原始路径）；旧代码用 Path 对象排序，
+    而 Windows 的路径比较大小写不敏感（README.md 与 manifest.json 的先后
+    在两个平台相反），因此旧算法在 Windows 与 Linux 上对同一批文件会得到
+    不同摘要。windows_order=True 复现"发布机为 Windows"的旧版排序，供
+    release_digest_matches 兜底校验 Windows 上发布的存量摘要。
+    """
 
     root = Path(release_dir).resolve(strict=True)
     digest = hashlib.sha256()
@@ -167,14 +192,34 @@ def compute_release_digest(release_dir: Path) -> str:
         ".generation-state.json",
         ".generation.lock",
     }
-    files = sorted(
+    if not legacy:
+        ignored_names.update(USER_MODULE_RELEASE_NOISE_FILENAMES)
+    files = [
         path
         for path in root.rglob("*")
         if path.is_file()
         and path.name not in ignored_names
         and path.suffix != ".pyc"
+        and (legacy or path.suffix != ".pyo")
+        and (
+            legacy
+            or not path.name.startswith(USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX)
+        )
         and "__pycache__" not in path.parts
-    )
+    ]
+
+    def _order_key(path: Path) -> str:
+        relative = path.relative_to(root).as_posix()
+        if legacy:
+            if windows_order:
+                # 复现 Windows 的 PureWindowsPath 排序：路径分隔符是反斜杠，
+                # 且整体小写比较。反斜杠(0x5C)与正斜杠(0x2F)在和数字/大写
+                # 字母等字符比较时大小关系相反，必须按 Windows 的写法拼接。
+                return relative.replace("/", "\\").lower()
+            return relative
+        return unicodedata.normalize("NFC", relative)
+
+    files.sort(key=_order_key)
     for path in files:
         resolved_path = path.resolve(strict=True)
         try:
@@ -184,11 +229,14 @@ def compute_release_digest(release_dir: Path) -> str:
         if path.is_symlink():
             raise ValueError(f"Release 不允许软链接: {path}")
         relative = path.relative_to(root).as_posix()
-        digest.update(relative.encode("utf-8"))
+        digest_path = relative if legacy else unicodedata.normalize("NFC", relative)
+        digest.update(digest_path.encode("utf-8"))
         digest.update(b"\0")
         if relative == "manifest.json":
             # 摘要字段不能参与自身计算，但入口、权限、能力等声明必须受完整性保护。
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload = json.loads(
+                path.read_text(encoding="utf-8" if legacy else "utf-8-sig")
+            )
             if not isinstance(payload, dict):
                 raise ValueError("manifest.json 必须是 JSON 对象")
             # 展开协议默认值，保证草稿 Manifest 与发布后的规范化 Manifest 摘要一致。
@@ -206,12 +254,30 @@ def compute_release_digest(release_dir: Path) -> str:
                     separators=(",", ":"),
                 ).encode("utf-8")
             )
-        else:
+        elif legacy:
             with path.open("rb") as file_obj:
                 for chunk in iter(lambda: file_obj.read(1024 * 1024), b""):
                     digest.update(chunk)
+        else:
+            digest.update(_normalized_text_bytes(path.read_bytes()))
         digest.update(b"\0")
     return f"sha256:{digest.hexdigest()}"
+
+
+def release_digest_matches(release_dir: Path, expected: str) -> bool:
+    """校验 Release 摘要：规范化 → 旧算法(Linux 序) → 旧算法(Windows 序)。
+
+    旧算法的文件排序随发布机的平台而异（Path 比较在 Windows 上大小写不
+    敏感），两种排序都要兜底，Windows 上发布的存量 Release 在 Linux 导入
+    端才能验过；规范化算法本身按 NFC posix 字符串排序，天然平台无关。
+    """
+    for kwargs in ({}, {"legacy": True}, {"legacy": True, "windows_order": True}):
+        try:
+            if compute_release_digest(release_dir, **kwargs) == expected:
+                return True
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            continue
+    return False
 
 
 def write_manifest_schema(path: Path) -> None:

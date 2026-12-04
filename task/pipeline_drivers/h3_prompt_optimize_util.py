@@ -227,19 +227,34 @@ def _resolve_ai_tool_implementation_name(ai_tool: Any) -> Optional[str]:
         return None
 
 
+# 首帧参考混合 webapp 实现方族（同一 webapp 兼容 KFRef 锁帧 / Ref2VA 全参考图
+# 两种形态，是类型 37 参考生的默认实现方）。纯参考生实现方（RunningHub 67 /
+# AutoDL.Art 108 / 仙宫云 128 / AutoDL Pro 136）不在此列——由下方任务键分支
+# 分派 Ref2VA，且存在 video_path-only 任务与 9 图槽语义，加进来会被误判。
+# 新增复用混合 webapp 的自托管 kfref 实现方时必须同步登记到这里。
+_HYBRID_KEYFRAME_REF_IMPLEMENTATIONS = frozenset({
+    DriverImplementation.MINIMAX_H3_KEYFRAME_REF_RUNNINGHUB_V1,
+    DriverImplementation.MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1,
+    # 优云智算 kfref（134，直接继承仙宫云 kfref 驱动）：2026-11-27 起搁置出
+    # 选择列表，但驱动已注册、用户偏好可锁定，变体分派口径必须与仙宫云一致。
+    DriverImplementation.MINIMAX_H3_KEYFRAME_REF_COMPSHARE_V1,
+})
+
+
 def resolve_h3_prompt_variant(ai_tool: Any, task_key: Optional[str] = None) -> Optional[str]:
     """首帧参考混合按点名分派 KFRef/Ref2VA；参考生视频 → Ref2VA；仅首帧 → I2VA；有尾帧 → FL2VA；无可用输入 → None。
 
-    首帧参考混合实现方（id=100）是类型 37 参考生的默认实现方（无输入条件，
-    同一混合 webapp 兼容两种形态）：提示词点名「图N是首帧/尾帧」或 @首帧图
-    token → KFRef 变体（锚点 EXACT 校验 + 槽位锁帧）；没点名 → 同一 webapp
-    全参考图模式，走 Ref2VA 变体（与 impl=67 同路，无锚点要求）。
+    首帧参考混合实现方族（RunningHub 100 / 仙宫云 130 / 优云智算 134，
+    见 _HYBRID_KEYFRAME_REF_IMPLEMENTATIONS）是类型 37 参考生的默认实现方
+    （无输入条件，同一混合 webapp 兼容两种形态）：提示词点名「图N是首帧/尾帧」
+    或 @首帧图 token → KFRef 变体（锚点 EXACT 校验 + 槽位锁帧）；没点名 →
+    同一 webapp 全参考图模式，走 Ref2VA 变体（与 impl=67 同路，无锚点要求）。
     历史在途 type=50 行（implementation 同为 100）由任务键兜底，创建时必点名，
     保持 KFRef。KFRef 分支必须先于首尾帧兜底返回——否则两张参考图会被后面
     的兜底读成 FL2VA，Picture 2 会被写成尾帧。
     """
     impl_name = _resolve_ai_tool_implementation_name(ai_tool)
-    if impl_name == DriverImplementation.MINIMAX_H3_KEYFRAME_REF_RUNNINGHUB_V1:
+    if impl_name in _HYBRID_KEYFRAME_REF_IMPLEMENTATIONS:
         counts = resolve_h3_reference_asset_counts(ai_tool)
         if not (counts["images"] or counts["audios"]):
             return None

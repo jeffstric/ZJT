@@ -175,12 +175,45 @@ sequenceDiagram
 新任务；旧任务的轮询、回调和结果解析继续路由到原 Release。只要某个 Release 仍有非终态任务，
 就不能物理删除该 Release。
 
-## 导入 Release（跨环境复用）
+## 导出与导入 Release（跨环境复用）
 
-Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/`）可以打包复制到
+后台「接口模块」列表的「操作」栏可选择 **ZIP / 7z / RAR** 格式并点击「导出模块」，
+快速导出当前实现；进入「版本与启用」后也可为任意历史 Release 选择格式并导出。
+接口为 `GET /api/admin/user-modules/{module_id}/releases/{release_id}/export?format=zip`
+（`format` 可取 `zip`、`7z`、`rar`），仅管理员可用，浏览器通过 Authorization 头认证并下载文件。
+
+- 包内直接包含 Release 根级的 `manifest.json`、`src/` 等内容，可直接通过本页「导入模块」
+  上传，不需要手工调整目录；`__pycache__`、`.pyc`/`.pyo`、`.DS_Store`、`Thumbs.db`、
+  `desktop.ini` 和 `._*` AppleDouble 文件不进入压缩包。
+- 导出前重新执行内容结构和摘要校验，并比对数据库中的模块 ID、版本与摘要；损坏、篡改或
+  指向错误目录的 Release 不会导出。文件数、单文件、总体积和压缩包大小限制与上传导入一致。
+- ZIP 使用 Python 标准库、7z 使用 py7zr 生成。RAR 写入是专有功能，服务端调用 RAR/WinRAR
+  命令行工具（自动查找 PATH 和 Windows 标准安装目录），可用
+  `ZJT_USER_MODULE_RAR_EXECUTABLE` 显式指定 `Rar.exe`；未安装时返回明确错误，可改用 ZIP/7z。
+  外部压缩进程超时常量为 `USER_MODULE_EXPORT_ARCHIVE_TIMEOUT_SECONDS`。
+- 打包在工作线程执行，不阻塞其他 Web 请求；临时压缩包通过文件响应传输，响应完成后自动清理。
+- 导出仅包含该 Release 的代码、Manifest 和随附文档，不包含绑定关系、密钥、模块任务或生成草稿。
+
+Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/`）也可以手工打包复制到
 另一个部署，但注册信息在 MySQL（`user_module` / `user_module_release`），光有文件不会出现在
 接口模块列表。后台「接口模块」页的「导入模块」弹窗（`services/user_module_import_service.py`）
-支持上传 zip 一键复用：
+支持上传压缩包一键复用：
+
+跨平台摘要由 `compute_release_digest` 默认的规范化模式计算：相对路径统一为 Unicode NFC，
+可解码为 UTF-8 且不含 NUL 的文本统一去除开头 BOM，并把 CRLF/孤立 CR 统一为 LF；
+`.DS_Store`、`Thumbs.db`、`desktop.ini`、`._*` AppleDouble 文件和 `.pyo` 不参与摘要。
+含 NUL 的文件以及非 UTF-8 内容始终按原始字节计算，真实内容增删改仍会校验失败。解压时仅把
+路径片段归一化为 NFC 并跳过 `__MACOSX` 目录，不改写源文件内容；其他噪声文件原样落盘，
+规范化摘要会忽略它们，旧格式摘要则能重新计入这些字节，保证含杂物的存量包仍可导入。
+
+导入、发布幂等检查、Supervisor 启动和 Runner 加载统一通过 `release_digest_matches` 校验：
+先比对规范化摘要，不匹配时回退旧算法（Linux 序与 Windows 序两种排序各试一次），因此
+存量 Release 的旧格式 `code_digest` 仍可使用；新发布一律写入规范化摘要。旧算法用
+`Path` 对象排序，而 Windows 的路径比较大小写不敏感（`manifest.json` 先于 `README.md`，
+Linux 相反），同一批文件在两个平台算出的旧格式摘要不同——Windows 上发布的存量包必须
+经 Windows 序兜底才能在 Linux 导入端验过。规范化算法按 NFC posix 字符串排序，天然
+平台无关。干净存量 Release（LF、无 BOM、无噪声）的新旧摘要完全相同。
+部署升级时已在途的 generation 校验/审阅可能绑定了旧摘要，需要重新校验后再发布。
 
 - 把已发布 Release 目录的内容（含 `manifest.json`）打成压缩包上传，支持
   **zip / 7z / rar** 三种格式（按文件魔数识别，不依赖上传文件名；
@@ -196,11 +229,11 @@ Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/
      `tests` / `vendor` 可选），任何位置禁止可执行/二进制后缀
      `USER_MODULE_IMPORT_FORBIDDEN_SUFFIXES`（.exe/.dll/.sh 等），`src/` 必须存在且
      `manifest.entrypoint` 指向的模块文件必须存在——防止压缩包夹带与接口模块无关的
-     杂物或伪装内容；`__pycache__`/`.pyc` 噪声按摘要语义一致地跳过；
+     杂物或伪装内容；字节码缓存和跨平台噪声按摘要语义一致地跳过；
      每条拒绝原因都指明具体文件、检测到的格式/后缀、期望内容与修正方式
      （如"应打包 Release 目录内容""请原样重新打包"），前端在结果表中逐条展示；
-  2. **完整性校验**：`compute_release_digest` 重算摘要与 `manifest.code_digest` 比对
-     （防止复制损坏/篡改）；
+  2. **完整性校验**：`release_digest_matches` 重算规范化摘要与 `manifest.code_digest`
+     比对，并回退兼容旧格式摘要（防止复制损坏/真实篡改）；
   3. **病毒扫描**（可选，见下）；
   4. 复制到标准 Release 位置（已存在同摘要目录则复用，内容不同则报错）→
      `register_release`（按 `module_id+code_digest` 幂等）→ 软删除模块恢复为 `disabled` →
@@ -209,6 +242,16 @@ Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/
 - `activate=true` 时导入完成后激活该模块最新一个可激活（ready/active/draining）的
   Release（与后台「激活」同一原子指针切换），随后触发 Supervisor 重载与绑定重载；
   Supervisor 重载失败返回 503 但导入结果保留，服务恢复后生效。
+
+**摘要不匹配时的管理员重新签发（reseal）**：三种摘要变体（规范化 / Linux 序旧算法 /
+Windows 序旧算法）都对不上 `manifest.code_digest` 时，说明内容与任何已知发布形态都
+不对应（真实改动或经外部工具重新生成）。上传接口支持 multipart 字段 `reseal=true`
+由管理员显式授权按当前字节重新签发摘要：内容结构校验（布局白名单、入口、后缀黑名单）、
+病毒扫描、ABI 校验等全部照常执行，仅把摘要按当前字节重算并写回安装区 manifest 与
+登记记录（`_reseal_release_digest`），导入结果中该条目带 `resealed=true`，服务端
+记录 WARNING 审计日志（含原摘要与新摘要）。重新签发后安装区文件、manifest 与数据库
+三者自洽，Runner 运行时四层完整性校验不受影响。不传 `reseal` 时行为与之前完全一致
+（拒绝并提示重新打包或使用 reseal）。
 
 病毒扫描（`services/user_module_virus_scan.py`，ClamAV clamd INSTREAM 协议最小实现，
 无第三方依赖）：
@@ -223,6 +266,20 @@ Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/
 除上传外，`POST /api/admin/user-modules/import`（body `{module_id?, activate?}`）保留
 整目录复制场景的磁盘扫描导入，内容结构/完整性/病毒扫描与登记逻辑完全一致。
 
+上传和磁盘导入在线程中执行，使用独立的 120 秒处理预算
+（`USER_MODULE_IMPORT_TIMEOUT_SECONDS`）。预算耗尽时停止开始新的 Release 写入。
+已开始的复制和登记会完成，接口随后返回实际结果，并按 `activate` 处理已导入的 Release。
+磁盘批次在登记途中用尽预算时会返回已处理的结果，`truncated=true`，可按 `module_id` 分批重试。
+
+API 层另有外层兜底超时（内层预算 + `USER_MODULE_IMPORT_OUTER_GRACE_SECONDS`
+余量，默认 30 秒），只用于内层彻底卡死（如 DB 锁等待）的极端场景。外层超时返回
+503 `module_import_timeout`，文案明确提示「后台可能仍在处理，请刷新列表确认，
+不要重复提交」——绝不报成「导入失败」，避免管理员重试撞上「已存在」。
+余量必须为正：外层先于内层超时会重现「接口报失败但后台仍在导入」的幽灵导入
+（`_ImportDeadlineExceeded` 刻意不继承 `TimeoutError`，防止 Python 3.11+ 的
+`asyncio.TimeoutError` 别名把内层干净收尾误判成外层超时）。
+整体级错误通过响应的 `data.error` 透出，前端导入弹窗会展示该文案。
+
 已知约束：
 
 - 绑定关系（`user_module_task_binding`）不随导入创建：目标环境的任务条目 ID 与源环境
@@ -230,7 +287,9 @@ Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/
 - 模块声明的 `network_hosts`（如本地 ComfyUI 地址）在目标环境必须可达，否则激活后
   Runner 健康检查会隔离模块。
 - 上传导入把管理员视为代码来源可信方（与后台审批发布同一信任级），不经过大模型审阅；
-  摘要校验保证的是文件与 manifest 自洽、未被传输过程破坏。
+  摘要校验保证的是文件与 manifest 自洽，除上述平台差异外不存在真实内容改动。
+- ZIP 内未声明 UTF-8 旗标的 GBK/cp437 文件名不做启发式恢复；请使用 7-Zip、WinRAR、
+  macOS 归档等现代工具重新打包。RAR 解压所需 unrar/unar/7z 属于服务器运维依赖。
 
 ## 进程与 RPC
 
