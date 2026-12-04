@@ -24,7 +24,7 @@ allowed-tools: ["generate_text_to_video", "image_to_video", "get_user_computing_
 - `auth_token`（必填）：认证令牌
 - `prompt`（必填）：视频描述提示词
 - `ratio`（可选，默认 16:9）：视频宽高比，支持 1:1、4:3、16:9、9:16
-- `duration_seconds`（可选，默认 5）：视频时长（秒），支持 3、5、8、10、15
+- `duration_seconds`（可选）：视频时长（秒），支持 3、5、8、10、15。用户在界面选择固定时长时由系统注入、无需传入；选择 auto（自动）时必须由你根据提示词内容与叙事需要灵活选定并显式传入——单镜头/简单画面选短档（如 5 秒），多镜头/完整叙事才选长档，不要默认最长
 - `count`（可选，默认 1）：生成数量
 
 ### 3. `image_to_video(user_id, world_id, auth_token, prompt, image_urls, ratio, duration_seconds, count, image_mode)` — 图片生成视频
@@ -35,7 +35,7 @@ allowed-tools: ["generate_text_to_video", "image_to_video", "get_user_computing_
 - `image_urls`（必填）：参考图片路径，仅支持本站 `/upload/...` 相对路径，多张用英文逗号分隔
 - **⚠️ 严禁拼接域名、严禁捏造图片路径**：`image_urls` 必须是对话中真实存在的 `/upload/...` 相对路径（对话中每张图片都有 `[图片N]（URL: ...）` 标签），不要拼接 `http://` 或域名前缀，绝对不允许编造示例路径，也不支持外部图片链接。如果对话中没有图片，应使用 `generate_text_to_video` 而非 `image_to_video`。
 - `ratio`（可选，默认 16:9）：视频宽高比
-- `duration_seconds`（可选，默认 5）：视频时长（秒）
+- `duration_seconds`（可选）：视频时长（秒）。固定时长由系统注入、无需传入；auto（自动）时按提示词灵活选定并显式传入（简单画面选短档、多镜头叙事才选长档，勿默认最长）
 - `count`（可选，默认 1）：生成数量
 - `image_mode`（可选，默认 first_last_frame）：图片模式
   - `first_last_frame`：首尾帧模式（适合生成两张图片之间的过渡、控制视频起止画面）

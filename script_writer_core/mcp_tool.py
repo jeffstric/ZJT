@@ -4159,7 +4159,7 @@ MCP_TOOLS = [
                 },
                 "duration_seconds": {
                     "type": "integer",
-                    "description": "【已由系统注入，无需传入】视频时长（秒）。用户在界面上已选择，系统会自动应用。"
+                    "description": "视频时长（秒）。[用户视频偏好]中时长为具体值时由系统注入，无需传入；为 auto（自动）时必须由你根据提示词内容与叙事需要灵活选定并显式传入——单镜头/简单画面选短档（如 5 秒），多镜头/完整叙事才选长档，不要默认最长。可选档位见 list_video_models 返回的 supported_durations。"
                 },
                 "count": {
                     "type": "integer",
@@ -4189,7 +4189,7 @@ MCP_TOOLS = [
                 },
                 "duration_seconds": {
                     "type": "integer",
-                    "description": "【已由系统注入，无需传入】视频时长（秒）。用户在界面上已选择，系统会自动应用。"
+                    "description": "视频时长（秒）。[用户视频偏好]中时长为具体值时由系统注入，无需传入；为 auto（自动）时必须由你根据提示词内容与叙事需要灵活选定并显式传入——单镜头/简单画面选短档（如 5 秒），多镜头/完整叙事才选长档，不要默认最长。可选档位见 list_video_models 返回的 supported_durations。"
                 },
                 "count": {
                     "type": "integer",
