@@ -412,7 +412,7 @@ Agent 模式下，如果用户没有在本轮偏好、历史对话或明确指�
 
 #### 视频时长
 
-通过 `TaskConfig` 的 `supported_durations` 动态获取，前端会在模型支持时长前追加 `auto`，默认选择 `auto`。直连视频提交时，`auto` 会解析为当前模型支持的最长时长；Agent 偏好中保留 `duration: "auto"`，表示不把创作意图锁死为固定秒数。
+通过 `TaskConfig` 的 `supported_durations` 动态获取，前端会在模型支持时长前追加 `auto`，默认选择 `auto`。直连视频提交时，`auto` 会解析为当前模型支持的最长时长；Agent 模式偏好中保留 `duration: "auto"`，语义为「不把创作意图锁死为固定秒数，由 LLM 按提示词灵活选档」（2026-12-04 变更，此前为「模型自动/优先最长」导致自动档恒出最长视频）：`api/script_writer.py` 注入 PM 上下文的 `[用户视频偏好]` 文案引导 LLM 按提示词内容与叙事需要选档（单镜头/简单画面选短档、多镜头/完整叙事才选长档、不默认最长），并显式传入视频工具的 `duration_seconds` 参数；`generate_text_to_video` / `image_to_video` 的 `duration_seconds` schema 描述同步声明该契约（固定时长=系统注入无需传入，auto=LLM 选定必传）。算力预估（`power_confirm._resolve_estimate_duration`）本就优先取工具入参 `duration_seconds`，LLM 显式传值后预估与实际扣费口径一致；LLM 未传时回退按模型最长档预估（高估兜底，避免低估扣费 surprises）。
 
 自定义面板中的时长控件按**数字档位数**自适应（不含 `auto`）：
 
