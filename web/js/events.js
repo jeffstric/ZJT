@@ -371,6 +371,33 @@
       startNodePlacing(nodeId);
     });
 
+    // 新菜单 key 可能因旧语言包缓存尚未下发；缺 key 时回退到当前语言文案，
+    // 不能让 i18n 扫描器把 video_enhance 原始 key 直接显示出来。
+    window.updateVideoEnhanceMenuI18n = function () {
+      const labelEl = document.getElementById('menuAddVideoEnhanceText');
+      if (!labelEl) return;
+      const translated = typeof window.t === 'function' ? window.t('video_enhance') : '';
+      if (translated && translated !== 'video_enhance') {
+        labelEl.textContent = translated;
+        return;
+      }
+      const locale = window.ZJTi18n && typeof window.ZJTi18n.getLocale === 'function'
+        ? window.ZJTi18n.getLocale()
+        : 'zh-CN';
+      labelEl.textContent = locale === 'en' ? 'Video Enhancement' : '视频高清修复';
+    };
+    window.updateVideoEnhanceMenuI18n();
+    if (window.ZJTi18n && typeof window.ZJTi18n.on === 'function') {
+      window.ZJTi18n.on('locale-changed', window.updateVideoEnhanceMenuI18n);
+    }
+
+    document.getElementById('menuAddVideoEnhance').addEventListener('click', () => {
+      const nodeId = createVideoEnhanceNode();
+      renderMinimap();
+      addMenu.classList.remove('show');
+      startNodePlacing(nodeId);
+    });
+
     document.getElementById('menuAddVideoEdit').addEventListener('click', () => {
       const nodeId = createVideoEditNode();
       renderMinimap();
@@ -889,7 +916,7 @@
         // 如果从图生视频节点拖拽，查找视频节点输入端口
         // 如果从剧本节点拖拽，查找分镜组节点输入端口
         // 如果从角色节点拖拽，查找视频节点输入端口
-        if(fromNode && !draggingVoice && !draggingCharAudio && (fromNode.type === 'image_to_video' || fromNode.type === 'video_watermark' || fromNode.type === 'script' || fromNode.type === 'character')){
+        if(fromNode && !draggingVoice && !draggingCharAudio && (fromNode.type === 'image_to_video' || fromNode.type === 'video_watermark' || fromNode.type === 'video_enhance' || fromNode.type === 'script' || fromNode.type === 'character')){
           let nearestDist = 50;
           const targetType = fromNode.type === 'script' ? 'shot_group' : 'video';
           for(const targetNode of state.nodes){
@@ -1397,8 +1424,8 @@
           }
         }
 
-        // 如果从图生视频或去水印节点拖拽，查找视频节点输入端口
-        if(fromNode && (fromNode.type === 'image_to_video' || fromNode.type === 'video_watermark')){
+        // 如果从图生视频、去水印或高清修复节点拖拽，查找视频节点输入端口
+        if(fromNode && (fromNode.type === 'image_to_video' || fromNode.type === 'video_watermark' || fromNode.type === 'video_enhance')){
           let nearestPort = null;
           let nearestDist = PROXIMITY_DIST;
           for(const node of state.nodes){
