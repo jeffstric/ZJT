@@ -2741,6 +2741,36 @@ body {
     margin-top: 3px;
 }
 
+/* 全局 RH Key 与密钥池 Key 的维护入口提示 */
+.rh-global-key-warning {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    margin-top: 8px;
+    padding: 8px 10px;
+    border: 1px solid #fcd34d;
+    border-radius: 8px;
+    background: #fffbeb;
+    color: #92400e;
+    font-size: 12px;
+    line-height: 1.55;
+}
+
+.rh-global-key-warning-link {
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: #1d4ed8;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.rh-global-key-warning-link:hover {
+    text-decoration: underline;
+}
+
 .qc-example-link {
     display: inline-block;
     font-size: 12px;

@@ -3415,6 +3415,13 @@
                         <p class="form-hint" v-if="configEditModal.isSensitive" style="color: #f59e0b;">
                             {{ t('config_sensitive_hint') }}
                         </p>
+                        <div v-if="shouldWarnRunninghubGlobalKey(configEditModal.configKey)"
+                             class="rh-global-key-warning">
+                            <span>&#9888;&#65039; {{ t('rh_global_key_pool_warning', { count: getRunninghubPoolConfiguredCount() }) }}</span>
+                            <button type="button" class="rh-global-key-warning-link" @click="goToRunninghubKeyPool">
+                                {{ t('rh_go_to_key_pool') }}
+                            </button>
+                        </div>
                     </div>
                 </div>
                 <div class="modal-footer">
@@ -3764,6 +3771,13 @@
                                         <a v-if="field.helpImage" class="qc-example-link" @click="openImagePreview(field.helpImage)">
                                             &#128247; {{ t('btn_view_example_image') }}
                                         </a>
+                                        <div v-if="field.id === 'api_key' &amp;&amp; isRunninghubGlobalKeyProvider(provider) &amp;&amp; shouldWarnRunninghubGlobalKey()"
+                                             class="rh-global-key-warning">
+                                            <span>&#9888;&#65039; {{ t('rh_global_key_pool_warning', { count: getRunninghubPoolConfiguredCount() }) }}</span>
+                                            <button type="button" class="rh-global-key-warning-link" @click="goToRunninghubKeyPool">
+                                                {{ t('rh_go_to_key_pool') }}
+                                            </button>
+                                        </div>
                                     </div>
 
                                     <!-- 操作按钮 -->
