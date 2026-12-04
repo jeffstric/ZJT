@@ -7,5 +7,8 @@
   },
   "sop-split-script": {
     "allowed_tools": []
+  },
+  "sop-rewrite-script": {
+    "allowed_tools": []
   }
 }

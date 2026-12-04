@@ -3209,11 +3209,11 @@ class MediaConstants:
 
 class VideoScriptExtractConstants:
     """
-    视频提取剧本（video_workflow 剧本提取节点，services/video_script_extract_service.py）。
+    视频提取剧本（工作流剧本提取节点 / 剧本智能体视频改写）。
 
     链路：视频 → 关键帧多批收集 + 音轨提取 → SenseVoice 分段 ASR →
     关键帧图片（压缩 base64）+ 带时间戳转写稿 → 多模态 VL 模型一次性生成文字剧本。
-    任务为内存注册表 + 前端轮询（与 extract-frame 的同步接口区分：本链路分钟级耗时）。
+    任务状态落 script_extract_task 表，前端轮询进度。
     """
 
     # 任务执行阶段（前端轮询展示进度）

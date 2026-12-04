@@ -14,6 +14,7 @@ import uuid
 import asyncio
 from typing import Optional, Dict, Any, List
 from datetime import datetime
+from urllib.parse import unquote, urlsplit
 from fastapi import APIRouter, Request, Query as QueryParam, Header, HTTPException, UploadFile, File, Form
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
@@ -47,6 +48,7 @@ from config.constant import (
     OUTPUT_LANGUAGE_INSTRUCTION_TEMPLATE,
     SSE_STREAM_SEND_TIMEOUT_SECONDS,
     UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT,
+    VideoScriptExtractConstants,
 )
 from api.auth_identity import resolve_authorization_user_id
 from model.user_tokens import UserTokensModel
@@ -97,6 +99,8 @@ from services.media_generation_preference_service import (
 )
 from services.vl_gateway import call_vl as _vl_call
 from services.vl_gateway import image_url_to_base64 as _vl_image_url_to_base64
+from services.video_script_extract_service import create_extract_task, get_extract_task
+from utils.project_path import resolve_upload_url_to_local_path
 
 # 导入智能体系统
 from script_writer_core.agents import TaskManager, TaskStatus, ToolExecutor
@@ -1166,6 +1170,15 @@ class TaskCreateRequest(BaseModel):
     video_preferences: Optional[Dict[str, Any]] = None
     language: Optional[str] = None
     output_language: Optional[str] = None
+
+
+class ScriptVideoExtractRequest(BaseModel):
+    video_url: str
+    max_frames: int = VideoScriptExtractConstants.DEFAULT_MAX_FRAMES
+    frame_height: int = VideoScriptExtractConstants.DEFAULT_FRAME_HEIGHT
+    model: Optional[str] = None
+    model_id: Optional[int] = None
+    vendor_id: Optional[int] = None
 
 
 def resolve_material_output_language(
@@ -6204,25 +6217,49 @@ def _safe_remove_file(file_path: str):
         logger.warning(f'删除校验失败的视频文件出错: {file_path}, {e}')
 
 
+def resolve_script_video_path(session_id: str, video_url: str) -> Optional[str]:
+    """把本会话上传视频的本地/CDN URL 映射回服务端文件，拒绝跨会话路径。"""
+    if not _validate_session_id(session_id) or not isinstance(video_url, str):
+        return None
+    try:
+        url_path = unquote(urlsplit(video_url.strip()).path)
+        parts = [part for part in url_path.split('/') if part]
+        if parts[-4:-1] == ['marketing', session_id, 'video']:
+            filename = parts[-1]
+        elif parts[-5:-1] == ['upload', 'marketing', 'video', session_id]:
+            filename = parts[-1]
+        else:
+            return None
+        if filename != os.path.basename(filename) or filename in {'.', '..'}:
+            return None
+        if os.path.splitext(filename)[1].lower() not in {'.mp4', '.mov', '.webm', '.avi', '.mkv'}:
+            return None
+        relative_path = f"/upload/marketing/video/{session_id}/{filename}"
+        resolved = os.path.realpath(resolve_upload_url_to_local_path(relative_path))
+        allowed_dir = os.path.realpath(resolve_upload_url_to_local_path(
+            f"/upload/marketing/video/{session_id}/"
+        ))
+        if os.path.commonpath([resolved, allowed_dir]) != allowed_dir:
+            return None
+        return resolved
+    except (ValueError, TypeError, OSError):
+        return None
+
+
 @router.post('/upload-agent-video')
 @require_permission("script_writer:upload_image")
 async def upload_agent_video(
     request: Request,
     file: UploadFile = File(...),
-    session_id: str = Form(...)
+    session_id: str = Form(...),
+    purpose: str = Form('reference')
 ):
     """
     上传 Agent 对话模式的视频文件
 
-    视频保存到 upload/marketing/video/{session_id}/ 目录，
-    前端已压缩为 480p，此处仅做存储。
-
-    Args:
-        file: 视频文件
-        session_id: 会话ID（用于组织存储路径）
-
-    Returns:
-        视频访问 URL
+    视频保存到 upload/marketing/video/{session_id}/ 目录。
+    purpose=reference 用于视频生成参考素材，沿用时长/像素/帧率限制；
+    purpose=script_extract 用于剧本智能体的视频理解与改写，时长按剧本提取上限校验。
     """
     try:
         # session_id 直接拼入存储路径，仅接受服务端生成的 UUID（防目录穿越）
@@ -6230,6 +6267,12 @@ async def upload_agent_video(
             return JSONResponse({
                 'success': False,
                 'error': '无效的会话ID'
+            }, status_code=400)
+
+        if purpose not in {'reference', 'script_extract'}:
+            return JSONResponse({
+                'success': False,
+                'error': '无效的视频用途'
             }, status_code=400)
 
         allowed_extensions = {'.mp4', '.mov', '.webm', '.avi', '.mkv'}
@@ -6285,7 +6328,10 @@ async def upload_agent_video(
                 'error': '视频无法解析（文件可能已损坏），请重新上传'
             }, status_code=400)
 
-        max_duration = get_dynamic_config_value('upload', 'max_video_duration_seconds', default=UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT)
+        if purpose == 'script_extract':
+            max_duration = VideoScriptExtractConstants.MAX_VIDEO_DURATION_SECONDS
+        else:
+            max_duration = get_dynamic_config_value('upload', 'max_video_duration_seconds', default=UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT)
 
         if video_info['duration'] > max_duration + 1:
             _safe_remove_file(file_path)
@@ -6294,7 +6340,7 @@ async def upload_agent_video(
                 'error': f'视频时长 {video_info["duration"]:.1f}s 超过限制 {max_duration}s'
             }, status_code=400)
 
-        if not is_reference_video_pixel_count_valid(video_info):
+        if purpose == 'reference' and not is_reference_video_pixel_count_valid(video_info):
             _safe_remove_file(file_path)
             width = video_info.get('width', 0)
             height = video_info.get('height', 0)
@@ -6307,11 +6353,11 @@ async def upload_agent_video(
                 )
             }, status_code=400)
 
-        # 帧率校验：doubao-seedance r2v 要求参考视频帧率 ≤60fps，高刷屏浏览器
-        # 压缩可能产出 120fps 等超频视频，此处拦截避免下游 InvalidParameter。
+        # 帧率限制只适用于视频生成参考素材；剧本提取由 ffmpeg 自行解码，
+        # 高帧率视频无需因为生成模型的参考视频约束而被拒绝。
         fps = video_info.get('fps', 0) or 0
         max_fps = MediaConstants.VIDEO_REFERENCE_MAX_FPS
-        if fps > max_fps:
+        if purpose == 'reference' and fps > max_fps:
             _safe_remove_file(file_path)
             return JSONResponse({
                 'success': False,
@@ -6361,6 +6407,104 @@ async def upload_agent_video(
         return JSONResponse({
             'success': False,
             'error': f'上传失败: {str(e)}'
+        }, status_code=500)
+
+
+@router.post('/session/{session_id}/video-script-extract')
+@require_permission("script_writer:upload_image")
+async def create_script_video_extract(
+    request: Request,
+    session_id: str,
+    body: ScriptVideoExtractRequest,
+):
+    """从本会话已上传的视频异步提取文字剧本，供后续改写工作流使用。"""
+    try:
+        from model.chat_sessions import ChatSessionsModel
+
+        session = await asyncio.to_thread(ChatSessionsModel.get_by_session_id, session_id)
+        if not session:
+            return JSONResponse({'success': False, 'error': '会话不存在'}, status_code=404)
+        owner_error = ensure_owner(session.user_id, get_auth_user_id(request))
+        if owner_error:
+            return owner_error
+
+        if not VideoScriptExtractConstants.MIN_FRAMES_LIMIT <= body.max_frames <= VideoScriptExtractConstants.MAX_FRAMES_LIMIT:
+            return JSONResponse({
+                'success': False,
+                'error': (
+                    f'max_frames 需在 {VideoScriptExtractConstants.MIN_FRAMES_LIMIT}'
+                    f'~{VideoScriptExtractConstants.MAX_FRAMES_LIMIT} 之间'
+                ),
+            }, status_code=400)
+        if body.frame_height not in VideoScriptExtractConstants.FRAME_HEIGHT_ALLOWED:
+            return JSONResponse({
+                'success': False,
+                'error': 'frame_height 仅支持 720 / 480 / 360',
+            }, status_code=400)
+
+        video_path = resolve_script_video_path(session_id, body.video_url)
+        if not video_path or not await asyncio.to_thread(os.path.isfile, video_path):
+            return JSONResponse({
+                'success': False,
+                'error': '视频文件不存在或不属于当前会话，请重新上传',
+            }, status_code=400)
+
+        task_id, error = await create_extract_task(
+            video_path=video_path,
+            user_id=get_auth_user_id(request),
+            auth_token=_request_auth_token(request) or None,
+            max_frames=body.max_frames,
+            frame_height=body.frame_height,
+            model=body.model,
+            model_id=body.model_id,
+            vendor_id=body.vendor_id,
+        )
+        if error or not task_id:
+            return JSONResponse({
+                'success': False,
+                'error': error or '剧本提取任务创建失败',
+            }, status_code=409)
+        return JSONResponse({'success': True, 'task_id': task_id})
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(f'创建剧本智能体视频提取任务失败: {exc}', exc_info=True)
+        return JSONResponse({
+            'success': False,
+            'error': f'剧本提取任务创建失败: {exc}',
+        }, status_code=500)
+
+
+@router.get('/video-script-extract/status/{task_id}')
+@require_permission("script_writer:upload_image")
+async def get_script_video_extract_status(request: Request, task_id: str):
+    """查询视频提取进度；任务仅对创建者可见。"""
+    try:
+        auth_user_id = get_auth_user_id(request)
+        task = await get_extract_task(task_id)
+        if task is None or task.get('user_id') != auth_user_id:
+            return JSONResponse({
+                'success': False,
+                'error': '任务不存在或已过期，请重新提取',
+            }, status_code=404)
+        return JSONResponse({
+            'success': True,
+            'task': {
+                'task_id': task['task_id'],
+                'status': task['status'],
+                'stage': task['stage'],
+                'progress': task.get('progress') or {},
+                'error': task.get('error'),
+                'result': task.get('result'),
+            },
+        })
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(f'查询剧本智能体视频提取任务失败: {exc}', exc_info=True)
+        return JSONResponse({
+            'success': False,
+            'error': f'查询失败: {exc}',
         }, status_code=500)
 
 

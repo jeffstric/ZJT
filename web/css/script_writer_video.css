@@ -1,0 +1,116 @@
+.script-video-upload-btn {
+    position: absolute;
+    left: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    border: none;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: color 0.2s, background 0.2s;
+}
+
+.script-video-upload-btn:hover {
+    color: var(--primary-color);
+    background: var(--bg-light);
+}
+
+.input-container .message-input {
+    padding-left: 52px;
+}
+
+.input-container.is-expanded .script-video-upload-btn {
+    top: auto;
+    bottom: 8px;
+    transform: none;
+}
+
+.script-video-attachment {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    background: var(--bg-light);
+    min-width: 0;
+}
+
+.script-video-attachment[hidden] {
+    display: none;
+}
+
+.script-video-preview {
+    width: 112px;
+    height: 64px;
+    flex-shrink: 0;
+    border-radius: 6px;
+    background: #111827;
+    object-fit: contain;
+}
+
+.script-video-info {
+    flex: 1;
+    min-width: 0;
+}
+
+.script-video-name {
+    overflow: hidden;
+    color: var(--text-primary);
+    font-size: 13px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.script-video-status {
+    margin-top: 4px;
+    color: var(--text-secondary);
+    font-size: 12px;
+}
+
+.script-video-status.is-error {
+    color: var(--danger-color, #dc2626);
+}
+
+.script-video-remove {
+    flex-shrink: 0;
+    width: 28px;
+    height: 28px;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 20px;
+    line-height: 1;
+}
+
+.script-video-remove:hover {
+    color: var(--danger-color, #dc2626);
+    background: rgba(220, 38, 38, 0.08);
+}
+
+@media (max-width: 768px) {
+    .input-container .message-input {
+        padding-left: 46px;
+    }
+
+    .script-video-upload-btn {
+        left: 5px;
+        width: 32px;
+    }
+
+    .script-video-preview {
+        width: 88px;
+        height: 52px;
+    }
+}

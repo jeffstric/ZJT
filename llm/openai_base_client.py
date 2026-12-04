@@ -7,7 +7,12 @@ OpenAI 兼容格式 LLM 客户端基类
 import json
 import logging
 from typing import Dict, List, Any, Optional
-from openai import OpenAI
+from urllib.parse import urlparse
+from urllib.request import getproxies, proxy_bypass
+
+import httpx
+from openai import APIConnectionError, OpenAI
+
 from config.config_util import get_dynamic_config_value
 from .base_llm_client import BaseLLMClient
 from script_writer_core.log_utils import should_log_debug, truncate_log_content
@@ -26,6 +31,17 @@ def _mask_api_key(api_key: str) -> str:
     if not api_key or len(api_key) < 8:
         return "***"
     return f"{api_key[:4]}...{api_key[-4:]}"
+
+
+def _should_retry_without_proxy(base_url: str, error: APIConnectionError) -> bool:
+    cause = error.__cause__
+    if not isinstance(cause, httpx.ConnectError):
+        return False
+    proxies = getproxies()
+    if not any(proxies.get(scheme) for scheme in ('http', 'https', 'all')):
+        return False
+    hostname = urlparse(base_url).hostname
+    return not hostname or not proxy_bypass(hostname)
 
 
 class OpenAIBaseClient(BaseLLMClient):
@@ -67,19 +83,23 @@ class OpenAIBaseClient(BaseLLMClient):
         """
         return None
 
-    def _build_openai_client(self) -> OpenAI:
+    def _build_openai_client(self, trust_env: bool = True) -> OpenAI:
         """构建并返回 openai.OpenAI 实例。
 
         必须设置 timeout，否则底层 HTTP 在 TCP 连接建立后等待响应体时会
         永久挂起（曾导致剧本拆分 worker 单步卡死、max_instances=1 的调度
         job 被独占 1 小时）。超时值取 ScriptSplitConstants.LLM_HTTP_TIMEOUT_SECONDS。
+        trust_env=False 仅用于代理连接失败后的直连重试。
         """
         try:
             from config.constant import ScriptSplitConstants
             http_timeout = ScriptSplitConstants.LLM_HTTP_TIMEOUT_SECONDS
         except Exception:
             http_timeout = 300
-        return OpenAI(api_key=self.api_key, base_url=self.base_url, timeout=http_timeout)
+        kwargs = dict(api_key=self.api_key, base_url=self.base_url, timeout=http_timeout)
+        if not trust_env:
+            kwargs['http_client'] = httpx.Client(timeout=http_timeout, trust_env=False)
+        return OpenAI(**kwargs)
 
     def _apply_thinking_params(self, kwargs: Dict[str, Any], enable_thinking: bool, thinking_effort: str):
         """按供应商规则注入思考模式参数"""
@@ -231,7 +251,17 @@ class OpenAIBaseClient(BaseLLMClient):
 
             logger.info(f"{self.vendor_name} API request: model={actual_model}, messages_count={len(messages)}")
 
-            completion = client.chat.completions.create(**kwargs)
+            try:
+                completion = client.chat.completions.create(**kwargs)
+            except APIConnectionError as exc:
+                if not _should_retry_without_proxy(self.base_url, exc):
+                    raise
+                logger.warning("%s API 代理连接失败，改用直连重试", self.vendor_name)
+                client.close()
+                client = self._build_openai_client(trust_env=False)
+                completion = client.chat.completions.create(**kwargs)
+            finally:
+                client.close()
 
             choice = completion.choices[0]
             message = choice.message

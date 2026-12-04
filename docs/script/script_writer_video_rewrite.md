@@ -1,0 +1,82 @@
+# 剧本智能体：视频上传与剧本改写
+
+## 功能入口
+
+`/script-writer` 提供两种改写方式：
+
+- **视频改写剧本**：点击欢迎区“视频改写剧本”或输入框左侧上传按钮，选择 MP4 / MOV / WebM / AVI / MKV。上传成功后可直接发送，也可补充“改成悬疑风格”“压缩到 1 分钟”等要求。
+- **改写已有剧本**：点击“改写已有剧本”，或在对话中说明要改写的剧本和要求。智能体新增 `sop-rewrite-script`，负责读取原稿、调用 `story-writer` 改写、确认、合规检查和资产同步。
+
+视频上传后显示本地预览、文件名和上传状态，可移除重选。上传未完成时不能发送；提取失败时保留附件，便于修改要求后重试。提取成功但后续任务创建失败时，重试会复用提取稿，不重复执行关键帧、ASR 和视觉模型调用；未成功发送的用户气泡会撤回，原要求恢复至输入框。上传按钮的悬浮提示由 `refreshTranslations()` 更新，说明按钮用途、支持格式、15 分钟上限及“提取画面与对白后改写”的处理方式；翻译缺失时回退中文，不会把 i18n 键名展示给用户。发送失败提示包含具体错误原因，状态栏恢复为“就绪”。
+
+## 完整链路
+
+```text
+本地视频
+  → POST /api/upload-agent-video（purpose=script_extract）
+  → POST /api/session/{session_id}/video-script-extract
+  → 关键帧 + 镜头切换 + 运动信号 + 音轨 ASR
+  → 多模态 VL 生成视频提取稿
+  → GET /api/video-script-extract/status/{task_id} 轮询结果
+  → 提取稿 + 用户改写要求
+  → POST /api/session/{session_id}/task（同时携带 video_urls）
+  → sop-rewrite-script → story-writer 保存改写版本
+```
+
+提取阶段复用 `services/video_script_extract_service.py`，不把视频 URL 直接当成“模型已经看懂视频”。提取稿放入 `[视频剧本提取结果]` 区块，编排器据此优先路由到 `sop-rewrite-script`。
+
+## 上传限制与兼容性
+
+`upload-agent-video` 新增可选表单字段 `purpose`：
+
+| purpose | 用途 | 校验规则 |
+| --- | --- | --- |
+| `reference`（默认） | 营销/视频生成参考素材 | 保持原行为：动态时长上限、最低像素、最高帧率 |
+| `script_extract` | 剧本智能体视频理解 | 最长 15 分钟；不套用时长大约 30 秒、最低像素和生成参考帧率限制 |
+
+两种用途共用 `upload.max_video_size_mb` 大小限制、扩展名白名单、空文件和可解析性校验。视频仍保存在 `upload/marketing/video/{session_id}/`，沿用会话文件清理机制；生产环境返回 CDN URL 时，本地文件保留供提取使用。
+
+## 权限与文件定位
+
+- 创建提取任务前校验 `chat_sessions` 属主，非本人会话不可创建。
+- 状态接口按登录用户校验任务属主，其他用户一律 404。
+- 本地 URL 和 CDN URL 都必须以 `marketing/{session_id}/video/{filename}` 结尾，服务端只映射到当前会话的上传目录；跨会话、外部 URL、路径穿越均拒绝。
+- 每个用户同时只能有一个视频提取任务，与画布“剧本提取”节点共享单飞限制和 30 分钟任务 TTL。
+
+## 改写保护
+
+- 默认用 `create_script_json()` 另存为“原标题-改写”，**不覆盖原稿**。
+- 仅用户明确要求覆盖时，SOP 才允许 `update_script_json()` 更新原文件。
+- 视频提取稿是画面和台词事实来源；用户未要求改编时，不得无依据更换核心剧情、人物、场景或台词原意。
+- 改写稿需经过用户确认和合规检查，新增角色/场景/道具再同步资产，已有形象不无故重新生成。
+
+## 网络与失败重试
+
+OpenAI 兼容视觉模型默认尊重系统代理。代理连接失败时，`llm/openai_base_client.py` 会关闭本次代理客户端并直连重试一次；未配置代理、目标已在绕过代理清单或直连仍失败时，不会反复重试。视频提取接口把最终网络异常转成“视觉模型网络连接失败”的可操作提示，不再只显示英文 `Connection error`。该兜底对所有使用 `OpenAIBaseClient` 的模型调用生效，新建会话和新建工作流无需额外配置。
+
+## 相关文件
+
+- 前端：`web/js/script_writer_video.js`、`web/css/script_writer_video.css`、`web/script_writer.html`
+- 发送链路：`web/js/script_writer.js`
+- 后端接口：`api/script_writer.py`
+- 提取服务：`services/video_script_extract_service.py`
+- 改写流程：`script_writer_core/skills/script-orchestrator/sops/sop-rewrite-script.md`
+- 测试：`tests/api/test_script_writer_video_extract.py`、`web/tests/script_writer_video_rewrite.test.js`
+
+## 本次验证
+
+- 后端相关回归：66 项通过。
+- 前端相关回归：68 项通过。
+- `scripts/lint_blocking_calls.py` 通过（仅项目既有 R5 advisory warning）；`scripts/lint_frontend_xss.py` 通过。
+- 13015 实际页面已出现视频上传和改写入口，静态 JS/CSS 均返回 200。
+- 使用临时凭据上传真实 2 秒 MP4：HTTP 200，文件成功落盘。
+- 使用同一视频创建真实提取任务（4 帧、360P）：视觉模型成功返回 1002 字剧本。
+- 全新世界复测：通过 API 创建空世界和全新会话，视频上传、真实提取（返回 1338 字剧本）、重载后会话复用均成功；新增回归同时验证新世界不读取已有剧本、换会话后使用最新 `sessionId`。
+- 跨会话视频 URL：真实接口返回 HTTP 400，任务未创建。
+- 验证用临时 token、会话、提取任务和上传文件均已清理。
+
+### 代理故障修复复测（2026-12-04）
+
+- 会话 `84952c3d-7476-46f5-b4ca-6b4e8270d4c9` 原视频此前连续 5 次因代理 `WinError 10061` 失败；修复后用同一视频、4 帧、360P 真实提取成功，返回 4282 字剧本，临时 token 与任务已删除。
+- 故意将 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 指向失效的本机端口，真实模型请求在代理连接失败后自动直连，最终返回 `OK`。
+- 最新相关回归：后端 75 项、前端 25 项全部通过；JavaScript 语法检查、阻塞调用检查（仅既有 R5 advisory）、前端 XSS 检查通过。

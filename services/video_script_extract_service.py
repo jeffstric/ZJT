@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""视频提取剧本（video_workflow 剧本提取节点）后端服务。
+"""视频提取剧本（工作流剧本提取节点 / 剧本智能体视频改写）后端服务。
 
 链路：视频 → 关键帧多批收集（复用 extract-frame 的场景检测/翻页语义）
        + 运动信号分析（video_motion_analysis_service：帧间差/亮度/位移逐镜头实测）
@@ -28,6 +28,8 @@ import os
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+from openai import APIConnectionError
 
 from config.constant import (
     MediaConstants as MC,
@@ -569,6 +571,9 @@ async def _generate_script(
         )
     except asyncio.TimeoutError as exc:
         raise ScriptExtractError(f"剧本生成超时（上限 {int(llm_timeout)} 秒），请稍后重试") from exc
+    except APIConnectionError as exc:
+        logger.warning("[script-extract] VL 网络连接失败 (model=%s): %s", use_model, exc)
+        raise ScriptExtractError("视觉模型网络连接失败，请检查模型服务、网络或代理配置后重试") from exc
     except Exception as exc:
         logger.exception("[script-extract] LLM 调用失败 (model=%s)", use_model)
         raise ScriptExtractError(f"剧本生成失败：{exc}") from exc

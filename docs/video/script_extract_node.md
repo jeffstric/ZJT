@@ -8,6 +8,8 @@
 由智能体一次性生成分镜级结构化的中文 Markdown 剧本。
 结果在节点内展示、可编辑，可一键写入画布的"剧本节点"接入下游拆分链路（拆幕 / 分镜）。
 
+同一提取服务也由剧本智能体复用：用户在 `/script-writer` 上传视频后，先提取文字稿，再进入 `sop-rewrite-script` 多轮改写流程。剧本智能体侧的接口、权限和使用方法见 `docs/script/script_writer_video_rewrite.md`。
+
 ## 功能特点
 
 1. **双输入方式**：连接视频节点，或节点内上传本地视频（上传走 `/api/video-workflow/upload`
@@ -159,12 +161,12 @@ LLM 调用带 `auth_token` + `model_id` + `vendor_id`，token 用量经 `BaseLLM
 
 ## 设计取舍：为什么不走 PM/ExpertAgent 重栈
 
-"视频→剧本"是一次性多模态生成：无 ask_user 交互、无工具循环、无多轮改稿，走
+"视频→剧本"的提取阶段是一次性多模态生成：无 ask_user 交互、无工具循环、无多轮改稿，走
 `script_writer_core` 的 PM/Expert 体系（SSE、任务表、ToolExecutor）收益为零。因此
 采用与 `llm/script_parser.py`、`services/image_describe.py` 相同的**纯 LLM 提取模块**
 模式：pipeline 编排在 service 层，"智能体"由 system prompt（剧本提取专家角色）+
-多模态消息构成。若未来需要多轮改稿/确认画风，再升级为 StoryboardImageAgentRunner
-式的 ExpertAgent Runner（`api/storyboard.py:2113` 模式）。
+多模态消息构成。剧本智能体现在复用该模块完成提取后，再将提取稿交给
+`sop-rewrite-script` 和 PM/Expert 完成多轮改稿、用户确认与资产同步。
 
 ## 边界与限制
 

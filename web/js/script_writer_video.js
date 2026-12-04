@@ -1,0 +1,302 @@
+(function () {
+    'use strict';
+
+    const POLL_INTERVAL_MS = 3000;
+    const POLL_MAX_ATTEMPTS = 600;
+    let attachment = null;
+
+    function tr(key, fallback, params) {
+        const value = window.t ? window.t(key, params) : null;
+        return value && value !== key ? value : fallback;
+    }
+
+    function getSessionId() {
+        try {
+            return sessionId;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function getAuthToken() {
+        try {
+            return AUTH_TOKEN;
+        } catch (_) {
+            return '';
+        }
+    }
+
+    function authHeaders() {
+        const token = getAuthToken();
+        return token ? { 'Authorization': 'Bearer ' + token } : {};
+    }
+
+    function reportError(message) {
+        if (typeof showError === 'function') showError(message);
+    }
+
+    function setStatus(message) {
+        if (typeof updateStatus === 'function') updateStatus(message);
+    }
+
+    function revokePreview(item) {
+        if (item && item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    }
+
+    function clear() {
+        if (attachment && attachment.controller) attachment.controller.abort();
+        revokePreview(attachment);
+        attachment = null;
+        render();
+    }
+
+    function render() {
+        const container = document.getElementById('script-video-attachment');
+        if (!container) return;
+        container.innerHTML = '';
+        container.hidden = !attachment;
+        if (!attachment) return;
+
+        const preview = document.createElement('video');
+        preview.className = 'script-video-preview';
+        preview.controls = true;
+        preview.muted = true;
+        preview.playsInline = true;
+        preview.preload = 'metadata';
+        preview.src = attachment.previewUrl;
+
+        const info = document.createElement('div');
+        info.className = 'script-video-info';
+        const name = document.createElement('div');
+        name.className = 'script-video-name';
+        name.textContent = attachment.name;
+        name.title = attachment.name;
+        const status = document.createElement('div');
+        status.className = 'script-video-status' + (attachment.error ? ' is-error' : '');
+        if (attachment.uploading) {
+            status.textContent = tr('script_video_uploading', '视频上传中...');
+        } else if (attachment.error) {
+            status.textContent = attachment.error;
+        } else {
+            status.textContent = tr('script_video_ready', '上传完成，发送后将提取视频并改写剧本');
+        }
+        info.appendChild(name);
+        info.appendChild(status);
+
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'script-video-remove';
+        remove.textContent = '×';
+        remove.title = tr('script_video_remove', '移除视频');
+        remove.addEventListener('click', clear);
+
+        container.appendChild(preview);
+        container.appendChild(info);
+        container.appendChild(remove);
+    }
+
+    function choose() {
+        let processing = false;
+        let verifying = null;
+        try {
+            processing = isProcessing;
+            verifying = pendingVerificationId;
+        } catch (_) {}
+        if (processing || verifying) {
+            reportError(tr('script_video_wait_task', '请等待当前任务完成后再上传视频'));
+            return;
+        }
+        if (!getSessionId()) {
+            reportError(tr('script_video_no_session', '会话尚未就绪，请稍后重试'));
+            return;
+        }
+        const input = document.getElementById('script-video-file');
+        if (input) input.click();
+    }
+
+    async function handleFile(file) {
+        if (!file) return;
+        if (!/\.(mp4|mov|webm|avi|mkv)$/i.test(file.name || '')) {
+            reportError(tr('script_video_invalid_type', '仅支持 MP4、MOV、WebM、AVI、MKV 视频'));
+            return;
+        }
+        clear();
+        const controller = new AbortController();
+        const item = {
+            file,
+            name: file.name,
+            url: '',
+            previewUrl: URL.createObjectURL(file),
+            uploading: true,
+            error: '',
+            controller,
+        };
+        attachment = item;
+        render();
+
+        try {
+            const formData = new FormData();
+            formData.append('file', file);
+            formData.append('session_id', getSessionId());
+            formData.append('purpose', 'script_extract');
+            const response = await fetch('/api/upload-agent-video', {
+                method: 'POST',
+                headers: authHeaders(),
+                body: formData,
+                signal: controller.signal,
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || !data.success || !data.url) {
+                throw new Error(data.error || data.message || ('HTTP ' + response.status));
+            }
+            if (attachment !== item) return;
+            item.url = data.url;
+        } catch (error) {
+            if (attachment !== item) return;
+            item.error = error.name === 'AbortError'
+                ? tr('script_video_cancelled', '上传已取消')
+                : (error.message || tr('script_video_upload_failed', '视频上传失败'));
+        } finally {
+            if (attachment === item) {
+                item.uploading = false;
+                item.controller = null;
+                render();
+            }
+        }
+    }
+
+    function hasVideo() {
+        return !!(attachment && attachment.url && !attachment.uploading && !attachment.error);
+    }
+
+    function hasAttachment() {
+        return !!attachment;
+    }
+
+    function getVideoUrl() {
+        return hasVideo() ? attachment.url : '';
+    }
+
+    function buildRewriteMessage(instruction, extractedScript) {
+        const requirement = (instruction || '').trim() || tr(
+            'prompt_video_rewrite',
+            '请分析这个视频并改写为剧本，保留核心剧情，优化节奏、对白和画面表现'
+        );
+        return requirement + '\n\n[视频剧本提取结果]\n' + extractedScript.trim()
+            + '\n[/视频剧本提取结果]\n\n'
+            + tr(
+                'script_video_rewrite_directive',
+                '请按“剧本改写”工作流处理以上内容。以提取稿为事实依据，不要重新编造视频情节；默认另存为改写版本，保留原剧本。'
+            );
+    }
+
+    function stageText(stage, progress) {
+        if (stage === 'frames') return tr('script_extract_stage_frames', '正在提取视频关键帧...');
+        if (stage === 'audio') return tr('script_extract_stage_audio', '正在提取视频音轨...');
+        if (stage === 'asr') {
+            const done = progress && progress.asr_done !== undefined ? progress.asr_done : 0;
+            const total = progress && progress.asr_total !== undefined ? progress.asr_total : 0;
+            return total > 0
+                ? tr('script_extract_stage_asr', '正在转写语音 ({done}/{total})...', { done, total })
+                : tr('script_extract_stage_asr_generic', '正在转写视频语音...');
+        }
+        if (stage === 'llm') return tr('script_extract_stage_llm', '智能体正在撰写视频提取稿...');
+        return tr('script_video_extracting', '正在理解视频内容...');
+    }
+
+    function sleep(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    async function prepareMessage(instruction) {
+        if (attachment && attachment.uploading) {
+            throw new Error(tr('script_video_wait_upload', '视频仍在上传，请等待上传完成'));
+        }
+        if (!hasVideo()) {
+            if (attachment && attachment.error) throw new Error(attachment.error);
+            return instruction;
+        }
+
+        const currentAttachment = attachment;
+        if (currentAttachment.extractedScript) {
+            return buildRewriteMessage(instruction, currentAttachment.extractedScript);
+        }
+
+        const currentSessionId = getSessionId();
+        const response = await fetch(`/api/session/${currentSessionId}/video-script-extract`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHeaders() },
+            body: JSON.stringify({ video_url: currentAttachment.url }),
+        });
+        const created = await response.json().catch(() => ({}));
+        if (!response.ok || !created.success || !created.task_id) {
+            throw new Error(created.error || created.message || tr('script_video_extract_create_failed', '视频理解任务创建失败'));
+        }
+
+        setStatus(stageText('frames'));
+        for (let attempt = 0; attempt < POLL_MAX_ATTEMPTS; attempt++) {
+            const statusResponse = await fetch('/api/video-script-extract/status/' + encodeURIComponent(created.task_id), {
+                headers: authHeaders(),
+            });
+            const statusData = await statusResponse.json().catch(() => ({}));
+            if (!statusResponse.ok || !statusData.success) {
+                throw new Error(statusData.error || statusData.message || tr('script_video_extract_status_failed', '视频理解进度查询失败'));
+            }
+            const task = statusData.task || {};
+            if (task.status === 'success') {
+                const script = task.result && task.result.script;
+                if (!script || !script.trim()) {
+                    throw new Error(tr('script_video_extract_empty', '视频提取结果为空，请重试'));
+                }
+                currentAttachment.extractedScript = script;
+                return buildRewriteMessage(instruction, script);
+            }
+            if (task.status === 'failed') {
+                throw new Error(task.error || tr('script_video_extract_failed', '视频剧本提取失败'));
+            }
+            setStatus(stageText(task.stage, task.progress));
+            await sleep(POLL_INTERVAL_MS);
+        }
+        throw new Error(tr('script_video_extract_timeout', '视频理解超时，请稍后重试'));
+    }
+
+    function init() {
+        const input = document.getElementById('script-video-file');
+        if (input) {
+            input.addEventListener('change', event => {
+                const file = event.target.files && event.target.files[0];
+                event.target.value = '';
+                handleFile(file);
+            });
+        }
+        refreshTranslations();
+        render();
+    }
+
+    function refreshTranslations() {
+        const button = document.getElementById('script-video-upload-btn');
+        if (!button) return;
+        const text = tr('video_rewrite_script_tooltip', '上传视频并改写剧本：支持 MP4、MOV 等格式，最长 15 分钟；自动提取画面与对白后，按你的要求改写');
+        button.title = text;
+        button.setAttribute('aria-label', text);
+    }
+
+    window.ScriptWriterVideo = {
+        choose,
+        clear,
+        handleFile,
+        hasVideo,
+        hasAttachment,
+        getVideoUrl,
+        prepareMessage,
+        buildRewriteMessage,
+        refreshTranslations,
+        completeSent: clear,
+    };
+
+    if (window.ZJTi18n && typeof window.ZJTi18n.on === 'function') {
+        window.ZJTi18n.on('locale-changed', refreshTranslations);
+    }
+
+    document.addEventListener('DOMContentLoaded', init);
+})();

@@ -1,0 +1,219 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { describe, expect, it, vi } from 'vitest';
+
+const root = path.resolve(import.meta.dirname, '../..');
+const videoSource = fs.readFileSync(path.join(root, 'web/js/script_writer_video.js'), 'utf8');
+const writerSource = fs.readFileSync(path.join(root, 'web/js/script_writer.js'), 'utf8');
+const html = fs.readFileSync(path.join(root, 'web/script_writer.html'), 'utf8');
+
+function createVideoHarness({ extractError = '' } = {}) {
+    const calls = [];
+    const fetchMock = vi.fn((url, options = {}) => {
+        calls.push({ url, options });
+        if (url === '/api/upload-agent-video') {
+            return Promise.resolve({
+                ok: true,
+                json: async () => ({ success: true, url: 'https://cdn.example.com/marketing/session/video/sample.mp4' }),
+            });
+        }
+        if (String(url).includes('/video-script-extract/status/')) {
+            return Promise.resolve({
+                ok: true,
+                json: async () => extractError
+                    ? { success: true, task: { status: 'failed', error: extractError } }
+                    : { success: true, task: { status: 'success', result: { script: '# 视频提取稿\n旁白：原视频台词' } } },
+            });
+        }
+        return Promise.resolve({
+            ok: true,
+            json: async () => ({ success: true, task_id: 'extract-task-1' }),
+        });
+    });
+    const formData = [];
+    class FakeFormData {
+        constructor() {
+            this.fields = {};
+            formData.push(this.fields);
+        }
+        append(key, value) {
+            this.fields[key] = value;
+        }
+    }
+    const documentMock = {
+        addEventListener: vi.fn(),
+        getElementById: vi.fn(() => null),
+    };
+    const windowMock = { t: null };
+    const context = {
+        window: windowMock,
+        document: documentMock,
+        fetch: fetchMock,
+        FormData: FakeFormData,
+        AbortController,
+        URL: {
+            createObjectURL: vi.fn(() => 'blob:video-preview'),
+            revokeObjectURL: vi.fn(),
+        },
+        sessionId: '11111111-1111-4111-8111-111111111111',
+        AUTH_TOKEN: 'token-1',
+        showError: vi.fn(),
+        updateStatus: vi.fn(),
+        setTimeout,
+        clearTimeout,
+        console,
+    };
+    vm.runInNewContext(videoSource, context);
+    return {
+        api: windowMock.ScriptWriterVideo,
+        calls,
+        formData,
+        fetchMock,
+        context,
+    };
+}
+
+describe('剧本智能体视频上传与改写', () => {
+    it('页面提供视频入口、附件预览和两种改写需求', () => {
+        expect(html).toContain('id="script-video-upload-btn"');
+        expect(html).toContain('id="script-video-file"');
+        expect(html).toContain('id="script-video-attachment"');
+        expect(html).toContain('/js/script_writer_video.js');
+        expect(html).toContain('css/script_writer_video.css');
+        expect(html).toContain('data-i18n="video_rewrite_script"');
+        expect(html).toContain('data-i18n="rewrite_script"');
+        expect(html).toContain('title="上传视频并改写剧本：支持 MP4、MOV 等格式，最长 15 分钟；自动提取画面与对白后，按你的要求改写"');
+        expect(html).not.toContain('data-i18n="video_rewrite_script:title"');
+    });
+
+    it('悬浮提示在翻译缺失时回退中文，并可切换英文', () => {
+        const { api, context } = createVideoHarness();
+        const button = { title: '', setAttribute: vi.fn() };
+        context.document.getElementById.mockImplementation(id => (
+            id === 'script-video-upload-btn' ? button : null
+        ));
+        context.window.t = vi.fn(() => 'video_rewrite_script_tooltip');
+
+        api.refreshTranslations();
+        expect(button.title).toBe('上传视频并改写剧本：支持 MP4、MOV 等格式，最长 15 分钟；自动提取画面与对白后，按你的要求改写');
+        expect(button.setAttribute).toHaveBeenCalledWith('aria-label', '上传视频并改写剧本：支持 MP4、MOV 等格式，最长 15 分钟；自动提取画面与对白后，按你的要求改写');
+
+        context.window.t = vi.fn(() => 'Rewrite Script from Video');
+        api.refreshTranslations();
+        expect(button.title).toBe('Rewrite Script from Video');
+    });
+
+    it('依次执行上传、创建提取任务、读取结果并构造改写消息', async () => {
+        const { api, calls, formData } = createVideoHarness();
+        const file = { name: 'sample.mp4', size: 1024 };
+
+        await api.handleFile(file);
+        expect(api.hasVideo()).toBe(true);
+        expect(formData[0].purpose).toBe('script_extract');
+        expect(formData[0].session_id).toBe('11111111-1111-4111-8111-111111111111');
+
+        const message = await api.prepareMessage('改成悬疑风格，保留原台词');
+
+        expect(calls).toHaveLength(3);
+        expect(calls[1].url).toContain('/api/session/11111111-1111-4111-8111-111111111111/video-script-extract');
+        expect(JSON.parse(calls[1].options.body).video_url).toContain('sample.mp4');
+        expect(calls[2].url).toContain('/api/video-script-extract/status/extract-task-1');
+        expect(message).toContain('改成悬疑风格，保留原台词');
+        expect(message).toContain('[视频剧本提取结果]');
+        expect(message).toContain('旁白：原视频台词');
+        expect(message).toContain('默认另存为改写版本');
+
+        api.completeSent();
+        expect(api.hasVideo()).toBe(false);
+    });
+
+    it('无文字时使用默认视频改写要求', () => {
+        const { api } = createVideoHarness();
+        const message = api.buildRewriteMessage('', '# 提取稿');
+        expect(message).toContain('请分析这个视频并改写为剧本');
+        expect(message).toContain('# 提取稿');
+    });
+
+    it('任务创建失败后重试复用提取稿，不重复执行视频提取', async () => {
+        const { api, calls } = createVideoHarness();
+        await api.handleFile({ name: 'sample.mp4' });
+
+        const first = await api.prepareMessage('改成悬疑风格');
+        const second = await api.prepareMessage('保留原台词，压缩到一分钟');
+
+        expect(calls).toHaveLength(3);
+        expect(first).toContain('改成悬疑风格');
+        expect(second).toContain('保留原台词，压缩到一分钟');
+        expect(second).toContain('旁白：原视频台词');
+    });
+
+    it('提取失败时保留附件并透出失败原因', async () => {
+        const { api } = createVideoHarness({ extractError: '视觉模型不可用' });
+        await api.handleFile({ name: 'sample.mp4' });
+
+        await expect(api.prepareMessage('改写')).rejects.toThrow('视觉模型不可用');
+        expect(api.hasVideo()).toBe(true);
+    });
+
+    it('新建会话后重新上传使用最新 sessionId，不沿用旧工作流', async () => {
+        const { api, formData, context } = createVideoHarness();
+        await api.handleFile({ name: 'old-session.mp4' });
+
+        const freshSessionId = '22222222-2222-4222-8222-222222222222';
+        context.sessionId = freshSessionId;
+        await api.handleFile({ name: 'fresh-session.mp4' });
+
+        expect(formData).toHaveLength(2);
+        expect(formData[1].session_id).toBe(freshSessionId);
+        expect(formData[1].purpose).toBe('script_extract');
+        expect(api.hasVideo()).toBe(true);
+    });
+
+    it('发送链路携带 video_urls，成功创建任务后才移除附件', () => {
+        expect(writerSource).toContain('window.ScriptWriterVideo.prepareMessage(message)');
+        expect(writerSource).toContain('{ video_urls: [videoUrlForTask] }');
+        expect(writerSource).toContain('window.ScriptWriterVideo.completeSent()');
+        expect(writerSource.indexOf('const taskId = taskData.task_id')).toBeLessThan(
+            writerSource.indexOf('window.ScriptWriterVideo.completeSent()'),
+        );
+    });
+
+    it('翻译未加载时使用中文默认要求，失败提示保留具体原因', () => {
+        const start = writerSource.indexOf('function tOr(key, fallback, params)');
+        const end = writerSource.indexOf('function appendCustomModelSelectOption', start);
+        const context = { window: { t: key => key } };
+        vm.runInNewContext(writerSource.slice(start, end), context);
+
+        expect(context.tOr('prompt_video_rewrite', '请分析这个视频并改写为剧本')).toBe('请分析这个视频并改写为剧本');
+        expect(context.tOr('error_send_message_failed', '发送消息失败: {error}', { error: '模型连接失败' }))
+            .toBe('发送消息失败: 模型连接失败');
+        expect(writerSource).toContain("message = tOr('prompt_video_rewrite'");
+        expect(writerSource).toContain("showError(tOr('error_send_message_failed'");
+    });
+
+    it('视频发送失败时撤回未发送气泡并恢复草稿，任务创建后不误撤回', () => {
+        expect(writerSource).toContain('taskCreated = true');
+        expect(writerSource).toContain('if (hasVideoAttachment && !taskCreated)');
+        expect(writerSource).toContain('removeLastUserBubble();');
+        expect(writerSource).toContain('input.value = displayMessage;');
+        expect(writerSource.indexOf('taskCreated = true')).toBeLessThan(
+            writerSource.indexOf('if (hasVideoAttachment && !taskCreated)'),
+        );
+    });
+
+    it('改写 SOP 已注册且默认保护原稿', () => {
+        const config = JSON.parse(fs.readFileSync(
+            path.join(root, 'script_writer_core/skills/script-orchestrator/sops/sops_config.json'),
+            'utf8',
+        ));
+        const sop = fs.readFileSync(
+            path.join(root, 'script_writer_core/skills/script-orchestrator/sops/sop-rewrite-script.md'),
+            'utf8',
+        );
+        expect(config['sop-rewrite-script']).toEqual({ allowed_tools: [] });
+        expect(sop).toContain('默认另存为新剧本');
+        expect(sop).toContain('不得覆盖原稿');
+        expect(sop).toContain('[视频剧本提取结果]');
+    });
+});
