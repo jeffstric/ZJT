@@ -91,6 +91,16 @@ describe('collectVoiceReferences 行为', () => {
     expect(refs.promptNote).toContain('音频4是角色：王五的音色样本');
   });
 
+  it('已有连线音频为相对路径时，也能与角色 default_voice 归一去重', () => {
+    const m = loadVoiceModule({ minimax_h3_r2v: { supports_voice_input: true } });
+    const refs = m.collectVoiceReferences(
+      'minimax_h3_r2v',
+      CHARACTERS.slice(0, 2),
+      '/upload/character/voice/linyue.wav'
+    );
+    expect(refs.voiceUrls).toEqual(['http://test.local/upload/character/voice/zhangsan.wav']);
+  });
+
   it('appendVoiceReferencePrompt 幂等追加，notifyVoiceReferences 不抛错', () => {
     const m = loadVoiceModule({ seedance_2_0: { supports_voice_input: true } });
     const refs = m.collectVoiceReferences('seedance_2_0', CHARACTERS.slice(0, 1), '');
