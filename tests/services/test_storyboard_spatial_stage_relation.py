@@ -166,3 +166,64 @@ def test_scene827_low_bench_outside_visible_rays_not_emitted():
     assert directive is not None
     assert "李卫国位于画面中央" in directive
     assert "【人物与家具关系】" not in directive
+
+
+# ---- 门窗开闭状态（2026-12-03 分镜1/3：场景默认图开门，成图照抄） ----
+
+CLOSED_DOOR_WORLD = (
+    "makeStage('门框左', 0.1, 0.16, 0.7, 3.2, {h: 2.1});\n"
+    "makeStage('门框右', 0.1, 0.16, -0.3, 3.2, {h: 2.1});\n"
+    "makeStage('门板', 0.9, 0.06, 0.2, 3.05, {h: 2.05});"
+)
+OPEN_DOOR_WORLD = (
+    "makeStage('门框左', 0.1, 0.16, 0.7, 3.2, {h: 2.1});\n"
+    "makeStage('门框右', 0.1, 0.16, -0.3, 3.2, {h: 2.1});\n"
+    # 门轴旋转到与门墙垂直：宽轴沿 Z，视为开启，不强制关闭
+    "makeStage('门板', 0.06, 0.9, 0.75, 2.8, {h: 2.05});"
+)
+
+
+def test_closed_door_emits_state_fact_even_if_scene_photo_is_open():
+    directive, _, _ = build_directive_for_scene(
+        SHOT_808, [CLOSED_DOOR_WORLD], tan_h=0.233,
+        scene_text="程婉坐在桌前，朝门口看了一眼",
+    )
+    assert directive is not None
+    assert "【门窗状态】" in directive
+    assert "门板处于关闭状态" in directive
+    assert "场景参考照片只用于材质与色调" in directive
+
+
+def test_open_door_geometry_does_not_emit_closed_fact():
+    directive, _, _ = build_directive_for_scene(
+        SHOT_808, [OPEN_DOOR_WORLD], tan_h=0.233, scene_text="她站在门口",
+    )
+    assert directive is not None
+    assert "【门窗状态】" not in directive
+
+
+def test_explicit_open_door_text_overrides_closed_geometry():
+    directive, _, _ = build_directive_for_scene(
+        SHOT_808, [CLOSED_DOOR_WORLD], tan_h=0.233,
+        scene_text="她推开门走到走廊里",
+    )
+    assert directive is not None
+    assert "【门窗状态】" not in directive
+
+
+def test_walled_scene_emits_no_extra_structure_fact():
+    world = (
+        "makeStage('左墙', 0.2, 4.2, 1.6, 4.3, {h: 2.8});\n"
+        "makeStage('右墙', 0.2, 4.2, -1.6, 4.3, {h: 2.8});\n"
+        "makeStage('门墙', 3.2, 0.2, 0, 6.4, {h: 2.8});"
+    )
+    directive, _, _ = build_directive_for_scene(SHOT_808, [world], tan_h=0.233)
+    assert directive is not None
+    assert "【空间结构】" in directive
+    assert "不得新增 3D 中不存在的拐角" in directive
+
+
+def test_furniture_only_scene_has_no_structure_fact():
+    directive, _, _ = build_directive_for_scene(SHOT_808, [BENCH_WORLD], tan_h=0.233)
+    assert directive is not None
+    assert "【空间结构】" not in directive

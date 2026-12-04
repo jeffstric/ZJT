@@ -654,3 +654,50 @@ def test_batch_job_rollback_flag_restores_legacy_split(monkeypatch):
     assert len(list_by_job_calls) == 2
     # 3D 镜落到单镜循环被提交
     assert sorted(s["scene_id"] for s in submitted) == [301, 302]
+
+
+def test_three_shot_ref_item_skips_stale_camera_screenshot():
+    """截图后 setCamera 已变：旧截图不得继续作为生图构图真源。"""
+    svc = _service()
+    code = "startScene('a'); setCamera(0, 1, 3, 0, 1, 0, 50);"
+    base = {
+        "three_scene_code": code,
+        "three_shot_ref_image": "upload/x.png",
+    }
+    stale = dict(base, three_shot_actor_visibility={
+        "camera": {
+            "eye": {"x": 9, "y": 1, "z": 3},
+            "target": {"x": 0, "y": 1, "z": 0}, "fov": 50,
+        },
+        "actors": {"程婉": True},
+    })
+    assert svc._three_shot_ref_item(stale) is None
+    fresh = dict(base, three_shot_actor_visibility={
+        "camera": {
+            "eye": {"x": 0, "y": 1, "z": 3},
+            "target": {"x": 0, "y": 1, "z": 0}, "fov": 50,
+        },
+        "actors": {"程婉": True},
+    })
+    assert svc._three_shot_ref_item(fresh) is not None
+
+
+def test_location_chain_includes_world_for_first_shot_of_segment(monkeypatch):
+    """段首镜没有前镜代码时也必须拼 location world，否则门/家具/门窗状态全丢。"""
+    import services.storyboard_agent_cli_service as agent_mod
+
+    world = "startScene('305室内');\nmakeStage('门板', 0.9, 0.06, 0.2, 3.05, {h: 2.05});"
+    monkeypatch.setattr(
+        agent_mod.LocationModel, "get_by_id",
+        lambda location_id: type("Loc", (), {"three_scene_code": world})(),
+    )
+    prompt = {
+        "three_scene_code": "makeActor('程婉', 1.5, 1.95, {pose: 0.55});\n"
+                            "setCamera(-0.88, 1.4, 2.24, 1.5, 0.62, 1.95, 48);",
+        "location": {"id": 6},
+    }
+    chain = agent_mod._compose_location_chain_for_scene(
+        {"sort_order": 0}, prompt, 0.0, [],
+    )
+    assert chain and chain[0] == world
+    assert any("门板" in code for code in chain)

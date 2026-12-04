@@ -1163,13 +1163,27 @@ export function replayToIndex(THREE, previews, index) {
         // location 变更 ∪ startScene 同口径）。形态边界防御：前一镜是
         // legacy 完整序列（无 world_code 字段）时不并入本段——混合形态下
         // legacy 镜没有 is_segment_start 字段，会漏判导致跨形态重放。
+        const currentLocationId = preview.three_scene.location_id;
         let start = index;
-        while (start > 0) {
-            const prev = previews[start - 1];
-            if (!isCodePreview(prev)) break;
-            if (prev.three_scene.is_segment_start) { start--; break; }
-            if (typeof prev.three_scene.world_code !== 'string') break;
-            start--;
+        // 当前镜自身即 location 段首时，段链只含本镜，禁止向前回退穿过段
+        // 边界。composed 模式的 world startScene 只在模板构建时执行一次，
+        // 克隆体重放增量不会清场；一旦回退吞进别的 location 段，那些镜的
+        // makeActor/makeProp 会建到本世界里（真机 world2 故事板3：切回
+        // 305室内的分镜13 残留 305门前段的物业师傅；305门前段分镜9-12
+        // 错位出现 305室内段的手机/便签等道具体块）。
+        if (!preview.three_scene.is_segment_start) {
+            while (start > 0) {
+                const prev = previews[start - 1];
+                if (!isCodePreview(prev)) break;
+                if (prev.three_scene.is_segment_start) { start--; break; }
+                if (typeof prev.three_scene.world_code !== 'string') break;
+                // 二次保险：后端段首标记异常缺失时，按 location_id 变化
+                // 兜底切段，不让跨 location 增量进入本段重放。
+                const prevLocationId = prev.three_scene.location_id;
+                if (currentLocationId != null && prevLocationId != null
+                    && prevLocationId !== currentLocationId) break;
+                start--;
+            }
         }
         const { ctx, helpers } = cloneWorldForShot(
             THREE, composedWorld, preview.three_scene.location_id,

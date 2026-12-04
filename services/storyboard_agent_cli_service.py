@@ -56,6 +56,7 @@ from services.storyboard_spatial.three_composition import (
 from services.storyboard_spatial.three_code import (
     SCENE_START_MARKER,
     compose_chain,
+    extract_last_set_camera,
 )
 from services.storyboard_spatial.three_framing import (
     aspect_from_ratio,
@@ -79,10 +80,11 @@ from services.storyboard_reference_prompt_service import (
     build_spatial_reference_item,
     build_storyboard_reference_items,
     build_voice_casting_note,
+    cameras_match,
     collect_character_voice_references,
     extract_speaking_character_ids,
     extract_storyboard_reference_names,
-    has_spatial_reference_item,
+    has_3d_composition_reference,
     load_known_character_names,
     normalize_character_mention_tokens,
     reference_urls,
@@ -314,7 +316,15 @@ def _compose_location_chain_for_scene(
 
     seg_codes = list(reversed(seg_codes_desc))
     world_code = ""
-    if location_id is not None and seg_codes and SCENE_START_MARKER not in seg_codes[0]:
+    # 段首镜（seg_codes 为空）同样需要 location world：新拆分产物的段首代码
+    # 只有演员/机位，布景全在 location.three_scene_code。旧条件要求 seg_codes
+    # 非空，导致每个 location 段的第一镜丢失门/家具/门窗状态（真机 2026-12-03
+    # 分镜1：world 未入链，【门窗状态】根本没生成，场景照片里的开门继续带偏）。
+    first_chain_code = (
+        seg_codes[0] if seg_codes
+        else str(prompt_json.get("three_scene_code") or "")
+    )
+    if location_id is not None and SCENE_START_MARKER not in first_chain_code:
         try:
             location_row = LocationModel.get_by_id(location_id)
         except Exception:
@@ -947,6 +957,18 @@ class StoryboardAgentCliService:
         url = str((prompt_json or {}).get("three_shot_ref_image") or "").strip()
         if not code or not url:
             return None
+        # 截图后机位/代码已变（如景别守卫、对话调机位、世界重守卫）：旧图与
+        # 当前 setCamera 不一致，传给生图会让文字投影和截图两个机位互相矛盾，
+        # 宁可跳过 3D 图（降级文字）也不用过期构图（真机 2026-12-03 分镜12）。
+        visibility = (prompt_json or {}).get("three_shot_actor_visibility")
+        saved_camera = visibility.get("camera") if isinstance(visibility, dict) else None
+        current_camera = extract_last_set_camera(code)
+        if saved_camera and current_camera and not cameras_match(saved_camera, current_camera):
+            logger.info(
+                "[three-shot] 跳过过期机位截图 scene 代码机位已变化: %s",
+                (prompt_json or {}).get("scene_id") or "",
+            )
+            return None
         return {
             "type": "3D空间构图",
             "name": (
@@ -1016,14 +1038,21 @@ class StoryboardAgentCliService:
                 # 实际存在为前提——CLI 批量生成时前端未截图，参考图里没有
                 # 彩色人偶，「附加参考图中的彩色人偶」会变成无锚点的误导信号
                 # （真机 2026-11-16：auto-generate 全 21 镜带了无锚点颜色行）。
-                three_shot_url_now = str(prompt_json.get("three_shot_ref_image") or "").strip()
+                # 颜色身份行必须与实际传入的 3D 截图一致：过期截图被
+                # _three_shot_ref_item 跳过时，也不能再提「附加参考图中的人偶」。
+                three_shot_usable = bool(self._three_shot_ref_item(prompt_json))
                 actor_visibility = resolve_three_shot_actor_visibility(
                     prompt_json, aspect=directive_aspect,
                 )
+                scene_text_for_doors = " ".join(
+                    str(prompt_json.get(key) or "")
+                    for key in ("opening_frame_description", "scene_detail", "scene_desc")
+                )
                 composition_directive, _, _ = build_directive_for_scene(
                     three_code, chain_codes, tan_h=directive_tan_h,
-                    include_color_identity=bool(three_shot_url_now),
+                    include_color_identity=three_shot_usable,
                     actor_visibility=actor_visibility,
+                    scene_text=scene_text_for_doors,
                 )
             except (TypeError, ValueError):
                 composition_directive = None
@@ -1178,6 +1207,34 @@ class StoryboardAgentCliService:
                 item for item in reference_items
                 if item.get("source_type") != "location"
             ]
+        # 门状态冲突隔离：3D 几何已高置信判定门关闭，而场景默认照片可能是
+        # 另一时刻的敞开状态。实测即使文字明确「保持关闭」，GPT Image 仍会
+        # 照抄照片里的开门（2026-12-03 分镜1 两次复现）。有 3D 截图时直接
+        # 不把 location 写实图交给模型，保留 3D 构图 + 角色/道具图与文字；
+        # 对面图/场景 plate 同属 location 项，一并移除，避免换张图继续带偏。
+        scene_prompt_text = str(context.get("image_prompt") or "")
+        structure_fact = "【空间结构】" in scene_prompt_text
+        door_fact = "【门窗状态】" in scene_prompt_text
+        if three_ref and (structure_fact or door_fact) and not suppress_scene_plate:
+            before_count = len(reference_items)
+            reference_items = [
+                item for item in reference_items
+                if item.get("source_type") != "location"
+            ]
+            if len(reference_items) != before_count:
+                hard_rules = []
+                if structure_fact:
+                    hard_rules.append("不得新增 3D 中不存在的拐角、岔路、墙体转折或门洞")
+                if door_fact:
+                    hard_rules.append("门必须保持关闭、门板完整封住门洞")
+                prompt_text = str(prompt_text or "").rstrip() + (
+                    "\n【本镜硬约束】" + "；".join(hard_rules)
+                    + "；不得根据任何参考照片改变空间结构或门的开闭状态。"
+                )
+                logger.info(
+                    "[three-shot] scene=%s 检测到结构/门状态事实，已移除冲突的场景写实参考图（%d→%d 张）",
+                    scene_id, before_count, len(reference_items),
+                )
         reference_urls = [item["url"] for item in reference_items if item.get("url")]
 
         # 外部 location grid readiness check（Phase 6）：
@@ -5007,12 +5064,23 @@ class StoryboardAgentCliService:
         # 由生图模型识别。把设定档案（尤其道具的「规格/功能/背景/剧情作用/象征意义」、
         # 场景的「类型/规模/剧情作用」、角色外貌）塞进文本会浪费 token 且干扰画面，
         # 也与「角色外貌交给角色库/参考图」的解析规则保持一致。
-        del characters, location, props  # 保留签名以兼容调用方，仅不再用于拼接
+        del characters, props  # 保留签名以兼容调用方；角色/道具设定仍不拼接
         parts = [
             prompt_json.get("scene_desc"),
             prompt_json.get("perspective"),
             prompt_json.get("lighting"),
         ]
+        # 有 3D 结构事实时会移除 location 写实图，材质改由这段文字承接；
+        # 只取 material_caption（材质/色调），不引入场景名、剧情作用或空间设定。
+        material_caption = (
+            location.get("material_caption") if isinstance(location, dict)
+            else getattr(location, "material_caption", None)
+        )
+        if str(material_caption or "").strip():
+            parts.append(
+                "环境材质（只参考材质与色调，不改变 3D 空间结构）："
+                + str(material_caption).strip()
+            )
         title = _get_field(scene, "title")
         if title:
             parts.insert(0, title)
@@ -5284,7 +5352,14 @@ class StoryboardAgentCliService:
             if item_type:
                 # item_type alone is enough (e.g. asset legend with empty name),
                 # which build_reference_legend renders as "图N是{type}。".
-                normalized.append({"type": item_type, "name": name, "url": item.get("url") or ""})
+                normalized.append({
+                    "type": item_type,
+                    "name": name,
+                    "url": item.get("url") or "",
+                    # 保留来源：append_reference_legend 据此追加 3D 参考优先级
+                    # （three_shot 与 spatial_reference 是两种不同截图入口）。
+                    "source_type": item.get("source_type"),
+                })
             else:
                 fallback_lines.append(f"图{index}是{item.get('label') or '参考图'}。")
         if normalized and not fallback_lines:
@@ -5294,7 +5369,7 @@ class StoryboardAgentCliService:
             prompt = f"{prompt}\n\n参考图说明：\n{suffix}"
         # 空间参考图除图例外还需使用说明：人偶是站位示意不是外观，防止生图
         # 模型把素色人偶造型/灰蓝色调当成最终画面（外观以角色参考图为准）。
-        if has_spatial_reference_item(list(reference_items)):
+        if has_3d_composition_reference(list(reference_items)):
             prompt = f"{prompt}\n\n{SPATIAL_REFERENCE_USAGE_NOTE}"
         return prompt
 

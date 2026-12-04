@@ -167,10 +167,73 @@ def test_prompts_reuse_split_requirements_and_caption():
     # 任务包装只讲形态与输出格式
     assert "不做剧本拆分" in system_prompt
     assert "three_scene_code" in system_prompt
+    # 照片取景边界（2026-12-03 305门前 9 米走廊事故）：局部可见优先于
+    # 通用条款的完整房间/留入口要求，描述中照片外内容不得照建
+    assert "照片取景边界原则" in system_prompt
+    assert "8~9 米长的通道" in system_prompt
+    assert "以照片为准" in user_prompt
 
     _system, retry_prompt = gen.build_generation_prompts("保安更衣室", "", ["体块不足"])
     assert "体块不足" in retry_prompt
     assert gen.THREE_SCENE_CODE_REQUIREMENTS in retry_prompt
+    assert "删除" in retry_prompt and "多余的结构和物件" in retry_prompt
+
+
+OLD_DOOR_WORLD = """startScene('305门前');
+makeStage('地面', 3.2, 5.2, 0, 3.8, {h: 0.02});
+makeStage('门墙左段', 1.65, 0.2, 0.775, 6.4, {h: 2.8});
+makeStage('305防盗门', 1.0, 0.08, -0.55, 6.22, {h: 2.05});
+makeStage('305门框左', 0.08, 0.12, -1.09, 6.26, {h: 2.15});
+makeStage('配电箱箱体', 0.55, 0.18, 0.55, 6.2, {h: 0.7, y: 1.35});"""
+
+NEW_DOOR_WORLD = """startScene('305门前');
+makeStage('地面', 3.2, 3.2, 0, 0, {h: 0.02});
+makeStage('305防盗门', 1.0, 0.08, -1.12, 1.5, {h: 2.1});
+makeStage('305门框左', 0.12, 0.12, -1.62, 1.55, {h: 2.1});
+makeProp('工具包', 0.3, 1.0, {id: 'prop_008', y: 0.9});"""
+
+
+def test_main_door_center_ignores_frame_and_distribution_box():
+    door = gen._main_door_center(OLD_DOOR_WORLD)
+    assert door and door["name"] == "305防盗门"
+    assert door["x"] == -0.55 and door["z"] == 6.22
+    assert gen._main_door_center("startScene('空');\nmakeStage('地面', 3, 3, 0, 0);") is None
+
+
+def test_align_world_to_previous_shifts_all_stage_and_prop_coordinates():
+    """门墙 z=6.4→1.5 的坐标漂移：整体平移回旧门基准，分镜坐标不失效。"""
+    aligned = gen.align_world_to_previous(NEW_DOOR_WORLD, OLD_DOOR_WORLD)
+    assert aligned["applied"] is True
+    assert abs(aligned["dx"] - 0.57) < 1e-6
+    assert abs(aligned["dz"] - 4.72) < 1e-6
+    door = gen._main_door_center(aligned["world_code"])
+    assert abs(door["x"] + 0.55) < 0.01
+    assert abs(door["z"] - 6.22) < 0.01
+    # makeStage 与 makeProp 的参数位置不同，都要平移
+    assert "makeStage('地面', 3.2, 3.2, 0.57, 4.72" in aligned["world_code"]
+    assert "makeProp('工具包', 0.87, 5.72" in aligned["world_code"]
+    assert aligned["warning"] == ""
+
+
+def test_align_camera_and_no_door_fail_open():
+    camera = {"eye": {"x": 0.1, "y": 1.6, "z": -1.1},
+              "target": {"x": -1.0, "y": 1.4, "z": 1.1}, "fov": 45}
+    shifted = gen._shift_camera_xz(camera, 0.57, 4.72)
+    assert shifted["eye"]["x"] == 0.67 and shifted["eye"]["z"] == 3.62
+    assert camera["eye"]["z"] == -1.1  # 入参不被修改
+    no_door = "startScene('走廊');\nmakeStage('地面', 3, 3, 0, 0);"
+    result = gen.align_world_to_previous(NEW_DOOR_WORLD, no_door)
+    assert result["applied"] is False
+
+
+def test_previous_world_section_locks_coordinates_in_prompt():
+    _system, user = gen.build_generation_prompts(
+        "305门前", "一小段走廊", previous_world_code=OLD_DOOR_WORLD)
+    assert "上一版布局 · 坐标锁定" in user
+    assert "严禁整体平移、旋转、镜像或重设比例" in user
+    assert "305防盗门" in user
+    _system2, user2 = gen.build_generation_prompts("新场景", "")
+    assert "上一版布局" not in user2
 
 
 def test_image_caption_is_the_split_caption():
@@ -245,6 +308,20 @@ def test_generate_retries_once_then_builds_world_with_anchors(monkeypatch):
         assert call["max_tokens"] == gen._GEN.MAX_OUTPUT_TOKENS
     codes = [item["code"] for item in result["diagnostics"]]
     assert "location_world_generated" in codes and "location_anchor_from_photo" in codes
+
+
+def test_generate_relocks_coordinates_on_regeneration(monkeypatch):
+    """已有世界重新生成：prompt 锁坐标，落库前主门平移回旧基准。"""
+    location = _location(three_scene_code=OLD_DOOR_WORLD)
+    reply = json.dumps({"three_scene_code": NEW_DOOR_WORLD}, ensure_ascii=False)
+    calls = _fake_dependencies(monkeypatch, [reply])
+    result = asyncio.run(gen.generate_location_world(location))
+    assert "上一版布局 · 坐标锁定" in calls[0]["user"]
+    assert result["coordinate_alignment"]["applied"] is True
+    door = gen._main_door_center(result["world_code"])
+    assert abs(door["z"] - 6.22) < 0.01
+    codes = [item["code"] for item in result["diagnostics"]]
+    assert "location_world_coordinate_aligned" in codes
 
 
 def test_generate_falls_back_to_generated_camera_when_photo_solve_unavailable(monkeypatch):

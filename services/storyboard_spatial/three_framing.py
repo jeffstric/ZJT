@@ -51,6 +51,7 @@ from .three_collision import (
     parse_actor_poses,
     parse_prop_positions,
     repair_collision_step,
+    rewrite_actor_call,
 )
 
 # ---- 景别 → 必须完整入画的身体 y 区间（米，按 1.75m 预览人偶） ----
@@ -534,6 +535,106 @@ def _retreat_limit_for(
     if wall is None:
         return None
     return max(wall, start_dist)
+
+
+# 机位已经在墙/门另一侧时，绕焦点搜索合法观察方向的候选旋转角（度）。
+_CAMERA_WALL_SEARCH_ANGLES = (
+    0.0, 20.0, -20.0, 40.0, -40.0, 60.0, -60.0,
+    90.0, -90.0, 120.0, -120.0, 150.0, -150.0, 180.0,
+)
+_CAMERA_WALL_MIN_DIST = 0.75
+
+
+def ensure_camera_clear_of_stage(
+    camera: Dict[str, Any],
+    stage_blocks: Sequence[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], str]:
+    """把已经位于墙/门另一侧的机位拉回可视线一侧（通用，纯函数）。
+
+    ``retreat_limit_dist`` 只限制继续后退，不会纠正「模型/orbit 把 eye 写到
+    墙外」的既成事实。这里从 target→eye 射线求第一个挡视线高体块：若 eye 已
+    越过它，先尝试绕 target 旋转观察方向（±20°/40°/…，保持原距离），选第一
+    个能在墙前留下 ≥0.75m 距离的方向；都不行才沿原方向钳到墙前。
+
+    返回 ``(camera, note)``：未调整时 note 为空。target/fov/eye_y 保持不变。
+    """
+    if not isinstance(camera, dict) or not stage_blocks:
+        return camera, ""
+
+    def _xyz(value: Any) -> Tuple[float, float, float]:
+        if isinstance(value, dict):
+            return float(value["x"]), float(value["y"]), float(value["z"])
+        return float(value[0]), float(value[1]), float(value[2])
+
+    try:
+        raw_eye = camera["eye"]
+        eye = _xyz(raw_eye)
+        target = _xyz(camera["target"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return camera, ""
+    dx, dz = eye[0] - target[0], eye[2] - target[2]
+    distance = math.hypot(dx, dz)
+    if distance <= 1e-6:
+        return camera, ""
+    hx, hz = dx / distance, dz / distance
+
+    def _wall_limit(ux: float, uz: float) -> Optional[float]:
+        return retreat_limit_dist(
+            (target[0], target[2]), (ux, uz),
+            eye[1], target[1], stage_blocks,
+        )
+
+    wall = _wall_limit(hx, hz)
+    if wall is None or distance <= wall + 1e-6:
+        return camera, ""
+
+    # 优先「仍能保持 ≥80% 原距离」的方向（避免中景被墙逼成特写），同档取
+    # 偏转最小者；若都做不到，再在所有可行方向里取距离最大的。
+    preferred_min = max(_CAMERA_WALL_MIN_DIST, distance * 0.8)
+    best: Optional[Tuple[Tuple[bool, float, float], float, float, float, float]] = None
+    for angle in _CAMERA_WALL_SEARCH_ANGLES:
+        radians = math.radians(angle)
+        cos_a, sin_a = math.cos(radians), math.sin(radians)
+        ux = hx * cos_a - hz * sin_a
+        uz = hx * sin_a + hz * cos_a
+        direction_wall = _wall_limit(ux, uz)
+        candidate_dist = distance if direction_wall is None else min(distance, direction_wall)
+        if candidate_dist < _CAMERA_WALL_MIN_DIST:
+            continue
+        score = (candidate_dist >= preferred_min, -abs(angle), candidate_dist)
+        if best is None or score > best[0]:
+            best = (score, angle, ux, uz, candidate_dist)
+    if best is not None:
+        _score, angle, ux, uz, candidate_dist = best
+        new_eye = (
+            target[0] + ux * candidate_dist,
+            eye[1],
+            target[2] + uz * candidate_dist,
+        )
+        shifted = dict(camera)
+        shifted["eye"] = (
+            {"x": new_eye[0], "y": new_eye[1], "z": new_eye[2]}
+            if isinstance(raw_eye, dict) else new_eye
+        )
+        note = (
+            "原机位位于墙/门另一侧（视线穿过高体块），"
+            + (f"已绕焦点旋转 {angle:+.0f}°" if angle else "已拉回体块前")
+            + f"并调整到距焦点 {candidate_dist:.2f} 米的可视线位置"
+        )
+        return shifted, note
+
+    # 所有绕行方向都没有足够空间：沿原方向钳到墙前（可能较近），至少不再穿墙。
+    candidate_dist = max(min(distance, wall), 0.35)
+    new_eye = (target[0] + hx * candidate_dist, eye[1], target[2] + hz * candidate_dist)
+    shifted = dict(camera)
+    shifted["eye"] = (
+        {"x": new_eye[0], "y": new_eye[1], "z": new_eye[2]}
+        if isinstance(raw_eye, dict) else new_eye
+    )
+    return shifted, (
+        "原机位位于墙/门另一侧，且周围没有足够绕行空间；"
+        f"已沿原视线钳到距焦点 {candidate_dist:.2f} 米处，请在 3D 编辑器核对构图"
+    )
 
 
 # 躯干代表点高度（米）：与前端 web/js/storyboard/spatial_camera_edit.js
@@ -1232,6 +1333,20 @@ def _push_embedded_actors_off_lens(
     return code, messages
 
 
+def _scene_requires_stand(scene_text: Any) -> bool:
+    """本镜文字是否明确要求站姿（含「站/起身」且没有「坐/蹲」冲突词）。
+
+    只处理无歧义文本；「坐下又站起」这类同时含坐/蹲的描述保持 fail-open，
+    避免把刻意的坐姿镜头误改成站姿。
+    """
+    text = str(scene_text or "")
+    if not text:
+        return False
+    if "坐" in text or "蹲" in text:
+        return False
+    return "站" in text or "起身" in text
+
+
 def repair_framing_sequence(
     items: Sequence[Dict[str, Any]],
     aspect: float = DEFAULT_FRAMING_ASPECT,
@@ -1290,6 +1405,39 @@ def repair_framing_sequence(
             results.append({"code": code, "diagnostics": diagnostics, "changed": False})
             continue
         matched = match_actor_names(list(state.keys()), in_frame_names)
+        # 姿态连续性：moveActor 不写 pose 会继承前镜。前镜坐着、本镜描述已明确
+        # 站起时，LLM 常漏写 pose:1——守卫会把坐姿 band 误当成正确区间（真机
+        # 2026-12-03 故事板3 分镜4/5：pose 0.55 继承到站立书写镜，target 0.62
+        # 被判合理，3D 截图只剩裁切半身）。先按无歧义的「站/起身」文本纠正。
+        if _scene_requires_stand((item or {}).get("scene_text")):
+            pose_fixed: List[str] = []
+            for actor_name in matched:
+                if actor_name not in state or pose_state.get(actor_name, 1.0) >= 0.9:
+                    continue
+                ax, az = state[actor_name]
+                new_code = rewrite_actor_call(code, actor_name, ax, az, pose=1.0)
+                if new_code == code:
+                    # 本镜没有该角色调用（站位继承自前镜）：补一条带 pose 的增量
+                    new_code = insert_move_actor_before_camera(
+                        code, actor_name, ax, az, pose=1.0)
+                if new_code != code:
+                    code = new_code
+                    pose_fixed.append(actor_name)
+            if pose_fixed:
+                parsed = parse_three_code(code)
+                state.update(parsed["actors"])
+                pose_state.update(parse_actor_poses(code))
+                chain[-1] = code
+                camera = parsed.get("camera") or camera
+                diagnostics.append({
+                    "code": "stance_pose_reset_to_stand",
+                    "severity": "info",
+                    "message": (
+                        f"本镜描述明确为站姿，但 {'、'.join(pose_fixed)} 继承了前镜"
+                        "坐/蹲姿态；已补 pose:1 并按站姿校验景别"
+                    ),
+                    "shot_ref": shot_ref,
+                })
         # 镜头嵌入人物（OTS 豁免的下限，2026-11-28 板23 分镜3）：豁免的前提是
         # 「贴机位角色只占画面边缘的前景肩膀」；角色贴到镜头上时前提不成立
         # （真机 0.21m，人偶占满 3D 截图，构图指令还把人标成「画面外」）。
@@ -1396,6 +1544,17 @@ def repair_framing_sequence(
             results.append({"code": code, "diagnostics": diagnostics,
                             "changed": code != original_code})
             continue
+        # 无 orbit 的镜头同样可能由 LLM/对话把 eye 写到墙后；取景 band 修复
+        # 只限制后退，不主动拉回，这里统一补一道穿墙纠正。
+        new_cam, camera_wall_note = ensure_camera_clear_of_stage(
+            new_cam, (item or {}).get("stage_blocks") or ())
+        if camera_wall_note:
+            diagnostics.append({
+                "code": "camera_wall_clamped",
+                "severity": "warning",
+                "message": camera_wall_note,
+                "shot_ref": shot_ref,
+            })
         new_code = rewrite_set_camera(code, new_cam)
         shot_label = (item or {}).get("shot_type") or ""
         wall_note = "（已到墙体）" if info.get("wall_limited") else ""

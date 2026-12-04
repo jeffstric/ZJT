@@ -4384,6 +4384,10 @@ def reguard_storyboards_for_location_world(location_id: int) -> Dict[str, int]:
                 continue
             prompt = scene.get('prompt_json')
             prompt = dict(prompt) if isinstance(prompt, dict) else {}
+            # 幂等：碰撞/锚定两条守卫可能对同一站位互相覆盖，但最终代码与
+            # 落库值一致时不重复写库（也避免 update_time/审计噪音）。
+            if str(prompt.get('three_scene_code') or '') == str(repair.get('code') or ''):
+                continue
             prompt['three_scene_code'] = repair['code']
             try:
                 StoryboardSceneModel.update(int(scene_id), prompt_json=prompt)

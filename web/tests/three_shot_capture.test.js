@@ -51,6 +51,7 @@ vi.mock('../js/storyboard/state.js', () => ({
 
 const {
     ensureThreeShotRefImage,
+    hashThreeSceneCode,
     measureShotActorVisibility,
 } = await import('../js/storyboard/three_shot_capture.js');
 
@@ -168,5 +169,17 @@ describe('ensureThreeShotRefImage', () => {
             actors: { 李卫国: false, 王小胖: true },
         });
         expect(scene._fullPrompt.three_shot_actor_visibility).toEqual(payload.three_shot_actor_visibility);
+    });
+});
+
+describe('three scene code hash (截图保鲜)', () => {
+    it('same code is stable and any camera/pose change yields a different hash', () => {
+        const base = "moveActor('程婉', 1.2, 2.0, {facing: 24});\nsetCamera(2.88, 1.55, 1.67, 1.2, 1.12, 2, 45);";
+        expect(hashThreeSceneCode(base)).toBe(hashThreeSceneCode(base));
+        expect(hashThreeSceneCode(base)).toMatch(/^h[0-9a-z]+$/);
+        expect(hashThreeSceneCode(base.replace('1.12', '0.62'))).not.toBe(hashThreeSceneCode(base));
+        expect(hashThreeSceneCode(base.replace('{facing: 24}', '{facing: 24, pose: 1}')))
+            .not.toBe(hashThreeSceneCode(base));
+        expect(hashThreeSceneCode('')).toBe(hashThreeSceneCode(''));
     });
 });

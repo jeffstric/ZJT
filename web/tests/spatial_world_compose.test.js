@@ -288,6 +288,110 @@ describe('mixed legacy/composed previews (形态边界防御)', () => {
     });
 });
 
+describe('cross-location segment boundary (world2 故事板3 分镜9-13 事故回归)', () => {
+    // 真机结构：loc6 段（分镜1）→ loc11 段（分镜2-3）→ 切回 loc6（分镜4）。
+    // 段首镜的增量链只能包含本段代码：回退穿过 location 段边界会把别的
+    // 场景的 makeActor/makeProp 重放到本世界克隆体上——分镜13 物业师傅
+    // 残留 305室内、分镜9-12 305室内道具错位到 305门前。
+    const WORLD_A = [
+        "startScene('305室内');",
+        "makeStage('地面', 5.2, 6.4, 0, 0, {h: 0.02});",
+    ].join('\n');
+    const WORLD_B = [
+        "startScene('305门前');",
+        "makeStage('走廊地面', 6, 4, 1.5, 0, {h: 0.02});",
+        "makeStage('305防盗门', 1, 0.06, 0, -1.58, {h: 2.1});",
+    ].join('\n');
+    const shot = (title, locationId, worldCode, isSegmentStart, code) => ({
+        title,
+        three_scene: {
+            kind: 'three_code',
+            world_code: worldCode,
+            location_id: locationId,
+            is_segment_start: isSegmentStart,
+            code,
+        },
+    });
+    const THREE_LOC_PREVIEWS = [
+        shot('分镜1', 6, WORLD_A, true,
+            "makeActor('程婉', 0, -1, {facing: 180});\n"
+            + "makeProp('手机', 1.2, 2.6, {id: 'prop_003', y: 0.76});\n"
+            + "setCamera(0, 1.5, -3, 0, 1.2, 0, 45);"),
+        shot('分镜2', 11, WORLD_B, true,
+            "makeActor('程婉', 0, -0.95, {facing: 180});\n"
+            + "makeActor('物业师傅', 1.15, -0.55, {facing: 250});\n"
+            + "setCamera(0.55, 1.5, -2.6, 0.35, 1.25, -0.85, 45);"),
+        shot('分镜3', 11, WORLD_B, false,
+            "moveActor('物业师傅', 1.1, -1.05, {facing: 278, pose: 1});\n"
+            + "setCamera(2.74, 1.6, -0.02, 0.1, 1.4, -0.9, 45);"),
+        // 切回 loc6：本镜只有程婉，物业师傅不得跨场景残留
+        shot('分镜4', 6, WORLD_A, true,
+            "moveActor('程婉', 0.2, 2.5, {facing: 180, pose: 1});\n"
+            + "setCamera(0.2, 1.45, 0.3, 0.2, 1.35, 2.6, 45);"),
+    ];
+
+    it('段首镜不向前吞并其他 location 段：切回 loc6 无物业师傅/无 loc11 道具', () => {
+        const restoreCanvas = installCanvas();
+        try {
+            const THREE = fakeThree();
+            const replay = replayToIndex(THREE, THREE_LOC_PREVIEWS, 3);
+            expect(Object.keys(replay.ctx.actors)).toEqual(['程婉']);
+            expect(replay.ctx.actors['物业师傅']).toBeFalsy();
+            // 链只含本镜：段首镜 chainStart 指向自己
+            expect(replay.chainStart).toBe(3);
+            expect(replay.chainLength).toBe(1);
+            expect(replay.ctx.replayErrors).toEqual([]);
+        } finally {
+            restoreCanvas();
+        }
+    });
+
+    it('loc11 段首镜不回退吞并 loc6 段：loc6 的手机道具不得建在走廊', () => {
+        const restoreCanvas = installCanvas();
+        try {
+            const THREE = fakeThree();
+            const replay = replayToIndex(THREE, THREE_LOC_PREVIEWS, 1);
+            expect(Object.keys(replay.ctx.actors).sort()).toEqual(['物业师傅', '程婉']);
+            expect(replay.ctx.props['prop_003']).toBeFalsy();
+            expect(replay.chainStart).toBe(1);
+            expect(replay.chainLength).toBe(1);
+        } finally {
+            restoreCanvas();
+        }
+    });
+
+    it('段内镜仍从本段段首起链（正常回退不被误伤）', () => {
+        const restoreCanvas = installCanvas();
+        try {
+            const THREE = fakeThree();
+            const replay = replayToIndex(THREE, THREE_LOC_PREVIEWS, 2);
+            expect(Object.keys(replay.ctx.actors).sort()).toEqual(['物业师傅', '程婉']);
+            expect(replay.chainStart).toBe(1);
+            expect(replay.chainLength).toBe(2);
+            // 段内 moveActor 生效
+            expect(replay.ctx.actors['物业师傅'].position.z).toBe(-1.05);
+        } finally {
+            restoreCanvas();
+        }
+    });
+
+    it('段首标记缺失时按 location_id 变化兜底切段（后端标记防线失效的二次保险）', () => {
+        const restoreCanvas = installCanvas();
+        try {
+            const THREE = fakeThree();
+            // 故意把分镜4 的 is_segment_start 错标为 false，location_id 仍应切段
+            const broken = THREE_LOC_PREVIEWS.map((p, i) => i === 3
+                ? { ...p, three_scene: { ...p.three_scene, is_segment_start: false } }
+                : p);
+            const replay = replayToIndex(THREE, broken, 3);
+            expect(Object.keys(replay.ctx.actors)).toEqual(['程婉']);
+            expect(replay.ctx.actors['物业师傅']).toBeFalsy();
+        } finally {
+            restoreCanvas();
+        }
+    });
+});
+
 describe('same-name actor replacement (storyboard18 scene830)', () => {
     it('段首再次 makeActor 只替换旧实例，后续重放不残留两个李卫国', () => {
         const restoreCanvas = installCanvas();

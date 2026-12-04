@@ -1693,3 +1693,137 @@ eye     = actor + distance × (cos(orbit°) × forward + sin(orbit°) × right)
 - `tests/llm/test_script_parser_spatial_layout_prompt.py` /
   `tests/llm/test_script_parser_three_prompt.py`：JSON 示例字段、五档定义与
   「后端重写 setCamera eye」说明。
+
+## 23. 跨 location 段边界穿透修复（2026-12-03，world2 故事板3 分镜9-13）
+
+### 23.1 事故现象
+
+同故事板出现 `305室内(loc6) → 305门前(loc11) → 305室内(loc6)` 的三段
+结构后：①切回 305室内的分镜13，3D 房间里残留只在 305门前段出场的
+「物业师傅」；②305门前段分镜9-12 出现 305室内段的手机/便签/笔道具
+体块，门与配电箱附近观感错位。
+
+### 23.2 根因
+
+`replayToIndex` 的 composed 分支回溯段首时，循环只判定「前一镜是否
+段首」，漏判「**当前镜自身就是段首**」。段首镜于是继续向前吞并，直到
+撞上更早一段的段首并把它也并入链：在**当前镜所属 location 的世界克隆体**
+上重放了别的 location 段的全部增量。composed 模式下 world 的
+`startScene` 只在世界模板构建时执行一次，克隆体重放不清场，跨段
+`makeActor`/`makeProp` 便永久留在本世界。后端下发的 `is_segment_start`
+与 `location_id` 经真实载荷复算均正确，缺陷纯在前端重放入口。
+
+### 23.3 修复（双保险）
+
+1. 当前镜 `three_scene.is_segment_start === true` 时不进入回退循环，
+   `chainStart = index`、`chainLength = 1`；
+2. 回退循环内追加 `location_id` 变化兜底：相邻镜 location 不同即切段，
+   即使后端段首标记异常缺失也不跨段重放。
+
+所有重放消费方（预览弹窗、`spatial_snapshot`、`three_shot_capture`、
+`three_topview_capture`）共用 `replayToIndex`，一处修复全覆盖。后端
+链构建（`_segment_chain_codes`、`_compose_location_chain_for_scene`）
+本就按 location 变更 break，无同类缺陷。
+
+### 23.4 测试
+
+- `web/tests/spatial_world_compose.test.js` 新增
+  `cross-location segment boundary` 描述块（4 例）：段首镜不吞并前段、
+  段内镜正常回退、段首标记缺失时 location_id 兜底切段；
+- 真机 16 镜载荷端到端对拍（临时测试，验证后移除）：分镜13 actors
+  恰为 `['程婉']`、分镜9 无 `prop_003/005/006` 泄漏、分镜12 段链
+  `chainStart=8/chainLength=4`；旧代码同载荷 5 例失败、修复后全绿。
+
+## 24. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03，故事板3 分镜5）
+
+### 24.1 事故链
+
+用户投诉分镜5 成图人物位置与 3D 不符、门被画成敞开，而相符审查未拦截。
+逐层取证发现不是单一 bug，而是一条失效链：
+
+1. 分镜1–3 程婉坐姿 `pose:0.55`；分镜4/5 的 `scene_desc` 已明确「站在门框
+   内侧书写」，但 `moveActor` 未写 `pose:1`，于是坐姿被继承。
+2. `repair_framing_sequence` 用 `pose_state` 缩放景别 band，中景下界被放到
+   约 0.25–0.4m；分镜5 的 `target y=0.62` 因此被误判为「符合坐姿中景」，
+   机位未修（单镜无 pose 继承时会修到 y≈1.12）。
+3. 3D 机位截图只有程婉被裁切的下半身，场景/便签墙/门几乎不可见；可见性
+   测量又是「任一顶点在视锥内即 visible」，仍标记 `visible=true`。
+4. `ensureThreeShotRefImage` 只要已有 `three_shot_ref_image` 就永不重拍，
+   机位修正后坏截图也会继续复用。
+5. 生图（image_edit）把坏 3D 截图放在首位，模型无法读取位置关系，转而
+   照抄场景默认图——默认图里门是敞开的——于是人物被放到门边、门敞开。
+6. 相符审查的场景维度没有明确检查门窗开闭状态，且仍把不可读的 3D 截图
+   当作可靠对照，存在误判 pass 的空间。
+
+### 24.2 修复
+
+- **姿态连续性**：`repair_framing_sequence` 读取 items 的 `scene_text`；
+  文本含「站/起身」且不含「坐/蹲」时，对继承 `pose<0.9` 的角色把最后一次
+  actor 调用改写为 `pose:1`（本镜无调用则插入增量），再按站姿 band 修机位。
+  含坐/蹲冲突词的描述保持 fail-open。
+- **补建/重新生成路径补齐景别守卫**：`shot_three_scene_generate` 此前只有
+  碰撞 + 槽位锚定，现在在碰撞后调用 `repair_framing_sequence`，输入
+  `perspective`、`character_desc`/`【【名】】` 与 `scene_desc`，与拆分同链。
+- **截图保鲜**：`three_shot_capture.js` 新增 `hashThreeSceneCode`，截图写回
+  `three_shot_ref_code_hash`；只有 hash 与当前代码一致才复用。2026-12-03
+  之前的旧截图没有 hash，下次生图前一律自动重拍，避免坏图长期污染。
+- **参考图优先级**：`append_reference_legend` 对 `three_shot` 与
+  `spatial_reference` 两类 3D 截图统一追加优先级说明——3D 决定机位/站位/
+  构图，角色图决定身份外观，场景图只提供材质色调，不得改变结构、人物位置、
+  门窗位置与开闭状态。agent CLI 的归一化参考 items 保留 `source_type`，
+  否则 `three_shot` 会漏掉该说明。
+- **审查口径**（`config/shot_conformity_constants.py`）：门窗开闭状态纳入
+  场景空间一致性；3D 截图严重裁切/不可读时 verdict 最多 flawed、不得
+  pass；场景照片不得作为门开闭与人物位置依据。
+
+### 24.3 存量与验证
+
+- 故事板3 全板按 location 段重跑景别守卫：7 镜改写机位/姿态；分镜5
+  （scene 288）`target y 0.62→1.12`，站姿修复后与旧木椅的碰撞由守卫把
+  x 1.2→0.9，复算碰撞/槽位均为 0。
+- 相关 Python 235 例通过（framing/collision/补建/参考图/相符审查/首帧分流），
+  `three_shot_capture.test.js` 5 例通过；lint 0 error。
+- 旧 3D 截图不手动删：hash 缺失会在下次生图前自动重拍。
+
+## 25. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03 傍晚，故事板3 分镜6-12）
+
+### 25.1 根因
+
+分镜7/10 等成图与 3D 站位、机位严重不符。审查报告与构图指令显示：
+
+- 程婉 facing=90（朝 +X 看物业师傅），orbit 按「前侧 3/4」把 eye 放到
+  +X/+Z，但 +Z 是 z≈6.4 的门墙。`camera_from_orbit` 不看墙体，eye 被写到
+  z=6.8/6.48（门墙另一侧），分镜6 甚至到 z=7.7。
+- `retreat_limit_dist` 只阻止继续后退，`_retreat_limit_for` 对「本来就在
+  墙外」的机位取 `max(wall, start_dist)`，不会把它拉回。于是构图指令出现
+  「305门扇位于程婉与镜头之间、最近处距机位 0.2/0.6 米」的错误遮挡事实，
+  模型只能把门画开、把人物挪到门边。
+- 分镜8 程婉只有右臂在画面右缘，模型直接漏掉该角色；分镜12 出现人物
+  左右手/指向镜像。
+- 14:49 的旧 3D 截图在机位修正后仍可能被 CLI 生图链路复用；前端 hash 保鲜
+  覆盖不到无人值守的 agent CLI 提交。
+
+### 25.2 通用修复（对所有新故事板生效）
+
+- `three_framing.ensure_camera_clear_of_stage`：从 target→eye 射线求第一个
+  挡视线高体块；eye 已越过它时，绕 target 按 0/±20/…/±180° 搜索新方向，
+  优先保持 ≥80% 原距离且偏转最小，必要时允许回到走廊内侧（180°）；都不可
+  行才沿原方向钳到墙前。兼容 tuple 与 dict 两种坐标形态。
+- 挂点：`apply_orbit_sequence`（orbit 重算后）与 `repair_framing_sequence`
+  （景别修复后）都调用，诊断 `camera_wall_clamped`。拆分、补建/重新生成、
+  发布终检等传入 `stage_blocks` 的链路自动覆盖；无体块时 fail-open。
+- `_three_shot_ref_item` 比较 `three_shot_actor_visibility.camera` 与当前
+  `setCamera`，不一致直接返回 None；`include_color_identity` 同步以「截图
+  实际可用」为准，避免文字提到不存在的彩色人偶。
+- 构图指令：实测可见但位于左/右侧的角色追加「可见身体局部必须保留，不得
+  省略（即使只剩部分身体或手臂）」；新增「人物自身左右手不得镜像，面向
+  镜头时右手在画面左侧、左手在画面右侧」通用禁则。
+
+### 25.3 存量与验证
+
+- loc11 段修复 scene289/290/293：eye 分别调整为 (1.42,4.60)、(0.84,5.65)、
+  (0.09,6.23)，均不再穿门；全段复算无新增碰撞。
+- 真实数据复验：三镜构图指令不再含「门扇位于程婉与镜头之间」，旧截图均被
+  判定过期并跳过。
+- 相关 Python 185 例通过（framing/orbit/参考图/首帧/审查），lint 0 error；
+  13010 于 17:31 重启，页面 200。

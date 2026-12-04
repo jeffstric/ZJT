@@ -179,12 +179,27 @@ export async function captureShotRefDataUrl(scene) {
     return capture?.dataUrl || null;
 }
 
-/** 单镜 ensure：截图+上传+写回 prompt_json。refresh 时覆盖已有截图，让参考图跟上当前 3D。 */
+/** 3D 代码内容哈希：用于判断机位截图是否仍与当前代码一致（djb2，纯前端）。 */
+export function hashThreeSceneCode(code) {
+    const text = String(code || '');
+    let hash = 5381;
+    for (let i = 0; i < text.length; i++) {
+        hash = ((hash << 5) + hash + text.charCodeAt(i)) >>> 0;
+    }
+    return `h${hash.toString(36)}`;
+}
+
+/** 单镜 ensure：截图+上传+写回 prompt_json。refresh 或 3D 代码变化时重拍。 */
 export async function ensureThreeShotRefImage(scene, { refresh = false } = {}) {
     if (!scene || !scene.id) return false;
     const prompt = scene._fullPrompt && typeof scene._fullPrompt === 'object' ? scene._fullPrompt : {};
-    if (!String(prompt.three_scene_code || '').trim()) return false;      // 无 3D：不需要
-    if (!refresh && String(prompt.three_shot_ref_image || '').trim()) return false;
+    const code = String(prompt.three_scene_code || '');
+    if (!code.trim()) return false;      // 无 3D：不需要
+    const codeHash = hashThreeSceneCode(code);
+    // 旧截图没有 code hash（2026-12-03 之前）→ 一律重拍一次：坏机位截图不能
+    // 继续作为生图的构图真源。此后站位/姿态/机位任一变化都会使 hash 不同。
+    if (!refresh && String(prompt.three_shot_ref_image || '').trim()
+        && prompt.three_shot_ref_code_hash === codeHash) return false;
     const capture = await captureShotRef(scene);
     if (!capture?.dataUrl) return false;
     const upload = await uploadReferenceImage(
@@ -204,6 +219,7 @@ export async function ensureThreeShotRefImage(scene, { refresh = false } = {}) {
         : null;
     const writeShotFields = (target) => {
         target.three_shot_ref_image = upload.url;
+        target.three_shot_ref_code_hash = codeHash;
         if (visibility) target.three_shot_actor_visibility = visibility;
         else delete target.three_shot_actor_visibility;
     };

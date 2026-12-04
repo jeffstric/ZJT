@@ -506,11 +506,33 @@ def build_reference_legend(items: List[Dict[str, str]], start_index: int = 1) ->
     return "参考图说明：" + "。".join(parts) + "。"
 
 
+REFERENCE_PRIORITY_WITH_3D = (
+    "参考图使用优先级：3D 构图参考图决定机位、人物站位与画面构图；"
+    "角色参考图只决定人物身份与外观；场景参考图只用于材质、色调和陈设外观，"
+    "不得覆盖 3D 空间的结构、人物位置、门窗位置及开闭状态。"
+    "若场景图中的门/窗敞开，而 3D 空间与本镜文字表现为关闭，必须以 3D 空间"
+    "和本镜文字为准，不得自行画成敞开；人物也不得离开 3D 标定的位置。"
+)
+
+
+def has_3d_composition_reference(items: List[Dict[str, Any]]) -> bool:
+    """是否含任意一种 3D 构图截图：预览快照或生图前自动机位截图（three_shot）。"""
+    if has_spatial_reference_item(items):
+        return True
+    return any(item.get("source_type") == "three_shot" for item in items or [])
+
+
 def append_reference_legend(prompt: str, items: List[Dict[str, str]], start_index: int = 1) -> str:
     legend = build_reference_legend(items, start_index=start_index)
     if not legend:
         return prompt
-    return f"{prompt.rstrip()}\n\n{legend}"
+    blocks = [legend]
+    # 有 3D 构图参考时才声明优先级：纯角色/场景参考的旧流程不受影响。
+    # 真机 2026-12-03 分镜5：3D 截图不可读，模型照抄场景默认图里敞开的门，
+    # 并把人物从书桌旁移到门边。
+    if has_3d_composition_reference(items):
+        blocks.append(REFERENCE_PRIORITY_WITH_3D)
+    return f"{prompt.rstrip()}\n\n" + "\n".join(blocks)
 
 
 def append_storyboard_visual_suffix(

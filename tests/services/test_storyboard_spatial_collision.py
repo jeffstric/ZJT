@@ -88,6 +88,16 @@ def test_rewrite_actor_call_name_normalized_match():
     assert "moveActor('哈利波特尔', 1.6, 0.9)" in new_code
 
 
+def test_rewrite_actor_call_with_facing_updates_facing_and_keeps_pose():
+    code = "moveActor('程婉', 1.42, 1.02, {facing: 0, pose: 0.62});\nsetCamera(0, 1.4, 3, 0, 1, 0.5, 50);"
+    new_code = rewrite_actor_call(code, "程婉", 0.18, 0.86, facing=37)
+    assert "moveActor('程婉', 0.18, 0.86, {facing: 37, pose: 0.62})" in new_code
+    # 没有 options 时补一个只含 facing 的对象
+    bare = "moveActor('程婉', 1.42, 1.02);\nsetCamera(0, 1.4, 3, 0, 1, 0.5, 50);"
+    assert "moveActor('程婉', 0.18, 0.86, {facing: 0})" in rewrite_actor_call(
+        bare, "程婉", 0.18, 0.86, facing=0)
+
+
 def test_insert_move_actor_before_camera_keeps_indent():
     code = "makeActor('A', 0, 0);\n    setCamera(0, 1.4, 3.0, 0, 1.0, 0.5, 50);"
     new_code = insert_move_actor_before_camera(code, "B", 1.2, 0.8)

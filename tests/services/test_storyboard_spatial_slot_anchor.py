@@ -218,6 +218,56 @@ def test_repair_anchors_actor_written_away_from_peephole():
     assert code.index("moveActor('程婉', 0.18") < code.index("setCamera(")
 
 
+def test_repair_rewrites_last_actor_call_without_adding_duplicate_lines():
+    """碰撞↔锚定互搏回归：本镜已有多条 moveActor 时只改写最后一条，不新增行。
+
+    此前每轮在 setCamera 前插入一条新 moveActor，故事板8 分镜220/221 因此
+    累积 10+ 条重复旧坐标。行数必须恒定，终态仍锚定到猫眼。
+    """
+    code = (
+        "moveActor('程婉', 0.18, 0.86, {facing: 0});\n"
+        "moveActor('程婉', 0.2, 0.31, {facing: 0});\n"
+        "setCamera(1.28, 1.68, 0.86, 0.12, 1.5, 1.1, 45);"
+    )
+    items = [{"code": code, "spatial_layout": _layout_peephole(), "shot_ref": "镜221"}]
+    results = repair_slot_anchor_sequence(
+        items, world_code=WORLD_309_DOOR,
+        seed_codes=[WORLD_309_DOOR], spatial_world=SPATIAL_WORLD,
+    )
+    assert results[0]["changed"]
+    repaired = results[0]["code"]
+    assert len(repaired.splitlines()) == len(code.splitlines()) == 3
+    assert repaired.count("moveActor('程婉'") == 2
+    assert repaired.splitlines()[-2] == "moveActor('程婉', 0.18, 0.86, {facing: 0});"
+
+
+def test_repair_inserts_when_actor_only_exists_from_previous_shot():
+    """角色站位来自前镜、本镜没有 actor 调用：仍在本镜 setCamera 前插入增量。"""
+    items = [
+        {
+            "code": (
+                "moveActor('程婉', 1.42, 1.02, {facing: 0});\n"
+                "setCamera(1.28, 1.68, 0.86, 0.12, 1.5, 1.1, 45);"
+            ),
+            "spatial_layout": {},
+            "shot_ref": "前镜",
+        },
+        {
+            "code": "setCamera(1.28, 1.68, 0.86, 0.12, 1.5, 1.1, 45);",
+            "spatial_layout": _layout_peephole(),
+            "shot_ref": "本镜",
+        },
+    ]
+    results = repair_slot_anchor_sequence(
+        items, world_code=WORLD_309_DOOR,
+        seed_codes=[WORLD_309_DOOR], spatial_world=SPATIAL_WORLD,
+    )
+    assert not results[0]["changed"]
+    assert results[1]["changed"]
+    assert results[1]["code"].count("moveActor('程婉'") == 1
+    assert "moveActor('程婉', 0.18, 0.86" in results[1]["code"]
+
+
 def test_repair_skips_actor_already_at_peephole():
     """容差内不动（同板分镜18 的正确站位 (0.18, 0.92) 不被误修）。"""
     items = [

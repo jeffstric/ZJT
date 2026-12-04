@@ -24,6 +24,7 @@ from services.storyboard_spatial.three_framing import (
     band_sample_points,
     camera_covers,
     covered_actor_count,
+    ensure_camera_clear_of_stage,
     extract_shot_type,
     framing_band,
     match_actor_names,
@@ -816,12 +817,14 @@ def test_rescue_reports_error_when_wall_blocks_retreat():
     r0 = repair_framing_sequence(items, aspect=PORTRAIT)[0]
     assert r0["changed"] is True
     codes = [d["code"] for d in r0["diagnostics"]]
-    assert codes == ["framing_no_actor_in_frame"]
-    assert r0["diagnostics"][0]["severity"] == "error"
-    assert "墙体" in r0["diagnostics"][0]["message"]
+    # 穿墙纠正可能额外产生 camera_wall_clamped；救援失败 error 必须仍在
+    error_diag = next(d for d in r0["diagnostics"]
+                      if d["code"] == "framing_no_actor_in_frame")
+    assert error_diag["severity"] == "error"
+    assert "墙体" in error_diag["message"]
     cam = _parse_camera(r0["code"])
-    # 机位留在墙内侧（近墙内侧面 z=-0.9），焦点已转回角色
-    assert abs(cam["eye"][2] + 0.9) < 1e-6
+    # 机位留在墙内侧并与墙面留出安全距离（原 -0.9 贴墙面，守卫推到 -0.8）
+    assert -0.9 < cam["eye"][2] <= -0.7
     assert abs(cam["target"][0]) < 1e-6 and abs(cam["target"][2]) < 1e-6
 
 
@@ -971,3 +974,82 @@ def test_embedded_on_axis_actor_is_nudged_to_frame_edge():
     tan_h = math.tan(math.radians(45) / 2) * PORTRAIT
     x_norm = abs(wang[0] - eye[0]) / dist / tan_h
     assert x_norm >= 0.65
+
+
+def test_stand_description_resets_inherited_sit_pose_and_frames_standing_band():
+    """前镜坐姿 pose0.55 被本镜继承，但描述明确「站」→ 补 pose:1 并按站姿修机位。
+
+    真机 2026-12-03 故事板3 分镜4/5：低焦点 0.62 被坐姿 band 误判合理，
+    3D 截图只剩裁切半身。
+    """
+    items = [
+        {
+            "code": "moveActor('程婉', 1.5, 1.95, {facing: 0, pose: 0.55});\n"
+                    "setCamera(2.0, 1.4, 0.5, 1.5, 0.8, 1.95, 45);",
+            "shot_type": "近景", "in_frame_names": ["程婉"],
+            "scene_text": "她坐在电脑椅上", "shot_ref": "sit",
+        },
+        {
+            "code": "moveActor('程婉', 1.2, 2.0, {facing: 24});\n"
+                    "setCamera(2.77, 1.55, 1.69, 1.2, 0.62, 2, 45);",
+            "shot_type": "中景", "in_frame_names": ["程婉"],
+            "scene_text": "程婉站在门框内侧，左手把便签按在墙面上", "shot_ref": "stand",
+        },
+    ]
+    results = repair_framing_sequence(items, aspect=16 / 9)
+    second = results[1]["code"]
+    assert "pose: 1" in second
+    # 改写最后一条 moveActor，而不是再插一条重复行
+    assert second.count("moveActor('程婉'") == 1
+    camera = parse_three_code(second)["camera"]
+    assert camera["target"][1] >= 1.0
+    assert any(d["code"] == "stance_pose_reset_to_stand" for d in results[1]["diagnostics"])
+
+
+def test_sit_description_keeps_inherited_pose():
+    """描述仍含「坐/蹲」时不得擅自站起，机位按坐姿 band 处理。"""
+    items = [{
+        "code": "moveActor('程婉', 1.5, 1.95, {facing: 0});\n"
+                "setCamera(2.0, 1.4, 0.5, 1.5, 0.8, 1.95, 45);",
+        "shot_type": "近景", "in_frame_names": ["程婉"],
+        "scene_text": "程婉坐在椅子上写便签", "shot_ref": "sit",
+    }]
+    results = repair_framing_sequence(items, aspect=16 / 9, seed_codes=[
+        "moveActor('程婉', 1.5, 1.95, {facing: 0, pose: 0.55});",
+    ])
+    assert "pose: 1" not in results[0]["code"]
+    assert not any(d["code"] == "stance_pose_reset_to_stand"
+                   for d in results[0]["diagnostics"])
+
+
+def test_ensure_camera_clear_of_stage_pulls_through_wall_eye_back():
+    """orbit 把 eye 写到门墙另一侧时，必须绕回可视线一侧（tuple/dict 均支持）。"""
+    world = (
+        "startScene('305门前');\n"
+        "makeStage('门墙', 3.2, 0.2, 0, 6.4, {h: 2.8});\n"
+        "makeStage('地面', 3.2, 5.2, 0, 3.8, {h: 0.02});"
+    )
+    blocks = parse_stage_blocks(world)
+    camera = {
+        "eye": {"x": 0.06, "y": 1.5, "z": 6.8},
+        "target": {"x": -0.55, "y": 1.45, "z": 5.55},
+        "fov": 40,
+    }
+    new_cam, note = ensure_camera_clear_of_stage(camera, blocks)
+    assert note
+    assert new_cam["eye"] != camera["eye"]
+    # 新位置看向 target 的线段不再穿过门墙
+    ex, ez = new_cam["eye"]["x"], new_cam["eye"]["z"]
+    tx, tz = camera["target"]["x"], camera["target"]["z"]
+    dx, dz = ex - tx, ez - tz
+    dist = math.hypot(dx, dz)
+    wall = retreat_limit_dist((tx, tz), (dx / dist, dz / dist), 1.5, 1.45, blocks)
+    assert wall is None or dist <= wall + 1e-6
+
+
+def test_ensure_camera_clear_of_stage_keeps_clear_camera():
+    world = "startScene('x'); makeStage('远端墙', 3.2, 0.2, 0, 6.4, {h: 2.8});"
+    blocks = parse_stage_blocks(world)
+    camera = {"eye": (0.0, 1.5, 4.2), "target": (0.0, 1.45, 5.5), "fov": 45}
+    new_cam, note = ensure_camera_clear_of_stage(camera, blocks)
+    assert note == "" and new_cam["eye"] == (0.0, 1.5, 4.2)
