@@ -288,6 +288,8 @@ var CONNECTION_TYPES = {
       if (conn.portType === 'char_audio') {
         return '.char-audio-output-port[data-audio-id="' + conn.audioId + '"]';
       }
+      // 原有 default_voice 音色口连到生视频时，仍从原音色口画出
+      if (conn.portType === 'char_default_voice') return '.port.voice-output-port';
       if (conn.portType !== 'voice') return '.port.output';
       var fromNode = state.nodes.find(function(n) { return n.id === conn.from; });
       if (fromNode && fromNode.type === 'character') return '.port.voice-output-port';

@@ -964,8 +964,20 @@
         // 音频节点、角色音色输出口或角色音频输出口：吸附文字转语音音色口，以及其它接受 audio 的输入口
         let nearestAudioInputPort = null;
         if(draggingVoice || draggingCharAudio || (fromNode && fromNode.type === 'audio')){
-          const dragAudioFromType = draggingVoice ? 'voice' : (draggingCharAudio ? 'char_audio' : 'audio');
-          const registryAudioPort = findNearestConnectablePort(toX, toY, dragAudioFromType, 50);
+          let registryAudioPort = null;
+          if(draggingVoice && fromNode && fromNode.type === 'character'){
+            // 角色原音色口同时可连 TTS 音色输入与生视频参考音频，吸附更近的一端
+            const ttsPort = findNearestConnectablePort(toX, toY, 'voice', 50);
+            const videoAudioPort = findNearestConnectablePort(toX, toY, 'char_default_voice', 50);
+            if(ttsPort && videoAudioPort){
+              registryAudioPort = videoAudioPort.dist < ttsPort.dist ? videoAudioPort : ttsPort;
+            } else {
+              registryAudioPort = videoAudioPort || ttsPort;
+            }
+          } else {
+            const dragAudioFromType = draggingVoice ? 'voice' : (draggingCharAudio ? 'char_audio' : 'audio');
+            registryAudioPort = findNearestConnectablePort(toX, toY, dragAudioFromType, 50);
+          }
           if(registryAudioPort){
             nearestAudioInputPort = {
               nodeId: registryAudioPort.nodeId,
@@ -1269,10 +1281,36 @@
           }
         }
 
-        // 角色音色输出口只连文字转语音的音色输入，不走图片参考口
+        // 角色原音色口可连 TTS 音色输入，也可连生视频参考音频，按落点距离选择。
+        // 对话组等其他节点的 voice 连线保持原逻辑不变。
         if(fromNode && state.connecting && state.connecting.fromPort === 'voice'){
           const voicePort = findNearestConnectablePort(mouseX, mouseY, 'voice', PROXIMITY_DIST);
-          if(voicePort && fromNode.type === 'dialogue_group' && state.connecting.voiceLineIndex != null
+          if(fromNode.type === 'character'){
+            const videoAudioPort = findNearestConnectablePort(mouseX, mouseY, 'char_default_voice', PROXIMITY_DIST);
+            if(videoAudioPort && (!voicePort || videoAudioPort.dist < voicePort.dist)){
+              if(!fromNode.data || !fromNode.data.default_voice){
+                showToast('该角色暂无参考音频', 'warning');
+              } else {
+                const exists = state.audioConnections.some(c =>
+                  c.from === fromNode.id && c.to === videoAudioPort.nodeId
+                  && c.portType === 'char_default_voice'
+                );
+                if(!exists){
+                  state.audioConnections.push({
+                    id: state.nextAudioConnId++,
+                    from: fromNode.id,
+                    to: videoAudioPort.nodeId,
+                    portType: 'char_default_voice'
+                  });
+                  renderAudioConnections();
+                  safeAutoSave();
+                  showToast('已连接角色参考音频', 'success');
+                }
+              }
+            } else if(voicePort && typeof window.attachVoiceConnection === 'function'){
+              window.attachVoiceConnection(fromNode, voicePort);
+            }
+          } else if(voicePort && fromNode.type === 'dialogue_group' && state.connecting.voiceLineIndex != null
               && typeof window.attachDialogueLineVoice === 'function'){
             window.attachDialogueLineVoice(fromNode, voicePort, state.connecting.voiceLineIndex);
           } else if(voicePort && typeof window.attachVoiceConnection === 'function'){
