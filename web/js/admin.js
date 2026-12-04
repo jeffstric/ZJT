@@ -947,6 +947,7 @@ const AdminApp = {
                 configId: null,
                 configKey: '',
                 value: '',
+                originalValue: '',
                 boolValue: false,
                 valueType: 'string',
                 description: '',
@@ -958,6 +959,7 @@ const AdminApp = {
             runninghubKeyPool: {
                 list: [],
                 loading: false,
+                loaded: false,
                 globalApiKeyConfigured: true
             },
 
@@ -4043,7 +4045,11 @@ const AdminApp = {
                 this.configEditModal.value = item.config_value !== null ? String(item.config_value) : '';
                 this.configEditModal.boolValue = false;
             }
+            this.configEditModal.originalValue = this.configEditModal.value;
 
+            if (item.config_key === 'runninghub.api_key') {
+                void this.ensureRunninghubKeyPoolWarningData(true);
+            }
             this.configEditModal.show = true;
         },
 
@@ -4072,6 +4078,7 @@ const AdminApp = {
             this.configEditModal.configId = null;
             this.configEditModal.configKey = '';
             this.configEditModal.value = '';
+            this.configEditModal.originalValue = '';
             this.configEditModal.boolValue = false;
             this.configEditModal.valueType = 'string';
             this.configEditModal.description = '';
@@ -4096,7 +4103,15 @@ const AdminApp = {
                     return;
                 }
             }
-            
+
+            const rhKeyChanged = this.configEditModal.configKey === 'runninghub.api_key'
+                && String(value) !== String(this.configEditModal.originalValue || '');
+            if (rhKeyChanged && !this.confirmRunninghubGlobalKeySave([
+                { key: this.configEditModal.configKey, value },
+            ])) {
+                return;
+            }
+
             this.configEditModal.loading = true;
             try {
                 const response = await axios.put(
@@ -4159,6 +4174,46 @@ const AdminApp = {
 
         // ==================== RunningHub 密钥池 ====================
 
+        // 密钥池中已保存的 Key 数量（含停用槽位，因为它们同样应在密钥池维护）
+        getRunninghubPoolConfiguredCount() {
+            const pool = this.runninghubKeyPool?.list || [];
+            return pool.filter(item => item && item.api_key_configured).length;
+        },
+
+        // 仅商业版密钥池已有 Key 时，提醒 runninghub.api_key 是全局兜底 Key
+        shouldWarnRunninghubGlobalKey(configKey = 'runninghub.api_key') {
+            if (configKey !== 'runninghub.api_key') return false;
+            if (!this.runninghubKeyPoolAvailable) return false;
+            return this.getRunninghubPoolConfiguredCount() > 0;
+        },
+
+        isRunninghubGlobalKeyProvider(provider) {
+            return provider?.id === 'runninghub';
+        },
+
+        // 打开配置入口时按需刷新密钥池；请求失败不阻断原配置流程
+        async ensureRunninghubKeyPoolWarningData(force = false) {
+            if (!this.runninghubKeyPoolAvailable) return;
+            if (this.runninghubKeyPool.loading) return;
+            if (this.runninghubKeyPool.loaded && !force) return;
+            await this.loadRunninghubKeyPool();
+        },
+
+        // 实际修改全局 RH Key 并保存时二次确认；未修改或池为空时不打扰
+        confirmRunninghubGlobalKeySave(configs) {
+            const changedGlobalKey = (configs || []).some(item => item.key === 'runninghub.api_key');
+            if (!changedGlobalKey || !this.shouldWarnRunninghubGlobalKey()) return true;
+            const count = this.getRunninghubPoolConfiguredCount();
+            return confirm(this.t('rh_global_key_save_confirm', { count }));
+        },
+
+        // 关闭配置弹窗并转到 RH 密钥池
+        goToRunninghubKeyPool() {
+            this.closeQuickConfigModal();
+            this.closeConfigEditModal();
+            this.switchPage('runninghubKeyPool');
+        },
+
         // 加载密钥池聚合视图
         async loadRunninghubKeyPool() {
             this.runninghubKeyPool.loading = true;
@@ -4169,6 +4224,7 @@ const AdminApp = {
                 if (response.data.code === 0) {
                     this.runninghubKeyPool.list = response.data.data.pool || [];
                     this.runninghubKeyPool.globalApiKeyConfigured = response.data.data.global_api_key_configured;
+                    this.runninghubKeyPool.loaded = true;
                 }
             } catch (error) {
                 console.error('Load runninghub key pool failed:', error);
@@ -4718,6 +4774,9 @@ const AdminApp = {
             this.quickConfigModal.quickSelected = false;
             this.quickConfigModal.userSwitchedCategory = false;
 
+            // 商业版：获取 RH 密钥池状态，用于提醒全局 Key 与池内 Key 的区别
+            void this.ensureRunninghubKeyPoolWarningData(true);
+
             // 从后端加载现有配置值
             try {
                 const quickConfigsResp = await axios.get('/api/admin/config/quick-configs', {
@@ -5031,6 +5090,8 @@ const AdminApp = {
                 this.showToast(this.t('toast_config_unchanged'), 'success');
                 return;
             }
+
+            if (!this.confirmRunninghubGlobalKeySave(configs)) return;
 
             this.quickConfigModal.saveLoading[providerId] = true;
 
@@ -5525,6 +5586,8 @@ const AdminApp = {
                 this.closeQuickConfigModal();
                 return;
             }
+
+            if (!this.confirmRunninghubGlobalKeySave(configs)) return;
 
             this.quickConfigModal.loading = true;
 
