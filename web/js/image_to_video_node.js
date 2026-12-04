@@ -1260,10 +1260,18 @@
           let allAudioUrls = [...(node.data.audioUrls || []).map(a => a.url)];
           state.audioConnections.filter(c => c.to === id).forEach(c => {
             const fromNode = state.nodes.find(n => n.id === c.from);
-            // 角色音频条目来源：按连线 audioId 实时取 data.audios 里的 URL
-            const audioUrl = (fromNode && fromNode.type === 'character' && typeof resolveCharacterAudioUrl === 'function')
-              ? resolveCharacterAudioUrl(fromNode, c.audioId)
-              : (fromNode && fromNode.data ? fromNode.data.url : null);
+            let audioUrl = '';
+            if(fromNode && fromNode.data){
+              if(c.portType === 'char_default_voice'){
+                // 原有音色口连线：实时取角色 default_voice，角色更新音频后无需重连
+                audioUrl = fromNode.data.default_voice || '';
+              } else if(fromNode.type === 'character' && typeof resolveCharacterAudioUrl === 'function'){
+                // 角色音频条目来源：按连线 audioId 实时取 data.audios 里的 URL
+                audioUrl = resolveCharacterAudioUrl(fromNode, c.audioId);
+              } else {
+                audioUrl = fromNode.data.url || '';
+              }
+            }
             if(audioUrl && !allAudioUrls.includes(audioUrl)){
               allAudioUrls.push(audioUrl);
             }
@@ -2026,6 +2034,17 @@
         },
         // 音频端口（接受音频节点连接）
         PORT_PRESETS.AUDIO_INPUT(),
+        // 角色原有「音色输出」口 → 生视频参考音频。独立伪源类型避免吸附到数字人等其他音频输入。
+        {
+          selector: '.audio-input-port',
+          portType: 'char_default_voice',
+          accepts: ['char_default_voice'],
+          connectionType: 'audioConnections',
+          allowMultiple: true,
+          guard: function(n) {
+            return (n.data.imageMode || 'first_last_frame') === 'multi_reference';
+          }
+        },
         // 视频端口（接受视频节点连接，允许多连接）
         {
           selector: '.video-ref-input-port',
