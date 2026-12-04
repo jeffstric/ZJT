@@ -106,19 +106,39 @@ window.PORT_PRESETS = {
   },
 
   /**
-   * 音频输入端口预设（接受 text_to_speech / audio 类型节点连接）
+   * 音频输入端口预设（接受 text_to_speech / audio 类型节点连接，
+   * 以及角色节点音频条目输出口的 'char_audio' 拖线）
    * @param {Object} overrides - 覆盖默认配置
    */
   AUDIO_INPUT: function(overrides) {
     var base = {
       selector: '.audio-input-port',
       portType: 'audio',
-      accepts: ['text_to_speech', 'audio'],
+      accepts: ['text_to_speech', 'audio', 'char_audio'],
       connectionType: 'audioConnections'
     };
     return Object.assign(base, overrides || {});
   }
 };
+
+/**
+ * 按连线 audioId 解析角色节点音频条目的 URL。
+ * 角色音频不在 fromNode.data.url 上（那是音频节点/素材节点的约定），
+ * 生成收集与 onConnect 回调须走此函数按 audioId 取值
+ * @param {Object} fromNode - 连线源节点（角色节点）
+ * @param {string} [audioId] - 音频条目 ID；缺省时取第一个条目
+ * @returns {string} 音频 URL，取不到时返回空串
+ */
+function resolveCharacterAudioUrl(fromNode, audioId) {
+  if (!fromNode || fromNode.type !== 'character' || !fromNode.data || !Array.isArray(fromNode.data.audios)) return '';
+  var item = null;
+  for (var i = 0; i < fromNode.data.audios.length; i++) {
+    var a = fromNode.data.audios[i];
+    if (!a || !a.url) continue;
+    if (audioId != null ? a.id === audioId : true) { item = a; break; }
+  }
+  return item ? String(item.url || '') : '';
+}
 
 // ─── 通用端口查找函数 ────────────────────────────
 // 供 events.js 的 mousemove（高亮）和 mouseup（连接）共同使用
