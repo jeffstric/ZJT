@@ -284,6 +284,10 @@ var CONNECTION_TYPES = {
       if (conn.portType === 'dialogue_link') {
         return '.dialogue-item[data-index="' + Number(conn.voiceLineIndex) + '"] .port.dialogue-item-output';
       }
+      // 角色音频条目输出：从对应 audioId 的条目输出口出发
+      if (conn.portType === 'char_audio') {
+        return '.char-audio-output-port[data-audio-id="' + conn.audioId + '"]';
+      }
       if (conn.portType !== 'voice') return '.port.output';
       var fromNode = state.nodes.find(function(n) { return n.id === conn.from; });
       if (fromNode && fromNode.type === 'character') return '.port.voice-output-port';
