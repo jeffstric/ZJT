@@ -374,8 +374,9 @@ manifest 档位写法与任务 `power_modifiers` 键大小写不同时（如 `48
   `MediaRequest`（引用图进入 `inputs`；本地/局域网 URL 先由核心统一上传 CDN 图床转为公网
   地址，再按图片模式以通用参数名冗余写入 `parameters` 供只读参数的模块使用；
   `ratio`/`duration`/`image_size`/`extra_config` 进入 `parameters` 原样透传），创建 `module_job`
-  并立即分发；幂等键固定为 `aitool-<ai_tool.id>`，调度层重试不会重复提交。`project_id` 存储
-  `module_job.job_id`。CDN 公网化对 first/last/reference/direct 四类槽位统一回填，且
+  后立即返回，不在核心 `generate_video` 调度循环内等待 Supervisor RPC；每 3 秒运行的
+  `process_user_module_jobs` 会认领 queued 作业并负责分发。幂等键固定为
+  `aitool-<ai_tool.id>`，调度层重试不会重复提交。`project_id` 存储 `module_job.job_id`。CDN 公网化对 first/last/reference/direct 四类槽位统一回填，且
   `extra_config` 中重复携带的已知媒体 URL 按同一映射替换——历史上只回填前三类，
   `parameters.image_url` 残留局域网地址被模块透传给外部供应商，导致 RunningHub 拉图失败
   （aitool-1129 事故，见生成合同「图片输入与图床：平台默认图床优先，供应商图床仅兜底」）。
