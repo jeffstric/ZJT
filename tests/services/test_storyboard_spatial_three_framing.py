@@ -612,7 +612,9 @@ def test_rescue_failure_reports_error(monkeypatch):
     失败——这里改成把统一口径 covered_actor_count 打成恒 0，守住「未来口径
     再变时失败仍报 error」；真实几何下的失败（小房间贴墙近拍）另见
     test_rescue_reports_error_when_wall_blocks_retreat。"""
-    import services.storyboard_spatial.three_framing as tf
+    # 修复策略层已拆至 three_framing_repair：打桩目标必须是实现模块本身，
+    # 否则 repair_framing_sequence 读不到被替换的口径函数。
+    import services.storyboard_spatial.three_framing_repair as tf
 
     monkeypatch.setattr(tf, "visible_actor_count", lambda *a, **k: 0)
     monkeypatch.setattr(tf, "covered_actor_count", lambda *a, **k: 0)
