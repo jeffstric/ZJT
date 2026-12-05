@@ -1,5 +1,7 @@
 # Storyboard Agent CLI
 
+> **商业版边界（2026-12-05 迁移）**：本文所述 3D 空间生成/修复/审查的商业实现已迁入 `enterprise` 私有仓，经商业加密包交付；社区版保留数据契约、预览、手动编辑与普通生图，商业请求返回 403 `enterprise_only`。能力位见 `/api/edition` 的 `storyboard_spatial_generation`。
+
 供智能体调用的分镜自动化 CLI 位于 `scripts/storyboard_agent_cli.py`，业务逻辑在
 `services/storyboard_agent_cli_service.py`。CLI 默认只提交任务并立即返回 JSON，不阻塞等待
 图片或视频生成完成。

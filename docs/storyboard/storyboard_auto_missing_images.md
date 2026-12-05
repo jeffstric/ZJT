@@ -1,5 +1,7 @@
 # Storyboard Auto Missing Images
 
+> **商业版边界（2026-12-05 迁移）**：本文所述 3D 空间生成/修复/审查的商业实现已迁入 `enterprise` 私有仓，经商业加密包交付；社区版保留数据契约、预览、手动编辑与普通生图，商业请求返回 403 `enterprise_only`。能力位见 `/api/edition` 的 `storyboard_spatial_generation`。
+
 > 总览选中范围生成、批量配音/视频和事务删除的交互及接口说明见
 > `docs/storyboard/storyboard_batch_operations.md`。图片/视频接口的 `scene_ids` 为可选参数；省略时保持本文描述的全故事板补全行为。
 
