@@ -736,7 +736,14 @@ model `gpt-image-2`，size 按 ratio 走 `SIZE_MAPPING['1k']`（与分镜图同�
 4. t2i 失败时静默降级默认照片，生图流程不中断
 5. 全量 vitest + pytest 绿；docs 同步（本文档 + `docs/storyboard/spatial_3d_preview_design.md` 相关段落）
 
-## 8. 已知限制与后续
+## 8. 任务状态鉴权与前端 single-flight（2026-12-04）
+
+- `GET /scene/{id}/scene-plate/status` 在 scene EDIT 校验之后、进入成图轮询/下载/手性检查/写 `reference_images` 之前，还必须对 `project_id` 对应的 `ai_tools` 任务执行 `ensure_resource_access(..., Action.EDIT)`。独立空间仅任务属主可轮询，共享空间按既有协作规则放行；任务不存在返回 404，越权返回 403。
+- 通用 `GET /api/get-status/{ai_tool_id}` 同步封堵同类缺口：普通任务和 `compose_` 任务在返回状态、错误、结果 URL/CDN 前做 `Action.VIEW` 校验；批量 ID 中任一越权整体 403，不存在任务仍保持原 `NOT_FOUND` 契约。
+- 前端 `scene_plate_cache.js` 的同镜并发 ensure 改为 `Map<sceneId, Promise>` single-flight：等待者共享同一张对面图的就绪结果，不再收到 `not_needed` 后继续提交主生图；仅创建者清理 Promise，失败结果共享并 fail-open。
+- 定向测试：`tests/api/test_generation_status_access.py`（15 例）、`web/tests/scene_plate_cache.test.js`、`web/tests/storyboard_direct_image_lock.test.js`。
+
+## 9. 已知限制与后续
 
 - **AI 补全幻觉**：180° 场景的细节（柜子数量/窗位）是模型推测，非真实布局；3D 体块越稀疏推测越多。治本需提升拆分 LLM 的场景代码丰富度（独立课题）
 - **material_caption 二期**：v1 可先用"场景代码 makeStage 的颜色词 + location 名称"拼简化材质段；VLM caption 作为增强

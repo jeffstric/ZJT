@@ -311,21 +311,42 @@ QUEUED (0) → PROCESSING (1)
     (2)        (-1)      (-2)
 ```
 
-### 僵死任务心跳检测（2026-11-30）
+### 僵死任务心跳检测（2026-11-30，2026-12-04 加固）
 
-scheduler 每轮轮询都会对 QUEUED/PROCESSING 任务 `increment_try_count`（刷新
-`updated_at`）。若 `updated_at` 冻结超过 `GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS`
-（默认 1800 秒），说明轮询链已断（scheduler 重启丢任务/进程卡死/任务行沦为孤儿），
-继续占着「生成中」互斥只会把重新提交永久挡在门外（真机事故：任务 `2_309门前`
-卡在 running、`update_time` 冻结，用户重提被拒「该项目正在生成图片中」）。
+scheduler 每轮轮询都会对取出的任务做 `increment_try_count` 条件 CAS
+（`task_key` + `status IN (QUEUED,PROCESSING)` + 快照 `updated_at` + 快照
+`try_count`），CAS 命中才刷新 `updated_at` 作为心跳、继续发上游请求；
+CAS=0 说明任务已被其他进程刷新或终态化，本轮直接跳过（不发请求、不做
+任何下游联动）。若 `updated_at` 冻结超过
+`GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS`（默认 1800 秒），说明轮询链
+已断（scheduler 重启丢任务/进程卡死/任务行沦为孤儿），继续占着「生成中」
+互斥只会把重新提交永久挡在门外（真机事故：任务 `2_309门前` 卡在
+running、`update_time` 冻结，用户重提被拒「该项目正在生成图片中」）。
+
+落锤统一走单行原子 CAS `GridImageTasksModel.mark_stale_task_if_frozen`
+（`status=PROCESSING` + 原 `updated_at` + 原 `try_count` + `updated_at`
+冻结超阈值才 UPDATE，affected=1 才算标记成功），SELECT 到 UPDATE 之间被
+心跳刷新/终态化的任务不会被误杀。**只处理 PROCESSING**：QUEUED 是
+「排队待轮询」的正常状态（公平轮询保证有限轮次内被调度接管），老 QUEUED
+不误杀。
 
 两处自愈：
 
-- **提交侧**：`TaskManager.is_item_generating` 发现活跃任务心跳冻结时，先把它
-  标记为 TIMEOUT 终态（同步状态文件），再返回 `False` 放行重新提交；
+- **提交侧**：`TaskManager.is_item_generating` 发现 PROCESSING 任务心跳
+  冻结时，先 CAS 落锤 TIMEOUT（同步状态文件）再返回 `False` 放行重新提交；
+  CAS 未命中时重读一次——已终态放行，仍活跃（刚被其他进程心跳刷新）则
+  拒绝重复提交；
 - **调度侧**：`task/grid_image_task.py::process_grid_image_tasks` 每轮开头调用
-  `GridImageTasksModel.mark_stale_processing_tasks` 批量标记僵死任务，并联动
-  状态文件、分镜 batch item 失败回写、角色变体 pending 清理。
+  `GridImageTasksModel.mark_stale_processing_tasks` 扫描候选并逐行 CAS 落锤，
+  仅对落锤成功的任务联动状态文件、分镜 batch item 失败回写、角色变体
+  pending 清理。
+
+### 公平轮询（2026-12-04）
+
+`get_pending_tasks` 按 `updated_at ASC, id ASC` 排序取前 50：成功心跳刷新
+`updated_at` 后任务排到队尾，等待最久的任务优先被轮询。修复前按
+`created_at ASC` 排序，前 50 个任务每轮刷新 `updated_at` 仍稳居队首，
+第 51+ 个积压任务永远轮不到（饿死）。
 
 ### 任务创建
 
@@ -374,9 +395,11 @@ scheduler.add_job(
 
 `process_grid_image_tasks(app)` 的核心逻辑：
 
-1. 从数据库获取 `status IN (0, 1)` 的待处理任务（上限 50）
+1. 从数据库获取 `status IN (0, 1)` 的待处理任务（按 `updated_at ASC, id ASC`
+   公平排序，上限 50）
 2. 对每个任务：
-   - `try_count += 1`
+   - `increment_try_count` 条件 CAS 心跳：CAS=1 才 `try_count += 1` 继续；
+     CAS=0（任务已被刷新/终态化）跳过本轮，不发上游请求
    - 若 `try_count > max_attempts`（默认 120，约 20 分钟，见 `GridConfig.MAX_ATTEMPTS`），标记为 `TIMEOUT`
    - 第一次尝试时更新状态为 `PROCESSING`
    - 发送 HTTP GET 查询 `/api/get-status/{ai_tool_id}?auth_token={auth_token}`
@@ -702,3 +725,4 @@ grid_image_tasks 标记为终态 FAILED
 - **2026-06-08**：移除 grid image 跳过逻辑，宫格生图现在支持失败后自动切换实现方；增加两个调度器竞争处理说明
 - **2026-08-03**：`generate_text_to_image` 的 MCP schema 补齐 `force_update_exist_image`；明确多宫格不支持 force，覆盖已有主图只能单图 + 用户确认
 - **2026-08-30**：新增宫格切分污染检测与坏图清理闭环（`delete_asset_reference_image` 工具 + asset-readiness-checker VL 目检，详见对应章节）
+- **2026-12-04**：宫格轮询僵死修复——`get_pending_tasks` 改 `updated_at ASC, id ASC` 公平排序；`increment_try_count` 改条件 CAS（同秒双心跳仅一方命中，CAS=0 不发上游请求）；僵死落锤统一为单行原子 CAS `mark_stale_task_if_frozen`，只处理 PROCESSING（老 QUEUED 不误杀），提交侧 CAS 失败重读后按真实状态放行/拒绝

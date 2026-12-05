@@ -2830,11 +2830,13 @@ async def runninghub_status(
         raise HTTPException(status_code=500, detail=f"Failed to check runninghub status: {str(e)}")
 
 
-async def _get_compose_status_payload(project_id: str) -> Dict[str, Any]:
+async def _get_compose_status_payload(project_id: str, user_id: Optional[int]) -> Dict[str, Any]:
     """compose_<id> 状态聚合（数字人分段拼接）。
 
     对前端保持与 ai_tools 任务完全一致的响应结构（status/results/reason），
     前端的 project_id 是不透明字符串，无需任何改动。
+    user_id 为当前认证用户：记录存在时先做 VIEW 属主校验（独立/共享空间
+    语义统一走 ensure_resource_access），越权抛 403，不读成片地址。
     """
     from utils.cdn_util import CDNUtil
 
@@ -2858,6 +2860,8 @@ async def _get_compose_status_payload(project_id: str) -> Dict[str, Any]:
             "reason": "任务记录不存在",
             "is_content_violation": False,
         }
+
+    ensure_resource_access(job, user_id, Action.VIEW, "任务")
 
     task_cost_time = 0
     if job.create_at:
@@ -3003,17 +3007,18 @@ async def get_status(
         if not ai_tool_ids:
             raise HTTPException(status_code=400, detail="ai_tool_id is required")
 
+        caller_user_id = getattr(request.state, "user_id", None)
         tasks_response = []
 
         for ai_tool_id in ai_tool_ids:
             # 数字人分段拼接编排单：project_id 带 compose_ 前缀，聚合 compose_jobs 状态
             if ai_tool_id.startswith(ComposeJobConstants.PROJECT_ID_PREFIX):
-                tasks_response.append(await _get_compose_status_payload(ai_tool_id))
+                tasks_response.append(await _get_compose_status_payload(ai_tool_id, caller_user_id))
                 continue
 
             # Query database to get task type
             task_record = await asyncio.to_thread(AIToolsModel.get_by_id, ai_tool_id)
-            
+
             if not task_record:
                 tasks_response.append({
                     "project_id": ai_tool_id,
@@ -3023,6 +3028,10 @@ async def get_status(
                     "meta": None,
                 })
                 continue
+
+            # 属主校验：读取状态/结果/CDN 地址前拦截越权（独立/共享空间语义
+            # 统一走 ensure_resource_access）；批量时任一越权抛 403 整体失败。
+            ensure_resource_access(task_record, caller_user_id, Action.VIEW, "任务")
             
             task_cost_time = 0
             if task_record.create_time:

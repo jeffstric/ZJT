@@ -368,17 +368,22 @@ class GridImageTasksModel:
     def get_pending_tasks(limit: int = 100) -> List[GridImageTask]:
         """
         获取待处理的任务（状态为QUEUED或PROCESSING）
-        
+
+        公平轮询：按 updated_at 升序（最久未被心跳的任务优先），成功心跳
+        （increment_try_count CAS 会刷新 updated_at）的任务排到队尾，避免
+        LIMIT 截断时前 N 个任务每轮霸占轮询名额、其余任务饿死（宫格轮询
+        僵死修复）。id ASC 作同秒并列时的稳定次序。
+
         Args:
             limit: 最大返回数量
-        
+
         Returns:
             GridImageTask对象列表
         """
         sql = """
-            SELECT * FROM grid_image_tasks 
+            SELECT * FROM grid_image_tasks
             WHERE status IN (%s, %s)
-            ORDER BY created_at ASC
+            ORDER BY updated_at ASC, id ASC
             LIMIT %s
         """
         
@@ -494,11 +499,20 @@ class GridImageTasksModel:
     
     @staticmethod
     def mark_stale_processing_tasks(stale_seconds: int, limit: int = 100) -> List[GridImageTask]:
-        """把心跳超时的 QUEUED/PROCESSING 任务标记为 TIMEOUT 终态（僵死任务自愈）。
+        """把心跳超时的 PROCESSING 任务标记为 TIMEOUT 终态（僵死任务自愈）。
 
-        正常轮询时每轮都会 increment_try_count（刷新 updated_at）；updated_at
-        冻结超过 stale_seconds 说明轮询链已断，继续占着「生成中」互斥只会误拒
-        重新提交。返回被标记的任务列表（调用方据此同步状态文件 / 联动下游）。
+        正常轮询时每轮都会 increment_try_count（CAS 成功才刷新 updated_at）；
+        updated_at 冻结超过 stale_seconds 说明轮询链已断，继续占着「生成中」
+        互斥只会误拒重新提交。返回被标记的任务列表（调用方据此同步状态文件 /
+        联动下游）。
+
+        只处理 PROCESSING：QUEUED 是「排队待轮询」的正常状态——公平轮询
+        （get_pending_tasks 按 updated_at 升序）保证排队任务在有限轮次内被
+        调度接管，冻结的 QUEUED 不视为僵死，避免误杀排队任务。
+
+        SELECT 只负责找候选；落锤走 mark_stale_task_if_frozen 的单行原子 CAS
+        （status=PROCESSING + 原 updated_at + 原 try_count + 冻结阈值），
+        SELECT 到 UPDATE 之间被心跳刷新或终态化的任务不会被误杀。
 
         Args:
             stale_seconds: updated_at 冻结阈值（秒）
@@ -509,7 +523,7 @@ class GridImageTasksModel:
         """
         sql = """
             SELECT * FROM grid_image_tasks
-            WHERE status IN (%s, %s)
+            WHERE status = %s
               AND updated_at < DATE_SUB(NOW(), INTERVAL %s SECOND)
             ORDER BY updated_at ASC
             LIMIT %s
@@ -521,7 +535,7 @@ class GridImageTasksModel:
         try:
             results = execute_query(
                 sql,
-                (GridImageTaskStatus.QUEUED, GridImageTaskStatus.PROCESSING, int(stale_seconds), int(limit)),
+                (GridImageTaskStatus.PROCESSING, int(stale_seconds), int(limit)),
                 fetch_all=True,
             )
             stale_tasks = [GridImageTask(**row) for row in results] if results else []
@@ -531,35 +545,119 @@ class GridImageTasksModel:
         marked: List[GridImageTask] = []
         for task in stale_tasks:
             try:
-                GridImageTasksModel.update_status(
+                if GridImageTasksModel.mark_stale_task_if_frozen(
                     task_key=task.task_key,
-                    status=GridImageTaskStatus.TIMEOUT,
+                    expected_updated_at=task.updated_at,
+                    expected_try_count=task.try_count,
+                    stale_seconds=stale_seconds,
                     error_message=error_message,
-                )
-                marked.append(task)
-                logger.warning(
-                    "僵死宫格任务已标记超时: task_key=%s status=%s updated_at=%s",
-                    task.task_key, task.status, task.updated_at,
-                )
+                ):
+                    marked.append(task)
             except Exception as e:
                 logger.error(f"Failed to mark stale grid image task {task.task_key}: {e}")
         return marked
 
     @staticmethod
-    def increment_try_count(task_key: str) -> int:
-        """
-        增加任务尝试次数
+    def mark_stale_task_if_frozen(
+        task_key: str,
+        expected_updated_at,
+        expected_try_count: int,
+        stale_seconds: int,
+        error_message: str = None,
+    ) -> bool:
+        """单行原子 CAS：把心跳冻结的 PROCESSING 任务落锤为 TIMEOUT 终态。
+
+        仅当任务仍为 PROCESSING、updated_at/try_count 与调用方快照一致、且
+        updated_at 确实冻结超过 stale_seconds 时才更新（同时写 failed_at）。
+        供两处复用：
+          - mark_stale_processing_tasks（调度侧批量扫描的逐行落锤）
+          - TaskManager.is_item_generating（提交侧拦截时的自愈）
 
         Args:
             task_key: 任务唯一键
+            expected_updated_at: SELECT 快照中的 updated_at（CAS 条件）
+            expected_try_count: SELECT 快照中的 try_count（CAS 条件）
+            stale_seconds: updated_at 冻结阈值（秒）
+            error_message: 终态错误信息（缺省用标准心跳超时文案）
 
         Returns:
-            影响的行数
+            True = 本次调用成功落锤 TIMEOUT（调用方才可触发状态文件/下游联动）；
+            False = CAS 未命中（任务已被刷新/终态化，或并未真正冻结），
+            调用方不得做任何下游联动。
         """
-        sql = "UPDATE grid_image_tasks SET try_count = try_count + 1 WHERE task_key = %s"
+        if error_message is None:
+            error_message = (
+                f"任务心跳超时：updated_at 冻结超过 {stale_seconds} 秒，"
+                f"轮询链已中断，由僵死检测标记为超时（可重新提交）"
+            )
+        sql = """
+            UPDATE grid_image_tasks
+            SET status = %s, error_message = %s, failed_at = NOW()
+            WHERE task_key = %s
+              AND status = %s
+              AND updated_at <=> %s
+              AND try_count <=> %s
+              AND updated_at < DATE_SUB(NOW(), INTERVAL %s SECOND)
+        """
+        params = (
+            GridImageTaskStatus.TIMEOUT,
+            error_message,
+            task_key,
+            GridImageTaskStatus.PROCESSING,
+            expected_updated_at,
+            expected_try_count,
+            int(stale_seconds),
+        )
+        try:
+            affected_rows = execute_update(sql, params)
+        except Exception as e:
+            logger.error(f"Failed to mark stale grid image task {task_key}: {e}")
+            return False
+        if affected_rows == 1:
+            logger.warning(
+                "僵死宫格任务已标记超时: task_key=%s status=%s updated_at=%s",
+                task_key, GridImageTaskStatus.PROCESSING, expected_updated_at,
+            )
+            return True
+        return False
+
+    @staticmethod
+    def increment_try_count(task_key: str, expected_updated_at, expected_try_count: int) -> int:
+        """
+        条件 CAS 递增尝试次数（轮询心跳）。
+
+        仅当任务仍为 QUEUED/PROCESSING、且 updated_at/try_count 与调用方
+        快照一致时才递增（UPDATE 同时刷新 updated_at 作为本轮心跳）。并发/
+        重入场景下同一份快照只有一个调用能命中（命中后 try_count/updated_at
+        已变，其余 CAS 落空），保证一个心跳周期内只有一个轮询者发上游请求。
+
+        Args:
+            task_key: 任务唯一键
+            expected_updated_at: SELECT 快照中的 updated_at（CAS 条件）
+            expected_try_count: SELECT 快照中的 try_count（CAS 条件）
+
+        Returns:
+            受影响行数：1 = 抢到本轮轮询权（调用方递增内存计数并继续）；
+            0 = 任务已被其他进程刷新或终态化（调用方必须跳过，不发上游请求）
+        """
+        sql = """
+            UPDATE grid_image_tasks
+            SET try_count = try_count + 1
+            WHERE task_key = %s
+              AND status IN (%s, %s)
+              AND updated_at <=> %s
+              AND try_count <=> %s
+        """
+        params = (
+            task_key,
+            GridImageTaskStatus.QUEUED,
+            GridImageTaskStatus.PROCESSING,
+            expected_updated_at,
+            expected_try_count,
+        )
 
         try:
-            affected_rows = execute_update(sql, (task_key,))
+            affected_rows = execute_update(sql, params)
             logger.info(f"Incremented try_count for task {task_key}, affected rows: {affected_rows}")
             return affected_rows
         except Exception as e:

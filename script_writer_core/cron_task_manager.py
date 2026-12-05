@@ -181,37 +181,56 @@ class TaskManager:
     def is_item_generating(self, item_type: int, item_name: str, user_id: str) -> bool:
         """检查指定item是否正在生成图片（全局唯一性约束）
 
-        僵死防御：正常轮询每轮都会刷新 updated_at；QUEUED/PROCESSING 但
-        updated_at 冻结超过 GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS 的任务
-        视为轮询链已断，先标记 TIMEOUT 终态再返回 False——避免旧任务卡死时
-        「该项目正在生成图片中」把重新提交永久挡在门外（真机 2026-11-30
-        任务 2_309门前 update_time 冻结误拒重提）。
+        僵死防御：正常轮询每轮都会 CAS increment_try_count 刷新 updated_at；
+        PROCESSING 但 updated_at 冻结超过 GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS
+        的任务视为轮询链已断，用单行原子 CAS（mark_stale_task_if_frozen）落锤
+        TIMEOUT 终态后返回 False——避免旧任务卡死时「该项目正在生成图片中」
+        把重新提交永久挡在门外（真机 2026-11-30 任务 2_309门前 update_time
+        冻结误拒重提）。
+
+        QUEUED 是「排队待轮询」的正常状态：公平轮询（get_pending_tasks 按
+        updated_at 升序）保证排队任务在有限轮次内被调度接管，老 QUEUED
+        不误杀，直接视为生成中。
+
+        CAS 未命中时重读一次：已终态放行重新提交；仍活跃说明任务刚被其他
+        进程心跳刷新，拒绝重复提交。
         """
         task_key = self._generate_task_key(item_type, item_name)
         try:
             task = GridImageTasksModel.get_by_task_key(task_key)
             if not task:
                 return False
-            if task.status not in [GridImageTaskStatus.QUEUED, GridImageTaskStatus.PROCESSING]:
+            if task.status == GridImageTaskStatus.QUEUED:
+                return True
+            if task.status != GridImageTaskStatus.PROCESSING:
                 return False
-            stale = self._is_stale_task(task)
-            if stale:
-                GridImageTasksModel.update_status(
-                    task_key=task_key,
-                    status=GridImageTaskStatus.TIMEOUT,
-                    error_message=(
-                        f"任务心跳超时：updated_at 冻结超过 "
-                        f"{GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS} 秒，"
-                        f"轮询链已中断，由僵死检测标记为超时（可重新提交）"
-                    ),
-                )
+            if not self._is_stale_task(task):
+                return True
+            marked = GridImageTasksModel.mark_stale_task_if_frozen(
+                task_key=task_key,
+                expected_updated_at=task.updated_at,
+                expected_try_count=task.try_count,
+                stale_seconds=GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS,
+                error_message=(
+                    f"任务心跳超时：updated_at 冻结超过 "
+                    f"{GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS} 秒，"
+                    f"轮询链已中断，由僵死检测标记为超时（可重新提交）"
+                ),
+            )
+            if marked:
                 self._update_task_status_file(item_type, item_name, 'timeout', user_id)
                 logger.warning(
                     "僵死宫格任务拦截时自愈: task_key=%s updated_at=%s",
                     task_key, getattr(task, 'updated_at', None),
                 )
                 return False
-            return True
+            # CAS 未命中：快照后任务被其他进程刷新/终态化，重读确认真实状态
+            latest = GridImageTasksModel.get_by_task_key(task_key)
+            if not latest:
+                return False
+            if latest.status in (GridImageTaskStatus.QUEUED, GridImageTaskStatus.PROCESSING):
+                return True
+            return False
         except Exception as e:
             logger.error(f"检查任务状态失败: {e}")
             return False

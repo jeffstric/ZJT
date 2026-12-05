@@ -2131,9 +2131,12 @@ class Spatial3dSession {
         for (const [key, group] of Object.entries(ctx.props || {})) {
             const label = (group.userData && group.userData.propName) || key;
             const id = (group.userData && group.userData.propId) || '';
+            // 显示名保留「label (id)」复合形态（LLM 按它回话）；结构化 id 带
+            // 实际注册键（=ctx.props 键），服务端白名单通过后写回 move.id，
+            // 前端按注册键匹配真实道具，不再把复合名当新道具造占位球。
             const name = id && id !== label ? `${label} (${id})` : label;
             entities.push({
-                name, kind: 'prop',
+                name, kind: 'prop', id: key,
                 x: group.position.x, z: group.position.z,
                 y: Math.round(group.position.y * 100) / 100,
             });

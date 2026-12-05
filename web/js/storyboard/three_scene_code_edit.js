@@ -7,9 +7,12 @@
  *   options 其余字段，facing 给出时 upsert）；链上角色而本镜无其调用 →
  *   增量 moveActor 插在最后一个 setCamera 前（与后端守卫同形态，后镜
  *   继承、预览重放生效）；
- * - prop：按「第一个参数（id 或显示名）」匹配本镜 makeProp/moveProp 改写
- *   x/z（y 给出时 upsert）；本镜无该道具调用 → 增量 moveProp 插在
- *   setCamera 前（道具在世界里/链上已定义时语义正确）。
+ * - prop：按注册键（options.id || 第一个参数）匹配本镜 makeProp/moveProp
+ *   改写 x/z（y 给出时 upsert），注册键来自服务端写入的 move.id（canonical）
+ *   或复合显示名「label (id)」括号；无 id 按裸显示名匹配首参；写回保留原
+ *   首参只改坐标；本镜无该道具调用 → 增量 moveProp(canonicalKey) 插在
+ *   setCamera 前（道具在世界里/链上已定义时语义正确）；裸显示名对应多个
+ *   不同注册 id 时不猜不造占位球（原样跳过）。
  * three.js 代码是空间唯一真源（见 docs/storyboard/spatial_3d_preview_design.md）。
  */
 
@@ -59,6 +62,38 @@ function splitTopLevelArgs(text) {
   return parts;
 }
 
+/** 解析调用体 options 里的 id 字段（makeProp/moveProp 的注册键覆盖项）。 */
+function optionsIdArg(body) {
+  const parts = splitTopLevelArgs(body);
+  for (let i = 3; i < parts.length; i += 1) {
+    const m = /\bid\s*:\s*(['"])([^'"]*)\1/.exec(parts[i]);
+    if (m) return m[2];
+  }
+  return '';
+}
+
+/**
+ * 道具 move 的目标键解析：
+ * - 优先结构化 move.id（服务端按清单实体注册键写入的 canonical id）；
+ * - 其次复合显示名「label (id)」括号里的 id（_collectEntities 的展示形态，
+ *   兼容旧服务端/LLM 直接回显复合名）；
+ * - 都没有则按裸显示名。
+ * 返回 { label, id }：label 为裸显示名，id 为 canonical 注册键（可空）。
+ */
+function propMoveTarget(move) {
+  const raw = String(move.name || '').trim();
+  const moveId = String(move.id || '').trim();
+  const m = /^(.+\S)\s+\(([^()]+)\)$/.exec(raw);
+  const label = m ? m[1].trim() : raw;
+  const parenId = m ? m[2].trim() : '';
+  return { label, id: moveId || parenId };
+}
+
+/** 调用的注册键：options.id 优先，缺省首参（与沙箱 propKey 同口径）。 */
+function propCallKey(body) {
+  return optionsIdArg(body) || firstStringArg(body);
+}
+
 /** 在 options 文本（'{...}' 或空串）里 upsert 数字字段。 */
 function upsertOption(options, key, value) {
   const rendered = `${key}: ${fmtCoord(value)}`;
@@ -81,7 +116,12 @@ function rewriteCallAt(code, callMatch, closeIdx, parts) {
 
 /**
  * 把一条 move 应用进代码；返回新代码（无匹配且无法插入时原样返回）。
- * move: {name, kind: 'actor'|'prop', x, z, facing?, y?}
+ * move: {name, kind: 'actor'|'prop', x, z, facing?, y?, id?}
+ * 道具匹配：以 options.id || 首参 得到调用的注册键，与 move 的 canonical
+ * id（move.id 或复合名括号里的 id）比对；无 id 时按裸显示名匹配首参。
+ * 写回保留原首参只改坐标；本镜无调用时插 moveProp(canonicalKey)。
+ * 裸显示名对应多个不同注册 id 时不猜（原样返回）——改写任一个都可能动错
+ * 道具，插增量 moveProp 又会隐式创建占位球。
  */
 export function applyEntityMove(code, move) {
   const src = String(code || '');
@@ -93,24 +133,37 @@ export function applyEntityMove(code, move) {
   }
   const re = move.kind === 'prop' ? PROP_CALL_RE : ACTOR_CALL_RE;
   re.lastIndex = 0;
-  let last = null;
+  const propTarget = move.kind === 'prop' ? propMoveTarget(move) : null;
+  const calls = [];
   for (let m = re.exec(src); m; m = re.exec(src)) {
     const openIndex = m.index + m[0].length - 1;
     const closeIdx = matchingParen(src, openIndex);
     if (closeIdx < 0) continue;
     const body = src.slice(openIndex + 1, closeIdx);
-    if (move.kind === 'prop') {
-      // 道具按第一个参数（id 或显示名）匹配
-      if (firstStringArg(body) !== name) continue;
-    } else if (firstStringArg(body) !== name) {
-      continue;
+    calls.push({ m, openIndex, closeIdx, body });
+  }
+  let last = null;
+  if (move.kind === 'prop') {
+    let candidates;
+    if (propTarget.id) {
+      // canonical id 匹配注册键（options.id || 首参）
+      candidates = calls.filter((c) => propCallKey(c.body) === propTarget.id);
+    } else {
+      // 无 id 按裸显示名匹配首参（旧行为）
+      candidates = calls.filter((c) => firstStringArg(c.body) === propTarget.label);
+      const distinctKeys = new Set(candidates.map((c) => propCallKey(c.body)));
+      if (distinctKeys.size > 1) return src;   // 一名多 id：不猜也不造占位球
     }
-    last = { m, openIndex, closeIdx, body };
+    last = candidates[candidates.length - 1] || null;
+  } else {
+    for (const c of calls) {
+      if (firstStringArg(c.body) === name) last = c;
+    }
   }
   if (last) {
     const parts = splitTopLevelArgs(last.body);
     if (parts.length < 2) return src;
-    parts[0] = `'${name}'`;
+    // 首参保留原样（显示名/id 均可——匹配已按注册键完成），只改坐标
     parts[1] = x;
     parts[2] = z;
     let options = parts.length >= 4 ? parts.slice(3).join(', ') : '';
@@ -121,7 +174,7 @@ export function applyEntityMove(code, move) {
     } else if (move.y !== undefined && move.y !== null) {
       options = upsertOption(options, 'y', move.y);
     }
-    const rebuilt = [`'${name}'`, x, z];
+    const rebuilt = [parts[0], x, z];
     if (options.trim()) rebuilt.push(options);
     return rewriteCallAt(src, last.m, last.closeIdx, rebuilt);
   }
@@ -135,6 +188,8 @@ export function applyEntityMove(code, move) {
     return lastCam;
   })();
   const api = move.kind === 'prop' ? 'moveProp' : 'moveActor';
+  // 道具插 canonical 注册键（链上已登记的 id），无 id 退回显示名
+  const insertName = move.kind === 'prop' && propTarget.id ? propTarget.id : name;
   const options = [];
   if (move.kind === 'actor' && move.facing !== undefined && move.facing !== null) {
     options.push(`facing: ${fmtCoord(move.facing)}`);
@@ -142,7 +197,7 @@ export function applyEntityMove(code, move) {
   if (move.kind === 'prop' && move.y !== undefined && move.y !== null) {
     options.push(`y: ${fmtCoord(move.y)}`);
   }
-  const stmt = `${api}('${name}', ${x}, ${z}${options.length ? `, {${options.join(', ')}}` : ''});`;
+  const stmt = `${api}('${insertName}', ${x}, ${z}${options.length ? `, {${options.join(', ')}}` : ''});`;
   if (!cameraMatch) {
     const nl = src.endsWith('\n') || !src ? '' : '\n';
     return `${src}${nl}${stmt}\n`;

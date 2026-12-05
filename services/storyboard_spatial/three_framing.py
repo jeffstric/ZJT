@@ -1217,6 +1217,14 @@ def repair_code_sequence(
     STAGE_REPAIR_MAX_PASSES 上限；诊断跨趟累积（按 code+message+shot_ref
     去重），changed 为任一趟改动的并集。diagnose_only 单趟即返回（不改
     代码，重放无意义）。
+
+    changed 口径（2026-12-04 道具-only 修复丢失案）：内层 result.changed
+    （collision_actors_repaired / collision_actor_in_stage 诊断驱动）与
+    「代码与输入不同」任一为真即置位——道具重合偏移
+    （collision_prop_relocated）等只改代码不出站位诊断的修复，旧口径
+    changed=False 但 code 已变，消费端（拆分落库 script_split_engine /
+    预览 api.storyboard / 转换 api.storyboard_conversion）按 changed
+    决定采纳与否，修复代码被静默丢弃。
     """
     # 签名保留 aspect：拆分和预览仍传入画幅。本函数不再按画幅或景别改机位。
     del aspect
@@ -1248,7 +1256,10 @@ def repair_code_sequence(
                 changed_any[index] = True
             new_code = result.get("code")
             if new_code != (item or {}).get("code"):
+                # 代码被改写即视为已修复（含道具重合偏移等不出站位诊断的
+                # 修复）——否则消费端按 changed=False 丢弃新代码
                 round_changed = True
+                changed_any[index] = True
                 item = {**(item or {}), "code": new_code}
             next_items.append(item)
         current_items = next_items

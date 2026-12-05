@@ -66,7 +66,7 @@ def test_claimed_step_reclaims_stale_segments_once_before_advancing(monkeypatch)
         staticmethod(lambda task_id, owner: calls["release"].append((task_id, owner)) or True),
     )
 
-    async def advance(claimed_task):
+    async def advance(claimed_task, step_deadline=None):
         calls["advance"].append(claimed_task.id)
 
     monkeypatch.setattr(worker, "_advance_one_step", advance)
@@ -99,7 +99,7 @@ def test_repeated_stale_segment_pauses_before_running_engine(monkeypatch):
     )
     monkeypatch.setattr(worker.ScriptSplitTaskModel, "release_lease", staticmethod(lambda *_args: True))
 
-    async def advance(_task):
+    async def advance(_task, step_deadline=None):
         advanced.append(True)
 
     monkeypatch.setattr(worker, "_advance_one_step", advance)
@@ -135,7 +135,7 @@ def test_lost_lease_cancels_step_without_overwriting_task_status(monkeypatch):
         staticmethod(lambda *args, **kwargs: updates.append((args, kwargs))),
     )
 
-    async def slow_step(_task):
+    async def slow_step(_task, step_deadline=None):
         try:
             await asyncio.sleep(1)
         finally:

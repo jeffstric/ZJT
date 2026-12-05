@@ -309,6 +309,7 @@ class TestGridPoll:
 
         grid_model = MagicMock()
         grid_model.get_pending_tasks.return_value = [task]
+        grid_model.increment_try_count.return_value = 1  # CAS 心跳命中才继续轮询
         # GridImageTasksModel 在 grid_image_task 顶层 import，patch 模块属性而非 model.*
         monkeypatch.setattr(git, "GridImageTasksModel", grid_model)
 
@@ -340,6 +341,7 @@ class TestGridPoll:
 
         grid_model = MagicMock()
         grid_model.get_pending_tasks.return_value = [task]
+        grid_model.increment_try_count.return_value = 1  # CAS 心跳命中才继续轮询
         monkeypatch.setattr(git, "GridImageTasksModel", grid_model)
 
         handler = MagicMock()

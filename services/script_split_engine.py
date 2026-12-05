@@ -87,7 +87,9 @@ from services.storyboard_spatial.three_space_review import (
     SPACE_REVIEW_SYSTEM,
     apply_review_response,
     build_space_digest,
+    is_space_review_done,
     is_space_review_pending,
+    mark_space_review_done,
     should_schedule_space_review,
     iter_code_shots,
     verify_frame_coverage,
@@ -553,6 +555,57 @@ def _pause_for_character_contract(errors: List[Dict[str, Any]]) -> None:
     )
 
 
+# ---- 单步统一预算（2026-12-04，见设计文档 §17）----
+# worker 单步开始即建立 loop.time() + WORKER_STEP_TIMEOUT_SECONDS 的绝对
+# deadline（task/script_split_task.py），串行与 quality 并行子任务共享。
+# 以下辅助把剩余时间分配给回看/描述校对/QC：回看取自身上限与剩余预算的
+# 较小值，校对共享总预算，QC 只使用剩余时间，保证「回看补丁落库 → 校对 →
+# 校验/QC → 写检查点」能在看门狗到点前完成，避免恢复后重复付费回看。
+
+
+def _step_remaining_seconds(step_deadline: Optional[float]) -> Optional[float]:
+    """单步绝对 deadline 的剩余秒数；无 deadline（旧调用方/测试）返回 None。"""
+    if step_deadline is None:
+        return None
+    return step_deadline - asyncio.get_running_loop().time()
+
+
+def _review_timeout_seconds(step_deadline: Optional[float]) -> float:
+    """回看可用预算：自身上限与「剩余 − 校对总预算 − 落库/QC预留 − 安全余量」
+    的较小值；<= 0 时调用方跳过付费回看（fail-open 保留第一稿并落 done）。"""
+    timeout = float(ScriptSplitConstants.SPACE_REVIEW_TIMEOUT_SECONDS)
+    remaining = _step_remaining_seconds(step_deadline)
+    if remaining is None:
+        return timeout
+    reserve = (
+        ScriptSplitConstants.DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS
+        + ScriptSplitConstants.SEGMENT_STORE_QC_RESERVE_SECONDS
+        + ScriptSplitConstants.WORKER_STEP_BUDGET_MARGIN_SECONDS
+    )
+    return min(timeout, remaining - reserve)
+
+
+def _desc_reconcile_budget_seconds(step_deadline: Optional[float]) -> float:
+    """描述校对总预算：自身上限与「剩余 − 落库/QC预留 − 安全余量」的较小值。"""
+    budget = float(ScriptSplitConstants.DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS)
+    remaining = _step_remaining_seconds(step_deadline)
+    if remaining is None:
+        return budget
+    reserve = (
+        ScriptSplitConstants.SEGMENT_STORE_QC_RESERVE_SECONDS
+        + ScriptSplitConstants.WORKER_STEP_BUDGET_MARGIN_SECONDS
+    )
+    return min(budget, remaining - reserve)
+
+
+def _qc_timeout_seconds(step_deadline: Optional[float]) -> float:
+    """QC 只使用剩余时间（扣安全余量）；无 deadline 时维持旧看门狗等值行为。"""
+    if step_deadline is None:
+        return float(ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS)
+    remaining = _step_remaining_seconds(step_deadline) or 0.0
+    return max(1.0, remaining - ScriptSplitConstants.WORKER_STEP_BUDGET_MARGIN_SECONDS)
+
+
 def _build_plan_validation_payload(
     task_id: int,
     plan_kind: str,
@@ -872,11 +925,14 @@ async def step_generate_segment(
     _segment=None,
     _parallel_child: bool = False,
     _all_segments=None,
+    step_deadline: Optional[float] = None,
 ) -> None:
     """生成下一个未完成段（断点续传从第一个未完成段继续）。
 
     调用失败受 SEGMENT_MAX_RETRIES 保护；质检最多修正 qc_max_rounds 轮，
     耗尽后采用最后一轮合法候选继续。
+    step_deadline：worker 单步的绝对 deadline（loop.time() 基准），串行与
+    quality 并行子任务共享；回看/描述校对/QC 按剩余预算收口（见 §17）。
     """
     from llm.script_parser import parse_script_to_shots
     cfg = task.get_request_config()
@@ -884,7 +940,7 @@ async def step_generate_segment(
     plan = task.get_segment_plan() or {}
     character_contract = await _ensure_task_character_contract(task, cfg)
     if strategy.parallel_enabled and not _parallel_child:
-        await _step_generate_parallel_batch(task, strategy)
+        await _step_generate_parallel_batch(task, strategy, step_deadline=step_deadline)
         return
 
     seg = _segment or ScriptSplitSegmentModel.get_first_uncompleted(task.id)
@@ -954,13 +1010,55 @@ async def step_generate_segment(
     character_hard_rounds = max(
         [int(e.get("_character_hard_round", 0) or 0) for e in last_errors] or [0]
     )
+    if is_space_review_done(last_errors) and isinstance(last_parsed_result, dict):
+        # 回看补丁已落库（post-processing 检查点）：恢复时优先识别 done，
+        # 直接从已补丁 parsed 继续描述校对/校验/QC，不再首稿 parse 或付费回看。
+        await _reconcile_desc_sides_logged(
+            task, seg, last_parsed_result, segment_context, cfg,
+            step_deadline=step_deadline,
+        )
+        await _store_parsed_segment(
+            task=task,
+            seg=seg,
+            parsed=last_parsed_result,
+            cfg=cfg,
+            plan=plan,
+            registry=registry,
+            strategy=strategy,
+            total=total,
+            parallel_child=_parallel_child,
+            segment_context=segment_context,
+            enable_qc=enable_qc,
+            qc_max_rounds=qc_max_rounds,
+            qc_rounds=0,
+            call_failure_count=call_failure_count,
+            character_contract=character_contract,
+            character_hard_rounds=character_hard_rounds,
+            generation_attempt=attempt_count + 1,
+            step_deadline=step_deadline,
+        )
+        return
     if is_space_review_pending(last_errors) and isinstance(last_parsed_result, dict):
         parsed = await _run_three_space_review(
             task, seg, last_parsed_result, segment_context, cfg,
+            step_deadline=step_deadline,
         )
         _repair_three_scene_framing(parsed, segment_context)
+        # 回看返回并 framing 后、描述校对/QC 前，立即把已补丁 parsed + done
+        # 标记落库（post-processing 检查点，不增加 attempt_count）：此后无论
+        # 看门狗暂停还是进程崩溃，恢复都凭 done 直接续跑校对/校验/QC，
+        # 不重复付费回看。回看 fail-open（保留第一稿）同样落 done——
+        # 回看结果已确定，重试不会改变结论。
+        ScriptSplitSegmentModel.save_post_processing_checkpoint(
+            task.id,
+            seg.segment_index,
+            mark_space_review_done(last_errors),
+            parsed_result=parsed,
+        )
         # 回看的补丁落地后再对描述：先看 _reconcile_desc_sides_logged 挂点说明。
-        await _reconcile_desc_sides_logged(task, seg, parsed, segment_context, cfg)
+        await _reconcile_desc_sides_logged(
+            task, seg, parsed, segment_context, cfg, step_deadline=step_deadline,
+        )
         await _store_parsed_segment(
             task=task,
             seg=seg,
@@ -979,6 +1077,7 @@ async def step_generate_segment(
             character_contract=character_contract,
             character_hard_rounds=character_hard_rounds,
             generation_attempt=attempt_count + 1,
+            step_deadline=step_deadline,
         )
         return
     # 兼容升级前没有内部计数元数据的失败检查点。显式存在值为 0 的元数据
@@ -1262,7 +1361,9 @@ async def step_generate_segment(
     # 一人，校对与回看各改各的，落库描述与 3D 仍矛盾）。
     review_pending = should_schedule_space_review(parsed, segment_context)
     if not review_pending:
-        await _reconcile_desc_sides_logged(task, seg, parsed, segment_context, cfg)
+        await _reconcile_desc_sides_logged(
+            task, seg, parsed, segment_context, cfg, step_deadline=step_deadline,
+        )
 
     if review_pending:
         ScriptSplitSegmentModel.save_failure(
@@ -1300,6 +1401,7 @@ async def step_generate_segment(
         character_contract=character_contract,
         character_hard_rounds=character_hard_rounds,
         generation_attempt=generation_attempt,
+        step_deadline=step_deadline,
     )
 
 
@@ -1321,6 +1423,7 @@ async def _store_parsed_segment(
     character_contract,
     character_hard_rounds,
     generation_attempt,
+    step_deadline=None,
 ) -> None:
     """段结果校验、质检和落库。空间回看与直接生成共用。"""
     # 描述-布景冲突诊断（纯几何，2026-11-28）：校对器是 LLM、可能 fail-open；
@@ -1401,6 +1504,7 @@ async def _store_parsed_segment(
             config=cfg,
             task=task,
             qc_round=current_qc_round,
+            step_deadline=step_deadline,
         )
         errors.extend(qc_errors)
     if hard_structure_errors:
@@ -1484,11 +1588,22 @@ async def _store_parsed_segment(
     )
 
 
-def _call_space_review_llm(cfg: Dict[str, Any], task, digest: str) -> str:
-    """同步调用模型，只拿坐标补丁。由 asyncio.to_thread 包住，避免堵住事件循环。"""
+def _call_space_review_llm(cfg: Dict[str, Any], task, digest: str,
+                           request_timeout: Optional[float] = None) -> str:
+    """同步调用模型，只拿坐标补丁。由 asyncio.to_thread 包住，避免堵住事件循环。
+
+    request_max_retries=0：禁掉 OpenAI SDK 的隐式重试——回看预算由调用方按
+    单步剩余 deadline 收口，隐式重试叠加 request_timeout 会击穿预算（注意
+    asyncio.wait_for 不能强杀 to_thread 线程，正常时间边界只能靠传输
+    timeout + 禁隐式重试保证）。
+    """
     model = (cfg or {}).get("model") or "deepseek-v4-flash"
     client = get_llm_client(model, vendor_id=(cfg or {}).get("vendor_id"))
-    timeout = ScriptSplitConstants.SPACE_REVIEW_TIMEOUT_SECONDS
+    timeout = (
+        request_timeout
+        if request_timeout is not None
+        else ScriptSplitConstants.SPACE_REVIEW_TIMEOUT_SECONDS
+    )
     response = client.call_api(
         model=model,
         messages=[
@@ -1503,6 +1618,7 @@ def _call_space_review_llm(cfg: Dict[str, Any], task, digest: str) -> str:
         enable_thinking=bool((cfg or {}).get("enable_thinking", False)),
         thinking_effort=(cfg or {}).get("thinking_effort") or "medium",
         request_timeout=timeout,
+        request_max_retries=0,
     )
     choices = getattr(response, "choices", None) or []
     if not choices:
@@ -1523,12 +1639,18 @@ def _call_space_review_llm(cfg: Dict[str, Any], task, digest: str) -> str:
     return content
 
 
-async def _run_three_space_review(task, seg, parsed, segment_context, cfg):
+async def _run_three_space_review(task, seg, parsed, segment_context, cfg,
+                                  step_deadline: Optional[float] = None):
     """对照实测改一版坐标。失败时保留第一稿。
 
     补丁落地后做确定性入画复验（verify_frame_coverage）：描述写进画面却
     仍被机位判出画的镜不再回交模型（一个 tick 一次 LLM 的预算不变），
     交由描述方位校对兜底对齐（调用方在校对前重跑，见分段处理主流程）。
+
+    回看超时取自身上限（SPACE_REVIEW_TIMEOUT_SECONDS）与单步剩余预算
+    （扣除描述校对总预算、落库/QC 预留和安全余量）的较小值；剩余预算
+    不足时跳过付费回看，fail-open 保留第一稿（调用方仍会落 done 检查点，
+    恢复后不再重复付费回看）。
     """
     seed = None
     aspect = None
@@ -1548,10 +1670,22 @@ async def _run_three_space_review(task, seg, parsed, segment_context, cfg):
     )
     if not digest.strip():
         return parsed
+    timeout = _review_timeout_seconds(step_deadline)
+    if timeout <= 0:
+        logger.warning(
+            "task %s 段 %s 单步剩余预算不足，跳过付费回看，保留第一稿",
+            getattr(task, "id", ""),
+            getattr(seg, "segment_id", ""),
+        )
+        return parsed
     try:
+        # 注意：wait_for 不能强杀 to_thread 里的同步 HTTP 线程，正常时间
+        # 边界靠 _call_space_review_llm 的传输 request_timeout +
+        # request_max_retries=0（禁 SDK 隐式重试）保证；wait_for 只是
+        # 让协程在预算到点时先返回 fail-open。
         text = await asyncio.wait_for(
-            asyncio.to_thread(_call_space_review_llm, cfg, task, digest),
-            timeout=ScriptSplitConstants.SPACE_REVIEW_TIMEOUT_SECONDS,
+            asyncio.to_thread(_call_space_review_llm, cfg, task, digest, timeout),
+            timeout=timeout,
         )
         updated = apply_review_response(parsed, text, seed)
         remaining = verify_frame_coverage(updated, seed, aspect=aspect)
@@ -1748,11 +1882,13 @@ def _complete_segment_result(
     )
 
 
-async def _step_generate_parallel_batch(task: ScriptSplitTask, strategy) -> None:
+async def _step_generate_parallel_batch(task: ScriptSplitTask, strategy,
+                                        step_deadline: Optional[float] = None) -> None:
     """并发生成效果模式的一批 ready 段，并在批次结束后统一结算检查点。
 
     依赖感知调度（见设计文档 §8）：用 get_all 读取全量段，按 spatial_dependency
     选出 ready 集合。入口分流（§8.2 第 3 步）避免空 ready 时误调 step_merge。
+    step_deadline：单步绝对 deadline，本批全部并行子任务共享同一预算。
     """
     all_segments = ScriptSplitSegmentModel.get_all(task.id)
     total = int(task.total_segment_count or len(all_segments) or 1)
@@ -1807,6 +1943,7 @@ async def _step_generate_parallel_batch(task: ScriptSplitTask, strategy) -> None
         *(
             step_generate_segment(
                 task, _segment=seg, _parallel_child=True, _all_segments=all_segments,
+                step_deadline=step_deadline,
             )
             for seg in segments
         ),
@@ -3147,6 +3284,7 @@ async def _reconcile_desc_sides(
     segment_context: Dict[str, Any],
     cfg: Dict[str, Any],
     task: ScriptSplitTask,
+    step_deadline: Optional[float] = None,
 ) -> int:
     """段级「描述方位校对」：LLM 语义判断描述 vs 机位投影矛盾并改写。
 
@@ -3155,9 +3293,20 @@ async def _reconcile_desc_sides(
     描述方位词）。检测与改写不做词表枚举——方位表述的语义判断交给拆分
     同款模型（一次段级调用），投影事实由确定性链重放给出；调用/解析失败
     fail-open 保留原描述，不阻断拆分。见 llm/desc_side_reconciler.py。
+
+    校对两次应用层尝试共享总预算：取 DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS
+    与「单步剩余 − 落库/QC 预留 − 安全余量」的较小值；预算耗尽直接跳过
+    （fail-open），把剩余时间留给落库与 QC。
     """
     from llm.desc_side_reconciler import reconcile_desc_sides
 
+    budget = _desc_reconcile_budget_seconds(step_deadline)
+    if budget <= 0:
+        logger.warning(
+            "task %s 单步剩余预算不足，跳过描述方位校对（fail-open 保留原描述）",
+            getattr(task, "id", ""),
+        )
+        return 0
     return await reconcile_desc_sides(
         parsed,
         seed_chain_code=segment_context.get("previous_three_scene_code"),
@@ -3173,6 +3322,7 @@ async def _reconcile_desc_sides(
         auth_token=task.auth_token,
         enable_thinking=bool(cfg.get("enable_thinking", False)),
         thinking_effort=cfg.get("thinking_effort", "medium"),
+        total_budget_seconds=budget,
     )
 
 
@@ -3350,14 +3500,17 @@ def _append_desc_facing_back_diagnostics(
     return touched
 
 
-async def _reconcile_desc_sides_logged(task, seg, parsed, segment_context, cfg) -> None:
+async def _reconcile_desc_sides_logged(task, seg, parsed, segment_context, cfg,
+                                       step_deadline: Optional[float] = None) -> None:
     """描述方位校对（fail-open 包裹 + 计数日志）。
 
     两处挂点共用：不进 3D 回看的段在落库前直接校对；进入回看的段等回看
     补丁落地后再校对（回看可能动机位/站位，先校对会被补丁作废）。
     """
     try:
-        desc_fixed = await _reconcile_desc_sides(parsed, segment_context, cfg, task)
+        desc_fixed = await _reconcile_desc_sides(
+            parsed, segment_context, cfg, task, step_deadline=step_deadline,
+        )
         if desc_fixed:
             logger.info(
                 "task %s 段 %s 描述方位校对改写 %d 镜",
@@ -3470,8 +3623,12 @@ async def _run_enabled_segment_qc(
     config: Dict[str, Any],
     task: ScriptSplitTask,
     qc_round: int = 1,
+    step_deadline: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
-    """运行开启状态下的两套段级质检并汇总错误，不做短路。"""
+    """运行开启状态下的两套段级质检并汇总错误，不做短路。
+
+    QC 只使用单步剩余时间（扣安全余量），不再独享整个看门狗预算。
+    """
     _local_ok, local_errors = _validate_segment(parsed, registry)
     errors = list(local_errors or [])
     qc_log_context = create_qc_log_context(
@@ -3498,7 +3655,7 @@ async def _run_enabled_segment_qc(
                 known_characters=registry.to_context().get("characters", []),
                 log_context=qc_log_context,
             ),
-            timeout=ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS,
+            timeout=_qc_timeout_seconds(step_deadline),
         )
         if not report.passed:
             for issue in report.issues:

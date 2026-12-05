@@ -670,10 +670,12 @@ def test_stage_unresolved_when_no_escape_possible():
 
 
 # ---- 持握前伸（2026-12-01 第三层）：手掌穿体块（真机故事板6 分镜12） ----
-# 坏例：陆鸣 facing -90（朝 -X 正对门）站位 (-0.35, 1.8) 持握 prop（右手），
-# 307墨绿门盒 x∈[-0.71,-0.65]、z∈[1.4,2.3]——中心距盒面 0.30m（> 躯干半径
-# 0.20，躯干层不触发），但持握扬起右手掌（GLB 实测局部 (-0.186, +0.309)）
-# 世界坐标 (-0.66, 1.61) 落入盒内，前臂整段穿门（截图实锤）。
+# 坏例：陆鸣 facing -90（朝 -X 正对门）站位 (-0.32, 1.8) 持握 prop（右手），
+# 307墨绿门盒 x∈[-0.71,-0.65]、z∈[1.4,2.3]——中心距盒面 0.33m（> 躯干半径
+# 0.20，躯干层不触发），但持握扬起右手掌（GLB 实测局部 (-0.196, +0.370)）
+# 世界坐标 (-0.69, 1.60) 落入盒内，前臂整段穿门（截图实锤）。
+# （2026-12-04：夹具坐标随 Manny 实测 landmarks 重测同步，见
+# web/tests/spatial_mannequin_landmarks.test.js）
 from services.storyboard_spatial.three_collision import (
     apply_prop_hold_events,
     find_hold_reach_collisions,
@@ -688,7 +690,7 @@ _WORLD_307_DOOR = (
 _DOOR307_BLOCKS = parse_stage_blocks(_WORLD_307_DOOR)
 _DOOR307 = next(b for b in _DOOR307_BLOCKS if b["name"] == "307墨绿门")
 _HOLD_CODE_185 = (
-    "moveActor('陆鸣', -0.35, 1.8, {facing: -90, pose: 1});\n"
+    "moveActor('陆鸣', -0.32, 1.8, {facing: -90, pose: 1});\n"
     "moveProp('prop_006', 0, 1.92, {y: 1.0, hold: '陆鸣', hand: 'right'});\n"
     "setCamera(-0.35, 1.6, -0.8, -0.3, 1.2, 1.8, 45);"
 )
@@ -696,7 +698,7 @@ _HOLD_CODE_185 = (
 
 def test_hold_reach_penetration_real_case():
     """真机分镜12 回归：持握前伸手掌穿门 → 推出到手掌出盒，facing/pose/hold 保留。"""
-    state = {"陆鸣": (-0.35, 1.8)}
+    state = {"陆鸣": (-0.32, 1.8)}
     new_code, diagnostics, fixes = repair_collision_step(
         _HOLD_CODE_185, state, {}, "s185", set(),
         stage_blocks=_DOOR307_BLOCKS, pose_state={"陆鸣": 1.0},
@@ -713,13 +715,13 @@ def test_hold_reach_penetration_real_case():
 
 
 def test_hold_reach_not_triggered_without_hold():
-    """同站位同朝向但未持握（道具放坐标点）：躯干层 0.30m 不触发，前伸层也不触发。"""
+    """同站位同朝向但未持握（道具放坐标点）：躯干层 0.33m 不触发，前伸层也不触发。"""
     code = (
-        "moveActor('陆鸣', -0.35, 1.8, {facing: -90, pose: 1});\n"
+        "moveActor('陆鸣', -0.32, 1.8, {facing: -90, pose: 1});\n"
         "moveProp('prop_006', -0.6, 1.85, {y: 1.0});\n"   # 不带 hold = 放门上/放下
         "setCamera(-0.35, 1.6, -0.8, -0.3, 1.2, 1.8, 45);"
     )
-    state = {"陆鸣": (-0.35, 1.8)}
+    state = {"陆鸣": (-0.32, 1.8)}
     new_code, diagnostics, fixes = repair_collision_step(
         code, state, {}, "s185", set(),
         stage_blocks=_DOOR307_BLOCKS, pose_state={"陆鸣": 1.0},
@@ -731,11 +733,11 @@ def test_hold_reach_not_triggered_without_hold():
 def test_hold_reach_back_facing_not_triggered():
     """背向门持握（facing 90，手掌甩向 +X 侧）：不触发——前伸只朝脸的方向。"""
     code = (
-        "moveActor('陆鸣', -0.35, 1.8, {facing: 90, pose: 1});\n"
+        "moveActor('陆鸣', -0.32, 1.8, {facing: 90, pose: 1});\n"
         "moveProp('prop_006', 0, 1.92, {y: 1.0, hold: '陆鸣', hand: 'right'});\n"
         "setCamera(-0.35, 1.6, -0.8, -0.3, 1.2, 1.8, 45);"
     )
-    state = {"陆鸣": (-0.35, 1.8)}
+    state = {"陆鸣": (-0.32, 1.8)}
     _, diagnostics, fixes = repair_collision_step(
         code, state, {}, "s185", set(),
         stage_blocks=_DOOR307_BLOCKS, pose_state={"陆鸣": 1.0},
@@ -802,14 +804,14 @@ def test_hold_reach_moveprop_without_hold_drops():
 
 def test_hold_reach_preview_diagnose_only():
     """预览口径（stage_diagnose_only=True）：只出诊断，不改代码不动链状态。"""
-    state = {"陆鸣": (-0.35, 1.8)}
+    state = {"陆鸣": (-0.32, 1.8)}
     new_code, diagnostics, fixes = repair_collision_step(
         _HOLD_CODE_185, state, {}, "s185", set(),
         stage_blocks=_DOOR307_BLOCKS, pose_state={"陆鸣": 1.0},
         stage_diagnose_only=True,
     )
     assert not fixes and new_code == _HOLD_CODE_185
-    assert state["陆鸣"] == (-0.35, 1.8)
+    assert state["陆鸣"] == (-0.32, 1.8)
     in_stage = [d for d in diagnostics if d["code"] == DIAG_ACTOR_IN_STAGE]
     assert in_stage and "持握" in in_stage[0]["message"] and "自动挪出" in in_stage[0]["message"]
 
@@ -822,7 +824,7 @@ def test_hold_reach_chain_replay_via_sequence():
         "makeProp('prop_006', 0.2, 1.9, {y: 1.0, hold: '陆鸣', hand: 'right'});"
     )
     shot = (
-        "moveActor('陆鸣', -0.35, 1.8);\n"
+        "moveActor('陆鸣', -0.32, 1.8);\n"
         "setCamera(-0.35, 1.6, -0.8, -0.3, 1.2, 1.8, 45);"
     )
     results = repair_code_sequence(
@@ -838,7 +840,8 @@ def test_hold_reach_narrow_corridor_no_oscillation():
     """窄走廊回归（2026-12-01 真机故事板6 分镜12 全量体块）：门/墙/门框 z 向
     相邻时，推出落点必须同时满足「手掌不嵌任何体块 + 站位不躯干嵌块」——
     沿墙 z 向推会在门↔墙之间震荡（旧实现只查站位点落盒），必须改选垂直
-    墙面整体后撤的可行边。起始位为震荡中间态 (-0.386, 1.536)。"""
+    墙面整体后撤的可行边。起始位为震荡中间态 (-0.30, 1.55)（2026-12-04 随
+    Manny 实测手掌坐标重定：扬起右手掌 (-0.67, 1.35) 嵌门框近柱）。"""
     corridor = (
         "startScene('3号楼三层走廊');\n"
         "makeStage('走廊地面', 1.4, 3.6, 0, 1.5, {h: 0.02});\n"
@@ -852,11 +855,11 @@ def test_hold_reach_narrow_corridor_no_oscillation():
     )
     blocks = parse_stage_blocks(corridor)
     code = (
-        "moveActor('陆鸣', -0.386, 1.536, {facing: -90, pose: 1});\n"
+        "moveActor('陆鸣', -0.30, 1.55, {facing: -90, pose: 1});\n"
         "moveProp('prop_006', 0, 1.92, {y: 1.0, hold: '陆鸣', hand: 'right'});\n"
         "setCamera(-0.35, 1.6, -0.8, -0.3, 1.2, 1.8, 45);"
     )
-    state = {"陆鸣": (-0.386, 1.536)}
+    state = {"陆鸣": (-0.30, 1.55)}
     _, diagnostics, fixes = repair_collision_step(
         code, state, {}, "s185", set(),
         stage_blocks=blocks, pose_state={"陆鸣": 1.0},
@@ -903,3 +906,92 @@ def test_stage_escape_gap_repair_step_converges_without_unresolved():
     assert fixes
     assert not find_stage_block_collisions(state, None, _GAP_BLOCKS)
     assert not any(d["code"] == DIAG_UNRESOLVED for d in diagnostics)
+
+
+# ---- _HOLD_HAND_LOCAL × mannequin_landmarks.json 镜像锁定（2026-12-04） ----
+
+def test_hold_hand_local_mirrors_mannequin_landmarks_json():
+    """_HOLD_HAND_LOCAL 必须镜像 mannequin_landmarks.json 的 raised hand (x, z)。
+
+    JSON 由 web/tests/spatial_mannequin_landmarks.test.js 从现役
+    manny_mannequin.glb 实测生成（WRITE_MANNEQUIN_LANDMARKS=1 重写）——
+    换模型/改扬臂角度后两边必须同步，本测试锁死映射防漂移。
+    """
+    import json
+
+    from services.storyboard_spatial.three_collision import _HOLD_HAND_LOCAL
+
+    path = PROJECT_ROOT / "services" / "storyboard_spatial" / "mannequin_landmarks.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    stand = data["stand"]
+    crouch = data["crouch"]
+    expected = {
+        ("stand", "left"): (stand["hand_left_raised"][0], stand["hand_left_raised"][2]),
+        ("stand", "right"): (stand["hand_right_raised"][0], stand["hand_right_raised"][2]),
+        ("sit", "left"): (crouch["hand_left_raised"][0], crouch["hand_left_raised"][2]),
+        ("sit", "right"): (crouch["hand_right_raised"][0], crouch["hand_right_raised"][2]),
+    }
+    assert _HOLD_HAND_LOCAL == expected
+
+
+# ---- _find_last_actor_call 两档匹配（2026-12-04 张伟/张伟杰案） ----
+
+def test_find_last_actor_call_exact_not_stolen_by_longer_name():
+    """张伟/张伟杰同链：修张伟必须落在张伟自己的调用上（精确档优先），
+    不被位置更靠后的张伟杰调用（归一化包含档）抢走。"""
+    code = (
+        "makeActor('张伟', 0, 0);\n"
+        "moveActor('张伟杰', 1, 1);\n"
+        "setCamera(0, 1.4, 3.0, 0, 1.0, 0.5, 50);"
+    )
+    new_code = rewrite_actor_call(code, "张伟", 2, 2)
+    assert "makeActor('张伟', 2, 2)" in new_code          # 张伟自己的调用被改写
+    assert "moveActor('张伟杰', 1, 1)" in new_code        # 张伟杰不动
+    assert _actors(new_code) == {"张伟": (2.0, 2.0), "张伟杰": (1.0, 1.0)}
+
+
+def test_find_last_actor_call_multiple_exact_takes_last():
+    """精确档内仍取最后一次调用（重放终态语义不变）。"""
+    code = (
+        "moveActor('张伟', 0, 0);\n"
+        "moveActor('张伟杰', 2, 2);\n"
+        "moveActor('张伟', 1, 1);\n"
+        "setCamera(0, 1.4, 3.0, 0, 1.0, 0.5, 50);"
+    )
+    new_code = rewrite_actor_call(code, "张伟", 3, 3)
+    assert "moveActor('张伟', 0, 0);" in new_code
+    assert "moveActor('张伟', 3, 3)" in new_code
+    assert "moveActor('张伟杰', 2, 2);" in new_code
+
+
+def test_find_last_actor_call_containment_fallback_only():
+    """仅包含匹配（无精确调用）时包含档兜底——旧行为保留。"""
+    code = "moveActor('德拉科莉亚', 0.9, 0.9);\nsetCamera(0, 1.4, 3.0, 0, 1.0, 0.5, 50);"
+    new_code = rewrite_actor_call(code, "德拉科莉亚·马尔福", 1.6, 0.9)
+    assert "moveActor('德拉科莉亚', 1.6, 0.9)" in new_code
+
+
+def test_repair_code_sequence_exact_name_not_stolen_full_chain():
+    """完整 repair_code_sequence 回归：张伟/张伟杰首镜双人写太近，
+    对半推必须各自改写自己的调用（旧单档混排把张伟的修复写到张伟杰
+    调用上，张伟原地不动、多趟后仍碰撞）。"""
+    code = (
+        "startScene('办公室');\n"
+        "makeActor('张伟', 0, 0, {facing: 0});\n"
+        "makeActor('张伟杰', 0.1, 0, {facing: 0});\n"
+        "setCamera(0, 1.4, 3.0, 0, 1.0, 0.5, 50);"
+    )
+    results = repair_code_sequence([{"code": code, "shot_ref": "1"}])
+    fixed = results[0]["code"]
+    assert results[0]["changed"] is True
+    actors = _actors(fixed)
+    assert set(actors) == {"张伟", "张伟杰"}
+    # 两人都被推开且终态达标（旧实现张伟滞留 (0,0)，多趟后仍 <0.65）
+    assert actors["张伟"] != (0.0, 0.0)
+    assert actors["张伟杰"] != (0.1, 0.0)
+    assert _final_dist(fixed, "张伟", "张伟杰") >= COLLISION_ACTOR_TARGET_DIST - 1e-6
+    assert not any(d["code"] == DIAG_UNRESOLVED for d in results[0]["diagnostics"])
+    # 幂等：修复后的代码再跑一趟零改动
+    again = repair_code_sequence([{"code": fixed, "shot_ref": "1"}])
+    assert again[0]["changed"] is False
+    assert again[0]["code"] == fixed

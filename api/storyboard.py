@@ -5527,6 +5527,14 @@ async def get_scene_plate_status(
     if err:
         return err
 
+    # project_id 即 ai_tools.id：轮询终态会触发下载/手性检查/重提交并写回
+    # location.reference_images，必须先校验生成任务属主（独立/共享空间语义
+    # 统一走 ensure_resource_access），越权在此拦截，绝不进入 service。
+    tool = await asyncio.to_thread(AIToolsModel.get_by_id, int(project_id))
+    if tool is None:
+        return JSONResponse(status_code=404, content={'success': False, 'error': '生成任务不存在'})
+    ensure_resource_access(tool, user_id, Action.EDIT, '生成任务')
+
     from services.storyboard_spatial.scene_plate_angle_service import scene_plate_status
 
     try:

@@ -59,6 +59,7 @@ class OllamaClient(BaseLLMClient):
         agent_id: Optional[str] = None,
         agent_scope: Optional[str] = None,
         request_timeout: Optional[float] = None,
+        request_max_retries: Optional[int] = None,
         suppress_payload_logging: bool = False,
     ) -> Any:
         """
@@ -77,6 +78,8 @@ class OllamaClient(BaseLLMClient):
                 显式传入 True/False 则覆盖全局配置
             thinking_effort: 思考强度（low/medium/high/xhigh，high 映射为 Qwen3.8 的 xhigh）
             request_timeout: 单次请求 HTTP 超时（秒），None 时用 client 默认值
+            request_max_retries: 传输层最大重试次数；None 保持 OpenAI SDK 默认，
+                显式传 0 时通过 client.with_options 禁用隐式重试
 
         Returns:
             Response 对象
@@ -107,6 +110,9 @@ class OllamaClient(BaseLLMClient):
                 # 调用方 request_timeout 优先，其次全局 LLM_HTTP_TIMEOUT_SECONDS
                 timeout=http_timeout,
             )
+            if request_max_retries is not None:
+                # 调用方自带应用层重试/预算控制时禁用 SDK 隐式重试
+                client = client.with_options(max_retries=request_max_retries)
 
             # 使用配置的参数，调用方传入的 temperature 仅作为 fallback
             actual_temperature = self.temperature if self.temperature is not None else temperature

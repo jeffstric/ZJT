@@ -215,5 +215,50 @@ class TestPayloadSanitization(unittest.TestCase):
                 self.assertIn("expert private reasoning trace", logged)
 
 
+class TestRequestMaxRetries(unittest.TestCase):
+    """request_max_retries 传输层重试控制（2026-12-04 单步统一预算）"""
+
+    def _mock_completion(self):
+        mock_completion = MagicMock()
+        mock_completion.choices = [MagicMock()]
+        mock_completion.choices[0].message.content = "hi"
+        mock_completion.choices[0].message.tool_calls = None
+        mock_completion.usage = None
+        return mock_completion
+
+    def test_request_max_retries_uses_with_options(self):
+        """request_max_retries=0 → client.with_options(max_retries=0)，禁 SDK 隐式重试"""
+        with patch('llm.openai_base_client._get_llm_logger'):
+            with patch('llm.openai_base_client.OpenAI') as mock_openai_cls:
+                mock_client = MagicMock()
+                mock_openai_cls.return_value = mock_client
+                mock_client.with_options.return_value = mock_client
+                mock_client.chat.completions.create.return_value = self._mock_completion()
+
+                client = TestableOpenAIClient()
+                client.call_api(
+                    "gpt-4",
+                    messages=[{"role": "user", "content": "hi"}],
+                    request_max_retries=0,
+                )
+
+                mock_client.with_options.assert_called_once_with(max_retries=0)
+                mock_client.chat.completions.create.assert_called_once()
+
+    def test_default_none_keeps_sdk_retry_behavior(self):
+        """默认 None：不调用 with_options，保持 OpenAI SDK 默认重试行为"""
+        with patch('llm.openai_base_client._get_llm_logger'):
+            with patch('llm.openai_base_client.OpenAI') as mock_openai_cls:
+                mock_client = MagicMock()
+                mock_openai_cls.return_value = mock_client
+                mock_client.chat.completions.create.return_value = self._mock_completion()
+
+                client = TestableOpenAIClient()
+                client.call_api("gpt-4", messages=[{"role": "user", "content": "hi"}])
+
+                mock_client.with_options.assert_not_called()
+                mock_client.chat.completions.create.assert_called_once()
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1483,15 +1483,6 @@ function removeOptimisticCandidate(sceneId, listKey, tempId) {
 }
 
 /**
- * 「直填生图」模式（直连）：完全绕过智能体，直接用文本框提示词调
- * POST /scene/{id}/generate-image（零 LLM 消耗）。mode='auto' 保留角色/场景参考图注入；
- * prompt 透传且后端优先采用（prompt or context['image_prompt']）。
- * 文本框预填当前分镜画面提示词（composeSceneImagePrompt，用户可编辑）。
- * 提交反馈不走聊天区：底部 toast 就近确认「已提交」，右侧候选区立即插入
- * 「生成中」乐观占位卡，成功后由真实资产接管；消耗计入左下角算力提示行。
- * 提交后复用 pollSceneTaskStatus 轮询并回填候选区。
- */
-/**
  * 生成分镜图响应中带回了"参考图未生效"的角色名单（后端不再静默降级）：
  * - missing_characters：提示词标记了【【角色】】但角色库查不到（幽灵角色）
  * - characters_without_reference：角色在库但没有任何可用参考图
@@ -1510,7 +1501,23 @@ function notifyMissingCharacterReferences(result) {
     notify(t('msg_reference_not_applied', '部分角色参考未生效：{details}，本次生成已跳过，请到角色管理中处理').replace('{details}', parts.join('；')));
 }
 
-async function sendDirectImage(current) {
+/**
+ * 「直填生图」模式（直连）：完全绕过智能体，直接用文本框提示词调
+ * POST /scene/{id}/generate-image（零 LLM 消耗）。mode='auto' 保留角色/场景参考图注入；
+ * prompt 透传且后端优先采用（prompt or context['image_prompt']）。
+ * 文本框预填当前分镜画面提示词（composeSceneImagePrompt，用户可编辑）。
+ * 提交反馈不走聊天区：底部 toast 就近确认「已提交」，右侧候选区立即插入
+ * 「生成中」乐观占位卡，成功后由真实资产接管；消耗计入左下角算力提示行。
+ * 提交后复用 pollSceneTaskStatus 轮询并回填候选区。
+ *
+ * 防重复提交：running 锁（startSceneAgentRun，按 sceneId）必须在第一个
+ * await 之前同步占用——mention 解析 / 3D 截图 / 快照 / 场景朝向图 ensure
+ * 都是异步前置，若等前置完成才加锁，双击会在前置期间再次通过 running
+ * 检查重复提交。mention 解析、前置、提交包在同一 try/catch/finally：
+ * 模型缺失、前置异常、提交失败、内容违规都在 finally 解锁；重复点击走
+ * 入口处的 running 检查直接返回（不持有锁，也就不会误解锁）。
+ */
+export async function sendDirectImage(current) {
     const sceneId = current.id;
     if (!sceneId) return;
     if (isSceneAgentRunning(sceneId)) {
@@ -1523,49 +1530,53 @@ async function sendDirectImage(current) {
         notify(t('msg_enter_image_prompt', '请输入生图提示词'));
         return;
     }
-    // 共享资产库 @资产:{id} token 提交前还原为 markdown 图片（见 web/js/asset_library.js）
-    if (window.AssetLibrary && prompt.indexOf(window.AssetLibrary.MENTION_PREFIX) >= 0) {
-        prompt = await window.AssetLibrary.resolveMentionTokens(prompt);
-    }
-    // 必须已选生图模型（mode='auto' 注入参考图，走图生图/编辑模型槽位）
-    const imageTaskId = getSelectedImageTaskId(true);
-    if (imageTaskId == null || imageTaskId === '') {
-        notify(t('msg_select_image_model', '请先在模型配置中选择生图模型'));
-        state.showModelConfigModal = true;
-        state.currentConfigTab = 'image';
-        rerenderModals();
-        return;
-    }
-
-    // 3D 空间镜的构图参考图就绪（2026-11-03）：有 three_scene_code 且缺
-    // three_shot_ref_image 时先离屏截图+上传+写回；失败 toast 但不阻断
-    // （服务端对缺截图的 3D 镜降级纯文字）。
-    try {
-        const ensured = await ensureThreeShotRefImage(current, { refresh: true });
-        if (ensured) showToast(t('msg_three_shot_ready', '已生成本镜 3D 构图参考图'), 'info');
-    } catch (error) {
-        console.warn('[three-shot] 单镜 3D 截图失败:', error);
-    }
-
-    // 占用 running 态（禁用发送按钮防重复提交）；toast 就近确认 + 候选区乐观占位卡即时反馈
-    // 3D 空间参考图保鲜：有 3D 空间的分镜先按机位重渲快照（失败不阻断生图）
-    await ensureSpatialSnapshotsQuiet([sceneId]);
-    // 场景朝向分桶缓存 ensure：机位与场景基准差异大的镜先生成/复用该朝向的
-    // t2i 空场景图（桶已存在直接复用绝不重建）；失败静默降级默认照片。
-    // 首次建桶需等 t2i 出图（约 1 分钟），提交后 toast 说明等待原因。
-    await ensureScenePlatesQuiet([sceneId], {
-        onSubmitted: () => showToast(
-            t('msg_scene_plate_building', '正在首次生成该机位方向的空场景图（约 1 分钟，之后同朝向直接复用）'),
-            'info',
-        ),
-    });
+    // 第一个 await 之前同步占用 running 态并刷新面板（禁用发送按钮防双击）
     startSceneAgentRun(sceneId);
-    const optimisticId = insertOptimisticGeneratingCandidate(sceneId, 'images');
-    showToast(t('msg_image_submitted_generating', '生图任务已提交，右侧候选区生成中'), 'info');
-    state.inputMessage = '';
     rerenderAgentPanel();
-
+    let optimisticId = null;
     try {
+        // 共享资产库 @资产:{id} token 提交前还原为 markdown 图片（见 web/js/asset_library.js）
+        if (window.AssetLibrary && prompt.indexOf(window.AssetLibrary.MENTION_PREFIX) >= 0) {
+            prompt = await window.AssetLibrary.resolveMentionTokens(prompt);
+        }
+        // 必须已选生图模型（mode='auto' 注入参考图，走图生图/编辑模型槽位）
+        const imageTaskId = getSelectedImageTaskId(true);
+        if (imageTaskId == null || imageTaskId === '') {
+            notify(t('msg_select_image_model', '请先在模型配置中选择生图模型'));
+            state.showModelConfigModal = true;
+            state.currentConfigTab = 'image';
+            rerenderModals();
+            return;
+        }
+
+        // 3D 空间镜的构图参考图就绪（2026-11-03）：有 three_scene_code 且缺
+        // three_shot_ref_image 时先离屏截图+上传+写回；失败 toast 但不阻断
+        // （服务端对缺截图的 3D 镜降级纯文字）。
+        try {
+            const ensured = await ensureThreeShotRefImage(current, { refresh: true });
+            if (ensured) showToast(t('msg_three_shot_ready', '已生成本镜 3D 构图参考图'), 'info');
+        } catch (error) {
+            console.warn('[three-shot] 单镜 3D 截图失败:', error);
+        }
+
+        // 3D 空间参考图保鲜：有 3D 空间的分镜先按机位重渲快照（失败不阻断生图）
+        await ensureSpatialSnapshotsQuiet([sceneId]);
+        // 场景朝向分桶缓存 ensure：机位与场景基准差异大的镜先生成/复用该朝向的
+        // t2i 空场景图（桶已存在直接复用绝不重建）；失败静默降级默认照片。
+        // 首次建桶需等 t2i 出图（约 1 分钟），提交后 toast 说明等待原因。
+        await ensureScenePlatesQuiet([sceneId], {
+            onSubmitted: () => showToast(
+                t('msg_scene_plate_building', '正在首次生成该机位方向的空场景图（约 1 分钟，之后同朝向直接复用）'),
+                'info',
+            ),
+        });
+
+        // 乐观占位卡/清输入的时机保持原语义：前置全部就绪、真正提交前才插入
+        optimisticId = insertOptimisticGeneratingCandidate(sceneId, 'images');
+        showToast(t('msg_image_submitted_generating', '生图任务已提交，右侧候选区生成中'), 'info');
+        state.inputMessage = '';
+        rerenderAgentPanel();
+
         const result = await api.generateSceneImage(sceneId, {
             asset_type: 'first_frame',
             prompt,  // 用户直填提示词；后端 data.get('prompt') 优先采用
@@ -1585,7 +1596,7 @@ async function sendDirectImage(current) {
         pollSceneTaskStatus(sceneId);
     } catch (error) {
         // 提交阶段即被内容安全拒绝时，弹「内容违规提醒」弹框（带冷却去重）
-        removeOptimisticCandidate(sceneId, 'images', optimisticId);
+        if (optimisticId) removeOptimisticCandidate(sceneId, 'images', optimisticId);
         const submitMsg = (error && error.message != null && error.message !== '') ? String(error.message) : (error ? String(error) : '');
         const cv = typeof window !== 'undefined' ? window.ContentViolation : null;
         if (cv && typeof cv.notify === 'function') {
@@ -1593,6 +1604,7 @@ async function sendDirectImage(current) {
         }
         notify(t('msg_image_gen_failed', '生图失败：{msg}').replace('{msg}', submitMsg));
     } finally {
+        // 只有锁拥有者（本次调用）走到这里：重复点击在入口处已直接返回
         finishSceneAgentRun(sceneId);
         rerenderAgentPanelForScene(sceneId);
     }

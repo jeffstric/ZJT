@@ -187,7 +187,7 @@ class TestWorkerStateMachineDispatch:
         called = []
 
         async def fake_plan(task): called.append("step_plan")
-        async def fake_gen(task): called.append("step_generate_segment")
+        async def fake_gen(task, step_deadline=None): called.append("step_generate_segment")
         async def fake_pub(task): called.append("step_publish")
 
         monkeypatch.setattr(engine, "step_plan", fake_plan, raising=False)

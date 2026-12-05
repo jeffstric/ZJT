@@ -768,3 +768,58 @@ def test_system_prompt_protects_facing_conflicts_from_rewrite():
     from llm.desc_side_reconciler import _RECONCILE_SYSTEM_PROMPT
     assert "正反面矛盾不改描述" in _RECONCILE_SYSTEM_PROMPT
     assert "背位（背对镜头）" in _RECONCILE_SYSTEM_PROMPT
+
+
+# ===== 2026-12-04 第12项：校对两次尝试共享总 deadline + 禁 SDK 隐式重试 =====
+
+
+def test_reconcile_passes_request_timeout_and_disables_sdk_retries(monkeypatch):
+    """每次应用层尝试都带剩余 request_timeout 且 request_max_retries=0；
+    两次都失败时无第三次调用（应用层重试上界 = 2）。"""
+    from config.constant import ScriptSplitConstants
+
+    parsed = _make_parsed()
+    calls = _mock_llm(monkeypatch, "这不是 JSON")
+    applied = _run(parsed)
+    assert applied == 0
+    assert len(calls) == 2  # 无第三次调用
+    for kwargs in calls:
+        assert kwargs["request_max_retries"] == 0
+        assert kwargs["request_timeout"] is not None
+        assert 0 < kwargs["request_timeout"] <= (
+            ScriptSplitConstants.DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS
+        )
+    # 第二次尝试共享总 deadline：剩余预算不超过第一次
+    assert calls[1]["request_timeout"] <= calls[0]["request_timeout"]
+
+
+def test_reconcile_fail_open_without_llm_call_when_budget_exhausted(monkeypatch):
+    """总预算耗尽 → fail-open 保留原描述，不发起 LLM 调用。"""
+    parsed = _make_parsed()
+    calls = _mock_llm(monkeypatch, "{}")
+    applied = asyncio.run(reconcile_desc_sides(
+        parsed,
+        seed_chain_code=None,
+        model="deepseek-v4-flash",
+        auth_token="tok",
+        total_budget_seconds=0,
+    ))
+    assert applied == 0
+    assert calls == []
+    assert "画面左下前景" in parsed["shot_groups"][0]["shots"][0]["opening_frame_description"]
+
+
+def test_reconcile_shared_deadline_passed_by_engine_budget(monkeypatch):
+    """调用方传入 total_budget_seconds 时，首次尝试的 request_timeout 不超过该预算。"""
+    parsed = _make_parsed()
+    calls = _mock_llm(monkeypatch, "{}")
+    applied = asyncio.run(reconcile_desc_sides(
+        parsed,
+        seed_chain_code=None,
+        model="deepseek-v4-flash",
+        auth_token="tok",
+        total_budget_seconds=5,
+    ))
+    assert applied == 0
+    assert len(calls) == 1
+    assert 0 < calls[0]["request_timeout"] <= 5

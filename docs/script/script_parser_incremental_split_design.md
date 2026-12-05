@@ -338,6 +338,8 @@ strict_json: bool = False
 
 单次段级 LLM coroutine 使用 `LLM_CALL_TIMEOUT_SECONDS`，底层 HTTP 使用 `LLM_HTTP_TIMEOUT_SECONDS`，整个调度步骤使用更大的 `WORKER_STEP_TIMEOUT_SECONDS`。三者满足 `HTTP < LLM call < worker step`，为异常转换、检查点写入和租约释放保留余量。worker watchdog 触发时根任务进入可恢复的 `paused` 并保留 `active_key` 和 segment 检查点，不再进入终态 `failed`。
 
+**单步统一预算与 3D 回看 post-processing 检查点（2026-12-04 起）**：worker 单步开始即建立 `loop.time() + WORKER_STEP_TIMEOUT_SECONDS` 的绝对 deadline（`task/script_split_task.py:_advance_claimed_step`），串行与 quality 并行子任务共享同一值；540s 看门狗本身不再调大。deadline 内的剩余时间按常量分配：3D 空间回看取 `SPACE_REVIEW_TIMEOUT_SECONDS` 与「剩余 − `DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS` − `SEGMENT_STORE_QC_RESERVE_SECONDS` − `WORKER_STEP_BUDGET_MARGIN_SECONDS`」的较小值（剩余预算不足时跳过付费回看，fail-open 保留第一稿）；描述方位校对的两次应用层尝试共享 `DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS` 与「剩余 − 落库/QC 预留 − 安全余量」的较小值，每次尝试把剩余预算作为传输 `request_timeout` 下发并显式 `request_max_retries=0`（禁 OpenAI SDK 隐式重试——`asyncio.wait_for` 不能强杀 `to_thread` 里的同步 HTTP 线程，正常时间边界只能靠传输 timeout + 禁隐式重试保证）；QC 只使用剩余时间（扣安全余量）。回看返回并 framing 后、描述校对/QC 前，引擎立即用专用 post-processing 检查点（`ScriptSplitSegmentModel.save_post_processing_checkpoint`，保存已补丁 `parsed_result_json` 与 `space_review_done` 标记、status=failed、**不增加 `attempt_count`**）落库；回看 fail-open 同样落 done。恢复时优先识别 done 标记，直接从已补丁 parsed 继续描述校对/校验/QC，不再首稿 parse 或重复付费回看；stale 回收与 `reset_retry_budget` 均保留该标记。`BaseLLMClient.call_api` 及各生产实现（OpenAI 兼容/Ollama/vLLM 用 `client.with_options(max_retries=...)`，Gemini 仅签名对齐、行为不变）新增可选 `request_max_retries`，默认 `None` 保持各客户端既有重试行为。
+
 > **租约与僵尸段：** 任务租约在 claim 时写入、步结束时 `release_lease`；**正常运行中当前不会自动续租**（`renew_lease` 未接入调度路径）。段状态卡在 `generating` 时效果模式 ready 不会调度，可导致 UI 假进度而 llm 无新日志。详见 [任务租约与僵尸段回收](./script_split_lease_and_stale_segment_recovery.md)。
 
 用户点击继续后根据持久化检查点恢复：已有最终结果或发布阶段错误恢复到 `publishing`；已有分段计划恢复到 `generating`，只重试当前失败段；尚无计划才恢复到 `queued` 重新规划。对于因重试耗尽进入 `paused` 的生成阶段任务，若当前段已有 `parsed_result_json`，恢复动作保留耗尽计数，使下一 tick 直接强制接纳该候选；只有没有可解析候选时，才把当前未完成段的 `_qc_round` 和 `_call_failure_count` 重置为 0，开启新的重试周期。`parsed_result_json`、错误反馈和全生命周期 `attempt_count` 始终保留用于定向修复与诊断。显式的零值计数不会再被历史 `attempt_count` 覆盖。重试提示要求模型重新输出当前段完整 JSON，不输出 diff。
@@ -777,11 +779,16 @@ SCRIPT_SPLIT_SEGMENT_MAX_OUTPUT_TOKENS
 SCRIPT_SPLIT_LLM_TIMEOUT_SECONDS
 SCRIPT_SPLIT_LLM_CALL_TIMEOUT_SECONDS
 SCRIPT_SPLIT_WORKER_STEP_TIMEOUT_SECONDS
+SCRIPT_SPLIT_DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS
+SCRIPT_SPLIT_SEGMENT_STORE_QC_RESERVE_SECONDS
+SCRIPT_SPLIT_WORKER_STEP_BUDGET_MARGIN_SECONDS
 SCRIPT_SPLIT_TASK_LEASE_SECONDS
 SCRIPT_SPLIT_SCHEDULER_INTERVAL_SECONDS
 SCRIPT_SPLIT_DEFAULT_POLL_MS
 SCRIPT_SPLIT_HISTORY_TAIL_SHOTS
 ```
+
+单步统一预算的层级约束（2026-12-04，测试保证）：`DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS`（描述校对两次尝试共享的总预算）与 `SPACE_REVIEW_TIMEOUT_SECONDS`（3D 回看上限）各自加上 `SEGMENT_STORE_QC_RESERVE_SECONDS`（落库/QC 预留）与 `WORKER_STEP_BUDGET_MARGIN_SECONDS`（安全余量）都必须小于 `WORKER_STEP_TIMEOUT_SECONDS`，确保「回看补丁落库 → 描述校对 → 校验/QC → 写检查点」在 540s 看门狗到点前完成。
 
 `SEGMENT_MAX_SOURCE_CHARS=1500` 是不可绕过的输入硬上限，而不是主要分段算法。`TARGET_SHOTS` 和 `MAX_OUTPUT_TOKENS` 仍是给规划模型的输出软预算；后端只对模型返回的超限范围继续切细，并优先选择自然边界。
 

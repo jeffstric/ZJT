@@ -19,7 +19,8 @@ from services.storyboard_scene_adjust_chat import (
 ENTITIES = [
     {"name": "张三", "kind": "actor", "x": 0.5, "z": 0.2, "facing": 90},
     {"name": "李四", "kind": "actor", "x": -0.5, "z": 0.2, "facing": -90},
-    {"name": "黄铜猫眼 (prop_001)", "kind": "prop", "x": 0.18, "z": 1.28, "y": 1.55},
+    {"name": "黄铜猫眼 (prop_001)", "kind": "prop", "id": "prop_001",
+     "x": 0.18, "z": 1.28, "y": 1.55},
 ]
 
 
@@ -110,6 +111,51 @@ def test_kind_inferred_from_entity_list():
     )
     assert moves[0]["kind"] == "prop"
     assert moves[0]["y"] == 1.2
+
+
+# -------------------- canonical id（2026-12-04 复合名修复） --------------------
+
+def test_prop_move_carries_canonical_id_from_entity():
+    """白名单按显示名通过后，服务端把清单实体的注册键写进 move['id']
+    （前端按注册键匹配真实道具调用，不再把复合名当新道具）。"""
+    moves = _parse_moves(
+        [{"name": "黄铜猫眼 (prop_001)", "kind": "prop", "x": 0.3, "z": 1.1, "y": 0.9}],
+        ENTITIES,
+    )
+    assert moves[0]["name"] == "黄铜猫眼 (prop_001)"
+    assert moves[0]["id"] == "prop_001"
+
+
+def test_llm_reported_id_is_not_trusted():
+    """LLM 自报的 id 一律忽略：canonical id 只取服务端清单实体的注册键。"""
+    moves = _parse_moves(
+        [{"name": "黄铜猫眼 (prop_001)", "kind": "prop", "id": "prop_999",
+          "x": 0.3, "z": 1.1}],
+        ENTITIES,
+    )
+    assert moves[0]["id"] == "prop_001"
+    # 清单外实体即使带 id 也仍被白名单丢弃
+    moves2 = _parse_moves(
+        [{"name": " invented (prop_777)", "kind": "prop", "id": "prop_777",
+          "x": 0.3, "z": 1.1}],
+        ENTITIES,
+    )
+    assert moves2 == []
+
+
+def test_entity_without_id_produces_no_id_key():
+    """无注册键的旧道具（显示名即键）：move 不写 id，前端按裸显示名匹配。"""
+    entities = [{"name": "魔杖", "kind": "prop", "x": 0.5, "z": 0.6, "y": 0.55}]
+    moves = _parse_moves(
+        [{"name": "魔杖", "kind": "prop", "x": 1.2, "z": 0.4}], entities,
+    )
+    assert moves[0]["name"] == "魔杖"
+    assert "id" not in moves[0]
+    # actor 也不带 id
+    actor_moves = _parse_moves(
+        [{"name": "张三", "kind": "actor", "x": 1, "z": 1}], ENTITIES,
+    )
+    assert "id" not in actor_moves[0]
 
 
 def test_coordinate_and_facing_and_prop_y_clamped():

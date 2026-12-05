@@ -1053,3 +1053,109 @@ def test_ensure_camera_clear_of_stage_keeps_clear_camera():
     camera = {"eye": (0.0, 1.5, 4.2), "target": (0.0, 1.45, 5.5), "fov": 45}
     new_cam, note = ensure_camera_clear_of_stage(camera, blocks)
     assert note == "" and new_cam["eye"] == (0.0, 1.5, 4.2)
+
+
+# ---- repair_code_sequence changed 口径（2026-12-04 道具-only 修复丢失案） ----
+# 道具重合偏移（collision_prop_relocated）只改代码、不出站位诊断，旧口径
+# changed=False 但 code 已变——消费端（拆分/预览/转换）按 changed 决定采纳
+# 与否，修复代码被静默丢弃。修复后：代码与输入不同即 changed=True。
+
+_PROP_ONLY_CODE = (
+    "startScene('客厅');\n"
+    "makeActor('哈利·波特', 0, 0);\n"
+    "moveProp('折皱纸条', 0.0, 0.0);\n"
+    "setCamera(0, 1.5, 4.5, 0, 0.9, 0, 45);"
+)
+
+
+def _prop_pos(code, name="折皱纸条"):
+    from services.storyboard_spatial.three_collision import parse_prop_positions
+    return parse_prop_positions(code).get(name)
+
+
+def test_prop_only_relocation_marks_changed():
+    """道具-only 修复：道具与角色完全重合 → 自动偏移到身前，changed 必须为
+    True（旧口径 False 会让消费端丢弃修复）。"""
+    results = repair_code_sequence([{"code": _PROP_ONLY_CODE, "shot_ref": "1"}])
+    assert results[0]["changed"] is True
+    assert results[0]["code"] != _PROP_ONLY_CODE
+    assert any(d["code"] == "collision_prop_relocated"
+               for d in results[0]["diagnostics"])
+    # 偏移到角色身前（actor(0,0) + (0.35, 0.12) 口径）
+    assert _prop_pos(results[0]["code"]) == (0.35, 0.12)
+
+
+def test_prop_only_relocation_idempotent():
+    """道具-only 修复幂等：修复后的代码再跑一趟零改动、changed=False。"""
+    first = repair_code_sequence([{"code": _PROP_ONLY_CODE, "shot_ref": "1"}])
+    second = repair_code_sequence([{"code": first[0]["code"], "shot_ref": "1"}])
+    assert second[0]["changed"] is False
+    assert second[0]["code"] == first[0]["code"]
+
+
+def test_preview_chain_applies_prop_only_relocation():
+    """预览消费端回归：道具-only 修复后 changed=True，预览响应代码同步更新
+    （旧口径 changed=False → 预览仍显示重合旧码）。"""
+    from api.storyboard import _repair_preview_framing_chain
+
+    preview = {
+        "scene_id": 391,
+        "perspective": "中景",
+        "character_desc": "哈利·波特",
+        "scene_desc": "【【哈利·波特】】",
+        "three_scene": {"kind": "three_code", "code": _PROP_ONLY_CODE, "diagnostics": []},
+    }
+    _repair_preview_framing_chain([preview], "9:16")
+    response_code = preview["three_scene"]["code"]
+    assert response_code != _PROP_ONLY_CODE
+    assert _prop_pos(response_code) == (0.35, 0.12)
+    diag_codes = [d["code"] for d in preview["three_scene"]["diagnostics"]]
+    assert "collision_prop_relocated" in diag_codes
+
+
+def test_split_engine_applies_prop_only_relocation():
+    """拆分消费端回归：发布终检 _repair_three_scene_framing 把道具-only
+    修复写回 shot.three_scene_code（旧口径 changed=False → 落库丢修复）。"""
+    from services.script_split_engine import _repair_three_scene_framing
+
+    parsed = {
+        "characters": [{"id": "char_001", "name": "哈利·波特"}],
+        "shot_groups": [{
+            "group_id": "grp_001",
+            "shots": [{
+                "shot_id": "s001",
+                "shot_type": "中景",
+                "characters_present": ["char_001"],
+                "opening_frame_description": "【【哈利·波特】】站在客厅里",
+                "three_scene_code": _PROP_ONLY_CODE,
+            }],
+        }],
+    }
+    repaired = _repair_three_scene_framing(
+        parsed, {"segment_id": "发布终检", "three_code_aspect": PORTRAIT},
+    )
+    assert repaired == 1
+    code = parsed["shot_groups"][0]["shots"][0]["three_scene_code"]
+    assert code != _PROP_ONLY_CODE
+    assert _prop_pos(code) == (0.35, 0.12)
+
+
+def test_conversion_applies_prop_only_relocation():
+    """转换消费端回归：故事板→工作流 _repair_scene_three_framing 把道具-only
+    修复写回 prompt_json.three_scene_code（旧口径 changed=False → 转换丢修复）。"""
+    from api.storyboard_conversion import _repair_scene_three_framing
+
+    scene = {
+        "id": 9001,
+        "prompt_json": {
+            "three_scene_code": _PROP_ONLY_CODE,
+            "perspective": "中景",
+            "character_desc": "哈利·波特",
+            "scene_desc": "【【哈利·波特】】",
+        },
+    }
+    repaired = _repair_scene_three_framing([scene], "9:16")
+    assert repaired == 1
+    code = scene["prompt_json"]["three_scene_code"]
+    assert code != _PROP_ONLY_CODE
+    assert _prop_pos(code) == (0.35, 0.12)

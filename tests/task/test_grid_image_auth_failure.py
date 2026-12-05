@@ -13,6 +13,7 @@ FAILED 终态并联动下游（状态文件 + 分镜批次 item）。
 4. 轮询成功 / 非认证异常时计数清零。
 """
 import unittest
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -109,7 +110,7 @@ class TestPollLoopAuthBranch(unittest.TestCase):
         """
         status_calls = []
         with patch.object(grid_mod.GridImageTasksModel, "get_pending_tasks", return_value=[task]), \
-                patch.object(grid_mod.GridImageTasksModel, "increment_try_count"), \
+                patch.object(grid_mod.GridImageTasksModel, "increment_try_count", return_value=1), \
                 patch.object(grid_mod.GridImageTasksModel, "update_status",
                              side_effect=lambda **kw: status_calls.append(kw)), \
                 patch.object(grid_mod, "_update_task_status_file"), \
@@ -134,6 +135,7 @@ class TestPollLoopAuthBranch(unittest.TestCase):
             max_attempts=120,
             comfyui_base_url="http://ailive.perseids.cn",
             auth_token="deadbeef",
+            updated_at=datetime(2026, 9, 29, 12, 0, 0),
         )
 
     def test_terminates_after_consecutive_limit(self):
@@ -164,7 +166,7 @@ class TestPollLoopAuthBranch(unittest.TestCase):
         grid_mod._auth_failure_streaks[task.task_key] = 2  # 已连续 2 次
 
         with patch.object(grid_mod.GridImageTasksModel, "get_pending_tasks", return_value=[task]), \
-                patch.object(grid_mod.GridImageTasksModel, "increment_try_count"), \
+                patch.object(grid_mod.GridImageTasksModel, "increment_try_count", return_value=1), \
                 patch.object(grid_mod.GridImageTasksModel, "update_status"), \
                 patch.object(grid_mod, "_update_task_status_file"), \
                 patch.object(grid_mod, "_mark_storyboard_grid_batch_items_failed"), \

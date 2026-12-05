@@ -3,6 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { orbitPoseFromCamera, placeHeldProps, replayToIndex, resolvePose } from '../js/storyboard/spatial_3d_preview.js';
+import { applyEntityMovesToCode } from '../js/storyboard/three_scene_code_edit.js';
 
 function vec() {
     const v = { x: 0, y: 0, z: 0 };
@@ -198,6 +199,69 @@ describe('3D 预览道具 id', () => {
         expect(ctx.props['魔杖'].position.x).toBe(1.2);
         expect(ctx.props['魔杖'].position.z).toBe(0.4);
         expect(ctx.props['魔杖'].userData.propName).toBe('魔杖');
+    });
+});
+
+describe('对话调整站位：复合名 move 移动真实道具（2026-12-04）', () => {
+    const CHAIN_HEAD =
+        "startScene('走廊');\n"
+        + "makeProp('糖果', 1, 2, {id: 'prop_002', y: 0.4});\n"
+        + "makeProp('糖果', 1.5, 2, {id: 'prop_003', y: 0.5});\n"
+        + "setCamera(0, 1.5, 4, 1, 0.5, 2, 45);";
+
+    it('结构化 id 的 move 改写真实道具调用，replay 无占位球', () => {
+        // 服务端 _parse_moves 白名单（显示名「糖果 (prop_003)」）通过后写入
+        // canonical id；前端应用到本镜代码（本镜无调用 → 插 moveProp(id)）
+        const applied = applyEntityMovesToCode(
+            "setCamera(0, 1.5, 4, 1, 0.5, 2, 45);",
+            [{ name: '糖果 (prop_003)', id: 'prop_003', kind: 'prop', x: 3, z: 4, y: 0.6 }],
+        );
+        expect(applied.applied).toBe(1);
+        expect(applied.code).toContain("moveProp('prop_003', 3, 4, {y: 0.6});");
+        expect(applied.code).not.toContain('糖果');
+        const previews = [preview(CHAIN_HEAD, true), preview(applied.code, false)];
+        const { ctx } = replayToIndex(fakeThree(), previews, 1);
+        expect(ctx.replayErrors).toEqual([]);
+        // 注册表仍是链上两件道具：没有「糖果 (prop_003)」占位球
+        expect(Object.keys(ctx.props).sort()).toEqual(['prop_002', 'prop_003']);
+        expect(ctx.props.prop_003.position.x).toBe(3);
+        expect(ctx.props.prop_003.position.z).toBe(4);
+        expect(ctx.props.prop_002.position.x).toBe(1);
+        // 无隐式创建（占位球）警告
+        expect(ctx.replayWarnings.filter((w) => w.includes('占位球'))).toEqual([]);
+    });
+
+    it('复合名无结构化 id（旧服务端）同样移动真实道具', () => {
+        const applied = applyEntityMovesToCode(
+            "setCamera(0, 1.5, 4, 1, 0.5, 2, 45);",
+            [{ name: '糖果 (prop_002)', kind: 'prop', x: 5, z: 6 }],
+        );
+        expect(applied.applied).toBe(1);
+        const previews = [preview(CHAIN_HEAD, true), preview(applied.code, false)];
+        const { ctx } = replayToIndex(fakeThree(), previews, 1);
+        expect(ctx.replayErrors).toEqual([]);
+        expect(Object.keys(ctx.props).sort()).toEqual(['prop_002', 'prop_003']);
+        expect(ctx.props.prop_002.position.x).toBe(5);
+        expect(ctx.props.prop_002.position.z).toBe(6);
+        expect(ctx.replayWarnings.filter((w) => w.includes('占位球'))).toEqual([]);
+    });
+
+    it('裸显示名对应多个不同 id：不猜不造占位球（代码不动、道具不动）', () => {
+        // 用户在链头镜（本镜代码含两件同名 makeProp）发裸显示名 move：
+        // 本镜可见两个不同注册 id → 不猜，原样返回
+        const applied = applyEntityMovesToCode(
+            CHAIN_HEAD,
+            [{ name: '糖果', kind: 'prop', x: 9, z: 9 }],
+        );
+        expect(applied.applied).toBe(0);
+        expect(applied.code).toBe(CHAIN_HEAD);
+        const previews = [preview(applied.code, true)];
+        const { ctx } = replayToIndex(fakeThree(), previews, 0);
+        expect(ctx.replayErrors).toEqual([]);
+        expect(Object.keys(ctx.props).sort()).toEqual(['prop_002', 'prop_003']);
+        expect(ctx.props.prop_002.position.x).toBe(1);
+        expect(ctx.props.prop_003.position.x).toBe(1.5);
+        expect(ctx.replayWarnings.filter((w) => w.includes('占位球'))).toEqual([]);
     });
 });
 

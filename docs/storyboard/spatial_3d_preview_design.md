@@ -286,16 +286,22 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
 也可以是实体移动——「让张三站到李四的左边」「把黄铜猫眼道具挪到门边」。
 
 ```
-输入指令 + 当前 cameraInfo + 重放对象清单（actors 含朝向、props 含落点 y）
+输入指令 + 当前 cameraInfo + 重放对象清单（actors 含朝向、props 含落点 y；
+  带 id 道具显示名保留「label (id)」复合形态，结构化附带注册键 id=key）
   → POST /api/storyboard/scene/{id}/three-scene-chat（storyboard:update）
   → services/storyboard_scene_adjust_chat.py：单轮文本 LLM 提取补丁
     {moves:[{name,kind,x,z,facing?,y?}], camera?, reason}
     相对语义（左/右/靠近）由 LLM 用清单坐标 + 当前机位投影换算成绝对坐标
   → 确定性校验：实体白名单（只许动清单内实体，防 LLM 发明新实体）、
-    坐标 clamp ±30m、道具 y∈[0,3]、facing 归一 0~360、moves ≤ 8
+    坐标 clamp ±30m、道具 y∈[0,3]、facing 归一 0~360、moves ≤ 8；
+    道具白名单按显示名通过后，服务端把清单实体的注册键写进 move.id
+    （canonical id，LLM 自报 id 一律不信任）
   → 前端 applyEntityMovesToCode（web/js/storyboard/three_scene_code_edit.js，
     纯函数）：本镜已有 makeActor/moveActor/makeProp/moveProp 就地改写坐标
-    （保留其余 options），链上实体插增量 moveActor/moveProp 到 setCamera 前
+    （保留其余 options），链上实体插增量 moveActor/moveProp 到 setCamera 前；
+    道具按注册键（options.id || 首参）匹配 canonical id，写回保留原首参
+    只改坐标，无调用插 moveProp(canonicalKey)——复合名不再被当成新道具
+    造占位球；无 id 按裸显示名；裸名对应多个不同注册 id 时不猜不造占位球
   → rewriteSetCamera 带上新机位（如有）→ 一次 _enqueuePromptSave 落盘
     → show(index) 重放刷新（3D 场景即时呈现新站位）
 ```
@@ -303,8 +309,9 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
 - 机位-only 指令走同一补丁（moves=[] + camera），原 camera-chat 端点保留
   （导演台等其它调用方在用）。
 - 常量在 `config/constant.py` `SB_SCENE_ADJUST_*`；测试
-  `tests/services/test_storyboard_scene_adjust_chat.py`（11 例）+
-  `web/tests/three_scene_code_edit.test.js`（13 例）。
+  `tests/services/test_storyboard_scene_adjust_chat.py`（14 例）+
+  `web/tests/three_scene_code_edit.test.js`（22 例）+
+  `web/tests/spatial_prop_id.test.js`（复合名真实 replay 无占位球回归）。
 
 ### 9.2.2 重新生成 3D 场景（2026-12-01，弹窗头部按钮）
 
@@ -315,8 +322,9 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   （storyboard:generate，与补建共用 supplement_scene_three_scene(force=True)）
   → 本镜画面描述/场景权威布景世界/段内链式上下文不变，重跑生成契约
     + 校验 + 碰撞/取景/槽位锚定守卫链
-  → 覆盖 prompt_json.three_scene_code 并同步刷新 three_scene_code_initial
-    （重新生成是换基准，区别于「返回初始」的改动语义）
+  → 只原子写入 prompt_json.three_scene_code / three_scene_code_initial
+    （JSON_SET 字段级 patch，不用生成前的旧 dict 整列覆盖 prompt_json；
+    生成期间底图落库、用户改描述等并发修改保持不动）
   → 前端清挂起的机位保存定时器（旧代码 + 旧机位不能在新代码落库后再写
     回去）→ 更新 scene._fullPrompt/preview → show(index) 重放
 ```
@@ -325,8 +333,9 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   `config_json.selectedScriptSplitLlmModel` → 服务端默认拆分模型。
 - force=True 跳过补建的「已有代码幂等 reused」短路（幂等保护仍在
   force=False 缺省路径）；响应带 `regenerated=true`。
-- 测试：`tests/services/test_shot_three_scene_generate.py` +2
-  （force 覆盖并刷新 initial 基准 / force=False 保持幂等）。
+- `StoryboardSceneModel.patch_prompt_json` 允许键严格限定为上述两个 3D 键，
+  非法键拒绝；测试覆盖 force 覆盖并刷新 initial 基准、force=False 幂等，
+  以及生成期间并发写入底图/用户描述时字段不丢失。
 
 ### 9.3 返回初始（2026-11-17）
 
@@ -780,8 +789,9 @@ world_code ⊕ 链上 makeStage 累积）收敛存量：默认 dry-run 报告，
 
 **持握前伸层（2026-12-01 第三层，故事板6 分镜12 陆鸣持握穿门案）**：
 躯干半径 0.20 只覆盖身体——持握角色扬起的前伸手掌（GLB 实测掌距站位
-0.36~0.43m，`mannequin_landmarks.json` raised hand）越盒面即穿模
-（陆鸣 facing -90 距门 0.30m，躯干不触发，右手掌 (-0.66,1.61) 穿进
+0.37~0.45m，`mannequin_landmarks.json` raised hand；2026-12-04 起为
+Manny 实测，旧 male_base_mesh 为 0.36~0.43m）越盒面即穿模
+（陆鸣 facing -90 距门 0.32m，躯干不触发，右手掌 (-0.69,1.60) 穿进
 307墨绿门）。判定：角色持有道具（hold 链与前端 assignHold/clearHold 同
 语义——moveProp 不带 hold = 放下）+ 体块 y 区间与手臂带相交（站
 [0.80,1.30] / 坐 [0.40,0.90]：站姿伸手越过桌面不判、坐姿伸向坐具由
@@ -791,10 +801,12 @@ XZ 盒 → 推出 = 手掌沿「体块中心→手掌」射线出盒 + 净距 0.
 沿墙推会在块间震荡——真机回归夹具）：手掌仍嵌他块或站位躯干嵌他块时
 改选位移最小的可行边（含垂直墙面整体后撤的 X 边）。链状态经
 `apply_actor_facing_events` / `apply_prop_hold_events` 逐镜重放
-（`repair_code_sequence` 与姿态链同挂点）。测试 +9：真机回归（推出后
-手掌零命中、facing/pose/hold 保留）、未持握不触发、背向不触发、坐姿
-坐具豁免、站姿越过桌面不触发、moveProp 放下链语义、预览只诊断、
-seed 链继承、窄走廊防震荡。
+（`repair_code_sequence` 与姿态链同挂点）。`three_collision._HOLD_HAND_LOCAL`
+镜像 JSON raised hand 的 (x, z)，由
+`test_hold_hand_local_mirrors_mannequin_landmarks_json` 锁死同步。测试 +9：
+真机回归（推出后手掌零命中、facing/pose/hold 保留）、未持握不触发、
+背向不触发、坐姿坐具豁免、站姿越过桌面不触发、moveProp 放下链语义、
+预览只诊断、seed 链继承、窄走廊防震荡。
 
 ### 12.8 防再现（2026-12-01，故事板8 分镜15/16 世界漂移再现案）
 
@@ -891,6 +903,34 @@ z=1.28），3D 预览肉眼可见。同板分镜5~7 则暴露另两个收敛缺�
 （门内/门框内/门板内被排除）、真机案复现修复、容差内不动、画外槽位跳过、
 链上无站位出诊断、链继承不误伤、无世界 fail-open、moveProp 抓持撤销、
 makeProp 新定义不碰、摘要事实行、复验偏离/缺站位。
+
+### 12.10 守卫链修补（2026-12-04）
+
+- **`repair_code_sequence` changed 口径**：道具重合偏移
+  （`collision_prop_relocated`）等只改代码、不出站位诊断的修复，旧口径
+  `changed=False` 但 code 已变——消费端（拆分落库
+  `script_split_engine._repair_three_scene_framing`、预览
+  `api.storyboard._repair_preview_framing_chain`、转换
+  `api.storyboard_conversion._repair_scene_three_framing`）按 `changed`
+  决定采纳与否，修复代码被静默丢弃。修复：内层 `result.changed` 与
+  「代码与输入不同」任一为真即置位（不动点迭代语义不变）。测试 +5：
+  prop-only changed/幂等 + 拆分/预览/转换三消费端回归。
+- **`_find_last_actor_call` 两档匹配（张伟/张伟杰案）**：旧实现精确 +
+  互相包含单档混排取最后——链上同时有「张伟」与「张伟杰」时，修张伟
+  会命中位置更靠后的张伟杰调用（归一化包含），把别人的站位改写掉。
+  修复：精确档（归一化相等）优先，包含档只在精确档缺席时兜底，档内
+  仍取最后一次调用。`rewrite_actor_call` 与槽位锚定守卫共用此函数。
+  测试 +4：精确优先/多个精确取最后/仅包含兜底/完整
+  `repair_code_sequence` 张伟张伟杰回归。
+- **`mannequin_landmarks.json` 换源 Manny 实测**：旧 JSON 按已下线的
+  male_base_mesh.glb 手工测量（无头骨、头=颈切蒙皮顶点中心），与现役
+  `manny_mannequin.glb` 不一致；`spatial_mannequin_glb.js` 同时在
+  `container.position.set` 后补 `updateMatrixWorld(true)`（立正旋臂读
+  `forearm.matrixWorld` 前矩阵已过期）。新 JSON 由
+  `web/tests/spatial_mannequin_landmarks.test.js` 用真实 r128 GLTFLoader
+  × 生产 `buildGlbMannequin` 实测生成（三位小数；默认逐字段校验，
+  `WRITE_MANNEQUIN_LANDMARKS=1` 重写），`_HOLD_HAND_LOCAL` 同步镜像
+  （见 §12.7），空间回看 digest 期望值随新头/膝/脚坐标更新（见 §14）。
 
 ## 13. 3D 空间 → 分镜生图：机位截图构图参考（2026-11-03）
 
@@ -1065,7 +1105,7 @@ location 世界时剥离 `startScene`，同 location 的后续重放因此保留
 
 第一稿不必一次写准身体上的高度。效果模式且开启 3D 导演台时，段生成写出 `three_scene_code` 后先落检查点，下一个调度 tick 只做一次回看。这样一次调度里仍然只有一次模型调用，不会和段生成抢 `WORKER_STEP_TIMEOUT_SECONDS`。
 
-回看不渲染截图。`three_space_review.py` 按链重放 `makeActor` / `moveProp` / `setCamera`，用 `mannequin_landmarks.json` 里的 GLB 实测（站姿、贴地后的蹲姿）换算髋、膝、脚、手、头的世界坐标，连同道具中心到这些点的距离、机位、画面描述一起发回。头是颈切以上蒙皮顶点的中心：这套人偶没有头骨，头颈权重在 `spine005`。模型只返回坐标 JSON。服务端把它写成 `moveActor` / `moveProp` / `setCamera`，外形和 `build` 不动。手里的道具中心在掌心，坐标补丁不移动它。调用失败、补丁为空或无法解析时保留第一稿。
+回看不渲染截图。`three_space_review.py` 按链重放 `makeActor` / `moveProp` / `setCamera`，用 `mannequin_landmarks.json` 里的 GLB 实测（站姿、贴地后的蹲姿）换算髋、膝、脚、手、头的世界坐标，连同道具中心到这些点的距离、机位、画面描述一起发回。头取 `head_0` 头骨位置（2026-12-04 起：现役 Manny 人台自带头部骨骼；旧 male_base_mesh 无头骨时曾用颈切以上蒙皮顶点中心近似）。该 JSON 由 `web/tests/spatial_mannequin_landmarks.test.js` 用真实 r128 GLTFLoader × 生产 `buildGlbMannequin` 从现役 `manny_mannequin.glb` 实测生成（`WRITE_MANNEQUIN_LANDMARKS=1` 重写），换模型/改骨骼角度后必须重新生成。模型只返回坐标 JSON。服务端把它写成 `moveActor` / `moveProp` / `setCamera`，外形和 `build` 不动。手里的道具中心在掌心，坐标补丁不移动它。调用失败、补丁为空或无法解析时保留第一稿。
 
 焦点高度跟这一镜真正在拍的实测点走。拍脸或头部就靠近头，拍灯、膝上的道具或其他物体就靠近那件东西。回看不扫描「脸、低头、特写」来改机位，也不套用记过的眼高。拆分提示里不再写站姿约 1.5、蹲姿约 0.9、坐姿约 1.0，也不再给「对准脸、焦点 y=0.75」的蹲姿正例。提示词不再写「蹲姿膝上 y≈0.45」。正例里的 y 只是第一稿。已生成的分镜不会自动改写，要重新拆分才会走过回看。
 

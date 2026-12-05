@@ -286,6 +286,48 @@ class StoryboardSceneModel:
             raise
 
     @staticmethod
+    def patch_prompt_json(record_id: int, updates: Dict[str, Any],
+                          last_modified_user_id: Optional[int] = None) -> int:
+        """使用 JSON_SET 原子更新 prompt_json 的指定顶层字段。
+
+        允许键严格限定 three_scene_code / three_scene_code_initial（3D 空间代码
+        补建/重新生成的落库路径）。整列写回旧 prompt dict 会覆盖读取后并发的
+        底图/用户编辑等修改（lost update），故收敛为单条 SQL 原子补丁。
+        注意：MySQL 同值更新 affected rows = 0 可能只是幂等重写，调用方不应
+        据此报错。
+        """
+        if not updates:
+            return 0
+        allowed_fields = {
+            'three_scene_code',
+            'three_scene_code_initial',
+        }
+        invalid = sorted(set(updates) - allowed_fields)
+        if invalid:
+            raise ValueError(f"Unsupported storyboard scene prompt fields: {invalid}")
+        json_set_args = []
+        params: list = []
+        for field, value in updates.items():
+            json_set_args.append("%s, CAST(%s AS JSON)")
+            params.extend((f"$.{field}", json.dumps(value, ensure_ascii=False)))
+        set_clauses = [
+            "prompt_json = JSON_SET(COALESCE(prompt_json, JSON_OBJECT()), "
+            + ", ".join(json_set_args) + ")"
+        ]
+        if last_modified_user_id is not None:
+            set_clauses.append("last_modified_user_id = %s")
+            params.append(int(last_modified_user_id))
+        params.append(int(record_id))
+        sql = "UPDATE storyboard_scene SET " + ", ".join(set_clauses) + " WHERE id = %s"
+        try:
+            affected = execute_update(sql, tuple(params))
+            logger.info("Patched storyboard_scene %s prompt fields: %s", record_id, sorted(updates))
+            return affected
+        except Exception as e:
+            logger.error("Failed to patch storyboard_scene %s prompt_json: %s", record_id, e)
+            raise
+
+    @staticmethod
     def delete(record_id: int) -> int:
         sql = "DELETE FROM storyboard_scene WHERE id = %s"
         try:

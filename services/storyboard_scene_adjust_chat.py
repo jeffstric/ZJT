@@ -191,10 +191,14 @@ def _parse_moves(
     """校验 moves：实体名必须在清单内（白名单，防 LLM 发明实体）、坐标 clamp。
 
     清单缺省时（调用方没给实体）只校验数值合法性。返回过滤后的 move 列表。
+    道具白名单按显示名（「label (id)」复合形态）匹配；通过后由服务端把清单
+    实体的注册键写进 move['id']（canonical id）——不信任 LLM 自报的 id，
+    前端 three_scene_code_edit 按注册键匹配真实道具调用。
     """
     if not isinstance(raw, list):
         return []
     known: Dict[str, str] = {}
+    entity_ids: Dict[str, str] = {}
     for entity in entities or []:
         if not isinstance(entity, dict):
             continue
@@ -202,6 +206,9 @@ def _parse_moves(
         kind = str(entity.get("kind") or "actor").strip().lower()
         if name and name not in known:
             known[name] = "prop" if kind == "prop" else "actor"
+            entity_id = str(entity.get("id") or "").strip()
+            if entity_id:
+                entity_ids[name] = entity_id
     moves: List[Dict[str, Any]] = []
     for item in raw:
         if not isinstance(item, dict) or len(moves) >= SB_SCENE_ADJUST_MAX_MOVES:
@@ -227,6 +234,10 @@ def _parse_moves(
             "x": round(_clamp(x, -SB_SCENE_ADJUST_POS_ABS_MAX, SB_SCENE_ADJUST_POS_ABS_MAX), 2),
             "z": round(_clamp(z, -SB_SCENE_ADJUST_POS_ABS_MAX, SB_SCENE_ADJUST_POS_ABS_MAX), 2),
         }
+        # canonical id 只取服务端清单实体的注册键，LLM 自报 id 一律忽略
+        canonical_id = entity_ids.get(name)
+        if canonical_id:
+            move["id"] = canonical_id
         facing = _finite(item.get("facing"))
         if facing is not None:
             move["facing"] = round(facing % 360, 1)

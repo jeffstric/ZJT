@@ -4,7 +4,8 @@
 - 3D 故事板判定（任一分镜带代码才补建；全板无代码不补建）；
 - 段内链式上下文（同 location 段收集、跨 location 截断、startScene 段首停止）；
 - 幂等（已有代码 reused=True，不调 LLM）；
-- 生成-校验-守卫-落库主链路（prompt_json 写 three_scene_code + initial）；
+- 生成-校验-守卫-落库主链路（patch_prompt_json 原子写 three_scene_code + initial，
+  禁止整列写回 prompt_json——lost update 红线）；
 - 无效输出带原因重试，达上限抛 ShotThreeSceneGenerateError；
 - 模型解析优先级（显式入参 > config_json.selectedScriptSplitLlmModel > 默认）。
 """
@@ -48,17 +49,40 @@ def _storyboard(config=None, ratio="16:9"):
 
 
 def _install_fakes(monkeypatch, *, scene_obj, ordered, storyboard=None, world=WORLD,
-                   llm_replies=None, dialogues=None):
-    """安装假 DB / LLM；llm_replies 为 _call_llm 依次返回的回复（list 消费）。"""
-    updates, llm_calls = [], []
+                   llm_replies=None, dialogues=None, before_patch=None):
+    """安装假 DB / LLM；llm_replies 为 _call_llm 依次返回的回复（list 消费）。
+
+    scene_obj.prompt_json 充当假 DB 的 prompt_json 真源：patch_prompt_json 原子
+    合并 updates；整列 update(prompt_json=...) 直接 AssertionError（lost update
+    回归红线）。before_patch 可在 patch 落库前插入并发写，模拟交错时序。
+    """
+    patches, llm_calls = [], []
     state = {"replies": list(llm_replies or [])}
+
+    def _fail_whole_column_update(record_id, **kwargs):
+        if "prompt_json" in kwargs:
+            raise AssertionError(
+                "禁止整列写回 prompt_json（lost update 风险），应使用 patch_prompt_json"
+            )
+        return 1
+
+    def _fake_patch_prompt_json(record_id, updates, last_modified_user_id=None):
+        if before_patch:
+            before_patch()
+        patches.append({
+            "id": record_id,
+            "updates": dict(updates),
+            "last_modified_user_id": last_modified_user_id,
+        })
+        prompt = dict(getattr(scene_obj, "prompt_json", None) or {})
+        prompt.update(updates)
+        scene_obj.prompt_json = prompt
+        return 1
 
     monkeypatch.setattr(stg.StoryboardSceneModel, "get_by_id", lambda _id: scene_obj)
     monkeypatch.setattr(stg.StoryboardSceneModel, "list_by_storyboard", lambda _id: ordered)
-    monkeypatch.setattr(
-        stg.StoryboardSceneModel, "update",
-        lambda record_id, **kwargs: updates.append({"id": record_id, **kwargs}) or 1,
-    )
+    monkeypatch.setattr(stg.StoryboardSceneModel, "update", _fail_whole_column_update)
+    monkeypatch.setattr(stg.StoryboardSceneModel, "patch_prompt_json", _fake_patch_prompt_json)
     monkeypatch.setattr(stg.StoryboardModel, "get_by_id", lambda _id: storyboard or _storyboard())
     monkeypatch.setattr(
         stg.LocationModel, "get_by_id",
@@ -79,7 +103,7 @@ def _install_fakes(monkeypatch, *, scene_obj, ordered, storyboard=None, world=WO
         return json.dumps({"three_scene_code": INC_CODE})
 
     monkeypatch.setattr(stg, "_call_llm", fake_call_llm)
-    return updates, llm_calls
+    return patches, llm_calls
 
 
 # ----------------------------- 纯函数 -----------------------------
@@ -146,14 +170,14 @@ def test_resolve_model_context_priority():
 
 def test_reused_when_code_exists(monkeypatch):
     scene = _scene_obj(2, code=INC_CODE)
-    updates, llm_calls = _install_fakes(monkeypatch, scene_obj=scene, ordered=[_scene_dict(2, 1, code=INC_CODE)])
+    patches, llm_calls = _install_fakes(monkeypatch, scene_obj=scene, ordered=[_scene_dict(2, 1, code=INC_CODE)])
 
     result = asyncio.run(stg.supplement_scene_three_scene(2, auth_token="t", user_id=1))
 
     assert result["reused"] is True
     assert result["three_scene_code"] == INC_CODE
     assert llm_calls == []
-    assert updates == []
+    assert patches == []
 
 
 def test_force_regenerates_existing_code(monkeypatch):
@@ -165,7 +189,7 @@ def test_force_regenerates_existing_code(monkeypatch):
         _scene_dict(1, 1, code=INC_CODE),
         _scene_dict(2, 2, code=old_code),
     ]
-    updates, llm_calls = _install_fakes(monkeypatch, scene_obj=scene, ordered=ordered)
+    patches, llm_calls = _install_fakes(monkeypatch, scene_obj=scene, ordered=ordered)
 
     result = asyncio.run(stg.supplement_scene_three_scene(2, auth_token="t", user_id=1, force=True))
 
@@ -173,22 +197,24 @@ def test_force_regenerates_existing_code(monkeypatch):
     assert result.get("regenerated") is True
     assert result["three_scene_code"] == INC_CODE  # 假 LLM 回复覆盖旧代码
     assert len(llm_calls) == 1
-    assert len(updates) == 1
-    written = updates[0]["prompt_json"]
-    assert written["three_scene_code"] == INC_CODE
-    assert written["three_scene_code_initial"] == INC_CODE
+    assert len(patches) == 1
+    written = patches[0]["updates"]
+    assert written == {"three_scene_code": INC_CODE, "three_scene_code_initial": INC_CODE}
+    # 假 DB 真源（scene.prompt_json）同步刷新，旧代码被覆盖
+    assert scene.prompt_json["three_scene_code"] == INC_CODE
+    assert scene.prompt_json["three_scene_code_initial"] == INC_CODE
 
 
 def test_force_false_keeps_idempotent(monkeypatch):
     """显式 force=False 与缺省一致：已有代码仍幂等返回，不调 LLM。"""
     scene = _scene_obj(2, code=INC_CODE)
-    updates, llm_calls = _install_fakes(monkeypatch, scene_obj=scene, ordered=[_scene_dict(2, 1, code=INC_CODE)])
+    patches, llm_calls = _install_fakes(monkeypatch, scene_obj=scene, ordered=[_scene_dict(2, 1, code=INC_CODE)])
 
     result = asyncio.run(stg.supplement_scene_three_scene(2, auth_token="t", user_id=1, force=False))
 
     assert result["reused"] is True
     assert llm_calls == []
-    assert updates == []
+    assert patches == []
 
 
 def test_not_enabled_storyboard_rejected(monkeypatch):
@@ -210,18 +236,22 @@ def test_generates_guards_and_persists(monkeypatch):
         _scene_dict(2, 2, code=INC_CODE),
         _scene_dict(3, 3),
     ]
-    updates, llm_calls = _install_fakes(monkeypatch, scene_obj=scene, ordered=ordered)
+    patches, llm_calls = _install_fakes(monkeypatch, scene_obj=scene, ordered=ordered)
 
     result = asyncio.run(stg.supplement_scene_three_scene(3, auth_token="tok", user_id=1))
 
     assert result["reused"] is False
     assert result["three_scene_code"]
     assert len(llm_calls) == 1
-    # 落库写 three_scene_code + three_scene_code_initial
-    assert len(updates) == 1
-    written = updates[0]["prompt_json"]
+    # 落库原子 patch three_scene_code + three_scene_code_initial 两个键
+    assert len(patches) == 1
+    written = patches[0]["updates"]
     assert written["three_scene_code"] == result["three_scene_code"]
     assert written["three_scene_code_initial"] == result["three_scene_code"]
+    assert patches[0]["last_modified_user_id"] == 1
+    # 返回值基于 patch 后重读的最新 prompt
+    assert result["prompt_json"]["three_scene_code"] == result["three_scene_code"]
+    assert result["prompt_json"]["three_scene_code_initial"] == result["three_scene_code"]
     # 提示词带世界与上一镜代码上下文
     prompt = llm_calls[0]["user_prompt"]
     assert "布景世界" in prompt
@@ -235,7 +265,7 @@ def test_retry_on_invalid_output(monkeypatch):
     ordered = [_scene_dict(1, 1, code=INC_CODE), _scene_dict(2, 2)]
     bad = json.dumps({"three_scene_code": "makeActor('甲', 0, 0, {});"})  # 缺 setCamera
     good = json.dumps({"three_scene_code": INC_CODE})
-    updates, llm_calls = _install_fakes(
+    patches, llm_calls = _install_fakes(
         monkeypatch, scene_obj=scene, ordered=ordered, llm_replies=[bad, good])
 
     result = asyncio.run(stg.supplement_scene_three_scene(2, auth_token="t", user_id=1))
@@ -243,6 +273,7 @@ def test_retry_on_invalid_output(monkeypatch):
     assert len(llm_calls) == 2  # 第一次无效重试
     assert "上一次" in llm_calls[1]["user_prompt"]  # 带错误原因反馈
     assert result["three_scene_code"] == INC_CODE
+    assert len(patches) == 1
 
 
 def test_raises_after_max_attempts(monkeypatch):
@@ -266,7 +297,7 @@ def test_first_shot_requires_start_scene(monkeypatch):
     # 无世界无上一镜 → is_first_shot=True；缺 startScene 的回复应被重试
     no_start = json.dumps({"three_scene_code": INC_CODE})
     with_start = json.dumps({"three_scene_code": FULL_CODE})
-    updates, llm_calls = _install_fakes(
+    patches, llm_calls = _install_fakes(
         monkeypatch, scene_obj=scene, ordered=ordered,
         llm_replies=[no_start, with_start])
     # location 9 无世界，location 5 有世界
@@ -281,3 +312,43 @@ def test_first_shot_requires_start_scene(monkeypatch):
     assert result["three_scene_code"] == FULL_CODE
     # 无世界无上一镜时提示词声明按首镜自建
     assert "空间序列首镜" in llm_calls[0]["user_prompt"]
+
+
+def test_concurrent_edits_preserved_by_atomic_patch(monkeypatch):
+    """交错写（lost update 回归）：初始读取后、patch 落库前，另一请求并发写入
+    底图（scene_background_plate）与用户描述（scene_desc）。原子 patch 只写两个
+    3D 键，最终这两个并发字段必须保留，三个 3D 键（库内 code/initial 与返回值
+    code）正确，且返回值基于 patch 后重读的最新 prompt（含并发修改）。
+    """
+    scene = _scene_obj(2)
+    ordered = [_scene_dict(1, 1, code=INC_CODE), _scene_dict(2, 2)]
+
+    def _concurrent_write():
+        # 模拟并发请求在 patch 前落库：整列重写 prompt_json（含底图与新描述）
+        prompt = dict(scene.prompt_json or {})
+        prompt["scene_background_plate"] = {"image_url": "bg.png"}
+        prompt["scene_desc"] = "用户改过的描述"
+        scene.prompt_json = prompt
+
+    patches, llm_calls = _install_fakes(
+        monkeypatch, scene_obj=scene, ordered=ordered, before_patch=_concurrent_write)
+
+    result = asyncio.run(stg.supplement_scene_three_scene(2, auth_token="t", user_id=1))
+
+    # 并发写入的两个字段保留（整列写回旧 dict 会把它们冲掉）
+    final_prompt = scene.prompt_json
+    assert final_prompt["scene_background_plate"] == {"image_url": "bg.png"}
+    assert final_prompt["scene_desc"] == "用户改过的描述"
+    # 三个 3D 键正确：库内 code / initial / 返回的 code
+    assert final_prompt["three_scene_code"] == INC_CODE
+    assert final_prompt["three_scene_code_initial"] == INC_CODE
+    assert result["three_scene_code"] == INC_CODE
+    # 返回值基于 patch 后重读的最新 scene：并发修改可见，未基于重读再写
+    assert result["prompt_json"]["scene_background_plate"] == {"image_url": "bg.png"}
+    assert result["prompt_json"]["scene_desc"] == "用户改过的描述"
+    assert result["prompt_json"]["three_scene_code"] == INC_CODE
+    assert len(patches) == 1
+    assert patches[0]["updates"] == {
+        "three_scene_code": INC_CODE,
+        "three_scene_code_initial": INC_CODE,
+    }

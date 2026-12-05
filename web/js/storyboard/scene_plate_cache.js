@@ -73,20 +73,33 @@ function sleep(ms) {
 }
 
 // 同一镜的进行中 ensure 守卫：单镜生图与批量预热可能并发触发，避免重复
-// 提交 t2i / 重复轮询。进行中直接按 not_needed 返回（调用方走默认照片路径）。
-const inFlightScenes = new Set();
+// 提交 t2i / 重复轮询。Map<sceneId, Promise>——并发调用共享同一个 Promise，
+// 拿到与创建者一致的结果（旧实现直接按 not_needed 返回，并发调用方会带着
+// 默认照片抢跑提交，绕过仍在构建中的对面图）。
+const inFlightScenes = new Map();
 
 /**
  * 单镜 ensure 全链路：ensure → （submitted 时）轮询终态 → 写分镜级缓存。
- * options.onSubmitted：首次提交 t2i 后回调（用于提示「首次约 1 分钟」）。
+ * options.onSubmitted：首次提交 t2i 后回调（用于提示「首次约 1 分钟」；
+ * 并发共享时只有创建者的回调生效）。
  * 返回 {status:'applied'|'not_needed'|'failed', url?}；网络异常按 failed 处理，
  * 绝不抛错（生图主流程不因前置缓存中断）。
  */
 export async function ensureScenePlateForScene(sceneId, { onSubmitted = null } = {}) {
-    if (inFlightScenes.has(sceneId)) {
-        return { status: 'not_needed' };
+    const existing = inFlightScenes.get(sceneId);
+    if (existing) return existing;
+    const promise = runScenePlateEnsure(sceneId, onSubmitted);
+    inFlightScenes.set(sceneId, promise);
+    try {
+        return await promise;
+    } finally {
+        // 仅创建者清理，且校验 Map 里仍是同一个 Promise（防误删后来者的条目）
+        if (inFlightScenes.get(sceneId) === promise) inFlightScenes.delete(sceneId);
     }
-    inFlightScenes.add(sceneId);
+}
+
+/** ensure 全链路主体（由 ensureScenePlateForScene 包防重入 Promise）。 */
+async function runScenePlateEnsure(sceneId, onSubmitted) {
     try {
         const prompt = promptOf(sceneId);
         if (!prompt) return { status: 'not_needed' };
@@ -154,8 +167,6 @@ export async function ensureScenePlateForScene(sceneId, { onSubmitted = null } =
     } catch (error) {
         console.warn(`[scene-plate] scene=${sceneId} ensure 失败:`, error);
         return { status: 'failed' };
-    } finally {
-        inFlightScenes.delete(sceneId);
     }
 }
 

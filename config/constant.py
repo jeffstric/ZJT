@@ -2454,6 +2454,19 @@ class ScriptSplitConstants:
     # worker 单步（规划/单段/合并/发布之一）的外层 wait_for 预算，
     # 必须 > LLM_CALL_TIMEOUT_SECONDS，确保段级调用先结束再触发外层取消
     WORKER_STEP_TIMEOUT_SECONDS = 540
+    # ---- 单步统一预算（2026-12-04，见设计文档 §17）----
+    # 单步开始即建立 loop.time() + WORKER_STEP_TIMEOUT_SECONDS 的绝对 deadline，
+    # 串行与 quality 并行子任务共享；以下三个常量把 deadline 内的剩余时间
+    # 分配给回看之后的环节，保证「回看补丁落库 → 描述校对 → 校验/QC → 写检查点」
+    # 能在看门狗到点前完成，避免恢复后重复付费回看。
+    # 描述方位校对（desc_side_reconciler）两次应用层尝试共享的总预算上限；
+    # 每次尝试的传输 request_timeout 取剩余预算，且 request_max_retries=0。
+    DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS = 150
+    # 回看/校对之后为落库与 QC 保留的预算：回看与校对计算自身可用时间时
+    # 必须先把该预留扣除，QC 只使用剩余时间。
+    SEGMENT_STORE_QC_RESERVE_SECONDS = 60
+    # 单步预算安全余量：异常转换、检查点写入与租约释放。
+    WORKER_STEP_BUDGET_MARGIN_SECONDS = 30
     # 任务租约时长，必须 > WORKER_STEP_TIMEOUT_SECONDS
     TASK_LEASE_SECONDS = 720
     # 长步骤续租周期；必须满足 0 < interval <= TASK_LEASE_SECONDS / 3。

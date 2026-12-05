@@ -29,6 +29,12 @@
 // 是经典脚本顶层 const（词法作用域，不挂 window）——不能读 window.AUTH_TOKEN：
 // undefined 会被拼成 "Bearer undefined"，服务端当作无效 token 且跳过
 // cookie 翻译 → 422/401（2026-11-23 真机复现的入口失效根因）。
+//
+// 会话隔离：SESSION 全局共享，open/close 递增单调 epoch；所有跨 await 的
+// 操作（open/ensureEngine/空间 GET/replay/generate/save/delete）捕获
+// {epoch, locationId} 并在 await 后校验——「生成 A→关闭→打开 B→A 晚到」
+// 的旧回调不得写 B 的代码框/savedCode/诊断/状态/root/RAF/busy；缓存失效与
+// location-world-changed 通知显式携带捕获的 locationId/worldCode 照发。
 // ============================
 
 (function () {
@@ -40,6 +46,7 @@
   const UP = { x: 0, y: 1, z: 0 };
 
   const SESSION = {
+    epoch: 0,             // 单调会话序号：每次 open/close 递增，旧会话的异步回调据此作废
     locationId: null,
     locationName: '',
     readonly: false,
@@ -68,6 +75,25 @@
     busy: false,
     confirmYes: null,
   };
+
+  // ---------- 会话戳（防「A 生成→关闭→打开 B→A 晚到写 B UI」竞态） ----------
+  //
+  // SESSION 是全局共享的：生成 A 途中关闭弹窗再打开 B，A 的 await 回调晚到
+  // 时 SESSION 里已是 B 的 locationId/代码框——旧回调若直接写 SESSION/DOM，
+  // 会把 A 的世界写进 B 的编辑器，用户再点保存就覆盖 B。所有跨 await 的
+  // 操作在发起时捕获 {epoch, locationId}，await 后先校验再写；缓存失效与
+  // location-world-changed 通知显式携带捕获值（生成中允许关闭，完成后仍要
+  // 落库通知），但不触碰新会话的 UI/状态。
+
+  /** 捕获当前会话戳（异步操作发起时调用）。 */
+  function captureSession() {
+    return { epoch: SESSION.epoch, locationId: SESSION.locationId };
+  }
+
+  /** await 后校验会话是否仍是发起时的那一个（open/close 都会使旧戳作废）。 */
+  function isCurrentSession(stamp) {
+    return !!stamp && SESSION.epoch === stamp.epoch && SESSION.locationId === stamp.locationId;
+  }
 
   // ---------- 纯逻辑（window.__lweInternals 暴露给 vitest） ----------
 
@@ -506,12 +532,14 @@
     return data || {};
   }
 
-  /** 世界变更后的失效链（§5.1）：分镜 previewCache、世界重放缓存、鸟瞰缓存。 */
-  async function invalidateCaches() {
+  /** 世界变更后的失效链（§5.1）：分镜 previewCache、世界重放缓存、鸟瞰缓存。
+   *  locationId 显式传入（请求发起时捕获）：旧会话晚到的完成回调失效的是
+   *  旧场景的缓存，不能读 SESSION 里新场景的 id。 */
+  async function invalidateCaches(locationId) {
     try {
       const spatial = await import('/js/storyboard/spatial_3d_preview.js');
       spatial.invalidateSpatialPreviewCache();
-      spatial.invalidateWorldReplayCache(SESSION.locationId);
+      spatial.invalidateWorldReplayCache(locationId);
     } catch (_) { /* 分镜模块不可用（本页无分镜缓存）时跳过 */ }
     try {
       const topview = await import('/js/storyboard/three_topview_capture.js');
@@ -519,15 +547,18 @@
     } catch (_) { /* 鸟瞰缓存属工作流页面，缺失不影响本页 */ }
   }
 
-  /** 通知宿主页面：编辑表单的 3D 状态行据此刷新。 */
-  function notifyChanged(action) {
+  /** 通知宿主页面：编辑表单的 3D 状态行据此刷新。detail 显式携带请求发起时
+   *  捕获的 locationId/hasWorld/worldCode——晚到的旧会话回调不得读 SESSION
+   * （里面已是新会话的场景）。 */
+  function notifyChanged(action, detail) {
+    const info = detail || {};
     try {
       document.dispatchEvent(new CustomEvent('location-world-changed', {
         detail: {
-          locationId: SESSION.locationId,
+          locationId: info.locationId,
           action,
-          hasWorld: SESSION.hasWorld,
-          worldCode: SESSION.savedCode,
+          hasWorld: !!info.hasWorld,
+          worldCode: typeof info.worldCode === 'string' ? info.worldCode : '',
         },
       }));
     } catch (_) { /* 宿主未监听时无影响 */ }
@@ -608,11 +639,17 @@
     const s = SESSION;
     const THREE = s.THREE;
     if (!s.renderer || !s.scene) return;
+    // await 前捕获会话戳与世界代码：动态 import 让出事件循环期间，用户可能
+    // 继续改代码，或关闭弹窗打开别的场景——晚到的重放不得写新会话的
+    // root/锚点/诊断/浮层
+    const stamp = captureSession();
+    const code = s.worldCode;
     clearWorld();
     hideConfirm();
 
     const { replayWorldCode, makeAnchorGizmo } = await import('/js/storyboard/spatial_3d_preview.js');
-    const replay = replayWorldCode(THREE, s.worldCode);
+    if (!isCurrentSession(stamp)) return;
+    const replay = replayWorldCode(THREE, code);
     s.anchors = {
       default: cloneAnchor(replay.ctx.anchors.default),
       opposite: cloneAnchor(replay.ctx.anchors.opposite),
@@ -919,6 +956,7 @@
   async function saveWorld() {
     const s = SESSION;
     if (s.readonly || s.busy) return;
+    const stamp = captureSession();
     const code = readEditorCode();
     if (!code.trim()) {
       if (s.hasWorld) {
@@ -938,48 +976,66 @@
     try {
       const form = new FormData();
       form.append('three_scene_code', code);
-      const data = await requestJson(`/api/locations/${s.locationId}`, { method: 'PUT', body: form });
+      // URL 用捕获的 locationId：await 期间会话可能已切换到别的场景
+      const data = await requestJson(`/api/locations/${stamp.locationId}`, { method: 'PUT', body: form });
       const row = data.data && typeof data.data === 'object' ? data.data : {};
       // 服务端可能补锚点/规范化代码：以响应里的世界为准回填代码框
-      applyPersisted(
-        typeof row.three_scene_code === 'string' ? row.three_scene_code : code,
-        row.three_scene_code_initial != null ? row.three_scene_code_initial : s.initialCode,
-        normalizeDiagnostics(data.world_warnings),
-      );
-      await invalidateCaches();
-      await replayWorld();
-      setStatus(tr('lwe_saved',
-        '场景 3D 世界已保存——本场景所有故事板的分镜共享此世界，'
-        + '已生成的 3D 截图已过期，建议重新生成'), 'success');
-      notifyChanged('saved');
+      const persistedCode = typeof row.three_scene_code === 'string' ? row.three_scene_code : code;
+      if (isCurrentSession(stamp)) {
+        applyPersisted(
+          persistedCode,
+          row.three_scene_code_initial != null ? row.three_scene_code_initial : s.initialCode,
+          normalizeDiagnostics(data.world_warnings),
+        );
+      }
+      await invalidateCaches(stamp.locationId);
+      if (isCurrentSession(stamp)) {
+        await replayWorld();
+        setStatus(tr('lwe_saved',
+          '场景 3D 世界已保存——本场景所有故事板的分镜共享此世界，'
+          + '已生成的 3D 截图已过期，建议重新生成'), 'success');
+      }
+      notifyChanged('saved', {
+        locationId: stamp.locationId,
+        hasWorld: persistedCode.trim() !== '',
+        worldCode: persistedCode,
+      });
     } catch (error) {
-      setStatus(`${tr('lwe_save_fail', '保存失败')}: ${(error && error.message) || error}`, 'error');
+      if (isCurrentSession(stamp)) {
+        setStatus(`${tr('lwe_save_fail', '保存失败')}: ${(error && error.message) || error}`, 'error');
+      }
     } finally {
-      setBusy(false);
+      // 只清自己会话的状态：会话已切换时 busy 属于新会话，不得动
+      if (isCurrentSession(stamp)) setBusy(false);
     }
   }
 
   async function deleteWorld() {
     const s = SESSION;
     if (s.readonly || s.busy) return;
+    const stamp = captureSession();
     setBusy(true);
     try {
-      const data = await requestJson(`/api/locations/${s.locationId}/spatial`, { method: 'DELETE' });
-      applyPersisted('', '', []);
-      await invalidateCaches();
-      await replayWorld();
+      const data = await requestJson(`/api/locations/${stamp.locationId}/spatial`, { method: 'DELETE' });
+      if (isCurrentSession(stamp)) applyPersisted('', '', []);
+      await invalidateCaches(stamp.locationId);
       const noop = data.cleared === false;
-      setStatus(
-        noop
-          ? tr('lwe_delete_noop', '本场景本就没有 3D 空间')
-          : tr('lwe_deleted', '场景 3D 空间已删除——重新拆分引用本场景的剧本即可自动重建'),
-        noop ? 'info' : 'success',
-      );
-      notifyChanged('deleted');
+      if (isCurrentSession(stamp)) {
+        await replayWorld();
+        setStatus(
+          noop
+            ? tr('lwe_delete_noop', '本场景本就没有 3D 空间')
+            : tr('lwe_deleted', '场景 3D 空间已删除——重新拆分引用本场景的剧本即可自动重建'),
+          noop ? 'info' : 'success',
+        );
+      }
+      notifyChanged('deleted', { locationId: stamp.locationId, hasWorld: false, worldCode: '' });
     } catch (error) {
-      setStatus(`${tr('lwe_delete_fail', '删除失败')}: ${(error && error.message) || error}`, 'error');
+      if (isCurrentSession(stamp)) {
+        setStatus(`${tr('lwe_delete_fail', '删除失败')}: ${(error && error.message) || error}`, 'error');
+      }
     } finally {
-      setBusy(false);
+      if (isCurrentSession(stamp)) setBusy(false);
     }
   }
 
@@ -1025,6 +1081,7 @@
   function startGenerateWorld() {
     return (async () => {
       const s = SESSION;
+      const stamp = captureSession();
       s.generating = true;
       s.busy = true;
       refreshControls();
@@ -1036,7 +1093,7 @@
         tr('lwe_generating_desc', '视觉模型看默认图自动搭出布景世界，通常需要 30～90 秒，请不要关闭窗口。'));
       try {
         const result = await generateWorld({
-          locationId: s.locationId,
+          locationId: stamp.locationId,
           authToken: s.auth.token,
           userId: s.auth.userId,
           overwrite: true,
@@ -1044,29 +1101,43 @@
         if (!result.worldCode.trim()) {
           throw new Error(tr('lwe_generate_empty', '生成结果为空，请重试'));
         }
-        // 以服务端落库的世界为准回填（含系统双锚点），再重放
-        applyPersisted(result.worldCode, result.initialCode, result.diagnostics);
-        await invalidateCaches();
-        await replayWorld();
-        const generated = result.generated || {};
-        setStatus(tr('lwe_generated', '已根据默认图生成 3D 空间（模型 {model}，布景 {stage} 块）', {
-          model: (generated.model && generated.model.name) || '—',
-          stage: generated.stage_count != null
-            ? generated.stage_count
-            : summarizeWorldCode(result.worldCode).stageCount,
-        }), 'success');
-        notifyChanged('generated');
+        // 生成由服务端落库：生成中允许关闭弹窗，完成后缓存失效与入口通知
+        // 必须照发（显式携带捕获的 locationId / worldCode），但不写新会话 UI
+        await invalidateCaches(stamp.locationId);
+        if (isCurrentSession(stamp)) {
+          // 以服务端落库的世界为准回填（含系统双锚点），再重放
+          applyPersisted(result.worldCode, result.initialCode, result.diagnostics);
+          await replayWorld();
+          const generated = result.generated || {};
+          setStatus(tr('lwe_generated', '已根据默认图生成 3D 空间（模型 {model}，布景 {stage} 块）', {
+            model: (generated.model && generated.model.name) || '—',
+            stage: generated.stage_count != null
+              ? generated.stage_count
+              : summarizeWorldCode(result.worldCode).stageCount,
+          }), 'success');
+        }
+        notifyChanged('generated', {
+          locationId: stamp.locationId,
+          hasWorld: true,
+          worldCode: result.worldCode,
+        });
       } catch (error) {
         // 失败时库没变：代码框回到库里的版本，画布回到生成前的状态
-        writeEditorCode(s.savedCode);
-        setStatus(`${tr('lwe_generate_fail', '生成失败')}: ${(error && error.message) || error}`, 'error');
-        if (s.hasWorld) showState(null);
-        else renderEmptyState();
+        // （仅当前会话；旧会话的代码框/状态行属于新场景，不得回写）
+        if (isCurrentSession(stamp)) {
+          writeEditorCode(s.savedCode);
+          setStatus(`${tr('lwe_generate_fail', '生成失败')}: ${(error && error.message) || error}`, 'error');
+          if (s.hasWorld) showState(null);
+          else renderEmptyState();
+        }
       } finally {
-        s.generating = false;
-        s.busy = false;
-        refreshControls();
-        renderTexts();
+        // 只清自己会话的状态：旧会话晚到的 finally 不得解锁新会话的按钮
+        if (isCurrentSession(stamp)) {
+          s.generating = false;
+          s.busy = false;
+          refreshControls();
+          renderTexts();
+        }
       }
     })();
   }
@@ -1119,6 +1190,8 @@
     const opts = options || {};
     buildModal();
     const s = SESSION;
+    // 打开即递增会话序号：此前会话（含已关闭但请求仍在后台的）全部作废
+    s.epoch += 1;
     let storedToken = '';
     try {
       storedToken = localStorage.getItem('auth_token') || '';
@@ -1126,6 +1199,7 @@
       storedToken = '';
     }
     s.locationId = Number(opts.locationId) || 0;
+    const stamp = captureSession();
     s.locationName = cleanText(opts.locationName);
     s.readonly = !!opts.readonly;
     s.auth = {
@@ -1159,9 +1233,14 @@
     try {
       await ensureEngine();
     } catch (error) {
-      showState('error', tr('lwe_load_fail', '3D 空间加载失败'), (error && error.message) || String(error));
+      if (isCurrentSession(stamp)) {
+        showState('error', tr('lwe_load_fail', '3D 空间加载失败'), (error && error.message) || String(error));
+      }
       return;
     }
+    // ensureEngine 的 await 期间可能已关闭并打开别的场景：旧会话不得再
+    // 启动 RAF、发 GET 或写任何 UI
+    if (!isCurrentSession(stamp)) return;
     animate();
     if (!s.auth.userId) {
       showState('error', tr('lwe_missing_user', '缺少用户标识（user_id），无法访问 3D 空间'), '');
@@ -1169,18 +1248,21 @@
     }
     showState('loading', tr('lwe_loading', '正在加载 3D 空间…'), '');
     try {
-      const data = await requestJson(`/api/locations/${s.locationId}/spatial`);
+      const data = await requestJson(`/api/locations/${stamp.locationId}/spatial`);
+      if (!isCurrentSession(stamp)) return;
       applyPersisted(data.three_scene_code, data.three_scene_code_initial, data.diagnostics);
       // 场景默认图是「生成 3D 空间」的输入：没有就不能生成
       s.referenceImage = cleanText(data.reference_image);
       refreshControls();
       renderTexts();
       await replayWorld();
+      if (!isCurrentSession(stamp)) return;
       if (s.autoGenerate) {
         s.autoGenerate = false;
         generateWorldFlow();
       }
     } catch (error) {
+      if (!isCurrentSession(stamp)) return;
       applyPersisted('', '', []);
       renderDiagnostics([]);
       showState('error', tr('lwe_load_fail', '3D 空间加载失败'), (error && error.message) || String(error));
@@ -1209,6 +1291,9 @@
 
   function closeLocationWorldEditor() {
     const s = SESSION;
+    // 关闭同样递增会话序号：生成中允许关闭（请求在后台继续），晚到的完成
+    // 回调据此判定会话失效——只发缓存失效与入口通知，不再写弹窗 UI/状态
+    s.epoch += 1;
     const modal = document.getElementById('location-world-editor-modal');
     if (modal) modal.classList.remove('show');
     hideConfirm();

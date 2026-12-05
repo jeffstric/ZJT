@@ -85,6 +85,14 @@ async def _lease_heartbeat(
 
 
 async def _advance_claimed_step(task, worker_id: str) -> None:
+    # 单步统一预算（2026-12-04）：单步开始即建立绝对 deadline，串行与
+    # quality 并行子任务共享；engine 内的回看/描述校对/QC 按剩余预算收口，
+    # 保证回看补丁落库与检查点写入能在看门狗到点前完成。540s 看门狗本身
+    # 不调大（_run_with_lease_heartbeat 的 wait_for 仍是最后防线）。
+    step_deadline = (
+        asyncio.get_running_loop().time()
+        + ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS
+    )
     recovery = await asyncio.to_thread(
         ScriptSplitSegmentModel.reclaim_stale_generating,
         task.id,
@@ -108,7 +116,7 @@ async def _advance_claimed_step(task, worker_id: str) -> None:
             f"段 {indexes} 连续生成中断已达到上限 "
             f"{ScriptSplitConstants.STALE_SEGMENT_MAX_RECOVERIES} 次，请检查服务或模型后继续",
         )
-    await _advance_one_step(task)
+    await _advance_one_step(task, step_deadline=step_deadline)
 
 
 async def _run_with_lease_heartbeat(task, worker_id: str) -> None:
@@ -241,14 +249,22 @@ async def process_script_split_tasks() -> None:
                 logger.exception("task %s owner-checked release lease failed", task.id)
 
 
-async def _advance_one_step(task) -> None:
+async def _advance_one_step(task, step_deadline=None) -> None:
     """根据任务当前状态决定执行哪个单步。
 
     状态机：
       queued / planning(初始)  → step_plan
       generating               → step_generate_segment（内部判断是否全部完成）
       publishing               → step_publish → completed
+
+    step_deadline：单步绝对 deadline（loop.time() 基准），仅段生成链路
+    消费（回看/描述校对/QC 预算收口）；None 时按单步开始重新建立。
     """
+    if step_deadline is None:
+        step_deadline = (
+            asyncio.get_running_loop().time()
+            + ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS
+        )
     status = task.status
 
     if status == ScriptSplitConstants.STATUS_CANCELLING:
@@ -270,7 +286,7 @@ async def _advance_one_step(task) -> None:
         return
 
     if status == ScriptSplitConstants.STATUS_GENERATING:
-        await engine.step_generate_segment(task)
+        await engine.step_generate_segment(task, step_deadline=step_deadline)
         return
 
     if status == ScriptSplitConstants.STATUS_PUBLISHING:

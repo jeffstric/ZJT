@@ -275,3 +275,133 @@ def test_reclaim_stale_generating_stops_after_recovery_limit(monkeypatch):
     errors = json.loads(update_params[1])
     assert errors[-1]["code"] == "segment_repeatedly_interrupted"
     assert errors[-1]["_stale_recovery_count"] == 3
+
+
+def test_save_post_processing_checkpoint_does_not_increment_attempt_count(monkeypatch):
+    """post-processing 检查点（如 space_review_done）：保存 parsed_result/阶段
+    错误、status=failed，但不增加 attempt_count——回看/校对/QC 是一次生成后的
+    后处理，不能虚耗 SEGMENT_MAX_RETRIES 重试预算。"""
+    calls = []
+    monkeypatch.setattr(
+        script_split_segment,
+        "execute_update",
+        lambda sql, params: calls.append((sql, params)),
+    )
+    parsed = {"shot_groups": [{"shots": [{"three_scene_code": "y: 0.56"}]}]}
+    errors = [{
+        "code": "space_review_done",
+        "severity": "info",
+        "_space_review_done": 1,
+        "_qc_round": 0,
+        "_call_failure_count": 0,
+    }]
+
+    ScriptSplitSegmentModel.save_post_processing_checkpoint(
+        7,
+        1,
+        errors,
+        parsed_result=parsed,
+    )
+
+    sql, params = calls[0]
+    assert "attempt_count" not in sql
+    assert "parsed_result_json = %s" in sql
+    assert params[0] == "failed"
+    assert json.dumps(errors, ensure_ascii=False) in params
+    assert json.dumps(parsed, ensure_ascii=False) in params
+
+
+def test_reset_retry_budget_preserves_space_review_done_marker(monkeypatch):
+    """用户恢复开启新重试周期时，space_review_done 标记必须保留：
+    恢复后下一 tick 仍凭 done 直接续跑校对/QC，不重复付费回看。"""
+    calls = []
+    segment = ScriptSplitSegment(
+        task_id=15,
+        segment_index=1,
+        status="failed",
+        attempt_count=2,
+        validation_errors=[{
+            "code": "space_review_done",
+            "severity": "info",
+            "_space_review_done": 1,
+            "_qc_round": 0,
+            "_call_failure_count": 0,
+        }],
+        parsed_result_json={"shot_groups": []},
+    )
+    monkeypatch.setattr(
+        ScriptSplitSegmentModel,
+        "get_first_uncompleted",
+        lambda _task_id: segment,
+    )
+    monkeypatch.setattr(
+        script_split_segment,
+        "execute_update",
+        lambda sql, params: calls.append((sql, params)),
+    )
+
+    ScriptSplitSegmentModel.reset_retry_budget(15)
+
+    _sql, params = calls[0]
+    reset_errors = json.loads(params[1])
+    assert reset_errors[0]["code"] == "space_review_done"
+    assert reset_errors[0]["_space_review_done"] == 1
+    assert reset_errors[0]["_qc_round"] == 0
+    assert reset_errors[0]["_call_failure_count"] == 0
+
+
+def test_reclaim_stale_generating_preserves_space_review_done_marker(monkeypatch):
+    """stale 回收只替换 segment_interrupted 诊断，done 标记必须保留：
+    崩溃恢复后仍从已补丁 parsed 续跑，不再回看。"""
+    executed = []
+
+    class Cursor:
+        _mode = ""
+
+        def execute(self, sql, params):
+            executed.append((sql, params))
+            if "FROM script_split_task" in sql:
+                self._mode = "owner"
+            elif "FROM script_split_segment" in sql and "FOR UPDATE" in sql:
+                self._mode = "segments"
+            else:
+                self._mode = "update"
+
+        def fetchone(self):
+            return {"id": 15} if self._mode == "owner" else None
+
+        def fetchall(self):
+            if self._mode != "segments":
+                return []
+            return [{
+                "segment_index": 1,
+                "validation_errors": json.dumps([
+                    {"code": "space_review_done", "_space_review_done": 1},
+                    {"code": "segment_interrupted", "_stale_recovery_count": 1},
+                ], ensure_ascii=False),
+            }]
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+    @contextmanager
+    def fake_transaction():
+        yield Connection()
+
+    monkeypatch.setattr(script_split_segment, "transaction", fake_transaction, raising=False)
+
+    result = ScriptSplitSegmentModel.reclaim_stale_generating(15, "owner-a", 3)
+
+    assert result["reclaimed_count"] == 1
+    update_sql, update_params = next(
+        (sql, params) for sql, params in executed
+        if sql.lstrip().startswith("UPDATE script_split_segment")
+    )
+    assert "attempt_count" not in update_sql
+    errors = json.loads(update_params[1])
+    codes = [error["code"] for error in errors]
+    assert "space_review_done" in codes
+    # 旧的 segment_interrupted 被替换为最新一次回收诊断
+    assert codes.count("segment_interrupted") == 1
+    assert errors[-1]["_stale_recovery_count"] == 2

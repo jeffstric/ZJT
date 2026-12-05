@@ -73,9 +73,11 @@ def _parsed():
 
 def test_crouch_digest_uses_planted_knee_not_a_fixed_lap_height():
     digest = build_space_digest(_parsed())
-    assert "左膝 (0.34, 0.52, -0.08)" in digest
-    assert "左脚 (0.25, 0.07, -0.06)" in digest
-    assert "头 (0.2, 1.39, 0)" in digest
+    # 坐标来自 mannequin_landmarks.json（2026-12-04 起为 Manny 实测，
+    # 由 web/tests/spatial_mannequin_landmarks.test.js 生成）
+    assert "左膝 (0.37, 0.47, -0.12)" in digest
+    assert "左脚 (0.26, 0.08, -0.14)" in digest
+    assert "头 (0.13, 1.21, 0)" in digest
     assert "prop_001" in digest
     assert "握在 哈利 的右手" in digest
     assert "坐标补丁不会移动手里的道具" in digest

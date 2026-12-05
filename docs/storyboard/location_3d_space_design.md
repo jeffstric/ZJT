@@ -586,6 +586,14 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
     控制台）；
   - 渲染器只建一次并复用：每次打开都 `new WebGLRenderer` 会在同一 canvas
     上累积 WebGL 上下文，反复开关后浏览器会强制回收最旧的上下文。
+- **会话隔离（2026-12-04，§12.10）**：SESSION 全局共享，`epoch` 单调递增
+  （open/close 都递增）；open/ensureEngine/空间 GET/replay/generate/save/delete
+  发起时捕获 `{epoch, locationId}`，每个 await 后先校验会话仍是同一个再写——
+  旧会话晚到的回调不得写新会话的代码框/savedCode/诊断/状态行/root/RAF/
+  busy/generating（finally 只清自己会话状态）；请求 URL 一律用捕获的
+  locationId；缓存失效与 `location-world-changed` 显式携带捕获的
+  locationId/worldCode 照发（生成中允许关闭的语义不变），但不读 SESSION、
+  不触碰新会话 UI。
 - 变更通知：保存 / 删除 / 生成后在 `document` 上派发 `location-world-changed`
   （`detail.locationId / action / hasWorld / worldCode`），入口按新的世界状态
   重渲染按钮与状态行。
@@ -796,6 +804,11 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
   （10 例——创建者生成并落库 / 请求指定模型跳过世界默认查询 / 已有世界必须
   显式 `overwrite=true` / 非创建者 403 / 不存在 404 / 缺 user_id 400 / 生成错误
   码透传且不落库 / 超时 504 / 畸形请求体按空处理）。
+- 编辑器会话隔离（2026-12-04，§12.10）：`web/tests/location_world_editor_session.test.js`
+  （6 例，deferred Promise 精确控制响应顺序——A/B 空间 GET 乱序、ensureEngine
+  晚到不启动 RAF/不发 GET、A 生成晚到不写 B UI 但缓存失效与事件携带 A 的
+  id/代码、A/B 生成 finally 交错不解 B 的 generating 锁、stale 失败不回写
+  B 代码框与状态行、B 保存 PUT 用捕获 locationId 且提交 B 的代码）。
 
 ## 11. 已知边界 / 风险
 
@@ -1172,3 +1185,35 @@ makeStage/makeProp 两类参数平移、相机平移、无门 fail-open、重新
 > 应用进程树（run_prod/uvicorn）才生效。2026-12-03 14:06 的「重新生成」仍在
 > 走已删除的审查逻辑，就是因为服务进程启动于 13:31、晚于代码修改但未重启；
 > 重启后新进程 14:28 启动，日志与行为才切换到坐标锁定版本。
+
+### 12.10 追加（2026-12-04）：编辑器 SESSION 会话隔离——A 晚到不写 B
+
+**事故链**：「生成 A → 关闭弹窗 → 打开 B → A 的生成响应晚到」。编辑器
+SESSION 全局共享，旧实现的异步回调直接 `applyPersisted` / `writeEditorCode`
+/ `setStatus` / `replayWorld`，把 A 的世界写进 B 的编辑器（代码框、
+savedCode、诊断、状态行、画布 root）；用户此时点「保存世界」会把 A 的
+世界 PUT 到 B 的 locationId 上，覆盖 B 的 3D 空间。同类竞态存在于空间
+GET（A/B 乱序）、ensureEngine（晚到多起一个 RAF）、生成 finally（A 的
+finally 清掉 B 的 busy/generating）与失败回写（A 的 catch 把代码框回写成
+savedCode，冲掉 B 的未保存修改）。
+
+修复（`web/js/storyboard/location_world_editor.js`）：
+
+- SESSION 增加单调 `epoch`，open/close 都递增；所有跨 await 操作
+  （open/ensureEngine/空间 GET/replay/generate/save/delete）发起时
+  `captureSession()` 捕获 `{epoch, locationId}`，每个 await 后先
+  `isCurrentSession()` 校验再写 UI/SESSION；`replayWorld` 在动态 import
+  前捕获世界代码；POST/PUT/GET 的 URL 一律用捕获的 locationId；finally
+  只清自己会话的 busy/generating。
+- 缓存失效（`invalidateCaches(locationId)`）与 `location-world-changed`
+  （`notifyChanged(action, {locationId, hasWorld, worldCode})`）显式携带
+  捕获值照发——「生成中允许关闭、完成后照样落库并通知入口刷新」的语义
+  不变（服务端已落库），但不读 SESSION、不触碰新会话 UI。
+
+测试：`web/tests/location_world_editor_session.test.js` 6 例，全部用
+deferred Promise 精确控制响应顺序（A/B 空间 GET 乱序 / ensureEngine 晚到 /
+A 生成晚到 / A/B 生成 finally 交错 / stale 失败 / B 保存仍提交 B 代码），
+既有 `location_world_editor.test.js` 32 例零回归。注意一个测试侧陷阱：
+两个并发 `await import()` 的解析顺序不保证 FIFO，用
+`mockImplementationOnce` 模拟「A 的引擎挂起」前必须先 flush 微任务让 A
+确定挂在 loadThree 上。

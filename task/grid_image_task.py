@@ -908,9 +908,10 @@ def process_grid_image_tasks(app=None):
     try:
         _cleanup_orphan_grid_split_steps()
 
-        # 僵死任务自愈：QUEUED/PROCESSING 但 updated_at 冻结超过心跳阈值的
-        # 任务说明轮询链已断（重启丢任务/进程卡死），标记 TIMEOUT 终态——
+        # 僵死任务自愈：PROCESSING 但 updated_at 冻结超过心跳阈值的任务说明
+        # 轮询链已断（重启丢任务/进程卡死），逐行原子 CAS 落锤 TIMEOUT 终态——
         # 既解除「生成中」互斥误拒，也不让死任务无限占用 pending 列表。
+        # QUEUED 是排队待轮询的正常状态，不在此误杀。
         try:
             stale_tasks = GridImageTasksModel.mark_stale_processing_tasks(
                 GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS
@@ -939,8 +940,15 @@ def process_grid_image_tasks(app=None):
         
         for task in pending_tasks:
             try:
-                # 增加尝试次数
-                GridImageTasksModel.increment_try_count(task.task_key)
+                # 条件 CAS 递增尝试次数（轮询心跳）：仅当任务仍活跃且
+                # updated_at/try_count 与快照一致才命中。CAS=0 说明任务已被
+                # 其他进程刷新或终态化，跳过本轮——不发上游请求、不做下游联动。
+                if GridImageTasksModel.increment_try_count(
+                        task.task_key, task.updated_at, task.try_count) != 1:
+                    logger.info(
+                        f"任务 {task.task_key} 心跳 CAS 未命中（已被刷新或终态化），跳过本轮轮询"
+                    )
+                    continue
                 task.try_count += 1
                 
                 # 检查是否超过最大尝试次数

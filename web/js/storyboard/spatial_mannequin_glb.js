@@ -140,6 +140,9 @@ export function buildGlbMannequin(template, { color = 0x4f8ef7, name = '', facin
         -b2.min.y,
         -(b2.min.z + b2.max.z) / 2,
     );
+    // position.set 后整树 matrixWorld 已过期：立正旋臂要读 forearm.matrixWorld
+    // 算方向向量，必须先刷新（否则用上一步缩放前/平移前的旧矩阵）
+    container.updateMatrixWorld(true);
 
     const findBone = (boneName) => {
         let found = null;

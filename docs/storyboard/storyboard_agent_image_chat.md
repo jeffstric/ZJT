@@ -15,6 +15,8 @@
 
 智能体路径（对话改图 / AI生视频）同样计入左下角提示行：`expert_agent` 在聚合 `project_ids` 的同点累加生成工具的算力消耗（`pending_computing_power`），`image_task_submitted` / `video_task_submitted` 流式事件携带 `computing_power`，前端 `recordPowerSpend` 写入提示行（label 为「AI生图」/「AI生视频」）。0/缺失不覆盖上次显示（`already_bound` 等无新扣费场景）。
 
+防重复提交（2026-12-04，直填生图）：running 锁（`startSceneAgentRun`，按 sceneId）在**第一个 await 之前**同步占用并刷新助手面板——@资产 mention 解析、`ensureThreeShotRefImage` 3D 截图、`ensureSpatialSnapshotsQuiet` 快照、`ensureScenePlatesQuiet` 场景朝向图 ensure 都是异步前置，旧实现等前置全部完成才加锁，双击会在前置期间再次通过 running 检查重复 generate。mention 解析、前置、提交包在同一 try/catch/finally：模型缺失、前置异常、提交失败、内容违规都在 finally 解锁；重复点击在入口处 running 检查 toast 直接返回（不持有锁，也就不会误解锁）。乐观占位卡插入与清空输入的时机不变（前置就绪、真正提交前）。`scene_plate_cache.js` 的同镜防重入同步改为 `Map<sceneId, Promise>`：并发 ensure 共享同一个进行中 Promise、拿到与创建者一致的结果（旧实现第二次直接按 not_needed 返回，并发调用方带着默认照片抢跑提交，绕过仍在构建中的对面图），仅创建者清理且清理前校验 Map 里仍是同一 Promise。回归测试：`web/tests/storyboard_direct_image_lock.test.js`（双击/mention 挂起/按 sceneId 隔离/四类解锁路径）、`web/tests/scene_plate_cache.test.js`（共享 Promise 与创建者清理）。
+
 文本框预填基线：切换到该模式、刷新页面恢复 `chatMode=image`、**切换分镜**时，前端用 `state.js` 的 `composeSceneImagePrompt` 预填当前分镜画面提示词——由 `scene.prompt_json` 的 `perspective` / `style` / `scene_desc` 按序以中文逗号组合；**不拼 `character_desc`**（该字段只是「、」连接的角色名列表，实际生图链路 `services/storyboard_agent_cli_service.py:_compose_image_prompt` 不使用它——角色外貌由参考图 + 参考图说明注入，拼进文本只会污染提示词；此前版本曾错误对齐 `api/storyboard.py` 的同名死函数导致预填末尾出现「，角色A、角色B」尾巴，该死函数已删除）；用户可直接编辑后提交，编辑值仅本次使用、不回写 `prompt_json`。旧分镜 `prompt_json` 为空时预填为空，需手填。
 
 用户在左侧改「画面提示词」并保存时，若当前是「直填生图」，且左下角文本框仍等于修改前的 `composeSceneImagePrompt`，文本框同步为新的组合结果。用户已经改过文本框（包括清空）则保持不动。左侧改「视频提示词」时同理：仅「视频生成」模式、且文本框仍等于修改前的 `videoPrompt` 时同步；对口型分镜没有该文本框，不同步。判断函数是 `nextDirectInputIfUnedited`。

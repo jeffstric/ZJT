@@ -6,7 +6,8 @@
  *   （服务端完成落库后写分镜级缓存）；failed / not_needed 不写库。
  * - 幂等：同 url/ratio 重复 ensure 不重复写库。
  * - 静默降级：单镜失败不抛错、计入 failed 汇总并 toast。
- * - 防重入：同镜进行中的 ensure 不重复提交（并发触发直接跳过）。
+ * - 防重入：同镜进行中的 ensure 不重复提交——并发触发共享同一个进行中
+ *   Promise，拿到与创建者一致的结果（不再按 not_needed 抢跑默认照片）。
  * - 无 three_scene_code 的分镜不触发任何请求。
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
@@ -279,19 +280,40 @@ describe('ensureScenePlatesQuiet', () => {
         expect(showToastMock.mock.calls[0][0]).toContain('场景朝向参考图');
     });
 
-    it('同镜并发触发防重入：进行中的镜直接跳过', async () => {
+    it('同镜并发触发防重入：并发调用共享同一个进行中 Promise，结果一致', async () => {
         stateMock.scenes = [makeScene(1, { three_scene_code: CODE })];
         let release;
         ensureScenePlateMock.mockReturnValue(new Promise((resolve) => { release = resolve; }));
+        updateScenePromptMock.mockResolvedValue({ success: true });
 
         const first = ensureScenePlatesQuiet([1]);
-        const second = await ensureScenePlatesQuiet([1]);
-        release({ status: 'ready', url: '/u/x.png', ratio: '9:16', reused: false });
-        updateScenePromptMock.mockResolvedValue({ success: true });
-        await first;
+        // 第二个并发 ensure 不重复发请求，也不再按 not_needed 抢跑——
+        // 共享创建者的 Promise，等同一结果
+        const secondPromise = ensureScenePlateForScene(1);
+        release({ status: 'ready', url: '/u/x.png', ratio: '16:9', reused: false });
+        const [firstStats, secondResult] = await Promise.all([first, secondPromise]);
 
-        // 第二次调用因防重入按 not_needed 跳过，不重复发请求
         expect(ensureScenePlateMock).toHaveBeenCalledTimes(1);
-        expect(second.skipped).toBe(1);
+        expect(firstStats.applied).toBe(1);
+        expect(secondResult).toEqual({ status: 'applied', url: '/u/x.png', reused: false });
+    });
+
+    it('创建者完成后清理 inFlight：后续新调用重新执行 ensure', async () => {
+        stateMock.scenes = [makeScene(1, { three_scene_code: CODE })];
+        let release;
+        ensureScenePlateMock.mockReturnValue(new Promise((resolve) => { release = resolve; }));
+        updateScenePromptMock.mockResolvedValue({ success: true });
+
+        const first = ensureScenePlateForScene(1);
+        const second = ensureScenePlateForScene(1); // 共享进行中 Promise
+        release({ status: 'ready', url: '/u/x.png', ratio: '16:9', reused: true });
+        await Promise.all([first, second]);
+        expect(ensureScenePlateMock).toHaveBeenCalledTimes(1);
+
+        // 清理后新调用重新走 ensure（不被旧条目挡住，也不共享已完成的 Promise）
+        ensureScenePlateMock.mockResolvedValue({ status: 'not_needed' });
+        const third = await ensureScenePlateForScene(1);
+        expect(third).toEqual({ status: 'not_needed' });
+        expect(ensureScenePlateMock).toHaveBeenCalledTimes(2);
     });
 });
