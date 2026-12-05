@@ -6,7 +6,7 @@
  * 有 head_0 头骨）不一致。本测试复用真实 r128 GLTFLoader 解析仓库内 GLB、
  * 跑生产 buildGlbMannequin / swingHoldArm（spatial_mannequin_glb.js），
  * 用同一测量函数产出 stand/crouch 的 hip/head/knee/foot/hand/raised hand：
- * - 默认：逐字段比对 services/storyboard_spatial/mannequin_landmarks.json
+ * - 默认：逐字段比对 enterprise/services/storyboard_spatial/mannequin_landmarks.json
  *   （三位小数），不一致即失败——换模型/改骨骼角度后必须重新生成；
  * - WRITE_MANNEQUIN_LANDMARKS=1：用同一测量函数重写 JSON（生成器模式）：
  *   WRITE_MANNEQUIN_LANDMARKS=1 npx vitest run web/tests/spatial_mannequin_landmarks.test.js
@@ -43,7 +43,8 @@ THREE.ImageBitmapLoader.prototype.load = function (url, onLoad) {
 
 const { buildGlbMannequin, swingHoldArm } = await import('../js/storyboard/spatial_mannequin_glb.js');
 
-const LANDMARKS_PATH = path.join(root, 'services/storyboard_spatial/mannequin_landmarks.json');
+// mannequin_landmarks.json 已随 3D 商业实现迁入 enterprise 包（2026-12-05）
+const LANDMARKS_PATH = path.join(root, 'enterprise/services/storyboard_spatial/mannequin_landmarks.json');
 const WRITE = process.env.WRITE_MANNEQUIN_LANDMARKS === '1';
 
 // 测量骨位（Manny 骨骼名，与 spatial_mannequin_glb.MANNY_BONES 同源）：

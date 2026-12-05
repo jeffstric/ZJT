@@ -105,6 +105,11 @@ function setupFetchRouter() {
     const fetchMock = vi.fn((url, init = {}) => {
         const method = String(init.method || 'GET').toUpperCase();
         const text = String(url);
+        // 能力位探测（商业门控）：生成流程前置调用，恒返回可用。
+        if (text.includes('/api/edition')) {
+            return Promise.resolve({ ok: true, json: async () => ({ data: {
+                mode: 'enterprise', storyboard_spatial_generation: true } }) });
+        }
         let match = text.match(/^\/api\/locations\/(\d+)\/spatial\/generate$/);
         if (match) return gateOf('POST', match[1]).promise;
         match = text.match(/^\/api\/locations\/(\d+)\/spatial$/);
