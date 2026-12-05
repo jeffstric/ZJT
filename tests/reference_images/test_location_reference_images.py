@@ -435,7 +435,7 @@ class TestLocationReferenceImagesEditWriteback(DatabaseTestCase):
     def test_update_with_empty_list_writes_empty_array(self):
         """全部删光：显式 [] 写成 '[]'，find_reusable_plate 不再返回旧桶图"""
         from model.location import LocationModel
-        from services.storyboard_spatial.scene_plate_angle_cache import find_reusable_plate
+        from enterprise.services.storyboard_spatial.scene_plate_angle_cache import find_reusable_plate
 
         location_id = self._create_location_with_entries('全部删光场景')
         # 前置：删除前桶图可被复用
