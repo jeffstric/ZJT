@@ -9999,6 +9999,11 @@ async def get_edition():
     """
     try:
         space_isolated = await asyncio.to_thread(Edition.is_space_isolated)
+        # 3D 空间商业能力位：与商业 Provider 可用性同源（旧商业包缺新
+        # Provider、注册失败或授权失效时为 false，前端据此锁定商业操作）。
+        from services.storyboard_spatial.provider import is_available as spatial_available
+
+        storyboard_spatial_generation = await asyncio.to_thread(spatial_available)
         return JSONResponse(
             status_code=200,
             content={
@@ -10008,7 +10013,8 @@ async def get_edition():
                     'mode': Edition.get_mode(),
                     'mode_label': Edition.get_label(),
                     # 共享空间模式：社区版恒为 true；商业版由 edition.shared_space 动态配置决定
-                    'shared_space': not space_isolated
+                    'shared_space': not space_isolated,
+                    'storyboard_spatial_generation': storyboard_spatial_generation
                 }
             }
         )

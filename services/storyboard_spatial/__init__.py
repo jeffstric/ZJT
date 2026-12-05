@@ -1,19 +1,24 @@
 """Storyboard spatial facade.
 
 Community edition exposes legacy-compatible helpers only. Enterprise edition
-loads the full spatial engine from `enterprise.services.storyboard_spatial`.
+registers the full spatial engine implementation through
+``services.storyboard_spatial.provider`` (loaded from
+``enterprise.services.storyboard_spatial`` at startup).
 """
 
-from config.constant import Edition
-
 from .exceptions import StoryboardEnterpriseFeatureRequired
+from .provider import (
+    get_spatial_provider,
+    register_provider,
+    require_spatial_provider,
+    reset_provider,
+)
 
 
 def _impl():
-    if Edition.is_enterprise():
-        from enterprise.services import storyboard_spatial as enterprise_spatial
-
-        return enterprise_spatial
+    provider = get_spatial_provider()
+    if provider is not None:
+        return provider
 
     from . import community
 
@@ -68,6 +73,10 @@ from .three_framing import (  # noqa: E402
 
 __all__ = [
     "StoryboardEnterpriseFeatureRequired",
+    "get_spatial_provider",
+    "register_provider",
+    "require_spatial_provider",
+    "reset_provider",
     "build_spatial_prompt_context",
     "build_spatial_world_index",
     "derive_screen_projection",
