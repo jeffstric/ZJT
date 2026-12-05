@@ -8,7 +8,17 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from model.storyboard_scene import StoryboardSceneModel
 
-from .scene_plate_prompt import upload_relative_url
+def upload_relative_url(path_or_url) -> str:
+    """把本站图片收成 /upload/... ，便于换主机后仍能打开。"""
+    text = str(path_or_url or "").strip().replace("\\", "/")
+    marker = "/upload/"
+    index = text.find(marker)
+    if index >= 0:
+        return text[index:]
+    if text.startswith("upload/"):
+        return "/" + text
+    return text
+
 
 
 def _prompt_dict(scene: Any) -> Dict[str, Any]:

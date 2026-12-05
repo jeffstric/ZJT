@@ -15,7 +15,7 @@ from fastapi import HTTPException
 
 import server
 from server import generate_location_spatial
-from services.storyboard_spatial.location_world_generate import LocationWorldGenerateError
+from services.storyboard_spatial.exceptions import LocationWorldGenerateError
 
 WORLD = "startScene('保安更衣室');\nmakeStage('地面', 4.2, 6, 0, 0, {h: 0.06});\nsetAnchor('default', 0, 1.6, -2.6, 0, 1.3, 2.5, 45);"
 GENERATED = {
@@ -26,6 +26,26 @@ GENERATED = {
     "camera_source": "photo_vl",
     "stage_count": 4,
 }
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _register_enterprise_spatial_provider(monkeypatch):
+    """3D 商业实现已迁 enterprise 包：本文件经主仓编排层触发商业链路，
+    统一注册真实 Provider 并放行许可证 gate（本地无许可证）。"""
+    import enterprise.services.license.runtime as license_runtime_module
+
+    monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
+    from enterprise.services.storyboard_spatial.provider import (
+        EnterpriseStoryboardSpatialProvider,
+    )
+    from services.storyboard_spatial import provider as spatial_provider_module
+
+    monkeypatch.setattr(
+        spatial_provider_module, "_provider", EnterpriseStoryboardSpatialProvider()
+    )
 
 
 class _Request:

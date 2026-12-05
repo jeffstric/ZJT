@@ -279,21 +279,6 @@ def match_actor_names(actor_names: Sequence[str], wanted: Sequence[str]) -> List
 
 
 
-# ---- 修复策略层（迁移期再导出，保持既有 import 路径兼容） ----
-# 修复策略已拆至 three_framing_repair；迁移完成后本模块仅保留解析层，
-# 商业调用方经 Provider 门面获取修复入口。过渡期把修复层全部公开与
-# 私有符号桥接进本模块命名空间，避免逐名维护。
-from . import three_framing_repair as _framing_repair_mod  # noqa: E402
-
-for _name, _val in vars(_framing_repair_mod).items():
-    if _name.startswith("__"):
-        continue
-    globals().setdefault(_name, _val)
-
-repair_code_sequence = _framing_repair_mod.repair_code_sequence
-repair_framing_sequence = _framing_repair_mod.repair_framing_sequence
-
-
 __all__ = [
     "DEFAULT_FRAMING_ASPECT",
     "FRAMING_BAND_TOP",

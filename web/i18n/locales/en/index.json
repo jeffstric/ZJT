@@ -1364,6 +1364,7 @@
   "shot_conformity_btn_review": "Review image",
   "shot_conformity_btn_retry": "Review again",
   "shot_conformity_btn_reviewing": "Reviewing…",
+  "msg_spatial_capability_unavailable": "3D spatial generation is unavailable (commercial edition feature)",
   "shot_conformity_btn_title": "Call a vision model to check this storyboard image against the 3D space and the scene image (actors, camera angle, scene)",
   "shot_conformity_toast_pass": "Review finished: the storyboard image matches the 3D space",
   "shot_conformity_toast_flawed": "Review finished: the storyboard image mostly matches the 3D space, with minor issues or uncertain details",

@@ -28,8 +28,27 @@ from config.constant import (
 from model.ai_tools import AIToolsModel
 from model.compose_jobs import ComposeJobModel
 from model.user_tokens import UserTokensModel
-from services.storyboard_spatial import scene_plate_angle_service
+from enterprise.services.storyboard_spatial import scene_plate_angle_service
 from utils.cdn_util import CDNStatus, CDNUtil
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _register_enterprise_spatial_provider(monkeypatch):
+    """3D 商业实现已迁 enterprise 包：注册真实 Provider 并放行许可证 gate。"""
+    import enterprise.services.license.runtime as license_runtime_module
+
+    monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
+    from enterprise.services.storyboard_spatial.provider import (
+        EnterpriseStoryboardSpatialProvider,
+    )
+    from services.storyboard_spatial import provider as spatial_provider_module
+
+    monkeypatch.setattr(
+        spatial_provider_module, "_provider", EnterpriseStoryboardSpatialProvider()
+    )
 
 
 def _auth(user_id=None):

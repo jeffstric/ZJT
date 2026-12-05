@@ -6,8 +6,27 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from llm import script_parser
-from llm.script_parser import THREE_SCENE_CODE_REQUIREMENTS
+from enterprise.services.storyboard_spatial.split_prompts import THREE_SCENE_CODE_REQUIREMENTS
 from services.storyboard_spatial import scene_ref_images
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _register_enterprise_spatial_provider(monkeypatch):
+    """3D 附图/提示词条款是商业链路：注册真实 Provider 并放行许可证 gate。"""
+    import enterprise.services.license.runtime as license_runtime_module
+
+    monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
+    from enterprise.services.storyboard_spatial.provider import (
+        EnterpriseStoryboardSpatialProvider,
+    )
+    from services.storyboard_spatial import provider as spatial_provider_module
+
+    monkeypatch.setattr(
+        spatial_provider_module, "_provider", EnterpriseStoryboardSpatialProvider()
+    )
 
 
 def _fake_tree():
@@ -273,7 +292,7 @@ def test_location_worlds_prompt_carries_world_and_rules():
     """「场景权威 3D 布景世界」小节：含世界代码全文 + 禁止重摆布景/门洞
     口径/setAnchor 禁写/照片降级规则，并显式声明对注入场景优先于静态
     首镜「摆出布景」条款（静态 THREE_SCENE_CODE_REQUIREMENTS 文本不改）。"""
-    from llm.script_parser import _build_location_worlds_prompt
+    from enterprise.services.storyboard_spatial.split_prompts import _build_location_worlds_prompt
 
     block = _build_location_worlds_prompt([
         {"name": "更衣室", "world_code": "makeStage('地板', 4.2, 6, 0, 0, {h: 0.1})"},
@@ -297,7 +316,7 @@ def test_location_worlds_prompt_carries_world_and_rules():
 def test_location_worlds_prompt_empty_inputs_stay_silent():
     """未注入场景（首拆/导演台关闭/world 为空）返回空串——提示词与现状
     逐字节一致，静态条款行为不变。"""
-    from llm.script_parser import _build_location_worlds_prompt
+    from enterprise.services.storyboard_spatial.split_prompts import _build_location_worlds_prompt
 
     assert _build_location_worlds_prompt(None) == ""
     assert _build_location_worlds_prompt([]) == ""

@@ -27,7 +27,9 @@ const state = {
     workflowId: null,
     userId: null,
     authToken: null,
-    editionInfo: { mode: 'community', mode_label: '社区版' },
+    // storyboard_spatial_generation：/api/edition 能力位（3D 空间商业实现
+    // 是否可用）。旧响应未带该字段时按 false 处理（与后端 fail-closed 一致）。
+    editionInfo: { mode: 'community', mode_label: '社区版', storyboard_spatial_generation: false },
     /** 系统 features 探查（如 dialogue_emotion_tts） */
     serverFeatures: {},
 
@@ -967,6 +969,16 @@ export function getSelectedImageToVideoModel() {
 export function modelNeedsFaceMask(model = null) {
     const m = model || getSelectedImageToVideoModel();
     return !!(m && m.needs_face_mask === true);
+}
+
+/**
+ * 3D 空间商业能力是否可用（/api/edition 的 storyboard_spatial_generation 位）。
+ * 与后端 Provider 可用性同源：社区版/旧商业包缺新 Provider/授权失效时为 false，
+ * 前端据此锁定 3D 生成/补建/机位 AI 对话/底图/审查等商业操作；
+ * 通用预览、手动编辑、截图与数据读写不受影响。
+ */
+export function isSpatialGenerationAvailable() {
+    return state.editionInfo?.storyboard_spatial_generation === true;
 }
 
 export function isEnterpriseEdition() {

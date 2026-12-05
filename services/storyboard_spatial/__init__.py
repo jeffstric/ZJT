@@ -4,11 +4,22 @@ Community edition exposes legacy-compatible helpers only. Enterprise edition
 registers the full spatial engine implementation through
 ``services.storyboard_spatial.provider`` (loaded from
 ``enterprise.services.storyboard_spatial`` at startup).
+
+公共契约分三层：
+
+1. 空间上下文四函数按 Provider 分发（无 Provider 走社区 legacy 行为）。
+2. three.js 代码契约（parse/normalize/compose/audit）与存量 spatial_layout
+   → 预览场景转换为纯字符串/确定性几何，社区实现是唯一真源，不进分发。
+3. 商业修复/构图/回看/校对函数（模块末尾 ``_delegate_*`` 群）一律经
+   ``require_spatial_provider()`` 调用商业实现，社区版抛
+   ``StoryboardEnterpriseFeatureRequired``；调用方须先以
+   ``get_spatial_provider()`` 判断能力再触发相应工作流。
 """
 
 from .exceptions import StoryboardEnterpriseFeatureRequired
 from .provider import (
     get_spatial_provider,
+    is_available,
     register_provider,
     require_spatial_provider,
     reset_provider,
@@ -63,17 +74,150 @@ from .three_scene import (  # noqa: E402
     build_three_scene,
 )
 
-# 景别取景守卫（纯字符串/几何处理，社区版/企业版通用，不进 edition 分发）。
+# 取景解析/格式归一公共层（社区版/企业版通用，不进 edition 分发）。
+# 修复策略已随商业实现迁入 enterprise 包，经下方委托函数提供。
 from .three_framing import (  # noqa: E402
+    DEFAULT_FRAMING_ASPECT,
     aspect_from_ratio,
-    repair_code_sequence,
+    extract_shot_type,
+    framing_band,
+    match_actor_names,
+    parse_three_code,
     rewrite_set_camera,
+    ring_degrees,
+    update_actor_facings,
 )
+
+
+# ---------------------------------------------------------------------------
+# 商业入口委托（任务 3/4 迁入 enterprise 包的修复/构图/回看/校对实现）。
+# 每个委托与商业侧协议方法同名；社区版（未注册 Provider）调用即抛
+# enterprise_only，调用方在编排层用 get_spatial_provider() 预判能力。
+# ---------------------------------------------------------------------------
+
+
+def _delegate(name):
+    def _call(*args, **kwargs):
+        provider = require_spatial_provider()
+        return getattr(provider, name)(*args, **kwargs)
+
+    _call.__name__ = name
+    _call.__qualname__ = name
+    return _call
+
+
+# --- 取景/站位修复（three_framing_repair / three_collision / three_slot_anchor） ---
+repair_code_sequence = _delegate("repair_code_sequence")
+repair_framing_sequence = _delegate("repair_framing_sequence")
+repair_camera_framing = _delegate("repair_camera_framing")
+ensure_camera_clear_of_stage = _delegate("ensure_camera_clear_of_stage")
+visible_actor_count = _delegate("visible_actor_count")
+covered_actor_count = _delegate("covered_actor_count")
+retreat_limit_dist = _delegate("retreat_limit_dist")
+portrait_coframe_facts = _delegate("portrait_coframe_facts")
+portrait_coframe_hint = _delegate("portrait_coframe_hint")
+repair_slot_anchor_sequence = _delegate("repair_slot_anchor_sequence")
+verify_slot_anchor_conflicts = _delegate("verify_slot_anchor_conflicts")
+# 槽位锚定复验用的链状态 helper（商业实现内部私有符号的公开协议名）。
+empty_slot_anchor_chain_state = _delegate("empty_slot_anchor_chain_state")
+replay_slot_anchor_positions = _delegate("replay_slot_anchor_positions")
+
+# --- 轨道/相机结构（three_orbit） ---
+apply_orbit_sequence = _delegate("apply_orbit_sequence")
+get_camera_orbit_anchor = _delegate("get_camera_orbit_anchor")
+validate_camera_orbit_structure = _delegate("validate_camera_orbit_structure")
+parse_orbit_degrees = _delegate("parse_orbit_degrees")
+camera_from_orbit = _delegate("camera_from_orbit")
+
+# --- 构图指令与舞台事实（three_composition） ---
+build_directive_for_scene = _delegate("build_directive_for_scene")
+build_composition_directive = _delegate("build_composition_directive")
+desc_stage_conflicts = _delegate("desc_stage_conflicts")
+desc_facing_back_conflicts = _delegate("desc_facing_back_conflicts")
+replay_actor_chain = _delegate("replay_actor_chain")
+replay_actor_facings = _delegate("replay_actor_facings")
+replay_prop_chain = _delegate("replay_prop_chain")
+stage_block_visibility = _delegate("stage_block_visibility")
+stage_visibility_fact_lines = _delegate("stage_visibility_fact_lines")
+directive_offscreen_names = _delegate("directive_offscreen_names")
+mentioned_frame_conflicts = _delegate("mentioned_frame_conflicts")
+tan_h_from = _delegate("tan_h_from")
+screen_side = _delegate("screen_side")
+
+# --- 拆分回看（three_space_review） ---
+# 回看流程常量（PENDING 标记/系统提示词）属商业提示词资产，经 Provider
+# 属性读取：space_review_constant("SPACE_REVIEW_PENDING_CODE")。
+def space_review_constant(name):
+    return getattr(require_spatial_provider(), name)
+
+
+# --- 回看编排函数（three_space_review） ---
+apply_review_response = _delegate("apply_review_response")
+build_space_digest = _delegate("build_space_digest")
+is_space_review_done = _delegate("is_space_review_done")
+is_space_review_pending = _delegate("is_space_review_pending")
+mark_space_review_done = _delegate("mark_space_review_done")
+should_schedule_space_review = _delegate("should_schedule_space_review")
+iter_code_shots = _delegate("iter_code_shots")
+verify_frame_coverage = _delegate("verify_frame_coverage")
+
+# --- 道具注册表（prop_build_registry） ---
+format_locked_prop_prompt = _delegate("format_locked_prop_prompt")
+
+
+class _LazyCommercialClass:
+    """商业类的惰性代理：构造与类方法（如 PropBuildRegistry.from_context_list）
+    都转发到 Provider 提供的真实类型，调用时统一过能力门。"""
+
+    def __init__(self, name):
+        self._name = name
+
+    def _target(self):
+        return getattr(require_spatial_provider(), self._name)
+
+    def __call__(self, *args, **kwargs):
+        return self._target()(*args, **kwargs)
+
+    def __getattr__(self, item):
+        return getattr(self._target(), item)
+
+
+PropBuildRegistry = _LazyCommercialClass("PropBuildRegistry")
+list_prop_calls = _delegate("list_prop_calls")
+
+# --- 空间生成链（任务 3 迁移：location_world_generate 等） ---
+generate_location_world = _delegate("generate_location_world")
+persist_generated_world = _delegate("persist_generated_world")
+schedule_auto_generate_world = _delegate("schedule_auto_generate_world")
+is_auto_generate_world_inflight = _delegate("is_auto_generate_world_inflight")
+build_model_hint = _delegate("build_model_hint")
+supplement_scene_three_scene = _delegate("supplement_scene_three_scene")
+solve_photo_camera_sync = _delegate("solve_photo_camera_sync")
+
+# --- 3D 底图（任务 4 迁移：scene_plate 族 / plate 校验） ---
+run_plate_isolation_check_sync = _delegate("run_plate_isolation_check_sync")
+ensure_scene_plate_phase1 = _delegate("ensure_scene_plate_phase1")
+ensure_scene_plate_submit = _delegate("ensure_scene_plate_submit")
+save_material_caption = _delegate("save_material_caption")
+scene_plate_status = _delegate("scene_plate_status")
+update_scene_plate_meta = _delegate("update_scene_plate_meta")
+camera_yaw_deg = _delegate("camera_yaw_deg")
+character_image_continues_after_plate_failure = _delegate("character_image_continues_after_plate_failure")
+resolve_scene_plate_override = _delegate("resolve_scene_plate_override")
+
+# --- 成图一致性审查（任务 4 迁移：shot_conformity 包） ---
+build_shot_conformity_router = _delegate("build_shot_conformity_router")
+spawn_shot_conformity_review = _delegate("spawn_shot_conformity_review")
+
+
+# --- 描述方位校对（desc_side_reconciler，随迁移入商业包） ---
+reconcile_desc_sides = _delegate("reconcile_desc_sides")
 
 
 __all__ = [
     "StoryboardEnterpriseFeatureRequired",
     "get_spatial_provider",
+    "is_available",
     "register_provider",
     "require_spatial_provider",
     "reset_provider",
@@ -91,7 +235,57 @@ __all__ = [
     "extract_last_set_camera",
     "is_sequence_start_code",
     "normalize_three_scene_code",
+    "DEFAULT_FRAMING_ASPECT",
     "aspect_from_ratio",
-    "repair_code_sequence",
+    "extract_shot_type",
+    "framing_band",
+    "match_actor_names",
+    "parse_three_code",
     "rewrite_set_camera",
+    "ring_degrees",
+    "update_actor_facings",
+    # 商业委托入口
+    "repair_code_sequence",
+    "repair_framing_sequence",
+    "repair_camera_framing",
+    "ensure_camera_clear_of_stage",
+    "visible_actor_count",
+    "covered_actor_count",
+    "retreat_limit_dist",
+    "portrait_coframe_facts",
+    "portrait_coframe_hint",
+    "repair_slot_anchor_sequence",
+    "verify_slot_anchor_conflicts",
+    "empty_slot_anchor_chain_state",
+    "replay_slot_anchor_positions",
+    "apply_orbit_sequence",
+    "get_camera_orbit_anchor",
+    "validate_camera_orbit_structure",
+    "parse_orbit_degrees",
+    "camera_from_orbit",
+    "build_directive_for_scene",
+    "build_composition_directive",
+    "desc_stage_conflicts",
+    "desc_facing_back_conflicts",
+    "replay_actor_chain",
+    "replay_actor_facings",
+    "replay_prop_chain",
+    "stage_block_visibility",
+    "stage_visibility_fact_lines",
+    "directive_offscreen_names",
+    "mentioned_frame_conflicts",
+    "tan_h_from",
+    "screen_side",
+    "apply_review_response",
+    "build_space_digest",
+    "is_space_review_done",
+    "is_space_review_pending",
+    "mark_space_review_done",
+    "should_schedule_space_review",
+    "iter_code_shots",
+    "verify_frame_coverage",
+    "format_locked_prop_prompt",
+    "PropBuildRegistry",
+    "list_prop_calls",
+    "reconcile_desc_sides",
 ]

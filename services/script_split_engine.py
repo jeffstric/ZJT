@@ -53,50 +53,46 @@ from services.script_split_strategy import get_script_split_strategy
 from services.storyboard_quality_sequence import (
     get_storyboard_quality_sequence_strategy,
 )
-from services.storyboard_spatial.prop_build_registry import (
+# 3D 商业实现（取景/站位/轨道/构图/回看/道具注册/描述校对）已迁入
+# enterprise 包，统一经门面 Provider 委托调用；主仓编排层用 _spatial_enabled()
+# 判断能力，无商业包时 3D 附加流程整体跳过（标准拆分不受影响）。
+from services.storyboard_spatial import (
     PropBuildRegistry,
+    apply_orbit_sequence,
+    apply_review_response,
+    build_space_digest,
+    desc_facing_back_conflicts,
+    desc_stage_conflicts,
+    empty_slot_anchor_chain_state,
+    format_locked_prop_prompt,
+    get_camera_orbit_anchor,
+    is_space_review_done,
+    is_space_review_pending,
+    iter_code_shots,
     list_prop_calls,
+    mark_space_review_done,
+    reconcile_desc_sides,
+    replay_actor_chain,
+    replay_actor_facings,
+    repair_code_sequence,
+    repair_framing_sequence,
+    repair_slot_anchor_sequence,
+    should_schedule_space_review,
+    tan_h_from,
+    validate_camera_orbit_structure,
+    verify_frame_coverage,
+    verify_slot_anchor_conflicts,
 )
+from services.storyboard_spatial import replay_slot_anchor_positions, space_review_constant
 from services.storyboard_spatial.three_code import (
     normalize_entity_name,
     normalize_three_scene_code,
     parse_stage_blocks,
 )
-from services.storyboard_spatial.three_composition import (
-    desc_facing_back_conflicts,
-    desc_stage_conflicts,
-    replay_actor_chain,
-    replay_actor_facings,
-    stage_block_visibility,
-    tan_h_from,
-)
 from services.storyboard_spatial.three_framing import (
     DEFAULT_FRAMING_ASPECT,
     aspect_from_ratio,
     parse_three_code,
-    repair_code_sequence,
-    repair_framing_sequence,
-)
-from services.storyboard_spatial.three_orbit import (
-    apply_orbit_sequence,
-    get_camera_orbit_anchor,
-    validate_camera_orbit_structure,
-)
-from services.storyboard_spatial.three_space_review import (
-    SPACE_REVIEW_PENDING_CODE,
-    SPACE_REVIEW_SYSTEM,
-    apply_review_response,
-    build_space_digest,
-    is_space_review_done,
-    is_space_review_pending,
-    mark_space_review_done,
-    should_schedule_space_review,
-    iter_code_shots,
-    verify_frame_coverage,
-)
-from services.storyboard_spatial.three_slot_anchor import (
-    repair_slot_anchor_sequence,
-    verify_slot_anchor_conflicts,
 )
 from services.script_split_character_contract import (
     CHARACTER_CONTRACT_CONFIG_KEY,
@@ -120,6 +116,17 @@ from model.script_split_segment import (
 
 logger = logging.getLogger(__name__)
 
+
+def _spatial_enabled() -> bool:
+    """当前进程是否已注册 3D 空间商业 Provider。
+
+    商业实现（取景/站位修复、空间回看、描述方位校对、道具注册表）
+    迁入 enterprise 包后，本编排层的 3D 附加流程全部以此判能力：
+    无商业包（社区版/旧商业包/注册失败）时整链跳过，标准拆分不受影响。
+    """
+    from services.storyboard_spatial.provider import get_spatial_provider
+
+    return get_spatial_provider() is not None
 
 class EngineError(Exception):
     """engine 单步执行的业务错误。"""
@@ -1010,7 +1017,7 @@ async def step_generate_segment(
     character_hard_rounds = max(
         [int(e.get("_character_hard_round", 0) or 0) for e in last_errors] or [0]
     )
-    if is_space_review_done(last_errors) and isinstance(last_parsed_result, dict):
+    if _spatial_enabled() and is_space_review_done(last_errors) and isinstance(last_parsed_result, dict):
         # 回看补丁已落库（post-processing 检查点）：恢复时优先识别 done，
         # 直接从已补丁 parsed 继续描述校对/校验/QC，不再首稿 parse 或付费回看。
         await _reconcile_desc_sides_logged(
@@ -1038,7 +1045,7 @@ async def step_generate_segment(
             step_deadline=step_deadline,
         )
         return
-    if is_space_review_pending(last_errors) and isinstance(last_parsed_result, dict):
+    if _spatial_enabled() and is_space_review_pending(last_errors) and isinstance(last_parsed_result, dict):
         parsed = await _run_three_space_review(
             task, seg, last_parsed_result, segment_context, cfg,
             step_deadline=step_deadline,
@@ -1359,7 +1366,7 @@ async def step_generate_segment(
     # 补丁（带入入画实测，可能收紧站位/动机位，见 three_space_review）落地
     # 后再校对——先校对会被补丁作废（真机 2026-11-18 第1集分镜1：机位只框
     # 一人，校对与回看各改各的，落库描述与 3D 仍矛盾）。
-    review_pending = should_schedule_space_review(parsed, segment_context)
+    review_pending = _spatial_enabled() and should_schedule_space_review(parsed, segment_context)
     if not review_pending:
         await _reconcile_desc_sides_logged(
             task, seg, parsed, segment_context, cfg, step_deadline=step_deadline,
@@ -1370,7 +1377,7 @@ async def step_generate_segment(
             task.id,
             seg.segment_index,
             [{
-                "code": SPACE_REVIEW_PENDING_CODE,
+                "code": space_review_constant("SPACE_REVIEW_PENDING_CODE"),
                 "severity": "info",
                 "message": "3D 空间已生成，下一轮对照实测坐标修订",
                 "_space_review": 1,
@@ -1438,7 +1445,8 @@ async def _store_parsed_segment(
     )
     # 结构化角色环位硬校验（2026-11-29）：relative_to_character 存在时必须带
     # 数值 orbit_degrees，否则 orbit 求解器无法成为机位真源，走既有 QC/重试。
-    hard_structure_errors.extend(validate_camera_orbit_structure(parsed))
+    if _spatial_enabled():
+        hard_structure_errors.extend(validate_camera_orbit_structure(parsed))
     errors: List[Dict[str, Any]] = list(
         strategy.validate_segment_result(parsed, plan, seg.segment_id) or []
     )
@@ -1607,7 +1615,7 @@ def _call_space_review_llm(cfg: Dict[str, Any], task, digest: str,
     response = client.call_api(
         model=model,
         messages=[
-            {"role": "system", "content": SPACE_REVIEW_SYSTEM},
+            {"role": "system", "content": space_review_constant("SPACE_REVIEW_SYSTEM")},
             {"role": "user", "content": digest},
         ],
         temperature=0.2,
@@ -1652,6 +1660,9 @@ async def _run_three_space_review(task, seg, parsed, segment_context, cfg,
     不足时跳过付费回看，fail-open 保留第一稿（调用方仍会落 done 检查点，
     恢复后不再重复付费回看）。
     """
+    if not _spatial_enabled():
+        return
+
     seed = None
     aspect = None
     ratio_text = ""
@@ -1735,6 +1746,9 @@ def _verify_slot_anchor_remaining(
     与 verify_frame_coverage 同位置同口径（肇事者自修之后的验收）；落库前
     守卫链（_repair_three_scene_framing 内的锚定 pass）会做最终收敛。
     """
+    if not _spatial_enabled():
+        return []
+
     worlds: List[Dict[str, Any]] = [
         w for w in (segment_context or {}).get("location_worlds") or []
         if isinstance(w, dict) and str(w.get("world_code") or "").strip()
@@ -1758,10 +1772,9 @@ def _verify_slot_anchor_remaining(
             groups[-1][1].append(shot)
         else:
             groups.append((world_code, [shot]))
-    from services.storyboard_spatial.three_slot_anchor import (
-        _empty_chain_state,
-        _replay_positions,
-    )
+    # 商业实现迁移后经门面 Provider 委托（链状态 helper 已公开协议名）。
+    _empty_chain_state = empty_slot_anchor_chain_state
+    _replay_positions = replay_slot_anchor_positions
     for world_code, shots in groups:
         if not world_code:
             continue
@@ -2883,9 +2896,11 @@ def _iter_parsed_shots(parsed: Dict[str, Any]):
 
 def _lock_prop_builds(parsed: Dict[str, Any], segment_context: Dict[str, Any]) -> int:
     """把本段道具调用改写成已锁定的 id。导演台关闭时不改代码。
-
     没有上游道具时也会跑：本段第一次出现、又没写 id 的道具会补上 p3d_N。
     """
+    if not _spatial_enabled():
+        return 0
+
     if not isinstance(segment_context, dict):
         return 0
     if segment_context.get("enable_three_scene_code") is False:
@@ -2911,7 +2926,6 @@ def _reinstate_prop_builds_from_checkpoints(
     parsed_data: Dict[str, Any],
 ) -> int:
     """P2-F 道具 makeProp 回收注入（scene_3d_world_binding_design.md §2.6）。
-
     发布链上「moveProp('prop_xxx') 引用但无 makeProp 定义」的道具，前端
     隐式创建回退 0.16m 青绿占位球（spatial_3d_preview.js moveProp 回退）。
     根因：合并裁镜把被裁镜里的 makeProp（含 build 外形）一起裁掉，落库
@@ -2927,6 +2941,9 @@ def _reinstate_prop_builds_from_checkpoints(
     registry 登记名）。找不到 build 的道具不注入。必须在 to_thread 线程
     中执行（同步 DB）。返回注入镜数。
     """
+    if not _spatial_enabled():
+        return
+
     segments = ScriptSplitSegmentModel.get_completed(task_id)
     registry = PropBuildRegistry()
     for seg in segments or []:
@@ -3099,7 +3116,6 @@ def _attach_stage_blocks_to_items(
 
 def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[str, Any]) -> int:
     """段内 three_scene_code 守卫链，就地修复并返回修复镜头数。
-
     顺序：站位碰撞修复 → 景别取景修复 → 结构化 orbit 机位重算。orbit 放最后，
     保证最终 actor 站位/facing 与最终 setCamera 一致；target/fov 仍由取景守卫
     与模型代码承载。链状态跨镜保持（重放语义与前端一致）；段首镜继承上游时用
@@ -3108,6 +3124,9 @@ def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[st
     characters_present（id→name 经 parsed['characters'] 映射），缺失时
     从描述【【角色名】】标记兜底（见 _in_frame_names_for_shot）。
     """
+    if not _spatial_enabled():
+        return 0
+
     characters = {
         str(char.get("id")): str(char.get("name") or "")
         for char in (parsed.get("characters") or [])
@@ -3217,13 +3236,15 @@ def _repair_slot_anchor_pass(
     segment_context: Dict[str, Any],
 ) -> List[Dict[str, Any]]:
     """站位-槽位锚定 pass：按 location 世界分组跑 repair_slot_anchor_sequence。
-
     shots 与 code_results 等长对齐；code_results[i]['code'] 是本镜经碰撞/
     取景/orbit 守卫后的代码（锚定以它为输入，其 changed 与上游守卫叠加由
     调用方处理）。世界匹配：shot['location_name']（合并后回填）对
     segment_context['location_worlds'] 的 name；段生成期未回填时退化为
     「location_worlds 只有一个世界则全段用它」；拿不到世界的镜跳过（fail-open）。
     """
+    if not _spatial_enabled():
+        return
+
     default_result = [{"code": str(r.get("code") or ""), "changed": False, "diagnostics": []}
                       for r in code_results]
     worlds: List[Dict[str, Any]] = [
@@ -3287,7 +3308,6 @@ async def _reconcile_desc_sides(
     step_deadline: Optional[float] = None,
 ) -> int:
     """段级「描述方位校对」：LLM 语义判断描述 vs 机位投影矛盾并改写。
-
     拆分 LLM 的画面描述方位词可能与 three_scene_code 机位投影左右相反
     （真机实锤：描述「画面左下前景」vs 投影「画面右侧」，生图 2/2 服从
     描述方位词）。检测与改写不做词表枚举——方位表述的语义判断交给拆分
@@ -3298,7 +3318,10 @@ async def _reconcile_desc_sides(
     与「单步剩余 − 落库/QC 预留 − 安全余量」的较小值；预算耗尽直接跳过
     （fail-open），把剩余时间留给落库与 QC。
     """
-    from llm.desc_side_reconciler import reconcile_desc_sides
+    if not _spatial_enabled():
+        return
+
+    # desc_side_reconciler 已迁 enterprise 包，经门面 Provider 委托。
 
     budget = _desc_reconcile_budget_seconds(step_deadline)
     if budget <= 0:
@@ -3332,7 +3355,6 @@ def _append_desc_stage_conflict_diagnostics(
     segment_context: Dict[str, Any],
 ) -> int:
     """描述-布景冲突确定性检测（2026-11-28 故事板19分镜1，纯函数）。
-
     校对器（desc_side_reconciler）是 LLM 改写、fail-open 可能失败；本检测
     用纯几何复核：描述点名了本镜机位按真实视锥看不到/只露一角的布景大件时，
     往 shot['location_diagnostics'] 追加 desc_stage_conflict 警告——前端 3D
@@ -3347,6 +3369,9 @@ def _append_desc_stage_conflict_diagnostics(
     makeStage / location_worlds 段内口径同源）；缺画幅 fail-open 跳过。
     返回追加诊断的镜头数。
     """
+    if not _spatial_enabled():
+        return
+
     if not segment_context.get("three_code_aspect"):
         return 0
     shots = [
@@ -3418,7 +3443,6 @@ def _append_desc_facing_back_diagnostics(
     segment_context: Dict[str, Any],
 ) -> int:
     """正反面矛盾确定性检测（2026-11-28 故事板24 分镜2/3/5/7，纯函数）。
-
     拆分 LLM 在 camera_anchor 声明「机位在角色正前方」，three_scene_code 却
     把机位写进角色背后（facing 与 setCamera 环位不自洽；全库统计声明「正前
     方」落地背位约五成，调查数据 temp/_invest_facing/）——描述照写脸/表情，
@@ -3431,6 +3455,9 @@ def _append_desc_facing_back_diagnostics(
     链状态跨镜保持（与校对器同口径：段首镜继承上游时用
     previous_three_scene_code 播种）。返回追加诊断的镜头数。
     """
+    if not _spatial_enabled():
+        return
+
     if not segment_context.get("three_code_aspect"):
         return 0
     shots = [

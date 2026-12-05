@@ -47,6 +47,7 @@ vi.mock('../js/storyboard/adapters.js', () => ({
 }));
 vi.mock('../js/storyboard/state.js', () => ({
     default: { storyboardId: 24, workflowRatio: '9:16' },
+    isSpatialGenerationAvailable: () => true,
 }));
 
 const {

@@ -49,10 +49,8 @@ from model.storyboard_scene_asset import StoryboardSceneAssetModel
 from model.user_tokens import UserTokensModel
 from model.world import WorldModel
 from model.grid_image_tasks import GridImageTasksModel, GridImageTaskStatus
-from services.storyboard_spatial.three_composition import (
-    build_directive_for_scene,
-    tan_h_from,
-)
+# 构图指令生成已迁 enterprise 包，经门面 Provider 委托。
+from services.storyboard_spatial import build_directive_for_scene, tan_h_from
 from services.storyboard_spatial.three_code import (
     SCENE_START_MARKER,
     compose_chain,
@@ -62,13 +60,21 @@ from services.storyboard_spatial.three_framing import (
     aspect_from_ratio,
     parse_three_code,
 )
-from services.storyboard_spatial.scene_plate_batch import (
+# 3D 底图调度/图例（商业实现）已迁 enterprise 包，经门面 Provider 委托；
+# 图例常量经 Provider 属性读取（_scene_plate_legend_note()）。
+from services.storyboard_spatial import (
     character_image_continues_after_plate_failure,
-)
-from services.storyboard_spatial.scene_plate_angle_cache import (
-    SCENE_PLATE_LEGEND_NOTE,
     resolve_scene_plate_override,
 )
+from services.storyboard_spatial.provider import get_spatial_provider
+
+
+def _scene_plate_legend_note() -> str:
+    provider = get_spatial_provider()
+    if provider is None:
+        return ""
+    return str(getattr(provider, "SCENE_PLATE_LEGEND_NOTE") or "")
+
 from services.storyboard_reference_prompt_service import (
     append_reference_legend,
     append_limb_integrity_guard,
@@ -242,6 +248,17 @@ def _to_dict(value: Any) -> Dict[str, Any]:
         else:
             result[key] = val
     return result
+
+
+def _spatial_provider_available() -> bool:
+    """当前进程是否注册 3D 空间商业 Provider（生图 3D 决策能力）。
+
+    无商业包时：存量 three_scene_code 分镜走普通参考图路径——
+    不构造 3D 构图指令、不做单镜直出分流、不触发底图/审查（计划任务 4/5）。
+    """
+    from services.storyboard_spatial.provider import get_spatial_provider
+
+    return get_spatial_provider() is not None
 
 
 def _scene_has_three_scene_code(scene: Any) -> bool:
@@ -1009,7 +1026,9 @@ class StoryboardAgentCliService:
         # 同步，真实素材「文字双手微距 vs 3D 全身站位+怼腿机位 0.9m」）。
         composition_directive = None
         three_code = str(prompt_json.get("three_scene_code") or "").strip()
-        if three_code:
+        # 3D 构图指令是商业能力：无 Provider 时存量 three_scene_code 镜
+        # 走普通参考图路径（构图指令留空），普通生图行为不变。
+        if three_code and _spatial_provider_available():
             try:
                 storyboard_id_int = int(_get_field(storyboard, "id") or 0)
                 scene_sort = float(_get_field(scene, "sort_order") or 0)
@@ -1054,7 +1073,8 @@ class StoryboardAgentCliService:
                     actor_visibility=actor_visibility,
                     scene_text=scene_text_for_doors,
                 )
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, RuntimeError):
+                # RuntimeError 兜住 enterprise_only/许可证未放行（fail-open）
                 composition_directive = None
 
         image_prompt = self._compose_image_prompt(
@@ -2873,11 +2893,11 @@ class StoryboardAgentCliService:
             # [shot-conformity] 独立模块挂点：批次首帧完成回写后后台审查成图是否
             # 符合 3D 空间（模块内自带开关与 fail-open）。函数内 import 与上一行
             # 同理：模块复用本类的 scene_context，模块顶层 import 会循环导入。
-            from services.shot_conformity import spawn_shot_conformity_review
+            from services.storyboard_spatial import spawn_shot_conformity_review
             spawn_shot_conformity_review(int(item["scene_id"]), int(item["asset_id"]))
 
     def _spawn_plate_isolation_check_thread(self, scene_id: int, asset_id: int) -> None:
-        from services.storyboard_spatial.plate_isolation_check import run_plate_isolation_check_sync
+        from services.storyboard_spatial import run_plate_isolation_check_sync
 
         def _run() -> None:
             try:
@@ -5238,10 +5258,10 @@ class StoryboardAgentCliService:
                     seen.discard(loc_item.get("url"))
                     seen.add(plate_url)
                     loc_item["url"] = plate_url
-                    loc_item["variant_label"] = SCENE_PLATE_LEGEND_NOTE
+                    loc_item["variant_label"] = _scene_plate_legend_note()
                     loc_item["label"] = (
-                        f"场景：{loc_item.get('name') or ''}，{SCENE_PLATE_LEGEND_NOTE}"
-                        if loc_item.get("name") else SCENE_PLATE_LEGEND_NOTE
+                        f"场景：{loc_item.get('name') or ''}，{_scene_plate_legend_note()}"
+                        if loc_item.get("name") else _scene_plate_legend_note()
                     )
                 else:
                     # 场景库无照片（未发过场景项）但桶图已建：补一张场景项
@@ -5251,8 +5271,8 @@ class StoryboardAgentCliService:
                         "type": "场景",
                         "source_type": "location",
                         "name": loc_name,
-                        "variant_label": SCENE_PLATE_LEGEND_NOTE,
-                        "label": f"场景：{loc_name}，{SCENE_PLATE_LEGEND_NOTE}" if loc_name else SCENE_PLATE_LEGEND_NOTE,
+                        "variant_label": _scene_plate_legend_note(),
+                        "label": f"场景：{loc_name}，{_scene_plate_legend_note()}" if loc_name else _scene_plate_legend_note(),
                         "url": plate_url,
                     })
         # 3D 空间参考图（three_scene_code 按机位渲染的快照）：排在角色/道具/场景

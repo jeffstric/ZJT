@@ -62,7 +62,7 @@ from perseids_server.utils.auth_identity import (
 from config.model_catalog import ModelScene, annotate_llm_models, build_tracks_payload
 from utils.resource_access import get_user_id_from_header, ensure_world_access
 from task.audio_task import analyze_character_voice
-from services.storyboard_spatial.location_world_generate import schedule_auto_generate_world
+from services.storyboard_spatial import schedule_auto_generate_world
 from task.async_drivers.runninghub_audio_driver import RunningHubAudioConfig
 from llm.llm_client_factory import get_available_models, get_llm_client
 
@@ -3655,13 +3655,19 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
             # 场景入库完成后，后台同步生成 3D 空间（不阻塞提交响应，失败仅记
             # 日志；场景编辑器仍可手动生成/覆盖）
             if spatial_auto_gen_ids:
-                auto_gen_token = request.headers.get("authorization")
-                for loc_id in spatial_auto_gen_ids:
-                    schedule_auto_generate_world(
-                        loc_id,
-                        auth_token=auto_gen_token,
-                        resolve_world_default=get_default_llm_model,
-                    )
+                # 3D 世界自动生成是商业能力：无 Provider（社区版/旧商业包）
+                # 时跳过排程（计划任务 5：商业自动操作按能力位触发）。
+                from services.storyboard_spatial.provider import get_spatial_provider
+                if get_spatial_provider() is not None:
+                    auto_gen_token = request.headers.get("authorization")
+                    for loc_id in spatial_auto_gen_ids:
+                        schedule_auto_generate_world(
+                            loc_id,
+                            auth_token=auto_gen_token,
+                            resolve_world_default=get_default_llm_model,
+                        )
+                else:
+                    logger.info("spatial auto-generate skipped: 商业 Provider 未注册 (%d 个场景)", len(spatial_auto_gen_ids))
 
             return JSONResponse({
                 'success': True,

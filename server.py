@@ -212,8 +212,10 @@ from services.storyboard_spatial.three_code import (
     unify_code_newlines,
 )
 from config.constant import LOCATION_WORLD_GEN_TOTAL_TIMEOUT
-from services.storyboard_spatial.location_world_generate import (
-    LocationWorldGenerateError,
+# 场景 3D 世界生成（商业实现）已迁 enterprise 包，经门面 Provider 委托；
+# 错误类是跨边界公共契约，留守主仓。
+from services.storyboard_spatial.exceptions import LocationWorldGenerateError
+from services.storyboard_spatial import (
     build_model_hint,
     generate_location_world,
     is_auto_generate_world_inflight,
@@ -11706,6 +11708,16 @@ async def generate_location_spatial(
     VL 模型）。仅创建者可操作。同步等待，整体超时
     LOCATION_WORLD_GEN_TOTAL_TIMEOUT。
     """
+    # 3D 空间生成是显式商业请求：未注册 Provider 时统一 403（计划任务 5）。
+    from services.storyboard_spatial.provider import get_spatial_provider
+    if get_spatial_provider() is None:
+        from services.storyboard_spatial.exceptions import StoryboardEnterpriseFeatureRequired as _spatial_exc
+        _exc = _spatial_exc()
+        return JSONResponse(
+            status_code=403,
+            content={'success': False, 'error': _exc.message, 'code': _exc.error_code},
+        )
+
     try:
         user_id = _get_user_id_from_header(user_id)
         location = await asyncio.wait_for(
@@ -12119,7 +12131,7 @@ async def update_location(
                 extract_last_set_camera,
                 normalize_three_scene_code,
             )
-            from services.storyboard_spatial.scene_plate_angle_service import camera_yaw_deg
+            from services.storyboard_spatial import camera_yaw_deg
 
             # 换行统一 LF 落库：浏览器 FormData 发文本字段时规范要求换行为
             # CRLF，而拆分上提的世界是 LF（见 unify_code_newlines）

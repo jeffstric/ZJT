@@ -1,4 +1,4 @@
-import state, { getSelectedImageTaskId, refreshSceneFirstFrameSlot } from './state.js';
+import state, { getSelectedImageTaskId, refreshSceneFirstFrameSlot, isSpatialGenerationAvailable } from './state.js';
 import * as api from './api.js';
 import { showToast, t } from './utils.js';
 import {
@@ -250,7 +250,9 @@ async function submitMissingFirstFrameBatch({
     // 仅 3D 故事板（任一分镜带代码）需要检测；逐镜串行补建（后端按当前库内链式上下文
     // 生成，按 sortOrder 排序保证前一镜先补、后一镜可继承）；单镜失败不阻断批次
     // （该镜按无 3D 空间降级生成，与既有缺代码行为一致）。
-    if (state.scenes.some(hasThreeSceneCode)) {
+    // 3D 补建与截图供生图是商业自动操作：能力位关闭（社区版/旧商业包/
+    // 授权失效）时整段跳过，存量 3D 字段分镜按普通参考图路径生成。
+    if (isSpatialGenerationAvailable() && state.scenes.some(hasThreeSceneCode)) {
         const missingCodeScenes = missing
             .filter(scene => !hasThreeSceneCode(scene))
             .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));

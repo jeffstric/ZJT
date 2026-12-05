@@ -1078,10 +1078,38 @@
     };
   }
 
+  // 3D 空间商业能力位（/api/edition 的 storyboard_spatial_generation）。
+  // 本文件是经典脚本（IIFE），不能 import storyboard/state.js——自行惰性
+  // 拉取一次；旧响应未带该字段 / 拉取失败时按 false（与后端 fail-closed 一致）。
+  var _spatialCaps = null;
+  function ensureSpatialGenerationAvailable() {
+    if (_spatialCaps !== null) return Promise.resolve(_spatialCaps);
+    return fetch('/api/edition')
+      .then(function (resp) { return resp.ok ? resp.json() : {}; })
+      .then(function (payload) {
+        var data = (payload && payload.data) || {};
+        _spatialCaps = data.storyboard_spatial_generation === true;
+        return _spatialCaps;
+      })
+      .catch(function () {
+        _spatialCaps = false;
+        return false;
+      });
+  }
+
   function startGenerateWorld() {
     return (async () => {
       const s = SESSION;
       const stamp = captureSession();
+      // 生成 3D 空间是商业操作：能力位关闭时直接提示（后端同口径 403）。
+      if (!(await ensureSpatialGenerationAvailable())) {
+        s.generating = false;
+        s.busy = false;
+        refreshControls();
+        setStatus(tr('lwe_capability_unavailable', '3D 空间生成能力不可用（商业版功能）'), 'error');
+        showState('error', tr('lwe_capability_unavailable', '3D 空间生成能力不可用（商业版功能）'), '');
+        return;
+      }
       s.generating = true;
       s.busy = true;
       refreshControls();
@@ -1091,7 +1119,7 @@
         '正在根据默认图生成 3D 空间，通常需要 30～90 秒，请不要关闭窗口…'), 'info');
       showState('loading', tr('lwe_generating_title', '正在根据默认图生成 3D 空间…'),
         tr('lwe_generating_desc', '视觉模型看默认图自动搭出布景世界，通常需要 30～90 秒，请不要关闭窗口。'));
-      try {
+      try {
         const result = await generateWorld({
           locationId: stamp.locationId,
           authToken: s.auth.token,

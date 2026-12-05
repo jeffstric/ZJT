@@ -23,7 +23,10 @@ const stateMock = {
     workflowRatio: '9:16',
 };
 
-vi.mock('../js/storyboard/state.js', () => ({ default: stateMock }));
+vi.mock('../js/storyboard/state.js', () => ({
+    default: stateMock,
+    isSpatialGenerationAvailable: () => true,
+}));
 vi.mock('../js/storyboard/api.js', () => ({
     ensureScenePlate: ensureScenePlateMock,
     getScenePlateStatus: getScenePlateStatusMock,

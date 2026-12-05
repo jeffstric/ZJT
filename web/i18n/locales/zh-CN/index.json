@@ -1355,6 +1355,7 @@
   "shot_conformity_btn_review": "审查成图",
   "shot_conformity_btn_retry": "重新审查",
   "shot_conformity_btn_reviewing": "审查中…",
+  "msg_spatial_capability_unavailable": "3D 空间生成能力不可用（商业版功能）",
   "shot_conformity_btn_title": "调用视觉模型，对照 3D 空间与场景图检查这张分镜图（人是否对、机位视角是否对、场景是否对）",
   "shot_conformity_toast_pass": "审查完成：分镜图符合 3D 空间",
   "shot_conformity_toast_flawed": "审查完成：分镜图基本符合 3D 空间，但有轻微瑕疵或存疑项",

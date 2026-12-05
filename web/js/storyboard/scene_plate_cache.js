@@ -26,6 +26,7 @@
  */
 import state from './state.js';
 import { ensureScenePlate, getScenePlateStatus, updateScenePrompt } from './api.js';
+import { isSpatialGenerationAvailable } from './state.js';
 import { showToast, t } from './utils.js';
 import { ensureTopViewUrl, ensureOppositeViewUrl, ensureShotTopViewUrl } from './three_topview_capture.js';
 
@@ -86,6 +87,8 @@ const inFlightScenes = new Map();
  * 绝不抛错（生图主流程不因前置缓存中断）。
  */
 export async function ensureScenePlateForScene(sceneId, { onSubmitted = null } = {}) {
+    // 3D 底图是商业能力：能力位关闭时不发请求（后端同口径返回 403）。
+    if (!isSpatialGenerationAvailable()) return null;
     const existing = inFlightScenes.get(sceneId);
     if (existing) return existing;
     const promise = runScenePlateEnsure(sceneId, onSubmitted);

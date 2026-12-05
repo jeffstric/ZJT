@@ -53,6 +53,7 @@ vi.mock('../js/storyboard/state.js', () => ({
     default: stateMock,
     getSelectedImageTaskId: () => 7,
     refreshSceneFirstFrameSlot: refreshSceneFirstFrameSlotMock,
+    isSpatialGenerationAvailable: () => true,
 }));
 vi.mock('../js/storyboard/api.js', () => ({
     autoGenerateMissingImages: autoGenerateMissingImagesMock,

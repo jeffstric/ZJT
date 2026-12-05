@@ -14,7 +14,27 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from services.storyboard_agent_cli_service import StoryboardAgentCliService
-from services.storyboard_spatial.three_composition import build_directive_for_scene
+from enterprise.services.storyboard_spatial.three_composition import build_directive_for_scene
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _register_enterprise_spatial_provider(monkeypatch):
+    """3D 商业实现已迁 enterprise 包：本文件经主仓编排层触发商业链路，
+    统一注册真实 Provider 并放行许可证 gate（本地无许可证）。"""
+    import enterprise.services.license.runtime as license_runtime_module
+
+    monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
+    from enterprise.services.storyboard_spatial.provider import (
+        EnterpriseStoryboardSpatialProvider,
+    )
+    from services.storyboard_spatial import provider as spatial_provider_module
+
+    monkeypatch.setattr(
+        spatial_provider_module, "_provider", EnterpriseStoryboardSpatialProvider()
+    )
 
 
 def _service():
@@ -197,10 +217,8 @@ def test_scene_context_directive_uses_stored_camera(monkeypatch):
     """
     import math
     from services.storyboard_agent_cli_service import StoryboardAgentCliService as Svc
-    from services.storyboard_spatial.three_framing import (
-        parse_three_code,
-        repair_framing_sequence,
-    )
+    from services.storyboard_spatial.three_framing import parse_three_code
+    from enterprise.services.storyboard_spatial.three_framing_repair import repair_framing_sequence
 
     code = (
         "startScene('走廊');\n"

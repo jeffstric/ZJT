@@ -117,6 +117,8 @@ beforeEach(() => {
     // 截图重拍失败、取数失败等分支会 console.warn：吞掉保持输出干净
     warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     resetShotConformityForTests();
+    // 主动审查是商业操作（能力位门控）：本文件测审查流程本身，置为可用。
+    state.editionInfo = { mode: 'enterprise', storyboard_spatial_generation: true };
     getStoryboardShotConformityMock.mockReset();
     getSceneShotConformityMock.mockReset();
     getSceneGenerationInputsMock.mockReset();

@@ -30,9 +30,9 @@
  * actors / props / stage 与构建 helper，不暴露 window/document。
  * three.min.js（r128 UMD）懒加载；弹窗 DOM 自管理，关闭时完整 dispose。
  */
-import state, { resolveSelectedLlmModel } from './state.js';
+import state, { resolveSelectedLlmModel, isSpatialGenerationAvailable } from './state.js';
 import { getSpatialPreviews, regenerateThreeScene, threeSceneChat, updateScenePrompt } from './api.js';
-import { showToast } from './utils.js';
+import { showToast, t as i18nT } from './utils.js';
 import { applyEntityMovesToCode } from './three_scene_code_edit.js';
 import {
     CAMERA_LIMITS,
@@ -137,6 +137,10 @@ export function markMissingThreeCode(previews) {
  * ——真机案例：用户看分镜 3/4/5 的 3D 空间「一样」，实为全部静默回退到
  * 旧缓存的第一条。按「缓存与当前分镜的 id 交集为空」判定缓存过期。
  */
+function i18nUnavailableHint() {
+    return i18nT('msg_spatial_capability_unavailable', '3D 空间生成能力不可用（商业版功能）');
+}
+
 function cacheMatchesCurrentScenes(previews) {
     const scenes = (state && state.scenes) || [];
     if (!scenes.length || !previews.length) return true;  // 无可判依据，视为有效
@@ -1831,6 +1835,11 @@ class Spatial3dSession {
         this.el.prev.addEventListener('click', () => this.show(this.index - 1));
         this.el.next.addEventListener('click', () => this.show(this.index + 1));
         this.el.snapshotBtn.addEventListener('click', () => this._generateSnapshot());
+        // 重建 3D 是商业操作：能力位关闭时按钮降级为禁用（通用预览/手动编辑不受影响）。
+        if (!isSpatialGenerationAvailable()) {
+            this.el.regenBtn.disabled = true;
+            this.el.regenBtn.title = i18nUnavailableHint();
+        }
         this.el.regenBtn.addEventListener('click', () => this._regenerateThreeScene());
         this.el.initialBtn.addEventListener('click', () => this._restoreInitialCode());
         this.el.conformityBtn.addEventListener('click', () => this._reviewShotConformity());
@@ -1992,6 +2001,10 @@ class Spatial3dSession {
         try {
             // 对话调整站位/机位：服务端单轮 LLM 提取实体移动补丁 + 可选新机位
             //（three-scene-chat 是 camera-chat 的扩展版，机位口径一致）。
+            if (!isSpatialGenerationAvailable()) {
+                showToast(i18nUnavailableHint(), 'error');
+                return;
+            }
             const result = await threeSceneChat(preview.scene_id, {
                 message,
                 current_camera: this.shotCameraInfo,

@@ -134,14 +134,6 @@ from services.storyboard_spatial import (
     normalize_three_scene_code,
     repair_code_sequence,
 )
-from services.storyboard_spatial.plate_isolation_check import (
-    run_plate_isolation_check_sync,
-)
-# [shot-conformity] 独立模块（services/shot_conformity）挂点：路由挂载 + 首帧就绪后的后台审查派发
-from services.shot_conformity import (
-    build_shot_conformity_router,
-    spawn_shot_conformity_review,
-)
 from services.storyboard_spatial.three_code import (
     SCENE_START_MARKER,
     append_anchor_lines,
@@ -156,12 +148,37 @@ from services.storyboard_spatial.three_code import (
     split_world_and_camera,
     world_bounds,
 )
-from services.storyboard_spatial.three_framing import (
-    parse_three_code,
-    repair_framing_sequence,
+from services.storyboard_spatial.three_framing import parse_three_code
+# 取景/锚定修复已迁 enterprise 包，经门面 Provider 委托。
+from services.storyboard_spatial import repair_framing_sequence, repair_slot_anchor_sequence
+# 3D 底图隔离校验与成图一致性审查（商业实现）已迁 enterprise 包，
+# 经门面 Provider 委托；审查路由在 Provider 缺席（社区版）时跳过挂载。
+from services.storyboard_spatial import (
+    build_shot_conformity_router,
+    run_plate_isolation_check_sync,
+    spawn_shot_conformity_review,
 )
-from services.storyboard_spatial.three_slot_anchor import repair_slot_anchor_sequence
 from services.storyboard_spatial.exceptions import StoryboardEnterpriseFeatureRequired
+
+
+def _spatial_capability_gate():
+    """3D 空间商业路由的统一能力门（显式商业请求 fail-closed）。
+
+    未注册商业 Provider（社区版/旧商业包/注册中途失败）时返回与
+    spatial-previews 相同形态的 403 enterprise_only 响应；已注册则放行，
+    授权状态由商业实现内每次调用再校验。
+    """
+    from services.storyboard_spatial.provider import get_spatial_provider
+
+    if get_spatial_provider() is None:
+        exc = StoryboardEnterpriseFeatureRequired()
+        return JSONResponse(
+            status_code=403,
+            content={'success': False, 'error': exc.message, 'code': exc.error_code},
+        )
+    return None
+
+
 from config.three_world_binding_constants import ThreeWorldBindingConstants
 from services.storyboard_camera_chat import parse_camera_instruction
 from services.media_generation_preference_service import (
@@ -1086,9 +1103,7 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
                 default_camera = extract_last_set_camera(code)
                 camera_source = "segment_first_shot"
                 try:
-                    from services.storyboard_spatial.photo_camera_solver import (
-                        solve_photo_camera_sync,
-                    )
+                    from services.storyboard_spatial import solve_photo_camera_sync
                     row = location_rows.get(location_db_id)
                     photo_camera = solve_photo_camera_sync(
                         getattr(row, 'reference_image', None),
@@ -5234,6 +5249,11 @@ async def scene_camera_chat(
     scene, err = await _ensure_scene_access(scene_id, user_id, Action.EDIT)
     if err:
         return err
+    # 3D 空间商业能力门：未注册 Provider 时统一 403（fail-closed，计划任务 5）。
+    _gate = _spatial_capability_gate()
+    if _gate is not None:
+        return _gate
+
 
     try:
         data = await request.json()
@@ -5298,6 +5318,11 @@ async def scene_three_scene_chat(
     scene, err = await _ensure_scene_access(scene_id, user_id, Action.EDIT)
     if err:
         return err
+    # 3D 空间商业能力门：未注册 Provider 时统一 403（fail-closed，计划任务 5）。
+    _gate = _spatial_capability_gate()
+    if _gate is not None:
+        return _gate
+
 
     try:
         data = await request.json()
@@ -5431,6 +5456,11 @@ async def ensure_scene_plate(
     scene, err = await _ensure_scene_access(scene_id, user_id, Action.EDIT)
     if err:
         return err
+    # 3D 空间商业能力门：未注册 Provider 时统一 403（fail-closed，计划任务 5）。
+    _gate = _spatial_capability_gate()
+    if _gate is not None:
+        return _gate
+
 
     try:
         data = await request.json()
@@ -5452,7 +5482,7 @@ async def ensure_scene_plate(
     opposite_view_url = _filter_upload_url(data.get('opposite_view_url'))
     top_view_url = _filter_upload_url(data.get('top_view_url'))
 
-    from services.storyboard_spatial.scene_plate_angle_service import (
+    from services.storyboard_spatial import (
         ensure_scene_plate_phase1,
         ensure_scene_plate_submit,
         save_material_caption,
@@ -5527,6 +5557,7 @@ async def get_scene_plate_status(
     if err:
         return err
 
+
     # project_id 即 ai_tools.id：轮询终态会触发下载/手性检查/重提交并写回
     # location.reference_images，必须先校验生成任务属主（独立/共享空间语义
     # 统一走 ensure_resource_access），越权在此拦截，绝不进入 service。
@@ -5535,7 +5566,7 @@ async def get_scene_plate_status(
         return JSONResponse(status_code=404, content={'success': False, 'error': '生成任务不存在'})
     ensure_resource_access(tool, user_id, Action.EDIT, '生成任务')
 
-    from services.storyboard_spatial.scene_plate_angle_service import scene_plate_status
+    from services.storyboard_spatial import scene_plate_status
 
     try:
         result = await asyncio.to_thread(
@@ -5565,6 +5596,11 @@ async def update_scene_plate_meta(
     调用方需确认场景照片更换后才允许修改。
     """
     user_id = get_user_id_from_header(user_id)
+    # 3D 空间商业能力门：未注册 Provider 时统一 403（fail-closed，计划任务 5）。
+    _gate = _spatial_capability_gate()
+    if _gate is not None:
+        return _gate
+
     try:
         data = await request.json()
     except Exception:
@@ -5572,7 +5608,7 @@ async def update_scene_plate_meta(
     if not isinstance(data, dict) or not data:
         return JSONResponse(status_code=400, content={'success': False, 'error': '请求体不能为空'})
 
-    from services.storyboard_spatial.scene_plate_angle_service import update_scene_plate_meta as _update_meta
+    from services.storyboard_spatial import update_scene_plate_meta as _update_meta
 
     location = await asyncio.to_thread(LocationModel.get_by_id, int(location_id))
     if location is None:
@@ -5607,6 +5643,11 @@ async def supplement_scene_three_scene(
     scene, err = await _ensure_scene_access(scene_id, user_id, Action.EDIT)
     if err:
         return err
+    # 3D 空间商业能力门：未注册 Provider 时统一 403（fail-closed，计划任务 5）。
+    _gate = _spatial_capability_gate()
+    if _gate is not None:
+        return _gate
+
 
     try:
         data = await request.json()
@@ -5615,10 +5656,8 @@ async def supplement_scene_three_scene(
     if not isinstance(data, dict):
         data = {}
 
-    from services.storyboard_spatial.shot_three_scene_generate import (
-        ShotThreeSceneGenerateError,
-        supplement_scene_three_scene as _supplement,
-    )
+    from services.storyboard_spatial.exceptions import ShotThreeSceneGenerateError
+    from services.storyboard_spatial import supplement_scene_three_scene as _supplement
 
     try:
         result = await _supplement(
@@ -5665,6 +5704,11 @@ async def regenerate_scene_three_scene(
     scene, err = await _ensure_scene_access(scene_id, user_id, Action.EDIT)
     if err:
         return err
+    # 3D 空间商业能力门：未注册 Provider 时统一 403（fail-closed，计划任务 5）。
+    _gate = _spatial_capability_gate()
+    if _gate is not None:
+        return _gate
+
 
     try:
         data = await request.json()
@@ -5673,10 +5717,8 @@ async def regenerate_scene_three_scene(
     if not isinstance(data, dict):
         data = {}
 
-    from services.storyboard_spatial.shot_three_scene_generate import (
-        ShotThreeSceneGenerateError,
-        supplement_scene_three_scene as _supplement,
-    )
+    from services.storyboard_spatial.exceptions import ShotThreeSceneGenerateError
+    from services.storyboard_spatial import supplement_scene_three_scene as _supplement
 
     try:
         result = await _supplement(
@@ -7974,6 +8016,13 @@ async def export_all_scenes(
 # [shot-conformity] 独立模块（services/shot_conformity）挂点：挂载模块自带路由
 # （/api/storyboard/shot-conformity/*）。分镜访问校验在此注入，模块本身不 import
 # 本文件。迁移/摘除模块时删除本段与上方 import、get_scene_task_status 内的派发一行。
-router.include_router(build_shot_conformity_router(
-    ensure_scene_access=_ensure_scene_access,
-))
+try:
+    router.include_router(build_shot_conformity_router(
+        ensure_scene_access=_ensure_scene_access,
+    ))
+except StoryboardEnterpriseFeatureRequired:
+    # 社区版（未注册商业 Provider）：审查路由整体不挂载，
+    # /api/edition 能力位 storyboard_spatial_generation=false 已同步前端。
+    logging.getLogger(__name__).info(
+        "[shot-conformity] 商业 Provider 未注册，审查路由跳过挂载"
+    )

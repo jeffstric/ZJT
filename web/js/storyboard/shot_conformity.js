@@ -16,7 +16,7 @@
  *   polling.js / auto_missing_images.js（图就绪后守望）、bootstrap.js（进页面取
  *   一次全板结论）、api.js（三个接口封装）、i18n 两个语言包（shot_conformity_* 键）。
  */
-import state from './state.js';
+import state, { isSpatialGenerationAvailable } from './state.js';
 import * as api from './api.js';
 import { t as i18nT, showToast } from './utils.js';
 
@@ -607,6 +607,11 @@ export function mountShotConformityPanel(panelEl, btnEl, preview) {
  * 接口等待超时（后台仍在审查）时转为守望。任何失败只提示，不影响分镜图。
  */
 export async function reviewShotConformity(sceneId) {
+    // 主动审查是商业操作：能力位关闭时提示并跳过（后端同口径 403）。
+    if (!isSpatialGenerationAvailable()) {
+        showToast(i18nT('msg_spatial_capability_unavailable', '3D 空间生成能力不可用（商业版功能）'), 'error');
+        return null;
+    }
     const id = String(sceneId);
     const entry = entryOf(id, true);
     if (entry.reviewing) return entry.report;
