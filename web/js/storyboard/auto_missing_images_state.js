@@ -33,6 +33,12 @@ function emptyBatchState() {
         itemsBySceneId: {},
         message: '',
         submitting: false,
+        // 后端 queue_state：queued（已创建，尚未拿到调度名额）/ waiting_session
+        // （等待用户重新登录）/ running。批次创建即 running，单看 status 分不清
+        // 「还没排到」和「已在生成」，界面展示以 queueState 为准。
+        queueState: '',
+        // queued 时排在前面的批次数（后端 queue_ahead），其余为 null。
+        queueAhead: null,
     };
 }
 
@@ -233,8 +239,17 @@ export function applyImageBatchStatus(batchStatus = {}) {
         itemsBySceneId,
         message: batchStatus.message || '',
         submitting: false,
+        queueState: String(batchStatus.queue_state || ''),
+        queueAhead: toQueueAhead(batchStatus.queue_ahead),
     };
     return state.autoImageBatch;
+}
+
+/** 后端 queue_ahead → 数字；缺省 / null / 非数字统一为 null（不要把 null 变成 0）。 */
+function toQueueAhead(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
 }
 
 const BATCH_ITEM_COMPLETED_STATUSES = new Set(['completed', 'already_ready']);
@@ -281,6 +296,7 @@ export function getFirstFrameDisplayStatus(scene) {
         if (PENDING_ITEM_STATUSES.has(item.status)) {
             if (item.waiting === 'location_grid_reference') return 'waiting_location';
             if (item.waiting === 'previous_group_first_frame') return 'waiting_prev';
+            if (item.waiting === 'user_session') return 'waiting_session';
             return 'pending';
         }
     }
@@ -326,9 +342,21 @@ export function getAutoCompleteButtonViewModel() {
     }
     if (summary.active) {
         const regenerating = batch.existingPolicy === 'regenerate';
+        const baseLabel = regenerating ? t('status_regenerating', '重新生成中') : t('status_autofilling', '补全中');
+        // 排队中 / 等待重新登录必须与「已在生成」区分开：批次创建即 running，
+        // 否则高峰期用户只会看到「补全中 0/N」却迟迟不出图（2026-12-06 批次 2903）。
+        const queuedLabel = batch.queueState === 'queued'
+            ? (batch.queueAhead > 0
+                ? t('status_batch_queued_ahead', '排队中（前面还有 {n} 个任务）').replace('{n}', String(batch.queueAhead))
+                : t('status_batch_queued', '排队中，等待调度'))
+            : '';
+        const waitingSessionLabel = batch.queueState === 'waiting_session'
+            ? t('status_batch_waiting_session', '登录已失效，重新登录后自动继续')
+            : '';
         return {
             icon: 'loading',
-            label: `${regenerating ? t('status_regenerating', '重新生成中') : t('status_autofilling', '补全中')} ${batch.completedCount}/${batch.totalCount || summary.missingCount}`,
+            label: queuedLabel || waitingSessionLabel
+                || `${baseLabel} ${batch.completedCount}/${batch.totalCount || summary.missingCount}`,
             locked: true,
             disabled: false,
             busy: true,
@@ -389,6 +417,7 @@ export function getFirstFrameStatusLabel(status) {
         waiting_location: t('status_waiting_location', '等场景参考'),
         blocked_location: t('status_blocked_by_location_missing', '依赖场景缺图'),
         waiting_prev: t('status_waiting_previous_scene', '等前置分镜'),
+        waiting_session: t('status_scene_waiting_session', '等待重新登录'),
         running: t('status_generating', '生成中'),
         regenerating: t('status_regenerating', '重新生成中'),
         regenerate_pending: t('status_regenerate_queued', '重新生成排队中'),

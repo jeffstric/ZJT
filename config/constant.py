@@ -2540,8 +2540,30 @@ class StoryboardAutoGenerateConstants:
     ERROR_BATCH_ITEM_RUNNING_TIMEOUT = "batch_item_running_timeout"
     ERROR_QUALITY_PARENT_REFERENCE_MISSING = "quality_parent_reference_missing"
     ERROR_WAITING_LOCATION_REFERENCES = "waiting_location_references"
+    # 等待用户会话超时 / 账号不可用（见 SESSION_WAIT_TIMEOUT_SECONDS）。
+    ERROR_SESSION_WAIT_TIMEOUT = "session_wait_timeout"
+    ERROR_USER_UNAVAILABLE = "user_unavailable"
     LOCATION_REFERENCE_RETRY_AFTER_MS = 3000
     BATCH_RUNNING_ITEM_TIMEOUT_SECONDS = 2 * 60 * 60
+    # 后台批次/宫格任务不复用创建时刻的 auth_token 快照，而是按归属用户解析
+    # 「当前有效会话」（services/background_session_service.py）。单会话语义下
+    # 重新登录/登出/改密都会删旧 token，排队或运行中的任务若沿用快照必然 401 判死
+    # （2026-12-06 批次 2903：排队 23 分钟期间用户重新登录，轮到时整批失败）。
+    # 用户暂时没有有效会话时任务原地等待而非判死；自开始等待起累计超过此时长
+    # 仍无会话，才按 SESSION_WAIT_TIMEOUT 失败收口。等待期间不计入
+    # BATCH_RUNNING_ITEM_TIMEOUT_SECONDS。
+    SESSION_WAIT_TIMEOUT_SECONDS = 24 * 60 * 60
+    SESSION_STATE_OK = "ok"
+    SESSION_STATE_WAITING = "waiting"
+    SESSION_STATE_FORBIDDEN = "forbidden"
+    # 单轮 tick 额外轻处理「等待会话」批次的读取上限。等待中的批次不占
+    # BATCH_SCHEDULER_JOB_LIMIT 名额，只做对账/恢复/超时检查，不提交生成。
+    SESSION_WAITING_SCAN_LIMIT = 200
+    # 状态接口/409 载荷的 queue_state：批次创建即置 running，单看 status 分不清
+    # 「还没排到」和「已在生成」，故单独给出排队态。
+    QUEUE_STATE_QUEUED = "queued"                  # 已创建，尚未拿到调度名额
+    QUEUE_STATE_WAITING_SESSION = "waiting_session"  # 等待用户重新登录
+    QUEUE_STATE_RUNNING = "running"                # 已被调度器处理过
     BATCH_JOB_STATUS_PENDING = 0
     BATCH_JOB_STATUS_RUNNING = 1
     BATCH_JOB_STATUS_COMPLETED = 2
