@@ -242,6 +242,11 @@ function pollBatch(batchId) {
         onUpdate: handleBatchUpdate,
         onTerminal: handleBatchTerminal,
         onRecoverableError: updateAutoCompleteHeader,
+        onGiveUp: () => showToast(
+            t('msg_batch_polling_stopped', '批量生图状态更新已暂停，请刷新页面恢复'),
+            'warning',
+            6000,
+        ),
     });
 }
 
@@ -405,13 +410,24 @@ export function resetAutoMissingImagesFlag(storyboardId = state.storyboardId) {
 }
 
 export async function autoGenerateMissingFirstFrames() {
-    if (state.videoImageMode === 'multi_reference') return;
     if (!state.storyboardId || !state.authToken || !state.scenes.length) return;
     const recoverable = readAutoImageBatchSession(state.storyboardId);
     if (recoverable?.batchId) {
-        const recovered = await recoverBatch(recoverable.batchId);
-        if (recovered) return;
+        try {
+            const recovered = await recoverBatch(recoverable.batchId);
+            if (recovered) return;
+        } catch (error) {
+            console.error('[image-batch] recover failed', error);
+            showToast(
+                t('msg_batch_recover_failed', '恢复批量生图状态失败：{message}')
+                    .replace('{message}', String(error?.message || error || 'unknown')),
+                'warning',
+                7000,
+            );
+        }
     }
+    // multi_reference 只限制“自动提交缺失首帧”，不能阻止已有批次的状态/失败恢复。
+    if (state.videoImageMode === 'multi_reference') return;
     await submitMissingFirstFrameBatch({ manual: false });
 }
 
@@ -422,4 +438,47 @@ export async function autoCompleteMissingFirstFrames(sceneIds = null, options = 
         sequenceMode: options.sequenceMode || null,
         existingPolicy: options.existingPolicy || 'skip',
     });
+}
+
+/** 使用当前登录会话重试失败 item，并清除后端 session_waiting 暂停标记。 */
+export async function retryFailedImageBatch() {
+    const batch = state.autoImageBatch || {};
+    const batchId = batch.batchId;
+    if (!batchId) {
+        showToast(t('msg_batch_retry_missing_id', '未找到可重试的批次，请重新发起生成'), 'warning');
+        return false;
+    }
+    try {
+        const result = await api.retryStoryboardImageBatch(batchId);
+        applyImageBatchStatus(result);
+        refreshBatchAffectedScenes(result);
+        const retriedCount = Number(result.retried_count || 0);
+        if (result.status === 'pending' || result.status === 'running') {
+            persistAutoImageBatchSession(
+                batchId,
+                Object.keys(state.autoImageBatch.itemsBySceneId || {}),
+            );
+            pollBatch(batchId);
+        }
+        if (retriedCount > 0) {
+            showToast(
+                t('msg_batch_retry_started', '已重新提交 {n} 个失败项')
+                    .replace('{n}', String(retriedCount)),
+                'success',
+            );
+        } else {
+            showToast(
+                t('msg_batch_auth_recovered', '批次调度已恢复；没有需要重置的失败项'),
+                'info',
+            );
+        }
+        return true;
+    } catch (error) {
+        showToast(
+            error?.message || t('msg_batch_retry_failed', '重试失败，请稍后再试'),
+            'error',
+            8000,
+        );
+        return false;
+    }
 }

@@ -1,0 +1,213 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="61" failures="0" errors="0" time="0.1139568">
+    <testsuite name="web/tests/storyboard_api_auth.test.js" timestamp="2026-12-06T15:24:24.106Z" hostname="X6X820260521QAE" tests="8" failures="0" errors="0" skipped="0" time="0.035123">
+        <testcase classname="web/tests/storyboard_api_auth.test.js" name="storyboard handleAuthError 分级处理 &gt; 确证失效（TOKEN_EXPIRED）：清 token + alert + 跳转，返回 true" time="0.0218396">
+            <system-err>
+Error: Not implemented: navigation (except hash changes)
+    at module.exports (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at navigateFetch (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\navigation.js:77:3)
+    at exports.navigate (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\navigation.js:55:3)
+    at LocationImpl._locationObjectNavigate (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\Location-impl.js:30:5)
+    at LocationImpl._locationObjectSetterNavigate (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\Location-impl.js:24:17)
+    at LocationImpl.set href [as href] (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\Location-impl.js:46:10)
+    at Location.set href [as href] (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\generated\Location.js:125:37)
+    at handleAuthError (D:\code\comfyui_server16\web\js\storyboard\api.js:50:26)
+    at D:\code\comfyui_server16\web\tests\storyboard_api_auth.test.js:13:40
+    at file:///D:/code/comfyui_server16/node_modules/@vitest/runner/dist/chunk-hooks.js:155:11 [90mundefined[39m
+
+            </system-err>
+        </testcase>
+        <testcase classname="web/tests/storyboard_api_auth.test.js" name="storyboard handleAuthError 分级处理 &gt; 确证失效（invalid_auth_token）：清 token，返回 true" time="0.0010716">
+            <system-err>
+Error: Not implemented: navigation (except hash changes)
+    at module.exports (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at navigateFetch (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\navigation.js:77:3)
+    at exports.navigate (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\navigation.js:55:3)
+    at LocationImpl._locationObjectNavigate (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\Location-impl.js:30:5)
+    at LocationImpl._locationObjectSetterNavigate (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\Location-impl.js:24:17)
+    at LocationImpl.set href [as href] (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\Location-impl.js:46:10)
+    at Location.set href [as href] (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\generated\Location.js:125:37)
+    at handleAuthError (D:\code\comfyui_server16\web\js\storyboard\api.js:50:26)
+    at D:\code\comfyui_server16\web\tests\storyboard_api_auth.test.js:21:40
+    at file:///D:/code/comfyui_server16/node_modules/@vitest/runner/dist/chunk-hooks.js:155:11 [90mundefined[39m
+
+            </system-err>
+        </testcase>
+        <testcase classname="web/tests/storyboard_api_auth.test.js" name="storyboard handleAuthError 分级处理 &gt; 确证失效（token_expired 标志位，非 401 状态也生效）" time="0.0007213">
+            <system-err>
+Error: Not implemented: navigation (except hash changes)
+    at module.exports (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at navigateFetch (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\navigation.js:77:3)
+    at exports.navigate (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\navigation.js:55:3)
+    at LocationImpl._locationObjectNavigate (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\Location-impl.js:30:5)
+    at LocationImpl._locationObjectSetterNavigate (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\Location-impl.js:24:17)
+    at LocationImpl.set href [as href] (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\Location-impl.js:46:10)
+    at Location.set href [as href] (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\generated\Location.js:125:37)
+    at handleAuthError (D:\code\comfyui_server16\web\js\storyboard\api.js:50:26)
+    at D:\code\comfyui_server16\web\tests\storyboard_api_auth.test.js:28:40
+    at file:///D:/code/comfyui_server16/node_modules/@vitest/runner/dist/chunk-hooks.js:155:11 [90mundefined[39m
+
+            </system-err>
+        </testcase>
+        <testcase classname="web/tests/storyboard_api_auth.test.js" name="storyboard handleAuthError 分级处理 &gt; 缺 token（missing_auth_token）但本地仍有 token：不清不跳，返回 false" time="0.0004997">
+        </testcase>
+        <testcase classname="web/tests/storyboard_api_auth.test.js" name="storyboard handleAuthError 分级处理 &gt; 无可识别 code 的 401 且本地有 token：不清不跳（误报保护）" time="0.0004131">
+        </testcase>
+        <testcase classname="web/tests/storyboard_api_auth.test.js" name="storyboard handleAuthError 分级处理 &gt; 401 且本地无 token：跳转登录，返回 true" time="0.008697">
+            <system-err>
+Error: Not implemented: navigation (except hash changes)
+    at module.exports (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at navigateFetch (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\navigation.js:77:3)
+    at exports.navigate (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\navigation.js:55:3)
+    at LocationImpl._locationObjectNavigate (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\Location-impl.js:30:5)
+    at LocationImpl._locationObjectSetterNavigate (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\Location-impl.js:24:17)
+    at LocationImpl.set href [as href] (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\Location-impl.js:46:10)
+    at Location.set href [as href] (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\generated\Location.js:125:37)
+    at handleAuthError (D:\code\comfyui_server16\web\js\storyboard\api.js:33:38)
+    at D:\code\comfyui_server16\web\tests\storyboard_api_auth.test.js:49:40
+    at file:///D:/code/comfyui_server16/node_modules/@vitest/runner/dist/chunk-hooks.js:155:11 [90mundefined[39m
+
+            </system-err>
+        </testcase>
+        <testcase classname="web/tests/storyboard_api_auth.test.js" name="storyboard handleAuthError 分级处理 &gt; 401 且本地无 token 仅有 logged_in：兼容期视为未登录，跳转登录" time="0.000661">
+            <system-err>
+Error: Not implemented: navigation (except hash changes)
+    at module.exports (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at navigateFetch (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\navigation.js:77:3)
+    at exports.navigate (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\navigation.js:55:3)
+    at LocationImpl._locationObjectNavigate (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\Location-impl.js:30:5)
+    at LocationImpl._locationObjectSetterNavigate (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\Location-impl.js:24:17)
+    at LocationImpl.set href [as href] (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\window\Location-impl.js:46:10)
+    at Location.set href [as href] (D:\code\comfyui_server16\node_modules\jsdom\lib\jsdom\living\generated\Location.js:125:37)
+    at handleAuthError (D:\code\comfyui_server16\web\js\storyboard\api.js:33:38)
+    at D:\code\comfyui_server16\web\tests\storyboard_api_auth.test.js:55:40
+    at file:///D:/code/comfyui_server16/node_modules/@vitest/runner/dist/chunk-hooks.js:155:11 [90mundefined[39m
+
+            </system-err>
+        </testcase>
+        <testcase classname="web/tests/storyboard_api_auth.test.js" name="storyboard handleAuthError 分级处理 &gt; 非 401 且无失效标记：不处理，返回 false" time="0.0004576">
+        </testcase>
+    </testsuite>
+    <testsuite name="web/tests/storyboard_batch_first_frame_protect.test.js" timestamp="2026-12-06T15:24:24.110Z" hostname="X6X820260521QAE" tests="12" failures="0" errors="0" skipped="0" time="0.0074657">
+        <testcase classname="web/tests/storyboard_batch_first_frame_protect.test.js" name="shouldApplyBatchFirstFrameToScene &gt; 无选中时允许 batch 写入" time="0.0042641">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_first_frame_protect.test.js" name="shouldApplyBatchFirstFrameToScene &gt; 选中与 batch asset 一致时允许同步 URL" time="0.00017">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_first_frame_protect.test.js" name="shouldApplyBatchFirstFrameToScene &gt; 用户已选其它资产（涂色）时禁止覆盖" time="0.0001248">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_first_frame_protect.test.js" name="shouldApplyBatchFirstFrameToScene &gt; batch 尚无 asset 且场景已有图时禁止改写" time="0.0001157">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_first_frame_protect.test.js" name="applyImageBatchStatus 保护涂色结果 &gt; 补全轮询的 already_ready/completed 不得把涂色图改回原图" time="0.0004034">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_first_frame_protect.test.js" name="applyImageBatchStatus 保护涂色结果 &gt; 缺失首帧的分镜仍可由 batch 正常补全" time="0.0002498">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_first_frame_protect.test.js" name="applyImageBatchStatus 保护涂色结果 &gt; 选中仍是 batch asset 时允许 result_url 更新（宫格拆分等）" time="0.0001873">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_first_frame_protect.test.js" name="pickNewlyCompletedSceneIds（批量完成后候选区同步） &gt; running → completed 视为新完成" time="0.0004418">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_first_frame_protect.test.js" name="pickNewlyCompletedSceneIds（批量完成后候选区同步） &gt; 已完成的 already_ready 不重复触发" time="0.000135">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_first_frame_protect.test.js" name="pickNewlyCompletedSceneIds（批量完成后候选区同步） &gt; 首轮快照缺失时 already_ready 触发一次" time="0.0001336">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_first_frame_protect.test.js" name="pickNewlyCompletedSceneIds（批量完成后候选区同步） &gt; 失败/排队/进行中不触发" time="0.0001118">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_first_frame_protect.test.js" name="pickNewlyCompletedSceneIds（批量完成后候选区同步） &gt; isBatchItemCompleted 只认 completed/already_ready" time="0.000127">
+        </testcase>
+    </testsuite>
+    <testsuite name="web/tests/storyboard_batch_session_feedback.test.js" timestamp="2026-12-06T15:24:24.111Z" hostname="X6X820260521QAE" tests="26" failures="0" errors="0" skipped="0" time="0.0180672">
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="auto complete button distinguishes queued / waiting / running &gt; shows queue position while the batch has not been scheduled yet" time="0.0040074">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="auto complete button distinguishes queued / waiting / running &gt; does not say &quot;ahead 0&quot; when queue_ahead is 0" time="0.0002675">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="auto complete button distinguishes queued / waiting / running &gt; does not say &quot;ahead 0&quot; when queue_ahead is null" time="0.0001829">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="auto complete button distinguishes queued / waiting / running &gt; keeps waiting-for-session distinct from generating" time="0.000269">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="auto complete button distinguishes queued / waiting / running &gt; falls back to the progress label once the scheduler picked the batch up" time="0.0001632">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="auto complete button distinguishes queued / waiting / running &gt; is backward compatible with backends that do not return queue_state" time="0.00022">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="auto complete button distinguishes queued / waiting / running &gt; normalizes queue_ahead without turning null into 0" time="0.0001673">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="taking over an existing batch returns structured feedback &gt; returns the taken-over batch with its queue state and resumes polling" time="0.0027106">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="taking over an existing batch returns structured feedback &gt; surfaces waiting-for-session batches instead of a generic conflict" time="0.0005864">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="taking over an existing batch returns structured feedback &gt; leaves the notice to the caller so the manual batch path does not notify twice" time="0.0005644">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="batch terminal notice explains why it failed &gt; tells the user when the batch failed because the session never came back" time="0.0008223">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="batch terminal notice explains why it failed &gt; prefers the root cause over cascade failures and strips wrapper prefixes" time="0.000544">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="batch terminal notice explains why it failed &gt; uses a short label for known technical failure codes" time="0.0004658">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="batch terminal notice explains why it failed &gt; reports how many finished when the batch is partial" time="0.0004265">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="batch terminal notice explains why it failed &gt; truncates very long upstream messages" time="0.0006082">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="batch terminal notice explains why it failed &gt; stays quiet when the batch completes" time="0.0005297">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="batch terminal notice explains why it failed &gt; does not leak markup from server messages into the DOM" time="0.0009009">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="taken-over message &gt; describes queued batches with their position" time="0.0001437">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="taken-over message &gt; falls back to the generic wording when the backend omits queue state" time="0.000106">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="taken-over message &gt; recognizes an idempotently reused batch" time="0.0000949">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="taken-over message &gt; returns empty for fresh submissions and empty results" time="0.0000977">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="batch generation result message &gt; explains the queued state of a taken-over image batch" time="0.0001516">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="batch generation result message &gt; reports an idempotently reused image batch as resumed" time="0.0000932">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="batch generation result message &gt; keeps existing wording for other kinds of results" time="0.000106">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="wiring and i18n &gt; notifies from the one-click path and names the queue position in the locked notice" time="0.0007827">
+        </testcase>
+        <testcase classname="web/tests/storyboard_batch_session_feedback.test.js" name="wiring and i18n &gt; ships zh-CN and en copy for every new key" time="0.002024">
+        </testcase>
+    </testsuite>
+    <testsuite name="web/tests/storyboard_location_reference_gate.test.js" timestamp="2026-12-06T15:24:24.114Z" hostname="X6X820260521QAE" tests="2" failures="0" errors="0" skipped="0" time="0.0065372">
+        <testcase classname="web/tests/storyboard_location_reference_gate.test.js" name="quality location reference preflight state &gt; marks affected scenes and exposes a recover button for manual blockers" time="0.0055726">
+        </testcase>
+        <testcase classname="web/tests/storyboard_location_reference_gate.test.js" name="quality location reference preflight state &gt; keeps waiting preflight separate from batch state" time="0.0002693">
+        </testcase>
+    </testsuite>
+    <testsuite name="web/tests/storyboard_reference_mode_restore.test.js" timestamp="2026-12-06T15:24:24.115Z" hostname="X6X820260521QAE" tests="3" failures="0" errors="0" skipped="0" time="0.020102">
+        <testcase classname="web/tests/storyboard_reference_mode_restore.test.js" name="storyboard reference mode default on video chat mode &gt; restored multi_reference survives ensure when entering video mode (no inputs)" time="0.0176438">
+        </testcase>
+        <testcase classname="web/tests/storyboard_reference_mode_restore.test.js" name="storyboard reference mode default on video chat mode &gt; mode selector offers reference mode from the union of all video models" time="0.0010843">
+        </testcase>
+        <testcase classname="web/tests/storyboard_reference_mode_restore.test.js" name="storyboard reference mode default on video chat mode &gt; falls back to first_last_frame when no model supports reference" time="0.0005389">
+        </testcase>
+    </testsuite>
+    <testsuite name="web/tests/storyboard_scene_polling_backoff.test.js" timestamp="2026-12-06T15:24:24.115Z" hostname="X6X820260521QAE" tests="6" failures="0" errors="0" skipped="0" time="0.0116789">
+        <testcase classname="web/tests/storyboard_scene_polling_backoff.test.js" name="pollSceneTaskStatus（poll_scheduler 接入） &gt; 同一响应退避：2s 后第 2 次、再 3s 后第 3 次（原固定 4s）" time="0.0066872">
+        </testcase>
+        <testcase classname="web/tests/storyboard_scene_polling_backoff.test.js" name="pollSceneTaskStatus（poll_scheduler 接入） &gt; 状态变化（签名变化）重置回 2s 快档" time="0.0005858">
+        </testcase>
+        <testcase classname="web/tests/storyboard_scene_polling_backoff.test.js" name="pollSceneTaskStatus（poll_scheduler 接入） &gt; 重复启动被去重（单轮询链）" time="0.0005803">
+        </testcase>
+        <testcase classname="web/tests/storyboard_scene_polling_backoff.test.js" name="pollSceneTaskStatus（poll_scheduler 接入） &gt; 终态：停轮询并收尾刷新候选列表" time="0.0013642">
+        </testcase>
+        <testcase classname="web/tests/storyboard_scene_polling_backoff.test.js" name="pollSceneTaskStatus（poll_scheduler 接入） &gt; 场景被删：自动停止" time="0.000476">
+        </testcase>
+        <testcase classname="web/tests/storyboard_scene_polling_backoff.test.js" name="pollSceneTaskStatus（poll_scheduler 接入） &gt; 连续失败达到阈值后放弃（不再无限重试）" time="0.0011419">
+            <system-err>
+[polling] 连续轮询失败，已暂停轮询（网络恢复后刷新页面或重新触发生成可恢复）
+
+            </system-err>
+        </testcase>
+    </testsuite>
+    <testsuite name="web/tests/storyboard_video_batch_confirm.test.js" timestamp="2026-12-06T15:24:24.116Z" hostname="X6X820260521QAE" tests="4" failures="0" errors="0" skipped="0" time="0.0149828">
+        <testcase classname="web/tests/storyboard_video_batch_confirm.test.js" name="storyboard video batch confirm dialog with power estimate &gt; opens the confirm modal and estimates power instead of submitting directly" time="0.0095356">
+        </testcase>
+        <testcase classname="web/tests/storyboard_video_batch_confirm.test.js" name="storyboard video batch confirm dialog with power estimate &gt; registers the confirm dialog renderer and shows the estimated total power" time="0.0020733">
+        </testcase>
+        <testcase classname="web/tests/storyboard_video_batch_confirm.test.js" name="storyboard video batch confirm dialog with power estimate &gt; wires the estimate api and dialog state" time="0.0007861">
+        </testcase>
+        <testcase classname="web/tests/storyboard_video_batch_confirm.test.js" name="storyboard video batch confirm dialog with power estimate &gt; exposes the estimate endpoint on the backend" time="0.0017324">
+        </testcase>
+    </testsuite>
+</testsuites>

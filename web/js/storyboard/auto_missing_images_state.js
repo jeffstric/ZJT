@@ -363,6 +363,21 @@ export function getAutoCompleteButtonViewModel() {
             className: 'auto-complete-button is-running',
         };
     }
+    if (!summary.active && batch.failedCount > 0) {
+        const firstError = Object.values(batch.itemsBySceneId || {})
+            .find(item => item.status === 'failed' && item.errorMessage)?.errorMessage || '';
+        return {
+            icon: 'wand',
+            label: t('btn_retry_failed_image_items', '重试失败图片 {n} 项')
+                .replace('{n}', String(batch.failedCount)),
+            locked: false,
+            disabled: false,
+            busy: false,
+            retryFailed: true,
+            className: 'auto-complete-button has-failures',
+            title: firstError || t('msg_batch_failed_items', '部分分镜图片生成失败'),
+        };
+    }
     const gate = state.autoImageLocationGate || emptyLocationGateState();
     if (gate.status === 'waiting') {
         return {
@@ -427,48 +442,91 @@ export function getFirstFrameStatusLabel(status) {
     }[status] || t('status_first_frame_pending', '待生成');
 }
 
+function getAvailableStorages() {
+    const storages = [];
+    try {
+        if (typeof sessionStorage !== 'undefined') storages.push(sessionStorage);
+    } catch {}
+    try {
+        if (typeof localStorage !== 'undefined') storages.push(localStorage);
+    } catch {}
+    return storages;
+}
+
+function getCurrentUserId() {
+    try {
+        return String(localStorage.getItem('user_id') || '');
+    } catch {
+        return '';
+    }
+}
+
 export function readAutoImageBatchSession(storyboardId = state.storyboardId) {
     const storageKey = getStorageKey(storyboardId);
     if (!storageKey) return null;
-    try {
-        const raw = sessionStorage.getItem(storageKey);
-        if (!raw) return null;
-        if (raw === '1') {
-            sessionStorage.removeItem(storageKey);
-            return null;
-        }
-        const parsed = JSON.parse(raw);
-        if (parsed?.version !== 2 || Number(parsed.storyboardId) !== Number(storyboardId) || !parsed.batchId) {
-            sessionStorage.removeItem(storageKey);
-            return null;
-        }
-        return parsed;
-    } catch {
+    const currentUserId = getCurrentUserId();
+
+    for (const storage of getAvailableStorages()) {
+        let raw = null;
         try {
-            sessionStorage.removeItem(storageKey);
-        } catch {}
-        return null;
+            raw = storage.getItem(storageKey);
+        } catch {
+            continue;
+        }
+        if (!raw) continue;
+        try {
+            if (raw === '1') {
+                storage.removeItem(storageKey);
+                continue;
+            }
+            const parsed = JSON.parse(raw);
+            if (parsed?.version !== 2
+                || Number(parsed.storyboardId) !== Number(storyboardId)
+                || !parsed.batchId) {
+                storage.removeItem(storageKey);
+                continue;
+            }
+            // 换账号后不能复用旧账号 batchId，否则 status 会因归属校验失败。
+            if (parsed.userId && currentUserId && String(parsed.userId) !== currentUserId) {
+                clearAutoImageBatchSession(storyboardId);
+                return null;
+            }
+            return parsed;
+        } catch {
+            try {
+                storage.removeItem(storageKey);
+            } catch {}
+        }
     }
+    return null;
 }
 
 export function persistAutoImageBatchSession(batchId, targetSceneIds = [], storyboardId = state.storyboardId) {
     const storageKey = getStorageKey(storyboardId);
     if (!storageKey || !batchId) return;
-    try {
-        sessionStorage.setItem(storageKey, JSON.stringify({
-            version: 2,
-            storyboardId,
-            batchId,
-            targetSceneIds,
-            updatedAt: new Date().toISOString(),
-        }));
-    } catch {}
+    const payload = JSON.stringify({
+        version: 2,
+        storyboardId,
+        userId: getCurrentUserId(),
+        batchId,
+        targetSceneIds,
+        updatedAt: new Date().toISOString(),
+    });
+    // sessionStorage 覆盖同标签页刷新；localStorage 让关闭标签页/新标签页也能
+    // 恢复仍在运行的批次。终态时两者都会清除。
+    for (const storage of getAvailableStorages()) {
+        try {
+            storage.setItem(storageKey, payload);
+        } catch {}
+    }
 }
 
 export function clearAutoImageBatchSession(storyboardId = state.storyboardId) {
     const storageKey = getStorageKey(storyboardId);
     if (!storageKey) return;
-    try {
-        sessionStorage.removeItem(storageKey);
-    } catch {}
+    for (const storage of getAvailableStorages()) {
+        try {
+            storage.removeItem(storageKey);
+        } catch {}
+    }
 }

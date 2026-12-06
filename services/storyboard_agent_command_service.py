@@ -314,6 +314,11 @@ class StoryboardAgentCommandService:
                     "params": ["batch_id"],
                 },
                 {
+                    "name": "storyboard-image-batch-retry",
+                    "permission": "storyboard:update",
+                    "params": ["batch_id", "item_ids"],
+                },
+                {
                     "name": "bind-projects",
                     "permission": "storyboard:update",
                     "params": ["scene_id", "asset_type", "project_ids"],
@@ -662,6 +667,16 @@ class StoryboardAgentCommandService:
             return self.service.storyboard_image_batch_status(
                 job_id=_to_required_int(data.get("batch_id") or data.get("job_id"), "batch_id"),
                 user_id=_to_int(data.get("user_id"), "user_id"),
+            )
+
+        if command == "storyboard-image-batch-retry":
+            item_ids = data.get("item_ids") or []
+            if not isinstance(item_ids, (list, tuple, set)):
+                item_ids = [item_ids]
+            return self.service.retry_image_batch(
+                job_id=_to_required_int(data.get("batch_id") or data.get("job_id"), "batch_id"),
+                user_id=_to_int(data.get("user_id"), "user_id"),
+                item_ids=item_ids,
             )
 
         if command == "bind-projects":

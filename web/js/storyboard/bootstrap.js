@@ -311,7 +311,9 @@ export async function finishBootstrapAfterStoryboardReady(data) {
     renderApp();
     loadSceneAgentMessages(state.currentSceneId).catch(() => {});
     resumePollingTasks();
-    autoGenerateMissingFirstFrames();
+    autoGenerateMissingFirstFrames().catch(error => {
+        console.error('[storyboard] auto image batch bootstrap failed', error);
+    });
     resumeAutoMissingVideos().catch(() => {});
     bindPageLifecycleOnce();
 }

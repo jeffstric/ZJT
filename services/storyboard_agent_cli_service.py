@@ -2432,6 +2432,87 @@ class StoryboardAgentCliService:
             "items": [self._batch_item_summary(item) for item in items],
         }
 
+    def retry_image_batch(
+        self,
+        job_id: int,
+        user_id: Optional[int] = None,
+        *,
+        item_ids: Optional[Sequence[int]] = None,
+    ) -> Dict[str, Any]:
+        """手动重试失败 item，并清除 session_waiting 暂停标记。
+
+        与自动会话恢复的区别：这是用户显式点击“重试”，只重置 FAILED item，
+        不碰 RUNNING/COMPLETED。降级单图提交失败保留 degraded 标记，继续走单图；
+        其他失败清除该标记，重新走正常宫格/单图主路径。
+        """
+        job = StoryboardImageBatchJobModel.get_by_id(int(job_id))
+        if not job:
+            raise StoryboardCliError("not_found", f"storyboard image batch not found: {job_id}")
+        if user_id and int(job.get("user_id") or 0) != int(user_id):
+            raise StoryboardCliError("forbidden", "storyboard image batch does not belong to user")
+
+        # 用户能调用重试接口说明当前请求已通过鉴权；立即解除等待标记，让批次
+        # 重新进入 list_active 调度名额。若会话随后再次失效，调度器会重新等待。
+        self._patch_job_extra(
+            job,
+            {"session_waiting": None, "session_waiting_since": None},
+        )
+        StoryboardImageBatchJobModel.update(
+            int(job_id),
+            status=StoryboardAutoGenerateConstants.BATCH_JOB_STATUS_RUNNING,
+            message="",
+        )
+
+        selected_ids = set()
+        for value in item_ids or []:
+            try:
+                selected_ids.add(int(value))
+            except (TypeError, ValueError):
+                continue
+
+        items = StoryboardImageBatchItemModel.list_by_job(int(job_id))
+        retried_count = 0
+        for item in items:
+            if int(item.get("status") or 0) != StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED:
+                continue
+            if selected_ids and int(item.get("id") or 0) not in selected_ids:
+                continue
+
+            extra = item.get("extra_json") if isinstance(item.get("extra_json"), dict) else {}
+            error_code = str(item.get("error_code") or "")
+            retry_extra = {
+                **extra,
+                "retry_count": int(extra.get("retry_count") or 0) + 1,
+                "last_retry_at": datetime.now().isoformat(timespec="seconds"),
+                "waiting": "",
+            }
+            if error_code != StoryboardAutoGenerateConstants.ERROR_GRID_FALLBACK_SUBMIT_FAILED:
+                # 只有降级单图提交失败保留一次性降级路径；宫格/依赖/普通提交失败
+                # 在手动重试时重新走主路径，避免永远只提交单图。
+                retry_extra["degraded_from_grid_to_single"] = False
+
+            StoryboardImageBatchItemModel.update(
+                int(item["id"]),
+                status=StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING,
+                error_code=None,
+                error_message=None,
+                ai_tool_id=None,
+                asset_id=None,
+                project_ids=None,
+                result_url=None,
+                extra_json=retry_extra,
+            )
+            retried_count += 1
+
+        self._update_image_batch_job_counts(int(job_id))
+        logger.info(
+            "[batch-retry] job=%s user=%s retried_items=%s",
+            job_id, job.get("user_id"), retried_count,
+        )
+        result = self.storyboard_image_batch_status(int(job_id), user_id=user_id)
+        result["retried_count"] = retried_count
+        return result
+
     def _resolve_batch_job_limit(self) -> int:
         """每轮 tick 推进的活跃批次上限，支持管理后台热更新。
 
@@ -2498,9 +2579,16 @@ class StoryboardAgentCliService:
         for job in jobs:
             if not job:
                 continue
-            result = self._process_one_image_batch_job(job, session_cache)
-            submitted_count += int(result.get("submitted_count") or 0)
             processed_count += 1
+            try:
+                result = self._process_one_image_batch_job(job, session_cache)
+            except Exception as exc:  # noqa: BLE001 - 单 job 异常不得阻塞同轮其他批次
+                logger.error(
+                    "[batch-scheduler] job=%s 调度异常，跳过本轮并保留状态等待下轮: %s",
+                    job.get("id"), exc, exc_info=True,
+                )
+                continue
+            submitted_count += int(result.get("submitted_count") or 0)
         return {
             "success": True,
             "processed_count": processed_count,
