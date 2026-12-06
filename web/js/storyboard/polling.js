@@ -465,6 +465,14 @@ export function pollImageBatchStatus(batchId, callbacks = {}) {
     }, {
         ...SCHEDULER_OPTS,
         onError: e => { if (callbacks.onRecoverableError) callbacks.onRecoverableError(e); },
+        onGiveUp: e => {
+            SCHEDULER_OPTS.onGiveUp();
+            if (callbacks.onGiveUp) callbacks.onGiveUp(e);
+        },
+        onDeadline: () => {
+            SCHEDULER_OPTS.onDeadline();
+            if (callbacks.onGiveUp) callbacks.onGiveUp(new Error('batch polling deadline'));
+        },
     });
 }
 

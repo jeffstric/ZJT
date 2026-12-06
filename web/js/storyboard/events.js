@@ -94,6 +94,7 @@ import {
     autoGenerateMissingFirstFrames,
     autoImageBatchTakenOverMessage,
     resetAutoMissingImagesFlag,
+    retryFailedImageBatch,
 } from './auto_missing_images.js';
 import { getAutoCompleteSummary } from './auto_missing_images_state.js';
 import { autoCompleteMissingVideos } from './auto_missing_videos.js';
@@ -1779,6 +1780,12 @@ async function handleAction(action, target) {
         // 已有批次被接续时给出反馈，不再静默（区分排队中 / 生成中 / 等待重新登录）
         const takenOverMessage = autoImageBatchTakenOverMessage(result);
         if (takenOverMessage) showToast(takenOverMessage, 'info', 5000);
+        return;
+    }
+
+    if (action === 'retry-image-batch-failures') {
+        if (target.disabled) return;
+        await retryFailedImageBatch();
         return;
     }
 
