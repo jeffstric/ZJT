@@ -46,10 +46,12 @@ def test_local_life_video_docs_warn_when_duration_is_too_short():
     docs = (ROOT_DIR / "docs" / "marketing_agent.md").read_text(encoding="utf-8")
 
     assert "3秒、5秒或8秒" in sop
-    assert "推荐改为 auto 或当前模型最长时长" in sop
+    assert "推荐改为 auto 时长" in sop
     assert "不得直接按 5秒 生成" in sop
 
     assert "auto 时长" in skill
-    assert "模型支持的最长时长" in skill
+    # auto 不再等同于「最长时长」：由专家按内容选定并显式传入
+    assert "显式传入" in skill
+    assert "按模型支持的最长时长生成" not in skill
 
     assert "本地生活营销视频如果选择 3/5/8 秒" in docs
