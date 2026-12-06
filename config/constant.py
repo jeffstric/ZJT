@@ -1482,6 +1482,12 @@ VIDEO_ENHANCE_MAX_DURATION_SECONDS = 15
 # ffprobe 探测视频时长的超时（秒），本地文件与远程 URL 共用
 VIDEO_ENHANCE_PROBE_TIMEOUT_SECONDS = 15
 
+# ==================== 视频生成时长 ====================
+# 视频工具（enterprise/tools/video_tools.py::_resolve_video_duration_seconds）在调用方
+# 未传时长、且模型既无 default_duration 也无 supported_durations 时的兜底时长（秒）；
+# 与算力预估 power_confirm._resolve_estimate_duration 的末级兜底值保持一致
+VIDEO_FALLBACK_DURATION_SECONDS = 5
+
 # ==================== 视频编辑（AutoDL.Art H3 人物替换等） ====================
 # 视频人物替换（minimax_h3_zm_titim）：duration 为输出时长（截取参考视频前 N 秒），
 # 工作流合法区间 5-25 秒；参考视频超出 25s 时仅取前 N 秒，短于输出时长时
