@@ -38,6 +38,7 @@
     extract_frame:  { labelKey: 'extract_frame',       fallback: '提取帧' },
     script_extract: { labelKey: 'script_extract',      fallback: '剧本提取' },
     video_watermark:{ labelKey: 'video_watermark',     fallback: '去字幕水印' },
+    video_enhance:  { labelKey: 'video_enhance',       fallback: '视频高清修复' },
     digital_human:  { labelKey: 'digital_human',       fallback: '数字人' },
     camera_control: { labelKey: 'camera_control',      fallback: '相机控制' },
     panorama:       { labelKey: 'panorama',            fallback: '360全景图' },
@@ -49,7 +50,7 @@
   };
 
   // 视频类节点：缩略图用视频首帧（<video> seek）；其余图片类用 <img>
-  var VIDEO_THUMB_TYPES = { video: 1, image_to_video: 1, video_watermark: 1, extract_frame: 1 };
+  var VIDEO_THUMB_TYPES = { video: 1, image_to_video: 1, video_watermark: 1, video_enhance: 1, extract_frame: 1 };
 
   // ============ 模块状态 ============
   var panelEl = null;
