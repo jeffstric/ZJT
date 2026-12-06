@@ -2,6 +2,12 @@
 
 > **商业版边界（2026-12-05 迁移）**：本文所述 3D 空间生成/修复/审查的商业实现已迁入 `enterprise` 私有仓，经商业加密包交付；社区版保留数据契约、预览、手动编辑与普通生图，商业请求返回 403 `enterprise_only`。能力位见 `/api/edition` 的 `storyboard_spatial_generation`。
 
+> **路由挂载与授权门（2026-12-06 修复）**：审查路由由 `server.py` 在 `enterprise_loader.load(app)` 之后调用 `api/storyboard.mount_shot_conformity_router(app)` 挂到 **app**（按 app 幂等）。两个时序约束都不能破：
+> 1. **不能挂在 `api/storyboard.py` 模块顶层**——该模块先于商业 Provider 注册被导入，导入期 Provider 必为空，整组路由会被当成社区版永久跳过（事故现象：商业版 `POST .../review` 405、`GET` 404，而 `/api/edition` 能力位仍为 true）。
+> 2. **不能挂到故事板主路由 `router`**——`server.py` 更早已 `app.include_router(router)`，那是逐条复制而非引用，事后追加到 `router` 上的路由进不了 app 的路由表（症状与第 1 条完全相同；单元测试若"先挂载后 include"则发现不了）。
+>
+> 构建路由不依赖许可证状态；四个端点逐请求过商业授权门：许可证未激活 / 运行中失效一律 403 `{"success": false, "error": <原因>, "code": "COMMERCIAL_LICENSE_REQUIRED"}`。社区版（未注册商业 Provider）仍不挂载这组路由。
+
 > 2026-11-26 实施。模块可整体搬走（如移到商业版），对现有代码只有若干带
 > `[shot-conformity]` 标记的一行挂点。
 
@@ -137,6 +143,13 @@ URL)。读取时与当前指纹比较，不一致 → `stale=true`（界面标�
 | GET | `/api/storyboard/shot-conformity/scenes/{id}/inputs?asset_id=` | storyboard:view | 「成图 vs 3D」对比 + 生成输入（徽标弹窗数据源），不调模型 |
 | POST | `/api/storyboard/shot-conformity/scenes/{id}/review` | storyboard:update | 发起审查并等待，body `{asset_id?, force?}`；等待超时返回 `{success:false, pending:true}`（后台仍在跑） |
 
+**商业授权门（2026-12-06）**：四个接口都逐请求校验商业许可证
+（`_commercial_license_required`，位于登录校验之后）：未登录 401；许可证未激活 /
+运行中失效返回 403 `{"success": false, "error": <原因>, "code": "COMMERCIAL_LICENSE_REQUIRED"}`，
+不触达业务（不查库、不调模型）。响应与主仓 3D 商业路由的能力门同形态（平铺），
+前端 `readJson` 直接取 `error` 作提示文案。路由在注册期挂载、构建不过许可证门，
+所以授权必须每个请求重判——否则许可证运行中失效后审查接口仍会放行。
+
 **inputs 只读接口**（2026-11-28，徽标点击弹窗的数据源）：成图与 3D 侧与审查同源
 （`build_review_inputs` 同一函数产出：3D 机位截图 / 鸟瞰 / 场景图 / 角色参考 /
 文字事实）；`generation` 读 `ai_tools` 行——生成时刻落库的**最终完整提示词**
@@ -166,6 +179,14 @@ Authorization（或 `?auth_token=`）解析注入的 `request.state.user_id`；`
 路由自带完整前缀再被 `include_router` 会拼成 `/api/storyboard/api/storyboard/...`
 （实施时首轮测试抓出）。处理函数必须声明 `request: Request`——权限装饰器靠它在
 参数里找到 Request，否则 500。
+
+挂载时机与目标：`server.py` 在 enterprise 加载（商业 Provider 注册）之后调用
+`api.storyboard.mount_shot_conformity_router(app)`，把审查路由直接挂到 **app**
+（`app.include_router(review_router, prefix=router.prefix)`）。**不能写回
+`api/storyboard.py` 模块顶层**——该模块在 `server.py` 中先于
+`enterprise_loader.load(app)` 导入，导入期 Provider 必为空；**也不能挂到本模块的
+`router`**——`app.include_router(router)` 发生在更早的 `server.py:694`，且是逐条
+复制（见文首「路由挂载与授权门」）。
 
 ## 7. 触发与前端
 
@@ -248,7 +269,8 @@ web/i18n/locales/{zh-CN,en}/index.json         里 shot_conformity_* 开头的 4
 
 | 文件 | 挂点 |
 |---|---|
-| `api/storyboard.py` | import；`get_scene_task_status` 内 `spawn_shot_conformity_review(...)` 一行；文件末尾 `router.include_router(build_shot_conformity_router(...))` |
+| `api/storyboard.py` | import；`get_scene_task_status` 内 `spawn_shot_conformity_review(...)` 一行；文件末尾 `mount_shot_conformity_router(app)`（内含 `app.include_router(build_shot_conformity_router(...), prefix=router.prefix)`，导入期不执行） |
+| `server.py` | enterprise 加载之后 `mount_shot_conformity_router(app)` 一行（独立 try，挂载失败只丢审查路由） |
 | `services/storyboard_agent_cli_service.py` | `_complete_image_batch_item` 内函数内 import + `spawn_shot_conformity_review(...)` 一行 |
 | `web/js/storyboard/render.js` | import；状态行 `${shotConformityBadgeHtml(scene)}` |
 | `web/js/storyboard/polling.js` | import；`finishScenePolling` 内 `watchShotConformity(sceneId);` |
@@ -267,7 +289,7 @@ VL 调用方不传时行为不变，**不随模块摘除**。
 
 ## 11. 测试
 
-- `tests/services/test_shot_conformity_review.py`（69 例，不触真库 / 不调真 VL）：
+- `enterprise/tests/services/test_shot_conformity_review.py`（75 例，不触真库 / 不调真 VL）：
   解析容错与规整（含 `flawed`）、三档提示词与防误报契约、图片计划与用户消息、指纹
   （含本镜代码）、判定链（多图顺序、单图读失败跳过、无 3D 截图降把握、取图超时有界）、
   编排（守卫 / 幂等 / 瑕疵终态缓存与过期 / 过期重审 / force / 判定失败落 error / busy
@@ -275,6 +297,26 @@ VL 调用方不传时行为不变，**不随模块摘除**。
   **生成输入查询（对比两侧同源 / ai_tools 行回读 / 上传图 / 守卫 / 路由）**、
   后台派发（队列排队与工作线程消费、fail-open）、路由（含**挂载后
   真实请求**路径校验、纯 Bearer 无 X-User-Id 亦可读）、落库只覆盖单键、现有代码挂点在位。
+- **挂载时机、挂载目标与授权门（2026-12-06）**：
+  - `test_review_router_mounts_only_after_provider_registration`：按 `server.py`
+    的顺序搭 app（先 include 主路由、后挂载）——未注册 Provider 不挂载 → 注册
+    后 4 条路由进的是 **app** 的路由表 → 重复调用幂等（按 app 计数）；
+  - `test_router_builder_does_not_require_license`：许可证未激活也能构建路由，
+    而后台派发等其它商业入口仍 fail-closed；
+  - `test_review_endpoints_fail_closed_when_license_denied`：许可证失效时 4 个端点
+    一律 403、不触达业务，未登录仍 401；
+  - `test_spawn_hooks_present_in_existing_code`：源码级断言——挂载不在
+    `api/storyboard.py` 模块顶层、挂载目标是 app 而非主路由、`server.py` 的调用在
+    `enterprise_loader.load(app)` 之后。
+- `enterprise/tests/services/test_shot_conformity_server_mount.py`（`integration`）：
+  子进程按**真实配置** `import server`，对生产同一个 `server.app` 的路由表断言
+  （主仓夹具把配置打桩成社区版，覆盖不到商业分支）。守护的是「手工复刻顺序」
+  漏掉的那一层：先挂载后 include 的复刻脚本全绿，真实 `server.py`（先 include
+  后挂载）却仍然 405。全程不打桩许可证：挂载必须成功，请求在授权门 403。
+- 主仓 `tests/storyboard/test_storyboard_route_order.py`：桩 Provider、不依赖
+  商业包，同一顺序与目标断言。
+- 主仓 `tests/api/test_shot_conformity_mount.py`：直接 `import server`（夹具配置
+  为社区版），守护社区分支——真实 `server.app` 上一条审查路由都不挂。
 - `tests/services/test_vl_gateway.py`：`extra_images` 多图消息形状。
 - `web/tests/shot_conformity.test.js`（32 例）：徽标各状态（含黄色有瑕疵）与原位替换、
   面板与按钮、取全板结论、守望、手动审查、对账、**徽标点击对比弹窗（开合方式 / 两侧对比 /

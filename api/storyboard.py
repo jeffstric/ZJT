@@ -152,7 +152,8 @@ from services.storyboard_spatial.three_framing import parse_three_code
 # 取景/锚定修复已迁 enterprise 包，经门面 Provider 委托。
 from services.storyboard_spatial import repair_framing_sequence, repair_slot_anchor_sequence
 # 3D 底图隔离校验与成图一致性审查（商业实现）已迁 enterprise 包，
-# 经门面 Provider 委托；审查路由在 Provider 缺席（社区版）时跳过挂载。
+# 经门面 Provider 委托。审查路由不在导入期挂载（此时商业 Provider 尚未注册），
+# 见文件末尾 mount_shot_conformity_router（server.py 在 enterprise 加载后挂到 app）。
 from services.storyboard_spatial import (
     build_shot_conformity_router,
     run_plate_isolation_check_sync,
@@ -8015,14 +8016,34 @@ async def export_all_scenes(
 
 # [shot-conformity] 独立模块（services/shot_conformity）挂点：挂载模块自带路由
 # （/api/storyboard/shot-conformity/*）。分镜访问校验在此注入，模块本身不 import
-# 本文件。迁移/摘除模块时删除本段与上方 import、get_scene_task_status 内的派发一行。
-try:
-    router.include_router(build_shot_conformity_router(
-        ensure_scene_access=_ensure_scene_access,
-    ))
-except StoryboardEnterpriseFeatureRequired:
-    # 社区版（未注册商业 Provider）：审查路由整体不挂载，
-    # /api/edition 能力位 storyboard_spatial_generation=false 已同步前端。
-    logging.getLogger(__name__).info(
-        "[shot-conformity] 商业 Provider 未注册，审查路由跳过挂载"
-    )
+# 本文件。迁移/摘除模块时删除本段与上方 import、get_scene_task_status 内的派发一行、
+# server.py 里的调用。
+
+
+def mount_shot_conformity_router(app) -> bool:
+    """[shot-conformity] 把成图审查路由挂到 app（按 app 幂等），返回是否已挂载。
+
+    两个不能违背的时序约束：
+
+    1. 必须在商业 Provider 注册之后调用，不能放在模块顶层：本文件在 server.py
+       中先于 enterprise_loader.load(app) 导入，导入期 Provider 必为空，路由会
+       被当成社区版永久跳过，而注册之后没有补挂载的调用点（2026-12-06 事故：
+       商业版 POST /shot-conformity/scenes/{id}/review 405、GET 404，
+       /api/edition 能力位却为 true）。
+    2. 必须直接挂到 app，不能挂到本模块的 router：server.py 在 enterprise 加载
+       之前已经 app.include_router(router)，而 include_router 是逐条复制而非
+       引用——之后再往 router 上追加的路由不会出现在 app 的路由表里。
+
+    社区版（未注册 Provider）保持不挂载，由 /api/edition 能力位
+    storyboard_spatial_generation 同步前端。
+    """
+    if getattr(app.state, "shot_conformity_mounted", False):
+        return True
+    try:
+        review_router = build_shot_conformity_router(ensure_scene_access=_ensure_scene_access)
+    except StoryboardEnterpriseFeatureRequired:
+        logger.info("[shot-conformity] 商业 Provider 未注册，审查路由跳过挂载")
+        return False
+    app.include_router(review_router, prefix=router.prefix)
+    app.state.shot_conformity_mounted = True
+    return True

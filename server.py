@@ -690,7 +690,7 @@ app.include_router(script_writer_router)
 
 # 导入并注册故事板 API 路由
 from api.storyboard import router as storyboard_router
-from api.storyboard import reguard_storyboards_for_location_world
+from api.storyboard import mount_shot_conformity_router, reguard_storyboards_for_location_world
 app.include_router(storyboard_router)
 
 # 故事板 ↔ 工作流画布互转（见 docs/storyboard/storyboard_workflow_conversion.md）
@@ -779,6 +779,15 @@ except Exception as e:
         app.include_router(user_router)
     except Exception:
         pass
+
+# [shot-conformity] 独立模块挂点：成图审查路由必须在商业 Provider 注册之后、直接
+# 挂到 app（本文件上方已 include_router(storyboard_router)，那是逐条复制，事后
+# 追加到 router 上的路由进不了 app 的路由表）。
+# 独立 try：挂载失败只丢审查路由，不把 enterprise 加载拖进上面的社区分支。
+try:
+    mount_shot_conformity_router(app)
+except Exception:
+    logging.getLogger(__name__).exception("[shot-conformity] 审查路由挂载失败")
 
 # 迁移期 shim：enterprise 旧版 _register_user_modules 的启动钩子与绑定重载循环会调用
 # enterprise 侧绑定加载，其"先全量清空注册表 + 许可证未激活不重载"会抹掉主仓刚注册的
