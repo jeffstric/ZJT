@@ -8,6 +8,14 @@ from .database import execute_insert, execute_query, execute_update
 
 logger = logging.getLogger(__name__)
 
+# 「占用调度名额的活跃批次」判定：status 为 pending/running，且不在等待用户会话。
+# session_waiting 存的是 JSON 数字 1；键不存在或 extra_json 为 NULL 时 JSON_EXTRACT
+# 返回 NULL，COALESCE 归零后照常算作可调度。
+_SCHEDULABLE_JOB_CONDITION = (
+    "status IN (%s, %s) "
+    "AND COALESCE(JSON_EXTRACT(extra_json, '$.session_waiting'), 0) = 0"
+)
+
 
 def _json_dumps(value: Any) -> Optional[str]:
     if value in (None, ""):
@@ -84,9 +92,16 @@ class StoryboardImageBatchJobModel:
 
     @staticmethod
     def list_active(limit: int = 10) -> List[Dict[str, Any]]:
-        sql = """
+        """占用调度名额的活跃批次（按 id ASC 取最老 N 个）。
+
+        等待用户会话的批次（extra_json.session_waiting 非 0）不在此列：它们本就不
+        提交生成，占着名额只会把高峰期的排队时间进一步拉长，改由
+        list_session_waiting 单独取出做轻处理。注意 list_active_by_storyboard
+        （409 判重）仍须把它们算作活跃，否则同一故事板会建出重复批次。
+        """
+        sql = f"""
             SELECT * FROM storyboard_image_batch_job
-            WHERE status IN (%s, %s)
+            WHERE {_SCHEDULABLE_JOB_CONDITION}
             ORDER BY id ASC
             LIMIT %s
         """
@@ -100,6 +115,48 @@ class StoryboardImageBatchJobModel:
             fetch_all=True,
         ) or []
         return [StoryboardImageBatchJobModel._normalize(row) for row in rows]
+
+    @staticmethod
+    def list_session_waiting(limit: int = 50) -> List[Dict[str, Any]]:
+        """等待用户会话的活跃批次：只做对账/恢复/超时检查，不占调度名额。"""
+        sql = """
+            SELECT * FROM storyboard_image_batch_job
+            WHERE status IN (%s, %s)
+              AND COALESCE(JSON_EXTRACT(extra_json, '$.session_waiting'), 0) <> 0
+            ORDER BY id ASC
+            LIMIT %s
+        """
+        rows = execute_query(
+            sql,
+            (
+                StoryboardAutoGenerateConstants.BATCH_JOB_STATUS_PENDING,
+                StoryboardAutoGenerateConstants.BATCH_JOB_STATUS_RUNNING,
+                int(limit),
+            ),
+            fetch_all=True,
+        ) or []
+        return [StoryboardImageBatchJobModel._normalize(row) for row in rows]
+
+    @staticmethod
+    def count_active_before(job_id: int) -> int:
+        """排在指定批次之前、会占用调度名额的活跃批次数（即其排队位次）。
+
+        过滤条件与 list_active 完全一致，否则位次与实际排队体验对不上。
+        """
+        sql = f"""
+            SELECT COUNT(*) AS cnt FROM storyboard_image_batch_job
+            WHERE {_SCHEDULABLE_JOB_CONDITION} AND id < %s
+        """
+        row = execute_query(
+            sql,
+            (
+                StoryboardAutoGenerateConstants.BATCH_JOB_STATUS_PENDING,
+                StoryboardAutoGenerateConstants.BATCH_JOB_STATUS_RUNNING,
+                int(job_id),
+            ),
+            fetch_one=True,
+        )
+        return int((row or {}).get("cnt") or 0)
 
     @staticmethod
     def list_active_by_storyboard(
