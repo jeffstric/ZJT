@@ -54,7 +54,7 @@
 |---|---|---|---|
 | 参考图 ref_image_0~8 | `get_all_images_by_mode`（MULTI_REFERENCE） | 9 | 槽 0~5 为模板固定节点，6~8 动态追加 LoadImage（id 9000+） |
 | 参考音频 ref_audio_0~2 | `_resolve_prompt_and_audios`（无对白自动跳过，口径同 RunningHub/AutoDL） | 3 | 槽 0 模板节点 157；槽 1/2 动态追加 LoadAudio（id 9100+） |
-| 参考视频 | — | — | **无视频槽**：带视频任务 `validate_input_compatibility` 判不兼容（口径同 AutoDL） |
+| 参考视频 ref_video_0~2 | `ai_tool.video_path`（逗号分隔多路） | 3 | 2026-12-04 新增：槽 0~2 为模板固定 VHS_LoadVideo(196/197/198)，槽位超出动态追加（id 9200+）；空槽移除节点与引用；`validate_input_compatibility` 不再判视频不兼容（仙宫云/AutoDL Pro/Compshare 三池 ref2v 同步生效） |
 
 素材通道：外网 URL 先下载临时文件（try/finally 清理），再 multipart 上传实例
 （`overwrite=true` + 随机后缀文件名防并发覆盖）；本地/局域网路径直读上传。
