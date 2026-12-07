@@ -26,6 +26,9 @@ from config.constant import (
     AGENT_CHECK_TOOL_WAIT_SECONDS,
     AGENT_CHECK_TOOL_POLL_INTERVAL_SECONDS,
     AGENT_TASK_IN_PROGRESS_STATUSES,
+    ASSET_REFERENCE_IMAGE_ASPECT_RATIO,
+    ASSET_REFERENCE_LANDSCAPE_GUARD_MAX_PROMPT_CHARS,
+    ASSET_REFERENCE_LANDSCAPE_GUARD_TEXT,
     DIGITAL_HUMAN_WAN22_MAX_TEXT_SECONDS,
     DIGITAL_HUMAN_SPEECH_CHARS_PER_SECOND,
     DIGITAL_HUMAN_SEGMENT_MAX_TOTAL_SECONDS,
@@ -271,6 +274,9 @@ def _resolve_image_ratio_and_size_from_prefs(
     2. 世界级 image_preferences（营销页齿轮等）
     3. 调用方传入的 aspect_ratio / image_size
 
+    资产参考图（角色/场景/道具）不在此处处理：调用方解析完后用
+    _lock_asset_reference_ratio 把画幅强制回 16:9。
+
     返回 (aspect_ratio, image_size, image_size_source)。
     image_size_source: argument | snapshot | preference | default
     """
@@ -300,6 +306,52 @@ def _resolve_image_ratio_and_size_from_prefs(
             image_size_source = "preference"
 
     return aspect_ratio, image_size, image_size_source
+
+
+def _is_asset_reference_ratio(ratio: Any) -> bool:
+    return str(ratio or "").strip().lower() == ASSET_REFERENCE_IMAGE_ASPECT_RATIO
+
+
+def _append_asset_landscape_guard(prompt: str) -> str:
+    """资产图被强制回 16:9 时，给自由文本提示词补一句横向构图声明（幂等）。
+
+    原提示词已很长时不再追加，避免把逼近模型提示词上限的提示词顶超限。
+    宫格提示词是 JSON，调用方不得对其使用本函数。
+    """
+    text = str(prompt or "")
+    guard = ASSET_REFERENCE_LANDSCAPE_GUARD_TEXT
+    if not text or guard in text:
+        return text
+    if len(text) >= ASSET_REFERENCE_LANDSCAPE_GUARD_MAX_PROMPT_CHARS:
+        return text
+    return f"{text.rstrip()}\n\n{guard}"
+
+
+def _lock_asset_reference_ratio(
+    item_type: Any,
+    aspect_ratio: str,
+    prompt: str = "",
+    *,
+    is_grid: bool = False,
+) -> Tuple[str, str]:
+    """资产参考图（角色/场景/道具及其宫格、角色变体）画幅强制 16:9，返回 (比例, 提示词)。
+
+    LLM 传参、世界图片偏好、任务快照里的画幅（如竖屏短剧的 9:16）对资产图一律不生效：
+    资产参考图是分镜首帧 / 子场景 i2i / 角色参考链的素材底图，画幅必须稳定。
+    分镜首帧/空镜底图（item_type 8/9）与不绑定 item 的通用生图（None/0）原样返回。
+    自由文本提示词且原请求画幅不是 16:9 时追加横向构图守卫，抵消提示词里可能已写入的
+    竖屏构图描述；宫格提示词是 JSON，不追加。
+    """
+    if not ItemType.is_asset_reference(item_type):
+        return aspect_ratio, prompt
+    if not _is_asset_reference_ratio(aspect_ratio):
+        logger.info(
+            f"[ASSET-RATIO] 资产参考图画幅锁定 {ASSET_REFERENCE_IMAGE_ASPECT_RATIO}: "
+            f"item_type={item_type}, 原请求画幅={aspect_ratio}"
+        )
+        if not is_grid:
+            prompt = _append_asset_landscape_guard(prompt)
+    return ASSET_REFERENCE_IMAGE_ASPECT_RATIO, prompt
 
 
 def _resolve_image_size_for_model(config, image_size: Optional[str], image_size_source: str = "argument"):
@@ -1175,7 +1227,7 @@ def edit_image(user_id: str, world_id: str, auth_token: str, prompt: str,
         auth_token: 认证令牌（必填）
         prompt: 图片编辑指令（必填），例如："将背景替换为海滩"、"转为水彩画风格"
         image_url: 原始图片URL（必填），支持多张图片，用英文逗号分隔。需要编辑的源图片地址。
-        aspect_ratio: 图片宽高比（默认：16:9）
+        aspect_ratio: 图片宽高比（默认：16:9）。绑定资产（item_type 1/2/3/7）时被强制为 16:9，传入其他值不生效
         count: 生成图片数量（默认：1）
         image_size: 图片分辨率（可选），如 1K/2K/3K/4K
         item_type: 物品类型（可选）：1=角色, 2=地点, 3=道具, 7=角色变体图。传入后会绑定后台任务并自动写回对应字段
@@ -1320,6 +1372,8 @@ def edit_image(user_id: str, world_id: str, auth_token: str, prompt: str,
             generation_snapshot=generation_snapshot,
             lock_ratio=lock_ratio,
         )
+        # 绑定到角色/场景/道具（含角色变体）的参考图画幅固定 16:9，上面的解析结果对其不生效
+        aspect_ratio, prompt = _lock_asset_reference_ratio(item_type, aspect_ratio, prompt)
         # 生成数量同样按「已由系统注入」语义处理：界面偏好覆盖 LLM 传参。
         # lock_count 留给显式指定张数的调用方（CLI 直连），避免世界偏好改写扣费张数
         if not lock_count:
@@ -3973,7 +4027,7 @@ MCP_TOOLS = [
     },
     {
         "name": "generate_text_to_image",
-        "description": "文本生图（非阻塞）。发起图片生成请求，立即返回project_ids。返回结果包含 model_used、image_size_used、computing_power_required 等算力信息。注意：生图模型由用户在前端界面选择，不同模型算力价格不同，请先调用 get_text_to_image_model_info 了解当前模型。覆盖已有 reference_image 时必须传 force_update_exist_image=true，且仅限本单图工具；4宫格工具不支持强制覆盖。",
+        "description": "文本生图（非阻塞）。发起图片生成请求，立即返回project_ids。返回结果包含 model_used、image_size_used、computing_power_required 等算力信息。注意：生图模型由用户在前端界面选择，不同模型算力价格不同，请先调用 get_text_to_image_model_info 了解当前模型。覆盖已有 reference_image 时必须传 force_update_exist_image=true，且仅限本单图工具；4宫格工具不支持强制覆盖。角色/场景/道具参考图（传 item_type=1/2/3）固定 16:9 横屏：即使世界构图倾向、故事板画幅或任务描述要求竖屏，参考图仍按 16:9 生成，提示词必须按横向（landscape）构图描述，不得写竖屏/vertical/9:16 构图。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3983,7 +4037,7 @@ MCP_TOOLS = [
                 },
                 "aspect_ratio": {
                     "type": "string",
-                    "description": "【已由系统注入，无需传入】图片宽高比。用户在界面上已选择，系统会自动应用。"
+                    "description": "【已由系统注入，无需传入】图片宽高比。用户在界面上已选择，系统会自动应用。绑定角色/场景/道具（item_type=1/2/3）时固定为 16:9 横屏，传入其他值不生效。"
                 },
                 "count": {
                     "type": "integer",
@@ -4414,7 +4468,7 @@ MCP_TOOLS = [
                 },
                 "aspect_ratio": {
                     "type": "string",
-                    "description": "图片宽高比（默认：16:9）",
+                    "description": "角色参考图固定 16:9 横屏，无需传入；传入其他值不生效。提示词按横向（landscape）构图描述，不得写竖屏/vertical/9:16 构图。",
                     "default": "16:9"
                 },
                 "force_update": {
@@ -5168,7 +5222,7 @@ def generate_text_to_image(user_id: str, world_id: str, auth_token: str, prompt:
         world_id: 世界ID（必填）
         auth_token: 认证令牌（必填）
         prompt: 图片描述提示词（必填）
-        aspect_ratio: 图片宽高比（默认：16:9）
+        aspect_ratio: 图片宽高比（默认：16:9）。绑定资产（item_type 1-7）时被强制为 16:9，传入其他值不生效
         count: 生成图片数量（默认：1）
         image_size: 图片分辨率（可选），如 1K/2K/3K/4K，不填则使用模型默认值。
                     4宫格生成时自动使用模型支持的最大尺寸，无需手动指定。
@@ -5320,6 +5374,12 @@ def generate_text_to_image(user_id: str, world_id: str, auth_token: str, prompt:
                 count = _resolve_generation_count_from_prefs(user_id, world_id, count)
         else:
             image_size_source = "argument" if image_size else "default"
+
+        # 角色/场景/道具参考图（单图与宫格）画幅固定 16:9：上面的解析结果与 LLM 传参对其不生效，
+        # 世界配置竖屏时也不出竖图（分镜首帧/空镜底图宫格 item_type=8/9 不受影响）
+        aspect_ratio, prompt = _lock_asset_reference_ratio(
+            item_type, aspect_ratio, prompt, is_grid=is_grid
+        )
 
         # 准备请求数据
         request_data = {
@@ -5789,7 +5849,12 @@ def submit_grid_image_task(
         return {'success': False, 'error': f'无效的 mode={mode}，必须为 text_to_image 或 image_edit'}
 
     item_info = ItemType.GRID_MAP[item_type]
-    resolved_aspect_ratio = str(aspect_ratio or "16:9").strip() or "16:9"
+    # 角色/场景/道具宫格画幅固定 16:9；分镜首帧/空镜底图宫格（8/9）沿用调用方画幅
+    resolved_aspect_ratio, _ = _lock_asset_reference_ratio(
+        item_type,
+        str(aspect_ratio or "16:9").strip() or "16:9",
+        is_grid=True,
+    )
 
     # 数量校验：placeholder 不计入有效项，但总长度需等于 grid_size
     if len(item_names) != grid_size:
@@ -6293,7 +6358,8 @@ def generate_character_variant_image(user_id: str, world_id: str, auth_token: st
         character_name: 角色名称（必填），如"豆包"
         variant_label: 变体标签（必填），如"晚礼服"、"战斗装"，用于在 reference_images 中标识该变体
         variant_prompt: 三视角提示词（必填），强调保持参考图人物身份一致，仅改变服装/造型
-        aspect_ratio: 图片宽高比（默认：16:9）
+        aspect_ratio: 仅为向后兼容保留。变体图与角色主图同为资产参考图，画幅在内部
+                      （edit_image，item_type=7）固定为 16:9，传入其他值不生效
         force_update: 是否覆盖已有同标签变体图（默认：False）
 
     Returns:

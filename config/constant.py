@@ -4528,6 +4528,24 @@ SCENE_NO_PEOPLE_GUARD_TEXT = (
     "仅呈现场景空间、物品与光照本身。"
 )
 
+# ============ 资产参考图画幅锁定（script_writer_core/mcp_tool.py） ============
+# 角色/场景/道具参考图（单图、2x2/3x3 宫格、角色造型变体）固定横屏 16:9，与成片画幅解耦：
+# 资产参考图是分镜首帧 / 子场景 i2i / 角色参考链的素材底图，画幅必须稳定。LLM 传参、
+# 世界图片偏好、任务快照里的画幅（如竖屏短剧的 workflow_ratio=9:16）对资产图一律不生效
+# （2026-12-07 事故：竖屏世界里 PM 给场景设计师下达「构图：竖屏 9:16」，设计师显式传
+# aspect_ratio=9:16，场景参考图出成竖图）。分镜首帧/空镜底图（item_type 8/9）与不绑定
+# item 的通用生图不受此约束，仍跟随故事板画幅/界面偏好。
+ASSET_REFERENCE_IMAGE_ASPECT_RATIO = "16:9"
+# 资产图被强制拉回 16:9 时，给自由文本提示词补的横向构图声明（仅当原请求画幅不是 16:9
+# 时追加）：抵消提示词里可能已写入的竖屏构图描述（如 "vertical 9:16 composition"）。
+# 宫格提示词是 JSON，不追加。
+ASSET_REFERENCE_LANDSCAPE_GUARD_TEXT = (
+    "Wide 16:9 landscape frame: compose the image horizontally across the full width. "
+    "横屏 16:9 宽画幅，按横向构图组织画面。"
+)
+# 原提示词已很长时不再追加守卫，避免把逼近模型提示词上限（如 5000 字符）的提示词顶超限。
+ASSET_REFERENCE_LANDSCAPE_GUARD_MAX_PROMPT_CHARS = 4000
+
 
 def generate_default_nickname(used_names=None) -> str:
     """生成随机趣味默认昵称（如"机智的熊猫"，形容词 + 动物，不带数字）。
