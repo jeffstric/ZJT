@@ -8,6 +8,8 @@
  * 用同一测量函数产出 stand/crouch 的 hip/head/knee/foot/hand/raised hand：
  * - 默认：逐字段比对 enterprise/services/storyboard_spatial/mannequin_landmarks.json
  *   （三位小数），不一致即失败——换模型/改骨骼角度后必须重新生成；
+ *   该 JSON 已随 3D 商业实现迁入 enterprise 包（2026-12-05）：社区检出/CI 没有
+ *   enterprise 目录时本用例自动跳过（回归用例不读 JSON，仍然执行）；
  * - WRITE_MANNEQUIN_LANDMARKS=1：用同一测量函数重写 JSON（生成器模式）：
  *   WRITE_MANNEQUIN_LANDMARKS=1 npx vitest run web/tests/spatial_mannequin_landmarks.test.js
  * 另含一条独立已知前伸回归（不读 JSON）：持握扬起手必须落在体前 +Z、
@@ -43,9 +45,12 @@ THREE.ImageBitmapLoader.prototype.load = function (url, onLoad) {
 
 const { buildGlbMannequin, swingHoldArm } = await import('../js/storyboard/spatial_mannequin_glb.js');
 
-// mannequin_landmarks.json 已随 3D 商业实现迁入 enterprise 包（2026-12-05）
+// mannequin_landmarks.json 已随 3D 商业实现迁入 enterprise 包（2026-12-05）：
+// 社区检出/CI 没有 enterprise 目录时跳过 JSON 比对用例（ENOENT 会让 CI 全红），
+// 显式 WRITE=1（生成器模式）时不跳过。
 const LANDMARKS_PATH = path.join(root, 'enterprise/services/storyboard_spatial/mannequin_landmarks.json');
 const WRITE = process.env.WRITE_MANNEQUIN_LANDMARKS === '1';
+const RUN_JSON_TEST = WRITE || fs.existsSync(LANDMARKS_PATH);
 
 // 测量骨位（Manny 骨骼名，与 spatial_mannequin_glb.MANNY_BONES 同源）：
 // 髋=pelvis、头=head_0、膝=小腿骨顶端（calf 骨位置即膝关节）、脚=foot、手=hand。
@@ -124,7 +129,7 @@ function renderLandmarksJson(measured) {
 }
 
 describe('mannequin_landmarks.json × 现役 Manny GLB（真实 r128 GLTFLoader + 生产 buildGlbMannequin）', () => {
-  it('stand/crouch 全字段三位小数一致（WRITE_MANNEQUIN_LANDMARKS=1 时重写 JSON）', async () => {
+  it.skipIf(!RUN_JSON_TEST)('stand/crouch 全字段三位小数一致（WRITE_MANNEQUIN_LANDMARKS=1 时重写 JSON）', async () => {
     const gltf = await parseGlb();
     const template = { THREE, gltf };
     const measured = {
@@ -132,6 +137,7 @@ describe('mannequin_landmarks.json × 现役 Manny GLB（真实 r128 GLTFLoader 
       crouch: measurePose(template, 'crouch'),
     };
     if (WRITE) {
+      fs.mkdirSync(path.dirname(LANDMARKS_PATH), { recursive: true });
       fs.writeFileSync(LANDMARKS_PATH, renderLandmarksJson(measured), 'utf8');
     }
     const onDisk = JSON.parse(fs.readFileSync(LANDMARKS_PATH, 'utf8'));

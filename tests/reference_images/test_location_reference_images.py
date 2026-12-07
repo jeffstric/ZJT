@@ -2,9 +2,18 @@
 Location reference_images 字段测试
 测试场景的多参考图功能（reference_images JSON 字段，含 angle 角度）
 """
+import importlib.util
 import json
 import unittest
 from ..base.base_db_test import DatabaseTestCase
+
+# find_reusable_plate 已随 3D 底图迁移进 enterprise 包（2026-12-05）：CI/社区
+# 检出没有商业包时跳过断言复用行为的用例（方法内打桩目标依赖商业包导入，
+# 缺包会整条 ERROR——2026-12-07 CI 事故）。
+_HAS_ENTERPRISE_SPATIAL = (
+    importlib.util.find_spec("enterprise") is not None
+    and importlib.util.find_spec("enterprise.services.storyboard_spatial") is not None
+)
 
 
 class TestLocationReferenceImages(DatabaseTestCase):
@@ -432,6 +441,10 @@ class TestLocationReferenceImagesEditWriteback(DatabaseTestCase):
         raw = LocationModel.get_by_id(location_id).reference_images
         return json.loads(raw) if raw else raw
 
+    @unittest.skipUnless(
+        _HAS_ENTERPRISE_SPATIAL,
+        "find_reusable_plate 已迁商业包（enterprise），社区检出跳过",
+    )
     def test_update_with_empty_list_writes_empty_array(self):
         """全部删光：显式 [] 写成 '[]'，find_reusable_plate 不再返回旧桶图"""
         from model.location import LocationModel

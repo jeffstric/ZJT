@@ -5,6 +5,7 @@
 过程均未落盘，漏写诱因无法判定。
 """
 import asyncio
+import importlib.util
 import json
 import logging
 import threading
@@ -14,7 +15,22 @@ from types import SimpleNamespace
 import pytest
 
 from llm import script_parser
-from enterprise.services.storyboard_spatial.split_prompts import THREE_SCENE_CODE_REQUIREMENTS
+
+
+# 3D 提示词资产已迁 enterprise 包：CI/社区检出没有商业包时整文件干净跳过
+# （CI 的 unittest runner 对 pytest 风格用例只做导入检查，模块级导入失败
+# 会被记成 loader ERROR——2026-12-07 CI 事故）。
+_HAS_ENTERPRISE_SPATIAL = (
+    importlib.util.find_spec("enterprise") is not None
+    and importlib.util.find_spec("enterprise.services.storyboard_spatial") is not None
+)
+if _HAS_ENTERPRISE_SPATIAL:
+    from enterprise.services.storyboard_spatial.split_prompts import THREE_SCENE_CODE_REQUIREMENTS
+
+pytestmark = pytest.mark.skipif(
+    not _HAS_ENTERPRISE_SPATIAL,
+    reason="3D 对账诊断依赖商业包（enterprise），社区检出跳过",
+)
 
 
 @pytest.fixture(autouse=True)

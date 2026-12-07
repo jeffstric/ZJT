@@ -7,6 +7,7 @@ process_job(skip_scene_ids=...) 提交范围排除、_three_shot_ref_item
 必须单镜直出并以 3D 截图为构图参考。
 """
 from pathlib import Path
+import importlib.util
 import sys
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -14,10 +15,25 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from services.storyboard_agent_cli_service import StoryboardAgentCliService
-from enterprise.services.storyboard_spatial.three_composition import build_directive_for_scene
 
 
 import pytest
+
+
+# 3D 构图指令已迁 enterprise 包：CI/社区检出没有商业包时整文件干净跳过
+# （CI 的 unittest runner 对 pytest 风格用例只做导入检查，模块级导入失败
+# 会被记成 loader ERROR——2026-12-07 CI 事故）。
+_HAS_ENTERPRISE_SPATIAL = (
+    importlib.util.find_spec("enterprise") is not None
+    and importlib.util.find_spec("enterprise.services.storyboard_spatial") is not None
+)
+if _HAS_ENTERPRISE_SPATIAL:
+    from enterprise.services.storyboard_spatial.three_composition import build_directive_for_scene
+
+pytestmark = pytest.mark.skipif(
+    not _HAS_ENTERPRISE_SPATIAL,
+    reason="效果模式首帧 3D 分流依赖商业包（enterprise），社区检出跳过",
+)
 
 
 @pytest.fixture(autouse=True)

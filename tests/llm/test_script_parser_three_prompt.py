@@ -6,6 +6,7 @@ three_scene_code；世界小节「段首镜仍以 startScene 开头」与代码�
 「空间序列首镜才 startScene」互相矛盾。
 """
 import asyncio
+import importlib.util
 import json
 import logging
 import re
@@ -14,13 +15,46 @@ from types import SimpleNamespace
 import pytest
 
 from llm import script_parser
-from llm.script_parser import (
-    JSON_FORMAT_EXAMPLE,
-    THREE_SCENE_CODE_REQUIREMENTS,
-    _build_incremental_spatial_prompt,
-    _build_location_worlds_prompt,
-    _inject_three_code_example,
+from llm.script_parser import JSON_FORMAT_EXAMPLE
+
+
+# 3D 提示词资产（条款全文/世界小节/增量契约构建器/JSON 示例注入）已随
+# 2026-12-05 迁移进 enterprise 包：CI/社区检出没有商业包时整文件干净跳过
+# （CI 的 unittest runner 对 pytest 风格用例只做导入检查，模块级导入失败
+# 会被记成 loader ERROR——2026-12-07 CI 事故）。
+_HAS_ENTERPRISE_SPATIAL = (
+    importlib.util.find_spec("enterprise") is not None
+    and importlib.util.find_spec("enterprise.services.storyboard_spatial") is not None
 )
+if _HAS_ENTERPRISE_SPATIAL:
+    from enterprise.services.storyboard_spatial.split_prompts import (
+        THREE_SCENE_CODE_REQUIREMENTS,
+        _build_incremental_spatial_prompt,
+        _build_location_worlds_prompt,
+        _inject_three_code_example,
+    )
+
+pytestmark = pytest.mark.skipif(
+    not _HAS_ENTERPRISE_SPATIAL,
+    reason="three_scene_code 提示词资产已迁商业包（enterprise），社区检出跳过",
+)
+
+
+@pytest.fixture(autouse=True)
+def _register_enterprise_spatial_provider(monkeypatch):
+    """解析链路的效果模式分支经门面读取商业提示词资产：注册真实 Provider
+    并放行许可证 gate（本地无许可证）。"""
+    import enterprise.services.license.runtime as license_runtime_module
+
+    monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
+    from enterprise.services.storyboard_spatial.provider import (
+        EnterpriseStoryboardSpatialProvider,
+    )
+    from services.storyboard_spatial import provider as spatial_provider_module
+
+    monkeypatch.setattr(
+        spatial_provider_module, "_provider", EnterpriseStoryboardSpatialProvider()
+    )
 
 WORLD_TITLE = "【场景权威 3D 布景世界（优先级最高，覆盖首镜摆布景条款）】"
 WORLD_CODE = "makeStage('地板', 4.2, 6, 0, 0, {h: 0.1});"
@@ -312,7 +346,8 @@ def test_json_example_desc_field_untouched_without_3d(prompt_of, segment_context
 
 def test_apply_desc_style_example_reports_missing_anchor(caplog):
     """示例模板改动导致锚点失效：原样返回并告警，不阻断拆分。"""
-    from llm.script_parser import _apply_three_code_desc_style_example
+    # JSON 示例的 desc 字段切换器已随迁移进 enterprise 包（与上方四个构建器同源）
+    from enterprise.services.storyboard_spatial.split_prompts import _apply_three_code_desc_style_example
     with caplog.at_level(logging.WARNING, logger="llm.script_parser"):
         assert _apply_three_code_desc_style_example("模板已改，没有锚点") == "模板已改，没有锚点"
     assert [record.getMessage() for record in caplog.records if "字段说明未切换" in record.getMessage()]
