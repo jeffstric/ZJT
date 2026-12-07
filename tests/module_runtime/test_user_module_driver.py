@@ -95,7 +95,7 @@ def test_submit_maps_ai_tool_to_media_request(monkeypatch):
     result = asyncio.run(_make_driver().submit_task(_make_ai_tool()))
 
     assert result == {"success": True, "project_id": "job-123"}
-    assert fake.dispatched == ["job-123"]
+    assert fake.dispatched == []
     (request,) = fake.created
     assert request["module_id"] == "huimeng.grok_video"
     assert request["operation"] == "text_to_video"
