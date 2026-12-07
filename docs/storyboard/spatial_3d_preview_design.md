@@ -1284,10 +1284,14 @@ JSON/LLM 异常 fail-open、无候选不调 LLM、提示词规则静态防漂移
    逐字节不变（没有机位代码时构图只能靠描述承载）。
 
 测试：`tests/services/test_stage_block_visibility.py`（7 例，scene 914 真实
-几何）、`tests/llm/test_desc_side_reconciler.py` 追加 6 例（预筛第 4 条/
-横屏放行/fail-open/payload 事实/系统提示词）、
+几何；已随商业实现迁入 `enterprise/tests/services/`）、
+`tests/llm/test_desc_side_reconciler.py` 追加 6 例（预筛第 4 条/
+横屏放行/fail-open/payload 事实/系统提示词；同迁
+`enterprise/tests/llm/`）、
 `tests/services/test_desc_stage_conflict_diagnostics.py`（5 例：追加/幂等
-去重/保留既有诊断/fail-open/横屏零诊断）、
+去重/保留既有诊断/fail-open/横屏零诊断；主仓保留——测的是引擎编排函数，
+商业几何经 Provider 取，文件内 autouse fixture 注册真实 Provider 并放行
+许可证 gate）、
 `tests/llm/test_script_parser_three_prompt.py` 追加 5 例（第 12 条/第 6 条
 指针/字段说明切换与非 3D 不变/锚点告警）。
 
@@ -1654,8 +1658,10 @@ flag 的是真问题）。
 
 - `tests/services/test_desc_facing_back_diagnostics.py`：引擎诊断挂
   location_diagnostics、幂等去重、不覆盖既有诊断、fail-open（缺画幅/缺描述/
-  无机位/不播种）、段间播种、背影叙述不报。
-- `tests/services/test_storyboard_spatial_facing.py` 追加：检测器板24 分镜3
+  无机位/不播种）、段间播种、背影叙述不报。主仓保留（测引擎编排函数），
+  文件内 autouse fixture 注册真实 Provider 并放行许可证 gate。
+- `tests/services/test_storyboard_spatial_facing.py` 追加（已随商业实现迁入
+  `enterprise/tests/services/`）：检测器板24 分镜3
   夹具命中/正位不命中/无脸词不命中/未点名不命中/出画不报/多人只报冲突者、
   回看实测行档位、回看 system 规则文案、板24 环位几何锚。
 - `tests/llm/test_desc_side_reconciler.py`：payload 带背位档位；正反面矛盾

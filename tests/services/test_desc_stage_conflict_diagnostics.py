@@ -7,7 +7,27 @@
 """
 from types import SimpleNamespace
 
+import pytest
+
 from services.script_split_engine import _append_desc_stage_conflict_diagnostics
+
+
+@pytest.fixture(autouse=True)
+def _register_enterprise_spatial_provider(monkeypatch):
+    """3D 商业实现已迁 enterprise 包：本文件经主仓编排层触发商业链路，
+    统一注册真实 Provider 并放行许可证 gate（本地无许可证）。"""
+    import enterprise.services.license.runtime as license_runtime_module
+
+    monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
+    from enterprise.services.storyboard_spatial.provider import (
+        EnterpriseStoryboardSpatialProvider,
+    )
+    from services.storyboard_spatial import provider as spatial_provider_module
+
+    monkeypatch.setattr(
+        spatial_provider_module, "_provider", EnterpriseStoryboardSpatialProvider()
+    )
+
 
 _STAGE_WORLD = """startScene('保安更衣室');
 makeStage('地面', 6.0, 9.0, 0, 0, {h: 0.05});

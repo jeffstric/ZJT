@@ -628,7 +628,9 @@ def _build_three_code_diag_meta(
     ]
     # 3D 条款在 user prompt 里偏后（注册表/尾部摘要/剧本内容都排在它后面），
     # 记下条款起点到结尾的距离，用于判断条款是否被后置内容稀释。
-    three_block_start = user_prompt.find(THREE_SCENE_CODE_REQUIREMENTS[:40])
+    three_block_start = user_prompt.find(
+        _spatial_prompt_asset("THREE_SCENE_CODE_REQUIREMENTS")[:40]
+    )
     # 各计数对类型做保护：摘要日志不因某个字段形态异常而整条丢失
     tail = ctx.get("previous_tail_summary")
     return {

@@ -11,8 +11,26 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from llm import script_parser
-from llm.script_parser import THREE_SCENE_CODE_REQUIREMENTS
+from enterprise.services.storyboard_spatial.split_prompts import THREE_SCENE_CODE_REQUIREMENTS
+
+
+@pytest.fixture(autouse=True)
+def _register_enterprise_spatial_provider(monkeypatch):
+    """对账日志走 3D 商业链路：注册真实 Provider 并放行许可证 gate。"""
+    import enterprise.services.license.runtime as license_runtime_module
+
+    monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
+    from enterprise.services.storyboard_spatial.provider import (
+        EnterpriseStoryboardSpatialProvider,
+    )
+    from services.storyboard_spatial import provider as spatial_provider_module
+
+    monkeypatch.setattr(
+        spatial_provider_module, "_provider", EnterpriseStoryboardSpatialProvider()
+    )
 
 TOKEN = "secret-token-must-not-be-logged"
 # 相对 cwd：用例内 monkeypatch.chdir(tmp_path)，不会写到仓库真实日志目录

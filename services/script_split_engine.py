@@ -78,6 +78,7 @@ from services.storyboard_spatial import (
     repair_framing_sequence,
     repair_slot_anchor_sequence,
     should_schedule_space_review,
+    stage_block_visibility,
     tan_h_from,
     validate_camera_orbit_structure,
     verify_frame_coverage,
