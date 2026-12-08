@@ -156,6 +156,24 @@ describe('剧本智能体视频上传与改写', () => {
         expect(api.hasVideo()).toBe(true);
     });
 
+    it('completeSent 后 prepareMessage 仍能通过参数完成视频提取', async () => {
+        const { api, calls } = createVideoHarness();
+        await api.handleFile({ name: 'sample.mp4' });
+
+        const url = api.getVideoUrl();
+        const script = api.getExtractedScript();
+        api.completeSent();
+        expect(api.hasVideo()).toBe(false);
+
+        const message = await api.prepareMessage('改成悬疑风格', url, script);
+
+        expect(calls).toHaveLength(3);
+        expect(calls[1].url).toContain('/video-script-extract');
+        expect(message).toContain('改成悬疑风格');
+        expect(message).toContain('[视频剧本提取结果]');
+        expect(message).toContain('旁白：原视频台词');
+    });
+
     it('新建会话后重新上传使用最新 sessionId，不沿用旧工作流', async () => {
         const { api, formData, context } = createVideoHarness();
         await api.handleFile({ name: 'old-session.mp4' });
@@ -170,12 +188,16 @@ describe('剧本智能体视频上传与改写', () => {
         expect(api.hasVideo()).toBe(true);
     });
 
-    it('发送链路携带 video_urls，成功创建任务后才移除附件', () => {
-        expect(writerSource).toContain('window.ScriptWriterVideo.prepareMessage(message)');
+    it('发送链路携带 video_urls，发送后立即移除附件并展示视频消息', () => {
+        expect(writerSource).toContain('window.ScriptWriterVideo.prepareMessage(message, videoUrlForTask, extractedScriptForTask)');
         expect(writerSource).toContain('{ video_urls: [videoUrlForTask] }');
         expect(writerSource).toContain('window.ScriptWriterVideo.completeSent()');
-        expect(writerSource.indexOf('const taskId = taskData.task_id')).toBeLessThan(
+        expect(writerSource).toContain('addMessage(\'user\', displayMessage, videoUrlForDisplay)');
+        expect(writerSource.indexOf('addMessage(\'user\', displayMessage, videoUrlForDisplay)')).toBeLessThan(
             writerSource.indexOf('window.ScriptWriterVideo.completeSent()'),
+        );
+        expect(writerSource.indexOf('window.ScriptWriterVideo.completeSent()')).toBeLessThan(
+            writerSource.indexOf('const taskId = taskData.task_id'),
         );
     });
 

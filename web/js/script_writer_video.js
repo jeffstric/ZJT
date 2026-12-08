@@ -177,6 +177,10 @@
         return hasVideo() ? attachment.url : '';
     }
 
+    function getExtractedScript() {
+        return attachment && attachment.extractedScript ? attachment.extractedScript : '';
+    }
+
     function buildRewriteMessage(instruction, extractedScript) {
         const requirement = (instruction || '').trim() || tr(
             'prompt_video_rewrite',
@@ -208,25 +212,26 @@
         return new Promise(resolve => setTimeout(resolve, ms));
     }
 
-    async function prepareMessage(instruction) {
+    async function prepareMessage(instruction, videoUrl = '', extractedScript = '') {
         if (attachment && attachment.uploading) {
             throw new Error(tr('script_video_wait_upload', '视频仍在上传，请等待上传完成'));
         }
-        if (!hasVideo()) {
+        const url = videoUrl || (attachment && attachment.url) || '';
+        const cachedScript = extractedScript || (attachment && attachment.extractedScript) || '';
+        if (!url) {
             if (attachment && attachment.error) throw new Error(attachment.error);
             return instruction;
         }
 
-        const currentAttachment = attachment;
-        if (currentAttachment.extractedScript) {
-            return buildRewriteMessage(instruction, currentAttachment.extractedScript);
+        if (cachedScript) {
+            return buildRewriteMessage(instruction, cachedScript);
         }
 
         const currentSessionId = getSessionId();
         const response = await fetch(`/api/session/${currentSessionId}/video-script-extract`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...authHeaders() },
-            body: JSON.stringify({ video_url: currentAttachment.url }),
+            body: JSON.stringify({ video_url: url }),
         });
         const created = await response.json().catch(() => ({}));
         if (!response.ok || !created.success || !created.task_id) {
@@ -248,7 +253,9 @@
                 if (!script || !script.trim()) {
                     throw new Error(tr('script_video_extract_empty', '视频提取结果为空，请重试'));
                 }
-                currentAttachment.extractedScript = script;
+                if (attachment) {
+                    attachment.extractedScript = script;
+                }
                 return buildRewriteMessage(instruction, script);
             }
             if (task.status === 'failed') {
@@ -288,6 +295,7 @@
         hasVideo,
         hasAttachment,
         getVideoUrl,
+        getExtractedScript,
         prepareMessage,
         buildRewriteMessage,
         refreshTranslations,

@@ -1679,12 +1679,19 @@
             const hasVideoAttachment = !!(window.ScriptWriterVideo && window.ScriptWriterVideo.hasVideo());
             const hasVideoDraft = !!(window.ScriptWriterVideo && window.ScriptWriterVideo.hasAttachment());
             let videoUrlForTask = '';
+            let videoUrlForDisplay = '';
+            let extractedScriptForTask = '';
             if (hasVideoDraft && !hasVideoAttachment) {
                 showError(window.t ? window.t('script_video_not_ready') : '视频尚未上传完成，请等待成功或移除后重试');
                 isProcessing = false;
                 sendBtn.disabled = false;
                 sendBtn.classList.remove('sending');
                 return;
+            }
+            if (hasVideoAttachment) {
+                videoUrlForDisplay = window.ScriptWriterVideo.getVideoUrl();
+                videoUrlForTask = videoUrlForDisplay;
+                extractedScriptForTask = window.ScriptWriterVideo.getExtractedScript();
             }
             let message;
             if (customMessage) {
@@ -1709,9 +1716,12 @@
             const displayMessage = message;
 
             if (isSystemMessage) {
-                addMessage('user', `🔄 ${displayMessage}`);
+                addMessage('user', `🔄 ${displayMessage}`, videoUrlForDisplay);
             } else {
-                addMessage('user', displayMessage);
+                addMessage('user', displayMessage, videoUrlForDisplay);
+            }
+            if (hasVideoAttachment) {
+                window.ScriptWriterVideo.completeSent();
             }
 
             showTypingIndicator();
@@ -1765,8 +1775,7 @@
 
                 if (hasVideoAttachment) {
                     updateStatus(window.t ? window.t('script_video_preparing') : '正在理解视频并准备改写素材...');
-                    message = await window.ScriptWriterVideo.prepareMessage(message);
-                    videoUrlForTask = window.ScriptWriterVideo.getVideoUrl();
+                    message = await window.ScriptWriterVideo.prepareMessage(message, videoUrlForTask, extractedScriptForTask);
                 }
 
                 const taskResponse = await fetch(`/api/session/${sessionId}/task`, {
@@ -1825,9 +1834,6 @@
                 }
                 const taskId = taskData.task_id;
                 taskCreated = true;
-                if (hasVideoAttachment) {
-                    window.ScriptWriterVideo.completeSent();
-                }
 
                 // 本轮回复的气泡容器：整次任务只创建一次，message 事件向其中累加。
                 // 不可移入下方 onMessage 回调——progress/tool_call/heartbeat 等每条
@@ -2150,7 +2156,7 @@
             return escapeHtml(content);
         }
 
-        function addMessage(role, content) {
+        function addMessage(role, content, videoUrl = '') {
             const messagesDiv = document.getElementById('chat-messages');
             const welcome = messagesDiv.querySelector('.welcome-card');
             if (welcome) {
@@ -2160,15 +2166,21 @@
 
             const messageDiv = document.createElement('div');
             messageDiv.className = `message ${role}-message`;
-            
+
             let renderedContent;
             if (role === 'assistant') {
                 renderedContent = renderMarkdown(content);
             } else {
                 renderedContent = escapeHtml(content);
             }
-            
-            messageDiv.innerHTML = `<div class="message-content">${renderedContent}</div>`;
+
+            let videoHtml = '';
+            if (videoUrl) {
+                const safeUrl = escapeHtmlAttr(videoUrl);
+                videoHtml = `<div class="message-video"><video controls playsinline preload="metadata" src="${safeUrl}"></video></div>`;
+            }
+
+            messageDiv.innerHTML = `<div class="message-content">${videoHtml}${renderedContent}</div>`;
             messagesDiv.appendChild(messageDiv);
             scrollToBottom();
             return messageDiv;

@@ -99,6 +99,27 @@
     background: rgba(220, 38, 38, 0.08);
 }
 
+.message-video {
+    margin-bottom: 10px;
+}
+
+.message-video video {
+    display: block;
+    max-width: 320px;
+    max-height: 180px;
+    width: 100%;
+    border-radius: var(--radius-md);
+    background: #111827;
+    object-fit: contain;
+}
+
+@media (max-width: 768px) {
+    .message-video video {
+        max-width: 100%;
+        max-height: 160px;
+    }
+}
+
 @media (max-width: 768px) {
     .input-container .message-input {
         padding-left: 46px;
