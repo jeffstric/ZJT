@@ -42,6 +42,7 @@ from model.users import UsersModel
 from model.user_tokens import UserTokensModel
 from model.world import WorldModel
 from model.character import CharacterModel
+from services.character_appearance_anchor_service import schedule_anchor_refresh
 from model.model import ModelModel
 from model.vendor_model import VendorModelModel
 from model.location import LocationModel
@@ -10905,6 +10906,9 @@ async def update_character_json(
             asyncio.to_thread(CharacterModel.get_by_id, character_id),
             timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
         )
+        # 参考图变了 → 外观锚点过期，异步重算（不阻塞本接口）
+        if {'reference_image', 'reference_images'} & set(update_fields):
+            schedule_anchor_refresh(character_id, reason='character_update')
         return JSONResponse(
             status_code=200,
             content={'code': 0, 'message': '更新成功', 'data': updated.to_dict() if updated else None}
@@ -11126,7 +11130,11 @@ async def create_character(
         )
 
         character = await asyncio.to_thread(CharacterModel.get_by_id, character_id)
-        
+
+        # 新角色带参考图 → 异步提取外观锚点（不阻塞本接口）
+        if image_path or reference_images_list:
+            schedule_anchor_refresh(character_id, reason='character_create')
+
         return JSONResponse(
             status_code=200,
             content={
@@ -11292,9 +11300,13 @@ async def update_character(
                 update_fields['reference_images'] = existing_images
 
         await asyncio.to_thread(CharacterModel.update, character_id, **update_fields)
-        
+
         character = await asyncio.to_thread(CharacterModel.get_by_id, character_id)
-        
+
+        # 参考图变了 → 外观锚点过期，异步重算（不阻塞本接口）
+        if {'reference_image', 'reference_images'} & set(update_fields):
+            schedule_anchor_refresh(character_id, reason='character_form_update')
+
         return JSONResponse(
             status_code=200,
             content={
@@ -12486,6 +12498,7 @@ async def add_character_reference_images(
 
         merged_images = existing_images + reference_images_list
         CharacterModel.update(character_id, reference_images=merged_images)
+        schedule_anchor_refresh(character_id, reason='reference_images_add')
 
         updated_character = CharacterModel.get_by_id(character_id)
         return JSONResponse(status_code=200, content={
@@ -12553,6 +12566,7 @@ async def delete_character_reference_image(
                 update_fields['reference_image'] = None
 
         CharacterModel.update(character_id, **update_fields)
+        schedule_anchor_refresh(character_id, reason='reference_images_delete')
 
         updated_character = CharacterModel.get_by_id(character_id)
         return JSONResponse(status_code=200, content={

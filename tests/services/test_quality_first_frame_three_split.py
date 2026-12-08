@@ -347,7 +347,10 @@ def test_generate_image_puts_three_capture_first(monkeypatch):
     assert "three_118.png" in urls[0], urls
     assert urls[1] == "http://x/harry.png"
     assert "图1是3D空间构图：本镜机位视角" in (captured["prompt"] or "")
-    assert "成图的左右以这张图为准，不要左右对调" in (captured["prompt"] or "")
+    # 2026-12-08 精简：图1 说明里与构图指令/优先级重复的三句已删，
+    # 这里改为断言它们确实不再出现（防止回退）。
+    assert "成图的左右以这张图为准" not in (captured["prompt"] or "")
+    assert "不改走廊朝向" not in (captured["prompt"] or "")
 
 
 def test_build_composition_directive_real_chain():

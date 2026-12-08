@@ -109,6 +109,10 @@ from task.pipeline_drivers.h3_prompt_optimize_util import (
     prompt_marks_first_or_last_frame,
 )
 from services.storyboard_first_frame_grid_service import StoryboardFirstFrameGridService
+from services.character_appearance_anchor_service import (
+    build_anchor_block,
+    extract_offscreen_names,
+)
 from services.storyboard_quality_sequence import (
     get_storyboard_quality_location_reference_coordinator,
 )
@@ -995,13 +999,12 @@ class StoryboardAgentCliService:
             return None
         return {
             "type": "3D空间构图",
-            "name": (
-                "本镜机位视角。成图的左右以这张图为准，不要左右对调；"
-                "人物朝向（正脸/侧脸/背影）也以这张图与构图指令的"
-                "正位/前侧3/4位/侧位/后侧3/4位/背位标注为准；"
-                "后面的场景图只提供材质和气氛，不改走廊朝向，"
-                "也不改人物在画面的哪一侧"
-            ),
+            # 图1 的说明只保留「本镜机位视角」。原先挂在 name 上的三句
+            # （左右以这张图为准 / 朝向以构图指令标注为准 / 场景图不改朝向）
+            # 与构图指令站位句、固定尾段朝向档位释义、参考图使用优先级三处重复，
+            # 且第三句硬编码「走廊」（本镜可能是大堂）。2026-12-08 A/B 实测
+            # （3 分镜 × 4 臂 × 4 次）站位 12/12 全程成立，删除无副作用。
+            "name": "本镜机位视角",
             "url": _public_upload_url(url),
             "source_type": "three_shot",
         }
@@ -1410,9 +1413,19 @@ class StoryboardAgentCliService:
                 )
             else:
                 image_urls = self._resolve_image_edit_urls(context, source_image, reference_urls)
+                legend_items = self._with_source_image_legend(reference_items, context, source_image)
+                # 角色外观锚点（防多人相似角色身份串味）：放在画面描述之后、参考图
+                # 说明之前，图号与 legend_items 的 1-based 位置一致。锚点缺失/过期/
+                # 单人镜头时返回空串，不影响原有提示词。
+                anchor_block = build_anchor_block(
+                    legend_items, world_id,
+                    exclude_names=extract_offscreen_names(prompt_text),
+                )
+                if anchor_block:
+                    prompt_text = f"{str(prompt_text or '').rstrip()}\n\n{anchor_block}"
                 prompt_text = self._append_reference_prompt_suffix(
                     prompt_text,
-                    self._with_source_image_legend(reference_items, context, source_image),
+                    legend_items,
                 )
                 if isolation_prompt:
                     # 机位隔离指令段放图例之后（图号引用与图例行对齐）、

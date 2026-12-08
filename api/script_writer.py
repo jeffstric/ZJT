@@ -91,6 +91,7 @@ _load_api_config()
 from model.world import WorldModel
 from model.script import ScriptModel
 from model.character import CharacterModel
+from services.character_appearance_anchor_service import schedule_anchor_refresh
 from model.location import LocationModel
 from model.props import PropsModel
 from model.vendor_model import VendorModelModel
@@ -3373,6 +3374,9 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                             default_voice=default_voice,
                             voice_desc=voice_desc
                         )
+                        # 带参考图的角色入库后异步提取外观锚点（不阻塞拆分流程）
+                        if reference_image or reference_images:
+                            schedule_anchor_refresh(char_id, reason='script_split_upsert')
                         # 确保 CDN mapping（图片 + 音频）
                         try:
                             from utils.media_mapping_util import ensure_entity_image_mapping

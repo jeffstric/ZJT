@@ -25,6 +25,7 @@ class Character:
         self.other_info = kwargs.get('other_info')
         self.reference_image = kwargs.get('reference_image')
         self.reference_images = kwargs.get('reference_images')
+        self.appearance_anchor = kwargs.get('appearance_anchor')
         self.default_voice = kwargs.get('default_voice')
         self.voice_desc = kwargs.get('voice_desc')
         self.emotion_voices = kwargs.get('emotion_voices')
@@ -50,6 +51,13 @@ class Character:
             except:
                 pass
 
+        appearance_anchor = self.appearance_anchor
+        if isinstance(appearance_anchor, str):
+            try:
+                appearance_anchor = json.loads(appearance_anchor)
+            except:
+                pass
+
         return {
             'id': self.id,
             'world_id': self.world_id,
@@ -62,6 +70,7 @@ class Character:
             'other_info': self.other_info,
             'reference_image': self.reference_image,
             'reference_images': reference_images,
+            'appearance_anchor': appearance_anchor,
             'default_voice': self.default_voice,
             'voice_desc': self.voice_desc,
             'emotion_voices': emotion_voices,
@@ -489,6 +498,53 @@ class CharacterModel:
             raise
     
     @staticmethod
+    def update_appearance_anchor(record_id: int, anchor: Optional[Dict[str, Any]]) -> int:
+        """写入/清空角色生图外观锚点（JSON）。
+
+        锚点只由 services/character_appearance_anchor_service 维护，故不放进
+        update() 的 allowed_fields，避免被角色编辑接口误改。
+        anchor 为 None 时清空（例如参考图被删、提取失败需要重算）。
+        """
+        payload = json.dumps(anchor, ensure_ascii=False) if anchor else None
+        sql = "UPDATE `character` SET `appearance_anchor` = %s WHERE id = %s"
+        try:
+            return execute_update(sql, (payload, record_id))
+        except Exception as e:
+            logger.error(f"Failed to update appearance_anchor for character {record_id}: {e}")
+            raise
+
+    @staticmethod
+    def list_appearance_anchors_by_world(world_id: int) -> Dict[str, Dict[str, Any]]:
+        """世界下全部角色的外观锚点，name → 解析后的 JSON（无锚点的角色不出现在结果里）。
+
+        供生成分镜图时按角色名取锚点；只取 name + appearance_anchor 两列，
+        不拉整行，避免把角色设定带进提示词拼装路径。
+        """
+        sql = (
+            "SELECT name, appearance_anchor FROM `character` "
+            "WHERE world_id = %s AND appearance_anchor IS NOT NULL"
+        )
+        try:
+            rows = execute_query(sql, (world_id,), fetch_all=True) or []
+        except Exception as e:
+            logger.error(f"Failed to list appearance anchors for world {world_id}: {e}")
+            return {}
+        anchors: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            name = str((row or {}).get('name') or '').strip()
+            raw = (row or {}).get('appearance_anchor')
+            if not name or not raw:
+                continue
+            if isinstance(raw, str):
+                try:
+                    raw = json.loads(raw)
+                except Exception:
+                    continue
+            if isinstance(raw, dict) and str(raw.get('features') or '').strip():
+                anchors[name] = raw
+        return anchors
+
+    @staticmethod
     def delete(record_id: int) -> int:
         """
         Delete character record by ID
@@ -531,6 +587,7 @@ CREATE TABLE IF NOT EXISTS `character` (
   `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   `reference_images` text COLLATE utf8mb4_unicode_ci COMMENT 'Multiple reference images JSON array',
+  `appearance_anchor` text COLLATE utf8mb4_unicode_ci COMMENT '生图外观锚点(JSON)：features/source_url/model/extracted_at；由 VL 读角色参考图自动提取，生图提示词按本镜图号拼装',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_world_name` (`world_id`,`name`),
   KEY `idx_world_id` (`world_id`),
