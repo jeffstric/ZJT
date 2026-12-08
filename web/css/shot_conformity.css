@@ -35,6 +35,117 @@
     filter: brightness(1.08);
 }
 
+/* ==================== 时间轴缩略图右上角的审查角标 ==================== */
+
+/* Grid 徽标是文字 chip，时间轴缩略图太小（竖屏仅 72px 宽，右下已被时长与
+   复制/删除占满），这里只出图标；颜色/图标与 Grid 徽标同源（VERDICT_TONE）。 */
+.scf-tl-badge {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    z-index: 4;
+    width: 18px;
+    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 1px solid rgba(15, 23, 42, 0.4);
+    border-radius: 6px;
+    background: rgba(15, 23, 42, 0.72);
+    color: #e2e8f0;
+    line-height: 0;
+    backdrop-filter: blur(4px);
+}
+
+/* 无结论时的隐藏占位：类选择器的 display 会盖掉 UA 的 [hidden]，必须显式还原 */
+.scf-tl-badge[hidden] {
+    display: none;
+}
+
+.scf-tl-badge .sb-icon {
+    width: 12px !important;
+    height: 12px !important;
+}
+
+.scf-tl-badge.clickable {
+    cursor: pointer;
+}
+
+.scf-tl-badge.clickable:hover {
+    filter: brightness(1.2);
+    border-color: rgba(255, 255, 255, 0.55);
+}
+
+.scf-tl-badge.tone-pass { color: #34d399; }
+.scf-tl-badge.tone-flawed { color: #fbbf24; }
+.scf-tl-badge.tone-fail { color: #f87171; }
+.scf-tl-badge.tone-reviewing { color: #60a5fa; }
+.scf-tl-badge.tone-stale { color: #fb923c; }
+.scf-tl-badge.tone-error { color: #94a3b8; }
+
+/* 窄幅缩略图（9:16 / 3:4，固定宽 72px）：角标缩小贴角，给左上角标题牌让位 */
+.scene-timeline-list[data-ratio="9:16"] .scf-tl-badge,
+.scene-timeline-list[data-ratio="3:4"] .scf-tl-badge {
+    width: 14px;
+    height: 14px;
+    top: 3px;
+    right: 3px;
+    border-radius: 5px;
+}
+
+.scene-timeline-list[data-ratio="9:16"] .scf-tl-badge .sb-icon,
+.scene-timeline-list[data-ratio="3:4"] .scf-tl-badge .sb-icon {
+    width: 10px !important;
+    height: 10px !important;
+}
+
+/* ==================== 头部「3D 审查」汇总条 ==================== */
+
+.scf-summary {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.04);
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+    cursor: default;
+}
+
+.scf-summary-label {
+    color: var(--muted);
+    font-weight: 700;
+}
+
+.scf-summary-count {
+    color: #475569;
+    font-variant-numeric: tabular-nums;
+}
+
+.scf-summary-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    font-variant-numeric: tabular-nums;
+}
+
+.scf-summary-item .sb-icon {
+    width: 11px !important;
+    height: 11px !important;
+}
+
+.scf-summary-item.tone-pass { color: #059669; }
+.scf-summary-item.tone-flawed { color: #b45309; }
+.scf-summary-item.tone-fail { color: #dc2626; }
+.scf-summary-item.tone-reviewing { color: #2563eb; }
+.scf-summary-item.tone-stale { color: #c2410c; }
+.scf-summary-item.tone-error { color: #64748b; }
+
 /* ==================== 「成图 vs 3D 空间」对比弹窗 ==================== */
 
 .scf-dialog-overlay {

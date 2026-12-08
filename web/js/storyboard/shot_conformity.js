@@ -19,6 +19,8 @@
 import state, { isSpatialGenerationAvailable } from './state.js';
 import * as api from './api.js';
 import { t as i18nT, showToast } from './utils.js';
+// icons.js 无任何 import，不构成环：角标/汇总条复用站内同一套 SVG 图标
+import { icon } from './icons.js';
 
 // sceneId（字符串）→ { report, reviewing }。与分镜对象的生命周期解耦：页面重新
 // 拉取故事板会换一批分镜对象，已取到的结论不能跟着丢。
@@ -81,6 +83,19 @@ function confidenceLabel(code) {
 
 // ==================== 分镜卡徽标 ====================
 
+/**
+ * 结论 → 视觉语义（tone + 图标名）。Grid 卡片徽标用文字 + 状态色，时间轴角标用
+ * 图标 + 同一套色，两处语义必须一致，所以色与图标只在这里定义一次。
+ */
+const VERDICT_TONE = {
+    reviewing: { tone: 'reviewing', icon: 'loading' },
+    stale: { tone: 'stale', icon: 'warning' },
+    fail: { tone: 'fail', icon: 'error' },
+    flawed: { tone: 'flawed', icon: 'warning' },
+    pass: { tone: 'pass', icon: 'success' },
+    error: { tone: 'error', icon: 'error' },
+};
+
 function badgeView(sceneId) {
     const entry = entries.get(String(sceneId));
     if (!entry) return null;
@@ -88,6 +103,7 @@ function badgeView(sceneId) {
     if (entry.reviewing || (report && report.verdict === 'pending')) {
         return {
             cls: 'running',
+            ...VERDICT_TONE.reviewing,
             label: i18nT('shot_conformity_badge_reviewing', '3D审查中'),
             title: i18nT('shot_conformity_title_reviewing', '视觉模型正在审查这张分镜图是否符合 3D 空间…'),
         };
@@ -101,6 +117,7 @@ function badgeView(sceneId) {
     if (isFinalAndStale(report)) {
         return {
             cls: 'running',
+            ...VERDICT_TONE.stale,
             clickable: true,
             label: i18nT('shot_conformity_badge_stale', '3D已改·待复审'),
             title: [i18nT('shot_conformity_title_stale', '审查之后 3D 空间已修改，这条结论可能已过期：请在 3D 预览里重新审查'), clickHint].filter(Boolean).join('\n'),
@@ -111,6 +128,7 @@ function badgeView(sceneId) {
         const detail = first ? `${dimensionLabel(first.dimension)}：${first.actual || first.expected || ''}` : '';
         return {
             cls: 'failed',
+            ...VERDICT_TONE.fail,
             clickable: true,
             label: i18nT('shot_conformity_badge_fail', '不符3D'),
             title: [report.summary, detail, limitedNote, clickHint].filter(Boolean).join('\n'),
@@ -121,6 +139,7 @@ function badgeView(sceneId) {
         const detail = first ? `${dimensionLabel(first.dimension)}：${first.actual || first.expected || ''}` : '';
         return {
             cls: 'warning',
+            ...VERDICT_TONE.flawed,
             clickable: true,
             label: i18nT('shot_conformity_badge_flawed', '有瑕疵'),
             title: [report.summary, detail, limitedNote, clickHint].filter(Boolean).join('\n'),
@@ -129,6 +148,7 @@ function badgeView(sceneId) {
     if (report.verdict === 'pass') {
         return {
             cls: 'ready',
+            ...VERDICT_TONE.pass,
             clickable: true,
             label: i18nT('shot_conformity_badge_pass', '符合3D'),
             title: [report.summary, limitedNote, clickHint].filter(Boolean).join('\n'),
@@ -137,6 +157,7 @@ function badgeView(sceneId) {
     if (report.verdict === 'error') {
         return {
             cls: 'idle',
+            ...VERDICT_TONE.error,
             clickable: true,
             label: i18nT('shot_conformity_badge_error', '3D审查失败'),
             title: [i18nT('shot_conformity_title_error', '审查未完成'), report.error, clickHint].filter(Boolean).join('：'),
@@ -163,6 +184,111 @@ export function shotConformityBadgeHtml(scene) {
         + `title="${window.escapeHtmlAttr(view.title)}">${window.escapeHtml(view.label)}</span>`;
 }
 
+/**
+ * 时间轴缩略图右上角的审查角标（Grid 卡片状态行徽标的紧凑版）。
+ *
+ * 与 Grid 用同一套结论语义（tone / 颜色 / 悬停摘要 / 点击开对比弹窗），只是尺寸
+ * 太小放不下文字——时间轴缩略图竖屏时只有 72px 宽，右下已被时长与复制/删除占满，
+ * 所以这里只出图标。
+ *
+ * 元素挂在 .scene-timeline-item 下、.scene-timeline-thumb **外面**（兄弟节点）：
+ *  - 缩略图局部刷新（updateSceneThumb）只换 thumb 的 innerHTML，角标不受影响；
+ *  - 点角标不会连带切镜（角标不在 [data-scene] 内），不会触发整板重绘。
+ */
+export function shotConformityTimelineBadgeHtml(scene) {
+    const id = String(scene?.id ?? '');
+    if (!id || !scene?.firstFrameUrl || !hasThreeCode(scene)) return '';
+    ensureBadgeClickBinding();
+    const view = badgeView(id);
+    if (!view) {
+        // 有图可审查但结论还没到：留隐藏占位，结论到达后由 mountOrRepaintBadge 原位替换
+        return `<span class="scf-tl-badge" data-shot-conformity-badge="${window.escapeHtmlAttr(id)}" `
+            + `data-scf-variant="timeline" hidden></span>`;
+    }
+    const clickable = view.clickable ? ' clickable' : '';
+    return `<button type="button" class="scf-tl-badge tone-${view.tone}${clickable}"`
+        + ` data-shot-conformity-badge="${window.escapeHtmlAttr(id)}" data-scf-variant="timeline"`
+        + ` title="${window.escapeHtmlAttr(view.title)}" aria-label="${window.escapeHtmlAttr(view.label)}">`
+        + `${icon(view.icon, 12)}</button>`;
+}
+
+// ==================== 全板审查概览 ====================
+
+/** i18n 模板占位符替换（utils.t 不支持 params，这里自己补一份最小实现）。 */
+function tpl(text, params) {
+    return String(text || '').replace(/\{\{?(\w+)\}?}/g, (match, key) => (
+        params && params[key] !== undefined ? String(params[key]) : match
+    ));
+}
+
+/**
+ * 全板审查进度与各结论计数。
+ * eligible = 有首帧图 + 有 3D 空间代码的镜（只有这些镜会被后台审查）；
+ * reviewed = 其中已经出结论的镜；其余结论计数互斥，加起来等于 reviewed。
+ */
+export function shotConformitySummary() {
+    const scenes = Array.isArray(state.scenes) ? state.scenes : [];
+    const counts = { pass: 0, flawed: 0, fail: 0, pending: 0, error: 0, stale: 0 };
+    let eligible = 0;
+    let reviewed = 0;
+    for (const scene of scenes) {
+        if (!scene || !scene.firstFrameUrl || !hasThreeCode(scene)) continue;
+        eligible += 1;
+        const entry = entries.get(String(scene.id));
+        const report = entry ? entry.report : null;
+        // 与 badgeView 的优先级一致：手动复审进行中一律算「审查中」
+        if (entry && entry.reviewing) {
+            reviewed += 1;
+            counts.pending += 1;
+            continue;
+        }
+        if (!report) continue;
+        reviewed += 1;
+        // 过期的最终结论单独计（不再计入 pass/flawed/fail），各计数互斥
+        if (isFinalAndStale(report)) {
+            counts.stale += 1;
+            continue;
+        }
+        if (report.verdict === 'pending') counts.pending += 1;
+        else if (report.verdict === 'pass') counts.pass += 1;
+        else if (report.verdict === 'flawed') counts.flawed += 1;
+        else if (report.verdict === 'fail') counts.fail += 1;
+        else if (report.verdict === 'error') counts.error += 1;
+    }
+    return { eligible, reviewed, ...counts };
+}
+
+/**
+ * 时间轴/Grid 头部的审查汇总条。板里没有可审查的镜时不出（不占位置）。
+ * 结论计数只用图标 + 数字，文字含义放在 title 里。
+ */
+export function shotConformitySummaryHtml() {
+    const s = shotConformitySummary();
+    if (!s.eligible) return '';
+    const reviewedText = tpl(
+        i18nT('shot_conformity_summary_reviewed', '已审 {done}/{total}'),
+        { done: s.reviewed, total: s.eligible },
+    );
+    const chips = [
+        { tone: 'pass', icon: 'success', count: s.pass, label: i18nT('shot_conformity_badge_pass', '符合3D') },
+        { tone: 'flawed', icon: 'warning', count: s.flawed, label: i18nT('shot_conformity_badge_flawed', '有瑕疵') },
+        { tone: 'fail', icon: 'error', count: s.fail, label: i18nT('shot_conformity_badge_fail', '不符3D') },
+        { tone: 'reviewing', icon: 'loading', count: s.pending, label: i18nT('shot_conformity_badge_reviewing', '3D审查中') },
+        { tone: 'stale', icon: 'warning', count: s.stale, label: i18nT('shot_conformity_badge_stale', '3D已改·待复审') },
+        { tone: 'error', icon: 'error', count: s.error, label: i18nT('shot_conformity_badge_error', '3D审查失败') },
+    ].filter((chip) => chip.count > 0);
+    const detail = [
+        i18nT('shot_conformity_summary_detail', '已审 {done} / {total} 个可审查分镜'),
+        ...chips.map((chip) => `${chip.label} ${chip.count}`),
+    ].join(' · ');
+    return `<span class="scf-summary" data-shot-conformity-summary title="${window.escapeHtmlAttr(detail)}">`
+        + `<span class="scf-summary-label">${window.escapeHtml(i18nT('shot_conformity_summary_label', '3D审查'))}</span>`
+        + `<span class="scf-summary-count">${window.escapeHtml(reviewedText)}</span>`
+        + chips.map((chip) => `<span class="scf-summary-item tone-${chip.tone}">${icon(chip.icon, 11)}`
+            + `<b>${chip.count}</b></span>`).join('')
+        + `</span>`;
+}
+
 // ==================== 「成图 vs 3D 空间」对比弹窗 ====================
 //
 // 分镜卡徽标（不符3D/有瑕疵/符合3D/审查失败）点击打开：左右对比分镜成图与 3D 机位
@@ -176,7 +302,7 @@ export function shotConformityBadgeHtml(scene) {
 let activeDialog = null;       // { overlay, sceneId } 弹窗打开期间有效
 let badgeClicksBound = false;
 
-/** document 级事件委托：徽标由本模块原位重绘（repaintBadge），委托不依赖元素生命周期。 */
+/** document 级事件委托：徽标由本模块原位重绘（mountOrRepaintBadge），委托不依赖元素生命周期。 */
 function ensureBadgeClickBinding() {
     if (badgeClicksBound || typeof document === 'undefined') return;
     badgeClicksBound = true;
@@ -374,14 +500,72 @@ function _bindDialogEscape(root) {
     observer.observe(document.body, { childList: true });
 }
 
-/** 结论变化后原位替换分镜卡上的徽标元素（没有该元素的卡交给常规重绘）。 */
-function repaintBadge(sceneId) {
+/**
+ * 确保该镜的角标节点**存在**并刷新。
+ * 同一镜可能在两处出现（Grid 卡片状态行 + 时间轴角标），按元素上的
+ * data-scf-variant 分派各自的渲染函数，两个视图一起刷新。
+ *
+ * 背景（2026-12-07 真机反馈「分镜右上角 3D 审查角标必须刷新页面才显示」）：
+ * 1. 分镜图首次生成前 `scene.firstFrameUrl` 为空，`shotConformityTimelineBadgeHtml`
+ *    直接 `return ''` → 时间轴上**根本没有角标节点**；
+ * 2. 图就绪后 polling.js `finishScenePolling` → `applySceneUpdate` → `updateSceneThumb`
+ *    对时间轴只换 `.scene-timeline-thumb` 的 innerHTML（角标是它的**兄弟节点**，
+ *    见 shotConformityTimelineBadgeHtml 注释），节点依然不存在；
+ * 3. `watchShotConformity` 轮询到结论 → `applyReport` → 原 repaintBadge →
+ *    `querySelectorAll('[data-shot-conformity-badge]')` 找不到该镜节点 → 什么都不做；
+ * 4. 刷新页面时 `loadShotConformityMap` 先把结论灌进 entries 再整板 render，
+ *    `badgeView` 有值 → 角标才出现。
+ *
+ * 本函数在原 repaintBadge 基础上补「节点缺失就按挂载点插入」，让守望轮询自愈。
+ * 挂载点用 DOM 属性契约定位（不 import render.js，保持本模块的独立约定）：
+ * - 时间轴：`.scene-timeline-item[data-scene-item]` → 插到 `.scene-timeline-thumb` 之后；
+ * - Grid：`.storyboard-card[data-scene]` → 追加到 `.card-status` 末尾。
+ */
+function mountOrRepaintBadge(sceneId) {
     if (typeof document === 'undefined') return;
     const id = String(sceneId);
-    const html = shotConformityBadgeHtml(findScene(id));
+    const scene = findScene(id);
+    let found = false;
     document.querySelectorAll('[data-shot-conformity-badge]').forEach((node) => {
-        if (String(node.getAttribute('data-shot-conformity-badge')) === id) node.outerHTML = html;
+        if (String(node.getAttribute('data-shot-conformity-badge')) !== id) return;
+        found = true;
+        const html = node.getAttribute('data-scf-variant') === 'timeline'
+            ? shotConformityTimelineBadgeHtml(scene)
+            : shotConformityBadgeHtml(scene);
+        node.outerHTML = html;
     });
+    if (found) return;
+    // 节点缺失：按挂载点补建。html 为空（无图 / 无 3D 代码）时不插。
+    const timelineItem = document.querySelector(`.scene-timeline-item[data-scene-item="${id}"]`);
+    if (timelineItem) {
+        const html = shotConformityTimelineBadgeHtml(scene);
+        const thumb = timelineItem.querySelector('.scene-timeline-thumb');
+        if (html && thumb) thumb.insertAdjacentHTML('afterend', html);
+    }
+    const cardStatus = document.querySelector(`.storyboard-card[data-scene="${id}"] .card-status`);
+    if (cardStatus) {
+        const html = shotConformityBadgeHtml(scene);
+        if (html) cardStatus.insertAdjacentHTML('beforeend', html);
+    }
+}
+
+/**
+ * 对外挂点：图刚就绪时先把角标节点补建出来（结论未到就是隐藏占位）。
+ *
+ * 与 `watchShotConformity` 分工：守望负责轮询后台结论并原位替换；本函数负责
+ * 「节点先存在」——否则首帧就绪那一刻 DOM 里没有角标元素，结论到达时无处可替换。
+ * 无图 / 无 3D 代码时内部 html 函数返回空串，不会插入任何节点，调用方无需预检。
+ */
+export function mountShotConformityBadge(sceneId) {
+    mountOrRepaintBadge(sceneId);
+}
+
+/** 结论变化后原位刷新头部汇总条（不在当前视图时找不到元素，自动跳过）。 */
+function repaintSummary() {
+    if (typeof document === 'undefined') return;
+    const node = document.querySelector('[data-shot-conformity-summary]');
+    if (!node) return;
+    node.outerHTML = shotConformitySummaryHtml();
 }
 
 // ==================== 3D 预览弹窗里的结论面板 ====================
@@ -495,9 +679,12 @@ function applyReport(sceneId, report) {
     const entry = entryOf(sceneId, true);
     const changed = JSON.stringify(entry.report) !== JSON.stringify(report || null);
     entry.report = report || null;
+    // 角标每次都走 mountOrRepaintBadge（不受 changed 门控）：角标节点可能因
+    // 「图刚就绪但整板还没重渲」而缺失，此时结论没变也需要补建节点。
+    mountOrRepaintBadge(sceneId);
     if (changed) {
-        repaintBadge(sceneId);
         repaintActivePanel(sceneId);
+        repaintSummary();
     }
     return changed;
 }
@@ -533,11 +720,14 @@ export async function loadShotConformityMap(storyboardId) {
         if (report.verdict === 'pending') pendingIds.push(id);
     }
     pendingIds.forEach((id) => watchShotConformity(id));
-    // 页面已渲染过（重新拉取故事板）：原位刷新已有徽标
+    // 页面已渲染过（重新拉取故事板）：原位刷新已有徽标；节点缺失的按挂载点补建
     if (typeof document !== 'undefined') {
+        const ids = new Set(Object.keys(items));
         document.querySelectorAll('[data-shot-conformity-badge]').forEach((node) => {
-            repaintBadge(node.getAttribute('data-shot-conformity-badge'));
+            ids.add(String(node.getAttribute('data-shot-conformity-badge')));
         });
+        ids.forEach((id) => mountOrRepaintBadge(id));
+        repaintSummary();
     }
 }
 
@@ -616,8 +806,9 @@ export async function reviewShotConformity(sceneId) {
     const entry = entryOf(id, true);
     if (entry.reviewing) return entry.report;
     entry.reviewing = true;
-    repaintBadge(id);
+    mountOrRepaintBadge(id);
     repaintActivePanel(id);
+    repaintSummary();
     try {
         const scene = findScene(id);
         if (hasThreeCode(scene)) {
@@ -655,8 +846,9 @@ export async function reviewShotConformity(sceneId) {
         showToast(error?.message || i18nT('shot_conformity_title_error', '审查未完成'), 'error');
     } finally {
         entry.reviewing = false;
-        repaintBadge(id);
+        mountOrRepaintBadge(id);
         repaintActivePanel(id);
+        repaintSummary();
     }
     return entry.report;
 }

@@ -200,8 +200,23 @@ Authorization（或 `?auth_token=`）解析注入的 `request.state.user_id`；`
 截图（`ensureThreeShotRefImage(refresh:true)`，让审查对照当前 3D）→ 调审查接口。
 
 **前端展示**：
-- 分镜卡状态行徽标：红「不符3D」/ 绿「符合3D」/ 黄「有瑕疵」「3D审查中」
+- 分镜卡状态行徽标（Grid 视图）：红「不符3D」/ 绿「符合3D」/ 黄「有瑕疵」「3D审查中」
   「3D已改·待复审」/ 灰「3D审查失败」，悬停给摘要与第一条问题。未审查不出徽标。
+- **时间轴缩略图右上角角标**（2026-12-07，时间轴是默认视图，Grid 只是总览：
+  审查结论原先只在 Grid 卡片上，用户从 Grid 切回时间轴就看不到「哪几镜不对」）：
+  与 Grid 徽标**同源同语义**（结论 → tone + 图标只在 `VERDICT_TONE` 里定义一次），
+  但只出图标不出文字——时间轴缩略图竖屏时只有 72px 宽，右下已被时长与复制/删除
+  占满，文字 chip 必然重叠。颜色：绿=符合 / 黄=有瑕疵 / 红=不符 / 蓝转圈=审查中 /
+  橙=3D已改待复审 / 灰=审查失败；悬停 tooltip 与 aria-label 给完整文案；点击同样开
+  对比弹窗。元素挂在 `.scene-timeline-item` 下、`.scene-timeline-thumb` **外面**
+  （兄弟节点）：缩略图局部刷新只换 thumb 的 innerHTML，角标不受影响；点角标也不会
+  连带切镜（角标不在 `[data-scene]` 内），不触发整板重绘。窄画幅（9:16 / 3:4 固定宽
+  72px）下角标缩到 14px 贴角，左上角标题牌同步缩字号，两者互不重叠。
+- **头部「3D 审查」汇总条**（时间轴 / Grid 头部共用）：`3D审查 已审 5/7 ✓2 ⚠1 ✕1 ⟳1`，
+  让「后台到底审了没有、审了多少」一眼可见（审查是异步的，可能跑好几分钟）。
+  `eligible` = 有首帧图 + 有 3D 空间代码的镜（只有这些镜会被审查），`reviewed` =
+  其中已出结论的镜；各结论计数互斥（过期的最终结论单独计入「待复审」，不再重复
+  计入符合/瑕疵/不符），加起来等于 `reviewed`。板里没有可审查的镜时整条不出现。
 - **徽标点击 → 「成图 vs 3D 空间」对比弹窗**（2026-11-28）：有最终结论的徽标可点击
   （不符 / 有瑕疵 / 符合 / 审查失败 / 待复审都行，审查中不可点）。弹窗自管理（`shot_conformity.js`
   插入 body、document 级点击委托，不依赖 render.js）：上排左右对比**分镜成图与 3D
@@ -214,9 +229,45 @@ Authorization（或 `?auth_token=`）解析注入的 `request.state.user_id`；`
 - 图就绪后前端每 4 秒问一次后台审查结果（上限 150 秒）；机位保存后向服务端对一次账
   （旧结论标成待复审）。
 
-徽标元素自带 `data-shot-conformity-badge` 标记，结论变化时模块**原位替换**该元素，
-不依赖 `render.js` 重绘——前端模块不静态依赖 `render.js` / `spatial_3d_preview.js` /
-`three_shot_capture.js`（后者用动态 import），不引入导入环。
+徽标元素自带 `data-shot-conformity-badge` 标记（另带 `data-scf-variant` 区分
+Grid 徽标 / 时间轴角标两种渲染），结论变化时模块用 `mountOrRepaintBadge`
+**原位替换或按挂载点补建**该元素——同一镜在两处出现时两处一起刷新，不依赖
+`render.js` 重绘。汇总条自带 `data-shot-conformity-summary` 标记，同样由模块原位替换。
+前端模块不静态依赖 `render.js` / `spatial_3d_preview.js` /
+`three_shot_capture.js`（后者用动态 import），不引入导入环；只多静态依赖
+`icons.js`（无任何 import，不成环）。
+
+> **⚠️ 为什么必须「补建」而不只是「原位替换」（2026-12-07 真机回归）**
+>
+> 现象：分镜图**第一次**生成后，右上角 3D 审查角标不显示，必须刷新页面才出现。
+>
+> 链路：
+> 1. 图生成前 `scene.firstFrameUrl` 为空，`shotConformityTimelineBadgeHtml` 直接
+>    `return ''` → 时间轴上**根本没有角标节点**；
+> 2. 图就绪后 `polling.js` `finishScenePolling` → `applySceneUpdate` →
+>    `updateSceneThumb` 对时间轴只换 `.scene-timeline-thumb` 的 innerHTML
+>    （角标是它的**兄弟节点**），节点依然不存在；
+> 3. `watchShotConformity` 轮询到结论 → `applyReport` → 原 `repaintBadge` →
+>    `querySelectorAll('[data-shot-conformity-badge]')` 找不到该镜节点 → 什么都不做；
+> 4. 刷新页面时 `loadShotConformityMap` 先把结论灌进 `entries` 再整板 render，
+>    `badgeView` 有值 → 角标才出现。
+>
+> 修法：`mountOrRepaintBadge(sceneId)` 在原位替换之外补「节点缺失就按挂载点插入」
+> ——时间轴插到 `.scene-timeline-thumb` 之后，Grid 追加到 `.card-status` 末尾。
+> `applyReport` 每次都调它（不受 `changed` 门控：节点可能因「图刚就绪但整板还没
+> 重渲」而缺失，此时结论没变也需要补建）。挂载点用 DOM 属性契约定位
+> （`[data-scene-item]` / `[data-scene]`），不 import `render.js`，保持模块独立约定。
+>
+> **第二个漏洞：守望可能根本不启动**（同一天补）。`polling.js` 的
+> `finishScenePolling` 原本第一行就是 `if (!pollHadActivity[sceneId]) return;`，
+> 而 `pollHadActivity` 只在「本轮轮询见过进行中任务」时才置位。`SCHEDULER_OPTS.initial`
+> 是 2000ms——若首轮轮询时图已生成完（生成极快 / 轮询被推迟），`hasRunning(data)`
+> 为假 → `pollHadActivity` 始终为空 → 早退 → **守望与节点补建都不会执行**。
+> 现在 `mountShotConformityBadge(sceneId)` + `watchShotConformity(sceneId)` 提到
+> 该门控**之前**无条件执行（两者对「无图 / 无 3D 代码」都自行跳过）；
+> `loadSceneCandidates` 回写 `firstFrameUrl` 之后再补建一次角标节点。
+> 批量路径（`auto_missing_images.js`）同样补上 `mountShotConformityBadge`——
+> 它的 `updateSceneThumb` 对时间轴同样只换 thumb 内部，不会带着角标重渲。
 
 ## 8. 并发、幂等与过期
 
@@ -261,7 +312,7 @@ web/js/storyboard/shot_conformity.js           前端模块
 web/css/shot_conformity.css                    样式
 tests/services/test_shot_conformity_review.py  后端测试
 web/tests/shot_conformity.test.js              前端测试
-web/i18n/locales/{zh-CN,en}/index.json         里 shot_conformity_* 开头的 45 个键
+web/i18n/locales/{zh-CN,en}/index.json         里 shot_conformity_* 开头的 69 个键
 ```
 
 **现有代码里的挂点**（全部带 `[shot-conformity]` 标记，全局搜索即可定位；摘除模块
@@ -272,7 +323,7 @@ web/i18n/locales/{zh-CN,en}/index.json         里 shot_conformity_* 开头的 4
 | `api/storyboard.py` | import；`get_scene_task_status` 内 `spawn_shot_conformity_review(...)` 一行；文件末尾 `mount_shot_conformity_router(app)`（内含 `app.include_router(build_shot_conformity_router(...), prefix=router.prefix)`，导入期不执行） |
 | `server.py` | enterprise 加载之后 `mount_shot_conformity_router(app)` 一行（独立 try，挂载失败只丢审查路由） |
 | `services/storyboard_agent_cli_service.py` | `_complete_image_batch_item` 内函数内 import + `spawn_shot_conformity_review(...)` 一行 |
-| `web/js/storyboard/render.js` | import；状态行 `${shotConformityBadgeHtml(scene)}` |
+| `web/js/storyboard/render.js` | import；状态行 `${shotConformityBadgeHtml(scene)}`；时间轴条目 `${shotConformityTimelineBadgeHtml(scene)}`；头部 `${shotConformitySummaryHtml()}` |
 | `web/js/storyboard/polling.js` | import；`finishScenePolling` 内 `watchShotConformity(sceneId);` |
 | `web/js/storyboard/auto_missing_images.js` | import；`refreshSceneCandidatesAfterBatchComplete` 内 `watchShotConformity(sceneId);` |
 | `web/js/storyboard/bootstrap.js` | import；`finishBootstrapAfterStoryboardReady` 的 `Promise.all` 里 `loadShotConformityMap(state.storyboardId)` |
@@ -318,8 +369,11 @@ VL 调用方不传时行为不变，**不随模块摘除**。
 - 主仓 `tests/api/test_shot_conformity_mount.py`：直接 `import server`（夹具配置
   为社区版），守护社区分支——真实 `server.app` 上一条审查路由都不挂。
 - `tests/services/test_vl_gateway.py`：`extra_images` 多图消息形状。
-- `web/tests/shot_conformity.test.js`（32 例）：徽标各状态（含黄色有瑕疵）与原位替换、
-  面板与按钮、取全板结论、守望、手动审查、对账、**徽标点击对比弹窗（开合方式 / 两侧对比 /
+- `web/tests/shot_conformity.test.js`（40 例）：徽标各状态（含黄色有瑕疵）与原位替换、
+  **时间轴角标（不出角标的场景 / 隐藏占位原位替换 / 六种结论的 tone / 只出图标 /
+  点击开对比弹窗）**、**全板汇总（eligible 与各结论计数、过期单独计、无可审查镜不出现、
+  结论到达后原位刷新）**、面板与按钮、取全板结论、守望、手动审查、对账、
+  **徽标点击对比弹窗（开合方式 / 两侧对比 /
   生成输入 / 上传图说明 / XSS 转义）**、挂点在位与「无静态导入环」约束。
 
 ## 12. 已知边界与后续

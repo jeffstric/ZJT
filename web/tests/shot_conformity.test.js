@@ -54,8 +54,12 @@ import {
     resetShotConformityForTests,
     reviewShotConformity,
     shotConformityBadgeHtml,
+    shotConformitySummary,
+    shotConformitySummaryHtml,
+    shotConformityTimelineBadgeHtml,
     syncShotConformity,
     watchShotConformity,
+    mountShotConformityBadge,
 } from '../js/storyboard/shot_conformity.js';
 
 const root = path.resolve(import.meta.dirname, '../..');
@@ -210,6 +214,105 @@ describe('分镜卡徽标', () => {
         document.body.innerHTML = html;
         expect(document.querySelector('img')).toBeNull();
         expect(badge().getAttribute('title')).toContain(evil);
+    });
+});
+
+describe('时间轴缩略图的审查角标', () => {
+    it('没有图或没有 3D 空间代码的镜不出角标', () => {
+        expect(shotConformityTimelineBadgeHtml(shot(3, { _fullPrompt: {} }))).toBe('');      // 无 3D 代码
+        expect(shotConformityTimelineBadgeHtml(shot(4, { firstFrameUrl: '' }))).toBe('');    // 无首帧图
+        expect(shotConformityTimelineBadgeHtml(null)).toBe('');
+    });
+
+    it('有图可审查但尚无结论：输出隐藏占位，结论到达后原位替换成角标', async () => {
+        const html = shotConformityTimelineBadgeHtml(shot(1));
+        expect(html).toContain('data-scf-variant="timeline"');
+        expect(html).toContain('hidden');
+        document.body.innerHTML = `<div class="scene-timeline-item">${html}</div>`;
+        getSceneShotConformityMock.mockResolvedValue({ eligible: true, reason: null, report: FAIL_REPORT });
+        syncShotConformity(1);
+        await flush();
+        const node = document.querySelector('[data-shot-conformity-badge]');
+        expect(node.tagName).toBe('BUTTON');
+        expect(node.hasAttribute('hidden')).toBe(false);
+        expect(node.className).toContain('tone-fail');
+        expect(node.className).toContain('clickable');
+        expect(node.getAttribute('title')).toContain('成图多画了一个人');
+    });
+
+    it('各结论对应不同 tone：符合 / 有瑕疵 / 不符 / 审查中 / 已过期 / 审查失败', async () => {
+        const item = (report) => ({ scene_id: 1, asset_id: 9, report });
+        await seedReports({ 1: item({ verdict: 'pending', trigger: 'auto', started_at: 'x' }) });
+        expect(shotConformityTimelineBadgeHtml(shot(1))).toContain('tone-reviewing');
+        resetShotConformityForTests();
+
+        await seedReports({ 1: item(PASS_REPORT) });
+        expect(shotConformityTimelineBadgeHtml(shot(1))).toContain('tone-pass');
+        await seedReports({ 1: item(FLAWED_REPORT) });
+        expect(shotConformityTimelineBadgeHtml(shot(1))).toContain('tone-flawed');
+        await seedReports({ 1: item(FAIL_REPORT) });
+        expect(shotConformityTimelineBadgeHtml(shot(1))).toContain('tone-fail');
+        await seedReports({ 1: item({ ...PASS_REPORT, stale: true }) });
+        expect(shotConformityTimelineBadgeHtml(shot(1))).toContain('tone-stale');
+        await seedReports({ 1: item({ verdict: 'error', error: '视觉模型调用超时' }) });
+        expect(shotConformityTimelineBadgeHtml(shot(1))).toContain('tone-error');
+    });
+
+    it('角标内容只出图标（缩略图放不下文字），文字语义进 title 与 aria-label', async () => {
+        await seedReports({ 1: { scene_id: 1, asset_id: 9, report: FAIL_REPORT } });
+        const html = shotConformityTimelineBadgeHtml(shot(1));
+        expect(html).toContain('aria-label="不符3D"');
+        expect(html).toContain('sb-icon');
+        expect(html).not.toContain('>不符3D<');       // 可见内容只有图标
+    });
+
+    it('点击角标打开「成图 vs 3D 空间」对比弹窗', async () => {
+        getSceneGenerationInputsMock.mockResolvedValue({ success: true, eligible: true, shot_url: '/upload/shot-1.png' });
+        await seedReports({ 1: { scene_id: 1, asset_id: 9, report: FAIL_REPORT } });
+        document.body.innerHTML = `<div class="scene-timeline-item">${shotConformityTimelineBadgeHtml(shot(1))}</div>`;
+        document.querySelector('[data-shot-conformity-badge]').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await flush();
+        expect(document.querySelector('.scf-dialog')).toBeTruthy();
+        resetShotConformityForTests();
+    });
+});
+
+describe('全板审查汇总', () => {
+    it('板里没有可审查的镜时不出汇总条', () => {
+        state.scenes = [shot(3, { _fullPrompt: {} }), shot(4, { firstFrameUrl: '' })];
+        expect(shotConformitySummary().eligible).toBe(0);
+        expect(shotConformitySummaryHtml()).toBe('');
+    });
+
+    it('统计可审查的镜与各结论计数（过期结论单独计，不重复计入 pass）', async () => {
+        // beforeEach 的 scenes：1/2 可审查（1/2 有图 + 有 3D 代码），3/4 不可审查
+        expect(shotConformitySummary().eligible).toBe(2);
+        await seedReports({
+            1: { scene_id: 1, asset_id: 9, report: FAIL_REPORT },
+            2: { scene_id: 2, asset_id: 9, report: { ...PASS_REPORT, stale: true } },
+        });
+        const s = shotConformitySummary();
+        expect(s.eligible).toBe(2);
+        expect(s.reviewed).toBe(2);
+        expect(s.fail).toBe(1);
+        expect(s.stale).toBe(1);
+        expect(s.pass).toBe(0);
+        const html = shotConformitySummaryHtml();
+        expect(html).toContain('已审 2/2');
+        expect(html).toContain('tone-fail');
+        expect(html).toContain('tone-stale');
+        expect(html).not.toContain('tone-pass');
+    });
+
+    it('结论到达后原位刷新头部汇总条', async () => {
+        document.body.innerHTML = `<div class="auto-complete-header">${shotConformitySummaryHtml()}</div>`;
+        expect(document.querySelector('[data-shot-conformity-summary]')).toBeTruthy();
+        expect(document.querySelector('[data-shot-conformity-summary]').textContent).toContain('已审 0/2');
+        getSceneShotConformityMock.mockResolvedValue({ eligible: true, reason: null, report: FAIL_REPORT });
+        syncShotConformity(1);
+        await flush();
+        const node = document.querySelector('[data-shot-conformity-summary]');
+        expect(node.textContent).toContain('已审 1/2');
     });
 });
 
@@ -375,6 +478,132 @@ describe('图就绪后守望后台审查', () => {
         const calls = getSceneShotConformityMock.mock.calls.length;
         expect(calls).toBeLessThanOrEqual(80);                              // 300 秒 / 4 秒
         expect(calls).toBeGreaterThan(20);
+    });
+});
+
+describe('图首次就绪时角标节点缺失（2026-12-07 真机回归：必须刷新才显示）', () => {
+    // 回归链路：图生成前 firstFrameUrl 为空 → 时间轴角标 renderTimelineListInner
+    // 里 shotConformityTimelineBadgeHtml 直接 return ''，DOM 里没有角标节点；
+    // 图就绪后 polling.js 的 applySceneUpdate → updateSceneThumb 对时间轴只换
+    // .scene-timeline-thumb 的 innerHTML（角标是它的兄弟节点），节点仍不存在；
+    // watchShotConformity 拿到结论后原 repaintBadge 找不到节点 → 什么都不做。
+    function timelineDomWithoutBadge(sceneId) {
+        document.body.innerHTML = `
+            <div class="scene-timeline-item" data-scene-item="${sceneId}">
+                <button class="scene-timeline-thumb" data-scene="${sceneId}"><img alt=""></button>
+                <div class="scene-timeline-actions"></div>
+            </div>`;
+    }
+
+    it('结论到达时按挂载点补建时间轴角标（不必刷新页面）', async () => {
+        vi.useFakeTimers();
+        // 模拟「图刚就绪」：firstFrameUrl 已有值，但 DOM 里没有角标节点
+        state.scenes = [shot(1)];
+        timelineDomWithoutBadge(1);
+        expect(document.querySelector('[data-shot-conformity-badge]')).toBe(null);
+
+        getSceneShotConformityMock.mockResolvedValue({
+            eligible: true, reason: null, report: FAIL_REPORT,
+        });
+        watchShotConformity(1);
+        await vi.advanceTimersByTimeAsync(800);
+
+        const node = document.querySelector('.scene-timeline-item [data-shot-conformity-badge]');
+        expect(node).toBeTruthy();
+        expect(node.getAttribute('data-scf-variant')).toBe('timeline');
+        expect(node.className).toContain('tone-fail');
+        // 角标是 thumb 的兄弟节点（缩略图局部刷新不影响它）
+        expect(node.previousElementSibling.className).toContain('scene-timeline-thumb');
+    });
+
+    it('Grid 卡片状态行同样按挂载点补建徽标', async () => {
+        vi.useFakeTimers();
+        state.scenes = [shot(1)];
+        document.body.innerHTML = `
+            <article class="storyboard-card" data-scene="1">
+                <div class="card-status"><span class="status">图</span></div>
+            </article>`;
+        expect(document.querySelector('[data-shot-conformity-badge]')).toBe(null);
+
+        getSceneShotConformityMock.mockResolvedValue({
+            eligible: true, reason: null, report: FAIL_REPORT,
+        });
+        watchShotConformity(1);
+        await vi.advanceTimersByTimeAsync(800);
+
+        const node = document.querySelector('.storyboard-card .card-status [data-shot-conformity-badge]');
+        expect(node).toBeTruthy();
+        expect(node.textContent).toContain('不符3D');
+    });
+
+    it('结论未到时补建隐藏占位，后续 tick 原位替换为真实角标', async () => {
+        vi.useFakeTimers();
+        state.scenes = [shot(1)];
+        timelineDomWithoutBadge(1);
+        getSceneShotConformityMock
+            .mockResolvedValueOnce({ eligible: true, reason: null, report: null })
+            .mockResolvedValueOnce({ eligible: true, reason: null, report: { verdict: 'pending' } })
+            .mockResolvedValueOnce({ eligible: true, reason: null, report: FAIL_REPORT });
+
+        watchShotConformity(1);
+        await vi.advanceTimersByTimeAsync(800);
+        const placeholder = document.querySelector('[data-shot-conformity-badge]');
+        expect(placeholder).toBeTruthy();
+        expect(placeholder.hasAttribute('hidden')).toBe(true);
+
+        await vi.advanceTimersByTimeAsync(4000);
+        expect(document.querySelector('[data-shot-conformity-badge]').className).toContain('tone-reviewing');
+
+        await vi.advanceTimersByTimeAsync(4000);
+        expect(document.querySelector('[data-shot-conformity-badge]').className).toContain('tone-fail');
+    });
+
+    it('无图 / 无 3D 代码的镜不补建任何节点', async () => {
+        vi.useFakeTimers();
+        state.scenes = [shot(4, { firstFrameUrl: '' }), shot(3, { _fullPrompt: {} })];
+        timelineDomWithoutBadge(4);
+        document.body.insertAdjacentHTML('beforeend', `
+            <article class="storyboard-card" data-scene="3"><div class="card-status"></div></article>`);
+        getSceneShotConformityMock.mockResolvedValue({ eligible: true, reason: null, report: FAIL_REPORT });
+
+        watchShotConformity(4);
+        watchShotConformity(3);
+        await vi.advanceTimersByTimeAsync(800);
+
+        expect(document.querySelector('[data-shot-conformity-badge]')).toBe(null);
+    });
+
+    it('mountShotConformityBadge：图就绪即补建隐藏占位，不必等守望首轮 tick', () => {
+        // 守望首轮 tick 在 800ms 后；图就绪当下就该把节点建出来，
+        // 否则这段窗口里（以及首轮轮询就已终态、pollHadActivity 为空时）
+        // 结论到达也无处可替换。
+        state.scenes = [shot(1)];
+        timelineDomWithoutBadge(1);
+        expect(document.querySelector('[data-shot-conformity-badge]')).toBe(null);
+
+        mountShotConformityBadge(1);
+
+        const node = document.querySelector('.scene-timeline-item [data-shot-conformity-badge]');
+        expect(node).toBeTruthy();
+        expect(node.hasAttribute('hidden')).toBe(true);       // 结论未到：隐藏占位
+        // 纯 DOM 补建，不发任何请求
+        expect(getSceneShotConformityMock).not.toHaveBeenCalled();
+    });
+
+    it('mountShotConformityBadge：节点已存在时原位替换，幂等不重复插入', async () => {
+        vi.useFakeTimers();
+        state.scenes = [shot(1)];
+        timelineDomWithoutBadge(1);
+        getSceneShotConformityMock.mockResolvedValue({
+            eligible: true, reason: null, report: FAIL_REPORT,
+        });
+        watchShotConformity(1);
+        await vi.advanceTimersByTimeAsync(800);
+        expect(document.querySelectorAll('[data-shot-conformity-badge]')).toHaveLength(1);
+
+        mountShotConformityBadge(1);                          // 幂等
+        expect(document.querySelectorAll('[data-shot-conformity-badge]')).toHaveLength(1);
+        expect(document.querySelector('[data-shot-conformity-badge]').className).toContain('tone-fail');
     });
 });
 
@@ -594,8 +823,12 @@ describe('现有文件只留挂点', () => {
             expect(source).toContain('[shot-conformity]');
         };
         marked(readSource('web/js/storyboard/render.js'), '${shotConformityBadgeHtml(scene)}');
+        marked(readSource('web/js/storyboard/render.js'), '${shotConformityTimelineBadgeHtml(scene)}');
+        marked(readSource('web/js/storyboard/render.js'), '${shotConformitySummaryHtml()}');
         marked(readSource('web/js/storyboard/polling.js'), 'watchShotConformity(sceneId);');
+        marked(readSource('web/js/storyboard/polling.js'), 'mountShotConformityBadge(sceneId);');
         marked(readSource('web/js/storyboard/auto_missing_images.js'), 'watchShotConformity(sceneId);');
+        marked(readSource('web/js/storyboard/auto_missing_images.js'), 'mountShotConformityBadge(sceneId);');
         marked(readSource('web/js/storyboard/bootstrap.js'), 'loadShotConformityMap(state.storyboardId),');
         const preview = readSource('web/js/storyboard/spatial_3d_preview.js');
         marked(preview, 'mountShotConformityPanel(this.el.conformityPanel, this.el.conformityBtn, preview);');
@@ -606,6 +839,8 @@ describe('现有文件只留挂点', () => {
         marked(readSource('web/js/storyboard/api.js'), 'export async function getSceneGenerationInputs(sceneId, assetId = null)');
         expect(readSource('web/css/shot_conformity.css')).toContain('.spatial3d-conformity-btn');
         expect(readSource('web/css/shot_conformity.css')).toContain('.scf-dialog-overlay');
+        expect(readSource('web/css/shot_conformity.css')).toContain('.scf-tl-badge');
+        expect(readSource('web/css/shot_conformity.css')).toContain('.scf-summary');
     });
 
     it('模块不静态依赖 render.js / spatial_3d_preview.js / three_shot_capture.js（防循环依赖）', () => {

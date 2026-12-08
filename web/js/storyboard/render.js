@@ -55,7 +55,8 @@ import {
 } from './auto_missing_videos_state.js';
 import { hasSpatialLayout, isMissingThreeSceneCode } from './spatial_3d_preview.js';
 // [shot-conformity] 独立模块挂点：分镜卡「成图是否符合 3D 空间」徽标
-import { shotConformityBadgeHtml } from './shot_conformity.js';
+// （Grid 卡片状态行徽标 + 时间轴缩略图角标 + 头部审查汇总条）
+import { shotConformityBadgeHtml, shotConformitySummaryHtml, shotConformityTimelineBadgeHtml } from './shot_conformity.js';
 import {
     onDomWillRerender,
     updatePlayheadPosition,
@@ -865,6 +866,7 @@ function renderAutoCompleteHeader(title, actionsHtml = '') {
     return `
         <div class="auto-complete-header" data-auto-complete-header>
             <span class="auto-complete-title">${escapeHtml(title)} · ${summary.totalScenes} ${i18nT('label_scenes_count', '个分镜')}${imageHint}${videoHint}${refModeHint}</span>
+            ${shotConformitySummaryHtml()}
             ${gateMessage}
             <div class="auto-complete-actions" aria-live="polite">
                 ${renderAutoCompleteControl()}
@@ -1862,6 +1864,7 @@ function renderTimelineListInner() {
                 <button class="scene-timeline-thumb ${state.currentSceneId === scene.id ? 'active' : ''}" data-scene="${scene.id}">
                     ${renderTimelineThumbInner(scene)}
                 </button>
+                ${shotConformityTimelineBadgeHtml(scene)}
                 <div class="scene-timeline-actions">
                     <button data-action="duplicate-scene" data-id="${scene.id}" title="${i18nT('btn_duplicate', '复制')}"${state.duplicatingSceneId === scene.id ? ' disabled' : ''}>${icon('copy', 14)}</button>
                     <button data-action="delete-scene" data-id="${scene.id}" title="${i18nT('btn_delete', '删除')}">${icon('delete', 14)}</button>

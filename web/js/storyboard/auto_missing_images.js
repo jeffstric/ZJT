@@ -14,7 +14,7 @@ import { pollImageBatchStatus, pollSceneTaskStatus } from './polling.js';
 import { hasThreeSceneCode, invalidateSpatialPreviewCache } from './spatial_3d_preview.js';
 import { ensureThreeShotRefImages } from './three_shot_capture.js';
 // [shot-conformity] 独立模块挂点：批次补图完成后守望后台的「成图 3D 一致性审查」结果
-import { watchShotConformity } from './shot_conformity.js';
+import { watchShotConformity, mountShotConformityBadge } from './shot_conformity.js';
 import {
     applyLocationReferencePreflight,
     applyImageBatchStatus,
@@ -133,7 +133,11 @@ async function refreshSceneCandidatesAfterBatchComplete(sceneId) {
         updateCurrentSceneDetail(scene);
     }
     updateSceneThumb(scene);
-    // [shot-conformity] 独立模块挂点：批次新首帧就绪，守望后台审查结果（自带容错）
+    // [shot-conformity] 独立模块挂点：批次新首帧就绪，先补建角标节点（结论未到是
+    // 隐藏占位），再守望后台审查结果（两者自带容错）。
+    // 补建不能省：updateSceneThumb 对时间轴只换 .scene-timeline-thumb 的 innerHTML，
+    // 角标是它的兄弟节点，不会被带着重渲。
+    mountShotConformityBadge(sceneId);
     watchShotConformity(sceneId);
 }
 
