@@ -1467,19 +1467,41 @@
                                         :key="item.name"
                                         :data-implementation-name="item.name"
                                         :data-driver-key="group.driver_key"
-                                        :data-sort-order="item.sort_order">
+                                        :data-sort-order="item.sort_order"
+                                        :class="{
+                                            'implementation-row-dragging': implementations.dragSort.driverKey === group.driver_key && implementations.dragSort.implementationName === item.name,
+                                            'implementation-row-drop-target': implementations.dragSort.driverKey === group.driver_key && implementations.dragSort.targetName === item.name
+                                        }"
+                                        @dragover="dragOverImplementation($event, item, group)"
+                                        @drop="dropImplementation($event, item, group)">
 
                                         <!-- 排序值输入 -->
                                         <td class="sort-order-column">
-                                            <input
-                                                type="number"
-                                                class="sort-input"
-                                                v-model.number="item.sort_order"
-                                                @change="updateSortOrder(item, item.sort_order, group)"
-                                                :disabled="implementations.updating === item.name"
-                                                min="0"
-                                                step="1"
-                                            >
+                                            <div class="sort-order-controls">
+                                                <button
+                                                    type="button"
+                                                    class="impl-drag-handle"
+                                                    draggable="true"
+                                                    :disabled="implementations.dragSort.saving"
+                                                    :title="t('impl_drag_to_reorder')"
+                                                    :aria-label="t('impl_drag_to_reorder')"
+                                                    @dragstart="startImplementationDrag($event, item, group)"
+                                                    @dragend="endImplementationDrag"
+                                                >
+                                                    <svg viewBox="0 0 16 20" aria-hidden="true">
+                                                        <path d="M3.5 7 8 2.5 12.5 7M3.5 13 8 17.5 12.5 13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
+                                                    </svg>
+                                                </button>
+                                                <input
+                                                    type="number"
+                                                    class="sort-input"
+                                                    v-model.number="item.sort_order"
+                                                    @change="updateSortOrder(item, item.sort_order, group)"
+                                                    :disabled="implementations.updating === item.name || implementations.dragSort.saving"
+                                                    min="0"
+                                                    step="1"
+                                                >
+                                            </div>
                                         </td>
 
                                         <td><code>{{ item.name }}</code></td>

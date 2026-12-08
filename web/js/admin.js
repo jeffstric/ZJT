@@ -1098,6 +1098,12 @@ const AdminApp = {
                 loading: false,
                 keyword: '',
                 updating: null,  // 正在更新的实现方名称
+                dragSort: {
+                    driverKey: '',
+                    implementationName: '',
+                    targetName: '',
+                    saving: false
+                },
                 retryGlobalEnabled: false  // 供应商自动切换总开关
             },
 
@@ -6529,6 +6535,92 @@ const AdminApp = {
                 this.loadImplementations();
             } finally {
                 this.implementations.updating = null;
+            }
+        },
+
+        startImplementationDrag(event, implementation, group) {
+            if (this.implementations.dragSort.saving) {
+                event.preventDefault();
+                return;
+            }
+            const dragSort = this.implementations.dragSort;
+            dragSort.driverKey = group.driver_key;
+            dragSort.implementationName = implementation.name;
+            dragSort.targetName = '';
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('text/plain', implementation.name);
+        },
+
+        dragOverImplementation(event, implementation, group) {
+            const dragSort = this.implementations.dragSort;
+            if (dragSort.saving
+                || dragSort.driverKey !== group.driver_key
+                || dragSort.implementationName === implementation.name) {
+                return;
+            }
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'move';
+            dragSort.targetName = implementation.name;
+        },
+
+        endImplementationDrag() {
+            const dragSort = this.implementations.dragSort;
+            dragSort.driverKey = '';
+            dragSort.implementationName = '';
+            dragSort.targetName = '';
+        },
+
+        async dropImplementation(event, target, group) {
+            const dragSort = this.implementations.dragSort;
+            const draggedName = dragSort.implementationName;
+            if (dragSort.saving || dragSort.driverKey !== group.driver_key || !draggedName) {
+                return;
+            }
+            event.preventDefault();
+            if (draggedName === target.name) {
+                this.endImplementationDrag();
+                return;
+            }
+
+            const items = group.implementations;
+            const fromIndex = items.findIndex(item => item.name === draggedName);
+            const targetIndex = items.findIndex(item => item.name === target.name);
+            if (fromIndex < 0 || targetIndex < 0) {
+                this.endImplementationDrag();
+                return;
+            }
+
+            const [dragged] = items.splice(fromIndex, 1);
+            items.splice(targetIndex, 0, dragged);
+            const updates = items.map((item, index) => {
+                item.sort_order = index;
+                return {
+                    implementation_name: item.name,
+                    driver_key: group.driver_key,
+                    sort_order: index
+                };
+            });
+
+            dragSort.saving = true;
+            this.endImplementationDrag();
+            try {
+                const response = await axios.post('/api/admin/implementation-configs/sort-order', {
+                    updates
+                }, {
+                    headers: { 'Authorization': `Bearer ${this.authToken}` }
+                });
+                if (response.data.code !== 0) {
+                    throw new Error(response.data.message || this.t('error_update_failed'));
+                }
+                await this.loadImplementations();
+                this.showToast(this.t('toast_sort_updated'), 'success');
+            } catch (error) {
+                console.error('Drag sort implementations failed:', error);
+                await this.loadImplementations();
+                const detail = error?.response?.data?.detail || error?.message || this.t('error_update_failed');
+                this.showToast(detail, 'error');
+            } finally {
+                dragSort.saving = false;
             }
         },
 

@@ -229,6 +229,7 @@
   "impl_usage_hint_power_warn": "请谨慎修改，错误的算力配置可能导致金额损失！",
   "impl_no_data": "暂无实现方数据",
   "impl_col_sort": "排序",
+  "impl_drag_to_reorder": "按住并上下拖拽，调整实现方使用优先级",
   "impl_col_name": "名称",
   "impl_col_display_name": "显示名称",
   "impl_col_power_config": "算力配置",
