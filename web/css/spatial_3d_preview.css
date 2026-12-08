@@ -451,8 +451,55 @@
     bottom: 12px;
     width: min(58%, 480px);
     display: flex;
+    flex-direction: column;
     gap: 6px;
     z-index: 3;
+}
+
+/* 对话模型下拉行（与故事板模型配置同一份选择，弹窗内可直接换模型） */
+.spatial3d-chatbar-model {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: #475569;
+}
+
+.spatial3d-chatbar-model label {
+    flex: none;
+    padding: 2px 6px;
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+}
+
+.spatial3d-chatbar-model select {
+    flex: 1;
+    min-width: 0;
+    max-width: 260px;
+    padding: 3px 6px;
+    font-size: 11.5px;
+    color: #1e293b;
+    background: rgba(255, 255, 255, 0.96);
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    outline: none;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.12);
+    cursor: pointer;
+}
+
+.spatial3d-chatbar-model select:focus {
+    border-color: #f76f5e;
+}
+
+.spatial3d-chatbar-model select:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.spatial3d-chatbar-row {
+    display: flex;
+    gap: 6px;
 }
 
 .spatial3d-chatbar input[type="text"] {
@@ -467,7 +514,6 @@
     outline: none;
     box-shadow: 0 2px 10px rgba(15, 23, 42, 0.12);
 }
-
 .spatial3d-chatbar input[type="text"]:focus {
     border-color: #f76f5e;
 }
@@ -496,7 +542,8 @@
 .spatial3d-chat-note {
     position: absolute;
     left: 12px;
-    bottom: 52px;
+    /* 对话条现在是两行（模型下拉 + 输入框），反馈条相应上移，避免互相遮挡 */
+    bottom: 88px;
     max-width: min(58%, 480px);
     padding: 6px 10px;
     font-size: 12px;

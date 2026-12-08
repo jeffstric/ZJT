@@ -280,7 +280,8 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   `SB_CAMERA_CHAT_*`。
 - API 不落库：解析与保存解耦，机位写入仍走统一的 setCamera 改写管线，
   保证「代码唯一真源」不被第二条写路破坏。
-- 模型取故事板顶栏当前选中的对话模型（`resolveSelectedLlmModel`）。
+- 模型取故事板当前选中的对话模型（`resolveSelectedLlmModel`）；3D 预览弹窗
+  底部对话条自带模型下拉，见 §9.2.1.1。
 
 ### 9.2.1 对话调整站位/机位（2026-12-01，输入条扩展）
 
@@ -314,6 +315,42 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   `tests/services/test_storyboard_scene_adjust_chat.py`（14 例）+
   `web/tests/three_scene_code_edit.test.js`（22 例）+
   `web/tests/spatial_prop_id.test.js`（复合名真实 replay 无占位球回归）。
+
+### 9.2.1.1 弹窗内选模型 + 陈旧模型判失效（2026-12-07）
+
+真机案例：弹窗里发指令 → 后端 502「模型调用失败，请重试或手动调整」。两个原因：
+
+1. 弹窗是全屏遮罩，底部对话条没有任何模型选择入口，模型只能取故事板
+   「模型配置」里的对话模型，打开弹窗时改不了；
+2. `resolveLlmModelSelection`（`web/js/storyboard/state.js`）对目录里
+   **已不存在**的持久化选择原样透传，localStorage / `config_json` 里残留的
+   `mimo-v2.5`（`/api/models` 只剩 mimo-v2.6-*）每次都被当成有效选择发给
+   后端；bootstrap 的默认兜底只在「未选」时生效，永远纠正不了。
+
+修复口径：
+
+- 对话条上方新增「对话模型」下拉（`data-spatial3d-chat-model`），选项由纯函数
+  `chatModelOptionsHtml`（`web/js/storyboard/spatial_3d_preview.js`）生成：
+  分组同「模型配置」弹窗（推荐 / 家族 / 换供应商，复用
+  `window.ModelCatalog.collapseLlmModels`），模型名一律 `escapeHtml`。
+  切换即写 `state.selectedLlmModel` + `resolveSelectedLlmModel()` +
+  `localStorage['storyboard_lastSelectedLlmModel']`（与 events.js
+  `data-config-select="dialogue"` 同口径）→「重新生成3D场景」等同步生效。
+  `show()` 每次切镜刷新选项；目录为空时显示「暂无对话模型」并禁用。
+  下拉聚焦时方向键/Esc 不再被全局快捷键抢走（切镜/关闭）。
+- 陈旧选择判失效：目录**已加载**（非空）却匹配不到 ⇒ 该模型已下线 / 供应商未
+  配置 / 被禁用，清空并立即回落到目录默认（`pickDefaultLlmModel` /
+  `applyDefaultLlmModelSelection`，口径同原 bootstrap：性价比档 →
+  deepseek-v4-flash → qwen3.5-plus → 首个）。目录为空（请求失败/超时/未返回）
+  保持原透传，不误伤本来可用的模型。
+- 回落放在 `setModels({llm_models})` 里同步完成，**不留 null 窗口**：null 会被
+  `serializeUiConfig` / `persistUiConfig` 原样写回服务端 `config_json`，
+  覆盖掉用户原来的选择。拆分模型同样判失效，回落对话模型。
+- 后端 `three-scene-chat` 仍要求显式传 `model` / `model_id`，不加后端兜底
+  （前端选择是唯一入口）。
+- 测试：`web/tests/storyboard_llm_stale_selection.test.js`（陈旧选择/回落/
+  空目录透传）+ `web/tests/spatial_chat_model_select.test.js`（下拉选项分组、
+  选中标记、转义）。
 
 ### 9.2.2 重新生成 3D 场景（2026-12-01，弹窗头部按钮）
 

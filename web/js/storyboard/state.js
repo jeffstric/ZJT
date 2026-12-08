@@ -396,9 +396,13 @@ function resolveLlmModelSelection(selection) {
         );
     }
 
-    if (!matched && typeof selection === 'object' && rawModelId) {
+    // 目录未加载（请求失败/超时/尚未返回）时保持原样透传：没有判据说它已失效，
+    // 误判会让本来可用的模型被清掉。
+    if (!matched && !models.length && typeof selection === 'object' && rawModelId) {
         matched = selection;
     }
+    // 目录已加载却匹配不到 ⇒ 该模型已下线/供应商未配置/被禁用，绝不再透传：
+    // 透传会把死模型发给后端（three-scene-chat 报「模型调用失败」的真机案例）。
     if (!matched) return null;
 
     const resolved = {
@@ -412,14 +416,70 @@ function resolveLlmModelSelection(selection) {
 
 export function resolveSelectedLlmModel(selection = state.selectedLlmModel) {
     const resolved = resolveLlmModelSelection(selection);
-    if (resolved) state.selectedLlmModel = resolved;
+    if (resolved) {
+        state.selectedLlmModel = resolved;
+    } else if ((state.llmModels || []).length && selection === state.selectedLlmModel) {
+        // 目录已加载且当前选择确实失效：清掉，让调用方走「请先选择模型」分支，
+        // 而不是继续把死模型发给后端。
+        state.selectedLlmModel = null;
+    }
     return resolved;
 }
 
 export function resolveSelectedScriptSplitLlmModel(selection = state.selectedScriptSplitLlmModel) {
     const resolved = resolveLlmModelSelection(selection || state.selectedLlmModel);
-    if (resolved) state.selectedScriptSplitLlmModel = resolved;
+    if (resolved) {
+        state.selectedScriptSplitLlmModel = resolved;
+    } else if ((state.llmModels || []).length && selection === state.selectedScriptSplitLlmModel) {
+        state.selectedScriptSplitLlmModel = null;
+    }
     return resolved;
+}
+
+/**
+ * 按目录挑默认对话模型：性价比档 → deepseek-v4-flash → qwen3.5-plus → 首个。
+ * 目录为空返回 null（调用方不覆盖现有选择）。
+ */
+export function pickDefaultLlmModel(models = state.llmModels, scene = 'llm.chat') {
+    const list = Array.isArray(models) ? models : [];
+    if (!list.length) return null;
+    const catalogApi = typeof window !== 'undefined' ? window.ModelCatalog : null;
+    let hit = null;
+    if (catalogApi) {
+        const collapsed = catalogApi.collapseLlmModels(list, scene, state.llmCatalog);
+        hit = catalogApi.findCollapsedByTrack(collapsed, 'value')?.defaultRoute || null;
+    }
+    if (!hit) {
+        hit = list.find((m) => {
+            const name = String(m.model || m.name || '').toLowerCase();
+            const vendor = String(m.vendor_name || '').toLowerCase();
+            return name.includes('deepseek-v4-flash') && vendor.includes('deepseek');
+        });
+    }
+    if (!hit) {
+        hit = list.find((m) => String(m.model || m.name || '').toLowerCase().includes('qwen3.5-plus'));
+    }
+    return hit || list[0];
+}
+
+/**
+ * 对话模型兜底：未选/已失效时落到目录默认，并记住选择。
+ * 供 bootstrap 与 setModels（目录到位即回落，不留 null 窗口）复用。
+ */
+export function applyDefaultLlmModelSelection(scene = 'llm.chat') {
+    if (state.selectedLlmModel || !(state.llmModels || []).length) return state.selectedLlmModel;
+    const hit = pickDefaultLlmModel(state.llmModels, scene);
+    if (!hit) return null;
+    const val = hit.model || hit.name || hit.id || '';
+    const modelId = hit.model_id || hit.id || '';
+    state.selectedLlmModel = modelId
+        ? { model: val, model_id: modelId, vendor_id: hit.vendor_id || null }
+        : val;
+    resolveSelectedLlmModel();
+    try {
+        localStorage.setItem('storyboard_lastSelectedLlmModel', JSON.stringify(state.selectedLlmModel));
+    } catch (e) { /* ignore */ }
+    return state.selectedLlmModel;
 }
 
 /**
@@ -825,6 +885,24 @@ export function setModels({
         }
         if (state.selectedScriptSplitLlmModel) {
             resolveSelectedScriptSplitLlmModel();
+        }
+        // 目录到位后，陈旧选择（模型已下线/供应商未配置）会被上面判失效并清空。
+        // 必须立刻回落到目录默认：留着 null 会被 serializeUiConfig 原样写回
+        // 服务端 config_json，覆盖掉用户原来的选择。
+        if (!state.selectedLlmModel) {
+            applyDefaultLlmModelSelection();
+        }
+        if (!state.selectedScriptSplitLlmModel && state.selectedLlmModel) {
+            state.selectedScriptSplitLlmModel = typeof state.selectedLlmModel === 'object'
+                ? { ...state.selectedLlmModel }
+                : state.selectedLlmModel;
+            resolveSelectedScriptSplitLlmModel();
+            try {
+                localStorage.setItem(
+                    'storyboard_lastScriptSplitLlmModel',
+                    JSON.stringify(state.selectedScriptSplitLlmModel),
+                );
+            } catch (e) { /* ignore */ }
         }
     }
 }

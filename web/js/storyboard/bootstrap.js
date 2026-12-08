@@ -2,8 +2,8 @@ import state, {
     initStateFromUrl,
     loadStoryboardData,
     restoreUiConfig,
-    resolveSelectedLlmModel,
     resolveSelectedScriptSplitLlmModel,
+    applyDefaultLlmModelSelection,
     setAssets,
     setModels,
     setLlmVendors,
@@ -245,41 +245,9 @@ export async function finishBootstrapAfterStoryboardReady(data) {
             .catch((error) => console.warn('load storyboard media preferences failed', error));
     }
 
-    // 设置对话模型（LLM）默认值：场景目录性价比档（deepseek-v4-flash）
-    if (!state.selectedLlmModel && state.llmModels && state.llmModels.length > 0) {
-        const models = state.llmModels;
-        let defaultM = null;
-        if (window.ModelCatalog) {
-            const collapsed = window.ModelCatalog.collapseLlmModels(models, 'llm.chat', state.llmCatalog);
-            defaultM = window.ModelCatalog.findCollapsedByTrack(collapsed, 'value')?.defaultRoute || null;
-        }
-        if (!defaultM) {
-            defaultM = models.find(m => {
-                const name = (m.model || m.name || '').toLowerCase();
-                const vendor = (m.vendor_name || '').toLowerCase();
-                return name.includes('deepseek-v4-flash') && vendor.includes('deepseek');
-            });
-        }
-        if (!defaultM) {
-            defaultM = models.find(m => (m.model || m.name || '').toLowerCase().includes('qwen3.5-plus'));
-        }
-        if (!defaultM) {
-            defaultM = models[0];
-        }
-        if (defaultM) {
-            const val = defaultM.model || defaultM.name || defaultM.id || '';
-            const modelId = defaultM.model_id || defaultM.id || '';
-            state.selectedLlmModel = modelId ? {
-                model: val,
-                model_id: modelId,
-                vendor_id: defaultM.vendor_id || null,
-            } : val;
-            resolveSelectedLlmModel();
-            try {
-                localStorage.setItem('storyboard_lastSelectedLlmModel', JSON.stringify(state.selectedLlmModel));
-            } catch (e) {}
-        }
-    }
+    // 设置对话模型（LLM）默认值：场景目录性价比档（deepseek-v4-flash）。
+    // 目录到位时 setModels 已把失效选择回落成默认，这里兜住「本来就未选」的情况。
+    applyDefaultLlmModelSelection();
     if (!state.selectedScriptSplitLlmModel && state.selectedLlmModel) {
         state.selectedScriptSplitLlmModel = typeof state.selectedLlmModel === 'object'
             ? { ...state.selectedLlmModel }

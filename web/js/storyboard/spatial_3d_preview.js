@@ -141,6 +141,94 @@ function i18nUnavailableHint() {
     return i18nT('msg_spatial_capability_unavailable', '3D 空间生成能力不可用（商业版功能）');
 }
 
+/**
+ * 对话条「对话模型」下拉的选项 HTML（纯函数，便于测试）。
+ *
+ * 分组口径与工具栏「模型配置」弹窗一致（render.js renderLlmOptionsHtml）：
+ * 推荐（性价比/效果）→ 家族 → 换供应商；window.ModelCatalog 缺失时退化为平铺。
+ * 模型名/供应商名来自服务端，一律 escapeHtml（AGENTS.md 前端安全红线）。
+ */
+export function chatModelOptionsHtml(models, selected, catalog) {
+    const list = Array.isArray(models) ? models : [];
+    if (!list.length) {
+        return `<option value="">${escapeHtml(i18nT('msg_no_dialogue_models', '暂无对话模型'))}</option>`;
+    }
+    const isSelected = (model) => {
+        if (!selected) return false;
+        const val = model.model || model.name || model.id || '';
+        const modelId = model.model_id || model.id || '';
+        const vendorId = model.vendor_id || '';
+        if (typeof selected === 'object') {
+            const selectedModelId = selected.model_id || selected.id || '';
+            const selectedVendorId = selected.vendor_id || selected.vendorId || '';
+            if (selectedModelId || selectedVendorId) {
+                return String(selectedModelId) === String(modelId)
+                    && String(selectedVendorId || vendorId) === String(vendorId);
+            }
+            return String(selected.model || selected.name || '') === String(val);
+        }
+        return String(selected) === String(val);
+    };
+    let html = '';
+    const writeOption = (model, labelOverride) => {
+        const val = model.model || model.name || model.id || '';
+        const label = labelOverride || model.name || model.model || val;
+        const modelId = model.model_id || model.id || '';
+        const vendorId = model.vendor_id || '';
+        const vendorName = model.vendor_name || '';
+        html += `<option value="${escapeHtml(val)}" data-model-id="${escapeHtml(String(modelId))}"`
+            + ` data-vendor-id="${escapeHtml(String(vendorId))}"`
+            + ` data-vendor-name="${escapeHtml(String(vendorName))}"`
+            + `${isSelected(model) ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+    };
+
+    const catalogApi = typeof window !== 'undefined' ? window.ModelCatalog : null;
+    const collapsed = catalogApi ? catalogApi.collapseLlmModels(list, 'llm.chat', catalog) : [];
+    if (!collapsed.length) {
+        list.forEach((model) => writeOption(model));
+        return html;
+    }
+    const featured = collapsed.filter((item) => item.track === 'value' || item.track === 'quality');
+    if (featured.length) {
+        html += `<optgroup label="${escapeHtml(i18nT('optgroup_recommended', '推荐'))}">`;
+        featured.forEach((item) => {
+            const badge = item.track === 'value'
+                ? i18nT('badge_value', '性价比')
+                : i18nT('badge_quality', '效果');
+            writeOption(item.defaultRoute || item.routes[0], `${item.name}（${badge}）`);
+        });
+        html += '</optgroup>';
+    }
+    const families = {};
+    collapsed.forEach((item) => {
+        if (item.track === 'value' || item.track === 'quality') return;
+        const family = item.family || i18nT('label_other', '其它');
+        if (!families[family]) families[family] = [];
+        families[family].push(item);
+    });
+    Object.keys(families).forEach((family) => {
+        html += `<optgroup label="${escapeHtml(family)}">`;
+        families[family].forEach((item) => writeOption(item.defaultRoute || item.routes[0]));
+        html += '</optgroup>';
+    });
+    const extras = [];
+    collapsed.forEach((item) => {
+        const def = item.defaultRoute;
+        (item.routes || []).forEach((route) => {
+            if (!def) return;
+            if (String(route.vendor_id) === String(def.vendor_id)
+                && String(route.model_id || route.id) === String(def.model_id || def.id)) return;
+            extras.push(route);
+        });
+    });
+    if (extras.length) {
+        html += `<optgroup label="${escapeHtml(i18nT('optgroup_switch_vendor', '换供应商'))}">`;
+        extras.forEach((route) => writeOption(route, `${route.name || route.model}（${route.vendor_name}）`));
+        html += '</optgroup>';
+    }
+    return html;
+}
+
 function cacheMatchesCurrentScenes(previews) {
     const scenes = (state && state.scenes) || [];
     if (!scenes.length || !previews.length) return true;  // 无可判依据，视为有效
@@ -1591,10 +1679,17 @@ function previewShellHtml() {
                     </div>
                     <div class="spatial3d-chat-note" data-spatial3d-chat-note hidden></div>
                     <div class="spatial3d-chatbar" data-spatial3d-chat hidden>
-                        <input type="text" data-spatial3d-chat-input
-                            placeholder="对话调整机位/站位，如：把机位移到角色正面、让张三站到李四左边"
-                            maxlength="300">
-                        <button type="button" class="spatial3d-chat-send" data-spatial3d-chat-send>发送</button>
+                        <div class="spatial3d-chatbar-model">
+                            <label for="spatial3d-chat-model">对话模型</label>
+                            <select id="spatial3d-chat-model" data-spatial3d-chat-model
+                                title="用于「对话调整站位/机位」与「重新生成3D场景」的模型（与故事板模型配置同步）"></select>
+                        </div>
+                        <div class="spatial3d-chatbar-row">
+                            <input type="text" data-spatial3d-chat-input
+                                placeholder="对话调整机位/站位，如：把机位移到角色正面、让张三站到李四左边"
+                                maxlength="300">
+                            <button type="button" class="spatial3d-chat-send" data-spatial3d-chat-send>发送</button>
+                        </div>
                     </div>
                 </div>
                 <aside class="spatial3d-side">
@@ -1791,6 +1886,7 @@ class Spatial3dSession {
             chat: this.overlay.querySelector('[data-spatial3d-chat]'),
             chatInput: this.overlay.querySelector('[data-spatial3d-chat-input]'),
             chatSend: this.overlay.querySelector('[data-spatial3d-chat-send]'),
+            chatModel: this.overlay.querySelector('[data-spatial3d-chat-model]'),
             chatNote: this.overlay.querySelector('[data-spatial3d-chat-note]'),
             propTip: this.overlay.querySelector('[data-spatial3d-prop-tip]'),
         };
@@ -1823,9 +1919,9 @@ class Spatial3dSession {
         // 以前会把预览关掉。只保留右上角 ×。
         this._onKey = (event) => {
             const tag = event.target && event.target.tagName;
-            if (tag === 'INPUT' || tag === 'TEXTAREA') {
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
                 if (event.key === 'Escape') event.target.blur();
-                return; // 输入框内按键不切镜/不关闭
+                return; // 输入框/下拉内按键不切镜/不关闭（方向键要留给下拉选模型）
             }
             if (event.key === 'Escape') this.destroy();
             if (event.key === 'ArrowLeft') this.show(this.index - 1);
@@ -1977,6 +2073,35 @@ class Spatial3dSession {
                 this._sendCameraChat();
             }
         });
+        // 模型下拉：与故事板「模型配置」的对话模型同一份状态（单一真源），
+        // 切换口径同 events.js data-config-select="dialogue"。
+        this.el.chatModel.addEventListener('change', () => {
+            const selected = this.el.chatModel.selectedOptions[0];
+            const model = this.el.chatModel.value;
+            const modelId = selected?.dataset?.modelId;
+            const vendorId = selected?.dataset?.vendorId;
+            if (!model || !modelId) return;
+            state.selectedLlmModel = {
+                model,
+                model_id: parseInt(modelId, 10),
+                vendor_id: vendorId ? parseInt(vendorId, 10) : null,
+            };
+            resolveSelectedLlmModel();
+            try {
+                localStorage.setItem('storyboard_lastSelectedLlmModel', JSON.stringify(state.selectedLlmModel));
+            } catch (e) { /* ignore */ }
+        });
+    }
+
+    /** 刷新对话条模型下拉（模型目录可能在弹窗打开之后才到）。 */
+    _refreshChatModelOptions() {
+        if (!this.el.chatModel) return;
+        this.el.chatModel.innerHTML = chatModelOptionsHtml(
+            state.llmModels,
+            resolveSelectedLlmModel(),
+            state.llmCatalog,
+        );
+        this.el.chatModel.disabled = !(state.llmModels || []).length;
     }
 
     async _sendCameraChat() {
@@ -1988,7 +2113,8 @@ class Spatial3dSession {
         const modelId = typeof llm === 'object' ? (llm && (llm.model_id || llm.id)) : null;
         const vendorId = typeof llm === 'object' ? (llm && (llm.vendor_id)) : null;
         if (!model || modelId == null) {
-            showToast('请先在故事板顶部选择对话模型', 'error');
+            showToast('请先在下方选择对话模型', 'error');
+            this._refreshChatModelOptions();
             return;
         }
         const preview = this.previews[this.index];
@@ -2691,6 +2817,7 @@ class Spatial3dSession {
             this.el.camctl.innerHTML = camControlHtml(this.shotCameraInfo);
             this._syncCamSliders();
         }
+        this._refreshChatModelOptions();
         this.el.chatNote.hidden = true;
         // PiP 边框与实际渲染画幅一致（9:16 竖屏故事板 → 竖长条画中画）
         const ar = previewAspect();
