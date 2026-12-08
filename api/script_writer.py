@@ -811,7 +811,6 @@ def sync_database_to_files(user_id: str, world_id: str, auth_token: str, force_o
                 'visual_style': world.visual_style,
                 'era_environment': world.era_environment,
                 'color_language': world.color_language,
-                'composition_preference': world.composition_preference,
                 'user_id': world.user_id
             }
             new_world_json = json.dumps(world_data, ensure_ascii=False, indent=2)
@@ -3320,8 +3319,6 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                             update_data['era_environment'] = world_data['era_environment']
                         if 'color_language' in world_data:
                             update_data['color_language'] = world_data['color_language']
-                        if 'composition_preference' in world_data:
-                            update_data['composition_preference'] = world_data['composition_preference']
                         
                         if update_data:
                             WorldModel.update(world_id, **update_data)
@@ -4406,7 +4403,6 @@ class ApplyWorldStyleRequest(BaseModel):
     world_id: str
     auth_token: str = ""
     visual_style: str
-    composition_preference: Optional[str] = ""  # 兼容旧请求体，忽略不写盘
     image_url: str
     model: str
     vendor_id: Optional[int] = None
@@ -4417,7 +4413,7 @@ class ApplyWorldStyleRequest(BaseModel):
 async def apply_world_style(request: Request, body: ApplyWorldStyleRequest):
     """将（用户确认后的）画风识别结果写入 world.json，并在 style_history 追加一条记录。
 
-    仅更新 visual_style，不覆盖已有 composition_preference。
+    仅更新 visual_style。构图倾向 2026-12-08 起已下线，不再写入。
     """
     try:
         # 属主断言：staging 树必须写本人目录（与 sync-files/submit-to-database 同规则）
@@ -4443,7 +4439,6 @@ async def apply_world_style(request: Request, body: ApplyWorldStyleRequest):
             'vendor_id': body.vendor_id,
             'image_url': body.image_url,
             'visual_style': visual_style,
-            'composition_preference': '',
         })
 
         ok = file_manager.save_world(world_data, str(body.user_id), str(body.world_id))

@@ -117,8 +117,21 @@ video_workflow 画布的两条生视频提交路径——分镜节点逐个生�
 智能体对话路径（`storyboard_agent_image_tool._align_prompt_legend`）。
 `include_door_note` 默认 False，老调用方行为不变。
 
-**构图倾向**（73 字）保留不动；景别/运镜/画幅/人物占比已从世界级生成侧移除
-（见 `script_writer_core/skills/plot-analyzer/SKILL.md`）。
+### 构图倾向整体下线（2026-12-08）
+
+「构图倾向」（`composition_preference`）**整体下线**：不再采集、不再落库、不再进接口
+响应、不再拼进任何生图/生视频提示词。
+
+原因：它与分镜级权威信息（3D 机位 / 3D 站位 / 分镜景别词）抢方向盘，而项目既定原则
+是「3D 空间是唯一标准」；第 4 轮 A/B（构图倾向与 3D 指令四维冲突）用户判读两臂无区别。
+
+- 提示词拼装侧由 `StoryboardFeatureFlags.COMPOSITION_PREFERENCE_SUFFIX_ENABLED`
+  （默认 False）控制；关闭时**主动清理**历史落库提示词里的「构图倾向：」块。
+- 前端三条注入路径（`shot_frame_generator.js` / `nodes.js` / `shot_frame_video_generator.js`）
+  与世界设置表单均已下线。
+- DB 列未删、历史数据仍在，置 `True` 即一键回滚。
+
+详见 `docs/storyboard/composition_preference_removal.md`。
 
 ### 角色外观锚点（防身份串味）
 

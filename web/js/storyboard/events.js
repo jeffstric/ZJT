@@ -3250,21 +3250,17 @@ async function handleAction(action, target) {
 
     if (action === 'save-global-style') {
         const styleEl = document.querySelector('[data-global-field="style"]');
-        const compEl = document.querySelector('[data-global-field="composition"]');
         const newStyle = styleEl ? styleEl.value.trim() : (state.style || '');
-        const newComp = compEl ? compEl.value.trim() : (state.compositionPreference || '');
         try {
             if (state.storyboardId) {
                 await api.updateStoryboard(state.storyboardId, {
                     style: newStyle,
-                    composition_preference: newComp,
                 });
             }
             state.style = newStyle;
-            state.compositionPreference = newComp;
             state.showGlobalStyleDialog = false;
             rerender([Region.MODAL, Region.HEADER]);
-            notify(t('msg_style_composition_updated', '画风和构图倾向已更新'));
+            notify(t('msg_style_updated', '画风已更新'));
         } catch (e) {
             notify(t('msg_update_failed', '更新失败: {msg}').replace('{msg}', String(e.message || e)));
         }

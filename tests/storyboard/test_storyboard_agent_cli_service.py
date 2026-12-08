@@ -84,7 +84,6 @@ def patched_storyboard_cli(monkeypatch):
         title="Case",
         style="cinematic noir",
         workflow_ratio="16:9",
-        composition_preference="rule of thirds",
         style_reference_image="https://cdn.test/style.png",
         script_id=123,
         config_json={
@@ -700,9 +699,9 @@ def test_generate_image_deduplicates_multiline_visual_suffix(patched_storyboard_
 
     prompt = patched_storyboard_cli.submitter.calls[0][1]["prompt"]
     assert prompt.count("图片风格：") == 1
-    assert prompt.count("构图倾向：") == 1
     assert "图片风格：cinematic noir\nhigh-detail modeling" in prompt
-    assert "构图倾向：rule of thirds\ndynamic balance" in prompt
+    # 构图倾向 2026-12-08 起不再注入
+    assert "构图倾向" not in prompt
     # text_to_image 生图口：单帧守卫 + 肢体结构守卫各恰好追加一次
     assert prompt.count("画面要求：单幅静止画面") == 1
     assert prompt.count("单个人物只出现两只手") == 1
@@ -730,7 +729,7 @@ def test_generate_image_auto_uses_scene_references_for_image_edit(patched_storyb
     assert method == "image_edit"
     assert kwargs["prompt"].startswith("Make it snow.\n\n参考图说明")
     assert kwargs["prompt"].count("图片风格：cinematic noir") == 1
-    assert kwargs["prompt"].count("构图倾向：rule of thirds") == 1
+    assert "构图倾向" not in kwargs["prompt"]
     # image_edit 生图口：单帧守卫 + 肢体结构守卫各恰好追加一次，守卫在末尾
     assert kwargs["prompt"].count("画面要求：单幅静止画面") == 1
     assert kwargs["prompt"].count("单个人物只出现两只手") == 1
@@ -896,7 +895,6 @@ def test_scene_context_collects_prompt_matched_character_and_prop_references(pat
         world_id=99,
         style="cinematic noir",
         workflow_ratio="16:9",
-        composition_preference="rule of thirds",
         style_reference_image=None,
     )
     matched_character = SimpleNamespace(
@@ -976,7 +974,6 @@ def test_scene_context_does_not_use_character_desc_for_reference_images(patched_
         world_id=99,
         style="cinematic noir",
         workflow_ratio="16:9",
-        composition_preference="rule of thirds",
         style_reference_image=None,
     )
     lin = SimpleNamespace(
@@ -1045,7 +1042,6 @@ def test_scene_context_does_not_use_stale_prompt_json_props_when_prompt_changed(
         world_id=99,
         style="cinematic noir",
         workflow_ratio="16:9",
-        composition_preference="rule of thirds",
         style_reference_image=None,
     )
     stale_prop = SimpleNamespace(
@@ -3005,7 +3001,7 @@ def test_generate_video_multi_reference_appends_legend_and_style(patched_storybo
     assert "https://cdn.test/lin.png" in kwargs["image_urls"] or "https://cdn.test/alley.png" in kwargs["image_urls"]
     assert "图" in kwargs["prompt"]
     assert "图片风格：cinematic noir" in kwargs["prompt"]
-    assert "构图倾向：rule of thirds" in kwargs["prompt"]
+    assert "构图倾向" not in kwargs["prompt"]
 
 
 def test_generate_video_frame_mentions_keep_all_images_and_anchor_prompt(patched_storyboard_cli):

@@ -204,7 +204,7 @@ cron_task_manager: item_type==7 分支
 **画幅（`aspect_ratio`）解析**：
 
 - 非宫格：`_resolve_image_ratio_and_size_from_prefs` 按优先级解析——任务快照 `ratio`（故事板 `workflow_ratio` 等）> 世界图片偏好 `ratio` > 调用方传参（默认 `16:9`）。
-- **资产参考图画幅锁定（2026-12-07）**：绑定到角色/场景/道具的图（`item_type` 1/2/3 单图、4/5/6 宫格、7 角色变体）在解析之后由 `_lock_asset_reference_ratio` **强制回 `16:9`**（常量 `ASSET_REFERENCE_IMAGE_ASPECT_RATIO`），上面的快照/偏好/LLM 传参对其一律不生效——即使世界「构图倾向」或故事板是竖屏，资产参考图仍是 16:9 横屏。原请求画幅不是 16:9 的自由文本提示词会追加一句横向构图声明（`ASSET_REFERENCE_LANDSCAPE_GUARD_TEXT`，幂等；宫格 JSON 提示词不追加；原提示词过长时不追加）。
+- **资产参考图画幅锁定（2026-12-07）**：绑定到角色/场景/道具的图（`item_type` 1/2/3 单图、4/5/6 宫格、7 角色变体）在解析之后由 `_lock_asset_reference_ratio` **强制回 `16:9`**（常量 `ASSET_REFERENCE_IMAGE_ASPECT_RATIO`），上面的快照/偏好/LLM 传参对其一律不生效——即使故事板是竖屏，资产参考图仍是 16:9 横屏。原请求画幅不是 16:9 的自由文本提示词会追加一句横向构图声明（`ASSET_REFERENCE_LANDSCAPE_GUARD_TEXT`，幂等；宫格 JSON 提示词不追加；原提示词过长时不追加）。
 - 同一锁定也作用于 `edit_image`（`item_type` 1/2/3/7）、`submit_grid_image_task`（`item_type` 4/5/6，含 i2i 分支）和 `generate_character_variant_image`（经 `edit_image`，`item_type=7`）。
 - **不受影响**：分镜首帧/空镜底图宫格（`item_type` 8/9）与不绑定 item 的通用生图（营销、故事板对话改图等）仍跟随故事板画幅/界面偏好。
 - 事故背景：竖屏短剧世界里，PM 在给场景设计师的任务描述里写了「构图：竖屏 9:16」，设计师显式传 `aspect_ratio=9:16`，场景参考图出成竖图（world 286 / project 14903）。提示词层的配套约束见 `location-prop-image-designer` / `character-image-designer` / `script-orchestrator` 三个技能文档；回归测试 `tests/script_writer_core/test_mcp_tool_asset_reference_ratio_lock.py`。

@@ -2159,7 +2159,7 @@ def read_world(user_id: str, world_id: str, auth_token: str, limit: Optional[int
         limit: 字符数限制（可选），不填则输出所有内容
     
     Returns:
-        dict: 操作结果，包含success状态和世界所有字段（story_outline, visual_style, era_environment, color_language, composition_preference）
+        dict: 操作结果，包含success状态和世界所有字段（story_outline, visual_style, era_environment, color_language）
     """
     try:
         # 验证上下文
@@ -2196,7 +2196,6 @@ def read_world(user_id: str, world_id: str, auth_token: str, limit: Optional[int
             'visual_style': _truncate_content(world_data.get('visual_style', ''), limit),
             'era_environment': _truncate_content(world_data.get('era_environment', ''), limit),
             'color_language': _truncate_content(world_data.get('color_language', ''), limit),
-            'composition_preference': _truncate_content(world_data.get('composition_preference', ''), limit),
             'message': f'成功读取世界 "{world_data.get("name", "")}" 的完整信息'
         }
         
@@ -2213,8 +2212,7 @@ def update_world(
     story_type: str = None,
     visual_style: str = None,
     era_environment: str = None,
-    color_language: str = None,
-    composition_preference: str = None
+    color_language: str = None
 ) -> Dict[str, Any]:
     """
     更新当前世界的信息 - MCP工具函数
@@ -2227,14 +2225,13 @@ def update_world(
         visual_style: 画面风格（可选）
         era_environment: 时代环境（可选）
         color_language: 色彩语言（可选）
-        composition_preference: 构图倾向（可选）
     
     Returns:
         dict: 操作结果，包含success状态和相关信息
     """
     try:
         # 验证至少有一个字段需要更新
-        if all(v is None for v in [story_outline, story_type, visual_style, era_environment, color_language, composition_preference]):
+        if all(v is None for v in [story_outline, story_type, visual_style, era_environment, color_language]):
             return {
                 'success': False,
                 'error': '至少需要提供一个字段进行更新'
@@ -2263,8 +2260,6 @@ def update_world(
             world_data['era_environment'] = era_environment
         if color_language is not None:
             world_data['color_language'] = color_language
-        if composition_preference is not None:
-            world_data['composition_preference'] = composition_preference
         
         # 保存更新后的世界信息
         success = file_manager.save_world(world_data, user_id, world_id)
@@ -2286,8 +2281,6 @@ def update_world(
             updated_fields.append('era_environment')
         if color_language is not None:
             updated_fields.append('color_language')
-        if composition_preference is not None:
-            updated_fields.append('composition_preference')
         
         return {
             'success': True,
@@ -3845,7 +3838,7 @@ MCP_TOOLS = [
     },
     {
         "name": "read_world",
-        "description": "读取当前世界的完整信息，包括故事大纲、画面风格、时代环境、色彩语言、构图倾向等",
+        "description": "读取当前世界的完整信息，包括故事大纲、画面风格、时代环境、色彩语言等",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3859,7 +3852,7 @@ MCP_TOOLS = [
     },
     {
         "name": "update_world",
-        "description": "更新当前世界的信息，可以更新故事大纲、画面风格、时代环境、色彩语言、构图倾向等字段",
+        "description": "更新当前世界的信息，可以更新故事大纲、画面风格、时代环境、色彩语言等字段",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3883,10 +3876,6 @@ MCP_TOOLS = [
                 "color_language": {
                     "type": "string",
                     "description": "色彩语言（可选）"
-                },
-                "composition_preference": {
-                    "type": "string",
-                    "description": "构图倾向（可选）"
                 }
             },
             "required": []
@@ -4027,7 +4016,7 @@ MCP_TOOLS = [
     },
     {
         "name": "generate_text_to_image",
-        "description": "文本生图（非阻塞）。发起图片生成请求，立即返回project_ids。返回结果包含 model_used、image_size_used、computing_power_required 等算力信息。注意：生图模型由用户在前端界面选择，不同模型算力价格不同，请先调用 get_text_to_image_model_info 了解当前模型。覆盖已有 reference_image 时必须传 force_update_exist_image=true，且仅限本单图工具；4宫格工具不支持强制覆盖。角色/场景/道具参考图（传 item_type=1/2/3）固定 16:9 横屏：即使世界构图倾向、故事板画幅或任务描述要求竖屏，参考图仍按 16:9 生成，提示词必须按横向（landscape）构图描述，不得写竖屏/vertical/9:16 构图。",
+        "description": "文本生图（非阻塞）。发起图片生成请求，立即返回project_ids。返回结果包含 model_used、image_size_used、computing_power_required 等算力信息。注意：生图模型由用户在前端界面选择，不同模型算力价格不同，请先调用 get_text_to_image_model_info 了解当前模型。覆盖已有 reference_image 时必须传 force_update_exist_image=true，且仅限本单图工具；4宫格工具不支持强制覆盖。角色/场景/道具参考图（传 item_type=1/2/3）固定 16:9 横屏：即使故事板画幅或任务描述要求竖屏，参考图仍按 16:9 生成，提示词必须按横向（landscape）构图描述，不得写竖屏/vertical/9:16 构图。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -5830,7 +5819,7 @@ def submit_grid_image_task(
         aspect_ratio: 宫格整体画幅，缺省回退 16:9。
         image_size: 可选图片尺寸，写入任务记录供重试复原。
         grid_cells: 可选的格子绑定元数据，分镜首帧宫格用来驱动后续拆图写回。
-        global_visual_guidance: 可选的宫格级画风、构图倾向及应用规则，仅在根节点出现一次。
+        global_visual_guidance: 可选的宫格级画风及应用规则，仅在根节点出现一次。
         task_type: 显式生图模型 task_id（统一配置 id）。来自上层批任务创建时锁定的
             模型快照，传入后原样使用（类别不兼容时明确报错，禁止静默换模型）；
             未传入时回退到用户偏好/默认模型解析，并打 warning 让隐式解析点在日志中现形。
@@ -5902,7 +5891,7 @@ def submit_grid_image_task(
     if isinstance(global_visual_guidance, dict):
         normalized_global_guidance = {
             key: str(global_visual_guidance.get(key) or "").strip()
-            for key in ("image_style", "composition_preference", "application_rule")
+            for key in ("image_style", "application_rule")
             if str(global_visual_guidance.get(key) or "").strip()
         }
         if normalized_global_guidance:

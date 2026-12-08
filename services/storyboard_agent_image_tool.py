@@ -93,7 +93,6 @@ class StoryboardAgentImageToolExecutor:
         delegate,
         *,
         style: str = "",
-        composition_preference: str = "",
         generation_snapshot: Optional[Dict[str, Any]] = None,
         workflow_ratio: str = "",
         forced_reference_urls: Optional[Sequence[str]] = None,
@@ -101,7 +100,6 @@ class StoryboardAgentImageToolExecutor:
     ):
         self._delegate = delegate
         self._style = style or ""
-        self._composition_preference = composition_preference or ""
         self._generation_snapshot = dict(generation_snapshot or {})
         self._workflow_ratio = str(workflow_ratio or "").strip()
         self._forced_reference_urls = [
@@ -215,7 +213,6 @@ class StoryboardAgentImageToolExecutor:
                 append_storyboard_visual_suffix(
                     args.get("prompt") or "",
                     style=self._style,
-                    composition_preference=self._composition_preference,
                 )
             ))
 

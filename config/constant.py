@@ -2246,6 +2246,16 @@ class StoryboardFeatureFlags:
     # 算力（真机任务 15123）。场景顶视图只由两条有用户上下文的路径触发：
     # ① 场景保存时预生成（PATCH/POST /api/locations、剧本入库）；
     # ② 生图前 ensure 兜底（POST /location/{id}/photo-top-view/ensure，前端短轮询）。
+    # 构图倾向（world.composition_preference / storyboard.composition_preference）
+    # 是否作为常驻后缀注入生图/生视频提示词。
+    # 2026-12-08 拍板下线：构图倾向与分镜级权威信息抢方向盘——镜头角度/构图方式/
+    # 景别/景深四项分别与 3D 机位、3D 站位、分镜景别词、3D 取景范围冲突，
+    # 而项目既定原则是「3D 空间是唯一标准」。第 4 轮 A/B（构图倾向与 3D 指令
+    # 四维冲突）用户判读两臂无区别，说明移除无可见损失。
+    # False = 完全不注入，并且**主动清理**历史提示词里已存的「构图倾向：」块
+    # （老 storyboard 的画面提示词是带该块落库的，不清理会继续生效）。
+    # True = 恢复旧行为（拼「构图倾向：」行）；DB 列未删、数据仍在，可一键回滚。
+    COMPOSITION_PREFERENCE_SUFFIX_ENABLED = False
 
 
 class StoryboardTimeouts:

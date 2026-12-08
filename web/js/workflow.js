@@ -734,8 +734,7 @@
         trash: typeof serializeTrashForPersist === 'function' ? serializeTrashForPersist() : { items: [], nextItemId: 1 },
         style: {
           name: state.style.name,
-          referenceImageUrl: state.style.referenceImageUrl,
-          compositionPreference: state.style.compositionPreference
+          referenceImageUrl: state.style.referenceImageUrl
         }
       };
     }
@@ -1607,14 +1606,9 @@
             }
             if(typeof getCachedWorld === 'function'){
               const world = getCachedWorld(state.defaultWorldId);
-              if(world && (world.visual_style || world.composition_preference)){
-                console.log('[加载工作流] 工作流画风为空，自动继承世界画风:', world.visual_style, '构图倾向:', world.composition_preference);
-                if(world.visual_style){
-                  state.style.name = world.visual_style;
-                }
-                if(world.composition_preference){
-                  state.style.compositionPreference = world.composition_preference;
-                }
+              if(world && world.visual_style){
+                console.log('[加载工作流] 工作流画风为空，自动继承世界画风:', world.visual_style);
+                state.style.name = world.visual_style;
                 // 保存继承的画风到工作流；PUT 改变服务端内容哈希，
                 // 用响应哈希滚动基线，避免下一次保存被 CAS 误拒
                 try {
@@ -2079,11 +2073,8 @@
           console.log('[恢复工作流] 从 workflow_data 恢复 ratio:', state.ratio);
         }
         
-        // 恢复画风和构图倾向（从 workflow_data 中恢复）
+        // 恢复画风（从 workflow_data 中恢复）
         if(data.style){
-          if(data.style.compositionPreference){
-            state.style.compositionPreference = data.style.compositionPreference;
-          }
           // name 和 referenceImageUrl 从 workflow 记录的 style/style_reference_image 字段恢复，这里仅做兜底
           if(data.style.name && !state.style.name){
             state.style.name = data.style.name;
@@ -2356,7 +2347,6 @@
     const styleImageRemoveBtn = document.getElementById('styleImageRemoveBtn');
     const styleSaveBtn = document.getElementById('styleSaveBtn');
     const styleCancelBtn = document.getElementById('styleCancelBtn');
-    const compositionInput = document.getElementById('compositionInput');
     const styleSyncBanner = document.getElementById('styleSyncBanner');
     const styleSyncBannerText = document.getElementById('styleSyncBannerText');
     const styleSyncBtn = document.getElementById('styleSyncBtn');
@@ -2364,10 +2354,6 @@
     // 打开画风设置模态框
     function openStyleModal(){
       styleNameInput.value = state.style.name || '';
-
-      if(compositionInput){
-        compositionInput.value = state.style.compositionPreference || '';
-      }
 
       if(state.style.referenceImageUrl){
         styleImagePreviewImg.src = state.style.referenceImageUrl;
@@ -2400,18 +2386,13 @@
       }
 
       const worldStyle = world.visual_style || '';
-      const worldComposition = world.composition_preference || '';
       const currentStyle = state.style.name || '';
-      const currentComposition = state.style.compositionPreference || '';
 
       const styleDiffers = worldStyle && worldStyle !== currentStyle;
-      const compositionDiffers = worldComposition && worldComposition !== currentComposition;
 
-      if (styleDiffers || compositionDiffers) {
+      if (styleDiffers) {
         styleSyncBanner.style.display = 'flex';
-        const parts = [];
-        if (styleDiffers) parts.push(`画风: "${worldStyle}"`);
-        if (compositionDiffers) parts.push(`构图倾向: "${worldComposition}"`);
+        const parts = [`画风: "${worldStyle}"`];
         if (styleSyncBannerText) styleSyncBannerText.textContent = `世界中的 ${parts.join('、')} 与当前工作流不一致`;
       } else {
         styleSyncBanner.style.display = 'none';
@@ -2434,7 +2415,6 @@
       }
       
       const styleName = styleNameInput.value.trim();
-      const compositionPreference = compositionInput ? compositionInput.value.trim() : '';
       let styleImageUrl = state.style.referenceImageUrl;
       
       // 如果用户选择了新图片，先上传
@@ -2473,7 +2453,6 @@
         if(result.code === 0){
           state.style.name = styleName;
           state.style.referenceImageUrl = styleImageUrl;
-          state.style.compositionPreference = compositionPreference;
           // 旁路 PUT 写了参与内容哈希的字段：用响应哈希滚动基线，
           // 否则下一次自动保存携带过期 X-Base-Hash 会被 CAS 误判为冲突
           if(typeof autoSaveState !== 'undefined' && typeof buildAutoSaveBody === 'function'
@@ -2550,11 +2529,8 @@
         if (world.visual_style && styleNameInput) {
           styleNameInput.value = world.visual_style;
         }
-        if (world.composition_preference && compositionInput) {
-          compositionInput.value = world.composition_preference;
-        }
         styleSyncBanner.style.display = 'none';
-        showToast('已同步世界的画风和构图倾向', 'success');
+        showToast('已同步世界的画风', 'success');
       });
     }
     

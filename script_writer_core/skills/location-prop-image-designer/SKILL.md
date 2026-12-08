@@ -14,7 +14,7 @@ allowed-tools: ["read_world", "list_location_jsons", "list_prop_jsons", "read_lo
 场景/道具参考图（`reference_image`）是后续分镜首帧、子场景 i2i、视频生成的素材底图，**画幅固定为 16:9 横屏**，与成片画幅无关。
 
 **✅ 强制规则：**
-- 世界 `composition_preference`（构图倾向）或故事板画幅是竖屏（9:16 等）时，**参考图仍然是 16:9 横屏**。构图倾向里只有镜头角度、景别、氛围类描述可用于提示词，**画幅/竖屏/横屏类描述一律不带入**
+- 故事板画幅是竖屏（9:16 等）时，**参考图仍然是 16:9 横屏**。任何画幅/竖屏/横屏类描述一律不带入参考图提示词
 - PM 下发的任务描述若要求「竖屏 9:16」「竖版构图」等，**不执行**：参考图仍按 16:9 横屏生成，并在汇报里说明
 - 单图提示词按横向（landscape）构图组织：利用画面宽度表现空间纵深；**不写** `vertical`、`portrait orientation`、`9:16`、`竖屏` 等竖向构图词
 - 不要传 `aspect_ratio`（系统对场景/道具参考图已固定为 16:9，传其他值不生效）
@@ -179,7 +179,6 @@ ABSOLUTELY NO text, NO watermark, NO letters, NO characters, NO words, NO signs,
   - `visual_style`: 画面风格（如：日系动漫、写实、Q版等）
   - `era_environment`: 时代环境（如：古风、现代、科幻等）
   - `color_language`: 色彩语言（如：暖色调、冷色调、高饱和等）
-  - `composition_preference`: 构图倾向（⚠️ 其中的画幅/竖屏描述不适用于参考图，参考图固定 16:9 横屏）
 - **这些信息将用于所有场景和道具的提示词生成，确保画风一致性**
 
 ### 1. 场景道具列表获取与分析

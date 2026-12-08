@@ -55,20 +55,20 @@ def submit_grid_image_task(user_id, world_id, auth_token, item_names, prompts,
 {
   "global_visual_guidance": {
     "image_style": "皮克斯3D动画风格",
-    "composition_preference": "充满张力的动态平衡构图",
     "application_rule": "适用于所有非空格；单格明确指定的机位、景别、主体位置与构图约束优先。"
   },
   "shots": [
-    {"prompt_text": "本格镜头内容，不重复全局画风和构图倾向"}
+    {"prompt_text": "本格镜头内容，不重复全局画风"}
   ]
 }
 ```
 
-`global_visual_guidance` 只描述所有非空格共享的画风、构图倾向及应用规则。整张宫格画布的格式约束（禁止文字、字幕、编号、空白说明栏等）由根节点 `grid_output_constraints` 单独承载；新 prompt 不再使用容易与画风混淆的 `style_guidance` 字段。
+`global_visual_guidance` 只描述所有非空格共享的画风及应用规则。整张宫格画布的格式约束（禁止文字、字幕、编号、空白说明栏等）由根节点 `grid_output_constraints` 单独承载；新 prompt 不再使用容易与画风混淆的 `style_guidance` 字段。
 
-- `image_style` / `composition_preference` 只在 grid 根节点出现一次，减少 2x2/3x3 提示词重复。
+- `image_style` 只在 grid 根节点出现一次，减少 2x2/3x3 提示词重复。
+  （原还有 `composition_preference`，构图倾向已于 2026-12-08 下线。）
 - `shots[].prompt_text` 只保留单格镜头、动作、空间位置、局部构图和参考图编号。
-- 单格明确构图是硬约束，优先于全局构图倾向；全局画风仍作用于所有非 placeholder 格。
+- 单格明确构图是硬约束，优先于全局画风；全局画风仍作用于所有非 placeholder 格。
 - 参数缺省时不输出该根字段，角色、场景、道具等既有宫格模板保持不变。
 - 宫格任务重试直接复用数据库保存的完整 `task.prompt`，根级约束无需新增表字段或迁移。
 

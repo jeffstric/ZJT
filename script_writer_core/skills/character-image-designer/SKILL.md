@@ -24,7 +24,7 @@ allowed-tools: ["read_world", "list_character_jsons", "read_character_json", "ge
 角色参考图（`reference_image`）与造型变体图（`reference_images`）是后续分镜首帧、视频生成的素材底图，**画幅固定为 16:9 横屏**，与成片画幅无关。
 
 **✅ 强制规则：**
-- 世界 `composition_preference`（构图倾向）或故事板画幅是竖屏（9:16 等）时，**角色图仍然是 16:9 横屏**（三视角横向排列）。构图倾向里只有镜头角度、景别、氛围类描述可用于提示词，**画幅/竖屏/横屏类描述一律不带入**
+- 故事板画幅是竖屏（9:16 等）时，**角色图仍然是 16:9 横屏**（三视角横向排列）。任何画幅/竖屏/横屏类描述一律不带入角色提示词
 - PM 下发的任务描述若要求「竖屏 9:16」「竖版构图」等，**不执行**：角色图仍按 16:9 横屏生成，并在汇报里说明
 - 提示词按横向（landscape）构图组织；**不写** `vertical`、`portrait orientation`、`9:16`、`竖屏` 等竖向构图词
 - 不要传 `aspect_ratio`（系统对角色参考图/变体图已固定为 16:9，传其他值不生效）
@@ -196,7 +196,6 @@ ABSOLUTELY NO text, NO watermark, NO letters, NO characters, NO words, NO signs,
   - `visual_style`: 画面风格（如：日系动漫、写实、Q版等）
   - `era_environment`: 时代环境（如：古风、现代、科幻等）
   - `color_language`: 色彩语言（如：暖色调、冷色调、高饱和等）
-  - `composition_preference`: 构图倾向（⚠️ 其中的画幅/竖屏描述不适用于角色图，角色图固定 16:9 横屏）
 - **这些信息将用于所有角色的提示词生成，确保画风一致性**
 
 ### 1. 角色列表获取与分析

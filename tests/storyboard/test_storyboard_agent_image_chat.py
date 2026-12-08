@@ -53,7 +53,7 @@ def test_storyboard_image_agent_uses_task_model_id_for_llm_model_name():
     assert "model = self._resolve_storyboard_agent_model(" in api_py
 
 
-def test_storyboard_image_agent_enforces_style_and_composition_at_tool_boundary():
+def test_storyboard_image_agent_enforces_style_at_tool_boundary():
     api_py = (PROJECT_ROOT / "api" / "storyboard.py").read_text(encoding="utf-8")
     tool_py = (
         PROJECT_ROOT / "services" / "storyboard_agent_image_tool.py"
@@ -61,9 +61,9 @@ def test_storyboard_image_agent_enforces_style_and_composition_at_tool_boundary(
 
     assert "StoryboardAgentImageToolExecutor" in api_py
     assert "style=getattr(sb, 'style', '') if sb else ''" in api_py
-    assert "composition_preference=getattr(sb, 'composition_preference', '') if sb else ''" in api_py
+    # 构图倾向 2026-12-08 起下线：不再注入工具边界
+    assert "composition_preference" not in api_py
     assert "style=self.style" in api_py
-    assert "composition_preference=self.composition_preference" in api_py
     # 多角色参考图：任务 image_urls 强制注入 edit_image，避免 LLM 漏传；图例与 URL 对齐
     assert "forced_reference_urls=" in api_py
     assert "forced_reference_items=" in api_py
@@ -461,7 +461,6 @@ def test_storyboard_agent_message_makes_spatial_and_neighbor_precedence_explicit
     )
     storyboard = SimpleNamespace(
         style="动画电影",
-        composition_preference="电影构图",
         workflow_ratio="16:9",
     )
     spatial_constraints = {

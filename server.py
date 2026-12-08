@@ -10189,7 +10189,6 @@ class UpdateWorldRequest(BaseModel):
     visual_style: Optional[str] = None
     era_environment: Optional[str] = None
     color_language: Optional[str] = None
-    composition_preference: Optional[str] = None
 
 
 class ScriptUpdateRequest(BaseModel):
@@ -10349,10 +10348,6 @@ async def update_world(
             update_fields['era_environment'] = request.era_environment.strip() if request.era_environment else None
         if request.color_language is not None:
             update_fields['color_language'] = request.color_language.strip() if request.color_language else None
-        if request.composition_preference is not None:
-            update_fields['composition_preference'] = (
-                request.composition_preference.strip() if request.composition_preference else None
-            )
 
         if not update_fields:
             return JSONResponse(

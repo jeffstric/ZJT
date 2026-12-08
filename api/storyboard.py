@@ -767,9 +767,7 @@ def build_storyboard_defaults(world, data: dict, *, workflow_ratio: Optional[str
         'style': data.get('style', style) if data else style,
         'workflow_ratio': ratio,
         'style_reference_image': getattr(world, 'style_reference_image', None) if world else None,
-        'composition_preference': (data.get('composition_preference') if data else None) or (
-            getattr(world, 'composition_preference', None) if world else None
-        ),
+        # 构图倾向 2026-12-08 起下线，不再随故事板继承
     }
 
 
@@ -2687,7 +2685,6 @@ def _build_storyboard_agent_message(
 - 标题：{scene.title or ''}
 - 时长：{scene.duration or 5} 秒
 - 全局画风：{getattr(storyboard, 'style', '') or ''}
-- 构图倾向：{getattr(storyboard, 'composition_preference', '') or ''}
 - 画幅比例：{getattr(storyboard, 'workflow_ratio', '') or ''}
 - 已有首帧 URL：{first_frame_line}"""
 
@@ -2698,7 +2695,6 @@ def _build_storyboard_agent_message(
         video_scene_block = f"""【当前分镜】
 - 时长：{scene.duration or 5} 秒
 - 全局画风：{getattr(storyboard, 'style', '') or ''}
-- 构图倾向：{getattr(storyboard, 'composition_preference', '') or ''}
 - 画幅比例：{getattr(storyboard, 'workflow_ratio', '') or ''}
 - 已有首帧 URL：{first_frame_line}"""
         return f"""{target_intro}
@@ -2708,7 +2704,7 @@ def _build_storyboard_agent_message(
 
 {video_scene_block}
 {video_mode_block}
-请严格围绕当前分镜创作，保留角色、场景、道具一致性，并结合全局画风、构图倾向和画幅比例。{tool_instruction} 提交成功后返回包含 project_ids 的工作总结。"""
+请严格围绕当前分镜创作，保留角色、场景、道具一致性，并结合全局画风、画幅比例与 3D 空间构图指令。{tool_instruction} 提交成功后返回包含 project_ids 的工作总结。"""
 
     # image 模式：保持原有全部段落与行为不变
     return f"""{target_intro}
@@ -2743,7 +2739,7 @@ def _build_storyboard_agent_message(
 {prompt_json}
 ```
 
-请严格围绕当前分镜创作，保留角色、场景、道具一致性，并结合全局画风、构图倾向和画幅比例。{tool_instruction} 如果调用 edit_image，edit_image.prompt 末尾必须原样追加【参考图说明】内容，例如“参考图说明：图1是角色：布冯。图2是场景：布冯的房间。”普通视频分镜如果调用 image_to_video，也要在视频提示词末尾追加同样的参考图说明。不要加入未出现在当前画面提示词或视频提示词中的角色/道具参考图。提交成功后返回包含 project_ids 的工作总结。"""
+请严格围绕当前分镜创作，保留角色、场景、道具一致性，并结合全局画风、画幅比例与 3D 空间构图指令。{tool_instruction} 如果调用 edit_image，edit_image.prompt 末尾必须原样追加【参考图说明】内容，例如“参考图说明：图1是角色：布冯。图2是场景：布冯的房间。”普通视频分镜如果调用 image_to_video，也要在视频提示词末尾追加同样的参考图说明。不要加入未出现在当前画面提示词或视频提示词中的角色/道具参考图。提交成功后返回包含 project_ids 的工作总结。"""
 
 
 class StoryboardImageAgentRunner:
@@ -2760,7 +2756,6 @@ class StoryboardImageAgentRunner:
         video_type: str = SceneVideoType.VIDEO,
         video_preferences: Optional[Dict[str, Any]] = None,
         style: str = "",
-        composition_preference: str = "",
         generation_snapshots: Optional[Dict[str, Dict[str, Any]]] = None,
     ):
         self.scene_id = scene_id
@@ -2770,7 +2765,6 @@ class StoryboardImageAgentRunner:
         self.video_type = str(video_type or SceneVideoType.VIDEO)
         self.video_preferences = dict(video_preferences or {})
         self.style = style or ""
-        self.composition_preference = composition_preference or ""
         self.generation_snapshots = dict(generation_snapshots or {})
 
     @staticmethod
@@ -2858,7 +2852,6 @@ class StoryboardImageAgentRunner:
             agent_tool_executor = StoryboardAgentImageToolExecutor(
                 tool_executor,
                 style=self.style,
-                composition_preference=self.composition_preference,
                 generation_snapshot=active_snapshot,
                 workflow_ratio=str(snapshot_ratio or '').strip(),
                 forced_reference_urls=forced_reference_urls,
@@ -3125,7 +3118,6 @@ async def create_storyboard(
             style=defaults['style'],
             style_reference_image=defaults['style_reference_image'],
             workflow_ratio=defaults['workflow_ratio'],
-            composition_preference=defaults['composition_preference'],
             version=data.get('version', 1),
         )
 
@@ -6046,7 +6038,6 @@ async def generate_scene_video(
         prompt = append_storyboard_visual_suffix(
             prompt,
             style=getattr(sb, 'style', None) if sb else None,
-            composition_preference=getattr(sb, 'composition_preference', None) if sb else None,
         )
 
     if collected_urls:
@@ -7005,7 +6996,6 @@ async def scene_ai_chat(
         video_type=scene.video_type,
         video_preferences=video_preferences,
         style=getattr(sb, 'style', '') if sb else '',
-        composition_preference=getattr(sb, 'composition_preference', '') if sb else '',
         generation_snapshots=generation_snapshots,
     )
     task_manager.start_task(task, runner, {

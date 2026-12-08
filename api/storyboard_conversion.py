@@ -685,7 +685,6 @@ def _convert_workflow_to_storyboard(workflow, user_id: int) -> Dict:
             style=workflow.style or defaults['style'],
             style_reference_image=workflow.style_reference_image or defaults['style_reference_image'],
             workflow_ratio=workflow_ratio,
-            composition_preference=defaults['composition_preference'],
         )
         scene_count = _create_scenes_with_assets(sb_id, user_id, payloads, assets)
     return {'storyboard_id': sb_id, 'created': True, 'scene_count': scene_count}
@@ -1255,7 +1254,6 @@ def _build_workflow_data_from_storyboard(
         'style': {
             'name': storyboard.style or '',
             'referenceImageUrl': storyboard.style_reference_image or '',
-            'compositionPreference': storyboard.composition_preference or '',
         },
     }
 

@@ -207,17 +207,12 @@ function handleWorldSelectionChange(worldId) {
     });
   }
 
-  // 新建工作流（画风为空）时，自动继承世界的画风和构图倾向
+  // 新建工作流（画风为空）时，自动继承世界的画风
   if (parsedWorldId && !state.style.name) {
     const world = getCachedWorld(parsedWorldId);
-    if (world && (world.visual_style || world.composition_preference)) {
-      console.log('[世界选择] 工作流画风为空，自动继承世界画风:', world.visual_style, '构图倾向:', world.composition_preference);
-      if (world.visual_style) {
-        state.style.name = world.visual_style;
-      }
-      if (world.composition_preference) {
-        state.style.compositionPreference = world.composition_preference;
-      }
+    if (world && world.visual_style) {
+      console.log('[世界选择] 工作流画风为空，自动继承世界画风:', world.visual_style);
+      state.style.name = world.visual_style;
       // 异步保存画风到工作流（等待 saveDefaultWorld 完成后再执行，避免竞态）
       if (workflowId) {
         setTimeout(function() { _saveWorldStyleToWorkflow(workflowId); }, 100);
@@ -263,7 +258,7 @@ async function saveDefaultWorld(workflowId, worldId) {
   }
 }
 
-// 将世界的画风和构图倾向保存到工作流
+// 将世界的画风保存到工作流
 async function _saveWorldStyleToWorkflow(workflowId) {
   // 工作流未就绪或没有节点，跳过画风同步
   if(!state.workflowReady || state.nodes.length === 0){

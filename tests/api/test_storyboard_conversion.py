@@ -207,7 +207,7 @@ def test_build_workflow_data_carries_assets():
 
     storyboard = SimpleNamespace(
         id=4, title='测试板', world_id=1, workflow_ratio='16:9', style='写实',
-        style_reference_image='', composition_preference='',
+        style_reference_image='',
         script_id=None,
     )
     scenes = [
@@ -364,7 +364,7 @@ def test_assemble_sync_payload_structure_and_selection():
 def _multi_asset_storyboard():
     storyboard = SimpleNamespace(
         id=6, title='多资产板', world_id=1, workflow_ratio='16:9', style='',
-        style_reference_image='', composition_preference='', script_id=None,
+        style_reference_image='', script_id=None,
     )
 
     def scene(sid):
@@ -473,7 +473,7 @@ def test_build_workflow_data_generates_timeline_pillars():
 
     storyboard = SimpleNamespace(
         id=5, title='柱子板', world_id=1, workflow_ratio='16:9', style='',
-        style_reference_image='', composition_preference='', script_id=None,
+        style_reference_image='', script_id=None,
     )
 
     def scene(sid, act, duration):

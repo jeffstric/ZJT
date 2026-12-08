@@ -24,12 +24,21 @@ from config.constant import (
     SPATIAL_REFERENCE_LEGEND_TYPE,
     SPATIAL_REFERENCE_SOURCE_TYPE,
     STORYBOARD_LIMB_INTEGRITY_GUARD_TEXT,
+    StoryboardFeatureFlags,
 )
 
 
 ROLE_TAG_RE = re.compile(r"【【([^】]+)】】")
 PROP_TAG_RE = re.compile(r"〖〖([^〗]+)〗〗")
 _PROP_TOKEN_RE = re.compile(r"〖〖[^〗]*〗〗")
+
+# 「构图倾向：」提示词块前缀。构图倾向 2026-12-08 起下线（见
+# StoryboardFeatureFlags.COMPOSITION_PREFERENCE_SUFFIX_ENABLED）。
+COMPOSITION_PREFIX = "构图倾向："
+
+# 提示词块标记分隔符。其余块标记（图片风格：/参考图说明：/画面要求：/…）均含它，
+# 用于判断「构图倾向：」多行正文的结束位置。
+BLOCK_MARKER_COLON = "："
 
 # 单幅画面守卫：分镜首帧是"单张静止图像"，提示词若含先后多画面描述，
 # 生图模型会画出宫格/多格拼图。所有分镜生图提交口统一追加此守卫。
@@ -566,22 +575,28 @@ def append_storyboard_visual_suffix(
 
     Existing identical suffix blocks are moved to the tail instead of duplicated.
     This keeps the helper safe to call both before and after optional LLM rewriting.
+
+    构图倾向（composition_preference）2026-12-08 起默认不再注入：
+    它与分镜级权威信息（3D 机位 / 3D 站位 / 分镜景别）抢方向盘，
+    且 DB 列未删、数据仍在，开关一翻即可恢复旧行为。
+    开关关闭时还会**主动清理**历史提示词里已落库的「构图倾向：」块——
+    老 storyboard 的画面提示词是带着该块存进库的，不清理就会继续生效。
     """
     suffix_blocks = []
     style_text = _normalize_multiline_text(style)
     composition_text = _normalize_multiline_text(composition_preference)
     if style_text:
         suffix_blocks.append(f"图片风格：{style_text}")
-    if composition_text:
+    if composition_text and StoryboardFeatureFlags.COMPOSITION_PREFERENCE_SUFFIX_ENABLED:
         suffix_blocks.append(f"构图倾向：{composition_text}")
-    if not suffix_blocks:
-        return str(prompt or "").rstrip()
 
     body = remove_storyboard_visual_suffix(
         prompt,
         style=style_text,
         composition_preference=composition_text,
     )
+    if not suffix_blocks:
+        return body
     suffix = "\n".join(suffix_blocks)
     return f"{body}\n\n{suffix}" if body else suffix
 
@@ -600,9 +615,44 @@ def remove_storyboard_visual_suffix(
         suffix_blocks.append(f"图片风格：{style_text}")
     if composition_text:
         suffix_blocks.append(f"构图倾向：{composition_text}")
-    if not suffix_blocks:
-        return str(prompt or "").rstrip()
-    return _remove_exact_line_blocks(prompt, suffix_blocks)
+    if suffix_blocks:
+        prompt = _remove_exact_line_blocks(prompt, suffix_blocks)
+    if not StoryboardFeatureFlags.COMPOSITION_PREFERENCE_SUFFIX_ENABLED:
+        # 构图倾向已下线：清掉提示词里残留的「构图倾向：」块（含历史落库的老提示词）。
+        prompt = _remove_composition_blocks(prompt)
+    return str(prompt or "").rstrip()
+
+
+def _remove_composition_blocks(text: Any) -> str:
+    """删除提示词中的「构图倾向：」块。
+
+    先按「构图倾向：<多行正文>」整块精确删除（_remove_exact_line_blocks 语义），
+    再兜底删除剩余以「构图倾向：」开头的行——覆盖构图倾向正文被 LLM 改写、
+    与世界字段不完全一致的情况。兜底会连带吸收构图正文的后续行，
+    直到遇到下一个块标记行（其余提示词块标记均含「：」）。
+    """
+    normalized = _normalize_multiline_text(text)
+    if not normalized or COMPOSITION_PREFIX not in normalized:
+        return normalized
+    lines = normalized.split("\n")
+    kept: List[str] = []
+    index = 0
+    while index < len(lines):
+        stripped = lines[index].strip()
+        if stripped.startswith(COMPOSITION_PREFIX):
+            index += 1
+            while index < len(lines):
+                nxt = lines[index]
+                if not nxt.strip():
+                    index += 1
+                    continue
+                if BLOCK_MARKER_COLON in nxt:
+                    break
+                index += 1
+            continue
+        kept.append(lines[index])
+        index += 1
+    return "\n".join(kept).rstrip()
 
 
 def _normalize_multiline_text(value: Any) -> str:

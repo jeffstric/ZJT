@@ -42,7 +42,7 @@ python -m scripts.storyboard_agent_cli list-llm-models --user-id 1
 ## 能力
 
 - `scene-context` 聚合分镜画面提示词、视频提示词、关联角色、场景、道具、参考图和当前选中素材；同时返回 `reference_image_items`，包含参考图 URL、来源类型和给模型看的“图 N 是谁”的标签。道具以当前画面/视频提示词中的 `〖〖道具名〗〗` 或实际出现的道具名为准，历史 `prompt_json.props` 只作为候选，不会单独带入参考图。
-  - **画面提示词文本（`image_prompt`）只保留画面本身需要呈现的信息**：标题 + 画风(style) + 构图(composition_preference) + 画面描述(scene_desc) + 镜头景别(perspective) + 光照(lighting)。**不再拼接** 角色名/外貌、场景名/描述、道具名/描述——这些实体的视觉特征已通过「参考图 + 参考图说明」由生图模型识别；把设定档案（尤其道具的“规格/功能/背景/剧情作用/象征意义”、场景的“类型/规模/剧情作用”）塞进文本会浪费 token 且干扰画面，也与「角色外貌交给角色库/参考图」的剧本解析规则保持一致。`video_prompt` 在无独立值时回退到 `image_prompt`，因此同样精简。
+  - **画面提示词文本（`image_prompt`）只保留画面本身需要呈现的信息**：标题 + 画风(style) + 画面描述(scene_desc) + 镜头景别(perspective) + 光照(lighting)。**不再拼接** 角色名/外貌、场景名/描述、道具名/描述——这些实体的视觉特征已通过「参考图 + 参考图说明」由生图模型识别；把设定档案（尤其道具的“规格/功能/背景/剧情作用/象征意义”、场景的“类型/规模/剧情作用”）塞进文本会浪费 token 且干扰画面，也与「角色外貌交给角色库/参考图」的剧本解析规则保持一致。`video_prompt` 在无独立值时回退到 `image_prompt`，因此同样精简。
 - `create-storyboard-from-script` 根据 `script_id` 创建或复用空 storyboard，返回 `storyboard_id`，
   供下一步 `split-from-script` 使用；重复调用同一 `user_id + world_id + episode_number` 会返回既有 storyboard。可显式传 `model/model_id/vendor_id`；未传时继承当前用户在该世界的拆分模型偏好，没有偏好时使用服务端默认模型，并写入 `config_json.selectedScriptSplitLlmModel`。
 - `split-from-script` 复用 `api.storyboard.build_storyboard_scenes_from_parsed_script` 和
@@ -70,7 +70,7 @@ python -m scripts.storyboard_agent_cli list-llm-models --user-id 1
 
 ### 生图画风兜底
 
-`generate-image` 在调用文生图或图片编辑工具前，会统一把 storyboard 的 `style` 和 `composition_preference` 作为“图片风格 / 构图倾向”后缀放到最终 prompt 末尾。即使 API、CLI 或智能体显式传入了 `prompt`，也不会覆盖掉项目级画风；重复调用不会产生重复后缀。
+`generate-image` 在调用文生图或图片编辑工具前，会统一把 storyboard 的 `style` 作为“图片风格”后缀放到最终 prompt 末尾。即使 API、CLI 或智能体显式传入了 `prompt`，也不会覆盖掉项目级画风；重复调用不会产生重复后缀。
 
 商业版 `quality + first_frame` 使用独立的首帧宫格链路。画风注入、LLM 约束文案和润色后恢复由 `enterprise.services.storyboard_quality_sequence.QualityStoryboardPromptPolicy` 实现，公共层通过延迟加载门面调用；每格 prompt 在 LLM 润色前携带画风约束，润色后、提交宫格任务前再次兜底，避免 LLM 改写造成画风丢失。
 

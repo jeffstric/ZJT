@@ -785,10 +785,6 @@
                             <label class="form-label"><span data-i18n="label_color_language">色彩语言</span></label>
                             <div class="view-field" id="view-world-color-language"></div>
                         </div>
-                        <div class="form-group full-width">
-                            <label class="form-label"><span data-i18n="label_composition_preference">构图倾向</span></label>
-                            <div class="view-field" id="view-world-composition-preference"></div>
-                        </div>
                         <div class="form-group">
                             <label class="form-label"><span data-i18n="label_created_at">创建时间</span></label>
                             <div class="view-field" id="view-world-created"></div>
@@ -1248,10 +1244,6 @@
                             <label class="form-label"><span data-i18n="label_color_language">色彩语言</span></label>
                             <textarea id="world-color-language" class="form-textarea" rows="3" placeholder="描述世界的主色调和色彩风格" data-i18n-placeholder="placeholder_world_color"></textarea>
                         </div>
-                        <div class="form-group full-width">
-                            <label class="form-label"><span data-i18n="label_composition_preference">构图倾向</span></label>
-                            <textarea id="world-composition-preference" class="form-textarea" rows="3" placeholder="描述世界的构图风格和镜头语言" data-i18n-placeholder="placeholder_world_composition"></textarea>
-                        </div>
                         <div class="form-group">
                             <label class="form-label"><span data-i18n="label_created_at">创建时间</span></label>
                             <input type="text" id="world-created" class="form-input" readonly>
@@ -1396,7 +1388,7 @@
                     <label data-i18n="style_confirm_visual_style">画面风格 (visual_style)</label>
                     <textarea id="confirm-visual-style" class="form-input" rows="3"></textarea>
                 </div>
-                <p class="modal-hint" data-i18n="style_confirm_hint">确认后仅更新画面风格并追加一条识别记录，不会修改构图倾向。</p>
+                <p class="modal-hint" data-i18n="style_confirm_hint">确认后仅更新画面风格并追加一条识别记录。</p>
             </div>
             <div class="modal-footer">
                 <button class="btn btn-secondary" onclick="closeStyleConfirmModal()" data-i18n="cancel">取消</button>

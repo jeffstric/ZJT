@@ -38,7 +38,7 @@
 
 ## 交互流程
 
-1. 前端读取当前分镜的 `prompt_json`、全局画风、构图倾向、画幅比例和已有首帧。
+1. 前端读取当前分镜的 `prompt_json`、全局画风、画幅比例和已有首帧。
 2. 用户在「对话改图」模式发送消息。
 3. 前端调用 `POST /api/storyboard/scene/{scene_id}/ai-chat` 启动 `storyboard-image` 智能体任务；图片目标传 `generation_target=image`，视频目标传 `generation_target=video`。
 4. 前端通过 `GET /api/storyboard/agent-task/{task_id}/stream` 使用 fetch 流式读取 SSE 消息，保留鉴权请求头。
@@ -51,7 +51,7 @@
 对话改图的画风与构图不能只依赖智能体理解上下文。图片目标执行时，后端使用
 `StoryboardAgentImageToolExecutor` 包装实际工具执行器，并在调用
 `generate_text_to_image` / `edit_image` 的最终 `prompt` 末尾强制追加当前故事板的
-`图片风格` 与 `构图倾向`。追加逻辑是幂等的：智能体已经写入相同设置时会移动到末尾而不重复；
+`图片风格`。追加逻辑是幂等的：智能体已经写入相同设置时会移动到末尾而不重复；
 非图片工具及视频目标不受影响。
 
 **画幅比例（硬注入，与视频路径对齐）**：工具 schema 对 `aspect_ratio` 标注
@@ -232,7 +232,7 @@ skill 加载机制：ExpertAgent 用 `SkillLoader()` 无参实例化，默认目
 `_build_storyboard_agent_message` 在视频模式只渲染：
 
 - `【用户要求】`：用户在文本框输入的内容。
-- `【当前分镜】`：时长、全局画风、构图倾向、画幅比例、已有首帧 URL（**不含标题**，视频模型不需要）。
+- `【当前分镜】`：时长、全局画风、画幅比例、已有首帧 URL（**不含标题**，视频模型不需要）。
 - `【视频图片模式】` / `【视频生成参数】` / `【视频输入说明】`：模式、模型、`duration_seconds`、`resolution`、裁剪开关、首帧/尾帧/参考图 URL。
 - `【分镜对话/台词】` + `【台词交付协议】`：本分镜全部对话（见下）。
 

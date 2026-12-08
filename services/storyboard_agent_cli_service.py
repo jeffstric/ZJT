@@ -911,9 +911,10 @@ class StoryboardAgentCliService:
             )
 
         # 画幅：从同世界已有集继承（优先第 1 集），再兜底 16:9。
-        # ⚠️ style / style_reference_image / composition_preference / workflow_ratio
+        # ⚠️ style / style_reference_image / workflow_ratio
         # 均不从命令入参获取——前两者由 StoryboardModel.create 内部从世界表
-        # 继承（world.visual_style / world.composition_preference），保证同世界画风一致。
+        # 继承（world.visual_style），保证同世界画风一致。
+        # 构图倾向（composition_preference）2026-12-08 起不再继承、不再进提示词。
         ratio_resolver = getattr(StoryboardModel, 'resolve_inherited_workflow_ratio', None)
         inherited = (
             ratio_resolver(int(user_id), int(world_id))
@@ -1195,6 +1196,9 @@ class StoryboardAgentCliService:
             "success": True,
             "scene": _to_dict(scene),
             "storyboard": _to_dict(storyboard),
+            # 构图倾向 2026-12-08 起下线：不再进 storyboard 接口响应，但提示词层
+            # 仍要它作为「回滚开关」的取值来源（老库数据仍在 DB 列里）。
+            "composition_preference": _get_field(storyboard, "composition_preference"),
             "dialogues": dialogues,
             "characters": characters,
             "location": location,
@@ -1400,7 +1404,7 @@ class StoryboardAgentCliService:
                     append_storyboard_visual_suffix(
                         prompt_text,
                         style=storyboard.get("style"),
-                        composition_preference=storyboard.get("composition_preference"),
+                        composition_preference=context.get("composition_preference"),
                     )
                 ))
                 result = self.submitter.text_to_image(
@@ -1437,7 +1441,7 @@ class StoryboardAgentCliService:
                     append_storyboard_visual_suffix(
                         prompt_text,
                         style=storyboard.get("style"),
-                        composition_preference=storyboard.get("composition_preference"),
+                        composition_preference=context.get("composition_preference"),
                     )
                 ))
                 result = self.submitter.image_edit(
@@ -1643,7 +1647,7 @@ class StoryboardAgentCliService:
             prompt_text = append_storyboard_visual_suffix(
                 prompt_text,
                 style=_get_field(storyboard, "style"),
-                composition_preference=_get_field(storyboard, "composition_preference"),
+                composition_preference=context.get("composition_preference"),
             )
 
         actual_media_mode = MediaGenerationPreferenceService.determine_mode(
@@ -5194,6 +5198,8 @@ class StoryboardAgentCliService:
         # 提示词只保留「画面本身需要呈现」的文本信息：
         #   画风(style) + 构图(composition_preference) + 画面描述(scene_desc)
         #   + 镜头景别(perspective) + 光照(lighting)
+        # 构图倾向 2026-12-08 起不再进入提示词（append_storyboard_visual_suffix
+        # 由总开关控制）；此处仍透传取值，供开关回滚时恢复旧行为。
         # 不再拼接 location/character/prop 的名字与设定描述：
         # 这些实体的视觉特征已通过「参考图 + 参考图说明（图N是角色/道具/场景：...）」
         # 由生图模型识别。把设定档案（尤其道具的「规格/功能/背景/剧情作用/象征意义」、

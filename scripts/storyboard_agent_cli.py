@@ -157,9 +157,10 @@ def build_parser() -> argparse.ArgumentParser:
     create_storyboard.add_argument("--title")
     create_storyboard.add_argument("--workflow-id", type=int)
     # 注：--style / --style-reference-image / --workflow-ratio / --composition-preference
-    # 已移除。画风与构图属于世界级一致性资产，必须从世界表继承
-    # （StoryboardModel.create 内部 world.visual_style / composition_preference 自动回退），
+    # 已移除。画风属于世界级一致性资产，必须从世界表继承
+    # （StoryboardModel.create 内部 world.visual_style 自动回退），
     # 禁止按分镜方案差异化覆盖。同世界多集画风由世界设置统一管理。
+    # 构图倾向 2026-12-08 起整体下线，不再有对应命令行参数。
     create_storyboard.add_argument("--version", type=int, default=1)
     create_storyboard.add_argument("--model")
     create_storyboard.add_argument("--model-id", type=int)

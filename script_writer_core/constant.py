@@ -36,8 +36,8 @@ class ItemType:
 
     # 资产参考图类型：角色/场景/道具（单图 + 宫格）及角色变体。
     # 这类图的 reference_image 是分镜/视频的素材底图，画幅固定 16:9（见
-    # config.constant.ASSET_REFERENCE_IMAGE_ASPECT_RATIO），不随世界构图倾向、
-    # 故事板画幅或 LLM 传参变化；分镜首帧/空镜底图（8/9）与通用生图（0）不在此列。
+    # config.constant.ASSET_REFERENCE_IMAGE_ASPECT_RATIO），不随故事板画幅或
+    # LLM 传参变化；分镜首帧/空镜底图（8/9）与通用生图（0）不在此列。
     ASSET_REFERENCE_TYPES = [1, 2, 3, 4, 5, 6, 7]
 
     # 完整映射表

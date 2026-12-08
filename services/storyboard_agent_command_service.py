@@ -197,8 +197,8 @@ class StoryboardAgentCommandService:
                         "script_id", "title", "workflow_id",
                         "model", "model_id", "vendor_id",
                     ],
-                    # style / style_reference_image / workflow_ratio / composition_preference
-                    # 已移除：画风与构图由世界表继承，禁止命令行差异化覆盖。
+                    # style / style_reference_image / workflow_ratio
+                    # 已移除：画风由世界表继承，禁止命令行差异化覆盖。
                 },
                 {
                     "name": "delete-storyboard",
@@ -514,11 +514,12 @@ class StoryboardAgentCommandService:
             )
 
         if command == "create-storyboard-from-script":
-            # ⚠️ style / style_reference_image / composition_preference / workflow_ratio
-            # 已从命令层移除：这四项属于世界/故事板级的画风一致性资产，必须由世界表
-            # 继承（StoryboardModel.create 内部 world.visual_style / composition_preference
-            # 自动回退），禁止 CLI/Agent 按方案差异化覆盖，否则同世界多集画风不一致。
+            # ⚠️ style / style_reference_image / workflow_ratio
+            # 已从命令层移除：这三项属于世界/故事板级的画风一致性资产，必须由世界表
+            # 继承（StoryboardModel.create 内部 world.visual_style 自动回退），
+            # 禁止 CLI/Agent 按方案差异化覆盖，否则同世界多集画风不一致。
             # 调用方即使传入也会被忽略。
+            # 构图倾向（composition_preference）2026-12-08 起整体下线，不再继承。
             return self.service.create_storyboard_from_script(
                 script_id=_to_required_int(data.get("script_id"), "script_id"),
                 user_id=_to_required_int(data.get("user_id"), "user_id"),

@@ -53,7 +53,6 @@ const state = {
      * 短边像素：480p / 720p（默认）/ 1080p；与 workflowRatio 合成逻辑画布。
      */
     previewResolution: '720p',
-    compositionPreference: '',
     computingPower: null,
 
     /**
@@ -677,7 +676,6 @@ export function loadStoryboardData(data) {
     state.title = buildStoryboardTitle(storyboard);
     state.style = storyboard.style || '';
     state.workflowRatio = storyboard.workflow_ratio || '16:9';
-    state.compositionPreference = storyboard.composition_preference || '';
     state.scenes = scenesFromApi(data.scenes || []);
     state.sceneCandidates = {};
     state.candidateUploadsBySceneId = {};

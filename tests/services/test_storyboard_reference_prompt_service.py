@@ -15,14 +15,16 @@ from services.storyboard_reference_prompt_service import (
 
 
 def test_visual_suffix_is_appended_at_tail_without_duplication():
+    """构图倾向 2026-12-08 起不再注入；画风照旧拼在尾部且幂等。"""
     prompt = append_storyboard_visual_suffix(
         "镜头内容\n图片风格：电影写实\n参考图说明：图1是场景。",
         style="电影写实",
         composition_preference="三分法构图",
     )
 
-    assert prompt.endswith("图片风格：电影写实\n构图倾向：三分法构图")
+    assert prompt.endswith("图片风格：电影写实")
     assert prompt.count("图片风格：电影写实") == 1
+    assert "构图倾向" not in prompt
 
     repeated = append_storyboard_visual_suffix(
         prompt,
@@ -37,6 +39,46 @@ def test_visual_suffix_is_appended_at_tail_without_duplication():
         composition_preference="三分法构图",
     )
     assert cleaned == "镜头内容\n参考图说明：图1是场景。"
+
+
+def test_legacy_composition_block_is_stripped_from_stored_prompt():
+    """历史分镜的画面提示词带着「构图倾向：」落库，重新生图时必须清掉。"""
+    legacy = "镜头内容\n构图倾向：三分法构图\n参考图说明：图1是场景。"
+
+    cleaned = append_storyboard_visual_suffix(legacy, style="电影写实")
+
+    assert "构图倾向" not in cleaned
+    assert cleaned.endswith("图片风格：电影写实")
+    assert "镜头内容" in cleaned and "参考图说明：图1是场景。" in cleaned
+
+
+def test_legacy_multiline_composition_block_is_stripped():
+    legacy = "镜头内容\n构图倾向：三分法构图\n动态平衡\n参考图说明：图1是场景。"
+
+    cleaned = append_storyboard_visual_suffix(legacy, style="")
+
+    assert "构图倾向" not in cleaned
+    assert "动态平衡" not in cleaned
+    assert cleaned == "镜头内容\n参考图说明：图1是场景。"
+
+
+def test_composition_suffix_returns_when_feature_flag_enabled(monkeypatch):
+    """回滚开关打开后恢复旧行为：构图倾向重新拼到尾部且幂等。"""
+    from config.constant import StoryboardFeatureFlags
+
+    monkeypatch.setattr(
+        StoryboardFeatureFlags, "COMPOSITION_PREFERENCE_SUFFIX_ENABLED", True
+    )
+
+    prompt = append_storyboard_visual_suffix(
+        "镜头内容",
+        style="电影写实",
+        composition_preference="三分法构图",
+    )
+    assert prompt.endswith("图片风格：电影写实\n构图倾向：三分法构图")
+    assert append_storyboard_visual_suffix(
+        prompt, style="电影写实", composition_preference="三分法构图"
+    ) == prompt
 
 
 def test_multiline_visual_suffix_is_idempotent_and_removable():
@@ -56,9 +98,8 @@ def test_multiline_visual_suffix_is_idempotent_and_removable():
 
     assert repeated == once
     assert repeated.count("图片风格：") == 1
-    assert repeated.count("构图倾向：") == 1
+    assert "构图倾向" not in repeated
     assert "图片风格：皮克斯3D动画\n高品质建模\n柔和电影光照" in repeated
-    assert "构图倾向：三分法构图\n动态平衡" in repeated
     assert remove_storyboard_visual_suffix(
         repeated,
         style=style,

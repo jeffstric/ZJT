@@ -254,7 +254,6 @@ def test_process_job_submits_ready_scenes_as_first_frame_grid(monkeypatch):
         world_id=99,
         workflow_ratio="9:16",
         style="电影写实",
-        composition_preference="三分法构图",
     )
     scenes = [
         {
@@ -432,9 +431,9 @@ def test_process_job_submits_ready_scenes_as_first_frame_grid(monkeypatch):
     assert submission["target_entity_ids"] == [101, 102, None, None]
     assert "图片风格：" not in submission["prompts"][0]
     assert "构图倾向：" not in submission["prompts"][0]
+    # 构图倾向 2026-12-08 起下线：全局画风指引里不再有 composition_preference
     assert submission["global_visual_guidance"] == {
         "image_style": "电影写实",
-        "composition_preference": "三分法构图",
         "application_rule": "适用于所有非空格；单格明确指定的机位、景别、主体位置与构图约束优先。",
     }
     assert "驾驶室左侧" in submission["prompts"][0]
@@ -1487,7 +1486,6 @@ def test_llm_refiner_receives_hidden_continuity_but_returns_clean_prompt(monkeyp
         rewriter_instruction="ENTERPRISE_VISUAL_CONSTRAINT;",
         global_visual_guidance={
             "image_style": "电影写实",
-            "composition_preference": "三分法构图",
         },
     )
 
@@ -2048,7 +2046,7 @@ def _single_scene_env(monkeypatch):
     monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
 
     storyboard = SimpleNamespace(
-        id=23, world_id=99, workflow_ratio="9:16", style="", composition_preference="",
+        id=23, world_id=99, workflow_ratio="9:16", style="",
     )
     scenes = [{
         "id": 201,

@@ -4907,7 +4907,6 @@
             document.getElementById('view-world-visual-style').textContent = data.visual_style || '未设置';
             document.getElementById('view-world-era-environment').textContent = data.era_environment || '未设置';
             document.getElementById('view-world-color-language').textContent = data.color_language || '未设置';
-            document.getElementById('view-world-composition-preference').textContent = data.composition_preference || '未设置';
             document.getElementById('view-world-created').textContent = data.create_time || '未设置';
             document.getElementById('view-world-updated').textContent = data.update_time || '未设置';
         }
@@ -8316,7 +8315,6 @@
             document.getElementById('world-visual-style').value = data.visual_style || '';
             document.getElementById('world-era-environment').value = data.era_environment || '';
             document.getElementById('world-color-language').value = data.color_language || '';
-            document.getElementById('world-composition-preference').value = data.composition_preference || '';
             document.getElementById('world-created').value = data.create_time || '';
             document.getElementById('world-updated').value = data.update_time || '';
         }
@@ -8333,7 +8331,6 @@
                 visual_style: document.getElementById('world-visual-style').value.trim(),
                 era_environment: document.getElementById('world-era-environment').value.trim(),
                 color_language: document.getElementById('world-color-language').value.trim(),
-                composition_preference: document.getElementById('world-composition-preference').value.trim(),
                 create_time: document.getElementById('world-created').value || now,
                 update_time: now
             };

@@ -1103,8 +1103,8 @@ function renderHeader() {
                                 return `<option value="${opt.value}" ${cur === opt.value ? 'selected' : ''}>${opt.label} · ${dim}</option>`;
                             }).join('')}
                         </select>
-                        <span class="header-style-info" data-action="edit-global-style" title="${i18nT('title_edit_global_style', '点击编辑全局画风和构图倾向')}">
-                            ${i18nT('label_style_name', '画风')}：${escapeHtml(truncateText(state.style, 15))} ${i18nT('label_composition', '构图倾向')}：${escapeHtml(truncateText(state.compositionPreference, 15))}
+                        <span class="header-style-info" data-action="edit-global-style" title="${i18nT('title_edit_global_style', '点击编辑全局画风')}">
+                            ${i18nT('label_style_name', '画风')}：${escapeHtml(truncateText(state.style, 15))}
                         </span>
                     </div>
                 </div>
@@ -3336,22 +3336,17 @@ function renderVideoModelConfig() {
 function renderGlobalStyleDialog() {
     if (!state.showGlobalStyleDialog) return '';
     const styleVal = escapeHtml(state.style || '');
-    const compVal = escapeHtml(state.compositionPreference || '');
     return `
         <div class="modal-overlay">
             <div class="edit-dialog">
                 <header>
-                    <h2>${i18nT('title_edit_style_composition', '编辑画风和构图倾向')}</h2>
+                    <h2>${i18nT('title_edit_style', '编辑画风')}</h2>
                     <button data-action="close-global-style">${icon('close', 18)}</button>
                 </header>
                 <div style="padding:12px 16px;">
-                    <label style="display:block; margin-bottom:14px; font-size:13px;">
+                    <label style="display:block; font-size:13px;">
                         ${i18nT('label_style_global', '画风（全局共享）')}
                         <input data-global-field="style" value="${styleVal}" style="width:100%; margin-top:6px; padding:6px 8px; border:1px solid #ccc; border-radius:4px;" placeholder="${i18nT('placeholder_style_example', '例如：赛博朋克、写实电影感、动漫风格...')}">
-                    </label>
-                    <label style="display:block; font-size:13px;">
-                        ${i18nT('label_composition_global', '构图倾向（全局共享）')}
-                        <input data-global-field="composition" value="${compVal}" style="width:100%; margin-top:6px; padding:6px 8px; border:1px solid #ccc; border-radius:4px;" placeholder="${i18nT('placeholder_composition_example', '例如：三分法、中心构图、对称构图、电影运镜...')}">
                     </label>
                     <div style="font-size:11px; color:#888; margin-top:10px;">${i18nT('hint_style_affects_all', '修改后将影响整个故事板的所有分镜画面。')}</div>
                 </div>

@@ -40,6 +40,9 @@ class Storyboard:
         self.style = kwargs.get('style')
         self.style_reference_image = kwargs.get('style_reference_image')
         self.workflow_ratio = kwargs.get('workflow_ratio')
+        # 构图倾向 2026-12-08 起下线（不再进接口响应、不再进提示词）。
+        # 属性保留为只读：DB 列未删、老数据仍在，提示词层的回滚开关
+        # （StoryboardFeatureFlags.COMPOSITION_PREFERENCE_SUFFIX_ENABLED）需要它。
         self.composition_preference = kwargs.get('composition_preference')
         self.config_json = kwargs.get('config_json')
         self.create_at = kwargs.get('create_at')
@@ -67,7 +70,7 @@ class Storyboard:
             'style': self.style,
             'style_reference_image': self.style_reference_image,
             'workflow_ratio': self.workflow_ratio,
-            'composition_preference': self.composition_preference,
+            # 构图倾向已下线（2026-12-08）：不再对外暴露
             'config_json': config_json,
             'create_at': self.create_at.isoformat() if self.create_at else None,
             'update_at': self.update_at.isoformat() if self.update_at else None,
@@ -89,32 +92,29 @@ class StoryboardModel:
         title: str = '',
         style: Optional[str] = None,
         style_reference_image: Optional[str] = None,
-        workflow_ratio: Optional[str] = None,
-        composition_preference: Optional[str] = None,
-        config_json: Optional[Dict] = None,
+workflow_ratio: Optional[str] = None,
+        config_json: Optional[Dict[str, Any]] = None,
         version: int = 1,
     ) -> int:
-        # 初始化画风和构图倾向：参考 video_workflow，从 world 继承（如果未提供）
-        if not style or not composition_preference:
+        # 初始化画风：从 world 继承（如果未提供）
+        # 构图倾向 2026-12-08 起下线，不再从 world 继承、不再落库。
+        if not style:
             try:
                 world = WorldModel.get_by_id(world_id)
-                if world:
-                    if not style and hasattr(world, 'visual_style'):
-                        style = world.visual_style
-                    if not composition_preference and hasattr(world, 'composition_preference'):
-                        composition_preference = world.composition_preference
+                if world and hasattr(world, 'visual_style'):
+                    style = world.visual_style
             except Exception:
                 pass
 
         sql = """
             INSERT INTO storyboard
             (version, world_id, user_id, episode_number, workflow_id, script_id, title,
-             style, style_reference_image, workflow_ratio, composition_preference, config_json)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+             style, style_reference_image, workflow_ratio, config_json)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
         config_str = json.dumps(config_json) if config_json else None
         params = (int(version or 1), world_id, user_id, episode_number, workflow_id, script_id, title,
-                  style, style_reference_image, workflow_ratio, composition_preference, config_str)
+                  style, style_reference_image, workflow_ratio, config_str)
         try:
             record_id = execute_insert(sql, params)
             logger.info(f"Created storyboard with ID: {record_id}")
@@ -276,7 +276,7 @@ class StoryboardModel:
         data_sql = f"""
             SELECT id, version, world_id, user_id, episode_number, workflow_id, script_id,
                    title, total_duration, status, style, style_reference_image,
-                   workflow_ratio, composition_preference, create_at, update_at
+                   workflow_ratio, create_at, update_at
             FROM storyboard
             WHERE {where_clause}
             ORDER BY {order_by} {order_direction}
@@ -352,7 +352,7 @@ class StoryboardModel:
     def update(record_id: int, **kwargs) -> int:
         allowed_fields = [
             'title', 'total_duration', 'status', 'style', 'style_reference_image',
-            'workflow_ratio', 'composition_preference', 'workflow_id', 'script_id', 'config_json',
+            'workflow_ratio', 'workflow_id', 'script_id', 'config_json',
             'version',
         ]
         update_fields = []
@@ -461,9 +461,8 @@ class StoryboardModel:
         title: str = '',
         style: Optional[str] = None,
         style_reference_image: Optional[str] = None,
-        workflow_ratio: Optional[str] = None,
-        composition_preference: Optional[str] = None,
-        config_json: Optional[Dict] = None,
+workflow_ratio: Optional[str] = None,
+        config_json: Optional[Dict[str, Any]] = None,
         version: int = 1,
     ) -> int:
         """
@@ -477,15 +476,13 @@ class StoryboardModel:
                 'dialogues': [{'character_id': int|None, 'text': str, 'speed': float, 'volume': int, 'emo_vec': str|None}, ...]
             }
         """
-        # 初始化画风和构图倾向：如果未提供，从 world 继承（参考 video_workflow 逻辑）
-        if not style or not composition_preference:
+        # 初始化画风：如果未提供，从 world 继承（参考 video_workflow 逻辑）
+        # 构图倾向 2026-12-08 起下线，不再从 world 继承、不再落库。
+        if not style:
             try:
                 world = WorldModel.get_by_id(world_id)
-                if world:
-                    if not style and hasattr(world, 'visual_style'):
-                        style = world.visual_style
-                    if not composition_preference and hasattr(world, 'composition_preference'):
-                        composition_preference = world.composition_preference
+                if world and hasattr(world, 'visual_style'):
+                    style = world.visual_style
             except Exception:
                 pass
 
@@ -494,8 +491,8 @@ class StoryboardModel:
         insert_sb_sql = """
             INSERT INTO storyboard
             (version, world_id, user_id, episode_number, workflow_id, script_id, title,
-             style, style_reference_image, workflow_ratio, composition_preference, config_json)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+             style, style_reference_image, workflow_ratio, config_json)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
         insert_scene_sql = """
             INSERT INTO storyboard_scene
@@ -510,7 +507,7 @@ class StoryboardModel:
         """
 
         sb_params = (int(version or 1), world_id, user_id, episode_number, workflow_id, script_id, title,
-                     style, style_reference_image, workflow_ratio, composition_preference, config_str)
+                     style, style_reference_image, workflow_ratio, config_str)
 
         with transaction() as conn:
             sb_id = execute_insert_in_transaction(conn, insert_sb_sql, sb_params)
@@ -682,7 +679,6 @@ CREATE TABLE IF NOT EXISTS `storyboard` (
     `style` VARCHAR(255) DEFAULT NULL COMMENT '画风名称（同 video_workflow.style）',
     `style_reference_image` VARCHAR(500) DEFAULT NULL COMMENT '画风参考图URL',
     `workflow_ratio` VARCHAR(10) DEFAULT NULL COMMENT '画幅比例: 16:9 | 9:16',
-    `composition_preference` VARCHAR(500) DEFAULT NULL COMMENT '构图倾向，来自 world.composition_preference',
     `config_json` JSON DEFAULT NULL COMMENT '全局配置: 分辨率/默认模型/UI状态',
     `create_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `update_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,

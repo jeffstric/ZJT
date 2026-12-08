@@ -546,7 +546,6 @@
                 visual_style: parsed.visual_style,
                 era_environment: parsed.era_environment,
                 color_language: parsed.color_language,
-                composition_preference: parsed.composition_preference
             };
         }
         try {

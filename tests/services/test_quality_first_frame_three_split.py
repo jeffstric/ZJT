@@ -197,7 +197,7 @@ def test_scene_context_does_not_leak_three_ref_to_video(monkeypatch):
         "video_config_json": {},
         "image_status": 2,
     }
-    storyboard = {"id": 4, "world_id": 5, "style": "", "composition_preference": ""}
+    storyboard = {"id": 4, "world_id": 5, "style": ""}
     svc = _service()
     monkeypatch.setattr(Svc, "_load_scene_pair", lambda self, sid, user_id=None: (scene, storyboard))
     monkeypatch.setattr(Svc, "_resolve_prompt_characters_ex", lambda self, pj, wid, scene=None, video_prompt="": ([], []))
@@ -258,7 +258,6 @@ def test_scene_context_directive_uses_stored_camera(monkeypatch):
         "id": 4,
         "world_id": 5,
         "style": "",
-        "composition_preference": "",
         "workflow_ratio": "9:16",
     }
     svc = _service()
@@ -321,7 +320,7 @@ def test_generate_image_puts_three_capture_first(monkeypatch):
 
     def fake_scene_context(self, scene_id, user_id=None):
         return {
-            "storyboard": {"world_id": 5, "workflow_ratio": "9:16", "style": "", "composition_preference": ""},
+            "storyboard": {"world_id": 5, "workflow_ratio": "9:16", "style": ""},
             "image_prompt": "中景两人",
             "prompt_json": prompt_json,
             "reference_image_items": [dict(i) for i in base_items],
