@@ -513,6 +513,15 @@ REFERENCE_PRIORITY_WITH_3D = (
     "参考图使用优先级：3D 构图参考图决定机位、人物站位与画面构图；"
     "角色参考图只决定人物身份与外观；场景参考图只用于材质、色调和陈设外观，"
     "不得覆盖 3D 空间的结构、人物位置、门窗位置及开闭状态。"
+)
+
+# 门窗那句改为按需注入：只有构图指令含【门窗状态】（3D 几何判定本镜有门且为
+# 关闭态）时才拼。本镜没有门、或门本来就是开的，这句是纯噪声。
+# 事故背景：2026-12-03 分镜5 3D 截图不可读，模型照抄场景默认图里敞开的门并把
+# 人物挪到门边；分镜1 两次复现「文字写保持关闭仍照抄开门」。
+# 该场景下 generate_image 还会直接摘掉场景写实参考图并追加【本镜硬约束】，
+# 这一句是第二层保险。
+REFERENCE_PRIORITY_DOOR_NOTE = (
     "若场景图中的门/窗敞开，而 3D 空间与本镜文字表现为关闭，必须以 3D 空间"
     "和本镜文字为准，不得自行画成敞开。"
 )
@@ -525,7 +534,13 @@ def has_3d_composition_reference(items: List[Dict[str, Any]]) -> bool:
     return any(item.get("source_type") == "three_shot" for item in items or [])
 
 
-def append_reference_legend(prompt: str, items: List[Dict[str, str]], start_index: int = 1) -> str:
+def append_reference_legend(
+    prompt: str,
+    items: List[Dict[str, str]],
+    start_index: int = 1,
+    *,
+    include_door_note: bool = False,
+) -> str:
     legend = build_reference_legend(items, start_index=start_index)
     if not legend:
         return prompt
@@ -534,7 +549,10 @@ def append_reference_legend(prompt: str, items: List[Dict[str, str]], start_inde
     # 真机 2026-12-03 分镜5：3D 截图不可读，模型照抄场景默认图里敞开的门，
     # 并把人物从书桌旁移到门边。
     if has_3d_composition_reference(items):
-        blocks.append(REFERENCE_PRIORITY_WITH_3D)
+        priority = REFERENCE_PRIORITY_WITH_3D
+        if include_door_note:
+            priority += REFERENCE_PRIORITY_DOOR_NOTE
+        blocks.append(priority)
     return f"{prompt.rstrip()}\n\n" + "\n".join(blocks)
 
 

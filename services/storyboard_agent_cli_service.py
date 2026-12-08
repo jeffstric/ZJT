@@ -10,6 +10,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from config.config_util import get_config, get_current_env, get_dynamic_config_value
 from config.constant import (
+    COMPOSITION_DOOR_STATE_MARKER,
+    COMPOSITION_SPACE_STRUCTURE_MARKER,
     Action,
     Edition,
     StoryboardAgentCommandConstants,
@@ -1336,8 +1338,8 @@ class StoryboardAgentCliService:
         # 对面图/场景 plate 同属 location 项，一并移除，避免换张图继续带偏。
         # 场景顶视图（俯视布局图，无平视视角误导风险）不在剪枝范围内。
         scene_prompt_text = str(context.get("image_prompt") or "")
-        structure_fact = "【空间结构】" in scene_prompt_text
-        door_fact = "【门窗状态】" in scene_prompt_text
+        structure_fact = COMPOSITION_SPACE_STRUCTURE_MARKER in scene_prompt_text
+        door_fact = COMPOSITION_DOOR_STATE_MARKER in scene_prompt_text
         if three_ref and (structure_fact or door_fact) and not suppress_scene_plate:
             before_count = len(reference_items)
             reference_items = [
@@ -5503,7 +5505,11 @@ class StoryboardAgentCliService:
             else:
                 fallback_lines.append(f"图{index}是{item.get('label') or '参考图'}。")
         if normalized and not fallback_lines:
-            prompt = append_reference_legend(prompt, normalized)
+            # 门窗那句按需注入：只有构图指令含【门窗状态】才拼（本镜有门且判定为关闭）
+            prompt = append_reference_legend(
+                prompt, normalized,
+                include_door_note=COMPOSITION_DOOR_STATE_MARKER in str(prompt or ""),
+            )
         elif fallback_lines:
             suffix = "\n".join(fallback_lines)
             prompt = f"{prompt}\n\n参考图说明：\n{suffix}"

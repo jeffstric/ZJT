@@ -428,6 +428,13 @@ IMAGE_DESCRIBE_FETCH_TIMEOUT = 45
 IMAGE_DESCRIBE_PREFERRED_VENDOR = "volcengine"
 IMAGE_DESCRIBE_PREFERRED_MODEL = "doubao-seed-2-0-lite"
 
+# ===== 构图指令段落标记（供提示词拼装侧按需注入）=====
+# 构图指令由 enterprise/services/storyboard_spatial/three_composition.py 生成：
+# 3D 几何判定「门板与门框共面 = 关闭」且本镜文字未要求开门时，才输出【门窗状态】段。
+# 提示词拼装侧用这两个标记做确定性字符串判断（不调模型）。
+COMPOSITION_DOOR_STATE_MARKER = "【门窗状态】"
+COMPOSITION_SPACE_STRUCTURE_MARKER = "【空间结构】"
+
 # ===== 角色生图外观锚点（services/character_appearance_anchor_service.py）=====
 # 多人、外观相似的镜头里，生图模型容易把两个角色画成同一个（身份串味）。
 # 锚点由 VL 读角色参考图提取「判别式外观特征」，生成分镜图时按本镜参考图

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional, Sequence
 
+from config.constant import COMPOSITION_DOOR_STATE_MARKER
 from services.storyboard_reference_prompt_service import (
     append_limb_integrity_guard,
     append_reference_legend,
@@ -136,7 +137,10 @@ class StoryboardAgentImageToolExecutor:
         if not items:
             return prompt
         body = strip_trailing_reference_legend(prompt)
-        return append_reference_legend(body, items)
+        return append_reference_legend(
+            body, items,
+            include_door_note=COMPOSITION_DOOR_STATE_MARKER in str(body or ""),
+        )
 
     def _apply_forced_reference_urls(self, tool_name: str, args: Dict[str, Any]) -> str:
         """Ensure edit_image receives the full scene reference list (shot-frame style).

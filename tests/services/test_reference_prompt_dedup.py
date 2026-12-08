@@ -18,7 +18,12 @@ from config.constant import (  # noqa: E402
     SHOT_TOP_VIEW_USAGE_NOTE,
     SPATIAL_REFERENCE_USAGE_NOTE,
 )
-from services.storyboard_reference_prompt_service import REFERENCE_PRIORITY_WITH_3D  # noqa: E402
+from config.constant import COMPOSITION_DOOR_STATE_MARKER  # noqa: E402
+from services.storyboard_reference_prompt_service import (  # noqa: E402
+    REFERENCE_PRIORITY_DOOR_NOTE,
+    REFERENCE_PRIORITY_WITH_3D,
+    append_reference_legend,
+)
 
 # 被删掉的重复句（每条都仍由另一处承载同一规则）
 REMOVED = [
@@ -74,7 +79,43 @@ class RequiredGuardsTests(unittest.TestCase):
         self.assertEqual(len(SPATIAL_REFERENCE_USAGE_NOTE), 72)
         self.assertEqual(len(SHOT_TOP_VIEW_USAGE_NOTE), 61)
         self.assertEqual(len(SCENE_PHOTO_TOPVIEW_USAGE_NOTE), 22)
-        self.assertEqual(len(REFERENCE_PRIORITY_WITH_3D), 152)
+        self.assertEqual(len(REFERENCE_PRIORITY_WITH_3D), 96)
+        self.assertEqual(len(REFERENCE_PRIORITY_DOOR_NOTE), 56)
+
+
+class DoorNoteConditionalTests(unittest.TestCase):
+    """门窗那句只在构图指令含【门窗状态】时注入。"""
+
+    ITEMS = [
+        {"type": "3D空间构图", "name": "本镜机位视角", "url": "/u/1.png", "source_type": "three_shot"},
+        {"type": "角色", "name": "赵志高", "url": "/u/2.png", "source_type": "character"},
+    ]
+    BASE = "【构图指令】赵志高位于画面右侧。"
+    DOOR = BASE + "【门窗状态】入户门门板处于关闭状态。"
+
+    def _legend(self, prompt):
+        return append_reference_legend(
+            prompt, self.ITEMS,
+            include_door_note=COMPOSITION_DOOR_STATE_MARKER in prompt,
+        )
+
+    def test_absent_without_door_fact(self):
+        out = self._legend(self.BASE)
+        self.assertNotIn("不得自行画成敞开", out)
+        self.assertIn("参考图使用优先级：", out)
+
+    def test_present_with_door_fact(self):
+        out = self._legend(self.DOOR)
+        self.assertIn("不得自行画成敞开", out)
+
+    def test_flag_defaults_to_off(self):
+        # 不传标志位时默认不注入（保守：老调用方行为不变）
+        out = append_reference_legend(self.DOOR, self.ITEMS)
+        self.assertNotIn("不得自行画成敞开", out)
+
+    def test_door_note_is_its_own_constant(self):
+        self.assertNotIn("不得自行画成敞开", REFERENCE_PRIORITY_WITH_3D)
+        self.assertIn("不得自行画成敞开", REFERENCE_PRIORITY_DOOR_NOTE)
 
 
 if __name__ == "__main__":

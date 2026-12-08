@@ -799,12 +799,19 @@ def test_append_scene_no_people_guard_appends_and_is_idempotent():
 
 
 def test_reference_legend_priority_covers_three_shot_source():
-    """three_shot 是主流程的自动机位截图，也必须带参考优先级（含门开闭）。"""
+    """three_shot 是主流程的自动机位截图，也必须带参考优先级。
+
+    门窗那句（REFERENCE_PRIORITY_DOOR_NOTE）自 2026-12-08 起改为按需注入：
+    只有构图指令含【门窗状态】时才拼，因此默认不带，include_door_note=True 才带。
+    """
     three_shot = [{"type": "3D空间构图", "name": "本镜机位", "source_type": "three_shot"}]
     prompt = append_reference_legend("请生成", three_shot)
     assert "参考图使用优先级" in prompt
     assert "不得覆盖 3D 空间的结构、人物位置、门窗位置及开闭状态" in prompt
-    assert "不得自行画成敞开" in prompt
+    assert "不得自行画成敞开" not in prompt
+    assert "不得自行画成敞开" in append_reference_legend(
+        "请生成", three_shot, include_door_note=True
+    )
 
     location_only = [{"type": "场景", "name": "305室内", "source_type": "location"}]
     assert "参考图使用优先级" not in append_reference_legend("请生成", location_only)

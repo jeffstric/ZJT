@@ -99,8 +99,26 @@ video_workflow 画布的两条生视频提交路径——分镜节点逐个生�
 
 常量与文案锁定见 `tests/services/test_reference_prompt_dedup.py`。
 
-**尚未处理**（下一轮）：优先级里的门窗条件句（56 字，只在构图指令含
-`【门窗状态】` 时才有意义）、构图倾向（73 字，与本镜已给定的景别/3D 机位冲突）。
+### 门窗条件句按需注入（2026-12-08）
+
+`REFERENCE_PRIORITY_WITH_3D` 里的门窗那句（56 字）已拆成独立常量
+`REFERENCE_PRIORITY_DOOR_NOTE`，**只在构图指令含 `【门窗状态】` 时才拼**。
+
+判断是确定性的字符串标记检查，**不调模型**：`【门窗状态】` 由
+`enterprise/services/storyboard_spatial/three_composition.py` 在「3D 几何判定门板与
+门框共面 = 关闭」且本镜文字未要求开门时输出；拼装侧用
+`COMPOSITION_DOOR_STATE_MARKER in prompt` 判断（`config/constant.py`）。
+
+事故背景：2026-12-03 分镜5 3D 截图不可读，模型照抄场景默认图里敞开的门并把人物
+挪到门边；分镜1 两次复现「文字写保持关闭仍照抄开门」。该场景下 `generate_image`
+还会直接摘掉场景写实参考图并追加 `【本镜硬约束】`，这一句是第二层保险。
+
+两个调用点都已按标记注入：CLI/批量路径（`_append_reference_prompt_suffix`）与
+智能体对话路径（`storyboard_agent_image_tool._align_prompt_legend`）。
+`include_door_note` 默认 False，老调用方行为不变。
+
+**构图倾向**（73 字）保留不动；景别/运镜/画幅/人物占比已从世界级生成侧移除
+（见 `script_writer_core/skills/plot-analyzer/SKILL.md`）。
 
 ### 角色外观锚点（防身份串味）
 
