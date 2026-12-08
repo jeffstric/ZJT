@@ -1,6 +1,8 @@
 # 分镜成图「3D 一致性审查」独立模块（LLM 判定）
 
 > **商业版边界（2026-12-05 迁移）**：本文所述 3D 空间生成/修复/审查的商业实现已迁入 `enterprise` 私有仓，经商业加密包交付；社区版保留数据契约、预览、手动编辑与普通生图，商业请求返回 403 `enterprise_only`。能力位见 `/api/edition` 的 `storyboard_spatial_generation`。
+>
+> **文档分层（2026-12-08）**：本文的审查实现部分已整体迁入企业包文档 `enterprise/doc/shot_conformity_review.md`（该路径是运行时 clone 的独立企业仓，社区仓上不可点）。本文只保留**数据契约（§5）、接口语义与授权门（§6）、界面可见行为（§7）**与用户可见的一般限制（§12）；迁走的内容在原章节号处留指针块，章节号不重排（其它文档里的 `§N` 交叉引用照常有效）。
 
 > **路由挂载与授权门（2026-12-06 修复）**：审查路由由 `server.py` 在 `enterprise_loader.load(app)` 之后调用 `api/storyboard.mount_shot_conformity_router(app)` 挂到 **app**（按 app 幂等）。两个时序约束都不能破：
 > 1. **不能挂在 `api/storyboard.py` 模块顶层**——该模块先于商业 Provider 注册被导入，导入期 Provider 必为空，整组路由会被当成社区版永久跳过（事故现象：商业版 `POST .../review` 405、`GET` 404，而 `/api/edition` 能力位仍为 true）。
@@ -13,105 +15,29 @@
 
 ## 1. 背景与目标
 
-分镜成图经常与 3D 空间对不上：人不对或多出人、机位视角不对（照抄了场景照片 /
-对面图的视角）、幻觉出 3D 里没有的家具、该入画的人缺失。此前没有任何环节发现这些
-问题——拆分期 QC（`enable_qc`）查的是 LLM 输出的文本；生图后只有两个很窄的 VL
-自检（机位身后实体是否入画、对面图左右手性），结论也不显示在界面上。
+社区侧只需要知道：审查会对照 3D 空间给出「符合 / 有瑕疵 / 不符」的结论，并显示在分镜卡与 3D 预览弹窗；判定由视觉大模型完成，代码侧不含判定逻辑。
 
-本模块新增一个**由视觉大模型判断**的审查环节：对照 3D 机位截图、场景图、角色
-参考图，逐镜判断成图是否符合 3D 空间与场景图，结论显示在分镜卡与 3D 预览弹窗。
-
-**判定 100% 由模型完成**：判断规则全在提示词
-`config/shot_conformity_constants.py::ShotConformityPrompts`。模块代码只做
-取材料 → 调模型 → 解析结构化结论 → 落库 → 展示，**不含任何**
-「人数不符 / 角度偏差超过阈值」式的代码判定（用户要求）。
+> **商业实现细节不在本文**：本节讲审查模块要解决的成图与 3D 空间不一致问题、判定 100% 由模型完成的分工，以及判断规则所在的提示词资产位置。已迁入企业包文档
+> `enterprise/doc/shot_conformity_review.md` 的「§1 背景与目标」。
 
 ## 2. 对照材料从哪来
 
-审查对照的就是**生图当时实际注入的那批空间参考**，全部只读复用现有能力：
-
-| 序 | 材料 | 来源 |
-|---|---|---|
-| 图1 | 分镜成图（待审） | `storyboard_scene_asset.result_url`，空时 `ai_tools.result_url` 兜底 |
-| 图2 | 本镜 3D 机位截图 | `StoryboardAgentCliService.scene_context().reference_image_items` 里 `source_type=three_shot` 的项（即 `prompt_json.three_shot_ref_image`） |
-| 图3 | 场景图 | 同上 `source_type=location` 的项——已含「机位偏角≥90° 换对面图」的替换逻辑 |
-| 图4.. | 在场角色参考图（上限 4 张） | 同上 `source_type=character` 的项 |
-| 末尾 | 带本镜机位绿标的鸟瞰图（已存在才带） | `build_shot_top_view_item(prompt_json)`（自带保鲜校验） |
-| 文字 | 构图指令 | `build_directive_for_scene(...)`，与生图提示词里的构图指令同一函数产出：机位、每人的画面方位 / 距离 / 朝向、颜色人偶身份行；有新鲜的 `three_shot_actor_visibility` 时按截图同次真实网格视锥检测结果判定角色入画，缺失/过期时退回中心点投影。道具方位与角色同口径：按布景世界 ⊕ 同场景前面各镜 ⊕ 本镜代码链重放（`PropChainState`，注册键 = `options.id ||` 首参，与前端沙箱一致）后投影——按 id 移动的道具不再被拆成「显示名 + 裸 id」两条（2026-12-08 修复，见 spatial_3d_preview_design.md §12.10） |
-| 文字 | 景别、在场角色、画面描述 | `prompt_json`（画面描述仅作背景参考，截断 600 字） |
-
-没有 3D 截图时（CLI / 批次生图时前端未截图）：系统提示词追加「材料不全」段，
-模型被要求降低 confidence、不硬下结论；结论里记 `inputs.has_three_ref=false`，
-界面在悬停与面板里注明「把握有限」。单张参考图读取失败只跳过该图，不终止审查。
+> **商业实现细节不在本文**：本节讲审查取用的对照材料清单（成图、3D 机位截图、场景图、角色参考图、鸟瞰图与构图指令文字事实）及其来源函数与降级口径。已迁入企业包文档
+> `enterprise/doc/shot_conformity_review.md` 的「§2 对照材料从哪来」。
 
 ## 3. 检查维度与输出
 
-提示词要求模型先分别写下「成图里看到什么」「3D 截图里看到什么」，再逐项对比：
+结论的落库字段结构见本文 §5，界面上的展示形态见 §7。
 
-1. **人物身份**：人数与对应关系、长相 / 发型 / 服装是否与角色参考图相符；有无
-   3D 里不存在的人；有无本应入画却没画的人。
-2. **人物位置与朝向**（2026-11-30 强化）：把成图里每个人物的画面排位（左/中/右）
-   与文字事实**逐人核对**；每人的左右、离镜头远近（占幅）、整体头身朝向是否与
-   3D 截图一致；是否站在 3D 的位置上（没穿进家具、没悬空）。落地检查必须看
-   **脚底与地面/家具顶面是否接触**——悬浮/漂浮/半截入地是常见错误，不因人物
-   整体方位正确就略过。前后左右必须结合当前机位的透视、纵深与遮挡理解，不能把
-   「前方」机械等同于画面正前方。
-3. **机位视角**（2026-11-30 强化）：景别、机位高度、拍摄角度与朝向是否与 3D 截图
-   是同一机位；特别留意两类系统性偏移——①机位被场景图带偏（成图其实是场景图/
-   对面图的视角）；②机位绕轴偏移（像从 3D 机位左/右侧或更高处拍摄，人物左右
-   排布整体镜像或旋转）。判机位反向必须有门窗、墙体、储物柜等固定参照物证据，
-   分别确认「相机在哪里」「镜头朝哪里」，不凭感觉猜。
-4. **场景空间**：墙 / 门窗 / 固定陈设的方位；陈设外观是否符合场景图；有无 3D 里
-   没有的大件；有无清晰可见却没画的大件；有无画进机位背后 / 身旁的东西。
-
-不算问题：姿势细节、表情、服装细节、手持小道具、光影色调、灰盒方块的具体形状
-（3D 表达不了，属正常发挥）。灰盒人偶只能提供整体头身朝向，不能提供真人五官、
-脖子前伸、头颈比例等细节的真源；这些存疑项不得构造 `major`，但整体头身朝向有
-清晰反证时仍按实际证据判断。
-
-输出 JSON：`{verdict: pass|flawed|fail, summary, confidence, observations{shot_image,
-three_ref}, issues[{dimension, severity, expected, actual, evidence}]}`。
-`dimension` 取 `actor_identity / actor_position / camera / scene_layout /
-scene_appearance / extra_object / missing_object`，`severity` 取 `major / minor`。
-三档业务结论（2026-11-28）：
-
-- `pass`（符合）：没有问题；
-- `flawed`（有瑕疵）：只有 `minor` 问题，或关键项证据不足、无法可靠判断；
-- `fail`（不符合）：存在有明确证据的 `major` 问题。
-
-`major` 的证据口径（2026-12-01 修正，305室内 分镜2 误判案）：既可以是 3D 截图/场景图
-直接显示，也可以是**文字事实与场景图相互印证、且与成图直接矛盾**（两条独立材料说
-同一关系，成图相反，即为证据明确，不属猜报）。方位颠倒或对调（左↔右、前↔后、所在
-墙面或参照物互换、人物与关键陈设的相对方位对调）不是「字面差异」，交叉印证一致时
-必须判 `major`/`fail`。缺 3D 机位截图（`NO_THREE_REF_NOTE`）只降低机位视角类判断的
-把握（confidence 不得为 high），不豁免这类交叉印证的明确矛盾。
-
-只有 `minor` 时不得给 `pass` 或 `fail`；看不清、无法判断不得标 `major`。同镜若另有
-证据明确的 `major`，总体仍为 `fail`。verdict 由模型给出，代码侧 `parse_review` 只
-校验结构、归一枚举、裁剪长度；verdict 不是 pass/flawed/fail 或 JSON 非法时记
-`error`，**不由代码推断**。
+> **商业实现细节不在本文**：本节讲审查的检查维度、`major` 证据口径与三档结论（`pass` / `flawed` / `fail`）的判定规则原文。已迁入企业包文档
+> `enterprise/doc/shot_conformity_review.md` 的「§3 检查维度与输出」。
 
 ## 4. 模块结构
 
-```
-services/shot_conformity/            独立模块包（可整体搬走）
-  __init__.py      对外门面：build_shot_conformity_router / get_shot_conformity /
-                   list_storyboard_conformity / review_shot_conformity /
-                   spawn_shot_conformity_review / is_enabled
-  inputs.py        取材料：参考图清单、构图指令、3D 空间指纹
-  judge.py         调模型 + 解析（plan_images / build_user_text / parse_review 纯函数）
-  store.py         结论落库 ai_tools.extra_config.shot_conformity（不建表、无迁移）
-  service.py       编排：守卫 → 取材料 → 判定 → 落库；只读查询；后台派发
-  api.py           模块自带路由（相对前缀 /shot-conformity）
-config/shot_conformity_constants.py  开关 / 限额 / 超时 / 全部提示词
-web/js/storyboard/shot_conformity.js 前端独立模块（取数、徽标、面板、守望、手动审查）
-web/css/shot_conformity.css          仅「审查成图」按钮样式；徽标与面板复用既有类
-```
+模块已随商业实现整体迁入企业包，本节原列的包结构、文件划分与只读依赖清单随之迁走；前端模块与样式仍留在主仓。
 
-模块对现有代码的依赖全是**只读调用**：`StoryboardAgentCliService.scene_context`、
-`_compose_location_chain_for_scene`、`build_directive_for_scene`、`build_shot_top_view_item`、
-`vl_gateway`（`call_vl / pick_vl_model / image_url_to_base64`）、模型层。模块不
-import `api.storyboard`——分镜访问校验由挂载方注入（`ensure_scene_access`）。
+> **商业实现细节不在本文**：本节讲商业模块的包结构、文件划分与只读依赖清单。已迁入企业包文档
+> `enterprise/doc/shot_conformity_review.md` 的「§4 模块结构」。
 
 ## 5. 数据契约
 
@@ -271,116 +197,39 @@ Grid 徽标 / 时间轴角标两种渲染），结论变化时模块用 `mountOr
 
 ## 8. 并发、幂等与过期
 
-- **幂等**：同一张图已有未过期的 `pending`、或指纹未变的最终结论时直接返回，不重复
-  调模型（轮询侧 + 批次侧双触发只跑一次）。手动审查 `force=true` 跳过短路。提示词版本
-  不计入空间指纹：三档规则上线前的旧 `pass/fail` 不会自动重审，需在 3D 预览中点
-  「重新审查」才会按新规则判定。
-- **并发与排队**：后台派发入模块级队列 `_REVIEW_QUEUE`，由固定 `MAX_CONCURRENT_REVIEWS=2`
-  条工作线程逐个消费（2026-11-27 事故修复：原先每镜开线程抢信号量，等 20 秒拿不到
-  名额就把批次尾部的镜永久落库成 busy error，分镜卡钉上「审查失败」再也翻不了身）。
-  名额现在只约束「手动审查 vs 后台审查」的争用：名额等不到（`CLAIM_WAIT_TIMEOUT=120s`）
-  **不落 error**——恢复领取前的旧结论（首次审查无旧结论则清掉 pending 戳），返回
-  `skipped busy`，等下次触发或手动复审。
-- **pending 有效期**：`PENDING_TTL_SECONDS=420`，超过视为中断（进程被杀留下的永久
-  pending），界面不再转圈，可重新发起。
-- **上传的图**（没有生成任务 / `ai_tool`）照常审查但无处落库，返回 `persisted=false`。
-- **fail-open**：任何失败只记日志与 `error` 态结论，不影响生图、轮询、批次。
+> **商业实现细节不在本文**：本节讲审查的幂等短路、后台队列与并发名额策略、`pending` 有效期与 fail-open 行为。已迁入企业包文档
+> `enterprise/doc/shot_conformity_review.md` 的「§8 并发、幂等与过期」。
 
 ## 9. 配置（`config/shot_conformity_constants.py::ShotConformityConstants`）
 
-| 常量 | 默认 | 说明 |
-|---|---|---|
-| `ENABLED` | True | 模块总开关（后期接商业版门控改 `service.is_enabled()` 一处即可） |
-| `AUTO_REVIEW_ON_COMPLETE` | True | 图就绪后是否自动审查 |
-| `MAX_ACTOR_REFS` | 4 | 角色参考图上限 |
-| `MAX_CONCURRENT_REVIEWS` / `CLAIM_WAIT_TIMEOUT` | 2 / 120s | 后台工作线程数与并发名额 / 等名额时限（超时不落 error，见 §8） |
-| `FETCH_TIMEOUT` / `LLM_TIMEOUT` / `TOTAL_TIMEOUT` / `READ_TIMEOUT` | 30 / 150 / 240 / 15s | 取图 / 模型调用 / 整链 / 接口只读 |
-| `PREFERRED_VENDOR` / `PREFERRED_MODEL` | 同全站首选 VL | 需要更强的多图对比能力时只改这两项 |
-| `MAX_OUTPUT_TOKENS` / `TEMPERATURE` | 2000 / 0.2 | |
+模块常量（含超时）随模块一起留在企业包（现为企业包 `enterprise/services/shot_conformity/constants.py`），本节原列的开关 / 限额 / 超时 / 模型选择表随之迁走。
 
-常量（含超时）随模块放在一起、不进 `config/constant.py`，以保证模块自包含；
-本模块不使用 `Future.result()` / 进程线程池提交。
+> **商业实现细节不在本文**：本节讲审查模块的开关、限额、超时与模型选择等配置常量表。已迁入企业包文档
+> `enterprise/doc/shot_conformity_review.md` 的「§9 配置」。
 
 ## 10. 迁移到商业版 / 摘除步骤
 
-**要搬走的文件**（自成一体）：
+社区侧仍保留少量挂点：`api/storyboard.py`（路由挂载函数与派发一行）、`server.py`（enterprise 加载后的一行调用）、`services/storyboard_agent_cli_service.py`（批次回写处的派发一行）、`web/js/storyboard/*`（徽标 / 汇总条 / 面板 / 对比弹窗）与 `web/storyboard.html` 的一行样式引用；全部带 `[shot-conformity]` 标记，摘除时按标记定位即可，主流程零依赖。
 
-```
-services/shot_conformity/                      后端模块包
-config/shot_conformity_constants.py            常量 + 提示词
-web/js/storyboard/shot_conformity.js           前端模块
-web/css/shot_conformity.css                    样式
-tests/services/test_shot_conformity_review.py  后端测试
-web/tests/shot_conformity.test.js              前端测试
-web/i18n/locales/{zh-CN,en}/index.json         里 shot_conformity_* 开头的 69 个键
-```
-
-**现有代码里的挂点**（全部带 `[shot-conformity]` 标记，全局搜索即可定位；摘除模块
-时删掉即可，主流程零依赖）：
-
-| 文件 | 挂点 |
-|---|---|
-| `api/storyboard.py` | import；`get_scene_task_status` 内 `spawn_shot_conformity_review(...)` 一行；文件末尾 `mount_shot_conformity_router(app)`（内含 `app.include_router(build_shot_conformity_router(...), prefix=router.prefix)`，导入期不执行） |
-| `server.py` | enterprise 加载之后 `mount_shot_conformity_router(app)` 一行（独立 try，挂载失败只丢审查路由） |
-| `services/storyboard_agent_cli_service.py` | `_complete_image_batch_item` 内函数内 import + `spawn_shot_conformity_review(...)` 一行 |
-| `web/js/storyboard/render.js` | import；状态行 `${shotConformityBadgeHtml(scene)}`；时间轴条目 `${shotConformityTimelineBadgeHtml(scene)}`；头部 `${shotConformitySummaryHtml()}` |
-| `web/js/storyboard/polling.js` | import；`finishScenePolling` 内 `watchShotConformity(sceneId);` |
-| `web/js/storyboard/auto_missing_images.js` | import；`refreshSceneCandidatesAfterBatchComplete` 内 `watchShotConformity(sceneId);` |
-| `web/js/storyboard/bootstrap.js` | import；`finishBootstrapAfterStoryboardReady` 的 `Promise.all` 里 `loadShotConformityMap(state.storyboardId)` |
-| `web/js/storyboard/spatial_3d_preview.js` | import；模板里按钮与面板两个元素；`this.el` 两条；按钮点击绑定；`show()` 末尾 `mountShotConformityPanel(...)`；`_reviewShotConformity()` 方法；`_saveCameraNow` 成功后 `syncShotConformity(sceneId);` |
-| `web/js/storyboard/api.js` | 三个接口封装函数 |
-| `web/storyboard.html` | 一行 `<link rel="stylesheet" href="/css/shot_conformity.css...">` |
-
-`services/vl_gateway.call_vl` 的可选参数 `extra_images` 是通用基础设施增强，其它
-VL 调用方不传时行为不变，**不随模块摘除**。
-
-门控参考：社区 / 企业分流 facade 的现成写法见
-`services/storyboard_spatial/__init__.py`（`_impl()`）；四种商业门控模式见记忆
-`digital-human-community-core-not-enterprise`。
+> **商业实现细节不在本文**：本节讲商业模块的文件构成、迁移 / 摘除步骤与完整的挂点清单。已迁入企业包文档
+> `enterprise/doc/shot_conformity_review.md` 的「§10 迁移到商业版 / 摘除步骤」。
 
 ## 11. 测试
 
-- `enterprise/tests/services/test_shot_conformity_review.py`（75 例，不触真库 / 不调真 VL）：
-  解析容错与规整（含 `flawed`）、三档提示词与防误报契约、图片计划与用户消息、指纹
-  （含本镜代码）、判定链（多图顺序、单图读失败跳过、无 3D 截图降把握、取图超时有界）、
-  编排（守卫 / 幂等 / 瑕疵终态缓存与过期 / 过期重审 / force / 判定失败落 error / busy
-  恢复旧结论或清 pending 不落 error / 上传图不落库）、只读查询、
-  **生成输入查询（对比两侧同源 / ai_tools 行回读 / 上传图 / 守卫 / 路由）**、
-  后台派发（队列排队与工作线程消费、fail-open）、路由（含**挂载后
-  真实请求**路径校验、纯 Bearer 无 X-User-Id 亦可读）、落库只覆盖单键、现有代码挂点在位。
-- **挂载时机、挂载目标与授权门（2026-12-06）**：
-  - `test_review_router_mounts_only_after_provider_registration`：按 `server.py`
-    的顺序搭 app（先 include 主路由、后挂载）——未注册 Provider 不挂载 → 注册
-    后 4 条路由进的是 **app** 的路由表 → 重复调用幂等（按 app 计数）；
-  - `test_router_builder_does_not_require_license`：许可证未激活也能构建路由，
-    而后台派发等其它商业入口仍 fail-closed；
-  - `test_review_endpoints_fail_closed_when_license_denied`：许可证失效时 4 个端点
-    一律 403、不触达业务，未登录仍 401；
-  - `test_spawn_hooks_present_in_existing_code`：源码级断言——挂载不在
-    `api/storyboard.py` 模块顶层、挂载目标是 app 而非主路由、`server.py` 的调用在
-    `enterprise_loader.load(app)` 之后。
-- `enterprise/tests/services/test_shot_conformity_server_mount.py`（`integration`）：
-  子进程按**真实配置** `import server`，对生产同一个 `server.app` 的路由表断言
-  （主仓夹具把配置打桩成社区版，覆盖不到商业分支）。守护的是「手工复刻顺序」
-  漏掉的那一层：先挂载后 include 的复刻脚本全绿，真实 `server.py`（先 include
-  后挂载）却仍然 405。全程不打桩许可证：挂载必须成功，请求在授权门 403。
-- 主仓 `tests/storyboard/test_storyboard_route_order.py`：桩 Provider、不依赖
-  商业包，同一顺序与目标断言。
-- 主仓 `tests/api/test_shot_conformity_mount.py`：直接 `import server`（夹具配置
-  为社区版），守护社区分支——真实 `server.app` 上一条审查路由都不挂。
-- `tests/services/test_vl_gateway.py`：`extra_images` 多图消息形状。
-- `web/tests/shot_conformity.test.js`（40 例）：徽标各状态（含黄色有瑕疵）与原位替换、
-  **时间轴角标（不出角标的场景 / 隐藏占位原位替换 / 六种结论的 tone / 只出图标 /
-  点击开对比弹窗）**、**全板汇总（eligible 与各结论计数、过期单独计、无可审查镜不出现、
-  结论到达后原位刷新）**、面板与按钮、取全板结论、守望、手动审查、对账、
-  **徽标点击对比弹窗（开合方式 / 两侧对比 /
-  生成输入 / 上传图说明 / XSS 转义）**、挂点在位与「无静态导入环」约束。
+> **商业实现细节不在本文**：本节讲审查模块的测试清单（解析与规整、提示词契约、判定链、编排、授权门与路由挂载等商业用例）。已迁入企业包文档
+> `enterprise/doc/shot_conformity_review.md` 的「§11 测试」。
+
+社区侧仍保留的守护测试：
+
+- `tests/api/test_shot_conformity_mount.py`：社区分支守护——真实 `server.app` 上一条审查路由都不挂。
+- `tests/storyboard/test_storyboard_route_order.py`：桩 Provider、不依赖商业包，断言挂载顺序与挂载目标一致。
+- `tests/services/test_vl_gateway.py`：`extra_images` 多图消息形状（通用基础设施，不随模块摘除）。
+- `web/tests/shot_conformity.test.js`：前端徽标 / 时间轴角标 / 汇总条 / 对比弹窗 / 面板 / 守望与手动审查。
 
 ## 12. 已知边界与后续
 
-- **真机验证未做**：模型的判断准确率（尤其 `doubao-seed-2-0-lite` 这类轻量 VL 的
-  多图对比能力）尚未实测。建议先用故事板 18 的已知问题镜与正常镜对比，再按结果
-  调提示词或把 `PREFERRED_MODEL` 换成更强的多图模型。
+- **真机验证未做**：模型的多图对比能力尚未实测，建议先用故事板 18 的已知问题镜与正常镜对比，看结论可信度；商业侧的调优口径（提示词与模型选择）见企业包文档
+  `enterprise/doc/shot_conformity_review.md` 的「§12 已知边界与后续」。
 - **页面关闭时的非批次生图不会自动审查**（轮询侧挂点依赖页面轮询；批次侧已覆盖）。
 - 判「不符合」后**只标记不重提**（沿用 2026-11-24 关闭自动重提的决定）。
 - `extra_config` 的读-改-写与机位隔离自检的回写存在极小概率的互相覆盖（既有设计的
@@ -396,83 +245,26 @@ VL 调用方不传时行为不变，**不随模块摘除**。
 
 ## 2026-12-03 补充：门开闭与「3D 基准不可读」
 
-故事板3 分镜5 误判案后，审查提示词补充两条硬口径：
-
-1. **场景图不是空间状态真源**：场景照片只用于材质、色调、陈设外观，不能
-   覆盖 3D 的结构、人物位置、门窗位置与开闭状态。照片里门敞开，不代表本镜
-   也应敞开。
-2. **门窗开闭纳入场景空间维度**：3D 中门板位于门框平面内（关闭）、本镜
-   文字未要求打开，而成图明显敞开并改变人物与门的相对位置时，属于有证据
-   的状态不一致；若把人物变成站在门外/走廊或改变剧情空间关系，按 major。
-3. **3D 截图不可读时不得 pass**：截图严重裁切、只剩局部身体、无法辨认
-   人物位置与布景关系时，必须在 `observations.three_ref` 写明「3D 基准
-   不可读」，总体 verdict 最多 `flawed`，不得凭场景照片猜测位置后给 pass。
-
-配套的生成侧修复见 `spatial_3d_preview_design.md` §24（姿态继承、景别
-守卫、截图 hash 保鲜与参考图优先级）。
+> **商业实现细节不在本文**：本节讲门开闭与「3D 基准不可读」两条审查硬口径的原文。已迁入企业包文档
+> `enterprise/doc/shot_conformity_review.md` 的「2026-12-03 补充：门开闭与 3D 基准不可读」。
 
 ## 2026-12-03 晚：门开闭状态改为确定性几何事实
 
-分镜1/3 成图反复照抄场景默认照片里**敞开的入户门**。此前只有条件式规则
-「若 3D 与文字表现为关闭，则不得照抄照片」，但模型无法从灰盒截图判断门
-是否关闭，规则未被触发。
-
-修复（`three_composition._closed_door_state_lines`）：
-
-- 从世界 `stage_blocks` 识别门板：高 ≥1.8m、宽 0.6~1.8m、薄板且宽轴沿 X
-  （与门墙同向），中心 z 与最近门框/门楣 ≤0.35m → 高置信「关闭」。
-- 在构图指令中新增【门窗状态】段，正向声明「门板与门框共面、完整封住
-  门洞，成图保持关闭；场景照片只参考材质与色调」，避免反复出现「敞开」
-  字样反而强化开门概念。
-- 本镜文字明确要求开门（打开门/推开门/半开等）时豁免；同时出现关门/反锁
-  词时仍以关闭为准。`agent_cli` 生图与 `shot_conformity` 审查调用
-  `build_directive_for_scene` 时都传入 `scene_text`，因此审查的 expected
-  与生成提示使用同一门状态事实。
-- 旋转到与门墙垂直的门板（宽轴沿 Z）或明显离开门框的门不判关闭，避免
-  误伤真实开门场景。
-
-验证：`test_storyboard_spatial_stage_relation` 新增 3 例（关闭识别、开启
-几何不报、文字要求开门豁免）；相关 167 例通过；真实分镜303/305 的构图
-指令均含关闭门事实；lint 0 error。
+> **商业实现细节不在本文**：本节讲门开闭状态改为确定性几何事实的修复口径与验证。已迁入企业包文档
+> `enterprise/doc/shot_conformity_review.md` 的「2026-12-03 晚：门开闭状态改为确定性几何事实」。
 
 ## 2026-12-03 深夜补充：段首镜 world 未入链 + 冲突场景图隔离
 
-分镜1 在「门关闭事实」上线后仍画成开门。复查 `scene_context` 发现真正漏点：
-
-- `_compose_location_chain_for_scene` 只在 `seg_codes`（向前收集的段内前镜）
-  非空时才把 `location.three_scene_code` 加到链头。分镜1 是段首、没有前镜
-  代码，`seg_codes=[]`，于是 **world 完全没有进入构图指令**——门、家具、
-  `【门窗状态】` 都不存在，上一轮修复对该镜等于没生效。
-- 修复：段首用本镜代码判断是否旧形态 `startScene`；只要不是旧完整序列，
-  即使 `seg_codes` 为空也加载 location world。新增段首回归测试。
-- 视觉冲突隔离：当 `scene_context.image_prompt` 含 `【门窗状态】`、本镜
-  3D 截图可用时，`generate_image` 在提交前移除全部 `source_type=location`
-  的写实场景图（默认照片/对面 plate），只保留 3D 构图、角色、道具图，
-  并在 prompt 尾部再强调「门必须保持关闭」。实测仅靠文字无法压过开门
-  照片的视觉信号。
-
-验证：真实 `scene_context(303/305)` 均含门状态且 `will_remove_location=True`；
-相关 199 例通过（首帧/审查/参考图/关系/framing/orbit），lint 0 error。
+> **商业实现细节不在本文**：本节讲段首镜 world 未进入构图指令链的漏点，以及冲突场景图隔离（提交前移除写实场景图）的修复口径。已迁入企业包文档
+> `enterprise/doc/shot_conformity_review.md` 的「2026-12-03 深夜补充：段首镜 world 未入链 + 冲突场景图隔离」。
 
 ## 2026-12-03 晚：禁止新增 3D 未定义的拐角/岔路（分镜5 起传播）
 
-分镜5–9 的成图在左侧反复出现 3D 直走廊里不存在的拐角，并影响后续镜头。
-排查确认 `dependency_item_id` 为空、实际参考图中也没有前一镜成图，因此
-不是依赖链传播；共同误差源是每镜都传入的 **location 写实场景照片**，模型
-按「走廊」常识自行补出转角。
+> **商业实现细节不在本文**：本节讲禁止新增 3D 未定义的拐角 / 墙体转折 / 岔路的判定与生成侧修复口径。已迁入企业包文档
+> `enterprise/doc/shot_conformity_review.md` 的「2026-12-03 晚：禁止新增 3D 未定义的拐角/岔路（分镜5 起传播）」。
 
-修复：
+---
 
-- `three_composition._space_structure_lines`：世界中有 ≥2 面高薄墙时，
-  注入【空间结构】事实——不得新增 3D 中不存在的拐角、墙体转折、岔路、
-  斜向通道或额外门洞；场景照片不得作为这些结构的依据。
-- `generate_image`：`scene_context.image_prompt` 含【空间结构】或
-  【门窗状态】且 3D 截图可用时，提交前移除全部 `source_type=location`
-  写实图，并在 prompt 尾部追加本镜硬约束。移除图片后，
-  `_compose_image_prompt` 改用 `location.material_caption` 纯文字承接
-  材质/色调，不引入剧情与空间设定。
-- 相符审查：新增拐角/墙体转折/岔路/斜向通道/额外门洞列为空间一致性检查，
-  直走廊画成带转角或岔路且证据明确时按 major。
-
-验证：真实 `scene_context(307–311)` 全部含【空间结构】+【门窗状态】且
-`remove_loc=True`；新增 2 个结构事实测试，相关 144 例通过，lint 0 error。
+> **商业实现细节不在本文**：本文 §1–§4、§8–§11、§12 的商业调优部分与文末各「补充」小节所描述的审查实现细节（判定规则、检查维度、提示词资产、阈值参数、并发与过期策略、模块内部结构、迁移与摘除步骤）已整体迁入企业包文档
+> `enterprise/doc/shot_conformity_review.md`。
+> 社区侧保留的是数据契约（§5）、接口语义与授权门（§6）、界面可见行为（§7）与用户可见的一般限制（§12）。
