@@ -144,7 +144,10 @@ from services.storyboard_spatial.three_code import (
     extract_anchor_cameras,
     extract_entrances,
     extract_last_set_camera,
+    find_fixture_prop_id_conflicts,
+    namespace_fixture_prop_ids,
     parse_stage_blocks,
+    rewrite_fixture_prop_references,
     split_world_and_camera,
     world_bounds,
 )
@@ -181,6 +184,7 @@ def _spatial_capability_gate():
 
 
 from config.three_world_binding_constants import ThreeWorldBindingConstants
+from config.three_scene_constants import ThreeSceneFixtureIdConstants as _FIXTURE_ID
 from services.storyboard_camera_chat import parse_camera_instruction
 from services.media_generation_preference_service import (
     MediaGenerationErrorCode,
@@ -984,6 +988,15 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
     location_rows: Dict[int, Any] = {}  # location_id -> Location 行（VL 锚点推导用）
     summary: List[Dict[str, Any]] = []
     prev_location_key: Optional[int] = None
+    # 布景件 id 归一（2026-12-08）的剧本道具登记表：id → 显示名
+    script_prop_names: Dict[str, str] = {}
+    for prop in parsed_data.get('props') or []:
+        if isinstance(prop, dict):
+            prop_id = str(prop.get('id') or '').strip()
+            if prop_id:
+                script_prop_names[prop_id] = str(prop.get('name') or '')
+    script_prop_ids = set(script_prop_names)
+    segment_ref_rewrites: Dict[str, str] = {}  # 本段旧布景件 id → 新 id（非剧本道具才改写）
 
     def _load_world(location_db_id: int) -> str:
         """惰性读取 location 行与 three_scene_code（同一 id 只查一次库）。
@@ -1029,17 +1042,25 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
                 shot_diagnostics.extend(
                     _world_binding_diagnostics(code, _load_world(location_db_id)))
             if not is_segment_start:
-                # 段内增量镜：布景应已不在（LLM 契约），代码原样即可
+                # 段内增量镜：布景应已不在（LLM 契约），对旧布景件 id 的引用
+                # 改写为本段归一后的新 id（剧本道具 id 不在改写表，指向不变）
+                if segment_ref_rewrites:
+                    rewritten = rewrite_fixture_prop_references(code, segment_ref_rewrites)
+                    if rewritten != code:
+                        code = rewritten
+                        shot['three_scene_code'] = code
                 shot['three_scene_code_initial'] = code
                 if shot_diagnostics:
                     shot['location_diagnostics'] = shot_diagnostics
                 continue
             if location_db_id is None:
                 # 场景未资产化：无法上提，保留完整链走预览 legacy 回退态
+                segment_ref_rewrites = {}
                 shot['three_scene_code_initial'] = code
                 continue
             if not has_start:
                 # location 变化但代码无 startScene（LLM 异常形态）：无布景可上提
+                segment_ref_rewrites = {}
                 shot['three_scene_code_initial'] = code
                 shot_diagnostics.append({
                     "code": "location_segment_start_missing_scene_build",
@@ -1049,6 +1070,46 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
                 })
                 shot['location_diagnostics'] = shot_diagnostics
                 continue
+            # 布景件 id 归一（2026-12-08，location_3d_space_design.md §2.3）：
+            # 非手持 makeProp 的 prop_数字 id 且不属于本次剧本道具（id 撞用且
+            # 显示名对不上）→ 改写 fixture_序号，id 缺失补写；剧本道具本体
+            # 不动。同段后续镜对旧 id 的引用随 segment_ref_rewrites 改写。
+            segment_ref_rewrites = {}
+            normalized_code, fixture_renames = namespace_fixture_prop_ids(
+                code, script_prop_ids, script_prop_names)
+            if fixture_renames:
+                code = normalized_code
+                renamed_out = [
+                    r for r in fixture_renames if r["old_id"] not in script_prop_ids
+                ]
+                ambiguous = [
+                    r for r in fixture_renames if r["old_id"] in script_prop_ids
+                ]
+                if renamed_out:
+                    detail = "、".join(
+                        f"{r['old_id'] or '（无 id）'}→{r['new_id']}（{r['name']}）"
+                        for r in renamed_out[:_FIXTURE_ID.MAX_LISTED_IDS]
+                    )
+                    shot_diagnostics.append({
+                        "code": _FIXTURE_ID.DIAG_NORMALIZED,
+                        "severity": "info",
+                        "message": f"布景件 id 已归一为 fixture_序号：{detail}",
+                    })
+                    segment_ref_rewrites = {
+                        r["old_id"]: r["new_id"] for r in renamed_out
+                    }
+                for record in ambiguous:
+                    shot_diagnostics.append({
+                        "code": _FIXTURE_ID.DIAG_AMBIGUOUS_REFERENCE,
+                        "severity": "warning",
+                        "message": (
+                            f"布景件「{record['name']}」与剧本道具撞用同一 id "
+                            f"（{record['old_id']}）：世界里的布景件已归一为 "
+                            f"{record['new_id']}，但后续分镜引用 {record['old_id']} "
+                            "时无法区分指谁，按剧本道具（契约含义）处理；"
+                            "建议重拆或在 3D 编辑器核对该布景件"
+                        ),
+                    })
             world, segment = split_world_and_camera(code)
             if not world:
                 # startScene 后无布景（异常形态）：保留原样
@@ -1078,6 +1139,22 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
                     "message": "场景已有共享 3D 布景世界，本段布景已剥离并复用；"
                                "若布景差异明显请到场景 3D 编辑器对齐",
                 })
+                # 复用既有世界（决策点 #5：永不自动改用户世界）：布景件 id 与
+                # 本次剧本道具撞号 → error 诊断，提示重生成或手改撞号 id。
+                conflicting_ids = find_fixture_prop_id_conflicts(
+                    existing_world, script_prop_ids)
+                if conflicting_ids:
+                    shot_diagnostics.append({
+                        "code": _FIXTURE_ID.DIAG_CONFLICT,
+                        "severity": "error",
+                        "message": (
+                            "场景既有 3D 布景世界的布景件与本次剧本道具撞号"
+                            f"（{'、'.join(conflicting_ids[:_FIXTURE_ID.MAX_LISTED_IDS])}）："
+                            "moveProp 按契约指向剧本道具、3D 里却渲染在布景件坐标上。"
+                            "请重新生成该场景的 3D 空间，或在场景 3D 编辑器里"
+                            "把这些布景件 id 改为 fixture_序号"
+                        ),
+                    })
                 try:
                     old_bounds = world_bounds(existing_world)
                     new_bounds = world_bounds(world)

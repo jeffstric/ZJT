@@ -183,6 +183,34 @@ class ShotThreeSceneGenerateConstants:
     DIALOGUE_MAX_LINES = 6
 
 
+class ThreeSceneFixtureIdConstants:
+    """布景件（fixture）id 命名空间常量（location_3d_space_design.md §2.3/§8.1）。
+
+    背景（2026-12-08 world311 分镜7「笔记本应在画面外」案·根因 3）：拆分模型
+    给布景件（吊灯/灯列等摆件）编 `prop_数字` id，与剧本道具撞号——布景世界
+    的吊灯与第一镜的扫帚在沙箱里共用 prop_001，扫帚被 moveProp 挪到吊灯位置。
+    本组是「布景件 id 前缀 / 剧本道具 id 形态 / 诊断 code」的唯一真源，供
+    归一函数（three_code.namespace_fixture_prop_ids）、世界审计
+    （audit_world_code）与复用冲突检测（api/storyboard.decompose_parsed_three_codes）
+    共用。
+    """
+    _CONSTANT_GROUP = True
+
+    # 布景件 id 前缀：世界代码里非手持、不随剧情移动的摆件用 fixture_序号
+    FIXTURE_ID_PREFIX = "fixture_"
+    # 剧本道具 id 形态（props 数组专用命名空间）
+    SCRIPT_PROP_ID_RE = r"prop_\d+"
+    # 布景件 id 形态
+    FIXTURE_ID_RE = r"fixture_\d+"
+    # 诊断 code（location_diagnostics / world_warnings 通用渲染）
+    DIAG_NORMALIZED = "location_world_prop_id_normalized"          # info：上提时发生了布景件 id 归一
+    DIAG_AMBIGUOUS_REFERENCE = "fixture_prop_id_ambiguous_reference"  # warning：旧 id 同时是剧本道具 id，未改写引用
+    DIAG_CONFLICT = "location_world_prop_id_conflict"              # error：复用既有世界时布景件 id 与剧本道具 id 相撞
+    DIAG_IN_SCRIPT_NAMESPACE = "location_world_prop_id_in_script_namespace"  # warning：audit_world_code 世界代码用了 prop_数字 id
+    # 文案里最多列出的 id 数（防噪）
+    MAX_LISTED_IDS = 5
+
+
 class ThreeSlotAnchorConstants:
     """站位-槽位锚定守卫（three_slot_anchor）参数。
 

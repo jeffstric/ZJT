@@ -274,7 +274,39 @@ context["location_worlds"] = [
 - **实施前先核实**:registry 数据在发布时点的可获得性与完整度(候选改写/裁镜后残留定义),
   按核实结果决定「完整注入」或降级「仅诊断」;核实结论写进实施报告。
 
-### 2.7 存量数据处置
+### 2.7 布景件 id 与剧本道具 id 冲突检测（2026-12-08）
+
+「非空则复用」（决策点 #5，§3 红线 4）意味着**既有世界的布景件与本次剧本
+道具可能撞号**：旧拆分上提的布景件用 `prop_数字` id（当时布景件没有独立
+命名空间），新拆分的剧本道具恰好分到同一 id 时，`moveProp('<id>')` 按契约
+指向剧本道具、3D 里布景件却渲染在同 id 的旧坐标上——注册键撞键，位置/持握
+互相覆盖（真机 world311：吊灯 `prop_001` 与扫帚 `prop_001`）。
+
+复用分支的检测（`decompose_parsed_three_codes`，每段首镜一次）：
+
+- `three_code.find_fixture_prop_id_conflicts(existing_world, 剧本道具 id)`：
+  世界 `makeProp` 的 id 与本次剧本道具 id 的交集；
+- 交集非空 → 段首镜 error 诊断 `location_world_prop_id_conflict`，提示
+  **重新生成场景 3D 空间**或在场景 3D 编辑器里把布景件 id 改为 `fixture_序号`；
+- **世界本体永不自动改**（决策点 #5）——检测只诊断，修复靠用户重生成或
+  手改；重新生成路径落库前走 `namespace_fixture_prop_ids` 归一，新世界不再
+  产生 `prop_数字` 布景件。
+
+配套（自动写入口已在源头消除撞号）：拆分上提时 `namespace_fixture_prop_ids`
+把非剧本道具的 `prop_数字` 布景件改写为 `fixture_00N`，同段后续镜引用一并
+改写；旧 id 同时是剧本道具 id 时保持指向剧本道具（契约含义）并出
+`fixture_prop_id_ambiguous_reference` warning。人工保存只告警
+（`location_world_prop_id_in_script_namespace`，见
+location_3d_space_design.md §4.2）。
+
+测试：`tests/api/test_decompose_locations.py`（复用冲突 error / 引用改写 /
+ambiguous warning）、enterprise
+`tests/services/test_storyboard_spatial_location_world.py`（归一/幂等/
+audit 告警/冲突检测/自动生成世界落库前归一）。
+
+---
+
+### 2.8 存量数据处置
 
 - scene 796 等存量分镜**不自动改**;供用户二选一:
   ① 3D 编辑器手动机位保存(诊断面板的空景提示会指向它);

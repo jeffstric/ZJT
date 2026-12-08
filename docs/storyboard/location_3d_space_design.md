@@ -144,6 +144,20 @@ DDL 注释建议：
   链状态；并新增发布期诊断 `three_code_entity_not_in_segment`（本镜增量引用
   本段链上没创建过的实体 → warning）。详见
   `spatial_3d_preview_design.md` §23.5。
+- **布景件 id 命名空间（2026-12-08）**：世界代码里的 `makeProp` 分两类——
+  剧本道具本体（id 形如 `prop_数字`，须与 props 数组登记一致）与**布景件**
+  （灯列、吊灯等非手持、不随剧情移动的摆件，id 用 `fixture_序号`）。拆分
+  模型曾给布景件编 `prop_数字`（首镜条款只说「每盏灯用自己的 makeProp id」，
+  布景件无 id 可用），与剧本道具在沙箱撞键——真机 world311：吊灯 `prop_001`
+  与第一镜扫帚 `prop_001` 撞号，`moveProp('prop_001')` 把扫帚挪到吊灯位置。
+  自动写入口归一：拆分上提（`decompose_parsed_three_codes`）与按默认图生成
+  世界（`build_world_from_generated_code`）落库前调用
+  `three_code.namespace_fixture_prop_ids`——非手持 `makeProp` 的 `prop_数字`
+  id 且不属于本次剧本道具（id 已登记且显示名同名才算「属于」）→ 改写
+  `fixture_00N`，id 缺失补写；手持 makeProp（叙事态）永不动；编号从已有
+  `fixture_` 最大序号加一起（幂等）。同段后续镜对旧 id 的 `moveProp('/`
+  `aim: '` 引用一并改写；旧 id 同时是剧本道具 id 时保持指向剧本道具并出
+  `fixture_prop_id_ambiguous_reference` warning。
 - 世界按 `location.id` 缓存 worldGroup；段内增量每镜重放（轻量）；
   机位按 `shot.id` 各自持有。
 
@@ -323,6 +337,12 @@ DDL 注释建议：
 
 > 世界编辑的**前端入口**见 §5。后端保存通道复用现有 `LocationModel.update`
 > （`model/location.py:391`），无需新表。
+
+**布景件 id 告警（2026-12-08）**：保存时 `audit_world_code` 对「世界代码的
+`makeProp` 使用了 `prop_数字` id」出 warning
+（`location_world_prop_id_in_script_namespace`）——人工保存**只告警、不改写
+用户文本**（决策点 #5）；自动写入口（拆分上提/自动生成世界）已在落库前归一
+为 `fixture_序号`，此告警主要面向手编世界与存量。
 ### 4.2.1 世界漂移自动重守卫（2026-12-01，故事板8 穿模再现案）
 
 世界非空保存（本节 PUT 通道）与 `POST /{id}/spatial/generate` 覆盖重建后，
@@ -699,6 +719,16 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
          （`LocationModel.update`）；
          非空 → 复用共享世界（决策点 #5），本故事板分镜照常剥离布景调用，
          出 `location_world_reused` 诊断；
+      2a. **布景件 id 归一（2026-12-08，§2.3）**：分解前对段首镜代码调用
+         `namespace_fixture_prop_ids(code, 剧本道具 id, id→名)`——非手持
+         `makeProp` 的 `prop_数字` id 且不属于本次剧本道具 → `fixture_00N`、
+         id 缺失补写，手持不动；出 `location_world_prop_id_normalized`
+         info 诊断；同段后续镜对旧 id 的 `moveProp('/`aim: '` 引用改写为
+         新 id（`rewrite_fixture_prop_references`），旧 id 同时是剧本道具
+         id 时保持指向剧本道具并出 `fixture_prop_id_ambiguous_reference`
+         warning。复用世界分支另做撞号检测：既有世界 `makeProp` 的 id 与
+         本次剧本道具 id 有交集 → `location_world_prop_id_conflict` error
+         （提示重新生成场景 3D 空间或在编辑器改 id；世界本体不改）。
       3. 每镜 `prompt_json.three_scene_code` = 段内增量 + 本镜 setCamera
          （布景与 startScene 移除）；
       4. `three_scene_code_initial` 同步为本镜「段内增量 + setCamera」
@@ -1245,3 +1275,33 @@ A 生成晚到 / A/B 生成 finally 交错 / stale 失败 / B 保存仍提交 B 
 两个并发 `await import()` 的解析顺序不保证 FIFO，用
 `mockImplementationOnce` 模拟「A 的引擎挂起」前必须先 flush 微任务让 A
 确定挂在 loadThree 上。
+
+### 12.11 追加（2026-12-08）：布景件独立 id 命名空间——world311 分镜7「笔记本应在画面外」误判案
+
+分镜7 的成图审查 fail（「笔记本电脑应在画面外」），而 3D 空间里笔记本就在
+苏雨晴手里、画面正中。三个同源根因中的**根因 3** 在本方案处理：布景世界
+`makeProp('水晶吊灯', …, {id: 'prop_001'})` 与第一镜剧本道具扫帚
+`prop_001` 撞号——沙箱按注册键（`options.id || 首参`）登记，扫帚覆盖吊灯后
+又被 `moveProp('prop_001', 0, 2)` 挪到吊灯位置。布景件此前没有可用的 id
+命名空间（首镜条款要求每盏灯有自己的 makeProp id，`makeProp` 条款又要求
+id 必须是剧本道具 id）。
+
+本节改动（常量真源 `config/three_scene_constants.py`
+`ThreeSceneFixtureIdConstants`）：
+
+1. **提示词**（enterprise `split_prompts.py`）：`makeProp` 条款补「布景件
+   `id` 用 `fixture_序号`，禁止写 `prop_数字`」；首镜条款改为「每盏灯用
+   自己的 makeProp，id 用 fixture_序号」；世界注入硬性规则块加第 6 条
+   （fixture 固定件不得 moveProp/hold，prop_数字 只对应剧本道具）。
+2. **自动写入口归一**（纯函数幂等，见 §2.3/§8.1）：拆分上提与按默认图生成
+   世界落库前调用 `namespace_fixture_prop_ids`。
+3. **人工保存只告警**：`audit_world_code` 新增
+   `location_world_prop_id_in_script_namespace` warning（§4.2）。
+4. **复用世界冲突检测**：`decompose_parsed_three_codes` 复用分支新增
+   `location_world_prop_id_conflict` error（§8.1 步骤 2a）。
+
+配套修复（另见 `spatial_3d_preview_design.md` §12.10、
+`script_split_quality_spatial_dependency_design.md` §11.4）：后端道具链
+重放按沙箱注册键对齐（根因 1）、`props_present` 文本兜底（根因 2）。
+重拆前需重新生成一次撞号场景（如大堂 location 6901）的 3D 空间，才能
+看到完整效果——这是验证前提，不是数据订正（开发环境不处理历史数据）。

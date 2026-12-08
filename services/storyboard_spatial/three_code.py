@@ -23,7 +23,7 @@
   反证（碰撞守卫修复分镜8 站位后，分镜9~14 自身代码不含站位、靠链继承）。
 """
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import hashlib
 import json
@@ -31,6 +31,7 @@ import math
 import re
 
 from config.three_scene_constants import ThreeSceneEntranceConstants as _ENT
+from config.three_scene_constants import ThreeSceneFixtureIdConstants as _FIXTURE
 
 # 数值参数正则（守卫解析共用；与前端沙箱的数值契约一致）
 NUM_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
@@ -583,6 +584,257 @@ def location_segment_starts(
     return starts
 
 
+# ==================== 布景件 id 命名空间（§2.3/§8.1，2026-12-08） ====================
+# 背景（world311 分镜7「笔记本应在画面外」案·根因 3）：拆分模型给布景件
+# （吊灯/灯列等摆件）编 prop_数字 id，与剧本道具撞号——布景世界的吊灯与第一镜
+# 的扫帚在沙箱里共用 prop_001，扫帚被 moveProp 挪到吊灯位置。契约只给剧本道具
+# 的 prop_数字（split_prompts makeProp 条款），布景件 id 无处可用时模型自行
+# 编号。方案：布景件统一 fixture_序号（ThreeSceneFixtureIdConstants），自动
+# 写入口（拆分上提 / 自动生成世界）归一，人工保存只告警，复用世界检测冲突。
+
+_ID_OPTION_RE = re.compile(r"(?<![A-Za-z0-9_$])id\s*:\s*(['\"])([^'\"]*)\1")
+_SCRIPT_PROP_ID_FULL_RE = re.compile(rf"^(?:{_FIXTURE.SCRIPT_PROP_ID_RE})$")
+_FIXTURE_SEQ_RE = re.compile(_FIXTURE.FIXTURE_ID_RE.replace("\\d", "(\\d+)"))
+
+
+def _options_top_level_mask(options_text: str) -> str:
+    """options 对象文本的「顶层可见」掩码（与原文等长保下标）。
+
+    深度 1（对象自身一层）的字符保留原样；更深嵌套（build 函数体、嵌套
+    对象/数组）与深层字符串整段置空格——字符串字面量按 _skip_string 整体
+    跳过（值本身在顶层时保留）。供 id 键定位：只认顶层 `id:`，build 体内
+    的 `something.id:` 不会误命中。
+    """
+    out = list(options_text)
+    depth = 0
+    i = 0
+    n = len(options_text)
+    while i < n:
+        ch = options_text[i]
+        if ch in ("'", '"'):
+            end = _skip_string(options_text, i)
+            if depth > 1:
+                for k in range(i, min(end, n)):
+                    out[k] = " "
+            i = max(end, i + 1)
+            continue
+        if ch in "{[(":
+            depth += 1
+            if depth > 1:
+                out[i] = " "
+        elif ch in "}])":
+            if depth > 1:
+                out[i] = " "
+            depth = max(depth - 1, 0)
+        elif depth > 1:
+            out[i] = " "
+        i += 1
+    return "".join(out)
+
+
+def _call_display_name(args_text: str) -> str:
+    """makeProp 首参显示名（首个字符串字面量；解析失败返回空串）。"""
+    match = _STRING_ARG_RE.search(args_text or "")
+    return match.group(0)[1:-1] if match else ""
+
+
+def _iter_world_make_props(text: str) -> List[Tuple[str, str, str, int, int, int]]:
+    """按出现序列出代码里的 makeProp 调用（含手持）。
+
+    返回 [(display_name, id_value, options_text, call_start, close_idx,
+    options_start)]；id/options 缺失时对应项为空串 / -1。解析失败的调用
+    忽略（fail-open）。
+    """
+    calls: List[Tuple[str, str, str, int, int, int]] = []
+    for match in _MAKE_PROP_CALL_RE.finditer(text or ""):
+        open_index = match.end() - 1
+        close_index = _matching_paren(text, open_index)
+        if close_index is None:
+            continue
+        args_text = text[open_index + 1: close_index]
+        display_name = _call_display_name(args_text)
+        name_match = _STRING_ARG_RE.search(args_text)
+        after_name = name_match.end() if name_match else 0
+        brace_rel = _top_level_brace_index(args_text[after_name:])
+        options_text = ""
+        options_start = -1
+        id_value = ""
+        if brace_rel is not None:
+            options_start = open_index + 1 + after_name + brace_rel
+            options_text = text[options_start: close_index]
+            if options_text.startswith("{"):
+                masked = _options_top_level_mask(options_text)
+                id_match = _ID_OPTION_RE.search(masked)
+                if id_match:
+                    id_value = options_text[id_match.start(2): id_match.end(2)].strip()
+        calls.append((display_name, id_value, options_text, match.start(), close_index, options_start))
+    return calls
+
+
+def _alloc_fixture_id(text: str, used: set) -> str:
+    """下一个布景件 id：已有 fixture_ 最大序号 + 1（含本次已分配，幂等）。"""
+    numbers = [int(m) for m in _FIXTURE_SEQ_RE.findall(text or "")]
+    numbers.extend(used)
+    number = max(numbers, default=0) + 1
+    allocated = f"{_FIXTURE.FIXTURE_ID_PREFIX}{number:03d}"
+    used.add(number)
+    return allocated
+
+
+def _is_script_prop_make_prop(
+    id_value: str,
+    display_name: str,
+    script_ids: set,
+    names_by_id: Dict[str, str],
+    names_provided: bool,
+) -> bool:
+    """该 makeProp 是否「属于本次剧本道具」（不动）。
+
+    id ∈ 剧本道具 id 是必要条件；提供名字表时还要求显示名与该剧本道具
+    同名（真机：吊灯冒用 prop_001，名字与扫帚不符 → 归一）。名字表缺该
+    id 的登记时按同名放行（证据不足不乱改）。
+    """
+    if id_value not in script_ids:
+        return False
+    if not names_provided:
+        return True
+    owner_name = names_by_id.get(id_value)
+    if not owner_name:
+        return True
+    return normalize_entity_name(display_name) == owner_name
+
+
+def namespace_fixture_prop_ids(
+    code: Any,
+    script_prop_ids: Sequence[Any] = (),
+    script_prop_names: Optional[Mapping[Any, Any]] = None,
+) -> Tuple[str, List[Dict[str, str]]]:
+    """布景件 id 归一（纯函数，幂等；拆分上提 / 自动生成世界的自动写入口）。
+
+    对**非手持** makeProp（布景件；手持道具是叙事态永不动）：
+
+    - id 缺失 → 补写 ``fixture_00N``；
+    - id 形如 ``prop_数字`` 且不属于本次剧本道具 → 改写为 ``fixture_00N``；
+    - id 形如 ``prop_数字`` 且属于本次剧本道具 → 不动（例如第一镜放在桌上、
+      没写 hold 的剧本道具）。「属于」= id 已登记且显示名与该剧本道具同名；
+      script_prop_names 未提供时退化为只看 id（自动生成世界不知道剧本道具）；
+    - 其他 id（``p3d_N``、用户自定义）→ 不动。
+
+    编号从代码里已有 ``fixture_`` 最大序号加一起，重复执行结果不变。
+    返回 (新代码, 改写记录列表)，记录形如
+    ``{"action": "renamed"|"added", "old_id", "new_id", "name"}``。
+    同段后续引用的改写用 rewrite_fixture_prop_references（调用方负责过滤
+    剧本道具 id——旧 id 同时是剧本道具 id 时保持指向剧本道具并告警）。
+    """
+    text = normalize_three_scene_code(code)
+    if not text:
+        return "", []
+    script_ids = {str(v).strip() for v in (script_prop_ids or ()) if str(v or "").strip()}
+    names_provided = script_prop_names is not None
+    names_by_id: Dict[str, str] = {}
+    if names_provided:
+        for key, value in dict(script_prop_names).items():
+            key_text = str(key or "").strip()
+            if key_text:
+                names_by_id[key_text] = normalize_entity_name(value)
+
+    edits: List[Tuple[int, int, str]] = []   # (start, end, replacement) 逆向应用
+    records: List[Dict[str, str]] = []
+    used: set = set()
+    for display_name, id_value, options_text, call_start, close_idx, options_start in _iter_world_make_props(text):
+        if _prop_call_has_hold(text[call_start: close_idx + 1]):
+            continue
+        if id_value and not _SCRIPT_PROP_ID_FULL_RE.match(id_value):
+            continue  # fixture_* / p3d_N / 用户自定义：不动
+        if id_value and _is_script_prop_make_prop(
+                id_value, display_name, script_ids, names_by_id, names_provided):
+            continue  # 剧本道具本体（如第一镜放桌上没写 hold 的）：不动
+        new_id = _alloc_fixture_id(text, used)
+        if id_value:
+            masked = _options_top_level_mask(options_text)
+            id_match = _ID_OPTION_RE.search(masked)
+            if not id_match:
+                continue
+            value_start = options_start + id_match.start(2)
+            value_end = options_start + id_match.end(2)
+            edits.append((value_start, value_end, new_id))
+            records.append({
+                "action": "renamed", "old_id": id_value,
+                "new_id": new_id, "name": display_name,
+            })
+        else:
+            inner = options_text[1:-1].strip() if options_text.startswith("{") else ""
+            if options_start >= 0:
+                insert_pos = options_start + 1
+                insert_text = f"id: '{new_id}', " if inner else f"id: '{new_id}'"
+            else:
+                insert_pos = close_idx
+                insert_text = f", {{id: '{new_id}'}}"
+            edits.append((insert_pos, insert_pos, insert_text))
+            records.append({
+                "action": "added", "old_id": "",
+                "new_id": new_id, "name": display_name,
+            })
+    if not edits:
+        return text, []
+    for start, end, replacement in sorted(edits, key=lambda item: item[0], reverse=True):
+        text = text[:start] + replacement + text[end:]
+    return text, records
+
+
+def rewrite_fixture_prop_references(code: Any, id_map: Mapping[str, str]) -> str:
+    """把段内后续镜对旧布景件 id 的引用改写为新 id（归一的配套步骤）。
+
+    只认显式字符串字面量精确匹配：``moveProp('<旧id>'`` 与
+    ``aim: '<旧id>'``；不按显示名猜。剧本道具 id 不应进入 id_map（调用方
+    负责——旧 id 同时是剧本道具 id 时无法区分指谁，保持指向剧本道具并出
+    warning）。幂等：新 id 不会命中旧 id 模式。
+    """
+    text = normalize_three_scene_code(code)
+    if not text or not id_map:
+        return text
+    result = text
+    for old_id, new_id in id_map.items():
+        old_text = str(old_id or "").strip()
+        new_text = str(new_id or "").strip()
+        if not old_text or not new_text or old_text == new_text:
+            continue
+        pattern = re.compile(
+            r"(moveProp\(\s*|aim\s*:\s*)(['\"])%s\2" % re.escape(old_text)
+        )
+        result = pattern.sub(
+            lambda m: f"{m.group(1)}{m.group(2)}{new_text}{m.group(2)}", result)
+    return result
+
+
+def find_fixture_prop_id_conflicts(
+    world_code: Any,
+    script_prop_ids: Sequence[Any] = (),
+) -> List[str]:
+    """既有布景世界与本次剧本道具撞号的 makeProp id（按出现序去重）。
+
+    复用既有世界（决策点 #5：永不自动改用户世界）时检测：世界布景件的
+    ``prop_数字`` id 与本次剧本道具 id 有交集，moveProp 按契约指向剧本
+    道具、3D 里却渲染在布景件坐标上。手持 makeProp 同样计入（世界代码里
+    不该出现，撞号影响相同）。
+    """
+    text = normalize_three_scene_code(world_code)
+    if not text:
+        return []
+    script_ids = {str(v).strip() for v in (script_prop_ids or ()) if str(v or "").strip()}
+    if not script_ids:
+        return []
+    seen: set = set()
+    conflicts: List[str] = []
+    for _display, id_value, _options, _start, _close, _opt_start in _iter_world_make_props(text):
+        if not id_value or id_value in seen:
+            continue
+        if _SCRIPT_PROP_ID_FULL_RE.match(id_value) and id_value in script_ids:
+            seen.add(id_value)
+            conflicts.append(id_value)
+    return conflicts
+
+
 def audit_world_code(world_code: Any) -> List[Dict[str, Any]]:
     """location 布景世界代码校验（场景 3D 编辑器保存时用，全 warning）。
 
@@ -619,6 +871,28 @@ def audit_world_code(world_code: Any) -> List[Dict[str, Any]]:
             "code": "location_world_empty_stage",
             "severity": "warning",
             "message": "世界代码没有 makeStage/makeProp 布景，预览将只有一个空地面网格",
+        })
+    # 布景件 id 命名空间（2026-12-08）：世界代码的 makeProp 用了 prop_数字 id
+    # → warning（人工保存只告警不改写；自动写入口由 namespace_fixture_prop_ids
+    # 归一）。撞号会让 moveProp 按契约指向剧本道具、3D 里却渲染在布景件坐标上。
+    offenders: List[str] = []
+    for display_name, id_value, _options, _start, _close, _opt_start in _iter_world_make_props(text):
+        if not id_value or not _SCRIPT_PROP_ID_FULL_RE.match(id_value):
+            continue
+        label = f"{id_value}（{display_name}）" if display_name else id_value
+        if label not in offenders:
+            offenders.append(label)
+        if len(offenders) >= _FIXTURE.MAX_LISTED_IDS:
+            break
+    if offenders:
+        diagnostics.append({
+            "code": _FIXTURE.DIAG_IN_SCRIPT_NAMESPACE,
+            "severity": "warning",
+            "message": (
+                f"世界代码的 makeProp 使用了剧本道具命名空间的 id（{'、'.join(offenders)}）——"
+                "布景件（灯列、吊灯等不随剧情移动的摆件）请改用 fixture_序号，"
+                "prop_数字 只对应 props 数组里的剧本道具，撞号会让 moveProp 指错件"
+            ),
         })
     return diagnostics
 
@@ -1344,13 +1618,16 @@ __all__ = [
     "extract_anchor_cameras",
     "extract_entrances",
     "extract_last_set_camera",
+    "find_fixture_prop_id_conflicts",
     "format_set_anchor_line",
     "is_sequence_start_code",
     "list_actor_calls",
     "location_segment_starts",
+    "namespace_fixture_prop_ids",
     "normalize_entity_name",
     "normalize_three_scene_code",
     "parse_stage_blocks",
+    "rewrite_fixture_prop_references",
     "segment_start_of_chain",
     "split_world_and_camera",
     "world_bounds",

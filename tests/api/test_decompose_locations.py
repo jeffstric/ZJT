@@ -398,3 +398,98 @@ def test_build_scenes_prompt_json_carries_location_diagnostics(fake_locations):
     assert diag, "prompt_json 必须携带 location_diagnostics"
     codes = [d["code"] for d in diag]
     assert "location_world_reused" in codes
+
+
+# ---- 布景件 id 命名空间（2026-12-08，location_3d_space_design.md §2.3）----
+# 背景：布景世界 makeProp('水晶吊灯', …, {id: 'prop_001'}) 与第一镜剧本道具
+# 扫帚 prop_001 在沙箱撞键。拆分上提时自动归一：非手持 makeProp 的 prop_数字
+# id 且不属于本次剧本道具（显示名对不上）→ fixture_序号；同段后续镜引用
+# 一并改写；复用世界检测冲突（永不自动改用户世界）。
+
+FIXTURE_FIRST_SHOT = (
+    "startScene('大厦大堂');\n"
+    "makeStage('地板', 8, 6, 0, 0, {h: 0.1});\n"
+    "makeProp('水晶吊灯', 0, 2, {id: 'prop_009', y: 4.6});\n"
+    "makeProp('扫帚', 0.7, 2.6, {id: 'prop_002', y: 0.55});\n"
+    "makeActor('李卫国', -1, 1, {facing: 0});\n"
+    "setCamera(0, 1.6, 4, 0, 1, 0, 45);"
+)
+FIXTURE_SECOND_SHOT = (
+    "moveActor('李卫国', 1.5, 1.5, {facing: 90});\n"
+    "moveProp('prop_009', 0, 2.5, {y: 4.6});\n"
+    "setCamera(1.2, 1.6, 4.2, 1.5, 1.5, 2, 45);"
+)
+
+
+def test_decompose_normalizes_fixture_ids_and_rewrites_references(fake_locations):
+    """上提归一：布景件 prop_009（非剧本道具）→ fixture_001；世界用新 id，
+    同段后续镜 moveProp('prop_009') 改写为 fixture_001；剧本道具 prop_002
+    的非手持 makeProp（放在桌上）不动。"""
+    parsed = {
+        "props": [{"id": "prop_002", "name": "扫帚"}],
+        "shot_groups": [{"group_id": "grp_001", "shots": [
+            {"shot_id": "s001", "db_location_id": 11, "three_scene_code": FIXTURE_FIRST_SHOT},
+            {"shot_id": "s002", "db_location_id": 11, "three_scene_code": FIXTURE_SECOND_SHOT},
+        ]}],
+    }
+    decompose_parsed_three_codes(parsed)
+    shots = parsed["shot_groups"][0]["shots"]
+    world = fake_locations[11]["three_scene_code"]
+    # 世界：吊灯改 fixture_001，剧本道具扫帚不动
+    assert "makeProp('水晶吊灯', 0, 2, {id: 'fixture_001', y: 4.6});" in world
+    assert "makeProp('扫帚', 0.7, 2.6, {id: 'prop_002', y: 0.55});" in world
+    assert "prop_009" not in world
+    # 同段后续镜：引用改写
+    assert "moveProp('fixture_001', 0, 2.5, {y: 4.6});" in shots[1]["three_scene_code"]
+    assert "prop_009" not in shots[1]["three_scene_code"]
+    # 诊断：归一 info
+    diag_codes = [d["code"] for d in shots[0].get("location_diagnostics") or []]
+    assert "location_world_prop_id_normalized" in diag_codes
+
+
+def test_decompose_ambiguous_fixture_reference_keeps_script_prop(fake_locations):
+    """布景件撞用剧本道具 id（吊灯冒用 prop_002=扫帚）：世界归一为 fixture，
+    同段后续 moveProp('prop_002') 保持指向剧本道具并出 ambiguous warning。"""
+    first = FIXTURE_FIRST_SHOT.replace("id: 'prop_009'", "id: 'prop_002'")
+    second = FIXTURE_SECOND_SHOT.replace("prop_009", "prop_002")
+    parsed = {
+        "props": [{"id": "prop_002", "name": "扫帚"}],
+        "shot_groups": [{"group_id": "grp_001", "shots": [
+            {"shot_id": "s001", "db_location_id": 11, "three_scene_code": first},
+            {"shot_id": "s002", "db_location_id": 11, "three_scene_code": second},
+        ]}],
+    }
+    decompose_parsed_three_codes(parsed)
+    shots = parsed["shot_groups"][0]["shots"]
+    # 世界里的吊灯归一为 fixture_001（扫帚的 prop_002 由手持/移动语义承载，
+    # 世界里的非手持同名副本按布景件处理）
+    world = fake_locations[11]["three_scene_code"]
+    assert "id: 'fixture_001'" in world
+    # 后续镜引用保持指向剧本道具（不改写）
+    assert "moveProp('prop_002', 0, 2.5, {y: 4.6});" in shots[1]["three_scene_code"]
+    diag_codes = [d["code"] for d in shots[0].get("location_diagnostics") or []]
+    assert "fixture_prop_id_ambiguous_reference" in diag_codes
+
+
+def test_decompose_flags_conflict_when_reusing_world_with_clashing_fixture(fake_locations):
+    """复用既有世界：布景件 id 与本次剧本道具撞号 → error 诊断（提示重生成
+    或手改）；既有世界原样保留（决策点 #5 永不自动改）。"""
+    existing = (
+        "startScene('大厦大堂');\n"
+        "makeStage('地板', 8, 6, 0, 0, {h: 0.1});\n"
+        "makeProp('水晶吊灯', 0, 2, {id: 'prop_002', y: 4.6});"
+    )
+    fake_locations[11] = {"three_scene_code": existing}
+    parsed = {
+        "props": [{"id": "prop_002", "name": "扫帚"}],
+        "shot_groups": [{"group_id": "grp_001", "shots": [
+            {"shot_id": "s001", "db_location_id": 11, "three_scene_code": FIXTURE_FIRST_SHOT},
+        ]}],
+    }
+    decompose_parsed_three_codes(parsed)
+    shots = parsed["shot_groups"][0]["shots"]
+    assert fake_locations[11]["three_scene_code"] == existing  # 世界原样
+    diag = [d for d in shots[0].get("location_diagnostics") or []
+            if d["code"] == "location_world_prop_id_conflict"]
+    assert diag and diag[0]["severity"] == "error"
+    assert "prop_002" in diag[0]["message"]
