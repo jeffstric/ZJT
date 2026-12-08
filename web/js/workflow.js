@@ -721,7 +721,7 @@
         referenceConnections: state.referenceConnections.map(c => ({ id: c.id, from: c.from, to: c.to })),
         audioConnections: state.audioConnections.map(c => ({ id: c.id, from: c.from, to: c.to, portType: c.portType, voiceLineIndex: c.voiceLineIndex, audioId: c.audioId })),
         timeline: {
-          version: 2,
+          version: state.timeline.version || 2,
           clips: state.timeline.clips.map(c => ({ ...c })),
           audioClips: state.timeline.audioClips.map(c => ({ ...c })),
           pillars: state.timeline.pillars.map(p => ({ ...p })),
@@ -2210,6 +2210,7 @@
 
         // 恢复时间轴
         if(data.timeline){
+          state.timeline.version = Number(data.timeline.version) || 2;
           state.timeline.clips = data.timeline.clips || [];
           state.timeline.audioClips = data.timeline.audioClips || [];
           state.timeline.pillars = data.timeline.pillars || [];
@@ -3105,7 +3106,7 @@
               if(!node.data.duration){
                 thumbVideo.addEventListener('loadedmetadata', () => {
                   if(thumbVideo.duration && isFinite(thumbVideo.duration)){
-                    node.data.duration = Math.round(thumbVideo.duration);
+                    node.data.duration = Math.round(thumbVideo.duration * 1000) / 1000;
                     // 元数据回填是对服务端数据的一次真实修正,标记 dirty 让它
                     // 尽快正常落库。否则这次写回既没被服务端确认也没被标记:
                     // 加载成败/时序不同会让各会话产出不同 body(非确定性幽灵

@@ -436,6 +436,9 @@
 
     ratioSelectEl.addEventListener('change', () => {
       state.ratio = ratioSelectEl.value;
+      if (typeof window.ttRefreshTimelinePreviewSize === 'function') {
+        window.ttRefreshTimelinePreviewSize();
+      }
     });
 
     // 键盘上的 Ctrl/Cmd 是否真正按住。滚轮事件上的 ctrlKey 不可靠：

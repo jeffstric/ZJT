@@ -32,7 +32,30 @@
 }
 ```
 
-`state.timeline` 新增：`version: 2`、`videoTrackCount`、`audioTrackCount`、`zoom`（pxPerSec，10~200）、`playhead`（秒）、`selectedClipIds`（多选）、`playing`（运行态）。
+`state.timeline` 新增：`version`（当前为 4）、`videoTrackCount`、`audioTrackCount`、`zoom`（pxPerSec，10~200）、`playhead`（秒）、`selectedClipIds`（多选）、`playing`（运行态）。
+
+### v3：分镜柱时间槽与顺序归位（2026-12-08）
+
+- 所有分镜柱（包括尚无视频/音频的空柱）都按 `scriptId + shotNumber` 排序并显示色带；空柱宽度取 `defaultDuration`，有片段时取 `max(defaultDuration, 各轨顺序总长)`。
+- 柱起点由前面所有柱子的时长连续累加得到（`computePillarLayout`）。新视频/音频加入时间轴时优先使用所属柱的起点，再做碰撞检测，不再一律从 `playhead=0` 吸附。
+- v2 旧工作流首次渲染时执行一次 `reflowClipsToPillarLayout`：柱内同轨片段按 `order` 顺序拼接，不同轨可同时从柱首开始，修复“后生成的镜头先加入 → 占据片头/错误顺序”。结果写入 `timeline.version=3` 并随工作流持久化；刷新不会重复重排用户后续手动调整。
+- 滚动区域包含空柱；播放头总时长仍只按实际片段计算，避免尾部空柱被当成黑场正片。
+- 点击柱子色带，或双击片段，会定位到对应 `shot_frame`，滚动并高亮图片/视频提示词。节点查找复用 `resolveShotGroupPillarScriptId`，兼容剧本 id、`shotGroup.data.scriptNodeId` 和无剧本时的分镜组 id。
+- `autoMigratePillars` 遇到已有部分柱子时不再整体跳过，而是保留旧柱并补齐缺失分镜。
+
+### v4：拖拽 ripple 插入与旧片段时长恢复（2026-12-08）
+
+- 同轨拖拽发生重叠时，不再调用只会向右推的 `nudgeUntilFree`。`placeDraggedClipWithRipple` 按落点相对目标片段中点的位置决定插前/插后，并将插入点后的同轨片段整体顺延；落在无重叠空隙时仍保留用户自由落点。
+- 旧 clip 的 `duration/endTime` 可能是整数秒或生成档位，导致完整视频被截断。首次加载 v4 时以 4 路并发探测“右端未手动剪短”的视频：仅当真实时长更长时延长 `duration/endTime`，随后按分镜柱顺序重排一次；不会自动缩短，也不会改动手动剪短过的片段。
+- 加入新视频时记录 `节点缓存时长 → 探测真实时长` 的差异日志，便于区分“源视频实际较短”和“旧 endTime 截断”。
+
+### 预览区宽度随面板高度/画幅联动（2026-12-08）
+
+- `ttUpdatePreviewWidth` 读取预览屏实际高度和当前 `state.ratio`（回退 `#ratioSelect` / `16:9`），按 `高度 × 宽高比` 计算预览Pane宽度。
+- 宽度限制为 **140px ~ 680px**，且不超过视口宽度的 **46%**，避免竖屏过宽黑边或横屏预览挤没轨道区。
+- 面板高度拖拽、双击恢复、窗口 resize、时间轴重渲染及全局画幅切换都会刷新宽度；CSS 使用 `--tt-preview-w` 统一设置 `.tt-preview-pane` 的 `width/min-width`。
+
+> 时长精度（2026-12-08）：新加入时间轴的视频通过 `loadedmetadata` 保留毫秒级真实时长，不再 `Math.round` 到整秒；节点上缓存的旧 `duration`（可能是整数或生成档位）不会直接作为裁剪终点，添加时会重新探测。已保存的旧 clip 若仍带整数 `endTime`，需重新加入或在裁剪弹窗中重置到片尾，才能恢复被取整截掉的尾部。
 
 `state.trash`：`{ items: [{id, kind, title, thumbUrl, deletedAt, payload}], nextItemId }`，上限 50 条 FIFO。`kind`: `node`（整节点快照）/ `timeline-clips` / `timeline-clear`。节点快照 payload 含：节点序列化数据、7 类连线子集、被连带删除的时间轴片段、分组归属、**邻居节点字段补丁**（删除时被清掉的首尾帧/参考图/音色/水印输入原值，恢复时回填）。
 
