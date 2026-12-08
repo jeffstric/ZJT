@@ -76,6 +76,7 @@ LLM 在效果模式拆分时为每个 shot 输出。执行环境（沙箱）注�
   非 3D 调用不做替换，示例逐字节不变。system prompt（script-parser SKILL.md）本身
   不提该字段，示例是模型判断「必须输出哪些字段」的依据之一。
 - 道具外形不靠把历史 `build` 源码反复塞进 prompt。效果模式且「生成 3D 导演台」开启时，`_build_segment_context` 按已完成段的顺序登记每件道具的唯一 id，prompt 只追加「id + 显示名」（`locked_prop_entries`）。网格源码留在 `locked_prop_builds`，供 `script_split_engine._lock_prop_builds` 在实体 ID 改写之后、取景守卫之前写回：同一 id 的后续镜改成 `moveProp`，换场 `startScene` 则填回第一次的 `build`。模型没写 id 时补 `p3d_N`，并避开本镜已经写出的 id。同一镜里如果先 `makeProp` 再用中文名 `moveProp`，会改成刚才那个 id。同名且不止一件时不按名字猜测；换场时同一个旧名字只接回一次，多出来的同名道具另给新 id。导演台关闭时不登记、不改写。
+- **道具 id 命名空间（2026-12-08）**：沙箱/后端共用的注册键规则 = `options.id` 非空取 id，否则取 `makeProp` 首参显示名。`prop_NNN` 是剧本道具（props 数组）专用；`p3d_N` 是道具外形注册表给没写 id 的道具自动补的；`fixture_NNN` 是布景件（世界代码里的非手持摆件）专用前缀（见 location_3d_space_design.md §2.3）。提示词契约要求 `moveProp` 按 id 移动、不写中文名。
 
 ### 2.3 透传链路
 
@@ -970,6 +971,26 @@ makeProp 新定义不碰、摘要事实行、复验偏离/缺站位。
   × 生产 `buildGlbMannequin` 实测生成（三位小数；默认逐字段校验，
   `WRITE_MANNEQUIN_LANDMARKS=1` 重写），`_HOLD_HAND_LOCAL` 同步镜像
   （见 §12.7），空间回看 digest 期望值随新头/膝/脚坐标更新（见 §14）。
+- **道具链重放键口径与沙箱对齐（2026-12-08，分镜7「笔记本应在画面外」
+  误判案）**：碰撞守卫与构图指令的道具链重放（`repair_collision_step` /
+  `replay_prop_chain`）旧实现只取 `makeProp/moveProp` 首参当键、不读
+  `options.id`——`makeProp('笔记本电脑', …, {id: 'prop_002'})` 登记为
+  「笔记本电脑」，后续 `moveProp('prop_002', …)` 另起一条裸 id 条目，
+  道具被拆成两条、真实位置挂在裸 id 上，构图指令据此把画面中央的笔记本
+  判成「画面外、镜头拍不到」，成图审查跟着误判 fail。修复：新增
+  `PropChainState`（enterprise/services/storyboard_spatial/three_collision.py），
+  与沙箱 `propKey = options.id || 首参` 完全同口径——makeProp 同键整条
+  覆盖；moveProp 先按注册键解析、键不命中按显示名唯一匹配（兼容无 id
+  旧道具）、再不命中隐式新建（记 `implicit_creates`）；moveProp 不带
+  `hold` 即放下；`startScene` 清空。对外输出用显示名（重名时「显示名
+  （注册键）」），指令不再出现裸 id 条目；解析统一走
+  `prop_build_registry.list_prop_calls`（正确跳过注释与字符串）。顺带修
+  两个同源问题：道具重合偏移的写回原 `if _find_last_prop_call(…) is not None`
+  恒真（返回 bool），继承道具（本镜无调用点）的插入分支从不执行——改为
+  返回调用位置或 None，插入的增量 `moveProp` 带上原有 `y/hold/hand`（否则
+  手持道具会被插入行变成放下）；`insert_move_actor_before_camera` /
+  `insert_move_prop_before_camera` 带 options 时缺逗号（生成非法 JS）一并
+  修复。测试：`tests/services/test_storyboard_spatial_prop_chain.py`（+15）。
 
 ## 13. 3D 空间 → 分镜生图：机位截图构图参考（2026-11-03）
 
