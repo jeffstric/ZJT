@@ -667,6 +667,7 @@
   "script_extract_stage_llm": "The agent is writing the extracted script...",
   "script_video_extract_create_failed": "Failed to create the video understanding task",
   "script_video_extract_status_failed": "Failed to query video understanding progress",
+  "script_video_extract_status_lost": "The extraction task is no longer available (the service may have restarted). Please resend the video",
   "script_video_extract_empty": "The extracted script is empty. Please try again",
   "script_video_extract_failed": "Failed to extract a script from the video",
   "script_video_extract_timeout": "Video understanding timed out. Please try again later",
