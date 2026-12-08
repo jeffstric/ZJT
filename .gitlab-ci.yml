@@ -114,8 +114,25 @@ lint:commercial_leak:
   image: m.daocloud.io/docker.io/library/python:3.10-slim
   variables:
     GIT_DEPTH: "0"
+  before_script:
+    # python:3.10-slim 镜像**不含 git**，而本 lint 依赖 git（ls-files / log）。
+    # 装 git（同 ai_code_review job 的做法，走阿里云源加速）；脚本侧另有
+    # 「无 git 降级为文件系统扫描」的兜底，这里装 git 是为了让 L4 历史检查
+    # 也能在 CI 里真正生效。
+    - |
+      if ! command -v git >/dev/null 2>&1; then
+        if [ -f /etc/apt/sources.list.d/debian.sources ]; then
+          sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources
+        fi
+        apt-get update
+        apt-get install -y --no-install-recommends git ca-certificates
+        rm -rf /var/lib/apt/lists/*
+      fi
   script:
-    - git fetch --unshallow || true
+    # 补全历史：unshallow 失败（已是完整仓库 / 网络受限）时退到浅深度，
+    # 保证 L4 至少能扫到近期历史；都不行也不阻断（L4 是纵深防御，
+    # 主防线是 L1 工作树检查，不依赖历史深度）。
+    - git fetch --unshallow || git fetch --depth=1000 || true
     - python scripts/lint_commercial_leak.py --allow-file scripts/lint_commercial_leak_allowlist.txt
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"

@@ -95,6 +95,24 @@ error 级，接入 GitHub Actions（`.github/workflows/lint-commercial-leak.yml`
 `from enterprise.xxx import yyy` 这类**调用**企业包的 facade 写法是合法的，
 不报错。
 
+### 3.1 环境要求：git
+
+L1 靠 `git ls-files` 拿跟踪文件、L4 靠 `git log` 扫历史，都依赖 git。
+**GitLab CI 的 `python:3.10-slim` 镜像不含 git**（Runner 的 checkout 阶段用宿主
+机的 git 完成，但 job 脚本阶段在容器里跑），直接在容器里调 `git` 会报
+`git: command not found`。因此 `lint:commercial_leak` job 的 `before_script`
+先装 git（同 `ai_code_review` job 的做法，走阿里云源加速）。
+
+脚本侧另有**无 git 兜底**：环境没有 git 时，
+- `iter_tracked_files` 退化为**文件系统遍历**（含未跟踪文件，额外排除本地
+  噪声目录 `data/`、`logs/`、`temp/`、`script/`、`gui-test-screenshots/` 等），
+  L1/L2/L3 照常生效；
+- `scan_history` 跳过 L4 并打印 `环境无 git，L4（git 历史）检查已跳过` 提示。
+
+即：缺 git 只会让纵深防御的 L4 退化为「不检查」，**不会让整个 lint 崩溃或
+失效**。GitHub Actions 的 `ubuntu-latest` runner 自带 git，`actions/checkout`
+配 `fetch-depth: 0` 即可拿全历史，无需额外安装。
+
 豁免登记在 `scripts/lint_commercial_leak_allowlist.txt`，格式：
 
 ```

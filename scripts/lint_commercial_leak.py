@@ -27,6 +27,7 @@ L4 需要完整历史（CI 里 checkout 需 `fetch-depth: 0`）。
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -314,6 +315,17 @@ EXCLUDED_DIRS = {
     "venv",
 }
 
+# 仅在**无 git 的退化扫描**里额外排除的本地噪声目录（git 模式只看跟踪文件，
+# 不受影响）。这些目录是运行时产物，不属于社区仓内容。
+FALLBACK_EXCLUDED_DIRS = {
+    ".pytest_tmp",
+    ".ruff_cache",
+    "data",
+    "gui-test-screenshots",
+    "logs",
+    "script",
+}
+
 
 @dataclass
 class Finding:
@@ -324,24 +336,57 @@ class Finding:
     message: str
 
 
+def _run_git(root: Path, args: list[str]):
+    """调用 git；环境里没有 git（CI 的 python:3.10-slim 镜像即如此）或调用
+    失败时返回 None，由调用方降级——脚本不能因为环境缺 git 就整体崩掉。
+    """
+    try:
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+        )
+    except (FileNotFoundError, OSError):
+        return None
+
+
 def iter_tracked_files(root: Path):
-    """git 跟踪的文件（社区仓自己提交的内容）。"""
-    result = subprocess.run(
-        ["git", "ls-files", "-z"],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
+    """git 跟踪的文件（社区仓自己提交的内容）。
+
+    无 git 时退化为**文件系统遍历**（含未跟踪文件）——宁可多扫，也不能因为
+    环境缺 git 就整个漏检。退化模式会额外排除本地噪声目录。
+    """
+    result = _run_git(root, ["ls-files", "-z"])
+    if result is not None and result.returncode == 0:
+        for rel in result.stdout.split("\0"):
+            rel = rel.strip()
+            if not rel:
+                continue
+            parts = set(Path(rel).parts)
+            if parts & EXCLUDED_DIRS:
+                continue
+            yield rel
         return
-    for rel in result.stdout.split("\0"):
-        rel = rel.strip()
-        if not rel:
-            continue
-        parts = set(Path(rel).parts)
-        if parts & EXCLUDED_DIRS:
-            continue
-        yield rel
+    yield from _iter_worktree_files(root)
+
+
+def _iter_worktree_files(root: Path):
+    """无 git 时的兜底扫描：遍历工作树，跳过噪声目录。"""
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in EXCLUDED_DIRS and d not in FALLBACK_EXCLUDED_DIRS
+        ]
+        for filename in filenames:
+            abs_path = Path(dirpath) / filename
+            try:
+                rel = str(abs_path.relative_to(root))
+            except ValueError:
+                continue
+            if Path(rel).name.startswith(".env"):
+                continue
+            yield rel.replace(os.sep, "/")
 
 
 def is_commercial_path(rel: str) -> str | None:
@@ -396,13 +441,13 @@ def scan_worktree(root: Path):
 
 def scan_history(root: Path):
     findings: list[Finding] = []
-    result = subprocess.run(
-        ["git", "log", "--all", "--diff-filter=ACMR", "--name-only",
-         "--pretty=format:%H %ad", "--date=short"],
-        cwd=str(root),
-        capture_output=True,
-        text=True,
-    )
+    result = _run_git(root, [
+        "log", "--all", "--diff-filter=ACMR", "--name-only",
+        "--pretty=format:%H %ad", "--date=short",
+    ])
+    if result is None:
+        print("::warning::环境无 git，L4（git 历史）检查已跳过；仅 L1/L2/L3 生效")
+        return findings
     if result.returncode != 0:
         return findings
     commit = ""
