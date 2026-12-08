@@ -216,16 +216,31 @@ context["location_worlds"] = [
 `build_storyboard_scenes_from_parsed_script`(:2166 调用)之前:
 
 - 对 final_result 全部镜头按发布顺序整链重放 `repair_code_sequence` + `repair_framing_sequence`
-  (纯函数、幂等、零 LLM);
+  (纯函数、幂等、零 LLM)；
 - items 的 shot_type / in_frame_names 从 final_result shot 字段取(复用 `_in_frame_names_for_shot`
-  的 characters 映射逻辑,publish 时 characters 在 final_result.characters);
-- aspect = storyboard.workflow_ratio(:2196 已取 sb);
+  的 characters 映射逻辑,publish 时 characters 在 final_result.characters)；
+- aspect = storyboard.workflow_ratio(:2196 已取 sb)；
 - 2026-11-21 增补(actor_stage_collision_handoff.md C-3①):终检输入追加体块数据——
   分解后每镜 `db_location_id` 已知,`_load_stage_blocks_by_location`(to_thread 查库)把各
   location 的布景世界解析成 `{location_id: [blocks]}` 传入,守卫据此判定「站立角色嵌家具」
-  (判定口径/诊断码/数据流详见 spatial_3d_preview_design.md §12.6);
-- 修复写回 final_result(随后入库),诊断逐条 logger.info;
+  (判定口径/诊断码/数据流详见 spatial_3d_preview_design.md §12.6)；
+- 修复写回 final_result(随后入库),诊断逐条 logger.info；
 - 纯函数放 `to_thread`,不阻塞事件循环。
+
+> **2026-12-07 修订:终检按 location 段切片(段首清空链状态)。** 原实现把全部镜摊平成
+> 一条链重放,而分解后分镜代码已无 `startScene(`——链状态只在 `startScene(` 清空,于是
+> 上一个场景的角色会留在链状态里进入下一个场景:体块守卫按**本镜 location 的世界**判定
+> 「嵌家具」,把泄漏角色挪出来并往本镜**插入 `moveActor`**(真机 world311 第2集分镜14:
+> 分镜13 天台的苏雨晴被写进分镜14 凌云大厦门口,同板 55 镜共 19 处;详见
+> spatial_3d_preview_design.md §23.5)。现按
+> `three_code.location_segment_starts`(与读侧 `_build_location_segment_map` 同口径)
+> 切段,逐段跑 `repair_code_sequence` → `repair_framing_sequence` →
+> `apply_orbit_sequence`;同段的体块链(`_attach_stage_blocks_to_items`)、正反面诊断链
+> (`_append_desc_facing_back_diagnostics`)、道具 build 回收注入
+> (`_reinstate_prop_builds_from_checkpoints` 的 `defined`)一并按段重置,并新增发布期
+> 诊断 `three_code_entity_not_in_segment`(本镜增量引用本段链上没创建过的实体 → warning)。
+> 回归:`tests/services/test_script_split_segment_chain.py`。
+
 
 ### 2.4 P1-D 诊断可见性(不变量 3)——✅ 已实施
 

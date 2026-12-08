@@ -72,6 +72,12 @@ NARRATIVE_CALL_MARKERS = (
 # makeProp 参数里的手持标记（带 hold 的 makeProp 是叙事态）
 _PROP_HOLD_RE = re.compile(r"\bhold\s*[:=]\s*(['\"])([^'\"]*)\1")
 
+# makeActor / moveActor 调用（只认「字符串名」的规范形态，与 LLM 契约一致；
+# 与 three_framing.py 的同名解析同口径）
+_ACTOR_CALL_RE = re.compile(
+    r"(?<![A-Za-z0-9_$])(makeActor|moveActor)\s*\(\s*['\"]([^'\"]+)['\"]",
+)
+
 MAX_THREE_CODE_CHARS = 8000
 
 # 双锚点机位（location 布景世界末尾的系统 setAnchor 行，§2.4）：
@@ -516,6 +522,65 @@ def segment_start_of_chain(codes: Sequence[Any], index: int) -> int:
             start = i
             break
     return start
+
+
+def list_actor_calls(code: Any) -> List[Dict[str, str]]:
+    """按出现顺序列出 makeActor / moveActor 调用：``[{'api', 'name'}]``。
+
+    只认「字符串名」的规范形态（与 LLM 契约一致）；解析不了的调用整体忽略
+    （fail-open，绝不抛错）。段内链完整性诊断用它区分「本段创建（makeActor）」
+    与「跨段引用（moveActor）」。
+    """
+    entries: List[Dict[str, str]] = []
+    text = normalize_three_scene_code(code)
+    if not text:
+        return entries
+    for match in _ACTOR_CALL_RE.finditer(text):
+        name = (match.group(2) or "").strip()
+        if not name:
+            continue
+        entries.append({"api": match.group(1), "name": name})
+    return entries
+
+
+def location_segment_starts(
+    location_ids: Sequence[Any],
+    codes: Sequence[Any],
+) -> List[bool]:
+    """按镜序判定每镜是否为 location 段起点（与读侧同口径，唯一真源）。
+
+    口径逐条对齐 ``api/storyboard.py::_build_location_segment_map``：
+
+    - 代码显式 ``startScene(`` → 段首（旧数据/未分解形态，任意镜出现即新段）；
+    - 序列第一镜，或前一镜没有代码（无代码镜是链边界，切断段上下文）→ 段首；
+    - 本镜 location 键非空且 ≠ 前一镜的 → 段首；location 缺失**不切段**
+      （跟随前段），prev 只在非空时推进。
+
+    为什么需要它：场景级 3D 方案把 ``startScene`` 上提到 location 后，落库
+    分镜代码里不再有链清空点，任何「整链重放」的写侧/诊断路径都必须按本函数
+    切段，否则上一个场景的角色会留在链状态里被守卫写进下一个场景
+    （2026-12-07 真机：world311 第2集分镜14 被插入 ``moveActor('苏雨晴')``）。
+
+    location_ids 与 codes 按下标对齐；location_ids 短于 codes 时缺位按 None
+    处理（不切段）。返回值与 codes 等长。
+    """
+    starts: List[bool] = []
+    prev_location_id: Any = None
+    prev_has_code = False
+    ids = list(location_ids or [])
+    for index, code in enumerate(codes or []):
+        text = normalize_three_scene_code(code)
+        location_id = ids[index] if index < len(ids) else None
+        is_start = bool(
+            SCENE_START_MARKER in text
+            or not prev_has_code
+            or (location_id is not None and location_id != prev_location_id)
+        )
+        starts.append(is_start)
+        if location_id is not None:
+            prev_location_id = location_id
+        prev_has_code = bool(text)
+    return starts
 
 
 def audit_world_code(world_code: Any) -> List[Dict[str, Any]]:
@@ -1281,6 +1346,8 @@ __all__ = [
     "extract_last_set_camera",
     "format_set_anchor_line",
     "is_sequence_start_code",
+    "list_actor_calls",
+    "location_segment_starts",
     "normalize_entity_name",
     "normalize_three_scene_code",
     "parse_stage_blocks",

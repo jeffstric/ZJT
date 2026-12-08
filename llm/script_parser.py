@@ -2640,6 +2640,7 @@ async def parse_script_to_shots(
    - 必须与 `focus_character_ids`、`spatial_layout.slots[].visibility`、`spatial_layout.slots[].framing_role` 保持一致：主角写充分，secondary_continuity 角色弱化但保留空间关系。
    - 必须与 `spatial_layout.camera_anchor` 保持一致：首帧描述要写清相机在真实空间中的位置、拍摄方向、相对主要角色的方位角度，以及主要角色在画面左右/前后/边界上的落点。禁止只写"从车内拍摄"、"室内视角"这类无法复原机位的笼统描述。（开启 3D 空间代码时，本条中「场景布局/构图信息/相机位置/画面落点」相关要求以 3D 空间代码条款第 12 条为准：布局与构图由机位代码承载，画面描述不写）
    - **【角色相对机位·硬性要求】**`spatial_layout.camera_anchor.relative_to_character` 存在时，必须写数值 `orbit_degrees`：0°=角色脸正前方，正值=角色右侧，负值=角色左侧，±45°=前侧 3/4，±90°=侧位，±135°=后侧 3/4，±180°=正背面；`distance_m`、`eye_height_m` 可省略，省略时服务端沿用 `setCamera` 的距离和高度。机位语义只由该结构化字段承载，不要再用自由文本 `position` / `distance` 表达左右前后。
+   - **【无在场角色时省略该字段·硬性要求】**`characters_present` 为空（纯环境/道具镜头，画面里没有任何角色）的镜头，必须**整个省略** `spatial_layout.camera_anchor.relative_to_character` 这个键，**严禁**写成 `{{}}`、`null`、空字符串或只有 `character_id` 的空壳——这类镜头没有可锚定的角色，写了也无法参与机位求解。`camera_anchor` 的其余字段（`description` / `camera_position` / `shooting_direction` / `view_direction` 等）照常输出。
    - 如果首帧描述使用"透过车窗可见"、"隔着玻璃看到车内"、"窗外看向车内"等外部观察措辞，`spatial_layout.camera_anchor.camera_position` 必须写成车外/窗外位置；禁止同时输出车内后排、车内中央扶手区等内部机位。
    - 遵守 `seat_source_constraint`：载具内角色座位必须继承原文或上一镜头已建立的物理座位。若角色原本是左右并排/副驾驶位/驾驶室左侧或右侧，不能因为近景、单人焦点或机位变化而改成后排座位；后排座位只有原文明确写出或 `changed_positions[]` 声明真实换座时才可出现。
    - **涉及角色名称时必须用【【角色名】】格式包裹（注意：只对角色名称使用，场景名称不要使用）**

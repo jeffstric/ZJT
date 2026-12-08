@@ -19,7 +19,7 @@ import json
 import re
 from copy import deepcopy
 from datetime import datetime
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional, Sequence, Tuple
 
 from config.constant import ScriptSplitConstants, ScriptSplitQcConstants
 from config.three_world_binding_constants import ThreeWorldBindingConstants
@@ -86,6 +86,8 @@ from services.storyboard_spatial import (
 )
 from services.storyboard_spatial import replay_slot_anchor_positions, space_review_constant
 from services.storyboard_spatial.three_code import (
+    list_actor_calls,
+    location_segment_starts,
     normalize_entity_name,
     normalize_three_scene_code,
     parse_stage_blocks,
@@ -2698,6 +2700,14 @@ async def step_publish(task: ScriptSplitTask) -> None:
             "three_code_aspect": aspect_from_ratio(workflow_ratio),
         },
     )
+    # 段内链完整性诊断（发布终检 + 道具注入之后的最终代码）：本镜增量引用了
+    # 本场景段内没创建过的角色/道具 → warning（预览会隐式创建）。防「跨段泄漏」
+    # 这类问题静默复发，同时暴露 LLM 自己写错的跨段 moveActor。
+    await asyncio.to_thread(
+        _append_segment_chain_integrity_diagnostics,
+        final_result,
+        location_worlds,
+    )
 
     scenes_payload = await asyncio.to_thread(
         build_storyboard_scenes_from_parsed_script,
@@ -2965,10 +2975,20 @@ def _reinstate_prop_builds_from_checkpoints(
 
     injected_shots = 0
     defined: set = set()
-    for shot in _iter_parsed_shots(parsed_data):
+    all_shots = list(_iter_parsed_shots(parsed_data))
+    # 段起点按全量镜序判定（含无代码镜——无代码镜是链边界），与读侧同口径：
+    # 道具定义不跨场景继承，否则本场景首次 moveProp 引用的道具会因「别处已
+    # 定义」而被跳过注入，退回占位球。
+    all_starts = location_segment_starts(
+        [_shot_location_key(shot) for shot in all_shots],
+        [str(shot.get("three_scene_code") or "") for shot in all_shots],
+    )
+    for index, shot in enumerate(all_shots):
         code = normalize_three_scene_code(shot.get("three_scene_code"))
         if not code:
             continue
+        if index < len(all_starts) and all_starts[index]:
+            defined = set()
         for call in list_prop_calls(code):
             if call.kind == "make":
                 defined.add(call.prop_id or call.name)
@@ -3066,6 +3086,23 @@ def _stage_blocks_by_location_name(segment_context: Dict[str, Any]) -> Dict[str,
     return blocks_by_name
 
 
+def _shot_location_key(shot: Dict[str, Any]) -> Optional[str]:
+    """分镜的 location 段键（段起点判定用）：db_location_id → location_id →
+    location_name，都缺返回 None（不切段，跟随前段）。
+
+    统一转字符串，避免同一 location 在不同镜上以 int/str 两种形态出现而被
+    误判成场景切换。
+    """
+    if not isinstance(shot, dict):
+        return None
+    for key in ("db_location_id", "location_id", "location_name"):
+        raw = shot.get(key)
+        if raw in (None, ""):
+            continue
+        return str(raw)
+    return None
+
+
 def _attach_stage_blocks_to_items(
     parsed: Dict[str, Any],
     segment_context: Dict[str, Any],
@@ -3082,6 +3119,10 @@ def _attach_stage_blocks_to_items(
        场景时重置链累积）；
     3. segment_context['location_worlds']（重拆场景，P0-A 已注入，按镜
        location 名对应）。
+
+    体块链累积按 location 段重置（location_segment_starts，与读侧同口径）：
+    分解后段首镜不再带 startScene，只认 startScene 会把上一个场景的 makeStage
+    带进下一个场景的体块判定。
     """
     blocks_by_name = _stage_blocks_by_location_name(segment_context)
     publish_blocks = segment_context.get("location_blocks") or {}
@@ -3090,10 +3131,15 @@ def _attach_stage_blocks_to_items(
         for location in (parsed.get("locations") or [])
         if isinstance(location, dict) and location.get("id")
     }
+    pairs = list(zip(shots, items))
+    starts = location_segment_starts(
+        [_shot_location_key(shot) for shot, _item in pairs],
+        [str(item.get("code") or "") for _shot, item in pairs],
+    )
     chain_blocks: List[Dict[str, Any]] = []
-    for shot, item in zip(shots, items):
+    for index, (shot, item) in enumerate(pairs):
         code_text = str(item.get("code") or "")
-        if "startScene(" in code_text:
+        if index < len(starts) and starts[index]:
             chain_blocks = []
         shot_blocks = parse_stage_blocks(code_text)
         if shot_blocks:
@@ -3124,6 +3170,11 @@ def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[st
     预览读取侧不再改写机位，只把取景诊断挂到响应上）。必须入画角色取
     characters_present（id→name 经 parsed['characters'] 映射），缺失时
     从描述【【角色名】】标记兜底（见 _in_frame_names_for_shot）。
+
+    **按 location 段切片**（location_segment_starts，与读侧/转换/存量修复
+    同口径）：段首清空链状态，previous_three_scene_code 只播种第一段。分解后
+    分镜代码不再带 startScene，整链重放会把上一个场景的角色带进下一个场景
+    （见函数内注释的真机事故）。
     """
     if not _spatial_enabled():
         return 0
@@ -3135,28 +3186,40 @@ def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[st
     }
     items: List[Dict[str, Any]] = []
     shots: List[Dict[str, Any]] = []
+    starts: List[bool] = []
+    all_shots: List[Dict[str, Any]] = []
+    all_codes: List[str] = []
     for group in (parsed.get("shot_groups") or []):
         if not isinstance(group, dict):
             continue
         for shot in (group.get("shots") or []):
             if not isinstance(shot, dict):
                 continue
-            code = str(shot.get("three_scene_code") or "")
-            if not code.strip():
-                continue
-            in_frame_names = _in_frame_names_for_shot(shot, characters)
-            items.append({
-                "code": code,
-                "shot_type": shot.get("shot_type"),
-                "in_frame_names": in_frame_names,
-                "shot_ref": str(shot.get("shot_id") or shot.get("shot_number") or ""),
-                "orbit_anchor": get_camera_orbit_anchor(shot.get("spatial_layout")),
-                "scene_text": " ".join(
-                    str(shot.get(key) or "")
-                    for key in ("opening_frame_description", "scene_detail", "scene_desc")
-                ),
-            })
-            shots.append(shot)
+            all_shots.append(shot)
+            all_codes.append(str(shot.get("three_scene_code") or ""))
+    # 段起点按**全量镜序**判定（含无代码镜——无代码镜是链边界），再随
+    # 「有代码」过滤同步收窄，保证与读侧 _build_location_segment_map 同口径。
+    all_starts = location_segment_starts(
+        [_shot_location_key(shot) for shot in all_shots],
+        all_codes,
+    )
+    for shot, code, is_start in zip(all_shots, all_codes, all_starts):
+        if not code.strip():
+            continue
+        in_frame_names = _in_frame_names_for_shot(shot, characters)
+        items.append({
+            "code": code,
+            "shot_type": shot.get("shot_type"),
+            "in_frame_names": in_frame_names,
+            "shot_ref": str(shot.get("shot_id") or shot.get("shot_number") or ""),
+            "orbit_anchor": get_camera_orbit_anchor(shot.get("spatial_layout")),
+            "scene_text": " ".join(
+                str(shot.get(key) or "")
+                for key in ("opening_frame_description", "scene_detail", "scene_desc")
+            ),
+        })
+        shots.append(shot)
+        starts.append(is_start)
     if not items:
         return 0
     aspect = segment_context.get("three_code_aspect") or DEFAULT_FRAMING_ASPECT
@@ -3166,33 +3229,57 @@ def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[st
     # location_blocks（分解后真实落库链），段生成用链上 makeStage +
     # location_worlds；拿不到传空（fail-open，行为与既有版本一致）。
     _attach_stage_blocks_to_items(parsed, segment_context, shots, items)
-    results = repair_code_sequence(
-        items,
-        aspect=aspect,
-        seed_codes=seed_codes,
-    )
-    # 景别取景守卫：碰撞守卫修完站位后，按景别 band 修机位（焦点高度对准
-    # 区间中心、必要时后退）。c858f8e0 重构曾意外丢失本守卫，2026-11-14
-    # 第2集真机审查发现「怼后脑」机位无人修复，恢复挂点（见 three_framing
-    # .repair_framing_sequence）。in_frame_names 缺失时由
-    # _in_frame_names_for_shot 从描述【【角色名】】兜底。
-    framing_results = repair_framing_sequence(
-        [
-            {**item, "code": result["code"]}
-            for item, result in zip(items, results)
-        ],
-        aspect=aspect,
-        seed_codes=seed_codes,
-    )
-    # 结构化 orbit 机位重算（最后执行）：以 framing 后最终 actor 站位/facing
-    # 为准，重写 setCamera 的 eye；target/fov 与缺省距离/高度沿用 framing 结果。
-    orbit_results = apply_orbit_sequence(
-        [
-            {**item, "code": result["code"]}
-            for item, result in zip(items, framing_results)
-        ],
-        seed_codes=seed_codes,
-    )
+    # 按 location 段切片跑守卫（与读侧 _split_preview_segments、转换
+    # _repair_scene_three_framing、compute_storyboard_*_repairs 同口径）：
+    # 场景级 3D 方案把 startScene 上提到 location 后，落库分镜代码不再有链
+    # 清空点，整链重放会把上一个场景的角色留在链状态里——体块/人-人守卫随后
+    # 按**本镜 location 的世界**判定「嵌家具/穿模」，把泄漏角色挪出来并往本镜
+    # 插入 moveActor（2026-12-07 真机 world311 第2集分镜14：分镜13 天台的
+    # 苏雨晴被写进分镜14 凌云大厦门口）。段首清空链状态，seed 只作用于第一段。
+    segment_indexes: List[List[int]] = []
+    for index, is_start in enumerate(starts):
+        if is_start or not segment_indexes:
+            segment_indexes.append([index])
+        else:
+            segment_indexes[-1].append(index)
+
+    results: List[Dict[str, Any]] = [{} for _ in items]
+    framing_results: List[Dict[str, Any]] = [{} for _ in items]
+    orbit_results: List[Dict[str, Any]] = [{} for _ in items]
+    for order, indexes in enumerate(segment_indexes):
+        segment_items = [items[i] for i in indexes]
+        segment_seed = seed_codes if order == 0 else ()
+        segment_results = repair_code_sequence(
+            segment_items,
+            aspect=aspect,
+            seed_codes=segment_seed,
+        )
+        # 景别取景守卫：碰撞守卫修完站位后，按景别 band 修机位（焦点高度对准
+        # 区间中心、必要时后退）。c858f8e0 重构曾意外丢失本守卫，2026-11-14
+        # 第2集真机审查发现「怼后脑」机位无人修复，恢复挂点（见 three_framing
+        # .repair_framing_sequence）。in_frame_names 缺失时由
+        # _in_frame_names_for_shot 从描述【【角色名】】兜底。
+        segment_framing = repair_framing_sequence(
+            [
+                {**item, "code": result["code"]}
+                for item, result in zip(segment_items, segment_results)
+            ],
+            aspect=aspect,
+            seed_codes=segment_seed,
+        )
+        # 结构化 orbit 机位重算（最后执行）：以 framing 后最终 actor 站位/facing
+        # 为准，重写 setCamera 的 eye；target/fov 与缺省距离/高度沿用 framing 结果。
+        segment_orbit = apply_orbit_sequence(
+            [
+                {**item, "code": result["code"]}
+                for item, result in zip(segment_items, segment_framing)
+            ],
+            seed_codes=segment_seed,
+        )
+        for local, global_index in enumerate(indexes):
+            results[global_index] = segment_results[local]
+            framing_results[global_index] = segment_framing[local]
+            orbit_results[global_index] = segment_orbit[local]
     # 站位-槽位锚定（three_slot_anchor，2026-12-01 故事板8 分镜15/16 真机案）：
     # LLM 直出坐标无确定性锚点，触碰类指派（贴猫眼/按门把）会写飞；抓布景
     # 固定件（把门上猫眼写进手里）同属确定性可判违背。放在 orbit 之后，看到
@@ -3461,23 +3548,29 @@ def _append_desc_facing_back_diagnostics(
 
     if not segment_context.get("three_code_aspect"):
         return 0
-    shots = [
-        shot
-        for shot in _iter_parsed_shots(parsed)
-        if str(shot.get("three_scene_code") or "").strip()
-    ]
-    if not shots:
+    all_shots = list(_iter_parsed_shots(parsed))
+    # 段起点按全量镜序判定（含无代码镜——无代码镜是链边界），与读侧同口径。
+    all_starts = location_segment_starts(
+        [_shot_location_key(shot) for shot in all_shots],
+        [str(shot.get("three_scene_code") or "") for shot in all_shots],
+    )
+    if not any(str(shot.get("three_scene_code") or "").strip() for shot in all_shots):
         return 0
     aspect = segment_context["three_code_aspect"]
     seed = str(segment_context.get("previous_three_scene_code") or "").strip()
     chain = [seed] if seed else []
     touched = 0
-    for shot in shots:
+    for index, shot in enumerate(all_shots):
         code = str(shot.get("three_scene_code") or "")
         desc = "\n".join(
             str(shot.get(key) or "")
             for key in ("opening_frame_description", "scene_detail", "scene_desc")
         ).strip()
+        # 段边界不可跨越：换场景即断链（分解后段首镜不再带 startScene，只靠
+        # startScene 清空会把上一个场景的角色带进本段，产生假「正反面矛盾」）。
+        # 首段保留 previous_three_scene_code 播种，其后各段从空链起。
+        if index > 0 and index < len(all_starts) and all_starts[index]:
+            chain = []
         chain.append(code)
         if not code.strip() or not desc:
             continue
@@ -3526,6 +3619,127 @@ def _append_desc_facing_back_diagnostics(
             task.id, segment_context.get("segment_id"), touched,
         )
     return touched
+
+
+def _append_segment_chain_integrity_diagnostics(
+    parsed: Dict[str, Any],
+    location_worlds: Optional[Sequence[Dict[str, Any]]] = None,
+) -> int:
+    """段内链完整性确定性检测（纯字符串，只出 warning，不改代码）。
+
+    段边界不可跨越（location_3d_space_design.md §2.3）：本镜 moveActor 引用的
+    角色必须在本 location 段的链上被 makeActor 创建过；moveProp 同理（布景
+    世界里的道具也算已创建，见下）。命中说明 LLM 写了跨段增量，或某个写路径
+    跨段注入了增量——预览会隐式创建人偶/占位球，3D 空间与画面提示词不一致
+    （2026-12-07 真机 world311 第2集分镜14：画面提示词只有李卫国，3D 空间
+    多出苏雨晴）。
+
+    道具侧先播种本段 location 布景世界里的 makeProp（不带 hold 的道具会被
+    上提到世界，段内后续镜合法 moveProp）；拿不到世界的段跳过道具判定
+    （fail-open，不误报）。角色侧不看世界——世界带 makeActor 属契约违约，
+    audit_world_code 已有告警。
+
+    诊断写进 shot['location_diagnostics']（前端 3D 预览诊断列表直接显示），
+    按 message 去重，重复落库不堆叠。挂点：发布终检与道具注入之后（所有写
+    路径落地后的最终代码）。返回追加诊断的镜头数。
+    """
+    if not _spatial_enabled():
+        return 0
+    all_shots = list(_iter_parsed_shots(parsed))
+    if not all_shots:
+        return 0
+    starts = location_segment_starts(
+        [_shot_location_key(shot) for shot in all_shots],
+        [str(shot.get("three_scene_code") or "") for shot in all_shots],
+    )
+    world_by_name = {
+        str(world.get("name") or "").strip(): str(world.get("world_code") or "")
+        for world in (location_worlds or [])
+        if isinstance(world, dict) and str(world.get("world_code") or "").strip()
+    }
+    single_world = (
+        str((location_worlds or [{}])[0].get("world_code") or "")
+        if len(world_by_name) == 1 else ""
+    )
+    actors: set = set()
+    props: set = set()
+    props_known = False
+    touched = 0
+    for index, shot in enumerate(all_shots):
+        code = normalize_three_scene_code(shot.get("three_scene_code"))
+        if index < len(starts) and starts[index]:
+            actors = set()
+            props = set()
+            world_code = world_by_name.get(str(shot.get("location_name") or "").strip(), "")
+            if not world_code:
+                world_code = single_world
+            props_known = bool(world_code)
+            if props_known:
+                for call in list_prop_calls(world_code):
+                    if call.kind == "make":
+                        props |= _prop_call_keys(call)
+        if not code:
+            continue
+        issues: List[str] = []
+        for call in list_actor_calls(code):
+            name = normalize_entity_name(call["name"])
+            if not name:
+                continue
+            if call["api"] == "makeActor":
+                actors.add(name)
+            elif name not in actors:
+                issues.append(f"角色「{call['name']}」")
+        if props_known:
+            for call in list_prop_calls(code):
+                keys = _prop_call_keys(call)
+                if call.kind == "make":
+                    props |= keys
+                elif keys and not (keys & props):
+                    issues.append(f"道具「{call.prop_id or call.name}」")
+        if not issues:
+            continue
+        diagnostics = shot.get("location_diagnostics")
+        if not isinstance(diagnostics, list):
+            diagnostics = []
+        seen_messages = {
+            str(entry.get("message") or "")
+            for entry in diagnostics
+            if isinstance(entry, dict)
+        }
+        appended = False
+        for issue in issues:
+            message = (
+                f"本镜{issue}在本场景段内没有创建过（段边界不可跨越）——"
+                "预览会隐式创建它，3D 空间与画面提示词可能不一致；"
+                "请在本段用 makeActor/makeProp 创建，或删除该增量行"
+            )
+            if message in seen_messages:
+                continue
+            seen_messages.add(message)
+            diagnostics.append({
+                "code": "three_code_entity_not_in_segment",
+                "severity": "warning",
+                "message": message,
+            })
+            appended = True
+        if appended:
+            shot["location_diagnostics"] = diagnostics
+            touched += 1
+    if touched:
+        logger.info(
+            "段内链完整性诊断 %d 镜（three_code_entity_not_in_segment）", touched,
+        )
+    return touched
+
+
+def _prop_call_keys(call: Any) -> set:
+    """道具调用的身份键集合（id 与显示名都算，归一化后比较）。"""
+    keys = set()
+    for raw in (getattr(call, "prop_id", None), getattr(call, "name", None)):
+        normalized = normalize_entity_name(raw)
+        if normalized:
+            keys.add(normalized)
+    return keys
 
 
 async def _reconcile_desc_sides_logged(task, seg, parsed, segment_context, cfg,

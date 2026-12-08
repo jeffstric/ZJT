@@ -299,3 +299,53 @@ def test_extract_last_set_camera_returns_none_without_parseable_call():
 def test_extract_last_set_camera_skips_markdown_fence_noise():
     wrapped = "```js\n" + INCREMENTAL_CODE + "\n```"
     assert extract_last_set_camera(wrapped) == extract_last_set_camera(INCREMENTAL_CODE)
+
+
+def test_location_segment_starts_follows_read_side_rule():
+    """段起点口径与读侧 _build_location_segment_map 逐条对齐。"""
+    from services.storyboard_spatial.three_code import location_segment_starts
+
+    codes = [
+        "makeActor('甲', 0, 0);\nsetCamera(0, 1.5, 3, 0, 1, 0, 45);",  # 首镜
+        "setCamera(1, 1.5, 3, 0, 1, 0, 45);",                          # 同段
+        "setCamera(2, 1.5, 3, 0, 1, 0, 45);",                          # location 变更
+        "setCamera(3, 1.5, 3, 0, 1, 0, 45);",                          # location 缺失：不切段
+        "setCamera(4, 1.5, 3, 0, 1, 0, 45);",                          # 回到原 location：不切段
+        "startScene('丙');\nmakeActor('乙', 0, 0);",                   # 显式 startScene
+    ]
+    starts = location_segment_starts([10, 10, 11, None, 11, 11], codes)
+    assert starts == [True, False, True, False, False, True]
+
+
+def test_location_segment_starts_treats_missing_code_as_boundary():
+    """无代码镜是链边界：它自己不是段首，下一镜必须开新段。"""
+    from services.storyboard_spatial.three_code import location_segment_starts
+
+    codes = ["makeActor('甲', 0, 0);", "", "setCamera(0, 1.5, 3, 0, 1, 0, 45);"]
+    assert location_segment_starts([10, 10, 10], codes) == [True, False, True]
+
+
+def test_location_segment_starts_without_location_never_splits():
+    """location 全缺失（存量/未资产化）时只按 startScene 与链边界切段。"""
+    from services.storyboard_spatial.three_code import location_segment_starts
+
+    codes = [FIRST_SHOT_CODE, INCREMENTAL_CODE, INCREMENTAL_CODE]
+    assert location_segment_starts([None, None, None], codes) == [True, False, False]
+    # location_ids 短于 codes：缺位按 None（不切段）
+    assert location_segment_starts([10], codes) == [True, False, False]
+
+
+def test_list_actor_calls_reports_api_and_name_in_order():
+    from services.storyboard_spatial.three_code import list_actor_calls
+
+    code = (
+        "makeActor('李卫国', 1.29, 1.15, {facing: 0, pose: 1});\n"
+        "moveActor('苏雨晴', 2, 1.15);\n"
+        "setCamera(-0.74, 1.5, 4.52, 1.5, 1.12, 1.15, 45);"
+    )
+    assert list_actor_calls(code) == [
+        {"api": "makeActor", "name": "李卫国"},
+        {"api": "moveActor", "name": "苏雨晴"},
+    ]
+    assert list_actor_calls("") == []
+    assert list_actor_calls(None) == []

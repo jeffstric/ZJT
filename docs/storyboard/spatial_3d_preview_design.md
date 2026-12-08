@@ -1741,6 +1741,11 @@ flag 的是真问题）。
   水平距离与 eyeY。`target/fov` 仍由 `setCamera` 承载。
 - 自由文本 `position` / `distance` 不再作为机位真源；背影镜写 ±180°，
   不会被误改成正面。
+- 无在场角色（`characters_present` 为空）的镜头没有可锚定的角色，必须**整个
+  省略** `relative_to_character` 键；提示词明确禁止写 `{}` / `null` / 空字符串
+  （`llm/script_parser.py` 与商业 3D 条款第 10 条同步）。服务端把空对象 `{}`
+  与 `null`、缺字段一律按「无 orbit 意图」处理，与求解器
+  `get_camera_orbit_anchor()` 的 `if not relative: return None` 同口径。
 
 ### 22.2 确定性求解与挂点
 
@@ -1757,7 +1762,10 @@ eye     = actor + distance × (cos(orbit°) × forward + sin(orbit°) × right)
   `rewrite_set_camera()` 只改 eye，target/fov 保留。
 - 校验：`validate_camera_orbit_structure()` 在 `_store_parsed_segment()` 硬门禁
   中执行；`relative_to_character` 存在但缺/错 `orbit_degrees` 时走既有 QC/重试，
-  不静默落库。
+  不静默落库。**空对象 `{}` 不参与硬门禁**（2026-12-07 修复）：真机 task 313
+  段 10 s001 是无人物镜头，模型用 `{}` 占位，此前被 `camera_orbit_actor_missing`
+  硬门禁把整段任务暂停（`enable_qc=false` 时零重试）。现在只对「写了部分意图」
+  的 `relative_to_character`（如 `{"name": ""}`、缺 `orbit_degrees`）报错。
 - 3D 回看：`SPACE_REVIEW_SYSTEM` 要求带「机位意图」的镜头用
   `camera.orbit={orbit_degrees,distance_m,eye_height_m}` 表达水平环位；
   `apply_review_response()` 先应用 actor/raw camera 补丁，再按 orbit 重算 eye，
@@ -1808,7 +1816,9 @@ eye     = actor + distance × (cos(orbit°) × forward + sin(orbit°) × right)
 所有重放消费方（预览弹窗、`spatial_snapshot`、`three_shot_capture`、
 `three_topview_capture`）共用 `replayToIndex`，一处修复全覆盖。后端
 链构建（`_segment_chain_codes`、`_compose_location_chain_for_scene`）
-本就按 location 变更 break，无同类缺陷。
+本就按 location 变更 break——但**发布终检/段生成的守卫链
+（`script_split_engine._repair_three_scene_framing`）不在此列**，它整链
+重放三个守卫，2026-12-07 真机证实有同类缺陷，见 §23.5。
 
 ### 23.4 测试
 
@@ -1818,6 +1828,48 @@ eye     = actor + distance × (cos(orbit°) × forward + sin(orbit°) × right)
 - 真机 16 镜载荷端到端对拍（临时测试，验证后移除）：分镜13 actors
   恰为 `['程婉']`、分镜9 无 `prop_003/005/006` 泄漏、分镜12 段链
   `chainStart=8/chainLength=4`；旧代码同载荷 5 例失败、修复后全绿。
+
+### 23.5 写侧同类缺陷：守卫链跨场景注入 `moveActor`（2026-12-07，world311 第2集 分镜14）
+
+**现象**：分镜14（凌云大厦门口）画面提示词只有李卫国，3D 空间却多出
+苏雨晴；3D 机位参考图里两个人偶并排站在入口台阶上。落库代码被插入
+`moveActor('苏雨晴', 2, 1.15)`，而 LLM 原始产出只有
+`makeActor('李卫国', 1.5, 1.15)` + `setCamera`。
+
+**根因**：场景级方案把 `startScene` 上提到 location 后，分镜代码不再有链
+清空点；`script_split_engine._repair_three_scene_framing`（段生成 / 3D 回看
+后 / 发布终检三处挂点）仍把全部镜摊平成一条链重放 `repair_code_sequence`
+→ `repair_framing_sequence` → `apply_orbit_sequence`，链状态只在
+`startScene(` 清空。于是分镜13（天台）创建的苏雨晴留在链状态里进入分镜14；
+体块碰撞守卫按**本镜 location 的世界**判定，苏雨晴 (2.0, 3.8) 嵌在
+「入口平台」(h=0.18 > 贴地豁免 0.15) → 挪到 (2, 1.15) 并往分镜14 插入
+`moveActor`；人-人守卫再把李卫国从 1.5 推到 1.29（间距 0.50→0.71m）。
+同故事板 55 镜共 19 处同类注入（跨场景角色写进后续分镜）。
+
+**修复**：段起点口径抽成公共纯函数
+`services/storyboard_spatial/three_code.location_segment_starts`
+（与读侧 `_build_location_segment_map` 逐条对齐），写侧按段切片：
+
+- `_repair_three_scene_framing` 逐段跑三个守卫（`previous_three_scene_code`
+  只播种第一段），段首清空链状态；
+- `_attach_stage_blocks_to_items` 体块链按段重置；
+- `_append_desc_facing_back_diagnostics` 链按段重置（防跨场景角色产生假
+  「正反面矛盾」告警）；
+- `_reinstate_prop_builds_from_checkpoints` 的 `defined` 按段重置（道具定义
+  不跨场景继承）；
+- 新增发布期诊断 `three_code_entity_not_in_segment`（warning，不改代码）：
+  本镜 `moveActor`/`moveProp` 引用本段链上没创建过的实体即报，防同类问题
+  静默复发，同时暴露 LLM 自己写错的跨段增量。
+
+**测试**：`tests/services/test_script_split_segment_chain.py`（5 例：换场景
+不注入、同段继承仍生效、诊断正反例、世界道具算已创建）；
+`tests/services/test_storyboard_spatial_three_code.py` 补
+`location_segment_starts` / `list_actor_calls` 纯函数用例。
+
+**未覆盖（后续）**：`scene_plate_job.chain_plate_prompts` /
+`scene_plate_angle_service._replay_codes_for_scene` 取「本镜之前的全部镜」
+作前缀，同样不认 location 段边界——3D 底图文案链路上的同类隐患，本次未改。
+
 
 ## 24. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03，故事板3 分镜5）
 

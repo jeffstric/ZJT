@@ -127,6 +127,23 @@ DDL 注释建议：
   错位出现 305室内段的手机/便签/笔道具体块（观感为门/配电箱附近体块错位）。
   前端 `replayToIndex` 双保险：本镜 `is_segment_start=true` 直接不回退；
   标记异常缺失时再按相邻镜 `location_id` 变化兜底切段。
+- **写侧同样不可跨越**（2026-12-07 补齐）：本约束原先只落在读侧/重放端，
+  写侧「整链重放」的路径没有落实——`script_split_engine` 的守卫链
+  （`_repair_three_scene_framing`：段生成 / 3D 回看后 / 发布终检三处挂点）、
+  体块链（`_attach_stage_blocks_to_items`）、正反面诊断链
+  （`_append_desc_facing_back_diagnostics`）、道具 build 回收注入
+  （`_reinstate_prop_builds_from_checkpoints` 的 `defined`）都跨 location 累积
+  链状态。真机事故（world311 第2集，2026-12-07）：分镜13（天台）创建的
+  苏雨晴留在链状态里进入分镜14（凌云大厦门口），体块碰撞守卫按本镜世界
+  判定她嵌在「入口平台」，挪出后往分镜14 插入 `moveActor('苏雨晴', 2, 1.15)`
+  ——画面提示词只有李卫国，3D 空间多出一个人偶（同板 55 镜共 19 处）。
+  修复：段起点判定抽成公共纯函数
+  `services/storyboard_spatial/three_code.location_segment_starts`（与读侧
+  `_build_location_segment_map` 逐条对齐：startScene ∪ 首镜/无代码镜 ∪
+  location 变更，location 缺失不切段），上述写侧路径全部按段切片、段首清空
+  链状态；并新增发布期诊断 `three_code_entity_not_in_segment`（本镜增量引用
+  本段链上没创建过的实体 → warning）。详见
+  `spatial_3d_preview_design.md` §23.5。
 - 世界按 `location.id` 缓存 worldGroup；段内增量每镜重放（轻量）；
   机位按 `shot.id` 各自持有。
 
@@ -185,6 +202,12 @@ DDL 注释建议：
     同时承载「空间结构 + 180° 拍摄点」。前置：沙箱绑定 `setAnchor` 写
     `ctx.anchors`（本节载体约定）；用户拖改锚点/保存世界后
     `resetTopViewCache()` 使鸟瞰缓存失效重渲染；
+    > **⚠️ 2026-12-07 起**：**分镜级**鸟瞰（`ensureShotTopViewUrl`，进生图
+    > 参考图的那张）**只画绿色本镜机位标记**，蓝/红不再画——用户反馈蓝/红
+    > 两点对生图是冗余信号。蓝/红仅保留在 **location 级**鸟瞰
+    > （`ensureTopViewUrl`，对面图 t2i 建图参考通道），因为
+    > `SCENE_PLATE_TOPVIEW_LEGEND` 的图例文案依赖红/蓝语义。
+    > 详见 `docs/storyboard/scene_photo_topview.md` §4。
   - 预览/场景编辑器：蓝/红两个锚点 gizmo（颜色沿用本节约定）。
 
 ### 2.5 入口完整性：封闭房间必须留门洞（角色不能凭空进屋）
@@ -518,6 +541,9 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
   画成红色地面标记（§2.4 方案 A：只进离屏 scene，不进 `root`、不进取景框，
   默认预览与机位截图零影响）；锚点拖改/世界编辑保存后 `resetTopViewCache()`
   使鸟瞰缓存失效。
+  > **⚠️ 2026-12-07 起**：**分镜级**鸟瞰（`ensureShotTopViewUrl`）只画绿色
+  > 本镜机位标记，蓝/红仅保留在 location 级鸟瞰（`ensureTopViewUrl`）。见
+  > `docs/storyboard/scene_photo_topview.md` §4。
 - 机位编辑、gizmo、对话改机位、生成参考图（`spatial_snapshot.js`）逻辑
   不变；截图（`three_shot_capture.js` / `three_topview_capture.js`）渲染的
   仍是「世界 + 本镜机位」，但输入源变了——**必须改走同一条合成重放路径**，

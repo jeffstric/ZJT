@@ -2708,6 +2708,33 @@ def test_camera_orbit_structure_validation_blocks_missing_orbit():
     assert errors[0]["severity"] == "error"
 
 
+def test_camera_orbit_structure_validation_skips_empty_anchor():
+    """无在场角色镜头的 relative_to_character={} 不触发硬门禁（2026-12-07 task 313）。"""
+    parsed = {
+        "shot_groups": [{"shots": [
+            {
+                "shot_id": "s001",
+                "characters_present": [],
+                "spatial_layout": {
+                    "camera_anchor": {"relative_to_character": {}}
+                },
+            },
+            {
+                "shot_id": "s002",
+                "spatial_layout": {
+                    "camera_anchor": {"relative_to_character": None}
+                },
+            },
+            {
+                "shot_id": "s003",
+                "spatial_layout": {"camera_anchor": {}},
+            },
+        ]}],
+    }
+
+    assert script_split_engine.validate_camera_orbit_structure(parsed) == []
+
+
 # ===== 2026-12-04 第12项：回看 post-processing 检查点 + 单步统一预算 =====
 
 _REVIEW_CODE = (
