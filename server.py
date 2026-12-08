@@ -220,6 +220,7 @@ from services.storyboard_spatial import (
     generate_location_world,
     is_auto_generate_world_inflight,
     persist_generated_world,
+    schedule_auto_generate_photo_top_view,
     schedule_auto_generate_world,
 )
 from services.video_frame_extract_service import (
@@ -11915,6 +11916,9 @@ async def patch_location_json(
                 auth_token=auth_token,
                 resolve_world_default=get_default_llm_model,
             )
+            # 场景顶视图预生成（2026-12-07）：默认照片换了，旧顶视图即失效，
+            # 这里 fire-and-forget 重做一张；生图前兜底由 ensure 端点与注入侧自愈覆盖。
+            schedule_auto_generate_photo_top_view(location_id, auth_token=auth_token)
         return JSONResponse(
             status_code=200,
             content={'code': 0, 'message': '更新成功', 'data': updated.to_dict() if updated else None}
@@ -12045,6 +12049,8 @@ async def create_location(
                 auth_token=auth_token,
                 resolve_world_default=get_default_llm_model,
             )
+            # 场景顶视图预生成（2026-12-07）：创建即带默认图时同步补一张顶视图。
+            schedule_auto_generate_photo_top_view(location_id, auth_token=auth_token)
 
         return JSONResponse(
             status_code=200,

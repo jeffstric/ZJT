@@ -25,6 +25,11 @@ from .provider import (
     reset_provider,
 )
 
+import logging
+from typing import Any, Dict, Optional
+
+logger = logging.getLogger(__name__)
+
 
 def _impl():
     provider = get_spatial_provider()
@@ -205,6 +210,72 @@ camera_yaw_deg = _delegate("camera_yaw_deg")
 character_image_continues_after_plate_failure = _delegate("character_image_continues_after_plate_failure")
 resolve_scene_plate_override = _delegate("resolve_scene_plate_override")
 
+
+# --- 场景顶视图（由场景默认照片 AI 生成，替代默认照片作场景项参考） ---
+#
+# 与 scene_plate 的 _delegate 不同：这几个是**读/触发型**入口，生图注入侧在
+# 社区版（无 Provider）也要能安全调用——无 Provider 时一律返回「不可用」，
+# 注入侧据此回退默认场景照片，绝不抛 enterprise_only 中断生图。
+def photo_topview_state(location: Any) -> Dict[str, Any]:
+    """该场景顶视图状态 ``{status: ready|missing|disabled, url?}``。"""
+    provider = get_spatial_provider()
+    if provider is None:
+        return {"status": "disabled"}
+    try:
+        return provider.photo_topview_state(location)
+    except Exception:
+        logger.warning("读取场景顶视图状态失败（回退默认场景照片）", exc_info=True)
+        return {"status": "disabled"}
+
+
+def find_usable_photo_topview(location: Any) -> Optional[Dict[str, Any]]:
+    """该场景当前可用的顶视图条目（含源照片保鲜比对）；不可用返回 None。"""
+    provider = get_spatial_provider()
+    if provider is None:
+        return None
+    try:
+        return provider.find_usable_photo_topview(location)
+    except Exception:
+        logger.warning("读取场景顶视图条目失败（回退默认场景照片）", exc_info=True)
+        return None
+
+
+def schedule_auto_generate_photo_top_view(location_id: Any, *, auth_token: str = ""):
+    """后台触发一次顶视图生成（fire-and-forget）；不可用返回 None。"""
+    provider = get_spatial_provider()
+    if provider is None:
+        return None
+    try:
+        return provider.schedule_auto_generate_photo_top_view(
+            location_id, auth_token=auth_token
+        )
+    except Exception:
+        logger.warning("触发场景顶视图后台生成失败（不阻断生图）", exc_info=True)
+        return None
+
+
+def is_photo_topview_inflight(location_id: Any) -> bool:
+    """该场景是否正在后台生成顶视图；不可用恒为 False。"""
+    provider = get_spatial_provider()
+    if provider is None:
+        return False
+    try:
+        return bool(provider.is_photo_topview_inflight(location_id))
+    except Exception:
+        return False
+
+
+def generate_photo_top_view_sync(location_id: Any, auth_token: str = "") -> Dict[str, Any]:
+    """同步生成一张顶视图并落库（调用方必须 to_thread）；不可用返回 disabled。"""
+    provider = get_spatial_provider()
+    if provider is None:
+        return {"status": "disabled"}
+    try:
+        return provider.generate_photo_top_view_sync(location_id, auth_token)
+    except Exception:
+        logger.warning("生成场景顶视图失败（回退默认场景照片）", exc_info=True)
+        return {"status": "failed", "error": "provider_error"}
+
 # --- 成图一致性审查（任务 4 迁移：shot_conformity 包） ---
 build_shot_conformity_router = _delegate("build_shot_conformity_router")
 spawn_shot_conformity_review = _delegate("spawn_shot_conformity_review")
@@ -221,6 +292,11 @@ __all__ = [
     "register_provider",
     "require_spatial_provider",
     "reset_provider",
+    "photo_topview_state",
+    "find_usable_photo_topview",
+    "schedule_auto_generate_photo_top_view",
+    "is_photo_topview_inflight",
+    "generate_photo_top_view_sync",
     "build_spatial_prompt_context",
     "build_spatial_world_index",
     "derive_screen_projection",

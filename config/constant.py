@@ -346,6 +346,29 @@ SPATIAL_REFERENCE_USAGE_NOTE = (
     "人物外观、服装、表情与整体画风必须以对应的角色/场景参考图和图片风格为准。"
 )
 
+# ===== 3D 俯视鸟瞰图（prompt_json.shot_top_view_image）注入生图 =====
+# 2026-12-07 起改为**所有 3D 分镜必传**（不再只在 |Δyaw|≥90° 对面图镜注入）。
+# 绿标语义原先靠 scene_plate 的「机位归属」隔离指令段传达，对面图停用后
+# 该段不再生成，故在此补一条常驻说明段，由注入侧在含鸟瞰项时追加。
+SHOT_TOP_VIEW_USAGE_NOTE = (
+    "3D俯视鸟瞰图使用说明：该图是本镜所在空间的俯视布局示意图，"
+    "图中绿色圆点标出本镜机位所在位置，绿色短线标出本镜机位的朝向；"
+    "最终画面的景别、机位角度、构图与人物站位、朝向必须与3D构图截图"
+    "以及该绿色标记保持一致；图中体块只表示空间位置，"
+    "材质、陈设外观与人物造型一律以场景顶视图、角色参考图和图片风格为准。"
+)
+
+# ===== 场景顶视图（由场景默认照片 AI 生成的俯视图）注入生图 =====
+# 替代场景默认照片作为场景项参考（默认照片的平视视角会带偏成图构图/门状态）。
+# 落 location.reference_images（source=SCENE_PHOTO_TOPVIEW_SOURCE），location 级一张。
+# 资产相关常量（source / label / ratio / 提示词 / 超时）在
+# StoryboardAutoGenerateConstants 内与 scene_plate 同处维护。
+SCENE_PHOTO_TOPVIEW_USAGE_NOTE = (
+    "场景顶视图使用说明：该图是本场景的俯视顶视图，只提供墙面、陈设、地面与灯光的"
+    "材质、色调和外观；严禁照抄它的视角与构图，不得覆盖 3D 空间的结构、"
+    "本镜机位、人物位置及门窗位置与开闭状态。"
+)
+
 # ===== Windows uv 托盘启动器 =====
 # launcher bootstrap 运行在 Web 服务启动之前；所有外部进程仍必须有硬超时，
 # 防止首次安装或损坏的依赖环境让启动窗口永久卡住。
@@ -2142,6 +2165,24 @@ class StoryboardFeatureFlags:
     # 关闭后回到旧行为：宫格失败 → fail_downstream 级联判死整条串行链。
     # （仅宫格主路径开启时生效；宫格关闭后本降级链自然不触发，保留备查。）
     GRID_FIRST_FRAME_SINGLE_FALLBACK_ENABLED = True
+    # 对面空场景图（scene_plate）生图注入总开关。
+    # 2026-12-07 拍板停用：3D 俯视鸟瞰图改为全镜必传、场景项改传「场景顶视图」
+    # （由场景默认照片 AI 生成），对面图不再是必需的机位补偿信号。
+    # False = 生图注入侧不解析/不注入对面图与机位隔离指令段（API/service/DB 资产
+    # 全部保留，随时可恢复）。置 True 即回滚到 2026-12-07 之前的行为。
+    SCENE_PLATE_INJECTION_ENABLED = False
+    # 3D 俯视鸟瞰图是否全镜必传（2026-12-07 拍板）。
+    # False = 回滚到「仅 |Δyaw|≥90° 对面图镜注入」的旧口径。
+    SHOT_TOP_VIEW_ALWAYS_INJECT = True
+    # 场景顶视图（照片衍生）是否替代场景默认照片作为场景项参考。
+    # False = 始终回退传默认场景照片（等价于该功能未上线）。
+    SCENE_PHOTO_TOPVIEW_ENABLED = True
+    # 注：曾有「后台补齐存量场景顶视图」的 scheduler 任务（task/location_photo_topview_task）
+    # 与开关 SCENE_PHOTO_TOPVIEW_BACKFILL_ENABLED，2026-12-07 事故后**整体删除**：
+    # scheduler 全局任务没有请求上下文 → 必然跨用户跨世界扫场景、在用户不知情下扣其
+    # 算力（真机任务 15123）。场景顶视图只由两条有用户上下文的路径触发：
+    # ① 场景保存时预生成（PATCH/POST /api/locations、剧本入库）；
+    # ② 生图前 ensure 兜底（POST /location/{id}/photo-top-view/ensure，前端短轮询）。
 
 
 class StoryboardTimeouts:
@@ -2694,6 +2735,25 @@ class StoryboardAutoGenerateConstants:
     SCENE_PLATE_OPPOSITE_LABEL = "对面"
     # t2i 出图等待上限（前端轮询 budget；超时前端静默降级默认照片，不阻断生图）
     SCENE_PLATE_T2I_WAIT_TIMEOUT_SECONDS = 5 * 60
+    # ---- 场景顶视图（由场景默认照片 AI 生成，替代默认照片作场景项参考） ----
+    # 每场景一张（location 级，跨故事板共享），生成一次复用；默认照片变更即失效重做。
+    SCENE_PHOTO_TOPVIEW_SOURCE = "scene_photo_top_view"
+    SCENE_PHOTO_TOPVIEW_LABEL = "顶视图"
+    SCENE_PHOTO_TOPVIEW_RATIO = "16:9"
+    # 生成提示词：用户拍板口径——一句「我需要本图的顶视图」即可。
+    SCENE_PHOTO_TOPVIEW_PROMPT = "我需要本图的顶视图"
+    # 生图前兜底 ensure 时前端最多等这么久，仍未就绪就放行（后端回退默认照片）。
+    # 2026-12-07 实测校准：单张 edit_image 从提交到落库约 **155 秒**
+    # （20:19:43 提交 → 20:22:18 落库），旧值 60s 必然超时 → 首次生图踩空
+    # （没有场景参考图、各分镜纹理不一致）。180s 留 25s 余量。
+    # 前端常量 PHOTO_TOPVIEW_WAIT_TIMEOUT_MS 与此对齐（web/js/storyboard/photo_topview_cache.js）。
+    PHOTO_TOPVIEW_WAIT_SECONDS = 180
+    PHOTO_TOPVIEW_POLL_INTERVAL_SECONDS = 3
+    # 后台预生成（场景照片落库后 fire-and-forget）并发上限，防一次性打爆生图队列。
+    PHOTO_TOPVIEW_AUTO_MAX_CONCURRENT = 2
+    # 单张 edit_image 提交 + 轮询终态的硬超时（超时常量统一在此维护）。
+    PHOTO_TOPVIEW_GENERATE_TIMEOUT_SECONDS = 10 * 60
+    PHOTO_TOPVIEW_POLL_INTERVAL_SECONDS_BACKEND = 5
     BATCH_SCHEDULER_JOB_LIMIT = 10
     # BATCH_SCHEDULER_JOB_LIMIT 支持管理后台热更新（system_config:
     # storyboard.batch_scheduler_job_limit），此为其合法区间钳制边界。

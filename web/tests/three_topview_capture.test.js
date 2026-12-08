@@ -56,11 +56,17 @@ const {
     ANCHOR_MARKER_COLOR_DEFAULT,
     ANCHOR_MARKER_COLOR_OPPOSITE,
     ANCHOR_MARKER_COLOR_SHOT,
+    ANCHOR_MARKER_COLOR_SHOT_OUTLINE,
+    shotMarkerRadius,
+    SHOT_MARKER_MIN_RADIUS,
+    SHOT_MARKER_MAX_RADIUS,
+    SHOT_MARKER_LINE_MAX_LEN_RATIO,
     shotCameraFromPrompt,
     camerasClose,
     shotTopViewCacheKey,
     shotTopViewFresh,
     ensureShotTopViewUrl,
+    ensureShotTopViewUrls,
     SHOT_TOPVIEW_LEGEND_TEXT,
     SHOT_TOPVIEW_CAMERA_TOLERANCE,
     TOPVIEW_Z_OFFSET,
@@ -330,7 +336,7 @@ describe('buildAnchorMarkers（shot 绿标，路线A三件套）', () => {
         };
     }
 
-    it('三机位齐全：蓝=default / 红=opposite / 绿=shot 本镜机位', () => {
+    it('传 shot 机位时只画绿标（2026-12-07：蓝/红对生图是冗余信号，已去掉）', () => {
         const THREE = miniThree();
         const markers = buildAnchorMarkers(THREE,
             { eye: { x: -3, y: 1.55, z: 0 }, target: { x: 0, y: 1.55, z: 0 } },
@@ -338,11 +344,17 @@ describe('buildAnchorMarkers（shot 绿标，路线A三件套）', () => {
             { eye: { x: 1.87, y: 1.5, z: 1.5 }, target: { x: 0, y: 1.2, z: -3 } },
         );
         expect(markers).toBeTruthy();
-        expect(markers.children).toHaveLength(3);
-        expect(markers.children[0].children[0].params.color).toBe(ANCHOR_MARKER_COLOR_DEFAULT);
-        expect(markers.children[1].children[0].params.color).toBe(ANCHOR_MARKER_COLOR_OPPOSITE);
-        expect(markers.children[2].children[0].params.color).toBe(ANCHOR_MARKER_COLOR_SHOT);
-        expect(markers.children[2].children[0].params.color).toBe(0x22c55e);
+        expect(markers.children).toHaveLength(1);
+        // 绿标 group：children[0]=白色描边环，children[1]=绿片，children[2]=朝向短线
+        const shot = markers.children[0];
+        expect(shot.children[0].params.color).toBe(ANCHOR_MARKER_COLOR_SHOT_OUTLINE);
+        expect(shot.children[1].params.color).toBe(ANCHOR_MARKER_COLOR_SHOT);
+        expect(shot.children[1].params.color).toBe(0x22c55e);
+        // 置顶渲染 + 关闭深度测试：不被地板/家具吃掉（旧实现发灰的主因）
+        expect(shot.children[1].params.depthTest).toBe(false);
+        expect(shot.children[1].renderOrder).toBeGreaterThan(0);
+        // 完全不透明
+        expect(shot.children[1].params.opacity).toBe(1.0);
     });
 
     it('shot 缺省 fail-open：双锚点行为不变（存量 location 级鸟瞰路径）', () => {
@@ -356,17 +368,62 @@ describe('buildAnchorMarkers（shot 绿标，路线A三件套）', () => {
         expect(none).toBe(null);
     });
 
-    it('绿标机位含地面圆片与朝向短线（与锚点同款样式）', () => {
+    it('绿标机位含描边环 + 地面圆片 + 朝向短线', () => {
         const THREE = miniThree();
         const marker = buildAnchorMarker(THREE, {
             eye: { x: 1.87, y: 1.5, z: 1.5 },
             target: { x: 1.87, y: 1.5, z: -1.5 },   // 朝 -Z
-        }, ANCHOR_MARKER_COLOR_SHOT);
+        }, ANCHOR_MARKER_COLOR_SHOT, { prominent: true, radius: 1.2, maxSpan: 20 });
         expect(marker).toBeTruthy();
-        const disc = marker.children[0];
+        // [0]=描边环 [1]=绿片 [2]=朝向短线
+        expect(marker.children).toHaveLength(3);
+        const disc = marker.children[1];
         expect(disc.position.x).toBe(1.87);
         expect(disc.position.z).toBe(1.5);
-        expect(marker.children[1]).toBeTruthy();
+        expect(marker.children[2]).toBeTruthy();
+    });
+
+    it('非 prominent（location 级蓝/红）保持旧样式：单圆片 + 短线，无描边环', () => {
+        const THREE = miniThree();
+        const marker = buildAnchorMarker(THREE, {
+            eye: { x: -3, y: 1.55, z: 0 },
+            target: { x: 0, y: 1.55, z: 0 },
+        }, ANCHOR_MARKER_COLOR_DEFAULT);
+        expect(marker.children).toHaveLength(2);
+        expect(marker.children[0].params.opacity).toBe(0.85);
+        expect(marker.children[0].params.depthTest).toBeUndefined();
+    });
+});
+
+describe('shotMarkerRadius（绿标自适应尺寸）', () => {
+    it('按包围盒最长边比例放大，并钳制上下限', () => {
+        // 2026-12-07 真机校准：上一版 ratio 0.055 / MIN 0.9 在小场景里过大
+        // （6.4m 房间算出 0.35m 被下限抬到 0.9m，圆片直径占画幅 28%，
+        // 还把朝向短线整根盖住）。现 ratio 0.04 / MIN 0.35 / MAX 2.5。
+        expect(shotMarkerRadius(20)).toBeCloseTo(0.8, 5);
+        // 小场景不低于下限（6.4m 房间 → 0.256 → 抬到 0.35，直径约占画幅 11%）
+        expect(shotMarkerRadius(5)).toBe(SHOT_MARKER_MIN_RADIUS);
+        expect(shotMarkerRadius(6.4)).toBe(SHOT_MARKER_MIN_RADIUS);
+        expect(shotMarkerRadius(0)).toBe(SHOT_MARKER_MIN_RADIUS);
+        expect(shotMarkerRadius('not-a-number')).toBe(SHOT_MARKER_MIN_RADIUS);
+        // 超大场景不超过上限
+        expect(shotMarkerRadius(500)).toBe(SHOT_MARKER_MAX_RADIUS);
+    });
+
+    it('圆片直径占画幅比例落在 6%~11%（不遮盖布局、不至于看不见）', () => {
+        for (const span of [4, 6.4, 10, 20, 40]) {
+            const ratio = (shotMarkerRadius(span) * 2) / span;
+            expect(ratio).toBeGreaterThan(0.05);
+            expect(ratio).toBeLessThan(0.18);
+        }
+    });
+
+    it('朝向短线最长明显大于半径（否则被圆片盖住，方向看不出来）', () => {
+        for (const span of [4, 6.4, 10, 20, 40]) {
+            const radius = shotMarkerRadius(span);
+            const maxLine = span * SHOT_MARKER_LINE_MAX_LEN_RATIO;
+            expect(maxLine).toBeGreaterThan(radius * 2);
+        }
     });
 });
 
@@ -473,9 +530,83 @@ describe('ensureShotTopViewUrl 降级与复原路径', () => {
         expect(await ensureShotTopViewUrl(1)).toBe('');
     });
 
-    it('图例文案契约：绿=本镜机位、蓝/红=写实照片机位（仅材质）', () => {
+    it('图例文案契约：绿=本镜机位（圆点=位置，短线=朝向）；不再提蓝/红', () => {
         expect(SHOT_TOPVIEW_LEGEND_TEXT).toContain('绿=本镜机位');
-        expect(SHOT_TOPVIEW_LEGEND_TEXT).toContain('蓝/红=写实照片机位（仅材质）');
+        // 2026-12-07 起分镜级鸟瞰只画绿标，图例不得再引用不存在的蓝/红标记
+        expect(SHOT_TOPVIEW_LEGEND_TEXT).not.toContain('蓝/红');
+    });
+});
+
+describe('ensureShotTopViewUrls（批量补图路径，2026-12-07 补齐）', () => {
+    // 回归背景：批量补图（auto_missing_images.js）原本只跑 ensureThreeShotRefImages，
+    // 从不进 scene_plate_cache 的 ensure 链 → shot_top_view_image 永远不存在 →
+    // 后端不注入鸟瞰（真机：任务 15012 / scene 2888 只传 3 张参考图）。
+    // WebGL 离屏渲染不进单测（与本文件其余用例同约定），这里用「已有新鲜快照」
+    // 与「渲染链路异常」两条真实分支验证批量编排：ensure 链确实被逐镜调用、
+    // 单镜失败不阻断、无 3D 代码的镜被过滤。
+    const FRESH = {
+        url: '/upload/storyboard/topview/persisted.png',
+        camera: { eye: { x: 0, y: 1.6, z: 10 }, target: { x: 0, y: 1.6, z: 0 }, fov: 50 },
+    };
+    function freshScene(id) {
+        return {
+            id,
+            _fullPrompt: {
+                three_scene_code: CODE,
+                location: { db_id: 4 },
+                shot_top_view_image: { ...FRESH },
+            },
+        };
+    }
+
+    it('逐镜串行跑 ensure 链；无 3D 代码的镜被过滤', async () => {
+        stateMock.scenes = [
+            freshScene(1),
+            freshScene(2),
+            { id: 3, _fullPrompt: { scene_desc: '无 3D 空间' } },   // 应被过滤
+        ];
+        const progress = [];
+        const done = await ensureShotTopViewUrls(stateMock.scenes, {
+            onProgress: (d, total, sceneId) => progress.push([d, total, sceneId]),
+        });
+
+        expect(done).toBe(2);                       // 只处理有 3D 代码的 2 镜
+        expect(progress).toEqual([[1, 2, 1], [2, 2, 2]]);
+        // 新鲜快照直接复用：不重渲不重传
+        expect(fetchSpatialPreviewsMock).not.toHaveBeenCalled();
+        expect(uploadReferenceImageMock).not.toHaveBeenCalled();
+    });
+
+    it('缺快照的镜确实进入渲染链路（回归：批量路径此前完全不调用）', async () => {
+        stateMock.scenes = [
+            { id: 1, _fullPrompt: { three_scene_code: CODE, location: { db_id: 4 } } },
+        ];
+        fetchSpatialPreviewsMock.mockRejectedValue(new Error('previews down'));
+
+        const done = await ensureShotTopViewUrls(stateMock.scenes);
+
+        // 渲染链路被触发了（这正是 15012 缺失的环节）；失败时 fail-open 返回 0
+        expect(fetchSpatialPreviewsMock).toHaveBeenCalled();
+        expect(done).toBe(0);
+    });
+
+    it('单镜失败不阻断其余镜（fail-open，绝不抛错）', async () => {
+        stateMock.scenes = [
+            { id: 1, _fullPrompt: { three_scene_code: CODE, location: { db_id: 4 } } },
+            freshScene(2),
+        ];
+        fetchSpatialPreviewsMock.mockRejectedValue(new Error('previews down'));
+
+        const done = await ensureShotTopViewUrls(stateMock.scenes);
+
+        expect(done).toBe(1);                       // 第一镜渲染失败、第二镜复用快照成功
+    });
+
+    it('空列表 / 全部无 3D 代码 → 0，不发任何请求', async () => {
+        expect(await ensureShotTopViewUrls([])).toBe(0);
+        expect(await ensureShotTopViewUrls([{ id: 9, _fullPrompt: {} }])).toBe(0);
+        expect(await ensureShotTopViewUrls(null)).toBe(0);
+        expect(fetchSpatialPreviewsMock).not.toHaveBeenCalled();
     });
 });
 

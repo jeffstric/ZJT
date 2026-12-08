@@ -722,7 +722,7 @@ def has_spatial_reference_item(items: List[Dict[str, Any]]) -> bool:
     return any(item.get("source_type") == SPATIAL_REFERENCE_SOURCE_TYPE for item in items or [])
 
 
-# 带本镜机位绿标的俯视鸟瞰图（对面图镜注入用，路线A三件套之一，2026-11-21 拍板）。
+# 带本镜机位绿标的俯视鸟瞰图（2026-12-07 起全镜必传，不再限对面图镜）。
 # 与 SPATIAL_REFERENCE_* 分键：两者同镜并存（3D构图截图=构图真源、鸟瞰=布局辅助），
 # 复用 source_type 会被 generate_image 的 spatial 过滤误删。
 SHOT_TOP_VIEW_SOURCE_TYPE = "shot_top_view"
@@ -738,8 +738,9 @@ def build_shot_top_view_item(prompt_json: Any) -> Optional[Dict[str, str]]:
     保鲜契约与 build_spatial_reference_item 相同：快照 camera 与
     ``three_scene_code`` 最后一次 setCamera 参数不一致（用户改过机位未重渲）
     时返回 None，不注入过期鸟瞰误导生图模型。
-    仅 |Δ|≥90° 对面图镜注入（resolve_scene_plate_override 判定），0° 照片镜
-    不带鸟瞰——旧实验证明鸟瞰对无误导风险的镜是冗余信号。
+
+    2026-12-07 起**所有 3D 分镜都注入鸟瞰**（不再只在 |Δ|≥90° 对面图镜注入）——
+    「绿点=本镜机位」的语义改由 SHOT_TOP_VIEW_USAGE_NOTE 常驻说明段传达。
     """
     prompt = _as_dict(prompt_json)
     snapshot = prompt.get("shot_top_view_image")
@@ -759,6 +760,48 @@ def build_shot_top_view_item(prompt_json: Any) -> Optional[Dict[str, str]]:
         "url": url,
         "source_type": SHOT_TOP_VIEW_SOURCE_TYPE,
     }
+
+
+def has_shot_top_view_item(items: List[Dict[str, Any]]) -> bool:
+    return any(item.get("source_type") == SHOT_TOP_VIEW_SOURCE_TYPE for item in items or [])
+
+
+# 场景顶视图（由场景默认照片 AI 生成，替代默认照片作场景项参考）。
+# source_type 与 location 分键：门状态/空间结构冲突剪枝只摘 location（写实照片），
+# 顶视图是俯视布局图、没有平视视角的构图/门状态误导风险，必须活下来。
+SCENE_PHOTO_TOPVIEW_SOURCE_TYPE = "scene_photo_top_view"
+SCENE_PHOTO_TOPVIEW_LEGEND_TYPE = "场景顶视图"
+
+
+def build_scene_photo_topview_item(
+    location: Any,
+    entry: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, str]]:
+    """从 location 的顶视图条目构造参考图 item；不可用返回 None。
+
+    ``entry`` 由调用方用 ``services.storyboard_spatial.find_usable_photo_topview``
+    取（含源照片保鲜比对）；传 None 时直接返回 None——注入侧据此回退默认场景照片。
+    """
+    if not isinstance(entry, dict):
+        return None
+    url = str(entry.get("url") or "").strip()
+    if not url:
+        return None
+    loc_name = ""
+    if isinstance(location, dict):
+        loc_name = str(location.get("name") or "").strip()
+    return {
+        "type": SCENE_PHOTO_TOPVIEW_LEGEND_TYPE,
+        "name": loc_name,
+        "url": url,
+        "source_type": SCENE_PHOTO_TOPVIEW_SOURCE_TYPE,
+    }
+
+
+def has_scene_photo_topview_item(items: List[Dict[str, Any]]) -> bool:
+    return any(
+        item.get("source_type") == SCENE_PHOTO_TOPVIEW_SOURCE_TYPE for item in items or []
+    )
 
 
 def _normalize_audio_urls(existing: Any) -> List[str]:

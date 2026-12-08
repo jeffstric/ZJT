@@ -423,6 +423,12 @@ export async function getScenePlateStatus(sceneId, { projectId, ratio = '', buck
     if (bucket != null) params.set('bucket', String(bucket));
     return request(`/scene/${sceneId}/scene-plate/status?${params.toString()}`);
 }
+// 场景顶视图（由场景默认照片 AI 生成的俯视图）ensure：生图前兜底。
+// 幂等三态 {success, status: ready|generating|disabled, url?}；ready 直接可用，
+// generating 时前端短轮询，超时放行（后端注入侧回退默认场景照片）。
+export async function ensureLocationPhotoTopView(locationId) {
+    return request(`/location/${locationId}/photo-top-view/ensure`, { method: 'POST' });
+}
 // 补建分镜 3D 空间代码（three_scene_code）：效果模式拆分漏写 3D 的分镜，在补全
 // 分镜图前按需补建（复用拆分同一套生成契约与守卫链）。返回
 // {success, scene_id, three_scene_code, prompt_json, reused, diagnostics}；

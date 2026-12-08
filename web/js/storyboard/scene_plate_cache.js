@@ -20,6 +20,14 @@
  * 镜再渲染本镜绿标鸟瞰写回 prompt_json.shot_top_view_image（后端注入图2位
  * + 机位隔离指令，路线A三件套）。任何失败静默降级默认照片，不阻断生图。
  *
+ * 2026-12-07 变更：
+ * 1. 本镜绿标鸟瞰改为**全镜必传**（不再只在对面图镜渲染）——旧实现把
+ *    ensureShotTopViewUrl 放在服务端 not_needed 判定的 else 分支里，同向机位
+ *    （|Δ|<90°）的分镜永远拿不到鸟瞰（真机：任务 14926 无鸟瞰、14925 有）。
+ * 2. 对面图注入侧默认停用（后端 SCENE_PLATE_INJECTION_ENABLED=False），场景项
+ *    改传「场景顶视图」（由场景默认照片 AI 生成，见 photo_topview_cache.js）。
+ *    ensure/轮询链路保留，随时可回滚。
+ *
  * 分镜级缓存的新鲜度由服务端保证（每次 ensure 都按当前机位重算偏角，
  * 机位改过或对面图被清时服务端返回 not_needed 或重新提交），前端不做本地
  * 保鲜判定。判定真源（reference_yaw + 场景代码）只有服务端齐全。
@@ -110,32 +118,37 @@ async function runScenePlateEnsure(sceneId, onSubmitted) {
         // 桶按 ratio 分键：旧画幅图（如 9:16 竖图）在下次 16:9 建桶写回时
         // 被 merge_bucket_plate 一并清掉，资产库不会一竖一横两条「对面」并存。
         const ratioText = '16:9';
+        // 本镜带绿标机位的鸟瞰（分镜生图注入图2位）：2026-12-07 起**全镜必传**，
+        // 必须在服务端 not_needed 判定之前渲染——旧实现把它放在 not_needed 的
+        // else 分支里，导致同向机位（|Δ|<90°）的分镜永远拿不到鸟瞰
+        // （真机：任务 14926 / scene 2825 无鸟瞰，14925 / scene 2827 有）。
+        // 失败返回空串不阻断——后端无鸟瞰时跳过注入，不误导生图模型。
+        const topviewUrl = await ensureShotTopViewUrl(sceneId);
         // opposite 平视 3D 与俯视鸟瞰独立 fail-open：任一为空不阻断另一图和 ensure。
         const oppositeViewUrl = await ensureOppositeViewUrl(sceneId);
-        const topViewUrl = await ensureTopViewUrl(sceneId);
+        const locationTopViewUrl = await ensureTopViewUrl(sceneId);
         const ensureConfig = { ratio: ratioText };
         if (oppositeViewUrl) ensureConfig.opposite_view_url = oppositeViewUrl;
-        if (topViewUrl) ensureConfig.top_view_url = topViewUrl;
+        if (locationTopViewUrl) ensureConfig.top_view_url = locationTopViewUrl;
         const ensured = await ensureScenePlate(sceneId, ensureConfig);
-        if (!ensured || typeof ensured !== 'object') return { status: 'failed' };
+        if (!ensured || typeof ensured !== 'object') return { status: 'failed', topviewUrl };
 
-        if (ensured.status === 'not_needed') return { status: 'not_needed' };
-
-        // 本镜带绿标机位的鸟瞰（路线A，分镜生图注入图2位）：只在该镜真用对面图
-        // 时渲染（ready=已复用 / submitted=新建中），失败返回空串不阻断——后端
-        // 无鸟瞰时隔离指令去掉图号引用。写库在前（shot_top_view_image），随后
-        // saveScenePlateRecord 写 scene_plate，同镜串行写避免互相覆盖。
-        await ensureShotTopViewUrl(sceneId);
+        if (ensured.status === 'not_needed') return { status: 'not_needed', topviewUrl };
 
         if (ensured.status === 'ready') {
             await saveScenePlateRecord(sceneId, {
                 url: ensured.url,
                 ratio: ensured.ratio || ratioText,
             });
-            return { status: 'applied', url: ensured.url, reused: ensured.reused === true };
+            return {
+                status: 'applied',
+                url: ensured.url,
+                reused: ensured.reused === true,
+                topviewUrl,
+            };
         }
 
-        if (ensured.status !== 'submitted') return { status: 'failed' };
+        if (ensured.status !== 'submitted') return { status: 'failed', topviewUrl };
 
         if (typeof onSubmitted === 'function') {
             try { onSubmitted(sceneId); } catch (_) { /* 提示回调不阻断 */ }
@@ -160,13 +173,13 @@ async function runScenePlateEnsure(sceneId, onSubmitted) {
                     url: status.url,
                     ratio: status.ratio || ensured.ratio || ratioText,
                 });
-                return { status: 'applied', url: status.url };
+                return { status: 'applied', url: status.url, topviewUrl };
             }
             if (status && status.status === 'failed') {
-                return { status: 'failed' };
+                return { status: 'failed', topviewUrl };
             }
         }
-        return { status: 'failed' };
+        return { status: 'failed', topviewUrl };
     } catch (error) {
         console.warn(`[scene-plate] scene=${sceneId} ensure 失败:`, error);
         return { status: 'failed' };
@@ -177,9 +190,12 @@ async function runScenePlateEnsure(sceneId, onSubmitted) {
  * 生图前的静默 ensure 入口：逐镜串行（同场景同画幅的后续镜直接命中复用，
  * 不会重复提交 t2i）。单镜失败只计数汇总，不阻断生图提交。
  * options.onSubmitted：某镜首次提交 t2i 时的回调（单镜生图路径用来提示等待原因）。
+ *
+ * 2026-12-07 起「3D 俯视鸟瞰图」改为全镜必传：每个带 three_scene_code 的分镜
+ * 都会跑一次 ensureShotTopViewUrl，无论服务端 scene-plate 判定是否 not_needed。
  */
 export async function ensureScenePlatesQuiet(sceneIds, { onProgress = null, onSubmitted = null } = {}) {
-    const stats = { applied: 0, reused: 0, skipped: 0, failed: 0, total: 0 };
+    const stats = { applied: 0, reused: 0, skipped: 0, failed: 0, total: 0, topview: 0 };
     const targets = (sceneIds || []).filter((sceneId) => promptOf(sceneId));
     stats.total = targets.length;
     let index = 0;
@@ -191,6 +207,8 @@ export async function ensureScenePlatesQuiet(sceneIds, { onProgress = null, onSu
             if (result.reused) stats.reused += 1;
         } else if (result.status === 'not_needed') stats.skipped += 1;
         else stats.failed += 1;
+        // 鸟瞰是否成功上传（失败静默降级：后端无鸟瞰时跳过注入，不阻断生图）
+        if (result.topviewUrl) stats.topview += 1;
         if (typeof onProgress === 'function') {
             try { onProgress(index, stats.total, sceneId, result); } catch (_) { /* 进度回调不阻断 */ }
         }

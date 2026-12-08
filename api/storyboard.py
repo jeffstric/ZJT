@@ -5622,6 +5622,50 @@ async def update_scene_plate_meta(
     return JSONResponse({'success': True, **result})
 
 
+@router.post('/location/{location_id}/photo-top-view/ensure')
+@require_permission("location:update")
+async def ensure_location_photo_top_view(
+    request: Request,
+    location_id: int,
+    auth_token: Optional[str] = Header(None, alias="Authorization"),
+    user_id: Optional[int] = Header(None, alias="X-User-Id"),
+):
+    """场景顶视图 ensure（由场景默认照片 AI 生成的俯视图，生图前兜底）。
+
+    幂等三态：
+    - ``ready``：已有可用顶视图（源照片未变），直接返回 url；
+    - ``generating``：后台正在生成，前端可短轮询，超时放行（后端回退默认照片）；
+    - ``missing``：没有 → fire-and-forget 触发一次后台生成并立即返回，**不阻塞**。
+
+    预生成主路径在场景照片落库时已触发（schedule_auto_generate_photo_top_view），
+    本端点只是「用户点生图时还没好」的兜底。社区版（无商业 Provider）返回
+    ``disabled``，注入侧据此回退默认场景照片。
+    """
+    user_id = get_user_id_from_header(user_id)
+    location = await asyncio.to_thread(LocationModel.get_by_id, int(location_id))
+    if location is None:
+        return JSONResponse(status_code=404, content={'success': False, 'error': '场景不存在'})
+    ensure_resource_access(location, user_id, Action.EDIT, "场景")
+
+    from services.storyboard_spatial import (
+        is_photo_topview_inflight,
+        photo_topview_state,
+        schedule_auto_generate_photo_top_view,
+    )
+
+    state = await asyncio.to_thread(photo_topview_state, location)
+    if state.get('status') == 'ready':
+        return JSONResponse({'success': True, **state})
+    if state.get('status') == 'disabled':
+        return JSONResponse({'success': True, 'status': 'disabled'})
+    if await asyncio.to_thread(is_photo_topview_inflight, int(location_id)):
+        return JSONResponse({'success': True, 'status': 'generating'})
+    schedule_auto_generate_photo_top_view(
+        int(location_id), auth_token=_normalize_auth_token(auth_token)
+    )
+    return JSONResponse({'success': True, 'status': 'generating'})
+
+
 @router.post('/scene/{scene_id}/supplement-three-scene')
 @require_permission("storyboard:generate")
 async def supplement_scene_three_scene(

@@ -110,53 +110,131 @@ export function topViewCameraPose(size, center) {
 }
 
 // 机位标注色（与 makeAnchorGizmo 预览约定一致）：蓝 = default 场景照片机位（0°），
-// 红 = opposite 对角机位（180°，桶图拍摄点），绿 = 本镜 shot 机位（路线A，
+// 红 = opposite 对角机位（180° 桶图拍摄点），绿 = 本镜 shot 机位（路线A，
 // 分镜生图的机位归属通道，2026-11-21 拍板）。
 export const ANCHOR_MARKER_COLOR_DEFAULT = 0x3b82f6;
 export const ANCHOR_MARKER_COLOR_OPPOSITE = 0xe0342b;
 export const ANCHOR_MARKER_COLOR_SHOT = 0x22c55e;
+// 绿标白色描边环：白地板 / 深地板上都要醒目（2026-12-07 真机反馈：近白场景
+// + 浅底 #eef1f6 下绿色圆片淡到几乎看不见）。
+export const ANCHOR_MARKER_COLOR_SHOT_OUTLINE = 0xffffff;
 
-// 分镜生图鸟瞰图例（叠加在图底部，G2' 实验同款口径）：
-// 绿=本镜机位；蓝/红只是写实照片的拍摄机位（仅材质参考）。
-export const SHOT_TOPVIEW_LEGEND_TEXT = '绿=本镜机位；蓝/红=写实照片机位（仅材质）';
+// 分镜生图鸟瞰图例（叠加在图底部）。
+// 2026-12-07 起分镜级鸟瞰只画绿标本镜机位，蓝/红锚点标记仅 location 级鸟瞰
+// （对面图 t2i 建图参考通道）保留，故图例不再提蓝/红。
+export const SHOT_TOPVIEW_LEGEND_TEXT = '绿=本镜机位（圆点=位置，短线=朝向）';
 // 机位快照与代码机位的匹配容差（与 spatial_snapshot.SNAPSHOT_CAMERA_TOLERANCE
 // 一致：rewriteSetCamera 落库四舍五入 2 位小数，0.02 吸收舍入误差）
 export const SHOT_TOPVIEW_CAMERA_TOLERANCE = 0.02;
 
+// 绿标尺寸（世界单位）。按内容包围盒最长边自适应 + 上下限钳制。
+// 2026-12-07 真机校准：上一版 MIN_RADIUS=0.9 在小场景里过大（6.4m 的房间算出
+// 0.35m 被下限抬到 0.9m，圆片直径占画幅 28%，还把朝向短线整根盖住）。
+// 目标：圆片直径约占画幅 6~11%。
+export const SHOT_MARKER_RADIUS_RATIO = 0.04;    // 半径 = maxSpan × 该比例
+export const SHOT_MARKER_MIN_RADIUS = 0.35;
+export const SHOT_MARKER_MAX_RADIUS = 2.5;
+export const SHOT_MARKER_OUTLINE_SCALE = 1.28;    // 白色描边环相对绿片的外扩倍数
+export const SHOT_MARKER_LINE_WIDTH_RATIO = 0.4;  // 朝向短线宽 = 半径 × 该比例
+export const SHOT_MARKER_LINE_MIN_WIDTH = 0.2;
+// 朝向短线最长 = maxSpan × 该比例。必须明显大于半径比例（0.04），否则短线被圆片盖住。
+export const SHOT_MARKER_LINE_MAX_LEN_RATIO = 0.22;
+// 标记一律不做深度测试并置顶渲染：旧实现贴在 y=0.02 的地面上，被地板/家具遮挡
+// 后只剩一根细线可见（真机 2026-12-07 分镜2827 鸟瞰图实拍）。
+export const SHOT_MARKER_RENDER_ORDER = 999;
+
+/** 绿标半径（纯函数，供 vitest）：按内容包围盒最长水平边自适应。 */
+export function shotMarkerRadius(maxSpan) {
+    const span = Number(maxSpan) || 0;
+    const scaled = span * SHOT_MARKER_RADIUS_RATIO;
+    return Math.min(
+        SHOT_MARKER_MAX_RADIUS,
+        Math.max(SHOT_MARKER_MIN_RADIUS, Number.isFinite(scaled) ? scaled : SHOT_MARKER_MIN_RADIUS),
+    );
+}
+
 /**
  * 单个锚点的地面标记（纯函数供 vitest 测试）：地面圆片 + 朝向短线，标出
  * 一个拍摄机位在布局中的位置与朝向。锚点缺失返回 null（fail-open）。
+ * options.prominent：绿标专用——完全不透明、白色描边环、关闭深度测试并置顶，
+ * 半径/线宽由 options.radius / options.maxSpan 决定（缺省回退旧固定尺寸，
+ * 保证 location 级蓝/红标记行为零变化）。
  */
-export function buildAnchorMarker(THREE, anchorInfo, color) {
+export function buildAnchorMarker(THREE, anchorInfo, color, options = {}) {
     if (!anchorInfo || !anchorInfo.eye || !anchorInfo.target) return null;
     const eye = anchorInfo.eye;
+    const prominent = !!(options && options.prominent);
+    const radius = Number(options && options.radius) > 0
+        ? Number(options.radius)
+        : 0.5;
+    const maxSpan = Number(options && options.maxSpan) > 0
+        ? Number(options.maxSpan)
+        : 0;
     const group = new THREE.Group();
+    // 置顶渲染：标记只进离屏鸟瞰 scene，关闭深度测试让它不被地板/家具吃掉。
+    const overlay = prominent
+        ? { depthTest: false, depthWrite: false }
+        : {};
+    if (prominent) {
+        const outline = new THREE.Mesh(
+            new THREE.CircleGeometry(radius * SHOT_MARKER_OUTLINE_SCALE, 40),
+            new THREE.MeshBasicMaterial({
+                color: ANCHOR_MARKER_COLOR_SHOT_OUTLINE,
+                side: THREE.DoubleSide,
+                ...overlay,
+            }),
+        );
+        outline.rotation.x = -Math.PI / 2;
+        outline.position.set(Number(eye.x) || 0, 0.02, Number(eye.z) || 0);
+        outline.renderOrder = SHOT_MARKER_RENDER_ORDER;
+        group.add(outline);
+    }
     const disc = new THREE.Mesh(
-        new THREE.CircleGeometry(0.5, 24),
+        new THREE.CircleGeometry(radius, prominent ? 40 : 24),
         new THREE.MeshBasicMaterial({
-            color, transparent: true, opacity: 0.85, side: THREE.DoubleSide,
+            color,
+            transparent: !prominent,
+            opacity: prominent ? 1.0 : 0.85,
+            side: THREE.DoubleSide,
+            ...overlay,
         }),
     );
     disc.rotation.x = -Math.PI / 2;
-    disc.position.set(Number(eye.x) || 0, 0.02, Number(eye.z) || 0);
+    disc.position.set(Number(eye.x) || 0, prominent ? 0.04 : 0.02, Number(eye.z) || 0);
+    if (prominent) disc.renderOrder = SHOT_MARKER_RENDER_ORDER + 1;
     group.add(disc);
-    // 朝向短线：eye → target 水平投影，最长 1.2m
+    // 朝向短线：eye → target 水平投影
     const dx = (Number(anchorInfo.target.x) || 0) - (Number(eye.x) || 0);
     const dz = (Number(anchorInfo.target.z) || 0) - (Number(eye.z) || 0);
     const norm = Math.hypot(dx, dz);
     if (norm > 1e-6) {
-        const len = Math.min(norm, 1.2);
-        const line = new THREE.Mesh(
-            new THREE.BoxGeometry(0.12, 0.02, len),
-            new THREE.MeshBasicMaterial({ color }),
-        );
-        line.position.set(
-            (Number(eye.x) || 0) + (dx / norm) * len / 2,
-            0.03,
-            (Number(eye.z) || 0) + (dz / norm) * len / 2,
-        );
-        line.rotation.y = Math.atan2(dx, dz);
-        group.add(line);
+        const maxLen = prominent && maxSpan > 0
+            ? maxSpan * SHOT_MARKER_LINE_MAX_LEN_RATIO
+            : 1.2;
+        // prominent（绿标）从**圆片边缘**起画，而不是圆心：否则圆片会把它整根盖住
+        // （2026-12-07 真机：半径 0.9m 的圆片 + 1.02m 的短线只露出 0.12m，方向完全
+        // 看不出来）。非 prominent（蓝/红）保持从圆心起画的旧行为。
+        const startOffset = prominent ? radius : 0;
+        const len = Math.max(0, Math.min(norm - startOffset, maxLen));
+        const width = prominent
+            ? Math.max(SHOT_MARKER_LINE_MIN_WIDTH, radius * SHOT_MARKER_LINE_WIDTH_RATIO)
+            : 0.12;
+        if (len > 1e-6) {
+            const line = new THREE.Mesh(
+                new THREE.BoxGeometry(width, 0.02, len),
+                new THREE.MeshBasicMaterial({ color, ...overlay }),
+            );
+            const centerOffset = startOffset + len / 2;
+            line.position.set(
+                (Number(eye.x) || 0) + (dx / norm) * centerOffset,
+                prominent ? 0.04 : 0.03,
+                (Number(eye.z) || 0) + (dz / norm) * centerOffset,
+            );
+            line.rotation.y = Math.atan2(dx, dz);
+            // 必须压在圆片之上（同 renderOrder 时绘制顺序不确定，短线会被圆片吃掉）
+            if (prominent) line.renderOrder = SHOT_MARKER_RENDER_ORDER + 2;
+            group.add(line);
+        }
     }
     return group;
 }
@@ -164,24 +242,38 @@ export function buildAnchorMarker(THREE, anchorInfo, color) {
 /**
  * 鸟瞰图机位标注（§2.4 双锚点 + 2026-11-20 双机位标注 + 路线A shot 绿标，
  * 纯函数供 vitest 测试）：蓝 = anchors.default（场景照片机位）、
- * 红 = anchors.opposite（180° 桶图拍摄点）、绿 = 本镜 shot 机位（第三参可选，
- * 分镜生图机位归属通道）——生图模型据此区分「照片视角」「对角视角」与
+ * 红 = anchors.opposite（180° 桶图拍摄点）、绿 = 本镜 shot 机位
+ * （分镜生图机位归属通道）——生图模型据此区分「照片视角」「对角视角」与
  * 「本镜构图机位」。只进离屏渲染 scene、**不进 replayCtx.root**：默认 3D
  * 预览、取景框（collectContentObjects 只遍历 root）、机位截图三条路径零影响。
  * 任一锚点缺失即跳过该标记（fail-open）；全部缺失返回 null（鸟瞰无标记）。
+ *
+ * 2026-12-07 起：传入 shotAnchor（分镜级鸟瞰）时**只画绿标**，蓝/红不再画——
+ * 用户反馈蓝/红两点对生图是冗余信号，只保留本镜机位一个点即可。
+ * 不传 shotAnchor（location 级鸟瞰，供对面图 t2i 建图参考）时行为不变，
+ * 因为 SCENE_PLATE_TOPVIEW_LEGEND 的图例文案依赖红/蓝标记语义。
+ * options.markerRadius / options.maxSpan：绿标自适应尺寸（见 shotMarkerRadius）。
  */
-export function buildAnchorMarkers(THREE, defaultAnchor, oppositeAnchor, shotAnchor = null) {
+export function buildAnchorMarkers(THREE, defaultAnchor, oppositeAnchor, shotAnchor = null, options = {}) {
     const group = new THREE.Group();
-    const markers = [
-        buildAnchorMarker(THREE, defaultAnchor, ANCHOR_MARKER_COLOR_DEFAULT),
-        buildAnchorMarker(THREE, oppositeAnchor, ANCHOR_MARKER_COLOR_OPPOSITE),
-        buildAnchorMarker(THREE, shotAnchor, ANCHOR_MARKER_COLOR_SHOT),
-    ];
+    const markers = shotAnchor
+        ? [
+            buildAnchorMarker(THREE, shotAnchor, ANCHOR_MARKER_COLOR_SHOT, {
+                prominent: true,
+                radius: options && options.markerRadius,
+                maxSpan: options && options.maxSpan,
+            }),
+        ]
+        : [
+            buildAnchorMarker(THREE, defaultAnchor, ANCHOR_MARKER_COLOR_DEFAULT),
+            buildAnchorMarker(THREE, oppositeAnchor, ANCHOR_MARKER_COLOR_OPPOSITE),
+        ];
     for (const marker of markers) {
         if (marker) group.add(marker);
     }
     return group.children.length ? group : null;
 }
+
 
 /**
  * 把图例文字叠加到渲染画布底部（纯函数供 vitest 测试逻辑所在模块，
@@ -231,6 +323,20 @@ export function renderTopViewImage(engine, replayCtx, pose, options = {}) {
         box.expandByObject(obj);
     }
     if (box.isEmpty()) box.setFromObject(replayCtx.root);
+    // 本镜机位并入取景框：机位常站在内容包围盒之外（门口/走廊/房间边缘），
+    // 不并入的话绿标圆片会被画幅边缘切掉一半（2026-12-07 真机截图：绿点被上边缘
+    // 裁切）。并入的是机位水平位置 + 标记半径余量，不改变垂直取景。
+    if (shotCamera && shotCamera.eye && !box.isEmpty()) {
+        const margin = shotMarkerRadius(Math.max(
+            box.max.x - box.min.x, box.max.z - box.min.z,
+        )) * SHOT_MARKER_OUTLINE_SCALE;
+        const ex = Number(shotCamera.eye.x);
+        const ez = Number(shotCamera.eye.z);
+        if (Number.isFinite(ex) && Number.isFinite(ez)) {
+            box.expandByPoint(new THREE.Vector3(ex - margin, box.min.y, ez - margin));
+            box.expandByPoint(new THREE.Vector3(ex + margin, box.max.y, ez + margin));
+        }
+    }
     const center = box.isEmpty()
         ? { x: 0, y: 0.8, z: 0 }
         : box.getCenter(new THREE.Vector3());
@@ -248,12 +354,16 @@ export function renderTopViewImage(engine, replayCtx, pose, options = {}) {
     });
     let dataUrl = '';
     const previousParent = replayCtx.root.parent;
-    // 机位标注只加进离屏 scene（不进 root：取景框/预览/机位截图零影响）
+    // 机位标注只加进离屏 scene（不进 root：取景框/预览/机位截图零影响）。
+    // 绿标半径按内容包围盒最长水平边自适应（见 shotMarkerRadius），保证大场景
+    // 里也足够显眼——旧实现写死 0.5m，20m 大堂里只有画幅的百分之几。
+    const markerSpan = Math.max(boxSize.x, boxSize.z);
     const anchorMarkers = buildAnchorMarkers(
         THREE,
         replayCtx.anchors && replayCtx.anchors.default,
         replayCtx.anchors && replayCtx.anchors.opposite,
         shotCamera,
+        { markerRadius: shotMarkerRadius(markerSpan), maxSpan: markerSpan },
     );
     try {
         renderer.setPixelRatio(1);
@@ -454,11 +564,13 @@ export async function ensureShotTopViewUrl(sceneId) {
         const index = list.findIndex((item) => String(item.scene_id) === String(sceneId));
         if (index < 0 || !isCodePreview(list[index])) return '';
         const engine = await loadThree();
-        const worldCode = topViewWorldCode(list[index]);
-        const ctx = worldCode
-            ? replayWorldCode(engine, worldCode).ctx
-            : replayToIndex(engine, list, index).ctx;
-        concealTopViewActors(ctx);
+        // 2026-12-07 起分镜级鸟瞰**必须带人偶**：它是给生图看站位的（谁站哪、朝哪），
+        // 必须重放「世界 ⊕ 段内增量链 ⊕ 本镜机位」（replayToIndex）而不是只重放
+        // location 布景世界（replayWorldCode 不含 makeActor），且**不能** conceal。
+        // 旧口径（只重放布景世界 + 藏人偶）是 2026-11-20 为「对面图 t2i 必须空场景」
+        // 定的；对面图已停用，该约束只对 location 级鸟瞰（ensureTopViewUrl）与
+        // opposite 平视（ensureOppositeViewUrl）继续成立。
+        const ctx = replayToIndex(engine, list, index).ctx;
         const dataUrl = renderTopViewImage(engine, ctx, null, {
             shotCamera,
             legendText: SHOT_TOPVIEW_LEGEND_TEXT,
@@ -489,6 +601,46 @@ export async function ensureShotTopViewUrl(sceneId) {
         console.warn(`[scene-topview] scene=${sceneId} 本镜绿标鸟瞰生成失败（后端降级无鸟瞰）:`, error);
         return '';
     }
+}
+
+/**
+ * 批量 ensure 本镜绿标鸟瞰（与 ensureThreeShotRefImages 同构）。
+ *
+ * 2026-12-07 补：**批量补图路径**（auto_missing_images.js）原本只跑
+ * ensureThreeShotRefImages，从不进 scene_plate_cache 的 ensure 链，导致
+ * prompt_json.shot_top_view_image 永远不存在——后端 build_shot_top_view_item
+ * 返回 None，鸟瞰不注入（真机：任务 15012 / scene 2888 只传了 3 张参考图）。
+ * 3D 鸟瞰**只能前端 WebGL 渲染**，后端无法生成、无法自愈，故必须在此补齐。
+ *
+ * 逐镜串行（离屏渲染每镜亚秒级 + 上传），单镜失败只打日志继续，绝不阻断整批。
+ * options.onProgress(done, total, sceneId)：每完成一镜回调一次（含失败镜）。
+ * 返回成功产出的镜数。
+ */
+export async function ensureShotTopViewUrls(scenes, { onProgress = null } = {}) {
+    const targets = (scenes || []).filter((scene) => {
+        const prompt = scene && scene._fullPrompt;
+        return !!(prompt
+            && typeof prompt.three_scene_code === 'string'
+            && prompt.three_scene_code.trim()
+            && scene.id != null);
+    });
+    if (!targets.length) return 0;
+    let done = 0;
+    for (let index = 0; index < targets.length; index += 1) {
+        const scene = targets[index];
+        try {
+            // ensureShotTopViewUrl 内部已 fail-open（失败返回空串不抛错），
+            // 但仍兜一层 try/catch：单镜异常不能中断整批。
+            const url = await ensureShotTopViewUrl(scene.id);
+            if (url) done += 1;
+        } catch (error) {
+            console.warn(`[scene-topview] 批量鸟瞰生成失败 scene=${scene.id}:`, error);
+        }
+        if (typeof onProgress === 'function') {
+            try { onProgress(index + 1, targets.length, scene.id); } catch (_) { /* 进度回调不阻断 */ }
+        }
+    }
+    return done;
 }
 
 function textDigest(text) {

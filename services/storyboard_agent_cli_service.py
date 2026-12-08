@@ -22,6 +22,8 @@ from config.constant import (
     MediaGenerationType,
     SPATIAL_REFERENCE_SOURCE_TYPE,
     SPATIAL_REFERENCE_USAGE_NOTE,
+    SHOT_TOP_VIEW_USAGE_NOTE,
+    SCENE_PHOTO_TOPVIEW_USAGE_NOTE,
 )
 from config.unified_config import (
     SceneVideoType,
@@ -64,7 +66,9 @@ from services.storyboard_spatial.three_framing import (
 # 图例常量经 Provider 属性读取（_scene_plate_legend_note()）。
 from services.storyboard_spatial import (
     character_image_continues_after_plate_failure,
+    find_usable_photo_topview,
     resolve_scene_plate_override,
+    schedule_auto_generate_photo_top_view,
 )
 from services.storyboard_spatial.provider import get_spatial_provider
 
@@ -82,6 +86,7 @@ from services.storyboard_reference_prompt_service import (
     append_storyboard_visual_suffix,
     append_voice_casting_note,
     append_voice_reference_note,
+    build_scene_photo_topview_item,
     build_shot_top_view_item,
     build_spatial_reference_item,
     build_storyboard_reference_items,
@@ -91,6 +96,8 @@ from services.storyboard_reference_prompt_service import (
     extract_speaking_character_ids,
     extract_storyboard_reference_names,
     has_3d_composition_reference,
+    has_scene_photo_topview_item,
+    has_shot_top_view_item,
     load_known_character_names,
     normalize_character_mention_tokens,
     reference_urls,
@@ -999,6 +1006,72 @@ class StoryboardAgentCliService:
             "source_type": "three_shot",
         }
 
+    def _apply_scene_photo_topview(
+        self,
+        reference_items: List[Dict[str, Any]],
+        location: Optional[Dict[str, Any]],
+        *,
+        insert_at: int,
+        scene_id: Any = None,
+        auth_token: str = "",
+    ) -> None:
+        """把场景项换成「场景顶视图」（由场景默认照片 AI 生成），就地改 reference_items。
+
+        顶视图就绪 → 场景项（默认照片 / 对面图）整项换成顶视图项，插到 insert_at
+        （紧跟 3D 构图截图与鸟瞰之后、角色之前）；
+        未就绪 / 失败 / 社区版 → **回退默认场景照片**（保持现状不阻断），同时
+        fire-and-forget 触发一次后台生成——这样批量补图 / CLI / scheduler 等不走
+        前端 ensure 链的入口也能自愈，且本次生图零阻塞。
+
+        顶视图的 source_type 与 location 分键，后续门状态剪枝（只摘 location）
+        不会误删它。
+        """
+        if not StoryboardFeatureFlags.SCENE_PHOTO_TOPVIEW_ENABLED:
+            return
+        location_id = ""
+        if isinstance(location, dict):
+            location_id = str(
+                location.get("id")
+                or location.get("db_id")
+                or location.get("location_db_id")
+                or ""
+            ).strip()
+        entry = find_usable_photo_topview(location) if location is not None else None
+        topview_item = build_scene_photo_topview_item(location, entry)
+        topview_url = _public_upload_url((topview_item or {}).get("url"))
+        if not topview_item or not topview_url:
+            # 回退：保留默认场景照片，并后台补一张顶视图（下次生图即可用上）。
+            if location_id:
+                try:
+                    schedule_auto_generate_photo_top_view(
+                        location_id, auth_token=auth_token
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "[photo-topview] scene=%s 触发后台生成失败（不阻断生图）: %s",
+                        scene_id, exc,
+                    )
+            return
+        # 场景项（默认照片 / 对面图）整项摘掉，换成顶视图项。
+        reference_items[:] = [
+            item for item in reference_items
+            if item.get("source_type") != "location"
+        ]
+        reference_items.insert(insert_at, {
+            "type": topview_item["type"],
+            "source_type": topview_item["source_type"],
+            "name": topview_item.get("name") or "",
+            "label": (
+                f"{topview_item['type']}：{topview_item['name']}"
+                if topview_item.get("name") else topview_item["type"]
+            ),
+            "url": topview_url,
+        })
+        logger.info(
+            "[photo-topview] scene=%s 场景项已替换为场景顶视图: %s",
+            scene_id, topview_url,
+        )
+
     def scene_context(self, scene_id: int, user_id: Optional[int] = None) -> Dict[str, Any]:
         scene, storyboard = self._load_scene_pair(scene_id)
         prompt_json = _parse_json(_get_field(scene, "prompt_json"), {}) or {}
@@ -1185,18 +1258,32 @@ class StoryboardAgentCliService:
                 if item.get("source_type") != SPATIAL_REFERENCE_SOURCE_TYPE
             ]
             reference_items.insert(0, three_ref)
+        # 3D 俯视鸟瞰图（prompt_json.shot_top_view_image）：2026-12-07 起**全镜必传**
+        # （不再只在 |Δ|≥90° 对面图镜注入）。独立于 plate_override，与 three_ref 同级。
+        # 注入序 = [3D构图截图, 鸟瞰, 场景顶视图/场景照片, 角色, 道具]。
+        # 「绿点=本镜机位」的语义由 SHOT_TOP_VIEW_USAGE_NOTE 常驻说明段传达。
+        insert_at = 1 if three_ref else 0
+        if StoryboardFeatureFlags.SHOT_TOP_VIEW_ALWAYS_INJECT:
+            shot_top_item = build_shot_top_view_item(prompt_json)
+            shot_top_url = _public_upload_url((shot_top_item or {}).get("url"))
+            if shot_top_item and shot_top_url:
+                reference_items.insert(insert_at, {
+                    "type": shot_top_item["type"],
+                    "source_type": shot_top_item["source_type"],
+                    "name": "",
+                    "label": shot_top_item["type"],
+                    "url": shot_top_url,
+                })
+                insert_at += 1
         # 对面图镜（|Δ|≥90°）机位隔离注入（路线A，2026-11-21 拍板，见
-        # docs/storyboard/scene_plate_angle_cache.md 计划变更）：
-        # 远档全景镜成图机位会被对面图带偏（真机分镜6/1291 实锤）。注入带本镜
-        # 机位绿标的俯视鸟瞰图（前端渲染上传，shot_top_view_image）+ prompt 尾部
-        # 机位隔离指令（点名机位身后/身旁不可见实体）。
-        # 注入序 = [3D构图截图, 鸟瞰, 对面图, 角色, 道具]（G2' 实验验证序）——
-        # 把对面图（location 项）提到角色之前，图例与隔离指令的图号按此序联动。
-        # suppress_scene_plate（VL 自检降级路径）：整个场景写实图不传（宁缺毋错），
-        # 也不注入鸟瞰与隔离指令；只影响本次提交，不改 prompt_json.scene_plate。
+        # docs/storyboard/scene_plate_angle_cache.md 计划变更）。
+        # 2026-12-07 起默认停用（SCENE_PLATE_INJECTION_ENABLED=False）：鸟瞰改为
+        # 全镜必传、场景项改传「场景顶视图」，对面图不再是必需的机位补偿信号。
+        # 代码与 DB 资产全部保留，置 True 即回滚到旧行为。
         isolation_prompt = ""
         plate_override = (
-            None if suppress_scene_plate
+            None
+            if (suppress_scene_plate or not StoryboardFeatureFlags.SCENE_PLATE_INJECTION_ENABLED)
             else resolve_scene_plate_override(prompt_json, context.get("location"))
         )
         if plate_override:
@@ -1206,18 +1293,19 @@ class StoryboardAgentCliService:
             )
             if plate_idx is not None:
                 plate_item = reference_items.pop(plate_idx)
-                insert_at = 1 if three_ref else 0
-                shot_top_item = build_shot_top_view_item(prompt_json)
-                shot_top_url = _public_upload_url((shot_top_item or {}).get("url"))
-                if shot_top_item and shot_top_url:
-                    reference_items.insert(insert_at, {
-                        "type": shot_top_item["type"],
-                        "source_type": shot_top_item["source_type"],
-                        "name": "",
-                        "label": shot_top_item["type"],
-                        "url": shot_top_url,
-                    })
-                    insert_at += 1
+                if not StoryboardFeatureFlags.SHOT_TOP_VIEW_ALWAYS_INJECT:
+                    # 旧口径回滚：鸟瞰仍只在对面图镜注入，且排在对面图之前。
+                    shot_top_item = build_shot_top_view_item(prompt_json)
+                    shot_top_url = _public_upload_url((shot_top_item or {}).get("url"))
+                    if shot_top_item and shot_top_url:
+                        reference_items.insert(insert_at, {
+                            "type": shot_top_item["type"],
+                            "source_type": shot_top_item["source_type"],
+                            "name": "",
+                            "label": shot_top_item["type"],
+                            "url": shot_top_url,
+                        })
+                        insert_at += 1
                 reference_items.insert(insert_at, plate_item)
                 isolation_prompt = str(plate_override.get("isolation_prompt") or "")
         elif suppress_scene_plate:
@@ -1227,11 +1315,23 @@ class StoryboardAgentCliService:
                 item for item in reference_items
                 if item.get("source_type") != "location"
             ]
+        # 场景顶视图（由场景默认照片 AI 生成）替代默认照片作为场景项参考：
+        # 顶视图就绪 → 场景项换成顶视图（默认照片不再传）；未就绪/失败 → 回退默认
+        # 照片并 fire-and-forget 触发一次后台生成（本次不阻塞，批量/CLI 入口也自愈）。
+        # 顶视图的 source_type 与 location 分键，不受下面的门状态剪枝影响。
+        self._apply_scene_photo_topview(
+            reference_items,
+            context.get("location"),
+            insert_at=insert_at,
+            scene_id=scene_id,
+            auth_token=auth_token,
+        )
         # 门状态冲突隔离：3D 几何已高置信判定门关闭，而场景默认照片可能是
         # 另一时刻的敞开状态。实测即使文字明确「保持关闭」，GPT Image 仍会
         # 照抄照片里的开门（2026-12-03 分镜1 两次复现）。有 3D 截图时直接
         # 不把 location 写实图交给模型，保留 3D 构图 + 角色/道具图与文字；
         # 对面图/场景 plate 同属 location 项，一并移除，避免换张图继续带偏。
+        # 场景顶视图（俯视布局图，无平视视角误导风险）不在剪枝范围内。
         scene_prompt_text = str(context.get("image_prompt") or "")
         structure_fact = "【空间结构】" in scene_prompt_text
         door_fact = "【门窗状态】" in scene_prompt_text
@@ -5246,7 +5346,14 @@ class StoryboardAgentCliService:
         # |Δ|≥90° 的分镜，用该场景该画幅的一张对面图替换场景库照片。
         # 对面图存 location 级 reference_images，复用优先绝不另建；偏角不到 90°、
         # 对面图被清或无基准时返回 None，保持默认照片。
-        plate_override = resolve_scene_plate_override(prompt_json, location)
+        # 2026-12-07 起默认停用（SCENE_PLATE_INJECTION_ENABLED=False）：场景项改由
+        # generate_image 里的「场景顶视图」替换，对面图不再是必需的机位补偿信号。
+        # 这里只影响 scene_context 的参考图清单（成图审查等旁路消费），置 True 即回滚。
+        plate_override = (
+            resolve_scene_plate_override(prompt_json, location)
+            if StoryboardFeatureFlags.SCENE_PLATE_INJECTION_ENABLED
+            else None
+        )
         if plate_override:
             plate_url = _public_upload_url(plate_override.get("url"))
             if plate_url and plate_url not in seen:
@@ -5391,6 +5498,15 @@ class StoryboardAgentCliService:
         # 模型把素色人偶造型/灰蓝色调当成最终画面（外观以角色参考图为准）。
         if has_3d_composition_reference(list(reference_items)):
             prompt = f"{prompt}\n\n{SPATIAL_REFERENCE_USAGE_NOTE}"
+        # 3D 俯视鸟瞰图（2026-12-07 起全镜必传）：绿点=本镜机位的语义原先靠
+        # scene_plate 的「机位归属」隔离指令段传达，对面图停用后该段不再生成，
+        # 故在此补一条常驻说明段。
+        if has_shot_top_view_item(list(reference_items)):
+            prompt = f"{prompt}\n\n{SHOT_TOP_VIEW_USAGE_NOTE}"
+        # 场景顶视图（照片衍生）：声明它只提供材质/陈设外观，不得覆盖 3D 空间
+        # 结构与本镜机位——防止模型照抄顶视图的俯视构图。
+        if has_scene_photo_topview_item(list(reference_items)):
+            prompt = f"{prompt}\n\n{SCENE_PHOTO_TOPVIEW_USAGE_NOTE}"
         return prompt
 
     def _scene_has_video_reference_inputs(self, scene_id: int) -> bool:

@@ -13,6 +13,8 @@ import { loadSceneCandidates } from './scene_candidates.js';
 import { pollImageBatchStatus, pollSceneTaskStatus } from './polling.js';
 import { hasThreeSceneCode, invalidateSpatialPreviewCache } from './spatial_3d_preview.js';
 import { ensureThreeShotRefImages } from './three_shot_capture.js';
+import { ensureShotTopViewUrls } from './three_topview_capture.js';
+import { ensurePhotoTopViewsQuiet, sceneLocationId } from './photo_topview_cache.js';
 // [shot-conformity] 独立模块挂点：批次补图完成后守望后台的「成图 3D 一致性审查」结果
 import { watchShotConformity, mountShotConformityBadge } from './shot_conformity.js';
 import {
@@ -300,6 +302,38 @@ async function submitMissingFirstFrameBatch({
                 if (ensured) console.info('[three-shot] 已为 %d 镜生成 3D 构图参考图', ensured);
             } catch (error) {
                 console.warn('[three-shot] 3D 构图参考图批量生成异常:', error);
+            }
+            // 3D 俯视鸟瞰（2026-12-07 起全镜必传）：批量路径原本只跑上面的
+            // ensureThreeShotRefImages，从不进 scene_plate_cache 的 ensure 链，
+            // 导致 prompt_json.shot_top_view_image 永远不存在、后端不注入鸟瞰
+            // （真机：任务 15012 / scene 2888 只传了 3 张参考图）。
+            // 3D 鸟瞰只能前端 WebGL 渲染，后端无法生成、无法自愈，必须在此补齐。
+            // 必须在 api.autoGenerateMissingImages 提交之前 await 完成：后端 job
+            // 由 scheduler 异步处理，读的是提交时刻的 prompt_json。
+            stage(t('status_preparing_shot_top_views', '正在准备 {total} 个分镜的 3D 俯视鸟瞰图')
+                .replace('{total}', String(shotRefTargets.length)));
+            try {
+                const topviews = await ensureShotTopViewUrls(shotRefTargets);
+                console.info('[shot-topview] 已为 %d 镜生成 3D 俯视鸟瞰图', topviews);
+            } catch (error) {
+                // fail-open：单镜/整批失败都不阻断补图，后端无鸟瞰时跳过注入
+                console.warn('[shot-topview] 3D 俯视鸟瞰图批量生成异常:', error);
+            }
+        }
+
+        // 场景顶视图（由场景默认照片 AI 生成，替代默认照片作场景项参考）。
+        // 后端生成是异步的（edit_image 30~60s），且**未就绪时会完全没有场景参考图**
+        // （门状态剪枝会把默认照片摘掉）→ 各分镜纹理不一致。批量路径此前完全没有
+        // 这一步（真机 20:19-20:21 批次：5 个场景的顶视图 20:22 才落库，整批走回退）。
+        // 这里按 location 去重串行 ensure，提交前等就绪（每场景最多 60s，超时放行）。
+        const topviewTargets = missing.filter((scene) => sceneLocationId(scene.id));
+        if (topviewTargets.length) {
+            stage(t('status_preparing_photo_top_views', '正在准备场景顶视图（每个场景首次约 3 分钟，之后直接复用）'));
+            try {
+                const stats = await ensurePhotoTopViewsQuiet(topviewTargets);
+                console.info('[photo-topview] 场景顶视图就绪 %d/%d', stats.ready, stats.total);
+            } catch (error) {
+                console.warn('[photo-topview] 场景顶视图批量 ensure 异常:', error);
             }
         }
     }

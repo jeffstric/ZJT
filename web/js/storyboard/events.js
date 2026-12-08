@@ -54,6 +54,7 @@ import { ensureThreeShotRefImage } from './three_shot_capture.js';
 import { showToast, t } from './utils.js';
 import { ensureSpatialSnapshotsQuiet } from './spatial_snapshot.js';
 import { ensureScenePlatesQuiet } from './scene_plate_cache.js';
+import { ensurePhotoTopViewForScene } from './photo_topview_cache.js';
 import {
     findFrameMentionError,
     frameMentionErrorMessage,
@@ -1739,12 +1740,17 @@ export async function sendDirectImage(current) {
         // 场景朝向分桶缓存 ensure：机位与场景基准差异大的镜先生成/复用该朝向的
         // t2i 空场景图（桶已存在直接复用绝不重建）；失败静默降级默认照片。
         // 首次建桶需等 t2i 出图（约 1 分钟），提交后 toast 说明等待原因。
+        // 2026-12-07 起本镜绿标鸟瞰改为全镜必传（内部已提到 not_needed 之前）。
         await ensureScenePlatesQuiet([sceneId], {
             onSubmitted: () => showToast(
                 t('msg_scene_plate_building', '正在首次生成该机位方向的空场景图（约 1 分钟，之后同朝向直接复用）'),
                 'info',
             ),
         });
+        // 场景顶视图兜底 ensure：主路径是场景照片落库时的后台预生成，这里只处理
+        // 「点生图时还没好」——短轮询最多 60s，超时放行，后端注入侧回退默认场景
+        // 照片，绝不阻断生图。
+        await ensurePhotoTopViewForScene(sceneId);
 
         // 乐观占位卡/清输入的时机保持原语义：前置全部就绪、真正提交前才插入
         optimisticId = insertOptimisticGeneratingCandidate(sceneId, 'images');

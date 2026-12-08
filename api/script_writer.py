@@ -62,7 +62,10 @@ from perseids_server.utils.auth_identity import (
 from config.model_catalog import ModelScene, annotate_llm_models, build_tracks_payload
 from utils.resource_access import get_user_id_from_header, ensure_world_access
 from task.audio_task import analyze_character_voice
-from services.storyboard_spatial import schedule_auto_generate_world
+from services.storyboard_spatial import (
+    schedule_auto_generate_photo_top_view,
+    schedule_auto_generate_world,
+)
 from task.async_drivers.runninghub_audio_driver import RunningHubAudioConfig
 from llm.llm_client_factory import get_available_models, get_llm_client
 
@@ -3665,6 +3668,11 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                             loc_id,
                             auth_token=auto_gen_token,
                             resolve_world_default=get_default_llm_model,
+                        )
+                        # 场景顶视图预生成（2026-12-07）：剧本入库带默认照片的场景
+                        # 同步补一张顶视图，fire-and-forget 不阻塞提交响应。
+                        schedule_auto_generate_photo_top_view(
+                            loc_id, auth_token=auto_gen_token
                         )
                 else:
                     logger.info("spatial auto-generate skipped: 商业 Provider 未注册 (%d 个场景)", len(spatial_auto_gen_ids))

@@ -38,7 +38,9 @@ vi.mock('../js/storyboard/utils.js', () => ({
 }));
 const ensureTopViewUrlMock = vi.fn();
 const ensureOppositeViewUrlMock = vi.fn();
-const ensureShotTopViewUrlMock = vi.fn();
+// 2026-12-07 起全镜必传：默认返回空串（真实实现失败时也返回空串不阻断），
+// 免得各用例的返回值断言撞上 undefined。
+const ensureShotTopViewUrlMock = vi.fn(() => '');
 vi.mock('../js/storyboard/three_topview_capture.js', () => ({
     ensureTopViewUrl: ensureTopViewUrlMock,
     ensureOppositeViewUrl: ensureOppositeViewUrlMock,
@@ -66,6 +68,8 @@ beforeEach(() => {
     ensureTopViewUrlMock.mockReset();
     ensureOppositeViewUrlMock.mockReset();
     ensureShotTopViewUrlMock.mockReset();
+    // mockReset 会清掉默认实现，重装一次（真实实现失败时也返回空串不阻断）
+    ensureShotTopViewUrlMock.mockReturnValue('');
     stateMock.scenes = [];
     vi.useFakeTimers();
 });
@@ -123,11 +127,15 @@ describe('ensureScenePlateForScene', () => {
         expect(ensureScenePlateMock).not.toHaveBeenCalled();
     });
 
-    it('not_needed 直接跳过（同向镜零回归）', async () => {
+    it('not_needed 也必须渲染本镜绿标鸟瞰（2026-12-07 起全镜必传）', async () => {
         stateMock.scenes = [makeScene(1, { three_scene_code: CODE })];
         ensureScenePlateMock.mockResolvedValue({ status: 'not_needed', delta: 0 });
         const result = await ensureScenePlateForScene(1);
-        expect(result).toEqual({ status: 'not_needed' });
+        expect(result).toEqual({ status: 'not_needed', topviewUrl: '' });
+        // 旧实现把 ensureShotTopViewUrl 放在 not_needed 的 else 分支里，同向机位
+        // （|Δ|<90°）的分镜永远拿不到鸟瞰——真机：任务 14926 无鸟瞰、14925 有。
+        expect(ensureShotTopViewUrlMock).toHaveBeenCalledWith(1);
+        // 鸟瞰自身写 prompt_json.shot_top_view_image（mock 里不落库），scene_plate 不写
         expect(updateScenePromptMock).not.toHaveBeenCalled();
     });
 
@@ -141,7 +149,12 @@ describe('ensureScenePlateForScene', () => {
 
         const result = await ensureScenePlateForScene(1);
 
-        expect(result).toEqual({ status: 'applied', url: '/upload/location/plate/b.png', reused: true });
+        expect(result).toEqual({
+            status: 'applied',
+            url: '/upload/location/plate/b.png',
+            reused: true,
+            topviewUrl: '',
+        });
         expect(scene._fullPrompt.scene_plate.url).toBe('/upload/location/plate/b.png');
         // 对面图画幅固定 16:9（场景库口径，2026-11-22 用户二次拍板）
         expect(ensureScenePlateMock.mock.calls[0][1]).toEqual({ ratio: '16:9' });
@@ -182,7 +195,7 @@ describe('ensureScenePlateForScene', () => {
         const promise = ensureScenePlateForScene(1);
         const result = await flushPolls(1).then(() => promise);
 
-        expect(result).toEqual({ status: 'failed' });
+        expect(result).toEqual({ status: 'failed', topviewUrl: '' });
         expect(updateScenePromptMock).not.toHaveBeenCalled();
     });
 
@@ -267,7 +280,7 @@ describe('ensureScenePlatesQuiet', () => {
             onProgress: (done, total, sceneId) => progress.push([done, total, sceneId]),
         });
 
-        expect(stats).toEqual({ applied: 1, reused: 1, skipped: 1, failed: 0, total: 2 });
+        expect(stats).toEqual({ applied: 1, reused: 1, skipped: 1, failed: 0, total: 2, topview: 0 });
         expect(progress).toEqual([[1, 2, 1], [2, 2, 2]]);
         expect(showToastMock).not.toHaveBeenCalled();
     });
@@ -298,7 +311,7 @@ describe('ensureScenePlatesQuiet', () => {
 
         expect(ensureScenePlateMock).toHaveBeenCalledTimes(1);
         expect(firstStats.applied).toBe(1);
-        expect(secondResult).toEqual({ status: 'applied', url: '/u/x.png', reused: false });
+        expect(secondResult).toEqual({ status: 'applied', url: '/u/x.png', reused: false, topviewUrl: '' });
     });
 
     it('创建者完成后清理 inFlight：后续新调用重新执行 ensure', async () => {
@@ -316,7 +329,7 @@ describe('ensureScenePlatesQuiet', () => {
         // 清理后新调用重新走 ensure（不被旧条目挡住，也不共享已完成的 Promise）
         ensureScenePlateMock.mockResolvedValue({ status: 'not_needed' });
         const third = await ensureScenePlateForScene(1);
-        expect(third).toEqual({ status: 'not_needed' });
+        expect(third).toEqual({ status: 'not_needed', topviewUrl: '' });
         expect(ensureScenePlateMock).toHaveBeenCalledTimes(2);
     });
 });
