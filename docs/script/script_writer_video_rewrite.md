@@ -25,6 +25,25 @@
 
 提取阶段复用 `services/video_script_extract_service.py`，不把视频 URL 直接当成“模型已经看懂视频”。提取稿放入 `[视频剧本提取结果]` 区块，编排器据此优先路由到 `sop-rewrite-script`。
 
+## 与营销智能体的链路隔离
+
+`POST /api/session/{session_id}/task` 同时服务剧本智能体（`session_type=1`）与营销智能体（`session_type=2`）。剧本智能体**不支持视频生成**：`pm_agent.allowed_expert_types` 仅含 `script`，可达专家的 `allowed_tools` 里没有任何视频工具（`generate_text_to_video` / `image_to_video` / `list_video_models` 只挂在 `storyboard-image` / `marketing-video` 等非 script 类专家上），SOP 也用 `include_extra_sops=False` 隔离了企业版营销视频 SOP。
+
+因此剧本链路不参与任何视频生成逻辑：
+
+| 环节 | 剧本智能体（session_type=1） | 营销智能体（session_type=2） |
+| --- | --- | --- |
+| 任务快照 `generation_snapshots` | 只含 `image.text_to_image` / `image.image_edit` | 5 个槽位（含 3 个 video） |
+| `[用户视频偏好]` 注入 | 不注入 | 注入 |
+| `[视频模型时长能力]` 注入 | 不注入 | 注入 |
+| 视频偏好回写（`set_video_preferences` 等） | 不回写 | 回写 |
+
+历史上剧本链路因缺少 `session_type` 判定，会把上传的视频当成“参考视频生视频”的素材：上传视频使 `task_request.video_urls` 非空，参考视频槽位遂按“本次要用参考视频生成”校验模型能力，而该槽位持久化的模型（历史遗留默认 Vidu-Q2，`supports_ref_audio_video=False`）并不支持参考视频，任务创建遂返回 400「模型 Vidu-Q2 不支持参考视频或参考音频」。同时该槽位还会连带触发 `default_model` 的驱动可用性查询（同步 DB），无任何消费者。
+
+实现见 `api/script_writer.py`：`_marketing_media_preferences_sync`（`include_video` 参数）、`_build_marketing_task_execution_context_sync`（`session_type` 参数）、`create_agent_task`（`is_marketing_session` 门控注入与回写）。
+
+> 后续加固项（本次未做）：`ToolExecutor.execute_tool` 本身不校验 `allowed_tools`，目前依赖 `expert_agent` / `pm_agent` / `base_agent` 三层拦截；`POST /video-model` 权限为 `script_session:update`，剧本会话理论上可写视频偏好污染同 world 的营销链路（前端不调用）。
+
 ## 上传限制与兼容性
 
 `upload-agent-video` 新增可选表单字段 `purpose`：
@@ -41,7 +60,7 @@
 - 创建提取任务前校验 `chat_sessions` 属主，非本人会话不可创建。
 - 状态接口按登录用户校验任务属主，其他用户一律 404。
 - 本地 URL 和 CDN URL 都必须以 `marketing/{session_id}/video/{filename}` 结尾，服务端只映射到当前会话的上传目录；跨会话、外部 URL、路径穿越均拒绝。
-- 每个用户同时只能有一个视频提取任务，与画布“剧本提取”节点共享单飞限制和 30 分钟任务 TTL。
+- 每个用户同时只能有一个视频提取任务，与画布“剧本提取”节点共享单飞限制。执行进程是否存活由租约（`worker_id` + `lease_until`，心跳续租）判定，租约过期即释放占用；服务重启会打断进行中的任务，启动时自动释放这些残留记录，重启后可立即重新导入。详见 [剧本提取节点 · 执行进程租约](../video/script_extract_node.md#执行进程租约)。
 
 ## 改写保护
 
@@ -61,7 +80,7 @@ OpenAI 兼容视觉模型默认尊重系统代理。代理连接失败时，`llm
 - 后端接口：`api/script_writer.py`
 - 提取服务：`services/video_script_extract_service.py`
 - 改写流程：`script_writer_core/skills/script-orchestrator/sops/sop-rewrite-script.md`
-- 测试：`tests/api/test_script_writer_video_extract.py`、`web/tests/script_writer_video_rewrite.test.js`
+- 测试：`tests/api/test_script_writer_video_extract.py`、`tests/api/test_script_writer_session_type_video_isolation.py`、`web/tests/script_writer_video_rewrite.test.js`
 
 ## 本次验证
 

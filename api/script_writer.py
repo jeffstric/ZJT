@@ -2231,12 +2231,22 @@ async def set_session_model(request: Request, session_id: str, model_request: Mo
 # ==================== 生图模型配置 API ====================
 
 
-def _marketing_media_preferences_sync(user_id: str, world_id: str):
+def _marketing_media_preferences_sync(
+    user_id: str,
+    world_id: str,
+    include_video: bool = True,
+):
+    """读取媒体生成偏好槽位。
+
+    include_video=False 时只读 image 槽位：剧本智能体（session_type=1）不支持
+    视频生成，video 槽位无消费者，读它会连带触发 default_model 的驱动可用性
+    查询（同步 DB），并在无可用视频模型时抛 MODEL_REQUIRED 让任务创建 400。
+    """
     profiles = {}
-    for media_type, modes in (
-        (MediaGenerationType.IMAGE, MediaGenerationMode.IMAGE_MODES),
-        (MediaGenerationType.VIDEO, MediaGenerationMode.VIDEO_MODES),
-    ):
+    slot_groups = [(MediaGenerationType.IMAGE, MediaGenerationMode.IMAGE_MODES)]
+    if include_video:
+        slot_groups.append((MediaGenerationType.VIDEO, MediaGenerationMode.VIDEO_MODES))
+    for media_type, modes in slot_groups:
         for mode in modes:
             profile = MediaGenerationPreferenceService.get_profile(
                 user_id,
@@ -2414,8 +2424,20 @@ def _build_marketing_task_execution_context_sync(
     user_id: str,
     world_id: str,
     task_request,
+    session_type: int = 2,
 ) -> Dict[str, Any]:
-    profiles = _marketing_media_preferences_sync(user_id, world_id)
+    """构建任务级媒体生成快照。
+
+    session_type != 2（剧本智能体）时只建 image 槽位：剧本链路不支持视频生成，
+    video 槽位无任何消费者，而其校验会以「模型不支持参考视频或参考音频」
+    （MODEL_INPUT_UNSUPPORTED）让任务创建 400——用户上传视频做剧本改写时
+    task_request.video_urls 非空，参考视频槽位会被按「本次要用参考视频生成」
+    校验，而该槽位持久化的模型（历史遗留默认）往往不支持参考视频。
+    """
+    include_video = session_type == 2
+    profiles = _marketing_media_preferences_sync(
+        user_id, world_id, include_video=include_video
+    )
     request_slots = set()
 
     image_preferences = dict(task_request.image_preferences or {})
@@ -2435,39 +2457,40 @@ def _build_marketing_task_execution_context_sync(
             persist_world_default=True,
         )
 
-    video_preferences = dict(task_request.video_preferences or {})
-    # 智能适配(auto)不是可落库的具体模式：快照槽位只存具体值，先摘除，
-    # 避免 'auto' 经 save_profile/validate_model 持久化进槽位 profile。
-    if video_preferences.get('image_mode') == ImageMode.AUTO:
-        video_preferences.pop('image_mode', None)
-    explicit_video_task_id = video_preferences.get('task_id')
-    if explicit_video_task_id in (None, '') and video_preferences.get('model_name'):
-        wanted = str(video_preferences.get('model_name') or '').strip()
-        if wanted:
-            matched = next(
-                (
-                    config for config in UnifiedConfigRegistry.get_all()
-                    if wanted in {
-                        config.name,
-                        config.key,
-                        getattr(config, 'short_key', None),
-                    }
-                    and TaskCategory.IMAGE_TO_VIDEO in {config.category, *(config.categories or [])}
-                ),
-                None,
+    if include_video:
+        video_preferences = dict(task_request.video_preferences or {})
+        # 智能适配(auto)不是可落库的具体模式：快照槽位只存具体值，先摘除，
+        # 避免 'auto' 经 save_profile/validate_model 持久化进槽位 profile。
+        if video_preferences.get('image_mode') == ImageMode.AUTO:
+            video_preferences.pop('image_mode', None)
+        explicit_video_task_id = video_preferences.get('task_id')
+        if explicit_video_task_id in (None, '') and video_preferences.get('model_name'):
+            wanted = str(video_preferences.get('model_name') or '').strip()
+            if wanted:
+                matched = next(
+                    (
+                        config for config in UnifiedConfigRegistry.get_all()
+                        if wanted in {
+                            config.name,
+                            config.key,
+                            getattr(config, 'short_key', None),
+                        }
+                        and TaskCategory.IMAGE_TO_VIDEO in {config.category, *(config.categories or [])}
+                    ),
+                    None,
+                )
+                if matched:
+                    explicit_video_task_id = matched.id
+        if explicit_video_task_id not in (None, ''):
+            _apply_video_task_id_to_execution_profiles(
+                user_id,
+                world_id,
+                profiles,
+                request_slots,
+                video_preferences,
+                int(explicit_video_task_id),
+                persist_world_default=True,
             )
-            if matched:
-                explicit_video_task_id = matched.id
-    if explicit_video_task_id not in (None, ''):
-        _apply_video_task_id_to_execution_profiles(
-            user_id,
-            world_id,
-            profiles,
-            request_slots,
-            video_preferences,
-            int(explicit_video_task_id),
-            persist_world_default=True,
-        )
 
     snapshots = {}
     for slot, profile in profiles.items():
@@ -4583,6 +4606,7 @@ async def create_agent_task(request: Request, session_id: str, task_request: Tas
                 str(user_id),
                 str(world_id),
                 task_request,
+                getattr(session, 'session_type', 1) or 1,
             )
         except MediaGenerationPreferenceError as exc:
             return JSONResponse(
@@ -4592,6 +4616,9 @@ async def create_agent_task(request: Request, session_id: str, task_request: Tas
         
         # 如果有图片偏好，追加到用户消息中供 PM 和专家参考
         user_message = task_request.message
+        # 营销智能体（session_type=2）才有视频生成能力；剧本智能体（session_type=1）
+        # 不注入视频偏好/视频模型时长能力，也不回写视频偏好。
+        is_marketing_session = (getattr(session, 'session_type', 1) or 1) == 2
         if task_request.image_preferences:
             prefs = task_request.image_preferences
 
@@ -4626,88 +4653,95 @@ async def create_agent_task(request: Request, session_id: str, task_request: Tas
             if pref_parts:
                 user_message += f"\n\n[用户图片偏好] {', '.join(pref_parts)}"
 
-        # 如果有视频偏好，保存到内存并追加到用户消息中；旧客户端未传时回退到历史偏好。
-        effective_video_preferences = task_request.video_preferences or await asyncio.to_thread(
-            get_video_preferences, user_id, world_id
-        )
-        if effective_video_preferences:
-            v_prefs = dict(effective_video_preferences)
+        # 视频相关注入与偏好回写只服务营销智能体（session_type=2）。剧本智能体
+        # （session_type=1）不生成视频：告知 LLM「可用视频模型及最长时长」与其
+        # 能力集矛盾（剧本 PM 的专家白名单里没有任何视频工具），且视频偏好与
+        # 营销链路共用同一 (user_id, world_id)，回写会污染营销侧的模型选择。
+        if is_marketing_session:
+            # 如果有视频偏好，保存到内存并追加到用户消息中；旧客户端未传时回退到历史偏好。
+            effective_video_preferences = task_request.video_preferences or await asyncio.to_thread(
+                get_video_preferences, user_id, world_id
+            )
+            if effective_video_preferences:
+                v_prefs = dict(effective_video_preferences)
 
-            # 如果前端传递了 task_id（视频模型选择），同步到模型偏好
-            v_task_id = v_prefs.get('task_id')
-            v_config = None
-            if v_task_id:
-                try:
-                    v_task_id = int(v_task_id)
-                    from config.unified_config import UnifiedConfigRegistry, TaskCategory
-                    v_config = UnifiedConfigRegistry.get_by_id(v_task_id)
-                    if v_config and v_config.enabled:
-                        v_model_categories = [v_config.category]
-                        if v_config.categories:
-                            v_model_categories.extend(v_config.categories)
-                        if TaskCategory.IMAGE_TO_VIDEO in v_model_categories:
-                            await asyncio.to_thread(
-                                set_image_to_video_model_id, user_id, world_id, v_task_id
-                            )
-                        if TaskCategory.TEXT_TO_VIDEO in v_model_categories:
-                            await asyncio.to_thread(
-                                set_text_to_video_model_id, user_id, world_id, v_task_id
-                            )
-                except (TypeError, ValueError):
-                    pass
+                # 如果前端传递了 task_id（视频模型选择），同步到模型偏好
+                v_task_id = v_prefs.get('task_id')
+                v_config = None
+                if v_task_id:
+                    try:
+                        v_task_id = int(v_task_id)
+                        from config.unified_config import UnifiedConfigRegistry, TaskCategory
+                        v_config = UnifiedConfigRegistry.get_by_id(v_task_id)
+                        if v_config and v_config.enabled:
+                            v_model_categories = [v_config.category]
+                            if v_config.categories:
+                                v_model_categories.extend(v_config.categories)
+                            if TaskCategory.IMAGE_TO_VIDEO in v_model_categories:
+                                await asyncio.to_thread(
+                                    set_image_to_video_model_id, user_id, world_id, v_task_id
+                                )
+                            if TaskCategory.TEXT_TO_VIDEO in v_model_categories:
+                                await asyncio.to_thread(
+                                    set_text_to_video_model_id, user_id, world_id, v_task_id
+                                )
+                    except (TypeError, ValueError):
+                        pass
 
-            # 保存到内存供 MCP 视频工具函数读取
-            await asyncio.to_thread(set_video_preferences, user_id, world_id, v_prefs)
-            v_pref_parts = []
-            if v_prefs.get('ratio'):
-                v_pref_parts.append(f"视频比例: {v_prefs['ratio']}")
-            if v_prefs.get('duration'):
-                if str(v_prefs.get('duration')).lower() == 'auto':
-                    v_pref_parts.append("视频时长: auto（模型自动/优先最长）")
-                else:
-                    v_pref_parts.append(f"视频时长: {v_prefs['duration']}秒")
-            if v_prefs.get('image_mode'):
-                if v_prefs['image_mode'] == ImageMode.AUTO:
-                    # 智能适配：未指定具体模式，改为给 LLM 的意图判定指令，
-                    # 让大模型按用户意图与素材自行选择 image_mode。
-                    v_pref_parts.append(
-                        "图片模式: 智能适配（用户未指定，请根据用户意图与素材判断："
-                        "控制起止画面选 first_last_frame，多素材融合参考选 multi_reference；"
-                        "素材形态超出所选模式硬约束时系统会自动纠正）"
-                    )
-                else:
-                    v_pref_parts.append(f"图片模式: {v_prefs['image_mode']}")
-            if v_prefs.get('resolution'):
-                v_pref_parts.append(f"视频分辨率: {v_prefs['resolution']}")
-            if v_prefs.get('count'):
-                v_pref_parts.append(f"视频生成数量: {v_prefs['count']}（系统会自动按此数量提交，无需在工具参数中传 count）")
-            # 添加视频模型名称（优先从前端传入，其次从 task_id 解析）
-            v_model_display = v_prefs.get('model_name')
-            if not v_model_display and v_config:
-                v_model_display = v_config.name
-            if v_model_display:
-                v_pref_parts.append(f"视频模型: {v_model_display}")
-            if v_config:
-                from config.unified_config import VIDEO_CLONE_DRIVER_KEYS
-                if v_config.key in VIDEO_CLONE_DRIVER_KEYS:
-                    v_pref_parts.append("视频克隆: 当前模型支持")
-                else:
-                    v_pref_parts.append("视频克隆: 当前模型不支持")
-            # 人脸处理开关（让智能体感知用户希望处理人脸，仅作背景信息；
-            # 「黑框还原」句不再由智能体写入提示词，改由 seedance 系 driver 在执行时
-            # 按素材实际遮盖状态动态追加/移除，见 task/visual_drivers/face_mask_prompt.py）
-            if v_prefs.get('enable_face_mask'):
-                v_pref_parts.append("人脸处理: 已开启")
-            if v_pref_parts:
-                user_message += f"\n\n[用户视频偏好] {', '.join(v_pref_parts)}"
+                # 保存到内存供 MCP 视频工具函数读取
+                await asyncio.to_thread(set_video_preferences, user_id, world_id, v_prefs)
+                v_pref_parts = []
+                if v_prefs.get('ratio'):
+                    v_pref_parts.append(f"视频比例: {v_prefs['ratio']}")
+                if v_prefs.get('duration'):
+                    if str(v_prefs.get('duration')).lower() == 'auto':
+                        v_pref_parts.append("视频时长: auto（模型自动/优先最长）")
+                    else:
+                        v_pref_parts.append(f"视频时长: {v_prefs['duration']}秒")
+                if v_prefs.get('image_mode'):
+                    if v_prefs['image_mode'] == ImageMode.AUTO:
+                        # 智能适配：未指定具体模式，改为给 LLM 的意图判定指令，
+                        # 让大模型按用户意图与素材自行选择 image_mode。
+                        v_pref_parts.append(
+                            "图片模式: 智能适配（用户未指定，请根据用户意图与素材判断："
+                            "控制起止画面选 first_last_frame，多素材融合参考选 multi_reference；"
+                            "素材形态超出所选模式硬约束时系统会自动纠正）"
+                        )
+                    else:
+                        v_pref_parts.append(f"图片模式: {v_prefs['image_mode']}")
+                if v_prefs.get('resolution'):
+                    v_pref_parts.append(f"视频分辨率: {v_prefs['resolution']}")
+                if v_prefs.get('count'):
+                    v_pref_parts.append(f"视频生成数量: {v_prefs['count']}（系统会自动按此数量提交，无需在工具参数中传 count）")
+                # 添加视频模型名称（优先从前端传入，其次从 task_id 解析）
+                v_model_display = v_prefs.get('model_name')
+                if not v_model_display and v_config:
+                    v_model_display = v_config.name
+                if v_model_display:
+                    v_pref_parts.append(f"视频模型: {v_model_display}")
+                if v_config:
+                    from config.unified_config import VIDEO_CLONE_DRIVER_KEYS
+                    if v_config.key in VIDEO_CLONE_DRIVER_KEYS:
+                        v_pref_parts.append("视频克隆: 当前模型支持")
+                    else:
+                        v_pref_parts.append("视频克隆: 当前模型不支持")
+                # 人脸处理开关（让智能体感知用户希望处理人脸，仅作背景信息；
+                # 「黑框还原」句不再由智能体写入提示词，改由 seedance 系 driver 在执行时
+                # 按素材实际遮盖状态动态追加/移除，见 task/visual_drivers/face_mask_prompt.py）
+                if v_prefs.get('enable_face_mask'):
+                    v_pref_parts.append("人脸处理: 已开启")
+                if v_pref_parts:
+                    user_message += f"\n\n[用户视频偏好] {', '.join(v_pref_parts)}"
 
-        # 视频模型时长能力（按当前用户可用实现方动态过滤，60s TTL 缓存）——智能体
-        # 决定 clip 时长与分段数的能力依据：单 clip 优先拉满所选模型最大时长，
-        # 避免拆段导致前后语义割裂（引导规则见 article-to-video SOP §0/§2）。
-        # 实现方可用性查库为同步调用，放 to_thread（非阻塞红线）。
-        video_duration_caps = await asyncio.to_thread(get_video_duration_capabilities_line, user_id)
-        if video_duration_caps:
-            user_message += f"\n\n[视频模型时长能力] 可用视频模型及最长时长: {video_duration_caps}"
+            # 视频模型时长能力（按当前用户可用实现方动态过滤，60s TTL 缓存）——智能体
+            # 决定 clip 时长与分段数的能力依据：单 clip 优先拉满所选模型最大时长，
+            # 避免拆段导致前后语义割裂（引导规则见 article-to-video SOP §0/§2）。
+            # 实现方可用性查库为同步调用，放 to_thread（非阻塞红线）。
+            video_duration_caps = await asyncio.to_thread(
+                get_video_duration_capabilities_line, user_id
+            )
+            if video_duration_caps:
+                user_message += f"\n\n[视频模型时长能力] 可用视频模型及最长时长: {video_duration_caps}"
 
         # 素材输出语言指令块（显式选择 > 「自动」档按 UI locale 回落）
         material_language = resolve_material_output_language(
