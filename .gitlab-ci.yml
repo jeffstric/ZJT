@@ -104,6 +104,24 @@ lint:tool_executor_signature:
     - if: $CI_COMMIT_BRANCH
 
 # =============================================================================
+# 商业实现泄露 lint job
+# =============================================================================
+# 社区主仓不得夹带企业包商业实现（修复算法 / 阈值参数 / 提示词资产原文 /
+# 商业编排步骤），也不得让这些路径重新出现在 git 历史里（L4 需要完整历史，
+# CI 默认 shallow clone 故显式 fetch-depth: 0）。
+lint:commercial_leak:
+  stage: lint
+  image: m.daocloud.io/docker.io/library/python:3.10-slim
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - git fetch --unshallow || true
+    - python scripts/lint_commercial_leak.py --allow-file scripts/lint_commercial_leak_allowlist.txt
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+
+# =============================================================================
 # 单元测试 job
 # =============================================================================
 unit_tests:

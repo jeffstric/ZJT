@@ -1,0 +1,20 @@
+name: Lint Commercial Leak
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # L4 规则要扫完整 git 历史（社区仓历史里是否出现过商业实现路径）
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Run commercial leak lint
+        run: python scripts/lint_commercial_leak.py --allow-file scripts/lint_commercial_leak_allowlist.txt

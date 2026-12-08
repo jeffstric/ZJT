@@ -505,7 +505,9 @@ PHOTO_CAMERA_TOTAL_TIMEOUT = 100
 
 # ===== 场景 3D 空间「根据默认图生成」（services/storyboard_spatial/location_world_generate.py）=====
 # 剧本工作台场景编辑处一键按默认图生成布景世界，不依赖剧本拆分上提。
-# 生成参数/提示词在 config/location_world_generate_constants.py；模型偏好复用
+# 生成参数在 config/location_world_generate_constants.py（提示词正文属商业资产，
+# 已迁入企业包 enterprise/services/storyboard_spatial/location_world_generate_prompts.py）；
+# 模型偏好复用
 # IMAGE_DESCRIBE_PREFERRED_*（世界默认对话模型支持视觉时优先用它）。
 # 默认图获取（本地压缩/远程下载）超时（秒）。
 LOCATION_WORLD_GEN_IMAGE_TIMEOUT = 30
