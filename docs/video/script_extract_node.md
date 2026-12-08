@@ -65,15 +65,50 @@ Pipeline 各阶段（全部异步，不阻塞事件循环）：
 | llm | 模型挑选 `vl_gateway.pick_vl_model`（用户在节点指定的模型优先；未指定时按偏好 volcengine/doubao-seed-2-0-pro）→ 帧图 `compress_local_image_to_base64`（按用户选档位的像素/MB 预算压缩）→ 多模态消息（system 分镜级提取提示词 + user 文本（任务说明+镜头切换点列表+运动信号表+转写稿）+ 逐帧 [text 标签 + image_url]）→ `get_llm_client().call_api`（`asyncio.to_thread` + `wait_for` 超时保护，超时按镜头切换点数动态放宽：`min(LLM_TIMEOUT + 镜数 × LLM_TIMEOUT_PER_SCENE_SECOND, LLM_TIMEOUT_MAX)`，见 `estimate_llm_timeout`）→ `clean_script_text` 清洗截断 |
 
 任务状态落 **`script_extract_task` 表**（跨 gunicorn worker 共享，迁移脚本
-`no_154_20261021_add_script_extract_task`）：POST 创建记录后由创建请求的 worker
+`no_154_20261021_add_script_extract_task`；租约列见
+`no_172_20261208_add_script_extract_task_lease`）：POST 创建记录后由创建请求的 worker
 在进程内起 asyncio 后台任务执行 pipeline，各阶段更新写库，任意 worker 的状态
 查询接口读库。每用户同时只允许 1 个活跃 running 任务（重复提交返回 409）；
-running 记录 `updated_at` 超 `TASK_TTL_SECONDS`（30 分钟）未更新即判**执行进程
-失联**（worker 重启/崩溃），创建新任务时自动标记失败并释放占用，状态查询按
-过期处理（404，前端提示重新提取）。历史记录惰性清理（创建任务时顺带删除超
-TTL 行）。单飞槽和状态查询按登录用户。`X-User-Id` 可省略；
+**执行进程是否存活由租约判定**（见下节「执行进程租约」）：租约过期的 running
+记录判**执行进程失联**（worker 重启/崩溃），创建新任务时自动标记失败并释放
+占用，状态查询按过期处理（404，前端提示重新提取）。历史记录惰性清理（创建任务
+时顺带删除超 TTL 行）。单飞槽和状态查询按登录用户。`X-User-Id` 可省略；
 若携带则必须与登录身份一致，否则 403。LLM 计费 token 取 `Authorization`，
 为空时用 `?auth_token=`。
+
+### 执行进程租约
+
+任务记录带 `worker_id`（`{主机名}-{pid}-{uuid}`）和 `lease_until`（DB 的 `NOW()` +
+`LEASE_SECONDS`）。执行进程运行期间由**心跳协程**每 `HEARTBEAT_INTERVAL_SECONDS`
+续租一次，占用判定只看租约是否过期，与 pipeline 阶段推进无关。
+
+改用租约之前的判定是「`updated_at` 超过 `TASK_TTL_SECONDS`（30 分钟）未更新即失联」，
+有两个问题：
+
+1. **重启后单飞锁被占死**：重启打断了进程内的提取任务，DB 的 running 记录却还在，
+   用户提交新视频被 409「已有剧本提取任务进行中」挡住，要等满 30 分钟。
+2. **长任务被误判失联而双跑**：LLM 阶段（最长 `LLM_TIMEOUT_MAX` = 960s）期间没有
+   任何状态写入，`updated_at` 是冻结的；长视频任务跑到一半被判失联、释放占用，
+   用户再提交就形成两个任务并行、烧双份 LLM 算力。
+
+对应的两项修复：
+
+- **心跳续租**：只要执行进程还在跑，租约就不会过期，占用判定与「多久没写状态」解耦。
+- **启动清理**：服务启动时（`server.py` startup → `release_orphan_tasks_on_startup`）
+  释放执行进程已不存在的 running 任务，重启后立即可用。只释放能确认的记录——
+  无有效租约的，或租约仍有效但按 `worker_id` 探测到进程已不存在的（重启瞬间被打断
+  的任务租约还没到期，只等租约过期的话最长仍会被挡 `LEASE_SECONDS`）。无法确认的
+  一律不动、交给租约过期兜底：gunicorn 多 worker 部署下其他 worker 的任务
+  （各 worker 独立启动，启动钩子会多次执行）、多主机共用一个库时别的主机的进程。
+
+进程探测按 `worker_id` 还原 pid：POSIX 用 `os.kill(pid, 0)`；Windows 必须走
+`OpenProcess`——Windows 上 `os.kill(pid, 0)` 不是探测，会无条件终止目标进程。
+主机名不是本机、或格式不符时返回「无法判定」。租约是否过期由 DB 用自己的时钟
+计算（`get_by_task_id` 带出 `lease_expired` 列），避免 App 与 DB 主机的时钟偏差
+吃掉判定余量（租约只有 2 分钟）。
+
+租约列上线前写入的 running 记录没有租约，仍按旧的 `updated_at` 超 TTL 口径判定；
+服务启动时则直接释放（此时不可能有进程还持有它们）。
 
 ### 多模态消息形态
 
@@ -150,7 +185,9 @@ LLM 调用带 `auth_token` + `model_id` + `vendor_id`，token 用量经 `BaseLLM
 | `LLM_TIMEOUT` / `LLM_TIMEOUT_PER_SCENE_SECOND` / `LLM_TIMEOUT_MAX` | 360 / 12.0 / 960 | 剧本生成超时按镜头切换点数动态放宽：`min(360 + 镜数×12, 960)` 秒（`estimate_llm_timeout`；外层 `wait_for` 在此基础上 +15s）。实测依据：① 84.2s 视频 57 镜 pro 档生成耗时 336s（含模型默认思考），固定 180s 时长视频必然超时失败（2026-11-12 事故复盘）；② 2026-11-20 起 `doubao-seed-2-0-pro` 映射到 `doubao-seed-2-1-pro-260915`（默认深度思考），35.2s 视频 9 个切换点按旧公式仅 234s，单次请求 234s 未返回即失败（2026-12-01 workflow 292 事故）。保底与每镜余量均已抬高 |
 | `LLM_MAX_TOKENS` / `LLM_TEMPERATURE` | 8000 / 0.4 | 剧本生成输出 token 上限与温度 |
 | `MAX_SCRIPT_CHARS` | 30000 | 剧本文本截断上限（与前端 textarea maxlength 一致） |
-| `TASK_TTL_SECONDS` | 1800 | 任务记录保留时长；running 记录超期未更新判执行进程失联（过期 404 / 释放并发占用），历史记录惰性清理 |
+| `TASK_TTL_SECONDS` | 1800 | 任务记录保留时长（历史记录惰性清理）；running 记录的失联判定只在无租约（租约列上线前的历史记录）时回退到「超期未更新」 |
+| `LEASE_SECONDS` | 120 | 执行进程租约时长：创建任务时写入 `lease_until`，心跳续租；租约过期即判执行进程失联（释放并发占用 / 状态查询 404） |
+| `HEARTBEAT_INTERVAL_SECONDS` | 40 | 心跳续租间隔，取租约时长的 1/3——单次续租失败仍有 2 次重试机会 |
 | `PREFERRED_VENDOR` / `PREFERRED_MODEL` | volcengine / doubao-seed-2-0-pro | VL 模型偏好（须已在模型表配置密钥且 supports_vl）。分镜级提取需识别景别/机位/站位等镜头语言并推断说话人，pro 档显著优于 lite 档；节点上仍可手动切换，成本敏感场景可选回 lite |
 | `MOTION_SAMPLE_FPS` / `MOTION_MAX_FRAMES` | 8.0 / 1500 | 运动信号灰度采样帧率与总帧数上限（长视频自动降 fps，900s 降到 ~1.7） |
 | `MOTION_FRAME_WIDTH` / `MOTION_FRAME_HEIGHT` | 128 / 72 | 运动采样分辨率（rawvideo pipe 单帧字节数 = 宽×高） |
@@ -184,7 +221,8 @@ LLM 调用带 `auth_token` + `model_id` + `vendor_id`，token 用量经 `BaseLLM
    峰值时刻定位精度约 ±0.3s
 4. 眼部/嘴部 ROI 像素级表演节拍（眨眼/口型实测）为二期规划，当前未实现
 5. 任务执行绑定创建时所在 worker 的进程内 asyncio 任务：该进程重启后进行中任务
-   失联（updated_at 超 TTL 判过期，需重新提取）；已成功/失败的结果已落库，不受重启影响
+   失联（租约过期判过期；服务启动时会立即释放，需重新提取）；已成功/失败的结果
+   已落库，不受重启影响
 6. 外部视频 URL 不支持（与 extract-frame 一致），必须先上传到本站
 7. 帧图与 wav 为临时文件（`upload/temp/`），任务结束即清理；源视频不动
 
@@ -193,7 +231,9 @@ LLM 调用带 `auth_token` + `model_id` + `vendor_id`，token 用量经 `BaseLLM
 - 单元测试：`tests/services/test_video_script_extract_service.py`（切片计划、ASR 分段
   合并、转写稿格式化、帧抽稀、多模态消息构造（切换点/运动信号注入）、剧本清洗、
   LLM 动态超时估算（`estimate_llm_timeout`：保底/线性放宽/封顶/负数回退）、
-  DB 任务状态表并发限制/TTL 失联判定；DB 层用同接口内存假模型替代，不依赖真实数据库）
+  DB 任务状态表并发限制、执行进程租约（续租 / 租约过期释放 / 长阶段持有效租约不
+  被误判）、启动清理（无租约 / 进程已死立即释放，存活或无法判定的不动）、按
+  worker_id 探测进程存活；DB 层用同接口内存假模型替代，不依赖真实数据库）
 - 单元测试：`tests/services/test_video_motion_analysis_service.py`（合成灰度帧覆盖
   纯函数：采样 fps 降档、静止帧间差排名、峰值时刻定位、相机上摇位移、平行镜头
   标注、切点保护带剔除转场尖峰、信号行格式化；ffmpeg 抽帧链路不在此覆盖）

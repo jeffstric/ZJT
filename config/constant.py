@@ -3275,6 +3275,20 @@ class VideoScriptExtractConstants:
     MAX_SCRIPT_CHARS = 30000
     # 内存任务记录保留时长（秒），超期惰性清理；服务重启任务即失联（前端提示重新提取）。
     TASK_TTL_SECONDS = 1800
+    # ---- 执行进程租约（worker_id + lease_until）----
+    # 提取任务由 Web 进程内的 asyncio 后台任务执行，状态落库供多 worker 共享。
+    # 占用判定「执行进程是否还活着」原靠 updated_at 超时，但 LLM 阶段（最长
+    # LLM_TIMEOUT_MAX=960s）无状态更新，updated_at 会冻结，长视频任务跑到一半
+    # 会被误判失联而释放占用，用户可提交第二个任务 → 双跑烧双份 LLM 算力；
+    # 服务重启后残留的 running 记录也会一直占住单飞锁（用户见 409
+    # 「已有剧本提取任务进行中」）直到 TTL（30 分钟）到期。
+    # 改为租约模型：执行进程领取任务时写入 worker_id + lease_until，并按
+    # HEARTBEAT_INTERVAL_SECONDS 续租；只有租约过期才判定失联。
+    # 租约时长须显著大于心跳间隔（留出抖动余量），同时大于单次 DB 续租耗时。
+    LEASE_SECONDS = 120
+    # 心跳间隔（秒）：执行进程续租周期。取 LEASE_SECONDS 的 1/3，
+    # 单次续租失败仍有 2 次重试机会。
+    HEARTBEAT_INTERVAL_SECONDS = 40
     # 默认推荐模型（须已在模型表配置密钥且 supports_vl）。
     # 分镜级提取需要识别景别/机位/站位等镜头语言并推断说话人，pro 档明显优于
     # lite 档；节点上仍可手动切换任意已配置密钥的 VL 模型，成本敏感场景可选回 lite。
