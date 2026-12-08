@@ -412,6 +412,42 @@ segment_context["previous_tail_summary"] = []
 
 跨段校验器（§12）对比的是"上游最后镜头实际布局" vs "下游首镜头实际布局"，与 `continuity_in/out` 契约无关；契约仅用于无依赖段的单段质检（沿用已提交的 `spatial_contract_block` 逻辑）。
 
+### 11.4 `props_present` 与画面描述一致（2026-12-08 文本兜底）
+
+拆分模型偶发在 `props_present` 漏写道具（真机：分镜7/8 只写手机，同一份
+输出的画面描述却写「左臂横抱着一台合盖的笔记本电脑」）。`props_present`
+是可见性唯一真源：物化器按它定 `spatial_layout` 里道具的 `visibility`
+（漏掉的道具标 offscreen、`framing_role=offscreen_continuity`），发布时
+`prompt_json.props` 也由它生成（`api/storyboard.py`）——漏写等于道具在
+成图与审查里消失。
+
+物化每镜布局（`_build_layout`）之前，`spatial_materializer.
+backfill_props_present_from_text` 做确定性兜底：空间状态
+`presence == "present"` 且不在 `props_present` 的道具，三条同时满足则按
+可见补入——
+
+1. 名字（显示名，或 `props` 条目 `entity_key`/`prop_key` 冒号后的别名）
+   出现在画面类文本字段：`opening_frame_description`、`scene_desc`、
+   `scene_detail`、`description`、`action`、`camera_anchor.screen_composition`；
+2. 名字所在的子句（按 `。；！？` 与换行切分）没有「画面外 / 镜头外 /
+   不在画面 / 画外 / 看不到 / 看不见 / 未入画」措辞；
+3. 精确匹配（子串命中），不做语义猜测。
+
+补入时改写 `shot["props_present"]`（刻意：它是可见性真源，同时决定发布
+道具表与传给下一段的 handoff），并记一条 **info** 诊断
+`props_present_backfilled_from_text`——`run_rule_qc` 只把 warning 且
+`spatial_` 前缀的 `_spatial_diagnostics` 升级成质检问题回灌，info 不阻断；
+`validate_materialized_segment` 只收 error，同样不受影响。
+
+配套两层防线：
+
+- 拆分提示词（enterprise `split_prompts.py` 增量空间意图块）：画面描述里
+  写到角色手里拿着、抱着或身上带着的道具，必须同时列入 `props_present`；
+- 规则质检（`llm/script_split_qc_agent.py`）：`PROP_DESCRIBED_NOT_PRESENT`
+  （error，参照 `CHAR_NOT_IN_FRAME`）——画面描述带 `〖〖道具〗〗` 点名、
+  道具已注册但不在 `props_present` 时判不合格重拆。质检在前段把关，
+  文本兜底是 `enable_qc=false` 等跳过质检路径的最后防线。
+
 ## 12. 跨 Segment 空间校验
 
 企业版新增跨段校验器，对比：
