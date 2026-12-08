@@ -93,6 +93,46 @@ from .three_framing import (  # noqa: E402
     update_actor_facings,
 )
 
+# 相邻镜越轴（180° 轴线）**公共测量/判定层**（不进 edition 分发）：
+# 轴线选取、相机相对轴线的侧、豁免条件、诊断事实。修复策略在企业包
+# （three_axis_repair），社区经 repair_axis_sequence 委托调用。
+from .three_axis import (  # noqa: E402
+    actor_in_frame,
+    axis_crossing_message,
+    azimuth_deg,
+    azimuth_gap_deg,
+    detect_axis_crossing,
+    detect_axis_crossings,
+    in_frame_names_for_state,
+    replay_chain_state,
+    resolve_axis,
+)
+
+
+def repair_axis_sequence(*args: Any, **kwargs: Any):
+    """相邻镜越轴的**商业修复策略**（企业包 three_axis_repair）。
+
+    与其他商业委托不同，这里**不抛 enterprise_only**：社区无商业包、老商业包
+    未提供该入口、或商业许可证不可用时一律返回 None，调用方据此退化为
+    「只落 axis_crossing 诊断、不改机位」。越轴判定与诊断在社区公共层
+    （detect_axis_crossings），读侧预览与拆分终检都靠它出诊断。
+    """
+    provider = get_spatial_provider()
+    if provider is None:
+        return None
+    try:
+        impl = getattr(provider, "repair_axis_sequence", None)
+    except Exception:
+        logger.warning("越轴修复策略入口不可用（回退为只诊断）", exc_info=True)
+        return None
+    if impl is None:
+        return None
+    try:
+        return impl(*args, **kwargs)
+    except Exception:
+        logger.warning("越轴修复策略调用失败（回退为只诊断）", exc_info=True)
+        return None
+
 
 # ---------------------------------------------------------------------------
 # 商业入口委托（任务 3/4 迁入 enterprise 包的修复/构图/回看/校对实现）。
@@ -320,6 +360,17 @@ __all__ = [
     "rewrite_set_camera",
     "ring_degrees",
     "update_actor_facings",
+    # 相邻镜越轴：公共测量/判定层 + 商业修复委托
+    "actor_in_frame",
+    "axis_crossing_message",
+    "azimuth_deg",
+    "azimuth_gap_deg",
+    "detect_axis_crossing",
+    "detect_axis_crossings",
+    "in_frame_names_for_state",
+    "replay_chain_state",
+    "resolve_axis",
+    "repair_axis_sequence",
     # 商业委托入口
     "repair_code_sequence",
     "repair_framing_sequence",

@@ -302,14 +302,7 @@ class ThreeSceneAxisConstants:
     DIAG_REPAIRED = "axis_repaired"          # info：检出越轴并已镜像修复
     DIAG_JUMP_CUT = "axis_jump_cut_risk"     # warning：修复后与上一镜方位角仍 < 30°
 
-    # 拆分提示词注入的相邻镜同侧条款（llm/script_parser.py 在 3D 代码条款后
-    # 追加；静态条款本体在 enterprise 包，这里只补越轴这一条，社区侧可独立
-    # 演进）。与上面判定口径同源：按机位位置判侧，不按视线夹角。
-    PROMPT_CLAUSE = """
-【相邻镜机位同侧（180° 轴线）硬约束】
-- 相邻两镜若共同拍到同一对角色，两个机位必须留在**两人连线的同一侧**；共同拍到的只有一人时，留在该角色视线（facing 方向）的同一侧。
-- 判据是**机位位置**，不是镜头朝向：正反打两镜的视线方向可以相差接近 180°，但两个机位必须在轴线同侧。
-- 需要换侧时，只能靠角色走位或插入一个过渡镜；禁止把机位直接甩到轴线另一侧。
-- 相邻两镜机位绕拍摄主体的水平方位角至少差 30°（避免同机位跳切），但不得越过轴线。
-- 场景切换（换 location / startScene）不受此约束。
-"""
+    # 提示词条款全文属**商业提示词资产**，随 3D 商业包迁入 enterprise
+    # （enterprise/services/storyboard_spatial/split_prompts.py 的
+    # THREE_SCENE_AXIS_REQUIREMENTS），社区不保留副本——社区拆分链路拿不到
+    # 商业包时按「不注入」处理，行为与注入前一致。

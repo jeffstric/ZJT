@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple
 from config.three_scene_constants import (
     ThreeCodeDiagConstants,
-    ThreeSceneAxisConstants,
     ThreeSceneEntranceConstants,
 )
 from config.constant import ScriptParserConstants, ScriptSplitConstants
@@ -558,10 +557,20 @@ def _spatial_prompt_asset(name: str):
     """商业拆分提示词资产（已迁 enterprise 包）经 Provider 白名单读取。
 
     调用点全部位于 _three_code_requested（含 Provider 判定）为真的分支内，
-    Provider 必然已注册。"""
+    Provider 必然已注册。老商业包可能缺少后加的资产（如
+    THREE_SCENE_AXIS_REQUIREMENTS）——此时按「取不到就不注入」处理，
+    不能让整个拆分因 AttributeError 崩掉（真机事故模式：老投递包缺模块
+    导致接口 500）。"""
     from services.storyboard_spatial.provider import get_spatial_provider
 
-    return getattr(get_spatial_provider(), name)
+    provider = get_spatial_provider()
+    if provider is None:
+        return ""
+    try:
+        return getattr(provider, name)
+    except AttributeError:
+        logger.warning("商业提示词资产缺失，跳过注入：%s", name)
+        return ""
 
 
 def _three_code_requested(segment_context: Optional[Dict[str, Any]]) -> bool:
@@ -2411,8 +2420,12 @@ async def parse_script_to_shots(
                 # 相邻镜机位同侧（180° 轴线）条款：既有 3D 条款只管单镜内部
                 # （入画/站位/道具），从不约束相邻两镜的机位关系——真机
                 # 2026-12-08 world311 第1集分镜4→5 机位分居轴线两侧 3.11m /
-                # 3.20m、方位角相差 176.8°。判定与修复见 three_axis。
-                three_code_block += ThreeSceneAxisConstants.PROMPT_CLAUSE
+                # 3.20m、方位角相差 176.8°。条款全文属商业提示词资产（企业包
+                # split_prompts）；判定与修复见 three_axis / three_axis_repair。
+                # 老商业包没有该资产时按「不注入」处理，拆分照常。
+                axis_clause = _spatial_prompt_asset("THREE_SCENE_AXIS_REQUIREMENTS")
+                if axis_clause:
+                    three_code_block += axis_clause
                 if previous_three_code:
                     three_code_block += f"""
 【上一镜 three_scene_code（本段首镜若空间关系保持，必须基于它增量调整，禁止重建场景；场景切换才 startScene 重建）】

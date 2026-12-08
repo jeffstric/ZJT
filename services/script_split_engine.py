@@ -63,6 +63,7 @@ from services.storyboard_spatial import (
     build_space_digest,
     desc_facing_back_conflicts,
     desc_stage_conflicts,
+    detect_axis_crossings,
     empty_slot_anchor_chain_state,
     format_locked_prop_prompt,
     get_camera_orbit_anchor,
@@ -72,6 +73,7 @@ from services.storyboard_spatial import (
     list_prop_calls,
     mark_space_review_done,
     reconcile_desc_sides,
+    repair_axis_sequence,
     replay_actor_chain,
     replay_actor_facings,
     repair_code_sequence,
@@ -93,7 +95,6 @@ from services.storyboard_spatial.three_code import (
     parse_stage_blocks,
     world_bounds,
 )
-from services.storyboard_spatial.three_axis import repair_axis_sequence
 from services.storyboard_spatial.three_framing import (
     DEFAULT_FRAMING_ASPECT,
     aspect_from_ratio,
@@ -3340,16 +3341,18 @@ def _repair_axis_crossing(
     parsed: Dict[str, Any],
     segment_context: Dict[str, Any],
 ) -> int:
-    """相邻镜越轴（180° 轴线）判定 + 机位镜像修复，返回修复镜头数。
+    """相邻镜越轴（180° 轴线）判定 + 机位修复，返回修复镜头数。
 
     背景（真机 2026-12-08 world311 第1集分镜4→5）：既有守卫全是单镜内部
     检查，从不比较相邻两镜机位关系——分镜4 机位在「赵志高-王小胖」轴线一侧
     3.11m、分镜5 在另一侧 3.20m（绕焦点方位角相差 176.8°），观众看到的角色
-    左右关系整体翻转。判定与修复的几何全部在
-    ``services/storyboard_spatial/three_axis.py``（社区纯函数）：相机相对轴线
-    的**侧**相反即越轴（按视线夹角判会误伤正反打）；修复=机位关于轴线水平
-    镜像 + 30° 规则推开，三重校验（入画/不新增拍后脑/不穿墙出界）全失败则
-    保留原机位只落诊断（fail-open，绝不产出更差的机位）。
+    左右关系整体翻转。
+
+    分层：判定口径（轴线选取、侧符号、豁免条件、诊断事实）在社区公共层
+    ``services/storyboard_spatial/three_axis.py``；**修复策略**（机位镜像 +
+    30° 规则推开 + 三重校验）是商业实现，在企业包
+    ``enterprise/services/storyboard_spatial/three_axis_repair.py``，本层经
+    Provider 委托调用；商业修复不可用时退化为只诊断不改机位。
 
     挂点唯一：发布整链终检，且必须在 ``_repair_three_scene_framing`` 之后
     ——碰撞/取景/orbit 守卫都会移动机位，越轴只能在最终机位上收敛。诊断写进
@@ -3442,6 +3445,15 @@ def _repair_axis_crossing(
             stage_blocks=stage_blocks,
             bounds=bounds,
         )
+        if results is None:
+            # 商业修复策略不可用（无商业包 / 老商业包无该入口 / 许可证不放行）：
+            # 退化为「只诊断不改机位」——判定口径在社区公共层，越轴事实照常
+            # 落库，用户在 3D 编辑器里自行调整。
+            results = detect_axis_crossings(
+                segment_items,
+                aspect=aspect,
+                seed_codes=segment_seed,
+            )
         for local, global_index in enumerate(indexes):
             shot = shots[global_index]
             result = results[local]
