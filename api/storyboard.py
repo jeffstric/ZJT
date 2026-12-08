@@ -3552,6 +3552,40 @@ async def get_storyboard_image_batch_status(
     return JSONResponse(result)
 
 
+@router.post('/image-batches/{batch_id:int}/retry')
+async def retry_storyboard_image_batch(
+    batch_id: int,
+    request: Request,
+    auth_token: Optional[str] = Header(None, alias="Authorization"),
+):
+    """用当前登录会话重试批次中的失败 item，并唤醒等待会话的批次。"""
+    user_id, err = await _resolve_auth_user_id(auth_token)
+    if err:
+        return err
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+
+    try:
+        result = await asyncio.to_thread(
+            StoryboardAgentCommandService().execute,
+            'storyboard-image-batch-retry',
+            {
+                'batch_id': batch_id,
+                'user_id': user_id,
+                'item_ids': body.get('item_ids') or [],
+            },
+        )
+    except StoryboardCliError as exc:
+        return JSONResponse(status_code=400, content=exc.to_dict())
+
+    return JSONResponse(result)
+
+
 @router.get('/{storyboard_id:int}')
 @require_permission("storyboard:view")
 async def get_storyboard(

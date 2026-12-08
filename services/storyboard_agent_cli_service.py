@@ -76,6 +76,12 @@ from services.storyboard_asset_service import (
     asset_result_url as _asset_row_result_url,
     resolve_scene_generation_bindings,
 )
+from services.background_session_service import (
+    BackgroundSession,
+    bind_job_session_token,
+    job_session_token,
+    resolve_background_session,
+)
 from utils.computing_power import get_computing_power_for_task
 
 
@@ -2306,6 +2312,10 @@ class StoryboardAgentCliService:
                 return status
 
         active = active_jobs[0]
+        active_status = self._batch_job_status_name(active.get("status"))
+        active_queue_state, active_queue_ahead = self._batch_queue_state(
+            active, status_name=active_status,
+        )
         raise StoryboardCliError(
             "active_batch_exists",
             "当前故事板已有自动生成任务正在进行，请等待完成后再发起新的生成。",
@@ -2314,9 +2324,51 @@ class StoryboardAgentCliService:
                 "active_storyboard_id": active.get("storyboard_id"),
                 "active_asset_type": active.get("asset_type"),
                 "active_sequence_mode": active.get("sequence_mode"),
-                "active_status": self._batch_job_status_name(active.get("status")),
+                "active_status": active_status,
+                # 前端据此区分「已有批次在排队 / 在生成 / 等待重新登录」并给出提示，
+                # 不再对 409 静默处理。
+                "active_queue_state": active_queue_state,
+                "active_queue_ahead": active_queue_ahead,
             },
         )
+
+    def _batch_queue_state(
+        self,
+        job: Dict[str, Any],
+        *,
+        status_name: Optional[str] = None,
+        items: Optional[List[Dict[str, Any]]] = None,
+    ) -> Tuple[str, Optional[int]]:
+        """批次的排队态，以及排在其前面、会占用调度名额的批次数。
+
+        终态沿用 status 名；活跃批次依次判「等待用户会话 → 仍未拿到调度名额 →
+        已在生成」。批次创建即置 running，单看 status 分不清后两者，故以调度器首次
+        处理时落下的 scheduled_at 为准；传入 items 时再用「已有 RUNNING/COMPLETED 项」
+        兜底（覆盖 scheduled_at 上线前创建的存量批次）。排队位次只在未拿到调度
+        名额时有意义，其余为 None。
+        """
+        constants = StoryboardAutoGenerateConstants
+        status_name = status_name or self._batch_job_status_name(job.get("status"))
+        if status_name not in ("pending", "running"):
+            return status_name, None
+        extra = job.get("extra_json") if isinstance(job.get("extra_json"), dict) else {}
+        if extra.get("session_waiting"):
+            return constants.QUEUE_STATE_WAITING_SESSION, None
+        started = bool(extra.get("scheduled_at"))
+        if not started and items:
+            started = any(
+                int(item.get("status") or 0) in (
+                    constants.BATCH_ITEM_STATUS_RUNNING,
+                    constants.BATCH_ITEM_STATUS_COMPLETED,
+                )
+                for item in items
+            )
+        if not started:
+            return (
+                constants.QUEUE_STATE_QUEUED,
+                StoryboardImageBatchJobModel.count_active_before(int(job["id"])),
+            )
+        return constants.QUEUE_STATE_RUNNING, None
 
     def storyboard_image_batch_status(self, job_id: int, user_id: Optional[int] = None) -> Dict[str, Any]:
         job = StoryboardImageBatchJobModel.get_by_id(int(job_id))
@@ -2329,6 +2381,10 @@ class StoryboardAgentCliService:
         total = counts["total"]
         completed = counts["completed"]
         progress = round(completed / total, 4) if total else 0
+        status_name = self._batch_job_status_name(job.get("status"))
+        # 排队态与位次：批次创建即 running，前端需要据此展示「排队中（前面还有 N 个）」
+        # 而不是让用户误以为已在生成。
+        queue_state, queue_ahead = self._batch_queue_state(job, status_name=status_name, items=items)
         return {
             "success": True,
             "batch_id": int(job_id),
@@ -2341,7 +2397,11 @@ class StoryboardAgentCliService:
                 if isinstance(job.get("extra_json"), dict)
                 else StoryboardAutoGenerateConstants.IMAGE_EXISTING_POLICY_SKIP
             ) or StoryboardAutoGenerateConstants.IMAGE_EXISTING_POLICY_SKIP,
-            "status": self._batch_job_status_name(job.get("status")),
+            "status": status_name,
+            "queue_state": queue_state,
+            "queue_ahead": queue_ahead,
+            "scheduled_at": (job.get("extra_json") or {}).get("scheduled_at")
+            if isinstance(job.get("extra_json"), dict) else None,
             "submitted_count": int(job.get("submitted_count") or 0),
             "completed_count": int(job.get("completed_count") or 0),
             "failed_count": int(job.get("failed_count") or 0),
@@ -2371,6 +2431,87 @@ class StoryboardAgentCliService:
             ),
             "items": [self._batch_item_summary(item) for item in items],
         }
+
+    def retry_image_batch(
+        self,
+        job_id: int,
+        user_id: Optional[int] = None,
+        *,
+        item_ids: Optional[Sequence[int]] = None,
+    ) -> Dict[str, Any]:
+        """手动重试失败 item，并清除 session_waiting 暂停标记。
+
+        与自动会话恢复的区别：这是用户显式点击“重试”，只重置 FAILED item，
+        不碰 RUNNING/COMPLETED。降级单图提交失败保留 degraded 标记，继续走单图；
+        其他失败清除该标记，重新走正常宫格/单图主路径。
+        """
+        job = StoryboardImageBatchJobModel.get_by_id(int(job_id))
+        if not job:
+            raise StoryboardCliError("not_found", f"storyboard image batch not found: {job_id}")
+        if user_id and int(job.get("user_id") or 0) != int(user_id):
+            raise StoryboardCliError("forbidden", "storyboard image batch does not belong to user")
+
+        # 用户能调用重试接口说明当前请求已通过鉴权；立即解除等待标记，让批次
+        # 重新进入 list_active 调度名额。若会话随后再次失效，调度器会重新等待。
+        self._patch_job_extra(
+            job,
+            {"session_waiting": None, "session_waiting_since": None},
+        )
+        StoryboardImageBatchJobModel.update(
+            int(job_id),
+            status=StoryboardAutoGenerateConstants.BATCH_JOB_STATUS_RUNNING,
+            message="",
+        )
+
+        selected_ids = set()
+        for value in item_ids or []:
+            try:
+                selected_ids.add(int(value))
+            except (TypeError, ValueError):
+                continue
+
+        items = StoryboardImageBatchItemModel.list_by_job(int(job_id))
+        retried_count = 0
+        for item in items:
+            if int(item.get("status") or 0) != StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED:
+                continue
+            if selected_ids and int(item.get("id") or 0) not in selected_ids:
+                continue
+
+            extra = item.get("extra_json") if isinstance(item.get("extra_json"), dict) else {}
+            error_code = str(item.get("error_code") or "")
+            retry_extra = {
+                **extra,
+                "retry_count": int(extra.get("retry_count") or 0) + 1,
+                "last_retry_at": datetime.now().isoformat(timespec="seconds"),
+                "waiting": "",
+            }
+            if error_code != StoryboardAutoGenerateConstants.ERROR_GRID_FALLBACK_SUBMIT_FAILED:
+                # 只有降级单图提交失败保留一次性降级路径；宫格/依赖/普通提交失败
+                # 在手动重试时重新走主路径，避免永远只提交单图。
+                retry_extra["degraded_from_grid_to_single"] = False
+
+            StoryboardImageBatchItemModel.update(
+                int(item["id"]),
+                status=StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING,
+                error_code=None,
+                error_message=None,
+                ai_tool_id=None,
+                asset_id=None,
+                project_ids=None,
+                result_url=None,
+                extra_json=retry_extra,
+            )
+            retried_count += 1
+
+        self._update_image_batch_job_counts(int(job_id))
+        logger.info(
+            "[batch-retry] job=%s user=%s retried_items=%s",
+            job_id, job.get("user_id"), retried_count,
+        )
+        result = self.storyboard_image_batch_status(int(job_id), user_id=user_id)
+        result["retried_count"] = retried_count
+        return result
 
     def _resolve_batch_job_limit(self) -> int:
         """每轮 tick 推进的活跃批次上限，支持管理后台热更新。
@@ -2414,23 +2555,49 @@ class StoryboardAgentCliService:
             job = StoryboardImageBatchJobModel.get_by_id(int(job_id))
             jobs = [job] if job else []
         else:
-            jobs = StoryboardImageBatchJobModel.list_active(
+            # 等待用户会话的批次不占调度名额：先单独取出做对账/恢复/超时检查，再取
+            # 真正可推进的批次。两次查询之间批次状态可能翻转，按 id 去重。
+            jobs = self._list_session_waiting_jobs(
+                int(StoryboardAutoGenerateConstants.SESSION_WAITING_SCAN_LIMIT)
+            )
+            schedulable = StoryboardImageBatchJobModel.list_active(
                 int(limit_jobs or self._resolve_batch_job_limit())
             )
+            seen = {int(row["id"]) for row in jobs if row}
+            jobs = [
+                *jobs,
+                *(
+                    row for row in schedulable
+                    if row and int(row["id"]) not in seen
+                ),
+            ]
 
         submitted_count = 0
         processed_count = 0
+        # 单轮内同一用户的多个批次共用一次会话解析（每用户两条主键查询）。
+        session_cache: Dict[int, BackgroundSession] = {}
         for job in jobs:
             if not job:
                 continue
-            result = self._process_one_image_batch_job(job)
-            submitted_count += int(result.get("submitted_count") or 0)
             processed_count += 1
+            try:
+                result = self._process_one_image_batch_job(job, session_cache)
+            except Exception as exc:  # noqa: BLE001 - 单 job 异常不得阻塞同轮其他批次
+                logger.error(
+                    "[batch-scheduler] job=%s 调度异常，跳过本轮并保留状态等待下轮: %s",
+                    job.get("id"), exc, exc_info=True,
+                )
+                continue
+            submitted_count += int(result.get("submitted_count") or 0)
         return {
             "success": True,
             "processed_count": processed_count,
             "submitted_count": submitted_count,
         }
+
+    def _list_session_waiting_jobs(self, limit: int) -> List[Dict[str, Any]]:
+        """等待用户会话的活跃批次（不占 BATCH_SCHEDULER_JOB_LIMIT 名额）。"""
+        return StoryboardImageBatchJobModel.list_session_waiting(int(limit))
 
     def _parse_batch_item_time(self, value: Any) -> Optional[datetime]:
         if not value:
@@ -2505,6 +2672,8 @@ class StoryboardAgentCliService:
         job_id = int(job["id"])
         timeout_seconds = int(StoryboardAutoGenerateConstants.BATCH_RUNNING_ITEM_TIMEOUT_SECONDS)
         now = datetime.now()
+        # 等待用户会话的时间不计入运行超时：那段时间任务并未真正在跑。
+        session_waited_seconds = self._session_waited_seconds(job, now)
         grid_failed_statuses = {
             GridImageTaskStatus.FAILED,
             GridImageTaskStatus.TIMEOUT,
@@ -2584,7 +2753,9 @@ class StoryboardAgentCliService:
                         continue
 
             last_update = self._parse_batch_item_time(item.get("update_at") or item.get("updated_at") or item.get("create_at"))
-            if last_update and (now - last_update).total_seconds() > timeout_seconds:
+            if last_update and (
+                (now - last_update).total_seconds() - session_waited_seconds
+            ) > timeout_seconds:
                 self._fail_image_batch_item(
                     item,
                     error_code=StoryboardAutoGenerateConstants.ERROR_BATCH_ITEM_RUNNING_TIMEOUT,
@@ -2719,7 +2890,7 @@ class StoryboardAgentCliService:
                 result = self.generate_image(
                     scene_id=int(item["scene_id"]),
                     user_id=int(job["user_id"]),
-                    auth_token=job.get("auth_token") or "",
+                    auth_token=job_session_token(job),
                     mode=submit_mode,
                     asset_type=job.get("asset_type") or StoryboardAutoGenerateConstants.DEFAULT_ASSET_TYPE,
                     prompt=prompt,
@@ -2798,13 +2969,217 @@ class StoryboardAgentCliService:
             )
         return submitted_count
 
-    def _process_one_image_batch_job(self, job: Dict[str, Any]) -> Dict[str, Any]:
+    # ------------------------------------------------------------------
+    # 批次与用户会话：提交凭证取当前会话；无会话时等待而非判死
+    # ------------------------------------------------------------------
+
+    def _resolve_batch_session(
+        self,
+        job: Dict[str, Any],
+        session_cache: Optional[Dict[int, BackgroundSession]] = None,
+    ) -> BackgroundSession:
+        """解析批次归属用户的当前会话，单轮内按 user_id 去重。"""
+        user_id = int(job.get("user_id") or 0)
+        if session_cache is not None and user_id in session_cache:
+            return session_cache[user_id]
+        session = resolve_background_session(user_id)
+        if session_cache is not None:
+            session_cache[user_id] = session
+        return session
+
+    @staticmethod
+    def _merged_job_extra(job: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
+        """job.extra_json 应用 patch 后的结果（值为 None 表示删除键）；不修改 job。
+
+        必须在写库之前调用：合并基线只能取写库前的镜像，写库后再读可能已被改写。
+        """
+        current = job.get("extra_json") if isinstance(job.get("extra_json"), dict) else {}
+        merged = {**current}
+        for key, value in patch.items():
+            if value is None:
+                merged.pop(key, None)
+            else:
+                merged[key] = value
+        return merged
+
+    def _patch_job_extra(self, job: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
+        """局部更新 job.extra_json（None 表示删除键），并同步进程内镜像。
+
+        库里的 extra_json 走 JSON_MERGE_PATCH 局部合并，但调用方不能依赖 job dict
+        被原地改写——测试替身可能是整体替换——所以写库后以预先算好的合并结果覆盖镜像。
+        """
+        merged = self._merged_job_extra(job, patch)
+        StoryboardImageBatchJobModel.update(int(job["id"]), extra_json=patch)
+        job["extra_json"] = merged
+        return merged
+
+    def _session_waited_seconds(self, job: Dict[str, Any], now: datetime) -> float:
+        """批次累计等待用户会话的秒数（含当前仍在等待的部分）。"""
+        extra = job.get("extra_json") if isinstance(job.get("extra_json"), dict) else {}
+        waited = float(extra.get("session_waited_seconds") or 0)
+        since = self._parse_batch_item_time(extra.get("session_waiting_since"))
+        if since is not None:
+            waited += max(0.0, (now - since).total_seconds())
+        return waited
+
+    def _release_image_batch_session_wait(self, job: Dict[str, Any], items: List[Dict[str, Any]]) -> None:
+        """会话恢复：清掉等待标记并把等待时长累计下来，供运行超时扣减。"""
+        extra = job.get("extra_json") if isinstance(job.get("extra_json"), dict) else {}
+        if not extra.get("session_waiting"):
+            return
+        waited = float(extra.get("session_waited_seconds") or 0)
+        since = self._parse_batch_item_time(extra.get("session_waiting_since"))
+        if since is not None:
+            waited += max(0.0, (datetime.now() - since).total_seconds())
+        self._patch_job_extra(
+            job,
+            {
+                "session_waiting": None,
+                "session_waiting_since": None,
+                "session_waited_seconds": round(waited, 3),
+            },
+        )
+        for item in items:
+            item_extra = item.get("extra_json") if isinstance(item.get("extra_json"), dict) else {}
+            if item_extra.get("waiting") != "user_session":
+                continue
+            # 其余等待原因（场景参考图、前置分镜）由后续流程按需重写
+            next_extra = {**item_extra, "waiting": ""}
+            StoryboardImageBatchItemModel.update(int(item["id"]), extra_json=next_extra)
+            item["extra_json"] = next_extra
+        logger.info(
+            "[batch-session] job=%s user=%s 会话已恢复，批次继续（此前等待 %.0f 秒）",
+            job.get("id"), job.get("user_id"), waited,
+        )
+
+    def _fail_image_batch_for_session(
+        self,
+        job: Dict[str, Any],
+        items: List[Dict[str, Any]],
+        *,
+        error_code: str,
+        error_message: str,
+    ) -> Dict[str, Any]:
+        """会话不可恢复：未收口的项全部按同一原因失败，并清掉等待标记让批次进入终态。"""
+        constants = StoryboardAutoGenerateConstants
+        for item in items:
+            if int(item.get("status") or 0) not in (
+                constants.BATCH_ITEM_STATUS_PENDING,
+                constants.BATCH_ITEM_STATUS_RUNNING,
+            ):
+                continue
+            self._fail_image_batch_item(
+                item,
+                error_code=error_code,
+                error_message=error_message,
+                extra_json={"waiting": "", "failure_source": "user_session"},
+            )
+        self._patch_job_extra(
+            job,
+            {
+                "session_waiting": None,
+                "session_waiting_since": None,
+                "session_waited_seconds": None,
+            },
+        )
+        self._update_image_batch_job_counts(int(job["id"]))
+        return {"submitted_count": 0}
+
+    def _hold_image_batch_for_session(
+        self,
+        job: Dict[str, Any],
+        items: List[Dict[str, Any]],
+        session: BackgroundSession,
+    ) -> Dict[str, Any]:
+        """归属用户当前无可用会话：批次原地等待，超过上限或账号不可用时才失败收口。"""
+        constants = StoryboardAutoGenerateConstants
+        job_id = int(job["id"])
+        now = datetime.now()
+        if session.state == constants.SESSION_STATE_FORBIDDEN:
+            logger.warning(
+                "[batch-session] job=%s user=%s 账号不存在或已禁用，批次取消",
+                job_id, job.get("user_id"),
+            )
+            return self._fail_image_batch_for_session(
+                job, items,
+                error_code=constants.ERROR_USER_UNAVAILABLE,
+                error_message="账号不存在或已被禁用，批量生成任务已取消",
+            )
+
+        job_extra = job.get("extra_json") if isinstance(job.get("extra_json"), dict) else {}
+        since = self._parse_batch_item_time(job_extra.get("session_waiting_since"))
+        if since is None:
+            # 首次进入等待：落下等待起点，待提交项打标供界面展示「等待重新登录」。
+            logger.warning(
+                "[batch-session] job=%s user=%s 无有效会话（登出/被顶号/改密），"
+                "批次原地等待，重新登录后自动继续",
+                job_id, job.get("user_id"),
+            )
+            self._patch_job_extra(
+                job,
+                {"session_waiting": 1, "session_waiting_since": now.isoformat(timespec="seconds")},
+            )
+            for item in items:
+                if int(item.get("status") or 0) != constants.BATCH_ITEM_STATUS_PENDING:
+                    continue
+                extra = item.get("extra_json") if isinstance(item.get("extra_json"), dict) else {}
+                if extra.get("waiting") == "user_session":
+                    continue
+                next_extra = {**extra, "waiting": "user_session"}
+                StoryboardImageBatchItemModel.update(int(item["id"]), extra_json=next_extra)
+                item["extra_json"] = next_extra
+        elif (now - since).total_seconds() > int(constants.SESSION_WAIT_TIMEOUT_SECONDS):
+            hours = int(constants.SESSION_WAIT_TIMEOUT_SECONDS) // 3600
+            logger.warning(
+                "[batch-session] job=%s user=%s 等待会话超过 %s 小时，批次失败收口",
+                job_id, job.get("user_id"), hours,
+            )
+            return self._fail_image_batch_for_session(
+                job, items,
+                error_code=constants.ERROR_SESSION_WAIT_TIMEOUT,
+                error_message=f"登录状态失效超过 {hours} 小时，批量生成任务已取消",
+            )
+
+        self._update_image_batch_job_counts(job_id)
+        return {"submitted_count": 0}
+
+    def _process_one_image_batch_job(
+        self,
+        job: Dict[str, Any],
+        session_cache: Optional[Dict[int, BackgroundSession]] = None,
+    ) -> Dict[str, Any]:
         job_id = int(job["id"])
         job_extra = job.get("extra_json") if isinstance(job.get("extra_json"), dict) else {}
         generation_snapshots = job_extra.get('generation_snapshots') or {}
-        StoryboardImageBatchJobModel.update(job_id, status=StoryboardAutoGenerateConstants.BATCH_JOB_STATUS_RUNNING)
+        update_kwargs: Dict[str, Any] = {
+            "status": StoryboardAutoGenerateConstants.BATCH_JOB_STATUS_RUNNING,
+        }
+        if not job_extra.get("scheduled_at"):
+            # 首次拿到调度名额：落下 scheduled_at，状态接口据此区分「排队中」与「生成中」。
+            update_kwargs["extra_json"] = {
+                "scheduled_at": datetime.now().isoformat(timespec="seconds"),
+            }
+        # 合并结果在写库前算好：写库会改写 job 镜像，事后再合并会丢基线。
+        merged_extra = (
+            self._merged_job_extra(job, update_kwargs["extra_json"])
+            if "extra_json" in update_kwargs else None
+        )
+        StoryboardImageBatchJobModel.update(job_id, **update_kwargs)
+        if merged_extra is not None:
+            job_extra = job["extra_json"] = merged_extra
         items = StoryboardImageBatchItemModel.list_by_job(job_id)
+        # 已提交项的对账与归属用户的会话状态无关：等待期间照常收口。
         self._reconcile_running_image_batch_items(job, items)
+
+        # 提交凭证取归属用户的「当前有效会话」，而不是建批次那一刻的 token 快照：
+        # 单会话语义下用户重新登录即删旧 token，排队/运行中的批次会因快照失效被
+        # 401 判死（2026-12-06 批次 2903）。无可用会话时批次原地等待，不判死。
+        session = self._resolve_batch_session(job, session_cache)
+        if session.state != StoryboardAutoGenerateConstants.SESSION_STATE_OK:
+            return self._hold_image_batch_for_session(job, items, session)
+        self._release_image_batch_session_wait(job, items)
+        bind_job_session_token(job, session.auth_token)
+
         asset_type = (job.get("asset_type") or StoryboardAutoGenerateConstants.DEFAULT_ASSET_TYPE)
         if asset_type == "video":
             return self._process_one_video_batch_job(job, items)
@@ -2907,7 +3282,7 @@ class StoryboardAgentCliService:
                 result = self.generate_image(
                     scene_id=int(item["scene_id"]),
                     user_id=int(job["user_id"]),
-                    auth_token=job.get("auth_token") or "",
+                    auth_token=job_session_token(job),
                     mode=submit_mode,
                     asset_type=job.get("asset_type") or StoryboardAutoGenerateConstants.DEFAULT_ASSET_TYPE,
                     prompt=job.get("prompt"),
@@ -2973,7 +3348,7 @@ class StoryboardAgentCliService:
                         degraded_result = self.generate_image(
                             scene_id=int(item["scene_id"]),
                             user_id=int(job["user_id"]),
-                            auth_token=job.get("auth_token") or "",
+                            auth_token=job_session_token(job),
                             mode="text_to_image",
                             asset_type=job.get("asset_type") or StoryboardAutoGenerateConstants.DEFAULT_ASSET_TYPE,
                             prompt=job.get("prompt"),
@@ -3148,7 +3523,7 @@ class StoryboardAgentCliService:
                 result = self.generate_video(
                     scene_id=scene_id,
                     user_id=int(job["user_id"]),
-                    auth_token=job.get("auth_token") or "",
+                    auth_token=job_session_token(job),
                     mode="image_to_video",
                     prompt=job.get("prompt"),
                     ratio=job.get("ratio"),

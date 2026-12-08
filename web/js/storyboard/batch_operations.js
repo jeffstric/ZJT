@@ -1,7 +1,7 @@
 import state from './state.js';
 import * as api from './api.js';
 import { t } from './utils.js';
-import { autoCompleteMissingFirstFrames } from './auto_missing_images.js';
+import { autoCompleteMissingFirstFrames, autoImageBatchTakenOverMessage } from './auto_missing_images.js';
 import { autoCompleteMissingVideos } from './auto_missing_videos.js';
 import { pollSceneTaskStatus } from './polling.js';
 
@@ -46,7 +46,15 @@ export async function batchDeleteScenes(sceneIds) {
 export function generationResultMessage(kind, result = {}) {
     if (!result) return t('msg_batch_tasks_not_submitted', '{kind}任务未提交').replace('{kind}', kind);
     if ((result.code || result.error_code) === 'active_batch_exists') {
-        return t('msg_batch_already_running', '当前已有分镜图生成任务进行中，本次未重复提交');
+        // 分镜图批次被前端接管时带排队态：说明是排队中 / 生成中 / 等待重新登录，
+        // 而不是笼统的「进行中」。
+        return autoImageBatchTakenOverMessage(result)
+            || t('msg_batch_already_running', '当前已有分镜图生成任务进行中，本次未重复提交');
+    }
+    // 幂等复用了已有分镜图批次：前端已接管其进度，如实说明而非报「已提交 N 项」。
+    if (result.idempotent_reuse) {
+        return autoImageBatchTakenOverMessage(result)
+            || t('msg_batch_rejoined', '已接续当前故事板的分镜图任务进度');
     }
     const submitted = Number(result.submitted_count || 0);
     const skipped = Number(result.skipped_count || 0);

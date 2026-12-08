@@ -93,13 +93,19 @@ class TestAuthFailureStreakTermination(unittest.TestCase):
 
 
 class TestPollLoopAuthBranch(unittest.TestCase):
-    """process_grid_image_tasks 的 except 分支：认证失败达阈值即终止"""
+    """process_grid_image_tasks 的 except 分支：认证失败达阈值即终止。
+
+    轮询凭证现已改为归属用户的当前会话 token（见 test_grid_image_session.py）；
+    这里把会话固定为可用，专测「解析成功后 token 恰好被删」这一竞态的兜底。
+    """
 
     def setUp(self):
         grid_mod._auth_failure_streaks.clear()
+        grid_mod._session_unavailable_since.clear()
 
     def tearDown(self):
         grid_mod._auth_failure_streaks.clear()
+        grid_mod._session_unavailable_since.clear()
 
     def _poll_once(self, task):
         """模拟调度器对一个任务执行一轮轮询（复用生产代码路径）。
@@ -109,6 +115,11 @@ class TestPollLoopAuthBranch(unittest.TestCase):
         """
         status_calls = []
         with patch.object(grid_mod.GridImageTasksModel, "get_pending_tasks", return_value=[task]), \
+                patch.object(grid_mod, "resolve_background_session",
+                             side_effect=lambda user_id: grid_mod.BackgroundSession(
+                                 grid_mod.StoryboardAutoGenerateConstants.SESSION_STATE_OK,
+                                 task.auth_token,
+                             )), \
                 patch.object(grid_mod.GridImageTasksModel, "increment_try_count"), \
                 patch.object(grid_mod.GridImageTasksModel, "update_status",
                              side_effect=lambda **kw: status_calls.append(kw)), \
@@ -164,6 +175,11 @@ class TestPollLoopAuthBranch(unittest.TestCase):
         grid_mod._auth_failure_streaks[task.task_key] = 2  # 已连续 2 次
 
         with patch.object(grid_mod.GridImageTasksModel, "get_pending_tasks", return_value=[task]), \
+                patch.object(grid_mod, "resolve_background_session",
+                             side_effect=lambda user_id: grid_mod.BackgroundSession(
+                                 grid_mod.StoryboardAutoGenerateConstants.SESSION_STATE_OK,
+                                 task.auth_token,
+                             )), \
                 patch.object(grid_mod.GridImageTasksModel, "increment_try_count"), \
                 patch.object(grid_mod.GridImageTasksModel, "update_status"), \
                 patch.object(grid_mod, "_update_task_status_file"), \

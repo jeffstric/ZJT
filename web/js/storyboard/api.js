@@ -416,6 +416,13 @@ export async function getStoryboardImageBatchStatus(batchId) {
     return request(`/image-batches/${batchId}/status`);
 }
 
+export async function retryStoryboardImageBatch(batchId, itemIds = []) {
+    return request(`/image-batches/${batchId}/retry`, {
+        method: 'POST',
+        body: JSON.stringify({ item_ids: itemIds }),
+    });
+}
+
 export async function startSceneAgentChat(sceneId, data = {}) {
     return request(`/scene/${sceneId}/ai-chat`, { method: 'POST', body: JSON.stringify(data) });
 }

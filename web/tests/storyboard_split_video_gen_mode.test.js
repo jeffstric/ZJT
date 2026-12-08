@@ -29,8 +29,12 @@ describe('storyboard split video gen mode', () => {
 
     it('skips auto first-frame completion in reference mode', () => {
         const source = readSource('web/js/storyboard/auto_missing_images.js');
-        expect(source).toMatch(
-            /export async function autoGenerateMissingFirstFrames\(\) \{\s*if \(state\.videoImageMode === 'multi_reference'\) return;/,
+        // multi_reference（参考生视频）仍须拦住自动补图提交（manual: false 路径）；
+        // 已有批次的恢复/失败接续允许先于该门禁执行（恢复不受模式限制）。
+        const fn = source.match(/export async function autoGenerateMissingFirstFrames\(\) \{[\s\S]*?\n\}/)?.[0];
+        expect(fn).toBeTruthy();
+        expect(fn).toMatch(
+            /if \(state\.videoImageMode === 'multi_reference'\) return;\s*await submitMissingFirstFrameBatch\(\{ manual: false \}\);/,
         );
     });
 });
