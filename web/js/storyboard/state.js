@@ -200,13 +200,19 @@ const state = {
         submitting: false,
     },
     mentionTab: 'character',
+    /** @ 之后的筛选词：弹窗打开期间输入到光标的文字，列表只留名称命中的条目
+     *  （见 mention_filter.js）。弹窗关闭即清空。 */
+    mentionQuery: '',
+    /** 键盘 ↑↓ 在弹窗可选项里的高亮下标；筛选词/tab 变化时归零 */
+    mentionActiveIndex: 0,
     /** 共享资产库提及条目：[{id, name, thumb}]（提及菜单/胶囊层共用）。
-     *  目录式懒加载后此池随浏览渐进填充，另由 chat_mention_chips.js 按
+     * 目录式懒加载后此池随浏览渐进填充，另由 chat_mention_chips.js 按
      *  历史 token 兜底拉取详情（见 ensureAssetMentionItemsByIds）。 */
     assetMentionItems: [],
     /** 资产 tab 目录两级懒加载视图（见 events.js loadAssetMentionPage）：
-     *  groups=分组目录；assets=某分组内资产（滚动翻页）。 */
-    assetMentionView: { mode: 'groups', groupId: null, groupName: '', page: 0, items: [], hasMore: false, loading: false },
+     *  groups=分组目录；assets=某分组内资产（滚动翻页）；
+     *  search=@ 后带筛选词，按 keyword 跨组搜索（同样翻页）。 */
+    assetMentionView: { mode: 'groups', groupId: null, groupName: '', keyword: '', page: 0, items: [], hasMore: false, loading: false },
     assetMentionGroups: [],
     assetMentionUngroupedCount: 0,
     assetMentionGroupsLoaded: false,

@@ -107,7 +107,7 @@ snapshot.ratio 优先于世界级 image_preferences 与默认 16:9**。仅改 sk
 视频模式下，参考图/首尾帧放在 `.chat-composer` 内：
 
 - **`.chat-textarea-row`**：仅 `.media-stack` + `textarea` 共享宽度（媒体固定约 64px，不挤工具栏）。
-- **`.chat-toolbar`**：单独满宽一行（齿轮 / 模式 / 首尾帧 / @ / 发送），发送按钮始终可见。在 `#chat-textarea` 里按下 `@`（含输入法提交的 `@` / `＠`）会打开同一个提及框，选中的角色、场景、道具或首尾帧标记插在光标处。全能参考下，分镜已有首帧图或尾帧图时，这两项固定在角色列表上方；首帧模式不显示。
+- **`.chat-toolbar`**：单独满宽一行（齿轮 / 模式 / 首尾帧 / @ / 发送），发送按钮始终可见。在 `#chat-textarea` 里按下 `@`（含输入法提交的 `@` / `＠`）会打开同一个提及框，选中的角色、场景、道具或首尾帧标记插在光标处。全能参考下，分镜已有首帧图或尾帧图时，这两项固定在角色列表上方；首帧模式不显示。`@` 之后继续输入的文字是筛选词（见下节「@ 提及：输入筛选」）。
 
 | 状态 | 表现 |
 |------|------|
@@ -124,6 +124,23 @@ snapshot.ratio 优先于世界级 image_preferences 与默认 16:9**。仅改 sk
 | `multi_reference` | 图1 / 图2 / …（按槽位顺序，不用「首帧」） |
 
 底层 `videoMediaItems[].role` 仍可为 `first_frame` / `last_frame` / `reference`（发送组装不变）。上传/删除 action 不变。
+
+### @ 提及：输入筛选
+
+触发字符 `@` **不写进正文**：弹窗打开时的光标位置记为触发点，之后输入到光标的文字就是**筛选词**，列表只留名称包含筛选词的条目（输入「李」只剩「李卫国」）；选中条目时把筛选词整段替换成 `@标记 `，筛选词不会残留在标记后面。纯文本计算收敛在 `web/js/storyboard/mention_filter.js`（`readMentionQuery` / `filterMentionItems` / `spliceMention`），分镜助手的 `.mention-popup` 与画面/视频提示词的 `.mention-dropdown` 共用同一套规则。
+
+- **匹配**：子串匹配，大小写 / 全半角不敏感（NFKC + 小写）；空筛选词列出全部。作用范围是当前 tab——角色 / 场景 / 道具按名称；全能参考下的首尾帧按钮按展示名（图1）或标记名（首帧图）一并筛；资产库 tab 见下。
+- **没有命中**：列表显示「没有匹配「筛选词」的角色」（i18n `msg_mention_no_match`；筛选词是用户输入，拼进 HTML 前转义）。
+- **结束提及**（关闭弹窗、正文保留）：筛选词里出现空白（空格 / 换行）；再按一次 `@`（以当前位置重新触发，筛选词从头算）；光标移出筛选词范围（方向键 / Home / End）；筛选词删空后再退格（吃掉这次退格，`@` 本就没写进正文，不误删）；Esc；点弹窗外面。
+- **键盘**：↑↓ 在可选项间移动高亮（首尾帧按钮在前、当前 tab 列表项在后），**Enter 选中高亮项而不是发送**——筛到一半误发会白扣算力；没有命中时 Enter 只关弹窗。弹窗没开时 Enter 照旧发送。
+- **中文输入法**：组词过程中的拼音不是最终文字，不参与筛选（列表保持不动），提交（`compositionend`）后才按最终文字筛；组词中的 Enter / 方向键 / 退格是给输入法的，不拦。发送分支同样不认组词确认的 Enter（WebKit 下 `isComposing=false` 但 `keyCode=229`，见 `isPlainEnter`）。
+- **资产库 tab**：带筛选词时不进目录，切 `search` 视图按 `keyword` 跨组搜索（`fetchMentionItemsPaged({ keyword })`，与 marketing_agent 同一模式）；输入 300ms 防抖后再发请求（`ASSET_MENTION_SEARCH_DEBOUNCE_MS`），等待期间上一轮结果先按新筛选词顶着显示（不闪成「加载中」），筛选词清空回分组目录。弹窗不在资产库 tab 时不为资产发搜索请求。
+- **工具栏 @ 按钮**：按下时不抢输入框焦点（`mousedown` preventDefault），输入框原本有焦点时，弹窗打开后可以直接接着打字筛选。
+- **会话过期**：提及过程中输入框被重建（后台任务完成重绘面板、正文换成了别的提示词）后触发点已失效，此时选中条目改为插在输入框当前光标处，不按过期位置替换（`insertSelectedChatMention` 校验筛选词仍在触发点上）。
+
+画面 / 视频提示词的 `.prompt-display` 编辑器是同一套规则的另一入口：`@` 后继续输入即筛选，选中插入 `【【角色】】` / `〖〖道具〗〗` / `@首帧图:xxxx`；替换筛选词前先用 `promptEditorSelectRange` 在 contenteditable 里圈住 `[触发点, 筛选词末尾)`，偏移按序列化后的纯文本计算（角色胶囊、换行是原子单位）。Enter 选中而不是换行，Esc 只关下拉、不退出编辑。
+
+测试：`web/tests/storyboard_mention_filter.test.js`（纯逻辑 + 弹窗渲染）、`web/tests/storyboard_mention_flow.test.js`（jsdom 里挂真实事件监听走通两条入口的端到端流程，含输入法组词 / 提交）。
 
 ### 上传与发送
 

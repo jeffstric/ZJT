@@ -62,6 +62,7 @@ import {
     isPreviewMediaBusy,
 } from './playback.js';
 import { syncChatMentionChips, shortImageId } from './chat_mention_chips.js';
+import { filterMentionItems } from './mention_filter.js';
 import {
     SCENE_AUDIO_MODE,
     resolveSceneAudioMode,
@@ -2817,16 +2818,45 @@ function renderFrameMentionButtons() {
     if (!videoChat || state.videoImageMode !== 'multi_reference') return '';
     const frames = mentionableVideoFrameUrls();
     const labels = frameMentionRowLabels();
-    const buttons = [];
+    const rows = [];
     if (frames.frame_first_url) {
         // token 携带图片唯一短 id：插入后底层文本与胶囊展示一致，服务端按前缀语义解析
-        buttons.push(renderFrameMentionButton(`首帧图:${shortImageId(frames.frame_first_url)}`, frames.frame_first_url, labels.first));
+        rows.push({ token: `首帧图:${shortImageId(frames.frame_first_url)}`, url: frames.frame_first_url, label: labels.first, name: '首帧图' });
     }
     if (frames.frame_last_url) {
-        buttons.push(renderFrameMentionButton(`尾帧图:${shortImageId(frames.frame_last_url)}`, frames.frame_last_url, labels.last));
+        rows.push({ token: `尾帧图:${shortImageId(frames.frame_last_url)}`, url: frames.frame_last_url, label: labels.last, name: '尾帧图' });
     }
+    // @ 后带筛选词时一并筛：展示名（图1）或标记名（首帧图）命中即保留
+    const buttons = filterMentionItems(rows, state.mentionQuery, (row) => [row.label, row.name])
+        .map((row) => renderFrameMentionButton(row.token, row.url, row.label));
     if (!buttons.length) return '';
     return `<div class="mention-frames">${buttons.join('')}</div>`;
+}
+
+/** 提及弹窗各 tab 的名称文案：无匹配空态里用（「没有匹配「李」的角色」） */
+const MENTION_TAB_LABELS = {
+    character: ['label_character', '角色'],
+    scene: ['label_scene', '场景'],
+    prop: ['label_prop', '道具'],
+    asset: ['label_asset', '资产'],
+};
+
+/** @ 之后带了筛选词却没有命中时的空态；筛选词是用户输入，必须转义 */
+function mentionNoMatchNote() {
+    const [key, fallback] = MENTION_TAB_LABELS[state.mentionTab] || MENTION_TAB_LABELS.character;
+    const note = i18nT('msg_mention_no_match', '没有匹配「{q}」的{kind}')
+        .replace('{q}', state.mentionQuery || '')
+        .replace('{kind}', i18nT(key, fallback));
+    return `<div class="empty-note">${escapeHtml(note)}</div>`;
+}
+
+function renderAssetMentionItem(item) {
+    return `<button data-mention-item="${escapeHtml('资产:' + item.id)}" data-hover-preview="${escapeHtmlAttr(item.thumb || '')}"><img src="${escapeHtml(getThumbnailUrl(item.thumb, 24))}" alt=""><span>${escapeHtml(item.name || ('资产' + item.id))}</span></button>`;
+}
+
+/** 资产条目的匹配文本：与列表展示名一致（无名资产展示为「资产{id}」 */
+function assetMentionItemName(item) {
+    return item.name || ('资产' + item.id);
 }
 
 /**
@@ -2834,8 +2864,11 @@ function renderFrameMentionButtons() {
  * - groups 模式：分组目录（全部资产/未分组/各分组，带计数）；
  * - assets 模式：「← 返回资产目录」+ 组内资产条目（滚动到底翻页，
  *   翻页加载见 events.js loadAssetMentionPage / bindMentionListScroll）。
+ * @ 后带了筛选词则不进目录，直接渲染跨组搜索结果（renderAssetMentionSearch）。
  */
 function renderAssetMentionList() {
+    const query = state.mentionQuery || '';
+    if (query) return renderAssetMentionSearch(query);
     const view = state.assetMentionView;
     if (view.mode === 'groups') {
         const dirs = [
@@ -2849,8 +2882,7 @@ function renderAssetMentionList() {
         return dirs.join('') + loading;
     }
     const back = `<button type="button" class="mention-back-item" data-mention-back><span>←</span><span>${escapeHtml(i18nT('mention_back_to_groups', '返回资产目录'))}${view.groupName ? ' · ' + escapeHtml(view.groupName) : ''}</span></button>`;
-    const items = view.items.map((item) =>
-        `<button data-mention-item="${escapeHtml('资产:' + item.id)}" data-hover-preview="${escapeHtmlAttr(item.thumb || '')}"><img src="${escapeHtml(getThumbnailUrl(item.thumb, 24))}" alt=""><span>${escapeHtml(item.name || ('资产' + item.id))}</span></button>`).join('');
+    const items = view.items.map(renderAssetMentionItem).join('');
     const empty = (view.items.length || view.loading)
         ? ''
         : `<div class="empty-note">${escapeHtml(i18nT('msg_no_asset_library_items', '资产库为空，可在各页面生成图片后入库'))}</div>`;
@@ -2858,6 +2890,20 @@ function renderAssetMentionList() {
         ? `<div class="empty-note">${escapeHtml(i18nT('msg_loading', '加载中…'))}</div>`
         : (view.items.length && !view.hasMore ? `<div class="empty-note">${escapeHtml(i18nT('msg_no_more_items', '已全部加载'))}</div>` : '');
     return back + items + empty + footer;
+}
+
+/**
+ * 资产库关键字搜索（@ 后带筛选词，见 events.js syncAssetMentionQuery）：
+ * 条目来自 lite 接口的 keyword 搜索，滚动到底翻页。新筛选词的请求在途时，
+ * 先把上一轮结果按新筛选词过滤顶着显示，避免每敲一个字列表都闪成「加载中」。
+ */
+function renderAssetMentionSearch(query) {
+    const view = state.assetMentionView;
+    const loading = `<div class="empty-note">${escapeHtml(i18nT('msg_loading', '加载中…'))}</div>`;
+    const pending = view.loading || view.mode !== 'search' || view.keyword !== query;
+    const items = filterMentionItems(view.items, query, assetMentionItemName).map(renderAssetMentionItem).join('');
+    if (!items) return pending ? loading : mentionNoMatchNote();
+    return items + (pending ? loading : (view.hasMore ? '' : `<div class="empty-note">${escapeHtml(i18nT('msg_no_more_items', '已全部加载'))}</div>`));
 }
 
 function renderMentionPopup() {
@@ -2868,7 +2914,8 @@ function renderMentionPopup() {
         prop: state.props,
         asset: state.assetMentionItems || [],
     };
-    const items = groups[state.mentionTab] || [];
+    // @ 之后输入到光标的文字是筛选词（见 mention_filter.js）：只留名称命中的条目
+    const items = filterMentionItems(groups[state.mentionTab] || [], state.mentionQuery);
     const frameButtons = renderFrameMentionButtons();
     const isAssetTab = state.mentionTab === 'asset';
     return `
@@ -2886,10 +2933,40 @@ function renderMentionPopup() {
                     : items.map(item => {
                         const preview = item.avatar || item.reference_image || '';
                         return `<button data-mention-item="${escapeHtml(item.name)}"${preview ? ` data-hover-preview="${escapeHtmlAttr(preview)}"` : ''}>${item.avatar ? `<img src="${escapeHtml(getThumbnailUrl(item.avatar, 24))}" alt="">` : ''}<span>${escapeHtml(item.name)}</span></button>`;
-                    }).join('') || `<div class="empty-note">${i18nT('msg_no_assets', '暂无资产')}</div>`
+                    }).join('') || (state.mentionQuery ? mentionNoMatchNote() : `<div class="empty-note">${i18nT('msg_no_assets', '暂无资产')}</div>`)
                 }
             </div>
         </div>`;
+}
+
+/** 提及弹窗当前可选项：首尾帧按钮在前、当前 tab 列表项在后（键盘 ↑↓/Enter 与渲染共用同一顺序） */
+export function mentionPopupButtons(root = document) {
+    return Array.from(root.querySelectorAll('.mention-popup .mention-frames button, .mention-popup .mention-list button'));
+}
+
+/**
+ * 键盘高亮第 state.mentionActiveIndex 个可选项并滚入视野。
+ * 弹窗每次重绘（筛选 / 翻页 / 切 tab）都经 syncModals 重新套用，高亮不丢。
+ */
+export function highlightMentionActive() {
+    const buttons = mentionPopupButtons();
+    buttons.forEach((btn, idx) => btn.classList.toggle('active', idx === state.mentionActiveIndex));
+    const current = buttons[state.mentionActiveIndex];
+    if (current) scrollMentionRowIntoView(current);
+}
+
+/** 把条目滚到所属 .mention-list 的可见范围内。只滚列表自身，不用 scrollIntoView：
+ *  它会连带滚动固定定位弹窗背后的页面。提示词 @ 下拉（events.js）共用。 */
+export function scrollMentionRowIntoView(row) {
+    const list = row.closest('.mention-list');
+    if (!list) return;
+    const rowRect = row.getBoundingClientRect();
+    const boxRect = list.getBoundingClientRect();
+    if (rowRect.top < boxRect.top) {
+        list.scrollTop -= boxRect.top - rowRect.top;
+    } else if (rowRect.bottom > boxRect.bottom) {
+        list.scrollTop += rowRect.bottom - boxRect.bottom;
+    }
 }
 
 function renderModelConfigModal() {
@@ -4071,6 +4148,7 @@ export function syncModals() {
         el.scrollTop = top;
         el.scrollLeft = left;
     });
+    if (state.showMentionPopup) highlightMentionActive();
     return true;
 }
 
