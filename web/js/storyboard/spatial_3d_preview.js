@@ -1196,34 +1196,123 @@ export function aimHeldProps(ctx) {
 }
 
 /**
- * 角色 0.5 米内、没交到手里的道具，如果已经钻到身体前方 0.34 米以内，就推到小腿前方。
- * 不看蹲、坐或任何姿态词。已经在脸前方的道具留在原处，不再拉向身体中心。
- * 手里的道具不走这里，改由 placeHeldProps 放到掌心。
+ * 人偶自身坐标系下的紧凑包围盒：把 root 下所有可见网格的顶点（蒙皮人偶取当前
+ * 姿态顶点）变换到 frameInv 坐标系后求 min/max。调用方须先更新 world 矩阵。
+ */
+function posedLocalBox(THREE, root, frameInv) {
+    const box = new THREE.Box3();
+    const vertex = new THREE.Vector3();
+    const toFrame = new THREE.Matrix4();
+    root.traverse((node) => {
+        if (!(node.isMesh || node.isSkinnedMesh) || node.visible === false) return;
+        const position = node.geometry && node.geometry.attributes && node.geometry.attributes.position;
+        if (!position) return;
+        toFrame.multiplyMatrices(frameInv, node.matrixWorld);
+        for (let index = 0; index < position.count; index += 1) {
+            vertex.fromBufferAttribute(position, index);
+            if (node.isSkinnedMesh && typeof node.boneTransform === 'function') {
+                node.boneTransform(index, vertex);
+            }
+            vertex.applyMatrix4(toFrame);
+            box.expandByPoint(vertex);
+        }
+    });
+    return box;
+}
+
+/**
+ * 道具与人偶的真实几何关系（在人偶自身坐标系里比较，朝向任意角度都不失真）。
+ * 返回 null 表示不相交；否则给出相交体积、相交体积占道具体积的比例、道具中心
+ * 是否落在人偶盒内。按渲染出来的样子算：没写 build 的道具是占位球，也按球的
+ * 体积参与。
+ */
+function measurePropBodyOverlap(THREE, group, actor, bodyBox) {
+    if (!bodyBox || bodyBox.isEmpty()) return null;
+    group.updateMatrixWorld(true);
+    const frameInv = actor.matrixWorld.clone().invert();
+    const propBox = posedLocalBox(THREE, group, frameInv);
+    if (propBox.isEmpty()) return null;
+    const overlapBox = propBox.clone().intersect(bodyBox);
+    if (overlapBox.isEmpty()) return null;
+    const propSize = propBox.getSize(new THREE.Vector3());
+    const overlapSize = overlapBox.getSize(new THREE.Vector3());
+    const propVolume = propSize.x * propSize.y * propSize.z;
+    const overlapVolume = overlapSize.x * overlapSize.y * overlapSize.z;
+    return {
+        overlapVolume,
+        // 薄片网格体积为 0：相交即按全量算，避免除零
+        ratio: propVolume > 1e-9 ? overlapVolume / propVolume : 1,
+        centerInBody: bodyBox.containsPoint(propBox.getCenter(new THREE.Vector3())),
+    };
+}
+
+/**
+ * 没交到手里、且被人偶挡住的道具，推到小腿前方（前方 0.34 米、横向 ≤0.12 米）。
+ * 已经在身前 0.34 米以外的道具留在原处。手里的道具不走这里，改由 placeHeldProps
+ * 放到掌心。
+ *
+ * 「被挡」按真实几何判定（world300 分镜6「贴纸浮空」案，2026-12-08，
+ * docs/storyboard/spatial_3d_preview_design.md §26）：道具盒与人偶盒相交，且
+ * 「道具中心落在人偶盒内」或「相交体积 ≥ 道具体积的 25%」。旧判据只看水平距离
+ * 0.5 米 + 前向投影 0.34 米，贴墙的通知在角色身侧也会被搬到面前悬空。
+ * 布景世界的固定件（isWorldClone）不参与：位置由世界代码定，不是手持道具。
  */
 function liftHandheldProps(ctx) {
+    const THREE = ctx.THREE;
     const MIN_FRONT = 0.34;
+    const MIN_OVERLAP_RATIO = 0.25;
+    // 粗筛：人偶盒离原点最远不到 0.65 米、道具最长边 ≤0.8 米，原点相距超过 1.5 米不可能相交
+    const BROAD_PHASE_DIST = 1.5;
+    // 没有几何能力的引擎桩：代码坐标是真源，不动道具
+    if (typeof THREE.Box3 !== 'function' || typeof THREE.Matrix4 !== 'function') return;
+    const actors = Object.values(ctx.actors || {});
+    if (!actors.length) return;
+    // 人偶盒只取决于姿态，一次重放里每个角色只算一遍
+    const bodyBoxes = new Map();
+    const bodyBoxOf = (actor) => {
+        let box = bodyBoxes.get(actor);
+        if (!box) {
+            actor.updateMatrixWorld(true);
+            box = posedLocalBox(THREE, actor, actor.matrixWorld.clone().invert());
+            bodyBoxes.set(actor, box);
+        }
+        return box;
+    };
     for (const group of Object.values(ctx.props || {})) {
-        if (group.userData && group.userData.holdActor) continue;
-        let nearest = null;
-        let nearestD = Infinity;
-        for (const [name, actor] of Object.entries(ctx.actors || {})) {
-            const d = Math.hypot(group.position.x - actor.position.x, group.position.z - actor.position.z);
-            if (d < nearestD) {
-                nearestD = d;
-                nearest = { name, actor };
+        const data = group.userData || {};
+        if (data.holdActor || data.isWorldClone) continue;
+        let target = null;
+        for (const actor of actors) {
+            const yaw = Number(actor.rotation && actor.rotation.y) || 0;
+            const dx = group.position.x - actor.position.x;
+            const dz = group.position.z - actor.position.z;
+            if (Math.hypot(dx, dz) > BROAD_PHASE_DIST) continue;
+            if (dx * Math.sin(yaw) + dz * Math.cos(yaw) >= MIN_FRONT) continue;
+            let overlap = null;
+            try {
+                overlap = measurePropBodyOverlap(THREE, group, actor, bodyBoxOf(actor));
+            } catch (error) {
+                ctx.replayWarnings.push(
+                    `道具「${data.propName || ''}」与角色的几何相交判定失败，保留代码位置：`
+                    + ((error && error.message) || String(error)),
+                );
+                continue;
+            }
+            if (!overlap || (!overlap.centerInBody && overlap.ratio < MIN_OVERLAP_RATIO)) continue;
+            // 同时被多个角色挡住时，推到挡得最多的那个身前
+            if (!target || overlap.overlapVolume > target.overlap.overlapVolume) {
+                target = { actor, overlap };
             }
         }
-        if (!nearest || nearestD > 0.5) continue;
-        const actor = nearest.actor;
+        if (!target) continue;
+        const actor = target.actor;
         const yaw = Number(actor.rotation && actor.rotation.y) || 0;
         const forwardX = Math.sin(yaw);
         const forwardZ = Math.cos(yaw);
-        const dx = group.position.x - actor.position.x;
-        const dz = group.position.z - actor.position.z;
-        const front = dx * forwardX + dz * forwardZ;
-        if (front >= MIN_FRONT) continue;
         const rightX = -Math.cos(yaw);
         const rightZ = Math.sin(yaw);
+        const dx = group.position.x - actor.position.x;
+        const dz = group.position.z - actor.position.z;
         let lateral = dx * rightX + dz * rightZ;
         if (lateral > 0.12) lateral = 0.12;
         if (lateral < -0.12) lateral = -0.12;
