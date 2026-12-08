@@ -20,6 +20,7 @@ from model.storyboard_image_batch import StoryboardImageBatchItemModel
 from model.storyboard_scene import StoryboardSceneModel
 from script_writer_core.constant import ItemType
 from script_writer_core.mcp_tool import submit_grid_image_task
+from services.background_session_service import job_session_token
 from services.storyboard_reference_prompt_service import (
     extract_storyboard_reference_names,
     select_reference_variant_for_asset,
@@ -492,7 +493,7 @@ class StoryboardFirstFrameGridService:
             prompts=prompts,
             manifest=manifest,
             per_scene_indices=per_scene_indices,
-            auth_token=str(job.get("auth_token") or ""),
+            auth_token=job_session_token(job),
             previous_grid_prompt_context=(previous_reference or {}).get("grid_prompt_group_context"),
             rewriter_instruction=prompt_policy.rewriter_instruction(),
             spatial_reviewer_instruction=prompt_policy.spatial_reviewer_instruction(),
@@ -536,7 +537,7 @@ class StoryboardFirstFrameGridService:
         result = submit_grid_image_task(
             user_id=str(job.get("user_id") or ""),
             world_id=str(storyboard.get("world_id") or ""),
-            auth_token=str(job.get("auth_token") or ""),
+            auth_token=job_session_token(job),
             item_names=item_names,
             prompts=prompts,
             item_type=ItemType.STORYBOARD_FIRST_FRAME_GRID,

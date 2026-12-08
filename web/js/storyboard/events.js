@@ -92,7 +92,9 @@ import {
 import {
     autoCompleteMissingFirstFrames,
     autoGenerateMissingFirstFrames,
+    autoImageBatchTakenOverMessage,
     resetAutoMissingImagesFlag,
+    retryFailedImageBatch,
 } from './auto_missing_images.js';
 import { getAutoCompleteSummary } from './auto_missing_images_state.js';
 import { autoCompleteMissingVideos } from './auto_missing_videos.js';
@@ -1759,12 +1761,31 @@ async function handleAction(action, target) {
     if (action === 'auto-complete-missing-frames') {
         if (target.dataset.batchLocked === 'true' || target.getAttribute('aria-disabled') === 'true') {
             const summary = getAutoCompleteSummary();
-            const count = summary.batch.totalCount || summary.missingCount || 0;
-            notify(t('msg_scenes_queued_wait', '已有 {n} 个分镜正在排队或生成，请等待当前任务完成。').replace('{n}', String(count)));
+            const batch = summary.batch;
+            // 排队中要说清楚排在第几位：批次创建即 running，只说「正在生成」
+            // 会让高峰期的用户以为卡死（2026-12-06 批次 2903）。
+            if (batch.queueState === 'waiting_session') {
+                notify(t('msg_batch_waiting_session', '分镜图任务在等待重新登录，重新登录后会自动继续。'));
+            } else if (batch.queueState === 'queued' && batch.queueAhead > 0) {
+                notify(t('msg_batch_queued_ahead', '分镜图任务排队中，前面还有 {n} 个任务，请稍候。')
+                    .replace('{n}', String(batch.queueAhead)));
+            } else {
+                const count = batch.totalCount || summary.missingCount || 0;
+                notify(t('msg_scenes_queued_wait', '已有 {n} 个分镜正在排队或生成，请等待当前任务完成。').replace('{n}', String(count)));
+            }
             return;
         }
         if (target.disabled) return;
-        await autoCompleteMissingFirstFrames();
+        const result = await autoCompleteMissingFirstFrames();
+        // 已有批次被接续时给出反馈，不再静默（区分排队中 / 生成中 / 等待重新登录）
+        const takenOverMessage = autoImageBatchTakenOverMessage(result);
+        if (takenOverMessage) showToast(takenOverMessage, 'info', 5000);
+        return;
+    }
+
+    if (action === 'retry-image-batch-failures') {
+        if (target.disabled) return;
+        await retryFailedImageBatch();
         return;
     }
 

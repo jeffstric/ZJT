@@ -120,7 +120,7 @@ The batch command requires a non-empty `auth_token`. It skips scenes that alread
 `auto-generate-missing-images` is idempotent while a matching orchestration job is still active. The backend stores an `idempotency_key` in `storyboard_image_batch_job.extra_json`, derived from the storyboard, user, asset type, sequence mode, image mode, selected image task, ratio, image size, count, limit, prompt, source image, and `stop_on_error`.
 
 - If the same request is repeated while the previous batch is `pending` or `running`, the service returns the existing batch status with `idempotent_reuse=true` and does not create another job or another set of items.
-- If the same storyboard and asset type already has an active batch with different generation parameters, the service raises `active_batch_exists`. The HTTP endpoint maps it to `409`, including the active batch id and mode in the response payload.
+- If the same storyboard and asset type already has an active batch with different generation parameters, the service raises `active_batch_exists`. The HTTP endpoint maps it to `409`, including the active batch id and mode in the response payload, plus `active_queue_state` / `active_queue_ahead` (see "批次排队态与界面反馈") so the frontend can say whether the existing batch is queued, waiting for sign-in, or already generating.
 - Once a batch reaches a terminal state (`completed`, `failed`, or `partial`), a new request may be created. Scenes that already have a selected result URL are still skipped by planning, so failed or still-missing scenes can be retried without regenerating completed frames.
 
 ## Sequence Modes
@@ -128,6 +128,30 @@ The batch command requires a non-empty `auth_token`. It skips scenes that alread
 `auto-generate-missing-images` creates a storyboard image batch orchestration job and returns `batch_id` immediately. The job is advanced solely by the scheduler (`task/storyboard_image_batch_task.py` → `process_image_batch_jobs`), which runs every `StoryboardAutoGenerateConstants.BATCH_SCHEDULER_INTERVAL_SECONDS` (7s). The HTTP handler intentionally does **not** advance the job synchronously: doing so would race with the scheduler and could double-submit the same pending item (producing two `ai_tools` records with identical prompts for one scene). The orchestration job never writes generation tasks directly; it calls `generate_image()` only when an item is ready.
 
 Each tick advances only the oldest N active jobs (`StoryboardImageBatchJobModel.list_active`, ordered by `id ASC`), where N is the hot-updatable system config `storyboard.batch_scheduler_job_limit` (default `StoryboardAutoGenerateConstants.BATCH_SCHEDULER_JOB_LIMIT = 10`, clamped to `[BATCH_SCHEDULER_JOB_LIMIT_MIN, BATCH_SCHEDULER_JOB_LIMIT_MAX]` = 1–200; adjust it in the admin panel "系统配置" page, effective within ~30s without restart). When peak-hour active jobs exceed N, newer jobs queue behind older long-running batches (serial `balanced`/`quality` chains drain slowly) and their items stay `pending` — the user-visible symptom is "storyboard images never generate". Raising N widens fairness; the clamp bounds per-tick reconciliation cost.
+
+Batches that are **waiting for the owner's session** (`extra_json.session_waiting=1`, see "批次与用户会话") are excluded from `list_active` and therefore do not consume any of the N slots: they never submit anyway, and holding a slot would only lengthen the queue at peak hours. They are picked up by `StoryboardImageBatchJobModel.list_session_waiting` (bounded by `SESSION_WAITING_SCAN_LIMIT`) and only reconciled / resumed / timed out in the same tick.
+
+### 批次排队态与界面反馈
+
+批次**一创建即置 `running`**（`_persist_image_batch_planned_counts` 发现有待提交项就置 running），单看 `status` 分不清「还没排到」和「已在生成」。2026-12-06 批次 2903 即典型：高峰期活跃批次超过调度上限，批次在队列里排了 23 分钟，界面一直显示「补全中 0/7」，后台没有任何 `ai_tools` 落库。为此补充两个口径：
+
+- **调度器首次处理某个批次时**，在 `storyboard_image_batch_job.extra_json.scheduled_at` 落下时间戳（仅首次，与置 running 的那条 UPDATE 合并写入）。`scheduled_at` 存在 ⇔ 已拿到过调度名额。
+- **状态接口 / 409 载荷**据此给出排队态（`StoryboardAgentCliService._batch_queue_state`）：
+
+| `queue_state` | 含义 | `queue_ahead` |
+|---------------|------|---------------|
+| `queued` | 已创建，尚未拿到调度名额 | 排在前面、会占用调度名额的活跃批次数（`count_active_before`，过滤条件与 `list_active` 完全一致） |
+| `waiting_session` | 等待归属用户重新登录 | `null` |
+| `running` | 已被调度器处理过，正在推进 | `null` |
+| `completed` / `failed` / `partial` | 终态，沿用 `status` 名 | `null` |
+
+`scheduled_at` 上线前创建的存量批次没有该字段：只要已有 `running`/`completed` 的 item 就视为已开始，避免部署瞬间被误报成排队中。`status` 字段的取值保持不变，`queue_state` 是纯新增字段，旧客户端不受影响。
+
+**界面反馈**（`web/js/storyboard/auto_missing_images*.js`）：
+
+- 批次排队中，一键补全按钮显示「排队中（前面还有 N 个任务）」而不是「补全中 0/N」；按钮锁定时点按同样告知排在第几位。等待重新登录时显示「登录已失效，重新登录后自动继续」。
+- 提交收到 `409 active_batch_exists` 或幂等复用已有批次时，前端接管该批次的轮询，并**给出提示**（`autoImageBatchTakenOverMessage`）——此前 409 被静默吞掉，用户点了按钮没有任何反馈。
+- 批次进入 `failed` / `partial` 时弹出原因（`batchTerminalNotice`）：跳过 `previous_group_failed` / `dependency_failed` 这类级联码去找根因；已知技术码给短标签，其余剥掉 `grid fallback submit failed:` / `宫格生图失败:` 前缀后透出后端 `error_message`（截断 80 字）。提示只经 `showToast`（`textContent`）输出，不拼 `innerHTML`。
 
 Because the handler returns before the scheduler submits anything, the response's `submitted_count` is **not** "tasks already pushed this tick". It is the fixed **planned count** for this round (`pending` + `already_running` items), written once at plan time and never mutated by later ticks. Poll the status endpoint to follow actual progress through the `pending` → `running` → `completed`/`failed` transitions (see "Status Response Fields" below). Do **not** interpret `submitted_count` as a live submission counter.
 
@@ -201,7 +225,12 @@ Existing completed scenes participate in dependencies. For example, if A1 alread
 | `submitted_count` | **Planned count** for this round (`pending` + `running` at plan time). Fixed once written; does not change across scheduler ticks. Use `pending`/`running`/`completed` to follow live progress. |
 | `completed_count` / `failed_count` / `skipped_count` | Legacy snake_case mirrors of `completed` / `failed` / `skipped` (kept for backward compatibility). |
 | `status` | Job-level status name: `pending` / `running` / `completed` / `failed` / `partial`. |
-| `items[]` | Per-scene detail (`status`, `plan_status`, `project_ids`, `result_url`, `error_code`, …). |
+| `queue_state` | Queue state: `queued` (created, not yet picked up by the scheduler) / `waiting_session` (waiting for the owner to sign in again) / `running` (already picked up). Terminal states pass the `status` name through. See "批次排队态与界面反馈". |
+| `queue_ahead` | Number of schedulable active batches ahead of this one; only meaningful when `queue_state=queued`, otherwise `null`. |
+| `scheduled_at` | Timestamp of the first scheduler tick that picked this batch up (`null` until then). |
+| `items[]` | Per-scene detail (`status`, `plan_status`, `project_ids`, `result_url`, `error_code`, `waiting`, …). `waiting=user_session` marks an item held because the owner has no valid session. |
+
+新增失败码（`items[].error_code`）：`session_wait_timeout`（等待用户会话超过 24 小时）、`user_unavailable`（账号不存在或已被禁用/待审核），详见「批次与用户会话」。
 
 Polling rule of thumb: keep polling until `status` is terminal (`completed` / `failed` / `partial`) **and** there are no `pending`/`running` items.
 
@@ -216,6 +245,34 @@ Polling rule of thumb: keep polling until `status` is terminal (`completed` / `f
 | `[batch-tick]` | `_process_one_image_batch_job` 每轮开始 | 本轮各 item 状态快照（pending/running/completed/failed + 依赖项） |
 | `[batch-dep]` | 依赖检查处 | **核心**：pending item 的依赖项状态与 result_url 取值——`reference_url=None (依赖完成但无结果URL！)` 的 WARNING 即为链式参考丢失的直接证据 |
 | `[batch-submit]` | 提交后 | 实际提交的 mode 与 source_image——`source_image=None (⚠️未使用前一分镜)` 的 WARNING 表示该分镜未带前帧参考 |
+| `[batch-session]` | `_hold_image_batch_for_session` / `_release_image_batch_session_wait` | 批次进入等待会话（WARNING，仅首次）、会话恢复（INFO，含此前等待秒数）、超时/禁用收口（WARNING）。排查「批次迟迟不动」时先看有没有该 tag：有则是用户登出/被顶号，不是调度或生成故障 |
+
+## 批次与用户会话（auth 快照失效）
+
+**背景（2026-12-06，批次 2903）**：批次 job 行在创建时存入用户的 `auth_token` 快照，调度器每次提交（宫格、降级单图、视频批次）都复用它；`grid_image_tasks` 行同理。而系统是**单会话语义**——重新登录、登出、改密、管理员禁用都会删除旧 token（`docs/backend/auth_token_401_semantics.md`）。批次排队 23 分钟期间用户重新登录，轮到它时快照已失效：宫格提交被 `/api/image-edit` 以 `401 登录已过期` 打回，降级单图仍用同一个失效 token 再次 401，整批 7 项被判死；同一天另有 3 个批次同样倒在这条链路上。
+
+**修复**：新增 `services/background_session_service.py` 作为批次调度器与宫格 worker 的公共咽喉，按任务归属 `user_id` 解析**当前有效会话**（`resolve_background_session`），提交/轮询凭证不再取快照：
+
+| 状态 | 判定 | 调用方行为 |
+|------|------|-----------|
+| `ok` | 用户 `status=NORMAL` 且 `user_tokens` 中有未过期 token | 以该 token 继续；调度器把它挂在 job dict 的 `_session_auth_token` 上，各提交点经 `job_session_token(job)` 读取（宫格 worker 直接覆盖进程内 `task.auth_token`） |
+| `waiting` | 用户当前没有任何有效 token（登出/被顶号/改密后尚未重新登录） | **原地等待，不判死**：批次保持 pending/running，待提交 item 标 `waiting=user_session`，job 标 `session_waiting=1` + `session_waiting_since`；宫格任务暂停轮询且不消耗 `try_count` |
+| `forbidden` | 用户不存在或被禁用/待审核 | 立即失败收口（批次 item → `user_unavailable`；宫格任务 → FAILED 并联动批次项）。即使残留 token 也不得继续消耗算力，所以先校验状态再取 token |
+
+关键语义：
+
+- **先校验用户状态再取 token**：被禁用账号的 token 会被吊销，但不依赖这一点；状态非正常一律 `forbidden`。
+- **等待上限** `SESSION_WAIT_TIMEOUT_SECONDS`（24 小时）：自**首次**进入等待起累计（跨多次等待累加为 `extra_json.session_waited_seconds`），超过后所有未收口 item 以 `session_wait_timeout` 失败、批次进入终态。
+- **等待期间已提交项照常对账**：`_reconcile_running_image_batch_items` 与会话状态无关，先于会话判断执行。已提交到上游的任务（`ai_tools`）其轮询/入账/退费本就不依赖用户 token（`task/visual_task.py`）。
+- **等待时长不计入运行超时**：`BATCH_RUNNING_ITEM_TIMEOUT_SECONDS`（2 小时）的判定会扣掉 `session_waited_seconds` + 当前仍在等待的部分；宫格任务则靠不递增 `try_count` 避免耗尽 `max_attempts`。否则长时间登出的用户一回来会发现自己的批次「运行超时」。
+- **恢复**：会话重新可用时清掉等待标记、累计等待时长、清 item 的 `waiting`，并在**同一轮**直接续跑。等待中的批次不占调度名额，靠 `list_session_waiting` 的独立扫描回到调度。
+- **宫格 worker**（`task/grid_image_task.py`）：轮询 `get-status`、成功回写（`update_*_json`）、失败重提交全部改用当前会话 token；无会话时暂停，等待起点只存进程内存（调度进程重启后重新计时，至多多等一个上限周期）；`user_id` 列是 varchar，解析不出正整数的历史脏任务沿用快照走旧行为，不因此被判死；E2E 挡板任务（mock project_id）跳过会话解析，保持挡板原有行为。
+- **轮询鉴权改走 Authorization 头**：`get-status` 的 token 此前拼在 URL query 里（会经 Referer/访问日志泄漏），已按前端安全红线 X3 改为请求头。
+- **连续 401 终止兜底保留**（`GridConfig.AUTH_FAILURE_TERMINATION_LIMIT`）：覆盖「解析成功后、请求发出前 token 恰好被删」的竞态。
+- **快照列保留**：`storyboard_image_batch_job.auth_token` / `grid_image_tasks.auth_token` 照常写入，仅作未经会话解析时（如直接调用内部方法）的回落，不改表结构。
+- **未纳入本次**：`agent_tasks`、`script_split_task`、`location_multi_angle_task` 等其它后台链路仍是 token 快照模式，存在同类风险。
+
+诊断日志 tag：`[batch-session]`。防回归测试：`tests/services/test_background_session_service.py`、`tests/storyboard/test_storyboard_batch_session.py`、`tests/task/test_grid_image_session.py`、`web/tests/storyboard_batch_session_feedback.test.js`。
 
 排查步骤：复现问题后 `grep "batch-dep\|batch-submit" logs/app.*.log`，定位目标分镜 item 编号，查看其依赖项在提交时刻的状态与 result_url 是否为空。
 
@@ -295,13 +352,15 @@ Submitted or already-running scenes are passed to the existing polling function,
 - if the batch is still `pending/running`, the UI restores `state.autoImageBatch`, locks the button, and continues polling;
 - if the batch is terminal, the cache is cleared and remaining blank scenes become manually completable;
 - if the cached value is legacy `'1'`, invalid JSON, or belongs to a different storyboard, it is deleted and the current missing-frame check runs normally;
-- if a submit receives HTTP `409 active_batch_exists`, the frontend reads `active_batch_id` (or `payload.active_batch_id` if a nested payload is returned), takes over that batch, and polls it instead of creating a duplicate job.
+- if a submit receives HTTP `409 active_batch_exists`, the frontend reads `active_batch_id` (or `payload.active_batch_id` if a nested payload is returned), takes over that batch, and polls it instead of creating a duplicate job. The submit function returns a structured result (`{ success: false, code: 'active_batch_exists', taken_over: true, queue_state, queue_ahead }`) instead of `null`, and the callers surface it: the one-click path shows a toast via `autoImageBatchTakenOverMessage` (排队中 / 等待重新登录 / 进行中), the manual batch-selection path reuses the same wording in `generationResultMessage`. An idempotent reuse (`idempotent_reuse=true`) is reported as "已接续当前故事板的分镜图任务进度" rather than "已提交 N 项".
 
 由于该缓存以 `storyboardId` 为 key，而「删除所有分镜后重新拆分」时 `storyboardId` 不变、分镜集合却被重建，因此 `events.js` 在 `generate-from-script-confirm` 成功后、调用 `autoGenerateMissingFirstFrames()` 之前，会先调用 `resetAutoMissingImagesFlag(storyboardId)` 清除缓存并重置内存中的 `autoImageBatch`，保证重新拆分后总能重新触发一次自动生成。
 
 ## Auth Boundary
 
 Storyboard-level HTTP routes parse the real user from `Authorization: Bearer <auth_token>` and overwrite any caller-provided `user_id`. The route bodies call the shared command service through `asyncio.to_thread()`, keeping synchronous database and service work off the FastAPI event loop.
+
+The scheduler side no longer trusts the `auth_token` snapshot stored at batch creation: every submit re-resolves the owner's current session through `services/background_session_service.py` (see "批次与用户会话"), waiting instead of failing when the user has no valid session.
 
 ## 首帧图 CDN 分发（带宽优化）
 

@@ -721,14 +721,16 @@ function renderAutoCompleteControl() {
     const lockedAttrs = vm.locked ? 'aria-disabled="true" data-batch-locked="true"' : '';
     const disabledAttr = vm.disabled ? 'disabled' : '';
     const busyAttr = vm.busy ? 'aria-busy="true"' : '';
+    const action = vm.retryFailed ? 'retry-image-batch-failures' : 'auto-complete-missing-frames';
+    const title = vm.title || i18nT('title_batch_complete_first_frames', '批量补全缺失首帧');
     return `
         <button
             class="${vm.className}"
-            data-action="auto-complete-missing-frames"
+            data-action="${action}"
             ${lockedAttrs}
             ${disabledAttr}
             ${busyAttr}
-            title="${i18nT('title_batch_complete_first_frames', '批量补全缺失首帧')}"
+            title="${escapeHtml(title)}"
         >${icon(vm.icon, 15)} <span>${escapeHtml(vm.label)}</span></button>`;
 }
 

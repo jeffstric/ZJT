@@ -80,6 +80,17 @@ curl "$BASE_URL/api/storyboard/image-batches/<batch_id>/status" \
 
 The response status includes `pending`, `running`, `completed`, `failed`, and `partial`.
 
+## 失败项手动重试与跨标签页恢复
+
+会话等待、排队位次和 `queue_state` 的完整说明见 `docs/storyboard/storyboard_auto_missing_images.md`。本节补充手动恢复入口：
+
+- `POST /api/storyboard/image-batches/<batch_id>/retry`，可选 body `{"item_ids":[...]}`。接口使用当前登录会话鉴权，并校验批次归属。
+- 重试只重置 `failed` item，不触碰 `pending/running/completed`；旧 `asset_id/ai_tool_id/project_ids/result_url` 与错误信息会清空，避免调度对账再次读到旧失败资产。
+- `grid_fallback_submit_failed` 保留 `degraded_from_grid_to_single=True`，继续走单图兜底；`grid_first_frame_failed`、普通提交失败和依赖失败清除该标记，重新走正常宫格/单图主路径。
+- 重试同时清除 job 的 `extra_json.session_waiting/session_waiting_since`，使批次重新进入 `list_active` 调度名额；若当前仍无有效会话，调度器会再次进入等待。返回体在 status 结构上增加 `retried_count`。
+- 前端在批次终态且存在失败项时显示“重试失败图片 N 项”；`batchId` 同时写入 `sessionStorage` 与 `localStorage`（含 `userId`，换账号自动丢弃），新标签页/重开页面也可恢复。
+- `multi_reference` 只阻止自动提交缺失首帧，不再阻止已有批次的状态恢复；恢复异常、轮询连续失败或长时间无进展都会给出可见提示。
+
 ## Script splitting behavior
 
 The same `sequence_mode` is submitted when generating storyboard scenes from a script. `speed` and `balanced` retain the existing serial segment checkpoint path. Enterprise `quality` first asks the planning LLM for a schema v2 global physical-space contract, then generates up to three independent script segments concurrently. Segment boundaries remain semantic LLM decisions and every generated source segment is hard-limited to 1500 characters.
