@@ -88,11 +88,37 @@ def test_exported_archive_can_be_imported(archive_format, tmp_path):
             import_service.shutil.rmtree(extract_dir, ignore_errors=True)
 
 
+def test_export_allows_tool_cache_dir_in_release(tmp_path):
+    """跑过测试的 Release 带 .pytest_cache：导出不能被当成「夹带杂物」拒绝。
+
+    存量 Release 的摘要可能把缓存目录算进去，导出时保留它才能在另一环境
+    导入时对得上摘要（导入端默认不剔除噪声目录）。
+    """
+
+    release_dir = _write_release(tmp_path)
+    cache_dir = release_dir / ".pytest_cache" / "v" / "cache"
+    cache_dir.mkdir(parents=True)
+    (cache_dir / "nodeids").write_text("[]\n", encoding="utf-8")
+    version, digest = _release_identity(release_dir)
+    artifact = export_service.create_release_export(
+        release_dir,
+        module_id="vendor.demo",
+        version=version,
+        code_digest=digest,
+        archive_format="zip",
+    )
+    try:
+        with zipfile.ZipFile(artifact.path) as archive:
+            names = archive.namelist()
+        assert any(name.startswith(".pytest_cache/") for name in names)
+    finally:
+        artifact.cleanup()
+
+
 def test_rar_export_invokes_external_encoder(monkeypatch, tmp_path):
     release_dir = _write_release(tmp_path)
     version, digest = _release_identity(release_dir)
     calls = []
-
     def fake_run(command, **kwargs):
         calls.append((command, kwargs))
         Path(command[-2]).write_bytes(b"Rar!\x1a\x07\x01\x00archive")

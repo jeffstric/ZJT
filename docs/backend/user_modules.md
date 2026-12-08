@@ -372,6 +372,16 @@ manifest 档位写法与任务 `power_modifiers` 键大小写不同时（如 `48
 `invalid_size_reason()` 这类校验直接 `Rejected`，别等 ComfyUI 跑起来才失败。
 事故复盘见 `docs/backend/incidents/2026-12-08-h3-i2v-local-comfyui-size-not-multiple-of-32.md`。
 
+**Release 产物不得夹带工具缓存目录。** Release 顶层只允许
+`README.md / manifest.json / src / tests / vendor`；跑过测试的工作目录会留下
+`.pytest_cache`（还有 `.mypy_cache` / `.ruff_cache` / `.tox`），它们不属于模块产物，
+会让后台导出/导入直接 400（"压缩包内存在与接口模块无关的内容"）。平台的发布流程
+（staging→release 拷贝）已剔除这些目录，摘要计算也不把它们计入
+（`compute_release_digest(ignore_noise_dirs=True)` 默认行为），因此同一份代码在不同机器上
+摘要一致；命令行发布时也要用 `shutil.copytree(..., ignore=...)` 排除它们，
+或在 Release 目录内跑测试时加 `-p no:cacheprovider`。
+事故复盘见 `docs/backend/incidents/2026-12-08-user-module-release-noise-cache-export-400.md`。
+
 绑定数据存于 `user_module_task_binding` 表（alembic 迁移 `20260820_module_binding`）。
 实现方数字 ID 从 `USER_MODULE_IMPL_ID_BASE`（9000）预留区间顺序分配且不回收，与核心
 数字 `implementation` ID 不冲突；实现方名形如 `user_module:<module_id>:<operation>`。

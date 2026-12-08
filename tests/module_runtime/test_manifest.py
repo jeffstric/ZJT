@@ -140,11 +140,41 @@ def test_compute_release_digest_changes_with_source(tmp_path: Path):
     driver_path = source / "driver.py"
     driver_path.write_text("value = 1\n", encoding="utf-8")
     (tmp_path / "manifest.json").write_text(
-        json.dumps(valid_manifest(code_digest=None), ensure_ascii=False), encoding="utf-8"
+        json.dumps(valid_manifest(code_digest=None), ensure_ascii=False)
     )
     first = compute_release_digest(tmp_path)
     driver_path.write_text("value = 2\n", encoding="utf-8")
     assert compute_release_digest(tmp_path) != first
+
+
+def test_tool_cache_dirs_do_not_change_digest(tmp_path: Path):
+    """工具缓存目录（.pytest_cache 等）不参与摘要：同一份代码摘要必须一致。"""
+
+    release = _write_digest_release(tmp_path / "release")
+    clean_digest = compute_release_digest(release)
+
+    cache = release / ".pytest_cache" / "v" / "cache"
+    cache.mkdir(parents=True)
+    (cache / "nodeids").write_text("[]\n", encoding="utf-8")
+    (release / ".pytest_cache" / "README.md").write_text("cache\n", encoding="utf-8")
+
+    assert compute_release_digest(release) == clean_digest
+    # 含缓存目录的旧算法摘要仍然可以算出来，用于兼容存量 Release
+    assert compute_release_digest(release, ignore_noise_dirs=False) != clean_digest
+
+
+def test_release_digest_matches_accepts_legacy_digest_with_cache_dir(tmp_path: Path):
+    """存量 Release 把缓存目录算进了摘要：仍要能校验通过。"""
+
+    release = _write_digest_release(tmp_path / "release")
+    cache = release / ".pytest_cache"
+    cache.mkdir()
+    (cache / "README.md").write_text("cache\n", encoding="utf-8")
+    legacy_digest = compute_release_digest(release, ignore_noise_dirs=False)
+
+    # 含缓存目录的旧摘要与新摘要不同，但旧摘要仍要能校验通过
+    assert legacy_digest != compute_release_digest(release)
+    assert release_digest_matches(release, legacy_digest)
 
 
 def test_normalized_digest_tolerates_crlf_and_utf8_bom(tmp_path: Path):

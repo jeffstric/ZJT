@@ -538,7 +538,6 @@ def test_approval_marks_ready_only_after_supervisor_validation(tmp_path: Path):
     assert supervisor.request.release_id == 41
     release_path = workspace.module_root / state["release_path"]
     assert not (release_path / ".generation.lock").exists()
-
     # 重复发布同一摘要是幂等的，不会覆盖不可变 Release。
     state["status"] = "validated"
     state["validation"] = {"ok": True}
@@ -547,6 +546,27 @@ def test_approval_marks_ready_only_after_supervisor_validation(tmp_path: Path):
     atomic_write_json(workspace.staging_path(generation_id) / ".generation-state.json", state)
     republished = workspace.publish_staged(generation_id)
     assert republished["release_id"] == 41
+
+
+def test_publish_excludes_tool_cache_dirs_from_release(tmp_path: Path):
+    """草稿里跑过测试会留下 .pytest_cache：发布产物不能夹带它。
+
+    缓存目录不参与摘要，所以它既不会让审核摘要失效，也不会进 Release。
+    """
+
+    FakeRegistry.statuses = {}
+    supervisor = HealthySupervisor()
+    workspace, generation_id, service = _create_valid_generation(tmp_path, supervisor)
+    cache_dir = workspace.staging_path(generation_id) / ".pytest_cache" / "v" / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "nodeids").write_text("[]\n", encoding="utf-8")
+
+    state = asyncio.run(service.approve(generation_id, "admin-1"))
+
+    assert state["status"] == "approved"
+    release_path = workspace.module_root / state["release_path"]
+    assert not (release_path / ".pytest_cache").exists()
+    assert (release_path / "src" / "driver.py").exists()
 
 
 def test_failed_runtime_validation_cannot_become_ready(tmp_path: Path):

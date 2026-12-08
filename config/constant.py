@@ -198,6 +198,16 @@ USER_MODULE_IMPORT_MAX_FILE_BYTES = 16 * 1024 * 1024
 USER_MODULE_EXPORT_ARCHIVE_TIMEOUT_SECONDS = 120
 USER_MODULE_RAR_EXECUTABLE_ENV_NAME = "ZJT_USER_MODULE_RAR_EXECUTABLE"
 USER_MODULE_RELEASE_NOISE_FILENAMES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini"})
+# 工具缓存目录：跑过 pytest/mypy/ruff 的工作目录会留下这些目录，
+# 它们既不是模块产物，也不该进 Release 摘要（否则同一份代码在不同机器上
+# 摘要不同，跨环境导入要靠 reseal 才能过）。
+USER_MODULE_RELEASE_NOISE_DIRNAMES = frozenset({
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".ipynb_checkpoints",
+})
 USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX = "._"
 # 导入 Release 的顶层内容白名单（与发布产物布局一致）；其余一律视为杂物拒绝。
 USER_MODULE_IMPORT_ALLOWED_TOP_LEVEL = frozenset({"manifest.json", "README.md", "src", "tests", "vendor"})

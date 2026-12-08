@@ -16,6 +16,7 @@ from config.constant import (
     USER_MODULE_MAX_MANIFEST_BYTES,
     USER_MODULE_MEDIA_DRIVER_PROTOCOL,
     USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX,
+    USER_MODULE_RELEASE_NOISE_DIRNAMES,
     USER_MODULE_RELEASE_NOISE_FILENAMES,
     USER_MODULE_RPC_PROTOCOL_VERSION,
     USER_MODULE_SDK_VERSION,
@@ -172,8 +173,22 @@ def _normalized_text_bytes(data: bytes) -> bytes:
     return text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
 
 
+def _has_noise_dir(path: Path, root: Path) -> bool:
+    """路径是否落在工具缓存目录里（.pytest_cache 等）。"""
+
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        return False
+    return any(part in USER_MODULE_RELEASE_NOISE_DIRNAMES for part in parts)
+
+
 def compute_release_digest(
-    release_dir: Path, *, legacy: bool = False, windows_order: bool = False
+    release_dir: Path,
+    *,
+    legacy: bool = False,
+    windows_order: bool = False,
+    ignore_noise_dirs: bool = True,
 ) -> str:
     """计算不可变 Release 摘要；Manifest 仅排除自身的 code_digest 字段。
 
@@ -183,6 +198,12 @@ def compute_release_digest(
     在两个平台相反），因此旧算法在 Windows 与 Linux 上对同一批文件会得到
     不同摘要。windows_order=True 复现"发布机为 Windows"的旧版排序，供
     release_digest_matches 兜底校验 Windows 上发布的存量摘要。
+
+    ignore_noise_dirs=True（默认）跳过工具缓存目录（.pytest_cache 等）：
+    它们是跑测试留下的产物，不属于模块代码，同一份代码在不同机器上应当
+    得到同一摘要。存量 Release 若把缓存目录算进了摘要，可用
+    release_digest_matches 的兜底候选校验；旧平台版本不认识缓存目录，
+    但新发布的 Release 目录里没有缓存目录，两边算出的摘要仍然一致。
     """
 
     root = Path(release_dir).resolve(strict=True)
@@ -206,6 +227,11 @@ def compute_release_digest(
             or not path.name.startswith(USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX)
         )
         and "__pycache__" not in path.parts
+        and (
+            legacy
+            or not ignore_noise_dirs
+            or not _has_noise_dir(path, root)
+        )
     ]
 
     def _order_key(path: Path) -> str:
@@ -265,13 +291,23 @@ def compute_release_digest(
 
 
 def release_digest_matches(release_dir: Path, expected: str) -> bool:
-    """校验 Release 摘要：规范化 → 旧算法(Linux 序) → 旧算法(Windows 序)。
+    """校验 Release 摘要：规范化（忽略工具缓存目录）→ 规范化（含缓存目录）
+    → 旧算法(Linux 序) → 旧算法(Windows 序)。
 
-    旧算法的文件排序随发布机的平台而异（Path 比较在 Windows 上大小写不
-    敏感），两种排序都要兜底，Windows 上发布的存量 Release 在 Linux 导入
+    旧算法的文件排序随发布机的平台而异（Path 比较在 Windows 上大小写
+    不敏感），两种排序都要兜底，Windows 上发布的存量 Release 在 Linux 导入
     端才能验过；规范化算法本身按 NFC posix 字符串排序，天然平台无关。
+
+    第二候选（含工具缓存目录）用于校验把缓存目录算进摘要的存量 Release：
+    工具缓存目录后来才被排除在摘要外，老摘要仍要能验过。
     """
-    for kwargs in ({}, {"legacy": True}, {"legacy": True, "windows_order": True}):
+    candidates = (
+        {},
+        {"ignore_noise_dirs": False},
+        {"legacy": True},
+        {"legacy": True, "windows_order": True},
+    )
+    for kwargs in candidates:
         try:
             if compute_release_digest(release_dir, **kwargs) == expected:
                 return True
