@@ -1969,10 +1969,22 @@
             } catch (error) {
                 hideTypingIndicator();
                 clearTimeout(timeoutId);
-                if (error.name === 'AbortError') {
-                    showError(tOr('error_orchestrator_timeout', '请求超时。剧本编排系统需要较长时间处理，请稍后重试。'));
-                } else {
-                    showError(tOr('error_send_message_failed', '发送消息失败: {error}', { error: error.message }));
+                if (error && error.authExpired) {
+                    // 登录过期 / 账号不一致：handleTokenExpired / handleUserMismatch 已接管
+                    //（自动续期刷新页面或跳登录页），这里只收尾，不再叠加报错
+                    isProcessing = false;
+                    const sendBtn = document.getElementById('send-btn');
+                    sendBtn.disabled = false;
+                    sendBtn.classList.remove('sending');
+                    return;
+                }
+                // 用户在视频提取等待中移除了附件（error.cancelled）：按「未发送」收尾，不弹错误
+                if (!(error && error.cancelled)) {
+                    if (error.name === 'AbortError') {
+                        showError(tOr('error_orchestrator_timeout', '请求超时。剧本编排系统需要较长时间处理，请稍后重试。'));
+                    } else {
+                        showError(tOr('error_send_message_failed', '发送消息失败: {error}', { error: error.message }));
+                    }
                 }
                 if (hasVideoAttachment && !taskCreated) {
                     removeLastUserBubble();

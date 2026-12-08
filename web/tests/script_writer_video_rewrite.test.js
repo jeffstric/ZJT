@@ -13,9 +13,15 @@ function createVideoHarness({
     transientFailures = 0,
     statusAlwaysFail = false,
     statusMissing = false,
+    statusHangs = false,
+    statusUnauthorized = false,
+    statusForbidden = false,
+    runningPolls = 0,
 } = {}) {
     const calls = [];
     let remainingTransientFailures = transientFailures;
+    let remainingRunningPolls = runningPolls;
+    const updateStatus = vi.fn();
     const fetchMock = vi.fn((url, options = {}) => {
         calls.push({ url, options });
         if (url === '/api/upload-agent-video') {
@@ -25,6 +31,30 @@ function createVideoHarness({
             });
         }
         if (String(url).includes('/video-script-extract/status/')) {
+            if (statusHangs) {
+                // 请求挂起不返回：只有被 abort 时才失败，用于验证单次查询超时
+                return new Promise((_, reject) => {
+                    options.signal.addEventListener('abort', () => {
+                        const abortError = new Error('The user aborted a request.');
+                        abortError.name = 'AbortError';
+                        reject(abortError);
+                    });
+                });
+            }
+            if (statusUnauthorized) {
+                return Promise.resolve({
+                    ok: false,
+                    status: 401,
+                    json: async () => ({ token_expired: true, error: '登录已过期' }),
+                });
+            }
+            if (statusForbidden) {
+                return Promise.resolve({
+                    ok: false,
+                    status: 403,
+                    json: async () => ({ error: '无权访问' }),
+                });
+            }
             if (statusMissing) {
                 return Promise.resolve({
                     ok: false,
@@ -36,6 +66,13 @@ function createVideoHarness({
                 if (remainingTransientFailures > 0) remainingTransientFailures -= 1;
                 // 瞬时 5xx 通常无 JSON body，模拟成空对象以覆盖通用兜底文案
                 return Promise.resolve({ ok: false, status: 502, json: async () => ({}) });
+            }
+            if (remainingRunningPolls > 0) {
+                remainingRunningPolls -= 1;
+                return Promise.resolve({
+                    ok: true,
+                    json: async () => ({ success: true, task: { status: 'running', stage: 'llm', progress: {} } }),
+                });
             }
             return Promise.resolve({
                 ok: true,
@@ -77,9 +114,11 @@ function createVideoHarness({
         sessionId: '11111111-1111-4111-8111-111111111111',
         AUTH_TOKEN: 'token-1',
         showError: vi.fn(),
-        updateStatus: vi.fn(),
+        updateStatus,
         setTimeout,
         clearTimeout,
+        // 已等待时长依赖 Date.now()：传入主域的 Date，假定时器推进时才会同步前进
+        Date,
         console,
     };
     vm.runInNewContext(videoSource, context);
@@ -236,6 +275,201 @@ describe('剧本智能体视频上传与改写', () => {
         await expect(api.prepareMessage('改写')).rejects.toThrow('任务不存在或已过期');
         const statusCalls = calls.filter(call => call.url.includes('/video-script-extract/status/'));
         expect(statusCalls).toHaveLength(1);
+    });
+
+    it('单次状态查询挂起按瞬时失败处理：约 2 分钟内报错，不会无限期卡住', async () => {
+        vi.useFakeTimers();
+        try {
+            const { api, calls } = createVideoHarness({ statusHangs: true });
+            await api.handleFile({ name: 'sample.mp4' });
+
+            let outcome = null;
+            const pending = api.prepareMessage('改写').then(
+                () => { outcome = 'resolved'; },
+                error => { outcome = error; },
+            );
+            // 前 4 次「20s 超时 + 3s 间隔」仍在容忍重试，未报错
+            await vi.advanceTimersByTimeAsync(90000);
+            expect(outcome).toBeNull();
+
+            // 第 5 次挂起超时后放弃：5 × 20s + 4 × 3s = 112s
+            await vi.advanceTimersByTimeAsync(30000);
+            await pending;
+            expect(outcome.message).toBe('视频理解进度查询失败');
+            const statusCalls = calls.filter(call => call.url.includes('/video-script-extract/status/'));
+            expect(statusCalls).toHaveLength(5);
+            expect(api.hasVideo()).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('登录过期（401）立即终止等待并交给页面统一处理，不按瞬时失败重试', async () => {
+        const { api, calls, context } = createVideoHarness({ statusUnauthorized: true });
+        context.checkTokenExpired = vi.fn(() => true);
+        await api.handleFile({ name: 'sample.mp4' });
+
+        const error = await api.prepareMessage('改写').catch(err => err);
+
+        expect(error.authExpired).toBe(true);
+        const statusCalls = calls.filter(call => call.url.includes('/video-script-extract/status/'));
+        expect(statusCalls).toHaveLength(1);
+        expect(context.checkTokenExpired).toHaveBeenCalledTimes(1);
+        const [payload, response] = context.checkTokenExpired.mock.calls[0];
+        expect(payload.token_expired).toBe(true);
+        expect(response.status).toBe(401);
+    });
+
+    it('其余鉴权失败（403）重试无益，立即透出服务端原因', async () => {
+        const { api, calls } = createVideoHarness({ statusForbidden: true });
+        await api.handleFile({ name: 'sample.mp4' });
+
+        await expect(api.prepareMessage('改写')).rejects.toThrow('无权访问');
+        const statusCalls = calls.filter(call => call.url.includes('/video-script-extract/status/'));
+        expect(statusCalls).toHaveLength(1);
+    });
+
+    it('等待中移除视频立即停止轮询，并通知发送链路按取消收尾', async () => {
+        vi.useFakeTimers();
+        try {
+            const { api, calls } = createVideoHarness({ runningPolls: 99 });
+            await api.handleFile({ name: 'sample.mp4' });
+
+            let outcome = null;
+            const pending = api.prepareMessage('改成悬疑风格').then(
+                () => { outcome = 'resolved'; },
+                error => { outcome = error; },
+            );
+            await vi.advanceTimersByTimeAsync(1000);
+            api.clear();
+            await vi.advanceTimersByTimeAsync(3000);
+            await pending;
+
+            expect(outcome.cancelled).toBe(true);
+            const statusCalls = calls.filter(call => call.url.includes('/video-script-extract/status/'));
+            expect(statusCalls).toHaveLength(1);
+            expect(api.hasAttachment()).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('等待期间状态栏显示已等待时长，翻译缺失时回退中文', async () => {
+        vi.useFakeTimers();
+        try {
+            const { api, context } = createVideoHarness({ runningPolls: 3 });
+            await api.handleFile({ name: 'sample.mp4' });
+
+            const pending = api.prepareMessage('改成悬疑风格');
+            await vi.advanceTimersByTimeAsync(9000);
+            const message = await pending;
+
+            expect(message).toContain('旁白：原视频台词');
+            const statuses = context.updateStatus.mock.calls.map(call => call[0]);
+            expect(statuses[statuses.length - 1]).toContain('正在撰写视频提取稿');
+            expect(statuses[statuses.length - 1]).toContain('（已等待 00:06）');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('已等待时长跟随语言包文案', async () => {
+        vi.useFakeTimers();
+        try {
+            const { api, context } = createVideoHarness({ runningPolls: 1 });
+            context.window.t = (key, params) => (
+                key === 'script_video_elapsed' ? `(waited ${params.elapsed})` : key
+            );
+            await api.handleFile({ name: 'sample.mp4' });
+
+            const pending = api.prepareMessage('改成悬疑风格');
+            await vi.advanceTimersByTimeAsync(3000);
+            await pending;
+
+            const statuses = context.updateStatus.mock.calls.map(call => call[0]);
+            expect(statuses[statuses.length - 1]).toContain('(waited 00:00)');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    // 提取 sendMessage 的 catch 收尾段单独执行：验证取消 / 登录过期静默收尾，
+    // 以及普通失败路径（报错 + 撤回气泡 + 恢复草稿）未被改动影响
+    function runSendCatch(error) {
+        const bodyStart = writerSource.indexOf('} catch (error) {', writerSource.indexOf('async function sendMessage('))
+            + '} catch (error) {'.length;
+        const bodyEnd = writerSource.indexOf('async function checkTaskStatus', bodyStart);
+        const body = writerSource.slice(bodyStart, bodyEnd)
+            .replace(/(?:\s*\/\/[^\n]*)+\s*$/, '')   // 去掉其后函数的注释行
+            .replace(/\}\s*\}\s*$/, '');              // 去掉 catch 与 sendMessage 的收尾花括号
+        const sendBtn = { disabled: true, classList: { remove: vi.fn() } };
+        const input = { value: '', style: {} };
+        const state = {
+            timeoutId: undefined,
+            hasVideoAttachment: true,
+            taskCreated: false,
+            customMessage: null,
+            isSystemMessage: false,
+            displayMessage: '改成悬疑风格',
+            isProcessing: true,
+            hideTypingIndicator: vi.fn(),
+            clearTimeout: vi.fn(),
+            showError: vi.fn(),
+            updateStatus: vi.fn(),
+            removeLastUserBubble: vi.fn(),
+            syncSendBtnLayout: vi.fn(),
+            tOr: (key, fallback, params) => (
+                params ? fallback.replace(/\{(\w+)\}/g, (_, name) => params[name]) : fallback
+            ),
+            document: {
+                getElementById: id => (id === 'send-btn' ? sendBtn : input),
+            },
+        };
+        vm.runInNewContext(`(function (error) {${body}})`, state)(error);
+        return { state, sendBtn, input };
+    }
+
+    it('发送链路：取消移除视频时静默收尾，不弹错误', () => {
+        const { state, sendBtn, input } = runSendCatch(
+            Object.assign(new Error('已取消视频理解'), { cancelled: true }),
+        );
+
+        expect(state.showError).not.toHaveBeenCalled();
+        expect(state.removeLastUserBubble).toHaveBeenCalledTimes(1);
+        expect(input.value).toBe('改成悬疑风格');
+        expect(state.isProcessing).toBe(false);
+        expect(sendBtn.disabled).toBe(false);
+        expect(state.updateStatus).toHaveBeenLastCalledWith('就绪');
+    });
+
+    it('发送链路：登录过期只复位状态，不再叠加报错', () => {
+        const { state, sendBtn } = runSendCatch(
+            Object.assign(new Error('token_expired'), { authExpired: true }),
+        );
+
+        expect(state.showError).not.toHaveBeenCalled();
+        expect(state.removeLastUserBubble).not.toHaveBeenCalled();
+        expect(state.isProcessing).toBe(false);
+        expect(sendBtn.disabled).toBe(false);
+    });
+
+    it('发送链路：普通失败路径保持原样（报错原因 + 撤回气泡 + 恢复草稿）', () => {
+        const failed = runSendCatch(new Error('视觉模型不可用'));
+        expect(failed.state.showError).toHaveBeenCalledWith('发送消息失败: 视觉模型不可用');
+        expect(failed.state.removeLastUserBubble).toHaveBeenCalledTimes(1);
+        expect(failed.input.value).toBe('改成悬疑风格');
+        expect(failed.state.isProcessing).toBe(false);
+        expect(failed.sendBtn.disabled).toBe(false);
+
+        const aborted = runSendCatch(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        expect(aborted.state.showError).toHaveBeenCalledWith('请求超时。剧本编排系统需要较长时间处理，请稍后重试。');
+        expect(aborted.state.isProcessing).toBe(false);
+    });
+
+    it('提取等待不放宽既有上限：5 分钟守卫与 30 分钟轮询上限保持原值', () => {
+        expect(writerSource.match(/\}, 300000\);/g)).toHaveLength(1);
+        expect(videoSource).toContain('const POLL_INTERVAL_MS = 3000;');
+        expect(videoSource).toContain('const POLL_MAX_ATTEMPTS = 600;');
     });
 
     it('5 分钟任务创建守卫在视频提取完成后才启动，不在提取阶段误报超时', () => {

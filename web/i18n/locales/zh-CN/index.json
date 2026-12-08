@@ -659,6 +659,8 @@
   "script_video_extract_create_failed": "视频理解任务创建失败",
   "script_video_extract_status_failed": "视频理解进度查询失败",
   "script_video_extract_status_lost": "提取任务已失效（服务可能已重启），请重新发送视频",
+  "script_video_extract_cancelled": "已取消视频理解",
+  "script_video_elapsed": "（已等待 {elapsed}）",
   "script_video_extract_empty": "视频提取结果为空，请重试",
   "script_video_extract_failed": "视频剧本提取失败",
   "script_video_extract_timeout": "视频理解超时，请稍后重试",
