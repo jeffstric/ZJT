@@ -41,6 +41,7 @@ _TEMPLATE_FILENAME = "minimax_h3_xiangongyun_ref2v_api.json"
 # 素材槽位上限（与 RunningHub/AutoDL 参考生口径一致）
 MAX_REFERENCE_IMAGES = 9
 MAX_REFERENCE_AUDIOS = 3
+MAX_REFERENCE_VIDEOS = 3
 
 # 注入侧写进提示词尾部的音色说明句（与 RunningHub/AutoDL 参考生驱动同源兜底剥除逻辑）
 _VOICE_NOTE_LINE_RE = re.compile(r"\n*参考音频说明：[^\n]*")
@@ -51,13 +52,14 @@ class MinimaxH3ReferenceXiangongyunV1Driver(XiangongyunComfyBaseDriver):
     MiniMax H3 参考生视频（仙宫云自托管 ComfyUI，原生 ref2v 工作流）
 
     素材槽位：参考图 0（必填）~8、参考音频 0~2（无对白镜头自动跳过音频，口径同
-    RunningHub/AutoDL 参考生驱动）；无参考视频槽（带视频任务判不兼容）。
+    RunningHub/AutoDL 参考生驱动）、参考视频 0~2（无视频参考任务的槽位自动摘除）。
     实例生命周期由 xiangongyun_instance_manager 托管（任务到达开机、空闲 10 分钟关机）。
     """
 
     _TEMPLATE_FILENAME = _TEMPLATE_FILENAME
     _TEMPLATE_IMAGE_SLOTS = ("137", "156", "187", "190", "191", "192")
     _TEMPLATE_AUDIO_SLOTS = ("157",)
+    _TEMPLATE_VIDEO_SLOTS = ("196", "197", "198")
 
     def __init__(self):
         super().__init__(
@@ -108,10 +110,7 @@ class MinimaxH3ReferenceXiangongyunV1Driver(XiangongyunComfyBaseDriver):
     # ==================== 输入兼容性 ====================
 
     def validate_input_compatibility(self, ai_tool) -> Tuple[bool, Optional[str]]:
-        """原生 ref2v 图无参考视频槽：带视频任务判不兼容（口径同 AutoDL 参考生驱动）"""
-        raw_video = self.get_video_path(ai_tool)
-        if raw_video and str(raw_video).strip():
-            return False, f"{self._PROVIDER_LABEL}参考生工作流无参考视频槽，带参考视频的任务不适用"
+        """参考生工作流已支持参考视频槽（ref_videos 0~2），视频素材不再判不兼容"""
         return True, None
 
     # ==================== 素材与图构建 ====================
@@ -138,6 +137,12 @@ class MinimaxH3ReferenceXiangongyunV1Driver(XiangongyunComfyBaseDriver):
             }
         reference_images = reference_images[:MAX_REFERENCE_IMAGES]
         prompt_text, audios = self._resolve_prompt_and_audios(ai_tool, extra_config)
+        videos = self._split_reference_paths(self.get_video_path(ai_tool))
+        if len(videos) > MAX_REFERENCE_VIDEOS:
+            self.logger.warning(
+                f"{self._PROVIDER_LABEL}参考生视频最多支持{MAX_REFERENCE_VIDEOS}个参考视频，已忽略多余的视频"
+            )
+            videos = videos[:MAX_REFERENCE_VIDEOS]
         return {
             "context": {
                 "prompt_text": prompt_text,
@@ -145,12 +150,13 @@ class MinimaxH3ReferenceXiangongyunV1Driver(XiangongyunComfyBaseDriver):
                 "ratio": getattr(ai_tool, "ratio", None) or '9:16',
                 "image_paths": list(reference_images),
                 "audio_paths": list(audios),
+                "video_paths": list(videos),
             }
         }
 
     def _build_graph(
         self, prompt_text: str, duration: int, extra_config: Dict[str, Any], ratio: str,
-        image_names: list, audio_names: list,
+        image_names: list, audio_names: list, video_names: Optional[list] = None,
     ) -> Dict[str, Any]:
         """
         模板打补丁生成提交图：
@@ -158,7 +164,7 @@ class MinimaxH3ReferenceXiangongyunV1Driver(XiangongyunComfyBaseDriver):
         - 节点 132：时长（秒）→ ComfyMathExpression 131 折算帧数
         - 节点 138：提示词（pipeline 优化结果优先，见 _resolve_prompt_and_audios）
         - 节点 136：width/height 直接写字面量（绕过 ResolutionSelector 的 UI combo 字符串）
-        - 参考图/参考音频槽位：见 XiangongyunComfyBaseDriver._patch_media_slots
+        - 参考图/参考音频/参考视频槽位：见 XiangongyunComfyBaseDriver._patch_media_slots
         """
         graph = copy.deepcopy(self._load_template()["nodes"])
         graph["132"]["inputs"]["value"] = float(duration)
@@ -169,7 +175,7 @@ class MinimaxH3ReferenceXiangongyunV1Driver(XiangongyunComfyBaseDriver):
         main_inputs["width"] = int(width)
         main_inputs["height"] = int(height)
 
-        self._patch_media_slots(graph, main_inputs, image_names, audio_names)
+        self._patch_media_slots(graph, main_inputs, image_names, audio_names, video_names)
         return graph
 
     def _build_submission_graph(self, ctx: Dict[str, Any]) -> Dict[str, Any]:
@@ -183,6 +189,10 @@ class MinimaxH3ReferenceXiangongyunV1Driver(XiangongyunComfyBaseDriver):
             uploaded.get(f"audio_{idx}", "")
             for idx in range(len(ctx.get("audio_paths") or []))
         ]
+        video_names = [
+            uploaded.get(f"video_{idx}", "")
+            for idx in range(len(ctx.get("video_paths") or []))
+        ]
         return self._build_graph(
             prompt_text=ctx["prompt_text"],
             duration=ctx["duration"],
@@ -190,4 +200,5 @@ class MinimaxH3ReferenceXiangongyunV1Driver(XiangongyunComfyBaseDriver):
             ratio=ctx["ratio"],
             image_names=image_names,
             audio_names=audio_names,
+            video_names=video_names,
         )

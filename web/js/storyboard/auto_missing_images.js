@@ -164,12 +164,89 @@ function handleBatchUpdate(batchStatus) {
     }
 }
 
+// 级联类失败码：只说明「前一幕失败」而不是根因，提示时跳过它们去找真正的失败项。
+const BATCH_CASCADE_ERROR_CODES = new Set(['previous_group_failed', 'dependency_failed']);
+// 失败码 → 短标签。未列出的码直接透出后端 error_message（多为可读文案）。
+const BATCH_FAILURE_LABELS = {
+    batch_item_running_timeout: { key: 'reason_batch_item_running_timeout', fallback: '生成超时' },
+    grid_first_frame_failed: { key: 'reason_grid_first_frame_failed', fallback: '宫格图生成失败' },
+    location_reference_generation_failed: { key: 'reason_location_reference_generation_failed', fallback: '场景参考图未生成' },
+    quality_parent_reference_missing: { key: 'reason_quality_parent_reference_missing', fallback: '场景参考图缺失' },
+};
+const BATCH_FAILURE_MESSAGE_MAX_LENGTH = 80;
+
+function pickBatchFailure(batchStatus) {
+    const failed = (batchStatus?.items || []).filter(item => item.status === 'failed');
+    if (!failed.length) return null;
+    return failed.find(item => !BATCH_CASCADE_ERROR_CODES.has(item.error_code)) || failed[0];
+}
+
+/** 提示用的失败原因：已知失败码给短标签，其余剥掉包装前缀后透出 message。 */
+function batchFailureReason(item) {
+    const label = item && BATCH_FAILURE_LABELS[item.error_code];
+    if (label) return t(label.key, label.fallback);
+    let message = String((item && item.error_message) || '').trim()
+        .replace(/^grid fallback submit failed:\s*/i, '')
+        .replace(/^宫格生图失败:\s*/, '');
+    if (!message) message = t('msg_generate_failed', '生成失败');
+    return message.length > BATCH_FAILURE_MESSAGE_MAX_LENGTH
+        ? `${message.slice(0, BATCH_FAILURE_MESSAGE_MAX_LENGTH)}…`
+        : message;
+}
+
+/** 批次进入终态时的提示文案；成功或没有可读原因时返回空串（不提示）。 */
+function batchTerminalNotice(batchStatus) {
+    const status = String(batchStatus?.status || '');
+    if (status !== 'failed' && status !== 'partial') return '';
+    const reason = batchFailureReason(pickBatchFailure(batchStatus));
+    if (status === 'failed') {
+        return t('msg_batch_failed_with_reason', '分镜图批量生成失败：{reason}').replace('{reason}', reason);
+    }
+    return t('msg_batch_partial_with_reason', '分镜图批量生成 {done}/{total}，{failed} 个失败：{reason}')
+        .replace('{done}', String(batchStatus.completed ?? 0))
+        .replace('{total}', String(batchStatus.total ?? 0))
+        .replace('{failed}', String(batchStatus.failed ?? 0))
+        .replace('{reason}', reason);
+}
+
+/**
+ * 「已有批次被接续」时给用户的提示文案；与接续无关的返回值返回空串。
+ *
+ * 同一故事板已有活跃批次时，后端返回 409 active_batch_exists（或幂等复用已有批次），
+ * 前端会接管它的轮询。此前这一步完全静默：用户点了按钮却没有任何反馈，也看不到
+ * 已有批次其实还在排队（2026-12-06 批次 2903）。排队态来自后端 queue_state。
+ */
+export function autoImageBatchTakenOverMessage(result) {
+    if (!result) return '';
+    if ((result.code || result.error_code) === 'active_batch_exists') {
+        const queueState = String(result.queue_state || '');
+        if (queueState === 'waiting_session') {
+            return t('msg_batch_taken_over_waiting_session', '当前故事板有一个分镜图任务在等待重新登录，已为你接续显示进度');
+        }
+        if (queueState === 'queued') {
+            const ahead = result.queue_ahead;
+            return ahead !== null && ahead !== undefined && ahead !== '' && Number(ahead) > 0
+                ? t('msg_batch_taken_over_queued', '当前故事板已有分镜图任务在排队（前面还有 {n} 个），已为你接续显示进度')
+                    .replace('{n}', String(ahead))
+                : t('msg_batch_taken_over_queued_first', '当前故事板已有分镜图任务在排队，已为你接续显示进度');
+        }
+        return t('msg_batch_taken_over', '当前故事板已有分镜图任务在进行，已为你接续显示进度');
+    }
+    if (result.idempotent_reuse) {
+        return t('msg_batch_rejoined', '已接续当前故事板的分镜图任务进度');
+    }
+    return '';
+}
+
 function handleBatchTerminal(batchStatus) {
     handleBatchUpdate(batchStatus);
     clearAutoImageBatchSession();
     if (isAutoImageBatchTerminal(batchStatus?.status)) {
         state.autoImageBatch.status = batchStatus.status;
     }
+    // 失败/部分失败必须给出原因：此前只刷新状态，用户等了半天只看到进度条消失。
+    const notice = batchTerminalNotice(batchStatus);
+    if (notice) showToast(notice, batchStatus?.status === 'partial' ? 'info' : 'error', 6000);
 }
 
 function pollBatch(batchId) {
@@ -177,6 +254,11 @@ function pollBatch(batchId) {
         onUpdate: handleBatchUpdate,
         onTerminal: handleBatchTerminal,
         onRecoverableError: updateAutoCompleteHeader,
+        onGiveUp: () => showToast(
+            t('msg_batch_polling_stopped', '批量生图状态更新已暂停，请刷新页面恢复'),
+            'warning',
+            6000,
+        ),
     });
 }
 
@@ -384,7 +466,16 @@ async function submitMissingFirstFrameBatch({
             state.autoImageBatch.batchId = activeBatchId;
             updateAutoCompleteHeader();
             await recoverBatch(activeBatchId);
-            return null;
+            // 接管已有批次的轮询，但不再静默：把排队态交回调用方，由界面给出提示
+            // （见 autoImageBatchTakenOverMessage）。
+            return {
+                success: false,
+                code: 'active_batch_exists',
+                active_batch_id: activeBatchId,
+                taken_over: true,
+                queue_state: error.payload.active_queue_state || '',
+                queue_ahead: error.payload.active_queue_ahead ?? null,
+            };
         }
         if (LOCATION_REFERENCE_GATE_CODES.has(error.code)) {
             handleLocationReferencePreflight(error.payload || error.response || {
@@ -429,13 +520,24 @@ export function resetAutoMissingImagesFlag(storyboardId = state.storyboardId) {
 }
 
 export async function autoGenerateMissingFirstFrames() {
-    if (state.videoImageMode === 'multi_reference') return;
     if (!state.storyboardId || !state.authToken || !state.scenes.length) return;
     const recoverable = readAutoImageBatchSession(state.storyboardId);
     if (recoverable?.batchId) {
-        const recovered = await recoverBatch(recoverable.batchId);
-        if (recovered) return;
+        try {
+            const recovered = await recoverBatch(recoverable.batchId);
+            if (recovered) return;
+        } catch (error) {
+            console.error('[image-batch] recover failed', error);
+            showToast(
+                t('msg_batch_recover_failed', '恢复批量生图状态失败：{message}')
+                    .replace('{message}', String(error?.message || error || 'unknown')),
+                'warning',
+                7000,
+            );
+        }
     }
+    // multi_reference 只限制“自动提交缺失首帧”，不能阻止已有批次的状态/失败恢复。
+    if (state.videoImageMode === 'multi_reference') return;
     await submitMissingFirstFrameBatch({ manual: false });
 }
 
@@ -446,4 +548,47 @@ export async function autoCompleteMissingFirstFrames(sceneIds = null, options = 
         sequenceMode: options.sequenceMode || null,
         existingPolicy: options.existingPolicy || 'skip',
     });
+}
+
+/** 使用当前登录会话重试失败 item，并清除后端 session_waiting 暂停标记。 */
+export async function retryFailedImageBatch() {
+    const batch = state.autoImageBatch || {};
+    const batchId = batch.batchId;
+    if (!batchId) {
+        showToast(t('msg_batch_retry_missing_id', '未找到可重试的批次，请重新发起生成'), 'warning');
+        return false;
+    }
+    try {
+        const result = await api.retryStoryboardImageBatch(batchId);
+        applyImageBatchStatus(result);
+        refreshBatchAffectedScenes(result);
+        const retriedCount = Number(result.retried_count || 0);
+        if (result.status === 'pending' || result.status === 'running') {
+            persistAutoImageBatchSession(
+                batchId,
+                Object.keys(state.autoImageBatch.itemsBySceneId || {}),
+            );
+            pollBatch(batchId);
+        }
+        if (retriedCount > 0) {
+            showToast(
+                t('msg_batch_retry_started', '已重新提交 {n} 个失败项')
+                    .replace('{n}', String(retriedCount)),
+                'success',
+            );
+        } else {
+            showToast(
+                t('msg_batch_auth_recovered', '批次调度已恢复；没有需要重置的失败项'),
+                'info',
+            );
+        }
+        return true;
+    } catch (error) {
+        showToast(
+            error?.message || t('msg_batch_retry_failed', '重试失败，请稍后再试'),
+            'error',
+            8000,
+        );
+        return false;
+    }
 }

@@ -115,6 +115,12 @@ class TestPollingFairness(unittest.TestCase):
 
         rounds = []  # 每轮被轮询的 project_id 列表
         with patch.object(grid_mod, "GridImageTasksModel", fake), \
+                patch("task.mock_interceptor.is_mock_enabled", return_value=False), \
+                patch.object(grid_mod, "resolve_background_session",
+                             side_effect=lambda user_id: grid_mod.BackgroundSession(
+                                 grid_mod.StoryboardAutoGenerateConstants.SESSION_STATE_OK,
+                                 "token",
+                             )), \
                 patch.object(grid_mod, "_update_task_status_file", MagicMock()), \
                 patch.object(grid_mod, "_cleanup_orphan_grid_split_steps", lambda: 0), \
                 patch.object(grid_mod.requests, "get", side_effect=_running_response) as mock_get:
@@ -217,6 +223,12 @@ class TestCasZeroSkipsUpstreamAndDownstream(unittest.TestCase):
         fake.mark_stale_processing_tasks.return_value = []
 
         with patch.object(grid_mod, "GridImageTasksModel", fake), \
+                patch("task.mock_interceptor.is_mock_enabled", return_value=False), \
+                patch.object(grid_mod, "resolve_background_session",
+                             side_effect=lambda user_id: grid_mod.BackgroundSession(
+                                 grid_mod.StoryboardAutoGenerateConstants.SESSION_STATE_OK,
+                                 task.auth_token,
+                             )), \
                 patch.object(grid_mod, "_update_task_status_file") as mock_file, \
                 patch.object(grid_mod, "_mark_storyboard_grid_batch_items_failed") as mock_batch, \
                 patch.object(grid_mod, "_settle_pending_character_variants") as mock_settle, \

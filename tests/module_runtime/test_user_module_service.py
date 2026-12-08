@@ -101,6 +101,18 @@ class FakeJobsModel:
         return cls.jobs.get(job_id)
 
     @classmethod
+    def list_expired(cls, limit):
+        return []
+
+    @classmethod
+    def list_queued(cls, limit):
+        return [job for job in cls.jobs.values() if job.status == "queued"][:limit]
+
+    @classmethod
+    def list_due(cls, limit):
+        return []
+
+    @classmethod
     def get_by_callback_token_hash(cls, token_hash):
         return next(
             (job for job in cls.jobs.values() if job.callback_token_hash == token_hash),
@@ -492,6 +504,46 @@ def test_async_submit_persists_task_handle_for_polling():
         assert stored.status == "running"
         assert stored.external_job_id == "external-1"
         assert stored.handle["external_job_id"] == "external-1"
+
+    asyncio.run(scenario())
+
+
+def test_pending_job_scheduler_dispatches_queued_submission():
+    async def scenario():
+        FakeJobsModel.reset()
+        FakeModulesModel.active = release(1, "1.0.0", "a")
+        FakeModulesModel.active.manifest["capabilities"][0]["completion_modes"] = ["polling"]
+        client = CapturingClient(
+            {
+                "result_type": "accepted",
+                "handle": {"external_job_id": "external-scheduler", "opaque_data": {}},
+                "next_poll_after_seconds": 1,
+            }
+        )
+        service = UserModuleService(
+            client=client,
+            modules_model=FakeModulesModel,
+            jobs_model=FakeJobsModel,
+        )
+        job = await service.create_media_job(
+            module_id="demo.echo",
+            requester_id="user-1",
+            operation="echo_image",
+            media_kind="image",
+            prompt="hello",
+            inputs=[],
+            parameters={},
+            idempotency_key="idem-scheduler-handoff",
+        )
+        assert job.status == "queued"
+        assert client.requests == []
+
+        await service.process_pending_jobs()
+
+        stored = FakeJobsModel.jobs[job.job_id]
+        assert stored.status == "running"
+        assert stored.external_job_id == "external-scheduler"
+        assert [request.method for request in client.requests] == ["submit"]
 
     asyncio.run(scenario())
 

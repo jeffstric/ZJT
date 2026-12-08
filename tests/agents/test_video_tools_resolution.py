@@ -249,6 +249,63 @@ def test_image_to_video_forwards_resolution(patched_video_flow):
 
 
 # -----------------------------
+# 回归：auto 时长偏好下采用 LLM 传入的时长（此前恒取模型最长档）
+# -----------------------------
+
+def test_generate_text_to_video_uses_llm_duration_when_pref_is_auto(patched_video_flow):
+    """偏好为 auto 时，LLM 按提示词选定的时长必须原样到达接口请求体。
+
+    旧实现在此恒取 max(supported)，而算力预估按 LLM 传入值计算，预估偏低。"""
+    from enterprise.tools.video_tools import generate_text_to_video
+
+    captured = patched_video_flow
+    captured['prefs'] = {'duration': 'auto'}
+
+    result = generate_text_to_video(
+        user_id='u1', world_id='w1', auth_token='t', prompt='a cat', duration_seconds=5, task_type=999
+    )
+
+    assert result['success'] is True
+    assert captured['request_data']['duration_seconds'] == '5'
+
+
+def test_image_to_video_uses_llm_duration_when_pref_is_auto(patched_video_flow):
+    from enterprise.tools.video_tools import image_to_video
+
+    captured = patched_video_flow
+    captured['prefs'] = {'duration': 'auto'}
+
+    result = image_to_video(
+        user_id='u1',
+        world_id='w1',
+        auth_token='t',
+        prompt='run',
+        image_urls='http://example.com/a.jpg',
+        duration_seconds=10,
+        task_type=999,
+    )
+
+    assert result['success'] is True
+    assert captured['request_data']['duration_seconds'] == '10'
+
+
+def test_generate_text_to_video_falls_back_to_model_default_when_llm_omits_duration(patched_video_flow):
+    """LLM 未传时长（工具函数默认值 None）时回退模型默认时长，不再取最长档。"""
+    from enterprise.tools.video_tools import generate_text_to_video
+
+    captured = patched_video_flow
+    captured['prefs'] = {'duration': 'auto'}
+    captured['stub_config'].default_duration = 10
+
+    result = generate_text_to_video(
+        user_id='u1', world_id='w1', auth_token='t', prompt='a cat', task_type=999
+    )
+
+    assert result['success'] is True
+    assert captured['request_data']['duration_seconds'] == '10'
+
+
+# -----------------------------
 # 回归：内部回环调用必须携带 Authorization Bearer 头
 # -----------------------------
 

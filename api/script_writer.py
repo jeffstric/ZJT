@@ -4682,7 +4682,13 @@ async def create_agent_task(request: Request, session_id: str, task_request: Tas
                 v_pref_parts.append(f"视频比例: {v_prefs['ratio']}")
             if v_prefs.get('duration'):
                 if str(v_prefs.get('duration')).lower() == 'auto':
-                    v_pref_parts.append("视频时长: auto（模型自动/优先最长）")
+                    # auto 语义（2026-12-04 变更）：不再恒取最长档，由 LLM 按提示词
+                    # 内容灵活选档并显式传给工具；不传时企业版解析器才回退模型默认/最长
+                    v_pref_parts.append(
+                        "视频时长: auto（用户未指定固定时长：请根据提示词内容与叙事需要灵活选定时长——"
+                        "单镜头/简单画面选短档（如 5 秒），多镜头/完整叙事才选长档，不要默认选最长；"
+                        "调用视频生成工具时必须把你选定的秒数显式传入 duration_seconds 参数）"
+                    )
                 else:
                     v_pref_parts.append(f"视频时长: {v_prefs['duration']}秒")
             if v_prefs.get('image_mode'):

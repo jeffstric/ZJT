@@ -212,8 +212,9 @@ def test_materials_hooks_and_template_reused_from_xiangongyun():
     ref_driver = make_driver()
     prepared = ref_driver._prepare_materials(make_ai_tool(), {})
     assert prepared["context"]["image_paths"] == ["img1.png", "img2.png", "img3.png"]
+    # 工作流已支持参考视频槽（ref_videos 0~2）：带视频任务不再判不兼容，口径同仙宫云
     ok, reason = ref_driver.validate_input_compatibility(make_ai_tool(video_path="ref.mp4"))
-    assert ok is False and "AutoDL Pro" in reason
+    assert ok is True and reason is None
 
 
 def test_i2v_reuses_xiangongyun_material_hooks_and_template():

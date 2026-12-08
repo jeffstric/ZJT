@@ -327,6 +327,10 @@ def patched_storyboard_cli(monkeypatch):
             return rows[:limit]
 
         @staticmethod
+        def count_active_before(job_id):
+            return 0
+
+        @staticmethod
         def update(record_id, **kwargs):
             batch_jobs[int(record_id)].update(kwargs)
             return 1
@@ -398,6 +402,23 @@ def patched_storyboard_cli(monkeypatch):
             }
             for mode in modes
         },
+    )
+    # 批次推进按「归属用户的当前会话」取提交凭证：这里默认按会话可用处理，且 token
+    # 与建批次时传入的快照刻意不同，顺带保证现有用例没有暗中依赖快照 token。
+    # 等待/禁用/超时/恢复等分支见 test_storyboard_batch_session.py。
+    monkeypatch.setattr(
+        svc,
+        "resolve_background_session",
+        lambda user_id: svc.BackgroundSession(
+            svc.StoryboardAutoGenerateConstants.SESSION_STATE_OK,
+            f"session-token-{user_id}",
+        ),
+    )
+    # 默认没有「等待会话」的批次；局部 FakeJobModel 多半只实现了 list_active。
+    monkeypatch.setattr(
+        svc.StoryboardAgentCliService,
+        "_list_session_waiting_jobs",
+        lambda self, limit: [],
     )
 
     return SimpleNamespace(

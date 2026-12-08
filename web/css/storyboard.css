@@ -2606,7 +2606,8 @@ button {
     background: #fef2f2;
     border-color: #fecaca;
 }
-.auto-complete-button.is-location-blocked {
+.auto-complete-button.is-location-blocked,
+.auto-complete-button.has-failures {
     color: #b91c1c;
     background: #fef2f2;
     border-color: #fecaca;

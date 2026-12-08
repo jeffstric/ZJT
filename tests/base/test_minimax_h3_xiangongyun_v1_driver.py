@@ -191,6 +191,75 @@ def test_build_graph_extra_images_beyond_template():
     assert graph["136"]["inputs"]["ref_images.ref_image_6"] == ["9006", 0]
 
 
+def test_build_graph_injects_video_slots():
+    driver = make_driver()
+    graph = driver._build_graph(
+        prompt_text="p", duration=5, extra_config={}, ratio="9:16",
+        image_names=["a.png"], audio_names=[],
+        video_names=["v0.mp4", "v1.mp4", "v2.mp4"],
+    )
+    assert graph["196"]["inputs"]["video"] == "v0.mp4"
+    assert graph["197"]["inputs"]["video"] == "v1.mp4"
+    assert graph["198"]["inputs"]["video"] == "v2.mp4"
+    assert graph["136"]["inputs"]["ref_videos.ref_video_0"] == ["196", 0]
+    assert graph["136"]["inputs"]["ref_videos.ref_video_1"] == ["197", 0]
+    assert graph["136"]["inputs"]["ref_videos.ref_video_2"] == ["198", 0]
+
+
+def test_build_graph_without_video_removes_slots():
+    driver = make_driver()
+    graph = driver._build_graph(
+        prompt_text="p", duration=5, extra_config={}, ratio="9:16",
+        image_names=["a.png"], audio_names=[], video_names=[],
+    )
+    assert "196" not in graph
+    assert "197" not in graph
+    assert "198" not in graph
+    assert "ref_videos.ref_video_0" not in graph["136"]["inputs"]
+    assert "ref_videos.ref_video_1" not in graph["136"]["inputs"]
+    assert "ref_videos.ref_video_2" not in graph["136"]["inputs"]
+
+
+def test_build_graph_extra_videos_beyond_template():
+    driver = make_driver()
+    videos = [f"v{i}.mp4" for i in range(4)]  # 超出模板 3 槽 1 个
+    graph = driver._build_graph(
+        prompt_text="p", duration=5, extra_config={}, ratio="9:16",
+        image_names=["a.png"], audio_names=[], video_names=videos,
+    )
+    assert graph["9203"]["inputs"]["video"] == "v3.mp4"
+    assert graph["9203"]["class_type"] == "VHS_LoadVideo"
+    assert graph["136"]["inputs"]["ref_videos.ref_video_3"] == ["9203", 0]
+
+
+def test_build_graph_video_none_keeps_video_branch_off():
+    """旧调用不传 video_names：视频分支整体跳过，模板槽原样保留（兼容 kfref 等同基类驱动）"""
+    driver = make_driver()
+    graph = driver._build_graph(
+        prompt_text="p", duration=5, extra_config={}, ratio="9:16",
+        image_names=["a.png"], audio_names=[],
+    )
+    assert graph["196"]["inputs"]["video"] == ""
+
+
+def test_prepare_materials_parses_video_paths():
+    driver = make_driver()
+    ai_tool = make_ai_tool(video_path="https://cdn.example.com/a.mp4,https://cdn.example.com/b.mp4")
+    prepared = driver._prepare_materials(ai_tool, {})
+    ctx = prepared["context"]
+    assert ctx["video_paths"] == [
+        "https://cdn.example.com/a.mp4",
+        "https://cdn.example.com/b.mp4",
+    ]
+
+
+def test_prepare_materials_caps_videos_at_max():
+    driver = make_driver()
+    raw = ",".join(f"https://cdn.example.com/v{i}.mp4" for i in range(5))
+    prepared = driver._prepare_materials(make_ai_tool(video_path=raw), {})
+    assert len(prepared["context"]["video_paths"]) == 3
+
+
 def test_resolve_dimensions_unknown_ratio_falls_back_portrait():
     driver = make_driver()
     w, h = driver._resolve_dimensions({"video_resolution": "720P"}, "21:9")
@@ -205,11 +274,12 @@ def test_resolve_dimensions_unknown_resolution_falls_back_720p():
 
 # ==================== 输入兼容性 ====================
 
-def test_validate_input_compatibility_rejects_video():
+def test_validate_input_compatibility_allows_video():
+    """工作流已有 ref_videos 槽：带参考视频的任务不再判不兼容"""
     driver = make_driver()
     ok, reason = driver.validate_input_compatibility(make_ai_tool(video_path="/tmp/ref.mp4"))
-    assert ok is False
-    assert "参考视频" in reason
+    assert ok is True
+    assert reason is None
 
 
 def test_validate_input_compatibility_allows_image_only():
@@ -311,12 +381,11 @@ def test_submit_test_mode_short_circuits():
     manager.acquire_instance.assert_not_called()  # mock 路径不占活跃计数
 
 
-def test_submit_rejects_video_input():
+def test_submit_accepts_video_input():
     driver = make_driver()
     manager = make_manager_mock()
     result, _ = run_submit(driver, make_ai_tool(video_path="/tmp/ref.mp4"), manager)
-    # 兼容性在候选选择阶段拦截；驱动兜底按参考图补数后仍可提交（口径同 AutoDL）
-    # 这里验证的是提交路径不因 video_path 报错
+    # 工作流已支持参考视频槽：video_path 走上传+视频槽注入，提交正常
     assert result["success"] is True
 
 

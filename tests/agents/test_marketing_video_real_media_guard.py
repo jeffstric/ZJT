@@ -82,19 +82,3 @@ def test_marketing_video_skill_forbids_image_to_video_without_real_image_urls():
     assert "image_urls 为空" in skill
     assert "必须先 ask_user" in skill
     assert "https://example.com" in skill
-
-
-def test_auto_video_duration_resolves_to_model_maximum():
-    from enterprise.tools.video_tools import _resolve_video_duration_seconds
-
-    class Config:
-        supported_durations = [5, 10, 15]
-        name = "Seedance 2.0 Fast"
-
-    result = _resolve_video_duration_seconds(
-        duration_seconds=5,
-        user_prefs={"duration": "auto"},
-        config=Config(),
-    )
-
-    assert result == 15

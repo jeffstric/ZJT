@@ -22,6 +22,26 @@ assert.match(
   'the frontend request should pass existing_policy to the storyboard API'
 );
 assert.match(
+  autoImagesSource,
+  /readAutoImageBatchSession\(state\.storyboardId\)[\s\S]*?if \(state\.videoImageMode === 'multi_reference'\) return;/,
+  'existing batch recovery must run before the multi_reference auto-submit guard'
+);
+assert.match(
+  imageStateSource,
+  /typeof localStorage !== 'undefined'/,
+  'active batch id should also persist to localStorage for reopened tabs'
+);
+assert.match(
+  autoImagesSource,
+  /export async function retryFailedImageBatch\(\)[\s\S]*?api\.retryStoryboardImageBatch/,
+  'failed batch items should be retryable with the current session token'
+);
+assert.match(
+  eventsSource,
+  /retry-image-batch-failures[\s\S]*?await retryFailedImageBatch\(\)/,
+  'the retry action should be wired to the batch retry handler'
+);
+assert.match(
   imageStateSource,
   /regenerate_pending[\s\S]*regenerating[\s\S]*regenerate_failed/,
   'regeneration should expose pending, running, and failed display states while retaining the old image'

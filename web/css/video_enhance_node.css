@@ -1,0 +1,19 @@
+/* 视频高清修复节点：复用 .node / .gen-btn，只补本节点按钮与错误提示 */
+.video-enhance-node .enhance-submit-btn {
+  width: 100%;
+}
+.video-enhance-node .enhance-submit-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.video-enhance-node .duration-hint {
+  margin-top: 4px;
+}
+.video-enhance-node .duration-hint.is-error {
+  color: #ef4444;
+}
+.video-enhance-node .enhance-params {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

@@ -74,7 +74,7 @@ Vue 挂载前（含 i18n 异步加载期间），模板中的 `v-if` 不会生�
 | 用户已上滑离开底部 | **不**自动滚动，保留当前阅读位置 |
 | 用户主动发送消息 / 新建对话 / 切换会话 / 图转视频等 | `scrollToBottom({ force: true })` 强制滚底 |
 
-Agent 图/视频状态轮询在进度文案（如「生成中 1/3」）未变化时会跳过写入消息内容，减少无意义 re-render。
+Agent 图/视频状态轮询在增量内容（已完成结果集 + 进度文案，见「任务状态轮询」）未变化时会跳过写入消息内容，减少无意义 re-render 与图片重载闪烁。
 
 #### 输入栏「自定义」设置面板（矮屏适配）
 
@@ -305,6 +305,7 @@ Agent 提交图片/视频生成任务后，前端通过 `setInterval` 轮询 `GE
 - 图片轮询间隔：5 秒（启动后立即查询一次，不必等待第一个周期）
 - 视频轮询间隔：10 秒（启动后立即查询一次）
 - 任务完成后将结果（图片/视频 URL）渲染到消息气泡中
+- **已完成结果增量展示（2026-12-02）**：多图/多视频批量生成时，每轮轮询把已完成（拿到结果 URL）的媒体经 `buildProgressiveTaskContent` 先行渲染进气泡、末尾附进度文案，不再只显示「生成中 (x/y)」干等全部完成。变更检测用 `getProgressiveContentKey`（完成数 + 归一化去签名 URL），完成集未变时跳过重写，避免 CDN 签名每轮换新导致气泡反复重写、图片闪烁。增量内容仅存于前端内存不落库，全部终态后仍由 `buildGeneratedTaskContent` 全量替换并经 `replacePendingTask` 持久化。三条轮询路径（`pollAgentImageStatus` / `pollAgentVideoStatus` / `checkDirectGenerationStatus`）均已接入。两个配套语义：① 终态去重 `hasGeneratedImageResult` / `hasGeneratedVideoResult` 新增 `excludeUid` 入参排除轮询气泡自身——否则增量内容会被误判为「已有重复结果」导致气泡被 splice 删除；② 直连轮询终态从「全部成功才展示结果」对齐为 Agent 语义「全部终态后有结果即展示结果，全失败才走失败文案」，部分失败不再掩盖已生成的结果
 - 生成进行中的进度文案不再以纯文本展示：`renderMarkdown` 入口的 `buildGeneratingPendingCard` 识别已知进度文案（`image_generating_progress` / `video_generating_progress` / `generating_placeholder` / `generating_image` / `generating_video` 及提交后缀 `image_task_suffix` / `video_task_suffix`），渲染为「生成中」可视化卡片（图片/视频图标 + 缩略图扫光动画 + 进度条 + done/total 计数徽章）。匹配正则由当前语言的 i18n 模板动态构造（`{done}` 兼容数字与错误退避的 `?`，按 locale 缓存、语言切换自动重建），未命中的文案原样走 Markdown 管线；done/total 均为数字时进度条按比例填充，否则走不定进度滑块动画。卡片标题用独立键 `image_generating_label` / `video_generating_label`（generic 占位复用 `generating_placeholder`），样式位于 `web/css/marketing_agent.css` 的 `.gen-pending-*` 段（含 `prefers-reduced-motion` 降级）。渲染层拦截同时覆盖提交初始气泡、轮询错误退避与刷新后的历史恢复占位，这些场景都只写纯文本 content
 - 使用 `sessionTaskRegistry` 注册表跟踪所有活跃任务，支持会话切换后恢复
 - 直接图片/视频生成使用 `directGenerationTasks` 为每次提交创建独立任务实例，实例内绑定 `type`、`project_ids`、`msgUid`、`sessionId` 和 `intervalId`。轮询只读取实例内的 `projectIds`，避免多轮对话中后提交的图片任务覆盖先提交的视频任务。
@@ -412,7 +413,7 @@ Agent 模式下，如果用户没有在本轮偏好、历史对话或明确指�
 
 #### 视频时长
 
-通过 `TaskConfig` 的 `supported_durations` 动态获取，前端会在模型支持时长前追加 `auto`，默认选择 `auto`。直连视频提交时，`auto` 会解析为当前模型支持的最长时长；Agent 偏好中保留 `duration: "auto"`，表示不把创作意图锁死为固定秒数。
+通过 `TaskConfig` 的 `supported_durations` 动态获取，前端会在模型支持时长前追加 `auto`，默认选择 `auto`。直连视频提交时，`auto` 会解析为当前模型支持的最长时长；Agent 模式偏好中保留 `duration: "auto"`，语义为「不把创作意图锁死为固定秒数，由 LLM 按提示词灵活选档」（2026-12-04 变更，此前为「模型自动/优先最长」导致自动档恒出最长视频）：`api/script_writer.py` 注入 PM 上下文的 `[用户视频偏好]` 文案引导 LLM 按提示词内容与叙事需要选档（单镜头/简单画面选短档、多镜头/完整叙事才选长档、不默认最长），并显式传入视频工具的 `duration_seconds` 参数；`generate_text_to_video` / `image_to_video` 的 `duration_seconds` schema 描述同步声明该契约（固定时长=系统注入无需传入，auto=LLM 选定必传）。算力预估（`power_confirm._resolve_estimate_duration`）本就优先取工具入参 `duration_seconds`，LLM 显式传值后预估与实际扣费口径一致；LLM 未传时回退按模型最长档预估（高估兜底，避免低估扣费 surprises）。企业版解析器（`enterprise/tools/video_tools.py::_resolve_video_duration_seconds`，2026-12-06 补齐，此前偏好为 `auto` 时直接 `max(supported)`，LLM 传什么都被丢弃）的时长来源优先级为「界面固定时长偏好 > LLM 传入 > 模型默认时长」，最后吸附到模型支持档位：偏好为 `auto` 时采用 LLM 传入的 `duration_seconds`；LLM 未传（两个工具函数的 `duration_seconds` 默认值为 `None`）时回退 `default_duration` → 最小档位 → 兜底常量 `VIDEO_FALLBACK_DURATION_SECONDS`，与算力预估同序，因此未传时预估（最长档）高于实际提交。企业版专家 skill（`enterprise/skills/marketing-video/SKILL.md`）与 PM SOP（`sop-video-generation.md` 步骤 2.5）同步该语义，不再把 `auto` 表述为「最长时长」。
 
 自定义面板中的时长控件按**数字档位数**自适应（不含 `auto`）：
 
@@ -626,7 +627,7 @@ Agent 对话模式即使当前自定义面板停留在“图片”，前端也�
 
 `video_preferences.enable_face_mask` 由「是否处理人脸」勾选状态（`processFace`）和上述图生视频判定共同决定：只传参考视频/音频（视频克隆场景，无图片）时同样视为图生视频，勾选后会携带 `enable_face_mask: true`，后端据此为 Seedance 2.0 / Fast / Mini / 2.5 创建 `face_mask` pipeline step（RUNNINGHUB_FACE_MASK 视频人脸遮盖预处理）。`syncVideoModelToBackend()` 切换视频模型同步偏好时采用同一判定口径。
 
-视频时长选择支持 `auto`。在前端偏好和 Agent 上下文中，`auto` 表示不把创作意图锁死为 5 秒；直连视频接口和企业版 `video_tools` 在真正提交任务时会把 `auto` 解析为当前模型支持的最长时长，避免底层接口收到非数字时长。本地生活营销视频如果选择 3/5/8 秒，但内容包含门店/产品/卖点/口播/BGM/音效/店招等完整信息，PM Agent 应提醒用户改为 `auto` 或模型最长时长；只有用户明确坚持短时长时，才压缩为单一核心镜头。
+视频时长选择支持 `auto`。在前端偏好和 Agent 上下文中，`auto` 表示不把创作意图锁死为 5 秒；直连视频提交时，`auto` 会解析为当前模型支持的最长时长，避免底层接口收到非数字时长；Agent 模式下企业版 `video_tools` 在偏好为 `auto` 时采用 LLM 按提示词选定并传入的 `duration_seconds`（详见上文「视频时长」一节），LLM 未传时回退模型默认时长。本地生活营销视频如果选择 3/5/8 秒，但内容包含门店/产品/卖点/口播/BGM/音效/店招等完整信息，PM Agent 应提醒用户改为 `auto`（由 AI 按内容需要选定时长）或更长的固定时长；只有用户明确坚持短时长时，才压缩为单一核心镜头。
 
 ### 媒体上传
 

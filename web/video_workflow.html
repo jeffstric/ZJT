@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="/css/video_workflow.css?v=__VERSION__" />
   <link rel="stylesheet" href="/css/timeline_tracks.css?v=__VERSION__" />
   <link rel="stylesheet" href="/css/video_watermark_node.css?v=__VERSION__" />
+  <link rel="stylesheet" href="/css/video_enhance_node.css?v=__VERSION__" />
   <link rel="stylesheet" href="/css/video_edit_node.css?v=__VERSION__" />
   <link rel="stylesheet" href="/css/subscription.css?v=__VERSION__" />
   <link rel="stylesheet" href="/css/ai_tool_timeline.css?v=__VERSION__" />
@@ -218,6 +219,14 @@
                 <path d="M4 20h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
               </svg>
               <span class="add-menu-text" data-i18n="video_watermark">去字幕水印</span>
+            </div>
+            <div class="add-menu-item" id="menuAddVideoEnhance">
+              <svg class="add-menu-icon" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <path d="M4 8h16v12H4z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
+                <path d="M8 4h8M12 4v4" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                <path d="M9 14l2 2 4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span class="add-menu-text" id="menuAddVideoEnhanceText">视频高清修复</span>
             </div>
             <div class="add-menu-item" id="menuAddVideoEdit">
               <svg class="add-menu-icon" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -1634,6 +1643,7 @@
   <script src="/js/extract_frame_node.js"></script>
   <script src="/js/script_extract_node.js?v=__VERSION__"></script>
   <script src="/js/video_watermark_node.js?v=__VERSION__"></script>
+  <script src="/js/video_enhance_node.js?v=__VERSION__"></script>
   <script src="/js/video_edit_node.js?v=__VERSION__"></script>
   <script src="/js/text_node.js"></script>
   <script src="/js/text_to_speech_node.js?v=__VERSION__"></script>
@@ -1682,6 +1692,7 @@
     window.__STATIC_VERSION = window.__STATIC_VERSION || '';
     ZJTi18n.init(['common', 'video_workflow']).then(() => {
       ZJTi18nDOM.scanDOM(document);
+      if (typeof window.updateVideoEnhanceMenuI18n === 'function') window.updateVideoEnhanceMenuI18n();
       document.documentElement.lang = ZJTi18n.getLocale() === 'en' ? 'en' : 'zh-CN';
       // 主题切换（浅色默认；按钮挂到右上角工具条）
       if (window.WorkflowTheme) {

@@ -34,6 +34,7 @@
 | [shot_group_node.md](./shot_group_node.md) | 分镜组节点 - 分镜详情、批量管理 |
 | [shot_frame_node.md](./shot_frame_node.md) | 分镜帧节点 - 帧图片/视频生成、AI 生成、参考素材收集 |
 | [extract_frame_node.md](./extract_frame_node.md) | 提取帧节点 - 从视频提取首帧/尾帧 |
+| [video_enhance_node.md](./video_enhance_node.md) | 视频高清修复节点 - 视频输入、分辨率参数、任务轮询与结果回填 |
 | [text_to_speech_node.md](./text_to_speech_node.md) | 文字转语音节点 - 参考语音、情感控制、情感权重 |
 | [digital_human_node.md](./digital_human_node.md) | 数字人节点 - 图片+音频生成数字人视频、绘制功能 |
 | [dialogue_group_node.md](./dialogue_group_node.md) | 对话组节点 - 多角色对话、自动 TTS、时间轴关联 |
