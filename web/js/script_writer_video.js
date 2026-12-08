@@ -7,7 +7,12 @@
     // 服务瞬时 5xx 失败；连续多次失败才判定链路失联，避免单次抖动就放弃等待
     //（后端继续跑、前端已报错脱节的「假超时」）。
     const POLL_MAX_CONSECUTIVE_ERRORS = 5;
+    // 单次状态查询超时（毫秒）：请求挂起不返回时按一次瞬时失败处理，避免等待无限期
+    // 卡在最后一行进度上（状态查询是轻量读库，正常远低于此值）。
+    const POLL_REQUEST_TIMEOUT_MS = 20000;
     let attachment = null;
+    // 等待令牌：clear()（用户移除视频 / 发送完成）时自增，使进行中的提取等待立即失效。
+    let waitToken = 0;
 
     function tr(key, fallback, params) {
         const value = window.t ? window.t(key, params) : null;
@@ -48,6 +53,7 @@
     }
 
     function clear() {
+        waitToken += 1;
         if (attachment && attachment.controller) attachment.controller.abort();
         revokePreview(attachment);
         attachment = null;
@@ -212,6 +218,42 @@
         return new Promise(resolve => setTimeout(resolve, ms));
     }
 
+    function formatElapsed(ms) {
+        const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+        return String(Math.floor(totalSeconds / 60)).padStart(2, '0')
+            + ':' + String(totalSeconds % 60).padStart(2, '0');
+    }
+
+    // 进度文案后缀「已等待 mm:ss」：提取是分钟级等待，让用户看得出前端仍在等而不是卡死。
+    // 翻译缺失时回退文案自行插值（tr 的 fallback 不带插值）。
+    function stageStatus(stageMessage, startedAt) {
+        const elapsed = formatElapsed(Date.now() - startedAt);
+        const suffix = window.t ? window.t('script_video_elapsed', { elapsed }) : null;
+        return stageMessage + ' '
+            + (suffix && suffix !== 'script_video_elapsed' ? suffix : '（已等待 {elapsed}）'.replace('{elapsed}', elapsed));
+    }
+
+    // 带超时的状态查询：响应头或响应体挂起都算本次查询失败，返回 { response, data }。
+    async function fetchStatus(taskId) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), POLL_REQUEST_TIMEOUT_MS);
+        try {
+            const response = await fetch('/api/video-script-extract/status/' + encodeURIComponent(taskId), {
+                headers: authHeaders(),
+                signal: controller.signal,
+            });
+            const data = await response.json().catch(() => ({}));
+            return { response, data };
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    // 用户在等待中移除了视频：不算失败，发送链路据此静默收尾（不弹错误、不创建改写任务）。
+    function cancelledError() {
+        return Object.assign(new Error(tr('script_video_extract_cancelled', '已取消视频理解')), { cancelled: true });
+    }
+
     async function prepareMessage(instruction) {
         if (attachment && attachment.uploading) {
             throw new Error(tr('script_video_wait_upload', '视频仍在上传，请等待上传完成'));
@@ -225,6 +267,7 @@
         if (currentAttachment.extractedScript) {
             return buildRewriteMessage(instruction, currentAttachment.extractedScript);
         }
+        const token = waitToken;
 
         const currentSessionId = getSessionId();
         const response = await fetch(`/api/session/${currentSessionId}/video-script-extract`, {
@@ -237,37 +280,37 @@
             throw new Error(created.error || created.message || tr('script_video_extract_create_failed', '视频理解任务创建失败'));
         }
 
-        setStatus(stageText('frames'));
+        const startedAt = Date.now();
+        let stageMessage = stageText('frames');
         let consecutiveErrors = 0;
+        setStatus(stageStatus(stageMessage, startedAt));
         for (let attempt = 0; attempt < POLL_MAX_ATTEMPTS; attempt++) {
+            if (token !== waitToken) throw cancelledError();
+            let response = null;
             let statusData = {};
-            let taskMissing = false;
-            let queryOk = false;
             try {
-                const statusResponse = await fetch('/api/video-script-extract/status/' + encodeURIComponent(created.task_id), {
-                    headers: authHeaders(),
-                });
-                statusData = await statusResponse.json().catch(() => ({}));
-                if (statusResponse.status === 404) {
-                    // 任务记录已不存在（服务重启清理/记录过期），重试不会恢复，立即失败
-                    taskMissing = true;
-                } else if (statusResponse.ok && statusData.success) {
-                    queryOk = true;
-                }
+                ({ response, data: statusData } = await fetchStatus(created.task_id));
             } catch (_) {
-                // fetch 本身抛错（网络中断等）：按瞬时失败处理，连续超限才放弃
+                // fetch 本身抛错（网络中断 / 单次查询超时）：按瞬时失败处理，连续超限才放弃
             }
-            if (taskMissing) {
+            if (token !== waitToken) throw cancelledError();
+
+            // 登录过期 / 账号不一致：交给页面统一的续期、跳登录处理，重试不会恢复
+            if (response && typeof checkTokenExpired === 'function' && checkTokenExpired(statusData, response)) {
+                throw Object.assign(new Error('token_expired'), { authExpired: true });
+            }
+            const httpStatus = response ? response.status : 0;
+            if (httpStatus === 404) {
+                // 任务记录已不存在（服务重启清理/记录过期），重试不会恢复，立即失败
                 throw new Error(statusData.error || statusData.message
                     || tr('script_video_extract_status_lost', '提取任务已失效（服务可能已重启），请重新发送视频'));
             }
-            if (!queryOk) {
-                consecutiveErrors += 1;
-                if (consecutiveErrors >= POLL_MAX_CONSECUTIVE_ERRORS) {
-                    throw new Error(statusData.error || statusData.message
-                        || tr('script_video_extract_status_failed', '视频理解进度查询失败'));
-                }
-            } else {
+            if (httpStatus === 401 || httpStatus === 403) {
+                // 其余鉴权失败（无权限等）：同样重试无益，立即失败并透出服务端原因
+                throw new Error(statusData.error || statusData.message
+                    || tr('script_video_extract_status_failed', '视频理解进度查询失败'));
+            }
+            if (response && response.ok && statusData.success) {
                 consecutiveErrors = 0;
                 const task = statusData.task || {};
                 if (task.status === 'success') {
@@ -281,10 +324,18 @@
                 if (task.status === 'failed') {
                     throw new Error(task.error || tr('script_video_extract_failed', '视频剧本提取失败'));
                 }
-                setStatus(stageText(task.stage, task.progress));
+                stageMessage = stageText(task.stage, task.progress);
+            } else {
+                consecutiveErrors += 1;
+                if (consecutiveErrors >= POLL_MAX_CONSECUTIVE_ERRORS) {
+                    throw new Error(statusData.error || statusData.message
+                        || tr('script_video_extract_status_failed', '视频理解进度查询失败'));
+                }
             }
+            setStatus(stageStatus(stageMessage, startedAt));
             await sleep(POLL_INTERVAL_MS);
         }
+        if (token !== waitToken) throw cancelledError();
         throw new Error(tr('script_video_extract_timeout', '视频理解超时，请稍后重试'));
     }
 
