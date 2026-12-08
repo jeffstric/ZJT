@@ -98,6 +98,56 @@ function fmtNum(value) {
 }
 
 /**
+ * 解析代码里最后一个 setCamera → {eye:{x,y,z}, target:{x,y,z}, fov}；
+ * 没有 setCamera 或参数不足 6 个数值时返回 null（与后端
+ * services/storyboard_spatial/three_framing.py 的 _parse_last_set_camera 同口径）。
+ */
+export function parseSetCamera(code) {
+    const call = findLastSetCameraCall(code);
+    if (!call || !Array.isArray(call.args)) return null;
+    const nums = call.args.slice(0, 6);
+    if (nums.length < 6 || nums.some((v) => !Number.isFinite(v))) return null;
+    const fov = Number.isFinite(call.args[6]) && call.args[6] > 0
+        ? call.args[6]
+        : CAMERA_LIMITS.fovDefault;
+    return {
+        eye: { x: nums[0], y: nums[1], z: nums[2] },
+        target: { x: nums[3], y: nums[4], z: nums[5] },
+        fov,
+    };
+}
+
+/**
+ * 上一镜机位（用于 3D 预览叠加「上一镜机位」幽灵视锥）。
+ *
+ * 只在同一 location 段内叠加：本镜是段起点（换场景 / 新序列）、上一镜没有
+ * 3D 代码、两镜 location_id 不同，一律返回 null——跨场景的机位不在同一世界
+ * 坐标系里，叠上去只会误导。优先用响应里的 camera，缺失时从代码解析。
+ */
+export function prevShotCamera(previews, index) {
+    if (!Array.isArray(previews) || !(index > 0)) return null;
+    const prev = previews[index - 1];
+    const cur = previews[index];
+    if (!prev || !cur) return null;
+    const prevScene = prev.three_scene;
+    const curScene = cur.three_scene;
+    if (!prevScene || !curScene) return null;
+    if (prevScene.kind !== 'three_code' || curScene.kind !== 'three_code') return null;
+    if (curScene.is_segment_start || curScene.is_sequence_start) return null;
+    const prevLocation = prevScene.location_id;
+    const curLocation = curScene.location_id;
+    if (prevLocation != null && curLocation != null
+        && String(prevLocation) !== String(curLocation)) {
+        return null;
+    }
+    const camera = prevScene.camera && prevScene.camera.eye && prevScene.camera.target
+        ? normalizeCamera(prevScene.camera)
+        : parseSetCamera(prevScene.code);
+    if (!camera) return null;
+    return normalizeCamera(camera);
+}
+
+/**
  * 记下本镜最初的 three_scene_code。已有非空 three_scene_code_initial 时不覆盖。
  * 返回是否新写入。调用方负责落库。
  */

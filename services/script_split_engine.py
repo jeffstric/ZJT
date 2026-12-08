@@ -91,7 +91,9 @@ from services.storyboard_spatial.three_code import (
     normalize_entity_name,
     normalize_three_scene_code,
     parse_stage_blocks,
+    world_bounds,
 )
+from services.storyboard_spatial.three_axis import repair_axis_sequence
 from services.storyboard_spatial.three_framing import (
     DEFAULT_FRAMING_ASPECT,
     aspect_from_ratio,
@@ -2654,6 +2656,21 @@ async def step_publish(task: ScriptSplitTask) -> None:
         },
     )
 
+    # 相邻镜越轴守卫（three_axis，2026-12-08 world311 第1集分镜4→5）：必须在
+    # 碰撞/取景/orbit 守卫之后——它们都会移动机位，越轴只能在最终机位上收敛。
+    # 纯几何、幂等、零 LLM；修复写回 final_result，诊断挂 shot.location_diagnostics。
+    axis_repaired = await asyncio.to_thread(
+        _repair_axis_crossing,
+        task,
+        final_result,
+        {
+            "segment_id": "发布终检",
+            "three_code_aspect": aspect_from_ratio(workflow_ratio),
+            "location_blocks": location_stage_blocks,
+            "location_worlds": location_worlds,
+        },
+    )
+
     # P2-F 道具 makeProp 回收注入（§2.6）：从各段 checkpoint 重建
     # PropBuildRegistry，把随被裁镜丢失的 makeProp（含 build 外形）在链上
     # 首次引用镜补回；找不到 build 的道具保持现状（占位球 + 既有隐式创建
@@ -2663,14 +2680,14 @@ async def step_publish(task: ScriptSplitTask) -> None:
         reinstated = await asyncio.to_thread(
             _reinstate_prop_builds_from_checkpoints, task.id, final_result,
         )
-    if recheck_repaired or reinstated:
+    if recheck_repaired or axis_repaired or reinstated:
         # 修复/注入写回检查点：发布中断重入时幂等复放，结果一致
         await asyncio.to_thread(
             ScriptSplitTaskModel.save_field, task.id, final_result_json=final_result,
         )
         logger.info(
-            "task %s 发布前整链终检修复 %d 镜、道具定义回收注入 %d 镜",
-            task.id, recheck_repaired, reinstated,
+            "task %s 发布前整链终检修复 %d 镜、越轴守卫修复 %d 镜、道具定义回收注入 %d 镜",
+            task.id, recheck_repaired, axis_repaired, reinstated,
         )
 
     # 描述-布景冲突诊断（发布终检后口径，2026-11-28 task 82 缺口）：终检
@@ -3315,6 +3332,155 @@ def _repair_three_scene_framing(parsed: Dict[str, Any], segment_context: Dict[st
                 diagnostic.get("shot_ref"),
                 diagnostic.get("message"),
             )
+    return repaired
+
+
+def _repair_axis_crossing(
+    task,
+    parsed: Dict[str, Any],
+    segment_context: Dict[str, Any],
+) -> int:
+    """相邻镜越轴（180° 轴线）判定 + 机位镜像修复，返回修复镜头数。
+
+    背景（真机 2026-12-08 world311 第1集分镜4→5）：既有守卫全是单镜内部
+    检查，从不比较相邻两镜机位关系——分镜4 机位在「赵志高-王小胖」轴线一侧
+    3.11m、分镜5 在另一侧 3.20m（绕焦点方位角相差 176.8°），观众看到的角色
+    左右关系整体翻转。判定与修复的几何全部在
+    ``services/storyboard_spatial/three_axis.py``（社区纯函数）：相机相对轴线
+    的**侧**相反即越轴（按视线夹角判会误伤正反打）；修复=机位关于轴线水平
+    镜像 + 30° 规则推开，三重校验（入画/不新增拍后脑/不穿墙出界）全失败则
+    保留原机位只落诊断（fail-open，绝不产出更差的机位）。
+
+    挂点唯一：发布整链终检，且必须在 ``_repair_three_scene_framing`` 之后
+    ——碰撞/取景/orbit 守卫都会移动机位，越轴只能在最终机位上收敛。诊断写进
+    ``shot['location_diagnostics']``（axis_crossing / axis_repaired /
+    axis_jump_cut_risk），随 build_storyboard_scenes 落库，前端 3D 预览诊断
+    面板直接可见。按 location 段切片，段首清空链状态，与读侧同口径。
+    """
+    if not _spatial_enabled():
+        return 0
+
+    characters = {
+        str(char.get("id")): str(char.get("name") or "")
+        for char in (parsed.get("characters") or [])
+        if isinstance(char, dict) and char.get("id")
+    }
+    all_shots: List[Dict[str, Any]] = []
+    all_codes: List[str] = []
+    for group in (parsed.get("shot_groups") or []):
+        if not isinstance(group, dict):
+            continue
+        for shot in (group.get("shots") or []):
+            if not isinstance(shot, dict):
+                continue
+            all_shots.append(shot)
+            all_codes.append(str(shot.get("three_scene_code") or ""))
+    if not any(code.strip() for code in all_codes):
+        return 0
+    all_starts = location_segment_starts(
+        [_shot_location_key(shot) for shot in all_shots],
+        all_codes,
+    )
+
+    items: List[Dict[str, Any]] = []
+    shots: List[Dict[str, Any]] = []
+    starts: List[bool] = []
+    for shot, code, is_start in zip(all_shots, all_codes, all_starts):
+        if not code.strip():
+            continue
+        items.append({
+            "code": code,
+            "in_frame_names": _in_frame_names_for_shot(shot, characters),
+            "shot_ref": str(shot.get("shot_id") or shot.get("shot_number") or ""),
+        })
+        shots.append(shot)
+        starts.append(is_start)
+    if not items:
+        return 0
+
+    _attach_stage_blocks_to_items(parsed, segment_context, shots, items)
+    bounds_by_name: Dict[str, Optional[Dict[str, float]]] = {}
+    for entry in segment_context.get("location_worlds") or []:
+        if not isinstance(entry, dict):
+            continue
+        name = normalize_entity_name(str(entry.get("name") or ""))
+        world_code = entry.get("world_code")
+        if name and world_code:
+            bounds_by_name.setdefault(name, world_bounds(world_code))
+    location_names = {
+        str(location.get("id")): normalize_entity_name(str(location.get("name") or ""))
+        for location in (parsed.get("locations") or [])
+        if isinstance(location, dict) and location.get("id")
+    }
+
+    segment_indexes: List[List[int]] = []
+    for index, is_start in enumerate(starts):
+        if is_start or not segment_indexes:
+            segment_indexes.append([index])
+        else:
+            segment_indexes[-1].append(index)
+
+    aspect = segment_context.get("three_code_aspect") or DEFAULT_FRAMING_ASPECT
+    seed_code = segment_context.get("previous_three_scene_code")
+    repaired = 0
+    for order, indexes in enumerate(segment_indexes):
+        segment_items = [items[i] for i in indexes]
+        segment_seed = [seed_code] if (order == 0 and seed_code) else ()
+        stage_blocks: List[Dict[str, Any]] = []
+        for index in indexes:
+            stage_blocks.extend(items[index].get("stage_blocks") or [])
+        bounds: Optional[Dict[str, float]] = None
+        for index in indexes:
+            name = location_names.get(str(shots[index].get("location_id") or ""))
+            if name and bounds_by_name.get(name):
+                bounds = bounds_by_name[name]
+                break
+        results = repair_axis_sequence(
+            segment_items,
+            aspect=aspect,
+            seed_codes=segment_seed,
+            stage_blocks=stage_blocks,
+            bounds=bounds,
+        )
+        for local, global_index in enumerate(indexes):
+            shot = shots[global_index]
+            result = results[local]
+            if result["changed"]:
+                shot["three_scene_code"] = result["code"]
+                repaired += 1
+            diagnostics = shot.get("location_diagnostics")
+            if not isinstance(diagnostics, list):
+                diagnostics = []
+            seen_messages = {
+                str(entry.get("message") or "")
+                for entry in diagnostics
+                if isinstance(entry, dict)
+            }
+            appended = False
+            for diagnostic in result["diagnostics"]:
+                message = str(diagnostic.get("message") or "")
+                logger.info(
+                    "task %s 段 %s 镜 %s 越轴守卫： %s",
+                    task.id,
+                    segment_context.get("segment_id"),
+                    diagnostic.get("shot_ref"),
+                    message,
+                )
+                if message in seen_messages:
+                    continue
+                diagnostics.append({
+                    "code": diagnostic.get("code"),
+                    "severity": diagnostic.get("severity"),
+                    "message": message,
+                })
+                appended = True
+            if appended:
+                shot["location_diagnostics"] = diagnostics
+    if repaired:
+        logger.info(
+            "task %s 段 %s 越轴守卫修复 %d 镜机位",
+            task.id, segment_context.get("segment_id"), repaired,
+        )
     return repaired
 
 

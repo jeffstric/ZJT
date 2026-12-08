@@ -152,6 +152,8 @@ from services.storyboard_spatial.three_code import (
     world_bounds,
 )
 from services.storyboard_spatial.three_framing import parse_three_code
+# 相邻镜越轴判定（社区纯几何层，读侧只诊断不改机位）。
+from services.storyboard_spatial.three_axis import repair_axis_sequence
 # 取景/锚定修复已迁 enterprise 包，经门面 Provider 委托。
 from services.storyboard_spatial import repair_framing_sequence, repair_slot_anchor_sequence
 # 3D 底图隔离校验与成图一致性审查（商业实现）已迁 enterprise 包，
@@ -4329,6 +4331,34 @@ def _repair_preview_framing_chain(previews: List[Dict], ratio: str) -> None:
         for preview, result in zip(segment, framing_results):
             three_scene = preview['three_scene']
             diagnostics = three_scene.setdefault('diagnostics', [])
+            diagnostics.extend(result['diagnostics'])
+            error_count = sum(1 for d in diagnostics if d.get('severity') == 'error')
+            preview['diagnostic_summary'] = {
+                'errors': error_count,
+                'warnings': len(diagnostics) - error_count,
+            }
+        # 相邻镜越轴诊断（three_axis，2026-12-08 world311 第1集分镜4→5）：
+        # 与景别守卫同口径——读侧只诊断、不改机位（落库 setCamera 是唯一真源，
+        # 拆分发布终检才是写回挂点）。修复后的存量分镜不再报，未修复的报
+        # axis_crossing 供用户在 3D 编辑器里调整。
+        axis_items = [
+            {
+                'code': preview['three_scene'].get('code'),
+                'in_frame_names': framing_items[index].get('in_frame_names') or [],
+                'shot_ref': str(preview.get('scene_id') or ''),
+            }
+            for index, preview in enumerate(segment)
+        ]
+        axis_results = repair_axis_sequence(
+            axis_items,
+            aspect=aspect,
+            seed_codes=seed_codes,
+            diagnose_only=True,
+            stage_blocks=segment_blocks,
+            bounds=world_bounds(head.get('world_code')) if head.get('world_code') else None,
+        )
+        for preview, result in zip(segment, axis_results):
+            diagnostics = preview['three_scene'].setdefault('diagnostics', [])
             diagnostics.extend(result['diagnostics'])
             error_count = sum(1 for d in diagnostics if d.get('severity') == 'error')
             preview['diagnostic_summary'] = {

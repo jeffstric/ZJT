@@ -540,6 +540,9 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 >   | `location_actor_out_of_bounds` | warning | 站位超出 world_bounds 内缩 0.2m |
 >   | `location_camera_outside_world` | warning | 机位 eye 超出地面 bounds 外扩 0.5m（穿墙机位）。**注意**：该诊断在发布终检之前算，终检改过的机位不重算（2026-11-25 未改，见 scene_3d_world_binding_design.md §2.2.1 末） |
 >   | `desc_facing_back_conflict` | warning | 2026-11-28 新增：描述要拍某角色的脸/表情但机位在其背后约180°（只能拍到后脑），成图会与 3D 相反；应把机位绕到该角色脸前或按叙事转身（§21） |
+>   | `axis_crossing` | warning | 2026-12-08 新增：与上一镜越轴（相机分居轴线两侧），且自动镜像修复被拒；应把机位移到上一镜同侧（§27） |
+>   | `axis_repaired` | info | 2026-12-08 新增：检出越轴并已把机位关于轴线镜像到上一镜同侧（§27） |
+>   | `axis_jump_cut_risk` | warning | 2026-12-08 新增：越轴已修复，但与上一镜机位方位角仍 <30°，有同机位跳切风险（§27） |
 >   | `prop_build_reinstated` | info | 被裁镜丢失的 makeProp 定义已从段检查点回收注入 |
 >   | `collision_actor_in_stage` | warning | 站立角色嵌 makeStage 家具体块（§12.6 体块碰撞，2026-11-21） |
 >   加既有 `location_world_created` / `location_world_reused(_drift)` /
@@ -2086,3 +2089,92 @@ eye     = actor + distance × (cos(orbit°) × forward + sin(orbit°) × right)
 - 判定发生在 `placeHeldProps` 之前，持物摆臂不改变本次判定用的人偶盒。
 - 存量 legacy 全链数据（段首带 `startScene`）里的布景件没有 `isWorldClone`
   标记，只能靠「不相交」保护。
+
+## 27. 相邻镜越轴（180° 轴线）判定与机位镜像修复（2026-12-08，world311 第1集分镜4→5）
+
+### 27.1 病根：既有守卫全是「单镜内部」检查
+
+真机 2026-12-08 world311 第1集（storyboard 136）：分镜4 机位 `eye=(0.22,1.6,5.21)`、
+分镜5 机位 `eye=(2.55,1.5,-0.71)`，两镜共同在画角色都是赵志高、王小胖，机位分居
+两人连线轴线两侧 3.11m / 3.20m，绕焦点方位角相差 **176.8°**——观众看到的角色左右
+关系整体翻转。
+
+既有守卫（站位碰撞、景别取景、orbit、槽位锚定、`desc_facing_back_conflict` 正反面
+诊断）**从不比较相邻两镜的机位关系**，所以这条路径无人拦截；拆分提示词的
+「180 度轴线原则」只约束首帧描述文本，不约束 `setCamera`。
+
+### 27.2 判定：按「机位相对轴线的侧」，不按视线夹角
+
+实现：`services/storyboard_spatial/three_axis.py`（社区纯几何层，不 import 商业修复
+实现，预览读侧与拆分终检共用）；阈值唯一真源 `config/three_scene_constants.py`
+的 `ThreeSceneAxisConstants`。
+
+- **轴线选取**（解析不出即 fail-open 跳过）：两镜共同在画角色 ≥2 → 两人连线
+  （`kind='pair'`，名字排序固定方向，防角色互换站位假翻转）；恰好 1 人 → 该角色
+  facing 视线直线（`kind='single`）；无共同在画角色 / 跨 location 段 / 跨
+  `startScene` / 无代码镜 → 豁免。
+- **在画口径**：建轴只认「声明且真实在画」的角色——`characters_present` /
+  `character_desc` 常把机位身后的角色也列进去（真机分镜6 `character_desc` 写了
+  李卫国，但他站在机位背后），拿声明名单直接建轴会凭空造出轴线并误报。
+- **越轴判据**：两镜相机相对各自轴线的带符号侧相反，且两侧离轴距离都
+  > `MIN_SIDE_DIST_M`（0.3m，骑轴豁免）。
+- **不按视线夹角判**：正反打两镜视线方向天然接近 180°，但相机始终在轴线同侧，
+  是合法机位；按视线判会把正反打全部误伤。
+- **轴线旋转豁免**：两镜之间轴线方向自身旋转 > `MAX_AXIS_ROTATION_DEG`（60°）说明
+  站位重组或角色本人大幅转身（真机分镜3→4：赵志高 facing 247°→40°，机位环位
+  +45.5°→+55.0° 均在脸前），属新机位关系，不判。
+
+### 27.3 修复：镜像 + 30° 规则 + 三重校验（失败只落诊断）
+
+对越轴那一镜（本例分镜5）按优先级试候选机位：
+
+1. 机位（eye 与 target）关于轴线**水平镜像** → 落到上一镜同侧，高度/距离/fov 不变；
+2. 镜像落点与上一镜绕轴线锚点的方位角不足 30° 时，沿圆弧推开到
+   `MIN_SEPARATION_DEG + SEPARATION_MARGIN_DEG`（30°+1°）。**这一步是真机验证补的**：
+   纯镜像落点 `eye=(-0.48,1.50,4.93)` 与分镜4 只差 13.5°、间距 0.76m——越轴没了，
+   但变成同机位跳切；1° 余量用于吸收 `rewrite_set_camera` 两位小数取整的角度损失
+   （不留余量时落库机位实测只有 29.93°）。
+3. 候选必须过**三重校验**（`validate_camera`）：原机位在画的角色仍在画；不新增
+   「拍后脑」（原机位就在背后的角色不追究）；不穿墙/不出界（eye 不嵌体块、不出
+   `world_bounds` 外扩 0.5m、eye→target 视线不被体块遮挡）。
+4. 全部候选被拒 → **保留原机位，只落 `axis_crossing` 诊断**（fail-open，绝不产出更差
+   的机位）；修复后与上一镜方位角仍 <30° 时追加 `axis_jump_cut_risk`。
+
+链式：修复后的机位作为下一镜的比较基准；`repair_axis_sequence` 纯函数、幂等、
+零 LLM。
+
+### 27.4 挂点与界面
+
+- **拆分发布整链终检**（`script_split_engine._repair_axis_crossing`）：唯一写回挂点，
+  必须在 `_repair_three_scene_framing`（碰撞/取景/orbit）**之后**——那些守卫都会移动
+  机位，越轴只能在最终机位上收敛。修复写回 `final_result`，诊断挂
+  `shot['location_diagnostics']` 随 `build_storyboard_scenes` 落库。
+- **3D 预览读侧**（`api/storyboard._repair_preview_framing_chain`）：`diagnose_only=True`
+  只诊断不改机位（落库 `setCamera` 是机位唯一真源，与景别守卫同口径）。
+- **提示词**：`llm/script_parser.py` 在 3D 条款后追加
+  `ThreeSceneAxisConstants.PROMPT_CLAUSE`（相邻镜同侧、换侧只能靠走位或过渡镜、
+  方位角至少差 30°）。
+- **界面**：3D 预览叠加**上一镜机位幽灵视锥**（紫色虚线视锥 + 半透明机位块 +
+  「上一镜机位」标签，`makePrevCameraGizmo`；纯函数 `prevShotCamera` /
+  `parseSetCamera` 在 `spatial_camera_edit.js`）——越轴只有同时看到相邻两镜机位才
+  一眼可辨；头部角标遇 `axis_crossing` 直接显示「越轴 · …」，诊断面板条目短标签
+  「越轴 / 已修 / 跳切」。
+
+### 27.5 测试与真机验证
+
+- `tests/services/test_storyboard_spatial_axis.py`（21 例）：轴线选取、真实分镜4/5
+  越轴检出、正反打不误伤、骑轴/轴线旋转/主体不同豁免、镜像保距、30° 推开、
+  幂等、无代码镜与 `startScene` 断链、三重校验各分支、全部候选被拒时只落诊断。
+- `web/tests/spatial_camera_edit.test.js` 追加 `parseSetCamera` / `prevShotCamera` 用例。
+- 真机复核（world311 第1集，8 镜）：仅分镜4→5 判越轴（3.11m / 3.20m，方位角 183°），
+  修复为 `setCamera(-1.17, 1.5, 4.23, 1.45, 1.07, 2.34, 40)`，与分镜4 方位角差 31°；
+  其余 6 个相邻镜对全部合法（含方位角差 143.8° 的分镜3→4——共同在画只有赵志高且
+  他本人转身）。
+
+### 27.6 已知边界
+
+- 存量已发布故事板不会自动收敛（本次按用户决策不做历史数据修复）；预览读侧会
+  报 `axis_crossing`，由用户在 3D 编辑器里调整，或重拆时由发布终检修复。
+- 轴线锚点取两人连线中点（单人取角色站位），30° 规则以它为圆心度量；两镜焦点
+  相差很大时「30°」是相对锚点的角度，不是相对各自 target 的角度。
+- 单人轴线用 facing 视线直线：角色本人转身超过 60° 即豁免，此时不做判定。

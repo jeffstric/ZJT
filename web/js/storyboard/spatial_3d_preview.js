@@ -43,6 +43,7 @@ import {
     clampCamera,
     ensureThreeSceneCodeInitial,
     normalizeCamera,
+    prevShotCamera,
     rewriteSetCamera,
     sameSetCamera,
 } from './spatial_camera_edit.js';
@@ -71,6 +72,7 @@ const COLORS = {
     prop: 0x34c38f,
     anchor: 0xb57de8,
     camera: 0xf76f5e,
+    prevCamera: 0x8b5cf6,
     stage: 0x9aa7b8,
     actorA: 0x4f8ef7,
     actorB: 0xe8915a,
@@ -1588,6 +1590,70 @@ export function makeCameraGizmoFromInfo(THREE, cameraInfo, aspect = 16 / 9) {
     return group;
 }
 
+/**
+ * 上一镜机位「幽灵」gizmo（紫色，只读）。
+ *
+ * 越轴（180° 轴线）在 3D 里最难靠单镜机位看出来——必须同时看到相邻两镜的
+ * 机位。叠加上一镜的视锥后，「机位绕到轴线另一侧」一眼可见（真机
+ * 2026-12-08 world311 第1集分镜4→5：方位角相差 176.8°）。
+ * 不带 userData.dragKind，因此不会被拖拽拾取；打 isCameraGizmo 标记，
+ * 镜头视角（画中画）与快照渲染时同样隐藏。
+ */
+export function makePrevCameraGizmo(THREE, cameraInfo, aspect = 16 / 9) {
+    const group = new THREE.Group();
+    group.userData.isCameraGizmo = true;
+    group.userData.isPrevCameraGizmo = true;
+    if (!cameraInfo || !cameraInfo.eye || !cameraInfo.target) return group;
+    const { eye, target } = cameraInfo;
+
+    const fovRad = ((cameraInfo.fov || 50) * Math.PI) / 180;
+    const dist = Math.hypot(target.x - eye.x, target.y - eye.y, target.z - eye.z) || 1;
+    const halfH = Math.tan(fovRad / 2) * dist;
+    const halfW = halfH * aspect;
+
+    const frame = new THREE.Mesh(
+        new THREE.PlaneGeometry(halfW * 2, halfH * 2),
+        new THREE.MeshBasicMaterial({
+            color: COLORS.prevCamera, transparent: true, opacity: 0.06, side: THREE.DoubleSide,
+        }),
+    );
+    frame.position.set(target.x, target.y, target.z);
+    frame.lookAt(eye.x, eye.y, eye.z);
+    group.add(frame);
+
+    const corners = [
+        new THREE.Vector3(-halfW, halfH, 0), new THREE.Vector3(halfW, halfH, 0),
+        new THREE.Vector3(halfW, -halfH, 0), new THREE.Vector3(-halfW, -halfH, 0),
+    ].map((local) => frame.localToWorld(local.clone()));
+    const eyeVec = new THREE.Vector3(eye.x, eye.y, eye.z);
+    const frustumGeo = new THREE.BufferGeometry().setFromPoints([
+        eyeVec, corners[0], eyeVec, corners[1], eyeVec, corners[2], eyeVec, corners[3],
+        corners[0], corners[1], corners[1], corners[2], corners[2], corners[3], corners[3], corners[0],
+    ]);
+    group.add(new THREE.LineSegments(
+        frustumGeo,
+        new THREE.LineDashedMaterial({
+            color: COLORS.prevCamera, transparent: true, opacity: 0.75,
+            dashSize: 0.16, gapSize: 0.1,
+        }),
+    ).computeLineDistances());
+
+    const camBody = new THREE.Mesh(
+        new THREE.BoxGeometry(0.16, 0.12, 0.24),
+        new THREE.MeshLambertMaterial({
+            color: COLORS.prevCamera, transparent: true, opacity: 0.55,
+        }),
+    );
+    camBody.position.copy(eyeVec);
+    camBody.lookAt(target.x, target.y, target.z);
+    group.add(camBody);
+
+    const label = makeLabel(THREE, '上一镜机位', { color: '#4c1d95' });
+    label.position.set(eye.x, eye.y + 0.35, eye.z);
+    group.add(label);
+    return group;
+}
+
 // ============ 存量 JSON 渲染路径（旧 spatial_layout 方案兼容） ============
 
 /** schema Z-up 归一化坐标 → three Y-up 米制展示坐标。 */
@@ -1792,6 +1858,7 @@ function previewShellHtml() {
                         <span><i style="background:#34c38f"></i>道具</span>
                         <span><i style="background:#9aa7b8"></i>场景体块</span>
                         <span><i style="background:#f76f5e"></i>机位</span>
+                        <span><i style="background:#8b5cf6"></i>上一镜机位</span>
                         <span><i class="is-focus"></i>焦点</span>
                     </section>
                 </aside>
@@ -1855,6 +1922,14 @@ function codeHtml(preview, chainStart, chainLength, total) {
         <pre class="spatial3d-code">${escapeHtml(code)}</pre>`;
 }
 
+// 诊断条目的短标签（后端 location_diagnostics / 预览诊断共用 code）。
+// 越轴一族来自 services/storyboard_spatial/three_axis.py。
+const DIAG_LABELS = {
+    axis_crossing: '越轴',
+    axis_repaired: '已修',
+    axis_jump_cut_risk: '跳切',
+};
+
 export function diagnosticsHtml(preview, replayCtx, cameraDiag) {
     const diags = [...(preview.three_scene && preview.three_scene.diagnostics) || []];
     if (preview.missing_three_code) {
@@ -1889,10 +1964,14 @@ export function diagnosticsHtml(preview, replayCtx, cameraDiag) {
         return true;
     });
     if (!unique.length) return `${header}<p class="spatial3d-ok">✓ 未发现空间矛盾</p>`;
-    const items = unique.map((d) => `
+    const items = unique.map((d) => {
+        const label = DIAG_LABELS[d.code]
+            || (d.code === 'three_code_missing' ? '缺失' : d.severity === 'error' ? '矛盾' : '提示');
+        return `
         <li class="spatial3d-diag severity-${escapeHtml(d.severity || 'warning')}">
-            <b>${d.code === 'three_code_missing' ? '缺失' : d.severity === 'error' ? '矛盾' : '提示'}</b> ${escapeHtml(d.message || '')}
-        </li>`).join('');
+            <b>${escapeHtml(label)}</b> ${escapeHtml(d.message || '')}
+        </li>`;
+    }).join('');
     return `${header}<ul class="spatial3d-diag-list">${items}</ul>`;
 }
 
@@ -2410,11 +2489,15 @@ class Spatial3dSession {
         const summary = preview.diagnostic_summary || { errors: 0, warnings: 0 };
         const errors = summary.errors + (preview.missing_three_code ? 1 : 0);
         const totalWarnings = summary.warnings + (this._cameraDiag ? 1 : 0);
+        const diags = (preview.three_scene && preview.three_scene.diagnostics) || [];
+        // 越轴是最影响成片观感的一类，角标单独点名（条目详情在诊断面板）
+        const axisCrossing = diags.some((d) => d && d.code === 'axis_crossing');
         const badge = this.el.badge;
         if (errors || totalWarnings) {
             badge.hidden = false;
-            badge.textContent = errors ? `矛盾 ${errors}` : `提示 ${totalWarnings}`;
-            badge.className = `spatial3d-diag-badge ${errors ? 'has-error' : 'has-warning'}`;
+            const prefix = axisCrossing ? '越轴 · ' : '';
+            badge.textContent = `${prefix}${errors ? `矛盾 ${errors}` : `提示 ${totalWarnings}`}`;
+            badge.className = `spatial3d-diag-badge ${errors || axisCrossing ? 'has-error' : 'has-warning'}`;
         } else {
             badge.hidden = true;
         }
@@ -2457,6 +2540,10 @@ class Spatial3dSession {
             this._disposeObject(this.gizmoGroup);
         }
         this.gizmoGroup = makeCameraGizmoFromInfo(this.THREE, this.shotCameraInfo, previewAspect());
+        // 幽灵视锥与本镜机位无关，重建 gizmo 时原样补回
+        if (this._prevCameraInfo) {
+            this.gizmoGroup.add(makePrevCameraGizmo(this.THREE, this._prevCameraInfo, previewAspect()));
+        }
         this.worldGroup.add(this.gizmoGroup);
     }
 
@@ -2828,6 +2915,7 @@ class Spatial3dSession {
         this.replayCtx = null;
         if (this.el.propTip) this.el.propTip.hidden = true;
         this.gizmoGroup = null;
+        this._prevCameraInfo = null;
         this._chainInfo = null;
 
         let replayCtx = null;
@@ -2847,6 +2935,12 @@ class Spatial3dSession {
             this.shotCamera = replayCtx.shotCamera;
             this.shotCameraInfo = normalizeCamera(replayCtx.cameraInfo);
             this.gizmoGroup = makeCameraGizmoFromInfo(this.THREE, this.shotCameraInfo, previewAspect());
+            // 上一镜机位幽灵视锥：越轴只有同时看到相邻两镜机位才看得出来
+            // （three_axis 判定 + 后端 axis_crossing 诊断的配套可视化）。
+            this._prevCameraInfo = prevShotCamera(this.previews, this.index);
+            if (this._prevCameraInfo) {
+                this.gizmoGroup.add(makePrevCameraGizmo(this.THREE, this._prevCameraInfo, previewAspect()));
+            }
             // 双锚点机位标记（§5.1 只读展示：场景库照片/桶图的拍摄点）
             const anchors = replayCtx.anchors || {};
             for (const name of ['default', 'opposite']) {

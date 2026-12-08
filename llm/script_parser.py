@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple
 from config.three_scene_constants import (
     ThreeCodeDiagConstants,
+    ThreeSceneAxisConstants,
     ThreeSceneEntranceConstants,
 )
 from config.constant import ScriptParserConstants, ScriptSplitConstants
@@ -2407,6 +2408,11 @@ async def parse_script_to_shots(
                 )
                 if coframe_hint:
                     three_code_block += f"\n{coframe_hint}\n第 8 条的「阶梯分布」只用于避免同框的人互相遮挡，不是让同框的人一近一远。\n"
+                # 相邻镜机位同侧（180° 轴线）条款：既有 3D 条款只管单镜内部
+                # （入画/站位/道具），从不约束相邻两镜的机位关系——真机
+                # 2026-12-08 world311 第1集分镜4→5 机位分居轴线两侧 3.11m /
+                # 3.20m、方位角相差 176.8°。判定与修复见 three_axis。
+                three_code_block += ThreeSceneAxisConstants.PROMPT_CLAUSE
                 if previous_three_code:
                     three_code_block += f"""
 【上一镜 three_scene_code（本段首镜若空间关系保持，必须基于它增量调整，禁止重建场景；场景切换才 startScene 重建）】
