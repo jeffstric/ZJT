@@ -1733,14 +1733,7 @@
             
             try {
                 const controller = new AbortController();
-                timeoutId = setTimeout(() => {
-                    if (!hasStartedReceiving) {
-                        controller.abort();
-                        hideTypingIndicator();
-                        showError(window.t ? window.t('error_timeout_retry') : '请求超时，请稍后重试。');
-                    }
-                }, 300000);
-                
+
                 // 使用全局变量 AUTH_TOKEN
                 const selector = document.getElementById('model-selector');
                 const selectedOption = selector?.options[selector.selectedIndex];
@@ -1777,6 +1770,18 @@
                     updateStatus(window.t ? window.t('script_video_preparing') : '正在理解视频并准备改写素材...');
                     message = await window.ScriptWriterVideo.prepareMessage(message, videoUrlForTask, extractedScriptForTask);
                 }
+
+                // 5 分钟守卫只覆盖「任务创建请求 + SSE 首包」，必须在视频提取完成之后才启动：
+                // 提取（关键帧/ASR/VL 生成）是分钟级等待，自带进度展示与 30 分钟轮询上限；
+                // 提前挂表会在提取阶段误报「请求超时」并 abort 尚未发出的任务请求，
+                // 前端锁死而后端仍在跑（2026-12-08 视频改写超时事故）。
+                timeoutId = setTimeout(() => {
+                    if (!hasStartedReceiving) {
+                        controller.abort();
+                        hideTypingIndicator();
+                        showError(window.t ? window.t('error_timeout_retry') : '请求超时，请稍后重试。');
+                    }
+                }, 300000);
 
                 const taskResponse = await fetch(`/api/session/${sessionId}/task`, {
                     method: 'POST',

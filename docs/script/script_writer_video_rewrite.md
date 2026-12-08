@@ -25,6 +25,19 @@
 
 提取阶段复用 `services/video_script_extract_service.py`，不把视频 URL 直接当成“模型已经看懂视频”。提取稿放入 `[视频剧本提取结果]` 区块，编排器据此优先路由到 `sop-rewrite-script`。
 
+## 前端等待与超时守卫
+
+提取（关键帧 → ASR → VL 生成）是分钟级等待，与发送消息共用的发送链路里有两层独立的超时语义：
+
+| 守卫 | 覆盖阶段 | 上限 | 行为 |
+| --- | --- | --- | --- |
+| 5 分钟 AbortController（`script_writer.js`） | 仅「任务创建请求 + SSE 首包」，在视频提取完成**之后**才启动 | 300s | abort 在途请求 → catch 统一收尾（撤回气泡、恢复草稿、解锁发送） |
+| 提取轮询上限（`script_writer_video.js`） | 提取任务状态轮询 | 600 次 × 3s = 30 分钟 | 超限报“视频理解超时”，附件保留（提取成功后缓存在附件上，重试不重复提取） |
+
+历史上 5 分钟守卫在提取阶段之前就启动：2 分钟视频的提取普遍超过 5 分钟，守卫先报「请求超时」并 abort 尚未发出的任务请求，但既不重置 `isProcessing` 也不解锁发送按钮——后端继续跑，前端就此锁死（2026-12-08 事故）。现已把守卫移到提取完成之后。
+
+轮询容错：单次状态查询失败（网络抖动 / 瞬时 5xx）不放弃等待，连续 5 次失败才报「视频理解进度查询失败」；任务记录已消失（404，服务重启清理或记录过期）属于终态，立即报「提取任务已失效」不再空等。任务在后端仍在跑时前端即使用户放弃，附件保留，后端跑完后重新发送会复用提取稿或命中单飞锁提示，不会双跑烧双份 LLM 算力。
+
 ## 与营销智能体的链路隔离
 
 `POST /api/session/{session_id}/task` 同时服务剧本智能体（`session_type=1`）与营销智能体（`session_type=2`）。剧本智能体**不支持视频生成**：`pm_agent.allowed_expert_types` 仅含 `script`，可达专家的 `allowed_tools` 里没有任何视频工具（`generate_text_to_video` / `image_to_video` / `list_video_models` 只挂在 `storyboard-image` / `marketing-video` 等非 script 类专家上），SOP 也用 `include_extra_sops=False` 隔离了企业版营销视频 SOP。
@@ -99,3 +112,9 @@ OpenAI 兼容视觉模型默认尊重系统代理。代理连接失败时，`llm
 - 会话 `84952c3d-7476-46f5-b4ca-6b4e8270d4c9` 原视频此前连续 5 次因代理 `WinError 10061` 失败；修复后用同一视频、4 帧、360P 真实提取成功，返回 4282 字剧本，临时 token 与任务已删除。
 - 故意将 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 指向失效的本机端口，真实模型请求在代理连接失败后自动直连，最终返回 `OK`。
 - 最新相关回归：后端 75 项、前端 25 项全部通过；JavaScript 语法检查、阻塞调用检查（仅既有 R5 advisory）、前端 XSS 检查通过。
+
+### 提取阶段误报超时修复（2026-12-08）
+
+- 症状：上传约 2 分钟视频发送后，5 分钟整前端报「请求超时」且发送按钮持续锁死，后端提取任务仍在跑；即使提取成功，后续任务请求也因 controller 已 abort 直接失败。
+- 修复：5 分钟守卫移至视频提取完成之后（只守护任务创建请求 + SSE 首包）；提取轮询容忍瞬时失败（连续 5 次才放弃）、404 终态立即失败并新增 `script_video_extract_status_lost` 文案（zh-CN/en）。
+- 验证：`web/tests/script_writer_video_rewrite.test.js` 15 项通过（新增瞬时失败恢复 / 连续失败上限 / 404 即断 / 守卫次序 4 项）。

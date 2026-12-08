@@ -8,8 +8,14 @@ const videoSource = fs.readFileSync(path.join(root, 'web/js/script_writer_video.
 const writerSource = fs.readFileSync(path.join(root, 'web/js/script_writer.js'), 'utf8');
 const html = fs.readFileSync(path.join(root, 'web/script_writer.html'), 'utf8');
 
-function createVideoHarness({ extractError = '' } = {}) {
+function createVideoHarness({
+    extractError = '',
+    transientFailures = 0,
+    statusAlwaysFail = false,
+    statusMissing = false,
+} = {}) {
     const calls = [];
+    let remainingTransientFailures = transientFailures;
     const fetchMock = vi.fn((url, options = {}) => {
         calls.push({ url, options });
         if (url === '/api/upload-agent-video') {
@@ -19,6 +25,18 @@ function createVideoHarness({ extractError = '' } = {}) {
             });
         }
         if (String(url).includes('/video-script-extract/status/')) {
+            if (statusMissing) {
+                return Promise.resolve({
+                    ok: false,
+                    status: 404,
+                    json: async () => ({ success: false, error: '任务不存在或已过期，请重新提取' }),
+                });
+            }
+            if (statusAlwaysFail || remainingTransientFailures > 0) {
+                if (remainingTransientFailures > 0) remainingTransientFailures -= 1;
+                // 瞬时 5xx 通常无 JSON body，模拟成空对象以覆盖通用兜底文案
+                return Promise.resolve({ ok: false, status: 502, json: async () => ({}) });
+            }
             return Promise.resolve({
                 ok: true,
                 json: async () => extractError
@@ -172,6 +190,59 @@ describe('剧本智能体视频上传与改写', () => {
         expect(message).toContain('改成悬疑风格');
         expect(message).toContain('[视频剧本提取结果]');
         expect(message).toContain('旁白：原视频台词');
+    });
+
+    it('状态查询瞬时失败不放弃等待，恢复后仍拿到提取稿', async () => {
+        vi.useFakeTimers();
+        try {
+            const { api, calls } = createVideoHarness({ transientFailures: 2 });
+            await api.handleFile({ name: 'sample.mp4' });
+
+            const pending = api.prepareMessage('改成悬疑风格');
+            await vi.advanceTimersByTimeAsync(6000);
+            const message = await pending;
+
+            const statusCalls = calls.filter(call => call.url.includes('/video-script-extract/status/'));
+            expect(statusCalls).toHaveLength(3);
+            expect(message).toContain('旁白：原视频台词');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('连续多次状态查询失败才报错，附件保留便于后端跑完后重试', async () => {
+        vi.useFakeTimers();
+        try {
+            const { api, calls } = createVideoHarness({ statusAlwaysFail: true });
+            await api.handleFile({ name: 'sample.mp4' });
+
+            const pending = api.prepareMessage('改写').catch(error => error);
+            await vi.advanceTimersByTimeAsync(3000 * 5);
+            const error = await pending;
+
+            expect(error.message).toBe('视频理解进度查询失败');
+            const statusCalls = calls.filter(call => call.url.includes('/video-script-extract/status/'));
+            expect(statusCalls).toHaveLength(5);
+            expect(api.hasVideo()).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('任务记录已消失（404）立即失败，不空等重试', async () => {
+        const { api, calls } = createVideoHarness({ statusMissing: true });
+        await api.handleFile({ name: 'sample.mp4' });
+
+        await expect(api.prepareMessage('改写')).rejects.toThrow('任务不存在或已过期');
+        const statusCalls = calls.filter(call => call.url.includes('/video-script-extract/status/'));
+        expect(statusCalls).toHaveLength(1);
+    });
+
+    it('5 分钟任务创建守卫在视频提取完成后才启动，不在提取阶段误报超时', () => {
+        const prepareIdx = writerSource.indexOf('message = await window.ScriptWriterVideo.prepareMessage(message, videoUrlForTask, extractedScriptForTask)');
+        const guardIdx = writerSource.indexOf('timeoutId = setTimeout(');
+        expect(prepareIdx).toBeGreaterThan(-1);
+        expect(guardIdx).toBeGreaterThan(prepareIdx);
     });
 
     it('新建会话后重新上传使用最新 sessionId，不沿用旧工作流', async () => {
