@@ -2985,6 +2985,7 @@ async function handleAction(action, target) {
             // 显示方式与左右边距来自字幕设置（预览所见即所得）。
             const response = await api.exportFullVideo(state.storyboardId, {
                 include_subtitles: Boolean(state.subtitleEnabled),
+                clip_to_audio_duration: state.clipToAudioDuration !== false,
                 subtitle_mode: state.subtitleMode === 'block' ? 'block' : 'smart',
                 subtitle_side_margin: normalizedSubtitleMarginRatio(),
             });

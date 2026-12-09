@@ -478,9 +478,9 @@ def build_subtitle_cues(
             t = pe
 
     for scene in plan.scenes or []:
-        span = float(getattr(scene, "duration", 0) or 0) or fallback_span
-        if span <= 0:
-            span = fallback_span
+        # 与视频导出 build_merged_video 的 min(duration, 2s) 口径保持一致；
+        # 否则 <2s 分镜之后的字幕全局时间会整体提前。
+        span = max(float(getattr(scene, "duration", 0) or 0), fallback_span)
         t_local = 0.0
 
         for audio in getattr(scene, "audios", None) or []:

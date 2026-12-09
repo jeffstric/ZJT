@@ -10,7 +10,8 @@
       return dur > 0.05 ? dur : Math.max(0.1, c.duration || 0.1);
     }
 
-    // 全时间轴总时长（所有片段 max(start + 可视时长)）
+    // 全时间轴总时长（所有片段 max(start + 可视时长)）。
+    // 注意：这里不叠加尾部空柱，避免播放器/导出预估把尚未生成的尾部镜头算成黑场。
     function getTimelineTotalDuration() {
       let total = 0;
       state.timeline.clips.forEach(c => {
@@ -22,6 +23,13 @@
         total = Math.max(total, c.start + clipVisualDuration(c));
       });
       return total;
+    }
+
+    // 画布滚动内容时长：包含全部分镜柱（含空柱），用于让未生成镜头也有可见空位。
+    function getTimelineContentDuration() {
+      const occupied = getTimelineTotalDuration();
+      const layout = computePillarLayout();
+      return Math.max(occupied, layout.total || 0);
     }
 
     // 在同一轨道上把 start 向右平移到第一个不与现有片段重叠的位置
@@ -41,6 +49,61 @@
         s = overlap.start + clipVisualDuration(overlap);
       }
       return s;
+    }
+
+    /**
+     * 拖拽落位：无重叠时保持用户落点；发生重叠时按指针位置判断插到目标片段
+     * 之前还是之后，并把插入点后的同轨片段整体顺延（ripple）。
+     *
+     * 与 nudgeUntilFree 的区别：nudge 只会把片段向右推，导致密集序列里无法
+     * 拖到前一个片段之前；这里允许向左插入，且不会改变其它轨道。
+     */
+    function placeDraggedClipWithRipple(clip, startSec, type, track) {
+      const arr = type === 'video' ? state.timeline.clips : state.timeline.audioClips;
+      const duration = clipVisualDuration(clip);
+      const requested = Math.max(0, Number(startSec) || 0);
+      const others = arr
+        .filter(c => c.id !== clip.id && (Number(c.track) || 0) === track && typeof c.start === 'number')
+        .sort((a, b) => a.start - b.start);
+
+      const overlaps = others.some(c => {
+        const cs = c.start;
+        const ce = cs + clipVisualDuration(c);
+        return requested < ce - 0.01 && cs < requested + duration - 0.01;
+      });
+      if (!overlaps) return requested;
+
+      // 以“落点起点是否越过其它片段中点”决定插前/插后。
+      let insertAt = 0;
+      while (insertAt < others.length) {
+        const c = others[insertAt];
+        const midpoint = c.start + clipVisualDuration(c) / 2;
+        if (requested < midpoint) break;
+        insertAt += 1;
+      }
+
+      const sequence = [...others];
+      sequence.splice(insertAt, 0, clip);
+      const prev = insertAt > 0 ? sequence[insertAt - 1] : null;
+      let cursor = prev
+        ? Math.max(requested, prev.start + clipVisualDuration(prev))
+        : requested;
+
+      const orderCounters = new Map();
+      sequence.slice(0, insertAt).forEach(item => {
+        const key = `${item.pillarId || ''}::${Number(item.track) || 0}`;
+        orderCounters.set(key, (orderCounters.get(key) || 0) + 1);
+      });
+      sequence.slice(insertAt).forEach(item => {
+        item.start = cursor;
+        cursor += clipVisualDuration(item);
+        // order 按“分镜柱 + 轨道”记录新顺序，避免后续 v3 归位又把顺序改回去。
+        const key = `${item.pillarId || ''}::${Number(item.track) || 0}`;
+        const order = orderCounters.get(key) || 0;
+        item.order = order;
+        orderCounters.set(key, order + 1);
+      });
+      return clip.start;
     }
 
     // 在 [startSec, startSec+dur) 区间寻找第一个空闲轨道（按 0..count-1 顺序）。
@@ -77,7 +140,8 @@
     function migrateTimelineToV2() {
       const clips = state.timeline.clips;
       const audioClips = state.timeline.audioClips;
-      const needMigrate = state.timeline.version !== 2
+      const currentVersion = Number(state.timeline.version) || 0;
+      const needMigrate = currentVersion < 2
         || clips.some(c => typeof c.start !== 'number')
         || audioClips.some(c => typeof c.start !== 'number');
       if (!needMigrate) return false;
@@ -130,7 +194,7 @@
       state.timeline.videoTrackCount = Math.max(1, state.timeline.videoTrackCount || 1);
       state.timeline.audioTrackCount = Math.max(1, state.timeline.audioTrackCount || 1);
       if (!state.timeline.zoom) state.timeline.zoom = 40;
-      state.timeline.version = 2;
+      if (currentVersion < 2) state.timeline.version = 2;
       console.log('[时间轴v2] 旧数据已迁移为多轨绝对定位布局');
       return true;
     }
@@ -295,7 +359,123 @@
       }
       return pillar.defaultDuration;
     }
-    
+
+    // 柱子排序：自由柱最前，其次剧本/分镜组 id、镜号。与旧柱迁移口径一致。
+    function getSortedTimelinePillars() {
+      return [...(state.timeline.pillars || [])].sort((a, b) => {
+        if (a.id === '__free__') return -1;
+        if (b.id === '__free__') return 1;
+        const aScript = Number(a.scriptId) || 0;
+        const bScript = Number(b.scriptId) || 0;
+        if (aScript !== bScript) return aScript - bScript;
+        return (Number(a.shotNumber) || 0) - (Number(b.shotNumber) || 0);
+      });
+    }
+
+    function getPillarClipsForLayout(pillar, type) {
+      if (!pillar) return [];
+      const isVideo = type === 'video';
+      const all = isVideo ? state.timeline.clips : state.timeline.audioClips;
+      const memberIds = new Set(isVideo ? (pillar.videoClipIds || []) : (pillar.audioClipIds || []));
+      return all.filter(c => c.pillarId === pillar.id || memberIds.has(c.id));
+    }
+
+    // 柱子时长：空柱用 defaultDuration；有片段时取 defaultDuration 与各轨顺序总长的最大值。
+    // 按轨分别求和，避免多轨同时播放被重复累加；取 max(default, actual) 可保证
+    // “空柱 → 加入短视频”时后续柱子的位置不发生不必要的前后跳动。
+    function getPillarLayoutDuration(pillar) {
+      let mediaMax = 0;
+      ['video', 'audio'].forEach(type => {
+        const clips = getPillarClipsForLayout(pillar, type);
+        const byTrack = new Map();
+        clips.forEach(c => {
+          const track = Number(c.track) || 0;
+          byTrack.set(track, (byTrack.get(track) || 0) + clipVisualDuration(c));
+        });
+        byTrack.forEach(dur => { mediaMax = Math.max(mediaMax, dur); });
+      });
+      const fallback = Number(pillar.defaultDuration);
+      return Math.max(0.1, mediaMax, Number.isFinite(fallback) && fallback > 0 ? fallback : 0);
+    }
+
+    /**
+     * 计算全部分镜柱的连续时间槽。
+     * 空柱也占宽，后续柱子的 start 由前面所有柱子的时长累加得到。
+     */
+    function computePillarLayout() {
+      const starts = new Map();
+      const entries = [];
+      let cursor = 0;
+      getSortedTimelinePillars().forEach(pillar => {
+        const isFree = pillar.id === '__free__';
+        const hasClips = getPillarClipsForLayout(pillar, 'video').length > 0
+          || getPillarClipsForLayout(pillar, 'audio').length > 0;
+        // 没有片段的自由柱没有默认时长，不应在片头凭空占 5 秒。
+        if (isFree && !hasClips) return;
+        const duration = getPillarLayoutDuration(pillar);
+        const entry = {
+          pillarId: pillar.id,
+          pillar,
+          scriptId: pillar.scriptId,
+          shotNumber: pillar.shotNumber,
+          isFree,
+          start: cursor,
+          end: cursor + duration,
+          duration,
+        };
+        entries.push(entry);
+        starts.set(pillar.id, entry.start);
+        cursor += duration;
+      });
+      return { entries, starts, total: cursor };
+    }
+
+    /**
+     * 一次性把柱内片段按“轨道 + order”放回柱子的时间槽。
+     * 不同轨可同时从柱首开始；同轨片段顺序拼接。用于修复历史数据中
+     * “后生成的镜头先加入 → 吸附到片头/错误镜头后”的乱序。
+     */
+    function reflowClipsToPillarLayout(layout) {
+      let moved = 0;
+      (layout || computePillarLayout()).entries.forEach(entry => {
+        ['video', 'audio'].forEach(type => {
+          const clips = getPillarClipsForLayout(entry.pillar, type);
+          clips.sort((a, b) => {
+            const ta = Number(a.track) || 0;
+            const tb = Number(b.track) || 0;
+            if (ta !== tb) return ta - tb;
+            const oa = Number(a.order) || 0;
+            const ob = Number(b.order) || 0;
+            if (oa !== ob) return oa - ob;
+            return (Number(a.id) || 0) - (Number(b.id) || 0);
+          });
+          const offsets = new Map();
+          clips.forEach(clip => {
+            const track = Number(clip.track) || 0;
+            const offset = offsets.get(track) || 0;
+            const nextStart = entry.start + offset;
+            if (typeof clip.start !== 'number' || Math.abs(clip.start - nextStart) > 0.001) {
+              clip.start = nextStart;
+              moved++;
+            }
+            offsets.set(track, offset + clipVisualDuration(clip));
+          });
+        });
+      });
+      return moved;
+    }
+
+    // v3：空分镜柱保留时间槽；旧 v2 绝对定位数据按柱子顺序做一次归位。
+    function migrateTimelinePillarLayoutV3() {
+      if (state.timeline.version >= 3) return false;
+      const hasPillars = (state.timeline.pillars || []).some(p => p.id !== '__free__');
+      if (!hasPillars) return false;
+      const layout = computePillarLayout();
+      reflowClipsToPillarLayout(layout);
+      state.timeline.version = 3;
+      return true;
+    }
+
     /**
      * 根据节点信息获取对应的柱子
      * @param {number} nodeId - 节点ID
@@ -568,8 +748,7 @@
       // pillars=['__free__'] 正是"缺分镜柱"的受损形态（转换产物视频误落 __free__），
       // 必须照常迁移，否则该类画布重载后永远补不回分镜格子
       if (state.timeline.pillars.some(p => p.id !== '__free__')) {
-        console.log('[柱子迁移] 已存在分镜柱子数据，跳过迁移');
-        return false;
+        console.log('[柱子迁移] 已存在部分分镜柱子，继续扫描并补齐缺失项');
       }
 
       let totalPillarsCreated = 0;
@@ -587,8 +766,10 @@
             if (shotGroup.shots && Array.isArray(shotGroup.shots)) {
               shotGroup.shots.forEach((shot) => {
                 if (shot.shot_number) {
+                  const pillarId = `${scriptId}_${shot.shot_number}`;
+                  const existed = state.timeline.pillars.some(p => p.id === pillarId);
                   createOrUpdatePillar(scriptId, shot.shot_number, shot.duration || maxGroupDuration);
-                  totalPillarsCreated++;
+                  if (!existed) totalPillarsCreated++;
                 }
               });
             }
@@ -672,23 +853,29 @@
         return;
       }
       
-      // 如果没有时长，尝试获取
-      if (!node.data.duration) {
-        getVideoDuration(node.data.url).then(duration => {
-          node.data.duration = duration;
-          addClipToTimeline(nodeId, node, duration);
-        }).catch(() => {
-          addClipToTimeline(nodeId, node, 10);
-        });
-      } else {
-        addClipToTimeline(nodeId, node, node.data.duration);
-      }
+      // 即使节点上缓存了 duration，也重新探测真实媒体时长：旧数据可能是
+      // Math.round 后的整数或生成请求档位，直接使用会把视频截短。
+      const fallbackDuration = Number(node.data.duration) > 0 ? Number(node.data.duration) : 10;
+      getVideoDuration(node.data.url).then(duration => {
+        if (Math.abs(fallbackDuration - duration) > 0.05) {
+          console.info('[时间轴] 以探测到的真实视频时长加入片段:', {
+            nodeId,
+            cachedDuration: fallbackDuration,
+            actualDuration: duration,
+          });
+        }
+        node.data.duration = duration;
+        addClipToTimeline(nodeId, node, duration);
+      }).catch(() => {
+        addClipToTimeline(nodeId, node, fallbackDuration);
+      });
     }
     
     // 添加片段到时间轴的辅助函数
     function addClipToTimeline(nodeId, node, duration) {
       // v2 多轨布局：落在播放头处第一个空闲轨道
       migrateTimelineToV2();
+      migrateTimelinePillarLayoutV3();
 
       // 尝试获取节点对应的柱子
       let pillar = getPillarForNode(nodeId);
@@ -714,8 +901,12 @@
       // 计算该片段在柱子内的order（基于柱子内已有片段数量）
       const pillarClipCount = pillar.videoClipIds.length;
 
-      // v2：从播放头开始找空闲轨道位置
-      const placement = resolveClipPlacement(state.timeline.playhead || 0, duration, 'video');
+      // 优先落到所属分镜柱的时间槽；解析不到柱子时才回退播放头。
+      const pillarStart = pillar ? computePillarLayout().starts.get(pillar.id) : undefined;
+      const desiredStart = Number.isFinite(pillarStart)
+        ? pillarStart
+        : (state.timeline.playhead || 0);
+      const placement = resolveClipPlacement(desiredStart, duration, 'video');
 
       const clip = {
         id: state.timeline.nextClipId++,
@@ -753,7 +944,9 @@
         
         video.addEventListener('loadedmetadata', () => {
           if (video.duration && isFinite(video.duration)) {
-            resolve(Math.round(video.duration));
+            // 保留毫秒：Math.round 到整秒会把 2.4s/3.4s 等视频截短，
+            // 短分镜密集时每个镜头的动作结尾都会被切掉。
+            resolve(Math.round(video.duration * 1000) / 1000);
           } else {
             reject(new Error('Invalid duration'));
           }
@@ -767,7 +960,85 @@
         video.src = proxyDownloadUrl(url);
       });
     }
-    
+
+    // 终点仍等于旧 duration：视为“未手动剪短右端”，允许用真实媒体时长修正。
+    function isClipEndUntrimmed(clip) {
+      const sourceDuration = Number(clip.duration);
+      if (!Number.isFinite(sourceDuration) || sourceDuration <= 0) return false;
+      const end = Number(clip.endTime);
+      if (!Number.isFinite(end) || end <= 0) return true;
+      return end >= sourceDuration - 0.05;
+    }
+
+    function applyProbedMediaDuration(clip, realDuration) {
+      const probed = Number(realDuration);
+      if (!Number.isFinite(probed) || probed <= 0 || !isClipEndUntrimmed(clip)) return false;
+      const oldEnd = Number(clip.endTime) || Number(clip.duration) || 0;
+      if (probed <= oldEnd + 0.05) return false;
+      const rounded = Math.round(probed * 1000) / 1000;
+      clip.duration = rounded;
+      clip.endTime = rounded;
+      return true;
+    }
+
+    let untrimmedDurationRefreshPromise = null;
+
+    /**
+     * v4：旧工作流的 clip.endTime 可能是整数秒/生成档位，导致完整视频被截短。
+     * 后台探测未手动剪短的视频；只延长、不自动缩短，避免改变用户已有节奏。
+     */
+    function refreshUntrimmedVideoDurationsV4() {
+      if (Number(state.timeline.version) >= 4) return Promise.resolve(0);
+      if (untrimmedDurationRefreshPromise) return untrimmedDurationRefreshPromise;
+
+      untrimmedDurationRefreshPromise = (async () => {
+        const candidates = state.timeline.clips.filter(c =>
+          c && c.url && isClipEndUntrimmed(c) && Number.isInteger(Number(c.duration))
+        );
+        let corrected = 0;
+        const concurrency = 4;
+        for (let i = 0; i < candidates.length; i += concurrency) {
+          const batch = candidates.slice(i, i + concurrency);
+          const results = await Promise.allSettled(batch.map(async clip => {
+            const url = typeof resolveClipExportUrl === 'function'
+              ? resolveClipExportUrl(clip)
+              : clip.url;
+            const realDuration = await getVideoDuration(url);
+            const oldEnd = Number(clip.endTime) || Number(clip.duration) || 0;
+            if (applyProbedMediaDuration(clip, realDuration)) {
+              corrected += 1;
+              console.info('[时间轴] 已按真实视频时长恢复片段尾部:', {
+                clipId: clip.id,
+                oldEnd,
+                realDuration,
+              });
+            }
+          }));
+          results.forEach(result => {
+            if (result.status === 'rejected') {
+              console.warn('[时间轴] 旧片段时长探测失败，保留原值:', result.reason);
+            }
+          });
+        }
+
+        state.timeline.version = 4;
+        if (corrected > 0) {
+          // 延长片段后按分镜柱顺序重排一次，避免与后一镜头重叠。
+          const layout = computePillarLayout();
+          reflowClipsToPillarLayout(layout);
+          renderTimeline();
+        }
+        if (typeof safeAutoSave === 'function') safeAutoSave();
+        return corrected;
+      })().catch(err => {
+        console.warn('[时间轴] 批量校正旧片段时长失败:', err);
+        state.timeline.version = 4;
+        return 0;
+      });
+
+      return untrimmedDurationRefreshPromise;
+    }
+
     // 从时间轴移除片段（仅删引用，不进垃圾桶——垃圾桶只存画布删除的节点；
     // 误删可用 Ctrl+Z / 时间轴撤销按钮回滚）
     function removeFromTimeline(clipId) {
@@ -846,6 +1117,7 @@
       // v2 多轨渲染（timeline_tracks.js）：拖拽/裁剪/分割/播放头/多轨
       if (window.TimelineTracks && typeof window.TimelineTracks.render === 'function') {
         migrateTimelineToV2();
+        migrateTimelinePillarLayoutV3();
         window.TimelineTracks.render();
         return;
       }
@@ -1259,23 +1531,54 @@
       safeAutoSave()
     }
     
-    // 根据柱子信息查找对应的分镜节点
+    // 根据柱子信息查找对应的分镜节点。
+    // scriptId 必须与 resolveShotGroupPillarScriptId 同口径：剧本节点 id、
+    // shotGroup.data.scriptNodeId，或无剧本时的分镜组节点自身 id。
     function getShotFrameNodeForPillar(scriptId, shotNumber) {
-      // 查找分镜节点：type === 'shot_frame'，shotNumber 匹配，且父链指向对应的 scriptId
+      const expected = String(scriptId);
+      const expectedShot = Number(shotNumber);
       return state.nodes.find(n => {
         if (n.type !== 'shot_frame') return false;
         const shotInfo = n.data.shotData || n.data.shotJson;
-        if (!shotInfo || shotInfo.shot_number !== shotNumber) return false;
-        // 向上查找父分镜组 -> 祖父剧本节点，验证 scriptId
-        const parentConn = state.connections.find(c => c.to === n.id);
-        if (!parentConn) return false;
-        const shotGroupNode = state.nodes.find(x => x.id === parentConn.from && x.type === 'shot_group');
-        if (!shotGroupNode) return false;
-        const grandParentConn = state.connections.find(c => c.to === shotGroupNode.id);
-        if (!grandParentConn) return false;
-        const scriptNode = state.nodes.find(x => x.id === grandParentConn.from && x.type === 'script');
-        return scriptNode && scriptNode.id === scriptId;
+        if (!shotInfo || Number(shotInfo.shot_number) !== expectedShot) return false;
+        const incoming = (state.connections || []).filter(c => c.to === n.id);
+        return incoming.some(conn => {
+          const shotGroupNode = state.nodes.find(x => x.id === conn.from && x.type === 'shot_group');
+          if (!shotGroupNode) return false;
+          return String(resolveShotGroupPillarScriptId(shotGroupNode)) === expected;
+        });
       });
+    }
+
+    // 定位分镜节点并把图片/视频提示词区域滚动到可视区、短暂高亮。
+    function focusShotPromptNode(shotFrameNode) {
+      if (!shotFrameNode) return false;
+      if (typeof focusOnNode === 'function') focusOnNode(shotFrameNode.id);
+      const el = document.querySelector(`.node[data-node-id="${shotFrameNode.id}"]`);
+      const promptEls = el
+        ? el.querySelectorAll('.shot-frame-image-prompt-display, .shot-frame-video-prompt-display')
+        : [];
+      promptEls.forEach(promptEl => {
+        promptEl.style.transition = 'box-shadow 0.3s, outline-color 0.3s';
+        promptEl.style.boxShadow = '0 0 0 3px rgba(59, 130, 246, 0.65)';
+        setTimeout(() => {
+          promptEl.style.boxShadow = '';
+          setTimeout(() => { promptEl.style.transition = ''; }, 300);
+        }, 1600);
+      });
+      if (promptEls.length && typeof promptEls[0].scrollIntoView === 'function') {
+        try {
+          promptEls[0].scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+        } catch (_) {
+          // 某些内嵌浏览器不支持 SmoothScrollOptions；节点居中本身已完成定位。
+        }
+      }
+      return true;
+    }
+
+    function focusShotPromptForPillar(scriptId, shotNumber) {
+      const shotFrameNode = getShotFrameNodeForPillar(scriptId, shotNumber);
+      return focusShotPromptNode(shotFrameNode);
     }
 
     // 绑定柱子背景点击事件（点击空柱子跳转到分镜节点）
@@ -1287,10 +1590,7 @@
           const scriptId = Number(pillarEl.dataset.scriptId);
           const shotNumber = Number(pillarEl.dataset.shotNumber);
           if (!scriptId || !shotNumber) return;
-          const shotFrameNode = getShotFrameNodeForPillar(scriptId, shotNumber);
-          if (shotFrameNode && typeof focusOnNode === 'function') {
-            focusOnNode(shotFrameNode.id);
-          }
+          focusShotPromptForPillar(scriptId, shotNumber);
         });
       });
     }
@@ -1665,6 +1965,8 @@
       // 状态变量
       let currentStart = startTime;
       let currentEnd = endTime;
+      // 源媒体真实时长：旧 clip.duration 可能是整数或生成档位，不能作为裁剪上限。
+      let sourceDuration = Number(clip.duration) || Number(endTime) || 0;
       let isDraggingStart = false;
       let isDraggingEnd = false;
       let isPlaying = false;
@@ -1816,8 +2118,9 @@
       // 更新UI显示
       const updateUI = (updateVideoTime = false) => {
         const trackWidth = trackContainer.offsetWidth;
-        const startPercent = (currentStart / clip.duration) * 100;
-        const endPercent = (currentEnd / clip.duration) * 100;
+        const durationBase = sourceDuration > 0 ? sourceDuration : (clip.duration || currentEnd);
+        const startPercent = (currentStart / durationBase) * 100;
+        const endPercent = (currentEnd / durationBase) * 100;
         
         startHandle.style.left = `calc(${startPercent}% - 8px)`;
         endHandle.style.left = `calc(${endPercent}% - 8px)`;
@@ -1844,6 +2147,10 @@
           // 先下载视频为Blob，这样seek才能正常工作
           await preloadVideoAsBlob();
           await waitForVideoReady();
+          if (Number.isFinite(video.duration) && video.duration > 0) {
+            sourceDuration = Math.round(video.duration * 1000) / 1000;
+            currentEnd = Math.min(currentEnd, sourceDuration);
+          }
           updateUI();
           await generateThumbnails();
         } catch(error) {
@@ -1877,8 +2184,8 @@
         const rect = trackContainer.getBoundingClientRect();
         const x = e.clientX - rect.left;
         const percent = x / rect.width;
-        const time = percent * clip.duration;
-        
+        const time = percent * sourceDuration;
+
         // 限制在剪辑范围内
         const targetTime = Math.max(currentStart, Math.min(time, currentEnd));
         video.currentTime = targetTime;
@@ -1898,8 +2205,8 @@
         const rect = trackContainer.getBoundingClientRect();
         const x = Math.max(0, Math.min(e.clientX - rect.left, rect.width));
         const percent = x / rect.width;
-        const time = percent * clip.duration;
-        
+        const time = percent * sourceDuration;
+
         if(isDraggingStart){
           currentStart = Math.max(0, Math.min(time, currentEnd - 0.1));
           // 拖动起点时更新视频画面到起点
@@ -1907,7 +2214,7 @@
             video.currentTime = currentStart;
           }
         } else if(isDraggingEnd){
-          currentEnd = Math.max(currentStart + 0.1, Math.min(time, clip.duration));
+          currentEnd = Math.max(currentStart + 0.1, Math.min(time, sourceDuration));
           // 拖动终点时不更新视频画面
         }
         
@@ -1954,7 +2261,7 @@
       // 重置按钮
       resetBtn.addEventListener('click', () => {
         currentStart = 0;
-        currentEnd = clip.duration;
+        currentEnd = sourceDuration;
         updateUI();
       });
       
@@ -1986,16 +2293,17 @@
       // 确认剪切
       dialog.querySelector('#confirmTrim').addEventListener('click', () => {
         // 验证输入
-        if(currentStart < 0 || currentStart >= clip.duration){
+        if(currentStart < 0 || currentStart >= sourceDuration){
           showToast('开始时间无效', 'error');
           return;
         }
-        if(currentEnd <= currentStart || currentEnd > clip.duration){
+        if(currentEnd <= currentStart || currentEnd > sourceDuration + 0.001){
           showToast('结束时间必须大于开始时间且不超过视频时长', 'error');
           return;
         }
 
-        // 更新片段的剪切时间
+        // 更新片段的剪切时间；sourceDuration 同时修正旧数据中被取整的源时长
+        clip.duration = sourceDuration;
         clip.startTime = currentStart;
         clip.endTime = currentEnd;
         // v2 绝对定位：左端裁剪时整体位置右移（内容起点后移），右端裁剪位置不动
@@ -2357,7 +2665,10 @@
             const url = job.download_url || '';
             if (/^https?:\/\//i.test(url) || url.startsWith('/')) {
               if (typeof window.downloadWithAuth === 'function') {
-                window.downloadWithAuth(url, job.filename || 'timeline_video.mp4');
+                window.downloadWithAuth(url, job.filename || 'timeline_video.mp4').catch(function (dlErr) {
+                  console.error('成品视频下载失败:', dlErr);
+                  showToast('成品视频下载失败: ' + (dlErr && dlErr.message ? dlErr.message : '未知错误'), 'error');
+                });
               } else {
                 window.location.href = url;
               }
@@ -2456,7 +2767,10 @@
           // downloadWithAuth 带 Authorization 走 /api/download 代理取附件，
           // 兼容本地 /upload 相对路径与 CDN 签名地址，且能指定下载文件名
           if (typeof window.downloadWithAuth === 'function') {
-            window.downloadWithAuth(downloadUrl, result.filename || 'timeline_assets.zip');
+            window.downloadWithAuth(downloadUrl, result.filename || 'timeline_assets.zip').catch(function (dlErr) {
+              console.error('素材包下载失败:', dlErr);
+              showToast('素材包下载失败: ' + (dlErr && dlErr.message ? dlErr.message : '未知错误'), 'error');
+            });
           } else {
             window.location.href = downloadUrl;
           }
@@ -2580,6 +2894,7 @@
 
       // v2 多轨布局：落在播放头处第一个空闲轨道
       migrateTimelineToV2();
+      migrateTimelinePillarLayoutV3();
 
       // 尝试获取节点对应的柱子
       let pillar = getPillarForNode(nodeId);
@@ -2607,7 +2922,11 @@
 
       // v2：从播放头开始找空闲轨道位置
       const audioDur = duration || 5;
-      const placement = resolveClipPlacement(state.timeline.playhead || 0, audioDur, 'audio');
+      const pillarStart = pillar ? computePillarLayout().starts.get(pillar.id) : undefined;
+      const desiredStart = Number.isFinite(pillarStart)
+        ? pillarStart
+        : (state.timeline.playhead || 0);
+      const placement = resolveClipPlacement(desiredStart, audioDur, 'audio');
 
       const clip = {
         id: state.timeline.nextAudioClipId++,
@@ -2681,7 +3000,7 @@
         
         audio.addEventListener('loadedmetadata', () => {
           if (audio.duration && isFinite(audio.duration)) {
-            resolve(Math.round(audio.duration * 10) / 10);
+            resolve(Math.round(audio.duration * 1000) / 1000);
           } else {
             reject(new Error('Invalid duration'));
           }

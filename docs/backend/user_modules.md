@@ -384,8 +384,10 @@ manifest 档位写法与任务 `power_modifiers` 键大小写不同时（如 `48
   并冗余 `parameters.reference_audio`；音频不并入图片 CDN 公网化（图床为图片通道，
   本地模块可直连原始 URL）——此前桥接层整体丢弃音频，模块收不到参考音频会把
   LoadAudio 置为 `"None"`，ComfyUI 校验 400（aitool-34/35 事故）。模块侧约定：
-  无音频/未用参考图槽位一律置空字符串（ComfyUI 0.46 把 `"None"` 当文件名拒绝，
-  空串才合法），参考图下限按能力实际定（vendor.ref2v_api 已放宽为 1 张，aitool-40 事故）。
+  无音频时 LoadAudio 置空字符串（ComfyUI 0.46 把 `"None"` 当文件名拒绝）；**未使用的
+  参考图 LoadImage 不能置空串**，否则部分 ComfyUI 版本会把空串解析为 input 目录并报
+  `IsADirectoryError`，应删除对应节点及生成节点上的 `ref_image_N` 连线。
+  `vendor.ref2v_api` 支持 1~6 张，`2.6.6+fix.optional-slots` 起按实际图片数裁剪槽位。
   该公网化即模块生成智能体所称的「系统默认图床」：生成合同约定，供应商是 RunningHub
   或需求文档已详细说明其图片上传方式时继续用供应商图床；其余情况默认直接透传
   公网化后的 URL，禁止再问或自行实现供应商上传接口。

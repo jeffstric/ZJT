@@ -259,10 +259,39 @@ def history_failed(history: Mapping[str, Any]) -> Optional[str]:
             payload = inner
     status = payload.get("status") if isinstance(payload.get("status"), Mapping) else {}
     status_str = str(status.get("status_str") or status.get("status") or "").lower()
-    if status_str in {"error", "failed"}:
-        messages = status.get("messages") or []
-        return str(messages[0] if messages else "ComfyUI 工作流执行失败")
-    return None
+    if status_str not in {"error", "failed"}:
+        return None
+
+    messages = status.get("messages") or []
+    # messages[0] 通常只是 execution_start，真正的异常在 execution_error。
+    for message in messages:
+        if not isinstance(message, (list, tuple)) or len(message) < 2:
+            continue
+        event, data = message[0], message[1]
+        if event != "execution_error" or not isinstance(data, Mapping):
+            continue
+        node_id = data.get("node_id")
+        node_type = data.get("node_type")
+        exception = (
+            data.get("exception_message")
+            or data.get("exception_type")
+            or "ComfyUI 节点执行失败"
+        )
+        node_desc = ""
+        if node_id and node_type:
+            node_desc = f"节点 {node_id}({node_type}) "
+        elif node_id:
+            node_desc = f"节点 {node_id} "
+        return f"{node_desc}执行失败: {exception}"
+
+    for message in reversed(messages):
+        if isinstance(message, (list, tuple)) and message and message[0] == "execution_interrupted":
+            return f"ComfyUI 工作流执行中断: {message[1] if len(message) > 1 else ''}"
+
+    if messages:
+        # 兜底取最后一条，避免把首条 execution_start 当成失败原因。
+        return str(messages[-1])
+    return "ComfyUI 工作流执行失败"
 
 
 class LocalComfyUIClient:

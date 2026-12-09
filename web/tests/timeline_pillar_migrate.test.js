@@ -82,12 +82,14 @@ describe('autoMigratePillars：分镜组节点推导（无 parsedData 画布）'
     expect(state.timeline.pillars.map(p => p.id)).toEqual(['1_1']);
   });
 
-  it('已有柱子：跳过迁移', () => {
+  it('已有部分柱子：保留旧柱并补齐缺失分镜柱', () => {
     const state = noScriptCanvas();
     state.timeline.pillars = [{ id: 'keep' }];
     const { autoMigratePillars } = makeFns(state);
-    expect(autoMigratePillars()).toBe(false);
-    expect(state.timeline.pillars).toEqual([{ id: 'keep' }]);
+    expect(autoMigratePillars()).toBe(true);
+    expect(state.timeline.pillars.some(p => p.id === 'keep')).toBe(true);
+    expect(state.timeline.pillars.some(p => p.id === '10_1')).toBe(true);
+    expect(state.timeline.pillars.some(p => p.id === '10_2')).toBe(true);
   });
 
   it('script.parsedData 仍是第一来源（画布内拆分链路）', () => {

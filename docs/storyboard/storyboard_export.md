@@ -39,13 +39,20 @@
 
 ## 完整视频合成规则
 
-与时间轴预览一致（`storyboard_timeline_playback.md`）：
+默认裁剪模式与时间轴预览一致（`storyboard_timeline_playback.md`）；关闭「裁剪至配音」时，完整视频保留规则作用于**导出成片**，预览仍按 `scene.duration` 切镜：
 
-- 镜时长 = `scene.duration`（无效则 2s）
+- 裁剪至配音开启（默认/旧数据兼容）：镜时长 = `max(scene.duration, 2s)`
 - 画面：按上节规则选视频 / 图 / 黑场（默认使用对话配音时视频静音，见下「视频原声」例外）
 - 视频短于 span 定格补满，长于则截断
 - 配音串行，总长相对 span 截断/静音垫
-- 镜间直接 concat
+- 镜间直接 concat，无转场
+- 裁剪至配音关闭（`clip_to_audio_duration=false`）：视频分镜的
+  镜时长 = `max(scene.duration, ffprobe 视频真实时长, 2s)`，即保留完整视频，同时避免
+  配音/估算时长更长时 TTS 被截断；图片、黑场分镜仍按 `scene.duration`
+- Web 导出会把当前齿轮里的 `clipToAudioDuration` 随请求透传，统一覆盖存量分镜的历史
+  生成快照，因此切换后无需重新生成视频；Agent/CLI 未传覆盖值时仍按每镜
+  `scene.video_config_json.clip_to_audio_duration` 执行，旧数据缺省为开启
+- 最终每镜实际 span 会回写导出 plan，视频、音频与 ASS 字幕共用同一时间轴口径
 
 ### 视频原声（audio_embedded + 无配音兜底）
 
