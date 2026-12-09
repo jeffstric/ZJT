@@ -197,8 +197,25 @@ class StoryboardAgentCommandService:
                         "script_id", "title", "workflow_id",
                         "model", "model_id", "vendor_id",
                     ],
-                    # style / style_reference_image / workflow_ratio / composition_preference
-                    # 已移除：画风与构图由世界表继承，禁止命令行差异化覆盖。
+                    # style / style_reference_image / workflow_ratio
+                    # 已移除：画风由世界表继承，禁止命令行差异化覆盖。
+                },
+                {
+                    "name": "delete-storyboard",
+                    "permission": "storyboard:delete",
+                    "params": ["storyboard_id"],
+                    "response": {
+                        "success": "bool",
+                        "storyboard_id": "int",
+                        "affected": "int",
+                    },
+                    # ⚠️ 破坏性操作：scene 表对 storyboard 有 FK ON DELETE CASCADE，
+                    # 分镜及其素材/审查结论/配音条目随板删除，不可恢复。
+                    "note": (
+                        "DESTRUCTIVE: deletes the storyboard AND all its scenes (CASCADE), "
+                        "including scene assets, image batches entries and review verdicts. "
+                        "Only the creator may delete. Re-splitting needs this + create + split."
+                    ),
                 },
                 {
                     "name": "split-from-script",
@@ -213,6 +230,8 @@ class StoryboardAgentCommandService:
                         "max_shot_duration",
                         "language",
                         "force_overwrite_subscene_grids",
+                        "enable_director_stage",
+                        "sequence_mode",
                     ],
                 },
                 {
@@ -312,6 +331,11 @@ class StoryboardAgentCommandService:
                     "name": "storyboard-image-batch-status",
                     "permission": "storyboard:view",
                     "params": ["batch_id"],
+                },
+                {
+                    "name": "storyboard-image-batch-retry",
+                    "permission": "storyboard:update",
+                    "params": ["batch_id", "item_ids"],
                 },
                 {
                     "name": "bind-projects",
@@ -495,11 +519,12 @@ class StoryboardAgentCommandService:
             )
 
         if command == "create-storyboard-from-script":
-            # ⚠️ style / style_reference_image / composition_preference / workflow_ratio
-            # 已从命令层移除：这四项属于世界/故事板级的画风一致性资产，必须由世界表
-            # 继承（StoryboardModel.create 内部 world.visual_style / composition_preference
-            # 自动回退），禁止 CLI/Agent 按方案差异化覆盖，否则同世界多集画风不一致。
+            # ⚠️ style / style_reference_image / workflow_ratio
+            # 已从命令层移除：这三项属于世界/故事板级的画风一致性资产，必须由世界表
+            # 继承（StoryboardModel.create 内部 world.visual_style 自动回退），
+            # 禁止 CLI/Agent 按方案差异化覆盖，否则同世界多集画风不一致。
             # 调用方即使传入也会被忽略。
+            # 构图倾向（composition_preference）2026-12-08 起整体下线，不再继承。
             return self.service.create_storyboard_from_script(
                 script_id=_to_required_int(data.get("script_id"), "script_id"),
                 user_id=_to_required_int(data.get("user_id"), "user_id"),
@@ -509,6 +534,12 @@ class StoryboardAgentCommandService:
                 model=data.get("model"),
                 model_id=_to_int(data.get("model_id"), "model_id"),
                 vendor_id=_to_int(data.get("vendor_id"), "vendor_id"),
+            )
+
+        if command == "delete-storyboard":
+            return self.service.delete_storyboard(
+                storyboard_id=_to_required_int(data.get("storyboard_id"), "storyboard_id"),
+                user_id=_to_required_int(data.get("user_id"), "user_id"),
             )
 
         if command == "split-from-script":
@@ -546,6 +577,12 @@ class StoryboardAgentCommandService:
                 prompt_language=data.get("prompt_language") or "",
                 # 旧字段继续接受，但已废弃：split 内部永远不会覆盖已有子场景参考图。
                 force_overwrite_subscene_grids=False,
+                # 「生成 3D 导演台」开关：three_scene_code 生成的唯一前提，
+                # 与 generate-from-script 路由同名参数对齐。
+                enable_director_stage=_to_bool(data.get("enable_director_stage")),
+                # 参考图链路模式（speed/balanced/quality）：three_scene_code 仅
+                # quality（效果模式）生成——speed 天然无 3D 产物。商业版限定。
+                sequence_mode=str(data.get("sequence_mode") or "speed").strip().lower(),
             )
 
         if command == "generate-image":
@@ -662,6 +699,16 @@ class StoryboardAgentCommandService:
             return self.service.storyboard_image_batch_status(
                 job_id=_to_required_int(data.get("batch_id") or data.get("job_id"), "batch_id"),
                 user_id=_to_int(data.get("user_id"), "user_id"),
+            )
+
+        if command == "storyboard-image-batch-retry":
+            item_ids = data.get("item_ids") or []
+            if not isinstance(item_ids, (list, tuple, set)):
+                item_ids = [item_ids]
+            return self.service.retry_image_batch(
+                job_id=_to_required_int(data.get("batch_id") or data.get("job_id"), "batch_id"),
+                user_id=_to_int(data.get("user_id"), "user_id"),
+                item_ids=item_ids,
             )
 
         if command == "bind-projects":

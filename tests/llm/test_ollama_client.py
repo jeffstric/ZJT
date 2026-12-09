@@ -206,6 +206,53 @@ class TestOllamaClient(unittest.TestCase):
         self.assertFalse(kwargs["extra_body"]["chat_template_kwargs"]["enable_thinking"])
 
     @patch('llm.ollama_client.get_dynamic_config_value')
+    @patch('llm.ollama_client.OpenAI')
+    def test_request_max_retries_uses_with_options(self, mock_openai_class, mock_config):
+        """request_max_retries=0 → client.with_options(max_retries=0)；默认 None 不调用"""
+        mock_config.side_effect = lambda *args, default=None: {
+            ('llm', 'ollama', 'enabled'): True,
+            ('llm', 'ollama', 'base_url'): 'http://localhost:11434',
+            ('llm', 'ollama', 'temperature'): 0.7,
+            ('llm', 'ollama', 'top_p'): 0.8,
+            ('llm', 'ollama', 'top_k'): 20,
+            ('llm', 'ollama', 'min_p'): 0.0,
+            ('llm', 'ollama', 'presence_penalty'): 1.5,
+            ('llm', 'ollama', 'repetition_penalty'): 1.0,
+            ('llm', 'ollama', 'enable_thinking'): False,
+        }.get(args, default)
+
+        mock_openai = MagicMock()
+        mock_openai_class.return_value = mock_openai
+        mock_openai.with_options.return_value = mock_openai
+        mock_choice = MagicMock()
+        mock_choice.message.content = "Test response"
+        mock_choice.message.tool_calls = None
+        mock_response = MagicMock()
+        mock_response.choices = [mock_choice]
+        mock_response.usage.prompt_tokens = 10
+        mock_response.usage.completion_tokens = 20
+        mock_response.usage.total_tokens = 30
+        mock_openai.chat.completions.create.return_value = mock_response
+
+        from llm.ollama_client import OllamaClient
+        client = OllamaClient()
+
+        client.call_api(
+            model="ollama:qwen3.8:27b",
+            messages=[{"role": "user", "content": "Hello"}],
+            request_max_retries=0,
+        )
+        mock_openai.with_options.assert_called_once_with(max_retries=0)
+
+        # 默认 None：不调用 with_options，保持 SDK 默认重试行为
+        mock_openai.with_options.reset_mock()
+        client.call_api(
+            model="ollama:qwen3.8:27b",
+            messages=[{"role": "user", "content": "Hello"}],
+        )
+        mock_openai.with_options.assert_not_called()
+
+    @patch('llm.ollama_client.get_dynamic_config_value')
     def test_refresh_config(self, mock_config):
         """测试配置刷新"""
         call_count = [0]

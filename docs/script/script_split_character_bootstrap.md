@@ -67,6 +67,8 @@ ALTER TABLE `character` ADD COLUMN `source` varchar(32) NOT NULL DEFAULT 'manual
   缺参考图为黄色虚线（`is-no-ref`），名字后缀 `?`，title 说明原因；
 - `renderPromptWithInlineRoles`：未入库角色 chip 用 `role-chip.is-missing` 警示样式，
   不挂 `select-character-reference` 点击行为，title 提示"请先在角色管理中创建"。
+  角色库里已有的全名如果被写成单层 `【名】` 或三层 `【【【名】】】`，先收成
+  `【【名】】` 再匹配，避免括号层数错误被误判成幽灵角色。
 
 样式位于 `web/css/storyboard.css`。
 

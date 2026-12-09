@@ -3,6 +3,7 @@ Grid Image Task Processing
 宫格生图任务处理 - 在scheduler进程中轮询ComfyUI状态并更新数据库
 """
 import os
+import time
 import uuid
 import logging
 import asyncio
@@ -11,7 +12,7 @@ import requests
 import urllib.parse
 import httpx
 from datetime import datetime
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from model import GridImageTasksModel, GridImageTaskStatus, AIToolsModel
 from config.constant import AI_TOOL_STATUS_WAITING_BEFORE_FINISH, MediaConstants, GridConfig, StoryboardAutoGenerateConstants
 from script_writer_core.image_grid_splitter import ImageGridSplitter
@@ -20,14 +21,25 @@ from utils.network_utils import is_local_file_path
 from utils.project_path import get_project_root
 from utils.image_grid_validator import validate_grid_image
 from script_writer_core.constant import ItemType
+from services.storyboard_spatial.scene_plate_store import write_scene_background_plates
+from services.background_session_service import BackgroundSession, resolve_background_session
 
 logger = logging.getLogger(__name__)
 
 # 连续认证失败（401/403）计数：task_key -> 连续次数。
-# grid_image_tasks.auth_token 是任务创建时的快照，用户 token 失效/轮换后轮询必然 401，
-# 重试无意义；达到 GridConfig.AUTH_FAILURE_TERMINATION_LIMIT 后终止任务。
+# 轮询已改用归属用户的当前会话 token（见 resolve_background_session），正常情况下
+# 不再因 token 轮换 401；这里兜底「解析成功后、请求发出前 token 恰好被删」等竞态。
+# 达到 GridConfig.AUTH_FAILURE_TERMINATION_LIMIT 后终止任务。
 # 进程内存态即可（重启后重新累计 3 次再终止，可接受）。
 _auth_failure_streaks: Dict[str, int] = {}
+
+# 归属用户无有效会话的起始时刻：task_key -> time.time()。
+# 宫格任务行同样存有创建时的 auth_token 快照；用户登出/被顶号/改密后快照失效，
+# 此时图片可能已在上游生成完，只是读不到状态，故不轮询也不消耗 try_count，
+# 等用户重新登录后用新会话接着读。超过
+# StoryboardAutoGenerateConstants.SESSION_WAIT_TIMEOUT_SECONDS 才终止。
+# 起始时刻只存进程内存：调度进程重启后重新计时（至多多等一个上限周期），可接受。
+_session_unavailable_since: Dict[str, float] = {}
 
 
 def _is_auth_failure(exc: Exception) -> bool:
@@ -39,13 +51,8 @@ def _is_auth_failure(exc: Exception) -> bool:
     )
 
 
-def _terminate_task_for_auth_failure(task: Any) -> None:
-    """连续认证失败达到阈值，将任务标记为 FAILED 终态并联动下游。"""
-    limit = GridConfig.AUTH_FAILURE_TERMINATION_LIMIT
-    error_message = (
-        f"ComfyUI 认证失败：任务 token 已失效（连续 {limit} 次 401/403），停止轮询"
-    )
-    logger.error(f"任务 {task.task_key} 连续 {limit} 次认证失败，标记为终态失败")
+def _terminate_task(task: Any, error_message: str) -> None:
+    """把任务置为 FAILED 终态并联动下游（状态文件 + 分镜批次 item + 角色变体）。"""
     GridImageTasksModel.update_status(
         task_key=task.task_key,
         status=GridImageTaskStatus.FAILED,
@@ -56,6 +63,72 @@ def _terminate_task_for_auth_failure(task: Any) -> None:
     _mark_storyboard_grid_batch_items_failed(task, f"宫格生图失败: {error_message}")
     _settle_pending_character_variants(task)
     _auth_failure_streaks.pop(task.task_key, None)
+    _session_unavailable_since.pop(task.task_key, None)
+
+
+def _terminate_task_for_auth_failure(task: Any) -> None:
+    """连续认证失败达到阈值，将任务标记为 FAILED 终态并联动下游。"""
+    limit = GridConfig.AUTH_FAILURE_TERMINATION_LIMIT
+    error_message = (
+        f"ComfyUI 认证失败：任务 token 已失效（连续 {limit} 次 401/403），停止轮询"
+    )
+    logger.error(f"任务 {task.task_key} 连续 {limit} 次认证失败，标记为终态失败")
+    _terminate_task(task, error_message)
+
+
+def _resolve_grid_task_session(
+    task: Any,
+    session_cache: Dict[int, BackgroundSession],
+) -> Optional[BackgroundSession]:
+    """解析宫格任务归属用户的当前会话，单轮内按 user_id 去重。
+
+    user_id 列是 varchar，解析不出正整数时（历史脏数据）返回 None：调用方沿用
+    任务行的 token 快照走旧行为，不因身份字段异常把任务判死。
+    """
+    try:
+        user_id = int(getattr(task, "user_id", 0) or 0)
+    except (TypeError, ValueError):
+        return None
+    if user_id <= 0:
+        return None
+    if user_id not in session_cache:
+        session_cache[user_id] = resolve_background_session(user_id)
+    return session_cache[user_id]
+
+
+def _handle_grid_task_session(task: Any, session: BackgroundSession) -> bool:
+    """按归属用户的会话状态决定本轮是否跳过该任务。
+
+    Returns:
+        True  —— 本轮不处理（等待会话，或账号不可用/等待超时已终止）；
+        False —— 会话可用，继续轮询。
+    """
+    constants = StoryboardAutoGenerateConstants
+    task_key = task.task_key
+    if session.state == constants.SESSION_STATE_OK:
+        _session_unavailable_since.pop(task_key, None)
+        return False
+
+    if session.state == constants.SESSION_STATE_FORBIDDEN:
+        logger.error(f"任务 {task_key} 归属用户 {task.user_id} 不存在或已禁用，终止任务")
+        _terminate_task(task, "账号不存在或已被禁用，宫格生图任务已取消")
+        return True
+
+    since = _session_unavailable_since.get(task_key)
+    if since is None:
+        logger.warning(
+            f"任务 {task_key} 归属用户 {task.user_id} 无有效会话，暂停轮询，"
+            f"重新登录后自动继续"
+        )
+        _session_unavailable_since[task_key] = time.time()
+        return True
+    waited = time.time() - since
+    if waited > int(constants.SESSION_WAIT_TIMEOUT_SECONDS):
+        hours = int(constants.SESSION_WAIT_TIMEOUT_SECONDS) // 3600
+        logger.error(f"任务 {task_key} 等待用户会话超过 {hours} 小时，终止任务")
+        _terminate_task(task, f"登录状态失效超过 {hours} 小时，宫格生图任务已取消")
+        return True
+    return True
 
 
 def _build_storyboard_grid_cells(task: Any, grid_size: int) -> list:
@@ -148,9 +221,47 @@ def _dispatch_storyboard_first_frame_grid_split(
         return False
 
 
+def _store_storyboard_scene_plates(task: Any, split_image_urls: list, grid_size: int) -> bool:
+    """把空镜宫格的每一格写回对应分镜，不选成首帧，也不改场景库。"""
+    try:
+        item_names = task.get_item_names_list()
+    except Exception:
+        item_names = []
+    try:
+        target_ids = task.get_target_entity_ids_list()
+    except Exception:
+        target_ids = []
+    if len(item_names) != grid_size or len(split_image_urls) != grid_size:
+        logger.error(
+            "空镜底图宫格数量不符: names=%s urls=%s grid_size=%s task_key=%s",
+            len(item_names), len(split_image_urls), grid_size, getattr(task, "task_key", ""),
+        )
+        return False
+    entries = []
+    scene_ids = iter(target_ids)
+    for index, (name, url) in enumerate(zip(item_names, split_image_urls)):
+        if GridConfig.is_placeholder(name):
+            continue
+        scene_id = next(scene_ids, None)
+        if scene_id is None:
+            continue
+        entries.append({"scene_id": int(scene_id), "url": url, "grid_index": index})
+    if not entries:
+        return False
+    written = write_scene_background_plates(
+        entries,
+        grid_task_id=getattr(task, "id", None),
+    )
+    logger.info("空镜底图已写回 %s 格 task_key=%s", len(written), getattr(task, "task_key", ""))
+    return len(written) == len(entries)
+
+
 def _grid_validation_max_retries(task: Any) -> int:
     max_retries = _safe_int(getattr(task, "max_retries", 0), default=0)
-    if task.item_type == ItemType.STORYBOARD_FIRST_FRAME_GRID:
+    if task.item_type in (
+        ItemType.STORYBOARD_FIRST_FRAME_GRID,
+        ItemType.STORYBOARD_SCENE_PLATE_GRID,
+    ):
         return GridConfig.STORYBOARD_FIRST_FRAME_VALIDATION_MAX_RETRIES
     # 场景参考图宫格(item_type=5)：DB 默认 max_retries=0 导致几何校验失败零重试直接判死刑，
     # 这里兜底为常量阈值，与分镜首帧一致。
@@ -314,8 +425,8 @@ def _download_and_store_image(file_url: str, item_type: int, comfyui_base_url: s
     # 确定存储目录
     # ⚠️ item_type 魔数映射（与 script_writer_core/constant.py ItemType 对应）：
     #   0=营销通用, 1=角色, 2=场景, 3=道具, 4=角色四宫格, 5=场景四宫格, 6=道具四宫格,
-    #   7=角色变体图, 8=分镜首帧宫格
-    #   四宫格类型(4/5/6)存入 temp 目录（后续会被拆分），单图类型存入 pic 目录
+    #   7=角色变体图, 8=分镜首帧宫格, 9=分镜空镜底图宫格
+    #   四宫格类型(4/5/6/8/9)存入 temp 目录（后续会被拆分），单图类型存入 pic 目录
     if item_type == 0:  # 通用生图（营销等场景）
         upload_dir = 'upload/marketing/pic'
         local_url_path = 'upload/marketing/pic'
@@ -341,6 +452,9 @@ def _download_and_store_image(file_url: str, item_type: int, comfyui_base_url: s
         upload_dir = 'upload/character/pic'
         local_url_path = 'upload/character/pic'
     elif item_type == ItemType.STORYBOARD_FIRST_FRAME_GRID:
+        upload_dir = 'upload/storyboard/temp'
+        local_url_path = 'upload/storyboard/temp'
+    elif item_type == ItemType.STORYBOARD_SCENE_PLATE_GRID:
         upload_dir = 'upload/storyboard/temp'
         local_url_path = 'upload/storyboard/temp'
     else:
@@ -581,6 +695,8 @@ def _handle_task_success(task: Any, comfyui_task_data: Dict):
                         output_dir = 'upload/location/pic'
                     elif task.item_type == 6:  # prop_grid
                         output_dir = 'upload/props/pic'
+                    elif task.item_type == ItemType.STORYBOARD_SCENE_PLATE_GRID:
+                        output_dir = 'upload/storyboard/scene_plate'
                     else:
                         output_dir = os.path.dirname(local_file_path)
 
@@ -697,6 +813,10 @@ def _handle_task_success(task: Any, comfyui_task_data: Dict):
                         local_image_url,
                         local_file_path,
                         grid_size,
+                    )
+                elif task.item_type == ItemType.STORYBOARD_SCENE_PLATE_GRID:
+                    update_success = _store_storyboard_scene_plates(
+                        task, split_image_urls, grid_size,
                     )
                 elif task.item_type == 7:  # character_variant (角色变体图)
                     # item_name 格式为 "角色名|变体标签"
@@ -860,6 +980,28 @@ def process_grid_image_tasks(app=None):
     try:
         _cleanup_orphan_grid_split_steps()
 
+        # 僵死任务自愈：PROCESSING 但 updated_at 冻结超过心跳阈值的任务说明
+        # 轮询链已断（重启丢任务/进程卡死），逐行原子 CAS 落锤 TIMEOUT 终态——
+        # 既解除「生成中」互斥误拒，也不让死任务无限占用 pending 列表。
+        # QUEUED 是排队待轮询的正常状态，不在此误杀。
+        try:
+            stale_tasks = GridImageTasksModel.mark_stale_processing_tasks(
+                GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS
+            )
+            for stale_task in stale_tasks:
+                _update_task_status_file(
+                    stale_task.item_type, stale_task.item_name, 'timeout',
+                    stale_task.user_id, stale_task.world_id,
+                )
+                _mark_storyboard_grid_batch_items_failed(
+                    stale_task,
+                    f"宫格生图僵死: updated_at 冻结超过 "
+                    f"{GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS} 秒，标记为超时",
+                )
+                _settle_pending_character_variants(stale_task)
+        except Exception as e:
+            logger.error(f"僵死宫格任务扫描失败: {e}")
+
         # 获取待处理的任务
         pending_tasks = GridImageTasksModel.get_pending_tasks(limit=50)
         
@@ -867,11 +1009,37 @@ def process_grid_image_tasks(app=None):
             return
         
         logger.info(f"开始处理 {len(pending_tasks)} 个宫格生图任务")
-        
+
+        # ===== E2E Mock 短路标记 =====
+        # 挡板任务（mock project_id）跳过下方的会话解析：挡板只验证链路，不对应真实
+        # 用户会话，其 try_count / PROCESSING / 短路完成等原有行为保持不变。
+        # 与原实现一致用 deferred import，保证拿到测试 monkeypatch 后的 is_mock_enabled。
+        from task.mock_interceptor import is_mock_enabled, is_mock_id, comfyui_status_success, _img
+        # =========================
+
+        # 单轮内同一用户的多个任务共用一次会话解析（每用户两条主键查询）
+        session_cache: Dict[int, BackgroundSession] = {}
         for task in pending_tasks:
             try:
-                # 增加尝试次数
-                GridImageTasksModel.increment_try_count(task.task_key)
+                mock_shortcut = bool(is_mock_enabled() and is_mock_id(task.project_id))
+                # 以归属用户的「当前有效会话」替代任务行里的 token 快照：无会话时暂停
+                # 轮询且不消耗 try_count，避免用户登出/被顶号期间任务被 401 判死或
+                # 耗尽重试次数。后续的轮询、回写、重提交读到的 task.auth_token 即当前会话。
+                session = None if mock_shortcut else _resolve_grid_task_session(task, session_cache)
+                if session is not None:
+                    if _handle_grid_task_session(task, session):
+                        continue
+                    task.auth_token = session.auth_token
+
+                # 条件 CAS 递增尝试次数（轮询心跳）：仅当任务仍活跃且
+                # updated_at/try_count 与快照一致才命中。CAS=0 说明任务已被
+                # 其他进程刷新或终态化，跳过本轮——不发上游请求、不做下游联动。
+                if GridImageTasksModel.increment_try_count(
+                        task.task_key, task.updated_at, task.try_count) != 1:
+                    logger.info(
+                        f"任务 {task.task_key} 心跳 CAS 未命中（已被刷新或终态化），跳过本轮轮询"
+                    )
+                    continue
                 task.try_count += 1
                 
                 # 检查是否超过最大尝试次数
@@ -879,6 +1047,7 @@ def process_grid_image_tasks(app=None):
                     timeout_msg = f"超过最大尝试次数 {task.max_attempts}"
                     logger.error(f"任务超时: {task.task_key}, 尝试次数: {task.try_count}/{task.max_attempts}")
                     _auth_failure_streaks.pop(task.task_key, None)
+                    _session_unavailable_since.pop(task.task_key, None)
                     GridImageTasksModel.update_status(
                         task_key=task.task_key,
                         status=GridImageTaskStatus.TIMEOUT,
@@ -900,8 +1069,7 @@ def process_grid_image_tasks(app=None):
                                            task.user_id, task.world_id)
                 
                 # ===== E2E Mock 短路 =====
-                from task.mock_interceptor import is_mock_enabled, is_mock_id, comfyui_status_success, _img
-                if is_mock_enabled() and is_mock_id(task.project_id):
+                if mock_shortcut:
                     file_url = (_img("grid_image") if ItemType.is_grid(task.item_type)
                                 else _img("comfyui_text_to_image")) or "/upload/mock/e2e_grid_2x2.png"
                     _handle_task_success(task, comfyui_status_success(file_url))
@@ -910,7 +1078,12 @@ def process_grid_image_tasks(app=None):
 
                 # 检查ComfyUI任务状态
                 status_url = f"{task.comfyui_base_url.rstrip('/')}/api/get-status/{task.project_id}"
-                response = requests.get(f"{status_url}?auth_token={task.auth_token}", timeout=10)
+                # 红线禁止把 token 拼进 URL（会经 Referer/访问日志泄漏），鉴权走 Authorization 头
+                response = requests.get(
+                    status_url,
+                    headers={"Authorization": f"Bearer {task.auth_token}"} if task.auth_token else None,
+                    timeout=10,
+                )
                 response.raise_for_status()
                 _auth_failure_streaks.pop(task.task_key, None)  # 轮询成功，清零认证失败计数
                 

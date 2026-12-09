@@ -194,23 +194,37 @@ async def call_vl(
     auth_token: Optional[str] = None,
     temperature: float = 0.3,
     max_tokens: int = 400,
+    image_caption: Optional[str] = None,
+    extra_images: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[bool, str, Optional[str]]:
-    """调用 VL 模型分析一张图片。返回 (ok, content, error)。
+    """调用 VL 模型分析一张图片（可选再附若干张对照图）。返回 (ok, content, error)。
 
     - 图片以 base64 data URL 放入 OpenAI 多模态消息；
+    - image_caption：图片前的附图说明（可选）。给了就是拆分附图同款的消息形状
+      「用户文字 → 附图说明 → 图片」（scene_ref_message_content），场景 3D 空间
+      按默认图生成用它复用拆分的照片→坐标映射说明；
+    - extra_images：主图之后依次追加的对照图 ``[{caption, data_url}, ...]``
+      （可选）。每张图前放它自己的附图说明，形状仍是「附图说明 → 图片」；
+      data_url 为空的条目跳过。不传时消息形状与此前完全一致；
     - 仅 OpenAI 兼容系列 client 支持 request_timeout，先探测签名再条件传入；
     - to_thread + 外层 wait_for 兜底超时（超时红线 R4/R5/R6）；
     - 同时传 auth_token 与 model_id 时由 client 内部上报 token 用量（算力计费）。
     """
+    user_parts: List[Dict[str, Any]] = [{"type": "text", "text": user_text}]
+    if image_caption:
+        user_parts.append({"type": "text", "text": image_caption})
+    user_parts.append({"type": "image_url", "image_url": {"url": image_data_url}})
+    for extra in extra_images or []:
+        extra_data_url = str((extra or {}).get("data_url") or "").strip()
+        if not extra_data_url:
+            continue
+        extra_caption = str((extra or {}).get("caption") or "").strip()
+        if extra_caption:
+            user_parts.append({"type": "text", "text": extra_caption})
+        user_parts.append({"type": "image_url", "image_url": {"url": extra_data_url}})
     messages = [
         {"role": "system", "content": system_prompt},
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": user_text},
-                {"type": "image_url", "image_url": {"url": image_data_url}},
-            ],
-        },
+        {"role": "user", "content": user_parts},
     ]
 
     try:

@@ -54,6 +54,19 @@ describe('故事板3D空间→导演台：重放与映射（行为）', () => {
     expect(ctx.errors).toEqual([]);
   });
 
+  it('两件同名道具按 id 分开登记，moveProp 按 id 移动', () => {
+    const { createRecorderContext, runRecorderCode } = window.__dsFromSbInternals;
+    const { ctx, helpers } = createRecorderContext();
+    runRecorderCode(ctx, helpers,
+      "startScene('走廊');\nmakeProp('糖果', 1, 2, {id: 'prop_002', y: 0.4});\nmakeProp('糖果', 1.5, 2, {id: 'prop_003', y: 0.5});",
+      '分镜1');
+    runRecorderCode(ctx, helpers, "moveProp('prop_003', 3, 4, {y: 0.6});", '分镜2');
+    expect(Object.keys(ctx.props).sort()).toEqual(['prop_002', 'prop_003']);
+    expect(ctx.props.prop_002).toMatchObject({ name: '糖果', x: 1, z: 2, y: 0.4 });
+    expect(ctx.props.prop_003).toMatchObject({ name: '糖果', x: 3, z: 4, y: 0.6 });
+    expect(ctx.errors).toEqual([]);
+  });
+
   it('startScene 清空旧序列实体；异常代码收集不中断', () => {
     const { createRecorderContext, runRecorderCode } = window.__dsFromSbInternals;
     const { ctx, helpers } = createRecorderContext();
@@ -64,6 +77,63 @@ describe('故事板3D空间→导演台：重放与映射（行为）', () => {
     runRecorderCode(ctx, helpers, "moveActor('不存在', 0, 0);", 'S3');
     expect(ctx.errors).toHaveLength(1);
     expect(ctx.errors[0].shot).toBe('S3');
+  });
+
+  it('makeStage 记录完整体块几何（宽/深/高/底面离地/颜色），供导演台只读渲染', () => {
+    const { createRecorderContext, runRecorderCode } = window.__dsFromSbInternals;
+    const { ctx, helpers } = createRecorderContext();
+    runRecorderCode(ctx, helpers,
+      "makeStage('审讯桌', 1.0, 2.2, 0, 0.3, {h: 0.75, color: 0x2b3531});\n"
+      + "makeStage('顶灯', 0.9, 0.6, 0.35, 0.1, {h: 0.06, y: 2.74, color: 0xe8f0ee});\n"
+      + "makeStage('地面', 3.5, 4.0, 0, 0, {h: 0.02, color: 0x24282a});",
+      '布景世界');
+    expect(ctx.stages['审讯桌']).toEqual({
+      name: '审讯桌', w: 1, d: 2.2, h: 0.75, x: 0, z: 0.3, y: 0, color: 0x2b3531,
+    });
+    expect(ctx.stages['顶灯']).toMatchObject({ h: 0.06, y: 2.74, color: 0xe8f0ee });
+    // 尺寸下限与故事板预览一致（Math.max(…, 0.05)），超薄地面不会被压成 0
+    expect(ctx.stages['地面'].h).toBe(0.05);
+    expect(ctx.errors).toEqual([]);
+  });
+
+  it('布景世界带 setAnchor 不中断重放（导演台无锚点概念，helper 只吞掉）', () => {
+    const { createRecorderContext, runRecorderCode } = window.__dsFromSbInternals;
+    const { ctx, helpers } = createRecorderContext();
+    runRecorderCode(ctx, helpers,
+      "startScene('审讯室');\nmakeStage('地面', 3.5, 4.0, 0, 0, {h: 0.02});\n"
+      + "setAnchor('default', 0, 1.6, -1.575, 0.1, 1.2, 1.7, 45);",
+      '布景世界');
+    expect(Object.keys(ctx.stages)).toEqual(['地面']);
+    expect(ctx.errors).toEqual([]);
+  });
+
+  it('链重放先跑布景世界：分镜只有增量代码时也能还原场景体块', () => {
+    const { replayShotSpatialChain, buildDirectorData } = window.__dsFromSbInternals;
+    const world = "startScene('审讯室');\nmakeStage('地面', 3.5, 4.0, 0, 0, {h: 0.02, color: 0x24282a});\n"
+      + "makeStage('审讯桌', 1.0, 2.2, 0, 0.3, {h: 0.75, color: 0x2b3531});";
+    const f1 = makeFrame(1, 1, "makeActor('苏敏', 0.85, 0.3, {facing: -90});\nsetCamera(-0.07, 1.45, -1.01, 0.83, 0.83, 0.35, 40);", true);
+    const f2 = makeFrame(2, 2, "setCamera(0.16, 1.5, -1.77, -0.7, 1, 0.3, 42);", false);
+    [f1, f2].forEach((f) => { f.data.shotJson.three_scene_world = world; });
+    globalThis.state = { nodes: [f1, f2] };
+
+    const rec = replayShotSpatialChain(f2);
+    expect(rec.worldReplayed).toBe(true);
+    const dd = buildDirectorData(rec);
+    expect(dd.blocks).toHaveLength(2);
+    expect(dd.blocks[0]).toMatchObject({ id: 'b_sb_1', name: '地面', w: 3.5, d: 4, x: 0, z: 0, color: 0x24282a });
+    expect(dd.blocks[1]).toMatchObject({ name: '审讯桌', h: 0.75, x: 0, z: 0.3 });
+    // 体块只读展示：不进时间轴轨道（只有机位与人偶有关键帧）
+    expect(dd.timeline.tracks.every((t) => t.kind === 'camera' || t.kind === 'puppet')).toBe(true);
+    // 人偶与机位不受影响
+    expect(dd.puppets.map((p) => p.name)).toEqual(['苏敏']);
+    expect(dd.camera.fov).toBe(42);
+  });
+
+  it('无布景世界时 blocks 为空数组（导演台退化为只有人偶与机位）', () => {
+    const { createRecorderContext, runRecorderCode, buildDirectorData } = window.__dsFromSbInternals;
+    const { ctx, helpers } = createRecorderContext();
+    runRecorderCode(ctx, helpers, "makeActor('苏敏', 0, 0);\nsetCamera(0, 1.5, 2, 0, 1, 0, 40);", 'S1');
+    expect(buildDirectorData({ ctx }).blocks).toEqual([]);
   });
 
   it('分镜帧链重放：从最近序列首镜切链，硬切后旧实体不残留', () => {
@@ -141,9 +211,19 @@ describe('故事板3D空间→导演台：接线（源码断言）', () => {
     expect(frameSrc).toContain('shot-frame-open-director-btn');
     expect(frameSrc).toContain('shotFrameHasSpatialCode(node)');
     expect(frameSrc).toContain('shotFrameDirectorLinked(node)');
-    expect(frameSrc).toContain("t('shot_frame_create_director_btn')");
-    expect(frameSrc).toContain("t('shot_frame_open_director_btn')");
+    expect(frameSrc).toContain("'shot_frame_create_director_btn'");
+    expect(frameSrc).toContain("'shot_frame_open_director_btn'");
     expect(frameSrc).toContain('openDirectorStageFromShotFrame(id)');
+  });
+
+  it('按钮可刷新：模板出占位容器，refreshDirectorStageButton 按需注入并暴露给节点', () => {
+    const frameSrc = readSource('web/js/shot_frame_node.js');
+    expect(frameSrc).toContain('shot-frame-director-slot');
+    expect(frameSrc).toContain('function refreshDirectorStageButton()');
+    expect(frameSrc).toContain('node.refreshDirectorStageButton = refreshDirectorStageButton');
+    // 增量同步（故事板→已关联画布）补上 3D 代码后必须能补渲染按钮
+    const syncSrc = readSource('web/js/storyboard_asset_sync.js');
+    expect(syncSrc).toContain('frame.refreshDirectorStageButton()');
   });
 
   it('转换后按钮文案即时翻转 + 关联判定暴露', () => {
@@ -174,6 +254,21 @@ describe('故事板3D空间→导演台：接线（源码断言）', () => {
     expect(pySrc).toContain("shot['three_scene_code']");
     expect(pySrc).toContain("shot['three_scene_seq_start']");
     expect(pySrc).toContain('is_sequence_start_code(three_code)');
+  });
+
+  it('后端已关联同步包同样透传 3D 空间（否则故事板 3D 永远进不了已关联画布）', () => {
+    const pySrc = readSource('api/storyboard_conversion.py');
+    expect(pySrc).toContain("entry['three_scene_code'] = three_code");
+    expect(pySrc).toContain("entry['three_scene_seq_start']");
+    // 同源校验材料：来源标记（_scene_to_shot 写入 shotJson，同步包回传）+ 描述文本
+    expect(pySrc).toContain("'sb_scene_id': scene.get('id')");
+    expect(pySrc).toContain("'match_texts'");
+  });
+
+  it('前端 3D 同步只写同源分镜帧（防两套拆分张冠李戴）', () => {
+    const syncSrc = readSource('web/js/storyboard_asset_sync.js');
+    expect(syncSrc).toContain('function isSameSourceFrame');
+    expect(syncSrc).toContain('isSameSourceFrame(frame, scenePayload)');
   });
 });
 

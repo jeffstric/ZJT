@@ -18,6 +18,11 @@
 //   previewImageUrl + 首帧端口连线指向选中图；选中视频连线重排到首位
 //   （W→S 回转落库选中取连线第一，往返闭环）
 // - 画布上删除过的节点会被再次补回（只增语义）；匹配不到分镜帧的场景跳过
+// - 3D 空间（three_scene_code / three_scene_seq_start）写入分镜帧 shotJson 并补渲染
+//   导演台按钮；**仅同源分镜帧才写**（isSameSourceFrame：sb_scene_id 标记或描述
+//   文本比对）——画布先于故事板拆分存在时两边是两套独立拆分，shot_id 可能相同
+//   也可能错位、内容完全不同，盲目回写会把 A 镜的站位机位套到 B 镜。不同源时
+//   不写并 toast 告知（删除画布重新转换即可拿到 3D 空间）
 // - 新建节点走画布的「带数据恢复」构造器（createImageNodeWithData /
 //   createVideoNodeWithData，与重新加载画布同一条路径）：裸构造器只建空
 //   节点，事后改 data.url 不会刷新标题与缩略图。数据形态与后端一次性转换
@@ -59,6 +64,49 @@
       var shot = d.shotJson || d.shotData || {};
       return String(shot.shot_id || '') === key;
     }) || null;
+  }
+
+  /**
+   * 找场景对应的分镜帧：按 shot_id 精确匹配（资产包 source_shot_key = 场景
+   * source_shot_key）。**不做 shot_number 之类的回退匹配**——画布先于故事板
+   * 拆分存在时两边是两套独立拆分产物，顺序/编号对不上，回退只会张冠李戴。
+   */
+  function findFrameForScene(st, scene) {
+    if (!scene) return null;
+    return findFrameByShotId(st, scene.source_shot_key);
+  }
+
+  /** 去空白归一化（同源文本比对用）。 */
+  function normalizeText(text) {
+    return String(text == null ? '' : text).replace(/\s+/g, '');
+  }
+
+  /**
+   * 该分镜帧是否由本故事板场景转换而来（同源判定）。
+   *
+   * 3D 空间是分镜级空间语义（站位/机位），只能回写到同源分镜帧：画布先于
+   * 故事板拆分存在时，两边是两套独立拆分，shot_id 可能相同也可能错位 1~2 镜、
+   * 内容完全不同（实测画布 304 与故事板 138：21 镜描述全不一致），盲目回写会
+   * 把 A 镜的站位机位套到 B 镜。
+   *
+   * 判定顺序：
+   *   1. 双方都有 sb_scene_id（一次性转换写入的来源标记）→ 按 id 比对；
+   *   2. 存量帧无标记 → 描述文本比对（转换产物 description = video_prompt or
+   *      scene_desc or title，见 api/storyboard_conversion.py _scene_to_shot）。
+   */
+  function isSameSourceFrame(frame, scene) {
+    var d = (frame && frame.data) || {};
+    var shot = d.shotJson || d.shotData || {};
+    var sbId = scene && scene.sb_scene_id;
+    if (sbId != null && shot.sb_scene_id != null) {
+      return Number(shot.sb_scene_id) === Number(sbId);
+    }
+    var desc = normalizeText(shot.description);
+    if (!desc) return false;
+    return (scene && scene.match_texts || []).some(function (t) {
+      var candidate = normalizeText(t);
+      return !!candidate && candidate === desc;
+    });
   }
 
   /**
@@ -241,6 +289,45 @@
       selectionChanged = true;
     }
 
+    // 3D 空间：仅同源分镜帧才回写（故事板有值才覆盖，空值不动画布已有值）。
+    // 导演台入口（分镜帧「创建/打开导演台（3D 空间）」按钮）依赖
+    // shotJson.three_scene_code，不同步则故事板拆分产出的 3D 空间永远进不了
+    // 已关联画布（见 docs/storyboard/storyboard_workflow_conversion.md）。
+    // three_scene_seq_start 是导演台切段重放的依据；three_scene_world 是布景
+    // 世界（location 行上提的 startScene + makeStage），缺失时导演台只有人偶与
+    // 机位、没有场景体块——三者一起同步。
+    var spatialChanged = false;
+    var spatialSkipped = false;
+    var threeCode = typeof scenePayload.three_scene_code === 'string'
+      ? scenePayload.three_scene_code : '';
+    var threeWorld = typeof scenePayload.three_scene_world === 'string'
+      ? scenePayload.three_scene_world : '';
+    if (threeCode || threeWorld) {
+      var shot = frame.data.shotJson || frame.data.shotData;
+      if (!shot || typeof shot !== 'object') {
+        console.warn('[故事板资产同步] 分镜帧缺少 shotJson，跳过 3D 空间同步:', frame.id);
+        spatialSkipped = true;
+      } else if (!isSameSourceFrame(frame, scenePayload)) {
+        // 不同源（画布分镜非本故事板场景转换而来）：宁可不写也不错配
+        spatialSkipped = true;
+      } else {
+        var seqStart = !!scenePayload.three_scene_seq_start;
+        var codeChanged = !!threeCode
+          && (shot.three_scene_code !== threeCode || shot.three_scene_seq_start !== seqStart);
+        var worldChanged = !!threeWorld && shot.three_scene_world !== threeWorld;
+        if (codeChanged) {
+          shot.three_scene_code = threeCode;
+          shot.three_scene_seq_start = seqStart;
+        }
+        if (worldChanged) shot.three_scene_world = threeWorld;
+        spatialChanged = codeChanged || worldChanged;
+      }
+    }
+    // 3D 代码是模板渲染期判定（按钮创建时按有无代码渲染），同步后需补渲染
+    if (spatialChanged && typeof frame.refreshDirectorStageButton === 'function') {
+      frame.refreshDirectorStageButton();
+    }
+
     // 刷新分镜帧：新建的节点不在恢复期，没有 restoreWorkflow 的统一回刷。
     // updatePreview 仅在本次改动了选中首帧时调用（此时 previewImageUrl 已有值，
     // 不会走到随机挑选分支）；notifyNewImages 与原生分镜图生成完成同款，
@@ -255,36 +342,62 @@
     return {
       images: addedImages,
       videos: addedVideos,
-      changed: (addedImages + addedVideos > 0) || selectionChanged,
+      spatial: spatialChanged,
+      spatialSkipped: spatialSkipped,
+      changed: (addedImages + addedVideos > 0) || selectionChanged || spatialChanged,
     };
   }
 
   /**
    * 应用整个资产包。ctx: {state, createImageNodeWithData, createVideoNodeWithData,
    * renderAllConnections, renderMinimap, safeAutoSave, showToast}（测试注入用；
-   * 生产默认取画布全局函数）。返回 {addedImages, addedVideos, skippedScenes}。
+   * 生产默认取画布全局函数）。返回 {addedImages, addedVideos, spatialFrames,
+   * spatialSkipped, skippedScenes}。
    */
   function applyPayload(payload, ctx) {
     var scenes = (payload && payload.scenes) || [];
-    var addedImages = 0, addedVideos = 0, skippedScenes = 0, changed = false;
+    var addedImages = 0, addedVideos = 0, spatialFrames = 0, spatialSkipped = 0;
+    var skippedScenes = 0, changed = false;
     scenes.forEach(function (scene) {
-      var frame = findFrameByShotId(ctx.state, scene && scene.source_shot_key);
+      var frame = findFrameForScene(ctx.state, scene);
       if (!frame) { skippedScenes++; return; }
       var res = syncFrame(frame, scene, ctx);
       addedImages += res.images;
       addedVideos += res.videos;
+      if (res.spatial) spatialFrames++;
+      if (res.spatialSkipped) spatialSkipped++;
       changed = changed || res.changed;
     });
-    // 有新增节点或选中/尾帧同步过 → 渲染并保存；否则画布已最新，静默
+    // 有新增节点或选中/尾帧/3D 空间同步过 → 渲染并保存；否则画布已最新，静默
     if (changed) {
       if (ctx.renderAllConnections) ctx.renderAllConnections();
       if (ctx.renderMinimap) ctx.renderMinimap();
       if (ctx.safeAutoSave) ctx.safeAutoSave();
     }
-    if (ctx.showToast && (addedImages || addedVideos)) {
-      ctx.showToast('已从故事板同步 ' + addedImages + ' 张分镜图 / ' + addedVideos + ' 个视频', 'success');
+    if (ctx.showToast && (addedImages || addedVideos || spatialFrames)) {
+      var parts = [];
+      if (addedImages || addedVideos) {
+        parts.push(addedImages + ' 张分镜图 / ' + addedVideos + ' 个视频');
+      }
+      if (spatialFrames) parts.push(spatialFrames + ' 镜 3D 空间');
+      ctx.showToast('已从故事板同步 ' + parts.join('、'), 'success');
     }
-    return { addedImages: addedImages, addedVideos: addedVideos, skippedScenes: skippedScenes, changed: changed };
+    // 不同源未同步 3D：明确告知（否则用户只会看到导演台按钮始终不出现）
+    if (ctx.showToast && spatialSkipped) {
+      ctx.showToast(
+        '有 ' + spatialSkipped + ' 镜 3D 空间未同步：画布分镜不是由该故事板场景转换而来（画布先于故事板拆分）。'
+        + '如需在导演台使用 3D 空间，请删除该画布后从故事板重新转换。',
+        'warning'
+      );
+    }
+    return {
+      addedImages: addedImages,
+      addedVideos: addedVideos,
+      spatialFrames: spatialFrames,
+      spatialSkipped: spatialSkipped,
+      skippedScenes: skippedScenes,
+      changed: changed,
+    };
   }
 
   /** 画布全局 state/函数（state.js 顶层 const：裸引用 + typeof 保护）。 */
@@ -339,8 +452,11 @@
   // 纯逻辑测试钩子（仅 vitest 使用，生产不依赖）
   window.StoryboardAssetSync._internals = {
     normalizeUrl: normalizeUrl,
+    normalizeText: normalizeText,
     planFrameSync: planFrameSync,
     findFrameByShotId: findFrameByShotId,
+    findFrameForScene: findFrameForScene,
+    isSameSourceFrame: isSameSourceFrame,
     applyPayload: applyPayload,
   };
 })();

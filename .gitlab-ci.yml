@@ -104,6 +104,41 @@ lint:tool_executor_signature:
     - if: $CI_COMMIT_BRANCH
 
 # =============================================================================
+# 商业实现泄露 lint job
+# =============================================================================
+# 社区主仓不得夹带企业包商业实现（修复算法 / 阈值参数 / 提示词资产原文 /
+# 商业编排步骤），也不得让这些路径重新出现在 git 历史里（L4 需要完整历史，
+# CI 默认 shallow clone 故显式 fetch-depth: 0）。
+lint:commercial_leak:
+  stage: lint
+  image: m.daocloud.io/docker.io/library/python:3.10-slim
+  variables:
+    GIT_DEPTH: "0"
+  before_script:
+    # python:3.10-slim 镜像**不含 git**，而本 lint 依赖 git（ls-files / log）。
+    # 装 git（同 ai_code_review job 的做法，走阿里云源加速）；脚本侧另有
+    # 「无 git 降级为文件系统扫描」的兜底，这里装 git 是为了让 L4 历史检查
+    # 也能在 CI 里真正生效。
+    - |
+      if ! command -v git >/dev/null 2>&1; then
+        if [ -f /etc/apt/sources.list.d/debian.sources ]; then
+          sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources
+        fi
+        apt-get update
+        apt-get install -y --no-install-recommends git ca-certificates
+        rm -rf /var/lib/apt/lists/*
+      fi
+  script:
+    # 补全历史：仅当仓库是 shallow 时才补（已是完整仓库时 --unshallow 会报
+    # "does not make sense"，白跑一遍还刷错误日志）。
+    # 补不上也不阻断：L4 是纵深防御，主防线是 L1 工作树检查，不依赖历史深度。
+    - if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then git fetch --unshallow || git fetch --depth=1000 || true; fi
+    - python scripts/lint_commercial_leak.py --allow-file scripts/lint_commercial_leak_allowlist.txt
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+
+# =============================================================================
 # 单元测试 job
 # =============================================================================
 unit_tests:

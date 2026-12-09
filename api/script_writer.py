@@ -36,6 +36,8 @@ from config.constant import (
     IMAGE_STYLE_PREFERRED_VENDOR,
     USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
     VL_MODEL_PREFERRED_DEFAULT,
+    AGENT_UPLOAD_STORYBOARD_SESSION_ID,
+    STORYBOARD_UPLOAD_PIC_RELATIVE_DIR,
     UploadPathConstants,
     WORLD_IMPORT_JOB_DIR_NAME,
     WORLD_IMPORT_JOB_READ_RETRIES,
@@ -62,6 +64,10 @@ from perseids_server.utils.auth_identity import (
 from config.model_catalog import ModelScene, annotate_llm_models, build_tracks_payload
 from utils.resource_access import get_user_id_from_header, ensure_world_access
 from task.audio_task import analyze_character_voice
+from services.storyboard_spatial import (
+    schedule_auto_generate_photo_top_view,
+    schedule_auto_generate_world,
+)
 from task.async_drivers.runninghub_audio_driver import RunningHubAudioConfig
 from llm.llm_client_factory import get_available_models, get_llm_client
 
@@ -87,6 +93,7 @@ _load_api_config()
 from model.world import WorldModel
 from model.script import ScriptModel
 from model.character import CharacterModel
+from services.character_appearance_anchor_service import schedule_anchor_refresh
 from model.location import LocationModel
 from model.props import PropsModel
 from model.vendor_model import VendorModelModel
@@ -808,7 +815,6 @@ def sync_database_to_files(user_id: str, world_id: str, auth_token: str, force_o
                 'visual_style': world.visual_style,
                 'era_environment': world.era_environment,
                 'color_language': world.color_language,
-                'composition_preference': world.composition_preference,
                 'user_id': world.user_id
             }
             new_world_json = json.dumps(world_data, ensure_ascii=False, indent=2)
@@ -3349,8 +3355,6 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                             update_data['era_environment'] = world_data['era_environment']
                         if 'color_language' in world_data:
                             update_data['color_language'] = world_data['color_language']
-                        if 'composition_preference' in world_data:
-                            update_data['composition_preference'] = world_data['composition_preference']
                         
                         if update_data:
                             WorldModel.update(world_id, **update_data)
@@ -3403,6 +3407,9 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                             default_voice=default_voice,
                             voice_desc=voice_desc
                         )
+                        # 带参考图的角色入库后异步提取外观锚点（不阻塞拆分流程）
+                        if reference_image or reference_images:
+                            schedule_anchor_refresh(char_id, reason='script_split_upsert')
                         # 确保 CDN mapping（图片 + 音频）
                         try:
                             from utils.media_mapping_util import ensure_entity_image_mapping
@@ -3502,6 +3509,7 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
             pending_parent_id_raw: Dict[str, Any] = {}
 
             # Phase A：upsert 全部场景；已存在不覆盖 parent_id，新建 parent=None
+            spatial_auto_gen_ids: List[int] = []
             for loc in locations:
                 try:
                     loc_data = loc.get('json_data')
@@ -3535,6 +3543,10 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                             description=description,
                         )
                     name_to_db_id[name] = int(loc_id)
+                    # 「生成完场景」同步出 3D 空间：带默认图的场景登记待后台生成
+                    # （worker 复核 默认图非空+世界为空 后才真正生成，见 §4.6）
+                    if reference_image:
+                        spatial_auto_gen_ids.append(int(loc_id))
                     try:
                         if reference_image:
                             from utils.media_mapping_util import ensure_entity_image_mapping
@@ -3679,7 +3691,29 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                 message_parts.append(f"跳过未改动 {', '.join(skipped_details)}")
             
             final_message = '；'.join(message_parts) if message_parts else "没有需要提交的内容"
-            
+
+            # 场景入库完成后，后台同步生成 3D 空间（不阻塞提交响应，失败仅记
+            # 日志；场景编辑器仍可手动生成/覆盖）
+            if spatial_auto_gen_ids:
+                # 3D 世界自动生成是商业能力：无 Provider（社区版/旧商业包）
+                # 时跳过排程（计划任务 5：商业自动操作按能力位触发）。
+                from services.storyboard_spatial.provider import get_spatial_provider
+                if get_spatial_provider() is not None:
+                    auto_gen_token = request.headers.get("authorization")
+                    for loc_id in spatial_auto_gen_ids:
+                        schedule_auto_generate_world(
+                            loc_id,
+                            auth_token=auto_gen_token,
+                            resolve_world_default=get_default_llm_model,
+                        )
+                        # 场景顶视图预生成（2026-12-07）：剧本入库带默认照片的场景
+                        # 同步补一张顶视图，fire-and-forget 不阻塞提交响应。
+                        schedule_auto_generate_photo_top_view(
+                            loc_id, auth_token=auto_gen_token
+                        )
+                else:
+                    logger.info("spatial auto-generate skipped: 商业 Provider 未注册 (%d 个场景)", len(spatial_auto_gen_ids))
+
             return JSONResponse({
                 'success': True,
                 'total': results['total'],
@@ -4405,7 +4439,6 @@ class ApplyWorldStyleRequest(BaseModel):
     world_id: str
     auth_token: str = ""
     visual_style: str
-    composition_preference: Optional[str] = ""  # 兼容旧请求体，忽略不写盘
     image_url: str
     model: str
     vendor_id: Optional[int] = None
@@ -4416,7 +4449,7 @@ class ApplyWorldStyleRequest(BaseModel):
 async def apply_world_style(request: Request, body: ApplyWorldStyleRequest):
     """将（用户确认后的）画风识别结果写入 world.json，并在 style_history 追加一条记录。
 
-    仅更新 visual_style，不覆盖已有 composition_preference。
+    仅更新 visual_style。构图倾向 2026-12-08 起已下线，不再写入。
     """
     try:
         # 属主断言：staging 树必须写本人目录（与 sync-files/submit-to-database 同规则）
@@ -4442,7 +4475,6 @@ async def apply_world_style(request: Request, body: ApplyWorldStyleRequest):
             'vendor_id': body.vendor_id,
             'image_url': body.image_url,
             'visual_style': visual_style,
-            'composition_preference': '',
         })
 
         ok = file_manager.save_world(world_data, str(body.user_id), str(body.world_id))
@@ -4695,7 +4727,13 @@ async def create_agent_task(request: Request, session_id: str, task_request: Tas
                     v_pref_parts.append(f"视频比例: {v_prefs['ratio']}")
                 if v_prefs.get('duration'):
                     if str(v_prefs.get('duration')).lower() == 'auto':
-                        v_pref_parts.append("视频时长: auto（模型自动/优先最长）")
+                        # auto 语义（2026-12-04 变更）：不再恒取最长档，由 LLM 按提示词
+                        # 内容灵活选档并显式传给工具；不传时企业版解析器才回退模型默认/最长
+                        v_pref_parts.append(
+                            "视频时长: auto（用户未指定固定时长：请根据提示词内容与叙事需要灵活选定时长——"
+                            "单镜头/简单画面选短档（如 5 秒），多镜头/完整叙事才选长档，不要默认选最长；"
+                            "调用视频生成工具时必须把你选定的秒数显式传入 duration_seconds 参数）"
+                        )
                     else:
                         v_pref_parts.append(f"视频时长: {v_prefs['duration']}秒")
                 if v_prefs.get('image_mode'):
@@ -6156,8 +6194,18 @@ async def upload_agent_image(
         图片访问 URL
     """
     try:
-        # session_id 直接拼入存储路径，仅接受服务端生成的 UUID（防目录穿越）
-        if not _validate_session_id(session_id):
+        # session_id 直接拼入存储路径。两类合法值：
+        # 1) 服务端生成的标准 UUID（防目录穿越 issue 2869）→ 落
+        #    upload/marketing/pic/{session_id}/，由会话孤儿清理脚本管理；
+        # 2) 故事板固定会话值 'storyboard'（前端 uploadReferenceImage 契约值，
+        #    2026-07 起使用）→ 落 upload/storyboard/pic/，脱离 marketing 清理
+        #    范围（该值不在 chat_sessions 表，落 marketing 目录会被清理脚本
+        #    删除）。固定字面量不含路径分隔符，无穿越风险。
+        if session_id == AGENT_UPLOAD_STORYBOARD_SESSION_ID:
+            upload_dir = os.path.join(*STORYBOARD_UPLOAD_PIC_RELATIVE_DIR)
+        elif _validate_session_id(session_id):
+            upload_dir = os.path.join('upload', 'marketing', 'pic', session_id)
+        else:
             return JSONResponse({
                 'success': False,
                 'error': '无效的会话ID'
@@ -6186,8 +6234,7 @@ async def upload_agent_image(
                 'error': f'图片大小不能超过 {max_size_mb}MB'
             }, status_code=400)
 
-        # 存储路径: upload/marketing/pic/{session_id}/
-        upload_dir = os.path.join('upload', 'marketing', 'pic', session_id)
+        # 存储路径已在上方按 session_id 类型确定（marketing 会话 / 故事板）
         app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         full_upload_dir = os.path.join(app_dir, upload_dir)
 

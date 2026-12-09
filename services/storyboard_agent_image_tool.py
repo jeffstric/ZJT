@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional, Sequence
 
+from config.constant import COMPOSITION_DOOR_STATE_MARKER
 from services.storyboard_reference_prompt_service import (
     append_limb_integrity_guard,
     append_reference_legend,
@@ -92,7 +93,6 @@ class StoryboardAgentImageToolExecutor:
         delegate,
         *,
         style: str = "",
-        composition_preference: str = "",
         generation_snapshot: Optional[Dict[str, Any]] = None,
         workflow_ratio: str = "",
         forced_reference_urls: Optional[Sequence[str]] = None,
@@ -100,7 +100,6 @@ class StoryboardAgentImageToolExecutor:
     ):
         self._delegate = delegate
         self._style = style or ""
-        self._composition_preference = composition_preference or ""
         self._generation_snapshot = dict(generation_snapshot or {})
         self._workflow_ratio = str(workflow_ratio or "").strip()
         self._forced_reference_urls = [
@@ -136,7 +135,10 @@ class StoryboardAgentImageToolExecutor:
         if not items:
             return prompt
         body = strip_trailing_reference_legend(prompt)
-        return append_reference_legend(body, items)
+        return append_reference_legend(
+            body, items,
+            include_door_note=COMPOSITION_DOOR_STATE_MARKER in str(body or ""),
+        )
 
     def _apply_forced_reference_urls(self, tool_name: str, args: Dict[str, Any]) -> str:
         """Ensure edit_image receives the full scene reference list (shot-frame style).
@@ -211,7 +213,6 @@ class StoryboardAgentImageToolExecutor:
                 append_storyboard_visual_suffix(
                     args.get("prompt") or "",
                     style=self._style,
-                    composition_preference=self._composition_preference,
                 )
             ))
 

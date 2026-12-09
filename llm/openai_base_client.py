@@ -150,6 +150,7 @@ class OpenAIBaseClient(BaseLLMClient):
         agent_id: Optional[str] = None,
         agent_scope: Optional[str] = None,
         request_timeout: Optional[float] = None,
+        request_max_retries: Optional[int] = None,
         suppress_payload_logging: bool = False,
     ) -> Any:
         """
@@ -164,6 +165,9 @@ class OpenAIBaseClient(BaseLLMClient):
             enable_thinking: 是否开启思考模式
             thinking_effort: 思考强度（值：low/medium/high）
             request_timeout: 单次请求 HTTP 超时（秒），None 时用 client 默认值
+            request_max_retries: 传输层最大重试次数；None 保持 OpenAI SDK 默认
+                （2 次隐式重试），显式传 0 时通过 client.with_options 禁用，
+                防止隐式重试叠加 request_timeout 击穿调用方的单步预算
             suppress_payload_logging: 禁止将请求/响应/异常正文写入日志
 
         Returns:
@@ -178,6 +182,8 @@ class OpenAIBaseClient(BaseLLMClient):
 
         try:
             client = self._build_openai_client()
+            if request_max_retries is not None:
+                client = client.with_options(max_retries=request_max_retries)
             actual_model = self._resolve_model_name(model)
 
             kwargs = {

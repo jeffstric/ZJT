@@ -248,6 +248,143 @@ def test_storyboard_agent_command_dispatches_insert_scene():
     assert calls[0]["duration"] == 4
 
 
+def test_schema_lists_delete_storyboard_command():
+    """delete-storyboard 必须在 schema 清单里，且标注 CASCADE 破坏性语义。"""
+    from services.storyboard_agent_command_service import StoryboardAgentCommandService
+
+    schema = StoryboardAgentCommandService().schema()
+    command = next(
+        item for item in schema["commands"] if item["name"] == "delete-storyboard"
+    )
+
+    assert command["permission"] == "storyboard:delete"
+    assert "storyboard_id" in command["params"]
+    assert "CASCADE" in command["note"]
+
+
+def test_storyboard_agent_command_dispatches_delete_storyboard():
+    from services.storyboard_agent_command_service import StoryboardAgentCommandService
+
+    calls = []
+
+    class FakeStoryboardService:
+        def delete_storyboard(self, storyboard_id, user_id):
+            calls.append({"storyboard_id": storyboard_id, "user_id": user_id})
+            return {"success": True, "storyboard_id": storyboard_id, "affected": 1}
+
+    result = StoryboardAgentCommandService(service=FakeStoryboardService()).execute(
+        "delete-storyboard",
+        {"storyboard_id": 44, "user_id": 7},
+    )
+
+    assert result["success"] is True
+    assert result["storyboard_id"] == 44
+    assert result["affected"] == 1
+    assert calls[0] == {"storyboard_id": 44, "user_id": 7}
+
+
+def test_delete_storyboard_requires_ids():
+    import pytest
+    from services.storyboard_agent_command_service import StoryboardAgentCommandService
+    from services.storyboard_agent_cli_service import StoryboardCliError
+
+    class FakeStoryboardService:
+        def delete_storyboard(self, storyboard_id, user_id):
+            raise AssertionError("缺参数时不应进入 service")
+
+    for params in (
+        {"user_id": 7},                # 缺 storyboard_id
+        {"storyboard_id": 44},         # 缺 user_id
+        {"storyboard_id": "abc", "user_id": 7},  # 非整数
+    ):
+        with pytest.raises(StoryboardCliError) as exc_info:
+            StoryboardAgentCommandService(service=FakeStoryboardService()).execute(
+                "delete-storyboard", params,
+            )
+        assert exc_info.value.error_code in ("missing_parameter", "invalid_parameter")
+
+
+def test_storyboard_agent_command_dispatches_split_3d_params():
+    """split-from-script 透传 enable_director_stage + sequence_mode（3D 拆分两参数）。
+
+    HTTP body 传字符串 "true" 也要按真值处理（agent 侧习惯 JSON 字符串布尔）；
+    缺省时 enable_director_stage=False、sequence_mode=speed（与既有行为一致）。
+    """
+    from services.storyboard_agent_command_service import StoryboardAgentCommandService
+
+    calls = []
+
+    class FakeStoryboardService:
+        def split_from_script(self, **kwargs):
+            calls.append(kwargs)
+            return {"success": True, "task_id": "t1", "status_url": "/api/script-split/tasks/t1"}
+
+    base = {"storyboard_id": 44, "user_id": 7, "auth_token": "token", "model": "m"}
+
+    StoryboardAgentCommandService(service=FakeStoryboardService()).execute(
+        "split-from-script",
+        {**base, "enable_director_stage": True, "sequence_mode": "quality"},
+    )
+    StoryboardAgentCommandService(service=FakeStoryboardService()).execute(
+        "split-from-script",
+        {**base, "enable_director_stage": "true", "sequence_mode": "QUALITY"},
+    )
+    StoryboardAgentCommandService(service=FakeStoryboardService()).execute(
+        "split-from-script", dict(base),
+    )
+
+    assert calls[0]["enable_director_stage"] is True
+    assert calls[0]["sequence_mode"] == "quality"
+    # 字符串布尔与大小写归一
+    assert calls[1]["enable_director_stage"] is True
+    assert calls[1]["sequence_mode"] == "quality"
+    # 缺省：不开 3D
+    assert calls[2]["enable_director_stage"] is False
+    assert calls[2]["sequence_mode"] == "speed"
+
+
+def test_split_cli_parser_accepts_3d_flags():
+    """CLI split 子命令必须透传 --enable-director-stage / --sequence-mode。
+
+    此前这两个参数只在 HTTP 命令面存在，CLI 拆分永远拿不到 3D（透传缺口）。
+    """
+    from scripts.storyboard_agent_cli import build_parser
+
+    args = build_parser().parse_args([
+        "split-from-script",
+        "--storyboard-id", "44",
+        "--user-id", "7",
+        "--model", "deepseek-v4-flash",
+        "--enable-director-stage",
+        "--sequence-mode", "quality",
+    ])
+
+    assert args.enable_director_stage is True
+    assert args.sequence_mode == "quality"
+
+    default_args = build_parser().parse_args([
+        "split-from-script",
+        "--storyboard-id", "44",
+        "--user-id", "7",
+        "--model", "deepseek-v4-flash",
+    ])
+    assert default_args.enable_director_stage is False
+    assert default_args.sequence_mode == "speed"
+
+
+def test_delete_storyboard_cli_parser_accepts_ids():
+    from scripts.storyboard_agent_cli import build_parser
+
+    args = build_parser().parse_args([
+        "delete-storyboard",
+        "--storyboard-id", "44",
+        "--user-id", "7",
+    ])
+
+    assert args.storyboard_id == 44
+    assert args.user_id == 7
+
+
 def test_storyboard_agent_command_dispatches_split_force_overwrite_subscene_grids():
     from services.storyboard_agent_command_service import StoryboardAgentCommandService
 

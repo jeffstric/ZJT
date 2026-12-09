@@ -87,6 +87,7 @@ class BaseLLMClient(ABC):
         agent_id: Optional[str] = None,
         agent_scope: Optional[str] = None,
         request_timeout: Optional[float] = None,
+        request_max_retries: Optional[int] = None,
         suppress_payload_logging: bool = False,
     ) -> Any:
         """
@@ -104,6 +105,10 @@ class BaseLLMClient(ABC):
             enable_thinking: 是否开启思考模式
             thinking_effort: 思考强度（doubao 用，值：low/medium/high）
             request_timeout: 单次请求 HTTP 超时（秒），None 时用各客户端默认值
+            request_max_retries: 单次请求的传输层最大重试次数，None 时保持各
+                客户端默认（OpenAI SDK 默认 2 次隐式重试）；调用方自带应用层
+                重试/预算控制时（如剧本拆分回看、描述校对）应显式传 0，
+                避免隐式重试叠加传输 timeout 击穿单步预算
             suppress_payload_logging: 是否禁止记录请求、响应和异常正文
 
         Returns:

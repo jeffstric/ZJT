@@ -110,12 +110,27 @@ class SelfHostedComfyBaseDriver(BaseVideoDriver):
     # 模板图中媒体槽位的节点 id（通用打补丁逻辑用；None/空 = 子类不走通用槽位补丁）
     _TEMPLATE_IMAGE_SLOTS: Tuple[str, ...] = ()
     _TEMPLATE_AUDIO_SLOTS: Tuple[str, ...] = ()
-    # 超出模板槽位时动态追加的 LoadImage/LoadAudio 节点 id 基数
+    _TEMPLATE_VIDEO_SLOTS: Tuple[str, ...] = ()
+    # 超出模板槽位时动态追加的 LoadImage/LoadAudio/VHS_LoadVideo 节点 id 基数
     _EXTRA_IMAGE_NODE_BASE_ID = 9000
     _EXTRA_AUDIO_NODE_BASE_ID = 9100
+    _EXTRA_VIDEO_NODE_BASE_ID = 9200
     # 媒体槽位在主节点 inputs 上的引用键前缀
     _IMAGE_REF_KEY_FMT = "ref_images.ref_image_{index}"
     _AUDIO_REF_KEY_FMT = "ref_audios.ref_audio_{index}"
+    _VIDEO_REF_KEY_FMT = "ref_videos.ref_video_{index}"
+    # 动态追加 VHS_LoadVideo 节点的默认 inputs（与模板视频槽保持一致；
+    # format='None' 不做 format 特定处理，帧率由 force_rate 统一到 24）
+    _EXTRA_VIDEO_NODE_INPUTS: Dict[str, Any] = {
+        "video": "",
+        "force_rate": 24,
+        "custom_width": 0,
+        "custom_height": 0,
+        "frame_load_cap": 0,
+        "skip_first_frames": 0,
+        "select_every_nth": 1,
+        "format": "None",
+    }
 
     # ==== provider 归属（provider 层必须覆盖这组类属性）====
     _PROVIDER: Optional[str] = None            # 持久化绑定/恢复校验的 provider 名
@@ -264,6 +279,15 @@ class SelfHostedComfyBaseDriver(BaseVideoDriver):
                 "path": path,
                 "base_name": f"{self._UPLOAD_NAME_PREFIX}_audio_{task_id}_{idx}",
                 "description": f"参考音频{idx + 1}",
+            })
+        for idx, path in enumerate(ctx.get("video_paths") or []):
+            if not path:
+                continue
+            uploads.append({
+                "key": f"video_{idx}",
+                "path": path,
+                "base_name": f"{self._UPLOAD_NAME_PREFIX}_video_{task_id}_{idx}",
+                "description": f"参考视频{idx + 1}",
             })
         return uploads
 
@@ -1047,7 +1071,7 @@ class SelfHostedComfyBaseDriver(BaseVideoDriver):
 
     def _patch_media_slots(
         self, graph: Dict[str, Any], main_inputs: Dict[str, Any],
-        image_names: list, audio_names: list,
+        image_names: list, audio_names: list, video_names: Optional[list] = None,
     ) -> None:
         """
         通用媒体槽位补丁（MiniMaxH3ReferenceToVideo 主节点系工作流共用）：
@@ -1055,6 +1079,8 @@ class SelfHostedComfyBaseDriver(BaseVideoDriver):
         - 图片：模板槽按序填充；空槽（路径为 "" 或槽位超出实际数量）连节点带引用
           一并移除；超出模板槽位时动态追加 LoadImage 节点（id 9000+）
         - 音频：同理（超出模板槽位动态追加 LoadAudio 节点，id 9100+）
+        - 视频：同理（超出模板槽位动态追加 VHS_LoadVideo 节点，id 9200+）；
+          video_names=None（未适配视频的旧子类）时跳过视频分支，行为不变
         """
         if self._TEMPLATE_IMAGE_SLOTS:
             if len(image_names) > len(self._TEMPLATE_IMAGE_SLOTS):
@@ -1094,6 +1120,30 @@ class SelfHostedComfyBaseDriver(BaseVideoDriver):
                         "_meta": {"title": f"{self._PROVIDER_LABEL}参考音频{idx + 1}"},
                     }
                     main_inputs[self._AUDIO_REF_KEY_FMT.format(index=idx)] = [extra_node_id, 0]
+
+        if video_names is None or not self._TEMPLATE_VIDEO_SLOTS:
+            return
+        if len(video_names) > len(self._TEMPLATE_VIDEO_SLOTS):
+            for idx in range(len(self._TEMPLATE_VIDEO_SLOTS), len(video_names)):
+                if not video_names[idx]:
+                    continue
+                extra_node_id = str(self._EXTRA_VIDEO_NODE_BASE_ID + idx)
+                extra_inputs = dict(self._EXTRA_VIDEO_NODE_INPUTS)
+                extra_inputs["video"] = video_names[idx]
+                graph[extra_node_id] = {
+                    "class_type": "VHS_LoadVideo",
+                    "inputs": extra_inputs,
+                    "_meta": {"title": f"{self._PROVIDER_LABEL}参考视频{idx + 1}"},
+                }
+                main_inputs[self._VIDEO_REF_KEY_FMT.format(index=idx)] = [extra_node_id, 0]
+        for idx, slot in enumerate(self._TEMPLATE_VIDEO_SLOTS):
+            key = self._VIDEO_REF_KEY_FMT.format(index=idx)
+            if idx < len(video_names) and video_names[idx]:
+                graph[slot]["inputs"]["video"] = video_names[idx]
+            else:
+                # 空槽：移除 VHS_LoadVideo 节点 + 主节点上的引用（避免悬空引用/空文件执行报错）
+                graph.pop(slot, None)
+                main_inputs.pop(key, None)
 
     # ==================== 响应校验 ====================
 

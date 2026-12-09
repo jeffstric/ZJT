@@ -10,6 +10,26 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _register_enterprise_spatial_provider(monkeypatch):
+    """3D 商业实现已迁 enterprise 包：本文件经主仓编排层触发商业链路，
+    统一注册真实 Provider 并放行许可证 gate（本地无许可证）。"""
+    import enterprise.services.license.runtime as license_runtime_module
+
+    monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
+    from enterprise.services.storyboard_spatial.provider import (
+        EnterpriseStoryboardSpatialProvider,
+    )
+    from services.storyboard_spatial import provider as spatial_provider_module
+
+    monkeypatch.setattr(
+        spatial_provider_module, "_provider", EnterpriseStoryboardSpatialProvider()
+    )
+
+
 class FakeSubmitter:
     def __init__(self):
         self.calls = []
@@ -64,7 +84,6 @@ def patched_storyboard_cli(monkeypatch):
         title="Case",
         style="cinematic noir",
         workflow_ratio="16:9",
-        composition_preference="rule of thirds",
         style_reference_image="https://cdn.test/style.png",
         script_id=123,
         config_json={
@@ -308,6 +327,10 @@ def patched_storyboard_cli(monkeypatch):
             return rows[:limit]
 
         @staticmethod
+        def count_active_before(job_id):
+            return 0
+
+        @staticmethod
         def update(record_id, **kwargs):
             batch_jobs[int(record_id)].update(kwargs)
             return 1
@@ -353,6 +376,16 @@ def patched_storyboard_cli(monkeypatch):
         "UserPreferencesModel",
         SimpleNamespace(get=lambda *args: None, upsert=lambda *args: 1),
     )
+    # 批次调度提交前会按 job.user_id 校验/重解析 token（登录轮换兜底），
+    # fixture 约定快照 token 恒有效（user 7），避免现有用例连真实库语义漂移。
+    monkeypatch.setattr(
+        svc,
+        "UserTokensModel",
+        SimpleNamespace(
+            get_user_id_by_token=lambda token: 7 if token == "token" else None,
+            get_latest_valid_token=lambda user_id: "token" if int(user_id) == 7 else None,
+        ),
+    )
     monkeypatch.setattr(
         svc,
         "_build_cli_generation_snapshots",
@@ -369,6 +402,23 @@ def patched_storyboard_cli(monkeypatch):
             }
             for mode in modes
         },
+    )
+    # 批次推进按「归属用户的当前会话」取提交凭证：这里默认按会话可用处理，且 token
+    # 与建批次时传入的快照刻意不同，顺带保证现有用例没有暗中依赖快照 token。
+    # 等待/禁用/超时/恢复等分支见 test_storyboard_batch_session.py。
+    monkeypatch.setattr(
+        svc,
+        "resolve_background_session",
+        lambda user_id: svc.BackgroundSession(
+            svc.StoryboardAutoGenerateConstants.SESSION_STATE_OK,
+            f"session-token-{user_id}",
+        ),
+    )
+    # 默认没有「等待会话」的批次；局部 FakeJobModel 多半只实现了 list_active。
+    monkeypatch.setattr(
+        svc.StoryboardAgentCliService,
+        "_list_session_waiting_jobs",
+        lambda self, limit: [],
     )
 
     return SimpleNamespace(
@@ -670,9 +720,9 @@ def test_generate_image_deduplicates_multiline_visual_suffix(patched_storyboard_
 
     prompt = patched_storyboard_cli.submitter.calls[0][1]["prompt"]
     assert prompt.count("图片风格：") == 1
-    assert prompt.count("构图倾向：") == 1
     assert "图片风格：cinematic noir\nhigh-detail modeling" in prompt
-    assert "构图倾向：rule of thirds\ndynamic balance" in prompt
+    # 构图倾向 2026-12-08 起不再注入
+    assert "构图倾向" not in prompt
     # text_to_image 生图口：单帧守卫 + 肢体结构守卫各恰好追加一次
     assert prompt.count("画面要求：单幅静止画面") == 1
     assert prompt.count("单个人物只出现两只手") == 1
@@ -700,7 +750,7 @@ def test_generate_image_auto_uses_scene_references_for_image_edit(patched_storyb
     assert method == "image_edit"
     assert kwargs["prompt"].startswith("Make it snow.\n\n参考图说明")
     assert kwargs["prompt"].count("图片风格：cinematic noir") == 1
-    assert kwargs["prompt"].count("构图倾向：rule of thirds") == 1
+    assert "构图倾向" not in kwargs["prompt"]
     # image_edit 生图口：单帧守卫 + 肢体结构守卫各恰好追加一次，守卫在末尾
     assert kwargs["prompt"].count("画面要求：单幅静止画面") == 1
     assert kwargs["prompt"].count("单个人物只出现两只手") == 1
@@ -866,7 +916,6 @@ def test_scene_context_collects_prompt_matched_character_and_prop_references(pat
         world_id=99,
         style="cinematic noir",
         workflow_ratio="16:9",
-        composition_preference="rule of thirds",
         style_reference_image=None,
     )
     matched_character = SimpleNamespace(
@@ -946,7 +995,6 @@ def test_scene_context_does_not_use_character_desc_for_reference_images(patched_
         world_id=99,
         style="cinematic noir",
         workflow_ratio="16:9",
-        composition_preference="rule of thirds",
         style_reference_image=None,
     )
     lin = SimpleNamespace(
@@ -1015,7 +1063,6 @@ def test_scene_context_does_not_use_stale_prompt_json_props_when_prompt_changed(
         world_id=99,
         style="cinematic noir",
         workflow_ratio="16:9",
-        composition_preference="rule of thirds",
         style_reference_image=None,
     )
     stale_prop = SimpleNamespace(
@@ -1420,6 +1467,79 @@ def test_plan_image_batch_dependencies_by_sequence_mode(patched_storyboard_cli, 
     assert all(item.get("dependency_scene_id") is None for item in speed)
 
 
+def test_plan_image_batch_three_scene_shots_leave_previous_frame_chain(patched_storyboard_cli, monkeypatch):
+    """有机位的镜头不挂前一镜；后面的无 3D 镜头仍引用它。速度模式仍全无依赖。"""
+    module = patched_storyboard_cli.module
+    scenes = [
+        {
+            "id": 401,
+            "storyboard_id": 22,
+            "sort_order": 1,
+            "title": "A-3d",
+            "prompt_json": {
+                "three_scene_code": "setCamera(0, 1.6, 4)",
+                "source": {"group_id": "A"},
+            },
+        },
+        {
+            "id": 402,
+            "storyboard_id": 22,
+            "sort_order": 2,
+            "title": "A-plain",
+            "prompt_json": {"source": {"group_id": "A"}},
+        },
+        {
+            "id": 403,
+            "storyboard_id": 22,
+            "sort_order": 3,
+            "title": "A-3d-string",
+            "prompt_json": '{"three_scene_code":"setCamera(1, 1.5, 3)","source":{"group_id":"A"}}',
+        },
+        {
+            "id": 405,
+            "storyboard_id": 22,
+            "sort_order": 4,
+            "title": "A-blank-code",
+            "prompt_json": {"three_scene_code": "   ", "source": {"group_id": "A"}},
+        },
+        {
+            "id": 404,
+            "storyboard_id": 22,
+            "sort_order": 5,
+            "title": "B-plain",
+            "prompt_json": {"source": {"group_id": "B"}},
+        },
+    ]
+    monkeypatch.setattr(module.StoryboardSceneModel, "list_by_storyboard", lambda storyboard_id: scenes)
+    service = module.StoryboardAgentCliService(submitter=patched_storyboard_cli.submitter)
+
+    balanced = service._plan_image_batch_items(
+        storyboard_id=22, asset_type="first_frame", sequence_mode="balanced", limit=20,
+    )
+    quality = service._plan_image_batch_items(
+        storyboard_id=22, asset_type="first_frame", sequence_mode="quality", limit=20,
+    )
+    speed = service._plan_image_batch_items(
+        storyboard_id=22, asset_type="first_frame", sequence_mode="speed", limit=20,
+    )
+
+    assert {item["scene_id"]: item.get("dependency_scene_id") for item in balanced} == {
+        401: None,
+        402: 401,
+        403: None,
+        405: 403,
+        404: None,
+    }
+    assert {item["scene_id"]: item.get("dependency_scene_id") for item in quality} == {
+        401: None,
+        402: 401,
+        403: None,
+        405: 403,
+        404: 405,
+    }
+    assert all(item.get("dependency_scene_id") is None for item in speed)
+
+
 def test_process_image_batch_submits_dependent_with_previous_frame_reference(patched_storyboard_cli, monkeypatch):
     module = patched_storyboard_cli.module
 
@@ -1697,6 +1817,9 @@ def test_process_image_batch_fails_stale_running_item(patched_storyboard_cli, mo
 
 def test_quality_first_frame_batch_uses_grid_service(patched_storyboard_cli, monkeypatch):
     module = patched_storyboard_cli.module
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
     calls = []
 
     class FakeGridService:
@@ -1813,6 +1936,8 @@ def _patch_grid_fallback_models(monkeypatch, module, job, items):
 def test_grid_fallback_converts_failed_item_and_submits_single_image(patched_storyboard_cli, monkeypatch):
     """宫格失败(quality) → 复活 PENDING → 单图直出 RUNNING，模型/参考图/精修 prompt 透传。"""
     module = patched_storyboard_cli.module
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
     job, items = _make_grid_fallback_job_items()
     updates = _patch_grid_fallback_models(monkeypatch, module, job, items)
 
@@ -1925,6 +2050,8 @@ def test_grid_fallback_skips_item_with_stale_grid_task_after_submission(patched_
 def test_grid_fallback_disabled_when_flag_off(patched_storyboard_cli, monkeypatch):
     """开关关闭时回到旧行为：宫格失败 item 保持 FAILED，不降级。"""
     module = patched_storyboard_cli.module
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
     monkeypatch.setattr(module.StoryboardFeatureFlags, "GRID_FIRST_FRAME_SINGLE_FALLBACK_ENABLED", False)
     job, items = _make_grid_fallback_job_items()
     _patch_grid_fallback_models(monkeypatch, module, job, items)
@@ -1979,6 +2106,8 @@ def test_grid_fallback_not_triggered_for_balanced_jobs(patched_storyboard_cli, m
 def test_grid_fallback_submit_failure_marks_item_failed(patched_storyboard_cli, monkeypatch):
     """降级单图提交失败：错误码为 grid_fallback_submit_failed，不再二次降级。"""
     module = patched_storyboard_cli.module
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
     job, items = _make_grid_fallback_job_items()
     _patch_grid_fallback_models(monkeypatch, module, job, items)
 
@@ -2012,6 +2141,8 @@ def test_grid_fallback_degrades_to_t2i_when_snapshot_lacks_image_edit(patched_st
     generate_image 以 MODEL_MODE_UNSUPPORTED 拒收，退回到整链级联判死。
     """
     module = patched_storyboard_cli.module
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
     job, items = _make_grid_fallback_job_items()
     job["mode"] = "text_to_image"
     t2i_snapshots = {
@@ -2053,6 +2184,8 @@ def test_grid_fallback_degrades_to_t2i_when_snapshot_lacks_image_edit(patched_st
 def test_grid_fallback_prepares_only_once(patched_storyboard_cli, monkeypatch):
     """已带降级标记的 FAILED item 不会被再次转回 PENDING（每 item 仅降级一次）。"""
     module = patched_storyboard_cli.module
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
+    monkeypatch.setattr(module.StoryboardFeatureFlags, "QUALITY_GRID_FIRST_FRAME_ENABLED", True)
     job, items = _make_grid_fallback_job_items()
     items[180]["extra_json"]["degraded_from_grid_to_single"] = True
     updates = _patch_grid_fallback_models(monkeypatch, module, job, items)
@@ -2889,7 +3022,7 @@ def test_generate_video_multi_reference_appends_legend_and_style(patched_storybo
     assert "https://cdn.test/lin.png" in kwargs["image_urls"] or "https://cdn.test/alley.png" in kwargs["image_urls"]
     assert "图" in kwargs["prompt"]
     assert "图片风格：cinematic noir" in kwargs["prompt"]
-    assert "构图倾向：rule of thirds" in kwargs["prompt"]
+    assert "构图倾向" not in kwargs["prompt"]
 
 
 def test_generate_video_frame_mentions_keep_all_images_and_anchor_prompt(patched_storyboard_cli):
@@ -2998,3 +3131,291 @@ def test_generate_video_multi_reference_falls_back_to_text_when_no_images(
     assert patched_storyboard_cli.submitter.calls[-1][0] == "text_to_video"
     prompt = patched_storyboard_cli.submitter.calls[-1][1]["prompt"]
     assert "图片风格：cinematic noir" in prompt
+
+
+# ---------------------------------------------------------------------------
+# 登录轮换兜底：调度器提交前重解析有效 token + 存量「登录已过期」item 复活
+# （真机 2026-11-20 故事板15 分镜10/11：批次执行中途用户重新登录，
+# AuthService.login delete_by_user_id 全量轮换 token，job 快照 token 失效，
+# 尾镜提交被 ai_tools 鉴权 401「登录已过期」终态失败。）
+# ---------------------------------------------------------------------------
+
+def _install_login_token_model(module, monkeypatch, *, snapshot_owner, latest_token):
+    calls = {"get_user_id_by_token": [], "get_latest_valid_token": []}
+
+    class FakeUserTokensModel:
+        @staticmethod
+        def get_user_id_by_token(token):
+            calls["get_user_id_by_token"].append(token)
+            return snapshot_owner
+
+        @staticmethod
+        def get_latest_valid_token(user_id):
+            calls["get_latest_valid_token"].append(user_id)
+            return latest_token
+
+    monkeypatch.setattr(module, "UserTokensModel", FakeUserTokensModel)
+    return calls
+
+
+def test_resolve_batch_submit_auth_token_prefers_valid_snapshot(patched_storyboard_cli, monkeypatch):
+    module = patched_storyboard_cli.module
+    calls = _install_login_token_model(
+        module, monkeypatch, snapshot_owner=7, latest_token="fresh-token",
+    )
+    service = module.StoryboardAgentCliService(submitter=patched_storyboard_cli.submitter)
+    token = service._resolve_batch_submit_auth_token(
+        {"id": 1, "user_id": 7, "auth_token": "token"},
+    )
+    assert token == "token"
+    assert calls["get_latest_valid_token"] == []
+
+
+def test_resolve_batch_submit_auth_token_falls_back_to_latest_token(patched_storyboard_cli, monkeypatch):
+    module = patched_storyboard_cli.module
+    calls = _install_login_token_model(
+        module, monkeypatch, snapshot_owner=None, latest_token="fresh-token",
+    )
+    service = module.StoryboardAgentCliService(submitter=patched_storyboard_cli.submitter)
+    token = service._resolve_batch_submit_auth_token(
+        {"id": 1, "user_id": 7, "auth_token": "expired-token"},
+    )
+    assert token == "fresh-token"
+    assert calls["get_latest_valid_token"] == [7]
+
+
+def test_resolve_batch_submit_auth_token_no_valid_token_keeps_snapshot(patched_storyboard_cli, monkeypatch):
+    module = patched_storyboard_cli.module
+    _install_login_token_model(
+        module, monkeypatch, snapshot_owner=None, latest_token=None,
+    )
+    service = module.StoryboardAgentCliService(submitter=patched_storyboard_cli.submitter)
+    token = service._resolve_batch_submit_auth_token(
+        {"id": 1, "user_id": 7, "auth_token": "expired-token"},
+    )
+    assert token == "expired-token"
+
+
+def _make_login_expired_job_items(module):
+    job = {
+        "id": 90,
+        "storyboard_id": 22,
+        "user_id": 7,
+        "auth_token": "expired-token",
+        "asset_type": "first_frame",
+        "sequence_mode": "balanced",
+        "mode": "auto",
+        "prompt": None,
+        "source_image": None,
+        "ratio": "16:9",
+        "image_size": "1K",
+        "count": 1,
+        "stop_on_error": 1,
+        "status": 1,
+        "extra_json": {},
+    }
+    item = {
+        "id": 1,
+        "job_id": 90,
+        "scene_id": 101,
+        "status": -1,
+        "error_code": "submit_failed",
+        "error_message": "登录已过期，请保存当前内容后重新登录",
+        "dependency_item_id": None,
+        "order_index": 1,
+        "group_key": "group:A",
+        "result_url": None,
+        "extra_json": {},
+    }
+    return job, {1: item}
+
+
+def test_process_image_batch_revives_login_expired_item_with_fresh_token(patched_storyboard_cli, monkeypatch):
+    module = patched_storyboard_cli.module
+    job, items = _make_login_expired_job_items(module)
+    updates = []
+    generate_calls = []
+
+    class FakeJobModel:
+        @staticmethod
+        def get_by_id(record_id):
+            return job if int(record_id) == 90 else None
+
+        @staticmethod
+        def update(job_id, **kwargs):
+            job.update(kwargs)
+            return 1
+
+    class FakeItemModel:
+        @staticmethod
+        def list_by_job(job_id):
+            return [items[1]]
+
+        @staticmethod
+        def update(record_id, **kwargs):
+            updates.append((record_id, dict(kwargs)))
+            items[record_id].update(kwargs)
+            return 1
+
+    monkeypatch.setattr(module, "StoryboardImageBatchJobModel", FakeJobModel)
+    monkeypatch.setattr(module, "StoryboardImageBatchItemModel", FakeItemModel)
+    _install_login_token_model(
+        module, monkeypatch, snapshot_owner=None, latest_token="fresh-token",
+    )
+    service = module.StoryboardAgentCliService(submitter=patched_storyboard_cli.submitter)
+
+    def fake_generate_image(**kwargs):
+        generate_calls.append(dict(kwargs))
+        return {
+            "project_ids": [9001],
+            "asset_ids": [9101],
+            "selected_asset_id": 9101,
+        }
+
+    monkeypatch.setattr(service, "generate_image", fake_generate_image)
+    result = service.process_image_batch_jobs(job_id=90)
+
+    assert result["submitted_count"] == 1
+    assert generate_calls, "登录轮换后的 item 应被复活并重新提交"
+    assert generate_calls[0]["auth_token"] == "fresh-token"
+    revived = items[1]
+    assert revived["status"] == module.StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_RUNNING
+    assert revived["extra_json"].get(
+        module.StoryboardAutoGenerateConstants.LOGIN_TOKEN_RECOVERED_ONCE_FLAG,
+    ) is True
+
+
+def test_revive_login_expired_items_skips_other_failures_and_once_flag(patched_storyboard_cli, monkeypatch):
+    module = patched_storyboard_cli.module
+    service = module.StoryboardAgentCliService(submitter=patched_storyboard_cli.submitter)
+    job = {"id": 91, "user_id": 7, "auth_token": "expired-token"}
+
+    def make_item(item_id, message, extra=None):
+        return {
+            "id": item_id,
+            "scene_id": 100 + item_id,
+            "status": -1,
+            "error_code": "submit_failed",
+            "error_message": message,
+            "extra_json": dict(extra or {}),
+        }
+
+    items = [
+        make_item(1, "生成失败：模型超时"),
+        make_item(2, "登录已过期，请保存当前内容后重新登录"),
+        make_item(
+            3,
+            "登录已过期，请保存当前内容后重新登录",
+            {module.StoryboardAutoGenerateConstants.LOGIN_TOKEN_RECOVERED_ONCE_FLAG: True},
+        ),
+    ]
+    updates = []
+
+    class FakeItemModel:
+        @staticmethod
+        def update(record_id, **kwargs):
+            updates.append((record_id, dict(kwargs)))
+            for item in items:
+                if int(item["id"]) == int(record_id):
+                    item.update(kwargs)
+            return 1
+
+    monkeypatch.setattr(module, "StoryboardImageBatchItemModel", FakeItemModel)
+    revived = service._revive_login_expired_failed_items(job, items)
+
+    assert revived is True
+    revived_ids = {record_id for record_id, _ in updates}
+    assert revived_ids == {2}, "仅「登录已过期」且未复活过的 item 复活"
+    assert items[0]["status"] == -1
+    assert items[1]["status"] == module.StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING
+    assert items[1]["error_code"] is None
+    assert items[2]["status"] == -1
+
+    # 全部处理过后再次调用：无新增复活
+    updates.clear()
+    assert service._revive_login_expired_failed_items(job, items) is False
+    assert updates == []
+
+
+def test_delete_storyboard_deletes_and_reports_affected(patched_storyboard_cli, monkeypatch):
+    """delete_storyboard：创建者可删 → 走 StoryboardModel.delete 并返回 affected；
+    不存在 → not_found；非创建者（ensure_resource_access 403）→ forbidden。"""
+    from fastapi import HTTPException
+
+    from services.storyboard_agent_cli_service import StoryboardCliError
+
+    harness = patched_storyboard_cli
+    module = harness.module
+    deletes = []
+    monkeypatch.setattr(
+        harness.storyboard_model,
+        "delete",
+        staticmethod(lambda record_id: deletes.append(int(record_id)) or 1),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        module,
+        "ensure_resource_access",
+        lambda resource, user_id, action, resource_name="资源": None,
+    )
+
+    service = module.StoryboardAgentCliService(submitter=harness.submitter)
+    result = service.delete_storyboard(22, 7)
+
+    assert result["success"] is True
+    assert result["storyboard_id"] == 22
+    assert result["affected"] == 1
+    assert deletes == [22]
+
+    with pytest.raises(StoryboardCliError) as exc_info:
+        service.delete_storyboard(999, 7)
+    assert exc_info.value.error_code == "not_found"
+
+    def _deny(resource, user_id, action, resource_name="资源"):
+        raise HTTPException(status_code=403, detail=f"仅创建者可删除该{resource_name}")
+
+    monkeypatch.setattr(module, "ensure_resource_access", _deny)
+    with pytest.raises(StoryboardCliError) as exc_info:
+        service.delete_storyboard(22, 8)
+    assert exc_info.value.error_code == "forbidden"
+    assert "仅创建者" in exc_info.value.message
+    assert deletes == [22], "403 时不应触发删除"
+
+
+def test_scene_three_flags_exposed_in_list_scenes_and_scene_context(
+    patched_storyboard_cli, monkeypatch
+):
+    """list-scenes / scene-context 暴露 has_three_scene_code + has_three_ref，
+    agent 生图前即可预判 3D 一致性审查会否降级（code 有而截图无）。"""
+    module = patched_storyboard_cli.module
+    scene = module.StoryboardSceneModel.get_by_id(11)
+    scene.prompt_json["three_scene_code"] = "setCamera(0, 1.6, 4)"
+    scene.prompt_json.pop("three_shot_ref_image", None)
+    monkeypatch.setattr(
+        module.StoryboardSceneModel,
+        "list_by_storyboard",
+        staticmethod(lambda storyboard_id: [scene]),
+    )
+    service = module.StoryboardAgentCliService(submitter=patched_storyboard_cli.submitter)
+
+    summary = service.list_scenes(22, 7)["scenes"][0]
+    assert summary["has_three_scene_code"] is True
+    assert summary["has_three_ref"] is False
+
+    context = service.scene_context(11, 7)
+    assert context["has_three_scene_code"] is True
+    assert context["has_three_ref"] is False
+
+    # 前端已回传机位截图后：预判审查完整（不降级）
+    scene.prompt_json["three_shot_ref_image"] = "upload/agent/three_shot/s11.png"
+    summary = service.list_scenes(22, 7)["scenes"][0]
+    context = service.scene_context(11, 7)
+    assert summary["has_three_ref"] is True
+    assert context["has_three_ref"] is True
+
+    # 无 3D 代码的镜：审查不受理（not_eligible），两个标记同为 False
+    scene.prompt_json.pop("three_scene_code")
+    scene.prompt_json.pop("three_shot_ref_image")
+    summary = service.list_scenes(22, 7)["scenes"][0]
+    assert summary["has_three_scene_code"] is False
+    assert summary["has_three_ref"] is False

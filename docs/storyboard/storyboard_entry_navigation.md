@@ -89,7 +89,7 @@
 - 文件夹查询使用 `ScriptModel.list_for_folders`，只取 `id / world_id / user_id / title / episode_number / update_time / create_time`，不读正文，不按 100 条截断。指定用户时改走 `ScriptModel.list_for_owner_folders`。
 - Web 接口内的同步 DB 查询必须使用 `asyncio.to_thread()` 包装，避免阻塞事件循环。
 - 不通过 URL 传递 `auth_token`，前端从 `localStorage` 读取并通过 Header 发送。
-- `storyboard.composition_preference` 是主表字段，首次创建时从 `world.composition_preference` 继承，用于后续生成图片提示词。
+- ~~`storyboard.composition_preference`~~：**构图倾向已于 2026-12-08 整体下线**，不再继承、不再进接口响应、不再拼进图片提示词（DB 列保留，见 `docs/storyboard/composition_preference_removal.md`）。
 - `storyboard.version` 是主表版本字段，默认 `1`，用于后续故事板结构升级和兼容判断。
 - `storyboard_scene`、`storyboard_dialogue`、`storyboard_dialogue_audio`、`storyboard_scene_asset` 表对应的实体和 CRUD 分别拆分到同名 model 文件；`model/storyboard.py` 只保留主表模型，并继续 re-export 这些子表模型以兼容旧导入。
 - 故事板首次创建不再按段落自动拆分剧本；只有用户在空故事板弹框中确认后，才调用后端接口解析剧本并事务写入分镜/对话数据。

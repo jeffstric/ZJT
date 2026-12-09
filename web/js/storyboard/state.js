@@ -27,7 +27,9 @@ const state = {
     workflowId: null,
     userId: null,
     authToken: null,
-    editionInfo: { mode: 'community', mode_label: '社区版' },
+    // storyboard_spatial_generation：/api/edition 能力位（3D 空间商业实现
+    // 是否可用）。旧响应未带该字段时按 false 处理（与后端 fail-closed 一致）。
+    editionInfo: { mode: 'community', mode_label: '社区版', storyboard_spatial_generation: false },
     /** 系统 features 探查（如 dialogue_emotion_tts） */
     serverFeatures: {},
 
@@ -51,7 +53,6 @@ const state = {
      * 短边像素：480p / 720p（默认）/ 1080p；与 workflowRatio 合成逻辑画布。
      */
     previewResolution: '720p',
-    compositionPreference: '',
     computingPower: null,
 
     /**
@@ -198,13 +199,19 @@ const state = {
         submitting: false,
     },
     mentionTab: 'character',
+    /** @ 之后的筛选词：弹窗打开期间输入到光标的文字，列表只留名称命中的条目
+     *  （见 mention_filter.js）。弹窗关闭即清空。 */
+    mentionQuery: '',
+    /** 键盘 ↑↓ 在弹窗可选项里的高亮下标；筛选词/tab 变化时归零 */
+    mentionActiveIndex: 0,
     /** 共享资产库提及条目：[{id, name, thumb}]（提及菜单/胶囊层共用）。
-     *  目录式懒加载后此池随浏览渐进填充，另由 chat_mention_chips.js 按
+     * 目录式懒加载后此池随浏览渐进填充，另由 chat_mention_chips.js 按
      *  历史 token 兜底拉取详情（见 ensureAssetMentionItemsByIds）。 */
     assetMentionItems: [],
     /** 资产 tab 目录两级懒加载视图（见 events.js loadAssetMentionPage）：
-     *  groups=分组目录；assets=某分组内资产（滚动翻页）。 */
-    assetMentionView: { mode: 'groups', groupId: null, groupName: '', page: 0, items: [], hasMore: false, loading: false },
+     *  groups=分组目录；assets=某分组内资产（滚动翻页）；
+     *  search=@ 后带筛选词，按 keyword 跨组搜索（同样翻页）。 */
+    assetMentionView: { mode: 'groups', groupId: null, groupName: '', keyword: '', page: 0, items: [], hasMore: false, loading: false },
     assetMentionGroups: [],
     assetMentionUngroupedCount: 0,
     assetMentionGroupsLoaded: false,
@@ -388,9 +395,13 @@ function resolveLlmModelSelection(selection) {
         );
     }
 
-    if (!matched && typeof selection === 'object' && rawModelId) {
+    // 目录未加载（请求失败/超时/尚未返回）时保持原样透传：没有判据说它已失效，
+    // 误判会让本来可用的模型被清掉。
+    if (!matched && !models.length && typeof selection === 'object' && rawModelId) {
         matched = selection;
     }
+    // 目录已加载却匹配不到 ⇒ 该模型已下线/供应商未配置/被禁用，绝不再透传：
+    // 透传会把死模型发给后端（three-scene-chat 报「模型调用失败」的真机案例）。
     if (!matched) return null;
 
     const resolved = {
@@ -404,14 +415,70 @@ function resolveLlmModelSelection(selection) {
 
 export function resolveSelectedLlmModel(selection = state.selectedLlmModel) {
     const resolved = resolveLlmModelSelection(selection);
-    if (resolved) state.selectedLlmModel = resolved;
+    if (resolved) {
+        state.selectedLlmModel = resolved;
+    } else if ((state.llmModels || []).length && selection === state.selectedLlmModel) {
+        // 目录已加载且当前选择确实失效：清掉，让调用方走「请先选择模型」分支，
+        // 而不是继续把死模型发给后端。
+        state.selectedLlmModel = null;
+    }
     return resolved;
 }
 
 export function resolveSelectedScriptSplitLlmModel(selection = state.selectedScriptSplitLlmModel) {
     const resolved = resolveLlmModelSelection(selection || state.selectedLlmModel);
-    if (resolved) state.selectedScriptSplitLlmModel = resolved;
+    if (resolved) {
+        state.selectedScriptSplitLlmModel = resolved;
+    } else if ((state.llmModels || []).length && selection === state.selectedScriptSplitLlmModel) {
+        state.selectedScriptSplitLlmModel = null;
+    }
     return resolved;
+}
+
+/**
+ * 按目录挑默认对话模型：性价比档 → deepseek-v4-flash → qwen3.5-plus → 首个。
+ * 目录为空返回 null（调用方不覆盖现有选择）。
+ */
+export function pickDefaultLlmModel(models = state.llmModels, scene = 'llm.chat') {
+    const list = Array.isArray(models) ? models : [];
+    if (!list.length) return null;
+    const catalogApi = typeof window !== 'undefined' ? window.ModelCatalog : null;
+    let hit = null;
+    if (catalogApi) {
+        const collapsed = catalogApi.collapseLlmModels(list, scene, state.llmCatalog);
+        hit = catalogApi.findCollapsedByTrack(collapsed, 'value')?.defaultRoute || null;
+    }
+    if (!hit) {
+        hit = list.find((m) => {
+            const name = String(m.model || m.name || '').toLowerCase();
+            const vendor = String(m.vendor_name || '').toLowerCase();
+            return name.includes('deepseek-v4-flash') && vendor.includes('deepseek');
+        });
+    }
+    if (!hit) {
+        hit = list.find((m) => String(m.model || m.name || '').toLowerCase().includes('qwen3.5-plus'));
+    }
+    return hit || list[0];
+}
+
+/**
+ * 对话模型兜底：未选/已失效时落到目录默认，并记住选择。
+ * 供 bootstrap 与 setModels（目录到位即回落，不留 null 窗口）复用。
+ */
+export function applyDefaultLlmModelSelection(scene = 'llm.chat') {
+    if (state.selectedLlmModel || !(state.llmModels || []).length) return state.selectedLlmModel;
+    const hit = pickDefaultLlmModel(state.llmModels, scene);
+    if (!hit) return null;
+    const val = hit.model || hit.name || hit.id || '';
+    const modelId = hit.model_id || hit.id || '';
+    state.selectedLlmModel = modelId
+        ? { model: val, model_id: modelId, vendor_id: hit.vendor_id || null }
+        : val;
+    resolveSelectedLlmModel();
+    try {
+        localStorage.setItem('storyboard_lastSelectedLlmModel', JSON.stringify(state.selectedLlmModel));
+    } catch (e) { /* ignore */ }
+    return state.selectedLlmModel;
 }
 
 /**
@@ -609,7 +676,6 @@ export function loadStoryboardData(data) {
     state.title = buildStoryboardTitle(storyboard);
     state.style = storyboard.style || '';
     state.workflowRatio = storyboard.workflow_ratio || '16:9';
-    state.compositionPreference = storyboard.composition_preference || '';
     state.scenes = scenesFromApi(data.scenes || []);
     state.sceneCandidates = {};
     state.candidateUploadsBySceneId = {};
@@ -818,6 +884,24 @@ export function setModels({
         if (state.selectedScriptSplitLlmModel) {
             resolveSelectedScriptSplitLlmModel();
         }
+        // 目录到位后，陈旧选择（模型已下线/供应商未配置）会被上面判失效并清空。
+        // 必须立刻回落到目录默认：留着 null 会被 serializeUiConfig 原样写回
+        // 服务端 config_json，覆盖掉用户原来的选择。
+        if (!state.selectedLlmModel) {
+            applyDefaultLlmModelSelection();
+        }
+        if (!state.selectedScriptSplitLlmModel && state.selectedLlmModel) {
+            state.selectedScriptSplitLlmModel = typeof state.selectedLlmModel === 'object'
+                ? { ...state.selectedLlmModel }
+                : state.selectedLlmModel;
+            resolveSelectedScriptSplitLlmModel();
+            try {
+                localStorage.setItem(
+                    'storyboard_lastScriptSplitLlmModel',
+                    JSON.stringify(state.selectedScriptSplitLlmModel),
+                );
+            } catch (e) { /* ignore */ }
+        }
     }
 }
 
@@ -967,6 +1051,16 @@ export function getSelectedImageToVideoModel() {
 export function modelNeedsFaceMask(model = null) {
     const m = model || getSelectedImageToVideoModel();
     return !!(m && m.needs_face_mask === true);
+}
+
+/**
+ * 3D 空间商业能力是否可用（/api/edition 的 storyboard_spatial_generation 位）。
+ * 与后端 Provider 可用性同源：社区版/旧商业包缺新 Provider/授权失效时为 false，
+ * 前端据此锁定 3D 生成/补建/机位 AI 对话/底图/审查等商业操作；
+ * 通用预览、手动编辑、截图与数据读写不受影响。
+ */
+export function isSpatialGenerationAvailable() {
+    return state.editionInfo?.storyboard_spatial_generation === true;
 }
 
 export function isEnterpriseEdition() {

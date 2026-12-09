@@ -378,6 +378,31 @@ def test_insert_scene_command_accepts_decimal_duration(monkeypatch, capsys):
     assert calls[0]["duration"] == 4.75
 
 
+def test_delete_storyboard_command_outputs_affected(monkeypatch, capsys):
+    from scripts import storyboard_agent_cli
+
+    calls = []
+
+    class FakeService:
+        def delete_storyboard(self, storyboard_id, user_id):
+            calls.append({"storyboard_id": storyboard_id, "user_id": user_id})
+            return {"success": True, "storyboard_id": storyboard_id, "affected": 1}
+
+    monkeypatch.setattr(storyboard_agent_cli, "StoryboardAgentCliService", lambda: FakeService())
+
+    code = storyboard_agent_cli.main([
+        "delete-storyboard",
+        "--storyboard-id", "44",
+        "--user-id", "7",
+    ])
+    out = json.loads(capsys.readouterr().out)
+
+    assert code == 0
+    assert out["storyboard_id"] == 44
+    assert out["affected"] == 1
+    assert calls[0]["user_id"] == 7
+
+
 def test_cli_errors_are_json(monkeypatch, capsys):
     from scripts import storyboard_agent_cli
     from services.storyboard_agent_cli_service import StoryboardCliError

@@ -274,7 +274,7 @@ asset-readiness-checker（资产就绪检查）
        无需大纲模式说明：
        - 大纲无需添加或编辑
        - 只需要根据已知剧本内容，确定画风、视觉风格等元素
-       - 重点关注：画面风格、时代环境、色彩语言、构图倾向
+       - 重点关注：画面风格、时代环境、色彩语言
 
        请分析现有剧本内容，与用户确认视觉设定，并保存到世界信息中。"
      )
@@ -447,7 +447,7 @@ asset-readiness-checker（资产就绪检查）
      ```
      call_agent(
        AgentName: "asset-readiness-checker",
-       task_description: "请检查当前所有资产的完备性，包括角色（reference_image 和 default_voice）、场景（reference_image）、道具（reference_image），以及世界画风（visual_style）和构图倾向（composition_preference）的合理性和精简性。同时提醒用户点击提交数据按钮。"
+       task_description: "请检查当前所有资产的完备性，包括角色（reference_image 和 default_voice）、场景（reference_image）、道具（reference_image），以及世界画风（visual_style）的合理性和精简性。同时提醒用户点击提交数据按钮。"
      )
      ```
    - 专家会生成完整的检查报告并展示给用户

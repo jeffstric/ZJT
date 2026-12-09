@@ -8,10 +8,22 @@ import asyncio
 import json
 import logging
 import re
+from datetime import datetime
+from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple
+from config.three_scene_constants import (
+    ThreeCodeDiagConstants,
+    ThreeSceneEntranceConstants,
+)
 from config.constant import ScriptParserConstants, ScriptSplitConstants
 from llm.llm_client_factory import get_llm_client
 from services.storyboard_spatial import repair_spatial_layout_continuity as _repair_spatial_layout_continuity_core
+from services.storyboard_spatial import format_locked_prop_prompt, portrait_coframe_hint
+from services.storyboard_spatial.scene_ref_images import (
+    load_scene_ref_images,
+    scene_ref_message_content,
+)
+from services.storyboard_spatial.three_code import strip_json_code_fence
 from utils import script_duration as _script_duration
 
 logger = logging.getLogger(__name__)
@@ -541,118 +553,203 @@ def _should_repair_spatial_layout(
     return int((segment_context or {}).get("spatial_state_version") or 0) != 1
 
 
-# 效果模式 three.js 空间代码硬约束（每镜 three_scene_code 字段）。
-# 沙箱 API 与 web/js/storyboard/spatial_3d_preview.js replaySequence 注入的
-# helper 一一对应，两端需同步修改。
-THREE_SCENE_CODE_REQUIREMENTS = """
+def _spatial_prompt_asset(name: str):
+    """商业拆分提示词资产（已迁 enterprise 包）经 Provider 白名单读取。
 
-**【效果模式 · three.js 3D 空间代码（每镜必须输出，质检硬校验）】**
-每个镜头必须输出 `three_scene_code` 字符串字段——用 three.js 代码表达该镜的完整空间状态。代码在受控沙箱内顺序执行（从空间序列首镜重放到本镜），可用变量与 API：
+    调用点全部位于 _three_code_requested（含 Provider 判定）为真的分支内，
+    Provider 必然已注册。老商业包可能缺少后加的资产（如
+    THREE_SCENE_AXIS_REQUIREMENTS）——此时按「取不到就不注入」处理，
+    不能让整个拆分因 AttributeError 崩掉（真机事故模式：老投递包缺模块
+    导致接口 500）。"""
+    from services.storyboard_spatial.provider import get_spatial_provider
 
-- `THREE`：three.js 命名空间；`scene`：当前场景；`camera`：本镜相机；`actors` / `props` / `stage`：已注册对象表（如 `actors.林晓`）。
-- `startScene('场景名')`：开始新的空间序列（清空并重建）。
-- `makeStage('名字', 宽, 深, x, z, {h, y, color})`：场景体块（桌/车/沙发/墙），默认落地。
-- `makeActor('角色名', x, z, {facing})`：创建角色站位（人偶）；facing 为朝向角度（度，0=+Z 朝镜头，90=+X 朝右）。
-- `makeProp('道具名', x, z, {y})`：创建道具。
-- `moveActor('角色名', x, z, {facing})`：人物运动（后续镜修改已有角色位置/朝向）。
-- `moveProp('道具名', x, z)`：道具移动。
-- `setCamera(eyeX, eyeY, eyeZ, targetX, targetY, targetZ, fov)`：**每镜必须调用**，确定镜头位置与朝向（fov 默认 50）。
-
-必须遵守：
-1. **空间序列首镜**（本段第一镜且上一镜与它同场景连续时不适用；剧本第一镜、场景切换后的第一镜、或下方给出「上一镜代码」但剧情硬切换场景时）：必须以 `startScene(...)` 开头，用 `makeStage` 构建极简场景（体块即可，不要求精细），用 `makeActor` 给出**全部在场角色的站位**，最后 `setCamera`。
-2. **空间关系保持的后续镜**：**禁止** `startScene`、禁止重建同名对象；只写增量调整——人物运动用 `moveActor(...)`，道具移动用 `moveProp(...)`，新角色入场用 `makeActor(...)`；然后必须 `setCamera(...)`（即使机位与上一镜完全相同也要显式写出）。
-3. 坐标系：three.js 常规 Y-up，地面 y=0，单位约米；角色站位在 (x, z) 平面，x+ 为画面右、z+ 朝观众；机位高度用 eyeY 表达（站姿约 1.5、坐姿约 1.1）。
-4. 代码极简：每镜 3~12 行、只用上述 API 与对象表的 position/rotation；**禁止** import、requestAnimationFrame、DOM、window、console.log、新建 Renderer。
-5. 站位与机位必须与 spatial_layout / opening_frame_description 的空间语义一致（谁在左谁在右、机位在车内还是车外）。
-6. `three_scene_code` 是 JSON 字符串字段，换行用 \\n 转义；角色名/道具名与剧本一致（中文原名）。
-
-正例（空间序列首镜，面包车双人对话）：
-```
-startScene('面包车驾驶室');
-makeStage('车壳', 2.4, 1.5, 0, 0, {h: 1.6, color: 0x8a8f98});
-makeStage('中控台', 0.5, 1.2, 0, -0.1, {h: 0.7, y: 0.35});
-makeActor('奶酪', -0.55, 0.3, {facing: 90});
-makeActor('奶昔', 0.55, 0.2, {facing: -90});
-setCamera(-1.8, 1.2, 0.5, 0, 0.9, 0, 55);
-```
-正例（后续镜，奶酪下车走向车尾，机位切到车尾）：
-```
-moveActor('奶酪', -1.2, 1.6, {facing: 180});
-setCamera(0, 1.6, 3.2, -0.8, 1.0, 1.2, 45);
-```
-"""
+    provider = get_spatial_provider()
+    if provider is None:
+        return ""
+    try:
+        return getattr(provider, name)
+    except AttributeError:
+        logger.warning("商业提示词资产缺失，跳过注入：%s", name)
+        return ""
 
 
-def _build_incremental_spatial_prompt(
-    segment_context: Dict[str, Any],
-) -> str:
-    previous_state = json.dumps(
-        segment_context.get("previous_state") or {},
-        ensure_ascii=False,
+def _three_code_requested(segment_context: Optional[Dict[str, Any]]) -> bool:
+    """本次调用是否要求 LLM 每镜输出 three_scene_code。
+
+    three.js 代码条款注入、场景参考图附加、缺代码诊断日志三处共用同一判定，
+    保证日志口径与提示词实际注入条件不会漂移。
+
+    3D 生成提示词（代码条款/同框约束/锁定道具清单等）属商业实现：当前进程
+    未注册商业 Provider（社区版/旧商业包/注册失败）时恒为 False——拆分
+    照常完成但不输出 three_scene_code，也不触发修复链。
+    """
+    ctx = segment_context if isinstance(segment_context, dict) else {}
+    if not (ctx.get("quality_mode") and ctx.get("enable_three_scene_code", True)):
+        return False
+    from services.storyboard_spatial.provider import get_spatial_provider
+
+    return get_spatial_provider() is not None
+
+
+def _shot_three_code_coverage(parsed: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """逐镜 three_scene_code 覆盖（解析层口径：字段非空）。
+
+    只用于诊断日志与触发现场快照；代码是否合规（setCamera、序列首镜
+    startScene）由物化 audit_three_scene_codes_for_shots 权威判定。
+    """
+    rows: List[Dict[str, Any]] = []
+    for group in (parsed or {}).get("shot_groups") or []:
+        if not isinstance(group, dict):
+            continue
+        for shot in group.get("shots") or []:
+            if not isinstance(shot, dict):
+                continue
+            code = shot.get("three_scene_code")
+            rows.append({
+                "shot_id": str(shot.get("shot_id") or ""),
+                "code_chars": len(code.strip()) if isinstance(code, str) else 0,
+            })
+    return rows
+
+
+def _build_three_code_diag_meta(
+    parsed: Dict[str, Any],
+    segment_context: Optional[Dict[str, Any]],
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    three_code_block: str,
+    json_format_example: str,
+    response_content: str,
+    reasoning_content: str,
+    finish_reason: Optional[str],
+    scene_image_count: int,
+) -> Dict[str, Any]:
+    """效果模式 3D 代码对账的形态摘要（一条日志即可判断提示词给了什么、LLM 交了什么）。"""
+    ctx = segment_context if isinstance(segment_context, dict) else {}
+    coverage = _shot_three_code_coverage(parsed)
+    worlds = [
+        {
+            "name": str(item.get("name") or ""),
+            "chars": len(str(item.get("world_code") or "")),
+        }
+        for item in (ctx.get("location_worlds") or [])
+        if isinstance(item, dict)
+    ]
+    # 3D 条款在 user prompt 里偏后（注册表/尾部摘要/剧本内容都排在它后面），
+    # 记下条款起点到结尾的距离，用于判断条款是否被后置内容稀释。
+    three_block_start = user_prompt.find(
+        _spatial_prompt_asset("THREE_SCENE_CODE_REQUIREMENTS")[:40]
     )
-    allowed_ids = json.dumps(
-        segment_context.get("spatial_catalog_prompt") or {},
-        ensure_ascii=False,
-        indent=2,
-    )
-    planned_changes = json.dumps(
-        segment_context.get("planned_state_changes") or [],
-        ensure_ascii=False,
-        indent=2,
-    )
-    previous_camera = json.dumps(
-        segment_context.get("previous_camera_summary") or {},
-        ensure_ascii=False,
-        indent=2,
-    )
-    previous_three_code = str(
-        segment_context.get("previous_three_scene_code") or ""
-    ).strip()
-    previous_three_block = ""
-    if previous_three_code:
-        previous_three_block = f"""
-【上一镜 three.js 空间代码（本段首镜若空间关系保持，必须基于它增量调整；场景切换才 startScene 重建）】
-```js
-{previous_three_code}
-```
-"""
-    return f"""
+    # 各计数对类型做保护：摘要日志不因某个字段形态异常而整条丢失
+    tail = ctx.get("previous_tail_summary")
+    return {
+        "task_id": ctx.get("task_id"),
+        "segment_id": ctx.get("segment_id"),
+        "segment_index": ctx.get("segment_index"),
+        "spatial_state_version": ctx.get("spatial_state_version"),
+        "prompt": {
+            "system_chars": len(system_prompt),
+            "system_mentions_three_code": "three_scene_code" in system_prompt,
+            "user_chars": len(user_prompt),
+            "three_code_block_chars": len(three_code_block),
+            "chars_from_three_block_to_end": (
+                len(user_prompt) - three_block_start if three_block_start >= 0 else None
+            ),
+            "json_example_mentions_three_code": "three_scene_code" in json_format_example,
+            "previous_three_code_chars": len(str(ctx.get("previous_three_scene_code") or "")),
+            "location_worlds": worlds,
+            "has_upstream_handoff": bool(ctx.get("upstream_spatial_handoff")),
+            "tail_shot_count": len(tail) if isinstance(tail, (list, tuple)) else 0,
+            "scene_image_count": scene_image_count,
+        },
+        "response": {
+            "content_chars": len(response_content),
+            "reasoning_chars": len(reasoning_content),
+            "finish_reason": finish_reason,
+        },
+        "shots": coverage,
+        "missing_shots": [row["shot_id"] for row in coverage if not row["code_chars"]],
+    }
 
-**【效果模式 v3 · 增量空间意图】**
-后端已保存完整物理状态。你负责镜头艺术创作，并只声明剧情中真实发生的空间变化；不要逐镜抄写未变化实体的位置。
 
-每个镜头必须输出 `spatial_intent.state_changes` 数组；没有移动时输出空数组。支持 enter、move、exit、pickup、put_down、transfer。实体和目标只能引用下方允许 ID；anchors 为空时省略 anchor_id，禁止自造 anchor_id。
+def _write_three_code_snapshot(directory: Path, prefix: str, files: Dict[str, str]) -> str:
+    """缺代码现场快照落盘（同步，由 asyncio.to_thread 包裹）。返回快照目录。"""
+    max_chars = ThreeCodeDiagConstants.SNAPSHOT_MAX_CHARS
+    directory.mkdir(parents=True, exist_ok=True)
+    for suffix, content in files.items():
+        if len(content) > max_chars:
+            content = content[:max_chars] + f"\n…[已截断，原长 {len(content)} 字符]"
+        (directory / f"{prefix}_{suffix}").write_text(content, encoding="utf-8", newline="\n")
+    return str(directory)
 
-**二维固定点（优先使用）**：`points` 是完整剧本规划阶段生成的稳定物理点。发生入场或移动时，如果目标存在于 points，`to` 只需输出 `point_id`，不要重复生成或修改 `position_2d`。同一 `point_id` 在所有 segment 中代表同一物理位置；不得因构图变化交换驾驶座/副驾驶座、沙发左右位或柜台内外侧。`entity_points` 是上一段实体当前所在点。没有合适 point 时才使用允许的 container+slot/anchor；普通姿态调整不属于移动。
 
-**道具持有（极易错，必须遵守）**：
-- `pickup`：持有人写在 `to.holder_character_id`（推荐）；也可写 change 顶层 `holder_character_id`。不要只把 container/slot 写进 to 却漏 holder。
-- `put_down`：`from.holder_character_id` 必须是当前真实持有人；`to` 为放下后的物理落点（container+slot 或 anchor）。
-- `transfer`：`from.holder_character_id` 为交出方，`to.holder_character_id` 为接收方（接收方也可写顶层 holder）。
-- 角色**提着/拿着道具入场**：`enter` 道具时可在 `to` 或顶层写 `holder_character_id`（持有人须已在场或同一镜更早 enter）；后端会记为手持，不必再单独 pickup。
-- 手持中的道具随持有人移动；不要对已手持道具再写无 holder 的自由 move 到台面——应使用 `put_down`。
+async def _log_three_code_diagnostics(
+    parsed: Dict[str, Any],
+    segment_context: Optional[Dict[str, Any]],
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    three_code_block: str,
+    json_format_example: str,
+    response_content: str,
+    reasoning_content: str,
+    finish_reason: Optional[str],
+    scene_image_count: int,
+) -> None:
+    """效果模式 3D 代码对账日志：每次调用记一条形态摘要，有镜缺代码时落现场快照。
 
-`characters_present 和 props_present 是唯一可见性真源`：它们只表示当前画面能看见什么，不代表角色/道具离开物理世界。不要新增其他重复的可见性列表。
-
-正例：上一镜林晓在沙发左侧、陈总在右侧；当前是林晓特写，陈总未出镜且没有离开。characters_present 只写林晓，spatial_intent.state_changes=[]。后端会把陈总保留为 offscreen_continuity；禁止为了不出镜而声明 exit。
-
-【上一段或本独立段的规范入点状态（紧凑只读）】
-```json
-{previous_state}
-```
-【当前 segment 空间作用域、允许 ID 与二维固定点】
-```json
-{allowed_ids}
-```
-【规划期剧情变化（参考，不得由后端代执行）】
-```json
-{planned_changes}
-```
-【上一镜摄影机摘要（仅艺术参考）】
-```json
-{previous_camera}
-```
-{previous_three_block}"""
+    快照只在出错时写、不受 DIAGNOSTIC_LOGGING_ENABLED 门控；user_prompt 为纯
+    文字（不含 base64 图）。fail-open：任何异常只告警，不影响解析结果。
+    """
+    if not _three_code_requested(segment_context):
+        return
+    try:
+        meta = _build_three_code_diag_meta(
+            parsed,
+            segment_context,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            three_code_block=three_code_block,
+            json_format_example=json_format_example,
+            response_content=response_content,
+            reasoning_content=reasoning_content,
+            finish_reason=finish_reason,
+            scene_image_count=scene_image_count,
+        )
+        logger.info("[split-three-diag] %s", json.dumps(meta, ensure_ascii=False))
+        if not meta["missing_shots"]:
+            return
+        ctx = segment_context or {}
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        segment_label = (
+            meta["segment_id"]
+            or ("seg%s" % meta["segment_index"] if meta["segment_index"] is not None else "segment")
+        )
+        prefix = "task%s_%s_%s" % (ctx.get("task_id") or "-", segment_label, stamp)
+        files = {
+            "meta.json": json.dumps(meta, ensure_ascii=False, indent=2),
+            "system_prompt.txt": system_prompt,
+            "user_prompt.txt": user_prompt,
+            "response.txt": response_content,
+        }
+        if reasoning_content:
+            files["reasoning.txt"] = reasoning_content
+        directory = (
+            Path(ScriptParserConstants.DIAGNOSTIC_LOG_DIR)
+            / ThreeCodeDiagConstants.SNAPSHOT_SUBDIR
+        )
+        snapshot_dir = await asyncio.to_thread(
+            _write_three_code_snapshot, directory, prefix, files,
+        )
+        logger.warning(
+            "[split-three-diag] LLM 响应缺少 three_scene_code：task=%s segment=%s 缺代码镜=%s（本段共 %d 镜）"
+            " finish_reason=%s；现场快照已存 %s",
+            meta["task_id"], meta["segment_id"], meta["missing_shots"], len(meta["shots"]),
+            meta["response"]["finish_reason"], snapshot_dir,
+        )
+    except Exception as exc:
+        logger.warning("[split-three-diag] 诊断日志失败（不影响解析）: %s", exc)
 
 
 def _repair_shot_spatial_layout_from_previous(
@@ -1609,8 +1706,9 @@ JSON_FORMAT_EXAMPLE = """{
               "relative_to_character": {
                 "character_id": "char_001",
                 "name": "奶酪_Cheese",
-                "position": "左前方30度",
-                "distance": "隔着车窗的中景距离"
+                "orbit_degrees": -30,
+                "distance_m": 2.5,
+                "eye_height_m": 1.4
               },
               "view_direction": "left_to_right",
               "screen_axis_mapping": {
@@ -1719,7 +1817,14 @@ JSON_FORMAT_EXAMPLE = """{
   }
 }"""
 
-
+# 效果模式且开 3D 时，往 JSON 输出示例的两个示例镜头里各补一行 three_scene_code。
+# 示例是模型判断「必须输出哪些字段」的主要依据——system prompt 与示例此前都不含
+# 该字段，「每镜必须输出」只在 three.js 代码条款里说过一次（2026-11-24 故事板 18
+# 分镜 6/7/8：某段整段漏写后被强制采用）。示例代码不带 makeStage：无世界时摆布景
+# 由代码条款第 1 条要求，有权威世界时禁止重摆，这一行在两种情形下都成立。
+# 机位必须在角色脸前（环位 |角| ≤ 67.5°，2026-11-28）：旧示例机位都在角色背后
+# （ring_degrees 实算 -145.8°/173.7°），示例被逐字模仿，「声明正前方落地背位」
+# 的全库反转率约五成（真机板24 分镜2/3/5/7，调查数据 temp/_invest_facing/）。
 async def parse_script_to_shots(
     script_content: str,
     max_group_duration: int = 15,
@@ -2195,6 +2300,8 @@ async def parse_script_to_shots(
         # 分段拆分上下文：约束模型只为当前分段生成分镜（见设计文档 §7.2）。
         # 不传 segment_context 时该块为空，行为与原调用完全一致。
         segment_context_block = ""
+        # three_code_block 在块外初始化：收尾处的 3D 代码对账日志要读它的长度。
+        three_code_block = ""
         if segment_context:
             import json as _json_for_ctx
             seg_id = segment_context.get("segment_id", "")
@@ -2221,7 +2328,7 @@ async def parse_script_to_shots(
                 and int(segment_context.get("spatial_state_version") or 0) == 1
             )
             if incremental_spatial:
-                spatial_contract_block = _build_incremental_spatial_prompt(
+                spatial_contract_block = _spatial_prompt_asset("build_incremental_spatial_prompt")(
                     segment_context
                 )
             if quality_mode and not incremental_spatial:
@@ -2293,13 +2400,32 @@ async def parse_script_to_shots(
 
             # three.js 空间代码硬约束（v2/v3 共用）：每镜必须输出 three_scene_code。
             # 「生成 3D 导演台」关闭（enable_three_scene_code=False）时不注入要求，
-            # 效果模式照常保留 spatial_layout 一致性约束。
-            three_code_block = ""
-            if quality_mode and segment_context.get("enable_three_scene_code", True):
+            # 效果模式照常保留 spatial_layout 一致性约束。注入条件与场景参考图
+            # 附加、缺代码诊断日志同源（_three_code_requested）。
+            if _three_code_requested(segment_context):
                 previous_three_code = str(
                     segment_context.get("previous_three_scene_code") or ""
                 ).strip()
-                three_code_block = THREE_SCENE_CODE_REQUIREMENTS
+                three_code_block = _spatial_prompt_asset("THREE_SCENE_CODE_REQUIREMENTS")
+                # 竖屏同框硬约束：画幅已知且为竖屏才注入（横屏 / 未知零开销，
+                # 静态条款不变）。数值与取景守卫同源——2026-11-25 真机故事板18
+                # 分镜4/5：拆分模型把两人摆成一近一远（纵深差 4.3 米），9:16
+                # 下分居视轴两侧各 30°，守卫救援时穿墙。见 three_framing。
+                coframe_hint = portrait_coframe_hint(
+                    segment_context.get("three_code_aspect"),
+                    str(segment_context.get("workflow_ratio") or "").strip(),
+                )
+                if coframe_hint:
+                    three_code_block += f"\n{coframe_hint}\n第 8 条的「阶梯分布」只用于避免同框的人互相遮挡，不是让同框的人一近一远。\n"
+                # 相邻镜机位同侧（180° 轴线）条款：既有 3D 条款只管单镜内部
+                # （入画/站位/道具），从不约束相邻两镜的机位关系——真机
+                # 2026-12-08 world311 第1集分镜4→5 机位分居轴线两侧 3.11m /
+                # 3.20m、方位角相差 176.8°。条款全文属商业提示词资产（企业包
+                # split_prompts）；判定与修复见 three_axis / three_axis_repair。
+                # 老商业包没有该资产时按「不注入」处理，拆分照常。
+                axis_clause = _spatial_prompt_asset("THREE_SCENE_AXIS_REQUIREMENTS")
+                if axis_clause:
+                    three_code_block += axis_clause
                 if previous_three_code:
                     three_code_block += f"""
 【上一镜 three_scene_code（本段首镜若空间关系保持，必须基于它增量调整，禁止重建场景；场景切换才 startScene 重建）】
@@ -2307,6 +2433,19 @@ async def parse_script_to_shots(
 {previous_three_code}
 ```
 """
+                # P0-A 生成侧世界绑定：重拆场景注入权威布景世界小节
+                # （空表返回 ""，行为与现状完全一致）。放在上一镜代码块
+                # 之后、锁定道具清单之前——世界是布景真源，道具锁是 id 锁。
+                location_worlds_block = _spatial_prompt_asset("build_location_worlds_prompt")(
+                    segment_context.get("location_worlds")
+                )
+                if location_worlds_block:
+                    three_code_block += location_worlds_block
+                locked_prop_block = format_locked_prop_prompt(
+                    segment_context.get("locked_prop_entries") or []
+                )
+                if locked_prop_block:
+                    three_code_block += locked_prop_block
 
             segment_context_block = f"""
 
@@ -2372,6 +2511,12 @@ async def parse_script_to_shots(
             logger.exception("dialogue emotion parser hook failed; skip emotion instructions")
             emotion_requirements = ""
             json_format_example = JSON_FORMAT_EXAMPLE
+
+        # 效果模式且开 3D：JSON 输出示例补 three_scene_code 字段（见
+        # _inject_three_code_example）。非 3D 调用不做替换，示例逐字节不变。
+        if _three_code_requested(segment_context):
+            json_format_example = _spatial_prompt_asset("inject_three_code_example")(json_format_example)
+            json_format_example = _spatial_prompt_asset("apply_three_code_desc_style_example")(json_format_example)
 
         # 总分镜时长预算块（总分镜时长控制开启时注入，见
         # docs/script/script_split_total_duration_control.md）
@@ -2512,7 +2657,9 @@ async def parse_script_to_shots(
    - **【近景/特写连续性】近景、特写只改变构图焦点，不自动改变角色是否在场。如果上一镜头中另一个角色仍在同一车舱/房间/座位，且本镜头没有在 `spatial_layout.continuity.changed_positions` 声明真实空间变化，必须说明他在本镜头中是边缘可见、背景模糊、局部可见，还是因裁切处于镜头外；禁止让角色凭空消失。**
    - **【真实空间变化】角色离开原容器/原场景、换座、进入其他区域等语义必须由你在同一次 JSON 输出的 `spatial_layout.continuity.changed_positions[]` 中结构化表达；后处理只读取这个结构化字段，不会从自然语言描述里猜测。**
    - 必须与 `focus_character_ids`、`spatial_layout.slots[].visibility`、`spatial_layout.slots[].framing_role` 保持一致：主角写充分，secondary_continuity 角色弱化但保留空间关系。
-   - 必须与 `spatial_layout.camera_anchor` 保持一致：首帧描述要写清相机在真实空间中的位置、拍摄方向、相对主要角色的方位角度，以及主要角色在画面左右/前后/边界上的落点。禁止只写"从车内拍摄"、"室内视角"这类无法复原机位的笼统描述。
+   - 必须与 `spatial_layout.camera_anchor` 保持一致：首帧描述要写清相机在真实空间中的位置、拍摄方向、相对主要角色的方位角度，以及主要角色在画面左右/前后/边界上的落点。禁止只写"从车内拍摄"、"室内视角"这类无法复原机位的笼统描述。（开启 3D 空间代码时，本条中「场景布局/构图信息/相机位置/画面落点」相关要求以 3D 空间代码条款第 12 条为准：布局与构图由机位代码承载，画面描述不写）
+   - **【角色相对机位·硬性要求】**`spatial_layout.camera_anchor.relative_to_character` 存在时，必须写数值 `orbit_degrees`：0°=角色脸正前方，正值=角色右侧，负值=角色左侧，±45°=前侧 3/4，±90°=侧位，±135°=后侧 3/4，±180°=正背面；`distance_m`、`eye_height_m` 可省略，省略时服务端沿用 `setCamera` 的距离和高度。机位语义只由该结构化字段承载，不要再用自由文本 `position` / `distance` 表达左右前后。
+   - **【无在场角色时省略该字段·硬性要求】**`characters_present` 为空（纯环境/道具镜头，画面里没有任何角色）的镜头，必须**整个省略** `spatial_layout.camera_anchor.relative_to_character` 这个键，**严禁**写成 `{{}}`、`null`、空字符串或只有 `character_id` 的空壳——这类镜头没有可锚定的角色，写了也无法参与机位求解。`camera_anchor` 的其余字段（`description` / `camera_position` / `shooting_direction` / `view_direction` 等）照常输出。
    - 如果首帧描述使用"透过车窗可见"、"隔着玻璃看到车内"、"窗外看向车内"等外部观察措辞，`spatial_layout.camera_anchor.camera_position` 必须写成车外/窗外位置；禁止同时输出车内后排、车内中央扶手区等内部机位。
    - 遵守 `seat_source_constraint`：载具内角色座位必须继承原文或上一镜头已建立的物理座位。若角色原本是左右并排/副驾驶位/驾驶室左侧或右侧，不能因为近景、单人焦点或机位变化而改成后排座位；后排座位只有原文明确写出或 `changed_positions[]` 声明真实换座时才可出现。
    - **涉及角色名称时必须用【【角色名】】格式包裹（注意：只对角色名称使用，场景名称不要使用）**
@@ -2619,23 +2766,44 @@ JSON格式示例：
         if ENABLE_SCRIPT_PARSER_LOGGING:
             logger.info(f"剧本解析日志保存到: {log_dir}/script_parser_{timestamp}_*.txt")
 
-        # 构建消息列表
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt}
-        ]
-        
-        # 调用LLM API（增加max_tokens以避免输出被截断）
-        logger.info(f"调用 LLM API，temperature={temperature}")
-
-        # 使用默认模型或指定模型（必须先填充默认值再创建客户端：
+        # 必须先填充默认值，再判断视觉能力和创建客户端：
         # model 为空时 get_llm_client 会按前缀路由到 JIEKOU/gemini 客户端，
-        # 之后才填 deepseek 默认模型会导致客户端与模型名不匹配、调用必败）
+        # 之后才填 deepseek 默认模型会导致客户端与模型名不匹配、调用必败。
         if not model:
             model = "deepseek-v4-flash"
 
-        # 获取 LLM 客户端（传入 vendor_id 确保正确路由）
+        # 效果模式且开启 3D 时，把剧本点到的场景参考图压成 data URL 附在用户消息后。
+        # 日志里的 user_prompt 仍是纯文字，不写入 base64。没有图时消息保持字符串。
+        user_content = user_prompt
+        scene_images: List[Any] = []
+        attach_scene_refs = _three_code_requested(segment_context)
+        if attach_scene_refs:
+            scene_images = await load_scene_ref_images(
+                db_locations,
+                script_content,
+                model,
+                segment_context=segment_context,
+            )
+            user_content = scene_ref_message_content(user_prompt, scene_images)
+            if scene_images:
+                logger.info(
+                    "3D 拆分附上场景参考图 %s 张: %s",
+                    len(scene_images),
+                    "、".join(item["name"] for item in scene_images),
+                )
+
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ]
+
+        logger.info(f"调用 LLM API，temperature={temperature}")
+
         llm_client = get_llm_client(model, vendor_id=vendor_id)
+
+        # 输出上限（开思考的模型推理内容也计入，见 llm/openai_base_client）：
+        # 调用参数与下方解析总结同源。
+        llm_max_tokens = 65536
 
         # 使用 asyncio.to_thread 包装同步调用
         response = await asyncio.to_thread(
@@ -2643,7 +2811,7 @@ JSON格式示例：
             model=model,
             messages=messages,
             temperature=temperature,
-            max_tokens=65536,
+            max_tokens=llm_max_tokens,
             auth_token=auth_token,
             vendor_id=vendor_id,
             model_id=model_id,
@@ -2653,6 +2821,14 @@ JSON格式示例：
         
         # 提取响应内容
         response_content = response.choices[0].message.content if response.choices else ""
+        # 推理内容与结束原因（客户端 Response 标准字段；缺失时为空）：
+        # 判断「模型没写」还是「被 max_tokens 截断」的依据，诊断日志用。
+        llm_reasoning_content = str(
+            getattr(response.choices[0].message, "reasoning_content", None) or ""
+        ) if response.choices else ""
+        llm_finish_reason = (
+            getattr(response.choices[0], "finish_reason", None) if response.choices else None
+        )
         
         logger.info(f"LLM响应长度: {len(response_content)} 字符")
         
@@ -2662,16 +2838,26 @@ JSON格式示例：
             f"script_parser_{timestamp}_04_raw_response.txt",
             response_content,
         )
+        await _save_log_file_async(
+            log_dir,
+            f"script_parser_{timestamp}_04_meta.json",
+            {
+                "content_chars": len(response_content),
+                "reasoning_chars": len(llm_reasoning_content),
+                "finish_reason": llm_finish_reason,
+                "max_tokens": llm_max_tokens,
+            },
+        )
+        if llm_reasoning_content:
+            await _save_log_file_async(
+                log_dir,
+                f"script_parser_{timestamp}_04b_reasoning.txt",
+                llm_reasoning_content,
+            )
         
-        # 清理响应内容（移除可能的markdown代码块标记）
-        cleaned_content = response_content.strip()
-        if cleaned_content.startswith("```json"):
-            cleaned_content = cleaned_content[7:]
-        if cleaned_content.startswith("```"):
-            cleaned_content = cleaned_content[3:]
-        if cleaned_content.endswith("```"):
-            cleaned_content = cleaned_content[:-3]
-        cleaned_content = cleaned_content.strip()
+        # 清理响应内容（移除可能的markdown代码块标记）——与场景 3D 空间按默认图
+        # 生成共用同一套围栏剥离（three_code.strip_json_code_fence）
+        cleaned_content = strip_json_code_fence(response_content)
         
         logger.info(f"清理后内容长度: {len(cleaned_content)} 字符")
         
@@ -2845,7 +3031,9 @@ LLM响应:
   - 清理后内容长度: {len(cleaned_content)} 字符
   - 模型: {model or '默认'}
   - 温度: {temperature}
-  - Max Tokens: 16000
+  - Max Tokens: {llm_max_tokens}
+  - 结束原因: {llm_finish_reason or '未知'}
+  - 推理内容长度: {len(llm_reasoning_content)} 字符
 
 解析结果:
   - 剧本标题: {parsed_data.get('script_title', 'N/A')}
@@ -2860,6 +3048,8 @@ LLM响应:
   - script_parser_{timestamp}_01_system_prompt.txt
   - script_parser_{timestamp}_02_user_prompt.txt
   - script_parser_{timestamp}_04_raw_response.txt
+  - script_parser_{timestamp}_04_meta.json
+  - script_parser_{timestamp}_04b_reasoning.txt
   - script_parser_{timestamp}_05_cleaned_content.txt
   - script_parser_{timestamp}_06_parsed_success.json
 
@@ -2869,6 +3059,21 @@ LLM响应:
             log_dir,
             f"script_parser_{timestamp}_00_SUMMARY.txt",
             summary,
+        )
+
+        # 效果模式 3D 代码对账：逐镜核对 three_scene_code，有缺失时落现场快照
+        # （见 docs/storyboard/storyboard_script_split_qc.md「three_scene_code 缺失诊断」）。
+        await _log_three_code_diagnostics(
+            parsed_data,
+            segment_context,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            three_code_block=three_code_block,
+            json_format_example=json_format_example,
+            response_content=response_content,
+            reasoning_content=llm_reasoning_content,
+            finish_reason=llm_finish_reason,
+            scene_image_count=len(scene_images),
         )
 
         if ENABLE_SCRIPT_PARSER_LOGGING:

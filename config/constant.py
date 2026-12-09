@@ -198,6 +198,16 @@ USER_MODULE_IMPORT_MAX_FILE_BYTES = 16 * 1024 * 1024
 USER_MODULE_EXPORT_ARCHIVE_TIMEOUT_SECONDS = 120
 USER_MODULE_RAR_EXECUTABLE_ENV_NAME = "ZJT_USER_MODULE_RAR_EXECUTABLE"
 USER_MODULE_RELEASE_NOISE_FILENAMES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini"})
+# 工具缓存目录：跑过 pytest/mypy/ruff 的工作目录会留下这些目录，
+# 它们既不是模块产物，也不该进 Release 摘要（否则同一份代码在不同机器上
+# 摘要不同，跨环境导入要靠 reseal 才能过）。
+USER_MODULE_RELEASE_NOISE_DIRNAMES = frozenset({
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".ipynb_checkpoints",
+})
 USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX = "._"
 # 导入 Release 的顶层内容白名单（与发布产物布局一致）；其余一律视为杂物拒绝。
 USER_MODULE_IMPORT_ALLOWED_TOP_LEVEL = frozenset({"manifest.json", "README.md", "src", "tests", "vendor"})
@@ -328,6 +338,55 @@ H3_VOICE_CASTING_NOTE_MAX_CHARS = 1200
 # 优化侧（h3_prompt_optimize_util）按它检测原文携带指纹并追加渲染指令。
 H3_VOICE_CASTING_NOTE_MARKER = "角色音色说明："
 
+# ===== 3D 空间参考图（three_scene_code 按机位渲染快照）注入生图 =====
+# prompt_json.spatial_reference_image = {url, camera{eye,target,fov}, generated_at}，
+# 由前端 3D 预览重放渲染上传后落库；生图时作为多参考图之一注入。
+SPATIAL_REFERENCE_SOURCE_TYPE = "spatial"
+SPATIAL_REFERENCE_LEGEND_TYPE = "3D空间参考"
+# 快照机位与 three_scene_code 最后 setCamera 参数的匹配容差：超过视为过期
+# （用户改过机位但未重渲快照），注入侧跳过该快照避免误导生图模型。
+SPATIAL_REFERENCE_CAMERA_TOLERANCE = 0.02
+# 空间参考图使用说明：素色人偶只是站位/朝向示意，外观必须以角色参考图为准，
+# 防止生图模型把人偶造型/灰蓝色调当成最终画面。
+# 2026-12-08 精简（删 60 字）：原第 1 句「景别/机位角度/构图/站位/朝向必须与该图
+# 一致」与参考图使用优先级第 1 句重复，删除；人偶残留实测 12/12 全程成立。
+# **第 2 句后半「人物外观…以角色/场景参考图为准」保留**：它与优先级第 2 句、
+# 鸟瞰说明原第 3 句共三处重复，但 2026-12-08 实测中把后两处也删掉后，
+# 分镜4（王小胖低头侧位、脸被挡）出现 4/4 把左侧人物整套套用图4 赵志高外观的失败。
+# 重复本身在强化「外观必须来自角色参考图」这条绑定，故此句不删。
+SPATIAL_REFERENCE_USAGE_NOTE = (
+    "3D空间参考图使用说明：图中素色人偶与体块仅表示角色/场景的空间位置，"
+    "人物外观、服装、表情与整体画风必须以对应的角色/场景参考图和图片风格为准。"
+)
+
+# ===== 3D 俯视鸟瞰图（prompt_json.shot_top_view_image）注入生图 =====
+# 2026-12-07 起改为**所有 3D 分镜必传**（不再只在 |Δyaw|≥90° 对面图镜注入）。
+# 绿标语义原先靠 scene_plate 的「机位归属」隔离指令段传达，对面图停用后
+# 该段不再生成，故在此补一条常驻说明段，由注入侧在含鸟瞰项时追加。
+# 2026-12-08 精简（删 90 字）：第 2 句与 SPATIAL_REFERENCE_USAGE_NOTE 原第 1 句
+# 有 26 字逐字重复；第 3 句与该段原第 2 句后半语义重复。只保留本段独有的
+# 「绿点=本镜机位、绿短线=机位朝向」语义。
+SHOT_TOP_VIEW_USAGE_NOTE = (
+    "3D俯视鸟瞰图使用说明：该图是本镜所在空间的俯视布局示意图，"
+    "图中绿色圆点标出本镜机位所在位置，绿色短线标出本镜机位的朝向。"
+)
+
+# ===== 场景顶视图（由场景默认照片 AI 生成的俯视图）注入生图 =====
+# 替代场景默认照片作为场景项参考（默认照片的平视视角会带偏成图构图/门状态）。
+# 落 location.reference_images（source=SCENE_PHOTO_TOPVIEW_SOURCE），location 级一张。
+# 资产相关常量（source / label / ratio / 提示词 / 超时）在
+# StoryboardAutoGenerateConstants 内与 scene_plate 同处维护。
+# 2026-12-08 精简（删 79 字）：第 1 句与参考图使用优先级第 3 句语义重复；
+# 第 2 句后半与该句有 15 字逐字重复。
+# **「严禁照抄它的视角与构图」保留**：它是唯一直接禁止照抄顶视图俯视构图的句子，
+# 整包删掉它的那一轮里分镜1 出现过成图照抄场景顶视图的明确失败形态。
+# 但统计上收益未能证实：4 次/臂的噪声约 ±2 张，整包删（视角 9/12）与保留它的
+# 精简版（11/12）差异不显著（p=0.590）；对照组同一条提示词两轮分别为 12/12 与
+# 10/12。保留属保守取舍，若要证伪需把每臂样本加到 8 次以上。
+SCENE_PHOTO_TOPVIEW_USAGE_NOTE = (
+    "场景顶视图使用说明：严禁照抄它的视角与构图。"
+)
+
 # ===== Windows uv 托盘启动器 =====
 # launcher bootstrap 运行在 Web 服务启动之前；所有外部进程仍必须有硬超时，
 # 防止首次安装或损坏的依赖环境让启动窗口永久卡住。
@@ -379,6 +438,99 @@ IMAGE_DESCRIBE_FETCH_TIMEOUT = 45
 IMAGE_DESCRIBE_PREFERRED_VENDOR = "volcengine"
 IMAGE_DESCRIBE_PREFERRED_MODEL = "doubao-seed-2-0-lite"
 
+# ===== 构图指令段落标记（供提示词拼装侧按需注入）=====
+# 构图指令由 enterprise/services/storyboard_spatial/three_composition.py 生成：
+# 3D 几何判定「门板与门框共面 = 关闭」且本镜文字未要求开门时，才输出【门窗状态】段。
+# 提示词拼装侧用这两个标记做确定性字符串判断（不调模型）。
+COMPOSITION_DOOR_STATE_MARKER = "【门窗状态】"
+COMPOSITION_SPACE_STRUCTURE_MARKER = "【空间结构】"
+
+# ===== 角色生图外观锚点（services/character_appearance_anchor_service.py）=====
+# 多人、外观相似的镜头里，生图模型容易把两个角色画成同一个（身份串味）。
+# 锚点由 VL 读角色参考图提取「判别式外观特征」，生成分镜图时按本镜参考图
+# 顺序（图N）拼进提示词。模型偏好复用 IMAGE_DESCRIBE_PREFERRED_*（同一 VL 通道）。
+# 参考图获取（本地压缩/远程下载）超时（秒）。
+CHARACTER_ANCHOR_FETCH_TIMEOUT = 30
+# 单次 VL 提取调用超时（秒）。
+CHARACTER_ANCHOR_LLM_TIMEOUT = 60
+# 挑模型 + 取图 + 提取整链外层总超时（秒）。
+CHARACTER_ANCHOR_TOTAL_TIMEOUT = 120
+# 提取结果字数上限：超过即视为提取异常，不入库（防 VL 返回长篇描述）。
+CHARACTER_ANCHOR_MAX_CHARS = 60
+# 注入提示词所需的最少「有锚点的在画角色」数：单人镜头不存在串味风险，不注入。
+CHARACTER_ANCHOR_MIN_CHARACTERS = 2
+# 存量回填脚本的并发上限：避免一次性把 VL 通道打满。
+CHARACTER_ANCHOR_BACKFILL_CONCURRENCY = 2
+# 锚点读/写 character 表的超时（秒）。
+CHARACTER_ANCHOR_DB_TIMEOUT = 15
+# 提取提示词：只要判别式特征（帽子/眼镜/袖长/领带等），不要两人共有的体型脸型。
+CHARACTER_ANCHOR_SYSTEM_PROMPT = (
+    "你是影视美术指导，负责从角色定妆参考图里提取「可用于区分同一场景中其他角色」"
+    "的判别式外观特征。\n"
+    "只返回一段中文特征串，不要 JSON、Markdown、标题、序号或任何解释。\n"
+    "要求：\n"
+    "1) 只写这个角色独有、能被一眼辨认的外观特征：头饰/帽子、发型、眼镜等面部配饰、"
+    "上衣与袖长（长袖/短袖/袖口挽起）、领带/领口、外套、标志性配件。\n"
+    "2) 不写体型、脸型、肤色、年龄、气质、表情、姿态、动作等多人容易共有的特征。\n"
+    "3) 不写手持物、腰带、鞋袜、随身小物件——它们要么与分镜描述的动作冲突"
+    "（如「双手垂在身侧」却写「手持饮料」），要么是同类角色普遍共有的。\n"
+    "4) 同类角色普遍共有的特征不要写（如都穿藏蓝制服、都有皮带），"
+    "只写能与同场景其他角色区分开的那几项。\n"
+    "5) 不写环境、背景、构图、镜头、光线、画风。\n"
+    "6) 不写「图中可见」「这张图」等措辞，不描述画框或多宫格；"
+    "不要输出思考过程、核对说明或任何前缀后缀。\n"
+    "7) 3~5 个特征，用顿号分隔，总长不超过 40 字。"
+)
+CHARACTER_ANCHOR_USER_TEXT = (
+    "请看这张角色定妆参考图，提取用于区分该角色与其他角色的判别式外观特征。"
+    "只返回特征串本身。"
+)
+# 拼装模板：头部声明以角色参考图为准（避免与文字设定冲突），尾部堵住
+# 「两人归并成同一套外观」的默认路径，并点名历史上最常串味的三类属性。
+CHARACTER_ANCHOR_HEADER = "角色外观（以角色参考图为准）："
+CHARACTER_ANCHOR_TAIL = (
+    "两个角色外观必须区分开，不得画成同一个人；"
+    "每个角色只穿自己参考图里的服装，不得借用其他角色的帽子、眼镜或服装。"
+)
+
+# ===== 场景照片机位推导（photo_camera_solver，§2.4 default 锚点 VL 口径）=====
+# 布景世界上提时多模态模型看照片推导 0°（default）锚点；失败回退首镜机位。
+# 模型偏好复用 IMAGE_DESCRIBE_PREFERRED_*（同一 VL 通道）。
+# 照片获取（本地压缩/远程下载）超时（秒）。
+PHOTO_CAMERA_FETCH_TIMEOUT = 30
+# 单次 VL 推导调用超时（秒）。
+PHOTO_CAMERA_LLM_TIMEOUT = 60
+# 挑模型 + 取图 + 推导整链外层总超时（秒），超过即回退首镜机位。
+PHOTO_CAMERA_TOTAL_TIMEOUT = 100
+
+# ===== 场景 3D 空间「根据默认图生成」（services/storyboard_spatial/location_world_generate.py）=====
+# 剧本工作台场景编辑处一键按默认图生成布景世界，不依赖剧本拆分上提。
+# 生成参数在 config/location_world_generate_constants.py（提示词正文属商业资产，
+# 已迁入企业包 enterprise/services/storyboard_spatial/location_world_generate_prompts.py）；
+# 模型偏好复用
+# IMAGE_DESCRIBE_PREFERRED_*（世界默认对话模型支持视觉时优先用它）。
+# 默认图获取（本地压缩/远程下载）超时（秒）。
+LOCATION_WORLD_GEN_IMAGE_TIMEOUT = 30
+# 单次生成调用超时（秒）：输出是一整份世界代码，比识图 JSON 慢。
+LOCATION_WORLD_GEN_LLM_TIMEOUT = 240
+# 整个生成流程外层总超时（秒）：含一次重试与照片机位推导，超过即返回失败。
+LOCATION_WORLD_GEN_TOTAL_TIMEOUT = 420
+# 保存后自动生成（剧本/资产库「生成完场景」同步出 3D 空间）的全局并发上限：
+# 批量提交入库可能带几十个场景，VL 生成按此信号量排队，避免并发打满供应商。
+LOCATION_WORLD_GEN_AUTO_MAX_CONCURRENT = 2
+
+# ===== 对面图机位隔离 VL 自检（plate_isolation_check，路线A兜底）=====
+# 分镜成图完成后 VL 判定「点名实体（真机位身后/身旁不可见）是否入画」；
+# FAIL 自动重试一次、仍 FAIL 降级不传写实图（阈值在
+# config/scene_plate_isolation_constants.py）。模型偏好复用
+# IMAGE_DESCRIBE_PREFERRED_*（同一 VL 通道）。
+# 成图获取（本地压缩/远程下载）超时（秒）。
+PLATE_ISOLATION_FETCH_TIMEOUT = 30
+# 单次 VL 判定调用超时（秒）。
+PLATE_ISOLATION_LLM_TIMEOUT = 60
+# 挑模型 + 取图 + 判定整链外层总超时（秒），超过按无判定处理（fail-open）。
+PLATE_ISOLATION_TOTAL_TIMEOUT = 100
+
 # ===== 角色形象图历史归档（暂存区 character_*.json 的 image_history 字段）=====
 # 替换 reference_image 时旧图自动插入 image_history 头部；超过上限后丢弃最旧的。
 CHARACTER_IMAGE_HISTORY_FIELD = "image_history"
@@ -425,9 +577,13 @@ AGENT_LLM_IMAGE_TOKEN_ESTIMATE = 2048
 # 同时 _check_progress 豁免"纯状态轮询"轮次，双保险防误杀。）
 # check_*_status 工具在任务仍为 queued/processing 时，服务端同步等待终态的最长时间（秒）。
 # agent 循环跑在 task_manager 的 daemon 线程，同步 sleep 不阻塞事件循环。
-AGENT_CHECK_TOOL_WAIT_SECONDS = 20
+# 60s：图片生成通常 30-120s，排队场景更久；20s 时单次调用几乎永远等不到终态，
+# LLM 只能高频重查、很快失去耐心转 ask_user 打断创作（真机 2026-11-30 缺陷：
+# 排队生图较多时「场景道具设计 向您提问」误报）。单次等满 60s 配合 5s 重查间隔
+# 把 LLM 轮询节奏压到 1 次/分钟左右，远低于死循环保护阈值。
+AGENT_CHECK_TOOL_WAIT_SECONDS = 60
 # 等待期间重新查库的间隔（秒）。
-AGENT_CHECK_TOOL_POLL_INTERVAL_SECONDS = 3
+AGENT_CHECK_TOOL_POLL_INTERVAL_SECONDS = 5
 # 纯状态轮询轮次的独立豁免上限：轮询类工具 + 结果仍在进行中时不计入
 # consecutive_no_progress，改计连续轮询轮数，达到本值才判死循环。
 # 须小于相关专家的 max_iterations（数字人专家为 20）。
@@ -1482,6 +1638,12 @@ VIDEO_ENHANCE_MAX_DURATION_SECONDS = 15
 # ffprobe 探测视频时长的超时（秒），本地文件与远程 URL 共用
 VIDEO_ENHANCE_PROBE_TIMEOUT_SECONDS = 15
 
+# ==================== 视频生成时长 ====================
+# 视频工具（enterprise/tools/video_tools.py::_resolve_video_duration_seconds）在调用方
+# 未传时长、且模型既无 default_duration 也无 supported_durations 时的兜底时长（秒）；
+# 与算力预估 power_confirm._resolve_estimate_duration 的末级兜底值保持一致
+VIDEO_FALLBACK_DURATION_SECONDS = 5
+
 # ==================== 视频编辑（AutoDL.Art H3 人物替换等） ====================
 # 视频人物替换（minimax_h3_zm_titim）：duration 为输出时长（截取参考视频前 N 秒），
 # 工作流合法区间 5-25 秒；参考视频超出 25s 时仅取前 N 秒，短于输出时长时
@@ -2043,6 +2205,19 @@ class QueueBacklogConstants:
 
 
 STORYBOARD_FIRST_FRAME_GRID_ITEM_TYPE = 8
+# 同一场景的空镜底图宫格。切图写回 prompt_json.scene_background_plate，
+# 不覆盖 location.reference_image，也不选成首帧。
+STORYBOARD_SCENE_PLATE_GRID_ITEM_TYPE = 9
+
+# ===== 故事板补充参考图上传（/api/upload-agent-image 固定会话值）=====
+# 前端 web/js/storyboard/api.js uploadReferenceImage 从 2026-07 起固定传
+# session_id='storyboard'（故事板无 chat 会话）。upload-agent-image 对
+# session_id 做 UUID 严格校验（防目录穿越 issue 2869）后，该固定值会被
+# 400「无效的会话ID」拒绝，3D 机位截图/手动上传参考图链路全挂。
+# 白名单放行该固定值并落盘到 upload/storyboard/pic/（独立于
+# upload/marketing/pic/ 的会话孤儿清理范围，保证参考图持久）。
+AGENT_UPLOAD_STORYBOARD_SESSION_ID = 'storyboard'
+STORYBOARD_UPLOAD_PIC_RELATIVE_DIR = ('upload', 'storyboard', 'pic')
 
 # ===== 场景多角度生图任务（location_multi_angle_tasks）=====
 # 单个角度提交失败的最大重试次数，达到上限后跳过该角度继续下一个；
@@ -2054,10 +2229,51 @@ class StoryboardFeatureFlags:
     """Storyboard feature flags."""
     _CONSTANT_GROUP = True
 
+    # quality 首帧宫格（2x2/3x3 拼图，多分镜拼一张图再切图）主路径总开关。
+    # 2026-11-19 起语义收窄为「纯宫格批总开关」：只对整批无 three_scene_code
+    # （3D 空间）的故事板生效（含降级链）。开启 3D 的批由
+    # QUALITY_3D_SINGLE_DIRECT_ONLY 决定是否整批单镜直出。
+    # False = 整批强制单镜直出（实验临时态）。
     QUALITY_GRID_FIRST_FRAME_ENABLED = True
+    # 3D 批（本批故事板存在 three_scene_code 镜）跑 quality 首帧时整批单镜直出、
+    # 宫格路径整体退出——单写者（单镜循环）按构造消除双路竞态
+    # （2026-11-19 故事板12 分镜13/14 同镜双图事故）。
+    # 无 3D 的镜由单镜循环既有路径处理（前一镜成图作参考）。
+    # False = 回退 2026-11-03 按镜分流旧行为（宫格只管无 3D 镜 + 单镜循环交 3D 镜，
+    # 存在双路竞态窗口），仅作紧急回滚用。
+    QUALITY_3D_SINGLE_DIRECT_ONLY = True
     # quality 宫格首帧失败后是否降级为逐场景单图直出。
     # 关闭后回到旧行为：宫格失败 → fail_downstream 级联判死整条串行链。
+    # （仅宫格主路径开启时生效；宫格关闭后本降级链自然不触发，保留备查。）
     GRID_FIRST_FRAME_SINGLE_FALLBACK_ENABLED = True
+    # 对面空场景图（scene_plate）生图注入总开关。
+    # 2026-12-07 拍板停用：3D 俯视鸟瞰图改为全镜必传、场景项改传「场景顶视图」
+    # （由场景默认照片 AI 生成），对面图不再是必需的机位补偿信号。
+    # False = 生图注入侧不解析/不注入对面图与机位隔离指令段（API/service/DB 资产
+    # 全部保留，随时可恢复）。置 True 即回滚到 2026-12-07 之前的行为。
+    SCENE_PLATE_INJECTION_ENABLED = False
+    # 3D 俯视鸟瞰图是否全镜必传（2026-12-07 拍板）。
+    # False = 回滚到「仅 |Δyaw|≥90° 对面图镜注入」的旧口径。
+    SHOT_TOP_VIEW_ALWAYS_INJECT = True
+    # 场景顶视图（照片衍生）是否替代场景默认照片作为场景项参考。
+    # False = 始终回退传默认场景照片（等价于该功能未上线）。
+    SCENE_PHOTO_TOPVIEW_ENABLED = True
+    # 注：曾有「后台补齐存量场景顶视图」的 scheduler 任务（task/location_photo_topview_task）
+    # 与开关 SCENE_PHOTO_TOPVIEW_BACKFILL_ENABLED，2026-12-07 事故后**整体删除**：
+    # scheduler 全局任务没有请求上下文 → 必然跨用户跨世界扫场景、在用户不知情下扣其
+    # 算力（真机任务 15123）。场景顶视图只由两条有用户上下文的路径触发：
+    # ① 场景保存时预生成（PATCH/POST /api/locations、剧本入库）；
+    # ② 生图前 ensure 兜底（POST /location/{id}/photo-top-view/ensure，前端短轮询）。
+    # 构图倾向（world.composition_preference / storyboard.composition_preference）
+    # 是否作为常驻后缀注入生图/生视频提示词。
+    # 2026-12-08 拍板下线：构图倾向与分镜级权威信息抢方向盘——镜头角度/构图方式/
+    # 景别/景深四项分别与 3D 机位、3D 站位、分镜景别词、3D 取景范围冲突，
+    # 而项目既定原则是「3D 空间是唯一标准」。第 4 轮 A/B（构图倾向与 3D 指令
+    # 四维冲突）用户判读两臂无区别，说明移除无可见损失。
+    # False = 完全不注入，并且**主动清理**历史提示词里已存的「构图倾向：」块
+    # （老 storyboard 的画面提示词是带该块落库的，不清理会继续生效）。
+    # True = 恢复旧行为（拼「构图倾向：」行）；DB 列未删、数据仍在，可一键回滚。
+    COMPOSITION_PREFERENCE_SUFFIX_ENABLED = False
 
 
 class StoryboardTimeouts:
@@ -2328,6 +2544,22 @@ class ScriptSplitConstants:
     # 空间一致性约束（画面构图用），但不产出任何 3D 导演台数据。
     # 注意：仅效果模式（quality）会生成 three_scene_code，速度/均衡模式天然无此产物。
     ENABLE_DIRECTOR_STAGE_DEFAULT = False
+    # 3D 空间回看单独占一个调度 tick，因此可以用接近段级调用的预算。
+    # 必须小于 WORKER_STEP_TIMEOUT_SECONDS。失败则保留第一稿。
+    SPACE_REVIEW_TIMEOUT_SECONDS = 420
+    # 回看的输出额度（含推理模型的思维链）。4096 与 16384 都在真机出现过
+    # 推理耗尽额度、正文 0 字符的空补丁（故事板18 seg_0002、任务88 seg_0001：
+    # 模型已算出机位补丁却没来得及输出）。2026-11-29 将 16384 提高 10 倍，
+    # 降低长段多镜回看时思维链挤占正文额度的风险。
+    SPACE_REVIEW_MAX_OUTPUT_TOKENS = 163840
+    # 3D 拆分附场景参考图。口径与 script_writer_core/mcp_tool.py
+    # fetch_image_as_base64 一致：max_pixels=250_000、max_size_mb=2.0。
+    # 像素封顶用来限制视觉 token（DeepSeek 视觉每张图服务端再封顶约 1024 token）。
+    # 压缩超时复用 IMAGE_STYLE_COMPRESS_TIMEOUT，不另设。
+    SCENE_REF_IMAGE_MAX_PIXELS = 250_000
+    SCENE_REF_IMAGE_MAX_SIZE_MB = 2.0
+    SCENE_REF_IMAGE_MAX_COUNT = 2
+    SCENE_REF_IMAGE_MIN_NAME_CHARS = 2
     # 效果模式按段并发生成的批次上限。单个批次仍受 worker watchdog 保护。
     QUALITY_SEGMENT_PARALLELISM = 3
     # 运行时 spatial handoff JSON 序列化字节上限（超出时压缩软描述字段，见设计文档 §9.3）
@@ -2354,6 +2586,19 @@ class ScriptSplitConstants:
     # worker 单步（规划/单段/合并/发布之一）的外层 wait_for 预算，
     # 必须 > LLM_CALL_TIMEOUT_SECONDS，确保段级调用先结束再触发外层取消
     WORKER_STEP_TIMEOUT_SECONDS = 540
+    # ---- 单步统一预算（2026-12-04，见设计文档 §17）----
+    # 单步开始即建立 loop.time() + WORKER_STEP_TIMEOUT_SECONDS 的绝对 deadline，
+    # 串行与 quality 并行子任务共享；以下三个常量把 deadline 内的剩余时间
+    # 分配给回看之后的环节，保证「回看补丁落库 → 描述校对 → 校验/QC → 写检查点」
+    # 能在看门狗到点前完成，避免恢复后重复付费回看。
+    # 描述方位校对（desc_side_reconciler）两次应用层尝试共享的总预算上限；
+    # 每次尝试的传输 request_timeout 取剩余预算，且 request_max_retries=0。
+    DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS = 150
+    # 回看/校对之后为落库与 QC 保留的预算：回看与校对计算自身可用时间时
+    # 必须先把该预留扣除，QC 只使用剩余时间。
+    SEGMENT_STORE_QC_RESERVE_SECONDS = 60
+    # 单步预算安全余量：异常转换、检查点写入与租约释放。
+    WORKER_STEP_BUDGET_MARGIN_SECONDS = 30
     # 任务租约时长，必须 > WORKER_STEP_TIMEOUT_SECONDS
     TASK_LEASE_SECONDS = 720
     # 长步骤续租周期；必须满足 0 < interval <= TASK_LEASE_SECONDS / 3。
@@ -2530,8 +2775,16 @@ class StoryboardAutoGenerateConstants:
     # 超过此上限后放弃等待，降级为 t2i 文生图（保证生图不卡住）。
     # 与 QUALITY_WAIT_MAX_TICKS 对齐，30 次 ≈ 5 分钟。
     BALANCED_LOCATION_REFERENCE_WAIT_MAX_TICKS = 30
+    # 空镜底图等待预算在 BATCH_SCHEDULER_INTERVAL_SECONDS 之后计算。
     QUALITY_GRID_BATCHES_PER_TICK = 2
     ERROR_GRID_FIRST_FRAME_FAILED = "grid_first_frame_failed"
+    # 登录会 delete_by_user_id 全量轮换 user_tokens（AuthService.login），批次 job
+    # 快照的 auth_token 可能在批次执行中途失效（真机 2026-11-20 故事板15 分镜10/11
+    # 尾镜 401「登录已过期」终态失败）。调度器提交前按 job.user_id 重新解析该用户
+    # 当前有效 token；存量「登录已过期」终态失败 item 允许复活一次，标记写进
+    # item.extra_json 防复活循环。
+    LOGIN_EXPIRED_ERROR_KEYWORD = "登录已过期"
+    LOGIN_TOKEN_RECOVERED_ONCE_FLAG = "login_token_recovered_once"
     # 宫格失败降级单图时，单图提交本身失败的错误码（与宫格失败码区分，不再二次降级）。
     ERROR_GRID_FALLBACK_SUBMIT_FAILED = "grid_fallback_submit_failed"
     ERROR_LOCATION_REFERENCE_GENERATION_FAILED = "location_reference_generation_failed"
@@ -2539,9 +2792,32 @@ class StoryboardAutoGenerateConstants:
     ERROR_PREVIOUS_GROUP_REFERENCE_TIMEOUT = "previous_group_reference_timeout"
     ERROR_BATCH_ITEM_RUNNING_TIMEOUT = "batch_item_running_timeout"
     ERROR_QUALITY_PARENT_REFERENCE_MISSING = "quality_parent_reference_missing"
+    ERROR_SCENE_PLATE_FAILED = "scene_plate_failed"
     ERROR_WAITING_LOCATION_REFERENCES = "waiting_location_references"
+    # 等待用户会话超时 / 账号不可用（见 SESSION_WAIT_TIMEOUT_SECONDS）。
+    ERROR_SESSION_WAIT_TIMEOUT = "session_wait_timeout"
+    ERROR_USER_UNAVAILABLE = "user_unavailable"
     LOCATION_REFERENCE_RETRY_AFTER_MS = 3000
     BATCH_RUNNING_ITEM_TIMEOUT_SECONDS = 2 * 60 * 60
+    # 后台批次/宫格任务不复用创建时刻的 auth_token 快照，而是按归属用户解析
+    # 「当前有效会话」（services/background_session_service.py）。单会话语义下
+    # 重新登录/登出/改密都会删旧 token，排队或运行中的任务若沿用快照必然 401 判死
+    # （2026-12-06 批次 2903：排队 23 分钟期间用户重新登录，轮到时整批失败）。
+    # 用户暂时没有有效会话时任务原地等待而非判死；自开始等待起累计超过此时长
+    # 仍无会话，才按 SESSION_WAIT_TIMEOUT 失败收口。等待期间不计入
+    # BATCH_RUNNING_ITEM_TIMEOUT_SECONDS。
+    SESSION_WAIT_TIMEOUT_SECONDS = 24 * 60 * 60
+    SESSION_STATE_OK = "ok"
+    SESSION_STATE_WAITING = "waiting"
+    SESSION_STATE_FORBIDDEN = "forbidden"
+    # 单轮 tick 额外轻处理「等待会话」批次的读取上限。等待中的批次不占
+    # BATCH_SCHEDULER_JOB_LIMIT 名额，只做对账/恢复/超时检查，不提交生成。
+    SESSION_WAITING_SCAN_LIMIT = 200
+    # 状态接口/409 载荷的 queue_state：批次创建即置 running，单看 status 分不清
+    # 「还没排到」和「已在生成」，故单独给出排队态。
+    QUEUE_STATE_QUEUED = "queued"                  # 已创建，尚未拿到调度名额
+    QUEUE_STATE_WAITING_SESSION = "waiting_session"  # 等待用户重新登录
+    QUEUE_STATE_RUNNING = "running"                # 已被调度器处理过
     BATCH_JOB_STATUS_PENDING = 0
     BATCH_JOB_STATUS_RUNNING = 1
     BATCH_JOB_STATUS_COMPLETED = 2
@@ -2553,6 +2829,44 @@ class StoryboardAutoGenerateConstants:
     BATCH_ITEM_STATUS_FAILED = -1
     BATCH_ITEM_STATUS_SKIPPED = 3
     BATCH_SCHEDULER_INTERVAL_SECONDS = 7
+    # 人物生图前等待空镜底图。上游仍在处理或下载时继续等。
+    # 失败终态马上结束这次宫格；满 8 分钟仍无终态视为卡住。
+    # 宫格失败后改逐镜单张，不退回场景库照片加 3D 截图。
+    # 效果模式改按视线夹角共用一张底图。夹角不超过该度数的镜头不重复生图。
+    SCENE_PLATE_SAME_VIEW_DEGREES = 15
+    SCENE_PLATE_WAIT_TIMEOUT_SECONDS = 8 * 60
+    SCENE_PLATE_WAIT_MAX_TICKS = (
+        SCENE_PLATE_WAIT_TIMEOUT_SECONDS + BATCH_SCHEDULER_INTERVAL_SECONDS - 1
+    ) // BATCH_SCHEDULER_INTERVAL_SECONDS
+    # ---- 场景朝向分桶缓存（scene_plate_angle_cache，t2i/image_edit 空场景图） ----
+    # 偏角 = normalize180(机位 yaw - location.reference_yaw)，范围 (-180°, 180°]。
+    # |Δ| < DELTA_MIN（90°）用场景库默认照片；|Δ| ≥ 90° 用该场景该画幅的一张对面图。
+    # 对面半圈不再按 60° 分格起名或分库存。标签固定为 SCENE_PLATE_OPPOSITE_LABEL。
+    # 每场景 (location, 画幅) 只保留这一张，已有则复用，绝不另建（多图会互相矛盾）。
+    # 生成带 3D 俯视鸟瞰图做参考（image_edit），无鸟瞰或失败降级纯 t2i。
+    SCENE_PLATE_DELTA_MIN = 90
+    SCENE_PLATE_OPPOSITE_LABEL = "对面"
+    # t2i 出图等待上限（前端轮询 budget；超时前端静默降级默认照片，不阻断生图）
+    SCENE_PLATE_T2I_WAIT_TIMEOUT_SECONDS = 5 * 60
+    # ---- 场景顶视图（由场景默认照片 AI 生成，替代默认照片作场景项参考） ----
+    # 每场景一张（location 级，跨故事板共享），生成一次复用；默认照片变更即失效重做。
+    SCENE_PHOTO_TOPVIEW_SOURCE = "scene_photo_top_view"
+    SCENE_PHOTO_TOPVIEW_LABEL = "顶视图"
+    SCENE_PHOTO_TOPVIEW_RATIO = "16:9"
+    # 生成提示词：用户拍板口径——一句「我需要本图的顶视图」即可。
+    SCENE_PHOTO_TOPVIEW_PROMPT = "我需要本图的顶视图"
+    # 生图前兜底 ensure 时前端最多等这么久，仍未就绪就放行（后端回退默认照片）。
+    # 2026-12-07 实测校准：单张 edit_image 从提交到落库约 **155 秒**
+    # （20:19:43 提交 → 20:22:18 落库），旧值 60s 必然超时 → 首次生图踩空
+    # （没有场景参考图、各分镜纹理不一致）。180s 留 25s 余量。
+    # 前端常量 PHOTO_TOPVIEW_WAIT_TIMEOUT_MS 与此对齐（web/js/storyboard/photo_topview_cache.js）。
+    PHOTO_TOPVIEW_WAIT_SECONDS = 180
+    PHOTO_TOPVIEW_POLL_INTERVAL_SECONDS = 3
+    # 后台预生成（场景照片落库后 fire-and-forget）并发上限，防一次性打爆生图队列。
+    PHOTO_TOPVIEW_AUTO_MAX_CONCURRENT = 2
+    # 单张 edit_image 提交 + 轮询终态的硬超时（超时常量统一在此维护）。
+    PHOTO_TOPVIEW_GENERATE_TIMEOUT_SECONDS = 10 * 60
+    PHOTO_TOPVIEW_POLL_INTERVAL_SECONDS_BACKEND = 5
     BATCH_SCHEDULER_JOB_LIMIT = 10
     # BATCH_SCHEDULER_JOB_LIMIT 支持管理后台热更新（system_config:
     # storyboard.batch_scheduler_job_limit），此为其合法区间钳制边界。
@@ -2885,6 +3199,15 @@ class GridConfig:
     # 401 WARNING（生产事故见 app.2026-09-29：任务 1337_0_50937 连续 401 共 105 次）。
     # 3 次 × 10s 轮询间隔 ≈ 30s，足以排除 ComfyUI 侧瞬时 401 误伤（如网关抖动）。
     AUTH_FAILURE_TERMINATION_LIMIT = 3
+
+    # 任务心跳超时（秒）：scheduler 每轮轮询都会对 QUEUED/PROCESSING 任务
+    # increment_try_count（会刷新 updated_at），正常进行时 updated_at 最多
+    # 落后一个轮询周期。若 updated_at 长时间（默认 30 分钟）未变，说明轮询
+    # 链已断（scheduler 重启丢任务/进程卡死/任务行沦为孤儿），此时
+    # 「该项目正在生成图片中」的互斥拒绝是误报——把这种僵死任务标记为
+    # TIMEOUT 终态并放行重新提交（真机 2026-11-30：任务 2_309门前 卡在
+    # running、update_time 冻结，用户无法覆盖提交）。
+    STALE_PROCESSING_TIMEOUT_SECONDS = 1800
 
     # 分镜首帧宫格（i2i）目标分辨率映射：4宫格→2K，9宫格→4K。
     # 模型不支持目标值时，由 _pick_grid_image_size 自动降级到不超过目标的最大支持档位。
@@ -4265,6 +4588,19 @@ SB_CAMERA_CHAT_FOV_MAX = 120
 SB_CAMERA_CHAT_TEMPERATURE = 0.2
 SB_CAMERA_CHAT_MAX_TOKENS = 400
 
+# ── 故事板 3D 预览「对话调整站位/机位」（单轮 LLM 参数提取，扩展 camera_chat 到实体移动）──
+# 与 SB_CAMERA_CHAT_* 同口径：Y-up 米制，坐标 clamp 到 ±POS_ABS_MAX；moves 只许动
+# 清单内已有实体（角色站位/朝向、道具落点），机位可同帧一起改（null=不改）。
+SB_SCENE_ADJUST_LLM_TIMEOUT = 60            # LLM 请求超时（秒），wait_for 整体兜底 = +15
+SB_SCENE_ADJUST_MAX_MESSAGE_CHARS = 300     # 用户指令最大长度
+SB_SCENE_ADJUST_MAX_ENTITIES = 40           # 注入 prompt 的空间对象清单上限
+SB_SCENE_ADJUST_MAX_MOVES = 8               # 单条指令最多移动的实体数（防批量漂移）
+SB_SCENE_ADJUST_POS_ABS_MAX = 30.0          # x/z/y 任意分量绝对值上限（米）
+SB_SCENE_ADJUST_PROP_Y_MIN = 0.0            # 道具落点高度下限（地面）
+SB_SCENE_ADJUST_PROP_Y_MAX = 3.0            # 道具落点高度上限（高柜/墙挂）
+SB_SCENE_ADJUST_TEMPERATURE = 0.2
+SB_SCENE_ADJUST_MAX_TOKENS = 800
+
 # ── 图文抓取（article_to_video，公众号/小红书 → 营销视频脚本）──
 # 公众号：mp.weixin.qq.com 服务端渲染页免登录可抓（2026-09 实测）；图片 mmbiz.qpic.cn 服务端下载无防盗链拦截，仍统一带 Referer 保险
 # 小红书：免登录纯 HTTP 不可行（WAF 按 TLS 指纹拦截 + PC web 强制登录态），本期仅保留 XhsProvider 抽象接口
@@ -4378,6 +4714,24 @@ SCENE_NO_PEOPLE_GUARD_TEXT = (
     "纯环境空镜：画面中不出现任何人物、人形轮廓、手部或身体局部；"
     "仅呈现场景空间、物品与光照本身。"
 )
+
+# ============ 资产参考图画幅锁定（script_writer_core/mcp_tool.py） ============
+# 角色/场景/道具参考图（单图、2x2/3x3 宫格、角色造型变体）固定横屏 16:9，与成片画幅解耦：
+# 资产参考图是分镜首帧 / 子场景 i2i / 角色参考链的素材底图，画幅必须稳定。LLM 传参、
+# 世界图片偏好、任务快照里的画幅（如竖屏短剧的 workflow_ratio=9:16）对资产图一律不生效
+# （2026-12-07 事故：竖屏世界里 PM 给场景设计师下达「构图：竖屏 9:16」，设计师显式传
+# aspect_ratio=9:16，场景参考图出成竖图）。分镜首帧/空镜底图（item_type 8/9）与不绑定
+# item 的通用生图不受此约束，仍跟随故事板画幅/界面偏好。
+ASSET_REFERENCE_IMAGE_ASPECT_RATIO = "16:9"
+# 资产图被强制拉回 16:9 时，给自由文本提示词补的横向构图声明（仅当原请求画幅不是 16:9
+# 时追加）：抵消提示词里可能已写入的竖屏构图描述（如 "vertical 9:16 composition"）。
+# 宫格提示词是 JSON，不追加。
+ASSET_REFERENCE_LANDSCAPE_GUARD_TEXT = (
+    "Wide 16:9 landscape frame: compose the image horizontally across the full width. "
+    "横屏 16:9 宽画幅，按横向构图组织画面。"
+)
+# 原提示词已很长时不再追加守卫，避免把逼近模型提示词上限（如 5000 字符）的提示词顶超限。
+ASSET_REFERENCE_LANDSCAPE_GUARD_MAX_PROMPT_CHARS = 4000
 
 
 def generate_default_nickname(used_names=None) -> str:

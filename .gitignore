@@ -14,7 +14,9 @@ data/mysql
 /data/
 .tmp_pytest/
 .tmp_e2e/
-workflows/
+# 只忽略根目录的 workflows/（运行时产物）；写成 `workflows/` 会误伤
+# `.github/workflows/`——CI workflow 就加不进来了（存量文件因早已跟踪才幸免）。
+/workflows/
 # 根目录调试截图（web/ 等目录下的静态图片不受影响）
 /*.png
 *.exe

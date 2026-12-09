@@ -1,382 +1,442 @@
 {
- "nodes": {
-  "131": {
-   "class_type": "ComfyMathExpression",
-   "inputs": {
-    "values.a": [
-     "132",
-     0
-    ],
-    "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17"
-   },
-   "_meta": {
-    "title": "ComfyMathExpression"
-   }
-  },
-  "119": {
-   "class_type": "VAELoader",
-   "inputs": {
-    "vae_name": "minimax_h3_video_vae_fp16.safetensors"
-   },
-   "_meta": {
-    "title": "VAELoader"
-   }
-  },
-  "121": {
-   "class_type": "VAEDecodeAudio",
-   "inputs": {
-    "samples": [
-     "125",
-     0
-    ],
-    "vae": [
-     "120",
-     0
-    ]
-   },
-   "_meta": {
-    "title": "VAEDecodeAudio"
-   }
-  },
-  "129": {
-   "class_type": "RandomNoise",
-   "inputs": {
-    "noise_seed": 1118828586435823
-   },
-   "_meta": {
-    "title": "RandomNoise"
-   }
-  },
-  "152": {
-   "class_type": "ModelPatchTorchSettings",
-   "inputs": {
-    "model": [
-     "146",
-     0
-    ],
-    "enable_fp16_accumulation": true
-   },
-   "_meta": {
-    "title": "ModelPatchTorchSettings"
-   }
-  },
-  "146": {
-   "class_type": "PathchSageAttentionKJ",
-   "inputs": {
-    "model": [
-     "127",
-     0
-    ],
-    "sage_attention": "auto",
-    "allow_compile": true
-   },
-   "_meta": {
-    "title": "PathchSageAttentionKJ"
-   }
-  },
-  "122": {
-   "class_type": "VAEDecode",
-   "inputs": {
-    "samples": [
-     "125",
-     0
-    ],
-    "vae": [
-     "119",
-     0
-    ]
-   },
-   "_meta": {
-    "title": "VAEDecode"
-   }
-  },
-  "125": {
-   "class_type": "SamplerCustomAdvanced",
-   "inputs": {
-    "noise": [
-     "129",
-     0
-    ],
-    "guider": [
-     "126",
-     0
-    ],
-    "sampler": [
-     "123",
-     0
-    ],
-    "sigmas": [
-     "124",
-     0
-    ],
-    "latent_image": [
-     "136",
-     1
-    ]
-   },
-   "_meta": {
-    "title": "SamplerCustomAdvanced"
-   }
-  },
-  "124": {
-   "class_type": "BasicScheduler",
-   "inputs": {
-    "model": [
-     "152",
-     0
-    ],
-    "scheduler": "simple",
-    "steps": 20,
-    "denoise": 1
-   },
-   "_meta": {
-    "title": "BasicScheduler"
-   }
-  },
-  "128": {
-   "class_type": "CLIPLoader",
-   "inputs": {
-    "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-    "type": "minimax",
-    "device": "default"
-   },
-   "_meta": {
-    "title": "CLIPLoader"
-   }
-  },
-  "123": {
-   "class_type": "KSamplerSelect",
-   "inputs": {
-    "sampler_name": "res_multistep"
-   },
-   "_meta": {
-    "title": "KSamplerSelect"
-   }
-  },
-  "126": {
-   "class_type": "BasicGuider",
-   "inputs": {
-    "model": [
-     "152",
-     0
-    ],
-    "conditioning": [
-     "136",
-     0
-    ]
-   },
-   "_meta": {
-    "title": "BasicGuider"
-   }
-  },
-  "145": {
-   "class_type": "VHS_VideoCombine",
-   "inputs": {
-    "images": [
-     "122",
-     0
-    ],
-    "audio": [
-     "121",
-     0
-    ],
-    "frame_rate": 24,
-    "loop_count": 0,
-    "filename_prefix": "AnimateDiff",
-    "format": "video/h264-mp4",
-    "pingpong": false,
-    "save_output": true,
-    "no_preview": false
-   },
-   "_meta": {
-    "title": "VHS_VideoCombine"
-   }
-  },
-  "120": {
-   "class_type": "VAELoader",
-   "inputs": {
-    "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
-   },
-   "_meta": {
-    "title": "VAELoader"
-   }
-  },
-  "137": {
-   "class_type": "LoadImage",
-   "inputs": {
-    "image": "d98415d22390c7fcd1bc4d22a9eb140aeee1c1ffb9c2bd2270235fa74ff0a0d1.png"
-   },
-   "_meta": {
-    "title": "LoadImage"
-   }
-  },
-  "136": {
-   "class_type": "MiniMaxH3ReferenceToVideo",
-   "inputs": {
-    "clip": [
-     "128",
-     0
-    ],
-    "vae": [
-     "119",
-     0
-    ],
-    "audio_vae": [
-     "120",
-     0
-    ],
-    "ref_images.ref_image_0": [
-     "137",
-     0
-    ],
-    "ref_images.ref_image_1": [
-     "156",
-     0
-    ],
-    "ref_images.ref_image_2": [
-     "187",
-     0
-    ],
-    "ref_audios.ref_audio_0": [
-     "157",
-     0
-    ],
-    "prompt": [
-     "138",
-     0
-    ],
-    "width": [
-     "115",
-     0
-    ],
-    "height": [
-     "115",
-     1
-    ],
-    "length": [
-     "131",
-     1
-    ],
-    "ref_image_size": "match",
-    "ref_images.ref_image_3": [
-     "190",
-     0
-    ],
-    "ref_images.ref_image_4": [
-     "191",
-     0
-    ],
-    "ref_images.ref_image_5": [
-     "192",
-     0
-    ]
-   },
-   "_meta": {
-    "title": "MiniMaxH3ReferenceToVideo"
-   }
-  },
-  "156": {
-   "class_type": "LoadImage",
-   "inputs": {
-    "image": "fa8a592834b9abd87fbedf9820233ab4ff3d7c08cbc99c3df494cca4f7a79c5c.png"
-   },
-   "_meta": {
-    "title": "LoadImage"
-   }
-  },
-  "127": {
-   "class_type": "UNETLoader",
-   "inputs": {
-    "unet_name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
-    "weight_dtype": "default"
-   },
-   "_meta": {
-    "title": "UNETLoader"
-   }
-  },
-  "188": {
-   "class_type": "LoadAudio",
-   "inputs": {
-    "audio": "None"
-   },
-   "_meta": {
-    "title": "LoadAudio"
-   }
-  },
-  "157": {
-   "class_type": "LoadAudio",
-   "inputs": {
-    "audio": "554e79bd33d0ea5679eed273349c6f7a6e01021d7865c0710e1f34705ad01f93.wav"
-   },
-   "_meta": {
-    "title": "LoadAudio"
-   }
-  },
-  "138": {
-   "class_type": "PrimitiveStringMultiline",
-   "inputs": {
-    "value": "[keyframe completion + reference generation + audio reference]\n\n<Picture 1> is the EXACT starting key frame at 0.00 seconds. The video must begin pixel-consistently with <Picture 1> for scene composition. The opening frame must not be reinterpreted or changed. Do not lock in the source-image pose as mandatory action for the video sequence. From this opening frame, the shot develops into a close-up of the man in the dark suit at the center of the frame, his brows tightly knitted, his small eyes glaring wide, his mouth open and teeth showing as he berates someone off toward the lower left; his body leans slightly forward and his right hand jabs downward toward the floor. The background stays softly out of focus, showing only the lobby pillars and overhead lights. The camera remains fixed in a close-up at eye level, holding on his furious face and the downward stab of his hand as the scolding escalates.\n\n<Picture 2> is a character reference for the man in the dark suit who dominates the center of the frame: it locks his facial identity, hairstyle, age, and clothing only. Do not inherit the background, lighting, or camera framing from <Picture 2>.\n\n<Picture 3> is a character reference for the man being scolded, positioned toward the lower left of the frame: it locks his facial identity, hairstyle, age, and clothing only. Do not inherit the background, lighting, or camera framing from <Picture 3>.\n\n<Audio 1> is the voice-timbre reference for the man in the dark suit at the center of <Picture 1> (S1): it provides voice timbre, vocal identity, speaking tone, rhythm, intonation, and lip-sync pacing.\n\nThe man in the dark suit at the center of <Picture 1> (S1) shouts angrily: <d>[Chinese] 李保国！你看看你扫的什么地！边边角角都没扫干净！重扫！</d>"
-   },
-   "_meta": {
-    "title": "提示词Input Text (Prompt)"
-   }
-  },
-  "187": {
-   "class_type": "LoadImage",
-   "inputs": {
-    "image": "7fae2b61842a7a76f8cade2f7f6a74fe551056e4167185a03be2f94fa753d415.png"
-   },
-   "_meta": {
-    "title": "LoadImage"
-   }
-  },
-  "132": {
-   "class_type": "PrimitiveFloat",
-   "inputs": {
-    "value": 5
-   },
-   "_meta": {
-    "title": "时长Float (Duration)"
-   }
-  },
-  "115": {
-   "class_type": "ResolutionSelector",
-   "inputs": {
-    "aspect_ratio": "9:16 (Portrait Widescreen)",
-    "megapixels": 0.7000000000000001,
-    "multiple": 32,
-    "preview": null
-   },
-   "_meta": {
-    "title": "分辨率、尺寸Resolution Selector (Size)"
-   }
-  },
-  "190": {
-   "class_type": "LoadImage",
-   "inputs": {
-    "image": "example.png"
-   },
-   "_meta": {
-    "title": "LoadImage"
-   }
-  },
-  "191": {
-   "class_type": "LoadImage",
-   "inputs": {
-    "image": "example.png"
-   },
-   "_meta": {
-    "title": "LoadImage"
-   }
-  },
-  "192": {
-   "class_type": "LoadImage",
-   "inputs": {
-    "image": "example.png"
-   },
-   "_meta": {
-    "title": "LoadImage"
-   }
+  "nodes": {
+    "131": {
+      "class_type": "ComfyMathExpression",
+      "inputs": {
+        "values.a": [
+          "132",
+          0
+        ],
+        "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17"
+      },
+      "_meta": {
+        "title": "ComfyMathExpression"
+      }
+    },
+    "119": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+      },
+      "_meta": {
+        "title": "VAELoader"
+      }
+    },
+    "121": {
+      "class_type": "VAEDecodeAudio",
+      "inputs": {
+        "samples": [
+          "125",
+          0
+        ],
+        "vae": [
+          "120",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAEDecodeAudio"
+      }
+    },
+    "129": {
+      "class_type": "RandomNoise",
+      "inputs": {
+        "noise_seed": 1118828586435823
+      },
+      "_meta": {
+        "title": "RandomNoise"
+      }
+    },
+    "152": {
+      "class_type": "ModelPatchTorchSettings",
+      "inputs": {
+        "model": [
+          "146",
+          0
+        ],
+        "enable_fp16_accumulation": true
+      },
+      "_meta": {
+        "title": "ModelPatchTorchSettings"
+      }
+    },
+    "146": {
+      "class_type": "PathchSageAttentionKJ",
+      "inputs": {
+        "model": [
+          "127",
+          0
+        ],
+        "sage_attention": "auto",
+        "allow_compile": true
+      },
+      "_meta": {
+        "title": "PathchSageAttentionKJ"
+      }
+    },
+    "122": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "125",
+          0
+        ],
+        "vae": [
+          "119",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAEDecode"
+      }
+    },
+    "125": {
+      "class_type": "SamplerCustomAdvanced",
+      "inputs": {
+        "noise": [
+          "129",
+          0
+        ],
+        "guider": [
+          "126",
+          0
+        ],
+        "sampler": [
+          "123",
+          0
+        ],
+        "sigmas": [
+          "124",
+          0
+        ],
+        "latent_image": [
+          "136",
+          1
+        ]
+      },
+      "_meta": {
+        "title": "SamplerCustomAdvanced"
+      }
+    },
+    "124": {
+      "class_type": "BasicScheduler",
+      "inputs": {
+        "model": [
+          "152",
+          0
+        ],
+        "scheduler": "simple",
+        "steps": 20,
+        "denoise": 1
+      },
+      "_meta": {
+        "title": "BasicScheduler"
+      }
+    },
+    "128": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "type": "minimax",
+        "device": "default"
+      },
+      "_meta": {
+        "title": "CLIPLoader"
+      }
+    },
+    "123": {
+      "class_type": "KSamplerSelect",
+      "inputs": {
+        "sampler_name": "res_multistep"
+      },
+      "_meta": {
+        "title": "KSamplerSelect"
+      }
+    },
+    "126": {
+      "class_type": "BasicGuider",
+      "inputs": {
+        "model": [
+          "152",
+          0
+        ],
+        "conditioning": [
+          "136",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "BasicGuider"
+      }
+    },
+    "145": {
+      "class_type": "VHS_VideoCombine",
+      "inputs": {
+        "images": [
+          "122",
+          0
+        ],
+        "audio": [
+          "121",
+          0
+        ],
+        "frame_rate": 24,
+        "loop_count": 0,
+        "filename_prefix": "AnimateDiff",
+        "format": "video/h264-mp4",
+        "pingpong": false,
+        "save_output": true,
+        "no_preview": false
+      },
+      "_meta": {
+        "title": "VHS_VideoCombine"
+      }
+    },
+    "120": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+      },
+      "_meta": {
+        "title": "VAELoader"
+      }
+    },
+    "137": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "d98415d22390c7fcd1bc4d22a9eb140aeee1c1ffb9c2bd2270235fa74ff0a0d1.png"
+      },
+      "_meta": {
+        "title": "LoadImage"
+      }
+    },
+    "136": {
+      "class_type": "MiniMaxH3ReferenceToVideo",
+      "inputs": {
+        "clip": [
+          "128",
+          0
+        ],
+        "vae": [
+          "119",
+          0
+        ],
+        "audio_vae": [
+          "120",
+          0
+        ],
+        "ref_images.ref_image_0": [
+          "137",
+          0
+        ],
+        "ref_images.ref_image_1": [
+          "156",
+          0
+        ],
+        "ref_images.ref_image_2": [
+          "187",
+          0
+        ],
+        "ref_audios.ref_audio_0": [
+          "157",
+          0
+        ],
+        "prompt": [
+          "138",
+          0
+        ],
+        "width": [
+          "115",
+          0
+        ],
+        "height": [
+          "115",
+          1
+        ],
+        "length": [
+          "131",
+          1
+        ],
+        "ref_image_size": "match",
+        "ref_images.ref_image_3": [
+          "190",
+          0
+        ],
+        "ref_images.ref_image_4": [
+          "191",
+          0
+        ],
+        "ref_images.ref_image_5": [
+          "192",
+          0
+        ],
+        "ref_videos.ref_video_0": [
+          "196",
+          0
+        ],
+        "ref_videos.ref_video_1": [
+          "197",
+          0
+        ],
+        "ref_videos.ref_video_2": [
+          "198",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "MiniMaxH3ReferenceToVideo"
+      }
+    },
+    "156": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "fa8a592834b9abd87fbedf9820233ab4ff3d7c08cbc99c3df494cca4f7a79c5c.png"
+      },
+      "_meta": {
+        "title": "LoadImage"
+      }
+    },
+    "127": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      },
+      "_meta": {
+        "title": "UNETLoader"
+      }
+    },
+    "188": {
+      "class_type": "LoadAudio",
+      "inputs": {
+        "audio": "None"
+      },
+      "_meta": {
+        "title": "LoadAudio"
+      }
+    },
+    "157": {
+      "class_type": "LoadAudio",
+      "inputs": {
+        "audio": "554e79bd33d0ea5679eed273349c6f7a6e01021d7865c0710e1f34705ad01f93.wav"
+      },
+      "_meta": {
+        "title": "LoadAudio"
+      }
+    },
+    "138": {
+      "class_type": "PrimitiveStringMultiline",
+      "inputs": {
+        "value": "[keyframe completion + reference generation + audio reference]\n\n<Picture 1> is the EXACT starting key frame at 0.00 seconds. The video must begin pixel-consistently with <Picture 1> for scene composition. The opening frame must not be reinterpreted or changed. Do not lock in the source-image pose as mandatory action for the video sequence. From this opening frame, the shot develops into a close-up of the man in the dark suit at the center of the frame, his brows tightly knitted, his small eyes glaring wide, his mouth open and teeth showing as he berates someone off toward the lower left; his body leans slightly forward and his right hand jabs downward toward the floor. The background stays softly out of focus, showing only the lobby pillars and overhead lights. The camera remains fixed in a close-up at eye level, holding on his furious face and the downward stab of his hand as the scolding escalates.\n\n<Picture 2> is a character reference for the man in the dark suit who dominates the center of the frame: it locks his facial identity, hairstyle, age, and clothing only. Do not inherit the background, lighting, or camera framing from <Picture 2>.\n\n<Picture 3> is a character reference for the man being scolded, positioned toward the lower left of the frame: it locks his facial identity, hairstyle, age, and clothing only. Do not inherit the background, lighting, or camera framing from <Picture 3>.\n\n<Audio 1> is the voice-timbre reference for the man in the dark suit at the center of <Picture 1> (S1): it provides voice timbre, vocal identity, speaking tone, rhythm, intonation, and lip-sync pacing.\n\nThe man in the dark suit at the center of <Picture 1> (S1) shouts angrily: <d>[Chinese] 李保国！你看看你扫的什么地！边边角角都没扫干净！重扫！</d>"
+      },
+      "_meta": {
+        "title": "提示词Input Text (Prompt)"
+      }
+    },
+    "187": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "7fae2b61842a7a76f8cade2f7f6a74fe551056e4167185a03be2f94fa753d415.png"
+      },
+      "_meta": {
+        "title": "LoadImage"
+      }
+    },
+    "132": {
+      "class_type": "PrimitiveFloat",
+      "inputs": {
+        "value": 5
+      },
+      "_meta": {
+        "title": "时长Float (Duration)"
+      }
+    },
+    "115": {
+      "class_type": "ResolutionSelector",
+      "inputs": {
+        "aspect_ratio": "9:16 (Portrait Widescreen)",
+        "megapixels": 0.7000000000000001,
+        "multiple": 32,
+        "preview": null
+      },
+      "_meta": {
+        "title": "分辨率、尺寸Resolution Selector (Size)"
+      }
+    },
+    "190": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "example.png"
+      },
+      "_meta": {
+        "title": "LoadImage"
+      }
+    },
+    "191": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "example.png"
+      },
+      "_meta": {
+        "title": "LoadImage"
+      }
+    },
+    "192": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "example.png"
+      },
+      "_meta": {
+        "title": "LoadImage"
+      }
+    },
+    "196": {
+      "class_type": "VHS_LoadVideo",
+      "inputs": {
+        "video": "",
+        "force_rate": 24,
+        "custom_width": 0,
+        "custom_height": 0,
+        "frame_load_cap": 0,
+        "skip_first_frames": 0,
+        "select_every_nth": 1,
+        "format": "None"
+      },
+      "_meta": {
+        "title": "参考视频1"
+      }
+    },
+    "197": {
+      "class_type": "VHS_LoadVideo",
+      "inputs": {
+        "video": "",
+        "force_rate": 24,
+        "custom_width": 0,
+        "custom_height": 0,
+        "frame_load_cap": 0,
+        "skip_first_frames": 0,
+        "select_every_nth": 1,
+        "format": "None"
+      },
+      "_meta": {
+        "title": "参考视频2"
+      }
+    },
+    "198": {
+      "class_type": "VHS_LoadVideo",
+      "inputs": {
+        "video": "",
+        "force_rate": 24,
+        "custom_width": 0,
+        "custom_height": 0,
+        "frame_load_cap": 0,
+        "skip_first_frames": 0,
+        "select_every_nth": 1,
+        "format": "None"
+      },
+      "_meta": {
+        "title": "参考视频3"
+      }
+    }
   }
- }
 }

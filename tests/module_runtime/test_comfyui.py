@@ -10,6 +10,8 @@ from module_runtime.comfyui import (
     ComfyUIError,
     LocalComfyUIClient,
     apply_mapping,
+    execution_error_detail,
+    history_failed,
     host_port_from_base_url,
     infer_mapping,
     outputs_from_history,
@@ -57,6 +59,68 @@ def test_apply_mapping_requires_enough_images():
     mapping = infer_mapping(_workflow())
     with pytest.raises(ComfyUIError, match="需要 1 张"):
         apply_mapping(_workflow(), mapping, prompt="x", image_names=[])
+
+
+def _failed_history() -> Dict[str, Any]:
+    """模拟 ComfyUI 失败条目：messages[0] 永远是 execution_start。"""
+
+    return {
+        "prompt-1": {
+            "status": {
+                "status_str": "error",
+                "completed": False,
+                "messages": [
+                    ["execution_start", {"prompt_id": "prompt-1", "timestamp": 1}],
+                    [
+                        "execution_error",
+                        {
+                            "prompt_id": "prompt-1",
+                            "node_id": "10",
+                            "node_type": "SamplerCustomAdvanced",
+                            "exception_type": "RuntimeError",
+                            "exception_message": "shape '[1, 24, 1, 1, 22, 2, 40, 2]' is invalid",
+                        },
+                    ],
+                ],
+            }
+        }
+    }
+
+
+def test_history_failed_reports_execution_error_not_execution_start():
+    detail = history_failed(_failed_history())
+    assert detail is not None
+    # 不能退回 messages[0]（execution_start），否则真实原因被吃掉
+    assert "execution_start" not in detail
+    assert "SamplerCustomAdvanced" in detail
+    assert "is invalid" in detail
+
+
+def test_history_failed_returns_none_for_success():
+    history = {
+        "prompt-1": {
+            "status": {
+                "status_str": "success",
+                "completed": True,
+                "messages": [["execution_start", {"prompt_id": "prompt-1"}]],
+            }
+        }
+    }
+    assert history_failed(history) is None
+
+
+def test_execution_error_detail_falls_back_without_error_message():
+    history = {
+        "prompt-1": {
+            "status": {
+                "status_str": "error",
+                "messages": [["execution_start", {"prompt_id": "prompt-1"}]],
+            }
+        }
+    }
+    detail = execution_error_detail(history)
+    assert detail
+    assert "execution_start" not in detail
 
 
 def test_outputs_from_history_reads_save_image_node():

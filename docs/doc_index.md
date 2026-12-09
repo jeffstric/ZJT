@@ -25,7 +25,7 @@
 | [工作流保存与加载](video/workflow_save_load.md) | 手动保存、自动恢复、撤销/重做、URL 加载 | [在线版](https://bq3mlz1jiae.feishu.cn/docx/LwPVdC1okogsvLxLJ7pcC0NonTc) |
 | [连接线系统](video/connection_system.md) | 5 种连接类型、创建删除规则 | [在线版](https://bq3mlz1jiae.feishu.cn/docx/WGUdd5Ymro1EUbxykIxcQoernge) |
 | [节点注册表系统](video/node_registry.md) | 节点类型注册、工厂模式、工作流恢复 | [在线版](https://bq3mlz1jiae.feishu.cn/docx/OZ5HdMHyqor9UcxVzFzctjyZnJf) |
-| [画风设置](video/style_settings.md) | 画风名称、参考图、构图倾向、世界同步 | [在线版](https://bq3mlz1jiae.feishu.cn/docx/KFAtdRF00o6FF3x8NWicLd0Nnkc) |
+| [画风设置](video/style_settings.md) | 画风名称、参考图、世界同步 | [在线版](https://bq3mlz1jiae.feishu.cn/docx/KFAtdRF00o6FF3x8NWicLd0Nnkc) |
 | [视频比例设置](video/video_ratio.md) | 9:16 / 3:4 / 1:1 / 4:3 / 16:9 | [在线版](https://bq3mlz1jiae.feishu.cn/docx/IxnCdjKHUoNmVXx16k5csJzRn7g) |
 | [视频提示词后缀](video/video_prompt_suffix.md) | 全局视频提示词后缀 | [在线版](https://bq3mlz1jiae.feishu.cn/docx/CPa6dmm2ooBpLWxfZK2cBwQQnre) |
 
@@ -243,5 +243,7 @@
 | [数字人节点设计](superpowers/specs/2026-06-14-digital-human-node-power-and-draw-design.md) | 数字人算力与绘制设计 | [在线版](https://bq3mlz1jiae.feishu.cn/docx/T5Cld9mDmoeX0xxAZSWcZGVsnRb) |
 | [前端改进计划](frontend_improvement_plan.md) | 前端架构优化方案 | 待补充 |
 | [故事板多语言接入](storyboard/storyboard_i18n.md) | storyboard.html 接入 i18n：渲染期 t() 求值 + 语言切换整页重渲染，750+ 词条 | 待补充 |
+| [构图倾向下线](storyboard/composition_preference_removal.md) | 世界级构图倾向整体下线：不再注入提示词、不再进表单/接口，DB 列保留可回滚 | 待补充 |
+| [角色外观锚点](storyboard/character_appearance_anchor.md) | VL 提取角色判别式外观特征，防多人相似角色身份串味 | 待补充 |
 | [开发者指南](README.md) | 开发者环境搭建与启动 | [在线版](https://bq3mlz1jiae.feishu.cn/docx/Gl6mdDADfoqhw6xGvB1cssv7nWd) |
 | [视频功能文档索引](video/README.md) | 视频功能文档索引 | [在线版](https://bq3mlz1jiae.feishu.cn/docx/EjwJdnTK9oCvJtxanPGc1Whtnpf) |

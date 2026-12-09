@@ -20,12 +20,17 @@ class Location:
         self.parent_id = kwargs.get('parent_id')
         self.reference_image = kwargs.get('reference_image')
         self.reference_images = kwargs.get('reference_images')
+        self.reference_yaw = kwargs.get('reference_yaw')
+        self.material_caption = kwargs.get('material_caption')
         self.description = kwargs.get('description')
         self.plot_role = kwargs.get('plot_role')
+        self.three_scene_code = kwargs.get('three_scene_code')
+        self.three_scene_code_initial = kwargs.get('three_scene_code_initial')
+        self.entrances = kwargs.get('entrances')
         self.user_id = kwargs.get('user_id')
         self.create_time = kwargs.get('create_time')
         self.update_time = kwargs.get('update_time')
-    
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary"""
         reference_images = self.reference_images
@@ -35,6 +40,13 @@ class Location:
             except:
                 pass
 
+        entrances = self.entrances
+        if isinstance(entrances, str):
+            try:
+                entrances = json.loads(entrances)
+            except (TypeError, ValueError):
+                entrances = None
+
         return {
             'id': self.id,
             'world_id': self.world_id,
@@ -42,8 +54,13 @@ class Location:
             'parent_id': self.parent_id,
             'reference_image': self.reference_image,
             'reference_images': reference_images,
+            'reference_yaw': self.reference_yaw,
+            'material_caption': self.material_caption,
             'description': self.description,
             'plot_role': self.plot_role,
+            'three_scene_code': self.three_scene_code,
+            'three_scene_code_initial': self.three_scene_code_initial,
+            'entrances': entrances,
             'user_id': self.user_id,
             'create_time': self.create_time.isoformat() if self.create_time else None,
             'update_time': self.update_time.isoformat() if self.update_time else None
@@ -390,15 +407,21 @@ class LocationModel:
     ) -> int:
         """
         Update location record
-        
+
         Args:
             record_id: Record ID
-            **kwargs: Fields to update (world_id, name, parent_id, reference_image, reference_images, description, plot_role)
+            **kwargs: Fields to update (world_id, name, parent_id, reference_image, reference_images,
+                      reference_yaw, material_caption, description, plot_role,
+                      three_scene_code, three_scene_code_initial, entrances)
 
         Returns:
             Number of affected rows
         """
-        allowed_fields = ['world_id', 'name', 'parent_id', 'reference_image', 'reference_images', 'description', 'plot_role']
+        allowed_fields = [
+            'world_id', 'name', 'parent_id', 'reference_image', 'reference_images',
+            'reference_yaw', 'material_caption', 'description', 'plot_role',
+            'three_scene_code', 'three_scene_code_initial', 'entrances',
+        ]
         
         update_fields = []
         params = []
@@ -547,12 +570,17 @@ CREATE TABLE IF NOT EXISTS `location` (
   `name` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' COMMENT '地点名称',
   `parent_id` int unsigned DEFAULT NULL COMMENT '父级地点ID',
   `reference_image` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '参考图片',
+  `reference_yaw` float DEFAULT NULL COMMENT '朝向基准（度）：场景照片对应机位 yaw，首次启用时由首镜机位写入',
+  `material_caption` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT '材质描述缓存：t2i 空场景 prompt 的材质段，一次生成后写库复用，可人工修改',
   `description` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT '地点描述',
   `plot_role` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT '剧情作用',
   `user_id` int unsigned NOT NULL COMMENT '创建者用户ID',
   `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   `reference_images` text COLLATE utf8mb4_unicode_ci COMMENT 'Multiple reference images JSON array',
+  `three_scene_code` text COLLATE utf8mb4_unicode_ci COMMENT '3D 布景世界代码：该场景的静态布景（体块/道具，不含演员站位），分镜 3D 读取此世界叠加段内增量与各自 setCamera',
+  `three_scene_code_initial` text COLLATE utf8mb4_unicode_ci COMMENT '3D 世界初始副本：首次写入 three_scene_code 时保存，场景 3D 编辑器「返回初始」用，不随后续编辑更新',
+  `entrances` text COLLATE utf8mb4_unicode_ci COMMENT '门位登记（2026-11-21 门位纠偏）：拆分落库/编辑器保存时 audit_entrance 的入口候选结构化固化 {code_hash, entries[]}，对面图生成直接读取确定门位置，hash 不匹配自动回退实时检测',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_world_name` (`world_id`,`name`),
   KEY `idx_world_id` (`world_id`),

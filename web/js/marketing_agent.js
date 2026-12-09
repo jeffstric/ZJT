@@ -627,6 +627,28 @@
                 return window.t('video_generated') + '\n\n' + html;
             }
 
+            // 进行中增量内容：已完成（拿到结果 URL）的图片/视频先行展示，末尾附进度文案，
+            // 多图/多视频场景不再只显示进度数字干等全部完成。该内容仅存在于前端内存，
+            // 不落库——终态仍由 buildGeneratedTaskContent 全量替换并持久化。
+            function buildProgressiveTaskContent(type, tasks) {
+                const rows = collectGenerationRowsByType(tasks, type);
+                const doneCount = tasks.filter(isGenerationSuccess).length;
+                const progressText = type === 'image'
+                    ? window.t('image_generating_progress', { done: doneCount, total: tasks.length })
+                    : window.t('video_generating_progress', { done: doneCount, total: tasks.length });
+                if (rows.length === 0) return progressText;
+                return buildGeneratedMediaRowsHtml(type, rows) + '\n\n' + progressText;
+            }
+
+            // 增量内容变更检测 key：CDN 结果 URL 每次轮询都换签名（见 stripUrlSignature），
+            // 直接比内容串会每个轮询周期都重写气泡、图片反复重载闪烁；必须用归一化
+            // URL（去签名）+ 完成数比对，变了才重写 DOM。
+            function getProgressiveContentKey(type, tasks) {
+                const rows = collectGenerationRowsByType(tasks, type);
+                const doneCount = tasks.filter(isGenerationSuccess).length;
+                return `${doneCount}/${tasks.length}|` + rows.map(row => normalizeMediaUrlKey(row.result_url)).join('|');
+            }
+
             // 生成失败文案（内容违规识别，见 web/js/content_violation.js）：
             // 失败任务的 reason/error 命中违禁/内容安全特征时，返回红色违规气泡文案（不弹窗，气泡即提示）；
             // 否则返回通用失败文案。
@@ -730,10 +752,13 @@
                     || content.includes(`%2F${sid}_`);
             }
 
-            function hasGeneratedImageResult(projectIds, imageUrls = []) {
+            // excludeUid：排除轮询气泡自身——增量展示（buildProgressiveTaskContent）会把
+            // 已完成结果提前写进轮询消息，终态去重若不自排除会把该气泡误判为重复并删除
+            function hasGeneratedImageResult(projectIds, imageUrls = [], excludeUid = null) {
                 const ids = Array.isArray(projectIds) ? projectIds.map(String) : [String(projectIds || '')];
                 const urls = Array.isArray(imageUrls) ? imageUrls.filter(Boolean) : [];
                 return messages.value.some(msg => {
+                    if (excludeUid && msg?._uid === excludeUid) return false;
                     const content = msg?.content || '';
                     if (msg?.role !== 'ai' || !content.includes('generated-image-wrapper')) return false;
                     // URL 带一次性 CDN 签名（去签名比对，见 contentIncludesMediaUrl），
@@ -755,10 +780,11 @@
                 });
             }
 
-            function hasGeneratedVideoResult(projectIds, videoUrls = []) {
+            function hasGeneratedVideoResult(projectIds, videoUrls = [], excludeUid = null) {
                 const ids = Array.isArray(projectIds) ? projectIds.map(String) : [String(projectIds || '')];
                 const urls = Array.isArray(videoUrls) ? videoUrls.filter(Boolean) : [];
                 return messages.value.some(msg => {
+                    if (excludeUid && msg?._uid === excludeUid) return false;
                     const content = msg?.content || '';
                     if (msg?.role !== 'ai' || !content.includes('<video')) return false;
                     // 同 hasGeneratedImageResult：URL 去签名比对，失败再走 ID 兜底
@@ -3668,42 +3694,42 @@
 
                     if (res.data.tasks) {
                         const tasks = res.data.tasks;
-                        const allSuccess = tasks.every(isGenerationSuccess);
-                        const anyFailed = tasks.some(isGenerationFailed);
                         const anyRunning = tasks.some(t => !isGenerationTerminal(t));
                         const resultRows = collectGenerationRowsByType(tasks, task.type);
 
                         if (task.type === 'image') imageResults.value = resultRows;
                         if (task.type === 'video') videoResults.value = resultRows;
 
-                        if (allSuccess) {
+                        if (!anyRunning) {
                             // 幂等：同一任务终态只处理一次（并发轮询只放行首个）
                             if (terminalGenerationKeys.has(task.pollKey)) return;
                             terminalGenerationKeys.add(task.pollKey);
-                            if (task.type === 'image') imageStatus.value = 'SUCCESS';
-                            if (task.type === 'video') videoStatus.value = 'SUCCESS';
+                            // 部分失败不掩盖已生成结果：有结果就展示结果（与 Agent 轮询
+                            // 终态语义一致），全部失败才走失败文案
+                            const hasResults = resultRows.length > 0;
+                            if (task.type === 'image') imageStatus.value = hasResults ? 'SUCCESS' : 'FAILED';
+                            if (task.type === 'video') videoStatus.value = hasResults ? 'SUCCESS' : 'FAILED';
                             clearDirectGenerationTask(task);
-                            const finalContent = buildGeneratedTaskContent(task.type, tasks);
+                            const finalContent = hasResults
+                                ? buildGeneratedTaskContent(task.type, tasks)
+                                : describeFailedTasks(tasks, task.type);
                             const currentMsgIdx = messages.value.findIndex(m => m._uid === task.msgUid);
                             if (currentMsgIdx !== -1) {
                                 messages.value[currentMsgIdx].content = finalContent;
                                 scrollToBottom();
                             }
                             await persistDirectGenerationResult(task, finalContent);
-                        } else if (anyFailed && !anyRunning) {
-                            // 幂等：同一任务终态只处理一次（并发轮询只放行首个）
-                            if (terminalGenerationKeys.has(task.pollKey)) return;
-                            terminalGenerationKeys.add(task.pollKey);
-                            if (task.type === 'image') imageStatus.value = 'FAILED';
-                            if (task.type === 'video') videoStatus.value = 'FAILED';
-                            clearDirectGenerationTask(task);
-                            const finalContent = describeFailedTasks(tasks, task.type);
-                            const currentMsgIdx = messages.value.findIndex(m => m._uid === task.msgUid);
-                            if (currentMsgIdx !== -1) {
-                                messages.value[currentMsgIdx].content = finalContent;
-                                scrollToBottom();
+                        } else {
+                            // 进行中：已完成的结果先行展示；完成集未变时跳过写入防闪烁
+                            const progressKey = getProgressiveContentKey(task.type, tasks);
+                            if (progressKey !== task.lastProgressKey) {
+                                task.lastProgressKey = progressKey;
+                                const currentMsgIdx = messages.value.findIndex(m => m._uid === task.msgUid);
+                                if (currentMsgIdx !== -1) {
+                                    messages.value[currentMsgIdx].content = buildProgressiveTaskContent(task.type, tasks);
+                                    scrollToBottom();
+                                }
                             }
-                            await persistDirectGenerationResult(task, finalContent);
                         }
                     }
                 } catch (err) {
@@ -3846,6 +3872,7 @@
                 const pollKey = getGenerationPollKey('image', projectIds, pollSessionId);
                 let interval = null;
                 let shouldContinuePolling = true;
+                let lastProgressKey = '';
 
                 const checkImageStatus = async () => {
                     if (currentSessionId.value !== pollSessionId) {
@@ -3892,7 +3919,8 @@
                                 activeGenerationPollKeys.delete(pollKey);
                                 let finalContent = '';
                                 if (imageUrls.length > 0) {
-                                    if (hasGeneratedImageResult(projectIds, imageUrls)) {
+                                    // 去重须排除轮询气泡自身：增量展示已把部分结果写进该气泡
+                                    if (hasGeneratedImageResult(projectIds, imageUrls, msgUid)) {
                                         const duplicateIdx = messages.value.findIndex(m => m._uid === msgUid);
                                         if (duplicateIdx !== -1) messages.value.splice(duplicateIdx, 1);
                                         scrollToBottom();
@@ -3918,11 +3946,12 @@
                                 }
                                 await cleanPendingTasksFromHistory(pollSessionId, 'image_task_submitted', projectIds);
                             } else {
-                                const doneCount = tasks.filter(isGenerationSuccess).length;
-                                const progressContent = window.t('image_generating_progress', { done: doneCount, total: tasks.length });
-                                // 进度文案未变化时跳过写入，避免无意义 re-render 与滚动抖动
-                                if (messages.value[msgIdx].content !== progressContent) {
-                                    messages.value[msgIdx].content = progressContent;
+                                // 已完成的结果先行展示，剩余继续生成；完成集未变时跳过写入防闪烁
+                                const progressKey = getProgressiveContentKey('image', tasks);
+                                const currentMsgIdx = messages.value.findIndex(m => m._uid === msgUid);
+                                if (currentMsgIdx !== -1 && progressKey !== lastProgressKey) {
+                                    lastProgressKey = progressKey;
+                                    messages.value[currentMsgIdx].content = buildProgressiveTaskContent('image', tasks);
                                     scrollToBottom();
                                 }
                             }
@@ -3986,6 +4015,7 @@
                 const pollKey = getGenerationPollKey('video', projectIds, pollSessionId);
                 let interval = null;
                 let shouldContinuePolling = true;
+                let lastProgressKey = '';
                 const checkStatus = async () => {
                     if (currentSessionId.value !== pollSessionId) {
                         shouldContinuePolling = false;
@@ -4029,7 +4059,8 @@
                                 activeGenerationPollKeys.delete(pollKey);
                                 let finalContent = '';
                                 if (videoUrls.length > 0) {
-                                    if (hasGeneratedVideoResult(projectIds, videoUrls)) {
+                                    // 去重须排除轮询气泡自身：增量展示已把部分结果写进该气泡
+                                    if (hasGeneratedVideoResult(projectIds, videoUrls, msgUid)) {
                                         const duplicateIdx = messages.value.findIndex(m => m._uid === msgUid);
                                         if (duplicateIdx !== -1) messages.value.splice(duplicateIdx, 1);
                                         scrollToBottom();
@@ -4057,11 +4088,12 @@
                                 }
                                 await cleanPendingTasksFromHistory(pollSessionId, 'video_task_submitted', projectIds);
                             } else {
-                                const doneCount = tasks.filter(isGenerationSuccess).length;
-                                const progressContent = window.t('video_generating_progress', { done: doneCount, total: tasks.length });
-                                // 进度文案未变化时跳过写入，避免无意义 re-render 与滚动抖动
-                                if (messages.value[msgIdx].content !== progressContent) {
-                                    messages.value[msgIdx].content = progressContent;
+                                // 已完成的结果先行展示，剩余继续生成；完成集未变时跳过写入防闪烁
+                                const progressKey = getProgressiveContentKey('video', tasks);
+                                const currentMsgIdx = messages.value.findIndex(m => m._uid === msgUid);
+                                if (currentMsgIdx !== -1 && progressKey !== lastProgressKey) {
+                                    lastProgressKey = progressKey;
+                                    messages.value[currentMsgIdx].content = buildProgressiveTaskContent('video', tasks);
                                     scrollToBottom();
                                 }
                             }

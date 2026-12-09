@@ -426,6 +426,7 @@ class GeminiClient(BaseLLMClient):
         agent_id: Optional[str] = None,
         agent_scope: Optional[str] = None,
         request_timeout: Optional[float] = None,
+        request_max_retries: Optional[int] = None,
         suppress_payload_logging: bool = False,
     ) -> Any:
         """
@@ -438,6 +439,8 @@ class GeminiClient(BaseLLMClient):
             temperature: 温度参数
             max_tokens: 最大输出 token 数
             request_timeout: 单次请求 HTTP 超时（秒），None 时用默认 300s
+            request_max_retries: 仅为与 BaseLLMClient 签名一致而接收；Gemini
+                走 requests 直连、本无隐式重试，传任何值都保持现有行为
 
         Returns:
             Response 对象

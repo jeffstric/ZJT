@@ -3,8 +3,8 @@
 该驱动的实例不直接调用供应商 API，而是把 ``ai_tools`` 任务翻译为用户模块
 媒体作业（module_job），由 UserModuleService + Supervisor 执行：
 
-- ``submit_task``（异步）：创建 module_job 并触发分发，``project_id`` 存 job_id；
-- ``check_status``（同步）：只读 module_job 表翻译状态，不发 RPC。作业的实际
+- ``submit_task``（异步）：创建 queued module_job 后立即返回，``project_id`` 存 job_id；
+- ``check_status``（同步）：只读 module_job 表翻译状态，不发 RPC。作业的分发、
   轮询/回调推进由 scheduler 的 ``process_user_module_jobs``（每 3 秒）和
   webhook 回调独立完成，与 ai_tasks 调度天然解耦。
 
@@ -322,12 +322,6 @@ class UserModuleMediaDriver(BaseVideoDriver):
                 "error_detail": str(exc),
                 "retry": True,
             }
-
-        # 立即分发加速首跳；失败不致命，scheduler 每 3 秒兜底捞 queued 作业
-        try:
-            await service.dispatch_job(job.job_id)
-        except Exception:
-            self.logger.warning("模块任务即时分发失败，等待调度器兜底: %s", job.job_id, exc_info=True)
 
         return {"success": True, "project_id": job.job_id}
 

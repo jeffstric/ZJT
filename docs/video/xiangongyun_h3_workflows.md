@@ -43,12 +43,12 @@ Preview*/Fast Groups Bypasser，并把 Set/Get 解析成直连）；② mode=4�
 
 | 差异点 | RunningHub 版 | 自托管模板 | 结论 |
 |---|---|---|---|
-| 视频参考槽 ×2 | ImpactSwitch(165/166, select=2 默认旁路) + VHS_LoadVideo(158/164) | 无 | **真实能力缺口**；与存量口径一致：带 `video_path` 的任务被 `validate_input_compatibility` 判不兼容，选择阶段跳过仙宫云落到有视频槽的 RunningHub 实现方，不静默丢素材 |
+| 视频参考槽 ×2 | ImpactSwitch(165/166, select=2 默认旁路) + VHS_LoadVideo(158/164) | 槽 0~2 模板固定 VHS_LoadVideo(196/197/198)，超出动态追加（id 9200+）；空槽移除节点与引用 | **2026-12-04 已补齐**：模板加 3 个视频槽（format='None'+force_rate 24），驱动 `_patch_media_slots` 支持视频分支，`validate_input_compatibility` 不再判视频不兼容 |
 | 音频槽 | 2 路 LoadAudio(155/163) 经 ImpactSwitch(167/168, select=2 默认旁路) | 槽 0 固定节点 157 + 槽 1/2 动态 LoadImage 式追加；无音频时移除节点与引用 | 语义等价（默认态=无音频；有对白时动态挂载） |
 | 模型链 | UNET→PathchSageAttentionKJ(144)→PainterVRAM(146)→Guider/Scheduler | UNET→PathchSageAttentionKJ(146)→ModelPatchTorchSettings(152)→Guider/Scheduler | 都是 24G 显存优化节点，裁剪调优版已实测出片（任务 559/560/562），不动 |
 | 图片槽 | 9 槽全固定 LoadImage | 6 槽固定 + 7~9 动态追加 | 等价 |
 
-**结论：不改模板。** 唯一硬缺口是参考视频槽，已有兼容处理兜底。
+**结论（2026-12-04 更新）：参考视频槽已补齐。** 原口径「不改模板」针对的缺口已由模板 196/197/198 三个 VHS_LoadVideo 槽 + 自托管基类视频补丁分支解决（见 docs/drivers/minimax_h3_xiangongyun_v1_driver.md 素材槽位表）。
 
 ### kfref：激活子图与 ref2v 模板逐节点一致（仅一处差异）
 

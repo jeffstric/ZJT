@@ -307,7 +307,7 @@ asset-readiness-checker（资产就绪检查）
      ```
      call_agent(
        AgentName: "asset-readiness-checker",
-       task_description: "请检查当前所有资产的完备性，包括角色（reference_image 和 default_voice）、场景（reference_image）、道具（reference_image），以及世界画风（visual_style）和构图倾向（composition_preference）的合理性和精简性。同时提醒用户点击提交数据按钮。"
+       task_description: "请检查当前所有资产的完备性，包括角色（reference_image 和 default_voice）、场景（reference_image）、道具（reference_image），以及世界画风（visual_style）的合理性和精简性。同时提醒用户点击提交数据按钮。"
      )
      ```
    - 专家会生成完整的检查报告并展示给用户

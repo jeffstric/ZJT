@@ -151,5 +151,54 @@ class TestCallVl(unittest.TestCase):
         self.assertIn("为空", err)
 
 
+class TestCallVlExtraImages(unittest.TestCase):
+    """call_vl 的可选对照图参数 extra_images（分镜成图 3D 一致性审查用）。"""
+
+    def _run(self, extra_images, **call_kwargs):
+        captured = {}
+
+        def call_api(**kwargs):
+            captured.update(kwargs)
+            return _llm_response("x")
+
+        with patch("services.vl_gateway.get_llm_client", return_value=SimpleNamespace(call_api=call_api)):
+            result = asyncio.run(vl_gateway.call_vl(
+                "SYS", "USER", "data:image/jpeg;base64,main",
+                model="doubao-seed-2-0-lite", llm_timeout=60,
+                extra_images=extra_images, **call_kwargs,
+            ))
+        return result, captured["messages"][1]["content"]
+
+    def test_without_extra_images_message_shape_unchanged(self):
+        _, parts = self._run(None)
+        # 不传时与此前完全一致：用户文字 → 图片（无附图说明）
+        self.assertEqual([p["type"] for p in parts], ["text", "image_url"])
+        self.assertEqual(parts[0]["text"], "USER")
+        self.assertEqual(parts[1]["image_url"]["url"], "data:image/jpeg;base64,main")
+
+    def test_extra_images_appended_in_order_with_captions(self):
+        _, parts = self._run(
+            [{"caption": "图2：3D 截图", "data_url": "data:image/jpeg;base64,a"},
+             {"caption": "图3：场景图", "data_url": "data:image/jpeg;base64,b"}],
+            image_caption="图1：成图",
+        )
+        # 用户文字 → 主图说明 → 主图 → 附图说明 → 附图 …（与拆分附图同形状）
+        self.assertEqual(
+            [p["type"] for p in parts],
+            ["text", "text", "image_url", "text", "image_url", "text", "image_url"],
+        )
+        self.assertEqual([p.get("text") for p in parts if p["type"] == "text"],
+                         ["USER", "图1：成图", "图2：3D 截图", "图3：场景图"])
+        self.assertEqual([p["image_url"]["url"] for p in parts if p["type"] == "image_url"],
+                         ["data:image/jpeg;base64,main", "data:image/jpeg;base64,a",
+                          "data:image/jpeg;base64,b"])
+
+    def test_extra_images_without_data_url_or_caption(self):
+        # data_url 为空的条目跳过；没有说明文字的条目只放图
+        _, parts = self._run([{"caption": "说明", "data_url": ""}, {"data_url": "data:image/jpeg;base64,c"}, None])
+        self.assertEqual([p["type"] for p in parts], ["text", "image_url", "image_url"])
+        self.assertEqual(parts[-1]["image_url"]["url"], "data:image/jpeg;base64,c")
+
+
 if __name__ == "__main__":
     unittest.main()

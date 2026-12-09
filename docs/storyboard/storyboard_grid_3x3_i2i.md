@@ -55,20 +55,20 @@ def submit_grid_image_task(user_id, world_id, auth_token, item_names, prompts,
 {
   "global_visual_guidance": {
     "image_style": "皮克斯3D动画风格",
-    "composition_preference": "充满张力的动态平衡构图",
     "application_rule": "适用于所有非空格；单格明确指定的机位、景别、主体位置与构图约束优先。"
   },
   "shots": [
-    {"prompt_text": "本格镜头内容，不重复全局画风和构图倾向"}
+    {"prompt_text": "本格镜头内容，不重复全局画风"}
   ]
 }
 ```
 
-`global_visual_guidance` 只描述所有非空格共享的画风、构图倾向及应用规则。整张宫格画布的格式约束（禁止文字、字幕、编号、空白说明栏等）由根节点 `grid_output_constraints` 单独承载；新 prompt 不再使用容易与画风混淆的 `style_guidance` 字段。
+`global_visual_guidance` 只描述所有非空格共享的画风及应用规则。整张宫格画布的格式约束（禁止文字、字幕、编号、空白说明栏等）由根节点 `grid_output_constraints` 单独承载；新 prompt 不再使用容易与画风混淆的 `style_guidance` 字段。
 
-- `image_style` / `composition_preference` 只在 grid 根节点出现一次，减少 2x2/3x3 提示词重复。
+- `image_style` 只在 grid 根节点出现一次，减少 2x2/3x3 提示词重复。
+  （原还有 `composition_preference`，构图倾向已于 2026-12-08 下线。）
 - `shots[].prompt_text` 只保留单格镜头、动作、空间位置、局部构图和参考图编号。
-- 单格明确构图是硬约束，优先于全局构图倾向；全局画风仍作用于所有非 placeholder 格。
+- 单格明确构图是硬约束，优先于全局画风；全局画风仍作用于所有非 placeholder 格。
 - 参数缺省时不输出该根字段，角色、场景、道具等既有宫格模板保持不变。
 - 宫格任务重试直接复用数据库保存的完整 `task.prompt`，根级约束无需新增表字段或迁移。
 
@@ -158,6 +158,12 @@ magic `4` 全部替换。placeholder 格子（`GridConfig.is_placeholder`）跳�
 - `submit_grid_image_task()` 会把 `None` 过滤后写入 `target_entity_ids_json`，同时为 item_type=8 创建 `ai_tool_pipeline_steps.step_type=storyboard_first_frame_grid_split`。step params 保存 `grid_task_id`、`grid_size`、`grid_layout`，以及每个格子的 `grid_index/scene_id/batch_item_id/placeholder`。
 - 宫格 `ai_tools` 成功后，`task/grid_image_task.py` 只负责下载整张宫格图、写入 `ai_tools.result_url`，然后分发 pipeline step。`StoryboardGridSplitPipelineDriver` 切图后跳过 placeholder，每个真实格创建 `storyboard_scene_asset(asset_type="first_frame")`，调用 `set_selected(scene_id, "first_frame", asset_id)`，并优先按 `batch_item_id` 回写 batch item；老记录缺少 `batch_item_id` 时回退到 `grid_task_id + scene_id`。
 - 下载后的整张宫格会先通过 `validate_grid_image(local_file_path, grid_size)` 做几何校验。校验失败时不切图、不写回分镜，而是重新提交同一个宫格任务；`item_type=8` 默认最多重试 2 次，仍失败后才把 grid task 和相关 batch item 标记失败。
+
+### item_type=9 分镜空镜底图宫格
+
+人物图批次不再提交 `item_type=9`。已有场景库照片时，分镜图直接参考这张照片和本镜 3D 截图，不再另生成去掉人的场景图，也不读取已经写在分镜上的 `scene_background_plate`。
+
+下面是这个类型原先的切图约定，只用于还在跑的旧任务。`storyboard_scene_plate_grid` 最多 2×2。整张宫格先落到 `upload/storyboard/temp`（与 item_type=8 同一下载目录），再按 4 格切开。写回时 `output_names` 固定为 4，只把前面的实镜格写入 `upload/storyboard/scene_plate/` 和 `prompt_json.scene_background_plate`，末尾占位格不写回。不更新 `location.reference_image`，也不创建、不选中 `first_frame`。几何校验失败时的重试次数与 item_type=8 相同，校验失败不再自动重交。
 
 ### item_type=8 asset 与 ai_tool 的 result_url 优先级（防宫格图回显）
 

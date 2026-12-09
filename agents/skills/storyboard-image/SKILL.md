@@ -15,7 +15,6 @@ allowed-tools: ["generate_text_to_image", "edit_image", "generate_text_to_video"
 - 当前分镜标题、时长
 - `prompt_json`：包含 perspective、style、scene_desc、character_desc 等画面提示词
 - 全局画风 `style`
-- 构图倾向 `composition_preference`
 - 已有首帧图片 URL（如果存在）
 - 参考图清单：根据当前画面提示词/视频提示词反向匹配出的角色、道具，以及当前场景图，并标明“图 N 是谁”
 - 参考图说明，例如：`参考图说明：图1是角色：布冯。图2是场景：布冯的房间。`

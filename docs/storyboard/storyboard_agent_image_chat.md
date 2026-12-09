@@ -15,6 +15,8 @@
 
 智能体路径（对话改图 / AI生视频）同样计入左下角提示行：`expert_agent` 在聚合 `project_ids` 的同点累加生成工具的算力消耗（`pending_computing_power`），`image_task_submitted` / `video_task_submitted` 流式事件携带 `computing_power`，前端 `recordPowerSpend` 写入提示行（label 为「AI生图」/「AI生视频」）。0/缺失不覆盖上次显示（`already_bound` 等无新扣费场景）。
 
+防重复提交（2026-12-04，直填生图）：running 锁（`startSceneAgentRun`，按 sceneId）在**第一个 await 之前**同步占用并刷新助手面板——@资产 mention 解析、`ensureThreeShotRefImage` 3D 截图、`ensureSpatialSnapshotsQuiet` 快照、`ensureScenePlatesQuiet` 场景朝向图 ensure 都是异步前置，旧实现等前置全部完成才加锁，双击会在前置期间再次通过 running 检查重复 generate。mention 解析、前置、提交包在同一 try/catch/finally：模型缺失、前置异常、提交失败、内容违规都在 finally 解锁；重复点击在入口处 running 检查 toast 直接返回（不持有锁，也就不会误解锁）。乐观占位卡插入与清空输入的时机不变（前置就绪、真正提交前）。`scene_plate_cache.js` 的同镜防重入同步改为 `Map<sceneId, Promise>`：并发 ensure 共享同一个进行中 Promise、拿到与创建者一致的结果（旧实现第二次直接按 not_needed 返回，并发调用方带着默认照片抢跑提交，绕过仍在构建中的对面图），仅创建者清理且清理前校验 Map 里仍是同一 Promise。回归测试：`web/tests/storyboard_direct_image_lock.test.js`（双击/mention 挂起/按 sceneId 隔离/四类解锁路径）、`web/tests/scene_plate_cache.test.js`（共享 Promise 与创建者清理）。
+
 文本框预填基线：切换到该模式、刷新页面恢复 `chatMode=image`、**切换分镜**时，前端用 `state.js` 的 `composeSceneImagePrompt` 预填当前分镜画面提示词——由 `scene.prompt_json` 的 `perspective` / `style` / `scene_desc` 按序以中文逗号组合；**不拼 `character_desc`**（该字段只是「、」连接的角色名列表，实际生图链路 `services/storyboard_agent_cli_service.py:_compose_image_prompt` 不使用它——角色外貌由参考图 + 参考图说明注入，拼进文本只会污染提示词；此前版本曾错误对齐 `api/storyboard.py` 的同名死函数导致预填末尾出现「，角色A、角色B」尾巴，该死函数已删除）；用户可直接编辑后提交，编辑值仅本次使用、不回写 `prompt_json`。旧分镜 `prompt_json` 为空时预填为空，需手填。
 
 用户在左侧改「画面提示词」并保存时，若当前是「直填生图」，且左下角文本框仍等于修改前的 `composeSceneImagePrompt`，文本框同步为新的组合结果。用户已经改过文本框（包括清空）则保持不动。左侧改「视频提示词」时同理：仅「视频生成」模式、且文本框仍等于修改前的 `videoPrompt` 时同步；对口型分镜没有该文本框，不同步。判断函数是 `nextDirectInputIfUnedited`。
@@ -36,7 +38,7 @@
 
 ## 交互流程
 
-1. 前端读取当前分镜的 `prompt_json`、全局画风、构图倾向、画幅比例和已有首帧。
+1. 前端读取当前分镜的 `prompt_json`、全局画风、画幅比例和已有首帧。
 2. 用户在「对话改图」模式发送消息。
 3. 前端调用 `POST /api/storyboard/scene/{scene_id}/ai-chat` 启动 `storyboard-image` 智能体任务；图片目标传 `generation_target=image`，视频目标传 `generation_target=video`。
 4. 前端通过 `GET /api/storyboard/agent-task/{task_id}/stream` 使用 fetch 流式读取 SSE 消息，保留鉴权请求头。
@@ -49,7 +51,7 @@
 对话改图的画风与构图不能只依赖智能体理解上下文。图片目标执行时，后端使用
 `StoryboardAgentImageToolExecutor` 包装实际工具执行器，并在调用
 `generate_text_to_image` / `edit_image` 的最终 `prompt` 末尾强制追加当前故事板的
-`图片风格` 与 `构图倾向`。追加逻辑是幂等的：智能体已经写入相同设置时会移动到末尾而不重复；
+`图片风格`。追加逻辑是幂等的：智能体已经写入相同设置时会移动到末尾而不重复；
 非图片工具及视频目标不受影响。
 
 **画幅比例（硬注入，与视频路径对齐）**：工具 schema 对 `aspect_ratio` 标注
@@ -105,7 +107,7 @@ snapshot.ratio 优先于世界级 image_preferences 与默认 16:9**。仅改 sk
 视频模式下，参考图/首尾帧放在 `.chat-composer` 内：
 
 - **`.chat-textarea-row`**：仅 `.media-stack` + `textarea` 共享宽度（媒体固定约 64px，不挤工具栏）。
-- **`.chat-toolbar`**：单独满宽一行（齿轮 / 模式 / 首尾帧 / @ / 发送），发送按钮始终可见。在 `#chat-textarea` 里按下 `@`（含输入法提交的 `@` / `＠`）会打开同一个提及框，选中的角色、场景、道具或首尾帧标记插在光标处。全能参考下，分镜已有首帧图或尾帧图时，这两项固定在角色列表上方；首帧模式不显示。
+- **`.chat-toolbar`**：单独满宽一行（齿轮 / 模式 / 首尾帧 / @ / 发送），发送按钮始终可见。在 `#chat-textarea` 里按下 `@`（含输入法提交的 `@` / `＠`）会打开同一个提及框，选中的角色、场景、道具或首尾帧标记插在光标处。全能参考下，分镜已有首帧图或尾帧图时，这两项固定在角色列表上方；首帧模式不显示。`@` 之后继续输入的文字是筛选词（见下节「@ 提及：输入筛选」）。
 
 | 状态 | 表现 |
 |------|------|
@@ -123,9 +125,28 @@ snapshot.ratio 优先于世界级 image_preferences 与默认 16:9**。仅改 sk
 
 底层 `videoMediaItems[].role` 仍可为 `first_frame` / `last_frame` / `reference`（发送组装不变）。上传/删除 action 不变。
 
+### @ 提及：输入筛选
+
+触发字符 `@` **不写进正文**：弹窗打开时的光标位置记为触发点，之后输入到光标的文字就是**筛选词**，列表只留名称包含筛选词的条目（输入「李」只剩「李卫国」）；选中条目时把筛选词整段替换成 `@标记 `，筛选词不会残留在标记后面。纯文本计算收敛在 `web/js/storyboard/mention_filter.js`（`readMentionQuery` / `filterMentionItems` / `spliceMention`），分镜助手的 `.mention-popup` 与画面/视频提示词的 `.mention-dropdown` 共用同一套规则。
+
+- **匹配**：子串匹配，大小写 / 全半角不敏感（NFKC + 小写）；空筛选词列出全部。作用范围是当前 tab——角色 / 场景 / 道具按名称；全能参考下的首尾帧按钮按展示名（图1）或标记名（首帧图）一并筛；资产库 tab 见下。
+- **没有命中**：列表显示「没有匹配「筛选词」的角色」（i18n `msg_mention_no_match`；筛选词是用户输入，拼进 HTML 前转义）。
+- **结束提及**（关闭弹窗、正文保留）：筛选词里出现空白（空格 / 换行）；再按一次 `@`（以当前位置重新触发，筛选词从头算）；光标移出筛选词范围（方向键 / Home / End）；筛选词删空后再退格（吃掉这次退格，`@` 本就没写进正文，不误删）；Esc；点弹窗外面。
+- **键盘**：↑↓ 在可选项间移动高亮（首尾帧按钮在前、当前 tab 列表项在后），**Enter 选中高亮项而不是发送**——筛到一半误发会白扣算力；没有命中时 Enter 只关弹窗。弹窗没开时 Enter 照旧发送。
+- **中文输入法**：组词过程中的拼音不是最终文字，不参与筛选（列表保持不动），提交（`compositionend`）后才按最终文字筛；组词中的 Enter / 方向键 / 退格是给输入法的，不拦。发送分支同样不认组词确认的 Enter（WebKit 下 `isComposing=false` 但 `keyCode=229`，见 `isPlainEnter`）。
+- **资产库 tab**：带筛选词时不进目录，切 `search` 视图按 `keyword` 跨组搜索（`fetchMentionItemsPaged({ keyword })`，与 marketing_agent 同一模式）；输入 300ms 防抖后再发请求（`ASSET_MENTION_SEARCH_DEBOUNCE_MS`），等待期间上一轮结果先按新筛选词顶着显示（不闪成「加载中」），筛选词清空回分组目录。弹窗不在资产库 tab 时不为资产发搜索请求。
+- **工具栏 @ 按钮**：按下时不抢输入框焦点（`mousedown` preventDefault），输入框原本有焦点时，弹窗打开后可以直接接着打字筛选。
+- **会话过期**：提及过程中输入框被重建（后台任务完成重绘面板、正文换成了别的提示词）后触发点已失效，此时选中条目改为插在输入框当前光标处，不按过期位置替换（`insertSelectedChatMention` 校验筛选词仍在触发点上）。
+
+画面 / 视频提示词的 `.prompt-display` 编辑器是同一套规则的另一入口：`@` 后继续输入即筛选，选中插入 `【【角色】】` / `〖〖道具〗〗` / `@首帧图:xxxx`；替换筛选词前先用 `promptEditorSelectRange` 在 contenteditable 里圈住 `[触发点, 筛选词末尾)`，偏移按序列化后的纯文本计算（角色胶囊、换行是原子单位）。Enter 选中而不是换行，Esc 只关下拉、不退出编辑。
+
+测试：`web/tests/storyboard_mention_filter.test.js`（纯逻辑 + 弹窗渲染）、`web/tests/storyboard_mention_flow.test.js`（jsdom 里挂真实事件监听走通两条入口的端到端流程，含输入法组词 / 提交）。
+
 ### 上传与发送
 
-- 上传仍走 `POST /api/upload-agent-image`。
+- 上传仍走 `POST /api/upload-agent-image`。故事板侧固定传 `session_id='storyboard'`
+  （无 chat 会话的契约值）：服务端白名单放行该固定值并落盘 `upload/storyboard/pic/`
+  （独立于 `upload/marketing/pic/` 的会话孤儿清理范围；UUID 会话值仍落 marketing 目录）。
 - 发送时组装有序绝对 URL 列表 `reference_image_urls`，并带上 `image_mode`。
 - 后端视频目标：**`image_to_video.image_urls` 仅使用槽位列表**；角色/场景参考图只作为【参考图说明】文案，不混入 `image_urls`。
 - 槽位为空时 Agent 走 `generate_text_to_video`。
@@ -190,7 +211,7 @@ snapshot.ratio 优先于世界级 image_preferences 与默认 16:9**。仅改 sk
 
 读取已有偏好通过 `asyncio.to_thread` 执行，不阻塞 FastAPI 事件循环。
 
-导出（后续实现）按 `clip_to_audio_duration` 决定是否把视频裁到 `scene.duration`；关闭则使用完整生成视频。
+导出按 `clip_to_audio_duration` 决定是否把视频裁到 `scene.duration`：开启（默认）按分镜配音/估算时长截断或定格补齐；关闭则保留完整生成视频，镜时长取 `max(scene.duration, 视频真实时长)`。Web 导出使用当前齿轮设置并覆盖存量快照；Agent/CLI 未显式传值时按分镜快照执行，旧分镜缺少快照时按开启处理。
 
 ## 视频生成模式：独立 skill + 提示词精简 + 对话台词
 
@@ -211,7 +232,7 @@ skill 加载机制：ExpertAgent 用 `SkillLoader()` 无参实例化，默认目
 `_build_storyboard_agent_message` 在视频模式只渲染：
 
 - `【用户要求】`：用户在文本框输入的内容。
-- `【当前分镜】`：时长、全局画风、构图倾向、画幅比例、已有首帧 URL（**不含标题**，视频模型不需要）。
+- `【当前分镜】`：时长、全局画风、画幅比例、已有首帧 URL（**不含标题**，视频模型不需要）。
 - `【视频图片模式】` / `【视频生成参数】` / `【视频输入说明】`：模式、模型、`duration_seconds`、`resolution`、裁剪开关、首帧/尾帧/参考图 URL。
 - `【分镜对话/台词】` + `【台词交付协议】`：本分镜全部对话（见下）。
 
@@ -330,7 +351,7 @@ skill 加载机制：ExpertAgent 用 `SkillLoader()` 无参实例化，默认目
 
 前端会以 `page_size=1000` 请求 `/api/characters`、`/api/locations` 和 `/api/props`，后端 Query 上限必须与 `config.constant.ASSET_LIST_MAX_PAGE_SIZE` 保持一致；否则 FastAPI 会返回 422，导致分镜页面资产列表整体加载失败，角色/道具 chip 只能显示空占位。
 
-角色名自动 chip 化只处理道具标记外的普通文本，不能改写 `〖〖道具名〗〗` 内部内容。历史提示词中如果已经出现 `〖〖【【角色名】】道具名〗〗` 这类嵌套标记，前端会在渲染时把它归一化后再匹配道具库，优先匹配完整道具名，也兼容后缀道具名。
+角色名自动 chip 化只处理道具标记外的普通文本，不能改写 `〖〖道具名〗〗` 内部内容。历史提示词中如果已经出现 `〖〖【【角色名】】道具名〗〗` 这类嵌套标记，前端会在渲染时把它归一化后再匹配道具库，优先匹配完整道具名，也兼容后缀道具名。已知角色的单层 `【角色名】` 和三层及以上括号会先收成 `【【角色名】】` 再画芯片；已经包在括号里的名字不会再自动套一层。
 
 道具 chip 只在 `〖〖道具名〗〗` 能匹配到当前世界道具库时渲染；如果历史提示词中残留了大模型幻觉出的道具（例如当前道具库没有“足球”），前端会去掉外层道具标记并按普通文本显示，避免把不存在的道具误展示为可引用资产。
 

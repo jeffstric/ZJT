@@ -85,8 +85,20 @@ async function readJson(resp) {
     return data;
 }
 
+/** GET 请求附加时间戳参数（cache-buster）：登录态数据（分镜/拆分/3D 预览）
+ *  实时性优先。服务端已对 /api/ 响应加 Cache-Control: no-store，但该头只对
+ *  未来的响应生效——浏览器里已缓存的旧响应要硬刷新才能清掉，时间戳参数让
+ *  旧缓存立即失效（无需硬刷新）。POST/PUT/DELETE 带 body 不走 HTTP 缓存
+ *  语义，不加。 */
+function withCacheBuster(path, options = {}) {
+    const method = String(options.method || 'GET').toUpperCase();
+    if (method !== 'GET') return path;
+    const sep = path.includes('?') ? '&' : '?';
+    return `${path}${sep}_t=${Date.now()}`;
+}
+
 async function request(path, options = {}) {
-    const resp = await fetch(`${API_BASE}${path}`, {
+    const resp = await fetch(`${API_BASE}${withCacheBuster(path, options)}`, {
         ...options,
         headers: {
             ...authHeaders(options.body !== undefined),
@@ -163,6 +175,24 @@ export async function getStoryboard(storyboardId) {
 export async function getSpatialPreviews(storyboardId) {
     return request(`/${storyboardId}/spatial-previews`);
 }
+// [shot-conformity] 独立模块（shot_conformity.js）的接口封装：分镜成图 3D 一致性审查
+export async function getStoryboardShotConformity(storyboardId) {
+    return request(`/shot-conformity/storyboards/${storyboardId}`);
+}
+export async function getSceneShotConformity(sceneId, assetId = null) {
+    const qs = assetId ? `?asset_id=${encodeURIComponent(assetId)}` : '';
+    return request(`/shot-conformity/scenes/${sceneId}${qs}`);
+}
+export async function getSceneGenerationInputs(sceneId, assetId = null) {
+    const qs = assetId ? `?asset_id=${encodeURIComponent(assetId)}` : '';
+    return request(`/shot-conformity/scenes/${sceneId}/inputs${qs}`);
+}
+export async function reviewSceneShotConformity(sceneId, { assetId = null, force = true } = {}) {
+    return request(`/shot-conformity/scenes/${sceneId}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ asset_id: assetId ?? undefined, force }),
+    });
+}
 export async function updateStoryboard(storyboardId, data) {
     return request(`/${storyboardId}`, { method: 'PUT', body: JSON.stringify(data) });
 }
@@ -205,7 +235,7 @@ export async function smartInsertScene(storyboardId, data = {}) {
 
 // 剧本分段拆分任务接口（前缀 /api/script-split，与 storyboard 独立）
 async function requestSplit(path, options = {}) {
-    const resp = await fetch(`/api/script-split${path}`, {
+    const resp = await fetch(`/api/script-split${withCacheBuster(path, options)}`, {
         ...options,
         headers: {
             ...authHeaders(options.body !== undefined),
@@ -283,6 +313,10 @@ export async function updateScenePrompt(sceneId, promptJson) {
 /** 对话改机位：单轮 LLM 参数提取（不落库，前端应用后写回 three_scene_code）。 */
 export async function cameraChat(sceneId, payload) {
     return request(`/scene/${sceneId}/camera-chat`, { method: 'POST', body: JSON.stringify(payload) });
+}
+/** 对话调整站位/机位：单轮 LLM 提取实体移动补丁 + 可选新机位（不落库，前端应用后写回）。 */
+export async function threeSceneChat(sceneId, payload) {
+    return request(`/scene/${sceneId}/three-scene-chat`, { method: 'POST', body: JSON.stringify(payload) });
 }
 export async function deleteScene(sceneId) {
     return request(`/scene/${sceneId}`, { method: 'DELETE' });
@@ -374,6 +408,39 @@ export async function uploadSceneAsset(sceneId, file, {
 export async function generateSceneImage(sceneId, config = {}) {
     return request(`/scene/${sceneId}/generate-image`, { method: 'POST', body: JSON.stringify(config) });
 }
+
+// 场景朝向分桶缓存（scene_plate_angle_cache）：生图前置 ensure + 出图轮询。
+// ensure 返回 {status: not_needed|ready|need_build|submitted|failed, ...}；
+// config 可带 opposite_view_url（对面平视 3D 截图）与 top_view_url（俯视鸟瞰），
+// 服务端按实际可用项走 image_edit，缺省/失败降级纯 t2i；status 返回
+// {status: pending|ready|failed|submitted, ...}，submitted 时带新 project_id。
+export async function ensureScenePlate(sceneId, config = {}) {
+    return request(`/scene/${sceneId}/scene-plate/ensure`, { method: 'POST', body: JSON.stringify(config) });
+}
+export async function getScenePlateStatus(sceneId, { projectId, ratio = '', bucket = null } = {}) {
+    const params = new URLSearchParams({ project_id: String(projectId) });
+    if (ratio) params.set('ratio', ratio);
+    if (bucket != null) params.set('bucket', String(bucket));
+    return request(`/scene/${sceneId}/scene-plate/status?${params.toString()}`);
+}
+// 场景顶视图（由场景默认照片 AI 生成的俯视图）ensure：生图前兜底。
+// 幂等三态 {success, status: ready|generating|disabled, url?}；ready 直接可用，
+// generating 时前端短轮询，超时放行（后端注入侧回退默认场景照片）。
+export async function ensureLocationPhotoTopView(locationId) {
+    return request(`/location/${locationId}/photo-top-view/ensure`, { method: 'POST' });
+}
+// 补建分镜 3D 空间代码（three_scene_code）：效果模式拆分漏写 3D 的分镜，在补全
+// 分镜图前按需补建（复用拆分同一套生成契约与守卫链）。返回
+// {success, scene_id, three_scene_code, prompt_json, reused, diagnostics}；
+// 故事板未开启 3D 时 409 three_not_enabled。
+export async function supplementThreeScene(sceneId, config = {}) {
+    return request(`/scene/${sceneId}/supplement-three-scene`, { method: 'POST', body: JSON.stringify(config) });
+}
+// 重新生成本镜 3D 场景代码（force 覆盖既有代码并刷新「返回初始」基准）；
+// 响应同 supplementThreeScene，另带 regenerated=true。
+export async function regenerateThreeScene(sceneId, config = {}) {
+    return request(`/scene/${sceneId}/regenerate-three-scene`, { method: 'POST', body: JSON.stringify(config) });
+}
 export async function autoGenerateMissingImages(storyboardId, config = {}) {
     return request(`/${storyboardId}/auto-generate-missing-images`, {
         method: 'POST',
@@ -414,6 +481,13 @@ export async function getStoryboardTaskStatus(storyboardId, assetType = 'first_f
 }
 export async function getStoryboardImageBatchStatus(batchId) {
     return request(`/image-batches/${batchId}/status`);
+}
+
+export async function retryStoryboardImageBatch(batchId, itemIds = []) {
+    return request(`/image-batches/${batchId}/retry`, {
+        method: 'POST',
+        body: JSON.stringify({ item_ids: itemIds }),
+    });
 }
 
 export async function startSceneAgentChat(sceneId, data = {}) {
@@ -498,6 +572,11 @@ export async function exportFullVideo(storyboardId, options = {}) {
     const body = {
         include_subtitles: options.include_subtitles !== false,
     };
+    // 当前齿轮设置随导出透传，统一覆盖存量分镜的生成快照；
+    // 未传该字段的 Agent/CLI 调用仍按各分镜快照执行。
+    if (options.clip_to_audio_duration !== undefined) {
+        body.clip_to_audio_duration = options.clip_to_audio_duration !== false;
+    }
     // 字幕设置：显示方式（smart 逐句 / block 整段）与左右边距（画面宽比例）
     if (options.subtitle_mode) {
         body.subtitle_mode = options.subtitle_mode;

@@ -8,19 +8,23 @@ from services.storyboard_reference_prompt_service import (
     build_voice_casting_note,
     collect_character_voice_references,
     extract_speaking_character_ids,
+    extract_storyboard_reference_names,
+    normalize_character_mention_tokens,
     remove_storyboard_visual_suffix,
 )
 
 
 def test_visual_suffix_is_appended_at_tail_without_duplication():
+    """构图倾向 2026-12-08 起不再注入；画风照旧拼在尾部且幂等。"""
     prompt = append_storyboard_visual_suffix(
         "镜头内容\n图片风格：电影写实\n参考图说明：图1是场景。",
         style="电影写实",
         composition_preference="三分法构图",
     )
 
-    assert prompt.endswith("图片风格：电影写实\n构图倾向：三分法构图")
+    assert prompt.endswith("图片风格：电影写实")
     assert prompt.count("图片风格：电影写实") == 1
+    assert "构图倾向" not in prompt
 
     repeated = append_storyboard_visual_suffix(
         prompt,
@@ -35,6 +39,46 @@ def test_visual_suffix_is_appended_at_tail_without_duplication():
         composition_preference="三分法构图",
     )
     assert cleaned == "镜头内容\n参考图说明：图1是场景。"
+
+
+def test_legacy_composition_block_is_stripped_from_stored_prompt():
+    """历史分镜的画面提示词带着「构图倾向：」落库，重新生图时必须清掉。"""
+    legacy = "镜头内容\n构图倾向：三分法构图\n参考图说明：图1是场景。"
+
+    cleaned = append_storyboard_visual_suffix(legacy, style="电影写实")
+
+    assert "构图倾向" not in cleaned
+    assert cleaned.endswith("图片风格：电影写实")
+    assert "镜头内容" in cleaned and "参考图说明：图1是场景。" in cleaned
+
+
+def test_legacy_multiline_composition_block_is_stripped():
+    legacy = "镜头内容\n构图倾向：三分法构图\n动态平衡\n参考图说明：图1是场景。"
+
+    cleaned = append_storyboard_visual_suffix(legacy, style="")
+
+    assert "构图倾向" not in cleaned
+    assert "动态平衡" not in cleaned
+    assert cleaned == "镜头内容\n参考图说明：图1是场景。"
+
+
+def test_composition_suffix_returns_when_feature_flag_enabled(monkeypatch):
+    """回滚开关打开后恢复旧行为：构图倾向重新拼到尾部且幂等。"""
+    from config.constant import StoryboardFeatureFlags
+
+    monkeypatch.setattr(
+        StoryboardFeatureFlags, "COMPOSITION_PREFERENCE_SUFFIX_ENABLED", True
+    )
+
+    prompt = append_storyboard_visual_suffix(
+        "镜头内容",
+        style="电影写实",
+        composition_preference="三分法构图",
+    )
+    assert prompt.endswith("图片风格：电影写实\n构图倾向：三分法构图")
+    assert append_storyboard_visual_suffix(
+        prompt, style="电影写实", composition_preference="三分法构图"
+    ) == prompt
 
 
 def test_multiline_visual_suffix_is_idempotent_and_removable():
@@ -54,9 +98,8 @@ def test_multiline_visual_suffix_is_idempotent_and_removable():
 
     assert repeated == once
     assert repeated.count("图片风格：") == 1
-    assert repeated.count("构图倾向：") == 1
+    assert "构图倾向" not in repeated
     assert "图片风格：皮克斯3D动画\n高品质建模\n柔和电影光照" in repeated
-    assert "构图倾向：三分法构图\n动态平衡" in repeated
     assert remove_storyboard_visual_suffix(
         repeated,
         style=style,
@@ -477,6 +520,40 @@ def test_append_voice_casting_note_is_idempotent_and_skips_empty():
     prompt = append_voice_casting_note("镜头内容", note)
     assert prompt.endswith(note)
     assert append_voice_casting_note(prompt, note) == prompt
+
+
+def test_normalize_character_mention_tokens_collapses_bracket_depth():
+    names = ["赵志高", "王小胖"]
+    assert normalize_character_mention_tokens(
+        "中景：【赵志高】看向【【王小胖】】，旁边【【【赵志高】】】。",
+        names,
+    ) == "中景：【【赵志高】】看向【【王小胖】】，旁边【【赵志高】】。"
+    # 非角色单层括号、道具标记内部、裸名字都不改
+    raw = "拿起【扫帚】，〖〖【赵志高】哨子〗〗仍在赵志高手里。"
+    assert normalize_character_mention_tokens(raw, names) == raw
+
+
+def test_single_bracket_known_character_is_a_reference():
+    """分镜 2 真机：画面提示词是单层【赵志高】，角色在库中，必须能挂上参考图。"""
+    prompt_json = {"scene_desc": "中景：【赵志高】位于画面中偏右，拿起【扫帚】。"}
+    characters = [{"id": 5, "name": "赵志高", "reference_image": "/upload/character/zhao.png"}]
+    assert extract_storyboard_reference_names(prompt_json)["characters"] == []
+    assert extract_storyboard_reference_names(
+        prompt_json, known_character_names=["赵志高"]
+    )["characters"] == ["赵志高"]
+    # 三层括号即使没有角色表，也要剥掉多余括号
+    assert extract_storyboard_reference_names(
+        {"scene_desc": "【【【赵志高】】】撇嘴。"}
+    )["characters"] == ["赵志高"]
+
+    items = build_storyboard_reference_items(
+        prompt_json=prompt_json,
+        characters=characters,
+        location=None,
+    )
+    assert [(item["type"], item["name"], item["url"]) for item in items] == [
+        ("角色", "赵志高", "/upload/character/zhao.png"),
+    ]
     assert append_voice_casting_note("镜头内容", "") == "镜头内容"
 
 
@@ -524,6 +601,199 @@ def test_append_single_frame_guard_appends_and_is_idempotent():
     assert append_single_frame_guard("   ") == ""
 
 
+# ==================== 3D 空间参考图（spatial_reference_image） ====================
+
+def _snapshot(camera=None, url="https://cdn.test/spatial.jpg"):
+    return {"url": url, "camera": camera, "generated_at": "2026-10-27T10:00:00Z"}
+
+
+def _shot_camera():
+    return {
+        "eye": {"x": -1.8, "y": 1.2, "z": 0.5},
+        "target": {"x": 0.0, "y": 0.9, "z": 0.0},
+        "fov": 55,
+    }
+
+
+def _spatial_prompt(camera=None, code="setCamera(-1.8, 1.2, 0.5, 0, 0.9, 0, 55);"):
+    from services.storyboard_spatial import extract_last_set_camera
+
+    prompt = {"three_scene_code": code}
+    snapshot_camera = camera
+    if snapshot_camera is None and code:
+        snapshot_camera = extract_last_set_camera(code)
+    if snapshot_camera is not None:
+        prompt["spatial_reference_image"] = _snapshot(snapshot_camera)
+    return prompt
+
+
+def test_cameras_match_tolerates_rounding_but_not_real_change():
+    from services.storyboard_reference_prompt_service import cameras_match
+
+    base = _shot_camera()
+    assert cameras_match(base, _shot_camera()) is True
+    # rewriteSetCamera 落库 2 位小数舍入误差在容差内
+    rounded = {
+        "eye": {"x": -1.8, "y": 1.2, "z": 0.5},
+        "target": {"x": 0.004, "y": 0.9, "z": 0.0},
+        "fov": 55.004,
+    }
+    assert cameras_match(base, rounded) is True
+    # 机位真实变化（超出容差）必须判不一致
+    moved = {
+        "eye": {"x": -1.8, "y": 2.6, "z": 0.5},
+        "target": {"x": 0.0, "y": 0.9, "z": 0.0},
+        "fov": 55,
+    }
+    assert cameras_match(base, moved) is False
+    assert cameras_match(base, None) is False
+    assert cameras_match(None, base) is False
+
+
+def test_build_spatial_reference_item_returns_item_when_fresh():
+    from services.storyboard_reference_prompt_service import build_spatial_reference_item
+
+    item = build_spatial_reference_item(_spatial_prompt())
+    assert item == {
+        "type": "3D空间参考",
+        "name": "",
+        "url": "https://cdn.test/spatial.jpg",
+        "source_type": "spatial",
+    }
+
+
+def test_build_spatial_reference_item_skips_stale_snapshot():
+    from services.storyboard_reference_prompt_service import build_spatial_reference_item
+
+    changed_camera = {
+        "eye": {"x": 3.0, "y": 1.2, "z": 0.5},
+        "target": {"x": 0.0, "y": 0.9, "z": 0.0},
+        "fov": 55,
+    }
+    # 代码机位已改，快照机位仍是旧值 → 过期不注入
+    assert build_spatial_reference_item(_spatial_prompt(camera=changed_camera)) is None
+
+
+def test_build_spatial_reference_item_edge_cases():
+    from services.storyboard_reference_prompt_service import build_spatial_reference_item
+
+    # 无快照 / 快照无 URL → None
+    assert build_spatial_reference_item({"three_scene_code": "setCamera(1,2,3,0,1,0);"}) is None
+    assert build_spatial_reference_item({"spatial_reference_image": _snapshot(url="")}) is None
+    assert build_spatial_reference_item({}) is None
+    # 代码无 setCamera（如直接操作 camera.position）：无法比对，有快照即注入
+    unverifiable = {
+        "three_scene_code": "camera.position.set(1, 2, 3);",
+        "spatial_reference_image": _snapshot(_shot_camera()),
+    }
+    assert build_spatial_reference_item(unverifiable) is not None
+    # 无代码（存量 JSON 方案）同样无法比对
+    assert build_spatial_reference_item({"spatial_reference_image": _snapshot(_shot_camera())}) is not None
+
+
+def test_has_spatial_reference_item_detector():
+    from services.storyboard_reference_prompt_service import has_spatial_reference_item
+
+    assert has_spatial_reference_item([{"source_type": "spatial"}]) is True
+    assert has_spatial_reference_item([{"source_type": "character"}]) is False
+    assert has_spatial_reference_item([]) is False
+
+
+# ==================== 本镜绿标鸟瞰注入项（路线A，2026-11-21 拍板） ====================
+
+def test_build_shot_top_view_item_returns_item_when_fresh():
+    from services.storyboard_reference_prompt_service import build_shot_top_view_item
+
+    prompt = {"three_scene_code": "setCamera(-1.8, 1.2, 0.5, 0, 0.9, 0, 55);"}
+    prompt["shot_top_view_image"] = _snapshot(_shot_camera(), url="https://cdn.test/topview.png")
+    item = build_shot_top_view_item(prompt)
+    assert item == {
+        "type": "3D俯视鸟瞰",
+        "name": "",
+        "url": "https://cdn.test/topview.png",
+        "source_type": "shot_top_view",
+    }
+
+
+def test_build_shot_top_view_item_skips_stale_snapshot():
+    from services.storyboard_reference_prompt_service import build_shot_top_view_item
+
+    prompt = {"three_scene_code": "setCamera(-1.8, 1.2, 0.5, 0, 0.9, 0, 55);"}
+    # 机位已改未重渲 → 过期不注入（与 build_spatial_reference_item 同保鲜契约）
+    prompt["shot_top_view_image"] = _snapshot({
+        "eye": {"x": 9.0, "y": 1.2, "z": 0.5},
+        "target": {"x": 0.0, "y": 0.9, "z": 0.0},
+        "fov": 55,
+    })
+    assert build_shot_top_view_item(prompt) is None
+
+
+def test_build_shot_top_view_item_edge_cases():
+    from services.storyboard_reference_prompt_service import build_shot_top_view_item
+
+    code = "setCamera(-1.8, 1.2, 0.5, 0, 0.9, 0, 55);"
+    assert build_shot_top_view_item({}) is None
+    assert build_shot_top_view_item({"three_scene_code": code}) is None
+    assert build_shot_top_view_item({"three_scene_code": code, "shot_top_view_image": _snapshot(url="")}) is None
+    # 代码无 setCamera（无法比对）：有快照即注入
+    unverifiable = {
+        "three_scene_code": "camera.position.set(1, 2, 3);",
+        "shot_top_view_image": _snapshot(_shot_camera()),
+    }
+    assert build_shot_top_view_item(unverifiable) is not None
+
+
+# ==================== 机位截图真实角色可见性（three_shot_actor_visibility） ====================
+
+def test_resolve_three_shot_actor_visibility_returns_fresh_actors():
+    from services.storyboard_reference_prompt_service import resolve_three_shot_actor_visibility
+
+    prompt = {
+        "three_scene_code": "setCamera(-1.8, 1.2, 0.5, 0, 0.9, 0, 55);",
+        "three_shot_actor_visibility": {
+            "camera": _shot_camera(),
+            "aspect": 9 / 16,
+            "actors": {"李卫国": False, "王小胖": True, "坏值": "yes"},
+        },
+    }
+
+    assert resolve_three_shot_actor_visibility(prompt, aspect=9 / 16) == {
+        "李卫国": False,
+        "王小胖": True,
+    }
+
+
+def test_resolve_three_shot_actor_visibility_rejects_stale_camera_or_aspect():
+    from services.storyboard_reference_prompt_service import resolve_three_shot_actor_visibility
+
+    prompt = {
+        "three_scene_code": "setCamera(-1.8, 1.2, 0.5, 0, 0.9, 0, 55);",
+        "three_shot_actor_visibility": {
+            "camera": _shot_camera(),
+            "aspect": 9 / 16,
+            "actors": {"李卫国": False},
+        },
+    }
+    assert resolve_three_shot_actor_visibility(prompt, aspect=16 / 9) is None
+
+    prompt["three_shot_actor_visibility"]["camera"] = {
+        "eye": {"x": 9.0, "y": 1.2, "z": 0.5},
+        "target": {"x": 0.0, "y": 0.9, "z": 0.0},
+        "fov": 55,
+    }
+    assert resolve_three_shot_actor_visibility(prompt, aspect=9 / 16) is None
+
+
+def test_resolve_three_shot_actor_visibility_rejects_malformed_payload():
+    from services.storyboard_reference_prompt_service import resolve_three_shot_actor_visibility
+
+    assert resolve_three_shot_actor_visibility({}) is None
+    assert resolve_three_shot_actor_visibility({"three_shot_actor_visibility": "bad"}) is None
+    assert resolve_three_shot_actor_visibility({
+        "three_shot_actor_visibility": {"actors": {"甲": "false"}},
+    }) is None
+
+
 def test_append_limb_integrity_guard_appends_and_is_idempotent():
     from services.storyboard_reference_prompt_service import (
         append_limb_integrity_guard,
@@ -567,3 +837,22 @@ def test_append_scene_no_people_guard_appends_and_is_idempotent():
     # 空 prompt 原样返回
     assert append_scene_no_people_guard("") == ""
     assert append_scene_no_people_guard("   ") == ""
+
+
+def test_reference_legend_priority_covers_three_shot_source():
+    """three_shot 是主流程的自动机位截图，也必须带参考优先级。
+
+    门窗那句（REFERENCE_PRIORITY_DOOR_NOTE）自 2026-12-08 起改为按需注入：
+    只有构图指令含【门窗状态】时才拼，因此默认不带，include_door_note=True 才带。
+    """
+    three_shot = [{"type": "3D空间构图", "name": "本镜机位", "source_type": "three_shot"}]
+    prompt = append_reference_legend("请生成", three_shot)
+    assert "参考图使用优先级" in prompt
+    assert "不得覆盖 3D 空间的结构、人物位置、门窗位置及开闭状态" in prompt
+    assert "不得自行画成敞开" not in prompt
+    assert "不得自行画成敞开" in append_reference_legend(
+        "请生成", three_shot, include_door_note=True
+    )
+
+    location_only = [{"type": "场景", "name": "305室内", "source_type": "location"}]
+    assert "参考图使用优先级" not in append_reference_legend("请生成", location_only)

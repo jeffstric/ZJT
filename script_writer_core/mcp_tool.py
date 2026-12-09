@@ -26,6 +26,9 @@ from config.constant import (
     AGENT_CHECK_TOOL_WAIT_SECONDS,
     AGENT_CHECK_TOOL_POLL_INTERVAL_SECONDS,
     AGENT_TASK_IN_PROGRESS_STATUSES,
+    ASSET_REFERENCE_IMAGE_ASPECT_RATIO,
+    ASSET_REFERENCE_LANDSCAPE_GUARD_MAX_PROMPT_CHARS,
+    ASSET_REFERENCE_LANDSCAPE_GUARD_TEXT,
     DIGITAL_HUMAN_WAN22_MAX_TEXT_SECONDS,
     DIGITAL_HUMAN_SPEECH_CHARS_PER_SECOND,
     DIGITAL_HUMAN_SEGMENT_MAX_TOTAL_SECONDS,
@@ -271,6 +274,9 @@ def _resolve_image_ratio_and_size_from_prefs(
     2. 世界级 image_preferences（营销页齿轮等）
     3. 调用方传入的 aspect_ratio / image_size
 
+    资产参考图（角色/场景/道具）不在此处处理：调用方解析完后用
+    _lock_asset_reference_ratio 把画幅强制回 16:9。
+
     返回 (aspect_ratio, image_size, image_size_source)。
     image_size_source: argument | snapshot | preference | default
     """
@@ -300,6 +306,52 @@ def _resolve_image_ratio_and_size_from_prefs(
             image_size_source = "preference"
 
     return aspect_ratio, image_size, image_size_source
+
+
+def _is_asset_reference_ratio(ratio: Any) -> bool:
+    return str(ratio or "").strip().lower() == ASSET_REFERENCE_IMAGE_ASPECT_RATIO
+
+
+def _append_asset_landscape_guard(prompt: str) -> str:
+    """资产图被强制回 16:9 时，给自由文本提示词补一句横向构图声明（幂等）。
+
+    原提示词已很长时不再追加，避免把逼近模型提示词上限的提示词顶超限。
+    宫格提示词是 JSON，调用方不得对其使用本函数。
+    """
+    text = str(prompt or "")
+    guard = ASSET_REFERENCE_LANDSCAPE_GUARD_TEXT
+    if not text or guard in text:
+        return text
+    if len(text) >= ASSET_REFERENCE_LANDSCAPE_GUARD_MAX_PROMPT_CHARS:
+        return text
+    return f"{text.rstrip()}\n\n{guard}"
+
+
+def _lock_asset_reference_ratio(
+    item_type: Any,
+    aspect_ratio: str,
+    prompt: str = "",
+    *,
+    is_grid: bool = False,
+) -> Tuple[str, str]:
+    """资产参考图（角色/场景/道具及其宫格、角色变体）画幅强制 16:9，返回 (比例, 提示词)。
+
+    LLM 传参、世界图片偏好、任务快照里的画幅（如竖屏短剧的 9:16）对资产图一律不生效：
+    资产参考图是分镜首帧 / 子场景 i2i / 角色参考链的素材底图，画幅必须稳定。
+    分镜首帧/空镜底图（item_type 8/9）与不绑定 item 的通用生图（None/0）原样返回。
+    自由文本提示词且原请求画幅不是 16:9 时追加横向构图守卫，抵消提示词里可能已写入的
+    竖屏构图描述；宫格提示词是 JSON，不追加。
+    """
+    if not ItemType.is_asset_reference(item_type):
+        return aspect_ratio, prompt
+    if not _is_asset_reference_ratio(aspect_ratio):
+        logger.info(
+            f"[ASSET-RATIO] 资产参考图画幅锁定 {ASSET_REFERENCE_IMAGE_ASPECT_RATIO}: "
+            f"item_type={item_type}, 原请求画幅={aspect_ratio}"
+        )
+        if not is_grid:
+            prompt = _append_asset_landscape_guard(prompt)
+    return ASSET_REFERENCE_IMAGE_ASPECT_RATIO, prompt
 
 
 def _resolve_image_size_for_model(config, image_size: Optional[str], image_size_source: str = "argument"):
@@ -1063,7 +1115,7 @@ def check_image_status(user_id: str, world_id: str, auth_token: str, project_id:
     通过 project_id 查询图片生成结果（任务仍生成中时会同步等待一段时间再返回）
 
     后台 scheduler 会自动轮询 ComfyUI 状态并更新数据库，本函数直接读取数据库状态；
-    若任务仍为 queued/processing，会在服务端同步等待并重查（最长约 20 秒），
+    若任务仍为 queued/processing，会在服务端同步等待并重查（最长约 60 秒），
     尽量在单次调用内拿到终态，无需高频重复查询。
 
     Args:
@@ -1093,7 +1145,8 @@ def check_image_status(user_id: str, world_id: str, auth_token: str, project_id:
             if _is_in_progress_status(result):
                 result['message'] = (
                     f'任务仍在处理中（本次已等待约 {waited} 秒）。图片生成通常需要 30-120 秒，'
-                    f'请稍后再次查询，无需高频重试。'
+                    f'排队任务较多时可能需要数分钟，这是正常现象——请过 30-60 秒再调用本查询，'
+                    f'任务完成后会自动落库，无需重发生成、也不要就此向用户提问打断创作流程。'
                 )
 
         return result
@@ -1174,7 +1227,7 @@ def edit_image(user_id: str, world_id: str, auth_token: str, prompt: str,
         auth_token: 认证令牌（必填）
         prompt: 图片编辑指令（必填），例如："将背景替换为海滩"、"转为水彩画风格"
         image_url: 原始图片URL（必填），支持多张图片，用英文逗号分隔。需要编辑的源图片地址。
-        aspect_ratio: 图片宽高比（默认：16:9）
+        aspect_ratio: 图片宽高比（默认：16:9）。绑定资产（item_type 1/2/3/7）时被强制为 16:9，传入其他值不生效
         count: 生成图片数量（默认：1）
         image_size: 图片分辨率（可选），如 1K/2K/3K/4K
         item_type: 物品类型（可选）：1=角色, 2=地点, 3=道具, 7=角色变体图。传入后会绑定后台任务并自动写回对应字段
@@ -1319,6 +1372,8 @@ def edit_image(user_id: str, world_id: str, auth_token: str, prompt: str,
             generation_snapshot=generation_snapshot,
             lock_ratio=lock_ratio,
         )
+        # 绑定到角色/场景/道具（含角色变体）的参考图画幅固定 16:9，上面的解析结果对其不生效
+        aspect_ratio, prompt = _lock_asset_reference_ratio(item_type, aspect_ratio, prompt)
         # 生成数量同样按「已由系统注入」语义处理：界面偏好覆盖 LLM 传参。
         # lock_count 留给显式指定张数的调用方（CLI 直连），避免世界偏好改写扣费张数
         if not lock_count:
@@ -2104,7 +2159,7 @@ def read_world(user_id: str, world_id: str, auth_token: str, limit: Optional[int
         limit: 字符数限制（可选），不填则输出所有内容
     
     Returns:
-        dict: 操作结果，包含success状态和世界所有字段（story_outline, visual_style, era_environment, color_language, composition_preference）
+        dict: 操作结果，包含success状态和世界所有字段（story_outline, visual_style, era_environment, color_language）
     """
     try:
         # 验证上下文
@@ -2141,7 +2196,6 @@ def read_world(user_id: str, world_id: str, auth_token: str, limit: Optional[int
             'visual_style': _truncate_content(world_data.get('visual_style', ''), limit),
             'era_environment': _truncate_content(world_data.get('era_environment', ''), limit),
             'color_language': _truncate_content(world_data.get('color_language', ''), limit),
-            'composition_preference': _truncate_content(world_data.get('composition_preference', ''), limit),
             'message': f'成功读取世界 "{world_data.get("name", "")}" 的完整信息'
         }
         
@@ -2158,8 +2212,7 @@ def update_world(
     story_type: str = None,
     visual_style: str = None,
     era_environment: str = None,
-    color_language: str = None,
-    composition_preference: str = None
+    color_language: str = None
 ) -> Dict[str, Any]:
     """
     更新当前世界的信息 - MCP工具函数
@@ -2172,14 +2225,13 @@ def update_world(
         visual_style: 画面风格（可选）
         era_environment: 时代环境（可选）
         color_language: 色彩语言（可选）
-        composition_preference: 构图倾向（可选）
     
     Returns:
         dict: 操作结果，包含success状态和相关信息
     """
     try:
         # 验证至少有一个字段需要更新
-        if all(v is None for v in [story_outline, story_type, visual_style, era_environment, color_language, composition_preference]):
+        if all(v is None for v in [story_outline, story_type, visual_style, era_environment, color_language]):
             return {
                 'success': False,
                 'error': '至少需要提供一个字段进行更新'
@@ -2208,8 +2260,6 @@ def update_world(
             world_data['era_environment'] = era_environment
         if color_language is not None:
             world_data['color_language'] = color_language
-        if composition_preference is not None:
-            world_data['composition_preference'] = composition_preference
         
         # 保存更新后的世界信息
         success = file_manager.save_world(world_data, user_id, world_id)
@@ -2231,8 +2281,6 @@ def update_world(
             updated_fields.append('era_environment')
         if color_language is not None:
             updated_fields.append('color_language')
-        if composition_preference is not None:
-            updated_fields.append('composition_preference')
         
         return {
             'success': True,
@@ -3790,7 +3838,7 @@ MCP_TOOLS = [
     },
     {
         "name": "read_world",
-        "description": "读取当前世界的完整信息，包括故事大纲、画面风格、时代环境、色彩语言、构图倾向等",
+        "description": "读取当前世界的完整信息，包括故事大纲、画面风格、时代环境、色彩语言等",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3804,7 +3852,7 @@ MCP_TOOLS = [
     },
     {
         "name": "update_world",
-        "description": "更新当前世界的信息，可以更新故事大纲、画面风格、时代环境、色彩语言、构图倾向等字段",
+        "description": "更新当前世界的信息，可以更新故事大纲、画面风格、时代环境、色彩语言等字段",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3828,10 +3876,6 @@ MCP_TOOLS = [
                 "color_language": {
                     "type": "string",
                     "description": "色彩语言（可选）"
-                },
-                "composition_preference": {
-                    "type": "string",
-                    "description": "构图倾向（可选）"
                 }
             },
             "required": []
@@ -3972,7 +4016,7 @@ MCP_TOOLS = [
     },
     {
         "name": "generate_text_to_image",
-        "description": "文本生图（非阻塞）。发起图片生成请求，立即返回project_ids。返回结果包含 model_used、image_size_used、computing_power_required 等算力信息。注意：生图模型由用户在前端界面选择，不同模型算力价格不同，请先调用 get_text_to_image_model_info 了解当前模型。覆盖已有 reference_image 时必须传 force_update_exist_image=true，且仅限本单图工具；4宫格工具不支持强制覆盖。",
+        "description": "文本生图（非阻塞）。发起图片生成请求，立即返回project_ids。返回结果包含 model_used、image_size_used、computing_power_required 等算力信息。注意：生图模型由用户在前端界面选择，不同模型算力价格不同，请先调用 get_text_to_image_model_info 了解当前模型。覆盖已有 reference_image 时必须传 force_update_exist_image=true，且仅限本单图工具；4宫格工具不支持强制覆盖。角色/场景/道具参考图（传 item_type=1/2/3）固定 16:9 横屏：即使故事板画幅或任务描述要求竖屏，参考图仍按 16:9 生成，提示词必须按横向（landscape）构图描述，不得写竖屏/vertical/9:16 构图。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3982,7 +4026,7 @@ MCP_TOOLS = [
                 },
                 "aspect_ratio": {
                     "type": "string",
-                    "description": "【已由系统注入，无需传入】图片宽高比。用户在界面上已选择，系统会自动应用。"
+                    "description": "【已由系统注入，无需传入】图片宽高比。用户在界面上已选择，系统会自动应用。绑定角色/场景/道具（item_type=1/2/3）时固定为 16:9 横屏，传入其他值不生效。"
                 },
                 "count": {
                     "type": "integer",
@@ -4101,7 +4145,7 @@ MCP_TOOLS = [
     },
     {
         "name": "check_image_status",
-        "description": "通过 project_id 查询图片生成结果。后台会自动跟踪生图进度，调用此函数直接从数据库读取最终状态和图片URL。适用于不绑定item的通用生图场景（如营销图片）。若图片仍在生成中，本函数会在服务端自动等待并重查（最长约20秒）后才返回，因此无需高频重复调用；返回 processing 时稍等片刻再查即可。",
+        "description": "通过 project_id 查询图片生成结果。后台会自动跟踪生图进度，调用此函数直接从数据库读取最终状态和图片URL。适用于不绑定item的通用生图场景（如营销图片）。若图片仍在生成中，本函数会在服务端自动等待并重查（最长约60秒）后才返回，因此无需高频重复调用；返回 processing 时稍等片刻再查即可。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4159,7 +4203,7 @@ MCP_TOOLS = [
                 },
                 "duration_seconds": {
                     "type": "integer",
-                    "description": "【已由系统注入，无需传入】视频时长（秒）。用户在界面上已选择，系统会自动应用。"
+                    "description": "视频时长（秒）。[用户视频偏好]中时长为具体值时由系统注入，无需传入；为 auto（自动）时必须由你根据提示词内容与叙事需要灵活选定并显式传入——单镜头/简单画面选短档（如 5 秒），多镜头/完整叙事才选长档，不要默认最长。可选档位见 list_video_models 返回的 supported_durations。"
                 },
                 "count": {
                     "type": "integer",
@@ -4189,7 +4233,7 @@ MCP_TOOLS = [
                 },
                 "duration_seconds": {
                     "type": "integer",
-                    "description": "【已由系统注入，无需传入】视频时长（秒）。用户在界面上已选择，系统会自动应用。"
+                    "description": "视频时长（秒）。[用户视频偏好]中时长为具体值时由系统注入，无需传入；为 auto（自动）时必须由你根据提示词内容与叙事需要灵活选定并显式传入——单镜头/简单画面选短档（如 5 秒），多镜头/完整叙事才选长档，不要默认最长。可选档位见 list_video_models 返回的 supported_durations。"
                 },
                 "count": {
                     "type": "integer",
@@ -4293,7 +4337,7 @@ MCP_TOOLS = [
     },
     {
         "name": "check_reference_audio_status",
-        "description": "查询参考音频生成任务状态。后台 scheduler 会自动轮询 RunningHub 状态并更新数据库。若音频仍在生成中（queued/processing），本函数会在服务端自动等待并重查（最长约20秒）后才返回，因此无需高频重复调用；返回 processing 时稍等片刻再查即可。",
+        "description": "查询参考音频生成任务状态。后台 scheduler 会自动轮询 RunningHub 状态并更新数据库。若音频仍在生成中（queued/processing），本函数会在服务端自动等待并重查（最长约60秒）后才返回，因此无需高频重复调用；返回 processing 时稍等片刻再查即可。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4413,7 +4457,7 @@ MCP_TOOLS = [
                 },
                 "aspect_ratio": {
                     "type": "string",
-                    "description": "图片宽高比（默认：16:9）",
+                    "description": "角色参考图固定 16:9 横屏，无需传入；传入其他值不生效。提示词按横向（landscape）构图描述，不得写竖屏/vertical/9:16 构图。",
                     "default": "16:9"
                 },
                 "force_update": {
@@ -4777,7 +4821,7 @@ def check_reference_audio_status(user_id: str, world_id: str, auth_token: str,
     查询参考音频生成任务状态 - MCP工具函数（任务仍生成中时会同步等待一段时间再返回）
 
     后台 scheduler 会自动轮询 RunningHub 状态并更新数据库，本函数直接读取数据库中的任务状态；
-    若任务仍为 queued/processing，会在服务端同步等待并重查（最长约 20 秒），
+    若任务仍为 queued/processing，会在服务端同步等待并重查（最长约 60 秒），
     尽量在单次调用内拿到终态，无需高频重复查询。
     task_id 为 create_and_schedule 返回的 async_tasks 表主键。
 
@@ -4806,7 +4850,7 @@ def check_reference_audio_status(user_id: str, world_id: str, auth_token: str,
             if _is_in_progress_status(result):
                 result['message'] = (
                     f'任务仍在处理中（本次已等待约 {waited} 秒）。音频生成通常需要 30-90 秒，'
-                    f'请稍后再次查询，无需高频重试。'
+                    f'请过 30-60 秒再调用本查询，无需高频重试、也不要就此向用户提问。'
                 )
 
         return result
@@ -5167,7 +5211,7 @@ def generate_text_to_image(user_id: str, world_id: str, auth_token: str, prompt:
         world_id: 世界ID（必填）
         auth_token: 认证令牌（必填）
         prompt: 图片描述提示词（必填）
-        aspect_ratio: 图片宽高比（默认：16:9）
+        aspect_ratio: 图片宽高比（默认：16:9）。绑定资产（item_type 1-7）时被强制为 16:9，传入其他值不生效
         count: 生成图片数量（默认：1）
         image_size: 图片分辨率（可选），如 1K/2K/3K/4K，不填则使用模型默认值。
                     4宫格生成时自动使用模型支持的最大尺寸，无需手动指定。
@@ -5319,6 +5363,12 @@ def generate_text_to_image(user_id: str, world_id: str, auth_token: str, prompt:
                 count = _resolve_generation_count_from_prefs(user_id, world_id, count)
         else:
             image_size_source = "argument" if image_size else "default"
+
+        # 角色/场景/道具参考图（单图与宫格）画幅固定 16:9：上面的解析结果与 LLM 传参对其不生效，
+        # 世界配置竖屏时也不出竖图（分镜首帧/空镜底图宫格 item_type=8/9 不受影响）
+        aspect_ratio, prompt = _lock_asset_reference_ratio(
+            item_type, aspect_ratio, prompt, is_grid=is_grid
+        )
 
         # 准备请求数据
         request_data = {
@@ -5756,7 +5806,7 @@ def submit_grid_image_task(
         user_id / world_id / auth_token: 用户/世界/认证。
         item_names: 各格子名称（placeholder 占位项会被切图时跳过）。
         prompts: 各格子提示词。
-        item_type: ItemType 宫格类型（4=角色四宫格, 5=场景四宫格, 6=道具四宫格, 8=分镜首帧宫格）。
+        item_type: ItemType 宫格类型（4=角色四宫格, 5=场景四宫格, 6=道具四宫格, 8=分镜首帧宫格, 9=分镜空镜底图宫格）。
         grid_size: GridConfig.SIZE_2X2(4) 或 GridConfig.SIZE_3X3(9)。
         mode: "text_to_image" 或 "image_edit"。
         reference_images: i2i 模式下的参考图列表，每项 {"url": str, "role_description": str}。
@@ -5769,7 +5819,7 @@ def submit_grid_image_task(
         aspect_ratio: 宫格整体画幅，缺省回退 16:9。
         image_size: 可选图片尺寸，写入任务记录供重试复原。
         grid_cells: 可选的格子绑定元数据，分镜首帧宫格用来驱动后续拆图写回。
-        global_visual_guidance: 可选的宫格级画风、构图倾向及应用规则，仅在根节点出现一次。
+        global_visual_guidance: 可选的宫格级画风及应用规则，仅在根节点出现一次。
         task_type: 显式生图模型 task_id（统一配置 id）。来自上层批任务创建时锁定的
             模型快照，传入后原样使用（类别不兼容时明确报错，禁止静默换模型）；
             未传入时回退到用户偏好/默认模型解析，并打 warning 让隐式解析点在日志中现形。
@@ -5788,7 +5838,12 @@ def submit_grid_image_task(
         return {'success': False, 'error': f'无效的 mode={mode}，必须为 text_to_image 或 image_edit'}
 
     item_info = ItemType.GRID_MAP[item_type]
-    resolved_aspect_ratio = str(aspect_ratio or "16:9").strip() or "16:9"
+    # 角色/场景/道具宫格画幅固定 16:9；分镜首帧/空镜底图宫格（8/9）沿用调用方画幅
+    resolved_aspect_ratio, _ = _lock_asset_reference_ratio(
+        item_type,
+        str(aspect_ratio or "16:9").strip() or "16:9",
+        is_grid=True,
+    )
 
     # 数量校验：placeholder 不计入有效项，但总长度需等于 grid_size
     if len(item_names) != grid_size:
@@ -5836,7 +5891,7 @@ def submit_grid_image_task(
     if isinstance(global_visual_guidance, dict):
         normalized_global_guidance = {
             key: str(global_visual_guidance.get(key) or "").strip()
-            for key in ("image_style", "composition_preference", "application_rule")
+            for key in ("image_style", "application_rule")
             if str(global_visual_guidance.get(key) or "").strip()
         }
         if normalized_global_guidance:
@@ -6033,7 +6088,10 @@ def submit_grid_image_task(
             is_grid=True,
             max_retries=(
                 GridConfig.STORYBOARD_FIRST_FRAME_VALIDATION_MAX_RETRIES
-                if item_type == ItemType.STORYBOARD_FIRST_FRAME_GRID
+                if item_type in (
+                    ItemType.STORYBOARD_FIRST_FRAME_GRID,
+                    ItemType.STORYBOARD_SCENE_PLATE_GRID,
+                )
                 else (
                     GridConfig.LOCATION_REFERENCE_VALIDATION_MAX_RETRIES
                     if item_type == ItemType.LOCATION_GRID
@@ -6289,7 +6347,8 @@ def generate_character_variant_image(user_id: str, world_id: str, auth_token: st
         character_name: 角色名称（必填），如"豆包"
         variant_label: 变体标签（必填），如"晚礼服"、"战斗装"，用于在 reference_images 中标识该变体
         variant_prompt: 三视角提示词（必填），强调保持参考图人物身份一致，仅改变服装/造型
-        aspect_ratio: 图片宽高比（默认：16:9）
+        aspect_ratio: 仅为向后兼容保留。变体图与角色主图同为资产参考图，画幅在内部
+                      （edit_image，item_type=7）固定为 16:9，传入其他值不生效
         force_update: 是否覆盖已有同标签变体图（默认：False）
 
     Returns:
