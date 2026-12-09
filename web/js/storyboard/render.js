@@ -13,6 +13,7 @@ import state, {
     getReferenceToVideoSlotModels,
     modelNeedsFaceMask,
     isEnterpriseEdition,
+    isSpatialGenerationAvailable,
     getVideoSupportedDurations,
     getSplitVideoModel,
     getSplitMaxShotDurationOptions,
@@ -638,6 +639,19 @@ function renderGridPerspective(scene) {
     return `<div class="card-perspective" title="${escapeHtml(perspective)}">${escapeHtml(truncateText(perspective, 22))}</div>`;
 }
 
+/** 分镜卡「3D」入口：无空间数据时不展示；商业能力不可用时保留入口但置灰并说明原因。 */
+export function renderSpatialPreviewButton(scene) {
+    if (state.directorStageGenerated === false || !hasSpatialLayout(scene)) return '';
+    const spatialAvailable = isSpatialGenerationAvailable();
+    const title = spatialAvailable
+        ? i18nT('title_open_spatial_preview', '3D 空间布局预览')
+        : i18nT('title_spatial_community_locked', '3D 空间为商业版功能，社区版/开源版暂不可用');
+    const lockedAttrs = spatialAvailable
+        ? ''
+        : ' aria-disabled="true" data-spatial-locked="true"';
+    return `<button type="button" class="${spatialAvailable ? '' : 'is-spatial-locked'}" data-action="open-spatial-preview" data-id="${scene.id}"${lockedAttrs} title="${escapeHtmlAttr(title)}">3D</button>`;
+}
+
 /** 单张 Grid 卡片（cell 含 insert slot），renderGridInner / 局部刷新共用 */
 function renderStoryboardCardCell(scene, nextScene) {
     if (!scene) return '';
@@ -664,7 +678,7 @@ function renderStoryboardCardCell(scene, nextScene) {
                         ${showActName ? `<div class="card-act-name">${actNameTag(scene)}</div>` : ''}
                         ${selecting ? '' : `<div class="storyboard-card-actions">
                             <button data-action="edit-scene" data-id="${scene.id}">${icon('edit', 14)} ${i18nT('btn_edit', '编辑')}</button>
-                            ${(state.directorStageGenerated !== false && hasSpatialLayout(scene)) ? `<button data-action="open-spatial-preview" data-id="${scene.id}" title="${i18nT('title_open_spatial_preview', '3D 空间布局预览')}">3D</button>` : ''}
+                            ${renderSpatialPreviewButton(scene)}
                             <button data-action="duplicate-scene" data-id="${scene.id}"${state.duplicatingSceneId === scene.id ? ' disabled' : ''}>${icon('copy', 14)} ${i18nT('btn_duplicate', '复制')}</button>
                             <button data-action="delete-scene" data-id="${scene.id}">${icon('delete', 14)} ${i18nT('btn_delete', '删除')}</button>
                         </div>`}
@@ -2719,12 +2733,16 @@ function renderGenerateFromScriptDialog() {
             ? `<span class="sequence-locked-badge">${icon('lock', 12)}<span>${i18nT('label_pro_edition', '商业版')}</span></span>`
             : '';
         // 「生成 3D 导演台」内嵌效果模式卡片（数据仅效果模式产出），勾选即选中效果模式
+        const directorLocked = qualityLocked || !isSpatialGenerationAvailable();
+        const directorHint = directorLocked
+            ? i18nT('hint_director_stage_locked', '3D 空间为商业版功能，当前社区版/开源版不可用')
+            : i18nT('hint_director_stage', '为每镜生成 3D 空间，用于 3D 空间预览与工作流导演台');
         const directorCheck = isQuality ? `
-            <label class="sequence-mode-director-check${qualityLocked || busy ? ' is-disabled' : ''}"
-                   title="${escapeHtmlAttr(i18nT('hint_director_stage', '为每镜生成 3D 空间，用于 3D 空间预览与工作流导演台'))}">
+            <label class="sequence-mode-director-check${directorLocked || busy ? ' is-disabled' : ''}"
+                   title="${escapeHtmlAttr(directorHint)}">
                 <input type="checkbox" data-action="toggle-enable-director-stage"
                        ${state.enableDirectorStage === true ? 'checked' : ''}
-                       ${qualityLocked || busy ? 'disabled' : ''}>
+                       ${directorLocked || busy ? 'disabled' : ''}>
                 <span>${escapeHtml(i18nT('option_director_stage', '生成3D空间'))}</span>
                 <span class="director-check-beta-badge">Beta</span>
             </label>` : '';

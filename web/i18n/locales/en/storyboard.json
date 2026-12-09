@@ -800,5 +800,9 @@
     "video_type_image": "Image",
     "video_type_video": "Video",
     "option_director_stage": "Generate 3D space",
-    "hint_director_stage": "Generates a 3D space for each shot, powering the 3D preview and the video-workflow director stage"
+    "hint_director_stage": "Generates a 3D space for each shot, powering the 3D preview and the video-workflow director stage",
+    "title_open_spatial_preview": "3D spatial layout preview",
+    "title_spatial_community_locked": "3D space is a commercial-edition feature and is unavailable in the community/open-source edition",
+    "hint_director_stage_locked": "3D space is a commercial-edition feature and is unavailable in the current community/open-source edition",
+    "msg_spatial_community_locked": "3D space is a commercial-edition feature and is unavailable in the community/open-source edition"
 }

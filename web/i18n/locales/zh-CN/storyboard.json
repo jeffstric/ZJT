@@ -800,5 +800,9 @@
     "video_type_image": "图片",
     "video_type_video": "视频",
     "option_director_stage": "生成3D空间",
-    "hint_director_stage": "为每镜生成 3D 空间，用于 3D 空间预览与工作流导演台"
+    "hint_director_stage": "为每镜生成 3D 空间，用于 3D 空间预览与工作流导演台",
+    "title_open_spatial_preview": "3D 空间布局预览",
+    "title_spatial_community_locked": "3D 空间为商业版功能，社区版/开源版暂不可用",
+    "hint_director_stage_locked": "3D 空间为商业版功能，当前社区版/开源版不可用",
+    "msg_spatial_community_locked": "3D 空间为商业版功能，社区版/开源版暂不可用"
 }

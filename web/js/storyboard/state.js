@@ -1056,8 +1056,8 @@ export function modelNeedsFaceMask(model = null) {
 /**
  * 3D 空间商业能力是否可用（/api/edition 的 storyboard_spatial_generation 位）。
  * 与后端 Provider 可用性同源：社区版/旧商业包缺新 Provider/授权失效时为 false，
- * 前端据此锁定 3D 生成/补建/机位 AI 对话/底图/审查等商业操作；
- * 通用预览、手动编辑、截图与数据读写不受影响。
+ * 前端据此锁定 3D 预览入口、生成开关、补建、机位 AI 对话、底图与审查等商业操作；
+ * 普通生图与数据读写不受影响。
  */
 export function isSpatialGenerationAvailable() {
     return state.editionInfo?.storyboard_spatial_generation === true;
