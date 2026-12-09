@@ -1,7 +1,7 @@
 """add script extract task lease
 
 Revision ID: 20261208_add_script_extract_task
-Revises: 20261201_remap_self_hosted_imple
+Revises: 20261208_add_character_appearanc
 Create Date: 2026-12-08
 """
 from typing import Sequence, Union
@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 # revision identifiers, used by Alembic.
 # ⚠️ revision 长度必须 <= 32 字符 (alembic_version.version_num 为 varchar(32))
 revision: str = '20261208_add_script_extract_task'
-down_revision: Union[str, None] = '20261201_remap_self_hosted_imple'
+down_revision: Union[str, None] = '20261208_add_character_appearanc'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
