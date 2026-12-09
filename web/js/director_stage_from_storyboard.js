@@ -10,8 +10,13 @@
 //      得到该镜最终的角色站位与机位（增量链语义与
 //      storyboard/spatial_3d_preview.js 的重放一致）；
 //   2. 映射为导演台 directorData：makeActor → 人偶（两侧朝向约定一致：
-//      度数、0°=+Z、90°=+X），setCamera → 机位1；场景体块/道具导演台
-//      无对应概念，跳过并提示；
+//      度数、0°=+Z、90°=+X），setCamera → 机位1；makeStage → 场景体块 blocks
+//      （只读展示：墙/桌/椅/灯等，随镜头预览/快照/录制出现，导演台不提供
+//      体块编辑）；makeProp 导演台无对应概念，跳过并提示；环境为空
+//      （可在导演台手动接全景节点）。**空镜检查**：迁移后计算机位视锥内是否
+//      有角色（cameraSeesActors，与故事板 3D 预览同款逻辑），全部在视野外
+//      时 toast 警告"机位视野内无角色"——LLM 偶发产出机位背对角色的空镜，
+//      可在导演台拖拽机位/预设修正。
 //   3. 首次点击自动创建导演台节点（分镜帧右侧 + 连线），写入
 //      directorData 后打开编辑器；再次点击直接打开（帧记住节点 id）。
 // ============================
@@ -30,7 +35,7 @@
     var ctx = {
       actors: {},   // name -> {name, x, z, facing}
       props: {},    // id 或显示名 -> {name, x, z, y}
-      stages: {},   // name -> {name, x, z}
+      stages: {},   // name -> {name, w, d, h, x, y, z, color}
       camera: null, // {eye:[x,y,z], target:[x,y,z], fov}
       errors: [],
     };
@@ -41,8 +46,22 @@
         Object.keys(ctx.props).forEach(function (k) { delete ctx.props[k]; });
         Object.keys(ctx.stages).forEach(function (k) { delete ctx.stages[k]; });
       },
+      // 场景图拍摄点（布景世界上提时系统追加）：导演台无对应概念，只记不渲染
+      setAnchor: function () {},
       makeStage: function (name, w, d, x, z, options) {
-        ctx.stages[String(name)] = { name: String(name), x: Number(x) || 0, z: Number(z) || 0 };
+        // 参数口径与 spatial_3d_preview.js makeStage 一致：宽/深 + 原点 x/z，
+        // options.h 高度、options.y 底面离地、options.color 颜色
+        options = options || {};
+        ctx.stages[String(name)] = {
+          name: String(name),
+          w: Math.max(Number(w) || 0, 0.05),
+          d: Math.max(Number(d) || 0, 0.05),
+          h: Math.max(Number(options.h != null ? options.h : 1), 0.05),
+          x: Number(x) || 0,
+          z: Number(z) || 0,
+          y: Number(options.y != null ? options.y : 0),
+          color: options.color != null ? Number(options.color) : null,
+        };
       },
       makeActor: function (name, x, z, options) {
         options = options || {};
@@ -91,16 +110,17 @@
   function runRecorderCode(ctx, helpers, code, label) {
     try {
       // 参数表与 spatial_3d_preview.js runThreeCode 完全一致（代码里可能引用
-      // THREE/scene/camera 等注入名；记录器路径下 LLM 代码不会真正用到它们）
+      // THREE/scene/camera 等注入名；记录器路径下 LLM 代码不会真正用到它们）。
+      // setAnchor 必须注入：布景世界代码带它，缺失会 ReferenceError 中断整段
       var runner = new Function(
         'THREE', 'scene', 'camera', 'actors', 'props', 'stage',
         'startScene', 'makeStage', 'makeActor', 'makeProp',
-        'moveActor', 'moveProp', 'setCamera',
+        'moveActor', 'moveProp', 'setCamera', 'setAnchor',
         '"use strict";\n' + String(code || '')
       );
       runner({}, {}, {}, ctx.actors, ctx.props, ctx.stages,
         helpers.startScene, helpers.makeStage, helpers.makeActor, helpers.makeProp,
-        helpers.moveActor, helpers.moveProp, helpers.setCamera);
+        helpers.moveActor, helpers.moveProp, helpers.setCamera, helpers.setAnchor);
     } catch (err) {
       ctx.errors.push({ shot: label, message: err && err.message ? err.message : String(err) });
     }
@@ -116,6 +136,12 @@
   function hasThreeCode(frameNode) {
     var shot = (frameNode.data && frameNode.data.shotJson) || {};
     return typeof shot.three_scene_code === 'string' && shot.three_scene_code.trim() !== '';
+  }
+
+  /** 分镜帧携带的布景世界代码（location 行上提的 startScene + makeStage/makeProp）。 */
+  function worldCodeOf(frameNode) {
+    var shot = (frameNode.data && frameNode.data.shotJson) || {};
+    return typeof shot.three_scene_world === 'string' ? shot.three_scene_world : '';
   }
 
   function isSeqStart(frameNode) {
@@ -153,6 +179,14 @@
 
     var rec = createRecorderContext();
     var replayed = 0;
+    // 布景世界先跑（seed）：新拆分产物把 startScene + makeStage 上提到 location
+    // 行，分镜链只剩增量 + setCamera——不先跑世界就只有人偶没有场景体块。
+    // 取目标帧的世界代码（转换时每镜都带），缺失时回退段首镜
+    var worldCode = worldCodeOf(frameNode) || worldCodeOf(frames[start]);
+    if (worldCode) {
+      runRecorderCode(rec.ctx, rec.helpers, worldCode, '布景世界');
+      rec.worldReplayed = true;
+    }
     for (var j = start; j <= idx; j++) {
       var shot = frames[j].data.shotJson;
       runRecorderCode(rec.ctx, rec.helpers, shot.three_scene_code,
@@ -236,6 +270,7 @@
    * 重放结果 → 导演台 directorData（version 2，结构对齐
    * director_stage_editor.js serializeData）。
    * 无机位时给导演台默认机位（与编辑器初始 virtualCamCfg 一致）。
+   * blocks 为场景体块（makeStage）：只读展示，导演台不提供体块编辑。
    */
   function buildDirectorData(rec) {
     var ctx = rec.ctx;
@@ -249,6 +284,20 @@
         z: round2(a.z),
         rotY: round2(a.facing),
         jointDeg: {},
+      };
+    });
+    var blocks = Object.keys(ctx.stages).map(function (name, i) {
+      var s = ctx.stages[name];
+      return {
+        id: 'b_sb_' + (i + 1),
+        name: s.name,
+        w: round2(s.w),
+        d: round2(s.d),
+        h: round2(s.h),
+        x: round2(s.x),
+        y: round2(s.y),
+        z: round2(s.z),
+        color: s.color,
       };
     });
     var cam = ctx.camera
@@ -270,6 +319,7 @@
     return {
       version: 2,
       puppets: puppets,
+      blocks: blocks,   // 场景体块（墙/桌/椅/灯等），只读展示
       environment: null, // 3D 空间代码无全景图；可在导演台手动接全景节点
       cameras: [{ id: 'cam1', name: '镜头 1', pos: cam.pos.slice(), target: cam.target.slice(), fov: cam.fov }],
       activeCameraId: 'cam1',
@@ -335,12 +385,17 @@
     var frameEl = document.querySelector('.node[data-node-id="' + frameNodeId + '"] .shot-frame-open-director-btn');
     if (frameEl) frameEl.textContent = tr('shot_frame_open_director_btn', '🎬 打开导演台（3D 空间）');
 
-    // 迁移提示合并为一条 toast（跳过的体块/道具 + 空镜警告）
+    // 迁移提示合并为一条 toast（体块已迁移 / 道具仍跳过 + 空镜警告）
     var msgs = [];
-    var skipped = Object.keys(rec.ctx.stages).length + Object.keys(rec.ctx.props).length;
-    if (skipped > 0) {
-      msgs.push(tr('director_stage_from_sb_skipped', '已迁移角色站位与机位（{n} 个体块/道具暂不支持展示）', { n: skipped })
-        .replace('{n}', String(skipped)));
+    var blockCount = Object.keys(rec.ctx.stages).length;
+    var propCount = Object.keys(rec.ctx.props).length;
+    if (blockCount > 0) {
+      msgs.push(tr('director_stage_from_sb_blocks', '已迁移角色站位、机位与 {n} 个场景体块（只读展示）', { n: blockCount })
+        .replace('{n}', String(blockCount)));
+    }
+    if (propCount > 0) {
+      msgs.push(tr('director_stage_from_sb_skipped', '已迁移角色站位与机位（{n} 个道具暂不支持展示）', { n: propCount })
+        .replace('{n}', String(propCount)));
     }
     if (rec.ctx.camera) {
       var actorList = Object.keys(rec.ctx.actors).map(function (name) {

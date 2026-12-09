@@ -98,7 +98,8 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
 | `last_frame_url`（选中尾帧） | `shot_frame.data.lastFrameUrl`（无尾帧时为空，不拿首帧填充） |
 | `video` 资产全量（选中标记 `selected_video_id`） | 每资产一个下挂 `video` 节点 `data.url`（普通连线 `shot_frame → video`）；选中排连线首位 |
 | `source_shot_key` | `shot.shot_id`（转换沿用场景原 key；手工场景无 key 时为 `sb_{scene.id}`） |
-| `prompt_json.three_scene_code` | `shotJson.three_scene_code` + `shotJson.three_scene_seq_start`（3D 空间透传，见下节；反向经共享 builder 原样回写 `prompt_json.three_scene_code`，往返稳定） |
+| `prompt_json.three_scene_code` | `shotJson.three_scene_code` + `shotJson.three_scene_seq_start`（3D 空间透传，见下节；反向经共享 builder 原样回写 `prompt_json.three_scene_code`，往返稳定）。**已关联增量同步同样透传**（`sync_assets.scenes[].three_scene_code` / `three_scene_seq_start`，见下节） |
+| `location.three_scene_code`（布景世界） | `shotJson.three_scene_world`（导演台重放的 seed：先跑世界再跑分镜链，场景体块 `makeStage` 才完整；只读展示，见下节）。**已关联增量同步同样透传** |
 
 ## 资产与选中态双向同步
 
@@ -117,7 +118,14 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
 
 **已关联增量同步**（入口动作触发，选中跟随最后操作端）：
 
-- **S→W 已关联**：`to-workflow` 返回 `sync_assets`（`_assemble_sync_payload`：每场景全量候选 URL + 选中 URL，只读）→ 故事板页 `sessionStorage` 暂存（`StoryboardAssetSync.stash`）→ 画布页 `loadWorkflow` 收尾处 `applyPending` 合并：缺失 URL 补 image/video 节点（纵向 280 追加、URL 去重幂等）、`previewImageUrl`/首帧端口连线指向选中图、选中视频连线重排首位、尾帧有值才覆盖；实际变更检测避免"已最新"时白保存（PUT 全量写放大）。多标签页并发交由既有 409 会话互判机制兜底。
+- **S→W 已关联**：`to-workflow` 返回 `sync_assets`（`_assemble_sync_payload`：每场景全量候选 URL + 选中 URL + **3D 空间代码**，只读）→ 故事板页 `sessionStorage` 暂存（`StoryboardAssetSync.stash`）→ 画布页 `loadWorkflow` 收尾处 `applyPending` 合并：缺失 URL 补 image/video 节点（纵向 280 追加、URL 去重幂等）、`previewImageUrl`/首帧端口连线指向选中图、选中视频连线重排首位、尾帧有值才覆盖、**3D 空间代码写入分镜帧 `shotJson` 并补渲染导演台按钮**；实际变更检测避免"已最新"时白保存（PUT 全量写放大）。多标签页并发交由既有 409 会话互判机制兜底。
+  - **3D 空间随包同步**：已关联时接口直接返回既有画布、不重建分镜帧，同步包不带 `three_scene_code` 的话，故事板拆分（`enable_director_stage` + `sequence_mode=quality`）产出的 3D 空间永远进不了画布——分镜帧「创建导演台（3D 空间）」按钮不渲染（`web/js/director_stage_from_storyboard.js` 依赖 `shotJson.three_scene_code`）。典型现场：画布先于故事板拆分存在（如画布 10:02 创建、故事板 10:25 才拆分出 3D），此后点多少次「画布」都不会有 3D。
+  - **进包条件**：有资产 **或** 有 3D 代码的场景都进包（原来无资产无选中的场景直接跳过）；`source_shot_key` 仍必填（画布按 `shot_id` 匹配分镜帧）。
+  - **同源校验（3D 只能回写同源分镜帧）**：3D 空间是分镜级空间语义（站位/机位），画布先于故事板拆分存在时两边是**两套独立拆分产物**——`shot_id` 可能相同也可能整体错位 1~2 镜、内容完全不同（实测画布 304 与故事板 138：21 镜描述全不一致，画布分镜12 是"苏敏端坐"而故事板分镜12 是"林砚起身"）。盲目按 `shot_id` 或 `shot_number` 回写会把 A 镜的站位机位套到 B 镜，因此：
+    - 一次性转换给分镜帧打来源标记 `shotJson.sb_scene_id`（`_scene_to_shot`），同步包回传 `sb_scene_id` + `match_texts`（`video_prompt` / `scene_desc` / `title`）；
+    - 前端 `isSameSourceFrame` 判定：双方都有 `sb_scene_id` → 按 id 比对；存量帧无标记 → 描述文本去空白后比对（转换产物 `description` = `video_prompt or scene_desc or title`）；
+    - 不通过校验 → **不写 3D**，计入 `spatialSkipped` 并 warning toast 明确告知（"画布分镜不是由该故事板场景转换而来…请删除该画布后从故事板重新转换"）。**不做 `shot_number` 回退匹配**——顺序/编号对不上时回退只会错配。
+  - **写入语义**：同源且故事板有代码才覆盖画布（空值不动画布已有代码）；代码、`seq_start`、**布景世界 `three_scene_world`** 三者一起同步，均未变时不置 `changed`、不重复刷新按钮（幂等）。写入后调用分镜帧的 `refreshDirectorStageButton()` 补渲染按钮——按钮在节点创建时按有无代码渲染，同步发生在 `loadWorkflow` 之后，必须能补渲染。
   - **调用点约束**（`web/js/workflow.js` 的 `loadWorkflow`，位于去重基线 `setConfirmedBody` 与自动保存恢复重放 `maybeRecoverPendingAutoSave` 之后）：
     - 必须晚于去重基线建立。基线须是「服务端已确认内容」，合并新增的节点才会被随后的自动保存判为未确认修改而落库；若在 `restoreWorkflow` 内合并，基线已含新节点，防抖保存会被去重门判为「与服务端一致」跳过上传，合并只留在内存、关页即丢。
     - 工作流 id 取 `loadWorkflow` 的形参。`restoreWorkflow` 是顶层函数，该形参在其中不可见。2026-11-26 前调用点写在 `restoreWorkflow` 内并直接引用 `workflowId`，`ReferenceError` 被调用点的 `try/catch` 吞成 `console.warn`，`applyPending` 从未执行——现象为已关联画布后故事板新生成的分镜图/视频不出现在画布上。
@@ -145,12 +153,18 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
 节点。分镜帧在携带 3D 代码时显示「🎬 打开导演台（3D 空间）」按钮
 （`web/js/director_stage_from_storyboard.js`）：
 
-1. **轻量记录器重放**（不依赖 three.js）：helper 只记录参数，从该帧按
-   `shot_number` 往前找最近的 `three_scene_seq_start` 帧，顺序重放到本镜，
-   得到该镜最终角色站位与机位（增量链语义与故事板 3D 预览一致）。
+1. **轻量记录器重放**（不依赖 three.js）：helper 只记录参数，**先跑布景世界**
+   （`shotJson.three_scene_world` = `location.three_scene_code`：新拆分产物把
+   `startScene` + `makeStage` 上提到 location 行，分镜 `prompt_json` 只剩段内增量 +
+   `setCamera`，不先跑世界就只有人偶没有场景体块），再从该帧按 `shot_number` 往前找
+   最近的 `three_scene_seq_start` 帧，顺序重放到本镜，得到该镜最终角色站位与机位
+   （增量链语义与故事板 3D 预览一致）。世界代码里的系统 `setAnchor` 行由记录器
+   no-op helper 吞掉（导演台无锚点概念），缺失该 helper 会 ReferenceError 中断整段。
 2. **映射 directorData**：`makeActor → 人偶 {name, x, z, rotY: facing}`
    （两侧朝向约定一致：度数、0°=+Z、90°=+X）；`setCamera → 镜头1`；
-   `makeStage`/`makeProp` 导演台无对应概念，跳过并 toast 提示；环境为空
+   `makeStage → blocks 场景体块 {name, w, d, h, x, y, z, color}`（**只读展示**：
+   导演台不提供体块编辑，但随镜头预览/导出快照/录制视频一并渲染；视口「场景」按钮
+   可整体显隐）；`makeProp` 导演台无对应概念，跳过并 toast 提示；环境为空
    （可在导演台手动接全景节点）。**空镜检查**：迁移后计算机位视锥内是否
    有角色（`cameraSeesActors`，与故事板 3D 预览同款逻辑），全部在视野外
    时 toast 警告"机位视野内无角色"——LLM 偶发产出机位背对角色的空镜，
@@ -159,9 +173,17 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
    后打开编辑器；**再次点击**直接打开（帧记住节点 id，不重复创建）。导演台内
    摆位/快照/录制经既有链路持久化，不受故事板后续修改影响。
 
+分镜帧的导演台按钮由 `refreshDirectorStageButton()` 按需注入（模板只出占位容器
+`.shot-frame-director-slot`，节点创建时与增量同步写入 3D 代码后各调用一次），
+文案按关联状态双态：未关联=「创建导演台（3D 空间）」、已关联存活=「打开导演台
+（3D 空间）」。`restoreWorkflow` 全量恢复后统一重刷一次（帧恢复先于导演台节点，
+创建时无法判定关联）。
+
 ## 已知边界
 
 - **多候选资产不迁移**：画布侧只迁分镜帧当前展示的首帧图/尾帧图与下挂全部视频（首个选中）；故事板侧只迁「当前选中」的首帧/尾帧/视频（候选列表不迁）。
+- **不同源画布拿不到 3D 空间**：画布分镜帧不是由该故事板场景转换而来时（典型：画布先自行拆分剧本、故事板之后才拆分并关联同一画布），3D 空间**不会**自动同步到画布——两套拆分的分镜内容并不一一对应，自动套用会张冠李戴。此时画布分镜帧的「创建导演台（3D 空间）」按钮不出现，点「画布」会收到 warning 提示；要在导演台用 3D 空间，需删除该画布后从故事板重新转换（走一次性转换路径，3D 随 `shotJson` 全量落画布）。注意这与"故事板 3D 同步丢失"是两回事：同源画布（转换产物）的 3D 同步是正常工作的。
+- **资产同步未做同源校验（既有行为）**：S→W 已关联增量同步按 `shot_id` 匹配分镜帧补资产节点，不同源画布上可能把 A 镜的图片/视频挂到 B 镜下。3D 空间因空间语义错配后果严重已加同源校验，资产侧维持既有口径未改。
 - **配音资产不迁移**：故事板台词配音（`storyboard_dialogue_audio`）在画布侧无对应形态。
 - **纯文本剧本不往返**：画布剧本节点未从剧本库加载（无 `scriptId`）时，故事板只关联 `script_id`，转换后不携带剧本正文——反向转回画布也没有剧本节点（分镜组/分镜帧内容不受影响）。
 - **数字人规则边界**：`video_type` 随 shotJson 往返并被推导规则优先采信；但若手动选择违反硬规则（多说话人/多可见角色/强动作），反向仍会被规则判回 `video`。

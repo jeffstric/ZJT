@@ -1136,6 +1136,7 @@
         '<div class="ds-viewport-toolbar">' +
           '<button class="ds-mini-btn active" id="dsFocusBtn" title="视角对焦到选中对象">对焦</button>' +
           '<button class="ds-mini-btn active" id="dsGridBtn" title="显示/隐藏网格">网格</button>' +
+          '<button class="ds-mini-btn active" id="dsBlocksBtn" title="显示/隐藏场景体块（故事板 3D 空间迁移，只读）">场景</button>' +
           '<button class="ds-mini-btn" id="dsResetViewBtn" title="重置视角">重置视角</button>' +
         '</div>' +
         '<div class="ds-mode-hint" id="dsModeHint">左键拖人偶=水平移动 · 选中后拖 RGB 轴=单轴移动（绿=高度） · 机位琥珀色轴=焦距 · 空白拖拽=旋转视角</div>' +
@@ -1264,6 +1265,11 @@
     this.grid = new THREE.GridHelper(20, 20, 0x3a4052, 0x272c3a);
     this.grid.position.y = 0.003;
     this.scene.add(this.grid);
+
+    // 场景体块（故事板 3D 空间迁移来的 makeStage：墙/桌/椅/灯等）
+    // 只读展示：不参与拾取与拖拽，快照/录制随 scene 一并渲染
+    this.blockMeshes = [];
+    this.blocksVisible = true;
 
     // 编辑视角相机
     this.viewCam = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
@@ -1465,8 +1471,60 @@
     if (d && d.environment && d.environment.url) {
       this.setupEnvironment(d.environment);
     }
+    // 场景体块（故事板 3D 空间迁移，只读展示）
+    this.buildBlocks(d && d.blocks);
     // 初始撤销快照
     this.undoStack = [this.serializeData()];
+  };
+
+  /**
+   * 场景体块渲染（只读）：来自故事板 3D 空间的 makeStage（墙/桌/椅/灯等）。
+   * 半透明与故事板 3D 预览一致（封闭房间的墙体会挡住编辑视角下的人偶）；
+   * 尺寸口径同 spatial_3d_preview.js makeStage：BoxGeometry(w, h, d)，
+   * position = (x, y + h/2, z)，y 为底面离地高度。
+   */
+  DirectorEditor.prototype.buildBlocks = function (blocks) {
+    var self = this;
+    (this.blockMeshes || []).forEach(function (m) {
+      self.scene.remove(m);
+      if (m.geometry) m.geometry.dispose();
+      if (m.material) m.material.dispose();
+    });
+    this.blockMeshes = [];
+    if (!Array.isArray(blocks)) return;
+    blocks.forEach(function (b) {
+      if (!b) return;
+      var w = Math.max(Number(b.w) || 0, 0.05);
+      var d = Math.max(Number(b.d) || 0, 0.05);
+      var h = Math.max(Number(b.h) || 0, 0.05);
+      var color = (b.color != null && !isNaN(Number(b.color))) ? Number(b.color) : 0x9aa7b8;
+      var mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, d),
+        new THREE.MeshStandardMaterial({
+          color: color,
+          roughness: 0.9,
+          metalness: 0.0,
+          transparent: true,
+          opacity: 0.55,
+        })
+      );
+      mesh.position.set(Number(b.x) || 0, (Number(b.y) || 0) + h / 2, Number(b.z) || 0);
+      mesh.userData.blockId = b.id || null;
+      mesh.userData.blockName = b.name || '';
+      self.scene.add(mesh);
+      self.blockMeshes.push(mesh);
+    });
+    this.syncBlocksBtn();
+  };
+
+  DirectorEditor.prototype.syncBlocksBtn = function () {
+    var btn = this.$('dsBlocksBtn');
+    var has = !!(this.blockMeshes && this.blockMeshes.length);
+    if (btn) {
+      btn.classList.toggle('active', !!this.blocksVisible);
+      btn.style.display = has ? '' : 'none';   // 无体块时按钮无意义，隐藏
+    }
+    (this.blockMeshes || []).forEach(function (m) { m.visible = !!this.blocksVisible; }, this);
   };
 
   DirectorEditor.prototype.serializeData = function () {
@@ -1518,7 +1576,25 @@
         target: [round2(this.virtualCamCfg.target.x), round2(this.virtualCamCfg.target.y), round2(this.virtualCamCfg.target.z)],
         fov: Math.round(this.virtualCamCfg.fov)
       },
-      timeline: this.serializeTimeline()
+      timeline: this.serializeTimeline(),
+      // 场景体块只读：原样回写来源数据（导演台不提供体块编辑）。放在末尾，
+      // 不挤占 cameras / activeCameraId 等既有字段的相邻顺序
+      blocks: (function (src) {
+        if (!Array.isArray(src)) return [];
+        return src.filter(function (b) { return !!b; }).map(function (b) {
+          return {
+            id: b.id || null,
+            name: b.name || '',
+            w: round2(Number(b.w) || 0),
+            d: round2(Number(b.d) || 0),
+            h: round2(Number(b.h) || 0),
+            x: round2(Number(b.x) || 0),
+            y: round2(Number(b.y) || 0),
+            z: round2(Number(b.z) || 0),
+            color: (b.color != null && !isNaN(Number(b.color))) ? Number(b.color) : null,
+          };
+        });
+      })(this.node.data.directorData && this.node.data.directorData.blocks)
     };
   };
 
@@ -3567,6 +3643,10 @@
     this.on(this.$('dsGridBtn'), 'click', function () {
       self.gridVisible = !self.gridVisible;
       self.syncGridBtn();
+    });
+    this.on(this.$('dsBlocksBtn'), 'click', function () {
+      self.blocksVisible = !self.blocksVisible;
+      self.syncBlocksBtn();
     });
     this.on(this.$('dsResetViewBtn'), 'click', function () {
       // 必须原地修改 orbit 对象：startLoop 渲染循环缓存了 this.orbit 引用，

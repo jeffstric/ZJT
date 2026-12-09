@@ -83,6 +83,12 @@
           "joints": { "shoulderL": [58,0,12], "..." : [x,y,z] }  // 关节欧拉角(度)
         }
       ],
+      "blocks": [                            // 场景体块（故事板 3D 空间 makeStage 迁移；只读展示）
+        { "id": "b_sb_1", "name": "审讯桌",
+          "w": 1, "d": 2.2, "h": 0.75,       // BoxGeometry 宽(X)/深(Z)/高(Y)，口径同 spatial_3d_preview.js
+          "x": 0, "y": 0, "z": 0.3,          // 中心 x/z 与底面离地高度 y
+          "color": 2783025 }                 // 0x2b3531；null 用默认灰
+      ],
       "cameras": [                           // 多机位（version 4）：命名机位列表
         { "id": "cam1", "name": "镜头 1",
           "pos": [0, 1.5, 4.2], "target": [0, 1.05, 0], "fov": 35 }
@@ -160,6 +166,7 @@
 - **全景环境连线**：环境端口走主 `state.connections`，`portType: 'environment'`。`serializeWorkflow` 会持久化该字段；旧快照缺 `portType` 时，恢复阶段把「全景 → 导演台」补成环境连线。删除连线走 `removeConnection` → `handleDirectorStageEnvDisconnect`；Ctrl+Z 走 `restoreWorkflow` → `syncDirectorStageEnvironments()`，避免「连线没了但环境还在」。
 - **环境球**：贴面范围与全景节点 `computePanoramaFov` 一致；未覆盖区域用全景图边缘色做内壁衬底，左栏在非 360° 或比例不一致时给出提示。
 - **人偶与房间尺度**：360 只有角度没有米。加载环境时球心默认抬到 `horizonY=1.5m`。随后用镜头预览图调用 `POST /api/video-workflow/fit-environment` 估计 `horizonY` / `sceneScale` / `groundY`（贴地，负值把脚落到可见地面）。接口必须携带 `Authorization`，并只读取 token 所属用户的 `upload/workflow/<user_id>` 图片；越权路径、路径穿越和非图片扩展名会被拒绝。未配置视觉模型时 `fallback=manual`，用左栏「地平线」「场景比例」「贴地」滑块手动调。
+- **场景体块（只读）**：`directorData.blocks` 来自故事板 3D 空间迁移（`web/js/director_stage_from_storyboard.js` 把 `makeStage` 记录成 `{id,name,w,d,h,x,y,z,color}`，导演台 `buildBlocks` 渲染为 `BoxGeometry`）。**只读展示**：不参与射线拾取与拖拽、不进时间轴轨道、`serializeData` 原样回写（放在返回对象末尾，不挤占 `cameras`/`activeCameraId` 的相邻顺序）。半透明（opacity 0.55）与故事板 3D 预览一致——封闭房间的墙体不透明会挡住编辑视角下的人偶；体块随 scene 一并渲染，因此**镜头预览、导出快照、录制视频都包含场景**。视口工具栏「场景」按钮（`dsBlocksBtn`）可整体显示/隐藏，无体块时按钮自动隐藏。布景世界（`location.three_scene_code`，含 `startScene` + `makeStage` + 系统 `setAnchor`）随 `shotJson.three_scene_world` 透传，导演台重放时先跑世界再跑分镜链；`makeProp` 导演台无对应概念，仍跳过并提示。
 - **连线点选**：画布 `mousedown` 忽略 `path.hitbox`，避免重建 SVG 吞掉 click（真实点击与 Playwright 均可选中后 Delete）。
 - **i18n**：节点壳文案走 `web/i18n/locales/{zh-CN,en}/video_workflow.json`（`director_stage_*` 前缀）；编辑器内部为中文固定文案。
 - **事件清理**：编辑器所有监听收集在 `bound` 数组，关闭时统一移除并 dispose 两个 renderer 与几何体/纹理，避免内存泄漏。

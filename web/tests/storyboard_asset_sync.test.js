@@ -207,6 +207,214 @@ describe('applyPayload 合并', () => {
         expect(res.addedImages).toBe(0);
     });
 
+    it('3D 空间：同源分镜帧（sb_scene_id 标记）写入 shotJson，并补渲染导演台按钮', () => {
+        const state = makeCanvasState();
+        const frame = state.nodes[0];
+        frame.data.shotJson.sb_scene_id = 31;
+        frame.refreshDirectorStageButton = vi.fn();
+        const ctx = makeCtx(state);
+        const res = Sync._internals.applyPayload({
+            scenes: [scenePayload({
+                sb_scene_id: 31,
+                first_frames: [], videos: [],
+                selected_first_frame_url: '', selected_video_url: '', last_frame_url: '',
+                three_scene_code: "makeActor('苏敏', 0.85, 0.3, {facing: -90});",
+                three_scene_seq_start: true,
+            })],
+        }, ctx);
+
+        expect(frame.data.shotJson.three_scene_code).toContain('makeActor');
+        expect(frame.data.shotJson.three_scene_seq_start).toBe(true);
+        expect(frame.refreshDirectorStageButton).toHaveBeenCalled();
+        expect(res.spatialFrames).toBe(1);
+        expect(res.spatialSkipped).toBe(0);
+        expect(res.changed).toBe(true);
+        expect(ctx.safeAutoSave).toHaveBeenCalled();
+    });
+
+    it('3D 空间幂等：代码与 seq_start 未变时不置 changed、不重复刷新按钮', () => {
+        const state = makeCanvasState();
+        const frame = state.nodes[0];
+        frame.data.shotJson.sb_scene_id = 31;
+        const ctx1 = makeCtx(state);
+        const payload = { scenes: [scenePayload({
+            sb_scene_id: 31,
+            first_frames: [], videos: [],
+            selected_first_frame_url: '', selected_video_url: '', last_frame_url: '',
+            three_scene_code: 'setCamera(0, 1.5, 2, 0, 1, 0, 40);',
+            three_scene_seq_start: false,
+        })] };
+        Sync._internals.applyPayload(payload, ctx1);
+
+        frame.refreshDirectorStageButton = vi.fn();
+        const ctx2 = makeCtx(state);
+        const res = Sync._internals.applyPayload(payload, ctx2);
+        expect(res.spatialFrames).toBe(0);
+        expect(res.changed).toBe(false);
+        expect(frame.refreshDirectorStageButton).not.toHaveBeenCalled();
+        expect(ctx2.safeAutoSave).not.toHaveBeenCalled();
+    });
+
+    it('故事板无 3D 代码时不动画布已有代码', () => {
+        const state = makeCanvasState();
+        const frame = state.nodes[0];
+        frame.data.shotJson.sb_scene_id = 31;
+        frame.data.shotJson.three_scene_code = 'makeActor("林砚", 0, 0, {});';
+        frame.data.shotJson.three_scene_seq_start = true;
+        const ctx = makeCtx(state);
+        const res = Sync._internals.applyPayload({
+            scenes: [scenePayload({ sb_scene_id: 31 })],
+        }, ctx);
+        expect(frame.data.shotJson.three_scene_code).toBe('makeActor("林砚", 0, 0, {});');
+        expect(frame.data.shotJson.three_scene_seq_start).toBe(true);
+        expect(res.spatialFrames).toBe(0);
+        expect(res.spatialSkipped).toBe(0);
+    });
+
+    it('存量无标记帧：描述文本与场景一致视为同源（转换产物 description = video_prompt）', () => {
+        const state = makeCanvasState();
+        const frame = state.nodes[0];
+        frame.data.shotJson.description = '镜头推进，  穿过人群';       // 去空白归一化后相等
+        frame.refreshDirectorStageButton = vi.fn();
+        const ctx = makeCtx(state);
+        const res = Sync._internals.applyPayload({
+            scenes: [scenePayload({
+                sb_scene_id: 31,
+                match_texts: ['镜头推进，穿过人群', '', ''],
+                first_frames: [], videos: [],
+                selected_first_frame_url: '', selected_video_url: '', last_frame_url: '',
+                three_scene_code: 'setCamera(0, 1.5, 2, 0, 1, 0, 40);',
+                three_scene_seq_start: true,
+            })],
+        }, ctx);
+
+        expect(frame.data.shotJson.three_scene_code).toContain('setCamera');
+        expect(res.spatialFrames).toBe(1);
+        expect(res.spatialSkipped).toBe(0);
+    });
+
+    it('不同源（shot_id 相同但内容不同）不写 3D，并提示用户——防张冠李戴', () => {
+        const state = makeCanvasState();
+        const frame = state.nodes[0];
+        // 画布分镜帧来自另一套拆分：无 sb_scene_id 标记，描述与场景完全不同
+        frame.data.shotJson.description = '中景：冷白顶灯从画面右上方斜压而下，切亮苏敏的半张脸';
+        frame.refreshDirectorStageButton = vi.fn();
+        const ctx = makeCtx(state);
+        const res = Sync._internals.applyPayload({
+            scenes: [scenePayload({
+                sb_scene_id: 31,
+                match_texts: ['近景：苏敏端坐在硬质靠背椅上，脊背笔直', '', ''],
+                first_frames: [], videos: [],
+                selected_first_frame_url: '', selected_video_url: '', last_frame_url: '',
+                three_scene_code: "makeActor('苏敏', 0.85, 0.3, {facing: -90});",
+                three_scene_seq_start: true,
+            })],
+        }, ctx);
+
+        expect(frame.data.shotJson.three_scene_code).toBeUndefined();
+        expect(frame.refreshDirectorStageButton).not.toHaveBeenCalled();
+        expect(res.spatialFrames).toBe(0);
+        expect(res.spatialSkipped).toBe(1);
+        expect(res.changed).toBe(false);
+        expect(ctx.safeAutoSave).not.toHaveBeenCalled();
+        // 必须明确告知用户（否则只会看到导演台按钮始终不出现）
+        expect(ctx.showToast).toHaveBeenCalled();
+        const [msg, kind] = ctx.showToast.mock.calls[0];
+        expect(msg).toContain('3D 空间未同步');
+        expect(kind).toBe('warning');
+    });
+
+    it('sb_scene_id 标记不一致（帧来自另一个故事板场景）不写 3D', () => {
+        const state = makeCanvasState();
+        const frame = state.nodes[0];
+        frame.data.shotJson.sb_scene_id = 999;
+        frame.data.shotJson.description = '镜头推进，穿过人群';       // 文本恰好相同也不采信
+        const ctx = makeCtx(state);
+        const res = Sync._internals.applyPayload({
+            scenes: [scenePayload({
+                sb_scene_id: 31,
+                match_texts: ['镜头推进，穿过人群', '', ''],
+                first_frames: [], videos: [],
+                selected_first_frame_url: '', selected_video_url: '', last_frame_url: '',
+                three_scene_code: 'setCamera(0, 1.5, 2, 0, 1, 0, 40);',
+                three_scene_seq_start: false,
+            })],
+        }, ctx);
+        expect(frame.data.shotJson.three_scene_code).toBeUndefined();
+        expect(res.spatialSkipped).toBe(1);
+    });
+
+    it('布景世界（three_scene_world）随 3D 代码一起同步，缺失时导演台没有场景体块', () => {
+        const state = makeCanvasState();
+        const frame = state.nodes[0];
+        frame.data.shotJson.sb_scene_id = 31;
+        frame.refreshDirectorStageButton = vi.fn();
+        const ctx = makeCtx(state);
+        const res = Sync._internals.applyPayload({
+            scenes: [scenePayload({
+                sb_scene_id: 31,
+                first_frames: [], videos: [],
+                selected_first_frame_url: '', selected_video_url: '', last_frame_url: '',
+                three_scene_code: "makeActor('苏敏', 0.85, 0.3, {facing: -90});",
+                three_scene_seq_start: true,
+                three_scene_world: "startScene('审讯室');\nmakeStage('审讯桌', 1.0, 2.2, 0, 0.3, {h: 0.75});",
+            })],
+        }, ctx);
+
+        expect(frame.data.shotJson.three_scene_world).toContain('makeStage');
+        expect(res.spatialFrames).toBe(1);
+    });
+
+    it('只有布景世界、没有分镜代码时也同步（幂等：未变不置 changed）', () => {
+        const state = makeCanvasState();
+        const frame = state.nodes[0];
+        frame.data.shotJson.sb_scene_id = 31;
+        const payload = { scenes: [scenePayload({
+            sb_scene_id: 31,
+            first_frames: [], videos: [],
+            selected_first_frame_url: '', selected_video_url: '', last_frame_url: '',
+            three_scene_world: "makeStage('地面', 3.5, 4.0, 0, 0, {h: 0.02});",
+        })] };
+        const ctx1 = makeCtx(state);
+        const r1 = Sync._internals.applyPayload(payload, ctx1);
+        expect(frame.data.shotJson.three_scene_world).toContain('makeStage');
+        expect(r1.spatialFrames).toBe(1);
+
+        const ctx2 = makeCtx(state);
+        const r2 = Sync._internals.applyPayload(payload, ctx2);
+        expect(r2.spatialFrames).toBe(0);
+        expect(r2.changed).toBe(false);
+        expect(ctx2.safeAutoSave).not.toHaveBeenCalled();
+    });
+
+    it('不同源时布景世界同样不写（与分镜代码同一套同源校验）', () => {
+        const state = makeCanvasState();
+        const frame = state.nodes[0];
+        frame.data.shotJson.description = '中景：冷白顶灯从画面右上方斜压而下';
+        const ctx = makeCtx(state);
+        const res = Sync._internals.applyPayload({
+            scenes: [scenePayload({
+                sb_scene_id: 31,
+                match_texts: ['近景：苏敏端坐在硬质靠背椅上', '', ''],
+                first_frames: [], videos: [],
+                selected_first_frame_url: '', selected_video_url: '', last_frame_url: '',
+                three_scene_world: "makeStage('地面', 3.5, 4.0, 0, 0, {h: 0.02});",
+            })],
+        }, ctx);
+        expect(frame.data.shotJson.three_scene_world).toBeUndefined();
+        expect(res.spatialSkipped).toBe(1);
+    });
+
+    it('shot_id 匹配不到即跳过（不做 shot_number 回退，避免错配）', () => {
+        const state = makeCanvasState();
+        const ctx = makeCtx(state);
+        const res = Sync._internals.applyPayload({
+            scenes: [scenePayload({ source_shot_key: 'not_exist', sb_scene_id: 31 })],
+        }, ctx);
+        expect(res.skippedScenes).toBe(1);
+        expect(state.nodes[0].data.shotJson.three_scene_code).toBeUndefined();
+    });
+
     it('幂等：同一资产包重复应用第二次无新增', () => {
         const state = makeCanvasState();
         const ctx1 = makeCtx(state);
