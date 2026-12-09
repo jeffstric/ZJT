@@ -19,6 +19,8 @@ import {
   ensureThreeSceneCodeInitial,
   findLastSetCameraCall,
   normalizeCamera,
+  parseSetCamera,
+  prevShotCamera,
   rewriteSetCamera,
   sameSetCamera,
 } from '../js/storyboard/spatial_camera_edit.js';
