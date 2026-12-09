@@ -18,6 +18,11 @@
 .canvas-container.timeline-visible .zoom-controls {
   bottom: calc(var(--tt-panel-h, 340px) + 24px);
 }
+/* 节点管理/失物找回位于 minimap 上方 8px；minimap 高 120px，
+   因此随面板上移量 = 面板高度 + 24 + 120 + 8。 */
+.canvas-container.timeline-visible .minimap-asset-entry {
+  bottom: calc(var(--tt-panel-h, 340px) + 152px);
+}
 .timeline-container .timeline-hint {
   color: var(--muted);
   font-size: 11px;

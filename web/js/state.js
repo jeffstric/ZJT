@@ -37,7 +37,7 @@
       panY: 0,
       zoom: 1,
       timeline: {
-        version: 2,               // 初始为 v2；首次渲染后按分镜柱布局迁移到 v3/v4 并持久化
+        version: 2,               // 初始为 v2；首次渲染后迁移到 v5/v6 并持久化
         clips: [],
         audioClips: [],
         pillars: [],              // 柱子数组，每个柱子代表一个分镜的时间区域（v2 中仅作背景色带与导出兼容）

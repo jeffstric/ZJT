@@ -380,13 +380,15 @@
       return all.filter(c => c.pillarId === pillar.id || memberIds.has(c.id));
     }
 
-    // 柱子时长：空柱用 defaultDuration；有片段时取 defaultDuration 与各轨顺序总长的最大值。
-    // 按轨分别求和，避免多轨同时播放被重复累加；取 max(default, actual) 可保证
-    // “空柱 → 加入短视频”时后续柱子的位置不发生不必要的前后跳动。
+    // 柱子时长：空柱用 defaultDuration 占位；一旦加入视频/音频，就以各轨真实
+    // 顺序总长为准。否则 4.5s 视频仍按 5s 默认宽显示，蓝色分镜起点无法随素材调整。
+    // 多轨按“每轨分别求和后取最大值”，避免同时播放的轨道被重复累加。
     function getPillarLayoutDuration(pillar) {
       let mediaMax = 0;
+      let hasMedia = false;
       ['video', 'audio'].forEach(type => {
         const clips = getPillarClipsForLayout(pillar, type);
+        if (clips.length > 0) hasMedia = true;
         const byTrack = new Map();
         clips.forEach(c => {
           const track = Number(c.track) || 0;
@@ -394,8 +396,9 @@
         });
         byTrack.forEach(dur => { mediaMax = Math.max(mediaMax, dur); });
       });
+      if (hasMedia) return Math.max(0.1, mediaMax);
       const fallback = Number(pillar.defaultDuration);
-      return Math.max(0.1, mediaMax, Number.isFinite(fallback) && fallback > 0 ? fallback : 0);
+      return Math.max(0.1, Number.isFinite(fallback) && fallback > 0 ? fallback : 0);
     }
 
     /**
@@ -465,14 +468,15 @@
       return moved;
     }
 
-    // v3：空分镜柱保留时间槽；旧 v2 绝对定位数据按柱子顺序做一次归位。
-    function migrateTimelinePillarLayoutV3() {
-      if (state.timeline.version >= 3) return false;
+    // v5：空柱保留 defaultDuration，有片段的柱子按真实媒体时长重新归位，
+    // 让蓝色分镜起点与视频实际长度一致；v3/v4 旧数据也执行一次。
+    function migrateTimelinePillarLayoutV5() {
+      if (state.timeline.version >= 5) return false;
       const hasPillars = (state.timeline.pillars || []).some(p => p.id !== '__free__');
       if (!hasPillars) return false;
       const layout = computePillarLayout();
       reflowClipsToPillarLayout(layout);
-      state.timeline.version = 3;
+      state.timeline.version = 5;
       return true;
     }
 
@@ -875,7 +879,7 @@
     function addClipToTimeline(nodeId, node, duration) {
       // v2 多轨布局：落在播放头处第一个空闲轨道
       migrateTimelineToV2();
-      migrateTimelinePillarLayoutV3();
+      migrateTimelinePillarLayoutV5();
 
       // 尝试获取节点对应的柱子
       let pillar = getPillarForNode(nodeId);
@@ -924,6 +928,9 @@
 
       state.timeline.clips.push(clip);
       addClipToPillar(pillar, clip.id, 'video');
+      // 柱宽已从 defaultDuration 切换为真实媒体时长，立即重排后续分镜，
+      // 让蓝色起点与视频实际长度同步，而不是等下次刷新。
+      reflowClipsToPillarLayout(computePillarLayout());
 
       renderTimeline();
       if (!state.timeline.visible) flashExpandButton();
@@ -987,8 +994,8 @@
      * v4：旧工作流的 clip.endTime 可能是整数秒/生成档位，导致完整视频被截短。
      * 后台探测未手动剪短的视频；只延长、不自动缩短，避免改变用户已有节奏。
      */
-    function refreshUntrimmedVideoDurationsV4() {
-      if (Number(state.timeline.version) >= 4) return Promise.resolve(0);
+    function refreshUntrimmedVideoDurationsV6() {
+      if (Number(state.timeline.version) >= 6) return Promise.resolve(0);
       if (untrimmedDurationRefreshPromise) return untrimmedDurationRefreshPromise;
 
       untrimmedDurationRefreshPromise = (async () => {
@@ -1021,7 +1028,7 @@
           });
         }
 
-        state.timeline.version = 4;
+        state.timeline.version = 6;
         if (corrected > 0) {
           // 延长片段后按分镜柱顺序重排一次，避免与后一镜头重叠。
           const layout = computePillarLayout();
@@ -1032,7 +1039,7 @@
         return corrected;
       })().catch(err => {
         console.warn('[时间轴] 批量校正旧片段时长失败:', err);
-        state.timeline.version = 4;
+        state.timeline.version = 6;
         return 0;
       });
 
@@ -1117,7 +1124,7 @@
       // v2 多轨渲染（timeline_tracks.js）：拖拽/裁剪/分割/播放头/多轨
       if (window.TimelineTracks && typeof window.TimelineTracks.render === 'function') {
         migrateTimelineToV2();
-        migrateTimelinePillarLayoutV3();
+        migrateTimelinePillarLayoutV5();
         window.TimelineTracks.render();
         return;
       }
@@ -2894,7 +2901,7 @@
 
       // v2 多轨布局：落在播放头处第一个空闲轨道
       migrateTimelineToV2();
-      migrateTimelinePillarLayoutV3();
+      migrateTimelinePillarLayoutV5();
 
       // 尝试获取节点对应的柱子
       let pillar = getPillarForNode(nodeId);
@@ -2945,6 +2952,7 @@
 
       state.timeline.audioClips.push(clip);
       addClipToPillar(pillar, clip.id, 'audio');
+      reflowClipsToPillarLayout(computePillarLayout());
 
       renderTimeline();
       if (!state.timeline.visible) flashExpandButton();
