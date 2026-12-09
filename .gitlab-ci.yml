@@ -129,10 +129,10 @@ lint:commercial_leak:
         rm -rf /var/lib/apt/lists/*
       fi
   script:
-    # 补全历史：unshallow 失败（已是完整仓库 / 网络受限）时退到浅深度，
-    # 保证 L4 至少能扫到近期历史；都不行也不阻断（L4 是纵深防御，
-    # 主防线是 L1 工作树检查，不依赖历史深度）。
-    - git fetch --unshallow || git fetch --depth=1000 || true
+    # 补全历史：仅当仓库是 shallow 时才补（已是完整仓库时 --unshallow 会报
+    # "does not make sense"，白跑一遍还刷错误日志）。
+    # 补不上也不阻断：L4 是纵深防御，主防线是 L1 工作树检查，不依赖历史深度。
+    - if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then git fetch --unshallow || git fetch --depth=1000 || true; fi
     - python scripts/lint_commercial_leak.py --allow-file scripts/lint_commercial_leak_allowlist.txt
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"

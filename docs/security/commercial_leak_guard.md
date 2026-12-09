@@ -90,10 +90,29 @@ error 级，接入 GitHub Actions（`.github/workflows/lint-commercial-leak.yml`
 | L1 | error | 主仓出现企业包独有的商业实现文件（160 个文件名的目录级清单） |
 | L2 | error | 主仓**定义**商业提示词资产常量（`GENERATE_SYSTEM_PROMPT` 等）。只判定义式赋值 `CONST = ...`，**引用**不算 |
 | L3 | error | 主仓出现商业提示词正文特征片段（比逐个常量名更通用，新加提示词也拦得住） |
-| L4 | error | 商业实现路径重新出现在 git 历史里 |
+| L4 | error | 商业实现路径重新出现在**本分支历史**里 |
 
 `from enterprise.xxx import yyy` 这类**调用**企业包的 facade 写法是合法的，
 不报错。
+
+### 3.0 L4 的作用域：只看本分支，不看 `--all`
+
+L4 扫的是 `git log HEAD -m`，**不是** `git log --all`。原因：
+
+- `--all` 会把**其它 ref** 的历史也算进来 —— 包括 GitLab 为 MR 保留的
+  `refs/merge-requests/N/head`（关闭前的 MR 仍指向当时的旧历史）、别人的
+  功能分支、以及本地遗留的备份分支。那些是**别的 ref 的责任**，让本分支的
+  lint 因之报错并阻断属于误报（2026-12-09 实际发生过：CI 报 25 处 L4，
+  源头是重写历史前遗留的 MR 921/944 的 ref，与本分支内容无关）。
+- `-m` 让 merge commit 也参与 diff —— 否则「通过 merge 引入」的文件查不出来
+  （`git log --name-only` 默认不对 merge commit 出 diff）。
+
+判定「某路径是否在历史里出现过」时，务必用能捕获 merge 的方法：
+
+```bash
+git rev-list --objects <ref> | grep '<path>'    # ✓ 能捕获 merge 引入
+git log --diff-filter=ACMR --name-only <ref>    # ✗ 漏掉 merge 引入的
+```
 
 ### 3.1 环境要求：git
 
@@ -167,11 +186,44 @@ git reset --hard origin/develop_f1124b     # 或直接重新 clone
 - dangling objects 靠 GitLab 侧 GC 回收（默认周期内清理）；如需立即彻底
   清除，需联系 GitLab 支持清理 repository objects。
 
+#### 4.2.1 MR ref 是独立于分支的历史残留
+
+GitLab 为每个 MR 维护 `refs/merge-requests/<iid>/head` 与 `/merge` 两个
+**隐藏 ref**，它们**不随源分支 force push 而更新**，会一直指向该 MR 当时的
+历史。任何有仓库读权限的人都能直接取回：
+
+```bash
+git fetch origin refs/merge-requests/944/head      # 旧历史照单全收
+```
+
+**2026-12-09 实测**：106 个 MR ref 中有 3 个仍含商业实现路径 ——
+MR **921**（`head` + `merge`）与 MR **944**（`merge`）。
+
+git 协议**删不掉**这些 ref（`deny deleting a hidden ref`），只能在 GitLab
+上关闭/删除对应 MR 让平台回收：
+
+1. 在 GitLab 上关闭并删除 MR **921** 与 MR **944**；
+2. 确认 ref 已回收：`git ls-remote origin 'refs/merge-requests/*'` 里不再
+   出现这两个编号；
+3. 复查全量是否还有残留（能捕获 merge 引入）：
+
+```bash
+git fetch origin '+refs/merge-requests/*:refs/remotes/mr/*'
+for r in $(git for-each-ref --format='%(refname)' refs/remotes/mr/); do
+  git rev-list --objects "$r" | grep -q 'three_composition.py' && echo "⚠ $r"
+done
+```
+
 ## 5. 提交前自查
 
 ```bash
 python3 scripts/lint_commercial_leak.py --allow-file scripts/lint_commercial_leak_allowlist.txt
 ```
 
-`L4` 报错说明历史里又有商业实现路径——**不要**简单删掉当前文件了事，必须
-重写历史（或确认该路径本就是公共层，并同步更新 `LEAKED_HISTORY_PATHS`）。
+`L4` 报错说明**本分支历史**里又有商业实现路径——**不要**简单删掉当前文件了
+事，必须重写历史（或确认该路径本就是公共层，并同步更新
+`LEAKED_HISTORY_PATHS`）。
+
+其它 ref（别的分支、残留 MR ref）的历史问题**不会**被这条 lint 拦到，
+需按 §4.2.1 单独核查。
+

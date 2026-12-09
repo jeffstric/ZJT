@@ -441,8 +441,13 @@ def scan_worktree(root: Path):
 
 def scan_history(root: Path):
     findings: list[Finding] = []
+    # 只扫**当前 HEAD 的历史**（本分支），**不扫 --all**：
+    # --all 会把其它 ref 的历史也算进来——包括 GitLab 为已关闭/失效 MR 保留的
+    # `refs/merge-requests/N/head`（它们仍指向重写前的旧历史）与别人的分支。
+    # 那些是别的 ref 的责任，不该由本分支的 lint 背锅而误报阻断。
+    # `-m` 让 merge commit 也参与 diff，否则「通过 merge 引入」的文件查不出来。
     result = _run_git(root, [
-        "log", "--all", "--diff-filter=ACMR", "--name-only",
+        "log", "HEAD", "-m", "--diff-filter=ACMR", "--name-only",
         "--pretty=format:%H %ad", "--date=short",
     ])
     if result is None:
