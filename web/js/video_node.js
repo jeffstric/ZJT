@@ -159,7 +159,7 @@
           // 获取视频时长
           thumbVideo.addEventListener('loadedmetadata', () => {
             if(thumbVideo.duration && isFinite(thumbVideo.duration)){
-              node.data.duration = Math.round(thumbVideo.duration);
+              node.data.duration = Math.round(thumbVideo.duration * 1000) / 1000;
             }
           }, { once: true });
         } else {

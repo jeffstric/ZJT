@@ -572,6 +572,11 @@ export async function exportFullVideo(storyboardId, options = {}) {
     const body = {
         include_subtitles: options.include_subtitles !== false,
     };
+    // 当前齿轮设置随导出透传，统一覆盖存量分镜的生成快照；
+    // 未传该字段的 Agent/CLI 调用仍按各分镜快照执行。
+    if (options.clip_to_audio_duration !== undefined) {
+        body.clip_to_audio_duration = options.clip_to_audio_duration !== false;
+    }
     // 字幕设置：显示方式（smart 逐句 / block 整段）与左右边距（画面宽比例）
     if (options.subtitle_mode) {
         body.subtitle_mode = options.subtitle_mode;

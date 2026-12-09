@@ -291,9 +291,25 @@ def execution_error_detail(history: Mapping[str, Any]) -> str:
         parts = [part for part in (node_part, exception) if part]
         if parts:
             return " ".join(parts)[:500]
+    # 没有 execution_error 时退而求其次：用户/超时中断也要能看出是哪一步。
+    for msg in reversed(messages):
+        if not isinstance(msg, (list, tuple)) or not msg:
+            continue
+        if str(msg[0]).lower() != "execution_interrupted":
+            continue
+        data = msg[1] if len(msg) > 1 else ""
+        return f"ComfyUI 工作流执行中断: {data}"[:500]
     node_errors = payload.get("node_errors")
     if isinstance(node_errors, Mapping) and node_errors:
         return f"node_errors={json.dumps(node_errors, ensure_ascii=False)[:400]}"
+    # 兜底取最后一条**非** execution_start / execution_cached 的消息：首条永远是
+    # execution_start，直接取 messages[-1] 会把噪音当失败原因。
+    for msg in reversed(messages):
+        if not isinstance(msg, (list, tuple)) or not msg:
+            continue
+        if str(msg[0]).lower() in {"execution_start", "execution_cached"}:
+            continue
+        return str(msg)[:500]
     return "ComfyUI 工作流执行失败（无 execution_error 详情）"
 
 
@@ -301,9 +317,9 @@ def history_failed(history: Mapping[str, Any]) -> Optional[str]:
     payload = _history_payload(history)
     status = payload.get("status") if isinstance(payload.get("status"), Mapping) else {}
     status_str = str(status.get("status_str") or status.get("status") or "").lower()
-    if status_str in {"error", "failed"}:
-        return execution_error_detail(history)
-    return None
+    if status_str not in {"error", "failed"}:
+        return None
+    return execution_error_detail(history)
 
 
 class LocalComfyUIClient:

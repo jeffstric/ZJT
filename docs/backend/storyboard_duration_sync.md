@@ -70,7 +70,7 @@
 - `_resolve_storyboard_video_duration_seconds` / `resolveVideoDurationSeconds`：`ceil` / 选 ≥ target 最小档位，方向正确。
 - `model/storyboard_scene.py` `to_dict`：`float(self.duration)` 把 DECIMAL 转 number，前端收到的是 JS number（非字符串），走 `sceneFromApi` 的 number 分支保留浮点。
 - `create_scenes` / `_safe_float`：不二次取整。
-- 导出阶段 `services/storyboard_export_service.py`：`span = scene.duration`（浮点），视频短于 span 时 `tpad` 定格补帧；最终片段时长 = 音频浮点时长，不等于生成的整数视频时长。
+- 导出阶段 `services/storyboard_export_service.py`：默认 `span = max(scene.duration, 2.0)`（浮点），视频短于 span 时 `tpad` 定格补帧；`clip_to_audio_duration=false` 时取 `max(scene.duration, ffprobe 视频真实时长, 2.0)`，保留完整视频。最终实际 span 会回写 plan 供字幕复用，不等于生成时的整数视频档位时长。
 
 ## 验证
 

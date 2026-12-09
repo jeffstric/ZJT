@@ -8023,6 +8023,7 @@ async def export_full_video(
 
     Body 可选:
         include_subtitles: bool  默认 true，硬烧对白字幕
+        clip_to_audio_duration: bool  可选；Web 导出传当前设置，统一覆盖各分镜历史快照
         subtitle_mode: str       "smart"（默认，按语音时间轴逐句显示）| "block"（整条对白分页）
         subtitle_side_margin: float  字幕左右边距比例 0~0.18（前端字幕设置透传，缺省用默认值）
     """
@@ -8036,11 +8037,14 @@ async def export_full_video(
     include_subtitles = True
     subtitle_mode = None
     subtitle_side_margin = None
+    clip_to_audio_duration = None
     try:
         body = await request.json()
         if isinstance(body, dict):
             if 'include_subtitles' in body:
                 include_subtitles = bool(body.get('include_subtitles'))
+            if 'clip_to_audio_duration' in body:
+                clip_to_audio_duration = bool(body.get('clip_to_audio_duration'))
             if 'subtitle_mode' in body:
                 subtitle_mode = str(body.get('subtitle_mode') or '').strip().lower() or None
             if body.get('subtitle_side_margin') is not None:
@@ -8087,6 +8091,7 @@ async def export_full_video(
                 local_path = build_merged_video(
                     plan, work, burn_subtitles=include_subtitles,
                     subtitle_options=subtitle_options,
+                    clip_to_audio_duration_override=clip_to_audio_duration,
                 )
                 update_job(job_id, progress=80, filename=os.path.basename(local_path))
                 return local_path

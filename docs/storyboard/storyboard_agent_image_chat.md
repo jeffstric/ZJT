@@ -211,7 +211,7 @@ snapshot.ratio 优先于世界级 image_preferences 与默认 16:9**。仅改 sk
 
 读取已有偏好通过 `asyncio.to_thread` 执行，不阻塞 FastAPI 事件循环。
 
-导出（后续实现）按 `clip_to_audio_duration` 决定是否把视频裁到 `scene.duration`；关闭则使用完整生成视频。
+导出按 `clip_to_audio_duration` 决定是否把视频裁到 `scene.duration`：开启（默认）按分镜配音/估算时长截断或定格补齐；关闭则保留完整生成视频，镜时长取 `max(scene.duration, 视频真实时长)`。Web 导出使用当前齿轮设置并覆盖存量快照；Agent/CLI 未显式传值时按分镜快照执行，旧分镜缺少快照时按开启处理。
 
 ## 视频生成模式：独立 skill + 提示词精简 + 对话台词
 
