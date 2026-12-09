@@ -14,6 +14,7 @@ import uuid
 import asyncio
 from typing import Optional, Dict, Any, List
 from datetime import datetime
+from urllib.parse import unquote, urlsplit
 from fastapi import APIRouter, Request, Query as QueryParam, Header, HTTPException, UploadFile, File, Form
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
@@ -49,6 +50,7 @@ from config.constant import (
     OUTPUT_LANGUAGE_INSTRUCTION_TEMPLATE,
     SSE_STREAM_SEND_TIMEOUT_SECONDS,
     UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT,
+    VideoScriptExtractConstants,
 )
 from api.auth_identity import resolve_authorization_user_id
 from model.user_tokens import UserTokensModel
@@ -104,6 +106,8 @@ from services.media_generation_preference_service import (
 )
 from services.vl_gateway import call_vl as _vl_call
 from services.vl_gateway import image_url_to_base64 as _vl_image_url_to_base64
+from services.video_script_extract_service import create_extract_task, get_extract_task
+from utils.project_path import resolve_upload_url_to_local_path
 
 # 导入智能体系统
 from script_writer_core.agents import TaskManager, TaskStatus, ToolExecutor
@@ -1174,6 +1178,15 @@ class TaskCreateRequest(BaseModel):
     output_language: Optional[str] = None
 
 
+class ScriptVideoExtractRequest(BaseModel):
+    video_url: str
+    max_frames: int = VideoScriptExtractConstants.DEFAULT_MAX_FRAMES
+    frame_height: int = VideoScriptExtractConstants.DEFAULT_FRAME_HEIGHT
+    model: Optional[str] = None
+    model_id: Optional[int] = None
+    vendor_id: Optional[int] = None
+
+
 def resolve_material_output_language(
     output_language: Optional[str], ui_language: Optional[str],
 ) -> str:
@@ -2224,12 +2237,22 @@ async def set_session_model(request: Request, session_id: str, model_request: Mo
 # ==================== 生图模型配置 API ====================
 
 
-def _marketing_media_preferences_sync(user_id: str, world_id: str):
+def _marketing_media_preferences_sync(
+    user_id: str,
+    world_id: str,
+    include_video: bool = True,
+):
+    """读取媒体生成偏好槽位。
+
+    include_video=False 时只读 image 槽位：剧本智能体（session_type=1）不支持
+    视频生成，video 槽位无消费者，读它会连带触发 default_model 的驱动可用性
+    查询（同步 DB），并在无可用视频模型时抛 MODEL_REQUIRED 让任务创建 400。
+    """
     profiles = {}
-    for media_type, modes in (
-        (MediaGenerationType.IMAGE, MediaGenerationMode.IMAGE_MODES),
-        (MediaGenerationType.VIDEO, MediaGenerationMode.VIDEO_MODES),
-    ):
+    slot_groups = [(MediaGenerationType.IMAGE, MediaGenerationMode.IMAGE_MODES)]
+    if include_video:
+        slot_groups.append((MediaGenerationType.VIDEO, MediaGenerationMode.VIDEO_MODES))
+    for media_type, modes in slot_groups:
         for mode in modes:
             profile = MediaGenerationPreferenceService.get_profile(
                 user_id,
@@ -2407,8 +2430,20 @@ def _build_marketing_task_execution_context_sync(
     user_id: str,
     world_id: str,
     task_request,
+    session_type: int = 2,
 ) -> Dict[str, Any]:
-    profiles = _marketing_media_preferences_sync(user_id, world_id)
+    """构建任务级媒体生成快照。
+
+    session_type != 2（剧本智能体）时只建 image 槽位：剧本链路不支持视频生成，
+    video 槽位无任何消费者，而其校验会以「模型不支持参考视频或参考音频」
+    （MODEL_INPUT_UNSUPPORTED）让任务创建 400——用户上传视频做剧本改写时
+    task_request.video_urls 非空，参考视频槽位会被按「本次要用参考视频生成」
+    校验，而该槽位持久化的模型（历史遗留默认）往往不支持参考视频。
+    """
+    include_video = session_type == 2
+    profiles = _marketing_media_preferences_sync(
+        user_id, world_id, include_video=include_video
+    )
     request_slots = set()
 
     image_preferences = dict(task_request.image_preferences or {})
@@ -2428,39 +2463,40 @@ def _build_marketing_task_execution_context_sync(
             persist_world_default=True,
         )
 
-    video_preferences = dict(task_request.video_preferences or {})
-    # 智能适配(auto)不是可落库的具体模式：快照槽位只存具体值，先摘除，
-    # 避免 'auto' 经 save_profile/validate_model 持久化进槽位 profile。
-    if video_preferences.get('image_mode') == ImageMode.AUTO:
-        video_preferences.pop('image_mode', None)
-    explicit_video_task_id = video_preferences.get('task_id')
-    if explicit_video_task_id in (None, '') and video_preferences.get('model_name'):
-        wanted = str(video_preferences.get('model_name') or '').strip()
-        if wanted:
-            matched = next(
-                (
-                    config for config in UnifiedConfigRegistry.get_all()
-                    if wanted in {
-                        config.name,
-                        config.key,
-                        getattr(config, 'short_key', None),
-                    }
-                    and TaskCategory.IMAGE_TO_VIDEO in {config.category, *(config.categories or [])}
-                ),
-                None,
+    if include_video:
+        video_preferences = dict(task_request.video_preferences or {})
+        # 智能适配(auto)不是可落库的具体模式：快照槽位只存具体值，先摘除，
+        # 避免 'auto' 经 save_profile/validate_model 持久化进槽位 profile。
+        if video_preferences.get('image_mode') == ImageMode.AUTO:
+            video_preferences.pop('image_mode', None)
+        explicit_video_task_id = video_preferences.get('task_id')
+        if explicit_video_task_id in (None, '') and video_preferences.get('model_name'):
+            wanted = str(video_preferences.get('model_name') or '').strip()
+            if wanted:
+                matched = next(
+                    (
+                        config for config in UnifiedConfigRegistry.get_all()
+                        if wanted in {
+                            config.name,
+                            config.key,
+                            getattr(config, 'short_key', None),
+                        }
+                        and TaskCategory.IMAGE_TO_VIDEO in {config.category, *(config.categories or [])}
+                    ),
+                    None,
+                )
+                if matched:
+                    explicit_video_task_id = matched.id
+        if explicit_video_task_id not in (None, ''):
+            _apply_video_task_id_to_execution_profiles(
+                user_id,
+                world_id,
+                profiles,
+                request_slots,
+                video_preferences,
+                int(explicit_video_task_id),
+                persist_world_default=True,
             )
-            if matched:
-                explicit_video_task_id = matched.id
-    if explicit_video_task_id not in (None, ''):
-        _apply_video_task_id_to_execution_profiles(
-            user_id,
-            world_id,
-            profiles,
-            request_slots,
-            video_preferences,
-            int(explicit_video_task_id),
-            persist_world_default=True,
-        )
 
     snapshots = {}
     for slot, profile in profiles.items():
@@ -4602,6 +4638,7 @@ async def create_agent_task(request: Request, session_id: str, task_request: Tas
                 str(user_id),
                 str(world_id),
                 task_request,
+                getattr(session, 'session_type', 1) or 1,
             )
         except MediaGenerationPreferenceError as exc:
             return JSONResponse(
@@ -4611,6 +4648,9 @@ async def create_agent_task(request: Request, session_id: str, task_request: Tas
         
         # 如果有图片偏好，追加到用户消息中供 PM 和专家参考
         user_message = task_request.message
+        # 营销智能体（session_type=2）才有视频生成能力；剧本智能体（session_type=1）
+        # 不注入视频偏好/视频模型时长能力，也不回写视频偏好。
+        is_marketing_session = (getattr(session, 'session_type', 1) or 1) == 2
         if task_request.image_preferences:
             prefs = task_request.image_preferences
 
@@ -4645,94 +4685,101 @@ async def create_agent_task(request: Request, session_id: str, task_request: Tas
             if pref_parts:
                 user_message += f"\n\n[用户图片偏好] {', '.join(pref_parts)}"
 
-        # 如果有视频偏好，保存到内存并追加到用户消息中；旧客户端未传时回退到历史偏好。
-        effective_video_preferences = task_request.video_preferences or await asyncio.to_thread(
-            get_video_preferences, user_id, world_id
-        )
-        if effective_video_preferences:
-            v_prefs = dict(effective_video_preferences)
+        # 视频相关注入与偏好回写只服务营销智能体（session_type=2）。剧本智能体
+        # （session_type=1）不生成视频：告知 LLM「可用视频模型及最长时长」与其
+        # 能力集矛盾（剧本 PM 的专家白名单里没有任何视频工具），且视频偏好与
+        # 营销链路共用同一 (user_id, world_id)，回写会污染营销侧的模型选择。
+        if is_marketing_session:
+            # 如果有视频偏好，保存到内存并追加到用户消息中；旧客户端未传时回退到历史偏好。
+            effective_video_preferences = task_request.video_preferences or await asyncio.to_thread(
+                get_video_preferences, user_id, world_id
+            )
+            if effective_video_preferences:
+                v_prefs = dict(effective_video_preferences)
 
-            # 如果前端传递了 task_id（视频模型选择），同步到模型偏好
-            v_task_id = v_prefs.get('task_id')
-            v_config = None
-            if v_task_id:
-                try:
-                    v_task_id = int(v_task_id)
-                    from config.unified_config import UnifiedConfigRegistry, TaskCategory
-                    v_config = UnifiedConfigRegistry.get_by_id(v_task_id)
-                    if v_config and v_config.enabled:
-                        v_model_categories = [v_config.category]
-                        if v_config.categories:
-                            v_model_categories.extend(v_config.categories)
-                        if TaskCategory.IMAGE_TO_VIDEO in v_model_categories:
-                            await asyncio.to_thread(
-                                set_image_to_video_model_id, user_id, world_id, v_task_id
-                            )
-                        if TaskCategory.TEXT_TO_VIDEO in v_model_categories:
-                            await asyncio.to_thread(
-                                set_text_to_video_model_id, user_id, world_id, v_task_id
-                            )
-                except (TypeError, ValueError):
-                    pass
+                # 如果前端传递了 task_id（视频模型选择），同步到模型偏好
+                v_task_id = v_prefs.get('task_id')
+                v_config = None
+                if v_task_id:
+                    try:
+                        v_task_id = int(v_task_id)
+                        from config.unified_config import UnifiedConfigRegistry, TaskCategory
+                        v_config = UnifiedConfigRegistry.get_by_id(v_task_id)
+                        if v_config and v_config.enabled:
+                            v_model_categories = [v_config.category]
+                            if v_config.categories:
+                                v_model_categories.extend(v_config.categories)
+                            if TaskCategory.IMAGE_TO_VIDEO in v_model_categories:
+                                await asyncio.to_thread(
+                                    set_image_to_video_model_id, user_id, world_id, v_task_id
+                                )
+                            if TaskCategory.TEXT_TO_VIDEO in v_model_categories:
+                                await asyncio.to_thread(
+                                    set_text_to_video_model_id, user_id, world_id, v_task_id
+                                )
+                    except (TypeError, ValueError):
+                        pass
 
-            # 保存到内存供 MCP 视频工具函数读取
-            await asyncio.to_thread(set_video_preferences, user_id, world_id, v_prefs)
-            v_pref_parts = []
-            if v_prefs.get('ratio'):
-                v_pref_parts.append(f"视频比例: {v_prefs['ratio']}")
-            if v_prefs.get('duration'):
-                if str(v_prefs.get('duration')).lower() == 'auto':
-                    # auto 语义（2026-12-04 变更）：不再恒取最长档，由 LLM 按提示词
-                    # 内容灵活选档并显式传给工具；不传时企业版解析器才回退模型默认/最长
-                    v_pref_parts.append(
-                        "视频时长: auto（用户未指定固定时长：请根据提示词内容与叙事需要灵活选定时长——"
-                        "单镜头/简单画面选短档（如 5 秒），多镜头/完整叙事才选长档，不要默认选最长；"
-                        "调用视频生成工具时必须把你选定的秒数显式传入 duration_seconds 参数）"
-                    )
-                else:
-                    v_pref_parts.append(f"视频时长: {v_prefs['duration']}秒")
-            if v_prefs.get('image_mode'):
-                if v_prefs['image_mode'] == ImageMode.AUTO:
-                    # 智能适配：未指定具体模式，改为给 LLM 的意图判定指令，
-                    # 让大模型按用户意图与素材自行选择 image_mode。
-                    v_pref_parts.append(
-                        "图片模式: 智能适配（用户未指定，请根据用户意图与素材判断："
-                        "控制起止画面选 first_last_frame，多素材融合参考选 multi_reference；"
-                        "素材形态超出所选模式硬约束时系统会自动纠正）"
-                    )
-                else:
-                    v_pref_parts.append(f"图片模式: {v_prefs['image_mode']}")
-            if v_prefs.get('resolution'):
-                v_pref_parts.append(f"视频分辨率: {v_prefs['resolution']}")
-            if v_prefs.get('count'):
-                v_pref_parts.append(f"视频生成数量: {v_prefs['count']}（系统会自动按此数量提交，无需在工具参数中传 count）")
-            # 添加视频模型名称（优先从前端传入，其次从 task_id 解析）
-            v_model_display = v_prefs.get('model_name')
-            if not v_model_display and v_config:
-                v_model_display = v_config.name
-            if v_model_display:
-                v_pref_parts.append(f"视频模型: {v_model_display}")
-            if v_config:
-                from config.unified_config import VIDEO_CLONE_DRIVER_KEYS
-                if v_config.key in VIDEO_CLONE_DRIVER_KEYS:
-                    v_pref_parts.append("视频克隆: 当前模型支持")
-                else:
-                    v_pref_parts.append("视频克隆: 当前模型不支持")
-            # 人脸处理开关（让智能体感知用户希望处理人脸，仅作背景信息；
-            # 「黑框还原」句不再由智能体写入提示词，改由 seedance 系 driver 在执行时
-            # 按素材实际遮盖状态动态追加/移除，见 task/visual_drivers/face_mask_prompt.py）
-            if v_prefs.get('enable_face_mask'):
-                v_pref_parts.append("人脸处理: 已开启")
-            if v_pref_parts:
-                user_message += f"\n\n[用户视频偏好] {', '.join(v_pref_parts)}"
+                # 保存到内存供 MCP 视频工具函数读取
+                await asyncio.to_thread(set_video_preferences, user_id, world_id, v_prefs)
+                v_pref_parts = []
+                if v_prefs.get('ratio'):
+                    v_pref_parts.append(f"视频比例: {v_prefs['ratio']}")
+                if v_prefs.get('duration'):
+                    if str(v_prefs.get('duration')).lower() == 'auto':
+                        # auto 语义（2026-12-04 变更）：不再恒取最长档，由 LLM 按提示词
+                        # 内容灵活选档并显式传给工具；不传时企业版解析器才回退模型默认/最长
+                        v_pref_parts.append(
+                            "视频时长: auto（用户未指定固定时长：请根据提示词内容与叙事需要灵活选定时长——"
+                            "单镜头/简单画面选短档（如 5 秒），多镜头/完整叙事才选长档，不要默认选最长；"
+                            "调用视频生成工具时必须把你选定的秒数显式传入 duration_seconds 参数）"
+                        )
+                    else:
+                        v_pref_parts.append(f"视频时长: {v_prefs['duration']}秒")
+                if v_prefs.get('image_mode'):
+                    if v_prefs['image_mode'] == ImageMode.AUTO:
+                        # 智能适配：未指定具体模式，改为给 LLM 的意图判定指令，
+                        # 让大模型按用户意图与素材自行选择 image_mode。
+                        v_pref_parts.append(
+                            "图片模式: 智能适配（用户未指定，请根据用户意图与素材判断："
+                            "控制起止画面选 first_last_frame，多素材融合参考选 multi_reference；"
+                            "素材形态超出所选模式硬约束时系统会自动纠正）"
+                        )
+                    else:
+                        v_pref_parts.append(f"图片模式: {v_prefs['image_mode']}")
+                if v_prefs.get('resolution'):
+                    v_pref_parts.append(f"视频分辨率: {v_prefs['resolution']}")
+                if v_prefs.get('count'):
+                    v_pref_parts.append(f"视频生成数量: {v_prefs['count']}（系统会自动按此数量提交，无需在工具参数中传 count）")
+                # 添加视频模型名称（优先从前端传入，其次从 task_id 解析）
+                v_model_display = v_prefs.get('model_name')
+                if not v_model_display and v_config:
+                    v_model_display = v_config.name
+                if v_model_display:
+                    v_pref_parts.append(f"视频模型: {v_model_display}")
+                if v_config:
+                    from config.unified_config import VIDEO_CLONE_DRIVER_KEYS
+                    if v_config.key in VIDEO_CLONE_DRIVER_KEYS:
+                        v_pref_parts.append("视频克隆: 当前模型支持")
+                    else:
+                        v_pref_parts.append("视频克隆: 当前模型不支持")
+                # 人脸处理开关（让智能体感知用户希望处理人脸，仅作背景信息；
+                # 「黑框还原」句不再由智能体写入提示词，改由 seedance 系 driver 在执行时
+                # 按素材实际遮盖状态动态追加/移除，见 task/visual_drivers/face_mask_prompt.py）
+                if v_prefs.get('enable_face_mask'):
+                    v_pref_parts.append("人脸处理: 已开启")
+                if v_pref_parts:
+                    user_message += f"\n\n[用户视频偏好] {', '.join(v_pref_parts)}"
 
-        # 视频模型时长能力（按当前用户可用实现方动态过滤，60s TTL 缓存）——智能体
-        # 决定 clip 时长与分段数的能力依据：单 clip 优先拉满所选模型最大时长，
-        # 避免拆段导致前后语义割裂（引导规则见 article-to-video SOP §0/§2）。
-        # 实现方可用性查库为同步调用，放 to_thread（非阻塞红线）。
-        video_duration_caps = await asyncio.to_thread(get_video_duration_capabilities_line, user_id)
-        if video_duration_caps:
-            user_message += f"\n\n[视频模型时长能力] 可用视频模型及最长时长: {video_duration_caps}"
+            # 视频模型时长能力（按当前用户可用实现方动态过滤，60s TTL 缓存）——智能体
+            # 决定 clip 时长与分段数的能力依据：单 clip 优先拉满所选模型最大时长，
+            # 避免拆段导致前后语义割裂（引导规则见 article-to-video SOP §0/§2）。
+            # 实现方可用性查库为同步调用，放 to_thread（非阻塞红线）。
+            video_duration_caps = await asyncio.to_thread(
+                get_video_duration_capabilities_line, user_id
+            )
+            if video_duration_caps:
+                user_message += f"\n\n[视频模型时长能力] 可用视频模型及最长时长: {video_duration_caps}"
 
         # 素材输出语言指令块（显式选择 > 「自动」档按 UI locale 回落）
         material_language = resolve_material_output_language(
@@ -6251,25 +6298,49 @@ def _safe_remove_file(file_path: str):
         logger.warning(f'删除校验失败的视频文件出错: {file_path}, {e}')
 
 
+def resolve_script_video_path(session_id: str, video_url: str) -> Optional[str]:
+    """把本会话上传视频的本地/CDN URL 映射回服务端文件，拒绝跨会话路径。"""
+    if not _validate_session_id(session_id) or not isinstance(video_url, str):
+        return None
+    try:
+        url_path = unquote(urlsplit(video_url.strip()).path)
+        parts = [part for part in url_path.split('/') if part]
+        if parts[-4:-1] == ['marketing', session_id, 'video']:
+            filename = parts[-1]
+        elif parts[-5:-1] == ['upload', 'marketing', 'video', session_id]:
+            filename = parts[-1]
+        else:
+            return None
+        if filename != os.path.basename(filename) or filename in {'.', '..'}:
+            return None
+        if os.path.splitext(filename)[1].lower() not in {'.mp4', '.mov', '.webm', '.avi', '.mkv'}:
+            return None
+        relative_path = f"/upload/marketing/video/{session_id}/{filename}"
+        resolved = os.path.realpath(resolve_upload_url_to_local_path(relative_path))
+        allowed_dir = os.path.realpath(resolve_upload_url_to_local_path(
+            f"/upload/marketing/video/{session_id}/"
+        ))
+        if os.path.commonpath([resolved, allowed_dir]) != allowed_dir:
+            return None
+        return resolved
+    except (ValueError, TypeError, OSError):
+        return None
+
+
 @router.post('/upload-agent-video')
 @require_permission("script_writer:upload_image")
 async def upload_agent_video(
     request: Request,
     file: UploadFile = File(...),
-    session_id: str = Form(...)
+    session_id: str = Form(...),
+    purpose: str = Form('reference')
 ):
     """
     上传 Agent 对话模式的视频文件
 
-    视频保存到 upload/marketing/video/{session_id}/ 目录，
-    前端已压缩为 480p，此处仅做存储。
-
-    Args:
-        file: 视频文件
-        session_id: 会话ID（用于组织存储路径）
-
-    Returns:
-        视频访问 URL
+    视频保存到 upload/marketing/video/{session_id}/ 目录。
+    purpose=reference 用于视频生成参考素材，沿用时长/像素/帧率限制；
+    purpose=script_extract 用于剧本智能体的视频理解与改写，时长按剧本提取上限校验。
     """
     try:
         # session_id 直接拼入存储路径，仅接受服务端生成的 UUID（防目录穿越）
@@ -6277,6 +6348,12 @@ async def upload_agent_video(
             return JSONResponse({
                 'success': False,
                 'error': '无效的会话ID'
+            }, status_code=400)
+
+        if purpose not in {'reference', 'script_extract'}:
+            return JSONResponse({
+                'success': False,
+                'error': '无效的视频用途'
             }, status_code=400)
 
         allowed_extensions = {'.mp4', '.mov', '.webm', '.avi', '.mkv'}
@@ -6332,7 +6409,10 @@ async def upload_agent_video(
                 'error': '视频无法解析（文件可能已损坏），请重新上传'
             }, status_code=400)
 
-        max_duration = get_dynamic_config_value('upload', 'max_video_duration_seconds', default=UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT)
+        if purpose == 'script_extract':
+            max_duration = VideoScriptExtractConstants.MAX_VIDEO_DURATION_SECONDS
+        else:
+            max_duration = get_dynamic_config_value('upload', 'max_video_duration_seconds', default=UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT)
 
         if video_info['duration'] > max_duration + 1:
             _safe_remove_file(file_path)
@@ -6341,7 +6421,7 @@ async def upload_agent_video(
                 'error': f'视频时长 {video_info["duration"]:.1f}s 超过限制 {max_duration}s'
             }, status_code=400)
 
-        if not is_reference_video_pixel_count_valid(video_info):
+        if purpose == 'reference' and not is_reference_video_pixel_count_valid(video_info):
             _safe_remove_file(file_path)
             width = video_info.get('width', 0)
             height = video_info.get('height', 0)
@@ -6354,11 +6434,11 @@ async def upload_agent_video(
                 )
             }, status_code=400)
 
-        # 帧率校验：doubao-seedance r2v 要求参考视频帧率 ≤60fps，高刷屏浏览器
-        # 压缩可能产出 120fps 等超频视频，此处拦截避免下游 InvalidParameter。
+        # 帧率限制只适用于视频生成参考素材；剧本提取由 ffmpeg 自行解码，
+        # 高帧率视频无需因为生成模型的参考视频约束而被拒绝。
         fps = video_info.get('fps', 0) or 0
         max_fps = MediaConstants.VIDEO_REFERENCE_MAX_FPS
-        if fps > max_fps:
+        if purpose == 'reference' and fps > max_fps:
             _safe_remove_file(file_path)
             return JSONResponse({
                 'success': False,
@@ -6408,6 +6488,104 @@ async def upload_agent_video(
         return JSONResponse({
             'success': False,
             'error': f'上传失败: {str(e)}'
+        }, status_code=500)
+
+
+@router.post('/session/{session_id}/video-script-extract')
+@require_permission("script_writer:upload_image")
+async def create_script_video_extract(
+    request: Request,
+    session_id: str,
+    body: ScriptVideoExtractRequest,
+):
+    """从本会话已上传的视频异步提取文字剧本，供后续改写工作流使用。"""
+    try:
+        from model.chat_sessions import ChatSessionsModel
+
+        session = await asyncio.to_thread(ChatSessionsModel.get_by_session_id, session_id)
+        if not session:
+            return JSONResponse({'success': False, 'error': '会话不存在'}, status_code=404)
+        owner_error = ensure_owner(session.user_id, get_auth_user_id(request))
+        if owner_error:
+            return owner_error
+
+        if not VideoScriptExtractConstants.MIN_FRAMES_LIMIT <= body.max_frames <= VideoScriptExtractConstants.MAX_FRAMES_LIMIT:
+            return JSONResponse({
+                'success': False,
+                'error': (
+                    f'max_frames 需在 {VideoScriptExtractConstants.MIN_FRAMES_LIMIT}'
+                    f'~{VideoScriptExtractConstants.MAX_FRAMES_LIMIT} 之间'
+                ),
+            }, status_code=400)
+        if body.frame_height not in VideoScriptExtractConstants.FRAME_HEIGHT_ALLOWED:
+            return JSONResponse({
+                'success': False,
+                'error': 'frame_height 仅支持 720 / 480 / 360',
+            }, status_code=400)
+
+        video_path = resolve_script_video_path(session_id, body.video_url)
+        if not video_path or not await asyncio.to_thread(os.path.isfile, video_path):
+            return JSONResponse({
+                'success': False,
+                'error': '视频文件不存在或不属于当前会话，请重新上传',
+            }, status_code=400)
+
+        task_id, error = await create_extract_task(
+            video_path=video_path,
+            user_id=get_auth_user_id(request),
+            auth_token=_request_auth_token(request) or None,
+            max_frames=body.max_frames,
+            frame_height=body.frame_height,
+            model=body.model,
+            model_id=body.model_id,
+            vendor_id=body.vendor_id,
+        )
+        if error or not task_id:
+            return JSONResponse({
+                'success': False,
+                'error': error or '剧本提取任务创建失败',
+            }, status_code=409)
+        return JSONResponse({'success': True, 'task_id': task_id})
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(f'创建剧本智能体视频提取任务失败: {exc}', exc_info=True)
+        return JSONResponse({
+            'success': False,
+            'error': f'剧本提取任务创建失败: {exc}',
+        }, status_code=500)
+
+
+@router.get('/video-script-extract/status/{task_id}')
+@require_permission("script_writer:upload_image")
+async def get_script_video_extract_status(request: Request, task_id: str):
+    """查询视频提取进度；任务仅对创建者可见。"""
+    try:
+        auth_user_id = get_auth_user_id(request)
+        task = await get_extract_task(task_id)
+        if task is None or task.get('user_id') != auth_user_id:
+            return JSONResponse({
+                'success': False,
+                'error': '任务不存在或已过期，请重新提取',
+            }, status_code=404)
+        return JSONResponse({
+            'success': True,
+            'task': {
+                'task_id': task['task_id'],
+                'status': task['status'],
+                'stage': task['stage'],
+                'progress': task.get('progress') or {},
+                'error': task.get('error'),
+                'result': task.get('result'),
+            },
+        })
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(f'查询剧本智能体视频提取任务失败: {exc}', exc_info=True)
+        return JSONResponse({
+            'success': False,
+            'error': f'查询失败: {exc}',
         }, status_code=500)
 
 

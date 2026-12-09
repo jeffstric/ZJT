@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/css/common.css">
     <link rel="stylesheet" href="/css/asset_library.css?v=__VERSION__">
     <link rel="stylesheet" href="css/script_writer.css?v=__VERSION__">
+    <link rel="stylesheet" href="css/script_writer_video.css?v=__VERSION__">
     <link rel="stylesheet" href="css/script_writer_library.css?v=__VERSION__">
     <link rel="stylesheet" href="css/location_world_editor.css?v=__VERSION__">
     <link rel="stylesheet" href="/css/model_catalog.css">
@@ -412,6 +413,14 @@
                                     <span class="req-text" data-i18n="new_script">剧本新建</span>
                                 </button>
                                 <button class="requirement-btn" onclick="handleRequirementSelect(4)">
+                                    <span class="req-icon">🎬</span>
+                                    <span class="req-text" data-i18n="video_rewrite_script">视频改写剧本</span>
+                                </button>
+                                <button class="requirement-btn" onclick="handleRequirementSelect(5)">
+                                    <span class="req-icon">✏️</span>
+                                    <span class="req-text" data-i18n="rewrite_script">改写已有剧本</span>
+                                </button>
+                                <button class="requirement-btn" onclick="handleRequirementSelect(6)">
                                     <span class="req-icon">💡</span>
                                     <span class="req-text" data-i18n="other">其他</span>
                                 </button>
@@ -449,7 +458,18 @@
                 <div class="input-section">
                     <!-- 排队消息堆叠区：AI 吞吐中压入的消息显示在输入框上方，任务完成后自动发送 -->
                     <div class="pending-queue-container" id="pendingQueueContainer" style="display: none;"></div>
+                    <div class="script-video-attachment" id="script-video-attachment" hidden></div>
                     <div class="input-container">
+                        <button type="button" class="script-video-upload-btn" id="script-video-upload-btn"
+                                onclick="ScriptWriterVideo.choose()" title="上传视频并改写剧本：支持 MP4、MOV 等格式，最长 15 分钟；自动提取画面与对白后，按你的要求改写"
+                                aria-label="上传视频并改写剧本：支持 MP4、MOV 等格式，最长 15 分钟；自动提取画面与对白后，按你的要求改写">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                                <polyline points="17 8 12 3 7 8"/>
+                                <line x1="12" y1="3" x2="12" y2="15"/>
+                            </svg>
+                        </button>
+                        <input type="file" id="script-video-file" accept=".mp4,.mov,.webm,.avi,.mkv,video/*" hidden>
                         <textarea 
                             id="message-input" 
                             class="message-input"
@@ -1745,6 +1765,7 @@
     <script src="/js/asset_library.js?v=__VERSION__"></script>
     <script src="/js/location_ref_images.js?v=__VERSION__"></script>
     <script src="/js/script_writer.js?v=__VERSION__"></script>
+    <script src="/js/script_writer_video.js?v=__VERSION__"></script>
     <script src="/js/script_writer_library.js?v=__VERSION__"></script>
     <script src="/js/storyboard/location_world_editor.js?v=__VERSION__"></script>
     <!-- 导入剧本弹窗 -->

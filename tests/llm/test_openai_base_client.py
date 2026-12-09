@@ -8,11 +8,14 @@ import sys
 import unittest
 from unittest.mock import patch, MagicMock
 
+import httpx
+from openai import APIConnectionError
+
 current_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.dirname(os.path.dirname(current_dir))
 sys.path.insert(0, project_root)
 
-from llm.openai_base_client import OpenAIBaseClient
+from llm.openai_base_client import OpenAIBaseClient, _should_retry_without_proxy
 
 
 class TestableOpenAIClient(OpenAIBaseClient):
@@ -213,6 +216,61 @@ class TestPayloadSanitization(unittest.TestCase):
                 self.assertIn("Agent: expert_marketing-image", logged)
                 self.assertIn("Agent scope: expert", logged)
                 self.assertIn("expert private reasoning trace", logged)
+
+    def test_direct_retry_only_for_proxy_connect_failure(self):
+        error = APIConnectionError(request=MagicMock())
+        error.__cause__ = httpx.ConnectError('proxy refused')
+        with (
+            patch('llm.openai_base_client.getproxies', return_value={'https': 'http://127.0.0.1:9'}),
+            patch('llm.openai_base_client.proxy_bypass', return_value=False),
+        ):
+            self.assertTrue(_should_retry_without_proxy('https://example.com', error))
+
+        error.__cause__ = httpx.ReadTimeout('response timeout')
+        with patch('llm.openai_base_client.getproxies', return_value={'https': 'http://127.0.0.1:9'}):
+            self.assertFalse(_should_retry_without_proxy('https://example.com', error))
+
+    def test_proxy_connection_failure_retries_direct(self):
+        proxy_client = MagicMock()
+        proxy_client.chat.completions.create.side_effect = APIConnectionError(request=MagicMock())
+        direct_client = MagicMock()
+        completion = MagicMock()
+        completion.choices = [MagicMock()]
+        completion.choices[0].message.content = "direct ok"
+        completion.choices[0].message.tool_calls = None
+        completion.choices[0].message.reasoning_content = None
+        completion.usage = None
+        direct_client.chat.completions.create.return_value = completion
+
+        with (
+            patch('llm.openai_base_client._get_llm_logger'),
+            patch('llm.openai_base_client._should_retry_without_proxy', return_value=True) as should_retry,
+            patch('llm.openai_base_client.OpenAI', side_effect=[proxy_client, direct_client]) as openai_cls,
+            patch('llm.openai_base_client.httpx.Client') as http_client_cls,
+        ):
+            TestableOpenAIClient().call_api("gpt-4", messages=[{"role": "user", "content": "hi"}])
+
+        self.assertEqual(openai_cls.call_count, 2)
+        self.assertIsInstance(should_retry.call_args.args[1], APIConnectionError)
+        self.assertTrue(http_client_cls.call_args.kwargs['trust_env'] is False)
+        proxy_client.close.assert_called_once()
+        direct_client.close.assert_called_once()
+        direct_client.chat.completions.create.assert_called_once()
+
+    def test_connection_failure_without_proxy_does_not_retry(self):
+        sdk_client = MagicMock()
+        sdk_client.chat.completions.create.side_effect = APIConnectionError(request=MagicMock())
+
+        with (
+            patch('llm.openai_base_client._get_llm_logger'),
+            patch('llm.openai_base_client._should_retry_without_proxy', return_value=False),
+            patch('llm.openai_base_client.OpenAI', return_value=sdk_client) as openai_cls,
+        ):
+            with self.assertRaises(APIConnectionError):
+                TestableOpenAIClient().call_api("gpt-4", messages=[{"role": "user", "content": "hi"}])
+
+        self.assertEqual(openai_cls.call_count, 1)
+        sdk_client.close.assert_called_once()
 
 
 class TestRequestMaxRetries(unittest.TestCase):

@@ -686,6 +686,20 @@ async def startup_event():
 
     asyncio.create_task(check_asset_library_files())
 
+    # 释放服务重启后残留的剧本提取 running 任务：重启会打断进程内的提取
+    # 后台任务，但 DB 记录仍在并占住单飞锁，用户提交新视频会被拒（409
+    # 「已有剧本提取任务进行中」），需等满 TTL（30 分钟）才自然释放。
+    # 只释放能确认执行进程已不存在的记录（无有效租约，或进程探测已不存在），
+    # 避免误杀 gunicorn 其他 worker 正在跑的任务。
+    async def release_orphan_script_extract_tasks():
+        try:
+            from services.video_script_extract_service import release_orphan_tasks_on_startup
+            await release_orphan_tasks_on_startup()
+        except Exception as e:
+            logger.warning(f"清理残留剧本提取任务失败（non-critical）: {e}")
+
+    asyncio.create_task(release_orphan_script_extract_tasks())
+
 # 导入并注册 script_writer API 路由
 from api.script_writer import get_default_llm_model, router as script_writer_router
 app.include_router(script_writer_router)

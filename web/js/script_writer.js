@@ -495,6 +495,9 @@
                 }
                 // 初始化语言切换器
                 initLanguageSwitcher();
+                if (window.ScriptWriterVideo) {
+                    window.ScriptWriterVideo.refreshTranslations();
+                }
             } catch (e) {
                 console.warn('[i18n] 初始化失败，使用中文:', e);
             }
@@ -1673,14 +1676,31 @@
             isProcessing = true;
             console.log('isProcessing set to true');
 
+            const hasVideoAttachment = !!(window.ScriptWriterVideo && window.ScriptWriterVideo.hasVideo());
+            const hasVideoDraft = !!(window.ScriptWriterVideo && window.ScriptWriterVideo.hasAttachment());
+            let videoUrlForTask = '';
+            let videoUrlForDisplay = '';
+            let extractedScriptForTask = '';
+            if (hasVideoDraft && !hasVideoAttachment) {
+                showError(window.t ? window.t('script_video_not_ready') : '视频尚未上传完成，请等待成功或移除后重试');
+                isProcessing = false;
+                sendBtn.disabled = false;
+                sendBtn.classList.remove('sending');
+                return;
+            }
+            if (hasVideoAttachment) {
+                videoUrlForDisplay = window.ScriptWriterVideo.getVideoUrl();
+                videoUrlForTask = videoUrlForDisplay;
+                extractedScriptForTask = window.ScriptWriterVideo.getExtractedScript();
+            }
             let message;
             if (customMessage) {
                 message = customMessage;
             } else {
                 const input = document.getElementById('message-input');
                 message = input.value.trim();
-                if (!message) {
-                    // Re-enable button if no message
+                if (!message && !hasVideoAttachment) {
+                    // Re-enable button if no message and no video
                     isProcessing = false;
                     sendBtn.disabled = false;
                     sendBtn.classList.remove('sending');
@@ -1690,11 +1710,18 @@
                 input.style.height = 'auto';
                 syncSendBtnLayout();
             }
+            if (!message && hasVideoAttachment) {
+                message = tOr('prompt_video_rewrite', '请分析这个视频并改写为剧本，保留核心剧情，优化节奏、对白和画面表现');
+            }
+            const displayMessage = message;
 
             if (isSystemMessage) {
-                addMessage('user', `🔄 ${message}`);
+                addMessage('user', `🔄 ${displayMessage}`, videoUrlForDisplay);
             } else {
-                addMessage('user', message);
+                addMessage('user', displayMessage, videoUrlForDisplay);
+            }
+            if (hasVideoAttachment) {
+                window.ScriptWriterVideo.completeSent();
             }
 
             showTypingIndicator();
@@ -1702,17 +1729,11 @@
 
             let timeoutId;
             let hasStartedReceiving = false;
+            let taskCreated = false;
             
             try {
                 const controller = new AbortController();
-                timeoutId = setTimeout(() => {
-                    if (!hasStartedReceiving) {
-                        controller.abort();
-                        hideTypingIndicator();
-                        showError(window.t ? window.t('error_timeout_retry') : '请求超时，请稍后重试。');
-                    }
-                }, 300000);
-                
+
                 // 使用全局变量 AUTH_TOKEN
                 const selector = document.getElementById('model-selector');
                 const selectedOption = selector?.options[selector.selectedIndex];
@@ -1745,6 +1766,23 @@
                     imagePreferences.model_name = imageModelName;
                 }
 
+                if (hasVideoAttachment) {
+                    updateStatus(window.t ? window.t('script_video_preparing') : '正在理解视频并准备改写素材...');
+                    message = await window.ScriptWriterVideo.prepareMessage(message, videoUrlForTask, extractedScriptForTask);
+                }
+
+                // 5 分钟守卫只覆盖「任务创建请求 + SSE 首包」，必须在视频提取完成之后才启动：
+                // 提取（关键帧/ASR/VL 生成）是分钟级等待，自带进度展示与 30 分钟轮询上限；
+                // 提前挂表会在提取阶段误报「请求超时」并 abort 尚未发出的任务请求，
+                // 前端锁死而后端仍在跑（2026-12-08 视频改写超时事故）。
+                timeoutId = setTimeout(() => {
+                    if (!hasStartedReceiving) {
+                        controller.abort();
+                        hideTypingIndicator();
+                        showError(window.t ? window.t('error_timeout_retry') : '请求超时，请稍后重试。');
+                    }
+                }, 300000);
+
                 const taskResponse = await fetch(`/api/session/${sessionId}/task`, {
                     method: 'POST',
                     headers: {
@@ -1753,6 +1791,7 @@
                     },
                     body: JSON.stringify({
                         message,
+                        ...(videoUrlForTask ? { video_urls: [videoUrlForTask] } : {}),
                         ...(AUTH_TOKEN ? { auth_token: AUTH_TOKEN } : {}),
                         model: selector?.value || '',
                         model_id: modelId,
@@ -1790,7 +1829,7 @@
                     }
                     // 会话不可用（404：会话不存在或非本人会话——例如复用了他人会话、会话已被清理）：
                     // 自愈一次，新建会话并原样重发当前消息；重试请求不再自愈，避免循环
-                    if (taskResponse.status === 404 && !(recoveryOptions && recoveryOptions.skipSessionRecovery)) {
+                    if (taskResponse.status === 404 && !hasVideoAttachment && !(recoveryOptions && recoveryOptions.skipSessionRecovery)) {
                         clearTimeout(timeoutId); // 本次请求已结束，防止旧的超时定时器稍后误报
                         await recoverBrokenSession(message, isSystemMessage);
                         return;
@@ -1799,6 +1838,7 @@
                     throw new Error(taskData.message || taskData.error || `HTTP ${taskResponse.status}: ${taskResponse.statusText}`);
                 }
                 const taskId = taskData.task_id;
+                taskCreated = true;
 
                 // 本轮回复的气泡容器：整次任务只创建一次，message 事件向其中累加。
                 // 不可移入下方 onMessage 回调——progress/tool_call/heartbeat 等每条
@@ -1929,11 +1969,35 @@
             } catch (error) {
                 hideTypingIndicator();
                 clearTimeout(timeoutId);
-                if (error.name === 'AbortError') {
-                    showError(window.t ? window.t('error_orchestrator_timeout') : '请求超时。剧本编排系统需要较长时间处理，请稍后重试。');
-                } else {
-                    showError((window.t ? window.t('error_send_message_failed', {error: error.message}) : '发送消息失败: ' + error.message));
+                if (error && error.authExpired) {
+                    // 登录过期 / 账号不一致：handleTokenExpired / handleUserMismatch 已接管
+                    //（自动续期刷新页面或跳登录页），这里只收尾，不再叠加报错
+                    isProcessing = false;
+                    const sendBtn = document.getElementById('send-btn');
+                    sendBtn.disabled = false;
+                    sendBtn.classList.remove('sending');
+                    return;
                 }
+                // 用户在视频提取等待中移除了附件（error.cancelled）：按「未发送」收尾，不弹错误
+                if (!(error && error.cancelled)) {
+                    if (error.name === 'AbortError') {
+                        showError(tOr('error_orchestrator_timeout', '请求超时。剧本编排系统需要较长时间处理，请稍后重试。'));
+                    } else {
+                        showError(tOr('error_send_message_failed', '发送消息失败: {error}', { error: error.message }));
+                    }
+                }
+                if (hasVideoAttachment && !taskCreated) {
+                    removeLastUserBubble();
+                    if (!customMessage && !isSystemMessage) {
+                        const input = document.getElementById('message-input');
+                        if (input && !input.value.trim()) {
+                            input.value = displayMessage;
+                            input.style.height = 'auto';
+                            syncSendBtnLayout();
+                        }
+                    }
+                }
+                updateStatus(tOr('status_ready', '就绪'));
                 // 只在 catch 中重置状态，不用 finally（因为 EventSource 是异步的）
                 isProcessing = false;
                 const sendBtn = document.getElementById('send-btn');
@@ -2109,7 +2173,7 @@
             return escapeHtml(content);
         }
 
-        function addMessage(role, content) {
+        function addMessage(role, content, videoUrl = '') {
             const messagesDiv = document.getElementById('chat-messages');
             const welcome = messagesDiv.querySelector('.welcome-card');
             if (welcome) {
@@ -2119,15 +2183,21 @@
 
             const messageDiv = document.createElement('div');
             messageDiv.className = `message ${role}-message`;
-            
+
             let renderedContent;
             if (role === 'assistant') {
                 renderedContent = renderMarkdown(content);
             } else {
                 renderedContent = escapeHtml(content);
             }
-            
-            messageDiv.innerHTML = `<div class="message-content">${renderedContent}</div>`;
+
+            let videoHtml = '';
+            if (videoUrl) {
+                const safeUrl = escapeHtmlAttr(videoUrl);
+                videoHtml = `<div class="message-video"><video controls playsinline preload="metadata" src="${safeUrl}"></video></div>`;
+            }
+
+            messageDiv.innerHTML = `<div class="message-content">${videoHtml}${renderedContent}</div>`;
             messagesDiv.appendChild(messageDiv);
             scrollToBottom();
             return messageDiv;
@@ -9602,6 +9672,15 @@
                     promptText = window.t ? window.t('prompt_new_script') : '我想新建一个剧本';
                     break;
                 case 4:
+                    promptText = window.t ? window.t('prompt_video_rewrite') : '请分析这个视频并改写为剧本，保留核心剧情，优化节奏、对白和画面表现';
+                    if (window.ScriptWriterVideo) {
+                        window.ScriptWriterVideo.choose();
+                    }
+                    break;
+                case 5:
+                    promptText = window.t ? window.t('prompt_rewrite_script') : '我想改写已有剧本，请帮我优化剧情节奏、台词和画面表现';
+                    break;
+                case 6:
                     promptText = '';
                     // 其他选项不自动填充，让用户自己输入
                     break;
