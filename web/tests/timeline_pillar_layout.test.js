@@ -52,7 +52,7 @@ const makeTimelineFns = (state) => {
   const factory = new Function(
     'state',
     `${visualDurationSrc}\n${layoutSrc}\n
-     return { computePillarLayout, reflowClipsToPillarLayout, migrateTimelinePillarLayoutV3 };`,
+     return { computePillarLayout, reflowClipsToPillarLayout, migrateTimelinePillarLayoutV5 };`,
   );
   return factory(state);
 };
@@ -129,14 +129,28 @@ describe('computePillarLayout：空分镜保留时间槽', () => {
     const fns = makeTimelineFns(state);
     const before = fns.computePillarLayout();
     expect(before.starts.get('1_3')).toBe(10);
-    expect(before.starts.get('1_8')).toBe(35);
+    expect(before.starts.get('1_8')).toBe(34);
 
-    expect(fns.migrateTimelinePillarLayoutV3()).toBe(true);
+    expect(fns.migrateTimelinePillarLayoutV5()).toBe(true);
     const byId = new Map(state.timeline.clips.map(c => [c.id, c]));
     expect(byId.get(30).start).toBe(10);
-    expect(byId.get(80).start).toBe(35);
-    expect(state.timeline.version).toBe(3);
-    expect(fns.migrateTimelinePillarLayoutV3()).toBe(false);
+    expect(byId.get(80).start).toBe(34);
+    expect(state.timeline.version).toBe(5);
+    expect(fns.migrateTimelinePillarLayoutV5()).toBe(false);
+  });
+
+  it('有视频后柱宽按真实时长收紧，后续分镜起点同步前移', () => {
+    const pillars = makePillars(2);
+    const state = makeState(pillars);
+    state.timeline.clips = [{
+      id: 10, pillarId: '1_1', order: 0, track: 0,
+      start: 0, duration: 4.5, startTime: 0, endTime: 4.5,
+    }];
+    pillars[0].videoClipIds = [10];
+    const { computePillarLayout } = makeTimelineFns(state);
+    const layout = computePillarLayout();
+    expect(layout.entries[0].duration).toBe(4.5);
+    expect(layout.starts.get('1_2')).toBe(4.5);
   });
 });
 

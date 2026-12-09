@@ -32,15 +32,16 @@
 }
 ```
 
-`state.timeline` 新增：`version`（当前为 4）、`videoTrackCount`、`audioTrackCount`、`zoom`（pxPerSec，10~200）、`playhead`（秒）、`selectedClipIds`（多选）、`playing`（运行态）。
+`state.timeline` 新增：`version`（当前为 6）、`videoTrackCount`、`audioTrackCount`、`zoom`（pxPerSec，10~200）、`playhead`（秒）、`selectedClipIds`（多选）、`playing`（运行态）。
 
 ### v3：分镜柱时间槽与顺序归位（2026-12-08）
 
-- 所有分镜柱（包括尚无视频/音频的空柱）都按 `scriptId + shotNumber` 排序并显示色带；空柱宽度取 `defaultDuration`，有片段时取 `max(defaultDuration, 各轨顺序总长)`。
+- 所有分镜柱（包括尚无视频/音频的空柱）都按 `scriptId + shotNumber` 排序并显示色带；v3 初版有片段时取 `max(defaultDuration, 各轨顺序总长)`，v5 起改为以真实媒体总长为准（见下）。
 - 柱起点由前面所有柱子的时长连续累加得到（`computePillarLayout`）。新视频/音频加入时间轴时优先使用所属柱的起点，再做碰撞检测，不再一律从 `playhead=0` 吸附。
 - v2 旧工作流首次渲染时执行一次 `reflowClipsToPillarLayout`：柱内同轨片段按 `order` 顺序拼接，不同轨可同时从柱首开始，修复“后生成的镜头先加入 → 占据片头/错误顺序”。结果写入 `timeline.version=3` 并随工作流持久化；刷新不会重复重排用户后续手动调整。
 - 滚动区域包含空柱；播放头总时长仍只按实际片段计算，避免尾部空柱被当成黑场正片。
 - 点击柱子色带，或双击片段，会定位到对应 `shot_frame`，滚动并高亮图片/视频提示词。节点查找复用 `resolveShotGroupPillarScriptId`，兼容剧本 id、`shotGroup.data.scriptNodeId` 和无剧本时的分镜组 id。
+- 时间轴展开时，左下角「节点管理 / 失物找回」与 minimap 一起上移：入口按钮 `bottom = --tt-panel-h + 152px`，避免被时间轴遮住；面板最大高度为 `viewportHeight - 320px`，防止按钮被顶出视口。
 - `autoMigratePillars` 遇到已有部分柱子时不再整体跳过，而是保留旧柱并补齐缺失分镜。
 
 ### v4：拖拽 ripple 插入与旧片段时长恢复（2026-12-08）
@@ -48,6 +49,12 @@
 - 同轨拖拽发生重叠时，不再调用只会向右推的 `nudgeUntilFree`。`placeDraggedClipWithRipple` 按落点相对目标片段中点的位置决定插前/插后，并将插入点后的同轨片段整体顺延；落在无重叠空隙时仍保留用户自由落点。
 - 旧 clip 的 `duration/endTime` 可能是整数秒或生成档位，导致完整视频被截断。首次加载 v4 时以 4 路并发探测“右端未手动剪短”的视频：仅当真实时长更长时延长 `duration/endTime`，随后按分镜柱顺序重排一次；不会自动缩短，也不会改动手动剪短过的片段。
 - 加入新视频时记录 `节点缓存时长 → 探测真实时长` 的差异日志，便于区分“源视频实际较短”和“旧 endTime 截断”。
+
+### v5/v6：蓝色分镜边界随真实视频时长动态调整（2026-12-09）
+
+- 空柱仍用 `defaultDuration` 占位；柱内一旦加入视频/音频，柱宽改为各轨真实顺序总长的最大值，不再与默认时长取 max。4.5s 视频会把该镜边界收紧到 4.5s，后续镜头起点同步前移。
+- 新视频/音频加入并归属柱子后立即执行一次 `reflowClipsToPillarLayout`，无需刷新即可看到蓝线与片段一起调整。
+- 旧 v3/v4 工作流首次加载到 v5 时按真实时长重新归位一次；v6 作为旧视频元数据探测完成标记，避免 v5 迁移后时长校正被跳过或版本号回退。
 
 ### 预览区宽度随面板高度/画幅联动（2026-12-08）
 

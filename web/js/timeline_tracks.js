@@ -73,7 +73,9 @@ window.ttRefreshTimelinePreviewSize = ttUpdatePreviewWidth;
 window.addEventListener('resize', ttUpdatePreviewWidth);
 
 function ttClampPanelHeight(h) {
-  const max = Math.max(TT_PANEL_H_MIN + 80, window.innerHeight - 160);
+  // 顶部需同时容纳 minimap(120) + 两个入口按钮(32) + 间距和画布顶栏，
+  // 否则面板拉到过高时“节点管理/失物找回”会被顶出视口。
+  const max = Math.max(TT_PANEL_H_MIN, window.innerHeight - 320);
   return Math.min(Math.max(TT_PANEL_H_MIN, Math.round(h)), max);
 }
 
@@ -264,12 +266,12 @@ function ttRender() {
   state.timeline.audioTrackCount = Math.min(TT_MAX_TRACKS, Math.max(1, state.timeline.audioTrackCount || 1));
 
   let pillarLayoutMigrated = false;
-  if (typeof migrateTimelinePillarLayoutV3 === 'function') {
-    pillarLayoutMigrated = migrateTimelinePillarLayoutV3();
+  if (typeof migrateTimelinePillarLayoutV5 === 'function') {
+    pillarLayoutMigrated = migrateTimelinePillarLayoutV5();
   }
-  if (typeof refreshUntrimmedVideoDurationsV4 === 'function') {
+  if (typeof refreshUntrimmedVideoDurationsV6 === 'function') {
     // 异步探测旧片段真实时长，不阻塞时间轴首屏渲染。
-    refreshUntrimmedVideoDurationsV4();
+    refreshUntrimmedVideoDurationsV6();
   }
 
   const px = ttGetZoom();
