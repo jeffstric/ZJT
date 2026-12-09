@@ -356,6 +356,17 @@ running、`update_time` 冻结，用户重提被拒「该项目正在生成图�
 `created_at ASC` 排序，前 50 个任务每轮刷新 `updated_at` 仍稳居队首，
 第 51+ 个积压任务永远轮不到（饿死）。
 
+**等待会话的任务同样参与公平轮转（2026-12-09 修复）**：归属用户登出/
+被顶号的任务「不轮询、不消耗 try_count、等待重新登录」（见会话轮询
+凭证章节），但等待期间每轮经 `GridImageTasksModel.touch_heartbeat` 刷新
+一次 `updated_at`（不递增 try_count）。修复前等待任务完全不写行，
+`updated_at` 冻结在进入等待前——按公平排序语义它们**永久霸占队首**，
+登出用户的大批次（≥50 条 QUEUED）可把轮询窗口完全填满，其余全部用户的
+任务饿死最长 24 小时（直到等待超时逐条释放）。touch 后等待任务排到队尾，
+把轮询名额让给可执行任务；副作用是等待中的 PROCESSING 任务不再触发
+30 分钟僵死落锤（`updated_at` 持续刷新），与「等满 24 小时才终止」的
+注释承诺一致。
+
 ### 任务创建
 
 **位置**：`script_writer_core/mcp_tool.py:2641`
@@ -734,3 +745,4 @@ grid_image_tasks 标记为终态 FAILED
 - **2026-08-03**：`generate_text_to_image` 的 MCP schema 补齐 `force_update_exist_image`；明确多宫格不支持 force，覆盖已有主图只能单图 + 用户确认
 - **2026-08-30**：新增宫格切分污染检测与坏图清理闭环（`delete_asset_reference_image` 工具 + asset-readiness-checker VL 目检，详见对应章节）
 - **2026-12-04**：宫格轮询僵死修复——`get_pending_tasks` 改 `updated_at ASC, id ASC` 公平排序；`increment_try_count` 改条件 CAS（同秒双心跳仅一方命中，CAS=0 不发上游请求）；僵死落锤统一为单行原子 CAS `mark_stale_task_if_frozen`，只处理 PROCESSING（老 QUEUED 不误杀），提交侧 CAS 失败重读后按真实状态放行/拒绝
+- **2026-12-09**：等待会话的任务每轮 `touch_heartbeat` 刷新 `updated_at`（不消耗 try_count）——修复等待任务冻结在公平轮询队首、登出用户大批次饿死全部任务最长 24 小时的问题；等待中的 PROCESSING 任务也因此不再被 30 分钟僵死落锤误杀（与 24 小时等待承诺对齐）

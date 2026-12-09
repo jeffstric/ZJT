@@ -47,6 +47,7 @@ def _register_enterprise_spatial_provider(monkeypatch):
     import enterprise.services.license.runtime as license_runtime_module
 
     monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
+    monkeypatch.setattr(license_runtime_module, "is_commercial_license_allowed", lambda: True)
     from enterprise.services.storyboard_spatial.provider import (
         EnterpriseStoryboardSpatialProvider,
     )

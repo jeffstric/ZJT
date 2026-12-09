@@ -775,6 +775,8 @@ SCRIPT_SPLIT_HISTORY_TAIL_SHOTS
 
 单步统一预算的层级约束（2026-12-04，测试保证）：`DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS`（描述校对两次尝试共享的总预算）与 `SPACE_REVIEW_TIMEOUT_SECONDS`（3D 回看上限）各自加上 `SEGMENT_STORE_QC_RESERVE_SECONDS`（落库/QC 预留）与 `WORKER_STEP_BUDGET_MARGIN_SECONDS`（安全余量）都必须小于 `WORKER_STEP_TIMEOUT_SECONDS`，确保「回看补丁落库 → 描述校对 → 校验/QC → 写检查点」在 540s 看门狗到点前完成。
 
+回看 done 检查点的跨失败存活（2026-12-09 修复）：`ScriptSplitSegmentModel.save_failure` 的 `validation_errors` 是整体替换写入，但会合并保留旧行里的 `space_review_done` 阶段标记——回看完成后若角色硬校验/场景结构/QC 失败走 save_failure，标记不再被新错误列表冲掉，恢复时凭它跳过回看直接续跑，不二次付费（`pending` 标记不保留，由 `should_schedule_space_review` 重新判定）。同批配套：`llm/openai_base_client.py` 代理直连重试重建 client 后重新应用 `request_max_retries`（此前 SDK 默认 2 次隐式重试静默恢复，回看单步预算被击穿为 3×timeout）。
+
 `SEGMENT_MAX_SOURCE_CHARS=1500` 是不可绕过的输入硬上限，而不是主要分段算法。`TARGET_SHOTS` 和 `MAX_OUTPUT_TOKENS` 仍是给规划模型的输出软预算；后端只对模型返回的超限范围继续切细，并优先选择自然边界。
 
 当前统一 LLM Response 没有对外保存 `finish_reason`，Gemini 客户端只在内部日志识别 `MAX_TOKENS`。实施时应在 `BaseLLMClient.Response/Choice` 中统一暴露 `finish_reason`，并让 Gemini、OpenAI 兼容客户端和 Ollama 驱动填充该字段，供 engine 精确识别截断原因。

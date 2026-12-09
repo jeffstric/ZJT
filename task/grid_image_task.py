@@ -38,6 +38,9 @@ _auth_failure_streaks: Dict[str, int] = {}
 # 此时图片可能已在上游生成完，只是读不到状态，故不轮询也不消耗 try_count，
 # 等用户重新登录后用新会话接着读。超过
 # StoryboardAutoGenerateConstants.SESSION_WAIT_TIMEOUT_SECONDS 才终止。
+# 等待期间每轮 touch 心跳（touch_heartbeat 只刷 updated_at）：公平轮询按
+# updated_at ASC 取队首，不心跳的等待任务会冻结在队首霸占轮询窗口、饿死
+# 其余任务；touch 后排到队尾参与公平轮转。
 # 起始时刻只存进程内存：调度进程重启后重新计时（至多多等一个上限周期），可接受。
 _session_unavailable_since: Dict[str, float] = {}
 
@@ -96,8 +99,24 @@ def _resolve_grid_task_session(
     return session_cache[user_id]
 
 
+def _touch_waiting_task(task: Any) -> None:
+    """等待会话的任务刷新心跳（updated_at），参与公平轮转、不霸占队首。
+
+    touch 失败（DB 抖动等）不影响等待语义：最坏退化为旧行为（该任务冻结
+    在当前队位），下一轮调度重试，绝不因心跳失败打断本轮处理。
+    """
+    try:
+        GridImageTasksModel.touch_heartbeat(task.task_key)
+    except Exception as e:
+        logger.warning(f"任务 {task.task_key} 等待会话心跳刷新失败: {e}")
+
+
 def _handle_grid_task_session(task: Any, session: BackgroundSession) -> bool:
     """按归属用户的会话状态决定本轮是否跳过该任务。
+
+    等待会话的分支会 touch 心跳（仅刷 updated_at、不消耗 try_count）：
+    公平轮询按 updated_at ASC 取队首，等待任务若不心跳会冻结在队首霸占
+    轮询窗口，把其余任务饿死；touch 后排到队尾，轮询名额让给可执行任务。
 
     Returns:
         True  —— 本轮不处理（等待会话，或账号不可用/等待超时已终止）；
@@ -121,6 +140,7 @@ def _handle_grid_task_session(task: Any, session: BackgroundSession) -> bool:
             f"重新登录后自动继续"
         )
         _session_unavailable_since[task_key] = time.time()
+        _touch_waiting_task(task)
         return True
     waited = time.time() - since
     if waited > int(constants.SESSION_WAIT_TIMEOUT_SECONDS):
@@ -128,6 +148,7 @@ def _handle_grid_task_session(task: Any, session: BackgroundSession) -> bool:
         logger.error(f"任务 {task_key} 等待用户会话超过 {hours} 小时，终止任务")
         _terminate_task(task, f"登录状态失效超过 {hours} 小时，宫格生图任务已取消")
         return True
+    _touch_waiting_task(task)
     return True
 
 

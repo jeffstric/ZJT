@@ -700,3 +700,71 @@ def test_reverse_conversion_preserves_three_scene_code():
     payloads = build_storyboard_scenes_from_parsed_script(parsed)
     assert len(payloads) == 1
     assert payloads[0]['prompt']['three_scene_code'] == code
+
+
+# --------------------- location 段起点判定（导演台 seq_start） ---------------------
+
+def _seg_scene(scene_id, code, location_id=None):
+    prompt = {'three_scene_code': code}
+    if location_id is not None:
+        prompt['location'] = {'id': location_id}
+    return {'id': scene_id, 'prompt_json': prompt}
+
+
+CODE = "makeActor('甲', 0, -1, {facing: 0});\nsetCamera(0.1, 1.6, -3.8, 0.6, 1.3, 4, 45);"
+
+
+def test_segment_starts_legacy_none_location_follows_previous():
+    """存量/未资产化镜（location.id 全 None）跟随前段，只有首镜是段起点。
+
+    回归（2026-12-09 修复）：此前用 prev_location_id is None 当起点条件，而
+    prev 只在非 None 时推进——None 序列里每镜都判段首，与预览读侧
+    （_build_location_segment_map「跟随前段」）矛盾，导演台链式站位继承断裂。
+    """
+    from api.storyboard_conversion import _location_segment_start_ids
+
+    scenes = [_seg_scene(i, CODE) for i in range(1, 5)]  # location 全 None
+    starts = _location_segment_start_ids(scenes)
+    assert starts == {1: True, 2: False, 3: False, 4: False}
+
+
+def test_segment_starts_code_gap_breaks_chain():
+    """无代码镜是链边界：边界后的首个有码镜重新判段首。"""
+    from api.storyboard_conversion import _location_segment_start_ids
+
+    scenes = [
+        _seg_scene(1, CODE),                    # 段首
+        {'id': 2, 'prompt_json': {}},           # 无代码镜：链边界
+        _seg_scene(3, CODE),                    # 重新段首
+        _seg_scene(4, CODE),                    # 跟随
+    ]
+    starts = _location_segment_start_ids(scenes)
+    assert starts == {1: True, 2: False, 3: True, 4: False}
+
+
+def test_segment_starts_location_change_and_none_transition():
+    """有 location 的镜按变更切段；None→5 切段、5→None 跟随（与读侧逐条对齐）。"""
+    from api.storyboard_conversion import _location_segment_start_ids
+
+    scenes = [
+        _seg_scene(1, CODE),                    # None：首镜段首
+        _seg_scene(2, CODE, location_id=5),     # None→5：新段
+        _seg_scene(3, CODE),                    # 5→None：跟随段 2
+        _seg_scene(4, CODE, location_id=7),     # None→7：新段
+        _seg_scene(5, CODE, location_id=7),     # 7→7：跟随
+    ]
+    starts = _location_segment_start_ids(scenes)
+    assert starts == {1: True, 2: True, 3: False, 4: True, 5: False}
+
+
+def test_segment_starts_explicit_start_scene_wins():
+    """代码显式 startScene（旧数据口径）：任意镜出现即新段。"""
+    from api.storyboard_conversion import _location_segment_start_ids
+
+    legacy = "startScene(6, 4, {wall: '#ddd'});\n" + CODE
+    scenes = [
+        _seg_scene(1, CODE, location_id=5),
+        _seg_scene(2, legacy, location_id=5),   # 同 location 但显式 startScene
+    ]
+    starts = _location_segment_start_ids(scenes)
+    assert starts == {1: True, 2: True}

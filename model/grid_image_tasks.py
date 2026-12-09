@@ -663,7 +663,46 @@ class GridImageTasksModel:
         except Exception as e:
             logger.error(f"Failed to increment try_count for task {task_key}: {e}")
             raise
-    
+
+    @staticmethod
+    def touch_heartbeat(task_key: str) -> int:
+        """
+        等待用户会话的任务的心跳：仅刷新 updated_at，不递增 try_count。
+
+        公平轮询（get_pending_tasks）按 updated_at ASC 取队首；等待会话的
+        任务不轮询、不走 increment_try_count 心跳，updated_at 会冻结在进入
+        等待前——足够多的等待任务会永久霸占轮询窗口（LIMIT 截断），其余
+        任务全部饿死。等待任务也参与公平轮转：每轮 touch 一次刷新
+        updated_at 后排到队尾，把轮询名额让给可执行任务。
+
+        status 限定 QUEUED/PROCESSING（与 increment_try_count 一致），
+        不打扰已终态的行。
+
+        Args:
+            task_key: 任务唯一键
+
+        Returns:
+            受影响行数：1 = 已刷新；0 = 任务已终态或不存在
+        """
+        sql = """
+            UPDATE grid_image_tasks
+            SET updated_at = NOW()
+            WHERE task_key = %s
+              AND status IN (%s, %s)
+        """
+        params = (
+            task_key,
+            GridImageTaskStatus.QUEUED,
+            GridImageTaskStatus.PROCESSING,
+        )
+
+        try:
+            affected_rows = execute_update(sql, params)
+            return affected_rows
+        except Exception as e:
+            logger.error(f"Failed to touch heartbeat for task {task_key}: {e}")
+            raise
+
     @staticmethod
     def delete_by_task_key(task_key: str) -> int:
         """

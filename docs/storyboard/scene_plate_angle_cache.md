@@ -242,7 +242,7 @@
 |---|---|---|---|
 | POST | `/api/storyboard/scene/{scene_id}/scene-plate/ensure` | `storyboard:generate` | 判定是否需要对面图并提交生成。请求体 `{ ratio?, opposite_view_url?, top_view_url? }`（两个 URL 必须是本站 `/upload/` 或 http(s) 绝对地址，否则丢弃该项）。返回 `not_needed`（用默认照片）/ `ready`（已有，直接给 `url`）/ `need_build` → `submitted` + `project_id`（含 `ref_mode`）。 |
 | GET | `/api/storyboard/scene/{scene_id}/scene-plate/status?project_id=&ratio=&bucket=` | `storyboard:generate` | 轮询生成终态；`ready` 时给出 `url` 并写回 `location.reference_images`，`failed` 时静默降级默认照片、不阻断生图。`bucket` 查询参数已忽略（保留兼容）。 |
-| PATCH | `/api/storyboard/location/{location_id}/scene-plate-meta` | `location:update` | 人工读写 `reference_yaw` / `material_caption`，请求体 `{ reference_yaw?: number|null, material_caption?: string|null }`。 |
+| PATCH | `/api/storyboard/location/{location_id}/scene-plate-meta` | `location:update` | 人工读写 `reference_yaw` / `material_caption`，请求体 `{ reference_yaw?: number|null, material_caption?: string|null }`。按白名单挑键后透传商业实现（2026-12-09：此前请求体任意键 `**data` 裸展开，未知键 TypeError 500、force 类参数可被注入；白名单外键返回 400「无可更新字段」）。 |
 
 生成任务状态另走通用 `GET /api/get-status/{ai_tool_id}`。
 

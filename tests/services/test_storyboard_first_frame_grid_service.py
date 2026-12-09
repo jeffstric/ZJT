@@ -21,6 +21,7 @@ def _patch_single_ready_scene(monkeypatch, submit_result=None, submissions=None)
     # （两者均为函数内延迟导入，patch runtime 模块属性即可生效）
     import enterprise.services.license.runtime as license_runtime_module
     monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
+    monkeypatch.setattr(license_runtime_module, "is_commercial_license_allowed", lambda: True)
 
     scene = {
         "id": 301,
@@ -2044,6 +2045,7 @@ def _single_scene_env(monkeypatch):
     # 本地无商业许可证：quality 策略构造时的 license 校验打桩放行
     import enterprise.services.license.runtime as license_runtime_module
     monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
+    monkeypatch.setattr(license_runtime_module, "is_commercial_license_allowed", lambda: True)
 
     storyboard = SimpleNamespace(
         id=23, world_id=99, workflow_ratio="9:16", style="",

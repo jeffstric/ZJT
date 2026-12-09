@@ -85,6 +85,7 @@ const ACTOR_PALETTE = [COLORS.actorA, COLORS.actorB, COLORS.actorC, 0xb57de8, 0x
 let threeLoading = null;       // Promise<THREE> 单例
 let previewCache = null;       // { storyboardId, previews: [] }
 let activePreview = null;      // 当前打开的预览会话（见 openSpatial3dPreview）
+let openingPreview = false;    // 打开进行中（activePreview 赋值晚于多个 await，双击防重入用，见 openSpatial3dPreview）
 
 // ============ 数据获取 ============
 
@@ -2015,6 +2016,7 @@ class Spatial3dSession {
         this.previews = previews;
         this.index = startIndex;
         this.rafId = 0;
+        this._destroyed = false;   // destroy 幂等标志（见 destroy）
         this.orbit = { theta: 0.7, phi: 1.05, radius: 7.5, target: null };
         this.dragging = null;
         this.worldGroup = null;
@@ -3016,8 +3018,15 @@ class Spatial3dSession {
     }
 
     destroy() {
-        if (activePreview !== this) return;
-        activePreview = null;
+        // 幂等防重入：按自身已销毁标志判断，而非比对 activePreview——历史上
+        // 双击入口曾在 activePreview 赋值前的多个 await 间穿透产生「孤儿会话」
+        // （activePreview 被后开的会话顶掉），比对式守卫会让孤儿会话的遮罩/
+        // 监听永远无法清理（冻结全屏遮罩锁死页面，2026-12-09 审查 H3）。
+        // 现入口已加 openingPreview 防重入；本标志同时保证任何历史孤儿也能
+        // 自行清理：Escape/× 命中孤儿自身的监听即可关掉它。
+        if (this._destroyed) return;
+        this._destroyed = true;
+        if (activePreview === this) activePreview = null;
         // 关闭前落盘挂起的机位修改（fire-and-forget，请求自身处理失败提示）
         this._flushSaveCamera();
         clearTimeout(this._chatNoteTimer);
@@ -3032,14 +3041,27 @@ class Spatial3dSession {
     }
 }
 
-/** 打开分镜 3D 空间预览（入口：分镜卡片「3D 空间」按钮）。 */
+/** 打开分镜 3D 空间预览（入口：分镜卡片「3D 空间」按钮 / 成图审查角标）。 */
 export async function openSpatial3dPreview(sceneId) {
     // 所有入口（卡片、审查对比弹窗等）统一兜底：能力位关闭时不加载预览。
     if (!isSpatialGenerationAvailable()) {
         showToast(i18nT('msg_spatial_community_locked', '3D 空间为商业版功能，社区版/开源版暂不可用'), 'info');
         return;
     }
-    if (activePreview) return;
+    // 防重入必须用独立标志：activePreview 要等 fetch 预览/加载 THREE/预载人偶
+    // 模板等多个 await 之后才赋值，双击会两次穿过 `if (activePreview)` 检查，
+    // 后开会话顶掉 activePreview、先开会话变孤儿（destroy 守卫使其永不清理，
+    // 冻结遮罩锁死页面，2026-12-09 审查 H3）。
+    if (activePreview || openingPreview) return;
+    openingPreview = true;
+    try {
+        await _openSpatial3dPreviewInner(sceneId);
+    } finally {
+        openingPreview = false;
+    }
+}
+
+async function _openSpatial3dPreviewInner(sceneId) {
     const scene = state.scenes.find((item) => item.id === sceneId);
     if (!scene || !state.storyboardId) return;
 

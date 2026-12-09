@@ -818,6 +818,7 @@ async def release_orphan_tasks_on_startup() -> int:
         released = await asyncio.to_thread(
             ScriptExtractTaskModel.release_orphan_running_tasks,
             "服务已重启，任务已中断，请重新提取",
+            C.TASK_TTL_SECONDS,
         )
     except Exception:
         logger.exception("[script-extract] 启动清理残留任务失败")

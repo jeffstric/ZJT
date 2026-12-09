@@ -556,11 +556,12 @@ def _should_repair_spatial_layout(
 def _spatial_prompt_asset(name: str):
     """商业拆分提示词资产（已迁 enterprise 包）经 Provider 白名单读取。
 
-    调用点全部位于 _three_code_requested（含 Provider 判定）为真的分支内，
-    Provider 必然已注册。老商业包可能缺少后加的资产（如
-    THREE_SCENE_AXIS_REQUIREMENTS）——此时按「取不到就不注入」处理，
-    不能让整个拆分因 AttributeError 崩掉（真机事故模式：老投递包缺模块
-    导致接口 500）。"""
+    调用点全部位于 _three_code_requested（含能力判定）为真的分支内，
+    Provider 必然已注册且授权放行。老商业包可能缺少后加的资产（如
+    THREE_SCENE_AXIS_REQUIREMENTS，AttributeError）、缺实现模块
+    （ImportError）或许可证在能力判定后瞬间失效（LicenseAccessDenied）
+    ——统一按「取不到就不注入」处理，不能让整个拆分因附加条款缺失崩掉
+    （真机事故模式：老投递包缺模块导致接口 500）。"""
     from services.storyboard_spatial.provider import get_spatial_provider
 
     provider = get_spatial_provider()
@@ -568,8 +569,8 @@ def _spatial_prompt_asset(name: str):
         return ""
     try:
         return getattr(provider, name)
-    except AttributeError:
-        logger.warning("商业提示词资产缺失，跳过注入：%s", name)
+    except Exception:
+        logger.warning("商业提示词资产不可用，跳过注入：%s", name, exc_info=True)
         return ""
 
 
@@ -580,15 +581,18 @@ def _three_code_requested(segment_context: Optional[Dict[str, Any]]) -> bool:
     保证日志口径与提示词实际注入条件不会漂移。
 
     3D 生成提示词（代码条款/同框约束/锁定道具清单等）属商业实现：当前进程
-    未注册商业 Provider（社区版/旧商业包/注册失败）时恒为 False——拆分
-    照常完成但不输出 three_scene_code，也不触发修复链。
+    未注册商业 Provider（社区版/旧商业包/注册失败）或许可证失效时恒为
+    False——拆分照常完成但不输出 three_scene_code，也不触发修复链
+    （is_available 与 /api/edition 能力位同源；2026-12-09 审查修复：
+    此前只判注册不判授权，许可证过期会让段级提示词组装在商业资产读取处
+    抛 LicenseAccessDenied 而非按承诺降级）。
     """
     ctx = segment_context if isinstance(segment_context, dict) else {}
     if not (ctx.get("quality_mode") and ctx.get("enable_three_scene_code", True)):
         return False
-    from services.storyboard_spatial.provider import get_spatial_provider
+    from services.storyboard_spatial.provider import is_available
 
-    return get_spatial_provider() is not None
+    return is_available()
 
 
 def _shot_three_code_coverage(parsed: Dict[str, Any]) -> List[Dict[str, Any]]:

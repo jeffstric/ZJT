@@ -11930,15 +11930,21 @@ async def patch_location_json(
             timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
         )
         # 「生成完场景」同步出 3D 空间：配图字段落库且世界为空时后台自动生成
-        # （fire-and-forget，不阻塞保存；失败可手动重试，见 §4.6 自动挂接）
+        # （fire-and-forget，不阻塞保存；失败可手动重试，见 §4.6 自动挂接）。
+        # 自动生成是商业能力：门面 _delegate 未注册 Provider（社区版/旧商业包）
+        # 时同步抛 enterprise_only，会打挂本保存接口——先判能力再挂接
+        # （2026-12-09 审查，与 api/script_writer.py 场景入库同款 gate）。
         if {'reference_image', 'reference_images'} & set(update_fields):
-            schedule_auto_generate_world(
-                location_id,
-                auth_token=auth_token,
-                resolve_world_default=get_default_llm_model,
-            )
+            from services.storyboard_spatial.provider import get_spatial_provider as _spatial_provider
+            if _spatial_provider() is not None:
+                schedule_auto_generate_world(
+                    location_id,
+                    auth_token=auth_token,
+                    resolve_world_default=get_default_llm_model,
+                )
             # 场景顶视图预生成（2026-12-07）：默认照片换了，旧顶视图即失效，
             # 这里 fire-and-forget 重做一张；生图前兜底由 ensure 端点与注入侧自愈覆盖。
+            # 顶视图入口是读/触发型门面（无 Provider 时返回 disabled），无需 gate。
             schedule_auto_generate_photo_top_view(location_id, auth_token=auth_token)
         return JSONResponse(
             status_code=200,
@@ -12063,14 +12069,20 @@ async def create_location(
         )
 
         # 「生成完场景」同步出 3D 空间：创建即带默认图且世界为空时后台自动生成
-        # （fire-and-forget，不阻塞创建；失败可手动重试，见 §4.6 自动挂接）
+        # （fire-and-forget，不阻塞创建；失败可手动重试，见 §4.6 自动挂接）。
+        # 自动生成是商业能力：门面 _delegate 未注册 Provider（社区版/旧商业包）
+        # 时同步抛 enterprise_only，会打挂本创建接口——先判能力再挂接
+        # （2026-12-09 审查，与 api/script_writer.py 场景入库同款 gate）。
         if image_path:
-            schedule_auto_generate_world(
-                location_id,
-                auth_token=auth_token,
-                resolve_world_default=get_default_llm_model,
-            )
+            from services.storyboard_spatial.provider import get_spatial_provider as _spatial_provider
+            if _spatial_provider() is not None:
+                schedule_auto_generate_world(
+                    location_id,
+                    auth_token=auth_token,
+                    resolve_world_default=get_default_llm_model,
+                )
             # 场景顶视图预生成（2026-12-07）：创建即带默认图时同步补一张顶视图。
+            # 顶视图入口是读/触发型门面（无 Provider 时返回 disabled），无需 gate。
             schedule_auto_generate_photo_top_view(location_id, auth_token=auth_token)
 
         return JSONResponse(

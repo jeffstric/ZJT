@@ -331,12 +331,18 @@ class ScriptExtractTaskModel:
             raise
 
     @staticmethod
-    def release_orphan_running_tasks(error: str) -> int:
+    def release_orphan_running_tasks(error: str, null_lease_stale_seconds: int = 1800) -> int:
         """释放执行进程已不存在的 running 任务（服务启动时调用），返回释放条数。
 
         服务重启会打断进程内的提取后台任务，但 DB 记录仍在并占住单飞锁。两类
         记录视为孤儿：
-          1. 无有效租约：lease_until 为 NULL（租约上线前的历史记录），或已过期；
+          1. 无有效租约：lease_until 已过期；或 lease_until 为 NULL 且 updated_at
+             冻结超过 null_lease_stale_seconds——新代码领任务必写租约，NULL 只剩
+             租约上线前的历史记录与**滚动发布/混跑窗口内旧版本 worker 正在跑的
+             任务**（旧代码不写租约但会推进阶段）。后者 updated_at 仍新鲜，加
+             年龄门槛（取旧版失联 TTL 口径）避免误杀在跑任务（2026-12-09 审查
+             修复：此前 NULL 一律判死，旧 worker 的任务被标 failed 后其 pipeline
+             跑完还会把 failed 行覆盖回 success）；
           2. 租约仍有效，但 is_worker_alive 判定其执行进程已不存在——重启瞬间被
              打断的任务租约还没到期，只等租约过期的话，用户重启后最长仍会被
              单飞锁挡 LEASE_SECONDS。
@@ -351,9 +357,12 @@ class ScriptExtractTaskModel:
                 UPDATE script_extract_task
                 SET status = 'failed', stage = 'done', error = %s
                 WHERE status = 'running'
-                  AND (lease_until IS NULL OR lease_until < NOW())
+                  AND (
+                        lease_until < NOW()
+                     OR (lease_until IS NULL AND updated_at < NOW() - INTERVAL %s SECOND)
+                  )
                 """,
-                (error,),
+                (error, int(null_lease_stale_seconds)),
             )
             rows = execute_query(
                 """

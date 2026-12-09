@@ -3177,10 +3177,24 @@ class StoryboardAgentCliService:
                 int(item["scene_id"]), int(item["asset_id"]),
             )
             # [shot-conformity] 独立模块挂点：批次首帧完成回写后后台审查成图是否
-            # 符合 3D 空间（模块内自带开关与 fail-open）。函数内 import 与上一行
+            # 符合 3D 空间。审查是附加功能，fail-open：门面 _delegate 在未注册
+            # 商业 Provider（社区版/旧商业包——同步抛 enterprise_only）时静默
+            # 跳过，许可证失效（LicenseAccessDenied）或实现异常也只告警——
+            # 本函数跑在批次对账循环里，任何抛错都会中断当轮对账、拖慢同批
+            # 其余 item 的推进（2026-12-09 审查 M1）。函数内 import 与上一行
             # 同理：模块复用本类的 scene_context，模块顶层 import 会循环导入。
-            from services.storyboard_spatial import spawn_shot_conformity_review
-            spawn_shot_conformity_review(int(item["scene_id"]), int(item["asset_id"]))
+            from services.storyboard_spatial import (
+                get_spatial_provider,
+                spawn_shot_conformity_review,
+            )
+            if get_spatial_provider() is not None:
+                try:
+                    spawn_shot_conformity_review(int(item["scene_id"]), int(item["asset_id"]))
+                except Exception as exc:  # fail-open：审查派发绝不打断对账
+                    logger.warning(
+                        "[shot-conformity] scene=%s asset=%s 批次审查派发异常: %s",
+                        item["scene_id"], item["asset_id"], exc,
+                    )
 
     def _spawn_plate_isolation_check_thread(self, scene_id: int, asset_id: int) -> None:
         from services.storyboard_spatial import run_plate_isolation_check_sync

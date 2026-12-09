@@ -120,9 +120,14 @@ def build_scene_adjust_messages(
                 extra += f" 朝向{facing}°"
             if kind == "prop" and isinstance(y, (int, float)):
                 extra += f" y={y:.2f}"
+            # x/z 强转：.get(key, 0) 只在缺 key 时兜底，key 存在但值为
+            # null/字符串时 :.2f 格式化直接 TypeError 打挂整个对话接口
+            # （facing/y 都有 isinstance 防护，唯独 x/z 漏——2026-12-09 修复）
+            x = _finite(entity.get("x"))
+            z = _finite(entity.get("z"))
             obj_lines.append(
                 f"- {entity.get('name', '?')}（{kind}）"
-                f"x={entity.get('x', 0):.2f}, z={entity.get('z', 0):.2f}{extra}"
+                f"x={(0.0 if x is None else x):.2f}, z={(0.0 if z is None else z):.2f}{extra}"
             )
         lines.append("空间对象清单：\n" + "\n".join(obj_lines))
     instruction = str(message or "").strip()[:SB_SCENE_ADJUST_MAX_MESSAGE_CHARS]
