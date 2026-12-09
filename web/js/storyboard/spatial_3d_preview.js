@@ -3034,6 +3034,11 @@ class Spatial3dSession {
 
 /** 打开分镜 3D 空间预览（入口：分镜卡片「3D 空间」按钮）。 */
 export async function openSpatial3dPreview(sceneId) {
+    // 所有入口（卡片、审查对比弹窗等）统一兜底：能力位关闭时不加载预览。
+    if (!isSpatialGenerationAvailable()) {
+        showToast(i18nT('msg_spatial_community_locked', '3D 空间为商业版功能，社区版/开源版暂不可用'), 'info');
+        return;
+    }
     if (activePreview) return;
     const scene = state.scenes.find((item) => item.id === sceneId);
     if (!scene || !state.storyboardId) return;

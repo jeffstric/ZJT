@@ -3817,6 +3817,16 @@ img.card-char-avatar.is-missing {
 .act-name-tag { display: inline-block; max-width: 100%; padding: 2px 8px; border-radius: 4px; font-size: 11px; background: var(--panel-soft); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .storyboard-card-actions { display: flex; gap: 6px; margin-top: 2px; }
 .storyboard-card-actions button { flex: 1; padding: 6px; border-radius: 6px; background: var(--panel-soft); color: var(--muted); }
+.storyboard-card-actions button.is-spatial-locked,
+.storyboard-card-actions button[aria-disabled="true"] {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+.storyboard-card-actions button.is-spatial-locked:hover,
+.storyboard-card-actions button[aria-disabled="true"]:hover {
+    background: var(--panel-soft);
+    color: var(--muted);
+}
 .add-board-card { min-height: 260px; border: 1px dashed var(--border); border-radius: 8px; background: #fff; color: var(--primary); display: grid; place-items: center; }
 
 @media (max-width: 720px) {

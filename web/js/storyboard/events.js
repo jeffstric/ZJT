@@ -46,6 +46,7 @@ import state, {
     getSelectedImageToVideoModel,
     modelNeedsFaceMask,
     isEnterpriseEdition,
+    isSpatialGenerationAvailable,
     getEffectiveEnableFaceMask,
 } from './state.js';
 import * as api from './api.js';
@@ -2381,6 +2382,10 @@ async function handleAction(action, target) {
     }
 
     if (action === 'open-spatial-preview') {
+        if (!isSpatialGenerationAvailable()) {
+            showToast(t('msg_spatial_community_locked', '3D 空间为商业版功能，社区版/开源版暂不可用'), 'info');
+            return;
+        }
         // 3D 空间布局预览（效果模式 spatial_layout）：弹窗与渲染循环由
         // spatial_3d_preview.js 自管理，不进 rerenderModals，避免重建 canvas。
         const { openSpatial3dPreview } = await import('./spatial_3d_preview.js');
@@ -2607,8 +2612,11 @@ async function handleAction(action, target) {
         } else if (action === 'toggle-enable-character-variant') {
             state.enableCharacterVariant = nextCheckboxState(target, state.enableCharacterVariant);
         } else if (action === 'toggle-enable-director-stage') {
-            // 选项内嵌效果模式卡片：社区版渲染期已禁用（兜底再拦），勾选即选中效果模式
-            if (state.editionInfo?.mode !== 'enterprise') return;
+            // 选项内嵌效果模式卡片：能力不可用时渲染期已禁用，这里兜底拦截程序化事件。
+            if (!isSpatialGenerationAvailable()) {
+                showToast(t('msg_spatial_community_locked', '3D 空间为商业版功能，社区版/开源版暂不可用'), 'info');
+                return;
+            }
             state.enableDirectorStage = nextCheckboxState(target, state.enableDirectorStage);
             if (state.enableDirectorStage && state.autoImageSequenceMode !== 'quality') {
                 state.autoImageSequenceMode = 'quality';

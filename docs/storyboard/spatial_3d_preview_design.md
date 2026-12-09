@@ -1,6 +1,6 @@
 # 分镜 3D 空间：LLM 直出 three.js 代码方案（v2，现行）
 
-> **商业版边界（2026-12-05 迁移）**：本文所述 3D 空间生成/修复/审查的商业实现已迁入 `enterprise` 私有仓，经商业加密包交付；社区版保留数据契约、预览、手动编辑与普通生图，商业请求返回 403 `enterprise_only`。能力位见 `/api/edition` 的 `storyboard_spatial_generation`。
+> **商业版边界（2026-12-05 迁移）**：本文所述 3D 空间生成/修复/审查的商业实现已迁入 `enterprise` 私有仓，经商业加密包交付；社区版保留数据契约与普通生图；分镜卡 3D 入口和拆分「生成3D空间」开关在能力位关闭时置灰并提示商业版功能，商业请求返回 403 `enterprise_only`。能力位见 `/api/edition` 的 `storyboard_spatial_generation`。
 >
 > **文档分层（2026-12-08）**：本文的**修复算法、提示词资产原文、阈值参数与商业编排步骤**已迁入企业包文档（`enterprise/doc/spatial_3d_preview_repair.md` 与 `enterprise/doc/spatial_axis_repair.md`），本文只保留数据契约、几何测量口径、预览/手动编辑与普通生图链路。迁走的章节**保留原编号占位**（见各节指针块），因此本文的 `§N` 交叉引用仍可解析；分层判据见 `enterprise/doc/spatial_docs_migration.md`。
 
