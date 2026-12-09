@@ -7,20 +7,38 @@ and tests can validate prompt/reference behavior without booting the server.
 from __future__ import annotations
 
 import json
+import logging
 import re
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+from services.storyboard_spatial.three_code import extract_last_set_camera
 
 from config.constant import (
     H3_VOICE_CASTING_NOTE_MARKER,
     H3_VOICE_CASTING_NOTE_MAX_CHARS,
     MAX_VOICE_REFERENCE_AUDIOS,
     SCENE_NO_PEOPLE_GUARD_TEXT,
+    SPATIAL_REFERENCE_CAMERA_TOLERANCE,
+    SPATIAL_REFERENCE_LEGEND_TYPE,
+    SPATIAL_REFERENCE_SOURCE_TYPE,
     STORYBOARD_LIMB_INTEGRITY_GUARD_TEXT,
+    StoryboardFeatureFlags,
 )
 
 
 ROLE_TAG_RE = re.compile(r"【【([^】]+)】】")
 PROP_TAG_RE = re.compile(r"〖〖([^〗]+)〗〗")
+_PROP_TOKEN_RE = re.compile(r"〖〖[^〗]*〗〗")
+
+# 「构图倾向：」提示词块前缀。构图倾向 2026-12-08 起下线（见
+# StoryboardFeatureFlags.COMPOSITION_PREFERENCE_SUFFIX_ENABLED）。
+COMPOSITION_PREFIX = "构图倾向："
+
+# 提示词块标记分隔符。其余块标记（图片风格：/参考图说明：/画面要求：/…）均含它，
+# 用于判断「构图倾向：」多行正文的结束位置。
+BLOCK_MARKER_COLON = "："
 
 # 单幅画面守卫：分镜首帧是"单张静止图像"，提示词若含先后多画面描述，
 # 生图模型会画出宫格/多格拼图。所有分镜生图提交口统一追加此守卫。
@@ -95,8 +113,81 @@ def _dedupe_keep_order(values: Iterable[str]) -> List[str]:
     return result
 
 
-def _extract_tagged_names(text: str, pattern: re.Pattern[str]) -> List[str]:
-    return _dedupe_keep_order(match.group(1) for match in pattern.finditer(text or ""))
+def _clean_role_tag_name(raw: str) -> str:
+    """去掉角色标记捕获结果上多出来的括号。
+
+    ``【【【赵志高】】】`` 被 ``【【([^】]+)】】`` 捕获成 ``【赵志高``，
+    剥掉首尾括号后才是角色库全名。
+    """
+    name = str(raw or "").strip()
+    cleaned = name.strip("【】").strip()
+    return cleaned or name
+
+
+def normalize_character_mention_tokens(text: str, names: Iterable[str]) -> str:
+    """把已知角色的单层 ``【名】`` / 多层 ``【【【名】】】`` 收成 ``【【名】】``。
+
+    只改写 ``names`` 里的全名。``【扫帚】`` 这类非角色括号保持原样。
+    ``〖〖道具〗〗`` 内部不改，避免把嵌套角色标记从道具名里拆出去。
+    已经是两层括号的标记原样保留。裸名字（没有括号）不在这里补标记。
+    """
+    raw = str(text or "")
+    cleaned_names: List[str] = []
+    for name in names or []:
+        item = str(name or "").strip()
+        if item and item not in cleaned_names:
+            cleaned_names.append(item)
+    if not raw or not cleaned_names:
+        return raw
+    cleaned_names.sort(key=len, reverse=True)
+
+    def rewrite(segment: str) -> str:
+        out = segment
+        for name in cleaned_names:
+            pattern = re.compile("【+" + re.escape(name) + "】+")
+            canonical = f"【【{name}】】"
+            out = pattern.sub(canonical, out)
+        return out
+
+    parts: List[str] = []
+    last = 0
+    for match in _PROP_TOKEN_RE.finditer(raw):
+        parts.append(rewrite(raw[last:match.start()]))
+        parts.append(match.group(0))
+        last = match.end()
+    parts.append(rewrite(raw[last:]))
+    return "".join(parts)
+
+
+def load_known_character_names(world_id: Any, loader: Optional[Callable[..., Iterable[str]]]) -> List[str]:
+    """通过注入的 ``loader(world_id)`` 读取世界角色全名。loader 缺失或失败时返回空列表。"""
+    if world_id in (None, "") or not callable(loader):
+        return []
+    try:
+        raw = loader(int(world_id)) or []
+    except Exception as exc:
+        logger.warning(
+            "[storyboard-ref] list character names failed world_id=%s err=%s",
+            world_id,
+            exc,
+        )
+        return []
+    names: List[str] = []
+    for item in raw:
+        name = str(item or "").strip() if not isinstance(item, dict) else str(item.get("name") or "").strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _extract_tagged_names(text: str, pattern: re.Pattern[str], *, clean_role: bool = False) -> List[str]:
+    names = []
+    for match in pattern.finditer(text or ""):
+        name = match.group(1)
+        if clean_role:
+            name = _clean_role_tag_name(name)
+        names.append(name)
+    return _dedupe_keep_order(names)
 
 
 def _plain_text_contains_name(text: str, name: str) -> bool:
@@ -305,11 +396,19 @@ def _add_reference_item(
 def extract_storyboard_reference_names(
     prompt_json: Any,
     video_prompt: str = "",
+    known_character_names: Optional[Iterable[str]] = None,
 ) -> Dict[str, List[str]]:
-    """Extract ordered role/prop names explicitly referenced by a shot prompt."""
+    """Extract ordered role/prop names explicitly referenced by a shot prompt.
+
+    ``known_character_names`` 给定时，先把这些全名的单层/多层括号收成
+    ``【【名】】`` 再提取。未给定时，多层括号仍会剥掉多余的 ``【】``，
+    但单层 ``【名】`` 不会当成角色（避免把 ``【扫帚】`` 收成角色）。
+    """
     prompt = _as_dict(prompt_json)
     text = _prompt_text(prompt, video_prompt)
-    character_names = _extract_tagged_names(text, ROLE_TAG_RE)
+    if known_character_names:
+        text = normalize_character_mention_tokens(text, known_character_names)
+    character_names = _extract_tagged_names(text, ROLE_TAG_RE, clean_role=True)
     prop_names = _extract_tagged_names(text, PROP_TAG_RE)
     if not prop_names:
         prompt_props = prompt.get("props") if isinstance(prompt.get("props"), list) else []
@@ -330,11 +429,14 @@ def build_storyboard_reference_items(
     characters: Optional[List[Dict[str, Any]]] = None,
     props: Optional[List[Dict[str, Any]]] = None,
     location: Optional[Dict[str, Any]] = None,
+    known_character_names: Optional[Iterable[str]] = None,
 ) -> List[Dict[str, str]]:
     """Return minimal ordered reference items for a storyboard scene.
 
     Matching rules intentionally mirror the shot frame node:
     - characters come from `【【角色名】】` in current image/video prompt text;
+      single-layer `【角色名】` and extra-layer `【【【角色名】】】` of a known
+      library name are normalized to `【【角色名】】` before matching;
     - props come from `〖〖道具名〗〗`, and fall back to plain name mentions in prompt text;
     - `character_desc` and historical `prompt_json.props` do not add references by themselves;
     - at most one scene/location reference is appended after matched roles/props.
@@ -343,8 +445,15 @@ def build_storyboard_reference_items(
     items: List[Dict[str, str]] = []
     characters = characters or []
     props = props or []
+    mention_names = list(known_character_names or [])
+    if not mention_names:
+        mention_names = [_clean_name(item.get("name")) for item in characters if isinstance(item, dict)]
 
-    referenced_names = extract_storyboard_reference_names(prompt, video_prompt)
+    referenced_names = extract_storyboard_reference_names(
+        prompt,
+        video_prompt,
+        known_character_names=mention_names,
+    )
     for name in referenced_names["characters"]:
         asset = _asset_by_name(characters, name)
         if asset:
@@ -406,11 +515,54 @@ def build_reference_legend(items: List[Dict[str, str]], start_index: int = 1) ->
     return "参考图说明：" + "。".join(parts) + "。"
 
 
-def append_reference_legend(prompt: str, items: List[Dict[str, str]], start_index: int = 1) -> str:
+# 末句「人物也不得离开 3D 标定的位置」已删：与构图指令站位句
+# （「X 位于画面左侧/右侧、距机位约 N 米」）及固定尾段「画面左右与人物距机位的
+# 远近都以这些数字为准」重复。2026-12-08 A/B 实测站位 12/12 全程成立。
+REFERENCE_PRIORITY_WITH_3D = (
+    "参考图使用优先级：3D 构图参考图决定机位、人物站位与画面构图；"
+    "角色参考图只决定人物身份与外观；场景参考图只用于材质、色调和陈设外观，"
+    "不得覆盖 3D 空间的结构、人物位置、门窗位置及开闭状态。"
+)
+
+# 门窗那句改为按需注入：只有构图指令含【门窗状态】（3D 几何判定本镜有门且为
+# 关闭态）时才拼。本镜没有门、或门本来就是开的，这句是纯噪声。
+# 事故背景：2026-12-03 分镜5 3D 截图不可读，模型照抄场景默认图里敞开的门并把
+# 人物挪到门边；分镜1 两次复现「文字写保持关闭仍照抄开门」。
+# 该场景下 generate_image 还会直接摘掉场景写实参考图并追加【本镜硬约束】，
+# 这一句是第二层保险。
+REFERENCE_PRIORITY_DOOR_NOTE = (
+    "若场景图中的门/窗敞开，而 3D 空间与本镜文字表现为关闭，必须以 3D 空间"
+    "和本镜文字为准，不得自行画成敞开。"
+)
+
+
+def has_3d_composition_reference(items: List[Dict[str, Any]]) -> bool:
+    """是否含任意一种 3D 构图截图：预览快照或生图前自动机位截图（three_shot）。"""
+    if has_spatial_reference_item(items):
+        return True
+    return any(item.get("source_type") == "three_shot" for item in items or [])
+
+
+def append_reference_legend(
+    prompt: str,
+    items: List[Dict[str, str]],
+    start_index: int = 1,
+    *,
+    include_door_note: bool = False,
+) -> str:
     legend = build_reference_legend(items, start_index=start_index)
     if not legend:
         return prompt
-    return f"{prompt.rstrip()}\n\n{legend}"
+    blocks = [legend]
+    # 有 3D 构图参考时才声明优先级：纯角色/场景参考的旧流程不受影响。
+    # 真机 2026-12-03 分镜5：3D 截图不可读，模型照抄场景默认图里敞开的门，
+    # 并把人物从书桌旁移到门边。
+    if has_3d_composition_reference(items):
+        priority = REFERENCE_PRIORITY_WITH_3D
+        if include_door_note:
+            priority += REFERENCE_PRIORITY_DOOR_NOTE
+        blocks.append(priority)
+    return f"{prompt.rstrip()}\n\n" + "\n".join(blocks)
 
 
 def append_storyboard_visual_suffix(
@@ -423,22 +575,28 @@ def append_storyboard_visual_suffix(
 
     Existing identical suffix blocks are moved to the tail instead of duplicated.
     This keeps the helper safe to call both before and after optional LLM rewriting.
+
+    构图倾向（composition_preference）2026-12-08 起默认不再注入：
+    它与分镜级权威信息（3D 机位 / 3D 站位 / 分镜景别）抢方向盘，
+    且 DB 列未删、数据仍在，开关一翻即可恢复旧行为。
+    开关关闭时还会**主动清理**历史提示词里已落库的「构图倾向：」块——
+    老 storyboard 的画面提示词是带着该块存进库的，不清理就会继续生效。
     """
     suffix_blocks = []
     style_text = _normalize_multiline_text(style)
     composition_text = _normalize_multiline_text(composition_preference)
     if style_text:
         suffix_blocks.append(f"图片风格：{style_text}")
-    if composition_text:
+    if composition_text and StoryboardFeatureFlags.COMPOSITION_PREFERENCE_SUFFIX_ENABLED:
         suffix_blocks.append(f"构图倾向：{composition_text}")
-    if not suffix_blocks:
-        return str(prompt or "").rstrip()
 
     body = remove_storyboard_visual_suffix(
         prompt,
         style=style_text,
         composition_preference=composition_text,
     )
+    if not suffix_blocks:
+        return body
     suffix = "\n".join(suffix_blocks)
     return f"{body}\n\n{suffix}" if body else suffix
 
@@ -457,9 +615,44 @@ def remove_storyboard_visual_suffix(
         suffix_blocks.append(f"图片风格：{style_text}")
     if composition_text:
         suffix_blocks.append(f"构图倾向：{composition_text}")
-    if not suffix_blocks:
-        return str(prompt or "").rstrip()
-    return _remove_exact_line_blocks(prompt, suffix_blocks)
+    if suffix_blocks:
+        prompt = _remove_exact_line_blocks(prompt, suffix_blocks)
+    if not StoryboardFeatureFlags.COMPOSITION_PREFERENCE_SUFFIX_ENABLED:
+        # 构图倾向已下线：清掉提示词里残留的「构图倾向：」块（含历史落库的老提示词）。
+        prompt = _remove_composition_blocks(prompt)
+    return str(prompt or "").rstrip()
+
+
+def _remove_composition_blocks(text: Any) -> str:
+    """删除提示词中的「构图倾向：」块。
+
+    先按「构图倾向：<多行正文>」整块精确删除（_remove_exact_line_blocks 语义），
+    再兜底删除剩余以「构图倾向：」开头的行——覆盖构图倾向正文被 LLM 改写、
+    与世界字段不完全一致的情况。兜底会连带吸收构图正文的后续行，
+    直到遇到下一个块标记行（其余提示词块标记均含「：」）。
+    """
+    normalized = _normalize_multiline_text(text)
+    if not normalized or COMPOSITION_PREFIX not in normalized:
+        return normalized
+    lines = normalized.split("\n")
+    kept: List[str] = []
+    index = 0
+    while index < len(lines):
+        stripped = lines[index].strip()
+        if stripped.startswith(COMPOSITION_PREFIX):
+            index += 1
+            while index < len(lines):
+                nxt = lines[index]
+                if not nxt.strip():
+                    index += 1
+                    continue
+                if BLOCK_MARKER_COLON in nxt:
+                    break
+                index += 1
+            continue
+        kept.append(lines[index])
+        index += 1
+    return "\n".join(kept).rstrip()
 
 
 def _normalize_multiline_text(value: Any) -> str:
@@ -496,6 +689,190 @@ def _remove_exact_line_blocks(text: Any, blocks: Iterable[str]) -> str:
 
 def reference_urls(items: List[Dict[str, str]]) -> List[str]:
     return [item["url"] for item in items if item.get("url")]
+
+
+def _camera_values_match(left: Any, right: Any, tolerance: float) -> bool:
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    for key in ("x", "y", "z"):
+        try:
+            if abs(float(left.get(key)) - float(right.get(key))) > tolerance:
+                return False
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
+def cameras_match(
+    left: Any,
+    right: Any,
+    tolerance: float = SPATIAL_REFERENCE_CAMERA_TOLERANCE,
+) -> bool:
+    """两机位（{eye,target,fov}）是否在容差内一致（空间快照过期判定）。"""
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    if not _camera_values_match(left.get("eye"), right.get("eye"), tolerance):
+        return False
+    if not _camera_values_match(left.get("target"), right.get("target"), tolerance):
+        return False
+    try:
+        if abs(float(left.get("fov")) - float(right.get("fov"))) > tolerance:
+            return False
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+THREE_SHOT_ACTOR_VISIBILITY_KEY = "three_shot_actor_visibility"
+
+
+def resolve_three_shot_actor_visibility(prompt_json: Any, aspect: Any = None) -> Optional[Dict[str, bool]]:
+    """读取前端截图时写入的真实角色视锥可见性（{角色名: bool}）。
+
+    数据契约：``prompt_json.three_shot_actor_visibility = {camera, aspect,
+    actors}``，与 ``three_shot_ref_image`` 同一次渲染产出。机位或画幅已经
+    过期、元数据残缺时返回 None，调用方退回坐标投影，绝不沿用旧结果。
+    """
+    prompt = _as_dict(prompt_json)
+    snapshot = prompt.get(THREE_SHOT_ACTOR_VISIBILITY_KEY)
+    if not isinstance(snapshot, dict):
+        return None
+    code = prompt.get("three_scene_code")
+    if isinstance(code, str) and code.strip():
+        code_camera = extract_last_set_camera(code)
+        if code_camera is not None and not cameras_match(snapshot.get("camera"), code_camera):
+            return None
+    if aspect is not None:
+        try:
+            snapshot_aspect = float(snapshot.get("aspect"))
+            current_aspect = float(aspect)
+        except (TypeError, ValueError):
+            return None
+        if snapshot_aspect <= 0 or current_aspect <= 0 or abs(snapshot_aspect - current_aspect) > 1e-6:
+            return None
+    actors = snapshot.get("actors")
+    if not isinstance(actors, dict):
+        return None
+    visibility = {
+        str(name): visible
+        for name, visible in actors.items()
+        if isinstance(visible, bool)
+    }
+    return visibility or None
+
+
+def build_spatial_reference_item(prompt_json: Any) -> Optional[Dict[str, str]]:
+    """从 prompt_json 解析可用的 3D 空间参考图（生图注入用）。
+
+    数据契约：``prompt_json.spatial_reference_image = {url, camera, generated_at}``，
+    由前端 3D 预览按本镜机位渲染上传后写入。过期防抖：快照记录的机位与
+    ``three_scene_code`` 最后一次 setCamera 参数不一致（用户改过机位未重渲）
+    时返回 None，不注入过期构图误导生图模型。
+    """
+    prompt = _as_dict(prompt_json)
+    snapshot = prompt.get("spatial_reference_image")
+    if not isinstance(snapshot, dict):
+        return None
+    url = str(snapshot.get("url") or "").strip()
+    if not url:
+        return None
+    code = prompt.get("three_scene_code")
+    if isinstance(code, str) and code.strip():
+        code_camera = extract_last_set_camera(code)
+        if code_camera is not None and not cameras_match(snapshot.get("camera"), code_camera):
+            return None
+    return {
+        "type": SPATIAL_REFERENCE_LEGEND_TYPE,
+        "name": "",
+        "url": url,
+        "source_type": SPATIAL_REFERENCE_SOURCE_TYPE,
+    }
+
+
+def has_spatial_reference_item(items: List[Dict[str, Any]]) -> bool:
+    return any(item.get("source_type") == SPATIAL_REFERENCE_SOURCE_TYPE for item in items or [])
+
+
+# 带本镜机位绿标的俯视鸟瞰图（2026-12-07 起全镜必传，不再限对面图镜）。
+# 与 SPATIAL_REFERENCE_* 分键：两者同镜并存（3D构图截图=构图真源、鸟瞰=布局辅助），
+# 复用 source_type 会被 generate_image 的 spatial 过滤误删。
+SHOT_TOP_VIEW_SOURCE_TYPE = "shot_top_view"
+SHOT_TOP_VIEW_LEGEND_TYPE = "3D俯视鸟瞰"
+
+
+def build_shot_top_view_item(prompt_json: Any) -> Optional[Dict[str, str]]:
+    """从 prompt_json 解析可用的带本镜机位绿标的俯视鸟瞰图（生图注入用）。
+
+    数据契约：``prompt_json.shot_top_view_image = {url, camera, generated_at}``，
+    由前端按 location 布景世界渲染鸟瞰、叠加本镜 setCamera 绿色机位标记与
+    图例后上传写回（three_topview_capture.ensureShotTopViewUrl）。
+    保鲜契约与 build_spatial_reference_item 相同：快照 camera 与
+    ``three_scene_code`` 最后一次 setCamera 参数不一致（用户改过机位未重渲）
+    时返回 None，不注入过期鸟瞰误导生图模型。
+
+    2026-12-07 起**所有 3D 分镜都注入鸟瞰**（不再只在 |Δ|≥90° 对面图镜注入）——
+    「绿点=本镜机位」的语义改由 SHOT_TOP_VIEW_USAGE_NOTE 常驻说明段传达。
+    """
+    prompt = _as_dict(prompt_json)
+    snapshot = prompt.get("shot_top_view_image")
+    if not isinstance(snapshot, dict):
+        return None
+    url = str(snapshot.get("url") or "").strip()
+    if not url:
+        return None
+    code = prompt.get("three_scene_code")
+    if isinstance(code, str) and code.strip():
+        code_camera = extract_last_set_camera(code)
+        if code_camera is not None and not cameras_match(snapshot.get("camera"), code_camera):
+            return None
+    return {
+        "type": SHOT_TOP_VIEW_LEGEND_TYPE,
+        "name": "",
+        "url": url,
+        "source_type": SHOT_TOP_VIEW_SOURCE_TYPE,
+    }
+
+
+def has_shot_top_view_item(items: List[Dict[str, Any]]) -> bool:
+    return any(item.get("source_type") == SHOT_TOP_VIEW_SOURCE_TYPE for item in items or [])
+
+
+# 场景顶视图（由场景默认照片 AI 生成，替代默认照片作场景项参考）。
+# source_type 与 location 分键：门状态/空间结构冲突剪枝只摘 location（写实照片），
+# 顶视图是俯视布局图、没有平视视角的构图/门状态误导风险，必须活下来。
+SCENE_PHOTO_TOPVIEW_SOURCE_TYPE = "scene_photo_top_view"
+SCENE_PHOTO_TOPVIEW_LEGEND_TYPE = "场景顶视图"
+
+
+def build_scene_photo_topview_item(
+    location: Any,
+    entry: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, str]]:
+    """从 location 的顶视图条目构造参考图 item；不可用返回 None。
+
+    ``entry`` 由调用方用 ``services.storyboard_spatial.find_usable_photo_topview``
+    取（含源照片保鲜比对）；传 None 时直接返回 None——注入侧据此回退默认场景照片。
+    """
+    if not isinstance(entry, dict):
+        return None
+    url = str(entry.get("url") or "").strip()
+    if not url:
+        return None
+    loc_name = ""
+    if isinstance(location, dict):
+        loc_name = str(location.get("name") or "").strip()
+    return {
+        "type": SCENE_PHOTO_TOPVIEW_LEGEND_TYPE,
+        "name": loc_name,
+        "url": url,
+        "source_type": SCENE_PHOTO_TOPVIEW_SOURCE_TYPE,
+    }
+
+
+def has_scene_photo_topview_item(items: List[Dict[str, Any]]) -> bool:
+    return any(
+        item.get("source_type") == SCENE_PHOTO_TOPVIEW_SOURCE_TYPE for item in items or []
+    )
 
 
 def _normalize_audio_urls(existing: Any) -> List[str]:

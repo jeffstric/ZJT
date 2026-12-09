@@ -50,7 +50,11 @@ import state, {
 } from './state.js';
 import * as api from './api.js';
 import { sceneToPromptPayload, sceneToUpdatePayload } from './adapters.js';
+import { ensureThreeShotRefImage } from './three_shot_capture.js';
 import { showToast, t } from './utils.js';
+import { ensureSpatialSnapshotsQuiet } from './spatial_snapshot.js';
+import { ensureScenePlatesQuiet } from './scene_plate_cache.js';
+import { ensurePhotoTopViewForScene } from './photo_topview_cache.js';
 import {
     findFrameMentionError,
     frameMentionErrorMessage,
@@ -58,6 +62,13 @@ import {
     promptHasFrameMention,
     stripMentionTrigger,
 } from './frame_mention.js';
+import {
+    ASSET_MENTION_SEARCH_DEBOUNCE_MS,
+    MENTION_CARET_MOVE_KEYS,
+    filterMentionItems,
+    readMentionQuery,
+    spliceMention,
+} from './mention_filter.js';
 import { syncChatMentionChips, setupHoverPreview, shortImageId } from './chat_mention_chips.js';
 import { downloadAsAttachment } from './download.js';
 import { loadSceneCandidates } from './scene_candidates.js';
@@ -71,6 +82,9 @@ import {
     patchHeaderPower,
     isDigitalHumanScene,
     frameMentionRowLabels,
+    mentionPopupButtons,
+    highlightMentionActive,
+    scrollMentionRowIntoView,
 } from './render.js';
 import {
     REGIONS_ON_SCENE_CHANGE,
@@ -137,7 +151,8 @@ import {
 
 let generateProgressTimer = null;
 let isTimelineHovered = false;
-/** 分镜助手输入框打开提及框时的插入位置。 */
+/** 分镜助手输入框打开提及框时的插入位置：即 @ 的触发点，
+ *  之后输入到光标的文字是筛选词（见 mention_filter.js readMentionQuery）。 */
 let chatMentionCaret = null;
 
 function notify(message) {
@@ -1005,6 +1020,7 @@ function activeFrameMentionPrompt(userText, scene) {
  *  资产多时不再一次性全量拉取：@ 弹窗资产 tab 改为目录两级懒加载——
  *  先显示分组目录（ensureAssetMentionData 拉一次），点击分组进入组内
  *  资产列表，滚动到近底部翻下一页（loadAssetMentionPage，lite 接口）。
+ *  @ 后带了筛选词则不进目录，直接按 keyword 跨组搜索（syncAssetMentionQuery）。
  *  浏览到的条目渐进合并进 assetMentionItems 供胶囊层/提交还原使用。 */
 let assetMentionGroupsLoadStarted = false;
 function ensureAssetMentionData() {
@@ -1025,29 +1041,72 @@ function ensureAssetMentionData() {
     }
 }
 
-function resetAssetMentionView(mode, groupId = null, groupName = '') {
-    state.assetMentionView = { mode, groupId, groupName, page: 0, items: [], hasMore: false, loading: false };
+/** 资产库关键字搜索的防抖句柄（@ 后每敲一个字都请求会打爆接口） */
+let assetMentionSearchTimer = null;
+
+function resetAssetMentionView(mode, groupId = null, groupName = '', keyword = '') {
+    state.assetMentionView = { mode, groupId, groupName, keyword, page: 0, items: [], hasMore: false, loading: false };
 }
 
 function enterAssetMentionGroup(groupId, groupName) {
     resetAssetMentionView('assets', groupId, groupName);
+    state.mentionActiveIndex = 0;
     loadAssetMentionPage(1);
 }
 
 function backToAssetMentionGroups() {
     resetAssetMentionView('groups');
+    state.mentionActiveIndex = 0;
     ensureAssetMentionData();
     rerenderModals();
 }
 
-/** 翻页拉取当前分组资产（lite 模式）；条目渐进合并进 assetMentionItems 池 */
+/**
+ * 资产库 tab 与筛选词对齐（同 marketing_agent 的 search 模式）：@ 后带了筛选词就走
+ * lite 接口的 keyword 跨组搜索；筛选词清空回分组目录。只切视图，重绘由调用方负责。
+ */
+function syncAssetMentionQuery() {
+    if (!state.showMentionPopup || state.mentionTab !== 'asset' || !window.AssetLibrary) return;
+    const view = state.assetMentionView;
+    const query = state.mentionQuery || '';
+    if (query) {
+        // 首屏请求失败后视图停在 search 且 page=0：切回 tab 时补拉
+        const stale = view.mode !== 'search' || view.keyword !== query;
+        if (stale || (view.page === 0 && !view.loading)) {
+            resetAssetMentionView('search', null, '', query);
+            loadAssetMentionPage(1);
+        }
+    } else if (view.mode === 'search') {
+        resetAssetMentionView('groups');
+        ensureAssetMentionData();
+        rerenderModals();
+    }
+}
+
+/** 资产库 tab 上筛选词变化：防抖后再发起跨组搜索（弹窗不在资产 tab 时是空操作） */
+function scheduleAssetMentionSearch() {
+    if (assetMentionSearchTimer) clearTimeout(assetMentionSearchTimer);
+    assetMentionSearchTimer = setTimeout(() => {
+        assetMentionSearchTimer = null;
+        syncAssetMentionQuery();
+    }, ASSET_MENTION_SEARCH_DEBOUNCE_MS);
+}
+
+function cancelAssetMentionSearch() {
+    if (!assetMentionSearchTimer) return;
+    clearTimeout(assetMentionSearchTimer);
+    assetMentionSearchTimer = null;
+}
+
+/** 拉取当前视图的一页资产（lite 模式）：分组内资产，或 search 模式下按筛选词跨组搜索。
+ *  条目渐进合并进 assetMentionItems 池 */
 function loadAssetMentionPage(nextPage) {
     const view = state.assetMentionView;
     if (!window.AssetLibrary || view.loading || (view.page >= 1 && !view.hasMore)) return;
     view.loading = true;
     const snapshot = view;  // 防竞态：目录已切走时丢弃过期响应
     window.AssetLibrary.fetchMentionItemsPaged({
-        groupId: view.groupId,
+        ...(view.mode === 'search' ? { keyword: view.keyword } : { groupId: view.groupId }),
         page: nextPage,
         pageSize: 30,
     }).then((res) => {
@@ -1071,23 +1130,37 @@ function loadAssetMentionPage(nextPage) {
 function bindMentionListScroll() {
     document.addEventListener('scroll', (event) => {
         const list = event.target;
-        if (!(list instanceof Element) || !list.classList.contains('mention-list')) return;
+        // 只认对话框 @ 弹窗里的列表（提示词下拉的列表也叫 mention-list，走各自的翻页）
+        if (!(list instanceof Element) || !list.classList.contains('mention-list') || !list.closest('.mention-popup')) return;
         if (state.mentionTab !== 'asset') return;
         const view = state.assetMentionView;
-        if (view.mode !== 'assets' || !view.hasMore || view.loading) return;
+        if (view.mode === 'groups' || !view.hasMore || view.loading) return;
+        // 搜索视图：等当前筛选词的结果到位再翻页，别为过期的关键字翻页
+        if (view.mode === 'search' && view.keyword !== (state.mentionQuery || '')) return;
         if (list.scrollHeight - list.scrollTop - list.clientHeight > 60) return;
         loadAssetMentionPage(view.page + 1);
     }, true);
 }
 
+/** 以当前光标为触发点打开提及弹窗。@ 不写进正文：之后输入到光标的文字是筛选词，
+ *  选中条目时连同筛选词一起替换（见 mention_filter.js）。 */
 function openChatMentionPopup(textarea) {
     chatMentionCaret = textarea && typeof textarea.selectionStart === 'number'
         ? textarea.selectionStart
         : (state.inputMessage || '').length;
-    ensureAssetMentionData();
-    if (state.showMentionPopup) return;
     state.showMentionPopup = true;
+    // 弹窗已开时再次触发（又按了 @）：以当前位置为新触发点，筛选词从头算
+    resetChatMentionQuery();
+    ensureAssetMentionData();
+    syncAssetMentionQuery();
     rerenderModals();
+}
+
+/** 筛选词只在一次提及会话内有效：触发点重新定位 / 弹窗关闭时作废。 */
+function resetChatMentionQuery() {
+    cancelAssetMentionSearch();
+    state.mentionQuery = '';
+    state.mentionActiveIndex = 0;
 }
 
 /** 中文输入法提交 @ 时 key 不是 @，从已写入的字符识别并打开提及框。 */
@@ -1099,11 +1172,117 @@ function consumeChatMentionTrigger(textarea) {
     textarea.setSelectionRange(stripped.caret, stripped.caret);
     state.inputMessage = stripped.value;
     chatMentionCaret = stripped.caret;
-    if (!state.showMentionPopup) {
-        state.showMentionPopup = true;
-        rerenderModals();
-    }
+    resetChatMentionQuery();
+    state.showMentionPopup = true;
+    ensureAssetMentionData();
+    rerenderModals();
     return true;
+}
+
+function closeChatMentionPopup() {
+    resetChatMentionQuery();
+    state.showMentionPopup = false;
+    rerenderModals();
+}
+
+/** 选中提及条目：在触发点插入 @标记，并连同之后输入的筛选词一起替换。
+ *  筛选词已不在触发点上（输入框被重建、正文换成了别的提示词）时会话已过期，
+ *  改为插在输入框当前光标处，不按过期位置替换。 */
+function insertSelectedChatMention(name) {
+    const base = state.inputMessage || '';
+    const query = state.mentionQuery || '';
+    if (base.slice(chatMentionCaret, chatMentionCaret + query.length) === query) {
+        return insertChatMention(base, chatMentionCaret, name, chatMentionCaret + query.length);
+    }
+    const ta = document.getElementById('chat-textarea');
+    const live = ta && typeof ta.value === 'string' ? ta.value : base;
+    return insertChatMention(live, ta ? ta.selectionStart : null, name);
+}
+
+/** 弹窗打开期间，@ 之后输入到光标的文字即筛选词，列表只留名称命中的条目。
+ *  输入空白 / 再次输入 @、或光标退回触发点之前，都视为结束提及：关闭弹窗。 */
+function updateChatMentionFilter(textarea) {
+    if (!state.showMentionPopup) return;
+    const read = readMentionQuery({
+        value: state.inputMessage,
+        caret: textarea.selectionStart,
+        anchor: chatMentionCaret,
+    });
+    if (!read) {
+        closeChatMentionPopup();
+        return;
+    }
+    if (read.query === state.mentionQuery) return;
+    state.mentionQuery = read.query;
+    state.mentionActiveIndex = 0;
+    if (read.query) scheduleAssetMentionSearch();
+    else syncAssetMentionQuery();
+    rerenderModals();
+}
+
+/** 输入法组词中的按键（选字的 Enter / 方向键、删拼音的退格）。
+ *  WebKit 下组词确认的 Enter 是 isComposing=false 但 keyCode=229，两个都要看。 */
+function isImeComposingKey(event) {
+    return Boolean(event.isComposing) || event.keyCode === 229;
+}
+
+/** 无修饰键的 Enter，且不是输入法组词确认——只有它才算「发送 / 选中」，
+ *  否则正在组词的内容会被当成消息发出。 */
+function isPlainEnter(event) {
+    if (event.key !== 'Enter') return false;
+    if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return false;
+    return !isImeComposingKey(event);
+}
+
+/** 提及弹窗打开期间的按键处理；返回 true 表示已消费（不再触发发送等默认行为）。 */
+function handleChatMentionKey(event, textarea) {
+    const key = event.key;
+    if (key === 'Escape') {
+        event.preventDefault();
+        closeChatMentionPopup();
+        return true;
+    }
+    // 组词中的按键是给输入法的，不拦（放行后发送分支同样不认组词 Enter，见 isPlainEnter）
+    if (isImeComposingKey(event)) return false;
+    // 筛选词已删空再退格：视为取消提及，吃掉这次退格（@ 本就没写进正文，没东西可删）
+    if (key === 'Backspace' && !state.mentionQuery) {
+        event.preventDefault();
+        closeChatMentionPopup();
+        return true;
+    }
+    // 方向键 / Home / End 移动光标：离开筛选词范围就关闭（默认动作完成后才读得到新光标）
+    if (MENTION_CARET_MOVE_KEYS.has(key)) {
+        setTimeout(() => {
+            if (!state.showMentionPopup) return;
+            const caret = textarea.selectionStart;
+            const inside = caret >= chatMentionCaret
+                && caret <= chatMentionCaret + (state.mentionQuery || '').length;
+            if (!inside) closeChatMentionPopup();
+        }, 0);
+        return false;
+    }
+    if (key === 'ArrowDown' || key === 'ArrowUp') {
+        event.preventDefault();
+        const buttons = mentionPopupButtons();
+        if (buttons.length) {
+            const count = buttons.length;
+            state.mentionActiveIndex = (state.mentionActiveIndex + (key === 'ArrowDown' ? 1 : -1) + count) % count;
+            highlightMentionActive();
+        }
+        return true;
+    }
+    if (isPlainEnter(event)) {
+        // 弹窗打开时 Enter 是「选中」而不是「发送」：筛到一半误发会白扣算力
+        event.preventDefault();
+        const buttons = mentionPopupButtons();
+        if (!buttons.length) {
+            closeChatMentionPopup();
+        } else {
+            buttons[Math.min(state.mentionActiveIndex, buttons.length - 1)].click();
+        }
+        return true;
+    }
+    return false;
 }
 
 /**
@@ -1482,15 +1661,6 @@ function removeOptimisticCandidate(sceneId, listKey, tempId) {
 }
 
 /**
- * 「直填生图」模式（直连）：完全绕过智能体，直接用文本框提示词调
- * POST /scene/{id}/generate-image（零 LLM 消耗）。mode='auto' 保留角色/场景参考图注入；
- * prompt 透传且后端优先采用（prompt or context['image_prompt']）。
- * 文本框预填当前分镜画面提示词（composeSceneImagePrompt，用户可编辑）。
- * 提交反馈不走聊天区：底部 toast 就近确认「已提交」，右侧候选区立即插入
- * 「生成中」乐观占位卡，成功后由真实资产接管；消耗计入左下角算力提示行。
- * 提交后复用 pollSceneTaskStatus 轮询并回填候选区。
- */
-/**
  * 生成分镜图响应中带回了"参考图未生效"的角色名单（后端不再静默降级）：
  * - missing_characters：提示词标记了【【角色】】但角色库查不到（幽灵角色）
  * - characters_without_reference：角色在库但没有任何可用参考图
@@ -1509,7 +1679,23 @@ function notifyMissingCharacterReferences(result) {
     notify(t('msg_reference_not_applied', '部分角色参考未生效：{details}，本次生成已跳过，请到角色管理中处理').replace('{details}', parts.join('；')));
 }
 
-async function sendDirectImage(current) {
+/**
+ * 「直填生图」模式（直连）：完全绕过智能体，直接用文本框提示词调
+ * POST /scene/{id}/generate-image（零 LLM 消耗）。mode='auto' 保留角色/场景参考图注入；
+ * prompt 透传且后端优先采用（prompt or context['image_prompt']）。
+ * 文本框预填当前分镜画面提示词（composeSceneImagePrompt，用户可编辑）。
+ * 提交反馈不走聊天区：底部 toast 就近确认「已提交」，右侧候选区立即插入
+ * 「生成中」乐观占位卡，成功后由真实资产接管；消耗计入左下角算力提示行。
+ * 提交后复用 pollSceneTaskStatus 轮询并回填候选区。
+ *
+ * 防重复提交：running 锁（startSceneAgentRun，按 sceneId）必须在第一个
+ * await 之前同步占用——mention 解析 / 3D 截图 / 快照 / 场景朝向图 ensure
+ * 都是异步前置，若等前置完成才加锁，双击会在前置期间再次通过 running
+ * 检查重复提交。mention 解析、前置、提交包在同一 try/catch/finally：
+ * 模型缺失、前置异常、提交失败、内容违规都在 finally 解锁；重复点击走
+ * 入口处的 running 检查直接返回（不持有锁，也就不会误解锁）。
+ */
+export async function sendDirectImage(current) {
     const sceneId = current.id;
     if (!sceneId) return;
     if (isSceneAgentRunning(sceneId)) {
@@ -1522,28 +1708,58 @@ async function sendDirectImage(current) {
         notify(t('msg_enter_image_prompt', '请输入生图提示词'));
         return;
     }
-    // 共享资产库 @资产:{id} token 提交前还原为 markdown 图片（见 web/js/asset_library.js）
-    if (window.AssetLibrary && prompt.indexOf(window.AssetLibrary.MENTION_PREFIX) >= 0) {
-        prompt = await window.AssetLibrary.resolveMentionTokens(prompt);
-    }
-    // 必须已选生图模型（mode='auto' 注入参考图，走图生图/编辑模型槽位）
-    const imageTaskId = getSelectedImageTaskId(true);
-    if (imageTaskId == null || imageTaskId === '') {
-        notify(t('msg_select_image_model', '请先在模型配置中选择生图模型'));
-        state.showModelConfigModal = true;
-        state.currentConfigTab = 'image';
-        rerenderModals();
-        return;
-    }
-
-    // 占用 running 态（禁用发送按钮防重复提交）；toast 就近确认 + 候选区乐观占位卡即时反馈
+    // 第一个 await 之前同步占用 running 态并刷新面板（禁用发送按钮防双击）
     startSceneAgentRun(sceneId);
-    const optimisticId = insertOptimisticGeneratingCandidate(sceneId, 'images');
-    showToast(t('msg_image_submitted_generating', '生图任务已提交，右侧候选区生成中'), 'info');
-    state.inputMessage = '';
     rerenderAgentPanel();
-
+    let optimisticId = null;
     try {
+        // 共享资产库 @资产:{id} token 提交前还原为 markdown 图片（见 web/js/asset_library.js）
+        if (window.AssetLibrary && prompt.indexOf(window.AssetLibrary.MENTION_PREFIX) >= 0) {
+            prompt = await window.AssetLibrary.resolveMentionTokens(prompt);
+        }
+        // 必须已选生图模型（mode='auto' 注入参考图，走图生图/编辑模型槽位）
+        const imageTaskId = getSelectedImageTaskId(true);
+        if (imageTaskId == null || imageTaskId === '') {
+            notify(t('msg_select_image_model', '请先在模型配置中选择生图模型'));
+            state.showModelConfigModal = true;
+            state.currentConfigTab = 'image';
+            rerenderModals();
+            return;
+        }
+
+        // 3D 空间镜的构图参考图就绪（2026-11-03）：有 three_scene_code 且缺
+        // three_shot_ref_image 时先离屏截图+上传+写回；失败 toast 但不阻断
+        // （服务端对缺截图的 3D 镜降级纯文字）。
+        try {
+            const ensured = await ensureThreeShotRefImage(current, { refresh: true });
+            if (ensured) showToast(t('msg_three_shot_ready', '已生成本镜 3D 构图参考图'), 'info');
+        } catch (error) {
+            console.warn('[three-shot] 单镜 3D 截图失败:', error);
+        }
+
+        // 3D 空间参考图保鲜：有 3D 空间的分镜先按机位重渲快照（失败不阻断生图）
+        await ensureSpatialSnapshotsQuiet([sceneId]);
+        // 场景朝向分桶缓存 ensure：机位与场景基准差异大的镜先生成/复用该朝向的
+        // t2i 空场景图（桶已存在直接复用绝不重建）；失败静默降级默认照片。
+        // 首次建桶需等 t2i 出图（约 1 分钟），提交后 toast 说明等待原因。
+        // 2026-12-07 起本镜绿标鸟瞰改为全镜必传（内部已提到 not_needed 之前）。
+        await ensureScenePlatesQuiet([sceneId], {
+            onSubmitted: () => showToast(
+                t('msg_scene_plate_building', '正在首次生成该机位方向的空场景图（约 1 分钟，之后同朝向直接复用）'),
+                'info',
+            ),
+        });
+        // 场景顶视图兜底 ensure：主路径是场景照片落库时的后台预生成，这里只处理
+        // 「点生图时还没好」——短轮询最多 60s，超时放行，后端注入侧回退默认场景
+        // 照片，绝不阻断生图。
+        await ensurePhotoTopViewForScene(sceneId);
+
+        // 乐观占位卡/清输入的时机保持原语义：前置全部就绪、真正提交前才插入
+        optimisticId = insertOptimisticGeneratingCandidate(sceneId, 'images');
+        showToast(t('msg_image_submitted_generating', '生图任务已提交，右侧候选区生成中'), 'info');
+        state.inputMessage = '';
+        rerenderAgentPanel();
+
         const result = await api.generateSceneImage(sceneId, {
             asset_type: 'first_frame',
             prompt,  // 用户直填提示词；后端 data.get('prompt') 优先采用
@@ -1563,7 +1779,7 @@ async function sendDirectImage(current) {
         pollSceneTaskStatus(sceneId);
     } catch (error) {
         // 提交阶段即被内容安全拒绝时，弹「内容违规提醒」弹框（带冷却去重）
-        removeOptimisticCandidate(sceneId, 'images', optimisticId);
+        if (optimisticId) removeOptimisticCandidate(sceneId, 'images', optimisticId);
         const submitMsg = (error && error.message != null && error.message !== '') ? String(error.message) : (error ? String(error) : '');
         const cv = typeof window !== 'undefined' ? window.ContentViolation : null;
         if (cv && typeof cv.notify === 'function') {
@@ -1571,6 +1787,7 @@ async function sendDirectImage(current) {
         }
         notify(t('msg_image_gen_failed', '生图失败：{msg}').replace('{msg}', submitMsg));
     } finally {
+        // 只有锁拥有者（本次调用）走到这里：重复点击在入口处已直接返回
         finishSceneAgentRun(sceneId);
         rerenderAgentPanelForScene(sceneId);
     }
@@ -2652,11 +2869,11 @@ async function handleAction(action, target) {
 
     if (action === 'mention') {
         const ta = document.getElementById('chat-textarea');
-        chatMentionCaret = ta && typeof ta.selectionStart === 'number'
-            ? ta.selectionStart
-            : (state.inputMessage || '').length;
-        state.showMentionPopup = !state.showMentionPopup;
-        rerenderModals();
+        if (state.showMentionPopup) {
+            closeChatMentionPopup();
+            return;
+        }
+        openChatMentionPopup(ta);
         return;
     }
 
@@ -3055,21 +3272,17 @@ async function handleAction(action, target) {
 
     if (action === 'save-global-style') {
         const styleEl = document.querySelector('[data-global-field="style"]');
-        const compEl = document.querySelector('[data-global-field="composition"]');
         const newStyle = styleEl ? styleEl.value.trim() : (state.style || '');
-        const newComp = compEl ? compEl.value.trim() : (state.compositionPreference || '');
         try {
             if (state.storyboardId) {
                 await api.updateStoryboard(state.storyboardId, {
                     style: newStyle,
-                    composition_preference: newComp,
                 });
             }
             state.style = newStyle;
-            state.compositionPreference = newComp;
             state.showGlobalStyleDialog = false;
             rerender([Region.MODAL, Region.HEADER]);
-            notify(t('msg_style_composition_updated', '画风和构图倾向已更新'));
+            notify(t('msg_style_updated', '画风已更新'));
         } catch (e) {
             notify(t('msg_update_failed', '更新失败: {msg}').replace('{msg}', String(e.message || e)));
         }
@@ -3610,6 +3823,8 @@ export function bindEvents() {
             }
             state.inputMessage = target.value;
             syncChatMentionChips();
+            // 组词过程中的拼音不是最终文字：等提交（compositionend）再按筛选词过滤
+            if (!event.isComposing) updateChatMentionFilter(target);
         } else if (target.matches && target.matches('[data-subtitle-margin]')) {
             // 字幕左右边距滑杆：实时应用预览（数值与持久化由 change/其它逻辑处理）
             const pct = Number(target.value) || 0;
@@ -3671,13 +3886,15 @@ export function bindEvents() {
             state.inputMessage = target.value;
         }
         syncChatMentionChips();
+        updateChatMentionFilter(target);
     });
 
     // 提及弹窗按钮按下时不转移焦点（仅按钮，弹窗列表滚动条不受影响）：
-    // textarea 全程保持 ：focus-within 展开态，高度不塌陷、光标选区不丢
+    // textarea 全程保持 ：focus-within 展开态，高度不塌陷、光标选区不丢。
+    // 工具栏 @ 按钮同理：输入框原本有焦点时保持住，弹窗打开后可以接着打字筛选。
     document.addEventListener('mousedown', (event) => {
         const target = event.target;
-        if (target instanceof Element && target.closest('.mention-popup button')) {
+        if (target instanceof Element && target.closest('.mention-popup button, [data-action="mention"]')) {
             event.preventDefault();
         }
     });
@@ -3702,18 +3919,14 @@ export function bindEvents() {
             return;
         }
         const target = event.target;
-        if (target.id === 'chat-textarea' && event.key === 'Escape' && state.showMentionPopup) {
-            event.preventDefault();
-            state.showMentionPopup = false;
-            rerenderModals();
-            return;
-        }
+        // @ 提及弹窗打开期间：Enter 选中高亮项（不发送）、↑↓ 移动高亮、Esc 关闭
+        if (target.id === 'chat-textarea' && state.showMentionPopup && handleChatMentionKey(event, target)) return;
         if (target.id === 'chat-textarea' && (event.key === '@' || event.key === '＠') && !event.ctrlKey && !event.metaKey && !event.altKey) {
             event.preventDefault();
             openChatMentionPopup(target);
             return;
         }
-        if (target.id === 'chat-textarea' && event.key === 'Enter' && !event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey) {
+        if (target.id === 'chat-textarea' && isPlainEnter(event)) {
             event.preventDefault();
             const btn = document.querySelector('[data-action="send-ai"]');
             if (btn) btn.click();
@@ -4119,8 +4332,7 @@ export function bindEvents() {
             const inPopup = event.target.closest('.mention-popup');
             const onMentionBtn = event.target.closest('[data-action="mention"]');
             if (!inPopup && !onMentionBtn) {
-                state.showMentionPopup = false;
-                rerenderModals();
+                closeChatMentionPopup();
                 // 继续处理其它点击（如切分镜），不 return
             }
         }
@@ -4128,8 +4340,12 @@ export function bindEvents() {
         const mentionTab = event.target.closest('[data-mention-tab]');
         if (mentionTab) {
             state.mentionTab = mentionTab.dataset.mentionTab;
-            // 切到资产 tab 时若分组目录还没拉过（或组内首屏未拉）则补拉
-            if (state.mentionTab === 'asset') ensureAssetMentionData();
+            state.mentionActiveIndex = 0;
+            // 切到资产 tab 时若分组目录还没拉过（或组内首屏未拉）则补拉；带筛选词则走跨组搜索
+            if (state.mentionTab === 'asset') {
+                ensureAssetMentionData();
+                syncAssetMentionQuery();
+            }
             rerenderModals();
             return;
         }
@@ -4150,13 +4366,8 @@ export function bindEvents() {
 
         const mentionItem = event.target.closest('[data-mention-item]');
         if (mentionItem && mentionItem.dataset.mentionItem) {
-            const inserted = insertChatMention(
-                state.inputMessage,
-                chatMentionCaret,
-                mentionItem.dataset.mentionItem,
-            );
-            state.showMentionPopup = false;
-            rerenderModals();
+            const inserted = insertSelectedChatMention(mentionItem.dataset.mentionItem);
+            closeChatMentionPopup();
             syncChatMentionInsert(inserted);
             return;
         }
@@ -4190,7 +4401,9 @@ export function bindEvents() {
             ta.setSelectionRange(ta.value.length, ta.value.length);
 
             // Enter 直接换行（浏览器默认在 contenteditable 里插 <div>/<br> 不定，统一走 insertLineBreak 便于序列化）。
+            // 这个监听最先注册：@ 下拉打开时的 Enter / ↑↓ / Esc 要抢在换行和「退出编辑」之前处理。
             ta.addEventListener('keydown', (e) => {
+                if (handlePromptMentionKey(ta, e)) return;
                 if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.isComposing) {
                     e.preventDefault();
                     document.execCommand('insertLineBreak');
@@ -4224,7 +4437,7 @@ export function bindEvents() {
                 insertPlainTextIntoPromptEditor(text);
             });
 
-            // 支持输入 @ 弹出角色/道具选择
+            // 支持输入 @ 弹出角色/道具选择；下拉打开后继续输入的文字是筛选词（见 mention_filter.js）
             ta.addEventListener('keydown', (e) => {
                 if (e.key === '@') {
                     e.preventDefault();
@@ -4243,10 +4456,16 @@ export function bindEvents() {
                 ta.setSelectionRange(cursor - 1, cursor - 1);
                 showMentionDropdownForPrompt(ta, promptDisplay, type, scene);
             };
+            // 组词过程中的拼音不是最终文字：等提交（compositionend）再按筛选词过滤
             ta.addEventListener('input', (e) => {
-                if (!e.isComposing) handleMentionInput();
+                if (e.isComposing) return;
+                handleMentionInput();
+                updatePromptMentionFilter(ta);
             });
-            ta.addEventListener('compositionend', handleMentionInput);
+            ta.addEventListener('compositionend', () => {
+                handleMentionInput();
+                updatePromptMentionFilter(ta);
+            });
 
             // Do not use {once: true}. Dropdown clicks cause an early blur that we intentionally ignore
             // (to keep editing UI). A later real blur (click away or Esc) must still be able to save + rerender.
@@ -4256,6 +4475,8 @@ export function bindEvents() {
                     ta._skipPromptBlurRerender = false;
                     return; // dropdown selection caused this blur; keep the textarea open
                 }
+                // 编辑器要退出编辑态：它的 @ 下拉一并收掉，别留在页面上
+                if (promptMentionSession && promptMentionSession.textarea === ta) closePromptMention();
                 const val = ta.value;
                 await persistPromptValue(scene, type, val);
                 // 退出编辑态：只刷工作台展示层，不碰助手/主预览
@@ -4333,8 +4554,8 @@ function promptEditorOffsetAt(editor, container, offsetInContainer) {
     return Array.from(holder.childNodes).map(serializePromptEditorNode).join('').length;
 }
 
-// 纯文本偏移 → 放置光标（token/BR 是原子单位，落在其边界）
-function promptEditorPlaceCaret(editor, target) {
+// 纯文本偏移 → 折叠光标的 Range（token/BR 是原子单位，落在其边界）
+function promptEditorCaretRange(editor, target) {
     const range = document.createRange();
     let acc = 0;
     let placed = false;
@@ -4400,6 +4621,22 @@ function promptEditorPlaceCaret(editor, target) {
     } else {
         range.collapse(true);
     }
+    return range;
+}
+
+// 纯文本偏移 → 放置光标
+function promptEditorPlaceCaret(editor, target) {
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(promptEditorCaretRange(editor, target));
+}
+
+// 选中纯文本区间 [start, end)：@ 下拉选中条目时用它圈住已输入的筛选词，整段替换
+function promptEditorSelectRange(editor, start, end) {
+    editor.focus();
+    const range = promptEditorCaretRange(editor, start);
+    const endCaret = promptEditorCaretRange(editor, end);
+    range.setEnd(endCaret.startContainer, endCaret.startOffset);
     const sel = window.getSelection();
     sel.removeAllRanges();
     sel.addRange(range);
@@ -4631,11 +4868,9 @@ const escapeHtml = (typeof window !== 'undefined' && typeof window.escapeHtml ==
 function insertLiteralMention(textarea, token) {
     const start = textarea.selectionStart || 0;
     const end = textarea.selectionEnd || 0;
-    const value = textarea.value;
-    const insert = '@' + token + ' ';
-    textarea.value = value.substring(0, start) + insert + value.substring(end);
-    const pos = start + insert.length;
-    textarea.setSelectionRange(pos, pos);
+    const spliced = spliceMention(textarea.value, start, end, token);
+    textarea.value = spliced.value;
+    textarea.setSelectionRange(spliced.caret, spliced.caret);
     textarea.focus();
 }
 
@@ -4652,13 +4887,121 @@ function insertAssetTag(textarea, name, kind) {
     textarea.focus();
 }
 
+// 当前提示词 @ 下拉的会话（同一时刻最多一个）。anchor 是触发点在纯文本里的偏移，
+// 之后输入到光标的文字即筛选词 query；选中条目时 [anchor, anchor + query.length) 整体替换
+// （见 mention_filter.js）。下拉被移除（选中 / 点外关闭 / closeAllDropdowns）后会话即失效。
+let promptMentionSession = null;
+
+function activePromptMention(textarea) {
+    const session = promptMentionSession;
+    if (!session) return null;
+    if (!session.dropdown.isConnected) {
+        promptMentionSession = null; // 已被 closeAllDropdowns 等直接移除
+        return null;
+    }
+    return session.textarea === textarea ? session : null;
+}
+
+function closePromptMention(session = promptMentionSession) {
+    // 只关自己的会话：下拉已被移除、或另开了一个时，不误伤新会话
+    if (!session || promptMentionSession !== session) return;
+    promptMentionSession = null;
+    session.dropdown.remove();
+    document.removeEventListener('click', session.closeH, true);
+}
+
+/** @ 下拉打开期间，之后输入到光标的文字即筛选词；输入空白 / 光标退回触发点之前则关闭。 */
+function updatePromptMentionFilter(textarea) {
+    const session = activePromptMention(textarea);
+    if (!session) return;
+    const read = readMentionQuery({
+        value: textarea.value,
+        caret: textarea.selectionStart,
+        anchor: session.anchor,
+    });
+    if (!read) {
+        closePromptMention(session);
+        return;
+    }
+    if (read.query === session.query) return;
+    session.query = read.query;
+    session.activeIndex = 0;
+    session.renderList();
+}
+
+/** 提示词 @ 下拉打开期间的按键处理；返回 true 表示已消费。 */
+function handlePromptMentionKey(textarea, event) {
+    const session = activePromptMention(textarea);
+    if (!session) return false;
+    const consume = () => {
+        // 同一编辑器上还挂着「Esc / Ctrl+Enter 退出编辑」的监听，一并拦下
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return true;
+    };
+    if (event.key === 'Escape') {
+        closePromptMention(session); // 只关下拉，不退出编辑
+        return consume();
+    }
+    // 输入法组词中的按键（选字的 Enter / 方向键、删拼音的退格）是给输入法的，不拦
+    if (isImeComposingKey(event)) return false;
+    // 筛选词已删空再退格：视为取消提及，吃掉这次退格（@ 本就没写进正文，没东西可删）
+    if (event.key === 'Backspace' && !session.query) {
+        closePromptMention(session);
+        return consume();
+    }
+    // 方向键 / Home / End 移动光标：离开筛选词范围就关闭（默认动作完成后才读得到新光标）
+    if (MENTION_CARET_MOVE_KEYS.has(event.key)) {
+        setTimeout(() => {
+            if (!activePromptMention(textarea)) return;
+            const caret = textarea.selectionStart;
+            if (caret < session.anchor || caret > session.anchor + session.query.length) closePromptMention(session);
+        }, 0);
+        return false;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        session.moveActive(event.key === 'ArrowDown' ? 1 : -1);
+        return consume();
+    }
+    if (isPlainEnter(event)) {
+        if (session.visible.length) {
+            session.pick(session.visible[Math.min(session.activeIndex, session.visible.length - 1)]);
+        } else {
+            closePromptMention(session);
+        }
+        return consume();
+    }
+    return false;
+}
+
+/** 下拉条目的匹配文本：首尾帧按展示名（图1）和标记名（首帧图）都能命中 */
+function promptMentionTextOf(candidate) {
+    return candidate.kind === 'frame' ? [candidate.label, candidate.name] : candidate.name;
+}
+
+/**
+ * 画面/视频提示词编辑器的 @ 下拉：角色 / 道具，视频提示词全能参考模式另有首尾帧。
+ * 选中后插入 【【角色】】 / 〖〖道具〗〗 / @首帧图:xxxx，并连同 @ 之后已输入的筛选词
+ * 一起替换；筛选与键盘操作见 mention_filter.js / handlePromptMentionKey。
+ */
 function showMentionDropdownForPrompt(textarea, container, promptType, scene) {
     closeAllDropdowns();
     const dropdown = document.createElement('div');
     dropdown.className = 'asset-dropdown mention-dropdown';
     dropdown.style.cssText = 'position:absolute; background:#fff; border:1px solid #ccc; border-radius:4px; max-height:240px; overflow:hidden; z-index:10000; font-size:12px; box-shadow:0 2px 8px rgba(0,0,0,0.15); display:flex; flex-direction:column;';
 
-    let currentTab = 'character';
+    const session = {
+        dropdown,
+        textarea,
+        anchor: textarea.selectionStart ?? textarea.value.length, // @ 的触发点
+        query: '',     // 之后输入到光标的筛选词
+        tab: 'character',
+        activeIndex: 0,
+        visible: [],   // 当前可选项，键盘 ↑↓/Enter 与鼠标共用同一顺序
+        rows: [],      // visible 对应的行元素
+        closeH: null,
+    };
+    promptMentionSession = session;
 
     const buildTabs = () => {
         const tabsDiv = document.createElement('div');
@@ -4668,19 +5011,88 @@ function showMentionDropdownForPrompt(textarea, container, promptType, scene) {
             { key: 'character', label: t('label_character', '角色') },
             { key: 'prop', label: t('label_prop', '道具') },
         ];
-        tabs.forEach(t => {
+        tabs.forEach(tab => {
             const btn = document.createElement('button');
-            btn.textContent = t.label;
-            btn.style.cssText = `flex:1; padding:5px 4px; border:none; border-radius:3px; background:${currentTab === t.key ? 'var(--primary)' : 'transparent'}; color:${currentTab === t.key ? '#fff' : 'var(--muted)'}; cursor:pointer; font-size:12px;`;
+            btn.textContent = tab.label;
+            btn.style.cssText = `flex:1; padding:5px 4px; border:none; border-radius:3px; background:${session.tab === tab.key ? 'var(--primary)' : 'transparent'}; color:${session.tab === tab.key ? '#fff' : 'var(--muted)'}; cursor:pointer; font-size:12px;`;
             btn.onmousedown = (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                currentTab = t.key;
+                session.tab = tab.key;
+                session.activeIndex = 0;
                 renderList();
             };
             tabsDiv.appendChild(btn);
         });
         return tabsDiv;
+    };
+
+    const pick = (candidate) => {
+        // 连同 @ 之后已输入的筛选词一起替换：先选中 [触发点, 筛选词末尾) 再插入
+        if (session.query) promptEditorSelectRange(textarea, session.anchor, session.anchor + session.query.length);
+        if (candidate.kind === 'frame') insertLiteralMention(textarea, candidate.token);
+        else insertAssetTag(textarea, candidate.name, session.tab);
+        closePromptMention(session);
+        persistPromptValue(scene, promptType, textarea.value).catch(console.error);
+        textarea._skipPromptBlurRerender = true;
+        setTimeout(() => {
+            if (textarea) textarea._skipPromptBlurRerender = false;
+        }, 120);
+    };
+
+    /** 当前 tab 的全部候选：首尾帧（仅视频提示词全能参考）在前，角色/道具在后 */
+    const collectCandidates = () => {
+        const candidates = [];
+        if (promptType === 'video' && state.videoImageMode === 'multi_reference') {
+            const frames = mentionableVideoFrameUrls();
+            const labels = frameMentionRowLabels();
+            if (frames.frame_first_url) candidates.push({ kind: 'frame', token: `首帧图:${shortImageId(frames.frame_first_url)}`, url: frames.frame_first_url, label: labels.first, name: '首帧图' });
+            if (frames.frame_last_url) candidates.push({ kind: 'frame', token: `尾帧图:${shortImageId(frames.frame_last_url)}`, url: frames.frame_last_url, label: labels.last, name: '尾帧图' });
+        }
+        const items = session.tab === 'character' ? (state.characters || []) : (state.props || []);
+        items.forEach((item) => candidates.push({ ...item, kind: 'asset' }));
+        return candidates;
+    };
+
+    // mousedown 选中：阻止焦点转移，编辑器不丢光标、不触发 blur 保存
+    const onRowMouseDown = (candidate) => (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        pick(candidate);
+    };
+
+    const renderFrameRow = (frame) => {
+        const row = document.createElement('div');
+        row.className = 'asset-dropdown-item';
+        row.dataset.hoverPreview = frame.url;
+        const img = document.createElement('img');
+        img.src = getThumbnailUrl(frame.url, 20);
+        img.alt = '';
+        img.style.cssText = 'width:20px;height:20px;border-radius:3px;margin-right:6px;object-fit:cover;';
+        const span = document.createElement('span');
+        span.textContent = frame.label;
+        row.appendChild(img);
+        row.appendChild(span);
+        row.onmousedown = onRowMouseDown(frame);
+        return row;
+    };
+
+    const renderAssetRow = (item) => {
+        const row = document.createElement('div');
+        row.className = 'asset-dropdown-item';
+        const aurl = item.avatar || item.reference_image;
+        if (aurl) row.dataset.hoverPreview = aurl;
+        const img = aurl ? `<img src="${escapeHtml(getThumbnailUrl(aurl, 20))}" style="width:20px;height:20px;border-radius:3px;margin-right:6px;object-fit:cover;">` : '';
+        row.innerHTML = `${img}<span>${escapeHtml(item.name)}</span>`;
+        row.onmousedown = onRowMouseDown(item);
+        return row;
+    };
+
+    /** 键盘高亮 activeIndex 对应的行并滚入视野 */
+    const highlightActive = () => {
+        session.rows.forEach((row, idx) => row.classList.toggle('selected', idx === session.activeIndex));
+        const current = session.rows[session.activeIndex];
+        if (current) scrollMentionRowIntoView(current);
     };
 
     const renderList = () => {
@@ -4691,74 +5103,42 @@ function showMentionDropdownForPrompt(textarea, container, promptType, scene) {
         listDiv.className = 'mention-list';
         listDiv.style.cssText = 'overflow:auto; max-height:180px; padding:4px;';
 
-        const items = currentTab === 'character' ? (state.characters || []) : (state.props || []);
-        if (promptType === 'video' && state.videoImageMode === 'multi_reference') {
-            const frames = mentionableVideoFrameUrls();
-            const labels = frameMentionRowLabels();
-            const frameRows = [];
-            if (frames.frame_first_url) frameRows.push({ token: `首帧图:${shortImageId(frames.frame_first_url)}`, url: frames.frame_first_url, label: labels.first });
-            if (frames.frame_last_url) frameRows.push({ token: `尾帧图:${shortImageId(frames.frame_last_url)}`, url: frames.frame_last_url, label: labels.last });
-            frameRows.forEach((frame) => {
-                const row = document.createElement('div');
-                row.className = 'asset-dropdown-item';
-                row.dataset.hoverPreview = frame.url;
-                const img = document.createElement('img');
-                img.src = getThumbnailUrl(frame.url, 20);
-                img.alt = '';
-                img.style.cssText = 'width:20px;height:20px;border-radius:3px;margin-right:6px;object-fit:cover;';
-                const span = document.createElement('span');
-                span.textContent = frame.label;
-                row.appendChild(img);
-                row.appendChild(span);
-                row.onmousedown = (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    insertLiteralMention(textarea, frame.token);
-                    dropdown.remove();
-                    persistPromptValue(scene, promptType, textarea.value).catch(console.error);
-                    textarea._skipPromptBlurRerender = true;
-                    setTimeout(() => {
-                        if (textarea) textarea._skipPromptBlurRerender = false;
-                    }, 120);
-                };
-                listDiv.appendChild(row);
-            });
-        }
-        if (!items.length && !listDiv.childElementCount) {
-            const emptyKind = currentTab === 'character' ? t('label_character', '角色') : t('label_prop', '道具');
-            listDiv.innerHTML = `<div style="padding:8px; color:var(--muted);">${t('msg_no_items_yet', '暂无{kind}').replace('{kind}', emptyKind)}</div>`;
+        // @ 之后输入到光标的文字是筛选词：只留名称命中的候选（见 mention_filter.js）
+        session.visible = filterMentionItems(collectCandidates(), session.query, promptMentionTextOf);
+        session.rows = session.visible.map((candidate) => (
+            candidate.kind === 'frame' ? renderFrameRow(candidate) : renderAssetRow(candidate)
+        ));
+
+        if (!session.rows.length) {
+            const emptyKind = session.tab === 'character' ? t('label_character', '角色') : t('label_prop', '道具');
+            // 筛选词是用户输入，拼进 HTML 前必须转义
+            const note = session.query
+                ? escapeHtml(t('msg_mention_no_match', '没有匹配「{q}」的{kind}').replace('{q}', session.query).replace('{kind}', emptyKind))
+                : t('msg_no_items_yet', '暂无{kind}').replace('{kind}', emptyKind);
+            listDiv.innerHTML = `<div style="padding:8px; color:var(--muted);">${note}</div>`;
         } else {
-            items.forEach(item => {
-                const row = document.createElement('div');
-                row.className = 'asset-dropdown-item';
-                const aurl = item.avatar || item.reference_image;
-                if (aurl) row.dataset.hoverPreview = aurl;
-                const img = aurl ? `<img src="${escapeHtml(getThumbnailUrl(aurl, 20))}" style="width:20px;height:20px;border-radius:3px;margin-right:6px;object-fit:cover;">` : '';
-                row.innerHTML = `${img}<span>${escapeHtml(item.name)}</span>`;
-                row.onmousedown = (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    insertAssetTag(textarea, item.name, currentTab);
-                    dropdown.remove();
-                    persistPromptValue(scene, promptType, textarea.value).catch(console.error);
-                    textarea._skipPromptBlurRerender = true;
-                    setTimeout(() => {
-                        if (textarea) textarea._skipPromptBlurRerender = false;
-                    }, 120);
-                };
-                listDiv.appendChild(row);
-            });
+            session.rows.forEach((row) => listDiv.appendChild(row));
         }
 
         // 更新 tabs 按钮颜色
         const tabBtns = dropdown.querySelectorAll('.asset-dropdown-tabs button');
         tabBtns.forEach((btn, idx) => {
             const tabKey = idx === 0 ? 'character' : 'prop';
-            btn.style.background = currentTab === tabKey ? 'var(--primary)' : 'transparent';
-            btn.style.color = currentTab === tabKey ? '#fff' : 'var(--muted)';
+            btn.style.background = session.tab === tabKey ? 'var(--primary)' : 'transparent';
+            btn.style.color = session.tab === tabKey ? '#fff' : 'var(--muted)';
         });
 
         dropdown.appendChild(listDiv);
+        highlightActive();
+    };
+
+    session.renderList = renderList;
+    session.pick = pick;
+    session.moveActive = (delta) => {
+        const count = session.rows.length;
+        if (!count) return;
+        session.activeIndex = (session.activeIndex + delta + count) % count;
+        highlightActive();
     };
 
     dropdown.appendChild(buildTabs());
@@ -4767,11 +5147,10 @@ function showMentionDropdownForPrompt(textarea, container, promptType, scene) {
     positionDropdown(dropdown, textarea);
     document.body.appendChild(dropdown);
 
-    const closeH = (e) => {
-        if (!dropdown.contains(e.target)) {
-            dropdown.remove();
-            document.removeEventListener('click', closeH, true);
-        }
+    session.closeH = (e) => {
+        // 点外关闭只作用于自己的会话，且只触发一次：下拉可能已被移除、或已另开一个
+        document.removeEventListener('click', session.closeH, true);
+        if (!dropdown.contains(e.target)) closePromptMention(session);
     };
-    setTimeout(() => document.addEventListener('click', closeH, true), 0);
+    setTimeout(() => document.addEventListener('click', session.closeH, true), 0);
 }

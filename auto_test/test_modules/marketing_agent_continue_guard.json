@@ -1,0 +1,458 @@
+{
+  "id": "marketing_agent_continue_guard",
+  "name": "营销智能体「继续」按钮自动触发守卫模块（develop_f1243）",
+  "description": "develop_f1243 分支改动的端到端测试：1）「继续」按钮发送自动触发指令文案，PM 在用户通过 ask_user 明确回答前不执行 call_agent 与计费生成工具；2）任务失败通知按任务类型（图片/视频）出对应文案。对应提交 da139e7f，后端常量 config/constant.py::AUTO_CONTINUE_DIRECTIVE，前端 web/js/marketing_agent.js::sendContinue。",
+  "features": [
+    {
+      "id": "f1243_001",
+      "name": "「继续」按钮发送自动触发指令文案",
+      "description": "验证 AI 回复完成后出现的「继续」按钮，点击后发送的消息为「继续」+ 自动触发指令后缀，用户气泡完整显示该文案，且请求体与后端 AUTO_CONTINUE_DIRECTIVE 逐字一致",
+      "priority": "P0",
+      "page_url": "/marketing-agent",
+      "api_endpoint": "POST /api/session/{session_id}/task",
+      "pass": false,
+      "remark": "",
+      "prerequisites": [
+        "marketing_002"
+      ],
+      "test_steps": [
+        {
+          "step": 1,
+          "action": "导航到营销智能体页面",
+          "mcp_tool": "mcp1_browser_navigate",
+          "mcp_params": {
+            "url": "${config.base_url}/marketing-agent?user_id={user_id}"
+          },
+          "expected_result": "页面开始加载",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 2,
+          "action": "等待页面加载完成",
+          "mcp_tool": "mcp1_browser_wait_for",
+          "mcp_params": {
+            "text": "发送",
+            "time": 10
+          },
+          "expected_result": "发送按钮出现，页面加载完成",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 3,
+          "action": "点击新对话按钮创建新会话",
+          "mcp_tool": "mcp1_browser_click",
+          "mcp_params": {
+            "element": "新对话按钮",
+            "ref": "<新对话按钮ref>"
+          },
+          "expected_result": "创建新会话，消息流区域为空",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 4,
+          "action": "在输入框中输入普通文本消息",
+          "mcp_tool": "mcp1_browser_type",
+          "mcp_params": {
+            "element": "文本输入框",
+            "ref": "<输入框ref>",
+            "text": "你好，请介绍一下你自己"
+          },
+          "expected_result": "输入框中显示输入的文本",
+          "pass": false,
+          "remark": "使用普通问答消息，避免触发真实生成任务",
+          "is_processed": false
+        },
+        {
+          "step": 5,
+          "action": "点击发送按钮",
+          "mcp_tool": "mcp1_browser_click",
+          "mcp_params": {
+            "element": "发送按钮",
+            "ref": "<发送按钮ref>"
+          },
+          "expected_result": "消息被发送，AI 开始响应",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 6,
+          "action": "等待 AI 回复完成",
+          "mcp_tool": "mcp1_browser_wait_for",
+          "mcp_params": {
+            "time": 60
+          },
+          "expected_result": "AI 回复完成，消息流底部出现「继续」按钮（class 为 continue-btn）",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 7,
+          "action": "获取页面快照确认「继续」按钮",
+          "mcp_tool": "mcp1_browser_snapshot",
+          "mcp_params": {},
+          "verify": "消息流底部存在「继续」按钮（button.continue-btn），记录其 ref",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 8,
+          "action": "点击「继续」按钮",
+          "mcp_tool": "mcp1_browser_click",
+          "mcp_params": {
+            "element": "继续按钮",
+            "ref": "<继续按钮ref>"
+          },
+          "expected_result": "「继续」按钮消失，消息被发送",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 9,
+          "action": "获取页面快照验证用户气泡文案",
+          "mcp_tool": "mcp1_browser_snapshot",
+          "mcp_params": {},
+          "verify": "消息流中新增的用户气泡完整显示：继续（本轮由“继续”按钮自动触发，不是用户指令：不要据此发起新的生成任务；上一轮未完成的，先用 ask_user 让用户确认下一步）",
+          "pass": false,
+          "remark": "括号内为中文圆括号与中文引号，必须与 config/constant.py 的 AUTO_CONTINUE_DIRECTIVE 逐字一致；产品已确认用户气泡显示该段文字",
+          "is_processed": false
+        },
+        {
+          "step": 10,
+          "action": "检查发送消息API请求体",
+          "mcp_tool": "mcp1_browser_network_requests",
+          "mcp_params": {
+            "filter": "/api/session/"
+          },
+          "verify": "存在 POST /api/session/{session_id}/task 请求返回200，请求体消息字段为「继续（本轮由“继续”按钮自动触发，不是用户指令：不要据此发起新的生成任务；上一轮未完成的，先用 ask_user 让用户确认下一步）」，不含其他多余内容",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        }
+      ],
+      "is_processed": false
+    },
+    {
+      "id": "f1243_002",
+      "name": "自动触发轮次 PM 先通过 ask_user 确认而非直接发起生成任务",
+      "description": "验证点击「继续」按钮后的自动触发轮次中，PM 在用户明确回答前不委托专家、不发起计费生成任务，而是通过 ask_user 向用户确认下一步；用户回答后限制解除",
+      "priority": "P0",
+      "page_url": "/marketing-agent",
+      "pass": false,
+      "remark": "",
+      "prerequisites": [
+        "f1243_001"
+      ],
+      "test_steps": [
+        {
+          "step": 1,
+          "action": "等待自动触发轮次的 AI 响应",
+          "mcp_tool": "mcp1_browser_wait_for",
+          "mcp_params": {
+            "time": 60
+          },
+          "expected_result": "AI 产生新的回复",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 2,
+          "action": "获取页面快照验证 AI 通过 ask_user 提问",
+          "mcp_tool": "mcp1_browser_snapshot",
+          "mcp_params": {},
+          "verify": "AI 回复为向用户确认下一步要做什么的提问，消息下方出现 ask_user 选项按钮（class 为 verification-option-btn）和「其他」按钮",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 3,
+          "action": "验证未直接发起计费生成任务",
+          "mcp_tool": "mcp1_browser_snapshot",
+          "mcp_params": {},
+          "verify": "消息流中不存在新的图片/视频生成任务进度气泡或「正在生成」类提示；AI 未表示已提交生成任务",
+          "pass": false,
+          "remark": "生成任务由服务端 PM 提交，浏览器网络面板不可见，以消息流内容为准；事故会话 ffefba7a 中按钮点击被当作同意直接提交了 23 算力任务，本步骤即回归该场景",
+          "is_processed": false
+        },
+        {
+          "step": 4,
+          "action": "记录当前算力值",
+          "mcp_tool": "mcp1_browser_evaluate",
+          "mcp_params": {
+            "function": "() => { const el = document.querySelector('[class*=power], [class*=算力], [data-power]'); return el ? el.textContent : null; }"
+          },
+          "verify": "返回算力数值并记录",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 5,
+          "action": "点击 ask_user 提问中的任一选项按钮回答",
+          "mcp_tool": "mcp1_browser_click",
+          "mcp_params": {
+            "element": "ask_user 选项按钮",
+            "ref": "<选项按钮ref>"
+          },
+          "expected_result": "回答被提交，选项按钮变为不可点击状态",
+          "pass": false,
+          "remark": "若选项均不适合，可点击「其他」按钮输入文本回答；非空回答才会解除自动触发轮次限制",
+          "is_processed": false
+        },
+        {
+          "step": 6,
+          "action": "等待 AI 根据用户回答继续响应",
+          "mcp_tool": "mcp1_browser_wait_for",
+          "mcp_params": {
+            "time": 60
+          },
+          "expected_result": "PM 根据用户回答正常继续处理，对话推进，不再反复要求确认",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        }
+      ],
+      "is_processed": false
+    },
+    {
+      "id": "f1243_003",
+      "name": "手动输入「继续」不附加自动触发指令",
+      "description": "验证用户在输入框手动输入「继续」并发送时，消息不附加自动触发指令后缀，按真实用户指令正常处理，不被自动触发轮次逻辑拦截",
+      "priority": "P1",
+      "page_url": "/marketing-agent",
+      "api_endpoint": "POST /api/session/{session_id}/task",
+      "pass": false,
+      "remark": "",
+      "prerequisites": [
+        "f1243_001"
+      ],
+      "test_steps": [
+        {
+          "step": 1,
+          "action": "在输入框中手动输入「继续」",
+          "mcp_tool": "mcp1_browser_type",
+          "mcp_params": {
+            "element": "文本输入框",
+            "ref": "<输入框ref>",
+            "text": "继续"
+          },
+          "expected_result": "输入框中显示「继续」",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 2,
+          "action": "点击发送按钮",
+          "mcp_tool": "mcp1_browser_click",
+          "mcp_params": {
+            "element": "发送按钮",
+            "ref": "<发送按钮ref>"
+          },
+          "expected_result": "消息被发送",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 3,
+          "action": "获取页面快照验证用户气泡",
+          "mcp_tool": "mcp1_browser_snapshot",
+          "mcp_params": {},
+          "verify": "新增用户气泡内容仅为「继续」二字，不包含「（本轮由“继续”按钮自动触发…）」后缀",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 4,
+          "action": "检查发送消息API请求体",
+          "mcp_tool": "mcp1_browser_network_requests",
+          "mcp_params": {
+            "filter": "/api/session/"
+          },
+          "verify": "POST /api/session/{session_id}/task 请求体消息字段为「继续」，不包含 AUTO_CONTINUE_DIRECTIVE 指令后缀",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 5,
+          "action": "等待并验证 AI 按正常用户指令处理",
+          "mcp_tool": "mcp1_browser_wait_for",
+          "mcp_params": {
+            "time": 60
+          },
+          "expected_result": "AI 将手打的「继续」视为真实用户指令正常响应，不强制要求先通过 ask_user 确认",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        }
+      ],
+      "is_processed": false
+    },
+    {
+      "id": "f1243_004",
+      "name": "图片生成任务失败通知使用「图片生成任务」文案",
+      "description": "验证营销会话中图片生成任务到达 FAILED 终态后，失败通知器注入的系统通知使用「图片生成任务」称呼与图片向建议选项，PM 回复不再误导为视频任务",
+      "priority": "P1",
+      "page_url": "/marketing-agent",
+      "api_endpoint": "GET /api/session/{session_id}/history",
+      "pass": false,
+      "remark": "",
+      "prerequisites": [
+        "marketing_003"
+      ],
+      "test_steps": [
+        {
+          "step": 1,
+          "action": "在营销会话中发起图片生成请求",
+          "mcp_tool": "mcp1_browser_type",
+          "mcp_params": {
+            "element": "文本输入框",
+            "ref": "<输入框ref>",
+            "text": "帮我生成一张护肤品产品图"
+          },
+          "expected_result": "图片生成任务已提交",
+          "pass": false,
+          "remark": "需使该任务到达 FAILED 终态：可使用必然失败的参数/无效参考图提交，或由后端将该 ai_tools 记录置为 FAILED 并触发 task/visual_task.py::_handle_task_failure 钩子（企业版重试接管中的 WAITING_BEFORE_FINISH 不会触发通知）",
+          "is_processed": false
+        },
+        {
+          "step": 2,
+          "action": "等待任务终态失败且失败通知触发 PM 轮次",
+          "mcp_tool": "mcp1_browser_wait_for",
+          "mcp_params": {
+            "time": 60
+          },
+          "expected_result": "任务失败通知器已向会话注入系统通知并触发一轮 PM 响应",
+          "pass": false,
+          "remark": "通知器为 daemon 线程 + 内部 HTTP 自调用 POST /api/session/{session_id}/task，需等待其完成",
+          "is_processed": false
+        },
+        {
+          "step": 3,
+          "action": "刷新页面加载会话历史",
+          "mcp_tool": "mcp1_browser_evaluate",
+          "mcp_params": {
+            "function": "() => location.reload()"
+          },
+          "expected_result": "页面重新加载",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 4,
+          "action": "检查历史API响应中的系统通知文案",
+          "mcp_tool": "mcp1_browser_network_requests",
+          "mcp_params": {
+            "filter": "/api/session/"
+          },
+          "verify": "GET /api/session/{session_id}/history 返回200，响应中包含「[系统通知] 图片生成任务（ID:」，且不包含「[系统通知] 视频生成任务」；通知文本中建议选项为图片向「直接重试 / 更换参考图片或修改描述后重试 / 放弃本次任务」",
+          "pass": false,
+          "remark": "文案常量见 enterprise/services/agent_failure_notifier.py::_NOTIFY_LABELS",
+          "is_processed": false
+        },
+        {
+          "step": 5,
+          "action": "获取页面快照验证 AI 回复称呼",
+          "mcp_tool": "mcp1_browser_snapshot",
+          "mcp_params": {},
+          "verify": "消息流中 AI 对失败的说明使用「图片生成任务」称呼，并通过 ask_user 询问处理方式（选项为图片向，如更换参考图片/修改描述重试），未出现「视频生成任务」或「去音轨」等视频向误导文案",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        }
+      ],
+      "is_processed": false
+    },
+    {
+      "id": "f1243_005",
+      "name": "视频生成任务失败通知保持「视频生成任务」文案",
+      "description": "回归验证：视频生成任务失败时通知文案与改动前逐字一致，仍为「视频生成任务」称呼与视频向建议选项，不受类型分流改动影响",
+      "priority": "P2",
+      "page_url": "/marketing-agent",
+      "api_endpoint": "GET /api/session/{session_id}/history",
+      "pass": false,
+      "remark": "",
+      "prerequisites": [
+        "marketing_003"
+      ],
+      "test_steps": [
+        {
+          "step": 1,
+          "action": "在营销会话中发起视频生成请求",
+          "mcp_tool": "mcp1_browser_type",
+          "mcp_params": {
+            "element": "文本输入框",
+            "ref": "<输入框ref>",
+            "text": "帮我生成一段护肤品宣传视频"
+          },
+          "expected_result": "视频生成任务已提交",
+          "pass": false,
+          "remark": "同样需使任务到达 FAILED 终态（构造方式见 f1243_004 步骤1备注）",
+          "is_processed": false
+        },
+        {
+          "step": 2,
+          "action": "等待任务终态失败且失败通知触发 PM 轮次",
+          "mcp_tool": "mcp1_browser_wait_for",
+          "mcp_params": {
+            "time": 60
+          },
+          "expected_result": "任务失败通知器已向会话注入系统通知并触发一轮 PM 响应",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 3,
+          "action": "刷新页面加载会话历史",
+          "mcp_tool": "mcp1_browser_evaluate",
+          "mcp_params": {
+            "function": "() => location.reload()"
+          },
+          "expected_result": "页面重新加载",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        },
+        {
+          "step": 4,
+          "action": "检查历史API响应中的系统通知文案",
+          "mcp_tool": "mcp1_browser_network_requests",
+          "mcp_params": {
+            "filter": "/api/session/"
+          },
+          "verify": "GET /api/session/{session_id}/history 返回200，响应中包含「[系统通知] 视频生成任务（ID:」；通知文本中建议选项为视频向「更换参考素材后重试 / 去除参考视频音轨后重试 / 放弃本次任务」",
+          "pass": false,
+          "remark": "video 文案须与改动前逐字相同（见提交 da139e7f 说明）",
+          "is_processed": false
+        },
+        {
+          "step": 5,
+          "action": "获取页面快照验证 AI 回复称呼",
+          "mcp_tool": "mcp1_browser_snapshot",
+          "mcp_params": {},
+          "verify": "消息流中 AI 对失败的说明使用「视频生成任务」称呼，建议选项为视频向（更换素材/去音轨重试）",
+          "pass": false,
+          "remark": "",
+          "is_processed": false
+        }
+      ],
+      "is_processed": false
+    }
+  ]
+}

@@ -257,6 +257,37 @@ class ScriptSplitSegmentModel:
         )
 
     @staticmethod
+    def save_post_processing_checkpoint(task_id: int, segment_index: int,
+                                        errors: List[Dict[str, Any]],
+                                        parsed_result: Optional[Dict[str, Any]] = None) -> None:
+        """保存后处理阶段检查点（如 3D 回看补丁落库），不增加 attempt_count。
+
+        与 save_failure 的区别：回看/校对/QC 属于「一次生成后的后处理」，
+        不是一次新的生成尝试——若用 save_failure 会让 attempt_count 虚增，
+        提前耗尽 SEGMENT_MAX_RETRIES 重试预算。status 仍写 failed，使段
+        保持「未完成」被下一 tick 选中，凭 validation_errors 中的阶段标记
+        （space_review_done 等）恢复续跑。
+        """
+        sets = [
+            "status = %s",
+            "validation_errors = %s",
+        ]
+        params: list = [
+            SEGMENT_STATUS_FAILED,
+            json.dumps(errors, ensure_ascii=False),
+        ]
+        if parsed_result is not None:
+            sets.append("parsed_result_json = %s")
+            params.append(json.dumps(parsed_result, ensure_ascii=False))
+        params.append(task_id)
+        params.append(segment_index)
+        execute_update(
+            f"UPDATE script_split_segment SET {', '.join(sets)} "
+            "WHERE task_id = %s AND segment_index = %s",
+            tuple(params),
+        )
+
+    @staticmethod
     def reopen_completed_for_hard_errors(
         task_id: int,
         errors_by_segment: Dict[int, List[Dict[str, Any]]],

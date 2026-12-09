@@ -47,6 +47,7 @@ from config.constant import (
     USER_MODULE_IMPORT_MAX_UPLOAD_BYTES,
     USER_MODULE_IMPORT_TIMEOUT_SECONDS,
     USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX,
+    USER_MODULE_RELEASE_NOISE_DIRNAMES,
     USER_MODULE_RELEASE_NOISE_FILENAMES,
 )
 from module_runtime.manifest import (
@@ -143,13 +144,18 @@ def _load_manifest_dict(manifest_path: Path) -> Dict[str, Any]:
 
 
 def _is_release_noise(path: Path) -> bool:
-    """摘要计算与内容校验共同忽略的字节码缓存和操作系统噪声文件。"""
+    """摘要计算与内容校验共同忽略的字节码缓存和操作系统噪声文件。
+
+    工具缓存目录（.pytest_cache 等）也算噪声：跑过测试的工作目录会留下它们，
+    它们不是模块产物，不该让 Release 被判成「夹带杂物」而无法导出/导入。
+    """
 
     return (
         "__pycache__" in path.parts
         or path.suffix.lower() in {".pyc", ".pyo"}
         or path.name in USER_MODULE_RELEASE_NOISE_FILENAMES
         or path.name.startswith(USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX)
+        or any(part in USER_MODULE_RELEASE_NOISE_DIRNAMES for part in path.parts)
     )
 
 

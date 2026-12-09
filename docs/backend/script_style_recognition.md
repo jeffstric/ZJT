@@ -3,7 +3,9 @@
 > 入口：`web/script_writer.html` 暂存区「世界」tab 列表**底部**的「🎨 画风识别」区块。
 > 用途：拖入/上传一张参考图 → 调用支持视觉（`supports_vl=1`）且**已配置密钥**的模型识别画风 →
 > 用户在确认弹窗中确认/编辑 → **仅**写入 `world.json` 的 `visual_style`，
-> **不覆盖**已有 `composition_preference`，并在 `world.json` 内追加一条 `style_history` 记录。
+> 并在 `world.json` 内追加一条 `style_history` 记录。
+> （原还有「不覆盖已有 `composition_preference`」的说明——构图倾向已于 2026-12-08
+> 整体下线，见 `docs/storyboard/composition_preference_removal.md`。）
 
 ## 一、涉及文件
 
@@ -86,13 +88,13 @@
   4. 容错解析 JSON（先整体 `json.loads`，失败则正则抓 ```` ```json ... ``` ```` 或首个 `{...}`）。
 - 提示词要点（与 `script_writer_core/skills/asset-readiness-checker/SKILL.md` 画风审核条款一致，
   字段语义对齐 `plot-analyzer`：只回答「是什么风格」）：
-  - 仅返回 `{"visual_style":"..."}`。不输出 `composition_preference` / `color_language`。
+  - 仅返回 `{"visual_style":"..."}`。不输出 `color_language` 等其它字段。
   - **visual_style**：先判定画风大类（写实风格类 / 动漫·漫画风格类），再写**精简风格关键词**
     （建议 8~20 字，最多不超过 50 字）。正确示例：`现代都市写实风格`、`电影级写实风格`、
     `日系新海诚动漫风格`。禁止混入色彩、镜头/构图、剧情内容；写实与动漫关键词不得交叉。
   - 禁止误导生图的词：多宫格、分镜图、grid、collage、拼贴、故事板、「生成多张」等。
   - 禁止笼统词：「好看的」「合适的」。
-  - 模型若仍回了 `composition_preference`，后端解析时丢弃，不返回给前端。
+  - 模型若仍回了其它字段（如 `composition_preference`），后端解析时丢弃，不返回给前端。
 - 返回：
   ```json
   {"success": true, "visual_style": "...",
@@ -113,10 +115,9 @@
   }
   ```
 - 处理：读取 `world_<id>.json` → **只更新** `visual_style` → 在 `style_history` 数组**追加一条记录** → `file_manager.save_world` 写盘。
-- `composition_preference` 为兼容旧请求体的可选字段，即使传入也**忽略不写盘**，避免覆盖用户已设构图。
 - `visual_style` 为空则 400。
-- 仅写文件；DB 同步沿用既有的「提交到数据库」按钮（`POST /api/submit-to-database` 已会回写
-  `visual_style` / `composition_preference`，无需改动）。构图仍由世界设定表单或 `plot-analyzer` 维护。
+- 仅写文件；DB 同步沿用既有的「提交到数据库」按钮（`POST /api/submit-to-database` 回写
+  `visual_style`，无需改动）。
 
 ## 三、`world.json` 新增字段：`style_history`
 
@@ -124,15 +125,13 @@
 {
   "name": "...",
   "visual_style": "...",                  // 画面风格（被识别结果覆盖）
-  "composition_preference": "...",        // 构图倾向（识别链路不覆盖）
   "style_history": [                      // 新增：每次识别确认后追加一条
     {
       "time": "2026-08-03T10:00:00",
       "model": "doubao-seed-2-0-pro",
       "vendor_id": 3,
       "image_url": "http://host/upload/style/pic/xxx.png",
-      "visual_style": "...",
-      "composition_preference": ""        // 新记录不再写入构图内容
+      "visual_style": "..."
     }
   ]
 }

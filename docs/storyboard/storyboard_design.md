@@ -134,7 +134,7 @@ UI 参考 `demo2/` 目录的纯 JS 实现。demo2 是**静态原型**，所有�
 
 ```
 World (世界)
-  ├── visual_style / era_environment / color_language / composition_preference
+  ├── visual_style / era_environment / color_language
        │
        ├─→ Script (剧本) / Character (角色) / Location (场景) / Props (道具)  — 属于世界
        ├─→ VideoWorkflow (画布)  — default_world_id + style + style_reference_image
@@ -190,7 +190,6 @@ World (世界)
 | **style** | **VARCHAR(255)** | **画风名称（参考 video_workflow.style）** |
 | **style_reference_image** | **VARCHAR(500)** | **画风参考图 URL（参考 video_workflow.style_reference_image）** |
 | **workflow_ratio** | **VARCHAR(10)** | **画幅比例：16:9 横屏 / 9:16 竖屏** |
-| **composition_preference** | **VARCHAR(500)** | **构图倾向（来自 world.composition_preference，生成图片提示词时使用）** |
 | config_json | JSON | 全局配置（分辨率、默认模型等前端 UI 状态） |
 | create_at | DATETIME | 创建时间 |
 | update_at | DATETIME | 更新时间 |
@@ -209,7 +208,6 @@ CREATE TABLE storyboard (
     style VARCHAR(255) DEFAULT NULL COMMENT '画风名称（同 video_workflow.style）',
     style_reference_image VARCHAR(500) DEFAULT NULL COMMENT '画风参考图URL',
     workflow_ratio VARCHAR(10) DEFAULT NULL COMMENT '画幅比例: 16:9 | 9:16',
-    composition_preference VARCHAR(500) DEFAULT NULL COMMENT '构图倾向，来自 world.composition_preference',
     config_json JSON DEFAULT NULL COMMENT '全局配置: 分辨率/默认模型/UI状态',
     create_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     update_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -238,14 +236,15 @@ CREATE TABLE storyboard (
 创建故事板时的画风继承链：
 
 World.visual_style  ──继承──→  Storyboard.style
-World.composition_preference  ──继承──→  Storyboard.composition_preference
 World 对象通过 world_id 查询
 
 后端创建逻辑（伪代码）:
 1. 查询世界：world = await asyncio.to_thread(WorldModel.get_by_id, world_id)
 2. 继承画风：style = world.visual_style if world else None
-3. 继承构图：composition_preference = world.composition_preference if world else None
-4. 在事务中原子创建 storyboard（含继承的画风）+ scenes
+3. 在事务中原子创建 storyboard（含继承的画风）+ scenes
+
+> 构图倾向（composition_preference）已于 2026-12-08 整体下线，不再继承、不再落库。
+> DB 列仍保留（历史数据未删），详见 `docs/storyboard/composition_preference_removal.md`。
 ```
 
 **用户可覆盖**：继承后，用户可在故事板内修改画风（同画布模式的画风选择器），修改后保存到 storyboard 表自身字段，不再跟随世界。
@@ -538,7 +537,8 @@ CREATE TABLE storyboard_scene_asset (
 
 ## 3.0 2026-07 更新：画风设置与模型选择 UI
 
-- 新增左侧“画风设置”卡片，支持直接编辑全局 `style`（画风）和 `composition_preference`（构图倾向），blur/Enter 自动持久化。
+- 新增左侧“画风设置”卡片，支持直接编辑全局 `style`（画风），blur/Enter 自动持久化。
+  （原还有 `composition_preference` 构图倾向输入，已于 2026-12-08 下线。）
 - 后端 `/api/storyboard/models` 返回结构扩展为 4 类（text_to_image_models、image_edit_models、text_to_video_models、image_to_video_models），旧字段保留兼容。
 - 左下角分镜助手第一版**仅展示已支持类型**：
   - 图片生成 → 文生图模型
@@ -1228,7 +1228,6 @@ async function goToStoryboard() {
 World (世界)
     │
     ├─ visual_style  ──继承──→  storyboard.style
-    ├─ composition_preference ──继承──→  storyboard.composition_preference
     │
     ├─ 剧本内容 (script 表)       ──── episode_number 集数
     ├─ 角色数据 (character 表) ──→ @提及 角色列表

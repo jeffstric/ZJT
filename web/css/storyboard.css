@@ -2875,10 +2875,28 @@ button {
     pointer-events: none;
     background: linear-gradient(180deg, rgba(24, 25, 29, 0), rgba(24, 25, 29, 0.82));
 }
+/* 选中态：与 Grid 卡片（.storyboard-card.active）统一视觉语言——3px 主色描边 +
+   3px 光晕环。原先这里是 2px 近白细边，9+ 镜的 filmstrip 里几乎分不出选中项，
+   唯一能辨认的只有播放头那条 2px 蓝竖线。 */
 .scene-timeline-thumb.active {
-    border: 2px solid #f8fafc;
-    box-shadow: 0 0 0 1px rgba(17, 24, 39, 0.9), 0 12px 28px rgba(15, 23, 42, 0.22);
+    border: 3px solid var(--primary);
+    box-shadow: 0 0 0 3px rgba(47, 109, 246, 0.25), 0 16px 30px rgba(15, 23, 42, 0.26);
     transform: none;
+    z-index: 2;
+}
+/* 第二重视觉线索：选中镜的标题牌换成主色底（标题在左上、审查角标在右上，互不打架） */
+.scene-timeline-thumb.active .scene-timeline-id-badge {
+    border-color: rgba(255, 255, 255, 0.5);
+    background: var(--primary);
+    box-shadow: 0 2px 10px rgba(47, 109, 246, 0.45);
+}
+/* 窄幅缩略图（72px 宽）：标题牌与右上角的审查角标挤在一起，选中态不给标题牌
+   换底色，视觉重心交给缩略图的蓝色描边 */
+.scene-timeline-list[data-ratio="9:16"] .scene-timeline-thumb.active .scene-timeline-id-badge,
+.scene-timeline-list[data-ratio="3:4"] .scene-timeline-thumb.active .scene-timeline-id-badge {
+    border-color: rgba(255, 255, 255, 0.22);
+    background: rgba(15, 23, 42, 0.76);
+    box-shadow: none;
 }
 .scene-timeline-media-frame {
     position: absolute;
@@ -2959,6 +2977,19 @@ button {
     letter-spacing: 0.01em;
     pointer-events: none;
     backdrop-filter: blur(4px);
+    /* 给右上角的审查角标让出位置：标题过长时截断，否则会压到角标上 */
+    max-width: calc(100% - 34px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+/* 窄幅缩略图（9:16 / 3:4，固定宽 72px）：标题牌与右上角的审查角标挤在一起，
+   标题牌缩字号让出位置，两者都不重叠（角标尺寸见 shot_conformity.css） */
+.scene-timeline-list[data-ratio="9:16"] .scene-timeline-id-badge,
+.scene-timeline-list[data-ratio="3:4"] .scene-timeline-id-badge {
+    font-size: 10px;
+    padding: 2px 5px;
+    max-width: calc(100% - 26px);
 }
 .scene-timeline-id-badge.has-first-frame-status {
     top: 32px;
@@ -4480,6 +4511,24 @@ img.card-char-avatar.is-missing {
     cursor: not-allowed;
 }
 
+/* 「生成 3D 空间」Beta 角标：贴在选项胶囊右上角，提示该功能尚未完善 */
+.sequence-mode-director-check {
+    position: relative;
+}
+
+.director-check-beta-badge {
+    position: absolute;
+    top: -7px;
+    right: -5px;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: var(--primary);
+    color: #fff;
+    font-size: 9px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
 .sequence-pro-badge {
     flex: 0 0 auto;
     margin-left: auto;
@@ -4554,6 +4603,9 @@ img.card-char-avatar.is-missing {
 .mention-list { max-height: 260px; overflow: auto; padding: 8px; display: grid; gap: 6px; }
 .mention-list button { display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 6px; background: #fff; color: var(--foreground); text-align: left; }
 .mention-list img { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; }
+/* 键盘 ↑↓ 的高亮项（Enter 选中它），与 .asset-dropdown-item.selected 同色 */
+.mention-frames button.active,
+.mention-list button.active { background: #e0f2fe; }
 /* 资产库 tab 目录两级（分组条目 / 返回目录条，见 render.js renderAssetMentionList） */
 .mention-list .mention-group-item { padding: 7px 8px; }
 .mention-list .mention-group-item:hover { background: #f0f8ff; }

@@ -39,6 +39,7 @@ HTML 由 [`server.py::_get_processed_html()`](../server.py) 统一处理后返�
 
 2. **cache_bust 开启时的自动版本化**（生产模式 `cache_bust.enabled: true`）
    - 对所有本地 `/js/`、`/css/`、`/i18n/` 开头的 `js`/`css` 引用自动追加 `?v={STATIC_VERSION}`（已有 `?v=` 参数会先移除再统一添加，避免重复）。
+   - 在版本号后追加**文件内容指纹**（mtime 变化时按 md5 前 8 位重算，见 `server.py::_static_file_fingerprint`）：版本号整个版本周期不变时，文件内容一变 URL 也变，浏览器自动拉新，不再依赖手动改版本号/强刷。
    - 注入 `window.__STATIC_VERSION`，供 JS 动态 `fetch`（如 i18n `locales/*.json`）做缓存失效。
 
 两种模式最终都把 i18n 等显式写出的 `?v=__VERSION__` 解析为真实版本号，例如：
@@ -51,8 +52,27 @@ HTML 由 [`server.py::_get_processed_html()`](../server.py) 统一处理后返�
 
 | 环境 | 配置 | 行为 |
 |------|------|------|
-| 开发 `config_dev.yml` | `frontend.cache_bust.enabled: false` | 不自动版本化其余资源，对静态资源返回 `no-cache` 头；仅替换 `__VERSION__` 占位符 |
-| 生产 `config_prod.base.yaml` | `frontend.cache_bust.enabled: true` | 自动给本地 js/css 加版本号并缓存处理后结果 |
+| 开发 `config_dev.yml` | `frontend.cache_bust.enabled: false` | 不自动版本化其余资源，对静态资源返回 `no-store` 头；仅替换 `__VERSION__` 占位符 |
+| 生产 `config_prod.base.yaml` | `frontend.cache_bust.enabled: true` | HTML 引用加 `?v=<version>.<file-hash>` 指纹；裸 URL（ES 模块相对导入）返回 `Cache-Control: no-cache` + ETag 304 协商 |
+
+## ES 模块裸 URL 的协商缓存（2026-11-30 修复）
+
+HTML 入口脚本经指纹替换后带 `?v=` 参数，但 ES 模块内部的**相对导入**（`import './state.js'`）
+是裸 URL，不经过 HTML 处理，浏览器按启发式缓存。部署新代码后若旧模块仍在缓存中，会与
+新入口拼成**新旧混搭的模块图**，实例化失败（import 的导出不匹配）——表现为页面永久停在
+"正在打开故事板…"：无任何 Console 报错、无 API 请求（`main()` 从未执行）、主线程空闲。
+
+修复（`server.py::serve_spa`）：`cache_bust` 开启时，对**不带 `?v=` 参数**的裸 URL
+js/css/json 响应：
+
+- `Cache-Control: no-cache`（每次使用必须校验，不再启发式缓存）；
+- 按 Starlette 同款算法生成 ETag（`md5(mtime-size)`），命中 `If-None-Match` 时回 **304**，
+  未变更时每次加载仅多一次 ~1ms 的协商往返；带 `?v=` 指纹的引用不受影响。
+
+回归测试：[`tests/api/test_static_cache_headers.py`](../tests/api/test_static_cache_headers.py)。
+排查此类问题的快捷探针：Console 执行
+`performance.getEntriesByType('resource').filter(r => r.name.includes('/api/'))`——
+若为空说明 `main()` 未启动，优先怀疑模块图实例化失败（缓存混搭）。
 
 ## 发版缓存失效
 

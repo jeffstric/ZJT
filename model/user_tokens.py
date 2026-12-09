@@ -115,6 +115,26 @@ class UserTokensModel:
             raise
 
     @staticmethod
+    def get_latest_valid_token(user_id: int) -> Optional[str]:
+        """取该用户当前最新的一条有效 token（未过期），无则返回 None。
+
+        批次调度器专用：登录会 delete_by_user_id 全量轮换 user_tokens，
+        批次 job 快照的 auth_token 可能在批次执行中途失效；调度器以
+        job.user_id 为归属，提交前重新解析该用户当前有效 token。
+        """
+        sql = (
+            "SELECT token FROM user_tokens "
+            "WHERE user_id = %s AND expire_time > NOW() "
+            "ORDER BY id DESC LIMIT 1"
+        )
+        try:
+            result = execute_query(sql, (int(user_id),), fetch_one=True)
+            return (result or {}).get('token')
+        except Exception as e:
+            logger.error(f"Failed to get latest valid token for user {user_id}: {e}")
+            return None
+
+    @staticmethod
     def touch(token: str, expire_time: datetime) -> int:
         """滑动续期：顺延指定 token 的过期时间（仅校验通过后的活跃 token 会触发）"""
         sql = "UPDATE user_tokens SET expire_time = %s WHERE token = %s"

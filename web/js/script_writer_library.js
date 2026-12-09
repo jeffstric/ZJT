@@ -332,13 +332,18 @@
             };
         }
         if (fileType === 'locations') {
+            // db_id / user_id / three_scene_code：「3D 空间」入口定位数据库行与
+            // 判定是否可编辑用（location_3d_space_design.md §5.2），省掉按名反查
             return {
                 name: rec.name,
                 parent_name: rec.parent_name || '',
                 parent_id: rec.parent_id,
                 description: rec.description,
                 reference_image: rec.reference_image,
-                reference_images: rec.reference_images
+                reference_images: rec.reference_images,
+                db_id: rec.id,
+                user_id: rec.user_id,
+                three_scene_code: rec.three_scene_code
             };
         }
         return rec;
@@ -541,7 +546,6 @@
                 visual_style: parsed.visual_style,
                 era_environment: parsed.era_environment,
                 color_language: parsed.color_language,
-                composition_preference: parsed.composition_preference
             };
         }
         try {

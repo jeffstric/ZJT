@@ -6,6 +6,9 @@
  * 真源（见 docs/storyboard/spatial_3d_preview_design.md §机位编辑）。
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -13,9 +16,13 @@ import {
   CAMERA_PRESETS,
   applyCameraPreset,
   clampCamera,
+  ensureThreeSceneCodeInitial,
   findLastSetCameraCall,
   normalizeCamera,
+  parseSetCamera,
+  prevShotCamera,
   rewriteSetCamera,
+  sameSetCamera,
 } from '../js/storyboard/spatial_camera_edit.js';
 
 describe('findLastSetCameraCall', () => {
@@ -229,4 +236,114 @@ describe('aspectFromRatio 画幅比例解析', () => {
     expect(wide.visible).toBe(1);
     expect(portrait.visible).toBe(0);
   });
+});
+
+const STORED = "makeActor('王小胖', 0, 0);\nsetCamera(0.55, 1.62, 0.95, 0, 1.66, 0, 30);";
+const MOVED = "makeActor('王小胖', 0, 0);\nsetCamera(1.20, 1.62, 0.95, 0, 1.66, 0, 30);";
+
+describe('ensureThreeSceneCodeInitial', () => {
+  it('没有基线时复制当前 three_scene_code，且不改写原文', () => {
+    const prompt = { three_scene_code: `  ${STORED}` };
+    expect(ensureThreeSceneCodeInitial(prompt)).toBe(true);
+    expect(prompt.three_scene_code_initial).toBe(`  ${STORED}`);
+    expect(prompt.three_scene_code).toBe(`  ${STORED}`);
+  });
+
+  it('已有基线、空代码、非对象都不写入', () => {
+    const kept = { three_scene_code: MOVED, three_scene_code_initial: STORED };
+    expect(ensureThreeSceneCodeInitial(kept)).toBe(false);
+    expect(kept.three_scene_code_initial).toBe(STORED);
+
+    expect(ensureThreeSceneCodeInitial({ three_scene_code: '   ' })).toBe(false);
+    expect(ensureThreeSceneCodeInitial(null)).toBe(false);
+    expect(ensureThreeSceneCodeInitial('setCamera(0, 1, 2, 0, 1, 0, 30);')).toBe(false);
+  });
+});
+
+describe('sameSetCamera', () => {
+  it('两位小数以内视为同一机位，站位不同不影响', () => {
+    const rounded = STORED.replace('0.55', '0.554');
+    expect(sameSetCamera(STORED, rounded)).toBe(true);
+    expect(sameSetCamera(STORED, MOVED)).toBe(false);
+    const actorsMoved = STORED.replace("0, 0", '1.2, -0.4');
+    expect(sameSetCamera(STORED, actorsMoved)).toBe(true);
+  });
+
+  it('都没有 setCamera 视为相同，只有一边有则不同', () => {
+    expect(sameSetCamera('makeActor(\'甲\', 0, 0);', 'makeStage(\'地\', 4, 4, 0, 0);')).toBe(true);
+    expect(sameSetCamera(STORED, 'makeActor(\'甲\', 0, 0);')).toBe(false);
+  });
+});
+
+describe('返回初始接线', () => {
+  const previewSrc = fs.readFileSync(
+    path.join(import.meta.dirname, '../js/storyboard/spatial_3d_preview.js'),
+    'utf8',
+  );
+  const showBody = previewSrc.slice(
+    previewSrc.indexOf('show(index) {'),
+    previewSrc.indexOf('destroy() {'),
+  );
+
+  it('打开分镜时用落库代码记初始，并同步按钮', () => {
+    expect(previewSrc).toContain('data-spatial3d-initial');
+    expect(previewSrc).toContain('>返回初始</button>');
+    expect(showBody).toContain('this._rememberInitialCode(preview)');
+    expect(showBody).toContain('this._syncInitialButton()');
+    expect(showBody.indexOf('_rememberInitialCode')).toBeGreaterThan(showBody.indexOf('replayToIndex'));
+  });
+
+  it('机位保存不把新代码写进初始基线', () => {
+    expect(previewSrc).not.toMatch(/three_scene_code_initial\s*=\s*newCode/);
+    expect(previewSrc).toContain('payload.three_scene_code = newCode');
+    expect(previewSrc).toContain('payload.three_scene_code_initial = initial');
+  });
+});
+
+describe('parseSetCamera / prevShotCamera（上一镜机位幽灵视锥）', () => {
+    it('解析最后一个 setCamera，缺 fov 时回退默认', () => {
+        const cam = parseSetCamera("makeActor('甲', 0, 0);\nsetCamera(1, 1.5, 2, 0, 1.1, 0);");
+        expect(cam.eye).toEqual({ x: 1, y: 1.5, z: 2 });
+        expect(cam.target).toEqual({ x: 0, y: 1.1, z: 0 });
+        expect(cam.fov).toBe(CAMERA_LIMITS.fovDefault);
+    });
+
+    it('无 setCamera 或参数不足时返回 null', () => {
+        expect(parseSetCamera("camera.position.set(1,2,3);")).toBeNull();
+        expect(parseSetCamera('setCamera(1, 2, 3);')).toBeNull();
+        expect(parseSetCamera('')).toBeNull();
+    });
+
+    const preview = (overrides = {}) => ({
+        three_scene: {
+            kind: 'three_code',
+            code: 'setCamera(2.55, 1.5, -0.71, 1.45, 1.07, 2.33, 40);',
+            is_segment_start: false,
+            location_id: 6901,
+            ...overrides,
+        },
+    });
+
+    it('同段内返回上一镜机位（优先响应里的 camera）', () => {
+        const previews = [
+            preview({camera: {eye: {x: 0.22, y: 1.6, z: 5.21}, target: {x: 1.45, y: 1.12, z: 2.33}, fov: 42}}),
+            preview(),
+        ];
+        const cam = prevShotCamera(previews, 1);
+        expect(cam.eye.x).toBeCloseTo(0.22);
+        expect(cam.fov).toBe(42);
+    });
+
+    it('响应缺 camera 时从上一镜代码解析', () => {
+        const previews = [preview(), preview()];
+        const cam = prevShotCamera(previews, 1);
+        expect(cam.eye.z).toBeCloseTo(-0.71);
+    });
+
+    it('首镜、本镜是段起点、换 location、上一镜无代码都返回 null', () => {
+        expect(prevShotCamera([preview(), preview()], 0)).toBeNull();
+        expect(prevShotCamera([preview(), preview({is_segment_start: true})], 1)).toBeNull();
+        expect(prevShotCamera([preview(), preview({location_id: 6902})], 1)).toBeNull();
+        expect(prevShotCamera([preview({code: ''}), preview()], 1)).toBeNull();
+    });
 });

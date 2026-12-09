@@ -228,6 +228,11 @@ class GptImageDuomiV1Driver(BaseVideoDriver):
             "model": self.DEFAULT_MODEL,
             "prompt": ai_tool.prompt,
             "size": api_size,
+            # moderation=low：duomi 网关内容审核按 auto 最严判，纯文字构图指令
+            # 的分镜（人物蹲坐修南瓜灯）多次被「内容审核未通过」误拒（task
+            # 384-404 连续 8 次），i2i 带参考图同 prompt 正常——与
+            # gpt_image_common_v1_driver 的 edit 表单对齐降低误拒率（2026-11-04）。
+            "moderation": "low",
         }
 
         # 添加参考图（如果有）

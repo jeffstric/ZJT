@@ -143,6 +143,10 @@ Storyboard CLI：
 
 已配置模型不存在、禁用、隐藏或不兼容时，偏好解析路径直接失败或在偏好界面回落并写入第一个兼容模型；只有从未配置过或已失效的槽位可以按场景目录性价比档（`config/model_catalog.py`）初始化，再回退 `sort_order`。直接生成 API 在请求已显式传入 `task_id` 时允许 `hidden=True` 的内部模型（例如相机控制 / 场景多角度使用的 `qwen-multi-angle`），但仍拒绝 disabled。已提交任务的可信快照同样允许模型后来变为 `hidden=True` 后继续执行，disabled 仍拒绝。
 
+### 资产参考图画幅固定 16:9（画幅解析的例外）
+
+图片画幅的常规优先级是「任务快照 `ratio` → 世界图片偏好 `ratio` → 调用方传参」（`mcp_tool._resolve_image_ratio_and_size_from_prefs`）。**角色/场景/道具参考图不走这套优先级**：`generate_text_to_image` / `edit_image` / `submit_grid_image_task` 在解析之后，对绑定资产的 `item_type`（1/2/3 单图、4/5/6 宫格、7 角色变体）统一由 `_lock_asset_reference_ratio` 强制为 `ASSET_REFERENCE_IMAGE_ASPECT_RATIO = "16:9"`。也就是说，竖屏短剧世界里即使 `workflow_ratio` / 图片偏好是 9:16，或 PM/专家 LLM 显式传了 9:16，资产参考图仍按 16:9 生成；分镜首帧与视频照常使用竖屏画幅。分镜首帧/空镜底图宫格（`item_type` 8/9）和不绑定 item 的通用生图不受影响。细节见 `docs/image/grid_image_generation_logic.md`「画幅（aspect_ratio）解析」。
+
 默认模型解析（`MediaGenerationPreferenceService.default_model`）自 2026-09-16 起与模型列表接口同口径过滤**驱动不可用**的模型（`VideoDriverFactory.get_driver_availability`，如 Vidu Token 未配置），避免智能体/CLI 首次默认选中永远跑不通的模型（事故：storyboard_cli 参考视频默认解析为 vidu_q2，提交扣费后 worker 才失败退款）；驱动未注册的进程（单测/脚本）保持原不过滤行为。自 2026-10-12 起解析口径改为**目录性价比档优先**（按槽位映射 `config/model_catalog.py` 场景取 value 档，与前端 `pickRememberedTaskId` 同源、联动管理员热更新），无配置/无命中回退 `sort_order` 第一（历史行为）。「智能体模型偏好」面板在已保存值不在可用列表时展示警示条（橙色的 `.cli-media-pref-row-warning`）而非静默回落——下拉里显示的目录默认只是推荐替代，并未保存，重新选择保存后才生效。
 
 ## Storyboard 项目配置

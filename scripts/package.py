@@ -110,6 +110,12 @@ EXCLUDE_FILES = [
     ".launcher_lock",  # 启动器运行时文件锁（scripts/launchers/launcher_mac.py），不以 .lock 结尾需单列
 ]
 
+# 不需要打包的目录（相对路径前缀，仅排除特定子树；2026-12-05 3D 空间商业
+# 迁移：docs/superpowers/ 是本地过程文档（实施清单/基线记录），不属于发布物）
+EXCLUDE_RELPATH_PREFIXES = [
+    "docs/superpowers/",
+]
+
 # 不需要打包的文件扩展名
 EXCLUDE_EXTENSIONS = [
     ".spec",
@@ -201,6 +207,11 @@ def should_exclude_file(name: str, rel_path: str = "") -> bool:
     # 白名单优先：命中排除规则但仍需打包的文件
     if name in EXCLUDE_FILE_WHITELIST:
         return False
+    # 相对路径前缀排除（docs/superpowers/ 等本地过程文档子树）
+    normalized_rel = str(rel_path or "").replace("\\", "/").lstrip("/")
+    for prefix in EXCLUDE_RELPATH_PREFIXES:
+        if normalized_rel == prefix.rstrip("/") or normalized_rel.startswith(prefix):
+            return True
     # Windows 特殊设备文件名（不区分大小写）
     windows_device_names = {"nul", "con", "prn", "aux"} | {f"com{i}" for i in range(1, 10)} | {f"lpt{i}" for i in range(1, 10)}
     if name.lower() in windows_device_names:

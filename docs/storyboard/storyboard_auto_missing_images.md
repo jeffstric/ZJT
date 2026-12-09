@@ -1,5 +1,7 @@
 # Storyboard Auto Missing Images
 
+> **商业版边界（2026-12-05 迁移）**：本文所述 3D 空间生成/修复/审查的商业实现已迁入 `enterprise` 私有仓，经商业加密包交付；社区版保留数据契约、预览、手动编辑与普通生图，商业请求返回 403 `enterprise_only`。能力位见 `/api/edition` 的 `storyboard_spatial_generation`。
+
 > 总览选中范围生成、批量配音/视频和事务删除的交互及接口说明见
 > `docs/storyboard/storyboard_batch_operations.md`。图片/视频接口的 `scene_ids` 为可选参数；省略时保持本文描述的全故事板补全行为。
 
@@ -157,55 +159,20 @@ Because the handler returns before the scheduler submits anything, the response'
 
 - `speed`: submit all missing images (up to `limit`; omitted/`0` = no cap) without referencing neighboring frames.
 - `balanced` (default): scenes in different parsed groups can submit concurrently. Within the same group, each missing scene waits for the previous scene result and then submits as `image_edit` with the previous result URL as `source_image`.
-- `quality + first_frame`: pending scenes in the same parsed `shot_group` (`storyboard_image_batch_item.group_key` / `prompt_json.source.group_id`) are submitted as 2x2 or 3x3 storyboard first-frame grids; `act_name` is only a display/fallback grouping value. Scenes whose location reference image is missing remain pending with `waiting=location_grid_reference`; ready scenes in the same parsed group can still proceed. The old global previous-frame chain is used only when `StoryboardFeatureFlags.QUALITY_GRID_FIRST_FRAME_ENABLED` is disabled.
+> **商业实现细节不在本文**：效果模式首帧的按镜分流策略（带 `three_scene_code` 的镜单镜直出、无 3D 的镜保持宫格拼图）、3D 构图指令与机位截图的注入规则。已迁入企业包文档
+> `enterprise/doc/storyboard_three_scene_ops.md` 的「效果模式首帧宫格策略（quality + first_frame）」/「按镜分流（2026-11-03 终稿）」。
 
 `quality` is an enterprise-only sequence mode. The storyboard UI keeps the "效果" option visible in community builds, but clicking it shows "效果模式仅商业版支持，请购买商业版后使用" and does not persist the mode. CLI/HTTP calls are guarded by the shared service as well: community edition requests with `sequence_mode=quality` fail with `enterprise_only` (`403` on HTTP). Enterprise edition keeps the behavior described below.
 
-Quality grid details:
-
-- 企业版效果模式由 `enterprise.services.storyboard_quality_sequence` 决定幕级推进顺序。每个调度周期只允许最早未完成的一幕进入宫格生成；同一幕超过一个宫格时，也必须等待当前宫格完成并回写分镜首帧后才会提交下一宫格。
-- 下一幕只能引用前一幕最后一个分镜的已拆分首帧，不能引用完整宫格图，也不能在参考图缺失时降级无参考生成。前一幕失败会将所有后续未开始幕标记为 `previous_group_failed`；前一幕已经结束但首帧长期未回写时，下一幕以 `previous_group_reference_timeout` 失败。注意：宫格终态失败（`grid_first_frame_failed`）默认会先走"宫格失败降级单图直出"（见下节），只有降级提交也失败或开关关闭时才会触发 `previous_group_failed` 级联。
-- 拆分发布阶段会调用企业版策略预提交场景参考图：新建且缺图的顶层场景先按最多 4 个一批提交 2x2 t2i 宫格；父图就绪后，再为其子场景提交 3x3 i2i 宫格。两条路径都携带 `location.id`，切图结果按数据库 ID 回写。场景图生成不会阻止分镜数据发布。
-- `quality + first_frame` 在创建 `storyboard_image_batch_job` 前执行全批场景参考图预检。宫格运行中返回 HTTP 202 `waiting_location_references`，不创建 job/item，前端按 `retry_after_ms` 补偿轮询；顶层父场景缺图返回 HTTP 409 `quality_parent_reference_missing`，展示 `blockers` 和受影响分镜，同样不创建 batch。
-- 每次 202 复检都会从数据库恢复状态：顶层 t2i 参考图回写后提交下一层子场景 i2i 宫格，直到所有目标分镜场景就绪才在全局创建锁内复检并创建首帧 batch。宫格失败返回 409 `location_reference_generation_failed`，禁止自动无限重提，也不回退到普通分镜 t2i。
-- `active_batch_exists` 仍按原语义恢复已有批次；202/409 的场景预检响应不是批次状态，前端不得传给 `applyImageBatchStatus()`。
-- **缺场景参考图的超时降级（balanced/speed 模式）**：`generate_image` 在 `_check_location_grid_readiness` 发现 scene 引用的 location 缺 `reference_image` 且有运行中九宫格任务时抛 `WAITING_GRID`。quality 模式严格失败（见上文）；**balanced/speed 模式保持 PENDING 等待，但累加 `extra_json.location_grid_wait_count`，超过 `BALANCED_LOCATION_REFERENCE_WAIT_MAX_TICKS`（默认 30，与 quality 对齐）后放弃等待，降级走 `text_to_image` 文生图**（`generate_image(mode="text_to_image", force_bypass=True)`），保证九宫格卡死时分镜仍能生成。降级后 `extra_json.degraded_from_location_reference=True` 供诊断，诊断日志 tag `[batch-loc] degraded to t2i after N ticks`。这是 balanced/speed 与 quality 的关键差异：前者宁可降级也不卡住，后者宁可失败也不降级。
-- 1-4 ready scenes use a 2x2 grid; 5-9 use a 3x3 grid; a single ready scene still uses 2x2 with placeholders to keep the quality-mode grid path uniform.
-- Grid size is decided after parsed-group partitioning. For example, if one displayed act contains multiple parsed groups of 3, 2, and 1 shots, each group is processed independently instead of being merged into one 3x3 grid.
-- `limit` keeps its planning meaning: maximum real scenes planned for the batch (omitted/`0` = no cap; positive value clamped to `MAX_BATCH_LIMIT`). Per scheduler tick throughput is controlled separately by `StoryboardAutoGenerateConstants.QUALITY_GRID_BATCHES_PER_TICK`.
-- The grid uses the storyboard/job ratio (`job.ratio` or `storyboard.workflow_ratio`), not a hard-coded `16:9`.
-- Each real cell prompt is built with a two-layer prompt flow. In enterprise edition, `storyboard_scene.prompt_json.spatial_world` provides an episode-level registry of multiple local `space_units`; `storyboard_scene.prompt_json.spatial_layout` references the current shot's `space_unit_refs`, anchors, and `camera_pose`. The enterprise spatial engine (`enterprise.services.storyboard_spatial`) derives `derived_screen_position` from `camera_pose + position_3d`, so raw LLM `screen_position` is only a fallback. The community facade (`services.storyboard_spatial`) keeps legacy v1 `spatial_layout` payloads readable but does not enable quality-grid projection. The optional LLM prompt rewriter receives `spatial_layout`, `visible_entities`, `hidden_continuity_entities`, and the derived projection context, so it can reason about continuity without inventing new seat/slot positions. The final image-generation prompt stays clean: it describes only visible/partial entities in natural image language; `offscreen`/`occluded` continuity entities are not written as visible subjects, their names are removed from the final prompt if the source text leaks them, and they do not enter that cell's reference indices. The service stores each submitted cell's final prompt and spatial summary in `storyboard_image_batch_item.extra_json.grid_prompt_cell_context`; the group-level summary is stored in `grid_prompt_group_context` and is passed to the next act/group as `previous_grid_prompt_context` for continuity reference.
-- In quality mode, QS performs one compact two-dimensional review after prompt rewriting when a shot provides fixed `point_id`, `physical_position.side`, raw `screen_position`, and a complete `screen_axis_mapping`. The reviewer rejects only an explicit left/right reversal, then sends the issue and the previous QS output back to the same model for one targeted repair. Mirrored axis mappings are valid; center, center-left/center-right, depth, occlusion, missing facts, and ambiguous descriptions do not trigger review failure.
-- Quality-grid `style` and `composition_preference` are emitted once at the grid JSON root as `global_visual_guidance.image_style` and `global_visual_guidance.composition_preference`; they are no longer repeated in every `shots[].prompt_text`. Grid-canvas formatting rules such as no text, captions, numbers, or blank caption bars live separately in `grid_output_constraints`, so they cannot be confused with visual style guidance. The root visual object also carries one `application_rule`: it applies to every non-placeholder cell, while explicit per-cell camera, framing, subject placement, and composition constraints take precedence. The commercial policy is implemented by `enterprise.services.storyboard_quality_sequence.QualityStoryboardPromptPolicy` and loaded through the shared delayed-import facade. The optional LLM rewriter receives the same root guidance as separate input, is instructed not to copy it into cell prompts, and the policy removes exact duplicate visual blocks before final submission. Multi-line textarea values are normalized from CRLF/CR to LF and matched as complete line-aligned blocks, preserving unrelated body lines while keeping repeated helper calls idempotent. `grid_prompt_group_context` stores the guidance once at group scope for diagnostics and continuity. Empty visual values are omitted.
-- Quality-grid reference images are resolved from visible/partial structured spatial entities first. A `slot` or `loose_position` with `character_id` / `character_db_id` and no explicit `occupant_type` is treated as a character, matching the shared spatial schema; an explicit non-character type is not. If structured references are incomplete, `【【角色名】】` and `〖〖道具名〗〗` markers in the shot prompt are resolved by `world_id + name` as a fallback. Explicitly `offscreen`/`occluded` characters remain excluded even when their names occur in source text. A fallback asset is appended only when its database record has a usable reference image, and the resulting character/prop/location URLs are stored in `grid_image_tasks.reference_images` and sent to `/api/image-edit` through `ref_image_urls`.
-- `submit_grid_image_task(item_type=8)` creates an `ai_tool_pipeline_steps` record with `step_type=storyboard_first_frame_grid_split`. The step params store `grid_task_id`, grid layout, and per-cell bindings (`grid_index`, `scene_id`, `batch_item_id`, `placeholder`).
-- At an act/group boundary, quality first-frame grids wait for the previous group’s last storyboard frame before submitting the next group. The reference is the split first-frame asset/result URL for that previous storyboard scene, not the full grid image. If that previous frame is still pending/running, the next group remains pending with `waiting=previous_group_first_frame`; once ready, the previous frame is added to the next grid’s `reference_images` and every real cell prompt mentions it as the previous storyboard frame for continuity.
-- `waiting=previous_group_first_frame` has its own cap: `StoryboardAutoGenerateConstants.QUALITY_PREVIOUS_REFERENCE_WAIT_MAX_TICKS` (default 30 scheduler ticks). If the previous group reference never becomes available, pending items in the waiting group fail with `previous_group_reference_timeout`, so the batch job can settle as `failed` or `partial` instead of staying active forever.
-- After the grid `ai_tools` task succeeds, `task/grid_image_task.py` records the downloaded grid image on `ai_tools.result_url` and dispatches the pipeline step. The global pipeline scheduler and before-finish stage-completion path intentionally skip `storyboard_first_frame_grid_split`; otherwise a failed upstream image submission can enter implementation retry and accidentally execute split before the grid image exists. The pipeline driver splits the grid, skips placeholder cells, creates `storyboard_scene_asset(asset_type="first_frame")`, sets it selected, and updates the owning `storyboard_image_batch_item`. It uses `batch_item_id` first and falls back to `grid_task_id + scene_id` for older records.
-- If a grid task times out before the bound `ai_tools` record writes its `result_url`, `task/grid_image_task.py` also scans terminal grid rows whose `ai_tools` result arrived late and sends them through the same download, validation, split, and scene-asset writeback path. This keeps slow synchronous providers from leaving storyboard scenes permanently blank after a local grid polling timeout.
-- Before dispatching the split step, the downloaded grid is checked by `utils.image_grid_validator.validate_grid_image()`. If the geometry is not a valid 2x2/3x3 grid, the grid generation is retried up to 2 times. Only after those retries fail are the related batch items marked failed（随后默认转入"宫格失败降级单图直出"，见下节）, allowing the whole storyboard image batch job to finish instead of binding bad cell crops.
-- At the start of every scheduler tick, `StoryboardAgentCliService._process_one_image_batch_job()` reconciles running batch items before checking dependencies. It completes items whose bound `storyboard_scene_asset` now has a result URL, fails items whose bound asset failed, and for quality first-frame grids checks `extra_json.grid_task_id`: terminal grid failures (`FAILED`, `TIMEOUT`, `CANCELLED`, `DOWNLOAD_FAILED`) or completed grids without successful split/writeback mark the owning batch item failed with `grid_first_frame_failed`（quality 批任务会先尝试转入单图降级，见下节；降级后的 RUNNING item 不再受陈旧 `grid_task_id` 影响）. As a last-resort stale guard, any item that remains `running` for more than `StoryboardAutoGenerateConstants.BATCH_RUNNING_ITEM_TIMEOUT_SECONDS` is marked failed with `batch_item_running_timeout`, so dependent items cannot wait forever.
-- If the user deletes all scenes or re-splits the script while a quality first-frame grid batch is still active, pending batch items may point to `storyboard_scene` rows that no longer exist. `StoryboardFirstFrameGridService` now marks those items failed with `scene_deleted` instead of silently filtering them out. This lets the old batch reach a terminal state and prevents it from blocking the next `speed` / `balanced` / `quality` auto-generation request with `active_batch_exists`.
-- **生图模型快照透传与对账（2026-08-15 线上事故修复）**：quality 首帧宫格链路此前未透传用户在拆分界面选择的生图模型，`submit_grid_image_task` 内部回退到当时的默认模型（nano-banana-Pro，`task_id=7`），导致用户选择 GPT Image 2（task_id=26）实际按 nano-banana-Pro 生图。现行无偏好兜底已改为 GPT Image 2（`DEFAULT_TEXT_TO_IMAGE_TASK_ID=26`）。规则：
-  - `StoryboardFirstFrameGridService._submit_chunk` 必须从**批任务创建时锁定的快照**解析模型（`extra_json.generation_snapshots['image.image_edit'].task_id`，回退 `extra_json.task_type`），通过 `submit_grid_image_task(task_type=...)` 显式透传。禁止在提交时实时读用户偏好：quality 跨幕串行执行时间长，中途偏好变化会导致前后分镜模型/画风不一致。
-  - `submit_grid_image_task` 收到显式 `task_type` 后原样使用；所选模型不属于 IMAGE_EDIT 类别时整批 item 明确失败（报错带模型名，禁止静默换模型）。未显式指定时才回退偏好/默认解析，并打 `[GRID] ... 未显式指定生图模型` warning 让隐式解析点在日志中现形。
-  - 运行时对账防线：宫格提交后校验返回值 `model_task_id` 与快照一致（`[quality-grid] 宫格提交模型与批任务快照不一致`）；非 quality 批任务提交后同样校验 `submission.model_task_id`（`[batch-model-audit] 批任务提交模型与快照不一致`）。不一致仅打 error 供日志/Sentry 告警，不改变已提交结果。新增链路接入生图时必须透传批任务快照模型，防回归测试见 `tests/services/test_storyboard_first_frame_grid_service.py::test_submit_chunk_passes_locked_task_type_from_batch_snapshot` 与 `tests/script_writer_core/test_submit_grid_image_task_model_passthrough.py`。
+> **商业实现细节不在本文**：效果模式（`quality`）首帧宫格的幕级推进顺序、场景参考图预检与 202/409 回退链、两层提示词流、宫格拆分与回写细则、生图模型快照透传。已迁入企业包文档
+> `enterprise/doc/storyboard_three_scene_ops.md` 的「效果模式首帧宫格策略（quality + first_frame）」/「宫格生成细则（Quality grid details）」。
 
 Inserted scenes that have no parsed group metadata inherit the previous scene's group. If the first scene has no group metadata, it uses a temporary manual group.
 
 ## 宫格失败降级单图直出（quality 首帧）
 
-线上事故背景：模型在"少格 + 空占位格"的宫格 prompt 下经常直接输出满幅单图（无 2x2 分割线），几何校验正确拒收，但宫格失败后整条幕级串行链被 `fail_downstream` 级联判死（一次失败 = 整批报废，后续所有分镜只带 `previous_group_failed` 标记，不再发起任何生成）。为此引入受控降级路径：
-
-- **开关**：`StoryboardFeatureFlags.GRID_FIRST_FRAME_SINGLE_FALLBACK_ENABLED`（默认开，进管理员常量页）。关闭即回到旧的级联判死行为。
-- **触发条件**（全部满足）：quality + first_frame 批任务；item `error_code=grid_first_frame_failed`（覆盖几何校验失败、宫格超时、ComfyUI FAILED、下载失败、拆分回写失败等全部宫格终态失败）；item 尚未带降级标记（每 item 每批任务仅降级一次，防循环）。
-- **执行位置**：`StoryboardAgentCliService._process_one_image_batch_job()` 在 reconcile 之后、quality 决策分支之前：`_prepare_grid_fallback_items()` 把 FAILED item 复活为 PENDING 并写 `extra_json.degraded_from_grid_to_single=True`（同时清 `error_code/error_message`，并通过 JSON_MERGE_PATCH null 删除陈旧 `grid_task_id`，防止降级后的单图任务再被宫格对账误杀）；`_submit_grid_fallback_items()` 随后逐 item 调 `generate_image()` 提交单图直出。
-- **单图提交语义**：模型沿用批任务创建时锁定的快照（item `extra_json.generation_snapshots` 优先，回退 job 快照，禁止回退实时偏好）；`source_image` 用 `extra_json.previous_group_reference_url`（宫格提交时已存好的前一幕末帧，保持跨幕连贯性）；prompt 复用 `extra_json.grid_prompt_cell_context.prompt_text`（LLM 精修过的格子提示词，缺省回退场景默认 prompt）；`force_bypass=True` 跳过 location 参考图 readiness 检查（降级已是兜底路径）。
-- **快照 slot 不匹配兜底**：批任务以 `mode=text_to_image` 创建时快照只锁了 `image.text_to_image` 一个 slot，而带 `previous_group_reference_url` 的 item 默认走 `image_edit` 提交，必被 `generate_image` 以 `MODEL_MODE_UNSUPPORTED` 拒收。此时降级提交退化为纯文生图（放弃前一幕参考图，打 `[grid-fallback] ... 退化为 text_to_image` warning），与批任务声明的 mode 语义一致；快照为空（旧数据）时不做此检查，维持实时偏好重建的既有行为。
-- **结果**：提交成功 → item 置 RUNNING，由既有 asset 轮询对账自然完成（`resolve_scene_generation_bindings` 自动选中）；提交失败 → item FAILED（`grid_fallback_submit_failed`），**不再二次降级**，此时后续组按既有 `fail_downstream` 语义判死。
-- **与"quality 宁可失败也不降级"原则的关系**：该原则针对的是**参考图缺失时不得无参考生成**（避免画面一致性崩坏），本降级针对的是**宫格格式失败后换用单图通道**（参考图照常携带、模型快照不变），不违反一致性目标。设计约束修订见 `docs/storyboard/storyboard_quality_strict_act_sequence_design.md`。
-- 状态接口 `_batch_item_summary` 透出 `degraded_from_grid_to_single` 布尔字段供前端/排查感知；前端无需改造（item 走 failed → running → completed 的既有展示路径）。
-- 诊断日志 tag：`[grid-fallback]`。防回归测试：`tests/storyboard/test_storyboard_agent_cli_service.py::test_grid_fallback_*`（8 例）。
+> **商业实现细节不在本文**：效果模式首帧宫格失败后的降级单图直出策略与降级规则（开关、触发条件、单图提交语义、快照兜底与失败收口）。已迁入企业包文档
+> `enterprise/doc/storyboard_three_scene_ops.md` 的「宫格失败降级单图直出（quality 首帧）」。
 
 Existing completed scenes participate in dependencies. For example, if A1 already has a first frame and A2 is missing, A2 can reference A1 without regenerating A1. Existing running scenes also participate; dependent scenes wait until their selected asset has a result URL.
 
@@ -294,11 +261,21 @@ Both timeline and grid views render the same `renderAutoCompleteHeader()` contro
 The button is driven by `state.autoImageBatch`, not by ad-hoc DOM state:
 
 - no active batch and missing first frames: `自动补全未生成分镜`;
-- `submitting=true`: `正在提交补全任务`;
+- `submitting=true`: `正在提交补全任务`（提交前置阶段展示各阶段进度，见下）;
 - active `pending/running` batch: `补全中 {completed}/{target}`;
 - no missing frames: `分镜已全部生成`.
 
 Running buttons use `aria-disabled="true"` and `data-batch-locked="true"` instead of native `disabled`, so a duplicate click can show a clear message without submitting a second request. The target count excludes `already_ready` and `limit_reached` batch items; progress is computed only from real current-round targets (`plan_status in {pending, already_running}`).
+
+### 提交前置：3D 场景覆盖检测与补建（2026-12-01 优化）
+
+> **商业实现细节不在本文**：提交前置阶段的 3D 场景覆盖检测与补建口径（检测门控、补建对象、失败降级）与 3D 机位截图就绪策略。已迁入企业包文档
+> `enterprise/doc/storyboard_three_scene_ops.md` 的「提交前置：3D 场景覆盖检测与补建（2026-12-01 优化）」。
+
+### 分镜 3D 场景补建接口（supplement-three-scene）
+
+> **商业实现细节不在本文**：`POST /api/storyboard/scene/{scene_id}/supplement-three-scene` 的商业生成契约、链式上下文与幂等门控语义。已迁入企业包文档
+> `enterprise/doc/storyboard_three_scene_ops.md` 的「分镜 3D 场景补建接口（supplement-three-scene）」。
 
 Thumbnail status is derived through `getFirstFrameDisplayStatus(scene)`:
 

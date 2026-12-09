@@ -48,6 +48,9 @@ _VIDEO_PROMPT_SOURCE_FIELDS = (
 _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
 _WHITESPACE_RE = re.compile(r"\s+")
+# 画面描述里的道具点名标记（与 storyboard_reference_prompt_service.PROP_TAG_RE
+# 同口径：〖〖道具名〗〗）
+_PROP_FRAME_MARK_RE = re.compile(r"〖〖([^〗]+)〗〗")
 
 
 @dataclass
@@ -340,6 +343,16 @@ def run_rule_qc(
     if not (dialogue_language or "").strip() and not (prompt_language or "").strip():
         dlg_lang_zh = True
     character_names = _character_name_index(parsed_data, known_characters)
+    # 道具显示名 → id（PROP_DESCRIBED_NOT_PRESENT 用：〖〖〗〗 点名按名字对上
+    # props_present 里的 id）
+    prop_id_by_name: Dict[str, str] = {}
+    for prop in parsed_data.get("props") or []:
+        if not isinstance(prop, dict):
+            continue
+        prop_id = str(prop.get("id") or "").strip()
+        prop_name = str(prop.get("name") or "").strip().strip("【】〖〗")
+        if prop_id and prop_name:
+            prop_id_by_name.setdefault(prop_name, prop_id)
     short_dialogue_texts: List[str] = []
 
     for ref, shot, group in _iter_shots(parsed_data):
@@ -483,6 +496,37 @@ def run_rule_qc(
                     shot_ref=ref,
                     field="opening_frame_description",
                     message=f"characters_present 中角色未在首帧描述点名: {', '.join(missing_names[:5])}",
+                ))
+
+        # 画面描述点名（〖〖道具〗〗）的道具必须列入 props_present（2026-12-08
+        # 分镜7「笔记本电脑」案：拆分模型在 props_present 漏写道具，物化器按
+        # 它定可见性——描述抱着笔记本、道具却被标 offscreen，发布道具清单丢件、
+        # 成图审查跟着误判。与 CHAR_NOT_IN_FRAME 同构：点名了就必须在场列表里，
+        # 要么补 props_present，要么把标记从描述里去掉）。物化器另有 info 级
+        # 文本兜底（spatial_materializer.backfill_props_present_from_text），
+        # 本规则在前段把关、不依赖兜底。
+        if ofd:
+            present_props = {
+                str(item or "").strip()
+                for item in (shot.get("props_present") or [])
+                if isinstance(item, (str, int))
+            }
+            missing_props = []
+            for raw_marker in _PROP_FRAME_MARK_RE.findall(ofd):
+                marker_name = str(raw_marker or "").strip()
+                if not marker_name or marker_name in missing_props:
+                    continue
+                prop_id = prop_id_by_name.get(marker_name, "")
+                if not prop_id or prop_id in present_props:
+                    continue
+                missing_props.append(marker_name)
+            if missing_props:
+                issues.append(QcIssue(
+                    code="PROP_DESCRIBED_NOT_PRESENT",
+                    severity="error",
+                    shot_ref=ref,
+                    field="opening_frame_description",
+                    message=f"画面描述点名的道具未列入 props_present: {', '.join(missing_props[:5])}",
                 ))
 
         # 语言：提示词

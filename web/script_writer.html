@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/css/asset_library.css?v=__VERSION__">
     <link rel="stylesheet" href="css/script_writer.css?v=__VERSION__">
     <link rel="stylesheet" href="css/script_writer_library.css?v=__VERSION__">
+    <link rel="stylesheet" href="css/location_world_editor.css?v=__VERSION__">
     <link rel="stylesheet" href="/css/model_catalog.css">
     <link rel="stylesheet" href="/css/subscription.css?v=__VERSION__">
     <!-- Markdown渲染支持 -->
@@ -717,6 +718,13 @@
                             <label class="form-label"><span data-i18n="label_reference_image">参考图片</span></label>
                             <div class="view-image-container" id="view-loc-image-container"></div>
                         </div>
+                        <div class="form-group full-width" id="view-loc-3d-container" style="display: none;">
+                            <label class="form-label"><span data-i18n="label_scene_3d_space">3D 空间</span></label>
+                            <div class="lwe-entry">
+                                <button type="button" class="btn btn-secondary btn-sm" id="view-loc-3d-btn" data-i18n="lwe_btn_view">🌍 查看 3D 空间</button>
+                                <span class="lwe-entry-status" id="view-loc-3d-status"></span>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
@@ -776,10 +784,6 @@
                         <div class="form-group full-width">
                             <label class="form-label"><span data-i18n="label_color_language">色彩语言</span></label>
                             <div class="view-field" id="view-world-color-language"></div>
-                        </div>
-                        <div class="form-group full-width">
-                            <label class="form-label"><span data-i18n="label_composition_preference">构图倾向</span></label>
-                            <div class="view-field" id="view-world-composition-preference"></div>
                         </div>
                         <div class="form-group">
                             <label class="form-label"><span data-i18n="label_created_at">创建时间</span></label>
@@ -1045,6 +1049,18 @@
                             <label class="form-label"><span data-i18n="label_scene_desc">场景描述</span></label>
                             <textarea id="loc-description" class="form-textarea" rows="5" placeholder="详细描述场景环境、氛围、特色等" data-i18n-placeholder="placeholder_loc_desc"></textarea>
                         </div>
+                        <!-- 场景 3D 空间入口（location_3d_space_design.md §5.2）：
+                             世界代码存在 location 数据库行上，场景文件数据不带 db id——
+                             已入库行直接用 db_id，暂存文件按场景名反查（uk_world_name 同名唯一）；
+                             查不到（未入库）时整行不显示。接线见 script_writer.js setupLocationWorldEntry -->
+                        <div class="form-group full-width" id="loc-3d-container" style="display: none;">
+                            <label class="form-label"><span data-i18n="label_scene_3d_space">3D 空间</span></label>
+                            <div class="lwe-entry">
+                                <button type="button" class="btn btn-secondary btn-sm" id="loc-3d-btn">🌍 编辑 3D 空间</button>
+                                <span class="lwe-entry-status" id="loc-3d-status"></span>
+                            </div>
+                            <span class="form-hint" style="font-size: 12px; color: var(--muted, #6b7280); margin-top: 4px; display: block;" data-i18n="hint_scene_3d_space">布景世界由故事板拆分时自动上提，引用本场景的所有分镜共享同一份空间</span>
+                        </div>
                         <div class="form-group full-width">
                             <label class="form-label"><span data-i18n="label_reference_image">参考图片</span></label>
                             <div class="image-upload-container">
@@ -1228,10 +1244,6 @@
                             <label class="form-label"><span data-i18n="label_color_language">色彩语言</span></label>
                             <textarea id="world-color-language" class="form-textarea" rows="3" placeholder="描述世界的主色调和色彩风格" data-i18n-placeholder="placeholder_world_color"></textarea>
                         </div>
-                        <div class="form-group full-width">
-                            <label class="form-label"><span data-i18n="label_composition_preference">构图倾向</span></label>
-                            <textarea id="world-composition-preference" class="form-textarea" rows="3" placeholder="描述世界的构图风格和镜头语言" data-i18n-placeholder="placeholder_world_composition"></textarea>
-                        </div>
                         <div class="form-group">
                             <label class="form-label"><span data-i18n="label_created_at">创建时间</span></label>
                             <input type="text" id="world-created" class="form-input" readonly>
@@ -1376,7 +1388,7 @@
                     <label data-i18n="style_confirm_visual_style">画面风格 (visual_style)</label>
                     <textarea id="confirm-visual-style" class="form-input" rows="3"></textarea>
                 </div>
-                <p class="modal-hint" data-i18n="style_confirm_hint">确认后仅更新画面风格并追加一条识别记录，不会修改构图倾向。</p>
+                <p class="modal-hint" data-i18n="style_confirm_hint">确认后仅更新画面风格并追加一条识别记录。</p>
             </div>
             <div class="modal-footer">
                 <button class="btn btn-secondary" onclick="closeStyleConfirmModal()" data-i18n="cancel">取消</button>
@@ -1731,8 +1743,10 @@
     <script src="/js/sse_client.js?v=__VERSION__"></script>
     <script src="/js/recharge_center.js?v=__VERSION__"></script>
     <script src="/js/asset_library.js?v=__VERSION__"></script>
+    <script src="/js/location_ref_images.js?v=__VERSION__"></script>
     <script src="/js/script_writer.js?v=__VERSION__"></script>
     <script src="/js/script_writer_library.js?v=__VERSION__"></script>
+    <script src="/js/storyboard/location_world_editor.js?v=__VERSION__"></script>
     <!-- 导入剧本弹窗 -->
     <div id="import-script-modal" class="modal">
         <div class="modal-overlay" onclick="closeImportScriptModal()"></div>

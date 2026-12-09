@@ -204,6 +204,33 @@ class TestVLLMClient(unittest.TestCase):
 
     @patch('llm.vllm_client.get_dynamic_config_value')
     @patch('llm.vllm_client.OpenAI')
+    def test_request_max_retries_uses_with_options(self, mock_openai_class, mock_config):
+        """request_max_retries=0 → client.with_options(max_retries=0)；默认 None 不调用"""
+        mock_config.side_effect = _config_side_effect()
+        mock_openai = _mock_openai_response()
+        mock_openai.with_options.return_value = mock_openai
+        mock_openai_class.return_value = mock_openai
+
+        from llm.vllm_client import VLLMClient
+        client = VLLMClient()
+
+        client.call_api(
+            model="vllm:qwen3.8:27b",
+            messages=[{"role": "user", "content": "Hello"}],
+            request_max_retries=0,
+        )
+        mock_openai.with_options.assert_called_once_with(max_retries=0)
+
+        # 默认 None：不调用 with_options，保持 SDK 默认重试行为
+        mock_openai.with_options.reset_mock()
+        client.call_api(
+            model="vllm:qwen3.8:27b",
+            messages=[{"role": "user", "content": "Hello"}],
+        )
+        mock_openai.with_options.assert_not_called()
+
+    @patch('llm.vllm_client.get_dynamic_config_value')
+    @patch('llm.vllm_client.OpenAI')
     def test_thinking_disabled(self, mock_openai_class, mock_config):
         """llm.vllm.enable_thinking=false 且调用方未开时不下发思考"""
         mock_config.side_effect = _config_side_effect({('llm', 'vllm', 'enable_thinking'): False})

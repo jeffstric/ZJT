@@ -18,6 +18,7 @@
 """
 import time
 import unittest
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -55,6 +56,7 @@ def _make_task(task_key="grid:7:1:501", user_id=7, **overrides):
         auth_token="snapshot-token",
         prompt="a prompt",
         task_config_id=26,
+        updated_at=datetime(2026, 12, 6, 12, 0, 0),
     )
     kwargs.update(overrides)
     return SimpleNamespace(**kwargs)
@@ -87,7 +89,7 @@ class _GridSessionHarness(unittest.TestCase):
                 patch.object(grid_mod, "resolve_background_session",
                              side_effect=lambda user_id: session) as mock_resolve, \
                 patch.object(grid_mod.GridImageTasksModel, "get_pending_tasks", return_value=list(tasks)), \
-                patch.object(grid_mod.GridImageTasksModel, "increment_try_count") as mock_increment, \
+                patch.object(grid_mod.GridImageTasksModel, "increment_try_count", return_value=1) as mock_increment, \
                 patch.object(grid_mod.GridImageTasksModel, "update_status") as mock_update, \
                 patch.object(grid_mod, "_update_task_status_file"), \
                 patch.object(grid_mod, "_mark_storyboard_grid_batch_items_failed") as mock_batch_failed, \
@@ -110,6 +112,7 @@ class TestPollUsesCurrentSessionToken(_GridSessionHarness):
 
     def test_poll_sends_current_token_in_authorization_header(self):
         task = _make_task()
+        expected_try_count = task.try_count  # CAS 传的是递增前的快照值
 
         calls = self._poll([task], _session(OK))
 
@@ -125,7 +128,7 @@ class TestPollUsesCurrentSessionToken(_GridSessionHarness):
             calls.get.call_args.kwargs["headers"],
             {"Authorization": "Bearer fresh-token"},
         )
-        calls.increment.assert_called_once_with(task.task_key)
+        calls.increment.assert_called_once_with(task.task_key, task.updated_at, expected_try_count)
         calls.success.assert_called_once()
 
     def test_snapshot_token_is_never_sent(self):
@@ -238,10 +241,11 @@ class TestSessionResolutionScope(_GridSessionHarness):
     def test_mock_shortcut_bypasses_session_resolution(self):
         """E2E 挡板任务不对应真实用户会话：短路完成，不做会话解析。"""
         task = _make_task(project_id="mock_task_grid1")
+        expected_try_count = task.try_count  # CAS 传的是递增前的快照值
         with patch("task.mock_interceptor.is_mock_enabled", return_value=True), \
                 patch.object(grid_mod, "resolve_background_session") as mock_resolve, \
                 patch.object(grid_mod.GridImageTasksModel, "get_pending_tasks", return_value=[task]), \
-                patch.object(grid_mod.GridImageTasksModel, "increment_try_count") as mock_increment, \
+                patch.object(grid_mod.GridImageTasksModel, "increment_try_count", return_value=1) as mock_increment, \
                 patch.object(grid_mod.GridImageTasksModel, "update_status"), \
                 patch.object(grid_mod, "_update_task_status_file"), \
                 patch.object(grid_mod, "_cleanup_orphan_grid_split_steps"), \
@@ -253,7 +257,7 @@ class TestSessionResolutionScope(_GridSessionHarness):
         mock_get.assert_not_called()
         mock_success.assert_called_once()
         # 挡板任务的 try_count / PROCESSING 等原有行为不变
-        mock_increment.assert_called_once_with(task.task_key)
+        mock_increment.assert_called_once_with(task.task_key, task.updated_at, expected_try_count)
         self.assertEqual(task.try_count, 2)
 
     def test_try_count_timeout_clears_session_marker(self):

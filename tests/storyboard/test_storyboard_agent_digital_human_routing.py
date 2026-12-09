@@ -27,7 +27,6 @@ def test_digital_human_scene_prompt_forces_scene_scoped_digital_human_tool():
     )
     storyboard = SimpleNamespace(
         style="写实",
-        composition_preference="近景",
         workflow_ratio="16:9",
     )
 

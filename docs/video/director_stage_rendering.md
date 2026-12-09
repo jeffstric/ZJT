@@ -39,7 +39,7 @@ video_workflow.html
 
 ## 2. 程序化人偶几何
 
-男人体型优先使用 `male_base_mesh.glb`。女人、小孩、胖子、瘦子，以及 GLB 未就绪或构建失败时，由 `buildPuppetRig` 按体型 profile 拼装。关节 Group 保持独立，不把整只人偶合并成一个网格，否则姿态旋转轴会失效。
+男人体型优先使用 `manny_mannequin.glb`（UE5 Manny 人台，CC-BY 4.0 © sketchpunk，资产档案见 [manny_mannequin_asset.md](./manny_mannequin_asset.md)）。女人、小孩、胖子、瘦子，以及 GLB 未就绪或构建失败时，由 `buildPuppetRig` 按体型 profile 拼装。关节 Group 保持独立，不把整只人偶合并成一个网格，否则姿态旋转轴会失效。
 
 躯干、四肢、头、脚使用 `LatheGeometry`。Lathe 在 phi 接缝处顶点是两份，`weldLatheSeam` 把两侧法线焊平。肘甲和膝甲走 `roundedJoint()`。
 

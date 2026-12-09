@@ -1216,9 +1216,6 @@ class FileManager:
             if world_data.get('color_language'):
                 context += f"**色彩语言**:\n{world_data.get('color_language')}\n\n"
             
-            if world_data.get('composition_preference'):
-                context += f"**构图倾向**:\n{world_data.get('composition_preference')}\n\n"
-            
             context += "---\n\n"
         
         # 角色卡信息

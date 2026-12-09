@@ -59,8 +59,7 @@
       },
       style: {
         name: '',
-        referenceImageUrl: '',
-        compositionPreference: ''
+        referenceImageUrl: ''
       },
       defaultWorldId: null,
       worldCharacters: [],

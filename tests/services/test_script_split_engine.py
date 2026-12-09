@@ -10,6 +10,7 @@ from config.constant import ScriptSplitConstants
 from model.script_split_segment import ScriptSplitSegment
 from model.script_split_task import ScriptSplitTask
 from services import script_split_engine
+from services.storyboard_spatial.three_framing import ring_degrees
 
 
 PLAN_ANCHORS = [
@@ -21,6 +22,26 @@ PLAN_ANCHORS = [
         "content": "INT. ROOM - DAY",
     }
 ]
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _register_enterprise_spatial_provider(monkeypatch):
+    """3D 商业实现已迁 enterprise 包：本文件经主仓编排层触发商业链路，
+    统一注册真实 Provider 并放行许可证 gate（本地无许可证）。"""
+    import enterprise.services.license.runtime as license_runtime_module
+
+    monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
+    from enterprise.services.storyboard_spatial.provider import (
+        EnterpriseStoryboardSpatialProvider,
+    )
+    from services.storyboard_spatial import provider as spatial_provider_module
+
+    monkeypatch.setattr(
+        spatial_provider_module, "_provider", EnterpriseStoryboardSpatialProvider()
+    )
 
 
 def _segment_plan():
@@ -368,6 +389,7 @@ def test_quality_parallel_batch_starts_multiple_segments_together(monkeypatch):
 
     async def fake_generate(
         _task, _segment=None, _parallel_child=False, _all_segments=None,
+        step_deadline=None,
     ):
         assert _parallel_child is True
         assert _all_segments == segments
@@ -701,7 +723,12 @@ def _prepare_segment_generation_test(monkeypatch, task, segment):
         "get_completed",
         lambda _task_id: [],
     )
-    for method_name in ("mark_generating", "save_failure", "save_success"):
+    for method_name in (
+        "mark_generating",
+        "save_failure",
+        "save_success",
+        "save_post_processing_checkpoint",
+    ):
         monkeypatch.setattr(
             script_split_engine.ScriptSplitSegmentModel,
             method_name,
@@ -826,6 +853,95 @@ def test_disabled_qc_skips_local_and_agent_checks(monkeypatch):
 
     assert len(saved) == 1
     assert saved[0][0][2] is parsed
+
+
+def test_space_review_waits_for_the_next_tick(monkeypatch):
+    """导演台开启时，第一拍只落检查点；下一拍只做一次坐标回看，不再拆段。"""
+    code = (
+        "startScene('走廊');\n"
+        "makeActor('哈利', 0, 0, {facing: 90, pose: 0.62});\n"
+        "makeProp('南瓜灯', 0.42, 0.06, {id: 'prop_001', y: 0.45});\n"
+        "setCamera(-1.9, 1.25, 1.5, 5.5, 0.75, 0, 50);\n"
+    )
+    parsed = {
+        "characters": [],
+        "locations": [],
+        "props": [],
+        "spatial_world": {"space_units": []},
+        "shot_groups": [{"shots": [{"three_scene_code": code}]}],
+    }
+    segment = ScriptSplitSegment(
+        task_id=91,
+        segment_index=1,
+        segment_id="seg_0001",
+        source_block_ids=["block_0001"],
+        source_content="短剧本",
+    )
+    task = ScriptSplitTask(
+        id=91,
+        request_config={"enable_qc": False, "enable_director_stage": True},
+        accepted_registry_json={},
+        continuity_state_json={},
+        total_segment_count=1,
+        completed_segment_count=0,
+    )
+    parse_calls = []
+    review_calls = []
+    failures = []
+    successes = []
+
+    async def fake_parse(**kwargs):
+        parse_calls.append(kwargs)
+        return parsed
+
+    def fake_review(_cfg, _task, digest, _request_timeout=None):
+        review_calls.append(digest)
+        return (
+            '{"shots":[{"index":0,"props":[{"id":"prop_001","y":0.56}]}]}'
+        )
+
+    def fake_save_failure(_task_id, _segment_index, errors, **kwargs):
+        failures.append(errors)
+        segment.attempt_count += 1
+        segment.validation_errors = errors
+        if kwargs.get("parsed_result") is not None:
+            segment.parsed_result_json = kwargs["parsed_result"]
+
+    monkeypatch.setattr(script_parser, "parse_script_to_shots", fake_parse)
+    monkeypatch.setattr(script_split_engine, "_call_space_review_llm", fake_review)
+    _prepare_segment_generation_test(monkeypatch, task, segment)
+    monkeypatch.setattr(
+        script_split_engine.ScriptSplitSegmentModel,
+        "save_failure",
+        fake_save_failure,
+    )
+    monkeypatch.setattr(
+        script_split_engine.ScriptSplitSegmentModel,
+        "save_success",
+        lambda *args, **kwargs: successes.append((args, kwargs)),
+    )
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert len(parse_calls) == 1
+    assert review_calls == []
+    assert successes == []
+    assert failures[0][0]["code"] == "space_review_pending"
+    assert failures[0][0]["_space_review"] == 1
+    assert failures[0][0]["_qc_round"] == 0
+    assert failures[0][0]["_call_failure_count"] == 0
+    assert failures[0][0]["_character_hard_round"] == 0
+    assert "y: 0.45" in segment.get_parsed_result()["shot_groups"][0]["shots"][0]["three_scene_code"]
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert len(parse_calls) == 1
+    assert len(review_calls) == 1
+    assert "左膝" in review_calls[0]
+    assert len(successes) == 1
+    saved_code = successes[0][0][2]["shot_groups"][0]["shots"][0]["three_scene_code"]
+    assert "makeProp('南瓜灯', 0.42, 0.06" in saved_code
+    assert "y: 0.56" in saved_code
 
 
 def test_character_prompt_hard_gate_runs_when_qc_disabled_and_never_completes(monkeypatch):
@@ -2331,3 +2447,621 @@ class TestDirectorStageSwitch:
         """开启时不下发 enable_three_scene_code（下游默认按生成处理）。"""
         ctx = self._context(monkeypatch, {"enable_director_stage": True})
         assert "enable_three_scene_code" not in ctx
+        assert "locked_prop_builds" not in ctx
+        assert "locked_prop_entries" not in ctx
+
+    def test_segment_context_carries_workflow_ratio_text(self, monkeypatch):
+        """画幅原文随宽高比一起下发：拆分提示词的竖屏同框约束要写
+        「本故事板画幅 9:16」（宽高比只是数字，拼不回原文）。"""
+        ctx = self._context(
+            monkeypatch, {"enable_director_stage": True, "workflow_ratio": "9:16"},
+        )
+        assert ctx["three_code_aspect"] == 9 / 16
+        assert ctx["workflow_ratio"] == "9:16"
+        blank = self._context(monkeypatch, {"enable_director_stage": True})
+        assert "three_code_aspect" not in blank and "workflow_ratio" not in blank
+
+    def test_segment_context_locks_previous_prop_ids(self, monkeypatch):
+        code = (
+            "startScene('走廊');\n"
+            "makeProp('被踩瘪的南瓜灯', 1.05, 17.65, "
+            "{id: 'prop_001', y: 0.45, build: function (group) { group.add(1); }});\n"
+            "makeProp('糖果', 1.2, 17.5, "
+            "{id: 'prop_002', y: 0.5, build: function (group) { group.add(2); }});\n"
+        )
+
+        class _Prev:
+            def get_parsed_result(self):
+                return {"shot_groups": [{"shots": [{"three_scene_code": code}]}]}
+
+        monkeypatch.setattr(
+            script_split_engine.ScriptSplitSegmentModel,
+            "get_completed",
+            lambda task_id: [_Prev()],
+        )
+        task = _planning_task(request_config={"enable_director_stage": True})
+        seg = SimpleNamespace(
+            segment_id="seg_0002",
+            segment_index=1,
+            get_block_ids=lambda: ["block_0001"],
+        )
+        registry = SimpleNamespace(to_context=lambda: {}, id_reservations=lambda: {})
+        ctx = script_split_engine._build_segment_context(task, seg, registry)
+        assert ctx["locked_prop_entries"] == [
+            ("prop_001", "被踩瘪的南瓜灯"),
+            ("prop_002", "糖果"),
+        ]
+        assert "function" in ctx["locked_prop_builds"][0][2]
+        assert ctx["previous_three_scene_code"] == code.strip()
+
+    def test_segment_context_skips_prop_lock_when_director_off(self, monkeypatch):
+        class _Prev:
+            def get_parsed_result(self):
+                return {"shot_groups": [{"shots": [{
+                    "three_scene_code": "makeProp('魔杖', 1, 1, {id: 'prop_003', y: 0.5});",
+                }]}]}
+
+        monkeypatch.setattr(
+            script_split_engine.ScriptSplitSegmentModel,
+            "get_completed",
+            lambda task_id: [_Prev()],
+        )
+        task = _planning_task(request_config={"enable_director_stage": False})
+        seg = SimpleNamespace(
+            segment_id="seg_0002",
+            segment_index=1,
+            get_block_ids=lambda: ["block_0001"],
+        )
+        registry = SimpleNamespace(to_context=lambda: {}, id_reservations=lambda: {})
+        ctx = script_split_engine._build_segment_context(task, seg, registry)
+        assert ctx.get("enable_three_scene_code") is False
+        assert "locked_prop_builds" not in ctx
+        assert "locked_prop_entries" not in ctx
+        assert "previous_three_scene_code" not in ctx
+
+    def test_lock_prop_builds_assigns_distinct_ids(self):
+        parsed = {"shot_groups": [{"shots": [{
+            "three_scene_code": (
+                "startScene('走廊');\n"
+                "makeProp('糖果', 1, 2, {y: 0.4, build: function (group) { group.add(1); }});\n"
+                "makeProp('糖果', 2, 2, {y: 0.4, build: function (group) { group.add(2); }});\n"
+            ),
+        }]}]}
+        changed = script_split_engine._lock_prop_builds(parsed, {})
+        code = parsed["shot_groups"][0]["shots"][0]["three_scene_code"]
+        assert changed == 1
+        assert "id: 'p3d_1'" in code
+        assert "id: 'p3d_2'" in code
+
+    def test_lock_prop_builds_second_shot_reuses_first_id(self):
+        parsed = {"shot_groups": [{"shots": [
+            {"three_scene_code": (
+                "startScene('走廊');\n"
+                "makeProp('糖果', 1, 2, {id: 'prop_002', y: 0.4, "
+                "build: function (group) { group.add(1); }});\n"
+            )},
+            {"three_scene_code": (
+                "makeProp('糖果', 3, 4, {y: 0.5, "
+                "build: function (group) { group.add(9); }});\n"
+            )},
+        ]}]}
+        script_split_engine._lock_prop_builds(parsed, {})
+        second = parsed["shot_groups"][0]["shots"][1]["three_scene_code"]
+        assert "moveProp('prop_002', 3, 4, {y: 0.5})" in second
+        assert "group.add(9)" not in second
+
+    def test_lock_prop_builds_skipped_when_three_code_disabled(self):
+        parsed = {"shot_groups": [{"shots": [{
+            "three_scene_code": "makeProp('糖果', 1, 2, {y: 0.4});",
+        }]}]}
+        changed = script_split_engine._lock_prop_builds(
+            parsed, {"enable_three_scene_code": False},
+        )
+        assert changed == 0
+        assert "p3d_" not in parsed["shot_groups"][0]["shots"][0]["three_scene_code"]
+
+
+# ---- 3D 空间回看：场景范围 / 画幅下发 + 空补丁告警（2026-11-25 真机故事板18 分镜4/5） ----
+
+def test_space_review_digest_carries_scene_bounds_and_ratio(monkeypatch):
+    """回看摘要带上画幅原文与场景布景范围：回看模型改机位 / 站位时知道墙在哪、
+    竖屏里两人并排要留多宽。"""
+    seen = {}
+
+    def fake_digest(parsed, seed=None, aspect=None, seed_chain_codes=None,
+                    scene_worlds=None, ratio_text=""):
+        seen.update(aspect=aspect, scene_worlds=scene_worlds, ratio_text=ratio_text)
+        return "digest"
+
+    monkeypatch.setattr(script_split_engine, "build_space_digest", fake_digest)
+    monkeypatch.setattr(
+        script_split_engine, "_call_space_review_llm",
+        lambda cfg, task, digest, request_timeout=None: "",
+    )
+    monkeypatch.setattr(
+        script_split_engine, "apply_review_response", lambda parsed, text, seed: parsed,
+    )
+    monkeypatch.setattr(
+        script_split_engine, "verify_frame_coverage",
+        lambda parsed, seed, aspect=None: [],
+    )
+    worlds = [{"name": "保安更衣室", "world_code": "makeStage('地面', 6, 9, 0, 0, {h: 0.05});"}]
+    parsed = {"shot_groups": []}
+    result = asyncio.run(script_split_engine._run_three_space_review(
+        SimpleNamespace(id=91),
+        SimpleNamespace(segment_id="seg_0002"),
+        parsed,
+        {
+            "three_code_aspect": 9 / 16,
+            "workflow_ratio": "9:16",
+            "location_worlds": worlds,
+        },
+        {},
+    ))
+    assert result is parsed
+    assert seen == {"aspect": 9 / 16, "scene_worlds": worlds, "ratio_text": "9:16"}
+
+
+def test_space_review_llm_warns_when_reasoning_starves_the_patch(monkeypatch, caplog):
+    """推理模型的思维链计入 max_tokens：推理把额度耗尽时正文为空。返回空串
+    并告警，不再静默成「无需修改」。输出额度提到 163840 后仍保留该告警，
+    防止供应商上限或异常长推理再次造成空补丁。"""
+    import logging
+
+    calls = {}
+
+    class _Client:
+        def call_api(self, **kwargs):
+            calls.update(kwargs)
+            message = SimpleNamespace(
+                content="", reasoning_content="推演" * 5000, tool_calls=None,
+            )
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    monkeypatch.setattr(
+        script_split_engine, "get_llm_client", lambda model, vendor_id=None: _Client(),
+    )
+    with caplog.at_level(logging.WARNING, logger="services.script_split_engine"):
+        text = script_split_engine._call_space_review_llm(
+            {"model": "deepseek-v4-flash", "enable_thinking": True},
+            SimpleNamespace(id=91),
+            "digest",
+        )
+    assert text == ""
+    assert calls["max_tokens"] == ScriptSplitConstants.SPACE_REVIEW_MAX_OUTPUT_TOKENS
+    assert ScriptSplitConstants.SPACE_REVIEW_MAX_OUTPUT_TOKENS == 163840
+    # 回看禁 SDK 隐式重试：正常时间边界靠传输 timeout + request_max_retries=0
+    assert calls["request_max_retries"] == 0
+    assert calls["request_timeout"] == ScriptSplitConstants.SPACE_REVIEW_TIMEOUT_SECONDS
+    assert any("空补丁" in record.getMessage() for record in caplog.records)
+
+
+def test_space_review_llm_returns_patch_without_warning_when_model_answers(monkeypatch, caplog):
+    """正文非空（含模型明确回 {"shots":[]}）：不告警，原样返回。"""
+    import logging
+
+    class _Client:
+        def call_api(self, **kwargs):
+            message = SimpleNamespace(
+                content='{"shots":[]}', reasoning_content="想一想", tool_calls=None,
+            )
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    monkeypatch.setattr(
+        script_split_engine, "get_llm_client", lambda model, vendor_id=None: _Client(),
+    )
+    with caplog.at_level(logging.WARNING, logger="services.script_split_engine"):
+        text = script_split_engine._call_space_review_llm(
+            {"model": "deepseek-v4-flash"}, SimpleNamespace(id=91), "digest",
+        )
+    assert text == '{"shots":[]}'
+    assert not [record for record in caplog.records if "空补丁" in record.getMessage()]
+
+
+def test_repair_three_scene_framing_rewrites_camera_from_structured_orbit():
+    """首稿 setCamera 在角色背后，但 orbit=0 时最终机位必须回到脸前。"""
+    parsed = {
+        "characters": [],
+        "shot_groups": [{"shots": [{
+            "shot_id": "s001",
+            "three_scene_code": (
+                "startScene('更衣室');\n"
+                "makeActor('李卫国', 0, 0, {facing: 90});\n"
+                "setCamera(-2, 1.6, 0, 0, 1.2, 0, 45);"
+            ),
+            "spatial_layout": {
+                "camera_anchor": {
+                    "relative_to_character": {
+                        "name": "李卫国",
+                        "orbit_degrees": 0,
+                    }
+                }
+            },
+        }]}],
+    }
+
+    repaired = script_split_engine._repair_three_scene_framing(parsed, {})
+
+    assert repaired == 1
+    camera = script_split_engine.parse_three_code(
+        parsed["shot_groups"][0]["shots"][0]["three_scene_code"]
+    )["camera"]
+    assert camera["eye"] == pytest.approx((2.0, 1.6, 0.0))
+    assert ring_degrees(camera["eye"], (0.0, 0.0), 90.0) == pytest.approx(0.0)
+
+
+def test_camera_orbit_structure_validation_blocks_missing_orbit():
+    parsed = {
+        "shot_groups": [{"shots": [{
+            "shot_id": "s001",
+            "spatial_layout": {
+                "camera_anchor": {
+                    "relative_to_character": {"name": "李卫国"}
+                }
+            },
+        }]}],
+    }
+
+    errors = script_split_engine.validate_camera_orbit_structure(parsed)
+
+    assert [error["code"] for error in errors] == ["camera_orbit_missing"]
+    assert errors[0]["severity"] == "error"
+
+
+def test_camera_orbit_structure_validation_skips_empty_anchor():
+    """无在场角色镜头的 relative_to_character={} 不触发硬门禁（2026-12-07 task 313）。"""
+    parsed = {
+        "shot_groups": [{"shots": [
+            {
+                "shot_id": "s001",
+                "characters_present": [],
+                "spatial_layout": {
+                    "camera_anchor": {"relative_to_character": {}}
+                },
+            },
+            {
+                "shot_id": "s002",
+                "spatial_layout": {
+                    "camera_anchor": {"relative_to_character": None}
+                },
+            },
+            {
+                "shot_id": "s003",
+                "spatial_layout": {"camera_anchor": {}},
+            },
+        ]}],
+    }
+
+    assert script_split_engine.validate_camera_orbit_structure(parsed) == []
+
+
+# ===== 2026-12-04 第12项：回看 post-processing 检查点 + 单步统一预算 =====
+
+_REVIEW_CODE = (
+    "startScene('走廊');\n"
+    "makeActor('哈利', 0, 0, {facing: 90, pose: 0.62});\n"
+    "makeProp('南瓜灯', 0.42, 0.06, {id: 'prop_001', y: 0.45});\n"
+    "setCamera(-1.9, 1.25, 1.5, 5.5, 0.75, 0, 50);\n"
+)
+
+
+def _review_parsed():
+    return {
+        "characters": [],
+        "locations": [],
+        "props": [],
+        "spatial_world": {"space_units": []},
+        "shot_groups": [{"shots": [{"three_scene_code": _REVIEW_CODE}]}],
+    }
+
+
+def _review_task():
+    return ScriptSplitTask(
+        id=91,
+        request_config={"enable_qc": False, "enable_director_stage": True},
+        accepted_registry_json={},
+        continuity_state_json={},
+        total_segment_count=1,
+        completed_segment_count=0,
+    )
+
+
+def _pending_segment():
+    return ScriptSplitSegment(
+        task_id=91,
+        segment_index=1,
+        segment_id="seg_0001",
+        source_block_ids=["block_0001"],
+        source_content="短剧本",
+        attempt_count=1,
+        validation_errors=[{
+            "code": "space_review_pending",
+            "severity": "info",
+            "message": "3D 空间已生成，下一轮对照实测坐标修订",
+            "_space_review": 1,
+            "_qc_round": 0,
+            "_call_failure_count": 0,
+            "_character_hard_round": 0,
+        }],
+        parsed_result_json=_review_parsed(),
+    )
+
+
+def test_step_budget_constants_fit_within_worker_step_timeout():
+    """预算关系（config/constant.py）：校对总预算/回看上限 + 落库QC预留 +
+    安全余量都必须小于 540s 看门狗，保证检查点写入先于看门狗完成。"""
+    reserve = (
+        ScriptSplitConstants.SEGMENT_STORE_QC_RESERVE_SECONDS
+        + ScriptSplitConstants.WORKER_STEP_BUDGET_MARGIN_SECONDS
+    )
+    assert reserve > 0
+    assert (
+        ScriptSplitConstants.DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS + reserve
+        < ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS
+    )
+    assert (
+        ScriptSplitConstants.SPACE_REVIEW_TIMEOUT_SECONDS + reserve
+        < ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS
+    )
+
+
+def test_step_budget_helpers_share_absolute_deadline():
+    """回看取自身上限与剩余预算较小值；QC 只使用剩余时间；无 deadline 时
+    维持旧常量行为。"""
+    async def _check():
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS
+        review = script_split_engine._review_timeout_seconds(deadline)
+        assert review == min(
+            ScriptSplitConstants.SPACE_REVIEW_TIMEOUT_SECONDS,
+            ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS
+            - ScriptSplitConstants.DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS
+            - ScriptSplitConstants.SEGMENT_STORE_QC_RESERVE_SECONDS
+            - ScriptSplitConstants.WORKER_STEP_BUDGET_MARGIN_SECONDS,
+        )
+        budget = script_split_engine._desc_reconcile_budget_seconds(deadline)
+        assert 0 < budget <= ScriptSplitConstants.DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS
+        qc = script_split_engine._qc_timeout_seconds(deadline)
+        assert 0 < qc <= (
+            ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS
+            - ScriptSplitConstants.WORKER_STEP_BUDGET_MARGIN_SECONDS
+        )
+        # deadline 耗尽：回看/校对预算 <= 0（调用方 fail-open 跳过），QC 兜底 1s
+        exhausted = loop.time() - 1
+        assert script_split_engine._review_timeout_seconds(exhausted) <= 0
+        assert script_split_engine._desc_reconcile_budget_seconds(exhausted) <= 0
+        assert script_split_engine._qc_timeout_seconds(exhausted) == 1.0
+        # 无 deadline（旧调用方/测试）：维持旧常量行为
+        assert script_split_engine._review_timeout_seconds(None) == (
+            ScriptSplitConstants.SPACE_REVIEW_TIMEOUT_SECONDS
+        )
+        assert script_split_engine._qc_timeout_seconds(None) == (
+            ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS
+        )
+
+    asyncio.run(_check())
+
+
+def test_reconcile_desc_sides_skipped_when_step_budget_exhausted(monkeypatch):
+    """校对预算耗尽 → fail-open 跳过（不发 LLM 调用）；预算充足时按剩余
+    deadline 收窄 total_budget_seconds 传给校对器。"""
+    called = []
+
+    async def fake_reconcile(parsed, **kwargs):
+        called.append(kwargs)
+        return 0
+
+    # desc_side_reconciler 已迁 enterprise 包：引擎经门面 Provider 委托，
+    # Provider 每次从子模块读属性，patch 打在子模块上才能拦截。
+    import enterprise.services.storyboard_spatial.desc_side_reconciler as _reconciler_mod
+    monkeypatch.setattr(
+        _reconciler_mod, "reconcile_desc_sides", fake_reconcile,
+    )
+
+    async def _run():
+        loop = asyncio.get_running_loop()
+        exhausted = loop.time() - 1
+        result = await script_split_engine._reconcile_desc_sides(
+            {"shot_groups": []}, {}, {},
+            SimpleNamespace(id=1, auth_token=None),
+            step_deadline=exhausted,
+        )
+        assert result == 0
+        assert called == []
+        deadline = loop.time() + ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS
+        await script_split_engine._reconcile_desc_sides(
+            {"shot_groups": []}, {}, {},
+            SimpleNamespace(id=1, auth_token=None),
+            step_deadline=deadline,
+        )
+
+    asyncio.run(_run())
+    assert len(called) == 1
+    assert 0 < called[0]["total_budget_seconds"] <= (
+        ScriptSplitConstants.DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS
+    )
+
+
+def test_space_review_done_checkpoint_saved_before_reconcile_and_qc(monkeypatch):
+    """回看返回并 framing 后、描述校对/QC 前，立即保存已补丁 parsed + done
+    标记（不增加 attempt_count 的 post-processing 检查点）。"""
+    segment = _pending_segment()
+    task = _review_task()
+    events = []
+
+    def fake_review(_cfg, _task, digest, _request_timeout=None):
+        return '{"shots":[{"index":0,"props":[{"id":"prop_001","y":0.56}]}]}'
+
+    def fake_checkpoint(_task_id, _segment_index, errors, parsed_result=None):
+        events.append(("checkpoint", errors, parsed_result))
+
+    async def fake_reconcile(_task, _seg, _parsed, _ctx, _cfg, step_deadline=None):
+        events.append(("reconcile", None, None))
+
+    async def fake_store(**kwargs):
+        events.append(("store", None, kwargs["parsed"]))
+
+    monkeypatch.setattr(script_split_engine, "_call_space_review_llm", fake_review)
+    _prepare_segment_generation_test(monkeypatch, task, segment)
+    monkeypatch.setattr(
+        script_split_engine.ScriptSplitSegmentModel,
+        "save_post_processing_checkpoint",
+        fake_checkpoint,
+    )
+    monkeypatch.setattr(
+        script_split_engine, "_reconcile_desc_sides_logged", fake_reconcile,
+    )
+    monkeypatch.setattr(script_split_engine, "_store_parsed_segment", fake_store)
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert [event[0] for event in events] == ["checkpoint", "reconcile", "store"]
+    checkpoint_errors = events[0][1]
+    assert any(
+        error.get("code") == "space_review_done" and error.get("_space_review_done")
+        for error in checkpoint_errors
+    )
+    # pending 标记已被 done 取代，避免恢复时重复付费回看
+    assert not any(
+        error.get("code") == "space_review_pending" or error.get("_space_review")
+        for error in checkpoint_errors
+    )
+    # 落库的是回看补丁后的 parsed（y: 0.56），不是首稿（y: 0.45）
+    saved_code = events[0][2]["shot_groups"][0]["shots"][0]["three_scene_code"]
+    assert "y: 0.56" in saved_code
+    assert events[2][2] is events[0][2]
+
+
+def test_space_review_done_resume_after_pause_skips_parse_and_review(monkeypatch):
+    """看门狗在回看补丁落库后、校对/落库完成前暂停：恢复时凭 done 直接从
+    已补丁 parsed 续跑，首稿 parse 与付费回看各只发生一次。"""
+    parsed = _review_parsed()
+    segment = ScriptSplitSegment(
+        task_id=91,
+        segment_index=1,
+        segment_id="seg_0001",
+        source_block_ids=["block_0001"],
+        source_content="短剧本",
+    )
+    task = _review_task()
+    parse_calls = []
+    review_calls = []
+    store_calls = []
+
+    async def fake_parse(**kwargs):
+        parse_calls.append(kwargs)
+        return parsed
+
+    def fake_review(_cfg, _task, digest, _request_timeout=None):
+        review_calls.append(digest)
+        return '{"shots":[{"index":0,"props":[{"id":"prop_001","y":0.56}]}]}'
+
+    def fake_save_failure(_task_id, _segment_index, errors, **kwargs):
+        segment.attempt_count += 1
+        segment.validation_errors = errors
+        if kwargs.get("parsed_result") is not None:
+            segment.parsed_result_json = kwargs["parsed_result"]
+
+    def fake_checkpoint(_task_id, _segment_index, errors, parsed_result=None):
+        segment.validation_errors = errors
+        if parsed_result is not None:
+            segment.parsed_result_json = parsed_result
+
+    async def fake_reconcile(_task, _seg, _parsed, _ctx, _cfg, step_deadline=None):
+        return None
+
+    async def fake_store(**kwargs):
+        store_calls.append(kwargs)
+        if len(store_calls) == 1:
+            # 模拟看门狗在校对/落库阶段到点暂停
+            raise asyncio.TimeoutError
+
+    monkeypatch.setattr(script_parser, "parse_script_to_shots", fake_parse)
+    monkeypatch.setattr(script_split_engine, "_call_space_review_llm", fake_review)
+    _prepare_segment_generation_test(monkeypatch, task, segment)
+    monkeypatch.setattr(
+        script_split_engine.ScriptSplitSegmentModel, "save_failure", fake_save_failure,
+    )
+    monkeypatch.setattr(
+        script_split_engine.ScriptSplitSegmentModel,
+        "save_post_processing_checkpoint",
+        fake_checkpoint,
+    )
+    monkeypatch.setattr(
+        script_split_engine, "_reconcile_desc_sides_logged", fake_reconcile,
+    )
+    monkeypatch.setattr(script_split_engine, "_store_parsed_segment", fake_store)
+
+    # tick 1：首稿 parse → space_review_pending 检查点
+    asyncio.run(script_split_engine.step_generate_segment(task))
+    assert len(parse_calls) == 1
+    assert review_calls == []
+
+    # tick 2：付费回看 → done 检查点落库；随后模拟看门狗暂停
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(script_split_engine.step_generate_segment(task))
+    assert len(review_calls) == 1
+    assert any(
+        error.get("code") == "space_review_done"
+        for error in segment.get_validation_errors()
+    )
+
+    # tick 3（恢复）：识别 done，直接从已补丁 parsed 续跑——不再 parse/回看
+    asyncio.run(script_split_engine.step_generate_segment(task))
+    assert len(parse_calls) == 1
+    assert len(review_calls) == 1
+    assert len(store_calls) == 2
+    saved_code = store_calls[-1]["parsed"]["shot_groups"][0]["shots"][0]["three_scene_code"]
+    assert "y: 0.56" in saved_code
+
+
+def test_space_review_failure_marks_done_and_is_not_retried(monkeypatch):
+    """回看 LLM 失败 fail-open 保留第一稿，同样落 done：恢复后不再重复付费回看。"""
+    segment = _pending_segment()
+    task = _review_task()
+    review_calls = []
+    store_calls = []
+
+    def fake_review(_cfg, _task, digest, _request_timeout=None):
+        review_calls.append(digest)
+        raise RuntimeError("upstream 5xx")
+
+    def fake_checkpoint(_task_id, _segment_index, errors, parsed_result=None):
+        segment.validation_errors = errors
+        if parsed_result is not None:
+            segment.parsed_result_json = parsed_result
+
+    async def fake_reconcile(_task, _seg, _parsed, _ctx, _cfg, step_deadline=None):
+        return None
+
+    async def fake_store(**kwargs):
+        store_calls.append(kwargs)
+
+    monkeypatch.setattr(script_split_engine, "_call_space_review_llm", fake_review)
+    _prepare_segment_generation_test(monkeypatch, task, segment)
+    monkeypatch.setattr(
+        script_split_engine.ScriptSplitSegmentModel,
+        "save_post_processing_checkpoint",
+        fake_checkpoint,
+    )
+    monkeypatch.setattr(
+        script_split_engine, "_reconcile_desc_sides_logged", fake_reconcile,
+    )
+    monkeypatch.setattr(script_split_engine, "_store_parsed_segment", fake_store)
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert len(review_calls) == 1
+    assert any(
+        error.get("code") == "space_review_done"
+        for error in segment.get_validation_errors()
+    )
+    assert len(store_calls) == 1
+    # fail-open：落库的是首稿（y: 0.45 未被补丁改写）
+    first_draft_code = store_calls[0]["parsed"]["shot_groups"][0]["shots"][0]["three_scene_code"]
+    assert "y: 0.45" in first_draft_code
+
+    # 恢复 tick：凭 done 直接续跑，不再回看
+    asyncio.run(script_split_engine.step_generate_segment(task))
+    assert len(review_calls) == 1
+    assert len(store_calls) == 2

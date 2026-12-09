@@ -153,6 +153,14 @@ class EnterpriseLoader:
             except Exception:
                 pass
 
+            try:
+                from services.storyboard_spatial.provider import (
+                    reset_provider as reset_storyboard_spatial_provider,
+                )
+                reset_storyboard_spatial_provider()
+            except Exception:
+                pass
+
     def get_runtime_status(self) -> dict[str, object]:
         """返回供管理界面使用的非敏感商业包状态快照。"""
         return {

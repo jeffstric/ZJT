@@ -362,6 +362,26 @@ Supervisor/RPC 的可重试故障会让提交回到队列、轮询延后重试�
 
 manifest 档位写法与任务 `power_modifiers` 键大小写不同时（如 `480p` vs `480P`），平台按大小写不敏感归并：提交校验归一到 manifest 写法、计费按同档倍率匹配、实现方管理页同一档位只显示一行。口径细节见 `docs/video/video_resolution.md`「大小写口径」。
 
+**尺寸档位必须落在模型允许的栅格上。** ComfyUI 的 `step` 只是 UI 提示，非法值会被照单全收，
+真正的报错发生在采样阶段（烧掉一次推理才炸）。MiniMax H3 的尺寸节点
+（`MiniMaxH3ImageToVideo` / `MiniMaxH3ReferenceToVideo`）声明 `width/height` 的 `step=32`
+（视频 VAE 空间下采样 16 倍再 patch 2），因此宽高必须是 32 的倍数：`1280×720` 这类「标准 720p」
+不合法，latent 高度 45 与模型 patchify 栅格 44 对不上，采样阶段抛
+`RuntimeError: shape '[1, 24, 1, 1, 22, 2, 40, 2]' is invalid for input of size 86400`。
+写尺寸表时按模型栅格取值（720p 档用 `1280×704` / `704×1280`），并在提交前用
+`invalid_size_reason()` 这类校验直接 `Rejected`，别等 ComfyUI 跑起来才失败。
+事故复盘见 `docs/backend/incidents/2026-12-08-h3-i2v-local-comfyui-size-not-multiple-of-32.md`。
+
+**Release 产物不得夹带工具缓存目录。** Release 顶层只允许
+`README.md / manifest.json / src / tests / vendor`；跑过测试的工作目录会留下
+`.pytest_cache`（还有 `.mypy_cache` / `.ruff_cache` / `.tox`），它们不属于模块产物，
+会让后台导出/导入直接 400（"压缩包内存在与接口模块无关的内容"）。平台的发布流程
+（staging→release 拷贝）已剔除这些目录，摘要计算也不把它们计入
+（`compute_release_digest(ignore_noise_dirs=True)` 默认行为），因此同一份代码在不同机器上
+摘要一致；命令行发布时也要用 `shutil.copytree(..., ignore=...)` 排除它们，
+或在 Release 目录内跑测试时加 `-p no:cacheprovider`。
+事故复盘见 `docs/backend/incidents/2026-12-08-user-module-release-noise-cache-export-400.md`。
+
 绑定数据存于 `user_module_task_binding` 表（alembic 迁移 `20260820_module_binding`）。
 实现方数字 ID 从 `USER_MODULE_IMPL_ID_BASE`（9000）预留区间顺序分配且不回收，与核心
 数字 `implementation` ID 不冲突；实现方名形如 `user_module:<module_id>:<operation>`。

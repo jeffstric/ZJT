@@ -194,7 +194,6 @@ def _render_outline(doc: Document, world: Optional[dict]) -> None:
         ("类  型", (world or {}).get("story_type") or "—"),
         ("视觉风格", (world or {}).get("visual_style") or "—"),
         ("时代背景", (world or {}).get("era_environment") or "—"),
-        ("构图偏好", (world or {}).get("composition_preference") or "—"),
     ]
     t = doc.add_table(rows=len(info), cols=2)
     t.style = "Table Grid"
