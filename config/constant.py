@@ -4733,28 +4733,6 @@ ASSET_REFERENCE_LANDSCAPE_GUARD_TEXT = (
 # 原提示词已很长时不再追加守卫，避免把逼近模型提示词上限（如 5000 字符）的提示词顶超限。
 ASSET_REFERENCE_LANDSCAPE_GUARD_MAX_PROMPT_CHARS = 4000
 
-# 角色主参考图/造型变体图的统一版式。由 MCP 生图入口自动追加，避免只依赖技能文档，
-# 因 LLM 漏写布局而生成普通单视角人物图。四宫格仅处理真实角色格，不污染纯黑占位格。
-CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT = (
-    "MANDATORY CHARACTER CARD LAYOUT: one character, four depictions in a single horizontal "
-    "composition on a clean light-gray studio background. The left quarter is one large "
-    "head-and-shoulders close-up with a clear, unobstructed face and detailed facial features; "
-    "never cover this close-up. The right three quarters contain three equally spaced "
-    "full-body views in this exact order: front view, 90-degree side profile, back view. "
-    "Keep identical identity, outfit, body proportions and neutral standing pose across all "
-    "depictions. Every full-body view must include the complete head, natural hair silhouette, "
-    "neck, body, legs and feet; NEVER crop at the neck and NEVER render a headless body. "
-    "In the front and side full-body views only, preserve the complete head and hair but cover "
-    "ONLY the facial area with a flat, uniform, opaque neutral-gray overlay that completely "
-    "hides the eyes, nose, mouth and all identifying facial features. Use one smooth solid-gray "
-    "featureless facial area with no texture and no visible facial details. Do not use mosaic, "
-    "pixelation, blur, a black bar or any pattern. Do not cover the hair, neck, clothing or body "
-    "with gray. The back view shows the complete back of the head naturally, without facial "
-    "features or a gray overlay. The far-left close-up is the ONLY depiction with clear facial "
-    "features. Do not add other people, extra views or decorative panels."
-)
-CHARACTER_REFERENCE_LAYOUT_GUARD_MAX_PROMPT_CHARS = 4000
-
 
 def generate_default_nickname(used_names=None) -> str:
     """生成随机趣味默认昵称（如"机智的熊猫"，形容词 + 动物，不带数字）。

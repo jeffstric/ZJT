@@ -29,8 +29,6 @@ from config.constant import (
     ASSET_REFERENCE_IMAGE_ASPECT_RATIO,
     ASSET_REFERENCE_LANDSCAPE_GUARD_MAX_PROMPT_CHARS,
     ASSET_REFERENCE_LANDSCAPE_GUARD_TEXT,
-    CHARACTER_REFERENCE_LAYOUT_GUARD_MAX_PROMPT_CHARS,
-    CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT,
     DIGITAL_HUMAN_WAN22_MAX_TEXT_SECONDS,
     DIGITAL_HUMAN_SPEECH_CHARS_PER_SECOND,
     DIGITAL_HUMAN_SEGMENT_MAX_TOTAL_SECONDS,
@@ -327,115 +325,6 @@ def _append_asset_landscape_guard(prompt: str) -> str:
     if len(text) >= ASSET_REFERENCE_LANDSCAPE_GUARD_MAX_PROMPT_CHARS:
         return text
     return f"{text.rstrip()}\n\n{guard}"
-
-
-def _remove_legacy_character_layout_instructions(prompt: str) -> str:
-    """移除旧角色卡的无头裁切和马赛克要求，避免与灰色遮脸规则冲突。"""
-    text = str(prompt or "")
-    legacy_start = text.find("MANDATORY CHARACTER CARD LAYOUT:")
-    if legacy_start >= 0:
-        end_marker = "Do not add other people, extra views or decorative panels."
-        legacy_end = text.find(end_marker, legacy_start)
-        legacy_guard = text[legacy_start:legacy_end] if legacy_end >= 0 else ""
-        if legacy_end >= 0 and any(
-            marker in legacy_guard
-            for marker in ("strictly HEADLESS", "pixelated mosaic blocks")
-        ):
-            text = text[:legacy_start] + text[legacy_end + len(end_marker):]
-
-    replacement = "complete head and hair preserved, face covered by a solid neutral-gray overlay"
-    for legacy_phrase in (
-        "cropped at the neck, no head, no face, no hair rendered at all",
-        "cropped at the neck, no head, no face, no hair",
-        "cropped at the neck, no head",
-        "no head, face or hair",
-        "正面/侧面颈部裁切无头部",
-        "正面和侧面颈部裁切无头部",
-        "正面/侧面无头部（颈部裁切）",
-        "正面和侧面无头部（颈部裁切）",
-        "颈部以上完全裁切，画面中无头部",
-        "颈部裁切无头部",
-    ):
-        text = text.replace(legacy_phrase, replacement)
-    text = text.replace(
-        "face covered by coarse pixelated mosaic",
-        "face covered by a solid neutral-gray overlay",
-    )
-    text = text.replace("粗颗粒马赛克遮挡面部", "纯灰色区域覆盖面部")
-    text = text.replace("面部马赛克", "灰色遮脸")
-    text = text.replace("strictly HEADLESS", "required to have a COMPLETE HEAD")
-    text = text.replace(
-        "the ONLY view showing the character's face",
-        "the ONLY view showing clear facial features",
-    )
-    text = text.replace(
-        "the ONLY depiction with a visible face",
-        "the ONLY depiction with clear facial features",
-    )
-    return text.strip()
-
-
-def _append_character_reference_layout_guard(prompt: str) -> str:
-    """为角色主图或变体图补充清晰特写加完整头部灰色遮脸三视角版式（幂等）。"""
-    text = _remove_legacy_character_layout_instructions(prompt)
-    guard = CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT
-    if not text or guard in text:
-        return text
-    if len(text) >= CHARACTER_REFERENCE_LAYOUT_GUARD_MAX_PROMPT_CHARS:
-        return text
-    return f"{text.rstrip()}\n\n{guard}"
-
-
-def _apply_character_reference_layout_to_grid(
-    grid_prompt: Dict[str, Any],
-    item_names: Optional[List[str]] = None,
-) -> Dict[str, Any]:
-    """只给角色宫格中的真实角色格追加版式，保留纯黑占位格。"""
-    shots = grid_prompt.get("shots")
-    if not isinstance(shots, list):
-        return grid_prompt
-    for index, shot in enumerate(shots):
-        if not isinstance(shot, dict):
-            continue
-        prompt = shot.get("prompt_text")
-        if not isinstance(prompt, str) or not prompt.strip():
-            continue
-        item_name = (
-            item_names[index]
-            if isinstance(item_names, list) and index < len(item_names)
-            else ""
-        )
-        normalized = prompt.strip().lower()
-        if (
-            GridConfig.is_placeholder(item_name)
-            or normalized == "pure black background"
-            or normalized.startswith("solid black empty placeholder.")
-        ):
-            continue
-        shot["prompt_text"] = _append_character_reference_layout_guard(prompt)
-    return grid_prompt
-
-
-def _enforce_character_reference_layout(
-    item_type: Any,
-    prompt: str,
-    *,
-    is_grid: bool = False,
-    item_names: Optional[List[str]] = None,
-) -> str:
-    """在生图入口统一约束角色主图、角色宫格和角色变体图版式。"""
-    if item_type in (ItemType.CHARACTER, ItemType.CHARACTER_VARIANT) and not is_grid:
-        return _append_character_reference_layout_guard(prompt)
-    if item_type != ItemType.CHARACTER_GRID or not is_grid:
-        return prompt
-    try:
-        grid_prompt = json.loads(prompt)
-    except (TypeError, ValueError):
-        return prompt
-    if not isinstance(grid_prompt, dict):
-        return prompt
-    grid_prompt = _apply_character_reference_layout_to_grid(grid_prompt, item_names)
-    return json.dumps(grid_prompt, ensure_ascii=False)
 
 
 def _lock_asset_reference_ratio(
@@ -1483,7 +1372,6 @@ def edit_image(user_id: str, world_id: str, auth_token: str, prompt: str,
             generation_snapshot=generation_snapshot,
             lock_ratio=lock_ratio,
         )
-        prompt = _enforce_character_reference_layout(item_type, prompt)
         # 绑定到角色/场景/道具（含角色变体）的参考图画幅固定 16:9，上面的解析结果对其不生效
         aspect_ratio, prompt = _lock_asset_reference_ratio(item_type, aspect_ratio, prompt)
         # 生成数量同样按「已由系统注入」语义处理：界面偏好覆盖 LLM 传参。
@@ -4128,7 +4016,7 @@ MCP_TOOLS = [
     },
     {
         "name": "generate_text_to_image",
-        "description": "文本生图（非阻塞）。发起图片生成请求，立即返回project_ids。返回结果包含 model_used、image_size_used、computing_power_required 等算力信息。注意：生图模型由用户在前端界面选择，不同模型算力价格不同，请先调用 get_text_to_image_model_info 了解当前模型。覆盖已有 reference_image 时必须传 force_update_exist_image=true，且仅限本单图工具；4宫格工具不支持强制覆盖。角色/场景/道具参考图（传 item_type=1/2/3）固定 16:9 横屏：即使故事板画幅或任务描述要求竖屏，参考图仍按 16:9 生成，提示词必须按横向（landscape）构图描述，不得写竖屏/vertical/9:16 构图。角色主图统一为左侧面部特写、右侧正面/侧面/背面全身三视角，正面和侧面保留完整头部并以纯灰色区域覆盖面部，仅左侧特写显示清晰五官；后端会自动补充该版式约束。",
+        "description": "文本生图（非阻塞）。发起图片生成请求，立即返回project_ids。返回结果包含 model_used、image_size_used、computing_power_required 等算力信息。注意：生图模型由用户在前端界面选择，不同模型算力价格不同，请先调用 get_text_to_image_model_info 了解当前模型。覆盖已有 reference_image 时必须传 force_update_exist_image=true，且仅限本单图工具；4宫格工具不支持强制覆盖。角色/场景/道具参考图（传 item_type=1/2/3）固定 16:9 横屏：即使故事板画幅或任务描述要求竖屏，参考图仍按 16:9 生成，提示词必须按横向（landscape）构图描述，不得写竖屏/vertical/9:16 构图。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4167,7 +4055,7 @@ MCP_TOOLS = [
     },
     {
         "name": "generate_4grid_character_images",
-        "description": "生成4宫格角色图像并自动切分更新到各个角色（一站式解决方案）。每个角色格统一为左侧面部特写、右侧正面/侧面/背面全身三视角，正面和侧面保留完整头部并以纯灰色区域覆盖面部，仅左侧特写显示清晰五官；后端会自动补充该版式约束并保留纯黑占位格。自动构建4宫格JSON格式，使用模型支持的最大分辨率生成图像（如4K/3K/2K，取决于所选模型），轮询等待生成完成，自动下载并切分4宫格图像为4个独立图像，自动更新每个角色的reference_image字段。注意：不同生图模型算力价格不同，请先调用 get_text_to_image_model_info 了解当前模型。",
+        "description": "生成4宫格角色图像并自动切分更新到各个角色（一站式解决方案）。自动构建4宫格JSON格式，使用模型支持的最大分辨率生成图像（如4K/3K/2K，取决于所选模型），轮询等待生成完成，自动下载并切分4宫格图像为4个独立图像，自动更新每个角色的reference_image字段。注意：不同生图模型算力价格不同，请先调用 get_text_to_image_model_info 了解当前模型。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4551,7 +4439,7 @@ MCP_TOOLS = [
     },
     {
         "name": "generate_character_variant_image",
-        "description": "为角色生成造型变体图（服装/造型参考图）。版式与主图一致：左侧面部特写、右侧正面/侧面/背面全身三视角，正面和侧面保留完整头部并以纯灰色区域覆盖面部，仅左侧特写显示清晰五官；后端会自动补充该版式约束。基于角色已有主参考图(reference_image)做图片编辑（图生图），保证五官/身份一致，仅改变服装/造型。禁止用文生图生成额外形象。生成完成后自动写入角色的 reference_images 数组。注意：角色必须已存在且已有主参考图，才能生成变体图。请先调用 get_text_to_image_model_info 了解当前模型。",
+        "description": "为角色生成造型变体图（服装/造型三视角参考图）。基于角色已有主参考图(reference_image)做图片编辑（图生图），保证五官/身份一致，仅改变服装/造型。禁止用文生图生成额外形象。生成完成后自动写入角色的 reference_images 数组。注意：角色必须已存在且已有主参考图，才能生成变体图。请先调用 get_text_to_image_model_info 了解当前模型。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4565,7 +4453,7 @@ MCP_TOOLS = [
                 },
                 "variant_prompt": {
                     "type": "string",
-                    "description": "角色卡编辑提示词（必填）。必须强调保持参考图中同一人物的五官/体型/身份一致，仅改变服装/造型；必须包含左侧面部特写和右侧正面、侧面、背面三视角，正面/侧面保留完整头部并以纯灰色区域覆盖面部，仅左侧特写显示清晰五官，末尾必须包含反文字声明"
+                    "description": "三视角编辑提示词（必填）。必须强调保持参考图中同一人物的五官/体型/身份一致，仅改变服装/造型；必须包含三视角（正面、侧面、背面）描述，末尾必须包含反文字声明"
                 },
                 "aspect_ratio": {
                     "type": "string",
@@ -5476,9 +5364,6 @@ def generate_text_to_image(user_id: str, world_id: str, auth_token: str, prompt:
         else:
             image_size_source = "argument" if image_size else "default"
 
-        prompt = _enforce_character_reference_layout(
-            item_type, prompt, is_grid=is_grid, item_names=grid_item_names
-        )
         # 角色/场景/道具参考图（单图与宫格）画幅固定 16:9：上面的解析结果与 LLM 传参对其不生效，
         # 世界配置竖屏时也不出竖图（分镜首帧/空镜底图宫格 item_type=8/9 不受影响）
         aspect_ratio, prompt = _lock_asset_reference_ratio(
@@ -6013,8 +5898,6 @@ def submit_grid_image_task(
             grid_prompt["global_visual_guidance"] = normalized_global_guidance
     if reference_images_legend:
         grid_prompt["reference_images_legend"] = reference_images_legend
-    if item_type == ItemType.CHARACTER_GRID:
-        grid_prompt = _apply_character_reference_layout_to_grid(grid_prompt, item_names)
     prompt_json_str = json.dumps(grid_prompt, ensure_ascii=False)
 
     # item_name 列只存「展示短 key」（避免 9 个中文名逗号拼接超 varchar(255)）。
@@ -6451,8 +6334,7 @@ def generate_character_variant_image(user_id: str, world_id: str, auth_token: st
     """
     生成角色造型变体图 - 基于已有主参考图做图片编辑（图生图），写入 reference_images 数组
 
-    变体图与主图（reference_image）格式相同：左侧面部特写，右侧正面、侧面、背面三视角；
-    正面/侧面保留完整头部并以纯灰色区域覆盖面部，仅左侧特写显示清晰五官，但服装/造型不同。
+    变体图与主图（reference_image）格式相同，都是三视角参考图（正面、侧面、背面），但服装/造型不同。
     为保持五官/身份一致，内部走 edit_image（基于 reference_image），而不是文生图。
     生成的图片完成后会自动追加到角色 JSON 的 reference_images 数组中。
 
@@ -6464,7 +6346,7 @@ def generate_character_variant_image(user_id: str, world_id: str, auth_token: st
         auth_token: 认证令牌（必填）
         character_name: 角色名称（必填），如"豆包"
         variant_label: 变体标签（必填），如"晚礼服"、"战斗装"，用于在 reference_images 中标识该变体
-        variant_prompt: 角色卡编辑提示词（必填），强调保持参考图人物身份一致，仅改变服装/造型
+        variant_prompt: 三视角提示词（必填），强调保持参考图人物身份一致，仅改变服装/造型
         aspect_ratio: 仅为向后兼容保留。变体图与角色主图同为资产参考图，画幅在内部
                       （edit_image，item_type=7）固定为 16:9，传入其他值不生效
         force_update: 是否覆盖已有同标签变体图（默认：False）
