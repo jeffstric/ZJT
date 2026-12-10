@@ -587,7 +587,7 @@
   "provider_qwen_desc": "通义千问大模型，阿里云百炼平台",
   "provider_qwen_impacts": "剧本创作, AI对话, 剧本拆分",
   "provider_qwen_media_desc": "阿里云百炼 AI 生图与生视频，与大模型共用同一 API Key",
-  "provider_qwen_media_impacts": "万相 Wan3.0 视频, Happy Horse 图生视频",
+  "provider_qwen_media_impacts": "万相 Wan3.0 视频, Happy Horse 图生视频, HappyWan 视频",
   "provider_deepseek_name": "DeepSeek",
   "provider_deepseek_desc": "DeepSeek 大模型，高性价比推理与创作",
   "provider_deepseek_impacts": "剧本创作, AI对话, 剧本拆分",

@@ -149,6 +149,7 @@ MODEL_FAMILIES: Dict[str, str] = {
     "gemini-3-pro": "nano-banana",
     "gemini-3.1-flash": "nano-banana",
     "nano-banana-2.1": "nano-banana",
+    "nano-banana-3": "nano-banana",
     "seedream-5.0": "Seedream",
     "seedream-4.5": "Seedream",
     "seedream-5.0-pro": "Seedream",
@@ -164,6 +165,9 @@ MODEL_FAMILIES: Dict[str, str] = {
     "happy_horse": "Happy Horse",
     "happy_horse_r2v": "Happy Horse",
     "happy_horse_t2v": "Happy Horse",
+    "happywan_i2v": "HappyWan",
+    "happywan_r2v": "HappyWan",
+    "happywan_t2v": "HappyWan",
     "wan3_t2v": "万相3.0",
     "wan3_i2v": "万相3.0",
     "wan3_r2v": "万相3.0",
@@ -340,6 +344,8 @@ def get_model_family(canonical: Optional[str]) -> str:
         return "Seedream"
     if "nano-banana" in lowered or "gemini" in lowered:
         return "nano-banana"
+    if "happywan" in lowered.replace("_", ""):
+        return "HappyWan"
     if "happy_horse" in lowered or "happy horse" in lowered:
         return "Happy Horse"
     if "wan3" in lowered or "万相" in lowered:

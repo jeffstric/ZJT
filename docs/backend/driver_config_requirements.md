@@ -18,8 +18,11 @@
 适用驱动：
 - `sora2_duomi_v1` - Sora2 文生视频/图生视频（任务类型 2, 3）
 - `kling_duomi_v1` - 可灵图生视频（任务类型 12）
-- `gemini_duomi_v1` - Gemini 图片编辑（任务类型 1, 7, 17）
+- `gemini_duomi_v1` - Gemini 图片编辑（任务类型 1, 7, 17, 51）
+- `gemini_nano_banana_3_duomi_v1` - Nano Banana 3 图片生成/编辑（任务类型 62）
 - `veo3_duomi_v1` - VEO3 图生视频（任务类型 15）
+
+Nano Banana 3 官方依据：[多米模型公告](https://duomiapi.com/blog/top/214.html)、[官网 nano-banana 产品文档](https://duomiapi.com/doc/85)、[官网链接的图生图接口文档](https://s.apifox.cn/b924931e-29c0-4127-b025-d68c90285060/api-346293340)。上游模型 ID 为 `gemini-nano-banana-3`，复用 `POST /api/gemini/nano-banana-edit` 和 `GET /api/gemini/nano-banana/{task_id}`，通过 `Authorization` 请求头使用同一个 `duomi.token`。支持 1K/2K/4K，官方暂不开放 8K。公告价格为 0.1 元/次且 1K/2K/4K 同价，代码默认按 3 算力/张（0.04 元/算力向上取整），可在实现方管理覆盖。
 
 配置示例：
 ```yaml
@@ -207,6 +210,29 @@ wan3:
 **文生视频（t2v）限制**:
 - 仅需文本提示词，无需任何图片/音频/视频
 - 分辨率/比例/时长同上
+
+### 阿里云百炼驱动 (HappyWan)
+
+官方文档：[HappyWan 视频生成 API](https://help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference)、[HappyWan 标准版](https://help.aliyun.com/zh/model-studio/happywan)、[HappyWan Prime](https://help.aliyun.com/zh/model-studio/happywan-prime)。
+
+HappyWan 复用 Wan3.0 的全部配置项：`llm.qwen.api_key`、`llm.qwen.base_url`、`wan3.workspace_id` 和 `wan3.endpoint_region`。仅支持业务空间专属域名，不支持 `dashscope.aliyuncs.com`；配置完整后实现方管理自动显示标准版与 Prime 实现方。
+
+适用任务与实现方：
+- 图生视频（任务类型 59）：`happywan_dashscope_v1` / `happywan_prime_dashscope_v1`
+- 参考生视频（任务类型 60）：`happywan_dashscope_r2v_v1` / `happywan_prime_dashscope_r2v_v1`
+- 文生视频（任务类型 61）：`happywan_dashscope_t2v_v1` / `happywan_prime_dashscope_t2v_v1`
+
+模型与参数：
+- 标准版模型 `happywan`，Prime 模型 `happywan-prime`。
+- 创建与查询 Endpoint、异步请求头、任务状态和结果字段均与 Wan3.0 相同。
+- 支持 480P、720P、1080P；比例支持 `adaptive`、`21:9`、`16:9`、`4:3`、`1:1`、`3:4`、`9:16`。
+- 官方时长范围为 2-45 秒，后台提供 2、3、5、8、10、15、20、25、30、35、40、45 秒档位。
+- 参考图最多 50 张；参考视频和参考音频分别最多 10 段，且各自总时长不超过 45 秒。
+- 首尾帧使用 `reference_task_type=auto`，参考生使用 `reference`；官方不支持 `prompt_extend`，驱动不会下传该参数或 Wan3.0 的 `seed`。
+- 可选 `audio`、`watermark`、`return_last_frame` 和 `output_format`（`mp4`/`mov`）。
+- 当前任务配置未开放官方的视频编辑与视频延长模式。
+
+默认算力按 720P 输出价格及既有公式换算：标准版 0.6 元/秒对应 17 算力/秒，Prime 0.9 元/秒对应 25 算力/秒；480P/1080P 倍率为 0.5/2.0。官方也会对输入视频秒数计费，默认算力仅按输出时长计算，可在实现方管理中按实际渠道成本覆盖。
 
 ## 配置检查
 

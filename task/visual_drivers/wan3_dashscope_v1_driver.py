@@ -36,6 +36,7 @@ class Wan3DashscopeV1Driver(BaseVideoDriver):
     """
 
     MODEL = "wan3.0-video"
+    TASK_MODE = "i2v"
 
     def __init__(self, driver_name: str = "wan3_video_dashscope_v1", driver_type: int = 40):
         super().__init__(driver_name=driver_name, driver_type=driver_type)
@@ -52,6 +53,11 @@ class Wan3DashscopeV1Driver(BaseVideoDriver):
             "DashScope API Key": self._api_key,
             "百炼业务空间ID（可配置 wan3.workspace_id，或把 llm.qwen.base_url 填为密钥弹窗中的 API Host 自动解析）": self._workspace_id,
         })
+
+    def _get_task_mode(self) -> str:
+        if self.TASK_MODE != "i2v":
+            return self.TASK_MODE
+        return {39: "t2v", 41: "r2v"}.get(self.driver_type, "i2v")
 
     @staticmethod
     def _resolve_workspace() -> tuple[str, str]:
@@ -248,9 +254,9 @@ class Wan3DashscopeV1Driver(BaseVideoDriver):
         构建创建 Wan3.0 任务的完整请求参数
         根据 driver_type 自动分发到 i2v / r2v / t2v 模式
         """
-        if self.driver_type == 41:
+        if self._get_task_mode() == "r2v":
             return self._build_r2v_request(ai_tool)
-        if self.driver_type == 39:
+        if self._get_task_mode() == "t2v":
             return self._build_t2v_request(ai_tool)
         return self._build_i2v_request(ai_tool)
 
@@ -465,7 +471,7 @@ class Wan3DashscopeV1Driver(BaseVideoDriver):
         提交 Wan3.0 视频生成任务
         """
         try:
-            if self.driver_type == 39:
+            if self._get_task_mode() == "t2v":
                 # t2v 模式：只需要 prompt
                 if not ai_tool.prompt or not ai_tool.prompt.strip():
                     return {
@@ -478,7 +484,7 @@ class Wan3DashscopeV1Driver(BaseVideoDriver):
                     f"Submitting Wan3.0 t2v task: prompt='{(ai_tool.prompt or '')[:50]}...', "
                     f"duration={ai_tool.duration}"
                 )
-            elif self.driver_type == 41:
+            elif self._get_task_mode() == "r2v":
                 # r2v 模式：参考素材与提示词至少其一
                 image_urls = self._get_r2v_image_urls(ai_tool)
                 has_media = bool(image_urls or self.get_video_path(ai_tool) or self.get_audio_path(ai_tool))
@@ -735,6 +741,7 @@ class Wan3DashscopeR2VV1Driver(Wan3DashscopeV1Driver):
     Wan3.0 参考生视频驱动（r2v）
     支持参考图像/参考视频/参考音频 + 文本提示词生成视频
     """
+    TASK_MODE = "r2v"
 
     def __init__(self):
         super().__init__(driver_name="wan3_video_dashscope_r2v_v1", driver_type=41)
@@ -745,6 +752,7 @@ class Wan3DashscopeT2VV1Driver(Wan3DashscopeV1Driver):
     Wan3.0 文生视频驱动（t2v）
     仅需要文本提示词生成视频
     """
+    TASK_MODE = "t2v"
 
     def __init__(self):
         super().__init__(driver_name="wan3_video_dashscope_t2v_v1", driver_type=39)

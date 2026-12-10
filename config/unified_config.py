@@ -176,6 +176,12 @@ class VideoResolution:
         P1080: P1080,
     }
 
+    HAPPYWAN_DRIVER_VALUES = {
+        P480: P480,
+        P720: P720,
+        P1080: P1080,
+    }
+
     # Vidu Q3 官方驱动下发值（小写，支持 540P/720P/1080P）
     VIDU_Q3_DRIVER_VALUES = {
         P540: '540p',
@@ -189,6 +195,11 @@ class VideoResolution:
         P720: '0.9',
     }
 
+
+HAPPYWAN_SUPPORTED_RATIOS = ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16']
+HAPPYWAN_SUPPORTED_DURATIONS = [2, 3, 5, 8, 10, 15, 20, 25, 30, 35, 40, 45]
+HAPPYWAN_STANDARD_COMPUTING_POWER = {duration: 17 * duration for duration in HAPPYWAN_SUPPORTED_DURATIONS}
+HAPPYWAN_PRIME_COMPUTING_POWER = {duration: 25 * duration for duration in HAPPYWAN_SUPPORTED_DURATIONS}
 
 # Seedance 分辨率算力倍率（基价为 720P，其余档位为相对 720P 的价格比）
 SEEDANCE_480P_PRICE_MULTIPLIER = 200880 / 432000
@@ -1651,6 +1662,7 @@ class DriverImplementation:
 
     # Gemini
     GEMINI_DUOMI_V1 = 'gemini_duomi_v1'
+    GEMINI_NANO_BANANA_3_DUOMI_V1 = 'gemini_nano_banana_3_duomi_v1'
     GEMINI_IMAGE_PREVIEW_COMMON_V1 = 'gemini_image_preview_common_v1'
     GEMINI_IMAGE_PREVIEW_SITE0_V1 = 'gemini_image_preview_site0_v1'
     GEMINI_IMAGE_PREVIEW_SITE1_V1 = 'gemini_image_preview_site1_v1'
@@ -1845,6 +1857,13 @@ class DriverImplementation:
     WAN3_VIDEO_PRIME_DASHSCOPE_V1 = 'wan3_video_prime_dashscope_v1'
     WAN3_VIDEO_PRIME_DASHSCOPE_R2V_V1 = 'wan3_video_prime_dashscope_r2v_v1'
     WAN3_VIDEO_PRIME_DASHSCOPE_T2V_V1 = 'wan3_video_prime_dashscope_t2v_v1'
+
+    HAPPYWAN_DASHSCOPE_V1 = 'happywan_dashscope_v1'
+    HAPPYWAN_DASHSCOPE_R2V_V1 = 'happywan_dashscope_r2v_v1'
+    HAPPYWAN_DASHSCOPE_T2V_V1 = 'happywan_dashscope_t2v_v1'
+    HAPPYWAN_PRIME_DASHSCOPE_V1 = 'happywan_prime_dashscope_v1'
+    HAPPYWAN_PRIME_DASHSCOPE_R2V_V1 = 'happywan_prime_dashscope_r2v_v1'
+    HAPPYWAN_PRIME_DASHSCOPE_T2V_V1 = 'happywan_prime_dashscope_t2v_v1'
 
 
 # ============ 驱动实现 ID 常量（用于数据库存储） ============
@@ -2042,12 +2061,22 @@ class DriverImplementationId:
     MINIMAX_H3_REFERENCE_AUTODL_PRO_V1 = 136
     MINIMAX_H3_I2V_AUTODL_PRO_V1 = 137
 
+    HAPPYWAN_DASHSCOPE_V1 = 138
+    HAPPYWAN_DASHSCOPE_R2V_V1 = 139
+    HAPPYWAN_DASHSCOPE_T2V_V1 = 140
+    HAPPYWAN_PRIME_DASHSCOPE_V1 = 141
+    HAPPYWAN_PRIME_DASHSCOPE_R2V_V1 = 142
+    HAPPYWAN_PRIME_DASHSCOPE_T2V_V1 = 143
+
+    GEMINI_NANO_BANANA_3_DUOMI_V1 = 144
+
 
 # implementation 字符串到 ID 的映射
 IMPLEMENTATION_TO_ID = {
     'sora2_duomi_v1': DriverImplementationId.SORA2_DUOMI_V1,
     'kling_duomi_v1': DriverImplementationId.KLING_DUOMI_V1,
     'gemini_duomi_v1': DriverImplementationId.GEMINI_DUOMI_V1,
+    'gemini_nano_banana_3_duomi_v1': DriverImplementationId.GEMINI_NANO_BANANA_3_DUOMI_V1,
     'gemini_image_preview_common_v1': DriverImplementationId.GEMINI_IMAGE_PREVIEW_COMMON_V1,
     'gemini_image_preview_site0_v1': DriverImplementationId.GEMINI_IMAGE_PREVIEW_SITE0_V1,
     'gemini_image_preview_site1_v1': DriverImplementationId.GEMINI_IMAGE_PREVIEW_SITE1_V1,
@@ -2145,6 +2174,12 @@ IMPLEMENTATION_TO_ID = {
     'wan3_video_prime_dashscope_v1': DriverImplementationId.WAN3_VIDEO_PRIME_DASHSCOPE_V1,
     'wan3_video_prime_dashscope_r2v_v1': DriverImplementationId.WAN3_VIDEO_PRIME_DASHSCOPE_R2V_V1,
     'wan3_video_prime_dashscope_t2v_v1': DriverImplementationId.WAN3_VIDEO_PRIME_DASHSCOPE_T2V_V1,
+    'happywan_dashscope_v1': DriverImplementationId.HAPPYWAN_DASHSCOPE_V1,
+    'happywan_dashscope_r2v_v1': DriverImplementationId.HAPPYWAN_DASHSCOPE_R2V_V1,
+    'happywan_dashscope_t2v_v1': DriverImplementationId.HAPPYWAN_DASHSCOPE_T2V_V1,
+    'happywan_prime_dashscope_v1': DriverImplementationId.HAPPYWAN_PRIME_DASHSCOPE_V1,
+    'happywan_prime_dashscope_r2v_v1': DriverImplementationId.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1,
+    'happywan_prime_dashscope_t2v_v1': DriverImplementationId.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1,
     'vidu_q3_i2v_turbo_v1': DriverImplementationId.VIDU_Q3_I2V_TURBO_V1,
     'vidu_q3_i2v_pro_v1': DriverImplementationId.VIDU_Q3_I2V_PRO_V1,
     'vidu_q3_r2v_turbo_v1': DriverImplementationId.VIDU_Q3_R2V_TURBO_V1,
@@ -2297,6 +2332,7 @@ class DriverKey:
     GEMINI_IMAGE_EDIT_PRO = 'gemini_image_edit_pro'
     GEMINI_3_1_FLASH_IMAGE_EDIT = 'gemini_3_1_flash_image_edit'
     NANO_BANANA_2_1_IMAGE_EDIT = 'nano_banana_2_1_image_edit'
+    NANO_BANANA_3_IMAGE_EDIT = 'nano_banana_3_image_edit'
 
     # VEO3 相关
     VEO3_IMAGE_TO_VIDEO = 'veo3_image_to_video'
@@ -2384,6 +2420,10 @@ class DriverKey:
 
     # Wan3.0 文生视频
     WAN3_TEXT_TO_VIDEO = 'wan3_text_to_video'
+
+    HAPPYWAN_IMAGE_TO_VIDEO = 'happywan_image_to_video'
+    HAPPYWAN_REFERENCE_TO_VIDEO = 'happywan_reference_to_video'
+    HAPPYWAN_TEXT_TO_VIDEO = 'happywan_text_to_video'
 
 
 # ============ 走 param_prepare 人脸遮盖预处理的 Seedance 任务 DriverKey 集合 ============
@@ -2509,6 +2549,7 @@ class TaskTypeId:
         'GEMINI_3_PRO_IMAGE': 'Gemini 3 Pro 图片编辑',
         'GEMINI_3_1_FLASH_IMAGE': 'Gemini 3.1 Flash 图片编辑',
         'NANO_BANANA_2_1_IMAGE': 'Nano Banana 2.1 图片编辑',
+        'NANO_BANANA_3_IMAGE': 'Nano Banana 3 图片编辑',
         'SEEDREAM_TEXT_TO_IMAGE': 'Seedream 5.0 文生图',
         'SEEDREAM_4_5_IMAGE': 'Seedream 4.5 图片编辑',
         'SEEDREAM_5_0_PRO': 'Seedream 5.0 Pro 文生图',
@@ -2558,6 +2599,9 @@ class TaskTypeId:
         'WAN3_IMAGE_TO_VIDEO': '万相3.0 图生视频',
         'WAN3_REFERENCE_TO_VIDEO': '万相3.0 参考生视频',
         'WAN3_TEXT_TO_VIDEO': '万相3.0 文生视频',
+        'HAPPYWAN_IMAGE_TO_VIDEO': 'HappyWan 图生视频',
+        'HAPPYWAN_REFERENCE_TO_VIDEO': 'HappyWan 参考生视频',
+        'HAPPYWAN_TEXT_TO_VIDEO': 'HappyWan 文生视频',
         'VIDU_Q3_IMAGE_TO_VIDEO': 'Vidu Q3 图生视频',
         'VIDU_Q3_REFERENCE_TO_VIDEO': 'Vidu Q3 参考生视频',
         'VIDU_Q3_TEXT_TO_VIDEO': 'Vidu Q3 文生视频',
@@ -2568,6 +2612,7 @@ class TaskTypeId:
     GEMINI_3_PRO_IMAGE = 7
     GEMINI_3_1_FLASH_IMAGE = 17
     NANO_BANANA_2_1_IMAGE = 51
+    NANO_BANANA_3_IMAGE = 62
     SEEDREAM_TEXT_TO_IMAGE = 16
     SEEDREAM_4_5_IMAGE = 18
     SEEDREAM_5_0_PRO = 33
@@ -2602,6 +2647,9 @@ class TaskTypeId:
     SEEDANCE_2_5_IMAGE_TO_VIDEO = 36
     SEEDREAM_5_5_IMAGE = 57
     SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO = 58
+    HAPPYWAN_IMAGE_TO_VIDEO = 59
+    HAPPYWAN_REFERENCE_TO_VIDEO = 60
+    HAPPYWAN_TEXT_TO_VIDEO = 61
     GROK_IMAGE_TO_VIDEO = 27
     HAPPY_HORSE_IMAGE_TO_VIDEO = 28
     HAPPY_HORSE_REFERENCE_TO_VIDEO = 29
@@ -2765,6 +2813,27 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
                 default=1.0,
             ),
         ],
+    ),
+    UnifiedTaskConfig(
+        id=TaskTypeId.NANO_BANANA_3_IMAGE,
+        key='gemini-nano-banana-3',
+        short_key='nano-banana-3',
+        name='nano-banana-3',
+        model_name='nano-banana 3',
+        category=TaskCategory.IMAGE_EDIT,
+        categories=[TaskCategory.TEXT_TO_IMAGE],
+        provider=TaskProvider.DUOMI,
+        driver_name=DriverKey.NANO_BANANA_3_IMAGE_EDIT,
+        implementation=DriverImplementation.GEMINI_NANO_BANANA_3_DUOMI_V1,
+        implementations=[DriverImplementation.GEMINI_NANO_BANANA_3_DUOMI_V1],
+        # 多米官方 0.1 元/次，按 0.04 元/算力向上取整；1K/2K/4K 同价。
+        computing_power=3,
+        supported_ratios=['9:16', '16:9', '1:1', '3:4', '4:3', '21:9', '1:4', '4:1', '1:8', '8:1'],
+        supported_sizes=['1K', '2K', '4K'],
+        default_ratio='9:16',
+        default_size='1K',
+        sort_order=14,
+        supports_grid_image=True,
     ),
     UnifiedTaskConfig(
         id=TaskTypeId.SEEDREAM_TEXT_TO_IMAGE,
@@ -3974,6 +4043,114 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         ],
     ),
 
+    # ==================== HappyWan ====================
+    UnifiedTaskConfig(
+        id=TaskTypeId.HAPPYWAN_IMAGE_TO_VIDEO,
+        key='happywan_image_to_video',
+        short_key='happywan_i2v',
+        name='HappyWan (首尾帧)',
+        model_name='HappyWan',
+        variant_label='首尾帧',
+        category=TaskCategory.IMAGE_TO_VIDEO,
+        provider=TaskProvider.DUOMI,
+        driver_name=DriverKey.HAPPYWAN_IMAGE_TO_VIDEO,
+        implementation=DriverImplementation.HAPPYWAN_DASHSCOPE_V1,
+        implementations=[
+            DriverImplementation.HAPPYWAN_DASHSCOPE_V1,
+            DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_V1,
+        ],
+        supported_ratios=HAPPYWAN_SUPPORTED_RATIOS,
+        supported_durations=HAPPYWAN_SUPPORTED_DURATIONS,
+        default_ratio='adaptive',
+        default_duration=5,
+        sort_order=50,
+        supported_image_modes=[ImageMode.FIRST_LAST_FRAME],
+        supports_last_frame=True,
+        supports_ref_audio_video=False,
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={
+                    VideoResolution.P480: 0.5,
+                    VideoResolution.P720: 1.0,
+                    VideoResolution.P1080: 2.0,
+                },
+                default=1.0
+            )
+        ],
+    ),
+    UnifiedTaskConfig(
+        id=TaskTypeId.HAPPYWAN_REFERENCE_TO_VIDEO,
+        key='happywan_reference_to_video',
+        short_key='happywan_r2v',
+        name='HappyWan (参考生)',
+        model_name='HappyWan',
+        variant_label='参考生',
+        category=TaskCategory.IMAGE_TO_VIDEO,
+        provider=TaskProvider.DUOMI,
+        driver_name=DriverKey.HAPPYWAN_REFERENCE_TO_VIDEO,
+        implementation=DriverImplementation.HAPPYWAN_DASHSCOPE_R2V_V1,
+        implementations=[
+            DriverImplementation.HAPPYWAN_DASHSCOPE_R2V_V1,
+            DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1,
+        ],
+        supported_ratios=HAPPYWAN_SUPPORTED_RATIOS,
+        supported_durations=HAPPYWAN_SUPPORTED_DURATIONS,
+        default_ratio='adaptive',
+        default_duration=5,
+        sort_order=51,
+        supported_image_modes=[ImageMode.MULTI_REFERENCE],
+        supports_last_frame=False,
+        supports_ref_audio_video=True,
+        max_multi_ref_images=50,
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={
+                    VideoResolution.P480: 0.5,
+                    VideoResolution.P720: 1.0,
+                    VideoResolution.P1080: 2.0,
+                },
+                default=1.0
+            )
+        ],
+    ),
+    UnifiedTaskConfig(
+        id=TaskTypeId.HAPPYWAN_TEXT_TO_VIDEO,
+        key='happywan_text_to_video',
+        short_key='happywan_t2v',
+        name='HappyWan (文生)',
+        model_name='HappyWan',
+        variant_label='文生',
+        category=TaskCategory.TEXT_TO_VIDEO,
+        provider=TaskProvider.DUOMI,
+        driver_name=DriverKey.HAPPYWAN_TEXT_TO_VIDEO,
+        implementation=DriverImplementation.HAPPYWAN_DASHSCOPE_T2V_V1,
+        implementations=[
+            DriverImplementation.HAPPYWAN_DASHSCOPE_T2V_V1,
+            DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1,
+        ],
+        supported_ratios=HAPPYWAN_SUPPORTED_RATIOS,
+        supported_durations=HAPPYWAN_SUPPORTED_DURATIONS,
+        default_ratio='adaptive',
+        default_duration=5,
+        sort_order=52,
+        supported_image_modes=[],
+        supports_last_frame=False,
+        supports_ref_audio_video=False,
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={
+                    VideoResolution.P480: 0.5,
+                    VideoResolution.P720: 1.0,
+                    VideoResolution.P1080: 2.0,
+                },
+                default=1.0
+            )
+        ],
+    ),
+
     # ==================== Vidu Q3 ====================
     UnifiedTaskConfig(
         id=TaskTypeId.VIDU_Q3_TEXT_TO_VIDEO,
@@ -4745,6 +4922,16 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         enabled=True,
         description='多米平台 Gemini 接口',
         sort_order=10800.0,
+        required_config_keys=['duomi.token']
+    ),
+    ImplementationConfig(
+        name='gemini_nano_banana_3_duomi_v1',
+        display_name='多米',
+        driver_class='GeminiNanoBanana3DuomiV1Driver',
+        default_computing_power=3,
+        enabled=True,
+        description='多米平台 gemini-nano-banana-3 图片生成/编辑接口（异步轮询）',
+        sort_order=10810.0,
         required_config_keys=['duomi.token']
     ),
     ImplementationConfig(
@@ -5892,6 +6079,104 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         default_computing_power={2: 50, 3: 75, 5: 125, 8: 200, 10: 250, 15: 375, 20: 500, 25: 625, 30: 750},
         enabled=True,
         description='阿里云百炼 万相3.0 文生视频接口（高速版）',
+        sort_order=2.0,
+        required_config_keys=['llm.qwen.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+
+    # ==================== HappyWan 阿里云百炼 ====================
+    ImplementationConfig(
+        name='happywan_dashscope_v1',
+        display_name='阿里云百炼',
+        driver_class='HappyWanDashscopeV1Driver',
+        default_computing_power=HAPPYWAN_STANDARD_COMPUTING_POWER,
+        enabled=True,
+        description='阿里云百炼 HappyWan 图生视频接口（标准版）',
+        sort_order=1.0,
+        required_config_keys=['llm.qwen.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+    ImplementationConfig(
+        name='happywan_prime_dashscope_v1',
+        display_name='阿里云百炼',
+        driver_class='HappyWanPrimeDashscopeV1Driver',
+        default_computing_power=HAPPYWAN_PRIME_COMPUTING_POWER,
+        enabled=True,
+        description='阿里云百炼 HappyWan 图生视频接口（Prime 优速版）',
+        sort_order=2.0,
+        required_config_keys=['llm.qwen.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+    ImplementationConfig(
+        name='happywan_dashscope_r2v_v1',
+        display_name='阿里云百炼',
+        driver_class='HappyWanDashscopeR2VV1Driver',
+        default_computing_power=HAPPYWAN_STANDARD_COMPUTING_POWER,
+        enabled=True,
+        description='阿里云百炼 HappyWan 参考生视频接口（标准版）',
+        sort_order=1.0,
+        required_config_keys=['llm.qwen.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+    ImplementationConfig(
+        name='happywan_prime_dashscope_r2v_v1',
+        display_name='阿里云百炼',
+        driver_class='HappyWanPrimeDashscopeR2VV1Driver',
+        default_computing_power=HAPPYWAN_PRIME_COMPUTING_POWER,
+        enabled=True,
+        description='阿里云百炼 HappyWan 参考生视频接口（Prime 优速版）',
+        sort_order=2.0,
+        required_config_keys=['llm.qwen.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+    ImplementationConfig(
+        name='happywan_dashscope_t2v_v1',
+        display_name='阿里云百炼',
+        driver_class='HappyWanDashscopeT2VV1Driver',
+        default_computing_power=HAPPYWAN_STANDARD_COMPUTING_POWER,
+        enabled=True,
+        description='阿里云百炼 HappyWan 文生视频接口（标准版）',
+        sort_order=1.0,
+        required_config_keys=['llm.qwen.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+    ImplementationConfig(
+        name='happywan_prime_dashscope_t2v_v1',
+        display_name='阿里云百炼',
+        driver_class='HappyWanPrimeDashscopeT2VV1Driver',
+        default_computing_power=HAPPYWAN_PRIME_COMPUTING_POWER,
+        enabled=True,
+        description='阿里云百炼 HappyWan 文生视频接口（Prime 优速版）',
         sort_order=2.0,
         required_config_keys=['llm.qwen.api_key'],
         supported_video_resolutions=[

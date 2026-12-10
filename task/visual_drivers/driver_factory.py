@@ -813,6 +813,15 @@ def register_all_drivers():
         logger.warning(f"Failed to import GeminiDuomiV1Driver: {e}")
 
     try:
+        from .gemini_nano_banana_3_duomi_v1_driver import GeminiNanoBanana3DuomiV1Driver
+        VideoDriverFactory.register_driver(
+            DriverImplementation.GEMINI_NANO_BANANA_3_DUOMI_V1,
+            GeminiNanoBanana3DuomiV1Driver,
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import GeminiNanoBanana3DuomiV1Driver: {e}")
+
+    try:
         from .gpt_image_duomi_v1_driver import GptImageDuomiV1Driver
         # 注册 GPT Image 多米供应商 v1 版本
         VideoDriverFactory.register_driver(DriverImplementation.DUOMI_GPT_IMAGE_V1, GptImageDuomiV1Driver)
@@ -1450,6 +1459,27 @@ def register_all_drivers():
         )
     except ImportError as e:
         logger.warning(f"Failed to import Wan3VideoPrimeDashscopeT2VV1Driver: {e}")
+
+    try:
+        from .happywan_dashscope_v1_driver import (
+            HappyWanDashscopeV1Driver,
+            HappyWanDashscopeR2VV1Driver,
+            HappyWanDashscopeT2VV1Driver,
+            HappyWanPrimeDashscopeV1Driver,
+            HappyWanPrimeDashscopeR2VV1Driver,
+            HappyWanPrimeDashscopeT2VV1Driver,
+        )
+        for impl_name, driver_class in [
+            (DriverImplementation.HAPPYWAN_DASHSCOPE_V1, HappyWanDashscopeV1Driver),
+            (DriverImplementation.HAPPYWAN_DASHSCOPE_R2V_V1, HappyWanDashscopeR2VV1Driver),
+            (DriverImplementation.HAPPYWAN_DASHSCOPE_T2V_V1, HappyWanDashscopeT2VV1Driver),
+            (DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_V1, HappyWanPrimeDashscopeV1Driver),
+            (DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1, HappyWanPrimeDashscopeR2VV1Driver),
+            (DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1, HappyWanPrimeDashscopeT2VV1Driver),
+        ]:
+            VideoDriverFactory.register_driver(impl_name, driver_class)
+    except ImportError as e:
+        logger.warning(f"Failed to import HappyWan Dashscope drivers: {e}")
 
     # Vidu Q3 官方驱动注册（turbo / pro，配置检查在运行时进行）
     try:

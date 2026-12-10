@@ -1324,13 +1324,13 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'quick_config': True
     },
 
-    # ==================== Wan3.0 视频模型配置 ====================
+    # ==================== Wan3.0 / HappyWan 视频模型配置 ====================
     # 说明：workspace_id 通常无需填写——llm.qwen.base_url 填密钥弹窗中的 API Host
     # （如 https://llm-xxx.cn-beijing.maas.aliyuncs.com）时，驱动会自动解析出业务空间 ID 和地域
     {
         'key': 'wan3.workspace_id',
         'value_type': 'string',
-        'description': '阿里云百炼业务空间 ID（wan3.0 视频模型，可留空：llm.qwen.base_url 填 API Host 时自动解析；手动填写时取 API Host 第一个点号前的部分）',
+        'description': '阿里云百炼业务空间 ID（Wan3.0 / HappyWan 视频模型，可留空：llm.qwen.base_url 填 API Host 时自动解析；手动填写时取 API Host 第一个点号前的部分）',
         'editable': True,
         'is_sensitive': False,
         'quick_config': True
@@ -1338,7 +1338,7 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
     {
         'key': 'wan3.endpoint_region',
         'value_type': 'string',
-        'description': '阿里云百炼业务空间地域（默认 cn-beijing，可选 ap-southeast-1 / ap-northeast-1 / eu-central-1 / us-east-1）',
+        'description': '阿里云百炼业务空间地域（默认 cn-beijing，可选 ap-southeast-1 / ap-northeast-1 / eu-central-1 / us-east-1 / cn-hongkong）',
         'editable': True,
         'is_sensitive': False,
         'quick_config': False
