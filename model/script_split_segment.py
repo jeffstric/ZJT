@@ -31,6 +31,22 @@ def _loads(val, default):
         return default
 
 
+# 段级阶段完成标记（跨边界契约）：3D 空间回看与角色定向补写各一个。save_failure
+# 整体替换 validation_errors 时必须保留它们，否则恢复时重新 parse + 重新触发
+# 付费调用（二次付费）。
+_STAGE_DONE_MARKER_CODES = ("space_review_done", "space_actor_fill_done")
+_STAGE_DONE_MARKER_FLAGS = ("_space_review_done", "_space_actor_fill_done")
+
+
+def _is_stage_done_marker(error: Any) -> bool:
+    if not isinstance(error, dict):
+        return False
+    return (
+        error.get("code") in _STAGE_DONE_MARKER_CODES
+        or any(error.get(flag) for flag in _STAGE_DONE_MARKER_FLAGS)
+    )
+
+
 class ScriptSplitSegment:
     """ScriptSplitSegment entity class (单段检查点)."""
 
@@ -228,12 +244,14 @@ class ScriptSplitSegmentModel:
         )
 
     @staticmethod
-    def _preserve_space_review_done(task_id: int, segment_index: int,
-                                     errors: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """合并保留旧行 validation_errors 里的 space_review_done 阶段标记。
+    def _preserve_stage_done_markers(task_id: int, segment_index: int,
+                                      errors: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """合并保留旧行 validation_errors 里的段级阶段完成标记。
 
-        标记格式是跨边界契约（enterprise/three_space_review 写入、engine 恢复
-        判定读取）：``{"code": "space_review_done", "_space_review_done": 1, ...}``。
+        标记格式是跨边界契约（enterprise/three_space_review 与主仓
+        three_actor_presence 写入、engine 恢复判定读取）：
+        ``{"code": "space_review_done", "_space_review_done": 1, ...}`` 与
+        ``{"code": "space_actor_fill_done", "_space_actor_fill_done": 1, ...}``。
         读取失败按无标记处理（fail-open，行为与修复前一致）。
         """
         try:
@@ -244,20 +262,18 @@ class ScriptSplitSegmentModel:
                 fetch_one=True,
             )
         except Exception:
-            logger.exception("读取段检查点失败，按无回看标记处理 task=%s seg=%s",
+            logger.exception("读取段检查点失败，按无阶段标记处理 task=%s seg=%s",
                              task_id, segment_index)
             return errors
         existing = _loads((row or {}).get("validation_errors"), []) if row else []
         done_markers = [
             error for error in (existing if isinstance(existing, list) else [])
-            if isinstance(error, dict) and (
-                error.get("code") == "space_review_done" or error.get("_space_review_done")
-            )
+            if _is_stage_done_marker(error)
         ]
         if not done_markers:
             return errors
         merged = [error for error in (errors or [])
-                  if isinstance(error, dict) and error.get("code") != "space_review_done"]
+                  if isinstance(error, dict) and not _is_stage_done_marker(error)]
         merged.extend(done_markers)
         return merged
 
@@ -275,7 +291,7 @@ class ScriptSplitSegmentModel:
         重新触发回看，二次付费（2026-12-09 审查修复）。pending 标记不保留：
         回看尚未跑过，恢复时由 should_schedule_space_review 重新判定。
         """
-        merged_errors = ScriptSplitSegmentModel._preserve_space_review_done(
+        merged_errors = ScriptSplitSegmentModel._preserve_stage_done_markers(
             task_id, segment_index, errors)
         sets = [
             "status = %s",

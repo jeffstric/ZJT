@@ -2557,6 +2557,14 @@ class ScriptSplitConstants:
     # 模型已算出机位补丁却没来得及输出）。2026-11-29 将 16384 提高 10 倍，
     # 降低长段多镜回看时思维链挤占正文额度的风险。
     SPACE_REVIEW_MAX_OUTPUT_TOKENS = 163840
+    # 角色定向补写（提示词提到但 3D 链上没有的角色，是否补由模型判定）单独占一个
+    # 调度 tick，与回看同款预算口径：自身上限 + 校对总预算 + 落库/QC 预留 + 安全
+    # 余量 < WORKER_STEP_TIMEOUT_SECONDS。失败 fail-open 保留第一稿并落 done。
+    ACTOR_FILL_TIMEOUT_SECONDS = 180
+    # 补写的输出额度（含推理模型的思维链）。输出只有每个候选角色一条 JSON，
+    # 但开启思维链时推理可能挤占正文额度，4096/16384 在回看上出过空正文事故，
+    # 这里取两者之间偏宽的一档。
+    ACTOR_FILL_MAX_OUTPUT_TOKENS = 32768
     # 3D 拆分附场景参考图。口径与 script_writer_core/mcp_tool.py
     # fetch_image_as_base64 一致：max_pixels=250_000、max_size_mb=2.0。
     # 像素封顶用来限制视觉 token（DeepSeek 视觉每张图服务端再封顶约 1024 token）。

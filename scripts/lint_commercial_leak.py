@@ -148,6 +148,7 @@ COMMERCIAL_MODULE_PATHS: dict[str, list[str]] = {
         "schema.py",
         "shot_three_scene_generate.py",
         "split_prompts.py",
+        "three_actor_fill.py",
         "three_axis_repair.py",
         "three_collision.py",
         "three_composition.py",

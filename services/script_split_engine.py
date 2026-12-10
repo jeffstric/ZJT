@@ -58,19 +58,26 @@ from services.storyboard_quality_sequence import (
 # 判断能力，无商业包时 3D 附加流程整体跳过（标准拆分不受影响）。
 from services.storyboard_spatial import (
     PropBuildRegistry,
+    append_actor_fill_failed_diagnostics,
+    append_missing_actor_diagnostics,
+    apply_actor_fill_response,
     apply_orbit_sequence,
     apply_review_response,
+    build_actor_fill_digest,
     build_space_digest,
     desc_facing_back_conflicts,
     desc_stage_conflicts,
     detect_axis_crossings,
+    detect_missing_actors,
     empty_slot_anchor_chain_state,
     format_locked_prop_prompt,
     get_camera_orbit_anchor,
+    is_actor_fill_done,
     is_space_review_done,
     is_space_review_pending,
     iter_code_shots,
     list_prop_calls,
+    mark_actor_fill_done,
     mark_space_review_done,
     reconcile_desc_sides,
     repair_axis_sequence,
@@ -86,7 +93,12 @@ from services.storyboard_spatial import (
     verify_frame_coverage,
     verify_slot_anchor_conflicts,
 )
-from services.storyboard_spatial import replay_slot_anchor_positions, space_review_constant
+from services.storyboard_spatial import (
+    actor_fill_constant,
+    replay_slot_anchor_positions,
+    space_review_constant,
+)
+from services.storyboard_spatial.provider import get_spatial_provider
 from services.storyboard_spatial.three_code import (
     list_actor_calls,
     location_segment_starts,
@@ -602,6 +614,22 @@ def _review_timeout_seconds(step_deadline: Optional[float]) -> float:
     return min(timeout, remaining - reserve)
 
 
+def _actor_fill_timeout_seconds(step_deadline: Optional[float]) -> float:
+    """角色定向补写可用预算：与回看同款收口（自身上限与「剩余 − 校对总预算 −
+    落库/QC预留 − 安全余量」的较小值）；<= 0 时调用方跳过付费补写
+    （fail-open 保留第一稿并落 done）。"""
+    timeout = float(ScriptSplitConstants.ACTOR_FILL_TIMEOUT_SECONDS)
+    remaining = _step_remaining_seconds(step_deadline)
+    if remaining is None:
+        return timeout
+    reserve = (
+        ScriptSplitConstants.DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS
+        + ScriptSplitConstants.SEGMENT_STORE_QC_RESERVE_SECONDS
+        + ScriptSplitConstants.WORKER_STEP_BUDGET_MARGIN_SECONDS
+    )
+    return min(timeout, remaining - reserve)
+
+
 def _desc_reconcile_budget_seconds(step_deadline: Optional[float]) -> float:
     """描述校对总预算：自身上限与「剩余 − 落库/QC预留 − 安全余量」的较小值。"""
     budget = float(ScriptSplitConstants.DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS)
@@ -1027,6 +1055,46 @@ async def step_generate_segment(
     character_hard_rounds = max(
         [int(e.get("_character_hard_round", 0) or 0) for e in last_errors] or [0]
     )
+    # 角色定向补写子阶段（回看之前，每段最多一次）：提示词提到但本场景段 3D
+    # 链上没有的角色，是否补由模型逐角色判定（提到≠在场）。有候选才占用本
+    # tick 的那一次 LLM 调用，落 done 检查点后 return，下一 tick 才进回看——回看
+    # 摘要因此能看到补进去的人偶并继续修坐标。失败/模型判不在场都 fail-open，
+    # 结论已确定故同样落 done，不重试、不重复付费。
+    if (
+        _actor_fill_available()
+        and isinstance(last_parsed_result, dict)
+        and not is_actor_fill_done(last_errors)
+        and (is_space_review_pending(last_errors) or is_space_review_done(last_errors))
+        and (segment_context or {}).get("enable_three_scene_code") is not False
+    ):
+        actor_candidates = detect_missing_actors(
+            last_parsed_result,
+            [_shot_location_key(shot) for shot in _iter_parsed_shots(last_parsed_result)],
+            (segment_context or {}).get("location_worlds"),
+        )
+        if actor_candidates:
+            filled = await _run_three_actor_fill(
+                task, seg, last_parsed_result, actor_candidates, segment_context, cfg,
+                step_deadline=step_deadline,
+            )
+            if _is_cancelled(task.id):
+                raise CancelledByUser()
+            # 补进去的人偶要过既有守卫（碰撞/取景/orbit/槽位锚定），否则新站位
+            # 不会被校验；与回看补丁后的重跑同口径。
+            _repair_three_scene_framing(filled, segment_context)
+            ScriptSplitSegmentModel.save_post_processing_checkpoint(
+                task.id,
+                seg.segment_index,
+                mark_actor_fill_done(last_errors),
+                parsed_result=filled,
+            )
+            logger.info(
+                "task %s 段 %s 3D 角色补写检查点已落库（候选 %d 个），下一 tick 进入空间回看",
+                getattr(task, "id", ""),
+                getattr(seg, "segment_id", ""),
+                len(actor_candidates),
+            )
+            return
     if _spatial_enabled() and is_space_review_done(last_errors) and isinstance(last_parsed_result, dict):
         # 回看补丁已落库（post-processing 检查点）：恢复时优先识别 done，
         # 直接从已补丁 parsed 继续描述校对/校验/QC，不再首稿 parse 或付费回看。
@@ -1744,6 +1812,127 @@ async def _run_three_space_review(task, seg, parsed, segment_context, cfg,
             getattr(seg, "segment_id", ""),
             exc,
         )
+        return parsed
+
+
+def _call_actor_fill_llm(cfg: Dict[str, Any], task, digest: str,
+                         request_timeout: Optional[float] = None) -> str:
+    """同步调用模型，只拿逐角色在场判定。由 asyncio.to_thread 包住，避免堵住事件循环。
+
+    与 _call_space_review_llm 同款：request_max_retries=0 禁 SDK 隐式重试
+    （asyncio.wait_for 杀不掉 to_thread 线程，时间边界只能靠传输 timeout）。
+    """
+    model = (cfg or {}).get("model") or "deepseek-v4-flash"
+    client = get_llm_client(model, vendor_id=(cfg or {}).get("vendor_id"))
+    timeout = (
+        request_timeout
+        if request_timeout is not None
+        else ScriptSplitConstants.ACTOR_FILL_TIMEOUT_SECONDS
+    )
+    response = client.call_api(
+        model=model,
+        messages=[
+            {"role": "system", "content": actor_fill_constant("ACTOR_FILL_SYSTEM")},
+            {"role": "user", "content": digest},
+        ],
+        temperature=0.2,
+        max_tokens=ScriptSplitConstants.ACTOR_FILL_MAX_OUTPUT_TOKENS,
+        auth_token=getattr(task, "auth_token", None),
+        vendor_id=(cfg or {}).get("vendor_id"),
+        model_id=(cfg or {}).get("model_id"),
+        enable_thinking=bool((cfg or {}).get("enable_thinking", False)),
+        thinking_effort=(cfg or {}).get("thinking_effort") or "medium",
+        request_timeout=timeout,
+        request_max_retries=0,
+    )
+    choices = getattr(response, "choices", None) or []
+    if not choices:
+        return ""
+    message = choices[0].message
+    content = getattr(message, "content", "") or ""
+    if not str(content).strip():
+        # 与回看同款告警：推理把 max_tokens 耗尽时正文为空，等于这一轮白跑。
+        reasoning_chars = len(getattr(message, "reasoning_content", "") or "")
+        logger.warning(
+            "task %s 3D 角色补写返回空回复（推理 %d 字符，输出上限 %d tokens），保留第一稿",
+            getattr(task, "id", ""),
+            reasoning_chars,
+            ScriptSplitConstants.ACTOR_FILL_MAX_OUTPUT_TOKENS,
+        )
+    return content
+
+
+def _actor_fill_available() -> bool:
+    """商业包是否提供角色定向补写入口。
+
+    老商业包没有 build_actor_fill_digest（企业 Provider 的 __getattr__ 抛
+    AttributeError，不是 enterprise_only），此时整段跳过补写、不落 done，
+    流程与改动前逐字节一致。
+    """
+    if not _spatial_enabled():
+        return False
+    provider = get_spatial_provider()
+    return provider is not None and getattr(provider, "build_actor_fill_digest", None) is not None
+
+
+async def _run_three_actor_fill(task, seg, parsed, candidates, segment_context, cfg,
+                                step_deadline: Optional[float] = None):
+    """对"提示词提到但 3D 链上没有"的角色做一次定向补写。失败时保留第一稿。
+
+    **是否补由模型逐角色判定**（提到≠在场：台词/旁白里点名、人在别的场景都
+    不补）；落码走确定性验收（apply_actor_fill_response：候选名单内、有限
+    数值、世界地面范围内、与链上人偶间距）。本函数只负责一次 LLM 调用与
+    fail-open；调用方负责重跑守卫并落 done 检查点。
+    """
+    if not _spatial_enabled():
+        return parsed
+
+    digest = build_actor_fill_digest(parsed, candidates)
+    if not str(digest).strip():
+        return parsed
+    timeout = _actor_fill_timeout_seconds(step_deadline)
+    if timeout <= 0:
+        logger.warning(
+            "task %s 段 %s 单步剩余预算不足，跳过角色定向补写，保留第一稿",
+            getattr(task, "id", ""),
+            getattr(seg, "segment_id", ""),
+        )
+        append_actor_fill_failed_diagnostics(parsed, candidates, "单步剩余预算不足")
+        return parsed
+    try:
+        # 与回看同款：wait_for 只让协程按时返回 fail-open，真正时间边界靠
+        # _call_actor_fill_llm 的传输 request_timeout + request_max_retries=0。
+        text = await asyncio.wait_for(
+            asyncio.to_thread(_call_actor_fill_llm, cfg, task, digest, timeout),
+            timeout=timeout,
+        )
+        result = apply_actor_fill_response(parsed, text, candidates)
+        if result.get("parse_failed"):
+            logger.warning(
+                "task %s 段 %s 3D 角色补写回复无法解析，保留第一稿",
+                getattr(task, "id", ""),
+                getattr(seg, "segment_id", ""),
+            )
+            append_actor_fill_failed_diagnostics(parsed, candidates, "模型回复无法解析")
+            return parsed
+        logger.info(
+            "task %s 段 %s 3D 角色补写：候选 %d 个，补入 %d 个，判定不在场 %d 个，拒收 %d 个",
+            getattr(task, "id", ""),
+            getattr(seg, "segment_id", ""),
+            len(candidates),
+            len(result.get("added") or []),
+            len(result.get("absent") or []),
+            len(result.get("rejected") or []),
+        )
+        return result["parsed"]
+    except Exception as exc:
+        logger.warning(
+            "task %s 段 %s 3D 角色补写失败，保留第一稿: %s",
+            getattr(task, "id", ""),
+            getattr(seg, "segment_id", ""),
+            exc,
+        )
+        append_actor_fill_failed_diagnostics(parsed, candidates, "补写调用失败")
         return parsed
 
 
@@ -2727,6 +2916,14 @@ async def step_publish(task: ScriptSplitTask) -> None:
     # 这类问题静默复发，同时暴露 LLM 自己写错的跨段 moveActor。
     await asyncio.to_thread(
         _append_segment_chain_integrity_diagnostics,
+        final_result,
+        location_worlds,
+    )
+    # 角色缺失兜底诊断（与段内链完整性同位置、同一份最终代码）：提示词提到但
+    # 本场景段 3D 链上没有的角色（段级定向补写未覆盖 / fail-open / 模型判错）
+    # 逐镜记 warning。模型已判"不在场"的角色带 name 标记，不再重复告警。
+    await asyncio.to_thread(
+        _append_actor_not_on_chain_diagnostics,
         final_result,
         location_worlds,
     )
@@ -3800,6 +3997,28 @@ def _append_desc_facing_back_diagnostics(
             "task %s 段 %s 正反面矛盾诊断 %d 镜（desc_facing_back_conflict）",
             task.id, segment_context.get("segment_id"), touched,
         )
+    return touched
+
+
+def _append_actor_not_on_chain_diagnostics(
+    parsed: Dict[str, Any],
+    location_worlds: Optional[Sequence[Dict[str, Any]]] = None,
+) -> int:
+    """发布期兜底：本镜提示词提到、但本场景段 3D 链上没有的角色 → warning。
+
+    段级定向补写（_run_three_actor_fill）已在回看前给过模型一次改正机会，
+    这里对最终落库链做确定性复核：补写 fail-open、模型判错、或补写之后又被
+    守卫/回看改丢的角色，在此可见。纯字符串、零 LLM、只出 warning 不改代码。
+    """
+    if not _spatial_enabled():
+        return 0
+    touched = append_missing_actor_diagnostics(
+        parsed,
+        [_shot_location_key(shot) for shot in _iter_parsed_shots(parsed)],
+        location_worlds,
+    )
+    if touched:
+        logger.info("角色缺失诊断 %d 镜（three_code_actor_not_on_chain）", touched)
     return touched
 
 

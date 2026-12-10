@@ -1924,11 +1924,16 @@ function codeHtml(preview, chainStart, chainLength, total) {
 }
 
 // 诊断条目的短标签（后端 location_diagnostics / 预览诊断共用 code）。
-// 越轴一族来自 services/storyboard_spatial/three_axis.py。
+// 越轴一族来自 services/storyboard_spatial/three_axis.py；
+// 角色补写一族来自 services/storyboard_spatial/three_actor_presence.py。
 const DIAG_LABELS = {
     axis_crossing: '越轴',
     axis_repaired: '已修',
     axis_jump_cut_risk: '跳切',
+    three_code_actor_not_on_chain: '缺人偶',
+    three_actor_fill_added: '已补',
+    three_actor_fill_absent: '不在场',
+    three_actor_fill_failed: '补写失败',
 };
 
 export function diagnosticsHtml(preview, replayCtx, cameraDiag) {
