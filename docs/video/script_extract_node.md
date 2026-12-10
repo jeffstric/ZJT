@@ -87,7 +87,7 @@ Pipeline 各阶段（全部异步，不阻塞事件循环）：
 
 1. **重启后单飞锁被占死**：重启打断了进程内的提取任务，DB 的 running 记录却还在，
    用户提交新视频被 409「已有剧本提取任务进行中」挡住，要等满 30 分钟。
-2. **长任务被误判失联而双跑**：LLM 阶段（最长 `LLM_TIMEOUT_MAX` = 960s）期间没有
+2. **长任务被误判失联而双跑**：LLM 阶段（最长 `LLM_TIMEOUT_MAX` = 3600s）期间没有
    任何状态写入，`updated_at` 是冻结的；长视频任务跑到一半被判失联、释放占用，
    用户再提交就形成两个任务并行、烧双份 LLM 算力。
 
@@ -187,9 +187,9 @@ LLM 调用带 `auth_token` + `model_id` + `vendor_id`，token 用量经 `BaseLLM
 | `ASR_SLICE_SECONDS` | 60 | 音频分段转写每段时长（SenseVoice 单次读超时 60s） |
 | `ASR_CONCURRENCY` | 3 | 分段转写并发上限 |
 | `FRAME_COMPRESS_TIMEOUT` | 20 | 单帧压缩外层超时（秒） |
-| `LLM_TIMEOUT` / `LLM_TIMEOUT_PER_SCENE_SECOND` / `LLM_TIMEOUT_MAX` | 360 / 12.0 / 960 | 剧本生成超时按镜头切换点数动态放宽：`min(360 + 镜数×12, 960)` 秒（`estimate_llm_timeout`；外层 `wait_for` 在此基础上 +15s）。实测依据：① 84.2s 视频 57 镜 pro 档生成耗时 336s（含模型默认思考），固定 180s 时长视频必然超时失败（2026-11-12 事故复盘）；② 2026-11-20 起 `doubao-seed-2-0-pro` 映射到 `doubao-seed-2-1-pro-260915`（默认深度思考），35.2s 视频 9 个切换点按旧公式仅 234s，单次请求 234s 未返回即失败（2026-12-01 workflow 292 事故）。保底与每镜余量均已抬高 |
-| `LLM_MAX_TOKENS` / `LLM_TEMPERATURE` | 8000 / 0.4 | 剧本生成输出 token 上限与温度 |
-| `MAX_SCRIPT_CHARS` | 30000 | 剧本文本截断上限（与前端 textarea maxlength 一致） |
+| `LLM_TIMEOUT` / `LLM_TIMEOUT_PER_SCENE_SECOND` / `LLM_TIMEOUT_MAX` | 360 / 12.0 / 3600 | 剧本生成超时按镜头切换点数动态放宽：`min(360 + 镜数×12, 3600)` 秒（`estimate_llm_timeout`；外层 `wait_for` 在此基础上 +15s）。实测依据：① 84.2s 视频 57 镜 pro 档生成耗时 336s（含模型默认思考），固定 180s 时长视频必然超时失败（2026-11-12 事故复盘）；② 2026-11-20 起 `doubao-seed-2-0-pro` 映射到 `doubao-seed-2-1-pro-260915`（默认深度思考），35.2s 视频 9 个切换点按旧公式仅 234s，单次请求 234s 未返回即失败（2026-12-01 workflow 292 事故）。③ 2026-12-10 上限 960→3600：max_tokens 6 倍放宽到 48000 后最坏生成速率 2400s + 思考余量（workflow 剧本只覆盖开头 1 分半事故） |
+| `LLM_MAX_TOKENS` / `LLM_TEMPERATURE` | 48000 / 0.4 | 剧本生成输出 token 上限与温度。2026-12-10 从 8000 六倍放宽：2.1-pro 默认深度思考（无法关闭）挤占输出预算，8000 时 253s/76 镜视频正文被 `finish_reason=length` 截断到约 1.5 分钟且静默入库；调用方已配合 `is_truncated` 截断检测，截断即显式失败不落库 |
+| `MAX_SCRIPT_CHARS` | 180000 | 剧本文本截断上限（与前端 textarea maxlength 一致）。2026-12-10 与 `LLM_MAX_TOKENS` 同步六倍放宽（30000→180000），避免输出 token 放开后在字符层二次静默截断 |
 | `TASK_TTL_SECONDS` | 1800 | 任务记录保留时长（历史记录惰性清理）；running 记录的失联判定只在无租约（租约列上线前的历史记录）时回退到「超期未更新」 |
 | `LEASE_SECONDS` | 120 | 执行进程租约时长：创建任务时写入 `lease_until`，心跳续租；租约过期即判执行进程失联（释放并发占用 / 状态查询 404） |
 | `HEARTBEAT_INTERVAL_SECONDS` | 40 | 心跳续租间隔，取租约时长的 1/3——单次续租失败仍有 2 次重试机会 |

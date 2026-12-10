@@ -99,7 +99,7 @@
             '<div class="muted script-extract-status" style="display:none;"></div>' +
             '<div class="field script-extract-result-field">' +
               '<div class="label" data-i18n="script_extract_result_label">' + tr('script_extract_result_label', '剧本（可编辑）') + '</div>' +
-              '<textarea class="script-extract-content" maxlength="30000" placeholder="' + tr('script_extract_result_placeholder', '提取的文字剧本将显示在这里') + '"></textarea>' +
+              '<textarea class="script-extract-content" maxlength="180000" placeholder="' + tr('script_extract_result_placeholder', '提取的文字剧本将显示在这里') + '"></textarea>' +
               '<div class="gen-meta script-extract-meta"></div>' +
               '<div class="script-extract-actions">' +
                 '<button type="button" class="script-extract-copy-btn" data-i18n="script_extract_copy">' +
