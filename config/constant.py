@@ -1416,6 +1416,7 @@ DRIVER_IMPLEMENTATION_MAPPING = {
         DriverImplementation.GEMINI_IMAGE_PREVIEW_SITE4_V1,  # API聚合器站点 4
         DriverImplementation.GEMINI_IMAGE_PREVIEW_SITE5_V1,  # API聚合器站点 5
     ],
+    DriverKey.NANO_BANANA_3_IMAGE_EDIT: DriverImplementation.GEMINI_NANO_BANANA_3_DUOMI_V1,
 
     # VEO3 相关驱动
     DriverKey.VEO3_IMAGE_TO_VIDEO: [
@@ -1592,6 +1593,13 @@ DRIVER_IMPLEMENTATION_MAPPING = {
         DriverImplementation.WAN3_VIDEO_DASHSCOPE_T2V_V1,        # 标准版（默认）
         DriverImplementation.WAN3_VIDEO_PRIME_DASHSCOPE_T2V_V1,  # 高速版
     ],
+
+    DriverKey.HAPPYWAN_IMAGE_TO_VIDEO: DriverImplementation.HAPPYWAN_DASHSCOPE_V1,
+    DriverKey.HAPPYWAN_REFERENCE_TO_VIDEO: DriverImplementation.HAPPYWAN_DASHSCOPE_R2V_V1,
+    DriverKey.HAPPYWAN_TEXT_TO_VIDEO: DriverImplementation.HAPPYWAN_DASHSCOPE_T2V_V1,
+    DriverKey.HAPPYWAN_PRIME_IMAGE_TO_VIDEO: DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_V1,
+    DriverKey.HAPPYWAN_PRIME_REFERENCE_TO_VIDEO: DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1,
+    DriverKey.HAPPYWAN_PRIME_TEXT_TO_VIDEO: DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1,
 
     # Vidu Q3 相关驱动（turbo / pro 可切换）
     DriverKey.VIDU_Q3_IMAGE_TO_VIDEO: [
