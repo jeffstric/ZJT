@@ -190,6 +190,9 @@ def test_scene_to_shot_field_mapping():
     assert shot['opening_frame_description'] == '中景，夜市街口，林小雨'
     assert shot['description'] == '镜头推进，穿过人群'
     assert shot['db_location_id'] == 3 and shot['location_name'] == '码头'
+    # 画布分镜帧「场景」标签兜底数据（shot_frame_refs.resolveSceneRef 消费）
+    assert shot['db_location_pic'] == ''
+    assert shot['allLocationInfo'] == [{'id': 3, 'name': '码头', 'pic': ''}]
     assert shot['dialogue'] == [{'character_name': '林小雨', 'text': '到货了。', 'character_id': '2'}]
     assert shot['db_character_info'] == [{'character_id': '2', 'db_character_id': 2, 'db_character_name': '林小雨'}]
     assert shot['characters_present'] == ['2']
@@ -201,9 +204,17 @@ def test_scene_to_shot_field_mapping():
     assert shot2['shot_id'] == 'sb_7'
 
 
-def test_build_workflow_data_carries_assets():
+def test_build_workflow_data_carries_assets(monkeypatch):
     """故事板选中首帧进视频首帧槽并连到分镜首帧端口；尾帧只写 lastFrameUrl。"""
+    import api.storyboard_conversion as conv
     from api.storyboard_conversion import _build_workflow_data_from_storyboard
+
+    # 布景世界来自 location 行（_load_location_worlds 查库）；单测以 monkeypatch
+    # 提供码表，避免真实 DB 依赖
+    monkeypatch.setattr(
+        conv, '_load_location_worlds',
+        lambda scenes: {5: "startScene('码头');\nmakeStage('地面', 6, 6, 0, 0);"},
+    )
 
     storyboard = SimpleNamespace(
         id=4, title='测试板', world_id=1, workflow_ratio='16:9', style='写实',
@@ -214,7 +225,8 @@ def test_build_workflow_data_carries_assets():
         {
             'id': 11, 'title': '分镜1', 'duration': 5, 'act_name': '第一幕',
             'prompt_json': {'perspective': '', 'scene_desc': '码头清晨', 'character_desc': '',
-                            'location': {}, 'props': []},
+                            'location': {'id': 5, 'name': '码头'},
+                            'props': [{'id': 'p1', 'name': '缆绳', 'db_id': 8}]},
             'video_prompt': '货轮进港', 'video_config_json': {}, 'source_shot_key': 's101',
             'first_frame_url': 'https://cdn/f1.png',
             'last_frame_url': 'https://cdn/f1_last.png',
@@ -242,6 +254,15 @@ def test_build_workflow_data_carries_assets():
     assert frame1['data']['previewImageUrl'] == 'https://cdn/f1.png'
     assert frame1['data']['imageUrl'] == ''
     assert frame1['data']['lastFrameUrl'] == 'https://cdn/f1_last.png'
+    # 分镜帧自带本镜轻量 scriptData（props_present 只有脚本 id，前端要靠它解析道具名）
+    assert frame1['data']['shotJson']['scriptData'] == {
+        'props': [{'id': 'p1', 'name': '缆绳', 'props_db_id': 8}],
+        'characters': [],
+    }
+    assert frame1['data']['shotJson']['allLocationInfo'] == [{'id': 5, 'name': '码头', 'pic': ''}]
+    # scriptData 只进帧节点，不进分镜组 shots（避免整组数据逐镜翻倍）
+    group_node = next(n for n in wf['nodes'] if n['type'] == 'shot_group')
+    assert all('scriptData' not in s for s in group_node['data']['shots'])
 
     image_node = next(n for n in wf['nodes'] if n['type'] == 'image')
     assert image_node['data']['url'] == 'https://cdn/f1.png'
@@ -282,6 +303,10 @@ def test_build_workflow_data_carries_assets():
     assert frame2['data']['previewImageUrl'] == ''
     assert frame2['data']['imageUrl'] == '' and frame2['data']['lastFrameUrl'] == ''
     assert not any(c['from'] == frame2['id'] for c in wf['connections'])
+    # 带 3D 数据（布景世界，location 5）的分镜：一次性转换标记自动跟随导演台
+    assert frame1['data']['shotJson']['auto_director_stage'] is True
+    # 无 3D 数据的分镜不打标记
+    assert 'auto_director_stage' not in frame2['data']['shotJson']
 
     # 计数器覆盖全部节点与连线
     assert wf['nextNodeId'] == max(nodes) + 1

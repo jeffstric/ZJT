@@ -68,6 +68,8 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
    - `description` = `video_prompt`（视频提示词整段迁移）；
    - 台词 → `dialogue[{character_name, text, character_id}]`，角色名经世界角色精确匹配；未匹配为旁白；
    - `db_character_info` / `characters_present` / `scriptData.characters` / `scriptData.props` 由台词角色与 `character_desc` 名单解析，供分镜节点生图参考图匹配；
+   - `db_location_pic` / `allLocationInfo`（`[{id, name, pic}]`）随 shot 输出——分镜帧「场景」标签的兜底数据（前端 `shot_frame_refs.resolveSceneRef` 消费；2026-12-10 修复：此前只带 `location_name/db_location_id`，前端只认 `allLocationInfo`，画布「场景/道具」标签识别不到）；
+   - **`auto_director_stage: true` 一次性标记**（2026-12-10 新增）：带分镜级 `three_scene_code` 或布景世界 `three_scene_world` 的分镜帧，画布首次加载恢复完成后自动跟随创建导演台节点（`web/js/director_stage_from_storyboard.js` 的 `autoCreateDirectorStagesForConvertedCanvas`，静默不弹 toast、不打开编辑器）。**有且仅有一次性转换新建画布触发**：标记只出现在本函数产物；前端创建（或判定无需创建）后立即清除标记并持久化——增量同步、普通打开已有画布不带标记，用户删除导演台节点后不会被重新补建。
    - `shot_type/camera_angle/camera_movement` 取自 `video_config_json`。
 3. `_build_workflow_data_from_storyboard` 生成 `serializeWorkflow` 同构的 `workflow_data`：
    - 剧本节点（可取到正文时）→ 按 `act_name` 分组的 `shot_group` 节点 → 每场景一个 `shot_frame` 节点；
@@ -88,8 +90,8 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
 | `prompt_json.scene_desc` | `opening_frame_description` / `scene_detail` |
 | `prompt_json.perspective` | 拼入 `opening_frame_description`；反向 `video_config.shot_type/camera_angle` |
 | `prompt_json.character_desc` | `db_character_info` + `characters_present`（世界角色名精确匹配） |
-| `prompt_json.location` | `location_name` / `db_location_id` |
-| `prompt_json.props` | `props_present` + `scriptData.props` |
+| `prompt_json.location` | `location_name` / `db_location_id` / `db_location_pic` / `allLocationInfo`（分镜帧「场景」标签兜底） |
+| `prompt_json.props` | `props_present` + `scriptData.props`。`scriptData`（本镜轻量 `{props, characters}`）**只放进分镜帧节点**（`shot_frame.data.shotJson.scriptData`，前端 `buildSlimScriptData` 同构），不进分镜组 `shots`——避免整组数据逐镜翻倍；分镜组仍只有全量名册 `shot_group.data.scriptData`（前端道具池兜底用） |
 | `video_prompt` | `description`（分镜节点视频提示词由此派生） |
 | `video_type`（含手动切换的数字人/视频选择） | `shotJson.video_type`（反向 `resolve_scene_video_type` 经 `_explicit_video_type` 优先采信，往返保留手动选择） |
 | `dialogues[]` | `dialogue[{character_name, text}]` |
