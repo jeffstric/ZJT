@@ -152,7 +152,7 @@ class HappyWanPrimeDashscopeV1Driver(HappyWanDashscopeV1Driver):
     MODEL = "happywan-prime"
 
     def __init__(self):
-        super().__init__(driver_name="happywan_prime_dashscope_v1", driver_type=59)
+        super().__init__(driver_name="happywan_prime_dashscope_v1", driver_type=63)
 
 
 class HappyWanPrimeDashscopeR2VV1Driver(HappyWanDashscopeR2VV1Driver):
@@ -160,7 +160,7 @@ class HappyWanPrimeDashscopeR2VV1Driver(HappyWanDashscopeR2VV1Driver):
 
     def __init__(self):
         HappyWanDashscopeV1Driver.__init__(
-            self, driver_name="happywan_prime_dashscope_r2v_v1", driver_type=60
+            self, driver_name="happywan_prime_dashscope_r2v_v1", driver_type=64
         )
 
 
@@ -169,5 +169,5 @@ class HappyWanPrimeDashscopeT2VV1Driver(HappyWanDashscopeT2VV1Driver):
 
     def __init__(self):
         HappyWanDashscopeV1Driver.__init__(
-            self, driver_name="happywan_prime_dashscope_t2v_v1", driver_type=61
+            self, driver_name="happywan_prime_dashscope_t2v_v1", driver_type=65
         )

@@ -168,6 +168,9 @@ MODEL_FAMILIES: Dict[str, str] = {
     "happywan_i2v": "HappyWan",
     "happywan_r2v": "HappyWan",
     "happywan_t2v": "HappyWan",
+    "happywan_prime_i2v": "HappyWan Prime",
+    "happywan_prime_r2v": "HappyWan Prime",
+    "happywan_prime_t2v": "HappyWan Prime",
     "wan3_t2v": "万相3.0",
     "wan3_i2v": "万相3.0",
     "wan3_r2v": "万相3.0",
@@ -344,6 +347,8 @@ def get_model_family(canonical: Optional[str]) -> str:
         return "Seedream"
     if "nano-banana" in lowered or "gemini" in lowered:
         return "nano-banana"
+    if "happywan_prime" in lowered or "happywan-prime" in lowered:
+        return "HappyWan Prime"
     if "happywan" in lowered.replace("_", ""):
         return "HappyWan"
     if "happy_horse" in lowered or "happy horse" in lowered:

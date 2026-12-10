@@ -587,7 +587,7 @@
   "provider_qwen_desc": "Qwen LLM, Alibaba Cloud Bailian Platform",
   "provider_qwen_impacts": "Script Writing, AI Chat, Script Split",
   "provider_qwen_media_desc": "Alibaba Cloud Bailian AI Image & Video Gen, shares the same API Key with the LLM",
-  "provider_qwen_media_impacts": "Wan 3.0 Video, Happy Horse Image-to-Video, HappyWan Video",
+  "provider_qwen_media_impacts": "Wan 3.0 Video, Happy Horse Image-to-Video, HappyWan / HappyWan Prime Video",
   "provider_deepseek_name": "DeepSeek",
   "provider_deepseek_desc": "DeepSeek LLM, cost-effective reasoning and creation",
   "provider_deepseek_impacts": "Script Writing, AI Chat, Script Split",

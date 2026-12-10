@@ -18,6 +18,7 @@ with stub_modules({
     )
 
 from config.constant import DRIVER_IMPLEMENTATION_MAPPING
+from config.model_catalog import get_model_family
 from config.unified_config import (
     DriverImplementation,
     DriverImplementationId,
@@ -64,9 +65,9 @@ class TestHappyWanDriver(unittest.TestCase):
             (HappyWanDashscopeV1Driver, 'happywan', 'i2v', 59, 'happywan_dashscope_v1'),
             (HappyWanDashscopeR2VV1Driver, 'happywan', 'r2v', 60, 'happywan_dashscope_r2v_v1'),
             (HappyWanDashscopeT2VV1Driver, 'happywan', 't2v', 61, 'happywan_dashscope_t2v_v1'),
-            (HappyWanPrimeDashscopeV1Driver, 'happywan-prime', 'i2v', 59, 'happywan_prime_dashscope_v1'),
-            (HappyWanPrimeDashscopeR2VV1Driver, 'happywan-prime', 'r2v', 60, 'happywan_prime_dashscope_r2v_v1'),
-            (HappyWanPrimeDashscopeT2VV1Driver, 'happywan-prime', 't2v', 61, 'happywan_prime_dashscope_t2v_v1'),
+            (HappyWanPrimeDashscopeV1Driver, 'happywan-prime', 'i2v', 63, 'happywan_prime_dashscope_v1'),
+            (HappyWanPrimeDashscopeR2VV1Driver, 'happywan-prime', 'r2v', 64, 'happywan_prime_dashscope_r2v_v1'),
+            (HappyWanPrimeDashscopeT2VV1Driver, 'happywan-prime', 't2v', 65, 'happywan_prime_dashscope_t2v_v1'),
         ]
         for cls, model, mode, task_id, driver_name in cases:
             with self.subTest(driver=driver_name):
@@ -166,39 +167,62 @@ class TestHappyWanDriver(unittest.TestCase):
 
 
 class TestHappyWanConfiguration(unittest.TestCase):
-    def test_tasks_and_implementations_are_registered(self):
+    def test_standard_and_prime_are_independent_model_tasks(self):
         cases = [
             (
                 TaskTypeId.HAPPYWAN_IMAGE_TO_VIDEO,
                 DriverKey.HAPPYWAN_IMAGE_TO_VIDEO,
                 DriverImplementation.HAPPYWAN_DASHSCOPE_V1,
-                DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_V1,
+                'HappyWan',
             ),
             (
                 TaskTypeId.HAPPYWAN_REFERENCE_TO_VIDEO,
                 DriverKey.HAPPYWAN_REFERENCE_TO_VIDEO,
                 DriverImplementation.HAPPYWAN_DASHSCOPE_R2V_V1,
-                DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1,
+                'HappyWan',
             ),
             (
                 TaskTypeId.HAPPYWAN_TEXT_TO_VIDEO,
                 DriverKey.HAPPYWAN_TEXT_TO_VIDEO,
                 DriverImplementation.HAPPYWAN_DASHSCOPE_T2V_V1,
+                'HappyWan',
+            ),
+            (
+                TaskTypeId.HAPPYWAN_PRIME_IMAGE_TO_VIDEO,
+                DriverKey.HAPPYWAN_PRIME_IMAGE_TO_VIDEO,
+                DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_V1,
+                'HappyWan Prime',
+            ),
+            (
+                TaskTypeId.HAPPYWAN_PRIME_REFERENCE_TO_VIDEO,
+                DriverKey.HAPPYWAN_PRIME_REFERENCE_TO_VIDEO,
+                DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1,
+                'HappyWan Prime',
+            ),
+            (
+                TaskTypeId.HAPPYWAN_PRIME_TEXT_TO_VIDEO,
+                DriverKey.HAPPYWAN_PRIME_TEXT_TO_VIDEO,
                 DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1,
+                'HappyWan Prime',
             ),
         ]
-        for task_id, driver_key, standard, prime in cases:
+        mounted = []
+        for task_id, driver_key, implementation, model_name in cases:
             with self.subTest(driver_key=driver_key):
                 task = UnifiedConfigRegistry.get_by_id(task_id)
                 self.assertEqual(task.driver_name, driver_key)
-                self.assertEqual(task.implementations, [standard, prime])
-                self.assertEqual(DRIVER_IMPLEMENTATION_MAPPING[driver_key], [standard, prime])
-                self.assertIsNotNone(UnifiedConfigRegistry.get_implementation(standard))
-                self.assertIsNotNone(UnifiedConfigRegistry.get_implementation(prime))
+                self.assertEqual(task.model_name, model_name)
+                self.assertEqual(task.implementations, [implementation])
+                self.assertEqual(DRIVER_IMPLEMENTATION_MAPPING[driver_key], implementation)
+                self.assertIsNotNone(UnifiedConfigRegistry.get_implementation(implementation))
                 self.assertIn(45, task.supported_durations)
+                mounted.extend(task.implementations)
 
+        self.assertEqual(len(mounted), len(set(mounted)))
         self.assertEqual(DriverImplementationId.HAPPYWAN_DASHSCOPE_V1, 138)
         self.assertEqual(DriverImplementationId.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1, 143)
+        self.assertEqual(get_model_family('happywan_i2v'), 'HappyWan')
+        self.assertEqual(get_model_family('happywan_prime_i2v'), 'HappyWan Prime')
         self.assertEqual(validate_configs(), [])
 
 

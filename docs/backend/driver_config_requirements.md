@@ -215,12 +215,15 @@ wan3:
 
 官方文档：[HappyWan 视频生成 API](https://help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference)、[HappyWan 标准版](https://help.aliyun.com/zh/model-studio/happywan)、[HappyWan Prime](https://help.aliyun.com/zh/model-studio/happywan-prime)。
 
-HappyWan 复用 Wan3.0 的全部配置项：`llm.qwen.api_key`、`llm.qwen.base_url`、`wan3.workspace_id` 和 `wan3.endpoint_region`。仅支持业务空间专属域名，不支持 `dashscope.aliyuncs.com`；配置完整后实现方管理自动显示标准版与 Prime 实现方。
+HappyWan 复用 Wan3.0 的全部配置项：`llm.qwen.api_key`、`llm.qwen.base_url`、`wan3.workspace_id` 和 `wan3.endpoint_region`。仅支持业务空间专属域名，不支持 `dashscope.aliyuncs.com`。标准版 HappyWan 与 HappyWan Prime 是独立模型任务和实现方分组，不放在同一模型下切换；配置完整后两组都会显示。
 
 适用任务与实现方：
-- 图生视频（任务类型 59）：`happywan_dashscope_v1` / `happywan_prime_dashscope_v1`
-- 参考生视频（任务类型 60）：`happywan_dashscope_r2v_v1` / `happywan_prime_dashscope_r2v_v1`
-- 文生视频（任务类型 61）：`happywan_dashscope_t2v_v1` / `happywan_prime_dashscope_t2v_v1`
+- HappyWan 图生视频（任务类型 59）：`happywan_dashscope_v1`
+- HappyWan 参考生视频（任务类型 60）：`happywan_dashscope_r2v_v1`
+- HappyWan 文生视频（任务类型 61）：`happywan_dashscope_t2v_v1`
+- HappyWan Prime 图生视频（任务类型 63）：`happywan_prime_dashscope_v1`
+- HappyWan Prime 参考生视频（任务类型 64）：`happywan_prime_dashscope_r2v_v1`
+- HappyWan Prime 文生视频（任务类型 65）：`happywan_prime_dashscope_t2v_v1`
 
 模型与参数：
 - 标准版模型 `happywan`，Prime 模型 `happywan-prime`。

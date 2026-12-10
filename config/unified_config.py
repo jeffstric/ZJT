@@ -2424,6 +2424,9 @@ class DriverKey:
     HAPPYWAN_IMAGE_TO_VIDEO = 'happywan_image_to_video'
     HAPPYWAN_REFERENCE_TO_VIDEO = 'happywan_reference_to_video'
     HAPPYWAN_TEXT_TO_VIDEO = 'happywan_text_to_video'
+    HAPPYWAN_PRIME_IMAGE_TO_VIDEO = 'happywan_prime_image_to_video'
+    HAPPYWAN_PRIME_REFERENCE_TO_VIDEO = 'happywan_prime_reference_to_video'
+    HAPPYWAN_PRIME_TEXT_TO_VIDEO = 'happywan_prime_text_to_video'
 
 
 # ============ 走 param_prepare 人脸遮盖预处理的 Seedance 任务 DriverKey 集合 ============
@@ -2602,6 +2605,9 @@ class TaskTypeId:
         'HAPPYWAN_IMAGE_TO_VIDEO': 'HappyWan 图生视频',
         'HAPPYWAN_REFERENCE_TO_VIDEO': 'HappyWan 参考生视频',
         'HAPPYWAN_TEXT_TO_VIDEO': 'HappyWan 文生视频',
+        'HAPPYWAN_PRIME_IMAGE_TO_VIDEO': 'HappyWan Prime 图生视频',
+        'HAPPYWAN_PRIME_REFERENCE_TO_VIDEO': 'HappyWan Prime 参考生视频',
+        'HAPPYWAN_PRIME_TEXT_TO_VIDEO': 'HappyWan Prime 文生视频',
         'VIDU_Q3_IMAGE_TO_VIDEO': 'Vidu Q3 图生视频',
         'VIDU_Q3_REFERENCE_TO_VIDEO': 'Vidu Q3 参考生视频',
         'VIDU_Q3_TEXT_TO_VIDEO': 'Vidu Q3 文生视频',
@@ -2650,6 +2656,9 @@ class TaskTypeId:
     HAPPYWAN_IMAGE_TO_VIDEO = 59
     HAPPYWAN_REFERENCE_TO_VIDEO = 60
     HAPPYWAN_TEXT_TO_VIDEO = 61
+    HAPPYWAN_PRIME_IMAGE_TO_VIDEO = 63
+    HAPPYWAN_PRIME_REFERENCE_TO_VIDEO = 64
+    HAPPYWAN_PRIME_TEXT_TO_VIDEO = 65
     GROK_IMAGE_TO_VIDEO = 27
     HAPPY_HORSE_IMAGE_TO_VIDEO = 28
     HAPPY_HORSE_REFERENCE_TO_VIDEO = 29
@@ -4055,10 +4064,7 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         provider=TaskProvider.DUOMI,
         driver_name=DriverKey.HAPPYWAN_IMAGE_TO_VIDEO,
         implementation=DriverImplementation.HAPPYWAN_DASHSCOPE_V1,
-        implementations=[
-            DriverImplementation.HAPPYWAN_DASHSCOPE_V1,
-            DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_V1,
-        ],
+        implementations=[DriverImplementation.HAPPYWAN_DASHSCOPE_V1],
         supported_ratios=HAPPYWAN_SUPPORTED_RATIOS,
         supported_durations=HAPPYWAN_SUPPORTED_DURATIONS,
         default_ratio='adaptive',
@@ -4090,10 +4096,7 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         provider=TaskProvider.DUOMI,
         driver_name=DriverKey.HAPPYWAN_REFERENCE_TO_VIDEO,
         implementation=DriverImplementation.HAPPYWAN_DASHSCOPE_R2V_V1,
-        implementations=[
-            DriverImplementation.HAPPYWAN_DASHSCOPE_R2V_V1,
-            DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1,
-        ],
+        implementations=[DriverImplementation.HAPPYWAN_DASHSCOPE_R2V_V1],
         supported_ratios=HAPPYWAN_SUPPORTED_RATIOS,
         supported_durations=HAPPYWAN_SUPPORTED_DURATIONS,
         default_ratio='adaptive',
@@ -4126,15 +4129,111 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         provider=TaskProvider.DUOMI,
         driver_name=DriverKey.HAPPYWAN_TEXT_TO_VIDEO,
         implementation=DriverImplementation.HAPPYWAN_DASHSCOPE_T2V_V1,
-        implementations=[
-            DriverImplementation.HAPPYWAN_DASHSCOPE_T2V_V1,
-            DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1,
-        ],
+        implementations=[DriverImplementation.HAPPYWAN_DASHSCOPE_T2V_V1],
         supported_ratios=HAPPYWAN_SUPPORTED_RATIOS,
         supported_durations=HAPPYWAN_SUPPORTED_DURATIONS,
         default_ratio='adaptive',
         default_duration=5,
         sort_order=52,
+        supported_image_modes=[],
+        supports_last_frame=False,
+        supports_ref_audio_video=False,
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={
+                    VideoResolution.P480: 0.5,
+                    VideoResolution.P720: 1.0,
+                    VideoResolution.P1080: 2.0,
+                },
+                default=1.0
+            )
+        ],
+    ),
+
+    # ==================== HappyWan Prime（独立模型，不与标准版共用任务） ====================
+    UnifiedTaskConfig(
+        id=TaskTypeId.HAPPYWAN_PRIME_IMAGE_TO_VIDEO,
+        key='happywan_prime_image_to_video',
+        short_key='happywan_prime_i2v',
+        name='HappyWan Prime (首尾帧)',
+        model_name='HappyWan Prime',
+        variant_label='首尾帧',
+        category=TaskCategory.IMAGE_TO_VIDEO,
+        provider=TaskProvider.DUOMI,
+        driver_name=DriverKey.HAPPYWAN_PRIME_IMAGE_TO_VIDEO,
+        implementation=DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_V1,
+        implementations=[DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_V1],
+        supported_ratios=HAPPYWAN_SUPPORTED_RATIOS,
+        supported_durations=HAPPYWAN_SUPPORTED_DURATIONS,
+        default_ratio='adaptive',
+        default_duration=5,
+        sort_order=53,
+        supported_image_modes=[ImageMode.FIRST_LAST_FRAME],
+        supports_last_frame=True,
+        supports_ref_audio_video=False,
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={
+                    VideoResolution.P480: 0.5,
+                    VideoResolution.P720: 1.0,
+                    VideoResolution.P1080: 2.0,
+                },
+                default=1.0
+            )
+        ],
+    ),
+    UnifiedTaskConfig(
+        id=TaskTypeId.HAPPYWAN_PRIME_REFERENCE_TO_VIDEO,
+        key='happywan_prime_reference_to_video',
+        short_key='happywan_prime_r2v',
+        name='HappyWan Prime (参考生)',
+        model_name='HappyWan Prime',
+        variant_label='参考生',
+        category=TaskCategory.IMAGE_TO_VIDEO,
+        provider=TaskProvider.DUOMI,
+        driver_name=DriverKey.HAPPYWAN_PRIME_REFERENCE_TO_VIDEO,
+        implementation=DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1,
+        implementations=[DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1],
+        supported_ratios=HAPPYWAN_SUPPORTED_RATIOS,
+        supported_durations=HAPPYWAN_SUPPORTED_DURATIONS,
+        default_ratio='adaptive',
+        default_duration=5,
+        sort_order=54,
+        supported_image_modes=[ImageMode.MULTI_REFERENCE],
+        supports_last_frame=False,
+        supports_ref_audio_video=True,
+        max_multi_ref_images=50,
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={
+                    VideoResolution.P480: 0.5,
+                    VideoResolution.P720: 1.0,
+                    VideoResolution.P1080: 2.0,
+                },
+                default=1.0
+            )
+        ],
+    ),
+    UnifiedTaskConfig(
+        id=TaskTypeId.HAPPYWAN_PRIME_TEXT_TO_VIDEO,
+        key='happywan_prime_text_to_video',
+        short_key='happywan_prime_t2v',
+        name='HappyWan Prime (文生)',
+        model_name='HappyWan Prime',
+        variant_label='文生',
+        category=TaskCategory.TEXT_TO_VIDEO,
+        provider=TaskProvider.DUOMI,
+        driver_name=DriverKey.HAPPYWAN_PRIME_TEXT_TO_VIDEO,
+        implementation=DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1,
+        implementations=[DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1],
+        supported_ratios=HAPPYWAN_SUPPORTED_RATIOS,
+        supported_durations=HAPPYWAN_SUPPORTED_DURATIONS,
+        default_ratio='adaptive',
+        default_duration=5,
+        sort_order=55,
         supported_image_modes=[],
         supports_last_frame=False,
         supports_ref_audio_video=False,

@@ -6564,6 +6564,9 @@ const AdminApp = {
                 'happywan_image_to_video': 'HappyWan 图生视频',
                 'happywan_reference_to_video': 'HappyWan 参考生视频',
                 'happywan_text_to_video': 'HappyWan 文生视频',
+                'happywan_prime_image_to_video': 'HappyWan Prime 图生视频',
+                'happywan_prime_reference_to_video': 'HappyWan Prime 参考生视频',
+                'happywan_prime_text_to_video': 'HappyWan Prime 文生视频',
                 'qwen_multi_angle_image_edit': 'Qwen 多角度图片编辑',
                 'qwen_2_1_image': 'qwenimage2.1',
                 'moss_image': 'moss 文生图'
