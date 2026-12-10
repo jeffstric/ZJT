@@ -90,6 +90,7 @@ class _GridSessionHarness(unittest.TestCase):
                              side_effect=lambda user_id: session) as mock_resolve, \
                 patch.object(grid_mod.GridImageTasksModel, "get_pending_tasks", return_value=list(tasks)), \
                 patch.object(grid_mod.GridImageTasksModel, "increment_try_count", return_value=1) as mock_increment, \
+                patch.object(grid_mod.GridImageTasksModel, "touch_heartbeat", return_value=1) as mock_touch, \
                 patch.object(grid_mod.GridImageTasksModel, "update_status") as mock_update, \
                 patch.object(grid_mod, "_update_task_status_file"), \
                 patch.object(grid_mod, "_mark_storyboard_grid_batch_items_failed") as mock_batch_failed, \
@@ -100,6 +101,7 @@ class _GridSessionHarness(unittest.TestCase):
             grid_mod.process_grid_image_tasks(app=None)
         calls.resolve = mock_resolve
         calls.increment = mock_increment
+        calls.touch = mock_touch
         calls.update = mock_update
         calls.batch_failed = mock_batch_failed
         calls.success = mock_success
@@ -156,6 +158,25 @@ class TestWaitingSessionPausesInsteadOfFailing(_GridSessionHarness):
         # 快照不被改写：恢复前任务行保持原样
         self.assertEqual(task.auth_token, "snapshot-token")
 
+    def test_waiting_session_touches_heartbeat_for_fair_rotation(self):
+        """等待任务每轮 touch 心跳（只刷 updated_at）——不冻结在公平轮询队首。
+
+        回归背景：等待会话的任务不轮询也不心跳，updated_at 冻结后按
+        updated_at ASC 排序永久霸占轮询窗口队首，LIMIT 截断时其余任务
+        全部饿死（2026-12-09 审查 H1）。
+        """
+        task = _make_task()
+
+        first = self._poll([task], _session(WAITING))
+        second = self._poll([task], _session(WAITING))
+
+        # 首轮登记等待时刻 + touch；后续轮次持续 touch（参与公平轮转）
+        first.touch.assert_called_once_with(task.task_key)
+        second.touch.assert_called_once_with(task.task_key)
+        # 心跳 touch 不等于轮询心跳：try_count 不被消耗
+        first.increment.assert_not_called()
+        second.increment.assert_not_called()
+
     def test_waiting_session_does_not_trip_max_attempts(self):
         """暂停期间连续多轮都不 increment：不会把 max_attempts 耗尽成超时。"""
         task = _make_task()
@@ -190,6 +211,7 @@ class TestWaitingSessionPausesInsteadOfFailing(_GridSessionHarness):
         calls.batch_failed.assert_called_once()
         self.assertNotIn(task.task_key, grid_mod._session_unavailable_since)
         calls.get.assert_not_called()
+        calls.touch.assert_not_called()                # 终态路径不再心跳
 
     def test_forbidden_session_terminates_task_immediately(self):
         """账号被禁用/删除：不等 24 小时，立即终止并联动批次项。"""

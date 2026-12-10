@@ -173,6 +173,19 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
    后打开编辑器；**再次点击**直接打开（帧记住节点 id，不重复创建）。导演台内
    摆位/快照/录制经既有链路持久化，不受故事板后续修改影响。
 
+转换前对场景列表跑一次景别取景守卫（`api/storyboard_conversion
+._repair_scene_three_framing`，商业实现经门面 `_delegate`）。该守卫是「尽力增强」：
+社区版/许可证失效（`is_available()` 为 false）时跳过守卫、按未修复代码原样转换
+——转换本身是主仓能力，商业修复缺席不能让 S→W 整体失败（2026-12-09 修复：
+此前商业版拆出的故事板在社区部署上一键转画布直接 500）。
+
+段起点判定（`_location_segment_start_ids`，产出 `three_scene_seq_start`）与
+预览读侧（`api/storyboard._build_location_segment_map`）逐条对齐（2026-12-09
+修复）：代码显式 `startScene` 即新段；新拆分产物按 `location.id` 变更切段；
+**无 location 且无 startScene 的镜跟随前段**。此前用「prev_location_id 为
+None」当起点条件，存量/未资产化分镜（location.id 全 None）每镜都判段首——
+导演台逐镜从零重放、站位链继承断裂。
+
 分镜帧的导演台按钮由 `refreshDirectorStageButton()` 按需注入（模板只出占位容器
 `.shot-frame-director-slot`，节点创建时与增量同步写入 3D 代码后各调用一次），
 文案按关联状态双态：未关联=「创建导演台（3D 空间）」、已关联存活=「打开导演台

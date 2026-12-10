@@ -124,15 +124,19 @@ logger = logging.getLogger(__name__)
 
 
 def _spatial_enabled() -> bool:
-    """当前进程是否已注册 3D 空间商业 Provider。
+    """当前进程 3D 空间商业能力是否可用（Provider 已注册且许可证放行）。
 
     商业实现（取景/站位修复、空间回看、描述方位校对、道具注册表）
     迁入 enterprise 包后，本编排层的 3D 附加流程全部以此判能力：
     无商业包（社区版/旧商业包/注册失败）时整链跳过，标准拆分不受影响。
+    许可证失效时同样跳过（is_available 与 /api/edition 能力位同源，
+    2026-12-09 审查修复：此前只判注册不判授权，许可证过期会让拆分段
+    在门面抛 LicenseAccessDenied 处晦涩失败，而非按注释承诺的
+    「整链跳过、标准拆分照常」降级）。
     """
-    from services.storyboard_spatial.provider import get_spatial_provider
+    from services.storyboard_spatial.provider import is_available
 
-    return get_spatial_provider() is not None
+    return is_available()
 
 class EngineError(Exception):
     """engine 单步执行的业务错误。"""

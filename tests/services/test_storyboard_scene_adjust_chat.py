@@ -47,6 +47,19 @@ def test_build_messages_tolerate_missing_camera():
     assert "张三" in content
 
 
+def test_build_messages_tolerate_malformed_coordinates():
+    """x/z 为 null / 字符串时回退 0，不再 TypeError 打挂对话接口（2026-12-09 修复）。"""
+    entities = [
+        {"name": "张三", "kind": "actor", "x": None, "z": 1.5, "facing": 90},
+        {"name": "李四", "kind": "actor", "x": "0.5", "z": "-2", "facing": 0},
+        {"name": "王五", "kind": "actor"},  # 整个缺 x/z 键
+    ]
+    messages = build_scene_adjust_messages("都站好", None, entities)
+    content = messages[0]["content"]
+    assert "张三（actor）x=0.00, z=1.50" in content
+    assert "王五（actor）x=0.00, z=0.00" in content
+
+
 # ----------------------------- 解析与校验 -----------------------------
 
 def test_parse_moves_and_camera_together():

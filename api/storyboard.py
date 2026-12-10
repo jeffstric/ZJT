@@ -161,6 +161,8 @@ from services.storyboard_spatial import repair_framing_sequence, repair_slot_anc
 # 见文件末尾 mount_shot_conformity_router（server.py 在 enterprise 加载后挂到 app）。
 from services.storyboard_spatial import (
     build_shot_conformity_router,
+    get_spatial_provider,
+    is_available as is_spatial_available,
     run_plate_isolation_check_sync,
     spawn_shot_conformity_review,
 )
@@ -4260,6 +4262,12 @@ def _repair_preview_framing_chain(previews: List[Dict], ratio: str) -> None:
     if not code_previews:
         return
     aspect = aspect_from_ratio(ratio)
+    # 商业修复链（站位碰撞改写/景别取景诊断）经门面 _delegate 委托：未注册
+    # 商业 Provider（社区版/旧商业包）或许可证失效（is_available=False）时
+    # 门面同步抛异常。本函数定位是「读侧尽力增强」——不可用就跳过商业修复
+    # 段，公共判定层（下方越轴诊断，three_axis 社区可用）照常执行，不能让
+    # 商业缺席把社区诊断一起带走（2026-12-09 审查 M2）。
+    repair_enabled = is_spatial_available()
     for segment in _split_preview_segments(code_previews):
         head = (segment[0].get('three_scene') or {})
         # composed 段：world 作为链头 seed；legacy/missing_world 段链头自足
@@ -4284,24 +4292,25 @@ def _repair_preview_framing_chain(previews: List[Dict], ratio: str) -> None:
             }
             for preview in segment
         ]
-        results = repair_code_sequence(
-            items,
-            aspect=aspect,
-            seed_codes=seed_codes,
-            stage_blocks=segment_blocks,
-            stage_diagnose_only=True,
-        )
-        for preview, result in zip(segment, results):
-            three_scene = preview['three_scene']
-            if result['changed']:
-                three_scene['code'] = result['code']
-            diagnostics = three_scene.setdefault('diagnostics', [])
-            diagnostics.extend(result['diagnostics'])
-            error_count = sum(1 for d in diagnostics if d.get('severity') == 'error')
-            preview['diagnostic_summary'] = {
-                'errors': error_count,
-                'warnings': len(diagnostics) - error_count,
-            }
+        if repair_enabled:
+            results = repair_code_sequence(
+                items,
+                aspect=aspect,
+                seed_codes=seed_codes,
+                stage_blocks=segment_blocks,
+                stage_diagnose_only=True,
+            )
+            for preview, result in zip(segment, results):
+                three_scene = preview['three_scene']
+                if result['changed']:
+                    three_scene['code'] = result['code']
+                diagnostics = three_scene.setdefault('diagnostics', [])
+                diagnostics.extend(result['diagnostics'])
+                error_count = sum(1 for d in diagnostics if d.get('severity') == 'error')
+                preview['diagnostic_summary'] = {
+                    'errors': error_count,
+                    'warnings': len(diagnostics) - error_count,
+                }
         # 景别取景守卫只诊断：碰撞修完站位后按景别 band 计算机位是否异常，
         # 诊断写入响应（framing_repaired 等），不改写 three_scene.code。
         # 落库前的修复在 script_split_engine；这里再改机会让预览机位和落库
@@ -4327,16 +4336,19 @@ def _repair_preview_framing_chain(previews: List[Dict], ratio: str) -> None:
                 # 拿不到（legacy 段）传空 = 不限制
                 'stage_blocks': segment_blocks,
             })
-        framing_results = repair_framing_sequence(framing_items, aspect=aspect, seed_codes=seed_codes)
-        for preview, result in zip(segment, framing_results):
-            three_scene = preview['three_scene']
-            diagnostics = three_scene.setdefault('diagnostics', [])
-            diagnostics.extend(result['diagnostics'])
-            error_count = sum(1 for d in diagnostics if d.get('severity') == 'error')
-            preview['diagnostic_summary'] = {
-                'errors': error_count,
-                'warnings': len(diagnostics) - error_count,
-            }
+        framing_results = None
+        if repair_enabled:
+            framing_results = repair_framing_sequence(framing_items, aspect=aspect, seed_codes=seed_codes)
+        if framing_results is not None:
+            for preview, result in zip(segment, framing_results):
+                three_scene = preview['three_scene']
+                diagnostics = three_scene.setdefault('diagnostics', [])
+                diagnostics.extend(result['diagnostics'])
+                error_count = sum(1 for d in diagnostics if d.get('severity') == 'error')
+                preview['diagnostic_summary'] = {
+                    'errors': error_count,
+                    'warnings': len(diagnostics) - error_count,
+                }
         # 相邻镜越轴诊断（three_axis 公共判定层，2026-12-08 world311 第1集
         # 分镜4→5）：与景别守卫同口径——读侧只诊断、不改机位（落库 setCamera
         # 是机位唯一真源，拆分发布终检才是写回挂点）。修复后的存量分镜不再报，
@@ -4495,7 +4507,15 @@ def reguard_storyboards_for_location_world(location_id: int) -> Dict[str, int]:
     同步 DB/几何计算（纯内存几何 + 少量写库），调用方须在 asyncio.to_thread
     中执行。返回统计 {'storyboards', 'scenes', 'written'}；单故事板失败只记
     日志不拖垮其余（fail-open，保存接口不受守卫影响）。
+
+    守卫链（碰撞/槽位锚定）是商业实现（门面 _delegate）：社区版/许可证
+    失效时直接返回零统计——调用方虽已 try/except 兜底，但逐故事板抛
+    enterprise_only 会刷异常日志（2026-12-09 审查：读/触发型挂接统一
+    先判能力）。
     """
+    if not is_spatial_available():
+        logger.info("[world-reguard] 3D 商业能力不可用，跳过世界重守卫")
+        return {'storyboards': 0, 'scenes': 0, 'written': 0}
     stats = {'storyboards': 0, 'scenes': 0, 'written': 0}
     storyboard_ids = StoryboardSceneModel.list_storyboard_ids_by_location(location_id)
     for storyboard_id in storyboard_ids:
@@ -5739,6 +5759,16 @@ async def update_scene_plate_meta(
     if not isinstance(data, dict) or not data:
         return JSONResponse(status_code=400, content={'success': False, 'error': '请求体不能为空'})
 
+    # 白名单挑键：请求体是不可信输入，直接 **data 展开给企业实现——未知键
+    # 抛 TypeError 打 500，若实现签名含 force/overwrite 类参数即被调用方注入
+    # （2026-12-09 审查修复）。文档声明的 Body 契约只有这两个键。
+    payload = {key: data[key] for key in ('reference_yaw', 'material_caption') if key in data}
+    if not payload:
+        return JSONResponse(
+            status_code=400,
+            content={'success': False, 'error': '无可更新字段（仅支持 reference_yaw / material_caption）'},
+        )
+
     from services.storyboard_spatial import update_scene_plate_meta as _update_meta
 
     location = await asyncio.to_thread(LocationModel.get_by_id, int(location_id))
@@ -5746,7 +5776,7 @@ async def update_scene_plate_meta(
         return JSONResponse(status_code=404, content={'success': False, 'error': '场景不存在'})
     ensure_resource_access(location, user_id, Action.EDIT, "场景")
 
-    result = await asyncio.to_thread(_update_meta, int(location_id), **data)
+    result = await asyncio.to_thread(_update_meta, int(location_id), **payload)
     if not result.get('updated'):
         return JSONResponse(status_code=400, content={'success': False, 'error': result.get('error')})
     return JSONResponse({'success': True, **result})
@@ -7376,8 +7406,18 @@ async def get_scene_task_status(
     if first_binding.get('switched') and first_binding.get('selected_asset_id'):
         _spawn_plate_isolation_check(scene_id, first_binding['selected_asset_id'])
         # [shot-conformity] 独立模块挂点：新首帧就绪后后台审查成图是否符合 3D 空间
-        # （daemon 线程派发不阻塞轮询，模块内自带开关与 fail-open）。
-        spawn_shot_conformity_review(scene_id, first_binding['selected_asset_id'])
+        # （daemon 线程派发不阻塞轮询）。审查是附加功能，fail-open：
+        # 未注册商业 Provider（社区版/旧商业包——门面 _delegate 会同步抛
+        # enterprise_only，见 services/storyboard_spatial/__init__.py）时静默
+        # 跳过，不打扰轮询；已注册但派发异常（含许可证失效的
+        # LicenseAccessDenied）也只告警，绝不能打挂本状态接口（2026-12-09
+        # 审查 H2：社区版首帧完成那轮轮询曾因此 500）。
+        if get_spatial_provider() is not None:
+            try:
+                spawn_shot_conformity_review(scene_id, first_binding['selected_asset_id'])
+            except Exception as exc:  # fail-open：审查派发绝不影响轮询
+                logger.warning(
+                    "[shot-conformity] scene=%s 审查派发异常: %s", scene_id, exc)
 
     # 对话配音状态
     dialogues = await asyncio.to_thread(StoryboardDialogueModel.list_by_scene, scene_id)

@@ -125,15 +125,24 @@ class _FakeScriptExtractTaskModel:
         return affected
 
     @classmethod
-    def release_orphan_running_tasks(cls, error):
-        """与真模型同口径：无有效租约的释放；租约有效但执行进程探测已不存在的释放；
-        无法判定进程存活的（其他 worker / 别的主机）不动。"""
+    def release_orphan_running_tasks(cls, error, null_lease_stale_seconds=1800):
+        """与真模型同口径（2026-12-09 修复后）：租约过期的释放；无租约且
+        updated_at 冻结超过 null_lease_stale_seconds 的释放（滚动发布窗口内
+        旧代码 worker 正在跑的任务 updated_at 仍新鲜，不动）；租约有效但执行
+        进程探测已不存在的释放；无法判定进程存活的（其他 worker / 别的主机）不动。"""
         affected = 0
         for row in cls.rows.values():
             if row["status"] != "running":
                 continue
             lease = row.get("lease_until")
-            orphan = lease is None or lease < datetime.now()
+            if lease is not None:
+                orphan = lease < datetime.now()
+            else:
+                orphan = (
+                    row.get("updated_at") is None
+                    or datetime.now() - row["updated_at"]
+                    > timedelta(seconds=null_lease_stale_seconds)
+                )
             if not orphan:
                 orphan = is_worker_alive(row.get("worker_id")) is False
             if not orphan:
@@ -699,17 +708,46 @@ class TestStartupOrphanRelease(unittest.TestCase):
         self.assertEqual(row["status"], "failed")
         self._assert_new_task_allowed()
 
-    def test_startup_releases_legacy_row_without_lease(self):
-        """租约列上线前写入的 running 记录（lease_until 为 NULL）即使刚更新也释放。"""
+    def test_startup_releases_stale_legacy_row_without_lease(self):
+        """租约列上线前的历史 running 记录（NULL 租约 + updated_at 冻结超 TTL）释放。"""
+        task_id = self._create_task()
+        row = _FakeScriptExtractTaskModel.rows[task_id]
+        row["lease_until"] = None
+        row["worker_id"] = None
+        row["updated_at"] = datetime.now() - timedelta(seconds=C.TASK_TTL_SECONDS + 10)
+
+        self.assertEqual(asyncio.run(release_orphan_tasks_on_startup()), 1)
+        self.assertEqual(row["status"], "failed")
+
+    def test_startup_keeps_fresh_row_without_lease(self):
+        """NULL 租约 + updated_at 新鲜：滚动发布窗口内旧版本 worker 正在跑的任务
+        不误杀（2026-12-09 修复——此前无条件判死 NULL 租约，旧 worker 的在跑
+        任务被标 failed，其 pipeline 跑完还会把 failed 行覆盖回 success）。
+
+        与函数 docstring 的承诺对齐：「无法判定进程存活的（gunicorn 平滑重启中
+        仍存活的旧 worker）一律不动，交给兜底」。代价是同机重启打断的旧代码
+        任务需等 updated_at 老过 TTL（30 分钟）才自然释放——仅在升级部署当次
+        存在，且该期间单飞锁由 is_expired 同口径兜底。
+        """
         task_id = self._create_task()
         row = _FakeScriptExtractTaskModel.rows[task_id]
         row["lease_until"] = None
         row["worker_id"] = None
         row["updated_at"] = datetime.now()
 
-        self.assertEqual(asyncio.run(release_orphan_tasks_on_startup()), 1)
-        self.assertEqual(row["status"], "failed")
-        self._assert_new_task_allowed()
+        self.assertEqual(asyncio.run(release_orphan_tasks_on_startup()), 0)
+        self.assertEqual(row["status"], "running")
+        # 单飞锁同样不把它当失联（updated_at 未超 TTL）：状态可查、新任务被拒
+        running = asyncio.run(get_extract_task(task_id))
+        self.assertIsNotNone(running)
+
+        async def _noop(*_args, **_kwargs):
+            return None
+
+        with patch("services.video_script_extract_service._run_extract_task", _noop):
+            new_id, err = asyncio.run(create_extract_task("/tmp/v2.mp4", 7, "tok"))
+        self.assertIsNone(new_id)
+        self.assertIn("已有剧本提取任务进行中", str(err))
 
     def test_startup_keeps_task_of_live_worker(self):
         """执行进程仍存活（gunicorn 其他 worker 的任务，或本进程刚接的任务）不误杀。"""

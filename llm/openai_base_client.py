@@ -265,6 +265,12 @@ class OpenAIBaseClient(BaseLLMClient):
                 logger.warning("%s API 代理连接失败，改用直连重试", self.vendor_name)
                 client.close()
                 client = self._build_openai_client(trust_env=False)
+                # 重建的 client 必须重新应用调用方的重试预算：SDK 默认
+                # max_retries=2，显式传 request_max_retries=0 的调用方
+                # （3D 空间回看，禁隐式重试防击穿单步预算）一旦走直连重试
+                # 会静默恢复默认重试，单次调用最长 3×request_timeout。
+                if request_max_retries is not None:
+                    client = client.with_options(max_retries=request_max_retries)
                 completion = client.chat.completions.create(**kwargs)
             finally:
                 client.close()

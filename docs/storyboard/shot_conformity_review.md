@@ -118,9 +118,16 @@ Authorization（或 `?auth_token=`）解析注入的 `request.state.user_id`；`
 
 **自动**（`AUTO_REVIEW_ON_COMPLETE=True`）：首帧图就绪的两处挂点各一行
 `spawn_shot_conformity_review(scene_id, asset_id)`——入队派发（模块内固定工作线程
-逐个消费，批次多镜同时触发只排队、不丢），fail-open：
-- `get_scene_task_status` 轮询到延迟选中切换；
-- 批次对账 `_complete_image_batch_item`（覆盖无页面轮询的批次）。
+逐个消费，批次多镜同时触发只排队、不丢）。注意门面 `_delegate` 在未注册商业
+Provider（社区版/旧商业包）时会**同步抛** `StoryboardEnterpriseFeatureRequired`
+（许可证失效时抛 `LicenseAccessDenied`），fail-open 语义由调用点的 gate + try
+保证，门面自身不降级：
+- `get_scene_task_status` 轮询到延迟选中切换（2026-12-09 修复：先判
+  `get_spatial_provider() is not None` 再调，派发异常仅 warning——此前社区版
+  首帧完成那轮轮询直接 500）；
+- 批次对账 `_complete_image_batch_item`（覆盖无页面轮询的批次；2026-12-09
+  同款修复：先判 Provider 再派发、异常仅 warning——此前社区版每个完成 item
+  抛 enterprise_only 会中断当轮对账）。
 
 **手动**：3D 预览弹窗头部「审查成图」按钮 → 先落盘挂起的机位修改 → 重拍本镜 3D
 截图（`ensureThreeShotRefImage(refresh:true)`，让审查对照当前 3D）→ 调审查接口。

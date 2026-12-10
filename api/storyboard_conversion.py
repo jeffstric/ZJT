@@ -50,6 +50,7 @@ from model.world import WorldModel
 from model.script import ScriptModel
 from services.storyboard_spatial import (
     aspect_from_ratio,
+    is_available as is_spatial_available,
     is_sequence_start_code,
     normalize_three_scene_code,
     repair_code_sequence,
@@ -921,18 +922,29 @@ def _scene_to_shot(
 def _location_segment_start_ids(scenes: List[Dict]) -> Dict[int, bool]:
     """按故事板顺序判定每镜是否 location 段起点（导演台 seq_start 用）。
 
-    段口径与 spatial-previews 一致（location_3d_space_design.md §2.3）：
-    代码显式 startScene（旧口径）或 prompt_json.location.id 变更
-    （新拆分产物口径，startScene 已剥离）。返回 {scene_id: bool}。
+    段口径与 spatial-previews 读侧（api/storyboard._build_location_segment_map）
+    逐条对齐（location_3d_space_design.md §2.3）：
+    - 代码显式 startScene（旧数据口径，任意镜出现即新段）；
+    - 新拆分产物（startScene 已剥离）：本镜 prompt_json.location.id ≠ 前一镜；
+    - 无 location 行且无 startScene 的镜**跟随前段**（不因 location 缺失切段）。
+
+    2026-12-09 修复：此前用「prev_location_id is None」当起点条件，而
+    prev 只在 location 非 None 时推进——存量/未资产化分镜（location.id 全为
+    None）的序列里 prev 恒为 None，**每一镜都被判段首**，与读侧「跟随前段」
+    矛盾：转换产物 three_scene_seq_start 全 true，导演台逐镜从零重放、
+    站位链继承断裂。正确的「上一镜是链边界」条件是上一镜没有代码。
     """
     starts: Dict[int, bool] = {}
     prev_location_id: Optional[int] = None
+    has_prev_code = False
     for scene in scenes or []:
         prompt_json = scene.get('prompt_json') if isinstance(scene.get('prompt_json'), dict) else {}
         code = str(prompt_json.get('three_scene_code') or '')
         if not code.strip():
+            # 无代码镜（存量 JSON 镜）是链边界：切断段上下文（与读侧一致）
             starts[int(scene.get('id') or 0)] = False
             prev_location_id = None
+            has_prev_code = False
             continue
         location = prompt_json.get('location') if isinstance(prompt_json.get('location'), dict) else {}
         try:
@@ -941,10 +953,11 @@ def _location_segment_start_ids(scenes: List[Dict]) -> Dict[int, bool]:
             location_id = None
         is_start = bool(
             is_sequence_start_code(code)
-            or prev_location_id is None
+            or not has_prev_code
             or (location_id is not None and location_id != prev_location_id)
         )
         starts[int(scene.get('id') or 0)] = is_start
+        has_prev_code = True
         if location_id is not None:
             prev_location_id = location_id
     return starts
@@ -956,7 +969,16 @@ def _repair_scene_three_framing(scenes: List[Dict], ratio: Any) -> int:
     链输入走合成重放（location_3d_space_design.md §8.2）：按 location 段
     切片，composed 段以 location 布景世界作 seed（只贡献链头状态，修复
     结果仍写回分镜）；legacy 段（段首带 startScene）保持现状。
+
+    景别守卫是商业实现（门面 _delegate）：未注册商业 Provider（社区版/
+    旧商业包——同步抛 enterprise_only）或许可证失效（is_available=False）
+    时跳过守卫、按未修复代码原样转换——转换本身是主仓能力，不能因商业
+    附加修复缺席而整体失败（2026-12-09 审查 M4：商业版拆出的故事板在
+    社区部署上一键转画布曾直接 500）。
     """
+    if not is_spatial_available():
+        logger.info("故事板→工作流转换：3D 商业能力不可用，跳过景别取景守卫")
+        return 0
     segment_ids = _location_segment_start_ids(scenes)
     # 按段分组收集（保持分镜顺序），composed 段记录 world
     segments: List[List[Tuple[Dict, str, int]]] = []  # [(prompt_json, code, scene_id)]

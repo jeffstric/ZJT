@@ -317,6 +317,38 @@ class TestRequestMaxRetries(unittest.TestCase):
                 mock_client.with_options.assert_not_called()
                 mock_client.chat.completions.create.assert_called_once()
 
+    def test_proxy_direct_retry_keeps_request_max_retries(self):
+        """代理直连重试后重建的 client 同样应用 request_max_retries（2026-12-09 修复）。
+
+        回归背景：直连重试分支重建 client 后未重新 with_options，SDK 默认
+        max_retries=2 静默恢复——显式传 0 的调用方（3D 空间回看，预算防击穿）
+        走直连重试后单次调用最长 3×request_timeout。
+        """
+        proxy_client = MagicMock()
+        # with_options 返回新对象（SDK 语义）：请求真正发出、抛错的是它
+        proxy_effective = MagicMock()
+        proxy_effective.chat.completions.create.side_effect = APIConnectionError(request=MagicMock())
+        proxy_client.with_options.return_value = proxy_effective
+        direct_client = MagicMock()
+        direct_client.with_options.return_value = direct_client
+        direct_client.chat.completions.create.return_value = self._mock_completion()
+
+        with (
+            patch('llm.openai_base_client._get_llm_logger'),
+            patch('llm.openai_base_client._should_retry_without_proxy', return_value=True),
+            patch('llm.openai_base_client.OpenAI', side_effect=[proxy_client, direct_client]),
+            patch('llm.openai_base_client.httpx.Client'),
+        ):
+            TestableOpenAIClient().call_api(
+                "gpt-4", messages=[{"role": "user", "content": "hi"}],
+                request_max_retries=0,
+            )
+
+        # 首建与直连重建都应用预算：重建丢预算正是本修复点
+        proxy_client.with_options.assert_called_once_with(max_retries=0)
+        direct_client.with_options.assert_called_once_with(max_retries=0)
+        direct_client.chat.completions.create.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -19,6 +19,11 @@ def test_save_failure_can_checkpoint_latest_complete_candidate(monkeypatch):
         "execute_update",
         lambda sql, params: calls.append((sql, params)),
     )
+    monkeypatch.setattr(
+        script_split_segment,
+        "execute_query",
+        lambda sql, params, fetch_one=True: {"validation_errors": None},
+    )
     parsed = {"characters": [], "shot_groups": [{"shots": []}]}
 
     ScriptSplitSegmentModel.save_failure(
@@ -31,6 +36,66 @@ def test_save_failure_can_checkpoint_latest_complete_candidate(monkeypatch):
     sql, params = calls[0]
     assert "parsed_result_json = %s" in sql
     assert json.dumps(parsed, ensure_ascii=False) in params
+
+
+def test_save_failure_preserves_space_review_done_marker(monkeypatch):
+    """回看 done 标记不被 QC/硬校验失败的新错误列表冲掉（2026-12-09 修复）。
+
+    回归背景：save_post_processing_checkpoint 落 done 标记后，角色硬校验/
+    场景结构/QC 失败走 save_failure 整体替换 validation_errors——标记丢失，
+    恢复时重新 parse + 重新触发回看，二次付费 LLM 回看。
+    """
+    calls = []
+    monkeypatch.setattr(
+        script_split_segment,
+        "execute_update",
+        lambda sql, params: calls.append((sql, params)),
+    )
+    done_marker = {
+        "code": "space_review_done", "severity": "info",
+        "message": "3D 空间回看补丁已落库", "_space_review_done": 1,
+    }
+    monkeypatch.setattr(
+        script_split_segment,
+        "execute_query",
+        lambda sql, params, fetch_one=True: {
+            "validation_errors": json.dumps(
+                [done_marker, {"code": "space_review_pending", "_space_review": 1}]),
+        },
+    )
+
+    ScriptSplitSegmentModel.save_failure(
+        7, 2, [{"code": "QC_REJECTED", "message": "需要修复"}],
+    )
+
+    _sql, params = calls[0]
+    saved = json.loads(params[1])
+    codes = [error.get("code") for error in saved]
+    # done 标记保留（恢复时凭它跳过回看直接续跑 QC）
+    assert "space_review_done" in codes and "QC_REJECTED" in codes
+    # pending 标记不保留：回看未跑过时由 should_schedule_space_review 重新判定
+    assert "space_review_pending" not in codes
+
+
+def test_save_failure_without_existing_marker_keeps_errors_untouched(monkeypatch):
+    """旧行无 done 标记时行为与修复前一致（原样写入，不附加任何东西）。"""
+    calls = []
+    monkeypatch.setattr(
+        script_split_segment,
+        "execute_update",
+        lambda sql, params: calls.append((sql, params)),
+    )
+    monkeypatch.setattr(
+        script_split_segment,
+        "execute_query",
+        lambda sql, params, fetch_one=True: {"validation_errors": None},
+    )
+    errors = [{"code": "QC_REJECTED", "message": "需要修复"}]
+
+    ScriptSplitSegmentModel.save_failure(7, 3, errors)
+
+    _sql, params = calls[0]
+    assert json.loads(params[1]) == errors
 
 
 def test_save_success_can_preserve_forced_accept_errors(monkeypatch):
