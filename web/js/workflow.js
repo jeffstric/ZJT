@@ -2244,6 +2244,16 @@
           restoreTrashData(data.trash);
         }
         
+        // 故事板一次性转换新建画布：带 3D 空间的分镜自动跟随创建导演台节点
+        // （auto_director_stage 标记一次性消费，见 director_stage_from_storyboard.js）。
+        // 必须在连线数据恢复之后执行：创建时要往 state.connections 追加分镜→导演台连线。
+        if (typeof window.autoCreateDirectorStagesForConvertedCanvas === 'function') {
+          const autoDirectorCreated = window.autoCreateDirectorStagesForConvertedCanvas();
+          if (autoDirectorCreated > 0) {
+            console.log('[恢复工作流] 故事板转换画布：自动跟随创建导演台节点 x' + autoDirectorCreated);
+          }
+        }
+
         // 重新渲染
         renderAllConnections();
         renderMinimap();

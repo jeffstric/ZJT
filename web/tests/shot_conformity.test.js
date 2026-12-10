@@ -302,6 +302,10 @@ describe('全板审查汇总', () => {
         expect(html).toContain('tone-fail');
         expect(html).toContain('tone-stale');
         expect(html).not.toContain('tone-pass');
+        // 悬浮提示：{done}/{total} 占位符必须被替换（2026-12-10 缺陷：title 直接显示原文）
+        expect(html).toContain('title="已审 2 / 2 个可审查分镜');
+        expect(html).not.toContain('{done}');
+        expect(html).not.toContain('{total}');
     });
 
     it('结论到达后原位刷新头部汇总条', async () => {

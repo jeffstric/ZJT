@@ -813,6 +813,8 @@ def _scene_to_shot(
     prompt_json = _load_json_field(scene.get('prompt_json'))
     video_config = _load_json_field(scene.get('video_config_json'))
     location = prompt_json.get('location') or {}
+    location_name = str(location.get('name') or '')
+    location_pic = str(location.get('pic') or location.get('reference_image') or '')
 
     # 角色引用：台词角色 + character_desc 中的世界角色名（db id 精确匹配）
     db_character_info: List[Dict] = []
@@ -875,8 +877,15 @@ def _scene_to_shot(
         'shot_id': str(scene.get('source_shot_key') or f"sb_{scene['id']}"),
         'shot_number': shot_number,
         'duration': _safe_duration(scene.get('duration')),
-        'location_name': location.get('name') or '',
+        'location_name': location_name,
         'db_location_id': location.get('id'),
+        # 画布分镜帧「场景」标签的兜底数据（shot_frame_refs.resolveSceneRef）：
+        # allLocationInfo 与剧本拆分链路同构；db_location_pic 供无世界资产时展示。
+        'db_location_pic': location_pic,
+        'allLocationInfo': (
+            [{'id': location.get('id'), 'name': location_name, 'pic': location_pic}]
+            if (location.get('id') is not None or location_name) else []
+        ),
         'shot_type': video_config.get('shot_type') or '',
         'camera_angle': video_config.get('camera_angle') or '',
         'camera_movement': video_config.get('camera_movement') or '',
@@ -1200,7 +1209,7 @@ def _build_workflow_data_from_storyboard(
                         'name': info['db_character_name'],
                         'character_db_id': info['db_character_id'],
                     })
-            frame_entries.append((shot, scene))
+            frame_entries.append((shot, scene, script_props, db_character_info))
 
         # 轻量 scriptData：与前端 buildSlimScriptData 保留的引用字段对齐
         slim_script_data = {
@@ -1241,7 +1250,7 @@ def _build_workflow_data_from_storyboard(
             connections.append({'id': next_conn_id, 'from': script_node_id, 'to': group_node_id})
             next_conn_id += 1
 
-        for shot, scene in frame_entries:
+        for shot, scene, shot_script_props, shot_db_chars in frame_entries:
             frame_node_id = next_node_id
             next_node_id += 1
             frame_y = cursor_y
@@ -1259,6 +1268,24 @@ def _build_workflow_data_from_storyboard(
             # 打开画布时看起来就像把首帧当成了尾帧。
             first_frame_url = first_frames[0]['url'] if first_frames else ''
             last_frame_url = _relativize_asset_url(str(scene.get('last_frame_url') or '').strip())
+            # 分镜帧自带本镜轻量 scriptData（props_present 只有脚本 id，前端
+            # shot_frame_refs 需要它解析出道具名称）。只放进帧节点，不进分镜组
+            # shots（避免整组数据逐镜翻倍）；与前端 buildSlimScriptData 的字段对齐。
+            frame_shot = dict(shot)
+            frame_shot['scriptData'] = {
+                'props': shot_script_props,
+                'characters': [
+                    {'id': str(info['db_character_id']), 'name': info['db_character_name']}
+                    for info in shot_db_chars
+                ],
+            }
+            # 带分镜级 3D 代码或布景世界的分镜：画布首次加载时自动跟随创建
+            # 导演台节点（前端消费后清除标记，仅一次性转换新建画布触发；
+            # 增量同步/普通打开不带标记，不会重复补建——见
+            # web/js/director_stage_from_storyboard.js
+            # autoCreateDirectorStagesForConvertedCanvas）。
+            if shot.get('three_scene_code') or shot.get('three_scene_world'):
+                frame_shot['auto_director_stage'] = True
             nodes.append({
                 'id': frame_node_id,
                 'type': 'shot_frame',
@@ -1266,7 +1293,7 @@ def _build_workflow_data_from_storyboard(
                 'x': 1420,
                 'y': frame_y,
                 'data': {
-                    'shotJson': shot,
+                    'shotJson': frame_shot,
                     'imageUrl': '',
                     'previewImageUrl': first_frame_url,
                     'lastFrameUrl': last_frame_url,
