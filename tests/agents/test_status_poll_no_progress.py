@@ -171,7 +171,8 @@ def test_check_audio_status_timeout_returns_processing_with_guidance(monkeypatch
     assert result["success"] is True
     assert result["status"] == "processing"
     assert result["waited_seconds"] == 6
-    assert "再次查询" in result["message"]
+    assert "再调用本查询" in result["message"]
+    assert "不要就此向用户提问" in result["message"]
     assert len(sleeps) == 3  # 2s * 3 = 6s 上限
 
 

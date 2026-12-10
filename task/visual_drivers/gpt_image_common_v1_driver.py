@@ -498,7 +498,17 @@ class GptImageCommonV1Driver(BaseVideoDriver):
 
         self._append_optional_form_value(form_data, config, "quality", self.VALID_QUALITIES)
         self._append_optional_form_value(form_data, config, "background", self.VALID_BACKGROUNDS)
-        self._append_optional_form_value(form_data, config, "moderation", self.VALID_MODERATIONS)
+        # moderation 默认 low：与 t2i（build_create_request）对齐。i2i edit
+        # 此前仅在 extra_config 显式配置时才带该参数，缺失时走网关默认 auto
+        # （最严判）——真人风角色参考图+人物名触发「内容审核未通过」大面积
+        # 拒绝（2026-11-14 第2集 10 镜仅场景参考图镜 1 例通过，其余 9 例全灭；
+        # 同批 11-08 底图+缺角色参考图镜 6/7 通过）。extra_config 显式配置
+        # auto 可覆盖此默认。
+        moderation_value = str(config.get("moderation") or "").strip()
+        if moderation_value in self.VALID_MODERATIONS:
+            form_data["moderation"] = moderation_value
+        else:
+            form_data["moderation"] = "low"
         self._append_output_format(form_data, config)
 
         return form_data
@@ -555,11 +565,16 @@ class GptImageCommonV1Driver(BaseVideoDriver):
         size = self._map_size(image_size, ratio)
 
         # 构建请求体（仅用于文生图，不包含 image 字段）
+        # moderation=low：与 i2i edit 表单对齐（_build_edit_form_data 会读
+        # extra_config.moderation）；t2i 此前缺失该参数走网关默认 auto，
+        # 内容审核最严——分镜2 的文生图连续被「内容审核未通过」拒绝而 i2i
+        # 同 prompt 正常（task 384-389 vs 290），即此差异所致（2026-11-04）。
         payload = {
             "model": self.DEFAULT_MODEL,
             "prompt": ai_tool.prompt or "",
             "n": 1,
             "size": size,
+            "moderation": "low",
         }
 
         # 透传 extra_config 中的可选参数（quality / output_format，

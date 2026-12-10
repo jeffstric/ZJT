@@ -15,7 +15,7 @@ function makePresenter() {
     // 模板字符串被二次插值打碎）。
     const start = source.indexOf('presentUserModuleImportResult(payload) {');
     expect(start).toBeGreaterThan(0);
-    const end = source.indexOf('async activateUserModuleRelease', start);
+    const end = source.indexOf('async downloadUserModuleRelease', start);
     expect(end).toBeGreaterThan(start);
     const raw = source.slice(start, end);
     const fnSrc = raw.slice(0, raw.lastIndexOf('}') + 1);

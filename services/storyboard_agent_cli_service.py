@@ -10,6 +10,9 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from config.config_util import get_config, get_current_env, get_dynamic_config_value
 from config.constant import (
+    COMPOSITION_DOOR_STATE_MARKER,
+    COMPOSITION_SPACE_STRUCTURE_MARKER,
+    Action,
     Edition,
     StoryboardAgentCommandConstants,
     StoryboardAgentReadConstants,
@@ -19,6 +22,10 @@ from config.constant import (
     MediaGenerationMode,
     MediaGenerationSurface,
     MediaGenerationType,
+    SPATIAL_REFERENCE_SOURCE_TYPE,
+    SPATIAL_REFERENCE_USAGE_NOTE,
+    SHOT_TOP_VIEW_USAGE_NOTE,
+    SCENE_PHOTO_TOPVIEW_USAGE_NOTE,
 )
 from config.unified_config import (
     SceneVideoType,
@@ -31,7 +38,7 @@ from services.storyboard_frame_mention import (
     prompt_has_frame_mention,
     url_key,
 )
-from model.ai_tools import AIToolsModel
+from model.ai_tools import AIToolsModel, parse_extra_config_dict
 from model.character import CharacterModel
 from model.location import LocationModel
 from model.props import PropsModel
@@ -43,8 +50,37 @@ from model.storyboard_dialogue_audio import StoryboardDialogueAudioModel
 from model.storyboard_image_batch import StoryboardImageBatchItemModel, StoryboardImageBatchJobModel
 from model.storyboard_scene import StoryboardSceneModel, compute_sort_between, is_precision_exhausted
 from model.storyboard_scene_asset import StoryboardSceneAssetModel
+from model.user_tokens import UserTokensModel
 from model.world import WorldModel
 from model.grid_image_tasks import GridImageTasksModel, GridImageTaskStatus
+# 构图指令生成已迁 enterprise 包，经门面 Provider 委托。
+from services.storyboard_spatial import build_directive_for_scene, tan_h_from
+from services.storyboard_spatial.three_code import (
+    SCENE_START_MARKER,
+    compose_chain,
+    extract_last_set_camera,
+)
+from services.storyboard_spatial.three_framing import (
+    aspect_from_ratio,
+    parse_three_code,
+)
+# 3D 底图调度/图例（商业实现）已迁 enterprise 包，经门面 Provider 委托；
+# 图例常量经 Provider 属性读取（_scene_plate_legend_note()）。
+from services.storyboard_spatial import (
+    character_image_continues_after_plate_failure,
+    find_usable_photo_topview,
+    resolve_scene_plate_override,
+    schedule_auto_generate_photo_top_view,
+)
+from services.storyboard_spatial.provider import get_spatial_provider
+
+
+def _scene_plate_legend_note() -> str:
+    provider = get_spatial_provider()
+    if provider is None:
+        return ""
+    return str(getattr(provider, "SCENE_PLATE_LEGEND_NOTE") or "")
+
 from services.storyboard_reference_prompt_service import (
     append_reference_legend,
     append_limb_integrity_guard,
@@ -52,12 +88,22 @@ from services.storyboard_reference_prompt_service import (
     append_storyboard_visual_suffix,
     append_voice_casting_note,
     append_voice_reference_note,
+    build_scene_photo_topview_item,
+    build_shot_top_view_item,
+    build_spatial_reference_item,
     build_storyboard_reference_items,
     build_voice_casting_note,
+    cameras_match,
     collect_character_voice_references,
     extract_speaking_character_ids,
     extract_storyboard_reference_names,
+    has_3d_composition_reference,
+    has_scene_photo_topview_item,
+    has_shot_top_view_item,
+    load_known_character_names,
+    normalize_character_mention_tokens,
     reference_urls,
+    resolve_three_shot_actor_visibility,
 )
 from task.pipeline_drivers import PipelineDriverFactory
 from task.pipeline_drivers.h3_prompt_optimize_util import (
@@ -65,6 +111,10 @@ from task.pipeline_drivers.h3_prompt_optimize_util import (
     prompt_marks_first_or_last_frame,
 )
 from services.storyboard_first_frame_grid_service import StoryboardFirstFrameGridService
+from services.character_appearance_anchor_service import (
+    build_anchor_block,
+    extract_offscreen_names,
+)
 from services.storyboard_quality_sequence import (
     get_storyboard_quality_location_reference_coordinator,
 )
@@ -76,7 +126,15 @@ from services.storyboard_asset_service import (
     asset_result_url as _asset_row_result_url,
     resolve_scene_generation_bindings,
 )
+from fastapi import HTTPException
+from services.background_session_service import (
+    BackgroundSession,
+    bind_job_session_token,
+    job_session_token,
+    resolve_background_session,
+)
 from utils.computing_power import get_computing_power_for_task
+from utils.resource_access import ensure_resource_access
 
 
 VALID_IMAGE_MODES = {"auto", "text_to_image", "image_edit"}
@@ -209,6 +267,107 @@ def _to_dict(value: Any) -> Dict[str, Any]:
         else:
             result[key] = val
     return result
+
+
+def _spatial_provider_available() -> bool:
+    """当前进程是否注册 3D 空间商业 Provider（生图 3D 决策能力）。
+
+    无商业包时：存量 three_scene_code 分镜走普通参考图路径——
+    不构造 3D 构图指令、不做单镜直出分流、不触发底图/审查（计划任务 4/5）。
+    """
+    from services.storyboard_spatial.provider import get_spatial_provider
+
+    return get_spatial_provider() is not None
+
+
+def _scene_has_three_scene_code(scene: Any) -> bool:
+    """镜头写了 three_scene_code 时，用场景库照片和本镜 3D 截图锁场景，不再挂前一镜。"""
+    prompt = _parse_json(_get_field(scene, "prompt_json"), {})
+    if not isinstance(prompt, dict):
+        return False
+    return bool(str(prompt.get("three_scene_code") or "").strip())
+
+
+def _scene_prompt_location_id(scene: Any) -> Optional[int]:
+    prompt = _parse_json(_get_field(scene, "prompt_json"), {}) or {}
+    location = prompt.get("location") if isinstance(prompt.get("location"), dict) else {}
+    try:
+        raw = location.get("id")
+        return int(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _compose_location_chain_for_scene(
+    scene: Any,
+    prompt_json: Dict[str, Any],
+    scene_sort: float,
+    ordered_scenes: List[Any],
+) -> List[str]:
+    """本镜的「location 布景世界 ⊕ 段内增量链」合成链（生图构图投影）。
+
+    链口径与 spatial-previews 一致（location_3d_space_design.md §2.3/§8.2）：
+    从本镜向前回溯到段首——段首判定 = 代码显式 startScene（旧数据口径）或
+    prompt_json.location.id 变更（新拆分产物口径）；world 读
+    location.three_scene_code 作链头。旧数据（段首带 startScene）回溯到
+    startScene 为止，replay 端 reset 语义自动归一，行为与旧全链等价。
+    """
+    def _prompt_of(row: Any) -> Dict[str, Any]:
+        return _parse_json(_get_field(row, "prompt_json"), {}) or {}
+
+    def _code_of(row: Any) -> str:
+        return str(_prompt_of(row).get("three_scene_code") or "").strip()
+
+    location_id = prompt_json.get("location") if isinstance(prompt_json.get("location"), dict) else {}
+    try:
+        location_id = int((location_id or {}).get("id")) if (location_id or {}).get("id") is not None else None
+    except (TypeError, ValueError):
+        location_id = None
+
+    # 从本镜向前收集段内 codes（从近到远）
+    seg_codes_desc: List[str] = []
+    prev_location_id = location_id
+    for prior in sorted(
+        ordered_scenes, key=lambda s: float(_get_field(s, "sort_order") or 0), reverse=True
+    ):
+        if float(_get_field(prior, "sort_order") or 0) >= scene_sort:
+            continue
+        prior_code = _code_of(prior)
+        if not prior_code:
+            continue
+        if SCENE_START_MARKER in prior_code:
+            seg_codes_desc.append(prior_code)
+            break
+        prior_location_id = _scene_prompt_location_id(prior)
+        if (
+            location_id is not None
+            and prev_location_id is not None
+            and prior_location_id is not None
+            and prior_location_id != prev_location_id
+        ):
+            break
+        seg_codes_desc.append(prior_code)
+        if prior_location_id is not None:
+            prev_location_id = prior_location_id
+
+    seg_codes = list(reversed(seg_codes_desc))
+    world_code = ""
+    # 段首镜（seg_codes 为空）同样需要 location world：新拆分产物的段首代码
+    # 只有演员/机位，布景全在 location.three_scene_code。旧条件要求 seg_codes
+    # 非空，导致每个 location 段的第一镜丢失门/家具/门窗状态（真机 2026-12-03
+    # 分镜1：world 未入链，【门窗状态】根本没生成，场景照片里的开门继续带偏）。
+    first_chain_code = (
+        seg_codes[0] if seg_codes
+        else str(prompt_json.get("three_scene_code") or "")
+    )
+    if location_id is not None and SCENE_START_MARKER not in first_chain_code:
+        try:
+            location_row = LocationModel.get_by_id(location_id)
+        except Exception:
+            logger.exception("location %s world load failed for scene chain", location_id)
+            location_row = None
+        world_code = str(getattr(location_row, "three_scene_code", None) or "").strip()
+    return compose_chain(world_code, seg_codes)
 
 
 def _parse_json(value: Any, default: Any = None) -> Any:
@@ -758,9 +917,10 @@ class StoryboardAgentCliService:
             )
 
         # 画幅：从同世界已有集继承（优先第 1 集），再兜底 16:9。
-        # ⚠️ style / style_reference_image / composition_preference / workflow_ratio
+        # ⚠️ style / style_reference_image / workflow_ratio
         # 均不从命令入参获取——前两者由 StoryboardModel.create 内部从世界表
-        # 继承（world.visual_style / world.composition_preference），保证同世界画风一致。
+        # 继承（world.visual_style），保证同世界画风一致。
+        # 构图倾向（composition_preference）2026-12-08 起不再继承、不再进提示词。
         ratio_resolver = getattr(StoryboardModel, 'resolve_inherited_workflow_ratio', None)
         inherited = (
             ratio_resolver(int(user_id), int(world_id))
@@ -798,6 +958,132 @@ class StoryboardAgentCliService:
             result["warning"] = preference_warning
         return result
 
+    def delete_storyboard(self, storyboard_id: int, user_id: int) -> Dict[str, Any]:
+        """删除故事板及全部分镜（CASCADE，破坏性操作）。
+
+        访问校验与 web 路由 DELETE /api/storyboard/{id} 同口径：
+        get_by_id → 404 兜底 → ensure_resource_access(Action.DELETE，仅创建者) →
+        StoryboardModel.delete。scene 表对 storyboard 有 FK ON DELETE CASCADE，
+        分镜及其素材/审查结论随板删除；script_id 无 FK，无需 unlink（那是删剧本的路径）。
+        ensure_resource_access 抛的是 fastapi HTTPException，这里转成
+        StoryboardCliError("forbidden")，CLI/命令面拿统一错误信封。
+        """
+        storyboard = StoryboardModel.get_by_id(int(storyboard_id))
+        if not storyboard:
+            raise StoryboardCliError("not_found", f"storyboard not found: {storyboard_id}")
+        try:
+            ensure_resource_access(storyboard, int(user_id), Action.DELETE, "故事板")
+        except HTTPException as exc:
+            raise StoryboardCliError("forbidden", str(getattr(exc, "detail", "") or exc))
+        affected = StoryboardModel.delete(int(storyboard_id))
+        return {
+            "success": True,
+            "storyboard_id": int(storyboard_id),
+            "affected": int(affected),
+            "message": "故事板及全部分镜已删除（CASCADE）",
+        }
+
+    def _three_shot_ref_item(self, prompt_json: Dict[str, Any]) -> Optional[Dict[str, str]]:
+        """scene 有 3D 空间代码且前端已上传机位截图时，返回构图参考图 item。
+
+        截图由前端按 three_scene_code 链式重放到本镜、以 setCamera 机位渲染
+        后上传（upload-agent-image），URL 写回 prompt_json.three_shot_ref_image。
+        缺截图（CLI 直调/前端未就绪）返回 None——不阻塞生图，降级纯文字。
+        """
+        code = str((prompt_json or {}).get("three_scene_code") or "").strip()
+        url = str((prompt_json or {}).get("three_shot_ref_image") or "").strip()
+        if not code or not url:
+            return None
+        # 截图后机位/代码已变（如景别守卫、对话调机位、世界重守卫）：旧图与
+        # 当前 setCamera 不一致，传给生图会让文字投影和截图两个机位互相矛盾，
+        # 宁可跳过 3D 图（降级文字）也不用过期构图（真机 2026-12-03 分镜12）。
+        visibility = (prompt_json or {}).get("three_shot_actor_visibility")
+        saved_camera = visibility.get("camera") if isinstance(visibility, dict) else None
+        current_camera = extract_last_set_camera(code)
+        if saved_camera and current_camera and not cameras_match(saved_camera, current_camera):
+            logger.info(
+                "[three-shot] 跳过过期机位截图 scene 代码机位已变化: %s",
+                (prompt_json or {}).get("scene_id") or "",
+            )
+            return None
+        return {
+            "type": "3D空间构图",
+            # 图1 的说明只保留「本镜机位视角」。原先挂在 name 上的三句
+            # （左右以这张图为准 / 朝向以构图指令标注为准 / 场景图不改朝向）
+            # 与构图指令站位句、固定尾段朝向档位释义、参考图使用优先级三处重复，
+            # 且第三句硬编码「走廊」（本镜可能是大堂）。2026-12-08 A/B 实测
+            # （3 分镜 × 4 臂 × 4 次）站位 12/12 全程成立，删除无副作用。
+            "name": "本镜机位视角",
+            "url": _public_upload_url(url),
+            "source_type": "three_shot",
+        }
+
+    def _apply_scene_photo_topview(
+        self,
+        reference_items: List[Dict[str, Any]],
+        location: Optional[Dict[str, Any]],
+        *,
+        insert_at: int,
+        scene_id: Any = None,
+        auth_token: str = "",
+    ) -> None:
+        """把场景项换成「场景顶视图」（由场景默认照片 AI 生成），就地改 reference_items。
+
+        顶视图就绪 → 场景项（默认照片 / 对面图）整项换成顶视图项，插到 insert_at
+        （紧跟 3D 构图截图与鸟瞰之后、角色之前）；
+        未就绪 / 失败 / 社区版 → **回退默认场景照片**（保持现状不阻断），同时
+        fire-and-forget 触发一次后台生成——这样批量补图 / CLI / scheduler 等不走
+        前端 ensure 链的入口也能自愈，且本次生图零阻塞。
+
+        顶视图的 source_type 与 location 分键，后续门状态剪枝（只摘 location）
+        不会误删它。
+        """
+        if not StoryboardFeatureFlags.SCENE_PHOTO_TOPVIEW_ENABLED:
+            return
+        location_id = ""
+        if isinstance(location, dict):
+            location_id = str(
+                location.get("id")
+                or location.get("db_id")
+                or location.get("location_db_id")
+                or ""
+            ).strip()
+        entry = find_usable_photo_topview(location) if location is not None else None
+        topview_item = build_scene_photo_topview_item(location, entry)
+        topview_url = _public_upload_url((topview_item or {}).get("url"))
+        if not topview_item or not topview_url:
+            # 回退：保留默认场景照片，并后台补一张顶视图（下次生图即可用上）。
+            if location_id:
+                try:
+                    schedule_auto_generate_photo_top_view(
+                        location_id, auth_token=auth_token
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "[photo-topview] scene=%s 触发后台生成失败（不阻断生图）: %s",
+                        scene_id, exc,
+                    )
+            return
+        # 场景项（默认照片 / 对面图）整项摘掉，换成顶视图项。
+        reference_items[:] = [
+            item for item in reference_items
+            if item.get("source_type") != "location"
+        ]
+        reference_items.insert(insert_at, {
+            "type": topview_item["type"],
+            "source_type": topview_item["source_type"],
+            "name": topview_item.get("name") or "",
+            "label": (
+                f"{topview_item['type']}：{topview_item['name']}"
+                if topview_item.get("name") else topview_item["type"]
+            ),
+            "url": topview_url,
+        })
+        logger.info(
+            "[photo-topview] scene=%s 场景项已替换为场景顶视图: %s",
+            scene_id, topview_url,
+        )
+
     def scene_context(self, scene_id: int, user_id: Optional[int] = None) -> Dict[str, Any]:
         scene, storyboard = self._load_scene_pair(scene_id)
         prompt_json = _parse_json(_get_field(scene, "prompt_json"), {}) or {}
@@ -819,7 +1105,67 @@ class StoryboardAgentCliService:
         props = self._resolve_props(prompt_json, world_id, scene=scene)
         selected_assets = self._selected_assets(scene)
 
-        image_prompt = self._compose_image_prompt(scene, storyboard, prompt_json, characters, location, props)
+        # 构图指令（3D 空间真源，2026-11-03）：three_scene_code 链重放出最终
+        # 站位 + 本镜机位，翻译成文字构图指令——生图构图与 3D 空间一致性的
+        # 根因修复（拆分 LLM 的 scene_desc 与 three_scene_code 构图表述互不
+        # 同步，真实素材「文字双手微距 vs 3D 全身站位+怼腿机位 0.9m」）。
+        composition_directive = None
+        three_code = str(prompt_json.get("three_scene_code") or "").strip()
+        # 3D 构图指令是商业能力：无 Provider 时存量 three_scene_code 镜
+        # 走普通参考图路径（构图指令留空），普通生图行为不变。
+        if three_code and _spatial_provider_available():
+            try:
+                storyboard_id_int = int(_get_field(storyboard, "id") or 0)
+                scene_sort = float(_get_field(scene, "sort_order") or 0)
+                ordered = StoryboardSceneModel.list_by_storyboard(storyboard_id_int) or []
+                chain_codes = _compose_location_chain_for_scene(
+                    scene, prompt_json, scene_sort, ordered,
+                )
+                # 落库 setCamera 是机位唯一真源。取景守卫只在拆分落库前跑一次，
+                # 这里不再重摆机位——否则 3D 截图按落库机位渲染，文字指令却按
+                # 守卫后的机位投影，生图模型收到两个矛盾机位。
+                # tan_h 只做投影归一化：本镜机位 fov + 画幅宽高比 → 水平视半角
+                # tan。漏传会退化为保守绝对角度阈值（0.3≈17°），远机位下多人
+                # 的横向偏差全部落入「画面中央」，左右排布信号整条丢失（真机
+                # 案例 2026-11-16 分镜2：4.5m 机位三人全标中央，成图王小胖
+                # 跑到画面右侧；传入后投影与 3D 截图逐人一致）。
+                directive_aspect = aspect_from_ratio(
+                    str(_get_field(storyboard, "workflow_ratio") or "")
+                )
+                directive_camera = parse_three_code(three_code or "")["camera"]
+                directive_tan_h = (
+                    tan_h_from(directive_camera.get("fov"), directive_aspect)
+                    if directive_camera else None
+                )
+                # 会传 3D 机位截图（three_shot_ref_image）的镜追加「站位身份
+                # 标识」行，把人偶颜色和画面方位绑在一起。颜色行必须以截图
+                # 实际存在为前提——CLI 批量生成时前端未截图，参考图里没有
+                # 彩色人偶，「附加参考图中的彩色人偶」会变成无锚点的误导信号
+                # （真机 2026-11-16：auto-generate 全 21 镜带了无锚点颜色行）。
+                # 颜色身份行必须与实际传入的 3D 截图一致：过期截图被
+                # _three_shot_ref_item 跳过时，也不能再提「附加参考图中的人偶」。
+                three_shot_usable = bool(self._three_shot_ref_item(prompt_json))
+                actor_visibility = resolve_three_shot_actor_visibility(
+                    prompt_json, aspect=directive_aspect,
+                )
+                scene_text_for_doors = " ".join(
+                    str(prompt_json.get(key) or "")
+                    for key in ("opening_frame_description", "scene_detail", "scene_desc")
+                )
+                composition_directive, _, _ = build_directive_for_scene(
+                    three_code, chain_codes, tan_h=directive_tan_h,
+                    include_color_identity=three_shot_usable,
+                    actor_visibility=actor_visibility,
+                    scene_text=scene_text_for_doors,
+                )
+            except (TypeError, ValueError, RuntimeError):
+                # RuntimeError 兜住 enterprise_only/许可证未放行（fail-open）
+                composition_directive = None
+
+        image_prompt = self._compose_image_prompt(
+            scene, storyboard, prompt_json, characters, location, props,
+            composition_directive=composition_directive,
+        )
         video_prompt = video_prompt_raw or image_prompt
         reference_image_items = self._collect_reference_image_items(
             prompt_json,
@@ -834,7 +1180,13 @@ class StoryboardAgentCliService:
         # 提示词标记了【【角色】】但参考图未生效的名单（供前端可见提示，
         # 不再静默降级）：区分"未入库"与"在库但缺参考图"两种原因。
         tagged_character_names = _dedupe(
-            list(extract_storyboard_reference_names(prompt_json, video_prompt).get("characters") or [])
+            list(extract_storyboard_reference_names(
+                prompt_json,
+                video_prompt,
+                known_character_names=load_known_character_names(
+                    world_id, getattr(CharacterModel, "list_names_by_world", None)
+                ) or [str(item.get("name") or "") for item in characters if isinstance(item, dict)],
+            ).get("characters") or [])
         )
         characters_with_reference = {
             str(item.get("name") or "").strip()
@@ -850,6 +1202,9 @@ class StoryboardAgentCliService:
             "success": True,
             "scene": _to_dict(scene),
             "storyboard": _to_dict(storyboard),
+            # 构图倾向 2026-12-08 起下线：不再进 storyboard 接口响应，但提示词层
+            # 仍要它作为「回滚开关」的取值来源（老库数据仍在 DB 列里）。
+            "composition_preference": _get_field(storyboard, "composition_preference"),
             "dialogues": dialogues,
             "characters": characters,
             "location": location,
@@ -863,6 +1218,12 @@ class StoryboardAgentCliService:
             "reference_image_items": reference_image_items,
             "missing_characters": missing_characters,
             "characters_without_reference": characters_without_reference,
+            # 3D 一致性审查预判（与 shot_conformity 模块字段同名）：
+            # has_three_scene_code=False → 审查不受理（reason=not_eligible）；
+            # code 有而截图无 → 批次生图后会自动审查，但降级为纯文字判断
+            # （无机位截图，机位与站位把握有限，confidence 不会为 high）。
+            "has_three_scene_code": bool(three_code),
+            "has_three_ref": bool(str(prompt_json.get("three_shot_ref_image") or "").strip()),
             "user_id": user_id,
         }
 
@@ -885,6 +1246,8 @@ class StoryboardAgentCliService:
         task_type: Optional[int] = None,
         generation_snapshots: Optional[Dict[str, Dict[str, Any]]] = None,
         preference_surface: str = MediaGenerationSurface.STORYBOARD_CLI,
+        suppress_scene_plate: bool = False,
+        plate_isolation_meta: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         if mode not in VALID_IMAGE_MODES:
             raise StoryboardCliError("invalid_mode", f"invalid image mode: {mode}")
@@ -896,7 +1259,117 @@ class StoryboardAgentCliService:
         world_id = str(storyboard.get("world_id") or "")
         prompt_text = prompt or context["image_prompt"]
         ratio_value = ratio or storyboard.get("workflow_ratio") or "16:9"
-        reference_items = context.get("reference_image_items") or []
+        reference_items = list(context.get("reference_image_items") or [])
+        prompt_json = context.get("prompt_json") or {}
+        # 已有场景库照片就直接用，不再另生成去掉人的空镜。
+        # 分镜上已存的 scene_background_plate 也不再顶替场景库照片。
+        # 3D 机位截图只进图片链路，不进 scene_context（视频 multi_reference 不收这张人偶图）。
+        # 有截图时插在参考图首位，场景库照片留在后面。图例为「图1是3D空间构图」。
+        # 文字构图指令仍由 scene_context 拼进 prompt，和这两张图一起用。
+        three_ref = self._three_shot_ref_item(prompt_json)
+        if three_ref:
+            reference_items = [
+                item for item in reference_items
+                if item.get("source_type") != SPATIAL_REFERENCE_SOURCE_TYPE
+            ]
+            reference_items.insert(0, three_ref)
+        # 3D 俯视鸟瞰图（prompt_json.shot_top_view_image）：2026-12-07 起**全镜必传**
+        # （不再只在 |Δ|≥90° 对面图镜注入）。独立于 plate_override，与 three_ref 同级。
+        # 注入序 = [3D构图截图, 鸟瞰, 场景顶视图/场景照片, 角色, 道具]。
+        # 「绿点=本镜机位」的语义由 SHOT_TOP_VIEW_USAGE_NOTE 常驻说明段传达。
+        insert_at = 1 if three_ref else 0
+        if StoryboardFeatureFlags.SHOT_TOP_VIEW_ALWAYS_INJECT:
+            shot_top_item = build_shot_top_view_item(prompt_json)
+            shot_top_url = _public_upload_url((shot_top_item or {}).get("url"))
+            if shot_top_item and shot_top_url:
+                reference_items.insert(insert_at, {
+                    "type": shot_top_item["type"],
+                    "source_type": shot_top_item["source_type"],
+                    "name": "",
+                    "label": shot_top_item["type"],
+                    "url": shot_top_url,
+                })
+                insert_at += 1
+        # 对面图镜（|Δ|≥90°）机位隔离注入（路线A，2026-11-21 拍板，见
+        # docs/storyboard/scene_plate_angle_cache.md 计划变更）。
+        # 2026-12-07 起默认停用（SCENE_PLATE_INJECTION_ENABLED=False）：鸟瞰改为
+        # 全镜必传、场景项改传「场景顶视图」，对面图不再是必需的机位补偿信号。
+        # 代码与 DB 资产全部保留，置 True 即回滚到旧行为。
+        isolation_prompt = ""
+        plate_override = (
+            None
+            if (suppress_scene_plate or not StoryboardFeatureFlags.SCENE_PLATE_INJECTION_ENABLED)
+            else resolve_scene_plate_override(prompt_json, context.get("location"))
+        )
+        if plate_override:
+            plate_idx = next(
+                (idx for idx, item in enumerate(reference_items) if item.get("source_type") == "location"),
+                None,
+            )
+            if plate_idx is not None:
+                plate_item = reference_items.pop(plate_idx)
+                if not StoryboardFeatureFlags.SHOT_TOP_VIEW_ALWAYS_INJECT:
+                    # 旧口径回滚：鸟瞰仍只在对面图镜注入，且排在对面图之前。
+                    shot_top_item = build_shot_top_view_item(prompt_json)
+                    shot_top_url = _public_upload_url((shot_top_item or {}).get("url"))
+                    if shot_top_item and shot_top_url:
+                        reference_items.insert(insert_at, {
+                            "type": shot_top_item["type"],
+                            "source_type": shot_top_item["source_type"],
+                            "name": "",
+                            "label": shot_top_item["type"],
+                            "url": shot_top_url,
+                        })
+                        insert_at += 1
+                reference_items.insert(insert_at, plate_item)
+                isolation_prompt = str(plate_override.get("isolation_prompt") or "")
+        elif suppress_scene_plate:
+            # 降级重生成的"写实图不传"含默认场景库照片（handoff §3 降级路线：
+            # 仅保留本镜3D截图 + 角色/道具 + 场景材质文字），把场景项整项摘除。
+            reference_items = [
+                item for item in reference_items
+                if item.get("source_type") != "location"
+            ]
+        # 场景顶视图（由场景默认照片 AI 生成）替代默认照片作为场景项参考：
+        # 顶视图就绪 → 场景项换成顶视图（默认照片不再传）；未就绪/失败 → 回退默认
+        # 照片并 fire-and-forget 触发一次后台生成（本次不阻塞，批量/CLI 入口也自愈）。
+        # 顶视图的 source_type 与 location 分键，不受下面的门状态剪枝影响。
+        self._apply_scene_photo_topview(
+            reference_items,
+            context.get("location"),
+            insert_at=insert_at,
+            scene_id=scene_id,
+            auth_token=auth_token,
+        )
+        # 门状态冲突隔离：3D 几何已高置信判定门关闭，而场景默认照片可能是
+        # 另一时刻的敞开状态。实测即使文字明确「保持关闭」，GPT Image 仍会
+        # 照抄照片里的开门（2026-12-03 分镜1 两次复现）。有 3D 截图时直接
+        # 不把 location 写实图交给模型，保留 3D 构图 + 角色/道具图与文字；
+        # 对面图/场景 plate 同属 location 项，一并移除，避免换张图继续带偏。
+        # 场景顶视图（俯视布局图，无平视视角误导风险）不在剪枝范围内。
+        scene_prompt_text = str(context.get("image_prompt") or "")
+        structure_fact = COMPOSITION_SPACE_STRUCTURE_MARKER in scene_prompt_text
+        door_fact = COMPOSITION_DOOR_STATE_MARKER in scene_prompt_text
+        if three_ref and (structure_fact or door_fact) and not suppress_scene_plate:
+            before_count = len(reference_items)
+            reference_items = [
+                item for item in reference_items
+                if item.get("source_type") != "location"
+            ]
+            if len(reference_items) != before_count:
+                hard_rules = []
+                if structure_fact:
+                    hard_rules.append("不得新增 3D 中不存在的拐角、岔路、墙体转折或门洞")
+                if door_fact:
+                    hard_rules.append("门必须保持关闭、门板完整封住门洞")
+                prompt_text = str(prompt_text or "").rstrip() + (
+                    "\n【本镜硬约束】" + "；".join(hard_rules)
+                    + "；不得根据任何参考照片改变空间结构或门的开闭状态。"
+                )
+                logger.info(
+                    "[three-shot] scene=%s 检测到结构/门状态事实，已移除冲突的场景写实参考图（%d→%d 张）",
+                    scene_id, before_count, len(reference_items),
+                )
         reference_urls = [item["url"] for item in reference_items if item.get("url")]
 
         # 外部 location grid readiness check（Phase 6）：
@@ -937,7 +1410,7 @@ class StoryboardAgentCliService:
                     append_storyboard_visual_suffix(
                         prompt_text,
                         style=storyboard.get("style"),
-                        composition_preference=storyboard.get("composition_preference"),
+                        composition_preference=context.get("composition_preference"),
                     )
                 ))
                 result = self.submitter.text_to_image(
@@ -952,15 +1425,29 @@ class StoryboardAgentCliService:
                 )
             else:
                 image_urls = self._resolve_image_edit_urls(context, source_image, reference_urls)
+                legend_items = self._with_source_image_legend(reference_items, context, source_image)
+                # 角色外观锚点（防多人相似角色身份串味）：放在画面描述之后、参考图
+                # 说明之前，图号与 legend_items 的 1-based 位置一致。锚点缺失/过期/
+                # 单人镜头时返回空串，不影响原有提示词。
+                anchor_block = build_anchor_block(
+                    legend_items, world_id,
+                    exclude_names=extract_offscreen_names(prompt_text),
+                )
+                if anchor_block:
+                    prompt_text = f"{str(prompt_text or '').rstrip()}\n\n{anchor_block}"
                 prompt_text = self._append_reference_prompt_suffix(
                     prompt_text,
-                    self._with_source_image_legend(reference_items, context, source_image),
+                    legend_items,
                 )
+                if isolation_prompt:
+                    # 机位隔离指令段放图例之后（图号引用与图例行对齐）、
+                    # 视觉后缀之前——最高优先级声明，与任何上文矛盾时以本段为准。
+                    prompt_text = f"{prompt_text}\n\n{isolation_prompt}"
                 prompt_text = append_limb_integrity_guard(append_single_frame_guard(
                     append_storyboard_visual_suffix(
                         prompt_text,
                         style=storyboard.get("style"),
-                        composition_preference=storyboard.get("composition_preference"),
+                        composition_preference=context.get("composition_preference"),
                     )
                 ))
                 result = self.submitter.image_edit(
@@ -984,6 +1471,26 @@ class StoryboardAgentCliService:
             reference_images=reference_urls if mode == "image_edit" else [],
             select_result=select_result,
         )
+        # 对面图机位隔离镜：把自检元数据（点名清单/attempt/是否降级）盖进
+        # ai_tools.extra_config.plate_isolation——VL 自检
+        # （plate_isolation_check）轮询/批次完成时读同一键判定并回写 verdict，
+        # 后端自有字段无前端写竞争，verdict 存在即幂等短路。
+        # 首次提交自动盖章 attempt=1（meta 未传）；重试/降级路径经
+        # plate_isolation_meta 覆盖 attempt 与 suppress 标记。
+        if plate_override and asset_type == "first_frame" and submission.get("project_ids"):
+            isolation_meta = dict(plate_isolation_meta) if plate_isolation_meta else {
+                "attempt": 1, "plate_suppressed": False,
+            }
+            # 自检判定清单用 check_entities（真机校准：吊顶类/同款孪生豁免后的
+            # "出现即照抄证据"子集）；空则整镜跳过自检（_stamp 内部兜底）
+            check_entities = plate_override.get("check_entities")
+            if check_entities is None:
+                check_entities = plate_override.get("entities") or []
+            self._stamp_plate_isolation_meta(
+                submission["project_ids"],
+                entities=list(check_entities),
+                meta=isolation_meta,
+            )
         # 参考图未生效名单回传前端做可见提示（未入库/缺参考图不再静默降级）
         if context.get("missing_characters"):
             submission["missing_characters"] = list(context["missing_characters"])
@@ -1146,7 +1653,7 @@ class StoryboardAgentCliService:
             prompt_text = append_storyboard_visual_suffix(
                 prompt_text,
                 style=_get_field(storyboard, "style"),
-                composition_preference=_get_field(storyboard, "composition_preference"),
+                composition_preference=context.get("composition_preference"),
             )
 
         actual_media_mode = MediaGenerationPreferenceService.determine_mode(
@@ -2306,6 +2813,10 @@ class StoryboardAgentCliService:
                 return status
 
         active = active_jobs[0]
+        active_status = self._batch_job_status_name(active.get("status"))
+        active_queue_state, active_queue_ahead = self._batch_queue_state(
+            active, status_name=active_status,
+        )
         raise StoryboardCliError(
             "active_batch_exists",
             "当前故事板已有自动生成任务正在进行，请等待完成后再发起新的生成。",
@@ -2314,9 +2825,51 @@ class StoryboardAgentCliService:
                 "active_storyboard_id": active.get("storyboard_id"),
                 "active_asset_type": active.get("asset_type"),
                 "active_sequence_mode": active.get("sequence_mode"),
-                "active_status": self._batch_job_status_name(active.get("status")),
+                "active_status": active_status,
+                # 前端据此区分「已有批次在排队 / 在生成 / 等待重新登录」并给出提示，
+                # 不再对 409 静默处理。
+                "active_queue_state": active_queue_state,
+                "active_queue_ahead": active_queue_ahead,
             },
         )
+
+    def _batch_queue_state(
+        self,
+        job: Dict[str, Any],
+        *,
+        status_name: Optional[str] = None,
+        items: Optional[List[Dict[str, Any]]] = None,
+    ) -> Tuple[str, Optional[int]]:
+        """批次的排队态，以及排在其前面、会占用调度名额的批次数。
+
+        终态沿用 status 名；活跃批次依次判「等待用户会话 → 仍未拿到调度名额 →
+        已在生成」。批次创建即置 running，单看 status 分不清后两者，故以调度器首次
+        处理时落下的 scheduled_at 为准；传入 items 时再用「已有 RUNNING/COMPLETED 项」
+        兜底（覆盖 scheduled_at 上线前创建的存量批次）。排队位次只在未拿到调度
+        名额时有意义，其余为 None。
+        """
+        constants = StoryboardAutoGenerateConstants
+        status_name = status_name or self._batch_job_status_name(job.get("status"))
+        if status_name not in ("pending", "running"):
+            return status_name, None
+        extra = job.get("extra_json") if isinstance(job.get("extra_json"), dict) else {}
+        if extra.get("session_waiting"):
+            return constants.QUEUE_STATE_WAITING_SESSION, None
+        started = bool(extra.get("scheduled_at"))
+        if not started and items:
+            started = any(
+                int(item.get("status") or 0) in (
+                    constants.BATCH_ITEM_STATUS_RUNNING,
+                    constants.BATCH_ITEM_STATUS_COMPLETED,
+                )
+                for item in items
+            )
+        if not started:
+            return (
+                constants.QUEUE_STATE_QUEUED,
+                StoryboardImageBatchJobModel.count_active_before(int(job["id"])),
+            )
+        return constants.QUEUE_STATE_RUNNING, None
 
     def storyboard_image_batch_status(self, job_id: int, user_id: Optional[int] = None) -> Dict[str, Any]:
         job = StoryboardImageBatchJobModel.get_by_id(int(job_id))
@@ -2329,6 +2882,10 @@ class StoryboardAgentCliService:
         total = counts["total"]
         completed = counts["completed"]
         progress = round(completed / total, 4) if total else 0
+        status_name = self._batch_job_status_name(job.get("status"))
+        # 排队态与位次：批次创建即 running，前端需要据此展示「排队中（前面还有 N 个）」
+        # 而不是让用户误以为已在生成。
+        queue_state, queue_ahead = self._batch_queue_state(job, status_name=status_name, items=items)
         return {
             "success": True,
             "batch_id": int(job_id),
@@ -2341,7 +2898,11 @@ class StoryboardAgentCliService:
                 if isinstance(job.get("extra_json"), dict)
                 else StoryboardAutoGenerateConstants.IMAGE_EXISTING_POLICY_SKIP
             ) or StoryboardAutoGenerateConstants.IMAGE_EXISTING_POLICY_SKIP,
-            "status": self._batch_job_status_name(job.get("status")),
+            "status": status_name,
+            "queue_state": queue_state,
+            "queue_ahead": queue_ahead,
+            "scheduled_at": (job.get("extra_json") or {}).get("scheduled_at")
+            if isinstance(job.get("extra_json"), dict) else None,
             "submitted_count": int(job.get("submitted_count") or 0),
             "completed_count": int(job.get("completed_count") or 0),
             "failed_count": int(job.get("failed_count") or 0),
@@ -2371,6 +2932,87 @@ class StoryboardAgentCliService:
             ),
             "items": [self._batch_item_summary(item) for item in items],
         }
+
+    def retry_image_batch(
+        self,
+        job_id: int,
+        user_id: Optional[int] = None,
+        *,
+        item_ids: Optional[Sequence[int]] = None,
+    ) -> Dict[str, Any]:
+        """手动重试失败 item，并清除 session_waiting 暂停标记。
+
+        与自动会话恢复的区别：这是用户显式点击“重试”，只重置 FAILED item，
+        不碰 RUNNING/COMPLETED。降级单图提交失败保留 degraded 标记，继续走单图；
+        其他失败清除该标记，重新走正常宫格/单图主路径。
+        """
+        job = StoryboardImageBatchJobModel.get_by_id(int(job_id))
+        if not job:
+            raise StoryboardCliError("not_found", f"storyboard image batch not found: {job_id}")
+        if user_id and int(job.get("user_id") or 0) != int(user_id):
+            raise StoryboardCliError("forbidden", "storyboard image batch does not belong to user")
+
+        # 用户能调用重试接口说明当前请求已通过鉴权；立即解除等待标记，让批次
+        # 重新进入 list_active 调度名额。若会话随后再次失效，调度器会重新等待。
+        self._patch_job_extra(
+            job,
+            {"session_waiting": None, "session_waiting_since": None},
+        )
+        StoryboardImageBatchJobModel.update(
+            int(job_id),
+            status=StoryboardAutoGenerateConstants.BATCH_JOB_STATUS_RUNNING,
+            message="",
+        )
+
+        selected_ids = set()
+        for value in item_ids or []:
+            try:
+                selected_ids.add(int(value))
+            except (TypeError, ValueError):
+                continue
+
+        items = StoryboardImageBatchItemModel.list_by_job(int(job_id))
+        retried_count = 0
+        for item in items:
+            if int(item.get("status") or 0) != StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED:
+                continue
+            if selected_ids and int(item.get("id") or 0) not in selected_ids:
+                continue
+
+            extra = item.get("extra_json") if isinstance(item.get("extra_json"), dict) else {}
+            error_code = str(item.get("error_code") or "")
+            retry_extra = {
+                **extra,
+                "retry_count": int(extra.get("retry_count") or 0) + 1,
+                "last_retry_at": datetime.now().isoformat(timespec="seconds"),
+                "waiting": "",
+            }
+            if error_code != StoryboardAutoGenerateConstants.ERROR_GRID_FALLBACK_SUBMIT_FAILED:
+                # 只有降级单图提交失败保留一次性降级路径；宫格/依赖/普通提交失败
+                # 在手动重试时重新走主路径，避免永远只提交单图。
+                retry_extra["degraded_from_grid_to_single"] = False
+
+            StoryboardImageBatchItemModel.update(
+                int(item["id"]),
+                status=StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING,
+                error_code=None,
+                error_message=None,
+                ai_tool_id=None,
+                asset_id=None,
+                project_ids=None,
+                result_url=None,
+                extra_json=retry_extra,
+            )
+            retried_count += 1
+
+        self._update_image_batch_job_counts(int(job_id))
+        logger.info(
+            "[batch-retry] job=%s user=%s retried_items=%s",
+            job_id, job.get("user_id"), retried_count,
+        )
+        result = self.storyboard_image_batch_status(int(job_id), user_id=user_id)
+        result["retried_count"] = retried_count
+        return result
 
     def _resolve_batch_job_limit(self) -> int:
         """每轮 tick 推进的活跃批次上限，支持管理后台热更新。
@@ -2414,23 +3056,49 @@ class StoryboardAgentCliService:
             job = StoryboardImageBatchJobModel.get_by_id(int(job_id))
             jobs = [job] if job else []
         else:
-            jobs = StoryboardImageBatchJobModel.list_active(
+            # 等待用户会话的批次不占调度名额：先单独取出做对账/恢复/超时检查，再取
+            # 真正可推进的批次。两次查询之间批次状态可能翻转，按 id 去重。
+            jobs = self._list_session_waiting_jobs(
+                int(StoryboardAutoGenerateConstants.SESSION_WAITING_SCAN_LIMIT)
+            )
+            schedulable = StoryboardImageBatchJobModel.list_active(
                 int(limit_jobs or self._resolve_batch_job_limit())
             )
+            seen = {int(row["id"]) for row in jobs if row}
+            jobs = [
+                *jobs,
+                *(
+                    row for row in schedulable
+                    if row and int(row["id"]) not in seen
+                ),
+            ]
 
         submitted_count = 0
         processed_count = 0
+        # 单轮内同一用户的多个批次共用一次会话解析（每用户两条主键查询）。
+        session_cache: Dict[int, BackgroundSession] = {}
         for job in jobs:
             if not job:
                 continue
-            result = self._process_one_image_batch_job(job)
-            submitted_count += int(result.get("submitted_count") or 0)
             processed_count += 1
+            try:
+                result = self._process_one_image_batch_job(job, session_cache)
+            except Exception as exc:  # noqa: BLE001 - 单 job 异常不得阻塞同轮其他批次
+                logger.error(
+                    "[batch-scheduler] job=%s 调度异常，跳过本轮并保留状态等待下轮: %s",
+                    job.get("id"), exc, exc_info=True,
+                )
+                continue
+            submitted_count += int(result.get("submitted_count") or 0)
         return {
             "success": True,
             "processed_count": processed_count,
             "submitted_count": submitted_count,
         }
+
+    def _list_session_waiting_jobs(self, limit: int) -> List[Dict[str, Any]]:
+        """等待用户会话的活跃批次（不占 BATCH_SCHEDULER_JOB_LIMIT 名额）。"""
+        return StoryboardImageBatchJobModel.list_session_waiting(int(limit))
 
     def _parse_batch_item_time(self, value: Any) -> Optional[datetime]:
         if not value:
@@ -2500,11 +3168,64 @@ class StoryboardAgentCliService:
         )
         item["status"] = StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_COMPLETED
         item["result_url"] = result_url
+        # 对面图机位隔离自检兜底（路线A第三层）：批次完成回写时同步派发。
+        # daemon 线程跑同步检查链（内部 asyncio.run 包装 VL，自带超时），
+        # 不阻塞对账节拍；无页面轮询的批次也覆盖。内部幂等
+        # （extra_config.plate_isolation.verdict），失败 fail-open。
+        if item.get("scene_id") and item.get("asset_id"):
+            self._spawn_plate_isolation_check_thread(
+                int(item["scene_id"]), int(item["asset_id"]),
+            )
+            # [shot-conformity] 独立模块挂点：批次首帧完成回写后后台审查成图是否
+            # 符合 3D 空间。审查是附加功能，fail-open：门面 _delegate 在未注册
+            # 商业 Provider（社区版/旧商业包——同步抛 enterprise_only）时静默
+            # 跳过，许可证失效（LicenseAccessDenied）或实现异常也只告警——
+            # 本函数跑在批次对账循环里，任何抛错都会中断当轮对账、拖慢同批
+            # 其余 item 的推进（2026-12-09 审查 M1）。函数内 import 与上一行
+            # 同理：模块复用本类的 scene_context，模块顶层 import 会循环导入。
+            from services.storyboard_spatial import (
+                get_spatial_provider,
+                spawn_shot_conformity_review,
+            )
+            if get_spatial_provider() is not None:
+                try:
+                    spawn_shot_conformity_review(int(item["scene_id"]), int(item["asset_id"]))
+                except Exception as exc:  # fail-open：审查派发绝不打断对账
+                    logger.warning(
+                        "[shot-conformity] scene=%s asset=%s 批次审查派发异常: %s",
+                        item["scene_id"], item["asset_id"], exc,
+                    )
+
+    def _spawn_plate_isolation_check_thread(self, scene_id: int, asset_id: int) -> None:
+        from services.storyboard_spatial import run_plate_isolation_check_sync
+
+        def _run() -> None:
+            try:
+                run_plate_isolation_check_sync(int(scene_id), int(asset_id))
+            except Exception as exc:
+                logger.warning(
+                    "[plate-isolation] scene=%s asset=%s 批次自检线程异常: %s",
+                    scene_id, asset_id, exc,
+                )
+
+        try:
+            threading.Thread(
+                target=_run,
+                name=f"plate-isolation-check-{asset_id}",
+                daemon=True,
+            ).start()
+        except Exception as exc:
+            logger.warning(
+                "[plate-isolation] scene=%s asset=%s 自检线程派发失败（fail-open）: %s",
+                scene_id, asset_id, exc,
+            )
 
     def _reconcile_running_image_batch_items(self, job: Dict[str, Any], items: List[Dict[str, Any]]) -> None:
         job_id = int(job["id"])
         timeout_seconds = int(StoryboardAutoGenerateConstants.BATCH_RUNNING_ITEM_TIMEOUT_SECONDS)
         now = datetime.now()
+        # 等待用户会话的时间不计入运行超时：那段时间任务并未真正在跑。
+        session_waited_seconds = self._session_waited_seconds(job, now)
         grid_failed_statuses = {
             GridImageTaskStatus.FAILED,
             GridImageTaskStatus.TIMEOUT,
@@ -2584,13 +3305,118 @@ class StoryboardAgentCliService:
                         continue
 
             last_update = self._parse_batch_item_time(item.get("update_at") or item.get("updated_at") or item.get("create_at"))
-            if last_update and (now - last_update).total_seconds() > timeout_seconds:
+            if last_update and (
+                (now - last_update).total_seconds() - session_waited_seconds
+            ) > timeout_seconds:
                 self._fail_image_batch_item(
                     item,
                     error_code=StoryboardAutoGenerateConstants.ERROR_BATCH_ITEM_RUNNING_TIMEOUT,
                     error_message=f"batch item stayed running for more than {timeout_seconds} seconds",
                     extra_json={"failure_source": "batch_running_timeout"},
                 )
+
+    def _resolve_batch_submit_auth_token(self, job: Dict[str, Any]) -> str:
+        """批次调度提交用的有效 auth_token。
+
+        登录会 delete_by_user_id 全量轮换 user_tokens（AuthService.login），job
+        快照的 auth_token 可能在批次执行中途被删——此后每镜提交都被 ai_tools
+        鉴权 401「登录已过期」终态失败（真机 2026-11-20 故事板15 分镜10/11）。
+        批次归属以 job.user_id（创建请求鉴权解析，可信）为准：
+        1) 快照 token 仍有效 → 原样使用（行为不变）；
+        2) 失效 → 取该用户当前最新有效 token（等价用户重新登录后的身份，继续
+           执行用户亲自发起的批次）；
+        3) 用户无任何有效 token（如重置密码后未再登录）→ 返回快照 token，
+           走原 401 失败路径，不越权。
+        """
+        snapshot_token = str(job.get("auth_token") or "")
+        user_id = int(job.get("user_id") or 0)
+        if snapshot_token and user_id:
+            owner_id = None
+            try:
+                owner_id = UserTokensModel.get_user_id_by_token(snapshot_token)
+            except Exception as exc:
+                logger.warning(
+                    "[batch-token] job=%s 快照 token 校验异常: %s", job.get("id"), exc,
+                )
+            if owner_id == user_id:
+                return snapshot_token
+            latest = UserTokensModel.get_latest_valid_token(user_id)
+            if latest:
+                if latest != snapshot_token:
+                    logger.warning(
+                        "[batch-token] job=%s user=%s 快照 token 已失效（登录轮换），改用该用户当前有效 token 提交",
+                        job.get("id"), user_id,
+                    )
+                return latest
+        return snapshot_token
+
+    def _revive_login_expired_failed_items(self, job: Dict[str, Any], items: List[Dict[str, Any]]) -> bool:
+        """把因「登录已过期」终态失败的 item 复活为 PENDING（每 item 仅一次）。
+
+        存量数据兜底（2026-11-20 故事板15 分镜10/11）：修复前 token 轮换已把
+        尾镜打成 FAILED(submit_failed)。用户重新登录后（当前存在有效 token），
+        复活走正常依赖链重提。extra_json 一次性标记防复活循环——复活后若再次
+        登录失败不再第三次尝试（依赖链级联失败 dependency_failed 不在匹配范围，
+        保持终态，避免放大重提面）。
+        """
+        revived = False
+        for item in items:
+            if int(item.get("status") or 0) != StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED:
+                continue
+            message = str(item.get("error_message") or "")
+            if StoryboardAutoGenerateConstants.LOGIN_EXPIRED_ERROR_KEYWORD not in message:
+                continue
+            extra = item.get("extra_json") if isinstance(item.get("extra_json"), dict) else {}
+            if extra.get(StoryboardAutoGenerateConstants.LOGIN_TOKEN_RECOVERED_ONCE_FLAG):
+                continue
+            next_extra = {
+                **extra,
+                StoryboardAutoGenerateConstants.LOGIN_TOKEN_RECOVERED_ONCE_FLAG: True,
+                "revived_from_error_code": str(item.get("error_code") or "")[:64],
+            }
+            StoryboardImageBatchItemModel.update(
+                int(item["id"]),
+                status=StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING,
+                error_code=None,
+                error_message=None,
+                extra_json=next_extra,
+            )
+            item["status"] = StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_PENDING
+            item["error_code"] = None
+            item["error_message"] = None
+            item["extra_json"] = next_extra
+            revived = True
+            logger.warning(
+                "[batch-revive] job=%s item=#%s scene=%s 因登录轮换失败的 item 复活为 PENDING（每 item 一次）",
+                job.get("id"), item.get("id"), item.get("scene_id"),
+            )
+        return revived
+
+    # ------------------------------------------------------------------
+    # quality 首帧按镜分流：有 3D 空间的镜单镜直出。
+    # 参考图用场景库照片和本镜 3D 截图，不再另出不含人物的场景图。
+    # ------------------------------------------------------------------
+
+    def _collect_three_scene_ids(self, job: Dict[str, Any]) -> set:
+        """返回本批 storyboard 中 scene 带 three_scene_code（3D 空间）的 id 集合。
+
+        有 3D 的镜不进首帧宫格，直接单镜出图。参考图保留场景库照片，并附
+        prompt_json.three_shot_ref_image。
+        """
+        storyboard_id = job.get("storyboard_id")
+        if not storyboard_id:
+            return set()
+        try:
+            scenes = StoryboardSceneModel.list_by_storyboard(int(storyboard_id)) or []
+        except (TypeError, ValueError):
+            return set()
+        three_ids: set = set()
+        for scene in scenes:
+            if not _scene_has_three_scene_code(scene):
+                continue
+            three_ids.add(int(scene.get("id") or 0))
+        three_ids.discard(0)
+        return three_ids
 
     # ------------------------------------------------------------------
     # quality 宫格首帧失败 → 逐场景单图直出降级
@@ -2719,7 +3545,7 @@ class StoryboardAgentCliService:
                 result = self.generate_image(
                     scene_id=int(item["scene_id"]),
                     user_id=int(job["user_id"]),
-                    auth_token=job.get("auth_token") or "",
+                    auth_token=job_session_token(job),
                     mode=submit_mode,
                     asset_type=job.get("asset_type") or StoryboardAutoGenerateConstants.DEFAULT_ASSET_TYPE,
                     prompt=prompt,
@@ -2798,31 +3624,261 @@ class StoryboardAgentCliService:
             )
         return submitted_count
 
-    def _process_one_image_batch_job(self, job: Dict[str, Any]) -> Dict[str, Any]:
+    # ------------------------------------------------------------------
+    # 批次与用户会话：提交凭证取当前会话；无会话时等待而非判死
+    # ------------------------------------------------------------------
+
+    def _resolve_batch_session(
+        self,
+        job: Dict[str, Any],
+        session_cache: Optional[Dict[int, BackgroundSession]] = None,
+    ) -> BackgroundSession:
+        """解析批次归属用户的当前会话，单轮内按 user_id 去重。"""
+        user_id = int(job.get("user_id") or 0)
+        if session_cache is not None and user_id in session_cache:
+            return session_cache[user_id]
+        session = resolve_background_session(user_id)
+        if session_cache is not None:
+            session_cache[user_id] = session
+        return session
+
+    @staticmethod
+    def _merged_job_extra(job: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
+        """job.extra_json 应用 patch 后的结果（值为 None 表示删除键）；不修改 job。
+
+        必须在写库之前调用：合并基线只能取写库前的镜像，写库后再读可能已被改写。
+        """
+        current = job.get("extra_json") if isinstance(job.get("extra_json"), dict) else {}
+        merged = {**current}
+        for key, value in patch.items():
+            if value is None:
+                merged.pop(key, None)
+            else:
+                merged[key] = value
+        return merged
+
+    def _patch_job_extra(self, job: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
+        """局部更新 job.extra_json（None 表示删除键），并同步进程内镜像。
+
+        库里的 extra_json 走 JSON_MERGE_PATCH 局部合并，但调用方不能依赖 job dict
+        被原地改写——测试替身可能是整体替换——所以写库后以预先算好的合并结果覆盖镜像。
+        """
+        merged = self._merged_job_extra(job, patch)
+        StoryboardImageBatchJobModel.update(int(job["id"]), extra_json=patch)
+        job["extra_json"] = merged
+        return merged
+
+    def _session_waited_seconds(self, job: Dict[str, Any], now: datetime) -> float:
+        """批次累计等待用户会话的秒数（含当前仍在等待的部分）。"""
+        extra = job.get("extra_json") if isinstance(job.get("extra_json"), dict) else {}
+        waited = float(extra.get("session_waited_seconds") or 0)
+        since = self._parse_batch_item_time(extra.get("session_waiting_since"))
+        if since is not None:
+            waited += max(0.0, (now - since).total_seconds())
+        return waited
+
+    def _release_image_batch_session_wait(self, job: Dict[str, Any], items: List[Dict[str, Any]]) -> None:
+        """会话恢复：清掉等待标记并把等待时长累计下来，供运行超时扣减。"""
+        extra = job.get("extra_json") if isinstance(job.get("extra_json"), dict) else {}
+        if not extra.get("session_waiting"):
+            return
+        waited = float(extra.get("session_waited_seconds") or 0)
+        since = self._parse_batch_item_time(extra.get("session_waiting_since"))
+        if since is not None:
+            waited += max(0.0, (datetime.now() - since).total_seconds())
+        self._patch_job_extra(
+            job,
+            {
+                "session_waiting": None,
+                "session_waiting_since": None,
+                "session_waited_seconds": round(waited, 3),
+            },
+        )
+        for item in items:
+            item_extra = item.get("extra_json") if isinstance(item.get("extra_json"), dict) else {}
+            if item_extra.get("waiting") != "user_session":
+                continue
+            # 其余等待原因（场景参考图、前置分镜）由后续流程按需重写
+            next_extra = {**item_extra, "waiting": ""}
+            StoryboardImageBatchItemModel.update(int(item["id"]), extra_json=next_extra)
+            item["extra_json"] = next_extra
+        logger.info(
+            "[batch-session] job=%s user=%s 会话已恢复，批次继续（此前等待 %.0f 秒）",
+            job.get("id"), job.get("user_id"), waited,
+        )
+
+    def _fail_image_batch_for_session(
+        self,
+        job: Dict[str, Any],
+        items: List[Dict[str, Any]],
+        *,
+        error_code: str,
+        error_message: str,
+    ) -> Dict[str, Any]:
+        """会话不可恢复：未收口的项全部按同一原因失败，并清掉等待标记让批次进入终态。"""
+        constants = StoryboardAutoGenerateConstants
+        for item in items:
+            if int(item.get("status") or 0) not in (
+                constants.BATCH_ITEM_STATUS_PENDING,
+                constants.BATCH_ITEM_STATUS_RUNNING,
+            ):
+                continue
+            self._fail_image_batch_item(
+                item,
+                error_code=error_code,
+                error_message=error_message,
+                extra_json={"waiting": "", "failure_source": "user_session"},
+            )
+        self._patch_job_extra(
+            job,
+            {
+                "session_waiting": None,
+                "session_waiting_since": None,
+                "session_waited_seconds": None,
+            },
+        )
+        self._update_image_batch_job_counts(int(job["id"]))
+        return {"submitted_count": 0}
+
+    def _hold_image_batch_for_session(
+        self,
+        job: Dict[str, Any],
+        items: List[Dict[str, Any]],
+        session: BackgroundSession,
+    ) -> Dict[str, Any]:
+        """归属用户当前无可用会话：批次原地等待，超过上限或账号不可用时才失败收口。"""
+        constants = StoryboardAutoGenerateConstants
+        job_id = int(job["id"])
+        now = datetime.now()
+        if session.state == constants.SESSION_STATE_FORBIDDEN:
+            logger.warning(
+                "[batch-session] job=%s user=%s 账号不存在或已禁用，批次取消",
+                job_id, job.get("user_id"),
+            )
+            return self._fail_image_batch_for_session(
+                job, items,
+                error_code=constants.ERROR_USER_UNAVAILABLE,
+                error_message="账号不存在或已被禁用，批量生成任务已取消",
+            )
+
+        job_extra = job.get("extra_json") if isinstance(job.get("extra_json"), dict) else {}
+        since = self._parse_batch_item_time(job_extra.get("session_waiting_since"))
+        if since is None:
+            # 首次进入等待：落下等待起点，待提交项打标供界面展示「等待重新登录」。
+            logger.warning(
+                "[batch-session] job=%s user=%s 无有效会话（登出/被顶号/改密），"
+                "批次原地等待，重新登录后自动继续",
+                job_id, job.get("user_id"),
+            )
+            self._patch_job_extra(
+                job,
+                {"session_waiting": 1, "session_waiting_since": now.isoformat(timespec="seconds")},
+            )
+            for item in items:
+                if int(item.get("status") or 0) != constants.BATCH_ITEM_STATUS_PENDING:
+                    continue
+                extra = item.get("extra_json") if isinstance(item.get("extra_json"), dict) else {}
+                if extra.get("waiting") == "user_session":
+                    continue
+                next_extra = {**extra, "waiting": "user_session"}
+                StoryboardImageBatchItemModel.update(int(item["id"]), extra_json=next_extra)
+                item["extra_json"] = next_extra
+        elif (now - since).total_seconds() > int(constants.SESSION_WAIT_TIMEOUT_SECONDS):
+            hours = int(constants.SESSION_WAIT_TIMEOUT_SECONDS) // 3600
+            logger.warning(
+                "[batch-session] job=%s user=%s 等待会话超过 %s 小时，批次失败收口",
+                job_id, job.get("user_id"), hours,
+            )
+            return self._fail_image_batch_for_session(
+                job, items,
+                error_code=constants.ERROR_SESSION_WAIT_TIMEOUT,
+                error_message=f"登录状态失效超过 {hours} 小时，批量生成任务已取消",
+            )
+
+        self._update_image_batch_job_counts(job_id)
+        return {"submitted_count": 0}
+
+    def _process_one_image_batch_job(
+        self,
+        job: Dict[str, Any],
+        session_cache: Optional[Dict[int, BackgroundSession]] = None,
+    ) -> Dict[str, Any]:
         job_id = int(job["id"])
         job_extra = job.get("extra_json") if isinstance(job.get("extra_json"), dict) else {}
         generation_snapshots = job_extra.get('generation_snapshots') or {}
-        StoryboardImageBatchJobModel.update(job_id, status=StoryboardAutoGenerateConstants.BATCH_JOB_STATUS_RUNNING)
+        update_kwargs: Dict[str, Any] = {
+            "status": StoryboardAutoGenerateConstants.BATCH_JOB_STATUS_RUNNING,
+        }
+        if not job_extra.get("scheduled_at"):
+            # 首次拿到调度名额：落下 scheduled_at，状态接口据此区分「排队中」与「生成中」。
+            update_kwargs["extra_json"] = {
+                "scheduled_at": datetime.now().isoformat(timespec="seconds"),
+            }
+        # 合并结果在写库前算好：写库会改写 job 镜像，事后再合并会丢基线。
+        merged_extra = (
+            self._merged_job_extra(job, update_kwargs["extra_json"])
+            if "extra_json" in update_kwargs else None
+        )
+        StoryboardImageBatchJobModel.update(job_id, **update_kwargs)
+        if merged_extra is not None:
+            job_extra = job["extra_json"] = merged_extra
         items = StoryboardImageBatchItemModel.list_by_job(job_id)
+        # 已提交项的对账与归属用户的会话状态无关：等待期间照常收口。
         self._reconcile_running_image_batch_items(job, items)
+        # 登录轮换兜底：先复活存量「登录已过期」终态失败 item（2026-11-20 真机），
+        # 再解析归属用户的当前会话。
+        if self._revive_login_expired_failed_items(job, items):
+            items = StoryboardImageBatchItemModel.list_by_job(job_id)
+
+        # 提交凭证取归属用户的「当前有效会话」，而不是建批次那一刻的 token 快照：
+        # 单会话语义下用户重新登录即删旧 token，排队/运行中的批次会因快照失效被
+        # 401 判死（2026-12-06 批次 2903）。无可用会话时批次原地等待，不判死。
+        session = self._resolve_batch_session(job, session_cache)
+        if session.state != StoryboardAutoGenerateConstants.SESSION_STATE_OK:
+            return self._hold_image_batch_for_session(job, items, session)
+        self._release_image_batch_session_wait(job, items)
+        bind_job_session_token(job, session.auth_token)
+
         asset_type = (job.get("asset_type") or StoryboardAutoGenerateConstants.DEFAULT_ASSET_TYPE)
         if asset_type == "video":
             return self._process_one_video_batch_job(job, items)
         if (
-            StoryboardFeatureFlags.QUALITY_GRID_FIRST_FRAME_ENABLED
-            and asset_type == "first_frame"
+            asset_type == "first_frame"
             and self._normalize_sequence_mode(job.get("sequence_mode")) == StoryboardAutoGenerateConstants.SEQUENCE_MODE_QUALITY
         ):
-            # 宫格失败降级：FAILED(宫格码) → PENDING(标记) → 单图直出 RUNNING。
-            # 必须在 quality 分支决策前完成状态翻转，否则 fail_downstream 会级联判死。
-            if self._grid_single_fallback_enabled_for_job(job):
-                self._prepare_grid_fallback_items(job, items)
-                if self._submit_grid_fallback_items(job, items):
-                    # 已有 item 提交单图，重拉最新状态供 quality 分支决策
+            if StoryboardFeatureFlags.QUALITY_GRID_FIRST_FRAME_ENABLED:
+                # 宫格失败降级：FAILED(宫格码) → PENDING(标记) → 单图直出 RUNNING。
+                # 必须在 quality 分支决策前完成状态翻转，否则 fail_downstream 会级联判死。
+                if self._grid_single_fallback_enabled_for_job(job):
+                    self._prepare_grid_fallback_items(job, items)
+                    if self._submit_grid_fallback_items(job, items):
+                        # 已有 item 提交单图，重拉最新状态供 quality 分支决策
+                        items = StoryboardImageBatchItemModel.list_by_job(job_id)
+                grid_service = StoryboardFirstFrameGridService(
+                    counts_updater=self._update_image_batch_job_counts
+                )
+                # 按批分流（2026-11-19，推翻 2026-11-03 的按镜分流后半句）：
+                # 本批故事板存在 three_scene_code（3D 空间）镜 → 整批单镜直出，
+                # 宫格路径整体退出；整批无 3D → 保持首帧宫格（含降级链）。
+                three_scene_ids = self._collect_three_scene_ids(job)
+                if not three_scene_ids:
+                    # 整批无 3D：保持首帧宫格（含降级链），到此为止不再走单镜循环。
+                    return grid_service.process_job(job)
+                if not StoryboardFeatureFlags.QUALITY_3D_SINGLE_DIRECT_ONLY:
+                    # 回滚开关（2026-11-03 按镜分流旧行为）：宫格只管无 3D 的镜，
+                    # 3D 镜落下方单镜循环。⚠️ 宫格提交已把无 3D 镜的 item 置
+                    # RUNNING（DB），但下方循环用的是本 tick 开始时拉取的旧列表
+                    # （内存里仍 PENDING）——依赖已完成的无 3D 镜会被再交一张单图：
+                    # 同镜双路出图（真机 2026-11-19 故事板12 分镜13/14）。必须重拉
+                    # 最新状态再进循环。
+                    grid_service.process_job(job, skip_scene_ids=three_scene_ids)
                     items = StoryboardImageBatchItemModel.list_by_job(job_id)
-            return StoryboardFirstFrameGridService(
-                counts_updater=self._update_image_batch_job_counts
-            ).process_job(job)
+                # 默认（QUALITY_3D_SINGLE_DIRECT_ONLY）：3D 批整批单镜直出，宫格
+                # 路径整体退出。不调用 grid_service → 单写者（单镜循环）→ 双路
+                # 竞态按构造消除。落到下方单镜循环，全部场景按既有依赖链与参考图
+                # 规则提交：3D 镜带 3D 截图参考（three_shot_ref_image），无 3D 镜
+                # 挂前一镜依赖、用前一镜成图作参考。
+            # flag 关闭（E2 实验临时态）：整批单镜直出，直接走下方单镜循环。
 
         by_id = {int(item["id"]): item for item in items}
         submitted_count = 0
@@ -2869,19 +3925,32 @@ class StoryboardAgentCliService:
                     )
                     continue
                 if dep_status == StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED and int(job.get("stop_on_error") or 0):
-                    logger.info(
-                        "[batch-dep] item=#%s scene=%s dep=#%s dep_status=failed → mark dependency_failed",
-                        item["id"], item["scene_id"], dependency.get("id"),
-                    )
-                    StoryboardImageBatchItemModel.update(
-                        int(item["id"]),
-                        status=StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED,
-                        error_code="dependency_failed",
-                        error_message="previous frame generation failed",
-                    )
-                    item["status"] = StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED
-                    continue
-                reference_url = dependency.get("result_url")
+                    if character_image_continues_after_plate_failure(dependency):
+                        logger.info(
+                            "[batch-dep] item=#%s scene=%s dep=#%s 前一镜空镜底图失败，继续生人物图，不引用前一镜首帧",
+                            item["id"], item["scene_id"], dependency.get("id"),
+                        )
+                    else:
+                        logger.info(
+                            "[batch-dep] item=#%s scene=%s dep=#%s dep_status=failed → mark dependency_failed",
+                            item["id"], item["scene_id"], dependency.get("id"),
+                        )
+                        StoryboardImageBatchItemModel.update(
+                            int(item["id"]),
+                            status=StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED,
+                            error_code="dependency_failed",
+                            error_message="previous frame generation failed",
+                        )
+                        item["status"] = StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED
+                        continue
+                if (
+                    dep_status == StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED
+                    and character_image_continues_after_plate_failure(dependency)
+                ):
+                    reference_url = None
+                    reference_item_id = None
+                else:
+                    reference_url = dependency.get("result_url")
                 reference_item_id = dependency.get("id") if reference_url else None
                 # 关键诊断：依赖已完成，但 result_url 是否真的有值
                 if reference_url:
@@ -2890,7 +3959,7 @@ class StoryboardAgentCliService:
                         item["id"], item["scene_id"], dependency.get("id"), _batch_status_name(dep_status),
                         _url_preview(dependency.get("result_url")), _url_preview(reference_url),
                     )
-                else:
+                elif not character_image_continues_after_plate_failure(dependency):
                     logger.warning(
                         "[batch-dep] item=#%s scene=%s dep=#%s dep_status=%s dep_result_url=None → reference_url=None (依赖完成但无结果URL！)",
                         item["id"], item["scene_id"], dependency.get("id"), _batch_status_name(dep_status),
@@ -2907,7 +3976,7 @@ class StoryboardAgentCliService:
                 result = self.generate_image(
                     scene_id=int(item["scene_id"]),
                     user_id=int(job["user_id"]),
-                    auth_token=job.get("auth_token") or "",
+                    auth_token=job_session_token(job),
                     mode=submit_mode,
                     asset_type=job.get("asset_type") or StoryboardAutoGenerateConstants.DEFAULT_ASSET_TYPE,
                     prompt=job.get("prompt"),
@@ -2973,7 +4042,7 @@ class StoryboardAgentCliService:
                         degraded_result = self.generate_image(
                             scene_id=int(item["scene_id"]),
                             user_id=int(job["user_id"]),
-                            auth_token=job.get("auth_token") or "",
+                            auth_token=job_session_token(job),
                             mode="text_to_image",
                             asset_type=job.get("asset_type") or StoryboardAutoGenerateConstants.DEFAULT_ASSET_TYPE,
                             prompt=job.get("prompt"),
@@ -3093,7 +4162,11 @@ class StoryboardAgentCliService:
             )
 
 
-    def _process_one_video_batch_job(self, job: Dict[str, Any], items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def _process_one_video_batch_job(
+        self,
+        job: Dict[str, Any],
+        items: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
         """推进视频批量任务。generate_video 内部按 scene.video_type 分流图生视频 / MiniMax 对口型。"""
         job_id = int(job["id"])
         submitted_count = 0
@@ -3148,7 +4221,7 @@ class StoryboardAgentCliService:
                 result = self.generate_video(
                     scene_id=scene_id,
                     user_id=int(job["user_id"]),
-                    auth_token=job.get("auth_token") or "",
+                    auth_token=job_session_token(job),
                     mode="image_to_video",
                     prompt=job.get("prompt"),
                     ratio=job.get("ratio"),
@@ -3347,10 +4420,14 @@ class StoryboardAgentCliService:
                     project_ids = []
 
             dependency_scene_id = None
-            if sequence_mode == StoryboardAutoGenerateConstants.SEQUENCE_MODE_BALANCED:
-                dependency_scene_id = (previous_by_group.get(group_key) or {}).get("scene_id")
-            elif sequence_mode == StoryboardAutoGenerateConstants.SEQUENCE_MODE_QUALITY:
-                dependency_scene_id = (previous_item or {}).get("scene_id")
+            # 有机位的镜头用场景库照片和本镜 3D 截图锁场景，不再等前一镜，也不附前一镜成图。
+            # 无 3D 的镜头仍按模式串：均衡同组，效果整集。有机位镜头仍计入 previous，
+            # 这样排在它后面的无 3D 镜头继续引用它。
+            if not _scene_has_three_scene_code(scene):
+                if sequence_mode == StoryboardAutoGenerateConstants.SEQUENCE_MODE_BALANCED:
+                    dependency_scene_id = (previous_by_group.get(group_key) or {}).get("scene_id")
+                elif sequence_mode == StoryboardAutoGenerateConstants.SEQUENCE_MODE_QUALITY:
+                    dependency_scene_id = (previous_item or {}).get("scene_id")
 
             item = {
                 "scene_id": scene_id,
@@ -3525,6 +4602,7 @@ class StoryboardAgentCliService:
         prompt_language: str = "",
         sequence_mode: str = "speed",
         force_overwrite_subscene_grids: bool = False,
+        enable_director_stage: bool = False,
     ) -> Dict[str, Any]:
         """从剧本拆分生成分镜场景。
 
@@ -3613,6 +4691,10 @@ class StoryboardAgentCliService:
             "enable_qc": False,
             "qc_max_rounds": 1,
             "sequence_mode": sequence_mode,
+            # 「生成 3D 导演台」开关（three_scene_code 生成前提）：与
+            # generate-from-script 路由对齐。缺省 False（worker 会兜底常量）；
+            # agent/CLI 拆 3D 故事板必须显式传 true。
+            "enable_director_stage": bool(enable_director_stage),
         }
 
         # service 已在路由层 asyncio.to_thread 的子线程中执行，无活动事件循环，
@@ -3890,6 +4972,14 @@ class StoryboardAgentCliService:
         scene_id = int(_get_field(scene, "id"))
         prompt_json = _parse_json(_get_field(scene, "prompt_json"), {}) or {}
         scene_desc = prompt_json.get("scene_desc") if isinstance(prompt_json, dict) else None
+        # 3D 空间/审查预判标记（与 shot_conformity 模块 has_three_ref 同名同口径）：
+        # has_three_scene_code=False → 审查不受理；code 有而截图无 → 审查降级
+        # （无机位截图，把握有限），agent 生图前即可预判。
+        has_three_code = _scene_has_three_scene_code(scene)
+        has_three_ref = bool(
+            isinstance(prompt_json, dict)
+            and str(prompt_json.get("three_shot_ref_image") or "").strip()
+        )
         return {
             "scene_id": scene_id,
             "index": index,
@@ -3897,6 +4987,8 @@ class StoryboardAgentCliService:
             "summary": scene_desc or _get_field(scene, "video_prompt") or "",
             "duration": _get_field(scene, "duration"),
             "sort_order": _get_field(scene, "sort_order"),
+            "has_three_scene_code": has_three_code,
+            "has_three_ref": has_three_ref,
             "asset_status": {
                 "first_frame": self._scene_asset_summary(scene, "first_frame"),
                 "last_frame": self._scene_asset_summary(scene, "last_frame"),
@@ -4046,6 +5138,42 @@ class StoryboardAgentCliService:
             "submission": result,
         }
 
+    def _stamp_plate_isolation_meta(
+        self,
+        project_ids: Sequence[int],
+        *,
+        entities: Sequence[str],
+        meta: Dict[str, Any],
+    ) -> None:
+        """把机位隔离自检元数据盖进 ai_tools.extra_config.plate_isolation。
+
+        只盖有点名清单的镜（entities 为空的镜没有可判定特征，自检无事可做）。
+        盖章失败只打日志：自检兜底是增强路径，不得影响已提交的生成任务。
+        """
+        if not entities:
+            return
+        payload = {
+            "entities": [str(name) for name in entities],
+            "attempt": int(meta.get("attempt") or 1),
+            "plate_suppressed": bool(meta.get("plate_suppressed")),
+        }
+        for tool_id in project_ids:
+            try:
+                tool = AIToolsModel.get_by_id(int(tool_id))
+                if tool is None:
+                    continue
+                extra = parse_extra_config_dict(getattr(tool, "extra_config", None))
+                extra["plate_isolation"] = payload
+                AIToolsModel.update_only_fields(
+                    int(tool_id),
+                    extra_config=json.dumps(extra, ensure_ascii=False),
+                )
+            except Exception as exc:
+                logger.warning(
+                    "[plate-isolation] ai_tools=%s 盖章失败（自检兜底跳过）: %s",
+                    tool_id, exc,
+                )
+
     def _load_scene_pair(self, scene_id: int) -> Tuple[Any, Any]:
         scene = StoryboardSceneModel.get_by_id(int(scene_id))
         if not scene:
@@ -4133,15 +5261,22 @@ class StoryboardAgentCliService:
         prompt_json: Dict[str, Any],
         scene: Any = None,
         video_prompt: str = "",
+        known_character_names: Optional[Sequence[str]] = None,
     ) -> List[str]:
         """Extract character tags for reference matching.
 
         Align with build_storyboard_reference_items / video_workflow shot frame:
-        only `【【角色名】】` in image/video prompt fields count. Also keep legacy
-        `[[name]]` markers from the same visual text for backward compatibility.
+        only `【【角色名】】` in image/video prompt fields count. Known library
+        names written as single-layer `【名】` or extra-layer brackets are
+        normalized first. Also keep legacy `[[name]]` markers from the same
+        visual text for backward compatibility.
         """
         prompt_video = video_prompt or (_get_field(scene, "video_prompt") if scene is not None else "") or ""
-        names = list(extract_storyboard_reference_names(prompt_json, prompt_video).get("characters") or [])
+        names = list(extract_storyboard_reference_names(
+            prompt_json,
+            prompt_video,
+            known_character_names=known_character_names,
+        ).get("characters") or [])
         # Legacy ASCII markers in the same prompt fields used by reference matching.
         text_parts = [
             (prompt_json or {}).get("scene_desc") or "",
@@ -4191,8 +5326,14 @@ class StoryboardAgentCliService:
             return [], []
         characters: List[Dict[str, Any]] = []
         missing_names: List[str] = []
+        known_names = load_known_character_names(
+            world_id, getattr(CharacterModel, "list_names_by_world", None)
+        )
         for name in self._extract_character_names_from_prompt(
-            prompt_json, scene=scene, video_prompt=video_prompt
+            prompt_json,
+            scene=scene,
+            video_prompt=video_prompt,
+            known_character_names=known_names,
         ):
             try:
                 character = CharacterModel.get_by_name(int(world_id), name)
@@ -4434,25 +5575,43 @@ class StoryboardAgentCliService:
         characters: Sequence[Dict[str, Any]],
         location: Optional[Dict[str, Any]],
         props: Sequence[Dict[str, Any]],
+        composition_directive: Optional[str] = None,
     ) -> str:
         # 提示词只保留「画面本身需要呈现」的文本信息：
         #   画风(style) + 构图(composition_preference) + 画面描述(scene_desc)
         #   + 镜头景别(perspective) + 光照(lighting)
+        # 构图倾向 2026-12-08 起不再进入提示词（append_storyboard_visual_suffix
+        # 由总开关控制）；此处仍透传取值，供开关回滚时恢复旧行为。
         # 不再拼接 location/character/prop 的名字与设定描述：
         # 这些实体的视觉特征已通过「参考图 + 参考图说明（图N是角色/道具/场景：...）」
         # 由生图模型识别。把设定档案（尤其道具的「规格/功能/背景/剧情作用/象征意义」、
         # 场景的「类型/规模/剧情作用」、角色外貌）塞进文本会浪费 token 且干扰画面，
         # 也与「角色外貌交给角色库/参考图」的解析规则保持一致。
-        del characters, location, props  # 保留签名以兼容调用方，仅不再用于拼接
+        del characters, props  # 保留签名以兼容调用方；角色/道具设定仍不拼接
         parts = [
             prompt_json.get("scene_desc"),
             prompt_json.get("perspective"),
             prompt_json.get("lighting"),
         ]
+        # 有 3D 结构事实时会移除 location 写实图，材质改由这段文字承接；
+        # 只取 material_caption（材质/色调），不引入场景名、剧情作用或空间设定。
+        material_caption = (
+            location.get("material_caption") if isinstance(location, dict)
+            else getattr(location, "material_caption", None)
+        )
+        if str(material_caption or "").strip():
+            parts.append(
+                "环境材质（只参考材质与色调，不改变 3D 空间结构）："
+                + str(material_caption).strip()
+            )
         title = _get_field(scene, "title")
         if title:
             parts.insert(0, title)
         prompt_text = "\n".join(str(part).strip() for part in parts if str(part or "").strip())
+        if composition_directive:
+            # 构图指令放最前，只补充机位距离和画面左右。
+            # 不指定画面主体：物体特写不必因此改成人物的脸和身体。
+            prompt_text = composition_directive + "\n" + prompt_text
         return append_storyboard_visual_suffix(
             prompt_text,
             style=_get_field(storyboard, "style"),
@@ -4495,7 +5654,20 @@ class StoryboardAgentCliService:
         not in the original split still resolve via world library lookup.
         """
         character_list = list(characters or [])
-        tagged_names = extract_storyboard_reference_names(prompt_json, video_prompt).get("characters") or []
+        known_names = load_known_character_names(
+            world_id, getattr(CharacterModel, "list_names_by_world", None)
+        )
+        if not known_names:
+            known_names = [
+                str(item.get("name") or "").strip()
+                for item in character_list
+                if str(item.get("name") or "").strip()
+            ]
+        tagged_names = extract_storyboard_reference_names(
+            prompt_json,
+            video_prompt,
+            known_character_names=known_names,
+        ).get("characters") or []
         by_name = {
             str(item.get("name") or "").strip(): item
             for item in character_list
@@ -4533,6 +5705,7 @@ class StoryboardAgentCliService:
             characters=character_list,
             props=list(props or []),
             location=location,
+            known_character_names=known_names,
         )
         role_names_with_url = {
             str(item.get("name") or "").strip()
@@ -4572,6 +5745,60 @@ class StoryboardAgentCliService:
                 "label": display_label,
                 "url": url,
             })
+        # 对面空场景图（scene_plate_angle_cache，docs/storyboard/scene_plate_angle_cache.md）：
+        # |Δ|≥90° 的分镜，用该场景该画幅的一张对面图替换场景库照片。
+        # 对面图存 location 级 reference_images，复用优先绝不另建；偏角不到 90°、
+        # 对面图被清或无基准时返回 None，保持默认照片。
+        # 2026-12-07 起默认停用（SCENE_PLATE_INJECTION_ENABLED=False）：场景项改由
+        # generate_image 里的「场景顶视图」替换，对面图不再是必需的机位补偿信号。
+        # 这里只影响 scene_context 的参考图清单（成图审查等旁路消费），置 True 即回滚。
+        plate_override = (
+            resolve_scene_plate_override(prompt_json, location)
+            if StoryboardFeatureFlags.SCENE_PLATE_INJECTION_ENABLED
+            else None
+        )
+        if plate_override:
+            plate_url = _public_upload_url(plate_override.get("url"))
+            if plate_url and plate_url not in seen:
+                loc_item = next(
+                    (item for item in items if item.get("source_type") == "location"),
+                    None,
+                )
+                if loc_item is not None:
+                    seen.discard(loc_item.get("url"))
+                    seen.add(plate_url)
+                    loc_item["url"] = plate_url
+                    loc_item["variant_label"] = _scene_plate_legend_note()
+                    loc_item["label"] = (
+                        f"场景：{loc_item.get('name') or ''}，{_scene_plate_legend_note()}"
+                        if loc_item.get("name") else _scene_plate_legend_note()
+                    )
+                else:
+                    # 场景库无照片（未发过场景项）但桶图已建：补一张场景项
+                    loc_name = str((location or {}).get("name") or "")
+                    seen.add(plate_url)
+                    items.append({
+                        "type": "场景",
+                        "source_type": "location",
+                        "name": loc_name,
+                        "variant_label": _scene_plate_legend_note(),
+                        "label": f"场景：{loc_name}，{_scene_plate_legend_note()}" if loc_name else _scene_plate_legend_note(),
+                        "url": plate_url,
+                    })
+        # 3D 空间参考图（three_scene_code 按机位渲染的快照）：排在角色/道具/场景
+        # 参考之后，前一分镜（source_image）由 _with_source_image_legend 继续追加。
+        spatial_item = build_spatial_reference_item(prompt_json)
+        if spatial_item:
+            url = _public_upload_url(spatial_item.get("url"))
+            if url and url not in seen:
+                seen.add(url)
+                items.append({
+                    "type": spatial_item["type"],
+                    "source_type": spatial_item["source_type"],
+                    "name": "",
+                    "label": spatial_item["type"],
+                    "url": url,
+                })
         return items
 
     def _resolve_source_image(self, context: Dict[str, Any], source_image: Optional[str]) -> str:
@@ -4655,13 +5882,39 @@ class StoryboardAgentCliService:
             if item_type:
                 # item_type alone is enough (e.g. asset legend with empty name),
                 # which build_reference_legend renders as "图N是{type}。".
-                normalized.append({"type": item_type, "name": name, "url": item.get("url") or ""})
+                normalized.append({
+                    "type": item_type,
+                    "name": name,
+                    "url": item.get("url") or "",
+                    # 保留来源：append_reference_legend 据此追加 3D 参考优先级
+                    # （three_shot 与 spatial_reference 是两种不同截图入口）。
+                    "source_type": item.get("source_type"),
+                })
             else:
                 fallback_lines.append(f"图{index}是{item.get('label') or '参考图'}。")
         if normalized and not fallback_lines:
-            return append_reference_legend(prompt, normalized)
-        suffix = "\n".join(fallback_lines)
-        return f"{prompt}\n\n参考图说明：\n{suffix}"
+            # 门窗那句按需注入：只有构图指令含【门窗状态】才拼（本镜有门且判定为关闭）
+            prompt = append_reference_legend(
+                prompt, normalized,
+                include_door_note=COMPOSITION_DOOR_STATE_MARKER in str(prompt or ""),
+            )
+        elif fallback_lines:
+            suffix = "\n".join(fallback_lines)
+            prompt = f"{prompt}\n\n参考图说明：\n{suffix}"
+        # 空间参考图除图例外还需使用说明：人偶是站位示意不是外观，防止生图
+        # 模型把素色人偶造型/灰蓝色调当成最终画面（外观以角色参考图为准）。
+        if has_3d_composition_reference(list(reference_items)):
+            prompt = f"{prompt}\n\n{SPATIAL_REFERENCE_USAGE_NOTE}"
+        # 3D 俯视鸟瞰图（2026-12-07 起全镜必传）：绿点=本镜机位的语义原先靠
+        # scene_plate 的「机位归属」隔离指令段传达，对面图停用后该段不再生成，
+        # 故在此补一条常驻说明段。
+        if has_shot_top_view_item(list(reference_items)):
+            prompt = f"{prompt}\n\n{SHOT_TOP_VIEW_USAGE_NOTE}"
+        # 场景顶视图（照片衍生）：声明它只提供材质/陈设外观，不得覆盖 3D 空间
+        # 结构与本镜机位——防止模型照抄顶视图的俯视构图。
+        if has_scene_photo_topview_item(list(reference_items)):
+            prompt = f"{prompt}\n\n{SCENE_PHOTO_TOPVIEW_USAGE_NOTE}"
+        return prompt
 
     def _scene_has_video_reference_inputs(self, scene_id: int) -> bool:
         """全能参考规划：无首帧时，是否仍有角色/场景/道具/画风参考图可提交。"""
@@ -4827,6 +6080,7 @@ class StoryboardAgentCliService:
     def _build_storyboard_scenes_from_parsed_script(self, parsed_data: dict, style: str = "") -> List[dict]:
         character_db_map = self._build_character_db_map(parsed_data)
         character_name_map = self._build_character_name_map(parsed_data)
+        mention_names = [name for name in character_name_map.values() if name]
         location_map = self._build_location_map(parsed_data)
         prop_map = self._build_prop_map(parsed_data)
         spatial_world = parsed_data.get("spatial_world") if isinstance(parsed_data.get("spatial_world"), dict) else None
@@ -4882,13 +6136,25 @@ class StoryboardAgentCliService:
                 from services.storyboard_scene_type import resolve_scene_video_type
                 resolved_video_type, presentation_meta = resolve_scene_video_type(shot, dialogues)
 
+                scene_desc = self._compact_join([
+                    shot.get("opening_frame_description"),
+                    shot.get("scene_detail"),
+                ])
+                video_prompt = self._compact_join([
+                    shot.get("description"),
+                    shot.get("scene_detail"),
+                    shot.get("action"),
+                    f"镜头运动：{shot.get('camera_movement')}" if shot.get("camera_movement") else None,
+                    f"叙事目的：{shot.get('narrative_purpose')}" if shot.get("narrative_purpose") else None,
+                ])
+                if mention_names:
+                    scene_desc = normalize_character_mention_tokens(scene_desc, mention_names)
+                    video_prompt = normalize_character_mention_tokens(video_prompt, mention_names)
+
                 prompt_payload = {
                     "perspective": self._compact_join([camera_angle, shot_type], " / "),
                     "style": style or parsed_data.get("style") or "",
-                    "scene_desc": self._compact_join([
-                        shot.get("opening_frame_description"),
-                        shot.get("scene_detail"),
-                    ]),
+                    "scene_desc": scene_desc,
                     "character_desc": "、".join(dict.fromkeys(character_names)),
                     "location": {
                         "id": location_db_id,
@@ -4919,13 +6185,7 @@ class StoryboardAgentCliService:
                     "difficulty": SceneDifficulty.normalize(shot.get("difficulty")),
                     "act_name": act_name,
                     "prompt": prompt_payload,
-                    "video_prompt": self._compact_join([
-                        shot.get("description"),
-                        shot.get("scene_detail"),
-                        shot.get("action"),
-                        f"镜头运动：{shot.get('camera_movement')}" if shot.get("camera_movement") else None,
-                        f"叙事目的：{shot.get('narrative_purpose')}" if shot.get("narrative_purpose") else None,
-                    ]),
+                    "video_prompt": video_prompt,
                     "video_type": resolved_video_type,
                     # 音源口径：新分镜默认视频原声，配音落地后保持、不自动切 TTS
                     # （与 api/storyboard.py 拆分建分镜一致，见 docs/storyboard/storyboard_timeline_playback.md）

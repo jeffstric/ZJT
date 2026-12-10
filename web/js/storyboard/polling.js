@@ -26,6 +26,8 @@ import {
     Region,
 } from './render.js';
 import scheduler from '../poll_scheduler.js';
+// [shot-conformity] 独立模块挂点：图就绪后守望后台的「成图 3D 一致性审查」结果
+import { watchShotConformity, mountShotConformityBadge } from './shot_conformity.js';
 
 const POLL_INTERVAL = 4000;
 // 场景/批量/配音轮询共用节拍：首轮 2s 保留生成初期的响应感，无进展逐步放大到 15s，
@@ -391,6 +393,12 @@ function applySceneUpdate(scene, changedDialogueIds) {
  * 整段自捕获异常：抛出会走调度器错误重试路径，导致已停轮询复活。
  */
 async function finishScenePolling(sceneId) {
+    // [shot-conformity] 独立模块挂点：角标节点补建 + 守望后台审查结果（自带容错）。
+    // ⚠️ 必须放在 pollHadActivity 门控**之前**：首轮轮询（initial=2000ms）就已终态
+    // 时 pollHadActivity 为空，早退会让守望根本不启动，角标要等刷新页面才出现。
+    // 两者对「无图 / 无 3D 代码」都自行跳过，调用方无需预检。
+    mountShotConformityBadge(sceneId);
+    watchShotConformity(sceneId);
     if (!pollHadActivity[sceneId]) return;
     delete pollHadActivity[sceneId];
     try {
@@ -409,6 +417,9 @@ async function finishScenePolling(sceneId) {
                 if (selImage.id) scene.selectedFirstFrameId = selImage.id;
             }
             applySceneUpdate(scene, []);
+            // 候选区回写可能刚补上 firstFrameUrl：再补建一次角标节点
+            // （结论未到时是隐藏占位，随后由守望轮询原位替换）。
+            mountShotConformityBadge(sceneId);
         }
     } catch (e) { /* 收尾失败不影响主流程 */ }
 }
@@ -465,6 +476,14 @@ export function pollImageBatchStatus(batchId, callbacks = {}) {
     }, {
         ...SCHEDULER_OPTS,
         onError: e => { if (callbacks.onRecoverableError) callbacks.onRecoverableError(e); },
+        onGiveUp: e => {
+            SCHEDULER_OPTS.onGiveUp();
+            if (callbacks.onGiveUp) callbacks.onGiveUp(e);
+        },
+        onDeadline: () => {
+            SCHEDULER_OPTS.onDeadline();
+            if (callbacks.onGiveUp) callbacks.onGiveUp(new Error('batch polling deadline'));
+        },
     });
 }
 

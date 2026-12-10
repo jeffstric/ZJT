@@ -195,6 +195,28 @@ class StoryboardSceneModel:
             raise
 
     @staticmethod
+    def list_storyboard_ids_by_location(location_id: int) -> List[int]:
+        """引用指定场景（prompt_json.location.id）的分镜所属故事板 id 去重列表。
+
+        场景 3D 世界保存/重建后的站位碰撞重守卫用（世界漂移会把已修复站位
+        重新变成穿模，见 spatial_3d_preview_design.md §12.8）。
+        """
+        sql = """
+            SELECT DISTINCT sc.storyboard_id
+            FROM storyboard_scene sc
+            WHERE CAST(JSON_UNQUOTE(JSON_EXTRACT(sc.prompt_json, '$.location.id'))
+                       AS UNSIGNED) = %s
+            ORDER BY sc.storyboard_id
+        """
+        try:
+            rows = execute_query(sql, (int(location_id),), fetch_all=True)
+            return [int(r['storyboard_id']) for r in (rows or [])]
+        except Exception as e:
+            logger.error(
+                f"Failed to list storyboards referencing location {location_id}: {e}")
+            raise
+
+    @staticmethod
     def list_prompt_json_by_world(world_id: int, prompt_key: str) -> List[Dict]:
         """按 world_id 查 prompt_json 含指定 key 的场景（id + prompt_json）。
 
@@ -261,6 +283,48 @@ class StoryboardSceneModel:
             return affected
         except Exception as e:
             logger.error(f"Failed to update storyboard_scene {record_id}: {e}")
+            raise
+
+    @staticmethod
+    def patch_prompt_json(record_id: int, updates: Dict[str, Any],
+                          last_modified_user_id: Optional[int] = None) -> int:
+        """使用 JSON_SET 原子更新 prompt_json 的指定顶层字段。
+
+        允许键严格限定 three_scene_code / three_scene_code_initial（3D 空间代码
+        补建/重新生成的落库路径）。整列写回旧 prompt dict 会覆盖读取后并发的
+        底图/用户编辑等修改（lost update），故收敛为单条 SQL 原子补丁。
+        注意：MySQL 同值更新 affected rows = 0 可能只是幂等重写，调用方不应
+        据此报错。
+        """
+        if not updates:
+            return 0
+        allowed_fields = {
+            'three_scene_code',
+            'three_scene_code_initial',
+        }
+        invalid = sorted(set(updates) - allowed_fields)
+        if invalid:
+            raise ValueError(f"Unsupported storyboard scene prompt fields: {invalid}")
+        json_set_args = []
+        params: list = []
+        for field, value in updates.items():
+            json_set_args.append("%s, CAST(%s AS JSON)")
+            params.extend((f"$.{field}", json.dumps(value, ensure_ascii=False)))
+        set_clauses = [
+            "prompt_json = JSON_SET(COALESCE(prompt_json, JSON_OBJECT()), "
+            + ", ".join(json_set_args) + ")"
+        ]
+        if last_modified_user_id is not None:
+            set_clauses.append("last_modified_user_id = %s")
+            params.append(int(last_modified_user_id))
+        params.append(int(record_id))
+        sql = "UPDATE storyboard_scene SET " + ", ".join(set_clauses) + " WHERE id = %s"
+        try:
+            affected = execute_update(sql, tuple(params))
+            logger.info("Patched storyboard_scene %s prompt fields: %s", record_id, sorted(updates))
+            return affected
+        except Exception as e:
+            logger.error("Failed to patch storyboard_scene %s prompt_json: %s", record_id, e)
             raise
 
     @staticmethod

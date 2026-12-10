@@ -25,7 +25,7 @@ def test_invalid_checkpoint_error_becomes_terminal_failed(monkeypatch):
     updates = []
     releases = []
 
-    async def fail_step(_task):
+    async def fail_step(_task, step_deadline=None):
         raise script_split_task.engine.EngineError(
             "invalid_segment_checkpoint_state", "broken checkpoints"
         )
@@ -72,7 +72,7 @@ def test_step_watchdog_timeout_becomes_resumable_paused(monkeypatch):
     updates = []
     releases = []
 
-    async def timeout_step(_task):
+    async def timeout_step(_task, step_deadline=None):
         raise asyncio.TimeoutError
 
     monkeypatch.setattr(
@@ -107,3 +107,52 @@ def test_step_watchdog_timeout_becomes_resumable_paused(monkeypatch):
     assert updates[-1][1]["last_error_code"] == "step_watchdog_timeout"
     assert "点击继续" in updates[-1][1]["last_error_message"]
     assert releases == [(22, "test-host-claim-22")]
+
+
+def test_generating_step_receives_shared_absolute_deadline(monkeypatch):
+    """单步开始建立 loop.time()+WORKER_STEP_TIMEOUT_SECONDS 的绝对 deadline，
+    并传给段生成链路（串行与 quality 并行子任务共享同一值）。"""
+    task = ScriptSplitTask(
+        id=23,
+        status=ScriptSplitConstants.STATUS_GENERATING,
+        worker_id="test-host-claim-23",
+    )
+    seen = {}
+
+    async def fake_gen(_task, step_deadline=None):
+        seen["deadline"] = step_deadline
+        seen["loop_time"] = asyncio.get_running_loop().time()
+
+    monkeypatch.setattr(
+        script_split_task.ScriptSplitTaskModel,
+        "claim_next_task",
+        lambda _lease: task,
+    )
+    monkeypatch.setattr(
+        script_split_task.engine, "step_generate_segment", fake_gen,
+    )
+    monkeypatch.setattr(
+        script_split_task.ScriptSplitSegmentModel,
+        "reclaim_stale_generating",
+        lambda *_args: {
+            "lease_owned": True,
+            "reclaimed_count": 0,
+            "exhausted_segment_indexes": [],
+        },
+    )
+    monkeypatch.setattr(
+        script_split_task.ScriptSplitTaskModel,
+        "update_status",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        script_split_task.ScriptSplitTaskModel,
+        "release_lease",
+        lambda *_args: None,
+    )
+
+    asyncio.run(script_split_task.process_script_split_tasks())
+
+    assert seen["deadline"] is not None
+    remaining = seen["deadline"] - seen["loop_time"]
+    assert 0 < remaining <= ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS

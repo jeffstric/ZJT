@@ -20,10 +20,10 @@
 
   var PUPPET_COLORS = ['#4f8ef7', '#f76f5e', '#34c38f', '#b57de8', '#e8b34d', '#4dc3e8', '#f07ab6', '#8d9aa8'];
 
-  // ============ male_base_mesh.glb（男性高精度人台）预载 ============
+  // ============ manny_mannequin.glb（UE5 Manny 男性人台，CC-BY 4.0 © sketchpunk）预载 ============
   // 男人体型优先使用外部蒙皮骨骼人台替换程序化人偶；其余体型保留程序化实现。
-  // 预载在模块加载即开始，GLB 只有 93KB；未就绪或失败时 buildPuppetRig 自动回退程序化人偶。
-  var MALE_BASE_MESH_URL = '/assets/puppet/male_base_mesh.glb';
+  // 预载在模块加载即开始；未就绪或失败时 buildPuppetRig 自动回退程序化人偶。
+  var MALE_BASE_MESH_URL = '/assets/puppet/manny_mannequin.glb';
   var MALE_BASE_MESH_STATE = 'idle';
   var maleBaseMeshGltf = null;
   // 注意：不要在常量区自动调用 preloadMaleBaseMesh()——提取几何块的测试/预览 harness
@@ -47,15 +47,17 @@
     }
   }
 
-  // 人偶关节键 → GLB 骨骼名。注意 GLTFLoader 会按 PropertyBinding 规则去掉节点名中的
-  // "."（spine.005 → spine005），映射表必须使用加载后的名字。只列出每段骨骼链的顶骨，
-  // 子骨（spine002/004、手指、脚趾等）保持原父子关系跟随顶骨，无需逐个挂载。
+  // 人偶关节键 → Manny 骨骼名（UE 命名带下划线数字后缀；GLTFLoader 的 PropertyBinding
+  // 清洗只去 "."，这类名字 r128 加载后原样保留——已实测核验，勿改）。只列出每段骨骼链
+  // 的顶骨，子骨（spine_02/04/05、twist、手指、脚趾等）保持原父子关系跟随顶骨，无需逐个挂载。
+  // hipsY 髋锚另用 pelvis_78（见 buildGlbPuppetRig）。
   var GLB_JOINT_BONES = {
-    spine: 'spine001', chest: 'spine003', neck: 'spine005',
-    shoulderL: 'upper_armL', elbowL: 'forearmL', wristL: 'handL',
-    shoulderR: 'upper_armR', elbowR: 'forearmR', wristR: 'handR',
-    hipL: 'thighL', kneeL: 'shinL', ankleL: 'footL',
-    hipR: 'thighR', kneeR: 'shinR', ankleR: 'footR'
+    head: 'head_0',
+    spine: 'spine_01_61', chest: 'spine_03_59', neck: 'neck_01_2',
+    shoulderL: 'upperarm_l_28', elbowL: 'lowerarm_l_25', wristL: 'hand_l_24',
+    shoulderR: 'upperarm_r_55', elbowR: 'lowerarm_r_52', wristR: 'hand_r_51',
+    hipL: 'thigh_l_77', kneeL: 'calf_l_74', ankleL: 'foot_l_71',
+    hipR: 'thigh_r_69', kneeR: 'calf_r_66', ankleR: 'foot_r_63'
   };
   // 关节组父子关系（与 JOINT_GROUPS 的层级一致）
   var GLB_JOINT_PARENTS = {
@@ -344,40 +346,39 @@
 
   // ============ 人偶骨骼构建 ============
 
-  // 用 male_base_mesh.glb 构建男人体型人偶：克隆蒙皮模型 → 归一化（面向 +Z、
-  // 身高 1.75m、脚底 y=0）→ 新增"头骨"并转移 spine.005 的头侧权重（原模型无头骨，
-  // 不补头骨则头部无法跟随"头部"关节）→ 按 GLB_JOINT_BONES 把各段骨骼链的顶骨
+  // 用 manny_mannequin.glb（UE5 Manny 人台）构建男人体型人偶：克隆蒙皮模型 →
+  // 换独立材质副本（保留 Manny 紧身战斗服贴图，color 作 tint 实现换色）→ 归一化
+  // （模型原生面向 +Z、身高 1.75m、脚底 y=0）→ 按 GLB_JOINT_BONES 把各段骨骼链的顶骨
   // 用 attach() 重挂到镜像关节组下（attach 保持世界变换，关节滑块的欧拉角语义与
   // 程序化人偶完全一致，姿态预设/时间轴/关节球选中等全部复用）。
+  // Manny 自带头骨 head_0（旧模型的补头骨+权重转移手术整体删除），rest 为 A-pose
+  // （臂下垂约 55°，非旧模型 T-pose）——立正旋臂按实测方向做最小旋转，与起始姿态无关。
   function buildGlbPuppetRig(colorHex, t) {
-    var R = (typeof window !== 'undefined') ? window.DirectorStageRendering : null;
-    var materialBundle = R ? R.createResinMaterials(colorHex, null) : null;
-    var mat = materialBundle ? materialBundle.body
-      : new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.5, metalness: 0 });
     var markerBaseMat = new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.95 });
 
-    var rig = {
-      joints: {}, markers: {}, bodyMeshes: [], materials: [mat, markerBaseMat],
-      materialBundle: materialBundle,
-      bodyType: normalizeBodyType('man'), rootYOffset: 0
-    };
-
     var model = THREE.SkeletonUtils.clone(maleBaseMeshGltf.scene);
-    model.updateMatrixWorld(true); // 此刻 matrixWorld == 原始 metarig 空间 == 几何局部空间
+    model.updateMatrixWorld(true); // 此刻 matrixWorld == 原始绑定空间 == 几何局部空间
 
     var skinned = null;
     model.traverse(function (o) { if (o.isSkinnedMesh) skinned = o; });
-    if (!skinned) throw new Error('male_base_mesh.glb 缺少 SkinnedMesh');
-    // r128 的蒙皮由 material.skinning 开关控制（程序参数 skinning: material.skinning，
-    // 非自动检测），自定义材质必须显式打开，否则渲染为绑定姿态（T-pose 不动）。
+    if (!skinned) throw new Error('manny_mannequin.glb 缺少 SkinnedMesh');
+    // 保留 Manny 贴图：克隆模板材质避免跨人偶共享染色，color 乘贴图实现换色（贴图浅色系）；
+    // r128 的蒙皮由 material.skinning 开关控制，GLTFLoader 的克隆材质已带 true，兜底再置一次。
+    var mat = skinned.material.clone();
+    mat.color = new THREE.Color(colorHex).convertSRGBToLinear();
     mat.skinning = true;
-    // skinIndex 要做头骨增权手术，几何必须独立副本，避免污染共享缓存
-    skinned.geometry = skinned.geometry.clone();
+    mat.envMapIntensity = 0.65;   // 与程序化树脂材质的环境反射强度一致
+    skinned.userData._sharedTemplateGeometry = true;  // disposeRig 豁免：geometry 与模板共享
     skinned.frustumCulled = false;
     skinned.castShadow = true;   // 与程序化人偶一致：实时投影（GLB 蒙皮阴影走 skinning 深度路径）
     skinned.receiveShadow = true;
     skinned.material = mat;
-    rig.bodyMeshes.push(skinned);
+
+    var rig = {
+      joints: {}, markers: {}, bodyMeshes: [skinned], materials: [mat, markerBaseMat],
+      materialBundle: null,
+      bodyType: normalizeBodyType('man'), rootYOffset: 0
+    };
 
     function findBone(name) {
       var found = null;
@@ -385,43 +386,10 @@
       return found;
     }
 
-    // —— 头骨手术：原模型脊柱链终止于 spine005，头颈权重全在它身上 ——
-    var spine5 = findBone('spine005');
-    if (!spine5) throw new Error('male_base_mesh.glb 缺少 spine005 骨骼');
-    var skeleton = skinned.skeleton;
-    var s5Idx = -1;
-    skeleton.bones.forEach(function (b, i) { if (b === spine5) s5Idx = i; });
-    var posAttr = skinned.geometry.attributes.position;
-    var headTopRaw = -Infinity;
-    for (var vi = 0; vi < posAttr.count; vi++) headTopRaw = Math.max(headTopRaw, posAttr.getY(vi));
-    // 权重切分点用原始几何空间（geometry 未被归一化动过）
-    var neckBaseRaw = new THREE.Vector3().setFromMatrixPosition(spine5.matrixWorld).y;
-    var cut = neckBaseRaw + (headTopRaw - neckBaseRaw) * 0.30; // 颈根向上 30% 头颈区
-    // 注意：headBone 的世界位置在下方"注册"时按最终坐标系计算——此刻模型还没进
-    // 归一化容器，raw 空间的坐标不能直接用。
-    var headBone = new THREE.Bone();
-    headBone.name = 'head.glb';
-    // 此处只做头骨增权。绑定逆矩阵不在 raw 空间重算：渲染循环活在归一化后的
-    // 坐标系，且 GLB 路径保持原始绑定逆矩阵，不做 calculateInverses。
-    var headIdx = skeleton.bones.length; // headBone 将追加在末尾
-    var si = skinned.geometry.attributes.skinIndex;
-    for (var wi = 0; wi < si.count; wi++) {
-      if (posAttr.getY(wi) <= cut) continue;
-      var i0 = si.getX(wi), i1 = si.getY(wi), i2 = si.getZ(wi), i3 = si.getW(wi);
-      if (i0 !== s5Idx && i1 !== s5Idx && i2 !== s5Idx && i3 !== s5Idx) continue;
-      si.setXYZW(wi,
-        i0 === s5Idx ? headIdx : i0,
-        i1 === s5Idx ? headIdx : i1,
-        i2 === s5Idx ? headIdx : i2,
-        i3 === s5Idx ? headIdx : i3
-      );
-    }
-    si.needsUpdate = true;
-
-    // —— 归一化：面向 +Z、身高 1.75m、脚底贴地、水平居中 ——
+    // —— 归一化：模型原生面向 +Z（左臂 +X 侧，实测左脚趾骨 ≈ +Z），身高 1.75m、
+    // 脚底贴地、水平居中；先 scale 再 position，改完必须 updateMatrixWorld 再量骨骼 ——
     var container = new THREE.Group();
     container.add(model);
-    container.rotation.y = -Math.PI / 2; // 模型原面向 +X
     var b1 = new THREE.Box3().setFromObject(container);
     var rawH = b1.max.y - b1.min.y;
     var s = 1.75 / rawH;
@@ -437,9 +405,10 @@
 
     var bonePos = function (b) { return new THREE.Vector3().setFromMatrixPosition(b.matrixWorld); };
 
-    // hipsY 挂在骨盆（spine 骨骼头）高度
-    var spineBone = findBone('spine');
-    var hipH = bonePos(spineBone).y;
+    // hipsY 挂在骨盆（pelvis_78 骨骼头）高度
+    var pelvisBone = findBone('pelvis_78');
+    if (!pelvisBone) throw new Error('manny_mannequin.glb 缺少 pelvis_78 骨骼');
+    var hipH = bonePos(pelvisBone).y;
     rig.hipH = hipH;
     var hipsY = new THREE.Group();
     hipsY.position.set(0, hipH, 0);
@@ -463,20 +432,21 @@
       return g;
     }
 
-    // —— 立正姿态（最终坐标系，创建关节组之前）：模型原始绑定是 T-pose（横举），
+    // —— 立正姿态（最终坐标系，创建关节组之前）：Manny 原始绑定是 A-pose（臂下垂约 55°），
     // 把上臂骨骼在肩点旋到体侧下垂（按实测方向算最小旋转，精确映射到 垂直微外张≈4°）。
     // 关键：不做 calculateInverses 重绑——保持 GLB 原始绑定逆矩阵，让骨骼物理停在
     // 立正位置（rest 时 boneMatrix≠I，蒙皮即渲染立正）；若重绑反而会让 rest 时
-    // boneMatrix=I，网格被渲染回原始 T-pose 几何。关节滑块从零位（立正）起算。
-    ['L', 'R'].forEach(function (suffix) {
-      var ua = findBone('upper_arm' + suffix);
+    // boneMatrix=I，网格被渲染回原始 A-pose 几何。关节滑块从零位（立正）起算。
+    // 骨骼名左右不对称（upperarm_l_28 vs upperarm_r_55），不能后缀拼接，必须显式列出。
+    ['upperarm_l_28', 'upperarm_r_55'].forEach(function (armName, armIdx) {
+      var ua = findBone(armName);
       if (!ua) return;
       ua.updateWorldMatrix(true, false);
       var pivot = new THREE.Vector3().setFromMatrixPosition(ua.matrixWorld);
-      var forearm = ua.children[0];
+      var forearm = ua.children[0];   // Manny 上臂首子即 lowerarm（twist 骨排在后面，已实测）
       if (!forearm) return;
       var dir = new THREE.Vector3().setFromMatrixPosition(forearm.matrixWorld).sub(pivot).normalize();
-      var outSign = suffix === 'L' ? 1 : -1; // 最终坐标系面向 +Z，左臂外侧 +X、右臂外侧 -X
+      var outSign = armIdx === 0 ? 1 : -1; // 最终坐标系面向 +Z，左臂外侧 +X、右臂外侧 -X
       var target = new THREE.Vector3(0, -1, 0.07 * outSign).normalize();
       var axis = new THREE.Vector3().crossVectors(dir, target);
       var axisLen = axis.length();
@@ -506,8 +476,8 @@
     var i, key;
     for (i = 0; i < order.length; i++) {
       key = order[i];
-      var targetBone = key === 'head' ? headBone : findBone(GLB_JOINT_BONES[key]);
-      if (!targetBone) throw new Error('male_base_mesh.glb 缺少骨骼: ' + GLB_JOINT_BONES[key]);
+      var targetBone = findBone(GLB_JOINT_BONES[key]);   // head 也走映射表（head_0）
+      if (!targetBone) throw new Error('manny_mannequin.glb 缺少骨骼: ' + GLB_JOINT_BONES[key]);
       var headW = bonePos(targetBone);
       var parentKey = GLB_JOINT_PARENTS[key];
       var parentW = groupWorld[parentKey];
@@ -520,31 +490,6 @@
     for (i = 0; i < attachPlan.length; i++) {
       rig.joints[attachPlan[i][0]].attach(attachPlan[i][1]);
     }
-
-    // —— 头骨注册：headBone 的世界位置必须按最终坐标系计算（此刻已进归一化容器），
-    // 早前在 raw 空间算好再 add 会带上容器旋转/缩放，把头拽飞（用户看到"头不见了"）。
-    // boneInverses 与缓存共享且 init() 按 bones.length 分配矩阵槽位，先拷贝追加再重建。
-    // 不做全量 calculateInverses（保留 GLB 原始绑定，立正靠骨骼物理姿态而非重绑）。
-    var spine5World = new THREE.Vector3().setFromMatrixPosition(spine5.matrixWorld);
-    var headTopWorld = new THREE.Vector3(0, headTopRaw, 0).applyMatrix4(container.matrixWorld).y;
-    var cutWorld = spine5World.y + (headTopWorld - spine5World.y) * 0.30;
-    model.add(headBone);
-    headBone.position.copy(model.worldToLocal(new THREE.Vector3(
-      spine5World.x,
-      cutWorld + (headTopWorld - cutWorld) * 0.25,
-      spine5World.z
-    )));
-    skeleton.bones.push(headBone);
-    root.updateMatrixWorld(true);
-    // 逆矩阵必须与 GLB 其余骨骼的原始绑定空间一致（GLTFLoader 的 IBM 以 raw 模型
-    // 空间为基准，蒙皮时 meshWorld⁻¹ 会约掉容器变换）。若用最终坐标系的世界逆矩阵，
-    // 头部顶点会被二次容器变换拽飞（头消失+飞出几何在地面投下"手影"）。
-    // headBone 此刻无旋转/缩放，raw 空间绑定矩阵即模型局部平移。
-    skeleton.boneInverses = skeleton.boneInverses.slice();
-    var headBindRaw = new THREE.Matrix4().compose(headBone.position, headBone.quaternion, headBone.scale);
-    skeleton.boneInverses.push(headBindRaw.invert());
-    skeleton.init();
-    root.updateMatrixWorld(true);
     return rig;
   }
 
@@ -1191,6 +1136,7 @@
         '<div class="ds-viewport-toolbar">' +
           '<button class="ds-mini-btn active" id="dsFocusBtn" title="视角对焦到选中对象">对焦</button>' +
           '<button class="ds-mini-btn active" id="dsGridBtn" title="显示/隐藏网格">网格</button>' +
+          '<button class="ds-mini-btn active" id="dsBlocksBtn" title="显示/隐藏场景体块（故事板 3D 空间迁移，只读）">场景</button>' +
           '<button class="ds-mini-btn" id="dsResetViewBtn" title="重置视角">重置视角</button>' +
         '</div>' +
         '<div class="ds-mode-hint" id="dsModeHint">左键拖人偶=水平移动 · 选中后拖 RGB 轴=单轴移动（绿=高度） · 机位琥珀色轴=焦距 · 空白拖拽=旋转视角</div>' +
@@ -1219,6 +1165,7 @@
       '<span class="ds-status-dot" id="dsStatusDot"></span>' +
       '<span id="dsStatusText">就绪</span>' +
       '<span style="flex:1;"></span>' +
+      '<span class="ds-credit" title="Mannequin model: &quot;UE5 Male Mannequin - Manny - Web Ready&quot; by sketchpunk (sketchfab.com/sketchpunk) — CC-BY 4.0">人偶模型 Manny © sketchpunk · CC-BY 4.0</span>' +
       '<span id="dsRatioText"></span>' +
     '</div>';
 
@@ -1318,6 +1265,11 @@
     this.grid = new THREE.GridHelper(20, 20, 0x3a4052, 0x272c3a);
     this.grid.position.y = 0.003;
     this.scene.add(this.grid);
+
+    // 场景体块（故事板 3D 空间迁移来的 makeStage：墙/桌/椅/灯等）
+    // 只读展示：不参与拾取与拖拽，快照/录制随 scene 一并渲染
+    this.blockMeshes = [];
+    this.blocksVisible = true;
 
     // 编辑视角相机
     this.viewCam = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
@@ -1519,8 +1471,60 @@
     if (d && d.environment && d.environment.url) {
       this.setupEnvironment(d.environment);
     }
+    // 场景体块（故事板 3D 空间迁移，只读展示）
+    this.buildBlocks(d && d.blocks);
     // 初始撤销快照
     this.undoStack = [this.serializeData()];
+  };
+
+  /**
+   * 场景体块渲染（只读）：来自故事板 3D 空间的 makeStage（墙/桌/椅/灯等）。
+   * 半透明与故事板 3D 预览一致（封闭房间的墙体会挡住编辑视角下的人偶）；
+   * 尺寸口径同 spatial_3d_preview.js makeStage：BoxGeometry(w, h, d)，
+   * position = (x, y + h/2, z)，y 为底面离地高度。
+   */
+  DirectorEditor.prototype.buildBlocks = function (blocks) {
+    var self = this;
+    (this.blockMeshes || []).forEach(function (m) {
+      self.scene.remove(m);
+      if (m.geometry) m.geometry.dispose();
+      if (m.material) m.material.dispose();
+    });
+    this.blockMeshes = [];
+    if (!Array.isArray(blocks)) return;
+    blocks.forEach(function (b) {
+      if (!b) return;
+      var w = Math.max(Number(b.w) || 0, 0.05);
+      var d = Math.max(Number(b.d) || 0, 0.05);
+      var h = Math.max(Number(b.h) || 0, 0.05);
+      var color = (b.color != null && !isNaN(Number(b.color))) ? Number(b.color) : 0x9aa7b8;
+      var mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, d),
+        new THREE.MeshStandardMaterial({
+          color: color,
+          roughness: 0.9,
+          metalness: 0.0,
+          transparent: true,
+          opacity: 0.55,
+        })
+      );
+      mesh.position.set(Number(b.x) || 0, (Number(b.y) || 0) + h / 2, Number(b.z) || 0);
+      mesh.userData.blockId = b.id || null;
+      mesh.userData.blockName = b.name || '';
+      self.scene.add(mesh);
+      self.blockMeshes.push(mesh);
+    });
+    this.syncBlocksBtn();
+  };
+
+  DirectorEditor.prototype.syncBlocksBtn = function () {
+    var btn = this.$('dsBlocksBtn');
+    var has = !!(this.blockMeshes && this.blockMeshes.length);
+    if (btn) {
+      btn.classList.toggle('active', !!this.blocksVisible);
+      btn.style.display = has ? '' : 'none';   // 无体块时按钮无意义，隐藏
+    }
+    (this.blockMeshes || []).forEach(function (m) { m.visible = !!this.blocksVisible; }, this);
   };
 
   DirectorEditor.prototype.serializeData = function () {
@@ -1572,7 +1576,25 @@
         target: [round2(this.virtualCamCfg.target.x), round2(this.virtualCamCfg.target.y), round2(this.virtualCamCfg.target.z)],
         fov: Math.round(this.virtualCamCfg.fov)
       },
-      timeline: this.serializeTimeline()
+      timeline: this.serializeTimeline(),
+      // 场景体块只读：原样回写来源数据（导演台不提供体块编辑）。放在末尾，
+      // 不挤占 cameras / activeCameraId 等既有字段的相邻顺序
+      blocks: (function (src) {
+        if (!Array.isArray(src)) return [];
+        return src.filter(function (b) { return !!b; }).map(function (b) {
+          return {
+            id: b.id || null,
+            name: b.name || '',
+            w: round2(Number(b.w) || 0),
+            d: round2(Number(b.d) || 0),
+            h: round2(Number(b.h) || 0),
+            x: round2(Number(b.x) || 0),
+            y: round2(Number(b.y) || 0),
+            z: round2(Number(b.z) || 0),
+            color: (b.color != null && !isNaN(Number(b.color))) ? Number(b.color) : null,
+          };
+        });
+      })(this.node.data.directorData && this.node.data.directorData.blocks)
     };
   };
 
@@ -1661,7 +1683,10 @@
 
   function disposeRig(rig) {
     rig.root.traverse(function (obj) {
-      if (obj.geometry) obj.geometry.dispose();
+      // GLB 人台的 geometry 与模板共享（SkeletonUtils.clone 不复制几何体，头骨手术
+      // 已删除、不再做独立副本）——带 _sharedTemplateGeometry 标记的节点跳过销毁；
+      // 程序化人偶等每偶独立几何体照常回收。
+      if (obj.geometry && !obj.userData._sharedTemplateGeometry) obj.geometry.dispose();
     });
     if (rig.materialBundle) rig.materialBundle.dispose();
     rig.materials.forEach(function (m) {
@@ -3618,6 +3643,10 @@
     this.on(this.$('dsGridBtn'), 'click', function () {
       self.gridVisible = !self.gridVisible;
       self.syncGridBtn();
+    });
+    this.on(this.$('dsBlocksBtn'), 'click', function () {
+      self.blocksVisible = !self.blocksVisible;
+      self.syncBlocksBtn();
     });
     this.on(this.$('dsResetViewBtn'), 'click', function () {
       // 必须原地修改 orbit 对象：startLoop 渲染循环缓存了 this.orbit 引用，

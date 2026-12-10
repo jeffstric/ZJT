@@ -1,6 +1,6 @@
 # 故事板编辑器 - 画风设置与模型动态选择设计
 
-> **状态**：已实现并验证（2026-07-02）。画风/构图移至 header 紧凑展示+点击编辑；左侧卡片已删除；模型配置弹窗支持 tabs 切换对话/生图/视频模型（分组LLM + 分类图像/视频模型）；默认选择逻辑已实现。
+> **状态**：已实现并验证（2026-07-02）。画风移至 header 紧凑展示+点击编辑；左侧卡片已删除；模型配置弹窗支持 tabs 切换对话/生图/视频模型（分组LLM + 分类图像/视频模型）；默认选择逻辑已实现。
 > **验证方式**：通过 Playwright 打开 http://localhost:9003/storyboard?... 实际浏览器检查 + 代码审查。
 
 ## 1. 背景与需求
@@ -9,6 +9,10 @@
 
 1. **支持调整画风（style）和构图倾向（composition_preference）**  
    这两个字段已存在于 `model/storyboard.py`、`Storyboard` 实体、数据库表以及 `api/storyboard.py` 的创建/更新逻辑中。当前仅在左侧信息卡片只读展示，缺少编辑入口。
+
+   > ⚠️ **2026-12-08 更新**：构图倾向（composition_preference）已整体下线，
+   > 本文档中涉及构图倾向的部分均已失效（只保留画风）。见
+   > `docs/storyboard/composition_preference_removal.md`。
 
 2. **左下角“分镜助手”（AI 对话框）需要支持图片模型和视频模型的动态显示**  
    参考 `web/index.html` 及 `js/pages/text_to_image.js` / `image_to_video.js` 的逻辑，区分 **文生图 / 图生图**、**文生视频 / 图生视频**（见 `config/unified_config.py` TaskCategory）。  
@@ -36,7 +40,7 @@
 根据 review 反馈，**第一版只开放当前后端已完全支持的能力**：
 
 ### 完整可用
-- 全局画风 + 构图倾向编辑
+- 全局画风编辑
 - “图片生成”模式 → **仅文生图**（TEXT_TO_IMAGE）
 - “视频生成”模式 → **仅图生视频**（IMAGE_TO_VIDEO）
 
@@ -51,13 +55,13 @@
 
 ## 3. UI 布局设计（实际实现）
 
-### 3.1 画风/构图倾向（全局）
+### 3.1 画风（全局）
 
 - **位置**：header 顶部左侧，紧邻 “第X集 · 16:9” 右侧。
-- 显示为紧凑文本：`画风：xxx 构图倾向：yyy`（超长截断 ~15 字 + title tooltip 完整内容）。
-- **可点击编辑**：点击 `.header-style-info` 弹出专用编辑弹窗（含画风 + 构图倾向两个输入框），保存到后端，立即刷新 header 显示。
+- 显示为紧凑文本：`画风：xxx`（超长截断 ~15 字 + title tooltip 完整内容）。
+- **可点击编辑**：点击 `.header-style-info` 弹出专用编辑弹窗（只有画风一个输入框），保存到后端，立即刷新 header 显示。
 - 左侧不再有 style-settings-card 或 thumbnail-card（已按反馈删除）。
-- 初始化：后端 create 时从 World.visual_style / composition_preference 继承（model/storyboard.py）。
+- 初始化：后端 create 时从 World.visual_style 继承（model/storyboard.py）。
 
 ### 3.2 左下角 AI 对话框（分镜助手）
 

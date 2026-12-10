@@ -1,0 +1,304 @@
+"""效果模式拆分：three_scene_code 对账诊断日志与缺代码现场快照。
+
+真机背景（2026-11-24 故事板18 分镜6/7/8）：某段 LLM 整段未输出 three_scene_code，
+段校验报 three_code_missing 后被强制采用发布；事后提示词正文、原始响应、推理
+过程均未落盘，漏写诱因无法判定。
+"""
+import asyncio
+import importlib.util
+import json
+import logging
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from llm import script_parser
+
+
+# 3D 提示词资产已迁 enterprise 包：CI/社区检出没有商业包时整文件干净跳过
+# （CI 的 unittest runner 对 pytest 风格用例只做导入检查，模块级导入失败
+# 会被记成 loader ERROR——2026-12-07 CI 事故）。
+_HAS_ENTERPRISE_SPATIAL = (
+    importlib.util.find_spec("enterprise") is not None
+    and importlib.util.find_spec("enterprise.services.storyboard_spatial") is not None
+)
+if _HAS_ENTERPRISE_SPATIAL:
+    from enterprise.services.storyboard_spatial.split_prompts import THREE_SCENE_CODE_REQUIREMENTS
+
+pytestmark = pytest.mark.skipif(
+    not _HAS_ENTERPRISE_SPATIAL,
+    reason="3D 对账诊断依赖商业包（enterprise），社区检出跳过",
+)
+
+
+@pytest.fixture(autouse=True)
+def _register_enterprise_spatial_provider(monkeypatch):
+    """对账日志走 3D 商业链路：注册真实 Provider 并放行许可证 gate。"""
+    import enterprise.services.license.runtime as license_runtime_module
+
+    monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
+    monkeypatch.setattr(license_runtime_module, "is_commercial_license_allowed", lambda: True)
+    from enterprise.services.storyboard_spatial.provider import (
+        EnterpriseStoryboardSpatialProvider,
+    )
+    from services.storyboard_spatial import provider as spatial_provider_module
+
+    monkeypatch.setattr(
+        spatial_provider_module, "_provider", EnterpriseStoryboardSpatialProvider()
+    )
+
+TOKEN = "secret-token-must-not-be-logged"
+# 相对 cwd：用例内 monkeypatch.chdir(tmp_path)，不会写到仓库真实日志目录
+SNAPSHOT_DIR = Path("logs") / "script_parser" / "three_code_missing"
+SUFFIXES = ("meta.json", "system_prompt.txt", "user_prompt.txt", "response.txt", "reasoning.txt")
+REASONING = "先想一下两个人的站位再决定机位"
+CODE = "makeActor('李卫国', 0, 0);\nsetCamera(0, 1.6, 3, 0, 1.2, 0, 45);"
+
+
+def _shot(shot_id, code):
+    shot = {
+        "shot_id": shot_id,
+        "shot_number": int(shot_id[1:]),
+        "duration": 4.0,
+        "location_id": "loc_001",
+    }
+    if code is not None:
+        shot["three_scene_code"] = code
+    return shot
+
+
+def _three_segment(**overrides):
+    context = {
+        "task_id": 76,
+        "segment_id": "seg_0002",
+        "segment_index": 2,
+        "total_segments": 3,
+        "quality_mode": True,
+        "enable_three_scene_code": True,
+    }
+    context.update(overrides)
+    return context
+
+
+def _run(monkeypatch, tmp_path, shots, *, segment_context=None, reasoning=REASONING, finish_reason="stop"):
+    """假 LLM 客户端跑一遍解析并返回 (parsed, messages)。不读库、不调模型。"""
+    monkeypatch.chdir(tmp_path)
+    if segment_context is None:
+        segment_context = _three_segment()
+    content = json.dumps(
+        {
+            "characters": [],
+            "locations": [],
+            "props": [],
+            "shot_groups": [{"group_id": "grp_001", "group_name": "撞见", "shots": shots}],
+        },
+        ensure_ascii=False,
+    )
+    captured = {}
+
+    class FakeClient:
+        def call_api(self, **kwargs):
+            captured["messages"] = kwargs["messages"]
+            message = SimpleNamespace(content=content)
+            if reasoning is not None:
+                message.reasoning_content = reasoning
+            choice = SimpleNamespace(message=message, finish_reason=finish_reason)
+            return SimpleNamespace(choices=[choice])
+
+    async def _no_scene_images(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(script_parser, "get_llm_client", lambda model, vendor_id=None: FakeClient())
+    monkeypatch.setattr(script_parser, "load_scene_ref_images", _no_scene_images)
+    parsed = asyncio.run(script_parser.parse_script_to_shots(
+        script_content="李卫国站在更衣室里，王小胖推门进来。",
+        model="fake-model",
+        auth_token=TOKEN,
+        segment_context=segment_context,
+        strict_json=True,
+    ))
+    return parsed, captured["messages"]
+
+
+def _diag_records(caplog):
+    return [r for r in caplog.records if "[split-three-diag]" in r.getMessage()]
+
+
+def _flat_shots(parsed):
+    return [shot for group in parsed["shot_groups"] for shot in group["shots"]]
+
+
+def _suffix(name):
+    return next(suffix for suffix in SUFFIXES if name.endswith("_" + suffix))
+
+
+def _read_snapshot(suffix):
+    paths = list(SNAPSHOT_DIR.glob(f"*_{suffix}"))
+    assert len(paths) == 1, f"期望恰好一个 *_{suffix}，实际 {paths}"
+    return paths[0].read_text(encoding="utf-8")
+
+
+def test_three_code_requested_is_the_single_source_for_injection():
+    assert script_parser._three_code_requested({"quality_mode": True}) is True
+    assert script_parser._three_code_requested({"quality_mode": True, "enable_three_scene_code": True}) is True
+    assert script_parser._three_code_requested({"quality_mode": True, "enable_three_scene_code": False}) is False
+    assert script_parser._three_code_requested({"quality_mode": False}) is False
+    assert script_parser._three_code_requested({}) is False
+    assert script_parser._three_code_requested(None) is False
+    assert script_parser._three_code_requested("not-a-dict") is False
+
+
+def test_missing_code_writes_snapshot_and_warns(monkeypatch, tmp_path, caplog):
+    with caplog.at_level(logging.INFO, logger="llm.script_parser"):
+        parsed, messages = _run(monkeypatch, tmp_path, [_shot("s001", None), _shot("s002", CODE)])
+
+    # 诊断不改解析结果：缺代码的镜原样保留，交给段校验裁决
+    assert [shot["shot_id"] for shot in _flat_shots(parsed)] == ["s001", "s002"]
+    assert "three_scene_code" not in _flat_shots(parsed)[0]
+
+    summaries = [r for r in _diag_records(caplog) if r.getMessage().startswith("[split-three-diag] {")]
+    warnings = [r for r in _diag_records(caplog) if "缺少 three_scene_code" in r.getMessage()]
+    assert [r.levelno for r in summaries] == [logging.INFO]
+    assert [r.levelno for r in warnings] == [logging.WARNING]
+
+    meta = json.loads(summaries[0].getMessage().split("[split-three-diag] ", 1)[1])
+    assert meta["task_id"] == 76
+    assert meta["segment_id"] == "seg_0002"
+    assert meta["missing_shots"] == ["s001"]
+    assert [row["code_chars"] == 0 for row in meta["shots"]] == [True, False]
+    # 提示词形态：3D 条款确实注入了，但它排在 user prompt 后段
+    assert meta["prompt"]["three_code_block_chars"] == len(THREE_SCENE_CODE_REQUIREMENTS)
+    assert meta["prompt"]["chars_from_three_block_to_end"] > len(THREE_SCENE_CODE_REQUIREMENTS)
+    # 修复后的提示词事实：system prompt 仍不含该字段；JSON 输出示例在 3D 调用下已补上
+    assert meta["prompt"]["system_mentions_three_code"] is False
+    assert meta["prompt"]["json_example_mentions_three_code"] is True
+    assert meta["prompt"]["scene_image_count"] == 0
+    assert meta["response"]["reasoning_chars"] == len(REASONING)
+    assert meta["response"]["finish_reason"] == "stop"
+
+    names = sorted(path.name for path in SNAPSHOT_DIR.iterdir())
+    assert len(names) == 5
+    assert all(name.startswith("task76_seg_0002_") for name in names)
+    assert sorted(_suffix(name) for name in names) == sorted(SUFFIXES)
+
+    # user prompt 与实际发给模型的文字一致（无 base64 图），且含 3D 条款
+    assert isinstance(messages[1]["content"], str)
+    assert _read_snapshot("user_prompt.txt") == messages[1]["content"]
+    assert THREE_SCENE_CODE_REQUIREMENTS in _read_snapshot("user_prompt.txt")
+    assert _read_snapshot("system_prompt.txt") == messages[0]["content"]
+    assert meta["response"]["content_chars"] == len(_read_snapshot("response.txt"))
+    assert json.loads(_read_snapshot("response.txt"))["shot_groups"][0]["shots"][0]["shot_id"] == "s001"
+    assert json.loads(_read_snapshot("meta.json"))["missing_shots"] == ["s001"]
+    assert _read_snapshot("reasoning.txt") == REASONING
+    # 凭据不落盘
+    assert all(TOKEN not in _read_snapshot(suffix) for suffix in SUFFIXES)
+
+
+def test_complete_code_logs_summary_without_snapshot(monkeypatch, tmp_path, caplog):
+    with caplog.at_level(logging.INFO, logger="llm.script_parser"):
+        _run(monkeypatch, tmp_path, [_shot("s001", CODE), _shot("s002", CODE)])
+
+    records = _diag_records(caplog)
+    assert [r.levelno for r in records] == [logging.INFO]
+    meta = json.loads(records[0].getMessage().split("[split-three-diag] ", 1)[1])
+    assert meta["missing_shots"] == []
+    assert not SNAPSHOT_DIR.exists()
+
+
+def test_non_3d_calls_stay_silent(monkeypatch, tmp_path, caplog):
+    """非效果模式（或导演台关闭）本就不要求代码：缺字段不算事故，不记日志、不落盘。"""
+    with caplog.at_level(logging.INFO, logger="llm.script_parser"):
+        _run(monkeypatch, tmp_path, [_shot("s001", None)], segment_context={"segment_id": "seg_0001"})
+        _run(
+            monkeypatch, tmp_path, [_shot("s001", None)],
+            segment_context=_three_segment(enable_three_scene_code=False),
+        )
+
+    assert _diag_records(caplog) == []
+    assert not SNAPSHOT_DIR.exists()
+
+
+def test_empty_segment_is_not_treated_as_missing(monkeypatch, tmp_path, caplog):
+    with caplog.at_level(logging.INFO, logger="llm.script_parser"):
+        _run(monkeypatch, tmp_path, [])
+
+    assert [r.levelno for r in _diag_records(caplog)] == [logging.INFO]
+    assert not SNAPSHOT_DIR.exists()
+
+
+def test_malformed_context_fields_do_not_drop_summary(monkeypatch, tmp_path, caplog):
+    """上下文字段形态异常时摘要照常输出（计数按 0），诊断自身出错不丢日志。"""
+    with caplog.at_level(logging.INFO, logger="llm.script_parser"):
+        _run(
+            monkeypatch, tmp_path, [_shot("s001", CODE)],
+            segment_context=_three_segment(previous_tail_summary="not-a-list", location_worlds="oops"),
+        )
+
+    summaries = [r for r in _diag_records(caplog) if r.getMessage().startswith("[split-three-diag] {")]
+    assert len(summaries) == 1
+    meta = json.loads(summaries[0].getMessage().split("[split-three-diag] ", 1)[1])
+    assert meta["prompt"]["tail_shot_count"] == 0
+    assert meta["prompt"]["location_worlds"] == []
+
+
+def test_response_without_reasoning_attribute_is_tolerated(monkeypatch, tmp_path):
+    """客户端 Response 缺 reasoning_content/finish_reason 字段时按空值处理，不报错。"""
+    parsed, _messages = _run(monkeypatch, tmp_path, [_shot("s001", None)], reasoning=None, finish_reason=None)
+
+    assert [shot["shot_id"] for shot in _flat_shots(parsed)] == ["s001"]
+    names = sorted(path.name for path in SNAPSHOT_DIR.iterdir())
+    assert len(names) == 4
+    # 无推理内容时不产生 reasoning.txt
+    assert sorted(_suffix(name) for name in names) == [
+        "meta.json", "response.txt", "system_prompt.txt", "user_prompt.txt",
+    ]
+
+
+def test_snapshot_failure_does_not_break_parse(monkeypatch, tmp_path, caplog):
+    def _boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(script_parser, "_write_three_code_snapshot", _boom)
+    with caplog.at_level(logging.INFO, logger="llm.script_parser"):
+        parsed, _messages = _run(monkeypatch, tmp_path, [_shot("s001", None)])
+
+    assert [shot["shot_id"] for shot in _flat_shots(parsed)] == ["s001"]
+    # 形态摘要已打出（快照之前），快照失败只告警
+    assert any(r.getMessage().startswith("[split-three-diag] {") for r in _diag_records(caplog))
+    failures = [r for r in _diag_records(caplog) if "诊断日志失败" in r.getMessage()]
+    assert len(failures) == 1 and failures[0].levelno == logging.WARNING
+
+
+def test_snapshot_io_runs_off_event_loop(monkeypatch, tmp_path):
+    main_thread_id = threading.get_ident()
+    worker_thread_ids = []
+    original = script_parser._write_three_code_snapshot
+
+    def tracking(*args, **kwargs):
+        worker_thread_ids.append(threading.get_ident())
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(script_parser, "_write_three_code_snapshot", tracking)
+    _run(monkeypatch, tmp_path, [_shot("s001", None)])
+
+    assert worker_thread_ids
+    assert all(thread_id != main_thread_id for thread_id in worker_thread_ids)
+
+
+def test_snapshot_truncates_oversized_file_and_keeps_lf(tmp_path):
+    from config.three_scene_constants import ThreeCodeDiagConstants
+
+    limit = ThreeCodeDiagConstants.SNAPSHOT_MAX_CHARS
+    directory = tmp_path / "snap"
+    returned = script_parser._write_three_code_snapshot(
+        directory, "task1_seg_0001_x", {"reasoning.txt": "x" * (limit + 10), "response.txt": "{}"},
+    )
+
+    assert returned == str(directory)
+    truncated = (directory / "task1_seg_0001_x_reasoning.txt").read_bytes()
+    assert truncated.startswith(b"x" * limit)
+    assert "已截断".encode("utf-8") in truncated
+    assert b"\r\n" not in truncated
+    assert (directory / "task1_seg_0001_x_response.txt").read_bytes() == b"{}"

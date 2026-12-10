@@ -4,14 +4,14 @@
 而 Release 文件在 data/user_modules/modules/<module_id>/releases/<release_name>/。
 把模块复用到另一个部署有两条等价路径，最终都走同一套登记逻辑：
 
-- import_uploaded_archive: 管理员上传 Release 目录内容打成的 zip，后台
+- import_uploaded_archive: 管理员上传 Release 目录内容打成的 zip/7z/rar，后台
   「接口模块」页的导入弹窗使用此路径（见 api/user_module_admin.py 的
   /import/upload）。
 - import_disk_releases: 扫描 modules/ 下已复制好的 Release 目录
   （api 层 POST /import），供整目录复制的自动化场景使用。
 
 导入对每个 Release 依次执行：validate_release_dir 校验（manifest 格式 +
-compute_release_digest 重算摘要，防止复制损坏或篡改的代码被登记）→
+release_digest_matches 规范化/旧格式摘要校验，防止复制损坏或篡改的代码被登记）→
 register_release（按 module_id+code_digest 幂等）→ 软删除模块恢复为
 disabled → ABI 兼容性校验（不兼容登记 incompatible 并附原因，跳过 ready）→
 mark_release_ready。激活不在本服务内做：由 API 层复用
@@ -25,10 +25,12 @@ UserModulesModel.activate_release，与后台「激活」走完全一致的校�
 from __future__ import annotations
 
 import io
+import json
 import logging
 import shutil
 import stat
 import tempfile
+import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,11 +46,30 @@ from config.constant import (
     USER_MODULE_IMPORT_MAX_TOTAL_UNCOMPRESSED_BYTES,
     USER_MODULE_IMPORT_MAX_UPLOAD_BYTES,
     USER_MODULE_IMPORT_TIMEOUT_SECONDS,
+    USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX,
+    USER_MODULE_RELEASE_NOISE_DIRNAMES,
+    USER_MODULE_RELEASE_NOISE_FILENAMES,
 )
-from module_runtime.manifest import ModuleManifest, compute_release_digest, load_manifest
-from module_runtime.paths import get_user_module_root, resolve_within_root
+from module_runtime.manifest import (
+    ModuleManifest,
+    compute_release_digest,
+    load_manifest,
+    release_digest_matches,
+)
+from module_runtime.paths import (
+    atomic_write_json,
+    get_user_module_root,
+    resolve_within_root,
+)
 
 logger = logging.getLogger(__name__)
+
+
+class ReleaseDigestMismatch(ValueError):
+    """Release 内容与 manifest.code_digest 不一致（含规范化/旧格式两套算法均不匹配）。"""
+
+    # 独立类型便于上传导入在管理员显式授权（reseal）时精确捕获并重封，
+    # 其余调用方（磁盘扫描、导出前校验）仍按普通 ValueError 处理。
 
 
 class _ImportDeadlineExceeded(Exception):
@@ -104,6 +125,8 @@ class DiskReleaseItem:
     release_id: Optional[int] = None
     error: str = ""
     manifest: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    # 摘要不匹配但经管理员显式授权重封后导入成功（内容按当前字节重新计算摘要）
+    resealed: bool = False
 
 
 @dataclass
@@ -121,12 +144,19 @@ def _load_manifest_dict(manifest_path: Path) -> Dict[str, Any]:
 
 
 def _is_release_noise(path: Path) -> bool:
-    """摘要计算与内容校验都忽略的噪声：__pycache__ 目录与字节码缓存文件。
+    """摘要计算与内容校验共同忽略的字节码缓存和操作系统噪声文件。
 
-    对已运行的 Release 目录直接打包时通常会带上它们，属于良性杂物。
+    工具缓存目录（.pytest_cache 等）也算噪声：跑过测试的工作目录会留下它们，
+    它们不是模块产物，不该让 Release 被判成「夹带杂物」而无法导出/导入。
     """
 
-    return "__pycache__" in path.parts or path.suffix.lower() in {".pyc", ".pyo"}
+    return (
+        "__pycache__" in path.parts
+        or path.suffix.lower() in {".pyc", ".pyo"}
+        or path.name in USER_MODULE_RELEASE_NOISE_FILENAMES
+        or path.name.startswith(USER_MODULE_RELEASE_APPLEDOUBLE_PREFIX)
+        or any(part in USER_MODULE_RELEASE_NOISE_DIRNAMES for part in path.parts)
+    )
 
 
 def validate_release_content(release_dir: Path, manifest: Dict[str, Any]) -> None:
@@ -136,7 +166,7 @@ def validate_release_content(release_dir: Path, manifest: Dict[str, Any]) -> Non
     - 顶层只能是发布产物的标准布局（白名单），manifest.json/src 必须存在；
     - 任何位置不允许可执行/二进制后缀（.exe/.dll/.sh 等）；
     - manifest.entrypoint 指向的模块文件必须存在（如 src.driver:Driver → src/driver.py）。
-    __pycache__/.pyc 噪声按摘要语义一致地跳过。
+    字节码缓存与跨平台噪声按摘要语义一致地跳过。
     每条错误都指明具体文件与期望内容，便于管理员修正压缩包。
     """
 
@@ -187,7 +217,7 @@ def validate_release_dir(release_dir: Path) -> Dict[str, Any]:
 
     校验项：manifest 存在且格式合法（load_manifest，含 code_digest）、
     内容为合规的模块布局（validate_release_content）、
-    compute_release_digest 重算摘要与 manifest.code_digest 一致。
+    release_digest_matches 校验规范化摘要，并兼容存量旧格式摘要。
     与发布流程同一套完整性校验，防止复制损坏或篡改的代码被登记。
     """
 
@@ -195,13 +225,42 @@ def validate_release_dir(release_dir: Path) -> Dict[str, Any]:
     manifest_path = resolve_within_root(release_dir, "manifest.json", must_exist=True)
     manifest = _load_manifest_dict(manifest_path)
     validate_release_content(release_dir, manifest)
-    digest = compute_release_digest(release_dir)
-    if digest != manifest["code_digest"]:
-        raise ValueError(
+    if not release_digest_matches(release_dir, manifest["code_digest"]):
+        raise ReleaseDigestMismatch(
             "压缩包内容疑似被修改或不完整：文件摘要与 manifest.code_digest 不一致。"
-            "请从发布环境原样重新打包 Release 目录，不要改动、增删或重新保存其中任何文件"
+            "换行符/BOM、Windows/Linux 发布的旧格式摘要已自动兼容，仍失败即内容确被改动。"
+            "请从发布环境原样重新打包 Release 目录，不要改动、增删或重新保存其中任何文件；"
+            "若确认包来源可信，可在导入接口显式传 reseal=true 由管理员按当前字节重新签发摘要"
         )
     return manifest
+
+
+def _reseal_release_digest(release_root: Path) -> Dict[str, Any]:
+    """按当前字节重算 Release 摘要并写回 manifest（管理员显式授权的重新签发）。
+
+    仅在上传导入摘要不匹配且管理员显式授权（reseal=true）时调用：此时包
+    已通过布局/入口/后缀等内容校验，但三种摘要变体（规范化/Linux 序旧算法/
+    Windows 序旧算法）均对不上 manifest 声明，即内容与任何已知发布形态都
+    不对应。重签后安装区、登记摘要与文件内容重新自洽，Runner 运行时四层
+    完整性校验全部按新摘要闭环，不降低已安装模块的防护。
+    """
+    manifest_path = resolve_within_root(release_root, "manifest.json", must_exist=True)
+    payload = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    if not isinstance(payload, dict):
+        raise ValueError("manifest.json 必须是 JSON 对象")
+    original_digest = str(payload.get("code_digest") or "")
+    new_digest = compute_release_digest(release_root)
+    payload["code_digest"] = new_digest
+    atomic_write_json(manifest_path, payload)
+    logger.warning(
+        "上传导入重封 Release 摘要: module=%s version=%s 原摘要=%s 新摘要=%s"
+        "（包内容与原发布摘要不对应，已按管理员授权按当前字节重封）",
+        payload.get("module_id"),
+        payload.get("version"),
+        original_digest or "(空)",
+        new_digest,
+    )
+    return validate_release_dir(release_root)
 
 
 def _virus_scan_if_enabled(release_dir: Path, deadline: float) -> None:
@@ -374,18 +433,22 @@ def import_disk_releases(module_id: Optional[str] = None) -> DiskScanReport:
 def _safe_archive_parts(raw_name: str) -> Optional[List[str]]:
     """把 zip 条目名解析为安全的路径片段；噪声条目返回 None，非法路径抛错。
 
-    - 统一按 posix 处理（zip 内允许反斜杠写法）；
-    - 跳过 macOS 打包噪声（__MACOSX、.DS_Store）；
+    - 统一按 posix 处理（zip 内允许反斜杠写法），路径片段归一化为 NFC；
+    - 跳过 __MACOSX 目录，其他噪声原样落盘以兼容旧格式摘要；
     - 拒绝绝对路径、盘符（C: 等）与 .. 穿越（resolve_within_root 兜底）。
     """
 
     normalized = raw_name.replace("\\", "/")
     if normalized.startswith("/") or normalized.startswith(_WINDOWS_DRIVE_PREFIX):
         raise ValueError(f"压缩包包含非法的绝对路径: {raw_name!r}")
-    parts = [part for part in normalized.split("/") if part not in ("", ".")]
+    parts = [
+        unicodedata.normalize("NFC", part)
+        for part in normalized.split("/")
+        if part not in ("", ".")
+    ]
     if not parts:
         return None
-    if parts[0] == "__MACOSX" or parts[-1] == ".DS_Store":
+    if parts[0] == "__MACOSX":
         return None
     return parts
 
@@ -460,6 +523,38 @@ def _verify_extracted_tree(root: Path) -> None:
             resolved.relative_to(root)
         except ValueError as exc:
             raise ValueError(f"压缩包包含越界路径: {path.name!r}") from exc
+
+
+def _normalize_extracted_tree(root: Path) -> None:
+    """统一 7z/RAR extractall 落盘内容的 NFC 路径与噪声清理语义。"""
+
+    root = Path(root).resolve(strict=True)
+    files = [path for path in root.rglob("*") if path.is_file()]
+    for path in files:
+        relative = path.relative_to(root).as_posix()
+        parts = _safe_archive_parts(relative)
+        if parts is None:
+            path.unlink()
+            continue
+        target = resolve_within_root(root, *parts, must_exist=False)
+        if path == target:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            if path.samefile(target):
+                continue
+            raise ValueError(f"压缩包包含 NFC 规范化后重名的文件: {relative!r}")
+        path.rename(target)
+    directories = sorted(
+        (path for path in root.rglob("*") if path.is_dir()),
+        key=lambda path: len(path.parts),
+        reverse=True,
+    )
+    for path in directories:
+        try:
+            path.rmdir()
+        except OSError:
+            pass
 
 
 def _extract_zip(data: bytes) -> Path:
@@ -557,6 +652,7 @@ def _extract_7z(data: bytes) -> Path:
         archive.close()
     try:
         _verify_extracted_tree(temp_dir)
+        _normalize_extracted_tree(temp_dir)
     except Exception:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
@@ -601,6 +697,7 @@ def _extract_rar(data: bytes) -> Path:
         archive.close()
     try:
         _verify_extracted_tree(temp_dir)
+        _normalize_extracted_tree(temp_dir)
     except Exception:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
@@ -645,12 +742,12 @@ def _copy_release_to_module_root(source: Path, manifest: Dict[str, Any]) -> Disk
         module_root, "modules", module_id, "releases", release_name, must_exist=False
     )
     if target.exists():
-        if compute_release_digest(target) != digest:
+        if not release_digest_matches(target, digest):
             raise ValueError(f"已存在同名但内容不同的 Release 目录: {release_name}")
     else:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source, target)
-        if compute_release_digest(target) != digest:
+        if not release_digest_matches(target, digest):
             shutil.rmtree(target, ignore_errors=True)
             raise ValueError("复制后的 Release 摘要不一致，已回滚复制")
     return DiskReleaseItem(
@@ -662,12 +759,17 @@ def _copy_release_to_module_root(source: Path, manifest: Dict[str, Any]) -> Disk
     )
 
 
-def import_uploaded_archive(data: bytes, filename: str = "") -> DiskScanReport:
+def import_uploaded_archive(
+    data: bytes, filename: str = "", *, allow_reseal: bool = False
+) -> DiskScanReport:
     """导入上传的 Release 压缩包：解压 → 校验 → 复制到标准位置 → 登记（幂等）。
 
     filename 仅用于错误提示（原始上传文件名）。先复制后登记：DB 中的
     release_path 指向标准位置，Runner 按它加载代码；已存在同摘要目录时
     复制步骤天然复用，文件丢失时会顺带恢复。
+
+    allow_reseal=True 时，摘要校验失败的包在管理员显式授权下按当前字节
+    重封摘要后继续导入（见 _reseal_release_digest）；其余校验一视同仁。
     """
 
     from module_runtime.compatibility import load_core_abi
@@ -678,12 +780,20 @@ def import_uploaded_archive(data: bytes, filename: str = "") -> DiskScanReport:
         release_path="",
     )
     extract_dir: Optional[Path] = None
+    resealed = False
     deadline = monotonic() + USER_MODULE_IMPORT_TIMEOUT_SECONDS
     try:
         extract_dir = extract_upload_archive(data, filename)
         _check_import_deadline(deadline)
         release_root = _locate_release_root(extract_dir)
-        manifest = validate_release_dir(release_root)
+        try:
+            manifest = validate_release_dir(release_root)
+        except ReleaseDigestMismatch:
+            if not allow_reseal:
+                raise
+            _check_import_deadline(deadline)
+            manifest = _reseal_release_digest(release_root)
+            resealed = True
         item.module_id = str(manifest["module_id"])
         item.version = str(manifest["version"])
         item.manifest = manifest
@@ -694,6 +804,8 @@ def import_uploaded_archive(data: bytes, filename: str = "") -> DiskScanReport:
         # 写入开始后等待本次发布结束，确保响应和实际导入结果一致。
         _check_import_deadline(deadline)
         item = _copy_release_to_module_root(release_root, manifest)
+        # 复制会换新 item，重封标记回写，供 API 层在响应中透出
+        item.resealed = resealed
         _register_manifest(item, manifest, abi)
     except Exception as exc:  # noqa: BLE001 - 统一转为结构化结果，交由 API 层呈现
         logger.exception("上传导入 Release 失败")
@@ -726,6 +838,7 @@ def newest_ready_release_id(module_id: str) -> Optional[int]:
 __all__ = [
     "DiskReleaseItem",
     "DiskScanReport",
+    "ReleaseDigestMismatch",
     "scan_disk_releases",
     "import_disk_releases",
     "validate_release_dir",

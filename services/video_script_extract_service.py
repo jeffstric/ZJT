@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""视频提取剧本（video_workflow 剧本提取节点）后端服务。
+"""视频提取剧本（工作流剧本提取节点 / 剧本智能体视频改写）后端服务。
 
 链路：视频 → 关键帧多批收集（复用 extract-frame 的场景检测/翻页语义）
        + 运动信号分析（video_motion_analysis_service：帧间差/亮度/位移逐镜头实测）
@@ -29,13 +29,15 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from openai import APIConnectionError
+
 from config.constant import (
     MediaConstants as MC,
     VideoScriptExtractConstants as C,
     VL_GATEWAY_CLIENT_INIT_TIMEOUT,
 )
 from llm.llm_client_factory import get_llm_client
-from model.script_extract_task import ScriptExtractTaskModel
+from model.script_extract_task import ScriptExtractTaskModel, new_worker_id
 from services.video_frame_extract_service import (
     FrameExtractError,
     detect_scene_cut_points,
@@ -171,6 +173,30 @@ async def _update_task(task_id: str, **fields: Any) -> None:
         await asyncio.to_thread(ScriptExtractTaskModel.update, task_id, **fields)
     except Exception:
         logger.exception("[script-extract] 任务状态落库失败 task=%s", task_id)
+
+
+async def _heartbeat_loop(task_id: str, worker_id: str) -> None:
+    """执行进程心跳：定期续租，让长阶段任务不被误判失联。
+
+    LLM 阶段最长可跑 LLM_TIMEOUT_MAX（960s），其间没有任何状态更新，updated_at
+    会冻结；若无租约，长视频任务跑到一半会被「超时未更新」判成失联并释放占用，
+    用户即可提交第二个任务，形成双跑、烧双份 LLM 算力。心跳通过续租表达
+    「进程仍存活」，占用判定与阶段推进解耦。
+    """
+    try:
+        while True:
+            await asyncio.sleep(C.HEARTBEAT_INTERVAL_SECONDS)
+            try:
+                await asyncio.to_thread(
+                    ScriptExtractTaskModel.renew_lease,
+                    task_id, worker_id, C.LEASE_SECONDS,
+                )
+            except Exception:
+                # 心跳失败不打断 pipeline（可能只是 DB 抖动）；租约过期后由
+                # 失联判定兜底释放。
+                logger.exception("[script-extract] 任务心跳续租失败 task=%s", task_id)
+    except asyncio.CancelledError:
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -569,6 +595,9 @@ async def _generate_script(
         )
     except asyncio.TimeoutError as exc:
         raise ScriptExtractError(f"剧本生成超时（上限 {int(llm_timeout)} 秒），请稍后重试") from exc
+    except APIConnectionError as exc:
+        logger.warning("[script-extract] VL 网络连接失败 (model=%s): %s", use_model, exc)
+        raise ScriptExtractError("视觉模型网络连接失败，请检查模型服务、网络或代理配置后重试") from exc
     except Exception as exc:
         logger.exception("[script-extract] LLM 调用失败 (model=%s)", use_model)
         raise ScriptExtractError(f"剧本生成失败：{exc}") from exc
@@ -609,11 +638,16 @@ async def _run_extract_task(
     model: Optional[str] = None,
     model_id: Optional[int] = None,
     vendor_id: Optional[int] = None,
+    worker_id: Optional[str] = None,
 ) -> None:
     temp_dir = get_upload_temp_dir()
     stamp = _make_stamp()
     wav_path: Optional[str] = None
     frame_paths: List[str] = []
+    # 心跳：全程续租（含 LLM 长阶段），让占用判定与阶段推进解耦
+    heartbeat: Optional[asyncio.Task] = None
+    if worker_id:
+        heartbeat = asyncio.create_task(_heartbeat_loop(task_id, worker_id))
     try:
         # 阶段 1：时长校验 + 关键帧收集
         await _update_task(task_id, stage=C.STAGE_FRAMES)
@@ -695,6 +729,14 @@ async def _run_extract_task(
         logger.exception("[script-extract] 任务异常 task=%s", task_id)
         await _update_task(task_id, status="failed", error=f"剧本提取失败：{exc}")
     finally:
+        if heartbeat is not None:
+            heartbeat.cancel()
+            try:
+                await heartbeat
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("[script-extract] 心跳任务退出异常 task=%s", task_id)
         await _update_task(task_id, stage=C.STAGE_DONE)
         _cleanup_files(frame_paths + [wav_path])
 
@@ -713,8 +755,13 @@ async def create_extract_task(
 
     max_frames / frame_height / model 为节点参数（用户可调），
     调用方需先做边界校验。任务状态落 script_extract_task 表（跨进程共享），
-    每用户同时只允许 1 个活跃任务（防重复提交刷 LLM 算力）；执行进程失联
-    （updated_at 超 TTL）的 running 记录判失效并释放占用。"""
+    每用户同时只允许 1 个活跃任务（防重复提交刷 LLM 算力）。
+
+    占用判定用执行进程租约（worker_id + lease_until）：执行进程持有租约并定期
+    续租，租约过期才算失联。租约相比「updated_at 超 TTL」的好处：
+      - 服务重启后残留的 running 记录租约到期即释放（不必等满 30 分钟 TTL）；
+      - LLM 长阶段（最长 960s）期间 updated_at 冻结也不会被误判失联而双跑。
+    """
     if user_id is None:
         return None, "未获取到登录身份，请重新登录"
 
@@ -730,7 +777,11 @@ async def create_extract_task(
         return None, "已有剧本提取任务进行中，请等待完成后再试"
 
     task_id = uuid.uuid4().hex
-    await asyncio.to_thread(ScriptExtractTaskModel.create, task_id, int(user_id), C.STAGE_FRAMES)
+    worker_id = new_worker_id()
+    await asyncio.to_thread(
+        ScriptExtractTaskModel.create,
+        task_id, int(user_id), C.STAGE_FRAMES, worker_id, C.LEASE_SECONDS,
+    )
 
     # 惰性清理过期记录（含失联 running），防表膨胀；失败不影响任务创建
     try:
@@ -742,9 +793,36 @@ async def create_extract_task(
         _run_extract_task(
             task_id, video_path, auth_token, max_frames, frame_height,
             model=model, model_id=model_id, vendor_id=vendor_id,
+            worker_id=worker_id,
         )
     )
     _BG_TASKS.add(bg_task)
     bg_task.add_done_callback(_BG_TASKS.discard)
     logger.info("[script-extract] 任务创建 task=%s user=%s video=%s", task_id, user_id, video_path)
     return task_id, None
+
+
+async def release_orphan_tasks_on_startup() -> int:
+    """服务启动时释放「执行进程已不存在」的 running 提取任务，返回释放条数。
+
+    服务重启会打断正在跑的提取任务（asyncio 后台任务随进程消失），但 DB 里的
+    running 记录仍在，占住单飞锁 —— 用户提交新视频时被拒（409「已有剧本提取
+    任务进行中，请等待完成后再试」），要等满 TTL（30 分钟）才自然释放。
+
+    启动时清理让重启后立即可用。只释放能确认执行进程已不存在的记录：无有效
+    租约的，或租约仍有效但按 worker_id 探测到其进程已不存在的。无法确认的
+    （gunicorn 多 worker 部署下其他 worker 的任务、多主机部署下别的主机的进程）
+    一律不动，它们仍在正常执行。
+    """
+    try:
+        released = await asyncio.to_thread(
+            ScriptExtractTaskModel.release_orphan_running_tasks,
+            "服务已重启，任务已中断，请重新提取",
+            C.TASK_TTL_SECONDS,
+        )
+    except Exception:
+        logger.exception("[script-extract] 启动清理残留任务失败")
+        return 0
+    if released:
+        logger.info("[script-extract] 启动清理残留 running 任务 %s 条", released)
+    return released

@@ -48,6 +48,7 @@ P0 以规则预检为主；LLM 语义质检可后续打开 `use_llm=True`。
 - `enable_qc=false`：跳过 `_validate_segment` 和 `qc_agent`，可解析结果直接保存为段检查点；网络、超时和 JSON 解析失败仍按基础容错规则重试。
 - `enable_qc=true`：两套检查都执行且不短路，错误合并后一次性反馈给下一轮 LLM。
 - `qc_max_rounds` 只限制已经获得可解析结果后的质检修正轮数，不吞掉网络调用重试预算。
+- 两条任务创建入口（`server.py`、`api/storyboard.py`）在 `enable_qc=false` 时都会把 `qc_max_rounds` 强制置为 1，与请求里填写的值无关。效果模式的段仍会执行企业版策略的确定性校验（`validate_segment_result`，含 `three_code_missing`、`spatial_*` 等），其 error 在 `qc_max_rounds=1` 下**首次失败即达到上限并强制采用**，没有修正轮；修正轮数只在 `enable_qc=true` 时生效。（2026-11-24 故事板 18 分镜 6/7/8：这条路径放行了 3 条 `three_code_missing`，见下文「three_scene_code 缺失诊断」。）
 
 ### 质检重试日志
 
@@ -58,7 +59,23 @@ P0 以规则预检为主；LLM 语义质检可后续打开 `use_llm=True`。
 
 原有 `script_parser_{timestamp}_02_user_prompt.txt` 继续保存最终完整用户提示词。文件统一使用 UTF-8，日志不写入 `auth_token`、请求头或其他认证信息；关闭解析日志或没有重试上下文时不会生成上述两个 `_03` 文件。
 
+每次调用另存 `script_parser_{timestamp}_04_meta.json`（响应与推理内容长度、`finish_reason`、实际 `max_tokens`）和 `script_parser_{timestamp}_04b_reasoning.txt`（模型推理内容，有才生成）；解析总结 `_00_SUMMARY.txt` 的 Max Tokens 取实际调用值。`finish_reason=length` 表示输出被 `max_tokens` 截断，可据此区分「模型没写」与「写了但被截断」。
+
 段级业务校验失败后，下一轮会携带最近一次可解析的当前段完整 JSON，不再使用 `{}` 丢失上一轮结果。重试输出必须包含 `characters`、`locations`、`props`、`spatial_world` 和 `shot_groups`。
+
+### three_scene_code 缺失诊断
+
+效果模式拆分要求 LLM 每镜输出 `three_scene_code`——它承载的是人物站位/走位、手持道具和 `setCamera`；场景布景在场景的权威 3D 布景世界里，不由拆分生成。2026-11-24 故事板 18 分镜 6/7/8：某段 LLM 整段未输出该字段，段校验报 `three_code_missing` 后仍被强制采用发布，而提示词正文、原始响应、推理过程都没有落盘，事后无法判定漏写诱因。事后用库内数据重建当时的提示词，实测到三个提示词侧因素——「必须严格按照」的 JSON 输出示例不含该字段、权威世界小节与上一镜代码各被重复注入两遍、段首镜要不要 `startScene` 的规则互相矛盾——已于同日修复（见 [3D 空间预览设计](spatial_3d_preview_design.md) §2.2）。为此在 `llm/script_parser.py` 加了两层日志，触发条件与 3D 条款注入同源（`_three_code_requested`：效果模式且「生成 3D 导演台」开启；其余调用不产生任何日志）：
+
+1. **形态摘要**（每次调用一条 INFO，前缀 `[split-three-diag]`，值为 JSON）：
+   - `prompt`：system / user 提示词长度、3D 条款块长度、条款起点到 user prompt 结尾的距离、system prompt 与 JSON 输出示例是否提及 `three_scene_code`、是否带上一镜代码及其长度、注入的权威世界清单、是否有上游 handoff、尾部摘要镜数、场景参考图张数；
+   - `response`：响应长度、推理内容长度、结束原因；
+   - `shots` / `missing_shots`：逐镜代码字符数，以及缺代码的镜。
+2. **缺代码现场快照**（仅当本段有镜缺代码时写）：一条 WARNING 指出缺代码的镜，并在 `logs/script_parser/three_code_missing/`（`ThreeCodeDiagConstants.SNAPSHOT_SUBDIR`，`config/three_scene_constants.py`）写入前缀为 `task{任务}_{段}_{时间戳}_` 的 `meta.json`、`system_prompt.txt`、`user_prompt.txt`（纯文字，不含 base64 图）、`response.txt`、`reasoning.txt`（有推理内容才生成）。
+
+快照**不受** `DIAGNOSTIC_LOGGING_ENABLED` 门控——只在出错时写，量小；单文件超过 `SNAPSHOT_MAX_CHARS` 时截断并标注原长。日志与快照都不写入 `auth_token`；落盘在线程中执行，失败只记 WARNING，不影响解析结果。
+
+诊断只记录、不改变放行行为：缺代码的段仍由段校验裁决（见「质检耗尽」）。
 
 ## 角色提示词硬门禁
 
@@ -108,3 +125,5 @@ P0 以规则预检为主；LLM 语义质检可后续打开 `use_llm=True`。
 对于升级前已经因 `segment_qc_failed` 留下的耗尽检查点，只要其中存在完整的 `parsed_result_json`，调度器会直接强制接纳该候选，不再额外调用 LLM，也不会再次进入同一暂停状态。
 
 强制接纳只适用于“已经获得合法候选，但普通业务质检仍未通过”。角色提示词硬门禁、模型超时、调用异常、认证失败、用户取消或没有合法 JSON 候选时，仍按各自的重试和暂停规则处理。
+
+`three_code_missing` 属于会被强制采用的普通校验 error：该镜落库后没有 `three_scene_code`，3D 预览退回旧版 `spatial_layout` 示意图（不叠加场景世界），生图也拿不到 3D 截图参考与构图指令。发生时解析层会落现场快照，见「three_scene_code 缺失诊断」；前端会在分镜卡与 3D 预览弹窗里把这类分镜明确标成「缺 3D 代码」，见 [3D 空间预览设计](spatial_3d_preview_design.md) §19。

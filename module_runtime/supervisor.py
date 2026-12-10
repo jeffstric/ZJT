@@ -31,7 +31,7 @@ from config.constant import (
     USER_MODULE_SUPERVISOR_TOKEN_ENV_NAME,
     USER_MODULE_DB_OPERATION_TIMEOUT_SECONDS,
 )
-from module_runtime.manifest import compute_release_digest, load_manifest
+from module_runtime.manifest import load_manifest, release_digest_matches
 from module_runtime.compatibility import assert_manifest_compatible
 from module_runtime.health_security import (
     release_validation_safe_message,
@@ -175,16 +175,18 @@ class RunnerManager:
             if existing and existing.process.returncode is None:
                 return existing
             release_path = self._resolve_release_path(descriptor)
-            manifest, digest = await asyncio.wait_for(
+            manifest, digest_matches = await asyncio.wait_for(
                 asyncio.gather(
                     asyncio.to_thread(load_manifest, release_path / "manifest.json"),
-                    asyncio.to_thread(compute_release_digest, release_path),
+                    asyncio.to_thread(
+                        release_digest_matches, release_path, descriptor.code_digest
+                    ),
                 ),
                 timeout=USER_MODULE_RUNNER_HEALTH_TIMEOUT_SECONDS,
             )
             if manifest.module_id != descriptor.module_id or manifest.version != descriptor.version:
                 raise ValueError("Release 描述与 manifest 身份不一致")
-            if manifest.code_digest != descriptor.code_digest or digest != descriptor.code_digest:
+            if manifest.code_digest != descriptor.code_digest or not digest_matches:
                 raise ValueError("Release 描述与文件摘要不一致")
             await asyncio.wait_for(
                 asyncio.to_thread(assert_manifest_compatible, manifest),

@@ -4,6 +4,7 @@
  * 标记与画布分镜节点一致，「@首帧图片」不能命中「@首帧图」。
  * 前端插入的标记带唯一短 id 后缀（@首帧图:1c88f7a9），服务端正则同样可消费。
  */
+import { spliceMention } from './mention_filter.js';
 
 const FIRST_MENTION_RE = /@首帧图(?::[0-9a-f]{8})?(?![0-9a-f:\u4e00-\u9fff])/g;
 const LAST_MENTION_RE = /@尾帧图(?::[0-9a-f]{8})?(?![0-9a-f:\u4e00-\u9fff])/g;
@@ -134,20 +135,23 @@ export function resolveSubmitFrameUrls({
     };
 }
 
-/** 在光标处插入 @名称 。光标无效时接到末尾。 */
-export function insertChatMention(value, caret, name) {
+/** 在光标处插入 @名称 。光标无效时接到末尾。
+ *  endCaret 是 @ 之后已输入的筛选词终点，传入时连同筛选词一起替换
+ *  （否则筛选过的文字会残留在插入的标记后面，见 mention_filter.js）。 */
+export function insertChatMention(value, caret, name, endCaret) {
     const label = name == null ? '' : String(name);
-    const token = `@${label} `;
     const text = value == null ? '' : String(value);
     let pos = text.length;
     if (caret != null && caret !== '') {
         const parsed = Number(caret);
         if (Number.isFinite(parsed) && parsed >= 0 && parsed <= text.length) pos = parsed;
     }
-    return {
-        value: text.slice(0, pos) + token + text.slice(pos),
-        caret: pos + token.length,
-    };
+    let end = pos;
+    if (endCaret != null && endCaret !== '') {
+        const parsedEnd = Number(endCaret);
+        if (Number.isFinite(parsedEnd) && parsedEnd >= pos && parsedEnd <= text.length) end = parsedEnd;
+    }
+    return spliceMention(text, pos, end, label);
 }
 
 export function frameMentionErrorMessage(code, translate) {

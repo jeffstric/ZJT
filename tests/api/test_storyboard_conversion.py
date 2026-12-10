@@ -207,7 +207,7 @@ def test_build_workflow_data_carries_assets():
 
     storyboard = SimpleNamespace(
         id=4, title='测试板', world_id=1, workflow_ratio='16:9', style='写实',
-        style_reference_image='', composition_preference='',
+        style_reference_image='',
         script_id=None,
     )
     scenes = [
@@ -361,10 +361,138 @@ def test_assemble_sync_payload_structure_and_selection():
     assert payload2['scenes'][0]['selected_first_frame_url'] == 'https://cdn/f1a.png'
 
 
+def test_assemble_sync_payload_carries_three_scene_code():
+    """S→W 已关联同步包必须透传 3D 空间代码。
+
+    已关联画布不再重建分镜帧（to-workflow 直接返回既有画布），同步包若不带
+    three_scene_code，故事板拆分产出的 3D 空间永远进不了画布，分镜帧的
+    「创建导演台（3D 空间）」按钮不渲染（web/js/director_stage_from_storyboard.js
+    依赖 shotJson.three_scene_code）。seq_start 口径与一次性转换一致
+    （_location_segment_start_ids：location 变更 / 代码带 startScene）。
+    """
+    from api.storyboard_conversion import _assemble_sync_payload
+
+    scenes = [
+        # 段首镜（新段，代码无 startScene）→ seq_start 由 location 变更判定
+        {'id': 41, 'source_shot_key': 's001', 'prompt_json': {
+            'location': {'id': 6929},
+            'three_scene_code': (
+                "makeActor('苏敏', 0.85, 0.3, {facing: -90});\n"
+                'setCamera(0, 1.45, -1, 0.8, 0.8, 0.3, 40);'
+            ),
+        }},
+        # 同段后续镜：无资产、仅增量代码 → 也要进包
+        {'id': 42, 'source_shot_key': 's002', 'prompt_json': {
+            'location': {'id': 6929},
+            'three_scene_code': 'setCamera(0.16, 1.5, -1.77, -0.7, 1, 0.3, 42);',
+        }},
+        # location 变更 → 新段起点
+        {'id': 43, 'source_shot_key': 's003', 'prompt_json': {
+            'location': {'id': 7001},
+            'three_scene_code': "makeActor('林砚', 0, 0, {});",
+        }},
+        # 无代码且无资产 → 不进包
+        {'id': 44, 'source_shot_key': 's004', 'prompt_json': {'location': {'id': 7001}}},
+    ]
+
+    payload = _assemble_sync_payload(scenes, [])
+    assert [s['source_shot_key'] for s in payload['scenes']] == ['s001', 's002', 's003']
+    assert 'makeActor' in payload['scenes'][0]['three_scene_code']
+    assert payload['scenes'][0]['three_scene_seq_start'] is True
+    assert payload['scenes'][1]['three_scene_seq_start'] is False
+    assert payload['scenes'][2]['three_scene_seq_start'] is True
+    # 同源校验材料：来源标记 + 描述文本（前端 isSameSourceFrame 用）
+    assert [s['sb_scene_id'] for s in payload['scenes']] == [41, 42, 43]
+    texts = payload['scenes'][1]['match_texts']
+    assert 'setCamera(0.16, 1.5, -1.77, -0.7, 1, 0.3, 42);' not in texts   # 代码不是匹配文本
+    assert '' in texts                                                      # 无 video_prompt/scene_desc/title
+
+
+def test_assemble_sync_payload_three_scene_code_accepts_json_string():
+    """prompt_json 仍是 JSON 字符串（未解析）时 3D 代码与段起点判定同样生效。"""
+    import json
+
+    from api.storyboard_conversion import _assemble_sync_payload
+
+    scenes = [
+        {'id': 51, 'source_shot_key': 's001', 'video_prompt': '镜头推进',
+         'prompt_json': json.dumps({
+             'location': {'id': 6929},
+             'three_scene_code': 'setCamera(0, 1.5, 2, 0, 1, 0, 40);',
+         }, ensure_ascii=False)},
+    ]
+    payload = _assemble_sync_payload(scenes, [])
+    assert len(payload['scenes']) == 1
+    assert payload['scenes'][0]['three_scene_code'].startswith('setCamera')
+    assert payload['scenes'][0]['three_scene_seq_start'] is True
+    assert payload['scenes'][0]['match_texts'][0] == '镜头推进'
+
+
+def test_scene_to_shot_marks_source_scene_id():
+    """一次性转换给分镜帧打来源标记 sb_scene_id（已关联同步的同源判定依据）。"""
+    from api.storyboard_conversion import _scene_to_shot
+
+    shot, _, _ = _scene_to_shot({
+        'id': 77, 'title': '分镜1', 'duration': 4,
+        'prompt_json': {}, 'source_shot_key': 's001', 'dialogues': [],
+    }, 1, {})
+    assert shot['sb_scene_id'] == 77
+
+
+def test_scene_to_shot_carries_location_world():
+    """布景世界（location 行）随 shotJson 透传：导演台重放的 seed。
+
+    新拆分产物把 startScene + makeStage 上提到 location 行，分镜 prompt_json 只剩
+    段内增量 + setCamera——不带布景世界，导演台只能还原人偶与机位、没有场景体块。
+    """
+    from api.storyboard_conversion import _scene_to_shot
+
+    world = (
+        "startScene('审讯室');\n"
+        "makeStage('地面', 3.5, 4.0, 0, 0, {h: 0.02, color: 0x24282a});\n"
+        "setAnchor('default', 0, 1.6, -1.575, 0.1, 1.2, 1.7, 45);"
+    )
+    scene = {
+        'id': 81, 'title': '分镜1', 'duration': 4,
+        'prompt_json': {'three_scene_code': 'setCamera(0, 1.5, 2, 0, 1, 0, 40);'},
+        'source_shot_key': 's001', 'dialogues': [],
+    }
+    shot, _, _ = _scene_to_shot(scene, 1, {}, world_code=world)
+    assert shot['three_scene_world'] == world
+    assert shot['three_scene_code'] == 'setCamera(0, 1.5, 2, 0, 1, 0, 40);'
+
+    # 未传布景世界（读库失败/无 location）→ 不带字段，导演台退化为只有人偶+机位
+    shot2, _, _ = _scene_to_shot(scene, 1, {})
+    assert 'three_scene_world' not in shot2
+
+
+def test_assemble_sync_payload_carries_location_world():
+    """已关联同步包同样带布景世界（否则补了 3D 代码也没有场景体块）。"""
+    from api.storyboard_conversion import _assemble_sync_payload
+
+    world = "startScene('审讯室');\nmakeStage('审讯桌', 1.0, 2.2, 0, 0.3, {h: 0.75});"
+    scenes = [
+        {'id': 91, 'source_shot_key': 's001', 'prompt_json': {
+            'location': {'id': 6929},
+            'three_scene_code': 'setCamera(0, 1.5, 2, 0, 1, 0, 40);',
+        }},
+        # 无分镜代码、只有布景世界 → 也要进包
+        {'id': 92, 'source_shot_key': 's002', 'prompt_json': {'location': {'id': 6929}}},
+    ]
+    payload = _assemble_sync_payload(scenes, [], {6929: world})
+    assert [s['source_shot_key'] for s in payload['scenes']] == ['s001', 's002']
+    assert payload['scenes'][0]['three_scene_world'] == world
+    assert payload['scenes'][1]['three_scene_world'] == world
+
+    # 不传 location_worlds（调用方未预取）→ 不带字段
+    payload2 = _assemble_sync_payload(scenes, [])
+    assert 'three_scene_world' not in payload2['scenes'][0]
+
+
 def _multi_asset_storyboard():
     storyboard = SimpleNamespace(
         id=6, title='多资产板', world_id=1, workflow_ratio='16:9', style='',
-        style_reference_image='', composition_preference='', script_id=None,
+        style_reference_image='', script_id=None,
     )
 
     def scene(sid):
@@ -473,7 +601,7 @@ def test_build_workflow_data_generates_timeline_pillars():
 
     storyboard = SimpleNamespace(
         id=5, title='柱子板', world_id=1, workflow_ratio='16:9', style='',
-        style_reference_image='', composition_preference='', script_id=None,
+        style_reference_image='', script_id=None,
     )
 
     def scene(sid, act, duration):
@@ -572,3 +700,71 @@ def test_reverse_conversion_preserves_three_scene_code():
     payloads = build_storyboard_scenes_from_parsed_script(parsed)
     assert len(payloads) == 1
     assert payloads[0]['prompt']['three_scene_code'] == code
+
+
+# --------------------- location 段起点判定（导演台 seq_start） ---------------------
+
+def _seg_scene(scene_id, code, location_id=None):
+    prompt = {'three_scene_code': code}
+    if location_id is not None:
+        prompt['location'] = {'id': location_id}
+    return {'id': scene_id, 'prompt_json': prompt}
+
+
+CODE = "makeActor('甲', 0, -1, {facing: 0});\nsetCamera(0.1, 1.6, -3.8, 0.6, 1.3, 4, 45);"
+
+
+def test_segment_starts_legacy_none_location_follows_previous():
+    """存量/未资产化镜（location.id 全 None）跟随前段，只有首镜是段起点。
+
+    回归（2026-12-09 修复）：此前用 prev_location_id is None 当起点条件，而
+    prev 只在非 None 时推进——None 序列里每镜都判段首，与预览读侧
+    （_build_location_segment_map「跟随前段」）矛盾，导演台链式站位继承断裂。
+    """
+    from api.storyboard_conversion import _location_segment_start_ids
+
+    scenes = [_seg_scene(i, CODE) for i in range(1, 5)]  # location 全 None
+    starts = _location_segment_start_ids(scenes)
+    assert starts == {1: True, 2: False, 3: False, 4: False}
+
+
+def test_segment_starts_code_gap_breaks_chain():
+    """无代码镜是链边界：边界后的首个有码镜重新判段首。"""
+    from api.storyboard_conversion import _location_segment_start_ids
+
+    scenes = [
+        _seg_scene(1, CODE),                    # 段首
+        {'id': 2, 'prompt_json': {}},           # 无代码镜：链边界
+        _seg_scene(3, CODE),                    # 重新段首
+        _seg_scene(4, CODE),                    # 跟随
+    ]
+    starts = _location_segment_start_ids(scenes)
+    assert starts == {1: True, 2: False, 3: True, 4: False}
+
+
+def test_segment_starts_location_change_and_none_transition():
+    """有 location 的镜按变更切段；None→5 切段、5→None 跟随（与读侧逐条对齐）。"""
+    from api.storyboard_conversion import _location_segment_start_ids
+
+    scenes = [
+        _seg_scene(1, CODE),                    # None：首镜段首
+        _seg_scene(2, CODE, location_id=5),     # None→5：新段
+        _seg_scene(3, CODE),                    # 5→None：跟随段 2
+        _seg_scene(4, CODE, location_id=7),     # None→7：新段
+        _seg_scene(5, CODE, location_id=7),     # 7→7：跟随
+    ]
+    starts = _location_segment_start_ids(scenes)
+    assert starts == {1: True, 2: True, 3: False, 4: True, 5: False}
+
+
+def test_segment_starts_explicit_start_scene_wins():
+    """代码显式 startScene（旧数据口径）：任意镜出现即新段。"""
+    from api.storyboard_conversion import _location_segment_start_ids
+
+    legacy = "startScene(6, 4, {wall: '#ddd'});\n" + CODE
+    scenes = [
+        _seg_scene(1, CODE, location_id=5),
+        _seg_scene(2, legacy, location_id=5),   # 同 location 但显式 startScene
+    ]
+    starts = _location_segment_start_ids(scenes)
+    assert starts == {1: True, 2: True}

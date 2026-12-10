@@ -81,12 +81,12 @@
 
 ## 五、部分分镜字幕查看不到：根因调查（问题 3，**待确认，未实施**）
 
-### 根因 1：字幕与视频的"分镜时长"口径不一致 → 后续字幕整体错位
-- 视频合成 `build_merged_video`：`span = max(sc.duration, 2.0)`（短于 2s 的分镜
-  实际渲染 2s）；
-- 字幕轴 `build_subtitle_cues`：`span = sc.duration or 2.0`（0.5s 的分镜只排 0.5s）；
-- 一旦存在 duration < 2s 的分镜，**该镜之后所有字幕 cue 时间提前**，字幕出现在
-  前一镜画面上、本镜没字幕，且越往后错位越大。
+### 根因 1：字幕与视频的"分镜时长"口径不一致 → 后续字幕整体错位（已于 2026-12-08 修复）
+- 旧行为：视频合成 `build_merged_video` 使用 `max(sc.duration, 2.0)`，而字幕轴
+  `build_subtitle_cues` 只在 duration 为空/≤0 时用 2s；duration=0.5s 的分镜只排 0.5s，
+  导致其后所有字幕 cue 提前。
+- 修复：字幕轴统一使用 `max(scene.duration, 2.0)`；视频导出还会把
+  `clip_to_audio_duration=false` 时解析出的实际 span 回写 plan，供字幕直接复用。
 
 ### 根因 2：对白超出分镜时长被静默丢弃 → 该对白完全没字幕
 `build_subtitle_cues` 逐条对白推进 `t_local`，`remaining = span - t_local` 用尽即
@@ -101,11 +101,11 @@
 `fit_pages_to_duration` 在窗口 < 0.8s×页数 时只保留第一页并加省略号，观感为
 "字幕只有半句/看不到全文"。
 
-### 待确认的修复方案
-1. **统一口径（必修，小改动）**：`build_subtitle_cues` 的每镜 span 改为
-   `max(duration, 2.0)`，与视频合成一致；或由 `build_merged_video` 把实际用的
-   per-scene spans 传入字幕构建，从根上消除两处各算各的。
-2. **对白超出 span 不再静默丢弃（必修）**：本镜所有对白按音频实际总时长延伸
+### 修复方案与状态
+1. **统一口径（已修复，2026-12-08）**：`build_subtitle_cues` 的每镜 span 改为
+   `max(duration, 2.0)`；`build_merged_video` 同时把实际使用的 per-scene span
+   回写 plan，字幕构建直接复用，避免两处各算各的。
+2. **对白超出 span 不再静默丢弃（待处理）**：本镜所有对白按音频实际总时长延伸
    字幕窗口（字幕窗口以"音频总长"为准，而不是 scene.duration），即声音播到哪、
    字幕跟到哪；同时保留 video span 补齐逻辑不变。
 3. **smart 模式缓解（已随本次上线）**：ASR 直接量测 wav 真实时间轴，

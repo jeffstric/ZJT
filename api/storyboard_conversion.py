@@ -29,6 +29,7 @@ from api.storyboard import (
     resolve_storyboard_create_ratio,
     _compact_join,
 )
+from services.storyboard_reference_prompt_service import normalize_character_mention_tokens
 from config.constant import Edition, Action
 from config.unified_config import SceneVideoType
 from model.storyboard import (
@@ -47,7 +48,13 @@ from model.video_workflow import VideoWorkflowModel
 from model.character import CharacterModel
 from model.world import WorldModel
 from model.script import ScriptModel
-from services.storyboard_spatial import is_sequence_start_code, normalize_three_scene_code
+from services.storyboard_spatial import (
+    aspect_from_ratio,
+    is_available as is_spatial_available,
+    is_sequence_start_code,
+    normalize_three_scene_code,
+    repair_code_sequence,
+)
 from utils.resource_access import (
     ensure_resource_access,
     ensure_world_access,
@@ -558,14 +565,34 @@ def _sync_assets_to_existing_storyboard(storyboard_id: int, workflow) -> int:
     return total_inserted
 
 
-def _assemble_sync_payload(scenes: List[Dict], assets: List[Dict]) -> Dict:
-    """故事板 → 画布的增量同步资产包（纯函数，供前端合并）。
+def _assemble_sync_payload(
+    scenes: List[Dict],
+    assets: List[Dict],
+    location_worlds: Optional[Dict[int, str]] = None,
+) -> Dict:
+    """故事板 → 画布的增量同步包（纯函数，供前端合并）。
 
     scenes: list_by_storyboard 行（含 selected_*_id、first_frame_url/last_frame_url/
-    video_url、source_shot_key）；assets: list_storyboard_assets 行。
+    video_url、source_shot_key、prompt_json）；assets: list_storyboard_assets 行；
+    location_worlds: {location_id: 布景世界代码}（调用方预取，保持本函数无 DB 依赖）。
     URL 统一可用过滤 + 相对化 + 去重（与 S→W 一次性转换同口径）；无资产也
-    无选中的场景不进包。选中 URL 优先按资产 id 匹配，匹配不到回退场景的
-    选中 URL 列（list_by_storyboard 已带 ai_tools 兜底）。
+    无选中、且无 3D 空间代码的场景不进包。选中 URL 优先按资产 id 匹配，
+    匹配不到回退场景的选中 URL 列（list_by_storyboard 已带 ai_tools 兜底）。
+
+    3D 空间（three_scene_code / three_scene_seq_start / three_scene_world）与
+    一次性转换同口径透传（见 _scene_to_shot）：已关联画布不再重建分镜帧，若不
+    同步这些字段，故事板拆分产出的 3D 空间永远进不了画布，分镜帧的「创建导演台
+    （3D 空间）」按钮不渲染（web/js/director_stage_from_storyboard.js 依赖
+    shotJson.three_scene_code）；布景世界（location 行）缺失时导演台只有人偶与
+    机位、没有场景体块。
+
+    **同源校验由前端执行**：3D 空间是分镜级空间语义，只能回写到「由该故事板
+    场景转换而来」的画布分镜帧。画布先于故事板拆分存在时，两边是两套独立
+    拆分产物——shot_id 可能相同也可能错位 1~2 镜、内容完全不同（实测画布 304
+    与故事板 138：21 镜描述全不一致），盲目按 shot_id / shot_number 回写会把
+    A 镜的站位机位套到 B 镜。因此包内带 sb_scene_id（来源标记，一次性转换写入
+    shotJson.sb_scene_id）与 match_texts（video_prompt / scene_desc / title，
+    供存量无标记帧做文本同源校验），前端不通过校验则跳过 3D 并提示用户。
     """
     assets_by_scene: Dict[int, Dict[str, List[Dict]]] = {}
     seen_urls: set = set()
@@ -581,6 +608,14 @@ def _assemble_sync_payload(scenes: List[Dict], assets: List[Dict]) -> Dict:
             str(row.get('asset_type') or ''), []).append({'id': row.get('id'), 'url': url})
 
     out_scenes = []
+    # 段起点口径与一次性转换一致（_location_segment_start_ids）：导演台按
+    # three_scene_seq_start 切段重放，新拆分产物无 startScene 时按 location 变更判段。
+    # 该函数只认 dict 形态的 prompt_json，这里先归一化（list_by_storyboard 已解析，
+    # 其他调用方可能仍是 JSON 字符串）
+    segment_ids = _location_segment_start_ids([
+        {**scene, 'prompt_json': _load_json_field(scene.get('prompt_json'))}
+        for scene in (scenes or [])
+    ])
     for scene in scenes or []:
         key = str(scene.get('source_shot_key') or '').strip()
         if not key:
@@ -596,10 +631,24 @@ def _assemble_sync_payload(scenes: List[Dict], assets: List[Dict]) -> Dict:
             return _relativize_asset_url(str(fallback_url or '').strip())
 
         last_frame_url = _relativize_asset_url(str(scene.get('last_frame_url') or '').strip())
-        if not first_frames and not videos and not last_frame_url:
+        # 3D 空间代码（与 _scene_to_shot 同口径：normalize + 段起点标记）
+        prompt_json = _load_json_field(scene.get('prompt_json'))
+        three_code = normalize_three_scene_code(prompt_json.get('three_scene_code'))
+        world_code = normalize_three_scene_code(
+            (location_worlds or {}).get(_scene_location_id(scene) or 0, ''))
+        if not first_frames and not videos and not last_frame_url and not three_code and not world_code:
             continue
-        out_scenes.append({
+        entry = {
             'source_shot_key': key,
+            # 同源校验材料：sb_scene_id 对应一次性转换写入的 shotJson.sb_scene_id；
+            # match_texts 供存量无标记帧按描述文本比对（转换产物 description =
+            # video_prompt or scene_desc or title，见 _scene_to_shot）
+            'sb_scene_id': scene.get('id'),
+            'match_texts': [
+                str(scene.get('video_prompt') or '').strip(),
+                str(prompt_json.get('scene_desc') or '').strip(),
+                str(scene.get('title') or '').strip(),
+            ],
             'first_frames': first_frames,
             'videos': videos,
             'selected_first_frame_url': _selected_url(
@@ -607,7 +656,16 @@ def _assemble_sync_payload(scenes: List[Dict], assets: List[Dict]) -> Dict:
             'selected_video_url': _selected_url(
                 'video', scene.get('selected_video_id'), scene.get('video_url')),
             'last_frame_url': last_frame_url,
-        })
+        }
+        if three_code:
+            entry['three_scene_code'] = three_code
+            entry['three_scene_seq_start'] = bool(
+                segment_ids.get(int(scene.get('id') or 0), False)
+                or is_sequence_start_code(three_code)
+            )
+        if world_code:
+            entry['three_scene_world'] = world_code
+        out_scenes.append(entry)
     return {'scenes': out_scenes}
 
 
@@ -616,7 +674,7 @@ def _build_sync_asset_payload(storyboard) -> Dict:
     后合并——画布保存是前端整体覆盖写，后端直写会被下一次 autoSave 回滚）。"""
     scenes = StoryboardSceneModel.list_by_storyboard(storyboard.id)
     assets = StoryboardSceneAssetModel.list_storyboard_assets(storyboard.id)
-    return _assemble_sync_payload(scenes, assets)
+    return _assemble_sync_payload(scenes, assets, _load_location_worlds(scenes))
 
 
 def _resolve_int(value) -> Optional[int]:
@@ -679,7 +737,6 @@ def _convert_workflow_to_storyboard(workflow, user_id: int) -> Dict:
             style=workflow.style or defaults['style'],
             style_reference_image=workflow.style_reference_image or defaults['style_reference_image'],
             workflow_ratio=workflow_ratio,
-            composition_preference=defaults['composition_preference'],
         )
         scene_count = _create_scenes_with_assets(sb_id, user_id, payloads, assets)
     return {'storyboard_id': sb_id, 'created': True, 'scene_count': scene_count}
@@ -734,8 +791,25 @@ def _load_json_field(value) -> Dict:
     return value if isinstance(value, dict) else {}
 
 
-def _scene_to_shot(scene: Dict, shot_number: int, characters: Dict[int, str]) -> Tuple[Dict, List[Dict], List[Dict]]:
-    """故事板场景 → 工作流 shotJson。返回 (shot, script_props, db_character_info)。"""
+def _scene_to_shot(
+    scene: Dict,
+    shot_number: int,
+    characters: Dict[int, str],
+    segment_start: bool = False,
+    world_code: str = '',
+) -> Tuple[Dict, List[Dict], List[Dict]]:
+    """故事板场景 → 工作流 shotJson。返回 (shot, script_props, db_character_info)。
+
+    segment_start：本镜是否 location 段起点（_location_segment_start_ids，
+    startScene 旧口径 ∪ location 变更新口径）——导演台前端按
+    three_scene_seq_start 切段重放，新拆分产物无 startScene 时不带它。
+
+    world_code：本镜 location 的布景世界代码（location.three_scene_code，由
+    调用方经 _load_location_worlds 预取后传入，保持本函数无 DB 依赖）。新拆分
+    产物把布景（startScene + makeStage/makeProp）上提到 location 行，分镜
+    prompt_json 只剩段内增量 + setCamera——不带布景世界，导演台只能还原人偶与
+    机位、没有场景体块（见 docs/video/director_stage_node.md）。
+    """
     prompt_json = _load_json_field(scene.get('prompt_json'))
     video_config = _load_json_field(scene.get('video_config_json'))
     location = prompt_json.get('location') or {}
@@ -788,7 +862,13 @@ def _scene_to_shot(scene: Dict, shot_number: int, characters: Dict[int, str]) ->
             'props_db_id': p.get('db_id') or p.get('props_db_id') or prop_id,
         })
 
-    scene_desc = str(prompt_json.get('scene_desc') or '').strip()
+    mention_names = [name for name in (characters or {}).values() if name]
+    scene_desc = normalize_character_mention_tokens(
+        str(prompt_json.get('scene_desc') or '').strip(), mention_names,
+    )
+    video_prompt = normalize_character_mention_tokens(
+        str(scene.get('video_prompt') or '').strip(), mention_names,
+    )
     shot = {
         # 沿用场景原 source_shot_key（拆分/工作流来源）保证键稳定可追溯；
         # 手工场景无 key 时用 sb_{scene_id}（sb_ 前缀避免与拆分 shot_id 冲突）
@@ -800,7 +880,7 @@ def _scene_to_shot(scene: Dict, shot_number: int, characters: Dict[int, str]) ->
         'shot_type': video_config.get('shot_type') or '',
         'camera_angle': video_config.get('camera_angle') or '',
         'camera_movement': video_config.get('camera_movement') or '',
-        'description': scene.get('video_prompt') or scene_desc or scene.get('title') or '',
+        'description': video_prompt or scene_desc or scene.get('title') or '',
         'scene_detail': scene_desc,
         # 携带场景显式类型（含用户手动切换的数字人/视频选择）：
         # 反向转换时 resolve_scene_video_type 经 _explicit_video_type 优先采信，
@@ -813,17 +893,185 @@ def _scene_to_shot(scene: Dict, shot_number: int, characters: Dict[int, str]) ->
         'props_present': [str(p['id']) for p in script_props if p['id'] is not None],
         'characters_present': [str(info['db_character_id']) for info in db_character_info],
         'db_character_info': db_character_info,
+        # 来源标记：画布分镜帧由哪个故事板场景转换而来。已关联画布的增量同步
+        # 凭它判定「同源」才回写 3D 空间（不同源的两套拆分会张冠李戴，见
+        # _assemble_sync_payload）
+        'sb_scene_id': scene.get('id'),
     }
     # 3D 空间透传：效果模式分镜的 three.js 场景代码随 shotJson 进入工作流
     # 分镜帧，供「打开导演台」按增量链重放还原该镜空间（体块/站位/机位）。
-    # 序列首镜标记与 spatial-previews 的 is_sequence_start 同一判定，
-    # 前端重放切段不猜语义；反向转换经 build_storyboard_scenes_from_parsed_script
-    # 原样回写 prompt_json.three_scene_code，往返稳定。
+    # 序列首镜标记：旧数据 = 代码带 startScene；新拆分产物（startScene 已
+    # 剥离）= location 变更段起点（segment_start 参数，见
+    # _location_segment_start_ids）。前端重放切段不猜语义；反向转换经
+    # build_storyboard_scenes_from_parsed_script 原样回写
+    # prompt_json.three_scene_code，往返稳定。
     three_code = normalize_three_scene_code(prompt_json.get('three_scene_code'))
     if three_code:
         shot['three_scene_code'] = three_code
-        shot['three_scene_seq_start'] = is_sequence_start_code(three_code)
+        shot['three_scene_seq_start'] = bool(
+            segment_start or is_sequence_start_code(three_code)
+        )
+    # 布景世界（location 行）：导演台重放的 seed——先跑世界再跑分镜链，场景体块
+    # （makeStage）与初始站位才完整。只读展示，导演台不提供体块编辑
+    world = normalize_three_scene_code(world_code)
+    if world:
+        shot['three_scene_world'] = world
     return shot, script_props, db_character_info
+
+
+def _location_segment_start_ids(scenes: List[Dict]) -> Dict[int, bool]:
+    """按故事板顺序判定每镜是否 location 段起点（导演台 seq_start 用）。
+
+    段口径与 spatial-previews 读侧（api/storyboard._build_location_segment_map）
+    逐条对齐（location_3d_space_design.md §2.3）：
+    - 代码显式 startScene（旧数据口径，任意镜出现即新段）；
+    - 新拆分产物（startScene 已剥离）：本镜 prompt_json.location.id ≠ 前一镜；
+    - 无 location 行且无 startScene 的镜**跟随前段**（不因 location 缺失切段）。
+
+    2026-12-09 修复：此前用「prev_location_id is None」当起点条件，而
+    prev 只在 location 非 None 时推进——存量/未资产化分镜（location.id 全为
+    None）的序列里 prev 恒为 None，**每一镜都被判段首**，与读侧「跟随前段」
+    矛盾：转换产物 three_scene_seq_start 全 true，导演台逐镜从零重放、
+    站位链继承断裂。正确的「上一镜是链边界」条件是上一镜没有代码。
+    """
+    starts: Dict[int, bool] = {}
+    prev_location_id: Optional[int] = None
+    has_prev_code = False
+    for scene in scenes or []:
+        prompt_json = scene.get('prompt_json') if isinstance(scene.get('prompt_json'), dict) else {}
+        code = str(prompt_json.get('three_scene_code') or '')
+        if not code.strip():
+            # 无代码镜（存量 JSON 镜）是链边界：切断段上下文（与读侧一致）
+            starts[int(scene.get('id') or 0)] = False
+            prev_location_id = None
+            has_prev_code = False
+            continue
+        location = prompt_json.get('location') if isinstance(prompt_json.get('location'), dict) else {}
+        try:
+            location_id = int(location.get('id')) if location.get('id') is not None else None
+        except (TypeError, ValueError):
+            location_id = None
+        is_start = bool(
+            is_sequence_start_code(code)
+            or not has_prev_code
+            or (location_id is not None and location_id != prev_location_id)
+        )
+        starts[int(scene.get('id') or 0)] = is_start
+        has_prev_code = True
+        if location_id is not None:
+            prev_location_id = location_id
+    return starts
+
+
+def _repair_scene_three_framing(scenes: List[Dict], ratio: Any) -> int:
+    """场景列表的 three_scene_code 景别取景守卫（就地修 prompt_json），返回修复数。
+
+    链输入走合成重放（location_3d_space_design.md §8.2）：按 location 段
+    切片，composed 段以 location 布景世界作 seed（只贡献链头状态，修复
+    结果仍写回分镜）；legacy 段（段首带 startScene）保持现状。
+
+    景别守卫是商业实现（门面 _delegate）：未注册商业 Provider（社区版/
+    旧商业包——同步抛 enterprise_only）或许可证失效（is_available=False）
+    时跳过守卫、按未修复代码原样转换——转换本身是主仓能力，不能因商业
+    附加修复缺席而整体失败（2026-12-09 审查 M4：商业版拆出的故事板在
+    社区部署上一键转画布曾直接 500）。
+    """
+    if not is_spatial_available():
+        logger.info("故事板→工作流转换：3D 商业能力不可用，跳过景别取景守卫")
+        return 0
+    segment_ids = _location_segment_start_ids(scenes)
+    # 按段分组收集（保持分镜顺序），composed 段记录 world
+    segments: List[List[Tuple[Dict, str, int]]] = []  # [(prompt_json, code, scene_id)]
+    segment_worlds: List[str] = []
+    for scene in scenes or []:
+        prompt_json = scene.get('prompt_json') if isinstance(scene.get('prompt_json'), dict) else None
+        code = str((prompt_json or {}).get('three_scene_code') or '')
+        if not code.strip():
+            continue
+        scene_id = int(scene.get('id') or 0)
+        if segment_ids.get(scene_id) or not segments:
+            segments.append([(prompt_json, code, scene_id)])
+            segment_worlds.append('')
+            if not is_sequence_start_code(code):
+                segment_worlds[-1] = _load_location_world(prompt_json)
+        else:
+            segments[-1].append((prompt_json, code, scene_id))
+    repaired = 0
+    for segment, world_code in zip(segments, segment_worlds):
+        owners = [prompt_json for prompt_json, _code, _sid in segment]
+        items = [
+            {
+                'code': code,
+                'shot_type': (prompt_json or {}).get('perspective'),
+                'in_frame_names': [
+                    name.strip() for name in str((prompt_json or {}).get('character_desc') or '').split('、')
+                    if name.strip()
+                ],
+                'shot_ref': str(scene_id or ''),
+                'scene_text': str((prompt_json or {}).get('scene_desc') or ''),
+            }
+            for prompt_json, code, scene_id in segment
+        ]
+        seed_codes = [world_code] if world_code else []
+        results = repair_code_sequence(items, aspect=aspect_from_ratio(ratio), seed_codes=seed_codes)
+        for prompt_json, result in zip(owners, results):
+            if not result['changed']:
+                continue
+            prompt_json['three_scene_code'] = result['code']
+            repaired += 1
+    if repaired:
+        logger.info("故事板→工作流转换：景别取景守卫修复 %d 镜机位", repaired)
+    return repaired
+
+
+def _load_location_worlds(scenes: List[Dict]) -> Dict[int, str]:
+    """场景列表涉及的 location 布景世界代码 {location_id: code}（同一 id 只查一次库）。
+
+    fail-open：读不到返回空串，转换不因布景世界缺失而失败（导演台退化为
+    只有人偶与机位，与修复前一致）。
+    """
+    out: Dict[int, str] = {}
+    for scene in scenes or []:
+        prompt_json = _load_json_field(scene.get('prompt_json'))
+        location = prompt_json.get('location') if isinstance(prompt_json.get('location'), dict) else {}
+        try:
+            location_id = int(location.get('id')) if location.get('id') is not None else None
+        except (TypeError, ValueError):
+            location_id = None
+        if location_id is None or location_id in out:
+            continue
+        out[location_id] = _load_location_world(prompt_json)
+    return out
+
+
+def _scene_location_id(scene: Dict) -> Optional[int]:
+    """场景 prompt_json.location.id（缺失/非法返回 None）。"""
+    prompt_json = _load_json_field(scene.get('prompt_json'))
+    location = prompt_json.get('location') if isinstance(prompt_json.get('location'), dict) else {}
+    try:
+        return int(location.get('id')) if location.get('id') is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _load_location_world(prompt_json: Optional[Dict]) -> str:
+    """本镜 location 的布景世界代码（缺失/读取失败返回空串，fail-open）。"""
+    if not prompt_json:
+        return ""
+    location = prompt_json.get('location') if isinstance(prompt_json.get('location'), dict) else {}
+    try:
+        location_id = int(location.get('id')) if location.get('id') is not None else None
+    except (TypeError, ValueError):
+        return ""
+    if location_id is None:
+        return ""
+    try:
+        from model.location import LocationModel
+        row = LocationModel.get_by_id(location_id)
+    except Exception:
+        logger.exception("location %s world load failed for conversion", location_id)
+        return ""
+    return str(getattr(row, 'three_scene_code', None) or '').strip()
 
 
 def _build_workflow_data_from_storyboard(
@@ -861,6 +1109,17 @@ def _build_workflow_data_from_storyboard(
         return hit + [it for it in items if it.get('id') != selected_id]
     script_content = str(getattr(script, 'content', '') or '') if script else ''
     script_title = str(getattr(script, 'title', '') or '') if script else ''
+
+    # 景别取景守卫：转换前按整故事板代码链顺序修复 three_scene_code 机位
+    # （存量拆分数据机位过近会导致导演台取景同样裁切；就地修 scene 内
+    # prompt_json，不落库），见 docs/storyboard/spatial_3d_preview_design.md §11
+    _repair_scene_three_framing(scenes, getattr(storyboard, 'workflow_ratio', None))
+    # 段起点判定（守卫改写代码后判定不受影响——startScene/location 段口径
+    # 与代码内容无关）：导演台重放切段用，新拆分产物无 startScene 时按
+    # location 变更判段（location_3d_space_design.md §2.3）
+    segment_ids = _location_segment_start_ids(scenes)
+    # 布景世界（location 行）：导演台重放的 seed，缺失时导演台退化为只有人偶+机位
+    location_worlds = _load_location_worlds(scenes)
 
     # 按 act_name 分桶（保持场景顺序）
     group_order: List[str] = []
@@ -923,7 +1182,11 @@ def _build_workflow_data_from_storyboard(
         frame_entries = []
         for scene in act_scenes:
             shot_number += 1
-            shot, script_props, db_character_info = _scene_to_shot(scene, shot_number, characters)
+            shot, script_props, db_character_info = _scene_to_shot(
+                scene, shot_number, characters,
+                segment_start=segment_ids.get(int(scene.get('id') or 0), False),
+                world_code=location_worlds.get(_scene_location_id(scene) or 0, ''),
+            )
             group_shots.append(shot)
             for prop in script_props:
                 prop_key = str(prop.get('id'))
@@ -1113,7 +1376,6 @@ def _build_workflow_data_from_storyboard(
         'style': {
             'name': storyboard.style or '',
             'referenceImageUrl': storyboard.style_reference_image or '',
-            'compositionPreference': storyboard.composition_preference or '',
         },
     }
 

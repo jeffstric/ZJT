@@ -642,10 +642,15 @@
     }),
     PORT_PRESETS.AUDIO_INPUT({
       guard: function(n) { return !n.data.audioUrl; },
-      onConnect: function(fromNode, targetNode) {
-        targetNode.data.audioUrl = fromNode.data.url;
+      onConnect: function(fromNode, targetNode, extra) {
+        // 角色音频条目来源：URL 在 data.audios 上，按连线 audioId 取值
+        var audioUrl = (fromNode && fromNode.type === 'character')
+          ? (typeof resolveCharacterAudioUrl === 'function' ? resolveCharacterAudioUrl(fromNode, extra && extra.audioId) : '')
+          : (fromNode && fromNode.data ? fromNode.data.url : '');
+        var audioName = (fromNode && fromNode.data && fromNode.data.name) || '连接的音频';
+        targetNode.data.audioUrl = audioUrl;
         if (typeof targetNode._onAudioConnected === 'function') {
-          targetNode._onAudioConnected(fromNode.data.url, fromNode.data.name || '连接的音频');
+          targetNode._onAudioConnected(audioUrl, audioName);
         }
       }
     })

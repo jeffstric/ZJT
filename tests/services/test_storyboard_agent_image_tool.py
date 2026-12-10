@@ -39,7 +39,6 @@ def _build_executor():
     executor = StoryboardAgentImageToolExecutor(
         delegate,
         style="水墨动画",
-        composition_preference="电影感宽幅构图",
     )
     return executor, delegate
 
@@ -59,13 +58,14 @@ def test_image_tools_append_storyboard_visual_settings_to_prompt_tail():
         prompt = delegate.calls[0]["tool_args"]["prompt"]
         assert prompt == (
             "女孩站在雨中\n\n"
-            "图片风格：水墨动画\n"
-            "构图倾向：电影感宽幅构图\n\n"
+            "图片风格：水墨动画\n\n"
             "画面要求：单幅静止画面，只呈现一个定格瞬间的完整构图；"
             "禁止宫格、多格拼图、分屏、对比图、连环画式多个画面。\n\n"
             "人物肢体结构准确：单个人物只出现两只手，每只手五根手指；"
             "画面中不得出现多余的手臂、手指或肢体。"
         )
+        # 构图倾向 2026-12-08 起不再注入
+        assert "构图倾向" not in prompt
         assert result == {"project_ids": [123]}
 
 
@@ -73,8 +73,7 @@ def test_image_tool_visual_suffix_is_idempotent_and_preserves_caller_args():
     executor, delegate = _build_executor()
     original_prompt = (
         "女孩站在雨中\n\n"
-        "图片风格：水墨动画\n"
-        "构图倾向：电影感宽幅构图"
+        "图片风格：水墨动画"
     )
     original_args = {"prompt": original_prompt}
 
@@ -82,7 +81,8 @@ def test_image_tool_visual_suffix_is_idempotent_and_preserves_caller_args():
 
     submitted = delegate.calls[0]["tool_args"]["prompt"]
     assert submitted.count("图片风格：水墨动画") == 1
-    assert submitted.count("构图倾向：电影感宽幅构图") == 1
+    # 构图倾向已下线：历史提示词里的残留块会被清掉
+    assert "构图倾向" not in submitted
     # 调用方传入的 args 不被改写
     assert original_args["prompt"] == original_prompt
     # 单幅画面守卫恰好追加一次
@@ -227,7 +227,6 @@ def test_generate_text_to_image_converts_to_edit_image_when_forced_refs_exist():
         delegate,
         forced_reference_urls=forced,
         style="水墨",
-        composition_preference="三分法",
     )
     executor.execute_tool(
         "generate_text_to_image",

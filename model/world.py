@@ -21,6 +21,9 @@ class World:
         self.visual_style = kwargs.get('visual_style')
         self.era_environment = kwargs.get('era_environment')
         self.color_language = kwargs.get('color_language')
+        # 构图倾向 2026-12-08 起下线（不再进接口响应、不再进提示词）。
+        # 属性保留为只读：DB 列未删、老数据仍在，提示词层的回滚开关
+        # （StoryboardFeatureFlags.COMPOSITION_PREFERENCE_SUFFIX_ENABLED）需要它。
         self.composition_preference = kwargs.get('composition_preference')
         self.user_id = kwargs.get('user_id')
         self.create_time = kwargs.get('create_time')
@@ -40,7 +43,7 @@ class World:
             'visual_style': self.visual_style,
             'era_environment': self.era_environment,
             'color_language': self.color_language,
-            'composition_preference': self.composition_preference,
+            # 构图倾向已下线（2026-12-08）：不再对外暴露
             'user_id': self.user_id,
             'create_time': self.create_time.isoformat() if self.create_time else None,
             'update_time': self.update_time.isoformat() if self.update_time else None,
@@ -62,11 +65,10 @@ class WorldModel:
         visual_style: Optional[str] = None,
         era_environment: Optional[str] = None,
         color_language: Optional[str] = None,
-        composition_preference: Optional[str] = None
     ) -> int:
         """
         Create a new world record
-        
+
         Args:
             name: World name
             user_id: User ID
@@ -76,15 +78,14 @@ class WorldModel:
             visual_style: Visual style (optional)
             era_environment: Era environment (optional)
             color_language: Color language (optional)
-            composition_preference: Composition preference (optional)
-        
+
         Returns:
             Inserted record ID
         """
         sql = """
-            INSERT INTO world 
-            (name, user_id, description, story_outline, story_type, visual_style, era_environment, color_language, composition_preference)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO world
+            (name, user_id, description, story_outline, story_type, visual_style, era_environment, color_language)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         """
         params = (
             name,
@@ -95,7 +96,6 @@ class WorldModel:
             visual_style,
             era_environment,
             color_language,
-            composition_preference,
         )
         
         try:
@@ -296,7 +296,6 @@ class WorldModel:
             'visual_style',
             'era_environment',
             'color_language',
-            'composition_preference',
         ]
         
         update_fields = []
@@ -394,7 +393,6 @@ CREATE TABLE IF NOT EXISTS `world` (
   `visual_style` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT '画面风格',
   `era_environment` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT '时代环境',
   `color_language` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT '色彩语言',
-  `composition_preference` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT '构图倾向',
   `user_id` int unsigned NOT NULL COMMENT '创建者用户ID',
   `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',

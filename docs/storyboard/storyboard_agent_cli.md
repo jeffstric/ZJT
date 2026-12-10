@@ -1,5 +1,7 @@
 # Storyboard Agent CLI
 
+> **商业版边界（2026-12-05 迁移）**：本文所述 3D 空间生成/修复/审查的商业实现已迁入 `enterprise` 私有仓，经商业加密包交付；社区版保留数据契约与普通生图；分镜卡 3D 入口和拆分「生成3D空间」开关在能力位关闭时置灰并提示商业版功能，商业请求返回 403 `enterprise_only`。能力位见 `/api/edition` 的 `storyboard_spatial_generation`。
+
 供智能体调用的分镜自动化 CLI 位于 `scripts/storyboard_agent_cli.py`，业务逻辑在
 `services/storyboard_agent_cli_service.py`。CLI 默认只提交任务并立即返回 JSON，不阻塞等待
 图片或视频生成完成。
@@ -12,6 +14,9 @@ python -m scripts.storyboard_agent_cli create-storyboard-from-script --script-id
 python -m scripts.storyboard_agent_cli list-llm-models --user-id 1
 python -m scripts.storyboard_agent_cli scene-context --scene-id 123 --user-id 1
 python -m scripts.storyboard_agent_cli split-from-script --storyboard-id 10 --user-id 1 --auth-token "<auth_token>" --model deepseek-v4-flash --model-id 11 --vendor-id 4
+# 3D 空间拆分（效果模式，商业版限定）：--enable-director-stage + --sequence-mode quality（参数生效前提见企业包文档 `enterprise/doc/storyboard_three_scene_ops.md` 的「Agent CLI：3D 空间拆分参数与能力」）
+python -m scripts.storyboard_agent_cli split-from-script --storyboard-id 10 --user-id 1 --auth-token "<auth_token>" --model deepseek-v4-flash --enable-director-stage --sequence-mode quality
+python -m scripts.storyboard_agent_cli delete-storyboard --storyboard-id 10 --user-id 1
 python -m scripts.storyboard_agent_cli list-scenes --storyboard-id 10 --user-id 1
 python -m scripts.storyboard_agent_cli generate-image --scene-id 123 --user-id 1
 python -m scripts.storyboard_agent_cli generate-image --scene-id 123 --user-id 1 --mode text_to_image
@@ -37,11 +42,23 @@ python -m scripts.storyboard_agent_cli list-llm-models --user-id 1
 ## 能力
 
 - `scene-context` 聚合分镜画面提示词、视频提示词、关联角色、场景、道具、参考图和当前选中素材；同时返回 `reference_image_items`，包含参考图 URL、来源类型和给模型看的“图 N 是谁”的标签。道具以当前画面/视频提示词中的 `〖〖道具名〗〗` 或实际出现的道具名为准，历史 `prompt_json.props` 只作为候选，不会单独带入参考图。
-  - **画面提示词文本（`image_prompt`）只保留画面本身需要呈现的信息**：标题 + 画风(style) + 构图(composition_preference) + 画面描述(scene_desc) + 镜头景别(perspective) + 光照(lighting)。**不再拼接** 角色名/外貌、场景名/描述、道具名/描述——这些实体的视觉特征已通过「参考图 + 参考图说明」由生图模型识别；把设定档案（尤其道具的“规格/功能/背景/剧情作用/象征意义”、场景的“类型/规模/剧情作用”）塞进文本会浪费 token 且干扰画面，也与「角色外貌交给角色库/参考图」的剧本解析规则保持一致。`video_prompt` 在无独立值时回退到 `image_prompt`，因此同样精简。
+  - **画面提示词文本（`image_prompt`）只保留画面本身需要呈现的信息**：标题 + 画风(style) + 画面描述(scene_desc) + 镜头景别(perspective) + 光照(lighting)。**不再拼接** 角色名/外貌、场景名/描述、道具名/描述——这些实体的视觉特征已通过「参考图 + 参考图说明」由生图模型识别；把设定档案（尤其道具的“规格/功能/背景/剧情作用/象征意义”、场景的“类型/规模/剧情作用”）塞进文本会浪费 token 且干扰画面，也与「角色外貌交给角色库/参考图」的剧本解析规则保持一致。`video_prompt` 在无独立值时回退到 `image_prompt`，因此同样精简。
 - `create-storyboard-from-script` 根据 `script_id` 创建或复用空 storyboard，返回 `storyboard_id`，
   供下一步 `split-from-script` 使用；重复调用同一 `user_id + world_id + episode_number` 会返回既有 storyboard。可显式传 `model/model_id/vendor_id`；未传时继承当前用户在该世界的拆分模型偏好，没有偏好时使用服务端默认模型，并写入 `config_json.selectedScriptSplitLlmModel`。
 - `split-from-script` 复用 `api.storyboard.build_storyboard_scenes_from_parsed_script` 和
   `StoryboardModel.create_scenes`，把已关联剧本拆分为分镜。`storyboard.html` 在空分镜弹框中提供“拆分剧本模型”和“生图模型”选择，前端会把用户选择的 `model`、`model_id`、`vendor_id` 传给后端，避免落回服务端默认模型；“生图模型”选择写入 `state.selectedImageTaskId` 并持久化到 `config_json`，拆分完成后由 `auto-generate-missing-images` 直接读取，无需改动拆分接口本身。
+> **商业实现细节不在本文**：3D 空间拆分的能力说明与参数口径（`--enable-director-stage` / `--sequence-mode` 的取值与生效前提）。已迁入企业包文档
+> `enterprise/doc/storyboard_three_scene_ops.md` 的「Agent CLI：3D 空间拆分参数与能力」。
+
+- **`delete-storyboard`**（2026-11-28）：删除故事板及**全部分镜**（scene 表 FK CASCADE，素材/
+  批次条目/审查结论随板删除，不可恢复）。访问校验与 web 路由 `DELETE /api/storyboard/{id}` 同口径
+  （`ensure_resource_access(Action.DELETE)`，仅创建者，非创建者返回 `forbidden`）。**破坏性操作**：
+  命令描述与 schema note 都写明 CASCADE 语义，调用前自行确认 storyboard_id。重新拆分（重拆）=
+  `delete-storyboard` → `create-storyboard-from-script`（幂等复用 script 绑定）→ `split-from-script`
+  带 3D 参数（参数生效前提见企业包文档 `enterprise/doc/storyboard_three_scene_ops.md` 的「Agent CLI：3D 空间拆分参数与能力」）；故事板 id 会变（与 web 端重拆行为一致），已有分镜的板直接 split 仍返回 `scenes_exist`。
+> **商业实现细节不在本文**：3D 审查预判字段（`has_three_scene_code` / `has_three_ref`）的语义与审查降级口径。已迁入企业包文档
+> `enterprise/doc/storyboard_three_scene_ops.md` 的「Agent CLI：3D 审查预判字段」。
+
 - `generate-image` 支持 `auto`、`text_to_image` 和 `image_edit`，默认 `auto`。`auto` 会先收集当前分镜涉及的画风、角色、场景、道具和已有分镜图参考；只要存在参考图，就把这些 URL 按顺序发送给 `edit_image`，并把“图 1 是角色/场景/道具”的说明追加到 prompt；没有参考图时才调用 `generate_text_to_image`。`upload/...` 和 `/upload/...` 会按 `server.host` 转为 HTTP/HTTPS URL 后再暴露给智能体和工具。提交成功后把返回的 `project_ids` 绑定为 `storyboard_scene_asset`，默认选中第一条素材。
 - `generate-video` 支持 `text_to_video` 和 `image_to_video`，图生视频默认使用当前首帧，也可用
   `first_last_with_ref` 或 `multi_reference` 汇入参考图。`--task-type`（可选）显式指定图生视频模型
@@ -50,9 +67,10 @@ python -m scripts.storyboard_agent_cli list-llm-models --user-id 1
 
 ### 生图画风兜底
 
-`generate-image` 在调用文生图或图片编辑工具前，会统一把 storyboard 的 `style` 和 `composition_preference` 作为“图片风格 / 构图倾向”后缀放到最终 prompt 末尾。即使 API、CLI 或智能体显式传入了 `prompt`，也不会覆盖掉项目级画风；重复调用不会产生重复后缀。
+`generate-image` 在调用文生图或图片编辑工具前，会统一把 storyboard 的 `style` 作为“图片风格”后缀放到最终 prompt 末尾。即使 API、CLI 或智能体显式传入了 `prompt`，也不会覆盖掉项目级画风；重复调用不会产生重复后缀。
 
-商业版 `quality + first_frame` 使用独立的首帧宫格链路。画风注入、LLM 约束文案和润色后恢复由 `enterprise.services.storyboard_quality_sequence.QualityStoryboardPromptPolicy` 实现，公共层通过延迟加载门面调用；每格 prompt 在 LLM 润色前携带画风约束，润色后、提交宫格任务前再次兜底，避免 LLM 改写造成画风丢失。
+> **商业实现细节不在本文**：效果模式（`quality + first_frame`）首帧宫格链路的画风注入、LLM 约束文案与润色后恢复策略。已迁入企业包文档
+> `enterprise/doc/storyboard_three_scene_ops.md` 的「Agent CLI：效果模式首帧画风注入（QualityStoryboardPromptPolicy）」。
 
 ## 复用关系
 
@@ -75,6 +93,10 @@ python -m scripts.storyboard_agent_cli create-storyboard-from-script --script-id
 python -m scripts.storyboard_agent_cli split-from-script --storyboard-id <storyboard_id> --user-id 1
 python -m scripts.storyboard_agent_cli list-scenes --storyboard-id <storyboard_id> --user-id 1
 ```
+
+要拆出带 3D 空间的故事板（效果模式，商业版），split 加 `--enable-director-stage --sequence-mode quality`（参数生效前提见企业包文档 `enterprise/doc/storyboard_three_scene_ops.md` 的「Agent CLI：3D 空间拆分参数与能力」）；
+拆分完成后 `list-scenes` 逐镜核对 `has_three_scene_code:true`。重拆已有故事板：`delete-storyboard` →
+`create-storyboard-from-script` → `split-from-script`（id 会变）。
 
 `insert-scene` / `update-scene` 的 `--duration` 支持小数秒，会按 `DECIMAL(10,3)` 写入分镜；视频生成时再统一向上取整提交给视频模型。
 

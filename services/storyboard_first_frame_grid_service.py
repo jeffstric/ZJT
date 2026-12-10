@@ -8,6 +8,9 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 from config.constant import (
     GridConfig,
+    SPATIAL_REFERENCE_LEGEND_TYPE,
+    SPATIAL_REFERENCE_SOURCE_TYPE,
+    SPATIAL_REFERENCE_USAGE_NOTE,
     StoryboardAgentCommandConstants,
     StoryboardAutoGenerateConstants,
     StoryboardTimeouts,
@@ -20,8 +23,11 @@ from model.storyboard_image_batch import StoryboardImageBatchItemModel
 from model.storyboard_scene import StoryboardSceneModel
 from script_writer_core.constant import ItemType
 from script_writer_core.mcp_tool import submit_grid_image_task
+from services.background_session_service import job_session_token
 from services.storyboard_reference_prompt_service import (
+    build_spatial_reference_item,
     extract_storyboard_reference_names,
+    load_known_character_names,
     select_reference_variant_for_asset,
 )
 from services.storyboard_quality_sequence import (
@@ -150,13 +156,31 @@ class StoryboardFirstFrameGridService:
         self._counts_updater = counts_updater
         self._enable_llm_refine = enable_llm_refine
 
-    def process_job(self, job: Dict[str, Any]) -> Dict[str, Any]:
+    def process_job(
+        self,
+        job: Dict[str, Any],
+        *,
+        skip_scene_ids: Optional[set] = None,
+    ) -> Dict[str, Any]:
+        """提交 quality 首帧宫格；skip_scene_ids 内的 scene 交给单镜直出链路。
+
+        skip_scene_ids：本批中 scene 带 three_scene_code（3D 空间）的集合——
+        这些镜由调用方走单镜直出（+3D 截图参考图），不参与宫格拼图
+        （E2 实验 2026-11-03：宫格多格拼图对构图服从度随格子序号衰减）。
+        skip 只缩小本方法的提交范围；幕级串行状态机仍把它们计入幕状态
+        （单镜提交后 RUNNING/COMPLETED，strategy 一视同仁等待/推进）。
+        仅回滚开关 QUALITY_3D_SINGLE_DIRECT_ONLY=False 的旧分流仍传本参数；
+        默认路径下本方法只服务整批无 3D 的纯宫格批。
+        """
         job_id = int(job["id"])
         storyboard_id = int(job["storyboard_id"])
         storyboard = StoryboardModel.get_by_id(storyboard_id)
         storyboard_data = _to_dict(storyboard)
         scenes = StoryboardSceneModel.list_by_storyboard(storyboard_id) or []
+        # items 保持全量：幕级串行状态机（decide）必须看到 3D 镜的状态，
+        # 否则 3D 镜单镜直出 RUNNING 时下一幕提前推进、previous_reference 断链。
         items = StoryboardImageBatchItemModel.list_by_job(job_id)
+        skip = {int(sid) for sid in (skip_scene_ids or set())}
         scenes_by_id = {int(scene.get("id") or 0): scene for scene in scenes if scene.get("id")}
         self._fail_orphan_pending_items(job_id, items, scenes_by_id)
         submitted_count = 0
@@ -189,7 +213,11 @@ class StoryboardFirstFrameGridService:
                 )
                 item["status"] = StoryboardAutoGenerateConstants.BATCH_ITEM_STATUS_FAILED
         elif decision.action == "run" and decision.group_items:
-            group_items = list(decision.group_items)
+            # skip 只缩小提交范围：3D 镜交单镜链路，不进本方法的宫格 chunk
+            group_items = [
+                item for item in decision.group_items
+                if int(item.get("scene_id") or 0) not in skip
+            ]
             previous_reference = decision.previous_reference
             if previous_reference and not previous_reference.get("url"):
                 if self._handle_missing_previous_reference(job, group_items, previous_reference):
@@ -492,7 +520,7 @@ class StoryboardFirstFrameGridService:
             prompts=prompts,
             manifest=manifest,
             per_scene_indices=per_scene_indices,
-            auth_token=str(job.get("auth_token") or ""),
+            auth_token=job_session_token(job),
             previous_grid_prompt_context=(previous_reference or {}).get("grid_prompt_group_context"),
             rewriter_instruction=prompt_policy.rewriter_instruction(),
             spatial_reviewer_instruction=prompt_policy.spatial_reviewer_instruction(),
@@ -536,7 +564,7 @@ class StoryboardFirstFrameGridService:
         result = submit_grid_image_task(
             user_id=str(job.get("user_id") or ""),
             world_id=str(storyboard.get("world_id") or ""),
-            auth_token=str(job.get("auth_token") or ""),
+            auth_token=job_session_token(job),
             item_names=item_names,
             prompts=prompts,
             item_type=ItemType.STORYBOARD_FIRST_FRAME_GRID,
@@ -726,7 +754,12 @@ class StoryboardFirstFrameGridService:
                     "role_description": f"角色：{character.get('name') or fallback_name}{('，' + variant_label) if variant_label else ''}",
                 })
 
-        referenced_names = extract_storyboard_reference_names(prompt_json)
+        referenced_names = extract_storyboard_reference_names(
+            prompt_json,
+            known_character_names=load_known_character_names(
+                world_id, getattr(CharacterModel, "list_names_by_world", None)
+            ),
+        )
         referenced_character_names = {
             str(ref.get("name") or "").strip()
             for ref in refs
@@ -793,6 +826,17 @@ class StoryboardFirstFrameGridService:
                 "name": location.get("name") or "",
                 "url": location_url,
                 "role_description": f"场景：{location.get('name') or ''}{('，' + variant_label) if variant_label else ''}",
+            })
+
+        # 3D 空间参考图（three_scene_code 按机位渲染的快照）：每镜快照 URL 不同，
+        # 按 url 去重后每镜各占 manifest 一项；过期（机位已改未重渲）自动跳过。
+        spatial_item = build_spatial_reference_item(prompt_json)
+        if spatial_item and spatial_item.get("url"):
+            refs.append({
+                "source_type": SPATIAL_REFERENCE_SOURCE_TYPE,
+                "name": "",
+                "url": str(spatial_item["url"]),
+                "role_description": f"{SPATIAL_REFERENCE_LEGEND_TYPE}：本镜头机位、站位与构图示意",
             })
 
         deduped: List[Dict[str, str]] = []
@@ -862,12 +906,20 @@ class StoryboardFirstFrameGridService:
             for ref in manifest
             if ref.get("index") in set(reference_indices)
         )
+        spatial_note = ""
+        if any(
+            ref.get("source_type") == SPATIAL_REFERENCE_SOURCE_TYPE
+            for ref in manifest
+            if ref.get("index") in set(reference_indices)
+        ):
+            spatial_note = SPATIAL_REFERENCE_USAGE_NOTE
         parts = [
             base_text,
             camera_anchor_text,
             visible_text,
             f"本格只使用这些参考图编号：{reference_text}。" if reference_text else "",
             reference_details,
+            spatial_note,
         ]
         return "\n".join(part for part in parts if part)
 

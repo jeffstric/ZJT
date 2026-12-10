@@ -7,7 +7,12 @@ OpenAI 兼容格式 LLM 客户端基类
 import json
 import logging
 from typing import Dict, List, Any, Optional
-from openai import OpenAI
+from urllib.parse import urlparse
+from urllib.request import getproxies, proxy_bypass
+
+import httpx
+from openai import APIConnectionError, OpenAI
+
 from config.config_util import get_dynamic_config_value
 from .base_llm_client import BaseLLMClient
 from script_writer_core.log_utils import should_log_debug, truncate_log_content
@@ -26,6 +31,17 @@ def _mask_api_key(api_key: str) -> str:
     if not api_key or len(api_key) < 8:
         return "***"
     return f"{api_key[:4]}...{api_key[-4:]}"
+
+
+def _should_retry_without_proxy(base_url: str, error: APIConnectionError) -> bool:
+    cause = error.__cause__
+    if not isinstance(cause, httpx.ConnectError):
+        return False
+    proxies = getproxies()
+    if not any(proxies.get(scheme) for scheme in ('http', 'https', 'all')):
+        return False
+    hostname = urlparse(base_url).hostname
+    return not hostname or not proxy_bypass(hostname)
 
 
 class OpenAIBaseClient(BaseLLMClient):
@@ -67,19 +83,23 @@ class OpenAIBaseClient(BaseLLMClient):
         """
         return None
 
-    def _build_openai_client(self) -> OpenAI:
+    def _build_openai_client(self, trust_env: bool = True) -> OpenAI:
         """构建并返回 openai.OpenAI 实例。
 
         必须设置 timeout，否则底层 HTTP 在 TCP 连接建立后等待响应体时会
         永久挂起（曾导致剧本拆分 worker 单步卡死、max_instances=1 的调度
         job 被独占 1 小时）。超时值取 ScriptSplitConstants.LLM_HTTP_TIMEOUT_SECONDS。
+        trust_env=False 仅用于代理连接失败后的直连重试。
         """
         try:
             from config.constant import ScriptSplitConstants
             http_timeout = ScriptSplitConstants.LLM_HTTP_TIMEOUT_SECONDS
         except Exception:
             http_timeout = 300
-        return OpenAI(api_key=self.api_key, base_url=self.base_url, timeout=http_timeout)
+        kwargs = dict(api_key=self.api_key, base_url=self.base_url, timeout=http_timeout)
+        if not trust_env:
+            kwargs['http_client'] = httpx.Client(timeout=http_timeout, trust_env=False)
+        return OpenAI(**kwargs)
 
     def _apply_thinking_params(self, kwargs: Dict[str, Any], enable_thinking: bool, thinking_effort: str):
         """按供应商规则注入思考模式参数"""
@@ -130,6 +150,7 @@ class OpenAIBaseClient(BaseLLMClient):
         agent_id: Optional[str] = None,
         agent_scope: Optional[str] = None,
         request_timeout: Optional[float] = None,
+        request_max_retries: Optional[int] = None,
         suppress_payload_logging: bool = False,
     ) -> Any:
         """
@@ -144,6 +165,9 @@ class OpenAIBaseClient(BaseLLMClient):
             enable_thinking: 是否开启思考模式
             thinking_effort: 思考强度（值：low/medium/high）
             request_timeout: 单次请求 HTTP 超时（秒），None 时用 client 默认值
+            request_max_retries: 传输层最大重试次数；None 保持 OpenAI SDK 默认
+                （2 次隐式重试），显式传 0 时通过 client.with_options 禁用，
+                防止隐式重试叠加 request_timeout 击穿调用方的单步预算
             suppress_payload_logging: 禁止将请求/响应/异常正文写入日志
 
         Returns:
@@ -158,6 +182,8 @@ class OpenAIBaseClient(BaseLLMClient):
 
         try:
             client = self._build_openai_client()
+            if request_max_retries is not None:
+                client = client.with_options(max_retries=request_max_retries)
             actual_model = self._resolve_model_name(model)
 
             kwargs = {
@@ -231,7 +257,23 @@ class OpenAIBaseClient(BaseLLMClient):
 
             logger.info(f"{self.vendor_name} API request: model={actual_model}, messages_count={len(messages)}")
 
-            completion = client.chat.completions.create(**kwargs)
+            try:
+                completion = client.chat.completions.create(**kwargs)
+            except APIConnectionError as exc:
+                if not _should_retry_without_proxy(self.base_url, exc):
+                    raise
+                logger.warning("%s API 代理连接失败，改用直连重试", self.vendor_name)
+                client.close()
+                client = self._build_openai_client(trust_env=False)
+                # 重建的 client 必须重新应用调用方的重试预算：SDK 默认
+                # max_retries=2，显式传 request_max_retries=0 的调用方
+                # （3D 空间回看，禁隐式重试防击穿单步预算）一旦走直连重试
+                # 会静默恢复默认重试，单次调用最长 3×request_timeout。
+                if request_max_retries is not None:
+                    client = client.with_options(max_retries=request_max_retries)
+                completion = client.chat.completions.create(**kwargs)
+            finally:
+                client.close()
 
             choice = completion.choices[0]
             message = choice.message

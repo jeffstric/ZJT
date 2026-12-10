@@ -93,7 +93,7 @@ def test_build_context_uses_request_image_task_id(monkeypatch):
     monkeypatch.setattr(
         sw,
         "_marketing_media_preferences_sync",
-        lambda user_id, world_id: {
+        lambda user_id, world_id, include_video=True: {
             "image.text_to_image": dict(dirty),
             "image.image_edit": dict(dirty),
         },

@@ -1,0 +1,297 @@
+/* 剧本工作台：场景（location）级 3D 空间查看/编辑器
+   弹窗 DOM 由 web/js/storyboard/location_world_editor.js 动态构建，
+   样式统一放这里（不写内联，降低 HTML/JS 体积）。
+   入口行（.lwe-entry）在 script_writer.html 的「查看场景」「编辑场景」里。 */
+
+/* ---------- 入口行（查看弹窗 / 编辑表单） ---------- */
+
+.lwe-entry {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.lwe-entry-status {
+    font-size: 12px;
+    color: var(--text-muted, #94a3b8);
+    line-height: 1.6;
+}
+
+.lwe-entry-status.is-present {
+    color: var(--text-secondary, #64748b);
+}
+
+/* ---------- 弹窗骨架 ---------- */
+
+/* 通用 .modal-dialog 上限 700px；3D 画布需要更宽 */
+.modal-dialog.lwe-dialog {
+    width: min(1080px, 94vw);
+    max-width: 1080px;
+    max-height: 92vh;
+}
+
+.modal-title + .lwe-mode-badge {
+    margin-left: 10px;
+}
+
+.lwe-mode-badge {
+    margin-right: auto;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    background: var(--bg-light, #f5f3ff);
+    color: var(--text-secondary, #64748b);
+    white-space: nowrap;
+}
+
+.lwe-body {
+    padding: 12px 16px 16px;
+}
+
+/* ---------- 3D 画布区 ---------- */
+
+.lwe-canvas-wrap {
+    position: relative;
+    height: 52vh;
+    min-height: 320px;
+    border-radius: 8px;
+    overflow: hidden;
+    background: #101826;
+    cursor: grab;
+}
+
+.lwe-canvas-wrap.is-dragging {
+    cursor: grabbing;
+}
+
+.lwe-canvas-wrap.is-over-anchor {
+    cursor: pointer;
+}
+
+.lwe-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.lwe-legend {
+    position: absolute;
+    left: 10px;
+    top: 10px;
+    max-width: calc(100% - 20px);
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: rgba(16, 24, 38, 0.72);
+    color: #cbd5e1;
+    font-size: 12px;
+    line-height: 1.6;
+    pointer-events: none;
+}
+
+.lwe-warnings {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    max-height: 88px;
+    overflow: hidden;
+    color: #fcd34d;
+    font-size: 12px;
+    line-height: 1.6;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+    pointer-events: none;
+}
+
+.lwe-warnings:empty {
+    display: none;
+}
+
+.lwe-warnings .is-error {
+    color: #fca5a5;
+}
+
+/* 说明性消息（入口候选、锚点来源、生成摘要）：灰色，不是告警 */
+.lwe-warnings .is-info {
+    color: #cbd5e1;
+}
+
+/* 画布居中浮层：加载中 / 暂无 3D 空间 / 加载失败 */
+.lwe-state {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    max-width: 82%;
+    padding: 18px 22px;
+    border-radius: 10px;
+    background: rgba(16, 24, 38, 0.84);
+    color: #e2e8f0;
+    text-align: center;
+    pointer-events: none;
+}
+
+.lwe-state[hidden] {
+    display: none;
+}
+
+.lwe-state-title {
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.lwe-state-desc {
+    margin-top: 8px;
+    color: #cbd5e1;
+    font-size: 13px;
+    line-height: 1.7;
+    white-space: pre-line;
+}
+
+.lwe-state.is-error .lwe-state-title {
+    color: #fca5a5;
+}
+
+/* 按默认图生成中 */
+.lwe-state.is-loading .lwe-state-title::before {
+    content: '⏳ ';
+}
+
+/* ---------- 世界代码 ---------- */
+
+.lwe-code-details {
+    margin-top: 10px;
+}
+
+.lwe-code-details > summary {
+    color: var(--text-secondary, #64748b);
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.lwe-code {
+    display: block;
+    width: 100%;
+    height: 180px;
+    margin-top: 8px;
+    padding: 8px;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    background: #0b1220;
+    color: #e2e8f0;
+    font-family: Consolas, Menlo, monospace;
+    font-size: 12px;
+    line-height: 1.5;
+    resize: vertical;
+}
+
+.lwe-code[readonly] {
+    opacity: 0.85;
+}
+
+/* ---------- 二次确认条（删除 / 放弃未保存修改） ---------- */
+
+.lwe-confirm {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 10px;
+    padding: 10px 12px;
+    border: 1px solid #fed7aa;
+    border-radius: 8px;
+    background: #fff7ed;
+    color: #9a3412;
+    font-size: 13px;
+}
+
+.lwe-confirm[hidden] {
+    display: none;
+}
+
+.lwe-confirm-text {
+    flex: 1;
+    min-width: 0;
+    line-height: 1.6;
+}
+
+/* ---------- 工具栏与状态行 ---------- */
+
+.lwe-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    flex-wrap: wrap;
+}
+
+.lwe-toolbar-spacer {
+    flex: 1;
+}
+
+.lwe-toolbar .btn[hidden] {
+    display: none;
+}
+
+.lwe-toolbar .btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    transform: none;
+    box-shadow: none;
+}
+
+.lwe-btn-danger {
+    border: 1px solid #fecaca;
+    background: #fef2f2;
+    color: var(--error-color, #ef4444);
+}
+
+.lwe-btn-danger:hover {
+    background: #fee2e2;
+}
+
+.lwe-btn-danger.is-armed {
+    background: var(--error-color, #ef4444);
+    color: #fff;
+}
+
+/* 根据默认图生成：场景还没有 3D 空间时的主动作，用主按钮渐变 */
+.lwe-btn-generate {
+    background: var(--primary-gradient, linear-gradient(135deg, #8b5cf6 0%, #6366f1 100%));
+    color: #fff;
+}
+
+.lwe-btn-generate:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-md);
+}
+
+.lwe-status {
+    margin-top: 8px;
+    color: var(--text-secondary, #64748b);
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+.lwe-status:empty {
+    display: none;
+}
+
+.lwe-status.is-success {
+    color: var(--success-color, #10b981);
+}
+
+.lwe-status.is-error {
+    color: var(--error-color, #ef4444);
+}
+
+.lwe-status.is-warning {
+    color: var(--warning-color, #f59e0b);
+}
+
+.lwe-note {
+    margin-top: 6px;
+    color: var(--text-muted, #94a3b8);
+    font-size: 12px;
+    line-height: 1.7;
+}

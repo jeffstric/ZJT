@@ -18,6 +18,11 @@
 .canvas-container.timeline-visible .zoom-controls {
   bottom: calc(var(--tt-panel-h, 340px) + 24px);
 }
+/* 节点管理/失物找回位于 minimap 上方 8px；minimap 高 120px，
+   因此随面板上移量 = 面板高度 + 24 + 120 + 8。 */
+.canvas-container.timeline-visible .minimap-asset-entry {
+  bottom: calc(var(--tt-panel-h, 340px) + 152px);
+}
 .timeline-container .timeline-hint {
   color: var(--muted);
   font-size: 11px;
@@ -128,8 +133,11 @@ body.tt-resizing iframe {
   min-height: 0;
 }
 .tt-preview-pane {
-  width: 240px;
-  min-width: 240px;
+  /* 宽度由 ttUpdatePreviewWidth 按面板高度和画幅比例写入 --tt-preview-w */
+  width: var(--tt-preview-w, 240px);
+  min-width: var(--tt-preview-w, 240px);
+  max-width: 46vw;
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--border);

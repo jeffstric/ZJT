@@ -238,3 +238,70 @@ def test_no_dialogue_skips_video_prompt_dialogue_check():
     report = run_rule_qc(_parsed_with_shots(shot))
 
     assert "DIALOGUE_NOT_IN_VIDEO_PROMPT" not in _error_codes(report)
+
+
+# ---- PROP_DESCRIBED_NOT_PRESENT（2026-12-08 分镜7「笔记本电脑」案） ----
+# 画面描述 〖〖〗〗 点名的道具必须列入 props_present：漏列会被物化器按镜头外
+# 处理，发布道具清单与成图审查丢件（与 CHAR_NOT_IN_FRAME 同构）。
+
+def _parsed_with_prop_shot(opening, props, props_present):
+    parsed = _parsed_with_shots(
+        _shot(1, opening=opening),
+        characters=[{"id": "char_001", "name": "林诚"}],
+    )
+    parsed["props"] = props
+    parsed["shot_groups"][0]["shots"][0]["props_present"] = props_present
+    return parsed
+
+
+def test_prop_described_but_not_present_is_flagged():
+    parsed = _parsed_with_prop_shot(
+        "【【林诚】】左臂横抱着一台〖〖笔记本电脑〗〗站在门口。",
+        props=[{"id": "prop_002", "name": "笔记本电脑"}],
+        props_present=["prop_003"],
+    )
+    report = run_rule_qc(parsed)
+    assert "PROP_DESCRIBED_NOT_PRESENT" in _error_codes(report)
+
+
+def test_prop_described_and_present_passes():
+    parsed = _parsed_with_prop_shot(
+        "【【林诚】】左臂横抱着一台〖〖笔记本电脑〗〗站在门口。",
+        props=[{"id": "prop_002", "name": "笔记本电脑"}],
+        props_present=["prop_002"],
+    )
+    report = run_rule_qc(parsed)
+    assert "PROP_DESCRIBED_NOT_PRESENT" not in _error_codes(report)
+
+
+def test_prop_marker_without_registered_prop_is_ignored():
+    """〖〖〗〗 点名但道具不在 props 注册表（幻觉道具）不在此规则误报——
+    幻觉道具由 sanitize_parsed_prop_references 与道具标记清洗兜底。"""
+    parsed = _parsed_with_prop_shot(
+        "【【林诚】】抱着〖〖凭空捏造的道具〗〗站在门口。",
+        props=[{"id": "prop_002", "name": "笔记本电脑"}],
+        props_present=[],
+    )
+    report = run_rule_qc(parsed)
+    assert "PROP_DESCRIBED_NOT_PRESENT" not in _error_codes(report)
+
+
+def test_spatial_info_diagnostics_are_not_escalated():
+    """物化器 info 诊断（props_present_backfilled_from_text）不回灌质检问题：
+    run_rule_qc 只升级 warning 且 spatial_ 前缀的 _spatial_diagnostics。"""
+    parsed = _parsed_with_shots(_shot(1))
+    parsed["_spatial_diagnostics"] = [{
+        "code": "props_present_backfilled_from_text",
+        "severity": "info",
+        "shot_ref": "s010",
+        "entity_id": "prop_002",
+        "message": "道具「笔记本电脑」在画面描述中出现但未列入 props_present，已按可见补入",
+    }, {
+        "code": "spatial_point_out_of_scope",
+        "severity": "warning",
+        "message": "二维点不在当前 segment 建议范围内: p1",
+    }]
+    report = run_rule_qc(parsed)
+    backfilled = [i for i in report.issues if i.code == "props_present_backfilled_from_text"]
+    assert not backfilled
+    assert any(i.code == "spatial_point_out_of_scope" for i in report.issues)

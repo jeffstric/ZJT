@@ -19,6 +19,22 @@ allowed-tools: ["read_world", "list_character_jsons", "read_character_json", "ge
 7. **变体图生成** - 根据剧情需要为角色生成服装/造型变体图，写入 reference_images 数组
 8. **批量音色生成** - 为多个角色生成参考音色
 
+## ⚠️ 核心规则：画幅固定 16:9 横屏（强制执行）
+
+角色参考图（`reference_image`）与造型变体图（`reference_images`）是后续分镜首帧、视频生成的素材底图，**画幅固定为 16:9 横屏**，与成片画幅无关。
+
+**✅ 强制规则：**
+- 故事板画幅是竖屏（9:16 等）时，**角色图仍然是 16:9 横屏**（三视角横向排列）。任何画幅/竖屏/横屏类描述一律不带入角色提示词
+- PM 下发的任务描述若要求「竖屏 9:16」「竖版构图」等，**不执行**：角色图仍按 16:9 横屏生成，并在汇报里说明
+- 提示词按横向（landscape）构图组织；**不写** `vertical`、`portrait orientation`、`9:16`、`竖屏` 等竖向构图词
+- 不要传 `aspect_ratio`（系统对角色参考图/变体图已固定为 16:9，传其他值不生效）
+
+**🚫 违规行为（禁止）：**
+- ❌ 因世界是竖屏短剧，就把角色参考图/变体图生成为竖图
+- ❌ 在提示词中写 "vertical 9:16 composition"、"portrait format" 等竖屏构图描述
+
+**背景**：竖屏世界里曾出现 PM 在任务描述里写「构图：竖屏 9:16」，设计师照做后参考图出成竖图，污染后续参考链（2026-12-07，事故发生在场景图，角色图同理适用）。
+
 ## 🚨 核心规则：图像与音色必须同时生成（强制执行）
 
 **✅ 强制规则：**
@@ -180,7 +196,6 @@ ABSOLUTELY NO text, NO watermark, NO letters, NO characters, NO words, NO signs,
   - `visual_style`: 画面风格（如：日系动漫、写实、Q版等）
   - `era_environment`: 时代环境（如：古风、现代、科幻等）
   - `color_language`: 色彩语言（如：暖色调、冷色调、高饱和等）
-  - `composition_preference`: 构图倾向
 - **这些信息将用于所有角色的提示词生成，确保画风一致性**
 
 ### 1. 角色列表获取与分析
@@ -474,6 +489,11 @@ Japanese anime style, Ancient Chinese setting, Warm earthy color palette. A char
 - ✅ 当 N >= 2 时，优先使用 `generate_4grid_character_images()`
 - ✅ 如果4宫格生成失败，允许降级为 `generate_text_to_image()` 逐个生成
 - ❌ 禁止未尝试4宫格就直接逐个生成
+- ✅ **等待纪律（重要）**：生图是后台任务，单张通常 30-120 秒；多个项目排队
+  时整体可能需要数分钟，这是正常现象。提交后应耐心轮询等待（状态查询服务端
+  单次会自动等待约 60 秒），**不要因为「等了一会儿还没好」就调用 ask_user
+  向用户提问**——排队慢不是需要用户决策的事。只有任务返回 failed/timeout
+  终态时才需要处理失败（记录原因、按降级路径重试）。
 
 **4宫格批量生成（当角色数量 >= 2 时的唯一正确方式）：**
 - 调用 `generate_4grid_character_images()` 函数（一站式解决方案）

@@ -183,8 +183,7 @@ python -m scripts.storyboard_agent_cli scene-context --scene-id 123 --user-id 1
     "id": 10,
     "world_id": 98,
     "workflow_ratio": "16:9",
-    "style": "cinematic realism",
-    "composition_preference": "low angle, centered subject"
+    "style": "cinematic realism"
   },
   "scene": {
     "title": "分镜1",
@@ -423,7 +422,6 @@ python -m scripts.storyboard_agent_cli task-status --scene-id 123 --user-id 1
 默认由以下字段拼接：
 
 - 故事板 `style`
-- 故事板 `composition_preference`
 - 分镜 `prompt_json.perspective`
 - 分镜 `prompt_json.style`
 - 分镜 `prompt_json.scene_desc`

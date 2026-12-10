@@ -1663,6 +1663,14 @@
                                             <td><span class="um-runtime-dot" :class="moduleRuntimeOnline(module.module_id) ? 'online' : 'offline'"></span>{{ moduleRuntimeOnline(module.module_id) ? t('um_runtime_online') : t('um_runtime_offline') }}</td>
                                             <td class="um-actions">
                                                 <button class="action-btn primary" @click="openUserModuleDetail(module)">{{ t('um_view_releases') }}</button>
+                                                <select v-model="userModules.exportFormat" class="form-control um-export-format-select" :title="t('um_export_format')" :disabled="Boolean(userModules.exportingModuleId)">
+                                                    <option value="zip">ZIP</option>
+                                                    <option value="7z">7z</option>
+                                                    <option value="rar">RAR</option>
+                                                </select>
+                                                <button class="action-btn" @click="exportUserModule(module)" :title="t('um_export_current')" :disabled="!module.active_release_id || Boolean(userModules.exportingModuleId)">
+                                                    {{ userModules.exportingModuleId === module.module_id ? t('um_exporting') : t('um_export') }}
+                                                </button>
                                                 <button class="action-btn danger" v-if="module.enabled || module.status === 'active'" @click="disableUserModule(module)" :disabled="userModules.busy">{{ t('um_disable') }}</button>
                                                 <template v-else>
                                                     <button class="action-btn success" v-if="module.active_release_id" @click="enableUserModule(module)" :disabled="userModules.busy">{{ t('um_enable_module') }}</button>
@@ -3407,6 +3415,13 @@
                         <p class="form-hint" v-if="configEditModal.isSensitive" style="color: #f59e0b;">
                             {{ t('config_sensitive_hint') }}
                         </p>
+                        <div v-if="shouldWarnRunninghubGlobalKey(configEditModal.configKey)"
+                             class="rh-global-key-warning">
+                            <span>&#9888;&#65039; {{ t('rh_global_key_pool_warning', { count: getRunninghubPoolConfiguredCount() }) }}</span>
+                            <button type="button" class="rh-global-key-warning-link" @click="goToRunninghubKeyPool">
+                                {{ t('rh_go_to_key_pool') }}
+                            </button>
+                        </div>
                     </div>
                 </div>
                 <div class="modal-footer">
@@ -3756,6 +3771,13 @@
                                         <a v-if="field.helpImage" class="qc-example-link" @click="openImagePreview(field.helpImage)">
                                             &#128247; {{ t('btn_view_example_image') }}
                                         </a>
+                                        <div v-if="field.id === 'api_key' &amp;&amp; isRunninghubGlobalKeyProvider(provider) &amp;&amp; shouldWarnRunninghubGlobalKey()"
+                                             class="rh-global-key-warning">
+                                            <span>&#9888;&#65039; {{ t('rh_global_key_pool_warning', { count: getRunninghubPoolConfiguredCount() }) }}</span>
+                                            <button type="button" class="rh-global-key-warning-link" @click="goToRunninghubKeyPool">
+                                                {{ t('rh_go_to_key_pool') }}
+                                            </button>
+                                        </div>
                                     </div>
 
                                     <!-- 操作按钮 -->
@@ -4498,7 +4520,7 @@
                 </div>
             </div>
         </div>
-        <!-- 上传导入 Release：选择 zip → 服务端校验并登记。 -->
+        <!-- 上传导入 Release：选择压缩包 → 服务端校验并登记。 -->
         <div class="modal-overlay" v-if="userModuleImportModal.show" @click.self="closeUserModuleImportModal">
             <div class="modal modal-wide um-release-modal">
                 <div class="modal-header"><div><h3>{{ t('um_import_title') }}</h3><p class="um-modal-subtitle">{{ t('um_import_desc') }}</p></div><button class="modal-close" @click="closeUserModuleImportModal" :disabled="userModuleImportModal.importing">&times;</button></div>
@@ -4557,7 +4579,17 @@
                 <div class="modal-body">
                     <div v-if="userModuleDetailModal.loading" class="loading"><div class="loading-spinner"></div></div>
                     <template v-else>
-                        <h4 class="um-section-title">{{ t('um_releases_section') }}</h4>
+                        <div class="um-release-toolbar">
+                            <h4 class="um-section-title">{{ t('um_releases_section') }}</h4>
+                            <label class="um-release-format">
+                                <span>{{ t('um_export_format') }}</span>
+                                <select v-model="userModules.exportFormat" class="form-control" :disabled="Boolean(userModuleDetailModal.exportingReleaseId)">
+                                    <option value="zip">ZIP</option>
+                                    <option value="7z">7z</option>
+                                    <option value="rar">RAR</option>
+                                </select>
+                            </label>
+                        </div>
                         <div v-if="!userModuleDetailModal.releases.length" class="empty-state">{{ t('um_no_releases') }}</div>
                         <div v-else class="um-release-list">
                             <article v-for="release in userModuleDetailModal.releases" :key="release.id" class="um-release-item" :class="{current: isCurrentUserModuleRelease(release)}">
@@ -4565,6 +4597,9 @@
                                 <div class="um-release-actions">
                                     <span v-if="isCurrentUserModuleRelease(release)" class="um-current-label">{{ t('um_current_release') }}</span>
                                     <button v-else class="action-btn success" @click="activateUserModuleRelease(release)" :disabled="userModuleDetailModal.actionLoading">{{ isUserModuleEnabled(userModuleDetailModal.module) && userModuleDetailModal.module?.active_release_id ? t('um_rollback_to') : t('um_enable_release') }}</button>
+                                    <button class="action-btn" @click="exportUserModuleRelease(release)" :disabled="Boolean(userModuleDetailModal.exportingReleaseId)">
+                                        {{ userModuleDetailModal.exportingReleaseId === release.id ? t('um_exporting') : t('um_export') }}
+                                    </button>
                                     <button class="um-code-view-btn" @click="openUserModuleReleaseCode(userModuleDetailModal.module, release)" :title="t('um_code_view')">&lt;/&gt; {{ t('um_code_view') }}</button>
                                 </div>
                             </article>

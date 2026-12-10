@@ -228,11 +228,55 @@ class ScriptSplitSegmentModel:
         )
 
     @staticmethod
+    def _preserve_space_review_done(task_id: int, segment_index: int,
+                                     errors: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """合并保留旧行 validation_errors 里的 space_review_done 阶段标记。
+
+        标记格式是跨边界契约（enterprise/three_space_review 写入、engine 恢复
+        判定读取）：``{"code": "space_review_done", "_space_review_done": 1, ...}``。
+        读取失败按无标记处理（fail-open，行为与修复前一致）。
+        """
+        try:
+            row = execute_query(
+                "SELECT validation_errors FROM script_split_segment "
+                "WHERE task_id = %s AND segment_index = %s",
+                (task_id, segment_index),
+                fetch_one=True,
+            )
+        except Exception:
+            logger.exception("读取段检查点失败，按无回看标记处理 task=%s seg=%s",
+                             task_id, segment_index)
+            return errors
+        existing = _loads((row or {}).get("validation_errors"), []) if row else []
+        done_markers = [
+            error for error in (existing if isinstance(existing, list) else [])
+            if isinstance(error, dict) and (
+                error.get("code") == "space_review_done" or error.get("_space_review_done")
+            )
+        ]
+        if not done_markers:
+            return errors
+        merged = [error for error in (errors or [])
+                  if isinstance(error, dict) and error.get("code") != "space_review_done"]
+        merged.extend(done_markers)
+        return merged
+
+    @staticmethod
     def save_failure(task_id: int, segment_index: int,
                      errors: List[Dict[str, Any]],
                      raw_response: Optional[str] = None,
                      parsed_result: Optional[Dict[str, Any]] = None) -> None:
-        """段失败后记录错误和尝试次数；完整候选可供下一 tick 定向修复。"""
+        """段失败后记录错误和尝试次数；完整候选可供下一 tick 定向修复。
+
+        validation_errors 是整体替换写入，但会保留旧行里的 space_review_done
+        阶段标记：3D 空间回看完成后（save_post_processing_checkpoint 落了
+        done 标记），若随后的角色硬校验/场景结构/QC 失败走本函数，done 标记
+        被新错误列表冲掉——恢复时 done/pending 判定均不命中，重新 parse +
+        重新触发回看，二次付费（2026-12-09 审查修复）。pending 标记不保留：
+        回看尚未跑过，恢复时由 should_schedule_space_review 重新判定。
+        """
+        merged_errors = ScriptSplitSegmentModel._preserve_space_review_done(
+            task_id, segment_index, errors)
         sets = [
             "status = %s",
             "validation_errors = %s",
@@ -240,11 +284,42 @@ class ScriptSplitSegmentModel:
         ]
         params: list = [
             SEGMENT_STATUS_FAILED,
-            json.dumps(errors, ensure_ascii=False),
+            json.dumps(merged_errors, ensure_ascii=False),
         ]
         if raw_response is not None:
             sets.append("raw_response = %s")
             params.append(raw_response)
+        if parsed_result is not None:
+            sets.append("parsed_result_json = %s")
+            params.append(json.dumps(parsed_result, ensure_ascii=False))
+        params.append(task_id)
+        params.append(segment_index)
+        execute_update(
+            f"UPDATE script_split_segment SET {', '.join(sets)} "
+            "WHERE task_id = %s AND segment_index = %s",
+            tuple(params),
+        )
+
+    @staticmethod
+    def save_post_processing_checkpoint(task_id: int, segment_index: int,
+                                        errors: List[Dict[str, Any]],
+                                        parsed_result: Optional[Dict[str, Any]] = None) -> None:
+        """保存后处理阶段检查点（如 3D 回看补丁落库），不增加 attempt_count。
+
+        与 save_failure 的区别：回看/校对/QC 属于「一次生成后的后处理」，
+        不是一次新的生成尝试——若用 save_failure 会让 attempt_count 虚增，
+        提前耗尽 SEGMENT_MAX_RETRIES 重试预算。status 仍写 failed，使段
+        保持「未完成」被下一 tick 选中，凭 validation_errors 中的阶段标记
+        （space_review_done 等）恢复续跑。
+        """
+        sets = [
+            "status = %s",
+            "validation_errors = %s",
+        ]
+        params: list = [
+            SEGMENT_STATUS_FAILED,
+            json.dumps(errors, ensure_ascii=False),
+        ]
         if parsed_result is not None:
             sets.append("parsed_result_json = %s")
             params.append(json.dumps(parsed_result, ensure_ascii=False))

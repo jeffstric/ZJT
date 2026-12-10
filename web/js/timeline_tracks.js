@@ -11,15 +11,71 @@ const TT_SNAP_PX = 8;         // 吸附阈值（像素）
 const TT_PANEL_H_DEFAULT = 340;  // 面板默认高度（px）
 const TT_PANEL_H_MIN = 200;      // 面板最小高度
 const TT_PANEL_H_KEY = 'tt_panel_height_px';  // localStorage 键（本机 UI 偏好，不进 workflow_data）
+const TT_PREVIEW_MIN_W = 140;    // 预览窗最小宽度（竖屏也保留基本可读性）
+const TT_PREVIEW_MAX_W = 680;    // 预览窗最大宽度，避免挤压轨道区
+const TT_PREVIEW_MAX_VW = 0.46;  // 最多占视口宽度的 46%
 
 // ---- 面板高度（拖拉把手） ----
 // 高度收口在 CSS 变量 --tt-panel-h：面板本体、画布让位、minimap/zoom 浮层都引用它
 function ttApplyPanelHeight(h) {
   document.documentElement.style.setProperty('--tt-panel-h', Math.round(h) + 'px');
+  ttUpdatePreviewWidth();
 }
 
+function ttParseAspectRatio(raw) {
+  if (typeof raw === 'string') {
+    const match = raw.trim().match(/^(\d+(?:\.\d+)?)\s*[:/]\s*(\d+(?:\.\d+)?)$/);
+    if (match) {
+      const w = Number(match[1]);
+      const h = Number(match[2]);
+      if (w > 0 && h > 0) return Math.min(3, Math.max(0.35, w / h));
+    }
+  }
+  const numeric = Number(raw);
+  if (Number.isFinite(numeric) && numeric > 0) {
+    return Math.min(3, Math.max(0.35, numeric));
+  }
+  return 16 / 9;
+}
+
+function ttComputePreviewWidth(screenHeight, ratio, viewportWidth) {
+  const height = Math.max(80, Number(screenHeight) || 0);
+  const aspect = ttParseAspectRatio(ratio);
+  const viewport = Math.max(320, Number(viewportWidth) || window.innerWidth || 1280);
+  const maxWidth = Math.max(
+    TT_PREVIEW_MIN_W,
+    Math.min(TT_PREVIEW_MAX_W, Math.round(viewport * TT_PREVIEW_MAX_VW)),
+  );
+  const desired = Math.round(height * aspect);
+  return Math.min(maxWidth, Math.max(TT_PREVIEW_MIN_W, desired));
+}
+
+// 预览窗宽度跟随面板高度与工作流画幅比例：横屏变高时同步变宽，竖屏避免过宽黑边。
+function ttUpdatePreviewWidth() {
+  const panel = document.getElementById('timelineContainer');
+  if (!panel) return;
+  const header = panel.querySelector('.timeline-header');
+  const bar = panel.querySelector('.tt-preview-bar');
+  const panelH = panel.getBoundingClientRect().height
+    || Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tt-panel-h'))
+    || TT_PANEL_H_DEFAULT;
+  const headerH = (header && header.getBoundingClientRect().height) || 40;
+  const barH = (bar && bar.getBoundingClientRect().height) || 38;
+  const screenH = Math.max(80, panelH - headerH - barH - 2);
+  const ratio = (typeof state !== 'undefined' && state.ratio)
+    || document.getElementById('ratioSelect')?.value
+    || '16:9';
+  const width = ttComputePreviewWidth(screenH, ratio, window.innerWidth);
+  document.documentElement.style.setProperty('--tt-preview-w', `${width}px`);
+}
+
+window.ttRefreshTimelinePreviewSize = ttUpdatePreviewWidth;
+window.addEventListener('resize', ttUpdatePreviewWidth);
+
 function ttClampPanelHeight(h) {
-  const max = Math.max(TT_PANEL_H_MIN + 80, window.innerHeight - 160);
+  // 顶部需同时容纳 minimap(120) + 两个入口按钮(32) + 间距和画布顶栏，
+  // 否则面板拉到过高时“节点管理/失物找回”会被顶出视口。
+  const max = Math.max(TT_PANEL_H_MIN, window.innerHeight - 320);
   return Math.min(Math.max(TT_PANEL_H_MIN, Math.round(h)), max);
 }
 
@@ -90,6 +146,9 @@ function ttSnapCandidates() {
   });
   collect(state.timeline.clips);
   collect(state.timeline.audioClips);
+  if (typeof computePillarLayout === 'function') {
+    computePillarLayout().entries.forEach(entry => pts.push(entry.start, entry.end));
+  }
   return pts;
 }
 
@@ -206,9 +265,23 @@ function ttRender() {
   state.timeline.videoTrackCount = Math.min(TT_MAX_TRACKS, Math.max(1, state.timeline.videoTrackCount || 1));
   state.timeline.audioTrackCount = Math.min(TT_MAX_TRACKS, Math.max(1, state.timeline.audioTrackCount || 1));
 
+  let pillarLayoutMigrated = false;
+  if (typeof migrateTimelinePillarLayoutV5 === 'function') {
+    pillarLayoutMigrated = migrateTimelinePillarLayoutV5();
+  }
+  if (typeof refreshUntrimmedVideoDurationsV6 === 'function') {
+    // 异步探测旧片段真实时长，不阻塞时间轴首屏渲染。
+    refreshUntrimmedVideoDurationsV6();
+  }
+
   const px = ttGetZoom();
+  ttUpdatePreviewWidth();
   const totalDur = getTimelineTotalDuration();
-  const widthSec = Math.max(totalDur + 10, 30);
+  // 滚动区域包含空分镜柱；播放头/总时长仍只按实际片段，避免尾部空柱被当作黑场正片。
+  const contentDur = typeof getTimelineContentDuration === 'function'
+    ? getTimelineContentDuration()
+    : totalDur;
+  const widthSec = Math.max(contentDur + 10, 30);
   const contentW = Math.round(widthSec * px);
 
   let html = ttRenderGroup('video', contentW);
@@ -225,6 +298,10 @@ function ttRender() {
   ttUpdatePlayBtnState();
   ttSyncPreviewAtPlayhead();
   ttCapturePillarGeometry();
+  if (pillarLayoutMigrated && typeof safeAutoSave === 'function') {
+    // v3 归位结果需要持久化，避免每次刷新重复迁移。
+    safeAutoSave();
+  }
 }
 
 function ttRenderGroup(type, contentW) {
@@ -239,7 +316,7 @@ function ttRenderGroup(type, contentW) {
     const clips = (type === 'video' ? state.timeline.clips : state.timeline.audioClips)
       .filter(c => (c.track || 0) === i)
       .sort((a, b) => (a.start || 0) - (b.start || 0));
-    const bands = ttComputePillarBands(clips);
+    const bands = ttComputePillarBands();
     const bandHtml = bands.map(b => `
       <div class="tt-pillar-band ${b.isFree ? 'tt-band-free' : ''}"
            data-pillar-id="${escapeHtmlAttr(b.pillarId)}"
@@ -269,32 +346,21 @@ function ttRenderGroup(type, contentW) {
   return html;
 }
 
-// 柱子背景色带：按该轨片段所属柱子聚合 min/max 范围
-function ttComputePillarBands(laneClips) {
-  const byPillar = new Map();
-  laneClips.forEach(c => {
-    const pid = c.pillarId;
-    if (!pid) return;
-    const start = c.start || 0;
-    const end = start + clipVisualDuration(c);
-    if (!byPillar.has(pid)) {
-      const pillar = state.timeline.pillars.find(p => p.id === pid);
-      byPillar.set(pid, {
-        pillarId: pid,
-        scriptId: pillar ? pillar.scriptId : null,
-        shotNumber: pillar ? pillar.shotNumber : null,
-        isFree: pid === '__free__',
-        label: pid === '__free__' ? ttT('timeline_free_clips', '独立片段')
-          : (pillar ? `镜头${pillar.shotNumber}` : ''),
-        start, end
-      });
-    } else {
-      const b = byPillar.get(pid);
-      b.start = Math.min(b.start, start);
-      b.end = Math.max(b.end, end);
-    }
-  });
-  return [...byPillar.values()];
+// 柱子背景色带：按全部分镜柱的连续时间槽生成，空柱也显示。
+// 不再从当前轨的已有片段反推范围，否则未生成的镜头没有格子、也不会预留时长。
+function ttComputePillarBands() {
+  if (typeof computePillarLayout !== 'function') return [];
+  return computePillarLayout().entries.map(entry => ({
+    pillarId: entry.pillarId,
+    scriptId: entry.scriptId,
+    shotNumber: entry.shotNumber,
+    isFree: entry.isFree,
+    label: entry.isFree
+      ? ttT('timeline_free_clips', '独立片段')
+      : `镜头${entry.shotNumber == null ? '' : entry.shotNumber}`,
+    start: entry.start,
+    end: entry.end,
+  }));
 }
 
 function ttRenderClip(clip, type, px) {
@@ -589,6 +655,11 @@ function ttBindEvents() {
 
     clipEl.addEventListener('dblclick', (e) => {
       e.stopPropagation();
+      const pillar = (state.timeline.pillars || []).find(p => p.id === clip.pillarId);
+      if (pillar && typeof focusShotPromptForPillar === 'function'
+        && focusShotPromptForPillar(pillar.scriptId, pillar.shotNumber)) {
+        return;
+      }
       if (clip.nodeId && typeof focusOnNode === 'function') focusOnNode(clip.nodeId);
     });
 
@@ -605,9 +676,8 @@ function ttBindEvents() {
       if (e.target.closest('.tt-clip')) return;
       const scriptId = Number(bandEl.dataset.scriptId);
       const shotNumber = Number(bandEl.dataset.shotNumber);
-      if (!scriptId || !shotNumber || typeof getShotFrameNodeForPillar !== 'function') return;
-      const shotFrameNode = getShotFrameNodeForPillar(scriptId, shotNumber);
-      if (shotFrameNode && typeof focusOnNode === 'function') focusOnNode(shotFrameNode.id);
+      if (!scriptId || !shotNumber || typeof focusShotPromptForPillar !== 'function') return;
+      focusShotPromptForPillar(scriptId, shotNumber);
     });
   });
 
@@ -759,13 +829,10 @@ function ttStartMove(e, clipEl, clip) {
       renderTimeline();
       return;
     }
-    // 落点时间：指针当前位置对应的时间轴起点，磁吸 + 防重叠
+    // 落点时间：指针当前位置对应的时间轴起点，磁吸后再做插入/ripple。
     let finalStart = Math.max(0, ttPointerTimeX(ev.clientX) - grabOffsetSec);
     finalStart = ttComputeSnap(finalStart, clipVisualDuration(clip), type, clip.id).start;
-    // 分镜柱子归属按"落点意图时间"（nudge 前）判定——nudge 防重叠可能把片段
-    // 顶进相邻柱子的范围，不能用顶完的时间判定用户想放进哪个分镜
     const dropIntentStart = finalStart;
-    finalStart = nudgeUntilFree(finalStart, clipVisualDuration(clip), targetInfo.type, targetInfo.track, clip.id);
 
     if (targetInfo.addNew) {
       const countKey = targetInfo.type === 'video' ? 'videoTrackCount' : 'audioTrackCount';
@@ -773,7 +840,14 @@ function ttStartMove(e, clipEl, clip) {
     }
     clip.start = finalStart;
     clip.track = targetInfo.track;
+    // 柱子归属按 ripple 前的“落点意图时间”判定，避免被顺延到相邻柱子后误判。
     ttSyncClipPillarToDropTime(clip, type, dropIntentStart);
+    if (typeof placeDraggedClipWithRipple === 'function') {
+      finalStart = placeDraggedClipWithRipple(clip, dropIntentStart, type, targetInfo.track);
+    } else {
+      finalStart = nudgeUntilFree(finalStart, clipVisualDuration(clip), type, targetInfo.track, clip.id);
+      clip.start = finalStart;
+    }
     renderTimeline();
     safeAutoSave();
   };

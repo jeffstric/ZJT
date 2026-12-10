@@ -1,5 +1,7 @@
 # 剧本分段拆分与断点续传设计
 
+> **商业版边界（2026-12-05 迁移）**：本文所述 3D 空间生成/修复/审查的商业实现已迁入 `enterprise` 私有仓，经商业加密包交付；社区版保留数据契约与普通生图；分镜卡 3D 入口和拆分「生成3D空间」开关在能力位关闭时置灰并提示商业版功能，商业请求返回 403 `enterprise_only`。能力位见 `/api/edition` 的 `storyboard_spatial_generation`。
+
 ## 1. 文档信息
 
 - 日期：2026-07-13
@@ -92,14 +94,10 @@
 
 ### 6.2 分段规划提示词
 
-规划模型获得完整锚点化剧本，并按照以下语义判断分段：
+规划模型获得完整锚点化剧本，并按照以下语义判断分段（判定条款原文属商业提示词资产）：
 
-- 场景、幕、地点和时间变化。
-- 一段完整的叙事动作或情绪单元。
-- 对白轮次和动作—反应关系。
-- 空间连续性与人物位置连续性。
-- 空间布局复杂度和 JSON 输出规模。
-- 不在一句对白、一个连续动作或关键转场中间切断。
+> **商业实现细节不在本文**：分段规划的判定条款原文（分段语义条款全文）。已迁入企业包文档
+> `enterprise/doc/script_split_spatial_materialize.md` 的「分段规划提示词的空间条款原文」。
 
 不能用“每 N 个字符一段”代替语义分段规划。模型仍根据剧情语义选择主要边界；为保证后续分镜生成稳定性，每段原文同时受 1500 字硬上限约束。
 
@@ -223,13 +221,10 @@ strict_json: bool = False
 }
 ```
 
-现有普通调用不传这些参数时，行为保持不变。持久化分段任务传入上下文后，提示词增加以下约束：
+现有普通调用不传这些参数时，行为保持不变。持久化分段任务传入上下文后，提示词会增加分段作用域、历史摘要使用、实体 ID 复用与编号重排等约束（条款原文属商业提示词资产）：
 
-- 只为当前分段正文生成分镜。
-- 历史摘要只用于保持连续性，不得重复生成历史镜头。
-- 优先复用已接受的角色、场景、道具和空间 ID。
-- 当前分段首次出现的新实体只能使用后端预留的下一段全局 ID，不能从 `char_001`、`loc_001`、`prop_001` 重新编号。
-- 分镜编号可以是段内编号，最终由后端统一重排。
+> **商业实现细节不在本文**：段生成提示词中上下文注入与实体复用等条款原文。已迁入企业包文档
+> `enterprise/doc/script_split_spatial_materialize.md` 的「spatial 上下文注入」。
 
 ### 7.3 上下文控制
 
@@ -237,9 +232,13 @@ strict_json: bool = False
 
 - 已合并的精简资产注册表。
 - 上一段最后一至两个镜头摘要。
-- 上一段结束时的空间连续性状态。
 - 已完成分段 ID。
 - 当前失败段的结构化错误反馈。
+
+其中空间上下文的注入细节属商业实现：
+
+> **商业实现细节不在本文**：注入的空间块构成与渲染口径。已迁入企业包文档
+> `enterprise/doc/script_split_spatial_materialize.md` 的「spatial 上下文注入」。
 
 这样可以利用历史记录继续生成，同时避免输入上下文随分段数量无限增长。
 
@@ -274,25 +273,8 @@ strict_json: bool = False
 
 ### 7.5 `spatial_world` 与 `spatial_layout` 的统一 ID 策略
 
-空间结构是本方案实现风险最高的部分，不能依靠一个通用递归替换器事后猜测引用含义。首版采用“模型直接复用任务级 ID + 后端逐路径验证”的方式：
-
-1. `accepted_registry.spatial_world` 作为权威注册表随每段上下文传入。已有 `space_unit_id`、`frame_id`、`anchor_id` 的含义和坐标轴不得重定义。
-2. 新空间只能追加到 `spatial_world.space_units[]`。新 `space_unit_id` 必须基于已预留的全局 owner ID，并保证任务内唯一。
-3. `anchor_id` 在对应 `space_unit_id` 范围内唯一；同一空间后续段必须复用已有 anchor，不能因镜头构图变化换 ID。
-4. 容器和槽位沿用已有 `prop_id/container_id/slot_id`；真实移动只能通过 `continuity.changed_positions[]` 表达。
-5. 后端建立空间引用索引并逐项验证以下路径：
-   - `spatial_world.space_units[].owner_id/location_ids/coordinate_frame.frame_id/anchors[].anchor_id`
-   - `shot.spatial_layout.space_unit_refs[]`
-   - `camera_pose.space_unit_id`
-   - `camera_anchor.relative_to_character.character_id`
-   - `location_path[].location_id`
-   - `containers[].prop_id/container_id` 及 `slots[].space_unit_id/anchor_id/slot_id/character_id`
-   - `loose_positions[].space_unit_id/anchor_id/character_id`
-   - `continuity.changed_positions[].character_id/from_container_id/from_slot/to_container_id/to_slot`
-6. 任一引用不存在、重复定义改变语义或坐标轴不一致时，拒绝当前段并通过 `qc_feedback` 要求模型复用正确 ID；不接受后端静默深层改写。
-7. 为复用现有空间后处理，段级检查会构造“已接受结果 + 当前候选段”的临时完整数据，再调用现有 `repair_spatial_layout_continuity()`；只有候选段通过后才写入检查点。
-
-该策略把复杂度放在明确的引用完整性校验上，避免对 `space_unit_refs`、containers、slots、loose positions 和 changed positions 做不可靠的批量重写。
+> **商业实现细节不在本文**：`spatial_world`/`spatial_layout` 的统一 ID 策略（物化器的 ID 规则与空间引用完整性校验口径）。已迁入企业包文档
+> `enterprise/doc/script_split_spatial_materialize.md` 的「`spatial_world` 与 `spatial_layout` 的统一 ID 策略」。
 
 ## 8. 单段校验与重试
 
@@ -335,6 +317,13 @@ strict_json: bool = False
 - 模型返回 `MAX_TOKENS`、连续截断或重复校验失败：当前段在有限次数内携带反馈重试，耗尽后优先复用最近一次完整候选，不重建分段计划。
 
 单次段级 LLM coroutine 使用 `LLM_CALL_TIMEOUT_SECONDS`，底层 HTTP 使用 `LLM_HTTP_TIMEOUT_SECONDS`，整个调度步骤使用更大的 `WORKER_STEP_TIMEOUT_SECONDS`。三者满足 `HTTP < LLM call < worker step`，为异常转换、检查点写入和租约释放保留余量。worker watchdog 触发时根任务进入可恢复的 `paused` 并保留 `active_key` 和 segment 检查点，不再进入终态 `failed`。
+
+**单步统一预算与 3D 回看 post-processing 检查点（2026-12-04 起）**：worker 单步开始即建立 `loop.time() + WORKER_STEP_TIMEOUT_SECONDS` 的绝对 deadline（`task/script_split_task.py:_advance_claimed_step`），串行与 quality 并行子任务共享同一值；540s 看门狗本身不再调大。
+
+> **商业实现细节不在本文**：空间回看与描述方位校对在单步 deadline 内的预算切分、检查点落库与失败重试策略。已迁入企业包文档
+> `enterprise/doc/script_split_spatial_materialize.md` 的「单段校验与重试中的空间部分」。
+
+`BaseLLMClient.call_api` 及各生产实现（OpenAI 兼容/Ollama/vLLM 用 `client.with_options(max_retries=...)`，Gemini 仅签名对齐、行为不变）新增可选 `request_max_retries`，默认 `None` 保持各客户端既有重试行为。
 
 > **租约与僵尸段：** 任务租约在 claim 时写入、步结束时 `release_lease`；**正常运行中当前不会自动续租**（`renew_lease` 未接入调度路径）。段状态卡在 `generating` 时效果模式 ready 不会调度，可导致 UI 假进度而 llm 无新日志。详见 [任务租约与僵尸段回收](./script_split_lease_and_stale_segment_recovery.md)。
 
@@ -775,11 +764,18 @@ SCRIPT_SPLIT_SEGMENT_MAX_OUTPUT_TOKENS
 SCRIPT_SPLIT_LLM_TIMEOUT_SECONDS
 SCRIPT_SPLIT_LLM_CALL_TIMEOUT_SECONDS
 SCRIPT_SPLIT_WORKER_STEP_TIMEOUT_SECONDS
+SCRIPT_SPLIT_DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS
+SCRIPT_SPLIT_SEGMENT_STORE_QC_RESERVE_SECONDS
+SCRIPT_SPLIT_WORKER_STEP_BUDGET_MARGIN_SECONDS
 SCRIPT_SPLIT_TASK_LEASE_SECONDS
 SCRIPT_SPLIT_SCHEDULER_INTERVAL_SECONDS
 SCRIPT_SPLIT_DEFAULT_POLL_MS
 SCRIPT_SPLIT_HISTORY_TAIL_SHOTS
 ```
+
+单步统一预算的层级约束（2026-12-04，测试保证）：`DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS`（描述校对两次尝试共享的总预算）与 `SPACE_REVIEW_TIMEOUT_SECONDS`（3D 回看上限）各自加上 `SEGMENT_STORE_QC_RESERVE_SECONDS`（落库/QC 预留）与 `WORKER_STEP_BUDGET_MARGIN_SECONDS`（安全余量）都必须小于 `WORKER_STEP_TIMEOUT_SECONDS`，确保「回看补丁落库 → 描述校对 → 校验/QC → 写检查点」在 540s 看门狗到点前完成。
+
+回看 done 检查点的跨失败存活（2026-12-09 修复）：`ScriptSplitSegmentModel.save_failure` 的 `validation_errors` 是整体替换写入，但会合并保留旧行里的 `space_review_done` 阶段标记——回看完成后若角色硬校验/场景结构/QC 失败走 save_failure，标记不再被新错误列表冲掉，恢复时凭它跳过回看直接续跑，不二次付费（`pending` 标记不保留，由 `should_schedule_space_review` 重新判定）。同批配套：`llm/openai_base_client.py` 代理直连重试重建 client 后重新应用 `request_max_retries`（此前 SDK 默认 2 次隐式重试静默恢复，回看单步预算被击穿为 3×timeout）。
 
 `SEGMENT_MAX_SOURCE_CHARS=1500` 是不可绕过的输入硬上限，而不是主要分段算法。`TARGET_SHOTS` 和 `MAX_OUTPUT_TOKENS` 仍是给规划模型的输出软预算；后端只对模型返回的超限范围继续切细，并优先选择自然边界。
 
@@ -845,6 +841,9 @@ web/js/storyboard/state.js
     保存故事板拆分任务的当前状态
 ```
 
+> **商业实现细节不在本文**：只服务商业 3D 空间的模块清单（效果模式空间契约编译、物化器、空间修复与提示词资产等）不在本文代码组织清单内。已迁入企业包文档
+> `enterprise/doc/script_split_spatial_materialize.md` 的「只服务商业 3D 空间的模块清单」。
+
 `parse_script_to_shots()` 保持兼容门面。普通内部调用仍可得到最终字典；两个 Web 入口改用持久化任务服务，避免 HTTP 长时间等待。
 
 需要特别注意 `/api/parse-script` 实际定义在仓库根目录的 `server.py`，不是 `api/` 包；实施时在 `server.py` 中把原同步等待逻辑替换为任务创建。故事板侧不新增一套平行 polling 文件，而是在已有 `web/js/storyboard/polling.js` 上扩展，沿用其 4 秒轮询、失败退避和 timer 去重模式；任务恢复状态可参考 `auto_missing_images_state.js` 的 sessionStorage 与 409 接管实现。
@@ -875,10 +874,12 @@ web/js/storyboard/state.js
 - `strict_json=False` 补全成功后仍执行全部后处理，不再提前返回。
 - 现有 `validate_parsed_script()` 正确校验 `shot_groups[].shots[]`。
 - 新实体使用预留全局 ID，重复实体错误分配新 ID 时当前段被拒绝。
-- `spatial_world/spatial_layout` 全部引用路径校验正确，未知或重定义 ID 不被静默重写。
 - 合并后镜号、组号、总时长正确。
 - 连续性上下文只包含受控历史摘要。
 - 各 provider `finish_reason` 经基类归一化后 `Choice.is_truncated` 正确识别截断：OpenAI `"length"`、Gemini `"MAX_TOKENS"` 映射后、Ollama `"length"` 均判为截断；`"stop"` 不判为截断。
+
+> **商业实现细节不在本文**：只测商业空间实现的用例（空间物化、空间引用校验与空间回看相关用例）不在本文测试清单内。已迁入企业包文档
+> `enterprise/doc/script_split_spatial_materialize.md` 的「只测商业空间实现的测试用例」。
 
 ### 20.2 任务测试
 
@@ -976,26 +977,13 @@ QC 日志开关为 `ScriptSplitQcConstants.DIAGNOSTIC_LOGGING_ENABLED`，目录�
 `ScriptParserConstants.DIAGNOSTIC_LOGGING_ENABLED` 控制，默认关闭；目录为
 `ScriptParserConstants.DIAGNOSTIC_LOG_DIR`。模块内仍保留别名 `ENABLE_SCRIPT_PARSER_LOGGING` 供测试 monkeypatch。
 
+> **商业实现细节不在本文**：效果模式的 3D 代码对账日志（`three_scene_code` 缺失诊断的现场快照）与竖屏同框硬约束（按画幅现算的同框数值与注入条款）属商业实现。已迁入企业包文档
+> `enterprise/doc/script_split_spatial_materialize.md` 的「§8 3D 代码对账日志与竖屏同框硬约束（社区 §23）」。
+
 ## 24. 效果模式：空间契约前置与并发拆分
 
-`sequence_mode=quality` 为商业版专属路径。第一阶段仍由 LLM 按语义边界分段，但会同时输出 schema v2 的全局实体、`spatial_world`，以及每段的 `continuity_in/state_changes/continuity_out`。后端编译稳定的全局实体 ID，并验证相邻段边界状态完全衔接；任何段的原文超过 1500 字时，规划整体重试，不再在后端生成缺少空间语义的 `_part_NN`。
-
-schema v2 的 canonical `entities` 是对象，固定包含 `characters`、`locations`、`props` 三个数组。实体表登记剧本中的全部角色、地点和道具及描述，不重复保存角色位置；位置只由段级连续性契约表达。为兼容已持久化计划，编译器仍接受带 `character_key/location_key/prop_key` 的历史扁平数组，并在持久化前规范化为 canonical 对象。其他类型、非数组集合或无法分类的元素会产生 `quality_plan_invalid` 并重新规划，不得作为未知异常终止任务。
-
-规划通过后，Worker 每批最多并发生成 `ScriptSplitConstants.QUALITY_SEGMENT_PARALLELISM`（默认 3）个段。每段只读取不可变的全局注册表和自身空间契约，不读取前一段临时生成结果，因此并发不会丢失真实空间连续性。段结果需满足首镜 `continuity_in`、尾镜 `continuity_out`，且段内位置变化必须在 `state_changes` 声明。批次结束后按数据库真实完成数统一更新进度，避免并发子任务互相覆盖计数。
-
-普通 `speed/balanced` 和历史 schema v1 任务保持原串行检查点流程。效果模式的提示词、契约编译、物理状态校验及合并修复均位于 `enterprise/services/script_split_quality/`；核心仓库只保留策略门面、通用并发调度和持久化逻辑。
-
-效果模式合并时以规划注册表为身份真源，并补充分段结果中规划遗漏的实体，不能用空的地点或道具集合覆盖有效结果。效果模式分段是并发执行的（`_step_generate_parallel_batch` 用 `asyncio.gather`），并发段彼此看不到对方的实体登记，因此段级 ID 不可信任：同一实体可能被不同段分配不同 ID，甚至同一 ID 被复用指向不同实体。
-
-合并阶段由 `repair_merged_result` 内联收敛冲突 ID（实现在 `_merge_entity_collection`），原则：
-
-1. **规划真源保留**：命中 `compiled_registry`（按 id）的实体强制回归真源身份（`id`/`name`/`entity_key` 以真源为准），同时保留段补充字段（描述/外观等）。典型如并发段把同一空间写成“酒店前台”/“酒店大堂”等不同粒度名称，ID 相同即统一为规划身份。
-2. **name 冲突按先来后到收敛**：未命中真源 `id`、但规范化 name 与已登记实体相同的条目（典型如“旁白”：规划真源未登记但每段都会冒出，被不同段登记成 `char_4838`/`char_016` 等不一致甚至畸形 ID），以**第一个登记**为 canonical 身份，后续同名条目的旧 ID 记入 `id_map`（`old_id → canonical_id`），补充字段并入 canonical，**不再抛 `entity name conflict`**。
-3. **真源外新实体保留段号**：既不命中真源 id、name 也不冲突的新实体，直接 append 并保留段自带的合法号（不漂移）。
-4. **整树精确重写**：三类实体集合合并累积的 `id_map`，经 `_resolve_id_map_chains` 解析替换链后，用 `_apply_id_map_inplace` 对整棵 parsed 树单趟精确重写——覆盖 `props_present`、`characters_present`、`focus_character_ids`、`location_id`、`dialogue.character_id`、`spatial_layout` 内所有 `character_id`/`prop_id`/`location_id` 引用以及 `spatial_world.owner_id`/`location_ids` 等，杜绝收敛后 shot 残留旧 ID 形成悬空引用。
-
-该机制消除了并发段 ID 不一致导致的 `quality_merge_invalid` 死锁（早期实现对 name 冲突直接抛致命错误，段数据已固化使 resume 必然复现，用户无法脱困）。`renumber_entities_by_name()`（同模块）是语义相邻的「激进全树重发号」工具，但对「ID 已对齐真源、仅 name 变体」与「段新实体自带合法号」两类场景会误重发号，故 quality 合并路径未采用它；speed 模式因串行推进 + 跨段累积的 `accepted_registry`，段间 ID 一致性已由 `rewrite_segment_entity_ids` 在段生成阶段保证，合并阶段无需收敛。
+> **商业实现细节不在本文**：效果模式（quality）的空间契约前置、并发分段的空间连续性约束与并发合并的 ID 收敛算法（商业专属路径）。已迁入企业包文档
+> `enterprise/doc/script_split_spatial_materialize.md` 的「效果模式：空间契约前置与并发拆分」。
 
 ## 25. 多 worker 分片扩展（id MOD N = index）
 
@@ -1096,68 +1084,29 @@ worker 进程与以下系统解耦，多开不会冲突：
 
 ## 26. 效果模式分镜质检失败根因与提示词加固
 
+> **商业实现细节不在本文**：效果模式分镜质检失败根因（空间契约错误分布）与提示词加固条款（空间契约由参考提升为硬约束）。已迁入企业包文档
+> `enterprise/doc/script_split_spatial_materialize.md` 的「效果模式分镜质检失败根因与提示词加固」。
+
 ### 26.1 背景：质检错误高度集中
 
-对 quality 模式（效果模式）的历史分段质检错误统计（约 79 条样本）显示错误高度集中在 `spatial_layout` 字段：
-
-| 错误码 | 占比 | 含义 |
-|--------|------|------|
-| `quality_continuity_out_mismatch` | 25% | 末镜头角色位置与 continuity_out 契约不符 |
-| `quality_continuity_in_mismatch` | 23% | 首镜头角色位置与 continuity_in 契约不符 |
-| `ref_prop_unknown` | 18% | 引用了不存在的容器(container)/道具 |
-| `ref_anchor_unknown` | 13% | 引用了不存在的空间锚点(anchor) |
-| `location_id_not_reserved` | 8% | location ID 复用了已占用编号 |
-| 其他（`prop_id_not_reserved`/`CHAR_NOT_IN_FRAME` 等） | 13% | — |
-
-即 **48% 是段间空间连续性不符，31% 是引用了不存在的空间实体**，二者合计 79%，且都集中在 `spatial_layout` 字段。
+已迁入 enterprise（见企业包文档「效果模式分镜质检失败根因与提示词加固」）。
 
 ### 26.2 根因：空间契约"生成时不约束，出错后才告知"
 
-核心缺陷在 `llm/script_parser.py` 的 `segment_context_block`（分段生成分镜的提示词块）：
-
-quality 策略 `build_segment_context`（`enterprise/services/script_split_quality/strategy.py:22-28`）往 `segment_context` 里塞了 4 个键：`quality_mode`、`global_registry`、`spatial_world`、`spatial_contract`（含 `continuity_in`/`continuity_out`/`state_changes`）。但原 `segment_context_block` **只读取了其中 `continuity_state` 一个**（且仅标为"上一段结束时的空间连续性状态"这种**参考性**描述），其余 3 个键完全未渲染。
-
-后果：
-- 质检规则（`validator.py:82-133`）要求**首镜头每个在场角色的 `space_unit_id/container_id/slot_id` 必须逐字段等于 `continuity_in` 的值**，但模型生成时看不到这个硬约束，只看到一段平铺 JSON 参考 → 按语感自由画首/末镜头 → `quality_continuity_in/out_mismatch`（48%）。
-- `spatial_world`（含合法 `space_unit_id`/`anchor_id` 定义）从未下发，模型不知道有哪些合法容器/锚点可引用，自行编造 → `ref_prop_unknown`/`ref_anchor_unknown`（31%）。
-- 重试时虽通过 `qc_feedback` 反馈了 `expected=X,actual=Y`，但模型难以稳定地一次性修正所有字段，多轮重试后仍失败，最终走"强制接受最后候选"或重试耗尽 paused。
+已迁入 enterprise（见企业包文档「效果模式分镜质检失败根因与提示词加固」）。
 
 ### 26.3 修复：把空间契约从"参考"提升为"硬约束"（仅改提示词渲染）
 
-修改 `llm/script_parser.py` 的 `segment_context_block`：在 `quality_mode=True` 时追加 `spatial_contract_block`，明确以指令语气告诉模型：
-
-1. **首镜头入点约束**：首镜头 `spatial_layout` 中，`continuity_in.characters` 列出的每个 `character_id`，其 `space_unit_id/container_id/slot_id` 必须**逐字段完全等于**契约给定值（附完整 JSON）。
-2. **末镜头出点约束**：同理对 `continuity_out`。
-3. **段内位置变化**：仅允许 `state_changes` 声明的移动。
-4. **合法空间引用清单**：列出可用的 `space_unit_id` 与 `(space_unit_id, anchor_id)` 对，明确"不得编造未声明的容器/锚点"。
-5. **全局资产真源**：下发 `global_registry`（characters/locations/props/spatial_world），强调复用既有 ID、新实体按预留起始编号续编。
-
-**非 quality 模式（speed）完全不受影响**——`spatial_contract_block` 为空，走原逻辑。
+已迁入 enterprise（见企业包文档「效果模式分镜质检失败根因与提示词加固」）。
 
 ### 26.4 边界与限制
 
-- 本修复只改提示词渲染，不改质检规则、不改 engine 编排逻辑、不改空间契约编译，风险最小。
-- 并发段共享同一 registry 快照导致的 `location_id_not_reserved`（8%）属另一类问题（并发 ID 预留竞态），不在本次提示词修复范围；提示词已通过强调"复用既有 ID + 按预留起始续编"尽量缓解，但根治需改并发游标逻辑（另案）。
-- 提示词加长会增加单次 LLM 输入 token（`global_registry` 最多 40000 字符、`continuity_in/out` 各 8000 字符），均在 `max_tokens=65536` 预算内，且这些信息原本就该让模型看到。
+已迁入 enterprise（见企业包文档「效果模式分镜质检失败根因与提示词加固」）。
 
 ## 27. 效果模式 v3：增量空间状态（取代 26.3 的新任务路径）
 
-第 26 节描述的是 v2 计划的兼容路径。自 2026-07-17 起，新建效果模式任务使用 `schema_version=3`、`spatial_state_version=1`；v2 检查点继续按第 26 节恢复，不做在线升级。
-
-v3 不再要求分镜 LLM 重复生成规划期 `continuity_in/out` 和每镜完整物理位置。阶段一仅确定：
-
-- 全局实体与 `spatial_world`；
-- `mode=none` 段的 `initial_spatial_state`；
-- `mode=inherit` 的真实上游依赖；
-- 剧情明确发生的 `planned_state_changes`。
-
-阶段二提示只注入紧凑 `previous_state`、允许的 space/container/slot/anchor ID、计划变化和上一镜摄影机摘要。每镜继续输出摄影机、构图、动作、对白等艺术字段，同时用 `spatial_intent.state_changes` 声明实际变化；未变化位置不再重复抄写。
-
-可见性固定使用现有字段：角色为 `characters_present`，道具为 `props_present`。特写中未出镜但未离开的实体由后端作为 `offscreen_continuity` 保留，禁止通过删除位置或伪造 `exit` 来实现不出镜。
-
-运行时由 enterprise 状态机确定性物化完整 `spatial_layout`，然后才执行场景结构、空间契约和 QC。`mode=inherit` 的初始状态只能来自上游已物化最后镜 handoff；`mode=none` 会清空历史尾镜和旧 continuity 上下文，避免独立段被前段污染。
-
-原始 intent、物化结果和 diagnostics 的日志路径及错误语义见 `script_split_quality_incremental_spatial_state_design.md` 第 18 节。
+> **商业实现细节不在本文**：效果模式 v3 的增量空间状态（空间意图的确定性物化、增量空间状态契约与段间 handoff 规则）。已迁入企业包文档
+> `enterprise/doc/script_split_spatial_materialize.md` 的「效果模式 v3：增量空间状态」。
 
 ## 28. 角色完整名称与图片/视频提示词硬契约
 

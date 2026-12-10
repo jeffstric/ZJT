@@ -72,7 +72,7 @@ ComfyUI 应用 API（任务执行，实例内自启，无鉴权）：
 | `xiangongyun.provision.gpu_model` | 一键开通 GPU 型号，平台长格式名（默认 NVIDIA GeForce RTX 4090 D） | 否 | 否 |
 | `xiangongyun.provision.data_center_id` | 数据中心 ID（默认 1=浙江一区；缺省时平台误报「可用GPU不足」） | 否 | 否 |
 
-涉及文件：`config.example.yml`、`config/default_configs.py`、`config_prod.base.yaml`、`config_dev.base.yml`、`config_unit.base.yml`（**三 base 文件必须同步，否则存量部署 init 导入 0 条**）、`web/js/admin.js`（PROVIDER_DEFINITIONS `xiangongyun_video` 卡，displayOrder 24）、`web/i18n/locales/{zh-CN,en}/admin.json`。新增池槽配置通过 `alembic/versions/no_167_20261123_add_xiangongyun_instance_pool_config.py` 幂等种入；`xiangongyun.provision.*` 四键与 `idle_shutdown_minutes` 同一路径——登记进 `DEFAULT_CONFIGS` 并写进各 base YAML，应用启动时由 `init_default_configs` 按 YAML 值种入（`tests/config/test_xiangongyun_provision_config.py` 守着两边一致），不需要迁移。
+涉及文件：`config.example.yml`、`config/default_configs.py`、`config_prod.base.yaml`、`config_dev.base.yml`、`config_unit.base.yml`（**三 base 文件必须同步，否则存量部署 init 导入 0 条**）、`web/js/admin.js`（PROVIDER_DEFINITIONS `xiangongyun_video` 卡，displayOrder 24）、`web/i18n/locales/{zh-CN,en}/admin.json`。新增池槽配置通过 `alembic/versions/no_170_20261123_add_xiangongyun_instance_pool_config.py` 幂等种入；`xiangongyun.provision.*` 四键与 `idle_shutdown_minutes` 同一路径——登记进 `DEFAULT_CONFIGS` 并写进各 base YAML，应用启动时由 `init_default_configs` 按 YAML 值种入（`tests/config/test_xiangongyun_provision_config.py` 守着两边一致），不需要迁移。
 
 配置方式优先使用「管理后台 → 自托管实例池 → 仙宫云」可视化管理页：添加/编辑实例 UUID 与备注、切换策略、查看活跃/熔断/忙碌、重置熔断、从池移除或平台销毁，均无需接触配置键。系统配置搜索 `xiangongyun.` 与本地 config.yml 仅作为兜底。YAML 数字槽位必须写 `"1"` 等字符串。快速配置弹窗仙宫云卡片也提供**「一键开通实例」**入口（粘贴自己的 Token 自动 deploy + 入池，见下节）。
 

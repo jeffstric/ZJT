@@ -495,6 +495,9 @@
                 }
                 // 初始化语言切换器
                 initLanguageSwitcher();
+                if (window.ScriptWriterVideo) {
+                    window.ScriptWriterVideo.refreshTranslations();
+                }
             } catch (e) {
                 console.warn('[i18n] 初始化失败，使用中文:', e);
             }
@@ -1673,14 +1676,31 @@
             isProcessing = true;
             console.log('isProcessing set to true');
 
+            const hasVideoAttachment = !!(window.ScriptWriterVideo && window.ScriptWriterVideo.hasVideo());
+            const hasVideoDraft = !!(window.ScriptWriterVideo && window.ScriptWriterVideo.hasAttachment());
+            let videoUrlForTask = '';
+            let videoUrlForDisplay = '';
+            let extractedScriptForTask = '';
+            if (hasVideoDraft && !hasVideoAttachment) {
+                showError(window.t ? window.t('script_video_not_ready') : '视频尚未上传完成，请等待成功或移除后重试');
+                isProcessing = false;
+                sendBtn.disabled = false;
+                sendBtn.classList.remove('sending');
+                return;
+            }
+            if (hasVideoAttachment) {
+                videoUrlForDisplay = window.ScriptWriterVideo.getVideoUrl();
+                videoUrlForTask = videoUrlForDisplay;
+                extractedScriptForTask = window.ScriptWriterVideo.getExtractedScript();
+            }
             let message;
             if (customMessage) {
                 message = customMessage;
             } else {
                 const input = document.getElementById('message-input');
                 message = input.value.trim();
-                if (!message) {
-                    // Re-enable button if no message
+                if (!message && !hasVideoAttachment) {
+                    // Re-enable button if no message and no video
                     isProcessing = false;
                     sendBtn.disabled = false;
                     sendBtn.classList.remove('sending');
@@ -1690,11 +1710,18 @@
                 input.style.height = 'auto';
                 syncSendBtnLayout();
             }
+            if (!message && hasVideoAttachment) {
+                message = tOr('prompt_video_rewrite', '请分析这个视频并改写为剧本，保留核心剧情，优化节奏、对白和画面表现');
+            }
+            const displayMessage = message;
 
             if (isSystemMessage) {
-                addMessage('user', `🔄 ${message}`);
+                addMessage('user', `🔄 ${displayMessage}`, videoUrlForDisplay);
             } else {
-                addMessage('user', message);
+                addMessage('user', displayMessage, videoUrlForDisplay);
+            }
+            if (hasVideoAttachment) {
+                window.ScriptWriterVideo.completeSent();
             }
 
             showTypingIndicator();
@@ -1702,17 +1729,11 @@
 
             let timeoutId;
             let hasStartedReceiving = false;
+            let taskCreated = false;
             
             try {
                 const controller = new AbortController();
-                timeoutId = setTimeout(() => {
-                    if (!hasStartedReceiving) {
-                        controller.abort();
-                        hideTypingIndicator();
-                        showError(window.t ? window.t('error_timeout_retry') : '请求超时，请稍后重试。');
-                    }
-                }, 300000);
-                
+
                 // 使用全局变量 AUTH_TOKEN
                 const selector = document.getElementById('model-selector');
                 const selectedOption = selector?.options[selector.selectedIndex];
@@ -1745,6 +1766,23 @@
                     imagePreferences.model_name = imageModelName;
                 }
 
+                if (hasVideoAttachment) {
+                    updateStatus(window.t ? window.t('script_video_preparing') : '正在理解视频并准备改写素材...');
+                    message = await window.ScriptWriterVideo.prepareMessage(message, videoUrlForTask, extractedScriptForTask);
+                }
+
+                // 5 分钟守卫只覆盖「任务创建请求 + SSE 首包」，必须在视频提取完成之后才启动：
+                // 提取（关键帧/ASR/VL 生成）是分钟级等待，自带进度展示与 30 分钟轮询上限；
+                // 提前挂表会在提取阶段误报「请求超时」并 abort 尚未发出的任务请求，
+                // 前端锁死而后端仍在跑（2026-12-08 视频改写超时事故）。
+                timeoutId = setTimeout(() => {
+                    if (!hasStartedReceiving) {
+                        controller.abort();
+                        hideTypingIndicator();
+                        showError(window.t ? window.t('error_timeout_retry') : '请求超时，请稍后重试。');
+                    }
+                }, 300000);
+
                 const taskResponse = await fetch(`/api/session/${sessionId}/task`, {
                     method: 'POST',
                     headers: {
@@ -1753,6 +1791,7 @@
                     },
                     body: JSON.stringify({
                         message,
+                        ...(videoUrlForTask ? { video_urls: [videoUrlForTask] } : {}),
                         ...(AUTH_TOKEN ? { auth_token: AUTH_TOKEN } : {}),
                         model: selector?.value || '',
                         model_id: modelId,
@@ -1790,7 +1829,7 @@
                     }
                     // 会话不可用（404：会话不存在或非本人会话——例如复用了他人会话、会话已被清理）：
                     // 自愈一次，新建会话并原样重发当前消息；重试请求不再自愈，避免循环
-                    if (taskResponse.status === 404 && !(recoveryOptions && recoveryOptions.skipSessionRecovery)) {
+                    if (taskResponse.status === 404 && !hasVideoAttachment && !(recoveryOptions && recoveryOptions.skipSessionRecovery)) {
                         clearTimeout(timeoutId); // 本次请求已结束，防止旧的超时定时器稍后误报
                         await recoverBrokenSession(message, isSystemMessage);
                         return;
@@ -1799,6 +1838,7 @@
                     throw new Error(taskData.message || taskData.error || `HTTP ${taskResponse.status}: ${taskResponse.statusText}`);
                 }
                 const taskId = taskData.task_id;
+                taskCreated = true;
 
                 // 本轮回复的气泡容器：整次任务只创建一次，message 事件向其中累加。
                 // 不可移入下方 onMessage 回调——progress/tool_call/heartbeat 等每条
@@ -1929,11 +1969,35 @@
             } catch (error) {
                 hideTypingIndicator();
                 clearTimeout(timeoutId);
-                if (error.name === 'AbortError') {
-                    showError(window.t ? window.t('error_orchestrator_timeout') : '请求超时。剧本编排系统需要较长时间处理，请稍后重试。');
-                } else {
-                    showError((window.t ? window.t('error_send_message_failed', {error: error.message}) : '发送消息失败: ' + error.message));
+                if (error && error.authExpired) {
+                    // 登录过期 / 账号不一致：handleTokenExpired / handleUserMismatch 已接管
+                    //（自动续期刷新页面或跳登录页），这里只收尾，不再叠加报错
+                    isProcessing = false;
+                    const sendBtn = document.getElementById('send-btn');
+                    sendBtn.disabled = false;
+                    sendBtn.classList.remove('sending');
+                    return;
                 }
+                // 用户在视频提取等待中移除了附件（error.cancelled）：按「未发送」收尾，不弹错误
+                if (!(error && error.cancelled)) {
+                    if (error.name === 'AbortError') {
+                        showError(tOr('error_orchestrator_timeout', '请求超时。剧本编排系统需要较长时间处理，请稍后重试。'));
+                    } else {
+                        showError(tOr('error_send_message_failed', '发送消息失败: {error}', { error: error.message }));
+                    }
+                }
+                if (hasVideoAttachment && !taskCreated) {
+                    removeLastUserBubble();
+                    if (!customMessage && !isSystemMessage) {
+                        const input = document.getElementById('message-input');
+                        if (input && !input.value.trim()) {
+                            input.value = displayMessage;
+                            input.style.height = 'auto';
+                            syncSendBtnLayout();
+                        }
+                    }
+                }
+                updateStatus(tOr('status_ready', '就绪'));
                 // 只在 catch 中重置状态，不用 finally（因为 EventSource 是异步的）
                 isProcessing = false;
                 const sendBtn = document.getElementById('send-btn');
@@ -2109,7 +2173,7 @@
             return escapeHtml(content);
         }
 
-        function addMessage(role, content) {
+        function addMessage(role, content, videoUrl = '') {
             const messagesDiv = document.getElementById('chat-messages');
             const welcome = messagesDiv.querySelector('.welcome-card');
             if (welcome) {
@@ -2119,15 +2183,21 @@
 
             const messageDiv = document.createElement('div');
             messageDiv.className = `message ${role}-message`;
-            
+
             let renderedContent;
             if (role === 'assistant') {
                 renderedContent = renderMarkdown(content);
             } else {
                 renderedContent = escapeHtml(content);
             }
-            
-            messageDiv.innerHTML = `<div class="message-content">${renderedContent}</div>`;
+
+            let videoHtml = '';
+            if (videoUrl) {
+                const safeUrl = escapeHtmlAttr(videoUrl);
+                videoHtml = `<div class="message-video"><video controls playsinline preload="metadata" src="${safeUrl}"></video></div>`;
+            }
+
+            messageDiv.innerHTML = `<div class="message-content">${videoHtml}${renderedContent}</div>`;
             messagesDiv.appendChild(messageDiv);
             scrollToBottom();
             return messageDiv;
@@ -4907,7 +4977,6 @@
             document.getElementById('view-world-visual-style').textContent = data.visual_style || '未设置';
             document.getElementById('view-world-era-environment').textContent = data.era_environment || '未设置';
             document.getElementById('view-world-color-language').textContent = data.color_language || '未设置';
-            document.getElementById('view-world-composition-preference').textContent = data.composition_preference || '未设置';
             document.getElementById('view-world-created').textContent = data.create_time || '未设置';
             document.getElementById('view-world-updated').textContent = data.update_time || '未设置';
         }
@@ -4934,10 +5003,141 @@
             const parentLabel = resolveParentName(data) || '无';
             document.getElementById('view-loc-parent').textContent = parentLabel;
             document.getElementById('view-loc-description').textContent = data.description || '未设置';
-            
+
             const imageContainer = document.getElementById('view-loc-image-container');
             displayImage(imageContainer, data.reference_image);
+
+            // 「3D 空间」入口（location_3d_space_design.md §5.2）：查看弹窗只读
+            setupLocationWorldEntry('view-loc', data, fileName, { readonly: true });
         }
+
+        // ==================== 场景 3D 空间入口（查看弹窗 / 编辑表单） ====================
+        /** 入口解析序号：只让最后一次解析结果生效（快速切换场景时旧结果作废） */
+        let locationWorldEntrySeq = 0;
+
+        function locationWorldText(key, fallback) {
+            const text = window.t ? window.t(key) : '';
+            return (text && text !== key) ? text : fallback;
+        }
+
+        /** 解析场景的数据库行上下文：已入库数据带 db_id 直接用；暂存文件数据不带，
+         *  按场景名反查 DB 行（uk_world_name 同名唯一）。查不到返回 null。 */
+        async function resolveLocationWorldContext(data, fileName) {
+            const name = String((data && data.name) || fileName || '').trim();
+            if (!name) return null;
+            let row = null;
+            if (data && data.db_id != null && data.db_id !== '') {
+                row = {
+                    id: data.db_id,
+                    user_id: data.user_id,
+                    three_scene_code: data.three_scene_code,
+                    reference_image: data.reference_image,
+                };
+            } else {
+                const response = await fetch(
+                    `/api/locations?page=1&page_size=5&world_id=${WORLD_ID}&keyword=${encodeURIComponent(name)}`,
+                    { headers: { 'Authorization': `Bearer ${AUTH_TOKEN}`, 'X-User-Id': String(USER_ID || '') } },
+                );
+                const result = await response.json();
+                const rows = ((result || {}).data || {}).data || [];
+                row = rows.find((item) => String((item || {}).name || '').trim() === name) || null;
+            }
+            if (!row || !row.id) return null;
+            return {
+                id: Number(row.id),
+                userId: row.user_id,
+                name,
+                worldCode: row.three_scene_code,
+                // 默认图是「生成 3D 空间」的输入（取库里已保存的，不看表单未保存的改动）
+                referenceImage: String((row || {}).reference_image || '').trim(),
+            };
+        }
+
+        function renderLocationWorldStatus(statusEl, worldCode, referenceImage) {
+            const summary = window.LocationWorldEditor.summarizeWorldCode(worldCode);
+            statusEl.className = 'lwe-entry-status' + (summary.hasWorld ? ' is-present' : '');
+            statusEl.textContent = summary.hasWorld || referenceImage
+                ? window.LocationWorldEditor.describeWorld(worldCode)
+                : locationWorldText('lwe_entry_absent_no_image', '暂无 3D 空间（需先上传并保存默认图才能生成）');
+        }
+
+        /** 各入口最近一次解析出的上下文：编辑器保存/删除/生成后，按新的世界
+         *  状态重渲染按钮与状态行（前缀 view-loc / loc → {context, readonly}） */
+        const locationWorldEntryContexts = {};
+
+        /** 「3D 空间」入口（location_3d_space_design.md §5.2）：布景世界存在
+         *  location 数据库行上。按前缀定位容器/按钮/状态行（view-loc / loc），
+         *  解析出 DB 行后显示入口；查不到（未入库）时整行不显示。
+         *  查看弹窗只读；编辑表单仅创建者可改（与后端 DELETE /spatial 同口径）。
+         *  场景还没有 3D 空间且有默认图时，按钮直接是「生成 3D 空间」——打开
+         *  编辑器后自动按默认图生成（§4.6）。 */
+        async function setupLocationWorldEntry(prefix, data, fileName, options) {
+            const readonly = !!(options && options.readonly);
+            const container = document.getElementById(`${prefix}-3d-container`);
+            if (!container) return;
+            const seq = ++locationWorldEntrySeq;
+            delete locationWorldEntryContexts[prefix];
+            container.style.display = 'none';
+            delete container.dataset.locationId;
+            let context = null;
+            try {
+                context = await resolveLocationWorldContext(data, fileName);
+            } catch (error) {
+                console.warn('3D 空间入口：场景反查失败（入口保持隐藏）', error);
+            }
+            if (seq !== locationWorldEntrySeq) return;
+            if (!context) return;
+            applyLocationWorldEntry(prefix, context, { readonly, worldCode: context.worldCode });
+        }
+
+        /** 按当前世界状态渲染入口（按钮文案 / 样式 / 点击行为 + 状态行）。 */
+        function applyLocationWorldEntry(prefix, context, options) {
+            const readonly = !!(options && options.readonly);
+            const worldCode = (options && options.worldCode) || '';
+            const container = document.getElementById(`${prefix}-3d-container`);
+            const button = document.getElementById(`${prefix}-3d-btn`);
+            const status = document.getElementById(`${prefix}-3d-status`);
+            const editor = window.LocationWorldEditor;
+            if (!container || !button || !status || !editor) return;
+            const canEdit = !readonly && String(context.userId) === String(USER_ID);
+            const hasWorld = editor.summarizeWorldCode(worldCode).hasWorld;
+            const canGenerate = canEdit && !hasWorld && !!context.referenceImage;
+            locationWorldEntryContexts[prefix] = { context, readonly };
+            container.dataset.locationId = String(context.id);
+            container.dataset.referenceImage = context.referenceImage ? '1' : '0';
+            container.style.display = 'block';
+            renderLocationWorldStatus(status, worldCode, context.referenceImage);
+            button.textContent = canGenerate
+                ? locationWorldText('lwe_btn_generate', '✨ 生成 3D 空间')
+                : (canEdit
+                    ? locationWorldText('lwe_btn_edit', '🌍 编辑 3D 空间')
+                    : locationWorldText('lwe_btn_view', '🌍 查看 3D 空间'));
+            // 可生成时是这一行的主动作，用主按钮样式
+            button.classList.toggle('btn-primary', canGenerate);
+            button.classList.toggle('btn-secondary', !canGenerate);
+            button.onclick = () => editor.open({
+                locationId: context.id,
+                locationName: context.name,
+                authToken: AUTH_TOKEN,
+                userId: USER_ID,
+                readonly: !canEdit,
+                autoGenerate: canGenerate,
+            });
+        }
+
+        // 场景 3D 编辑器保存/删除/生成后，按新的世界状态重渲染各入口
+        document.addEventListener('location-world-changed', (event) => {
+            const detail = event && event.detail;
+            if (!detail || !window.LocationWorldEditor) return;
+            for (const prefix of ['loc', 'view-loc']) {
+                const entry = locationWorldEntryContexts[prefix];
+                if (!entry || String(entry.context.id) !== String(detail.locationId)) continue;
+                applyLocationWorldEntry(prefix, entry.context, {
+                    readonly: entry.readonly,
+                    worldCode: detail.worldCode,
+                });
+            }
+        });
 
         // ==================== 场景父级（仅顶级可选） ====================
         /** 缓存本世界场景 JSON 列表：[{name, parent_name, parent_id, ...}] */
@@ -5705,6 +5905,12 @@
             }
         }
 
+        // 场景编辑器打开时的 reference_images 原始快照（每次 showLocationEditor 重置）。
+        // collectLocationData 以它为底写回：删掉的格子按 url 去掉，落在对面半圈
+        // 时再去掉全部对面图（scene_plate_t2i，不限画幅）。留下的格子保留原始
+        // 条目完整字段，不降级成简化对象。
+        let locationEditorOriginalRefImages = [];
+
         async function showLocationEditor(fileName, data) {
             document.getElementById('edit-modal-title').textContent = `✏️ 编辑场景 - ${fileName}`;
             document.getElementById('location-edit-form').style.display = 'block';
@@ -5729,9 +5935,15 @@
             // 填充多角度参考图
             const multiImageList = document.getElementById('loc-multi-image-list');
             multiImageList.innerHTML = '';
+            // 打开编辑器时的原始 reference_images 快照（含桶图条目完整字段）。
+            // 保存时以它为底做删除写回：见 web/js/location_ref_images.js 与
+            // docs/storyboard/scene_plate_angle_cache.md §0.10。
+            locationEditorOriginalRefImages = Array.isArray(data.reference_images)
+                ? JSON.parse(JSON.stringify(data.reference_images))
+                : [];
             if (data.reference_images && Array.isArray(data.reference_images)) {
                 data.reference_images.forEach(img => {
-                    addLocMultiImageItem(multiImageList, img.label || img.angle || '正面', img.url, img.angle || 'front', img.id);
+                    addLocMultiImageItem(multiImageList, img.label || img.angle || '正面', img.url, img.angle || 'front', img.id, img);
                 });
             }
 
@@ -5745,6 +5957,9 @@
                     btn.classList.remove('disabled');
                 }
             }
+
+            // 「3D 空间」入口（location_3d_space_design.md §5.2）：仅创建者可改
+            setupLocationWorldEntry('loc', data, fileName, { readonly: false });
         }
 
         // 触发场景多角度图片上传
@@ -5811,13 +6026,17 @@
             event.target.value = '';
         }
 
-        function addLocMultiImageItem(container, label, url, angle, imgId) {
+        function addLocMultiImageItem(container, label, url, angle, imgId, rawEntry) {
             const wrapper = document.createElement('div');
             wrapper.dataset.multiLocImage = '';
             wrapper.dataset.id = imgId || '';
             wrapper.dataset.label = label;
             wrapper.dataset.angle = angle;
             wrapper.dataset.url = url;
+            // 该格子对应的原始条目（新上传/资产库选入为空）。保存写回时用 raw
+            // 恢复桶图条目完整字段，并识别被删角度；dataset.angle 对桶图是编辑器
+            // 补的 front，不能参与角度判定（见 location_ref_images.js）。
+            wrapper.dataset.raw = rawEntry && typeof rawEntry === 'object' ? JSON.stringify(rawEntry) : '';
             wrapper.style.cssText = 'position:relative;width:80px;height:80px;border-radius:8px;overflow:hidden;border:1px solid #d1d5db;';
             wrapper.innerHTML = `
                 <img src="${escapeHtml(url)}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none'" />
@@ -8042,20 +8261,36 @@
                 description: document.getElementById('loc-description').value.trim(),
                 reference_image: document.getElementById('loc-image').value.trim()
             };
-            // 收集多角度参考图
-            const multiImageItems = document.querySelectorAll('#loc-multi-image-list [data-multi-loc-image]');
-            if (multiImageItems.length > 0) {
-                data.reference_images = [];
-                multiImageItems.forEach(item => {
-                    const imgData = {
-                        label: item.dataset.label || '',
-                        angle: item.dataset.angle || 'front',
-                        url: item.dataset.url
-                    };
-                    if (item.dataset.id) {
-                        imgData.id = item.dataset.id;
-                    }
-                    data.reference_images.push(imgData);
+            // 收集多角度参考图。写回以打开编辑器时的原始条目为底
+            // （locationEditorOriginalRefImages）：删掉的格子按 url 去掉；若删的是
+            // 对面图或对面半圈（|Δ|≥90°）的手传图，再去掉全部 scene_plate_t2i。
+            // 留下的格子保留原始条目完整字段；本次新上传/资产库选入的格子按
+            // label/angle/url/id 追加。空列表也要显式带 []——
+            // PATCH /api/locations/{id} 是 exclude_unset 语义，省略字段会保留旧值，
+            // 被删的对面图会继续被 find_reusable_plate 复用（2026-11-21 修复）。
+            const refImageCells = [];
+            document.querySelectorAll('#loc-multi-image-list [data-multi-loc-image]').forEach(item => {
+                let raw = null;
+                if (item.dataset.raw) {
+                    try { raw = JSON.parse(item.dataset.raw); } catch (e) { raw = null; }
+                }
+                refImageCells.push({
+                    label: item.dataset.label || '',
+                    angle: item.dataset.angle || 'front',
+                    url: item.dataset.url || '',
+                    id: item.dataset.id || '',
+                    raw: raw
+                });
+            });
+            if (window.LocationRefImages) {
+                data.reference_images = window.LocationRefImages.buildWritebackList(locationEditorOriginalRefImages, refImageCells);
+            } else {
+                // 模块缺失兜底：至少保留原始条目完整字段并恒输出列表（不做角度级删除）
+                data.reference_images = refImageCells.map(item => {
+                    if (item.raw) return item.raw;
+                    const entry = { label: item.label, angle: item.angle, url: item.url };
+                    if (item.id) entry.id = item.id;
+                    return entry;
                 });
             }
             return JSON.stringify(data, null, 2);
@@ -8150,7 +8385,6 @@
             document.getElementById('world-visual-style').value = data.visual_style || '';
             document.getElementById('world-era-environment').value = data.era_environment || '';
             document.getElementById('world-color-language').value = data.color_language || '';
-            document.getElementById('world-composition-preference').value = data.composition_preference || '';
             document.getElementById('world-created').value = data.create_time || '';
             document.getElementById('world-updated').value = data.update_time || '';
         }
@@ -8167,7 +8401,6 @@
                 visual_style: document.getElementById('world-visual-style').value.trim(),
                 era_environment: document.getElementById('world-era-environment').value.trim(),
                 color_language: document.getElementById('world-color-language').value.trim(),
-                composition_preference: document.getElementById('world-composition-preference').value.trim(),
                 create_time: document.getElementById('world-created').value || now,
                 update_time: now
             };
@@ -9439,6 +9672,15 @@
                     promptText = window.t ? window.t('prompt_new_script') : '我想新建一个剧本';
                     break;
                 case 4:
+                    promptText = window.t ? window.t('prompt_video_rewrite') : '请分析这个视频并改写为剧本，保留核心剧情，优化节奏、对白和画面表现';
+                    if (window.ScriptWriterVideo) {
+                        window.ScriptWriterVideo.choose();
+                    }
+                    break;
+                case 5:
+                    promptText = window.t ? window.t('prompt_rewrite_script') : '我想改写已有剧本，请帮我优化剧情节奏、台词和画面表现';
+                    break;
+                case 6:
                     promptText = '';
                     // 其他选项不自动填充，让用户自己输入
                     break;

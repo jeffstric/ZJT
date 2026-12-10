@@ -202,11 +202,7 @@
                   </div>
                 </div>
               </div>
-              ${window.shotFrameHasSpatialCode && window.shotFrameHasSpatialCode(node) ? `
-              <div class="field field-always-visible" style="margin-top: 4px;">
-                <button class="mini-btn shot-frame-open-director-btn" type="button" style="width: 100%; padding: 5px 8px; font-size: 11px; background: #fdf6ec; color: #9a6b2f; border: 1px solid #e8d5b5; border-radius: 6px;">${(window.shotFrameDirectorLinked && window.shotFrameDirectorLinked(node)) ? (window.t ? window.t('shot_frame_open_director_btn') : '🎬 打开导演台（3D 空间）') : (window.t ? window.t('shot_frame_create_director_btn') : '🎬 创建导演台（3D 空间）')}</button>
-              </div>
-              ` : ''}
+              <div class="field field-always-visible shot-frame-director-slot" style="margin-top: 4px; display: none;"></div>
               <div class="field field-always-visible">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
                   <div class="label" style="margin: 0;" data-i18n="shot_frame_video_first_frame_label">${window.t ? window.t('shot_frame_video_first_frame_label') : '视频首帧'}</div>
@@ -383,7 +379,7 @@
       const imageSelectorBtn = el.querySelector('.shot-frame-image-selector-btn');
       const imageSelectorCaret = imageSelectorContainer ? imageSelectorContainer.querySelector('.gen-btn-caret') : null;
       // 打开导演台（故事板 3D 空间转换入口，见 director_stage_from_storyboard.js）
-      const openDirectorBtn = el.querySelector('.shot-frame-open-director-btn');
+      // 按钮由 refreshDirectorStageButton 按需注入，此处不再静态查询
       const imageMenu = el.querySelector('.shot-frame-image-menu');
       const firstFramePort = el.querySelector('.first-frame-port');
       const lastFramePort = el.querySelector('.last-frame-port');
@@ -2036,6 +2032,49 @@
       updateLastFrameAvailability();
       updateLastFrameDisplay();
 
+      // 导演台入口按钮（故事板 3D 空间转换，见 director_stage_from_storyboard.js）。
+      // 按钮是否渲染取决于 shotJson 是否携带 three_scene_code，而该字段可能在
+      // 画布加载完成后才由「故事板 → 画布」增量同步补上
+      // （web/js/storyboard_asset_sync.js），故做成可刷新：模板只出占位容器，
+      // 按钮由本函数按需注入并绑定事件（文案按是否已关联导演台节点双状态）。
+      function directorBtnText() {
+        const linked = !!(window.shotFrameDirectorLinked && window.shotFrameDirectorLinked(node));
+        const key = linked ? 'shot_frame_open_director_btn' : 'shot_frame_create_director_btn';
+        const fallback = linked ? '🎬 打开导演台（3D 空间）' : '🎬 创建导演台（3D 空间）';
+        const txt = window.t ? window.t(key) : null;
+        return (txt && txt !== key) ? txt : fallback;
+      }
+
+      function refreshDirectorStageButton() {
+        const slot = el.querySelector('.shot-frame-director-slot');
+        if (!slot) return;
+        const has = !!(window.shotFrameHasSpatialCode && window.shotFrameHasSpatialCode(node));
+        if (!has) {
+          slot.style.display = 'none';
+          slot.textContent = '';
+          return;
+        }
+        let btn = slot.querySelector('.shot-frame-open-director-btn');
+        if (!btn) {
+          btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'mini-btn shot-frame-open-director-btn';
+          btn.style.cssText = 'width: 100%; padding: 5px 8px; font-size: 11px; background: #fdf6ec; color: #9a6b2f; border: 1px solid #e8d5b5; border-radius: 6px;';
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (window.openDirectorStageFromShotFrame) {
+              window.openDirectorStageFromShotFrame(id);
+            } else {
+              showToast('导演台转换模块未加载，请刷新页面', 'error');
+            }
+          });
+          slot.appendChild(btn);
+        }
+        btn.textContent = directorBtnText();
+        slot.style.display = '';
+      }
+      refreshDirectorStageButton();
+
       // 暴露方法供外部调用（工作流恢复时使用）
       node.updatePreview = updatePreviewImage;
       node.syncFrameAutoPrompt = refreshFrameAutoPrompt;
@@ -2046,6 +2085,7 @@
       node.populateVideoModelOptions = populateVideoModelOptions;
       node.updateShotFrameResolutionOptions = updateResolutionOptions;
       node.updateShotFrameDurationOptions = updateVideoDurationOptions;
+      node.refreshDirectorStageButton = refreshDirectorStageButton;
       el._updateLastFrame = updateLastFrameDisplay;
       el._applyLastFrameFromImage = applyLastFrameFromImageNode;
 
@@ -2053,17 +2093,6 @@
         e.stopPropagation();
         removeNode(id);
       });
-
-      if (openDirectorBtn) {
-        openDirectorBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          if (window.openDirectorStageFromShotFrame) {
-            window.openDirectorStageFromShotFrame(id);
-          } else {
-            showToast('导演台转换模块未加载，请刷新页面', 'error');
-          }
-        });
-      }
 
       el.addEventListener('mousedown', (e) => {
         e.stopPropagation();

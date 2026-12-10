@@ -33,6 +33,12 @@ function emptyBatchState() {
         itemsBySceneId: {},
         message: '',
         submitting: false,
+        // 后端 queue_state：queued（已创建，尚未拿到调度名额）/ waiting_session
+        // （等待用户重新登录）/ running。批次创建即 running，单看 status 分不清
+        // 「还没排到」和「已在生成」，界面展示以 queueState 为准。
+        queueState: '',
+        // queued 时排在前面的批次数（后端 queue_ahead），其余为 null。
+        queueAhead: null,
     };
 }
 
@@ -124,18 +130,16 @@ export function applyLocationReferencePreflight(payload = {}) {
     return state.autoImageLocationGate;
 }
 
-export function setAutoImageBatchSubmitting(submitting, existingPolicy = 'skip') {
+export function setAutoImageBatchSubmitting(submitting, existingPolicy = 'skip', stageMessage = '') {
     state.autoImageBatch = {
         ...emptyBatchState(),
         ...state.autoImageBatch,
         status: submitting ? 'submitting' : 'idle',
         submitting: Boolean(submitting),
         existingPolicy,
-        message: submitting
-            ? (existingPolicy === 'regenerate'
-                ? t('status_submitting_regeneration', '正在提交重新生成任务')
-                : t('status_submitting_autofill', '正在提交补全任务'))
-            : '',
+        // 提交前置阶段（3D 场景覆盖检测与补建）的进度文案；空串表示无阶段
+        // 信息，按钮回退到默认「正在提交…」文案。
+        message: submitting ? String(stageMessage || '') : '',
     };
 }
 
@@ -233,8 +237,17 @@ export function applyImageBatchStatus(batchStatus = {}) {
         itemsBySceneId,
         message: batchStatus.message || '',
         submitting: false,
+        queueState: String(batchStatus.queue_state || ''),
+        queueAhead: toQueueAhead(batchStatus.queue_ahead),
     };
     return state.autoImageBatch;
+}
+
+/** 后端 queue_ahead → 数字；缺省 / null / 非数字统一为 null（不要把 null 变成 0）。 */
+function toQueueAhead(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
 }
 
 const BATCH_ITEM_COMPLETED_STATUSES = new Set(['completed', 'already_ready']);
@@ -281,6 +294,7 @@ export function getFirstFrameDisplayStatus(scene) {
         if (PENDING_ITEM_STATUSES.has(item.status)) {
             if (item.waiting === 'location_grid_reference') return 'waiting_location';
             if (item.waiting === 'previous_group_first_frame') return 'waiting_prev';
+            if (item.waiting === 'user_session') return 'waiting_session';
             return 'pending';
         }
     }
@@ -315,9 +329,13 @@ export function getAutoCompleteButtonViewModel() {
     const batch = summary.batch;
     if (batch.submitting || batch.status === 'submitting') {
         const regenerating = batch.existingPolicy === 'regenerate';
+        const fallbackLabel = regenerating
+            ? t('status_submitting_regeneration', '正在提交重新生成任务')
+            : t('status_submitting_autofill', '正在提交补全任务');
         return {
             icon: 'loading',
-            label: regenerating ? t('status_submitting_regeneration', '正在提交重新生成任务') : t('status_submitting_autofill', '正在提交补全任务'),
+            // 前置阶段有进度文案时直接展示（如「正在准备 3D 构图参考图 3/25」）
+            label: batch.message ? batch.message : fallbackLabel,
             locked: true,
             disabled: false,
             busy: true,
@@ -326,13 +344,40 @@ export function getAutoCompleteButtonViewModel() {
     }
     if (summary.active) {
         const regenerating = batch.existingPolicy === 'regenerate';
+        const baseLabel = regenerating ? t('status_regenerating', '重新生成中') : t('status_autofilling', '补全中');
+        // 排队中 / 等待重新登录必须与「已在生成」区分开：批次创建即 running，
+        // 否则高峰期用户只会看到「补全中 0/N」却迟迟不出图（2026-12-06 批次 2903）。
+        const queuedLabel = batch.queueState === 'queued'
+            ? (batch.queueAhead > 0
+                ? t('status_batch_queued_ahead', '排队中（前面还有 {n} 个任务）').replace('{n}', String(batch.queueAhead))
+                : t('status_batch_queued', '排队中，等待调度'))
+            : '';
+        const waitingSessionLabel = batch.queueState === 'waiting_session'
+            ? t('status_batch_waiting_session', '登录已失效，重新登录后自动继续')
+            : '';
         return {
             icon: 'loading',
-            label: `${regenerating ? t('status_regenerating', '重新生成中') : t('status_autofilling', '补全中')} ${batch.completedCount}/${batch.totalCount || summary.missingCount}`,
+            label: queuedLabel || waitingSessionLabel
+                || `${baseLabel} ${batch.completedCount}/${batch.totalCount || summary.missingCount}`,
             locked: true,
             disabled: false,
             busy: true,
             className: 'auto-complete-button is-running',
+        };
+    }
+    if (!summary.active && batch.failedCount > 0) {
+        const firstError = Object.values(batch.itemsBySceneId || {})
+            .find(item => item.status === 'failed' && item.errorMessage)?.errorMessage || '';
+        return {
+            icon: 'wand',
+            label: t('btn_retry_failed_image_items', '重试失败图片 {n} 项')
+                .replace('{n}', String(batch.failedCount)),
+            locked: false,
+            disabled: false,
+            busy: false,
+            retryFailed: true,
+            className: 'auto-complete-button has-failures',
+            title: firstError || t('msg_batch_failed_items', '部分分镜图片生成失败'),
         };
     }
     const gate = state.autoImageLocationGate || emptyLocationGateState();
@@ -389,6 +434,7 @@ export function getFirstFrameStatusLabel(status) {
         waiting_location: t('status_waiting_location', '等场景参考'),
         blocked_location: t('status_blocked_by_location_missing', '依赖场景缺图'),
         waiting_prev: t('status_waiting_previous_scene', '等前置分镜'),
+        waiting_session: t('status_scene_waiting_session', '等待重新登录'),
         running: t('status_generating', '生成中'),
         regenerating: t('status_regenerating', '重新生成中'),
         regenerate_pending: t('status_regenerate_queued', '重新生成排队中'),
@@ -398,48 +444,91 @@ export function getFirstFrameStatusLabel(status) {
     }[status] || t('status_first_frame_pending', '待生成');
 }
 
+function getAvailableStorages() {
+    const storages = [];
+    try {
+        if (typeof sessionStorage !== 'undefined') storages.push(sessionStorage);
+    } catch {}
+    try {
+        if (typeof localStorage !== 'undefined') storages.push(localStorage);
+    } catch {}
+    return storages;
+}
+
+function getCurrentUserId() {
+    try {
+        return String(localStorage.getItem('user_id') || '');
+    } catch {
+        return '';
+    }
+}
+
 export function readAutoImageBatchSession(storyboardId = state.storyboardId) {
     const storageKey = getStorageKey(storyboardId);
     if (!storageKey) return null;
-    try {
-        const raw = sessionStorage.getItem(storageKey);
-        if (!raw) return null;
-        if (raw === '1') {
-            sessionStorage.removeItem(storageKey);
-            return null;
-        }
-        const parsed = JSON.parse(raw);
-        if (parsed?.version !== 2 || Number(parsed.storyboardId) !== Number(storyboardId) || !parsed.batchId) {
-            sessionStorage.removeItem(storageKey);
-            return null;
-        }
-        return parsed;
-    } catch {
+    const currentUserId = getCurrentUserId();
+
+    for (const storage of getAvailableStorages()) {
+        let raw = null;
         try {
-            sessionStorage.removeItem(storageKey);
-        } catch {}
-        return null;
+            raw = storage.getItem(storageKey);
+        } catch {
+            continue;
+        }
+        if (!raw) continue;
+        try {
+            if (raw === '1') {
+                storage.removeItem(storageKey);
+                continue;
+            }
+            const parsed = JSON.parse(raw);
+            if (parsed?.version !== 2
+                || Number(parsed.storyboardId) !== Number(storyboardId)
+                || !parsed.batchId) {
+                storage.removeItem(storageKey);
+                continue;
+            }
+            // 换账号后不能复用旧账号 batchId，否则 status 会因归属校验失败。
+            if (parsed.userId && currentUserId && String(parsed.userId) !== currentUserId) {
+                clearAutoImageBatchSession(storyboardId);
+                return null;
+            }
+            return parsed;
+        } catch {
+            try {
+                storage.removeItem(storageKey);
+            } catch {}
+        }
     }
+    return null;
 }
 
 export function persistAutoImageBatchSession(batchId, targetSceneIds = [], storyboardId = state.storyboardId) {
     const storageKey = getStorageKey(storyboardId);
     if (!storageKey || !batchId) return;
-    try {
-        sessionStorage.setItem(storageKey, JSON.stringify({
-            version: 2,
-            storyboardId,
-            batchId,
-            targetSceneIds,
-            updatedAt: new Date().toISOString(),
-        }));
-    } catch {}
+    const payload = JSON.stringify({
+        version: 2,
+        storyboardId,
+        userId: getCurrentUserId(),
+        batchId,
+        targetSceneIds,
+        updatedAt: new Date().toISOString(),
+    });
+    // sessionStorage 覆盖同标签页刷新；localStorage 让关闭标签页/新标签页也能
+    // 恢复仍在运行的批次。终态时两者都会清除。
+    for (const storage of getAvailableStorages()) {
+        try {
+            storage.setItem(storageKey, payload);
+        } catch {}
+    }
 }
 
 export function clearAutoImageBatchSession(storyboardId = state.storyboardId) {
     const storageKey = getStorageKey(storyboardId);
     if (!storageKey) return;
-    try {
-        sessionStorage.removeItem(storageKey);
-    } catch {}
+    for (const storage of getAvailableStorages()) {
+        try {
+            storage.removeItem(storageKey);
+        } catch {}
+    }
 }

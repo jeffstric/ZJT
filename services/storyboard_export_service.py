@@ -71,6 +71,9 @@ class SceneExportItem:
     # 声音同出：选中视频已内嵌对话声音（如数字人 LTX2.3 产物）。
     # 导出完整视频时保留视频原音轨、跳过 TTS 混音。
     audio_embedded: bool = False
+    # 生成时快照的「裁剪至配音时长」开关。False 时导出保留完整视频，
+    # 分镜时长取 max(配音/估算时长, 视频真实时长)，避免只播视频开头。
+    clip_to_audio_duration: bool = True
 
 
 @dataclass
@@ -93,6 +96,7 @@ class ExportPlan:
                     "scene_id": s.scene_id,
                     "title": s.title,
                     "duration": s.duration,
+                    "clip_to_audio_duration": s.clip_to_audio_duration,
                     "visual": {
                         "type": s.visual_type,
                         "file": s.visual_file,
@@ -173,6 +177,40 @@ def _probe_duration(path: str) -> Optional[float]:
     except Exception as e:
         logger.warning("ffprobe duration failed %s: %s", path, e)
     return None
+
+
+def apply_clip_to_audio_override(
+    plan: ExportPlan,
+    clip_to_audio_duration_override: Optional[bool],
+) -> None:
+    """Web 导出可用当前故事板设置覆盖各分镜历史快照；None 表示尊重快照。"""
+    if clip_to_audio_duration_override is None:
+        return
+    for scene in plan.scenes:
+        scene.clip_to_audio_duration = bool(clip_to_audio_duration_override)
+
+
+def resolve_scene_export_span(
+    scene: SceneExportItem,
+    pack_dir: str,
+) -> Tuple[float, Optional[float]]:
+    """返回 (最终导出时长, 视频真实时长)。
+
+    - clip_to_audio_duration=True：沿用 scene.duration（最低 2s），视频截断/定格补齐。
+    - False 且有视频：至少保留完整视频，同时不短于配音/估算时长，避免 TTS 被截。
+    - 图片/黑场没有「完整视频」概念，仍按 scene.duration。
+    """
+    configured = max(float(scene.duration or 0), StoryboardExportConstants.DEFAULT_FALLBACK_SPAN_SECONDS)
+
+    video_duration: Optional[float] = None
+    if scene.clip_to_audio_duration or scene.visual_type != "video" or not scene.visual_file:
+        return configured, video_duration
+
+    video_path = os.path.join(pack_dir, scene.visual_file)
+    video_duration = _probe_duration(video_path)
+    if video_duration and video_duration > configured:
+        return video_duration, video_duration
+    return configured, video_duration
 
 
 def resolve_scene_keep_video_audio(
@@ -374,6 +412,31 @@ def _resolve_scene_visual(sc: Dict[str, Any], index: int) -> Tuple[str, str, str
     return "none", "", "", missing
 
 
+def _parse_clip_to_audio_duration(value: Any) -> bool:
+    """解析 video_config_json.clip_to_audio_duration，缺省/异常均按 True。"""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if not normalized:
+            return True
+        return normalized not in ("false", "0", "no", "off")
+    return bool(value)
+
+
+def resolve_scene_clip_to_audio(scene: Dict[str, Any]) -> bool:
+    """从分镜生成快照读取裁剪开关；旧数据无快照时保持历史行为（裁剪）。"""
+    config = scene.get("video_config_json")
+    if isinstance(config, str):
+        try:
+            config = json.loads(config)
+        except (TypeError, ValueError):
+            config = None
+    if not isinstance(config, dict):
+        return True
+    return _parse_clip_to_audio_duration(config.get("clip_to_audio_duration"))
+
+
 def collect_export_plan(storyboard_id: int) -> ExportPlan:
     sb = StoryboardModel.get_by_id(storyboard_id)
     if not sb:
@@ -408,6 +471,7 @@ def collect_export_plan(storyboard_id: int) -> ExportPlan:
             visual_file=vfile,
             missing=list(visual_missing),
             audio_embedded=bool(sc.get("audio_embedded")),
+            clip_to_audio_duration=resolve_scene_clip_to_audio(sc),
         )
 
         dialogues = StoryboardDialogueModel.list_by_scene(sc["id"]) or []
@@ -652,6 +716,7 @@ def _build_scene_visual(
     height: int,
     *,
     keep_audio: bool = False,
+    source_duration: Optional[float] = None,
 ) -> str:
     """生成本镜视频 silent.mp4，时长 span。
 
@@ -681,7 +746,7 @@ def _build_scene_visual(
     if sc.visual_type == "video" and sc.visual_file:
         vid = os.path.join(pack_dir, sc.visual_file)
         if os.path.isfile(vid):
-            vdur = _probe_duration(vid) or span
+            vdur = source_duration if source_duration and source_duration > 0 else (_probe_duration(vid) or span)
             # 截断到 span；若视频更短则 tpad 定格补满
             pad = max(0.0, span - vdur)
             vf_full = vf
@@ -833,6 +898,7 @@ def build_merged_video(
     *,
     burn_subtitles: bool = True,
     subtitle_options: Optional[Dict[str, Any]] = None,
+    clip_to_audio_duration_override: Optional[bool] = None,
 ) -> str:
     """合成完整 MP4，返回本地路径。依赖 pack 目录已 materialize。
 
@@ -848,9 +914,12 @@ def build_merged_video(
     width, height = _ratio_size(plan.workflow_ratio)
     segments: List[str] = []
     timeout = StoryboardTimeouts.EXPORT_FFMPEG_TIMEOUT_SECONDS
+    apply_clip_to_audio_override(plan, clip_to_audio_duration_override)
 
     for sc in plan.scenes:
-        span = max(float(sc.duration or 0), StoryboardExportConstants.DEFAULT_FALLBACK_SPAN_SECONDS)
+        span, source_duration = resolve_scene_export_span(sc, pack_dir)
+        # 字幕与后续诊断必须使用视频/音频实际采用的 span，不能再各算各的。
+        sc.duration = span
         # 音轨：显式视频原声 / 无 TTS 时默认视频原声；有 TTS 且未选视频原声则混 TTS。
         # 仅当选中视频确实含音轨时 keep_audio；无音轨降级 TTS/静音。
         keep_audio = False
@@ -863,15 +932,28 @@ def build_merged_video(
                 visual_type=sc.visual_type,
                 video_has_audio=video_has_audio,
             )
-        silent = _build_scene_visual(sc, pack_dir, work_dir, span, width, height, keep_audio=keep_audio)
+        silent = _build_scene_visual(
+            sc,
+            pack_dir,
+            work_dir,
+            span,
+            width,
+            height,
+            keep_audio=keep_audio,
+            source_duration=source_duration,
+        )
         audio = None if keep_audio else _build_scene_audio(sc, pack_dir, work_dir, span)
         seg = os.path.join(work_dir, f"segment_{sc.index:04d}.mp4")
         _mux_segment(silent, audio, seg, span, keep_audio=keep_audio)
         # 诊断日志：记录每个 segment 的音频参数，便于排查"滋滋"噪音等参数不一致问题
         seg_params = _probe_audio_params(seg)
         logger.info(
-            "export segment scene=%s keep_audio=%s audio_src=%s params(sample_rate,channels)=%s",
-            sc.index, keep_audio, "embedded" if keep_audio else ("tts" if audio else "silent"),
+            "export segment scene=%s span=%.3fs video_src=%s clip_to_audio=%s "
+            "keep_audio=%s audio_src=%s params(sample_rate,channels)=%s",
+            sc.index, span,
+            f"{source_duration:.3f}s" if source_duration else "unknown",
+            sc.clip_to_audio_duration, keep_audio,
+            "embedded" if keep_audio else ("tts" if audio else "silent"),
             seg_params,
         )
         segments.append(seg)

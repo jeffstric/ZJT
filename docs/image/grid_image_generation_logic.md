@@ -201,6 +201,14 @@ cron_task_manager: item_type==7 分支
 11. 若指定了 `item_type` 和 `item_name`，调用 `TaskManager.create_image_task` 创建后台任务
 12. 请求失败（如算力不足）：解析错误信息，返回结构化的 `computing_power_required`、`computing_power_available`、`shortage`
 
+**画幅（`aspect_ratio`）解析**：
+
+- 非宫格：`_resolve_image_ratio_and_size_from_prefs` 按优先级解析——任务快照 `ratio`（故事板 `workflow_ratio` 等）> 世界图片偏好 `ratio` > 调用方传参（默认 `16:9`）。
+- **资产参考图画幅锁定（2026-12-07）**：绑定到角色/场景/道具的图（`item_type` 1/2/3 单图、4/5/6 宫格、7 角色变体）在解析之后由 `_lock_asset_reference_ratio` **强制回 `16:9`**（常量 `ASSET_REFERENCE_IMAGE_ASPECT_RATIO`），上面的快照/偏好/LLM 传参对其一律不生效——即使故事板是竖屏，资产参考图仍是 16:9 横屏。原请求画幅不是 16:9 的自由文本提示词会追加一句横向构图声明（`ASSET_REFERENCE_LANDSCAPE_GUARD_TEXT`，幂等；宫格 JSON 提示词不追加；原提示词过长时不追加）。
+- 同一锁定也作用于 `edit_image`（`item_type` 1/2/3/7）、`submit_grid_image_task`（`item_type` 4/5/6，含 i2i 分支）和 `generate_character_variant_image`（经 `edit_image`，`item_type=7`）。
+- **不受影响**：分镜首帧/空镜底图宫格（`item_type` 8/9）与不绑定 item 的通用生图（营销、故事板对话改图等）仍跟随故事板画幅/界面偏好。
+- 事故背景：竖屏短剧世界里，PM 在给场景设计师的任务描述里写了「构图：竖屏 9:16」，设计师显式传 `aspect_ratio=9:16`，场景参考图出成竖图（world 286 / project 14903）。提示词层的配套约束见 `location-prop-image-designer` / `character-image-designer` / `script-orchestrator` 三个技能文档；回归测试 `tests/script_writer_core/test_mcp_tool_asset_reference_ratio_lock.py`。
+
 ---
 
 ## HTTP 请求与认证
@@ -219,7 +227,7 @@ cron_task_manager: item_type==7 分支
 |---|---|---|---|
 | `prompt` | str | 是 | 图片描述，4宫格时为 JSON 字符串 |
 | `task_id` | int | 是 | 生图模型配置 ID |
-| `aspect_ratio` | str | 否 | 默认 `"16:9"` |
+| `aspect_ratio` | str | 否 | 默认 `"16:9"`；绑定资产（`item_type` 1-7）时强制 `16:9`，其他值不生效 |
 | `count` | int | 否 | 默认 `1` |
 | `user_id` | str | 是 | 用户 ID |
 | `auth_token` | str | 是 | 认证令牌 |
@@ -311,6 +319,54 @@ QUEUED (0) → PROCESSING (1)
     (2)        (-1)      (-2)
 ```
 
+### 僵死任务心跳检测（2026-11-30，2026-12-04 加固）
+
+scheduler 每轮轮询都会对取出的任务做 `increment_try_count` 条件 CAS
+（`task_key` + `status IN (QUEUED,PROCESSING)` + 快照 `updated_at` + 快照
+`try_count`），CAS 命中才刷新 `updated_at` 作为心跳、继续发上游请求；
+CAS=0 说明任务已被其他进程刷新或终态化，本轮直接跳过（不发请求、不做
+任何下游联动）。若 `updated_at` 冻结超过
+`GridConfig.STALE_PROCESSING_TIMEOUT_SECONDS`（默认 1800 秒），说明轮询链
+已断（scheduler 重启丢任务/进程卡死/任务行沦为孤儿），继续占着「生成中」
+互斥只会把重新提交永久挡在门外（真机事故：任务 `2_309门前` 卡在
+running、`update_time` 冻结，用户重提被拒「该项目正在生成图片中」）。
+
+落锤统一走单行原子 CAS `GridImageTasksModel.mark_stale_task_if_frozen`
+（`status=PROCESSING` + 原 `updated_at` + 原 `try_count` + `updated_at`
+冻结超阈值才 UPDATE，affected=1 才算标记成功），SELECT 到 UPDATE 之间被
+心跳刷新/终态化的任务不会被误杀。**只处理 PROCESSING**：QUEUED 是
+「排队待轮询」的正常状态（公平轮询保证有限轮次内被调度接管），老 QUEUED
+不误杀。
+
+两处自愈：
+
+- **提交侧**：`TaskManager.is_item_generating` 发现 PROCESSING 任务心跳
+  冻结时，先 CAS 落锤 TIMEOUT（同步状态文件）再返回 `False` 放行重新提交；
+  CAS 未命中时重读一次——已终态放行，仍活跃（刚被其他进程心跳刷新）则
+  拒绝重复提交；
+- **调度侧**：`task/grid_image_task.py::process_grid_image_tasks` 每轮开头调用
+  `GridImageTasksModel.mark_stale_processing_tasks` 扫描候选并逐行 CAS 落锤，
+  仅对落锤成功的任务联动状态文件、分镜 batch item 失败回写、角色变体
+  pending 清理。
+
+### 公平轮询（2026-12-04）
+
+`get_pending_tasks` 按 `updated_at ASC, id ASC` 排序取前 50：成功心跳刷新
+`updated_at` 后任务排到队尾，等待最久的任务优先被轮询。修复前按
+`created_at ASC` 排序，前 50 个任务每轮刷新 `updated_at` 仍稳居队首，
+第 51+ 个积压任务永远轮不到（饿死）。
+
+**等待会话的任务同样参与公平轮转（2026-12-09 修复）**：归属用户登出/
+被顶号的任务「不轮询、不消耗 try_count、等待重新登录」（见会话轮询
+凭证章节），但等待期间每轮经 `GridImageTasksModel.touch_heartbeat` 刷新
+一次 `updated_at`（不递增 try_count）。修复前等待任务完全不写行，
+`updated_at` 冻结在进入等待前——按公平排序语义它们**永久霸占队首**，
+登出用户的大批次（≥50 条 QUEUED）可把轮询窗口完全填满，其余全部用户的
+任务饿死最长 24 小时（直到等待超时逐条释放）。touch 后等待任务排到队尾，
+把轮询名额让给可执行任务；副作用是等待中的 PROCESSING 任务不再触发
+30 分钟僵死落锤（`updated_at` 持续刷新），与「等满 24 小时才终止」的
+注释承诺一致。
+
 ### 任务创建
 
 **位置**：`script_writer_core/mcp_tool.py:2641`
@@ -358,9 +414,11 @@ scheduler.add_job(
 
 `process_grid_image_tasks(app)` 的核心逻辑：
 
-1. 从数据库获取 `status IN (0, 1)` 的待处理任务（上限 50）
+1. 从数据库获取 `status IN (0, 1)` 的待处理任务（按 `updated_at ASC, id ASC`
+   公平排序，上限 50）
 2. 对每个任务：
-   - `try_count += 1`
+   - `increment_try_count` 条件 CAS 心跳：CAS=1 才 `try_count += 1` 继续；
+     CAS=0（任务已被刷新/终态化）跳过本轮，不发上游请求
    - 若 `try_count > max_attempts`（默认 120，约 20 分钟，见 `GridConfig.MAX_ATTEMPTS`），标记为 `TIMEOUT`
    - 第一次尝试时更新状态为 `PROCESSING`
    - 发送 HTTP GET 查询 `/api/get-status/{ai_tool_id}?auth_token={auth_token}`
@@ -686,3 +744,5 @@ grid_image_tasks 标记为终态 FAILED
 - **2026-06-08**：移除 grid image 跳过逻辑，宫格生图现在支持失败后自动切换实现方；增加两个调度器竞争处理说明
 - **2026-08-03**：`generate_text_to_image` 的 MCP schema 补齐 `force_update_exist_image`；明确多宫格不支持 force，覆盖已有主图只能单图 + 用户确认
 - **2026-08-30**：新增宫格切分污染检测与坏图清理闭环（`delete_asset_reference_image` 工具 + asset-readiness-checker VL 目检，详见对应章节）
+- **2026-12-04**：宫格轮询僵死修复——`get_pending_tasks` 改 `updated_at ASC, id ASC` 公平排序；`increment_try_count` 改条件 CAS（同秒双心跳仅一方命中，CAS=0 不发上游请求）；僵死落锤统一为单行原子 CAS `mark_stale_task_if_frozen`，只处理 PROCESSING（老 QUEUED 不误杀），提交侧 CAS 失败重读后按真实状态放行/拒绝
+- **2026-12-09**：等待会话的任务每轮 `touch_heartbeat` 刷新 `updated_at`（不消耗 try_count）——修复等待任务冻结在公平轮询队首、登出用户大批次饿死全部任务最长 24 小时的问题；等待中的 PROCESSING 任务也因此不再被 30 分钟僵死落锤误杀（与 24 小时等待承诺对齐）

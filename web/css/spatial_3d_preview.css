@@ -79,6 +79,8 @@
     margin-left: auto;
     display: flex;
     align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 10px;
 }
 
@@ -107,6 +109,16 @@
     color: #64748b;
     min-width: 44px;
     text-align: center;
+}
+
+.spatial3d-initial-btn {
+    margin-left: 4px;
+}
+
+.spatial3d-snapshot-btn {
+    margin-left: 4px;
+    border-color: #4f8ef7 !important;
+    color: #2f6fe0 !important;
 }
 
 .spatial3d-close {
@@ -143,6 +155,38 @@
     display: block;
     width: 100%;
     height: 100%;
+}
+
+.spatial3d-prop-tip {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 4;
+    pointer-events: none;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.94);
+    color: #0f6b4f;
+    font-size: 12px;
+    line-height: 1.4;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.16);
+    white-space: nowrap;}
+
+.spatial3d-prop-tip[hidden] {
+    display: none;
+}
+
+/* 人偶模型 CC-BY 4.0 署名（法律要求：产品可见处注明） */
+.spatial3d-credit {
+    position: absolute;
+    left: 10px;
+    bottom: 8px;
+    z-index: 3;
+    font-size: 10px;
+    color: rgba(100, 116, 139, 0.75);
+    cursor: help;
+    pointer-events: auto;
+    user-select: none;
 }
 
 .spatial3d-loading {
@@ -327,6 +371,14 @@
     display: inline-block;
 }
 
+.spatial3d-legend i.is-focus {
+    box-sizing: border-box;
+    background: transparent;
+    border-radius: 50%;
+    border: 2px solid #fbbf24;
+    box-shadow: 0 0 0 1px #111827;
+}
+
 /* ===== 机位编辑：侧栏滑杆 / 预设 ===== */
 
 .spatial3d-slider-group {
@@ -399,8 +451,55 @@
     bottom: 12px;
     width: min(58%, 480px);
     display: flex;
+    flex-direction: column;
     gap: 6px;
     z-index: 3;
+}
+
+/* 对话模型下拉行（与故事板模型配置同一份选择，弹窗内可直接换模型） */
+.spatial3d-chatbar-model {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: #475569;
+}
+
+.spatial3d-chatbar-model label {
+    flex: none;
+    padding: 2px 6px;
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+}
+
+.spatial3d-chatbar-model select {
+    flex: 1;
+    min-width: 0;
+    max-width: 260px;
+    padding: 3px 6px;
+    font-size: 11.5px;
+    color: #1e293b;
+    background: rgba(255, 255, 255, 0.96);
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    outline: none;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.12);
+    cursor: pointer;
+}
+
+.spatial3d-chatbar-model select:focus {
+    border-color: #f76f5e;
+}
+
+.spatial3d-chatbar-model select:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.spatial3d-chatbar-row {
+    display: flex;
+    gap: 6px;
 }
 
 .spatial3d-chatbar input[type="text"] {
@@ -415,7 +514,6 @@
     outline: none;
     box-shadow: 0 2px 10px rgba(15, 23, 42, 0.12);
 }
-
 .spatial3d-chatbar input[type="text"]:focus {
     border-color: #f76f5e;
 }
@@ -444,7 +542,8 @@
 .spatial3d-chat-note {
     position: absolute;
     left: 12px;
-    bottom: 52px;
+    /* 对话条现在是两行（模型下拉 + 输入框），反馈条相应上移，避免互相遮挡 */
+    bottom: 88px;
     max-width: min(58%, 480px);
     padding: 6px 10px;
     font-size: 12px;
@@ -470,6 +569,25 @@
     color: #7f1d1d;
     background: rgba(254, 226, 226, 0.97);
     border: 1px solid #fca5a5;
+}
+
+/* 缺 3D 空间代码的镜：视口顶部常驻警示（与底部对话反馈条同色系，位置不重叠；
+   不拦截指针，免得挡住视口里的拖拽） */
+.spatial3d-missing-code {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    max-width: min(72%, 560px);
+    padding: 8px 12px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: #7f1d1d;
+    background: rgba(254, 226, 226, 0.97);
+    border: 1px solid #fca5a5;
+    border-radius: 8px;
+    z-index: 3;
+    pointer-events: none;
+    word-break: break-all;
 }
 
 @media (max-width: 900px) {

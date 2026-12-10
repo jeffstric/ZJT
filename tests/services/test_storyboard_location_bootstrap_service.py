@@ -764,9 +764,10 @@ class TestSubsceneGridFixes:
             mcp.GridConfig.GRID_OUTPUT_CONSTRAINTS_NO_TEXT
         )
         assert "style_guidance" not in prompt_data
+        # 构图倾向 2026-12-08 起下线：即使调用方传了 composition_preference，
+        # 宫格提示词根节点的 global_visual_guidance 也不再承载它
         assert prompt_data["global_visual_guidance"] == {
             "image_style": "皮克斯3D动画",
-            "composition_preference": "动态平衡构图",
             "application_rule": "适用于所有非空格；单格构图优先。",
         }
         assert all("图片风格：" not in shot["prompt_text"] for shot in prompt_data["shots"])

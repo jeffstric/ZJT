@@ -13,6 +13,7 @@ import state, {
     getReferenceToVideoSlotModels,
     modelNeedsFaceMask,
     isEnterpriseEdition,
+    isSpatialGenerationAvailable,
     getVideoSupportedDurations,
     getSplitVideoModel,
     getSplitMaxShotDurationOptions,
@@ -53,13 +54,17 @@ import {
     getAutoVideoCompleteButtonViewModel,
     getAutoVideoCompleteSummary,
 } from './auto_missing_videos_state.js';
-import { hasSpatialLayout } from './spatial_3d_preview.js';
+import { hasSpatialLayout, isMissingThreeSceneCode } from './spatial_3d_preview.js';
+// [shot-conformity] 独立模块挂点：分镜卡「成图是否符合 3D 空间」徽标
+// （Grid 卡片状态行徽标 + 时间轴缩略图角标 + 头部审查汇总条）
+import { shotConformityBadgeHtml, shotConformitySummaryHtml, shotConformityTimelineBadgeHtml } from './shot_conformity.js';
 import {
     onDomWillRerender,
     updatePlayheadPosition,
     isPreviewMediaBusy,
 } from './playback.js';
 import { syncChatMentionChips, shortImageId } from './chat_mention_chips.js';
+import { filterMentionItems } from './mention_filter.js';
 import {
     SCENE_AUDIO_MODE,
     resolveSceneAudioMode,
@@ -124,10 +129,17 @@ export function getThumbnailUrl(imageUrl, size) {
 }
 
 function unwrapPromptAssetName(value) {
-    return String(value || '')
+    let text = String(value || '')
         .replace(/【【([^】]+)】】/g, '$1')
         .replace(/〖〖([^〗]+)〗〗/g, '$1')
         .trim();
+    // 【【【赵志高】】】 被外层正则截成「【赵志高」，剥掉多余括号再对角色库。
+    while (text.startsWith('【') || text.endsWith('】')) {
+        const next = text.replace(/^【+|】+$/g, '').trim();
+        if (!next || next === text) break;
+        text = next;
+    }
+    return text;
 }
 
 function removeNestedRoleNames(value) {
@@ -160,10 +172,44 @@ function findPromptAsset(assetList, rawName, isProp) {
     return asset || null;
 }
 
+// 已知角色被写成单层【名】或三层以上【【【名】】】时，收成【【名】】。
+// 方位校对会把双层标记收成单层；编辑器若再自动包一层，保存后会变成三层，
+// 捕获出的名字带括号，对不上角色库，芯片变成不可引用的橙色警示。
+// 非角色库的【扫帚】不动。〖〖道具〗〗内部不改。
+function normalizeKnownCharacterMentions(text, names) {
+    const list = (names || []).map(name => String(name || '').trim()).filter(Boolean);
+    if (!text || !list.length) return text;
+    const unique = [];
+    list.forEach(name => {
+        if (!unique.includes(name)) unique.push(name);
+    });
+    unique.sort((a, b) => b.length - a.length);
+    const rewrite = (segment) => {
+        let out = segment;
+        unique.forEach(name => {
+            const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            out = out.replace(new RegExp(`【+${esc}】+`, 'g'), `【【${name}】】`);
+        });
+        return out;
+    };
+    const propPattern = /〖〖[^〗]*〗〗/g;
+    let result = '';
+    let lastIndex = 0;
+    let match;
+    while ((match = propPattern.exec(text)) !== null) {
+        if (match.index > lastIndex) result += rewrite(text.substring(lastIndex, match.index));
+        result += match[0];
+        lastIndex = match.index + match[0].length;
+    }
+    if (lastIndex < text.length) result += rewrite(text.substring(lastIndex));
+    return result;
+}
+
 function tagPlainRolesOutsideProps(text, names) {
     if (!names.length) return text;
     const namePattern = names.map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-    const plainRe = new RegExp(`(?<!【【)(${namePattern})(?!】】)`, 'g');
+    // 已经包在【】或【【】】里的名字不再包一层，否则【赵志高】会变成【【【赵志高】】】。
+    const plainRe = new RegExp(`(?<!【)(${namePattern})(?!】)`, 'g');
     const propPattern = /〖〖[^〗]+〗〗/g;
     let result = '';
     let lastIndex = 0;
@@ -204,6 +250,7 @@ export function renderPromptWithInlineRoles(text, usedChars, usedProps, scene = 
     let processedText = text;
     const names = worldChars.map(c => c.name).filter(Boolean);
     if (names.length > 0) {
+        processedText = normalizeKnownCharacterMentions(processedText, names);
         processedText = tagPlainRolesOutsideProps(processedText, names);
     }
 
@@ -436,11 +483,11 @@ function resolveSceneCharacters(scene) {
         else if (name) add(id, name, item?.url || '', true);
     });
 
-    const texts = [
+    const texts = normalizeKnownCharacterMentions([
         scene.promptJson?.scene_desc || '',
         scene.promptJson?.character_desc || '',
         scene.videoPrompt || '',
-    ].join('\n');
+    ].join('\n'), worldChars.map((c) => c.name).filter(Boolean));
     const re = /【【([^】]+)】】/g;
     let match;
     while ((match = re.exec(texts)) !== null) {
@@ -466,6 +513,14 @@ function audioProgressBadge(scene) {
     if (!p) return '';
     const cls = p.done >= p.total ? 'ready' : (p.done > 0 ? 'running' : 'idle');
     return `<span class="status ${cls}" title="${i18nT('title_voiceover_progress', '配音进度')}">${i18nT('label_voice_progress_short', '配')} ${p.done}/${p.total}</span>`;
+}
+
+// 「缺 3D 空间代码」徽标：效果模式开了 3D 拆分、同板其他分镜有 three_scene_code 而本镜
+// 没有（拆分时整段漏写，2026-11-24 故事板 18 分镜 6/7/8）。点开 3D 预览会静默退回旧
+// 布局示意图，生图也不带 3D 参考——在卡片上标出来（判定见 isMissingThreeSceneCode）。
+function missingThreeCodeBadge(scene) {
+    if (!isMissingThreeSceneCode(scene, state.scenes)) return '';
+    return `<span class="status failed" title="${i18nT('title_shot_missing_three_code', '本镜缺少 3D 空间代码（人物站位与机位）：3D 预览显示的是布局示意图，不是真实 3D 空间；生成图片时也不会参考 3D 空间')}">${i18nT('label_shot_missing_three_code', '缺 3D 代码')}</span>`;
 }
 
 function digitalHumanAudioHint(scene) {
@@ -584,6 +639,19 @@ function renderGridPerspective(scene) {
     return `<div class="card-perspective" title="${escapeHtml(perspective)}">${escapeHtml(truncateText(perspective, 22))}</div>`;
 }
 
+/** 分镜卡「3D」入口：无空间数据时不展示；商业能力不可用时保留入口但置灰并说明原因。 */
+export function renderSpatialPreviewButton(scene) {
+    if (state.directorStageGenerated === false || !hasSpatialLayout(scene)) return '';
+    const spatialAvailable = isSpatialGenerationAvailable();
+    const title = spatialAvailable
+        ? i18nT('title_open_spatial_preview', '3D 空间布局预览')
+        : i18nT('title_spatial_community_locked', '3D 空间为商业版功能，社区版/开源版暂不可用');
+    const lockedAttrs = spatialAvailable
+        ? ''
+        : ' aria-disabled="true" data-spatial-locked="true"';
+    return `<button type="button" class="${spatialAvailable ? '' : 'is-spatial-locked'}" data-action="open-spatial-preview" data-id="${scene.id}"${lockedAttrs} title="${escapeHtmlAttr(title)}">3D</button>`;
+}
+
 /** 单张 Grid 卡片（cell 含 insert slot），renderGridInner / 局部刷新共用 */
 function renderStoryboardCardCell(scene, nextScene) {
     if (!scene) return '';
@@ -603,14 +671,14 @@ function renderStoryboardCardCell(scene, nextScene) {
                             <h3>${escapeHtml(scene.title)}</h3>
                             ${difficultyBadge(scene)}
                         </div>
-                        <div class="card-status">${assetBadge(scene, 'first_frame', i18nT('label_image_short', '图'))} ${assetBadge(scene, 'video', i18nT('video_type_video', '视频'))} ${audioProgressBadge(scene)}</div>
+                        <div class="card-status">${assetBadge(scene, 'first_frame', i18nT('label_image_short', '图'))} ${assetBadge(scene, 'video', i18nT('video_type_video', '视频'))} ${audioProgressBadge(scene)} ${missingThreeCodeBadge(scene)} ${shotConformityBadgeHtml(scene)}</div>
                         ${renderGridLocationRow(scene)}
                         ${renderGridCharactersRow(scene)}
                         ${renderGridPerspective(scene)}
                         ${showActName ? `<div class="card-act-name">${actNameTag(scene)}</div>` : ''}
                         ${selecting ? '' : `<div class="storyboard-card-actions">
                             <button data-action="edit-scene" data-id="${scene.id}">${icon('edit', 14)} ${i18nT('btn_edit', '编辑')}</button>
-                            ${(state.directorStageGenerated !== false && hasSpatialLayout(scene)) ? `<button data-action="open-spatial-preview" data-id="${scene.id}" title="${i18nT('title_open_spatial_preview', '3D 空间布局预览')}">3D</button>` : ''}
+                            ${renderSpatialPreviewButton(scene)}
                             <button data-action="duplicate-scene" data-id="${scene.id}"${state.duplicatingSceneId === scene.id ? ' disabled' : ''}>${icon('copy', 14)} ${i18nT('btn_duplicate', '复制')}</button>
                             <button data-action="delete-scene" data-id="${scene.id}">${icon('delete', 14)} ${i18nT('btn_delete', '删除')}</button>
                         </div>`}
@@ -721,14 +789,16 @@ function renderAutoCompleteControl() {
     const lockedAttrs = vm.locked ? 'aria-disabled="true" data-batch-locked="true"' : '';
     const disabledAttr = vm.disabled ? 'disabled' : '';
     const busyAttr = vm.busy ? 'aria-busy="true"' : '';
+    const action = vm.retryFailed ? 'retry-image-batch-failures' : 'auto-complete-missing-frames';
+    const title = vm.title || i18nT('title_batch_complete_first_frames', '批量补全缺失首帧');
     return `
         <button
             class="${vm.className}"
-            data-action="auto-complete-missing-frames"
+            data-action="${action}"
             ${lockedAttrs}
             ${disabledAttr}
             ${busyAttr}
-            title="${i18nT('title_batch_complete_first_frames', '批量补全缺失首帧')}"
+            title="${escapeHtml(title)}"
         >${icon(vm.icon, 15)} <span>${escapeHtml(vm.label)}</span></button>`;
 }
 
@@ -812,6 +882,7 @@ function renderAutoCompleteHeader(title, actionsHtml = '') {
     return `
         <div class="auto-complete-header" data-auto-complete-header>
             <span class="auto-complete-title">${escapeHtml(title)} · ${summary.totalScenes} ${i18nT('label_scenes_count', '个分镜')}${imageHint}${videoHint}${refModeHint}</span>
+            ${shotConformitySummaryHtml()}
             ${gateMessage}
             <div class="auto-complete-actions" aria-live="polite">
                 ${renderAutoCompleteControl()}
@@ -1048,8 +1119,8 @@ function renderHeader() {
                                 return `<option value="${opt.value}" ${cur === opt.value ? 'selected' : ''}>${opt.label} · ${dim}</option>`;
                             }).join('')}
                         </select>
-                        <span class="header-style-info" data-action="edit-global-style" title="${i18nT('title_edit_global_style', '点击编辑全局画风和构图倾向')}">
-                            ${i18nT('label_style_name', '画风')}：${escapeHtml(truncateText(state.style, 15))} ${i18nT('label_composition', '构图倾向')}：${escapeHtml(truncateText(state.compositionPreference, 15))}
+                        <span class="header-style-info" data-action="edit-global-style" title="${i18nT('title_edit_global_style', '点击编辑全局画风')}">
+                            ${i18nT('label_style_name', '画风')}：${escapeHtml(truncateText(state.style, 15))}
                         </span>
                     </div>
                 </div>
@@ -1809,6 +1880,7 @@ function renderTimelineListInner() {
                 <button class="scene-timeline-thumb ${state.currentSceneId === scene.id ? 'active' : ''}" data-scene="${scene.id}">
                     ${renderTimelineThumbInner(scene)}
                 </button>
+                ${shotConformityTimelineBadgeHtml(scene)}
                 <div class="scene-timeline-actions">
                     <button data-action="duplicate-scene" data-id="${scene.id}" title="${i18nT('btn_duplicate', '复制')}"${state.duplicatingSceneId === scene.id ? ' disabled' : ''}>${icon('copy', 14)}</button>
                     <button data-action="delete-scene" data-id="${scene.id}" title="${i18nT('btn_delete', '删除')}">${icon('delete', 14)}</button>
@@ -2661,13 +2733,18 @@ function renderGenerateFromScriptDialog() {
             ? `<span class="sequence-locked-badge">${icon('lock', 12)}<span>${i18nT('label_pro_edition', '商业版')}</span></span>`
             : '';
         // 「生成 3D 导演台」内嵌效果模式卡片（数据仅效果模式产出），勾选即选中效果模式
+        const directorLocked = qualityLocked || !isSpatialGenerationAvailable();
+        const directorHint = directorLocked
+            ? i18nT('hint_director_stage_locked', '3D 空间为商业版功能，当前社区版/开源版不可用')
+            : i18nT('hint_director_stage', '为每镜生成 3D 空间，用于 3D 空间预览与工作流导演台');
         const directorCheck = isQuality ? `
-            <label class="sequence-mode-director-check${qualityLocked || busy ? ' is-disabled' : ''}"
-                   title="${escapeHtmlAttr(i18nT('hint_director_stage', '为每镜生成 3D 空间，用于 3D 空间预览与工作流导演台'))}">
+            <label class="sequence-mode-director-check${directorLocked || busy ? ' is-disabled' : ''}"
+                   title="${escapeHtmlAttr(directorHint)}">
                 <input type="checkbox" data-action="toggle-enable-director-stage"
                        ${state.enableDirectorStage === true ? 'checked' : ''}
-                       ${qualityLocked || busy ? 'disabled' : ''}>
+                       ${directorLocked || busy ? 'disabled' : ''}>
                 <span>${escapeHtml(i18nT('option_director_stage', '生成3D空间'))}</span>
+                <span class="director-check-beta-badge">Beta</span>
             </label>` : '';
         return `
         <div class="${classes}"
@@ -2764,16 +2841,45 @@ function renderFrameMentionButtons() {
     if (!videoChat || state.videoImageMode !== 'multi_reference') return '';
     const frames = mentionableVideoFrameUrls();
     const labels = frameMentionRowLabels();
-    const buttons = [];
+    const rows = [];
     if (frames.frame_first_url) {
         // token 携带图片唯一短 id：插入后底层文本与胶囊展示一致，服务端按前缀语义解析
-        buttons.push(renderFrameMentionButton(`首帧图:${shortImageId(frames.frame_first_url)}`, frames.frame_first_url, labels.first));
+        rows.push({ token: `首帧图:${shortImageId(frames.frame_first_url)}`, url: frames.frame_first_url, label: labels.first, name: '首帧图' });
     }
     if (frames.frame_last_url) {
-        buttons.push(renderFrameMentionButton(`尾帧图:${shortImageId(frames.frame_last_url)}`, frames.frame_last_url, labels.last));
+        rows.push({ token: `尾帧图:${shortImageId(frames.frame_last_url)}`, url: frames.frame_last_url, label: labels.last, name: '尾帧图' });
     }
+    // @ 后带筛选词时一并筛：展示名（图1）或标记名（首帧图）命中即保留
+    const buttons = filterMentionItems(rows, state.mentionQuery, (row) => [row.label, row.name])
+        .map((row) => renderFrameMentionButton(row.token, row.url, row.label));
     if (!buttons.length) return '';
     return `<div class="mention-frames">${buttons.join('')}</div>`;
+}
+
+/** 提及弹窗各 tab 的名称文案：无匹配空态里用（「没有匹配「李」的角色」） */
+const MENTION_TAB_LABELS = {
+    character: ['label_character', '角色'],
+    scene: ['label_scene', '场景'],
+    prop: ['label_prop', '道具'],
+    asset: ['label_asset', '资产'],
+};
+
+/** @ 之后带了筛选词却没有命中时的空态；筛选词是用户输入，必须转义 */
+function mentionNoMatchNote() {
+    const [key, fallback] = MENTION_TAB_LABELS[state.mentionTab] || MENTION_TAB_LABELS.character;
+    const note = i18nT('msg_mention_no_match', '没有匹配「{q}」的{kind}')
+        .replace('{q}', state.mentionQuery || '')
+        .replace('{kind}', i18nT(key, fallback));
+    return `<div class="empty-note">${escapeHtml(note)}</div>`;
+}
+
+function renderAssetMentionItem(item) {
+    return `<button data-mention-item="${escapeHtml('资产:' + item.id)}" data-hover-preview="${escapeHtmlAttr(item.thumb || '')}"><img src="${escapeHtml(getThumbnailUrl(item.thumb, 24))}" alt=""><span>${escapeHtml(item.name || ('资产' + item.id))}</span></button>`;
+}
+
+/** 资产条目的匹配文本：与列表展示名一致（无名资产展示为「资产{id}」 */
+function assetMentionItemName(item) {
+    return item.name || ('资产' + item.id);
 }
 
 /**
@@ -2781,8 +2887,11 @@ function renderFrameMentionButtons() {
  * - groups 模式：分组目录（全部资产/未分组/各分组，带计数）；
  * - assets 模式：「← 返回资产目录」+ 组内资产条目（滚动到底翻页，
  *   翻页加载见 events.js loadAssetMentionPage / bindMentionListScroll）。
+ * @ 后带了筛选词则不进目录，直接渲染跨组搜索结果（renderAssetMentionSearch）。
  */
 function renderAssetMentionList() {
+    const query = state.mentionQuery || '';
+    if (query) return renderAssetMentionSearch(query);
     const view = state.assetMentionView;
     if (view.mode === 'groups') {
         const dirs = [
@@ -2796,8 +2905,7 @@ function renderAssetMentionList() {
         return dirs.join('') + loading;
     }
     const back = `<button type="button" class="mention-back-item" data-mention-back><span>←</span><span>${escapeHtml(i18nT('mention_back_to_groups', '返回资产目录'))}${view.groupName ? ' · ' + escapeHtml(view.groupName) : ''}</span></button>`;
-    const items = view.items.map((item) =>
-        `<button data-mention-item="${escapeHtml('资产:' + item.id)}" data-hover-preview="${escapeHtmlAttr(item.thumb || '')}"><img src="${escapeHtml(getThumbnailUrl(item.thumb, 24))}" alt=""><span>${escapeHtml(item.name || ('资产' + item.id))}</span></button>`).join('');
+    const items = view.items.map(renderAssetMentionItem).join('');
     const empty = (view.items.length || view.loading)
         ? ''
         : `<div class="empty-note">${escapeHtml(i18nT('msg_no_asset_library_items', '资产库为空，可在各页面生成图片后入库'))}</div>`;
@@ -2805,6 +2913,20 @@ function renderAssetMentionList() {
         ? `<div class="empty-note">${escapeHtml(i18nT('msg_loading', '加载中…'))}</div>`
         : (view.items.length && !view.hasMore ? `<div class="empty-note">${escapeHtml(i18nT('msg_no_more_items', '已全部加载'))}</div>` : '');
     return back + items + empty + footer;
+}
+
+/**
+ * 资产库关键字搜索（@ 后带筛选词，见 events.js syncAssetMentionQuery）：
+ * 条目来自 lite 接口的 keyword 搜索，滚动到底翻页。新筛选词的请求在途时，
+ * 先把上一轮结果按新筛选词过滤顶着显示，避免每敲一个字列表都闪成「加载中」。
+ */
+function renderAssetMentionSearch(query) {
+    const view = state.assetMentionView;
+    const loading = `<div class="empty-note">${escapeHtml(i18nT('msg_loading', '加载中…'))}</div>`;
+    const pending = view.loading || view.mode !== 'search' || view.keyword !== query;
+    const items = filterMentionItems(view.items, query, assetMentionItemName).map(renderAssetMentionItem).join('');
+    if (!items) return pending ? loading : mentionNoMatchNote();
+    return items + (pending ? loading : (view.hasMore ? '' : `<div class="empty-note">${escapeHtml(i18nT('msg_no_more_items', '已全部加载'))}</div>`));
 }
 
 function renderMentionPopup() {
@@ -2815,7 +2937,8 @@ function renderMentionPopup() {
         prop: state.props,
         asset: state.assetMentionItems || [],
     };
-    const items = groups[state.mentionTab] || [];
+    // @ 之后输入到光标的文字是筛选词（见 mention_filter.js）：只留名称命中的条目
+    const items = filterMentionItems(groups[state.mentionTab] || [], state.mentionQuery);
     const frameButtons = renderFrameMentionButtons();
     const isAssetTab = state.mentionTab === 'asset';
     return `
@@ -2833,10 +2956,40 @@ function renderMentionPopup() {
                     : items.map(item => {
                         const preview = item.avatar || item.reference_image || '';
                         return `<button data-mention-item="${escapeHtml(item.name)}"${preview ? ` data-hover-preview="${escapeHtmlAttr(preview)}"` : ''}>${item.avatar ? `<img src="${escapeHtml(getThumbnailUrl(item.avatar, 24))}" alt="">` : ''}<span>${escapeHtml(item.name)}</span></button>`;
-                    }).join('') || `<div class="empty-note">${i18nT('msg_no_assets', '暂无资产')}</div>`
+                    }).join('') || (state.mentionQuery ? mentionNoMatchNote() : `<div class="empty-note">${i18nT('msg_no_assets', '暂无资产')}</div>`)
                 }
             </div>
         </div>`;
+}
+
+/** 提及弹窗当前可选项：首尾帧按钮在前、当前 tab 列表项在后（键盘 ↑↓/Enter 与渲染共用同一顺序） */
+export function mentionPopupButtons(root = document) {
+    return Array.from(root.querySelectorAll('.mention-popup .mention-frames button, .mention-popup .mention-list button'));
+}
+
+/**
+ * 键盘高亮第 state.mentionActiveIndex 个可选项并滚入视野。
+ * 弹窗每次重绘（筛选 / 翻页 / 切 tab）都经 syncModals 重新套用，高亮不丢。
+ */
+export function highlightMentionActive() {
+    const buttons = mentionPopupButtons();
+    buttons.forEach((btn, idx) => btn.classList.toggle('active', idx === state.mentionActiveIndex));
+    const current = buttons[state.mentionActiveIndex];
+    if (current) scrollMentionRowIntoView(current);
+}
+
+/** 把条目滚到所属 .mention-list 的可见范围内。只滚列表自身，不用 scrollIntoView：
+ *  它会连带滚动固定定位弹窗背后的页面。提示词 @ 下拉（events.js）共用。 */
+export function scrollMentionRowIntoView(row) {
+    const list = row.closest('.mention-list');
+    if (!list) return;
+    const rowRect = row.getBoundingClientRect();
+    const boxRect = list.getBoundingClientRect();
+    if (rowRect.top < boxRect.top) {
+        list.scrollTop -= boxRect.top - rowRect.top;
+    } else if (rowRect.bottom > boxRect.bottom) {
+        list.scrollTop += rowRect.bottom - boxRect.bottom;
+    }
 }
 
 function renderModelConfigModal() {
@@ -3203,22 +3356,17 @@ function renderVideoModelConfig() {
 function renderGlobalStyleDialog() {
     if (!state.showGlobalStyleDialog) return '';
     const styleVal = escapeHtml(state.style || '');
-    const compVal = escapeHtml(state.compositionPreference || '');
     return `
         <div class="modal-overlay">
             <div class="edit-dialog">
                 <header>
-                    <h2>${i18nT('title_edit_style_composition', '编辑画风和构图倾向')}</h2>
+                    <h2>${i18nT('title_edit_style', '编辑画风')}</h2>
                     <button data-action="close-global-style">${icon('close', 18)}</button>
                 </header>
                 <div style="padding:12px 16px;">
-                    <label style="display:block; margin-bottom:14px; font-size:13px;">
+                    <label style="display:block; font-size:13px;">
                         ${i18nT('label_style_global', '画风（全局共享）')}
                         <input data-global-field="style" value="${styleVal}" style="width:100%; margin-top:6px; padding:6px 8px; border:1px solid #ccc; border-radius:4px;" placeholder="${i18nT('placeholder_style_example', '例如：赛博朋克、写实电影感、动漫风格...')}">
-                    </label>
-                    <label style="display:block; font-size:13px;">
-                        ${i18nT('label_composition_global', '构图倾向（全局共享）')}
-                        <input data-global-field="composition" value="${compVal}" style="width:100%; margin-top:6px; padding:6px 8px; border:1px solid #ccc; border-radius:4px;" placeholder="${i18nT('placeholder_composition_example', '例如：三分法、中心构图、对称构图、电影运镜...')}">
                     </label>
                     <div style="font-size:11px; color:#888; margin-top:10px;">${i18nT('hint_style_affects_all', '修改后将影响整个故事板的所有分镜画面。')}</div>
                 </div>
@@ -4018,6 +4166,7 @@ export function syncModals() {
         el.scrollTop = top;
         el.scrollLeft = left;
     });
+    if (state.showMentionPopup) highlightMentionActive();
     return true;
 }
 

@@ -3,13 +3,15 @@
 
 覆盖：纯函数（切片计划 / ASR 分段合并 / 转写稿格式化 / 帧抽稀 /
 多模态消息构造 / 剧本清洗）+ DB 任务状态表（创建 / 状态读取 /
-每用户并发限制 / TTL 过期失联）。任务状态已落库（script_extract_task），
-测试用同接口的内存假模型替换 DB 层，不依赖真实数据库。
+每用户并发限制 / 执行进程租约与失联判定 / 启动清理）。任务状态已落库
+（script_extract_task），测试用同接口的内存假模型替换 DB 层，不依赖真实数据库。
 
 pipeline 各阶段的 ffmpeg / httpx / LLM 交互不在此覆盖（外部依赖打桩成本高，
 纯函数已覆盖拼装逻辑；集成验证走浏览器实测）。
 """
 import asyncio
+import os
+import subprocess
 import sys
 import unittest
 from datetime import datetime, timedelta
@@ -20,9 +22,15 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from model.script_extract_task import ScriptExtractTask  # noqa: E402
+from model.script_extract_task import (  # noqa: E402
+    ScriptExtractTask,
+    _host_part,
+    is_worker_alive,
+    new_worker_id,
+)
 from services.video_script_extract_service import (  # noqa: E402
     ScriptExtractError,
+    _heartbeat_loop,
     build_extract_sample_points,
     build_script_llm_messages,
     build_slice_ranges,
@@ -35,6 +43,7 @@ from services.video_script_extract_service import (  # noqa: E402
     frame_budget,
     get_extract_task,
     merge_asr_slice_results,
+    release_orphan_tasks_on_startup,
     thin_points_by_time,
 )
 from config.constant import VideoScriptExtractConstants as C  # noqa: E402
@@ -50,7 +59,7 @@ class _FakeScriptExtractTaskModel:
         cls.rows = {}
 
     @classmethod
-    def create(cls, task_id, user_id, stage):
+    def create(cls, task_id, user_id, stage, worker_id=None, lease_seconds=None):
         cls.rows[task_id] = {
             "task_id": task_id,
             "user_id": user_id,
@@ -60,6 +69,11 @@ class _FakeScriptExtractTaskModel:
             "error": None,
             "result": None,
             "updated_at": datetime.now(),
+            "worker_id": worker_id,
+            "lease_until": (
+                datetime.now() + timedelta(seconds=lease_seconds)
+                if lease_seconds is not None else None
+            ),
         }
         return 1
 
@@ -74,6 +88,15 @@ class _FakeScriptExtractTaskModel:
         if row is None:
             return 0
         row.update(fields)
+        row["updated_at"] = datetime.now()
+        return 1
+
+    @classmethod
+    def renew_lease(cls, task_id, worker_id, lease_seconds):
+        row = cls.rows.get(task_id)
+        if row is None or row.get("worker_id") != worker_id or row["status"] != "running":
+            return 0
+        row["lease_until"] = datetime.now() + timedelta(seconds=lease_seconds)
         row["updated_at"] = datetime.now()
         return 1
 
@@ -99,6 +122,35 @@ class _FakeScriptExtractTaskModel:
                 row["status"] = "failed"
                 row["error"] = error
                 affected += 1
+        return affected
+
+    @classmethod
+    def release_orphan_running_tasks(cls, error, null_lease_stale_seconds=1800):
+        """与真模型同口径（2026-12-09 修复后）：租约过期的释放；无租约且
+        updated_at 冻结超过 null_lease_stale_seconds 的释放（滚动发布窗口内
+        旧代码 worker 正在跑的任务 updated_at 仍新鲜，不动）；租约有效但执行
+        进程探测已不存在的释放；无法判定进程存活的（其他 worker / 别的主机）不动。"""
+        affected = 0
+        for row in cls.rows.values():
+            if row["status"] != "running":
+                continue
+            lease = row.get("lease_until")
+            if lease is not None:
+                orphan = lease < datetime.now()
+            else:
+                orphan = (
+                    row.get("updated_at") is None
+                    or datetime.now() - row["updated_at"]
+                    > timedelta(seconds=null_lease_stale_seconds)
+                )
+            if not orphan:
+                orphan = is_worker_alive(row.get("worker_id")) is False
+            if not orphan:
+                continue
+            row["status"] = "failed"
+            row["stage"] = "done"
+            row["error"] = error
+            affected += 1
         return affected
 
     @classmethod
@@ -414,9 +466,12 @@ class TestTaskRegistry(unittest.TestCase):
 
         with patch("services.video_script_extract_service._run_extract_task", _noop):
             task_id, _ = asyncio.run(create_extract_task("/tmp/v.mp4", 7, "tok"))
-        # running 记录超 TTL 未更新（执行进程失联/服务重启）→ 视为不存在
+        # running 记录超 TTL 未更新且租约已过期（执行进程失联/服务重启）→ 视为不存在
         _FakeScriptExtractTaskModel.rows[task_id]["updated_at"] = (
             datetime.now() - timedelta(seconds=C.TASK_TTL_SECONDS + 10)
+        )
+        _FakeScriptExtractTaskModel.rows[task_id]["lease_until"] = (
+            datetime.now() - timedelta(seconds=10)
         )
         self.assertIsNone(asyncio.run(get_extract_task(task_id)))
 
@@ -426,9 +481,12 @@ class TestTaskRegistry(unittest.TestCase):
 
         with patch("services.video_script_extract_service._run_extract_task", _noop):
             old_id, _ = asyncio.run(create_extract_task("/tmp/v.mp4", 7, "tok"))
-        # 上一个任务的执行进程失联（updated_at 超 TTL）→ 新任务可创建，旧任务判失败
+        # 上一个任务的执行进程失联（租约过期 + updated_at 超 TTL）→ 新任务可创建，旧任务判失败
         _FakeScriptExtractTaskModel.rows[old_id]["updated_at"] = (
             datetime.now() - timedelta(seconds=C.TASK_TTL_SECONDS + 10)
+        )
+        _FakeScriptExtractTaskModel.rows[old_id]["lease_until"] = (
+            datetime.now() - timedelta(seconds=10)
         )
         with patch("services.video_script_extract_service._run_extract_task", _noop):
             new_id, err = asyncio.run(create_extract_task("/tmp/v2.mp4", 7, "tok"))
@@ -445,6 +503,322 @@ class TestTaskRegistry(unittest.TestCase):
             task_id, err = asyncio.run(create_extract_task("/tmp/v.mp4", None, "tok"))
         self.assertIsNone(task_id)
         self.assertIsNotNone(err)
+
+
+class TestTaskLease(unittest.TestCase):
+    """执行进程租约：占用判定与阶段推进解耦。
+
+    背景：原靠 updated_at 超 TTL 判定失联。服务重启后残留 running 记录会占住
+    单飞锁（409「已有剧本提取任务进行中」），需等满 30 分钟 TTL；且 LLM 阶段
+    （最长 960s）无状态更新，长视频任务跑到一半会被误判失联而误释放 → 双跑
+    烧双份 LLM 算力。改为租约模型：执行进程持租约并续租，租约过期才判失联。
+    """
+
+    def setUp(self):
+        _FakeScriptExtractTaskModel.reset()
+        patcher = patch(
+            "services.video_script_extract_service.ScriptExtractTaskModel",
+            _FakeScriptExtractTaskModel,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_created_task_holds_lease(self):
+        async def _noop(*_args, **_kwargs):
+            return None
+
+        with patch("services.video_script_extract_service._run_extract_task", _noop):
+            task_id, err = asyncio.run(create_extract_task("/tmp/v.mp4", 7, "tok"))
+        self.assertIsNone(err)
+        row = _FakeScriptExtractTaskModel.rows[task_id]
+        self.assertIsNotNone(row["worker_id"])
+        self.assertIsNotNone(row["lease_until"])
+
+    def test_renew_lease_extends_expiry(self):
+        async def _noop(*_args, **_kwargs):
+            return None
+
+        with patch("services.video_script_extract_service._run_extract_task", _noop):
+            task_id, _ = asyncio.run(create_extract_task("/tmp/v.mp4", 7, "tok"))
+        row = _FakeScriptExtractTaskModel.rows[task_id]
+        # 模拟租约即将到期
+        row["lease_until"] = datetime.now() + timedelta(seconds=1)
+        before = row["lease_until"]
+        affected = _FakeScriptExtractTaskModel.renew_lease(
+            task_id, row["worker_id"], C.LEASE_SECONDS
+        )
+        self.assertEqual(affected, 1)
+        self.assertGreater(row["lease_until"], before)
+
+    def test_renew_lease_rejected_for_other_worker(self):
+        """旧进程不得续期他人（或自己旧租约）的任务。"""
+        async def _noop(*_args, **_kwargs):
+            return None
+
+        with patch("services.video_script_extract_service._run_extract_task", _noop):
+            task_id, _ = asyncio.run(create_extract_task("/tmp/v.mp4", 7, "tok"))
+        affected = _FakeScriptExtractTaskModel.renew_lease(
+            task_id, "someone-else", C.LEASE_SECONDS
+        )
+        self.assertEqual(affected, 0)
+
+    def test_long_running_task_with_lease_not_released(self):
+        """LLM 长阶段：updated_at 已超 TTL，但租约有效 → 不算失联，仍占用。"""
+        async def _noop(*_args, **_kwargs):
+            return None
+
+        with patch("services.video_script_extract_service._run_extract_task", _noop):
+            task_id, _ = asyncio.run(create_extract_task("/tmp/v.mp4", 7, "tok"))
+        row = _FakeScriptExtractTaskModel.rows[task_id]
+        # 模拟 LLM 阶段长时间无状态更新：updated_at 冻结在 TTL 之外
+        row["updated_at"] = datetime.now() - timedelta(seconds=C.TASK_TTL_SECONDS + 10)
+        # 租约仍在有效期内（执行进程仍在心跳续租）
+        row["lease_until"] = datetime.now() + timedelta(seconds=C.LEASE_SECONDS)
+
+        task = asyncio.run(get_extract_task(task_id))
+        self.assertIsNotNone(task, "持有效租约的任务不应被判为过期")
+        self.assertEqual(task["status"], "running")
+
+        with patch("services.video_script_extract_service._run_extract_task", _noop):
+            second, err = asyncio.run(create_extract_task("/tmp/v2.mp4", 7, "tok"))
+        self.assertIsNone(second)
+        self.assertIn("已有剧本提取任务进行中", err)
+        self.assertEqual(_FakeScriptExtractTaskModel.rows[task_id]["status"], "running")
+
+    def test_expired_lease_released_and_new_task_allowed(self):
+        """租约过期（执行进程失联）→ 释放占用，新任务可创建。"""
+        async def _noop(*_args, **_kwargs):
+            return None
+
+        with patch("services.video_script_extract_service._run_extract_task", _noop):
+            old_id, _ = asyncio.run(create_extract_task("/tmp/v.mp4", 7, "tok"))
+        row = _FakeScriptExtractTaskModel.rows[old_id]
+        row["lease_until"] = datetime.now() - timedelta(seconds=10)
+        row["updated_at"] = datetime.now() - timedelta(seconds=C.TASK_TTL_SECONDS + 10)
+
+        with patch("services.video_script_extract_service._run_extract_task", _noop):
+            new_id, err = asyncio.run(create_extract_task("/tmp/v2.mp4", 7, "tok"))
+        self.assertIsNone(err)
+        self.assertIsNotNone(new_id)
+        self.assertEqual(_FakeScriptExtractTaskModel.rows[old_id]["status"], "failed")
+
+    def test_heartbeat_loop_renews_until_cancelled(self):
+        """心跳协程按间隔循环续租，取消后退出。"""
+        async def _noop(*_args, **_kwargs):
+            return None
+
+        async def _scenario():
+            with patch("services.video_script_extract_service._run_extract_task", _noop):
+                task_id, _ = await create_extract_task("/tmp/v.mp4", 7, "tok")
+            row = _FakeScriptExtractTaskModel.rows[task_id]
+            renewals = []
+            original = _FakeScriptExtractTaskModel.renew_lease
+
+            def _counting_renew(inner_task_id, worker_id, lease_seconds):
+                renewals.append(inner_task_id)
+                return original(inner_task_id, worker_id, lease_seconds)
+
+            # 心跳间隔压到极短，避免测试等真实的 HEARTBEAT_INTERVAL_SECONDS
+            with patch.object(C, "HEARTBEAT_INTERVAL_SECONDS", 0.01), patch.object(
+                _FakeScriptExtractTaskModel, "renew_lease", _counting_renew
+            ):
+                heartbeat = asyncio.create_task(_heartbeat_loop(task_id, row["worker_id"]))
+                deadline = asyncio.get_running_loop().time() + 5.0
+                while not renewals and asyncio.get_running_loop().time() < deadline:
+                    await asyncio.sleep(0.01)
+                heartbeat.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await heartbeat
+            return renewals, row["lease_until"]
+
+        renewals, lease_until = asyncio.run(_scenario())
+        self.assertGreater(len(renewals), 0, "心跳循环应至少续租一次")
+        self.assertGreater(lease_until, datetime.now(), "续租后租约仍应有效")
+
+
+def _dead_pid() -> int:
+    """取一个确定已退出的进程 pid（启动一个空进程并等它结束）。"""
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def _worker_id_of_dead_process() -> str:
+    """构造「本机、但进程已不存在」的 worker_id，模拟服务重启前的执行进程。"""
+    pid_text = str(_dead_pid())
+    return f"{_host_part(len(pid_text))}-{pid_text}-{'0' * 16}"
+
+
+class TestStartupOrphanRelease(unittest.TestCase):
+    """服务启动清理：释放重启后残留的 running 任务，避免单飞锁被占死。
+
+    回归背景：服务重启打断了正在跑的提取任务，DB 里的 running 记录仍占着单飞
+    锁，用户提交新视频被拒（409「已有剧本提取任务进行中」），要等满 30 分钟 TTL。
+    """
+
+    def setUp(self):
+        _FakeScriptExtractTaskModel.reset()
+        patcher = patch(
+            "services.video_script_extract_service.ScriptExtractTaskModel",
+            _FakeScriptExtractTaskModel,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _create_task(self):
+        async def _noop(*_args, **_kwargs):
+            return None
+
+        with patch("services.video_script_extract_service._run_extract_task", _noop):
+            task_id, err = asyncio.run(create_extract_task("/tmp/v.mp4", 7, "tok"))
+        self.assertIsNone(err)
+        return task_id
+
+    def _assert_new_task_allowed(self):
+        async def _noop(*_args, **_kwargs):
+            return None
+
+        with patch("services.video_script_extract_service._run_extract_task", _noop):
+            new_id, err = asyncio.run(create_extract_task("/tmp/v2.mp4", 7, "tok"))
+        self.assertIsNone(err)
+        self.assertIsNotNone(new_id)
+
+    def test_startup_releases_task_with_expired_lease(self):
+        task_id = self._create_task()
+        row = _FakeScriptExtractTaskModel.rows[task_id]
+        row["lease_until"] = datetime.now() - timedelta(seconds=10)
+
+        self.assertEqual(asyncio.run(release_orphan_tasks_on_startup()), 1)
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("服务已重启", row["error"])
+        self._assert_new_task_allowed()
+
+    def test_startup_releases_task_interrupted_by_restart_at_once(self):
+        """重启瞬间任务还在跑：租约尚未到期，但执行进程已不存在 → 立即释放。
+
+        这是「重启时正在提取 → 重启后马上导入新视频」的实际场景；若只等租约
+        过期，用户重启后最长仍会被挡 LEASE_SECONDS。
+        """
+        task_id = self._create_task()
+        row = _FakeScriptExtractTaskModel.rows[task_id]
+        self.assertGreater(row["lease_until"], datetime.now())  # 租约仍有效
+        row["worker_id"] = _worker_id_of_dead_process()
+
+        self.assertEqual(asyncio.run(release_orphan_tasks_on_startup()), 1)
+        self.assertEqual(row["status"], "failed")
+        self._assert_new_task_allowed()
+
+    def test_startup_releases_stale_legacy_row_without_lease(self):
+        """租约列上线前的历史 running 记录（NULL 租约 + updated_at 冻结超 TTL）释放。"""
+        task_id = self._create_task()
+        row = _FakeScriptExtractTaskModel.rows[task_id]
+        row["lease_until"] = None
+        row["worker_id"] = None
+        row["updated_at"] = datetime.now() - timedelta(seconds=C.TASK_TTL_SECONDS + 10)
+
+        self.assertEqual(asyncio.run(release_orphan_tasks_on_startup()), 1)
+        self.assertEqual(row["status"], "failed")
+
+    def test_startup_keeps_fresh_row_without_lease(self):
+        """NULL 租约 + updated_at 新鲜：滚动发布窗口内旧版本 worker 正在跑的任务
+        不误杀（2026-12-09 修复——此前无条件判死 NULL 租约，旧 worker 的在跑
+        任务被标 failed，其 pipeline 跑完还会把 failed 行覆盖回 success）。
+
+        与函数 docstring 的承诺对齐：「无法判定进程存活的（gunicorn 平滑重启中
+        仍存活的旧 worker）一律不动，交给兜底」。代价是同机重启打断的旧代码
+        任务需等 updated_at 老过 TTL（30 分钟）才自然释放——仅在升级部署当次
+        存在，且该期间单飞锁由 is_expired 同口径兜底。
+        """
+        task_id = self._create_task()
+        row = _FakeScriptExtractTaskModel.rows[task_id]
+        row["lease_until"] = None
+        row["worker_id"] = None
+        row["updated_at"] = datetime.now()
+
+        self.assertEqual(asyncio.run(release_orphan_tasks_on_startup()), 0)
+        self.assertEqual(row["status"], "running")
+        # 单飞锁同样不把它当失联（updated_at 未超 TTL）：状态可查、新任务被拒
+        running = asyncio.run(get_extract_task(task_id))
+        self.assertIsNotNone(running)
+
+        async def _noop(*_args, **_kwargs):
+            return None
+
+        with patch("services.video_script_extract_service._run_extract_task", _noop):
+            new_id, err = asyncio.run(create_extract_task("/tmp/v2.mp4", 7, "tok"))
+        self.assertIsNone(new_id)
+        self.assertIn("已有剧本提取任务进行中", str(err))
+
+    def test_startup_keeps_task_of_live_worker(self):
+        """执行进程仍存活（gunicorn 其他 worker 的任务，或本进程刚接的任务）不误杀。"""
+        task_id = self._create_task()
+
+        self.assertEqual(asyncio.run(release_orphan_tasks_on_startup()), 0)
+        self.assertEqual(_FakeScriptExtractTaskModel.rows[task_id]["status"], "running")
+
+    def test_startup_keeps_task_when_worker_liveness_unknown(self):
+        """无法判定进程存活（多主机部署下别的主机的进程）→ 不动，交给租约过期兜底。"""
+        task_id = self._create_task()
+        row = _FakeScriptExtractTaskModel.rows[task_id]
+        row["worker_id"] = f"not-this-host-{'9' * 8}-{'0' * 16}"
+
+        self.assertEqual(asyncio.run(release_orphan_tasks_on_startup()), 0)
+        self.assertEqual(row["status"], "running")
+
+
+class TestIsWorkerAlive(unittest.TestCase):
+    """按 worker_id 探测执行进程是否存活；无法判定必须返回 None（不得猜）。"""
+
+    def test_own_worker_id_is_alive(self):
+        worker_id = new_worker_id()
+        self.assertLessEqual(len(worker_id), 64)
+        self.assertEqual(worker_id.rsplit("-", 2)[1], str(os.getpid()))
+        self.assertIs(is_worker_alive(worker_id), True)
+
+    def test_dead_process_is_not_alive(self):
+        self.assertIs(is_worker_alive(_worker_id_of_dead_process()), False)
+
+    def test_unparseable_worker_id_is_unknown(self):
+        for worker_id in (None, "", "garbage", f"{_host_part(3)}-abc-{'0' * 16}"):
+            self.assertIsNone(is_worker_alive(worker_id))
+
+    def test_foreign_host_is_unknown(self):
+        self.assertIsNone(is_worker_alive(f"not-this-host-1234-{'0' * 16}"))
+
+
+class TestLeaseExpiryJudgement(unittest.TestCase):
+    """租约是否过期以 DB 时钟算出的 lease_expired 为准。"""
+
+    def test_db_flag_wins_over_app_clock(self):
+        # 应用时钟看租约还有 100 秒，但 DB 判定已过期（App/DB 主机时钟偏差）
+        task = ScriptExtractTask(
+            status="running",
+            lease_until=datetime.now() + timedelta(seconds=100),
+            lease_expired=1,
+        )
+        self.assertTrue(task.is_expired(C.TASK_TTL_SECONDS))
+
+        task = ScriptExtractTask(
+            status="running",
+            lease_until=datetime.now() - timedelta(seconds=100),
+            lease_expired=0,
+        )
+        self.assertFalse(task.is_expired(C.TASK_TTL_SECONDS))
+
+    def test_row_without_lease_falls_back_to_updated_at(self):
+        stale = ScriptExtractTask(
+            status="running", lease_until=None,
+            updated_at=datetime.now() - timedelta(seconds=C.TASK_TTL_SECONDS + 10),
+        )
+        fresh = ScriptExtractTask(
+            status="running", lease_until=None, updated_at=datetime.now(),
+        )
+        self.assertTrue(stale.is_expired(C.TASK_TTL_SECONDS))
+        self.assertFalse(fresh.is_expired(C.TASK_TTL_SECONDS))
+
+    def test_finished_task_never_expired(self):
+        task = ScriptExtractTask(status="success", lease_expired=1)
+        self.assertFalse(task.is_expired(C.TASK_TTL_SECONDS))
 
 
 if __name__ == "__main__":

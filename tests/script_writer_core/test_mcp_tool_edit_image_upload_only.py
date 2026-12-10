@@ -87,14 +87,14 @@ class TestEditImageUploadOnly(unittest.TestCase):
             result = mcp_tool.edit_image(
                 user_id='8', world_id='1', auth_token='token-x',
                 prompt='把背景换成海滩',
-                image_url='https://api.ai-arts.com/upload/asset_library/55/asset_55_1b64.png, /upload/character/pic/abc.png',
+                image_url='https://api.ai-arts.com/upload/asset_library/55/asset_55_1b64.png, /upload/character/pic/abc.png, /upload/location/pic/room.png',
                 task_type=1,
             )
 
         self.assertTrue(result['success'], result)
         self.assertEqual(
             captured['data']['ref_image_urls'],
-            '/upload/asset_library/55/asset_55_1b64.png,/upload/character/pic/abc.png',
+            '/upload/asset_library/55/asset_55_1b64.png,/upload/character/pic/abc.png,/upload/location/pic/room.png',
         )
         # 归一化后的相对路径直接请求本机静态路径（不再带域名）
         self.assertEqual(captured['url'], 'http://testserver/api/image-edit')

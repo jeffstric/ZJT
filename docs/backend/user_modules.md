@@ -175,12 +175,45 @@ sequenceDiagram
 新任务；旧任务的轮询、回调和结果解析继续路由到原 Release。只要某个 Release 仍有非终态任务，
 就不能物理删除该 Release。
 
-## 导入 Release（跨环境复用）
+## 导出与导入 Release（跨环境复用）
 
-Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/`）可以打包复制到
+后台「接口模块」列表的「操作」栏可选择 **ZIP / 7z / RAR** 格式并点击「导出模块」，
+快速导出当前实现；进入「版本与启用」后也可为任意历史 Release 选择格式并导出。
+接口为 `GET /api/admin/user-modules/{module_id}/releases/{release_id}/export?format=zip`
+（`format` 可取 `zip`、`7z`、`rar`），仅管理员可用，浏览器通过 Authorization 头认证并下载文件。
+
+- 包内直接包含 Release 根级的 `manifest.json`、`src/` 等内容，可直接通过本页「导入模块」
+  上传，不需要手工调整目录；`__pycache__`、`.pyc`/`.pyo`、`.DS_Store`、`Thumbs.db`、
+  `desktop.ini` 和 `._*` AppleDouble 文件不进入压缩包。
+- 导出前重新执行内容结构和摘要校验，并比对数据库中的模块 ID、版本与摘要；损坏、篡改或
+  指向错误目录的 Release 不会导出。文件数、单文件、总体积和压缩包大小限制与上传导入一致。
+- ZIP 使用 Python 标准库、7z 使用 py7zr 生成。RAR 写入是专有功能，服务端调用 RAR/WinRAR
+  命令行工具（自动查找 PATH 和 Windows 标准安装目录），可用
+  `ZJT_USER_MODULE_RAR_EXECUTABLE` 显式指定 `Rar.exe`；未安装时返回明确错误，可改用 ZIP/7z。
+  外部压缩进程超时常量为 `USER_MODULE_EXPORT_ARCHIVE_TIMEOUT_SECONDS`。
+- 打包在工作线程执行，不阻塞其他 Web 请求；临时压缩包通过文件响应传输，响应完成后自动清理。
+- 导出仅包含该 Release 的代码、Manifest 和随附文档，不包含绑定关系、密钥、模块任务或生成草稿。
+
+Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/`）也可以手工打包复制到
 另一个部署，但注册信息在 MySQL（`user_module` / `user_module_release`），光有文件不会出现在
 接口模块列表。后台「接口模块」页的「导入模块」弹窗（`services/user_module_import_service.py`）
-支持上传 zip 一键复用：
+支持上传压缩包一键复用：
+
+跨平台摘要由 `compute_release_digest` 默认的规范化模式计算：相对路径统一为 Unicode NFC，
+可解码为 UTF-8 且不含 NUL 的文本统一去除开头 BOM，并把 CRLF/孤立 CR 统一为 LF；
+`.DS_Store`、`Thumbs.db`、`desktop.ini`、`._*` AppleDouble 文件和 `.pyo` 不参与摘要。
+含 NUL 的文件以及非 UTF-8 内容始终按原始字节计算，真实内容增删改仍会校验失败。解压时仅把
+路径片段归一化为 NFC 并跳过 `__MACOSX` 目录，不改写源文件内容；其他噪声文件原样落盘，
+规范化摘要会忽略它们，旧格式摘要则能重新计入这些字节，保证含杂物的存量包仍可导入。
+
+导入、发布幂等检查、Supervisor 启动和 Runner 加载统一通过 `release_digest_matches` 校验：
+先比对规范化摘要，不匹配时回退旧算法（Linux 序与 Windows 序两种排序各试一次），因此
+存量 Release 的旧格式 `code_digest` 仍可使用；新发布一律写入规范化摘要。旧算法用
+`Path` 对象排序，而 Windows 的路径比较大小写不敏感（`manifest.json` 先于 `README.md`，
+Linux 相反），同一批文件在两个平台算出的旧格式摘要不同——Windows 上发布的存量包必须
+经 Windows 序兜底才能在 Linux 导入端验过。规范化算法按 NFC posix 字符串排序，天然
+平台无关。干净存量 Release（LF、无 BOM、无噪声）的新旧摘要完全相同。
+部署升级时已在途的 generation 校验/审阅可能绑定了旧摘要，需要重新校验后再发布。
 
 - 把已发布 Release 目录的内容（含 `manifest.json`）打成压缩包上传，支持
   **zip / 7z / rar** 三种格式（按文件魔数识别，不依赖上传文件名；
@@ -196,11 +229,11 @@ Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/
      `tests` / `vendor` 可选），任何位置禁止可执行/二进制后缀
      `USER_MODULE_IMPORT_FORBIDDEN_SUFFIXES`（.exe/.dll/.sh 等），`src/` 必须存在且
      `manifest.entrypoint` 指向的模块文件必须存在——防止压缩包夹带与接口模块无关的
-     杂物或伪装内容；`__pycache__`/`.pyc` 噪声按摘要语义一致地跳过；
+     杂物或伪装内容；字节码缓存和跨平台噪声按摘要语义一致地跳过；
      每条拒绝原因都指明具体文件、检测到的格式/后缀、期望内容与修正方式
      （如"应打包 Release 目录内容""请原样重新打包"），前端在结果表中逐条展示；
-  2. **完整性校验**：`compute_release_digest` 重算摘要与 `manifest.code_digest` 比对
-     （防止复制损坏/篡改）；
+  2. **完整性校验**：`release_digest_matches` 重算规范化摘要与 `manifest.code_digest`
+     比对，并回退兼容旧格式摘要（防止复制损坏/真实篡改）；
   3. **病毒扫描**（可选，见下）；
   4. 复制到标准 Release 位置（已存在同摘要目录则复用，内容不同则报错）→
      `register_release`（按 `module_id+code_digest` 幂等）→ 软删除模块恢复为 `disabled` →
@@ -209,6 +242,16 @@ Release 文件（`data/user_modules/modules/<module_id>/releases/<release_name>/
 - `activate=true` 时导入完成后激活该模块最新一个可激活（ready/active/draining）的
   Release（与后台「激活」同一原子指针切换），随后触发 Supervisor 重载与绑定重载；
   Supervisor 重载失败返回 503 但导入结果保留，服务恢复后生效。
+
+**摘要不匹配时的管理员重新签发（reseal）**：三种摘要变体（规范化 / Linux 序旧算法 /
+Windows 序旧算法）都对不上 `manifest.code_digest` 时，说明内容与任何已知发布形态都
+不对应（真实改动或经外部工具重新生成）。上传接口支持 multipart 字段 `reseal=true`
+由管理员显式授权按当前字节重新签发摘要：内容结构校验（布局白名单、入口、后缀黑名单）、
+病毒扫描、ABI 校验等全部照常执行，仅把摘要按当前字节重算并写回安装区 manifest 与
+登记记录（`_reseal_release_digest`），导入结果中该条目带 `resealed=true`，服务端
+记录 WARNING 审计日志（含原摘要与新摘要）。重新签发后安装区文件、manifest 与数据库
+三者自洽，Runner 运行时四层完整性校验不受影响。不传 `reseal` 时行为与之前完全一致
+（拒绝并提示重新打包或使用 reseal）。
 
 病毒扫描（`services/user_module_virus_scan.py`，ClamAV clamd INSTREAM 协议最小实现，
 无第三方依赖）：
@@ -244,7 +287,9 @@ API 层另有外层兜底超时（内层预算 + `USER_MODULE_IMPORT_OUTER_GRACE
 - 模块声明的 `network_hosts`（如本地 ComfyUI 地址）在目标环境必须可达，否则激活后
   Runner 健康检查会隔离模块。
 - 上传导入把管理员视为代码来源可信方（与后台审批发布同一信任级），不经过大模型审阅；
-  摘要校验保证的是文件与 manifest 自洽、未被传输过程破坏。
+  摘要校验保证的是文件与 manifest 自洽，除上述平台差异外不存在真实内容改动。
+- ZIP 内未声明 UTF-8 旗标的 GBK/cp437 文件名不做启发式恢复；请使用 7-Zip、WinRAR、
+  macOS 归档等现代工具重新打包。RAR 解压所需 unrar/unar/7z 属于服务器运维依赖。
 
 ## 进程与 RPC
 
@@ -317,6 +362,26 @@ Supervisor/RPC 的可重试故障会让提交回到队列、轮询延后重试�
 
 manifest 档位写法与任务 `power_modifiers` 键大小写不同时（如 `480p` vs `480P`），平台按大小写不敏感归并：提交校验归一到 manifest 写法、计费按同档倍率匹配、实现方管理页同一档位只显示一行。口径细节见 `docs/video/video_resolution.md`「大小写口径」。
 
+**尺寸档位必须落在模型允许的栅格上。** ComfyUI 的 `step` 只是 UI 提示，非法值会被照单全收，
+真正的报错发生在采样阶段（烧掉一次推理才炸）。MiniMax H3 的尺寸节点
+（`MiniMaxH3ImageToVideo` / `MiniMaxH3ReferenceToVideo`）声明 `width/height` 的 `step=32`
+（视频 VAE 空间下采样 16 倍再 patch 2），因此宽高必须是 32 的倍数：`1280×720` 这类「标准 720p」
+不合法，latent 高度 45 与模型 patchify 栅格 44 对不上，采样阶段抛
+`RuntimeError: shape '[1, 24, 1, 1, 22, 2, 40, 2]' is invalid for input of size 86400`。
+写尺寸表时按模型栅格取值（720p 档用 `1280×704` / `704×1280`），并在提交前用
+`invalid_size_reason()` 这类校验直接 `Rejected`，别等 ComfyUI 跑起来才失败。
+事故复盘见 `docs/backend/incidents/2026-12-08-h3-i2v-local-comfyui-size-not-multiple-of-32.md`。
+
+**Release 产物不得夹带工具缓存目录。** Release 顶层只允许
+`README.md / manifest.json / src / tests / vendor`；跑过测试的工作目录会留下
+`.pytest_cache`（还有 `.mypy_cache` / `.ruff_cache` / `.tox`），它们不属于模块产物，
+会让后台导出/导入直接 400（"压缩包内存在与接口模块无关的内容"）。平台的发布流程
+（staging→release 拷贝）已剔除这些目录，摘要计算也不把它们计入
+（`compute_release_digest(ignore_noise_dirs=True)` 默认行为），因此同一份代码在不同机器上
+摘要一致；命令行发布时也要用 `shutil.copytree(..., ignore=...)` 排除它们，
+或在 Release 目录内跑测试时加 `-p no:cacheprovider`。
+事故复盘见 `docs/backend/incidents/2026-12-08-user-module-release-noise-cache-export-400.md`。
+
 绑定数据存于 `user_module_task_binding` 表（alembic 迁移 `20260820_module_binding`）。
 实现方数字 ID 从 `USER_MODULE_IMPL_ID_BASE`（9000）预留区间顺序分配且不回收，与核心
 数字 `implementation` ID 不冲突；实现方名形如 `user_module:<module_id>:<operation>`。
@@ -329,8 +394,9 @@ manifest 档位写法与任务 `power_modifiers` 键大小写不同时（如 `48
   `MediaRequest`（引用图进入 `inputs`；本地/局域网 URL 先由核心统一上传 CDN 图床转为公网
   地址，再按图片模式以通用参数名冗余写入 `parameters` 供只读参数的模块使用；
   `ratio`/`duration`/`image_size`/`extra_config` 进入 `parameters` 原样透传），创建 `module_job`
-  并立即分发；幂等键固定为 `aitool-<ai_tool.id>`，调度层重试不会重复提交。`project_id` 存储
-  `module_job.job_id`。CDN 公网化对 first/last/reference/direct 四类槽位统一回填，且
+  后立即返回，不在核心 `generate_video` 调度循环内等待 Supervisor RPC；每 3 秒运行的
+  `process_user_module_jobs` 会认领 queued 作业并负责分发。幂等键固定为
+  `aitool-<ai_tool.id>`，调度层重试不会重复提交。`project_id` 存储 `module_job.job_id`。CDN 公网化对 first/last/reference/direct 四类槽位统一回填，且
   `extra_config` 中重复携带的已知媒体 URL 按同一映射替换——历史上只回填前三类，
   `parameters.image_url` 残留局域网地址被模块透传给外部供应商，导致 RunningHub 拉图失败
   （aitool-1129 事故，见生成合同「图片输入与图床：平台默认图床优先，供应商图床仅兜底」）。
@@ -338,8 +404,10 @@ manifest 档位写法与任务 `power_modifiers` 键大小写不同时（如 `48
   并冗余 `parameters.reference_audio`；音频不并入图片 CDN 公网化（图床为图片通道，
   本地模块可直连原始 URL）——此前桥接层整体丢弃音频，模块收不到参考音频会把
   LoadAudio 置为 `"None"`，ComfyUI 校验 400（aitool-34/35 事故）。模块侧约定：
-  无音频/未用参考图槽位一律置空字符串（ComfyUI 0.46 把 `"None"` 当文件名拒绝，
-  空串才合法），参考图下限按能力实际定（vendor.ref2v_api 已放宽为 1 张，aitool-40 事故）。
+  无音频时 LoadAudio 置空字符串（ComfyUI 0.46 把 `"None"` 当文件名拒绝）；**未使用的
+  参考图 LoadImage 不能置空串**，否则部分 ComfyUI 版本会把空串解析为 input 目录并报
+  `IsADirectoryError`，应删除对应节点及生成节点上的 `ref_image_N` 连线。
+  `vendor.ref2v_api` 支持 1~6 张，`2.6.6+fix.optional-slots` 起按实际图片数裁剪槽位。
   该公网化即模块生成智能体所称的「系统默认图床」：生成合同约定，供应商是 RunningHub
   或需求文档已详细说明其图片上传方式时继续用供应商图床；其余情况默认直接透传
   公网化后的 URL，禁止再问或自行实现供应商上传接口。

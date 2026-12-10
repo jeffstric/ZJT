@@ -36,6 +36,7 @@ from config.constant import (
     USER_MODULE_REVIEW_REQUIRED,
     USER_MODULE_REVIEW_TIMEOUT_SECONDS,
     USER_MODULE_REVIEW_VENDOR_ID,
+    USER_MODULE_RELEASE_NOISE_DIRNAMES,
 )
 from config.version import get_app_version
 from module_runtime.client import (
@@ -47,7 +48,11 @@ from module_runtime.health_security import (
     release_validation_safe_message,
     sanitize_health_details,
 )
-from module_runtime.manifest import ModuleManifest, compute_release_digest
+from module_runtime.manifest import (
+    ModuleManifest,
+    compute_release_digest,
+    release_digest_matches,
+)
 from module_runtime.paths import (
     atomic_write_json,
     atomic_write_text,
@@ -848,7 +853,9 @@ class GenerationWorkspace:
             existing_manifest = ModuleManifest.model_validate_json(
                 (release / "manifest.json").read_text(encoding="utf-8")
             )
-            if existing_manifest.code_digest != digest or compute_release_digest(release) != digest:
+            if existing_manifest.code_digest != digest or not release_digest_matches(
+                release, digest
+            ):
                 raise ValueError("已存在的同名 Release 内容与摘要不一致")
         else:
             release.parent.mkdir(parents=True, exist_ok=True)
@@ -863,6 +870,14 @@ class GenerationWorkspace:
                     }:
                         continue
                     relative = source.relative_to(staging)
+                    # 工具缓存目录（.pytest_cache 等）是跑测试留下的产物，
+                    # 不属于模块产物：摘要已忽略它们，发布拷贝也要剔除，
+                    # 否则 Release 会夹带杂物、且旧平台版本算不出同一摘要。
+                    if any(
+                        part in USER_MODULE_RELEASE_NOISE_DIRNAMES
+                        for part in relative.parts
+                    ):
+                        continue
                     target = temporary_release / relative
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(source, target)
