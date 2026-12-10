@@ -3642,13 +3642,21 @@ class VideoScriptExtractConstants:
     # 动态超时：每镜头切换点追加的超时秒数。旧 57 镜实测 336s ≈ 5.9s/镜，
     # 2.1-pro 默认思考后单镜耗时更高，取 12s/镜留足思考与输出余量。
     LLM_TIMEOUT_PER_SCENE_SECOND = 12.0
-    # 动态超时上限（秒）：LLM_MAX_TOKENS=8000 在最坏生成速率（约 20 token/s，
-    # 即 400s）之上叠加 2.1-pro 深度思考与波动余量。
-    LLM_TIMEOUT_MAX = 960
-    LLM_MAX_TOKENS = 8000
+    # 动态超时上限（秒）：LLM_MAX_TOKENS=48000 在最坏生成速率（约 20 token/s，
+    # 即 2400s）之上叠加 2.1-pro 深度思考与波动余量。
+    LLM_TIMEOUT_MAX = 3600
+    # 输出 token 上限（2026-12-10 事故复盘后 6 倍放宽）：doubao-seed-2-1-pro
+    # 默认深度思考（无法关闭），思考 token 挤占正文预算，8000 时 253s/76 镜
+    # 视频的剧本正文被 finish_reason=length 截断到约 1.5 分钟且静默入库。
+    # 48000 按实测 22000+ token 全剧本需求 ×2 余量取值；调用方必须配合
+    # finish_reason 截断检测，不允许静默落库半截剧本。
+    LLM_MAX_TOKENS = 48000
     LLM_TEMPERATURE = 0.4
     # 剧本文本长度上限（字符），超出截断，防止异常输出撑爆 workflow JSON。
-    MAX_SCRIPT_CHARS = 30000
+    # 2026-12-10 与 LLM_MAX_TOKENS 同步 6 倍放宽（30000→180000），避免输出
+    # token 放开后又在字符层二次静默截断；前端 textarea maxlength 与 i18n
+    # 文案中的数字需保持一致（nodes.js / script_node.js / script_extract_node.js）。
+    MAX_SCRIPT_CHARS = 180000
     # 内存任务记录保留时长（秒），超期惰性清理；服务重启任务即失联（前端提示重新提取）。
     TASK_TTL_SECONDS = 1800
     # ---- 执行进程租约（worker_id + lease_until）----

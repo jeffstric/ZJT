@@ -603,11 +603,26 @@ async def _generate_script(
         raise ScriptExtractError(f"剧本生成失败：{exc}") from exc
 
     content = ""
+    truncated = False
     try:
         if response and response.choices:
-            content = response.choices[0].message.content or ""
+            choice = response.choices[0]
+            content = choice.message.content or ""
+            # 截断检测（2026-12-10 事故复盘）：doubao-seed-2-1-pro 默认深度思考
+            # 挤占输出预算，正文被 finish_reason=length 截断时若静默落库，
+            # 用户拿到的就是只覆盖开头一小段的半截剧本。这里显式失败，让调用方
+            # 重试或换更精简的生成参数，绝不把半截剧本当成功结果。
+            truncated = bool(getattr(choice, "is_truncated", False))
     except Exception:
         content = ""
+    if truncated:
+        logger.warning(
+            "[script-extract] 剧本被输出上限截断 model=%s max_tokens=%s",
+            use_model, C.LLM_MAX_TOKENS,
+        )
+        raise ScriptExtractError(
+            f"剧本超出单次输出上限（{C.LLM_MAX_TOKENS} token）被截断，已放弃不完整结果，请重试或缩短视频"
+        )
     script = clean_script_text(content)
     if not script:
         raise ScriptExtractError("视觉模型返回内容为空，无法生成剧本")
