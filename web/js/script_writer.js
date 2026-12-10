@@ -1201,6 +1201,7 @@
         // 添加系统消息到聊天窗口
         function addSystemMessage(title, content, type = 'info') {
             const chatMessages = document.getElementById('chat-messages');
+            const shouldStick = isChatNearBottom();
             const messageDiv = document.createElement('div');
             messageDiv.className = `system-message ${type}`;
             messageDiv.innerHTML = `
@@ -1211,7 +1212,7 @@
                 <div class="system-message-content">${escapeHtml(content).replace(/\n/g, '<br>')}</div>
             `;
             chatMessages.appendChild(messageDiv);
-            chatMessages.scrollTop = chatMessages.scrollHeight;
+            scrollToBottom({ shouldStick });
         }
 
         // 提交状态标志，防止重复提交
@@ -1868,9 +1869,10 @@
                                     fullText = '';
                                     needsNewMessageDiv = false;
                                 }
+                                const shouldStick = isChatNearBottom();
                                 fullText += data.content + '\n\n';
                                 contentDiv.innerHTML = renderMarkdown(fullText);
-                                scrollToBottom();
+                                scrollToBottom({ shouldStick });
                             }
                         } else if (data.type === 'progress') {
                             updateStatus(window.t ? window.t('status_executing', {step: data.step || ''}) : `执行中: ${data.step || ''}`);
@@ -2056,9 +2058,10 @@
                                 fullText = '';
                                 needsNewMessageDiv = false;
                             }
+                            const shouldStick = isChatNearBottom();
                             fullText += data.content + '\n\n';
                             contentDiv.innerHTML = renderMarkdown(fullText);
-                            scrollToBottom();
+                            scrollToBottom({ shouldStick });
                         }
                     } else if (data.type === 'progress') {
                         updateStatus(window.t ? window.t('status_executing', {step: data.step || ''}) : `执行中: ${data.step || ''}`);
@@ -2173,6 +2176,7 @@
 
         function addMessage(role, content, videoUrl = '') {
             const messagesDiv = document.getElementById('chat-messages');
+            const shouldStick = isChatNearBottom();
             const welcome = messagesDiv.querySelector('.welcome-card');
             if (welcome) {
                 stopCarouselAutoplay();
@@ -2197,12 +2201,13 @@
 
             messageDiv.innerHTML = `<div class="message-content">${videoHtml}${renderedContent}</div>`;
             messagesDiv.appendChild(messageDiv);
-            scrollToBottom();
+            scrollToBottom({ force: role === 'user', shouldStick });
             return messageDiv;
         }
 
         function showTypingIndicator() {
             const messagesDiv = document.getElementById('chat-messages');
+            const shouldStick = isChatNearBottom();
             const indicator = document.createElement('div');
             indicator.className = 'typing-indicator';
             indicator.id = 'typing-indicator';
@@ -2213,7 +2218,7 @@
                 <span class="typing-text">剧本编排中...</span>
             `;
             messagesDiv.appendChild(indicator);
-            scrollToBottom();
+            scrollToBottom({ shouldStick });
         }
 
         function hideTypingIndicator() {
@@ -2244,6 +2249,7 @@
 
         function showToolCalls(toolNames) {
             const messagesDiv = document.getElementById('chat-messages');
+            const shouldStick = isChatNearBottom();
             // 移除已有的工具调用指示器
             const existing = document.getElementById('tool-call-indicator');
             if (existing) existing.remove();
@@ -2261,7 +2267,7 @@
             }
             indicator.innerHTML = html;
             messagesDiv.appendChild(indicator);
-            scrollToBottom();
+            scrollToBottom({ shouldStick });
         }
 
         function hideToolCalls() {
@@ -2272,8 +2278,21 @@
             }
         }
 
-        function scrollToBottom() {
+        const CHAT_NEAR_BOTTOM_PX = 100;
+
+        function isChatNearBottom() {
             const messagesDiv = document.getElementById('chat-messages');
+            if (!messagesDiv) return true;
+            return messagesDiv.scrollHeight - messagesDiv.scrollTop - messagesDiv.clientHeight <= CHAT_NEAR_BOTTOM_PX;
+        }
+
+        function scrollToBottom(options) {
+            const messagesDiv = document.getElementById('chat-messages');
+            if (!messagesDiv) return;
+            const force = options === true || (options && options.force === true);
+            const hasFollowDecision = options && typeof options === 'object' && 'shouldStick' in options;
+            const shouldStick = force || (hasFollowDecision ? options.shouldStick : isChatNearBottom());
+            if (!shouldStick) return;
             messagesDiv.scrollTop = messagesDiv.scrollHeight;
         }
 
@@ -2616,41 +2635,45 @@
 
         function showError(message) {
             const messagesDiv = document.getElementById('chat-messages');
+            const shouldStick = isChatNearBottom();
             const errorDiv = document.createElement('div');
             errorDiv.className = 'error-toast';
             errorDiv.textContent = message;
             messagesDiv.appendChild(errorDiv);
-            scrollToBottom();
+            scrollToBottom({ shouldStick });
             setTimeout(() => errorDiv.remove(), 5000);
         }
 
         function showSuccess(message) {
             const messagesDiv = document.getElementById('chat-messages');
+            const shouldStick = isChatNearBottom();
             const successDiv = document.createElement('div');
             successDiv.className = 'success-toast';
             successDiv.textContent = message;
             messagesDiv.appendChild(successDiv);
-            scrollToBottom();
+            scrollToBottom({ shouldStick });
             setTimeout(() => successDiv.remove(), 3000);
         }
 
         function showInfo(message) {
             const messagesDiv = document.getElementById('chat-messages');
+            const shouldStick = isChatNearBottom();
             const infoDiv = document.createElement('div');
             infoDiv.className = 'info-toast';
             infoDiv.textContent = message;
             messagesDiv.appendChild(infoDiv);
-            scrollToBottom();
+            scrollToBottom({ shouldStick });
             setTimeout(() => infoDiv.remove(), 3000);
         }
 
         function showWarning(message) {
             const messagesDiv = document.getElementById('chat-messages');
+            const shouldStick = isChatNearBottom();
             const warningDiv = document.createElement('div');
             warningDiv.className = 'warning-toast';
             warningDiv.textContent = message;
             messagesDiv.appendChild(warningDiv);
-            scrollToBottom();
+            scrollToBottom({ shouldStick });
             setTimeout(() => warningDiv.remove(), 5000);
         }
 

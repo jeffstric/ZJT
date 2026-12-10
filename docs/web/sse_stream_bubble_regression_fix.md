@@ -73,6 +73,24 @@ eventSource.onmessage = (event) => { ... };      // 回调内不创建气泡
 > 清理引用不到变量触发 ReferenceError），而非分条本身；声明仍须位于
 > `createEventStream` 之前，`tests/js/test_sse_stream_state_scope.js` 的静态断言不变。
 
+## 后续修复：用户上滑阅读时保持视野（2026-12-10）
+
+`script_writer.js` 的 `scrollToBottom()` 原先无条件执行 `scrollTop = scrollHeight`，导致 SSE 流式消息、重连消息、工具状态和提示通知把正在查看历史的用户强制拉到底部。
+
+现改为与营销智能体一致的贴底跟随策略：
+
+- 距离底部不超过 `100px` 时视为正在跟随，新内容到达后继续滚底。
+- 距离底部超过 `100px` 时视为用户正在阅读历史，新内容只追加或更新 DOM，不修改 `scrollTop`。
+- 是否在底部必须在 DOM 增高前采样，通过 `scrollToBottom({ shouldStick })` 传给更新后的滚动调用，避免新增内容把距离顶大后误判为用户已上滑。
+- 首连和 `reconnectSSE` 的流式更新、`addMessage`、系统消息、输入状态、工具调用状态及成功/错误/提示通知均遵守该规则。
+- 用户主动发送消息仍通过 `force` 强制滚底；原本贴底的助手消息继续自动跟随。
+
+对应回归测试为 `web/tests/script_writer_chat_scroll.test.js`，直接提取并执行生产源码中的滚动函数和 `addMessage`，覆盖上滑保持、贴底跟随、DOM 更新前采样、用户发送强制滚底以及首连/重连接线：
+
+```bash
+npx vitest run web/tests/script_writer_chat_scroll.test.js
+```
+
 ## 防回归测试
 
 `tests/js/test_sse_stream_state_scope.js`（node 直接运行，静态断言风格）：
