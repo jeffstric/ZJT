@@ -387,6 +387,34 @@ SCENE_PHOTO_TOPVIEW_USAGE_NOTE = (
     "场景顶视图使用说明：严禁照抄它的视角与构图。"
 )
 
+# ===== 链上在画角色外观补充（3D 人偶照抄止血，生图提示词拼装）=====
+# 背景（2026-12-10 故事板144 分镜19/25）：构图指令按「3D 空间是唯一标准」如实
+# 投影机位看得见的每个链上角色，画缘角色还带「可见身体局部必须保留」；角色
+# 参考图却只按提示词【【名】】收集。前面镜头留在链上、本镜描述没再提到的角色
+# （分镜10 进门的男仆，分镜19 机位离他 0.4m）被要求必须入画却没有任何外观依据，
+# 生图模型把 3D 截图里的人偶去色照抄成白色机器人。生图时给这类角色补外观依据：
+# 角色库有参考图的带图，没有的带角色库外观文本，并追加「不得画成人偶」禁则。
+# 段头标记：提示词回灌时按它整段剔除再重拼，避免同一提示词出现两份。
+THREE_CHAIN_ACTOR_SUPPLEMENT_MARKER = "【画内角色补充】"
+THREE_CHAIN_ACTOR_SUPPLEMENT_HEADER = (
+    "以下角色没有出现在画面描述里，但按 3D 站位在本镜画面内，必须画成符合角色"
+    "设定与图片风格的真人（只露出局部身体时也一样）；外观设定只用于确定体貌与"
+    "穿着，不表示本镜的动作或手持物。"
+)
+THREE_CHAIN_ACTOR_REFERENCE_NOTE = "外观以角色参考图为准。"
+THREE_CHAIN_ACTOR_SUPPLEMENT_TAIL = (
+    "成图中的每个人物都必须是符合角色设定与图片风格的真人；不得把 3D 构图参考图"
+    "里的人偶、素色体块原样画进成图，也不得画成人偶、机器人或没有五官的塑料人形。"
+)
+# 单镜最多补充的链上角色数（按距机位由近到远）：防止群像镜的参考图与提示词膨胀。
+THREE_CHAIN_ACTOR_SUPPLEMENT_MAX = 4
+# 单个角色外观文本的截断长度：角色库 appearance 是自由文本，只取体貌与穿着的概述。
+THREE_CHAIN_ACTOR_APPEARANCE_MAX_CHARS = 80
+# 构图指令里标注实体「不在画面内」的两种措辞（生成侧是 three_composition 的
+# build_composition_directive）。补充名单按「完整角色名 + 措辞」比对指令里的站位
+# 条目：不用正则反解名字，角色名里的「.」「・」或空格不会把名字截断。
+THREE_DIRECTIVE_OFFSCREEN_MARKS = ("位于画面外", "位于相机后方")
+
 # ===== Windows uv 托盘启动器 =====
 # launcher bootstrap 运行在 Web 服务启动之前；所有外部进程仍必须有硬超时，
 # 防止首次安装或损坏的依赖环境让启动窗口永久卡住。
@@ -2279,6 +2307,10 @@ class StoryboardFeatureFlags:
     # （老 storyboard 的画面提示词是带该块落库的，不清理会继续生效）。
     # True = 恢复旧行为（拼「构图倾向：」行）；DB 列未删、数据仍在，可一键回滚。
     COMPOSITION_PREFERENCE_SUFFIX_ENABLED = False
+    # 生图时给「构图指令判在画、画面描述却没提到」的链上角色补外观依据
+    # （角色库参考图 / 外观文本 + 不得画成人偶的禁则）。2026-12-10 止血开关：
+    # False = 不补，回到「只按提示词【【名】】带角色参考图」的旧行为。
+    THREE_CHAIN_ACTOR_SUPPLEMENT_ENABLED = True
 
 
 class StoryboardTimeouts:

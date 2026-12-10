@@ -59,6 +59,7 @@ from services.storyboard_spatial.three_code import (
     SCENE_START_MARKER,
     compose_chain,
     extract_last_set_camera,
+    normalize_entity_name,
 )
 from services.storyboard_spatial.three_framing import (
     aspect_from_ratio,
@@ -82,18 +83,22 @@ def _scene_plate_legend_note() -> str:
     return str(getattr(provider, "SCENE_PLATE_LEGEND_NOTE") or "")
 
 from services.storyboard_reference_prompt_service import (
+    append_chain_actor_supplement_block,
     append_reference_legend,
     append_limb_integrity_guard,
     append_single_frame_guard,
     append_storyboard_visual_suffix,
     append_voice_casting_note,
     append_voice_reference_note,
+    build_chain_actor_reference_item,
+    build_chain_actor_supplement_block,
     build_scene_photo_topview_item,
     build_shot_top_view_item,
     build_spatial_reference_item,
     build_storyboard_reference_items,
     build_voice_casting_note,
     cameras_match,
+    chain_frame_actors_to_supplement,
     collect_character_voice_references,
     ensure_composition_directive,
     extract_speaking_character_ids,
@@ -101,6 +106,7 @@ from services.storyboard_reference_prompt_service import (
     has_3d_composition_reference,
     has_scene_photo_topview_item,
     has_shot_top_view_item,
+    insert_chain_actor_reference_items,
     load_known_character_names,
     normalize_character_mention_tokens,
     reference_urls,
@@ -1019,6 +1025,85 @@ class StoryboardAgentCliService:
             "source_type": "three_shot",
         }
 
+    def _chain_actor_character(self, world_id: Any, library_name: Optional[str]) -> Optional[Dict[str, Any]]:
+        """按角色库全名取角色（dict）；未命中或查询失败返回 None，不抛错。"""
+        if not library_name or world_id in (None, ""):
+            return None
+        try:
+            character = CharacterModel.get_by_name(int(world_id), library_name)
+        except Exception as exc:
+            logger.warning(
+                "[three-shot] 链上在画角色查询失败 name=%r world_id=%s err=%s",
+                library_name, world_id, exc,
+            )
+            return None
+        return _to_dict(character) if character else None
+
+    def _chain_actor_supplement_block(
+        self,
+        reference_items: List[Dict[str, Any]],
+        context: Dict[str, Any],
+        *,
+        world_id: Any,
+        prompt_json: Dict[str, Any],
+        scene_id: Any,
+    ) -> str:
+        """给「构图指令判在画、画面描述没提到」的链上角色补外观依据，返回提示词补充段。
+
+        名单来自 scene_context（three_chain_frame_actors），按距机位由近到远。
+        角色库查得到的：有可送出的参考图且本镜本来就送参考图时，参考图插到既有
+        角色项之后（图例与外观锚点随之带出）；没有参考图的带角色库外观文本；
+        查不到的只列名字——「不得画成人偶」禁则对它们同样生效。本镜原本没有
+        参考图时不补图：补充不得把文生图翻成图生图（换模型与计费口径）。
+
+        任何失败都不阻断生图（fail-open），返回空串即完全不改变原有提示词。
+        """
+        if not StoryboardFeatureFlags.THREE_CHAIN_ACTOR_SUPPLEMENT_ENABLED:
+            return ""
+        actors = list(context.get("three_chain_frame_actors") or [])
+        if not actors:
+            return ""
+        try:
+            allow_images = any(item.get("url") for item in reference_items)
+            # 链上角色名与角色库全名可能只差一个间隔符（「约瑟夫·斯坦杰逊」vs
+            # 「约瑟夫.斯坦杰逊」），按归一化名对上；参考图项用角色库全名，
+            # 外观锚点才查得到。
+            library_names: Dict[str, str] = {}
+            for library_name in load_known_character_names(
+                world_id, getattr(CharacterModel, "list_names_by_world", None)
+            ):
+                library_names.setdefault(normalize_entity_name(library_name), library_name)
+            entries: List[Dict[str, Any]] = []
+            items: List[Dict[str, Any]] = []
+            for actor in actors:
+                name = str((actor or {}).get("name") or "").strip()
+                if not name:
+                    continue
+                entry: Dict[str, Any] = {"name": name}
+                library_name = library_names.get(normalize_entity_name(name))
+                character = self._chain_actor_character(world_id, library_name)
+                if character:
+                    item = (
+                        build_chain_actor_reference_item(prompt_json, character, library_name)
+                        if allow_images else None
+                    )
+                    public_url = _public_upload_url((item or {}).get("url"))
+                    if item and public_url:
+                        item["url"] = public_url
+                        items.append(item)
+                        entry["has_reference"] = True
+                    if not entry.get("has_reference"):
+                        entry["appearance"] = str(character.get("appearance") or "")
+                entries.append(entry)
+            insert_chain_actor_reference_items(reference_items, items)
+            return build_chain_actor_supplement_block(entries)
+        except Exception as exc:
+            logger.warning(
+                "[three-shot] scene=%s 链上在画角色外观补充失败（不阻断生图）: %s",
+                scene_id, exc,
+            )
+            return ""
+
     def _apply_scene_photo_topview(
         self,
         reference_items: List[Dict[str, Any]],
@@ -1111,6 +1196,10 @@ class StoryboardAgentCliService:
         # 根因修复（拆分 LLM 的 scene_desc 与 three_scene_code 构图表述互不
         # 同步，真实素材「文字双手微距 vs 3D 全身站位+怼腿机位 0.9m」）。
         composition_directive = None
+        # 构图指令判在画、画面描述却没提到的链上角色：生图时给它们补外观依据
+        # （generate_image._chain_actor_supplement_block）。这里只算名单不查库，
+        # 视频链路不消费，零额外开销。
+        chain_frame_actors: List[Dict[str, Any]] = []
         three_code = str(prompt_json.get("three_scene_code") or "").strip()
         # 3D 构图指令是商业能力：无 Provider 时存量 three_scene_code 镜
         # 走普通参考图路径（构图指令留空），普通生图行为不变。
@@ -1153,15 +1242,30 @@ class StoryboardAgentCliService:
                     str(prompt_json.get(key) or "")
                     for key in ("opening_frame_description", "scene_detail", "scene_desc")
                 )
-                composition_directive, _, _ = build_directive_for_scene(
+                composition_directive, chain_actors, chain_camera = build_directive_for_scene(
                     three_code, chain_codes, tan_h=directive_tan_h,
                     include_color_identity=three_shot_usable,
                     actor_visibility=actor_visibility,
                     scene_text=scene_text_for_doors,
                 )
+                if StoryboardFeatureFlags.THREE_CHAIN_ACTOR_SUPPLEMENT_ENABLED:
+                    # 名单只是外观补充的输入：算不出来就不补，绝不能连带丢掉
+                    # 已经算好的构图指令。
+                    try:
+                        chain_frame_actors = chain_frame_actors_to_supplement(
+                            composition_directive, chain_actors, chain_camera,
+                            prompt_json=prompt_json,
+                            video_prompt=video_prompt_raw,
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "[three-shot] scene=%s 链上在画角色名单计算失败（不补，不影响构图指令）: %s",
+                            scene_id, exc,
+                        )
             except (TypeError, ValueError, RuntimeError):
                 # RuntimeError 兜住 enterprise_only/许可证未放行（fail-open）
                 composition_directive = None
+                chain_frame_actors = []
 
         image_prompt = self._compose_image_prompt(
             scene, storyboard, prompt_json, characters, location, props,
@@ -1217,6 +1321,9 @@ class StoryboardAgentCliService:
             # 用它补齐，见 ensure_composition_directive）：智能体聊天生图也按它
             # 在工具层注入，任何入口的最终提示词都带同一份机位投影。
             "composition_directive": composition_directive,
+            # 构图指令判在画、画面描述却没提到的链上角色
+            # [{name, distance}]——只给图片链路补外观依据用，参考图清单不含它们。
+            "three_chain_frame_actors": chain_frame_actors,
             "video_prompt": video_prompt,
             "selected_assets": selected_assets,
             "reference_images": reference_images,
@@ -1383,6 +1490,13 @@ class StoryboardAgentCliService:
                     "[three-shot] scene=%s 检测到结构/门状态事实，已移除冲突的场景写实参考图（%d→%d 张）",
                     scene_id, before_count, len(reference_items),
                 )
+        # 链上在画角色外观补充（止血）：构图指令要求在画、描述却没提到的角色，
+        # 有角色库参考图的带图，没有的带外观文本，并追加「不得画成人偶」禁则。
+        # 只进图片链路：共享 scene_context 的参考图清单不变（视频不收）。
+        chain_actor_block = self._chain_actor_supplement_block(
+            reference_items, context,
+            world_id=world_id, prompt_json=prompt_json, scene_id=scene_id,
+        )
         reference_urls = [item["url"] for item in reference_items if item.get("url")]
 
         # 外部 location grid readiness check（Phase 6）：
@@ -1419,6 +1533,7 @@ class StoryboardAgentCliService:
         from script_writer_core.mcp_tool import scoped_image_generation_snapshot
         with scoped_image_generation_snapshot(generation_snapshot):
             if mode == "text_to_image":
+                prompt_text = append_chain_actor_supplement_block(prompt_text, chain_actor_block)
                 prompt_text = append_limb_integrity_guard(append_single_frame_guard(
                     append_storyboard_visual_suffix(
                         prompt_text,
@@ -1448,6 +1563,9 @@ class StoryboardAgentCliService:
                 )
                 if anchor_block:
                     prompt_text = f"{str(prompt_text or '').rstrip()}\n\n{anchor_block}"
+                # 链上在画角色的外观补充紧随外观锚点、排在图例之前：同属「人物
+                # 长什么样」，且紧挨着它引用的角色参考图图例。
+                prompt_text = append_chain_actor_supplement_block(prompt_text, chain_actor_block)
                 prompt_text = self._append_reference_prompt_suffix(
                     prompt_text,
                     legend_items,

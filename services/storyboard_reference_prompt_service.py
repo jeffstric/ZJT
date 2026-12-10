@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 
-from services.storyboard_spatial.three_code import extract_last_set_camera
+from services.storyboard_spatial.three_code import extract_last_set_camera, normalize_entity_name
+from utils.media_mapping_util import normalize_site_upload_image_url
 
 from config.constant import (
     COMPOSITION_DIRECTIVE_PREFIX,
@@ -25,6 +27,13 @@ from config.constant import (
     SPATIAL_REFERENCE_LEGEND_TYPE,
     SPATIAL_REFERENCE_SOURCE_TYPE,
     STORYBOARD_LIMB_INTEGRITY_GUARD_TEXT,
+    THREE_CHAIN_ACTOR_APPEARANCE_MAX_CHARS,
+    THREE_CHAIN_ACTOR_REFERENCE_NOTE,
+    THREE_CHAIN_ACTOR_SUPPLEMENT_HEADER,
+    THREE_CHAIN_ACTOR_SUPPLEMENT_MARKER,
+    THREE_CHAIN_ACTOR_SUPPLEMENT_MAX,
+    THREE_CHAIN_ACTOR_SUPPLEMENT_TAIL,
+    THREE_DIRECTIVE_OFFSCREEN_MARKS,
     StoryboardFeatureFlags,
 )
 
@@ -895,6 +904,198 @@ def build_scene_photo_topview_item(
         "url": url,
         "source_type": SCENE_PHOTO_TOPVIEW_SOURCE_TYPE,
     }
+
+
+# ===== 链上在画角色外观补充（3D 人偶照抄止血，2026-12-10 故事板144分镜19/25）=====
+#
+# 构图指令按「3D 空间是唯一标准」如实投影机位看得见的每个链上角色，画缘角色还带
+# 「可见身体局部必须保留」；角色参考图却只按提示词【【名】】收集。前面镜头留在
+# 链上、本镜描述没再提到的角色（分镜10 进门的男仆，分镜19 机位离他 0.4m）被要求
+# 必须入画却没有任何外观依据，生图模型把 3D 截图里的人偶去色照抄成白色机器人。
+# 生图时给这类角色补外观依据：有参考图的带图，没有的带角色库外观文本。
+
+
+def _camera_distance(camera: Any, position: Any) -> Optional[float]:
+    """角色站位到机位的水平距离（米）；机位或坐标不可用时返回 None。"""
+    try:
+        eye = (camera or {}).get("eye")
+        return math.hypot(float(position[0]) - float(eye[0]), float(position[1]) - float(eye[2]))
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return None
+
+
+def chain_frame_actors_to_supplement(
+    directive: Any,
+    chain_actors: Optional[Dict[Any, Any]],
+    chain_camera: Optional[Dict[str, Any]],
+    *,
+    prompt_json: Optional[Dict[str, Any]] = None,
+    video_prompt: str = "",
+) -> List[Dict[str, Any]]:
+    """构图指令判「在画」、画面文字却没提到的链上角色，按距机位由近到远。
+
+    ``chain_actors`` / ``chain_camera`` 是 build_directive_for_scene 的第 2、3 个
+    返回值。出画口径与指令文本一致：站位条目以「角色名 + 位于画面外 / 位于相机
+    后方」开头的（指令用「、」「；」分隔条目，段头以「】」收尾）不算在画。按条目
+    整词比对，不用正则反解名字——角色名里的「.」「・」或空格会把正则截断，出画
+    角色被误判成在画就会让模型多画一个人；反过来，别的出画角色名字的后缀也不会
+    被当成本角色出画。「提到」= 归一化后的角色名出现在画面描述或视频提示词里
+    （带不带【【】】都算）：描述已经交代的人物不在补充范围，这类镜头的生图行为
+    与此前完全一致。
+
+    返回 ``[{"name": 链上角色名, "distance": 距机位米数或 None}]``，条数封顶
+    THREE_CHAIN_ACTOR_SUPPLEMENT_MAX——贴机位的画缘人偶最容易被照抄，优先。
+    """
+    if not directive or not chain_actors:
+        return []
+    placements = re.split(r"[、；】]", str(directive))
+    haystack = normalize_entity_name(_prompt_text(_as_dict(prompt_json), video_prompt))
+    entries: List[Dict[str, Any]] = []
+    for raw_name, position in chain_actors.items():
+        name = str(raw_name or "").strip()
+        key = normalize_entity_name(name)
+        if not key or key in haystack:
+            continue
+        offscreen_marks = tuple(f"{name}{mark}" for mark in THREE_DIRECTIVE_OFFSCREEN_MARKS)
+        if any(placement.startswith(offscreen_marks) for placement in placements):
+            continue
+        entries.append({"name": name, "distance": _camera_distance(chain_camera, position)})
+    # sort 稳定：距离相同的保持链上顺序；测不出距离的排最后。
+    entries.sort(key=lambda entry: (entry["distance"] is None, entry["distance"] or 0.0))
+    return entries[:THREE_CHAIN_ACTOR_SUPPLEMENT_MAX]
+
+
+def build_chain_actor_reference_item(
+    prompt_json: Any,
+    character: Optional[Dict[str, Any]],
+    library_name: str,
+) -> Optional[Dict[str, str]]:
+    """链上在画角色的参考图项；没有可送出的站点图片时返回 None。
+
+    选图规则与提示词点名角色一致（场景级选图 → 默认图 → 多图首张）。只收本站
+    /upload/ 图片：生图提交口会整单拒绝非本站图片链接，补充不能让原本能出的图
+    失败——外链/异常路径一律不带，改走外观文本。
+    """
+    if not library_name or not character:
+        return None
+    selected = select_reference_variant_for_asset(prompt_json, character, "character")
+    url = str(selected.get("url") or "").strip()
+    if not normalize_site_upload_image_url(url):
+        return None
+    variant_label = str(selected.get("label") or "")
+    if variant_label == "默认":
+        variant_label = ""
+    label = f"角色：{library_name}" + (f"，{variant_label}" if variant_label else "")
+    return {
+        "type": "角色",
+        "source_type": "character",
+        "name": library_name,
+        "variant_label": variant_label,
+        "label": label,
+        "url": url,
+    }
+
+
+def insert_chain_actor_reference_items(
+    reference_items: List[Dict[str, Any]],
+    items: Optional[Sequence[Dict[str, Any]]],
+) -> None:
+    """把补充角色参考图就地插进参考图清单。
+
+    插入位：既有角色项之后、道具/场景项之前（图例顺序仍是「3D 构图 → 鸟瞰 →
+    场景 → 角色 → 道具」）。与既有项同 URL 或同名的跳过：图例编号必须与实际
+    送出的图片队列一一对应，重复 URL 会被去重丢图而留下错位图例。
+    """
+    if not items:
+        return
+    existing_urls = {str(item.get("url") or "") for item in reference_items}
+    existing_keys = {
+        (item.get("source_type"), str(item.get("name") or ""))
+        for item in reference_items
+    }
+    insert_at = len(reference_items)
+    last_character = -1
+    for index, item in enumerate(reference_items):
+        source_type = item.get("source_type")
+        if source_type == "character":
+            last_character = index
+        elif source_type in ("prop", "location") and last_character < 0:
+            insert_at = min(insert_at, index)
+    if last_character >= 0:
+        insert_at = last_character + 1
+    for item in items:
+        if not isinstance(item, dict) or not item.get("url"):
+            continue
+        url = str(item.get("url"))
+        key = (item.get("source_type"), str(item.get("name") or ""))
+        if url in existing_urls or key in existing_keys:
+            continue
+        existing_urls.add(url)
+        existing_keys.add(key)
+        reference_items.insert(insert_at, dict(item))
+        insert_at += 1
+
+
+def build_chain_actor_supplement_block(entries: Optional[Iterable[Dict[str, Any]]]) -> str:
+    """把补充角色拼成一段提示词；没有可列的角色返回空串。
+
+    每项 ``{"name", "appearance": 角色库外观文本（可空）, "has_reference": 是否
+    已带参考图}``。外观文本压成一行并按 THREE_CHAIN_ACTOR_APPEARANCE_MAX_CHARS
+    截断——角色库 appearance 是自由文本，可能带动作与手持物，段头已声明只取
+    体貌与穿着。
+    """
+    lines: List[str] = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            continue
+        appearance = " ".join(str(entry.get("appearance") or "").split()).rstrip("。．. ")
+        if len(appearance) > THREE_CHAIN_ACTOR_APPEARANCE_MAX_CHARS:
+            appearance = appearance[:THREE_CHAIN_ACTOR_APPEARANCE_MAX_CHARS].rstrip("，,、；;。 ") + "…"
+        if appearance:
+            lines.append(f"{name}：{appearance}。")
+        elif entry.get("has_reference"):
+            lines.append(f"{name}：{THREE_CHAIN_ACTOR_REFERENCE_NOTE}")
+        else:
+            lines.append(f"{name}。")
+    if not lines:
+        return ""
+    return "\n".join([
+        f"{THREE_CHAIN_ACTOR_SUPPLEMENT_MARKER}{THREE_CHAIN_ACTOR_SUPPLEMENT_HEADER}",
+        *lines,
+        THREE_CHAIN_ACTOR_SUPPLEMENT_TAIL,
+    ])
+
+
+def _strip_marked_block(text: str, marker: str) -> str:
+    """删除以 ``marker`` 开头的行及其后续行，直到下一个空行。"""
+    kept: List[str] = []
+    in_block = False
+    for line in text.split("\n"):
+        if line.lstrip().startswith(marker):
+            in_block = True
+            continue
+        if in_block:
+            if not line.strip():
+                in_block = False
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def append_chain_actor_supplement_block(prompt: str, block: str) -> str:
+    """把补充段拼在提示词末尾；已带同一标记的旧段先整段剔除（幂等）。
+
+    调用方回灌的提示词（UI 直填 / 宫格回退）可能带着上一次生成的旧补充段，
+    站位或角色参考图变了以后，旧段落会与最新一份互相矛盾。
+    """
+    text = _strip_marked_block(str(prompt or ""), marker=THREE_CHAIN_ACTOR_SUPPLEMENT_MARKER)
+    if not block:
+        return text
+    body = text.rstrip()
+    return f"{body}\n\n{block}" if body else block
 
 
 def has_scene_photo_topview_item(items: List[Dict[str, Any]]) -> bool:
