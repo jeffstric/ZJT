@@ -159,6 +159,42 @@ video_workflow 画布的两条生视频提交路径——分镜节点逐个生�
 - 若前一分镜图 URL 与已有角色/道具/场景参考图重复，会被去重，不重复出现在说明里。
 - 速度模式（speed）不引入前一分镜图，说明中也不会出现该项。
 
+### 3D 构图指令强制注入（2026-12-10）
+
+构图指令（`【构图指令（以 3D 空间的机位和站位为准）】…`）由落库 `three_scene_code`
+的机位**确定性投影**而来（谁在画面左/右、离机位多远、朝向档位、彩色人偶对应谁），
+是「画面左右以 3D 相机为准」的唯一真源。**任何生图入口的最终提示词都必须带它，
+不能被调用方自己拼的提示词覆盖掉。**
+
+事故背景：2026-12-10 故事板144分镜3，UI「直填生图」把前端拼的
+`perspective，style，scene_desc` 作为 `prompt` 传给 `/scene/{id}/generate-image`，
+后端 `prompt or context["image_prompt"]` 整份丢弃了带构图指令的 `image_prompt`；
+提示词只剩描述里的「太太坐沙发左座、爱莉丝坐右座」（沙发自身的左右），生图模型按
+画面左右理解，成图与 3D 机位相反，一致性审查判 `fail`。同一镜 15:17 走批量路径
+（带构图指令）的那张左右是对的。
+
+| 入口 | 改动前 | 改动后 |
+|---|---|---|
+| 批量补图（不传 prompt） | 用 `image_prompt`（含指令） | 不变 |
+| Agent 命令 / CLI `generate-image`（传 prompt） | 丢 | 指令拼在调用方 prompt 前 |
+| UI 单镜「直填生图」 | 丢 | 同上（文本框内容保留） |
+| 智能体聊天生图（Agent 调 `edit_image`） | Agent 自己写，不保证 | 工具层强制拼在 prompt 最前 |
+| 宫格失败回退单图 | 丢 | 同 Agent 命令 |
+
+实现：`services/storyboard_reference_prompt_service.ensure_composition_directive(prompt, directive)`
+——指令固定拼在最前面；调用方提示词里自带的指令行（整行以
+`COMPOSITION_DIRECTIVE_PREFIX` 开头，含 Agent 自造的「【构图指令…】」）整行剔除后
+换成最新指令，同一提示词只留一份。`scene_context()` 随上下文返回
+`composition_directive`；`generate_image()` 对传入的 `prompt` 调 helper，不传时仍用
+`image_prompt`；`StoryboardAgentImageToolExecutor` 在 `execute_tool` 里对
+`generate_text_to_image` / `edit_image` 调同一个 helper，指令由 ai-chat 写入
+`execution_context_json.composition_directive` 下发。
+
+无 3D 空间（速度/均衡模式）或商业能力不可用时没有构图指令，行为不变。指令按**当前
+落库机位**算，用户在 3D 编辑器改机位后再生图会跟着变——所以画面左右不写进描述，
+只由生图时的机位投影决定（描述侧禁用左右词见
+`enterprise/doc/spatial_3d_preview_repair.md` §15.2）。
+
 ## 代码入口
 
 当前复用 helper 位于 `services/storyboard_reference_prompt_service.py`：
@@ -168,6 +204,7 @@ video_workflow 画布的两条生视频提交路径——分镜节点逐个生�
 - `reference_urls(...)`：按顺序提取工具调用 URL。
 - `append_reference_legend(...)`：把“参考图说明”追加到最终工具提示词。
 - `append_storyboard_visual_suffix(...)`：项目级画风/构图幂等后缀。
+- `ensure_composition_directive(prompt, directive)`：把 3D 构图指令固定拼在生图提示词最前面（调用方自带的指令行整行替换）。
 
 业务接入：
 

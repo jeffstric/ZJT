@@ -93,6 +93,22 @@ from .three_framing import (  # noqa: E402
     update_actor_facings,
 )
 
+# 提示词提到的角色 vs 3D 链上人偶（确定性检测/验收/检查点标记，社区版与企业版
+# 通用，不进 edition 分发；系统提示词与摘要属商业资产，经下方委托提供）。
+from .three_actor_presence import (  # noqa: E402
+    ACTOR_FILL_DONE_CODE,
+    DIAG_ACTOR_FILL_ABSENT,
+    DIAG_ACTOR_FILL_ADDED,
+    DIAG_ACTOR_FILL_FAILED,
+    DIAG_ACTOR_NOT_ON_CHAIN,
+    append_actor_fill_failed_diagnostics,
+    append_missing_actor_diagnostics,
+    apply_actor_fill_response,
+    detect_missing_actors,
+    is_actor_fill_done,
+    mark_actor_fill_done,
+)
+
 # 相邻镜越轴（180° 轴线）**公共测量/判定层**（不进 edition 分发）：
 # 轴线选取、相机相对轴线的侧、豁免条件、诊断事实。修复策略在企业包
 # （three_axis_repair），社区经 repair_axis_sequence 委托调用。
@@ -193,6 +209,16 @@ screen_side = _delegate("screen_side")
 # 回看流程常量（PENDING 标记/系统提示词）属商业提示词资产，经 Provider
 # 属性读取：space_review_constant("SPACE_REVIEW_PENDING_CODE")。
 def space_review_constant(name):
+    return getattr(require_spatial_provider(), name)
+
+
+# --- 角色定向补写（three_actor_fill；提示词资产，检测/验收在社区层） ---
+# 老商业包没有该入口时 getattr 抛 AttributeError（不是 enterprise_only），
+# 调用方须先判能力（get_spatial_provider() + getattr(..., None)）再触发。
+build_actor_fill_digest = _delegate("build_actor_fill_digest")
+
+
+def actor_fill_constant(name):
     return getattr(require_spatial_provider(), name)
 
 
@@ -415,4 +441,17 @@ __all__ = [
     "PropBuildRegistry",
     "list_prop_calls",
     "reconcile_desc_sides",
+    # 角色定向补写（检测/验收/标记为社区层；摘要与系统提示词经商业委托）
+    "ACTOR_FILL_DONE_CODE",
+    "DIAG_ACTOR_FILL_ABSENT",
+    "DIAG_ACTOR_FILL_ADDED",
+    "DIAG_ACTOR_FILL_FAILED",
+    "DIAG_ACTOR_NOT_ON_CHAIN",
+    "append_actor_fill_failed_diagnostics",
+    "append_missing_actor_diagnostics",
+    "apply_actor_fill_response",
+    "detect_missing_actors",
+    "is_actor_fill_done",
+    "mark_actor_fill_done",
+    "build_actor_fill_digest",
 ]

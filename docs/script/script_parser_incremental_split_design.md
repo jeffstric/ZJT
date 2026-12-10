@@ -320,7 +320,9 @@ strict_json: bool = False
 
 **单步统一预算与 3D 回看 post-processing 检查点（2026-12-04 起）**：worker 单步开始即建立 `loop.time() + WORKER_STEP_TIMEOUT_SECONDS` 的绝对 deadline（`task/script_split_task.py:_advance_claimed_step`），串行与 quality 并行子任务共享同一值；540s 看门狗本身不再调大。
 
-> **商业实现细节不在本文**：空间回看与描述方位校对在单步 deadline 内的预算切分、检查点落库与失败重试策略。已迁入企业包文档
+**角色定向补写 post-processing 检查点（2026-12-10 起）**：效果模式且开启 3D 导演台时，段生成落回看 pending 检查点后，下一 tick 先做一次**角色定向补写**——确定性检测「提示词提到但本场景段 3D 链上没有」的角色（`services/storyboard_spatial/three_actor_presence.detect_missing_actors`），有候选才调用一次模型逐角色判定是否物理在场（**提到 ≠ 在场**，不在场只留诊断），在场才按确定性验收插入 `makeActor`。补写后重跑守卫链，用 `save_post_processing_checkpoint` 落 `space_actor_fill_done` 标记后 return，回看推到再下一 tick（回看摘要因此能看到补进去的人偶）。失败/超时/解析失败一律 fail-open 保留第一稿并落 done，不重试、不重复付费；老商业包缺入口时整段跳过。设计口径见 `docs/storyboard/location_3d_space_design.md` §2.3 / §12.12。
+
+> **商业实现细节不在本文**：空间回看、角色定向补写与描述方位校对在单步 deadline 内的预算切分、检查点落库与失败重试策略。已迁入企业包文档
 > `enterprise/doc/script_split_spatial_materialize.md` 的「单段校验与重试中的空间部分」。
 
 `BaseLLMClient.call_api` 及各生产实现（OpenAI 兼容/Ollama/vLLM 用 `client.with_options(max_retries=...)`，Gemini 仅签名对齐、行为不变）新增可选 `request_max_retries`，默认 `None` 保持各客户端既有重试行为。
@@ -773,9 +775,9 @@ SCRIPT_SPLIT_DEFAULT_POLL_MS
 SCRIPT_SPLIT_HISTORY_TAIL_SHOTS
 ```
 
-单步统一预算的层级约束（2026-12-04，测试保证）：`DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS`（描述校对两次尝试共享的总预算）与 `SPACE_REVIEW_TIMEOUT_SECONDS`（3D 回看上限）各自加上 `SEGMENT_STORE_QC_RESERVE_SECONDS`（落库/QC 预留）与 `WORKER_STEP_BUDGET_MARGIN_SECONDS`（安全余量）都必须小于 `WORKER_STEP_TIMEOUT_SECONDS`，确保「回看补丁落库 → 描述校对 → 校验/QC → 写检查点」在 540s 看门狗到点前完成。
+单步统一预算的层级约束（2026-12-04，测试保证）：`DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS`（描述校对两次尝试共享的总预算）与 `SPACE_REVIEW_TIMEOUT_SECONDS`（3D 回看上限）各自加上 `SEGMENT_STORE_QC_RESERVE_SECONDS`（落库/QC 预留）与 `WORKER_STEP_BUDGET_MARGIN_SECONDS`（安全余量）都必须小于 `WORKER_STEP_TIMEOUT_SECONDS`，确保「回看补丁落库 → 描述校对 → 校验/QC → 写检查点」在 540s 看门狗到点前完成。`ACTOR_FILL_TIMEOUT_SECONDS`（角色定向补写上限，2026-12-10）与 `ACTOR_FILL_MAX_OUTPUT_TOKENS` 遵循同一层级约束，helper `_actor_fill_timeout_seconds` 与回看同款收口（剩余预算不足时跳过付费补写，fail-open 保留第一稿并落 done）。
 
-回看 done 检查点的跨失败存活（2026-12-09 修复）：`ScriptSplitSegmentModel.save_failure` 的 `validation_errors` 是整体替换写入，但会合并保留旧行里的 `space_review_done` 阶段标记——回看完成后若角色硬校验/场景结构/QC 失败走 save_failure，标记不再被新错误列表冲掉，恢复时凭它跳过回看直接续跑，不二次付费（`pending` 标记不保留，由 `should_schedule_space_review` 重新判定）。同批配套：`llm/openai_base_client.py` 代理直连重试重建 client 后重新应用 `request_max_retries`（此前 SDK 默认 2 次隐式重试静默恢复，回看单步预算被击穿为 3×timeout）。
+回看 done 检查点的跨失败存活（2026-12-09 修复）：`ScriptSplitSegmentModel.save_failure` 的 `validation_errors` 是整体替换写入，但会合并保留旧行里的 `space_review_done` 阶段标记——回看完成后若角色硬校验/场景结构/QC 失败走 save_failure，标记不再被新错误列表冲掉，恢复时凭它跳过回看直接续跑，不二次付费（`pending` 标记不保留，由 `should_schedule_space_review` 重新判定）。2026-12-10 起同一机制扩展到 `space_actor_fill_done`（方法更名为 `_preserve_stage_done_markers`）。同批配套：`llm/openai_base_client.py` 代理直连重试重建 client 后重新应用 `request_max_retries`（此前 SDK 默认 2 次隐式重试静默恢复，回看单步预算被击穿为 3×timeout）。
 
 `SEGMENT_MAX_SOURCE_CHARS=1500` 是不可绕过的输入硬上限，而不是主要分段算法。`TARGET_SHOTS` 和 `MAX_OUTPUT_TOKENS` 仍是给规划模型的输出软预算；后端只对模型返回的超限范围继续切细，并优先选择自然边界。
 
@@ -877,6 +879,7 @@ web/js/storyboard/state.js
 - 合并后镜号、组号、总时长正确。
 - 连续性上下文只包含受控历史摘要。
 - 各 provider `finish_reason` 经基类归一化后 `Choice.is_truncated` 正确识别截断：OpenAI `"length"`、Gemini `"MAX_TOKENS"` 映射后、Ollama `"length"` 均判为截断；`"stop"` 不判为截断。
+- 角色定向补写（2026-12-10，`tests/services/test_script_split_actor_presence.py` + `test_script_split_engine.py`）：提示词提到但链上没有的角色被检出（含跨段、`moveActor` 隐式创建不误报、模型已判不在场不重复报）；模型判在场才插入 `makeActor`，越界/过近/名单外一律拒收；补写占用独立 tick 并落 `space_actor_fill_done`，失败 fail-open 保留第一稿、下一 tick 照常回看；`save_failure` 保留该标记。
 
 > **商业实现细节不在本文**：只测商业空间实现的用例（空间物化、空间引用校验与空间回看相关用例）不在本文测试清单内。已迁入企业包文档
 > `enterprise/doc/script_split_spatial_materialize.md` 的「只测商业空间实现的测试用例」。

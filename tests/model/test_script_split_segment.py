@@ -77,6 +77,44 @@ def test_save_failure_preserves_space_review_done_marker(monkeypatch):
     assert "space_review_pending" not in codes
 
 
+def test_save_failure_preserves_actor_fill_done_marker(monkeypatch):
+    """角色定向补写 done 标记同样不被后续失败的新错误列表冲掉。
+
+    与回看 done 同理：补写落 done 后若角色硬校验/场景结构/QC 失败走
+    save_failure，标记丢失会让恢复时重新触发一次付费补写。
+    """
+    calls = []
+    monkeypatch.setattr(
+        script_split_segment,
+        "execute_update",
+        lambda sql, params: calls.append((sql, params)),
+    )
+    fill_marker = {
+        "code": "space_actor_fill_done", "severity": "info",
+        "message": "3D 角色定向补写已落库", "_space_actor_fill_done": 1,
+    }
+    review_marker = {
+        "code": "space_review_done", "severity": "info",
+        "message": "3D 空间回看补丁已落库", "_space_review_done": 1,
+    }
+    monkeypatch.setattr(
+        script_split_segment,
+        "execute_query",
+        lambda sql, params, fetch_one=True: {
+            "validation_errors": json.dumps([fill_marker, review_marker]),
+        },
+    )
+
+    ScriptSplitSegmentModel.save_failure(
+        7, 2, [{"code": "QC_REJECTED", "message": "需要修复"}],
+    )
+
+    _sql, params = calls[0]
+    saved = json.loads(params[1])
+    codes = [error.get("code") for error in saved]
+    assert codes == ["QC_REJECTED", "space_actor_fill_done", "space_review_done"]
+
+
 def test_save_failure_without_existing_marker_keeps_errors_untouched(monkeypatch):
     """旧行无 done 标记时行为与修复前一致（原样写入，不附加任何东西）。"""
     calls = []

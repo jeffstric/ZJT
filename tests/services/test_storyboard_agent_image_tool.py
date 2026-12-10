@@ -318,3 +318,73 @@ def test_execute_tool_accepts_and_forwards_model_id():
     assert result == {"project_ids": [123]}
     assert delegate.calls[0]["model_id"] == 34
     assert delegate.calls[0]["vendor_id"] == 3
+
+
+# ---- 3D 构图指令强制注入（2026-12-10 故事板144分镜3：Agent 写的 prompt 不带
+#      机位投影，画面左右无从判断；指令由工具层固定拼在最前面）----
+
+_DIRECTIVE = (
+    "【构图指令（以 3D 空间的机位和站位为准）】夏朋捷太太位于画面中偏右、"
+    "爱莉丝·夏朋捷位于画面中偏左。"
+)
+
+
+def test_composition_directive_is_prepended_to_agent_prompt():
+    for tool_name in ("generate_text_to_image", "edit_image"):
+        delegate = FakeToolExecutor()
+        executor = StoryboardAgentImageToolExecutor(
+            delegate,
+            composition_directive=_DIRECTIVE,
+        )
+
+        executor.execute_tool(
+            tool_name,
+            {"prompt": "两人同框", "image_url": "https://example.com/a.png"},
+            "1",
+            "2",
+            "token",
+        )
+
+        prompt = delegate.calls[0]["tool_args"]["prompt"]
+        assert prompt.startswith(_DIRECTIVE)
+        assert "两人同框" in prompt
+        assert prompt.count("【构图指令") == 1
+
+
+def test_agent_written_directive_line_is_replaced_by_system_directive():
+    """Agent 自造的指令行整行换成系统注入的最新指令，同一提示词只留一份。"""
+    stale = "【构图指令】夏朋捷太太位于画面左侧。"
+    delegate = FakeToolExecutor()
+    executor = StoryboardAgentImageToolExecutor(
+        delegate,
+        composition_directive=_DIRECTIVE,
+    )
+
+    executor.execute_tool(
+        "edit_image",
+        {"prompt": f"两人同框\n{stale}", "image_url": "https://example.com/a.png"},
+        "1",
+        "2",
+        "token",
+    )
+
+    prompt = delegate.calls[0]["tool_args"]["prompt"]
+    assert prompt.startswith(_DIRECTIVE)
+    assert stale not in prompt
+    assert prompt.count("【构图指令") == 1
+    assert "两人同框" in prompt
+
+
+def test_without_composition_directive_agent_prompt_is_unchanged():
+    """无 3D 空间（未传构图指令）时行为不变：Agent 提示词不加任何指令行。"""
+    executor, delegate = _build_executor()
+
+    executor.execute_tool(
+        "edit_image",
+        {"prompt": "两人同框", "image_url": "https://example.com/a.png"},
+        "1",
+        "2",
+        "token",
+    )
+
+    assert "【构图指令" not in delegate.calls[0]["tool_args"]["prompt"]

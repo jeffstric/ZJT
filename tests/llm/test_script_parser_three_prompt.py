@@ -298,6 +298,15 @@ def test_static_rules_no_longer_tell_model_to_pull_back_for_crowds():
     assert "不要靠拉远机位凑同框" in THREE_SCENE_CODE_REQUIREMENTS
 
 
+def test_static_rules_ban_object_relative_left_right_in_descriptions():
+    """规则 11 扩到「物体自身的左右」：沙发左座/床的右边这类词生图模型会当成
+    画面左右来画，而镜头正对物体时两者往往相反（真机 2026-12-10 故事板144
+    分镜3：描述「太太坐沙发左座」，成图左右与 3D 机位相反）。"""
+    assert "物体自身的左右同样禁写" in THREE_SCENE_CODE_REQUIREMENTS
+    assert "沙发左座" in THREE_SCENE_CODE_REQUIREMENTS
+    assert "靠壁炉一侧" in THREE_SCENE_CODE_REQUIREMENTS
+
+
 # ---- 画面描述与 3D 机位的分工（第 12 条 + 第 6 条让位指针 + 字段说明 3D 口径，
 #      2026-11-28 故事板19分镜1：描述写「房间中央横着长凳」与自身机位投影相反）----
 

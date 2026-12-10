@@ -2937,6 +2937,7 @@ class StoryboardImageAgentRunner:
                 workflow_ratio=str(snapshot_ratio or '').strip(),
                 forced_reference_urls=forced_reference_urls,
                 forced_reference_items=forced_reference_items,
+                composition_directive=str(exec_ctx.get('composition_directive') or ''),
             )
         else:
             effective_video_preferences = dict(self.video_preferences)
@@ -7137,6 +7138,14 @@ async def scene_ai_chat(
             for item in reference_image_items_for_msg
             if isinstance(item, dict) and item.get('url')
         ]
+    # 图片模式：3D 构图指令（机位投影）随执行上下文下发，工具层固定拼在 Agent
+    # 写的 prompt 最前面——Agent 自己写的 prompt 不带机位投影，画面左右无从判断。
+    if generation_target == 'image':
+        composition_directive = str(
+            scene_generation_context.get('composition_directive') or ''
+        ).strip()
+        if composition_directive:
+            execution_context_json['composition_directive'] = composition_directive
     task_id = await asyncio.to_thread(
         task_manager.create_task,
         session_id=session_id,

@@ -645,3 +645,18 @@ def test_storyboard_dialogue_model_selection_distinguishes_same_model_across_ven
     assert "isSelectedDialogueModel" in render_js
     assert "selected.model_id" in render_js
     assert "selected.vendor_id" in render_js
+
+
+def test_storyboard_image_agent_injects_3d_composition_directive_at_tool_boundary():
+    """3D 构图指令必须随执行上下文下发并在工具层强制注入（Agent 写的 prompt
+    不带机位投影，画面左右无从判断；真机 2026-12-10 故事板144分镜3）。"""
+    api_py = (PROJECT_ROOT / "api" / "storyboard.py").read_text(encoding="utf-8")
+    tool_py = (
+        PROJECT_ROOT / "services" / "storyboard_agent_image_tool.py"
+    ).read_text(encoding="utf-8")
+
+    assert "execution_context_json['composition_directive'] = composition_directive" in api_py
+    assert "scene_generation_context.get('composition_directive')" in api_py
+    assert "composition_directive=str(exec_ctx.get('composition_directive') or '')" in api_py
+    assert "ensure_composition_directive" in tool_py
+    assert "self._composition_directive" in tool_py

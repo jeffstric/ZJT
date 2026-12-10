@@ -387,6 +387,34 @@ SCENE_PHOTO_TOPVIEW_USAGE_NOTE = (
     "场景顶视图使用说明：严禁照抄它的视角与构图。"
 )
 
+# ===== 链上在画角色外观补充（3D 人偶照抄止血，生图提示词拼装）=====
+# 背景（2026-12-10 故事板144 分镜19/25）：构图指令按「3D 空间是唯一标准」如实
+# 投影机位看得见的每个链上角色，画缘角色还带「可见身体局部必须保留」；角色
+# 参考图却只按提示词【【名】】收集。前面镜头留在链上、本镜描述没再提到的角色
+# （分镜10 进门的男仆，分镜19 机位离他 0.4m）被要求必须入画却没有任何外观依据，
+# 生图模型把 3D 截图里的人偶去色照抄成白色机器人。生图时给这类角色补外观依据：
+# 角色库有参考图的带图，没有的带角色库外观文本，并追加「不得画成人偶」禁则。
+# 段头标记：提示词回灌时按它整段剔除再重拼，避免同一提示词出现两份。
+THREE_CHAIN_ACTOR_SUPPLEMENT_MARKER = "【画内角色补充】"
+THREE_CHAIN_ACTOR_SUPPLEMENT_HEADER = (
+    "以下角色没有出现在画面描述里，但按 3D 站位在本镜画面内，必须画成符合角色"
+    "设定与图片风格的真人（只露出局部身体时也一样）；外观设定只用于确定体貌与"
+    "穿着，不表示本镜的动作或手持物。"
+)
+THREE_CHAIN_ACTOR_REFERENCE_NOTE = "外观以角色参考图为准。"
+THREE_CHAIN_ACTOR_SUPPLEMENT_TAIL = (
+    "成图中的每个人物都必须是符合角色设定与图片风格的真人；不得把 3D 构图参考图"
+    "里的人偶、素色体块原样画进成图，也不得画成人偶、机器人或没有五官的塑料人形。"
+)
+# 单镜最多补充的链上角色数（按距机位由近到远）：防止群像镜的参考图与提示词膨胀。
+THREE_CHAIN_ACTOR_SUPPLEMENT_MAX = 4
+# 单个角色外观文本的截断长度：角色库 appearance 是自由文本，只取体貌与穿着的概述。
+THREE_CHAIN_ACTOR_APPEARANCE_MAX_CHARS = 80
+# 构图指令里标注实体「不在画面内」的两种措辞（生成侧是 three_composition 的
+# build_composition_directive）。补充名单按「完整角色名 + 措辞」比对指令里的站位
+# 条目：不用正则反解名字，角色名里的「.」「・」或空格不会把名字截断。
+THREE_DIRECTIVE_OFFSCREEN_MARKS = ("位于画面外", "位于相机后方")
+
 # ===== Windows uv 托盘启动器 =====
 # launcher bootstrap 运行在 Web 服务启动之前；所有外部进程仍必须有硬超时，
 # 防止首次安装或损坏的依赖环境让启动窗口永久卡住。
@@ -444,6 +472,11 @@ IMAGE_DESCRIBE_PREFERRED_MODEL = "doubao-seed-2-0-lite"
 # 提示词拼装侧用这两个标记做确定性字符串判断（不调模型）。
 COMPOSITION_DOOR_STATE_MARKER = "【门窗状态】"
 COMPOSITION_SPACE_STRUCTURE_MARKER = "【空间结构】"
+# 构图指令段头前缀：生成侧（three_composition）据此拼段头；拼装侧据此识别调用方
+# 提示词里自带的指令行（含 Agent 自造的「【构图指令…】」）并整行替换为按当前
+# 落库机位算出的最新指令——构图指令是「画面左右以 3D 相机为准」的唯一真源，
+# 任何入口都不能用自己拼的提示词把它覆盖掉。
+COMPOSITION_DIRECTIVE_PREFIX = "【构图指令"
 
 # ===== 角色生图外观锚点（services/character_appearance_anchor_service.py）=====
 # 多人、外观相似的镜头里，生图模型容易把两个角色画成同一个（身份串味）。
@@ -2274,6 +2307,10 @@ class StoryboardFeatureFlags:
     # （老 storyboard 的画面提示词是带该块落库的，不清理会继续生效）。
     # True = 恢复旧行为（拼「构图倾向：」行）；DB 列未删、数据仍在，可一键回滚。
     COMPOSITION_PREFERENCE_SUFFIX_ENABLED = False
+    # 生图时给「构图指令判在画、画面描述却没提到」的链上角色补外观依据
+    # （角色库参考图 / 外观文本 + 不得画成人偶的禁则）。2026-12-10 止血开关：
+    # False = 不补，回到「只按提示词【【名】】带角色参考图」的旧行为。
+    THREE_CHAIN_ACTOR_SUPPLEMENT_ENABLED = True
 
 
 class StoryboardTimeouts:
@@ -2552,6 +2589,14 @@ class ScriptSplitConstants:
     # 模型已算出机位补丁却没来得及输出）。2026-11-29 将 16384 提高 10 倍，
     # 降低长段多镜回看时思维链挤占正文额度的风险。
     SPACE_REVIEW_MAX_OUTPUT_TOKENS = 163840
+    # 角色定向补写（提示词提到但 3D 链上没有的角色，是否补由模型判定）单独占一个
+    # 调度 tick，与回看同款预算口径：自身上限 + 校对总预算 + 落库/QC 预留 + 安全
+    # 余量 < WORKER_STEP_TIMEOUT_SECONDS。失败 fail-open 保留第一稿并落 done。
+    ACTOR_FILL_TIMEOUT_SECONDS = 180
+    # 补写的输出额度（含推理模型的思维链）。输出只有每个候选角色一条 JSON，
+    # 但开启思维链时推理可能挤占正文额度，4096/16384 在回看上出过空正文事故，
+    # 这里取两者之间偏宽的一档。
+    ACTOR_FILL_MAX_OUTPUT_TOKENS = 32768
     # 3D 拆分附场景参考图。口径与 script_writer_core/mcp_tool.py
     # fetch_image_as_base64 一致：max_pixels=250_000、max_size_mb=2.0。
     # 像素封顶用来限制视觉 token（DeepSeek 视觉每张图服务端再封顶约 1024 token）。

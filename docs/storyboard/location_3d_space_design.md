@@ -146,6 +146,24 @@ DDL 注释建议：
   链状态；并新增发布期诊断 `three_code_entity_not_in_segment`（本镜增量引用
   本段链上没创建过的实体 → warning）。详见
   `spatial_3d_preview_design.md` §23.5。
+- **角色在场判定与定向补写（2026-12-10）**：段边界清空链之后还有一类缺口——
+  「提示词点名、但本段链上根本没有这个角色」。`three_code_entity_not_in_segment`
+  只报「代码里 `moveActor` 引用了本段没创建的角色」，回看复验只报「链上有但被
+  机位判出画」，**这一类无人覆盖**。真机（故事板 144）：分镜 9 回到门厅时模型
+  只写了 `makeActor('夏朋捷太太')`（约瑟夫、德雷伯在 `spatial_layout` 里是
+  `offscreen_continuity`），分镜 13-16 又只写 `setCamera`——3D 空间里没有这两个
+  人偶，而分镜图提示词里有。新增公共纯函数
+  `services/storyboard_spatial/three_actor_presence.detect_missing_actors`：按
+  `location_segment_starts` 切段重放（`makeActor` 与 `moveActor` 都算在链上，
+  与预览端隐式创建一致，因此「靠 `moveActor` 隐式创建」的镜不会被误报），
+  本镜提到的角色（`characters_present` + 画面/视频提示词的 `【【名】】`，只认
+  注册表角色，不含对白说话人）不在链上即候选，每个（角色, 段）取最早被标记的
+  镜作锚点。**提到 ≠ 在场**：候选只说明「可能在这个场景里」，是否补由模型逐
+  角色判定（段级定向补写，回看之前单独占一个 tick，见 §8.1 与企业包
+  `spatial_3d_preview_repair.md` §14.4）；模型判不在场只留
+  `three_actor_fill_absent` 诊断，后端不替模型决定、也不沿用旧站位静默补位
+  （位置只有模型能给，沿用旧位置会污染机位投影与 3D 参考图）。发布期再兜底
+  `three_code_actor_not_on_chain` warning（模型已判不在场的不再报）。
 - **布景件 id 命名空间（2026-12-08）**：世界代码里的 `makeProp` 分两类——
   剧本道具本体（id 形如 `prop_数字`，须与 props 数组登记一致）与**布景件**
   （灯列、吊灯等非手持、不随剧情移动的摆件，id 用 `fixture_序号`）。拆分
@@ -579,7 +597,9 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
 
 ```
 LLM 原始链（每镜带 startScene / 增量 / setCamera）
-  → v3 物化审计 + 取景守卫 + 碰撞守卫 + 空间回看（全部照旧，消费完整链）
+  → v3 物化审计 + 取景守卫 + 碰撞守卫（照旧）
+  → 角色定向补写（有候选时单独占一个 tick，回看之前；§2.3）
+  → 空间回看（照旧，消费补写后的完整链）
   → 描述方位校对（照旧；进回看的段在回看补丁落地后校对）
   → **分解落库**（新步骤，最后，api/storyboard.py :1088 一带）：
       3. 每镜 `prompt_json.three_scene_code` = 段内增量 + 本镜 setCamera
@@ -923,3 +943,54 @@ id 必须是剧本道具 id）。
 重放按沙箱注册键对齐（根因 1）、`props_present` 文本兜底（根因 2）。
 重拆前需重新生成一次撞号场景（如大堂 location 6901）的 3D 空间，才能
 看到完整效果——这是验证前提，不是数据订正（开发环境不处理历史数据）。
+
+### 12.12 追加（2026-12-10）：提示词提到但链上没有的角色——检测 + 定向补写
+
+真机（故事板 144 分镜 13-15）：3D 空间里没有约瑟夫与德雷伯，分镜图提示词里
+有。根因是段边界清空链（§2.3）之后，模型在场景切回的第一镜只为「本镜可见」
+的角色写了 `makeActor`，后续镜又只写 `setCamera`；而既有守卫只覆盖「代码引用
+了段内没创建的角色」与「链上有但被机位判出画」，「提示词点名、链上根本没有」
+无人覆盖。
+
+本节改动：
+
+1. **确定性检测**（社区层唯一真源，纯字符串、无 IO）：
+   `services/storyboard_spatial/three_actor_presence.detect_missing_actors`
+   按 `location_segment_starts` 切段重放（`makeActor` 与 `moveActor` 都算在链上，
+   与预览端隐式创建一致），本镜提到的角色不在链上即候选；候选来源是
+   `characters_present` + 画面提示词（`opening_frame_description` /
+   `scene_detail`）+ 视频提示词（`description` / `action`）里的 `【【名】】`，
+   只认 `parsed['characters']` 注册表里的角色，不含 `dialogue[].character_name`
+   （画外音）。每个（角色, 段）取最早被标记的镜作锚点。
+2. **定向补写**（段级，每段最多一次，回看之前单独占一个 tick）：把候选、锚点镜
+   提示词、段内其它提到他的镜、锚点镜链上人偶坐标与场景布景世界代码交给模型，
+   **逐角色判定是否物理在场**——提到 ≠ 在场，台词/旁白/画外音里点名、人在别的
+   场景都判不在场。系统提示词与摘要属商业资产，见企业包
+   `spatial_3d_preview_repair.md` §14.4。
+3. **确定性验收**（`apply_actor_fill_response`，只增不改）：名字必须在候选名单
+   内；`present=true` 要有有限数值 x/z、落在 `world_bounds` 内、与链上人偶间距
+   ≥ 0.65 m；通过才在锚点镜最后一个 `setCamera` 前插入
+   `makeActor('名', x, z, {facing, pose})`。不在场只写 `three_actor_fill_absent`
+   诊断（带 `name`，后续检测与发布期告警据此跳过）。
+4. **编排**（`services/script_split_engine.py`）：回看 done/pending 两个分支之前
+   插入补写子阶段——有候选才占用本 tick 的那一次 LLM 调用，补写后重跑
+   `_repair_three_scene_framing`，用 `save_post_processing_checkpoint` 落
+   `space_actor_fill_done` 标记后 return，下一 tick 才进回看；超时/异常/解析失败
+   一律 fail-open 保留第一稿并落 done（不重试、不重复付费）。老商业包缺入口时
+   整段跳过。预算 `ScriptSplitConstants.ACTOR_FILL_TIMEOUT_SECONDS` /
+   `ACTOR_FILL_MAX_OUTPUT_TOKENS`，helper `_actor_fill_timeout_seconds` 与回看
+   同款收口。
+5. **标记跨失败存活**：`model/script_split_segment.py` 的
+   `_preserve_stage_done_markers`（原 `_preserve_space_review_done`）同时保留
+   `space_review_done` 与 `space_actor_fill_done`。
+6. **发布期兜底**：`_append_actor_not_on_chain_diagnostics` 与段内链完整性诊断
+   同位置，对最终落库链追加 `three_code_actor_not_on_chain` warning。
+
+诊断码：`three_code_actor_not_on_chain`(warning) / `three_actor_fill_added`(info)
+ / `three_actor_fill_absent`(info) / `three_actor_fill_failed`(warning)，写进
+`shot['location_diagnostics']`，前端 3D 预览诊断列表按既有通道显示
+（`web/js/storyboard/spatial_3d_preview.js` 的 `DIAG_LABELS` 补了短标签）。
+
+不做：沿用上一段末位置的静默补位（位置会错，且会污染构图指令与 3D 参考图）；
+强制「提到即在场」；道具；模型指定「从本段哪一镜开始在场」；存量数据自动修复
+（存量只出告警，需重拆或在 3D 编辑器手工补）。
