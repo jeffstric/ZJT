@@ -119,7 +119,28 @@ cron_task_manager: item_type==7 分支
 追加 {id, label, url} 到角色 JSON 的 reference_images 数组
 ```
 
-### 1.1 三个4宫格包装函数
+### 1.1 角色卡统一版式约束（2026-12-10 更新）
+
+角色主参考图、角色四宫格和造型变体图统一采用以下单角色版式：
+
+- 左侧约 1/4：清晰、无遮挡的头肩面部特写，是全图唯一显示清晰五官的区域。
+- 右侧约 3/4：依次为正面、90 度侧面、背面全身图，服装、体型和身份一致，完整显示头部、发型轮廓、颈部、身体和脚部。
+- 正面与侧面全身图必须保留完整头部，仅以平坦、均匀、不透明的中性纯灰色区域覆盖面部，遮住眼睛、鼻子和嘴巴；灰色区域无纹理、无五官细节，不得颈部裁切，不得使用马赛克、像素化、模糊、黑色横条或其他图案。
+- 背面保留完整后脑但不显示五官，无需灰色覆盖。
+- 使用干净的浅灰摄影棚背景，不增加其他人物、额外视角或装饰面板。
+
+该约束不再只依赖 `character-image-designer` 技能文档。`script_writer_core/mcp_tool.py` 在生图入口通过 `_enforce_character_reference_layout` 自动追加 `CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT`（常量位于 `config/constant.py`）：
+
+| 生成方式 | 入口与类型 | 处理方式 |
+|---|---|---|
+| 角色主图 | `generate_text_to_image`，`item_type=1` | 在自由文本提示词末尾追加版式约束 |
+| 角色四宫格文生图 | `generate_text_to_image`，`item_type=4` | 解析宫格 JSON，逐格追加到 `shots[].prompt_text` |
+| 角色四宫格图生图 | `submit_grid_image_task`，`item_type=4` | 序列化宫格 JSON 前逐格追加 |
+| 角色造型变体 | `edit_image`，`item_type=7` | 在编辑提示词末尾追加相同版式约束 |
+
+约束追加是幂等的；入口会先通过 `_remove_legacy_character_layout_instructions` 移除旧版 `HEADLESS`、`cropped at the neck, no head`、马赛克等冲突指令，再追加新版灰色遮脸规则，避免新旧提示词同时生效。`placeholder` 名、`pure black background` 和纯黑占位提示词不会被修改。场景、道具、分镜宫格及通用生图均不受影响。提示词接近模型长度上限时不追加，避免超限。该机制约束生图模型的构图和灰色遮脸外观，不在生成后检测人脸或修改图片像素；最终画面仍需通过实际生图验收。
+
+### 1.2 三个4宫格包装函数
 
 **位置**：`script_writer_core/mcp_tool.py`
 

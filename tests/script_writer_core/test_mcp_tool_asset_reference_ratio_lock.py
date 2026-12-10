@@ -19,6 +19,8 @@ from config.constant import (
     ASSET_REFERENCE_IMAGE_ASPECT_RATIO,
     ASSET_REFERENCE_LANDSCAPE_GUARD_MAX_PROMPT_CHARS,
     ASSET_REFERENCE_LANDSCAPE_GUARD_TEXT,
+    CHARACTER_REFERENCE_LAYOUT_GUARD_MAX_PROMPT_CHARS,
+    CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT,
 )
 from config.constant import GridConfig
 from config.unified_config import TaskCategory, UnifiedConfigRegistry
@@ -175,6 +177,123 @@ class TestLockHelper:
         assert signature.parameters['aspect_ratio'].default == ASSET_REFERENCE_IMAGE_ASPECT_RATIO
 
 
+# ──────────────── 单元：角色卡版式守卫 ────────────────
+class TestCharacterReferenceLayout:
+    @pytest.mark.parametrize('item_type', [ItemType.CHARACTER, ItemType.CHARACTER_VARIANT])
+    def test_single_character_prompt_gets_layout_guard(self, item_type):
+        prompt = mcp_tool._enforce_character_reference_layout(item_type, 'same elderly woman')
+
+        assert prompt.startswith('same elderly woman')
+        assert prompt.endswith(CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT)
+        assert mcp_tool._enforce_character_reference_layout(item_type, prompt) == prompt
+
+    def test_layout_guard_preserves_heads_and_covers_full_body_faces_with_gray(self):
+        prompt = mcp_tool._enforce_character_reference_layout(ItemType.CHARACTER, 'delivery man')
+
+        assert 'complete head, natural hair silhouette' in prompt
+        assert 'flat, uniform, opaque neutral-gray overlay' in prompt
+        assert 'smooth solid-gray featureless facial area with no texture' in prompt
+        assert 'never cover this close-up' in prompt
+        assert 'Do not use mosaic, pixelation, blur' in prompt
+        assert 'pixelated mosaic blocks' not in prompt
+        assert 'strictly HEADLESS' not in prompt
+        assert 'cropped at the neck with no head' not in prompt
+
+    def test_legacy_headless_prompt_is_removed_before_adding_new_guard(self):
+        legacy_prompt = (
+            'Front view (cropped at the neck, no head), side view (cropped at the neck, no head). '
+            'CRITICAL LAYOUT RULE: the close-up is the ONLY view showing the character\'s face; '
+            'the front and side full-body views must be strictly HEADLESS.'
+        )
+
+        prompt = mcp_tool._enforce_character_reference_layout(ItemType.CHARACTER, legacy_prompt)
+
+        assert 'cropped at the neck' not in prompt
+        assert 'HEADLESS' not in prompt
+        assert 'no head' not in prompt
+        assert 'ONLY view showing clear facial features' in prompt
+        assert prompt.count('complete head and hair preserved') == 2
+        assert prompt.endswith(CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT)
+
+    def test_legacy_appended_guard_is_replaced_not_kept_with_new_guard(self):
+        legacy_guard = (
+            'MANDATORY CHARACTER CARD LAYOUT: front and side full-body views must be strictly '
+            'HEADLESS, cropped at the neck with no head, face or hair. Do not add other people, '
+            'extra views or decorative panels.'
+        )
+
+        prompt = mcp_tool._enforce_character_reference_layout(
+            ItemType.CHARACTER, f'delivery man\n\n{legacy_guard}'
+        )
+
+        assert prompt.startswith('delivery man\n\n')
+        assert 'HEADLESS' not in prompt
+        assert prompt.count('MANDATORY CHARACTER CARD LAYOUT:') == 1
+        assert prompt.endswith(CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT)
+
+    def test_legacy_mosaic_prompt_and_guard_are_replaced_with_gray_cover(self):
+        legacy_guard = (
+            'MANDATORY CHARACTER CARD LAYOUT: cover the facial area with coarse, clearly '
+            'visible square pixelated mosaic blocks. Do not add other people, extra views '
+            'or decorative panels.'
+        )
+        legacy_prompt = (
+            'front view (complete head and hair preserved, face covered by coarse pixelated '
+            f'mosaic)\n\n{legacy_guard}'
+        )
+
+        prompt = mcp_tool._enforce_character_reference_layout(ItemType.CHARACTER, legacy_prompt)
+
+        assert 'coarse pixelated mosaic' not in prompt
+        assert 'pixelated mosaic blocks' not in prompt
+        assert 'face covered by a solid neutral-gray overlay' in prompt
+        assert prompt.count('MANDATORY CHARACTER CARD LAYOUT:') == 1
+        assert prompt.endswith(CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT)
+
+    @pytest.mark.parametrize('item_type', [ItemType.LOCATION, ItemType.PROP, None])
+    def test_non_character_prompt_is_untouched(self, item_type):
+        assert mcp_tool._enforce_character_reference_layout(item_type, PROMPT) == PROMPT
+
+    def test_character_grid_guard_skips_placeholders(self):
+        grid_prompt = json.dumps({
+            'shots': [
+                {'shot_number': '', 'prompt_text': 'character one'},
+                {'shot_number': '', 'prompt_text': 'character two'},
+                {'shot_number': '', 'prompt_text': 'pure black background'},
+                {'shot_number': '', 'prompt_text': 'Solid black empty placeholder. Completely dark void.'},
+            ]
+        })
+
+        result = json.loads(mcp_tool._enforce_character_reference_layout(
+            ItemType.CHARACTER_GRID,
+            grid_prompt,
+            is_grid=True,
+            item_names=['甲', '乙', 'placeholder', 'placeholder'],
+        ))
+
+        assert result['shots'][0]['prompt_text'].endswith(CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT)
+        assert result['shots'][1]['prompt_text'].endswith(CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT)
+        assert result['shots'][2]['prompt_text'] == 'pure black background'
+        assert result['shots'][3]['prompt_text'] == 'Solid black empty placeholder. Completely dark void.'
+
+    def test_non_character_grid_and_invalid_json_are_untouched(self):
+        grid_prompt = json.dumps({'shots': [{'prompt_text': 'location'}]})
+
+        assert mcp_tool._enforce_character_reference_layout(
+            ItemType.LOCATION_GRID, grid_prompt, is_grid=True
+        ) == grid_prompt
+        assert mcp_tool._enforce_character_reference_layout(
+            ItemType.CHARACTER_GRID, 'not-json', is_grid=True
+        ) == 'not-json'
+
+    def test_layout_guard_skipped_when_prompt_near_model_limit(self):
+        long_prompt = 'x' * CHARACTER_REFERENCE_LAYOUT_GUARD_MAX_PROMPT_CHARS
+
+        assert mcp_tool._enforce_character_reference_layout(
+            ItemType.CHARACTER, long_prompt
+        ) == long_prompt
+
+
 # ──────────────── 集成：generate_text_to_image ────────────────
 class TestGenerateTextToImage:
     def test_llm_explicit_portrait_ratio_is_overridden(self, submit_env):
@@ -205,6 +324,51 @@ class TestGenerateTextToImage:
 
         assert result['success'], result
         assert submit_env.capture['data']['aspect_ratio'] == '16:9'
+
+    def test_character_main_image_submits_standard_card_layout(self, submit_env):
+        result = mcp_tool.generate_text_to_image(
+            user_id='2', world_id='286', auth_token='token-x',
+            prompt=(
+                'elderly woman in a burgundy jacket; front view cropped at the neck, no head; '
+                'side view cropped at the neck, no head'
+            ),
+            item_type=1, item_name='保安大叔', force_update_exist_image=True, task_type=26,
+        )
+
+        assert result['success'], result
+        submitted_prompt = submit_env.capture['data']['prompt']
+        assert 'cropped at the neck' not in submitted_prompt
+        assert submitted_prompt.count('complete head and hair preserved') == 2
+        assert submitted_prompt.endswith(CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT)
+        assert submit_env.task_manager.created[-1]['prompt'].endswith(
+            CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT
+        )
+
+    def test_character_grid_submits_layout_only_to_real_characters(self, submit_env):
+        grid_prompt = json.dumps({
+            'grid_layout': '2x2',
+            'grid_aspect_ratio': '16:9',
+            'shots': [
+                {'shot_number': '', 'prompt_text': 'character one'},
+                {'shot_number': '', 'prompt_text': 'character two'},
+                {'shot_number': '', 'prompt_text': 'pure black background'},
+                {'shot_number': '', 'prompt_text': 'pure black background'},
+            ],
+        })
+
+        result = mcp_tool.generate_text_to_image(
+            user_id='2', world_id='286', auth_token='token-x',
+            prompt=grid_prompt, item_type=4, item_name='甲,乙,placeholder,placeholder',
+            is_grid=True, grid_size=GridConfig.SIZE_2X2, grid_layout='2x2',
+            grid_item_names=['甲', '乙', 'placeholder', 'placeholder'], task_type=26,
+        )
+
+        assert result['success'], result
+        shots = json.loads(submit_env.capture['data']['prompt'])['shots']
+        assert shots[0]['prompt_text'].endswith(CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT)
+        assert shots[1]['prompt_text'].endswith(CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT)
+        assert shots[2]['prompt_text'] == 'pure black background'
+        assert shots[3]['prompt_text'] == 'pure black background'
 
     def test_world_image_preference_portrait_is_ignored_for_assets(
         self, submit_env, monkeypatch
@@ -292,6 +456,7 @@ class TestEditImage:
         assert result['success'], result
         assert submit_env.capture['data']['ratio'] == '16:9'
         assert _has_guard(submit_env.capture['data']['prompt'])
+        assert CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT in submit_env.capture['data']['prompt']
         assert submit_env.task_manager.created[-1]['aspect_ratio'] == '16:9'
 
     def test_general_image_edit_keeps_portrait_ratio(self, submit_env):
@@ -373,6 +538,24 @@ class TestSubmitGridImageTask:
         assert submit_env.capture['data']['ratio'] == '16:9'
         assert json.loads(submit_env.capture['data']['prompt'])['grid_aspect_ratio'] == '16:9'
         assert submit_env.capture['grid_created'][-1]['aspect_ratio'] == '16:9'
+
+    def test_character_grid_image_edit_branch_submits_standard_card_layout(self, submit_env):
+        result = mcp_tool.submit_grid_image_task(
+            user_id='2', world_id='286', auth_token='token-x',
+            item_names=['甲', '乙', 'placeholder', 'placeholder'],
+            prompts=['character one', 'character two', 'pure black background', 'pure black background'],
+            item_type=ItemType.CHARACTER_GRID, grid_size=GridConfig.SIZE_2X2,
+            mode='image_edit', task_type=26,
+            reference_images=[{'url': '/upload/character/pic/main.png',
+                               'role_description': '角色主参考图'}],
+        )
+
+        assert result['success'], result
+        shots = json.loads(submit_env.capture['data']['prompt'])['shots']
+        assert shots[0]['prompt_text'].endswith(CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT)
+        assert shots[1]['prompt_text'].endswith(CHARACTER_REFERENCE_LAYOUT_GUARD_TEXT)
+        assert shots[2]['prompt_text'] == 'pure black background'
+        assert shots[3]['prompt_text'] == 'pure black background'
 
     def test_storyboard_grid_image_edit_branch_keeps_storyboard_ratio(self, submit_env):
         """分镜首帧宫格走 i2i 分支：竖屏故事板的 9:16 必须原样保留。"""
