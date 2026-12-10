@@ -168,12 +168,14 @@ def test_missing_code_writes_snapshot_and_warns(monkeypatch, tmp_path, caplog):
     assert meta["segment_id"] == "seg_0002"
     assert meta["missing_shots"] == ["s001"]
     assert [row["code_chars"] == 0 for row in meta["shots"]] == [True, False]
-    # 提示词形态：3D 条款确实注入了，但它排在 user prompt 后段
-    assert meta["prompt"]["three_code_block_chars"] == len(THREE_SCENE_CODE_REQUIREMENTS)
+    # 提示词形态：3D 条款确实注入了，但它排在 user prompt 后段（块 ≥ 条款正文：
+    # 相邻镜同侧轴线条款等附加资产按注入实况累计）
+    assert meta["prompt"]["three_code_block_chars"] >= len(THREE_SCENE_CODE_REQUIREMENTS)
     assert meta["prompt"]["chars_from_three_block_to_end"] > len(THREE_SCENE_CODE_REQUIREMENTS)
-    # 修复后的提示词事实：system prompt 仍不含该字段；JSON 输出示例在 3D 调用下已补上
+    # 修复后的提示词事实：system prompt 仍不含该字段；JSON 输出示例不再注入
+    # three_scene_code（2026-12-11 空间提示词改造：示例注入随拆分侧 3D 契约移除）
     assert meta["prompt"]["system_mentions_three_code"] is False
-    assert meta["prompt"]["json_example_mentions_three_code"] is True
+    assert meta["prompt"]["json_example_mentions_three_code"] is False
     assert meta["prompt"]["scene_image_count"] == 0
     assert meta["response"]["reasoning_chars"] == len(REASONING)
     assert meta["response"]["finish_reason"] == "stop"

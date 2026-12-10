@@ -1,0 +1,176 @@
+# 分镜「空间提示词」改造（spatial_prompt）
+
+> 依据：`storyboard_spatial_prompt_plan.md`（2026-12-11，仓库根目录）。
+> 状态：**已实现，默认全关（灰度开关未打开）**。本文同步自实施提交。
+
+## 1. 背景与根因
+
+故事板 144 分镜4（scene 3233）：3D 机位站在楼梯上、镜头朝大门，成图背景却是楼梯，
+3D 一致性审查判 `pass/high`（漏报）。根因链：
+
+1. 拆分 LLM 同一次输出自相矛盾（描述「楼梯在后方」vs `camera_anchor`/机位代码朝大门）；
+2. 描述校对器被 `max_tokens` 截断（已另行修复，48000 额度）；
+3. 确定性诊断子串匹配漏报；
+4. **构图指令只含人物事实，没有任何机位朝向/背景事实；`scene_desc` 原样进 prompt**；
+5. 3D 机位截图被前景人偶遮挡、布景缺前墙。
+
+重拆复现（故事板 152，task 355，33 镜）：`desc_stage_conflict` 10 条 / 8 镜、
+`desc_facing_back_conflict` 6 条 / 4 镜、校对改写 10/30 镜、17 镜被拒——
+靠「多写字段 + 事后 LLM 校对」堵不住。基线数据见 `temp/_baseline_spatial.md`
+（可 `python temp/spatial_baseline_stats.py` 重跑）。
+
+## 2. 三个已拍板决策
+
+| 决策 | 内容 |
+|---|---|
+| D1 | 非 3D 模式也写 `spatial_prompt`，并原样进生图 prompt（无 3D 可冲突） |
+| D2 | 3D 生成走**独立异步调用**——拆分发布完即返回，3D 由后台任务生成 |
+| D3 | 删除 `orbit_degrees`；机位相对角色脸的环位角由 3D 派生（`ring_degrees`） |
+
+## 3. 字段与生命周期
+
+- `spatial_prompt`（新增，shot 级）：机位在哪/朝哪、谁在哪、谁在谁前后左右、
+  背景是什么、触碰哪件家具、门窗开闭。**唯一 LLM 空间意图字段**。
+- 叙事字段（`opening_frame_description` / `scene_detail` / `description` / `action`）：
+  契约收紧为纯叙事（动作、姿态、表情、手中物件、光影质感、景别氛围）。
+- 冻结判定不引入状态字段：`prompt_json.three_scene_code` 非空 ⇒ `spatial_prompt` 冻结
+  （PUT /scene/{id}/prompt 改 `spatial_prompt` 返回 409 `spatial_prompt_frozen`）。
+- 3D 镜生图/视频 prompt 的空间层 **100% 来自派生**（构图指令 +【机位朝向与背景】），
+  不读 `spatial_prompt`；非 3D 镜的 prompt 直接拼 `spatial_prompt` 原文。
+
+## 4. 实施清单（对应计划 P0-P5）
+
+### P0 开关与基线
+- `config/constant.py` 新增 `SpatialPromptConstants`：
+  - `SPATIAL_PROMPT_ENABLED = False`（总开关：新 schema + 消费侧隔离）
+  - `SPATIAL_3D_ASYNC_ENABLED = False`（异步 3D 任务，依赖总开关）
+  - `SPATIAL_INTENT_AUDIT_ENABLED = True` / `SPATIAL_INTENT_AUDIT_MAX_RETRIES = 2`
+  - `SPATIAL_3D_TASK_TIMEOUT_SECONDS` / `SPATIAL_3D_LLM_TIMEOUT_SECONDS` /
+    `SPATIAL_3D_MAX_OUTPUT_TOKENS` / `SHOT_STEP_BUDGET_SECONDS`
+  - `SPATIAL_DERIVED_FACTS_MAX_ITEMS`（派生事实条数上限）/ `SPATIAL_DERIVED_FACTS_ENABLED`（派生段单独开关）
+- 基线脚本 `temp/spatial_baseline_stats.py` + `temp/_baseline_spatial.md`。
+
+### P1 拆分侧（llm/script_parser.py + 企业包 split_prompts.py）
+- JSON 示例改造（企业包 `apply_spatial_prompt_example`，锚点 surgery）：每镜补
+  `spatial_prompt`；`spatial_layout` 精简为 schema_version / space_unit_refs /
+  `camera_anchor.screen_axis_mapping`（保留）/ location_path / containers[].slots
+  的 art 字段；删除 `camera_pose`、camera_anchor 自由文本与
+  `relative_to_character`（orbit）、slots 位置类字段、`loose_positions`、
+  `continuity.unchanged_slots/notes` 示例。
+- `THREE_SCENE_CODE_REQUIREMENTS` 退出拆分 prompt（保留为 3D 生成 prompt 的
+  单一真源）：标题改「3D 生成任务产物约定」；第 10 条环位（orbit）改写为
+  「环位由 facing + setCamera 决定」；第 5/12 条的机位语义来源改为 spatial_prompt。
+- 新增 `SPATIAL_PROMPT_REQUIREMENTS` 拆分条款（契约约束，不靠词表）。
+- 模板 `camera_anchor` 四条机位要求 → spatial_prompt 口径（锚点替换表）。
+- QC（`llm/script_split_qc_agent.py`）：新增 `EMPTY_SPATIAL_PROMPT`（新 schema 每镜必填）；
+  `CHAR_NOT_IN_FRAME` / `PROP_DESCRIBED_NOT_PRESENT` 点名文本并入 spatial_prompt；
+  删除从未实现的「LLM 复核」空分支。
+- 物化器（企业包 `spatial_materializer.py`）：`_CREATIVE_LAYOUT_FIELDS` 在新模式下
+  只透传 `camera_anchor.screen_axis_mapping`；修复 `_shot_presence_texts` 读错层级
+  （`shot["spatial_layout"]["camera_anchor"]`，此前 `screen_composition` 从未参与兜底）。
+- 发布落库（`api/storyboard.py` build_storyboard_scenes）：`prompt_payload` 增加
+  `spatial_prompt`；异步模式下拆分不产出 `three_scene_code`（落库自然为空）。
+- 引擎：空间引用校验（`validate_segment_spatial_references`）默认跑（不再仅在
+  `enable_qc=True` 时经 QC 间接执行）；异步模式下拆分段内跳过描述方位校对。
+
+### P2 异步 3D 生成任务
+- 新表 `spatial_3d_task`（迁移 `no_177_20261211_create_spatial_3d_task.py`，
+  head 单链）+ `model/spatial_3d_task.py`（模型末尾含 CREATE_TABLE_SQL）。
+- worker：`services/spatial_3d_task_service.py`——领取/续租/释放沿用
+  script_split_task 模式；**一 tick 一镜**（段内串行的最简形态：上一镜代码写回
+  后才生成下一镜）；进度逐镜落库，崩溃后下个 tick 续跑。
+- 生成调用复用补建链路：企业包 `shot_three_scene_generate.supplement_scene_three_scene`
+  扩展 `write_back` / `spatial_prompt` / `prompt_suffix` 参数——**不读叙事字段**，
+  空间意图只来自 `spatial_prompt`（回退：场景自身 spatial_prompt，再退叙事）。
+- 守卫链不变（碰撞 → 取景 band → 槽位锚定 → 越轴）。
+- **3D-vs-意图审核**（企业包 `spatial_intent_audit.py`，新）：对照冻结的
+  `spatial_prompt` + 派生事实（`build_intent_fact_lines`：环位五档 + 入画/机位身后
+  体块清单）逐条判定 `[{claim, ok}]`；不一致带反馈重生成 ≤
+  `SPATIAL_INTENT_AUDIT_MAX_RETRIES`；仍不一致落
+  `location_diagnostics[spatial_intent_unmet]` 并保留最后一版代码。
+- 写回保护：`StoryboardSceneModel.patch_prompt_json_if_unchanged`——存在性 +
+  `update_at` 快照（任务创建时逐镜记录）+ `location_diagnostics` 重算 +
+  `video_prompt` 派生空间段补写，单条原子 SQL。
+- 失败处理：单镜重试 `SHOT_MAX_ATTEMPTS`；仍失败留空 + 诊断；用户可点
+  「重新生成 3D」（`POST /scene/{id}/regenerate-three-scene`，输入自动改为
+  分镜自身的 `spatial_prompt`）。
+- 商业授权门：worker 领取后再判一次 provider（fail-closed）。
+- 状态接口：`GET /api/storyboard/{id}/spatial-3d-status`（total/done/failed + 逐镜状态）。
+- 调度注册：`task/scheduler.py` `process_spatial_3d_tasks`（开关关闭时首行返回，job 常驻）。
+- 引擎钩子：`_reconcile_voiceover_and_finalize` 完成后 `create_for_storyboard` 入队
+  （仅 storyboard 来源；入队失败不回滚拆分完成态）。
+
+### P3 消费侧
+- 企业包 `three_composition.py` 新增派生函数：
+  - `build_background_facts(camera, actors, stage_blocks, aspect)` → 入画大件
+    （**可见包围盒中心**位置词）/ 每个在画角色身后的背景物（胸口射线，
+    打空报布景缺口）/ 机位身后清单；
+  - `background_segment_text(facts, camera, chain_codes)` →【机位朝向与背景】段
+    （含对 location `setAnchor('default')` 的机位偏转角：≥120° 反打、≥45° 侧打；
+    尾注「画面描述与本段冲突时以本段为准」）。
+- `build_directive_for_scene` 增加 `aspect` 参数并自动组装背景段；
+  `build_composition_directive` 增加 `background_segment` 参数（受
+  `SPATIAL_DERIVED_FACTS_ENABLED` 门控，关闭时旧指令逐字节不变）。
+- 生图组装（`storyboard_agent_cli_service._compose_image_prompt`）：非 3D 镜在
+  scene_desc 后拼 `spatial_prompt`；3D 镜不读。
+- 宫格（`storyboard_first_frame_grid_service`）：`_camera_anchor_prompt` 改读
+  `spatial_prompt`；改写器 `camera_anchor_integrity_rule` 与二维核对修复指令的
+  文本来源按开关切换。
+- 视频 prompt（`api/storyboard.py`）：非 3D 镜拼 `spatial_prompt`；3D 镜由异步
+  任务写回时把派生段补进 `video_prompt` 列（幂等，标记【机位朝向与背景】）。
+- 角色契约：`rename_character_tokens` 全树递归天然覆盖 shot 级 `spatial_prompt`
+  （docstring 已同步）。
+- 成图 3D 一致性审查（企业包 `shot_conformity/`）：`ReviewInputs` 新增
+  `checklist`——3D 镜把冻结的 `spatial_prompt` 逐条拆成断言；清单非空时
+  `scene_desc` 不再传入（叙事空间词退出审查）、judge 走
+  `USER_TEXT_CHECKLIST_TMPL` + `CHECKLIST_ADDENDUM`（机位/场景两项改逐条
+  yes/no，机位身后清单直接进事实）。构造用例（分镜4：断言「机位在楼梯上、
+  朝大门」而 3D 机位在大门侧）由清单判定 no → major → fail。
+
+### P4 写入侧与 UI
+- `PUT /scene/{id}/prompt`：改 `patch_prompt_json_keys`（按 key 原子 JSON_SET，
+  不再整列写回）；冻结校验（3D 已生成改 `spatial_prompt` → 409）。
+- 3D 编辑器（`spatial_3d_preview.js`）：`_syncInitialButton` 改比整段代码
+  （旧口径只比机位，角色站位/朝向改动后按钮误禁用）；侧栏顶部只读展示
+  `spatial_prompt`（生成依据）。
+- 分镜编辑器（`render.js` / `events.js`）：新空间提示词卡片——3D 镜只读 +
+  「生成依据 · 空间以 3D 为准」+「去 3D 调整」；非 3D 镜可编辑（保存类型
+  `spatial`）。渲染统一走 `escapeHtml`。
+- 分镜列表 3D 徽标（`spatial_3d_status.js` 新模块）：未生成/生成中/失败；
+  故事板级「3D 生成中 n/m」（15s 轮询，全板终态即停）。
+- Agent 空间约束 `_build_storyboard_spatial_constraints`：新模式下
+  `compact_anchor` 只保留 `screen_axis_mapping`，机位/背景语义改带 `spatial_prompt`。
+
+### P5 清理
+- 删除死代码 `llm/script_parser._repair_shot_spatial_layout_from_previous`
+  及其 6 个仅它使用的私有 helper（活实现在企业包 continuity.py）。
+- 门窗开闭：`scene_text_for_doors` 并入 `spatial_prompt`（开/关状态改由
+  空间提示词声明；`_closed_door_state_lines` 几何判定不变）。
+- **叙事净化**（desc_side_reconciler 新职责，3D 镜）：拆分段内投影校对在异步
+  模式下跳过；worker 写回后逐镜调 `purify_shot_narrative`（语义判断非词表，
+  防倒递：净化不得删掉【【角色】】点名；fail-open）。
+- 计划中「删除 orbit 全链路 / continuity.unchanged_slots / pose 词表降级」
+  **暂缓**：这些机制是 `SPATIAL_3D_ASYNC_ENABLED=False` 回退路径的组成部分
+  （P6 要求旧链路可回退）；等灰度确认后按计划的多个小 PR 逐个删除。
+
+### P6 灰度
+- 灰度顺序：P3（消费隔离）→ P1/P2（新拆分）→ P4/P5。开关见 §5。
+- 观察指标对比 `temp/_baseline_spatial.md`。
+
+## 5. 开关矩阵
+
+| SPATIAL_PROMPT_ENABLED | SPATIAL_3D_ASYNC_ENABLED | 行为 |
+|---|---|---|
+| False（默认） | False | 旧链路逐字节不变 |
+| True | False | 拆分写 spatial_prompt + 仍同步产 3D 代码（P1 过渡态）；消费侧隔离生效 |
+| True | True | 全量新链路：拆分发布即返回，3D 异步生成 + 审核 + 守卫写回 |
+
+`SPATIAL_DERIVED_FACTS_ENABLED`：单独关闭【机位朝向与背景】派生段（P3 回退位）。
+
+## 6. 已知边界
+
+- 审核材料无前端渲染沙箱截图时用「代码 + 世界代码 + 派生事实」文本判定
+  （`snapshot_image` 参数已预留，前端离屏渲染接入后即可传图）。
+- 逐镜净化是 per-shot 一次 LLM（计划为段级一次）；换取 worker 崩溃续跑简单性。
+- 存量分镜不迁移（附录 D）：老 desc 的空间句由 P3 隔离兜住。
+- 布景世界「入口端墙」审计（附录 B 最后一条）未在本批实施，另行跟进。

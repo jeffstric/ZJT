@@ -20,8 +20,10 @@ import state, {
 import * as api from './api.js';
 import { handleAuthError } from './api.js';
 import { bindEvents, loadSceneAgentMessages } from './events.js';
-import { renderApp } from './render.js';
+import { renderApp, refresh, Region } from './render.js';
 import { resumePollingTasks, pollScriptSplitTask, stopScriptSplitTaskPolling } from './polling.js';
+// 异步 3D 生成状态（storyboard_spatial_prompt_plan.md P4）
+import { startSpatial3dStatusPolling } from './spatial_3d_status.js';
 import { autoGenerateMissingFirstFrames } from './auto_missing_images.js';
 import { resumeAutoMissingVideos } from './auto_missing_videos.js';
 import { stopPlayback, updatePlayheadPosition } from './playback.js';
@@ -287,6 +289,17 @@ export async function finishBootstrapAfterStoryboardReady(data) {
         console.error('[storyboard] auto image batch bootstrap failed', error);
     });
     resumeAutoMissingVideos().catch(() => {});
+    // 异步 3D 生成状态轮询（storyboard_spatial_prompt_plan.md P4）：存在待生成
+    // 镜才起；状态变化事件 → 局部刷新网格与时间轴。
+    startSpatial3dStatusPolling().catch(error => {
+        console.error('[storyboard] spatial 3d status bootstrap failed', error);
+    });
+    if (!window.__spatial3dStatusListener) {
+        window.__spatial3dStatusListener = true;
+        window.addEventListener('spatial3d-status-updated', () => {
+            refresh([Region.GRID, Region.TIMELINE]);
+        });
+    }
     bindPageLifecycleOnce();
 }
 

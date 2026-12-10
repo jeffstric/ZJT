@@ -55,6 +55,7 @@ import {
     getAutoVideoCompleteSummary,
 } from './auto_missing_videos_state.js';
 import { hasSpatialLayout, isMissingThreeSceneCode } from './spatial_3d_preview.js';
+import { spatial3dBadgeHtml, spatial3dProgressHtml } from './spatial_3d_status.js';
 // [shot-conformity] 独立模块挂点：分镜卡「成图是否符合 3D 空间」徽标
 // （Grid 卡片状态行徽标 + 时间轴缩略图角标 + 头部审查汇总条）
 import { shotConformityBadgeHtml, shotConformitySummaryHtml, shotConformityTimelineBadgeHtml } from './shot_conformity.js';
@@ -518,7 +519,11 @@ function audioProgressBadge(scene) {
 // 「缺 3D 空间代码」徽标：效果模式开了 3D 拆分、同板其他分镜有 three_scene_code 而本镜
 // 没有（拆分时整段漏写，2026-11-24 故事板 18 分镜 6/7/8）。点开 3D 预览会静默退回旧
 // 布局示意图，生图也不带 3D 参考——在卡片上标出来（判定见 isMissingThreeSceneCode）。
+// 空间提示词新 schema（storyboard_spatial_prompt_plan.md P4）：带 spatial_prompt 的镜
+// 由异步 3D 任务生成，徽标改读状态接口（未生成/生成中/失败；见 spatial_3d_status.js）。
 function missingThreeCodeBadge(scene) {
+    const spatialBadge = spatial3dBadgeHtml(scene);
+    if (spatialBadge) return spatialBadge;
     if (!isMissingThreeSceneCode(scene, state.scenes)) return '';
     return `<span class="status failed" title="${i18nT('title_shot_missing_three_code', '本镜缺少 3D 空间代码（人物站位与机位）：3D 预览显示的是布局示意图，不是真实 3D 空间；生成图片时也不会参考 3D 空间')}">${i18nT('label_shot_missing_three_code', '缺 3D 代码')}</span>`;
 }
@@ -1219,6 +1224,8 @@ function renderScenePanel(scene) {
                 </div>
             </div>
 
+            ${renderSpatialPromptCard(scene)}
+
             <div class="info-card">
                 <div class="info-card-header">
                     <div class="info-card-title">${icon('image', 18)} ${i18nT('label_video_prompt', '视频提示词')}（${escapeHtml(videoTypeLabel(scene.videoType))}）${isDigitalHumanScene(scene) ? ` · ${i18nT('hint_lines_follow_voiceover', '台词以配音为准')}` : ''}</div>
@@ -1227,6 +1234,43 @@ function renderScenePanel(scene) {
                     <div style="font-size:10px;color:#9ca3af;margin-bottom:2px;">${i18nT('hint_at_insert_asset', '提示：输入 @ 可插入角色或道具')}</div>
                     <div class="prompt-display" data-prompt-type="video" data-scene-id="${scene.id}" style="border:1px solid #ccc; padding:8px; border-radius:4px; background:#fff; min-height:80px; white-space:pre-wrap; font-size:12px; cursor:text; overflow:auto;">${renderPromptWithInlineRoles(scene.videoPrompt || '', allChars, state.props, scene)}</div>
                 </div>
+            </div>
+        </div>`;
+}
+
+/**
+ * 空间提示词卡片（storyboard_spatial_prompt_plan.md P4，D1）：
+ * - 3D 镜（three_scene_code 非空）：只读展示 + 「生成依据 · 空间以 3D 为准」
+ *   标注 + 「去 3D 调整」入口（字段已冻结，服务端改它返回 409）；
+ * - 非 3D 镜：可编辑（编辑走与画面提示词同一套 contenteditable 编辑器，
+ *   保存类型 data-prompt-type="spatial"，persistPromptValue 落 spatial_prompt）。
+ * 文本经 escapeHtml 转义（CI lint_frontend_xss）。
+ */
+function renderSpatialPromptCard(scene) {
+    const spatialPrompt = String(scene?.promptJson?.spatial_prompt || '').trim();
+    if (!spatialPrompt) return '';
+    const hasThreeCode = Boolean(String(scene?.promptJson?.three_scene_code || '').trim());
+    if (hasThreeCode) {
+        return `
+        <div class="info-card spatial-prompt-card is-readonly">
+            <div class="info-card-header">
+                <div class="info-card-title">${i18nT('label_spatial_prompt', '空间提示词')}<span class="spatial-prompt-frozen-tag">${i18nT('label_spatial_prompt_frozen', '生成依据 · 空间以 3D 为准')}</span></div>
+            </div>
+            <div class="info-card-body">
+                <div class="prompt-display is-readonly" data-prompt-type="spatial-readonly" data-scene-id="${scene.id}" style="border:1px dashed #d1d5db; padding:8px; border-radius:4px; background:#f9fafb; white-space:pre-wrap; font-size:12px; overflow:auto;">${escapeHtml(spatialPrompt)}</div>
+                <div style="margin-top:6px;">
+                    <button type="button" class="btn-ghost" data-action="open-spatial-preview" data-id="${scene.id}">${i18nT('btn_go_spatial_adjust', '去 3D 调整')}</button>
+                </div>
+            </div>
+        </div>`;
+    }
+    return `
+        <div class="info-card spatial-prompt-card">
+            <div class="info-card-header">
+                <div class="info-card-title">${i18nT('label_spatial_prompt', '空间提示词')}<span style="font-size:10px;color:#9ca3af;margin-left:6px;">${i18nT('hint_spatial_prompt_editable', '写机位/人物位置/背景，画面描述保持纯叙事')}</span></div>
+            </div>
+            <div class="info-card-body">
+                <div class="prompt-display" data-prompt-type="spatial" data-scene-id="${scene.id}" style="border:1px solid #ccc; padding:8px; border-radius:4px; background:#fff; min-height:60px; white-space:pre-wrap; font-size:12px; cursor:text; overflow:auto;">${escapeHtml(spatialPrompt)}</div>
             </div>
         </div>`;
 }
@@ -1902,7 +1946,9 @@ function renderGridInner() {
     const addButton = isBatchSelectionActive()
         ? ''
         : `<button class="add-board-card" data-action="add-scene">${icon('add', 24)} ${i18nT('btn_add_scene', '添加分镜')}</button>`;
-    return `${cards}${addButton}`;
+    // 故事板级「3D 生成中 n/m」（异步 3D 管线进度，spatial_3d_status.js 维护）
+    const progress = spatial3dProgressHtml();
+    return `${progress}${cards}${addButton}`;
 }
 
 function scenesStructureSig() {

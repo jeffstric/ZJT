@@ -395,9 +395,10 @@ def rename_character_tokens(parsed_data: Dict[str, Any], renamed: Dict[str, str]
 
     只动标记形式（含括号转义语义），不碰普通文本，避免误替换。
     递归覆盖 shot 的全部字段（提示词、对白 text/character_name、
-    spatial_layout 的 screen_composition/description 等机位锚文本），
-    使任何读取这些字段的下游链路（生图参考解析、camera_anchor）按名
-    查库都能命中完整名。供合并期归一化与发布期 bootstrap 共用。
+    spatial_prompt 空间提示词与 spatial_layout 的 screen_composition/
+    description 等机位锚文本），使任何读取这些字段的下游链路（生图参考
+    解析、3D 生成按名挂参考）按名查库都能命中完整名。供合并期归一化与
+    发布期 bootstrap 共用。
     """
     if not renamed:
         return

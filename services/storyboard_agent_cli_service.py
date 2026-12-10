@@ -26,6 +26,7 @@ from config.constant import (
     SPATIAL_REFERENCE_USAGE_NOTE,
     SHOT_TOP_VIEW_USAGE_NOTE,
     SCENE_PHOTO_TOPVIEW_USAGE_NOTE,
+    SpatialPromptConstants,
 )
 from config.unified_config import (
     SceneVideoType,
@@ -1242,11 +1243,18 @@ class StoryboardAgentCliService:
                     str(prompt_json.get(key) or "")
                     for key in ("opening_frame_description", "scene_detail", "scene_desc")
                 )
+                if SpatialPromptConstants.SPATIAL_PROMPT_ENABLED:
+                    # 门/窗开闭改由 spatial_prompt 声明（P5 词表通道处置：叙事
+                    # 不再写门窗状态）——开/关词检测把空间提示词并入。
+                    scene_text_for_doors = " ".join(
+                        [scene_text_for_doors, str(prompt_json.get("spatial_prompt") or "")]
+                    )
                 composition_directive, chain_actors, chain_camera = build_directive_for_scene(
                     three_code, chain_codes, tan_h=directive_tan_h,
                     include_color_identity=three_shot_usable,
                     actor_visibility=actor_visibility,
                     scene_text=scene_text_for_doors,
+                    aspect=directive_aspect,
                 )
                 if StoryboardFeatureFlags.THREE_CHAIN_ACTOR_SUPPLEMENT_ENABLED:
                     # 名单只是外观补充的输入：算不出来就不补，绝不能连带丢掉
@@ -5724,6 +5732,17 @@ class StoryboardAgentCliService:
             prompt_json.get("perspective"),
             prompt_json.get("lighting"),
         ]
+        # 空间提示词（storyboard_spatial_prompt_plan.md P3，D1）：**非 3D 镜**
+        # 的空间层来自 spatial_prompt 原文（无 3D 可冲突）；**3D 镜不读**——
+        # 空间层 100% 由构图指令（含【机位朝向与背景】派生段）承载，叙事里的
+        # 空间句进不了空间层（事故根因链第 4 环的隔离）。
+        if (
+            SpatialPromptConstants.SPATIAL_PROMPT_ENABLED
+            and not str(prompt_json.get("three_scene_code") or "").strip()
+        ):
+            spatial_prompt = str(prompt_json.get("spatial_prompt") or "").strip()
+            if spatial_prompt:
+                parts.append(spatial_prompt)
         # 有 3D 结构事实时会移除 location 写实图，材质改由这段文字承接；
         # 只取 material_caption（材质/色调），不引入场景名、剧情作用或空间设定。
         material_caption = (

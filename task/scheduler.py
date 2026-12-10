@@ -805,6 +805,24 @@ def init_scheduler(app):
             misfire_grace_time=30,
         )
 
+    # 异步 3D 空间生成任务消费者（storyboard_spatial_prompt_plan.md P2，D2）：
+    # 拆分发布完成后入队，本 job 每 tick 推进一镜（段内串行）。开关关闭时
+    # process_spatial_3d_tasks 首行即返回（job 常驻，免重启灰度）。
+    from config.constant import SpatialPromptConstants
+    from services.spatial_3d_task_service import process_spatial_3d_tasks
+    _spatial_3d_interval = SpatialPromptConstants.SCHEDULER_INTERVAL_SECONDS
+    logger.info('启用异步 3D 空间生成任务消费者，每%d秒执行一次', _spatial_3d_interval)
+    scheduler.add_job(
+        func=partial(_run_async_task, process_spatial_3d_tasks),
+        trigger=IntervalTrigger(seconds=_spatial_3d_interval),
+        id='process_spatial_3d_tasks',
+        name=f'Process spatial 3d tasks every {_spatial_3d_interval} seconds',
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=30,
+    )
+
     # 月度订阅续期（微信委托代扣·周期扣费：预扣费通知→申请扣款→失败重试→窗口耗尽关单）
     # 内部遵守微信 7:00~22:00 扣费时间窗，窗口外 tick 直接跳过。
     _sub_interval = SubscriptionConstants.SCHEDULER_INTERVAL_MINUTES

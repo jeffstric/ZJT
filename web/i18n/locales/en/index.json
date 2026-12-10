@@ -1421,5 +1421,9 @@
   "shot_conformity_dialog_info_perspective": "Shot size",
   "shot_conformity_dialog_info_characters": "Actors in scene",
   "shot_conformity_dialog_info_desc": "Scene description",
-  "shot_conformity_dialog_info_directive": "Composition directive (text facts)"
+  "shot_conformity_dialog_info_directive": "Composition directive (text facts)",
+  "label_spatial_prompt": "Spatial prompt",
+  "label_spatial_prompt_frozen": "Generation basis · space follows 3D",
+  "btn_go_spatial_adjust": "Adjust in 3D",
+  "hint_spatial_prompt_editable": "Camera/position/background go here; keep narrative fields story-only"
 }

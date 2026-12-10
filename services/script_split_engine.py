@@ -21,7 +21,11 @@ from copy import deepcopy
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Sequence, Tuple
 
-from config.constant import ScriptSplitConstants, ScriptSplitQcConstants
+from config.constant import (
+    ScriptSplitConstants,
+    ScriptSplitQcConstants,
+    SpatialPromptConstants,
+)
 from config.three_world_binding_constants import ThreeWorldBindingConstants
 from llm.llm_client_factory import get_llm_client
 from llm.script_parser import (
@@ -1593,6 +1597,20 @@ async def _store_parsed_segment(
             step_deadline=step_deadline,
         )
         errors.extend(qc_errors)
+    else:
+        # 空间引用完整性默认跑（storyboard_spatial_prompt_plan.md 附录 B）：
+        # 原来只在 enable_qc=True 时经 _run_enabled_segment_qc 间接执行，
+        # 默认链路从未校验。位置类字段现在由物化器产出，这里校验的就是
+        # 物化结果；纯函数零 LLM 开销，错误走既有重试/强制接纳通道。
+        _spatial_ok, spatial_ref_errors = validate_segment_spatial_references(
+            parsed, registry,
+        )
+        if spatial_ref_errors:
+            errors.extend(
+                dict(error, _qc_round=qc_rounds,
+                     _call_failure_count=call_failure_count)
+                for error in spatial_ref_errors
+            )
     if hard_structure_errors:
         current_qc_round = qc_rounds + 1 if enable_qc else qc_rounds
         hard_structure_errors = [
@@ -3029,6 +3047,39 @@ async def _reconcile_voiceover_and_finalize(task: ScriptSplitTask, final_result:
         summary.get("submitted_count"), summary.get("reused_count"),
         summary.get("skipped_count"), summary.get("failed_count"),
     )
+    # 异步 3D 空间生成（storyboard_spatial_prompt_plan.md P2，D2）：拆分发布完
+    # 即返回，three_scene_code 由后台任务逐镜生成、审核、守卫 patch 写回。
+    # 开关关闭 / 无商业授权 / 无待生成镜时 create_for_storyboard 内部直接跳过。
+    if (
+        SpatialPromptConstants.SPATIAL_3D_ASYNC_ENABLED
+        and SpatialPromptConstants.SPATIAL_PROMPT_ENABLED
+        and task.source_id
+        and str(task.source_type or "") == ScriptSplitConstants.SOURCE_TYPE_STORYBOARD
+    ):
+        try:
+            from services.spatial_3d_task_service import create_for_storyboard
+
+            request_cfg = task.get_request_config()
+            await asyncio.to_thread(
+                create_for_storyboard,
+                int(task.source_id),
+                int(task.user_id or 0),
+                script_split_task_id=int(task.id),
+                auth_token=task.auth_token,
+                request={
+                    "model": request_cfg.get("model"),
+                    "model_id": request_cfg.get("model_id"),
+                    "vendor_id": request_cfg.get("vendor_id"),
+                    "enable_thinking": bool(request_cfg.get("enable_thinking", False)),
+                    "thinking_effort": request_cfg.get("thinking_effort", "medium"),
+                },
+            )
+        except Exception as exc:
+            # 3D 任务入队失败不回滚拆分完成态：用户可手动重试（状态接口可见）
+            logger.error(
+                "task %s 异步 3D 任务入队失败（storyboard=%s）: %s",
+                task.id, task.source_id, exc,
+            )
 
 
 def _merge_segments(segments) -> Dict[str, Any]:
@@ -3786,6 +3837,14 @@ async def _reconcile_desc_sides(
     （fail-open），把剩余时间留给落库与 QC。
     """
     if not _spatial_enabled():
+        return
+    if (
+        SpatialPromptConstants.SPATIAL_3D_ASYNC_ENABLED
+        and SpatialPromptConstants.SPATIAL_PROMPT_ENABLED
+    ):
+        # 异步 3D（D2）：拆分段内没有 three_scene_code 可对齐，描述方位校对
+        # 无投影事实可依据——3D 镜的叙事净化由异步 3D 任务侧承担（见
+        # services/spatial_3d_task_service.py）；非 3D 镜本就没有投影事实。
         return
 
     # desc_side_reconciler 已迁 enterprise 包，经门面 Provider 委托。
