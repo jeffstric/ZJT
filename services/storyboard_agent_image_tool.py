@@ -11,6 +11,7 @@ from services.storyboard_reference_prompt_service import (
     append_reference_legend,
     append_single_frame_guard,
     append_storyboard_visual_suffix,
+    ensure_composition_directive,
 )
 
 logger = logging.getLogger(__name__)
@@ -97,11 +98,15 @@ class StoryboardAgentImageToolExecutor:
         workflow_ratio: str = "",
         forced_reference_urls: Optional[Sequence[str]] = None,
         forced_reference_items: Optional[Sequence[Dict[str, Any]]] = None,
+        composition_directive: str = "",
     ):
         self._delegate = delegate
         self._style = style or ""
         self._generation_snapshot = dict(generation_snapshot or {})
         self._workflow_ratio = str(workflow_ratio or "").strip()
+        # 3D 构图指令（机位投影，画面左右的唯一真源）：Agent 自己写的 prompt 不能
+        # 覆盖它，execute_tool 里固定拼在 prompt 最前面。
+        self._composition_directive = str(composition_directive or "").strip()
         self._forced_reference_urls = [
             str(url).strip()
             for url in (forced_reference_urls or [])
@@ -206,6 +211,13 @@ class StoryboardAgentImageToolExecutor:
             if forced_ratio:
                 args["aspect_ratio"] = forced_ratio
                 snapshot["ratio"] = forced_ratio
+
+            # 构图指令固定拼在 prompt 最前面：Agent 自己写的 prompt 不带机位投影，
+            # 画面左右无从判断（真机 2026-12-10 故事板144分镜3：描述写「沙发左座」，
+            # 成图左右与 3D 机位相反）。Agent 自带的指令行整行换成最新指令。
+            args["prompt"] = ensure_composition_directive(
+                args.get("prompt") or "", self._composition_directive,
+            )
 
             # 先强制参考 URL + 图例，再把画风/构图幂等接到末尾（对齐 generate_image）。
             effective_tool = self._apply_forced_reference_urls(tool_name, args)

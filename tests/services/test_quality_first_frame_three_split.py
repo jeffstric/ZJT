@@ -305,6 +305,9 @@ def test_scene_context_directive_uses_stored_camera(monkeypatch):
     ctx = Svc().scene_context(390)
     assert stored_text in ctx["image_prompt"]
     assert repaired_text not in ctx["image_prompt"]
+    # 构图指令原文随上下文返回：调用方传了 prompt 时由 generate_image 用它补齐
+    assert (ctx["composition_directive"] or "").startswith("【构图指令")
+    assert stored_text in ctx["composition_directive"]
 
 
 def test_generate_image_puts_three_capture_first(monkeypatch):
@@ -351,6 +354,100 @@ def test_generate_image_puts_three_capture_first(monkeypatch):
     # 这里改为断言它们确实不再出现（防止回退）。
     assert "成图的左右以这张图为准" not in (captured["prompt"] or "")
     assert "不改走廊朝向" not in (captured["prompt"] or "")
+
+
+def test_generate_image_prepends_directive_to_caller_prompt(monkeypatch):
+    """调用方传了 prompt（UI 直填 / Agent 命令 / 宫格回退）时构图指令仍必须在最前。
+
+    真机 2026-12-10 故事板144分镜3：UI 直填生图用前端拼的提示词覆盖了后端现拼的
+    image_prompt，构图指令整份丢失，成图左右与 3D 机位相反。
+    """
+    import services.storyboard_agent_cli_service as cli_mod
+
+    svc = StoryboardAgentCliService.__new__(StoryboardAgentCliService)
+    directive = (
+        "【构图指令（以 3D 空间的机位和站位为准）】夏朋捷太太位于画面中偏右、"
+        "爱莉丝·夏朋捷位于画面中偏左。"
+    )
+    captured = {}
+
+    def fake_scene_context(self, scene_id, user_id=None):
+        return {
+            "storyboard": {"world_id": 5, "workflow_ratio": "16:9", "style": ""},
+            "image_prompt": f"{directive}\n分镜3\n中景两人",
+            "composition_directive": directive,
+            "prompt_json": {},
+            "reference_image_items": [],
+        }
+
+    monkeypatch.setattr(cli_mod.StoryboardAgentCliService, "scene_context", fake_scene_context)
+    monkeypatch.setattr(
+        cli_mod.StoryboardAgentCliService, "_check_location_grid_readiness",
+        lambda self, ctx, sequence_mode=None, force_bypass=False: None,
+    )
+    monkeypatch.setattr(cli_mod, "_build_cli_generation_snapshots", lambda *a, **k: {})
+
+    class FakeSubmitter:
+        def text_to_image(self, **kwargs):
+            captured["prompt"] = kwargs.get("prompt")
+            return {"project_ids": [900], "asset_ids": [901], "selected_asset_id": None}
+
+    svc.submitter = FakeSubmitter()
+    monkeypatch.setattr(svc, "_finalize_submission", lambda **kw: {"success": True})
+
+    caller_prompt = (
+        "平视 / 中景，中景：【【夏朋捷太太】】坐扶手沙发左座；"
+        "【【爱莉丝.夏朋捷】】坐右座。"
+    )
+    svc.generate_image(
+        118, 1, auth_token="t", mode="text_to_image",
+        asset_type="first_frame", prompt=caller_prompt,
+    )
+
+    submitted = captured["prompt"] or ""
+    assert submitted.startswith(directive)
+    assert caller_prompt in submitted
+    assert submitted.count("【构图指令") == 1
+
+
+def test_generate_image_without_caller_prompt_keeps_image_prompt(monkeypatch):
+    """不传 prompt（批量补图 / Agent 命令缺省）时仍用含构图指令的 image_prompt。"""
+    import services.storyboard_agent_cli_service as cli_mod
+
+    svc = StoryboardAgentCliService.__new__(StoryboardAgentCliService)
+    image_prompt = "【构图指令（以 3D 空间的机位和站位为准）】夏朋捷太太位于画面中偏右。\n分镜3\n中景两人"
+    captured = {}
+
+    def fake_scene_context(self, scene_id, user_id=None):
+        return {
+            "storyboard": {"world_id": 5, "workflow_ratio": "16:9", "style": ""},
+            "image_prompt": image_prompt,
+            "composition_directive": image_prompt.splitlines()[0],
+            "prompt_json": {},
+            "reference_image_items": [],
+        }
+
+    monkeypatch.setattr(cli_mod.StoryboardAgentCliService, "scene_context", fake_scene_context)
+    monkeypatch.setattr(
+        cli_mod.StoryboardAgentCliService, "_check_location_grid_readiness",
+        lambda self, ctx, sequence_mode=None, force_bypass=False: None,
+    )
+    monkeypatch.setattr(cli_mod, "_build_cli_generation_snapshots", lambda *a, **k: {})
+
+    class FakeSubmitter:
+        def text_to_image(self, **kwargs):
+            captured["prompt"] = kwargs.get("prompt")
+            return {"project_ids": [900], "asset_ids": [901], "selected_asset_id": None}
+
+    svc.submitter = FakeSubmitter()
+    monkeypatch.setattr(svc, "_finalize_submission", lambda **kw: {"success": True})
+
+    svc.generate_image(118, 1, auth_token="t", mode="text_to_image", asset_type="first_frame")
+
+    submitted = captured["prompt"] or ""
+    assert submitted.startswith("【构图指令")
+    assert "中景两人" in submitted
+    assert submitted.count("【构图指令") == 1
 
 
 def test_build_composition_directive_real_chain():

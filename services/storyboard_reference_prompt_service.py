@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 from services.storyboard_spatial.three_code import extract_last_set_camera
 
 from config.constant import (
+    COMPOSITION_DIRECTIVE_PREFIX,
     H3_VOICE_CASTING_NOTE_MARKER,
     H3_VOICE_CASTING_NOTE_MAX_CHARS,
     MAX_VOICE_REFERENCE_AUDIOS,
@@ -83,6 +84,33 @@ def append_scene_no_people_guard(prompt: str) -> str:
     if SCENE_NO_PEOPLE_GUARD_TEXT in body:
         return body
     return f"{body}\n\n{SCENE_NO_PEOPLE_GUARD_TEXT}"
+
+
+def ensure_composition_directive(prompt: Any, directive: Any) -> str:
+    """把 3D 构图指令固定拼在生图提示词最前面，调用方提示词排在它后面。
+
+    构图指令由落库 ``three_scene_code`` 的机位**确定性投影**而来（谁在画面左、
+    谁在画面右、离机位多远、什么朝向档位），是「画面左右以 3D 相机为准」的唯一
+    真源。它不能被调用方自己拼的提示词覆盖掉：UI 直填生图、Agent 命令、宫格失败
+    回退、智能体聊天都曾因为「传了 prompt 就不用后端现拼的 image_prompt」而丢掉
+    构图指令，生图模型只剩描述里的左右词（真机 2026-12-10 故事板144分镜3：
+    描述写「太太坐沙发左座」，成图左右与 3D 机位相反）。
+
+    调用方提示词里自带的指令行（整行以段头开头，含 Agent 自造的「【构图指令…】」）
+    整行剔除后换成最新指令，避免同一提示词出现两份互相矛盾的构图指令。
+
+    ``directive`` 为空（无 3D 空间 / 商业能力不可用）时原样返回调用方提示词。
+    """
+    text = str(prompt or "")
+    directive_text = str(directive or "").strip()
+    if not directive_text:
+        return text
+    body = "\n".join(
+        line
+        for line in text.splitlines()
+        if not line.lstrip().startswith(COMPOSITION_DIRECTIVE_PREFIX)
+    ).strip()
+    return f"{directive_text}\n{body}" if body else directive_text
 
 
 def _as_dict(value: Any) -> Dict[str, Any]:

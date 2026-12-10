@@ -7,6 +7,7 @@ from services.storyboard_reference_prompt_service import (
     build_storyboard_reference_items,
     build_voice_casting_note,
     collect_character_voice_references,
+    ensure_composition_directive,
     extract_speaking_character_ids,
     extract_storyboard_reference_names,
     normalize_character_mention_tokens,
@@ -856,3 +857,44 @@ def test_reference_legend_priority_covers_three_shot_source():
 
     location_only = [{"type": "场景", "name": "305室内", "source_type": "location"}]
     assert "参考图使用优先级" not in append_reference_legend("请生成", location_only)
+
+
+# ---- 构图指令强制注入（2026-12-10 故事板144分镜3：UI 直填生图丢了构图指令，
+#      成图左右与 3D 机位相反；任何入口的最终提示词都必须带机位投影）----
+
+_DIRECTIVE = "【构图指令（以 3D 空间的机位和站位为准）】夏朋捷太太位于画面中偏右、爱莉丝·夏朋捷位于画面中偏左。"
+
+
+def test_ensure_composition_directive_prepends_to_caller_prompt():
+    caller = "平视 / 中景，中景：【【夏朋捷太太】】坐扶手沙发左座；【【爱莉丝.夏朋捷】】坐右座。"
+    result = ensure_composition_directive(caller, _DIRECTIVE)
+
+    assert result == f"{_DIRECTIVE}\n{caller}"
+    assert result.startswith("【构图指令")
+
+
+def test_ensure_composition_directive_replaces_caller_directive_line():
+    """调用方自带旧/自造指令行时整行换成最新指令，同一提示词只留一份。"""
+    stale = "【构图指令（旧机位）】夏朋捷太太位于画面左侧。"
+    caller = f"中景两人\n{stale}\n参考图说明：图1是3D空间构图：本镜机位视角。"
+    result = ensure_composition_directive(caller, _DIRECTIVE)
+
+    assert result.count("【构图指令") == 1
+    assert stale not in result
+    assert result.startswith(_DIRECTIVE)
+    assert "中景两人" in result
+    assert "参考图说明：图1是3D空间构图：本镜机位视角。" in result
+
+
+def test_ensure_composition_directive_without_directive_is_noop():
+    """无 3D 空间 / 商业能力不可用时没有构图指令，调用方提示词原样返回。"""
+    caller = "中景两人"
+    assert ensure_composition_directive(caller, "") == caller
+    assert ensure_composition_directive(caller, None) == caller
+    assert ensure_composition_directive(caller, "   ") == caller
+
+
+def test_ensure_composition_directive_handles_empty_and_directive_only_prompt():
+    assert ensure_composition_directive("", _DIRECTIVE) == _DIRECTIVE
+    assert ensure_composition_directive(None, _DIRECTIVE) == _DIRECTIVE
+    assert ensure_composition_directive(_DIRECTIVE, _DIRECTIVE) == _DIRECTIVE

@@ -95,6 +95,7 @@ from services.storyboard_reference_prompt_service import (
     build_voice_casting_note,
     cameras_match,
     collect_character_voice_references,
+    ensure_composition_directive,
     extract_speaking_character_ids,
     extract_storyboard_reference_names,
     has_3d_composition_reference,
@@ -1212,6 +1213,10 @@ class StoryboardAgentCliService:
             "prompt_json": prompt_json,
             "video_config_json": video_config,
             "image_prompt": image_prompt,
+            # 构图指令原文（未拼进 image_prompt 的调用方提示词由 generate_image
+            # 用它补齐，见 ensure_composition_directive）：智能体聊天生图也按它
+            # 在工具层注入，任何入口的最终提示词都带同一份机位投影。
+            "composition_directive": composition_directive,
             "video_prompt": video_prompt,
             "selected_assets": selected_assets,
             "reference_images": reference_images,
@@ -1257,7 +1262,14 @@ class StoryboardAgentCliService:
         context = self.scene_context(scene_id, user_id=user_id)
         storyboard = context["storyboard"]
         world_id = str(storyboard.get("world_id") or "")
-        prompt_text = prompt or context["image_prompt"]
+        # 构图指令（机位投影，画面左右的唯一真源）任何入口都不能被调用方提示词
+        # 覆盖：调用方传了 prompt 时把构图指令拼在它前面，而不是整份丢弃
+        # （真机 2026-12-10 故事板144分镜3：UI 直填生图丢了构图指令，成图左右
+        # 与 3D 机位相反）。不传 prompt 时 image_prompt 已含构图指令，原样用。
+        prompt_text = (
+            ensure_composition_directive(prompt, context.get("composition_directive"))
+            if prompt else context["image_prompt"]
+        )
         ratio_value = ratio or storyboard.get("workflow_ratio") or "16:9"
         reference_items = list(context.get("reference_image_items") or [])
         prompt_json = context.get("prompt_json") or {}
@@ -1265,7 +1277,8 @@ class StoryboardAgentCliService:
         # 分镜上已存的 scene_background_plate 也不再顶替场景库照片。
         # 3D 机位截图只进图片链路，不进 scene_context（视频 multi_reference 不收这张人偶图）。
         # 有截图时插在参考图首位，场景库照片留在后面。图例为「图1是3D空间构图」。
-        # 文字构图指令仍由 scene_context 拼进 prompt，和这两张图一起用。
+        # 文字构图指令与这两张图一起用：不传 prompt 时已在 image_prompt 里，
+        # 传了 prompt 时已由上面的 ensure_composition_directive 补在最前面。
         three_ref = self._three_shot_ref_item(prompt_json)
         if three_ref:
             reference_items = [

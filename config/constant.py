@@ -444,6 +444,11 @@ IMAGE_DESCRIBE_PREFERRED_MODEL = "doubao-seed-2-0-lite"
 # 提示词拼装侧用这两个标记做确定性字符串判断（不调模型）。
 COMPOSITION_DOOR_STATE_MARKER = "【门窗状态】"
 COMPOSITION_SPACE_STRUCTURE_MARKER = "【空间结构】"
+# 构图指令段头前缀：生成侧（three_composition）据此拼段头；拼装侧据此识别调用方
+# 提示词里自带的指令行（含 Agent 自造的「【构图指令…】」）并整行替换为按当前
+# 落库机位算出的最新指令——构图指令是「画面左右以 3D 相机为准」的唯一真源，
+# 任何入口都不能用自己拼的提示词把它覆盖掉。
+COMPOSITION_DIRECTIVE_PREFIX = "【构图指令"
 
 # ===== 角色生图外观锚点（services/character_appearance_anchor_service.py）=====
 # 多人、外观相似的镜头里，生图模型容易把两个角色画成同一个（身份串味）。
