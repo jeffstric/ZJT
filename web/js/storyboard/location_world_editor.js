@@ -74,6 +74,7 @@
     raf: null,
     busy: false,
     confirmYes: null,
+    confirmNo: null,
     chatPending: false,   // 对话调整请求进行中（允许关闭弹窗，晚到回调按会话作废）
     chatHistory: [],      // 本次打开后的对话 [{role, content}]，给 LLM 理解指代
     chatUndo: [],         // 每次应用对话调整前的代码快照（最多 10 份）
@@ -340,7 +341,11 @@
     document.getElementById('lwe-close-btn').addEventListener('click', requestClose);
     document.getElementById('lwe-close-btn').title = tr('lwe_close_title', '关闭');
     document.getElementById('lwe-overlay').addEventListener('click', requestClose);
-    document.getElementById('lwe-confirm-no').addEventListener('click', hideConfirm);
+    document.getElementById('lwe-confirm-no').addEventListener('click', () => {
+      const onNo = SESSION.confirmNo;
+      hideConfirm();
+      if (typeof onNo === 'function') onNo();
+    });
     document.getElementById('lwe-confirm-yes').addEventListener('click', () => {
       const action = SESSION.confirmYes;
       hideConfirm();
@@ -494,8 +499,9 @@
   }
 
   /** 二次确认条：破坏性动作（删除 / 放弃未保存修改）统一走这里。 */
-  function askConfirm(text, yesLabel, onYes) {
+  function askConfirm(text, yesLabel, onYes, onNo) {
     SESSION.confirmYes = onYes;
+    SESSION.confirmNo = typeof onNo === 'function' ? onNo : null;
     document.getElementById('lwe-confirm-text').textContent = text;
     document.getElementById('lwe-confirm-yes').textContent = yesLabel;
     document.getElementById('lwe-confirm').hidden = false;
@@ -503,6 +509,7 @@
 
   function hideConfirm() {
     SESSION.confirmYes = null;
+    SESSION.confirmNo = null;
     const box = document.getElementById('lwe-confirm');
     if (box) box.hidden = true;
   }
@@ -1388,6 +1395,90 @@
 
       const codeEdit = await import('/js/storyboard/three_scene_code_edit.js');
       if (!isCurrentSession(stamp)) return;
+
+      // 删除桌椅等关联家具前先二次确认：只删除用户明确点名的对象，
+      // 邻近但未点名的桌椅会保留，并在确认文案中列清楚。
+      const relations = codeEdit.findDeleteGroupRelations(baseCode, operations);
+      const confirmation = buildDeleteConfirmation(operations, relations);
+      if (confirmation) {
+        askConfirm(confirmation.text, confirmation.yesLabel, () => {
+          applyChatOperations(stamp, baseCode, operations, codeEdit);
+        }, () => {
+          if (isCurrentSession(stamp)) {
+            setStatus(tr('lwe_chat_delete_cancelled', '已取消删除，未修改任何对象'), 'info');
+          }
+        });
+        setStatus(tr('lwe_chat_delete_confirm_pending',
+          '请确认删除范围；点「取消」不会删除任何对象'), 'warning');
+        return;
+      }
+      await applyChatOperations(stamp, baseCode, operations, codeEdit);
+    } catch (error) {
+      if (isCurrentSession(stamp)) {
+        // 失败轮不进入历史，恢复输入便于重试
+        const last = s.chatHistory[s.chatHistory.length - 1];
+        if (last && last.role === 'user') s.chatHistory.pop();
+        if (input && !input.value) input.value = message;
+        const reason = `${tr('lwe_chat_fail', '调整失败')}: ${(error && error.message) || error}`;
+        appendChatMessage('assistant', reason);
+        setStatus(reason, 'error');
+      }
+    } finally {
+      if (isCurrentSession(stamp)) {
+        s.chatPending = false;
+        setBusy(false);
+        refreshChatControls();
+      }
+    }
+  }
+
+  /** 删除确认：所有能定位到的删除都要确认；有邻近桌椅时额外注明保留对象。 */
+  function buildDeleteConfirmation(operations, relations) {
+    const deletable = relations || [];
+    if (!deletable.length) return null;
+    const grouped = deletable.filter((item) => item.related.length);
+    const deleteTargets = [];
+    const explicitKeys = new Set();
+    for (const item of deletable) {
+      if (item.name && !deleteTargets.includes(item.name)) deleteTargets.push(item.name);
+    }
+    for (const op of operations || []) {
+      if (!op || op.action !== 'delete') continue;
+      explicitKeys.add(String(op.target || ''));
+      explicitKeys.add(String(op.name || ''));
+    }
+    const kept = [];
+    for (const item of grouped) {
+      for (const related of item.related) {
+        // 用户已在 operations 里明确点名删除的关联对象不再列为“保留”
+        if (explicitKeys.has(String(related.target)) || explicitKeys.has(String(related.name))) continue;
+        if (!kept.includes(related.name)) kept.push(related.name);
+      }
+    }
+    const targets = deleteTargets.join('、');
+    const text = kept.length
+      ? tr('lwe_chat_delete_group_confirm',
+        '将删除 {targets}；关联的 {kept} 会保留，不会一起删除。确认继续？',
+        { targets, kept: kept.join('、') })
+      : tr('lwe_chat_delete_confirm',
+        '将删除 {targets}。确认继续？', { targets });
+    return {
+      text,
+      yesLabel: tr('lwe_chat_delete_confirm_yes', '确认删除'),
+    };
+  }
+
+  /** 应用已通过确认的对话操作；等待确认期间代码被手改则拒绝执行。 */
+  async function applyChatOperations(stamp, baseCode, operations, codeEdit) {
+    const s = SESSION;
+    if (!isCurrentSession(stamp)) return;
+    if (readEditorCode() !== baseCode) {
+      setStatus(tr('lwe_chat_code_changed',
+        '等待删除确认期间世界代码已被修改，本次调整已作废，请重新发送指令'), 'warning');
+      return;
+    }
+    setBusy(true);
+    try {
       const result = codeEdit.applyWorldOperations(baseCode, operations);
       if (!result.applied.length) {
         const reason = tr('lwe_chat_target_missing',
@@ -1431,20 +1522,12 @@
       }), 'success');
     } catch (error) {
       if (isCurrentSession(stamp)) {
-        // 失败轮不进入历史，恢复输入便于重试
-        const last = s.chatHistory[s.chatHistory.length - 1];
-        if (last && last.role === 'user') s.chatHistory.pop();
-        if (input && !input.value) input.value = message;
         const reason = `${tr('lwe_chat_fail', '调整失败')}: ${(error && error.message) || error}`;
         appendChatMessage('assistant', reason);
         setStatus(reason, 'error');
       }
     } finally {
-      if (isCurrentSession(stamp)) {
-        s.chatPending = false;
-        setBusy(false);
-        refreshChatControls();
-      }
+      if (isCurrentSession(stamp)) setBusy(false);
     }
   }
 
@@ -1613,6 +1696,7 @@
     responseErrorMessage,
     rewriteAnchorLines,
     summarizeWorldCode,
+    buildDeleteConfirmation,
   };
 
   window.openLocationWorldEditor = openLocationWorldEditor;

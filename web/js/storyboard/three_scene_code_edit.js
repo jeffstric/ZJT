@@ -397,6 +397,50 @@ function findLinkedChairs(calls, tableCall, tableGeometry) {
   return linked;
 }
 
+/**
+ * 删除前分析（供 UI 统一二次确认）：返回所有成功定位的 delete 项。
+ * - 删桌子：related 为邻近椅/凳；
+ * - 删椅子：related 为邻近桌子；
+ * - 其他对象：related 为空，但仍返回该项，UI 一样要弹删除确认。
+ * 只分析关联对象，不扩大实际删除范围。
+ */
+export function findDeleteGroupRelations(code, operations) {
+  const calls = collectWorldCalls(code);
+  const relations = [];
+  for (const op of operations || []) {
+    if (!op || op.action !== 'delete') continue;
+    const call = findWorldCall(calls, op);
+    if (!call) continue;
+    const geometry = callGeometry(call);
+    const isTable = call.kind === 'stage' && TABLE_NAME_RE.test(call.name || '');
+    const isChair = CHAIR_NAME_RE.test(call.name || '');
+    const related = [];
+    if (geometry && isTable) {
+      for (const chair of findLinkedChairs(calls, call, geometry)) {
+        related.push({ kind: chair.call.kind, target: chair.call.key, name: chair.call.name });
+      }
+    } else if (geometry && isChair) {
+      for (const other of calls) {
+        if (other === call || other.kind !== 'stage' || !TABLE_NAME_RE.test(other.name || '')) continue;
+        const otherGeometry = callGeometry(other);
+        if (!otherGeometry) continue;
+        if (Math.abs(otherGeometry.y - geometry.y) > GROUP_LINK_MAX_Y_DELTA) continue;
+        if (aabbGap(otherGeometry, geometry) > GROUP_LINK_MAX_GAP) continue;
+        related.push({ kind: 'stage', target: other.key, name: other.name });
+      }
+    }
+    relations.push({
+      target: call.key,
+      name: call.name,
+      kind: call.kind,
+      isTable,
+      isChair,
+      related,
+    });
+  }
+  return relations;
+}
+
 function jsStringLiteral(value) {
   return `'${String(value == null ? '' : value)
     .replace(/\\/g, '\\\\')

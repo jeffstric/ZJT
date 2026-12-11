@@ -9,7 +9,10 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { applyWorldOperations } from '../js/storyboard/three_scene_code_edit.js';
+import {
+  applyWorldOperations,
+  findDeleteGroupRelations,
+} from '../js/storyboard/three_scene_code_edit.js';
 
 const ANCHORS = [
   "setAnchor('default', 0, 1.6, -4, 0, 1.2, 0, 45);",
@@ -187,6 +190,41 @@ describe('applyWorldOperations - 桌椅成组联动', () => {
     expect(result.code).toContain("makeStage('黑色折叠桌', 1.1, 0.7, 0, 1.2");
     expect(result.code).toContain("makeStage('折叠椅左', 0.5, 0.5, -1.2, 1.2");
     expect(result.code).toContain("makeStage('折叠椅右', 0.5, 0.5, 0.95, 1.2");
+  });
+});
+
+describe('findDeleteGroupRelations（删除前二次确认）', () => {
+  const code = [
+    "makeStage('黑色折叠桌', 1.1, 0.7, 0, 1.2, {h: 0.72, y: 0});",
+    "makeStage('折叠椅左', 0.5, 0.5, -0.95, 1.2, {h: 0.45, y: 0});",
+    "makeStage('折叠椅右', 0.5, 0.5, 0.95, 1.2, {h: 0.45, y: 0});",
+    "makeStage('行道树', 0.35, 0.35, -2.2, 2.2, {h: 4.5, y: 0});",
+  ].join('\n');
+
+  it('删除桌子时列出邻近椅凳（供确认文案提示“会保留”）', () => {
+    const relations = findDeleteGroupRelations(code, [
+      { action: 'delete', kind: 'stage', target: '黑色折叠桌' },
+    ]);
+    expect(relations).toHaveLength(1);
+    expect(relations[0].name).toBe('黑色折叠桌');
+    expect(relations[0].related.map((item) => item.name)).toEqual(['折叠椅左', '折叠椅右']);
+  });
+
+  it('删除椅子时列出邻近桌子', () => {
+    const relations = findDeleteGroupRelations(code, [
+      { action: 'delete', kind: 'stage', target: '折叠椅左' },
+    ]);
+    expect(relations).toHaveLength(1);
+    expect(relations[0].related.map((item) => item.name)).toEqual(['黑色折叠桌']);
+  });
+
+  it('删除非桌椅对象也返回删除项（related 为空），供 UI 统一二次确认', () => {
+    const relations = findDeleteGroupRelations(code, [
+      { action: 'delete', kind: 'stage', target: '行道树' },
+    ]);
+    expect(relations).toHaveLength(1);
+    expect(relations[0].name).toBe('行道树');
+    expect(relations[0].related).toEqual([]);
   });
 });
 
