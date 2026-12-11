@@ -323,3 +323,43 @@ prompt 侧追加 `SCENE_PHOTO_TOPVIEW_USAGE_NOTE`：只提供材质与陈设外�
 - **算力成本**：每个场景新增一次 `edit_image`（location 级一次性）。
 - **`LocationModel.update` 非原子**：并发写 `reference_images` 有覆盖风险（既有风险）。
 - **软停用留死代码**：scene_plate 的 ensure/status API、VL 自检、手性检查无人调用。
+
+## 11. 2026-12-11 真机修复（故事板 155：整批生图没有场景顶视图）
+
+真机现象：故事板 155（世界 316）17 个分镜的首帧（batch 281，14:29）实际传入模型的
+参考图只有 `3D 构图截图 + 3D 鸟瞰 + 角色 + 道具`——**场景项一张都没有**；两个场景的
+顶视图直到 14:43 才触发生成、14:46/14:47 才落库，比生图晚 15~18 分钟。
+
+根因是三条触发路径同时落空（不是链路断裂）：
+
+| 路径 | 落空原因 |
+| --- | --- |
+| B 生图前兜底（前端批量 ensure） | **传参类型错**：`auto_missing_images.js` 把分镜**对象数组**传给 `ensurePhotoTopViewsQuiet(sceneIds)`，它内部 `sceneLocationId` 用 `state.scenes.find(item => item.id === sceneId)` 匹配，对象永远匹配不上 → 全部 skip（就绪 0/0）→ 批量路径从未真正等过/触发过顶视图 |
+| C 注入侧自愈（后端 `generate_image`） | **跨用户提交被拒**：故事板属于 user 2、场景属于 user 111。`generate_photo_top_view_sync` 固定用 `location.user_id` 提交却带请求者令牌，`/api/image-edit` 校验 `user_id_from_token != user_id` → 400「用户ID不匹配」→ 只记一行日志。user 2 的两批（11:59、14:29）没有产生任何顶视图任务，user 111 的三批（11:21、11:32、14:43）各产生一个 |
+| A 入库预生成 | 世界 316 从世界 312 复制而来（原世界同名场景 12-10 15:20 就有顶视图），新世界场景行既没沿用旧条目，入库时也没生成 |
+
+回退后果：没有顶视图 → 回退默认场景照片 → 又被「门状态/空间结构冲突剪枝」摘掉
+（prompt 带【本镜硬约束】即剪枝发生）→ 完全没有场景参考。
+
+### 11.1 改动
+
+1. **前端批量 ensure 传 id**（`web/js/storyboard/auto_missing_images.js`）：
+   `ensurePhotoTopViewsQuiet(topviewTargets.map((scene) => scene.id))`。
+   回归测试 `web/tests/auto_missing_images_photo_topview.test.js`（旧代码下 2/3 用例失败）。
+2. **提交身份改为请求者**（`enterprise/services/storyboard_spatial/scene_photo_topview_service.py`）：
+   `_location_token` 换成 `_submit_identity(location, auth_token) -> (user_id, token)`——
+   令牌属主（请求者）优先，解析失败才回退场景主人（主人令牌 + 主人 id，身份始终一致）。
+   谁触发谁用自己的身份与算力。测试 `enterprise/tests/services/test_scene_photo_topview_identity.py`。
+3. **未就绪给出可见提示**（不再静默降级）：
+   - 后端 `_apply_scene_photo_topview` 返回 `{"status": ready|fallback|skipped|disabled, ...}`，
+     `generate_image` 在 fallback 时把 `scene_photo_topview` 写进提交结果并打 warning 日志；
+     测试 `tests/services/test_scene_photo_topview_injection.py`。
+   - 前端批量（`auto_missing_images.js`）/ 单镜（`events.js`）在 ensure 未就绪时 toast 提示
+     「顶视图尚未就绪，本次生图先回退场景默认照片；后台生成中，下次生图自动生效」。
+
+### 11.2 仍未查清
+
+11:21、11:32 两次（user 111 触发）顶视图都生成成功，但条目没留在
+`location.reference_images`（11:32、14:43 的再次触发说明当时库里没有可用条目）。
+是落库失败还是被后续写 `reference_images` 覆盖，需要服务器日志里的
+`[photo-topview] location=6951 …` 才能定。

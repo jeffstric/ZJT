@@ -1113,7 +1113,7 @@ class StoryboardAgentCliService:
         insert_at: int,
         scene_id: Any = None,
         auth_token: str = "",
-    ) -> None:
+    ) -> Dict[str, Any]:
         """把场景项换成「场景顶视图」（由场景默认照片 AI 生成），就地改 reference_items。
 
         顶视图就绪 → 场景项（默认照片 / 对面图）整项换成顶视图项，插到 insert_at
@@ -1124,9 +1124,13 @@ class StoryboardAgentCliService:
 
         顶视图的 source_type 与 location 分键，后续门状态剪枝（只摘 location）
         不会误删它。
+
+        返回 ``{"status": ready|fallback|skipped|disabled, ...}``：调用方据此把
+        「回退默认照片」回传前端做可见提示——真机 2026-12-11 故事板 155 整批静默
+        回退，门状态剪枝再把默认照片摘掉，用户完全不知道这次生图没有场景参考。
         """
         if not StoryboardFeatureFlags.SCENE_PHOTO_TOPVIEW_ENABLED:
-            return
+            return {"status": "disabled"}
         location_id = ""
         if isinstance(location, dict):
             location_id = str(
@@ -1140,17 +1144,25 @@ class StoryboardAgentCliService:
         topview_url = _public_upload_url((topview_item or {}).get("url"))
         if not topview_item or not topview_url:
             # 回退：保留默认场景照片，并后台补一张顶视图（下次生图即可用上）。
-            if location_id:
-                try:
-                    schedule_auto_generate_photo_top_view(
-                        location_id, auth_token=auth_token
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "[photo-topview] scene=%s 触发后台生成失败（不阻断生图）: %s",
-                        scene_id, exc,
-                    )
-            return
+            if not location_id:
+                return {"status": "skipped"}
+            triggered = True
+            try:
+                schedule_auto_generate_photo_top_view(
+                    location_id, auth_token=auth_token
+                )
+            except Exception as exc:
+                triggered = False
+                logger.warning(
+                    "[photo-topview] scene=%s 触发后台生成失败（不阻断生图）: %s",
+                    scene_id, exc,
+                )
+            logger.warning(
+                "[photo-topview] scene=%s location=%s 场景顶视图未就绪，本次回退默认场景照片"
+                "（可能被门状态剪枝摘掉），后台生成%s",
+                scene_id, location_id, "已触发" if triggered else "触发失败",
+            )
+            return {"status": "fallback", "location_id": location_id}
         # 场景项（默认照片 / 对面图）整项摘掉，换成顶视图项。
         reference_items[:] = [
             item for item in reference_items
@@ -1170,6 +1182,7 @@ class StoryboardAgentCliService:
             "[photo-topview] scene=%s 场景项已替换为场景顶视图: %s",
             scene_id, topview_url,
         )
+        return {"status": "ready", "location_id": location_id, "url": topview_url}
 
     def scene_context(self, scene_id: int, user_id: Optional[int] = None) -> Dict[str, Any]:
         scene, storyboard = self._load_scene_pair(scene_id)
@@ -1462,7 +1475,7 @@ class StoryboardAgentCliService:
         # 顶视图就绪 → 场景项换成顶视图（默认照片不再传）；未就绪/失败 → 回退默认
         # 照片并 fire-and-forget 触发一次后台生成（本次不阻塞，批量/CLI 入口也自愈）。
         # 顶视图的 source_type 与 location 分键，不受下面的门状态剪枝影响。
-        self._apply_scene_photo_topview(
+        photo_topview_state = self._apply_scene_photo_topview(
             reference_items,
             context.get("location"),
             insert_at=insert_at,
@@ -1635,6 +1648,9 @@ class StoryboardAgentCliService:
             submission["missing_characters"] = list(context["missing_characters"])
         if context.get("characters_without_reference"):
             submission["characters_without_reference"] = list(context["characters_without_reference"])
+        # 场景顶视图未就绪（本次回退默认场景照片）同样回传，不再静默降级
+        if photo_topview_state.get("status") == "fallback":
+            submission["scene_photo_topview"] = photo_topview_state
         return submission
 
     def generate_video(
