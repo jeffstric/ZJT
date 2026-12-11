@@ -34,6 +34,7 @@ from utils.media_mapping_util import (
     extract_local_path_from_url,
     ensure_entity_image_mapping,
     ensure_character_image_mapping,
+    is_valid_entity_id,
 )
 
 
@@ -264,6 +265,115 @@ class TestEnsureCharacterImageMapping(unittest.TestCase):
         )
         self.assertEqual(result, 100)
         mock_ensure.assert_called_once()
+
+
+class TestIsValidEntityId(unittest.TestCase):
+    """纯函数校验：mapping 以 (entity_type, source_id, label) 为键，source_id
+    非法时同一 entity_type 下所有媒体共用一个键，「删旧建新」互相覆盖并反复
+    触发七牛上传（2026-12-11 事故）。"""
+
+    def test_positive_int_accepted(self):
+        self.assertTrue(is_valid_entity_id(1))
+        self.assertTrue(is_valid_entity_id(13620))
+
+    def test_numeric_string_accepted(self):
+        self.assertTrue(is_valid_entity_id('42'))
+
+    def test_zero_rejected(self):
+        self.assertFalse(is_valid_entity_id(0))
+
+    def test_negative_rejected(self):
+        self.assertFalse(is_valid_entity_id(-1))
+
+    def test_none_rejected(self):
+        self.assertFalse(is_valid_entity_id(None))
+
+    def test_non_numeric_rejected(self):
+        self.assertFalse(is_valid_entity_id('abc'))
+        self.assertFalse(is_valid_entity_id(''))
+
+    def test_float_truncating_to_zero_rejected(self):
+        self.assertFalse(is_valid_entity_id(0.4))
+
+
+class TestEnsureEntityImageMappingRejectsInvalidEntityId(unittest.TestCase):
+    """回归 2026-12-11 事故：entity_id 非法时必须拒绝，不得建 mapping。
+
+    entity_id=0 会让同一 entity_type 下所有媒体共用 (entity_type, 0, label)，
+    「local_path 不同 → 删旧建新」互相覆盖，图片被反复重新上传七牛云。
+    """
+
+    @patch('utils.cdn_util.CDNUtil')
+    @patch('utils.mime_type.get_mime_type_from_extension', return_value='image/png')
+    @patch('model.media_file_mapping.MediaFileMappingModel')
+    @patch('config.config_util.get_config')
+    def _assert_rejected(self, entity_id, mock_get_config, MockMapping, mock_mime, MockCDN):
+        mock_get_config.return_value = {'server': {'auto_upload_to_cdn': True}}
+        existing = MagicMock()
+        existing.id = 10
+        existing.local_path = 'upload/props/pic/old.png'
+        MockMapping.get_by_entity_and_label.return_value = existing
+
+        result = ensure_entity_image_mapping(
+            user_id=1,
+            image_url='http://localhost:8000/upload/props/pic/new.png',
+            entity_type=4, entity_id=entity_id, label='image'
+        )
+
+        self.assertIsNone(result)
+        # 既不删旧记录，也不建新记录、不触发上传
+        MockMapping.delete_by_local_path.assert_not_called()
+        MockMapping.create.assert_not_called()
+        MockCDN.trigger_cdn_upload.assert_not_called()
+
+    def test_zero_entity_id_rejected(self):
+        self._assert_rejected(0)
+
+    def test_none_entity_id_rejected(self):
+        self._assert_rejected(None)
+
+    def test_negative_entity_id_rejected(self):
+        self._assert_rejected(-1)
+
+    def test_non_numeric_entity_id_rejected(self):
+        self._assert_rejected('abc')
+
+
+class TestUpsertKeepsLastInsertId(unittest.TestCase):
+    """回归 2026-12-11 事故：upsert 的更新分支必须带 id = LAST_INSERT_ID(id)。
+
+    MySQL 在 ON DUPLICATE KEY UPDATE 更新已有行时不刷新 LAST_INSERT_ID()，
+    execute_insert() 取到的 lastrowid 是连接上一次的值——本项目用 DBUtils
+    连接池（连接复用），实测恒为 0。调用方把 0 当实体 ID，CDN mapping 因此
+    按 (entity_type, 0, label) 互相「删旧建新」，同一批图片被反复上传。
+    """
+
+    _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+    def _upsert_sql_blocks(self, rel_path):
+        import re
+        with open(os.path.join(self._PROJECT_ROOT, rel_path), encoding='utf-8') as f:
+            src = f.read()
+        blocks = re.findall(r'sql = """(.*?)"""', src, re.S)
+        return [b for b in blocks if 'ON DUPLICATE KEY UPDATE' in b]
+
+    def _assert_upsert_keeps_id(self, rel_path):
+        blocks = self._upsert_sql_blocks(rel_path)
+        self.assertEqual(len(blocks), 1, f'{rel_path} 应恰好有一个 upsert SQL 块')
+        self.assertIn(
+            'id = LAST_INSERT_ID(id)', blocks[0],
+            f'{rel_path} 的更新分支缺少 id = LAST_INSERT_ID(id)，'
+            f'更新已有行时 lastrowid 会是 0',
+        )
+
+    def test_props_upsert_keeps_last_insert_id(self):
+        self._assert_upsert_keeps_id('model/props.py')
+
+    def test_character_upsert_keeps_last_insert_id(self):
+        self._assert_upsert_keeps_id('model/character.py')
+
+    def test_location_upsert_keeps_last_insert_id(self):
+        self._assert_upsert_keeps_id('model/location.py')
 
 
 # 恢复 sys.modules

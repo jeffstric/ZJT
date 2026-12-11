@@ -212,6 +212,14 @@ class CharacterModel:
 
         Returns:
             Record ID (inserted or existing)
+
+        注意：ON DUPLICATE KEY UPDATE 的更新分支必须保留 `id = LAST_INSERT_ID(id)`。
+        MySQL 在更新已有行时不刷新 LAST_INSERT_ID()，execute_insert() 取到的
+        lastrowid 会是连接上一次的值——本项目用 DBUtils 连接池（连接复用），
+        实测恒为 0。调用方把 0 当实体 ID 用会引发连锁故障：2026-12-11 事故中
+        角色 entity_id 恒为 0，CDN mapping 按 (entity_type, source_id, label)
+        互相「删旧建新」，同一批图片/语音被反复上传七牛云。写法与
+        model/chat_messages.py 的幂等插入一致。
         """
         # 长度限制验证
         if len(name) > 255:
@@ -260,6 +268,7 @@ class CharacterModel:
              source, user_id)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON DUPLICATE KEY UPDATE
+                id = LAST_INSERT_ID(id),
                 age = VALUES(age),
                 identity = VALUES(identity),
                 appearance = VALUES(appearance),

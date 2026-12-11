@@ -243,6 +243,37 @@ Windows 本机/无共享卷环境从来没有音频文件。此前 §4 的 AIGC 
 穿越 URL 拒绝/显式超时常量、挂点三分支切换语义、真实
 `resolve_upload_url_to_local_path` 映射与穿越拒绝）。
 
+### 9. upsert 返回 0 导致 CDN mapping 互相覆盖（2026-12-11 修复）
+
+**现象**：`submit-to-database` 反复调用时，同一批道具/角色图片被反复上传七牛云
+（当日 27885 次上传，去重后仅 512 个文件，单文件最高 463 次）。
+
+**根因链**：
+
+1. `PropsModel` / `CharacterModel` / `LocationModel` 的 `create_or_update` 用
+   `INSERT ... ON DUPLICATE KEY UPDATE` + `execute_insert()` 取 `cursor.lastrowid`。
+   MySQL 在**更新已有行**时不刷新 `LAST_INSERT_ID()`，而本项目用 DBUtils 连接池
+   （连接复用），`lastrowid` 实测恒为 **0**。
+2. `api/script_writer.py` 把这个 0 当 `entity_id` 传给 `ensure_entity_image_mapping`。
+   该函数以 `(entity_type, source_id, label)` 为键，local_path 不同即「删旧建新」，
+   于是同一 entity_type 下的所有媒体共用 `(entity_type, 0, label)`、互相删除。
+3. 上传完成时 `update_cloud_path` 找不到已被删除的记录 → `affected rows: 0`，
+   文件永远无法标记为已上传，下一轮调用重新创建 mapping 并重新上传。
+
+**修复**：
+
+- 三个 `create_or_update` 的 `ON DUPLICATE KEY UPDATE` 增加 `id = LAST_INSERT_ID(id)`，
+  让更新分支也返回真实主键（写法与 `model/chat_messages.py` 的幂等插入一致）。
+- `utils/media_mapping_util.py` 新增纯函数 `is_valid_entity_id()`，
+  `ensure_entity_image_mapping` 创建 mapping 前校验 `entity_id > 0`，非法直接跳过
+  并记 warning——宁可少一条 mapping，也不让脏键污染映射表。
+
+**回归测试**：`tests/utils/test_media_mapping_util.py`（`TestIsValidEntityId` 7 例、
+`TestUpsertKeepsLastInsertId` 3 例、`TestEnsureEntityImageMappingRejectsInvalidEntityId` 4 例）。
+
+**遗留**：`POST /api/submit-to-database` 的调用方（内网 `192.168.10.187`）仍会反复
+提交整批数据。本修复只消除重复上传，不消除无效调用，需另行排查调用方。
+
 ## 生效链路
 
 ```

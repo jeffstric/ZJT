@@ -164,6 +164,12 @@ class LocationModel:
 
         Returns:
             Record ID (inserted or existing)
+
+        注意：ON DUPLICATE KEY UPDATE 的更新分支必须保留 `id = LAST_INSERT_ID(id)`。
+        MySQL 在更新已有行时不刷新 LAST_INSERT_ID()，execute_insert() 取到的
+        lastrowid 会是连接上一次的值——本项目用 DBUtils 连接池（连接复用），
+        实测恒为 0，调用方会拿到 0 当实体 ID。写法与 model/chat_messages.py
+        的幂等插入一致（2026-12-11 道具/角色同类缺陷修复时一并对齐）。
         """
         reference_images_str = json.dumps(reference_images, ensure_ascii=False) if reference_images else None
         sql = """
@@ -171,6 +177,7 @@ class LocationModel:
             (world_id, name, user_id, parent_id, reference_image, reference_images, description, plot_role)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             ON DUPLICATE KEY UPDATE
+                id = LAST_INSERT_ID(id),
                 parent_id = VALUES(parent_id),
                 reference_image = VALUES(reference_image),
                 reference_images = VALUES(reference_images),
