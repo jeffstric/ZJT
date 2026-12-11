@@ -22,7 +22,8 @@ DB 角色全名 "卢卡莫德里奇"
      → 3 轮重试（每轮都反馈了正确名字）LLM 仍大概率写简称
      → 任务 paused，resume 清零重试仍复现，用户难以脱困
   → 即使绕过校验，生图阶段：_resolve_prompt_characters 提取"莫德里奇"
-     → CharacterModel.get_by_name(world_id, "莫德里奇") 精确等值查询
+     → CharacterModel.get_by_name(world_id, "莫德里奇") 按 name_key 完整匹配（不做子段匹配，
+       见 [角色名匹配键](character_name_key_design.md)）
      → 查不到（DB 只有"卢卡莫德里奇"）→ 角色参考图静默丢失
      → 生图无该角色形象（静默劣化，不报错）
 ```
@@ -113,7 +114,7 @@ final_result_json                  prompt_payload        prompt_json
 
 `services/storyboard_agent_cli_service.py`：
 - `_resolve_prompt_characters`（:3354）：从 `【【名】】` 提取名字 →
-  `CharacterModel.get_by_name` 精确等值反查 DB → 拿角色记录（含参考图）。
+  `CharacterModel.get_by_name` 按 name_key 完整匹配反查 DB → 拿角色记录（含参考图）。
 - 查不到则**静默跳过**，角色既无参考图也不进图例（静默劣化，不报错）。
 
 改造后这些环节**保持不变**——它们消费的是已重拼的正确全名文本，自然受益，
@@ -229,9 +230,10 @@ if actual_name != expected_name:
 无法走 ID 反查重拼。此时：
 - **保留** `services/storyboard_reference_prompt_service.py:253-271`
   `extract_storyboard_reference_names`（基于 `【【...】】` regex 抽名字）
-  + `CharacterModel.get_by_name` 精确反查路径，作为兜底。
-- 行为与改造前**完全一致**：名字对得上则挂参考图，对不上则静默跳过
-  （参考图缺失），**不引入新回归**。
+  + `CharacterModel.get_by_name` 按 name_key 完整匹配反查路径，作为兜底。
+- 名字对得上则挂参考图，对不上则静默跳过（参考图缺失），**不引入新回归**；
+  2026-12-11 起 `get_by_name` 改为按 name_key 完整匹配——标点/空白差异不再查不到，
+  简称仍查不到，见 [角色名匹配键](character_name_key_design.md)。
 
 不强制迁移这类数据——它们在旧逻辑下能跑（生图可能丢角色形象，但本就是
 现状），新逻辑不触碰它们。
