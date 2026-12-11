@@ -810,10 +810,17 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
   体块世界，供分镜定位用，不是精确测绘。真机两次生成（同一张照片）进深都
   估成 9 米（拆分上提的旧世界是 6 米），左右手性两次都正确。尺寸明显不对时
   在编辑器里改代码或拖锚点。
-- **生成的左右手性依赖提示词契约**：照片左 = +X 的映射写在
-  `THREE_SCENE_CODE_REQUIREMENTS` 与 `scene_ref_image_caption` 里（单一真源，
-  `world_chirality_convention.md`）。改这两处文案时生成与拆分会同时变——
-  这是刻意的，两边不许分叉。
+- **生成提示词已从 0 重写（2026-12-11）**：场景 3D 空间生成不再沿用「任务包装 +
+  拆分首镜条款 `THREE_SCENE_CODE_REQUIREMENTS`（1 万字，约 64% 讲分镜的角色/
+  道具/站位/景别/画面描述）」，改为自包含的**四步工作法**提示词
+  （读照片定墙和相机 → 逐件判贴墙 → 定尺度 → 写代码），并要求模型先在
+  `layout` 字段逐件写明贴墙判断与依据、再写 `three_scene_code`（解析器只取代码，
+  `layout` 可落库做诊断）。也不带 `scene_ref_image_caption`——那份文案里的
+  「照片左物体 x 为正」画面平面映射是 world320 楼梯离墙 0.6~1.0 米事故的根源。
+  拆分链路仍用 `THREE_SCENE_CODE_REQUIREMENTS` 与 `scene_ref_image_caption`，
+  两者互不影响。详见企业包
+  `enterprise/doc/location_3d_space_generation.md` §12.10（精简版）与 §12.11
+  （从 0 重写版，含 A/B 实测：门位置 0/6 错、房间宽 3.0~3.6m、楼梯贴墙 4/6）。
 - **生成必须用支持视觉的模型**：世界默认对话模型不支持视觉时回退首选 VL
   （`IMAGE_DESCRIBE_PREFERRED_*`），一个可用视觉模型都没有则 400
   `no_vl_model`。
