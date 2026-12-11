@@ -2569,6 +2569,18 @@ class ScriptSplitConstants:
     PLAN_CHECKPOINT_CONFIG_KEY = "_plan_checkpoint"
     # 单段拆分失败的最大重试次数（同一边界重试当前段）
     SEGMENT_MAX_RETRIES = 3
+    # 单段全生命周期尝试次数硬上界（纵深防御，2026-12-11）。
+    # attempt_count 由 save_failure 每次落库 +1，且 resume 不归零（见
+    # ScriptSplitSegmentModel.reset_retry_budget），是唯一单调递增的计数器。
+    # 正常单周期上界 ≈ SEGMENT_MAX_RETRIES(3) + qc_max_rounds(≤5) +
+    # CHARACTER_PROMPT_VALIDATION_MAX_RETRIES(3) + STALE_SEGMENT_MAX_RECOVERIES(3)
+    # ≈ 14，这里取约 2 倍余量。
+    # 背景：2026-12-11 事故——任务 345 的「空间回看已完成」恢复分支把 QC 轮次
+    # 写死为 0，_qc_round 永远停在 1，既触发不了强制接纳（qc_max_rounds）也触发
+    # 不了重试上限（_call_failure_count 恒为 0），段保持 failed 被每个 tick 重新
+    # 领取，单段重试 8397 次、烧掉 2992 算力。本上界保证任何计数器失灵时最多
+    # 再付 30 次 LLM 调用的代价就暂停，而不是无限付费。
+    SEGMENT_ATTEMPT_HARD_LIMIT = 30
     # 角色名称/图片提示词/视频提示词硬契约失败后的当前段定向修复次数。
     # 与可选 QC 独立；达到上限后必须暂停，禁止强制接纳非法候选。
     CHARACTER_PROMPT_VALIDATION_MAX_RETRIES = 3
@@ -2757,6 +2769,8 @@ class ScriptSplitConstants:
     ERROR_SEGMENT_MAX_RETRIES = "segment_max_retries"
     ERROR_SEGMENT_REPEATEDLY_INTERRUPTED = "segment_repeatedly_interrupted"
     ERROR_CHARACTER_PROMPT_CONTRACT_INVALID = "character_prompt_contract_invalid"
+    # 单段全生命周期尝试次数达到 SEGMENT_ATTEMPT_HARD_LIMIT（纵深防御）。
+    ERROR_SEGMENT_ATTEMPT_LIMIT = "segment_attempt_limit"
 
     # 不可恢复终态：进入后释放 active_key（置 NULL），允许同来源新建任务
     TERMINAL_STATUSES = (
@@ -2780,6 +2794,10 @@ class ScriptSplitConstants:
         # 合并阶段实体身份冲突：根治后正常不触发（renumber 自动归并）；
         # 一旦触发说明规划真源级异常，盲目 resume 必然死循环，需 force 排查。
         "quality_merge_invalid",
+        # 单段全生命周期尝试次数触顶（SEGMENT_ATTEMPT_HARD_LIMIT）。attempt_count
+        # 在 resume 时不归零，盲目 resume 只会继续累加并再次触顶，需 force 排查
+        # 该段反复失败的根因（模型/剧本/校验规则）。
+        "segment_attempt_limit",
     )
     # waiting_auth 特殊：根因是 token 过期，resume 时带新 auth_token 即可解除；
     # 不带新 token 调 resume 会被拦截，要求先 /api/agent-auth/exchange 换取。
