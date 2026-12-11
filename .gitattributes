@@ -6,3 +6,7 @@
 # （中文注释 UTF-8 字节错位产生乱码；if(...)括号块内 token 被截断当成命令执行）
 *.bat text eol=crlf
 *.cmd text eol=crlf
+
+# location_world_editor.js 历史上以 CRLF 入库；关闭行尾规范化，
+# 避免 autocrlf 在每次修改时把整文件变成行尾 diff；CRLF 不算行尾空白。
+web/js/storyboard/location_world_editor.js -text whitespace=cr-at-eol

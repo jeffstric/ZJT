@@ -1090,6 +1090,64 @@ def parse_stage_blocks(code: Any) -> List[Dict[str, Any]]:
     return boxes
 
 
+_PROP_OPT_ID_RE = re.compile(
+    r"(?<![A-Za-z0-9_$])id\s*:\s*(['\"])([^'\"]+)\1"
+)
+
+
+def parse_prop_blocks(code: Any) -> List[Dict[str, Any]]:
+    """解析布景世界中的全部 ``makeProp`` 物件（对话调整对象清单用）。
+
+    返回 ``[{'name', 'id', 'key', 'x', 'z', 'y'}]``：
+    - ``name``：首参显示名；
+    - ``id``：options.id（没有则空串）；
+    - ``key``：沙箱注册键（options.id || 首参），与前端 ``propKey`` 同口径；
+    - ``x/z``：落点；``y``：外形高度（缺省 0.3，与沙箱 makeProp 默认一致）。
+
+    只认规范的字符串首参与至少两个位置数值；解析失败的调用忽略（fail-open）。
+    手持 ``makeProp`` 也会列出—— location 世界正常不含手持件，若历史数据里
+    混有，对话清单仍可看到，但前端只改 location 世界代码中的原调用。
+    """
+    props: List[Dict[str, Any]] = []
+    text = normalize_three_scene_code(code)
+    for match in re.finditer(r"(?<![A-Za-z0-9_$])makeProp\s*\(", text or ""):
+        open_index = match.end() - 1
+        close_index = _matching_paren(text, open_index)
+        if close_index is None:
+            continue
+        call_args = text[open_index + 1: close_index]
+        name_match = _STRING_ARG_RE.search(call_args)
+        name = name_match.group(0)[1:-1] if name_match else ""
+        if not name:
+            continue
+        args_text = _args_after_name(call_args)
+        brace_index = _top_level_brace_index(args_text)
+        if brace_index is None:
+            positional_text, options_text = args_text, ""
+        else:
+            positional_text = args_text[:brace_index]
+            options_text = args_text[brace_index:]
+        nums = NUM_RE.findall(positional_text)
+        if len(nums) < 2:
+            continue
+        try:
+            x, z = float(nums[0]), float(nums[1])
+        except (TypeError, ValueError):
+            continue
+        id_match = _PROP_OPT_ID_RE.search(options_text)
+        prop_id = id_match.group(2) if id_match else ""
+        y_value = _stage_option_number(options_text, "y")
+        props.append({
+            "name": name,
+            "id": prop_id,
+            "key": prop_id or name,
+            "x": x,
+            "z": z,
+            "y": 0.3 if y_value is None else y_value,
+        })
+    return props
+
+
 def _stage_geometry_from_world(world_code: str) -> List[Dict[str, Any]]:
     """从布景代码提取体块几何（XZ 包围盒素材）：makeStage 参数
     ('名', 宽, 深, x, z, {h, y})。解析失败的调用忽略（fail-open）。
