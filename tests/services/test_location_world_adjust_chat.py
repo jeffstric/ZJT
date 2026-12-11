@@ -1,0 +1,126 @@
+# -*- coding: utf-8 -*-
+"""场景 3D 对话调整：对象清单、target 白名单、数值 clamp 与 JSON 提取测试。"""
+import json
+
+from services.storyboard_spatial.location_world_adjust_chat import (
+    build_adjust_user_content,
+    build_object_digest,
+    normalize_history,
+    normalize_operations,
+    parse_adjust_json,
+)
+
+WORLD = """
+startScene('咖啡店');
+makeStage('地面', 8, 6, 0, 0, {h: 0.06, y: 0});
+makeStage('左墙', 0.2, 6, -4, 0, {h: 3.2});
+makeProp('咖啡桌', 1.2, 0.5, {id: 'fixture_table', y: 0.4, build: (holder) => {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 0.08, 0.6));
+  holder.add(mesh);
+}});
+makeProp('纸箱', -2, 1.5, {y: 0.2, shape: 'box'});
+setAnchor('default', 0, 1.6, -4, 0, 1.2, 0, 45);
+"""
+
+
+def test_digest_lists_stages_and_props_with_canonical_targets():
+    digest, objects = build_object_digest(WORLD)
+    kinds = {(item['kind'], item['target']) for item in objects}
+    assert ('stage', '地面') in kinds
+    assert ('stage', '左墙') in kinds
+    assert ('prop', 'fixture_table') in kinds
+    # 无 options.id 的道具用首参作为注册键
+    assert ('prop', '纸箱') in kinds
+    assert 'fixture_table' in digest and '咖啡桌' in digest
+    table = next(item for item in objects if item['target'] == 'fixture_table')
+    assert table['x'] == 1.2 and table['z'] == 0.5 and table['y'] == 0.4
+    floor = next(item for item in objects if item['target'] == '地面')
+    assert floor['width'] == 8 and floor['depth'] == 6 and floor['h'] == 0.06
+
+
+def test_reference_frame_default_anchor_makes_right_plus_x():
+    content = build_adjust_user_content('把桌子向右移 1 米', WORLD)
+    assert 'right=(x=1.00, z=' in content
+    assert 'forward=(x=0.00, z=1.00)' in content
+    assert '把桌子向右移 1 米' in content
+
+
+def test_move_and_delete_require_existing_target_and_clamp_coordinates():
+    ops, ignored = normalize_operations([
+        {'action': 'move', 'kind': 'prop', 'target': 'fixture_table', 'x': 100, 'z': -100},
+        {'action': 'delete', 'kind': 'stage', 'target': '左墙'},
+        {'action': 'delete', 'kind': 'prop', 'target': '不存在的对象'},
+        {'action': 'move', 'kind': 'prop', 'target': 'fixture_table'},
+    ], WORLD)
+    assert ignored == 2
+    assert ops[0] == {
+        'action': 'move', 'kind': 'prop', 'target': 'fixture_table', 'name': '咖啡桌',
+        'x': 30.0, 'z': -30.0,
+    }
+    assert ops[1]['action'] == 'delete' and ops[1]['target'] == '左墙'
+    # 没有任何坐标/高度的 move 被忽略
+
+
+def test_move_by_display_name_is_allowed():
+    ops, _ = normalize_operations([
+        {'action': 'move', 'kind': 'prop', 'target': '纸箱', 'x': -1, 'z': 0},
+    ], WORLD)
+    assert len(ops) == 1 and ops[0]['target'] == '纸箱'
+
+
+def test_add_only_accepts_prop_and_rejects_stage():
+    ops, ignored = normalize_operations([
+        {'action': 'add', 'kind': 'stage', 'name': '台阶', 'x': 0, 'z': 3,
+         'width': 4, 'depth': 1.2, 'h': 0.18},
+        {'action': 'add', 'kind': 'prop', 'name': '绿植', 'x': 2, 'z': 1,
+         'shape': 'unknown'},
+        {'action': 'add', 'kind': 'prop', 'name': '重复 id', 'x': 0, 'z': 0,
+         'id': 'fixture_table'},
+    ], WORLD)
+    # 新增物块（makeStage）已下线：该操作被忽略，其余 prop 新增保留
+    assert ignored == 1
+    assert len(ops) == 2
+    assert ops[0]['kind'] == 'prop'
+    assert ops[0]['shape'] == 'box' and ops[0]['y'] == 0.3
+    # 与现有注册键冲突的 id 不采纳（前端会自动分配唯一 id）
+    assert 'id' not in ops[1]
+
+
+def test_operation_count_is_capped():
+    raw = [{'action': 'delete', 'kind': 'stage', 'target': '左墙'} for _ in range(20)]
+    ops, ignored = normalize_operations(raw, WORLD)
+    # 同名目标不做去重，但总数受上限保护
+    from config.constant import LOCATION_WORLD_ADJUST_MAX_OPERATIONS
+    assert len(ops) == LOCATION_WORLD_ADJUST_MAX_OPERATIONS
+    assert ignored == 20 - LOCATION_WORLD_ADJUST_MAX_OPERATIONS
+
+
+def test_parse_adjust_json_from_fenced_block():
+    payload = {
+        'operations': [
+            {'action': 'move', 'kind': 'prop', 'target': 'fixture_table', 'x': 2, 'z': 1},
+        ],
+        'reason': '已移动咖啡桌',
+    }
+    content = f'```json\n{json.dumps(payload, ensure_ascii=False)}\n```'
+    parsed = parse_adjust_json(content, WORLD)
+    assert parsed is not None
+    assert parsed['reason'] == '已移动咖啡桌'
+    assert parsed['operations'][0]['x'] == 2
+
+
+def test_parse_adjust_json_returns_none_on_garbage():
+    assert parse_adjust_json('not json at all', WORLD) is None
+
+
+def test_normalize_history_keeps_only_roles_and_recent_turns():
+    history = [
+        {'role': 'system', 'content': 'ignore me'},
+        {'role': 'user', 'content': '第一轮'},
+        {'role': 'assistant', 'content': '好的'},
+    ]
+    assert normalize_history(history) == [
+        {'role': 'user', 'content': '第一轮'},
+        {'role': 'assistant', 'content': '好的'},
+    ]
+    assert normalize_history('bad') == []

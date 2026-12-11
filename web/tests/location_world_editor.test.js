@@ -18,6 +18,7 @@ const {
     responseErrorMessage,
     rewriteAnchorLines,
     summarizeWorldCode,
+    buildDeleteConfirmation,
 } = window.__lweInternals;
 
 describe('initialOrbitTheta（编辑器初始视角从 0° 照片机位一侧看进房间）', () => {
@@ -326,5 +327,41 @@ describe('location world editor generate request', () => {
         await window.LocationWorldEditor.generate({ locationId: 10 });
         expect(fetchMock.mock.calls[0][1].headers.Authorization).toBeUndefined();
         expect(JSON.stringify(fetchMock.mock.calls[0][1].headers)).not.toContain('undefined');
+    });
+});
+
+describe('buildDeleteConfirmation（对话删除统一二次确认）', () => {
+    it('普通物件删除也返回确认信息', () => {
+        const info = buildDeleteConfirmation(
+            [{ action: 'delete', target: '行道树', name: '行道树' }],
+            [{ name: '行道树', related: [] }],
+        );
+        expect(info).toBeTruthy();
+        expect(info.text).toContain('行道树');
+        expect(info.yesLabel).toBeTruthy();
+    });
+
+    it('找不到任何可删除对象时不弹确认（后续会提示未找到）', () => {
+        const info = buildDeleteConfirmation(
+            [{ action: 'delete', target: '不存在的对象' }],
+            [],
+        );
+        expect(info).toBeNull();
+    });
+
+    it('桌椅删除确认列出会保留的关联椅子', () => {
+        const info = buildDeleteConfirmation(
+            [{ action: 'delete', target: '黑色折叠桌', name: '黑色折叠桌' }],
+            [{
+                name: '黑色折叠桌',
+                related: [
+                    { target: '折叠椅左', name: '折叠椅左' },
+                    { target: '折叠椅右', name: '折叠椅右' },
+                ],
+            }],
+        );
+        expect(info.text).toContain('黑色折叠桌');
+        expect(info.text).toContain('折叠椅左');
+        expect(info.text).toContain('折叠椅右');
     });
 });
