@@ -154,6 +154,30 @@ async def _run_with_lease_heartbeat(task, worker_id: str) -> None:
         _record_gather_exceptions(heartbeat_results, "script_split heartbeat")
 
 
+async def _release_generating_segments(task_id: int) -> None:
+    """确定性暂停（TaskPaused / WaitingAuth）后清掉 generating 残留。
+
+    走到这两个分支时单步已抛出暂停异常、没有在途调用，但触发暂停的段状态仍
+    是入口写入的 generating；不还原会在下一 tick 被僵尸段回收误计为一次
+    「生成中断」。失败只记日志，不影响任务状态流转。
+    """
+    try:
+        released = await asyncio.wait_for(
+            asyncio.to_thread(
+                ScriptSplitSegmentModel.release_generating_segments,
+                task_id,
+            ),
+            timeout=ScriptSplitConstants.LEASE_RENEW_DB_TIMEOUT_SECONDS,
+        )
+    except Exception:
+        logger.exception("task %s release generating segments failed", task_id)
+        return
+    if released:
+        logger.info(
+            "task %s 暂停后还原 %d 个残留 generating 段", task_id, released,
+        )
+
+
 async def process_script_split_tasks() -> None:
     """单次 tick：领取并推进一个任务的一个步骤。"""
     task = await asyncio.to_thread(
@@ -195,6 +219,7 @@ async def process_script_split_tasks() -> None:
     except engine.CancelledByUser:
         _transition_to_cancelled(task.id)
     except engine.WaitingAuth:
+        await _release_generating_segments(task.id)
         ScriptSplitTaskModel.update_status(
             task.id, ScriptSplitConstants.STATUS_WAITING_AUTH,
             last_error_code="waiting_auth",
@@ -202,6 +227,7 @@ async def process_script_split_tasks() -> None:
         )
         logger.info("task %s 进入 waiting_auth", task.id)
     except engine.TaskPaused as e:
+        await _release_generating_segments(task.id)
         ScriptSplitTaskModel.update_status(
             task.id, ScriptSplitConstants.STATUS_PAUSED,
             last_error_code=e.code,

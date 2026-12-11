@@ -87,7 +87,8 @@
 | 2.1.9 | `claim_next_task` 租约抢占 | 多条 queued 任务、`lease_until IS NULL` | 事务 + `FOR UPDATE`，仅一条被认领、写 `worker_id`/`lease_until` | `DatabaseTestCase`，注意并发场景用单线程模拟 `lease_until` 判定 |
 | 2.1.10 | `get_all` / `get_completed` 必须 `fetch_all=True` | 已有若干 segment 检查点 | 显式 `fetch_all=True` 时返回真实列表；不传时 `execute_query()` 默认不抓取 → 返回空列表（**回归保护，防 `invalid_segment_checkpoint_state` 误报**） | `DatabaseTestCase`；这是设计文档强调的高危点 |
 | 2.1.11 | `to_public_status` 不泄露 token | 任一任务记录 | 返回 dict 中**不含** `auth_token`、`final_result_json`（大字段走 result 端点） | 纯函数，直接调 |
-| 2.1.12 | `reset_retry_budget` 行为 | 一个 failed 段（含候选 JSON） | `_call_failure_count` 与 `_qc_round` 归零，**保留** `parsed_result_json`（候选 JSON）作为修复上下文 | `DatabaseTestCase` |
+| 2.1.12 | `reset_retry_budget` 行为 | 多个未完成段（有/无候选 JSON 混合，含并行耗尽的段） | 无候选段 `_call_failure_count` / `_qc_round` / `_stale_recovery_count` 归零并写回 `pending`，**保留** `parsed_result_json`（候选 JSON）作为修复上下文；`preserve_exhausted_budget=True` 时有候选段保持不动 | mock `get_all_uncompleted` + `execute_update`（`tests/model/test_script_split_segment.py`） |
+| 2.1.13 | `release_generating_segments` 行为 | 任务下存在 `generating` 段（确定性暂停后） | 只把 `generating` 翻成 `failed`，不改 `validation_errors` / `parsed_result_json` / `attempt_count`，返回受影响行数 | mock `execute_update`（`tests/model/test_script_split_segment.py`） |
 
 ### 2.2 剧本分段规划（`services/script_split_planner.py` / `registry.py` / `strategy.py`）
 

@@ -329,7 +329,9 @@ strict_json: bool = False
 
 > **租约与僵尸段：** 任务租约在 claim 时写入、步结束时 `release_lease`；**正常运行中当前不会自动续租**（`renew_lease` 未接入调度路径）。段状态卡在 `generating` 时效果模式 ready 不会调度，可导致 UI 假进度而 llm 无新日志。详见 [任务租约与僵尸段回收](./script_split_lease_and_stale_segment_recovery.md)。
 
-用户点击继续后根据持久化检查点恢复：已有最终结果或发布阶段错误恢复到 `publishing`；已有分段计划恢复到 `generating`，只重试当前失败段；尚无计划才恢复到 `queued` 重新规划。对于因重试耗尽进入 `paused` 的生成阶段任务，若当前段已有 `parsed_result_json`，恢复动作保留耗尽计数，使下一 tick 直接强制接纳该候选；只有没有可解析候选时，才把当前未完成段的 `_qc_round` 和 `_call_failure_count` 重置为 0，开启新的重试周期。`parsed_result_json`、错误反馈和全生命周期 `attempt_count` 始终保留用于定向修复与诊断。显式的零值计数不会再被历史 `attempt_count` 覆盖。重试提示要求模型重新输出当前段完整 JSON，不输出 diff。
+用户点击继续后根据持久化检查点恢复：已有最终结果或发布阶段错误恢复到 `publishing`；已有分段计划恢复到 `generating`，只续跑未完成段；尚无计划才恢复到 `queued` 重新规划。对于因重试耗尽进入 `paused` 的生成阶段任务，若当前段已有 `parsed_result_json`，恢复动作保留耗尽计数，使下一 tick 直接强制接纳该候选；没有可解析候选的段则把 `_qc_round` 和 `_call_failure_count` 重置为 0，开启新的重试周期。`parsed_result_json`、错误反馈和全生命周期 `attempt_count` 始终保留用于定向修复与诊断。显式的零值计数不会再被历史 `attempt_count` 覆盖。重试提示要求模型重新输出当前段完整 JSON，不输出 diff。
+
+**恢复时逐段重置（2026-12-11 起）**：`reset_retry_budget` 遍历**全部**未完成段并逐段判定——无完整候选的段一律重置周期计数（含 `_stale_recovery_count`）并写回 `pending`；有完整候选的段仅第一个未完成段在未要求保留时重置，其余保持不动（耗尽时由引擎下一 tick 直接强制接纳，不再调用 LLM）。此前只重置第一个未完成段：效果模式多段并行，外部故障（如 LLM 欠费熔断）会让同批多个段同时耗尽，排在其后的耗尽段恢复后在下一 tick 零调用直接再次 `paused`，每点一次「继续」只能推进一段。
 
 ## 9. 分段合并与全局校验
 
@@ -522,7 +524,7 @@ scheduler.add_job(
 4. 步骤完成后立即保存检查点，并按 `task_id + worker_id` 条件释放租约。
 5. 下一次 tick 再推进后续步骤。
 
-这样避免一个 APScheduler job 连续占用数十分钟，也让取消、暂停和进度查询能在段间及时生效。续租周期不超过租期三分之一；续租失败或 owner 已变化时立即取消当前 coroutine，不再覆盖新 owner 状态。僵尸段连续回收达到 3 次后进入可恢复 `paused(segment_repeatedly_interrupted)`。
+这样避免一个 APScheduler job 连续占用数十分钟，也让取消、暂停和进度查询能在段间及时生效。续租周期不超过租期三分之一；续租失败或 owner 已变化时立即取消当前 coroutine，不再覆盖新 owner 状态。僵尸段连续回收达到 3 次后进入可恢复 `paused(segment_repeatedly_interrupted)`。该计数只针对真实中断（进程崩溃、看门狗超时）：`TaskPaused` / `WaitingAuth` 是单步已结束的确定性暂停，worker 写入任务状态前先把残留的 `generating` 段还原为 `failed`（`release_generating_segments`，只翻状态、检查点不变），避免被下一次回收误计为「生成中断」。
 
 所有异步 Web 接口中的同步数据库访问使用 `asyncio.to_thread()`。现有同步 LLM 客户端在线程中调用，并使用 `config/constant.py` 中明确的请求超时。禁止无超时的 `Future.result()`，也不使用临时 `ThreadPoolExecutor` 包装 `asyncio.run()`。
 
