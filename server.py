@@ -212,7 +212,11 @@ from services.storyboard_spatial.three_code import (
     normalize_three_scene_code,
     unify_code_newlines,
 )
-from config.constant import LOCATION_WORLD_GEN_TOTAL_TIMEOUT
+from config.constant import (
+    LOCATION_WORLD_GEN_TOTAL_TIMEOUT,
+    LOCATION_WORLD_MODIFY_TOTAL_TIMEOUT,
+)
+from services.location_world_modify_chat import modify_location_world
 # 场景 3D 世界生成（商业实现）已迁 enterprise 包，经门面 Provider 委托；
 # 错误类是跨边界公共契约，留守主仓。
 from services.storyboard_spatial.exceptions import LocationWorldGenerateError
@@ -11865,6 +11869,169 @@ async def generate_location_spatial(
         raise
     except Exception as e:
         logger.error(f"Failed to generate location spatial {location_id}: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={'code': -1, 'message': str(e), 'data': None}
+        )
+
+
+@app.post('/api/locations/{location_id}/spatial/modify')
+async def modify_location_spatial(
+    location_id: int,
+    request: Request,
+    auth_token: str = Header(None, alias="Authorization"),
+    user_id: int = Header(None, alias="X-User-Id")
+):
+    """按修改意见改写场景 3D 空间（location_3d_space_design.md §4.7）。
+
+    文本 LLM 读「现有世界代码 + 修改意见」整段重写世界代码，服务端清洗校验后
+    **只返回新代码，不落库**：前端写回代码框并沙箱重放预览，用户点「保存世界」
+    才走 PUT /api/locations/{id} 写库（规范化 / 补锚点 / 缓存失效 / 通知）。
+
+    请求体（JSON）：message（必填）、world_code（可选，缺省用库里已存世界；
+    前端传代码框当前内容，连续修改天然链式）、model / model_id / vendor_id
+    （可选，未指定时用世界默认对话模型）。仅创建者可操作。同步等待，整体超时
+    LOCATION_WORLD_MODIFY_TOTAL_TIMEOUT。
+    """
+    # 3D 空间是显式商业能力：未注册 Provider 时统一 403（与生成同口径）。
+    from services.storyboard_spatial.provider import get_spatial_provider
+    if get_spatial_provider() is None:
+        from services.storyboard_spatial.exceptions import StoryboardEnterpriseFeatureRequired as _spatial_exc
+        _exc = _spatial_exc()
+        return JSONResponse(
+            status_code=403,
+            content={'success': False, 'error': _exc.message, 'code': _exc.error_code},
+        )
+
+    try:
+        user_id = _get_user_id_from_header(user_id)
+        location = await asyncio.wait_for(
+            asyncio.to_thread(LocationModel.get_by_id, location_id),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+        if not location:
+            return JSONResponse(
+                status_code=404,
+                content={'code': -1, 'message': '场景不存在', 'data': None}
+            )
+
+        # 验证权限：仅创建者可操作（与生成 / 删除同口径）
+        if not owner_user_id_matches(location.user_id, user_id):
+            return _asset_not_owner_response('无权限修改此场景的 3D 空间')
+
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+
+        message = str(body.get('message') or '').strip()
+        if not message:
+            return JSONResponse(
+                status_code=400,
+                content={'code': -1, 'error_code': 'message_required',
+                         'message': '修改意见不能为空', 'data': None}
+            )
+
+        # 基准世界：优先用代码框当前内容（未保存的改动也参与改写），缺省用库里的
+        world_code = body.get('world_code')
+        world_code = world_code if isinstance(world_code, str) else ''
+        if not world_code.strip():
+            world_code = normalize_three_scene_code(location.three_scene_code)
+        if not world_code.strip():
+            return JSONResponse(
+                status_code=400,
+                content={'code': -1, 'error_code': 'world_missing',
+                         'message': '该场景还没有 3D 空间，请先生成', 'data': None}
+            )
+        # 后台自动生成进行中：改写会基于半成品世界，提示稍后刷新查看
+        if is_auto_generate_world_inflight(location_id):
+            return JSONResponse(
+                status_code=409,
+                content={
+                    'code': -1,
+                    'error_code': 'world_generating',
+                    'message': '3D 空间正在自动生成中，请稍后刷新查看',
+                    'data': None,
+                }
+            )
+
+        def _resolve_model():
+            # 模型选择：请求指定 > 世界默认对话模型。get_default_llm_model 的
+            # 回退分支内部会 asyncio.run，只能在 worker 线程里跑。
+            from llm.llm_client_factory import normalize_model_selection_refs
+            model = str(body.get('model') or '').strip()
+            model_id = body.get('model_id')
+            vendor_id = body.get('vendor_id')
+            if not model:
+                default = get_default_llm_model(str(user_id), str(location.world_id)) or {}
+                model = str(default.get('model') or '').strip()
+                model_id = default.get('model_id', model_id)
+                vendor_id = default.get('vendor_id', vendor_id)
+            if not model:
+                return None
+            numeric_model_id, resolved_vendor_id = normalize_model_selection_refs(model_id, vendor_id)
+            return {'model': model, 'model_id': numeric_model_id, 'vendor_id': resolved_vendor_id}
+
+        model_ref = await asyncio.wait_for(
+            asyncio.to_thread(_resolve_model),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+        if not model_ref:
+            return JSONResponse(
+                status_code=400,
+                content={'code': -1, 'error_code': 'model_missing',
+                         'message': '未找到可用的对话模型，请先在世界设置里配置默认模型',
+                         'data': None}
+            )
+
+        try:
+            result = await asyncio.wait_for(
+                modify_location_world(
+                    message,
+                    world_code,
+                    model=model_ref['model'],
+                    vendor_id=model_ref['vendor_id'],
+                    model_id=model_ref['model_id'],
+                    # 剥掉 Bearer 前缀：LLM 客户端会自行拼 Bearer 调内部用量/熔断端点
+                    auth_token=extract_bearer_token(auth_token),
+                ),
+                timeout=LOCATION_WORLD_MODIFY_TOTAL_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            return JSONResponse(
+                status_code=504,
+                content={'code': -1, 'error_code': 'modify_timeout',
+                         'message': '改写 3D 空间超时，请稍后重试', 'data': None}
+            )
+
+        if not result.get('success'):
+            return JSONResponse(
+                status_code=502,
+                content={'code': -1, 'error_code': 'modify_failed',
+                         'message': result.get('error') or '改写 3D 空间失败，请重试',
+                         'data': None}
+            )
+        return JSONResponse(
+            status_code=200,
+            content={
+                'code': 0,
+                'message': '已按修改意见改写 3D 空间（未保存）',
+                'data': {
+                    'three_scene_code': result.get('world_code') or '',
+                    'world_warnings': result.get('warnings') or [],
+                    'model': result.get('model'),
+                    'attempts': result.get('attempts'),
+                    # 明确告知前端：库里没变，缓存不需要失效（保存时才失效）
+                    'world_updated': False,
+                },
+            }
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to modify location spatial {location_id}: {e}")
         return JSONResponse(
             status_code=500,
             content={'code': -1, 'message': str(e), 'data': None}

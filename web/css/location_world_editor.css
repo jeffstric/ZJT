@@ -158,6 +158,46 @@
     content: '⏳ ';
 }
 
+/* ---------- 修改意见输入条（按意见改写 3D 空间，不落库） ---------- */
+
+.lwe-chatbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.lwe-chatbar[hidden] {
+    display: none;
+}
+
+.lwe-chat-input {
+    flex: 1;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--border-color, #cbd5e1);
+    border-radius: 6px;
+    background: var(--bg-white, #ffffff);
+    color: var(--text-primary, #1e293b);
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.lwe-chat-input:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.lwe-chat-send {
+    flex: none;
+    white-space: nowrap;
+}
+
+.lwe-chat-send:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
 /* ---------- 世界代码 ---------- */
 
 .lwe-code-details {

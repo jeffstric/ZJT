@@ -57,6 +57,7 @@
     hasWorld: false,        // false = 「暂无 3D 空间」空态
     referenceImage: '',     // 场景默认图（生成 3D 空间的输入；空 = 不能生成）
     generating: false,      // 正在按默认图生成（按钮文案 / 加载态）
+    modifying: false,       // 正在按修改意见改写（不改库，只回填代码框 + 重放）
     autoGenerate: false,    // 入口带 autoGenerate：打开并加载完成后直接开始生成
     anchors: { default: null, opposite: null },
     diagnostics: [],
@@ -250,6 +251,7 @@
     'lwe-initial-btn': ['lwe_btn_initial', '↩️ 返回初始'],
     'lwe-delete-btn': ['lwe_btn_delete', '🗑 删除 3D 空间'],
     'lwe-save-btn': ['lwe_btn_save', '💾 保存世界'],
+    'lwe-chat-send': ['lwe_chat_send', '发送'],
     'lwe-confirm-no': ['lwe_btn_cancel', '取消'],
     'lwe-code-summary': ['lwe_code_summary',
       '世界代码（布景真源：startScene + makeStage/makeProp + setAnchor 双锚点）'],
@@ -293,6 +295,11 @@
             </div>
             <div class="lwe-warnings" id="lwe-warnings"></div>
           </div>
+          <div class="lwe-chatbar" id="lwe-chatbar">
+            <input class="lwe-chat-input" id="lwe-chat-input" type="text"
+              maxlength="500" autocomplete="off" spellcheck="false">
+            <button class="btn btn-primary btn-sm lwe-chat-send" id="lwe-chat-send" type="button"></button>
+          </div>
           <details class="lwe-code-details" id="lwe-code-details">
             <summary id="lwe-code-summary"></summary>
             <textarea class="lwe-code" id="lwe-code" spellcheck="false"></textarea>
@@ -331,6 +338,13 @@
     document.getElementById('lwe-initial-btn').addEventListener('click', restoreInitialWorld);
     document.getElementById('lwe-delete-btn').addEventListener('click', confirmDeleteWorld);
     document.getElementById('lwe-save-btn').addEventListener('click', saveWorld);
+    document.getElementById('lwe-chat-send').addEventListener('click', () => sendWorldModify());
+    document.getElementById('lwe-chat-input').addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        sendWorldModify();
+      }
+    });
     document.getElementById('lwe-code').addEventListener('input', () => {
       SESSION.worldCode = readEditorCode();
     });
@@ -340,7 +354,11 @@
     });
     try {
       if (window.ZJTi18n && typeof window.ZJTi18n.on === 'function') {
-        window.ZJTi18n.on('locale-changed', renderTexts);
+        // 输入条占位文案在 refreshControls 里按世界状态取，切换语言时一起刷新
+        window.ZJTi18n.on('locale-changed', () => {
+          renderTexts();
+          refreshControls();
+        });
       }
     } catch (_) { /* i18n 事件总线不可用时保持当前语言 */ }
   }
@@ -509,6 +527,19 @@
       // 只读模式只留「复位视角」
       el.hidden = s.readonly && id !== 'lwe-frame-btn';
     }
+    // 修改意见输入条：只读模式整条隐藏；没有世界时不可输入（先按默认图生成）
+    const chatBar = document.getElementById('lwe-chatbar');
+    const chatInput = document.getElementById('lwe-chat-input');
+    const chatSend = document.getElementById('lwe-chat-send');
+    const canChat = editable && s.hasWorld && !s.modifying;
+    if (chatBar) chatBar.hidden = s.readonly;
+    if (chatInput) {
+      chatInput.disabled = !canChat;
+      chatInput.placeholder = s.hasWorld
+        ? tr('lwe_chat_placeholder', '输入修改意见，如：把床移到窗边、再加一张沙发、房间改大一点')
+        : tr('lwe_chat_placeholder_no_world', '本场景还没有 3D 空间：请先点「✨ 生成 3D 空间」');
+    }
+    if (chatSend) chatSend.disabled = !canChat;
   }
 
   // ---------- 接口 ----------
@@ -634,11 +665,13 @@
     };
   }
 
-  /** 按 SESSION.worldCode 重放世界并重建双锚点 gizmo。 */
-  async function replayWorld() {
+  /** 按 SESSION.worldCode 重放世界并重建双锚点 gizmo。
+   *  extraDiagnostics：调用方附加的诊断（如按修改意见改写返回的服务端 warnings）。
+   *  返回 { replayErrors }——「按修改意见改写」据此判定模型代码能否执行。 */
+  async function replayWorld(extraDiagnostics) {
     const s = SESSION;
     const THREE = s.THREE;
-    if (!s.renderer || !s.scene) return;
+    if (!s.renderer || !s.scene) return { replayErrors: [] };
     // await 前捕获会话戳与世界代码：动态 import 让出事件循环期间，用户可能
     // 继续改代码，或关闭弹窗打开别的场景——晚到的重放不得写新会话的
     // root/锚点/诊断/浮层
@@ -648,18 +681,22 @@
     hideConfirm();
 
     const { replayWorldCode, makeAnchorGizmo } = await import('/js/storyboard/spatial_3d_preview.js');
-    if (!isCurrentSession(stamp)) return;
+    if (!isCurrentSession(stamp)) return { replayErrors: [] };
     const replay = replayWorldCode(THREE, code);
     s.anchors = {
       default: cloneAnchor(replay.ctx.anchors.default),
       opposite: cloneAnchor(replay.ctx.anchors.opposite),
     };
-    const extra = (Array.isArray(replay.ctx.replayErrors) ? replay.ctx.replayErrors : [])
+    const replayErrors = Array.isArray(replay.ctx.replayErrors) ? replay.ctx.replayErrors : [];
+    const extra = replayErrors
       .map((item) => ({
         code: 'location_world_replay_error',
         severity: 'error',
         message: `${tr('lwe_replay_error', '世界代码执行出错')}：${(item && item.message) || item}`,
       }));
+    if (Array.isArray(extraDiagnostics) && extraDiagnostics.length) {
+      extra.push(...normalizeDiagnostics(extraDiagnostics));
+    }
     const hasAnyAnchor = !!(s.anchors.default || s.anchors.opposite);
     s.root = replay.ctx.root;
     for (const name of ['default', 'opposite']) {
@@ -696,6 +733,7 @@
     if (hasCode) showState(null);
     else renderEmptyState();
     frameAll();
+    return { replayErrors };
   }
 
   /** 取景到布景包围盒（只算布景网格：12m 参考网格、把手不计）。目标点抬到
@@ -1119,7 +1157,7 @@
         '正在根据默认图生成 3D 空间，通常需要 30～90 秒，请不要关闭窗口…'), 'info');
       showState('loading', tr('lwe_generating_title', '正在根据默认图生成 3D 空间…'),
         tr('lwe_generating_desc', '视觉模型看默认图自动搭出布景世界，通常需要 30～90 秒，请不要关闭窗口。'));
-      try {
+      try {
         const result = await generateWorld({
           locationId: stamp.locationId,
           authToken: s.auth.token,
@@ -1212,6 +1250,92 @@
     return start();
   }
 
+  // ---------- 按修改意见改写（§4.7） ----------
+
+  /** 输入条发送：把「代码框当前世界 + 修改意见」交给后端 LLM 整段重写。
+   *  **不落库**：新代码只写回代码框并重放预览，用户点「保存世界」才写库。
+   *  基准用代码框当前内容（含未保存改动），连续改写天然链式。 */
+  async function sendWorldModify() {
+    const s = SESSION;
+    if (s.readonly || s.busy || s.modifying || !s.locationId) return;
+    const input = document.getElementById('lwe-chat-input');
+    const message = String((input && input.value) || '').trim();
+    if (!message) {
+      setStatus(tr('lwe_chat_empty', '请先输入修改意见'), 'warning');
+      return;
+    }
+    const baseCode = readEditorCode();
+    if (!baseCode.trim()) {
+      setStatus(tr('lwe_chat_no_world',
+        '本场景还没有 3D 空间：请先点「✨ 生成 3D 空间」，再输入修改意见'), 'warning');
+      return;
+    }
+    const stamp = captureSession();
+    const auth = { token: s.auth.token, userId: s.auth.userId };
+    s.modifying = true;
+    setBusy(true);
+    hideConfirm();
+    setStatus(tr('lwe_chat_modifying',
+      '正在按修改意见改写 3D 空间，通常需要 20～60 秒，请不要关闭窗口…'), 'info');
+    let applied = false;
+    try {
+      // 3D 空间是商业能力：能力位关闭时直接提示（后端同口径 403）
+      if (!(await ensureSpatialGenerationAvailable())) {
+        if (isCurrentSession(stamp)) {
+          setStatus(tr('lwe_capability_unavailable', '3D 空间生成能力不可用（商业版功能）'), 'error');
+        }
+        return;
+      }
+      const data = await requestJson(`/api/locations/${stamp.locationId}/spatial/modify`, {
+        method: 'POST',
+        headers: { ...buildAuthHeaders(auth), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, world_code: baseCode }),
+      });
+      // 会话已切换（关闭/打开别的场景）：结果作废——库里没变，无需回滚
+      if (!isCurrentSession(stamp)) return;
+      const row = data && data.data && typeof data.data === 'object' ? data.data : {};
+      const newCode = normalizeCodeText(row.three_scene_code);
+      if (!newCode.trim()) {
+        throw new Error(tr('lwe_chat_empty_result', '改写结果为空，请换种说法重试'));
+      }
+      if (newCode.trim() === baseCode.trim()) {
+        setStatus(tr('lwe_chat_no_change',
+          '修改意见没有产生空间改动（可换个说法，或直接改世界代码）'), 'warning');
+        return;
+      }
+      writeEditorCode(newCode);
+      applied = true;
+      const replay = await replayWorld(normalizeDiagnostics(row.world_warnings));
+      if (!isCurrentSession(stamp)) return;
+      const replayErrors = (replay && replay.replayErrors) || [];
+      if (replayErrors.length) {
+        const first = replayErrors[0];
+        throw new Error(`${tr('lwe_chat_replay_fail', '改写结果无法执行，已恢复原 3D 空间')}：`
+          + `${(first && first.message) || first}`);
+      }
+      setStatus(tr('lwe_chat_applied',
+        '已按修改意见更新预览（尚未保存）——确认无误后点「💾 保存世界」'), 'success');
+      if (input) input.value = '';
+    } catch (error) {
+      if (isCurrentSession(stamp)) {
+        if (applied) {
+          // 跑不起来的代码不能留在代码框：回滚到改写前并重放
+          writeEditorCode(baseCode);
+          try {
+            await replayWorld();
+          } catch (_) { /* 回滚重放失败不覆盖原始错误 */ }
+        }
+        setStatus(`${tr('lwe_chat_fail', '按修改意见改写失败')}：${(error && error.message) || error}`, 'error');
+      }
+    } finally {
+      // 只清自己会话的锁：旧会话晚到的 finally 不得解锁新会话
+      if (isCurrentSession(stamp)) {
+        s.modifying = false;
+        setBusy(false);
+      }
+    }
+  }
+
   // ---------- 开关 ----------
 
   async function openLocationWorldEditor(options) {
@@ -1236,6 +1360,7 @@
     };
     s.busy = false;
     s.generating = false;
+    s.modifying = false;
     // 入口行带 autoGenerate：加载完成后直接开始按默认图生成（只读模式忽略）
     s.autoGenerate = !!opts.autoGenerate && !s.readonly;
     s.referenceImage = '';
@@ -1247,6 +1372,8 @@
     const codeBox = document.getElementById('lwe-code');
     codeBox.readOnly = s.readonly;
     document.getElementById('lwe-code-details').open = false;
+    const chatInput = document.getElementById('lwe-chat-input');
+    if (chatInput) chatInput.value = '';
     renderTexts();
 
     const modal = document.getElementById('location-world-editor-modal');
@@ -1329,6 +1456,7 @@
     if (s.raf) cancelAnimationFrame(s.raf);
     s.raf = null;
     s.busy = false;
+    s.modifying = false;
     // 释放本次世界的几何/材质；渲染器与 WebGL 上下文保留复用
     clearWorld();
     setStatus('');
