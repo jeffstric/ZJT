@@ -143,8 +143,9 @@ get-or-create 命中已有故事板时**不改** title。历史空 title 不自�
    - 要求 `character_image_count > 0` 且 `location_image_count > 0`。
    - 若角色图或场景图为空，弹出 `alert` 提示用户先点击上方的「提交」按钮提交数据，并**阻止跳转**。
 3. 校验通过后，如果能拿到 `script_id`，附加到 URL。
-4. 跳转 `/storyboard?world_id=...&episode_number=...&script_id=...`。
+4. 跳转 `/storyboard?world_id=...&episode_number=...&script_id=...`；若已知故事板 ID，也会同时带 `id`。
 5. 故事板页调用 `POST /api/storyboard/create` 幂等创建或打开。
+6. 加载或创建成功后，前端通过 `history.replaceState` 将真实故事板 ID 写入地址栏 `id` 参数，并保留 `world_id`、`episode_number`、`script_id` 等原有参数。因此即使入口 URL 未带 `id`，页面就绪后复制、收藏或刷新得到的 URL 也能直接定位到该故事板。实现见 `web/js/storyboard/state.js` 的 `syncStoryboardIdToUrl`。
 
 > `/api/check-assets-complete` 在原有 `has_script` / `missing_assets` 基础上，额外返回 `character_count`、`character_image_count`、`location_count`、`location_image_count`，供前端判断。
 

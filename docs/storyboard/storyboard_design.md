@@ -29,8 +29,10 @@ web/js/storyboard/
 `script_writer.html` 的“故事板模式”跳转会先提交当前资产，再按 `world_id + episode_number` 查询当前集剧本 ID，生成如下 URL：
 
 ```text
-/storyboard?world_id={world_id}&episode_number={n}&script_id={sid}&user_id={uid}&workflow_id={wid}
+/storyboard?world_id={world_id}&episode_number={n}&script_id={sid}&workflow_id={wid}
 ```
+
+故事板加载或幂等创建成功后，地址栏会补写 `id={storyboard_id}`（不刷新页面）；URL 不传递 `user_id`，身份只取自登录态。
 
 如果前端未查到 `script_id`，后端 `api/storyboard.py` 会继续用 `ScriptModel.get_by_episode(world_id, episode_number)` 兜底，避免首次进入故事板时创建空分镜。
 
@@ -908,6 +910,7 @@ web/
 ```
 
 > `episode_number` 从当前编辑的剧本中获取（`script.episode_number`），如果没有剧本则默认为 1。
+> 无论从哪个入口打开，故事板加载或创建成功后都会在地址栏补上实际的 `id`；复制该 URL 可直接打开对应故事板。
 
 在 `server.py` 中添加路由：
 ```python
