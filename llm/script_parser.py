@@ -15,7 +15,11 @@ from config.three_scene_constants import (
     ThreeCodeDiagConstants,
     ThreeSceneEntranceConstants,
 )
-from config.constant import ScriptParserConstants, ScriptSplitConstants
+from config.constant import (
+    ScriptParserConstants,
+    ScriptSplitConstants,
+    SpatialPromptConstants,
+)
 from llm.llm_client_factory import get_llm_client
 from services.storyboard_spatial import repair_spatial_layout_continuity as _repair_spatial_layout_continuity_core
 from services.storyboard_spatial import format_locked_prop_prompt, portrait_coframe_hint
@@ -473,66 +477,11 @@ def sanitize_parsed_location_references(
     return parsed_data
 
 
-def _spatial_container_key(container: Dict[str, Any]) -> Tuple[str, str, str, str]:
-    return (
-        str(container.get("container_type") or ""),
-        str(container.get("prop_id") or ""),
-        _normalize_asset_name(container.get("name")),
-        _normalize_asset_name(container.get("area")),
-    )
-
-
-def _is_character_slot(slot: Dict[str, Any]) -> bool:
-    return (
-        isinstance(slot, dict)
-        and str(slot.get("occupant_type") or "").lower() == "character"
-        and bool(slot.get("character_id"))
-    )
-
-
-def _append_unique_text(values: List[Any], value: Any) -> None:
-    text = str(value or "").strip()
-    if text and text not in [str(item) for item in values]:
-        values.append(text)
-
-
-def _changed_positions_include_character(spatial: Dict[str, Any], character_id: str) -> bool:
-    continuity = spatial.get("continuity")
-    if not isinstance(continuity, dict):
-        return False
-
-    changed_positions = continuity.get("changed_positions")
-    if not isinstance(changed_positions, list):
-        return False
-
-    return any(
-        isinstance(change, dict) and str(change.get("character_id") or "") == character_id
-        for change in changed_positions
-    )
-
-
-_STABLE_SPATIAL_SLOT_FIELDS = (
-    "slot_id",
-    "slot",
-    "physical_position",
-    "position_basis",
-)
-
-
-def _slot_stable_label(slot: Dict[str, Any]) -> str:
-    return str(slot.get("slot_id") or slot.get("slot") or slot.get("screen_position") or "").strip()
-
-
-def _inherit_stable_slot_identity(
-    current_slot: Dict[str, Any],
-    previous_slot: Dict[str, Any],
-) -> bool:
-    inherited = False
-    for field in _STABLE_SPATIAL_SLOT_FIELDS:
-        if field in previous_slot and current_slot.get(field) != previous_slot[field]:
-            current_slot[field] = previous_slot[field]
-            inherited = True
-    return inherited
+# （2026-12-11 清理）原 ``_repair_shot_spatial_layout_from_previous`` 及其 6 个
+# 私有 helper 已删除：无任何调用点（活实现是
+# enterprise/services/storyboard_spatial/continuity.py 的
+# repair_spatial_layout_continuity，经门面 _repair_spatial_layout_continuity_core
+# 引用）；见 storyboard_spatial_prompt_plan.md 附录 B「死代码」条目。
 
 
 def repair_spatial_layout_continuity(parsed_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -593,6 +542,69 @@ def _three_code_requested(segment_context: Optional[Dict[str, Any]]) -> bool:
     from services.storyboard_spatial.provider import is_available
 
     return is_available()
+
+
+def _spatial_prompt_mode() -> bool:
+    """空间提示词新 schema 是否生效（storyboard_spatial_prompt_plan.md P1）。
+
+    总开关 SpatialPromptConstants.SPATIAL_PROMPT_ENABLED + 商业资产可用
+    （SPATIAL_PROMPT_REQUIREMENTS 属企业包 split_prompts；老商业包没有该
+    资产时降级回旧链路，避免「示例要求 spatial_prompt 却没有条款解释」的
+    半启用态）。开关关闭时所有调用点行为逐字节不变。
+    """
+    if not SpatialPromptConstants.SPATIAL_PROMPT_ENABLED:
+        return False
+    return bool(_spatial_prompt_asset("SPATIAL_PROMPT_REQUIREMENTS"))
+
+
+def _spatial_3d_async_enabled() -> bool:
+    """3D 是否改由异步任务生成（D2；依赖空间提示词模式开启）。
+
+    开启时拆分不再要求/消费 three_scene_code——3D 代码条款、上一镜代码、
+    布景世界、取景/orbit 守卫都不进拆分，由 spatial_3d_task 后台补齐。
+    关闭时保留旧拆分路径（同步产 3D 代码），作为 P2 的独立回退位。
+    """
+    return (
+        SpatialPromptConstants.SPATIAL_3D_ASYNC_ENABLED
+        and SpatialPromptConstants.SPATIAL_PROMPT_ENABLED
+    )
+
+
+# camera_anchor 机位语义条款 → spatial_prompt 口径的锚点替换表（装配后应用；
+# 仅 _spatial_prompt_mode() 时生效，开关关闭时模板逐字节不变）。锚点取自
+# 提示词模板第 6 节的 4 条 camera_anchor 要求原文（f-string 装配后的形态）。
+_CAMERA_ANCHOR_REQUIREMENT_REPLACEMENTS = (
+    (
+        "   - 必须与 `spatial_layout.camera_anchor` 保持一致：首帧描述要写清相机在真实空间中的位置、拍摄方向、相对主要角色的方位角度，以及主要角色在画面左右/前后/边界上的落点。禁止只写\"从车内拍摄\"、\"室内视角\"这类无法复原机位的笼统描述。（开启 3D 空间代码时，本条中「场景布局/构图信息/相机位置/画面落点」相关要求以 3D 空间代码条款第 12 条为准：布局与构图由机位代码承载，画面描述不写）",
+        "   - **【机位语义只写进 spatial_prompt·硬性要求】**首帧描述与场景细节**禁止写相机位置、拍摄方向、相对主要角色的方位角度，以及角色在画面中的落点**；机位站在哪、朝哪拍、拍多远、机位高度一律写进本镜 `spatial_prompt` 字段（如「机位站在楼梯上方，朝大门方向俯视拍全景」），空间由它承载。禁止只写\"从车内拍摄\"、\"室内视角\"这类无法复原机位的笼统描述——这类机位语义同样只写进 spatial_prompt。",
+    ),
+    (
+        "   - **【角色相对机位·硬性要求】**`spatial_layout.camera_anchor.relative_to_character` 存在时，必须写数值 `orbit_degrees`：0°=角色脸正前方，正值=角色右侧，负值=角色左侧，±45°=前侧 3/4，±90°=侧位，±135°=后侧 3/4，±180°=正背面；`distance_m`、`eye_height_m` 可省略，省略时服务端沿用 `setCamera` 的距离和高度。机位语义只由该结构化字段承载，不要再用自由文本 `position` / `distance` 表达左右前后。",
+        "",
+    ),
+    (
+        "   - **【无在场角色时省略该字段·硬性要求】**`characters_present` 为空（纯环境/道具镜头，画面里没有任何角色）的镜头，必须**整个省略** `spatial_layout.camera_anchor.relative_to_character` 这个键，**严禁**写成 `{}`、`null`、空字符串或只有 `character_id` 的空壳——这类镜头没有可锚定的角色，写了也无法参与机位求解。`camera_anchor` 的其余字段（`description` / `camera_position` / `shooting_direction` / `view_direction` 等）照常输出。",
+        "   - **【纯环境/道具镜】**`characters_present` 为空（画面里没有任何角色）的镜头，`spatial_prompt` 仍必须写机位（站在哪/朝哪拍/拍多远）与背景事实，人物空间两小项略过。",
+    ),
+    (
+        "   - 如果首帧描述使用\"透过车窗可见\"、\"隔着玻璃看到车内\"、\"窗外看向车内\"等外部观察措辞，`spatial_layout.camera_anchor.camera_position` 必须写成车外/窗外位置；禁止同时输出车内后排、车内中央扶手区等内部机位。",
+        "   - 如果本镜使用\"透过车窗可见\"、\"隔着玻璃看到车内\"、\"窗外看向车内\"等外部观察措辞，`spatial_prompt` 的机位必须写成车外/窗外位置；禁止写成车内后排、车内中央扶手区等内部机位。",
+    ),
+)
+
+
+def _apply_spatial_prompt_requirements_text(prompt_text: str) -> str:
+    """提示词模板装配后把 camera_anchor 机位条款切换为 spatial_prompt 口径。"""
+    for anchor, replacement in _CAMERA_ANCHOR_REQUIREMENT_REPLACEMENTS:
+        if anchor in prompt_text:
+            prompt_text = prompt_text.replace(anchor, replacement, 1)
+        else:
+            # 模板漂移只告警不阻断：条款正文仍在，仅口径切换缺一条
+            logger.warning(
+                "提示词模板锚点未命中，camera_anchor 条款未切换 spatial_prompt 口径: %r",
+                anchor[:48],
+            )
+    return prompt_text
 
 
 def _shot_three_code_coverage(parsed: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -754,102 +766,6 @@ async def _log_three_code_diagnostics(
         )
     except Exception as exc:
         logger.warning("[split-three-diag] 诊断日志失败（不影响解析）: %s", exc)
-
-
-def _repair_shot_spatial_layout_from_previous(
-    spatial: Dict[str, Any],
-    previous_spatial: Dict[str, Any],
-    valid_character_ids: set,
-) -> None:
-    current_containers = [
-        container for container in spatial.get("containers") or []
-        if isinstance(container, dict)
-    ]
-    previous_containers = [
-        container for container in previous_spatial.get("containers") or []
-        if isinstance(container, dict)
-    ]
-    if not current_containers or not previous_containers:
-        return
-
-    current_by_key = {
-        _spatial_container_key(container): container
-        for container in current_containers
-    }
-    current_character_ids = {
-        str(slot.get("character_id"))
-        for container in current_containers
-        for slot in container.get("slots") or []
-        if _is_character_slot(slot)
-    }
-
-    continuity = spatial.get("continuity")
-    if not isinstance(continuity, dict):
-        continuity = {}
-        spatial["continuity"] = continuity
-    unchanged_slots = continuity.get("unchanged_slots")
-    if not isinstance(unchanged_slots, list):
-        unchanged_slots = []
-        continuity["unchanged_slots"] = unchanged_slots
-
-    carried_notes: List[str] = []
-    for previous_container in previous_containers:
-        current_container = current_by_key.get(_spatial_container_key(previous_container))
-        if not current_container:
-            continue
-
-        current_slots = current_container.get("slots")
-        if not isinstance(current_slots, list):
-            current_slots = []
-            current_container["slots"] = current_slots
-
-        previous_slots_by_character = {
-            str(slot.get("character_id")): slot
-            for slot in previous_container.get("slots") or []
-            if _is_character_slot(slot)
-        }
-        for current_slot in current_slots:
-            if not _is_character_slot(current_slot):
-                continue
-            character_id = str(current_slot.get("character_id"))
-            previous_slot = previous_slots_by_character.get(character_id)
-            if not previous_slot:
-                continue
-            if _changed_positions_include_character(spatial, character_id):
-                continue
-            if _inherit_stable_slot_identity(current_slot, previous_slot):
-                _append_unique_text(unchanged_slots, _slot_stable_label(current_slot))
-
-        for previous_slot in previous_container.get("slots") or []:
-            if not _is_character_slot(previous_slot):
-                continue
-
-            character_id = str(previous_slot.get("character_id"))
-            if valid_character_ids and character_id not in valid_character_ids:
-                continue
-            if character_id in current_character_ids:
-                continue
-            if _changed_positions_include_character(spatial, character_id):
-                continue
-
-            carried_slot = dict(previous_slot)
-            carried_slot["visibility"] = "offscreen"
-            carried_slot["framing_role"] = "offscreen_continuity"
-            current_slots.append(carried_slot)
-            current_character_ids.add(character_id)
-
-            slot_name = _slot_stable_label(carried_slot)
-            _append_unique_text(unchanged_slots, slot_name)
-            name = carried_slot.get("name") or character_id
-            if slot_name:
-                carried_notes.append(f"{name}仍在{slot_name}，本镜头因构图裁切处于镜头外")
-            else:
-                carried_notes.append(f"{name}仍在上一镜头空间位置，本镜头因构图裁切处于镜头外")
-
-    if carried_notes:
-        old_notes = str(continuity.get("notes") or "").strip()
-        addendum = "；".join(carried_notes)
-        continuity["notes"] = f"{old_notes}；{addendum}" if old_notes else addendum
 
 
 def sanitize_parsed_prop_references(
@@ -2406,50 +2322,62 @@ async def parse_script_to_shots(
             # 「生成 3D 导演台」关闭（enable_three_scene_code=False）时不注入要求，
             # 效果模式照常保留 spatial_layout 一致性约束。注入条件与场景参考图
             # 附加、缺代码诊断日志同源（_three_code_requested）。
-            if _three_code_requested(segment_context):
-                previous_three_code = str(
-                    segment_context.get("previous_three_scene_code") or ""
-                ).strip()
-                three_code_block = _spatial_prompt_asset("THREE_SCENE_CODE_REQUIREMENTS")
-                # 竖屏同框硬约束：画幅已知且为竖屏才注入（横屏 / 未知零开销，
-                # 静态条款不变）。数值与取景守卫同源——2026-11-25 真机故事板18
-                # 分镜4/5：拆分模型把两人摆成一近一远（纵深差 4.3 米），9:16
-                # 下分居视轴两侧各 30°，守卫救援时穿墙。见 three_framing。
-                coframe_hint = portrait_coframe_hint(
-                    segment_context.get("three_code_aspect"),
-                    str(segment_context.get("workflow_ratio") or "").strip(),
-                )
-                if coframe_hint:
-                    three_code_block += f"\n{coframe_hint}\n第 8 条的「阶梯分布」只用于避免同框的人互相遮挡，不是让同框的人一近一远。\n"
-                # 相邻镜机位同侧（180° 轴线）条款：既有 3D 条款只管单镜内部
-                # （入画/站位/道具），从不约束相邻两镜的机位关系——真机
-                # 2026-12-08 world311 第1集分镜4→5 机位分居轴线两侧 3.11m /
-                # 3.20m、方位角相差 176.8°。条款全文属商业提示词资产（企业包
-                # split_prompts）；判定与修复见 three_axis / three_axis_repair。
-                # 老商业包没有该资产时按「不注入」处理，拆分照常。
-                axis_clause = _spatial_prompt_asset("THREE_SCENE_AXIS_REQUIREMENTS")
-                if axis_clause:
-                    three_code_block += axis_clause
-                if previous_three_code:
-                    three_code_block += f"""
+            # 空间提示词模式（SPATIAL_PROMPT_ENABLED，D1）：每镜输出 spatial_prompt；
+            # 异步 3D（D2）开启时拆分不再产出 three_scene_code（3D 由后台任务
+            # 生成，本块换成空间提示词条款）；异步关闭时保留旧拆分路径（同步产
+            # 3D 代码）并在其后追加空间提示词条款。
+            if _spatial_prompt_mode() and _spatial_3d_async_enabled():
+                three_code_block = _spatial_prompt_asset("SPATIAL_PROMPT_REQUIREMENTS")
+            else:
+                if _three_code_requested(segment_context):
+                    previous_three_code = str(
+                        segment_context.get("previous_three_scene_code") or ""
+                    ).strip()
+                    three_code_block = _spatial_prompt_asset("THREE_SCENE_CODE_REQUIREMENTS")
+                    # 竖屏同框硬约束：画幅已知且为竖屏才注入（横屏 / 未知零开销，
+                    # 静态条款不变）。数值与取景守卫同源——2026-11-25 真机故事板18
+                    # 分镜4/5：拆分模型把两人摆成一近一远（纵深差 4.3 米），9:16
+                    # 下分居视轴两侧各 30°，守卫救援时穿墙。见 three_framing。
+                    coframe_hint = portrait_coframe_hint(
+                        segment_context.get("three_code_aspect"),
+                        str(segment_context.get("workflow_ratio") or "").strip(),
+                    )
+                    if coframe_hint:
+                        three_code_block += f"\n{coframe_hint}\n第 8 条的「阶梯分布」只用于避免同框的人互相遮挡，不是让同框的人一近一远。\n"
+                    # 相邻镜机位同侧（180° 轴线）条款：既有 3D 条款只管单镜内部
+                    # （入画/站位/道具），从不约束相邻两镜的机位关系——真机
+                    # 2026-12-08 world311 第1集分镜4→5 机位分居轴线两侧 3.11m /
+                    # 3.20m、方位角相差 176.8°。条款全文属商业提示词资产（企业包
+                    # split_prompts）；判定与修复见 three_axis / three_axis_repair。
+                    # 老商业包没有该资产时按「不注入」处理，拆分照常。
+                    axis_clause = _spatial_prompt_asset("THREE_SCENE_AXIS_REQUIREMENTS")
+                    if axis_clause:
+                        three_code_block += axis_clause
+                    if previous_three_code:
+                        three_code_block += f"""
 【上一镜 three_scene_code（本段首镜若空间关系保持，必须基于它增量调整，禁止重建场景；场景切换才 startScene 重建）】
 ```js
 {previous_three_code}
 ```
 """
-                # P0-A 生成侧世界绑定：重拆场景注入权威布景世界小节
-                # （空表返回 ""，行为与现状完全一致）。放在上一镜代码块
-                # 之后、锁定道具清单之前——世界是布景真源，道具锁是 id 锁。
-                location_worlds_block = _spatial_prompt_asset("build_location_worlds_prompt")(
-                    segment_context.get("location_worlds")
-                )
-                if location_worlds_block:
-                    three_code_block += location_worlds_block
-                locked_prop_block = format_locked_prop_prompt(
-                    segment_context.get("locked_prop_entries") or []
-                )
-                if locked_prop_block:
-                    three_code_block += locked_prop_block
+                    # P0-A 生成侧世界绑定：重拆场景注入权威布景世界小节
+                    # （空表返回 ""，行为与现状完全一致）。放在上一镜代码块
+                    # 之后、锁定道具清单之前——世界是布景真源，道具锁是 id 锁。
+                    location_worlds_block = _spatial_prompt_asset("build_location_worlds_prompt")(
+                        segment_context.get("location_worlds")
+                    )
+                    if location_worlds_block:
+                        three_code_block += location_worlds_block
+                    locked_prop_block = format_locked_prop_prompt(
+                        segment_context.get("locked_prop_entries") or []
+                    )
+                    if locked_prop_block:
+                        three_code_block += locked_prop_block
+                if _spatial_prompt_mode() and not _spatial_3d_async_enabled():
+                    # 混合过渡态（P1 单开）：旧 3D 路径照旧，空间提示词只追加。
+                    spatial_prompt_clause = _spatial_prompt_asset("SPATIAL_PROMPT_REQUIREMENTS")
+                    if spatial_prompt_clause:
+                        three_code_block += spatial_prompt_clause
 
             segment_context_block = f"""
 
@@ -2516,10 +2444,15 @@ async def parse_script_to_shots(
             emotion_requirements = ""
             json_format_example = JSON_FORMAT_EXAMPLE
 
-        # 效果模式且开 3D：JSON 输出示例补 three_scene_code 字段（见
-        # _inject_three_code_example）。非 3D 调用不做替换，示例逐字节不变。
-        if _three_code_requested(segment_context):
-            json_format_example = _spatial_prompt_asset("inject_three_code_example")(json_format_example)
+        # 空间提示词模式（SPATIAL_PROMPT_ENABLED）：JSON 输出示例切换到
+        # 新口径——每镜补 spatial_prompt 字段、spatial_layout 精简掉位置类
+        # 字段、描述字段说明切纯叙事（两种模式都应用，D1）。
+        # 旧路径（开关关闭）：效果模式且开 3D 才做描述口径替换，示例其余部分
+        # 逐字节不变（three_scene_code 示例注入已随拆分侧 3D 契约移除）。
+        if _spatial_prompt_mode():
+            json_format_example = _spatial_prompt_asset("apply_spatial_prompt_example")(json_format_example)
+            json_format_example = _spatial_prompt_asset("apply_three_code_desc_style_example")(json_format_example)
+        elif _three_code_requested(segment_context):
             json_format_example = _spatial_prompt_asset("apply_three_code_desc_style_example")(json_format_example)
 
         # 总分镜时长预算块（总分镜时长控制开启时注入，见
@@ -2740,6 +2673,11 @@ JSON格式示例：
 ```{script_content} ```
 {duration_budget_block}
 下面请开始解析："""
+
+        # 空间提示词模式：camera_anchor 机位语义条款切换为 spatial_prompt 口径
+        # （开关关闭时模板逐字节不变；锚点表见模块头 _CAMERA_ANCHOR_REQUIREMENT_REPLACEMENTS）
+        if _spatial_prompt_mode():
+            user_prompt = _apply_spatial_prompt_requirements_text(user_prompt)
 
         # 加载 system prompt（skill 优先，支持用户自定义；同步 IO 放线程避免堵事件循环）
         system_prompt = await asyncio.to_thread(get_script_parser_system_prompt, user_id)

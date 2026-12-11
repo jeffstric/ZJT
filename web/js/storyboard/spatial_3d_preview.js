@@ -1849,6 +1849,7 @@ function previewShellHtml() {
                     </div>
                 </div>
                 <aside class="spatial3d-side">
+                    <section class="spatial3d-section" data-spatial3d-spatial-prompt hidden></section>
                     <section class="spatial3d-section" data-spatial3d-camctl hidden></section>
                     <section class="spatial3d-section" data-spatial3d-entities></section>
                     <section class="spatial3d-section" data-spatial3d-code hidden></section>
@@ -2047,6 +2048,7 @@ class Spatial3dSession {
             pip: this.overlay.querySelector('[data-spatial3d-pip]'),
             pos: this.overlay.querySelector('[data-spatial3d-pos]'),
             camctl: this.overlay.querySelector('[data-spatial3d-camctl]'),
+            spatialPrompt: this.overlay.querySelector('[data-spatial3d-spatial-prompt]'),
             entities: this.overlay.querySelector('[data-spatial3d-entities]'),
             code: this.overlay.querySelector('[data-spatial3d-code]'),
             diagnostics: this.overlay.querySelector('[data-spatial3d-diagnostics]'),
@@ -2579,6 +2581,29 @@ class Spatial3dSession {
         this.el.code.innerHTML = codeHtml(preview, chainStart, chainLength);
     }
 
+    /**
+     * 侧栏顶部只读展示本镜 spatial_prompt（生成依据，storyboard_spatial_prompt_plan.md P4）。
+     * 3D 已生成的镜该字段已冻结（服务端 409 保护）——这里只读展示，供对照
+     * 审核与「重新生成 3D」前的意图确认；无字段的镜（存量板）整段隐藏。
+     */
+    _refreshSpatialPromptSection(preview) {
+        const section = this.el.spatialPrompt;
+        if (!section) return;
+        const scene = this._sceneForPreview(preview);
+        const text = scene && scene._fullPrompt
+            ? String(scene._fullPrompt.spatial_prompt || '').trim() : '';
+        if (!text) {
+            section.hidden = true;
+            section.innerHTML = '';
+            return;
+        }
+        section.hidden = false;
+        section.innerHTML = `
+            <h4 class="spatial3d-section-title">生成依据 · 空间提示词（只读）</h4>
+            <p class="spatial3d-spatial-prompt-text">${escapeHtml(text)}</p>
+            <p class="spatial3d-spatial-prompt-note">空间以 3D 为准：改这里不会生效，请调机位/站位或点「重新生成3D场景」。</p>`;
+    }
+
     _scheduleSaveCamera() {
         clearTimeout(this._saveTimer);
         this._saveTimer = setTimeout(() => {
@@ -2649,7 +2674,13 @@ class Spatial3dSession {
         const scene = this._sceneForPreview(preview);
         const initial = scene && scene._fullPrompt
             ? String(scene._fullPrompt.three_scene_code_initial || '') : '';
-        const unchanged = !!initial.trim() && sameSetCamera(this._liveSceneCode(preview), initial);
+        // 「是否已是初始布局」按**整段代码**比较（2026-12-11）：旧口径只比
+        // 机位（sameSetCamera），角色站位/朝向被改动后按钮仍是禁用的——
+        // 用户无从发现改动没有落库。
+        const liveCode = this._liveSceneCode(preview);
+        const unchanged = !!initial.trim() && (
+            liveCode === initial || sameSetCamera(liveCode, initial)
+        );
         btn.disabled = !initial.trim() || unchanged;
         btn.title = unchanged
             ? '当前已是最初保存的布局'
@@ -2987,6 +3018,7 @@ class Spatial3dSession {
         this.el.prev.disabled = total <= 1;
         this.el.next.disabled = total <= 1;
         this.el.entities.innerHTML = entitiesHtml(preview, replayCtx);
+        this._refreshSpatialPromptSection(preview);
         if (isCodePreview(preview)) {
             this.el.code.hidden = false;
             this.el.code.innerHTML = codeHtml(preview, chainStart, chainLength, total);

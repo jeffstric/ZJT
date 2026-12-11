@@ -288,6 +288,9 @@ const state = {
      * config_json 的 directorStageGenerated）。缺省 true：旧故事板无该字段时
      * 保持展示 3D 入口，向后兼容。 */
     directorStageGenerated: true,
+    /** 异步 3D 生成状态（storyboard_spatial_prompt_plan.md P4）：GET
+     * spatial-3d-status 的最新载荷 {enabled, task, shots}；spatial_3d_status.js 维护。 */
+    spatial3dStatus: null,
 
     // 生成分镜进度弹框
     showGenerateProgressDialog: false,

@@ -4392,11 +4392,16 @@ export function bindEvents() {
             const type = promptDisplay.dataset.promptType;
             const scene = getCurrentScene();
             if (!scene) return;
+            // 只读展示（3D 已生成的空间提示词等）不进编辑态
+            if (type === 'spatial-readonly') return;
             let raw = '';
             if (type === 'scene') {
                 raw = scene.promptJson ? scene.promptJson.scene_desc || '' : '';
             } else if (type === 'video') {
                 raw = scene.videoPrompt || '';
+            } else if (type === 'spatial') {
+                // 空间提示词仅非 3D 镜可编辑（3D 镜是只读卡片，类型 spatial-readonly）
+                raw = scene.promptJson ? scene.promptJson.spatial_prompt || '' : '';
             }
             const ta = createPromptRichEditor(raw, scene);
             promptDisplay.innerHTML = '';
@@ -4743,9 +4748,25 @@ async function persistPromptValue(scene, type, value) {
             if (state.chatMode === 'video' && !isDigitalHumanScene(scene)) {
                 applyUneditedDirectInput(previous, scene.videoPrompt || '');
             }
+        } else if (type === 'spatial') {
+            // 空间提示词（storyboard_spatial_prompt_plan.md P4）：仅非 3D 镜
+            // 可编辑（3D 镜渲染为只读卡片，服务端也有 409 冻结保护兜底）。
+            if (!scene.promptJson) scene.promptJson = {};
+            scene.promptJson.spatial_prompt = value;
+            const payload = sceneToPromptPayload(scene);
+            await api.updateScenePrompt(scene.id, payload);
+            scene.promptJson = payload;
+            scene._fullPrompt = payload;
+            if (scene.raw) scene.raw.prompt_json = payload;
         }
     } catch (e) {
-        console.error(e);
+        // 409 spatial_prompt_frozen（3D 生成后字段冻结）：提示用户去 3D 编辑器
+        if (String(e && e.message || '').includes('409') || (e && e.code === 'spatial_prompt_frozen')) {
+            showToast('空间由 3D 决定，请到 3D 编辑器调整', 'error');
+        } else {
+            console.error(e);
+            showToast(e && e.message ? e.message : '保存失败', 'error');
+        }
     }
 }
 

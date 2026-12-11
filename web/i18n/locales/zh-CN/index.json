@@ -1412,5 +1412,9 @@
   "shot_conformity_dialog_info_perspective": "景别",
   "shot_conformity_dialog_info_characters": "在场角色",
   "shot_conformity_dialog_info_desc": "画面描述",
-  "shot_conformity_dialog_info_directive": "构图指令（文字事实）"
+  "shot_conformity_dialog_info_directive": "构图指令（文字事实）",
+  "label_spatial_prompt": "空间提示词",
+  "label_spatial_prompt_frozen": "生成依据 · 空间以 3D 为准",
+  "btn_go_spatial_adjust": "去 3D 调整",
+  "hint_spatial_prompt_editable": "写机位/人物位置/背景，画面描述保持纯叙事"
 }

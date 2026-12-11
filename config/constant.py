@@ -2647,6 +2647,11 @@ class ScriptSplitConstants:
     # 描述方位校对（desc_side_reconciler）两次应用层尝试共享的总预算上限；
     # 每次尝试的传输 request_timeout 取剩余预算，且 request_max_retries=0。
     DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS = 150
+    # 描述方位校对的输出额度（含思维链）。原写死 16384：2026-12-10 故事板144
+    # 任务343 两次调用都被思维链吃满（正文 0 字符/半截），fail-open 保留原
+    # 描述，矛盾原样进 prompt。48000 降低长段多镜校对被思维链挤占的风险
+    # （移植自 develop_f1231b fa60dbff7；企业包 reconciler 按本名引用）。
+    DESC_RECONCILE_MAX_OUTPUT_TOKENS = 48000
     # 回看/校对之后为落库与 QC 保留的预算：回看与校对计算自身可用时间时
     # 必须先把该预留扣除，QC 只使用剩余时间。
     SEGMENT_STORE_QC_RESERVE_SECONDS = 60
@@ -2774,6 +2779,96 @@ class ScriptSplitConstants:
         STATUS_WAITING_AUTH,
         STATUS_CANCELLING,
     )
+
+
+class SpatialPromptConstants:
+    """分镜「空间提示词」改造开关与异步 3D 任务参数。
+
+    见 storyboard_spatial_prompt_plan.md（2026-12-11）。三个已拍板决策：
+    - D1：非 3D 模式也写 ``spatial_prompt`` 并原样进生图 prompt；
+    - D2：3D 生成走独立调用且异步——拆分发布完即返回，3D 由后台任务生成；
+    - D3：删除 ``orbit_degrees``，机位相对角色脸的环位角由 3D 派生。
+
+    灰度顺序（P6）：先消费侧隔离（P3）→ 拆分新 schema（P1）→ 异步 3D（P2）
+    → 写入侧（P4）→ 清理（P5）。各阶段独立开关，全关时旧链路行为不变。
+    """
+    _CONSTANT_GROUP = True
+
+    # ---- 阶段开关（默认全关：旧链路逐字节不变）----
+    # 总开关：拆分新 schema（每镜输出 spatial_prompt，拆分不再产出
+    # three_scene_code / camera_anchor 自由文本等空间字段）+ 消费侧隔离
+    # （3D 镜生图/视频 prompt 的空间层只来自派生事实）。
+    SPATIAL_PROMPT_ENABLED = False
+    # 异步 3D 生成任务（依赖 SPATIAL_PROMPT_ENABLED；关闭时回到 P1 之前的
+    # 形态——拆分内联产出 three_scene_code 的旧路径）。
+    SPATIAL_3D_ASYNC_ENABLED = False
+    # 3D-vs-意图审核：3D 生成后对照 spatial_prompt + 派生事实逐条核对渲染
+    # 画面，不一致即重生成（次数上限见下）。
+    SPATIAL_INTENT_AUDIT_ENABLED = True
+    SPATIAL_INTENT_AUDIT_MAX_RETRIES = 2
+    # 派生事实段单独开关（P3 回退位；只关派生段，不影响 prompt schema）。
+    SPATIAL_DERIVED_FACTS_ENABLED = True
+
+    # ---- 派生事实（构图指令【机位朝向与背景】段）----
+    # 派生事实条数上限（入画大件 + 角色身后背景 + 机位身后清单合计），
+    # 防止 prompt 膨胀。
+    SPATIAL_DERIVED_FACTS_MAX_ITEMS = 8
+
+    # ---- 异步 3D 任务（spatial_3d_task）----
+    # 任务租约：单镜 3D 生成（LLM + 守卫链 + 审核）可能到分钟级，租约按
+    # 「段内串行逐镜推进」的整体任务发放，必须大于单镜 LLM 调用链预算。
+    TASK_LEASE_SECONDS = 900
+    LEASE_RENEW_INTERVAL_SECONDS = 120
+    LEASE_RENEW_DB_TIMEOUT_SECONDS = 15
+    # 单镜生成尝试上限（含传输失败）；仍失败留空 + 诊断，不阻塞其余镜。
+    SHOT_MAX_ATTEMPTS = 2
+    # 单次 3D 生成 LLM 调用超时与输出额度（文本生成，与世界生成不同源）。
+    SPATIAL_3D_LLM_TIMEOUT_SECONDS = 240
+    SPATIAL_3D_MAX_OUTPUT_TOKENS = 8192
+    # 单个 3D 任务整体 wall-clock 上限（秒）：超时后任务置 failed，
+    # 已写回的镜保留。必须 > TASK_LEASE_SECONDS（租约按任务发放）。
+    SPATIAL_3D_TASK_TIMEOUT_SECONDS = 7200
+    # 单镜单步预算（秒，worker tick 看门狗）：生成重试 + 审核重试的 LLM 链
+    # 最坏情况上界；超出后本镜以当前状态收尾，租约释放、下个 tick 继续。
+    SHOT_STEP_BUDGET_SECONDS = 1200
+    # scheduler tick 间隔（与 script_split worker 同节奏）
+    SCHEDULER_INTERVAL_SECONDS = 5
+
+    # ---- 任务状态 ----
+    STATUS_QUEUED = "queued"
+    STATUS_RUNNING = "running"
+    STATUS_COMPLETED = "completed"
+    STATUS_FAILED = "failed"
+    STATUS_CANCELLED = "cancelled"
+    TERMINAL_STATUSES = (STATUS_COMPLETED, STATUS_FAILED, STATUS_CANCELLED)
+    ACTIVE_STATUSES = (STATUS_QUEUED, STATUS_RUNNING)
+
+    # ---- 任务阶段 ----
+    PHASE_PENDING = "pending"
+    PHASE_GENERATING = "generating"
+    PHASE_AUDITING = "auditing"
+    PHASE_DONE = "done"
+
+    # ---- 单镜 3D 状态（分镜列表徽标 / 状态接口 per-shot）----
+    SHOT_STATE_PENDING = "pending"      # 未生成（拆分后无 three_scene_code）
+    SHOT_STATE_RUNNING = "running"      # 生成中
+    SHOT_STATE_READY = "ready"          # 就绪（three_scene_code 非空）
+    SHOT_STATE_FAILED = "failed"        # 失败（重试耗尽，可手动重试）
+
+    # ---- 错误码 ----
+    ERROR_SCENE_GONE = "scene_gone"                     # 写回前校验：分镜已删除/改序
+    ERROR_SCENE_MODIFIED = "scene_modified"             # 写回前校验：update_at 已变
+    ERROR_GENERATION_FAILED = "generation_failed"       # LLM 输出无效/守卫失败
+    ERROR_INTENT_UNMET = "spatial_intent_unmet"         # 审核不一致且重试耗尽
+    ERROR_LICENSE_REQUIRED = "enterprise_only"          # 商业授权门
+    # 诊断 code（落 location_diagnostics，前端诊断面板可见）
+    DIAG_INTENT_UNMET = "spatial_intent_unmet"
+
+    # ---- 写回保护 ----
+    # 写回前分镜 update_at 快照的检查键（任务 metadata 内）。
+    SCENE_SNAPSHOT_CONFIG_KEY = "_scene_snapshots"
+    # 审核重试计数键
+    AUDIT_RETRY_CONFIG_KEY = "_audit_retries"
 
 
 class CharacterConstants:
