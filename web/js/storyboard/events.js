@@ -3471,7 +3471,9 @@ function handleRoute(route) {
             // 防重复点击：创建路径进行中再点会产生第二个画布（首个成为孤儿）
             if (handleRoute._convertingCanvas) return;
             handleRoute._convertingCanvas = true;
-            api.convertStoryboardToWorkflow(state.storyboardId)
+            api.convertStoryboardToWorkflow(
+                state.storyboardId, null, state.maxGroupDuration || 15,
+            )
                 .then((res) => {
                     state.workflowId = res.workflow_id;
                     // 已关联画布：后端附带增量资产包，暂存给画布页在

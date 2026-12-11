@@ -1536,9 +1536,37 @@
         }
       });
 
+      // 物化前按所选宫格容量重新分块：允许合并相邻的短幕，也会拆开超过
+      // 容量的长幕，使每幕尽量接近 4/9 个分镜。自动模式与实际生图一样，
+      // 根据总镜头数和宫格模型解析容量。
+      function packParsedDataForSelectedGrid(parsedData) {
+        if (!window.ShotGroupPacking || !parsedData || !Array.isArray(parsedData.shot_groups)) {
+          return parsedData;
+        }
+        const totalShotCount = parsedData.shot_groups.reduce(
+          (total, group) => total + ((group && Array.isArray(group.shots)) ? group.shots.length : 0),
+          0
+        );
+        const gridModel = normalizeGridImageModelValue(node.data.gridModel);
+        const gridLayoutPref = node.data.gridLayout || 'auto';
+        const { gridSize } = resolveGridConfig(gridModel, gridLayoutPref, totalShotCount, false);
+        const maxGroupDuration = Number(
+          node.data.maxGroupDuration || parsedData.max_group_duration || 15
+        );
+        const packed = window.ShotGroupPacking.packParsedDataByGrid(
+          parsedData, gridSize, maxGroupDuration,
+        );
+        if (packed !== parsedData) {
+          const groupCount = packed.shot_groups.length;
+          console.info(`[幕分组] 已按 ${gridSize} 宫格、单幕总时长≤${maxGroupDuration}s 整理为 ${groupCount} 个幕，共 ${totalShotCount} 个分镜`);
+        }
+        return packed;
+      }
+
       // 将拆分结果物化为柱子、分镜组节点和分镜帧。
       // 提取为局部函数，供拆分幕、宫格生图、刷新恢复复用（幂等：跳过已存在节点）。
       async function applyParsedData(parsedData, opts) {
+        parsedData = packParsedDataForSelectedGrid(parsedData);
         opts = opts || {};
         const autoGenerateFrames = opts.autoGenerateFrames !== false;
         if (!parsedData || !parsedData.shot_groups || parsedData.shot_groups.length === 0) {
@@ -2051,6 +2079,7 @@
           // runGridFlow: 解析成功后的完整宫格流程（创建节点→生成分镜→收集参考图→宫格提交）。
           // 提取为局部 async 函数，供轮询 onComplete 和刷新恢复复用。
           async function runGridFlow(parsedData) {
+            parsedData = packParsedDataForSelectedGrid(parsedData);
             node.data.parsedData = parsedData;
             const groupCount = parsedData.shot_groups ? parsedData.shot_groups.length : 0;
             gridStatusEl.style.color = '#16a34a';

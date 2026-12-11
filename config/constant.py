@@ -2209,6 +2209,15 @@ STORYBOARD_FIRST_FRAME_GRID_ITEM_TYPE = 8
 # 不覆盖 location.reference_image，也不选成首帧。
 STORYBOARD_SCENE_PLATE_GRID_ITEM_TYPE = 9
 
+
+class StoryboardConversionConstants:
+    """故事板与画布互转参数。"""
+    # 故事板转画布时剧本节点的默认「镜头组时长」上限（秒）。
+    DEFAULT_MAX_GROUP_DURATION = 15.0
+    # 浮点时长求和比较容差，避免 5.1+4.9 因二进制误差被误判超限。
+    DURATION_EPSILON = 1e-6
+
+
 # ===== 故事板补充参考图上传（/api/upload-agent-image 固定会话值）=====
 # 前端 web/js/storyboard/api.js uploadReferenceImage 从 2026-07 起固定传
 # session_id='storyboard'（故事板无 chat 会话）。upload-agent-image 对

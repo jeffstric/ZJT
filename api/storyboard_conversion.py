@@ -15,6 +15,7 @@ Storyboard ↔ Video Workflow 互转 API - 故事板与工作流画布内容互�
 import asyncio
 import json
 import logging
+import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -30,7 +31,12 @@ from api.storyboard import (
     _compact_join,
 )
 from services.storyboard_reference_prompt_service import normalize_character_mention_tokens
-from config.constant import Edition, Action
+from config.constant import (
+    Edition,
+    Action,
+    GridConfig,
+    StoryboardConversionConstants,
+)
 from config.unified_config import SceneVideoType
 from model.storyboard import (
     StoryboardModel,
@@ -363,11 +369,23 @@ def _build_parsed_data_from_frames(
                         frame_assets['videos'].append(url)
             assets[key] = frame_assets
         if shots:
-            shot_groups.append({
-                'group_id': group.get('group_id') or '',
-                'group_name': group.get('group_name') or '',
-                'shots': shots,
-            })
+            # 一个画布幕可能合并了多个原故事板 act。反向转换时按镜头上的
+            # sb_act_name 连续段拆开，恢复原 act_name；普通画布镜头没有该
+            # 标记，仍沿用画布幕名，保持原有行为。
+            current_group: Optional[Dict] = None
+            for shot in shots:
+                source_act = str(shot.get('sb_act_name') or '').strip()
+                act_name = source_act or str(group.get('group_name') or '')
+                if current_group is None or current_group['group_name'] != act_name:
+                    current_group = {
+                        'group_id': group.get('group_id') or '',
+                        'group_name': act_name,
+                        'shots': [],
+                    }
+                    if source_act:
+                        current_group['act_title'] = source_act
+                    shot_groups.append(current_group)
+                current_group['shots'].append(shot)
 
     parsed_data = {
         'characters': characters,
@@ -895,8 +913,10 @@ def _scene_to_shot(
         'db_character_info': db_character_info,
         # 来源标记：画布分镜帧由哪个故事板场景转换而来。已关联画布的增量同步
         # 凭它判定「同源」才回写 3D 空间（不同源的两套拆分会张冠李戴，见
-        # _assemble_sync_payload）
+        # _assemble_sync_payload）。sb_act_name 保留原幕名，使多幕合并到一个
+        # 画布幕后，反向新建故事板仍能恢复原来的 act_name。
         'sb_scene_id': scene.get('id'),
+        'sb_act_name': str(scene.get('act_name') or '').strip(),
     }
     # 3D 空间透传：效果模式分镜的 three.js 场景代码随 shotJson 进入工作流
     # 分镜帧，供「打开导演台」按增量链重放还原该镜空间（体块/站位/机位）。
@@ -1074,12 +1094,80 @@ def _load_location_world(prompt_json: Optional[Dict]) -> str:
     return str(getattr(row, 'three_scene_code', None) or '').strip()
 
 
+def _canvas_grid_capacity(grid_size: Any = None) -> int:
+    """故事板转画布的每幕镜头容量；非法/缺省统一用 9 宫格。"""
+    try:
+        capacity = int(grid_size)
+    except (TypeError, ValueError):
+        return GridConfig.SIZE_3X3
+    return capacity if capacity in GridConfig.VALID_SIZES else GridConfig.SIZE_3X3
+
+
+def _canvas_max_group_duration(value: Any = None) -> float:
+    """镜头组总时长上限；缺省/非法值回退 15 秒。"""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return StoryboardConversionConstants.DEFAULT_MAX_GROUP_DURATION
+    if not math.isfinite(seconds) or seconds <= 0:
+        return StoryboardConversionConstants.DEFAULT_MAX_GROUP_DURATION
+    return seconds
+
+
+def _chunk_scenes_for_canvas(
+    scenes: List[Dict],
+    grid_size: Any = None,
+    max_group_duration: Any = None,
+) -> List[List[Dict]]:
+    """按顺序贪心分块：同时遵守宫格容量和镜头组总时长上限。
+
+    与直接拆剧本的画布二次分组同口径：不再因 act_name 不同而把相邻的单镜
+    场景各自建幕；具体场景和资产仍保留在原顺序的 shot_frame 上。单个镜头
+    自身超过时长上限时仍保留在一幕中（无法通过拆组拆分单个镜头）。
+    """
+    capacity = _canvas_grid_capacity(grid_size)
+    duration_limit = _canvas_max_group_duration(max_group_duration)
+    epsilon = StoryboardConversionConstants.DURATION_EPSILON
+    chunks: List[List[Dict]] = []
+    current: List[Dict] = []
+    current_duration = 0.0
+    for scene in scenes:
+        duration = _safe_duration(scene.get('duration'))
+        if current and (
+            len(current) >= capacity
+            or current_duration + duration > duration_limit + epsilon
+        ):
+            chunks.append(current)
+            current = []
+            current_duration = 0.0
+        current.append(scene)
+        current_duration += duration
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _canvas_act_label(act_scenes: List[Dict]) -> Tuple[str, List[str]]:
+    """返回合并幕后的展示名与全部原 act_name（供追溯/后续往返）。"""
+    source_names: List[str] = []
+    for scene in act_scenes:
+        name = str(scene.get('act_name') or '').strip() or '分镜组'
+        if name not in source_names:
+            source_names.append(name)
+    if len(source_names) == 1:
+        return source_names[0], source_names
+    first = source_names[0] if source_names else '分镜组'
+    return f'{first} 等{len(source_names)}幕', source_names
+
+
 def _build_workflow_data_from_storyboard(
     storyboard,
     scenes: List[Dict],
     characters: Dict[int, str],
     script,
     scene_assets: Optional[Dict[int, Dict[str, List[Dict]]]] = None,
+    grid_size: Any = None,
+    max_group_duration: Any = None,
 ) -> Dict:
     """故事板 → serializeWorkflow 同构的 workflow_data（剧本/分镜组/分镜帧/视频节点）。
 
@@ -1121,15 +1209,10 @@ def _build_workflow_data_from_storyboard(
     # 布景世界（location 行）：导演台重放的 seed，缺失时导演台退化为只有人偶+机位
     location_worlds = _load_location_worlds(scenes)
 
-    # 按 act_name 分桶（保持场景顺序）
-    group_order: List[str] = []
-    group_map: Dict[str, List[Dict]] = {}
-    for scene in scenes:
-        act = str(scene.get('act_name') or '').strip() or '分镜组'
-        if act not in group_map:
-            group_map[act] = []
-            group_order.append(act)
-        group_map[act].append(scene)
+    # 按宫格容量 + 剧本节点镜头组时长顺序分块：相邻短 act 合并，超限则拆分。
+    capacity = _canvas_grid_capacity(grid_size)
+    duration_limit = _canvas_max_group_duration(max_group_duration)
+    scene_chunks = _chunk_scenes_for_canvas(scenes, capacity, duration_limit)
 
     nodes: List[Dict] = []
     connections: List[Dict] = []
@@ -1153,6 +1236,8 @@ def _build_workflow_data_from_storyboard(
                 'scriptId': getattr(script, 'id', None),
                 'scriptContent': script_content,
                 'name': script_title,
+                'maxGroupDuration': duration_limit,
+                'gridLayout': str(capacity),
             },
         })
 
@@ -1172,8 +1257,8 @@ def _build_workflow_data_from_storyboard(
     group_gap_extra_y = 140
     cursor_y = 160
 
-    for gi, act in enumerate(group_order):
-        act_scenes = group_map[act]
+    for gi, act_scenes in enumerate(scene_chunks):
+        act, source_act_names = _canvas_act_label(act_scenes)
         group_node_id = next_node_id
         next_node_id += 1
         group_y = cursor_y
@@ -1219,6 +1304,10 @@ def _build_workflow_data_from_storyboard(
                 'group_id': f'sb_g_{gi + 1}',
                 'groupName': act,
                 'shots': group_shots,
+                # 记录合并前的故事板幕名，避免多幕合并后丢失来源信息；
+                # gridLayout 让幕节点后续单独生图时沿用相同容量。
+                'sourceActNames': source_act_names,
+                'gridLayout': str(capacity),
                 'scriptData': slim_script_data,
                 'scriptNodeId': script_node_id if script_node_id is not None else '',
                 'scriptContent': script_content,
@@ -1401,7 +1490,12 @@ def _load_world_characters(world_id) -> Dict[int, str]:
     return characters
 
 
-def _convert_storyboard_to_workflow(storyboard, user_id: int) -> Dict:
+def _convert_storyboard_to_workflow(
+    storyboard,
+    user_id: int,
+    grid_size: Any = None,
+    max_group_duration: Any = None,
+) -> Dict:
     """同步转换主体（运行在线程池）：构建画布 JSON、创建画布并回写关联。
 
     以 storyboard 行锁串行化同一故事板的并发转换：锁内复查 workflow_id 关联
@@ -1439,7 +1533,10 @@ def _convert_storyboard_to_workflow(storyboard, user_id: int) -> Dict:
         for asset in StoryboardSceneAssetModel.list_storyboard_assets(storyboard.id):
             scene_assets.setdefault(asset.get('scene_id'), {}).setdefault(asset.get('asset_type'), []).append(asset)
 
-        workflow_data = _build_workflow_data_from_storyboard(storyboard, scenes, characters, script, scene_assets)
+        workflow_data = _build_workflow_data_from_storyboard(
+            storyboard, scenes, characters, script, scene_assets,
+            grid_size=grid_size, max_group_duration=max_group_duration,
+        )
         workflow_id = VideoWorkflowModel.create(
             name=f"{storyboard.title or '故事板'}画布",
             user_id=user_id,
@@ -1475,6 +1572,36 @@ async def storyboard_to_workflow(
         return JSONResponse(status_code=404, content={'error': '故事板不存在'})
     ensure_resource_access(storyboard, user_id, Action.EDIT, "故事板")
 
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    requested_grid_size = body.get('grid_size') if isinstance(body, dict) else None
+    if requested_grid_size is not None:
+        try:
+            requested_grid_size = int(requested_grid_size)
+        except (TypeError, ValueError):
+            return JSONResponse(
+                status_code=400,
+                content={'error': f"grid_size 仅支持 {list(GridConfig.VALID_SIZES)}"},
+            )
+        if requested_grid_size not in GridConfig.VALID_SIZES:
+            return JSONResponse(
+                status_code=400,
+                content={'error': f"grid_size 仅支持 {list(GridConfig.VALID_SIZES)}"},
+            )
+    requested_group_duration = body.get('max_group_duration') if isinstance(body, dict) else None
+    if requested_group_duration is not None:
+        try:
+            requested_group_duration = float(requested_group_duration)
+        except (TypeError, ValueError):
+            requested_group_duration = 0.0
+        if not math.isfinite(requested_group_duration) or requested_group_duration <= 0:
+            return JSONResponse(
+                status_code=400,
+                content={'error': 'max_group_duration 必须为正数'},
+            )
+
     # 已关联画布 → 直接返回该画布（不覆盖画布内容），并附带增量同步资产包：
     # 由画布前端在 loadWorkflow 后合并（画布保存是前端整体覆盖写，后端直写
     # 会被下一次 autoSave 静默回滚——见 docs/storyboard/storyboard_workflow_conversion.md）
@@ -1491,7 +1618,10 @@ async def storyboard_to_workflow(
             })
 
     try:
-        result = await asyncio.to_thread(_convert_storyboard_to_workflow, storyboard, user_id)
+        result = await asyncio.to_thread(
+            _convert_storyboard_to_workflow, storyboard, user_id,
+            requested_grid_size, requested_group_duration,
+        )
     except StoryboardConversionError as e:
         return JSONResponse(status_code=e.status_code, content={'error': e.message})
     except Exception as e:

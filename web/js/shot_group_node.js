@@ -45,6 +45,13 @@
           scriptContent: opts.scriptContent || '',  // 原始剧本内容
           model: shotGroupData.model || defaultImageModel,
           gridModel: normalizeGridImageModelValue(shotGroupData.gridModel || shotGroupData.grid_model),
+          // 故事板转画布时按 4/9 宫格容量建幕；必须随节点保存并在重载时恢复。
+          gridLayout: ['4', '9'].includes(String(shotGroupData.gridLayout || ''))
+            ? String(shotGroupData.gridLayout)
+            : 'auto',
+          sourceActNames: Array.isArray(shotGroupData.sourceActNames)
+            ? shotGroupData.sourceActNames.map((name) => String(name || '')).filter(Boolean)
+            : [],
           videoModel: resolvedVideoModel,
           videoResolution: pickFirstDefinedValue(shotGroupData.videoResolution, shotGroupData.video_resolution) || '',
           videoDuration: pickFirstDefinedValue(shotGroupData.videoDuration, shotGroupData.video_duration) || 5,
