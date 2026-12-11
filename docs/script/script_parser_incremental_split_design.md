@@ -880,6 +880,7 @@ web/js/storyboard/state.js
 - 连续性上下文只包含受控历史摘要。
 - 各 provider `finish_reason` 经基类归一化后 `Choice.is_truncated` 正确识别截断：OpenAI `"length"`、Gemini `"MAX_TOKENS"` 映射后、Ollama `"length"` 均判为截断；`"stop"` 不判为截断。
 - 角色定向补写（2026-12-10，`tests/services/test_script_split_actor_presence.py` + `test_script_split_engine.py`）：提示词提到但链上没有的角色被检出（含跨段、`moveActor` 隐式创建不误报、模型已判不在场不重复报）；模型判在场才插入 `makeActor`，越界/过近/名单外一律拒收；补写占用独立 tick 并落 `space_actor_fill_done`，失败 fail-open 保留第一稿、下一 tick 照常回看；`save_failure` 保留该标记。
+- 角色定向补写的候选配对（2026-12-11，同上文件）：同一角色在两个场景段各缺一次时，两条候选按（名字, 锚点镜）各自补到自己的锚点镜；老格式回复（不带 `anchor_shot_ref`）遇到同名多条不猜；模型漏答或锚点镜写错的候选留 `three_actor_fill_failed` 诊断并进 `unhandled`，不静默丢弃。
 
 > **商业实现细节不在本文**：只测商业空间实现的用例（空间物化、空间引用校验与空间回看相关用例）不在本文测试清单内。已迁入企业包文档
 > `enterprise/doc/script_split_spatial_materialize.md` 的「只测商业空间实现的测试用例」。

@@ -967,11 +967,11 @@ id 必须是剧本道具 id）。
    **逐角色判定是否物理在场**——提到 ≠ 在场，台词/旁白/画外音里点名、人在别的
    场景都判不在场。系统提示词与摘要属商业资产，见企业包
    `spatial_3d_preview_repair.md` §14.4。
-3. **确定性验收**（`apply_actor_fill_response`，只增不改）：名字必须在候选名单
-   内；`present=true` 要有有限数值 x/z、落在 `world_bounds` 内、与链上人偶间距
-   ≥ 0.65 m；通过才在锚点镜最后一个 `setCamera` 前插入
-   `makeActor('名', x, z, {facing, pose})`。不在场只写 `three_actor_fill_absent`
-   诊断（带 `name`，后续检测与发布期告警据此跳过）。
+3. **确定性验收**（`apply_actor_fill_response`，只增不改）：（名字, 锚点镜）必须在
+   候选名单内（配对口径见下方 2026-12-11 追加）；`present=true` 要有有限数值
+   x/z、落在 `world_bounds` 内、与链上人偶间距 ≥ 0.65 m；通过才在锚点镜最后一个
+   `setCamera` 前插入 `makeActor('名', x, z, {facing, pose})`。不在场只写
+   `three_actor_fill_absent` 诊断（带 `name`，后续检测与发布期告警据此跳过）。
 4. **编排**（`services/script_split_engine.py`）：回看 done/pending 两个分支之前
    插入补写子阶段——有候选才占用本 tick 的那一次 LLM 调用，补写后重跑
    `_repair_three_scene_framing`，用 `save_post_processing_checkpoint` 落
@@ -990,6 +990,23 @@ id 必须是剧本道具 id）。
  / `three_actor_fill_absent`(info) / `three_actor_fill_failed`(warning)，写进
 `shot['location_diagnostics']`，前端 3D 预览诊断列表按既有通道显示
 （`web/js/storyboard/spatial_3d_preview.js` 的 `DIAG_LABELS` 补了短标签）。
+
+**追加（2026-12-11）：同名多段候选按（名字, 锚点镜）配对**
+
+真机（故事板 155 分镜2）：一次拆分只有一段、段内有两个客厅场景段，同一角色在
+两段各缺一次。`apply_actor_fill_response` 当时用角色名做索引（`by_key[name]`），
+后者覆盖前者——分镜2 的两个候选被分镜4/分镜5 的同名候选顶掉，模型回了 5 条只
+落地 3 条，分镜2 的 3D 空间一个人偶都没有，且不留任何诊断（补写仍落 done，不
+重试）。修复：
+
+- 回复 schema 增加 `anchor_shot_ref`（企业包 `three_actor_fill.py` 的系统提示词与
+  摘要：锚点镜编号作为必回字段给出），落码按（归一化角色名, 锚点镜）精确配对；
+  老商业包不带该字段时，仅当该名字在候选里唯一才采纳，同名多条不猜。
+- 收尾反查：没拿到判定的候选（模型漏答、锚点镜写错、同名无法区分）逐条记
+  `three_actor_fill_failed` 并列入返回值 `unhandled`，引擎日志打印「未配对 N 个」，
+  不再静默丢弃。
+- 测试：`tests/services/test_script_split_actor_presence.py` 锁定「同名两段候选都
+  补上」「旧格式回复不猜」「漏答/写错留诊断」。
 
 不做：沿用上一段末位置的静默补位（位置会错，且会污染构图指令与 3D 参考图）；
 强制「提到即在场」；道具；模型指定「从本段哪一镜开始在场」；存量数据自动修复

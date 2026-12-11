@@ -116,7 +116,7 @@ error 诊断 `framing_no_actor_in_frame`,放宽带后成功的产出 warning
 | `three_code_actor_not_on_chain` | warning | 本镜提示词提到角色,但本场景段 3D 链上没有该角色(预览不显示人偶);发布期兜底,见 `location_3d_space_design.md` §2.3 / §12.12 |
 | `three_actor_fill_added` | info | 角色定向补写:模型判定在场,已按确定性验收插入 `makeActor` |
 | `three_actor_fill_absent` | info | 角色定向补写:模型判定不在场(提到 ≠ 在场),不补人偶;带 `name`,后续检测与发布期告警据此跳过 |
-| `three_actor_fill_failed` | warning | 角色定向补写未完成(超时/异常/回复无法解析/站位未过校验),保留第一稿 |
+| `three_actor_fill_failed` | warning | 角色定向补写未完成(超时/异常/回复无法解析/站位未过校验/未获得可配对判定),保留第一稿 |
 
 诊断码语义与级别属社区契约;各诊断的判定余量(阈值)与计算方式属商业实现,见企业包文档。
 

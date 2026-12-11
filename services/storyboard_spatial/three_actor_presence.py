@@ -22,7 +22,9 @@
    ``apply_actor_fill_response``）。
 2. ``apply_actor_fill_response``：模型逐角色回答在场/不在场；在场才插入
    ``makeActor``，且必须过确定性校验（候选名单内、有限数值、世界地面范围内、
-   与链上人偶间距）；不在场只留诊断。
+   与链上人偶间距）；不在场只留诊断。候选按（名字, 锚点镜）配对——候选是按
+   「角色 × location 段」产出的，同一角色在多个场景段各有一条，只按名字索引会
+   让后者覆盖前者；没拿到判定的候选逐条留诊断，不静默丢弃。
 3. ``append_missing_actor_diagnostics``：发布期兜底告警（模型已判"不在场"的
    不再报）。
 
@@ -427,16 +429,23 @@ def apply_actor_fill_response(
 ) -> Dict[str, Any]:
     """把模型的逐角色判定落回 parsed 副本（确定性验收，只增不改）。
 
-    返回 ``{"parsed", "added", "absent", "rejected", "parse_failed"}``：
+    返回 ``{"parsed", "added", "absent", "rejected", "unhandled", "parse_failed"}``：
 
+    - 候选按（角色, 锚点镜）精确配对：回复带 ``anchor_shot_ref`` 时按
+      （归一化角色名, 锚点镜）查表；不带时（老商业包）仅当该名字在候选里唯一
+      才采纳，同名多条不猜。**候选按「角色 × location 段」产出，同一角色在多个
+      场景段会各有一条，只按名字索引会让后者覆盖前者**（真机案：故事板 155
+      分镜2 的两个角色被分镜4/分镜5 的同名候选顶掉，3D 空间一个人偶都没有）。
     - ``present=true``：名字必须在候选名单内，x/z 为有限数值、落在场景地面范围
       内、与链上人偶间距 ≥ ``MIN_ACTOR_SPACING``；通过则在锚点镜最后一个
       ``setCamera`` 前插入 ``makeActor(...)``，并记 ``three_actor_fill_added``。
       任一条不满足即拒收该角色，记 ``three_actor_fill_failed``。
     - ``present`` 非真：不改代码，记 ``three_actor_fill_absent``（带 ``name``，
       后续检测与发布期告警据此跳过该角色）。
-    - 同一候选角色只采纳第一条判定（模型偶发重复输出）；本镜补进去的新人偶
+    - 同一候选只采纳第一条判定（模型偶发重复输出）；本镜补进去的新人偶
       参与后续候选的间距校验。
+    - 没拿到判定的候选（模型漏答、锚点镜写错、同名无法区分）逐条记
+      ``three_actor_fill_failed`` 并列入 ``unhandled``——绝不静默丢弃。
     - 回复解析失败：``parse_failed=True``，parsed 原样返回。
 
     绝不抛错；``parsed`` 始终是副本，原对象不被修改。
@@ -446,6 +455,7 @@ def apply_actor_fill_response(
         "added": [],
         "absent": [],
         "rejected": [],
+        "unhandled": [],
         "parse_failed": False,
     }
     items = parse_actor_fill_response(text)
@@ -456,26 +466,46 @@ def apply_actor_fill_response(
     cloned = deepcopy(parsed)
     result["parsed"] = cloned
     shots = _iter_shots(cloned)
-    by_key = {
-        str(candidate.get("key")): candidate
-        for candidate in (candidates or [])
+    # 候选槽位：身份用槽位下标（候选是 dict 不可哈希；同名同锚点镜的重复候选
+    # 只认第一条，其余在收尾反查里记未处理）。
+    slots: List[Dict[str, Any]] = [
+        candidate for candidate in (candidates or [])
         if isinstance(candidate, dict) and candidate.get("key")
-    }
-    # 同一候选只采纳第一条判定（模型偶发重复输出同一角色）；锚点镜链上人偶用
+    ]
+    by_id: Dict[Tuple[str, str], int] = {}
+    by_name: Dict[str, List[int]] = {}
+    for slot, candidate in enumerate(slots):
+        name_key = str(candidate.get("key"))
+        anchor_ref = str(candidate.get("anchor_shot_ref") or "")
+        by_id.setdefault((name_key, anchor_ref), slot)
+        by_name.setdefault(name_key, []).append(slot)
+    # 同一候选只采纳第一条判定（模型偶发重复输出同一候选）；锚点镜链上人偶用
     # 工作副本——本镜补进去的新人偶要参与后续候选的间距校验。
     handled: set = set()
+    unref_names: set = set()
     chain_by_anchor: Dict[Any, Dict[str, Any]] = {}
     for item in items:
         raw_name = str(item.get("name") or "").strip()
         key = normalize_entity_name(raw_name)
-        candidate = by_key.get(key)
-        if candidate is None or key in handled:
+        if not key:
             continue
+        anchor_ref = str(item.get("anchor_shot_ref") or "").strip()
+        if anchor_ref:
+            # 带锚点镜：精确配对；写错的锚点镜不退回按名字猜。
+            slot = by_id.get((key, anchor_ref))
+        else:
+            # 老商业包不带锚点镜：名字在候选里唯一才采纳。
+            unref_names.add(key)
+            matches = by_name.get(key) or []
+            slot = matches[0] if len(matches) == 1 else None
+        if slot is None or slot in handled:
+            continue
+        candidate = slots[slot]
         display = str(candidate.get("name") or raw_name)
         anchor_index = candidate.get("anchor_index")
         if not isinstance(anchor_index, int) or not (0 <= anchor_index < len(shots)):
             continue
-        handled.add(key)
+        handled.add(slot)
         shot = shots[anchor_index]
         reason = str(item.get("reason") or "").strip()
         chain_actors = chain_by_anchor.setdefault(
@@ -536,6 +566,29 @@ def apply_actor_fill_response(
             ),
         })
         result["added"].append(display)
+    # 收尾反查：没拿到判定的候选逐条留诊断，绝不静默丢弃（否则段首镜缺人偶
+    # 只会等到发布期才出一条 warning，补不回来）。
+    for slot, candidate in enumerate(slots):
+        if slot in handled:
+            continue
+        display = str(candidate.get("name") or "")
+        name_key = str(candidate.get("key"))
+        anchor_index = candidate.get("anchor_index")
+        if len(by_name.get(name_key) or []) > 1 and name_key in unref_names:
+            reason = "回复未带 anchor_shot_ref 且同名候选不止一条，无法区分"
+        else:
+            reason = "模型未给出该锚点镜的判定"
+        if isinstance(anchor_index, int) and 0 <= anchor_index < len(shots):
+            _append_diagnostic(shots[anchor_index], {
+                "code": DIAG_ACTOR_FILL_FAILED,
+                "severity": "warning",
+                "name": display,
+                "message": (
+                    f"角色「{display}」在提示词中被提到但 3D 链上没有，"
+                    f"未获得可配对的补写判定（{reason}），未补人偶"
+                ),
+            })
+        result["unhandled"].append((display, reason))
     return result
 
 

@@ -1898,9 +1898,9 @@ async def _run_three_actor_fill(task, seg, parsed, candidates, segment_context, 
     """对"提示词提到但 3D 链上没有"的角色做一次定向补写。失败时保留第一稿。
 
     **是否补由模型逐角色判定**（提到≠在场：台词/旁白里点名、人在别的场景都
-    不补）；落码走确定性验收（apply_actor_fill_response：候选名单内、有限
-    数值、世界地面范围内、与链上人偶间距）。本函数只负责一次 LLM 调用与
-    fail-open；调用方负责重跑守卫并落 done 检查点。
+    不补）；落码走确定性验收（apply_actor_fill_response：按（名字, 锚点镜）配对，
+    候选名单内、有限数值、世界地面范围内、与链上人偶间距；未配对的候选留诊断）。
+    本函数只负责一次 LLM 调用与 fail-open；调用方负责重跑守卫并落 done 检查点。
     """
     if not _spatial_enabled():
         return parsed
@@ -1934,13 +1934,15 @@ async def _run_three_actor_fill(task, seg, parsed, candidates, segment_context, 
             append_actor_fill_failed_diagnostics(parsed, candidates, "模型回复无法解析")
             return parsed
         logger.info(
-            "task %s 段 %s 3D 角色补写：候选 %d 个，补入 %d 个，判定不在场 %d 个，拒收 %d 个",
+            "task %s 段 %s 3D 角色补写：候选 %d 个，补入 %d 个，判定不在场 %d 个，"
+            "拒收 %d 个，未配对 %d 个",
             getattr(task, "id", ""),
             getattr(seg, "segment_id", ""),
             len(candidates),
             len(result.get("added") or []),
             len(result.get("absent") or []),
             len(result.get("rejected") or []),
+            len(result.get("unhandled") or []),
         )
         return result["parsed"]
     except Exception as exc:
