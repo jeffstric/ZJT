@@ -315,6 +315,16 @@
     color: #1e293b;
 }
 
+/* 空间对象清单里的角色色块（与侧栏图例、3D 人偶同色） */
+.spatial3d-swatch {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+    margin-right: 6px;
+    vertical-align: -1px;
+}
+
 .spatial3d-entity-meta {
     display: flex;
     flex-wrap: wrap;

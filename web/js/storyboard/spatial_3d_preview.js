@@ -45,6 +45,13 @@ import {
     sameSetCamera,
 } from './spatial_camera_edit.js';
 import { ensureMannequinTemplate, getReadyMannequinTemplate, buildGlbMannequin } from './spatial_mannequin_glb.js';
+import {
+    ACTOR_PALETTE,
+    actorColorCss,
+    actorColorName,
+    assignActorColors,
+    pickFallbackColor,
+} from './spatial_actor_palette.js';
 // [shot-conformity] 独立模块挂点：「审查成图」按钮、结论面板、机位保存后对账
 import { mountShotConformityPanel, reviewShotConformity, syncShotConformity } from './shot_conformity.js';
 
@@ -71,11 +78,7 @@ const COLORS = {
     camera: 0xf76f5e,
     prevCamera: 0x8b5cf6,
     stage: 0x9aa7b8,
-    actorA: 0x4f8ef7,
-    actorB: 0xe8915a,
-    actorC: 0x34c38f,
 };
-const ACTOR_PALETTE = [COLORS.actorA, COLORS.actorB, COLORS.actorC, 0xb57de8, 0xe8b34d];
 
 // ============ 模块状态 ============
 
@@ -83,6 +86,8 @@ let threeLoading = null;       // Promise<THREE> 单例
 let previewCache = null;       // { storyboardId, previews: [] }
 let activePreview = null;      // 当前打开的预览会话（见 openSpatial3dPreview）
 let openingPreview = false;    // 打开进行中（activePreview 赋值晚于多个 await，双击防重入用，见 openSpatial3dPreview）
+let actorColorMap = null;      // Map<角色名, {index, hex, colorName}>（当前故事板，见 applyActorColors）
+let actorColorWarnings = [];   // 配色告警（单镜角色数超过色板容量等）
 
 // ============ 数据获取 ============
 
@@ -260,8 +265,20 @@ export async function fetchSpatialPreviews(storyboardId, { forceRefresh = false 
     }
     fillPreviewSceneDesc(previews);
     markMissingThreeCode(previews);
+    applyActorColors(previews);
     previewCache = { storyboardId: String(storyboardId), previews };
     return previews;
+}
+
+/**
+ * 预扫描当前故事板全部镜头，按角色名固定分配人偶颜色（同镜不撞色、跨镜同色）。
+ * 预览弹窗、空间参考图快照、顶视图抓拍都走 fetchSpatialPreviews + replayToIndex，
+ * 因此共用这一份映射——3D 空间参考图里的颜色全片一致。
+ */
+function applyActorColors(previews) {
+    const { colors, warnings } = assignActorColors(previews);
+    actorColorMap = colors;
+    actorColorWarnings = warnings;
 }
 
 /** 接口没带 scene_desc 时，用当前故事板里该镜的画面描述补上。预览不从这段文字猜握持或机位。 */
@@ -283,6 +300,8 @@ function fillPreviewSceneDesc(previews) {
 /** 前端手动更新过 spatial 数据后可调用，使下次打开重新拉取。 */
 export function invalidateSpatialPreviewCache() {
     previewCache = null;
+    actorColorMap = null;
+    actorColorWarnings = [];
 }
 
 // ============ three.js 懒加载 ============
@@ -743,9 +762,12 @@ export function previewAspect() {
  * 创建一次重放会话：root 承载世界对象，registries 是暴露给代码的
  * actors/props/stage 对象表，shotCamera 是本镜相机（画中画取景器使用）。
  * helper 集合与 LLM prompt 契约（llm/script_parser.py THREE_SCENE_CODE_REQUIREMENTS）
- * 一一对应，两端需同步修改。
+ * 一一对应，两端需同步修改（makeActor 只接受 facing/pose，color 由 actorColors 决定）。
+ *
+ * actorColors：Map<角色名, {index, hex, colorName}>，默认取模块级映射
+ * （fetchSpatialPreviews 时由 assignActorColors 预扫描全部分镜得到）。
  */
-function createReplayContext(THREE, aspect) {
+function createReplayContext(THREE, aspect, actorColors = actorColorMap) {
     const ar = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
     const ctx = {
         THREE,
@@ -760,7 +782,6 @@ function createReplayContext(THREE, aspect) {
         shotCamera: new THREE.PerspectiveCamera(50, ar, 0.05, 200),
         cameraInfo: null,       // setCamera 记录 {eye, target, fov}
         sceneLabel: '',
-        actorColorIndex: 0,
         replayErrors: [],
         replayWarnings: [],    // 隐式创建等容错动作（不中断，但要可见）
         propShapeNotes: [],
@@ -811,7 +832,6 @@ function createReplayContext(THREE, aspect) {
             for (const key of Object.keys(ctx.stage)) delete ctx.stage[key];
             for (const key of Object.keys(ctx.anchors)) delete ctx.anchors[key];
             ctx.sceneLabel = String(label || '');
-            ctx.actorColorIndex = 0;
             ctx.propShapeNotes.length = 0;
             const grid = new THREE.GridHelper(12, 24, 0xcbd5e1, 0xe5eaf1);
             ctx.root.add(grid);
@@ -845,9 +865,12 @@ function createReplayContext(THREE, aspect) {
             return mesh;
         },
         makeActor(name, x = 0, z = 0, options = {}) {
-            const color = Number(options.color != null
-                ? options.color
-                : ACTOR_PALETTE[ctx.actorColorIndex++ % ACTOR_PALETTE.length]);
+            // 颜色只认「角色名 → 颜色」映射（同名跨镜同色、同镜不撞色）；
+            // LLM 显式传的 color 一律忽略——颜色只有这一个真源。
+            const assigned = actorColors && actorColors.get(String(name));
+            const color = assigned
+                ? assigned.hex
+                : pickFallbackColor(Object.values(ctx.actors).map((group) => group.userData.actorColor));
             const group = buildPreviewMannequin(THREE, color, String(name), Number(options.facing) || 0, options.pose);
             group.position.set(x, 0, z);
             applyPose(group, options.pose);
@@ -1672,16 +1695,19 @@ function toThree(pos) {
     return { x: x * SCALE, y: (z || 0) * SCALE, z: -(y || 0) * SCALE };
 }
 
-function entityColor(entity) {
+/** 存量 JSON 实体取色：道具固定绿；角色按名字取固定色（映射缺失时回退可见性色）。 */
+function entityColor(entity, actorColors = actorColorMap) {
     if (entity.kind === 'prop') return COLORS.prop;
+    const assigned = actorColors && actorColors.get(String(entity.name || entity.id || ''));
+    if (assigned) return assigned.hex;
     const key = String(entity.visibility || 'visible').toLowerCase();
     if (COLORS[key] !== undefined) return COLORS[key];
     return COLORS.visible;
 }
 
-function makeEntityMesh(THREE, entity) {
+function makeEntityMesh(THREE, entity, actorColors = actorColorMap) {
     const group = new THREE.Group();
-    const color = entityColor(entity);
+    const color = entityColor(entity, actorColors);
     const isProp = entity.kind === 'prop';
     const opacity = String(entity.visibility || '').toLowerCase() === 'offscreen' ? 0.38 : 0.92;
 
@@ -1713,6 +1739,7 @@ function makeEntityMesh(THREE, entity) {
             : propShape === 'box' ? 0.36 : 0.55)
         : 1.5;
     group.add(label);
+    if (!isProp) group.userData.actorColor = color;
     return group;
 }
 
@@ -1765,7 +1792,7 @@ export function makeAnchorGizmo(THREE, name, anchorInfo) {
 }
 
 /** 按后端 three_scene JSON 构建 three.js 场景内容（不含灯光与观察相机）。 */
-function buildWorldGroup(THREE, threeScene) {
+function buildWorldGroup(THREE, threeScene, actorColors = actorColorMap) {
     const group = new THREE.Group();
 
     const grid = new THREE.GridHelper(SCALE * 2.4, 24, 0xcbd5e1, 0xe5eaf1);
@@ -1789,7 +1816,7 @@ function buildWorldGroup(THREE, threeScene) {
     for (const entity of threeScene.entities || []) {
         const pos = toThree(entity.position);
         if (!pos) continue;
-        const mesh = makeEntityMesh(THREE, entity);
+        const mesh = makeEntityMesh(THREE, entity, actorColors);
         mesh.position.set(pos.x, pos.y, pos.z);
         group.add(mesh);
     }
@@ -1863,14 +1890,7 @@ function previewShellHtml() {
                     <section class="spatial3d-section" data-spatial3d-code hidden></section>
                     <section class="spatial3d-section" data-spatial3d-conformity hidden></section>
                     <section class="spatial3d-section" data-spatial3d-diagnostics></section>
-                    <section class="spatial3d-legend">
-                        <span><i style="background:#4f8ef7"></i>角色</span>
-                        <span><i style="background:#34c38f"></i>道具</span>
-                        <span><i style="background:#9aa7b8"></i>场景体块</span>
-                        <span><i style="background:#f76f5e"></i>机位</span>
-                        <span><i style="background:#8b5cf6"></i>上一镜机位</span>
-                        <span><i class="is-focus"></i>焦点</span>
-                    </section>
+                    <section class="spatial3d-legend" data-spatial3d-legend></section>
                 </aside>
             </div>
         </div>`;
@@ -1881,8 +1901,12 @@ function entitiesHtml(preview, replayCtx) {
         const rows = [];
         for (const [name, group] of Object.entries(replayCtx.actors)) {
             const p = group.position;
+            const color = Number(group.userData.actorColor);
+            const swatch = Number.isFinite(color)
+                ? `<i class="spatial3d-swatch" style="background:${actorColorCss(color)}"></i>`
+                : '';
             rows.push(`<li>
-                <span class="spatial3d-entity-name">${escapeHtml(name)}（角色）</span>
+                <span class="spatial3d-entity-name">${swatch}${escapeHtml(name)}（角色）</span>
                 <span class="spatial3d-entity-meta"><span>站位 x=${p.x.toFixed(2)}, z=${p.z.toFixed(2)}</span></span>
             </li>`);
         }
@@ -1920,6 +1944,39 @@ function entitiesHtml(preview, replayCtx) {
     return `<h4>空间实体</h4><ul class="spatial3d-entity-list">${rows}</ul>`;
 }
 
+/**
+ * 侧栏图例：当前镜每个角色的色块 + 色名 + 角色名（3D 空间参考图按颜色区分
+ * 角色时对照用），外加道具/场景体块/机位/上一镜机位/焦点的固定色块。
+ * 角色色只读重放结果（userData.actorColor），不重新计算。
+ */
+function legendHtml(preview, replayCtx) {
+    const actors = [];
+    if (replayCtx) {
+        for (const [name, group] of Object.entries(replayCtx.actors)) {
+            actors.push({ name: String(name), color: Number(group.userData.actorColor) });
+        }
+    } else {
+        for (const entity of (preview.three_scene && preview.three_scene.entities) || []) {
+            if (!entity || entity.kind === 'prop') continue;
+            actors.push({
+                name: String(entity.name || entity.id || '?'),
+                color: entityColor(entity),
+            });
+        }
+    }
+    const actorItems = actors.map(({ name, color }) => {
+        const colorName = actorColorName(color);
+        const text = colorName ? `${colorName}·${name}` : name;
+        return `<span><i style="background:${actorColorCss(color)}"></i>${escapeHtml(text)}</span>`;
+    }).join('');
+    return `${actorItems || '<span><i style="background:#94a3b8"></i>无角色</span>'}
+        <span><i style="background:${actorColorCss(COLORS.prop)}"></i>道具</span>
+        <span><i style="background:${actorColorCss(COLORS.stage)}"></i>场景体块</span>
+        <span><i style="background:${actorColorCss(COLORS.camera)}"></i>机位</span>
+        <span><i style="background:${actorColorCss(COLORS.prevCamera)}"></i>上一镜机位</span>
+        <span><i class="is-focus"></i>焦点</span>`;
+}
+
 function codeHtml(preview, chainStart, chainLength, total) {
     const code = (preview.three_scene && preview.three_scene.code) || '';
     const isStart = preview.three_scene && preview.three_scene.is_sequence_start;
@@ -1945,7 +2002,7 @@ const DIAG_LABELS = {
     three_actor_fill_failed: '补写失败',
 };
 
-export function diagnosticsHtml(preview, replayCtx, cameraDiag) {
+export function diagnosticsHtml(preview, replayCtx, cameraDiag, colorWarnings = []) {
     const diags = [...(preview.three_scene && preview.three_scene.diagnostics) || []];
     if (preview.missing_three_code) {
         diags.unshift({
@@ -1957,6 +2014,9 @@ export function diagnosticsHtml(preview, replayCtx, cameraDiag) {
     if (cameraDiag) {
         // 空镜诊断（LLM 产出的机位与站位矛盾，前端重放后校验，见 §8 已知边界）
         diags.unshift({ severity: 'warning', message: cameraDiag });
+    }
+    for (const message of colorWarnings || []) {
+        diags.push({ severity: 'warning', message: `配色：${message}` });
     }
     for (const err of (replayCtx && replayCtx.replayErrors) || []) {
         diags.push({
@@ -2059,6 +2119,7 @@ class Spatial3dSession {
             entities: this.overlay.querySelector('[data-spatial3d-entities]'),
             code: this.overlay.querySelector('[data-spatial3d-code]'),
             diagnostics: this.overlay.querySelector('[data-spatial3d-diagnostics]'),
+            legend: this.overlay.querySelector('[data-spatial3d-legend]'),
             prev: this.overlay.querySelector('[data-spatial3d-prev]'),
             next: this.overlay.querySelector('[data-spatial3d-next]'),
             regenBtn: this.overlay.querySelector('[data-spatial3d-regen]'),
@@ -2501,7 +2562,7 @@ class Spatial3dSession {
 
     _refreshDiagnostics() {
         this._cameraDiag = this._computeCameraDiag();
-        this.el.diagnostics.innerHTML = diagnosticsHtml(this.previews[this.index], this.replayCtx, this._cameraDiag);
+        this.el.diagnostics.innerHTML = diagnosticsHtml(this.previews[this.index], this.replayCtx, this._cameraDiag, actorColorWarnings);
         this._syncBadge();
     }
 
@@ -3093,6 +3154,7 @@ class Spatial3dSession {
         this.el.prev.disabled = total <= 1;
         this.el.next.disabled = total <= 1;
         this.el.entities.innerHTML = entitiesHtml(preview, replayCtx);
+        this.el.legend.innerHTML = legendHtml(preview, replayCtx);
         this._refreshSpatialPromptSection(preview);
         if (isCodePreview(preview)) {
             this.el.code.hidden = false;
@@ -3100,7 +3162,7 @@ class Spatial3dSession {
         } else {
             this.el.code.hidden = true;
         }
-        this.el.diagnostics.innerHTML = diagnosticsHtml(preview, replayCtx, this._computeCameraDiag());
+        this.el.diagnostics.innerHTML = diagnosticsHtml(preview, replayCtx, this._computeCameraDiag(), actorColorWarnings);
 
         // 机位编辑（手动 + 对话）仅代码方案分镜可用
         const editable = isCodePreview(preview) && !!this.shotCameraInfo;

@@ -53,7 +53,7 @@ LLM 在效果模式拆分时为每个 shot 输出。执行环境（沙箱）注�
 | `actors` / `props` / `stage` | 对象表 | 已注册实体（如 `actors.林晓`） |
 | `startScene(label)` | helper | 开始新空间序列：清空世界并重建 |
 | `makeStage(name,w,d,x,z,{h,y,color})` | helper | 场景体块（车/桌/墙），落地 |
-| `makeActor(name,x,z,{facing,pose})` | helper | 角色站位人偶；facing 度（0=+Z，90=+X）。`pose` 是身体高度相对站姿的比例：站着 `1`，蹲着约 `0.62`，坐着约 `0.55`。预览按这个数摆人偶，不从画面文字猜蹲或坐。旧代码里的 `蹲` / `坐` 仍能用 |
+| `makeActor(name,x,z,{facing,pose})` | helper | 角色站位人偶；facing 度（0=+Z，90=+X）。`pose` 是身体高度相对站姿的比例：站着 `1`，蹲着约 `0.62`，坐着约 `0.55`。预览按这个数摆人偶，不从画面文字猜蹲或坐。旧代码里的 `蹲` / `坐` 仍能用。**不接受 `color`**：人偶颜色由预览端按角色名统一分配，显式传入会被忽略（见 §5.1） |
 | `makeProp(name,x,z,{id,y,hold,hand,aim,build})` | helper | 道具。`id` 是唯一身份（优先用 props 数组的 `prop_001` 这类 id）。`build(group)` 用 three.js 在局部坐标画出外形，原点是道具中心。最大边长限制在 2cm～80cm。没写 `build` 时，旧的 `shape`（sphere/rod/box）仍可用；都没有则画圆球并提示。道具名牌不常驻，鼠标指向时才显示。`{y}` 是离地的中心高度。`hold` 是握着它的角色名，`hand` 为 `right` 或 `left`；写了就把道具放到该手掌心，不再用 y 冒充手的高度。`aim` 是尖端要贴住的另一件道具的 id，由模型决定，预览不从文字猜 |
 | `moveActor(name,x,z,{facing})` | helper | 人物运动（增量镜） |
 | `moveProp(id,x,z,{y,hold,hand})` | helper | 按道具 id 移动。没有 id 的旧代码仍用显示名。仍握在手里时要带上 `hold` 和 `hand`；不写 `hold` 就是放下，道具回到坐标点 |
@@ -183,8 +183,9 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   机位截图都不把道具贴图做成面向相机的立牌放进场景。取景画幅跟随故事板
   `workflowRatio`（9:16 竖屏故事板 → 竖屏 PiP 与竖窄视锥），空镜可见性
   检查同比例；不得硬编码 16:9。
-- **侧栏**：空间对象清单（站位坐标）+ 本镜 three.js 代码（`escapeHtml` 转义
-  展示）+ 序列信息（首镜/基于第 X 镜累计重放 N 段）+ 诊断（含代码执行异常）。
+- **侧栏**：空间对象清单（站位坐标，角色行带色块）+ 本镜 three.js 代码（`escapeHtml` 转义
+  展示）+ 序列信息（首镜/基于第 X 镜累计重放 N 段）+ 诊断（含代码执行异常、配色告警）
+  + **图例**（按当前镜角色动态生成，见 §5.1）。
   道具按 `options.id` 登记，没有 id 时用显示名。侧栏显示名字；id 与名字不同时把 id 附在后面，两件同名道具不会叠成一件。悬停提示仍只显示名字。
 - **手里的道具**：`makeProp` / `moveProp` 写了 `hold: '角色名', hand: 'right'|'left'` 时，重放结束后把该道具的中心放到这只手的掌心（GLB 人偶先把该侧手臂摆到身前，再用手骨的实测位置；没有手骨时按 `pose` 数字选回退掌心（约 0.62 弯膝、约 0.55 坐下、1 站立；旧的蹲/坐写法仍换算成同样的高度））。代码里的 y 不再叠加上去。画面描述里的「握着 / 拿着」不会自动变成手持，必须由模型写 `hold`。后续镜 `moveProp` 不带 `hold` 表示放下。尖端要碰到另一件道具时，由模型在 `makeProp` / `moveProp` 写 `aim: '目标道具 id'`。预览只认这个 id，把尖端贴到那件道具表面，杆身从手指向它，不从画面文字猜动词。没写 `aim` 就不转向。预览不会把道具从角色身后搬到面前：角色能看见、膝上搁着或被杖尖抵住的道具，必须由 `three_scene_code` 摆在 `facing` 的前方（水平前方 `(sin(facing°), cos(facing°))`，约 0.25～0.55 米）。放到朝向反方向就是屁股后面，禁止。画面左/右相对镜头，不能为了凑画面左右把道具甩到身后。蹲姿膝上的道具要露在膝盖上方或小腿前方，不能放在胯下或两腿之间，否则会被角色自己的腿挡住。已经在脸前方的道具，预览不再把它拉向身体中心。这次外推按真实几何判定：只有道具的渲染几何与人偶相交（道具中心落在人偶盒内，或 25% 以上体积相交）才外推；布景世界的固定件（墙上的通知/标牌、吊灯）不参与（§26）。接口没返回 `scene_desc` 时，用当前故事板里该镜的画面描述补上。
 - 交互与生命周期同第一期：轨道旋转/平移/缩放、←/→ 切镜、关闭时完整 dispose。
@@ -196,6 +197,37 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   `destroy()` 按会话自身 `_destroyed` 标志幂等（此前比对 `activePreview !== this`
   直接 return，孤儿会话的遮罩与监听永远无法清理——冻结全屏遮罩锁死页面，
   Escape/× 命中孤儿自身的监听即可自行关闭）。
+
+### 5.1 角色配色（`web/js/storyboard/spatial_actor_palette.js`）
+
+3D 机位截图会作为构图参考图喂给生图模型（§13），人偶颜色必须满足
+**同镜不撞色** + **同一角色全片同色**——历史实现是 5 色按 `makeActor` 序号
+轮转，角色一多就回绕撞色；LLM 显式传 `color` 也会撞色，参考图里两个同色
+人偶无法区分谁是谁。
+
+- **色板**：12 色（`ACTOR_PALETTE` + `ACTOR_COLOR_NAMES` 中文色名），前 5 色
+  沿用历史色值，新增青/粉/红/青柠/棕/洋红/银白；色相与明度都拉开，深色背景
+  下可辨。
+- **分配**：`fetchSpatialPreviews` 拿到载荷后调 `assignActorColors(previews)`
+  预扫描全部镜头（轻量记录器只取 `makeActor` 的角色名，链语义与
+  `replayToIndex` 同口径：世界布景 ⊕ 段内增量链 / 完整序列），按首次出现顺序
+  **贪心着色**——每个名字取第一个不与「任何同镜在场角色」冲突的色板色。结果
+  由代码内容唯一确定，无需持久化；同名角色跨镜头、跨序列、跨 location 段同色。
+- **共用一份映射**：映射存模块级 `actorColorMap`，`createReplayContext` 默认
+  取用——预览弹窗、空间参考图快照（`spatial_snapshot.js`）、顶视图抓拍
+  （`three_topview_capture.js`）、镜头抓拍（`three_shot_capture.js`）都走
+  `fetchSpatialPreviews` + `replayToIndex`，参考图与预览里的颜色一致。
+- **单一真源**：`makeActor` 只从映射取色，**显式忽略 `options.color`**；
+  `startScene` 不再重置颜色序号；预扫描漏网的名字回退到「本镜未占用的第一个
+  色板色」（`pickFallbackColor`）。
+- **图例**：侧栏图例按当前镜角色动态生成（色块 + 色名 + 角色名），空间对象
+  清单的角色行带同色色块；存量 JSON 回退路径的角色同样按名字取色（保留
+  offscreen 半透明语义）。
+- **告警**：单镜角色数超过 12（色板用尽）时取冲突最少的颜色，并在诊断区报
+  warning。
+- **提示词侧**：`THREE_SCENE_CODE_REQUIREMENTS` 属商业拆分提示词资产
+  （`enterprise` 包，不在本仓库），未同步改写「禁止传 color」条款；前端忽略
+  已足够，资产侧可另行补一句。
 
 ## 6. 安全边界（相对第一期决策的调整说明）
 
@@ -219,6 +251,10 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   `TestFacadeExport` 为 facade 回归用例：断言 facade 直接导出社区实现
   （`assertIs` 恒等），防止再被改回 edition 分发导致企业老包 500
   （2026-11-30 真机事故回归）。
+- `web/tests/spatial_actor_palette.test.js`：18 例——12 色互不相同、同名跨镜
+  /跨序列/跨 location 段同色、同镜 8/12 个角色不撞色、LLM 传 color 不影响
+  分配、预扫描链语义（世界布景 ⊕ 段内增量链）、非法代码不抛错、超 12 色告警、
+  存量 JSON 取名、预览接线（无 `options.color`/`actorColorIndex`、图例动态生成）。
 - 注意：涉及企业版门禁的用例在无许可证本地环境会 `LicenseAccessDenied`
   （预存行为，与本功能无关）。
 
