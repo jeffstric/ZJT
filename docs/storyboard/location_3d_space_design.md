@@ -468,7 +468,7 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
   > **⚠️ 2026-12-07 起**：**分镜级**鸟瞰（`ensureShotTopViewUrl`）只画绿色
   > 本镜机位标记，蓝/红仅保留在 location 级鸟瞰（`ensureTopViewUrl`）。见
   > `docs/storyboard/scene_photo_topview.md` §4。
-- 机位编辑、gizmo、对话改机位、生成参考图（`spatial_snapshot.js`）逻辑
+- 机位编辑、gizmo、对话改机位、空间快照保鲜（`spatial_snapshot.js`，自动链路）逻辑
   不变；截图（`three_shot_capture.js` / `three_topview_capture.js`）渲染的
   仍是「世界 + 本镜机位」，但输入源变了——**必须改走同一条合成重放路径**，
   不得再各自按镜重放分镜代码（否则拿到空世界）。

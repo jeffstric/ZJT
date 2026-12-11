@@ -303,10 +303,12 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   带 id 道具显示名保留「label (id)」复合形态，结构化附带注册键 id=key）
   → POST /api/storyboard/scene/{id}/three-scene-chat（storyboard:update）
   → services/storyboard_scene_adjust_chat.py：单轮文本 LLM 提取补丁
-    {moves:[{name,kind,x,z,facing?,y?}], camera?, reason}
+    {moves:[{name,kind,x,z,facing?,pose?,y?}], camera?, reason}
     相对语义（左/右/靠近）由 LLM 用清单坐标 + 当前机位投影换算成绝对坐标
   → 确定性校验：实体白名单（只许动清单内实体，防 LLM 发明新实体）、
-    坐标 clamp ±30m、道具 y∈[0,3]、facing 归一 0~360、moves ≤ 8；
+    坐标 clamp ±30m、道具 y∈[0,3]、facing 归一 0~360、
+    pose 归一到 1=站/0.62=蹲/0.55=坐、moves ≤ 8；
+    只改 facing/pose/y 而省略 x/z 时用清单当前坐标兜底（空 move 仍丢弃）；
     道具白名单按显示名通过后，服务端把清单实体的注册键写进 move.id
     （canonical id，LLM 自报 id 一律不信任）
   → 前端 applyEntityMovesToCode（web/js/storyboard/three_scene_code_edit.js，
@@ -326,7 +328,54 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   `web/tests/three_scene_code_edit.test.js`（22 例）+
   `web/tests/spatial_prop_id.test.js`（复合名真实 replay 无占位球回归）。
 
-### 9.2.1.1 弹窗内选模型 + 陈旧模型判失效（2026-12-07）
+### 9.2.1.1 罗盘方位约定（2026-12-10，东西南北 + 俯仰 + 距离）
+
+对话调整链路引入**全链路统一的罗盘语言**（此前机位/朝向只有裸坐标和裸角度，
+导演说「移到东边」「人物朝南」时 LLM 只能自己猜轴含义，口径不稳定）：
+
+- **约定（唯一真源）**：`services/storyboard_spatial/compass.py` ——
+  北=+Z、东=+X、南=-Z、西=-X；方位角 0~360°（0=北、90=东、180=南、270=西），
+  **与角色 facing 完全同口径**（facing 0=+Z 即朝北），facing 角度本身就是
+  罗盘方位角，零换算成本。约定文本 `COMPASS_PROMPT_NOTE` 由两个 chat service
+  共用注入 SYSTEM_PROMPT，改口径只改一处。
+- **上下/斜向**：罗盘只管水平分量；俯仰角（仰+/俯−）+ 水平距离 + eye 高度
+  三件套与方位角一起覆盖任意方向（「机位在焦点东南 40° 方向、仰 10°、
+  距离 4m、eye 高 2m」唯一确定机位，斜上/斜下/东北高机位无死角）。
+- **prompt 注入方位快照**（换算在本端确定性完成，LLM 不用开三角函数）：
+  `build_*_messages()` 里机位行附 `（在注视点东南40°方向、仰7°、距离4m、
+  eye高1.5m）`（`describe_camera`，兼容 eye/target 的 [x,y,z] 与 {x,y,z} 两
+  形态），角色朝向写 `朝向90°(东)`（`compass_name`）。
+- **reason 升级**：两个 SYSTEM_PROMPT 要求 reason 用「方位角+俯仰+距离+高度」
+  详细方位话术、人物朝向写罗盘方位，前端聊天气泡直接展示；JSON 补丁结构
+  （moves/camera 坐标）**零改动**。
+- **视口空间方位球**：3D 预览视口右上角常驻三维方位球（`spatial3d-compass`，
+  `spatial_3d_preview.js _renderCompass`，类 Blender 导航球）——独立小场景
+  只画方位轴（不放空间本体），叠加相机姿态每帧与主视图同步，拖拽/滚轮/
+  对话改机位时实时跟转；北（红，+Z）/东（绿，+X）/南/西（灰）/上（蓝，+Y）
+  五根 3D 轴，俯仰直观可见，透明叠加在主画布上。把对话调整用的方位约定
+  可视化到编辑现场。
+- **人物姿态三档（2026-12-10）**：对话支持「站/蹲/坐」调整。moves 的 actor
+  增加 `pose`，只取 `1`（站立）/`0.62`（蹲）/`0.55`（坐），与前端
+  `resolvePose` 的身体高度比例同口径；后端 `_parse_pose` 兼容中英文别名
+  （站/蹲/坐、stand/crouch/sit）与近似数值（0.6→0.62，偏差 >0.15 不猜），
+  常量集中在 `config/constant.py` `SB_SCENE_ADJUST_POSE_*`。前端
+  `_collectEntities` 上报当前 pose（缺省 1），`three_scene_code_edit.js`
+  在 makeActor/moveActor 上 upsert `pose`（数字与旧代码的 `pose:'蹲'`
+  字符串都能替换，保留其余 options）；重放时 GLB 人偶站/蹲/坐任意两档
+  互切由 `rebuildActorOnBendChange` 按 `resolvePose().kind` 重建骨骼
+  （旧实现只比 bend，站↔坐不重建且坐姿无骨骼预设）。
+- **真机兜底：LLM 把 pose 当枚举编号（2026-12-10）**：真机「让物业师傅蹲下」
+  LLM 返回 `pose:2`，被严格校验丢弃，x/z/facing 又与原值相同 → 代码零差异、
+  姿态不变。修复：prompt 明确「pose 是身体高度比例、不是 0/1/2 枚举」；
+  `_infer_pose_from_instruction` 在 pose 非法/漏传时按导演原话推断——优先
+  匹配含角色名的分句（「张三蹲下，李四坐下」各取各的），整句只有一种姿态
+  时才全局套用；「站到李四左边」这类位置指令不匹配裸「站」，不会误把坐姿
+  角色拉成站姿。
+- 测试：`tests/services/test_storyboard_compass.py`（方位/词表/话术冒烟）+
+  `test_storyboard_scene_adjust_chat.py`（pose 三档/别名/省略坐标兜底）+
+  `web/tests/three_scene_code_edit.test.js`（pose upsert/增量插入）。
+
+### 9.2.1.2 弹窗内选模型 + 陈旧模型判失效（2026-12-07）
 
 真机案例：弹窗里发指令 → 后端 502「模型调用失败，请重试或手动调整」。两个原因：
 
@@ -388,7 +437,7 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
 
 ### 9.3 返回初始（2026-11-17）
 
-顶栏「返回初始」在「生成参考图」左侧，只对 three.js 代码分镜显示。
+顶栏「返回初始」，只对 three.js 代码分镜显示。
 轨道拖动和滚轮不落库，回到初始对准的是已保存的 `setCamera`，不是观察角度。
 
 - 基线字段是 `prompt_json.three_scene_code_initial`，整段代码一份，不是只记机位。
@@ -633,7 +682,10 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 
 每个分镜图同时参考两张：场景库里已有的场景图，和这一镜的 3D 截图 `three_shot_ref_image`。截图插在图片参考图首位，场景库照片留在参考图里。缺截图时只留场景图和文字构图指令。不改已保存的 `three_scene_code`。
 
-预览弹窗「生成参考图」仍可写入 `prompt_json.spatial_reference_image`。这一镜已有 `three_shot_ref_image` 时，人物图不再附上这张旧快照。没有 3D 截图时，新鲜快照仍按参考图注入。
+预览弹窗的「生成参考图」按钮已于 2026-12-10 移除（与自动链路重复：单镜生图
+提交前 `ensureSpatialSnapshotsQuiet` 自动生成/保鲜快照，见 9.2 链路；
+批量补图链路另有 3D 构图截图 `three_shot_ref_image` 与俯视鸟瞰覆盖）。
+这一镜已有 `three_shot_ref_image` 时，人物图不再附上这张旧快照。没有 3D 截图时，新鲜快照仍按参考图注入。
 效果模式和均衡模式里，写了 `three_scene_code` 的镜头不挂前一镜依赖，参考图不附前一镜成图。没有机位的镜头仍等待并引用前一镜，前一镜带机位时也一样。
 代码在 `services/storyboard_agent_cli_service.py` 的 `generate_image`。重启 Python 后，新的人物图批次才按这条规则出图。
 

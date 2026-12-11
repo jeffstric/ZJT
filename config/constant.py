@@ -4756,6 +4756,37 @@ SB_SCENE_ADJUST_PROP_Y_MIN = 0.0            # 道具落点高度下限（地面�
 SB_SCENE_ADJUST_PROP_Y_MAX = 3.0            # 道具落点高度上限（高柜/墙挂）
 SB_SCENE_ADJUST_TEMPERATURE = 0.2
 SB_SCENE_ADJUST_MAX_TOKENS = 800
+# 角色姿态 pose（与前端 resolvePose 同口径：身体高度比例，只开放站/蹲/坐三档）
+SB_SCENE_ADJUST_POSE_STAND = 1.0
+SB_SCENE_ADJUST_POSE_CROUCH = 0.62
+SB_SCENE_ADJUST_POSE_SIT = 0.55
+SB_SCENE_ADJUST_POSE_VALUES = (
+    SB_SCENE_ADJUST_POSE_STAND,
+    SB_SCENE_ADJUST_POSE_CROUCH,
+    SB_SCENE_ADJUST_POSE_SIT,
+)
+# 中文/英文别名 → 标准 pose（LLM 与前端清单上报都可能用别名）
+SB_SCENE_ADJUST_POSE_ALIASES = {
+    "站": SB_SCENE_ADJUST_POSE_STAND,
+    "站姿": SB_SCENE_ADJUST_POSE_STAND,
+    "站立": SB_SCENE_ADJUST_POSE_STAND,
+    "stand": SB_SCENE_ADJUST_POSE_STAND,
+    "standing": SB_SCENE_ADJUST_POSE_STAND,
+    "蹲": SB_SCENE_ADJUST_POSE_CROUCH,
+    "蹲姿": SB_SCENE_ADJUST_POSE_CROUCH,
+    "蹲下": SB_SCENE_ADJUST_POSE_CROUCH,
+    "crouch": SB_SCENE_ADJUST_POSE_CROUCH,
+    "坐": SB_SCENE_ADJUST_POSE_SIT,
+    "坐姿": SB_SCENE_ADJUST_POSE_SIT,
+    "坐下": SB_SCENE_ADJUST_POSE_SIT,
+    "sit": SB_SCENE_ADJUST_POSE_SIT,
+    "sitting": SB_SCENE_ADJUST_POSE_SIT,
+}
+SB_SCENE_ADJUST_POSE_LABELS = {
+    SB_SCENE_ADJUST_POSE_STAND: "站立",
+    SB_SCENE_ADJUST_POSE_CROUCH: "蹲",
+    SB_SCENE_ADJUST_POSE_SIT: "坐",
+}
 
 # ── 图文抓取（article_to_video，公众号/小红书 → 营销视频脚本）──
 # 公众号：mp.weixin.qq.com 服务端渲染页免登录可抓（2026-09 实测）；图片 mmbiz.qpic.cn 服务端下载无防盗链拦截，仍统一带 Referer 保险

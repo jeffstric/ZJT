@@ -115,12 +115,6 @@
     margin-left: 4px;
 }
 
-.spatial3d-snapshot-btn {
-    margin-left: 4px;
-    border-color: #4f8ef7 !important;
-    color: #2f6fe0 !important;
-}
-
 .spatial3d-close {
     flex-shrink: 0;
     width: 32px;
@@ -174,6 +168,23 @@
 
 .spatial3d-prop-tip[hidden] {
     display: none;
+}
+
+/* 空间方位球：视口右上角，透明圆环作定位锚+描边，方位轴由 WebGL 叠加渲染
+   （spatial_3d_preview.js _renderCompass，北=+Z、东=+X、上=+Y，随主视角实时旋转） */
+.spatial3d-compass {
+    position: absolute;
+    right: 10px;
+    top: 10px;
+    z-index: 4;
+    width: 76px;
+    height: 76px;
+    border-radius: 50%;
+    background: transparent;
+    border: 1px solid rgba(148, 163, 184, 0.45);
+    box-shadow: 0 1px 5px rgba(15, 23, 42, 0.14);
+    pointer-events: auto;
+    user-select: none;
 }
 
 /* 人偶模型 CC-BY 4.0 署名（法律要求：产品可见处注明） */
