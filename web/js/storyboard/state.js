@@ -669,9 +669,33 @@ export function setAgentChatFontStep(step) {
     return next;
 }
 
+/**
+ * 将真实故事板 ID 同步到地址栏（不刷新页面）。
+ * 剧本页等旧入口可能只带 world_id/episode_number/script_id；加载或创建成功后
+ * 补上 id，确保复制、收藏和刷新后的 URL 都能直接定位到该故事板。
+ */
+export function syncStoryboardIdToUrl(storyboardId) {
+    const id = Number(storyboardId);
+    if (!Number.isInteger(id) || id <= 0) return;
+    if (typeof window === 'undefined' || !window.location || !window.history) return;
+    try {
+        const url = new URL(window.location.href);
+        if (url.searchParams.get('id') === String(id)) return;
+        url.searchParams.set('id', String(id));
+        window.history.replaceState(
+            window.history.state,
+            '',
+            `${url.pathname}${url.search}${url.hash}`,
+        );
+    } catch (_) {
+        // 地址栏同步失败不影响故事板正常加载
+    }
+}
+
 export function loadStoryboardData(data) {
     const storyboard = data.storyboard || {};
     state.storyboardId = storyboard.id;
+    syncStoryboardIdToUrl(state.storyboardId);
     state.worldId = storyboard.world_id || state.worldId;
     state.episodeNumber = storyboard.episode_number || state.episodeNumber;
     state.scriptId = storyboard.script_id || state.scriptId;
