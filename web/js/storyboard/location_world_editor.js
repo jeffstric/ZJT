@@ -262,7 +262,7 @@
     'lwe-chat-send': ['lwe_chat_send', '发送'],
     'lwe-chat-undo': ['lwe_chat_undo', '↩️ 撤销上次调整'],
     'lwe-chat-hint': ['lwe_chat_hint',
-      '可删除、移动场景里的物件/体块；调整先在预览生效，点「保存世界」后同步到所有分镜。Enter 发送，Shift+Enter 换行。'],
+      '可增加、删除、移动场景里的物件/体块；调整先在预览生效，点「保存世界」后同步到所有分镜。Enter 发送，Shift+Enter 换行。'],
   };
 
   function setStatus(message, kind) {
@@ -428,7 +428,7 @@
     const chatInput = document.getElementById('lwe-chat-input');
     if (chatInput) {
       chatInput.placeholder = tr('lwe_chat_placeholder',
-        '如：把咖啡桌向左移 1 米、删掉左边的两个纸箱…');
+        '如：把咖啡桌向左移 1 米、删掉左边的两个纸箱、在门口加一个台阶…');
     }
     const chatBox = document.getElementById('lwe-chat');
     if (chatBox) chatBox.hidden = s.readonly;

@@ -223,7 +223,7 @@ export function applyEntityMovesToCode(code, moves) {
   return { code: next, applied };
 }
 
-// ============ location 布景世界：对话移动 / 删除 / 新增道具 ============
+// ============ location 布景世界：对话移动 / 删除 / 新增 ============
 //
 // 与上面的分镜实体移动不同：这里只改 location.three_scene_code 里的
 // makeStage（体块）与 makeProp（物件）定义，不插入 moveProp/moveActor
@@ -474,11 +474,19 @@ function insertWorldStatement(src, statement) {
 
 function buildAddStatement(src, op) {
   const name = String(op.name || '').trim();
-  // 对话只允许新增 prop 小型道具；makeStage 物块只能已有对象的移动/删除，
-  // 新增结构物块请手写世界代码。
-  if (!name || op.kind !== 'prop') return '';
+  if (!name || (op.kind !== 'stage' && op.kind !== 'prop')) return '';
   const x = fmtCoord(Number(op.x) || 0);
   const z = fmtCoord(Number(op.z) || 0);
+  if (op.kind === 'stage') {
+    const yValue = Number(op.y);
+    const y = fmtCoord(Number.isFinite(yValue) ? yValue : 0);
+    const width = fmtCoord(Number(op.width) || 1);
+    const depth = fmtCoord(Number(op.depth) || 1);
+    const h = fmtCoord(Number(op.h) || 1);
+    const options = [`h: ${h}`, `y: ${y}`];
+    if (Number.isFinite(Number(op.color))) options.push(`color: ${Math.trunc(Number(op.color))}`);
+    return `makeStage(${jsStringLiteral(name)}, ${width}, ${depth}, ${x}, ${z}, {${options.join(', ')}});`;
+  }
   const yValue = Number(op.y);
   const y = fmtCoord(Number.isFinite(yValue) ? yValue : 0.3);
   const requestedId = String(op.id || '').trim();

@@ -553,10 +553,9 @@ LOCATION_WORLD_GEN_TOTAL_TIMEOUT = 420
 LOCATION_WORLD_GEN_AUTO_MAX_CONCURRENT = 2
 
 # ===== 场景 3D 空间「对话调整布景」（location_world_adjust_chat）=====
-# 在场景 3D 编辑器里用自然语言对 makeStage 体块 / makeProp 物件做移动、删除，
-# 并允许新增 prop 小型道具（不支持新增 stage 物块）。LLM 只输出结构化操作，
-# 由前端精确改写世界代码（不整份重写，避免破坏 build 外形函数与 setAnchor
-# 双锚点）；调整后仅预览，保存仍走 PUT 场景。
+# 在场景 3D 编辑器里用自然语言对 makeStage 体块 / makeProp 物件做移动、删除
+# 与新增。LLM 只输出结构化操作，由前端精确改写世界代码（不整份重写，避免
+# 破坏 build 外形函数与 setAnchor 双锚点）；调整后仅预览，保存仍走 PUT 场景。
 LOCATION_WORLD_ADJUST_LLM_TIMEOUT = 90       # 单次 LLM 请求超时（秒）
 LOCATION_WORLD_ADJUST_TOTAL_TIMEOUT = 120    # 端点整链外层兜底（秒）
 LOCATION_WORLD_ADJUST_MAX_MESSAGE_CHARS = 500
@@ -567,7 +566,11 @@ LOCATION_WORLD_ADJUST_MAX_CODE_CHARS = 200_000  # 客户端可提交的当前世
 LOCATION_WORLD_ADJUST_POS_ABS_MAX = 30.0     # x/z 坐标绝对值上限（米）
 LOCATION_WORLD_ADJUST_Y_MIN = 0.0            # y（stage 底 / prop 中心）下限
 LOCATION_WORLD_ADJUST_Y_MAX = 10.0           # y 上限（高柜/墙挂）
-LOCATION_WORLD_ADJUST_NAME_MAX_CHARS = 40    # 新增道具名称/注册键长度上限
+LOCATION_WORLD_ADJUST_STAGE_SIZE_MIN = 0.05  # 新增体块宽深下限
+LOCATION_WORLD_ADJUST_STAGE_SIZE_MAX = 30.0  # 新增体块宽深上限
+LOCATION_WORLD_ADJUST_STAGE_H_MIN = 0.05
+LOCATION_WORLD_ADJUST_STAGE_H_MAX = 10.0
+LOCATION_WORLD_ADJUST_NAME_MAX_CHARS = 40    # 新增对象名称/注册键长度上限
 LOCATION_WORLD_ADJUST_TEMPERATURE = 0.2
 LOCATION_WORLD_ADJUST_MAX_TOKENS = 1200
 

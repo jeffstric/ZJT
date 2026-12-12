@@ -444,9 +444,8 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
 `POST /api/locations/{location_id}/spatial/adjust`
 
 在场景 3D 编辑器里用自然语言对**当前世界代码**中的 `makeStage` 体块与
-`makeProp` 物件做移动 / 删除；另允许新增 `makeProp` 小型道具，**不支持
-通过对话新增 `makeStage` 物块**（墙、台阶、地面、柜体等结构仍需手写代码）。
-与分镜级
+`makeProp` 物件做移动 / 删除，并可新增 `makeStage` 物块（墙、台阶、地面、
+柜体等）与 `makeProp` 小型道具。与分镜级
 `POST /api/storyboard/scene/{id}/three-scene-chat`（角色站位、道具落点、机位）
 的区别：本接口只处理 location 级布景，不涉及演员与逐镜机位。
 
@@ -466,8 +465,9 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
   - `move`：`{action, kind, target, x, z, y?}`，绝对坐标；`x/z` 缺省时保持
     原值，`y` 仅在明确要求改高度时返回；
   - `delete`：`{action, kind, target}`；
-  - `add`：仅接受 prop，形如 `{name, x, z, y, shape, dir?, id?}`；
-    `kind=stage` 的新增操作会被丢弃并计入 `ignored`。
+  - `add`：stage 形如
+    `{name, x, z, y, width, depth, h, color?}`，prop 形如
+    `{name, x, z, y, shape, dir?, id?}`；尺寸/坐标均按常量 clamp。
 - 校验：target 必须命中由当前代码解析出的对象清单（stage 用首参名称，
   prop 用 `options.id || 首参` 注册键）；坐标 / 高度按
   `LOCATION_WORLD_ADJUST_*` 常量 clamp；单次最多
@@ -477,8 +477,8 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
 - **不落库**：接口只返回操作。前端 `applyWorldOperations`
   （`web/js/storyboard/three_scene_code_edit.js`）按调用精确改写代码框：
   stage 改第 4/5 个位置参数，prop 改第 2/3 个位置参数与 `options.y`；删除
-  整条调用（多行 `build` 函数由括号匹配整体删除）；新增 prop 语句插在首个
-  `setAnchor` 之前，缺省 id 自动分配 `fixture_chat_N`（避开剧本道具
+  整条调用（多行 `build` 函数由括号匹配整体删除）；新增语句插在首个
+  `setAnchor` 之前，新增 prop 缺省 id 自动分配 `fixture_chat_N`（避开剧本道具
   `prop_数字` 命名空间）。`setAnchor` 双锚点与无关对象保持不动。
 - **桌椅成组联动（2026-12-11）**：移动名称含「桌 / table / desk」的
   `makeStage` 时，前端自动寻找名称含「椅 / 凳 / chair / stool」且满足以下
@@ -602,8 +602,7 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
   - 「💬 对话调整布景」`POST /api/locations/{id}/spatial/adjust`（§4.7）：
     位于状态行下方、说明文字上方，支持多轮消息气泡、Enter 发送 /
     Shift+Enter 换行、最近 6 条历史与「撤销上次调整」。LLM 返回的
-    move/delete 操作与 add-prop 操作由 `three_scene_code_edit.js` 精确应用到
-    代码框并重放；新增 stage 物块会被前端再次拒绝；
+    move/delete/add 操作由 `three_scene_code_edit.js` 精确应用到代码框并重放；
     调整不落库，确认后仍点「保存世界」。请求期间禁用编辑按钮，允许关闭弹窗，
     晚到响应按会话戳作废；只读模式隐藏整个对话区；
   - 暂无 3D 空间的空态：引导「生成 3D 空间」，或重新拆分自动上提 / 手写布景；

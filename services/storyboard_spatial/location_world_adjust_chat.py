@@ -7,8 +7,8 @@
 - ``makeStage``：盒状体块（墙、台阶、地面、家具块）；
 - ``makeProp``：布景物件（可带 ``id`` 注册键与外形）。
 
-支持三类操作：``move``（改 x/z/y）、``delete``（删除调用）、``add``（仅新增
-基础外形的小型道具 prop；不允许新增 makeStage 物块）。LLM 只输出 JSON 操作，
+支持三类操作：``move``（改 x/z/y）、``delete``（删除调用）、``add``（新增
+参数化 makeStage 体块或基础外形 makeProp 道具）。LLM 只输出 JSON 操作，
 服务端按当前世界代码解析
 出的对象清单做 target 白名单与数值 clamp，前端再把操作精确应用到代码调用
 （不整份重写世界代码，避免破坏 makeProp 的 build 外形函数与 setAnchor 双
@@ -36,6 +36,10 @@ from config.constant import (
     LOCATION_WORLD_ADJUST_MAX_TOKENS,
     LOCATION_WORLD_ADJUST_NAME_MAX_CHARS,
     LOCATION_WORLD_ADJUST_POS_ABS_MAX,
+    LOCATION_WORLD_ADJUST_STAGE_H_MAX,
+    LOCATION_WORLD_ADJUST_STAGE_H_MIN,
+    LOCATION_WORLD_ADJUST_STAGE_SIZE_MAX,
+    LOCATION_WORLD_ADJUST_STAGE_SIZE_MIN,
     LOCATION_WORLD_ADJUST_TEMPERATURE,
     LOCATION_WORLD_ADJUST_Y_MAX,
     LOCATION_WORLD_ADJUST_Y_MIN,
@@ -63,6 +67,8 @@ SYSTEM_PROMPT = (
     '{"action":"move","kind":"stage|prop","target":"清单里的 target",'
     '"x":0,"z":0,"y":0},'
     '{"action":"delete","kind":"stage|prop","target":"清单里的 target"},'
+    '{"action":"add","kind":"stage","name":"台阶","x":0,"z":2,'
+    '"width":4,"depth":1.2,"h":0.18,"y":0},'
     '{"action":"add","kind":"prop","name":"纸箱","x":2,"z":1,'
     '"y":0.2,"shape":"box"}'
     '],"reason":"一句中文说明"}\n'
@@ -75,10 +81,9 @@ SYSTEM_PROMPT = (
     "并保持物体不穿墙、不与其他大家具明显重叠。\n"
     "3. 「删除所有/多个同类物件」时可为每个目标各给一条 delete，最多 "
     f"{LOCATION_WORLD_ADJUST_MAX_OPERATIONS} 条；只删用户明确点名的对象。\n"
-    "4. add 只允许 kind=prop（新增小型道具）；**不支持新增 makeStage 物块**"
-    "（墙、台阶、地面、柜体等方块结构）。用户要求新增这类物块时不要输出 "
-    "add，在 reason 里说明「暂不支持新增物块，可手动编辑世界代码」；"
-    "新增 prop 的坐标不能与现有大家具重叠。\n"
+    "4. add 用于用户要求新增的物件/体块：stage 适合墙、台阶、地面、柜体等"
+    "方块结构；prop 适合小型道具。尺寸按用户描述换算成米，未指定时给合理"
+    "默认值；新增坐标不能与现有大家具明显重叠。\n"
     "5. 不要输出 startScene/setAnchor/setCamera，不要修改或删除双锚点；"
     "与布景无关、无法理解或没有可执行改动时 operations 给空数组，"
     "并在 reason 里说明原因。\n"
@@ -271,9 +276,9 @@ def _normalize_move(
 
 
 def _normalize_add(raw: Dict[str, Any], existing_keys: set) -> Optional[Dict[str, Any]]:
-    """新增只接受 prop 小型道具；stage 物块不允许通过对话新增。"""
+    """校验新增操作：stage 参数化盒体或 prop 基础外形道具。"""
     kind = str(raw.get("kind") or "").strip().lower()
-    if kind != "prop":
+    if kind not in ("stage", "prop"):
         return None
     name = _clean_text(raw.get("name"))
     if not name:
@@ -283,21 +288,38 @@ def _normalize_add(raw: Dict[str, Any], existing_keys: set) -> Optional[Dict[str
     y = _finite(raw.get("y"))
     operation: Dict[str, Any] = {
         "action": "add",
-        "kind": "prop",
+        "kind": kind,
         "name": name,
         "x": round(_clamp(x if x is not None else 0.0, -LOCATION_WORLD_ADJUST_POS_ABS_MAX, LOCATION_WORLD_ADJUST_POS_ABS_MAX), 2),
         "z": round(_clamp(z if z is not None else 0.0, -LOCATION_WORLD_ADJUST_POS_ABS_MAX, LOCATION_WORLD_ADJUST_POS_ABS_MAX), 2),
-        "y": round(_clamp(y if y is not None else 0.3,
+        "y": round(_clamp(y if y is not None else (0.0 if kind == "stage" else 0.3),
                           LOCATION_WORLD_ADJUST_Y_MIN, LOCATION_WORLD_ADJUST_Y_MAX), 2),
     }
-    shape = str(raw.get("shape") or "box").strip().lower()
-    operation["shape"] = shape if shape in ("box", "sphere", "rod") else "box"
-    direction = str(raw.get("dir") or "").strip().lower()
-    if direction in ("x", "y", "z"):
-        operation["dir"] = direction
-    prop_id = _clean_text(raw.get("id"))
-    if prop_id and prop_id not in existing_keys:
-        operation["id"] = prop_id
+    if kind == "stage":
+        width = _finite(raw.get("width"))
+        depth = _finite(raw.get("depth"))
+        height = _finite(raw.get("h") if raw.get("h") is not None else raw.get("height"))
+        operation["width"] = round(_clamp(
+            width if width is not None else 1.0,
+            LOCATION_WORLD_ADJUST_STAGE_SIZE_MIN, LOCATION_WORLD_ADJUST_STAGE_SIZE_MAX), 2)
+        operation["depth"] = round(_clamp(
+            depth if depth is not None else 1.0,
+            LOCATION_WORLD_ADJUST_STAGE_SIZE_MIN, LOCATION_WORLD_ADJUST_STAGE_SIZE_MAX), 2)
+        operation["h"] = round(_clamp(
+            height if height is not None else 1.0,
+            LOCATION_WORLD_ADJUST_STAGE_H_MIN, LOCATION_WORLD_ADJUST_STAGE_H_MAX), 2)
+        color = _finite(raw.get("color"))
+        if color is not None:
+            operation["color"] = int(_clamp(color, 0, 0xFFFFFF))
+    else:
+        shape = str(raw.get("shape") or "box").strip().lower()
+        operation["shape"] = shape if shape in ("box", "sphere", "rod") else "box"
+        direction = str(raw.get("dir") or "").strip().lower()
+        if direction in ("x", "y", "z"):
+            operation["dir"] = direction
+        prop_id = _clean_text(raw.get("id"))
+        if prop_id and prop_id not in existing_keys:
+            operation["id"] = prop_id
     return operation
 
 
