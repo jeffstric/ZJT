@@ -3301,9 +3301,10 @@ function renderVideoModelConfig() {
     const i2vModel = getSelectedImageToVideoModel();
     const isRefMode = state.videoImageMode === 'multi_reference' || state.videoImageMode === 'first_last_with_ref';
     const resolutionModel = isRefMode ? (getSelectedVideoModel() || i2vModel) : i2vModel;
+    const durationModel = isRefMode ? (getSelectedVideoModel() || i2vModel) : i2vModel;
     const scene = getCurrentScene();
-    const durations = getVideoSupportedDurations(i2vModel);
-    const resolvedAuto = resolveVideoDurationSeconds(scene, i2vModel, 'auto');
+    const durations = getVideoSupportedDurations(durationModel);
+    const resolvedAuto = resolveVideoDurationSeconds(scene, durationModel, 'auto');
     const sceneDur = Number(scene?.duration);
     const sceneDurLabel = Number.isFinite(sceneDur) ? sceneDur.toFixed(sceneDur % 1 ? 1 : 0) : '—';
 

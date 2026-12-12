@@ -1532,7 +1532,10 @@ export function getDefaultVideoResolution(model = null) {
  *  成片分辨率与界面选择不一致。
  */
 export function ensureVideoGenerationPrefsSupported() {
-    const durationModel = getSelectedImageToVideoModel() || getSelectedVideoModel();
+    const isRefMode = state.videoImageMode === 'multi_reference' || state.videoImageMode === 'first_last_with_ref';
+    const durationModel = isRefMode
+        ? (getSelectedVideoModel() || getSelectedImageToVideoModel())
+        : (getSelectedImageToVideoModel() || getSelectedVideoModel());
     const durations = getVideoSupportedDurations(durationModel);
     if (state.videoDurationMode !== 'auto') {
         const n = Number(state.videoDurationMode);
@@ -1542,7 +1545,6 @@ export function ensureVideoGenerationPrefsSupported() {
             state.videoDurationMode = Math.round(n);
         }
     }
-    const isRefMode = state.videoImageMode === 'multi_reference' || state.videoImageMode === 'first_last_with_ref';
     const resModel = isRefMode
         ? (getSelectedVideoModel() || getSelectedImageToVideoModel())
         : (getSelectedImageToVideoModel() || getSelectedVideoModel());
