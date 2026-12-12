@@ -6092,6 +6092,10 @@ async def generate_scene_video(
     else:
         extra_ref_urls = []
 
+    # 首尾帧槽位字段由新前端显式提交；字段存在但为空表示用户主动移除该槽。
+    has_frame_first, explicit_first = read_explicit_frame_url(data, 'frame_first_url')
+    has_frame_last, explicit_last = read_explicit_frame_url(data, 'frame_last_url')
+
     from services.storyboard_agent_cli_service import StoryboardAgentCliService, StoryboardCliError
     cli = StoryboardAgentCliService()
     image_path = None
@@ -6102,21 +6106,39 @@ async def generate_scene_video(
     scene_characters_ctx: Optional[Dict[str, Any]] = None
 
     if image_mode == ImageMode.FIRST_LAST_FRAME:
-        if not scene.selected_first_frame_id:
-            return JSONResponse(status_code=400, content={'error': '请先生成并选中首帧图片'})
-        ff = await asyncio.to_thread(StoryboardSceneAssetModel.get_by_id, scene.selected_first_frame_id)
-        if not ff:
-            return JSONResponse(status_code=400, content={'error': '首帧图片尚未生成完成'})
-        # asset.result_url 是冗余字段，宫格拆分等场景下可能为 NULL；
-        # 与 assets 接口一致，用 ai_tool.result_url 兜底（前端显示首帧也靠此兜底）。
-        image_path = ff.result_url
-        if not image_path and ff.ai_tool_id:
-            ff_tool = await asyncio.to_thread(AIToolsModel.get_by_id, ff.ai_tool_id)
-            if ff_tool and ff_tool.result_url:
-                image_path = ff_tool.result_url
+        # 优先级：显式槽位字段 > 旧客户端 ordered reference_image_urls > 分镜已选首帧。
+        # 这样助手内刚上传、尚未写回 scene.selected_first_frame_id 的图片也能直接生成。
+        if has_frame_first:
+            image_path = explicit_first
+        elif extra_ref_urls:
+            image_path = extra_ref_urls[0]
+        else:
+            if not scene.selected_first_frame_id:
+                return JSONResponse(status_code=400, content={'error': '请先生成并选中首帧图片'})
+            ff = await asyncio.to_thread(StoryboardSceneAssetModel.get_by_id, scene.selected_first_frame_id)
+            if not ff:
+                return JSONResponse(status_code=400, content={'error': '首帧图片尚未生成完成'})
+            # asset.result_url 是冗余字段，宫格拆分等场景下可能为 NULL；
+            # 与 assets 接口一致，用 ai_tool.result_url 兜底（前端显示首帧也靠此兜底）。
+            image_path = ff.result_url
+            if not image_path and ff.ai_tool_id:
+                ff_tool = await asyncio.to_thread(AIToolsModel.get_by_id, ff.ai_tool_id)
+                if ff_tool and ff_tool.result_url:
+                    image_path = ff_tool.result_url
         if not image_path:
             return JSONResponse(status_code=400, content={'error': '首帧图片尚未生成完成'})
-        collected_urls = [image_path]
+
+        frame_urls = [image_path]
+        if has_frame_last:
+            last_frame_url = explicit_last
+        elif len(extra_ref_urls) > 1:
+            last_frame_url = extra_ref_urls[1]
+        else:
+            last_frame_url = ''
+        if last_frame_url:
+            frame_urls.append(last_frame_url)
+        image_path = ','.join(frame_urls)
+        collected_urls = frame_urls
     else:
         try:
             context = await asyncio.to_thread(cli.scene_context, scene_id, user_id)
@@ -6144,8 +6166,6 @@ async def generate_scene_video(
     except Exception as e:
         logger.warning(f"generate_scene_video: scene={scene_id} 兜底刷新 duration 失败: {e}")
 
-    has_frame_first, explicit_first = read_explicit_frame_url(data, 'frame_first_url')
-    has_frame_last, explicit_last = read_explicit_frame_url(data, 'frame_last_url')
     will_apply_mentions = (
         image_mode == ImageMode.MULTI_REFERENCE and prompt_has_frame_mention(prompt)
     )
