@@ -85,6 +85,7 @@ from config.constant import (
     AI_TOOL_CANCELLABLE_STATUSES,
     AI_TOOL_ACTIVE_STATUSES,
     TASK_STATUS_CANCELLED,
+    TASK_STATUS_FAILED,
     TASK_STATUS_QUEUED,
     AI_AUDIO_STATUS_PENDING,
     AI_AUDIO_STATUS_COMPLETED,
@@ -2180,7 +2181,7 @@ async def _download_and_extract_audio_from_video(video_url: str) -> str:
 
         # Check video duration using ffprobe (async subprocess)
         try:
-            ffprobe_path = resolve_bin_path(config.get("bin", {}).get("ffprobe", "ffprobe"), APP_DIR)
+            ffprobe_path = resolve_bin_path(get_config_value("bin", "ffprobe", default="ffprobe"), APP_DIR)
             duration_cmd = [
                 ffprobe_path, '-v', 'error', '-protocol_whitelist', 'file',
                 '-show_entries', 'format=duration',
