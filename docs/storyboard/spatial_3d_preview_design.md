@@ -2,7 +2,7 @@
 
 > **商业版边界（2026-12-05 迁移）**：本文所述 3D 空间生成/修复/审查的商业实现已迁入 `enterprise` 私有仓，经商业加密包交付；社区版保留数据契约与普通生图；分镜卡 3D 入口和拆分「生成3D空间」开关在能力位关闭时置灰并提示商业版功能，商业请求返回 403 `enterprise_only`。能力位见 `/api/edition` 的 `storyboard_spatial_generation`。
 >
-> **文档分层（2026-12-08）**：本文的**修复算法、提示词资产原文、阈值参数与商业编排步骤**已迁入企业包文档（`enterprise/doc/spatial_3d_preview_repair.md` 与 `enterprise/doc/spatial_axis_repair.md`），本文只保留数据契约、几何测量口径、预览/手动编辑与普通生图链路。迁走的章节**保留原编号占位**（见各节指针块），因此本文的 `§N` 交叉引用仍可解析；分层判据见 `enterprise/doc/spatial_docs_migration.md`。
+> **文档分层（2026-12-08）**：本文的**修复算法、提示词资产原文、阈值参数与商业编排步骤**已迁入企业包文档（`docs/storyboard/spatial_3d_preview_repair.md` 与 `docs/storyboard/spatial_axis_repair.md`），本文只保留数据契约、几何测量口径、预览/手动编辑与普通生图链路。迁走的章节**保留原编号占位**（见各节指针块），因此本文的 `§N` 交叉引用仍可解析；分层判据见 `enterprise/doc/spatial_docs_migration.md`。
 
 - 状态：已实施（第二期，替代第一期「结构化 JSON + 确定性转换」方案；
   机位编辑见 §9）
@@ -565,29 +565,29 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 
 ### 11.1 问题与决策
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
 
 
 ### 11.2 取景几何界定
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
 
 
 ### 11.3 修复算法（`repair_camera_framing`）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
 
 
 ### 11.4 挂点
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
 
 
 ### 11.5 测试与验证
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」。
 
 ## 12. 站位碰撞守卫（第六期，2026-11-02）
 
@@ -595,54 +595,54 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 
 ### 12.1 问题与决策
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.2 几何界定（按预览实际渲染取值）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.3 修复算法（`plan_push_apart` / `repair_collision_step`）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.4 提示词配套
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.5 测试与验证
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.6 体块碰撞演进（2026-11-21，站立角色不穿家具）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.7 判定升级（2026-12-01，手穿门板案）与存量收敛
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.8 防再现（2026-12-01，故事板8 分镜15/16 世界漂移再现案）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.9 站位-槽位锚定守卫（2026-12-01，故事板8 分镜15/16 站位写飞案）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.10 守卫链修补（2026-12-04）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」。
 
 ## 13. 3D 空间 → 分镜生图：机位截图构图参考（2026-11-03）
 
@@ -728,19 +728,19 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 ### 13.5 场景朝向分桶缓存：机位大偏角换该朝向专属空场景图（2026-11-19）
 
 > **商业实现细节不在本文**：场景朝向分桶缓存、quality 首帧双路出图、对面图机位隔离与同名角色幂等替换。已迁入企业包文档
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「C. 生图侧商业出图链路（场景朝向分桶 / quality 双路 / 对面图机位隔离）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「C. 生图侧商业出图链路（场景朝向分桶 / quality 双路 / 对面图机位隔离）」。
 
 ### 13.6 quality 批双路出图：当日补丁与根治（2026-11-19）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「C. 生图侧商业出图链路」。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「C. 生图侧商业出图链路」。
 
 ### 13.7 对面图镜机位归属通道：鸟瞰 shot 绿标 + 机位隔离指令 + VL 自检（2026-11-22）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「C. 生图侧商业出图链路」。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「C. 生图侧商业出图链路」。
 
 ### 13.8 同名角色幂等替换（2026-11-24）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「C. 生图侧商业出图链路」。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「C. 生图侧商业出图链路」。
 
 ## 14. 空间回看（2026-11-07）
 
@@ -748,19 +748,19 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 
 ### 14.1 入画实测与确定性复验（2026-11-18）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「D. 空间回看（2026-11-07）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「D. 空间回看（2026-11-07）」对应小节。
 
 
 ### 14.2 竖屏同框事实与场景范围（2026-11-25）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「D. 空间回看（2026-11-07）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「D. 空间回看（2026-11-07）」对应小节。
 
 
 ### 14.3 回看补丁的「镜头嵌入人物」拒收（2026-11-28）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「D. 空间回看（2026-11-07）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「D. 空间回看（2026-11-07）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「D. 空间回看（2026-11-07）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「D. 空间回看（2026-11-07）」。
 
 ## 15. 描述方位校对（2026-11-14，LLM 语义级，无词表）
 
@@ -768,34 +768,34 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 
 ### 15.1 为什么不用词表（第一版被否决的教训）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
 
 
 ### 15.2 生成侧根治：描述禁写画面方位
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
 
 
 ### 15.3 拆分链路校对（llm/desc_side_reconciler.py）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
 
 
 ### 15.4 撤销的挂点
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
 
 
 ### 15.5 测试
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
 
 
 ### 15.6 布景可见性：描述-布景一致性（2026-11-28，故事板19分镜1 病根）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」。
 
 ## 16. 双参考 + tan_h 归一化投影 + 守卫景别距离上限（2026-11-16）
 
@@ -816,7 +816,7 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 ### 16.3 取景守卫：拉远受景别距离上限钳制（方案A）
 
 > **商业实现细节不在本文**：取景守卫拉远受景别距离上限钳制的实现。已迁入企业包文档
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「F. 取景守卫景别距离上限（方案A，2026-11-16）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「F. 取景守卫景别距离上限（方案A，2026-11-16）」。
 
 ### 16.4 测试
 
@@ -846,7 +846,7 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 ### 16.6 后退不出房间 + 竖屏同框约束（2026-11-25）
 
 > **商业实现细节不在本文**：后退限位与竖屏同框约束的守卫实现。已迁入企业包文档
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「G. 后退不出房间 + 竖屏同框约束（2026-11-25）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「G. 后退不出房间 + 竖屏同框约束（2026-11-25）」。
 
 ## 17. 描述-3D 入画一致性闭环（2026-11-18）
 
@@ -854,24 +854,24 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 
 ### 17.1 问题：拆分 LLM 同次输出内部不自洽，生图模型被迫仲裁
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」对应小节。
 
 
 ### 17.2 方案：肇事者自修 + 兜底对齐，同一检测器
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」对应小节。
 
 
 ### 17.3 边界
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」对应小节。
 
 
 ### 17.4 测试
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」。
 
 ## 18. 构图指令的「水平镜头角度」朝向档位（2026-11-18）
 
@@ -923,7 +923,7 @@ build_directive_for_scene）输出档位。
 ### 18.4 分镜4 真机复查带出的两个配套修复（2026-11-18）
 
 > **商业实现细节不在本文**：朝向档位配套修复的守卫与提示词调整。已迁入企业包文档
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「I. 分镜4 真机复查带出的两个配套修复（2026-11-18）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「I. 分镜4 真机复查带出的两个配套修复（2026-11-18）」。
 
 ## 19. 缺 3D 空间代码的界面标识（2026-11-25）
 
@@ -978,7 +978,7 @@ build_directive_for_scene）输出档位。
 ## 20. 成图 3D 一致性审查（独立模块，2026-11-26）
 
 > **商业实现细节不在本文**：成图一致性审查模块的判定与编排。已迁入企业包文档
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「J. 成图 3D 一致性审查（独立模块，2026-11-26）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「J. 成图 3D 一致性审查（独立模块，2026-11-26）」。
 
 ## 21. 正反面矛盾：「声明正前方」落地背位（2026-11-28，故事板24 分镜2/3/5/7 病根）
 
@@ -986,19 +986,19 @@ build_directive_for_scene）输出档位。
 
 ### 21.1 调查结论（先于修复）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「K. 正反面矛盾：「声明正前方」落地背位（2026-11-28）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「K. 正反面矛盾：「声明正前方」落地背位（2026-11-28）」对应小节。
 
 
 ### 21.2 四件套
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「K. 正反面矛盾：「声明正前方」落地背位（2026-11-28）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「K. 正反面矛盾：「声明正前方」落地背位（2026-11-28）」对应小节。
 
 
 ### 21.3 测试与真机验证
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「K. 正反面矛盾：「声明正前方」落地背位（2026-11-28）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「K. 正反面矛盾：「声明正前方」落地背位（2026-11-28）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「K. 正反面矛盾：「声明正前方」落地背位（2026-11-28）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「K. 正反面矛盾：「声明正前方」落地背位（2026-11-28）」。
 
 ## 22. 结构化角色环位（orbit_degrees，2026-11-29）
 
@@ -1038,11 +1038,11 @@ build_directive_for_scene）输出档位。
 ### 22.2 确定性求解与挂点
 
 > **商业实现细节不在本文**：结构化角色环位的确定性求解与挂点。已迁入企业包文档
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「L. orbit 环位确定性求解（2026-11-29）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「L. orbit 环位确定性求解（2026-11-29）」。
 
 ### 22.3 测试
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「L. orbit 环位确定性求解（2026-11-29）」。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「L. orbit 环位确定性求解（2026-11-29）」。
 
 ## 23. 跨 location 段边界穿透修复（2026-12-03，world2 故事板3 分镜9-13）
 
@@ -1050,29 +1050,29 @@ build_directive_for_scene）输出档位。
 
 ### 23.1 事故现象
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
 
 
 ### 23.2 根因
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
 
 
 ### 23.3 修复（双保险）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
 
 
 ### 23.4 测试
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
 
 
 ### 23.5 写侧同类缺陷：守卫链跨场景注入 `moveActor`（2026-12-07，world311 第2集 分镜14）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」。
 
 ## 24. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03，故事板3 分镜5）
 
@@ -1080,19 +1080,19 @@ build_directive_for_scene）输出档位。
 
 ### 24.1 事故链
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「N. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「N. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03）」对应小节。
 
 
 ### 24.2 修复
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「N. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「N. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03）」对应小节。
 
 
 ### 24.3 存量与验证
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「N. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「N. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「N. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「N. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03）」。
 
 ## 25. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03 傍晚，故事板3 分镜6-12）
 
@@ -1100,19 +1100,19 @@ build_directive_for_scene）输出档位。
 
 ### 25.1 根因
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「O. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「O. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03）」对应小节。
 
 
 ### 25.2 通用修复（对所有新故事板生效）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「O. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「O. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03）」对应小节。
 
 
 ### 25.3 存量与验证
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「O. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「O. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「O. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「O. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03）」。
 
 ## 26. 重放收尾误搬不相交的道具：改按真实几何判定（2026-12-08，world300 第1集 分镜6「贴纸浮空」）
 
@@ -1232,7 +1232,7 @@ build_directive_for_scene）输出档位。
 
 本节只描述**测量与判定**（社区保留能力：预览要能显示越轴诊断）。**修复策略
 （机位镜像、30° 推开、三重校验）是商业实现，随 3D 商业包迁入 enterprise**
-（`enterprise/services/storyboard_spatial/three_axis_repair.py`），社区经
+（`services/storyboard_spatial/three_axis_repair.py`），社区经
 Provider 委托调用；商业修复不可用时只出诊断、不改机位。分层与既有先例一致：
 `three_framing`（公共测量层）/ `three_framing_repair`（商业修复层）。
 
@@ -1257,7 +1257,7 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
 ### 27.3 修复（商业实现）
 
 > **商业实现细节不在本文**：越轴的机位镜像修复、30° 规则推开与候选机位三重校验。已迁入企业包文档
-> `enterprise/doc/spatial_axis_repair.md`。
+> `docs/storyboard/spatial_axis_repair.md`。
 
 ### 27.4 挂点与界面（社区侧）
 
@@ -1296,7 +1296,7 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
 
 > **修复策略（商业实现）不在本文**：机位镜像、30° 规则推开、三重校验（仍在画 /
 > 不新增拍后脑 / 不穿墙不出界视线被挡）、越轴提示词条款的完整口径，见企业包文档
-> `enterprise/doc/spatial_axis_repair.md`。
+> `docs/storyboard/spatial_axis_repair.md`。
 
 ## 28. 链上在画角色照抄成人偶：生图补外观依据（2026-12-10，故事板144 分镜19/25）
 

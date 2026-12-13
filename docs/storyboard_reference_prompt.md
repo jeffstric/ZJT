@@ -105,7 +105,7 @@ video_workflow 画布的两条生视频提交路径——分镜节点逐个生�
 `REFERENCE_PRIORITY_DOOR_NOTE`，**只在构图指令含 `【门窗状态】` 时才拼**。
 
 判断是确定性的字符串标记检查，**不调模型**：`【门窗状态】` 由
-`enterprise/services/storyboard_spatial/three_composition.py` 在「3D 几何判定门板与
+`services/storyboard_spatial/three_composition.py` 在「3D 几何判定门板与
 门框共面 = 关闭」且本镜文字未要求开门时输出；拼装侧用
 `COMPOSITION_DOOR_STATE_MARKER in prompt` 判断（`config/constant.py`）。
 
@@ -193,7 +193,7 @@ video_workflow 画布的两条生视频提交路径——分镜节点逐个生�
 无 3D 空间（速度/均衡模式）或商业能力不可用时没有构图指令，行为不变。指令按**当前
 落库机位**算，用户在 3D 编辑器改机位后再生图会跟着变——所以画面左右不写进描述，
 只由生图时的机位投影决定（描述侧禁用左右词见
-`enterprise/doc/spatial_3d_preview_repair.md` §15.2）。
+`docs/storyboard/spatial_3d_preview_repair.md` §15.2）。
 
 ## 代码入口
 

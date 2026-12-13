@@ -2,7 +2,7 @@
 
 > **商业版边界（2026-12-05 迁移）**：本文所述 3D 空间生成/修复/审查的商业实现已迁入 `enterprise` 私有仓，经商业加密包交付；社区版保留数据契约与普通生图；分镜卡 3D 入口和拆分「生成3D空间」开关在能力位关闭时置灰并提示商业版功能，商业请求返回 403 `enterprise_only`。能力位见 `/api/edition` 的 `storyboard_spatial_generation`。
 >
-> **文档分层（2026-12-08）**：本文的**生成/修复实现细节**已迁入企业包文档 `enterprise/doc/location_3d_space_generation.md`（该路径是运行时 clone 的独立企业仓，社区仓上不可点）。本文只保留**数据契约、接口语义、界面可见行为与已知边界**；迁走的内容在原章节号处留指针块，章节号不重排（其它文档里的 `§N` 交叉引用照常有效）。
+> **文档分层（2026-12-08）**：本文的**生成/修复实现细节**已迁入企业包文档 `docs/storyboard/location_3d_space_generation.md`（该路径是运行时 clone 的独立企业仓，社区仓上不可点）。本文只保留**数据契约、接口语义、界面可见行为与已知边界**；迁走的内容在原章节号处留指针块，章节号不重排（其它文档里的 `§N` 交叉引用照常有效）。
 
 - 状态：已实施（2026-11-20，按 §9 顺序 8 步全部落地）
 - 日期：2026-11-19（实施 2026-11-20）
@@ -224,7 +224,7 @@ DDL 注释建议：
 
 > **商业实现细节不在本文**：本节讲双锚点的推导算法——default 的照片机位推导与几何
 > 钳制、opposite 的包围盒推进与退化分支，以及摆放约束的数值阈值。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§2.4 双锚点机位：锚点推导算法」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§2.4 双锚点机位：锚点推导算法」。
 
 ### 2.5 入口完整性：封闭房间必须留门洞（角色不能凭空进屋）
 
@@ -249,7 +249,7 @@ DDL 注释建议：
 
 > **商业实现细节不在本文**：本节讲入口完整性的生成侧提示词条款与 `audit_entrance`
 > 几何判定算法（房间类识别、地面覆盖区间汇合、缺口/短门块阈值与浮点容差）。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§2.5 入口完整性：生成与判定」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§2.5 入口完整性：生成与判定」。
 
 ## 3. 纯函数：序列分解（`services/storyboard_spatial/three_code.py`）
 
@@ -437,7 +437,7 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
 
 > **商业实现细节不在本文**：本节讲按默认图生成场景 3D 空间的 VL 生成链路、提示词
 > 与失败回退。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§4.6 根据默认图生成场景 3D 空间」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§4.6 根据默认图生成场景 3D 空间」。
 
 ### 4.7 按修改意见改写场景 3D 空间（新增，2026-12-11）
 
@@ -644,7 +644,7 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
 
 > **商业实现细节不在本文**：本节讲拆分链路里**生成侧**的世界绑定注入（重拆时把
 > 已生成场景的世界作为上下文注入 LLM 契约）与该条款的 2026-11-24 修订。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§8.1 生成侧世界绑定（LLM 契约注入）」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§8.1 生成侧世界绑定（LLM 契约注入）」。
 
 ### 8.1 落库顺序（写死）
 
@@ -663,11 +663,11 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
 
 > **商业实现细节不在本文**：本节讲落库分解里的生成侧步骤——段首镜识别、空则上提/
 > 非空复用、布景件 id 归一、新建 world 时的双锚点与入口审计。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§8.2 落库顺序：生成侧步骤」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§8.2 落库顺序：生成侧步骤」。
 
 > **商业实现细节不在本文**：本节讲发布链追加的三步——发布整链终检、道具 makeProp
 > 回收注入、诊断落库与世界一致性校验。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§8.3 发布链追加步骤」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§8.3 发布链追加步骤」。
 
 分解**前**的链是现有全部校验器/守卫的输入：物化器
 `audit_three_scene_codes_for_shots` 的 startScene 语义、
@@ -694,7 +694,7 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
 > **商业实现细节不在本文**：本节讲随实现迁入企业包的读侧消费者——描述方位校对
 > （`desc_side_reconciler`）、空间回看（`three_space_review`）、颜色行/朝向档位
 > （`three_collision`）的合成重放改造。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§8.4 企业侧读侧消费者改造」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§8.4 企业侧读侧消费者改造」。
 
 不改的：`scene_plate_angle_service`（yaw 只读 `setCamera`，纯机位）；
 取景守卫 `repair_framing_sequence` / `repair_code_sequence`（分解前跑，§8.1，
@@ -771,7 +771,7 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
 
 > **商业实现细节不在本文**：本节讲按默认图生成链路的商业测试用例（生成服务 29 例、
 > 接口 10 例）。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§10 测试（商业生成链路）」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§10 测试（商业生成链路）」。
 
 ## 11. 已知边界 / 风险
 
@@ -819,7 +819,7 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
   「照片左物体 x 为正」画面平面映射是 world320 楼梯离墙 0.6~1.0 米事故的根源。
   拆分链路仍用 `THREE_SCENE_CODE_REQUIREMENTS` 与 `scene_ref_image_caption`，
   两者互不影响。详见企业包
-  `enterprise/doc/location_3d_space_generation.md` §12.10（精简版）与 §12.11
+  `docs/storyboard/location_3d_space_generation.md` §12.10（精简版）与 §12.11
   （从 0 重写版，含 A/B 实测：门位置 0/6 错、房间宽 3.0~3.6m、楼梯贴墙 4/6）。
 - **生成必须用支持视觉的模型**：世界默认对话模型不支持视觉时回退首选 VL
   （`IMAGE_DESCRIBE_PREFERRED_*`），一个可用视觉模型都没有则 400
@@ -893,12 +893,12 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
 ### 12.3 追加（2026-11-24）：根据默认图生成 3D 空间
 
 > **商业实现细节不在本文**：本节讲按默认图生成链路的实现记录——复用改造、模块落点、验证结论与已知测试串扰。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§12.3 追加（2026-11-24）：根据默认图生成 3D 空间」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§12.3 追加（2026-11-24）：根据默认图生成 3D 空间」。
 
 ### 12.4 追加（2026-12-01）：真机缺陷修复——门墙错位 / y 语义漂移 / 挂件同色
 
 > **商业实现细节不在本文**：本节讲生成端系统性缺陷的处置——门墙错位 / y 语义漂移 / 挂件同色的提示词加固与存量修复。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§12.4 追加（2026-12-01）：真机缺陷修复——门墙错位 / y 语义漂移 / 挂件同色」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§12.4 追加（2026-12-01）：真机缺陷修复——门墙错位 / y 语义漂移 / 挂件同色」。
 
 ### 12.5 追加（2026-12-01）：编辑器初始视角对齐 0° 照片机位
 
@@ -916,7 +916,7 @@ vitest（±Z 端锚点、退化回退）。配套小修：
 
 > **商业实现细节不在本文**：本节的两条配套小修（305室内床体贴墙的存量数据修复、
 > `GENERATE_SYSTEM_PROMPT` 机位条款去歧义）已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§12.5 追加（2026-12-01）：编辑器初始视角对齐 0° 照片机位（配套生成侧小修）」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§12.5 追加（2026-12-01）：编辑器初始视角对齐 0° 照片机位（配套生成侧小修）」。
 
 验证：编辑器/鸟瞰/对面图 vitest 86 例通过；世界生成服务测试 52 例通过；
 `check_esm_imports` 38 模块匹配。前端静态资源按 mtime 指纹失效缓存，刷新
@@ -925,22 +925,22 @@ vitest（±Z 端锚点、退化回退）。配套小修：
 ### 12.6 追加（2026-12-01）：家具按「所靠的墙」归位——305室内 书桌/便签错墙修复
 
 > **商业实现细节不在本文**：本节讲照片→坐标映射的「所靠的墙」归位修复——根因、存量数据修复与提示词加固。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§12.6 追加（2026-12-01）：家具按「所靠的墙」归位——305室内 书桌/便签错墙修复」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§12.6 追加（2026-12-01）：家具按「所靠的墙」归位——305室内 书桌/便签错墙修复」。
 
 ### 12.7 追加（2026-12-01）：外景立面/台阶建模与 opposite 锚点推导修复——3号楼楼下
 
 > **商业实现细节不在本文**：本节讲外景立面/台阶建模与 opposite 锚点推导的算法修复（墙体裁剪、退化分支朝向、阈值放宽）。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§12.7 追加（2026-12-01）：外景立面/台阶建模与 opposite 锚点推导修复——3号楼楼下」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§12.7 追加（2026-12-01）：外景立面/台阶建模与 opposite 锚点推导修复——3号楼楼下」。
 
 ### 12.8 追加（2026-12-03）：门前局部场景过度构建 + 守卫互搏幂等修复——305门前
 
 > **商业实现细节不在本文**：本节讲门前局部场景过度构建的生成端根因与处置，以及重守卫互搏的幂等修复。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§12.8 追加（2026-12-03）：门前局部场景过度构建 + 守卫互搏幂等修复——305门前」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§12.8 追加（2026-12-03）：门前局部场景过度构建 + 守卫互搏幂等修复——305门前」。
 
 ### 12.9 追加（2026-12-03 下午）：VL 布局审查废止 + 重新生成坐标锁定——305门前二次事故
 
 > **商业实现细节不在本文**：本节讲 VL 布局审查废止与重新生成的坐标锁定、主门中心对齐兜底。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§12.9 追加（2026-12-03 下午）：VL 布局审查废止 + 重新生成坐标锁定——305门前二次事故」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§12.9 追加（2026-12-03 下午）：VL 布局审查废止 + 重新生成坐标锁定——305门前二次事故」。
 
 ### 12.10 追加（2026-12-04）：编辑器 SESSION 会话隔离——A 晚到不写 B
 

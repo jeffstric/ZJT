@@ -4,6 +4,15 @@
 > （重写 git 历史）③ 建机制（CI 拦截，防复发）。
 >
 > 判据见企业包 `enterprise/doc/spatial_docs_migration.md`。
+>
+> **⚠️ 2026-12-13 范围收缩**：3D 空间实现（`services/storyboard_spatial/` 与
+> `services/shot_conformity/` 两包 + `commercial_provider.py`）已按用户决策
+> **整体回迁社区仓**（维护者无 enterprise 仓权限；经 enterprise bootstrap 注册
+> `EnterpriseStoryboardSpatialProvider`，商业许可证门控不变）。自此：
+> ① 下文 §1.1 的 26 条历史路径在社区仓**重新出现属合法**，不再是泄露；
+> ② `scripts/lint_commercial_leak.py` 已将两包及其提示词常量/正文特征、
+> 历史路径全部移出管辖清单，继续守卫其余企业包商业特性；
+> ③ 本文其余部分（历史重写记录、其余特性的防护机制）仍然有效。
 
 ## 1. 为什么需要这层防护
 

@@ -140,7 +140,7 @@ t2i 建图参考）→ 保留蓝/红。
 ### 4.3 后端文案同步
 
 `build_plate_isolation_prompt` 去掉「蓝色/红色标记只是写实照片的拍摄机位」一句。
-`enterprise/services/shot_conformity/constants.py` 的 `CAPTION_TOP_VIEW` 本来就只提
+`services/shot_conformity/constants.py` 的 `CAPTION_TOP_VIEW` 本来就只提
 绿标，无需改。
 
 ## 5. 改动三：场景顶视图（照片衍生）
@@ -284,8 +284,8 @@ prompt 侧追加 `SCENE_PHOTO_TOPVIEW_USAGE_NOTE`：只提供材质与陈设外�
   `_apply_scene_photo_topview`、`_append_reference_prompt_suffix`）
 - `services/storyboard_spatial/__init__.py` + `provider.py`（社区安全门面，不抛
   `enterprise_only`）
-- `enterprise/services/storyboard_spatial/scene_plate_angle_cache.py`（record / find / merge）
-- `enterprise/services/storyboard_spatial/scene_photo_topview_service.py`（生成/落库/调度）
+- `services/storyboard_spatial/scene_plate_angle_cache.py`（record / find / merge）
+- `services/storyboard_spatial/scene_photo_topview_service.py`（生成/落库/调度）
 - `enterprise/services/storyboard_spatial/provider.py`（`_COMMERCIAL_EXPORTS` 白名单）
 - `api/storyboard.py`（`POST /location/{id}/photo-top-view/ensure`）
 
@@ -346,7 +346,7 @@ prompt 侧追加 `SCENE_PHOTO_TOPVIEW_USAGE_NOTE`：只提供材质与陈设外�
 1. **前端批量 ensure 传 id**（`web/js/storyboard/auto_missing_images.js`）：
    `ensurePhotoTopViewsQuiet(topviewTargets.map((scene) => scene.id))`。
    回归测试 `web/tests/auto_missing_images_photo_topview.test.js`（旧代码下 2/3 用例失败）。
-2. **提交身份改为请求者**（`enterprise/services/storyboard_spatial/scene_photo_topview_service.py`）：
+2. **提交身份改为请求者**（`services/storyboard_spatial/scene_photo_topview_service.py`）：
    `_location_token` 换成 `_submit_identity(location, auth_token) -> (user_id, token)`——
    令牌属主（请求者）优先，解析失败才回退场景主人（主人令牌 + 主人 id，身份始终一致）。
    谁触发谁用自己的身份与算力。测试 `enterprise/tests/services/test_scene_photo_topview_identity.py`。
