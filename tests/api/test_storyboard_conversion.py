@@ -622,7 +622,11 @@ def test_roundtrip_preserves_all_assets_and_selection():
 def test_build_workflow_data_generates_timeline_pillars():
     """转出画布自带时间轴柱子（每分镜一格）；scriptId 口径：有剧本用剧本节点
     id，无剧本退回分镜组节点 id（与前端 getPillarForNode/autoMigratePillars 一致）。"""
-    from api.storyboard_conversion import _build_workflow_data_from_storyboard
+    from api.storyboard_conversion import (
+        _build_workflow_data_from_storyboard,
+        _build_parsed_data_from_frames,
+        _collect_frames_from_workflow,
+    )
 
     storyboard = SimpleNamespace(
         id=5, title='柱子板', world_id=1, workflow_ratio='16:9', style='',
@@ -643,11 +647,16 @@ def test_build_workflow_data_generates_timeline_pillars():
 
     # 无剧本：pillar id = 分镜组节点 id _ 分镜号
     wf = _build_workflow_data_from_storyboard(storyboard, scenes, {}, None)
-    group_ids = [n['id'] for n in wf['nodes'] if n['type'] == 'shot_group']
+    group_nodes = [n for n in wf['nodes'] if n['type'] == 'shot_group']
+    group_ids = [n['id'] for n in group_nodes]
     pillars = wf['timeline']['pillars']
     assert [p['shotNumber'] for p in pillars] == [1, 2, 3]   # 全故事板连续编号
+    # 默认 9 格容量：第一幕 2 镜 + 第二幕 1 镜合并为一个画布幕
+    assert len(group_nodes) == 1
+    assert group_nodes[0]['data']['sourceActNames'] == ['第一幕', '第二幕']
+    assert group_nodes[0]['data']['gridLayout'] == '9'
     assert pillars[0]['id'] == f'{group_ids[0]}_1'
-    assert pillars[2]['id'] == f'{group_ids[1]}_3'           # 第二幕归第二组维度
+    assert pillars[2]['id'] == f'{group_ids[0]}_3'
     assert pillars[0]['defaultDuration'] == 5
     assert pillars[1]['defaultDuration'] == 4
     assert pillars[2]['defaultDuration'] == 5                # duration=0 经 _safe_duration 回退 5
@@ -661,6 +670,76 @@ def test_build_workflow_data_generates_timeline_pillars():
     pillars2 = wf2['timeline']['pillars']
     assert all(p['scriptId'] == script_id for p in pillars2)
     assert [p['id'] for p in pillars2] == [f'{script_id}_1', f'{script_id}_2', f'{script_id}_3']
+
+    # 多幕合并到一个画布幕后，反向重建故事板仍按 sb_act_name 恢复原幕名
+    groups, script_meta, frame_videos, frame_images = _collect_frames_from_workflow(wf)
+    parsed, _ = _build_parsed_data_from_frames(
+        groups, script_meta, '', frame_videos, frame_images,
+    )
+    assert [g['group_name'] for g in parsed['shot_groups']] == ['第一幕', '第二幕']
+    assert [[s['shot_number'] for s in g['shots']] for g in parsed['shot_groups']] == [[1, 2], [3]]
+
+
+def test_storyboard_to_workflow_packs_existing_scenes_by_grid_capacity():
+    """每个原 act 只有一个分镜时，也按 4 格容量合并；镜头与来源 key 不丢。"""
+    from api.storyboard_conversion import (
+        _build_workflow_data_from_storyboard,
+        _canvas_grid_capacity,
+        _chunk_scenes_for_canvas,
+    )
+
+    storyboard = SimpleNamespace(
+        id=9, title='宫格分组板', world_id=1, workflow_ratio='16:9', style='',
+        style_reference_image='', script_id=None,
+    )
+    scenes = []
+    for index in range(10):
+        scenes.append({
+            'id': 100 + index,
+            'title': f'分镜{index + 1}',
+            'duration': 4,
+            'act_name': f'第{index + 1}幕',
+            'prompt_json': {'perspective': '', 'scene_desc': '', 'character_desc': '',
+                            'location': {}, 'props': []},
+            'video_prompt': '',
+            'video_config_json': {},
+            'source_shot_key': f'existing_{index + 1}',
+            'first_frame_url': '',
+            'last_frame_url': '',
+            'video_url': '',
+            'dialogues': [],
+        })
+
+    assert _canvas_grid_capacity(None) == 9
+    assert _canvas_grid_capacity(16) == 9
+    duration_chunks = _chunk_scenes_for_canvas(scenes[:6], 9, 10)
+    assert [len(chunk) for chunk in duration_chunks] == [2, 2, 2]
+    assert all(
+        sum(float(scene['duration']) for scene in chunk) <= 10
+        for chunk in duration_chunks
+    )
+
+    script = SimpleNamespace(id=77, title='剧名', content='正文')
+    wf = _build_workflow_data_from_storyboard(
+        storyboard, scenes, {}, script, grid_size=4, max_group_duration=60,
+    )
+    groups = [n for n in wf['nodes'] if n['type'] == 'shot_group']
+
+    assert [len(g['data']['shots']) for g in groups] == [4, 4, 2]
+    assert all(g['data']['gridLayout'] == '4' for g in groups)
+    script_node = next(n for n in wf['nodes'] if n['type'] == 'script')
+    assert script_node['data']['maxGroupDuration'] == 60
+    assert script_node['data']['gridLayout'] == '4'
+    assert [len(g['data']['sourceActNames']) for g in groups] == [4, 4, 2]
+    flattened_keys = [
+        shot['shot_id']
+        for group in groups
+        for shot in group['data']['shots']
+    ]
+    assert flattened_keys == [f'existing_{index + 1}' for index in range(10)]
+    frame_nodes = [n for n in wf['nodes'] if n['type'] == 'shot_frame']
+    assert len(frame_nodes) == 10
+    assert [n['data']['shotJson']['sb_scene_id'] for n in frame_nodes] == list(range(100, 110))
 
 
 def test_scene_to_shot_carries_three_scene_code():

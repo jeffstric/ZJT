@@ -60,6 +60,8 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
 
 ### POST /api/storyboard/{storyboard_id}/to-workflow
 
+请求 Body：`{"grid_size": 4 | 9, "max_group_duration": 正数}`，均可省略；`grid_size` 默认 `9`，`max_group_duration` 默认 `15` 秒。故事板页点击「画布」时会自动携带当前故事板的 `state.maxGroupDuration`，不会把原有 5/8/10 秒设置重置为 15 秒。两个参数只影响首次创建或旧画布被删除后的重建；已关联且仍存在的画布直接返回，不重新分组。
+
 返回 `{success, workflow_id, created}`。已关联且画布仍存在 → 直接返回该画布（`created=false`）。否则：
 
 1. 场景+台词全量读取（`list_by_storyboard` 附带选中首帧/尾帧/视频 URL）；关联剧本取正文；世界角色建 `db_id → name` 映射。
@@ -72,7 +74,7 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
    - **`auto_director_stage: true` 一次性标记**（2026-12-10 新增）：带分镜级 `three_scene_code` 或布景世界 `three_scene_world` 的分镜帧，画布首次加载恢复完成后自动跟随创建导演台节点（`web/js/director_stage_from_storyboard.js` 的 `autoCreateDirectorStagesForConvertedCanvas`，静默不弹 toast、不打开编辑器）。**有且仅有一次性转换新建画布触发**：标记只出现在本函数产物；前端创建（或判定无需创建）后立即清除标记并持久化——增量同步、普通打开已有画布不带标记，用户删除导演台节点后不会被重新补建。
    - `shot_type/camera_angle/camera_movement` 取自 `video_config_json`。
 3. `_build_workflow_data_from_storyboard` 生成 `serializeWorkflow` 同构的 `workflow_data`：
-   - 剧本节点（可取到正文时）→ 按 `act_name` 分组的 `shot_group` 节点 → 每场景一个 `shot_frame` 节点；
+   - 剧本节点（可取到正文时）→ 按宫格容量和镜头组总时长顺序分块的 `shot_group` 节点 → 每场景一个 `shot_frame` 节点。默认每幕最多 9 个已有故事板分镜且总时长不超过 15 秒；传入 `grid_size=4` 时每幕最多 4 个，`max_group_duration` 可调整时长上限。贪心分组只在加入下一镜仍不超过容量和时长时继续，单个镜头自身超时时允许保留。剧本节点的 `data.maxGroupDuration/gridLayout` 保存本次设置；相邻的短 `act_name` 会合并，超长 act 会拆分，不再因每个原 act 只有一个场景而创建大量单镜幕；合并幕的 `data.sourceActNames` 保留全部原幕名，`data.gridLayout` 记录本次容量，镜头的 `source_shot_key` / `sb_scene_id` 和全部资产连线保持不变；
    - **全量首帧候选图**（`StoryboardSceneAssetModel.list_storyboard_assets`，选中排首位）逐个创建独立 `image` 节点（普通连线 `shot_frame → image`，与画布原生抽卡产物形态一致：纵向 280 排布、多数命名 `分镜N图1/2...`）；选中的候选写 `shot_frame.data.previewImageUrl`（分镜「视频首帧」槽）并补 `firstFrameConnections`（`image → shot_frame`，画到分镜节点「视频首帧」端口，只连选中那张）。`imageUrl` 留空：该字段会在「视频尾帧」控件下方再渲染一张无标题图，看起来像把首帧当成了尾帧；
    - 选中尾帧 → `data.lastFrameUrl`（只在故事板确实有尾帧时写入，不用首帧顶替）；
    - **全量视频**（选中排首位）逐个创建独立 `video` 节点（`data.url/name`，多数命名 `分镜N视频1/2...`）+ 普通连线 `shot_frame → video`。首帧连线指向分镜节点，不指向视频节点（视频节点没有 `.first-frame-port`，线画不出来）；
@@ -95,7 +97,7 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
 | `video_prompt` | `description`（分镜节点视频提示词由此派生） |
 | `video_type`（含手动切换的数字人/视频选择） | `shotJson.video_type`（反向 `resolve_scene_video_type` 经 `_explicit_video_type` 优先采信，往返保留手动选择） |
 | `dialogues[]` | `dialogue[{character_name, text}]` |
-| `act_name` | `shot_group` 分组（分组名） |
+| `act_name` | 参与画布幕命名与合并；一幕包含多个原 act 时展示「首幕名 等N幕」，完整原幕名保存在 `shot_group.data.sourceActNames`，同时逐镜写入 `shotJson.sb_act_name`。反向新建故事板时按该字段的连续段恢复原幕名 |
 | `first_frame` 资产全量（选中标记 `selected_first_frame_id`） | 每候选一个独立 `image` 节点（普通连线）；选中排连线首位并写 `shot_frame.data.previewImageUrl` + `firstFrameConnections`（`image` → 分镜「视频首帧」端口，只连选中）。`imageUrl` 留空 |
 | `last_frame_url`（选中尾帧） | `shot_frame.data.lastFrameUrl`（无尾帧时为空，不拿首帧填充） |
 | `video` 资产全量（选中标记 `selected_video_id`） | 每资产一个下挂 `video` 节点 `data.url`（普通连线 `shot_frame → video`）；选中排连线首位 |
@@ -202,7 +204,7 @@ None」当起点条件，存量/未资产化分镜（location.id 全 None）每�
 - **配音资产不迁移**：故事板台词配音（`storyboard_dialogue_audio`）在画布侧无对应形态。
 - **纯文本剧本不往返**：画布剧本节点未从剧本库加载（无 `scriptId`）时，故事板只关联 `script_id`，转换后不携带剧本正文——反向转回画布也没有剧本节点（分镜组/分镜帧内容不受影响）。
 - **数字人规则边界**：`video_type` 随 shotJson 往返并被推导规则优先采信；但若手动选择违反硬规则（多说话人/多可见角色/强动作），反向仍会被规则判回 `video`。
-- **重复转换不会重复创建**：目标已存在时接口直接返回既有对象；如需重新生成，先删除目标（故事板/画布）再转换。
+- **重复转换不会重复创建**：目标已存在时接口直接返回既有对象；如需重新生成，先删除目标（故事板/画布）再转换。宫格容量分组同样只在首次创建/重建时执行，不会自动重排用户已经编辑过的既有画布。
 - **并发转换已串行化**：两个方向的转换主体都在行锁内复查关联（S→W 锁 `storyboard` 行、W→S 锁 `video_workflow` 行），并发请求只会创建一个目标对象，其余请求返回既有对象；前端「画布」按钮另有进行中防重复点击保护，转故事板按钮点击期间禁用。
 - **关联对象被删除后自动重建**：故事板页「画布」按钮统一走转换接口（不按 `state.workflowId` 短路直跳）——关联画布已被删除时，接口自动重建画布并回写 `workflow_id`，不会再落在「工作流不存在」页。反向（画布→故事板）同理：按 `workflow_id` 查不到故事板时重新创建。
 - 工作流无 `default_world_id` 时无法转故事板（故事板强依赖世界），前端提示先选世界。

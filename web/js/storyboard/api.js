@@ -207,8 +207,15 @@ export async function generateFromScript(storyboardId, data = {}) {
  * 故事板 → 工作流画布（见 docs/storyboard/storyboard_workflow_conversion.md）。
  * 已关联画布时后端直接返回该画布（created=false），首次转换创建画布并回写 workflow_id。
  */
-export async function convertStoryboardToWorkflow(storyboardId) {
-    return request(`/${storyboardId}/to-workflow`, { method: 'POST', body: JSON.stringify({}) });
+export async function convertStoryboardToWorkflow(
+    storyboardId, gridSize = null, maxGroupDuration = null,
+) {
+    const body = {};
+    if (gridSize !== null && gridSize !== undefined) body.grid_size = gridSize;
+    if (maxGroupDuration !== null && maxGroupDuration !== undefined) {
+        body.max_group_duration = maxGroupDuration;
+    }
+    return request(`/${storyboardId}/to-workflow`, { method: 'POST', body: JSON.stringify(body) });
 }
 
 /**
