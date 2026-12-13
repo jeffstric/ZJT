@@ -35,7 +35,7 @@ def _register_enterprise_spatial_provider(monkeypatch):
 
     monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
     monkeypatch.setattr(license_runtime_module, "is_commercial_license_allowed", lambda: True)
-    from enterprise.services.storyboard_spatial.provider import (
+    from services.storyboard_spatial.commercial_provider import (
         EnterpriseStoryboardSpatialProvider,
     )
     from services.storyboard_spatial import provider as spatial_provider_module
@@ -3080,7 +3080,7 @@ def test_reconcile_desc_sides_skipped_when_step_budget_exhausted(monkeypatch):
 
     # desc_side_reconciler 已迁 enterprise 包：引擎经门面 Provider 委托，
     # Provider 每次从子模块读属性，patch 打在子模块上才能拦截。
-    import enterprise.services.storyboard_spatial.desc_side_reconciler as _reconciler_mod
+    import services.storyboard_spatial.desc_side_reconciler as _reconciler_mod
     monkeypatch.setattr(
         _reconciler_mod, "reconcile_desc_sides", fake_reconcile,
     )

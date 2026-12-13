@@ -25,10 +25,10 @@ import pytest
 # 会被记成 loader ERROR——2026-12-07 CI 事故）。
 _HAS_ENTERPRISE_SPATIAL = (
     importlib.util.find_spec("enterprise") is not None
-    and importlib.util.find_spec("enterprise.services.storyboard_spatial") is not None
+    and importlib.util.find_spec("services.storyboard_spatial") is not None
 )
 if _HAS_ENTERPRISE_SPATIAL:
-    from enterprise.services.storyboard_spatial.three_composition import build_directive_for_scene
+    from services.storyboard_spatial.three_composition import build_directive_for_scene
 
 pytestmark = pytest.mark.skipif(
     not _HAS_ENTERPRISE_SPATIAL,
@@ -44,7 +44,7 @@ def _register_enterprise_spatial_provider(monkeypatch):
 
     monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
     monkeypatch.setattr(license_runtime_module, "is_commercial_license_allowed", lambda: True)
-    from enterprise.services.storyboard_spatial.provider import (
+    from services.storyboard_spatial.commercial_provider import (
         EnterpriseStoryboardSpatialProvider,
     )
     from services.storyboard_spatial import provider as spatial_provider_module
@@ -235,7 +235,7 @@ def test_scene_context_directive_uses_stored_camera(monkeypatch):
     import math
     from services.storyboard_agent_cli_service import StoryboardAgentCliService as Svc
     from services.storyboard_spatial.three_framing import parse_three_code
-    from enterprise.services.storyboard_spatial.three_framing_repair import repair_framing_sequence
+    from services.storyboard_spatial.three_framing_repair import repair_framing_sequence
 
     code = (
         "startScene('走廊');\n"
