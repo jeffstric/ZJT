@@ -20,6 +20,7 @@ import state, {
     ensureVideoGenerationPrefsSupported,
     clampMaxGroupDurationToSplitModel,
     buildVideoSlotUrls,
+    currentVideoFrameUrls,
     mentionableVideoFrameUrls,
     submitVideoFrameUrls,
     buildVideoGenerationPayloadExtras,
@@ -1512,8 +1513,24 @@ async function sendDirectVideo(current) {
     const isDh = String(current?.videoType || current?.video_type || '').toLowerCase() === 'digital_human';
     const firstFrameUrl = current.firstFrameUrl || current.first_frame_url;
     const imageMode = state.videoImageMode || 'first_last_frame';
-    // 对口型 / 首尾帧必须有选中首帧；全能参考可直接用角色/场景/道具参考图。
-    if ((isDh || imageMode === 'first_last_frame') && !firstFrameUrl) {
+    // 提交前按当前分镜重建一次槽位：保留用户上传，同时让场景首/尾帧与界面一致。
+    // 不能只检查 current.firstFrameUrl——用户刚上传到槽位的首帧尚未写回分镜资产。
+    if (!isDh) syncVideoMediaFromScene(current, { resetUploads: false });
+    const frameUrls = currentVideoFrameUrls();
+    const firstFrameDismissed = state.videoFirstFrameDismissedSceneId != null
+        && String(state.videoFirstFrameDismissedSceneId) === String(sceneId);
+    const hasSelectedFirstFrameAsset = Boolean(
+        current.selectedFirstFrameId || current.selected_first_frame_id
+    );
+    // 对口型 / 首尾帧必须有可用首帧；全能参考可直接用角色/场景/道具参考图。
+    if (isDh && !firstFrameUrl) {
+        notify(t('msg_select_first_frame_first', '请先生成并选中首帧图片后再生成视频'));
+        return;
+    }
+    if (
+        !isDh && imageMode === 'first_last_frame' && !frameUrls.frame_first_url
+        && (firstFrameDismissed || (!firstFrameUrl && !hasSelectedFirstFrameAsset))
+    ) {
         notify(t('msg_select_first_frame_first', '请先生成并选中首帧图片后再生成视频'));
         return;
     }
@@ -1585,7 +1602,24 @@ async function sendDirectVideo(current) {
             config.enable_face_mask = getEffectiveEnableFaceMask();
             const extraUrls = buildVideoSlotUrls();
             if (extraUrls.length) config.reference_image_urls = extraUrls;
-            if (imageMode === 'multi_reference') Object.assign(config, submitVideoFrameUrls(prompt));
+            if (imageMode === 'first_last_frame') {
+                // 有槽位 URL 时显式提交；用户主动移除时传空值，禁止历史资产兜底。
+                // 两者都不是则省略字段，让后端按 selected_first_frame_id 解析。
+                if (frameUrls.frame_first_url) {
+                    config.frame_first_url = frameUrls.frame_first_url;
+                } else if (firstFrameDismissed) {
+                    config.frame_first_url = '';
+                }
+                const lastFrameDismissed = state.videoLastFrameDismissedSceneId != null
+                    && String(state.videoLastFrameDismissedSceneId) === String(sceneId);
+                if (frameUrls.frame_last_url) {
+                    config.frame_last_url = frameUrls.frame_last_url;
+                } else if (lastFrameDismissed) {
+                    config.frame_last_url = '';
+                }
+            } else if (imageMode === 'multi_reference') {
+                Object.assign(config, submitVideoFrameUrls(prompt));
+            }
         }
         const result = await api.generateSceneVideo(sceneId, config);
         if (result && result.success === false) {
