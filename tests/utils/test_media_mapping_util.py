@@ -373,7 +373,18 @@ class TestUpsertKeepsLastInsertId(unittest.TestCase):
         self._assert_upsert_keeps_id('model/character.py')
 
     def test_location_upsert_keeps_last_insert_id(self):
-        self._assert_upsert_keeps_id('model/location.py')
+        """2026-12-14 起 location.py 不应再有 upsert（create_or_update 危险死代码
+        已删，入库改走 get_by_name + 纯 INSERT）；若未来重新引入 upsert，
+        必须带 id = LAST_INSERT_ID(id) 防御（更新已有行时 lastrowid 会是 0）。"""
+        blocks = self._upsert_sql_blocks('model/location.py')
+        if not blocks:
+            return
+        self.assertEqual(len(blocks), 1, 'model/location.py 应恰好有一个 upsert SQL 块')
+        self.assertIn(
+            'id = LAST_INSERT_ID(id)', blocks[0],
+            'model/location.py 的更新分支缺少 id = LAST_INSERT_ID(id)，'
+            '更新已有行时 lastrowid 会是 0',
+        )
 
 
 # 恢复 sys.modules
