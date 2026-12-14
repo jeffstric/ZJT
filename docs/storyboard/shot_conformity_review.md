@@ -606,3 +606,34 @@ agent 路径只读、外部智能体不能主动发起等）见主仓
 
 验证：真实 `scene_context(307–311)` 全部含【空间结构】+【门窗状态】且
 `remove_loc=True`；新增 2 个结构事实测试，相关 144 例通过，lint 0 error。
+## 2026-12-14 补充：视觉模型调用失败——供应商注入的畸形 JPEG 元数据
+
+现象：nano-banana-3 成图的分镜，3D 审查大面积「审查未完成：视觉模型调用失败」，
+火山 VL 返回 400「Image exceeds the maximum allowed total pixels」（乱数尺寸如
+40932x33033、39066x62902，每次请求都不同）。
+
+排查过程（两层根因，第一层修复后仍失败才挖到第二层）：
+
+1. **后缀与内容不符**（已修复但非充分条件）：nano-banana-3 结果 URL 后缀 `.png`、
+   内容实为 JPEG，data URL 曾错标 `image/png`。按魔数嗅探修正 MIME 后 payload
+   已是 `data:image/jpeg`，但火山仍 400——说明另有根因。
+2. **JPEG 结构畸形（真根因）**：供应商网关向 JPEG 注入 AIGC 元数据（TC260 XMP
+   APP1 + JUMBF APP11）时，APP1 长度字段比实际内容**少 2 字节**（真机两个样本
+   183/184 同缺陷：声明 567、实际 569）。PIL/libjpeg 对此宽容，但火山方舟的
+   严格解码器在错位处丢失 marker 同步、从元数据区解析出乱数尺寸被拒。
+   gpt-image-2 成图是真 PNG（命中强制转 JPEG 分支、PIL 重编码后结构干净），
+   故历史上不出问题。
+
+决定性验证（真实火山 API，三变体同一张图）：原始字节 → 400；仅修正 APP1 长度
+字段（元数据保留）→ 成功；PIL 重编码（剥离元数据）→ 成功。证明元数据本身
+无害，畸形长度字段才是根因。
+
+修复（`utils/image_compressor.py`）：新增 `jpeg_structure_ok(path)` 严格遍历
+JPEG marker 链校验各段长度字段；`compress_local_image_to_base64` 与
+`async_download_and_compress_to_base64` 的 max_pixels 分支检出畸形 JPEG 后强制
+PIL 重编码修复结构（重编码产物为 `_llm.jpg`，MIME 按后缀即正确），并记
+WARNING。覆盖所有以成图为输入的 VL 链（审查/风格识别/剧本提取），合法 JPEG
+不受影响（原字节直出）。回归：`tests/utils/test_image_compressor.py` 的
+`TestJpegStructureOk` / `TestMalformedJpegRepair`；端到端用真机文件 183 走真实
+压缩函数 + 真实火山 API 验证通过。存量畸形文件无需处理——修复发生在每次编码
+时，重跑审查即恢复。
