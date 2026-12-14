@@ -485,6 +485,77 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
   的区别：分镜改的是「已有实体的站位/机位」，场景世界要增/删/移/改尺寸，只能
   整段重写代码。
 
+### 4.8 对话调整布景（新增，2026-12-11）
+
+`POST /api/locations/{location_id}/spatial/adjust`
+
+在场景 3D 编辑器里用自然语言对**当前世界代码**中的 `makeStage` 体块与
+`makeProp` 物件做移动 / 删除，并可新增 `makeStage` 物块（墙、台阶、地面、
+柜体等）与 `makeProp` 小型道具。与分镜级
+`POST /api/storyboard/scene/{id}/three-scene-chat`（角色站位、道具落点、机位）
+的区别：本接口只处理 location 级布景，不涉及演员与逐镜机位。
+
+- 权限：仅创建者；未注册 3D 空间 Provider 时与 `/spatial/generate` 同口径
+  返回 403（`enterprise_only`）。
+- 请求体（JSON）：
+  - `message`：指令，必填，最长
+    `LOCATION_WORLD_ADJUST_MAX_MESSAGE_CHARS`（500）；
+  - `world_code`：编辑器当前代码（可含未保存修改），可选；缺省读库。
+    上限 `LOCATION_WORLD_ADJUST_MAX_CODE_CHARS`；
+  - `history`：最近对话 `[{role, content}]`，用于「再往左一点」等指代，
+    服务端只保留最近 `LOCATION_WORLD_ADJUST_MAX_HISTORY_TURNS` 条；
+  - `model` / `model_id` / `vendor_id`：可选；未指定时读世界默认对话模型
+    （`get_default_llm_model`，回退分支含 `asyncio.run`，必须在线程池执行）。
+- 响应：`{success, operations, ignored, reason, model}`。`operations` 是经
+  服务端校验的**结构化操作**，不是整份世界代码：
+  - `move`：`{action, kind, target, x, z, y?}`，绝对坐标；`x/z` 缺省时保持
+    原值，`y` 仅在明确要求改高度时返回；
+  - `delete`：`{action, kind, target}`；
+  - `add`：stage 形如
+    `{name, x, z, y, width, depth, h, color?}`，prop 形如
+    `{name, x, z, y, shape, dir?, id?}`；尺寸/坐标均按常量 clamp。
+- 校验：target 必须命中由当前代码解析出的对象清单（stage 用首参名称，
+  prop 用 `options.id || 首参` 注册键）；坐标 / 高度按
+  `LOCATION_WORLD_ADJUST_*` 常量 clamp；单次最多
+  `LOCATION_WORLD_ADJUST_MAX_OPERATIONS`（12）条，非法操作计入 `ignored`
+  并丢弃。prompt 同时注入 0° 锚点的画面 right/forward 单位向量，供 LLM 把
+  「向左 / 靠近镜头」换算成世界坐标；无有效锚点时按 from -Z looking +Z。
+- **不落库**：接口只返回操作。前端 `applyWorldOperations`
+  （`web/js/storyboard/three_scene_code_edit.js`）按调用精确改写代码框：
+  stage 改第 4/5 个位置参数，prop 改第 2/3 个位置参数与 `options.y`；删除
+  整条调用（多行 `build` 函数由括号匹配整体删除）；新增语句插在首个
+  `setAnchor` 之前，新增 prop 缺省 id 自动分配 `fixture_chat_N`（避开剧本道具
+  `prop_数字` 命名空间）。`setAnchor` 双锚点与无关对象保持不动。
+- **桌椅成组联动（2026-12-11）**：移动名称含「桌 / table / desk」的
+  `makeStage` 时，前端自动寻找名称含「椅 / 凳 / chair / stool」且满足以下
+  条件的邻近对象，按相同 `dx/dz` 一起平移（只改 x/z，不改椅子高度）：
+  - 移动前与桌子的 AABB 水平间隙 ≤ `1.2m`（`GROUP_LINK_MAX_GAP`，覆盖桌椅间通道）；
+  - stage 椅子底部 `y` 与桌子相差 ≤ `0.3m`（`GROUP_LINK_MAX_Y_DELTA`）；
+  - 最多联动 `8` 个，行道树 / 护栏 / 小屋等非椅凳对象不会被带走。
+  明确移动单把椅子、或移动非桌子对象时不触发联动。`applied` 中联动项标记
+  `linked: true` 并携带 `from/to`，对话气泡显示主对象 `x: from → to` 与
+  联动椅子名称；LLM prompt 同时要求不要在 operations 里重复列出旁边的椅子。
+  背景：街边茶饮摊「咖啡桌左移」时桌子 x `0 → -0.8`，直接撞进 x=-0.95 的
+  左椅（半宽之和 0.8m，中心距仅剩 0.15m），视觉上误认为只移动了椅子。
+- **删除统一二次确认（2026-12-11）**：对话返回的每个可定位 `delete`（包括
+  树、护栏等非家具对象）都先在弹窗内显示确认条，用户点「确认删除」后才应用；
+  取消则不删除任何对象。删除桌椅时还会列出邻近但**未被点名、将保留**的关联
+  桌椅——确认不会扩大删除范围，仍只执行 LLM 返回且用户明确点名的 delete。
+  等待确认期间若用户手改了世界代码，本次操作作废并提示重新发送，避免把旧
+  坐标应用到新代码。完全找不到目标的 delete 不弹确认，直接走“未找到”提示。
+- 保存语义：对话调整只改代码框并重放预览，**仍需点「保存世界」**走
+  `PUT /api/locations/{id}` 才落库并失效分镜缓存；前端保留最近 10 份调整前
+  代码快照供「撤销上次调整」。重放出现 JS 执行错误时自动回滚到本次调整前。
+- 非阻塞：LLM 初始化与 `client.call_api` 均经 `asyncio.to_thread`，服务层
+  `asyncio.wait_for` 超时（`LOCATION_WORLD_ADJUST_LLM_TIMEOUT`），端点整链
+  兜底 `LOCATION_WORLD_ADJUST_TOTAL_TIMEOUT`。
+- 实现：`services/storyboard_spatial/location_world_adjust_chat.py`；
+  对象解析复用 `three_code.parse_stage_blocks` / 新增 `parse_prop_blocks`；
+  常量在 `config/constant.py`。测试：
+  `tests/services/test_location_world_adjust_chat.py`、
+  `tests/api/test_location_spatial_adjust.py`、
+  `web/tests/world_code_operations.test.js`。
+
 ## 5. 前端
 
 ### 5.1 复用与改造（`web/js/storyboard/`）
@@ -574,8 +645,14 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
     的画面（库没变）。生成中允许关闭弹窗——请求在后台继续，完成后照样落库并
     通知入口刷新。成功后以服务端落库的世界回填并重放，状态行给出所用模型与
     体块数；
+  - 「💬 对话调整布景」`POST /api/locations/{id}/spatial/adjust`（§4.8）：
+    位于状态行下方、说明文字上方，支持多轮消息气泡、Enter 发送 /
+    Shift+Enter 换行、最近 6 条历史与「撤销上次调整」。LLM 返回的
+    move/delete/add 操作由 `three_scene_code_edit.js` 精确应用到代码框并重放；
+    调整不落库，确认后仍点「保存世界」。请求期间禁用编辑按钮，允许关闭弹窗，
+    晚到响应按会话戳作废；只读模式隐藏整个对话区；
   - 暂无 3D 空间的空态：引导「生成 3D 空间」，或重新拆分自动上提 / 手写布景；
-  - **修改意见输入条**（2026-12-11，§4.7）：画布下方「输入框 + 发送」（Enter
+  - **修改意见输入条**（2026-12-11，§4.7）：画布下方「输入框 + 整段改写」（Enter
     发送），只读模式整条隐藏、场景无世界时禁用并提示先生成。发送后锁定输入条
     与保存按钮，状态行提示「正在按修改意见改写…」；成功后新代码写回代码框并
     重放预览、状态行提示「尚未保存」、清空输入框；**重放出现 `replayErrors`
@@ -1085,8 +1162,8 @@ id 必须是剧本道具 id）。
 2. **前端**：`location_world_editor.js` 画布下方加「修改意见输入框 + 发送」
    （`sendWorldModify`），成功写回代码框并重放；重放出错回滚；无改动提示；
    只读隐藏 / 无世界禁用；沿用 SESSION epoch 会话隔离（旧会话晚到的结果不写
-   新会话 UI）。样式 `web/css/location_world_editor.css` 的 `lwe-chat*`，文案
-   `lwe_chat_*` i18n 键（zh-CN / en）。
+   新会话 UI）。样式 `web/css/location_world_editor.css` 的 `lwe-chatbar` / `lwe-modify-*`，文案
+   `lwe_modify_*` i18n 键（zh-CN / en；与「对话调整布景」的 `lwe_chat_*` 共存）。
 3. **常量**：`config/constant.py` 的 `LOCATION_WORLD_MODIFY_*`。
 4. **测试**：`tests/services/test_location_world_modify_chat.py`（消息组装 /
    清洗校验 / 锚点沿用 / 无改动原样返回 / 重试）、
@@ -1097,3 +1174,24 @@ id 必须是剧本道具 id）。
 边界（不做）：模型不改双锚点机位（0°/180° 仍走拖拽或代码框）；不自动保存；
 不加模型下拉（用世界默认对话模型）；不把场景默认图喂给模型（纯文本改写，后续
 可扩展 VL）；场景无 3D 空间时不支持「从零创建」（先按默认图生成）。
+
+### 12.14 追加（2026-12-14）：两套「对话改 3D 空间」并存（合并 develop_f1333）
+
+两个分支各自在同一天给场景 3D 编辑器加了「用自然语言改布景」的入口，合并后**两套都保留**：
+
+- `POST /api/locations/{id}/spatial/modify`（§4.7，整段重写，`services/location_world_modify_chat.py`）
+  与 `POST /api/locations/{id}/spatial/adjust`（§4.8，结构化 move/delete/add，
+  `services/storyboard_spatial/location_world_adjust_chat.py`）并存——路径、模块、
+  常量都不撞名。两边文档章节原本都编号 §4.7，本分支把「对话调整布景」重编号为
+  §4.8，§5.2 的两条入口说明同步指向各自章节。
+- 能力互补：结构化对话调整快、不动 `build` 外形与双锚点，但只能增/删/移；整段
+  改写能改尺寸/材质/全局重排，慢且依赖服务端清洗校验。
+- 前端去重：整段改写入口的 DOM id / class 由 `lwe-chat-input` / `lwe-chat-send`
+  改为 `lwe-modify-input` / `lwe-modify-send`（原 id 与对话调整区重复，
+  `getElementById` 会绑到错误的元素），CSS 同步 `.lwe-modify-*`；i18n 键
+  `lwe_chat_*` → `lwe_modify_*`（两边原本撞了 `lwe_chat_send` / `_placeholder` /
+  `_no_change` / `_applied` / `_fail` 五个键且文案不同）；发送按钮文案改「整段改写」
+  以区分对话调整区的「发送」。`refreshControls` 同时刷新两套控件。
+- `replayWorld` 返回值兼容两个调用方：`{ ...replay, replayErrors }`——整段改写读
+  `replayErrors`，对话调整读 `ctx.replayErrors`；未就绪或会话已失效时返回 `null`
+  （两边都按空处理）。

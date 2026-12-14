@@ -75,6 +75,10 @@
     raf: null,
     busy: false,
     confirmYes: null,
+    confirmNo: null,
+    chatPending: false,   // 对话调整请求进行中（允许关闭弹窗，晚到回调按会话作废）
+    chatHistory: [],      // 本次打开后的对话 [{role, content}]，给 LLM 理解指代
+    chatUndo: [],         // 每次应用对话调整前的代码快照（最多 10 份）
   };
 
   // ---------- 会话戳（防「A 生成→关闭→打开 B→A 晚到写 B UI」竞态） ----------
@@ -251,11 +255,16 @@
     'lwe-initial-btn': ['lwe_btn_initial', '↩️ 返回初始'],
     'lwe-delete-btn': ['lwe_btn_delete', '🗑 删除 3D 空间'],
     'lwe-save-btn': ['lwe_btn_save', '💾 保存世界'],
-    'lwe-chat-send': ['lwe_chat_send', '发送'],
+    'lwe-modify-send': ['lwe_modify_send', '整段改写'],
     'lwe-confirm-no': ['lwe_btn_cancel', '取消'],
     'lwe-code-summary': ['lwe_code_summary',
       '世界代码（布景真源：startScene + makeStage/makeProp + setAnchor 双锚点）'],
     'lwe-close-btn': ['lwe_close', '✕'],
+    'lwe-chat-title': ['lwe_chat_title', '💬 对话调整布景'],
+    'lwe-chat-send': ['lwe_chat_send', '发送'],
+    'lwe-chat-undo': ['lwe_chat_undo', '↩️ 撤销上次调整'],
+    'lwe-chat-hint': ['lwe_chat_hint',
+      '可增加、删除、移动场景里的物件/体块；调整先在预览生效，点「保存世界」后同步到所有分镜。Enter 发送，Shift+Enter 换行。'],
   };
 
   function setStatus(message, kind) {
@@ -296,9 +305,9 @@
             <div class="lwe-warnings" id="lwe-warnings"></div>
           </div>
           <div class="lwe-chatbar" id="lwe-chatbar">
-            <input class="lwe-chat-input" id="lwe-chat-input" type="text"
+            <input class="lwe-modify-input" id="lwe-modify-input" type="text"
               maxlength="500" autocomplete="off" spellcheck="false">
-            <button class="btn btn-primary btn-sm lwe-chat-send" id="lwe-chat-send" type="button"></button>
+            <button class="btn btn-primary btn-sm lwe-modify-send" id="lwe-modify-send" type="button"></button>
           </div>
           <details class="lwe-code-details" id="lwe-code-details">
             <summary id="lwe-code-summary"></summary>
@@ -319,6 +328,19 @@
             <button class="btn btn-primary btn-sm" id="lwe-save-btn" type="button"></button>
           </div>
           <div class="lwe-status" id="lwe-status" role="status" aria-live="polite"></div>
+          <div class="lwe-chat" id="lwe-chat">
+            <div class="lwe-chat-head">
+              <span class="lwe-chat-title" id="lwe-chat-title"></span>
+              <button class="btn btn-secondary btn-sm lwe-chat-undo" id="lwe-chat-undo" type="button" hidden></button>
+            </div>
+            <div class="lwe-chat-messages" id="lwe-chat-messages" aria-live="polite" hidden></div>
+            <div class="lwe-chat-input-row">
+              <textarea class="lwe-chat-input" id="lwe-chat-input" rows="1"
+                maxlength="500" spellcheck="false"></textarea>
+              <button class="btn btn-primary btn-sm" id="lwe-chat-send" type="button"></button>
+            </div>
+            <p class="lwe-chat-hint" id="lwe-chat-hint"></p>
+          </div>
           <p class="lwe-note" id="lwe-note"></p>
         </div>
       </div>`;
@@ -326,7 +348,11 @@
     document.getElementById('lwe-close-btn').addEventListener('click', requestClose);
     document.getElementById('lwe-close-btn').title = tr('lwe_close_title', '关闭');
     document.getElementById('lwe-overlay').addEventListener('click', requestClose);
-    document.getElementById('lwe-confirm-no').addEventListener('click', hideConfirm);
+    document.getElementById('lwe-confirm-no').addEventListener('click', () => {
+      const onNo = SESSION.confirmNo;
+      hideConfirm();
+      if (typeof onNo === 'function') onNo();
+    });
     document.getElementById('lwe-confirm-yes').addEventListener('click', () => {
       const action = SESSION.confirmYes;
       hideConfirm();
@@ -338,13 +364,22 @@
     document.getElementById('lwe-initial-btn').addEventListener('click', restoreInitialWorld);
     document.getElementById('lwe-delete-btn').addEventListener('click', confirmDeleteWorld);
     document.getElementById('lwe-save-btn').addEventListener('click', saveWorld);
-    document.getElementById('lwe-chat-send').addEventListener('click', () => sendWorldModify());
-    document.getElementById('lwe-chat-input').addEventListener('keydown', (event) => {
+    document.getElementById('lwe-modify-send').addEventListener('click', () => sendWorldModify());
+    document.getElementById('lwe-modify-input').addEventListener('keydown', (event) => {
       if (event.key === 'Enter') {
         event.preventDefault();
         sendWorldModify();
       }
     });
+    document.getElementById('lwe-chat-send').addEventListener('click', sendChatAdjust);
+    document.getElementById('lwe-chat-undo').addEventListener('click', undoChatAdjust);
+    document.getElementById('lwe-chat-input').addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        sendChatAdjust();
+      }
+    });
+    document.getElementById('lwe-chat-input').addEventListener('input', refreshChatControls);
     document.getElementById('lwe-code').addEventListener('input', () => {
       SESSION.worldCode = readEditorCode();
     });
@@ -408,6 +443,14 @@
     }
     const closeBtn = document.getElementById('lwe-close-btn');
     if (closeBtn) closeBtn.title = tr('lwe_close_title', '关闭');
+    const chatInput = document.getElementById('lwe-chat-input');
+    if (chatInput) {
+      chatInput.placeholder = tr('lwe_chat_placeholder',
+        '如：把咖啡桌向左移 1 米、删掉左边的两个纸箱、在门口加一个台阶…');
+    }
+    const chatBox = document.getElementById('lwe-chat');
+    if (chatBox) chatBox.hidden = s.readonly;
+    refreshChatControls();
     renderLegend();
     const state = document.getElementById('lwe-state');
     if (state && !state.hidden && state.dataset.kind === 'empty') renderEmptyState();
@@ -474,8 +517,9 @@
   }
 
   /** 二次确认条：破坏性动作（删除 / 放弃未保存修改）统一走这里。 */
-  function askConfirm(text, yesLabel, onYes) {
+  function askConfirm(text, yesLabel, onYes, onNo) {
     SESSION.confirmYes = onYes;
+    SESSION.confirmNo = typeof onNo === 'function' ? onNo : null;
     document.getElementById('lwe-confirm-text').textContent = text;
     document.getElementById('lwe-confirm-yes').textContent = yesLabel;
     document.getElementById('lwe-confirm').hidden = false;
@@ -483,6 +527,7 @@
 
   function hideConfirm() {
     SESSION.confirmYes = null;
+    SESSION.confirmNo = null;
     const box = document.getElementById('lwe-confirm');
     if (box) box.hidden = true;
   }
@@ -529,17 +574,35 @@
     }
     // 修改意见输入条：只读模式整条隐藏；没有世界时不可输入（先按默认图生成）
     const chatBar = document.getElementById('lwe-chatbar');
-    const chatInput = document.getElementById('lwe-chat-input');
-    const chatSend = document.getElementById('lwe-chat-send');
+    const chatInput = document.getElementById('lwe-modify-input');
+    const chatSend = document.getElementById('lwe-modify-send');
     const canChat = editable && s.hasWorld && !s.modifying;
     if (chatBar) chatBar.hidden = s.readonly;
     if (chatInput) {
       chatInput.disabled = !canChat;
       chatInput.placeholder = s.hasWorld
-        ? tr('lwe_chat_placeholder', '输入修改意见，如：把床移到窗边、再加一张沙发、房间改大一点')
-        : tr('lwe_chat_placeholder_no_world', '本场景还没有 3D 空间：请先点「✨ 生成 3D 空间」');
+        ? tr('lwe_modify_placeholder', '输入修改意见，如：把床移到窗边、再加一张沙发、房间改大一点')
+        : tr('lwe_modify_placeholder_no_world', '本场景还没有 3D 空间：请先点「✨ 生成 3D 空间」');
     }
     if (chatSend) chatSend.disabled = !canChat;
+    refreshChatControls();
+  }
+
+  /** 对话区控件：请求/生成期间整体禁用；无撤销快照时隐藏撤销按钮。 */
+  function refreshChatControls() {
+    const s = SESSION;
+    const input = document.getElementById('lwe-chat-input');
+    const send = document.getElementById('lwe-chat-send');
+    const undo = document.getElementById('lwe-chat-undo');
+    const disabled = s.readonly || s.busy;
+    if (input) input.disabled = disabled;
+    if (send) {
+      send.disabled = disabled || !(input && String(input.value || '').trim());
+    }
+    if (undo) {
+      undo.hidden = s.readonly || !s.chatUndo.length;
+      undo.disabled = disabled;
+    }
   }
 
   // ---------- 接口 ----------
@@ -667,11 +730,12 @@
 
   /** 按 SESSION.worldCode 重放世界并重建双锚点 gizmo。
    *  extraDiagnostics：调用方附加的诊断（如按修改意见改写返回的服务端 warnings）。
-   *  返回 { replayErrors }——「按修改意见改写」据此判定模型代码能否执行。 */
+   *  返回 { ...replay, replayErrors }：「按修改意见改写」读 replayErrors，「对话调整
+   *  布景」读 ctx.replayErrors；未就绪或会话已失效时返回 null（两个调用方都按空处理）。 */
   async function replayWorld(extraDiagnostics) {
     const s = SESSION;
     const THREE = s.THREE;
-    if (!s.renderer || !s.scene) return { replayErrors: [] };
+    if (!s.renderer || !s.scene) return null;
     // await 前捕获会话戳与世界代码：动态 import 让出事件循环期间，用户可能
     // 继续改代码，或关闭弹窗打开别的场景——晚到的重放不得写新会话的
     // root/锚点/诊断/浮层
@@ -681,7 +745,7 @@
     hideConfirm();
 
     const { replayWorldCode, makeAnchorGizmo } = await import('/js/storyboard/spatial_3d_preview.js');
-    if (!isCurrentSession(stamp)) return { replayErrors: [] };
+    if (!isCurrentSession(stamp)) return null;
     const replay = replayWorldCode(THREE, code);
     s.anchors = {
       default: cloneAnchor(replay.ctx.anchors.default),
@@ -733,7 +797,7 @@
     if (hasCode) showState(null);
     else renderEmptyState();
     frameAll();
-    return { replayErrors };
+    return { ...replay, replayErrors };
   }
 
   /** 取景到布景包围盒（只算布景网格：12m 参考网格、把手不计）。目标点抬到
@@ -1258,15 +1322,15 @@
   async function sendWorldModify() {
     const s = SESSION;
     if (s.readonly || s.busy || s.modifying || !s.locationId) return;
-    const input = document.getElementById('lwe-chat-input');
+    const input = document.getElementById('lwe-modify-input');
     const message = String((input && input.value) || '').trim();
     if (!message) {
-      setStatus(tr('lwe_chat_empty', '请先输入修改意见'), 'warning');
+      setStatus(tr('lwe_modify_empty', '请先输入修改意见'), 'warning');
       return;
     }
     const baseCode = readEditorCode();
     if (!baseCode.trim()) {
-      setStatus(tr('lwe_chat_no_world',
+      setStatus(tr('lwe_modify_no_world',
         '本场景还没有 3D 空间：请先点「✨ 生成 3D 空间」，再输入修改意见'), 'warning');
       return;
     }
@@ -1275,7 +1339,7 @@
     s.modifying = true;
     setBusy(true);
     hideConfirm();
-    setStatus(tr('lwe_chat_modifying',
+    setStatus(tr('lwe_modify_modifying',
       '正在按修改意见改写 3D 空间，通常需要 20～60 秒，请不要关闭窗口…'), 'info');
     let applied = false;
     try {
@@ -1296,10 +1360,10 @@
       const row = data && data.data && typeof data.data === 'object' ? data.data : {};
       const newCode = normalizeCodeText(row.three_scene_code);
       if (!newCode.trim()) {
-        throw new Error(tr('lwe_chat_empty_result', '改写结果为空，请换种说法重试'));
+        throw new Error(tr('lwe_modify_empty_result', '改写结果为空，请换种说法重试'));
       }
       if (newCode.trim() === baseCode.trim()) {
-        setStatus(tr('lwe_chat_no_change',
+        setStatus(tr('lwe_modify_no_change',
           '修改意见没有产生空间改动（可换个说法，或直接改世界代码）'), 'warning');
         return;
       }
@@ -1310,10 +1374,10 @@
       const replayErrors = (replay && replay.replayErrors) || [];
       if (replayErrors.length) {
         const first = replayErrors[0];
-        throw new Error(`${tr('lwe_chat_replay_fail', '改写结果无法执行，已恢复原 3D 空间')}：`
+        throw new Error(`${tr('lwe_modify_replay_fail', '改写结果无法执行，已恢复原 3D 空间')}：`
           + `${(first && first.message) || first}`);
       }
-      setStatus(tr('lwe_chat_applied',
+      setStatus(tr('lwe_modify_applied',
         '已按修改意见更新预览（尚未保存）——确认无误后点「💾 保存世界」'), 'success');
       if (input) input.value = '';
     } catch (error) {
@@ -1325,7 +1389,7 @@
             await replayWorld();
           } catch (_) { /* 回滚重放失败不覆盖原始错误 */ }
         }
-        setStatus(`${tr('lwe_chat_fail', '按修改意见改写失败')}：${(error && error.message) || error}`, 'error');
+        setStatus(`${tr('lwe_modify_fail', '按修改意见改写失败')}：${(error && error.message) || error}`, 'error');
       }
     } finally {
       // 只清自己会话的锁：旧会话晚到的 finally 不得解锁新会话
@@ -1333,6 +1397,280 @@
         s.modifying = false;
         setBusy(false);
       }
+    }
+  }
+
+  // ---------- 对话调整布景（移动 / 删除 / 新增） ----------
+
+  function clearChatMessages() {
+    const box = document.getElementById('lwe-chat-messages');
+    if (box) {
+      box.textContent = '';
+      box.hidden = true;
+    }
+    const input = document.getElementById('lwe-chat-input');
+    if (input) input.value = '';
+    SESSION.chatHistory = [];
+    SESSION.chatUndo = [];
+    SESSION.chatPending = false;
+    refreshChatControls();
+  }
+
+  /** 追加一条对话气泡；内容一律走 textContent（LLM 文本不当 HTML 解析）。 */
+  function appendChatMessage(role, text) {
+    const box = document.getElementById('lwe-chat-messages');
+    if (!box || !text) return;
+    const row = document.createElement('div');
+    row.className = `lwe-chat-msg is-${role === 'user' ? 'user' : 'assistant'}`;
+    const bubble = document.createElement('span');
+    bubble.className = 'lwe-chat-bubble';
+    bubble.textContent = String(text);
+    row.appendChild(bubble);
+    box.appendChild(row);
+    box.hidden = false;
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function summarizeApplied(applied) {
+    const labels = { move: '移动', delete: '删除', add: '新增' };
+    const counts = { move: 0, delete: 0, add: 0 };
+    for (const item of applied || []) {
+      if (counts[item.action] != null) counts[item.action] += 1;
+    }
+    const summary = Object.keys(labels)
+      .filter((action) => counts[action] > 0)
+      .map((action) => `${labels[action]} ${counts[action]} 个对象`)
+      .join('，');
+    const linkedCount = (applied || []).filter((item) => item.linked).length;
+    if (linkedCount > 0) {
+      return `${summary}${tr('lwe_chat_linked_count', '，其中 {count} 个为桌椅联动', {
+        count: linkedCount,
+      })}`;
+    }
+    return summary;
+  }
+
+  function formatCoordValue(value) {
+    const number = Math.round(Number(value) * 100) / 100;
+    return Number.isFinite(number) ? String(number) : '?';
+  }
+
+  /** 移动明细：主对象 x 坐标变化 + 联动椅子名称，避免“到底移动了谁”看不清。 */
+  function describeMoveDetails(applied) {
+    const moves = (applied || []).filter((item) => item.action === 'move');
+    if (!moves.length) return '';
+    const primary = moves.find((item) => !item.linked) || moves[0];
+    const bits = [];
+    if (primary.from && primary.to) {
+      bits.push(tr('lwe_chat_move_coord', '{name} x {from} → {to}', {
+        name: primary.name || primary.target || '?',
+        from: formatCoordValue(primary.from.x),
+        to: formatCoordValue(primary.to.x),
+      }));
+    }
+    const linked = moves.filter((item) => item.linked);
+    if (linked.length) {
+      bits.push(tr('lwe_chat_linked_names', '联动：{names}', {
+        names: linked.map((item) => item.name || item.target).join('、'),
+      }));
+    }
+    return bits.join('；');
+  }
+
+  async function sendChatAdjust() {
+    const s = SESSION;
+    if (s.readonly || s.busy || !s.locationId) return;
+    const input = document.getElementById('lwe-chat-input');
+    const message = input ? String(input.value || '').trim() : '';
+    if (!message) return;
+    const baseCode = readEditorCode();
+    if (!baseCode.trim()) {
+      setStatus(tr('lwe_chat_empty_world', '当前没有可调整的布景，请先生成或手写世界代码'), 'warning');
+      return;
+    }
+
+    const stamp = captureSession();
+    if (input) input.value = '';
+    appendChatMessage('user', message);
+    s.chatHistory.push({ role: 'user', content: message });
+    // 只带最近 6 条（后端还会再截断），避免多轮后 prompt 无限增长
+    s.chatHistory = s.chatHistory.slice(-6);
+    const history = s.chatHistory.slice(0, -1);
+
+    s.chatPending = true;
+    setBusy(true);
+    setStatus(tr('lwe_chat_thinking', '正在理解调整指令并计算物件位置…'), 'info');
+    try {
+      const data = await requestJson(`/api/locations/${stamp.locationId}/spatial/adjust`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, world_code: baseCode, history }),
+      });
+      if (!isCurrentSession(stamp)) return;
+      const operations = Array.isArray(data.operations) ? data.operations : [];
+      if (!operations.length) {
+        const reason = cleanText(data.reason)
+          || tr('lwe_chat_no_change', '指令未产生可执行的布景改动');
+        appendChatMessage('assistant', reason);
+        s.chatHistory.push({ role: 'assistant', content: reason });
+        setStatus(reason, 'warning');
+        return;
+      }
+
+      const codeEdit = await import('/js/storyboard/three_scene_code_edit.js');
+      if (!isCurrentSession(stamp)) return;
+
+      // 删除桌椅等关联家具前先二次确认：只删除用户明确点名的对象，
+      // 邻近但未点名的桌椅会保留，并在确认文案中列清楚。
+      const relations = codeEdit.findDeleteGroupRelations(baseCode, operations);
+      const confirmation = buildDeleteConfirmation(operations, relations);
+      if (confirmation) {
+        askConfirm(confirmation.text, confirmation.yesLabel, () => {
+          applyChatOperations(stamp, baseCode, operations, codeEdit);
+        }, () => {
+          if (isCurrentSession(stamp)) {
+            setStatus(tr('lwe_chat_delete_cancelled', '已取消删除，未修改任何对象'), 'info');
+          }
+        });
+        setStatus(tr('lwe_chat_delete_confirm_pending',
+          '请确认删除范围；点「取消」不会删除任何对象'), 'warning');
+        return;
+      }
+      await applyChatOperations(stamp, baseCode, operations, codeEdit);
+    } catch (error) {
+      if (isCurrentSession(stamp)) {
+        // 失败轮不进入历史，恢复输入便于重试
+        const last = s.chatHistory[s.chatHistory.length - 1];
+        if (last && last.role === 'user') s.chatHistory.pop();
+        if (input && !input.value) input.value = message;
+        const reason = `${tr('lwe_chat_fail', '调整失败')}: ${(error && error.message) || error}`;
+        appendChatMessage('assistant', reason);
+        setStatus(reason, 'error');
+      }
+    } finally {
+      if (isCurrentSession(stamp)) {
+        s.chatPending = false;
+        setBusy(false);
+        refreshChatControls();
+      }
+    }
+  }
+
+  /** 删除确认：所有能定位到的删除都要确认；有邻近桌椅时额外注明保留对象。 */
+  function buildDeleteConfirmation(operations, relations) {
+    const deletable = relations || [];
+    if (!deletable.length) return null;
+    const grouped = deletable.filter((item) => item.related.length);
+    const deleteTargets = [];
+    const explicitKeys = new Set();
+    for (const item of deletable) {
+      if (item.name && !deleteTargets.includes(item.name)) deleteTargets.push(item.name);
+    }
+    for (const op of operations || []) {
+      if (!op || op.action !== 'delete') continue;
+      explicitKeys.add(String(op.target || ''));
+      explicitKeys.add(String(op.name || ''));
+    }
+    const kept = [];
+    for (const item of grouped) {
+      for (const related of item.related) {
+        // 用户已在 operations 里明确点名删除的关联对象不再列为“保留”
+        if (explicitKeys.has(String(related.target)) || explicitKeys.has(String(related.name))) continue;
+        if (!kept.includes(related.name)) kept.push(related.name);
+      }
+    }
+    const targets = deleteTargets.join('、');
+    const text = kept.length
+      ? tr('lwe_chat_delete_group_confirm',
+        '将删除 {targets}；关联的 {kept} 会保留，不会一起删除。确认继续？',
+        { targets, kept: kept.join('、') })
+      : tr('lwe_chat_delete_confirm',
+        '将删除 {targets}。确认继续？', { targets });
+    return {
+      text,
+      yesLabel: tr('lwe_chat_delete_confirm_yes', '确认删除'),
+    };
+  }
+
+  /** 应用已通过确认的对话操作；等待确认期间代码被手改则拒绝执行。 */
+  async function applyChatOperations(stamp, baseCode, operations, codeEdit) {
+    const s = SESSION;
+    if (!isCurrentSession(stamp)) return;
+    if (readEditorCode() !== baseCode) {
+      setStatus(tr('lwe_chat_code_changed',
+        '等待删除确认期间世界代码已被修改，本次调整已作废，请重新发送指令'), 'warning');
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = codeEdit.applyWorldOperations(baseCode, operations);
+      if (!result.applied.length) {
+        const reason = tr('lwe_chat_target_missing',
+          '模型点名的对象在当前代码里未找到，请换个说法或直接编辑世界代码');
+        appendChatMessage('assistant', reason);
+        s.chatHistory.push({ role: 'assistant', content: reason });
+        setStatus(reason, 'warning');
+        return;
+      }
+
+      // 先存撤销快照；若新代码重放报错则回滚，避免把画布改坏
+      s.chatUndo.push(baseCode);
+      if (s.chatUndo.length > 10) s.chatUndo.shift();
+      writeEditorCode(result.code);
+      const replay = await replayWorld();
+      if (!isCurrentSession(stamp)) return;
+      const replayErrors = replay && replay.ctx && Array.isArray(replay.ctx.replayErrors)
+        ? replay.ctx.replayErrors : [];
+      if (replayErrors.length) {
+        s.chatUndo.pop();
+        writeEditorCode(baseCode);
+        await replayWorld();
+        const reason = tr('lwe_chat_replay_failed', '调整后的世界代码无法执行，已回滚；请换个说法或手动修改代码');
+        appendChatMessage('assistant', reason);
+        s.chatHistory.push({ role: 'assistant', content: reason });
+        setStatus(reason, 'error');
+        return;
+      }
+
+      const summary = summarizeApplied(result.applied);
+      const moveDetail = describeMoveDetails(result.applied);
+      const skipped = result.skipped.length
+        ? tr('lwe_chat_skipped', '；另有 {count} 个对象未找到而跳过', { count: result.skipped.length })
+        : '';
+      const reason = `${summary}${moveDetail ? `；${moveDetail}` : ''}${skipped}。`
+        + tr('lwe_chat_not_saved', '尚未保存，确认效果后点「保存世界」');
+      appendChatMessage('assistant', reason);
+      s.chatHistory.push({ role: 'assistant', content: reason });
+      setStatus(tr('lwe_chat_applied', '已调整布景（{summary}），确认效果后点「保存世界」', {
+        summary,
+      }), 'success');
+    } catch (error) {
+      if (isCurrentSession(stamp)) {
+        const reason = `${tr('lwe_chat_fail', '调整失败')}: ${(error && error.message) || error}`;
+        appendChatMessage('assistant', reason);
+        setStatus(reason, 'error');
+      }
+    } finally {
+      if (isCurrentSession(stamp)) setBusy(false);
+    }
+  }
+
+  /** 恢复最近一次对话调整前的代码（仅代码框，仍需点保存才落库）。 */
+  async function undoChatAdjust() {
+    const s = SESSION;
+    if (s.readonly || s.busy || !s.chatUndo.length) return;
+    const previous = s.chatUndo.pop();
+    const stamp = captureSession();
+    setBusy(true);
+    try {
+      writeEditorCode(previous);
+      await replayWorld();
+      if (!isCurrentSession(stamp)) return;
+      const reason = tr('lwe_chat_undone', '已撤销上一次对话调整（尚未保存）');
+      appendChatMessage('assistant', reason);
+      setStatus(reason, 'info');
+    } finally {
+      if (isCurrentSession(stamp)) setBusy(false);
     }
   }
 
@@ -1365,6 +1703,7 @@
     s.autoGenerate = !!opts.autoGenerate && !s.readonly;
     s.referenceImage = '';
     applyPersisted('', '', []);
+    clearChatMessages();
     hideConfirm();
     setStatus('');
     showState(null);
@@ -1372,8 +1711,8 @@
     const codeBox = document.getElementById('lwe-code');
     codeBox.readOnly = s.readonly;
     document.getElementById('lwe-code-details').open = false;
-    const chatInput = document.getElementById('lwe-chat-input');
-    if (chatInput) chatInput.value = '';
+    const modifyInput = document.getElementById('lwe-modify-input');
+    if (modifyInput) modifyInput.value = '';
     renderTexts();
 
     const modal = document.getElementById('location-world-editor-modal');
@@ -1427,8 +1766,9 @@
 
   function requestClose() {
     const s = SESSION;
-    // 生成中允许关闭：请求在后台继续，完成后照样落库并通知入口状态行刷新
-    if (s.generating) {
+    // 生成/对话请求中允许关闭：生成会在后台继续落库并通知入口；对话调整
+    // 不落库，晚到响应因会话戳失效而直接丢弃，不会写新场景的 UI。
+    if (s.generating || s.chatPending) {
       closeLocationWorldEditor();
       return;
     }
@@ -1460,6 +1800,7 @@
     // 释放本次世界的几何/材质；渲染器与 WebGL 上下文保留复用
     clearWorld();
     setStatus('');
+    clearChatMessages();
   }
 
   function describeWorld(code) {
@@ -1483,6 +1824,7 @@
     responseErrorMessage,
     rewriteAnchorLines,
     summarizeWorldCode,
+    buildDeleteConfirmation,
   };
 
   window.openLocationWorldEditor = openLocationWorldEditor;

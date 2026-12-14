@@ -121,8 +121,8 @@ function setupFetchRouter() {
 const codeBox = () => document.getElementById('lwe-code');
 const statusBox = () => document.getElementById('lwe-status');
 const chatBar = () => document.getElementById('lwe-chatbar');
-const chatInput = () => document.getElementById('lwe-chat-input');
-const chatSend = () => document.getElementById('lwe-chat-send');
+const chatInput = () => document.getElementById('lwe-modify-input');
+const chatSend = () => document.getElementById('lwe-modify-send');
 const saveBtn = () => document.getElementById('lwe-save-btn');
 
 function openEditor(locationId, extra = {}) {
