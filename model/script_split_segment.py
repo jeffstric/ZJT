@@ -208,6 +208,17 @@ class ScriptSplitSegmentModel:
         return [ScriptSplitSegment(**row) for row in (rows or [])]
 
     @staticmethod
+    def get_all_uncompleted(task_id: int) -> List[ScriptSplitSegment]:
+        """按原文顺序取得全部未完成段（恢复时逐段重置重试周期用）。"""
+        rows = execute_query(
+            "SELECT * FROM script_split_segment "
+            "WHERE task_id = %s AND status != %s ORDER BY segment_index ASC",
+            (task_id, SEGMENT_STATUS_COMPLETED),
+            fetch_all=True,
+        )
+        return [ScriptSplitSegment(**row) for row in (rows or [])]
+
+    @staticmethod
     def save_success(task_id: int, segment_index: int,
                      parsed_result: Dict[str, Any],
                      continuity_out: Dict[str, Any],
@@ -521,35 +532,73 @@ class ScriptSplitSegmentModel:
         return result
 
     @staticmethod
-    def reset_retry_budget(task_id: int) -> None:
-        """为用户主动恢复的当前未完成段开启新的重试周期。
+    def reset_retry_budget(
+        task_id: int,
+        preserve_exhausted_budget: bool = False,
+    ) -> Dict[str, int]:
+        """为用户主动恢复的未完成段开启新的重试周期（逐段判定）。
 
+        效果模式多段并行，外部故障（如 LLM 欠费熔断）会让同批多个段同时耗尽
+        重试预算。只重置第一个未完成段时，排在后面的耗尽段恢复后在下一 tick
+        零调用直接再次 paused——每点一次「继续」只能推进一段。
+        - 无完整候选的段：一律重置（没有可强制接纳的候选，计数耗尽必然再暂停）。
+        - 有完整候选的段：仅第一个未完成段在 preserve_exhausted_budget=False 时
+          重置；其余保持不动，耗尽时由引擎下一 tick 直接强制接纳，不再调用 LLM。
         保留最近一次完整候选和业务反馈，只重置反馈中的内部周期计数。
         attempt_count 继续作为全生命周期诊断统计，不在恢复时归零。
         状态写回 pending，确保效果模式依赖调度会再次选中该段（见 §8.1）。
         """
-        segment = ScriptSplitSegmentModel.get_first_uncompleted(task_id)
-        if segment is None:
-            return
-        errors = []
-        for error in segment.get_validation_errors():
-            if not isinstance(error, dict):
+        stats = {"reset": 0, "preserved": 0}
+        segments = ScriptSplitSegmentModel.get_all_uncompleted(task_id)
+        for position, segment in enumerate(segments):
+            has_candidate = segment.get_parsed_result() is not None
+            if has_candidate and (position > 0 or preserve_exhausted_budget):
+                stats["preserved"] += 1
                 continue
-            reset_error = dict(error)
-            reset_error["_qc_round"] = 0
-            reset_error["_call_failure_count"] = 0
-            reset_error["_character_hard_round"] = 0
-            reset_error["_stale_recovery_count"] = 0
-            errors.append(reset_error)
-        execute_update(
-            "UPDATE script_split_segment SET status = %s, validation_errors = %s "
-            "WHERE task_id = %s AND segment_index = %s",
-            (
-                SEGMENT_STATUS_PENDING,
-                json.dumps(errors, ensure_ascii=False) if errors else None,
-                task_id,
-                segment.segment_index,
-            ),
+            original_errors = segment.get_validation_errors()
+            if not original_errors and segment.status == SEGMENT_STATUS_PENDING:
+                continue  # 从未失败的待处理段：没有周期计数可重置
+            errors = []
+            for error in original_errors:
+                if not isinstance(error, dict):
+                    continue
+                reset_error = dict(error)
+                reset_error["_qc_round"] = 0
+                reset_error["_call_failure_count"] = 0
+                reset_error["_character_hard_round"] = 0
+                reset_error["_stale_recovery_count"] = 0
+                errors.append(reset_error)
+            execute_update(
+                "UPDATE script_split_segment SET status = %s, validation_errors = %s "
+                "WHERE task_id = %s AND segment_index = %s",
+                (
+                    SEGMENT_STATUS_PENDING,
+                    json.dumps(errors, ensure_ascii=False) if errors else None,
+                    task_id,
+                    segment.segment_index,
+                ),
+            )
+            stats["reset"] += 1
+        logger.info(
+            "task %s 恢复重试周期：重置 %d 个无候选段，保留 %d 个有候选段",
+            task_id, stats["reset"], stats["preserved"],
+        )
+        return stats
+
+    @staticmethod
+    def release_generating_segments(task_id: int) -> int:
+        """确定性暂停（TaskPaused / WaitingAuth）后把残留的 generating 段还原为 failed。
+
+        段在生成入口即标记 generating，随后因重试耗尽、硬门禁、鉴权失效抛出暂停时
+        已没有在途调用，但状态不会自动还原。残留的 generating 会在下一 tick 被
+        reclaim_stale_generating 误计为一次「生成中断」，累计到上限后误报
+        segment_repeatedly_interrupted。只翻状态，检查点（错误/候选/attempt_count）
+        原样保留；看门狗超时与进程崩溃不走这里，那种中断应当照常计数。
+        """
+        return execute_update(
+            "UPDATE script_split_segment SET status = %s "
+            "WHERE task_id = %s AND status = %s",
+            (SEGMENT_STATUS_FAILED, task_id, SEGMENT_STATUS_GENERATING),
         )
 
     @staticmethod

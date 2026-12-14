@@ -389,7 +389,7 @@ class TestResumeTask:
         )
         monkeypatch.setattr(
             "api.script_split.ScriptSplitSegmentModel.reset_retry_budget",
-            staticmethod(lambda tid: None),
+            staticmethod(lambda tid, preserve_exhausted_budget=False: None),
         )
 
         resp = _client().post(
@@ -413,7 +413,7 @@ class TestResumeTask:
         monkeypatch.setattr("api.script_split.ScriptSplitTaskModel.save_field",
                             staticmethod(lambda tid, **kw: None))
         monkeypatch.setattr("api.script_split.ScriptSplitSegmentModel.reset_retry_budget",
-                            staticmethod(lambda tid: None))
+                            staticmethod(lambda tid, preserve_exhausted_budget=False: None))
         resp = _client().post("/api/script-split/tasks/1/resume",
                               headers={"X-User-Id": "7", "Authorization": "Bearer new-tok"})
         assert resp.status_code == 200
