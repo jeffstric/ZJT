@@ -3395,7 +3395,7 @@ def _computing_power_range(cp):
     return None
 
 
-def _resolve_effective_power_config(task_config):
+def _resolve_effective_power_config(task_config, impl_info=None):
     """返回最终生效的原始算力配置（任务层优先，空则实现方层 default_computing_power）。
 
     UnifiedTaskConfig.get_computing_power() 不传 duration 时对 dict 计费只返回首项，
@@ -3408,6 +3408,8 @@ def _resolve_effective_power_config(task_config):
     cp = task_config.computing_power
     if cp:
         return cp
+    if impl_info and impl_info.get('computing_power'):
+        return impl_info.get('computing_power')
     impl_name = getattr(task_config, 'implementation', None)
     if not impl_name:
         return None
@@ -3417,10 +3419,13 @@ def _resolve_effective_power_config(task_config):
     return getattr(impl, 'default_computing_power', None) if impl else None
 
 
-def _video_resolution_options_from_task(task_config) -> tuple:
+def _video_resolution_options_from_task(task_config, impl_info=None) -> tuple:
     """从任务实现方配置提取视频分辨率选项。返回 (options, default_value)。"""
     try:
-        impls = task_config._get_implementations_info() if hasattr(task_config, '_get_implementations_info') else []
+        impls = (
+            [impl_info] if impl_info
+            else (task_config._get_implementations_info() if hasattr(task_config, '_get_implementations_info') else [])
+        )
     except Exception:
         impls = []
     if not impls:
@@ -3510,6 +3515,44 @@ def _resolve_storyboard_video_duration_seconds(
     return min(ge) if ge else max(options)
 
 
+async def _get_effective_video_duration_options(task_config, user_id) -> list:
+    """读取当前用户实际生效实现方的时长档位（DB/配置读取放线程池）。"""
+    if not task_config:
+        return []
+    preferred_name = None
+    try:
+        numeric_user_id = int(user_id) if user_id is not None else None
+    except (TypeError, ValueError):
+        numeric_user_id = None
+    if numeric_user_id is not None:
+        try:
+            preferred_name = await asyncio.to_thread(
+                UsersModel.get_implementation_preference,
+                numeric_user_id,
+                task_config.key,
+            )
+        except Exception:
+            logger.warning(
+                "storyboard: 读取实现方偏好失败，时长回退首个可用实现方 task=%s",
+                getattr(task_config, 'key', None),
+                exc_info=True,
+            )
+    try:
+        implementations = await asyncio.to_thread(task_config._get_implementations_info)
+    except Exception:
+        logger.warning(
+            "storyboard: 读取实现方时长配置失败，回退任务基线 task=%s",
+            getattr(task_config, 'key', None),
+            exc_info=True,
+        )
+        implementations = []
+    effective = UnifiedConfigRegistry.select_effective_implementation_info(
+        implementations, preferred_name,
+    )
+    durations = (effective or {}).get('supported_durations') or []
+    return list(durations or getattr(task_config, 'supported_durations', None) or [])
+
+
 def _merge_scene_video_config_json(existing, snapshot: dict) -> dict:
     base = existing if isinstance(existing, dict) else {}
     if isinstance(existing, str):
@@ -3546,10 +3589,29 @@ async def get_storyboard_models(
         except Exception:
             pass
 
+    model_user_id = None
+    try:
+        model_user_id = get_auth_user_id(request)
+    except Exception:
+        model_user_id = None
+    if model_user_id is None and raw_user_id:
+        try:
+            model_user_id = get_user_id_from_header(raw_user_id)
+        except Exception:
+            model_user_id = None
+    user_preferences = {}
+    if model_user_id is not None:
+        try:
+            user_preferences = await asyncio.to_thread(
+                UsersModel.get_all_preferences, int(model_user_id),
+            )
+        except Exception:
+            logger.warning("storyboard models: 读取用户实现方偏好失败，按默认实现方下发", exc_info=True)
+
     from task.visual_drivers import VideoDriverFactory
     driver_status: Dict[str, Any] = {}
     try:
-        driver_status = VideoDriverFactory.get_driver_availability() or {}
+        driver_status = await asyncio.to_thread(VideoDriverFactory.get_driver_availability) or {}
     except Exception:
         logger.exception("storyboard models: 读取驱动可用性失败，列表不过滤")
 
@@ -3569,9 +3631,29 @@ async def get_storyboard_models(
                 continue
             if not VideoDriverFactory.is_task_available(c.id, driver_status):
                 continue
+            # 视频模型的时长/分辨率/算力都跟随当前用户的生效实现方；
+            # 不能直接使用任务基线，否则 AutoDL 的 11-15s 等扩展档会丢失。
+            impl_info = None
+            if category in (
+                TaskCategory.IMAGE_TO_VIDEO,
+                TaskCategory.TEXT_TO_VIDEO,
+                TaskCategory.DIGITAL_HUMAN,
+            ):
+                try:
+                    implementations = c._get_implementations_info()
+                except Exception:
+                    implementations = []
+                impl_info = UnifiedConfigRegistry.select_effective_implementation_info(
+                    implementations, user_preferences.get(c.key),
+                )
             # 算力展示元信息（前端 option 内联用）：统一解析最终生效配置，
             # 覆盖「算力定义在实现方层」的模型（如 LTX2.3/可灵/Seedance 1.5 Pro）
-            eff_cp = _resolve_effective_power_config(c)
+            eff_cp = _resolve_effective_power_config(c, impl_info)
+            supported_durations = list(
+                (impl_info or {}).get('supported_durations')
+                or c.supported_durations
+                or []
+            )
             item = {
                 'task_id': c.id,
                 'key': c.key,
@@ -3583,8 +3665,9 @@ async def get_storyboard_models(
                 # 按时长的完整档位表（{时长秒: 算力}，fixed 时为 None）：
                 # 前端提交前预估消耗用，取值口径与 get_computing_power(duration=...) 一致
                 'computing_power_map': (eff_cp if isinstance(eff_cp, dict) else None),
-                'supported_durations': c.supported_durations or [],
+                'supported_durations': supported_durations,
                 'default_duration': c.default_duration,
+                'effective_implementation': (impl_info or {}).get('name'),
                 'supported_ratios': c.supported_ratios or [],
             }
             # 图生视频 / 文生视频 / 数字人：分辨率能力（数字人映射为 max_edge）
@@ -3593,7 +3676,7 @@ async def get_storyboard_models(
                 TaskCategory.TEXT_TO_VIDEO,
                 TaskCategory.DIGITAL_HUMAN,
             ):
-                res_opts, default_res = _video_resolution_options_from_task(c)
+                res_opts, default_res = _video_resolution_options_from_task(c, impl_info)
                 item['supported_video_resolutions'] = res_opts
                 item['default_video_resolution'] = default_res
             if category == TaskCategory.IMAGE_TO_VIDEO:
@@ -3618,11 +3701,21 @@ async def get_storyboard_models(
         scene_catalog_map,
     )
 
-    text_to_image = annotate_task_models(_list(TaskCategory.TEXT_TO_IMAGE), ModelScene.IMAGE_TEXT_TO_IMAGE)
-    image_edit = annotate_task_models(_list(TaskCategory.IMAGE_EDIT), ModelScene.IMAGE_IMAGE_EDIT)
-    text_to_video = annotate_task_models(_list(TaskCategory.TEXT_TO_VIDEO), ModelScene.VIDEO_TEXT_TO_VIDEO)
-    image_to_video = annotate_task_models(_list(TaskCategory.IMAGE_TO_VIDEO), ModelScene.VIDEO_IMAGE_TO_VIDEO)
-    digital_human = annotate_task_models(_list(TaskCategory.DIGITAL_HUMAN), ModelScene.VIDEO_DIGITAL_HUMAN)
+    text_to_image = annotate_task_models(
+        await asyncio.to_thread(_list, TaskCategory.TEXT_TO_IMAGE), ModelScene.IMAGE_TEXT_TO_IMAGE,
+    )
+    image_edit = annotate_task_models(
+        await asyncio.to_thread(_list, TaskCategory.IMAGE_EDIT), ModelScene.IMAGE_IMAGE_EDIT,
+    )
+    text_to_video = annotate_task_models(
+        await asyncio.to_thread(_list, TaskCategory.TEXT_TO_VIDEO), ModelScene.VIDEO_TEXT_TO_VIDEO,
+    )
+    image_to_video = annotate_task_models(
+        await asyncio.to_thread(_list, TaskCategory.IMAGE_TO_VIDEO), ModelScene.VIDEO_IMAGE_TO_VIDEO,
+    )
+    digital_human = annotate_task_models(
+        await asyncio.to_thread(_list, TaskCategory.DIGITAL_HUMAN), ModelScene.VIDEO_DIGITAL_HUMAN,
+    )
 
     return JSONResponse({
         'success': True,
@@ -6372,7 +6465,7 @@ async def generate_scene_video(
     dropdown_config = UnifiedConfigRegistry.get_by_id(dropdown_task_id)
     task_type = dropdown_task_id
     config = dropdown_config
-    supported_durations = list(getattr(config, 'supported_durations', None) or []) if config else []
+    supported_durations = await _get_effective_video_duration_options(config, user_id)
 
     # 角色音色注入（参考生 + 模型 supports_voice_input）：把角色 default_voice 克隆源
     # 音频并入参考音频通道（驱动自动上传 CDN / LoadAudio），提示词追加音色说明。
@@ -6721,7 +6814,7 @@ async def estimate_scene_video_power(
     if not config:
         return JSONResponse(status_code=400, content={'success': False, 'error': f'未知视频模型 task_type={task_type}'})
 
-    supported_durations = list(getattr(config, 'supported_durations', None) or [])
+    supported_durations = await _get_effective_video_duration_options(config, user_id)
     duration = _resolve_storyboard_video_duration_seconds(
         scene.duration,
         supported_durations,
@@ -7051,7 +7144,7 @@ async def scene_ai_chat(
                 video_task_cfg = UnifiedConfigRegistry.get_by_id(int(video_task_id))
             except Exception:
                 video_task_cfg = None
-        supported_durations = list(getattr(video_task_cfg, 'supported_durations', None) or []) if video_task_cfg else []
+        supported_durations = await _get_effective_video_duration_options(video_task_cfg, user_id)
         duration_mode = data.get('duration_mode', data.get('duration', 'auto'))
         video_duration_seconds = _resolve_storyboard_video_duration_seconds(
             scene.duration,

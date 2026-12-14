@@ -1520,6 +1520,42 @@ class UnifiedConfigRegistry:
             'catalog': scene_catalog_map(),
         }
 
+    @staticmethod
+    def select_effective_implementation_info(
+        implementations: List[Dict[str, Any]],
+        preferred_name: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """选择当前实际生效的实现方展示信息。
+
+        与 ``VideoDriverFactory`` 的自动选择顺序保持一致：有效偏好优先，
+        否则使用已按 sort_order 排序的第一个可用实现方。偏好不存在或已被
+        过滤掉时回退首个实现方；固定偏好不可用时提交侧会另行拒绝任务。
+        """
+        if not implementations:
+            return None
+        if preferred_name:
+            matched = next(
+                (item for item in implementations if item.get('name') == preferred_name),
+                None,
+            )
+            if matched:
+                return matched
+        return implementations[0]
+
+    @classmethod
+    def get_duration_options_for_implementation(
+        cls,
+        task_config: "UnifiedTaskConfig",
+        implementation: Optional[str] = None,
+    ) -> List[int]:
+        """返回指定实现方实际可用的时长档位；未知实现方回退任务基线。"""
+        baseline = list(getattr(task_config, 'supported_durations', None) or [])
+        if not implementation:
+            return baseline
+        impl_cfg = cls.get_implementation(implementation)
+        durations = getattr(impl_cfg, 'supported_durations', None) if impl_cfg else None
+        return list(durations or baseline)
+
     @classmethod
     def _apply_user_preferences_to_tasks(cls, tasks: List[Dict], user_prefs: Dict[str, str]) -> List[Dict]:
         """
@@ -1542,6 +1578,19 @@ class UnifiedConfigRegistry:
             task_key = task.get('key')
             user_pref_impl = user_prefs.get(task_key)
             implementations = task.get('implementations', [])
+            effective_impl_info = cls.select_effective_implementation_info(
+                implementations, user_pref_impl,
+            )
+
+            # 时长必须跟随实际执行的实现方，而不是停留在任务级基线：
+            # 例如任务 37 基线为 4-10s，但默认首选 AutoDL 实现支持 4-15s。
+            # 无偏好、偏好命中、偏好失效回退三种情形统一在此处理。
+            effective_durations = (effective_impl_info or {}).get('supported_durations') or []
+            if effective_durations:
+                task['supported_durations'] = list(effective_durations)
+                task['effective_implementation'] = effective_impl_info.get('name')
+                if task.get('default_duration') not in effective_durations:
+                    task['default_duration'] = effective_durations[0]
 
             if user_pref_impl:
                 # 有用户偏好，使用偏好实现方的算力
@@ -1576,17 +1625,6 @@ class UnifiedConfigRegistry:
                 if impl_power:
                     task['computing_power'] = impl_power
                     task['user_preferred_implementation'] = user_pref_impl
-                # 同步偏好实现的时长档位（与算力数据无关，独立替换）：
-                # 偏好实现可能比任务级基线支持更多时长档（如 H3 偏好 AutoDL 时 4-15s，
-                # 任务级 RunningHub 基线仅 4-10s）。前端节点按 task.supported_durations
-                # 渲染时长选项，替换后零改动适配。
-                pref_impl_info = next(
-                    (impl for impl in implementations if impl.get('name') == user_pref_impl),
-                    None,
-                )
-                pref_durations = (pref_impl_info or {}).get('supported_durations') or []
-                if pref_durations:
-                    task['supported_durations'] = list(pref_durations)
             elif implementations and (task.get('computing_power') == 0 or not task.get('computing_power')):
                 # 没有用户偏好，且任务的 computing_power 为 0 或未设置时，使用 implementations 中排序第一位的算力
                 # implementations 已经按 sort_order 排序

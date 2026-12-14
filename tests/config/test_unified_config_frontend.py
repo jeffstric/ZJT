@@ -525,6 +525,76 @@ class TestApplyUserPreferencesToTasks(unittest.TestCase):
         # 不应该调用数据库查询
         mock_impl_power_model.get_all_powers_for_implementation.assert_not_called()
 
+    def test_no_pref_uses_first_impl_durations_even_when_task_power_nonzero(self):
+        """无偏好但任务算力非零时，仍须同步首个实际实现方的时长档位。
+
+        回归背景：任务 37 的 computing_power 已由 to_frontend_dict 回填为分档 dict，
+        旧逻辑只有 computing_power=0 才进入首个实现方分支，导致 AutoDL 的 4-15s
+        被任务基线 4-10s 覆盖，画布最长只能选 10 秒。
+        """
+        from config.unified_config import UnifiedConfigRegistry
+
+        tasks = [{
+            'key': 'duration-impl-task',
+            'computing_power': {4: 5, 10: 13, 15: 19},
+            'supported_durations': [4, 5, 6, 7, 8, 9, 10],
+            'default_duration': 5,
+            'implementations': [
+                {
+                    'name': 'impl_long',
+                    'computing_power': {4: 5, 15: 19},
+                    'supported_durations': list(range(4, 16)),
+                },
+                {
+                    'name': 'impl_short',
+                    'computing_power': 1,
+                    'supported_durations': list(range(4, 11)),
+                },
+            ],
+        }]
+
+        result = UnifiedConfigRegistry._apply_user_preferences_to_tasks(tasks, {})
+
+        self.assertEqual(result[0]['supported_durations'], list(range(4, 16)))
+        self.assertEqual(result[0]['effective_implementation'], 'impl_long')
+        self.assertEqual(result[0]['default_duration'], 5)
+        # 任务级显式算力不被时长联动改写
+        self.assertEqual(result[0]['computing_power'], {4: 5, 10: 13, 15: 19})
+
+    @patch('model.implementation_power.ImplementationPowerModel')
+    def test_pref_uses_matching_impl_durations(self, mock_impl_power_model):
+        """偏好第二个实现方时，时长必须取偏好实现而不是列表首个。"""
+        from config.unified_config import UnifiedConfigRegistry, UnifiedTaskConfig
+
+        UnifiedConfigRegistry.register(UnifiedTaskConfig(
+            id=996,
+            key='duration-impl-task',
+            name='Duration Impl Test',
+            category='image_to_video',
+            provider='test',
+            driver_name='DURATION_IMPL_TEST',
+        ))
+        mock_impl_power_model.get_all_powers_for_implementation.return_value = {}
+
+        tasks = [{
+            'key': 'duration-impl-task',
+            'computing_power': 0,
+            'supported_durations': list(range(4, 11)),
+            'default_duration': 5,
+            'implementations': [
+                {'name': 'impl_long', 'computing_power': 19, 'supported_durations': list(range(4, 16))},
+                {'name': 'impl_short', 'computing_power': 1, 'supported_durations': list(range(4, 11))},
+            ],
+        }]
+
+        result = UnifiedConfigRegistry._apply_user_preferences_to_tasks(
+            tasks, {'duration-impl-task': 'impl_short'},
+        )
+
+        self.assertEqual(result[0]['supported_durations'], list(range(4, 11)))
+        self.assertEqual(result[0]['effective_implementation'], 'impl_short')
+        self.assertEqual(result[0]['user_preferred_implementation'], 'impl_short')
+
 
 class TestGetFrontendConfigStructure(unittest.TestCase):
     """前端配置结构测试"""

@@ -63,6 +63,16 @@ def test_runninghub_impl_follows_task_level():
     assert impl.supported_durations == []
 
 
+def test_duration_options_for_actual_reference_impl():
+    task = UnifiedConfigRegistry.get_by_id(TaskTypeId.MINIMAX_H3_REFERENCE_TO_VIDEO)
+    assert UnifiedConfigRegistry.get_duration_options_for_implementation(
+        task, AUTODL_REF,
+    ) == list(range(4, 16))
+    assert UnifiedConfigRegistry.get_duration_options_for_implementation(
+        task, RUNNINGHUB,
+    ) == list(range(4, 11))
+
+
 def test_implementations_info_carries_durations():
     """任务 34 下发：首尾帧 AutoDL 代码级关闭，不出现在列表；RunningHub 跟随任务级 4-10"""
     task = UnifiedConfigRegistry.get_by_id(TaskTypeId.MINIMAX_H3_IMAGE_TO_VIDEO)

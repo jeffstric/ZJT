@@ -346,13 +346,19 @@ def build_video_duration_capabilities(user_id: str) -> str:
             if not cfg.enabled or cfg.hidden or cfg.id in entries:
                 continue
             durations = getattr(cfg, 'supported_durations', None) or []
-            if not durations:
-                continue
+            implementation = None
             try:
-                if VideoDriverFactory.get_implementation_for_user(cfg.id, str(user_id)) is None:
+                implementation = VideoDriverFactory.get_implementation_for_user(cfg.id, str(user_id))
+                if implementation is None:
                     continue
             except Exception:
                 pass  # 可用性查询失败按可用纳入，与 marketing_video_tools._is_task_available 口径一致
+            if implementation:
+                durations = UnifiedConfigRegistry.get_duration_options_for_implementation(
+                    cfg, implementation,
+                ) or durations
+            if not durations:
+                continue
             variant = getattr(cfg, 'variant_label', '') or ''
             label = f"{cfg.name}({variant})" if variant else cfg.name
             entries[cfg.id] = f"{cfg.id}={label}(最长{max(int(d) for d in durations)}s)"
