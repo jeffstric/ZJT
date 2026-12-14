@@ -552,23 +552,6 @@ LOCATION_WORLD_GEN_TOTAL_TIMEOUT = 420
 # 批量提交入库可能带几十个场景，VL 生成按此信号量排队，避免并发打满供应商。
 LOCATION_WORLD_GEN_AUTO_MAX_CONCURRENT = 2
 
-# ===== 场景 3D 空间「按修改意见改写」（services/location_world_modify_chat.py）=====
-# 3D 空间编辑器里用户输入自然语言修改意见，文本 LLM 读「现有世界代码 + 意见」
-# 整段重写世界代码；服务端确定性清洗/校验后只回前端预览，**不落库**（用户点
-# 「保存世界」才写库）。与生成链路不同：纯文本模型即可，不看默认图。
-# 单次改写调用超时（秒）：输出一整份世界代码，与生成同量级。
-LOCATION_WORLD_MODIFY_LLM_TIMEOUT = 120
-# 整个改写流程外层总超时（秒）：含校验失败后的重试，超过即返回失败。
-LOCATION_WORLD_MODIFY_TOTAL_TIMEOUT = 300
-# 用户修改意见最大长度（字符），超出部分截断。
-LOCATION_WORLD_MODIFY_MAX_MESSAGE_CHARS = 500
-# 注入 prompt / 接受模型输出的世界代码最大长度（字符）：超长视为无效输出。
-LOCATION_WORLD_MODIFY_MAX_WORLD_CHARS = 12000
-# 单次请求最多尝试次数（含首轮）：校验不通过时带错误反馈重试。
-LOCATION_WORLD_MODIFY_MAX_ATTEMPTS = 2
-LOCATION_WORLD_MODIFY_TEMPERATURE = 0.2
-LOCATION_WORLD_MODIFY_MAX_TOKENS = 8192
-
 # ===== 场景 3D 空间「对话调整布景」（location_world_adjust_chat）=====
 # 在场景 3D 编辑器里用自然语言对 makeStage 体块 / makeProp 物件做移动、删除
 # 与新增。LLM 只输出结构化操作，由前端精确改写世界代码（不整份重写，避免

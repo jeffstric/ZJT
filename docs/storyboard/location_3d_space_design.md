@@ -439,53 +439,7 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
 > 与失败回退。已迁入企业包文档
 > `docs/storyboard/location_3d_space_generation.md` 的「§4.6 根据默认图生成场景 3D 空间」。
 
-### 4.7 按修改意见改写场景 3D 空间（新增，2026-12-11）
-
-`POST /api/locations/{location_id}/spatial/modify` —— 3D 空间编辑器里用户输入
-自然语言修改意见（如「把床移到窗边，再加一张沙发」），文本 LLM 读「现有世界
-代码 + 意见」**整段重写**世界代码。**不落库**：结果只回前端写进代码框并沙箱
-重放预览，用户点「保存世界」（§4.2）才写库。
-
-- 请求体（JSON）：`message`（必填）、`world_code`（可选，缺省用库里已存世界；
-  前端传代码框当前内容，未保存改动也参与改写，连续改写天然链式）、
-  `model` / `model_id` / `vendor_id`（可选，未指定时用世界默认对话模型）。
-- 门禁与错误：未注册商业 Provider → 403 `enterprise_only`（与 §4.6 同口径）；
-  非创建者 → 403；场景不存在 → 404；空意见 → 400 `message_required`；场景没有
-  世界 → 400 `world_missing`；后台自动生成中 → 409 `world_generating`；找不到
-  模型 → 400 `model_missing`；LLM 失败/输出无效 → 502 `modify_failed`；整体
-  超时 → 504 `modify_timeout`（`LOCATION_WORLD_MODIFY_TOTAL_TIMEOUT`）。
-- 响应：`{code:0, message, data:{three_scene_code, world_warnings, model,
-  attempts, world_updated:false}}`——`world_updated:false` 明确告知前端库里没变，
-  **不需要失效**分镜预览 / 世界重放 / 鸟瞰缓存（保存时才失效）。
-- 服务：`services/location_world_modify_chat.py`（社区实现，纯文本 LLM，不看
-  默认图）。LLM 输出不可信，全部在本端确定性处理：
-  1. `extract_three_scene_code_reply` 剥 ```js 围栏（兼容 JSON 回复）；
-  2. **语句级白名单**（与 `split_world_and_camera` 同一套切分/分类口径）：只留
-     `startScene` / `makeStage` / 不带 `hold` 的 `makeProp` 与注释；
-     `makeActor` / `moveActor` / `moveProp` / 带 `hold` 的 `makeProp` /
-     `setCamera` 属分镜叙事态，丢弃并记 `location_world_modify_dropped` warning；
-  3. **危险调用拒绝**：剥离字符串与注释后出现 `fetch` / `XMLHttpRequest` /
-     `eval` / `window` / `document` 等标识符即判无效（前端用 `new Function`
-     执行世界代码，沙箱只屏蔽形参、全局对象仍可达——防御纵深）；
-  4. **锚点不交给模型**：模型输出里的 `setAnchor` 一律丢弃，按**原世界**的
-     `default` / `opposite` 逐字挂回（0° 场景照片拍摄点与 180° 桶图拍摄点都不由
-     模型决定；布景改动后若锚点不再合适，`audit_anchor_constraints` 出 warning，
-     用户在编辑器里拖拽调整）；
-  5. 硬校验：非空 / 含 `startScene(` / 至少一个 `makeStage`/`makeProp` / 长度 ≤
-     `LOCATION_WORLD_MODIFY_MAX_WORLD_CHARS`；不通过即失败并**带校验错误反馈
-     重试**（最多 `LOCATION_WORLD_MODIFY_MAX_ATTEMPTS` 次）；
-  6. 软校验（不阻断）：`audit_world_code` + `audit_anchor_constraints` +
-     `audit_entrance`，随 `world_warnings` 返回；
-  7. 模型没改任何布景语句（意见与布景无关 / 没听懂）时**原样返回现有世界**，
-     前端据此提示「没有产生空间改动」，锚点行也不会被重新格式化。
-- 常量（`config/constant.py`）：`LOCATION_WORLD_MODIFY_LLM_TIMEOUT` /
-  `_TOTAL_TIMEOUT` / `_MAX_MESSAGE_CHARS` / `_MAX_WORLD_CHARS` / `_MAX_ATTEMPTS` /
-  `_TEMPERATURE` / `_MAX_TOKENS`。
-- 与分镜级 `POST /scene/{id}/three-scene-chat`（结构化补丁 `moves` + `camera`）
-  的区别：分镜改的是「已有实体的站位/机位」，场景世界要增/删/移/改尺寸，只能
-  整段重写代码。
-
-### 4.8 对话调整布景（新增，2026-12-11）
+### 4.7 对话调整布景（新增，2026-12-11）
 
 `POST /api/locations/{location_id}/spatial/adjust`
 
@@ -645,20 +599,13 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
     的画面（库没变）。生成中允许关闭弹窗——请求在后台继续，完成后照样落库并
     通知入口刷新。成功后以服务端落库的世界回填并重放，状态行给出所用模型与
     体块数；
-  - 「💬 对话调整布景」`POST /api/locations/{id}/spatial/adjust`（§4.8）：
+  - 「💬 对话调整布景」`POST /api/locations/{id}/spatial/adjust`（§4.7）：
     位于状态行下方、说明文字上方，支持多轮消息气泡、Enter 发送 /
     Shift+Enter 换行、最近 6 条历史与「撤销上次调整」。LLM 返回的
     move/delete/add 操作由 `three_scene_code_edit.js` 精确应用到代码框并重放；
     调整不落库，确认后仍点「保存世界」。请求期间禁用编辑按钮，允许关闭弹窗，
     晚到响应按会话戳作废；只读模式隐藏整个对话区；
   - 暂无 3D 空间的空态：引导「生成 3D 空间」，或重新拆分自动上提 / 手写布景；
-  - **修改意见输入条**（2026-12-11，§4.7）：画布下方「输入框 + 整段改写」（Enter
-    发送），只读模式整条隐藏、场景无世界时禁用并提示先生成。发送后锁定输入条
-    与保存按钮，状态行提示「正在按修改意见改写…」；成功后新代码写回代码框并
-    重放预览、状态行提示「尚未保存」、清空输入框；**重放出现 `replayErrors`
-    判失败并回滚代码框**（跑不起来的代码不留）；服务端 `world_warnings` 合并进
-    诊断浮层。全程不落库、不发 `location-world-changed`、不失效缓存——留给
-    「保存世界」。基准用代码框当前内容（含未保存改动），连续改写天然链式；
   - 有未保存修改时关闭 / Esc 走二次确认（放弃修改）；比较前换行归一化
     （§4.2），存量 CRLF 世界不误判；
   - 诊断：`GET /spatial` 的 `diagnostics` 与保存 / 生成响应的 `world_warnings`
@@ -1149,49 +1096,28 @@ id 必须是剧本道具 id）。
 强制「提到即在场」；道具；模型指定「从本段哪一镜开始在场」；存量数据自动修复
 （存量只出告警，需重拆或在 3D 编辑器手工补）。
 
-### 12.13 追加（2026-12-11）：按修改意见改写 3D 空间（不落库）
+### 12.13 追加（2026-12-14）：合并 develop_f1333——两套「对话改 3D 空间」收口为对话调整布景
 
-编辑器此前只能「按默认图重新生成」「手改世界代码」「拖拽双锚点」，没有
-「用自然语言让智能体基于已有 3D 空间改」的入口。本次新增（§4.7 / §5.2）：
+合并时发现：两个分支在 2026-12-11 同一天各给场景 3D 编辑器做了一套「用自然
+语言改布景」，且两边文档章节都编号 §4.7：
 
-1. **后端**：`services/location_world_modify_chat.py`（社区实现，纯文本 LLM）
-   + `POST /api/locations/{id}/spatial/modify`（`server.py`，紧邻
-   `spatial/generate`）。整段重写世界代码，服务端确定性清洗：围栏剥离、语句级
-   白名单（丢弃叙事态与机位）、危险调用拒绝、锚点逐字沿用原世界、硬校验 +
-   带反馈重试、软校验出 warning。**不落库**——任何路径都不写 `location`。
-2. **前端**：`location_world_editor.js` 画布下方加「修改意见输入框 + 发送」
-   （`sendWorldModify`），成功写回代码框并重放；重放出错回滚；无改动提示；
-   只读隐藏 / 无世界禁用；沿用 SESSION epoch 会话隔离（旧会话晚到的结果不写
-   新会话 UI）。样式 `web/css/location_world_editor.css` 的 `lwe-chatbar` / `lwe-modify-*`，文案
-   `lwe_modify_*` i18n 键（zh-CN / en；与「对话调整布景」的 `lwe_chat_*` 共存）。
-3. **常量**：`config/constant.py` 的 `LOCATION_WORLD_MODIFY_*`。
-4. **测试**：`tests/services/test_location_world_modify_chat.py`（消息组装 /
-   清洗校验 / 锚点沿用 / 无改动原样返回 / 重试）、
-   `tests/api/test_location_spatial_modify.py`（门禁 / 鉴权 / 错误码 / 不写库）、
-   `web/tests/location_world_editor_modify.test.js`（预览回填 / 回滚 / 不落库 /
-   会话隔离）。
+- 本分支（develop_f1324_open）：`POST /api/locations/{id}/spatial/modify`——LLM
+  整段重写世界代码（`services/location_world_modify_chat.py`，见提交 5a61f396）；
+- develop_f1333：`POST /api/locations/{id}/spatial/adjust`——结构化
+  move/delete/add（`services/storyboard_spatial/location_world_adjust_chat.py`，
+  气泡多轮 / 撤销 / 删除二次确认 / 桌椅联动，前端 `three_scene_code_edit.js` 精确改写）。
 
-边界（不做）：模型不改双锚点机位（0°/180° 仍走拖拽或代码框）；不自动保存；
-不加模型下拉（用世界默认对话模型）；不把场景默认图喂给模型（纯文本改写，后续
-可扩展 VL）；场景无 3D 空间时不支持「从零创建」（先按默认图生成）。
+git 自动合并把两套 UI 直接叠在一起且结果是坏的（`lwe-chat-input` / `lwe-chat-send`
+  DOM id 各重复两份、i18n 撞 5 个键且文案不同、`replayWorld` 返回值口径不一致、
+  文档出现两个 §4.7）。解冲突先做「两套并存」去重（本方输入条改名 `lwe-modify-*` /
+  `lwe_modify_*`、对方章节临时改编号 §4.8）；随后用户拍板**整段改写整套移除**——
+  前端输入条先下线，后端（端点 / 服务模块 / `LOCATION_WORLD_MODIFY_*` 常量 /
+  `tests/services/test_location_world_modify_chat.py` /
+  `tests/api/test_location_spatial_modify.py` /
+  `web/tests/location_world_editor_modify.test.js`）一并删除。理由：结构化调整秒级
+  完成增/删/移且不动 `build` 外形与双锚点；整段改写独占的改尺寸 / 材质 / 全局重排
+  属低频需求，直接编辑世界代码或按默认图重新生成可替代；双入口对用户是困惑而非能力。
 
-### 12.14 追加（2026-12-14）：两套「对话改 3D 空间」并存（合并 develop_f1333）
-
-两个分支各自在同一天给场景 3D 编辑器加了「用自然语言改布景」的入口，合并后**两套都保留**：
-
-- `POST /api/locations/{id}/spatial/modify`（§4.7，整段重写，`services/location_world_modify_chat.py`）
-  与 `POST /api/locations/{id}/spatial/adjust`（§4.8，结构化 move/delete/add，
-  `services/storyboard_spatial/location_world_adjust_chat.py`）并存——路径、模块、
-  常量都不撞名。两边文档章节原本都编号 §4.7，本分支把「对话调整布景」重编号为
-  §4.8，§5.2 的两条入口说明同步指向各自章节。
-- 能力互补：结构化对话调整快、不动 `build` 外形与双锚点，但只能增/删/移；整段
-  改写能改尺寸/材质/全局重排，慢且依赖服务端清洗校验。
-- 前端去重：整段改写入口的 DOM id / class 由 `lwe-chat-input` / `lwe-chat-send`
-  改为 `lwe-modify-input` / `lwe-modify-send`（原 id 与对话调整区重复，
-  `getElementById` 会绑到错误的元素），CSS 同步 `.lwe-modify-*`；i18n 键
-  `lwe_chat_*` → `lwe_modify_*`（两边原本撞了 `lwe_chat_send` / `_placeholder` /
-  `_no_change` / `_applied` / `_fail` 五个键且文案不同）；发送按钮文案改「整段改写」
-  以区分对话调整区的「发送」。`refreshControls` 同时刷新两套控件。
-- `replayWorld` 返回值兼容两个调用方：`{ ...replay, replayErrors }`——整段改写读
-  `replayErrors`，对话调整读 `ctx.replayErrors`；未就绪或会话已失效时返回 `null`
-  （两边都按空处理）。
+最终形态：§4.7 = 对话调整布景（`/spatial/adjust`），章节编号恢复原样；
+  `replayWorld` 返回 `{ ...replay, replayErrors }`（唯一消费方 `applyChatOperations`
+  读 `ctx.replayErrors`）。将来若要恢复「整段改写」能力，5a61f396 起的历史提交可直接找回。
