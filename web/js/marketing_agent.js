@@ -2041,10 +2041,15 @@
             // 401 统一自愈入口：先清 localStorage 残留 token 并探测 HttpOnly cookie
             // 会话，cookie 仍有效则 reload 无感恢复（生成中/轮询中不再被直接踢到
             // 登录页打断进度）；cookie 也失效才引导重新登录。
-            // 详见 web/js/auth_self_heal.js 头注释（2026-10-20 图文转视频 401 事故）。
+            // 页面内所有请求（axios/裸 fetch）均携带下方 authToken.value，因此它
+            // 即"本次 401 请求所携带的 token"，传给自愈模块做顶号株连防护
+            // （2026-12-13 "登录后又自动登出"事故，详见 web/js/auth_self_heal.js）。
             function handleAuth401() {
                 if (window.authSelfHeal && typeof window.authSelfHeal.handle401 === 'function') {
-                    window.authSelfHeal.handle401({ onLoginExpired: redirectToLogin });
+                    window.authSelfHeal.handle401({
+                        onLoginExpired: redirectToLogin,
+                        failedToken: authToken.value || ''
+                    });
                 } else {
                     redirectToLogin();
                 }
@@ -5948,13 +5953,25 @@
                 // 探测 HttpOnly cookie 会话兜底（401 自愈 reload 后 localStorage 已
                 // 清空，cookie 有效则继续使用页面，同源请求由服务端 cookie 翻译
                 // 中间件鉴权），两者皆无才视为未登录。
+                // cookie 兜底不再要求 user_id 非空：index 页的 401 株连清理可能把
+                // user_id 一并清掉，而 HttpOnly cookie 仍有效（2026-12-13 "登录后
+                // 又自动登出"事故），此时仍应放行，并借探测响应恢复 user_id
+                // （页面接口如会话列表依赖 user_id）。
                 const hasLocalSession = !!authToken.value;
-                if (!hasLocalSession && userId.value && window.authSelfHeal?.probeSession) {
-                    const cookieAlive = await window.authSelfHeal.probeSession();
-                    if (!cookieAlive) {
+                if (!hasLocalSession && window.authSelfHeal?.probeSession) {
+                    const sessionData = await window.authSelfHeal.probeSession();
+                    if (!sessionData) {
                         isInitializing.value = false;
                         redirectToLogin();
                         return;
+                    }
+                    if (!userId.value && sessionData.id) {
+                        userId.value = String(sessionData.id);
+                        try {
+                            localStorage.setItem('user_id', userId.value);
+                        } catch (e) {
+                            // 存储不可用时仅影响下次恢复，不影响本次页面功能
+                        }
                     }
                 } else if (!userId.value || !hasLocalSession) {
                     isInitializing.value = false;

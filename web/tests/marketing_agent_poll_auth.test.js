@@ -36,7 +36,11 @@ describe('marketing_agent 轮询凭证与 401 自愈', () => {
     });
 
     it('401 经由 authSelfHeal.handle401 自愈，而非直接跳登录页', () => {
-        expect(agentSource).toContain('window.authSelfHeal.handle401({ onLoginExpired: redirectToLogin })');
+        // handle401 必须携带 failedToken（页面当前内存 token），供自愈模块做
+        // 顶号株连防护（2026-12-13 "登录后又自动登出"事故）
+        expect(agentSource).toContain('window.authSelfHeal.handle401({');
+        expect(agentSource).toContain('onLoginExpired: redirectToLogin');
+        expect(agentSource).toContain('failedToken: authToken.value');
         const checker = agentSource.slice(
             agentSource.indexOf('function checkAuthResponse'),
             agentSource.indexOf('function handleAuth401'),
@@ -112,6 +116,87 @@ describe('auth_self_heal 自愈契约（与 script_writer.handleTokenExpired 行
             healSource.indexOf('function readLastHealAt'),
         );
         expect(probeBody).toContain('.catch(function ()');
-        expect(probeBody).toContain('return false');
+        expect(probeBody).toContain('return null');
+    });
+});
+
+// 回归背景（2026-12-13 "登录后又自动登出"事故）：单会话策略下任何新登录都会顶掉
+// 旧 token，旧 token 的迟到响应（双击登录的另一请求/其他标签页轮询）401 后，前端
+// 无差别清空共享 localStorage，把刚写入的新登录态（token + user_id）一并清掉；
+// marketing-agent 初始化门禁要求 user_id 非空，即使 HttpOnly cookie 仍有效也被
+// 踢回登录页，用户陷入"登录 → 被登出 → 再登录"的循环。
+// 修复契约：
+//   1. auth_self_heal.handle401 支持 failedToken 比对：与 localStorage 当前 token
+//      不一致时仅节流 reload（页面重新读取本地新 token），不清理、不跳登录
+//   2. index_app handleAuthError 同样按 token 指纹比对，不一致不清登录态
+//   3. handleLogin 防抖，双击不再产生两个互顶 token 的并发登录请求
+//   4. marketing-agent 门禁：cookie 兜底不再要求 user_id 非空，放行后从
+//      /api/user/role 探测响应恢复 user_id
+describe('401 顶号株连防护（2026-12-13 登录后又自动登出事故）', () => {
+    const healSource = readSource('web/js/auth_self_heal.js');
+    const indexSource = readSource('web/js/index_app.js');
+    const agentSource = readSource('web/js/marketing_agent.js');
+
+    it('handle401 比对 failedToken 与本地当前 token，不一致时只 reload 不清理不跳登录', () => {
+        const handleBody = healSource.slice(
+            healSource.indexOf('function handle401'),
+            healSource.indexOf('window.authSelfHeal = {'),
+        );
+        expect(handleBody).toContain('opts.failedToken');
+        expect(handleBody).toContain('failedToken !== currentToken');
+        // 株连防护分支必须先于 clearStaleTokens，且不能调用 onLoginExpired
+        const guardBranch = handleBody.slice(0, handleBody.indexOf('clearStaleTokens()'));
+        expect(guardBranch).toContain('window.location.reload()');
+        expect(guardBranch).not.toContain('opts.onLoginExpired');
+        expect(guardBranch).not.toContain("localStorage.removeItem('auth_token')");
+    });
+
+    it('handle401 的 reload 走 60s 节流（防顶号后多请求 401 造成 reload 循环）', () => {
+        const handleBody = healSource.slice(
+            healSource.indexOf('function handle401'),
+            healSource.indexOf('window.authSelfHeal = {'),
+        );
+        const guardBranch = handleBody.slice(0, handleBody.indexOf('clearStaleTokens()'));
+        expect(guardBranch).toContain('readLastHealAt()');
+        expect(guardBranch).toContain('markHealed()');
+    });
+
+    it('index_app handleAuthError 按 token 指纹比对，不一致不清登录态', () => {
+        expect(indexSource).toContain('extractFailedToken(error)');
+        const authErrorBody = indexSource.slice(
+            indexSource.indexOf('handleAuthError(error) {'),
+            indexSource.indexOf('// 兼容期 cookie 探测'),
+        );
+        expect(authErrorBody).toContain('failedToken !== currentToken');
+        // 比对分支必须先于 clearLocalAuthInfo 返回，且不能弹登录框
+        const guardBranch = authErrorBody.slice(0, authErrorBody.indexOf('this.clearLocalAuthInfo()'));
+        expect(guardBranch).toContain('return true');
+        expect(guardBranch).not.toContain('this.showLoginModal = true');
+    });
+
+    it('handleLogin 防重复提交（单会话下双击的两个登录请求互顶 token）', () => {
+        const loginBody = indexSource.slice(
+            indexSource.indexOf('async handleLogin() {'),
+            indexSource.indexOf('// 判断是手机号还是邮箱'),
+        );
+        expect(loginBody).toContain('if (this.loginLoading) return;');
+    });
+
+    it('marketing-agent 门禁：cookie 兜底不要求 user_id 非空', () => {
+        const gateBody = agentSource.slice(
+            agentSource.indexOf('const hasLocalSession = !!authToken.value;'),
+            agentSource.indexOf('axios.interceptors.response.use'),
+        );
+        expect(gateBody).toContain('window.authSelfHeal?.probeSession');
+        expect(gateBody).not.toContain('!hasLocalSession && userId.value');
+    });
+
+    it('marketing-agent 门禁：cookie 放行后从探测响应恢复 user_id', () => {
+        const gateBody = agentSource.slice(
+            agentSource.indexOf('const hasLocalSession = !!authToken.value;'),
+            agentSource.indexOf('axios.interceptors.response.use'),
+        );
+        expect(gateBody).toContain('sessionData.id');
+        expect(gateBody).toContain("localStorage.setItem('user_id'");
     });
 });

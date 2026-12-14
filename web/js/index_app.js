@@ -1050,6 +1050,18 @@
         }
       },
 
+      // 从 axios 错误对象中提取本次 401 请求携带的 token（Bearer 裸值）
+      extractFailedToken(error) {
+        try {
+          const headers = error?.config?.headers || {};
+          const auth = headers['Authorization'] || headers['authorization'] || '';
+          const matched = /^Bearer\s+(.+)$/i.exec(String(auth).trim());
+          return matched ? matched[1].trim() : '';
+        } catch (e) {
+          return '';
+        }
+      },
+
       handleAuthError(error) {
         // 检查错误响应中是否包含认证过期信息
         const detail = error?.response?.data?.detail || '';
@@ -1059,6 +1071,16 @@
           || code === 'missing_auth_token'
           || code === 'TOKEN_EXPIRED';
         if (isAuthFail) {
+          // 顶号株连防护（2026-12-13 "登录后又自动登出"事故）：单会话策略下任何
+          // 新登录都会顶掉旧 token，旧 token 的迟到响应（双击登录的另一请求、其他
+          // 标签页的轮询）也会 401。若本地登录态已被更新的登录刷新（token 不同），
+          // 绝不能株连清除——否则刚登录成功的用户会被立刻踢回登录页。
+          const failedToken = this.extractFailedToken(error);
+          const currentToken = localStorage.getItem('auth_token') || '';
+          if (failedToken && currentToken && failedToken !== currentToken) {
+            return true; // 失效的是旧凭证，保留当前登录态
+          }
+
           // 清除本地存储的认证信息（含作废 Bearer，避免压过仍有效的 cookie）
           this.clearLocalAuthInfo();
 
@@ -1171,6 +1193,10 @@
       },
       
       async handleLogin() {
+        // 防重复提交：单会话策略下两次并发登录会互顶 token（第一次登录创建的
+        // token 被第二次登录删除），其已发出的初始化请求将集体 401，触发顶号
+        // 株连清理把新登录态清掉（2026-12-13 "登录后又自动登出"事故）
+        if (this.loginLoading) return;
         this.loginError = '';
         this.loginLoading = true;
         try {
