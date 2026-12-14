@@ -875,7 +875,8 @@ def sync_database_to_files(user_id: str, world_id: str, auth_token: str, force_o
                     default_voice=char.get('default_voice'),
                     voice_desc=char.get('voice_desc'),
                     _temp_filename=temp_filename,
-                    _skip_image_validation=True
+                    _skip_image_validation=True,
+                    **({'reference_images': char.get('reference_images')} if char.get('reference_images') else {}),
                 )
 
                 if temp_result.get('success'):
@@ -901,7 +902,8 @@ def sync_database_to_files(user_id: str, world_id: str, auth_token: str, force_o
                                         reference_image=char.get('reference_image'),
                                         default_voice=char.get('default_voice'),
                                         voice_desc=char.get('voice_desc'),
-                                        _skip_image_validation=True
+                                        _skip_image_validation=True,
+                                        **({'reference_images': char.get('reference_images')} if char.get('reference_images') else {}),
                                     )
                                     if not overwrite_result.get('success'):
                                         logger.warning(f"同步覆盖角色失败 {char.get('name')}: {overwrite_result.get('error')}")
@@ -930,7 +932,8 @@ def sync_database_to_files(user_id: str, world_id: str, auth_token: str, force_o
                     reference_image=char.get('reference_image'),
                     default_voice=char.get('default_voice'),
                     voice_desc=char.get('voice_desc'),
-                    _skip_image_validation=True
+                    _skip_image_validation=True,
+                    **({'reference_images': char.get('reference_images')} if char.get('reference_images') else {}),
                 )
                 if not create_result.get('success'):
                     logger.warning(f"同步角色失败 {char.get('name')}: {create_result.get('error')}")
@@ -5611,95 +5614,6 @@ async def save_location(request: Request, location_name: str, file_request: File
             'error': str(e)
         }, status_code=500)
 
-@router.patch('/locations-files/{location_name}/reference-images')
-@require_permission("location:update")
-async def update_location_reference_images(
-    request: Request,
-    location_name: str
-):
-    """
-    更新场景的多角度参考图（reference_images 字段）
-    仅更新 reference_images，不影响其他字段
-    """
-    try:
-        body = await request.json()
-        user_id = body.get('user_id')
-        world_id = body.get('world_id')
-        reference_images = body.get('reference_images')
-
-        if not user_id or not world_id:
-            return JSONResponse({
-                'success': False,
-                'error': 'user_id 和 world_id 是必填字段'
-            }, status_code=400)
-
-        if reference_images is None:
-            return JSONResponse({
-                'success': False,
-                'error': 'reference_images 不能为空'
-            }, status_code=400)
-
-        # 属主断言：staging 树与 DB 行必须属于本人（与 sync-files 同规则）
-        auth_user_id = get_auth_user_id(request)
-        claimed_error = check_claimed_user_id(user_id, auth_user_id)
-        if claimed_error:
-            return claimed_error
-        owner_error = await _ensure_world_owner(world_id, auth_user_id)
-        if owner_error:
-            return owner_error
-
-        # 生成安全的文件名
-        safe_name = _sanitize_filename(location_name)
-        filename = f"location_{safe_name}.json"
-        file_path = file_manager.get_content_file_path(user_id, world_id, "locations", filename)
-
-        # 检查文件是否存在
-        if not os.path.exists(file_path):
-            return JSONResponse({
-                'success': False,
-                'error': f'场景 "{location_name}" 不存在'
-            }, status_code=404)
-
-        # 读取现有数据
-        with open(file_path, 'r', encoding='utf-8') as f:
-            existing_data = json.load(f)
-
-        # 更新 reference_images 字段
-        existing_data['reference_images'] = reference_images
-        existing_data['updated_at'] = datetime.now().isoformat()
-
-        # 保存更新后的数据
-        success = file_manager.save_json_content(user_id, world_id, "locations", filename, existing_data)
-
-        if not success:
-            return JSONResponse({
-                'success': False,
-                'error': '保存场景参考图失败'
-            }, status_code=500)
-
-        # 同时更新数据库记录
-        try:
-            loc_record = LocationModel.get_by_name(int(world_id), location_name)
-            if loc_record:
-                LocationModel.update(
-                    record_id=loc_record.id,
-                    reference_images=reference_images
-                )
-        except Exception as db_err:
-            logger.warning(f'更新数据库参考图失败（不影响文件保存）: {db_err}')
-
-        return JSONResponse({
-            'success': True,
-            'message': f'场景 "{location_name}" 的参考图已更新',
-            'reference_images': reference_images
-        })
-
-    except Exception as e:
-        logger.error(f'更新场景参考图失败: {str(e)}')
-        return JSONResponse({
-            'success': False,
-            'error': str(e)
-        }, status_code=500)
 
 
 # ==================== 场景多角度生图任务接口 ====================
