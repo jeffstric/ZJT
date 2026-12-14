@@ -35,8 +35,10 @@ import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from config.constant import StoryboardAutoGenerateConstants
+from config.reference_images_constants import ReferenceImagesConstants
 from config.scene_plate_isolation_constants import ScenePlateIsolationConstants as _ISO
 from config.three_scene_constants import ThreeSceneEntranceConstants as _ENT
+from services.reference_images_merge import merge_entries
 from services.storyboard_reference_prompt_service import build_shot_top_view_item
 from .scene_plate_prompt import (
     _BEHIND_DEPTH,
@@ -54,11 +56,11 @@ from services.storyboard_spatial.three_code import (
 )
 from .three_framing_repair import _camera_basis
 
-SCENE_PLATE_SOURCE = "scene_plate_t2i"
+SCENE_PLATE_SOURCE = ReferenceImagesConstants.SCENE_PLATE_SOURCE
 
 # 3D 俯视鸟瞰图条目 source（存 location.reference_images，与桶图并列）。
 # 前端 WebGL 渲染上传，服务端只在桶图生成时把它当 image_edit 参考图，不进分镜生图。
-SCENE_TOPVIEW_SOURCE = "scene_top_view"
+SCENE_TOPVIEW_SOURCE = ReferenceImagesConstants.SCENE_TOPVIEW_SOURCE
 
 # 图例注明文案：挂在被替换后的场景项上（variant_label）。
 # 不硬编码「图N」——参考序列里 3D 构图是否为图1取决于该镜是否带机位截图。
@@ -191,22 +193,7 @@ def merge_bucket_plate(
     ⚠️ reference_images 兼容 JSON 字符串（LocationModel.get_by_id 返回原始
     text 列，不经过 to_dict 解析）——字符串直接当空数组会把已有条目整组丢掉。
     """
-    items = reference_images
-    if isinstance(items, str):
-        try:
-            items = json.loads(items)
-        except (TypeError, ValueError):
-            items = []
-    items = items if isinstance(items, list) else []
-    kept: List[Dict[str, Any]] = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        if str(item.get("source") or "") == SCENE_PLATE_SOURCE:
-            continue
-        kept.append(item)
-    kept.append(dict(entry))
-    return kept
+    return merge_entries(reference_images, drop_sources={SCENE_PLATE_SOURCE}, append=[entry])
 
 
 # ============ 场景顶视图条目（location.reference_images 元素，照片衍生） ============
@@ -279,22 +266,11 @@ def merge_scene_photo_topview(
     迁移遗留条目一律不动。
     ⚠️ reference_images 兼容 JSON 字符串（LocationModel.get_by_id 返回原始 text 列）。
     """
-    items = reference_images
-    if isinstance(items, str):
-        try:
-            items = json.loads(items)
-        except (TypeError, ValueError):
-            items = []
-    items = items if isinstance(items, list) else []
-    kept: List[Dict[str, Any]] = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        if str(item.get("source") or "") == StoryboardAutoGenerateConstants.SCENE_PHOTO_TOPVIEW_SOURCE:
-            continue
-        kept.append(item)
-    kept.append(dict(entry))
-    return kept
+    return merge_entries(
+        reference_images,
+        drop_sources={StoryboardAutoGenerateConstants.SCENE_PHOTO_TOPVIEW_SOURCE},
+        append=[entry],
+    )
 
 
 # ============ 方位清单（程序化生成，移植自 annot14 实验，左右以 _camera_basis 为真源） ============
