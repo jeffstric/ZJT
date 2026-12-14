@@ -19,3 +19,5 @@ jobs:
         run: python scripts/lint_migration_names.py
       - name: Run tool executor signature lint (duck-typed execute_tool interface)
         run: python scripts/lint_tool_executor_signature.py --allow-file scripts/lint_tool_executor_signature_allowlist.txt
+      - name: Run reference images overwrite lint (ownership-aware bridge writes)
+        run: python scripts/lint_reference_images_overwrite.py --allow-file scripts/lint_reference_images_overwrite_allowlist.txt

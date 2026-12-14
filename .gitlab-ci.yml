@@ -103,6 +103,17 @@ lint:tool_executor_signature:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH
 
+# reference_images 字段所有权（R8）：文件仓<->DB 的桥接写入必须走条目级合并，
+# 给 Model 传 reference_images= 的新调用点必须登记 allowlist。
+lint:reference_images_overwrite:
+  stage: lint
+  image: m.daocloud.io/docker.io/library/python:3.10-slim
+  script:
+    - python scripts/lint_reference_images_overwrite.py --allow-file scripts/lint_reference_images_overwrite_allowlist.txt
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+
 # =============================================================================
 # 商业实现泄露 lint job
 # =============================================================================
