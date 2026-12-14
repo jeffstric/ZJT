@@ -64,6 +64,7 @@ from perseids_server.utils.auth_identity import (
 from config.model_catalog import ModelScene, annotate_llm_models, build_tracks_payload
 from utils.resource_access import get_user_id_from_header, ensure_world_access
 from task.audio_task import analyze_character_voice
+from services.reference_images_merge import merge_published_entries, parse_reference_images
 from services.storyboard_spatial import (
     schedule_auto_generate_photo_top_view,
     schedule_auto_generate_world,
@@ -3301,6 +3302,29 @@ async def sync_files(request: Request, sync_request: SyncFilesRequest):
             'message': f'同步失败: {str(e)}'
         }, status_code=500)
 
+def build_location_publish_fields(existing: Any, loc_data: dict) -> Dict[str, Any]:
+    """入库 Phase A：已存在场景本次要写哪些字段（纯函数，便于单测）。
+
+    字段所有权见 docs/backend/reference_images_ownership.md：
+    - description：草稿所有，照常覆盖；
+    - reference_image：草稿所有，但只在文件仓有值时覆盖。默认照片派生顶视图 / 对面图 /
+      3D 世界，被清空代价高，空值 / 缺键不动 DB（清空走专用删除接口）；
+    - reference_images：文件仓给出列表（含 []）才做条目级合并——系统条目（顶视图 /
+      对面图）以 DB 为准，草稿条目以文件仓为准；键缺失不动；合并结果无变化不写。
+    """
+    fields: Dict[str, Any] = {'description': loc_data.get('description')}
+    reference_image = loc_data.get('reference_image')
+    if reference_image:
+        fields['reference_image'] = reference_image
+    reference_images = loc_data.get('reference_images')
+    if isinstance(reference_images, list):
+        current = getattr(existing, 'reference_images', None)
+        merged = merge_published_entries(current, reference_images)
+        if merged != parse_reference_images(current):
+            fields['reference_images'] = merged
+    return fields
+
+
 @router.post('/submit-to-database')
 @require_permission("world:submit_database")
 async def submit_to_database(request: Request, submit_request: SubmitDatabaseRequest):
@@ -3525,12 +3549,8 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
 
                     existing = LocationModel.get_by_name(world_id, name)
                     if existing:
-                        LocationModel.update(
-                            existing.id,
-                            description=description,
-                            reference_image=reference_image,
-                            reference_images=reference_images,
-                        )
+                        # 按字段所有权写：系统条目保留、草稿条目以文件仓为准、键缺失不动
+                        LocationModel.update(existing.id, **build_location_publish_fields(existing, loc_data))
                         loc_id = existing.id
                     else:
                         loc_id = LocationModel.create(
