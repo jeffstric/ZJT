@@ -321,7 +321,7 @@ prompt 侧追加 `SCENE_PHOTO_TOPVIEW_USAGE_NOTE`：只提供材质与陈设外�
 - **场景顶视图质量**：AI 由单张照片推顶视图，照片拍不到的背面/盲区会被模型脑补，
   可能与 3D 鸟瞰（真实布局）冲突。缓解：prompt 声明「不得覆盖 3D 空间结构与本镜机位」。
 - **算力成本**：每个场景新增一次 `edit_image`（location 级一次性）。
-- **`LocationModel.update` 非原子**：并发写 `reference_images` 有覆盖风险（既有风险）。
+- **`LocationModel.update` 非原子**：并发写 `reference_images` 有覆盖风险（既有风险）。另：整字段覆盖（提交入库清掉顶视图条目）已于 2026-12-14 修复——入库按所有权合并，系统条目以 DB 为准，见 docs/backend/reference_images_ownership.md。
 - **软停用留死代码**：scene_plate 的 ensure/status API、VL 自检、手性检查无人调用。
 
 ## 11. 2026-12-11 真机修复（故事板 155：整批生图没有场景顶视图）
@@ -363,3 +363,7 @@ prompt 侧追加 `SCENE_PHOTO_TOPVIEW_USAGE_NOTE`：只提供材质与陈设外�
 `location.reference_images`（11:32、14:43 的再次触发说明当时库里没有可用条目）。
 是落库失败还是被后续写 `reference_images` 覆盖，需要服务器日志里的
 `[photo-topview] location=6951 …` 才能定。
+
+> 2026-12-14 悬念闭环：是**被后续写覆盖**——「提交入库」桥把文件仓 JSON 整字段
+覆盖进 DB，顶视图条目（带 source=scene_photo_top_view）被清。该桥已改为按
+所有权条目级合并（系统条目以 DB 为准），见 docs/backend/reference_images_ownership.md。

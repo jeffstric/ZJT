@@ -182,7 +182,9 @@
 存储约束：
 
 - 一个 location 同一画幅只保留一张对面图；写回时 `source=scene_plate_t2i` 的条目只留最新这一张
-  （其它画幅的旧条目一并清掉），手传的多角度图（没有 `source=scene_plate_t2i` 标记）不受影响。
+  （其它画幅的旧条目一并清掉），手传的多角度图（没有 `source=scene_plate_t2i` 标记）不受影响；
+  提交入库这类跨仓桥接对系统条目的保护见
+  docs/backend/reference_images_ownership.md（2026-12-14 起入库按所有权合并）。
 - 存量条目里可能带朝向分桶时代的历史字段（`angle_bucket` / `bucket_center_delta`）：这两个字段
   已不参与选图、命名与库存，读到时忽略。
 - `material_caption_version` 的**判废口径**（版本不一致时何时作废重建）属商业生成链，见企业包文档。
@@ -374,7 +376,7 @@ t2i 生成与参考序列、调用链路与编排步骤、验收标准、实施�
 > 指令「严禁照抄视角构图」+ 请求画幅参数兜底。
 > 落库（`merge_bucket_plate`）时清掉全部旧 `scene_plate_t2i` 条目（含其他
 > 画幅的存量竖图），每场景（每画幅）只留最新一张「对面」，手传多角度图不受
-> 影响；旧画幅分镜级缓存因条目被清经 `resolve_scene_plate_override` 自动失效
+> 影响（入库桥对系统条目的保护见 docs/backend/reference_images_ownership.md）；旧画幅分镜级缓存因条目被清经 `resolve_scene_plate_override` 自动失效
 > （下次 ensure 按 16:9 重建）。
 > **批次预热同步等待（2026-11-21）**：`主仓 web/js/storyboard/auto_missing_images.js` 原先
 > fire-and-forget 的前提「调度器逐镜推进需数分钟」已被打破（实际每镜约
@@ -990,7 +992,8 @@ ensure_scene_plate(location, shot_yaw, ratio):
 - `ratio` 是分键维度：同一画幅只认第一条带 url 的 `scene_plate_t2i`
   （`find_reusable_plate`）；写回时（`merge_bucket_plate`）全部 `scene_plate_t2i`
   只留最新这一张，其它画幅的旧条目一并清掉；手传的多角度图（没有
-  `source=scene_plate_t2i`）不受影响；
+  `source=scene_plate_t2i`）不受影响；入库桥的所有权合并规则见
+  docs/backend/reference_images_ownership.md；
 - `reference_images` 兼容 JSON 字符串输入（`LocationModel.get_by_id` 返回原始 text 列），
   否则写回会把已有条目整组丢掉。
 
