@@ -210,6 +210,14 @@ class CharacterModel:
         只差标点/空白的近重复角色（匹配键相同、name 不同）复用既有行并更新资料，
         不改名、不新建——否则会多出一个无参考图的同名空壳，遮住真角色。
 
+        资产字段口径（2026-12-14 reference_images 入库覆盖修复）：
+        - reference_image / reference_images / default_voice：草稿没给值（None / ''）
+          不覆盖库值，清空必须显式给出（reference_images 传 [] 即清空）；
+        - emotion_voices / sora_character：草稿（文件仓）不持有这两个字段，本函数
+          永不触碰库值（INSERT 初值为 NULL，更新分支从更新列表移除）；
+        - 与 LocationModel.update / CharacterModel.update 的 "传 None = 清空" 契约
+          无关——那是显式调用点的语义，本函数的 None 表示"草稿没给值"。
+
         Returns:
             Record ID (inserted or existing)
 
@@ -247,20 +255,26 @@ class CharacterModel:
                 'personality': personality,
                 'behavior': behavior,
                 'other_info': other_info,
-                'reference_image': reference_image,
-                'reference_images': reference_images,
-                'default_voice': default_voice,
-                'emotion_voices': emotion_voices,
-                'sora_character': sora_character,
             }
-            # 与 ON DUPLICATE 分支一致：voice_desc 传空不覆盖既有值
+            # 资产字段与 ON DUPLICATE 分支同口径：草稿没给值就不动库值
+            if reference_image:
+                update_fields['reference_image'] = reference_image
+            if isinstance(reference_images, list):
+                update_fields['reference_images'] = reference_images
+            if default_voice:
+                update_fields['default_voice'] = default_voice
+            # sora_character / emotion_voices：草稿不持有，入库不触碰
             if voice_desc is not None:
                 update_fields['voice_desc'] = voice_desc
             CharacterModel.update(existing.id, **update_fields)
             return existing.id
 
         emotion_voices_str = json.dumps(emotion_voices, ensure_ascii=False) if emotion_voices else None
-        reference_images_str = json.dumps(reference_images, ensure_ascii=False) if reference_images else None
+        # [] 必须序列化成 '[]'：资产字段的清空要显式，折叠成 None 会变成"不覆盖"
+        reference_images_str = (
+            json.dumps(reference_images, ensure_ascii=False)
+            if isinstance(reference_images, list) else None
+        )
         sql = """
             INSERT INTO `character`
             (world_id, name, age, identity, appearance, personality, behavior, other_info,
@@ -275,12 +289,12 @@ class CharacterModel:
                 personality = VALUES(personality),
                 behavior = VALUES(behavior),
                 other_info = VALUES(other_info),
-                reference_image = VALUES(reference_image),
-                reference_images = VALUES(reference_images),
-                default_voice = VALUES(default_voice),
-                voice_desc = IF(VALUES(voice_desc) IS NULL, voice_desc, VALUES(voice_desc)),
-                emotion_voices = VALUES(emotion_voices),
-                sora_character = VALUES(sora_character),
+                -- 资产字段：草稿没给值（NULL / ''）就保留库值；清空必须显式给出
+                reference_image  = IF(NULLIF(VALUES(reference_image), '') IS NULL, reference_image, VALUES(reference_image)),
+                reference_images = IF(VALUES(reference_images) IS NULL, reference_images, VALUES(reference_images)),
+                default_voice    = IF(NULLIF(VALUES(default_voice), '') IS NULL, default_voice, VALUES(default_voice)),
+                voice_desc       = IF(VALUES(voice_desc) IS NULL, voice_desc, VALUES(voice_desc)),
+                -- emotion_voices / sora_character：草稿不持有，从更新列表移除（发布永不触碰）
                 user_id = VALUES(user_id)
         """
         params = (world_id, name, age, identity, appearance, personality, behavior, other_info, reference_image,
