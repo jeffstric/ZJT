@@ -56,6 +56,7 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
    - 首帧候选（分镜「视频首帧」槽选中图 + 自带图 + 连线图片节点，抽卡多张全收）→ 逐个建 `first_frame` 资产，**选中 `selected_first_frame`**（画布选中态，候选首位；不在候选中时回退首位）；
    - `lastFrameUrl` → `last_frame` 资产并选中；
    - 下挂视频 → 逐个建 `video` 资产，**选中第一个**（连线序；故事板转来的画布已把选中视频排连线首位，往返选中还原）。
+   - 落库前每个 URL 都过 `_resolve_asset_url_and_mapping`（自有 CDN 签名地址归一化，见下节），并回填 `media_mapping_id`。
    - 结束 `recalc_total_duration`。
 
 ### POST /api/storyboard/{storyboard_id}/to-workflow
@@ -118,7 +119,15 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
 
 - **S→W**：全量资产各建节点，**选中资产排连线首位**（首帧同时写 `previewImageUrl`、首帧端口只连选中图）。
 - **W→S**：首帧候选 = `previewImageUrl`（画布选中）> 自带图 > 连线 image 节点；**落库选中取候选首位**（`selected_first_frame`），不再固定取第一张。视频落库选中取连线第一（S→W 已把选中排首位，往返闭环）；画布原生新生成的视频按连线序自然生效。
-- 选中资产 URL 经 `_relativize_asset_url` 后与候选比对，口径一致。
+- 选中资产 URL 经 `_relativize_asset_url` + `_normalize_own_cdn_asset_url` 归一化后与候选比对，口径一致。
+
+**资产 URL 落库归一化**（2026-12-15，W→S 两个落库点共用）：
+
+- 画布节点里存的是私有 bucket 的**带签名 CDN 绝对地址**（`?e=<deadline>&token=...`，有效期 28 小时，见 `utils/cdn_util.py` 的 `expires=100800`）。原样落库后签名一过期，故事板页 `<img src>` 直接打七牛就 401（响应头 `x-error-detail: origin auth return status: 401`），而文件在七牛其实还在；绝对地址还绕过了只处理 `/upload/` 相对路径的 `cdn_redirect_middleware`。
+- 落库前 `_normalize_own_cdn_asset_url` 把自有 CDN 绝对地址改写成站内相对路径 `/upload/...`，并按 `media_file_mapping` 回填 `media_mapping_id`。查询口径与 `server.py` 的 `cdn_redirect_middleware` 完全一致（同一 `local_path_hash` + `status='active'`，且要求 `cloud_path` 非空），落库值取映射里的 `local_path` 而非请求路径。之后每次请求由中间件查映射重新签名后 302，天然不过期。
+- **只在能确认 302 一定命中时才改写**：外站地址、本机地址（仍走 `_relativize_asset_url`）、查不到映射或无 `cloud_path` 的地址一律原样返回，绝不把可用地址改成 404；查询异常同样降级原样返回，只记 warning，不阻断转换。
+- **比对口径同步归一化**：存量资产可能是已过期的签名地址，画布节点是另一串签名，两边都归一化成相对路径后才能匹配上，否则同一张图会被当成新产物重复 INSERT；归一化后相同的候选也会去重（保序）。
+- **存量数据不受本节影响**（只作用于落库前）：历史已写入 `storyboard_scene_asset.result_url` 的签名地址仍会过期，用 `scripts/tools/fix_stored_cdn_signed_urls.py` 一次性订正（默认 dry-run，`--apply` 执行、写库前备份、`--rollback` 回滚；画布 `video_workflow.workflow_data` 与 `storyboard_image_batch_item.result_url` 同批处理，查不到映射的历史地址保持原样）。
 
 **已关联增量同步**（入口动作触发，选中跟随最后操作端）：
 
@@ -136,7 +145,7 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
     - 暂存包的 `workflow_id` 与当前画布不一致时不合并、不清暂存。
   - **新建节点走「带数据恢复」构造器**（`createImageNodeWithData` / `createVideoNodeWithData`，与重新加载画布同一条路径）：裸构造器只建空节点，事后改 `data.url` 不会刷新标题与缩略图，同步进来的节点会显示成空壳。数据形态与一次性转换生成的节点一致：image `{url, preview, name}`、video `{url, name, project_id}`，标题 `分镜N图1/2…` / `分镜视频`。
   - **刷新分镜帧**：新图经 `notifyNewImages` 进候选菜单顶部并打新图角标（与原生分镜图生成完成一致）；`updatePreview` 只在本次写入了选中首帧时调用——没有选中首帧时它会从已连图片里随机挑一张当首帧，故事板「已生成未确认」的候选不能被画布代选。
-- **W→S 已关联**：`from-workflow` 内 `_sync_assets_to_existing_storyboard` 直接落库：画布产物 URL（同源字符串口径，本机地址剥 origin 归一）按 `source_shot_key` 匹配场景，缺失 INSERT（无 `ai_tool_id` 纯 URL 引用）、选中 `set_selected`（画布有对应产物才覆盖：首帧=选中槽、视频=连线首位、尾帧=lastFrameUrl）；画布行锁串行化 + 幂等可重跑。
+- **W→S 已关联**：`from-workflow` 内 `_sync_assets_to_existing_storyboard` 直接落库：画布产物 URL（归一化后比对，见「资产 URL 落库归一化」）按 `source_shot_key` 匹配场景，缺失 INSERT（无 `ai_tool_id` 纯 URL 引用，回填 `media_mapping_id`）、选中 `set_selected`（画布有对应产物才覆盖：首帧=选中槽、视频=连线首位、尾帧=lastFrameUrl）；画布行锁串行化 + 幂等可重跑。
 - 往返收敛：用户在 A 端改选中后跳 B 端 → 同步以 A 端为准；两边对齐后重复同步无副作用。
 - S→W 增量同步不替用户选首帧：故事板场景有候选首帧但未显式选中（图已生成、尚未确认）时，只补候选节点，分镜帧的选中首帧保持不变；一次性转换在同样状态下则取首位候选作选中。
 

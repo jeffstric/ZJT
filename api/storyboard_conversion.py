@@ -18,6 +18,7 @@ import logging
 import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import unquote, urlparse
 
 from fastapi import APIRouter, Request, Header
 from fastapi.responses import JSONResponse
@@ -54,6 +55,7 @@ from model.video_workflow import VideoWorkflowModel
 from model.character import CharacterModel
 from model.world import WorldModel
 from model.script import ScriptModel
+from model.media_file_mapping import MediaFileMappingModel
 from services.storyboard_spatial import (
     aspect_from_ratio,
     is_available as is_spatial_available,
@@ -61,6 +63,7 @@ from services.storyboard_spatial import (
     normalize_three_scene_code,
     repair_code_sequence,
 )
+from utils.cdn_util import CDNUtil
 from utils.resource_access import (
     ensure_resource_access,
     ensure_world_access,
@@ -147,6 +150,93 @@ def _relativize_asset_url(url: Any) -> str:
     text = str(url or '').strip()
     m = _LOCAL_ABS_URL_RE.match(text)
     return m.group(1) if m else text
+
+
+def _lookup_media_mapping(local_path: str):
+    """按本地相对路径取已上传 CDN 的映射（无映射/无 cloud_path 返回 None）。
+
+    口径与 server.py 的 cdn_redirect_middleware 完全一致（同一个
+    local_path_hash + status='active' 查询），保证只有「302 重签名一定
+    能命中」的地址才被改写成站内相对路径。
+    """
+    if not local_path:
+        return None
+    mapping = MediaFileMappingModel.get_by_local_path_hash(
+        MediaFileMappingModel._compute_local_path_hash(local_path)
+    )
+    return mapping if mapping and mapping.cloud_path else None
+
+
+def _normalize_own_cdn_asset_url(url: Any) -> Tuple[str, Optional[int]]:
+    """自有 CDN 绝对地址 → (站内相对路径, media_mapping_id)。
+
+    私有 bucket 的签名 URL 只有 28 小时有效期（utils/cdn_util.py 的
+    expires=100800），画布节点里存的就是这种带 e/token 的地址，原样落库后
+    过期即 401，而且绝对地址绕过了 cdn_redirect_middleware（只处理
+    /upload/ 相对路径）。改存站内相对路径后，每次请求都由中间件查映射重新
+    签名后 302，天然不过期。
+
+    非自有 CDN 地址、查不到映射（文件没上传 CDN / 映射已删）时原样返回，
+    绝不把可用地址改成 404。查询异常同样降级原样返回，不阻断转换。
+    """
+    text = str(url or '').strip()
+    if not text.startswith(('http://', 'https://')):
+        return text, None
+    try:
+        if not CDNUtil.is_cdn_url(text):
+            return text, None
+        local_path = unquote(urlparse(text).path).lstrip('/')
+        mapping = _lookup_media_mapping(local_path)
+        # 落库值取映射里的 local_path（而非请求路径），避免把 .. 之类的
+        # 用户可控路径写进资产表；中间件只对 /upload/ 前缀做重定向。
+        if not mapping or not str(mapping.local_path or '').startswith('upload/'):
+            logger.warning(f"[storyboard-conversion] 自有 CDN 地址无有效映射，保持原样: {text[:120]}")
+            return text, None
+        return '/' + str(mapping.local_path).lstrip('/'), mapping.id
+    except Exception as e:
+        logger.warning(f"[storyboard-conversion] 归一化自有 CDN 地址失败，保持原样: {e}")
+        return text, None
+
+
+def _resolve_asset_url_and_mapping(url: Any) -> Tuple[str, Optional[int]]:
+    """落库前统一取 (result_url, media_mapping_id)。
+
+    自有 CDN 绝对地址走 _normalize_own_cdn_asset_url；已是站内相对路径的
+    只补查映射 id（用于回填 media_mapping_id）；其余原样返回。
+    """
+    text, mapping_id = _normalize_own_cdn_asset_url(url)
+    if mapping_id is None and text.startswith('/upload/'):
+        try:
+            mapping = _lookup_media_mapping(text.lstrip('/'))
+            mapping_id = mapping.id if mapping else None
+        except Exception as e:
+            logger.warning(f"[storyboard-conversion] 查询媒体映射失败，media_mapping_id 留空: {e}")
+    return text, mapping_id
+
+
+def _normalize_asset_urls(urls: Any, with_mapping: bool = False) -> Tuple[List[str], List[Optional[int]]]:
+    """批量归一化资产 URL：去空、按归一化后的地址去重（保序）。
+
+    同一张图在画布不同槽位可能带着不同签名串，归一化后会变成同一个相对
+    路径，必须去重，否则落库会出现完全相同的重复资产。
+
+    with_mapping=True 时逐个补查 media_mapping_id（落库用）；比对口径
+    只需要地址本身，默认不查库。
+    """
+    normalized: List[str] = []
+    mapping_ids: List[Optional[int]] = []
+    seen = set()
+    for url in urls or []:
+        if with_mapping:
+            text, mapping_id = _resolve_asset_url_and_mapping(url)
+        else:
+            text, mapping_id = _normalize_own_cdn_asset_url(url)
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        normalized.append(text)
+        mapping_ids.append(mapping_id)
+    return normalized, mapping_ids
 
 
 def _collect_frames_from_workflow(workflow_data: Dict) -> Tuple[List[Dict], Dict, Dict[Any, List[str]], Dict[Any, List[str]]]:
@@ -444,22 +534,41 @@ def _create_scenes_with_assets(
 
         frame_assets = assets.get(key) or {}
         image_candidates = frame_assets.get('image_candidates') or []
-        # 选中首帧 = 画布选中态（候选首位）；不在候选中时回退首位
-        selected_first = frame_assets.get('selected_first_frame') or ''
+        # 选中首帧 = 画布选中态（候选首位）；不在候选中时回退首位。
+        # 候选与选中槽都先归一化（自有 CDN 签名地址 → 站内相对路径）再比对，
+        # 同一张图的不同签名串归一化后是同一个地址，不会重复建资产。
+        candidates, candidate_mapping_ids = _normalize_asset_urls(image_candidates, with_mapping=True)
+        selected_first = _normalize_own_cdn_asset_url(
+            frame_assets.get('selected_first_frame') or '')[0]
         try:
-            selected_first_index = image_candidates.index(selected_first)
+            selected_first_index = candidates.index(selected_first)
         except ValueError:
             selected_first_index = 0
-        for fi, image_url in enumerate(image_candidates):
-            asset_id = StoryboardSceneAssetModel.create(scene_id, 'first_frame', result_url=image_url)
+        for fi, image_url in enumerate(candidates):
+            asset_id = StoryboardSceneAssetModel.create(
+                scene_id, 'first_frame',
+                result_url=image_url,
+                media_mapping_id=candidate_mapping_ids[fi],
+            )
             if fi == selected_first_index:
                 StoryboardSceneAssetModel.set_selected(scene_id, 'first_frame', asset_id)
-        last_frame = frame_assets.get('last_frame') or ''
+        last_frame, last_frame_mapping_id = _resolve_asset_url_and_mapping(
+            frame_assets.get('last_frame') or '')
         if last_frame:
-            asset_id = StoryboardSceneAssetModel.create(scene_id, 'last_frame', result_url=last_frame)
+            asset_id = StoryboardSceneAssetModel.create(
+                scene_id, 'last_frame',
+                result_url=last_frame,
+                media_mapping_id=last_frame_mapping_id,
+            )
             StoryboardSceneAssetModel.set_selected(scene_id, 'last_frame', asset_id)
-        for vi, video_url in enumerate(frame_assets.get('videos') or []):
-            asset_id = StoryboardSceneAssetModel.create(scene_id, 'video', result_url=video_url)
+        videos, video_mapping_ids = _normalize_asset_urls(
+            frame_assets.get('videos') or [], with_mapping=True)
+        for vi, video_url in enumerate(videos):
+            asset_id = StoryboardSceneAssetModel.create(
+                scene_id, 'video',
+                result_url=video_url,
+                media_mapping_id=video_mapping_ids[vi],
+            )
             if vi == 0:
                 StoryboardSceneAssetModel.set_selected(scene_id, 'video', asset_id)
         created += 1
@@ -479,16 +588,21 @@ def _parse_workflow_data(workflow) -> Dict:
 
 
 def _plan_scene_asset_sync(existing_rows: List[Dict], incoming: Dict) -> Dict:
-    """计算单个场景的画布→故事板同步计划（纯函数）。
+    """计算单个场景的画布→故事板同步计划（只读，不落库）。
 
     existing_rows: [{'id','asset_type','result_url'}]（result_url 需带 ai_tools
     兜底口径，见 list_storyboard_assets）；incoming: _build_parsed_data_from_frames
     产出的 frame_assets。只增不删：画布产物 URL 场景缺失时 INSERT；选中跟随
     画布（入口=从画布跳故事板，画布是最后操作端），仅画布有对应产物时覆盖。
+
+    比对口径是归一化后的地址：存量资产可能存着已过期的自有 CDN 签名地址，
+    画布节点存的是另一串签名，两者只有归一化成站内相对路径后才能匹配上，
+    否则同一张图会被当成新产物重复 INSERT。
     """
     seen: Dict[str, Dict[str, int]] = {}
     for row in existing_rows or []:
-        url = _relativize_asset_url(_usable_asset_url(row.get('result_url')))
+        url = _normalize_own_cdn_asset_url(
+            _relativize_asset_url(_usable_asset_url(row.get('result_url'))))[0]
         if url:
             seen.setdefault(str(row.get('asset_type') or ''), {})[url] = row.get('id')
 
@@ -500,19 +614,29 @@ def _plan_scene_asset_sync(existing_rows: List[Dict], incoming: Dict) -> Dict:
         'select_video': '',
         'select_last_frame': '',
     }
-    for url in incoming.get('image_candidates') or []:
-        if url and url not in seen.get('first_frame', {}):
-            plan['insert_first_frames'].append(url)
-    for url in incoming.get('videos') or []:
-        if url and url not in seen.get('video', {}):
-            plan['insert_videos'].append(url)
-    last_frame = incoming.get('last_frame') or ''
+
+    def _collect(asset_type: str, urls: Any, bucket_key: str) -> List[str]:
+        # 归一化后去重，并把已排入计划的地址记进 seen，避免同一张图重复 INSERT
+        normalized, _ = _normalize_asset_urls(urls)
+        bucket = seen.setdefault(asset_type, {})
+        for url in normalized:
+            if url in bucket:
+                continue
+            bucket[url] = None
+            plan[bucket_key].append(url)
+        return normalized
+
+    _collect('first_frame', incoming.get('image_candidates'), 'insert_first_frames')
+    videos = _collect('video', incoming.get('videos'), 'insert_videos')
+    last_frame = _normalize_own_cdn_asset_url(incoming.get('last_frame') or '')[0]
     if last_frame and last_frame not in seen.get('last_frame', {}):
+        seen.setdefault('last_frame', {})[last_frame] = None
         plan['insert_last_frames'].append(last_frame)
 
     # 选中跟随画布：画布有对应产物才覆盖故事板选中指针
-    plan['select_first_frame'] = incoming.get('selected_first_frame') or ''
-    plan['select_video'] = (incoming.get('videos') or [''])[0] or ''
+    plan['select_first_frame'] = _normalize_own_cdn_asset_url(
+        incoming.get('selected_first_frame') or '')[0]
+    plan['select_video'] = (videos or [''])[0] or ''
     plan['select_last_frame'] = last_frame
     return plan
 
@@ -555,7 +679,9 @@ def _sync_assets_to_existing_storyboard(storyboard_id: int, workflow) -> int:
         plan = _plan_scene_asset_sync(existing_by_scene.get(scene_id), incoming)
         url_to_id: Dict[str, Dict[str, int]] = {'first_frame': {}, 'video': {}, 'last_frame': {}}
         for row in existing_by_scene.get(scene_id) or []:
-            url = _relativize_asset_url(_usable_asset_url(row.get('result_url')))
+            # 与 _plan_scene_asset_sync 同一归一化口径，存量签名地址才能和画布产物对上
+            url = _normalize_own_cdn_asset_url(
+                _relativize_asset_url(_usable_asset_url(row.get('result_url'))))[0]
             if url and row.get('asset_type') in url_to_id:
                 url_to_id[row['asset_type']][url] = row.get('id')
 
@@ -565,8 +691,13 @@ def _sync_assets_to_existing_storyboard(storyboard_id: int, workflow) -> int:
             ('last_frame', plan['insert_last_frames']),
         ):
             for url in urls:
-                new_id = StoryboardSceneAssetModel.create(scene_id, asset_type, result_url=url)
-                url_to_id[asset_type][url] = new_id
+                stored_url, mapping_id = _resolve_asset_url_and_mapping(url)
+                new_id = StoryboardSceneAssetModel.create(
+                    scene_id, asset_type,
+                    result_url=stored_url,
+                    media_mapping_id=mapping_id,
+                )
+                url_to_id[asset_type][stored_url] = new_id
                 total_inserted += 1
 
         for asset_type, sel_url in (

@@ -872,3 +872,94 @@ def test_segment_starts_explicit_start_scene_wins():
     ]
     starts = _location_segment_start_ids(scenes)
     assert starts == {1: True, 2: True}
+
+
+def _patch_own_cdn(monkeypatch, mapping=None, known_paths=None):
+    """把自有 CDN 判定与映射查询打桩成无 DB 依赖。
+
+    known_paths: {local_path: mapping_id}，按路径返回映射；否则固定返回 mapping。
+    """
+    from api import storyboard_conversion as sc
+
+    monkeypatch.setattr(
+        sc.CDNUtil, 'is_cdn_url',
+        staticmethod(lambda url: 'cdntest.perseids.cn' in str(url)))
+    monkeypatch.setattr(
+        sc.MediaFileMappingModel, '_compute_local_path_hash',
+        staticmethod(lambda local_path: local_path))
+
+    def _fake_lookup(url_hash):
+        if known_paths is not None:
+            if url_hash not in known_paths:
+                return None
+            return SimpleNamespace(id=known_paths[url_hash], local_path=url_hash, cloud_path=url_hash)
+        return mapping
+
+    monkeypatch.setattr(
+        sc.MediaFileMappingModel, 'get_by_local_path_hash', staticmethod(_fake_lookup))
+    return sc
+
+
+def _mapping(local_path='upload/cache/a.png', mapping_id=14988):
+    return SimpleNamespace(id=mapping_id, local_path=local_path, cloud_path=local_path)
+
+
+def test_normalize_own_cdn_asset_url_relativizes_signed_url(monkeypatch):
+    """自有 CDN 签名地址落库前转为站内相对路径，并带回 media_mapping_id。"""
+    sc = _patch_own_cdn(monkeypatch, _mapping())
+
+    url = ('https://cdntest.perseids.cn/upload/cache/a.png'
+           '?e=1796885353&token=IAM-xxx:yyy=')
+    assert sc._normalize_own_cdn_asset_url(url) == ('/upload/cache/a.png', 14988)
+    # 已是相对路径：不再查 CDN 域名，但补回映射 id
+    assert sc._resolve_asset_url_and_mapping('/upload/cache/a.png') == ('/upload/cache/a.png', 14988)
+
+
+def test_normalize_own_cdn_asset_url_keeps_url_without_mapping(monkeypatch):
+    """查不到映射（文件没上传 CDN / 映射已删）时原样返回，不把可用地址改成 404。"""
+    sc = _patch_own_cdn(monkeypatch, None)
+
+    url = 'https://cdntest.perseids.cn/upload/cache/gone.png?e=1&token=x'
+    assert sc._normalize_own_cdn_asset_url(url) == (url, None)
+    # 映射存在但没有 cloud_path（未上传成功）同样保持原样
+    sc2 = _patch_own_cdn(monkeypatch, SimpleNamespace(id=1, local_path='upload/cache/a.png', cloud_path=None))
+    assert sc2._normalize_own_cdn_asset_url(
+        'https://cdntest.perseids.cn/upload/cache/a.png?e=1&token=x')[1] is None
+
+
+def test_normalize_own_cdn_asset_url_ignores_foreign_and_local_urls(monkeypatch):
+    """外站地址、本机地址、站内相对路径都不归一化（各有既有处理）。"""
+    sc = _patch_own_cdn(monkeypatch, _mapping())
+
+    assert sc._normalize_own_cdn_asset_url('https://example.com/a.png') == ('https://example.com/a.png', None)
+    assert sc._normalize_own_cdn_asset_url('http://127.0.0.1:13010/upload/a.png') == (
+        'http://127.0.0.1:13010/upload/a.png', None)
+    assert sc._normalize_own_cdn_asset_url('/upload/cache/a.png') == ('/upload/cache/a.png', None)
+
+
+def test_plan_scene_asset_sync_matches_expired_signed_url(monkeypatch):
+    """存量资产存着过期签名地址、画布存着另一串签名：归一化后同图不重复 INSERT。"""
+    sc = _patch_own_cdn(monkeypatch, known_paths={
+        'upload/cache/a.png': 11,
+        'upload/cache/b.png': 12,
+    })
+
+    existing = [{
+        'id': 11, 'asset_type': 'first_frame',
+        'result_url': 'https://cdntest.perseids.cn/upload/cache/a.png?e=100&token=old',
+    }]
+    incoming = {
+        'image_candidates': [
+            'https://cdntest.perseids.cn/upload/cache/a.png?e=200&token=new',
+            'https://cdntest.perseids.cn/upload/cache/b.png?e=200&token=new2',
+            # 同一张图的不同签名串归一化后是同一地址，不重复建资产
+            'https://cdntest.perseids.cn/upload/cache/b.png?e=201&token=new3',
+        ],
+        'selected_first_frame': 'https://cdntest.perseids.cn/upload/cache/b.png?e=200&token=new2',
+        'videos': [],
+        'last_frame': '',
+    }
+    plan = sc._plan_scene_asset_sync(existing, incoming)
+
+    assert plan['insert_first_frames'] == ['/upload/cache/b.png']
+    assert plan['select_first_frame'] == '/upload/cache/b.png'
