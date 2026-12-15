@@ -3,6 +3,8 @@
 契约：
 - 外部图片链接 / 裸磁盘路径 / 路径穿越 → 校验期即拒绝，错误文案指引用相对路径；
 - 本站 /upload/ 相对路径原样通过；任意 host 的绝对 /upload URL 剥域名归一化；
+- 归一化后保序去重：同一张图以「绝对 URL + 相对路径」重复出现时只保留一张
+  （2026-12-12 任务 88870）；
 - 归一化后的相对路径进入 /api/image-edit 请求的 ref_image_urls（host 无关落库形态）。
 """
 import os
@@ -65,7 +67,11 @@ class TestEditImageUploadOnly(unittest.TestCase):
         self.assertFalse(result['success'])
         self.assertIn('仅支持本站 /upload/', result['error'])
 
-    def test_relative_and_absolute_normalized_to_relative(self):
+    def _submit(self, image_url):
+        """提交一次 edit_image，返回 (工具返回值, httpx 调用记录)。
+
+        调用记录形如 {'url': 请求地址, 'data': 表单}。
+        """
         captured = {}
 
         def fake_post(url, data=None, **kwargs):
@@ -83,13 +89,18 @@ class TestEditImageUploadOnly(unittest.TestCase):
              patch.object(mcp_tool.httpx, 'post', side_effect=fake_post), \
              patch('model.GridImageTasksModel.get_by_task_key', lambda key: None), \
              patch('model.GridImageTasksModel.create', lambda **kwargs: None):
-            # 混合形态：LLM 拼造域名的绝对 URL + 相对路径（13572 事故形态）
             result = mcp_tool.edit_image(
                 user_id='8', world_id='1', auth_token='token-x',
-                prompt='把背景换成海滩',
-                image_url='https://api.ai-arts.com/upload/asset_library/55/asset_55_1b64.png, /upload/character/pic/abc.png, /upload/location/pic/room.png',
+                prompt='把背景换成海滩', image_url=image_url,
                 task_type=1,
             )
+        return result, captured
+
+    def test_relative_and_absolute_normalized_to_relative(self):
+        # 混合形态：LLM 拼造域名的绝对 URL + 相对路径（13572 事故形态）
+        result, captured = self._submit(
+            image_url='https://api.ai-arts.com/upload/asset_library/55/asset_55_1b64.png, /upload/character/pic/abc.png, /upload/location/pic/room.png',
+        )
 
         self.assertTrue(result['success'], result)
         self.assertEqual(
@@ -98,6 +109,25 @@ class TestEditImageUploadOnly(unittest.TestCase):
         )
         # 归一化后的相对路径直接请求本机静态路径（不再带域名）
         self.assertEqual(captured['url'], 'http://testserver/api/image-edit')
+
+    def test_duplicates_removed_after_normalization(self):
+        """2026-12-12 任务 88870：同一张图以「绝对 URL + 相对路径」重复出现，
+        归一化后是同一个地址，不得重复提交、不得占掉 10 张名额。"""
+        result, captured = self._submit(
+            image_url=(
+                'http://ailive.perseids.cn/upload/character/pic/a.png,'
+                '/upload/props/pic/b.png,'
+                '/upload/character/pic/a.png,'
+                'http://ailive.perseids.cn/upload/props/pic/b.png,'
+                '/upload/location/pic/room.png'
+            ),
+        )
+
+        self.assertTrue(result['success'], result)
+        self.assertEqual(
+            captured['data']['ref_image_urls'],
+            '/upload/character/pic/a.png,/upload/props/pic/b.png,/upload/location/pic/room.png',
+        )
 
 
 if __name__ == '__main__':

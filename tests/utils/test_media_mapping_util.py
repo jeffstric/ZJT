@@ -35,6 +35,8 @@ from utils.media_mapping_util import (
     ensure_entity_image_mapping,
     ensure_character_image_mapping,
     is_valid_entity_id,
+    dedupe_site_upload_image_urls,
+    site_upload_image_url_key,
 )
 
 
@@ -382,9 +384,57 @@ class TestUpsertKeepsLastInsertId(unittest.TestCase):
         self.assertEqual(len(blocks), 1, 'model/location.py 应恰好有一个 upsert SQL 块')
         self.assertIn(
             'id = LAST_INSERT_ID(id)', blocks[0],
-            'model/location.py 的更新分支缺少 id = LAST_INSERT_ID(id)，'
-            '更新已有行时 lastrowid 会是 0',
+            f'model/location.py 的更新分支缺少 id = LAST_INSERT_ID(id)，'
+            f'更新已有行时 lastrowid 会是 0',
         )
+
+
+class TestSiteUploadImageUrlDedupe(unittest.TestCase):
+    """同一张图的绝对 URL 与相对路径必须判同。
+
+    2026-12-12 任务 88870：故事板 Agent 强制注入的是带域名的绝对 URL，LLM 按工具
+    schema 回传的是 /upload/ 相对路径；按原字符串去重永不相等，6 张参考图整批翻倍。
+    """
+
+    def test_key_is_host_and_query_independent_for_site_uploads(self):
+        base = site_upload_image_url_key('/upload/character/pic/a.png')
+        self.assertEqual(base, '/upload/character/pic/a.png')
+        self.assertEqual(site_upload_image_url_key('http://ailive.perseids.cn/upload/character/pic/a.png'), base)
+        self.assertEqual(site_upload_image_url_key('https://cdn.test/upload/character/pic/a.png?sign=x'), base)
+        # LLM 少写前导斜杠 / 多写首尾空白
+        self.assertEqual(site_upload_image_url_key('  upload/character/pic/a.png  '), base)
+
+    def test_key_of_non_site_url_is_the_raw_text(self):
+        self.assertEqual(site_upload_image_url_key('https://cdn.test/role-a.png'), 'https://cdn.test/role-a.png')
+        self.assertEqual(site_upload_image_url_key('https://cdn.test/role-a.png?x=1'), 'https://cdn.test/role-a.png?x=1')
+        self.assertEqual(site_upload_image_url_key(None), '')
+        self.assertEqual(site_upload_image_url_key('   '), '')
+
+    def test_dedupe_keeps_order_and_first_form(self):
+        urls = [
+            'http://ailive.perseids.cn/upload/character/pic/a.png',
+            '/upload/props/pic/b.png',
+            'https://cdn.test/role-a.png',
+            '/upload/character/pic/a.png',                # 第 1 项的相对形态
+            'http://other.host/upload/props/pic/b.png',   # 第 2 项的绝对形态
+            'https://cdn.test/role-a.png',
+            '',
+            None,
+            '/upload/location/pic/c.png',
+        ]
+        self.assertEqual(
+            dedupe_site_upload_image_urls(urls),
+            [
+                'http://ailive.perseids.cn/upload/character/pic/a.png',
+                '/upload/props/pic/b.png',
+                'https://cdn.test/role-a.png',
+                '/upload/location/pic/c.png',
+            ],
+        )
+
+    def test_dedupe_returns_plain_list_for_empty_input(self):
+        self.assertEqual(dedupe_site_upload_image_urls([]), [])
+        self.assertEqual(dedupe_site_upload_image_urls(None), [])
 
 
 # 恢复 sys.modules

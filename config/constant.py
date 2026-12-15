@@ -323,6 +323,10 @@ VIDEO_BITRATE_MODE_EXTRA_CONFIG_KEY = "bitrate_mode"
 WEB_SEARCH_EXTRA_CONFIG_KEY = "web_search"
 # 计费前 ffprobe 探测单个参考视频时长的超时（秒）
 REFERENCE_VIDEO_DURATION_PROBE_TIMEOUT = 10
+# 图片编辑（/api/image-edit）单次任务的参考图张数上限（增强模型的多图输入上限）。
+# 先去重再截断：同一张图以绝对 / 相对两种形态重复出现时，重复项不得占名额
+# （2026-12-12 任务 88870：10 个名额里 4 个被重复图占掉）。
+IMAGE_EDIT_MAX_REFERENCE_IMAGES = 10
 
 # ===== 参考生视频角色音色注入（supports_voice_input 能力位门控）=====
 # 单次生成最多注入的角色音色参考音频数：受 MiniMax H3 LoadAudio 槽位硬上限（2）约束，

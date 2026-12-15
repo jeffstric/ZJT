@@ -199,6 +199,35 @@ video_workflow 画布的两条生视频提交路径——分镜节点逐个生�
 只由生图时的机位投影决定（描述侧禁用左右词见
 `docs/storyboard/spatial_3d_preview_repair.md` §15.2）。
 
+### 智能体路径参考图去重按归一化路径判同（2026-12-12 任务 88870）
+
+`StoryboardAgentImageToolExecutor` 把强制参考列表（`task.image_urls`）与 Agent 自己传的
+`edit_image.image_url` 合并后再提交。两者**判同必须按归一化后的本站路径**，不能按原字符串：
+
+| 来源 | 形态 | 产生位置 |
+|---|---|---|
+| 强制列表 | `http://<server.host>/upload/...`（绝对） | `api/storyboard.py::_normalize_storyboard_agent_reference_url` |
+| Agent 回传 | `/upload/...`（相对） | `edit_image` 工具 schema 明确要求「仅支持本站 /upload/ 相对路径，不要拼接域名」 |
+
+事故背景：2026-11-14 任务 13572 的修复把图片工具改成只收相对路径，但
+`merge_forced_reference_urls` 仍按原字符串去重，从此每次调用都是
+`final = forced + llm`（12 月日志 207/207 次）。88870 的 6 张参考图（角色 / 道具 / 场景 /
+当前首帧 / 前后分镜首帧）全部翻倍成 12 张，图例多出「图7是参考图……图12是参考图」；
+`/api/image-edit` 截断到 10 张后仍有 4 张重复进入生图模型。
+
+修复分三层，共用同一判同键 `utils/media_mapping_util.site_upload_image_url_key`
+（本站 `/upload/` 资源取归一化相对路径，与 host、query 无关；其余取原字符串）：
+
+- `merge_forced_reference_urls` / `build_legend_items_for_urls`：按归一化键去重、查表，
+  URL 与「参考图说明」保持一一对应；
+- `mcp_tool.edit_image`：归一化之后保序去重（`dedupe_site_upload_image_urls`）；
+- `/api/image-edit`：**先去重再截断**到 `IMAGE_EDIT_MAX_REFERENCE_IMAGES`——先截断会让
+  重复项占掉名额、挤掉排在后面的不同参考图。
+
+回归测试：`tests/services/test_storyboard_agent_image_tool.py`、
+`tests/script_writer_core/test_mcp_tool_edit_image_upload_only.py`、
+`tests/api/test_image_edit_reference_dedupe.py`、`tests/utils/test_media_mapping_util.py`。
+
 ## 代码入口
 
 当前复用 helper 位于 `services/storyboard_reference_prompt_service.py`：
@@ -215,7 +244,7 @@ video_workflow 画布的两条生视频提交路径——分镜节点逐个生�
 - `services/storyboard_agent_cli_service.py` 的 `scene_context()` / `_collect_reference_image_items`：每个 `【【】】` 独立查库（含新引用），生成 `reference_image_items`。
 - `generate_image()`：确定性 `join` 全部参考 URL 后调用 `edit_image`。
 - `/api/storyboard/scene/{scene_id}/ai-chat`：把 `reference_image_items` 与【参考图说明】注入智能体上下文；创建任务时把 URL 列表写入 `task.image_urls`。
-- `StoryboardAgentImageToolExecutor`：在 `edit_image` / 误用的 `generate_text_to_image` 边界强制注入全量参考 URL，并按最终 URL 顺序重写尾部「参考图说明」，同时追加画风/构图/画幅。
+- `StoryboardAgentImageToolExecutor`：在 `edit_image` / 误用的 `generate_text_to_image` 边界强制注入全量参考 URL（与 Agent 回传的 URL 按归一化路径去重），并按最终 URL 顺序重写尾部「参考图说明」，同时追加画风/构图/画幅。
 - 质量宫格：`StoryboardFirstFrameGridService._scene_reference_items`（spatial + tag fallback）。
 
 ## 与 video_workflow 分镜节点对齐点
