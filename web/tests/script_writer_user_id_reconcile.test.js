@@ -13,11 +13,11 @@ describe('script_writer wrong user_id and hide error', () => {
     const hideStart = source.indexOf('async function hideWorld');
     const hideBody = source.slice(hideStart, source.indexOf('async function restoreWorld'));
 
-    it('入口用登录身份替换错误 user_id，并去掉对方的 world_id', () => {
+    it('入口用登录身份替换错误 user_id，其余参数（world_id 等）原样保留', () => {
         expect(reconcileStart).toBeGreaterThan(-1);
         expect(reconcileBody).toContain('resolveLoggedInUserId');
         expect(reconcileBody).toContain("params.set('user_id', authUserId)");
-        expect(reconcileBody).toContain("params.delete('world_id')");
+        expect(reconcileBody).not.toContain("params.delete('world_id')");
         expect(reconcileBody).toContain('window.location.replace');
         expect(initBody).toContain('await reconcileScriptWriterUserId()');
         expect(initBody).toContain('return;');

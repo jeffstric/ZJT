@@ -456,7 +456,9 @@
         }
 
         // 分享链接或旧书签可能带上别人的 user_id。页面身份若继续用这个值，
-        // 后续世界/会话请求都会 403，用户停在当前页无法操作。入口处改成登录身份并刷新。
+        // 后续世界/会话请求都会 403，用户停在当前页无法操作。入口处改成登录身份并刷新；
+        // 其余参数（world_id/workflow_id 等）原样保留，分享带出的世界上下文不丢
+        //（无权访问该世界时页面会展示世界的真实错误，用户可自行切换）。
         async function reconcileScriptWriterUserId() {
             const authUserId = await resolveLoggedInUserId();
             if (!authUserId) return false;
@@ -464,10 +466,6 @@
             const urlUserId = (params.get('user_id') || '').trim();
             if (!isBlankUserId(urlUserId) && urlUserId === authUserId) return false;
             params.set('user_id', authUserId);
-            // 错误 user_id 搭配的 world_id 属于对方。留下会继续卡在无权操作的世界里。
-            if (!isBlankUserId(urlUserId)) {
-                params.delete('world_id');
-            }
             const qs = params.toString();
             window.location.replace(window.location.pathname + (qs ? `?${qs}` : ''));
             return true;
