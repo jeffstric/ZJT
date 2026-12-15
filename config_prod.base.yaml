@@ -252,7 +252,7 @@ llm:
     enable_thinking: true  # 是否启用思维链（默认开启，对齐 Qwen3.8 官方思考模式）
   vllm:
     enabled: false  # 是否启用 vLLM 本地推理服务
-    base_url: "http://192.168.10.191:8001"  # vLLM 服务地址（默认与 Ollama 同 GPU 机，8000 为主服务端口故用 8001；部署他机请修改）
+    base_url: "http://vllm-host:8000"  # vLLM 服务地址（占位默认值，生产部署须改为实际 vLLM 地址；原 qwen3.8:27b 实例已下线）
     # 模型参数配置（默认值对齐 Qwen3.8 官方思考模式推荐值）
     temperature: 1.0  # 温度参数 (0.0-2.0)
     top_p: 0.95  # 核采样概率 (0.0-1.0)

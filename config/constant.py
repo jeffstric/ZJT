@@ -4268,6 +4268,11 @@ DASHSCOPE_COMPATIBLE_MODE_SUFFIX = '/compatible-mode/v1'
 DASHSCOPE_API_V1_SUFFIX = '/api/v1'
 
 
+# vLLM 服务地址占位默认值：各环境部署时必须把 llm.vllm.base_url 配成实际地址。
+# 不内置任何一台机器的内网地址——该模型由多客户共用。
+VLLM_BASE_URL_DEFAULT = 'http://vllm-host:8000'
+
+
 # LLM 模型和供应商常量
 class LLMVendor:
     """LLM 供应商"""
@@ -4311,6 +4316,7 @@ class LLMModel:
         'OLLAMA_QWEN_3_6_35B': 'Ollama Qwen 3.6 35B',
         'OLLAMA_QWEN_3_8_27B': 'Ollama Qwen 3.8 27B',
         'VLLM_QWEN_3_8_27B': 'vLLM Qwen 3.8 27B',
+        'VLLM_QWEN_4_35B_A3B': 'vLLM Qwen4 35B A3B（NVFP4）',
         'DOUBAO_SEED_2_0_PRO': 'Doubao Seed 2.0 Pro',
         'DOUBAO_SEED_2_0_LITE': 'Doubao Seed 2.0 Lite',
         'GLM_5_3_FLASH': 'GLM 5.3 Flash（火山方舟 / 智谱 BigModel 双供应商）',
@@ -4342,6 +4348,11 @@ class LLMModel:
 
     # vLLM 模型（本地 vLLM 推理服务，复用同一 model 记录，按 vendor 区分）
     VLLM_QWEN_3_8_27B = 'qwen3.8:27b'
+
+    # vLLM Qwen4（自建 vLLM 0.3.x Docker 栈，NVFP4 权重 + DFlash2 投机解码）
+    # model 表友好名称 -> vLLM served-model-name（服务端 served 名带 NVFP4 后缀）
+    VLLM_QWEN_4_35B_A3B = 'qwen4-35b-a3b'
+    VLLM_QWEN_4_35B_A3B_SERVED = 'Qwen4-35B-A3B-NVFP4'
 
     # Doubao 模型
     DOUBAO_SEED_2_0_PRO = 'doubao-seed-2-0-pro'
@@ -4390,6 +4401,20 @@ class LLMModel:
         'xhigh': 'xhigh',
     }
 
+    # Qwen4 思考强度映射：前端 thinking_effort 值 -> 顶层 reasoning_effort。
+    # vLLM 0.34（reasoning parser=qwen4）只接受 none/low/high/xhigh：
+    # medium 会被 normalize_thinking_controls 拒绝（400），off 在 schema 层即 400。
+    # 前端沿用 low/medium/high 三档，这里保持强度单调：medium→high、high→xhigh。
+    QWEN4_REASONING_EFFORT_MAP = {
+        'low': 'low',
+        'medium': 'high',
+        'high': 'xhigh',
+        'xhigh': 'xhigh',
+    }
+    # Qwen4 关闭思考的唯一可用值：不下发参数时服务端仍会思考，
+    # 而 'off' 会被 schema 拒绝；实测 'none' → reasoning_tokens=0。
+    QWEN4_REASONING_EFFORT_DISABLED = 'none'
+
     # GLM-5.3 思考强度映射：前端 thinking_effort 值 -> 方舟 reasoning_effort。
     # GLM-5.3 始终启用思考（thinking.type 仅支持 enabled，默认即开，无法关闭），
     # reasoning_effort 仅支持 low/high/max（无 "medium"，默认 max）；前端沿用
@@ -4419,6 +4444,9 @@ VENDOR_ICONS = {
 # 模型前缀 -> 供应商映射（用于 LLMClientFactory 路由）
 MODEL_PREFIX_VENDOR_MAP = {
     'gemini': LLMVendor.JIEKOU,
+    # 'qwen4' 必须先于 'qwen'：前缀按插入序先命中先路由，
+    # 否则 qwen4-35b-a3b 会被 'qwen' 通配路由到阿里云百炼
+    'qwen4': LLMVendor.VLLM,  # 自建 vLLM 的 Qwen4-35B-A3B
     'qwen': LLMVendor.ALIYUN,
     'gpt': LLMVendor.ALIYUN,
     'claude': LLMVendor.CLAUDE,

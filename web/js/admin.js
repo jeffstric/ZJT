@@ -1135,7 +1135,7 @@ const AdminApp = {
                 loading: false,
                 saving: false,
                 ollama: { enabled: false, base_url: 'http://localhost:11434' },
-                vllm: { enabled: false, base_url: 'http://localhost:8001' },
+                vllm: { enabled: false, base_url: 'http://vllm-host:8000' },
             },
             billingAi: {
                 instruction: '',
