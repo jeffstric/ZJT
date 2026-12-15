@@ -874,6 +874,15 @@ DRIVER_ERROR_INPUT_INCOMPATIBLE = "INPUT_INCOMPATIBLE"
 # （AGENT_POWER_BUDGET_DEFAULT 已在文件顶部从 unified_config 导入）。
 PREF_WORLD_ID_GLOBAL = "_global"  # 用户级（非世界级）偏好使用的 sentinel world_id
 
+# 自动替换实现方价格差异上限（用户级开关，存 user_preferences.retry_price_tolerance）。
+# 语义：失败自动换供应商时，候选算力相对基准（任务首次提交所用实现方的算力）
+# 的差异百分比 <= 阈值才可选，超过的直接跳过；100 表示最多贵一倍。
+# 边界为防御性校验用：下限 100（用户口径"从 100% 起"），上限允许任意大数。
+RETRY_PRICE_TOLERANCE_MIN_PERCENT = 100
+RETRY_PRICE_TOLERANCE_MAX_PERCENT = 1_000_000
+# 未存过阈值时的默认值：开启开关即预填 130%（2026-12-15 用户拍板）
+RETRY_PRICE_TOLERANCE_DEFAULT_PERCENT = 130
+
 # ---------------------------------------------------------------------------
 # Agent 生成类工具统一注册表（单一数据源，新增/修改生成工具必须在此登记）
 #

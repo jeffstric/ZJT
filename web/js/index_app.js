@@ -199,6 +199,10 @@
       isCommunityEdition: false,
       isEditionLoaded: false,
       zjtTokenEnabled: false, // 管理员是否开启了智剧通Token
+      // 自动替换实现方价格差异上限（用户级开关，失败换供应商时限制价格差异）
+      retryPriceToleranceEnabled: false,
+      retryPriceToleranceThreshold: 130,
+      retryPriceToleranceSaving: false,
       // 创作偏好（剧本/营销世界默认 LLM + 生图；与 CLI media_pref 隔离）
       creationDefaultsLoading: false,
       creationDefaultsError: '',
@@ -1994,6 +1998,72 @@
 
         // 单独获取智剧通Token配置
         this.loadZjtTokenConfig();
+        // 单独获取自动替换供应商价格差异上限
+        this.loadRetryPriceTolerance();
+      },
+
+      async loadRetryPriceTolerance() {
+        try {
+          const response = await axios.get('/api/user/retry-price-tolerance', {
+            headers: {
+              'Authorization': `Bearer ${this.authToken}`
+            }
+          });
+          if (response.data.code === 0) {
+            const data = response.data.data || {};
+            this.retryPriceToleranceEnabled = !!data.enabled;
+            // 未存过阈值（null）时回退默认档 130
+            this.retryPriceToleranceThreshold = data.threshold || 130;
+          }
+        } catch (error) {
+          console.error('Load retry price tolerance error:', error);
+        }
+      },
+
+      async handleRetryPriceToleranceChange() {
+        if (this.retryPriceToleranceSaving) {
+          return;
+        }
+        this.userSettingsError = '';
+        this.userSettingsSuccess = '';
+        if (this.retryPriceToleranceEnabled) {
+          const threshold = Number(this.retryPriceToleranceThreshold);
+          if (!Number.isInteger(threshold) || threshold < 100) {
+            this.userSettingsError = '差异百分比必须是不小于 100 的整数';
+            return;
+          }
+          this.retryPriceToleranceThreshold = threshold;
+        }
+        this.retryPriceToleranceSaving = true;
+        const previousEnabled = !this.retryPriceToleranceEnabled;
+        try {
+          const response = await axios.put('/api/user/retry-price-tolerance', {
+            enabled: !!this.retryPriceToleranceEnabled,
+            threshold: Number(this.retryPriceToleranceThreshold) || 130
+          }, {
+            headers: {
+              'Authorization': `Bearer ${this.authToken}`
+            }
+          });
+          if (response.data.code === 0) {
+            const data = response.data.data || {};
+            this.retryPriceToleranceEnabled = !!data.enabled;
+            this.retryPriceToleranceThreshold = data.threshold || 130;
+            this.userSettingsSuccess = this.retryPriceToleranceEnabled
+              ? `已开启价格差异限制（最多贵 ${this.retryPriceToleranceThreshold}%）`
+              : '已关闭价格差异限制';
+            setTimeout(() => { this.userSettingsSuccess = ''; }, 2000);
+          } else {
+            this.userSettingsError = response.data.message || '保存失败';
+          }
+        } catch (error) {
+          // 保存失败时回滚开关状态，避免界面与服务器不一致
+          this.retryPriceToleranceEnabled = previousEnabled;
+          console.error('Save retry price tolerance error:', error);
+          this.userSettingsError = error?.response?.data?.detail || '保存失败，请重试';
+        } finally {
+          this.retryPriceToleranceSaving = false;
+        }
       },
 
       async loadZjtTokenConfig() {
