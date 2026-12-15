@@ -570,14 +570,12 @@ def build_composition_directive(
     if relation_lines:
         relation_segment = f"【人物与家具关系】{''.join(relation_lines)}"
 
-    # 门窗开闭状态：场景默认图里的门可能是开着的（照片与剧情时刻不同），
-    # 只说「以 3D 为准」模型无法判断。这里把「门板与门框共面=关闭」变成
-    # 明确文字，避免分镜1/3 等室内镜照抄照片里的敞开入户门。
     door_segment = ""
-    if not _scene_requests_open_door(scene_text):
-        door_lines = _closed_door_state_lines(stage_blocks)
-        if door_lines:
-            door_segment = "【门窗状态】" + "；".join(door_lines) + "。"
+    # 暂时停用：不可见门也会生成门状态描述，诱导生图模型将门搬入画面。
+    # if not _scene_requests_open_door(scene_text):
+    #     door_lines = _closed_door_state_lines(stage_blocks)
+    #     if door_lines:
+    #         door_segment = "【门窗状态】" + "；".join(door_lines) + "。"
 
     structure_lines = _space_structure_lines(stage_blocks)
     structure_segment = (

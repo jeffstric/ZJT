@@ -183,15 +183,15 @@ OPEN_DOOR_WORLD = (
 )
 
 
-def test_closed_door_emits_state_fact_even_if_scene_photo_is_open():
+def test_closed_door_state_fact_temporarily_disabled():
     directive, _, _ = build_directive_for_scene(
         SHOT_808, [CLOSED_DOOR_WORLD], tan_h=0.233,
         scene_text="程婉坐在桌前，朝门口看了一眼",
     )
     assert directive is not None
-    assert "【门窗状态】" in directive
-    assert "门板处于关闭状态" in directive
-    assert "场景参考照片只用于材质与色调" in directive
+    assert "【门窗状态】" not in directive
+    assert "门板处于关闭状态" not in directive
+    assert "场景参考照片只用于材质与色调" not in directive
 
 
 def test_open_door_geometry_does_not_emit_closed_fact():

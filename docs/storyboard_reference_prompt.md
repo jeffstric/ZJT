@@ -101,6 +101,10 @@ video_workflow 画布的两条生视频提交路径——分镜节点逐个生�
 
 ### 门窗条件句按需注入（2026-12-08）
 
+> 2026-12-14 临时停用门状态生成：`build_composition_directive` 中调用
+> `_closed_door_state_lines` 的逻辑已注释，当前构图指令不再生成 `【门窗状态】`，
+> 因此正常生图也不会触发下述门窗补充句。保留下文作为原逻辑与恢复参考。
+
 `REFERENCE_PRIORITY_WITH_3D` 里的门窗那句（56 字）已拆成独立常量
 `REFERENCE_PRIORITY_DOOR_NOTE`，**只在构图指令含 `【门窗状态】` 时才拼**。
 
