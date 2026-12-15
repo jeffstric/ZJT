@@ -835,3 +835,72 @@ def test_location_chain_includes_world_for_first_shot_of_segment(monkeypatch):
     )
     assert chain and chain[0] == world
     assert any("门板" in code for code in chain)
+
+
+def test_location_chain_stops_at_other_location_segment_head(monkeypatch):
+    """跨 location 的前镜即使带 startScene 也不得并入本镜链（段边界不可跨越）。
+
+    真机 2026-12-15 故事板158 分镜3：前镜分镜2 属于客厅且带
+    startScene('客厅')，回溯先判 startScene 把它整段当段首吞进链，门厅镜的
+    构图指令因此多出客厅的夏朋捷太太/爱莉丝与折扇。
+    """
+    import services.storyboard_agent_cli_service as agent_mod
+
+    foyer_world = "startScene('门厅');\nmakeStage('楼梯', 1.5, 0.3, 0.6, 0.1, {h: 0.18});"
+    monkeypatch.setattr(
+        agent_mod.LocationModel, "get_by_id",
+        lambda location_id: type("Loc", (), {"three_scene_code": foyer_world})(),
+    )
+    living_room_shot = {
+        "sort_order": 1.0,
+        "prompt_json": {
+            "location": {"id": 2},
+            "three_scene_code": (
+                "startScene('客厅');\n"
+                "makeStage('沙发', 1.7, 0.8, 0, 1.7, {h: 0.8});\n"
+                "makeActor('夏朋捷太太', -0.55, 1.5, {facing: 180});\n"
+                "makeActor('爱莉丝·夏朋捷', 0.55, 1.5, {facing: 180});"
+            ),
+        },
+    }
+    prompt = {
+        "location": {"id": 6},
+        "three_scene_code": (
+            "makeActor('约瑟夫.斯坦杰逊', 0.51, -0.35, {facing: 0});\n"
+            "setCamera(-1.9, 1.55, -1.7, 0.15, 1.25, 0.55, 45);"
+        ),
+    }
+    chain = agent_mod._compose_location_chain_for_scene(
+        {"sort_order": 2.0}, prompt, 2.0, [living_room_shot],
+    )
+    # 链头是本场景世界，客厅段的代码/演员/道具一律不得进链
+    assert chain == [foyer_world]
+    assert not any("夏朋捷太太" in code for code in chain)
+    assert not any("沙发" in code for code in chain)
+
+
+def test_location_chain_keeps_same_location_legacy_segment_head(monkeypatch):
+    """同 location 的旧数据段首（带 startScene）仍并入链，且不再加载 location world。"""
+    import services.storyboard_agent_cli_service as agent_mod
+
+    def _unexpected_world_load(location_id):
+        raise AssertionError("旧数据段首自带完整世界，不应再加载 location world")
+
+    monkeypatch.setattr(agent_mod.LocationModel, "get_by_id", _unexpected_world_load)
+    head_code = (
+        "startScene('门厅');\n"
+        "makeStage('楼梯', 1.5, 0.3, 0.6, 0.1, {h: 0.18});\n"
+        "makeActor('阿瑟·夏朋捷', -0.3, -1.1, {facing: 20});"
+    )
+    head_shot = {
+        "sort_order": 0.0,
+        "prompt_json": {"location": {"id": 6}, "three_scene_code": head_code},
+    }
+    prompt = {
+        "location": {"id": 6},
+        "three_scene_code": "setCamera(0.5, 1.55, 0.9, -0.1, 1.15, -1.1, 45);",
+    }
+    chain = agent_mod._compose_location_chain_for_scene(
+        {"sort_order": 1.0}, prompt, 1.0, [head_shot],
+    )
+    assert chain == [head_code]

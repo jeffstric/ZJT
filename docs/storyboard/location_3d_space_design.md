@@ -146,6 +146,21 @@ DDL 注释建议：
   链状态；并新增发布期诊断 `three_code_entity_not_in_segment`（本镜增量引用
   本段链上没创建过的实体 → warning）。详见
   `spatial_3d_preview_design.md` §23.5。
+- **生图链回溯同样不可跨越**（2026-12-15 补齐）：主仓
+  `services/storyboard_agent_cli_service.py::_compose_location_chain_for_scene`
+  向前回溯段链时**先判 `startScene`、后判 location 变更**——前镜属于**另一个
+  location** 且带 `startScene`（旧数据 / 段首未瘦身形态）时，它被当成「本镜的
+  段首」整段吞进链，同时因「段首含 startScene」跳过加载本场景世界。真机（故事板
+  158 分镜3，2026-12-15）：门厅镜的链头变成客厅段首镜（分镜2）的整段代码，构图
+  指令多出客厅的夏朋捷太太 / 爱莉丝两个角色与折扇、布景也整套换成客厅——而 3D
+  预览按 location 变更判段首，渲染的是门厅世界 + 2 个人偶，**文字指令与参考图互相
+  矛盾**（`shot_conformity` 经 `chain_codes_for_scene` 复用同一函数，审查的「文字
+  事实」同样被污染）。修复：回溯时**先判 location 变更（跨段 → 不并入、直接停）、
+  再判 `startScene`（同段旧数据段首 → 并入并停）**；世界加载条件不变（改后链头只
+  可能是「同段旧数据段首」或「本镜代码」，两种都对）。同 location 段首、location
+  缺失、无代码镜三类旧数据行为不变。回归：
+  `tests/services/test_quality_first_frame_three_split.py::test_location_chain_stops_at_other_location_segment_head`
+  与 `::test_location_chain_keeps_same_location_legacy_segment_head`。
 - **角色在场判定与定向补写（2026-12-10）**：段边界清空链之后还有一类缺口——
   「提示词点名、但本段链上根本没有这个角色」。`three_code_entity_not_in_segment`
   只报「代码里 `moveActor` 引用了本段没创建的角色」，回看复验只报「链上有但被

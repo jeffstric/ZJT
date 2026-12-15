@@ -637,3 +637,27 @@ WARNING。覆盖所有以成图为输入的 VL 链（审查/风格识别/剧本�
 `TestJpegStructureOk` / `TestMalformedJpegRepair`；端到端用真机文件 183 走真实
 压缩函数 + 真实火山 API 验证通过。存量畸形文件无需处理——修复发生在每次编码
 时，重跑审查即恢复。
+
+## 2026-12-15 补充：生图链回溯跨 location 串链（段边界判定顺序）
+
+现象：故事板158 分镜3（门厅）的生图提示词里出现「夏朋捷太太…、爱莉丝·夏朋捷…」
+两个本镜没有的角色，成图被画成 4 人，审查判 fail（机位反向）。
+
+根因：`services/shot_conformity/inputs.py::chain_codes_for_scene` 复用的
+`services/storyboard_agent_cli_service.py::_compose_location_chain_for_scene`
+在向前回溯段链时**先判 `startScene`、后判 location 变更**：前镜分镜2 属于**另一个
+location**（客厅）且带 `startScene('夏朋捷府邸客厅')`，于是被当成「本镜段首」整段
+吞进链，并因「段首含 startScene」跳过加载门厅世界——分镜3 的链头变成客厅段首镜的
+整段代码（客厅布景 + 两个演员 + 折扇）。审查的「文字事实」与生图提示词同源，因此
+同样带着这两个人，结论自然对不上 3D 参考图（预览按 location 变更判段首，只有 2 个
+人偶）。
+
+修复：回溯时先判 location 变更（跨段 → 不并入、直接停），再判 `startScene`（同段
+旧数据段首 → 并入并停）；世界加载条件不变。同 location 段首、location 缺失、无代码
+镜三类旧数据行为不变。修复后分镜3 链头=门厅世界、角色 2 人、布景 45 块，与 3D 预览
+一致。回归测试见 `tests/services/test_quality_first_frame_three_split.py`
+（跨 location 段首不得并入 / 同 location 旧数据段首仍并入）。
+
+存量数据不订正：历史 `ai_tools` 提示词不重算；受影响的镜因 3D 空间指纹
+（`space_fingerprint` = 合成链 + 本镜代码 + 3D 截图 URL）变化，`_is_stale` 判为过期，
+下次审查按修复后的链重算。
