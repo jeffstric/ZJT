@@ -319,6 +319,16 @@ def _compose_location_chain_for_scene(
     prompt_json.location.id 变更（新拆分产物口径）；world 读
     location.three_scene_code 作链头。旧数据（段首带 startScene）回溯到
     startScene 为止，replay 端 reset 语义自动归一，行为与旧全链等价。
+
+    段边界不可跨越（2026-12-15 修复）：回溯时**先判 location 变更、再判
+    startScene**。startScene 只在「同一个 location 段内」才代表本段段首；
+    跨 location 的前镜即便带 startScene，也只是「别的段的段首」，不得并入
+    本镜链——并入会让上一个场景的布景/演员/道具污染本镜构图指令（真机
+    2026-12-15 故事板158 分镜3：门厅镜把客厅段首镜的整段代码当链头，构图
+    指令多出两个客厅角色与折扇）。口径与读侧
+    api/storyboard.py::_build_location_segment_map、
+    three_code.location_segment_starts 对齐（段起点 = location 变更 ∪
+    startScene）。
     """
     def _prompt_of(row: Any) -> Dict[str, Any]:
         return _parse_json(_get_field(row, "prompt_json"), {}) or {}
@@ -332,7 +342,9 @@ def _compose_location_chain_for_scene(
     except (TypeError, ValueError):
         location_id = None
 
-    # 从本镜向前收集段内 codes（从近到远）
+    # 从本镜向前收集段内 codes（从近到远）。
+    # 判定顺序：location 变更（段边界）→ startScene（同段旧数据段首）。
+    # 反过来会让「别的段的段首」被当成「本镜的段首」整段吞进链。
     seg_codes_desc: List[str] = []
     prev_location_id = location_id
     for prior in sorted(
@@ -343,9 +355,6 @@ def _compose_location_chain_for_scene(
         prior_code = _code_of(prior)
         if not prior_code:
             continue
-        if SCENE_START_MARKER in prior_code:
-            seg_codes_desc.append(prior_code)
-            break
         prior_location_id = _scene_prompt_location_id(prior)
         if (
             location_id is not None
@@ -353,6 +362,11 @@ def _compose_location_chain_for_scene(
             and prior_location_id is not None
             and prior_location_id != prev_location_id
         ):
+            # 跨 location = 段边界：不并入、直接停，本镜按段首处理。
+            break
+        if SCENE_START_MARKER in prior_code:
+            # 同 location 的旧数据段首：并入并停（段首自带完整世界）。
+            seg_codes_desc.append(prior_code)
             break
         seg_codes_desc.append(prior_code)
         if prior_location_id is not None:
