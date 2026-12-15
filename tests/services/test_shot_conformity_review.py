@@ -22,30 +22,50 @@ from types import SimpleNamespace
 
 import pytest
 
-from enterprise.services.license.errors import LicenseAccessDenied
-from services.shot_conformity.constants import ShotConformityConstants as C
-from services.shot_conformity.constants import ShotConformityPrompts as P
-from services.shot_conformity import api as api_mod
-from services.shot_conformity import inputs as inputs_mod
-from services.shot_conformity import judge as judge_mod
-from services.shot_conformity import service as svc
-from services.shot_conformity import store as store_mod
-from services.shot_conformity.inputs import ReviewInputs
-from services.shot_conformity.judge import (
-    ReviewUnparsableError,
-    build_user_text,
-    judge_review,
-    parse_review,
-    plan_images,
+try:
+    from enterprise.services.license.errors import LicenseAccessDenied
+    from services.shot_conformity.constants import ShotConformityConstants as C
+    from services.shot_conformity.constants import ShotConformityPrompts as P
+    from services.shot_conformity import api as api_mod
+    from services.shot_conformity import inputs as inputs_mod
+    from services.shot_conformity import judge as judge_mod
+    from services.shot_conformity import service as svc
+    from services.shot_conformity import store as store_mod
+    from services.shot_conformity.inputs import ReviewInputs
+    from services.shot_conformity.judge import (
+        ReviewUnparsableError,
+        build_user_text,
+        judge_review,
+        parse_review,
+        plan_images,
+    )
+    from services.shot_conformity.service import (
+        get_generation_inputs,
+        get_shot_conformity,
+        list_storyboard_conformity,
+        review_shot_conformity,
+        spawn_shot_conformity_review,
+    )
+    from services.shot_conformity.store import EXTRA_KEY
+except ModuleNotFoundError as exc:
+    # CI 测试镜像不含 enterprise 包（社区仓 .gitignore 忽略该目录），而
+    # services/shot_conformity/__init__ → api.py 模块级 import 了它：缺包时上面
+    # 整组 import 都会 ModuleNotFoundError，unittest loader 把整模块记成
+    # _FailedTest（2026-12-15 CI 实测）。缺包时占位为 None 并整模块 skip（见下方
+    # pytestmark）；只兜「顶层 enterprise 缺失」，enterprise 存在但子模块/符号
+    # 缺失仍照常抛出，避免掩盖真实回归。
+    if exc.name != "enterprise":
+        raise
+    LicenseAccessDenied = C = P = api_mod = inputs_mod = judge_mod = svc = store_mod = None
+    ReviewInputs = ReviewUnparsableError = build_user_text = judge_review = None
+    parse_review = plan_images = EXTRA_KEY = None
+    get_generation_inputs = get_shot_conformity = list_storyboard_conformity = None
+    review_shot_conformity = spawn_shot_conformity_review = None
+
+_HAS_ENTERPRISE = LicenseAccessDenied is not None
+pytestmark = pytest.mark.skipif(
+    not _HAS_ENTERPRISE, reason="需要 enterprise 包（CI 测试镜像未提供）"
 )
-from services.shot_conformity.service import (
-    get_generation_inputs,
-    get_shot_conformity,
-    list_storyboard_conformity,
-    review_shot_conformity,
-    spawn_shot_conformity_review,
-)
-from services.shot_conformity.store import EXTRA_KEY
 
 VALID = {
     "verdict": "fail",
