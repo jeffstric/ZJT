@@ -11,7 +11,7 @@ OpenAI 兼容端点
   input=200000 / out=10000 / cache=100000（1 点算力 = 0.04 元）
 
 Revision ID: 20261215_add_qwen4_35b_a3b
-Revises: 20261211_create_spatial_3d_task
+Revises: 20261215_spatial_3d_active_key
 Create Date: 2026-12-15
 """
 from typing import Sequence, Union
@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 # revision identifiers, used by Alembic.
 # ⚠️ revision 长度必须 <= 32 字符 (alembic_version.version_num 为 varchar(32))
 revision: str = '20261215_add_qwen4_35b_a3b'
-down_revision: Union[str, None] = '20261211_create_spatial_3d_task'
+down_revision: Union[str, None] = '20261215_spatial_3d_active_key'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
