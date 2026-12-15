@@ -24,6 +24,9 @@ def _register_enterprise_spatial_provider(monkeypatch):
     import enterprise.services.license.runtime as license_runtime_module
 
     monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
+    # Provider.available 走 is_commercial_license_allowed（与 test_script_split_engine
+    # 一致）：只放行 require_commercial_license 时，provider 门控用例本机必红。
+    monkeypatch.setattr(license_runtime_module, "is_commercial_license_allowed", lambda: True)
     from services.storyboard_spatial.commercial_provider import (
         EnterpriseStoryboardSpatialProvider,
     )

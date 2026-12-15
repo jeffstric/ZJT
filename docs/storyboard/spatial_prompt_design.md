@@ -76,9 +76,18 @@
 ### P2 异步 3D 生成任务
 - 新表 `spatial_3d_task`（迁移 `no_177_20261211_create_spatial_3d_task.py`，
   head 单链）+ `model/spatial_3d_task.py`（模型末尾含 CREATE_TABLE_SQL）。
+  补迁移 `no_179_20261215_spatial_3d_active_key.py`：`active_key` 唯一索引
+  （`uk_spatial_3d_active_key`）落实「同板同时只允许一个活跃任务」——active_key
+  取 storyboard_id 字符串形态，进入终态置 NULL（唯一索引允许多个 NULL），
+  与 `script_split_task.active_key` 同一模式；存量同板多活跃任务在迁移内去重
+  （保留 id 最大的一条，其余置 failed/superseded）。
 - worker：`services/spatial_3d_task_service.py`——领取/续租/释放沿用
   script_split_task 模式；**一 tick 一镜**（段内串行的最简形态：上一镜代码写回
   后才生成下一镜）；进度逐镜落库，崩溃后下个 tick 续跑。
+- 领取契约：queued **与 running 中间态**都可领取（租约未持有/已过期，
+  `lease_until IS NULL OR < NOW()`），候选在事务内 `FOR UPDATE` 取
+  （2026-12-15 复核：曾只认 queued 且无行锁，导致多镜任务推进一镜后永久停在
+  「running 1/N」，并发 tick 还可能双领同一镜重复生成）。
 - 生成调用复用补建链路：企业包 `shot_three_scene_generate.supplement_scene_three_scene`
   扩展 `write_back` / `spatial_prompt` / `prompt_suffix` 参数——**不读叙事字段**，
   空间意图只来自 `spatial_prompt`（回退：场景自身 spatial_prompt，再退叙事）。
@@ -90,7 +99,9 @@
   `location_diagnostics[spatial_intent_unmet]` 并保留最后一版代码。
 - 写回保护：`StoryboardSceneModel.patch_prompt_json_if_unchanged`——存在性 +
   `update_at` 快照（任务创建时逐镜记录）+ `location_diagnostics` 重算 +
-  `video_prompt` 派生空间段补写，单条原子 SQL。
+  `video_prompt` 派生空间段补写，单条原子 SQL（`WHERE id = %s AND update_at = %s`，
+  参数与占位符同序；2026-12-15 复核修正了曾写反的参数顺序——写反时有快照的
+  写回恒不匹配、恒报 scene_modified）。
 - 失败处理：单镜重试 `SHOT_MAX_ATTEMPTS`；仍失败留空 + 诊断；用户可点
   「重新生成 3D」（`POST /scene/{id}/regenerate-three-scene`，输入自动改为
   分镜自身的 `spatial_prompt`）。

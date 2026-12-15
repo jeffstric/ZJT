@@ -1150,10 +1150,20 @@ def _module_level_include_args(source: str):
     return names
 
 
+_TAG_WINDOW_LINES = 20
+
+
 def _has_tag_before(source: str, needle: str) -> bool:
-    """挂点行上方 400 字符内带 [shot-conformity] 标记（摘除模块时按标记删行）。"""
+    """挂点行上方若干行内带 [shot-conformity] 标记（摘除模块时按标记删行）。
+
+    按行窗口而非字符窗口判定：标记与挂点之间夹着说明性注释，注释一扩写字符
+    窗口就失效（2026-12-15 复核：标记就在挂点上方 9 行，字符距离已超 400）。
+    """
     position = source.find(needle)
-    return position >= 0 and "[shot-conformity]" in source[max(0, position - 400): position]
+    if position < 0:
+        return False
+    lines = source[:position].splitlines()
+    return any("[shot-conformity]" in line for line in lines[-_TAG_WINDOW_LINES:])
 
 
 def test_spawn_hooks_present_in_existing_code():

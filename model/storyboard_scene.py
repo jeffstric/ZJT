@@ -379,8 +379,10 @@ class StoryboardSceneModel:
         if last_modified_user_id is not None:
             set_clauses.append("last_modified_user_id = %s")
             params.append(int(last_modified_user_id))
-        params.append(expected_update_at)
+        # WHERE 占位符顺序是 id → update_at，参数必须同序（曾写反：有快照时
+        # WHERE 永不匹配，写回恒报 scene_modified；2026-12-15 复核修复）
         params.append(int(record_id))
+        params.append(expected_update_at)
         sql = (
             "UPDATE storyboard_scene SET " + ", ".join(set_clauses)
             + " WHERE id = %s AND update_at = %s"
