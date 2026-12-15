@@ -18,9 +18,6 @@
  *   行并保存（three.js 代码是机位唯一真源，纯函数见 spatial_camera_edit.js）。
  *   prompt_json.three_scene_code_initial 是打开编辑前的初始代码，机位保存
  *   不覆盖它；「返回初始」把 three_scene_code 写回这份并重放；
- * - 「生成参考图」按钮按本镜机位渲染空间快照并落库
- *   prompt_json.spatial_reference_image（渲染/上传链路见 spatial_snapshot.js），
- *   生成分镜图时作为构图/站位参考注入；
  * - 存量分镜只有结构化 spatial_layout（旧 JSON 方案）时回退确定性渲染，
  *   不开放机位编辑。同一故事板另有分镜带代码而本镜没有的（拆分漏写），在
  *   分镜卡与弹窗里明确标出「缺 3D 空间代码」，不让示意图被当成真实 3D 空间
@@ -48,6 +45,13 @@ import {
     sameSetCamera,
 } from './spatial_camera_edit.js';
 import { ensureMannequinTemplate, getReadyMannequinTemplate, buildGlbMannequin } from './spatial_mannequin_glb.js';
+import {
+    ACTOR_PALETTE,
+    actorColorCss,
+    actorColorName,
+    assignActorColors,
+    pickFallbackColor,
+} from './spatial_actor_palette.js';
 // [shot-conformity] 独立模块挂点：「审查成图」按钮、结论面板、机位保存后对账
 import { mountShotConformityPanel, reviewShotConformity, syncShotConformity } from './shot_conformity.js';
 
@@ -74,11 +78,7 @@ const COLORS = {
     camera: 0xf76f5e,
     prevCamera: 0x8b5cf6,
     stage: 0x9aa7b8,
-    actorA: 0x4f8ef7,
-    actorB: 0xe8915a,
-    actorC: 0x34c38f,
 };
-const ACTOR_PALETTE = [COLORS.actorA, COLORS.actorB, COLORS.actorC, 0xb57de8, 0xe8b34d];
 
 // ============ 模块状态 ============
 
@@ -86,6 +86,8 @@ let threeLoading = null;       // Promise<THREE> 单例
 let previewCache = null;       // { storyboardId, previews: [] }
 let activePreview = null;      // 当前打开的预览会话（见 openSpatial3dPreview）
 let openingPreview = false;    // 打开进行中（activePreview 赋值晚于多个 await，双击防重入用，见 openSpatial3dPreview）
+let actorColorMap = null;      // Map<角色名, {index, hex, colorName}>（当前故事板，见 applyActorColors）
+let actorColorWarnings = [];   // 配色告警（单镜角色数超过色板容量等）
 
 // ============ 数据获取 ============
 
@@ -263,8 +265,20 @@ export async function fetchSpatialPreviews(storyboardId, { forceRefresh = false 
     }
     fillPreviewSceneDesc(previews);
     markMissingThreeCode(previews);
+    applyActorColors(previews);
     previewCache = { storyboardId: String(storyboardId), previews };
     return previews;
+}
+
+/**
+ * 预扫描当前故事板全部镜头，按角色名固定分配人偶颜色（同镜不撞色、跨镜同色）。
+ * 预览弹窗、空间参考图快照、顶视图抓拍都走 fetchSpatialPreviews + replayToIndex，
+ * 因此共用这一份映射——3D 空间参考图里的颜色全片一致。
+ */
+function applyActorColors(previews) {
+    const { colors, warnings } = assignActorColors(previews);
+    actorColorMap = colors;
+    actorColorWarnings = warnings;
 }
 
 /** 接口没带 scene_desc 时，用当前故事板里该镜的画面描述补上。预览不从这段文字猜握持或机位。 */
@@ -286,6 +300,8 @@ function fillPreviewSceneDesc(previews) {
 /** 前端手动更新过 spatial 数据后可调用，使下次打开重新拉取。 */
 export function invalidateSpatialPreviewCache() {
     previewCache = null;
+    actorColorMap = null;
+    actorColorWarnings = [];
 }
 
 // ============ three.js 懒加载 ============
@@ -378,9 +394,12 @@ function disposeGlbSafe(object) {
  * ctx.actors[name] 指向它）。
  */
 function rebuildActorOnBendChange(ctx, THREE, name, group, pose) {
-    const bendNext = resolvePose(pose).bend;
+    const kindNext = resolvePose(pose).kind;
     if (!group || !group.userData.isGlbMannequin) return group;
-    if (bendNext === group.userData.bendApplied) return group;
+    // 站/蹲/坐任意两档互切都要重建（旧实现只比 bend，站↔坐不会重建）
+    const kindApplied = group.userData.poseKind
+        || (group.userData.bendApplied ? 'crouch' : 'stand');
+    if (kindNext === kindApplied) return group;
     const color = Number(group.userData.actorColor) || ACTOR_PALETTE[0];
     const position = group.position.clone();
     const rotationY = group.rotation ? group.rotation.y : 0;
@@ -389,7 +408,8 @@ function rebuildActorOnBendChange(ctx, THREE, name, group, pose) {
     const rebuilt = buildPreviewMannequin(THREE, color, String(name), 0, pose);
     rebuilt.position.copy(position);
     rebuilt.rotation.y = rotationY;
-    rebuilt.userData.bendApplied = bendNext;
+    rebuilt.userData.bendApplied = kindNext === 'crouch';
+    rebuilt.userData.poseKind = kindNext;
     rebuilt.userData.actorColor = color;
     ctx.root.add(rebuilt);
     ctx.actors[name] = rebuilt;
@@ -550,11 +570,13 @@ function buildPreviewMannequin(THREE, color, name, facing, pose) {
     const template = getReadyMannequinTemplate();
     if (template) {
         try {
+            // 归一为 GLB 构建器认识的姿态名：''=站 / crouch=蹲 / sit=坐
+            const kind = resolvePose(pose).kind;
             return buildGlbMannequin(template, {
                 color,
                 name,
                 facing,
-                pose: resolvePose(pose).bend ? 'crouch' : '',
+                pose: kind === 'stand' ? '' : kind,
                 makeLabel: (text) => makeLabel(THREE, text),
             });
         } catch (error) {
@@ -740,9 +762,12 @@ export function previewAspect() {
  * 创建一次重放会话：root 承载世界对象，registries 是暴露给代码的
  * actors/props/stage 对象表，shotCamera 是本镜相机（画中画取景器使用）。
  * helper 集合与 LLM prompt 契约（llm/script_parser.py THREE_SCENE_CODE_REQUIREMENTS）
- * 一一对应，两端需同步修改。
+ * 一一对应，两端需同步修改（makeActor 只接受 facing/pose，color 由 actorColors 决定）。
+ *
+ * actorColors：Map<角色名, {index, hex, colorName}>，默认取模块级映射
+ * （fetchSpatialPreviews 时由 assignActorColors 预扫描全部分镜得到）。
  */
-function createReplayContext(THREE, aspect) {
+function createReplayContext(THREE, aspect, actorColors = actorColorMap) {
     const ar = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
     const ctx = {
         THREE,
@@ -757,7 +782,6 @@ function createReplayContext(THREE, aspect) {
         shotCamera: new THREE.PerspectiveCamera(50, ar, 0.05, 200),
         cameraInfo: null,       // setCamera 记录 {eye, target, fov}
         sceneLabel: '',
-        actorColorIndex: 0,
         replayErrors: [],
         replayWarnings: [],    // 隐式创建等容错动作（不中断，但要可见）
         propShapeNotes: [],
@@ -808,7 +832,6 @@ function createReplayContext(THREE, aspect) {
             for (const key of Object.keys(ctx.stage)) delete ctx.stage[key];
             for (const key of Object.keys(ctx.anchors)) delete ctx.anchors[key];
             ctx.sceneLabel = String(label || '');
-            ctx.actorColorIndex = 0;
             ctx.propShapeNotes.length = 0;
             const grid = new THREE.GridHelper(12, 24, 0xcbd5e1, 0xe5eaf1);
             ctx.root.add(grid);
@@ -842,13 +865,17 @@ function createReplayContext(THREE, aspect) {
             return mesh;
         },
         makeActor(name, x = 0, z = 0, options = {}) {
-            const color = Number(options.color != null
-                ? options.color
-                : ACTOR_PALETTE[ctx.actorColorIndex++ % ACTOR_PALETTE.length]);
+            // 颜色只认「角色名 → 颜色」映射（同名跨镜同色、同镜不撞色）；
+            // LLM 显式传的 color 一律忽略——颜色只有这一个真源。
+            const assigned = actorColors && actorColors.get(String(name));
+            const color = assigned
+                ? assigned.hex
+                : pickFallbackColor(Object.values(ctx.actors).map((group) => group.userData.actorColor));
             const group = buildPreviewMannequin(THREE, color, String(name), Number(options.facing) || 0, options.pose);
             group.position.set(x, 0, z);
             applyPose(group, options.pose);
             group.userData.bendApplied = resolvePose(options.pose).bend;
+            group.userData.poseKind = resolvePose(options.pose).kind;
             group.userData.actorColor = color;
             // 一个角色在场景里只能有一个实例。段首的 startScene 被世界上提
             // 剥离后，同 location 的新段仍会重放旧链；此时段首再次 makeActor
@@ -941,6 +968,7 @@ function createReplayContext(THREE, aspect) {
             if (options.pose != null) {
                 applyPose(group, options.pose);
                 group.userData.bendApplied = resolvePose(options.pose).bend;
+                group.userData.poseKind = resolvePose(options.pose).kind;
                 ctx.actorPoses[name] = options.pose;
             } else {
                 applyPose(group, ctx.actorPoses[name]);
@@ -1031,20 +1059,22 @@ export function resolvePose(pose) {
     const numeric = Number(text);
     if (text !== '' && Number.isFinite(numeric)) {
         const scaleY = Math.min(1.2, Math.max(0.4, numeric));
+        const kind = scaleY <= 0.58 ? 'sit' : (scaleY <= 0.7 ? 'crouch' : 'stand');
         return {
             scaleY,
             scaleXZ: scaleY < 0.9 ? (scaleY <= 0.58 ? 1.18 : 1.15) : 1,
-            bend: scaleY <= 0.7 && scaleY > 0.58,
+            bend: kind === 'crouch',
+            kind,
         };
     }
     const key = text.toLowerCase();
     if (key === '蹲' || key === '蹲姿' || key === 'crouch') {
-        return { scaleY: 0.62, scaleXZ: 1.15, bend: true };
+        return { scaleY: 0.62, scaleXZ: 1.15, bend: true, kind: 'crouch' };
     }
     if (key === '坐' || key === '坐姿' || key === 'sit') {
-        return { scaleY: 0.55, scaleXZ: 1.18, bend: false };
+        return { scaleY: 0.55, scaleXZ: 1.18, bend: false, kind: 'sit' };
     }
-    return { scaleY: 1, scaleXZ: 1, bend: false };
+    return { scaleY: 1, scaleXZ: 1, bend: false, kind: 'stand' };
 }
 
 function assignHold(group, actorName, hand) {
@@ -1665,16 +1695,19 @@ function toThree(pos) {
     return { x: x * SCALE, y: (z || 0) * SCALE, z: -(y || 0) * SCALE };
 }
 
-function entityColor(entity) {
+/** 存量 JSON 实体取色：道具固定绿；角色按名字取固定色（映射缺失时回退可见性色）。 */
+function entityColor(entity, actorColors = actorColorMap) {
     if (entity.kind === 'prop') return COLORS.prop;
+    const assigned = actorColors && actorColors.get(String(entity.name || entity.id || ''));
+    if (assigned) return assigned.hex;
     const key = String(entity.visibility || 'visible').toLowerCase();
     if (COLORS[key] !== undefined) return COLORS[key];
     return COLORS.visible;
 }
 
-function makeEntityMesh(THREE, entity) {
+function makeEntityMesh(THREE, entity, actorColors = actorColorMap) {
     const group = new THREE.Group();
-    const color = entityColor(entity);
+    const color = entityColor(entity, actorColors);
     const isProp = entity.kind === 'prop';
     const opacity = String(entity.visibility || '').toLowerCase() === 'offscreen' ? 0.38 : 0.92;
 
@@ -1706,6 +1739,7 @@ function makeEntityMesh(THREE, entity) {
             : propShape === 'box' ? 0.36 : 0.55)
         : 1.5;
     group.add(label);
+    if (!isProp) group.userData.actorColor = color;
     return group;
 }
 
@@ -1758,7 +1792,7 @@ export function makeAnchorGizmo(THREE, name, anchorInfo) {
 }
 
 /** 按后端 three_scene JSON 构建 three.js 场景内容（不含灯光与观察相机）。 */
-function buildWorldGroup(THREE, threeScene) {
+function buildWorldGroup(THREE, threeScene, actorColors = actorColorMap) {
     const group = new THREE.Group();
 
     const grid = new THREE.GridHelper(SCALE * 2.4, 24, 0xcbd5e1, 0xe5eaf1);
@@ -1782,7 +1816,7 @@ function buildWorldGroup(THREE, threeScene) {
     for (const entity of threeScene.entities || []) {
         const pos = toThree(entity.position);
         if (!pos) continue;
-        const mesh = makeEntityMesh(THREE, entity);
+        const mesh = makeEntityMesh(THREE, entity, actorColors);
         mesh.position.set(pos.x, pos.y, pos.z);
         group.add(mesh);
     }
@@ -1820,7 +1854,6 @@ function previewShellHtml() {
                         <button type="button" class="btn-ghost" data-spatial3d-next>下一镜 ›</button>
                         <button type="button" class="btn-ghost spatial3d-initial-btn" data-spatial3d-initial hidden title="恢复到本镜最初保存的 3D 布局">返回初始</button>
                         <button type="button" class="btn-ghost spatial3d-regen-btn" data-spatial3d-regen hidden title="按本镜画面与场景世界重新生成 3D 空间代码（覆盖现有站位/机位）">重新生成3D场景</button>
-                        <button type="button" class="btn-ghost spatial3d-snapshot-btn" data-spatial3d-snapshot hidden>生成参考图</button>
                         <button type="button" class="btn-ghost spatial3d-conformity-btn" data-spatial3d-conformity-review hidden>审查成图</button>
                     </div>
                     <button type="button" class="spatial3d-close" data-spatial3d-close aria-label="关闭">×</button>
@@ -1829,6 +1862,8 @@ function previewShellHtml() {
                     <div class="spatial3d-loading" data-spatial3d-loading>正在加载 3D 引擎…</div>
                     <div class="spatial3d-missing-code" data-spatial3d-missing-code hidden role="note"></div>
                     <div class="spatial3d-prop-tip" data-spatial3d-prop-tip hidden></div>
+                    <div class="spatial3d-compass" data-spatial3d-compass
+                        title="空间方位球：北=+Z、东=+X、上=+Y（对话调整的方位口径，随视角旋转）"></div>
                     <div class="spatial3d-credit" title="Mannequin model: &quot;UE5 Male Mannequin - Manny - Web Ready&quot; by sketchpunk (sketchfab.com/sketchpunk) — CC-BY 4.0">人偶模型 Manny © sketchpunk · CC-BY 4.0</div>
                     <div class="spatial3d-pip-frame" data-spatial3d-pip hidden>
                         <span>镜头视角（本镜 setCamera）</span>
@@ -1842,7 +1877,7 @@ function previewShellHtml() {
                         </div>
                         <div class="spatial3d-chatbar-row">
                             <input type="text" data-spatial3d-chat-input
-                                placeholder="对话调整机位/站位，如：把机位移到角色正面、让张三站到李四左边"
+                                placeholder="对话调整机位/站位/姿态，如：把机位移到角色正面、让张三蹲下、李四坐到桌边"
                                 maxlength="300">
                             <button type="button" class="spatial3d-chat-send" data-spatial3d-chat-send>发送</button>
                         </div>
@@ -1855,14 +1890,7 @@ function previewShellHtml() {
                     <section class="spatial3d-section" data-spatial3d-code hidden></section>
                     <section class="spatial3d-section" data-spatial3d-conformity hidden></section>
                     <section class="spatial3d-section" data-spatial3d-diagnostics></section>
-                    <section class="spatial3d-legend">
-                        <span><i style="background:#4f8ef7"></i>角色</span>
-                        <span><i style="background:#34c38f"></i>道具</span>
-                        <span><i style="background:#9aa7b8"></i>场景体块</span>
-                        <span><i style="background:#f76f5e"></i>机位</span>
-                        <span><i style="background:#8b5cf6"></i>上一镜机位</span>
-                        <span><i class="is-focus"></i>焦点</span>
-                    </section>
+                    <section class="spatial3d-legend" data-spatial3d-legend></section>
                 </aside>
             </div>
         </div>`;
@@ -1873,8 +1901,12 @@ function entitiesHtml(preview, replayCtx) {
         const rows = [];
         for (const [name, group] of Object.entries(replayCtx.actors)) {
             const p = group.position;
+            const color = Number(group.userData.actorColor);
+            const swatch = Number.isFinite(color)
+                ? `<i class="spatial3d-swatch" style="background:${actorColorCss(color)}"></i>`
+                : '';
             rows.push(`<li>
-                <span class="spatial3d-entity-name">${escapeHtml(name)}（角色）</span>
+                <span class="spatial3d-entity-name">${swatch}${escapeHtml(name)}（角色）</span>
                 <span class="spatial3d-entity-meta"><span>站位 x=${p.x.toFixed(2)}, z=${p.z.toFixed(2)}</span></span>
             </li>`);
         }
@@ -1912,6 +1944,39 @@ function entitiesHtml(preview, replayCtx) {
     return `<h4>空间实体</h4><ul class="spatial3d-entity-list">${rows}</ul>`;
 }
 
+/**
+ * 侧栏图例：当前镜每个角色的色块 + 色名 + 角色名（3D 空间参考图按颜色区分
+ * 角色时对照用），外加道具/场景体块/机位/上一镜机位/焦点的固定色块。
+ * 角色色只读重放结果（userData.actorColor），不重新计算。
+ */
+function legendHtml(preview, replayCtx) {
+    const actors = [];
+    if (replayCtx) {
+        for (const [name, group] of Object.entries(replayCtx.actors)) {
+            actors.push({ name: String(name), color: Number(group.userData.actorColor) });
+        }
+    } else {
+        for (const entity of (preview.three_scene && preview.three_scene.entities) || []) {
+            if (!entity || entity.kind === 'prop') continue;
+            actors.push({
+                name: String(entity.name || entity.id || '?'),
+                color: entityColor(entity),
+            });
+        }
+    }
+    const actorItems = actors.map(({ name, color }) => {
+        const colorName = actorColorName(color);
+        const text = colorName ? `${colorName}·${name}` : name;
+        return `<span><i style="background:${actorColorCss(color)}"></i>${escapeHtml(text)}</span>`;
+    }).join('');
+    return `${actorItems || '<span><i style="background:#94a3b8"></i>无角色</span>'}
+        <span><i style="background:${actorColorCss(COLORS.prop)}"></i>道具</span>
+        <span><i style="background:${actorColorCss(COLORS.stage)}"></i>场景体块</span>
+        <span><i style="background:${actorColorCss(COLORS.camera)}"></i>机位</span>
+        <span><i style="background:${actorColorCss(COLORS.prevCamera)}"></i>上一镜机位</span>
+        <span><i class="is-focus"></i>焦点</span>`;
+}
+
 function codeHtml(preview, chainStart, chainLength, total) {
     const code = (preview.three_scene && preview.three_scene.code) || '';
     const isStart = preview.three_scene && preview.three_scene.is_sequence_start;
@@ -1937,7 +2002,7 @@ const DIAG_LABELS = {
     three_actor_fill_failed: '补写失败',
 };
 
-export function diagnosticsHtml(preview, replayCtx, cameraDiag) {
+export function diagnosticsHtml(preview, replayCtx, cameraDiag, colorWarnings = []) {
     const diags = [...(preview.three_scene && preview.three_scene.diagnostics) || []];
     if (preview.missing_three_code) {
         diags.unshift({
@@ -1949,6 +2014,9 @@ export function diagnosticsHtml(preview, replayCtx, cameraDiag) {
     if (cameraDiag) {
         // 空镜诊断（LLM 产出的机位与站位矛盾，前端重放后校验，见 §8 已知边界）
         diags.unshift({ severity: 'warning', message: cameraDiag });
+    }
+    for (const message of colorWarnings || []) {
+        diags.push({ severity: 'warning', message: `配色：${message}` });
     }
     for (const err of (replayCtx && replayCtx.replayErrors) || []) {
         diags.push({
@@ -2033,7 +2101,6 @@ class Spatial3dSession {
         this._viewingShot = false;     // 主视图正对准本镜 setCamera，拖动后变为自由观察
         this.camDirty = false;         // 机位已改、待保存
         this.camBusy = false;          // 对话改机位请求进行中
-        this._snapshotBusy = false;    // 空间参考图生成进行中
         this._saveTimer = 0;
         this._saveQueue = Promise.resolve(); // 同一分镜的提示词写入按顺序落库
 
@@ -2052,9 +2119,9 @@ class Spatial3dSession {
             entities: this.overlay.querySelector('[data-spatial3d-entities]'),
             code: this.overlay.querySelector('[data-spatial3d-code]'),
             diagnostics: this.overlay.querySelector('[data-spatial3d-diagnostics]'),
+            legend: this.overlay.querySelector('[data-spatial3d-legend]'),
             prev: this.overlay.querySelector('[data-spatial3d-prev]'),
             next: this.overlay.querySelector('[data-spatial3d-next]'),
-            snapshotBtn: this.overlay.querySelector('[data-spatial3d-snapshot]'),
             regenBtn: this.overlay.querySelector('[data-spatial3d-regen]'),
             initialBtn: this.overlay.querySelector('[data-spatial3d-initial]'),
             conformityBtn: this.overlay.querySelector('[data-spatial3d-conformity-review]'),
@@ -2066,6 +2133,7 @@ class Spatial3dSession {
             chatModel: this.overlay.querySelector('[data-spatial3d-chat-model]'),
             chatNote: this.overlay.querySelector('[data-spatial3d-chat-note]'),
             propTip: this.overlay.querySelector('[data-spatial3d-prop-tip]'),
+            compass: this.overlay.querySelector('[data-spatial3d-compass]'),
         };
         this.el.missingCode.textContent = MISSING_THREE_CODE_NOTICE;
 
@@ -2107,7 +2175,6 @@ class Spatial3dSession {
         document.addEventListener('keydown', this._onKey);
         this.el.prev.addEventListener('click', () => this.show(this.index - 1));
         this.el.next.addEventListener('click', () => this.show(this.index + 1));
-        this.el.snapshotBtn.addEventListener('click', () => this._generateSnapshot());
         // 重建 3D 是商业操作：能力位关闭时按钮降级为禁用（通用预览/手动编辑不受影响）。
         if (!isSpatialGenerationAvailable()) {
             this.el.regenBtn.disabled = true;
@@ -2360,7 +2427,7 @@ class Spatial3dSession {
                 this.show(this.index);
                 syncShotConformity(sceneId);
                 const parts = [];
-                if (applied) parts.push(`已移动 ${applied} 个对象`);
+                if (applied) parts.push(`已调整 ${applied} 个对象`);
                 if (cam) parts.push('机位已更新');
                 this._showChatNote(`✓ ${parts.join('，')}${result.reason ? `（${result.reason}）` : ''}`, 'ok');
                 this.el.chatInput.value = '';
@@ -2442,7 +2509,14 @@ class Spatial3dSession {
         const entities = [];
         const deg = (rad) => Math.round((rad * 180) / Math.PI);
         for (const [name, group] of Object.entries(ctx.actors || {})) {
-            entities.push({ name, kind: 'actor', x: group.position.x, z: group.position.z, facing: deg(group.rotation.y) });
+            // 当前姿态：actorPoses 存代码里的原始 pose（空=默认站立），
+            // 与后端三档口径 1=站/0.62=蹲/0.55=坐 对应
+            const rawPose = ctx.actorPoses && ctx.actorPoses[name];
+            const pose = rawPose === undefined || rawPose === null || rawPose === '' ? 1 : rawPose;
+            entities.push({
+                name, kind: 'actor', x: group.position.x, z: group.position.z,
+                facing: deg(group.rotation.y), pose,
+            });
         }
         for (const [key, group] of Object.entries(ctx.props || {})) {
             const label = (group.userData && group.userData.propName) || key;
@@ -2488,7 +2562,7 @@ class Spatial3dSession {
 
     _refreshDiagnostics() {
         this._cameraDiag = this._computeCameraDiag();
-        this.el.diagnostics.innerHTML = diagnosticsHtml(this.previews[this.index], this.replayCtx, this._cameraDiag);
+        this.el.diagnostics.innerHTML = diagnosticsHtml(this.previews[this.index], this.replayCtx, this._cameraDiag, actorColorWarnings);
         this._syncBadge();
     }
 
@@ -2765,43 +2839,6 @@ class Spatial3dSession {
         await reviewShotConformity(preview.scene_id);
     }
 
-    // ---- 空间参考图：按本镜机位渲染快照并落库（动态 import 防循环依赖） ----
-
-    /**
-     * 弹窗「生成参考图」：先落盘挂起的机位修改（快照机位必须与代码一致），
-     * 再复用本会话 previews/THREE 强制重渲当前镜快照。分镜图生成时后端把
-     * 快照作为构图/站位参考注入（见 spatial_snapshot.js 模块注释）。
-     */
-    async _generateSnapshot() {
-        const preview = this.previews[this.index];
-        if (this._snapshotBusy || !preview || !isCodePreview(preview)) return;
-        this._snapshotBusy = true;
-        const btn = this.el.snapshotBtn;
-        const originalText = btn.textContent;
-        btn.disabled = true;
-        btn.textContent = '生成中…';
-        try {
-            await this._saveCameraNow();
-            const mod = await import('./spatial_snapshot.js');
-            const result = await mod.generateSpatialSnapshotForScene(preview.scene_id, {
-                force: true,
-                previews: this.previews,
-                THREE: this.THREE,
-            });
-            if (result.status === 'generated') {
-                this._showChatNote('✓ 空间参考图已生成，生成分镜图时将作为构图参考', 'ok');
-            } else {
-                this._showChatNote('空间参考图未生成（分镜缺少可用的 3D 空间数据）', 'error');
-            }
-        } catch (error) {
-            showToast((error && error.message) || '空间参考图生成失败', 'error');
-        } finally {
-            this._snapshotBusy = false;
-            btn.disabled = false;
-            btn.textContent = originalText;
-        }
-    }
-
     // ---- gizmo 拾取 ----
 
     _ndcFromEvent(event) {
@@ -2872,6 +2909,102 @@ class Spatial3dSession {
         this.camera.updateProjectionMatrix();
     }
 
+    /**
+     * 空间方位球（右上角，类 Blender 导航球）：独立小场景只画方位轴（不放
+     * 空间本体），叠加相机姿态每帧与主视图同步（从注视点看向相机方向），
+     * 拖拽/滚轮/对话改机位时实时跟转。北（红，+Z）/东（绿，+X）/南/西（灰）/
+     * 上（蓝，+Y）五根 3D 轴，俯仰直观可见；方位口径与对话调整的罗盘约定
+     * 一致（北=+Z、东=+X、上=+Y）。渲染在主画布透明叠加，不占额外 DOM。
+     */
+    _buildCompassScene() {
+        const THREE = this.THREE;
+        const scene = new THREE.Scene();
+        const camera = new THREE.OrthographicCamera(-1.75, 1.75, 1.75, -1.75, 0.1, 10);
+
+        // 中空透明：不画球壳/填充，只有方位线与字标（圆环底由 CSS 圆框提供）
+        const makeLabel = (text, color) => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 64;
+            canvas.height = 64;
+            const ctx = canvas.getContext('2d');
+            ctx.font = 'bold 44px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = color;
+            ctx.fillText(text, 32, 34);
+            const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+                map: new THREE.CanvasTexture(canvas),
+                transparent: true,
+                depthWrite: false,
+            }));
+            sprite.scale.set(0.55, 0.55, 1);
+            return sprite;
+        };
+
+        // 五根方位轴：红=北(+Z)、绿=东(+X)、灰=南/西、蓝=上(+Y)
+        const axes = [
+            { dir: [0, 0, 1], color: 0xe04b3a, label: ['北', '#e04b3a'] },
+            { dir: [1, 0, 0], color: 0x34a46f, label: ['东', '#2c8a5d'] },
+            { dir: [0, 0, -1], color: 0x7c8aa0, label: ['南', '#7c8aa0'] },
+            { dir: [-1, 0, 0], color: 0x7c8aa0, label: ['西', '#7c8aa0'] },
+            { dir: [0, 1, 0], color: 0x4f8ef7, label: ['上', '#4f8ef7'] },
+        ];
+        const up = new THREE.Vector3(0, 1, 0);
+        for (const { dir, color, label } of axes) {
+            const v = new THREE.Vector3(...dir);
+            scene.add(new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints(
+                    [v.clone().multiplyScalar(-0.35), v.clone().multiplyScalar(1.05)],
+                ),
+                new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95 }),
+            ));
+            const tip = new THREE.Mesh(
+                new THREE.ConeGeometry(0.09, 0.26, 10),
+                new THREE.MeshBasicMaterial({ color }),
+            );
+            tip.position.copy(v.clone().multiplyScalar(1.05));
+            tip.quaternion.setFromUnitVectors(up, v);
+            scene.add(tip);
+            const text = makeLabel(label[0], label[1]);
+            text.position.copy(v.clone().multiplyScalar(1.42));
+            scene.add(text);
+        }
+
+        this._compassScene = scene;
+        this._compassCam = camera;
+    }
+
+    _renderCompass(target) {
+        const anchor = this.el.compass;
+        if (!anchor || !this.THREE) return;
+        if (!this._compassScene) this._buildCompassScene();
+
+        const viewRect = this.el.viewport.getBoundingClientRect();
+        const rect = anchor.getBoundingClientRect();
+        const size = Math.max(Math.min(rect.width, rect.height), 1);
+        const left = rect.left - viewRect.left;
+        const bottom = viewRect.height - (rect.top - viewRect.top + size);
+
+        // 叠加相机姿态 = 主视图姿态（从注视点看向相机），方位球随之旋转
+        const dir = this.camera.position.clone().sub(target);
+        if (dir.lengthSq() < 1e-6) dir.set(0, 1, 0);
+        dir.normalize();
+        this._compassCam.position.copy(dir).multiplyScalar(4.2);
+        this._compassCam.up.set(0, 1, 0);
+        this._compassCam.lookAt(0, 0, 0);
+
+        const prevClear = this.renderer.getClearColor(new this.THREE.Color());
+        const prevAlpha = this.renderer.getClearAlpha();
+        this.renderer.setScissorTest(true);
+        this.renderer.setViewport(left, bottom, size, size);
+        this.renderer.setScissor(left, bottom, size, size);
+        this.renderer.setClearColor(0x000000, 0);
+        this.renderer.clear(true, true, true);
+        this.renderer.render(this._compassScene, this._compassCam);
+        this.renderer.setClearColor(prevClear, prevAlpha);
+        this.renderer.setScissorTest(false);
+    }
+
     _animate() {
         this.rafId = requestAnimationFrame(() => this._animate());
         const rect = this.el.viewport.getBoundingClientRect();
@@ -2913,6 +3046,9 @@ class Spatial3dSession {
             this.renderer.setViewport(0, 0, width, height);
             if (this.gizmoGroup) this.gizmoGroup.visible = !this._viewingShot;
         }
+
+        // 空间方位球：必须在主场景/画中画都渲完之后叠加，否则会被全屏重绘覆盖
+        this._renderCompass(target);
     }
 
     _disposeObject(obj) {
@@ -3018,6 +3154,7 @@ class Spatial3dSession {
         this.el.prev.disabled = total <= 1;
         this.el.next.disabled = total <= 1;
         this.el.entities.innerHTML = entitiesHtml(preview, replayCtx);
+        this.el.legend.innerHTML = legendHtml(preview, replayCtx);
         this._refreshSpatialPromptSection(preview);
         if (isCodePreview(preview)) {
             this.el.code.hidden = false;
@@ -3025,14 +3162,12 @@ class Spatial3dSession {
         } else {
             this.el.code.hidden = true;
         }
-        this.el.diagnostics.innerHTML = diagnosticsHtml(preview, replayCtx, this._computeCameraDiag());
+        this.el.diagnostics.innerHTML = diagnosticsHtml(preview, replayCtx, this._computeCameraDiag(), actorColorWarnings);
 
         // 机位编辑（手动 + 对话）仅代码方案分镜可用
         const editable = isCodePreview(preview) && !!this.shotCameraInfo;
         this.el.camctl.hidden = !editable;
         this.el.chat.hidden = !editable;
-        // 空间参考图生成仅代码方案分镜可用（快照渲染依赖机位重放）
-        this.el.snapshotBtn.hidden = !isCodePreview(preview);
         // 重新生成 3D 场景同样仅代码方案分镜可用（无代码分镜走补建链路）
         this.el.regenBtn.hidden = !isCodePreview(preview);
         if (editable) {

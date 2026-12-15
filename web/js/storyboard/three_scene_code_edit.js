@@ -100,7 +100,8 @@ function upsertOption(options, key, value) {
   if (!options || !options.trim().startsWith('{')) {
     return `{${rendered}}`;
   }
-  const re = new RegExp(`(\\b${key}\\s*:\\s*)[-+]?[0-9.]+`);
+  // 同时匹配数字（facing/pose/y 标准形态）与旧代码里的字符串值（pose:'蹲'）
+  const re = new RegExp(`(\\b${key}\\s*:\\s*)(?:[-+]?[0-9.]+|'[^']*'|"[^"]*")`);
   if (re.test(options)) {
     return options.replace(re, `$1${fmtCoord(value)}`);
   }
@@ -116,7 +117,7 @@ function rewriteCallAt(code, callMatch, closeIdx, parts) {
 
 /**
  * 把一条 move 应用进代码；返回新代码（无匹配且无法插入时原样返回）。
- * move: {name, kind: 'actor'|'prop', x, z, facing?, y?, id?}
+ * move: {name, kind: 'actor'|'prop', x, z, facing?, pose?, y?, id?}
  * 道具匹配：以 options.id || 首参 得到调用的注册键，与 move 的 canonical
  * id（move.id 或复合名括号里的 id）比对；无 id 时按裸显示名匹配首参。
  * 写回保留原首参只改坐标；本镜无调用时插 moveProp(canonicalKey)。
@@ -171,6 +172,9 @@ export function applyEntityMove(code, move) {
       if (move.facing !== undefined && move.facing !== null) {
         options = upsertOption(options, 'facing', move.facing);
       }
+      if (move.pose !== undefined && move.pose !== null) {
+        options = upsertOption(options, 'pose', move.pose);
+      }
     } else if (move.y !== undefined && move.y !== null) {
       options = upsertOption(options, 'y', move.y);
     }
@@ -193,6 +197,9 @@ export function applyEntityMove(code, move) {
   const options = [];
   if (move.kind === 'actor' && move.facing !== undefined && move.facing !== null) {
     options.push(`facing: ${fmtCoord(move.facing)}`);
+  }
+  if (move.kind === 'actor' && move.pose !== undefined && move.pose !== null) {
+    options.push(`pose: ${fmtCoord(move.pose)}`);
   }
   if (move.kind === 'prop' && move.y !== undefined && move.y !== null) {
     options.push(`y: ${fmtCoord(move.y)}`);
@@ -223,7 +230,7 @@ export function applyEntityMovesToCode(code, moves) {
   return { code: next, applied };
 }
 
-// ============ location 布景世界：对话移动 / 删除 / 新增道具 ============
+// ============ location 布景世界：对话移动 / 删除 / 新增 ============
 //
 // 与上面的分镜实体移动不同：这里只改 location.three_scene_code 里的
 // makeStage（体块）与 makeProp（物件）定义，不插入 moveProp/moveActor
@@ -474,11 +481,19 @@ function insertWorldStatement(src, statement) {
 
 function buildAddStatement(src, op) {
   const name = String(op.name || '').trim();
-  // 对话只允许新增 prop 小型道具；makeStage 物块只能已有对象的移动/删除，
-  // 新增结构物块请手写世界代码。
-  if (!name || op.kind !== 'prop') return '';
+  if (!name || (op.kind !== 'stage' && op.kind !== 'prop')) return '';
   const x = fmtCoord(Number(op.x) || 0);
   const z = fmtCoord(Number(op.z) || 0);
+  if (op.kind === 'stage') {
+    const yValue = Number(op.y);
+    const y = fmtCoord(Number.isFinite(yValue) ? yValue : 0);
+    const width = fmtCoord(Number(op.width) || 1);
+    const depth = fmtCoord(Number(op.depth) || 1);
+    const h = fmtCoord(Number(op.h) || 1);
+    const options = [`h: ${h}`, `y: ${y}`];
+    if (Number.isFinite(Number(op.color))) options.push(`color: ${Math.trunc(Number(op.color))}`);
+    return `makeStage(${jsStringLiteral(name)}, ${width}, ${depth}, ${x}, ${z}, {${options.join(', ')}});`;
+  }
   const yValue = Number(op.y);
   const y = fmtCoord(Number.isFinite(yValue) ? yValue : 0.3);
   const requestedId = String(op.id || '').trim();

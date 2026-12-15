@@ -98,12 +98,22 @@ class PropsModel:
         
         Returns:
             Record ID (inserted or existing)
+
+        注意：ON DUPLICATE KEY UPDATE 的更新分支必须保留 `id = LAST_INSERT_ID(id)`。
+        MySQL 在更新已有行时不刷新 LAST_INSERT_ID()，execute_insert() 取到的
+        lastrowid 会是连接上一次的值——本项目用 DBUtils 连接池（连接复用），
+        实测恒为 0。调用方把 0 当实体 ID 用会引发连锁故障：2026-12-11 事故中
+        道具 entity_id 恒为 0，CDN mapping 按 (entity_type, source_id, label)
+        互相「删旧建新」，同一批图片被反复上传七牛云（当日 27885 次上传、
+        去重后仅 512 个文件，单文件最高 463 次）。写法与 model/chat_messages.py
+        的幂等插入一致。
         """
         sql = """
             INSERT INTO props 
             (world_id, name, user_id, content, reference_image, other_info)
             VALUES (%s, %s, %s, %s, %s, %s)
             ON DUPLICATE KEY UPDATE 
+                id = LAST_INSERT_ID(id),
                 content = VALUES(content),
                 reference_image = VALUES(reference_image),
                 other_info = VALUES(other_info),

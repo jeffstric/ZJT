@@ -17,6 +17,25 @@ from utils.project_path import get_project_root
 logger = logging.getLogger(__name__)
 
 
+def is_valid_entity_id(entity_id) -> bool:
+    """entity_id 是否为合法实体主键（正整数）。
+
+    mapping 以 (entity_type, source_id, label) 为键，source_id 非法时同一
+    entity_type 下的所有媒体会共用一个键，「删旧建新」互相覆盖并反复触发七牛
+    上传（2026-12-11 事故）。本函数是创建 mapping 前的前置校验。
+
+    Args:
+        entity_id: 调用方传入的实体主键，可能为 None / 0 / 负数 / 非数字
+
+    Returns:
+        能转为正整数时返回 True，否则 False。
+    """
+    try:
+        return int(entity_id) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 def extract_local_path_from_url(url: str) -> Optional[str]:
     """
     从「本服务 upload 目录」的图片 URL 中提取本地相对路径（**与域名无关**）。
@@ -299,6 +318,19 @@ def ensure_entity_image_mapping(
     # 提取本地路径
     local_path = extract_local_path_from_url(image_url)
     if not local_path:
+        return None
+
+    # entity_id 必须是合法实体主键。0/None/非数字会让同一 entity_type 下的所有
+    # 媒体共用 (entity_type, 0, label) 这一个键，下方「local_path 不同 → 删旧建新」
+    # 就会互相覆盖：每处理一个文件就删掉上一个的 mapping 并重新触发七牛上传，
+    # 上传完成时 update_cloud_path 又找不到记录（affected rows: 0），于是每轮
+    # 调用都重复上传同一批文件（2026-12-11 事故：当日 27885 次上传、去重后仅
+    # 512 个文件）。宁可少一条 mapping，也不能让脏键污染映射表。
+    if not is_valid_entity_id(entity_id):
+        logger.warning(
+            f"跳过 CDN mapping：entity_id={entity_id!r} 非法 "
+            f"(entity_type={entity_type}, label={label}, path={local_path})"
+        )
         return None
 
     # 按 (entity_type, source_id, label) 查找已有 mapping

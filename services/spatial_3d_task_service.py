@@ -8,6 +8,11 @@ storyboard_spatial_prompt_plan.md P2（D2）：拆分发布完即返回，three_
 - 每个 worker tick 领取一个任务、推进**一镜**（段内串行的最简形态：上一镜
   代码写回后才生成下一镜，链输入天然成立；整板按 sort_order 串行——段间
   并行留待成功率观察后再做，避免多 worker 同时写同一板）。
+- 领取契约（同 script_split_task）：queued **与 running 中间态**都可领取，条件是
+  租约未持有/已过期（lease_until IS NULL OR < NOW()）；候选在事务内 FOR UPDATE
+  取，双 worker 不会同时持有同一任务。一 tick 推进一镜后 release_lease 只清租约、
+  状态保持 running，下个 tick 才能续领同一任务把剩余镜跑完。
+- 同板同时只允许一个活跃任务：active_key 唯一索引（终态置 NULL）。
 - 商业授权门：领取后再判一次 spatial provider（3D 是商业能力，fail-closed）。
 - 失败处理：单镜生成重试 SHOT_MAX_ATTEMPTS 次；3D-vs-意图审核不一致时带
   反馈重生成 ≤ SPATIAL_INTENT_AUDIT_MAX_RETRIES 次，仍不一致落

@@ -3,9 +3,8 @@
  *
  * 守护点：makeStage 改的是 width/depth 之后的 x/z（第 4/5 个参数），
  * makeProp 改第 2/3 个参数；按 options.id || 首参精确匹配；删除多行 build
- * 调用时不留下残缺代码；新增 prop 语句插在 setAnchor 双锚点之前且拒绝
- * 新增 stage；任何操作都不重写/删除锚点与无关对象；找不到目标时跳过而
- * 不是猜一个对象。
+ * 调用时不留下残缺代码；新增 stage/prop 语句插在 setAnchor 双锚点之前；
+ * 任何操作都不重写/删除锚点与无关对象；找不到目标时跳过而不是猜一个对象。
  */
 import { describe, expect, it } from 'vitest';
 
@@ -96,17 +95,21 @@ describe('applyWorldOperations - delete', () => {
 });
 
 describe('applyWorldOperations - add', () => {
-  it('拒绝新增 stage 物块：跳过且代码不变', () => {
+  it('新增 stage：参数化盒体插在 setAnchor 之前', () => {
     const result = applyWorldOperations(WORLD, [
       {
         action: 'add', kind: 'stage', name: '台阶',
         x: 0, z: 3, width: 4, depth: 1.2, h: 0.18, y: 0,
       },
     ]);
-    expect(result.applied).toHaveLength(0);
-    expect(result.skipped).toHaveLength(1);
-    expect(result.code).toBe(WORLD);
-    expect(result.code).not.toContain("makeStage('台阶'");
+    expect(result.applied).toHaveLength(1);
+    const addIndex = result.code.indexOf("makeStage('台阶'");
+    const anchorIndex = result.code.indexOf("setAnchor('default'");
+    expect(addIndex).toBeGreaterThan(-1);
+    expect(addIndex).toBeLessThan(anchorIndex);
+    expect(result.code).toContain(
+      "makeStage('台阶', 4, 1.2, 0, 3, {h: 0.18, y: 0});",
+    );
   });
 
   it('新增 prop：缺省 id 自动分配不冲突的 fixture_chat_N', () => {

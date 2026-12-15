@@ -48,7 +48,7 @@ def _register_enterprise_spatial_provider(monkeypatch):
 
     monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
     monkeypatch.setattr(license_runtime_module, "is_commercial_license_allowed", lambda: True)
-    from enterprise.services.storyboard_spatial.provider import (
+    from services.storyboard_spatial.commercial_provider import (
         EnterpriseStoryboardSpatialProvider,
     )
     from services.storyboard_spatial import provider as spatial_provider_module
@@ -185,7 +185,7 @@ PHOTO_CAMERA = {
 def test_decompose_default_anchor_from_photo_camera(fake_locations, monkeypatch):
     # 2026-11-20 口径升级：VL 看照片推导 default（0°）锚点成功 → 世界用照片
     # 机位（不再用首镜叙事机位 eye=(0,1.6,4)），诊断报 location_anchor_from_photo
-    import enterprise.services.storyboard_spatial.photo_camera_solver as solver
+    import services.storyboard_spatial.photo_camera_solver as solver
 
     fake_locations[11] = {"reference_image": "/upload/location/pic/room.png", "user_id": 1}
     captured = {}
@@ -215,7 +215,7 @@ def test_decompose_default_anchor_from_photo_camera(fake_locations, monkeypatch)
 
 def test_decompose_photo_camera_failure_falls_back_to_first_shot(fake_locations, monkeypatch):
     # VL 失败（无照片/模型挂/返回非法）→ fail-open 回退段首镜 setCamera（旧口径）
-    import enterprise.services.storyboard_spatial.photo_camera_solver as solver
+    import services.storyboard_spatial.photo_camera_solver as solver
 
     fake_locations[11] = {"reference_image": "/upload/location/pic/room.png"}
     monkeypatch.setattr(solver, "solve_photo_camera_sync", lambda *a, **k: None)

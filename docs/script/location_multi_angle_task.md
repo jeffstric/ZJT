@@ -6,6 +6,11 @@
 `reference_images` 暂存区。任务记录在 `location_multi_angle_tasks` 表，由 scheduler 进程通过
 `process_pending_location_multi_angle_tasks` 轮询处理。
 
+**契约（2026-12-14 起）**：本任务产物只写文件仓暂存区；暂存区 → DB 只经「提交入库」
+（`POST /script_writer/submit-to-database`，手动或自动提交），入库按条目所有权合并——
+手传 / 任务产物条目以文件仓为准，顶视图 / 对面图等系统条目以 DB 为准，规则见
+docs/backend/reference_images_ownership.md。
+
 ## 状态机：一次一个角度
 
 `process_location_multi_angle_task` 是非阻塞状态机，每个调度周期只推进一个角度，避免长时间

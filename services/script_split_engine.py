@@ -1001,6 +1001,10 @@ async def step_generate_segment(
     if _is_cancelled(task.id):
         raise CancelledByUser()
 
+    # 纵深防御：任何内部计数器失灵导致段被无限重新领取时，这里兜底暂停，
+    # 避免每 tick 重复付费 LLM 调用（2026-12-11 任务 345 事故）。
+    _guard_segment_attempt_limit(task, seg)
+
     registry = _load_registry(task)
     ScriptSplitSegmentModel.mark_generating(task.id, seg.segment_index)
     ScriptSplitTaskModel.save_field(
@@ -1102,6 +1106,12 @@ async def step_generate_segment(
     if _spatial_enabled() and is_space_review_done(last_errors) and isinstance(last_parsed_result, dict):
         # 回看补丁已落库（post-processing 检查点）：恢复时优先识别 done，
         # 直接从已补丁 parsed 继续描述校对/校验/QC，不再首稿 parse 或付费回看。
+        #
+        # qc_rounds 必须传持久化值（2026-12-11 修复）：本分支每个 tick 都会再次
+        # 命中（save_failure 保留 space_review_done 标记），若传 0，
+        # _store_parsed_segment 落库的 _qc_round 永远是 1，既到不了
+        # qc_max_rounds（强制接纳）也到不了重试上限（_call_failure_count 恒 0），
+        # 段保持 failed 被无限重新领取并每轮付费（任务 345 事故：8397 次尝试）。
         await _reconcile_desc_sides_logged(
             task, seg, last_parsed_result, segment_context, cfg,
             step_deadline=step_deadline,
@@ -1119,7 +1129,7 @@ async def step_generate_segment(
             segment_context=segment_context,
             enable_qc=enable_qc,
             qc_max_rounds=qc_max_rounds,
-            qc_rounds=0,
+            qc_rounds=qc_rounds,
             call_failure_count=call_failure_count,
             character_contract=character_contract,
             character_hard_rounds=character_hard_rounds,
@@ -1148,6 +1158,8 @@ async def step_generate_segment(
         await _reconcile_desc_sides_logged(
             task, seg, parsed, segment_context, cfg, step_deadline=step_deadline,
         )
+        # qc_rounds 传持久化值而非 0，理由同上面的 done 分支：本 tick 落库的
+        # _qc_round 必须是「已发生的 QC 轮次 + 1」，否则计数器原地踏步。
         await _store_parsed_segment(
             task=task,
             seg=seg,
@@ -1161,7 +1173,7 @@ async def step_generate_segment(
             segment_context=segment_context,
             enable_qc=enable_qc,
             qc_max_rounds=qc_max_rounds,
-            qc_rounds=0,
+            qc_rounds=qc_rounds,
             call_failure_count=call_failure_count,
             character_contract=character_contract,
             character_hard_rounds=character_hard_rounds,
@@ -1898,9 +1910,9 @@ async def _run_three_actor_fill(task, seg, parsed, candidates, segment_context, 
     """对"提示词提到但 3D 链上没有"的角色做一次定向补写。失败时保留第一稿。
 
     **是否补由模型逐角色判定**（提到≠在场：台词/旁白里点名、人在别的场景都
-    不补）；落码走确定性验收（apply_actor_fill_response：候选名单内、有限
-    数值、世界地面范围内、与链上人偶间距）。本函数只负责一次 LLM 调用与
-    fail-open；调用方负责重跑守卫并落 done 检查点。
+    不补）；落码走确定性验收（apply_actor_fill_response：按（名字, 锚点镜）配对，
+    候选名单内、有限数值、世界地面范围内、与链上人偶间距；未配对的候选留诊断）。
+    本函数只负责一次 LLM 调用与 fail-open；调用方负责重跑守卫并落 done 检查点。
     """
     if not _spatial_enabled():
         return parsed
@@ -1934,13 +1946,15 @@ async def _run_three_actor_fill(task, seg, parsed, candidates, segment_context, 
             append_actor_fill_failed_diagnostics(parsed, candidates, "模型回复无法解析")
             return parsed
         logger.info(
-            "task %s 段 %s 3D 角色补写：候选 %d 个，补入 %d 个，判定不在场 %d 个，拒收 %d 个",
+            "task %s 段 %s 3D 角色补写：候选 %d 个，补入 %d 个，判定不在场 %d 个，"
+            "拒收 %d 个，未配对 %d 个",
             getattr(task, "id", ""),
             getattr(seg, "segment_id", ""),
             len(candidates),
             len(result.get("added") or []),
             len(result.get("absent") or []),
             len(result.get("rejected") or []),
+            len(result.get("unhandled") or []),
         )
         return result["parsed"]
     except Exception as exc:
@@ -2224,6 +2238,37 @@ def _handle_segment_exhausted(task: ScriptSplitTask, seg, registry) -> None:
     raise TaskPaused(
         ScriptSplitConstants.ERROR_SEGMENT_MAX_RETRIES,
         f"段 {seg.segment_index} 达到重试上限 {ScriptSplitConstants.SEGMENT_MAX_RETRIES}",
+    )
+
+
+def _guard_segment_attempt_limit(task: ScriptSplitTask, seg) -> None:
+    """单段全生命周期尝试次数触顶即暂停（纵深防御，2026-12-11）。
+
+    attempt_count 由 save_failure 每次落库 +1，且 resume 不归零（见
+    ScriptSplitSegmentModel.reset_retry_budget），是唯一单调递增、能观测
+    「段被无限重新领取」的计数器。正常单周期上界约 14，触顶说明某个内部
+    计数器（_qc_round / _call_failure_count / _character_hard_round）失灵，
+    或该段确实反复失败——继续跑只会每 tick 重复付费 LLM 调用，必须交回人工。
+
+    背景：任务 345 因「空间回看已完成」分支写死 qc_rounds=0，单段重试 8397 次、
+    烧掉 2992 算力才被人工发现。本守卫保证同类事故最多再付
+    SEGMENT_ATTEMPT_HARD_LIMIT 次调用的代价。
+    """
+    attempt_count = int(getattr(seg, "attempt_count", 0) or 0)
+    limit = int(ScriptSplitConstants.SEGMENT_ATTEMPT_HARD_LIMIT)
+    if attempt_count < limit:
+        return
+    logger.error(
+        "task %s 段 %s 累计尝试 %d 次已达硬上界 %d，暂停以避免继续消耗算力",
+        getattr(task, "id", ""),
+        getattr(seg, "segment_index", ""),
+        attempt_count,
+        limit,
+    )
+    raise TaskPaused(
+        ScriptSplitConstants.ERROR_SEGMENT_ATTEMPT_LIMIT,
+        f"段 {seg.segment_index} 累计尝试 {attempt_count} 次已达硬上界 {limit}，"
+        f"已暂停以避免继续消耗算力，请检查模型或剧本后继续",
     )
 
 

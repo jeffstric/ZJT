@@ -764,6 +764,7 @@ UNIQUE KEY uk_storyboard_scene_split_source(script_split_task_id, source_shot_ke
 SCRIPT_SPLIT_PLAN_MAX_RETRIES
 SCRIPT_SPLIT_PLAN_CHECKPOINT_CONFIG_KEY
 SCRIPT_SPLIT_SEGMENT_MAX_RETRIES
+SCRIPT_SPLIT_SEGMENT_ATTEMPT_HARD_LIMIT
 SCRIPT_SPLIT_SEGMENT_MAX_OUTPUT_TOKENS
 SCRIPT_SPLIT_LLM_TIMEOUT_SECONDS
 SCRIPT_SPLIT_LLM_CALL_TIMEOUT_SECONDS
@@ -780,6 +781,10 @@ SCRIPT_SPLIT_HISTORY_TAIL_SHOTS
 单步统一预算的层级约束（2026-12-04，测试保证）：`DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS`（描述校对两次尝试共享的总预算）与 `SPACE_REVIEW_TIMEOUT_SECONDS`（3D 回看上限）各自加上 `SEGMENT_STORE_QC_RESERVE_SECONDS`（落库/QC 预留）与 `WORKER_STEP_BUDGET_MARGIN_SECONDS`（安全余量）都必须小于 `WORKER_STEP_TIMEOUT_SECONDS`，确保「回看补丁落库 → 描述校对 → 校验/QC → 写检查点」在 540s 看门狗到点前完成。`ACTOR_FILL_TIMEOUT_SECONDS`（角色定向补写上限，2026-12-10）与 `ACTOR_FILL_MAX_OUTPUT_TOKENS` 遵循同一层级约束，helper `_actor_fill_timeout_seconds` 与回看同款收口（剩余预算不足时跳过付费补写，fail-open 保留第一稿并落 done）。
 
 回看 done 检查点的跨失败存活（2026-12-09 修复）：`ScriptSplitSegmentModel.save_failure` 的 `validation_errors` 是整体替换写入，但会合并保留旧行里的 `space_review_done` 阶段标记——回看完成后若角色硬校验/场景结构/QC 失败走 save_failure，标记不再被新错误列表冲掉，恢复时凭它跳过回看直接续跑，不二次付费（`pending` 标记不保留，由 `should_schedule_space_review` 重新判定）。2026-12-10 起同一机制扩展到 `space_actor_fill_done`（方法更名为 `_preserve_stage_done_markers`）。同批配套：`llm/openai_base_client.py` 代理直连重试重建 client 后重新应用 `request_max_retries`（此前 SDK 默认 2 次隐式重试静默恢复，回看单步预算被击穿为 3×timeout）。
+
+回看 done 恢复分支必须传持久化 QC 轮次（2026-12-11 修复，任务 345 事故）：`step_generate_segment` 的 done / pending 两个恢复分支调用 `_store_parsed_segment` 时，`qc_rounds` 曾写死为 `0`。由于 2026-12-09 的 done 标记保留机制使这两个分支**每个 tick 都会再次命中**，落库的 `_qc_round` 永远是 `0 + 1 = 1`：既到不了 `qc_max_rounds`（强制接纳），也到不了 `SEGMENT_MAX_RETRIES`（`_call_failure_count` 恒为 0，因为失败发生在校验而非 LLM 调用）。段因此永远保持 `failed`，被 `claim_next_task` 每个 tick 重新领取，每轮都重跑付费的描述校对与 QC。线上表现：任务 345 单段重试 8397 次、消耗 2992 算力，直到余额扣成负数被欠费熔断拦截才停止扣费，而循环本身仍在空转。现两处均改为传持久化的 `qc_rounds`，与正常生成路径同口径。
+
+单段全生命周期尝试次数硬上界（2026-12-11 纵深防御）：`SEGMENT_ATTEMPT_HARD_LIMIT = 30` 配合 `ERROR_SEGMENT_ATTEMPT_LIMIT = "segment_attempt_limit"`。`attempt_count` 由 `save_failure` 每次落库 +1 且 resume 不归零，是唯一单调递增、能观测「段被无限重新领取」的计数器；正常单周期上界约 14（`SEGMENT_MAX_RETRIES` 3 + `qc_max_rounds` ≤5 + `CHARACTER_PROMPT_VALIDATION_MAX_RETRIES` 3 + `STALE_SEGMENT_MAX_RECOVERIES` 3），30 约为其 2 倍余量。守卫 `_guard_segment_attempt_limit` 位于 `step_generate_segment` 取得 `seg` 之后、任何付费 LLM 调用之前，触顶即抛 `TaskPaused`，保证任何内部计数器失灵时最多再付 30 次调用的代价。该错误码已加入 `RESUME_BLOCKED_ERROR_CODES`：attempt_count 在 resume 时不归零，盲目 resume 只会继续累加并再次触顶，需 `force:true` 排查该段反复失败的根因。回归测试见 `tests/services/test_script_split_engine.py`（`test_space_review_done_branch_preserves_qc_round_counter` 等 4 条）。
 
 `SEGMENT_MAX_SOURCE_CHARS=1500` 是不可绕过的输入硬上限，而不是主要分段算法。`TARGET_SHOTS` 和 `MAX_OUTPUT_TOKENS` 仍是给规划模型的输出软预算；后端只对模型返回的超限范围继续切细，并优先选择自然边界。
 
@@ -882,6 +887,7 @@ web/js/storyboard/state.js
 - 连续性上下文只包含受控历史摘要。
 - 各 provider `finish_reason` 经基类归一化后 `Choice.is_truncated` 正确识别截断：OpenAI `"length"`、Gemini `"MAX_TOKENS"` 映射后、Ollama `"length"` 均判为截断；`"stop"` 不判为截断。
 - 角色定向补写（2026-12-10，`tests/services/test_script_split_actor_presence.py` + `test_script_split_engine.py`）：提示词提到但链上没有的角色被检出（含跨段、`moveActor` 隐式创建不误报、模型已判不在场不重复报）；模型判在场才插入 `makeActor`，越界/过近/名单外一律拒收；补写占用独立 tick 并落 `space_actor_fill_done`，失败 fail-open 保留第一稿、下一 tick 照常回看；`save_failure` 保留该标记。
+- 角色定向补写的候选配对（2026-12-11，同上文件）：同一角色在两个场景段各缺一次时，两条候选按（名字, 锚点镜）各自补到自己的锚点镜；老格式回复（不带 `anchor_shot_ref`）遇到同名多条不猜；模型漏答或锚点镜写错的候选留 `three_actor_fill_failed` 诊断并进 `unhandled`，不静默丢弃。
 
 > **商业实现细节不在本文**：只测商业空间实现的用例（空间物化、空间引用校验与空间回看相关用例）不在本文测试清单内。已迁入企业包文档
 > `enterprise/doc/script_split_spatial_materialize.md` 的「只测商业空间实现的测试用例」。

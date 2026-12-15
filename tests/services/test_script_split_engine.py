@@ -35,7 +35,7 @@ def _register_enterprise_spatial_provider(monkeypatch):
 
     monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
     monkeypatch.setattr(license_runtime_module, "is_commercial_license_allowed", lambda: True)
-    from enterprise.services.storyboard_spatial.provider import (
+    from services.storyboard_spatial.commercial_provider import (
         EnterpriseStoryboardSpatialProvider,
     )
     from services.storyboard_spatial import provider as spatial_provider_module
@@ -3080,7 +3080,7 @@ def test_reconcile_desc_sides_skipped_when_step_budget_exhausted(monkeypatch):
 
     # desc_side_reconciler 已迁 enterprise 包：引擎经门面 Provider 委托，
     # Provider 每次从子模块读属性，patch 打在子模块上才能拦截。
-    import enterprise.services.storyboard_spatial.desc_side_reconciler as _reconciler_mod
+    import services.storyboard_spatial.desc_side_reconciler as _reconciler_mod
     monkeypatch.setattr(
         _reconciler_mod, "reconcile_desc_sides", fake_reconcile,
     )
@@ -3292,3 +3292,135 @@ def test_space_review_failure_marks_done_and_is_not_retried(monkeypatch):
     asyncio.run(script_split_engine.step_generate_segment(task))
     assert len(review_calls) == 1
     assert len(store_calls) == 2
+
+
+def _space_review_done_segment(attempt_count=3, qc_round=1):
+    """构造「回看已完成 + 已发生 qc_round 轮质检」的失败检查点。"""
+    return ScriptSplitSegment(
+        task_id=91,
+        segment_index=1,
+        segment_id="seg_0001",
+        source_block_ids=["block_0001"],
+        source_content="短剧本",
+        attempt_count=attempt_count,
+        validation_errors=[
+            {
+                "code": "DIALOGUE_NOT_IN_VIDEO_PROMPT",
+                "severity": "error",
+                "message": "视频提示词缺少完整台词",
+                "_qc_round": qc_round,
+                "_call_failure_count": 0,
+                "_character_hard_round": 0,
+            },
+            {
+                "code": "space_review_done",
+                "severity": "info",
+                "_space_review_done": 1,
+                "_qc_round": 0,
+                "_call_failure_count": 0,
+                "_character_hard_round": 0,
+            },
+        ],
+        parsed_result_json=_review_parsed(),
+    )
+
+
+def test_space_review_done_branch_preserves_qc_round_counter(monkeypatch):
+    """回归 2026-12-11 任务 345 事故：done 恢复分支必须传持久化 qc_rounds。
+
+    写死 0 时 _store_parsed_segment 落库的 _qc_round 永远是 1，既到不了
+    qc_max_rounds（强制接纳）也到不了 SEGMENT_MAX_RETRIES（_call_failure_count
+    恒为 0），段保持 failed 被每个 tick 重新领取并重复付费 LLM 调用——线上单段
+    重试 8397 次、烧掉 2992 算力。
+    """
+    segment = _space_review_done_segment(attempt_count=3, qc_round=1)
+    task = _review_task()
+    store_calls = []
+
+    async def fake_reconcile(*_args, **_kwargs):
+        return None
+
+    async def fake_store(**kwargs):
+        store_calls.append(kwargs)
+
+    _prepare_segment_generation_test(monkeypatch, task, segment)
+    monkeypatch.setattr(
+        script_split_engine, "_reconcile_desc_sides_logged", fake_reconcile,
+    )
+    monkeypatch.setattr(script_split_engine, "_store_parsed_segment", fake_store)
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert len(store_calls) == 1
+    # 关键断言：传入的是持久化轮次，不是硬编码 0
+    assert store_calls[0]["qc_rounds"] == 1
+    assert store_calls[0]["call_failure_count"] == 0
+
+
+def test_segment_attempt_hard_limit_pauses_before_any_llm_call(monkeypatch):
+    """纵深防御：attempt_count 触顶必须在任何付费 LLM 调用前暂停。"""
+    limit = ScriptSplitConstants.SEGMENT_ATTEMPT_HARD_LIMIT
+    segment = _space_review_done_segment(attempt_count=limit)
+    task = _review_task()
+    paid_calls = []
+
+    async def fake_parse(**_kwargs):
+        paid_calls.append("parse")
+        return _review_parsed()
+
+    def fake_review(*_args, **_kwargs):
+        paid_calls.append("review")
+        return "{}"
+
+    async def fake_reconcile(*_args, **_kwargs):
+        paid_calls.append("reconcile")
+
+    async def fake_store(**_kwargs):
+        paid_calls.append("store")
+
+    monkeypatch.setattr(script_parser, "parse_script_to_shots", fake_parse)
+    monkeypatch.setattr(script_split_engine, "_call_space_review_llm", fake_review)
+    _prepare_segment_generation_test(monkeypatch, task, segment)
+    monkeypatch.setattr(
+        script_split_engine, "_reconcile_desc_sides_logged", fake_reconcile,
+    )
+    monkeypatch.setattr(script_split_engine, "_store_parsed_segment", fake_store)
+
+    with pytest.raises(script_split_engine.TaskPaused) as exc:
+        asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert exc.value.code == ScriptSplitConstants.ERROR_SEGMENT_ATTEMPT_LIMIT
+    # 零付费调用：守卫必须发生在 parse / 回看 / 校对 / 落库之前
+    assert paid_calls == []
+
+
+def test_segment_attempt_below_hard_limit_still_runs(monkeypatch):
+    """硬上界不能误伤正常重试：未触顶时照常推进。"""
+    limit = ScriptSplitConstants.SEGMENT_ATTEMPT_HARD_LIMIT
+    segment = _space_review_done_segment(attempt_count=limit - 1)
+    task = _review_task()
+    store_calls = []
+
+    async def fake_reconcile(*_args, **_kwargs):
+        return None
+
+    async def fake_store(**kwargs):
+        store_calls.append(kwargs)
+
+    _prepare_segment_generation_test(monkeypatch, task, segment)
+    monkeypatch.setattr(
+        script_split_engine, "_reconcile_desc_sides_logged", fake_reconcile,
+    )
+    monkeypatch.setattr(script_split_engine, "_store_parsed_segment", fake_store)
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert len(store_calls) == 1
+
+
+def test_segment_attempt_limit_blocks_blind_resume():
+    """触顶暂停后 resume 必须走 force：attempt_count 不归零，盲目重跑只会再触顶。"""
+    assert (
+        ScriptSplitConstants.ERROR_SEGMENT_ATTEMPT_LIMIT
+        in ScriptSplitConstants.RESUME_BLOCKED_ERROR_CODES
+    )
