@@ -110,6 +110,11 @@ PREF_TYPE_POWER_BUDGET = "power_budget"
 # 画风识别（script_writer.html 识别模型下拉）与资产检查专家（asset-readiness-checker）
 # 等需要看图的场景共用同一存储；默认值见 config/constant.py VL_MODEL_PREFERRED_DEFAULT
 PREF_TYPE_VL_MODEL = "vl_model"
+# 用户级「自动替换实现方价格差异上限」：{"enabled": bool, "threshold": int}，
+# world_id 使用 PREF_WORLD_ID_GLOBAL。开启后实现方失败自动重试时，候选算力
+# 相对基准（任务首次提交所用实现方）差异超过 threshold% 的直接跳过；
+# 边界常量见 config/constant.py RETRY_PRICE_TOLERANCE_*_PERCENT
+PREF_TYPE_RETRY_PRICE_TOLERANCE = "retry_price_tolerance"
 
 CREATE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS `user_preferences` (

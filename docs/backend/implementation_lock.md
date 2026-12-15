@@ -53,6 +53,10 @@
 否则 → 现有 implementation_retry（最多再试 3 家）
 ```
 
+未固定的任务切换候选时，还叠加用户级「自动替换实现方价格差异上限」过滤
+（默认关闭；开启后候选算力相对首次提交实现方超出阈值% 的跳过，见
+[implementation_retry_price_tolerance.md](implementation_retry_price_tolerance.md)）。
+
 同实现方内部重试（RunningHub 槽位退避、驱动内轮询、人脸遮盖 `param_prepare`）不受影响。
 
 ## API
