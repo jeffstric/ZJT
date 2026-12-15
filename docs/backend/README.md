@@ -9,6 +9,7 @@
 | [driver_config_requirements.md](./driver_config_requirements.md) | 驱动配置参数要求（API Token 配置） |
 | [dynamic_config_management.md](./dynamic_config_management.md) | 动态配置管理（数据库配置优先级） |
 | [ollama_local_model.md](./ollama_local_model.md) | Ollama 本地模型配置 |
+| [vllm_local_model.md](./vllm_local_model.md) | vLLM 本地推理配置（jeffS10 Qwen4-35B-A3B / 历史 qwen3.8:27b） |
 | [quick-config-guide.md](./quick-config-guide.md) | 快速配置指南 |
 | [runninghub_concurrency_control.md](./runninghub_concurrency_control.md) | RunningHub 并发控制机制 |
 | [task_queue_management.md](./task_queue_management.md) | 任务队列管理机制（重试、过期处理） |

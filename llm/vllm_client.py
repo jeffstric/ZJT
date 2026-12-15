@@ -10,12 +10,19 @@ vLLM 服务由部署侧外部拉起（docker / systemd / vllm serve），本客�
 （https://huggingface.co/Qwen/Qwen3.8-27B）：
 temperature=1.0, top_p=0.95, top_k=20, min_p=0,
 presence_penalty=0, repetition_penalty=1, enable_thinking=true
+
+Qwen4（jeffS10 vLLM 0.3.x Docker 栈，reasoning parser=qwen4）与 Qwen3.8 有三处差异，
+本客户端按模型名自动分支：
+1. served-model-name 为 Qwen4-35B-A3B-NVFP4，与 model 表友好名 qwen4-35b-a3b 不同，需映射
+2. 思考强度走顶层 reasoning_effort 且只接受 none/low/high/xhigh（medium 会 400）
+3. 思考内容在响应 message.reasoning 字段，而非 reasoning_content
 """
 import json
 import logging
 from typing import Dict, List, Any, Optional
 from openai import OpenAI
 from config.config_util import get_dynamic_config_value
+from config.constant import LLMModel
 from .base_llm_client import BaseLLMClient
 from script_writer_core.log_utils import should_log_debug, truncate_log_content
 
@@ -28,8 +35,40 @@ def _get_llm_logger():
     return llm_logger
 
 
+def _extract_reasoning_text(message: Any) -> Optional[str]:
+    """提取响应中的思考内容。
+
+    vLLM 0.34 的 Qwen4（reasoning parser=qwen4）把思考内容放在 message.reasoning
+    字段，Qwen3.8 / DeepSeek 等走 message.reasoning_content；两个字段都读，且只
+    接受非空字符串，避免把 SDK 未声明字段的占位对象当成思考内容。
+    """
+    for field in ('reasoning_content', 'reasoning'):
+        value = getattr(message, field, None)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
 class VLLMClient(BaseLLMClient):
     """vLLM 本地推理服务 LLM 客户端（OpenAI 兼容）"""
+
+    # model 表友好名称 -> vLLM served-model-name 映射
+    _MODEL_NAME_MAP = {
+        LLMModel.VLLM_QWEN_4_35B_A3B: LLMModel.VLLM_QWEN_4_35B_A3B_SERVED,
+    }
+
+    @classmethod
+    def _resolve_model_name(cls, model: str) -> str:
+        """把 model 表友好名称换成 vLLM served-model-name（未登记的原样返回）"""
+        actual = cls._MODEL_NAME_MAP.get(model, model)
+        if actual != model:
+            logger.debug(f"VLLMClient model mapping: {model} -> {actual}")
+        return actual
+
+    @staticmethod
+    def _is_qwen4_model(model: str) -> bool:
+        """是否 Qwen4 系列（jeffS10 vLLM 0.3.x 栈），决定思考参数与响应字段差异"""
+        return str(model or '').strip().lower().startswith('qwen4')
 
     def __init__(self):
         """初始化 vLLM 客户端"""
@@ -38,8 +77,11 @@ class VLLMClient(BaseLLMClient):
     def _refresh_config(self):
         """刷新配置（从数据库动态读取）"""
         self.enabled = get_dynamic_config_value('llm', 'vllm', 'enabled', default=False)
-        # 主服务默认端口为 8000（server.port），vLLM 默认也用 8000，故默认错开到 8001
-        self.base_url = get_dynamic_config_value('llm', 'vllm', 'base_url', default='http://localhost:8001')
+        # 默认指向 jeffS10 的 Qwen4-35B-A3B（vLLM 0.3.x Docker 栈，:8000）；
+        # 本机自建 vLLM 时主服务默认端口为 8000（server.port），需错开到 8001 等端口
+        self.base_url = get_dynamic_config_value(
+            'llm', 'vllm', 'base_url', default='http://192.168.10.243:8000'
+        )
         # 模型参数配置（默认值对齐 Qwen3.8 官方思考模式推荐）
         self.temperature = get_dynamic_config_value('llm', 'vllm', 'temperature', default=1.0)
         self.top_p = get_dynamic_config_value('llm', 'vllm', 'top_p', default=0.95)
@@ -96,10 +138,12 @@ class VLLMClient(BaseLLMClient):
         if not self.enabled:
             raise Exception("vLLM 未启用，请在配置中设置 llm.vllm.enabled = true")
 
-        # 处理模型名称：移除 "vllm:" 前缀
+        # 处理模型名称：移除 "vllm:" 前缀，再映射为 vLLM served-model-name
         actual_model = model
         if model.lower().startswith("vllm:"):
             actual_model = model[5:]  # 移除 "vllm:" 前缀
+        actual_model = self._resolve_model_name(actual_model)
+        is_qwen4 = self._is_qwen4_model(actual_model)
 
         try:
             # 统一底层 HTTP 超时（与 openai_base_client 一致）：
@@ -145,14 +189,25 @@ class VLLMClient(BaseLLMClient):
             # 思维链配置：显式传入 enable_thinking（True/False）时覆盖全局配置，
             # None 时回退到全局配置 llm.vllm.enable_thinking
             actual_thinking = bool(self.enable_thinking if enable_thinking is None else enable_thinking)
-            chat_template_kwargs = {"enable_thinking": actual_thinking}
-            if actual_thinking:
-                # Qwen3.8 支持 reasoning_effort（low/medium/xhigh）；
-                # 前端 "high" 映射为 "xhigh"（见 LLMModel.QWEN_REASONING_EFFORT_MAP）
-                from config.constant import LLMModel
-                chat_template_kwargs["reasoning_effort"] = LLMModel.QWEN_REASONING_EFFORT_MAP.get(
-                    thinking_effort, 'medium')
-            extra_body["chat_template_kwargs"] = chat_template_kwargs
+            if is_qwen4:
+                # Qwen4：思考强度走顶层 reasoning_effort，只接受 none/low/high/xhigh
+                # （medium 会被服务端 normalize_thinking_controls 拒绝，off 在 schema 层即 400）。
+                # 关闭思考必须显式下发 'none'——不下发任何参数时服务端仍会思考。
+                resolved_effort = (
+                    LLMModel.QWEN4_REASONING_EFFORT_MAP.get(thinking_effort, 'high')
+                    if actual_thinking
+                    else LLMModel.QWEN4_REASONING_EFFORT_DISABLED
+                )
+                kwargs["reasoning_effort"] = resolved_effort
+            else:
+                chat_template_kwargs = {"enable_thinking": actual_thinking}
+                if actual_thinking:
+                    # Qwen3.8 支持 reasoning_effort（low/medium/xhigh）；
+                    # 前端 "high" 映射为 "xhigh"（见 LLMModel.QWEN_REASONING_EFFORT_MAP）
+                    chat_template_kwargs["reasoning_effort"] = LLMModel.QWEN_REASONING_EFFORT_MAP.get(
+                        thinking_effort, 'medium')
+                extra_body["chat_template_kwargs"] = chat_template_kwargs
+                resolved_effort = chat_template_kwargs.get("reasoning_effort")
             kwargs["extra_body"] = extra_body
 
             if max_tokens:
@@ -181,7 +236,7 @@ class VLLMClient(BaseLLMClient):
             self._log_request_context(llm_logger, agent_id, agent_scope)
             llm_logger.info(f"  Temperature: {actual_temperature}, top_p={self.top_p}, top_k={self.top_k}")
             llm_logger.info(f"  presence_penalty: {self.presence_penalty}, repetition_penalty={self.repetition_penalty}")
-            llm_logger.info(f"  enable_thinking: {actual_thinking}")
+            llm_logger.info(f"  enable_thinking: {actual_thinking}, reasoning_effort: {resolved_effort}")
             llm_logger.info(f"  Max tokens: {max_tokens}")
             if tools:
                 llm_logger.info(f"  Tools count: {len(tools)}")
@@ -215,7 +270,7 @@ class VLLMClient(BaseLLMClient):
                     tool_calls.append(tool_call)
 
             content = message.content or ""
-            reasoning_content = getattr(message, 'reasoning_content', None)
+            reasoning_content = _extract_reasoning_text(message)
 
             # 提取 token 使用量（vLLM 返回标准 OpenAI usage；
             # 开启 prefix caching 时 cached tokens 位于 prompt_tokens_details.cached_tokens）
