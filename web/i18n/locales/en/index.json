@@ -503,6 +503,7 @@
   "auto_submit_tip": "Auto-submit every minute when enabled",
   "compress_history": "Compress Chat History (Keep key information, reduce context length)",
   "new_session": "New Session (Refresh page and clear chat history)",
+  "chat_new_content": "New content below. Click to view",
   "welcome_title": "Welcome to Script Smart Creation System",
   "welcome_desc": "I am the Script Orchestrator, able to coordinate all AI experts to complete the entire process from outline to compliance.",
   "welcome_hint": "Select a world, tell me your goal or paste a script, and we can get started!",

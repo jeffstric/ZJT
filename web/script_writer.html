@@ -456,6 +456,14 @@
 
                 <!-- 输入区域 -->
                 <div class="input-section">
+                    <!-- 新内容提示：上滑阅读历史期间有新内容到达时显示，点击回到底部 -->
+                    <button type="button" class="chat-new-content-btn" id="chat-new-content-btn"
+                            title="有新内容，点击查看" aria-label="有新内容，点击查看"
+                            data-i18n="chat_new_content:title,aria-label">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M6 9l6 6 6-6"/>
+                        </svg>
+                    </button>
                     <!-- 排队消息堆叠区：AI 吞吐中压入的消息显示在输入框上方，任务完成后自动发送 -->
                     <div class="pending-queue-container" id="pendingQueueContainer" style="display: none;"></div>
                     <div class="script-video-attachment" id="script-video-attachment" hidden></div>
