@@ -1,7 +1,6 @@
-"""Disable vllm × qwen3.8:27b（jeffS10 已换 Qwen4，vllm 供应商指向 S10 后必 404）
+"""Disable vllm × qwen3.8:27b（vllm 供应商已切到 Qwen4，旧模型必 404）
 
-背景：2026-12-09 jeffS10 的 vLLM 由 qwen3.8:27b 换成 Qwen4-35B-A3B，
-llm.vllm.base_url 随之指向 http://192.168.10.243:8000（见 no_178）；
+背景：2026-12-09 起 vLLM 主力模型由 qwen3.8:27b 换成 Qwen4-35B-A3B（见 no_178），
 vllm 供应商下残留的 qwen3.8:27b 关联已无实例可选，用户选中会直接 404。
 
 处理：只删除 vllm × qwen3.8:27b 的 vendor_model 计费关联，模型即从 /api/models 下架。

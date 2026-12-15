@@ -1,5 +1,5 @@
 """
-VLLMClient Qwen4（jeffS10 vLLM 0.3.x Docker 栈）适配单元测试
+VLLMClient Qwen4（vLLM 0.3.x Docker 栈）适配单元测试
 
 覆盖 Qwen4 与 Qwen3.8 的三处差异：
 1. model 表友好名 qwen4-35b-a3b -> served-model-name Qwen4-35B-A3B-NVFP4
@@ -14,7 +14,7 @@ def _config_side_effect(overrides=None):
     """构造 llm.vllm.* 配置 mock（默认值对齐 Qwen3.8 官方思考模式）"""
     base = {
         ('llm', 'vllm', 'enabled'): True,
-        ('llm', 'vllm', 'base_url'): 'http://192.168.10.243:8000',
+        ('llm', 'vllm', 'base_url'): 'http://vllm-host:8000',
         ('llm', 'vllm', 'temperature'): 1.0,
         ('llm', 'vllm', 'top_p'): 0.95,
         ('llm', 'vllm', 'top_k'): 20,

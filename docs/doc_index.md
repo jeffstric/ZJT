@@ -181,7 +181,7 @@
 | [RunningHub 并发控制](backend/runninghub_concurrency_control.md) | API 并发限制处理 | 待补充 |
 | [Grok API 集成](backend/grok_common_new_api.md) | Grok API 集成 | 待补充 |
 | [Ollama 本地模型](backend/ollama_local_model.md) | Ollama 接入 | 待补充 |
-| [vLLM 本地推理](backend/vllm_local_model.md) | vLLM 接入（jeffS10 Qwen4-35B-A3B） | 待补充 |
+| [vLLM 本地推理](backend/vllm_local_model.md) | vLLM 接入（Qwen4-35B-A3B） | 待补充 |
 | [用户模块运行时](backend/user_modules.md) | 大模型生成、RPC、版本发布、升级兼容与回滚 | 本地文档 |
 
 ---

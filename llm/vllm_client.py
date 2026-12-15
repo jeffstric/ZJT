@@ -11,7 +11,7 @@ vLLM 服务由部署侧外部拉起（docker / systemd / vllm serve），本客�
 temperature=1.0, top_p=0.95, top_k=20, min_p=0,
 presence_penalty=0, repetition_penalty=1, enable_thinking=true
 
-Qwen4（jeffS10 vLLM 0.3.x Docker 栈，reasoning parser=qwen4）与 Qwen3.8 有三处差异，
+Qwen4（vLLM 0.3.x Docker 栈，reasoning parser=qwen4）与 Qwen3.8 有三处差异，
 本客户端按模型名自动分支：
 1. served-model-name 为 Qwen4-35B-A3B-NVFP4，与 model 表友好名 qwen4-35b-a3b 不同，需映射
 2. 思考强度走顶层 reasoning_effort 且只接受 none/low/high/xhigh（medium 会 400）
@@ -22,7 +22,7 @@ import logging
 from typing import Dict, List, Any, Optional
 from openai import OpenAI
 from config.config_util import get_dynamic_config_value
-from config.constant import LLMModel
+from config.constant import LLMModel, VLLM_BASE_URL_DEFAULT
 from .base_llm_client import BaseLLMClient
 from script_writer_core.log_utils import should_log_debug, truncate_log_content
 
@@ -67,7 +67,7 @@ class VLLMClient(BaseLLMClient):
 
     @staticmethod
     def _is_qwen4_model(model: str) -> bool:
-        """是否 Qwen4 系列（jeffS10 vLLM 0.3.x 栈），决定思考参数与响应字段差异"""
+        """是否 Qwen4 系列（vLLM 0.3.x 栈），决定思考参数与响应字段差异"""
         return str(model or '').strip().lower().startswith('qwen4')
 
     def __init__(self):
@@ -77,10 +77,11 @@ class VLLMClient(BaseLLMClient):
     def _refresh_config(self):
         """刷新配置（从数据库动态读取）"""
         self.enabled = get_dynamic_config_value('llm', 'vllm', 'enabled', default=False)
-        # 默认指向 jeffS10 的 Qwen4-35B-A3B（vLLM 0.3.x Docker 栈，:8000）；
+        # 占位默认值：各环境部署时必须把 llm.vllm.base_url 配成实际 vLLM 地址
+        # （模型由多客户共用，不内置任何一台机器的地址）；
         # 本机自建 vLLM 时主服务默认端口为 8000（server.port），需错开到 8001 等端口
         self.base_url = get_dynamic_config_value(
-            'llm', 'vllm', 'base_url', default='http://192.168.10.243:8000'
+            'llm', 'vllm', 'base_url', default=VLLM_BASE_URL_DEFAULT
         )
         # 模型参数配置（默认值对齐 Qwen3.8 官方思考模式推荐）
         self.temperature = get_dynamic_config_value('llm', 'vllm', 'temperature', default=1.0)

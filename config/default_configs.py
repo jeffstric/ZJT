@@ -1430,7 +1430,7 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
     {
         'key': 'llm.vllm.base_url',
         'value_type': 'string',
-        'description': 'vLLM 服务地址（默认 http://192.168.10.243:8000，jeffS10 Qwen4-35B-A3B；本机自建需错开主服务 8000 端口）',
+        'description': 'vLLM 服务地址（默认 http://vllm-host:8000 为占位，部署时须改为实际 vLLM 地址；本机自建需错开主服务 8000 端口）',
         'editable': True,
         'is_sensitive': False,
         'quick_config': True

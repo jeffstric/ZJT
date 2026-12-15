@@ -265,15 +265,15 @@ DEFAULT_VENDOR_MODEL_BILLING: List[Dict[str, Any]] = [
         ],
     },
     # ---------- vLLM 本地推理 qwen3.8:27b：已停用，刻意不登记 ----------
-    # 2026-12-15（no_179）：vllm 供应商已指向 jeffS10 的 Qwen4，qwen3.8:27b 在 S10
-    # 无实例、选中必 404，vendor_model 关联已删除。此处若保留默认档位，后台
+    # 2026-12-15（no_179）：vllm 供应商已切换到 Qwen4，qwen3.8:27b 的 vLLM 实例已下线、
+    # 选中必 404，vendor_model 关联已删除。此处若保留默认档位，后台
     # 「还原默认档位」会删除后重建关联，把已下架的模型重新挂回 /api/models。
     # ollama × qwen3.8:27b 仍在上方登记，不受影响；需要恢复 vllm 侧请回滚 no_179。
-    # ---------- vLLM 本地推理 Qwen4（jeffS10，阈值与既有本地模型对齐）----------
+    # ---------- vLLM 本地推理 Qwen4（阈值与既有本地模型对齐）----------
     {
         "vendor_name": "vllm",
         "model_name": "qwen4-35b-a3b",
-        "note": "vLLM Qwen4-35B-A3B（jeffS10 NVFP4），阈值对齐既有本地模型",
+        "note": "vLLM Qwen4-35B-A3B（NVFP4），阈值对齐既有本地模型",
         "tiers": [
             {
                 "raw_token_threshold": None,

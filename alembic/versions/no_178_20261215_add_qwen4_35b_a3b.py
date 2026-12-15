@@ -1,7 +1,7 @@
-"""Add vLLM Qwen4-35B-A3B model (jeffS10)
+"""Add vLLM Qwen4-35B-A3B model
 
-jeffS10（192.168.10.243:8000）自 2026-12-09 起以 vLLM 0.3.x Docker 栈提供
-Qwen4-35B-A3B（NVFP4 权重 + DFlash2 投机解码），OpenAI 兼容端点
+自建 vLLM 0.3.x Docker 栈提供的 Qwen4-35B-A3B（NVFP4 权重 + DFlash2 投机解码），
+OpenAI 兼容端点
 /v1/chat/completions，served-model-name = Qwen4-35B-A3B-NVFP4
 （客户端按 LLMModel.VLLM_QWEN_4_35B_A3B_SERVED 映射）。
 
@@ -42,7 +42,7 @@ def upgrade() -> None:
             supports_thinking, supports_vl, enabled, created_at, note
         )
         SELECT 'qwen4-35b-a3b', 262144, 1, 131072, 1, 1, 1, NOW(),
-               'vLLM Qwen4-35B-A3B（jeffS10 NVFP4，262K 上下文，支持工具/思考/视觉）'
+               'vLLM Qwen4-35B-A3B（NVFP4，262K 上下文，支持工具/思考/视觉）'
         WHERE NOT EXISTS (SELECT 1 FROM `model` WHERE model_name = 'qwen4-35b-a3b')
     """))
     logger.info("[Migration] Inserted model qwen4-35b-a3b")
