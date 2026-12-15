@@ -303,6 +303,40 @@ class TestImplementationAttemptModelGetRetryImplementationCount(unittest.TestCas
         )
 
 
+class TestImplementationAttemptModelGetFirstAttemptImplementation(unittest.TestCase):
+    """测试首次尝试实现方查询（价格差异上限的基准锚点）。"""
+
+    @patch('model.implementation_attempts.execute_query')
+    def test_returns_min_attempt_number_row(self, mock_query):
+        """返回 attempt_number 最小一条的实现方 ID"""
+        mock_query.return_value = {'implementation': 65}
+
+        result = ImplementationAttemptModel.get_first_attempt_implementation(50)
+
+        self.assertEqual(result, 65)
+        sql = mock_query.call_args[0][0]
+        self.assertIn('ORDER BY attempt_number ASC', sql)
+        self.assertIn('LIMIT 1', sql)
+
+    @patch('model.implementation_attempts.execute_query')
+    def test_no_rows_returns_none(self, mock_query):
+        """无尝试记录返回 None（调用方回退当前失败实现方）"""
+        mock_query.return_value = None
+
+        self.assertIsNone(
+            ImplementationAttemptModel.get_first_attempt_implementation(999)
+        )
+
+    @patch('model.implementation_attempts.execute_query')
+    def test_db_error_returns_none(self, mock_query):
+        """查询异常返回 None，不抛出（价格过滤容错降级）"""
+        mock_query.side_effect = Exception("DB connection lost")
+
+        self.assertIsNone(
+            ImplementationAttemptModel.get_first_attempt_implementation(1)
+        )
+
+
 class TestImplementationAttemptModelGetStats(unittest.TestCase):
     """测试 ImplementationAttemptModel.get_stats()"""
 
