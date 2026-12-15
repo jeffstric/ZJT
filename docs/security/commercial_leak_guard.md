@@ -90,13 +90,16 @@ services/storyboard_spatial/three_space_review.py
 
 ## 3. CI 拦截：`scripts/lint_commercial_leak.py`
 
-error 级，接入 GitHub Actions（`.github/workflows/lint-commercial-leak.yml`）
-与 GitLab CI（`lint:commercial_leak` job）。CI 需完整历史（L4 要扫历史，
-已配 `fetch-depth: 0` / `GIT_DEPTH: 0`）。
+error 级。**GitLab CI 侧的 `lint:commercial_leak` job 已于 2026-12-15 移除**：
+L2/L3/L4 三张清单自 2026-12-13 起为空、永远不会命中，只剩 L1 路径清单在生效，
+而该 job 每条流水线要占用约 20 分钟（其中 10 分钟以上是给 `python:3.10-slim`
+装 git，另有全历史检出与全历史 `git log` 扫描对着空清单）。脚本保留，供 §5
+提交前自查使用；GitHub Actions 侧仍接入
+`.github/workflows/lint-commercial-leak.yml`。
 
 | 规则 | 级别 | 含义 |
 | --- | --- | --- |
-| L1 | error | 主仓出现企业包独有的商业实现文件（160 个文件名的目录级清单） |
+| L1 | error | 主仓出现企业包独有的商业实现文件（95 个文件名的目录级清单） |
 | L2 | error | 主仓**定义**商业提示词资产常量（`GENERATE_SYSTEM_PROMPT` 等）。只判定义式赋值 `CONST = ...`，**引用**不算 |
 | L3 | error | 主仓出现商业提示词正文特征片段（比逐个常量名更通用，新加提示词也拦得住） |
 | L4 | error | 商业实现路径重新出现在**本分支历史**里 |
@@ -128,8 +131,9 @@ git log --diff-filter=ACMR --name-only <ref>    # ✗ 漏掉 merge 引入的
 L1 靠 `git ls-files` 拿跟踪文件、L4 靠 `git log` 扫历史，都依赖 git。
 **GitLab CI 的 `python:3.10-slim` 镜像不含 git**（Runner 的 checkout 阶段用宿主
 机的 git 完成，但 job 脚本阶段在容器里跑），直接在容器里调 `git` 会报
-`git: command not found`。因此 `lint:commercial_leak` job 的 `before_script`
-先装 git（同 `ai_code_review` job 的做法，走阿里云源加速）。
+`git: command not found`。原 `lint:commercial_leak` job 的 `before_script` 会
+先装 git（同 `ai_code_review` job 的做法，走阿里云源加速）——该 job 已于
+2026-12-15 移除。
 
 脚本侧另有**无 git 兜底**：环境没有 git 时，
 - `iter_tracked_files` 退化为**文件系统遍历**（含未跟踪文件，额外排除本地
