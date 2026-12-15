@@ -84,6 +84,7 @@ from config.constant import (
     AI_TOOL_STATUS_CANCELLED,
     AI_TOOL_CANCELLABLE_STATUSES,
     AI_TOOL_ACTIVE_STATUSES,
+    IMAGE_EDIT_MAX_REFERENCE_IMAGES,
     TASK_STATUS_CANCELLED,
     TASK_STATUS_QUEUED,
     AI_AUDIO_STATUS_PENDING,
@@ -148,7 +149,13 @@ from model.media_file_mapping import MediaFileEntity
 from script_writer_core.image_grid_splitter import ImageGridSplitter
 from script_writer_core.digital_human_tts_tools import H3_LOCKED_PROMPT_MAX_CHARS
 from utils.image_grid_merger import ImageGridMerger
-from utils.media_mapping_util import normalize_site_upload_image_url, register_direct_uploaded_mapping, register_uploaded_file_mapping, upload_local_path
+from utils.media_mapping_util import (
+    dedupe_site_upload_image_urls,
+    normalize_site_upload_image_url,
+    register_direct_uploaded_mapping,
+    register_uploaded_file_mapping,
+    upload_local_path,
+)
 from utils.sentry_util import SentryUtil
 from utils.log_sanitizer import mask_email, mask_identifier, mask_phone
 from utils import file_lock
@@ -2469,13 +2476,17 @@ async def image_edit(
                     detail="用户ID不匹配"
                 )
 
-        # Handle multiple images - limit to maximum 10 images (for enhanced model)
+        # Handle multiple images - capped at IMAGE_EDIT_MAX_REFERENCE_IMAGES (for enhanced model)
         # Support both file upload and URL list
         image_urls = []
         
         # 1. Process uploaded files
         if image:
-            images_to_process = image[:10] if len(image) > 10 else image
+            images_to_process = (
+                image[:IMAGE_EDIT_MAX_REFERENCE_IMAGES]
+                if len(image) > IMAGE_EDIT_MAX_REFERENCE_IMAGES
+                else image
+            )
             for img in images_to_process:
                 if img.filename:  # Check if it's a real file
                     image_urls.append(await asyncio.to_thread(_save_uploaded_image, img))
@@ -2483,7 +2494,7 @@ async def image_edit(
         # 2. Process URL list (if provided)
         if ref_image_urls:
             urls = [url.strip() for url in ref_image_urls.split(',') if url.strip()]
-            image_urls.extend(urls[:10 - len(image_urls)])  # Limit total to 10
+            image_urls.extend(urls)  # 名额在归一化、去重之后统一截断
 
         if not image_urls:
             raise HTTPException(status_code=400, detail="At least one image is required (via file upload or URL)")
@@ -2495,6 +2506,9 @@ async def image_edit(
         # 归一化失败的项（真正的外部图片链接）保持原样——该接口也服务非 LLM
         # 直调方，不在接口层拒绝。
         image_urls = [normalize_site_upload_image_url(u) or u for u in image_urls]
+        # 先去重再截断：同一张图以「绝对 URL + 相对路径」重复出现时，归一化后才是同一个
+        # 地址；若先截断，重复项会占掉名额、挤掉后面的不同参考图（2026-12-12 任务 88870）。
+        image_urls = dedupe_site_upload_image_urls(image_urls)[:IMAGE_EDIT_MAX_REFERENCE_IMAGES]
 
         logger.info(f"[image_edit] 提示词: {prompt} 参考图片列表 ({len(image_urls)}张): {image_urls}")
         

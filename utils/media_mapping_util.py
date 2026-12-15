@@ -9,7 +9,7 @@
 """
 import logging
 import os
-from typing import Optional
+from typing import Any, Iterable, List, Optional
 from urllib.parse import unquote, urlparse
 
 from utils.project_path import get_project_root
@@ -122,6 +122,48 @@ def normalize_site_upload_image_url(url: str) -> Optional[str]:
         if candidate.startswith("/upload/") and extract_local_path_from_url(candidate):
             return candidate
     return None
+
+
+def site_upload_image_url_key(url: str) -> str:
+    """
+    同一张图的判同键：本站 ``/upload/`` 资源取归一化相对路径（与 host、query 无关），
+    其余（外部链接等）取原字符串。
+
+    同一张图常以两种形态同时出现：系统注入的是带域名的绝对 URL，LLM 按工具 schema
+    传的是 ``/upload/...`` 相对路径。按原字符串比较永远不相等，去重会整批失效
+    （2026-12-12 任务 88870：6 张参考图全部重复，成图参考素材翻倍）。
+
+    Returns:
+        去重 / 查表用的键；空值返回空字符串。
+    """
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    return normalize_site_upload_image_url(text) or text
+
+
+def dedupe_site_upload_image_urls(urls: Optional[Iterable[Any]]) -> List[str]:
+    """
+    图片 URL 保序去重：按 `site_upload_image_url_key` 判同，丢弃空值，保留首次出现的形态。
+
+    Args:
+        urls: 任意形态的图片 URL 序列（绝对 / 相对 / 本站 / 外部），None 视为空
+
+    Returns:
+        去重后的 URL 列表（均为非空字符串）
+    """
+    seen = set()
+    result: List[str] = []
+    for url in urls or []:
+        text = str(url or "").strip()
+        if not text:
+            continue
+        key = site_upload_image_url_key(text)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(text)
+    return result
 
 
 def upload_local_path(file_path: str) -> str:
