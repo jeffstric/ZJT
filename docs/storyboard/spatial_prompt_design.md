@@ -80,7 +80,7 @@
   （`uk_spatial_3d_active_key`）落实「同板同时只允许一个活跃任务」——active_key
   取 storyboard_id 字符串形态，进入终态置 NULL（唯一索引允许多个 NULL），
   与 `script_split_task.active_key` 同一模式；存量同板多活跃任务在迁移内去重
-  （保留 id 最大的一条，其余置 failed/superseded）。
+  （保留 id 最大的一条，其余置 failed/superseded）；回填时与列比较统一转二进制（`CAST(... AS BINARY)`），规避表级 utf8mb4_unicode_ci 与连接 utf8mb4_0900_ai_ci 混用报 1267。
 - worker：`services/spatial_3d_task_service.py`——领取/续租/释放沿用
   script_split_task 模式；**一 tick 一镜**（段内串行的最简形态：上一镜代码写回
   后才生成下一镜）；进度逐镜落库，崩溃后下个 tick 续跑。

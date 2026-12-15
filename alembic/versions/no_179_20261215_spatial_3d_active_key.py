@@ -90,11 +90,17 @@ def upgrade() -> None:
     ))
 
     # 回填活跃任务的 active_key（去重后每板至多一条，不会撞唯一索引）
+    # ⚠️ 比较两侧必须转 BINARY：active_key 列沿用表级 utf8mb4_unicode_ci，而
+    # CAST(... AS CHAR) 取连接排序规则（MySQL 8 默认 utf8mb4_0900_ai_ci），两个
+    # IMPLICIT 直接比较会抛 1267 Illegal mix of collations（2026-12-15 CI 全量
+    # DB 测试因此在建库阶段整体失败）。按字节比较与两侧排序规则无关，也不必硬编码
+    # 排序规则名；赋值本身不受影响，无需改列定义。
     conn.execute(text(
         "UPDATE `spatial_3d_task` "
         "SET active_key = CAST(storyboard_id AS CHAR) "
         "WHERE status IN (" + ACTIVE_SQL + ") "
-        "  AND (active_key IS NULL OR active_key <> CAST(storyboard_id AS CHAR))"
+        "  AND (active_key IS NULL "
+        "       OR CAST(active_key AS BINARY) <> CAST(CAST(storyboard_id AS CHAR) AS BINARY))"
     ))
 
     if not _index_exists(conn, TABLE, INDEX_NAME):
