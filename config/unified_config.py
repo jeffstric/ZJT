@@ -686,6 +686,23 @@ class ImplementationConfig:
             return list(self.default_computing_power.values())[0] if self.default_computing_power else 0
         return self.default_computing_power
 
+    def resolve_enabled(self, db_enabled: Optional[bool] = None) -> bool:
+        """
+        计算有效启用状态（与 is_enabled 同口径，供已持有数据库配置的调用方复用，不必再查库）
+
+        优先级：代码 enabled=False 为硬禁用（不可被数据库覆盖）
+        代码 enabled=True 时取数据库值；数据库没有值（无配置行或 enabled 为 NULL）则默认启用
+
+        Args:
+            db_enabled: 数据库 implementation_power_config.enabled，没有则为 None
+
+        Returns:
+            True 如果启用，False 如果禁用
+        """
+        if not self.enabled:
+            return False
+        return True if db_enabled is None else bool(db_enabled)
+
     def is_enabled(self, driver_key: Optional[str] = None) -> bool:
         """
         检查实现方是否启用
@@ -706,12 +723,12 @@ class ImplementationConfig:
         if driver_key:
             try:
                 from model.implementation_power import ImplementationPowerModel
-                return ImplementationPowerModel.is_enabled(self.name, driver_key)
+                return self.resolve_enabled(ImplementationPowerModel.is_enabled(self.name, driver_key))
             except ImportError:
                 pass
             except Exception:
                 pass
-        return True
+        return self.resolve_enabled()
 
     def get_display_name(self) -> str:
         """
