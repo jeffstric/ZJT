@@ -43,7 +43,8 @@ beforeEach(() => {
     globalThis.axios = axiosMock;
 });
 
-function makeAdmin() {
+// groups 需与页面一致放进 implementations.groups：拖拽只认完整分组，不认模板传入的（可能是搜索过滤后的）分组
+function makeAdmin(groups = []) {
     const vm = appOptions.data();
     for (const [name, method] of Object.entries(appOptions.methods)) {
         vm[name] = method.bind(vm);
@@ -52,6 +53,7 @@ function makeAdmin() {
     vm.showToast = vi.fn();
     vm.loadImplementations = vi.fn().mockResolvedValue(undefined);
     vm.authToken = 'token';
+    vm.implementations.groups = groups;
     return vm;
 }
 
@@ -77,10 +79,26 @@ function makeDragEvent() {
     };
 }
 
+// 关键字只命中 impl_b / impl_d，走真实 computed 模拟页面搜索后拿到的过滤子集
+function makeFilteredAdmin() {
+    const group = makeGroup();
+    group.implementations = [
+        { name: 'impl_a', display_name: '甲', sort_order: 0 },
+        { name: 'impl_b', display_name: '命中', sort_order: 1 },
+        { name: 'impl_c', display_name: '丙', sort_order: 2 },
+        { name: 'impl_d', display_name: '命中', sort_order: 3 },
+    ];
+    const admin = makeAdmin([group]);
+    admin.implementations.keyword = '命中';
+    const [visibleGroup] = appOptions.computed.filteredImplementationGroups.call(admin);
+    expect(visibleGroup.implementations.map(item => item.name)).toEqual(['impl_b', 'impl_d']);
+    return { admin, group, visibleGroup };
+}
+
 describe('实现方拖拽排序', () => {
     it('组内拖拽后按新顺序批量保存并刷新', async () => {
-        const admin = makeAdmin();
         const group = makeGroup();
+        const admin = makeAdmin([group]);
         const dragged = group.implementations[1];
         const target = group.implementations[2];
         axiosMock.post.mockResolvedValue({ data: { code: 0 } });
@@ -108,8 +126,8 @@ describe('实现方拖拽排序', () => {
     });
 
     it('支持向上拖拽到目标行之前', async () => {
-        const admin = makeAdmin();
         const group = makeGroup();
+        const admin = makeAdmin([group]);
         const dragged = group.implementations[2];
         const target = group.implementations[0];
         axiosMock.post.mockResolvedValue({ data: { code: 0 } });
@@ -123,9 +141,9 @@ describe('实现方拖拽排序', () => {
     });
 
     it('拒绝跨模型分组拖放', async () => {
-        const admin = makeAdmin();
         const source = makeGroup('source');
         const target = makeGroup('target');
+        const admin = makeAdmin([source, target]);
 
         admin.startImplementationDrag(makeDragEvent(), source.implementations[0], source);
         const overEvent = makeDragEvent();
@@ -138,8 +156,8 @@ describe('实现方拖拽排序', () => {
     });
 
     it('保存失败时重新加载服务端顺序并提示错误', async () => {
-        const admin = makeAdmin();
         const group = makeGroup();
+        const admin = makeAdmin([group]);
         const dragged = group.implementations[0];
         const target = group.implementations[2];
         axiosMock.post.mockRejectedValue({ response: { data: { detail: 'save failed' } } });
@@ -150,6 +168,46 @@ describe('实现方拖拽排序', () => {
         expect(admin.loadImplementations).toHaveBeenCalledTimes(1);
         expect(admin.showToast).toHaveBeenCalledWith('save failed', 'error');
         expect(admin.implementations.dragSort.saving).toBe(false);
+    });
+
+    it('搜索过滤下向下拖拽：按完整分组重编号，被过滤的行不撞值', async () => {
+        const { admin, group, visibleGroup } = makeFilteredAdmin();
+        axiosMock.post.mockResolvedValue({ data: { code: 0 } });
+
+        admin.startImplementationDrag(makeDragEvent(), visibleGroup.implementations[0], visibleGroup);
+        await admin.dropImplementation(makeDragEvent(), visibleGroup.implementations[1], visibleGroup);
+
+        expect(group.implementations.map(item => item.name)).toEqual(['impl_a', 'impl_c', 'impl_d', 'impl_b']);
+        expect(axiosMock.post.mock.calls[0][1].updates).toEqual([
+            { implementation_name: 'impl_a', driver_key: group.driver_key, sort_order: 0 },
+            { implementation_name: 'impl_c', driver_key: group.driver_key, sort_order: 1 },
+            { implementation_name: 'impl_d', driver_key: group.driver_key, sort_order: 2 },
+            { implementation_name: 'impl_b', driver_key: group.driver_key, sort_order: 3 },
+        ]);
+    });
+
+    it('搜索过滤下向上拖拽：按完整分组重编号，被过滤的行不撞值', async () => {
+        const { admin, group, visibleGroup } = makeFilteredAdmin();
+        axiosMock.post.mockResolvedValue({ data: { code: 0 } });
+
+        admin.startImplementationDrag(makeDragEvent(), visibleGroup.implementations[1], visibleGroup);
+        await admin.dropImplementation(makeDragEvent(), visibleGroup.implementations[0], visibleGroup);
+
+        expect(group.implementations.map(item => item.name)).toEqual(['impl_a', 'impl_d', 'impl_b', 'impl_c']);
+        expect(axiosMock.post.mock.calls[0][1].updates.map(update => update.implementation_name))
+            .toEqual(['impl_a', 'impl_d', 'impl_b', 'impl_c']);
+    });
+
+    it('分组不在已加载列表中时不提交排序', async () => {
+        const admin = makeAdmin();
+        const group = makeGroup();
+        axiosMock.post.mockResolvedValue({ data: { code: 0 } });
+
+        admin.startImplementationDrag(makeDragEvent(), group.implementations[0], group);
+        await admin.dropImplementation(makeDragEvent(), group.implementations[2], group);
+
+        expect(axiosMock.post).not.toHaveBeenCalled();
+        expect(group.implementations.map(item => item.name)).toEqual(['impl_a', 'impl_b', 'impl_c']);
     });
 
     it('页面提供拖拽手柄、放置目标样式和双语文案', () => {

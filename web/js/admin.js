@@ -6582,7 +6582,15 @@ const AdminApp = {
                 return;
             }
 
-            const items = group.implementations;
+            // 搜索过滤时模板里的 group 是 filteredImplementationGroups 产出的子集副本，
+            // 必须回到完整分组上移动并重编号，否则被过滤的行排序值不变，会与可见行的 0..k-1 撞值
+            const sourceGroup = this.implementations.groups.find(item => item.driver_key === group.driver_key);
+            if (!sourceGroup) {
+                this.endImplementationDrag();
+                return;
+            }
+
+            const items = sourceGroup.implementations;
             const fromIndex = items.findIndex(item => item.name === draggedName);
             const targetIndex = items.findIndex(item => item.name === target.name);
             if (fromIndex < 0 || targetIndex < 0) {
