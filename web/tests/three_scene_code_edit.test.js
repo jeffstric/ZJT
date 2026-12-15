@@ -31,6 +31,26 @@ describe('applyEntityMove（actor）', () => {
     expect(next).not.toContain('1.42');
   });
 
+  it('upsert pose：蹲/坐/站三档写回已有 options，缺省不动原姿态', () => {
+    const code = "moveActor('程婉', 1.42, 1.02, {facing: 0, pose: 1});\nsetCamera(1, 1.5, 4, 0, 1, 0, 45);";
+    const crouch = applyEntityMove(code, { name: '程婉', kind: 'actor', x: 1.42, z: 1.02, pose: 0.62 });
+    expect(crouch).toContain('pose: 0.62');
+    expect(crouch).not.toContain('pose: 1');
+    const sit = applyEntityMove(code, { name: '程婉', kind: 'actor', x: 1.42, z: 1.02, pose: 0.55 });
+    expect(sit).toContain('pose: 0.55');
+    // 未给 pose：保留原值
+    const noPose = applyEntityMove(code, { name: '程婉', kind: 'actor', x: 1.42, z: 1.02 });
+    expect(noPose).toContain('pose: 1');
+  });
+
+  it('本镜无调用且带 pose：增量 moveActor 同时写 facing/pose', () => {
+    const code = "setCamera(1, 1.5, 4, 0, 1, 0, 45);";
+    const next = applyEntityMove(code, {
+      name: '韩露', kind: 'actor', x: -0.6, z: 0.55, facing: 180, pose: 0.55,
+    });
+    expect(next).toContain("moveActor('韩露', -0.6, 0.55, {facing: 180, pose: 0.55});");
+  });
+
   it('facing 缺省时保留原 options 不动坐标以外的字段', () => {
     const code = "makeActor('韩露', 0.75, 0.8, {facing: 57, pose: 0.8});";
     const next = applyEntityMove(code, { name: '韩露', kind: 'actor', x: -0.6, z: 0.5 });

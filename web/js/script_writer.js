@@ -5474,6 +5474,10 @@
                     addCharMultiImageItem(multiImageList, img.label || '服装', img.url, img.id);
                 });
             }
+            // 记录打开时是否带变体格子：保存时据此决定要不要对 reference_images 表态
+            // （键缺失=不表态，[]=显式清空；无条件输出 [] 会把 DB 里没进文件仓的变体图清掉）
+            multiImageList.dataset.openedWithVariants =
+                multiImageList.querySelectorAll('[data-multi-char-image]').length > 0 ? '1' : '0';
 
             // 快捷弹窗模式：仅显示目标区块（参考音频/参考图片）
             applyEditModalSectionFocus();
@@ -8050,9 +8054,11 @@
                 voice_desc: document.getElementById('char-voice-desc').value.trim(),
                 reference_image: document.getElementById('char-image').value.trim()
             };
-            // 收集多服装参考图
-            const multiImageItems = document.querySelectorAll('#char-multi-image-list [data-multi-char-image]');
-            if (multiImageItems.length > 0) {
+            // 收集多服装参考图：打开时有格子或保存时有格子才输出该键
+            // （键缺失=未表态不动 DB；[]=显式清空）
+            const multiImageList = document.getElementById('char-multi-image-list');
+            const multiImageItems = multiImageList.querySelectorAll('[data-multi-char-image]');
+            if (multiImageItems.length > 0 || multiImageList.dataset.openedWithVariants === '1') {
                 data.reference_images = [];
                 multiImageItems.forEach(item => {
                     const imgData = {
@@ -8292,58 +8298,6 @@
                 });
             }
             return JSON.stringify(data, null, 2);
-        }
-
-        // 自动保存场景的 reference_images 到暂存区
-        async function autoSaveLocationReferenceImages() {
-            const locationName = document.getElementById('loc-name').value.trim();
-            if (!locationName) {
-                console.warn('无法保存：场景名称为空');
-                return false;
-            }
-
-            // 收集当前 DOM 中的所有多角度参考图
-            const multiImageItems = document.querySelectorAll('#loc-multi-image-list [data-multi-loc-image]');
-            const referenceImages = [];
-            multiImageItems.forEach(item => {
-                const imgData = {
-                    label: item.dataset.label || '',
-                    angle: item.dataset.angle || 'front',
-                    url: item.dataset.url
-                };
-                if (item.dataset.id) {
-                    imgData.id = item.dataset.id;
-                }
-                referenceImages.push(imgData);
-            });
-
-            try {
-                const response = await fetch(`/api/locations-files/${encodeURIComponent(locationName)}/reference-images`, {
-                    method: 'PATCH',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': AUTH_TOKEN,
-                        'X-User-Id': USER_ID
-                    },
-                    body: JSON.stringify({
-                        user_id: USER_ID,
-                        world_id: WORLD_ID,
-                        reference_images: referenceImages
-                    })
-                });
-
-                const result = await response.json();
-                if (result.success) {
-                    console.log(`场景 ${locationName} 的参考图已自动保存`);
-                    return true;
-                } else {
-                    console.error('自动保存失败:', result.error);
-                    return false;
-                }
-            } catch (error) {
-                console.error('自动保存参考图失败:', error);
-                return false;
-            }
         }
 
         function collectPropData() {

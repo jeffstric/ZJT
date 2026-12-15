@@ -6,7 +6,7 @@
 
 - **角色**：只识别当前画面提示词或视频提示词中的 `【【角色名】】`。
   - 扫描字段：`scene_desc`、`opening_frame_description`、`image_prompt`、`video_prompt`（及 scene 级 `video_prompt`）。
-  - 每个标记名独立按 `world_id + 精确全名` 查世界角色库；**不依赖**剧本拆分时的 `characters_present` / 对白列表。
+  - 每个标记名独立按 `world_id + name_key 完整匹配` 查世界角色库（标点/空白差异不影响，不做子段匹配，见 [角色名匹配键](backend/character_name_key_design.md)）；**不依赖**剧本拆分时的 `characters_present` / 对白列表。
   - 用户后改提示词**新加**的 `【【角色】】`，只要库中同名且有参考图，同样会进入清单。
   - 已知角色全名被写成单层 `【角色名】`，或历史编辑把标记收成三层 `【【【角色名】】】` 时，先按世界角色库全名收成 `【【角色名】】` 再匹配。非角色库的单层括号（如 `【扫帚】`）不当成角色。`〖〖道具〗〗` 内部不改写。画面提示词的角色芯片用同一规则，避免括号层数不对时芯片变成橙色、无法选参考图。
 - **道具**：优先识别 `〖〖道具名〗〗`，也兼容提示词正文中明确出现的道具名。
@@ -101,11 +101,15 @@ video_workflow 画布的两条生视频提交路径——分镜节点逐个生�
 
 ### 门窗条件句按需注入（2026-12-08）
 
+> 2026-12-14 临时停用门状态生成：`build_composition_directive` 中调用
+> `_closed_door_state_lines` 的逻辑已注释，当前构图指令不再生成 `【门窗状态】`，
+> 因此正常生图也不会触发下述门窗补充句。保留下文作为原逻辑与恢复参考。
+
 `REFERENCE_PRIORITY_WITH_3D` 里的门窗那句（56 字）已拆成独立常量
 `REFERENCE_PRIORITY_DOOR_NOTE`，**只在构图指令含 `【门窗状态】` 时才拼**。
 
 判断是确定性的字符串标记检查，**不调模型**：`【门窗状态】` 由
-`enterprise/services/storyboard_spatial/three_composition.py` 在「3D 几何判定门板与
+`services/storyboard_spatial/three_composition.py` 在「3D 几何判定门板与
 门框共面 = 关闭」且本镜文字未要求开门时输出；拼装侧用
 `COMPOSITION_DOOR_STATE_MARKER in prompt` 判断（`config/constant.py`）。
 
@@ -193,7 +197,7 @@ video_workflow 画布的两条生视频提交路径——分镜节点逐个生�
 无 3D 空间（速度/均衡模式）或商业能力不可用时没有构图指令，行为不变。指令按**当前
 落库机位**算，用户在 3D 编辑器改机位后再生图会跟着变——所以画面左右不写进描述，
 只由生图时的机位投影决定（描述侧禁用左右词见
-`enterprise/doc/spatial_3d_preview_repair.md` §15.2）。
+`docs/storyboard/spatial_3d_preview_repair.md` §15.2）。
 
 ## 代码入口
 

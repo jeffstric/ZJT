@@ -12,7 +12,7 @@ from ..base.base_db_test import DatabaseTestCase
 # 缺包会整条 ERROR——2026-12-07 CI 事故）。
 _HAS_ENTERPRISE_SPATIAL = (
     importlib.util.find_spec("enterprise") is not None
-    and importlib.util.find_spec("enterprise.services.storyboard_spatial") is not None
+    and importlib.util.find_spec("services.storyboard_spatial") is not None
 )
 
 
@@ -448,7 +448,7 @@ class TestLocationReferenceImagesEditWriteback(DatabaseTestCase):
     def test_update_with_empty_list_writes_empty_array(self):
         """全部删光：显式 [] 写成 '[]'，find_reusable_plate 不再返回旧桶图"""
         from model.location import LocationModel
-        from enterprise.services.storyboard_spatial.scene_plate_angle_cache import find_reusable_plate
+        from services.storyboard_spatial.scene_plate_angle_cache import find_reusable_plate
 
         location_id = self._create_location_with_entries('全部删光场景')
         # 前置：删除前桶图可被复用

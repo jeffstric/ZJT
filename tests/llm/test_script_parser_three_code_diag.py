@@ -22,10 +22,10 @@ from llm import script_parser
 # 会被记成 loader ERROR——2026-12-07 CI 事故）。
 _HAS_ENTERPRISE_SPATIAL = (
     importlib.util.find_spec("enterprise") is not None
-    and importlib.util.find_spec("enterprise.services.storyboard_spatial") is not None
+    and importlib.util.find_spec("services.storyboard_spatial") is not None
 )
 if _HAS_ENTERPRISE_SPATIAL:
-    from enterprise.services.storyboard_spatial.split_prompts import THREE_SCENE_CODE_REQUIREMENTS
+    from services.storyboard_spatial.split_prompts import THREE_SCENE_CODE_REQUIREMENTS
 
 pytestmark = pytest.mark.skipif(
     not _HAS_ENTERPRISE_SPATIAL,
@@ -40,7 +40,7 @@ def _register_enterprise_spatial_provider(monkeypatch):
 
     monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
     monkeypatch.setattr(license_runtime_module, "is_commercial_license_allowed", lambda: True)
-    from enterprise.services.storyboard_spatial.provider import (
+    from services.storyboard_spatial.commercial_provider import (
         EnterpriseStoryboardSpatialProvider,
     )
     from services.storyboard_spatial import provider as spatial_provider_module

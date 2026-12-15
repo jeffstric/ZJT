@@ -1785,9 +1785,15 @@ export async function sendDirectImage(current) {
             ),
         });
         // 场景顶视图兜底 ensure：主路径是场景照片落库时的后台预生成，这里只处理
-        // 「点生图时还没好」——短轮询最多 60s，超时放行，后端注入侧回退默认场景
-        // 照片，绝不阻断生图。
-        await ensurePhotoTopViewForScene(sceneId);
+        // 「点生图时还没好」——短轮询最多 180s，超时放行，后端注入侧回退默认场景
+        // 照片，绝不阻断生图。未就绪给出可见提示（不再静默降级）。
+        const photoTopView = await ensurePhotoTopViewForScene(sceneId);
+        if (photoTopView.status === 'generating' || photoTopView.status === 'skipped') {
+            showToast(
+                t('msg_photo_topview_not_ready_single', '场景顶视图尚未就绪，本次生图先回退场景默认照片；后台生成中，下次生图自动生效'),
+                'info',
+            );
+        }
 
         // 乐观占位卡/清输入的时机保持原语义：前置全部就绪、真正提交前才插入
         optimisticId = insertOptimisticGeneratingCandidate(sceneId, 'images');

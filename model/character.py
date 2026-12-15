@@ -9,6 +9,15 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+# 名字匹配键表达式：去掉所有非「字母/数字」字符（间隔号、句点、空格、下划线、零宽
+# 字符以及任何没见过的分隔符）后的完整值；空键（纯符号/emoji 名）退回原名。
+# ⚠️ 与 alembic/versions/no_178_20261211_add_character_name_key.py 里 name_key
+# 生成列的表达式必须同口径：查库时入参也用这个表达式计算，库里不会存在第二套归一化。
+_NAME_KEY_SQL = (
+    "IF(REGEXP_REPLACE(%s, '[^\\\\p{L}\\\\p{N}]', '') = '', %s, "
+    "REGEXP_REPLACE(%s, '[^\\\\p{L}\\\\p{N}]', ''))"
+)
+
 
 class Character:
     """Character model class"""
@@ -17,6 +26,8 @@ class Character:
         self.id = kwargs.get('id')
         self.world_id = kwargs.get('world_id')
         self.name = kwargs.get('name')
+        # 生成列（改名自动重算），仅供按名查库使用，不进 to_dict/接口响应
+        self.name_key = kwargs.get('name_key')
         self.age = kwargs.get('age')
         self.identity = kwargs.get('identity')
         self.appearance = kwargs.get('appearance')
@@ -196,8 +207,27 @@ class CharacterModel:
         Create a new character record or update if exists (based on world_id, name unique constraint)
         Uses INSERT ... ON DUPLICATE KEY UPDATE to handle race conditions
 
+        只差标点/空白的近重复角色（匹配键相同、name 不同）复用既有行并更新资料，
+        不改名、不新建——否则会多出一个无参考图的同名空壳，遮住真角色。
+
+        资产字段口径（2026-12-14 reference_images 入库覆盖修复）：
+        - reference_image / reference_images / default_voice：草稿没给值（None / ''）
+          不覆盖库值，清空必须显式给出（reference_images 传 [] 即清空）；
+        - emotion_voices / sora_character：草稿（文件仓）不持有这两个字段，本函数
+          永不触碰库值（INSERT 初值为 NULL，更新分支从更新列表移除）；
+        - 与 LocationModel.update / CharacterModel.update 的 "传 None = 清空" 契约
+          无关——那是显式调用点的语义，本函数的 None 表示"草稿没给值"。
+
         Returns:
             Record ID (inserted or existing)
+
+        注意：ON DUPLICATE KEY UPDATE 的更新分支必须保留 `id = LAST_INSERT_ID(id)`。
+        MySQL 在更新已有行时不刷新 LAST_INSERT_ID()，execute_insert() 取到的
+        lastrowid 会是连接上一次的值——本项目用 DBUtils 连接池（连接复用），
+        实测恒为 0。调用方把 0 当实体 ID 用会引发连锁故障：2026-12-11 事故中
+        角色 entity_id 恒为 0，CDN mapping 按 (entity_type, source_id, label)
+        互相「删旧建新」，同一批图片/语音被反复上传七牛云。写法与
+        model/chat_messages.py 的幂等插入一致。
         """
         # 长度限制验证
         if len(name) > 255:
@@ -210,8 +240,41 @@ class CharacterModel:
             logger.warning("Character voice_desc truncated from %d to 1000 chars", len(voice_desc))
             voice_desc = voice_desc[:1000]
 
+        # 只差标点/空白的近重复角色：复用既有行（不改名，避免破坏分镜里已有的名字
+        # 引用），不再插一个同名空壳。完全同名仍走下方 ON DUPLICATE KEY UPDATE 兜并发。
+        existing = CharacterModel.get_by_name(world_id, name)
+        if existing is not None and existing.name != name:
+            logger.warning(
+                "角色 '%s' 与世界 %s 既有角色 id=%s name=%r 匹配键相同，复用该行（不改名）",
+                name, world_id, existing.id, existing.name,
+            )
+            update_fields = {
+                'age': age,
+                'identity': identity,
+                'appearance': appearance,
+                'personality': personality,
+                'behavior': behavior,
+                'other_info': other_info,
+            }
+            # 资产字段与 ON DUPLICATE 分支同口径：草稿没给值就不动库值
+            if reference_image:
+                update_fields['reference_image'] = reference_image
+            if isinstance(reference_images, list):
+                update_fields['reference_images'] = reference_images
+            if default_voice:
+                update_fields['default_voice'] = default_voice
+            # sora_character / emotion_voices：草稿不持有，入库不触碰
+            if voice_desc is not None:
+                update_fields['voice_desc'] = voice_desc
+            CharacterModel.update(existing.id, **update_fields)
+            return existing.id
+
         emotion_voices_str = json.dumps(emotion_voices, ensure_ascii=False) if emotion_voices else None
-        reference_images_str = json.dumps(reference_images, ensure_ascii=False) if reference_images else None
+        # [] 必须序列化成 '[]'：资产字段的清空要显式，折叠成 None 会变成"不覆盖"
+        reference_images_str = (
+            json.dumps(reference_images, ensure_ascii=False)
+            if isinstance(reference_images, list) else None
+        )
         sql = """
             INSERT INTO `character`
             (world_id, name, age, identity, appearance, personality, behavior, other_info,
@@ -219,18 +282,19 @@ class CharacterModel:
              source, user_id)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON DUPLICATE KEY UPDATE
+                id = LAST_INSERT_ID(id),
                 age = VALUES(age),
                 identity = VALUES(identity),
                 appearance = VALUES(appearance),
                 personality = VALUES(personality),
                 behavior = VALUES(behavior),
                 other_info = VALUES(other_info),
-                reference_image = VALUES(reference_image),
-                reference_images = VALUES(reference_images),
-                default_voice = VALUES(default_voice),
-                voice_desc = IF(VALUES(voice_desc) IS NULL, voice_desc, VALUES(voice_desc)),
-                emotion_voices = VALUES(emotion_voices),
-                sora_character = VALUES(sora_character),
+                -- 资产字段：草稿没给值（NULL / ''）就保留库值；清空必须显式给出
+                reference_image  = IF(NULLIF(VALUES(reference_image), '') IS NULL, reference_image, VALUES(reference_image)),
+                reference_images = IF(VALUES(reference_images) IS NULL, reference_images, VALUES(reference_images)),
+                default_voice    = IF(NULLIF(VALUES(default_voice), '') IS NULL, default_voice, VALUES(default_voice)),
+                voice_desc       = IF(VALUES(voice_desc) IS NULL, voice_desc, VALUES(voice_desc)),
+                -- emotion_voices / sora_character：草稿不持有，从更新列表移除（发布永不触碰）
                 user_id = VALUES(user_id)
         """
         params = (world_id, name, age, identity, appearance, personality, behavior, other_info, reference_image,
@@ -268,27 +332,67 @@ class CharacterModel:
             raise
     
     @staticmethod
-    def get_by_name(world_id: int, name: str) -> Optional[Character]:
+    def list_by_name_key(world_id: int, name: str) -> List[Character]:
+        """按匹配键查世界角色（完整匹配，不做子段/前缀匹配）。
+
+        匹配键 = 去掉空白与标点后的完整值（``name_key`` 生成列，见迁移
+        no_178_20261211_add_character_name_key）。「伊诺克.德雷伯」与
+        「伊诺克·德雷伯」键相同、命中同一行；「张三」与「张三丰」键不同、互不命中。
+
+        排序即冲突优先级：有参考图 > 手动创建 > id 小。只差标点的重复角色并存时
+        调用方取第一条（主行），其余行见返回值。
+
+        Args:
+            world_id: World ID
+            name: 角色名（任意分隔符写法）
+
+        Returns:
+            命中的角色列表（按优先级排序）；无命中返回空列表
         """
-        Get character record by world ID and name
-        
+        sql = (
+            "SELECT * FROM `character` WHERE world_id = %s AND name_key = "
+            + _NAME_KEY_SQL +
+            " ORDER BY (reference_image IS NOT NULL AND reference_image <> '') DESC, "
+            "(reference_images IS NOT NULL AND reference_images NOT IN ('', '[]', 'null')) DESC, "
+            "(source = %s) DESC, id ASC"
+        )
+        try:
+            rows = execute_query(
+                sql,
+                (world_id, name, name, name, CharacterConstants.SOURCE_MANUAL),
+                fetch_all=True,
+            ) or []
+            return [Character(**row) for row in rows]
+        except Exception as e:
+            logger.error(f"Failed to list characters by name key '{name}' for world {world_id}: {e}")
+            raise
+
+    @staticmethod
+    def get_by_name(world_id: int, name: str) -> Optional[Character]:
+        """按名查世界角色：完整匹配（``name_key``），不返回只匹配子段的结果。
+
+        历史实现是 ``name = %s`` 精确匹配，只差一个分隔符的同名角色互相查不到
+        （「伊诺克.德雷伯」U+002E vs 「伊诺克·德雷伯」U+00B7），导致生图参考图
+        静默丢失，并被自动入库成无参考图的空壳角色。现改为按匹配键完整匹配；
+        一键多行（重复角色）时按固定优先级取主行并记 warning。
+
         Args:
             world_id: World ID
             name: Character name
-        
+
         Returns:
             Character object or None
         """
-        sql = "SELECT * FROM `character` WHERE world_id = %s AND name = %s LIMIT 1"
-        
-        try:
-            result = execute_query(sql, (world_id, name), fetch_one=True)
-            if result:
-                return Character(**result)
+        matches = CharacterModel.list_by_name_key(world_id, name)
+        if not matches:
             return None
-        except Exception as e:
-            logger.error(f"Failed to get character by name '{name}' for world {world_id}: {e}")
-            raise
+        if len(matches) > 1:
+            logger.warning(
+                "角色名 '%s' 在世界 %s 命中 %d 个只差标点/空白的重复角色 %s，取主行 id=%s",
+                name, world_id, len(matches),
+                [(c.id, c.name) for c in matches], matches[0].id,
+            )
+        return matches[0]
 
     @staticmethod
     def list_names_by_world(world_id: int) -> List[str]:
@@ -571,6 +675,7 @@ CREATE TABLE IF NOT EXISTS `character` (
   `id` int unsigned NOT NULL AUTO_INCREMENT COMMENT '主键ID',
   `world_id` int unsigned NOT NULL COMMENT '所属世界ID',
   `name` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' COMMENT '角色姓名',
+  `name_key` varchar(255) COLLATE utf8mb4_unicode_ci GENERATED ALWAYS AS (IF(REGEXP_REPLACE(`name`, '[^\\\\p{L}\\\\p{N}]', '') = '', `name`, REGEXP_REPLACE(`name`, '[^\\\\p{L}\\\\p{N}]', ''))) STORED COMMENT '角色名匹配键：去掉空白与标点后的完整值（生成列，改名自动重算）；按名查库用完整匹配',
   `age` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '年龄',
   `identity` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT '身份/职业',
   `appearance` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT '外貌描述',
@@ -590,6 +695,7 @@ CREATE TABLE IF NOT EXISTS `character` (
   `appearance_anchor` text COLLATE utf8mb4_unicode_ci COMMENT '生图外观锚点(JSON)：features/source_url/model/extracted_at；由 VL 读角色参考图自动提取，生图提示词按本镜图号拼装',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_world_name` (`world_id`,`name`),
+  KEY `idx_world_name_key` (`world_id`,`name_key`),
   KEY `idx_world_id` (`world_id`),
   KEY `idx_user_id` (`user_id`),
   KEY `idx_name` (`name`),

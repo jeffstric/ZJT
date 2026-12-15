@@ -1,0 +1,43 @@
+# reference_images 字段所有权 lint（scripts/lint_reference_images_overwrite.py）豁免清单。
+# Format:
+#   path/to/file.py::函数限定名:R8
+#
+# 原则：给 LocationModel/CharacterModel 的 update/create_or_update 传 reference_images=
+# （或 ** 解包）的调用点必须逐条登记并写理由；新调用点先想清楚是不是桥接写入——
+# 是就走 services/reference_images_merge.py 的条目级合并，不是才允许直传。
+# Keep this file as small as possible. New violations should fail CI.
+
+# —— 提交入库发布桥（文件仓 -> DB，2026-12-14 已按所有权合并修复）——
+# 场景段：**build_location_publish_fields 规划（条目级合并 + 键缺失不动）
+api/script_writer.py::submit_to_database:R8
+# 角色段：CharacterModel.create_or_update「没给值不覆盖」（同日修复）
+api/script_writer.py::submit_to_database:R8
+
+# —— 运行时系统条目落库（只动自己的 source，经 merge_entries 合并）——
+# 顶视图：merge_scene_photo_topview 合并后落库
+services/storyboard_spatial/scene_photo_topview_service.py::generate_photo_top_view_sync:R8
+# 对面图：merge_bucket_plate 合并后落库
+services/storyboard_spatial/scene_plate_angle_service.py::scene_plate_status:R8
+# 对面图元数据：reference_yaw / material_caption 白名单字段，不经 reference_images
+services/storyboard_spatial/scene_plate_angle_service.py::update_scene_plate_meta:R8
+
+# —— 3D 世界生成落库：**fields 只含 three_scene_code / entrances / reference_yaw ——
+services/storyboard_spatial/location_world_generate.py::persist_generated_world:R8
+
+# —— 变体图双写（生成成功后 DB 追加，读-合并-写）——
+task/grid_image_task.py::_handle_task_success:R8
+
+# —— 模型内部近重复角色复用分支（与 ON DUPLICATE 分支同口径：没给值不动库值）——
+model/character.py::CharacterModel.create_or_update:R8
+
+# —— 资产库 / 画布的读-合并-写与自愈回写（DB 直写者，第三批 S1 待回写草稿）——
+# 轮询自愈：文件仓变体图比 DB 多时回写 DB
+server.py::poll_workflow_node_status:R8
+# PUT/PATCH 场景（exclude_unset，显式字段才写）
+server.py::update_location:R8
+# 增删角色参考图（读-合并-写 / 删光时 None 清空）
+server.py::add_character_reference_images:R8
+server.py::delete_character_reference_image:R8
+# 增删场景参考图（读-合并-写 / 删光时 None 清空）
+server.py::add_location_reference_images:R8
+server.py::delete_location_reference_image:R8

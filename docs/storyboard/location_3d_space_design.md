@@ -2,7 +2,7 @@
 
 > **商业版边界（2026-12-05 迁移）**：本文所述 3D 空间生成/修复/审查的商业实现已迁入 `enterprise` 私有仓，经商业加密包交付；社区版保留数据契约与普通生图；分镜卡 3D 入口和拆分「生成3D空间」开关在能力位关闭时置灰并提示商业版功能，商业请求返回 403 `enterprise_only`。能力位见 `/api/edition` 的 `storyboard_spatial_generation`。
 >
-> **文档分层（2026-12-08）**：本文的**生成/修复实现细节**已迁入企业包文档 `enterprise/doc/location_3d_space_generation.md`（该路径是运行时 clone 的独立企业仓，社区仓上不可点）。本文只保留**数据契约、接口语义、界面可见行为与已知边界**；迁走的内容在原章节号处留指针块，章节号不重排（其它文档里的 `§N` 交叉引用照常有效）。
+> **文档分层（2026-12-08）**：本文的**生成/修复实现细节**已迁入企业包文档 `docs/storyboard/location_3d_space_generation.md`（该路径是运行时 clone 的独立企业仓，社区仓上不可点）。本文只保留**数据契约、接口语义、界面可见行为与已知边界**；迁走的内容在原章节号处留指针块，章节号不重排（其它文档里的 `§N` 交叉引用照常有效）。
 
 - 状态：已实施（2026-11-20，按 §9 顺序 8 步全部落地）
 - 日期：2026-11-19（实施 2026-11-20）
@@ -224,7 +224,7 @@ DDL 注释建议：
 
 > **商业实现细节不在本文**：本节讲双锚点的推导算法——default 的照片机位推导与几何
 > 钳制、opposite 的包围盒推进与退化分支，以及摆放约束的数值阈值。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§2.4 双锚点机位：锚点推导算法」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§2.4 双锚点机位：锚点推导算法」。
 
 ### 2.5 入口完整性：封闭房间必须留门洞（角色不能凭空进屋）
 
@@ -249,7 +249,7 @@ DDL 注释建议：
 
 > **商业实现细节不在本文**：本节讲入口完整性的生成侧提示词条款与 `audit_entrance`
 > 几何判定算法（房间类识别、地面覆盖区间汇合、缺口/短门块阈值与浮点容差）。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§2.5 入口完整性：生成与判定」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§2.5 入口完整性：生成与判定」。
 
 ## 3. 纯函数：序列分解（`services/storyboard_spatial/three_code.py`）
 
@@ -437,16 +437,15 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
 
 > **商业实现细节不在本文**：本节讲按默认图生成场景 3D 空间的 VL 生成链路、提示词
 > 与失败回退。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§4.6 根据默认图生成场景 3D 空间」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§4.6 根据默认图生成场景 3D 空间」。
 
 ### 4.7 对话调整布景（新增，2026-12-11）
 
 `POST /api/locations/{location_id}/spatial/adjust`
 
 在场景 3D 编辑器里用自然语言对**当前世界代码**中的 `makeStage` 体块与
-`makeProp` 物件做移动 / 删除；另允许新增 `makeProp` 小型道具，**不支持
-通过对话新增 `makeStage` 物块**（墙、台阶、地面、柜体等结构仍需手写代码）。
-与分镜级
+`makeProp` 物件做移动 / 删除，并可新增 `makeStage` 物块（墙、台阶、地面、
+柜体等）与 `makeProp` 小型道具。与分镜级
 `POST /api/storyboard/scene/{id}/three-scene-chat`（角色站位、道具落点、机位）
 的区别：本接口只处理 location 级布景，不涉及演员与逐镜机位。
 
@@ -466,8 +465,9 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
   - `move`：`{action, kind, target, x, z, y?}`，绝对坐标；`x/z` 缺省时保持
     原值，`y` 仅在明确要求改高度时返回；
   - `delete`：`{action, kind, target}`；
-  - `add`：仅接受 prop，形如 `{name, x, z, y, shape, dir?, id?}`；
-    `kind=stage` 的新增操作会被丢弃并计入 `ignored`。
+  - `add`：stage 形如
+    `{name, x, z, y, width, depth, h, color?}`，prop 形如
+    `{name, x, z, y, shape, dir?, id?}`；尺寸/坐标均按常量 clamp。
 - 校验：target 必须命中由当前代码解析出的对象清单（stage 用首参名称，
   prop 用 `options.id || 首参` 注册键）；坐标 / 高度按
   `LOCATION_WORLD_ADJUST_*` 常量 clamp；单次最多
@@ -477,8 +477,8 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
 - **不落库**：接口只返回操作。前端 `applyWorldOperations`
   （`web/js/storyboard/three_scene_code_edit.js`）按调用精确改写代码框：
   stage 改第 4/5 个位置参数，prop 改第 2/3 个位置参数与 `options.y`；删除
-  整条调用（多行 `build` 函数由括号匹配整体删除）；新增 prop 语句插在首个
-  `setAnchor` 之前，缺省 id 自动分配 `fixture_chat_N`（避开剧本道具
+  整条调用（多行 `build` 函数由括号匹配整体删除）；新增语句插在首个
+  `setAnchor` 之前，新增 prop 缺省 id 自动分配 `fixture_chat_N`（避开剧本道具
   `prop_数字` 命名空间）。`setAnchor` 双锚点与无关对象保持不动。
 - **桌椅成组联动（2026-12-11）**：移动名称含「桌 / table / desk」的
   `makeStage` 时，前端自动寻找名称含「椅 / 凳 / chair / stool」且满足以下
@@ -539,7 +539,7 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
   > **⚠️ 2026-12-07 起**：**分镜级**鸟瞰（`ensureShotTopViewUrl`）只画绿色
   > 本镜机位标记，蓝/红仅保留在 location 级鸟瞰（`ensureTopViewUrl`）。见
   > `docs/storyboard/scene_photo_topview.md` §4。
-- 机位编辑、gizmo、对话改机位、生成参考图（`spatial_snapshot.js`）逻辑
+- 机位编辑、gizmo、对话改机位、空间快照保鲜（`spatial_snapshot.js`，自动链路）逻辑
   不变；截图（`three_shot_capture.js` / `three_topview_capture.js`）渲染的
   仍是「世界 + 本镜机位」，但输入源变了——**必须改走同一条合成重放路径**，
   不得再各自按镜重放分镜代码（否则拿到空世界）。
@@ -602,8 +602,7 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
   - 「💬 对话调整布景」`POST /api/locations/{id}/spatial/adjust`（§4.7）：
     位于状态行下方、说明文字上方，支持多轮消息气泡、Enter 发送 /
     Shift+Enter 换行、最近 6 条历史与「撤销上次调整」。LLM 返回的
-    move/delete 操作与 add-prop 操作由 `three_scene_code_edit.js` 精确应用到
-    代码框并重放；新增 stage 物块会被前端再次拒绝；
+    move/delete/add 操作由 `three_scene_code_edit.js` 精确应用到代码框并重放；
     调整不落库，确认后仍点「保存世界」。请求期间禁用编辑按钮，允许关闭弹窗，
     晚到响应按会话戳作废；只读模式隐藏整个对话区；
   - 暂无 3D 空间的空态：引导「生成 3D 空间」，或重新拆分自动上提 / 手写布景；
@@ -669,7 +668,7 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
 
 > **商业实现细节不在本文**：本节讲拆分链路里**生成侧**的世界绑定注入（重拆时把
 > 已生成场景的世界作为上下文注入 LLM 契约）与该条款的 2026-11-24 修订。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§8.1 生成侧世界绑定（LLM 契约注入）」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§8.1 生成侧世界绑定（LLM 契约注入）」。
 
 ### 8.1 落库顺序（写死）
 
@@ -688,11 +687,11 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
 
 > **商业实现细节不在本文**：本节讲落库分解里的生成侧步骤——段首镜识别、空则上提/
 > 非空复用、布景件 id 归一、新建 world 时的双锚点与入口审计。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§8.2 落库顺序：生成侧步骤」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§8.2 落库顺序：生成侧步骤」。
 
 > **商业实现细节不在本文**：本节讲发布链追加的三步——发布整链终检、道具 makeProp
 > 回收注入、诊断落库与世界一致性校验。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§8.3 发布链追加步骤」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§8.3 发布链追加步骤」。
 
 分解**前**的链是现有全部校验器/守卫的输入：物化器
 `audit_three_scene_codes_for_shots` 的 startScene 语义、
@@ -719,7 +718,7 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
 > **商业实现细节不在本文**：本节讲随实现迁入企业包的读侧消费者——描述方位校对
 > （`desc_side_reconciler`）、空间回看（`three_space_review`）、颜色行/朝向档位
 > （`three_collision`）的合成重放改造。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§8.4 企业侧读侧消费者改造」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§8.4 企业侧读侧消费者改造」。
 
 不改的：`scene_plate_angle_service`（yaw 只读 `setCamera`，纯机位）；
 取景守卫 `repair_framing_sequence` / `repair_code_sequence`（分解前跑，§8.1，
@@ -796,7 +795,7 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
 
 > **商业实现细节不在本文**：本节讲按默认图生成链路的商业测试用例（生成服务 29 例、
 > 接口 10 例）。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§10 测试（商业生成链路）」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§10 测试（商业生成链路）」。
 
 ## 11. 已知边界 / 风险
 
@@ -835,10 +834,17 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
   体块世界，供分镜定位用，不是精确测绘。真机两次生成（同一张照片）进深都
   估成 9 米（拆分上提的旧世界是 6 米），左右手性两次都正确。尺寸明显不对时
   在编辑器里改代码或拖锚点。
-- **生成的左右手性依赖提示词契约**：照片左 = +X 的映射写在
-  `THREE_SCENE_CODE_REQUIREMENTS` 与 `scene_ref_image_caption` 里（单一真源，
-  `world_chirality_convention.md`）。改这两处文案时生成与拆分会同时变——
-  这是刻意的，两边不许分叉。
+- **生成提示词已从 0 重写（2026-12-11）**：场景 3D 空间生成不再沿用「任务包装 +
+  拆分首镜条款 `THREE_SCENE_CODE_REQUIREMENTS`（1 万字，约 64% 讲分镜的角色/
+  道具/站位/景别/画面描述）」，改为自包含的**四步工作法**提示词
+  （读照片定墙和相机 → 逐件判贴墙 → 定尺度 → 写代码），并要求模型先在
+  `layout` 字段逐件写明贴墙判断与依据、再写 `three_scene_code`（解析器只取代码，
+  `layout` 可落库做诊断）。也不带 `scene_ref_image_caption`——那份文案里的
+  「照片左物体 x 为正」画面平面映射是 world320 楼梯离墙 0.6~1.0 米事故的根源。
+  拆分链路仍用 `THREE_SCENE_CODE_REQUIREMENTS` 与 `scene_ref_image_caption`，
+  两者互不影响。详见企业包
+  `docs/storyboard/location_3d_space_generation.md` §12.10（精简版）与 §12.11
+  （从 0 重写版，含 A/B 实测：门位置 0/6 错、房间宽 3.0~3.6m、楼梯贴墙 4/6）。
 - **生成必须用支持视觉的模型**：世界默认对话模型不支持视觉时回退首选 VL
   （`IMAGE_DESCRIBE_PREFERRED_*`），一个可用视觉模型都没有则 400
   `no_vl_model`。
@@ -911,12 +917,12 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
 ### 12.3 追加（2026-11-24）：根据默认图生成 3D 空间
 
 > **商业实现细节不在本文**：本节讲按默认图生成链路的实现记录——复用改造、模块落点、验证结论与已知测试串扰。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§12.3 追加（2026-11-24）：根据默认图生成 3D 空间」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§12.3 追加（2026-11-24）：根据默认图生成 3D 空间」。
 
 ### 12.4 追加（2026-12-01）：真机缺陷修复——门墙错位 / y 语义漂移 / 挂件同色
 
 > **商业实现细节不在本文**：本节讲生成端系统性缺陷的处置——门墙错位 / y 语义漂移 / 挂件同色的提示词加固与存量修复。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§12.4 追加（2026-12-01）：真机缺陷修复——门墙错位 / y 语义漂移 / 挂件同色」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§12.4 追加（2026-12-01）：真机缺陷修复——门墙错位 / y 语义漂移 / 挂件同色」。
 
 ### 12.5 追加（2026-12-01）：编辑器初始视角对齐 0° 照片机位
 
@@ -934,7 +940,7 @@ vitest（±Z 端锚点、退化回退）。配套小修：
 
 > **商业实现细节不在本文**：本节的两条配套小修（305室内床体贴墙的存量数据修复、
 > `GENERATE_SYSTEM_PROMPT` 机位条款去歧义）已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§12.5 追加（2026-12-01）：编辑器初始视角对齐 0° 照片机位（配套生成侧小修）」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§12.5 追加（2026-12-01）：编辑器初始视角对齐 0° 照片机位（配套生成侧小修）」。
 
 验证：编辑器/鸟瞰/对面图 vitest 86 例通过；世界生成服务测试 52 例通过；
 `check_esm_imports` 38 模块匹配。前端静态资源按 mtime 指纹失效缓存，刷新
@@ -943,22 +949,22 @@ vitest（±Z 端锚点、退化回退）。配套小修：
 ### 12.6 追加（2026-12-01）：家具按「所靠的墙」归位——305室内 书桌/便签错墙修复
 
 > **商业实现细节不在本文**：本节讲照片→坐标映射的「所靠的墙」归位修复——根因、存量数据修复与提示词加固。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§12.6 追加（2026-12-01）：家具按「所靠的墙」归位——305室内 书桌/便签错墙修复」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§12.6 追加（2026-12-01）：家具按「所靠的墙」归位——305室内 书桌/便签错墙修复」。
 
 ### 12.7 追加（2026-12-01）：外景立面/台阶建模与 opposite 锚点推导修复——3号楼楼下
 
 > **商业实现细节不在本文**：本节讲外景立面/台阶建模与 opposite 锚点推导的算法修复（墙体裁剪、退化分支朝向、阈值放宽）。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§12.7 追加（2026-12-01）：外景立面/台阶建模与 opposite 锚点推导修复——3号楼楼下」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§12.7 追加（2026-12-01）：外景立面/台阶建模与 opposite 锚点推导修复——3号楼楼下」。
 
 ### 12.8 追加（2026-12-03）：门前局部场景过度构建 + 守卫互搏幂等修复——305门前
 
 > **商业实现细节不在本文**：本节讲门前局部场景过度构建的生成端根因与处置，以及重守卫互搏的幂等修复。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§12.8 追加（2026-12-03）：门前局部场景过度构建 + 守卫互搏幂等修复——305门前」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§12.8 追加（2026-12-03）：门前局部场景过度构建 + 守卫互搏幂等修复——305门前」。
 
 ### 12.9 追加（2026-12-03 下午）：VL 布局审查废止 + 重新生成坐标锁定——305门前二次事故
 
 > **商业实现细节不在本文**：本节讲 VL 布局审查废止与重新生成的坐标锁定、主门中心对齐兜底。已迁入企业包文档
-> `enterprise/doc/location_3d_space_generation.md` 的「§12.9 追加（2026-12-03 下午）：VL 布局审查废止 + 重新生成坐标锁定——305门前二次事故」。
+> `docs/storyboard/location_3d_space_generation.md` 的「§12.9 追加（2026-12-03 下午）：VL 布局审查废止 + 重新生成坐标锁定——305门前二次事故」。
 
 ### 12.10 追加（2026-12-04）：编辑器 SESSION 会话隔离——A 晚到不写 B
 
@@ -1045,11 +1051,11 @@ id 必须是剧本道具 id）。
    **逐角色判定是否物理在场**——提到 ≠ 在场，台词/旁白/画外音里点名、人在别的
    场景都判不在场。系统提示词与摘要属商业资产，见企业包
    `spatial_3d_preview_repair.md` §14.4。
-3. **确定性验收**（`apply_actor_fill_response`，只增不改）：名字必须在候选名单
-   内；`present=true` 要有有限数值 x/z、落在 `world_bounds` 内、与链上人偶间距
-   ≥ 0.65 m；通过才在锚点镜最后一个 `setCamera` 前插入
-   `makeActor('名', x, z, {facing, pose})`。不在场只写 `three_actor_fill_absent`
-   诊断（带 `name`，后续检测与发布期告警据此跳过）。
+3. **确定性验收**（`apply_actor_fill_response`，只增不改）：（名字, 锚点镜）必须在
+   候选名单内（配对口径见下方 2026-12-11 追加）；`present=true` 要有有限数值
+   x/z、落在 `world_bounds` 内、与链上人偶间距 ≥ 0.65 m；通过才在锚点镜最后一个
+   `setCamera` 前插入 `makeActor('名', x, z, {facing, pose})`。不在场只写
+   `three_actor_fill_absent` 诊断（带 `name`，后续检测与发布期告警据此跳过）。
 4. **编排**（`services/script_split_engine.py`）：回看 done/pending 两个分支之前
    插入补写子阶段——有候选才占用本 tick 的那一次 LLM 调用，补写后重跑
    `_repair_three_scene_framing`，用 `save_post_processing_checkpoint` 落
@@ -1069,6 +1075,49 @@ id 必须是剧本道具 id）。
 `shot['location_diagnostics']`，前端 3D 预览诊断列表按既有通道显示
 （`web/js/storyboard/spatial_3d_preview.js` 的 `DIAG_LABELS` 补了短标签）。
 
+**追加（2026-12-11）：同名多段候选按（名字, 锚点镜）配对**
+
+真机（故事板 155 分镜2）：一次拆分只有一段、段内有两个客厅场景段，同一角色在
+两段各缺一次。`apply_actor_fill_response` 当时用角色名做索引（`by_key[name]`），
+后者覆盖前者——分镜2 的两个候选被分镜4/分镜5 的同名候选顶掉，模型回了 5 条只
+落地 3 条，分镜2 的 3D 空间一个人偶都没有，且不留任何诊断（补写仍落 done，不
+重试）。修复：
+
+- 回复 schema 增加 `anchor_shot_ref`（企业包 `three_actor_fill.py` 的系统提示词与
+  摘要：锚点镜编号作为必回字段给出），落码按（归一化角色名, 锚点镜）精确配对；
+  老商业包不带该字段时，仅当该名字在候选里唯一才采纳，同名多条不猜。
+- 收尾反查：没拿到判定的候选（模型漏答、锚点镜写错、同名无法区分）逐条记
+  `three_actor_fill_failed` 并列入返回值 `unhandled`，引擎日志打印「未配对 N 个」，
+  不再静默丢弃。
+- 测试：`tests/services/test_script_split_actor_presence.py` 锁定「同名两段候选都
+  补上」「旧格式回复不猜」「漏答/写错留诊断」。
+
 不做：沿用上一段末位置的静默补位（位置会错，且会污染构图指令与 3D 参考图）；
 强制「提到即在场」；道具；模型指定「从本段哪一镜开始在场」；存量数据自动修复
 （存量只出告警，需重拆或在 3D 编辑器手工补）。
+
+### 12.13 追加（2026-12-14）：合并 develop_f1333——两套「对话改 3D 空间」收口为对话调整布景
+
+合并时发现：两个分支在 2026-12-11 同一天各给场景 3D 编辑器做了一套「用自然
+语言改布景」，且两边文档章节都编号 §4.7：
+
+- 本分支（develop_f1324_open）：`POST /api/locations/{id}/spatial/modify`——LLM
+  整段重写世界代码（`services/location_world_modify_chat.py`，见提交 5a61f396）；
+- develop_f1333：`POST /api/locations/{id}/spatial/adjust`——结构化
+  move/delete/add（`services/storyboard_spatial/location_world_adjust_chat.py`，
+  气泡多轮 / 撤销 / 删除二次确认 / 桌椅联动，前端 `three_scene_code_edit.js` 精确改写）。
+
+git 自动合并把两套 UI 直接叠在一起且结果是坏的（`lwe-chat-input` / `lwe-chat-send`
+  DOM id 各重复两份、i18n 撞 5 个键且文案不同、`replayWorld` 返回值口径不一致、
+  文档出现两个 §4.7）。解冲突先做「两套并存」去重（本方输入条改名 `lwe-modify-*` /
+  `lwe_modify_*`、对方章节临时改编号 §4.8）；随后用户拍板**整段改写整套移除**——
+  前端输入条先下线，后端（端点 / 服务模块 / `LOCATION_WORLD_MODIFY_*` 常量 /
+  `tests/services/test_location_world_modify_chat.py` /
+  `tests/api/test_location_spatial_modify.py` /
+  `web/tests/location_world_editor_modify.test.js`）一并删除。理由：结构化调整秒级
+  完成增/删/移且不动 `build` 外形与双锚点；整段改写独占的改尺寸 / 材质 / 全局重排
+  属低频需求，直接编辑世界代码或按默认图重新生成可替代；双入口对用户是困惑而非能力。
+
+最终形态：§4.7 = 对话调整布景（`/spatial/adjust`），章节编号恢复原样；
+  `replayWorld` 返回 `{ ...replay, replayErrors }`（唯一消费方 `applyChatOperations`
+  读 `ctx.replayErrors`）。将来若要恢复「整段改写」能力，5a61f396 起的历史提交可直接找回。

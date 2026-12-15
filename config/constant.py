@@ -553,10 +553,9 @@ LOCATION_WORLD_GEN_TOTAL_TIMEOUT = 420
 LOCATION_WORLD_GEN_AUTO_MAX_CONCURRENT = 2
 
 # ===== 场景 3D 空间「对话调整布景」（location_world_adjust_chat）=====
-# 在场景 3D 编辑器里用自然语言对 makeStage 体块 / makeProp 物件做移动、删除，
-# 并允许新增 prop 小型道具（不支持新增 stage 物块）。LLM 只输出结构化操作，
-# 由前端精确改写世界代码（不整份重写，避免破坏 build 外形函数与 setAnchor
-# 双锚点）；调整后仅预览，保存仍走 PUT 场景。
+# 在场景 3D 编辑器里用自然语言对 makeStage 体块 / makeProp 物件做移动、删除
+# 与新增。LLM 只输出结构化操作，由前端精确改写世界代码（不整份重写，避免
+# 破坏 build 外形函数与 setAnchor 双锚点）；调整后仅预览，保存仍走 PUT 场景。
 LOCATION_WORLD_ADJUST_LLM_TIMEOUT = 90       # 单次 LLM 请求超时（秒）
 LOCATION_WORLD_ADJUST_TOTAL_TIMEOUT = 120    # 端点整链外层兜底（秒）
 LOCATION_WORLD_ADJUST_MAX_MESSAGE_CHARS = 500
@@ -567,7 +566,11 @@ LOCATION_WORLD_ADJUST_MAX_CODE_CHARS = 200_000  # 客户端可提交的当前世
 LOCATION_WORLD_ADJUST_POS_ABS_MAX = 30.0     # x/z 坐标绝对值上限（米）
 LOCATION_WORLD_ADJUST_Y_MIN = 0.0            # y（stage 底 / prop 中心）下限
 LOCATION_WORLD_ADJUST_Y_MAX = 10.0           # y 上限（高柜/墙挂）
-LOCATION_WORLD_ADJUST_NAME_MAX_CHARS = 40    # 新增道具名称/注册键长度上限
+LOCATION_WORLD_ADJUST_STAGE_SIZE_MIN = 0.05  # 新增体块宽深下限
+LOCATION_WORLD_ADJUST_STAGE_SIZE_MAX = 30.0  # 新增体块宽深上限
+LOCATION_WORLD_ADJUST_STAGE_H_MIN = 0.05
+LOCATION_WORLD_ADJUST_STAGE_H_MAX = 10.0
+LOCATION_WORLD_ADJUST_NAME_MAX_CHARS = 40    # 新增对象名称/注册键长度上限
 LOCATION_WORLD_ADJUST_TEMPERATURE = 0.2
 LOCATION_WORLD_ADJUST_MAX_TOKENS = 1200
 
@@ -2589,6 +2592,18 @@ class ScriptSplitConstants:
     PLAN_CHECKPOINT_CONFIG_KEY = "_plan_checkpoint"
     # 单段拆分失败的最大重试次数（同一边界重试当前段）
     SEGMENT_MAX_RETRIES = 3
+    # 单段全生命周期尝试次数硬上界（纵深防御，2026-12-11）。
+    # attempt_count 由 save_failure 每次落库 +1，且 resume 不归零（见
+    # ScriptSplitSegmentModel.reset_retry_budget），是唯一单调递增的计数器。
+    # 正常单周期上界 ≈ SEGMENT_MAX_RETRIES(3) + qc_max_rounds(≤5) +
+    # CHARACTER_PROMPT_VALIDATION_MAX_RETRIES(3) + STALE_SEGMENT_MAX_RECOVERIES(3)
+    # ≈ 14，这里取约 2 倍余量。
+    # 背景：2026-12-11 事故——任务 345 的「空间回看已完成」恢复分支把 QC 轮次
+    # 写死为 0，_qc_round 永远停在 1，既触发不了强制接纳（qc_max_rounds）也触发
+    # 不了重试上限（_call_failure_count 恒为 0），段保持 failed 被每个 tick 重新
+    # 领取，单段重试 8397 次、烧掉 2992 算力。本上界保证任何计数器失灵时最多
+    # 再付 30 次 LLM 调用的代价就暂停，而不是无限付费。
+    SEGMENT_ATTEMPT_HARD_LIMIT = 30
     # 角色名称/图片提示词/视频提示词硬契约失败后的当前段定向修复次数。
     # 与可选 QC 独立；达到上限后必须暂停，禁止强制接纳非法候选。
     CHARACTER_PROMPT_VALIDATION_MAX_RETRIES = 3
@@ -2777,6 +2792,8 @@ class ScriptSplitConstants:
     ERROR_SEGMENT_MAX_RETRIES = "segment_max_retries"
     ERROR_SEGMENT_REPEATEDLY_INTERRUPTED = "segment_repeatedly_interrupted"
     ERROR_CHARACTER_PROMPT_CONTRACT_INVALID = "character_prompt_contract_invalid"
+    # 单段全生命周期尝试次数达到 SEGMENT_ATTEMPT_HARD_LIMIT（纵深防御）。
+    ERROR_SEGMENT_ATTEMPT_LIMIT = "segment_attempt_limit"
 
     # 不可恢复终态：进入后释放 active_key（置 NULL），允许同来源新建任务
     TERMINAL_STATUSES = (
@@ -2800,6 +2817,10 @@ class ScriptSplitConstants:
         # 合并阶段实体身份冲突：根治后正常不触发（renumber 自动归并）；
         # 一旦触发说明规划真源级异常，盲目 resume 必然死循环，需 force 排查。
         "quality_merge_invalid",
+        # 单段全生命周期尝试次数触顶（SEGMENT_ATTEMPT_HARD_LIMIT）。attempt_count
+        # 在 resume 时不归零，盲目 resume 只会继续累加并再次触顶，需 force 排查
+        # 该段反复失败的根因（模型/剧本/校验规则）。
+        "segment_attempt_limit",
     )
     # waiting_auth 特殊：根因是 token 过期，resume 时带新 auth_token 即可解除；
     # 不带新 token 调 resume 会被拦截，要求先 /api/agent-auth/exchange 换取。
@@ -4793,6 +4814,37 @@ SB_SCENE_ADJUST_PROP_Y_MIN = 0.0            # 道具落点高度下限（地面�
 SB_SCENE_ADJUST_PROP_Y_MAX = 3.0            # 道具落点高度上限（高柜/墙挂）
 SB_SCENE_ADJUST_TEMPERATURE = 0.2
 SB_SCENE_ADJUST_MAX_TOKENS = 800
+# 角色姿态 pose（与前端 resolvePose 同口径：身体高度比例，只开放站/蹲/坐三档）
+SB_SCENE_ADJUST_POSE_STAND = 1.0
+SB_SCENE_ADJUST_POSE_CROUCH = 0.62
+SB_SCENE_ADJUST_POSE_SIT = 0.55
+SB_SCENE_ADJUST_POSE_VALUES = (
+    SB_SCENE_ADJUST_POSE_STAND,
+    SB_SCENE_ADJUST_POSE_CROUCH,
+    SB_SCENE_ADJUST_POSE_SIT,
+)
+# 中文/英文别名 → 标准 pose（LLM 与前端清单上报都可能用别名）
+SB_SCENE_ADJUST_POSE_ALIASES = {
+    "站": SB_SCENE_ADJUST_POSE_STAND,
+    "站姿": SB_SCENE_ADJUST_POSE_STAND,
+    "站立": SB_SCENE_ADJUST_POSE_STAND,
+    "stand": SB_SCENE_ADJUST_POSE_STAND,
+    "standing": SB_SCENE_ADJUST_POSE_STAND,
+    "蹲": SB_SCENE_ADJUST_POSE_CROUCH,
+    "蹲姿": SB_SCENE_ADJUST_POSE_CROUCH,
+    "蹲下": SB_SCENE_ADJUST_POSE_CROUCH,
+    "crouch": SB_SCENE_ADJUST_POSE_CROUCH,
+    "坐": SB_SCENE_ADJUST_POSE_SIT,
+    "坐姿": SB_SCENE_ADJUST_POSE_SIT,
+    "坐下": SB_SCENE_ADJUST_POSE_SIT,
+    "sit": SB_SCENE_ADJUST_POSE_SIT,
+    "sitting": SB_SCENE_ADJUST_POSE_SIT,
+}
+SB_SCENE_ADJUST_POSE_LABELS = {
+    SB_SCENE_ADJUST_POSE_STAND: "站立",
+    SB_SCENE_ADJUST_POSE_CROUCH: "蹲",
+    SB_SCENE_ADJUST_POSE_SIT: "坐",
+}
 
 # ── 图文抓取（article_to_video，公众号/小红书 → 营销视频脚本）──
 # 公众号：mp.weixin.qq.com 服务端渲染页免登录可抓（2026-09 实测）；图片 mmbiz.qpic.cn 服务端下载无防盗链拦截，仍统一带 Referer 保险

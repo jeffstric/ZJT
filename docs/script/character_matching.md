@@ -7,7 +7,7 @@
 - 2026年6月9日：优化分镜节点角色显示，将标签改为提示词区域的图片形式
 - 2026年6月9日：新增在线缩略图服务，优化角色头像加载性能
 - 2026年7月10日：强化分镜空间布局的物理座位连续性，避免机位变化导致驾驶座/副驾驶座等槽位左右混淆
-- 2026年7月10日：将空间投影/坐标连续性核心实现迁移到 `enterprise.services.storyboard_spatial`，社区版保留旧格式兼容读取
+- 2026年7月10日：将空间投影/坐标连续性核心实现迁入企业包（2026-12-13 已随实现回迁主仓 `services.storyboard_spatial`，经 enterprise bootstrap 注册、许可证门控），社区版保留旧格式兼容读取
 - 2026年11月1日：拆分引擎链路（script_split_engine）新增按 character_db_id 强制归一化角色名与【【】】标记（方案A），覆盖简称（哈利→哈利波特）与分隔符变体（德拉科莉亚·马尔福→德拉科莉亚马尔福）
 
 ## 问题背景
@@ -138,7 +138,7 @@ for group in shot_groups:
 
 当镜头从车内后排切到车外正面、侧面或透过挡风玻璃观察时，`screen_position` 可以变化，但 `space_unit_id`、`anchor_id`、`position_3d`、`slot_id` 和 `physical_position` 不应变化。只有 `spatial_layout.continuity.changed_positions[]` 明确声明角色换座、离开容器或进入新区域时，才允许改变稳定物理槽位。
 
-企业版后处理 `repair_spatial_layout_continuity()` 会在相邻分镜的同一容器内，为未声明真实移动的同一角色补齐或纠正上一镜头的稳定槽位字段，但不会复制上一镜头的 `screen_position`，避免把旧机位的画面左右硬套到新机位。该核心实现位于 `enterprise.services.storyboard_spatial`，社区版的 `services.storyboard_spatial` 只是兼容门面：它可以读取旧版 `spatial_layout` 并给普通流程使用，但不会启用整集级空间注册表、三维投影或效果模式首帧宫格能力。
+企业版后处理 `repair_spatial_layout_continuity()` 会在相邻分镜的同一容器内，为未声明真实移动的同一角色补齐或纠正上一镜头的稳定槽位字段，但不会复制上一镜头的 `screen_position`，避免把旧机位的画面左右硬套到新机位。该核心实现位于主仓 `services.storyboard_spatial`（商业实现，enterprise bootstrap 注册 Provider 后经门面生效），社区版（未注册 Provider）走兼容路径：它可以读取旧版 `spatial_layout` 并给普通流程使用，但不会启用整集级空间注册表、三维投影或效果模式首帧宫格能力。
 
 ## 数据流
 

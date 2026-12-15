@@ -102,11 +102,13 @@ def test_guarded_patch_where_and_param_order():
     assert "$.location_diagnostics" in params
     assert sql.count("video_prompt = %s") == 1
     assert "【机位朝向与背景】段" in params
-    # 顺序：路径/值对 → video_prompt → user_id → expected_update_at → id
+    # 顺序：路径/值对 → video_prompt → user_id → id → expected_update_at
+    # （WHERE id = %s AND update_at = %s，参数必须与占位符同序；顺序写反会让
+    #   id 绑时间戳、update_at 绑主键，WHERE 永不匹配 → 写回恒报 scene_modified）
     assert params[-4] == "【机位朝向与背景】段"
     assert params[-3] == 3
-    assert params[-2] == "2026-12-11 10:00:00"
-    assert params[-1] == 7
+    assert params[-2] == 7
+    assert params[-1] == "2026-12-11 10:00:00"
     fake.assert_called_once()
 
 

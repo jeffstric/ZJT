@@ -24,10 +24,10 @@ from llm.script_parser import JSON_FORMAT_EXAMPLE
 # 会被记成 loader ERROR——2026-12-07 CI 事故）。
 _HAS_ENTERPRISE_SPATIAL = (
     importlib.util.find_spec("enterprise") is not None
-    and importlib.util.find_spec("enterprise.services.storyboard_spatial") is not None
+    and importlib.util.find_spec("services.storyboard_spatial") is not None
 )
 if _HAS_ENTERPRISE_SPATIAL:
-    from enterprise.services.storyboard_spatial.split_prompts import (
+    from services.storyboard_spatial.split_prompts import (
         SPATIAL_PROMPT_REQUIREMENTS,
         THREE_SCENE_CODE_REQUIREMENTS,
         _build_incremental_spatial_prompt,
@@ -49,7 +49,7 @@ def _register_enterprise_spatial_provider(monkeypatch):
 
     monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
     monkeypatch.setattr(license_runtime_module, "is_commercial_license_allowed", lambda: True)
-    from enterprise.services.storyboard_spatial.provider import (
+    from services.storyboard_spatial.commercial_provider import (
         EnterpriseStoryboardSpatialProvider,
     )
     from services.storyboard_spatial import provider as spatial_provider_module
@@ -281,7 +281,7 @@ def test_apply_spatial_prompt_example_rewrites_layout_and_adds_field():
 
 
 def test_apply_spatial_prompt_example_tolerates_missing_anchor(caplog):
-    with caplog.at_level(logging.WARNING, logger="enterprise.services.storyboard_spatial.split_prompts"):
+    with caplog.at_level(logging.WARNING, logger="services.storyboard_spatial.split_prompts"):
         assert apply_spatial_prompt_example("模板已改，没有锚点") == "模板已改，没有锚点"
     assert [record.getMessage() for record in caplog.records if "锚点未命中" in record.getMessage()]
 
@@ -441,7 +441,7 @@ def test_json_example_desc_field_untouched_without_3d(prompt_of, segment_context
 def test_apply_desc_style_example_reports_missing_anchor(caplog):
     """示例模板改动导致锚点失效：原样返回并告警，不阻断拆分。"""
     # JSON 示例的 desc 字段切换器已随迁移进 enterprise 包（与上方四个构建器同源）
-    from enterprise.services.storyboard_spatial.split_prompts import _apply_three_code_desc_style_example
+    from services.storyboard_spatial.split_prompts import _apply_three_code_desc_style_example
     with caplog.at_level(logging.WARNING, logger="llm.script_parser"):
         assert _apply_three_code_desc_style_example("模板已改，没有锚点") == "模板已改，没有锚点"
     assert [record.getMessage() for record in caplog.records if "字段说明未切换" in record.getMessage()]

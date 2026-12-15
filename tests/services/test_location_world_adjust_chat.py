@@ -68,22 +68,23 @@ def test_move_by_display_name_is_allowed():
     assert len(ops) == 1 and ops[0]['target'] == '纸箱'
 
 
-def test_add_only_accepts_prop_and_rejects_stage():
+def test_add_stage_and_prop_are_normalized():
     ops, ignored = normalize_operations([
         {'action': 'add', 'kind': 'stage', 'name': '台阶', 'x': 0, 'z': 3,
-         'width': 4, 'depth': 1.2, 'h': 0.18},
+         'width': 99, 'depth': 1.2, 'h': 0.01},
         {'action': 'add', 'kind': 'prop', 'name': '绿植', 'x': 2, 'z': 1,
          'shape': 'unknown'},
         {'action': 'add', 'kind': 'prop', 'name': '重复 id', 'x': 0, 'z': 0,
          'id': 'fixture_table'},
     ], WORLD)
-    # 新增物块（makeStage）已下线：该操作被忽略，其余 prop 新增保留
-    assert ignored == 1
-    assert len(ops) == 2
-    assert ops[0]['kind'] == 'prop'
-    assert ops[0]['shape'] == 'box' and ops[0]['y'] == 0.3
+    assert ignored == 0
+    assert ops[0]['kind'] == 'stage'
+    assert ops[0]['width'] == 30.0 and ops[0]['h'] == 0.05
+    assert ops[0]['y'] == 0.0
+    assert ops[1]['kind'] == 'prop'
+    assert ops[1]['shape'] == 'box' and ops[1]['y'] == 0.3
     # 与现有注册键冲突的 id 不采纳（前端会自动分配唯一 id）
-    assert 'id' not in ops[1]
+    assert 'id' not in ops[2]
 
 
 def test_operation_count_is_capped():

@@ -10,6 +10,9 @@
   不含对白说话人（画外音）。
 - **提到 ≠ 在场**：检测只出候选，是否补由模型判定；不在场只留诊断。
 - 落码只增不改：候选名单外、坐标非法、越界、与人偶过近一律拒收。
+- 候选按（名字, 锚点镜）配对：同一角色在多个场景段各有一条候选，只按名字索引
+  会让后者覆盖前者（真机案：故事板 155 分镜2 的两个角色被分镜4/分镜5 顶掉）；
+  没拿到判定的候选必须留诊断，不静默丢弃。
 """
 import json
 
@@ -336,6 +339,95 @@ def test_apply_takes_only_the_first_entry_per_candidate():
     assert code.count("makeActor('约瑟夫·斯坦杰逊'") == 1
     assert "0.2, 1.5" in code and "1.2, 1.5" not in code
     assert result["added"] == ["约瑟夫·斯坦杰逊"]
+
+
+def _same_name_in_two_segments():
+    """同一角色在两个场景段各缺一次（真机案：故事板 155 分镜2 与分镜4）。"""
+    return _parsed([
+        _shot(
+            "s002", CAMERA, location_id="loc_living", location_name="客厅",
+            opening_frame_description="【【夏朋捷太太】】坐在沙发上。",
+        ),
+        _shot("s003", CAMERA, location_id="loc_hall", location_name="门厅"),
+        _shot(
+            "s004", CAMERA, location_id="loc_living", location_name="客厅",
+            opening_frame_description="【【夏朋捷太太】】抬头。",
+        ),
+    ])
+
+
+def test_apply_matches_same_name_candidates_by_anchor_shot():
+    """同名多段候选按（名字, 锚点镜）配对：两条都要补上，各自落到自己的锚点镜。"""
+    parsed = _same_name_in_two_segments()
+    candidates = _candidate(parsed)
+    assert [item["anchor_shot_ref"] for item in candidates] == ["s002", "s004"]
+
+    result = apply_actor_fill_response(
+        parsed,
+        _reply(
+            {"name": "夏朋捷太太", "anchor_shot_ref": "s002",
+             "present": True, "x": 0.4, "z": 1.5},
+            {"name": "夏朋捷太太", "anchor_shot_ref": "s004",
+             "present": True, "x": -0.4, "z": 1.5},
+        ),
+        candidates,
+    )
+
+    shots = _shots(result["parsed"])
+    assert "makeActor('夏朋捷太太', 0.4, 1.5" in shots[0]["three_scene_code"]
+    assert "makeActor('夏朋捷太太', -0.4, 1.5" in shots[2]["three_scene_code"]
+    assert result["added"] == ["夏朋捷太太", "夏朋捷太太"]
+    assert result["unhandled"] == []
+
+
+def test_apply_does_not_guess_between_same_name_candidates_without_anchor():
+    """老商业包回复不带锚点镜：同名候选不止一条时不猜，两条都留 failed 诊断。"""
+    parsed = _same_name_in_two_segments()
+    candidates = _candidate(parsed)
+
+    result = apply_actor_fill_response(
+        parsed,
+        _reply(
+            {"name": "夏朋捷太太", "present": True, "x": 0.4, "z": 1.5},
+            {"name": "夏朋捷太太", "present": True, "x": -0.4, "z": 1.5},
+        ),
+        candidates,
+    )
+
+    shots = _shots(result["parsed"])
+    assert result["added"] == []
+    assert [name for name, _reason in result["unhandled"]] == ["夏朋捷太太", "夏朋捷太太"]
+    for shot in (shots[0], shots[2]):
+        assert "makeActor" not in shot["three_scene_code"]
+        assert [item["code"] for item in shot["location_diagnostics"]] == [
+            DIAG_ACTOR_FILL_FAILED,
+        ]
+
+
+def test_apply_reports_candidates_the_model_did_not_answer():
+    """模型漏答或锚点镜写错：候选不被静默丢弃，逐条留 failed 诊断。"""
+    parsed = _same_name_in_two_segments()
+    candidates = _candidate(parsed)
+
+    result = apply_actor_fill_response(
+        parsed,
+        _reply(
+            {"name": "夏朋捷太太", "anchor_shot_ref": "s002",
+             "present": True, "x": 0.4, "z": 1.5},
+            {"name": "夏朋捷太太", "anchor_shot_ref": "s009",
+             "present": True, "x": -0.4, "z": 1.5},
+        ),
+        candidates,
+    )
+
+    shots = _shots(result["parsed"])
+    assert result["added"] == ["夏朋捷太太"]
+    assert [name for name, _reason in result["unhandled"]] == ["夏朋捷太太"]
+    assert "makeActor" in shots[0]["three_scene_code"]
+    assert "makeActor" not in shots[2]["three_scene_code"]
+    assert [item["code"] for item in shots[2]["location_diagnostics"]] == [
+        DIAG_ACTOR_FILL_FAILED,
+    ]
 
 
 def test_apply_checks_spacing_against_actor_added_in_same_shot():

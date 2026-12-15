@@ -1,9 +1,11 @@
 """Storyboard spatial facade.
 
-Community edition exposes legacy-compatible helpers only. Enterprise edition
-registers the full spatial engine implementation through
-``services.storyboard_spatial.provider`` (loaded from
-``enterprise.services.storyboard_spatial`` at startup).
+Community edition exposes legacy-compatible helpers only. The commercial
+edition registers the full spatial engine implementation through
+``services.storyboard_spatial.provider`` (the concrete
+``EnterpriseStoryboardSpatialProvider`` now lives in-repo at
+``services.storyboard_spatial.commercial_provider`` and is injected at
+enterprise bootstrap — Web / scheduler / split worker / sync task subprocess).
 
 公共契约分三层：
 
@@ -80,7 +82,7 @@ from .three_scene import (  # noqa: E402
 )
 
 # 取景解析/格式归一公共层（社区版/企业版通用，不进 edition 分发）。
-# 修复策略已随商业实现迁入 enterprise 包，经下方委托函数提供。
+# 修复策略属商业实现（three_framing_repair，同包内），经下方委托函数提供。
 from .three_framing import (  # noqa: E402
     DEFAULT_FRAMING_ASPECT,
     aspect_from_ratio,
@@ -110,8 +112,8 @@ from .three_actor_presence import (  # noqa: E402
 )
 
 # 相邻镜越轴（180° 轴线）**公共测量/判定层**（不进 edition 分发）：
-# 轴线选取、相机相对轴线的侧、豁免条件、诊断事实。修复策略在企业包
-# （three_axis_repair），社区经 repair_axis_sequence 委托调用。
+# 轴线选取、相机相对轴线的侧、豁免条件、诊断事实。修复策略属商业实现
+# （three_axis_repair，同包内），社区经 repair_axis_sequence 委托调用。
 from .three_axis import (  # noqa: E402
     actor_in_frame,
     axis_crossing_message,
@@ -126,7 +128,7 @@ from .three_axis import (  # noqa: E402
 
 
 def repair_axis_sequence(*args: Any, **kwargs: Any):
-    """相邻镜越轴的**商业修复策略**（企业包 three_axis_repair）。
+    """相邻镜越轴的**商业修复策略**（three_axis_repair）。
 
     与其他商业委托不同，这里**不抛 enterprise_only**：社区无商业包、老商业包
     未提供该入口、或商业许可证不可用时一律返回 None，调用方据此退化为
@@ -151,7 +153,8 @@ def repair_axis_sequence(*args: Any, **kwargs: Any):
 
 
 # ---------------------------------------------------------------------------
-# 商业入口委托（任务 3/4 迁入 enterprise 包的修复/构图/回看/校对实现）。
+# 商业入口委托（修复/构图/回看/校对的商业实现，见本包内 three_framing_repair /
+# three_collision / three_composition / three_space_review 等模块）。
 # 每个委托与商业侧协议方法同名；社区版（未注册 Provider）调用即抛
 # enterprise_only，调用方在编排层用 get_spatial_provider() 预判能力。
 # ---------------------------------------------------------------------------

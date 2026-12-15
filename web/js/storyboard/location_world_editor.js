@@ -262,7 +262,7 @@
     'lwe-chat-send': ['lwe_chat_send', '发送'],
     'lwe-chat-undo': ['lwe_chat_undo', '↩️ 撤销上次调整'],
     'lwe-chat-hint': ['lwe_chat_hint',
-      '可删除、移动场景里的物件/体块；调整先在预览生效，点「保存世界」后同步到所有分镜。Enter 发送，Shift+Enter 换行。'],
+      '可增加、删除、移动场景里的物件/体块；调整先在预览生效，点「保存世界」后同步到所有分镜。Enter 发送，Shift+Enter 换行。'],
   };
 
   function setStatus(message, kind) {
@@ -375,7 +375,11 @@
     });
     try {
       if (window.ZJTi18n && typeof window.ZJTi18n.on === 'function') {
-        window.ZJTi18n.on('locale-changed', renderTexts);
+        // 输入条占位文案在 refreshControls 里按世界状态取，切换语言时一起刷新
+        window.ZJTi18n.on('locale-changed', () => {
+          renderTexts();
+          refreshControls();
+        });
       }
     } catch (_) { /* i18n 事件总线不可用时保持当前语言 */ }
   }
@@ -428,7 +432,7 @@
     const chatInput = document.getElementById('lwe-chat-input');
     if (chatInput) {
       chatInput.placeholder = tr('lwe_chat_placeholder',
-        '如：把咖啡桌向左移 1 米、删掉左边的两个纸箱…');
+        '如：把咖啡桌向左移 1 米、删掉左边的两个纸箱、在门口加一个台阶…');
     }
     const chatBox = document.getElementById('lwe-chat');
     if (chatBox) chatBox.hidden = s.readonly;
@@ -697,8 +701,11 @@
     };
   }
 
-  /** 按 SESSION.worldCode 重放世界并重建双锚点 gizmo。 */
-  async function replayWorld() {
+  /** 按 SESSION.worldCode 重放世界并重建双锚点 gizmo。
+   *  extraDiagnostics：调用方附加的诊断（如按修改意见改写返回的服务端 warnings）。
+   *  返回 { ...replay, replayErrors }：「按修改意见改写」读 replayErrors，「对话调整
+   *  布景」读 ctx.replayErrors；未就绪或会话已失效时返回 null（两个调用方都按空处理）。 */
+  async function replayWorld(extraDiagnostics) {
     const s = SESSION;
     const THREE = s.THREE;
     if (!s.renderer || !s.scene) return null;
@@ -717,12 +724,16 @@
       default: cloneAnchor(replay.ctx.anchors.default),
       opposite: cloneAnchor(replay.ctx.anchors.opposite),
     };
-    const extra = (Array.isArray(replay.ctx.replayErrors) ? replay.ctx.replayErrors : [])
+    const replayErrors = Array.isArray(replay.ctx.replayErrors) ? replay.ctx.replayErrors : [];
+    const extra = replayErrors
       .map((item) => ({
         code: 'location_world_replay_error',
         severity: 'error',
         message: `${tr('lwe_replay_error', '世界代码执行出错')}：${(item && item.message) || item}`,
       }));
+    if (Array.isArray(extraDiagnostics) && extraDiagnostics.length) {
+      extra.push(...normalizeDiagnostics(extraDiagnostics));
+    }
     const hasAnyAnchor = !!(s.anchors.default || s.anchors.opposite);
     s.root = replay.ctx.root;
     for (const name of ['default', 'opposite']) {
@@ -759,7 +770,7 @@
     if (hasCode) showState(null);
     else renderEmptyState();
     frameAll();
-    return replay;
+    return { ...replay, replayErrors };
   }
 
   /** 取景到布景包围盒（只算布景网格：12m 参考网格、把手不计）。目标点抬到
@@ -1276,6 +1287,7 @@
     return start();
   }
 
+  // ---------- 按修改意见改写（§4.7） ----------
   // ---------- 对话调整布景（移动 / 删除 / 新增） ----------
 
   function clearChatMessages() {

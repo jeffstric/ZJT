@@ -2,10 +2,10 @@
 
 > **商业版边界（2026-12-05 迁移）**：本文所述 3D 空间生成/修复/审查的商业实现已迁入 `enterprise` 私有仓，经商业加密包交付；社区版保留数据契约、预览、手动编辑与普通生图，商业请求返回 403 `enterprise_only`。能力位见 `/api/edition` 的 `storyboard_spatial_generation`。
 >
-> **文档分层（2026-12-08）**：本文的**生成侧商业实现（根因与证据、目标不变量、P0→P2 改动设计、商业守卫判定、测试与真机清单）已整体迁入企业包文档 `enterprise/doc/scene_3d_world_binding.md`**（该路径是运行时 clone 的独立企业仓，社区仓上不可点）。本文只保留**数据契约（诊断码语义、字段结构）**、**接口语义与编辑器交互**与**用户可见的一般限制**；迁走的内容在原章节号处留指针块，章节号不重排（其它文档里的 `§N` 交叉引用照常有效）。
+> **文档分层（2026-12-08）**：本文的**生成侧商业实现（根因与证据、目标不变量、P0→P2 改动设计、商业守卫判定、测试与真机清单）已整体迁入企业包文档 `docs/storyboard/scene_3d_world_binding.md`**（该路径是运行时 clone 的独立企业仓，社区仓上不可点）。本文只保留**数据契约（诊断码语义、字段结构）**、**接口语义与编辑器交互**与**用户可见的一般限制**；迁走的内容在原章节号处留指针块，章节号不重排（其它文档里的 `§N` 交叉引用照常有效）。
 
 - 状态:**已实施**(2026-11-21,本地未提交待真机验收;真机清单见 §5)
-- 案例:故事板16 分镜5(storyboard_scene id=796,拆分任务69,2026-11-21)——3D 预览看不到任何角色;根因分析、证据脚本与连带缺陷已迁入企业包文档 `enterprise/doc/scene_3d_world_binding.md` 的「§0 背景与根因」。
+- 案例:故事板16 分镜5(storyboard_scene id=796,拆分任务69,2026-11-21)——3D 预览看不到任何角色;根因分析、证据脚本与连带缺陷已迁入企业包文档 `docs/storyboard/scene_3d_world_binding.md` 的「§0 背景与根因」。
 - 关联文档:`location_3d_space_design.md`(§8 生成契约、决策点#5)、`spatial_3d_preview_design.md`(§11 取景守卫)
 
 ---
@@ -18,22 +18,22 @@
 已迁入企业包文档。
 
 > **商业实现细节不在本文**：本节讲生成侧世界脱钩与取景守卫缺兜底的三层根因、证据链与连带缺陷。已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§0 背景与根因」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§0 背景与根因」。
 
 ### 0.1 现象
 
 > **商业实现细节不在本文**：本节讲分镜5 的 3D 预览无角色的具体现象与穿墙机位等证据。已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§0.1 现象」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§0.1 现象」。
 
 ### 0.2 三层根因
 
 > **商业实现细节不在本文**：本节讲取景语义缺口、生成侧与世界脱钩、判定口径差三层根因与关键证据。已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§0.2 三层根因」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§0.2 三层根因」。
 
 ### 0.3 连带缺陷
 
 > **商业实现细节不在本文**：本节讲道具定义随裁镜丢失与诊断链路断裂两个连带缺陷。已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§0.3 连带缺陷」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§0.3 连带缺陷」。
 
 ---
 
@@ -45,7 +45,7 @@
 `prompt_json` + 预览诊断面板)。不变量怎么判定、谁来兜底属商业实现,已迁入企业包文档。
 
 > **商业实现细节不在本文**：本节讲三条目标不变量（世界绑定 / 取景下限 / 诊断可达）的判定口径与兜底链路。已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§1 目标不变量」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§1 目标不变量」。
 
 ---
 
@@ -58,7 +58,7 @@ P0→P2 的实施细节(生成链路编排、守卫修复算法、提示词资�
 实施细节与核实结论见企业包文档。
 
 > **商业实现细节不在本文**：本节讲 P0→P2 各步的实施细节（世界注入、取景救援、发布终检、诊断落库、道具回收、id 冲突检测）。已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§2 改动设计」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§2 改动设计」。
 
 ### 2.1 P0-A 生成侧世界注入(不变量 1)——✅ 已实施
 
@@ -74,7 +74,7 @@ P0→P2 的实施细节(生成链路编排、守卫修复算法、提示词资�
 - 未列出场景(world 空的首拆)维持原条款:按照片自建布景。
 
 > **商业实现细节不在本文**：本节讲 `segment_context` 注入 `location_worlds` 的数据流、截断与「场景权威 3D 布景世界」提示词小节原文。已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§2.1 P0-A 生成侧世界注入」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§2.1 P0-A 生成侧世界注入」。
 
 ### 2.2 P0-B 取景守卫「0 人可见」救援(不变量 2)——✅ 已实施
 
@@ -84,12 +84,12 @@ error 诊断 `framing_no_actor_in_frame`,放宽带后成功的产出 warning
 判定口径属商业实现,已迁入企业包文档。
 
 > **商业实现细节不在本文**：本节讲可见数口径、空景救援分支、后退限位与相关阈值参数。已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§2.2 P0-B 取景守卫「0 人可见」救援」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§2.2 P0-B 取景守卫「0 人可见」救援」。
 
 #### 2.2.1 2026-11-25 修订:后退限位 + 入画口径统一(真机故事板18 分镜4/5)——✅ 已实施
 
 > **商业实现细节不在本文**：本节讲后退限位、入画口径统一、空景判定、出口兜底与同框无解时的重瞄策略。已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§2.2.1 2026-11-25 修订:后退限位 + 入画口径统一」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§2.2.1 2026-11-25 修订:后退限位 + 入画口径统一」。
 
 ### 2.3 P1-C 发布整链终检(覆盖合并/裁镜后的真实链)——✅ 已实施(挂点微调见 §2 开头)
 
@@ -97,7 +97,7 @@ error 诊断 `framing_no_actor_in_frame`,放宽带后成功的产出 warning
 幂等、零 LLM),落库机位以复验结果为准。复验的挂点、切片口径与诊断已迁入企业包文档。
 
 > **商业实现细节不在本文**：本节讲终检挂点、整链重放的段切片口径与体块数据注入。已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§2.3 P1-C 发布整链终检」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§2.3 P1-C 发布整链终检」。
 
 ### 2.4 P1-D 诊断可见性(不变量 3)——✅ 已实施
 
@@ -116,12 +116,12 @@ error 诊断 `framing_no_actor_in_frame`,放宽带后成功的产出 warning
 | `three_code_actor_not_on_chain` | warning | 本镜提示词提到角色,但本场景段 3D 链上没有该角色(预览不显示人偶);发布期兜底,见 `location_3d_space_design.md` §2.3 / §12.12 |
 | `three_actor_fill_added` | info | 角色定向补写:模型判定在场,已按确定性验收插入 `makeActor` |
 | `three_actor_fill_absent` | info | 角色定向补写:模型判定不在场(提到 ≠ 在场),不补人偶;带 `name`,后续检测与发布期告警据此跳过 |
-| `three_actor_fill_failed` | warning | 角色定向补写未完成(超时/异常/回复无法解析/站位未过校验),保留第一稿 |
+| `three_actor_fill_failed` | warning | 角色定向补写未完成(超时/异常/回复无法解析/站位未过校验/未获得可配对判定),保留第一稿 |
 
 诊断码语义与级别属社区契约;各诊断的判定余量(阈值)与计算方式属商业实现,见企业包文档。
 
 > **商业实现细节不在本文**：本节讲分解诊断的写入点、守卫诊断的落库与日志通道实现。已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§2.4 P1-D 诊断可见性」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§2.4 P1-D 诊断可见性」。
 
 ### 2.5 P1-E 世界一致性几何校验(新诊断,warning 起步,fail-open)——✅ 已实施
 
@@ -130,7 +130,7 @@ error 诊断 `framing_no_actor_in_frame`,放宽带后成功的产出 warning
 **只诊断不改坐标**(与全案 fail-open 口径一致),诊断随 §2.4 落库 + 日志。
 
 > **商业实现细节不在本文**：本节讲世界一致性几何校验的判定口径（bounds 内缩/外扩余量等阈值）与逐镜追加逻辑。已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§2.5 P1-E 世界一致性几何校验」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§2.5 P1-E 世界一致性几何校验」。
 
 ### 2.6 P2-F 道具 makeProp 回收注入(占位球根因)——✅ 已实施(完整注入,核实结论见 §2 开头)
 
@@ -138,7 +138,7 @@ error 诊断 `framing_no_actor_in_frame`,放宽带后成功的产出 warning
 (确实找不到原始定义时仍走既有隐式创建回退并出诊断)。
 
 > **商业实现细节不在本文**：本节讲道具 build 注册表的数据源、注入时机与降级分支。已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§2.6 P2-F 道具 makeProp 回收注入」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§2.6 P2-F 道具 makeProp 回收注入」。
 
 ### 2.7 布景件 id 与剧本道具 id 冲突检测（2026-12-08）
 
@@ -159,7 +159,7 @@ error 诊断 `framing_no_actor_in_frame`,放宽带后成功的产出 warning
   `location_3d_space_design.md` §4.2)。
 
 > **商业实现细节不在本文**：本节讲撞号检测与命名空间归一的算法（id 交集判定、引用改写、ambiguous 分支）。已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§2.7 布景件 id 与剧本道具 id 冲突检测」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§2.7 布景件 id 与剧本道具 id 冲突检测」。
 
 ### 2.8 存量数据处置
 
@@ -178,7 +178,7 @@ error 诊断 `framing_no_actor_in_frame`,放宽带后成功的产出 warning
 7. 真实成片景别由 shot_type 文字决定,守卫放宽后退不影响成片。
 
 > **商业实现细节不在本文**：本节原有第 1–3 条（部分覆盖保留判定、OTS 贴肩豁免下限、构图指令 screen_side 半宽口径）属商业守卫判定与阈值。已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§3 明确保持的既有拍板(实施红线)」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§3 明确保持的既有拍板(实施红线)」。
 
 ---
 
@@ -192,7 +192,7 @@ error 诊断 `framing_no_actor_in_frame`,放宽带后成功的产出 warning
 相关面全过。
 
 > **商业实现细节不在本文**：本节讲守卫与生成侧的测试清单（用例编号、夹具与断言）。已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§4 测试清单」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§4 测试清单」。
 
 ## 5. 真机验证清单(实施完成后交用户执行)
 
@@ -200,7 +200,7 @@ error 诊断 `framing_no_actor_in_frame`,放宽带后成功的产出 warning
 2. 抽查分镜 prompt_json:`location_diagnostics` 字段存在(诊断落库契约,见 §2.4)。
 
 > **商业实现细节不在本文**：本节原有第 2–7 项中依赖商业守卫的真机判定（段首镜无自造布景、画面内至少一人可见、无穿墙机位、预览面板无 error 诊断、构图指令颜色行、占位球消失、门位叙事）已迁入企业包文档
-> `enterprise/doc/scene_3d_world_binding.md` 的「§5 真机验证清单」。
+> `docs/storyboard/scene_3d_world_binding.md` 的「§5 真机验证清单」。
 
 ## 6. 文档同步(实施时同步更新)
 

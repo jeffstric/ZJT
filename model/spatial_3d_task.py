@@ -20,6 +20,9 @@ from .database import (
     execute_query,
     execute_insert,
     execute_update,
+    transaction,
+    execute_query_in_transaction,
+    execute_update_in_transaction,
 )
 
 logger = logging.getLogger(__name__)
@@ -63,6 +66,7 @@ class Spatial3dTask:
         self.last_error_code = kwargs.get('last_error_code')
         self.last_error_message = kwargs.get('last_error_message')
         self.auth_token = kwargs.get('auth_token')
+        self.active_key = kwargs.get('active_key')
         self.worker_id = kwargs.get('worker_id')
         self.lease_until = kwargs.get('lease_until')
         self.create_at = kwargs.get('create_at')
@@ -121,6 +125,11 @@ class Spatial3dTaskModel:
             return None
 
     @staticmethod
+    def _active_key(storyboard_id: int) -> str:
+        """同板唯一活跃任务的幂等键（终态置 NULL；MySQL 唯一索引允许多个 NULL）。"""
+        return str(int(storyboard_id))
+
+    @staticmethod
     def create_task(
         *,
         storyboard_id: int,
@@ -131,15 +140,21 @@ class Spatial3dTaskModel:
         config: Optional[Dict[str, Any]] = None,
         auth_token: Optional[str] = None,
     ) -> Optional[Spatial3dTask]:
-        """创建任务；同板已有活跃任务时直接复用（幂等），返回现有任务。"""
+        """创建任务；同板已有活跃任务时直接复用（幂等），返回现有任务。
+
+        「同板同时只允许一个活跃任务」由 active_key 唯一索引保证
+        （uk_spatial_3d_active_key）：active_key 取 storyboard_id 的字符串形态，
+        任务进入终态时置 NULL（MySQL 唯一索引允许多个 NULL）。并发创建撞唯一
+        约束时回查复用已有任务。
+        """
         existing = Spatial3dTaskModel.get_active_by_storyboard(storyboard_id)
         if existing is not None:
             return existing
         sql = (
             "INSERT INTO spatial_3d_task "
             "(storyboard_id, user_id, script_split_task_id, status, phase, "
-            "total_shots, request_json, config_json, auth_token) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
+            "total_shots, request_json, config_json, auth_token, active_key) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
         )
         params = (
             int(storyboard_id),
@@ -151,6 +166,7 @@ class Spatial3dTaskModel:
             json.dumps(request or {}, ensure_ascii=False),
             json.dumps(config or {}, ensure_ascii=False),
             auth_token,
+            Spatial3dTaskModel._active_key(storyboard_id),
         )
         try:
             new_id = execute_insert(sql, params)
@@ -160,7 +176,7 @@ class Spatial3dTaskModel:
             )
             return Spatial3dTaskModel.get_by_id(new_id) if new_id else None
         except Exception as e:
-            # 并发创建撞唯一约束时回查复用
+            # 并发创建撞 active_key 唯一约束时回查复用
             logger.warning(
                 "Failed to create spatial_3d_task for storyboard %s: %s",
                 storyboard_id, e,
@@ -176,9 +192,12 @@ class Spatial3dTaskModel:
         error_code: Optional[str] = None,
         error_message: Optional[str] = None,
     ) -> int:
-        """更新状态；进入终态时清 worker_id/lease_until。"""
+        """更新状态；进入终态时清 worker_id/lease_until 与 active_key。"""
         set_clauses = ["status = %s", "worker_id = NULL", "lease_until = NULL"]
         params: List[Any] = [status]
+        if status in SpatialPromptConstants.TERMINAL_STATUSES:
+            # 终态释放同板唯一活跃键：该板可以再次入队新任务
+            set_clauses.append("active_key = NULL")
         if phase is not None:
             set_clauses.append("phase = %s")
             params.append(phase)
@@ -246,39 +265,57 @@ class Spatial3dTaskModel:
 
     @staticmethod
     def claim_next_task(lease_seconds: Optional[int] = None) -> Optional[Spatial3dTask]:
-        """领取一个到期/未租的 queued 任务（owner-checked，模式同 script_split_task）。"""
-        lease_seconds = lease_seconds or SpatialPromptConstants.TASK_LEASE_SECONDS
+        """原子领取一个可执行任务并写入租约（事务 + FOR UPDATE，同 script_split_task）。
+
+        契约（移植时曾丢失，2026-12-15 复核修复）：
+        - 可领取：queued **或 running 中间态**，且租约未持有/已过期
+          （lease_until IS NULL OR < NOW()）。⚠️ 必须显式处理 lease_until IS NULL：
+          MySQL 中 NULL < NOW() 求值为 NULL（falsy），只写 lease_until < NOW()
+          会让 release_lease 置空后的任务永远无法被回收。
+        - 中间态必须可领取：本服务一 tick 只推进一镜，推进完 release_lease 只清
+          租约、不改状态；首次领取已把状态置为 running，若 claim 只认 queued，
+          多镜任务会永久停在「running 1/N」，其余镜永不生成。
+        - FOR UPDATE 行锁：同一行不会被两个 worker 同时领走（否则同一镜重复
+          生成 = 双倍 LLM 费用 + progress 互踩）。
+        """
+        lease_seconds = int(lease_seconds or SpatialPromptConstants.TASK_LEASE_SECONDS)
         worker_id = _get_worker_id()
-        claim_sql = (
+        select_sql = (
+            "SELECT id FROM spatial_3d_task "
+            "WHERE status IN (%s, %s) "
+            "  AND (lease_until IS NULL OR lease_until < NOW()) "
+            "ORDER BY id ASC LIMIT 1 FOR UPDATE"
+        )
+        update_sql = (
             "UPDATE spatial_3d_task "
-            "SET status = %s, worker_id = %s, "
-            "lease_until = DATE_ADD(NOW(), INTERVAL %s SECOND), phase = %s "
-            "WHERE id = ("
-            "  SELECT id FROM ("
-            "    SELECT id FROM spatial_3d_task "
-            "    WHERE status = %s "
-            "      AND (lease_until IS NULL OR lease_until < NOW()) "
-            "    ORDER BY id ASC LIMIT 1"
-            "  ) AS candidate"
-            ")"
+            "SET status = %s, phase = %s, worker_id = %s, "
+            "lease_until = DATE_ADD(NOW(), INTERVAL %s SECOND) "
+            "WHERE id = %s AND status IN (%s, %s) "
+            "  AND (lease_until IS NULL OR lease_until < NOW())"
         )
         try:
-            affected = execute_update(claim_sql, (
-                SpatialPromptConstants.STATUS_RUNNING,
-                worker_id,
-                int(lease_seconds),
-                SpatialPromptConstants.PHASE_GENERATING,
-                SpatialPromptConstants.STATUS_QUEUED,
-            ))
-            if not affected:
-                return None
-            rows = execute_query(
-                "SELECT * FROM spatial_3d_task WHERE worker_id = %s "
-                "AND status = %s ORDER BY id DESC LIMIT 1",
-                (worker_id, SpatialPromptConstants.STATUS_RUNNING),
-                fetch_all=True,
-            ) or []
-            return Spatial3dTaskModel._row_to_entity(rows[0] if rows else None)
+            with transaction() as conn:
+                row = execute_query_in_transaction(
+                    conn, select_sql,
+                    (SpatialPromptConstants.STATUS_QUEUED,
+                     SpatialPromptConstants.STATUS_RUNNING),
+                    fetch_one=True,
+                )
+                if not row:
+                    return None
+                task_id = int(row["id"] if isinstance(row, dict) else row[0])
+                affected = execute_update_in_transaction(conn, update_sql, (
+                    SpatialPromptConstants.STATUS_RUNNING,
+                    SpatialPromptConstants.PHASE_GENERATING,
+                    worker_id,
+                    lease_seconds,
+                    task_id,
+                    SpatialPromptConstants.STATUS_QUEUED,
+                    SpatialPromptConstants.STATUS_RUNNING,
+                ))
+                if not affected:
+                    return None
+            return Spatial3dTaskModel.get_by_id(task_id)
         except Exception as e:
             logger.error(f"Failed to claim spatial_3d_task: {e}")
             return None
@@ -335,10 +372,12 @@ CREATE TABLE IF NOT EXISTS `spatial_3d_task` (
     `last_error_code` VARCHAR(64) DEFAULT NULL COMMENT '最近错误码（见 SpatialPromptConstants.ERROR_*）',
     `last_error_message` VARCHAR(1024) DEFAULT NULL COMMENT '最近错误消息',
     `auth_token` VARCHAR(512) DEFAULT NULL COMMENT '用户 token（LLM 记费用），不输出到日志/响应',
+    `active_key` VARCHAR(64) DEFAULT NULL COMMENT '同板唯一活跃任务幂等键（storyboard_id 字符串）；终态置 NULL',
     `worker_id` VARCHAR(128) DEFAULT NULL COMMENT '当前持租 worker 令牌（hostname-pid-uuid）',
     `lease_until` DATETIME DEFAULT NULL COMMENT '租约到期时间；过期可被其他 worker 回收',
     `create_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `update_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY `uk_spatial_3d_active_key` (`active_key`),
     INDEX `idx_storyboard_status` (`storyboard_id`, `status`),
     INDEX `idx_status_lease` (`status`, `lease_until`),
     INDEX `idx_user_id` (`user_id`)

@@ -315,7 +315,7 @@ skill 加载机制：ExpertAgent 用 `SkillLoader()` 无参实例化，默认目
 - `visible` / `partial` 可以进入当前画面；`offscreen` / `occluded` 只用于推理角色仍在何处，不得被写成当前可见主体。
 - Agent 应把结构化约束转成自然的当前镜头提示词，不得把完整 JSON 或无关容器说明机械抄给生图模型。
 
-空间上下文统一调用 `services.storyboard_spatial.build_spatial_prompt_context()`：商业版由该门面进入 `enterprise.services.storyboard_spatial`，补充基于相机射线的 `derived_screen_position`；社区版继续读取兼容的槽位和可见性数据，并在门面未返回相机位姿时保留 `spatial_layout` 中的原始 `camera_pose`。API 层不实现第二套坐标投影算法。
+空间上下文统一调用 `services.storyboard_spatial.build_spatial_prompt_context()`：商业版由该门面进入 `services.storyboard_spatial` 的商业实现（commercial_provider，enterprise bootstrap 注册），补充基于相机射线的 `derived_screen_position`；社区版继续读取兼容的槽位和可见性数据，并在门面未返回相机位姿时保留 `spatial_layout` 中的原始 `camera_pose`。API 层不实现第二套坐标投影算法。
 
 图片模式还会按 `sort_order, id` 查询当前分镜紧邻的前一、后一分镜，并把存在合法单张首帧 URL 的图片加入 `edit_image` 参考清单。顺序固定为：当前分镜的角色/场景/道具资产图、当前已有首帧、前一分镜首帧、后一分镜首帧、用户补充参考图。URL 和【参考图说明】使用同一条目列表生成，保证图号严格对齐且自动去重。
 

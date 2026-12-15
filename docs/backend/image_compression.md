@@ -64,6 +64,24 @@ else:
 **返回值**: `Optional[float]`
 - 文件大小（MB），失败返回 None
 
+#### `compress_local_image_to_base64()` / `jpeg_structure_ok()`
+
+本地图片压缩并转 base64 data URL，供视觉模型（VL）调用链使用
+（`services/vl_gateway.py`、3D 一致性审查、剧本风格识别、剧本提取等）。
+`async_download_and_compress_to_base64` 为对应的异步版本（httpx 下载 +
+`asyncio.to_thread` 卸载 PIL 处理）。
+
+**畸形 JPEG 结构修复（2026-12-14 起）**：`jpeg_structure_ok(path)` 严格遍历
+JPEG marker 链、校验各段长度字段与实际内容是否吻合。VL 路径（max_pixels>0）
+检出畸形 JPEG 后强制 PIL 重编码修复结构（产物 `_llm.jpg`，q85），并记 WARNING。
+
+背景：生图供应商网关会向 JPEG 注入 AIGC 元数据（TC260 XMP APP1 + JUMBF
+APP11）。nano-banana-3 成图实测 APP1 长度字段比实际内容少 2 字节，PIL/libjpeg
+宽容但严格解码器（火山方舟）丢失 marker 同步、解析出乱数尺寸，被 400
+「Image exceeds the maximum allowed total pixels」拒绝，3D 审查大面积
+「视觉模型调用失败」。合法 JPEG 不受影响（原字节直出，不引入无谓质量损失）。
+详见 `docs/storyboard/shot_conformity_review.md` 2026-12-14 补充。
+
 ## 压缩策略
 
 ### 1. 质量压缩

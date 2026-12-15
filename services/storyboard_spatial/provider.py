@@ -1,9 +1,10 @@
 """3D 空间商业能力的公共 Provider 门面。
 
-主仓只依赖本模块声明的 ``StoryboardSpatialProvider`` 协议，不读取私有模块
-（``enterprise.services.storyboard_spatial``）内部状态。商业包在 Web、独立
-Scheduler、拆分 worker、同步任务子进程启动时经 ``register_provider`` 注入
-同一套实现；加载失败或旧商业包缺新 Provider 时保持社区行为（``None``），
+主仓只依赖本模块声明的 ``StoryboardSpatialProvider`` 协议，不直接读取商业
+实现模块内部状态。商业实现在主仓内（``services.storyboard_spatial.
+commercial_provider`` 聚合的各模块），在 Web、独立 Scheduler、拆分 worker、
+同步任务子进程启动时经 enterprise bootstrap ``register_provider`` 注入同一
+套实现；加载失败或旧商业包缺新 Provider 时保持社区行为（``None``），
 显式商业请求由 ``require_spatial_provider`` 抛出
 ``StoryboardEnterpriseFeatureRequired``（error_code=``enterprise_only``）。
 
@@ -58,7 +59,7 @@ class StoryboardSpatialProvider(Protocol):
 
     def repair_code_sequence(self, *args: Any, **kwargs: Any): ...
     def repair_framing_sequence(self, *args: Any, **kwargs: Any): ...
-    # 相邻镜越轴（180° 轴线）修复策略（enterprise/three_axis_repair）：
+    # 相邻镜越轴（180° 轴线）修复策略（three_axis_repair，仓内商业实现）：
     # 判定口径在公共层 three_axis（社区可用），修复动作属商业实现。
     # 老商业包未提供该入口时，facade 返回 None → 调用方只诊断不改机位。
     def repair_axis_sequence(self, *args: Any, **kwargs: Any): ...

@@ -182,6 +182,74 @@ def test_coordinate_and_facing_and_prop_y_clamped():
     assert prop_move["y"] == 3.0                # PROP_Y_MAX
 
 
+def test_pose_three_levels_and_aliases():
+    """pose 只保留站/蹲/坐三档；中文别名与近似数值都归一到标准值。"""
+    moves = _parse_moves([
+        {"name": "张三", "kind": "actor", "x": 1, "z": 1, "pose": "蹲"},
+        {"name": "李四", "kind": "actor", "x": -1, "z": 0.2, "pose": "sit"},
+        {"name": "王五", "kind": "actor", "x": 0, "z": 0, "pose": 1},
+    ], ENTITIES + [{"name": "王五", "kind": "actor", "x": 0, "z": 0}])
+    assert moves[0]["pose"] == 0.62
+    assert moves[1]["pose"] == 0.55
+    assert moves[2]["pose"] == 1.0
+    # 无法识别的姿态被忽略，但不影响坐标移动
+    bad = _parse_moves(
+        [{"name": "张三", "kind": "actor", "x": 1, "z": 1, "pose": "跳舞"}], ENTITIES,
+    )
+    assert "pose" not in bad[0]
+
+
+def test_pose_only_instruction_uses_current_xyz():
+    """「张三坐下」省略 x/z 时用清单当前坐标兜底，move 不被丢弃。"""
+    moves = _parse_moves(
+        [{"name": "张三", "kind": "actor", "pose": 0.55}], ENTITIES,
+    )
+    assert len(moves) == 1
+    assert moves[0]["x"] == ENTITIES[0]["x"]
+    assert moves[0]["z"] == ENTITIES[0]["z"]
+    assert moves[0]["pose"] == 0.55
+
+
+def test_pose_inferred_from_instruction_when_llm_returns_enum_int():
+    """真机：LLM 把 pose 当枚举返回 2 表示蹲下；按导演原话兜底为 0.62。"""
+    moves = _parse_moves([
+        {"name": "张三", "kind": "actor", "x": 0.5, "z": 0.2, "facing": 90, "pose": 2},
+    ], ENTITIES, instruction="让张三蹲下")
+    assert moves[0]["pose"] == 0.62
+    # LLM 完全漏传 pose 也能兜底
+    moves2 = _parse_moves(
+        [{"name": "张三", "kind": "actor", "x": 0.5, "z": 0.2}],
+        ENTITIES, instruction="张三坐下",
+    )
+    assert moves2[0]["pose"] == 0.55
+
+
+def test_pose_inference_multi_actor_clauses():
+    """「张三蹲下，李四坐下」按分句各取各的姿态；「站到左边」不误判站姿。"""
+    raw = [
+        {"name": "张三", "kind": "actor", "x": 0.5, "z": 0.2},
+        {"name": "李四", "kind": "actor", "x": -0.5, "z": 0.2},
+    ]
+    moves = _parse_moves(raw, ENTITIES, instruction="张三蹲下，李四坐下")
+    poses = {m["name"]: m["pose"] for m in moves}
+    assert poses == {"张三": 0.62, "李四": 0.55}
+    # 「站到李四左边」是位置移动，不产生 pose（避免把坐着的人强制站起来）
+    moves2 = _parse_moves(
+        [{"name": "张三", "kind": "actor", "x": -0.9, "z": 0.2}],
+        ENTITIES, instruction="让张三站到李四左边",
+    )
+    assert "pose" not in moves2[0]
+
+
+def test_pose_snapshot_in_prompt():
+    """清单里的当前 pose 以中文姿态注入 prompt。"""
+    messages = build_scene_adjust_messages(
+        "让张三蹲下", None,
+        [{"name": "张三", "kind": "actor", "x": 1, "z": 2, "facing": 90, "pose": 1}],
+    )
+    assert "姿态站立" in messages[0]["content"]
+
+
 def test_moves_count_capped():
     raw = [{"name": "张三", "kind": "actor", "x": i, "z": 0} for i in range(20)]
     moves = _parse_moves(raw, None)

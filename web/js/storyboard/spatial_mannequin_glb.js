@@ -189,12 +189,16 @@ export function buildGlbMannequin(template, { color = 0x4f8ef7, name = '', facin
     };
     const standingFootY = lowestFootBoneY();
 
-    // —— 蹲姿预设：大腿前抬 + 小腿折回（与立正姿势同款 pivot 旋转法）——
-    // pose='蹲'/'crouch' 时应用；随后整体重新贴地（脚底 y=0）。
-    if (pose === '蹲' || pose === '蹲姿' || pose === 'crouch') {
-        const hipAngle = -78 * Math.PI / 180;   // 大腿绕 X 前抬（接近水平）
-        const kneeAngle = 88 * Math.PI / 180;   // 小腿向后折回
-        const spineAngle = 18 * Math.PI / 180;  // 躯干前倾
+    // —— 蹲/坐预设：大腿前抬 + 小腿折回（与立正姿势同款 pivot 旋转法）——
+    // pose='蹲'/'crouch' 或 '坐'/'sit' 时应用；随后整体重新贴地（脚底 y=0）。
+    const poseKey = (pose === '蹲' || pose === '蹲姿' || pose === 'crouch')
+        ? 'crouch'
+        : (pose === '坐' || pose === '坐姿' || pose === 'sit' ? 'sit' : '');
+    if (poseKey) {
+        const isSit = poseKey === 'sit';
+        const hipAngle = (isSit ? -88 : -78) * Math.PI / 180;   // 大腿前抬（坐姿接近水平）
+        const kneeAngle = (isSit ? 92 : 88) * Math.PI / 180;    // 小腿折回
+        const spineAngle = (isSit ? 4 : 18) * Math.PI / 180;    // 蹲姿躯干前倾更多
         const rotateBoneAtPivot = (boneName, angle) => {
             const bone = findBone(boneName);
             if (!bone) return false;
@@ -229,7 +233,7 @@ export function buildGlbMannequin(template, { color = 0x4f8ef7, name = '', facin
             container.position.y -= b3.min.y;
         }
         if (applied === 0) {
-            console.warn('[mannequin] 蹲姿骨骼未命中（thigh/calf 缺失），回退站姿');
+            console.warn(`[mannequin] ${isSit ? '坐姿' : '蹲姿'}骨骼未命中（thigh/calf 缺失），回退站姿`);
         }
     }
 
