@@ -550,6 +550,8 @@
             restoreInterventionLevel();
             initCustomModelSelectMenus();
             initImportDropZone();
+            // 上滑阅读历史时的「下方有新内容」箭头：点击回到底部，自行滚回底部则隐藏
+            initNewContentHint();
 
             // 设置发送按钮事件监听器
             const sendButton = document.getElementById('send-btn');
@@ -2279,11 +2281,23 @@
         }
 
         const CHAT_NEAR_BOTTOM_PX = 100;
+        const CHAT_NEW_CONTENT_BTN_ID = 'chat-new-content-btn';
 
         function isChatNearBottom() {
             const messagesDiv = document.getElementById('chat-messages');
             if (!messagesDiv) return true;
             return messagesDiv.scrollHeight - messagesDiv.scrollTop - messagesDiv.clientHeight <= CHAT_NEAR_BOTTOM_PX;
+        }
+
+        // 「下方有新内容」箭头（钉在输入区顶边，持续向下浮动）
+        function setNewContentHintVisible(visible) {
+            const hint = document.getElementById(CHAT_NEW_CONTENT_BTN_ID);
+            if (hint) hint.classList.toggle('is-visible', visible);
+        }
+
+        // 用户自行滚回底部后新内容已可见，撤掉箭头
+        function handleChatScroll() {
+            if (isChatNearBottom()) setNewContentHintVisible(false);
         }
 
         function scrollToBottom(options) {
@@ -2292,8 +2306,24 @@
             const force = options === true || (options && options.force === true);
             const hasFollowDecision = options && typeof options === 'object' && 'shouldStick' in options;
             const shouldStick = force || (hasFollowDecision ? options.shouldStick : isChatNearBottom());
-            if (!shouldStick) return;
+            if (!shouldStick) {
+                // 用户正在阅读历史：不抢视野，只亮箭头提醒下方有新内容
+                setNewContentHintVisible(true);
+                return;
+            }
+            setNewContentHintVisible(false);
             messagesDiv.scrollTop = messagesDiv.scrollHeight;
+        }
+
+        function initNewContentHint() {
+            const messagesDiv = document.getElementById('chat-messages');
+            if (messagesDiv) {
+                messagesDiv.addEventListener('scroll', handleChatScroll, { passive: true });
+            }
+            const hint = document.getElementById(CHAT_NEW_CONTENT_BTN_ID);
+            if (hint) {
+                hint.addEventListener('click', () => scrollToBottom({ force: true }));
+            }
         }
 
         function updateStatus(text) {

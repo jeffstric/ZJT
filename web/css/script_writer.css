@@ -1421,6 +1421,65 @@ body {
     transform: rotate(180deg) scale(0.95);
 }
 
+/*
+ * 新内容提示箭头：用户上滑阅读历史期间有新内容到达时出现，
+ * 钉在输入区顶边正中（半个落在聊天区、半个落在输入区），点击回到底部。
+ * 默认隐藏，由 script_writer.js 切换 .is-visible；箭头本体持续向下浮动提醒。
+ */
+.chat-new-content-btn {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border: 1px solid var(--primary-color);
+    border-radius: 50%;
+    background: var(--primary-color);
+    color: #fff;
+    cursor: pointer;
+    /* 定位 transform 独占：浮动动画加在内部 svg 上，避免互相覆盖 */
+    transform: translate(-50%, -50%);
+    box-shadow: 0 4px 12px -2px rgba(139, 92, 246, 0.5);
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.2s, visibility 0.2s, box-shadow 0.2s;
+}
+
+.chat-new-content-btn.is-visible {
+    opacity: 1;
+    visibility: visible;
+}
+
+.chat-new-content-btn:hover {
+    box-shadow: 0 6px 16px -2px rgba(139, 92, 246, 0.65);
+}
+
+.chat-new-content-btn svg {
+    animation: chatNewContentArrowBob 1s ease-in-out infinite;
+}
+
+@keyframes chatNewContentArrowBob {
+    0%,
+    100% {
+        transform: translateY(-2px);
+    }
+
+    50% {
+        transform: translateY(4px);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .chat-new-content-btn svg {
+        animation: none;
+    }
+}
+
 /* 系统消息样式 */
 .system-message {
     margin: 12px 24px;
