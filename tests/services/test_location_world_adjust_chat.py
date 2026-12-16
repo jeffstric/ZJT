@@ -6,8 +6,12 @@ import math
 import pytest
 
 from services.storyboard_spatial.location_world_adjust_chat import (
+    AWAY_FROM_CAMERA_WORDS,
+    SYSTEM_PROMPT,
+    TOWARD_CAMERA_WORDS,
     _reference_frame,
     build_adjust_user_content,
+    build_messages,
     build_object_digest,
     normalize_history,
     normalize_operations,
@@ -99,6 +103,25 @@ def test_reference_frame_without_anchor_falls_back_to_default_photo_camera():
     assert 'right=(x=-1.00, z=0.00)' in build_adjust_user_content(
         '把桌子向右移 1 米', "startScene('咖啡店');",
     )
+
+
+def test_system_prompt_defines_forward_backward_convention():
+    """「前 / 后」的默认约定必须写进系统提示词，且随请求发给模型。
+
+    2026-12-16 dev2 实测：提示词只给了 right/forward 向量、没定义「前/后」，
+    模型把「楼梯向前移动两米」当成沿 forward（画面深处）执行，与「向后移动」
+    同向；带「镜头」二字的指令才正确。
+    """
+    for word in TOWARD_CAMERA_WORDS:
+        assert word in SYSTEM_PROMPT
+    for word in AWAY_FROM_CAMERA_WORDS:
+        assert word in SYSTEM_PROMPT
+    # 靠前 = 靠近镜头 = 减 forward；靠后 = 远离镜头 = 加 forward
+    assert '「向前 / 往前 / 前移 / 靠前」一律指靠近镜头（减去 forward 向量）' in SYSTEM_PROMPT
+    assert '「向后 / 往后 / 后移 / 靠后」一律指远离镜头（加上 forward 向量）' in SYSTEM_PROMPT
+    # 约定确实作为 system 消息进入请求，而不是只写在代码注释里
+    messages = build_messages('楼梯向前移动两米', WORLD)
+    assert messages[0] == {'role': 'system', 'content': SYSTEM_PROMPT}
 
 
 def test_move_and_delete_require_existing_target_and_clamp_coordinates():
