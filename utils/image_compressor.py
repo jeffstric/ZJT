@@ -20,6 +20,61 @@ from PIL import Image
 logger = logging.getLogger(__name__)
 
 
+def jpeg_structure_ok(path: str) -> bool:
+    """严格遍历 JPEG marker 链，校验各段长度字段与实际内容是否吻合。
+
+    生图供应商网关会向 JPEG 注入 AIGC 元数据（TC260 XMP APP1 + JUMBF APP11），
+    实测 nano-banana-3 成图的 APP1 长度字段比实际内容少 2 字节（2026-12-14 真机，
+    两个样本文件同缺陷）。PIL/libjpeg 对此宽容，但严格解码器（火山方舟）会在
+    错位处丢失 marker 同步、从元数据区解析出乱数尺寸，返回 400
+    「Image exceeds the maximum allowed total pixels」。本函数用于在送入
+    视觉模型前识别此类畸形文件，交由 PIL 重编码修复结构。
+
+    非 JPEG 文件视为通过（调用方按格式自行分支）；文件不可读视为不通过。
+    """
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return False
+    n = len(data)
+    if n < 4 or not data.startswith(b'\xff\xd8'):
+        return True
+    i = 2
+    while i < n - 1:
+        if data[i] != 0xFF:
+            return False  # 段间字节不是 0xFF：长度字段与内容不符
+        marker = data[i + 1]
+        if marker == 0xFF:
+            i += 1  # 填充字节
+            continue
+        if marker == 0xD9:
+            return True  # EOI，链路完整
+        if marker == 0x01 or marker == 0xD8 or 0xD0 <= marker <= 0xD7:
+            i += 2  # 无长度段的独立 marker
+            continue
+        if i + 4 > n:
+            return False
+        seg_len = int.from_bytes(data[i + 2:i + 4], 'big')
+        if seg_len < 2 or i + 2 + seg_len > n:
+            return False
+        if marker == 0xDA:
+            # SOS：其后为熵数据，跳到下一个非填充/非 stuffed 的 0xFF
+            i += 2 + seg_len
+            j = data.find(b'\xff', i)
+            while j != -1 and j + 1 < n:
+                nxt = data[j + 1]
+                if nxt != 0x00 and nxt != 0xFF and not (0xD0 <= nxt <= 0xD7):
+                    break
+                j = data.find(b'\xff', j + 1)
+            if j == -1:
+                return False
+            i = j
+            continue
+        i += 2 + seg_len
+    return False  # 到文件尾未见 EOI
+
+
 def compress_image_to_limit(
     image_path: str,
     max_size_mb: float = 10.0,
@@ -365,8 +420,14 @@ def compress_local_image_to_base64(
             try:
                 img = Image.open(local_path)
                 total_pixels = img.width * img.height
+                fmt = (img.format or '').upper()
                 needs_resize = total_pixels > max_pixels
-                needs_convert = (img.format or '').upper() == 'PNG' or img.mode in ('RGBA', 'LA', 'P')
+                needs_convert = fmt == 'PNG' or img.mode in ('RGBA', 'LA', 'P')
+                if not needs_convert and fmt == 'JPEG' and not jpeg_structure_ok(local_path):
+                    # 供应商注入的元数据段长度字段畸形（如 nano-banana-3 的 AIGC XMP）：
+                    # 严格解码器会解析出乱数尺寸而 400，用 PIL 重编码修复结构
+                    needs_convert = True
+                    logger.warning(f"[VL] JPEG marker 链畸形（元数据长度字段异常），重编码修复: {local_path}")
 
                 if needs_resize or needs_convert:
                     # 转 RGB（去掉透明通道，为 JPEG 做准备）
@@ -606,8 +667,12 @@ async def async_download_and_compress_to_base64(
             def _process_pixels():
                 img = Image.open(temp_path)
                 total_pixels = img.width * img.height
+                fmt = (img.format or '').upper()
                 needs_resize = total_pixels > max_pixels
-                needs_convert = (img.format or '').upper() == 'PNG' or img.mode in ('RGBA', 'LA', 'P')
+                needs_convert = fmt == 'PNG' or img.mode in ('RGBA', 'LA', 'P')
+                if not needs_convert and fmt == 'JPEG' and not jpeg_structure_ok(temp_path):
+                    needs_convert = True
+                    logger.warning(f"[VL] JPEG marker 链畸形（元数据长度字段异常），重编码修复: {temp_path}")
 
                 if needs_resize or needs_convert:
                     if img.mode != 'RGB':

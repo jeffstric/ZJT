@@ -11,6 +11,7 @@ from config.constant import (
     SPATIAL_REFERENCE_LEGEND_TYPE,
     SPATIAL_REFERENCE_SOURCE_TYPE,
     SPATIAL_REFERENCE_USAGE_NOTE,
+    SpatialPromptConstants,
     StoryboardAgentCommandConstants,
     StoryboardAutoGenerateConstants,
     StoryboardTimeouts,
@@ -896,7 +897,10 @@ class StoryboardFirstFrameGridService:
             str(prompt.get("scene_desc") or scene.get("title") or "").strip(),
             hidden_entities,
         )
-        camera_anchor_text = self._camera_anchor_prompt(spatial)
+        camera_anchor_text = self._camera_anchor_prompt(
+            spatial,
+            str(prompt.get("spatial_prompt") or "").strip(),
+        )
         visible_text = self._visible_spatial_prompt(visible_entities, hidden_entities)
         reference_text = "、".join(
             f"图{idx}" for idx in reference_indices
@@ -923,7 +927,20 @@ class StoryboardFirstFrameGridService:
         ]
         return "\n".join(part for part in parts if part)
 
-    def _camera_anchor_prompt(self, spatial_layout: Dict[str, Any]) -> str:
+    def _camera_anchor_prompt(
+        self,
+        spatial_layout: Dict[str, Any],
+        spatial_prompt: str = "",
+    ) -> str:
+        """机位锚文本（宫格改写必须保持的机位/空间语义来源）。
+
+        空间提示词模式（storyboard_spatial_prompt_plan.md P3）：camera_anchor
+        自由文本不再由 LLM 生产，机位/背景语义改读 spatial_prompt 原文；
+        存量布局（无 spatial_prompt）回退旧字段。
+        """
+        if SpatialPromptConstants.SPATIAL_PROMPT_ENABLED and spatial_prompt.strip():
+            return "机位与空间必须保持与分镜一致：" + spatial_prompt.strip() + "。"
+
         anchor = spatial_layout.get("camera_anchor") if isinstance(spatial_layout.get("camera_anchor"), dict) else {}
         if not anchor:
             return ""
@@ -1135,8 +1152,12 @@ class StoryboardFirstFrameGridService:
             "最终 prompt_text 只描述画面中应当可见的内容，不能输出 visibility、framing_role、spatial_layout、容器/区域、空间布局硬约束等字段化文本；"
             "hidden_continuity_entities 代表仍在空间里但本格不可见或被遮挡的对象，不要把它们写成可见主体；必要时只用自然语言写构图不入画。"
             "slot_integrity_rule: preserve every physical seat/slot from spatial_layout exactly. Do not change front passenger/side-by-side/front-row seats into rear seats. Rear-seat wording is allowed only if spatial_layout already says rear seat or changed_positions declares a real seat move."
-            "camera_anchor_integrity_rule: preserve camera_anchor camera_position, shooting_direction, and screen_composition; do not invent a different viewpoint while refining prompt_text."
-            "previous_grid_prompt_context 仅作前一幕风格、环境、角色状态参考；当前 spatial_layout 始终优先，不要照抄上一幕 prompt。"
+            + (
+                "camera_anchor_integrity_rule: preserve the camera position/direction and background semantics declared in spatial_prompt; do not invent a different viewpoint while refining prompt_text."
+                if SpatialPromptConstants.SPATIAL_PROMPT_ENABLED
+                else "camera_anchor_integrity_rule: preserve camera_anchor camera_position, shooting_direction, and screen_composition; do not invent a different viewpoint while refining prompt_text."
+            )
+            + "previous_grid_prompt_context 仅作前一幕风格、环境、角色状态参考；当前 spatial_layout 始终优先，不要照抄上一幕 prompt。"
             + str(rewriter_instruction or "")
         )
         user_payload = {
@@ -1238,9 +1259,15 @@ class StoryboardFirstFrameGridService:
                         system_prompt
                         + "上一版 QS 输出未通过二维空间核对。只修复 spatial_review_feedback "
                         "列出的明确左右冲突，并重新输出全部 shots。固定 point_id、position_2d、"
-                        "physical_position 与 screen_axis_mapping 的组合优先；若原始 "
-                        "screen_position 或 screen_composition 与其冲突，应在最终 prompt_text "
-                        "中纠正该错误描述。不得改动 reference_indices。"
+                        "physical_position 与 screen_axis_mapping 的组合优先；"
+                        + (
+                            "若原始 prompt_text 与 spatial_prompt 的左右表述冲突，"
+                            "应在最终 prompt_text 中纠正该错误描述。"
+                            if SpatialPromptConstants.SPATIAL_PROMPT_ENABLED
+                            else "若原始 screen_position 或 screen_composition 与其冲突，"
+                            "应在最终 prompt_text 中纠正该错误描述。"
+                        )
+                        + "不得改动 reference_indices。"
                     ),
                 },
                 {"role": "user", "content": json.dumps(repair_payload, ensure_ascii=False)},

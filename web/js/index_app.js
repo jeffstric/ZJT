@@ -199,6 +199,10 @@
       isCommunityEdition: false,
       isEditionLoaded: false,
       zjtTokenEnabled: false, // 管理员是否开启了智剧通Token
+      // 自动替换实现方价格差异上限（用户级开关，失败换供应商时限制价格差异）
+      retryPriceToleranceEnabled: false,
+      retryPriceToleranceThreshold: 130,
+      retryPriceToleranceSaving: false,
       // 创作偏好（剧本/营销世界默认 LLM + 生图；与 CLI media_pref 隔离）
       creationDefaultsLoading: false,
       creationDefaultsError: '',
@@ -1050,6 +1054,18 @@
         }
       },
 
+      // 从 axios 错误对象中提取本次 401 请求携带的 token（Bearer 裸值）
+      extractFailedToken(error) {
+        try {
+          const headers = error?.config?.headers || {};
+          const auth = headers['Authorization'] || headers['authorization'] || '';
+          const matched = /^Bearer\s+(.+)$/i.exec(String(auth).trim());
+          return matched ? matched[1].trim() : '';
+        } catch (e) {
+          return '';
+        }
+      },
+
       handleAuthError(error) {
         // 检查错误响应中是否包含认证过期信息
         const detail = error?.response?.data?.detail || '';
@@ -1059,6 +1075,16 @@
           || code === 'missing_auth_token'
           || code === 'TOKEN_EXPIRED';
         if (isAuthFail) {
+          // 顶号株连防护（2026-12-13 "登录后又自动登出"事故）：单会话策略下任何
+          // 新登录都会顶掉旧 token，旧 token 的迟到响应（双击登录的另一请求、其他
+          // 标签页的轮询）也会 401。若本地登录态已被更新的登录刷新（token 不同），
+          // 绝不能株连清除——否则刚登录成功的用户会被立刻踢回登录页。
+          const failedToken = this.extractFailedToken(error);
+          const currentToken = localStorage.getItem('auth_token') || '';
+          if (failedToken && currentToken && failedToken !== currentToken) {
+            return true; // 失效的是旧凭证，保留当前登录态
+          }
+
           // 清除本地存储的认证信息（含作废 Bearer，避免压过仍有效的 cookie）
           this.clearLocalAuthInfo();
 
@@ -1171,6 +1197,10 @@
       },
       
       async handleLogin() {
+        // 防重复提交：单会话策略下两次并发登录会互顶 token（第一次登录创建的
+        // token 被第二次登录删除），其已发出的初始化请求将集体 401，触发顶号
+        // 株连清理把新登录态清掉（2026-12-13 "登录后又自动登出"事故）
+        if (this.loginLoading) return;
         this.loginError = '';
         this.loginLoading = true;
         try {
@@ -1968,6 +1998,72 @@
 
         // 单独获取智剧通Token配置
         this.loadZjtTokenConfig();
+        // 单独获取自动替换供应商价格差异上限
+        this.loadRetryPriceTolerance();
+      },
+
+      async loadRetryPriceTolerance() {
+        try {
+          const response = await axios.get('/api/user/retry-price-tolerance', {
+            headers: {
+              'Authorization': `Bearer ${this.authToken}`
+            }
+          });
+          if (response.data.code === 0) {
+            const data = response.data.data || {};
+            this.retryPriceToleranceEnabled = !!data.enabled;
+            // 未存过阈值（null）时回退默认档 130
+            this.retryPriceToleranceThreshold = data.threshold || 130;
+          }
+        } catch (error) {
+          console.error('Load retry price tolerance error:', error);
+        }
+      },
+
+      async handleRetryPriceToleranceChange() {
+        if (this.retryPriceToleranceSaving) {
+          return;
+        }
+        this.userSettingsError = '';
+        this.userSettingsSuccess = '';
+        if (this.retryPriceToleranceEnabled) {
+          const threshold = Number(this.retryPriceToleranceThreshold);
+          if (!Number.isInteger(threshold) || threshold < 100) {
+            this.userSettingsError = '差异百分比必须是不小于 100 的整数';
+            return;
+          }
+          this.retryPriceToleranceThreshold = threshold;
+        }
+        this.retryPriceToleranceSaving = true;
+        const previousEnabled = !this.retryPriceToleranceEnabled;
+        try {
+          const response = await axios.put('/api/user/retry-price-tolerance', {
+            enabled: !!this.retryPriceToleranceEnabled,
+            threshold: Number(this.retryPriceToleranceThreshold) || 130
+          }, {
+            headers: {
+              'Authorization': `Bearer ${this.authToken}`
+            }
+          });
+          if (response.data.code === 0) {
+            const data = response.data.data || {};
+            this.retryPriceToleranceEnabled = !!data.enabled;
+            this.retryPriceToleranceThreshold = data.threshold || 130;
+            this.userSettingsSuccess = this.retryPriceToleranceEnabled
+              ? `已开启价格差异限制（最多贵 ${this.retryPriceToleranceThreshold}%）`
+              : '已关闭价格差异限制';
+            setTimeout(() => { this.userSettingsSuccess = ''; }, 2000);
+          } else {
+            this.userSettingsError = response.data.message || '保存失败';
+          }
+        } catch (error) {
+          // 保存失败时回滚开关状态，避免界面与服务器不一致
+          this.retryPriceToleranceEnabled = previousEnabled;
+          console.error('Save retry price tolerance error:', error);
+          this.userSettingsError = error?.response?.data?.detail || '保存失败，请重试';
+        } finally {
+          this.retryPriceToleranceSaving = false;
+        }
       },
 
       async loadZjtTokenConfig() {

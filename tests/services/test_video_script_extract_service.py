@@ -389,10 +389,11 @@ class TestEstimateLlmTimeout(unittest.TestCase):
         self.assertEqual(estimate_llm_timeout(20), expected)
 
     def test_capped_at_max(self):
-        # 57 镜按线性算超过上限，应封顶（实测 84.2s 视频 57 镜生成 336s；
-        # 2.1-pro 默认深度思考后按 12s/镜 放宽，上限 960s 留有波动余量）
-        self.assertGreater(C.LLM_TIMEOUT + 57 * C.LLM_TIMEOUT_PER_SCENE_SECOND, C.LLM_TIMEOUT_MAX)
-        self.assertEqual(estimate_llm_timeout(57), C.LLM_TIMEOUT_MAX)
+        # 超过封顶镜数的线性值应封顶（2026-12-10 上限 960→3600：max_tokens
+        # 6 倍放宽到 48000 后，最坏生成速率 2400s + 思考余量）。3600s 内
+        # 360 + 57×12 = 1044 不触顶，封顶需镜数 > 270。
+        self.assertGreater(C.LLM_TIMEOUT + 300 * C.LLM_TIMEOUT_PER_SCENE_SECOND, C.LLM_TIMEOUT_MAX)
+        self.assertEqual(estimate_llm_timeout(300), C.LLM_TIMEOUT_MAX)
         self.assertEqual(estimate_llm_timeout(10_000), C.LLM_TIMEOUT_MAX)
 
     def test_negative_count_clamped_to_base(self):

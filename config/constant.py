@@ -323,6 +323,10 @@ VIDEO_BITRATE_MODE_EXTRA_CONFIG_KEY = "bitrate_mode"
 WEB_SEARCH_EXTRA_CONFIG_KEY = "web_search"
 # 计费前 ffprobe 探测单个参考视频时长的超时（秒）
 REFERENCE_VIDEO_DURATION_PROBE_TIMEOUT = 10
+# 图片编辑（/api/image-edit）单次任务的参考图张数上限（增强模型的多图输入上限）。
+# 先去重再截断：同一张图以绝对 / 相对两种形态重复出现时，重复项不得占名额
+# （2026-12-12 任务 88870：10 个名额里 4 个被重复图占掉）。
+IMAGE_EDIT_MAX_REFERENCE_IMAGES = 10
 
 # ===== 参考生视频角色音色注入（supports_voice_input 能力位门控）=====
 # 单次生成最多注入的角色音色参考音频数：受 MiniMax H3 LoadAudio 槽位硬上限（2）约束，
@@ -387,6 +391,34 @@ SCENE_PHOTO_TOPVIEW_USAGE_NOTE = (
     "场景顶视图使用说明：严禁照抄它的视角与构图。"
 )
 
+# ===== 链上在画角色外观补充（3D 人偶照抄止血，生图提示词拼装）=====
+# 背景（2026-12-10 故事板144 分镜19/25）：构图指令按「3D 空间是唯一标准」如实
+# 投影机位看得见的每个链上角色，画缘角色还带「可见身体局部必须保留」；角色
+# 参考图却只按提示词【【名】】收集。前面镜头留在链上、本镜描述没再提到的角色
+# （分镜10 进门的男仆，分镜19 机位离他 0.4m）被要求必须入画却没有任何外观依据，
+# 生图模型把 3D 截图里的人偶去色照抄成白色机器人。生图时给这类角色补外观依据：
+# 角色库有参考图的带图，没有的带角色库外观文本，并追加「不得画成人偶」禁则。
+# 段头标记：提示词回灌时按它整段剔除再重拼，避免同一提示词出现两份。
+THREE_CHAIN_ACTOR_SUPPLEMENT_MARKER = "【画内角色补充】"
+THREE_CHAIN_ACTOR_SUPPLEMENT_HEADER = (
+    "以下角色没有出现在画面描述里，但按 3D 站位在本镜画面内，必须画成符合角色"
+    "设定与图片风格的真人（只露出局部身体时也一样）；外观设定只用于确定体貌与"
+    "穿着，不表示本镜的动作或手持物。"
+)
+THREE_CHAIN_ACTOR_REFERENCE_NOTE = "外观以角色参考图为准。"
+THREE_CHAIN_ACTOR_SUPPLEMENT_TAIL = (
+    "成图中的每个人物都必须是符合角色设定与图片风格的真人；不得把 3D 构图参考图"
+    "里的人偶、素色体块原样画进成图，也不得画成人偶、机器人或没有五官的塑料人形。"
+)
+# 单镜最多补充的链上角色数（按距机位由近到远）：防止群像镜的参考图与提示词膨胀。
+THREE_CHAIN_ACTOR_SUPPLEMENT_MAX = 4
+# 单个角色外观文本的截断长度：角色库 appearance 是自由文本，只取体貌与穿着的概述。
+THREE_CHAIN_ACTOR_APPEARANCE_MAX_CHARS = 80
+# 构图指令里标注实体「不在画面内」的两种措辞（生成侧是 three_composition 的
+# build_composition_directive）。补充名单按「完整角色名 + 措辞」比对指令里的站位
+# 条目：不用正则反解名字，角色名里的「.」「・」或空格不会把名字截断。
+THREE_DIRECTIVE_OFFSCREEN_MARKS = ("位于画面外", "位于相机后方")
+
 # ===== Windows uv 托盘启动器 =====
 # launcher bootstrap 运行在 Web 服务启动之前；所有外部进程仍必须有硬超时，
 # 防止首次安装或损坏的依赖环境让启动窗口永久卡住。
@@ -444,6 +476,11 @@ IMAGE_DESCRIBE_PREFERRED_MODEL = "doubao-seed-2-0-lite"
 # 提示词拼装侧用这两个标记做确定性字符串判断（不调模型）。
 COMPOSITION_DOOR_STATE_MARKER = "【门窗状态】"
 COMPOSITION_SPACE_STRUCTURE_MARKER = "【空间结构】"
+# 构图指令段头前缀：生成侧（three_composition）据此拼段头；拼装侧据此识别调用方
+# 提示词里自带的指令行（含 Agent 自造的「【构图指令…】」）并整行替换为按当前
+# 落库机位算出的最新指令——构图指令是「画面左右以 3D 相机为准」的唯一真源，
+# 任何入口都不能用自己拼的提示词把它覆盖掉。
+COMPOSITION_DIRECTIVE_PREFIX = "【构图指令"
 
 # ===== 角色生图外观锚点（services/character_appearance_anchor_service.py）=====
 # 多人、外观相似的镜头里，生图模型容易把两个角色画成同一个（身份串味）。
@@ -518,6 +555,28 @@ LOCATION_WORLD_GEN_TOTAL_TIMEOUT = 420
 # 保存后自动生成（剧本/资产库「生成完场景」同步出 3D 空间）的全局并发上限：
 # 批量提交入库可能带几十个场景，VL 生成按此信号量排队，避免并发打满供应商。
 LOCATION_WORLD_GEN_AUTO_MAX_CONCURRENT = 2
+
+# ===== 场景 3D 空间「对话调整布景」（location_world_adjust_chat）=====
+# 在场景 3D 编辑器里用自然语言对 makeStage 体块 / makeProp 物件做移动、删除
+# 与新增。LLM 只输出结构化操作，由前端精确改写世界代码（不整份重写，避免
+# 破坏 build 外形函数与 setAnchor 双锚点）；调整后仅预览，保存仍走 PUT 场景。
+LOCATION_WORLD_ADJUST_LLM_TIMEOUT = 90       # 单次 LLM 请求超时（秒）
+LOCATION_WORLD_ADJUST_TOTAL_TIMEOUT = 120    # 端点整链外层兜底（秒）
+LOCATION_WORLD_ADJUST_MAX_MESSAGE_CHARS = 500
+LOCATION_WORLD_ADJUST_MAX_HISTORY_TURNS = 6  # 最多携带的历史消息条数（user+assistant 合计）
+LOCATION_WORLD_ADJUST_MAX_OBJECTS = 80       # 注入 prompt 的物件/物块清单上限
+LOCATION_WORLD_ADJUST_MAX_OPERATIONS = 12    # 单条指令最多执行的操作数
+LOCATION_WORLD_ADJUST_MAX_CODE_CHARS = 200_000  # 客户端可提交的当前世界代码上限
+LOCATION_WORLD_ADJUST_POS_ABS_MAX = 30.0     # x/z 坐标绝对值上限（米）
+LOCATION_WORLD_ADJUST_Y_MIN = 0.0            # y（stage 底 / prop 中心）下限
+LOCATION_WORLD_ADJUST_Y_MAX = 10.0           # y 上限（高柜/墙挂）
+LOCATION_WORLD_ADJUST_STAGE_SIZE_MIN = 0.05  # 新增体块宽深下限
+LOCATION_WORLD_ADJUST_STAGE_SIZE_MAX = 30.0  # 新增体块宽深上限
+LOCATION_WORLD_ADJUST_STAGE_H_MIN = 0.05
+LOCATION_WORLD_ADJUST_STAGE_H_MAX = 10.0
+LOCATION_WORLD_ADJUST_NAME_MAX_CHARS = 40    # 新增对象名称/注册键长度上限
+LOCATION_WORLD_ADJUST_TEMPERATURE = 0.2
+LOCATION_WORLD_ADJUST_MAX_TOKENS = 1200
 
 # ===== 对面图机位隔离 VL 自检（plate_isolation_check，路线A兜底）=====
 # 分镜成图完成后 VL 判定「点名实体（真机位身后/身旁不可见）是否入画」；
@@ -821,6 +880,15 @@ DRIVER_ERROR_INPUT_INCOMPATIBLE = "INPUT_INCOMPATIBLE"
 # 未设置时回退动态配置 agent.power_budget_default，再回退 AGENT_POWER_BUDGET_DEFAULT
 # （AGENT_POWER_BUDGET_DEFAULT 已在文件顶部从 unified_config 导入）。
 PREF_WORLD_ID_GLOBAL = "_global"  # 用户级（非世界级）偏好使用的 sentinel world_id
+
+# 自动替换实现方价格差异上限（用户级开关，存 user_preferences.retry_price_tolerance）。
+# 语义：失败自动换供应商时，候选算力相对基准（任务首次提交所用实现方的算力）
+# 的差异百分比 <= 阈值才可选，超过的直接跳过；100 表示最多贵一倍。
+# 边界为防御性校验用：下限 100（用户口径"从 100% 起"），上限允许任意大数。
+RETRY_PRICE_TOLERANCE_MIN_PERCENT = 100
+RETRY_PRICE_TOLERANCE_MAX_PERCENT = 1_000_000
+# 未存过阈值时的默认值：开启开关即预填 130%（2026-12-15 用户拍板）
+RETRY_PRICE_TOLERANCE_DEFAULT_PERCENT = 130
 
 # ---------------------------------------------------------------------------
 # Agent 生成类工具统一注册表（单一数据源，新增/修改生成工具必须在此登记）
@@ -1383,6 +1451,7 @@ DRIVER_IMPLEMENTATION_MAPPING = {
         DriverImplementation.GEMINI_IMAGE_PREVIEW_SITE4_V1,  # API聚合器站点 4
         DriverImplementation.GEMINI_IMAGE_PREVIEW_SITE5_V1,  # API聚合器站点 5
     ],
+    DriverKey.NANO_BANANA_3_IMAGE_EDIT: DriverImplementation.GEMINI_NANO_BANANA_3_DUOMI_V1,
 
     # VEO3 相关驱动
     DriverKey.VEO3_IMAGE_TO_VIDEO: [
@@ -1550,15 +1619,28 @@ DRIVER_IMPLEMENTATION_MAPPING = {
     DriverKey.WAN3_IMAGE_TO_VIDEO: [
         DriverImplementation.WAN3_VIDEO_DASHSCOPE_V1,        # 标准版（默认）
         DriverImplementation.WAN3_VIDEO_PRIME_DASHSCOPE_V1,  # 高速版
+        DriverImplementation.WAN3_VIDEO_AUTODL_V1,           # AutoDL.Art 转发 标准版
+        DriverImplementation.WAN3_VIDEO_PRIME_AUTODL_V1,     # AutoDL.Art 转发 高速版
     ],
     DriverKey.WAN3_REFERENCE_TO_VIDEO: [
         DriverImplementation.WAN3_VIDEO_DASHSCOPE_R2V_V1,        # 标准版（默认）
         DriverImplementation.WAN3_VIDEO_PRIME_DASHSCOPE_R2V_V1,  # 高速版
+        DriverImplementation.WAN3_VIDEO_AUTODL_R2V_V1,           # AutoDL.Art 转发 标准版
+        DriverImplementation.WAN3_VIDEO_PRIME_AUTODL_R2V_V1,     # AutoDL.Art 转发 高速版
     ],
     DriverKey.WAN3_TEXT_TO_VIDEO: [
         DriverImplementation.WAN3_VIDEO_DASHSCOPE_T2V_V1,        # 标准版（默认）
         DriverImplementation.WAN3_VIDEO_PRIME_DASHSCOPE_T2V_V1,  # 高速版
+        DriverImplementation.WAN3_VIDEO_AUTODL_T2V_V1,           # AutoDL.Art 转发 标准版
+        DriverImplementation.WAN3_VIDEO_PRIME_AUTODL_T2V_V1,     # AutoDL.Art 转发 高速版
     ],
+
+    DriverKey.HAPPYWAN_IMAGE_TO_VIDEO: DriverImplementation.HAPPYWAN_DASHSCOPE_V1,
+    DriverKey.HAPPYWAN_REFERENCE_TO_VIDEO: DriverImplementation.HAPPYWAN_DASHSCOPE_R2V_V1,
+    DriverKey.HAPPYWAN_TEXT_TO_VIDEO: DriverImplementation.HAPPYWAN_DASHSCOPE_T2V_V1,
+    DriverKey.HAPPYWAN_PRIME_IMAGE_TO_VIDEO: DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_V1,
+    DriverKey.HAPPYWAN_PRIME_REFERENCE_TO_VIDEO: DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1,
+    DriverKey.HAPPYWAN_PRIME_TEXT_TO_VIDEO: DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1,
 
     # Vidu Q3 相关驱动（turbo / pro 可切换）
     DriverKey.VIDU_Q3_IMAGE_TO_VIDEO: [
@@ -1658,6 +1740,14 @@ VIDEO_CHAR_REPLACE_MAX_REF_IMAGES = 9
 # RunningHub 上游拥堵自动重试的默认延迟（秒）
 # 可通过动态配置 runninghub.upstream_congest_retry_delay 覆盖
 RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT = 30
+
+# ==================== AutoDL.Art 阿里云万相3.0 转发 ====================
+# AutoDL 将阿里云百炼万相3.0 API 透明转发到固定端点（无需业务空间 ID），
+# 协议与 DashScope 版完全一致（X-DashScope-Async 异步 + output.task_id 轮询），
+# 仅 base_url 与密钥来源（autodl.api_key）不同。路径拼接复用父类：
+# 提交 = base + /services/aigc/video-generation/video-synthesis
+# 查询 = base + /tasks/{task_id}
+AUTODL_ALIYUN_WAN3_API_BASE = "https://www.autodl.art/api/v1/ali/api/v1"
 
 # 调度循环（visual_task.process_task_with_retry）侧的 RunningHub 槽位常量
 # 本地槽位表（runninghub_slots）已满时，把排队任务推后的时长（秒）：
@@ -2209,6 +2299,15 @@ STORYBOARD_FIRST_FRAME_GRID_ITEM_TYPE = 8
 # 不覆盖 location.reference_image，也不选成首帧。
 STORYBOARD_SCENE_PLATE_GRID_ITEM_TYPE = 9
 
+
+class StoryboardConversionConstants:
+    """故事板与画布互转参数。"""
+    # 故事板转画布时剧本节点的默认「镜头组时长」上限（秒）。
+    DEFAULT_MAX_GROUP_DURATION = 15.0
+    # 浮点时长求和比较容差，避免 5.1+4.9 因二进制误差被误判超限。
+    DURATION_EPSILON = 1e-6
+
+
 # ===== 故事板补充参考图上传（/api/upload-agent-image 固定会话值）=====
 # 前端 web/js/storyboard/api.js uploadReferenceImage 从 2026-07 起固定传
 # session_id='storyboard'（故事板无 chat 会话）。upload-agent-image 对
@@ -2274,6 +2373,10 @@ class StoryboardFeatureFlags:
     # （老 storyboard 的画面提示词是带该块落库的，不清理会继续生效）。
     # True = 恢复旧行为（拼「构图倾向：」行）；DB 列未删、数据仍在，可一键回滚。
     COMPOSITION_PREFERENCE_SUFFIX_ENABLED = False
+    # 生图时给「构图指令判在画、画面描述却没提到」的链上角色补外观依据
+    # （角色库参考图 / 外观文本 + 不得画成人偶的禁则）。2026-12-10 止血开关：
+    # False = 不补，回到「只按提示词【【名】】带角色参考图」的旧行为。
+    THREE_CHAIN_ACTOR_SUPPLEMENT_ENABLED = True
 
 
 class StoryboardTimeouts:
@@ -2507,6 +2610,18 @@ class ScriptSplitConstants:
     PLAN_CHECKPOINT_CONFIG_KEY = "_plan_checkpoint"
     # 单段拆分失败的最大重试次数（同一边界重试当前段）
     SEGMENT_MAX_RETRIES = 3
+    # 单段全生命周期尝试次数硬上界（纵深防御，2026-12-11）。
+    # attempt_count 由 save_failure 每次落库 +1，且 resume 不归零（见
+    # ScriptSplitSegmentModel.reset_retry_budget），是唯一单调递增的计数器。
+    # 正常单周期上界 ≈ SEGMENT_MAX_RETRIES(3) + qc_max_rounds(≤5) +
+    # CHARACTER_PROMPT_VALIDATION_MAX_RETRIES(3) + STALE_SEGMENT_MAX_RECOVERIES(3)
+    # ≈ 14，这里取约 2 倍余量。
+    # 背景：2026-12-11 事故——任务 345 的「空间回看已完成」恢复分支把 QC 轮次
+    # 写死为 0，_qc_round 永远停在 1，既触发不了强制接纳（qc_max_rounds）也触发
+    # 不了重试上限（_call_failure_count 恒为 0），段保持 failed 被每个 tick 重新
+    # 领取，单段重试 8397 次、烧掉 2992 算力。本上界保证任何计数器失灵时最多
+    # 再付 30 次 LLM 调用的代价就暂停，而不是无限付费。
+    SEGMENT_ATTEMPT_HARD_LIMIT = 30
     # 角色名称/图片提示词/视频提示词硬契约失败后的当前段定向修复次数。
     # 与可选 QC 独立；达到上限后必须暂停，禁止强制接纳非法候选。
     CHARACTER_PROMPT_VALIDATION_MAX_RETRIES = 3
@@ -2552,6 +2667,14 @@ class ScriptSplitConstants:
     # 模型已算出机位补丁却没来得及输出）。2026-11-29 将 16384 提高 10 倍，
     # 降低长段多镜回看时思维链挤占正文额度的风险。
     SPACE_REVIEW_MAX_OUTPUT_TOKENS = 163840
+    # 角色定向补写（提示词提到但 3D 链上没有的角色，是否补由模型判定）单独占一个
+    # 调度 tick，与回看同款预算口径：自身上限 + 校对总预算 + 落库/QC 预留 + 安全
+    # 余量 < WORKER_STEP_TIMEOUT_SECONDS。失败 fail-open 保留第一稿并落 done。
+    ACTOR_FILL_TIMEOUT_SECONDS = 180
+    # 补写的输出额度（含推理模型的思维链）。输出只有每个候选角色一条 JSON，
+    # 但开启思维链时推理可能挤占正文额度，4096/16384 在回看上出过空正文事故，
+    # 这里取两者之间偏宽的一档。
+    ACTOR_FILL_MAX_OUTPUT_TOKENS = 32768
     # 3D 拆分附场景参考图。口径与 script_writer_core/mcp_tool.py
     # fetch_image_as_base64 一致：max_pixels=250_000、max_size_mb=2.0。
     # 像素封顶用来限制视觉 token（DeepSeek 视觉每张图服务端再封顶约 1024 token）。
@@ -2594,6 +2717,11 @@ class ScriptSplitConstants:
     # 描述方位校对（desc_side_reconciler）两次应用层尝试共享的总预算上限；
     # 每次尝试的传输 request_timeout 取剩余预算，且 request_max_retries=0。
     DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS = 150
+    # 描述方位校对的输出额度（含思维链）。原写死 16384：2026-12-10 故事板144
+    # 任务343 两次调用都被思维链吃满（正文 0 字符/半截），fail-open 保留原
+    # 描述，矛盾原样进 prompt。48000 降低长段多镜校对被思维链挤占的风险
+    # （移植自 develop_f1231b fa60dbff7；企业包 reconciler 按本名引用）。
+    DESC_RECONCILE_MAX_OUTPUT_TOKENS = 48000
     # 回看/校对之后为落库与 QC 保留的预算：回看与校对计算自身可用时间时
     # 必须先把该预留扣除，QC 只使用剩余时间。
     SEGMENT_STORE_QC_RESERVE_SECONDS = 60
@@ -2682,6 +2810,8 @@ class ScriptSplitConstants:
     ERROR_SEGMENT_MAX_RETRIES = "segment_max_retries"
     ERROR_SEGMENT_REPEATEDLY_INTERRUPTED = "segment_repeatedly_interrupted"
     ERROR_CHARACTER_PROMPT_CONTRACT_INVALID = "character_prompt_contract_invalid"
+    # 单段全生命周期尝试次数达到 SEGMENT_ATTEMPT_HARD_LIMIT（纵深防御）。
+    ERROR_SEGMENT_ATTEMPT_LIMIT = "segment_attempt_limit"
 
     # 不可恢复终态：进入后释放 active_key（置 NULL），允许同来源新建任务
     TERMINAL_STATUSES = (
@@ -2705,6 +2835,10 @@ class ScriptSplitConstants:
         # 合并阶段实体身份冲突：根治后正常不触发（renumber 自动归并）；
         # 一旦触发说明规划真源级异常，盲目 resume 必然死循环，需 force 排查。
         "quality_merge_invalid",
+        # 单段全生命周期尝试次数触顶（SEGMENT_ATTEMPT_HARD_LIMIT）。attempt_count
+        # 在 resume 时不归零，盲目 resume 只会继续累加并再次触顶，需 force 排查
+        # 该段反复失败的根因（模型/剧本/校验规则）。
+        "segment_attempt_limit",
     )
     # waiting_auth 特殊：根因是 token 过期，resume 时带新 auth_token 即可解除；
     # 不带新 token 调 resume 会被拦截，要求先 /api/agent-auth/exchange 换取。
@@ -2721,6 +2855,96 @@ class ScriptSplitConstants:
         STATUS_WAITING_AUTH,
         STATUS_CANCELLING,
     )
+
+
+class SpatialPromptConstants:
+    """分镜「空间提示词」改造开关与异步 3D 任务参数。
+
+    见 storyboard_spatial_prompt_plan.md（2026-12-11）。三个已拍板决策：
+    - D1：非 3D 模式也写 ``spatial_prompt`` 并原样进生图 prompt；
+    - D2：3D 生成走独立调用且异步——拆分发布完即返回，3D 由后台任务生成；
+    - D3：删除 ``orbit_degrees``，机位相对角色脸的环位角由 3D 派生。
+
+    灰度顺序（P6）：先消费侧隔离（P3）→ 拆分新 schema（P1）→ 异步 3D（P2）
+    → 写入侧（P4）→ 清理（P5）。各阶段独立开关，全关时旧链路行为不变。
+    """
+    _CONSTANT_GROUP = True
+
+    # ---- 阶段开关（默认全关：旧链路逐字节不变）----
+    # 总开关：拆分新 schema（每镜输出 spatial_prompt，拆分不再产出
+    # three_scene_code / camera_anchor 自由文本等空间字段）+ 消费侧隔离
+    # （3D 镜生图/视频 prompt 的空间层只来自派生事实）。
+    SPATIAL_PROMPT_ENABLED = False
+    # 异步 3D 生成任务（依赖 SPATIAL_PROMPT_ENABLED；关闭时回到 P1 之前的
+    # 形态——拆分内联产出 three_scene_code 的旧路径）。
+    SPATIAL_3D_ASYNC_ENABLED = False
+    # 3D-vs-意图审核：3D 生成后对照 spatial_prompt + 派生事实逐条核对渲染
+    # 画面，不一致即重生成（次数上限见下）。
+    SPATIAL_INTENT_AUDIT_ENABLED = True
+    SPATIAL_INTENT_AUDIT_MAX_RETRIES = 2
+    # 派生事实段单独开关（P3 回退位；只关派生段，不影响 prompt schema）。
+    SPATIAL_DERIVED_FACTS_ENABLED = True
+
+    # ---- 派生事实（构图指令【机位朝向与背景】段）----
+    # 派生事实条数上限（入画大件 + 角色身后背景 + 机位身后清单合计），
+    # 防止 prompt 膨胀。
+    SPATIAL_DERIVED_FACTS_MAX_ITEMS = 8
+
+    # ---- 异步 3D 任务（spatial_3d_task）----
+    # 任务租约：单镜 3D 生成（LLM + 守卫链 + 审核）可能到分钟级，租约按
+    # 「段内串行逐镜推进」的整体任务发放，必须大于单镜 LLM 调用链预算。
+    TASK_LEASE_SECONDS = 900
+    LEASE_RENEW_INTERVAL_SECONDS = 120
+    LEASE_RENEW_DB_TIMEOUT_SECONDS = 15
+    # 单镜生成尝试上限（含传输失败）；仍失败留空 + 诊断，不阻塞其余镜。
+    SHOT_MAX_ATTEMPTS = 2
+    # 单次 3D 生成 LLM 调用超时与输出额度（文本生成，与世界生成不同源）。
+    SPATIAL_3D_LLM_TIMEOUT_SECONDS = 240
+    SPATIAL_3D_MAX_OUTPUT_TOKENS = 8192
+    # 单个 3D 任务整体 wall-clock 上限（秒）：超时后任务置 failed，
+    # 已写回的镜保留。必须 > TASK_LEASE_SECONDS（租约按任务发放）。
+    SPATIAL_3D_TASK_TIMEOUT_SECONDS = 7200
+    # 单镜单步预算（秒，worker tick 看门狗）：生成重试 + 审核重试的 LLM 链
+    # 最坏情况上界；超出后本镜以当前状态收尾，租约释放、下个 tick 继续。
+    SHOT_STEP_BUDGET_SECONDS = 1200
+    # scheduler tick 间隔（与 script_split worker 同节奏）
+    SCHEDULER_INTERVAL_SECONDS = 5
+
+    # ---- 任务状态 ----
+    STATUS_QUEUED = "queued"
+    STATUS_RUNNING = "running"
+    STATUS_COMPLETED = "completed"
+    STATUS_FAILED = "failed"
+    STATUS_CANCELLED = "cancelled"
+    TERMINAL_STATUSES = (STATUS_COMPLETED, STATUS_FAILED, STATUS_CANCELLED)
+    ACTIVE_STATUSES = (STATUS_QUEUED, STATUS_RUNNING)
+
+    # ---- 任务阶段 ----
+    PHASE_PENDING = "pending"
+    PHASE_GENERATING = "generating"
+    PHASE_AUDITING = "auditing"
+    PHASE_DONE = "done"
+
+    # ---- 单镜 3D 状态（分镜列表徽标 / 状态接口 per-shot）----
+    SHOT_STATE_PENDING = "pending"      # 未生成（拆分后无 three_scene_code）
+    SHOT_STATE_RUNNING = "running"      # 生成中
+    SHOT_STATE_READY = "ready"          # 就绪（three_scene_code 非空）
+    SHOT_STATE_FAILED = "failed"        # 失败（重试耗尽，可手动重试）
+
+    # ---- 错误码 ----
+    ERROR_SCENE_GONE = "scene_gone"                     # 写回前校验：分镜已删除/改序
+    ERROR_SCENE_MODIFIED = "scene_modified"             # 写回前校验：update_at 已变
+    ERROR_GENERATION_FAILED = "generation_failed"       # LLM 输出无效/守卫失败
+    ERROR_INTENT_UNMET = "spatial_intent_unmet"         # 审核不一致且重试耗尽
+    ERROR_LICENSE_REQUIRED = "enterprise_only"          # 商业授权门
+    # 诊断 code（落 location_diagnostics，前端诊断面板可见）
+    DIAG_INTENT_UNMET = "spatial_intent_unmet"
+
+    # ---- 写回保护 ----
+    # 写回前分镜 update_at 快照的检查键（任务 metadata 内）。
+    SCENE_SNAPSHOT_CONFIG_KEY = "_scene_snapshots"
+    # 审核重试计数键
+    AUDIT_RETRY_CONFIG_KEY = "_audit_retries"
 
 
 class CharacterConstants:
@@ -3589,13 +3813,21 @@ class VideoScriptExtractConstants:
     # 动态超时：每镜头切换点追加的超时秒数。旧 57 镜实测 336s ≈ 5.9s/镜，
     # 2.1-pro 默认思考后单镜耗时更高，取 12s/镜留足思考与输出余量。
     LLM_TIMEOUT_PER_SCENE_SECOND = 12.0
-    # 动态超时上限（秒）：LLM_MAX_TOKENS=8000 在最坏生成速率（约 20 token/s，
-    # 即 400s）之上叠加 2.1-pro 深度思考与波动余量。
-    LLM_TIMEOUT_MAX = 960
-    LLM_MAX_TOKENS = 8000
+    # 动态超时上限（秒）：LLM_MAX_TOKENS=48000 在最坏生成速率（约 20 token/s，
+    # 即 2400s）之上叠加 2.1-pro 深度思考与波动余量。
+    LLM_TIMEOUT_MAX = 3600
+    # 输出 token 上限（2026-12-10 事故复盘后 6 倍放宽）：doubao-seed-2-1-pro
+    # 默认深度思考（无法关闭），思考 token 挤占正文预算，8000 时 253s/76 镜
+    # 视频的剧本正文被 finish_reason=length 截断到约 1.5 分钟且静默入库。
+    # 48000 按实测 22000+ token 全剧本需求 ×2 余量取值；调用方必须配合
+    # finish_reason 截断检测，不允许静默落库半截剧本。
+    LLM_MAX_TOKENS = 48000
     LLM_TEMPERATURE = 0.4
     # 剧本文本长度上限（字符），超出截断，防止异常输出撑爆 workflow JSON。
-    MAX_SCRIPT_CHARS = 30000
+    # 2026-12-10 与 LLM_MAX_TOKENS 同步 6 倍放宽（30000→180000），避免输出
+    # token 放开后又在字符层二次静默截断；前端 textarea maxlength 与 i18n
+    # 文案中的数字需保持一致（nodes.js / script_node.js / script_extract_node.js）。
+    MAX_SCRIPT_CHARS = 180000
     # 内存任务记录保留时长（秒），超期惰性清理；服务重启任务即失联（前端提示重新提取）。
     TASK_TTL_SECONDS = 1800
     # ---- 执行进程租约（worker_id + lease_until）----
@@ -4054,6 +4286,11 @@ DASHSCOPE_COMPATIBLE_MODE_SUFFIX = '/compatible-mode/v1'
 DASHSCOPE_API_V1_SUFFIX = '/api/v1'
 
 
+# vLLM 服务地址占位默认值：各环境部署时必须把 llm.vllm.base_url 配成实际地址。
+# 不内置任何一台机器的内网地址——该模型由多客户共用。
+VLLM_BASE_URL_DEFAULT = 'http://vllm-host:8000'
+
+
 # LLM 模型和供应商常量
 class LLMVendor:
     """LLM 供应商"""
@@ -4097,6 +4334,7 @@ class LLMModel:
         'OLLAMA_QWEN_3_6_35B': 'Ollama Qwen 3.6 35B',
         'OLLAMA_QWEN_3_8_27B': 'Ollama Qwen 3.8 27B',
         'VLLM_QWEN_3_8_27B': 'vLLM Qwen 3.8 27B',
+        'VLLM_QWEN_4_35B_A3B': 'vLLM Qwen4 35B A3B（NVFP4）',
         'DOUBAO_SEED_2_0_PRO': 'Doubao Seed 2.0 Pro',
         'DOUBAO_SEED_2_0_LITE': 'Doubao Seed 2.0 Lite',
         'GLM_5_3_FLASH': 'GLM 5.3 Flash（火山方舟 / 智谱 BigModel 双供应商）',
@@ -4128,6 +4366,11 @@ class LLMModel:
 
     # vLLM 模型（本地 vLLM 推理服务，复用同一 model 记录，按 vendor 区分）
     VLLM_QWEN_3_8_27B = 'qwen3.8:27b'
+
+    # vLLM Qwen4（自建 vLLM 0.3.x Docker 栈，NVFP4 权重 + DFlash2 投机解码）
+    # model 表友好名称 -> vLLM served-model-name（服务端 served 名带 NVFP4 后缀）
+    VLLM_QWEN_4_35B_A3B = 'qwen4-35b-a3b'
+    VLLM_QWEN_4_35B_A3B_SERVED = 'Qwen4-35B-A3B-NVFP4'
 
     # Doubao 模型
     DOUBAO_SEED_2_0_PRO = 'doubao-seed-2-0-pro'
@@ -4176,6 +4419,20 @@ class LLMModel:
         'xhigh': 'xhigh',
     }
 
+    # Qwen4 思考强度映射：前端 thinking_effort 值 -> 顶层 reasoning_effort。
+    # vLLM 0.34（reasoning parser=qwen4）只接受 none/low/high/xhigh：
+    # medium 会被 normalize_thinking_controls 拒绝（400），off 在 schema 层即 400。
+    # 前端沿用 low/medium/high 三档，这里保持强度单调：medium→high、high→xhigh。
+    QWEN4_REASONING_EFFORT_MAP = {
+        'low': 'low',
+        'medium': 'high',
+        'high': 'xhigh',
+        'xhigh': 'xhigh',
+    }
+    # Qwen4 关闭思考的唯一可用值：不下发参数时服务端仍会思考，
+    # 而 'off' 会被 schema 拒绝；实测 'none' → reasoning_tokens=0。
+    QWEN4_REASONING_EFFORT_DISABLED = 'none'
+
     # GLM-5.3 思考强度映射：前端 thinking_effort 值 -> 方舟 reasoning_effort。
     # GLM-5.3 始终启用思考（thinking.type 仅支持 enabled，默认即开，无法关闭），
     # reasoning_effort 仅支持 low/high/max（无 "medium"，默认 max）；前端沿用
@@ -4205,6 +4462,9 @@ VENDOR_ICONS = {
 # 模型前缀 -> 供应商映射（用于 LLMClientFactory 路由）
 MODEL_PREFIX_VENDOR_MAP = {
     'gemini': LLMVendor.JIEKOU,
+    # 'qwen4' 必须先于 'qwen'：前缀按插入序先命中先路由，
+    # 否则 qwen4-35b-a3b 会被 'qwen' 通配路由到阿里云百炼
+    'qwen4': LLMVendor.VLLM,  # 自建 vLLM 的 Qwen4-35B-A3B
     'qwen': LLMVendor.ALIYUN,
     'gpt': LLMVendor.ALIYUN,
     'claude': LLMVendor.CLAUDE,
@@ -4600,6 +4860,37 @@ SB_SCENE_ADJUST_PROP_Y_MIN = 0.0            # 道具落点高度下限（地面�
 SB_SCENE_ADJUST_PROP_Y_MAX = 3.0            # 道具落点高度上限（高柜/墙挂）
 SB_SCENE_ADJUST_TEMPERATURE = 0.2
 SB_SCENE_ADJUST_MAX_TOKENS = 800
+# 角色姿态 pose（与前端 resolvePose 同口径：身体高度比例，只开放站/蹲/坐三档）
+SB_SCENE_ADJUST_POSE_STAND = 1.0
+SB_SCENE_ADJUST_POSE_CROUCH = 0.62
+SB_SCENE_ADJUST_POSE_SIT = 0.55
+SB_SCENE_ADJUST_POSE_VALUES = (
+    SB_SCENE_ADJUST_POSE_STAND,
+    SB_SCENE_ADJUST_POSE_CROUCH,
+    SB_SCENE_ADJUST_POSE_SIT,
+)
+# 中文/英文别名 → 标准 pose（LLM 与前端清单上报都可能用别名）
+SB_SCENE_ADJUST_POSE_ALIASES = {
+    "站": SB_SCENE_ADJUST_POSE_STAND,
+    "站姿": SB_SCENE_ADJUST_POSE_STAND,
+    "站立": SB_SCENE_ADJUST_POSE_STAND,
+    "stand": SB_SCENE_ADJUST_POSE_STAND,
+    "standing": SB_SCENE_ADJUST_POSE_STAND,
+    "蹲": SB_SCENE_ADJUST_POSE_CROUCH,
+    "蹲姿": SB_SCENE_ADJUST_POSE_CROUCH,
+    "蹲下": SB_SCENE_ADJUST_POSE_CROUCH,
+    "crouch": SB_SCENE_ADJUST_POSE_CROUCH,
+    "坐": SB_SCENE_ADJUST_POSE_SIT,
+    "坐姿": SB_SCENE_ADJUST_POSE_SIT,
+    "坐下": SB_SCENE_ADJUST_POSE_SIT,
+    "sit": SB_SCENE_ADJUST_POSE_SIT,
+    "sitting": SB_SCENE_ADJUST_POSE_SIT,
+}
+SB_SCENE_ADJUST_POSE_LABELS = {
+    SB_SCENE_ADJUST_POSE_STAND: "站立",
+    SB_SCENE_ADJUST_POSE_CROUCH: "蹲",
+    SB_SCENE_ADJUST_POSE_SIT: "坐",
+}
 
 # ── 图文抓取（article_to_video，公众号/小红书 → 营销视频脚本）──
 # 公众号：mp.weixin.qq.com 服务端渲染页免登录可抓（2026-09 实测）；图片 mmbiz.qpic.cn 服务端下载无防盗链拦截，仍统一带 Referer 保险

@@ -7,9 +7,13 @@
 import os
 import sys
 import io
+import struct
 import base64
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock, mock_open
+
+from PIL import Image
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.dirname(os.path.dirname(current_dir))
@@ -19,8 +23,10 @@ from utils.image_compressor import (
     get_image_size_mb,
     compress_image_to_limit,
     resize_image_to_pixel_limit,
+    compress_local_image_to_base64,
     download_and_compress_to_base64,
     url_to_base64,
+    jpeg_structure_ok,
 )
 
 
@@ -277,6 +283,115 @@ class TestUrlToBase64(unittest.TestCase):
     def test_failure_returns_none(self, mock_download):
         result = url_to_base64("http://example.com/img.jpg")
         self.assertIsNone(result)
+
+
+def _make_jpeg_bytes(size=(64, 48), color=(120, 80, 60)) -> bytes:
+    """生成一张合法的小 JPEG 字节。"""
+    buf = io.BytesIO()
+    Image.new('RGB', size, color).save(buf, 'JPEG', quality=85)
+    return buf.getvalue()
+
+
+def _inject_app1(data: bytes, len_deficit: int = 0) -> bytes:
+    """在 SOI 后注入 APP1(XMP) 段，长度字段比实际内容少 len_deficit 字节。
+
+    复现 nano-banana-3 网关缺陷：注入 AIGC 元数据（TC260 XMP）时 APP1
+    长度字段少写 2 字节，PIL 宽容而严格解码器（火山方舟）丢失 marker 同步。
+    """
+    xmp = b'http://ns.adobe.com/xap/1.0/\x00<?xpacket end="w"?>'
+    declared = 2 + len(xmp) - len_deficit
+    seg = b'\xff\xe1' + struct.pack('>H', declared) + xmp
+    return data[:2] + seg + data[2:]
+
+
+class TestJpegStructureOk(unittest.TestCase):
+    """测试 jpeg_structure_ok 严格 marker 链校验"""
+
+    def _write(self, td, name, data):
+        p = os.path.join(td, name)
+        with open(p, 'wb') as f:
+            f.write(data)
+        return p
+
+    def test_valid_jpeg_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            self.assertTrue(jpeg_structure_ok(self._write(td, 'ok.jpg', _make_jpeg_bytes())))
+
+    def test_malformed_app1_length_detected(self):
+        """长度字段少 2 字节（真机缺陷形态）→ 检出"""
+        with tempfile.TemporaryDirectory() as td:
+            data = _inject_app1(_make_jpeg_bytes(), len_deficit=2)
+            self.assertFalse(jpeg_structure_ok(self._write(td, 'bad.png', data)))
+
+    def test_correct_injected_app1_passes(self):
+        """注入的 APP1 长度正确时不误报（元数据本身不是问题）"""
+        with tempfile.TemporaryDirectory() as td:
+            data = _inject_app1(_make_jpeg_bytes(), len_deficit=0)
+            self.assertTrue(jpeg_structure_ok(self._write(td, 'ok.png', data)))
+
+    def test_non_jpeg_not_interfered(self):
+        """非 JPEG 文件视为通过（调用方按格式自行分支）"""
+        with tempfile.TemporaryDirectory() as td:
+            self.assertTrue(jpeg_structure_ok(self._write(td, 'x.png', b'\x89PNG\r\n\x1a\n' + b'\x00' * 32)))
+
+    def test_truncated_detected(self):
+        """截断文件（无 EOI）→ 检出"""
+        with tempfile.TemporaryDirectory() as td:
+            data = _make_jpeg_bytes()
+            self.assertFalse(jpeg_structure_ok(self._write(td, 'cut.jpg', data[:-20])))
+
+
+class TestMalformedJpegRepair(unittest.TestCase):
+    """畸形 JPEG 强制重编码修复（2026-12-14 真机：nano-banana-3 成图）。
+
+    真机失败链：供应商网关向 JPEG 注入 AIGC 元数据时 APP1 长度字段少 2 字节 →
+    火山方舟严格解码器丢失 marker 同步、解析出乱数尺寸（39066x62902 等）→
+    400「Image exceeds the maximum allowed total pixels」→ 3D 审查全部
+    「视觉模型调用失败」。修复：VL 路径检出畸形 marker 链后强制 PIL 重编码
+    （PIL 宽容解码，重编码产物结构干净），三变体真实 API 验证：原始字节 400、
+    仅修长度字段成功、PIL 重编码成功。
+    """
+
+    def _make_malformed_png_suffixed(self, td):
+        """畸形 JPEG + .png 后缀（真机文件形态），返回路径。"""
+        path = os.path.join(td, 'shot.png')
+        with open(path, 'wb') as f:
+            f.write(_inject_app1(_make_jpeg_bytes(), len_deficit=2))
+        return path
+
+    def test_repair_produces_clean_jpeg_data_url(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._make_malformed_png_suffixed(td)
+            self.assertFalse(jpeg_structure_ok(path))
+            success, data_url, error = compress_local_image_to_base64(
+                path, max_size_mb=2.0, max_pixels=2_073_600
+            )
+            self.assertTrue(success, error)
+            self.assertTrue(data_url.startswith('data:image/jpeg;base64,'), data_url[:40])
+            payload = base64.b64decode(data_url.split(',', 1)[1])
+            self.assertTrue(payload.startswith(b'\xff\xd8\xff'))
+            # 重编码产物 marker 链必须完整（严格解码器可解析）
+            fixed = os.path.join(td, 'fixed.jpg')
+            with open(fixed, 'wb') as f:
+                f.write(payload)
+            self.assertTrue(jpeg_structure_ok(fixed))
+            img = Image.open(io.BytesIO(payload))
+            img.load()
+            self.assertEqual(img.size, (64, 48))
+
+    def test_wellformed_jpeg_untouched(self):
+        """合法 JPEG 不重编码，原字节直出（不引入无谓质量损失）"""
+        with tempfile.TemporaryDirectory() as td:
+            original = _make_jpeg_bytes(color=(10, 20, 30))
+            path = os.path.join(td, 'ok.jpg')
+            with open(path, 'wb') as f:
+                f.write(original)
+            success, data_url, error = compress_local_image_to_base64(
+                path, max_size_mb=2.0, max_pixels=2_073_600
+            )
+            self.assertTrue(success, error)
+            payload = base64.b64decode(data_url.split(',', 1)[1])
+            self.assertEqual(payload, original)
 
 
 if __name__ == '__main__':

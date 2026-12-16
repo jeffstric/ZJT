@@ -1,0 +1,27 @@
+{
+  "note": "Manny 人台（web/assets/puppet/manny_mannequin.glb），身高 1.75m，脚底 y=0。局部坐标：+X 角色左侧，+Z 前方。蹲姿髋 -78°、膝 +88°、躯干 +18° 后，按脚骨与站姿脚骨的高度差贴地。头取 head_0 头骨位置（Manny 原生骨骼，替代旧 male_base_mesh 的颈切蒙皮顶点中心）；抬起手为 swingHoldArm 扬臂（上臂 -62°、前臂 +35°）后的手骨位置。换模型或改骨骼角度后必须重新生成：WRITE_MANNEQUIN_LANDMARKS=1 npx vitest run web/tests/spatial_mannequin_landmarks.test.js",
+  "stand": {
+    "hip": [0, 0.93, -0.044],
+    "head": [0, 1.576, -0.06],
+    "knee_left": [0.12, 0.487, -0.041],
+    "knee_right": [-0.12, 0.487, -0.041],
+    "foot_left": [0.137, 0.08, -0.076],
+    "foot_right": [-0.137, 0.08, -0.076],
+    "hand_left": [0.189, 0.93, 0.108],
+    "hand_right": [-0.196, 0.907, 0.041],
+    "hand_left_raised": [0.189, 1.192, 0.403],
+    "hand_right_raised": [-0.196, 1.125, 0.37]
+  },
+  "crouch": {
+    "hip": [0, 0.585, -0.044],
+    "head": [0, 1.205, 0.129],
+    "knee_left": [0.12, 0.475, 0.369],
+    "knee_right": [-0.12, 0.475, 0.369],
+    "foot_left": [0.137, 0.08, 0.264],
+    "foot_right": [-0.137, 0.08, 0.264],
+    "hand_left": [0.189, 0.539, 0.089],
+    "hand_right": [-0.196, 0.538, 0.019],
+    "hand_left_raised": [0.189, 0.697, 0.451],
+    "hand_right_raised": [-0.196, 0.643, 0.399]
+  }
+}

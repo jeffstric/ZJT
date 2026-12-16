@@ -8,9 +8,10 @@ build_storyboard_scenes_from_parsed_script 写入的 prompt_json.source.location
 
 设计要点：
   - parent_id 是真实外键（ON DELETE SET NULL），必须先父后子拓扑排序入库。
-  - LocationModel.create_or_update 的 ON DUPLICATE KEY 只按 (world_id, name) 匹配，
-    同名不同 parent 的子场景会被误 upsert，故创建前先 get_by_name 校验 parent_id
-    一致性，不一致则给新行名追加 " (子场景)" 后缀并记 warning。
+  - 已存在场景靠 get_by_name 先查后复用，新建用纯 INSERT 的 LocationModel.create，
+    绝不 upsert 整行覆盖——否则同名不同 parent 的子场景会被误 upsert、已有
+    reference_image / reference_images 被抹掉。创建前先校验 parent_id 一致性，
+    不一致则给新行名追加 " (子场景)" 后缀并记 warning。
   - 孤儿父级和父级环属于结构硬错误，任何数据库写入前直接拒绝。
     新顶层（parent_id 为空）允许落库；父链允许终止于待落库的新顶层。
   - 本服务为纯同步 DB 操作；web 接口调用时须用 asyncio.to_thread 包装。
@@ -143,9 +144,9 @@ class StoryboardLocationBootstrapService:
                 resolved_name = name
                 renamed = False
 
-            # 真正新建：用 create（纯 INSERT），不触发 ON DUPLICATE KEY 的字段覆盖。
-            # 若并发导致唯一键冲突（极罕见），fallback 到 create_or_update 但显式
-            # 保留既有 reference_image（查一次最新值带回填）。
+            # 真正新建：用 create（纯 INSERT），绝不 upsert 覆盖既有行字段。
+            # 若并发导致唯一键冲突（极罕见），fallback 到 get_by_name 复用既有 id
+            # （已有行一个字段都不动，天然保护 reference_image 等）。
             try:
                 db_id = LocationModel.create(
                     world_id=world_id,

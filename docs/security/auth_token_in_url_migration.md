@@ -36,9 +36,14 @@ token 挪进请求头完事——正确做法是干脆不发，让 cookie 生效
    会话是否仍有效；
 4. cookie 有效 → reload 无感自愈（重载后页面不再携带失效凭证）；**60 秒内只自愈
    一次**，防 reload 循环；
-5. cookie 也失效 → 回调 `onLoginExpired`（页面跳登录页）。
+5. cookie 也失效 → 回调 `onLoginExpired`（页面跳登录页）；
+6. 顶号株连防护（2026-12-13 "登录后又自动登出"事故）：调用方传入 `opts.failedToken`
+   后，若其与 localStorage 当前 token 不一致（旧 token 的迟到 401），仅节流 reload
+   让页面重新读取本地新 token，**不清理、不跳登录**，详见
+   `docs/backend/auth_token_401_semantics.md` 顶号株连防护一节。
 
-另导出 `probeSession` 供页面初始化门禁复用（见下）。
+另导出 `probeSession` 供页面初始化门禁复用（见下；成功时返回 `/api/user/role`
+的 data，含 user_id，供门禁放行后恢复本地 user_id）。
 
 ## 2. 本批落地（P0：营销智能体，分支 develop_f1055）
 

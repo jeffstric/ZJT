@@ -379,48 +379,124 @@ def build_three_code_preview(three_scene_code: Any) -> Optional[Dict[str, Any]]:
 # ==================== 场景级 3D 空间：序列分解 / 合成（§3） ====================
 
 # 语句切割：LLM 契约是每行一个调用，但 makeProp 的 build 函数可能跨多行
-# （括号配对覆盖）。按「行 → 语句」扫描：语句从非空行首开始，到配对括号
-# 结束（该行内找不到闭合括号时吞掉后续行，跨行 build 参数就是这样）。
+# （括号配对覆盖），也可能整段代码写成一行（语句间只有 ;）。按「字符 → 语句」
+# 扫描：语句在「括号深度归零处的 ;」或「括号深度归零处的换行」结束；字符串与
+# 注释先掩码成等长空格，它们里面的 ; ( ) 与调用名不参与判断。
 _CALL_NAME_RE = re.compile(r"([A-Za-z_$][A-Za-z0-9_$]*)\s*\(")
+# 布景世界里不允许出现的叙事态 / 机位调用（find_world_narrative_calls 硬校验用）
+_WORLD_NARRATIVE_CALL_RE = re.compile(
+    r"(?<![A-Za-z0-9_$])(makeActor|moveActor|moveProp|setCamera)\s*\(")
+
+
+def _skip_quoted(text: str, index: int) -> int:
+    """index 指向引号（' " `），返回闭合引号之后的下标；未闭合返回 len(text)。"""
+    quote = text[index]
+    i = index + 1
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            return i + 1
+        i += 1
+    return n
+
+
+def _mask_non_code(text: str) -> str:
+    """把字符串字面量与注释替换成等长空格（换行保留），下标与原文一致。
+
+    语句切割、调用名识别、叙事态硬校验共用：字符串 / 注释里的 ; ( ) 与调用名
+    不算数。不解析正则字面量——含引号或分号的正则会被当成普通代码（世界代码
+    由沙箱白名单 API 生成，出现概率极低）。
+    """
+    if not text:
+        return ""
+    out = list(text)
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if ch in "'\"`":
+            j = _skip_quoted(text, i)
+        elif ch == "/" and nxt == "/":
+            j = text.find("\n", i)
+            j = n if j == -1 else j
+        elif ch == "/" and nxt == "*":
+            j = text.find("*/", i + 2)
+            j = n if j == -1 else j + 2
+        else:
+            i += 1
+            continue
+        for k in range(i, j):
+            if out[k] != "\n":
+                out[k] = " "
+        i = j
+    return "".join(out)
 
 
 def _split_statements(code: str) -> List[str]:
-    """把 three.js 代码切成语句单元（每单元 = 一条完整调用语句，含注释/空行尾巴）。
+    """把 three.js 代码切成语句单元（每单元 = 一条完整调用语句，含注释尾巴）。
 
-    保留原始文本（含缩进与换行），调用分类在语句单元上做；无法配对的残句
-    按单行返回（fail-open，不丢字符——丢字符会让重放状态与旧链不等价）。
+    逐字符扫描掩码后的文本：括号（() [] {}）深度归零处的 ; 或换行结束一条
+    语句；字符串与注释内的符号不参与判断（_mask_non_code）。因此一行多语句
+    （LLM 把整段代码写成一行）也能切开——旧实现按行切、整行只按首个调用
+    分类，角色 / 手持道具 / 机位会被一起抬进布景世界（2026-12-15 dev2 真机：
+    客厅世界出现两个角色）。
+
+    按原文切片，保留原始文本（含缩进与换行），不重排、不丢字符（丢字符会让
+    重放状态与旧链不等价）；括号配不上的残句整段返回（fail-open）。
     """
     text = code or ""
     if not text.strip():
         return []
-    lines = text.split("\n")
+    masked = _mask_non_code(text)
     statements: List[str] = []
-    buffer: List[str] = []
+    start = 0
     depth = 0
-    for line in lines:
-        buffer.append(line)
-        depth += line.count("(") - line.count(")")
-        if depth <= 0:
-            statements.append("\n".join(buffer))
-            buffer = []
-            depth = 0
-    if buffer:
-        statements.append("\n".join(buffer))
+    for i, ch in enumerate(masked):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(depth - 1, 0)
+        elif depth:
+            continue
+        elif ch == ";":
+            # 行尾只剩空白 / 注释时整行算一条（行尾注释跟调用走）
+            line_end = masked.find("\n", i + 1)
+            rest = masked[i + 1:] if line_end == -1 else masked[i + 1:line_end]
+            if rest.strip():
+                statements.append(text[start:i + 1])
+                start = i + 1
+        elif ch == "\n":
+            if text[start:i].strip():
+                statements.append(text[start:i])
+            start = i + 1
+    if text[start:].strip():
+        statements.append(text[start:])
     return statements
 
 
 def _statement_call_name(statement: str) -> Optional[str]:
-    """语句的主调用名（首个出现的调用）。识别不了的返回 None。"""
-    match = _CALL_NAME_RE.search(statement or "")
+    """语句的主调用名（首个出现的调用）。识别不了的返回 None。
+
+    先掩码字符串与注释：备注里写的调用名（如「之后 moveActor(x)」）不能抢走
+    语句真正的调用名。
+    """
+    match = _CALL_NAME_RE.search(_mask_non_code(statement or ""))
     return match.group(1) if match else None
 
 
 def _prop_call_has_hold(statement: str) -> bool:
     """makeProp 语句是否带 hold（手持道具是叙事态，留分镜段链）。"""
-    open_index = statement.find("(")
+    # 括号配对走掩码文本（道具名里的括号不算）；hold 值是字符串，在原文里找
+    masked = _mask_non_code(statement or "")
+    open_index = masked.find("(")
     if open_index == -1:
         return False
-    close_index = _matching_paren(statement, open_index)
+    close_index = _matching_paren(masked, open_index)
     args = statement[open_index + 1: close_index] if close_index is not None else statement
     match = _PROP_HOLD_RE.search(args)
     return bool(match and str(match.group(2) or "").strip())
@@ -464,6 +540,31 @@ def split_world_and_camera(code: Any) -> Tuple[str, str]:
         else:
             segment_parts.append(statement)
     return "\n".join(world_parts).strip(), "\n".join(segment_parts).strip()
+
+
+def find_world_narrative_calls(world_code: Any) -> List[str]:
+    """布景世界里残留的叙事态 / 机位调用名（按出现顺序去重，无则空列表）。
+
+    布景世界只应含 startScene / makeStage / addGround / 不带 hold 的 makeProp。
+    出现 makeActor / moveActor / moveProp / setCamera 或带 hold 的 makeProp，
+    说明切分没把叙事态剥干净（语句被当成一条布景语句），这样的世界不能落库
+    ——上提与按默认图生成两条写入口用它做硬校验。字符串与注释先掩码，道具名
+    或备注里的同名字样不算。
+    """
+    text = normalize_three_scene_code(world_code)
+    if not text:
+        return []
+    found: List[str] = []
+    for match in _WORLD_NARRATIVE_CALL_RE.finditer(_mask_non_code(text)):
+        name = match.group(1)
+        if name not in found:
+            found.append(name)
+    for statement in _split_statements(text):
+        if (_statement_call_name(statement) == "makeProp"
+                and _prop_call_has_hold(statement)
+                and "makeProp(hold)" not in found):
+            found.append("makeProp(hold)")
+    return found
 
 
 def world_of_sequence(shot_codes: Sequence[Any]) -> str:
@@ -1088,6 +1189,64 @@ def parse_stage_blocks(code: Any) -> List[Dict[str, Any]]:
             "d": abs(depth),
         })
     return boxes
+
+
+_PROP_OPT_ID_RE = re.compile(
+    r"(?<![A-Za-z0-9_$])id\s*:\s*(['\"])([^'\"]+)\1"
+)
+
+
+def parse_prop_blocks(code: Any) -> List[Dict[str, Any]]:
+    """解析布景世界中的全部 ``makeProp`` 物件（对话调整对象清单用）。
+
+    返回 ``[{'name', 'id', 'key', 'x', 'z', 'y'}]``：
+    - ``name``：首参显示名；
+    - ``id``：options.id（没有则空串）；
+    - ``key``：沙箱注册键（options.id || 首参），与前端 ``propKey`` 同口径；
+    - ``x/z``：落点；``y``：外形高度（缺省 0.3，与沙箱 makeProp 默认一致）。
+
+    只认规范的字符串首参与至少两个位置数值；解析失败的调用忽略（fail-open）。
+    手持 ``makeProp`` 也会列出—— location 世界正常不含手持件，若历史数据里
+    混有，对话清单仍可看到，但前端只改 location 世界代码中的原调用。
+    """
+    props: List[Dict[str, Any]] = []
+    text = normalize_three_scene_code(code)
+    for match in re.finditer(r"(?<![A-Za-z0-9_$])makeProp\s*\(", text or ""):
+        open_index = match.end() - 1
+        close_index = _matching_paren(text, open_index)
+        if close_index is None:
+            continue
+        call_args = text[open_index + 1: close_index]
+        name_match = _STRING_ARG_RE.search(call_args)
+        name = name_match.group(0)[1:-1] if name_match else ""
+        if not name:
+            continue
+        args_text = _args_after_name(call_args)
+        brace_index = _top_level_brace_index(args_text)
+        if brace_index is None:
+            positional_text, options_text = args_text, ""
+        else:
+            positional_text = args_text[:brace_index]
+            options_text = args_text[brace_index:]
+        nums = NUM_RE.findall(positional_text)
+        if len(nums) < 2:
+            continue
+        try:
+            x, z = float(nums[0]), float(nums[1])
+        except (TypeError, ValueError):
+            continue
+        id_match = _PROP_OPT_ID_RE.search(options_text)
+        prop_id = id_match.group(2) if id_match else ""
+        y_value = _stage_option_number(options_text, "y")
+        props.append({
+            "name": name,
+            "id": prop_id,
+            "key": prop_id or name,
+            "x": x,
+            "z": z,
+            "y": 0.3 if y_value is None else y_value,
+        })
+    return props
 
 
 def _stage_geometry_from_world(world_code: str) -> List[Dict[str, Any]]:

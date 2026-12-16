@@ -160,19 +160,19 @@ Because the handler returns before the scheduler submits anything, the response'
 - `speed`: submit all missing images (up to `limit`; omitted/`0` = no cap) without referencing neighboring frames.
 - `balanced` (default): scenes in different parsed groups can submit concurrently. Within the same group, each missing scene waits for the previous scene result and then submits as `image_edit` with the previous result URL as `source_image`.
 > **商业实现细节不在本文**：效果模式首帧的按镜分流策略（带 `three_scene_code` 的镜单镜直出、无 3D 的镜保持宫格拼图）、3D 构图指令与机位截图的注入规则。已迁入企业包文档
-> `enterprise/doc/storyboard_three_scene_ops.md` 的「效果模式首帧宫格策略（quality + first_frame）」/「按镜分流（2026-11-03 终稿）」。
+> `docs/storyboard/storyboard_three_scene_ops.md` 的「效果模式首帧宫格策略（quality + first_frame）」/「按镜分流（2026-11-03 终稿）」。
 
 `quality` is an enterprise-only sequence mode. The storyboard UI keeps the "效果" option visible in community builds, but clicking it shows "效果模式仅商业版支持，请购买商业版后使用" and does not persist the mode. CLI/HTTP calls are guarded by the shared service as well: community edition requests with `sequence_mode=quality` fail with `enterprise_only` (`403` on HTTP). Enterprise edition keeps the behavior described below.
 
 > **商业实现细节不在本文**：效果模式（`quality`）首帧宫格的幕级推进顺序、场景参考图预检与 202/409 回退链、两层提示词流、宫格拆分与回写细则、生图模型快照透传。已迁入企业包文档
-> `enterprise/doc/storyboard_three_scene_ops.md` 的「效果模式首帧宫格策略（quality + first_frame）」/「宫格生成细则（Quality grid details）」。
+> `docs/storyboard/storyboard_three_scene_ops.md` 的「效果模式首帧宫格策略（quality + first_frame）」/「宫格生成细则（Quality grid details）」。
 
 Inserted scenes that have no parsed group metadata inherit the previous scene's group. If the first scene has no group metadata, it uses a temporary manual group.
 
 ## 宫格失败降级单图直出（quality 首帧）
 
 > **商业实现细节不在本文**：效果模式首帧宫格失败后的降级单图直出策略与降级规则（开关、触发条件、单图提交语义、快照兜底与失败收口）。已迁入企业包文档
-> `enterprise/doc/storyboard_three_scene_ops.md` 的「宫格失败降级单图直出（quality 首帧）」。
+> `docs/storyboard/storyboard_three_scene_ops.md` 的「宫格失败降级单图直出（quality 首帧）」。
 
 Existing completed scenes participate in dependencies. For example, if A1 already has a first frame and A2 is missing, A2 can reference A1 without regenerating A1. Existing running scenes also participate; dependent scenes wait until their selected asset has a result URL.
 
@@ -270,12 +270,12 @@ Running buttons use `aria-disabled="true"` and `data-batch-locked="true"` instea
 ### 提交前置：3D 场景覆盖检测与补建（2026-12-01 优化）
 
 > **商业实现细节不在本文**：提交前置阶段的 3D 场景覆盖检测与补建口径（检测门控、补建对象、失败降级）与 3D 机位截图就绪策略。已迁入企业包文档
-> `enterprise/doc/storyboard_three_scene_ops.md` 的「提交前置：3D 场景覆盖检测与补建（2026-12-01 优化）」。
+> `docs/storyboard/storyboard_three_scene_ops.md` 的「提交前置：3D 场景覆盖检测与补建（2026-12-01 优化）」。
 
 ### 分镜 3D 场景补建接口（supplement-three-scene）
 
 > **商业实现细节不在本文**：`POST /api/storyboard/scene/{scene_id}/supplement-three-scene` 的商业生成契约、链式上下文与幂等门控语义。已迁入企业包文档
-> `enterprise/doc/storyboard_three_scene_ops.md` 的「分镜 3D 场景补建接口（supplement-three-scene）」。
+> `docs/storyboard/storyboard_three_scene_ops.md` 的「分镜 3D 场景补建接口（supplement-three-scene）」。
 
 Thumbnail status is derived through `getFirstFrameDisplayStatus(scene)`:
 

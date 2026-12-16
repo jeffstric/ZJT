@@ -213,3 +213,237 @@ describe('ModelCatalog.sceneForVideoImageMode auto 兜底', () => {
         expect(global.window.ModelCatalog.sceneForVideoImageMode('first_last_frame')).toBe('video.image_to_video');
     });
 });
+
+// ---- 9) currentModels 按生效模式过滤（直连 auto 落定） ----
+// 回归（2026-12-16）：直连视频模式 auto 下，currentModels 未按落定模式过滤，
+// 导致「万相3.0 (参考生)」task 41 出现在列表中被用户选中，提交时 auto 落定为
+// first_last_frame，后端校验 task 41 不支持首帧 → MODEL_INPUT_UNSUPPORTED。
+function extractCurrentModels() {
+    const start = source.indexOf('const currentModels = Vue.computed(() => {');
+    expect(start, 'currentModels 应存在').toBeGreaterThan(-1);
+    const end = source.indexOf('// 当前可选比例', start);
+    expect(end, 'currentModels 结束标记应存在').toBeGreaterThan(start);
+    return source.slice(start, end);
+}
+
+function buildCurrentModels({ selectedType, videoImageMode, imageCount }) {
+    const refs = {
+        taskConfigReady: { value: true },
+        selectedType: { value: selectedType },
+        mediaType: { value: 'video' },
+        hasUploadedImage: { value: true },
+        videoImageMode: { value: videoImageMode },
+        agentImageFiles: { value: [] },
+        mediaItems: { value: Array.from({ length: imageCount }, (_, i) => ({ type: 'image', id: i })) },
+    };
+    const models = [
+        { key: 'wan3_image_to_video', name: '万相3.0', supportedImageModes: ['first_last_frame'] },
+        { key: 'wan3_reference_to_video', name: '万相3.0', supportedImageModes: ['multi_reference'] },
+    ];
+    const allImageToVideoModels = { value: models };
+    const allTextToVideoModels = { value: [] };
+    const allImageEditModels = { value: [] };
+    const allImageModels = { value: [] };
+    const resolveConcreteVideoImageMode = () => {
+        if (refs.videoImageMode.value !== 'auto') return refs.videoImageMode.value;
+        const imgs = refs.mediaItems.value.filter(m => m.type === 'image').length;
+        const hasVA = refs.mediaItems.value.some(m => m.type === 'video' || m.type === 'audio');
+        return (imgs > 2 || hasVA) ? 'multi_reference' : 'first_last_frame';
+    };
+    const Vue = { computed: (fn) => ({ get value() { return fn(); } }) };
+    const harness = new Function(
+        'Vue', 'taskConfigReady', 'selectedType', 'mediaType', 'hasUploadedImage', 'videoImageMode',
+        'allImageToVideoModels', 'allTextToVideoModels', 'allImageEditModels', 'allImageModels',
+        'resolveConcreteVideoImageMode', 'agentImageFiles', 'mediaItems',
+        `${extractCurrentModels()}\nreturn currentModels;`
+    );
+    return harness(
+        Vue, refs.taskConfigReady, refs.selectedType, refs.mediaType, refs.hasUploadedImage, refs.videoImageMode,
+        allImageToVideoModels, allTextToVideoModels, allImageEditModels, allImageModels,
+        resolveConcreteVideoImageMode, refs.agentImageFiles, refs.mediaItems
+    );
+}
+
+describe('currentModels 直连 auto 按落定模式过滤', () => {
+    it('直连模式 auto + 1 张图：过滤掉「参考生」模型，仅保留首尾帧模型', () => {
+        const cm = buildCurrentModels({ selectedType: 'video', videoImageMode: 'auto', imageCount: 1 });
+        const keys = cm.value.map(m => m.key);
+        expect(keys).toContain('wan3_image_to_video');
+        expect(keys).not.toContain('wan3_reference_to_video');
+    });
+
+    it('直连模式 auto + 3 张图：落定为多参考，保留「参考生」模型、过滤首尾帧模型', () => {
+        const cm = buildCurrentModels({ selectedType: 'video', videoImageMode: 'auto', imageCount: 3 });
+        const keys = cm.value.map(m => m.key);
+        expect(keys).toContain('wan3_reference_to_video');
+        expect(keys).not.toContain('wan3_image_to_video');
+    });
+
+    it('Agent 模式 auto：不按模式过滤，两个模型都保留（由大模型判定意图）', () => {
+        const cm = buildCurrentModels({ selectedType: 'agent', videoImageMode: 'auto', imageCount: 1 });
+        const keys = cm.value.map(m => m.key);
+        expect(keys).toContain('wan3_image_to_video');
+        expect(keys).toContain('wan3_reference_to_video');
+    });
+
+    it('直连模式显式 multi_reference：保留「参考生」模型', () => {
+        const cm = buildCurrentModels({ selectedType: 'video', videoImageMode: 'multi_reference', imageCount: 1 });
+        const keys = cm.value.map(m => m.key);
+        expect(keys).toContain('wan3_reference_to_video');
+        expect(keys).not.toContain('wan3_image_to_video');
+    });
+});
+
+// ---- 10) watch(currentModels) 残留模型兜底纠正 ----
+describe('watch(currentModels) 直连残留模型兜底', () => {
+    function extractCurrentModelsWatcher() {
+        const start = source.indexOf('Vue.watch(currentModels, (newList) => {');
+        expect(start, 'currentModels watcher 应存在').toBeGreaterThan(-1);
+        const end = source.indexOf('// 切入直连视频模式时，把 videoImageMode 从 auto', start);
+        expect(end, 'watcher 结束标记应存在').toBeGreaterThan(start);
+        return source.slice(start, end);
+    }
+
+    function buildCurrentModelsWatcher({ selectedType, hasUploadedImage, currentKey }) {
+        const refs = {
+            restoringGenerationParams: false,
+            selectedType: { value: selectedType },
+            hasUploadedImage: { value: hasUploadedImage },
+            selectedVideoModelName: { value: '万相3.0' },
+            selectedVideoModelKey: { value: currentKey },
+        };
+        const Vue = { watch: (target, cb) => { refs.cb = cb; } };
+        const harness = new Function(
+            'Vue', 'currentModels', 'restoringGenerationParams', 'selectedType', 'hasUploadedImage',
+            'selectedVideoModelName', 'selectedVideoModelKey',
+            `${extractCurrentModelsWatcher()}`
+        );
+        harness(
+            Vue, { value: [] }, refs.restoringGenerationParams, refs.selectedType, refs.hasUploadedImage,
+            refs.selectedVideoModelName, refs.selectedVideoModelKey
+        );
+        expect(refs.cb, 'watcher 回调应被注册').toBeTypeOf('function');
+        return { refs, cb: refs.cb };
+    }
+
+    const filteredList = [{ key: 'wan3_image_to_video', name: '万相3.0 (首尾帧)' }];
+
+    it('直连模式下，残留的「参考生」模型被过滤后自动切换到兼容模型', () => {
+        const { refs, cb } = buildCurrentModelsWatcher({
+            selectedType: 'video', hasUploadedImage: true, currentKey: 'wan3_reference_to_video',
+        });
+        cb(filteredList);
+        expect(refs.selectedVideoModelKey.value).toBe('wan3_image_to_video');
+        expect(refs.selectedVideoModelName.value).toBe('万相3.0 (首尾帧)');
+    });
+
+    it('直连模式下，当前选中模型仍在列表中则不切换', () => {
+        const { refs, cb } = buildCurrentModelsWatcher({
+            selectedType: 'video', hasUploadedImage: true, currentKey: 'wan3_image_to_video',
+        });
+        cb(filteredList);
+        expect(refs.selectedVideoModelKey.value).toBe('wan3_image_to_video');
+    });
+
+    it('Agent 模式不做兜底切换（模型选择由大模型/快照逻辑处理）', () => {
+        const { refs, cb } = buildCurrentModelsWatcher({
+            selectedType: 'agent', hasUploadedImage: true, currentKey: 'wan3_reference_to_video',
+        });
+        cb(filteredList);
+        expect(refs.selectedVideoModelKey.value).toBe('wan3_reference_to_video');
+    });
+});
+
+// ---- 11) showVideoModeBtn（直连视频模式始终显示生成模式选择器） ----
+// 需求（2026-12-16）：视频生成（直连）模式下提供「首尾帧/多图参考」二选一
+// 选择器且始终可见，不再要求 hasMedia；智能体模式保持有媒体才显示。
+describe('showVideoModeBtn 显示条件', () => {
+    function extractShowVideoModeBtn() {
+        const start = source.indexOf('const showVideoModeBtn = Vue.computed(() => {');
+        expect(start, 'showVideoModeBtn 应存在').toBeGreaterThan(-1);
+        const end = source.indexOf('// 视频模式显示值', start);
+        expect(end, 'showVideoModeBtn 结束标记应存在').toBeGreaterThan(start);
+        return source.slice(start, end);
+    }
+
+    function buildShowVideoModeBtn({ selectedType, hasUploadedImage, mediaItemsLength }) {
+        const refs = {
+            selectedType: { value: selectedType },
+            hasUploadedImage: { value: hasUploadedImage },
+            mediaItems: { value: Array.from({ length: mediaItemsLength }, (_, i) => ({ id: i })) },
+        };
+        const isVideoMode = { value: true };
+        const Vue = { computed: (fn) => ({ get value() { return fn(); } }) };
+        const harness = new Function(
+            'Vue', 'isVideoMode', 'selectedType', 'hasUploadedImage', 'mediaItems',
+            `${extractShowVideoModeBtn()}\nreturn showVideoModeBtn;`
+        );
+        return harness(Vue, isVideoMode, refs.selectedType, refs.hasUploadedImage, refs.mediaItems);
+    }
+
+    it('直连视频模式：无媒体也显示（二选一生成模式选择器始终可见）', () => {
+        const btn = buildShowVideoModeBtn({ selectedType: 'video', hasUploadedImage: false, mediaItemsLength: 0 });
+        expect(btn.value).toBe(true);
+    });
+
+    it('直连视频模式：有媒体同样显示', () => {
+        const btn = buildShowVideoModeBtn({ selectedType: 'video', hasUploadedImage: true, mediaItemsLength: 1 });
+        expect(btn.value).toBe(true);
+    });
+
+    it('智能体模式：无媒体不显示，有媒体才显示', () => {
+        expect(buildShowVideoModeBtn({ selectedType: 'agent', hasUploadedImage: false, mediaItemsLength: 0 }).value).toBe(false);
+        expect(buildShowVideoModeBtn({ selectedType: 'agent', hasUploadedImage: true, mediaItemsLength: 1 }).value).toBe(true);
+    });
+});
+
+// ---- 12) watch(selectedType) 切入直连视频模式落定 videoImageMode ----
+describe('watch(selectedType) 切入直连视频模式落定生成模式', () => {
+    function extractSelectedTypeWatcher() {
+        const start = source.indexOf('Vue.watch(selectedType, (newType, oldType) => {');
+        expect(start, 'selectedType watcher 应存在').toBeGreaterThan(-1);
+        const end = source.indexOf('// 监听比例和分辨率变化，同步到后端', start);
+        expect(end, 'watcher 结束标记应存在').toBeGreaterThan(start);
+        return source.slice(start, end);
+    }
+
+    function buildSelectedTypeWatcher({ videoImageMode, concreteMode }) {
+        const refs = {
+            restoringGenerationParams: false,
+            videoImageMode: { value: videoImageMode },
+        };
+        const resolveConcreteVideoImageMode = () => concreteMode;
+        const Vue = { watch: (target, cb) => { refs.cb = cb; } };
+        const harness = new Function(
+            'Vue', 'selectedType', 'restoringGenerationParams', 'videoImageMode', 'resolveConcreteVideoImageMode',
+            `${extractSelectedTypeWatcher()}`
+        );
+        harness(Vue, { value: '' }, refs.restoringGenerationParams, refs.videoImageMode, resolveConcreteVideoImageMode);
+        expect(refs.cb, 'watcher 回调应被注册').toBeTypeOf('function');
+        return { refs, cb: refs.cb };
+    }
+
+    it('切入 video 且当前为 auto：落定为具体模式（首帧）', () => {
+        const { refs, cb } = buildSelectedTypeWatcher({ videoImageMode: 'auto', concreteMode: 'first_last_frame' });
+        cb('video', 'agent');
+        expect(refs.videoImageMode.value).toBe('first_last_frame');
+    });
+
+    it('切入 video 且当前为 auto + 多素材：落定为 multi_reference', () => {
+        const { refs, cb } = buildSelectedTypeWatcher({ videoImageMode: 'auto', concreteMode: 'multi_reference' });
+        cb('video', 'agent');
+        expect(refs.videoImageMode.value).toBe('multi_reference');
+    });
+
+    it('切入 video 但已是具体模式：不改动', () => {
+        const { refs, cb } = buildSelectedTypeWatcher({ videoImageMode: 'multi_reference', concreteMode: 'first_last_frame' });
+        cb('video', 'agent');
+        expect(refs.videoImageMode.value).toBe('multi_reference');
+    });
+
+    it('切回 agent：保留当前选择，不强制改回 auto', () => {
+        const { refs, cb } = buildSelectedTypeWatcher({ videoImageMode: 'first_last_frame', concreteMode: 'multi_reference' });
+        cb('agent', 'video');
+        expect(refs.videoImageMode.value).toBe('first_last_frame');
+    });
+});

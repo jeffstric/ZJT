@@ -3,11 +3,13 @@
 Static lint: 社区主仓不得夹带企业包商业实现。
 
 背景：3D 空间商业实现（修复算法、阈值参数、提示词资产原文、商业编排步骤）
-随 `zjt_enterprise` 私有仓交付，社区仓只保留数据契约、几何测量口径、预览与
-手动编辑、普通生图链路（判据见 enterprise/doc/spatial_docs_migration.md）。
-历史上曾有 26 个商业实现文件落在主仓路径并被推送（2026-12-05 随「3D 空间商业
-实现整体迁入 enterprise 包」删除），其源码仍留在 git 历史里——本 lint 负责
-阻止再次发生。
+曾于 2026-12-05 整体迁入 `zjt_enterprise` 私有仓交付；2026-12-13 因「维护者
+无 enterprise 仓权限」按用户决策整体回迁社区仓（services/storyboard_spatial/
+与 services/shot_conformity/，经 commercial_provider 注册、许可证门控不变）。
+自此 3D 空间实现**不再属于本 lint 管辖**——其文件、提示词常量、提示词正文
+片段出现在社区仓均为合法；本 lint 继续守卫其余企业包独有商业特性（许可证、
+face_mask、grid_border_clean、script_split_quality、storyboard_quality_sequence、
+dialogue_emotion 等）不被误放进社区仓。
 
 Rules:
   L1  error  社区仓里存在企业包独有的商业实现文件（主仓自己实现了商业模块）
@@ -110,52 +112,15 @@ COMMERCIAL_MODULE_PATHS: dict[str, list[str]] = {
         "strategy.py",
         "validator.py",
     ],
-    "services/shot_conformity": [
-        "__init__.py",
-        "api.py",
-        "constants.py",
-        "inputs.py",
-        "judge.py",
-        "service.py",
-        "store.py",
-    ],
+    # services/shot_conformity 与 services/storyboard_spatial 已于 2026-12-13
+    # 整体回迁社区仓（维护者无 enterprise 权限），不再是企业包独有实现，
+    # 从本清单移除；见文件头说明。
     "services/storyboard_quality_sequence": [
         "__init__.py",
         "contract.py",
         "location_references.py",
         "prompt_policy.py",
         "strategy.py",
-    ],
-    "services/storyboard_spatial": [
-        "continuity.py",
-        "desc_side_reconciler.py",
-        "location_world_generate.py",
-        "location_world_generate_prompts.py",
-        "mannequin_landmarks.json",
-        "photo_camera_solver.py",
-        "plate_chirality_check.py",
-        "plate_isolation_check.py",
-        "projection.py",
-        "prompt_context.py",
-        "prop_build_registry.py",
-        "scene_photo_topview_service.py",
-        "scene_plate_angle_cache.py",
-        "scene_plate_angle_service.py",
-        "scene_plate_batch.py",
-        "scene_plate_job.py",
-        "scene_plate_prompt.py",
-        "scene_plate_views.py",
-        "schema.py",
-        "shot_three_scene_generate.py",
-        "split_prompts.py",
-        "three_axis_repair.py",
-        "three_collision.py",
-        "three_composition.py",
-        "three_framing_repair.py",
-        "three_orbit.py",
-        "three_slot_anchor.py",
-        "three_space_review.py",
-        "world_builder.py",
     ],
     "task": [
         "__init__.py",
@@ -198,45 +163,14 @@ COMMERCIAL_MODULE_PATHS: dict[str, list[str]] = {
         "test_security_config.py",
         "test_verifier.py",
     ],
-    "tests/llm": [
-        "test_desc_side_reconciler.py",
-        "test_script_parser_spatial_layout_prompt.py",
-    ],
     "tests/services": [
         "test_dialogue_emotion.py",
-        "test_location_world_auto_generate.py",
-        "test_location_world_generate.py",
-        "test_photo_camera_solver.py",
-        "test_plate_chirality_check.py",
-        "test_plate_isolation_check.py",
-        "test_prop_build_registry.py",
-        "test_scene_plate_angle_cache.py",
-        "test_scene_plate_batch.py",
-        "test_scene_plate_prompt.py",
-        "test_scene_plate_views.py",
         "test_script_split_quality.py",
         "test_script_split_quality_spatial_dependency.py",
         "test_script_split_spatial_materializer.py",
         "test_script_split_spatial_state.py",
         "test_script_split_world_binding.py",
-        "test_shot_conformity_review.py",
-        "test_shot_conformity_server_mount.py",
-        "test_shot_three_scene_generate.py",
-        "test_stage_block_visibility.py",
         "test_storyboard_quality_prompt_policy.py",
-        "test_storyboard_spatial_axis_repair.py",
-        "test_storyboard_spatial_collision.py",
-        "test_storyboard_spatial_facing.py",
-        "test_storyboard_spatial_location_world.py",
-        "test_storyboard_spatial_orbit.py",
-        "test_storyboard_spatial_orbit_review.py",
-        "test_storyboard_spatial_projection_2d.py",
-        "test_storyboard_spatial_projection_edition.py",
-        "test_storyboard_spatial_prop_chain.py",
-        "test_storyboard_spatial_slot_anchor.py",
-        "test_storyboard_spatial_space_review.py",
-        "test_storyboard_spatial_stage_relation.py",
-        "test_storyboard_spatial_three_framing.py",
     ],
     "tools": [
         "content_tools.py",
@@ -247,57 +181,23 @@ COMMERCIAL_MODULE_PATHS: dict[str, list[str]] = {
 
 
 # 商业提示词资产常量名：社区仓只允许**从企业包读取**，不允许自己定义一份。
-# （主仓侧的读取入口是 services/storyboard_spatial/provider.py 的白名单。）
-COMMERCIAL_PROMPT_CONSTANTS = (
-    "GENERATE_SYSTEM_PROMPT",
-    "GENERATE_USER_PROMPT_TMPL",
-    "PREVIOUS_WORLD_SECTION_TMPL",
-    "GENERATE_RETRY_PROMPT_TMPL",
-    "THREE_SCENE_CODE_REQUIREMENTS",
-    "THREE_SCENE_AXIS_REQUIREMENTS",
-)
+# 2026-12-13 起 3D 空间提示词资产（GENERATE_*、THREE_SCENE_* 等，原
+# location_world_generate_prompts.py / split_prompts.py）已回迁社区仓，不再
+# 登记；其余企业包商业特性（script_split_quality/storyboard_quality_sequence
+# 的 planner/prompt_policy 提示词等）如需守护，在此追加常量名。
+COMMERCIAL_PROMPT_CONSTANTS: tuple[str, ...] = ()
 
 
 # 商业提示词正文的特征片段：常量改名/新增时也能兜住。
-# 不含「【场景权威 3D 布景世界…」这类**运行时注入小节标题**——那句在社区
-# 运行时也会出现（企业包函数生成后注入 user prompt），属可观察的接口语义。
-COMMERCIAL_PROMPT_MARKERS = (
-    "你是影视场景的空间建模师",
-    "照片取景边界原则",
-    "相邻镜机位同侧（180° 轴线）硬约束",
-    "【上一版布局 · 坐标锁定",
-)
+# 同上：3D 空间提示词正文片段已随实现回迁社区仓，全部移出；新增企业包
+# 商业提示词守护时在此追加。
+COMMERCIAL_PROMPT_MARKERS: tuple[str, ...] = ()
 
 
-# 历史里曾被商业实现占用过的主仓路径（2026-12-05 迁入企业包时被删除）。
-# 这些路径一旦重新出现在任何 commit 里，说明商业实现又被写回了社区仓。
-LEAKED_HISTORY_PATHS = (
-    "llm/desc_side_reconciler.py",
-    "services/shot_conformity/api.py",
-    "services/shot_conformity/inputs.py",
-    "services/shot_conformity/judge.py",
-    "services/shot_conformity/service.py",
-    "services/shot_conformity/store.py",
-    "services/storyboard_spatial/location_world_generate.py",
-    "services/storyboard_spatial/mannequin_landmarks.json",
-    "services/storyboard_spatial/photo_camera_solver.py",
-    "services/storyboard_spatial/plate_chirality_check.py",
-    "services/storyboard_spatial/plate_isolation_check.py",
-    "services/storyboard_spatial/prop_build_registry.py",
-    "services/storyboard_spatial/scene_plate_angle_cache.py",
-    "services/storyboard_spatial/scene_plate_angle_service.py",
-    "services/storyboard_spatial/scene_plate_batch.py",
-    "services/storyboard_spatial/scene_plate_job.py",
-    "services/storyboard_spatial/scene_plate_prompt.py",
-    "services/storyboard_spatial/scene_plate_views.py",
-    "services/storyboard_spatial/shot_three_scene_generate.py",
-    "services/storyboard_spatial/three_collision.py",
-    "services/storyboard_spatial/three_composition.py",
-    "services/storyboard_spatial/three_framing_repair.py",
-    "services/storyboard_spatial/three_orbit.py",
-    "services/storyboard_spatial/three_slot_anchor.py",
-    "services/storyboard_spatial/three_space_review.py",
-)
+# 历史里曾被商业实现占用过的主仓路径。2026-12-13 前 3D 空间实现的历史路径
+# 已随实现回迁而全部移出本清单（该路径重新出现在历史里属合法）；其余企业包
+# 商业特性如有历史泄露路径，在此登记。
+LEAKED_HISTORY_PATHS: tuple[str, ...] = ()
 
 
 # lint 脚本自身包含全部 marker/常量名字面量（用于检测），跳过以免自引用误报

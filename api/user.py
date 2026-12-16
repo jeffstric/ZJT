@@ -6,7 +6,7 @@
 """
 from fastapi import APIRouter, HTTPException, Header, Query
 from pydantic import BaseModel
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Any
 import asyncio
 import logging
 
@@ -15,9 +15,16 @@ from model.user_tokens import UserTokensModel
 from model.user_preferences import (
     PREF_TYPE_POWER_BUDGET,
     PREF_TYPE_POWER_CONFIRM,
+    PREF_TYPE_RETRY_PRICE_TOLERANCE,
     UserPreferencesModel,
 )
-from config.constant import PREF_WORLD_ID_GLOBAL, NICKNAME_MAX_LEN
+from config.constant import (
+    NICKNAME_MAX_LEN,
+    PREF_WORLD_ID_GLOBAL,
+    RETRY_PRICE_TOLERANCE_DEFAULT_PERCENT,
+    RETRY_PRICE_TOLERANCE_MAX_PERCENT,
+    RETRY_PRICE_TOLERANCE_MIN_PERCENT,
+)
 from model.implementation_power import ImplementationPowerModel
 from model.implementation_stats_cache import ImplementationStatsCacheModel
 from config.unified_config import UnifiedConfigRegistry, TaskCategory, get_implementation_id
@@ -472,3 +479,75 @@ async def delete_power_budget(auth_token: str = Header(None, alias="Authorizatio
     user_id = _require_user_id(auth_token)
     UserPreferencesModel.delete(str(user_id), PREF_WORLD_ID_GLOBAL, PREF_TYPE_POWER_BUDGET)
     return {"code": 0, "data": _power_budget_payload(user_id)}
+
+
+class RetryPriceToleranceRequest(BaseModel):
+    enabled: bool
+    # 请求未带 threshold 时取默认档 130%（body 缺省兜底；前端开启态正常都会显式传）
+    threshold: int = RETRY_PRICE_TOLERANCE_DEFAULT_PERCENT
+
+
+def validate_retry_price_tolerance_threshold(threshold: Any) -> int:
+    """校验价格差异百分比：闭区间 [MIN, MAX] 的整数（bool 不是合法值）。"""
+    if not isinstance(threshold, int) or isinstance(threshold, bool):
+        raise ValueError("差异百分比必须是整数")
+    if not (RETRY_PRICE_TOLERANCE_MIN_PERCENT <= threshold <= RETRY_PRICE_TOLERANCE_MAX_PERCENT):
+        raise ValueError(
+            f"差异百分比须在 {RETRY_PRICE_TOLERANCE_MIN_PERCENT} ~ "
+            f"{RETRY_PRICE_TOLERANCE_MAX_PERCENT} 之间"
+        )
+    return threshold
+
+
+def _retry_price_tolerance_payload(user_id: int) -> Dict:
+    """读取用户级自动替换实现方价格差异上限；未开启或值非法时返回关闭态。
+
+    关闭态也回传保存的 threshold（若有），前端重新开启时保留上次输入。
+    """
+    try:
+        pref = UserPreferencesModel.get(
+            str(user_id), PREF_WORLD_ID_GLOBAL, PREF_TYPE_RETRY_PRICE_TOLERANCE,
+        )
+    except Exception:
+        # 库表异常时按未设置处理，接口可用性优先
+        pref = None
+    value = pref.get_value() if pref else None
+    stored_threshold = None
+    if isinstance(value, dict):
+        try:
+            stored_threshold = validate_retry_price_tolerance_threshold(value.get("threshold"))
+        except ValueError:
+            stored_threshold = None
+    enabled = isinstance(value, dict) and bool(value.get("enabled")) and stored_threshold is not None
+    return {"enabled": enabled, "threshold": stored_threshold}
+
+
+@router.get("/retry-price-tolerance")
+async def get_retry_price_tolerance(auth_token: str = Header(None, alias="Authorization")):
+    """获取当前用户的自动替换实现方价格差异上限。"""
+    user_id = _require_user_id(auth_token)
+    return {"code": 0, "data": _retry_price_tolerance_payload(user_id)}
+
+
+@router.put("/retry-price-tolerance")
+async def set_retry_price_tolerance(
+    request: RetryPriceToleranceRequest,
+    auth_token: str = Header(None, alias="Authorization"),
+):
+    """设置当前用户的自动替换实现方价格差异上限。
+
+    enabled=true 时 threshold 必须合法；enabled=false 表示不限制（重试可换任意
+    价格的实现方），threshold 存默认值便于用户重新开启时兜底。
+    """
+    user_id = _require_user_id(auth_token)
+    try:
+        threshold = validate_retry_price_tolerance_threshold(request.threshold)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    UserPreferencesModel.upsert(
+        str(user_id),
+        PREF_WORLD_ID_GLOBAL,
+        PREF_TYPE_RETRY_PRICE_TOLERANCE,
+        {"enabled": bool(request.enabled), "threshold": threshold},
+    )
+    return {"code": 0, "data": _retry_price_tolerance_payload(user_id)}

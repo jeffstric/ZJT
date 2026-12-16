@@ -173,10 +173,10 @@
             </div>
             <div class="field field-always-visible">
               <div style="display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-bottom: 4px;">
-                <span class="script-char-count" style="color: #666; font-size: 12px;">0/30000</span>
+                <span class="script-char-count" style="color: #666; font-size: 12px;">0/180000</span>
                 <button class="mini-btn script-expand-btn" type="button" style="font-size: 11px; padding: 4px 8px;" title="${window.t ? window.t('script_expand_btn') : '放大编辑'}" data-i18n="script_expand_btn:title">⤢</button>
               </div>
-              <textarea class="script-textarea" rows="16" maxlength="30000" placeholder="${window.t ? window.t('script_placeholder') : '在此输入剧本内容，或上传文件（最多30000字符）'}" data-i18n="script_placeholder:placeholder"></textarea>
+              <textarea class="script-textarea" rows="16" maxlength="180000" placeholder="${window.t ? window.t('script_placeholder') : '在此输入剧本内容，或上传文件（最多180000字符）'}" data-i18n="script_placeholder:placeholder"></textarea>
             </div>
             <div class="field field-always-visible" style="margin-top: auto; padding-top: 8px;">
               <div style="display: flex; gap: 6px;">
@@ -186,7 +186,7 @@
               <input class="script-file" type="file" accept=".txt,.md" style="display:none;" />
             </div>
             <div class="field field-always-visible script-warning-field" style="display:none;">
-              <div class="gen-meta" style="color: #f59e0b;" data-i18n="script_file_truncated">${window.t ? window.t('script_file_truncated') : '文件内容超过30000字符，已自动截取前30000字符。建议将剧本分段处理。'}</div>
+              <div class="gen-meta" style="color: #f59e0b;" data-i18n="script_file_truncated">${window.t ? window.t('script_file_truncated') : '文件内容超过180000字符，已自动截取前180000字符。建议将剧本分段处理。'}</div>
             </div>
           </div>
 
@@ -1143,10 +1143,10 @@
 
       // 更新字符计数器
       function updateCharCount(length) {
-        charCountEl.textContent = `${length}/30000`;
-        if(length > 28500) {
+        charCountEl.textContent = `${length}/180000`;
+        if(length > 171000) {
           charCountEl.style.color = '#dc2626';
-        } else if(length > 25500) {
+        } else if(length > 153000) {
           charCountEl.style.color = '#f59e0b';
         } else {
           charCountEl.style.color = '#666';
@@ -1372,13 +1372,13 @@
           node.data.file = file;
           node.data.name = file.name;
           
-          // 检查是否超过30000字符
+          // 检查是否超过180000字符
           const originalLength = content.length;
-          const isTruncated = originalLength > 30000;
+          const isTruncated = originalLength > 180000;
           if(isTruncated) {
-            content = content.substring(0, 30000);
+            content = content.substring(0, 180000);
             warningField.style.display = 'block';
-            showToast(window.t ? window.t('file_content_truncated').replace('${originalLength}', originalLength) : `文件内容已截取至30000字符（原${originalLength}字符）`, 'warning');
+            showToast(window.t ? window.t('file_content_truncated').replace('${originalLength}', originalLength) : `文件内容已截取至180000字符（原${originalLength}字符）`, 'warning');
           } else {
             warningField.style.display = 'none';
             showToast(window.t ? window.t('script_file_load_success') : '剧本文件加载成功', 'success');
@@ -1536,9 +1536,37 @@
         }
       });
 
+      // 物化前按所选宫格容量重新分块：允许合并相邻的短幕，也会拆开超过
+      // 容量的长幕，使每幕尽量接近 4/9 个分镜。自动模式与实际生图一样，
+      // 根据总镜头数和宫格模型解析容量。
+      function packParsedDataForSelectedGrid(parsedData) {
+        if (!window.ShotGroupPacking || !parsedData || !Array.isArray(parsedData.shot_groups)) {
+          return parsedData;
+        }
+        const totalShotCount = parsedData.shot_groups.reduce(
+          (total, group) => total + ((group && Array.isArray(group.shots)) ? group.shots.length : 0),
+          0
+        );
+        const gridModel = normalizeGridImageModelValue(node.data.gridModel);
+        const gridLayoutPref = node.data.gridLayout || 'auto';
+        const { gridSize } = resolveGridConfig(gridModel, gridLayoutPref, totalShotCount, false);
+        const maxGroupDuration = Number(
+          node.data.maxGroupDuration || parsedData.max_group_duration || 15
+        );
+        const packed = window.ShotGroupPacking.packParsedDataByGrid(
+          parsedData, gridSize, maxGroupDuration,
+        );
+        if (packed !== parsedData) {
+          const groupCount = packed.shot_groups.length;
+          console.info(`[幕分组] 已按 ${gridSize} 宫格、单幕总时长≤${maxGroupDuration}s 整理为 ${groupCount} 个幕，共 ${totalShotCount} 个分镜`);
+        }
+        return packed;
+      }
+
       // 将拆分结果物化为柱子、分镜组节点和分镜帧。
       // 提取为局部函数，供拆分幕、宫格生图、刷新恢复复用（幂等：跳过已存在节点）。
       async function applyParsedData(parsedData, opts) {
+        parsedData = packParsedDataForSelectedGrid(parsedData);
         opts = opts || {};
         const autoGenerateFrames = opts.autoGenerateFrames !== false;
         if (!parsedData || !parsedData.shot_groups || parsedData.shot_groups.length === 0) {
@@ -2051,6 +2079,7 @@
           // runGridFlow: 解析成功后的完整宫格流程（创建节点→生成分镜→收集参考图→宫格提交）。
           // 提取为局部 async 函数，供轮询 onComplete 和刷新恢复复用。
           async function runGridFlow(parsedData) {
+            parsedData = packParsedDataForSelectedGrid(parsedData);
             node.data.parsedData = parsedData;
             const groupCount = parsedData.shot_groups ? parsedData.shot_groups.length : 0;
             gridStatusEl.style.color = '#16a34a';

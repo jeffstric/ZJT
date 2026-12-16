@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from config.constant import ScriptSplitQcConstants
+from config.constant import ScriptSplitQcConstants, SpatialPromptConstants
 
 logger = logging.getLogger(__name__)
 
@@ -375,6 +375,20 @@ def run_rule_qc(
                 evidence=ofd[:60],
             ))
 
+        # 空间提示词（storyboard_spatial_prompt_plan.md P1）：新 schema 下每镜
+        # 必须输出非空 spatial_prompt——它是 3D 生成与构图派生的唯一空间意图
+        # 来源；为空则该镜 3D 任务无从生成、非 3D 生图也没有空间声明。
+        if SpatialPromptConstants.SPATIAL_PROMPT_ENABLED:
+            spatial_prompt = str(shot.get("spatial_prompt") or "").strip()
+            if not spatial_prompt:
+                issues.append(QcIssue(
+                    code="EMPTY_SPATIAL_PROMPT",
+                    severity="error",
+                    shot_ref=ref,
+                    field="spatial_prompt",
+                    message="空间提示词缺失：spatial_prompt 必须写机位/人物空间/背景等空间事实",
+                ))
+
         # difficulty
         diff = str(shot.get("difficulty") or "").strip()
         if diff and diff not in ("易", "中", "难"):
@@ -471,8 +485,15 @@ def run_rule_qc(
             ))
 
         # characters_present in opening frame
+        # 空间提示词模式：角色也可以在 spatial_prompt 里被点名（人物空间是它
+        # 的法定内容），点名检查以「首帧描述 + spatial_prompt」合并文本为准。
         chars = shot.get("characters_present") or []
-        if isinstance(chars, list) and ofd:
+        presence_texts = ofd
+        if SpatialPromptConstants.SPATIAL_PROMPT_ENABLED:
+            spatial_prompt_text = str(shot.get("spatial_prompt") or "").strip()
+            if spatial_prompt_text:
+                presence_texts = f"{ofd}\n{spatial_prompt_text}" if ofd else spatial_prompt_text
+        if isinstance(chars, list) and presence_texts:
             missing_names = []
             for c in chars:
                 character_id = ""
@@ -485,7 +506,7 @@ def run_rule_qc(
                 name = (name or character_names.get(character_id) or character_id).strip("【】")
                 if not name:
                     continue
-                if f"【【{name}】】" not in ofd:
+                if f"【【{name}】】" not in presence_texts:
                     missing_names.append(
                         f"{name}（{character_id}）" if character_id and character_id != name else name
                     )
@@ -505,14 +526,14 @@ def run_rule_qc(
         # 要么补 props_present，要么把标记从描述里去掉）。物化器另有 info 级
         # 文本兜底（spatial_materializer.backfill_props_present_from_text），
         # 本规则在前段把关、不依赖兜底。
-        if ofd:
+        if presence_texts:
             present_props = {
                 str(item or "").strip()
                 for item in (shot.get("props_present") or [])
                 if isinstance(item, (str, int))
             }
             missing_props = []
-            for raw_marker in _PROP_FRAME_MARK_RE.findall(ofd):
+            for raw_marker in _PROP_FRAME_MARK_RE.findall(presence_texts):
                 marker_name = str(raw_marker or "").strip()
                 if not marker_name or marker_name in missing_props:
                     continue
@@ -723,12 +744,9 @@ async def run_script_split_qc(
         })
         raise
 
-    # P0：规则有 error 则不必再花 LLM；规则通过时默认不强制 LLM（省算力）
-    # use_llm=True 且规则已通过时，可做轻量语义复核——P0 跳过以控成本
-    if use_llm and not report.passed:
-        # 可选：用 LLM 对 issues 做归纳，不改变 passed
-        pass
-
+    # P0：规则有 error 则不必再花 LLM；规则通过时默认不强制 LLM（省算力）。
+    # use_llm=True 的「LLM 语义复核」从未实现（原空分支已删，2026-12-11）：
+    # 传入的 use_llm 只记录进诊断日志，不改变本函数的纯规则行为。
     logger.info(
         "script_split_qc passed=%s errors=%s warnings=%s",
         report.passed,

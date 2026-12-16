@@ -35,7 +35,7 @@ def _register_enterprise_spatial_provider(monkeypatch):
 
     monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
     monkeypatch.setattr(license_runtime_module, "is_commercial_license_allowed", lambda: True)
-    from enterprise.services.storyboard_spatial.provider import (
+    from services.storyboard_spatial.commercial_provider import (
         EnterpriseStoryboardSpatialProvider,
     )
     from services.storyboard_spatial import provider as spatial_provider_module
@@ -943,6 +943,216 @@ def test_space_review_waits_for_the_next_tick(monkeypatch):
     saved_code = successes[0][0][2]["shot_groups"][0]["shots"][0]["three_scene_code"]
     assert "makeProp('南瓜灯', 0.42, 0.06" in saved_code
     assert "y: 0.56" in saved_code
+
+
+def _actor_fill_parsed():
+    return {
+        "characters": [{"id": "char_001", "name": "约瑟夫·斯坦杰逊"}],
+        "locations": [],
+        "props": [],
+        "spatial_world": {"space_units": []},
+        "shot_groups": [{"shots": [{
+            "shot_id": "s013",
+            "shot_type": "中景",
+            "location_id": "loc_hall",
+            "opening_frame_description": "【【约瑟夫·斯坦杰逊】】站在楼梯中段。",
+            "three_scene_code": "setCamera(0.4, 1.5, -0.6, 0.2, 1.3, 0.6, 45);",
+        }]}],
+    }
+
+
+def _review_pending_errors():
+    return [{
+        "code": "space_review_pending",
+        "severity": "info",
+        "message": "3D 空间已生成，下一轮对照实测坐标修订",
+        "_space_review": 1,
+        "_qc_round": 0,
+        "_call_failure_count": 0,
+        "_character_hard_round": 0,
+    }]
+
+
+def _actor_fill_task_and_segment(parsed, errors):
+    segment = ScriptSplitSegment(
+        task_id=91,
+        segment_index=1,
+        segment_id="seg_0001",
+        source_block_ids=["block_0001"],
+        source_content="短剧本",
+        status="failed",
+        parsed_result_json=parsed,
+        validation_errors=errors,
+    )
+    task = ScriptSplitTask(
+        id=91,
+        request_config={"enable_qc": False, "enable_director_stage": True},
+        accepted_registry_json={},
+        continuity_state_json={},
+        total_segment_count=1,
+        completed_segment_count=0,
+    )
+    return task, segment
+
+
+def _prepare_actor_fill_test(monkeypatch, task, segment, fill_llm, review_llm):
+    """补写/回看 tick 的最小夹具：两个 LLM 调用都拦下，检查点写回 segment。"""
+    fill_calls = []
+    review_calls = []
+    checkpoints = []
+
+    def fake_fill(_cfg, _task, digest, _request_timeout=None):
+        fill_calls.append(digest)
+        return fill_llm()
+
+    def fake_review(_cfg, _task, digest, _request_timeout=None):
+        review_calls.append(digest)
+        return review_llm()
+
+    def fake_checkpoint(_task_id, _segment_index, errors, parsed_result=None):
+        checkpoints.append((errors, parsed_result))
+        segment.validation_errors = errors
+        if parsed_result is not None:
+            segment.parsed_result_json = parsed_result
+
+    async def _no_reconcile(*args, **kwargs):
+        return None
+
+    def _forbid_parse(**kwargs):
+        raise AssertionError("补写/回看 tick 不应重新拆段")
+
+    monkeypatch.setattr(script_split_engine, "_call_actor_fill_llm", fake_fill)
+    monkeypatch.setattr(script_split_engine, "_call_space_review_llm", fake_review)
+    monkeypatch.setattr(script_split_engine, "_reconcile_desc_sides_logged", _no_reconcile)
+    _prepare_segment_generation_test(monkeypatch, task, segment)
+    monkeypatch.setattr(
+        script_split_engine.ScriptSplitSegmentModel,
+        "save_post_processing_checkpoint",
+        fake_checkpoint,
+    )
+    monkeypatch.setattr(script_parser, "parse_script_to_shots", _forbid_parse)
+    return fill_calls, review_calls, checkpoints
+
+
+def test_actor_fill_runs_before_space_review_and_waits_for_next_tick(monkeypatch):
+    """有候选时本 tick 只做一次定向补写并落 done 检查点；回看推到下一 tick。"""
+    task, segment = _actor_fill_task_and_segment(
+        _actor_fill_parsed(), _review_pending_errors(),
+    )
+    fill_calls, review_calls, checkpoints = _prepare_actor_fill_test(
+        monkeypatch, task, segment,
+        fill_llm=lambda: (
+            '{"characters":[{"name":"约瑟夫·斯坦杰逊","present":true,'
+            '"x":0.2,"z":1.5,"facing":180,"pose":1}]}'
+        ),
+        review_llm=lambda: '{"shots":[]}',
+    )
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert len(fill_calls) == 1
+    assert "【候选 1】角色「约瑟夫·斯坦杰逊」" in fill_calls[0]
+    assert review_calls == []
+    errors, filled = checkpoints[0]
+    # 回看 pending 原样保留，补写 done 追加在后面
+    assert [error.get("code") for error in errors] == [
+        "space_review_pending", "space_actor_fill_done",
+    ]
+    shot = filled["shot_groups"][0]["shots"][0]
+    assert "makeActor('约瑟夫·斯坦杰逊', 0.2, 1.5" in shot["three_scene_code"]
+    assert shot["location_diagnostics"][0]["code"] == "three_actor_fill_added"
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert len(fill_calls) == 1  # done 标记在，不重复付费
+    assert len(review_calls) == 1
+
+
+def test_actor_fill_skipped_without_candidates(monkeypatch):
+    """没有"提到但链上没有"的角色时零开销：本 tick 直接进回看。"""
+    parsed = _actor_fill_parsed()
+    parsed["shot_groups"][0]["shots"][0]["opening_frame_description"] = "门厅空无一人。"
+    task, segment = _actor_fill_task_and_segment(parsed, _review_pending_errors())
+    fill_calls, review_calls, _checkpoints = _prepare_actor_fill_test(
+        monkeypatch, task, segment,
+        fill_llm=lambda: '{"characters":[]}',
+        review_llm=lambda: '{"shots":[]}',
+    )
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert fill_calls == []
+    assert len(review_calls) == 1
+
+
+def test_actor_fill_fail_open_keeps_first_draft(monkeypatch):
+    """补写调用失败：保留第一稿 + failed 诊断 + 仍落 done，下一 tick 照常回看。"""
+    task, segment = _actor_fill_task_and_segment(
+        _actor_fill_parsed(), _review_pending_errors(),
+    )
+
+    def _boom():
+        raise RuntimeError("LLM 502")
+
+    fill_calls, review_calls, checkpoints = _prepare_actor_fill_test(
+        monkeypatch, task, segment, fill_llm=_boom, review_llm=lambda: '{"shots":[]}',
+    )
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert len(fill_calls) == 1 and review_calls == []
+    errors, filled = checkpoints[0]
+    assert any(error.get("code") == "space_actor_fill_done" for error in errors)
+    shot = filled["shot_groups"][0]["shots"][0]
+    assert "makeActor" not in shot["three_scene_code"]
+    assert shot["location_diagnostics"][0]["code"] == "three_actor_fill_failed"
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert len(fill_calls) == 1
+    assert len(review_calls) == 1
+
+
+def test_actor_fill_not_repeated_after_done(monkeypatch):
+    """done 标记已在检查点里（崩溃恢复/校验失败重入）时不再补写。"""
+    errors = _review_pending_errors() + [{
+        "code": "space_actor_fill_done",
+        "severity": "info",
+        "message": "3D 角色定向补写已落库",
+        "_space_actor_fill_done": 1,
+        "_qc_round": 0,
+        "_call_failure_count": 0,
+        "_character_hard_round": 0,
+    }]
+    task, segment = _actor_fill_task_and_segment(_actor_fill_parsed(), errors)
+    fill_calls, review_calls, _checkpoints = _prepare_actor_fill_test(
+        monkeypatch, task, segment,
+        fill_llm=lambda: '{"characters":[]}',
+        review_llm=lambda: '{"shots":[]}',
+    )
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert fill_calls == []
+    assert len(review_calls) == 1
+
+
+def test_actor_fill_skipped_when_commercial_entry_missing(monkeypatch):
+    """老商业包没有补写入口时整段跳过，流程与改动前一致。"""
+    task, segment = _actor_fill_task_and_segment(
+        _actor_fill_parsed(), _review_pending_errors(),
+    )
+    fill_calls, review_calls, _checkpoints = _prepare_actor_fill_test(
+        monkeypatch, task, segment,
+        fill_llm=lambda: '{"characters":[]}',
+        review_llm=lambda: '{"shots":[]}',
+    )
+    monkeypatch.setattr(script_split_engine, "_actor_fill_available", lambda: False)
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert fill_calls == []
+    assert len(review_calls) == 1
 
 
 def test_character_prompt_hard_gate_runs_when_qc_disabled_and_never_completes(monkeypatch):
@@ -2804,6 +3014,10 @@ def test_step_budget_constants_fit_within_worker_step_timeout():
         ScriptSplitConstants.SPACE_REVIEW_TIMEOUT_SECONDS + reserve
         < ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS
     )
+    assert (
+        ScriptSplitConstants.ACTOR_FILL_TIMEOUT_SECONDS + reserve
+        < ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS
+    )
 
 
 def test_step_budget_helpers_share_absolute_deadline():
@@ -2822,6 +3036,14 @@ def test_step_budget_helpers_share_absolute_deadline():
         )
         budget = script_split_engine._desc_reconcile_budget_seconds(deadline)
         assert 0 < budget <= ScriptSplitConstants.DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS
+        fill = script_split_engine._actor_fill_timeout_seconds(deadline)
+        assert fill == min(
+            ScriptSplitConstants.ACTOR_FILL_TIMEOUT_SECONDS,
+            ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS
+            - ScriptSplitConstants.DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS
+            - ScriptSplitConstants.SEGMENT_STORE_QC_RESERVE_SECONDS
+            - ScriptSplitConstants.WORKER_STEP_BUDGET_MARGIN_SECONDS,
+        )
         qc = script_split_engine._qc_timeout_seconds(deadline)
         assert 0 < qc <= (
             ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS
@@ -2831,10 +3053,14 @@ def test_step_budget_helpers_share_absolute_deadline():
         exhausted = loop.time() - 1
         assert script_split_engine._review_timeout_seconds(exhausted) <= 0
         assert script_split_engine._desc_reconcile_budget_seconds(exhausted) <= 0
+        assert script_split_engine._actor_fill_timeout_seconds(exhausted) <= 0
         assert script_split_engine._qc_timeout_seconds(exhausted) == 1.0
         # 无 deadline（旧调用方/测试）：维持旧常量行为
         assert script_split_engine._review_timeout_seconds(None) == (
             ScriptSplitConstants.SPACE_REVIEW_TIMEOUT_SECONDS
+        )
+        assert script_split_engine._actor_fill_timeout_seconds(None) == (
+            ScriptSplitConstants.ACTOR_FILL_TIMEOUT_SECONDS
         )
         assert script_split_engine._qc_timeout_seconds(None) == (
             ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS
@@ -2854,7 +3080,7 @@ def test_reconcile_desc_sides_skipped_when_step_budget_exhausted(monkeypatch):
 
     # desc_side_reconciler 已迁 enterprise 包：引擎经门面 Provider 委托，
     # Provider 每次从子模块读属性，patch 打在子模块上才能拦截。
-    import enterprise.services.storyboard_spatial.desc_side_reconciler as _reconciler_mod
+    import services.storyboard_spatial.desc_side_reconciler as _reconciler_mod
     monkeypatch.setattr(
         _reconciler_mod, "reconcile_desc_sides", fake_reconcile,
     )
@@ -3066,3 +3292,135 @@ def test_space_review_failure_marks_done_and_is_not_retried(monkeypatch):
     asyncio.run(script_split_engine.step_generate_segment(task))
     assert len(review_calls) == 1
     assert len(store_calls) == 2
+
+
+def _space_review_done_segment(attempt_count=3, qc_round=1):
+    """构造「回看已完成 + 已发生 qc_round 轮质检」的失败检查点。"""
+    return ScriptSplitSegment(
+        task_id=91,
+        segment_index=1,
+        segment_id="seg_0001",
+        source_block_ids=["block_0001"],
+        source_content="短剧本",
+        attempt_count=attempt_count,
+        validation_errors=[
+            {
+                "code": "DIALOGUE_NOT_IN_VIDEO_PROMPT",
+                "severity": "error",
+                "message": "视频提示词缺少完整台词",
+                "_qc_round": qc_round,
+                "_call_failure_count": 0,
+                "_character_hard_round": 0,
+            },
+            {
+                "code": "space_review_done",
+                "severity": "info",
+                "_space_review_done": 1,
+                "_qc_round": 0,
+                "_call_failure_count": 0,
+                "_character_hard_round": 0,
+            },
+        ],
+        parsed_result_json=_review_parsed(),
+    )
+
+
+def test_space_review_done_branch_preserves_qc_round_counter(monkeypatch):
+    """回归 2026-12-11 任务 345 事故：done 恢复分支必须传持久化 qc_rounds。
+
+    写死 0 时 _store_parsed_segment 落库的 _qc_round 永远是 1，既到不了
+    qc_max_rounds（强制接纳）也到不了 SEGMENT_MAX_RETRIES（_call_failure_count
+    恒为 0），段保持 failed 被每个 tick 重新领取并重复付费 LLM 调用——线上单段
+    重试 8397 次、烧掉 2992 算力。
+    """
+    segment = _space_review_done_segment(attempt_count=3, qc_round=1)
+    task = _review_task()
+    store_calls = []
+
+    async def fake_reconcile(*_args, **_kwargs):
+        return None
+
+    async def fake_store(**kwargs):
+        store_calls.append(kwargs)
+
+    _prepare_segment_generation_test(monkeypatch, task, segment)
+    monkeypatch.setattr(
+        script_split_engine, "_reconcile_desc_sides_logged", fake_reconcile,
+    )
+    monkeypatch.setattr(script_split_engine, "_store_parsed_segment", fake_store)
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert len(store_calls) == 1
+    # 关键断言：传入的是持久化轮次，不是硬编码 0
+    assert store_calls[0]["qc_rounds"] == 1
+    assert store_calls[0]["call_failure_count"] == 0
+
+
+def test_segment_attempt_hard_limit_pauses_before_any_llm_call(monkeypatch):
+    """纵深防御：attempt_count 触顶必须在任何付费 LLM 调用前暂停。"""
+    limit = ScriptSplitConstants.SEGMENT_ATTEMPT_HARD_LIMIT
+    segment = _space_review_done_segment(attempt_count=limit)
+    task = _review_task()
+    paid_calls = []
+
+    async def fake_parse(**_kwargs):
+        paid_calls.append("parse")
+        return _review_parsed()
+
+    def fake_review(*_args, **_kwargs):
+        paid_calls.append("review")
+        return "{}"
+
+    async def fake_reconcile(*_args, **_kwargs):
+        paid_calls.append("reconcile")
+
+    async def fake_store(**_kwargs):
+        paid_calls.append("store")
+
+    monkeypatch.setattr(script_parser, "parse_script_to_shots", fake_parse)
+    monkeypatch.setattr(script_split_engine, "_call_space_review_llm", fake_review)
+    _prepare_segment_generation_test(monkeypatch, task, segment)
+    monkeypatch.setattr(
+        script_split_engine, "_reconcile_desc_sides_logged", fake_reconcile,
+    )
+    monkeypatch.setattr(script_split_engine, "_store_parsed_segment", fake_store)
+
+    with pytest.raises(script_split_engine.TaskPaused) as exc:
+        asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert exc.value.code == ScriptSplitConstants.ERROR_SEGMENT_ATTEMPT_LIMIT
+    # 零付费调用：守卫必须发生在 parse / 回看 / 校对 / 落库之前
+    assert paid_calls == []
+
+
+def test_segment_attempt_below_hard_limit_still_runs(monkeypatch):
+    """硬上界不能误伤正常重试：未触顶时照常推进。"""
+    limit = ScriptSplitConstants.SEGMENT_ATTEMPT_HARD_LIMIT
+    segment = _space_review_done_segment(attempt_count=limit - 1)
+    task = _review_task()
+    store_calls = []
+
+    async def fake_reconcile(*_args, **_kwargs):
+        return None
+
+    async def fake_store(**kwargs):
+        store_calls.append(kwargs)
+
+    _prepare_segment_generation_test(monkeypatch, task, segment)
+    monkeypatch.setattr(
+        script_split_engine, "_reconcile_desc_sides_logged", fake_reconcile,
+    )
+    monkeypatch.setattr(script_split_engine, "_store_parsed_segment", fake_store)
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert len(store_calls) == 1
+
+
+def test_segment_attempt_limit_blocks_blind_resume():
+    """触顶暂停后 resume 必须走 force：attempt_count 不归零，盲目重跑只会再触顶。"""
+    assert (
+        ScriptSplitConstants.ERROR_SEGMENT_ATTEMPT_LIMIT
+        in ScriptSplitConstants.RESUME_BLOCKED_ERROR_CODES
+    )

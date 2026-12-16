@@ -621,11 +621,11 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'quick_config': True
     },
 
-    # ==================== AutoDL.Art ComfyUI 工作流配置 ====================
+    # ==================== AutoDL.Art 共享配置（H3 工作流 / Wan3.0 转发） ====================
     {
         'key': 'autodl.api_key',
         'value_type': 'string',
-        'description': 'AutoDL.Art ComfyUI API Token（H3 多图多音频生视频等；获取：autodl.art 令牌管理 https://www.autodl.art/large-model/tokens 创建令牌，分组必须选 ComfyUI）',
+        'description': 'AutoDL.Art API Token（H3 工作流与模型广场特惠（Autodl.Wan3.0）共用；获取：autodl.art 令牌管理 https://www.autodl.art/large-model/tokens；H3 ComfyUI 工作流要求 ComfyUI 分组，非 AutoDL Pro）',
         'editable': True,
         'is_sensitive': True,
         'quick_config': True,
@@ -1324,13 +1324,13 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'quick_config': True
     },
 
-    # ==================== Wan3.0 视频模型配置 ====================
+    # ==================== Wan3.0 / HappyWan 视频模型配置 ====================
     # 说明：workspace_id 通常无需填写——llm.qwen.base_url 填密钥弹窗中的 API Host
     # （如 https://llm-xxx.cn-beijing.maas.aliyuncs.com）时，驱动会自动解析出业务空间 ID 和地域
     {
         'key': 'wan3.workspace_id',
         'value_type': 'string',
-        'description': '阿里云百炼业务空间 ID（wan3.0 视频模型，可留空：llm.qwen.base_url 填 API Host 时自动解析；手动填写时取 API Host 第一个点号前的部分）',
+        'description': '阿里云百炼业务空间 ID（Wan3.0 / HappyWan 视频模型，可留空：llm.qwen.base_url 填 API Host 时自动解析；手动填写时取 API Host 第一个点号前的部分）',
         'editable': True,
         'is_sensitive': False,
         'quick_config': True
@@ -1338,7 +1338,7 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
     {
         'key': 'wan3.endpoint_region',
         'value_type': 'string',
-        'description': '阿里云百炼业务空间地域（默认 cn-beijing，可选 ap-southeast-1 / ap-northeast-1 / eu-central-1 / us-east-1）',
+        'description': '阿里云百炼业务空间地域（默认 cn-beijing，可选 ap-southeast-1 / ap-northeast-1 / eu-central-1 / us-east-1 / cn-hongkong）',
         'editable': True,
         'is_sensitive': False,
         'quick_config': False
@@ -1430,7 +1430,7 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
     {
         'key': 'llm.vllm.base_url',
         'value_type': 'string',
-        'description': 'vLLM 服务地址（默认 http://localhost:8001，8000 为主服务端口）',
+        'description': 'vLLM 服务地址（默认 http://vllm-host:8000 为占位，部署时须改为实际 vLLM 地址；本机自建需错开主服务 8000 端口）',
         'editable': True,
         'is_sensitive': False,
         'quick_config': True

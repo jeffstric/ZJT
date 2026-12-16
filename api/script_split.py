@@ -311,11 +311,14 @@ async def _resume_task_from_checkpoint(task, auth_token: Optional[str] = None) -
     if (
         task.status == ScriptSplitConstants.STATUS_PAUSED
         and target_status == ScriptSplitConstants.STATUS_GENERATING
-        and not preserve_exhausted_budget
     ):
+        # 逐段判定（见 reset_retry_budget）：无候选的未完成段全部开启新周期，有
+        # 候选的耗尽段保留计数。此前只重置第一个未完成段，并行耗尽时排在其后的
+        # 段恢复后零调用直接再次 paused。
         await asyncio.to_thread(
             ScriptSplitSegmentModel.reset_retry_budget,
             task.id,
+            preserve_exhausted_budget,
         )
     if target_status == ScriptSplitConstants.STATUS_QUEUED:
         # 显式恢复视为新的规划重试周期：清掉 request_config 中的规划检查点，

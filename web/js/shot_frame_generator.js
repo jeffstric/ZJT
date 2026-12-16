@@ -122,9 +122,14 @@ async function collectShotFrameRefImages(node, options) {
   }
 
   // 3. 添加场景参考图（从 node.data.refScene + state.worldLocations 获取）
-  if (node.data.refScene && node.data.refScene.id) {
-    const loc = (state.worldLocations || []).find(l => l.id === node.data.refScene.id);
-    const mainRefImage = (loc && loc.reference_image) || node.data.refScene.pic || '';
+  const _shotRefsLib = window.ShotFrameRefs || {};
+  const refScene = node.data.refScene || {};
+  if (refScene.id || refScene.name) {
+    // id 可能 number/string 混存，统一字符串比较；id 缺失时按名称兜底
+    const loc = (state.worldLocations || []).find(l =>
+      (_shotRefsLib.sameId && _shotRefsLib.sameId(l.id, refScene.id))
+      || (refScene.name && l.name === refScene.name));
+    const mainRefImage = (loc && loc.reference_image) || refScene.pic || '';
     const sceneRefUrl = node.data.selectedSceneRefUrl || mainRefImage;
     if (sceneRefUrl) {
       referenceImageUrls.push(sceneRefUrl);
@@ -139,8 +144,11 @@ async function collectShotFrameRefImages(node, options) {
   // 4. 添加道具参考图（从 node.data.refProps + state.worldProps 获取）
   const refProps = node.data.refProps || [];
   for (const refProp of refProps) {
-    const propDbId = refProp.props_db_id || refProp.id;
-    const worldProp = (state.worldProps || []).find(p => p.id === propDbId);
+    // db id / 脚本 id 可能 number/string 混存，统一字符串比较；再按名称兜底
+    const worldProp = (state.worldProps || []).find(p =>
+      (_shotRefsLib.sameId && _shotRefsLib.sameId(p.id, refProp.props_db_id))
+      || (_shotRefsLib.sameId && _shotRefsLib.sameId(p.id, refProp.id))
+      || (refProp.name && p.name === refProp.name));
     const refImage = (worldProp && worldProp.reference_image) || refProp.reference_image || '';
     if (refImage) {
       referenceImageUrls.push(refImage);
@@ -465,7 +473,18 @@ async function generateShotFrameImage(nodeId, node){
         if(typeof node.notifyNewImages === 'function' && createdImageNodeIds.length > 0){
           node.notifyNewImages(createdImageNodeIds);
         }
-        
+
+        // 分镜图生成成功后自动跟随创建导演台节点（不打开编辑器）：
+        // 分镜帧携带 3D 空间数据（分镜级代码或布景世界）且尚未关联导演台时，
+        // 与分镜图一并落画布，保证 3D 场景/人偶可追溯（幂等：已关联不重建）
+        if (typeof window.createDirectorStageFromShotFrame === 'function'
+            && typeof window.shotFrameHasSpatialCode === 'function'
+            && window.shotFrameHasSpatialCode(node)
+            && !(typeof window.shotFrameDirectorLinked === 'function'
+                 && window.shotFrameDirectorLinked(node))) {
+          window.createDirectorStageFromShotFrame(node.id, { open: false });
+        }
+
         generateBtn.disabled = false;
         generateBtn.textContent = '生成分镜图';
         showToast(`分镜图生成成功！已创建 ${imageUrls.length} 个图片节点`, 'success');

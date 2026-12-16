@@ -614,6 +614,39 @@
             仅支持<span style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; font-weight: bold;">商业版本</span> 智剧通 可以选择服务商
           </div>
 
+          <!-- 自动替换实现方价格差异上限（用户级开关） -->
+          <div class="settings-item" style="margin-bottom: 24px; padding: 12px 14px; background: rgba(0,0,0,0.03); border-radius: 6px;">
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 500; color: var(--text);">
+              <input
+                type="checkbox"
+                v-model="retryPriceToleranceEnabled"
+                :disabled="isCommunityEdition || retryPriceToleranceSaving"
+                @change="handleRetryPriceToleranceChange"
+              >
+              限制自动替换供应商的价格差异
+            </label>
+            <div v-if="retryPriceToleranceEnabled" style="margin-top: 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <span style="font-size: 13px; color: var(--muted);">替换后的供应商价格最多比原供应商贵</span>
+              <input
+                type="number"
+                class="input"
+                style="width: 100px;"
+                min="100"
+                step="10"
+                placeholder="130"
+                v-model.number="retryPriceToleranceThreshold"
+                :disabled="isCommunityEdition || retryPriceToleranceSaving"
+                @change="handleRetryPriceToleranceChange"
+              >
+              <span style="font-size: 13px; color: var(--muted);">%（100% = 最多贵一倍）</span>
+            </div>
+            <p class="settings-lock-hint" style="margin-top: 8px;">
+              开启后，供应商失败自动替换时只选择价格差异不超出的候选，超出差异的供应商将被跳过
+              （价格以任务提交时实际使用的供应商为基准，多轮替换也不会越换越贵）。
+              关闭时不限制价格差异。
+            </p>
+          </div>
+
           <div v-if="Object.keys(availableImplementations).length === 0" style="text-align: center; color: var(--muted); padding: 20px;">
             暂无可配置的任务类型
           </div>

@@ -67,16 +67,45 @@ describe('故事板3D空间→导演台：重放与映射（行为）', () => {
     expect(ctx.errors).toEqual([]);
   });
 
-  it('startScene 清空旧序列实体；异常代码收集不中断', () => {
+  it('startScene 清空旧序列实体；语法异常收集不中断', () => {
     const { createRecorderContext, runRecorderCode } = window.__dsFromSbInternals;
     const { ctx, helpers } = createRecorderContext();
     runRecorderCode(ctx, helpers, "makeActor('A', 1, 1);", 'S1');
     runRecorderCode(ctx, helpers, "startScene('新场景');\nmakeActor('B', 2, 2);", 'S2');
     expect(ctx.actors['A']).toBeUndefined();
     expect(ctx.actors['B']).toEqual({ name: 'B', x: 2, z: 2, facing: 0 });
-    runRecorderCode(ctx, helpers, "moveActor('不存在', 0, 0);", 'S3');
+    // moveActor 引用未 make 的角色：隐式创建（与 spatial_3d_preview.js 同语义），
+    // 不再抛错中断整段代码——否则异常点之后的 setCamera 不执行、机位停摆上一镜
+    runRecorderCode(ctx, helpers, "moveActor('不存在', 3, 3, {facing: 90});\nsetCamera(0, 1.5, 2, 0, 1, 0, 45);", 'S3');
+    expect(ctx.actors['不存在']).toMatchObject({ x: 3, z: 3, facing: 90 });
+    expect(ctx.camera).toMatchObject({ fov: 45 });
+    expect(ctx.errors).toHaveLength(0);
+    expect(ctx.replayWarnings).toHaveLength(1);
+    // 真正的语法错误仍收集、不中断后续调用
+    runRecorderCode(ctx, helpers, "makeActor('C'", 'S4');
     expect(ctx.errors).toHaveLength(1);
-    expect(ctx.errors[0].shot).toBe('S3');
+    expect(ctx.errors[0].shot).toBe('S4');
+  });
+
+  it('真机复现（world3 第2集分镜4）：布景世界无人偶、分镜直接 moveActor + setCamera', () => {
+    const { createRecorderContext, runRecorderCode } = window.__dsFromSbInternals;
+    const { ctx, helpers } = createRecorderContext();
+    // 布景世界（无 makeActor）
+    runRecorderCode(ctx, helpers, "startScene('废弃公寓502室');\nmakeStage('客厅地面', 4.0, 3.2, 0, 0);", '布景世界');
+    // 分镜1-3 只有 setCamera
+    runRecorderCode(ctx, helpers, 'setCamera(0.6, 1.45, -1.3, 0.0, 1.0, 1.4, 45);', '分镜1');
+    runRecorderCode(ctx, helpers, 'setCamera(1.05, 1.45, -0.6, 1.98, 1.3, 0.3, 40);', '分镜2');
+    runRecorderCode(ctx, helpers, 'setCamera(0.05, 1.05, -1.15, 0.3, 0.12, 0.9, 45);', '分镜3');
+    // 分镜4：moveActor 引用未创建的程野 + 本镜机位
+    runRecorderCode(ctx, helpers,
+      "moveActor('程野', -1.4, 1.1, {facing: 0, pose: 0.8});\nsetCamera(0, 1.5, 1.1, -1.4, 1.2, 1.05, 45);", '分镜4');
+    // 修复后：程野按移动位置补建、本镜机位生效（不再停摆分镜3 的机位）
+    expect(ctx.actors['程野']).toMatchObject({ x: -1.4, z: 1.1, facing: 0 });
+    expect(ctx.camera).toEqual({
+      eye: [0, 1.5, 1.1], target: [-1.4, 1.2, 1.05], fov: 45,
+    });
+    expect(ctx.errors).toHaveLength(0);
+    expect(ctx.replayWarnings).toHaveLength(1);
   });
 
   it('makeStage 记录完整体块几何（宽/深/高/底面离地/颜色），供导演台只读渲染', () => {
@@ -246,6 +275,7 @@ describe('故事板3D空间→导演台：接线（源码断言）', () => {
       expect(src).toContain('"shot_frame_open_director_btn"');
       expect(src).toContain('"director_stage_from_sb_no_data"');
       expect(src).toContain('"director_stage_from_sb_skipped"');
+      expect(src).toContain('"director_stage_from_sb_world_only"');
     }
   });
 
@@ -324,5 +354,136 @@ describe('导演台编辑器：对话改机位（接线层源码断言）', () =
   it('CSS：对话条与提示样式', () => {
     expect(cssSrc).toContain('.ds-chatbar');
     expect(cssSrc).toContain('.ds-chat-note.is-error');
+  });
+});
+
+describe('只有布景世界的分镜（场景级 3D）→ 导演台（2026-12-10 修复）', () => {
+  it('shotFrameHasSpatialCode：布景世界也算 3D 数据（按钮不再消失）', () => {
+    expect(window.shotFrameHasSpatialCode(
+      { data: { shotJson: { three_scene_world: "startScene('x');" } } })).toBe(true);
+    expect(window.shotFrameHasSpatialCode(
+      { data: { shotJson: { three_scene_code: 'setCamera(0,1,5,0,1,0,50);' } } })).toBe(true);
+    expect(window.shotFrameHasSpatialCode({ data: { shotJson: {} } })).toBe(false);
+    expect(window.shotFrameHasSpatialCode(null)).toBe(false);
+  });
+
+  it('replayShotSpatialChain：world-only 帧也能重放（体块有、人偶空）', () => {
+    const f1 = makeFrame(1, 1, '', false);
+    f1.data.shotJson.three_scene_world = "startScene('审讯室');\nmakeStage('地面', 3.5, 4.0, 0, 0);";
+    globalThis.state = { nodes: [f1] };
+    const rec = window.__dsFromSbInternals.replayShotSpatialChain(f1);
+    expect(rec).not.toBeNull();
+    expect(rec.worldReplayed).toBe(true);
+    expect(Object.keys(rec.ctx.stages)).toEqual(['地面']);
+    expect(rec.ctx.actors).toEqual({});
+    expect(rec.ctx.errors).toEqual([]);
+  });
+
+  it('链中 world-only 帧不阻断带 code 帧的增量重放', () => {
+    const f1 = makeFrame(1, 1, '', true);
+    f1.data.shotJson.three_scene_world = "startScene('大厅');";
+    const f2 = makeFrame(2, 2, "makeActor('苏敏', 1, 1);\nsetCamera(0, 1.5, 2, 0, 1, 0, 45);", false);
+    f2.data.shotJson.three_scene_world = "startScene('大厅');";
+    globalThis.state = { nodes: [f1, f2] };
+    const rec = window.__dsFromSbInternals.replayShotSpatialChain(f2);
+    expect(rec.ctx.actors['苏敏']).toMatchObject({ x: 1, z: 1 });
+    expect(rec.ctx.camera.fov).toBe(45);
+    expect(rec.ctx.errors).toEqual([]);
+  });
+
+  it('createDirectorStageFromShotFrame：创建+关联+幂等，open 控制编辑器', () => {
+    const created = [];
+    window.createDirectorStageNode = (opts) => {
+      const id = 900 + created.length + 1;
+      created.push(opts);
+      globalThis.state.nodes.push({ id, type: 'director_stage', x: opts.x, y: opts.y, data: {} });
+      return id;
+    };
+    let openedWith = null;
+    window.DirectorStageEditor = { open: (id) => { openedWith = id; } };
+    window.showToast = () => {};
+    const f = makeFrame(1, 1, '', true);
+    f.x = 100; f.y = 50;
+    f.data.shotJson.three_scene_world = "startScene('审讯室');\nmakeStage('地面', 3.5, 4.0, 0, 0);";
+    globalThis.state = { nodes: [f], connections: [], nextConnId: 1 };
+
+    const id1 = window.createDirectorStageFromShotFrame(f.id, { open: false });
+    expect(id1).toBe(901);
+    expect(openedWith).toBeNull();            // 自动跟随：不打开编辑器
+    expect(f.data.directorStageNodeId).toBe(901);
+    expect(globalThis.state.connections).toEqual([{ id: 1, from: f.id, to: 901 }]);
+    // 幂等：已关联不重复创建
+    expect(window.createDirectorStageFromShotFrame(f.id, { open: false })).toBe(901);
+    expect(created).toHaveLength(1);
+    // open=true 打开编辑器
+    window.createDirectorStageFromShotFrame(f.id, { open: true });
+    expect(openedWith).toBe(901);
+  });
+
+  it('分镜图生成成功后自动跟随创建导演台（生成器接线）', () => {
+    const genSrc = readSource('web/js/shot_frame_generator.js');
+    expect(genSrc).toContain('createDirectorStageFromShotFrame(node.id, { open: false })');
+    expect(genSrc).toContain('shotFrameHasSpatialCode(node)');
+    expect(genSrc).toContain('shotFrameDirectorLinked(node)');
+  });
+
+  it('autoCreateDirectorStagesForConvertedCanvas：标记一次性消费、幂等跳过已关联', () => {
+    const created = [];
+    window.createDirectorStageNode = (opts) => {
+      const id = 900 + created.length + 1;
+      created.push(opts);
+      globalThis.state.nodes.push({ id, type: 'director_stage', x: opts.x, y: opts.y, data: {} });
+      return id;
+    };
+    window.showToast = () => {};
+    const f1 = makeFrame(1, 1, '', true);
+    f1.data.shotJson.three_scene_world = "startScene('甲板');";
+    f1.data.shotJson.auto_director_stage = true;
+    f1.data.directorStageNodeId = 777;   // 已关联（幂等不重建）
+    globalThis.state.nodes.push({ id: 777, type: 'director_stage', data: {} });
+    const f2 = makeFrame(2, 2, '', false);   // 无标记无 3D
+    const f3 = makeFrame(3, 3, '', true);
+    f3.data.shotJson.three_scene_world = "startScene('审讯室');";
+    f3.data.shotJson.auto_director_stage = true;
+    globalThis.state = { nodes: [f1, f2, f3], connections: [], nextConnId: 1 };
+    // 重新注册 777（state 被整体替换）
+    globalThis.state.nodes.push({ id: 777, type: 'director_stage', data: {} });
+
+    expect(window.autoCreateDirectorStagesForConvertedCanvas()).toBe(1);
+    expect(created).toHaveLength(1);
+    expect(f3.data.directorStageNodeId).toBe(901);
+    // 标记一次性消费：创建与否都被清除
+    expect(f1.data.shotJson.auto_director_stage).toBe(false);
+    expect(f3.data.shotJson.auto_director_stage).toBe(false);
+    expect(globalThis.state.connections).toEqual([{ id: 1, from: f3.id, to: 901 }]);
+    // 再次调用：标记已清，不再创建（用户删除导演台后不会被重新补建）
+    expect(window.autoCreateDirectorStagesForConvertedCanvas()).toBe(0);
+    expect(created).toHaveLength(1);
+  });
+
+  it('loadWorkflow 恢复完成后调用自动跟随（workflow.js 接线）', () => {
+    const wfSrc = readSource('web/js/workflow.js');
+    expect(wfSrc).toContain('autoCreateDirectorStagesForConvertedCanvas()');
+    expect(wfSrc).toContain('自动跟随创建导演台节点');
+  });
+
+  it('moveActor/moveProp 隐式创建语义与故事板预览同步（两侧都必须隐式创建）', () => {
+    const previewSrc = readSource('web/js/storyboard/spatial_3d_preview.js');
+    const convSrc = readSource('web/js/director_stage_from_storyboard.js');
+    // 预览侧：隐式创建（2026-12-09 修复机位停摆时引入）
+    expect(previewSrc).toContain('已隐式创建');
+    // 导演台侧：同语义（2026-12-10 修复与预览不一致）
+    expect(convSrc).toContain('已隐式创建');
+    // 两侧都不允许 moveActor 对缺失实体抛错中断
+    expect(convSrc).not.toContain("throw new Error('moveActor");
+    expect(previewSrc).not.toContain("throw new Error('moveActor");
+  });
+
+  it('i18n：隐式创建提示双语文案齐全', () => {
+    const zh = readSource('web/i18n/locales/zh-CN/video_workflow.json');
+    const en = readSource('web/i18n/locales/en/video_workflow.json');
+    for (const src of [zh, en]) {
+      expect(src).toContain('"director_stage_from_sb_implicit_create"');
+    }
   });
 });

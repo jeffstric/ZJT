@@ -15,8 +15,10 @@ Storyboard ↔ Video Workflow 互转 API - 故事板与工作流画布内容互�
 import asyncio
 import json
 import logging
+import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import unquote, urlparse
 
 from fastapi import APIRouter, Request, Header
 from fastapi.responses import JSONResponse
@@ -30,7 +32,12 @@ from api.storyboard import (
     _compact_join,
 )
 from services.storyboard_reference_prompt_service import normalize_character_mention_tokens
-from config.constant import Edition, Action
+from config.constant import (
+    Edition,
+    Action,
+    GridConfig,
+    StoryboardConversionConstants,
+)
 from config.unified_config import SceneVideoType
 from model.storyboard import (
     StoryboardModel,
@@ -48,6 +55,7 @@ from model.video_workflow import VideoWorkflowModel
 from model.character import CharacterModel
 from model.world import WorldModel
 from model.script import ScriptModel
+from model.media_file_mapping import MediaFileMappingModel
 from services.storyboard_spatial import (
     aspect_from_ratio,
     is_available as is_spatial_available,
@@ -55,6 +63,7 @@ from services.storyboard_spatial import (
     normalize_three_scene_code,
     repair_code_sequence,
 )
+from utils.cdn_util import CDNUtil
 from utils.resource_access import (
     ensure_resource_access,
     ensure_world_access,
@@ -141,6 +150,93 @@ def _relativize_asset_url(url: Any) -> str:
     text = str(url or '').strip()
     m = _LOCAL_ABS_URL_RE.match(text)
     return m.group(1) if m else text
+
+
+def _lookup_media_mapping(local_path: str):
+    """按本地相对路径取已上传 CDN 的映射（无映射/无 cloud_path 返回 None）。
+
+    口径与 server.py 的 cdn_redirect_middleware 完全一致（同一个
+    local_path_hash + status='active' 查询），保证只有「302 重签名一定
+    能命中」的地址才被改写成站内相对路径。
+    """
+    if not local_path:
+        return None
+    mapping = MediaFileMappingModel.get_by_local_path_hash(
+        MediaFileMappingModel._compute_local_path_hash(local_path)
+    )
+    return mapping if mapping and mapping.cloud_path else None
+
+
+def _normalize_own_cdn_asset_url(url: Any) -> Tuple[str, Optional[int]]:
+    """自有 CDN 绝对地址 → (站内相对路径, media_mapping_id)。
+
+    私有 bucket 的签名 URL 只有 28 小时有效期（utils/cdn_util.py 的
+    expires=100800），画布节点里存的就是这种带 e/token 的地址，原样落库后
+    过期即 401，而且绝对地址绕过了 cdn_redirect_middleware（只处理
+    /upload/ 相对路径）。改存站内相对路径后，每次请求都由中间件查映射重新
+    签名后 302，天然不过期。
+
+    非自有 CDN 地址、查不到映射（文件没上传 CDN / 映射已删）时原样返回，
+    绝不把可用地址改成 404。查询异常同样降级原样返回，不阻断转换。
+    """
+    text = str(url or '').strip()
+    if not text.startswith(('http://', 'https://')):
+        return text, None
+    try:
+        if not CDNUtil.is_cdn_url(text):
+            return text, None
+        local_path = unquote(urlparse(text).path).lstrip('/')
+        mapping = _lookup_media_mapping(local_path)
+        # 落库值取映射里的 local_path（而非请求路径），避免把 .. 之类的
+        # 用户可控路径写进资产表；中间件只对 /upload/ 前缀做重定向。
+        if not mapping or not str(mapping.local_path or '').startswith('upload/'):
+            logger.warning(f"[storyboard-conversion] 自有 CDN 地址无有效映射，保持原样: {text[:120]}")
+            return text, None
+        return '/' + str(mapping.local_path).lstrip('/'), mapping.id
+    except Exception as e:
+        logger.warning(f"[storyboard-conversion] 归一化自有 CDN 地址失败，保持原样: {e}")
+        return text, None
+
+
+def _resolve_asset_url_and_mapping(url: Any) -> Tuple[str, Optional[int]]:
+    """落库前统一取 (result_url, media_mapping_id)。
+
+    自有 CDN 绝对地址走 _normalize_own_cdn_asset_url；已是站内相对路径的
+    只补查映射 id（用于回填 media_mapping_id）；其余原样返回。
+    """
+    text, mapping_id = _normalize_own_cdn_asset_url(url)
+    if mapping_id is None and text.startswith('/upload/'):
+        try:
+            mapping = _lookup_media_mapping(text.lstrip('/'))
+            mapping_id = mapping.id if mapping else None
+        except Exception as e:
+            logger.warning(f"[storyboard-conversion] 查询媒体映射失败，media_mapping_id 留空: {e}")
+    return text, mapping_id
+
+
+def _normalize_asset_urls(urls: Any, with_mapping: bool = False) -> Tuple[List[str], List[Optional[int]]]:
+    """批量归一化资产 URL：去空、按归一化后的地址去重（保序）。
+
+    同一张图在画布不同槽位可能带着不同签名串，归一化后会变成同一个相对
+    路径，必须去重，否则落库会出现完全相同的重复资产。
+
+    with_mapping=True 时逐个补查 media_mapping_id（落库用）；比对口径
+    只需要地址本身，默认不查库。
+    """
+    normalized: List[str] = []
+    mapping_ids: List[Optional[int]] = []
+    seen = set()
+    for url in urls or []:
+        if with_mapping:
+            text, mapping_id = _resolve_asset_url_and_mapping(url)
+        else:
+            text, mapping_id = _normalize_own_cdn_asset_url(url)
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        normalized.append(text)
+        mapping_ids.append(mapping_id)
+    return normalized, mapping_ids
 
 
 def _collect_frames_from_workflow(workflow_data: Dict) -> Tuple[List[Dict], Dict, Dict[Any, List[str]], Dict[Any, List[str]]]:
@@ -363,11 +459,23 @@ def _build_parsed_data_from_frames(
                         frame_assets['videos'].append(url)
             assets[key] = frame_assets
         if shots:
-            shot_groups.append({
-                'group_id': group.get('group_id') or '',
-                'group_name': group.get('group_name') or '',
-                'shots': shots,
-            })
+            # 一个画布幕可能合并了多个原故事板 act。反向转换时按镜头上的
+            # sb_act_name 连续段拆开，恢复原 act_name；普通画布镜头没有该
+            # 标记，仍沿用画布幕名，保持原有行为。
+            current_group: Optional[Dict] = None
+            for shot in shots:
+                source_act = str(shot.get('sb_act_name') or '').strip()
+                act_name = source_act or str(group.get('group_name') or '')
+                if current_group is None or current_group['group_name'] != act_name:
+                    current_group = {
+                        'group_id': group.get('group_id') or '',
+                        'group_name': act_name,
+                        'shots': [],
+                    }
+                    if source_act:
+                        current_group['act_title'] = source_act
+                    shot_groups.append(current_group)
+                current_group['shots'].append(shot)
 
     parsed_data = {
         'characters': characters,
@@ -426,22 +534,41 @@ def _create_scenes_with_assets(
 
         frame_assets = assets.get(key) or {}
         image_candidates = frame_assets.get('image_candidates') or []
-        # 选中首帧 = 画布选中态（候选首位）；不在候选中时回退首位
-        selected_first = frame_assets.get('selected_first_frame') or ''
+        # 选中首帧 = 画布选中态（候选首位）；不在候选中时回退首位。
+        # 候选与选中槽都先归一化（自有 CDN 签名地址 → 站内相对路径）再比对，
+        # 同一张图的不同签名串归一化后是同一个地址，不会重复建资产。
+        candidates, candidate_mapping_ids = _normalize_asset_urls(image_candidates, with_mapping=True)
+        selected_first = _normalize_own_cdn_asset_url(
+            frame_assets.get('selected_first_frame') or '')[0]
         try:
-            selected_first_index = image_candidates.index(selected_first)
+            selected_first_index = candidates.index(selected_first)
         except ValueError:
             selected_first_index = 0
-        for fi, image_url in enumerate(image_candidates):
-            asset_id = StoryboardSceneAssetModel.create(scene_id, 'first_frame', result_url=image_url)
+        for fi, image_url in enumerate(candidates):
+            asset_id = StoryboardSceneAssetModel.create(
+                scene_id, 'first_frame',
+                result_url=image_url,
+                media_mapping_id=candidate_mapping_ids[fi],
+            )
             if fi == selected_first_index:
                 StoryboardSceneAssetModel.set_selected(scene_id, 'first_frame', asset_id)
-        last_frame = frame_assets.get('last_frame') or ''
+        last_frame, last_frame_mapping_id = _resolve_asset_url_and_mapping(
+            frame_assets.get('last_frame') or '')
         if last_frame:
-            asset_id = StoryboardSceneAssetModel.create(scene_id, 'last_frame', result_url=last_frame)
+            asset_id = StoryboardSceneAssetModel.create(
+                scene_id, 'last_frame',
+                result_url=last_frame,
+                media_mapping_id=last_frame_mapping_id,
+            )
             StoryboardSceneAssetModel.set_selected(scene_id, 'last_frame', asset_id)
-        for vi, video_url in enumerate(frame_assets.get('videos') or []):
-            asset_id = StoryboardSceneAssetModel.create(scene_id, 'video', result_url=video_url)
+        videos, video_mapping_ids = _normalize_asset_urls(
+            frame_assets.get('videos') or [], with_mapping=True)
+        for vi, video_url in enumerate(videos):
+            asset_id = StoryboardSceneAssetModel.create(
+                scene_id, 'video',
+                result_url=video_url,
+                media_mapping_id=video_mapping_ids[vi],
+            )
             if vi == 0:
                 StoryboardSceneAssetModel.set_selected(scene_id, 'video', asset_id)
         created += 1
@@ -461,16 +588,21 @@ def _parse_workflow_data(workflow) -> Dict:
 
 
 def _plan_scene_asset_sync(existing_rows: List[Dict], incoming: Dict) -> Dict:
-    """计算单个场景的画布→故事板同步计划（纯函数）。
+    """计算单个场景的画布→故事板同步计划（只读，不落库）。
 
     existing_rows: [{'id','asset_type','result_url'}]（result_url 需带 ai_tools
     兜底口径，见 list_storyboard_assets）；incoming: _build_parsed_data_from_frames
     产出的 frame_assets。只增不删：画布产物 URL 场景缺失时 INSERT；选中跟随
     画布（入口=从画布跳故事板，画布是最后操作端），仅画布有对应产物时覆盖。
+
+    比对口径是归一化后的地址：存量资产可能存着已过期的自有 CDN 签名地址，
+    画布节点存的是另一串签名，两者只有归一化成站内相对路径后才能匹配上，
+    否则同一张图会被当成新产物重复 INSERT。
     """
     seen: Dict[str, Dict[str, int]] = {}
     for row in existing_rows or []:
-        url = _relativize_asset_url(_usable_asset_url(row.get('result_url')))
+        url = _normalize_own_cdn_asset_url(
+            _relativize_asset_url(_usable_asset_url(row.get('result_url'))))[0]
         if url:
             seen.setdefault(str(row.get('asset_type') or ''), {})[url] = row.get('id')
 
@@ -482,19 +614,29 @@ def _plan_scene_asset_sync(existing_rows: List[Dict], incoming: Dict) -> Dict:
         'select_video': '',
         'select_last_frame': '',
     }
-    for url in incoming.get('image_candidates') or []:
-        if url and url not in seen.get('first_frame', {}):
-            plan['insert_first_frames'].append(url)
-    for url in incoming.get('videos') or []:
-        if url and url not in seen.get('video', {}):
-            plan['insert_videos'].append(url)
-    last_frame = incoming.get('last_frame') or ''
+
+    def _collect(asset_type: str, urls: Any, bucket_key: str) -> List[str]:
+        # 归一化后去重，并把已排入计划的地址记进 seen，避免同一张图重复 INSERT
+        normalized, _ = _normalize_asset_urls(urls)
+        bucket = seen.setdefault(asset_type, {})
+        for url in normalized:
+            if url in bucket:
+                continue
+            bucket[url] = None
+            plan[bucket_key].append(url)
+        return normalized
+
+    _collect('first_frame', incoming.get('image_candidates'), 'insert_first_frames')
+    videos = _collect('video', incoming.get('videos'), 'insert_videos')
+    last_frame = _normalize_own_cdn_asset_url(incoming.get('last_frame') or '')[0]
     if last_frame and last_frame not in seen.get('last_frame', {}):
+        seen.setdefault('last_frame', {})[last_frame] = None
         plan['insert_last_frames'].append(last_frame)
 
     # 选中跟随画布：画布有对应产物才覆盖故事板选中指针
-    plan['select_first_frame'] = incoming.get('selected_first_frame') or ''
-    plan['select_video'] = (incoming.get('videos') or [''])[0] or ''
+    plan['select_first_frame'] = _normalize_own_cdn_asset_url(
+        incoming.get('selected_first_frame') or '')[0]
+    plan['select_video'] = (videos or [''])[0] or ''
     plan['select_last_frame'] = last_frame
     return plan
 
@@ -537,7 +679,9 @@ def _sync_assets_to_existing_storyboard(storyboard_id: int, workflow) -> int:
         plan = _plan_scene_asset_sync(existing_by_scene.get(scene_id), incoming)
         url_to_id: Dict[str, Dict[str, int]] = {'first_frame': {}, 'video': {}, 'last_frame': {}}
         for row in existing_by_scene.get(scene_id) or []:
-            url = _relativize_asset_url(_usable_asset_url(row.get('result_url')))
+            # 与 _plan_scene_asset_sync 同一归一化口径，存量签名地址才能和画布产物对上
+            url = _normalize_own_cdn_asset_url(
+                _relativize_asset_url(_usable_asset_url(row.get('result_url'))))[0]
             if url and row.get('asset_type') in url_to_id:
                 url_to_id[row['asset_type']][url] = row.get('id')
 
@@ -547,8 +691,13 @@ def _sync_assets_to_existing_storyboard(storyboard_id: int, workflow) -> int:
             ('last_frame', plan['insert_last_frames']),
         ):
             for url in urls:
-                new_id = StoryboardSceneAssetModel.create(scene_id, asset_type, result_url=url)
-                url_to_id[asset_type][url] = new_id
+                stored_url, mapping_id = _resolve_asset_url_and_mapping(url)
+                new_id = StoryboardSceneAssetModel.create(
+                    scene_id, asset_type,
+                    result_url=stored_url,
+                    media_mapping_id=mapping_id,
+                )
+                url_to_id[asset_type][stored_url] = new_id
                 total_inserted += 1
 
         for asset_type, sel_url in (
@@ -813,6 +962,8 @@ def _scene_to_shot(
     prompt_json = _load_json_field(scene.get('prompt_json'))
     video_config = _load_json_field(scene.get('video_config_json'))
     location = prompt_json.get('location') or {}
+    location_name = str(location.get('name') or '')
+    location_pic = str(location.get('pic') or location.get('reference_image') or '')
 
     # 角色引用：台词角色 + character_desc 中的世界角色名（db id 精确匹配）
     db_character_info: List[Dict] = []
@@ -875,8 +1026,15 @@ def _scene_to_shot(
         'shot_id': str(scene.get('source_shot_key') or f"sb_{scene['id']}"),
         'shot_number': shot_number,
         'duration': _safe_duration(scene.get('duration')),
-        'location_name': location.get('name') or '',
+        'location_name': location_name,
         'db_location_id': location.get('id'),
+        # 画布分镜帧「场景」标签的兜底数据（shot_frame_refs.resolveSceneRef）：
+        # allLocationInfo 与剧本拆分链路同构；db_location_pic 供无世界资产时展示。
+        'db_location_pic': location_pic,
+        'allLocationInfo': (
+            [{'id': location.get('id'), 'name': location_name, 'pic': location_pic}]
+            if (location.get('id') is not None or location_name) else []
+        ),
         'shot_type': video_config.get('shot_type') or '',
         'camera_angle': video_config.get('camera_angle') or '',
         'camera_movement': video_config.get('camera_movement') or '',
@@ -895,8 +1053,10 @@ def _scene_to_shot(
         'db_character_info': db_character_info,
         # 来源标记：画布分镜帧由哪个故事板场景转换而来。已关联画布的增量同步
         # 凭它判定「同源」才回写 3D 空间（不同源的两套拆分会张冠李戴，见
-        # _assemble_sync_payload）
+        # _assemble_sync_payload）。sb_act_name 保留原幕名，使多幕合并到一个
+        # 画布幕后，反向新建故事板仍能恢复原来的 act_name。
         'sb_scene_id': scene.get('id'),
+        'sb_act_name': str(scene.get('act_name') or '').strip(),
     }
     # 3D 空间透传：效果模式分镜的 three.js 场景代码随 shotJson 进入工作流
     # 分镜帧，供「打开导演台」按增量链重放还原该镜空间（体块/站位/机位）。
@@ -1074,12 +1234,80 @@ def _load_location_world(prompt_json: Optional[Dict]) -> str:
     return str(getattr(row, 'three_scene_code', None) or '').strip()
 
 
+def _canvas_grid_capacity(grid_size: Any = None) -> int:
+    """故事板转画布的每幕镜头容量；非法/缺省统一用 9 宫格。"""
+    try:
+        capacity = int(grid_size)
+    except (TypeError, ValueError):
+        return GridConfig.SIZE_3X3
+    return capacity if capacity in GridConfig.VALID_SIZES else GridConfig.SIZE_3X3
+
+
+def _canvas_max_group_duration(value: Any = None) -> float:
+    """镜头组总时长上限；缺省/非法值回退 15 秒。"""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return StoryboardConversionConstants.DEFAULT_MAX_GROUP_DURATION
+    if not math.isfinite(seconds) or seconds <= 0:
+        return StoryboardConversionConstants.DEFAULT_MAX_GROUP_DURATION
+    return seconds
+
+
+def _chunk_scenes_for_canvas(
+    scenes: List[Dict],
+    grid_size: Any = None,
+    max_group_duration: Any = None,
+) -> List[List[Dict]]:
+    """按顺序贪心分块：同时遵守宫格容量和镜头组总时长上限。
+
+    与直接拆剧本的画布二次分组同口径：不再因 act_name 不同而把相邻的单镜
+    场景各自建幕；具体场景和资产仍保留在原顺序的 shot_frame 上。单个镜头
+    自身超过时长上限时仍保留在一幕中（无法通过拆组拆分单个镜头）。
+    """
+    capacity = _canvas_grid_capacity(grid_size)
+    duration_limit = _canvas_max_group_duration(max_group_duration)
+    epsilon = StoryboardConversionConstants.DURATION_EPSILON
+    chunks: List[List[Dict]] = []
+    current: List[Dict] = []
+    current_duration = 0.0
+    for scene in scenes:
+        duration = _safe_duration(scene.get('duration'))
+        if current and (
+            len(current) >= capacity
+            or current_duration + duration > duration_limit + epsilon
+        ):
+            chunks.append(current)
+            current = []
+            current_duration = 0.0
+        current.append(scene)
+        current_duration += duration
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _canvas_act_label(act_scenes: List[Dict]) -> Tuple[str, List[str]]:
+    """返回合并幕后的展示名与全部原 act_name（供追溯/后续往返）。"""
+    source_names: List[str] = []
+    for scene in act_scenes:
+        name = str(scene.get('act_name') or '').strip() or '分镜组'
+        if name not in source_names:
+            source_names.append(name)
+    if len(source_names) == 1:
+        return source_names[0], source_names
+    first = source_names[0] if source_names else '分镜组'
+    return f'{first} 等{len(source_names)}幕', source_names
+
+
 def _build_workflow_data_from_storyboard(
     storyboard,
     scenes: List[Dict],
     characters: Dict[int, str],
     script,
     scene_assets: Optional[Dict[int, Dict[str, List[Dict]]]] = None,
+    grid_size: Any = None,
+    max_group_duration: Any = None,
 ) -> Dict:
     """故事板 → serializeWorkflow 同构的 workflow_data（剧本/分镜组/分镜帧/视频节点）。
 
@@ -1121,15 +1349,10 @@ def _build_workflow_data_from_storyboard(
     # 布景世界（location 行）：导演台重放的 seed，缺失时导演台退化为只有人偶+机位
     location_worlds = _load_location_worlds(scenes)
 
-    # 按 act_name 分桶（保持场景顺序）
-    group_order: List[str] = []
-    group_map: Dict[str, List[Dict]] = {}
-    for scene in scenes:
-        act = str(scene.get('act_name') or '').strip() or '分镜组'
-        if act not in group_map:
-            group_map[act] = []
-            group_order.append(act)
-        group_map[act].append(scene)
+    # 按宫格容量 + 剧本节点镜头组时长顺序分块：相邻短 act 合并，超限则拆分。
+    capacity = _canvas_grid_capacity(grid_size)
+    duration_limit = _canvas_max_group_duration(max_group_duration)
+    scene_chunks = _chunk_scenes_for_canvas(scenes, capacity, duration_limit)
 
     nodes: List[Dict] = []
     connections: List[Dict] = []
@@ -1153,6 +1376,8 @@ def _build_workflow_data_from_storyboard(
                 'scriptId': getattr(script, 'id', None),
                 'scriptContent': script_content,
                 'name': script_title,
+                'maxGroupDuration': duration_limit,
+                'gridLayout': str(capacity),
             },
         })
 
@@ -1172,8 +1397,8 @@ def _build_workflow_data_from_storyboard(
     group_gap_extra_y = 140
     cursor_y = 160
 
-    for gi, act in enumerate(group_order):
-        act_scenes = group_map[act]
+    for gi, act_scenes in enumerate(scene_chunks):
+        act, source_act_names = _canvas_act_label(act_scenes)
         group_node_id = next_node_id
         next_node_id += 1
         group_y = cursor_y
@@ -1200,7 +1425,7 @@ def _build_workflow_data_from_storyboard(
                         'name': info['db_character_name'],
                         'character_db_id': info['db_character_id'],
                     })
-            frame_entries.append((shot, scene))
+            frame_entries.append((shot, scene, script_props, db_character_info))
 
         # 轻量 scriptData：与前端 buildSlimScriptData 保留的引用字段对齐
         slim_script_data = {
@@ -1219,6 +1444,10 @@ def _build_workflow_data_from_storyboard(
                 'group_id': f'sb_g_{gi + 1}',
                 'groupName': act,
                 'shots': group_shots,
+                # 记录合并前的故事板幕名，避免多幕合并后丢失来源信息；
+                # gridLayout 让幕节点后续单独生图时沿用相同容量。
+                'sourceActNames': source_act_names,
+                'gridLayout': str(capacity),
                 'scriptData': slim_script_data,
                 'scriptNodeId': script_node_id if script_node_id is not None else '',
                 'scriptContent': script_content,
@@ -1241,7 +1470,7 @@ def _build_workflow_data_from_storyboard(
             connections.append({'id': next_conn_id, 'from': script_node_id, 'to': group_node_id})
             next_conn_id += 1
 
-        for shot, scene in frame_entries:
+        for shot, scene, shot_script_props, shot_db_chars in frame_entries:
             frame_node_id = next_node_id
             next_node_id += 1
             frame_y = cursor_y
@@ -1259,6 +1488,24 @@ def _build_workflow_data_from_storyboard(
             # 打开画布时看起来就像把首帧当成了尾帧。
             first_frame_url = first_frames[0]['url'] if first_frames else ''
             last_frame_url = _relativize_asset_url(str(scene.get('last_frame_url') or '').strip())
+            # 分镜帧自带本镜轻量 scriptData（props_present 只有脚本 id，前端
+            # shot_frame_refs 需要它解析出道具名称）。只放进帧节点，不进分镜组
+            # shots（避免整组数据逐镜翻倍）；与前端 buildSlimScriptData 的字段对齐。
+            frame_shot = dict(shot)
+            frame_shot['scriptData'] = {
+                'props': shot_script_props,
+                'characters': [
+                    {'id': str(info['db_character_id']), 'name': info['db_character_name']}
+                    for info in shot_db_chars
+                ],
+            }
+            # 带分镜级 3D 代码或布景世界的分镜：画布首次加载时自动跟随创建
+            # 导演台节点（前端消费后清除标记，仅一次性转换新建画布触发；
+            # 增量同步/普通打开不带标记，不会重复补建——见
+            # web/js/director_stage_from_storyboard.js
+            # autoCreateDirectorStagesForConvertedCanvas）。
+            if shot.get('three_scene_code') or shot.get('three_scene_world'):
+                frame_shot['auto_director_stage'] = True
             nodes.append({
                 'id': frame_node_id,
                 'type': 'shot_frame',
@@ -1266,7 +1513,7 @@ def _build_workflow_data_from_storyboard(
                 'x': 1420,
                 'y': frame_y,
                 'data': {
-                    'shotJson': shot,
+                    'shotJson': frame_shot,
                     'imageUrl': '',
                     'previewImageUrl': first_frame_url,
                     'lastFrameUrl': last_frame_url,
@@ -1401,7 +1648,12 @@ def _load_world_characters(world_id) -> Dict[int, str]:
     return characters
 
 
-def _convert_storyboard_to_workflow(storyboard, user_id: int) -> Dict:
+def _convert_storyboard_to_workflow(
+    storyboard,
+    user_id: int,
+    grid_size: Any = None,
+    max_group_duration: Any = None,
+) -> Dict:
     """同步转换主体（运行在线程池）：构建画布 JSON、创建画布并回写关联。
 
     以 storyboard 行锁串行化同一故事板的并发转换：锁内复查 workflow_id 关联
@@ -1439,7 +1691,10 @@ def _convert_storyboard_to_workflow(storyboard, user_id: int) -> Dict:
         for asset in StoryboardSceneAssetModel.list_storyboard_assets(storyboard.id):
             scene_assets.setdefault(asset.get('scene_id'), {}).setdefault(asset.get('asset_type'), []).append(asset)
 
-        workflow_data = _build_workflow_data_from_storyboard(storyboard, scenes, characters, script, scene_assets)
+        workflow_data = _build_workflow_data_from_storyboard(
+            storyboard, scenes, characters, script, scene_assets,
+            grid_size=grid_size, max_group_duration=max_group_duration,
+        )
         workflow_id = VideoWorkflowModel.create(
             name=f"{storyboard.title or '故事板'}画布",
             user_id=user_id,
@@ -1475,6 +1730,36 @@ async def storyboard_to_workflow(
         return JSONResponse(status_code=404, content={'error': '故事板不存在'})
     ensure_resource_access(storyboard, user_id, Action.EDIT, "故事板")
 
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    requested_grid_size = body.get('grid_size') if isinstance(body, dict) else None
+    if requested_grid_size is not None:
+        try:
+            requested_grid_size = int(requested_grid_size)
+        except (TypeError, ValueError):
+            return JSONResponse(
+                status_code=400,
+                content={'error': f"grid_size 仅支持 {list(GridConfig.VALID_SIZES)}"},
+            )
+        if requested_grid_size not in GridConfig.VALID_SIZES:
+            return JSONResponse(
+                status_code=400,
+                content={'error': f"grid_size 仅支持 {list(GridConfig.VALID_SIZES)}"},
+            )
+    requested_group_duration = body.get('max_group_duration') if isinstance(body, dict) else None
+    if requested_group_duration is not None:
+        try:
+            requested_group_duration = float(requested_group_duration)
+        except (TypeError, ValueError):
+            requested_group_duration = 0.0
+        if not math.isfinite(requested_group_duration) or requested_group_duration <= 0:
+            return JSONResponse(
+                status_code=400,
+                content={'error': 'max_group_duration 必须为正数'},
+            )
+
     # 已关联画布 → 直接返回该画布（不覆盖画布内容），并附带增量同步资产包：
     # 由画布前端在 loadWorkflow 后合并（画布保存是前端整体覆盖写，后端直写
     # 会被下一次 autoSave 静默回滚——见 docs/storyboard/storyboard_workflow_conversion.md）
@@ -1491,7 +1776,10 @@ async def storyboard_to_workflow(
             })
 
     try:
-        result = await asyncio.to_thread(_convert_storyboard_to_workflow, storyboard, user_id)
+        result = await asyncio.to_thread(
+            _convert_storyboard_to_workflow, storyboard, user_id,
+            requested_grid_size, requested_group_duration,
+        )
     except StoryboardConversionError as e:
         return JSONResponse(status_code=e.status_code, content={'error': e.message})
     except Exception as e:

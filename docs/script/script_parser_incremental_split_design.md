@@ -320,14 +320,18 @@ strict_json: bool = False
 
 **单步统一预算与 3D 回看 post-processing 检查点（2026-12-04 起）**：worker 单步开始即建立 `loop.time() + WORKER_STEP_TIMEOUT_SECONDS` 的绝对 deadline（`task/script_split_task.py:_advance_claimed_step`），串行与 quality 并行子任务共享同一值；540s 看门狗本身不再调大。
 
-> **商业实现细节不在本文**：空间回看与描述方位校对在单步 deadline 内的预算切分、检查点落库与失败重试策略。已迁入企业包文档
+**角色定向补写 post-processing 检查点（2026-12-10 起）**：效果模式且开启 3D 导演台时，段生成落回看 pending 检查点后，下一 tick 先做一次**角色定向补写**——确定性检测「提示词提到但本场景段 3D 链上没有」的角色（`services/storyboard_spatial/three_actor_presence.detect_missing_actors`），有候选才调用一次模型逐角色判定是否物理在场（**提到 ≠ 在场**，不在场只留诊断），在场才按确定性验收插入 `makeActor`。补写后重跑守卫链，用 `save_post_processing_checkpoint` 落 `space_actor_fill_done` 标记后 return，回看推到再下一 tick（回看摘要因此能看到补进去的人偶）。失败/超时/解析失败一律 fail-open 保留第一稿并落 done，不重试、不重复付费；老商业包缺入口时整段跳过。设计口径见 `docs/storyboard/location_3d_space_design.md` §2.3 / §12.12。
+
+> **商业实现细节不在本文**：空间回看、角色定向补写与描述方位校对在单步 deadline 内的预算切分、检查点落库与失败重试策略。已迁入企业包文档
 > `enterprise/doc/script_split_spatial_materialize.md` 的「单段校验与重试中的空间部分」。
 
 `BaseLLMClient.call_api` 及各生产实现（OpenAI 兼容/Ollama/vLLM 用 `client.with_options(max_retries=...)`，Gemini 仅签名对齐、行为不变）新增可选 `request_max_retries`，默认 `None` 保持各客户端既有重试行为。
 
 > **租约与僵尸段：** 任务租约在 claim 时写入、步结束时 `release_lease`；**正常运行中当前不会自动续租**（`renew_lease` 未接入调度路径）。段状态卡在 `generating` 时效果模式 ready 不会调度，可导致 UI 假进度而 llm 无新日志。详见 [任务租约与僵尸段回收](./script_split_lease_and_stale_segment_recovery.md)。
 
-用户点击继续后根据持久化检查点恢复：已有最终结果或发布阶段错误恢复到 `publishing`；已有分段计划恢复到 `generating`，只重试当前失败段；尚无计划才恢复到 `queued` 重新规划。对于因重试耗尽进入 `paused` 的生成阶段任务，若当前段已有 `parsed_result_json`，恢复动作保留耗尽计数，使下一 tick 直接强制接纳该候选；只有没有可解析候选时，才把当前未完成段的 `_qc_round` 和 `_call_failure_count` 重置为 0，开启新的重试周期。`parsed_result_json`、错误反馈和全生命周期 `attempt_count` 始终保留用于定向修复与诊断。显式的零值计数不会再被历史 `attempt_count` 覆盖。重试提示要求模型重新输出当前段完整 JSON，不输出 diff。
+用户点击继续后根据持久化检查点恢复：已有最终结果或发布阶段错误恢复到 `publishing`；已有分段计划恢复到 `generating`，只续跑未完成段；尚无计划才恢复到 `queued` 重新规划。对于因重试耗尽进入 `paused` 的生成阶段任务，若当前段已有 `parsed_result_json`，恢复动作保留耗尽计数，使下一 tick 直接强制接纳该候选；没有可解析候选的段则把 `_qc_round` 和 `_call_failure_count` 重置为 0，开启新的重试周期。`parsed_result_json`、错误反馈和全生命周期 `attempt_count` 始终保留用于定向修复与诊断。显式的零值计数不会再被历史 `attempt_count` 覆盖。重试提示要求模型重新输出当前段完整 JSON，不输出 diff。
+
+**恢复时逐段重置（2026-12-11 起）**：`reset_retry_budget` 遍历**全部**未完成段并逐段判定——无完整候选的段一律重置周期计数（含 `_stale_recovery_count`）并写回 `pending`；有完整候选的段仅第一个未完成段在未要求保留时重置，其余保持不动（耗尽时由引擎下一 tick 直接强制接纳，不再调用 LLM）。此前只重置第一个未完成段：效果模式多段并行，外部故障（如 LLM 欠费熔断）会让同批多个段同时耗尽，排在其后的耗尽段恢复后在下一 tick 零调用直接再次 `paused`，每点一次「继续」只能推进一段。
 
 ## 9. 分段合并与全局校验
 
@@ -520,7 +524,7 @@ scheduler.add_job(
 4. 步骤完成后立即保存检查点，并按 `task_id + worker_id` 条件释放租约。
 5. 下一次 tick 再推进后续步骤。
 
-这样避免一个 APScheduler job 连续占用数十分钟，也让取消、暂停和进度查询能在段间及时生效。续租周期不超过租期三分之一；续租失败或 owner 已变化时立即取消当前 coroutine，不再覆盖新 owner 状态。僵尸段连续回收达到 3 次后进入可恢复 `paused(segment_repeatedly_interrupted)`。
+这样避免一个 APScheduler job 连续占用数十分钟，也让取消、暂停和进度查询能在段间及时生效。续租周期不超过租期三分之一；续租失败或 owner 已变化时立即取消当前 coroutine，不再覆盖新 owner 状态。僵尸段连续回收达到 3 次后进入可恢复 `paused(segment_repeatedly_interrupted)`。该计数只针对真实中断（进程崩溃、看门狗超时）：`TaskPaused` / `WaitingAuth` 是单步已结束的确定性暂停，worker 写入任务状态前先把残留的 `generating` 段还原为 `failed`（`release_generating_segments`，只翻状态、检查点不变），避免被下一次回收误计为「生成中断」。
 
 所有异步 Web 接口中的同步数据库访问使用 `asyncio.to_thread()`。现有同步 LLM 客户端在线程中调用，并使用 `config/constant.py` 中明确的请求超时。禁止无超时的 `Future.result()`，也不使用临时 `ThreadPoolExecutor` 包装 `asyncio.run()`。
 
@@ -760,6 +764,7 @@ UNIQUE KEY uk_storyboard_scene_split_source(script_split_task_id, source_shot_ke
 SCRIPT_SPLIT_PLAN_MAX_RETRIES
 SCRIPT_SPLIT_PLAN_CHECKPOINT_CONFIG_KEY
 SCRIPT_SPLIT_SEGMENT_MAX_RETRIES
+SCRIPT_SPLIT_SEGMENT_ATTEMPT_HARD_LIMIT
 SCRIPT_SPLIT_SEGMENT_MAX_OUTPUT_TOKENS
 SCRIPT_SPLIT_LLM_TIMEOUT_SECONDS
 SCRIPT_SPLIT_LLM_CALL_TIMEOUT_SECONDS
@@ -773,9 +778,13 @@ SCRIPT_SPLIT_DEFAULT_POLL_MS
 SCRIPT_SPLIT_HISTORY_TAIL_SHOTS
 ```
 
-单步统一预算的层级约束（2026-12-04，测试保证）：`DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS`（描述校对两次尝试共享的总预算）与 `SPACE_REVIEW_TIMEOUT_SECONDS`（3D 回看上限）各自加上 `SEGMENT_STORE_QC_RESERVE_SECONDS`（落库/QC 预留）与 `WORKER_STEP_BUDGET_MARGIN_SECONDS`（安全余量）都必须小于 `WORKER_STEP_TIMEOUT_SECONDS`，确保「回看补丁落库 → 描述校对 → 校验/QC → 写检查点」在 540s 看门狗到点前完成。
+单步统一预算的层级约束（2026-12-04，测试保证）：`DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS`（描述校对两次尝试共享的总预算）与 `SPACE_REVIEW_TIMEOUT_SECONDS`（3D 回看上限）各自加上 `SEGMENT_STORE_QC_RESERVE_SECONDS`（落库/QC 预留）与 `WORKER_STEP_BUDGET_MARGIN_SECONDS`（安全余量）都必须小于 `WORKER_STEP_TIMEOUT_SECONDS`，确保「回看补丁落库 → 描述校对 → 校验/QC → 写检查点」在 540s 看门狗到点前完成。`ACTOR_FILL_TIMEOUT_SECONDS`（角色定向补写上限，2026-12-10）与 `ACTOR_FILL_MAX_OUTPUT_TOKENS` 遵循同一层级约束，helper `_actor_fill_timeout_seconds` 与回看同款收口（剩余预算不足时跳过付费补写，fail-open 保留第一稿并落 done）。
 
-回看 done 检查点的跨失败存活（2026-12-09 修复）：`ScriptSplitSegmentModel.save_failure` 的 `validation_errors` 是整体替换写入，但会合并保留旧行里的 `space_review_done` 阶段标记——回看完成后若角色硬校验/场景结构/QC 失败走 save_failure，标记不再被新错误列表冲掉，恢复时凭它跳过回看直接续跑，不二次付费（`pending` 标记不保留，由 `should_schedule_space_review` 重新判定）。同批配套：`llm/openai_base_client.py` 代理直连重试重建 client 后重新应用 `request_max_retries`（此前 SDK 默认 2 次隐式重试静默恢复，回看单步预算被击穿为 3×timeout）。
+回看 done 检查点的跨失败存活（2026-12-09 修复）：`ScriptSplitSegmentModel.save_failure` 的 `validation_errors` 是整体替换写入，但会合并保留旧行里的 `space_review_done` 阶段标记——回看完成后若角色硬校验/场景结构/QC 失败走 save_failure，标记不再被新错误列表冲掉，恢复时凭它跳过回看直接续跑，不二次付费（`pending` 标记不保留，由 `should_schedule_space_review` 重新判定）。2026-12-10 起同一机制扩展到 `space_actor_fill_done`（方法更名为 `_preserve_stage_done_markers`）。同批配套：`llm/openai_base_client.py` 代理直连重试重建 client 后重新应用 `request_max_retries`（此前 SDK 默认 2 次隐式重试静默恢复，回看单步预算被击穿为 3×timeout）。
+
+回看 done 恢复分支必须传持久化 QC 轮次（2026-12-11 修复，任务 345 事故）：`step_generate_segment` 的 done / pending 两个恢复分支调用 `_store_parsed_segment` 时，`qc_rounds` 曾写死为 `0`。由于 2026-12-09 的 done 标记保留机制使这两个分支**每个 tick 都会再次命中**，落库的 `_qc_round` 永远是 `0 + 1 = 1`：既到不了 `qc_max_rounds`（强制接纳），也到不了 `SEGMENT_MAX_RETRIES`（`_call_failure_count` 恒为 0，因为失败发生在校验而非 LLM 调用）。段因此永远保持 `failed`，被 `claim_next_task` 每个 tick 重新领取，每轮都重跑付费的描述校对与 QC。线上表现：任务 345 单段重试 8397 次、消耗 2992 算力，直到余额扣成负数被欠费熔断拦截才停止扣费，而循环本身仍在空转。现两处均改为传持久化的 `qc_rounds`，与正常生成路径同口径。
+
+单段全生命周期尝试次数硬上界（2026-12-11 纵深防御）：`SEGMENT_ATTEMPT_HARD_LIMIT = 30` 配合 `ERROR_SEGMENT_ATTEMPT_LIMIT = "segment_attempt_limit"`。`attempt_count` 由 `save_failure` 每次落库 +1 且 resume 不归零，是唯一单调递增、能观测「段被无限重新领取」的计数器；正常单周期上界约 14（`SEGMENT_MAX_RETRIES` 3 + `qc_max_rounds` ≤5 + `CHARACTER_PROMPT_VALIDATION_MAX_RETRIES` 3 + `STALE_SEGMENT_MAX_RECOVERIES` 3），30 约为其 2 倍余量。守卫 `_guard_segment_attempt_limit` 位于 `step_generate_segment` 取得 `seg` 之后、任何付费 LLM 调用之前，触顶即抛 `TaskPaused`，保证任何内部计数器失灵时最多再付 30 次调用的代价。该错误码已加入 `RESUME_BLOCKED_ERROR_CODES`：attempt_count 在 resume 时不归零，盲目 resume 只会继续累加并再次触顶，需 `force:true` 排查该段反复失败的根因。回归测试见 `tests/services/test_script_split_engine.py`（`test_space_review_done_branch_preserves_qc_round_counter` 等 4 条）。
 
 `SEGMENT_MAX_SOURCE_CHARS=1500` 是不可绕过的输入硬上限，而不是主要分段算法。`TARGET_SHOTS` 和 `MAX_OUTPUT_TOKENS` 仍是给规划模型的输出软预算；后端只对模型返回的超限范围继续切细，并优先选择自然边界。
 
@@ -877,6 +886,8 @@ web/js/storyboard/state.js
 - 合并后镜号、组号、总时长正确。
 - 连续性上下文只包含受控历史摘要。
 - 各 provider `finish_reason` 经基类归一化后 `Choice.is_truncated` 正确识别截断：OpenAI `"length"`、Gemini `"MAX_TOKENS"` 映射后、Ollama `"length"` 均判为截断；`"stop"` 不判为截断。
+- 角色定向补写（2026-12-10，`tests/services/test_script_split_actor_presence.py` + `test_script_split_engine.py`）：提示词提到但链上没有的角色被检出（含跨段、`moveActor` 隐式创建不误报、模型已判不在场不重复报）；模型判在场才插入 `makeActor`，越界/过近/名单外一律拒收；补写占用独立 tick 并落 `space_actor_fill_done`，失败 fail-open 保留第一稿、下一 tick 照常回看；`save_failure` 保留该标记。
+- 角色定向补写的候选配对（2026-12-11，同上文件）：同一角色在两个场景段各缺一次时，两条候选按（名字, 锚点镜）各自补到自己的锚点镜；老格式回复（不带 `anchor_shot_ref`）遇到同名多条不猜；模型漏答或锚点镜写错的候选留 `three_actor_fill_failed` 诊断并进 `unhandled`，不静默丢弃。
 
 > **商业实现细节不在本文**：只测商业空间实现的用例（空间物化、空间引用校验与空间回看相关用例）不在本文测试清单内。已迁入企业包文档
 > `enterprise/doc/script_split_spatial_materialize.md` 的「只测商业空间实现的测试用例」。

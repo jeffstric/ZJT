@@ -18,10 +18,10 @@ import pytest
 # 会被记成 loader ERROR——2026-12-07 CI 事故）。
 _HAS_ENTERPRISE_SPATIAL = (
     importlib.util.find_spec("enterprise") is not None
-    and importlib.util.find_spec("enterprise.services.storyboard_spatial") is not None
+    and importlib.util.find_spec("services.storyboard_spatial") is not None
 )
 if _HAS_ENTERPRISE_SPATIAL:
-    from enterprise.services.storyboard_spatial.split_prompts import THREE_SCENE_CODE_REQUIREMENTS
+    from services.storyboard_spatial.split_prompts import THREE_SCENE_CODE_REQUIREMENTS
 
 pytestmark = pytest.mark.skipif(
     not _HAS_ENTERPRISE_SPATIAL,
@@ -36,7 +36,7 @@ def _register_enterprise_spatial_provider(monkeypatch):
 
     monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
     monkeypatch.setattr(license_runtime_module, "is_commercial_license_allowed", lambda: True)
-    from enterprise.services.storyboard_spatial.provider import (
+    from services.storyboard_spatial.commercial_provider import (
         EnterpriseStoryboardSpatialProvider,
     )
     from services.storyboard_spatial import provider as spatial_provider_module
@@ -309,7 +309,7 @@ def test_location_worlds_prompt_carries_world_and_rules():
     """「场景权威 3D 布景世界」小节：含世界代码全文 + 禁止重摆布景/门洞
     口径/setAnchor 禁写/照片降级规则，并显式声明对注入场景优先于静态
     首镜「摆出布景」条款（静态 THREE_SCENE_CODE_REQUIREMENTS 文本不改）。"""
-    from enterprise.services.storyboard_spatial.split_prompts import _build_location_worlds_prompt
+    from services.storyboard_spatial.split_prompts import _build_location_worlds_prompt
 
     block = _build_location_worlds_prompt([
         {"name": "更衣室", "world_code": "makeStage('地板', 4.2, 6, 0, 0, {h: 0.1})"},
@@ -333,7 +333,7 @@ def test_location_worlds_prompt_carries_world_and_rules():
 def test_location_worlds_prompt_empty_inputs_stay_silent():
     """未注入场景（首拆/导演台关闭/world 为空）返回空串——提示词与现状
     逐字节一致，静态条款行为不变。"""
-    from enterprise.services.storyboard_spatial.split_prompts import _build_location_worlds_prompt
+    from services.storyboard_spatial.split_prompts import _build_location_worlds_prompt
 
     assert _build_location_worlds_prompt(None) == ""
     assert _build_location_worlds_prompt([]) == ""

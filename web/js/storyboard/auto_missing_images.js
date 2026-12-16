@@ -407,13 +407,25 @@ async function submitMissingFirstFrameBatch({
         // 后端生成是异步的（edit_image 30~60s），且**未就绪时会完全没有场景参考图**
         // （门状态剪枝会把默认照片摘掉）→ 各分镜纹理不一致。批量路径此前完全没有
         // 这一步（真机 20:19-20:21 批次：5 个场景的顶视图 20:22 才落库，整批走回退）。
-        // 这里按 location 去重串行 ensure，提交前等就绪（每场景最多 60s，超时放行）。
+        // 这里按 location 去重串行 ensure，提交前等就绪（每场景最多 180s，超时放行）。
+        // ⚠️ ensurePhotoTopViewsQuiet 收的是**分镜 id 数组**：真机 2026-12-11（故事板
+        // 155）这里传的是分镜对象，sceneLocationId 用 `item.id === sceneId` 匹配对象
+        // 永远落空 → 全部 skip（就绪 0/0）→ 批量路径从未真正等过/触发过顶视图。
         const topviewTargets = missing.filter((scene) => sceneLocationId(scene.id));
         if (topviewTargets.length) {
             stage(t('status_preparing_photo_top_views', '正在准备场景顶视图（每个场景首次约 3 分钟，之后直接复用）'));
             try {
-                const stats = await ensurePhotoTopViewsQuiet(topviewTargets);
+                const stats = await ensurePhotoTopViewsQuiet(topviewTargets.map((scene) => scene.id));
                 console.info('[photo-topview] 场景顶视图就绪 %d/%d', stats.ready, stats.total);
+                // 未就绪不再静默：回退默认照片（还可能被门状态剪枝摘掉）要看得见。
+                const notReady = (stats.generating || 0) + (stats.skipped || 0);
+                if (notReady > 0) {
+                    showToast(
+                        t('msg_photo_topview_not_ready', '有 {n} 个场景的顶视图尚未就绪，本次生图先回退场景默认照片；后台生成中，下次生图自动生效')
+                            .replace('{n}', String(notReady)),
+                        'info',
+                    );
+                }
             } catch (error) {
                 console.warn('[photo-topview] 场景顶视图批量 ensure 异常:', error);
             }

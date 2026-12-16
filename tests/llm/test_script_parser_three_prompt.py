@@ -24,14 +24,15 @@ from llm.script_parser import JSON_FORMAT_EXAMPLE
 # 会被记成 loader ERROR——2026-12-07 CI 事故）。
 _HAS_ENTERPRISE_SPATIAL = (
     importlib.util.find_spec("enterprise") is not None
-    and importlib.util.find_spec("enterprise.services.storyboard_spatial") is not None
+    and importlib.util.find_spec("services.storyboard_spatial") is not None
 )
 if _HAS_ENTERPRISE_SPATIAL:
-    from enterprise.services.storyboard_spatial.split_prompts import (
+    from services.storyboard_spatial.split_prompts import (
+        SPATIAL_PROMPT_REQUIREMENTS,
         THREE_SCENE_CODE_REQUIREMENTS,
         _build_incremental_spatial_prompt,
         _build_location_worlds_prompt,
-        _inject_three_code_example,
+        apply_spatial_prompt_example,
     )
 
 pytestmark = pytest.mark.skipif(
@@ -48,7 +49,7 @@ def _register_enterprise_spatial_provider(monkeypatch):
 
     monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
     monkeypatch.setattr(license_runtime_module, "is_commercial_license_allowed", lambda: True)
-    from enterprise.services.storyboard_spatial.provider import (
+    from services.storyboard_spatial.commercial_provider import (
         EnterpriseStoryboardSpatialProvider,
     )
     from services.storyboard_spatial import provider as spatial_provider_module
@@ -164,31 +165,62 @@ def test_world_and_code_blocks_absent_when_director_stage_off(prompt_of):
     assert INTENT_REQUIREMENT in user
 
 
-# ---- JSON 输出示例：3D 调用给每个示例镜头补 three_scene_code 字段 ----
+# ---- JSON 输出示例：three_scene_code 示例注入已随拆分侧 3D 契约移除 ----
 
-def test_json_example_gains_three_scene_code_for_3d_calls(prompt_of):
+def test_json_example_has_no_three_scene_code_for_3d_calls(prompt_of):
+    """异步 3D（D2）后拆分不再产出代码；过渡态（异步关）下示例也不再注入
+    （示例注入函数已随拆分侧 3D 契约删除），代码要求只存在于条款正文。"""
     _system, user = prompt_of(_segment())
 
     format_start = user.find("9. **输出格式**")
     example = user[format_start:user.find("数据库中的场景列表：")]
-    values = FIELD_VALUE_RE.findall(example)
+    assert FIELD_LINE not in example
+    assert '"three_scene_code"' not in example
+    # 条款正文仍要求每镜输出代码（过渡态：同步产 3D）
+    assert THREE_SCENE_CODE_REQUIREMENTS[:40] in user
 
-    # 两个示例镜头各一行，位于「必须严格按照」的格式区段内
-    assert len(values) == 2
-    assert user.count(FIELD_LINE) == 2
-    # 首镜 startScene + 角色 + 机位；后续镜只写增量 + 机位；换行用 \n 转义
-    first, second = values
-    assert first.startswith("startScene(")
-    assert "makeActor(" in first
-    assert second.startswith("moveActor(")
-    assert "startScene(" not in second
-    assert all(value.count("setCamera(") == 1 for value in values)
-    assert all("\\n" in value for value in values)
-    # 示例不写布景：有权威世界时禁止重摆，无世界时的摆布景要求由代码条款第 1 条给出
-    assert "makeStage(" not in "".join(values)
-    # 字段行紧跟在示例镜头的 audio_notes 之前（原有字段顺序与结构不变）
-    for value in values:
-        assert f'{FIELD_LINE}{value}",\n          "audio_notes": "音频备注"' in user
+
+# ---- 空间提示词模式：条款注入 / 3D 条款退场 / 示例改造 ----
+
+def test_spatial_prompt_requirements_injected_when_async_enabled(prompt_of, spatial_3d_async_enabled):
+    _system, user = prompt_of(_segment())
+
+    # 3D 代码条款与世界/上一镜代码不进拆分 prompt（3D 由异步任务生成）
+    assert THREE_SCENE_CODE_REQUIREMENTS[:40] not in user
+    assert WORLD_TITLE not in user
+    assert PREV_CODE not in user
+    # 空间提示词条款就位
+    assert SPATIAL_PROMPT_REQUIREMENTS.strip()[:40] in user
+    assert "spatial_prompt" in user
+
+
+def test_spatial_prompt_clause_appended_in_hybrid_mode(prompt_of, spatial_prompt_enabled):
+    """P1 过渡态（总开关开、异步关）：旧 3D 路径照旧 + 追加空间提示词条款。"""
+    _system, user = prompt_of(_segment())
+
+    assert THREE_SCENE_CODE_REQUIREMENTS[:40] in user
+    assert SPATIAL_PROMPT_REQUIREMENTS.strip()[:40] in user
+
+
+def test_json_example_switched_to_spatial_prompt_schema(prompt_of, spatial_prompt_enabled):
+    _system, user = prompt_of(_segment())
+
+    format_start = user.find("9. **输出格式**")
+    example = user[format_start:user.find("数据库中的场景列表：")]
+    assert '"spatial_prompt"' in example
+    assert '"camera_pose"' not in example
+    assert '"orbit_degrees"' not in example
+    # 描述字段说明切换纯叙事口径（无条件应用）
+    assert "空间事实（谁在哪里/背景是什么/门窗开闭）一律写进" in user
+
+
+def test_json_example_untouched_when_switch_off(prompt_of):
+    _system, user = prompt_of(_segment())
+
+    format_start = user.find("9. **输出格式**")
+    example = user[format_start:user.find("数据库中的场景列表：")]
+    assert '"spatial_prompt"' not in example
+    assert '"camera_pose"' in example
 
 
 @pytest.mark.parametrize(
@@ -209,15 +241,64 @@ def test_json_example_stays_untouched_without_3d(prompt_of, segment_context):
     assert "three_scene_code" not in JSON_FORMAT_EXAMPLE
 
 
-def test_inject_three_code_example_leaves_constant_alone_and_reports_missing_anchor(caplog):
-    injected = _inject_three_code_example(JSON_FORMAT_EXAMPLE)
+def test_json_format_example_has_no_three_scene_code_field():
+    # 2026-12-11 空间提示词改造：three_scene_code 示例注入随拆分侧 3D 契约移除
+    # （D2——3D 由异步任务生成）；three_scene_code 不再出现在 JSON 示例里。
+    assert FIELD_LINE not in JSON_FORMAT_EXAMPLE
 
-    assert injected.count(FIELD_LINE) == 2
-    assert "three_scene_code" not in JSON_FORMAT_EXAMPLE
-    # 示例模板改动导致锚点失效时：原样返回并告警，不阻断拆分
-    with caplog.at_level(logging.WARNING, logger="llm.script_parser"):
-        assert _inject_three_code_example("模板已改，没有锚点") == "模板已改，没有锚点"
+
+# ---- 空间提示词示例改造（SPATIAL_PROMPT_ENABLED，storyboard_spatial_prompt_plan.md P1）----
+
+SPATIAL_PROMPT_LINE_RE = re.compile(r'"spatial_prompt": "((?:[^"\\]|\\.)*)"')
+
+
+def test_apply_spatial_prompt_example_rewrites_layout_and_adds_field():
+    rewritten = apply_spatial_prompt_example(JSON_FORMAT_EXAMPLE)
+
+    # 两个示例镜头各带一行 spatial_prompt；three_scene_code 仍不存在
+    assert len(SPATIAL_PROMPT_LINE_RE.findall(rewritten)) == 2
+    assert "three_scene_code" not in rewritten
+    # 位置类字段从示例删除；保留 art 字段与 screen_axis_mapping / location_path
+    assert '"camera_pose"' not in rewritten
+    assert '"relative_to_character"' not in rewritten
+    assert '"orbit_degrees"' not in rewritten
+    assert '"loose_positions"' not in rewritten
+    assert '"unchanged_slots"' not in rewritten
+    assert '"screen_axis_mapping"' in rewritten
+    assert '"location_path"' in rewritten
+    assert '"framing_role"' in rewritten
+    assert '"screen_composition"' not in rewritten
+    # shot 级 spatial_layout 的位置类字段删除（spatial_world 锚点的 position_3d
+    # 是世界结构声明，不受本改造影响）
+    layout_start = rewritten.find('"spatial_layout": {')
+    layout_end = rewritten.find('"audio_notes"', layout_start)
+    layout_block = rewritten[layout_start:layout_end]
+    assert '"position_3d"' not in layout_block
+    assert '"physical_position"' not in layout_block
+    assert '"screen_position"' not in layout_block
+    # 常量本身逐字节不变（示例手术只发生在装配时）
+    assert '"camera_pose"' in JSON_FORMAT_EXAMPLE
+
+
+def test_apply_spatial_prompt_example_tolerates_missing_anchor(caplog):
+    with caplog.at_level(logging.WARNING, logger="services.storyboard_spatial.split_prompts"):
+        assert apply_spatial_prompt_example("模板已改，没有锚点") == "模板已改，没有锚点"
     assert [record.getMessage() for record in caplog.records if "锚点未命中" in record.getMessage()]
+
+
+@pytest.fixture
+def spatial_prompt_enabled(monkeypatch):
+    from config.constant import SpatialPromptConstants
+
+    monkeypatch.setattr(SpatialPromptConstants, "SPATIAL_PROMPT_ENABLED", True)
+
+
+@pytest.fixture
+def spatial_3d_async_enabled(monkeypatch):
+    from config.constant import SpatialPromptConstants
+
+    monkeypatch.setattr(SpatialPromptConstants, "SPATIAL_PROMPT_ENABLED", True)
+    monkeypatch.setattr(SpatialPromptConstants, "SPATIAL_3D_ASYNC_ENABLED", True)
 
 
 # ---- startScene 口径：只有空间序列首镜才写 startScene ----
@@ -298,21 +379,33 @@ def test_static_rules_no_longer_tell_model_to_pull_back_for_crowds():
     assert "不要靠拉远机位凑同框" in THREE_SCENE_CODE_REQUIREMENTS
 
 
+def test_static_rules_ban_object_relative_left_right_in_descriptions():
+    """规则 11 扩到「物体自身的左右」：沙发左座/床的右边这类词生图模型会当成
+    画面左右来画，而镜头正对物体时两者往往相反（真机 2026-12-10 故事板144
+    分镜3：描述「太太坐沙发左座」，成图左右与 3D 机位相反）。"""
+    assert "物体自身的左右同样禁写" in THREE_SCENE_CODE_REQUIREMENTS
+    assert "沙发左座" in THREE_SCENE_CODE_REQUIREMENTS
+    assert "靠壁炉一侧" in THREE_SCENE_CODE_REQUIREMENTS
+
+
 # ---- 画面描述与 3D 机位的分工（第 12 条 + 第 6 条让位指针 + 字段说明 3D 口径，
 #      2026-11-28 故事板19分镜1：描述写「房间中央横着长凳」与自身机位投影相反）----
 
 DESC_ANCHOR_REMOVED = "场景布局、物品摆放、光线方向和强度；构图信息如三分法、景深、视角等"
-DESC_ANCHOR_3D = "见 3D 条款第 12 条"
+DESC_ANCHOR_3D = "空间事实（谁在哪里/背景是什么/门窗开闭）一律写进"
 
 
 def test_static_rules_carry_desc_camera_division():
-    """3D 条款第 12 条：画面描述不写布局构图、机位落点只进 camera_anchor。"""
+    """3D 生成条款第 12 条：画面描述不写布局构图；机位由 setCamera 承载。
+
+    2026-12-11 空间提示词改造：orbit（relative_to_character / orbit_degrees）
+    条款随 D3 删除——机位语义不再由结构化字段承载；生成任务的画面描述是
+    既有输入（spatial_prompt 才是空间依据），camera_anchor 引用改为 setCamera。
+    """
     assert "画面描述与 3D 机位的分工" in THREE_SCENE_CODE_REQUIREMENTS
     assert "不写布局与构图" in THREE_SCENE_CODE_REQUIREMENTS
-    assert "spatial_layout.camera_anchor" in THREE_SCENE_CODE_REQUIREMENTS
-    assert "orbit_degrees" in THREE_SCENE_CODE_REQUIREMENTS
-    assert "服务端会按角色最终站位与 `facing` 重写 `setCamera` 的 eye" in THREE_SCENE_CODE_REQUIREMENTS
-    assert "背不背对由 `orbit_degrees` 决定" in THREE_SCENE_CODE_REQUIREMENTS
+    assert "orbit_degrees" not in THREE_SCENE_CODE_REQUIREMENTS
+    assert "只由你输出的 `setCamera` 与站位承载" in THREE_SCENE_CODE_REQUIREMENTS
 
 
 def test_rule6_yields_to_rule12_pointer_present(prompt_of):
@@ -325,7 +418,7 @@ def test_rule6_yields_to_rule12_pointer_present(prompt_of):
 
 
 def test_json_example_desc_field_switches_for_3d(prompt_of):
-    """3D 模式：JSON 示例的字段说明换成 3D 口径（不写布局构图）。"""
+    """3D 模式：JSON 示例的字段说明换成纯叙事口径（空间一律进 spatial_prompt）。"""
     _system, user = prompt_of(_segment())
     assert DESC_ANCHOR_REMOVED not in user
     assert DESC_ANCHOR_3D in user
@@ -348,7 +441,7 @@ def test_json_example_desc_field_untouched_without_3d(prompt_of, segment_context
 def test_apply_desc_style_example_reports_missing_anchor(caplog):
     """示例模板改动导致锚点失效：原样返回并告警，不阻断拆分。"""
     # JSON 示例的 desc 字段切换器已随迁移进 enterprise 包（与上方四个构建器同源）
-    from enterprise.services.storyboard_spatial.split_prompts import _apply_three_code_desc_style_example
+    from services.storyboard_spatial.split_prompts import _apply_three_code_desc_style_example
     with caplog.at_level(logging.WARNING, logger="llm.script_parser"):
         assert _apply_three_code_desc_style_example("模板已改，没有锚点") == "模板已改，没有锚点"
     assert [record.getMessage() for record in caplog.records if "字段说明未切换" in record.getMessage()]
