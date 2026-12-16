@@ -3,18 +3,27 @@
 覆盖 storyboard_spatial_prompt_plan.md P2 的关键守卫：
 - create_for_storyboard：开关/商业门/无待生成镜三重门控 + 写回保护快照；
 - spatial_3d_status：逐镜状态映射（three_scene_code → ready，progress 覆盖）；
-- _write_back_shot：update_at 快照守卫 + video_prompt 派生段幂等追加。
+- _write_back_shot：update_at 快照守卫 + video_prompt 派生段幂等追加；
+- dict 行形态：list_by_storyboard 返回 to_dict() 行，worker 全链按真实
+  scene_id 推进（一 tick 一镜、单镜失败不连坐）。
 
 不读库、不调模型：全部 DB 模型 monkeypatch（类属性替换）。
 """
 import asyncio
 import json
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
 
 from config.constant import SpatialPromptConstants
+from model.storyboard_scene import StoryboardScene
 from services.spatial_3d_task_service import (
+    _advance_one_shot,
+    _derived_video_segment,
+    _scene_states,
+    _sort_key,
+    _update_at_snapshot,
     create_for_storyboard,
     spatial_3d_async_enabled,
     spatial_3d_status,
@@ -262,3 +271,257 @@ def test_write_back_missing_scene_raises_lookup_error(monkeypatch):
             scene_id=404, storyboard_id=1, code="c",
             audit_result=None, snapshots={}, user_id=2,
         ))
+
+
+# ----------------------------- dict 行形态（list_by_storyboard 的真实返回） -----------------------------
+
+def _scene_row(scene_id, *, sort_order=1.0, code="", spatial_prompt="机位在门口",
+               update_at=None, video_prompt=""):
+    """list_by_storyboard 的真实行形态：StoryboardScene(**row).to_dict()。
+
+    prompt_json 已解析成 dict、update_at 是 ISO 串——与 get_by_id 的实体形态
+    不同。worker 曾整链用 getattr 读这种行，全板分镜 id 折叠成 0（任务只建
+    1 镜、逐镜恒报「分镜不存在」、单镜失败连坐全板）。
+    """
+    prompt = {"spatial_prompt": spatial_prompt}
+    if code:
+        prompt["three_scene_code"] = code
+    return StoryboardScene(
+        id=scene_id, storyboard_id=1, sort_order=sort_order, title="", duration=5.0,
+        prompt_json=json.dumps(prompt, ensure_ascii=False), video_prompt=video_prompt,
+        update_at=update_at or datetime(2026, 12, 15, 10, 11, 12),
+    ).to_dict()
+
+
+def test_dict_rows_keep_every_scene_id_in_sort_and_states():
+    rows = [
+        _scene_row(13, sort_order=2.0),
+        _scene_row(12, sort_order=1.0, code="setCamera(0, 1.6, 3, 0, 1.2, 0, 45);"),
+        _scene_row(11, sort_order=0.0),
+    ]
+    assert [_sort_key(row) for row in rows] == [(2.0, 13), (1.0, 12), (0.0, 11)]
+    assert _scene_states(sorted(rows, key=_sort_key)) == {
+        11: SpatialPromptConstants.SHOT_STATE_PENDING,
+        12: SpatialPromptConstants.SHOT_STATE_READY,
+        13: SpatialPromptConstants.SHOT_STATE_PENDING,
+    }
+
+
+def test_create_counts_pending_shots_and_snapshots_per_real_scene_id(monkeypatch):
+    import services.storyboard_spatial.provider as provider_module
+
+    monkeypatch.setattr(provider_module, "is_available", lambda: True)
+    scenes = [
+        _scene_row(11, sort_order=0.0),
+        _scene_row(12, sort_order=1.0, code="setCamera(0, 1.6, 3, 0, 1.2, 0, 45);"),
+        _scene_row(13, sort_order=2.0, update_at=datetime(2026, 12, 15, 10, 11, 13)),
+    ]
+    monkeypatch.setattr(
+        "model.storyboard_scene.StoryboardSceneModel.list_by_storyboard",
+        lambda storyboard_id: scenes,
+    )
+    captured = {}
+    monkeypatch.setattr(
+        "model.spatial_3d_task.Spatial3dTaskModel.create_task",
+        lambda **kwargs: captured.update(kwargs) or SimpleNamespace(id=9),
+    )
+
+    create_for_storyboard(1, 2)
+
+    # 全板 3 镜里 2 镜待生成（旧实现全板折叠成 {0: …}，只建 1 镜的任务）
+    assert captured["total_shots"] == 2
+    # 快照按真实 scene_id 记；行里的 update_at 是 to_dict 的 ISO 串（T 分隔），
+    # 落成 SQL 等值比较用的 MySQL 字面量
+    assert captured["config"][SCENE_SNAPSHOT_KEY] == {
+        "11": "2026-12-15 10:11:12", "13": "2026-12-15 10:11:13",
+    }
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (datetime(2026, 12, 15, 10, 11, 12), "2026-12-15 10:11:12"),
+        (datetime(2026, 12, 15, 10, 11, 12, 345678), "2026-12-15 10:11:12.345678"),
+        ("2026-12-15T10:11:12", "2026-12-15 10:11:12"),
+        ("2026-12-15T10:11:12.345678", "2026-12-15 10:11:12.345678"),
+        ("2026-12-15 10:11:12", "2026-12-15 10:11:12"),
+        ("old-11", "old-11"),  # 解析不了的原样保留
+        (None, ""),
+    ],
+)
+def test_update_at_snapshot_normalizes_to_mysql_literal(value, expected):
+    assert _update_at_snapshot(value) == expected
+
+
+def test_status_reports_every_scene_for_dict_rows(monkeypatch):
+    scenes = [
+        _scene_row(11, sort_order=0.0),
+        _scene_row(12, sort_order=1.0, code="setCamera(0, 1.6, 3, 0, 1.2, 0, 45);"),
+        _scene_row(13, sort_order=2.0),
+    ]
+    monkeypatch.setattr(
+        "model.storyboard_scene.StoryboardSceneModel.list_by_storyboard",
+        lambda storyboard_id: scenes,
+    )
+    monkeypatch.setattr(
+        "model.spatial_3d_task.Spatial3dTaskModel.get_active_by_storyboard",
+        lambda storyboard_id: None,
+    )
+    assert spatial_3d_status(1)["shots"] == {
+        11: SpatialPromptConstants.SHOT_STATE_PENDING,
+        12: SpatialPromptConstants.SHOT_STATE_READY,
+        13: SpatialPromptConstants.SHOT_STATE_PENDING,
+    }
+
+
+def _patch_worker_deps(monkeypatch, scenes, task, *, generate_impl):
+    """worker 一 tick 推进所需的全部外部依赖打桩；返回调用记录。"""
+    import services.storyboard_spatial.provider as provider_module
+
+    calls = {"generated": [], "written": []}
+    monkeypatch.setattr(provider_module, "is_available", lambda: True)
+    monkeypatch.setattr(
+        "model.storyboard.StoryboardModel.get_by_id",
+        lambda storyboard_id: SimpleNamespace(id=storyboard_id, workflow_ratio="16:9"),
+    )
+    monkeypatch.setattr(
+        "model.storyboard_scene.StoryboardSceneModel.list_by_storyboard",
+        lambda storyboard_id: list(scenes),
+    )
+
+    async def _fake_generate(**kwargs):
+        calls["generated"].append(kwargs["scene_id"])
+        return await generate_impl(kwargs["scene_id"])
+
+    async def _fake_write_back(**kwargs):
+        calls["written"].append(kwargs["scene_id"])
+        return "written"
+
+    def _fake_save_progress(record_id, *, progress=None, **kwargs):
+        # 真实实现落库后下个 tick 从 task.progress 续跑，这里同步回写实体
+        task.progress = dict(progress or {})
+        for field in ("total_shots", "done_shots", "failed_shots"):
+            if kwargs.get(field) is not None:
+                setattr(task, field, kwargs[field])
+        return 1
+
+    monkeypatch.setattr("services.spatial_3d_task_service._generate_one_shot", _fake_generate)
+    monkeypatch.setattr("services.spatial_3d_task_service._write_back_shot", _fake_write_back)
+    monkeypatch.setattr(
+        "services.spatial_3d_task_service._purify_scene_narrative",
+        lambda **kwargs: asyncio.sleep(0),
+    )
+    monkeypatch.setattr("model.spatial_3d_task.Spatial3dTaskModel.save_progress", _fake_save_progress)
+    return calls
+
+
+def _new_task():
+    return SimpleNamespace(
+        id=5, storyboard_id=1, auth_token="tok", user_id=2, request={}, config={},
+        progress={}, total_shots=2, done_shots=0, failed_shots=0,
+    )
+
+
+async def _generate_ok(scene_id):
+    return "setCamera(0, 1.6, 3, 0, 1.2, 0, 45);", None
+
+
+def test_worker_advances_each_pending_scene_by_real_id(monkeypatch):
+    scenes = [
+        _scene_row(11, sort_order=0.0),
+        _scene_row(12, sort_order=1.0, code="setCamera(0, 1.6, 3, 0, 1.2, 0, 45);"),
+        _scene_row(13, sort_order=2.0),
+    ]
+    task = _new_task()
+    calls = _patch_worker_deps(monkeypatch, scenes, task, generate_impl=_generate_ok)
+    statuses = []
+    monkeypatch.setattr(
+        "model.spatial_3d_task.Spatial3dTaskModel.update_status",
+        lambda record_id, status, **kwargs: statuses.append((status, kwargs)),
+    )
+    ready = SpatialPromptConstants.SHOT_STATE_READY
+
+    # 一 tick 一镜：第 1 tick 推进 11（旧实现恒生成 scene_id=0，逐镜报「分镜不存在」）
+    assert asyncio.run(_advance_one_shot(task)) is False
+    assert calls["generated"] == [11] and calls["written"] == [11]
+    assert task.progress == {"11": {"state": ready}}
+
+    # 第 2 tick：12 已有代码按 ready 收尾，13 正常生成——各记在各自 id 下
+    assert asyncio.run(_advance_one_shot(task)) is False
+    assert calls["generated"] == [11, 13] and calls["written"] == [11, 13]
+    assert task.progress == {
+        "11": {"state": ready}, "12": {"state": ready}, "13": {"state": ready},
+    }
+    assert (task.done_shots, task.failed_shots) == (3, 0)
+
+    # 第 3 tick：全部镜终态 → 任务 completed
+    assert asyncio.run(_advance_one_shot(task)) is True
+    assert calls["generated"] == [11, 13]
+    assert statuses == [(
+        SpatialPromptConstants.STATUS_COMPLETED,
+        {"phase": SpatialPromptConstants.PHASE_DONE, "error_code": None, "error_message": None},
+    )]
+
+
+def test_worker_one_failed_scene_does_not_skip_the_rest(monkeypatch):
+    scenes = [
+        _scene_row(11, sort_order=0.0),
+        _scene_row(12, sort_order=1.0),
+        _scene_row(13, sort_order=2.0),
+    ]
+    task = _new_task()
+    statuses = []
+
+    async def _generate_12_fails(scene_id):
+        if scene_id == 12:
+            raise RuntimeError("上游超时")
+        return await _generate_ok(scene_id)
+
+    calls = _patch_worker_deps(monkeypatch, scenes, task, generate_impl=_generate_12_fails)
+    monkeypatch.setattr(
+        "model.spatial_3d_task.Spatial3dTaskModel.update_status",
+        lambda record_id, status, **kwargs: statuses.append(status),
+    )
+
+    # 旧实现：失败镜与余镜共享 progress 键 "0"，首镜失败后余镜全被跳过
+    assert [asyncio.run(_advance_one_shot(task)) for _ in range(4)] == [False, False, False, True]
+    assert calls["generated"] == [11, 12, 13]
+    assert calls["written"] == [11, 13]  # 12 生成失败，不写回
+    assert task.progress["12"] == {
+        "state": SpatialPromptConstants.SHOT_STATE_FAILED,
+        "error_code": SpatialPromptConstants.ERROR_GENERATION_FAILED,
+        "error": "上游超时",
+    }
+    assert task.progress["13"] == {"state": SpatialPromptConstants.SHOT_STATE_READY}
+    assert (task.done_shots, task.failed_shots) == (2, 1)
+    assert statuses == [SpatialPromptConstants.STATUS_COMPLETED]
+
+
+def test_derived_video_segment_locates_scene_among_dict_rows(monkeypatch):
+    import services.storyboard_spatial.provider as provider_module
+
+    rows = [_scene_row(11, sort_order=0.0), _scene_row(12, sort_order=1.0)]
+    seen = {}
+
+    class _Provider:
+        def segment_chain_codes(self, ordered, index, world_code):
+            seen["index"] = index
+            return ["setCamera(0, 1.6, 3, 0, 1.2, 0, 45);"], ""
+
+        def build_background_facts(self, camera, actors, blocks, aspect):
+            return ["fact"]
+
+        def background_segment_text(self, facts, camera=None, chain_codes=None):
+            return "【机位朝向与背景】后墙在画面中央。"
+
+    monkeypatch.setattr(provider_module, "get_spatial_provider", lambda: _Provider())
+    monkeypatch.setattr(
+        "model.storyboard_scene.StoryboardSceneModel.list_by_storyboard",
+        lambda storyboard_id: list(rows),
+    )
+
+    text = _derived_video_segment(1, 12, {}, "setCamera(0, 1.6, 3, 0, 1.2, 0, 45);", 16 / 9)
+
+    # 旧实现在 dict 行里永远找不到 12（id 恒 0），派生段静默返回空串
+    assert seen["index"] == 1
+    assert text == "【机位朝向与背景】后墙在画面中央。"
