@@ -128,6 +128,55 @@ def test_decompose_uploads_world_from_segment_start(fake_locations):
     assert "location_world_created" in diag_codes
 
 
+def test_decompose_single_line_shot_uploads_clean_world(fake_locations):
+    """模型把整段分镜代码写成一行时，上提的世界同样不能带角色 / 机位。
+
+    2026-12-15 dev2 客厅真机：一行到底的代码被当成一条 startScene 语句，
+    两个角色 + 手持折扇 + setCamera 全被抬进场景布景世界。
+    """
+    single_line = FIRST_SHOT.replace("\n", "")
+    parsed = _parsed([
+        {"shot_id": "s001", "db_location_id": 11, "three_scene_code": single_line},
+    ])
+    summary = decompose_parsed_three_codes(parsed)
+    shots = parsed["shot_groups"][0]["shots"]
+    world = fake_locations[11]["three_scene_code"]
+    assert world and "startScene('更衣室');" in world
+    assert "makeStage('地板'" in world and "makeProp('南瓜灯'" in world
+    assert "makeActor" not in world and "setCamera(" not in world
+    assert "setAnchor('default'" in world and "setAnchor('opposite'" in world
+    # 分镜侧保留角色与机位
+    assert "makeActor('李卫国'" in shots[0]["three_scene_code"]
+    assert "setCamera(0, 1.6, 4, 0, 1, 0, 45);" in shots[0]["three_scene_code"]
+    assert "makeStage" not in shots[0]["three_scene_code"]
+    assert summary == [{"location_db_id": 11, "action": "created"}]
+
+
+def test_decompose_refuses_world_with_leaked_narrative_calls(fake_locations):
+    """硬校验：布景里混着角色调用（切分没剥干净）时拒绝上提，本镜保留完整链。"""
+    leaky = (
+        "startScene('客厅');\n"
+        "makeStage('地板', 6, 4, 0, 0, {h: 0.1});\n"
+        "makeProp('椅子', 1, 1, {id: 'fixture_001', build: function (g) {"
+        " makeActor('李卫国', 0, 0); }});\n"
+        "setCamera(0, 1.6, 4, 0, 1, 0, 45);"
+    )
+    parsed = _parsed([
+        {"shot_id": "s001", "db_location_id": 11, "three_scene_code": leaky},
+    ])
+    summary = decompose_parsed_three_codes(parsed)
+    shots = parsed["shot_groups"][0]["shots"]
+    # 不写场景世界、不剥离分镜
+    assert fake_locations == {}
+    assert summary == []
+    assert shots[0]["three_scene_code"] == leaky
+    assert shots[0]["three_scene_code_initial"] == leaky
+    diags = shots[0].get("location_diagnostics") or []
+    leaked = [d for d in diags if d["code"] == "location_world_has_narrative_calls"]
+    assert len(leaked) == 1 and leaked[0]["severity"] == "error"
+    assert "makeActor" in leaked[0]["message"]
+
+
 def test_decompose_reuses_existing_world_never_overwrites(fake_locations):
     existing = (
         "startScene('更衣室（手编）');\nmakeStage('手编地板', 5, 5, 0, 0, {h: 0.1});"

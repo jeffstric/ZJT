@@ -803,6 +803,13 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
 - `three_code.py` 单测：`split_world_and_camera` 对（首镜完整/增量/仅机位/
   空代码/含围栏）各形态，并断言 `makeActor`/带 `hold` 的 `makeProp` 留在
   分镜侧；`world_of_sequence` 取首镜布景、增量镜不污染。
+  **2026-12-16 补**（§12.15）：一行到底的分镜代码（语句间只有 `;`）也要剥
+  干净；字符串 / 注释里的 `;`、括号、调用名不参与切分与分类；
+  `find_world_narrative_calls` 只报真实的叙事态 / 机位调用。上提侧
+  `tests/api/test_decompose_locations.py`（单行代码上提干净世界；混有角色
+  调用时拒绝上提 + `location_world_has_narrative_calls` 诊断）；生成侧
+  `tests/services/test_location_world_generate.py`（单行回复剥干净；漏网时
+  `ok=False` 带原因重试）。
 - `compose_chain` 单测：world + 段链重放 == 旧全链重放（同素材对拍——
   链式继承语义不丢的回归锚，选碰撞守卫「分镜8 修复 → 分镜9~14 继承」类
   素材）；空世界段行为。
@@ -901,6 +908,10 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
 - **入口判定是几何启发式**：斜墙/弧形墙/非常规门位可能漏判或误判
   `entrance_missing`——只告警人工裁决，不做自动改写；车内/楼梯等容器语义
   场景天然跳过（与碰撞守卫「体块不参与」§12.2 同思路）。
+- **语句切割不解析正则字面量**（2026-12-16，§12.15）：`_split_statements`
+  按 `;` / 换行 + 括号深度切语句，字符串与注释先掩码；含引号或分号的正则
+  字面量会被当成普通代码而误切。世界代码由沙箱白名单 API 生成，出现概率
+  极低；真出现时落库前硬校验会拒绝上提，不会写坏世界。
 
 ## 12. 实施记录（2026-11-20）
 
@@ -1189,3 +1200,37 @@ git 自动合并把两套 UI 直接叠在一起且结果是坏的（`lwe-chat-in
   `web/tests/three_compass_overlay.test.js`（10 例）；真 three r128 可视化验证
   ——罗盘改动区域外的像素零差异、像素比 1 / 2 下都落在定位圆环内、4 个机位下
   北轴方向与主场景投影偏差为 0；全量前端 189 文件 / 2045 例通过。
+
+### 12.15 追加（2026-12-16）：一行到底的分镜代码把角色抬进场景世界——按语句切分 + 落库前硬校验
+
+- **现象**：dev2 world 316「夏朋捷府邸客厅」（location 6950）的 3D 世界里出现
+  两个角色（夏朋捷太太、爱莉丝·夏朋捷）+ 手持折扇 + `setCamera`。用户没有按
+  场景图生成，而是直接拆分剧本——世界由分镜 s002 上提（app 日志
+  `location_world_created`）。
+- **根因**：`three_code.py::_split_statements` 按**行**切语句（每行括号深度归零
+  算一条），`_classify_statement` 只看语句的**第一个调用名**。那次模型把整段
+  分镜代码写成一行（语句间只有 `;`），整行被当成一条 `startScene` 语句归为
+  布景，角色 / 带 `hold` 的 `makeProp` / `setCamera` 全部抬进场景世界；上提
+  路径不校验角色残留。带角色的世界随后又被当成「权威布景」注入后续拆分提示词，
+  并触发 `location_world_prop_id_conflict（prop_001）`。
+- **修复 1 · 按语句切**：`_split_statements` 改为逐字符扫描——括号（`() [] {}`）
+  深度归零处的 `;` 或换行结束一条语句；字符串（`'…'` / `"…"` / `` `…` ``）与
+  注释（`//` / `/* */`）先掩码成等长空格，不参与边界与调用名判断（`_mask_non_code`，
+  `_statement_call_name` / `_prop_call_has_hold` 同口径）。行尾只剩空白 / 注释时
+  整行算一条（注释跟调用走）。按原文切片，不重排、不丢字符；括号配不上的残句
+  整段返回（fail-open）。正则字面量不解析（§11）。
+- **修复 2 · 落库前硬校验**：`find_world_narrative_calls(world)` 报出世界里
+  残留的 `makeActor` / `moveActor` / `moveProp` / `setCamera` / 带 `hold` 的
+  `makeProp`（字符串与注释里的不算）。
+  - 上提（`decompose_parsed_three_codes`）：命中即**拒绝上提、不剥离**，本镜
+    保留完整代码链走 legacy 回退，出 `location_world_has_narrative_calls`
+    （error）诊断；
+  - 按默认图生成（`build_world_from_generated_code`）：命中即 `ok=False`，
+    带原因重试，达上限仍无效才失败——不会落库。
+  - 编辑器手工保存仍是 `audit_world_code` 的 warning（人工动作，不拦截）。
+- **验证**：`tests/services/test_storyboard_spatial_location_world.py`（单行
+  代码剥干净 / 字符串注释不干扰 / 硬校验只报真泄漏）、
+  `tests/services/test_location_world_generate.py`（单行回复、漏网拒绝）、
+  `tests/api/test_decompose_locations.py`（单行上提干净、泄漏拒绝）；相关
+  后端测试 411 条通过。dev2 库当时 92 个有世界的场景仅此一个带角色（已由
+  用户重新生成消除），其他环境未排查。
