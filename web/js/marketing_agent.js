@@ -981,13 +981,19 @@
                                     (selectedType.value === 'agent' && mediaType.value === 'video');
                 if (isVideoMode) {
                     if (hasUploadedImage.value) {
-                        // 智能适配(auto)：不按模式过滤，展示全部图生视频模型，
-                        // 由大模型判定意图后再在快照层选择兼容模型
-                        if (videoImageMode.value === 'auto') {
+                        // 智能体模式 auto：不按模式过滤，展示全部图生视频模型，
+                        // 由大模型判定意图后再在快照层选择兼容模型。
+                        // 直连模式 auto：提交时会按素材形态落定为具体模式（resolveConcreteVideoImageMode），
+                        // 模型列表必须同步按落定模式过滤，否则用户会选中「参考生」模型，
+                        // 提交时却带 first_last_frame，触发 MODEL_INPUT_UNSUPPORTED。
+                        const effectiveMode = (selectedType.value !== 'agent' && videoImageMode.value === 'auto')
+                            ? resolveConcreteVideoImageMode()
+                            : videoImageMode.value;
+                        if (effectiveMode === 'auto') {
                             return allImageToVideoModels.value;
                         }
-                        // 有图片时根据 videoImageMode 过滤支持的图生视频模型
-                        const imageModes = videoImageMode.value === 'multi_reference'
+                        // 有图片时根据生效模式过滤支持的图生视频模型
+                        const imageModes = effectiveMode === 'multi_reference'
                             ? ['multi_reference', 'first_last_with_ref']
                             : ['first_last_frame', 'first_last_with_ref'];
                         return allImageToVideoModels.value.filter(m => {
@@ -1840,8 +1846,13 @@
 
             // 是否显示视频模式按钮（视频模式 + 有图片/媒体时）
             const showVideoModeBtn = Vue.computed(() => {
+                if (!isVideoMode.value) return false;
+                // 直连视频模式：始终提供「首尾帧/多图参考」二选一生成模式切换，
+                // 让用户在提交前明确生成方式（面板不提供 auto，auto 仅在智能体模式出现）。
+                if (selectedType.value === 'video') return true;
+                // 智能体模式：有媒体时再显示（含 auto 智能适配项）。
                 const hasMedia = hasUploadedImage.value || mediaItems.value.length > 0;
-                return isVideoMode.value && hasMedia;
+                return hasMedia;
             });
 
             // 视频模式显示值：直连视频模式不提供 auto 选项，
@@ -2843,6 +2854,7 @@
                     showModelPanel.value = false;
                     showRatioPanel.value = false;
                     showDurationPanel.value = false;
+                    showVideoModePanel.value = false;
                     showDropdown.value = false;
                     if (activeView.value !== 'generate') switchView('generate');
 
@@ -8390,6 +8402,7 @@
                 showModelPanel.value = false;
                 showRatioPanel.value = false;
                 showDurationPanel.value = false;
+                showVideoModePanel.value = false;
                 showCountPanel.value = false;
             }
 
@@ -8398,6 +8411,7 @@
                 showDropdown.value = false;
                 showRatioPanel.value = false;
                 showDurationPanel.value = false;
+                showVideoModePanel.value = false;
                 showCountPanel.value = false;
             }
 
@@ -8408,6 +8422,7 @@
                 showSettingsPanel.value = false;
                 showModelSelect.value = false;
                 showDurationPanel.value = false;
+                showVideoModePanel.value = false;
                 showCountPanel.value = false;
             }
 
@@ -8417,6 +8432,7 @@
                 showModelPanel.value = false;
                 showRatioPanel.value = false;
                 showDurationPanel.value = false;
+                showVideoModePanel.value = false;
             }
 
             function selectGenerationCount(count) {
@@ -8433,6 +8449,27 @@
                 showModelSelect.value = false;
                 showLLMModelSelect.value = false;
                 showDurationPanel.value = false;
+                showVideoModePanel.value = false;
+            }
+
+            function toggleDurationPanel() {
+                showDurationPanel.value = !showDurationPanel.value;
+                showDropdown.value = false;
+                showModelPanel.value = false;
+                showRatioPanel.value = false;
+                showVideoModePanel.value = false;
+                showCountPanel.value = false;
+            }
+
+            function toggleVideoModePanel() {
+                showVideoModePanel.value = !showVideoModePanel.value;
+                showDropdown.value = false;
+                showModelPanel.value = false;
+                showRatioPanel.value = false;
+                showDurationPanel.value = false;
+                showCountPanel.value = false;
+                showSettingsPanel.value = false;
+                showModelSelect.value = false;
             }
 
             // 自定义面板内：图片/视频模型列表与 LLM 列表互斥展开，避免同时撑高导致矮屏顶栏选项不可见
@@ -8465,6 +8502,7 @@
                 showModelSelect.value = false;
                 showLLMModelSelect.value = false;
                 showDurationPanel.value = false;
+                showVideoModePanel.value = false;
                 showCountPanel.value = false;
             }
 
@@ -8649,6 +8687,33 @@
                         toRemove.forEach(id => removeMediaItem(id));
                         referenceImageFiles.value = [];
                     }
+                }
+            });
+
+            // 直连视频模式下，生成模式/素材形态变化会按生效模式过滤模型列表（currentModels）。
+            // 若当前选中模型被过滤（典型场景：Agent 模式残留的「参考生」模型，
+            // 切到直连首帧后不在列表中），自动切换到兼容模型，避免提交
+            // task_id 与 image_mode 不匹配导致 MODEL_INPUT_UNSUPPORTED。
+            Vue.watch(currentModels, (newList) => {
+                if (restoringGenerationParams) return;
+                if (selectedType.value !== 'video' || !hasUploadedImage.value) return;
+                if (!Array.isArray(newList) || newList.length === 0) return;
+                const currentKey = selectedVideoModelKey.value;
+                if (!currentKey) return;
+                if (newList.some(m => m.key === currentKey)) return;
+                const replacement = newList[0];
+                selectedVideoModelName.value = replacement.name;
+                selectedVideoModelKey.value = replacement.key || '';
+            });
+
+            // 切入直连视频模式时，把 videoImageMode 从 auto（智能体模式默认值）落定为
+            // 具体模式，与工具栏「首尾帧/多图参考」二选一 UI 语义保持一致，避免 auto
+            // 残留到提交/偏好同步环节。切回智能体模式不强制改回 auto（保留用户选择）。
+            Vue.watch(selectedType, (newType, oldType) => {
+                if (restoringGenerationParams) return;
+                if (newType === oldType) return;
+                if (newType === 'video' && videoImageMode.value === 'auto') {
+                    videoImageMode.value = resolveConcreteVideoImageMode();
                 }
             });
 
