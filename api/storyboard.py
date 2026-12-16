@@ -10,6 +10,7 @@ import logging
 import math
 import os
 import re
+import traceback
 import uuid
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
