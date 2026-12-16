@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
 """场景 3D 对话调整：对象清单、target 白名单、数值 clamp 与 JSON 提取测试。"""
 import json
+import math
+
+import pytest
 
 from services.storyboard_spatial.location_world_adjust_chat import (
+    _reference_frame,
     build_adjust_user_content,
     build_object_digest,
     normalize_history,
@@ -38,11 +42,63 @@ def test_digest_lists_stages_and_props_with_canonical_targets():
     assert floor['width'] == 8 and floor['depth'] == 6 and floor['h'] == 0.06
 
 
-def test_reference_frame_default_anchor_makes_right_plus_x():
+def test_reference_frame_default_anchor_right_is_minus_x():
+    """默认照片机位（-Z 朝 +Z 看）画面右 = -X（world_chirality_convention.md §1）。
+
+    旧实现用 up × forward（实际是画面左），「向右移 1 米」会被换算成 x+1。
+    """
     content = build_adjust_user_content('把桌子向右移 1 米', WORLD)
-    assert 'right=(x=1.00, z=' in content
+    assert 'right=(x=-1.00, z=0.00)' in content
     assert 'forward=(x=0.00, z=1.00)' in content
     assert '把桌子向右移 1 米' in content
+
+
+def _world_with_default_anchor(eye, target):
+    return (
+        f"setAnchor('default', {eye[0]}, {eye[1]}, {eye[2]}, "
+        f"{target[0]}, {target[1]}, {target[2]}, 45);"
+    )
+
+
+@pytest.mark.parametrize(
+    ("eye", "target", "expected_right", "expected_forward"),
+    [
+        # 默认照片机位：画面右 = -X
+        ((0, 1.6, -4), (0, 1.2, 0), (-1.0, 0.0), (0.0, 1.0)),
+        # 站在 +X 正对 -X 看：画面右 = -Z
+        ((6, 1.5, 0), (0, 1.5, 0), (0.0, -1.0), (-1.0, 0.0)),
+        # 右前方斜看：right = (-fz, fx)，forward = (-3, 5) / √34
+        ((3, 2.2, -3), (0, 1.2, 2), (-0.8575, -0.5145), (-0.5145, 0.8575)),
+    ],
+)
+def test_reference_frame_right_is_screen_right_for_any_anchor(
+    eye, target, expected_right, expected_forward,
+):
+    right, forward = _reference_frame(_world_with_default_anchor(eye, target))
+    assert right == pytest.approx(expected_right, abs=1e-4)
+    assert forward == pytest.approx(expected_forward, abs=1e-4)
+
+
+def test_reference_frame_agrees_with_camera_basis_truth_source():
+    """画面左右与 lookAt 相机基真源同向，不另手推叉积。"""
+    from services.storyboard_spatial.three_framing_repair import _camera_basis
+
+    eye, target = (3, 2.2, -3), (0, 1.2, 2)
+    right, forward = _reference_frame(_world_with_default_anchor(eye, target))
+    x_axis, _y_axis, z_back = _camera_basis(eye, target)
+    horizontal = math.hypot(z_back[0], z_back[2])
+    assert right == pytest.approx((x_axis[0], x_axis[2]))
+    assert forward == pytest.approx((-z_back[0] / horizontal, -z_back[2] / horizontal))
+
+
+def test_reference_frame_without_anchor_falls_back_to_default_photo_camera():
+    right, forward = _reference_frame("startScene('咖啡店');")
+    assert right == (-1.0, 0.0)
+    assert forward == (0.0, 1.0)
+    # 正数零：提示词不出现「-0.00」
+    assert 'right=(x=-1.00, z=0.00)' in build_adjust_user_content(
+        '把桌子向右移 1 米', "startScene('咖啡店');",
+    )
 
 
 def test_move_and_delete_require_existing_target_and_clamp_coordinates():

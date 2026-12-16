@@ -50,6 +50,7 @@ from services.storyboard_spatial.three_code import (
     parse_prop_blocks,
     parse_stage_blocks,
 )
+from services.storyboard_spatial.three_framing_repair import _camera_basis
 
 logger = logging.getLogger(__name__)
 
@@ -118,25 +119,34 @@ def _clean_text(value: Any, limit: int = LOCATION_WORLD_ADJUST_NAME_MAX_CHARS) -
 def _reference_frame(world_code: str) -> Tuple[Tuple[float, float], Tuple[float, float]]:
     """返回 0° 锚点的 (right, forward) 水平单位向量。
 
-    相机从 eye 看向 target：forward 指向画面深处；three.js 右手系中
-    right = up × forward = (fz, 0, -fx)。无有效锚点时按从 -Z 看向 +Z
-    （forward=(0,1)，right=(1,0)），与编辑器初始约定一致。
+    right=画面右，forward=画面深处。画面左右必须由机位 eye/target 的 lookAt
+    相机基决定，与 world_chirality_convention.md 同源：直接取
+    ``_camera_basis``（z_back = eye - target，x = up × z_back），水平面上即
+    right = (-fz, fx)。注意 ``up × forward`` 算出来是画面**左**，不要手推
+    叉积（曾因此把「向右移」执行成向左）。无有效锚点时按默认照片机位
+    （-Z 朝 +Z 看）：forward=(0,1)，right=(-1,0)。
     """
     anchors = extract_anchor_cameras(world_code) or {}
     default = anchors.get("default") if isinstance(anchors, dict) else None
     try:
         eye = default["eye"]
         target = default["target"]
-        ex, ez = float(eye["x"]), float(eye["z"])
-        tx, tz = float(target["x"]), float(target["z"])
-        dx, dz = tx - ex, tz - ez
-        length = math.hypot(dx, dz)
-        if length > 1e-4:
-            fx, fz = dx / length, dz / length
-            return (fz, -fx), (fx, fz)
+        basis = _camera_basis(
+            (float(eye["x"]), float(eye["y"]), float(eye["z"])),
+            (float(target["x"]), float(target["y"]), float(target["z"])),
+        )
     except (KeyError, TypeError, ValueError):
-        pass
-    return (1.0, 0.0), (0.0, 1.0)
+        basis = None
+    if basis is not None:
+        x_axis, _y_axis, z_back = basis
+        horizontal = math.hypot(z_back[0], z_back[2])
+        if horizontal > 1e-4:
+            # + 0.0 消掉 -0.0，提示词里不出「z=-0.00」
+            return (
+                (x_axis[0] + 0.0, x_axis[2] + 0.0),
+                (-z_back[0] / horizontal + 0.0, -z_back[2] / horizontal + 0.0),
+            )
+    return (-1.0, 0.0), (0.0, 1.0)
 
 
 def build_object_digest(world_code: str) -> Tuple[str, List[Dict[str, Any]]]:

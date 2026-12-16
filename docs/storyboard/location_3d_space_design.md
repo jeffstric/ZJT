@@ -488,7 +488,14 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
   `LOCATION_WORLD_ADJUST_*` 常量 clamp；单次最多
   `LOCATION_WORLD_ADJUST_MAX_OPERATIONS`（12）条，非法操作计入 `ignored`
   并丢弃。prompt 同时注入 0° 锚点的画面 right/forward 单位向量，供 LLM 把
-  「向左 / 靠近镜头」换算成世界坐标；无有效锚点时按 from -Z looking +Z。
+  「向左 / 靠近镜头」换算成世界坐标；无有效锚点时按 from -Z looking +Z
+  （forward=(0,1)，right=(-1,0)）。画面 right 取 lookAt 相机基真源
+  `three_framing_repair._camera_basis` 的 x 轴（口径见
+  `world_chirality_convention.md` §2：水平面上 right = (-fz, fx)，默认照片
+  机位画面右 = -X），不手推叉积。
+  **2026-12-16 复核修复**：曾写成 `up × forward`（算出来是画面左），带横向
+  方位词的指令（「向右移」「靠左」）左右反向执行；现由测试锁定默认机位 /
+  正对 -X / 斜看三种几何与真源一致。
 - **不落库**：接口只返回操作。前端 `applyWorldOperations`
   （`web/js/storyboard/three_scene_code_edit.js`）按调用精确改写代码框：
   stage 改第 4/5 个位置参数，prop 改第 2/3 个位置参数与 `options.y`；删除
