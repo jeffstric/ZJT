@@ -97,12 +97,24 @@ class CDNUtil:
         Returns:
             Tuple[url, status]:
             - (cdn_url, CDNStatus.READY) - CDN 已完成，返回 CDN 地址
-            - (None, CDNStatus.PENDING) - CDN 还在处理中
+            - (None, CDNStatus.PENDING) - CDN 已启用，但云端文件还没就绪
             - (local_url, CDNStatus.NOT_ENABLED) - 未启用 CDN，直接使用本地地址
             - (local_url, CDNStatus.ERROR) - 获取 CDN URL 失败，fallback 到本地地址
         """
         # 无需 CDN
         if not media_mapping_id:
+            return local_url, CDNStatus.NOT_ENABLED
+
+        # PENDING 只表示「映射已建、云端文件未就绪」。CDN 未启用或存储配置不完整时
+        # get_cdn_url 同样返回 None，必须在此先行拦截回退本地地址：否则轮询方会把
+        # 已完成任务一直报成处理中（关闭 auto_upload_to_cdn 后，历史上已建映射的
+        # 任务即落入此情形，见 docs/backend/upload_cdn_mapping.md 第 10 节）。
+        try:
+            _storage, cdn_enabled = CDNUtil._get_cdn_storage()
+        except Exception as e:
+            logger.warning(f"CDN 存储不可用，回退本地地址: media_mapping_id={media_mapping_id}, {e}")
+            return local_url, CDNStatus.ERROR
+        if not cdn_enabled:
             return local_url, CDNStatus.NOT_ENABLED
 
         try:
