@@ -1603,14 +1603,20 @@ DRIVER_IMPLEMENTATION_MAPPING = {
     DriverKey.WAN3_IMAGE_TO_VIDEO: [
         DriverImplementation.WAN3_VIDEO_DASHSCOPE_V1,        # 标准版（默认）
         DriverImplementation.WAN3_VIDEO_PRIME_DASHSCOPE_V1,  # 高速版
+        DriverImplementation.WAN3_VIDEO_AUTODL_V1,           # AutoDL.Art 转发 标准版
+        DriverImplementation.WAN3_VIDEO_PRIME_AUTODL_V1,     # AutoDL.Art 转发 高速版
     ],
     DriverKey.WAN3_REFERENCE_TO_VIDEO: [
         DriverImplementation.WAN3_VIDEO_DASHSCOPE_R2V_V1,        # 标准版（默认）
         DriverImplementation.WAN3_VIDEO_PRIME_DASHSCOPE_R2V_V1,  # 高速版
+        DriverImplementation.WAN3_VIDEO_AUTODL_R2V_V1,           # AutoDL.Art 转发 标准版
+        DriverImplementation.WAN3_VIDEO_PRIME_AUTODL_R2V_V1,     # AutoDL.Art 转发 高速版
     ],
     DriverKey.WAN3_TEXT_TO_VIDEO: [
         DriverImplementation.WAN3_VIDEO_DASHSCOPE_T2V_V1,        # 标准版（默认）
         DriverImplementation.WAN3_VIDEO_PRIME_DASHSCOPE_T2V_V1,  # 高速版
+        DriverImplementation.WAN3_VIDEO_AUTODL_T2V_V1,           # AutoDL.Art 转发 标准版
+        DriverImplementation.WAN3_VIDEO_PRIME_AUTODL_T2V_V1,     # AutoDL.Art 转发 高速版
     ],
 
     DriverKey.HAPPYWAN_IMAGE_TO_VIDEO: DriverImplementation.HAPPYWAN_DASHSCOPE_V1,
@@ -1718,6 +1724,14 @@ VIDEO_CHAR_REPLACE_MAX_REF_IMAGES = 9
 # RunningHub 上游拥堵自动重试的默认延迟（秒）
 # 可通过动态配置 runninghub.upstream_congest_retry_delay 覆盖
 RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT = 30
+
+# ==================== AutoDL.Art 阿里云万相3.0 转发 ====================
+# AutoDL 将阿里云百炼万相3.0 API 透明转发到固定端点（无需业务空间 ID），
+# 协议与 DashScope 版完全一致（X-DashScope-Async 异步 + output.task_id 轮询），
+# 仅 base_url 与密钥来源（autodl.api_key）不同。路径拼接复用父类：
+# 提交 = base + /services/aigc/video-generation/video-synthesis
+# 查询 = base + /tasks/{task_id}
+AUTODL_ALIYUN_WAN3_API_BASE = "https://www.autodl.art/api/v1/ali/api/v1"
 
 # 调度循环（visual_task.process_task_with_retry）侧的 RunningHub 槽位常量
 # 本地槽位表（runninghub_slots）已满时，把排队任务推后的时长（秒）：

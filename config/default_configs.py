@@ -621,11 +621,11 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'quick_config': True
     },
 
-    # ==================== AutoDL.Art ComfyUI 工作流配置 ====================
+    # ==================== AutoDL.Art 共享配置（H3 工作流 / Wan3.0 转发） ====================
     {
         'key': 'autodl.api_key',
         'value_type': 'string',
-        'description': 'AutoDL.Art ComfyUI API Token（H3 多图多音频生视频等；获取：autodl.art 令牌管理 https://www.autodl.art/large-model/tokens 创建令牌，分组必须选 ComfyUI）',
+        'description': 'AutoDL.Art API Token（H3 工作流与模型广场特惠（Autodl.Wan3.0）共用；获取：autodl.art 令牌管理 https://www.autodl.art/large-model/tokens；H3 ComfyUI 工作流要求 ComfyUI 分组，非 AutoDL Pro）',
         'editable': True,
         'is_sensitive': True,
         'quick_config': True,

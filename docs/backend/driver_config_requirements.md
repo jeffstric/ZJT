@@ -211,6 +211,39 @@ wan3:
 - 仅需文本提示词，无需任何图片/音频/视频
 - 分辨率/比例/时长同上
 
+### AutoDL.Art 转发驱动 (Wan3.0)
+
+AutoDL 将阿里云百炼万相3.0 API 透明转发到固定端点（`https://www.autodl.art/api/v1/ali/api/v1`），
+协议、参数与响应格式与上方「阿里云百炼驱动」完全一致（`X-DashScope-Async` 异步 + task_id 轮询），
+驱动复用 `Wan3Dashscope` 家族实现，仅密钥来源与 base_url 不同，且无需业务空间 ID。
+
+**必需配置**:
+- `autodl.api_key`（AutoDL 平台 Token，与 MiniMax H3 的 AutoDL 实现方复用同一个配置；**非 AutoDL Pro**）
+
+**配置入口**：admin「系统配置 → 供应商快速配置 → 多媒体」中的 **模型广场特惠**（Autodl.Wan3.0）独立选项。该选项与 **AutoDL.Art**（H3 工作流）读写同一个 `autodl.api_key`，任一处保存都会同步到另一处，不会创建 `autodl_wan3.*` 或 `autodl_pro.*` 配置。密钥为空时，「实现方管理」会按现有规则过滤对应实现方；填写 Token 并刷新后，万相3.0 文生、首尾帧、参考生三个分组会分别显示 **模型广场特惠**。
+
+适用驱动：
+- `wan3_video_autodl_v1` - 万相3.0 图生视频，标准版（任务类型 40），模型 `wan3.0-video`
+- `wan3_video_autodl_r2v_v1` - 万相3.0 参考生视频，标准版（任务类型 41），模型 `wan3.0-video`
+- `wan3_video_autodl_t2v_v1` - 万相3.0 文生视频，标准版（任务类型 39），模型 `wan3.0-video`
+- `wan3_video_prime_autodl_v1` - 万相3.0 图生视频，高速版（任务类型 40），模型 `wan3.0-video-prime`
+- `wan3_video_prime_autodl_r2v_v1` - 万相3.0 参考生视频，高速版（任务类型 41），模型 `wan3.0-video-prime`
+- `wan3_video_prime_autodl_t2v_v1` - 万相3.0 文生视频，高速版（任务类型 39），模型 `wan3.0-video-prime`
+
+标准版与高速版（prime）是两个独立的实现方，`display_name` 均为 **模型广场特惠**（通过描述「标准版/高速版」区分），共用同一个 `autodl.api_key` 与固定转发端点，**不新增供应商、不需要额外配置**。prime 驱动继承标准版 AutoDL 驱动，仅覆盖 `MODEL = "wan3.0-video-prime"` 与 `driver_name`，与百炼 prime 的扩展方式一致。
+
+能力限制与百炼标准版一致（见上方 i2v/r2v/t2v 限制说明）。
+
+**注意**:
+- AutoDL 官网未公开万相转发的加价比例，实现方算力暂按百炼对应档位配置（标准版对齐百炼标准版、prime 对齐百炼 prime）；若 AutoDL 有加价需调整 `default_computing_power`，避免亏损
+- AutoDL 的万相转发是否接受与 ComfyUI 工作流（H3）相同的令牌分组需实测；若提交报 401，需另建令牌或确认令牌分组
+
+配置示例：
+```yaml
+autodl:
+  api_key: "your-autodl-token"
+```
+
 ### 阿里云百炼驱动 (HappyWan)
 
 官方文档：[HappyWan 视频生成 API](https://help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference)、[HappyWan 标准版](https://help.aliyun.com/zh/model-studio/happywan)、[HappyWan Prime](https://help.aliyun.com/zh/model-studio/happywan-prime)。
