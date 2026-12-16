@@ -229,6 +229,7 @@
   "impl_usage_hint_power_warn": "Please modify carefully, incorrect power config may cause financial loss!",
   "impl_no_data": "No provider data",
   "impl_col_sort": "Sort",
+  "impl_drag_to_reorder": "Drag up or down to change provider priority",
   "impl_col_name": "Name",
   "impl_col_display_name": "Display Name",
   "impl_col_power_config": "Power Config",

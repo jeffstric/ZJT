@@ -2061,13 +2061,62 @@ body {
 
 /* 排序列样式 */
 .sort-order-column {
-    width: 100px;
+    width: 132px;
     text-align: center;
     padding: 8px !important;
 }
 
+.sort-order-controls {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+}
+
+.impl-drag-handle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 32px;
+    padding: 0;
+    border: 1px solid var(--admin-border);
+    border-radius: 4px;
+    background: var(--admin-card-bg);
+    color: var(--admin-text-muted);
+    cursor: grab;
+}
+
+.impl-drag-handle svg {
+    width: 16px;
+    height: 20px;
+    fill: currentColor;
+}
+
+.impl-drag-handle:hover:not(:disabled) {
+    border-color: var(--admin-primary);
+    color: var(--admin-primary);
+}
+
+.impl-drag-handle:active:not(:disabled) {
+    cursor: grabbing;
+}
+
+.impl-drag-handle:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+
+.implementation-row-dragging {
+    opacity: 0.45;
+}
+
+.implementation-row-drop-target > td {
+    border-top: 2px solid var(--admin-primary);
+}
+
 .sort-input {
-    width: 80px;
+    width: 72px;
     padding: 4px 8px;
     border: 1px solid var(--admin-border);
     border-radius: 4px;

@@ -2854,7 +2854,7 @@ async def admin_get_implementation_configs(
                 impl_data = {
                     'name': impl_name,
                     'display_name': display_name if impl_config.site_number is not None else (db_config.get('display_name') if db_config else None) or display_name,  # 聚合站点始终使用系统配置名称，其他实现方优先使用数据库值
-                    'enabled': bool(db_config.get('enabled')) if db_config and db_config.get('enabled') is not None else impl_config.enabled,
+                    'enabled': impl_config.resolve_enabled(db_config.get('enabled') if db_config else None),  # 与运行时 is_enabled 同口径：代码级硬禁用优先
                     'sort_order': db_config.get('sort_order') if db_config else impl_config.sort_order,  # 优先使用数据库排序，否则使用配置文件默认值
                     'driver_key': db_config.get('driver_key') if db_config else impl_config.driver_class,  # 使用 driver_key 字段
                     # 优先使用任务配置中的 computing_power，其次使用实现方的默认算力

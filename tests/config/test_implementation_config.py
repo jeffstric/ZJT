@@ -251,6 +251,43 @@ class TestImplementationConfig(unittest.TestCase):
         impl = UnifiedConfigRegistry.get_implementation('test_impl_disabled')
         self.assertFalse(impl.is_enabled())
 
+    def test_resolve_enabled_precedence(self):
+        """有效启用状态：代码级硬禁用 > 数据库配置 > 默认启用"""
+        from config.unified_config import ImplementationConfig
+
+        enabled_impl = ImplementationConfig(name='tmp_enabled', display_name='启用', driver_class='TmpDriver')
+        disabled_impl = ImplementationConfig(name='tmp_disabled', display_name='禁用', driver_class='TmpDriver', enabled=False)
+
+        # 数据库没有值（无配置行，或 enabled 为 NULL）→ 跟随代码默认
+        self.assertTrue(enabled_impl.resolve_enabled(None))
+        self.assertFalse(disabled_impl.resolve_enabled(None))
+        # 数据库有值 → 覆盖「代码默认启用」
+        self.assertFalse(enabled_impl.resolve_enabled(False))
+        self.assertTrue(enabled_impl.resolve_enabled(True))
+        # 代码级硬禁用不可被数据库的 1 覆盖
+        self.assertFalse(disabled_impl.resolve_enabled(True))
+
+    def test_is_enabled_not_overridden_by_db_when_code_disabled(self):
+        """代码级硬禁用时 is_enabled 不查库，也不被数据库的启用覆盖"""
+        from config.unified_config import ImplementationConfig
+        from model.implementation_power import ImplementationPowerModel
+
+        impl = ImplementationConfig(name='tmp_disabled', display_name='禁用', driver_class='TmpDriver', enabled=False)
+        with patch.object(ImplementationPowerModel, 'is_enabled', return_value=True) as mock_is_enabled:
+            self.assertFalse(impl.is_enabled('tmp_driver'))
+        mock_is_enabled.assert_not_called()
+
+    def test_is_enabled_follows_db_when_code_enabled(self):
+        """代码默认启用时以数据库为准"""
+        from config.unified_config import ImplementationConfig
+        from model.implementation_power import ImplementationPowerModel
+
+        impl = ImplementationConfig(name='tmp_enabled', display_name='启用', driver_class='TmpDriver')
+        with patch.object(ImplementationPowerModel, 'is_enabled', return_value=False):
+            self.assertFalse(impl.is_enabled('tmp_driver'))
+        with patch.object(ImplementationPowerModel, 'is_enabled', return_value=True):
+            self.assertTrue(impl.is_enabled('tmp_driver'))
+
     def test_get_display_name(self):
         """测试获取显示名称"""
         from config.unified_config import UnifiedConfigRegistry
