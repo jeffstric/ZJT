@@ -101,8 +101,10 @@ class TestGetMediaUrl(unittest.TestCase):
         self.assertEqual(status, CDNStatus.NOT_ENABLED)
 
     @patch('utils.cdn_util.CDNUtil.get_cdn_url')
-    def test_cdn_ready_returns_cdn_url(self, mock_get_cdn):
-        """CDN 已就绪返回 (cdn_url, READY)"""
+    @patch('utils.cdn_util.CDNUtil._get_cdn_storage')
+    def test_cdn_ready_returns_cdn_url(self, mock_storage, mock_get_cdn):
+        """CDN 已启用且已就绪返回 (cdn_url, READY)"""
+        mock_storage.return_value = (MagicMock(), True)
         mock_get_cdn.return_value = 'https://cdn.example.com/signed/img.png'
 
         url, status = CDNUtil.get_media_url(123, 'http://localhost/img.png')
@@ -110,8 +112,10 @@ class TestGetMediaUrl(unittest.TestCase):
         self.assertEqual(status, CDNStatus.READY)
 
     @patch('utils.cdn_util.CDNUtil.get_cdn_url')
-    def test_cdn_pending_returns_none(self, mock_get_cdn):
-        """CDN 处理中返回 (None, PENDING)"""
+    @patch('utils.cdn_util.CDNUtil._get_cdn_storage')
+    def test_cdn_pending_returns_none(self, mock_storage, mock_get_cdn):
+        """CDN 已启用但处理中返回 (None, PENDING)"""
+        mock_storage.return_value = (MagicMock(), True)
         mock_get_cdn.return_value = None
 
         url, status = CDNUtil.get_media_url(123, 'http://localhost/img.png')
@@ -119,13 +123,43 @@ class TestGetMediaUrl(unittest.TestCase):
         self.assertEqual(status, CDNStatus.PENDING)
 
     @patch('utils.cdn_util.CDNUtil.get_cdn_url')
-    def test_cdn_error_returns_local_url(self, mock_get_cdn):
+    @patch('utils.cdn_util.CDNUtil._get_cdn_storage')
+    def test_cdn_error_returns_local_url(self, mock_storage, mock_get_cdn):
         """CDN 异常时 fallback 到 (local_url, ERROR)"""
+        mock_storage.return_value = (MagicMock(), True)
         mock_get_cdn.side_effect = Exception("db error")
 
         url, status = CDNUtil.get_media_url(123, 'http://localhost/img.png')
         self.assertEqual(url, 'http://localhost/img.png')
         self.assertEqual(status, CDNStatus.ERROR)
+
+    @patch('utils.cdn_util.CDNUtil.get_cdn_url')
+    @patch('utils.cdn_util.CDNUtil._get_cdn_storage')
+    def test_cdn_disabled_returns_local_url_not_pending(self, mock_storage, mock_get_cdn):
+        """CDN 未启用（auto_upload_to_cdn=false）时回退 (local_url, NOT_ENABLED)
+
+        已有映射的完成任务不能被判成 PENDING——轮询方会把 PENDING 显示为处理中。
+        也不应再查映射/签名，get_cdn_url 不得被调用。
+        """
+        mock_storage.return_value = (None, False)
+
+        url, status = CDNUtil.get_media_url(123, 'http://localhost/img.png')
+        self.assertEqual(url, 'http://localhost/img.png')
+        self.assertEqual(status, CDNStatus.NOT_ENABLED)
+        mock_get_cdn.assert_not_called()
+
+    @patch('utils.cdn_util.CDNUtil.get_cdn_url')
+    @patch('utils.cdn_util.CDNUtil._get_cdn_storage')
+    def test_incomplete_storage_config_returns_local_url_with_error(
+        self, mock_storage, mock_get_cdn
+    ):
+        """开关开着但 qiniu_long_term 配置不完整时回退 (local_url, ERROR)，不是 PENDING"""
+        mock_storage.side_effect = ValueError("file_storage.qiniu_long_term 配置不完整")
+
+        url, status = CDNUtil.get_media_url(123, 'http://localhost/img.png')
+        self.assertEqual(url, 'http://localhost/img.png')
+        self.assertEqual(status, CDNStatus.ERROR)
+        mock_get_cdn.assert_not_called()
 
 
 class TestGetSignedDownloadUrl(unittest.TestCase):
