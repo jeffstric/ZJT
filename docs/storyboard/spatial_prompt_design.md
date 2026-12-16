@@ -84,6 +84,22 @@
 - worker：`services/spatial_3d_task_service.py`——领取/续租/释放沿用
   script_split_task 模式；**一 tick 一镜**（段内串行的最简形态：上一镜代码写回
   后才生成下一镜）；进度逐镜落库，崩溃后下个 tick 续跑。
+- 行形态契约（2026-12-16 复核修复）：`StoryboardSceneModel.list_by_storyboard`
+  返回 `to_dict()` 后的 **dict 行**（`prompt_json` 已解析成 dict、`update_at` 是
+  ISO 串），`get_by_id` 返回 `StoryboardScene` 实体。worker 曾整链用 `getattr`
+  读 dict——全板分镜 id 折叠成 0：任务只建 1 镜、逐镜生成恒报「分镜不存在」、
+  首镜失败后余镜共享 progress 键全被跳过、状态接口只剩键 0、派生视频段恒空
+  （此前被 `SimpleNamespace` mock 掩盖，开关默认关闭故未暴露）。现统一经
+  `_scene_field`（dict 走 `.get`、实体走 `getattr`，口径同
+  `shot_three_scene_generate._sort_key`）。连带修复 `_derived_video_segment`
+  的导入来源：`replay_actor_chain` / `replay_stage_blocks` 定义在
+  `three_composition`（`three_framing` 从未导出），此前 `ImportError` 被
+  fail-open 兜底吞掉、派生段恒返回空串。回归测试用真实
+  `StoryboardScene(**row).to_dict()` 造行（`tests/services/test_spatial_3d_task_service.py`）。
+- 快照字面量：修复后任务快照不再是空串，写回保护的 `WHERE update_at = %s`
+  分支真正生效。快照经 `_update_at_snapshot` 统一成 MySQL 字面量
+  `'YYYY-MM-DD HH:MM:SS'`（dict 行的 `T` 分隔 ISO 串 / 实体的 datetime 都归一），
+  不依赖服务端对 `T` 分隔符的支持；解析不了的原样保留。
 - 领取契约：queued **与 running 中间态**都可领取（租约未持有/已过期，
   `lease_until IS NULL OR < NOW()`），候选在事务内 `FOR UPDATE` 取
   （2026-12-15 复核：曾只认 queued 且无行锁，导致多镜任务推进一镜后永久停在

@@ -28,6 +28,7 @@ storyboard_spatial_prompt_plan.md P2（D2）：拆分发布完即返回，three_
 import asyncio
 import logging
 import time
+from datetime import datetime
 from functools import partial
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -57,10 +58,38 @@ def spatial_3d_async_enabled() -> bool:
     )
 
 
+def _scene_field(scene: Any, name: str, default: Any = None) -> Any:
+    """读分镜行字段：list_by_storyboard 返回 to_dict() 后的 dict，get_by_id 返回实体。
+
+    dict 上 getattr 恒取默认值——曾让全板分镜的 id 折叠成 0（任务 shots=1、
+    逐镜生成恒报「分镜不存在」）。两种形态都要能读，口径同
+    shot_three_scene_generate._sort_key。
+    """
+    if isinstance(scene, dict):
+        return scene.get(name, default)
+    return getattr(scene, name, default)
+
+
+def _update_at_snapshot(value: Any) -> str:
+    """写回保护快照：update_at 的 SQL 等值比较字面量。
+
+    dict 行给的是 to_dict() 的 ISO 串（T 分隔）、实体给 datetime——统一成
+    MySQL 的 'YYYY-MM-DD HH:MM:SS'，不依赖服务端对 T 分隔符的支持；解析不了
+    的原样保留（空串 = 无快照，退化为无条件 patch）。
+    """
+    if isinstance(value, datetime):
+        return str(value)
+    text = str(value or "")
+    try:
+        return str(datetime.fromisoformat(text))
+    except ValueError:
+        return text
+
+
 def _prompt_dict(scene: Any) -> Dict[str, Any]:
     import json as _json
 
-    raw = scene.get("prompt_json") if isinstance(scene, dict) else getattr(scene, "prompt_json", None)
+    raw = _scene_field(scene, "prompt_json")
     if isinstance(raw, dict):
         return dict(raw)
     if isinstance(raw, str) and raw.strip():
@@ -74,11 +103,11 @@ def _prompt_dict(scene: Any) -> Dict[str, Any]:
 
 def _sort_key(scene: Any) -> Tuple[float, int]:
     try:
-        sort_order = float(getattr(scene, "sort_order", 0) or 0)
+        sort_order = float(_scene_field(scene, "sort_order", 0) or 0)
     except (TypeError, ValueError):
         sort_order = 0.0
     try:
-        scene_id = int(getattr(scene, "id", 0) or 0)
+        scene_id = int(_scene_field(scene, "id", 0) or 0)
     except (TypeError, ValueError):
         scene_id = 0
     return (sort_order, scene_id)
@@ -114,7 +143,7 @@ def _scene_states(ordered_scenes: List[Any]) -> Dict[int, str]:
     states: Dict[int, str] = {}
     for scene in ordered_scenes or []:
         try:
-            scene_id = int(getattr(scene, "id", 0) or 0)
+            scene_id = int(_scene_field(scene, "id", 0) or 0)
         except (TypeError, ValueError):
             continue
         code = str(_prompt_dict(scene).get("three_scene_code") or "").strip()
@@ -161,11 +190,13 @@ def create_for_storyboard(
     snapshots = {}
     for scene in ordered:
         try:
-            scene_id = int(getattr(scene, "id", 0) or 0)
+            scene_id = int(_scene_field(scene, "id", 0) or 0)
         except (TypeError, ValueError):
             continue
         if states.get(scene_id) == SpatialPromptConstants.SHOT_STATE_PENDING:
-            snapshots[str(scene_id)] = str(getattr(scene, "update_at", "") or "")
+            snapshots[str(scene_id)] = _update_at_snapshot(
+                _scene_field(scene, "update_at", ""),
+            )
     task = Spatial3dTaskModel.create_task(
         storyboard_id=int(storyboard_id),
         user_id=int(user_id),
@@ -416,11 +447,11 @@ def _derived_video_segment(
     world ⊕ 段内已有代码。无 Provider/无事实时返回空串（fail-open）。
     """
     from services.storyboard_spatial.provider import get_spatial_provider
-    from services.storyboard_spatial.three_framing import (
-        parse_three_code,
+    from services.storyboard_spatial.three_composition import (
         replay_actor_chain,
         replay_stage_blocks,
     )
+    from services.storyboard_spatial.three_framing import parse_three_code
 
     provider = get_spatial_provider()
     if provider is None:
@@ -443,7 +474,7 @@ def _derived_video_segment(
         index = next(
             (
                 i for i, scene in enumerate(ordered)
-                if int(getattr(scene, "id", 0) or 0) == int(scene_id)
+                if int(_scene_field(scene, "id", 0) or 0) == int(scene_id)
             ),
             -1,
         )
@@ -494,7 +525,7 @@ async def _write_back_shot(
     # 视频 prompt 派生空间段（storyboard_spatial_prompt_plan.md P3）：3D 镜的
     # 视频空间层 100% 来自派生——发布期 video_prompt 只有叙事，这里补上。
     video_prompt_value = None
-    existing_video_prompt = str(getattr(scene, "video_prompt", "") or "").strip()
+    existing_video_prompt = str(_scene_field(scene, "video_prompt", "") or "").strip()
     segment = await asyncio.to_thread(
         _derived_video_segment, int(storyboard_id), int(scene_id),
         prompt, code, aspect,
@@ -573,7 +604,7 @@ async def _advance_one_shot(task) -> bool:
     total = int(task.total_shots or 0)
     for scene in ordered:
         try:
-            scene_id = int(getattr(scene, "id", 0) or 0)
+            scene_id = int(_scene_field(scene, "id", 0) or 0)
         except (TypeError, ValueError):
             continue
         state_entry = progress.get(str(scene_id))

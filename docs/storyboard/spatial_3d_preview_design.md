@@ -390,6 +390,11 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   对话改机位时实时跟转；北（红，+Z）/东（绿，+X）/南/西（灰）/上（蓝，+Y）
   五根 3D 轴，俯仰直观可见，透明叠加在主画布上。把对话调整用的方位约定
   可视化到编辑现场。
+  **2026-12-16**：实现抽成可复用模块 `web/js/storyboard/three_compass_overlay.js`
+  （`createCompassOverlay`，THREE 与渲染器由宿主注入），场景 3D 编辑器共用同一份
+  （见 `location_3d_space_design.md` §5.2 / §12.14）；本预览行为不变，补了
+  「画完还原视口 / 裁剪 / 清除色」与关闭时 `dispose()`，单测见
+  `web/tests/three_compass_overlay.test.js`。
 - **人物姿态三档（2026-12-10）**：对话支持「站/蹲/坐」调整。moves 的 actor
   增加 `pose`，只取 `1`（站立）/`0.62`（蹲）/`0.55`（坐），与前端
   `resolvePose` 的身体高度比例同口径；后端 `_parse_pose` 兼容中英文别名

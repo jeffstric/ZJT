@@ -74,6 +74,7 @@ from services.storyboard_spatial.three_code import (
     extract_entrances,
     extract_last_set_camera,
     extract_three_scene_code_reply,
+    find_world_narrative_calls,
     namespace_fixture_prop_ids,
     normalize_three_scene_code,
     parse_stage_blocks,
@@ -127,6 +128,16 @@ def build_world_from_generated_code(reply: Any) -> Dict[str, Any]:
     if SCENE_START_MARKER not in code:
         errors.append("第一行必须是 startScene('场景名')")
     world, _segment = split_world_and_camera(code)
+    # 硬校验：布景世界不能带角色 / 手持道具 / 机位（语句没被切开时切分会漏，
+    # 这样的世界一旦落库会被后续拆分当成权威布景）。带角色 → 视为无效输出，
+    # 由调用方带错误原因重试。
+    leaked_calls = find_world_narrative_calls(world)
+    if leaked_calls:
+        errors.append(
+            f"布景世界里混有叙事态 / 机位调用（{'、'.join(leaked_calls)}）："
+            "世界只能含静态布景（startScene / makeStage / 不带 hold 的 makeProp），"
+            "每条调用单独写一行"
+        )
     # 布景件 id 归一（2026-12-08，location_3d_space_design.md §2.3）：自动生成
     # 世界不知道剧本道具，只按 prop_数字 形态判定——非手持 makeProp 的
     # prop_数字 id 一律改写 fixture_序号、缺失补写，落库前完成（与拆分上提

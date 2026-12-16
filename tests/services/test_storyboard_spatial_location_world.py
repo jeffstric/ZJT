@@ -28,6 +28,7 @@ from services.storyboard_spatial.three_code import (
     derive_opposite_anchor,
     extract_anchor_cameras,
     extract_last_set_camera,
+    find_world_narrative_calls,
     format_set_anchor_line,
     normalize_three_scene_code,
     split_world_and_camera,
@@ -109,6 +110,81 @@ def test_split_keeps_prop_without_hold_in_world():
     world, segment = split_world_and_camera(code)
     assert "makeProp('椅子'" in world
     assert "moveProp" not in world and "moveProp" not in segment
+
+
+def test_split_single_line_full_shot():
+    """一行到底的分镜代码也要把角色 / 手持道具 / 机位剥出世界。
+
+    2026-12-15 dev2 客厅真机：模型把整段分镜代码写成一行（语句间只有 ;），
+    旧实现按行切、整行只按首个调用 startScene 分类，两个角色 + 手持折扇 +
+    setCamera 全被抬进场景布景世界。
+    """
+    code = (
+        "startScene('夏朋捷府邸客厅');makeStage('地面', 5, 5, 0, 0.5, {h: 0.05});"
+        "makeStage('沙发', 1.7, 0.8, 0, 1.7, {h: 0.8});"
+        "makeActor('夏朋捷太太', -0.55, 1.5, {facing: 180, pose: 0.55});"
+        "makeActor('爱莉丝·夏朋捷', 0.55, 1.5, {facing: 180, pose: 0.55});"
+        "makeProp('折扇', 0.9, 1.62, {id: 'prop_001', y: 0.9, hold: '爱莉丝·夏朋捷', "
+        "hand: 'right', build: function (group) { group.add(new THREE.Mesh("
+        "new THREE.BoxGeometry(0.3, 0.02, 0.1))); }});"
+        "setCamera(0, 1.2, -0.82, 0, 0.62, 1.6, 45);"
+    )
+    world, segment = split_world_and_camera(code)
+    assert "startScene('夏朋捷府邸客厅');" in world
+    assert world.count("makeStage(") == 2
+    assert "makeActor" not in world and "setCamera" not in world and "折扇" not in world
+    assert find_world_narrative_calls(world) == []
+    assert "makeActor('夏朋捷太太'" in segment
+    assert "hold: '爱莉丝·夏朋捷'" in segment
+    assert "setCamera(0, 1.2, -0.82" in segment
+    # 分解不丢字符（重放等价的前提）：单行代码在 ; 处切开只多出空白，
+    # 去掉空白后与原文逐字一致（按词比较只适用于多行形态）
+    assert "".join((world + segment).split()) == "".join(
+        normalize_three_scene_code(code).split())
+
+
+def test_split_ignores_semicolons_and_calls_in_strings_and_comments():
+    """字符串 / 注释里的 ; ( ) 与调用名不参与切分与分类。"""
+    code = (
+        "startScene('客厅; 备注(x)');\n"
+        "makeStage('墙', 5, 0.2, 0, 3, {h: 3}); // 之后 moveActor(x) 再调\n"
+        "makeProp('钟(大)', 0, 0, {id: 'fixture_001', build: function (g) {"
+        " g.add(a); g.add(b); }});\n"
+        "/* makeActor('乙', 0, 0) 不算 */ makeStage('窗', 1, 0.1, 0, 3, {h: 1.8});\n"
+        "makeActor('甲', 0, 0, {facing: 0});\n"
+    )
+    world, segment = split_world_and_camera(code)
+    # 块注释里的 makeActor 文字跟语句留在世界，但不算叙事态调用（硬校验已掩码）
+    assert find_world_narrative_calls(world) == []
+    assert world.count("makeStage(") == 2
+    assert "makeProp('钟(大)'" in world
+    assert "之后 moveActor(x) 再调" in world  # 行尾注释跟调用走
+    assert "不算 */ makeStage('窗'" in world  # 行首块注释不抢调用名
+    assert segment.strip() == "makeActor('甲', 0, 0, {facing: 0});"
+    assert "".join((world + segment).split()) == "".join(code.split())
+
+
+def test_find_world_narrative_calls_flags_leaks_only():
+    """硬校验：世界里残留角色 / 手持道具 / 机位调用要报，字符串与注释里的不算。"""
+    assert find_world_narrative_calls("") == []
+    assert find_world_narrative_calls(
+        "startScene('大厅');\nmakeStage('地板', 6, 4, 0, 0, {h: 0.1});\n"
+        "makeProp('椅子', 1, 1, {id: 'fixture_001'});\n") == []
+    # 道具名 / 备注里出现同名字样不误报
+    assert find_world_narrative_calls(
+        "startScene('大厅');\n"
+        "makeStage('makeActor(墙)', 6, 4, 0, 0, {h: 0.1}); // setCamera(0,0,0,0,0,0,45)\n"
+    ) == []
+    # 切分没剥干净（角色写在 build 函数里）→ 报出来
+    assert find_world_narrative_calls(
+        "startScene('大厅');\n"
+        "makeProp('椅子', 1, 1, {id: 'fixture_001', build: function (g) {"
+        " makeActor('甲', 0, 0); }});\n") == ["makeActor"]
+    assert find_world_narrative_calls(
+        "startScene('大厅');\nmakeStage('地板', 6, 4, 0, 0, {h: 0.1});\n"
+        "makeActor('甲', 0, 0);\nmakeProp('扇', 0, 0, {id: 'prop_001', hold: '甲'});\n"
+        "setCamera(0, 1.6, 4, 0, 1, 0, 45);\n"
+    ) == ["makeActor", "setCamera", "makeProp(hold)"]
 
 
 # ==================== world_of_sequence ====================

@@ -56,6 +56,7 @@ x_right = normalize(up × z_back)
 | `build_orientation_lines` | 按各机位 `_camera_basis` 输出左右，不套用默认照片映射 |
 | opposite 平视 3D 截图 | 对面图构图真源；不写本镜 `spatial_reference_image` |
 | `services/storyboard_spatial/location_world_generate.py` | 按默认图生成布景世界：不另写映射文案，原样复用上面两条（`THREE_SCENE_CODE_REQUIREMENTS` + `scene_ref_image_caption`）——生成与拆分的左右必须同源 |
+| `services/storyboard_spatial/location_world_adjust_chat.py` `_reference_frame` | 对话调整布景注入的画面 right/forward：right 取 `_camera_basis` 的 x 轴、forward 取水平 forward（2026-12-16 修复：曾手推 `up × forward` = 画面左，横向方位指令左右反向） |
 
 ## 5. 禁止翻转清单
 

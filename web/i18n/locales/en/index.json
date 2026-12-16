@@ -1297,6 +1297,7 @@
   "lwe_title": "🌍 3D Space",
   "lwe_close": "✕",
   "lwe_close_title": "Close",
+  "lwe_compass_title": "Compass: N = +Z, E = +X, Up = +Y (rotates with the view)",
   "lwe_mode_view": "Read-only",
   "lwe_mode_edit": "Editable",
   "lwe_btn_reload": "🔄 Replay preview",

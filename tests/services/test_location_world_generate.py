@@ -137,6 +137,29 @@ def test_build_world_strips_actors_and_hand_props():
     assert "makeActor" not in built["world_code"]
 
 
+def test_build_world_strips_actors_from_single_line_reply():
+    """模型把整段代码写成一行时，角色 / 手持道具 / 机位同样不能进世界。"""
+    reply = WORLD_CODE.replace("\n", "") + (
+        "makeActor('李卫国', 0.3, 0.5, {facing: 0});"
+        "makeProp('折扇', 0.4, 0.6, {id: 'prop_001', hold: '李卫国', hand: 'right'});"
+    )
+    built = gen.build_world_from_generated_code(json.dumps({"three_scene_code": reply}, ensure_ascii=False))
+    assert built["ok"] is True and built["errors"] == []
+    assert "makeActor" not in built["world_code"] and "折扇" not in built["world_code"]
+    assert built["stage_count"] == 4
+
+
+def test_build_world_rejects_leaked_narrative_calls():
+    """硬校验：切分没剥干净（角色写在 build 函数里）的世界视为无效输出，带原因重试。"""
+    reply = WORLD_CODE + (
+        "\nmakeProp('椅子', 1, 1, {id: 'fixture_001', build: function (g) {"
+        " makeActor('李卫国', 0, 0); }});"
+    )
+    built = gen.build_world_from_generated_code(json.dumps({"three_scene_code": reply}, ensure_ascii=False))
+    assert built["ok"] is False
+    assert any("makeActor" in item for item in built["errors"])
+
+
 def test_build_world_reports_why_output_is_invalid():
     only_floor = "startScene('x');\nmakeStage('地面', 4, 4, 0, 0, {h: 0.06});"
     built = gen.build_world_from_generated_code(only_floor)

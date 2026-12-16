@@ -64,6 +64,7 @@
     scene: null,
     camera: null,
     renderer: null,
+    compass: null,         // 空间方位球叠加层（three_compass_overlay.js），随 renderer 复用
     raycaster: null,
     root: null,
     anchorHandles: [],
@@ -296,6 +297,7 @@
           <div class="lwe-canvas-wrap" id="lwe-canvas-wrap">
             <canvas class="lwe-canvas" id="lwe-canvas"></canvas>
             <div class="lwe-legend" id="lwe-hint"></div>
+            <div class="lwe-compass" id="lwe-compass" role="img"></div>
             <div class="lwe-state" id="lwe-state" hidden>
               <div class="lwe-state-title" id="lwe-state-title"></div>
               <div class="lwe-state-desc" id="lwe-state-desc"></div>
@@ -429,6 +431,8 @@
     }
     const closeBtn = document.getElementById('lwe-close-btn');
     if (closeBtn) closeBtn.title = tr('lwe_close_title', '关闭');
+    const compass = document.getElementById('lwe-compass');
+    if (compass) compass.title = tr('lwe_compass_title', '空间方位球：北=+Z、东=+X、上=+Y（随视角旋转）');
     const chatInput = document.getElementById('lwe-chat-input');
     if (chatInput) {
       chatInput.placeholder = tr('lwe_chat_placeholder',
@@ -689,6 +693,21 @@
       s.camera = new THREE.PerspectiveCamera(50, 1, 0.05, 300);
       s.raycaster = new THREE.Raycaster();
     }
+    if (!s.compass) {
+      const { createCompassOverlay } = await import('/js/storyboard/three_compass_overlay.js');
+      // import 的 await 期间若已关闭并重新打开，另一次调用可能已建好，不重复建
+      if (!s.compass) {
+        s.compass = createCompassOverlay({
+          THREE,
+          renderer: s.renderer,
+          viewport: document.getElementById('lwe-canvas-wrap'),
+          anchor: document.getElementById('lwe-compass'),
+          // 本编辑器的画布不透明（渲染器未开 alpha），罗盘区域用画布底色清屏
+          clearColor: 0x101826,
+          clearAlpha: 1,
+        });
+      }
+    }
     resizeRenderer();
   }
 
@@ -845,6 +864,8 @@
     if (!SESSION.renderer) return;
     SESSION.raf = requestAnimationFrame(animate);
     SESSION.renderer.render(SESSION.scene, SESSION.camera);
+    // 空间方位球：必须最后叠加，否则会被主场景的全屏重绘覆盖
+    if (SESSION.compass) SESSION.compass.render(SESSION.camera, SESSION.orbit.target);
   }
 
   function resizeRenderer() {
@@ -971,24 +992,26 @@
     event.preventDefault();
   }
 
+  /** 指针事件绑在画布容器而不是 canvas 上：右上角的方位球（#lwe-compass）
+   *  盖在 canvas 上方，绑 canvas 会让它成为拖拽 / 滚轮的死区。 */
   function bindPointer() {
     unbindPointer();
-    const canvas = document.getElementById('lwe-canvas');
-    if (!canvas) return;
-    canvas.addEventListener('pointerdown', onPointerDown);
-    canvas.addEventListener('contextmenu', onContextMenu);
-    canvas.addEventListener('wheel', onWheel, { passive: false });
+    const wrap = canvasWrap();
+    if (!wrap) return;
+    wrap.addEventListener('pointerdown', onPointerDown);
+    wrap.addEventListener('contextmenu', onContextMenu);
+    wrap.addEventListener('wheel', onWheel, { passive: false });
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('resize', resizeRenderer);
   }
 
   function unbindPointer() {
-    const canvas = document.getElementById('lwe-canvas');
-    if (canvas) {
-      canvas.removeEventListener('pointerdown', onPointerDown);
-      canvas.removeEventListener('contextmenu', onContextMenu);
-      canvas.removeEventListener('wheel', onWheel);
+    const wrap = canvasWrap();
+    if (wrap) {
+      wrap.removeEventListener('pointerdown', onPointerDown);
+      wrap.removeEventListener('contextmenu', onContextMenu);
+      wrap.removeEventListener('wheel', onWheel);
     }
     window.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', onPointerUp);

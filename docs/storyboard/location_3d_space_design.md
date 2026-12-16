@@ -488,7 +488,26 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
   `LOCATION_WORLD_ADJUST_*` 常量 clamp；单次最多
   `LOCATION_WORLD_ADJUST_MAX_OPERATIONS`（12）条，非法操作计入 `ignored`
   并丢弃。prompt 同时注入 0° 锚点的画面 right/forward 单位向量，供 LLM 把
-  「向左 / 靠近镜头」换算成世界坐标；无有效锚点时按 from -Z looking +Z。
+  「向左 / 靠近镜头」换算成世界坐标；无有效锚点时按 from -Z looking +Z
+  （forward=(0,1)，right=(-1,0)）。画面 right 取 lookAt 相机基真源
+  `three_framing_repair._camera_basis` 的 x 轴（口径见
+  `world_chirality_convention.md` §2：水平面上 right = (-fz, fx)，默认照片
+  机位画面右 = -X），不手推叉积。
+  **2026-12-16 复核修复**：曾写成 `up × forward`（算出来是画面左），带横向
+  方位词的指令（「向右移」「靠左」）左右反向执行；现由测试锁定默认机位 /
+  正对 -X / 斜看三种几何与真源一致。
+  **「前 / 后」默认约定（2026-12-16）**：dev2 实测「楼梯向后移动两米」正确、
+  「楼梯向前移动两米」仍往画面深处走——提示词此前只给了 right/forward 向量、
+  没定义「前/后」，模型把「向前」直接对应到名为 forward 的向量；带「镜头」
+  二字的指令（「向镜头前移」「靠近镜头」）才正确。现提示词明确：
+  `向前 / 往前 / 前移 / 靠前` = 靠近镜头（减 forward），`向后 / 往后 / 后移 /
+  靠后` = 远离镜头（加 forward）；用户明确说「往深处 / 往里 / 远离镜头」或
+  「靠近 / 朝镜头」时以明确说法为准。词表是模块常量
+  `TOWARD_CAMERA_WORDS` / `AWAY_FROM_CAMERA_WORDS`，提示词引用它。**当前只有
+  提示词层约定，服务端没有方向核对**：模型仍可能偶发反向，是否加「按同一份
+  词表核对位移、反向则镜像修正」的确定性校验待定（用户 2026-12-16 明确暂不做）。
+  场景编辑器画布右上角同步加了空间方位球（§5.2 / §12.14），用户可直接对照罗盘
+  方位判断模型这次的理解是否反了。
 - **不落库**：接口只返回操作。前端 `applyWorldOperations`
   （`web/js/storyboard/three_scene_code_edit.js`）按调用精确改写代码框：
   stage 改第 4/5 个位置参数，prop 改第 2/3 个位置参数与 `options.y`；删除
@@ -595,6 +614,14 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
   `web/css/location_world_editor.css`，文案走 `lwe_*` i18n 键）：
   - 渲染：复用 `spatial_3d_preview.js` 的 `replayWorldCode` 沙箱重放；左键
     旋转 / 滚轮缩放 / 右键或 Shift 拖拽平移 / 「复位视角」取景到布景包围盒；
+  - **空间方位球（2026-12-16）**：画布右上角常驻三维方位球（`#lwe-compass`），
+    与分镜 3D 预览同一实现 `web/js/storyboard/three_compass_overlay.js`
+    `createCompassOverlay`（见 `spatial_3d_preview_design.md` §9.2.1.1）——
+    北（红，+Z）/东（绿，+X）/南/西（灰）/上（蓝，+Y）五根轴随视角实时旋转，
+    悬停提示方位口径；编辑器画布不透明（渲染器未开 alpha），罗盘区域用画布
+    底色 `0x101826` 清屏。指针事件绑在**画布容器**而非 canvas 上（罗盘盖在
+    canvas 上方，绑 canvas 会让它变成拖拽 / 滚轮的死区），左上角图例限宽避开
+    罗盘；
   - 双锚点 gizmo（§2.4）可拖：眼高点位放透明大球做拖拽把手（`dragKind` 与
     `anchorName` 写在把手自身 userData 上，不依赖 gizmo 子节点顺序），拖拽
     沿「眼高」水平面改 eye 的 XZ、target 不动，实时写回 `setAnchor` 行。
@@ -776,6 +803,13 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
 - `three_code.py` 单测：`split_world_and_camera` 对（首镜完整/增量/仅机位/
   空代码/含围栏）各形态，并断言 `makeActor`/带 `hold` 的 `makeProp` 留在
   分镜侧；`world_of_sequence` 取首镜布景、增量镜不污染。
+  **2026-12-16 补**（§12.15）：一行到底的分镜代码（语句间只有 `;`）也要剥
+  干净；字符串 / 注释里的 `;`、括号、调用名不参与切分与分类；
+  `find_world_narrative_calls` 只报真实的叙事态 / 机位调用。上提侧
+  `tests/api/test_decompose_locations.py`（单行代码上提干净世界；混有角色
+  调用时拒绝上提 + `location_world_has_narrative_calls` 诊断）；生成侧
+  `tests/services/test_location_world_generate.py`（单行回复剥干净；漏网时
+  `ok=False` 带原因重试）。
 - `compose_chain` 单测：world + 段链重放 == 旧全链重放（同素材对拍——
   链式继承语义不丢的回归锚，选碰撞守卫「分镜8 修复 → 分镜9~14 继承」类
   素材）；空世界段行为。
@@ -874,6 +908,10 @@ LLM 原始链（每镜带 startScene / 增量 / setCamera）
 - **入口判定是几何启发式**：斜墙/弧形墙/非常规门位可能漏判或误判
   `entrance_missing`——只告警人工裁决，不做自动改写；车内/楼梯等容器语义
   场景天然跳过（与碰撞守卫「体块不参与」§12.2 同思路）。
+- **语句切割不解析正则字面量**（2026-12-16，§12.15）：`_split_statements`
+  按 `;` / 换行 + 括号深度切语句，字符串与注释先掩码；含引号或分号的正则
+  字面量会被当成普通代码而误切。世界代码由沙箱白名单 API 生成，出现概率
+  极低；真出现时落库前硬校验会拒绝上提，不会写坏世界。
 
 ## 12. 实施记录（2026-11-20）
 
@@ -1136,3 +1174,63 @@ git 自动合并把两套 UI 直接叠在一起且结果是坏的（`lwe-chat-in
 最终形态：§4.7 = 对话调整布景（`/spatial/adjust`），章节编号恢复原样；
   `replayWorld` 返回 `{ ...replay, replayErrors }`（唯一消费方 `applyChatOperations`
   读 `ctx.replayErrors`）。将来若要恢复「整段改写」能力，5a61f396 起的历史提交可直接找回。
+
+### 12.14 追加（2026-12-16）：「前 / 后」默认约定 + 空间方位球抽成可复用函数
+
+- **背景**：dev2 实测「楼梯向后移动两米」正确、「楼梯向前移动两米」仍往画面
+  深处走（§4.7）。根因是提示词只给了 right/forward 向量、没定义「前/后」，
+  模型把「向前」对应到名为 forward 的向量。分镜 3D 预览早有空间方位球，场景
+  编辑器没有，用户在画面里看不到方位。
+- **提示词层**：按用户拍板的默认约定写进 SYSTEM_PROMPT——`向前 / 往前 / 前移 /
+  靠前` = 靠近镜头，`向后 / 往后 / 后移 / 靠后` = 远离镜头；用户明确说
+  「往深处 / 往里 / 远离镜头」或「靠近 / 朝镜头」时以明确说法为准。
+  **服务端确定性校验（按词表核对位移、反向则镜像修正）与「回复里写明理解
+  方式」用户明确暂不做。**
+- **方位球复用**：分镜预览里内联的 `_buildCompassScene` 抽成独立模块
+  `web/js/storyboard/three_compass_overlay.js`（`createCompassOverlay`：THREE
+  与渲染器由宿主注入，圆环定位元素由宿主 CSS 提供，画完还原视口 / 裁剪 /
+  清除色，`dispose()` 释放），两个宿主共用：
+  - 分镜预览 `spatial_3d_preview.js`：行为不变（透明清屏、76px 圆环），补了关闭
+    时释放；
+  - 场景编辑器 `location_world_editor.js`：模板加 `#lwe-compass`，`ensureEngine`
+    里动态 import 建叠加层（随 renderer 复用，不随弹窗开关重建），`animate` 主
+    场景渲完后叠加；指针事件改绑画布容器（否则罗盘是拖拽 / 滚轮死区），图例
+    限宽避开罗盘；i18n 键 `lwe_compass_title`（中英）。
+- **验证**：模块单测 + 两个宿主的源码接入守卫
+  `web/tests/three_compass_overlay.test.js`（10 例）；真 three r128 可视化验证
+  ——罗盘改动区域外的像素零差异、像素比 1 / 2 下都落在定位圆环内、4 个机位下
+  北轴方向与主场景投影偏差为 0；全量前端 189 文件 / 2045 例通过。
+
+### 12.15 追加（2026-12-16）：一行到底的分镜代码把角色抬进场景世界——按语句切分 + 落库前硬校验
+
+- **现象**：dev2 world 316「夏朋捷府邸客厅」（location 6950）的 3D 世界里出现
+  两个角色（夏朋捷太太、爱莉丝·夏朋捷）+ 手持折扇 + `setCamera`。用户没有按
+  场景图生成，而是直接拆分剧本——世界由分镜 s002 上提（app 日志
+  `location_world_created`）。
+- **根因**：`three_code.py::_split_statements` 按**行**切语句（每行括号深度归零
+  算一条），`_classify_statement` 只看语句的**第一个调用名**。那次模型把整段
+  分镜代码写成一行（语句间只有 `;`），整行被当成一条 `startScene` 语句归为
+  布景，角色 / 带 `hold` 的 `makeProp` / `setCamera` 全部抬进场景世界；上提
+  路径不校验角色残留。带角色的世界随后又被当成「权威布景」注入后续拆分提示词，
+  并触发 `location_world_prop_id_conflict（prop_001）`。
+- **修复 1 · 按语句切**：`_split_statements` 改为逐字符扫描——括号（`() [] {}`）
+  深度归零处的 `;` 或换行结束一条语句；字符串（`'…'` / `"…"` / `` `…` ``）与
+  注释（`//` / `/* */`）先掩码成等长空格，不参与边界与调用名判断（`_mask_non_code`，
+  `_statement_call_name` / `_prop_call_has_hold` 同口径）。行尾只剩空白 / 注释时
+  整行算一条（注释跟调用走）。按原文切片，不重排、不丢字符；括号配不上的残句
+  整段返回（fail-open）。正则字面量不解析（§11）。
+- **修复 2 · 落库前硬校验**：`find_world_narrative_calls(world)` 报出世界里
+  残留的 `makeActor` / `moveActor` / `moveProp` / `setCamera` / 带 `hold` 的
+  `makeProp`（字符串与注释里的不算）。
+  - 上提（`decompose_parsed_three_codes`）：命中即**拒绝上提、不剥离**，本镜
+    保留完整代码链走 legacy 回退，出 `location_world_has_narrative_calls`
+    （error）诊断；
+  - 按默认图生成（`build_world_from_generated_code`）：命中即 `ok=False`，
+    带原因重试，达上限仍无效才失败——不会落库。
+  - 编辑器手工保存仍是 `audit_world_code` 的 warning（人工动作，不拦截）。
+- **验证**：`tests/services/test_storyboard_spatial_location_world.py`（单行
+  代码剥干净 / 字符串注释不干扰 / 硬校验只报真泄漏）、
+  `tests/services/test_location_world_generate.py`（单行回复、漏网拒绝）、
+  `tests/api/test_decompose_locations.py`（单行上提干净、泄漏拒绝）；相关
+  后端测试 411 条通过。dev2 库当时 92 个有世界的场景仅此一个带角色（已由
+  用户重新生成消除），其他环境未排查。

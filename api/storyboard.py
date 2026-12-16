@@ -146,6 +146,7 @@ from services.storyboard_spatial.three_code import (
     extract_entrances,
     extract_last_set_camera,
     find_fixture_prop_id_conflicts,
+    find_world_narrative_calls,
     namespace_fixture_prop_ids,
     parse_stage_blocks,
     rewrite_fixture_prop_references,
@@ -1122,6 +1123,24 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
                 # 无布景可剥天然 fail-open——这正是设计 §2.1 要求兼容的
                 # 「无布景可剥」路径）
                 shot['three_scene_code_initial'] = code
+                continue
+            leaked_calls = find_world_narrative_calls(world)
+            if leaked_calls:
+                # 布景里混着角色 / 手持道具 / 机位（语句没被切开，整段被当成
+                # 一条布景语句）：拒绝上提、也不剥离，本镜保留完整代码链走
+                # legacy 回退——带角色的世界一旦落库，会被后续拆分当成权威
+                # 布景注入提示词（2026-12-15 dev2 客厅真机）。本镜布景件 id
+                # 若已归一，段内后续镜的引用改写表照常沿用。
+                shot['three_scene_code_initial'] = code
+                shot_diagnostics.append({
+                    "code": "location_world_has_narrative_calls",
+                    "severity": "error",
+                    "message": "本镜布景里混有叙事态 / 机位调用（"
+                               f"{'、'.join(leaked_calls)}），无法安全上提为场景布景世界——"
+                               "本段保持完整代码链；请检查该镜 three_scene_code "
+                               "（每条调用单独一行）后重新拆分",
+                })
+                shot['location_diagnostics'] = shot_diagnostics
                 continue
             existing_world = _load_world(location_db_id)
             if existing_world:
