@@ -31,6 +31,7 @@ import state, { resolveSelectedLlmModel, isSpatialGenerationAvailable } from './
 import { getSpatialPreviews, regenerateThreeScene, threeSceneChat, updateScenePrompt } from './api.js';
 import { showToast, t as i18nT } from './utils.js';
 import { applyEntityMovesToCode } from './three_scene_code_edit.js';
+import { createCompassOverlay } from './three_compass_overlay.js';
 import {
     CAMERA_LIMITS,
     CAMERA_PRESETS,
@@ -2910,99 +2911,24 @@ class Spatial3dSession {
     }
 
     /**
-     * 空间方位球（右上角，类 Blender 导航球）：独立小场景只画方位轴（不放
-     * 空间本体），叠加相机姿态每帧与主视图同步（从注视点看向相机方向），
-     * 拖拽/滚轮/对话改机位时实时跟转。北（红，+Z）/东（绿，+X）/南/西（灰）/
-     * 上（蓝，+Y）五根 3D 轴，俯仰直观可见；方位口径与对话调整的罗盘约定
-     * 一致（北=+Z、东=+X、上=+Y）。渲染在主画布透明叠加，不占额外 DOM。
+     * 空间方位球（右上角，类 Blender 导航球）：实现在 three_compass_overlay.js
+     * （与场景 3D 编辑器共用）。独立小场景只画方位轴，叠加相机姿态每帧与主
+     * 视图同步（从注视点看向相机方向），拖拽/滚轮/对话改机位时实时跟转。
+     * 方位口径与对话调整的罗盘约定一致（北=+Z、东=+X、上=+Y）。渲染在主画布
+     * 透明叠加，不占额外 DOM；圆环底框是模板里的 .spatial3d-compass。
      */
-    _buildCompassScene() {
-        const THREE = this.THREE;
-        const scene = new THREE.Scene();
-        const camera = new THREE.OrthographicCamera(-1.75, 1.75, 1.75, -1.75, 0.1, 10);
-
-        // 中空透明：不画球壳/填充，只有方位线与字标（圆环底由 CSS 圆框提供）
-        const makeLabel = (text, color) => {
-            const canvas = document.createElement('canvas');
-            canvas.width = 64;
-            canvas.height = 64;
-            const ctx = canvas.getContext('2d');
-            ctx.font = 'bold 44px sans-serif';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillStyle = color;
-            ctx.fillText(text, 32, 34);
-            const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
-                map: new THREE.CanvasTexture(canvas),
-                transparent: true,
-                depthWrite: false,
-            }));
-            sprite.scale.set(0.55, 0.55, 1);
-            return sprite;
-        };
-
-        // 五根方位轴：红=北(+Z)、绿=东(+X)、灰=南/西、蓝=上(+Y)
-        const axes = [
-            { dir: [0, 0, 1], color: 0xe04b3a, label: ['北', '#e04b3a'] },
-            { dir: [1, 0, 0], color: 0x34a46f, label: ['东', '#2c8a5d'] },
-            { dir: [0, 0, -1], color: 0x7c8aa0, label: ['南', '#7c8aa0'] },
-            { dir: [-1, 0, 0], color: 0x7c8aa0, label: ['西', '#7c8aa0'] },
-            { dir: [0, 1, 0], color: 0x4f8ef7, label: ['上', '#4f8ef7'] },
-        ];
-        const up = new THREE.Vector3(0, 1, 0);
-        for (const { dir, color, label } of axes) {
-            const v = new THREE.Vector3(...dir);
-            scene.add(new THREE.Line(
-                new THREE.BufferGeometry().setFromPoints(
-                    [v.clone().multiplyScalar(-0.35), v.clone().multiplyScalar(1.05)],
-                ),
-                new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95 }),
-            ));
-            const tip = new THREE.Mesh(
-                new THREE.ConeGeometry(0.09, 0.26, 10),
-                new THREE.MeshBasicMaterial({ color }),
-            );
-            tip.position.copy(v.clone().multiplyScalar(1.05));
-            tip.quaternion.setFromUnitVectors(up, v);
-            scene.add(tip);
-            const text = makeLabel(label[0], label[1]);
-            text.position.copy(v.clone().multiplyScalar(1.42));
-            scene.add(text);
-        }
-
-        this._compassScene = scene;
-        this._compassCam = camera;
-    }
-
     _renderCompass(target) {
         const anchor = this.el.compass;
         if (!anchor || !this.THREE) return;
-        if (!this._compassScene) this._buildCompassScene();
-
-        const viewRect = this.el.viewport.getBoundingClientRect();
-        const rect = anchor.getBoundingClientRect();
-        const size = Math.max(Math.min(rect.width, rect.height), 1);
-        const left = rect.left - viewRect.left;
-        const bottom = viewRect.height - (rect.top - viewRect.top + size);
-
-        // 叠加相机姿态 = 主视图姿态（从注视点看向相机），方位球随之旋转
-        const dir = this.camera.position.clone().sub(target);
-        if (dir.lengthSq() < 1e-6) dir.set(0, 1, 0);
-        dir.normalize();
-        this._compassCam.position.copy(dir).multiplyScalar(4.2);
-        this._compassCam.up.set(0, 1, 0);
-        this._compassCam.lookAt(0, 0, 0);
-
-        const prevClear = this.renderer.getClearColor(new this.THREE.Color());
-        const prevAlpha = this.renderer.getClearAlpha();
-        this.renderer.setScissorTest(true);
-        this.renderer.setViewport(left, bottom, size, size);
-        this.renderer.setScissor(left, bottom, size, size);
-        this.renderer.setClearColor(0x000000, 0);
-        this.renderer.clear(true, true, true);
-        this.renderer.render(this._compassScene, this._compassCam);
-        this.renderer.setClearColor(prevClear, prevAlpha);
-        this.renderer.setScissorTest(false);
+        if (!this._compass) {
+            this._compass = createCompassOverlay({
+                THREE: this.THREE,
+                renderer: this.renderer,
+                viewport: this.el.viewport,
+                anchor,
+            });
+        }
+        this._compass.render(this.camera, target);
     }
 
     _animate() {
@@ -3208,6 +3134,10 @@ class Spatial3dSession {
         window.removeEventListener('mouseup', this._onUp);
         window.removeEventListener('resize', this._onResize);
         if (this.worldGroup) this._disposeObject(this.worldGroup);
+        if (this._compass) {
+            this._compass.dispose();
+            this._compass = null;
+        }
         this.renderer.dispose();
         this.overlay.remove();
     }

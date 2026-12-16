@@ -171,7 +171,8 @@
 }
 
 /* 空间方位球：视口右上角，透明圆环作定位锚+描边，方位轴由 WebGL 叠加渲染
-   （spatial_3d_preview.js _renderCompass，北=+Z、东=+X、上=+Y，随主视角实时旋转） */
+   （three_compass_overlay.js，经 spatial_3d_preview.js _renderCompass 调用；
+   北=+Z、东=+X、上=+Y，随主视角实时旋转） */
 .spatial3d-compass {
     position: absolute;
     right: 10px;

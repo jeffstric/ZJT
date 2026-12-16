@@ -506,6 +506,8 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
   `TOWARD_CAMERA_WORDS` / `AWAY_FROM_CAMERA_WORDS`，提示词引用它。**当前只有
   提示词层约定，服务端没有方向核对**：模型仍可能偶发反向，是否加「按同一份
   词表核对位移、反向则镜像修正」的确定性校验待定（用户 2026-12-16 明确暂不做）。
+  场景编辑器画布右上角同步加了空间方位球（§5.2 / §12.14），用户可直接对照罗盘
+  方位判断模型这次的理解是否反了。
 - **不落库**：接口只返回操作。前端 `applyWorldOperations`
   （`web/js/storyboard/three_scene_code_edit.js`）按调用精确改写代码框：
   stage 改第 4/5 个位置参数，prop 改第 2/3 个位置参数与 `options.y`；删除
@@ -612,6 +614,14 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
   `web/css/location_world_editor.css`，文案走 `lwe_*` i18n 键）：
   - 渲染：复用 `spatial_3d_preview.js` 的 `replayWorldCode` 沙箱重放；左键
     旋转 / 滚轮缩放 / 右键或 Shift 拖拽平移 / 「复位视角」取景到布景包围盒；
+  - **空间方位球（2026-12-16）**：画布右上角常驻三维方位球（`#lwe-compass`），
+    与分镜 3D 预览同一实现 `web/js/storyboard/three_compass_overlay.js`
+    `createCompassOverlay`（见 `spatial_3d_preview_design.md` §9.2.1.1）——
+    北（红，+Z）/东（绿，+X）/南/西（灰）/上（蓝，+Y）五根轴随视角实时旋转，
+    悬停提示方位口径；编辑器画布不透明（渲染器未开 alpha），罗盘区域用画布
+    底色 `0x101826` 清屏。指针事件绑在**画布容器**而非 canvas 上（罗盘盖在
+    canvas 上方，绑 canvas 会让它变成拖拽 / 滚轮的死区），左上角图例限宽避开
+    罗盘；
   - 双锚点 gizmo（§2.4）可拖：眼高点位放透明大球做拖拽把手（`dragKind` 与
     `anchorName` 写在把手自身 userData 上，不依赖 gizmo 子节点顺序），拖拽
     沿「眼高」水平面改 eye 的 XZ、target 不动，实时写回 `setAnchor` 行。
@@ -1153,3 +1163,29 @@ git 自动合并把两套 UI 直接叠在一起且结果是坏的（`lwe-chat-in
 最终形态：§4.7 = 对话调整布景（`/spatial/adjust`），章节编号恢复原样；
   `replayWorld` 返回 `{ ...replay, replayErrors }`（唯一消费方 `applyChatOperations`
   读 `ctx.replayErrors`）。将来若要恢复「整段改写」能力，5a61f396 起的历史提交可直接找回。
+
+### 12.14 追加（2026-12-16）：「前 / 后」默认约定 + 空间方位球抽成可复用函数
+
+- **背景**：dev2 实测「楼梯向后移动两米」正确、「楼梯向前移动两米」仍往画面
+  深处走（§4.7）。根因是提示词只给了 right/forward 向量、没定义「前/后」，
+  模型把「向前」对应到名为 forward 的向量。分镜 3D 预览早有空间方位球，场景
+  编辑器没有，用户在画面里看不到方位。
+- **提示词层**：按用户拍板的默认约定写进 SYSTEM_PROMPT——`向前 / 往前 / 前移 /
+  靠前` = 靠近镜头，`向后 / 往后 / 后移 / 靠后` = 远离镜头；用户明确说
+  「往深处 / 往里 / 远离镜头」或「靠近 / 朝镜头」时以明确说法为准。
+  **服务端确定性校验（按词表核对位移、反向则镜像修正）与「回复里写明理解
+  方式」用户明确暂不做。**
+- **方位球复用**：分镜预览里内联的 `_buildCompassScene` 抽成独立模块
+  `web/js/storyboard/three_compass_overlay.js`（`createCompassOverlay`：THREE
+  与渲染器由宿主注入，圆环定位元素由宿主 CSS 提供，画完还原视口 / 裁剪 /
+  清除色，`dispose()` 释放），两个宿主共用：
+  - 分镜预览 `spatial_3d_preview.js`：行为不变（透明清屏、76px 圆环），补了关闭
+    时释放；
+  - 场景编辑器 `location_world_editor.js`：模板加 `#lwe-compass`，`ensureEngine`
+    里动态 import 建叠加层（随 renderer 复用，不随弹窗开关重建），`animate` 主
+    场景渲完后叠加；指针事件改绑画布容器（否则罗盘是拖拽 / 滚轮死区），图例
+    限宽避开罗盘；i18n 键 `lwe_compass_title`（中英）。
+- **验证**：模块单测 + 两个宿主的源码接入守卫
+  `web/tests/three_compass_overlay.test.js`（10 例）；真 three r128 可视化验证
+  ——罗盘改动区域外的像素零差异、像素比 1 / 2 下都落在定位圆环内、4 个机位下
+  北轴方向与主场景投影偏差为 0；全量前端 189 文件 / 2045 例通过。

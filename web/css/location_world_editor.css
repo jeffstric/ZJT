@@ -80,7 +80,8 @@
     position: absolute;
     left: 10px;
     top: 10px;
-    max-width: calc(100% - 20px);
+    /* 右侧留出方位球的位置（10 + 76 + 10），长文案在罗盘前折行而不是压到它下面 */
+    max-width: calc(100% - 116px);
     padding: 6px 10px;
     border-radius: 6px;
     background: rgba(16, 24, 38, 0.72);
@@ -88,6 +89,24 @@
     font-size: 12px;
     line-height: 1.6;
     pointer-events: none;
+}
+
+/* 空间方位球（右上角）：圆环只是定位锚和描边，方位轴由 WebGL 叠加渲染
+   （three_compass_overlay.js，北=+Z、东=+X、上=+Y，随视角旋转）；
+   口径与分镜 3D 预览的 .spatial3d-compass 一致 */
+.lwe-compass {
+    position: absolute;
+    right: 10px;
+    top: 10px;
+    z-index: 4;
+    width: 76px;
+    height: 76px;
+    border-radius: 50%;
+    background: transparent;
+    border: 1px solid rgba(148, 163, 184, 0.45);
+    box-shadow: 0 1px 5px rgba(15, 23, 42, 0.14);
+    pointer-events: auto;
+    user-select: none;
 }
 
 .lwe-warnings {

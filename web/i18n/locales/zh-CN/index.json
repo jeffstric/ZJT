@@ -1288,6 +1288,7 @@
   "lwe_title": "🌍 3D 空间",
   "lwe_close": "✕",
   "lwe_close_title": "关闭",
+  "lwe_compass_title": "空间方位球：北=+Z、东=+X、上=+Y（随视角旋转）",
   "lwe_mode_view": "只读查看",
   "lwe_mode_edit": "可编辑",
   "lwe_btn_reload": "🔄 重放预览",
