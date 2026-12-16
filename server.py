@@ -52,7 +52,7 @@ from model.storyboard import StoryboardModel
 from model.computing_power import ComputingPowerModel
 import uuid
 from PIL import Image
-from llm.llm_client_factory import resolve_composite_model_ref
+from llm.llm_client_factory import normalize_model_selection_refs, resolve_composite_model_ref
 from task.scheduler import init_scheduler
 from model.migration import run_migrations, get_alembic_config
 from config.unified_config import (
@@ -84,6 +84,7 @@ from config.constant import (
     AI_TOOL_STATUS_CANCELLED,
     AI_TOOL_CANCELLABLE_STATUSES,
     AI_TOOL_ACTIVE_STATUSES,
+    IMAGE_EDIT_MAX_REFERENCE_IMAGES,
     TASK_STATUS_CANCELLED,
     TASK_STATUS_QUEUED,
     AI_AUDIO_STATUS_PENDING,
@@ -148,7 +149,13 @@ from model.media_file_mapping import MediaFileEntity
 from script_writer_core.image_grid_splitter import ImageGridSplitter
 from script_writer_core.digital_human_tts_tools import H3_LOCKED_PROMPT_MAX_CHARS
 from utils.image_grid_merger import ImageGridMerger
-from utils.media_mapping_util import normalize_site_upload_image_url, register_direct_uploaded_mapping, register_uploaded_file_mapping, upload_local_path
+from utils.media_mapping_util import (
+    dedupe_site_upload_image_urls,
+    normalize_site_upload_image_url,
+    register_direct_uploaded_mapping,
+    register_uploaded_file_mapping,
+    upload_local_path,
+)
 from utils.sentry_util import SentryUtil
 from utils.log_sanitizer import mask_email, mask_identifier, mask_phone
 from utils import file_lock
@@ -212,10 +219,17 @@ from services.storyboard_spatial.three_code import (
     normalize_three_scene_code,
     unify_code_newlines,
 )
-from config.constant import LOCATION_WORLD_GEN_TOTAL_TIMEOUT
+from config.constant import (
+    LOCATION_WORLD_ADJUST_MAX_CODE_CHARS,
+    LOCATION_WORLD_ADJUST_TOTAL_TIMEOUT,
+    LOCATION_WORLD_GEN_TOTAL_TIMEOUT,
+)
 # 场景 3D 世界生成（商业实现）已迁 enterprise 包，经门面 Provider 委托；
 # 错误类是跨边界公共契约，留守主仓。
 from services.storyboard_spatial.exceptions import LocationWorldGenerateError
+from services.storyboard_spatial.location_world_adjust_chat import (
+    parse_world_adjust_instruction,
+)
 from services.storyboard_spatial import (
     build_model_hint,
     generate_location_world,
@@ -571,23 +585,8 @@ def _get_processed_html(file_path: str) -> bytes:
     if "</head>" in content:
         content = content.replace("</head>", branding_inject + "</head>", 1)
 
-    # 检查是否启用了缓存失效功能
+    # 注入版本号到 JS 变量，用于 i18n JSON 等动态 fetch 的缓存失效
     if CACHE_BUST_ENABLED:
-        # 匹配 <script src="..."> 和 <link ... href="..."> 中引用的 .js 和 .css 文件
-        # 只匹配以 /js/、/css/ 或 /i18n/ 开头的本地引用
-        pattern = r'(<(?:script|link)[^>]*(?:src|href)=")(/(?:js|css|i18n)/[^"]+)(")'
-
-        def replace_with_version(match):
-            prefix = match.group(1)
-            path = match.group(2)
-            suffix = match.group(3)
-            # 如果已经有 v= 参数，先移除再添加新的
-            path = re.sub(r'\?v=[^"\']*', '', path)
-            return f'{prefix}{path}?v={STATIC_VERSION}{suffix}'
-
-        content = re.sub(pattern, replace_with_version, content)
-
-        # 注入版本号到 JS 变量，用于 i18n JSON 等动态 fetch 的缓存失效
         content = content.replace(
             "window.__STATIC_VERSION = window.__STATIC_VERSION || '';",
             f"window.__STATIC_VERSION = window.__STATIC_VERSION || '{STATIC_VERSION}';"
@@ -2462,13 +2461,17 @@ async def image_edit(
                     detail="用户ID不匹配"
                 )
 
-        # Handle multiple images - limit to maximum 10 images (for enhanced model)
+        # Handle multiple images - capped at IMAGE_EDIT_MAX_REFERENCE_IMAGES (for enhanced model)
         # Support both file upload and URL list
         image_urls = []
         
         # 1. Process uploaded files
         if image:
-            images_to_process = image[:10] if len(image) > 10 else image
+            images_to_process = (
+                image[:IMAGE_EDIT_MAX_REFERENCE_IMAGES]
+                if len(image) > IMAGE_EDIT_MAX_REFERENCE_IMAGES
+                else image
+            )
             for img in images_to_process:
                 if img.filename:  # Check if it's a real file
                     image_urls.append(await asyncio.to_thread(_save_uploaded_image, img))
@@ -2476,7 +2479,7 @@ async def image_edit(
         # 2. Process URL list (if provided)
         if ref_image_urls:
             urls = [url.strip() for url in ref_image_urls.split(',') if url.strip()]
-            image_urls.extend(urls[:10 - len(image_urls)])  # Limit total to 10
+            image_urls.extend(urls)  # 名额在归一化、去重之后统一截断
 
         if not image_urls:
             raise HTTPException(status_code=400, detail="At least one image is required (via file upload or URL)")
@@ -2488,6 +2491,9 @@ async def image_edit(
         # 归一化失败的项（真正的外部图片链接）保持原样——该接口也服务非 LLM
         # 直调方，不在接口层拒绝。
         image_urls = [normalize_site_upload_image_url(u) or u for u in image_urls]
+        # 先去重再截断：同一张图以「绝对 URL + 相对路径」重复出现时，归一化后才是同一个
+        # 地址；若先截断，重复项会占掉名额、挤掉后面的不同参考图（2026-12-12 任务 88870）。
+        image_urls = dedupe_site_upload_image_urls(image_urls)[:IMAGE_EDIT_MAX_REFERENCE_IMAGES]
 
         logger.info(f"[image_edit] 提示词: {prompt} 参考图片列表 ({len(image_urls)}张): {image_urls}")
         
@@ -11868,6 +11874,147 @@ async def generate_location_spatial(
         return JSONResponse(
             status_code=500,
             content={'code': -1, 'message': str(e), 'data': None}
+        )
+
+
+@app.post('/api/locations/{location_id}/spatial/adjust')
+async def adjust_location_spatial_chat(
+    location_id: int,
+    request: Request,
+    auth_token: str = Header(None, alias="Authorization"),
+    user_id: int = Header(None, alias="X-User-Id")
+):
+    """对话调整场景布景（移动 / 删除 / 新增 makeStage、makeProp）。
+
+    请求体 JSON：``message``（必填）、``world_code``（可选，编辑器当前未保存
+    代码；缺省用库里的世界）、``history``（最近对话，用于「再往左一点」这类
+    指代）、``model`` / ``model_id`` / ``vendor_id``（可选，缺省用世界默认
+    对话模型）。LLM 只返回经白名单与数值校验的操作列表，**不落库、不改世界
+    代码**；前端把操作应用到代码框并重放预览，用户点「保存世界」才经
+    PUT /api/locations/{id} 保存。
+
+    仅创建者可操作；未注册 3D 空间 Provider（社区版）时与生成接口同口径 403。
+    """
+    from services.storyboard_spatial.provider import get_spatial_provider
+    if get_spatial_provider() is None:
+        from services.storyboard_spatial.exceptions import StoryboardEnterpriseFeatureRequired as _spatial_exc
+        _exc = _spatial_exc()
+        return JSONResponse(
+            status_code=403,
+            content={'success': False, 'error': _exc.message, 'code': _exc.error_code},
+        )
+
+    try:
+        user_id = _get_user_id_from_header(user_id)
+        location = await asyncio.wait_for(
+            asyncio.to_thread(LocationModel.get_by_id, location_id),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+        if not location:
+            return JSONResponse(
+                status_code=404,
+                content={'success': False, 'code': -1, 'message': '场景不存在', 'data': None}
+            )
+        if not owner_user_id_matches(location.user_id, user_id):
+            return _asset_not_owner_response('无权限调整此场景的 3D 空间')
+
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+
+        message = str(body.get('message') or '').strip()
+        if not message:
+            return JSONResponse(
+                status_code=400,
+                content={'success': False, 'error': '调整指令不能为空'},
+            )
+
+        submitted_code = body.get('world_code')
+        if isinstance(submitted_code, str) and submitted_code.strip():
+            if len(submitted_code) > LOCATION_WORLD_ADJUST_MAX_CODE_CHARS:
+                return JSONResponse(
+                    status_code=413,
+                    content={'success': False, 'error': '当前世界代码过大，无法对话调整'},
+                )
+            world_code = submitted_code
+        else:
+            world_code = location.three_scene_code or ''
+        if not normalize_three_scene_code(world_code):
+            return JSONResponse(
+                status_code=400,
+                content={'success': False, 'error': '当前还没有 3D 空间，请先生成或手写布景后再调整'},
+            )
+
+        def _resolve_model():
+            requested_model = str(body.get('model') or '').strip()
+            if requested_model:
+                model_id = body.get('model_id')
+                vendor_id = body.get('vendor_id')
+                if model_id not in (None, ''):
+                    numeric_id, numeric_vendor = normalize_model_selection_refs(model_id, vendor_id)
+                    return requested_model, numeric_vendor, numeric_id
+                return requested_model, vendor_id, model_id
+            # get_default_llm_model 的回退分支内部会 asyncio.run，必须放线程池
+            default = get_default_llm_model(str(user_id), str(location.world_id)) or {}
+            default_model = str(default.get('model') or default.get('name') or '').strip()
+            default_model_id = default.get('model_id')
+            default_vendor_id = default.get('vendor_id')
+            if default_model_id not in (None, ''):
+                numeric_id, resolved_vendor = normalize_model_selection_refs(
+                    default_model_id, default_vendor_id)
+                return default_model, resolved_vendor, numeric_id
+            return default_model, default_vendor_id, None
+
+        try:
+            model, vendor_id, model_id = await asyncio.wait_for(
+                asyncio.to_thread(_resolve_model),
+                timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+            )
+        except Exception:
+            logger.exception("解析场景布景对话模型失败 location=%s", location_id)
+            return JSONResponse(
+                status_code=400,
+                content={'success': False, 'error': '对话模型配置无效，请检查世界默认模型'},
+            )
+        if not model:
+            return JSONResponse(
+                status_code=400,
+                content={'success': False, 'error': '未配置对话模型，请先在世界设置中选择默认对话模型'},
+            )
+
+        try:
+            result = await asyncio.wait_for(
+                parse_world_adjust_instruction(
+                    message,
+                    world_code,
+                    history=body.get('history'),
+                    model=model,
+                    vendor_id=vendor_id,
+                    model_id=model_id,
+                    auth_token=extract_bearer_token(auth_token),
+                ),
+                timeout=LOCATION_WORLD_ADJUST_TOTAL_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            return JSONResponse(
+                status_code=504,
+                content={'success': False, 'error': '对话调整超时，请重试或改为手动编辑'},
+            )
+
+        return JSONResponse(
+            status_code=200 if result.get('success') else 502,
+            content=result,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to adjust location spatial {location_id}: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={'success': False, 'code': -1, 'message': str(e), 'data': None}
         )
 
 

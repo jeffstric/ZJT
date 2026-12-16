@@ -6,10 +6,10 @@
  * 有 head_0 头骨）不一致。本测试复用真实 r128 GLTFLoader 解析仓库内 GLB、
  * 跑生产 buildGlbMannequin / swingHoldArm（spatial_mannequin_glb.js），
  * 用同一测量函数产出 stand/crouch 的 hip/head/knee/foot/hand/raised hand：
- * - 默认：逐字段比对 enterprise/services/storyboard_spatial/mannequin_landmarks.json
+ * - 默认：逐字段比对 services/storyboard_spatial/mannequin_landmarks.json
  *   （三位小数），不一致即失败——换模型/改骨骼角度后必须重新生成；
- *   该 JSON 已随 3D 商业实现迁入 enterprise 包（2026-12-05）：社区检出/CI 没有
- *   enterprise 目录时本用例自动跳过（回归用例不读 JSON，仍然执行）；
+ *   该 JSON 2026-12-05 曾随商业实现迁入 enterprise 包，2026-12-13 随实现回迁
+ *   主仓（正常检出即存在，JSON 比对用例始终执行）；
  * - WRITE_MANNEQUIN_LANDMARKS=1：用同一测量函数重写 JSON（生成器模式）：
  *   WRITE_MANNEQUIN_LANDMARKS=1 npx vitest run web/tests/spatial_mannequin_landmarks.test.js
  * 另含一条独立已知前伸回归（不读 JSON）：持握扬起手必须落在体前 +Z、
@@ -45,10 +45,9 @@ THREE.ImageBitmapLoader.prototype.load = function (url, onLoad) {
 
 const { buildGlbMannequin, swingHoldArm } = await import('../js/storyboard/spatial_mannequin_glb.js');
 
-// mannequin_landmarks.json 已随 3D 商业实现迁入 enterprise 包（2026-12-05）：
-// 社区检出/CI 没有 enterprise 目录时跳过 JSON 比对用例（ENOENT 会让 CI 全红），
-// 显式 WRITE=1（生成器模式）时不跳过。
-const LANDMARKS_PATH = path.join(root, 'enterprise/services/storyboard_spatial/mannequin_landmarks.json');
+// mannequin_landmarks.json 随 3D 商业实现回迁主仓（2026-12-13）：JSON 比对
+// 用例始终执行；existsSync 判空保留作删文件时的兜底防误报。
+const LANDMARKS_PATH = path.join(root, 'services/storyboard_spatial/mannequin_landmarks.json');
 const WRITE = process.env.WRITE_MANNEQUIN_LANDMARKS === '1';
 const RUN_JSON_TEST = WRITE || fs.existsSync(LANDMARKS_PATH);
 

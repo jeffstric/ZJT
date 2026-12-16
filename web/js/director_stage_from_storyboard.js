@@ -38,6 +38,9 @@
       stages: {},   // name -> {name, w, d, h, x, y, z, color}
       camera: null, // {eye:[x,y,z], target:[x,y,z], fov}
       errors: [],
+      // 隐式创建警告（moveActor/moveProp 引用未 make 的实体）——与
+      // spatial_3d_preview.js 的 replayWarnings 同语义，不计入 errors
+      replayWarnings: [],
     };
     var helpers = {
       startScene: function () {
@@ -83,15 +86,29 @@
         };
       },
       moveActor: function (name, x, z, options) {
-        var a = ctx.actors[String(name)];
-        if (!a) throw new Error('moveActor("' + name + '")：对象不存在');
+        // 对不存在的角色隐式创建（与 spatial_3d_preview.js moveActor 同语义，
+        // 两侧必须同步）：LLM 偶发漏写 makeActor（真机案例：布景世界无人偶、
+        // 分镜4 直接 moveActor('程野')），旧版抛错会**中断整段代码**——异常点
+        // 之后的 setCamera 不执行，导演台机位停摆上一镜、人偶不落位，与故事
+        // 板 3D 预览不一致（2026-12-10 真机：world3 第2集分镜4）。
+        var key = String(name);
+        if (!ctx.actors[key]) {
+          ctx.replayWarnings.push('moveActor("' + name + '")：角色未 makeActor，已隐式创建');
+          helpers.makeActor(name, x, z, options);
+        }
+        var a = ctx.actors[key];
         a.x = Number(x) || 0;
         a.z = Number(z) || 0;
         if (options && options.facing != null) a.facing = Number(options.facing);
       },
       moveProp: function (name, x, z, options) {
-        var p = ctx.props[propRecordKey(name, options)];
-        if (!p) throw new Error('moveProp("' + name + '")：对象不存在');
+        // 同 moveActor：未 makeProp 的道具隐式创建，避免中断整段代码导致机位停摆
+        var key = propRecordKey(name, options);
+        if (!ctx.props[key]) {
+          ctx.replayWarnings.push('moveProp("' + name + '")：道具未 makeProp，已隐式创建');
+          helpers.makeProp(name, x, z, options);
+        }
+        var p = ctx.props[key];
         p.x = Number(x) || 0;
         p.z = Number(z) || 0;
         if (options && options.y != null) p.y = Number(options.y);
@@ -138,6 +155,13 @@
     return typeof shot.three_scene_code === 'string' && shot.three_scene_code.trim() !== '';
   }
 
+  /** 分镜帧是否携带任何 3D 空间数据：分镜级代码或布景世界（场景级）。 */
+  function hasSpatialData(frameNode) {
+    if (hasThreeCode(frameNode)) return true;
+    var shot = (frameNode.data && frameNode.data.shotJson) || {};
+    return typeof shot.three_scene_world === 'string' && shot.three_scene_world.trim() !== '';
+  }
+
   /** 分镜帧携带的布景世界代码（location 行上提的 startScene + makeStage/makeProp）。 */
   function worldCodeOf(frameNode) {
     var shot = (frameNode.data && frameNode.data.shotJson) || {};
@@ -165,8 +189,11 @@
   function replayShotSpatialChain(frameNode) {
     var st = canvasState();
     var nodes = st ? st.nodes : [];
+    // 链成员放宽为「有任意 3D 数据」（分镜代码或布景世界）：只有场景级布景
+    // 世界、没有分镜级代码的分镜（如按默认图生成的场景 3D）也能进链，
+    // 至少还原场景体块；无 code 的帧执行空串 no-op，不影响沿途帧增量。
     var frames = nodes
-      .filter(function (n) { return n.type === 'shot_frame' && hasThreeCode(n); })
+      .filter(function (n) { return n.type === 'shot_frame' && hasSpatialData(n); })
       .sort(function (a, b) { return shotNumber(a) - shotNumber(b); });
     var idx = frames.indexOf(frameNode);
     if (idx < 0) return null;
@@ -346,11 +373,34 @@
       window.DirectorStageEditor.open(linkedId);
       return;
     }
+    window.createDirectorStageFromShotFrame(frameNodeId, { open: true });
+  };
+
+  /**
+   * 由分镜帧创建（并可选打开）关联的导演台节点。
+   * 供两处调用：按钮点击（open=true）与分镜图生成成功后的自动跟随
+   * （open=false，见 shot_frame_generator.js）。
+   * 返回新导演台节点 id；分镜无 3D 数据或创建失败返回 null。
+   */
+  window.createDirectorStageFromShotFrame = function (frameNodeId, opts) {
+    var openEditor = !!(opts && opts.open);
+    // silent=true：自动跟随/批量创建时不弹迁移提示 toast（多节点会叠层刷屏）
+    var silent = !!(opts && opts.silent);
+    var st = canvasState() || { nodes: [], connections: [], nextConnId: 1 };
+    var frameNode = st.nodes.find(function (n) { return n.id === frameNodeId; });
+    if (!frameNode) return null;
+
+    // 幂等：已关联存活的导演台节点不重复创建（open=true 时直接打开）
+    var linkedId = frameNode.data.directorStageNodeId;
+    if (linkedId && st.nodes.some(function (n) { return n.id === linkedId; })) {
+      if (openEditor) window.DirectorStageEditor.open(linkedId);
+      return linkedId;
+    }
 
     var rec = replayShotSpatialChain(frameNode);
     if (!rec) {
       showToast(tr('director_stage_from_sb_no_data', '该分镜没有可用的 3D 空间数据'), 'error');
-      return;
+      return null;
     }
     if (rec.ctx.errors.length) {
       console.warn('[导演台转换] 代码重放异常:', rec.ctx.errors);
@@ -365,7 +415,7 @@
     var node = st.nodes.find(function (n) { return n.id === newNodeId; });
     if (!node) {
       showToast(tr('director_stage_from_sb_create_fail', '导演台节点创建失败'), 'error');
-      return;
+      return null;
     }
 
     node.data.directorData = buildDirectorData(rec);
@@ -381,9 +431,17 @@
 
     // 记住关联：再次点击直接打开，不重复创建
     frameNode.data.directorStageNodeId = newNodeId;
-    // 按钮文案即时翻转为「打开导演台」（body 模板渲染时按关联状态取文案）
-    var frameEl = document.querySelector('.node[data-node-id="' + frameNodeId + '"] .shot-frame-open-director-btn');
-    if (frameEl) frameEl.textContent = tr('shot_frame_open_director_btn', '🎬 打开导演台（3D 空间）');
+    // 按钮文案即时翻转为「打开导演台」（关联状态决定文案，交回刷新函数统一处理）
+    if (typeof frameNode.refreshDirectorStageButton === 'function') {
+      frameNode.refreshDirectorStageButton();
+    } else {
+      var frameEl = document.querySelector('.node[data-node-id="' + frameNodeId + '"] .shot-frame-open-director-btn');
+      if (frameEl) frameEl.textContent = tr('shot_frame_open_director_btn', '🎬 打开导演台（3D 空间）');
+    }
+
+    if (openEditor) {
+      window.DirectorStageEditor.open(newNodeId);
+    }
 
     // 迁移提示合并为一条 toast（体块已迁移 / 道具仍跳过 + 空镜警告）
     var msgs = [];
@@ -397,6 +455,17 @@
       msgs.push(tr('director_stage_from_sb_skipped', '已迁移角色站位与机位（{n} 个道具暂不支持展示）', { n: propCount })
         .replace('{n}', String(propCount)));
     }
+    // 只有布景世界、没有分镜级代码的分镜：导演台只有场景体块，人偶/机位需手动摆放
+    if (!hasThreeCode(frameNode) && rec.ctx.errors.length === 0) {
+      msgs.push(tr('director_stage_from_sb_world_only',
+        '该分镜暂无分镜级 3D 代码，已载入场景布景；人偶与机位可在导演台手动摆放'));
+    }
+    // 隐式创建（moveActor/moveProp 引用未 make 的实体）：提示但不算异常
+    if (rec.ctx.replayWarnings && rec.ctx.replayWarnings.length) {
+      msgs.push(tr('director_stage_from_sb_implicit_create',
+        '{n} 处角色/道具未在 3D 代码中 makeActor/makeProp，已按移动位置补建')
+        .replace('{n}', String(rec.ctx.replayWarnings.length)));
+    }
     if (rec.ctx.camera) {
       var actorList = Object.keys(rec.ctx.actors).map(function (name) {
         return { x: rec.ctx.actors[name].x, z: rec.ctx.actors[name].z };
@@ -408,14 +477,49 @@
           '机位视野内无角色，镜头预览为空景；可拖拽机位方块或点预设机位调整'));
       }
     }
-    if (msgs.length) showToast(msgs.join('；'), 'info');
+    if (!silent && msgs.length) showToast(msgs.join('；'), 'info');
 
-    window.DirectorStageEditor.open(newNodeId);
+    return newNodeId;
   };
 
-  /** 分镜帧是否显示「打开导演台」按钮（shotJson 携带 3D 代码）。 */
+  /**
+   * 故事板一次性转换新建画布：为带 3D 数据的分镜自动跟随创建导演台节点。
+   *
+   * 触发口径（有且仅有一次）：后端转换（storyboard → 新建画布）在分镜
+   * shotJson 打 `auto_director_stage: true` 标记；本函数在画布首次加载恢复
+   * 完成后调用，创建成功（或判定无需创建）后**立即清除标记**并持久化——
+   * 用户此后删除导演台节点不会被重新补建，普通打开已有画布也不触发
+   * （存量画布无标记）。
+   * 返回本次新创建的导演台节点数；连接线渲染与持久化由调用方兜底。
+   */
+  window.autoCreateDirectorStagesForConvertedCanvas = function () {
+    var st = canvasState();
+    if (!st || !Array.isArray(st.nodes)) return 0;
+    var created = 0;
+    var dirty = false;
+    st.nodes.forEach(function (frameNode) {
+      if (!frameNode || frameNode.type !== 'shot_frame') return;
+      var shot = frameNode.data && frameNode.data.shotJson;
+      if (!shot || shot.auto_director_stage !== true) return;
+      // 无论后续是否创建，标记只消费一次
+      shot.auto_director_stage = false;
+      dirty = true;
+      // 幂等兜底：已关联存活的导演台（理论上不该出现在带标记的新画布）不重建
+      if (window.shotFrameDirectorLinked && window.shotFrameDirectorLinked(frameNode)) return;
+      if (typeof window.createDirectorStageFromShotFrame !== 'function') return;
+      if (typeof window.shotFrameHasSpatialCode !== 'function') return;
+      if (!window.shotFrameHasSpatialCode(frameNode)) return;
+      if (window.createDirectorStageFromShotFrame(frameNode.id, { open: false, silent: true })) {
+        created++;
+      }
+    });
+    if (dirty && typeof safeAutoSave === 'function') safeAutoSave();
+    return created;
+  };
+
+  /** 分镜帧是否显示「创建/打开导演台」按钮（携带分镜级 3D 代码或布景世界）。 */
   window.shotFrameHasSpatialCode = function (frameNode) {
-    return !!(frameNode && frameNode.data && hasThreeCode(frameNode));
+    return !!(frameNode && frameNode.data && hasSpatialData(frameNode));
   };
 
   /**

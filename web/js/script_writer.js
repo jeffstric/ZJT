@@ -456,7 +456,9 @@
         }
 
         // 分享链接或旧书签可能带上别人的 user_id。页面身份若继续用这个值，
-        // 后续世界/会话请求都会 403，用户停在当前页无法操作。入口处改成登录身份并刷新。
+        // 后续世界/会话请求都会 403，用户停在当前页无法操作。入口处改成登录身份并刷新；
+        // 其余参数（world_id/workflow_id 等）原样保留，分享带出的世界上下文不丢
+        //（无权访问该世界时页面会展示世界的真实错误，用户可自行切换）。
         async function reconcileScriptWriterUserId() {
             const authUserId = await resolveLoggedInUserId();
             if (!authUserId) return false;
@@ -464,10 +466,6 @@
             const urlUserId = (params.get('user_id') || '').trim();
             if (!isBlankUserId(urlUserId) && urlUserId === authUserId) return false;
             params.set('user_id', authUserId);
-            // 错误 user_id 搭配的 world_id 属于对方。留下会继续卡在无权操作的世界里。
-            if (!isBlankUserId(urlUserId)) {
-                params.delete('world_id');
-            }
             const qs = params.toString();
             window.location.replace(window.location.pathname + (qs ? `?${qs}` : ''));
             return true;
@@ -552,6 +550,8 @@
             restoreInterventionLevel();
             initCustomModelSelectMenus();
             initImportDropZone();
+            // 上滑阅读历史时的「下方有新内容」箭头：点击回到底部，自行滚回底部则隐藏
+            initNewContentHint();
 
             // 设置发送按钮事件监听器
             const sendButton = document.getElementById('send-btn');
@@ -1203,6 +1203,7 @@
         // 添加系统消息到聊天窗口
         function addSystemMessage(title, content, type = 'info') {
             const chatMessages = document.getElementById('chat-messages');
+            const shouldStick = isChatNearBottom();
             const messageDiv = document.createElement('div');
             messageDiv.className = `system-message ${type}`;
             messageDiv.innerHTML = `
@@ -1213,7 +1214,7 @@
                 <div class="system-message-content">${escapeHtml(content).replace(/\n/g, '<br>')}</div>
             `;
             chatMessages.appendChild(messageDiv);
-            chatMessages.scrollTop = chatMessages.scrollHeight;
+            scrollToBottom({ shouldStick });
         }
 
         // 提交状态标志，防止重复提交
@@ -1870,9 +1871,10 @@
                                     fullText = '';
                                     needsNewMessageDiv = false;
                                 }
+                                const shouldStick = isChatNearBottom();
                                 fullText += data.content + '\n\n';
                                 contentDiv.innerHTML = renderMarkdown(fullText);
-                                scrollToBottom();
+                                scrollToBottom({ shouldStick });
                             }
                         } else if (data.type === 'progress') {
                             updateStatus(window.t ? window.t('status_executing', {step: data.step || ''}) : `执行中: ${data.step || ''}`);
@@ -2058,9 +2060,10 @@
                                 fullText = '';
                                 needsNewMessageDiv = false;
                             }
+                            const shouldStick = isChatNearBottom();
                             fullText += data.content + '\n\n';
                             contentDiv.innerHTML = renderMarkdown(fullText);
-                            scrollToBottom();
+                            scrollToBottom({ shouldStick });
                         }
                     } else if (data.type === 'progress') {
                         updateStatus(window.t ? window.t('status_executing', {step: data.step || ''}) : `执行中: ${data.step || ''}`);
@@ -2175,6 +2178,7 @@
 
         function addMessage(role, content, videoUrl = '') {
             const messagesDiv = document.getElementById('chat-messages');
+            const shouldStick = isChatNearBottom();
             const welcome = messagesDiv.querySelector('.welcome-card');
             if (welcome) {
                 stopCarouselAutoplay();
@@ -2199,12 +2203,13 @@
 
             messageDiv.innerHTML = `<div class="message-content">${videoHtml}${renderedContent}</div>`;
             messagesDiv.appendChild(messageDiv);
-            scrollToBottom();
+            scrollToBottom({ force: role === 'user', shouldStick });
             return messageDiv;
         }
 
         function showTypingIndicator() {
             const messagesDiv = document.getElementById('chat-messages');
+            const shouldStick = isChatNearBottom();
             const indicator = document.createElement('div');
             indicator.className = 'typing-indicator';
             indicator.id = 'typing-indicator';
@@ -2215,7 +2220,7 @@
                 <span class="typing-text">剧本编排中...</span>
             `;
             messagesDiv.appendChild(indicator);
-            scrollToBottom();
+            scrollToBottom({ shouldStick });
         }
 
         function hideTypingIndicator() {
@@ -2246,6 +2251,7 @@
 
         function showToolCalls(toolNames) {
             const messagesDiv = document.getElementById('chat-messages');
+            const shouldStick = isChatNearBottom();
             // 移除已有的工具调用指示器
             const existing = document.getElementById('tool-call-indicator');
             if (existing) existing.remove();
@@ -2263,7 +2269,7 @@
             }
             indicator.innerHTML = html;
             messagesDiv.appendChild(indicator);
-            scrollToBottom();
+            scrollToBottom({ shouldStick });
         }
 
         function hideToolCalls() {
@@ -2274,9 +2280,50 @@
             }
         }
 
-        function scrollToBottom() {
+        const CHAT_NEAR_BOTTOM_PX = 100;
+        const CHAT_NEW_CONTENT_BTN_ID = 'chat-new-content-btn';
+
+        function isChatNearBottom() {
             const messagesDiv = document.getElementById('chat-messages');
+            if (!messagesDiv) return true;
+            return messagesDiv.scrollHeight - messagesDiv.scrollTop - messagesDiv.clientHeight <= CHAT_NEAR_BOTTOM_PX;
+        }
+
+        // 「下方有新内容」箭头（钉在输入区顶边，持续向下浮动）
+        function setNewContentHintVisible(visible) {
+            const hint = document.getElementById(CHAT_NEW_CONTENT_BTN_ID);
+            if (hint) hint.classList.toggle('is-visible', visible);
+        }
+
+        // 用户自行滚回底部后新内容已可见，撤掉箭头
+        function handleChatScroll() {
+            if (isChatNearBottom()) setNewContentHintVisible(false);
+        }
+
+        function scrollToBottom(options) {
+            const messagesDiv = document.getElementById('chat-messages');
+            if (!messagesDiv) return;
+            const force = options === true || (options && options.force === true);
+            const hasFollowDecision = options && typeof options === 'object' && 'shouldStick' in options;
+            const shouldStick = force || (hasFollowDecision ? options.shouldStick : isChatNearBottom());
+            if (!shouldStick) {
+                // 用户正在阅读历史：不抢视野，只亮箭头提醒下方有新内容
+                setNewContentHintVisible(true);
+                return;
+            }
+            setNewContentHintVisible(false);
             messagesDiv.scrollTop = messagesDiv.scrollHeight;
+        }
+
+        function initNewContentHint() {
+            const messagesDiv = document.getElementById('chat-messages');
+            if (messagesDiv) {
+                messagesDiv.addEventListener('scroll', handleChatScroll, { passive: true });
+            }
+            const hint = document.getElementById(CHAT_NEW_CONTENT_BTN_ID);
+            if (hint) {
+                hint.addEventListener('click', () => scrollToBottom({ force: true }));
+            }
         }
 
         function updateStatus(text) {
@@ -2618,41 +2665,45 @@
 
         function showError(message) {
             const messagesDiv = document.getElementById('chat-messages');
+            const shouldStick = isChatNearBottom();
             const errorDiv = document.createElement('div');
             errorDiv.className = 'error-toast';
             errorDiv.textContent = message;
             messagesDiv.appendChild(errorDiv);
-            scrollToBottom();
+            scrollToBottom({ shouldStick });
             setTimeout(() => errorDiv.remove(), 5000);
         }
 
         function showSuccess(message) {
             const messagesDiv = document.getElementById('chat-messages');
+            const shouldStick = isChatNearBottom();
             const successDiv = document.createElement('div');
             successDiv.className = 'success-toast';
             successDiv.textContent = message;
             messagesDiv.appendChild(successDiv);
-            scrollToBottom();
+            scrollToBottom({ shouldStick });
             setTimeout(() => successDiv.remove(), 3000);
         }
 
         function showInfo(message) {
             const messagesDiv = document.getElementById('chat-messages');
+            const shouldStick = isChatNearBottom();
             const infoDiv = document.createElement('div');
             infoDiv.className = 'info-toast';
             infoDiv.textContent = message;
             messagesDiv.appendChild(infoDiv);
-            scrollToBottom();
+            scrollToBottom({ shouldStick });
             setTimeout(() => infoDiv.remove(), 3000);
         }
 
         function showWarning(message) {
             const messagesDiv = document.getElementById('chat-messages');
+            const shouldStick = isChatNearBottom();
             const warningDiv = document.createElement('div');
             warningDiv.className = 'warning-toast';
             warningDiv.textContent = message;
             messagesDiv.appendChild(warningDiv);
-            scrollToBottom();
+            scrollToBottom({ shouldStick });
             setTimeout(() => warningDiv.remove(), 5000);
         }
 
@@ -5476,6 +5527,10 @@
                     addCharMultiImageItem(multiImageList, img.label || '服装', img.url, img.id);
                 });
             }
+            // 记录打开时是否带变体格子：保存时据此决定要不要对 reference_images 表态
+            // （键缺失=不表态，[]=显式清空；无条件输出 [] 会把 DB 里没进文件仓的变体图清掉）
+            multiImageList.dataset.openedWithVariants =
+                multiImageList.querySelectorAll('[data-multi-char-image]').length > 0 ? '1' : '0';
 
             // 快捷弹窗模式：仅显示目标区块（参考音频/参考图片）
             applyEditModalSectionFocus();
@@ -8052,9 +8107,11 @@
                 voice_desc: document.getElementById('char-voice-desc').value.trim(),
                 reference_image: document.getElementById('char-image').value.trim()
             };
-            // 收集多服装参考图
-            const multiImageItems = document.querySelectorAll('#char-multi-image-list [data-multi-char-image]');
-            if (multiImageItems.length > 0) {
+            // 收集多服装参考图：打开时有格子或保存时有格子才输出该键
+            // （键缺失=未表态不动 DB；[]=显式清空）
+            const multiImageList = document.getElementById('char-multi-image-list');
+            const multiImageItems = multiImageList.querySelectorAll('[data-multi-char-image]');
+            if (multiImageItems.length > 0 || multiImageList.dataset.openedWithVariants === '1') {
                 data.reference_images = [];
                 multiImageItems.forEach(item => {
                     const imgData = {
@@ -8294,58 +8351,6 @@
                 });
             }
             return JSON.stringify(data, null, 2);
-        }
-
-        // 自动保存场景的 reference_images 到暂存区
-        async function autoSaveLocationReferenceImages() {
-            const locationName = document.getElementById('loc-name').value.trim();
-            if (!locationName) {
-                console.warn('无法保存：场景名称为空');
-                return false;
-            }
-
-            // 收集当前 DOM 中的所有多角度参考图
-            const multiImageItems = document.querySelectorAll('#loc-multi-image-list [data-multi-loc-image]');
-            const referenceImages = [];
-            multiImageItems.forEach(item => {
-                const imgData = {
-                    label: item.dataset.label || '',
-                    angle: item.dataset.angle || 'front',
-                    url: item.dataset.url
-                };
-                if (item.dataset.id) {
-                    imgData.id = item.dataset.id;
-                }
-                referenceImages.push(imgData);
-            });
-
-            try {
-                const response = await fetch(`/api/locations-files/${encodeURIComponent(locationName)}/reference-images`, {
-                    method: 'PATCH',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': AUTH_TOKEN,
-                        'X-User-Id': USER_ID
-                    },
-                    body: JSON.stringify({
-                        user_id: USER_ID,
-                        world_id: WORLD_ID,
-                        reference_images: referenceImages
-                    })
-                });
-
-                const result = await response.json();
-                if (result.success) {
-                    console.log(`场景 ${locationName} 的参考图已自动保存`);
-                    return true;
-                } else {
-                    console.error('自动保存失败:', result.error);
-                    return false;
-                }
-            } catch (error) {
-                console.error('自动保存参考图失败:', error);
-                return false;
-            }
         }
 
         function collectPropData() {

@@ -390,12 +390,94 @@ class PipelineDriverFactory:
     _MAX_RETRY_IMPLEMENTATIONS = 3
 
     @classmethod
+    def _resolve_retry_price_tolerance(cls, user_id) -> Optional[int]:
+        """读用户级「自动替换实现方价格差异上限」偏好（user_preferences.retry_price_tolerance）。
+
+        Returns:
+            threshold 百分比整数（100 表示最多贵一倍）；未开启 / 未设置 / 值非法 /
+            读取异常时返回 None（不过滤，保持旧行为）
+        """
+        if not user_id:
+            return None
+        try:
+            from model.user_preferences import (
+                PREF_TYPE_RETRY_PRICE_TOLERANCE,
+                UserPreferencesModel,
+            )
+            from config.constant import (
+                PREF_WORLD_ID_GLOBAL,
+                RETRY_PRICE_TOLERANCE_MIN_PERCENT,
+                RETRY_PRICE_TOLERANCE_MAX_PERCENT,
+            )
+            pref = UserPreferencesModel.get(
+                str(user_id), PREF_WORLD_ID_GLOBAL, PREF_TYPE_RETRY_PRICE_TOLERANCE,
+            )
+            value = pref.get_value() if pref else None
+            if not isinstance(value, dict) or not value.get("enabled"):
+                return None
+            threshold = value.get("threshold")
+            if not isinstance(threshold, int) or isinstance(threshold, bool):
+                return None
+            if not (RETRY_PRICE_TOLERANCE_MIN_PERCENT <= threshold <= RETRY_PRICE_TOLERANCE_MAX_PERCENT):
+                return None
+            return threshold
+        except Exception as e:
+            logger.warning(f"Failed to resolve retry price tolerance for user {user_id}: {e}")
+            return None
+
+    @classmethod
+    def _retry_impl_power(cls, impl_name: str, ai_tool, ai_tool_type: int) -> int:
+        """按任务实际计费口径（同时长/同修饰符上下文）计算实现方算力；失败返回 0。"""
+        try:
+            from utils.computing_power import (
+                build_context_from_task_record,
+                get_computing_power_for_task,
+            )
+            context = build_context_from_task_record(ai_tool)
+            return get_computing_power_for_task(
+                ai_tool_type,
+                duration=getattr(ai_tool, "duration", None),
+                implementation=impl_name,
+                context=context,
+            ) or 0
+        except Exception as e:
+            logger.warning(f"Failed to compute retry power for implementation {impl_name}: {e}")
+            return 0
+
+    @classmethod
+    def _resolve_retry_baseline_power(
+        cls, ai_tool, ai_tool_type: int, failed_implementation: int,
+    ) -> int:
+        """价格差异基准 = 任务首次提交所用实现方的算力。
+
+        ai_tools.implementation 会被重试改写，基准必须锚定首次尝试记录
+        （implementation_attempts 中 attempt_number 最小一条），否则多轮重试
+        基准会越漂越贵；无首次记录时回退当前失败实现方。基准解析不出或
+        算力为 0 时返回 0，调用方据此不过滤（价格数据缺失不阻断重试）。
+        """
+        baseline_impl_id = None
+        try:
+            from model.implementation_attempts import ImplementationAttemptModel
+            baseline_impl_id = ImplementationAttemptModel.get_first_attempt_implementation(ai_tool.id)
+        except Exception as e:
+            logger.warning(f"Failed to get first attempt implementation for ai_tool {ai_tool.id}: {e}")
+        if not baseline_impl_id:
+            baseline_impl_id = failed_implementation
+        if not baseline_impl_id:
+            return 0
+        baseline_impl_name = get_implementation_name(baseline_impl_id)
+        if not baseline_impl_name or baseline_impl_name == 'unknown':
+            return 0
+        return cls._retry_impl_power(baseline_impl_name, ai_tool, ai_tool_type)
+
+    @classmethod
     def select_before_finish_retry_candidate(
         cls,
         ai_tool_id: int,
         ai_tool_type: int,
         failed_implementation: int,
-        failure_reason: str
+        failure_reason: str,
+        user_id=None,
     ) -> Optional[Dict[str, Any]]:
         """选择唯一备用实现方并返回步骤定义；不写数据库。"""
         task_config = UnifiedConfigRegistry.get_by_id(ai_tool_type)
@@ -438,6 +520,22 @@ class PipelineDriverFactory:
             ai_tool_for_compat = AIToolsModel.get_by_id(ai_tool_id)
         except Exception as e:
             logger.warning(f"Failed to load ai_tool {ai_tool_id} for compatibility check: {e}")
+
+        # 用户级价格差异上限：开启后候选算力相对基准（首次提交所用实现方）超出
+        # threshold% 的直接跳过；偏好未开启或基准算力不可得（0）时不过滤
+        price_tolerance = cls._resolve_retry_price_tolerance(user_id)
+        baseline_power = 0
+        if price_tolerance is not None and ai_tool_for_compat is not None:
+            baseline_power = cls._resolve_retry_baseline_power(
+                ai_tool_for_compat, ai_tool_type, failed_implementation,
+            )
+            if baseline_power <= 0:
+                logger.info(
+                    f"Retry price tolerance enabled for ai_tool {ai_tool_id} "
+                    f"but baseline power unavailable, skip filtering"
+                )
+                price_tolerance = None
+
         for impl_name in impl_list:
             if impl_name in attempted_names:
                 continue
@@ -446,6 +544,16 @@ class PipelineDriverFactory:
             if impl_config and not impl_config.is_enabled(task_config.driver_name):
                 logger.info(f"Skipping disabled implementation {impl_name} for retry")
                 continue
+            # 价格差异过滤：候选算力 > 基准 × (1 + threshold/100) 时跳过。
+            # 候选算力取不到（0）时放行——价格数据缺失不应阻断重试
+            if price_tolerance is not None and baseline_power > 0:
+                candidate_power = cls._retry_impl_power(impl_name, ai_tool_for_compat, ai_tool_type)
+                if candidate_power > 0 and candidate_power * 100 > baseline_power * (100 + price_tolerance):
+                    logger.info(
+                        f"Skipping implementation {impl_name} for retry: price tolerance "
+                        f"{price_tolerance}% exceeded (baseline={baseline_power}, candidate={candidate_power})"
+                    )
+                    continue
             # 检查实现方是否能初始化（是否有关键配置/key）
             try:
                 from task.visual_drivers import VideoDriverFactory
@@ -489,16 +597,21 @@ class PipelineDriverFactory:
 
         retry_index = retry_count + 1
         attempt_number = retry_index + 1
+        params = {
+            'retry_mode': 'single_candidate_v1',
+            'retry_index': retry_index,
+            'attempt_number': attempt_number,
+            'target_implementation': selected_impl,
+            'original_failure': failure_reason,
+            'failed_implementation': failed_impl_name,
+        }
+        if price_tolerance is not None:
+            # 审计信息：当时生效的价格差异阈值与基准算力（首次提交所用实现方）
+            params['price_tolerance_percent'] = price_tolerance
+            params['price_baseline_power'] = baseline_power
         return {
             'step_order': retry_count,
-            'params': {
-                'retry_mode': 'single_candidate_v1',
-                'retry_index': retry_index,
-                'attempt_number': attempt_number,
-                'target_implementation': selected_impl,
-                'original_failure': failure_reason,
-                'failed_implementation': failed_impl_name,
-            },
+            'params': params,
         }
 
     @classmethod

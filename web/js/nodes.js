@@ -3800,11 +3800,11 @@
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
           <h3 style="margin: 0; font-size: 18px; font-weight: 600;">编辑剧本内容</h3>
           <div style="display: flex; align-items: center; gap: 12px;">
-            <span class="expand-char-count" style="color: #666; font-size: 14px;">${currentLength}/30000</span>
+            <span class="expand-char-count" style="color: #666; font-size: 14px;">${currentLength}/180000</span>
             <button class="modal-close-btn" style="background: none; border: none; font-size: 24px; cursor: pointer; color: #666;">&times;</button>
           </div>
         </div>
-        <textarea class="expand-textarea" maxlength="30000" placeholder="在此输入剧本内容（最多30000字符）" style="flex: 1; width: 100%; padding: 12px; border: 1px solid #ddd; border-radius: 8px; font-size: 14px; font-family: inherit; resize: none; min-height: 400px;">${escapeHtml(currentContent)}</textarea>
+        <textarea class="expand-textarea" maxlength="180000" placeholder="在此输入剧本内容（最多180000字符）" style="flex: 1; width: 100%; padding: 12px; border: 1px solid #ddd; border-radius: 8px; font-size: 14px; font-family: inherit; resize: none; min-height: 400px;">${escapeHtml(currentContent)}</textarea>
         <div style="display: flex; justify-content: flex-end; gap: 12px; margin-top: 16px;">
           <button class="modal-cancel-btn" style="padding: 8px 20px; border: 1px solid #ddd; border-radius: 6px; background: white; cursor: pointer; font-size: 14px;">取消</button>
           <button class="modal-confirm-btn" style="padding: 8px 20px; border: none; border-radius: 6px; background: #3b82f6; color: white; cursor: pointer; font-size: 14px;">确定</button>
@@ -3823,10 +3823,10 @@
       // 更新字符计数
       function updateExpandCharCount() {
         const length = expandTextarea.value.length;
-        expandCharCount.textContent = `${length}/30000`;
-        if(length > 28500) {
+        expandCharCount.textContent = `${length}/180000`;
+        if(length > 171000) {
           expandCharCount.style.color = '#dc2626';
-        } else if(length > 25500) {
+        } else if(length > 153000) {
           expandCharCount.style.color = '#f59e0b';
         } else {
           expandCharCount.style.color = '#666';
@@ -3856,10 +3856,10 @@
         
         // 更新字符计数
         const length = newContent.length;
-        charCountEl.textContent = `${length}/30000`;
-        if(length > 28500) {
+        charCountEl.textContent = `${length}/180000`;
+        if(length > 171000) {
           charCountEl.style.color = '#dc2626';
-        } else if(length > 25500) {
+        } else if(length > 153000) {
           charCountEl.style.color = '#f59e0b';
         } else {
           charCountEl.style.color = '#666';

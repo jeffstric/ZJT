@@ -77,6 +77,44 @@ def test_save_failure_preserves_space_review_done_marker(monkeypatch):
     assert "space_review_pending" not in codes
 
 
+def test_save_failure_preserves_actor_fill_done_marker(monkeypatch):
+    """角色定向补写 done 标记同样不被后续失败的新错误列表冲掉。
+
+    与回看 done 同理：补写落 done 后若角色硬校验/场景结构/QC 失败走
+    save_failure，标记丢失会让恢复时重新触发一次付费补写。
+    """
+    calls = []
+    monkeypatch.setattr(
+        script_split_segment,
+        "execute_update",
+        lambda sql, params: calls.append((sql, params)),
+    )
+    fill_marker = {
+        "code": "space_actor_fill_done", "severity": "info",
+        "message": "3D 角色定向补写已落库", "_space_actor_fill_done": 1,
+    }
+    review_marker = {
+        "code": "space_review_done", "severity": "info",
+        "message": "3D 空间回看补丁已落库", "_space_review_done": 1,
+    }
+    monkeypatch.setattr(
+        script_split_segment,
+        "execute_query",
+        lambda sql, params, fetch_one=True: {
+            "validation_errors": json.dumps([fill_marker, review_marker]),
+        },
+    )
+
+    ScriptSplitSegmentModel.save_failure(
+        7, 2, [{"code": "QC_REJECTED", "message": "需要修复"}],
+    )
+
+    _sql, params = calls[0]
+    saved = json.loads(params[1])
+    codes = [error.get("code") for error in saved]
+    assert codes == ["QC_REJECTED", "space_actor_fill_done", "space_review_done"]
+
+
 def test_save_failure_without_existing_marker_keeps_errors_untouched(monkeypatch):
     """旧行无 done 标记时行为与修复前一致（原样写入，不附加任何东西）。"""
     calls = []
@@ -141,8 +179,8 @@ def test_reset_retry_budget_preserves_feedback_and_resets_internal_counters(monk
     )
     monkeypatch.setattr(
         ScriptSplitSegmentModel,
-        "get_first_uncompleted",
-        lambda _task_id: segment,
+        "get_all_uncompleted",
+        lambda _task_id: [segment],
     )
     monkeypatch.setattr(
         script_split_segment,
@@ -150,8 +188,9 @@ def test_reset_retry_budget_preserves_feedback_and_resets_internal_counters(monk
         lambda sql, params: calls.append((sql, params)),
     )
 
-    ScriptSplitSegmentModel.reset_retry_budget(15)
+    stats = ScriptSplitSegmentModel.reset_retry_budget(15)
 
+    assert stats == {"reset": 1, "preserved": 0}
     sql, params = calls[0]
     assert "status = %s" in sql
     assert "validation_errors = %s" in sql
@@ -163,6 +202,127 @@ def test_reset_retry_budget_preserves_feedback_and_resets_internal_counters(monk
     assert reset_errors[0]["_qc_round"] == 0
     assert reset_errors[0]["_call_failure_count"] == 0
     assert reset_errors[0]["_stale_recovery_count"] == 0
+
+
+def _exhausted_segment(index, **overrides):
+    """并行耗尽的段：3 次调用失败且无候选（欠费熔断等外部故障的典型检查点）。"""
+    fields = dict(
+        task_id=15,
+        segment_index=index,
+        status="failed",
+        attempt_count=3,
+        validation_errors=[{
+            "code": "segment_call_failed",
+            "message": "算力不足",
+            "_qc_round": 0,
+            "_call_failure_count": 3,
+            "_character_hard_round": 0,
+        }, {
+            "code": "segment_interrupted",
+            "severity": "warning",
+            "message": "上一次生成被中断",
+            "_stale_recovery_count": 2,
+        }],
+    )
+    fields.update(overrides)
+    return ScriptSplitSegment(**fields)
+
+
+def _patch_reset_dependencies(monkeypatch, calls, segments):
+    monkeypatch.setattr(
+        ScriptSplitSegmentModel,
+        "get_all_uncompleted",
+        lambda _task_id: segments,
+    )
+    monkeypatch.setattr(
+        script_split_segment,
+        "execute_update",
+        lambda sql, params: calls.append((sql, params)),
+    )
+
+
+def test_reset_retry_budget_resets_every_uncompleted_segment_without_candidate(monkeypatch):
+    """效果模式并行耗尽：段 2、段 5 同时 3 次失败。只重置第一个未完成段时，
+    段 5 恢复后零调用直接再次 paused（每点一次继续只推进一段）。
+    从未失败的 pending 段没有计数可重置，不写库。"""
+    calls = []
+    segments = [
+        _exhausted_segment(2),
+        _exhausted_segment(5),
+        _exhausted_segment(6, status="pending", validation_errors=None),
+    ]
+    _patch_reset_dependencies(monkeypatch, calls, segments)
+
+    stats = ScriptSplitSegmentModel.reset_retry_budget(15)
+
+    assert stats == {"reset": 2, "preserved": 0}
+    assert [params[3] for _sql, params in calls] == [2, 5]
+    for _sql, params in calls:
+        assert params[0] == "pending"
+        for error in json.loads(params[1]):
+            assert error.get("_call_failure_count", 0) == 0
+            assert error.get("_stale_recovery_count", 0) == 0
+
+
+def test_reset_retry_budget_keeps_candidate_segments_when_budget_preserved(monkeypatch):
+    """首个未完成段有候选（preserve_exhausted_budget=True）：有候选段保留周期
+    计数供引擎下一 tick 直接强制接纳，无候选段照常重置。"""
+    calls = []
+    with_candidate = {
+        "validation_errors": [{
+            "code": "candidate_invalid",
+            "_qc_round": 1,
+            "_call_failure_count": 3,
+        }],
+        "parsed_result_json": {"shot_groups": []},
+    }
+    segments = [
+        _exhausted_segment(1, **with_candidate),
+        _exhausted_segment(2),
+        _exhausted_segment(3, **with_candidate),
+    ]
+    _patch_reset_dependencies(monkeypatch, calls, segments)
+
+    stats = ScriptSplitSegmentModel.reset_retry_budget(15, preserve_exhausted_budget=True)
+
+    assert stats == {"reset": 1, "preserved": 2}
+    assert [params[3] for _sql, params in calls] == [2]
+
+
+def test_reset_retry_budget_keeps_legacy_rule_for_first_segment_with_candidate(monkeypatch):
+    """preserve_exhausted_budget=False：首个未完成段沿用旧规则照常重置，
+    其余有候选段保持不动。"""
+    calls = []
+    segments = [
+        _exhausted_segment(1, parsed_result_json={"shot_groups": []}),
+        _exhausted_segment(2, parsed_result_json={"shot_groups": []}),
+    ]
+    _patch_reset_dependencies(monkeypatch, calls, segments)
+
+    stats = ScriptSplitSegmentModel.reset_retry_budget(15)
+
+    assert stats == {"reset": 1, "preserved": 1}
+    assert [params[3] for _sql, params in calls] == [1]
+
+
+def test_release_generating_segments_only_flips_status(monkeypatch):
+    """确定性暂停后还原残留 generating：只翻状态，检查点与 attempt_count 不动。"""
+    calls = []
+    monkeypatch.setattr(
+        script_split_segment,
+        "execute_update",
+        lambda sql, params: calls.append((sql, params)) or 2,
+    )
+
+    released = ScriptSplitSegmentModel.release_generating_segments(15)
+
+    assert released == 2
+    sql, params = calls[0]
+    assert "SET status = %s" in sql
+    assert "validation_errors" not in sql
+    assert "attempt_count" not in sql
+    assert "parsed_result_json" not in sql
+    assert params == ("failed", 15, "generating")
 
 
 @pytest.mark.parametrize("method_name", ["get_all", "get_completed"])
@@ -396,8 +556,8 @@ def test_reset_retry_budget_preserves_space_review_done_marker(monkeypatch):
     )
     monkeypatch.setattr(
         ScriptSplitSegmentModel,
-        "get_first_uncompleted",
-        lambda _task_id: segment,
+        "get_all_uncompleted",
+        lambda _task_id: [segment],
     )
     monkeypatch.setattr(
         script_split_segment,

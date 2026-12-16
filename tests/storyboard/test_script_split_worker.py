@@ -33,7 +33,7 @@ def _run(coro):
 @pytest.fixture
 def patched_worker(monkeypatch):
     """替换 model 层与 engine.step_*，记录所有 update_status 调用。"""
-    calls = {"updates": [], "released": [], "claimed": None}
+    calls = {"updates": [], "released": [], "claimed": None, "released_generating": []}
 
     def fake_claim(lease_seconds):
         calls["claimed"] = lease_seconds
@@ -56,6 +56,11 @@ def patched_worker(monkeypatch):
             "reclaimed_count": 0,
             "exhausted_segment_indexes": [],
         }),
+    )
+    monkeypatch.setattr(
+        worker_mod.ScriptSplitSegmentModel,
+        "release_generating_segments",
+        staticmethod(lambda task_id: calls["released_generating"].append(task_id) or 0),
     )
     return calls
 
@@ -104,11 +109,64 @@ class TestWorkerWatchdog:
                       if u["status"] == ScriptSplitConstants.STATUS_PAUSED)
         assert update["last_error_code"] == "step_watchdog_timeout"
         assert 101 in patched_worker["released"]
+        # 看门狗超时是真实中断：段保持 generating，留给下一 tick 的僵尸段回收计数
+        assert patched_worker["released_generating"] == []
 
 
 # ---------------- 异常映射 ----------------
 
 class TestWorkerExceptionMapping:
+    @pytest.mark.parametrize("exc_factory,expected_status", [
+        (lambda: engine.TaskPaused("seg_exhausted", "达到上限"), ScriptSplitConstants.STATUS_PAUSED),
+        (lambda: engine.WaitingAuth(), ScriptSplitConstants.STATUS_WAITING_AUTH),
+    ])
+    def test_deterministic_pause_releases_generating_segments_before_status(
+        self, patched_worker, monkeypatch, exc_factory, expected_status,
+    ):
+        """TaskPaused / WaitingAuth 是确定性暂停，单步已无在途调用：先还原残留的
+        generating 段再写任务状态，否则下一 tick 会被僵尸段回收误计为「生成中断」，
+        累计后误报 segment_repeatedly_interrupted。"""
+        seen = []
+
+        async def raising_step(task):
+            raise exc_factory()
+
+        monkeypatch.setattr(engine, "step_plan", raising_step, raising=False)
+        monkeypatch.setattr(
+            worker_mod.ScriptSplitSegmentModel,
+            "release_generating_segments",
+            staticmethod(lambda task_id: seen.append("release") or 0),
+        )
+        monkeypatch.setattr(
+            worker_mod.ScriptSplitTaskModel,
+            "update_status",
+            staticmethod(lambda task_id, status, **kwargs: seen.append(status)),
+        )
+        _run(worker_mod.process_script_split_tasks())
+
+        assert seen[-2:] == ["release", expected_status]
+
+    def test_release_generating_failure_does_not_block_pause(self, patched_worker, monkeypatch):
+        """还原 generating 只是收尾，失败不能挡住任务进入 paused。"""
+
+        def boom(_task_id):
+            raise RuntimeError("db down")
+
+        async def raising_step(task):
+            raise engine.TaskPaused("seg_exhausted", "达到上限")
+
+        monkeypatch.setattr(engine, "step_plan", raising_step, raising=False)
+        monkeypatch.setattr(
+            worker_mod.ScriptSplitSegmentModel,
+            "release_generating_segments",
+            staticmethod(boom),
+        )
+        _run(worker_mod.process_script_split_tasks())
+
+        assert patched_worker["updates"][-1]["status"] == ScriptSplitConstants.STATUS_PAUSED
+        assert patched_worker["updates"][-1]["last_error_code"] == "seg_exhausted"
+        assert 101 in patched_worker["released"]
+
     @pytest.mark.parametrize("exc_factory,expected_status,expected_code", [
         (lambda: engine.CancelledByUser(), ScriptSplitConstants.STATUS_CANCELLED, None),
         (lambda: engine.WaitingAuth(), ScriptSplitConstants.STATUS_WAITING_AUTH, "waiting_auth"),

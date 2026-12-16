@@ -2,9 +2,9 @@
 
 **分层口径**：本模块只做纯几何的读取与判定——轴线选取、相机相对轴线的带
 符号侧、豁免条件、诊断事实；**不含任何修复策略**。修复策略（机位镜像、
-30° 推开、三重校验、整段修复写回）是商业实现，随 3D 商业包迁入 enterprise
-（``enterprise/services/storyboard_spatial/three_axis_repair.py``），社区经
-Provider 委托调用；社区无商业包（或老商业包未提供）时只出诊断、不改机位。
+30° 推开、三重校验、整段修复写回）是商业实现（同包
+``three_axis_repair.py``，经 Provider 委托调用）；社区无商业 Provider（或
+老商业包未提供该入口）时只出诊断、不改机位。
 与既有分层一致：``three_framing``（公共测量层）/ ``three_framing_repair``
 （商业修复层）。
 

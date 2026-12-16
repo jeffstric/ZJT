@@ -39,9 +39,20 @@ from config.constant import (
     SB_SCENE_ADJUST_MAX_MOVES,
     SB_SCENE_ADJUST_MAX_TOKENS,
     SB_SCENE_ADJUST_POS_ABS_MAX,
+    SB_SCENE_ADJUST_POSE_ALIASES,
+    SB_SCENE_ADJUST_POSE_CROUCH,
+    SB_SCENE_ADJUST_POSE_LABELS,
+    SB_SCENE_ADJUST_POSE_SIT,
+    SB_SCENE_ADJUST_POSE_STAND,
+    SB_SCENE_ADJUST_POSE_VALUES,
     SB_SCENE_ADJUST_PROP_Y_MAX,
     SB_SCENE_ADJUST_PROP_Y_MIN,
     SB_SCENE_ADJUST_TEMPERATURE,
+)
+from services.storyboard_spatial.compass import (
+    COMPASS_PROMPT_NOTE,
+    compass_name,
+    describe_camera,
 )
 from llm.llm_client_factory import get_llm_client
 
@@ -56,19 +67,29 @@ SYSTEM_PROMPT = (
     "身高 1.75（躯干 y≈1.0~1.2），x/z 为地面平面坐标；角色朝向 facing 为"
     "角度（0=脸朝 +Z，90=脸朝 +X，180=脸朝 -Z）。你会收到当前机位"
     "（eye 相机位置 / target 注视点 / fov）和空间对象清单（角色含站位与"
-    "朝向，道具含落点高度 y，场景体块含中心坐标）。\n"
+    "朝向，道具含落点高度 y，场景体块含中心坐标）。机位行附带方位快照"
+    "（在注视点某方向、仰/俯角度、距离、eye 高度），朝向带罗盘方位词。\n"
+    + COMPASS_PROMPT_NOTE + "\n"
     "把导演指令换算成绝对坐标补丁，只返回一个 JSON 对象，不要 Markdown 或"
     "其它文字。字段：\n"
     'moves: [{"name":"实体名","kind":"actor|prop","x":0.1,"z":0.2,'
-    '"facing":90},{"name":"道具id或名","kind":"prop","x":0.1,"z":0.2,"y":0.8}]，'
-    "要移动的实体列表（可空数组）；actor 的 facing 只在指令明确改变朝向时"
-    "给出（角度 0~360，缺省保持原朝向）；prop 的 y 是道具中心高度，缺省"
-    "保持原高度。\n"
+    '"facing":90,"pose":1},{"name":"道具id或名","kind":"prop","x":0.1,"z":0.2,"y":0.8}]，'
+    "要调整的实体列表（可空数组）；actor 的 facing 只在指令明确改变朝向时"
+    "给出（角度 0~360，缺省保持原朝向）；actor 的 pose 只在指令明确改变姿态时"
+    "给出，它是身体高度比例、不是枚举编号，只能填这三个数：1=站立、0.62=蹲、"
+    "0.55=坐，严禁输出 0、2、3 等其它整数（缺省保持原姿态）；"
+    "只改朝向/姿态而不移动位置时，x/z 照抄清单里的当前坐标；"
+    "prop 的 y 是道具中心高度，缺省保持原高度。\n"
     "camera: 新机位对象或 null（指令不动机位时给 null）："
     '{"eye":[x,y,z],"target":[x,y,z],"fov":40}。\n'
-    'reason: 一句中文说明做了什么。\n'
+    'reason: 详细方位口径的中文说明：机位用「方位角+俯仰+距离+高度」话术'
+    "（如「机位移到注视点东南40°方向、仰10°、距离4m、eye高2m」，罗盘词按"
+    "上面约定），人物朝向写罗盘方位（如「张三改为面朝西南」），"
+    "姿态变化写明站/蹲/坐（如「张三改为蹲下」）。\n"
     "规则：\n"
     "1. 只许移动清单里已有的实体（按 name 精确匹配），不许发明新实体；"
+    "导演指令里的东西南北按罗盘约定换算；相对指令（「站到李四左边」"
+    "「靠近门口」）用清单坐标换算："
     "相对指令（「站到李四左边」「靠近门口」）用清单坐标换算：画面左/右是"
     "相对当前机位的投影（面向被摄对象时，其左手侧为画面左），近/远沿机位"
     "视线方向。\n"
@@ -108,6 +129,11 @@ def build_scene_adjust_messages(
             f"target={_fmt(current_camera.get('target'))} "
             f"fov={current_camera.get('fov', SB_CAMERA_CHAT_FOV_DEFAULT)}"
         )
+        # 方位快照：把机位换算成「东南40°方向、仰10°、距离4m」话术，
+        # 导演与 LLM 用同一套罗盘语言（换算在本端确定性完成，LLM 不用开三角函数）
+        camera_desc = describe_camera(current_camera)
+        if camera_desc:
+            lines[-1] += f"（{camera_desc}）"
     clean_entities = (entities or [])[:SB_SCENE_ADJUST_MAX_ENTITIES]
     if clean_entities:
         obj_lines = []
@@ -117,7 +143,11 @@ def build_scene_adjust_messages(
             y = entity.get("y")
             extra = ""
             if kind == "actor" and isinstance(facing, (int, float)):
-                extra += f" 朝向{facing}°"
+                extra += f" 朝向{facing}°({compass_name(facing)})"
+            if kind == "actor":
+                pose = _parse_pose(entity.get("pose"))
+                if pose is not None:
+                    extra += f" 姿态{SB_SCENE_ADJUST_POSE_LABELS[pose]}"
             if kind == "prop" and isinstance(y, (int, float)):
                 extra += f" y={y:.2f}"
             # x/z 强转：.get(key, 0) 只在缺 key 时兜底，key 存在但值为
@@ -134,7 +164,7 @@ def build_scene_adjust_messages(
     lines.append(f"导演指令：{instruction}")
     lines.append(
         '只返回：{"moves":[{"name":"实体名","kind":"actor","x":0,"z":0,'
-        '"facing":90}],"camera":{"eye":[0,1.5,4],"target":[0,1,0],"fov":50},'
+        '"facing":90,"pose":1}],"camera":{"eye":[0,1.5,4],"target":[0,1,0],"fov":50},'
         '"reason":"..."}'
     )
     return [{"role": "user", "content": "\n\n".join(lines)}]
@@ -152,6 +182,57 @@ def _finite(value: Any) -> Optional[float]:
     if number != number or number in (float("inf"), float("-inf")):
         return None
     return number
+
+
+def _parse_pose(value: Any) -> Optional[float]:
+    """pose 归一到三档标准值（1=站、0.62=蹲、0.55=坐）；非法/缺省返回 None。
+
+    兼容中文/英文别名（站/蹲/坐、stand/crouch/sit）与数值近似（0.6→0.62），
+    偏差超过 0.15 的数值视为无法识别，不猜测。
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    alias = SB_SCENE_ADJUST_POSE_ALIASES.get(text)
+    if alias is not None:
+        return alias
+    number = _finite(value)
+    if number is None:
+        return None
+    nearest = min(SB_SCENE_ADJUST_POSE_VALUES, key=lambda v: abs(v - number))
+    return nearest if abs(nearest - number) <= 0.15 else None
+
+
+# 用户原话里的姿态词 → 标准 pose。只认明确的姿态动作：
+# 「站到李四左边」是位置移动，不算站姿指令，故不匹配裸「站」。
+_POSE_WORD_RULES = (
+    (re.compile(r"蹲"), SB_SCENE_ADJUST_POSE_CROUCH),
+    (re.compile(r"坐"), SB_SCENE_ADJUST_POSE_SIT),
+    (re.compile(r"站起来|站立|站直|起身"), SB_SCENE_ADJUST_POSE_STAND),
+)
+_CLAUSE_SPLIT_RE = re.compile(r"[，,。；;！!？?\n]|然后|接着")
+
+
+def _infer_pose_from_instruction(name: str, instruction: str) -> Optional[float]:
+    """从导演原话推断某角色的目标姿态（LLM 漏传/错传 pose 时的兜底）。
+
+    优先看包含角色名的分句（支持「张三蹲下，李四坐下」各取各的）；名字没
+    出现在任何分句时，仅当整句话只提到一种姿态才采用，避免张冠李戴。
+    """
+    text = str(instruction or "").strip()
+    if not text:
+        return None
+    clauses = [c for c in _CLAUSE_SPLIT_RE.split(text) if c and c.strip()]
+    named = [c for c in clauses if name and name in c]
+    candidates = named or clauses
+    found = set()
+    for clause in candidates:
+        for pattern, pose in _POSE_WORD_RULES:
+            if pattern.search(clause):
+                found.add(pose)
+    return next(iter(found)) if len(found) == 1 else None
 
 
 def _parse_camera(raw: Any) -> Optional[Dict[str, Any]]:
@@ -192,6 +273,7 @@ def _parse_camera(raw: Any) -> Optional[Dict[str, Any]]:
 def _parse_moves(
     raw: Any,
     entities: Optional[List[Dict[str, Any]]],
+    instruction: str = "",
 ) -> List[Dict[str, Any]]:
     """校验 moves：实体名必须在清单内（白名单，防 LLM 发明实体）、坐标 clamp。
 
@@ -204,6 +286,7 @@ def _parse_moves(
         return []
     known: Dict[str, str] = {}
     entity_ids: Dict[str, str] = {}
+    current_xz: Dict[str, tuple] = {}
     for entity in entities or []:
         if not isinstance(entity, dict):
             continue
@@ -214,6 +297,9 @@ def _parse_moves(
             entity_id = str(entity.get("id") or "").strip()
             if entity_id:
                 entity_ids[name] = entity_id
+            ex, ez = _finite(entity.get("x")), _finite(entity.get("z"))
+            if ex is not None and ez is not None:
+                current_xz[name] = (ex, ez)
     moves: List[Dict[str, Any]] = []
     for item in raw:
         if not isinstance(item, dict) or len(moves) >= SB_SCENE_ADJUST_MAX_MOVES:
@@ -229,8 +315,31 @@ def _parse_moves(
             continue
         if known and known.get(name) == "prop" and kind != "prop":
             kind = "prop"
+        facing = _finite(item.get("facing"))
+        pose = None
+        if kind == "actor":
+            raw_pose = item.get("pose")
+            pose = _parse_pose(raw_pose)
+            if pose is None:
+                # LLM 可能漏传 pose，或把比例误写成枚举编号（真机返回过
+                # pose:2 表示蹲下）：用导演原话的姿态词兜底，不让指令静默失效。
+                pose = _infer_pose_from_instruction(name, instruction)
+                if pose is not None and raw_pose is not None:
+                    logger.info(
+                        "对话调整姿态：无法识别的 pose=%r，按指令原话归一为 %s（%s）",
+                        raw_pose, pose, name,
+                    )
+        prop_y = _finite(item.get("y")) if kind == "prop" else None
         x = _finite(item.get("x"))
         z = _finite(item.get("z"))
+        # 只改朝向/姿态/道具高度时 LLM 常省略 x/z：用清单里的当前坐标兜底，
+        # 否则整条 move 被丢弃，「张三坐下」这类指令静默无效。
+        # 既没坐标也没任何调整字段的空 move 仍丢弃（旧契约）。
+        has_adjustment = facing is not None or pose is not None or prop_y is not None
+        if (x is None or z is None) and has_adjustment and name in current_xz:
+            cur_x, cur_z = current_xz[name]
+            x = cur_x if x is None else x
+            z = cur_z if z is None else z
         if x is None or z is None:
             continue
         move: Dict[str, Any] = {
@@ -243,13 +352,12 @@ def _parse_moves(
         canonical_id = entity_ids.get(name)
         if canonical_id:
             move["id"] = canonical_id
-        facing = _finite(item.get("facing"))
         if facing is not None:
             move["facing"] = round(facing % 360, 1)
-        if kind == "prop":
-            y = _finite(item.get("y"))
-            if y is not None:
-                move["y"] = round(_clamp(y, SB_SCENE_ADJUST_PROP_Y_MIN, SB_SCENE_ADJUST_PROP_Y_MAX), 2)
+        if pose is not None:
+            move["pose"] = pose
+        if prop_y is not None:
+            move["y"] = round(_clamp(prop_y, SB_SCENE_ADJUST_PROP_Y_MIN, SB_SCENE_ADJUST_PROP_Y_MAX), 2)
         moves.append(move)
     return moves
 
@@ -257,6 +365,7 @@ def _parse_moves(
 def parse_scene_adjust_json(
     content: str,
     entities: Optional[List[Dict[str, Any]]] = None,
+    instruction: str = "",
 ) -> Optional[Dict[str, Any]]:
     """从 LLM 输出提取补丁 JSON；解析失败返回 None（调用方降级提示）。"""
     if not content:
@@ -276,7 +385,7 @@ def parse_scene_adjust_json(
             continue
         if not isinstance(obj, dict):
             continue
-        moves = _parse_moves(obj.get("moves"), entities)
+        moves = _parse_moves(obj.get("moves"), entities, instruction=instruction)
         camera = _parse_camera(obj.get("camera"))
         if not moves and camera is None:
             # 指令与空间无关或无法理解：reason 带回给前端展示
@@ -343,7 +452,7 @@ async def parse_scene_adjust_instruction(
         content = response
     elif getattr(response, "choices", None):
         content = response.choices[0].message.content or ""
-    parsed = parse_scene_adjust_json(content, entities)
+    parsed = parse_scene_adjust_json(content, entities, instruction=message)
     if parsed is None:
         logger.warning("故事板站位对话 LLM 返回无法解析: %s", (content or "")[:300])
         return {"success": False, "error": "无法解析模型结果，请换个说法或手动调整"}

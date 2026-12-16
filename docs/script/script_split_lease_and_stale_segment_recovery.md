@@ -185,6 +185,8 @@ ScriptSplitSegmentModel.reclaim_stale_generating(
 
 **唯一调用点**：`process_script_split_tasks` claim 成功后、进入 `_advance_one_step` 前。普通生成、并行生成和 watchdog 分支不再各自调用，避免重复回收与模式遗漏。
 
+**确定性暂停不产生僵尸（2026-12-11 起）**：段在生成入口即 `mark_generating`；若随后因重试耗尽、硬门禁或鉴权失效抛出 `TaskPaused` / `WaitingAuth`，此时单步已结束、没有在途调用，但段状态仍是 `generating`。worker 在写入 `paused` / `waiting_auth` 前调用 `release_generating_segments(task_id)` 把残留的 `generating` 还原为 `failed`（只翻状态，检查点与 `attempt_count` 不动），否则下一 tick 会被上面的回收逻辑误计一次「生成中断」，累计 3 次后误报 `segment_repeatedly_interrupted`。看门狗超时、进程崩溃、租约丢失不走这里——那种中断是真实的，应照常计数。还原失败只记日志，不阻断任务状态流转。
+
 ### 5.3 推荐时序
 
 ```text
@@ -282,3 +284,4 @@ WHERE task_id = ? AND status = 'generating';
 |---|---|
 | 2026-07-17 | 初版：记录现状（不续租、generating 僵尸假进度）、推荐续租与 reclaim 设计 |
 | 2026-07-17 | 定稿并实现：修复 queued 租约绕过；增加 claim 唯一令牌、owner fencing、续租失败取消、集中回收及三次熔断 |
+| 2026-12-11 | 确定性暂停（`TaskPaused` / `WaitingAuth`）后还原残留 `generating` 段，避免被僵尸回收误计「生成中断」而误报 `segment_repeatedly_interrupted` |

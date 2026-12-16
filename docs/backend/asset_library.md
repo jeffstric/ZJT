@@ -88,6 +88,8 @@
 
 **LLM 工具链仅接受本站 `/upload/` 相对路径（2026-11-14 任务 13572 事故收敛）**：`edit_image`/`validate_image_url`（角色/场景/道具 reference_image 系列）曾仅接受 http/https 绝对 URL 且 schema 明文禁止 `/upload/...`，而专家 LLM 从对话图片标签里拿到的恰是相对路径——被拒后自行拼造生产域名前缀（如 `https://api.ai-arts.com/upload/asset_library/55/...`），随 `/api/image-edit` 原样落入 `ai_tools.image_path`，再经 get-status meta / 任务时间线 / 重新编辑链路以「参考素材」形态扩散。修复方向为**反转校验**（`utils/media_mapping_util.py normalize_site_upload_image_url`）：LLM 图片参数只允许本站 `/upload/` 资源（外部图片链接无下载需求），绝对 URL 仅容忍为「剥域名回相对」的输入形态，归一化后的相对路径用于请求与落库；`/api/image-edit` 落库前对参考图列表做同样归一化，防止存量绝对 URL 经重新编辑/重新生成回灌继续扩散（不做存量数据清洗，消费链域名无关映射仍可正确消费历史值）。
 
+**归一化之后必须去重（2026-12-12 任务 88870）**：同一张图常以「绝对 URL + 相对路径」两种形态同时出现（系统注入绝对地址、LLM 按 schema 回传相对路径），归一化前字符串不等、归一化后才是同一个地址；`edit_image` 与 `/api/image-edit` 原先只归一化不去重，重复项原样写入 `ai_tools.image_path` 并占掉 10 张名额（88870：10 张里 4 张重复，成图参考素材翻倍）。现统一走 `utils/media_mapping_util.py dedupe_site_upload_image_urls`（判同键 `site_upload_image_url_key`：本站 `/upload/` 资源取归一化相对路径，与 host、query 无关；其余取原字符串）：`edit_image` 归一化后保序去重，`/api/image-edit` **先去重再截断**到 `IMAGE_EDIT_MAX_REFERENCE_IMAGES`（先截断会让重复项挤掉后面的不同参考图）。故事板智能体工具层的同类去重见 `docs/storyboard_reference_prompt.md`。
+
 ## 6. 前端集成点
 
 | 页面 | 入库按钮 | 资产库入口 | @ 引用 |

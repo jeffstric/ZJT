@@ -25,10 +25,10 @@ import pytest
 # 会被记成 loader ERROR——2026-12-07 CI 事故）。
 _HAS_ENTERPRISE_SPATIAL = (
     importlib.util.find_spec("enterprise") is not None
-    and importlib.util.find_spec("enterprise.services.storyboard_spatial") is not None
+    and importlib.util.find_spec("services.storyboard_spatial") is not None
 )
 if _HAS_ENTERPRISE_SPATIAL:
-    from enterprise.services.storyboard_spatial.three_composition import build_directive_for_scene
+    from services.storyboard_spatial.three_composition import build_directive_for_scene
 
 pytestmark = pytest.mark.skipif(
     not _HAS_ENTERPRISE_SPATIAL,
@@ -44,7 +44,7 @@ def _register_enterprise_spatial_provider(monkeypatch):
 
     monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
     monkeypatch.setattr(license_runtime_module, "is_commercial_license_allowed", lambda: True)
-    from enterprise.services.storyboard_spatial.provider import (
+    from services.storyboard_spatial.commercial_provider import (
         EnterpriseStoryboardSpatialProvider,
     )
     from services.storyboard_spatial import provider as spatial_provider_module
@@ -235,7 +235,7 @@ def test_scene_context_directive_uses_stored_camera(monkeypatch):
     import math
     from services.storyboard_agent_cli_service import StoryboardAgentCliService as Svc
     from services.storyboard_spatial.three_framing import parse_three_code
-    from enterprise.services.storyboard_spatial.three_framing_repair import repair_framing_sequence
+    from services.storyboard_spatial.three_framing_repair import repair_framing_sequence
 
     code = (
         "startScene('走廊');\n"
@@ -305,6 +305,9 @@ def test_scene_context_directive_uses_stored_camera(monkeypatch):
     ctx = Svc().scene_context(390)
     assert stored_text in ctx["image_prompt"]
     assert repaired_text not in ctx["image_prompt"]
+    # 构图指令原文随上下文返回：调用方传了 prompt 时由 generate_image 用它补齐
+    assert (ctx["composition_directive"] or "").startswith("【构图指令")
+    assert stored_text in ctx["composition_directive"]
 
 
 def test_generate_image_puts_three_capture_first(monkeypatch):
@@ -351,6 +354,100 @@ def test_generate_image_puts_three_capture_first(monkeypatch):
     # 这里改为断言它们确实不再出现（防止回退）。
     assert "成图的左右以这张图为准" not in (captured["prompt"] or "")
     assert "不改走廊朝向" not in (captured["prompt"] or "")
+
+
+def test_generate_image_prepends_directive_to_caller_prompt(monkeypatch):
+    """调用方传了 prompt（UI 直填 / Agent 命令 / 宫格回退）时构图指令仍必须在最前。
+
+    真机 2026-12-10 故事板144分镜3：UI 直填生图用前端拼的提示词覆盖了后端现拼的
+    image_prompt，构图指令整份丢失，成图左右与 3D 机位相反。
+    """
+    import services.storyboard_agent_cli_service as cli_mod
+
+    svc = StoryboardAgentCliService.__new__(StoryboardAgentCliService)
+    directive = (
+        "【构图指令（以 3D 空间的机位和站位为准）】夏朋捷太太位于画面中偏右、"
+        "爱莉丝·夏朋捷位于画面中偏左。"
+    )
+    captured = {}
+
+    def fake_scene_context(self, scene_id, user_id=None):
+        return {
+            "storyboard": {"world_id": 5, "workflow_ratio": "16:9", "style": ""},
+            "image_prompt": f"{directive}\n分镜3\n中景两人",
+            "composition_directive": directive,
+            "prompt_json": {},
+            "reference_image_items": [],
+        }
+
+    monkeypatch.setattr(cli_mod.StoryboardAgentCliService, "scene_context", fake_scene_context)
+    monkeypatch.setattr(
+        cli_mod.StoryboardAgentCliService, "_check_location_grid_readiness",
+        lambda self, ctx, sequence_mode=None, force_bypass=False: None,
+    )
+    monkeypatch.setattr(cli_mod, "_build_cli_generation_snapshots", lambda *a, **k: {})
+
+    class FakeSubmitter:
+        def text_to_image(self, **kwargs):
+            captured["prompt"] = kwargs.get("prompt")
+            return {"project_ids": [900], "asset_ids": [901], "selected_asset_id": None}
+
+    svc.submitter = FakeSubmitter()
+    monkeypatch.setattr(svc, "_finalize_submission", lambda **kw: {"success": True})
+
+    caller_prompt = (
+        "平视 / 中景，中景：【【夏朋捷太太】】坐扶手沙发左座；"
+        "【【爱莉丝.夏朋捷】】坐右座。"
+    )
+    svc.generate_image(
+        118, 1, auth_token="t", mode="text_to_image",
+        asset_type="first_frame", prompt=caller_prompt,
+    )
+
+    submitted = captured["prompt"] or ""
+    assert submitted.startswith(directive)
+    assert caller_prompt in submitted
+    assert submitted.count("【构图指令") == 1
+
+
+def test_generate_image_without_caller_prompt_keeps_image_prompt(monkeypatch):
+    """不传 prompt（批量补图 / Agent 命令缺省）时仍用含构图指令的 image_prompt。"""
+    import services.storyboard_agent_cli_service as cli_mod
+
+    svc = StoryboardAgentCliService.__new__(StoryboardAgentCliService)
+    image_prompt = "【构图指令（以 3D 空间的机位和站位为准）】夏朋捷太太位于画面中偏右。\n分镜3\n中景两人"
+    captured = {}
+
+    def fake_scene_context(self, scene_id, user_id=None):
+        return {
+            "storyboard": {"world_id": 5, "workflow_ratio": "16:9", "style": ""},
+            "image_prompt": image_prompt,
+            "composition_directive": image_prompt.splitlines()[0],
+            "prompt_json": {},
+            "reference_image_items": [],
+        }
+
+    monkeypatch.setattr(cli_mod.StoryboardAgentCliService, "scene_context", fake_scene_context)
+    monkeypatch.setattr(
+        cli_mod.StoryboardAgentCliService, "_check_location_grid_readiness",
+        lambda self, ctx, sequence_mode=None, force_bypass=False: None,
+    )
+    monkeypatch.setattr(cli_mod, "_build_cli_generation_snapshots", lambda *a, **k: {})
+
+    class FakeSubmitter:
+        def text_to_image(self, **kwargs):
+            captured["prompt"] = kwargs.get("prompt")
+            return {"project_ids": [900], "asset_ids": [901], "selected_asset_id": None}
+
+    svc.submitter = FakeSubmitter()
+    monkeypatch.setattr(svc, "_finalize_submission", lambda **kw: {"success": True})
+
+    svc.generate_image(118, 1, auth_token="t", mode="text_to_image", asset_type="first_frame")
+
+    submitted = captured["prompt"] or ""
+    assert submitted.startswith("【构图指令")
+    assert "中景两人" in submitted
+    assert submitted.count("【构图指令") == 1
 
 
 def test_build_composition_directive_real_chain():
@@ -738,3 +835,72 @@ def test_location_chain_includes_world_for_first_shot_of_segment(monkeypatch):
     )
     assert chain and chain[0] == world
     assert any("门板" in code for code in chain)
+
+
+def test_location_chain_stops_at_other_location_segment_head(monkeypatch):
+    """跨 location 的前镜即使带 startScene 也不得并入本镜链（段边界不可跨越）。
+
+    真机 2026-12-15 故事板158 分镜3：前镜分镜2 属于客厅且带
+    startScene('客厅')，回溯先判 startScene 把它整段当段首吞进链，门厅镜的
+    构图指令因此多出客厅的夏朋捷太太/爱莉丝与折扇。
+    """
+    import services.storyboard_agent_cli_service as agent_mod
+
+    foyer_world = "startScene('门厅');\nmakeStage('楼梯', 1.5, 0.3, 0.6, 0.1, {h: 0.18});"
+    monkeypatch.setattr(
+        agent_mod.LocationModel, "get_by_id",
+        lambda location_id: type("Loc", (), {"three_scene_code": foyer_world})(),
+    )
+    living_room_shot = {
+        "sort_order": 1.0,
+        "prompt_json": {
+            "location": {"id": 2},
+            "three_scene_code": (
+                "startScene('客厅');\n"
+                "makeStage('沙发', 1.7, 0.8, 0, 1.7, {h: 0.8});\n"
+                "makeActor('夏朋捷太太', -0.55, 1.5, {facing: 180});\n"
+                "makeActor('爱莉丝·夏朋捷', 0.55, 1.5, {facing: 180});"
+            ),
+        },
+    }
+    prompt = {
+        "location": {"id": 6},
+        "three_scene_code": (
+            "makeActor('约瑟夫.斯坦杰逊', 0.51, -0.35, {facing: 0});\n"
+            "setCamera(-1.9, 1.55, -1.7, 0.15, 1.25, 0.55, 45);"
+        ),
+    }
+    chain = agent_mod._compose_location_chain_for_scene(
+        {"sort_order": 2.0}, prompt, 2.0, [living_room_shot],
+    )
+    # 链头是本场景世界，客厅段的代码/演员/道具一律不得进链
+    assert chain == [foyer_world]
+    assert not any("夏朋捷太太" in code for code in chain)
+    assert not any("沙发" in code for code in chain)
+
+
+def test_location_chain_keeps_same_location_legacy_segment_head(monkeypatch):
+    """同 location 的旧数据段首（带 startScene）仍并入链，且不再加载 location world。"""
+    import services.storyboard_agent_cli_service as agent_mod
+
+    def _unexpected_world_load(location_id):
+        raise AssertionError("旧数据段首自带完整世界，不应再加载 location world")
+
+    monkeypatch.setattr(agent_mod.LocationModel, "get_by_id", _unexpected_world_load)
+    head_code = (
+        "startScene('门厅');\n"
+        "makeStage('楼梯', 1.5, 0.3, 0.6, 0.1, {h: 0.18});\n"
+        "makeActor('阿瑟·夏朋捷', -0.3, -1.1, {facing: 20});"
+    )
+    head_shot = {
+        "sort_order": 0.0,
+        "prompt_json": {"location": {"id": 6}, "three_scene_code": head_code},
+    }
+    prompt = {
+        "location": {"id": 6},
+        "three_scene_code": "setCamera(0.5, 1.55, 0.9, -0.1, 1.15, -1.1, 45);",
+    }
+    chain = agent_mod._compose_location_chain_for_scene(
+        {"sort_order": 1.0}, prompt, 1.0, [head_shot],
+    )
+    assert chain == [head_code]

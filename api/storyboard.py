@@ -47,6 +47,7 @@ from config.constant import (
     MediaGenerationType,
     IMAGE_MODE_EXTRA_CONFIG_KEY,
     FaceMaskPromptConstants,
+    SpatialPromptConstants,
 )
 from config.config_util import get_config, get_dynamic_config_value
 from config.unified_config import (
@@ -145,6 +146,7 @@ from services.storyboard_spatial.three_code import (
     extract_entrances,
     extract_last_set_camera,
     find_fixture_prop_id_conflicts,
+    find_world_narrative_calls,
     namespace_fixture_prop_ids,
     parse_stage_blocks,
     rewrite_fixture_prop_references,
@@ -1122,6 +1124,24 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
                 # 「无布景可剥」路径）
                 shot['three_scene_code_initial'] = code
                 continue
+            leaked_calls = find_world_narrative_calls(world)
+            if leaked_calls:
+                # 布景里混着角色 / 手持道具 / 机位（语句没被切开，整段被当成
+                # 一条布景语句）：拒绝上提、也不剥离，本镜保留完整代码链走
+                # legacy 回退——带角色的世界一旦落库，会被后续拆分当成权威
+                # 布景注入提示词（2026-12-15 dev2 客厅真机）。本镜布景件 id
+                # 若已归一，段内后续镜的引用改写表照常沿用。
+                shot['three_scene_code_initial'] = code
+                shot_diagnostics.append({
+                    "code": "location_world_has_narrative_calls",
+                    "severity": "error",
+                    "message": "本镜布景里混有叙事态 / 机位调用（"
+                               f"{'、'.join(leaked_calls)}），无法安全上提为场景布景世界——"
+                               "本段保持完整代码链；请检查该镜 three_scene_code "
+                               "（每条调用单独一行）后重新拆分",
+                })
+                shot['location_diagnostics'] = shot_diagnostics
+                continue
             existing_world = _load_world(location_db_id)
             if existing_world:
                 # 决策点 #5：非空则复用——剥离本镜布景、共享既有世界，
@@ -1426,12 +1446,23 @@ def build_storyboard_scenes_from_parsed_script(
                     character_names.append(name)
             character_desc = '、'.join(dict.fromkeys(character_names))
 
+            # 空间提示词模式（storyboard_spatial_prompt_plan.md P3）：
+            # - 非 3D 镜：叙事 + spatial_prompt 原文（D1，无 3D 可冲突）；
+            # - 3D 镜：叙事 + 派生空间段——此时 three_scene_code 尚未生成
+            #   （异步任务写回时由 spatial_3d_task_service 把【机位朝向与背景】
+            #   派生段补进 video_prompt 列），发布期不读 spatial_prompt。
             video_prompt = _compact_join([
                 shot.get('description'),
                 shot.get('scene_detail'),
                 shot.get('action'),
                 f"镜头运动：{shot.get('camera_movement')}" if shot.get('camera_movement') else None,
                 f"叙事目的：{shot.get('narrative_purpose')}" if shot.get('narrative_purpose') else None,
+                (
+                    str(shot.get('spatial_prompt') or '').strip()
+                    if SpatialPromptConstants.SPATIAL_PROMPT_ENABLED
+                    and not str(shot.get('three_scene_code') or '').strip()
+                    else None
+                ),
             ])
             # 幂等拼入完整对白：LLM 已写入 description/action 时不重复；漏写时兜底补「对话：」块
             dialogue_block = _format_dialogues_for_video_prompt(
@@ -1501,6 +1532,12 @@ def build_storyboard_scenes_from_parsed_script(
                 prompt_payload['spatial_world'] = spatial_world
             if isinstance(shot.get('spatial_layout'), dict):
                 prompt_payload['spatial_layout'] = shot.get('spatial_layout')
+            # 空间提示词（storyboard_spatial_prompt_plan.md P1）：拆分 LLM 的
+            # 唯一空间意图字段。3D 异步开启时本镜不写 three_scene_code（后台
+            # 任务生成后经 patch_prompt_json 补写），spatial_prompt 随之冻结。
+            spatial_prompt = str(shot.get('spatial_prompt') or '').strip()
+            if spatial_prompt:
+                prompt_payload['spatial_prompt'] = spatial_prompt
             # P1-D 诊断可见性（scene_3d_world_binding_design.md §2.4）：
             # 分解/世界一致性诊断（location_world_created / location_world_
             # reused(_drift) / location_stage_conflict / location_actor_out_
@@ -2223,6 +2260,22 @@ def _normalize_storyboard_agent_reference_url(url: Any) -> str:
     return f"{host.rstrip('/')}/{relative}" if host else ""
 
 
+def scene_prompt_json_dict(scene: Any) -> Dict[str, Any]:
+    """分镜 prompt_json → dict（dict 行 / ORM 行 / JSON 字符串统一）。"""
+    if scene is None:
+        return {}
+    raw = scene.get("prompt_json") if isinstance(scene, dict) else getattr(scene, "prompt_json", None)
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
 def _build_storyboard_spatial_constraints(prompt_json: Any) -> Dict[str, Any]:
     """Extract the current shot's actionable spatial constraints for the Agent LLM."""
     if isinstance(prompt_json, str):
@@ -2234,6 +2287,12 @@ def _build_storyboard_spatial_constraints(prompt_json: Any) -> Dict[str, Any]:
         return {}
     spatial = prompt_json.get("spatial_layout")
     if not isinstance(spatial, dict):
+        # 空间提示词模式：无 spatial_layout 的镜（旧数据/精简 schema）仍可把
+        # spatial_prompt 作为 Agent 空间约束输出。
+        if SpatialPromptConstants.SPATIAL_PROMPT_ENABLED:
+            spatial_prompt = str(prompt_json.get("spatial_prompt") or "").strip()
+            if spatial_prompt:
+                return {"spatial_prompt": spatial_prompt}
         return {}
 
     refs = spatial.get("space_unit_refs")
@@ -2259,16 +2318,22 @@ def _build_storyboard_spatial_constraints(prompt_json: Any) -> Dict[str, Any]:
         raw_camera_pose = camera_anchor.get("camera_pose") if isinstance(camera_anchor.get("camera_pose"), dict) else {}
 
     continuity = spatial.get("continuity") if isinstance(spatial.get("continuity"), dict) else {}
-    anchor_keys = (
-        "description", "camera_position", "shooting_direction", "relative_to_character",
-        "view_direction", "screen_axis_mapping", "screen_composition",
-    )
+    # 空间提示词模式：camera_anchor 自由文本（description/camera_position 等）
+    # 已删（附录 A）——compact_anchor 只保留 screen_axis_mapping（非 3D 宫格
+    # 二维核对口径），机位/背景语义改带 spatial_prompt。
+    if SpatialPromptConstants.SPATIAL_PROMPT_ENABLED:
+        anchor_keys = ("screen_axis_mapping",)
+    else:
+        anchor_keys = (
+            "description", "camera_position", "shooting_direction", "relative_to_character",
+            "view_direction", "screen_axis_mapping", "screen_composition",
+        )
     compact_anchor = {
         key: camera_anchor.get(key)
         for key in anchor_keys
         if camera_anchor.get(key) not in (None, "")
     }
-    return {
+    compact = {
         "schema_version": spatial.get("schema_version") or 1,
         "space_unit_refs": refs,
         "space_units": active_units,
@@ -2278,6 +2343,11 @@ def _build_storyboard_spatial_constraints(prompt_json: Any) -> Dict[str, Any]:
         "continuity_only_entities": spatial_context.get("hidden_entities") or [],
         "continuity": continuity,
     }
+    # 机位/背景语义（空间提示词模式）：compact_anchor 已去掉自由文本字段
+    spatial_prompt = str(prompt_json.get("spatial_prompt") or "").strip()
+    if spatial_prompt:
+        compact["spatial_prompt"] = spatial_prompt
+    return compact
 
 
 def _scene_character_positions(scene: Any) -> Dict[int, Dict[str, str]]:
@@ -2937,6 +3007,7 @@ class StoryboardImageAgentRunner:
                 workflow_ratio=str(snapshot_ratio or '').strip(),
                 forced_reference_urls=forced_reference_urls,
                 forced_reference_items=forced_reference_items,
+                composition_directive=str(exec_ctx.get('composition_directive') or ''),
             )
         else:
             effective_video_preferences = dict(self.video_preferences)
@@ -3343,7 +3414,7 @@ def _computing_power_range(cp):
     return None
 
 
-def _resolve_effective_power_config(task_config):
+def _resolve_effective_power_config(task_config, impl_info=None):
     """返回最终生效的原始算力配置（任务层优先，空则实现方层 default_computing_power）。
 
     UnifiedTaskConfig.get_computing_power() 不传 duration 时对 dict 计费只返回首项，
@@ -3356,6 +3427,8 @@ def _resolve_effective_power_config(task_config):
     cp = task_config.computing_power
     if cp:
         return cp
+    if impl_info and impl_info.get('computing_power'):
+        return impl_info.get('computing_power')
     impl_name = getattr(task_config, 'implementation', None)
     if not impl_name:
         return None
@@ -3365,10 +3438,13 @@ def _resolve_effective_power_config(task_config):
     return getattr(impl, 'default_computing_power', None) if impl else None
 
 
-def _video_resolution_options_from_task(task_config) -> tuple:
+def _video_resolution_options_from_task(task_config, impl_info=None) -> tuple:
     """从任务实现方配置提取视频分辨率选项。返回 (options, default_value)。"""
     try:
-        impls = task_config._get_implementations_info() if hasattr(task_config, '_get_implementations_info') else []
+        impls = (
+            [impl_info] if impl_info
+            else (task_config._get_implementations_info() if hasattr(task_config, '_get_implementations_info') else [])
+        )
     except Exception:
         impls = []
     if not impls:
@@ -3458,6 +3534,44 @@ def _resolve_storyboard_video_duration_seconds(
     return min(ge) if ge else max(options)
 
 
+async def _get_effective_video_duration_options(task_config, user_id) -> list:
+    """读取当前用户实际生效实现方的时长档位（DB/配置读取放线程池）。"""
+    if not task_config:
+        return []
+    preferred_name = None
+    try:
+        numeric_user_id = int(user_id) if user_id is not None else None
+    except (TypeError, ValueError):
+        numeric_user_id = None
+    if numeric_user_id is not None:
+        try:
+            preferred_name = await asyncio.to_thread(
+                UsersModel.get_implementation_preference,
+                numeric_user_id,
+                task_config.key,
+            )
+        except Exception:
+            logger.warning(
+                "storyboard: 读取实现方偏好失败，时长回退首个可用实现方 task=%s",
+                getattr(task_config, 'key', None),
+                exc_info=True,
+            )
+    try:
+        implementations = await asyncio.to_thread(task_config._get_implementations_info)
+    except Exception:
+        logger.warning(
+            "storyboard: 读取实现方时长配置失败，回退任务基线 task=%s",
+            getattr(task_config, 'key', None),
+            exc_info=True,
+        )
+        implementations = []
+    effective = UnifiedConfigRegistry.select_effective_implementation_info(
+        implementations, preferred_name,
+    )
+    durations = (effective or {}).get('supported_durations') or []
+    return list(durations or getattr(task_config, 'supported_durations', None) or [])
+
+
 def _merge_scene_video_config_json(existing, snapshot: dict) -> dict:
     base = existing if isinstance(existing, dict) else {}
     if isinstance(existing, str):
@@ -3494,10 +3608,29 @@ async def get_storyboard_models(
         except Exception:
             pass
 
+    model_user_id = None
+    try:
+        model_user_id = get_auth_user_id(request)
+    except Exception:
+        model_user_id = None
+    if model_user_id is None and raw_user_id:
+        try:
+            model_user_id = get_user_id_from_header(raw_user_id)
+        except Exception:
+            model_user_id = None
+    user_preferences = {}
+    if model_user_id is not None:
+        try:
+            user_preferences = await asyncio.to_thread(
+                UsersModel.get_all_preferences, int(model_user_id),
+            )
+        except Exception:
+            logger.warning("storyboard models: 读取用户实现方偏好失败，按默认实现方下发", exc_info=True)
+
     from task.visual_drivers import VideoDriverFactory
     driver_status: Dict[str, Any] = {}
     try:
-        driver_status = VideoDriverFactory.get_driver_availability() or {}
+        driver_status = await asyncio.to_thread(VideoDriverFactory.get_driver_availability) or {}
     except Exception:
         logger.exception("storyboard models: 读取驱动可用性失败，列表不过滤")
 
@@ -3517,9 +3650,29 @@ async def get_storyboard_models(
                 continue
             if not VideoDriverFactory.is_task_available(c.id, driver_status):
                 continue
+            # 视频模型的时长/分辨率/算力都跟随当前用户的生效实现方；
+            # 不能直接使用任务基线，否则 AutoDL 的 11-15s 等扩展档会丢失。
+            impl_info = None
+            if category in (
+                TaskCategory.IMAGE_TO_VIDEO,
+                TaskCategory.TEXT_TO_VIDEO,
+                TaskCategory.DIGITAL_HUMAN,
+            ):
+                try:
+                    implementations = c._get_implementations_info()
+                except Exception:
+                    implementations = []
+                impl_info = UnifiedConfigRegistry.select_effective_implementation_info(
+                    implementations, user_preferences.get(c.key),
+                )
             # 算力展示元信息（前端 option 内联用）：统一解析最终生效配置，
             # 覆盖「算力定义在实现方层」的模型（如 LTX2.3/可灵/Seedance 1.5 Pro）
-            eff_cp = _resolve_effective_power_config(c)
+            eff_cp = _resolve_effective_power_config(c, impl_info)
+            supported_durations = list(
+                (impl_info or {}).get('supported_durations')
+                or c.supported_durations
+                or []
+            )
             item = {
                 'task_id': c.id,
                 'key': c.key,
@@ -3531,8 +3684,9 @@ async def get_storyboard_models(
                 # 按时长的完整档位表（{时长秒: 算力}，fixed 时为 None）：
                 # 前端提交前预估消耗用，取值口径与 get_computing_power(duration=...) 一致
                 'computing_power_map': (eff_cp if isinstance(eff_cp, dict) else None),
-                'supported_durations': c.supported_durations or [],
+                'supported_durations': supported_durations,
                 'default_duration': c.default_duration,
+                'effective_implementation': (impl_info or {}).get('name'),
                 'supported_ratios': c.supported_ratios or [],
             }
             # 图生视频 / 文生视频 / 数字人：分辨率能力（数字人映射为 max_edge）
@@ -3541,7 +3695,7 @@ async def get_storyboard_models(
                 TaskCategory.TEXT_TO_VIDEO,
                 TaskCategory.DIGITAL_HUMAN,
             ):
-                res_opts, default_res = _video_resolution_options_from_task(c)
+                res_opts, default_res = _video_resolution_options_from_task(c, impl_info)
                 item['supported_video_resolutions'] = res_opts
                 item['default_video_resolution'] = default_res
             if category == TaskCategory.IMAGE_TO_VIDEO:
@@ -3566,11 +3720,21 @@ async def get_storyboard_models(
         scene_catalog_map,
     )
 
-    text_to_image = annotate_task_models(_list(TaskCategory.TEXT_TO_IMAGE), ModelScene.IMAGE_TEXT_TO_IMAGE)
-    image_edit = annotate_task_models(_list(TaskCategory.IMAGE_EDIT), ModelScene.IMAGE_IMAGE_EDIT)
-    text_to_video = annotate_task_models(_list(TaskCategory.TEXT_TO_VIDEO), ModelScene.VIDEO_TEXT_TO_VIDEO)
-    image_to_video = annotate_task_models(_list(TaskCategory.IMAGE_TO_VIDEO), ModelScene.VIDEO_IMAGE_TO_VIDEO)
-    digital_human = annotate_task_models(_list(TaskCategory.DIGITAL_HUMAN), ModelScene.VIDEO_DIGITAL_HUMAN)
+    text_to_image = annotate_task_models(
+        await asyncio.to_thread(_list, TaskCategory.TEXT_TO_IMAGE), ModelScene.IMAGE_TEXT_TO_IMAGE,
+    )
+    image_edit = annotate_task_models(
+        await asyncio.to_thread(_list, TaskCategory.IMAGE_EDIT), ModelScene.IMAGE_IMAGE_EDIT,
+    )
+    text_to_video = annotate_task_models(
+        await asyncio.to_thread(_list, TaskCategory.TEXT_TO_VIDEO), ModelScene.VIDEO_TEXT_TO_VIDEO,
+    )
+    image_to_video = annotate_task_models(
+        await asyncio.to_thread(_list, TaskCategory.IMAGE_TO_VIDEO), ModelScene.VIDEO_IMAGE_TO_VIDEO,
+    )
+    digital_human = annotate_task_models(
+        await asyncio.to_thread(_list, TaskCategory.DIGITAL_HUMAN), ModelScene.VIDEO_DIGITAL_HUMAN,
+    )
 
     return JSONResponse({
         'success': True,
@@ -4637,6 +4801,31 @@ async def get_storyboard_spatial_previews(
     })
 
 
+@router.get('/{storyboard_id:int}/spatial-3d-status')
+@require_permission("storyboard:view")
+async def get_storyboard_spatial_3d_status(
+    request: Request,
+    storyboard_id: int,
+    user_id: Optional[int] = Header(None, alias="X-User-Id"),
+):
+    """故事板级异步 3D 生成状态（storyboard_spatial_prompt_plan.md P2）。
+
+    返回 {enabled, task: {id/status/phase/total/done/failed/...} | None,
+    shots: {scene_id: pending/running/ready/failed}}。前端据此渲染分镜列表
+    「3D 徽标」与故事板级「3D 生成中 n/m」；生图入口在 3D 未就绪时禁用。
+    """
+    user_id = get_user_id_from_header(user_id)
+    sb = await asyncio.to_thread(StoryboardModel.get_by_id, storyboard_id)
+    if not sb:
+        return JSONResponse(status_code=404, content={'error': '故事板不存在'})
+    ensure_resource_access(sb, user_id, Action.VIEW, "故事板")
+
+    from services.spatial_3d_task_service import spatial_3d_status
+
+    status = await asyncio.to_thread(spatial_3d_status, storyboard_id)
+    return JSONResponse({'success': True, **status})
+
+
 @router.put('/{storyboard_id:int}')
 @require_permission("storyboard:update")
 async def update_storyboard(
@@ -5364,7 +5553,14 @@ async def update_scene_prompt(
     scene_id: int,
     user_id: Optional[int] = Header(None, alias="X-User-Id"),
 ):
-    """更新分镜画面提示词"""
+    """更新分镜画面提示词（按 key 原子 JSON_SET patch，storyboard_spatial_prompt_plan.md P4）。
+
+    不再整列写回——整列覆盖会吞掉读取后并发的 3D patch / 底图 / 用户编辑
+    （lost update）。调用方载荷仍是合并后的全量 prompt（JSON_SET 逐键写，
+    语义等价），但与其他写者并发时互不覆盖。
+    冻结校验：three_scene_code 非空（3D 已生成）时 payload 改 spatial_prompt
+    → 409 spatial_prompt_frozen（空间由 3D 决定，请到 3D 编辑器调整）。
+    """
     user_id = get_user_id_from_header(user_id)
     scene, err = await _ensure_scene_access(scene_id, user_id, Action.EDIT)
     if err:
@@ -5372,12 +5568,28 @@ async def update_scene_prompt(
 
     data = await request.json()
     prompt_json = data.get('prompt_json')
-    if not prompt_json:
+    if not isinstance(prompt_json, dict) or not prompt_json:
         return JSONResponse(status_code=400, content={'error': 'prompt_json is required'})
 
+    if SpatialPromptConstants.SPATIAL_PROMPT_ENABLED and 'spatial_prompt' in prompt_json:
+        current = await asyncio.to_thread(StoryboardSceneModel.get_by_id, scene_id)
+        current_prompt = scene_prompt_json_dict(current)
+        if str(current_prompt.get('three_scene_code') or '').strip():
+            new_value = str(prompt_json.get('spatial_prompt') or '').strip()
+            old_value = str(current_prompt.get('spatial_prompt') or '').strip()
+            if new_value != old_value:
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        'success': False,
+                        'error': '空间由 3D 决定，请到 3D 编辑器调整',
+                        'code': 'spatial_prompt_frozen',
+                    },
+                )
+
     affected = await asyncio.to_thread(
-        StoryboardSceneModel.update, scene_id,
-        prompt_json=prompt_json, last_modified_user_id=user_id,
+        StoryboardSceneModel.patch_prompt_json_keys, scene_id,
+        prompt_json, last_modified_user_id=user_id,
     )
     return JSONResponse({'success': True, 'affected': affected})
 
@@ -6091,6 +6303,10 @@ async def generate_scene_video(
     else:
         extra_ref_urls = []
 
+    # 首尾帧槽位字段由新前端显式提交；字段存在但为空表示用户主动移除该槽。
+    has_frame_first, explicit_first = read_explicit_frame_url(data, 'frame_first_url')
+    has_frame_last, explicit_last = read_explicit_frame_url(data, 'frame_last_url')
+
     from services.storyboard_agent_cli_service import StoryboardAgentCliService, StoryboardCliError
     cli = StoryboardAgentCliService()
     image_path = None
@@ -6101,21 +6317,39 @@ async def generate_scene_video(
     scene_characters_ctx: Optional[Dict[str, Any]] = None
 
     if image_mode == ImageMode.FIRST_LAST_FRAME:
-        if not scene.selected_first_frame_id:
-            return JSONResponse(status_code=400, content={'error': '请先生成并选中首帧图片'})
-        ff = await asyncio.to_thread(StoryboardSceneAssetModel.get_by_id, scene.selected_first_frame_id)
-        if not ff:
-            return JSONResponse(status_code=400, content={'error': '首帧图片尚未生成完成'})
-        # asset.result_url 是冗余字段，宫格拆分等场景下可能为 NULL；
-        # 与 assets 接口一致，用 ai_tool.result_url 兜底（前端显示首帧也靠此兜底）。
-        image_path = ff.result_url
-        if not image_path and ff.ai_tool_id:
-            ff_tool = await asyncio.to_thread(AIToolsModel.get_by_id, ff.ai_tool_id)
-            if ff_tool and ff_tool.result_url:
-                image_path = ff_tool.result_url
+        # 优先级：显式槽位字段 > 旧客户端 ordered reference_image_urls > 分镜已选首帧。
+        # 这样助手内刚上传、尚未写回 scene.selected_first_frame_id 的图片也能直接生成。
+        if has_frame_first:
+            image_path = explicit_first
+        elif extra_ref_urls:
+            image_path = extra_ref_urls[0]
+        else:
+            if not scene.selected_first_frame_id:
+                return JSONResponse(status_code=400, content={'error': '请先生成并选中首帧图片'})
+            ff = await asyncio.to_thread(StoryboardSceneAssetModel.get_by_id, scene.selected_first_frame_id)
+            if not ff:
+                return JSONResponse(status_code=400, content={'error': '首帧图片尚未生成完成'})
+            # asset.result_url 是冗余字段，宫格拆分等场景下可能为 NULL；
+            # 与 assets 接口一致，用 ai_tool.result_url 兜底（前端显示首帧也靠此兜底）。
+            image_path = ff.result_url
+            if not image_path and ff.ai_tool_id:
+                ff_tool = await asyncio.to_thread(AIToolsModel.get_by_id, ff.ai_tool_id)
+                if ff_tool and ff_tool.result_url:
+                    image_path = ff_tool.result_url
         if not image_path:
             return JSONResponse(status_code=400, content={'error': '首帧图片尚未生成完成'})
-        collected_urls = [image_path]
+
+        frame_urls = [image_path]
+        if has_frame_last:
+            last_frame_url = explicit_last
+        elif len(extra_ref_urls) > 1:
+            last_frame_url = extra_ref_urls[1]
+        else:
+            last_frame_url = ''
+        if last_frame_url:
+            frame_urls.append(last_frame_url)
+        image_path = ','.join(frame_urls)
+        collected_urls = frame_urls
     else:
         try:
             context = await asyncio.to_thread(cli.scene_context, scene_id, user_id)
@@ -6143,8 +6377,6 @@ async def generate_scene_video(
     except Exception as e:
         logger.warning(f"generate_scene_video: scene={scene_id} 兜底刷新 duration 失败: {e}")
 
-    has_frame_first, explicit_first = read_explicit_frame_url(data, 'frame_first_url')
-    has_frame_last, explicit_last = read_explicit_frame_url(data, 'frame_last_url')
     will_apply_mentions = (
         image_mode == ImageMode.MULTI_REFERENCE and prompt_has_frame_mention(prompt)
     )
@@ -6252,7 +6484,7 @@ async def generate_scene_video(
     dropdown_config = UnifiedConfigRegistry.get_by_id(dropdown_task_id)
     task_type = dropdown_task_id
     config = dropdown_config
-    supported_durations = list(getattr(config, 'supported_durations', None) or []) if config else []
+    supported_durations = await _get_effective_video_duration_options(config, user_id)
 
     # 角色音色注入（参考生 + 模型 supports_voice_input）：把角色 default_voice 克隆源
     # 音频并入参考音频通道（驱动自动上传 CDN / LoadAudio），提示词追加音色说明。
@@ -6601,7 +6833,7 @@ async def estimate_scene_video_power(
     if not config:
         return JSONResponse(status_code=400, content={'success': False, 'error': f'未知视频模型 task_type={task_type}'})
 
-    supported_durations = list(getattr(config, 'supported_durations', None) or [])
+    supported_durations = await _get_effective_video_duration_options(config, user_id)
     duration = _resolve_storyboard_video_duration_seconds(
         scene.duration,
         supported_durations,
@@ -6931,7 +7163,7 @@ async def scene_ai_chat(
                 video_task_cfg = UnifiedConfigRegistry.get_by_id(int(video_task_id))
             except Exception:
                 video_task_cfg = None
-        supported_durations = list(getattr(video_task_cfg, 'supported_durations', None) or []) if video_task_cfg else []
+        supported_durations = await _get_effective_video_duration_options(video_task_cfg, user_id)
         duration_mode = data.get('duration_mode', data.get('duration', 'auto'))
         video_duration_seconds = _resolve_storyboard_video_duration_seconds(
             scene.duration,
@@ -7137,6 +7369,14 @@ async def scene_ai_chat(
             for item in reference_image_items_for_msg
             if isinstance(item, dict) and item.get('url')
         ]
+    # 图片模式：3D 构图指令（机位投影）随执行上下文下发，工具层固定拼在 Agent
+    # 写的 prompt 最前面——Agent 自己写的 prompt 不带机位投影，画面左右无从判断。
+    if generation_target == 'image':
+        composition_directive = str(
+            scene_generation_context.get('composition_directive') or ''
+        ).strip()
+        if composition_directive:
+            execution_context_json['composition_directive'] = composition_directive
     task_id = await asyncio.to_thread(
         task_manager.create_task,
         session_id=session_id,

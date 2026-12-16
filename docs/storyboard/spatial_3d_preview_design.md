@@ -2,7 +2,7 @@
 
 > **商业版边界（2026-12-05 迁移）**：本文所述 3D 空间生成/修复/审查的商业实现已迁入 `enterprise` 私有仓，经商业加密包交付；社区版保留数据契约与普通生图；分镜卡 3D 入口和拆分「生成3D空间」开关在能力位关闭时置灰并提示商业版功能，商业请求返回 403 `enterprise_only`。能力位见 `/api/edition` 的 `storyboard_spatial_generation`。
 >
-> **文档分层（2026-12-08）**：本文的**修复算法、提示词资产原文、阈值参数与商业编排步骤**已迁入企业包文档（`enterprise/doc/spatial_3d_preview_repair.md` 与 `enterprise/doc/spatial_axis_repair.md`），本文只保留数据契约、几何测量口径、预览/手动编辑与普通生图链路。迁走的章节**保留原编号占位**（见各节指针块），因此本文的 `§N` 交叉引用仍可解析；分层判据见 `enterprise/doc/spatial_docs_migration.md`。
+> **文档分层（2026-12-08）**：本文的**修复算法、提示词资产原文、阈值参数与商业编排步骤**已迁入企业包文档（`docs/storyboard/spatial_3d_preview_repair.md` 与 `docs/storyboard/spatial_axis_repair.md`），本文只保留数据契约、几何测量口径、预览/手动编辑与普通生图链路。迁走的章节**保留原编号占位**（见各节指针块），因此本文的 `§N` 交叉引用仍可解析；分层判据见 `enterprise/doc/spatial_docs_migration.md`。
 
 - 状态：已实施（第二期，替代第一期「结构化 JSON + 确定性转换」方案；
   机位编辑见 §9）
@@ -53,7 +53,7 @@ LLM 在效果模式拆分时为每个 shot 输出。执行环境（沙箱）注�
 | `actors` / `props` / `stage` | 对象表 | 已注册实体（如 `actors.林晓`） |
 | `startScene(label)` | helper | 开始新空间序列：清空世界并重建 |
 | `makeStage(name,w,d,x,z,{h,y,color})` | helper | 场景体块（车/桌/墙），落地 |
-| `makeActor(name,x,z,{facing,pose})` | helper | 角色站位人偶；facing 度（0=+Z，90=+X）。`pose` 是身体高度相对站姿的比例：站着 `1`，蹲着约 `0.62`，坐着约 `0.55`。预览按这个数摆人偶，不从画面文字猜蹲或坐。旧代码里的 `蹲` / `坐` 仍能用 |
+| `makeActor(name,x,z,{facing,pose})` | helper | 角色站位人偶；facing 度（0=+Z，90=+X）。`pose` 是身体高度相对站姿的比例：站着 `1`，蹲着约 `0.62`，坐着约 `0.55`。预览按这个数摆人偶，不从画面文字猜蹲或坐。旧代码里的 `蹲` / `坐` 仍能用。**不接受 `color`**：人偶颜色由预览端按角色名统一分配，显式传入会被忽略（见 §5.1） |
 | `makeProp(name,x,z,{id,y,hold,hand,aim,build})` | helper | 道具。`id` 是唯一身份（优先用 props 数组的 `prop_001` 这类 id）。`build(group)` 用 three.js 在局部坐标画出外形，原点是道具中心。最大边长限制在 2cm～80cm。没写 `build` 时，旧的 `shape`（sphere/rod/box）仍可用；都没有则画圆球并提示。道具名牌不常驻，鼠标指向时才显示。`{y}` 是离地的中心高度。`hold` 是握着它的角色名，`hand` 为 `right` 或 `left`；写了就把道具放到该手掌心，不再用 y 冒充手的高度。`aim` 是尖端要贴住的另一件道具的 id，由模型决定，预览不从文字猜 |
 | `moveActor(name,x,z,{facing})` | helper | 人物运动（增量镜） |
 | `moveProp(id,x,z,{y,hold,hand})` | helper | 按道具 id 移动。没有 id 的旧代码仍用显示名。仍握在手里时要带上 `hold` 和 `hand`；不写 `hold` 就是放下，道具回到坐标点 |
@@ -183,8 +183,9 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   机位截图都不把道具贴图做成面向相机的立牌放进场景。取景画幅跟随故事板
   `workflowRatio`（9:16 竖屏故事板 → 竖屏 PiP 与竖窄视锥），空镜可见性
   检查同比例；不得硬编码 16:9。
-- **侧栏**：空间对象清单（站位坐标）+ 本镜 three.js 代码（`escapeHtml` 转义
-  展示）+ 序列信息（首镜/基于第 X 镜累计重放 N 段）+ 诊断（含代码执行异常）。
+- **侧栏**：空间对象清单（站位坐标，角色行带色块）+ 本镜 three.js 代码（`escapeHtml` 转义
+  展示）+ 序列信息（首镜/基于第 X 镜累计重放 N 段）+ 诊断（含代码执行异常、配色告警）
+  + **图例**（按当前镜角色动态生成，见 §5.1）。
   道具按 `options.id` 登记，没有 id 时用显示名。侧栏显示名字；id 与名字不同时把 id 附在后面，两件同名道具不会叠成一件。悬停提示仍只显示名字。
 - **手里的道具**：`makeProp` / `moveProp` 写了 `hold: '角色名', hand: 'right'|'left'` 时，重放结束后把该道具的中心放到这只手的掌心（GLB 人偶先把该侧手臂摆到身前，再用手骨的实测位置；没有手骨时按 `pose` 数字选回退掌心（约 0.62 弯膝、约 0.55 坐下、1 站立；旧的蹲/坐写法仍换算成同样的高度））。代码里的 y 不再叠加上去。画面描述里的「握着 / 拿着」不会自动变成手持，必须由模型写 `hold`。后续镜 `moveProp` 不带 `hold` 表示放下。尖端要碰到另一件道具时，由模型在 `makeProp` / `moveProp` 写 `aim: '目标道具 id'`。预览只认这个 id，把尖端贴到那件道具表面，杆身从手指向它，不从画面文字猜动词。没写 `aim` 就不转向。预览不会把道具从角色身后搬到面前：角色能看见、膝上搁着或被杖尖抵住的道具，必须由 `three_scene_code` 摆在 `facing` 的前方（水平前方 `(sin(facing°), cos(facing°))`，约 0.25～0.55 米）。放到朝向反方向就是屁股后面，禁止。画面左/右相对镜头，不能为了凑画面左右把道具甩到身后。蹲姿膝上的道具要露在膝盖上方或小腿前方，不能放在胯下或两腿之间，否则会被角色自己的腿挡住。已经在脸前方的道具，预览不再把它拉向身体中心。这次外推按真实几何判定：只有道具的渲染几何与人偶相交（道具中心落在人偶盒内，或 25% 以上体积相交）才外推；布景世界的固定件（墙上的通知/标牌、吊灯）不参与（§26）。接口没返回 `scene_desc` 时，用当前故事板里该镜的画面描述补上。
 - 交互与生命周期同第一期：轨道旋转/平移/缩放、←/→ 切镜、关闭时完整 dispose。
@@ -196,6 +197,37 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   `destroy()` 按会话自身 `_destroyed` 标志幂等（此前比对 `activePreview !== this`
   直接 return，孤儿会话的遮罩与监听永远无法清理——冻结全屏遮罩锁死页面，
   Escape/× 命中孤儿自身的监听即可自行关闭）。
+
+### 5.1 角色配色（`web/js/storyboard/spatial_actor_palette.js`）
+
+3D 机位截图会作为构图参考图喂给生图模型（§13），人偶颜色必须满足
+**同镜不撞色** + **同一角色全片同色**——历史实现是 5 色按 `makeActor` 序号
+轮转，角色一多就回绕撞色；LLM 显式传 `color` 也会撞色，参考图里两个同色
+人偶无法区分谁是谁。
+
+- **色板**：12 色（`ACTOR_PALETTE` + `ACTOR_COLOR_NAMES` 中文色名），前 5 色
+  沿用历史色值，新增青/粉/红/青柠/棕/洋红/银白；色相与明度都拉开，深色背景
+  下可辨。
+- **分配**：`fetchSpatialPreviews` 拿到载荷后调 `assignActorColors(previews)`
+  预扫描全部镜头（轻量记录器只取 `makeActor` 的角色名，链语义与
+  `replayToIndex` 同口径：世界布景 ⊕ 段内增量链 / 完整序列），按首次出现顺序
+  **贪心着色**——每个名字取第一个不与「任何同镜在场角色」冲突的色板色。结果
+  由代码内容唯一确定，无需持久化；同名角色跨镜头、跨序列、跨 location 段同色。
+- **共用一份映射**：映射存模块级 `actorColorMap`，`createReplayContext` 默认
+  取用——预览弹窗、空间参考图快照（`spatial_snapshot.js`）、顶视图抓拍
+  （`three_topview_capture.js`）、镜头抓拍（`three_shot_capture.js`）都走
+  `fetchSpatialPreviews` + `replayToIndex`，参考图与预览里的颜色一致。
+- **单一真源**：`makeActor` 只从映射取色，**显式忽略 `options.color`**；
+  `startScene` 不再重置颜色序号；预扫描漏网的名字回退到「本镜未占用的第一个
+  色板色」（`pickFallbackColor`）。
+- **图例**：侧栏图例按当前镜角色动态生成（色块 + 色名 + 角色名），空间对象
+  清单的角色行带同色色块；存量 JSON 回退路径的角色同样按名字取色（保留
+  offscreen 半透明语义）。
+- **告警**：单镜角色数超过 12（色板用尽）时取冲突最少的颜色，并在诊断区报
+  warning。
+- **提示词侧**：`THREE_SCENE_CODE_REQUIREMENTS` 属商业拆分提示词资产
+  （`enterprise` 包，不在本仓库），未同步改写「禁止传 color」条款；前端忽略
+  已足够，资产侧可另行补一句。
 
 ## 6. 安全边界（相对第一期决策的调整说明）
 
@@ -219,6 +251,10 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   `TestFacadeExport` 为 facade 回归用例：断言 facade 直接导出社区实现
   （`assertIs` 恒等），防止再被改回 edition 分发导致企业老包 500
   （2026-11-30 真机事故回归）。
+- `web/tests/spatial_actor_palette.test.js`：18 例——12 色互不相同、同名跨镜
+  /跨序列/跨 location 段同色、同镜 8/12 个角色不撞色、LLM 传 color 不影响
+  分配、预扫描链语义（世界布景 ⊕ 段内增量链）、非法代码不抛错、超 12 色告警、
+  存量 JSON 取名、预览接线（无 `options.color`/`actorColorIndex`、图例动态生成）。
 - 注意：涉及企业版门禁的用例在无许可证本地环境会 `LicenseAccessDenied`
   （预存行为，与本功能无关）。
 
@@ -303,10 +339,12 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   带 id 道具显示名保留「label (id)」复合形态，结构化附带注册键 id=key）
   → POST /api/storyboard/scene/{id}/three-scene-chat（storyboard:update）
   → services/storyboard_scene_adjust_chat.py：单轮文本 LLM 提取补丁
-    {moves:[{name,kind,x,z,facing?,y?}], camera?, reason}
+    {moves:[{name,kind,x,z,facing?,pose?,y?}], camera?, reason}
     相对语义（左/右/靠近）由 LLM 用清单坐标 + 当前机位投影换算成绝对坐标
   → 确定性校验：实体白名单（只许动清单内实体，防 LLM 发明新实体）、
-    坐标 clamp ±30m、道具 y∈[0,3]、facing 归一 0~360、moves ≤ 8；
+    坐标 clamp ±30m、道具 y∈[0,3]、facing 归一 0~360、
+    pose 归一到 1=站/0.62=蹲/0.55=坐、moves ≤ 8；
+    只改 facing/pose/y 而省略 x/z 时用清单当前坐标兜底（空 move 仍丢弃）；
     道具白名单按显示名通过后，服务端把清单实体的注册键写进 move.id
     （canonical id，LLM 自报 id 一律不信任）
   → 前端 applyEntityMovesToCode（web/js/storyboard/three_scene_code_edit.js，
@@ -326,7 +364,59 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   `web/tests/three_scene_code_edit.test.js`（22 例）+
   `web/tests/spatial_prop_id.test.js`（复合名真实 replay 无占位球回归）。
 
-### 9.2.1.1 弹窗内选模型 + 陈旧模型判失效（2026-12-07）
+### 9.2.1.1 罗盘方位约定（2026-12-10，东西南北 + 俯仰 + 距离）
+
+对话调整链路引入**全链路统一的罗盘语言**（此前机位/朝向只有裸坐标和裸角度，
+导演说「移到东边」「人物朝南」时 LLM 只能自己猜轴含义，口径不稳定）：
+
+- **约定（唯一真源）**：`services/storyboard_spatial/compass.py` ——
+  北=+Z、东=+X、南=-Z、西=-X；方位角 0~360°（0=北、90=东、180=南、270=西），
+  **与角色 facing 完全同口径**（facing 0=+Z 即朝北），facing 角度本身就是
+  罗盘方位角，零换算成本。约定文本 `COMPASS_PROMPT_NOTE` 由两个 chat service
+  共用注入 SYSTEM_PROMPT，改口径只改一处。
+- **上下/斜向**：罗盘只管水平分量；俯仰角（仰+/俯−）+ 水平距离 + eye 高度
+  三件套与方位角一起覆盖任意方向（「机位在焦点东南 40° 方向、仰 10°、
+  距离 4m、eye 高 2m」唯一确定机位，斜上/斜下/东北高机位无死角）。
+- **prompt 注入方位快照**（换算在本端确定性完成，LLM 不用开三角函数）：
+  `build_*_messages()` 里机位行附 `（在注视点东南40°方向、仰7°、距离4m、
+  eye高1.5m）`（`describe_camera`，兼容 eye/target 的 [x,y,z] 与 {x,y,z} 两
+  形态），角色朝向写 `朝向90°(东)`（`compass_name`）。
+- **reason 升级**：两个 SYSTEM_PROMPT 要求 reason 用「方位角+俯仰+距离+高度」
+  详细方位话术、人物朝向写罗盘方位，前端聊天气泡直接展示；JSON 补丁结构
+  （moves/camera 坐标）**零改动**。
+- **视口空间方位球**：3D 预览视口右上角常驻三维方位球（`spatial3d-compass`，
+  `spatial_3d_preview.js _renderCompass`，类 Blender 导航球）——独立小场景
+  只画方位轴（不放空间本体），叠加相机姿态每帧与主视图同步，拖拽/滚轮/
+  对话改机位时实时跟转；北（红，+Z）/东（绿，+X）/南/西（灰）/上（蓝，+Y）
+  五根 3D 轴，俯仰直观可见，透明叠加在主画布上。把对话调整用的方位约定
+  可视化到编辑现场。
+  **2026-12-16**：实现抽成可复用模块 `web/js/storyboard/three_compass_overlay.js`
+  （`createCompassOverlay`，THREE 与渲染器由宿主注入），场景 3D 编辑器共用同一份
+  （见 `location_3d_space_design.md` §5.2 / §12.14）；本预览行为不变，补了
+  「画完还原视口 / 裁剪 / 清除色」与关闭时 `dispose()`，单测见
+  `web/tests/three_compass_overlay.test.js`。
+- **人物姿态三档（2026-12-10）**：对话支持「站/蹲/坐」调整。moves 的 actor
+  增加 `pose`，只取 `1`（站立）/`0.62`（蹲）/`0.55`（坐），与前端
+  `resolvePose` 的身体高度比例同口径；后端 `_parse_pose` 兼容中英文别名
+  （站/蹲/坐、stand/crouch/sit）与近似数值（0.6→0.62，偏差 >0.15 不猜），
+  常量集中在 `config/constant.py` `SB_SCENE_ADJUST_POSE_*`。前端
+  `_collectEntities` 上报当前 pose（缺省 1），`three_scene_code_edit.js`
+  在 makeActor/moveActor 上 upsert `pose`（数字与旧代码的 `pose:'蹲'`
+  字符串都能替换，保留其余 options）；重放时 GLB 人偶站/蹲/坐任意两档
+  互切由 `rebuildActorOnBendChange` 按 `resolvePose().kind` 重建骨骼
+  （旧实现只比 bend，站↔坐不重建且坐姿无骨骼预设）。
+- **真机兜底：LLM 把 pose 当枚举编号（2026-12-10）**：真机「让物业师傅蹲下」
+  LLM 返回 `pose:2`，被严格校验丢弃，x/z/facing 又与原值相同 → 代码零差异、
+  姿态不变。修复：prompt 明确「pose 是身体高度比例、不是 0/1/2 枚举」；
+  `_infer_pose_from_instruction` 在 pose 非法/漏传时按导演原话推断——优先
+  匹配含角色名的分句（「张三蹲下，李四坐下」各取各的），整句只有一种姿态
+  时才全局套用；「站到李四左边」这类位置指令不匹配裸「站」，不会误把坐姿
+  角色拉成站姿。
+- 测试：`tests/services/test_storyboard_compass.py`（方位/词表/话术冒烟）+
+  `test_storyboard_scene_adjust_chat.py`（pose 三档/别名/省略坐标兜底）+
+  `web/tests/three_scene_code_edit.test.js`（pose upsert/增量插入）。
+
+### 9.2.1.2 弹窗内选模型 + 陈旧模型判失效（2026-12-07）
 
 真机案例：弹窗里发指令 → 后端 502「模型调用失败，请重试或手动调整」。两个原因：
 
@@ -388,7 +478,7 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
 
 ### 9.3 返回初始（2026-11-17）
 
-顶栏「返回初始」在「生成参考图」左侧，只对 three.js 代码分镜显示。
+顶栏「返回初始」，只对 three.js 代码分镜显示。
 轨道拖动和滚轮不落库，回到初始对准的是已保存的 `setCamera`，不是观察角度。
 
 - 基线字段是 `prompt_json.three_scene_code_initial`，整段代码一份，不是只记机位。
@@ -480,29 +570,29 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 
 ### 11.1 问题与决策
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
 
 
 ### 11.2 取景几何界定
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
 
 
 ### 11.3 修复算法（`repair_camera_framing`）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
 
 
 ### 11.4 挂点
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
 
 
 ### 11.5 测试与验证
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「A. 景别取景守卫（第五期，2026-11-01）」。
 
 ## 12. 站位碰撞守卫（第六期，2026-11-02）
 
@@ -510,54 +600,54 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 
 ### 12.1 问题与决策
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.2 几何界定（按预览实际渲染取值）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.3 修复算法（`plan_push_apart` / `repair_collision_step`）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.4 提示词配套
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.5 测试与验证
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.6 体块碰撞演进（2026-11-21，站立角色不穿家具）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.7 判定升级（2026-12-01，手穿门板案）与存量收敛
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.8 防再现（2026-12-01，故事板8 分镜15/16 世界漂移再现案）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.9 站位-槽位锚定守卫（2026-12-01，故事板8 分镜15/16 站位写飞案）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
 
 ### 12.10 守卫链修补（2026-12-04）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「B. 站位碰撞守卫与站位-槽位锚定（第六期起）」。
 
 ## 13. 3D 空间 → 分镜生图：机位截图构图参考（2026-11-03）
 
@@ -633,26 +723,29 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 
 每个分镜图同时参考两张：场景库里已有的场景图，和这一镜的 3D 截图 `three_shot_ref_image`。截图插在图片参考图首位，场景库照片留在参考图里。缺截图时只留场景图和文字构图指令。不改已保存的 `three_scene_code`。
 
-预览弹窗「生成参考图」仍可写入 `prompt_json.spatial_reference_image`。这一镜已有 `three_shot_ref_image` 时，人物图不再附上这张旧快照。没有 3D 截图时，新鲜快照仍按参考图注入。
+预览弹窗的「生成参考图」按钮已于 2026-12-10 移除（与自动链路重复：单镜生图
+提交前 `ensureSpatialSnapshotsQuiet` 自动生成/保鲜快照，见 9.2 链路；
+批量补图链路另有 3D 构图截图 `three_shot_ref_image` 与俯视鸟瞰覆盖）。
+这一镜已有 `three_shot_ref_image` 时，人物图不再附上这张旧快照。没有 3D 截图时，新鲜快照仍按参考图注入。
 效果模式和均衡模式里，写了 `three_scene_code` 的镜头不挂前一镜依赖，参考图不附前一镜成图。没有机位的镜头仍等待并引用前一镜，前一镜带机位时也一样。
 代码在 `services/storyboard_agent_cli_service.py` 的 `generate_image`。重启 Python 后，新的人物图批次才按这条规则出图。
 
 ### 13.5 场景朝向分桶缓存：机位大偏角换该朝向专属空场景图（2026-11-19）
 
 > **商业实现细节不在本文**：场景朝向分桶缓存、quality 首帧双路出图、对面图机位隔离与同名角色幂等替换。已迁入企业包文档
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「C. 生图侧商业出图链路（场景朝向分桶 / quality 双路 / 对面图机位隔离）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「C. 生图侧商业出图链路（场景朝向分桶 / quality 双路 / 对面图机位隔离）」。
 
 ### 13.6 quality 批双路出图：当日补丁与根治（2026-11-19）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「C. 生图侧商业出图链路」。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「C. 生图侧商业出图链路」。
 
 ### 13.7 对面图镜机位归属通道：鸟瞰 shot 绿标 + 机位隔离指令 + VL 自检（2026-11-22）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「C. 生图侧商业出图链路」。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「C. 生图侧商业出图链路」。
 
 ### 13.8 同名角色幂等替换（2026-11-24）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「C. 生图侧商业出图链路」。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「C. 生图侧商业出图链路」。
 
 ## 14. 空间回看（2026-11-07）
 
@@ -660,19 +753,19 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 
 ### 14.1 入画实测与确定性复验（2026-11-18）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「D. 空间回看（2026-11-07）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「D. 空间回看（2026-11-07）」对应小节。
 
 
 ### 14.2 竖屏同框事实与场景范围（2026-11-25）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「D. 空间回看（2026-11-07）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「D. 空间回看（2026-11-07）」对应小节。
 
 
 ### 14.3 回看补丁的「镜头嵌入人物」拒收（2026-11-28）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「D. 空间回看（2026-11-07）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「D. 空间回看（2026-11-07）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「D. 空间回看（2026-11-07）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「D. 空间回看（2026-11-07）」。
 
 ## 15. 描述方位校对（2026-11-14，LLM 语义级，无词表）
 
@@ -680,34 +773,34 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 
 ### 15.1 为什么不用词表（第一版被否决的教训）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
 
 
 ### 15.2 生成侧根治：描述禁写画面方位
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
 
 
 ### 15.3 拆分链路校对（llm/desc_side_reconciler.py）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
 
 
 ### 15.4 撤销的挂点
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
 
 
 ### 15.5 测试
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
 
 
 ### 15.6 布景可见性：描述-布景一致性（2026-11-28，故事板19分镜1 病根）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「E. 描述方位校对与描述-布景一致性（2026-11-14 起）」。
 
 ## 16. 双参考 + tan_h 归一化投影 + 守卫景别距离上限（2026-11-16）
 
@@ -728,7 +821,7 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 ### 16.3 取景守卫：拉远受景别距离上限钳制（方案A）
 
 > **商业实现细节不在本文**：取景守卫拉远受景别距离上限钳制的实现。已迁入企业包文档
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「F. 取景守卫景别距离上限（方案A，2026-11-16）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「F. 取景守卫景别距离上限（方案A，2026-11-16）」。
 
 ### 16.4 测试
 
@@ -758,7 +851,7 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 ### 16.6 后退不出房间 + 竖屏同框约束（2026-11-25）
 
 > **商业实现细节不在本文**：后退限位与竖屏同框约束的守卫实现。已迁入企业包文档
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「G. 后退不出房间 + 竖屏同框约束（2026-11-25）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「G. 后退不出房间 + 竖屏同框约束（2026-11-25）」。
 
 ## 17. 描述-3D 入画一致性闭环（2026-11-18）
 
@@ -766,24 +859,24 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
 
 ### 17.1 问题：拆分 LLM 同次输出内部不自洽，生图模型被迫仲裁
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」对应小节。
 
 
 ### 17.2 方案：肇事者自修 + 兜底对齐，同一检测器
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」对应小节。
 
 
 ### 17.3 边界
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」对应小节。
 
 
 ### 17.4 测试
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「H. 描述-3D 入画一致性闭环（2026-11-18）」。
 
 ## 18. 构图指令的「水平镜头角度」朝向档位（2026-11-18）
 
@@ -835,7 +928,7 @@ build_directive_for_scene）输出档位。
 ### 18.4 分镜4 真机复查带出的两个配套修复（2026-11-18）
 
 > **商业实现细节不在本文**：朝向档位配套修复的守卫与提示词调整。已迁入企业包文档
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「I. 分镜4 真机复查带出的两个配套修复（2026-11-18）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「I. 分镜4 真机复查带出的两个配套修复（2026-11-18）」。
 
 ## 19. 缺 3D 空间代码的界面标识（2026-11-25）
 
@@ -890,7 +983,7 @@ build_directive_for_scene）输出档位。
 ## 20. 成图 3D 一致性审查（独立模块，2026-11-26）
 
 > **商业实现细节不在本文**：成图一致性审查模块的判定与编排。已迁入企业包文档
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「J. 成图 3D 一致性审查（独立模块，2026-11-26）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「J. 成图 3D 一致性审查（独立模块，2026-11-26）」。
 
 ## 21. 正反面矛盾：「声明正前方」落地背位（2026-11-28，故事板24 分镜2/3/5/7 病根）
 
@@ -898,19 +991,19 @@ build_directive_for_scene）输出档位。
 
 ### 21.1 调查结论（先于修复）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「K. 正反面矛盾：「声明正前方」落地背位（2026-11-28）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「K. 正反面矛盾：「声明正前方」落地背位（2026-11-28）」对应小节。
 
 
 ### 21.2 四件套
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「K. 正反面矛盾：「声明正前方」落地背位（2026-11-28）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「K. 正反面矛盾：「声明正前方」落地背位（2026-11-28）」对应小节。
 
 
 ### 21.3 测试与真机验证
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「K. 正反面矛盾：「声明正前方」落地背位（2026-11-28）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「K. 正反面矛盾：「声明正前方」落地背位（2026-11-28）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「K. 正反面矛盾：「声明正前方」落地背位（2026-11-28）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「K. 正反面矛盾：「声明正前方」落地背位（2026-11-28）」。
 
 ## 22. 结构化角色环位（orbit_degrees，2026-11-29）
 
@@ -950,11 +1043,11 @@ build_directive_for_scene）输出档位。
 ### 22.2 确定性求解与挂点
 
 > **商业实现细节不在本文**：结构化角色环位的确定性求解与挂点。已迁入企业包文档
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「L. orbit 环位确定性求解（2026-11-29）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「L. orbit 环位确定性求解（2026-11-29）」。
 
 ### 22.3 测试
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「L. orbit 环位确定性求解（2026-11-29）」。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「L. orbit 环位确定性求解（2026-11-29）」。
 
 ## 23. 跨 location 段边界穿透修复（2026-12-03，world2 故事板3 分镜9-13）
 
@@ -962,29 +1055,29 @@ build_directive_for_scene）输出档位。
 
 ### 23.1 事故现象
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
 
 
 ### 23.2 根因
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
 
 
 ### 23.3 修复（双保险）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
 
 
 ### 23.4 测试
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
 
 
 ### 23.5 写侧同类缺陷：守卫链跨场景注入 `moveActor`（2026-12-07，world311 第2集 分镜14）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「M. 跨 location 段边界穿透修复（2026-12-03）」。
 
 ## 24. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03，故事板3 分镜5）
 
@@ -992,19 +1085,19 @@ build_directive_for_scene）输出档位。
 
 ### 24.1 事故链
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「N. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「N. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03）」对应小节。
 
 
 ### 24.2 修复
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「N. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「N. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03）」对应小节。
 
 
 ### 24.3 存量与验证
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「N. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「N. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「N. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「N. 机位截图可读性命脉：姿态继承、景别守卫与截图保鲜（2026-12-03）」。
 
 ## 25. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03 傍晚，故事板3 分镜6-12）
 
@@ -1012,19 +1105,19 @@ build_directive_for_scene）输出档位。
 
 ### 25.1 根因
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「O. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「O. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03）」对应小节。
 
 
 ### 25.2 通用修复（对所有新故事板生效）
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「O. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「O. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03）」对应小节。
 
 
 ### 25.3 存量与验证
 
-> 已迁入企业包文档 `enterprise/doc/spatial_3d_preview_repair.md` 的「O. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03）」对应小节。
+> 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「O. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03）」对应小节。
 
-> `enterprise/doc/spatial_3d_preview_repair.md` 的「O. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03）」。
+> `docs/storyboard/spatial_3d_preview_repair.md` 的「O. orbit 机位穿门墙通用守卫 + 画缘角色/镜像约束（2026-12-03）」。
 
 ## 26. 重放收尾误搬不相交的道具：改按真实几何判定（2026-12-08，world300 第1集 分镜6「贴纸浮空」）
 
@@ -1144,7 +1237,7 @@ build_directive_for_scene）输出档位。
 
 本节只描述**测量与判定**（社区保留能力：预览要能显示越轴诊断）。**修复策略
 （机位镜像、30° 推开、三重校验）是商业实现，随 3D 商业包迁入 enterprise**
-（`enterprise/services/storyboard_spatial/three_axis_repair.py`），社区经
+（`services/storyboard_spatial/three_axis_repair.py`），社区经
 Provider 委托调用；商业修复不可用时只出诊断、不改机位。分层与既有先例一致：
 `three_framing`（公共测量层）/ `three_framing_repair`（商业修复层）。
 
@@ -1169,7 +1262,7 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
 ### 27.3 修复（商业实现）
 
 > **商业实现细节不在本文**：越轴的机位镜像修复、30° 规则推开与候选机位三重校验。已迁入企业包文档
-> `enterprise/doc/spatial_axis_repair.md`。
+> `docs/storyboard/spatial_axis_repair.md`。
 
 ### 27.4 挂点与界面（社区侧）
 
@@ -1208,4 +1301,88 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
 
 > **修复策略（商业实现）不在本文**：机位镜像、30° 规则推开、三重校验（仍在画 /
 > 不新增拍后脑 / 不穿墙不出界视线被挡）、越轴提示词条款的完整口径，见企业包文档
-> `enterprise/doc/spatial_axis_repair.md`。
+> `docs/storyboard/spatial_axis_repair.md`。
+
+## 28. 链上在画角色照抄成人偶：生图补外观依据（2026-12-10，故事板144 分镜19/25）
+
+### 28.1 事故现象与根因
+
+真机 2026-12-10 zjt-dev 故事板144（福尔摩斯·血字的研究）分镜19：成图画面左侧出现一个
+白色人形机器人（成图 3D 一致性审查同时判 fail：「将镜头正前方的军帽替换为3D空间
+不存在的科幻机器人」）。分镜25 同形态复现（审查写「银色盔甲」）。
+
+三处各自合理的口径叠加成了缺口：
+
+1. **链上滞留角色**：男仆在分镜10 `makeActor('男仆', 1.04, -1.16)` 建在门口，此后再没
+   被移动，也没再被任何描述提到；同一门厅段一直延续到分镜30，他始终在链上。分镜19
+   的机位 `setCamera(0.76, 1.45, -1.43, 0.63, 1.5, -0.54, 38)` 离他 0.39 米。
+2. **构图指令如实投影**（§13.2：3D 空间是唯一标准，不按描述过滤实体）：机位看得见的
+   链上角色全部写进指令，画缘角色还带「可见身体局部必须保留，不得省略」，外加
+   「绿色人偶=男仆（画面左侧）」的身份行。
+3. **角色参考图只按提示词 `【【名】】` 收集**：本镜描述只标了夏朋捷太太，参考图只有
+   她一张；男仆又是拆分自动登记的群演（角色库 `reference_image` 为空，只有一句
+   `appearance`）。
+
+于是生图模型被要求「必须画出男仆的局部身体、去掉人偶颜色、外观以角色参考图为准」，
+却没有任何外观依据，只能把 3D 截图里挤在画缘的绿色人偶去色照抄成白色机器人。
+
+既有守卫都不覆盖这一类：取景守卫把 0.35–0.8 米内的角色当作合法的「越肩前景」放行
+（`three_framing_repair` 的 `FRAMING_OTS_*`，不校验这个肩膀是谁、有没有外观依据）；
+成图一致性审查只记录结论、不触发重画。同一门厅段里，男仆「3D 可见但描述没提到」的
+镜头共 14 个（分镜11–29），并非个例。
+
+### 28.2 止血：生图时给在画链上角色补外观依据
+
+**触发条件**（`scene_context` → `three_chain_frame_actors`，名单计算在
+`storyboard_reference_prompt_service.chain_frame_actors_to_supplement`）：构图指令判
+在画（站位条目未以「角色名 + 位于画面外 / 位于相机后方」开头；按「、」「；」「】」
+切出的条目整词比对，角色名里的「.」「・」或空格不会把名字截断）、画面描述与视频
+提示词都没提到（归一化比较，「约瑟夫·斯坦杰逊」与「约瑟夫.斯坦杰逊」算同一个）、
+也没带角色参考图的链上角色。描述已经点名的镜头行为完全不变（分镜10 改动前后
+逐字一致）。
+
+**补什么**（`generate_image._chain_actor_supplement_block`，只进图片链路）：
+
+| 角色库情况 | 处理 |
+|---|---|
+| 有本站 `/upload/` 参考图，且本镜本来就送参考图 | 参考图插到既有角色项之后，图例与外观锚点自动带出 |
+| 没有可用参考图 | 角色库 `appearance` 写进提示词（压成一行，超 80 字截断） |
+| 角色库查不到 | 只列名字 |
+
+并追加一段固定提示词（段头「【画内角色补充】」）：说明这些角色按 3D 站位在画面内、
+必须画成真人、外观设定只取体貌与穿着，以及禁则「不得把 3D 构图参考图里的人偶、素色
+体块原样画进成图，也不得画成人偶、机器人或没有五官的塑料人形」。
+
+**边界与防回归**：
+
+- 只补图片链路，共享的 `scene_context.reference_image_items` 不变（与 3D 机位截图同
+  口径，视频 multi_reference 不收）。
+- 本镜原本没有参考图时不补图，只补文本——不把文生图翻成图生图（换模型与计费口径）。
+- 只收本站 `/upload/` 图片：生图提交口会整单拒绝非本站链接，补充不能让原本能出的图失败。
+- 与既有参考图同 URL / 同名的跳过，图例编号与送出的图片队列保持一一对应。
+- 名单按距机位由近到远封顶 4 个（贴机位的画缘人偶最容易被照抄）。
+- 任何一步失败都不阻断生图（fail-open）；名单计算失败不会连带丢掉构图指令。
+- 提示词回灌（UI 直填 / 宫格回退）时，旧补充段按段头整段剔除再重拼，只留最新一份。
+- 回滚开关 `StoryboardFeatureFlags.THREE_CHAIN_ACTOR_SUPPLEMENT_ENABLED`
+  （False = 回到只按 `【【名】】` 带角色参考图的旧行为）。
+
+### 28.3 测试与验证
+
+- `tests/services/test_three_chain_actor_supplement.py`（31 例）：纯函数（名单筛选 /
+  参考图项 / 插入位与去重 / 提示词段 / 幂等回灌 / 外链拒收）+ 挂点（真机分镜19 落库
+  代码出名单、`generate_image` 补图补文本、外观锚点联动、不翻生图模式、开关回滚、
+  失败不阻断、名单失败不丢构图指令）。社区检出无商业包时挂点用例跳过、纯函数用例照常跑。
+- 只读真机复核（假提交器拦截，未发起生图）：分镜19 参考图 3→4 张（补斯坦杰逊定妆图），
+  提示词新增补充段与两人外观锚点；分镜25 参考图 3→5 张；分镜18 只补男仆外观文本；
+  分镜10 逐字不变。
+- **未做真机出图 A/B**（要花算力）：提示词对 GPT Image 2 的实际效果，待上线后重出
+  分镜19 验证。
+
+### 28.4 已知边界与后续
+
+- 存量成图不会自动修复，需重新生图；服务重启后新代码才生效。
+- 成图一致性审查的 `actor_refs` 仍取共享上下文的角色项，不含这里补的参考图（审查对
+  这类角色仍按名字与人数判断身份）。
+- 这是止血不是治本：链上滞留角色仍在原地。治本要解决「本镜没提到的链上角色落在机位
+  近身带时让位」（拆分写侧要求 `moveActor`，或确定性后处理），会动到 2026-11-15
+  「不按描述过滤实体」的决策，需单独评估。

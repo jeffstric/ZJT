@@ -149,8 +149,11 @@ LLM 只输出"变化点"，延续与恢复由代码保证：
 
 ## 7. 注意事项
 
-- 变体生成依赖角色 JSON 文件与 DB 双写管线（grid_image_task 完成时同步两处）；
-  角色 JSON 缺失时该变体按 failed 降级。
+- 变体生成依赖角色 JSON 文件与 DB 双写管线（grid_image_task 完成时先写文件仓，
+  再把合并后的列表同步进 DB）；角色 JSON 缺失时该变体按 failed 降级。
+  两处之间的一致性由「提交入库」桥按条目所有权维护（键缺失不动、系统条目保留，
+  见 docs/backend/reference_images_ownership.md；2026-12-14 修复前提交会把 DB
+  变体图整字段覆盖清空）。
 - 用户在拆分运行期间手动生成同 label 变体：提交返回 `already_has_variant`，
   重读 DB 复用（ready）。
 - 生成的变体图与主图同为"三视角"版式（面部特写 + 正/侧/背，2026-10 起

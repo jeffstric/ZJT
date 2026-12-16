@@ -774,38 +774,66 @@
 
       // ============ 引用匹配与显示逻辑 ============
 
-      // 初始化引用数据（如果没有从保存数据恢复的话）
-      if(!node.data.refScene) {
-        // 从 shotJson.allLocationInfo 匹配场景
-        const locInfo = shotData.allLocationInfo;
-        if(Array.isArray(locInfo) && locInfo.length > 0) {
-          node.data.refScene = { id: locInfo[0].id, name: locInfo[0].name, pic: locInfo[0].pic };
-        } else if(locInfo && typeof locInfo === 'object' && !Array.isArray(locInfo) && locInfo.name) {
-          node.data.refScene = { id: locInfo.id, name: locInfo.name, pic: locInfo.pic };
-        } else {
-          node.data.refScene = null;
-        }
+      const refsLib = window.ShotFrameRefs || {};
+      // 保存的 shotJson（恢复节点后 data.shotJson 会被整体覆盖，统一从这里取）
+      function currentShotJson() {
+        return node.data.shotJson || shotData || {};
       }
 
+      // 剧本道具池：本镜 scriptData ∪ 父分镜组 scriptData ∪ 全部分镜组 scriptData。
+      // 故事板→画布转换把每镜道具放进分镜组 scriptData.props（props_present 只存脚本
+      // id，必须经道具池解析成名称）；父组优先，避免跨剧本同 id 道具张冠李戴。
+      function collectScriptPropPool() {
+        const shot = currentShotJson();
+        const pool = [];
+        const pushList = (list) => {
+          (Array.isArray(list) ? list : []).forEach(p => {
+            if (p && (p.id !== undefined || p.name)) pool.push(p);
+          });
+        };
+        pushList(shot.scriptData && shot.scriptData.props);
+        const parentIds = (state.connections || [])
+          .filter(c => c && c.to === node.id)
+          .map(c => c.from);
+        const allGroups = (state.nodes || []).filter(n => n && n.type === 'shot_group');
+        const parents = allGroups.filter(g => parentIds.includes(g.id));
+        parents.forEach(g => pushList(g.data && g.data.scriptData && g.data.scriptData.props));
+        if (parents.length === 0) {
+          // 连接尚未恢复时兜底：合并所有分镜组道具（同一画布通常只有一个剧本）
+          allGroups.forEach(g => pushList(g.data && g.data.scriptData && g.data.scriptData.props));
+        }
+        return pool;
+      }
+
+      // 自动补全场景/道具引用（缺什么补什么，已有引用不覆盖）。
+      // 用户手动增删过引用（refsUserModified）时完全尊重用户选择，不再自动补。
+      function ensureAutoReferences() {
+        if (node.data.refsUserModified) return;
+        const shot = currentShotJson();
+        if (!node.data.refScene || !node.data.refScene.name) {
+          const scene = refsLib.resolveSceneRef
+            ? refsLib.resolveSceneRef({ shot, locations: state.worldLocations || [] })
+            : null;
+          if (scene && scene.name) node.data.refScene = scene;
+        }
+        if (!Array.isArray(node.data.refProps)) node.data.refProps = [];
+        const resolved = refsLib.resolvePropRefs
+          ? refsLib.resolvePropRefs({
+              shot,
+              scriptProps: collectScriptPropPool(),
+              worldProps: state.worldProps || [],
+            })
+          : [];
+        node.data.refProps = refsLib.mergePropRefs
+          ? refsLib.mergePropRefs(node.data.refProps, resolved)
+          : node.data.refProps;
+      }
+
+      if(!node.data.refScene) {
+        node.data.refScene = null;
+      }
       if(!node.data.refProps) {
-        // 从 shotJson.props_present + shotJson.scriptData.props 匹配脚本道具
-        const propsPresent = shotData.props_present || [];
-        const scriptProps = (shotData.scriptData && shotData.scriptData.props) ? shotData.scriptData.props : [];
         node.data.refProps = [];
-        propsPresent.forEach(propId => {
-          const prop = scriptProps.find(p => p.id === propId);
-          if(prop) {
-            node.data.refProps.push({ id: prop.id, name: prop.name, props_db_id: prop.props_db_id || null });
-          }
-        });
-        // 合并用户在分镜组中手动添加的道具 (shot.props)
-        const userProps = shotData.props || [];
-        userProps.forEach(up => {
-          const alreadyExists = node.data.refProps.some(p => p.props_db_id === up.id || p.name === up.name);
-          if(!alreadyExists) {
-            node.data.refProps.push({ id: up.id, name: up.name, props_db_id: up.id || null });
-          }
-        });
       }
 
       if(!node.data.refCharacters) {
@@ -891,7 +919,10 @@
       function renderSceneTags() {
         sceneTagsEl.innerHTML = '';
         if(node.data.refScene && node.data.refScene.name) {
-          const loc = (state.worldLocations || []).find(l => l.id === node.data.refScene.id);
+          // id 可能是 number/string 混存，统一按字符串比较；id 缺失时按名称兜底
+          const loc = (state.worldLocations || []).find(l =>
+            (refsLib.sameId && refsLib.sameId(l.id, node.data.refScene.id))
+            || l.name === node.data.refScene.name);
           const hasMultiImages = loc && loc.reference_images && Array.isArray(loc.reference_images) && loc.reference_images.length > 0;
           const selectedSceneUrl = node.data.selectedSceneRefUrl;
           const tag = document.createElement('span');
@@ -903,6 +934,8 @@
             node.data.refScene = null;
             node.data.selectedSceneRefUrl = null;
             node.data.selectedSceneRefLabel = null;
+            // 用户手动移除：此后不再自动补全场景引用
+            node.data.refsUserModified = true;
             renderSceneTags();
             safeAutoSave()
           });
@@ -1028,6 +1061,8 @@
           item.addEventListener('click', (e) => {
             e.stopPropagation();
             node.data.refScene = { id: loc.id, name: loc.name, pic: loc.reference_image || '' };
+            // 用户手动选择：此后不再自动补全场景引用
+            node.data.refsUserModified = true;
             renderSceneTags();
             closeRefDropdowns();
             safeAutoSave()
@@ -1052,14 +1087,21 @@
       // 渲染道具标签
       function renderPropTags() {
         propTagsEl.innerHTML = '';
-        // 过滤掉 state.worldProps 中不存在的道具
+        // 不再删除 worldProps 中找不到的道具：剧本道具（scriptData/3D 代码识别）
+        // 即使尚未资产化也有名称、可展示；这里只按世界道具补全 db id 与参考图。
         const worldProps = state.worldProps || [];
-        if(worldProps.length > 0) {
-          node.data.refProps = (node.data.refProps || []).filter(p => {
-            const dbId = p.props_db_id || p.id;
-            return worldProps.some(wp => wp.id === dbId || wp.name === p.name);
-          });
-        }
+        (node.data.refProps || []).forEach(p => {
+          if (!p) return;
+          const wp = worldProps.find(w =>
+            (refsLib.sameId && refsLib.sameId(w.id, p.props_db_id))
+            || (refsLib.sameId && refsLib.sameId(w.id, p.id))
+            || w.name === p.name);
+          if (wp) {
+            if (!p.props_db_id) p.props_db_id = wp.id;
+            if (!p.id) p.id = wp.id;
+            if (!p.reference_image) p.reference_image = wp.reference_image || '';
+          }
+        });
         (node.data.refProps || []).forEach((prop, idx) => {
           const tag = document.createElement('span');
           tag.className = 'shot-ref-tag prop';
@@ -1068,6 +1110,8 @@
           tag.querySelector('.ref-tag-remove').addEventListener('click', (e) => {
             e.stopPropagation();
             node.data.refProps.splice(idx, 1);
+            // 用户手动移除：此后不再自动补全道具引用
+            node.data.refsUserModified = true;
             renderPropTags();
             safeAutoSave()
           });
@@ -1110,6 +1154,8 @@
               // 添加
               node.data.refProps.push({ id: prop.id, name: prop.name, props_db_id: prop.id, reference_image: prop.reference_image || '' });
             }
+            // 用户手动增删：此后不再自动补全道具引用
+            node.data.refsUserModified = true;
             renderPropTags();
             closeRefDropdowns();
             safeAutoSave()
@@ -1428,6 +1474,8 @@
 
       // 触发全部引用匹配并渲染
       function updateShotReferences() {
+        // 自动补全场景/道具引用（已有引用与用户手动修改不被覆盖）
+        ensureAutoReferences();
         // 重新匹配角色：优先使用 db_character_info，否则从提示词提取
         const dbMatchedChars = getCharactersFromDbInfo();
         if(dbMatchedChars) {

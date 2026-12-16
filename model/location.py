@@ -148,47 +148,6 @@ class LocationModel:
             raise
 
     @staticmethod
-    def create_or_update(
-        world_id: int,
-        name: str,
-        user_id: int,
-        parent_id: Optional[int] = None,
-        reference_image: Optional[str] = None,
-        reference_images: Optional[List[Dict]] = None,
-        description: Optional[str] = None,
-        plot_role: Optional[str] = None
-    ) -> int:
-        """
-        Create a new location record or update if exists (based on world_id, name unique constraint)
-        Uses INSERT ... ON DUPLICATE KEY UPDATE to handle race conditions
-
-        Returns:
-            Record ID (inserted or existing)
-        """
-        reference_images_str = json.dumps(reference_images, ensure_ascii=False) if reference_images else None
-        sql = """
-            INSERT INTO location
-            (world_id, name, user_id, parent_id, reference_image, reference_images, description, plot_role)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            ON DUPLICATE KEY UPDATE
-                parent_id = VALUES(parent_id),
-                reference_image = VALUES(reference_image),
-                reference_images = VALUES(reference_images),
-                description = VALUES(description),
-                plot_role = VALUES(plot_role),
-                user_id = VALUES(user_id)
-        """
-        params = (world_id, name, user_id, parent_id, reference_image, reference_images_str, description, plot_role)
-        
-        try:
-            record_id = execute_insert(sql, params)
-            logger.info(f"Created or updated location record for world_id={world_id}, name={name}")
-            return record_id
-        except Exception as e:
-            logger.error(f"Failed to create or update location record: {e}")
-            raise
-    
-    @staticmethod
     def get_by_id(record_id: int) -> Optional[Location]:
         """
         Get location record by ID

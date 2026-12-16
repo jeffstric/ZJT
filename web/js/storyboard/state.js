@@ -288,6 +288,9 @@ const state = {
      * config_json 的 directorStageGenerated）。缺省 true：旧故事板无该字段时
      * 保持展示 3D 入口，向后兼容。 */
     directorStageGenerated: true,
+    /** 异步 3D 生成状态（storyboard_spatial_prompt_plan.md P4）：GET
+     * spatial-3d-status 的最新载荷 {enabled, task, shots}；spatial_3d_status.js 维护。 */
+    spatial3dStatus: null,
 
     // 生成分镜进度弹框
     showGenerateProgressDialog: false,
@@ -666,9 +669,33 @@ export function setAgentChatFontStep(step) {
     return next;
 }
 
+/**
+ * 将真实故事板 ID 同步到地址栏（不刷新页面）。
+ * 剧本页等旧入口可能只带 world_id/episode_number/script_id；加载或创建成功后
+ * 补上 id，确保复制、收藏和刷新后的 URL 都能直接定位到该故事板。
+ */
+export function syncStoryboardIdToUrl(storyboardId) {
+    const id = Number(storyboardId);
+    if (!Number.isInteger(id) || id <= 0) return;
+    if (typeof window === 'undefined' || !window.location || !window.history) return;
+    try {
+        const url = new URL(window.location.href);
+        if (url.searchParams.get('id') === String(id)) return;
+        url.searchParams.set('id', String(id));
+        window.history.replaceState(
+            window.history.state,
+            '',
+            `${url.pathname}${url.search}${url.hash}`,
+        );
+    } catch (_) {
+        // 地址栏同步失败不影响故事板正常加载
+    }
+}
+
 export function loadStoryboardData(data) {
     const storyboard = data.storyboard || {};
     state.storyboardId = storyboard.id;
+    syncStoryboardIdToUrl(state.storyboardId);
     state.worldId = storyboard.world_id || state.worldId;
     state.episodeNumber = storyboard.episode_number || state.episodeNumber;
     state.scriptId = storyboard.script_id || state.scriptId;
@@ -1532,7 +1559,10 @@ export function getDefaultVideoResolution(model = null) {
  *  成片分辨率与界面选择不一致。
  */
 export function ensureVideoGenerationPrefsSupported() {
-    const durationModel = getSelectedImageToVideoModel() || getSelectedVideoModel();
+    const isRefMode = state.videoImageMode === 'multi_reference' || state.videoImageMode === 'first_last_with_ref';
+    const durationModel = isRefMode
+        ? (getSelectedVideoModel() || getSelectedImageToVideoModel())
+        : (getSelectedImageToVideoModel() || getSelectedVideoModel());
     const durations = getVideoSupportedDurations(durationModel);
     if (state.videoDurationMode !== 'auto') {
         const n = Number(state.videoDurationMode);
@@ -1542,7 +1572,6 @@ export function ensureVideoGenerationPrefsSupported() {
             state.videoDurationMode = Math.round(n);
         }
     }
-    const isRefMode = state.videoImageMode === 'multi_reference' || state.videoImageMode === 'first_last_with_ref';
     const resModel = isRefMode
         ? (getSelectedVideoModel() || getSelectedImageToVideoModel())
         : (getSelectedImageToVideoModel() || getSelectedVideoModel());

@@ -35,6 +35,11 @@ from config.constant import (
     SB_CAMERA_CHAT_TARGET_Y_MIN,
     SB_CAMERA_CHAT_TEMPERATURE,
 )
+from services.storyboard_spatial.compass import (
+    COMPASS_PROMPT_NOTE,
+    compass_name,
+    describe_camera,
+)
 from llm.llm_client_factory import get_llm_client
 
 logger = logging.getLogger(__name__)
@@ -46,10 +51,15 @@ SYSTEM_PROMPT = (
     "你是短剧分镜的摄影指导，负责根据导演指令调整虚拟机位。"
     "场景是 three.js Y-up 米制坐标系：地面 y=0，角色人偶身高 1.75（头部 y≈1.5~1.75，"
     "躯干 y≈1.0~1.2），x/z 为地面平面坐标。你会收到当前机位（eye 相机位置 / target "
-    "注视点 / fov 视场角）和场景对象清单（角色/道具/场景体块及坐标）。"
+    "注视点 / fov 视场角）和场景对象清单（角色/道具/场景体块及坐标，机位行"
+    "附带方位快照、朝向带罗盘方位词）。"
+    + COMPASS_PROMPT_NOTE
+    + "按指令计算一个新机位，只返回一个 JSON 对象，不要 Markdown 或其它文字。字段："
     "按指令计算一个新机位，只返回一个 JSON 对象，不要 Markdown 或其它文字。字段："
     'eye:[x,y,z] 相机位置；target:[x,y,z] 注视点（通常对准被摄对象躯干 y≈0.9~1.4）；'
-    "fov: 视场角 15~120（近景小、全景大）；reason: 一句中文说明调整意图。"
+    "fov: 视场角 15~120（近景小、全景大）；reason: 详细方位口径的中文说明调整意图，"
+    "机位用「方位角+俯仰+距离+高度」话术（如「机位移到注视点东南40°方向、仰10°、"
+    "距离4m、eye高2m」，罗盘词按上面约定）。"
     "常规机位：平视 eye.y≈1.2~1.7；仰拍 eye.y 低于被摄对象；俯拍 eye.y≈3~6；"
     "距离按景别：特写≈1.5~2.5 米、近景≈2~3 米、中景≈2.5~4 米、全景≈5~9 米。"
     "非特写镜头必须让主体按景别完整入画（中景膝盖以上、近景胸部以上、全景全身，"
@@ -84,16 +94,25 @@ def build_camera_chat_messages(
 
     eye = current_camera.get('eye') or {}
     target = current_camera.get('target') or {}
-    lines = [
-        f"当前机位：eye={_fmt(eye)} target={_fmt(target)} fov={current_camera.get('fov', SB_CAMERA_CHAT_FOV_DEFAULT)}",
-    ]
+    camera_line = (
+        f"当前机位：eye={_fmt(eye)} target={_fmt(target)} "
+        f"fov={current_camera.get('fov', SB_CAMERA_CHAT_FOV_DEFAULT)}"
+    )
+    # 方位快照：机位换算成罗盘话术，换算在本端确定性完成
+    camera_desc = describe_camera(current_camera if isinstance(current_camera, dict) else {})
+    if camera_desc:
+        camera_line += f"（{camera_desc}）"
+    lines = [camera_line]
     clean_entities = (entities or [])[:SB_CAMERA_CHAT_MAX_ENTITIES]
     if clean_entities:
         obj_lines = []
         for entity in clean_entities:
             kind = str(entity.get("kind") or "actor")
             facing = entity.get("facing")
-            facing_note = f" 朝向{facing}°" if isinstance(facing, (int, float)) else ""
+            facing_note = (
+                f" 朝向{facing}°({compass_name(facing)})"
+                if isinstance(facing, (int, float)) else ""
+            )
             obj_lines.append(
                 f"- {entity.get('name', '?')}（{kind}）x={entity.get('x', 0):.2f}, z={entity.get('z', 0):.2f}{facing_note}"
             )

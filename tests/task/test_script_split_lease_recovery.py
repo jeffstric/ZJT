@@ -98,6 +98,11 @@ def test_repeated_stale_segment_pauses_before_running_engine(monkeypatch):
         staticmethod(lambda *args, **kwargs: updates.append((args, kwargs))),
     )
     monkeypatch.setattr(worker.ScriptSplitTaskModel, "release_lease", staticmethod(lambda *_args: True))
+    monkeypatch.setattr(
+        worker.ScriptSplitSegmentModel,
+        "release_generating_segments",
+        staticmethod(lambda _task_id: 0),
+    )
 
     async def advance(_task, step_deadline=None):
         advanced.append(True)

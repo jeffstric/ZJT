@@ -243,6 +243,71 @@ Windows 本机/无共享卷环境从来没有音频文件。此前 §4 的 AIGC 
 穿越 URL 拒绝/显式超时常量、挂点三分支切换语义、真实
 `resolve_upload_url_to_local_path` 映射与穿越拒绝）。
 
+### 9. upsert 返回 0 导致 CDN mapping 互相覆盖（2026-12-11 修复）
+
+**现象**：`submit-to-database` 反复调用时，同一批道具/角色图片被反复上传七牛云
+（当日 27885 次上传，去重后仅 512 个文件，单文件最高 463 次）。
+
+**根因链**：
+
+1. `PropsModel` / `CharacterModel` / `LocationModel` 的 `create_or_update` 用
+   `INSERT ... ON DUPLICATE KEY UPDATE` + `execute_insert()` 取 `cursor.lastrowid`。
+   MySQL 在**更新已有行**时不刷新 `LAST_INSERT_ID()`，而本项目用 DBUtils 连接池
+   （连接复用），`lastrowid` 实测恒为 **0**。
+2. `api/script_writer.py` 把这个 0 当 `entity_id` 传给 `ensure_entity_image_mapping`。
+   该函数以 `(entity_type, source_id, label)` 为键，local_path 不同即「删旧建新」，
+   于是同一 entity_type 下的所有媒体共用 `(entity_type, 0, label)`、互相删除。
+3. 上传完成时 `update_cloud_path` 找不到已被删除的记录 → `affected rows: 0`，
+   文件永远无法标记为已上传，下一轮调用重新创建 mapping 并重新上传。
+
+**修复**：
+
+- 三个 `create_or_update` 的 `ON DUPLICATE KEY UPDATE` 增加 `id = LAST_INSERT_ID(id)`，
+  让更新分支也返回真实主键（写法与 `model/chat_messages.py` 的幂等插入一致）。
+- `utils/media_mapping_util.py` 新增纯函数 `is_valid_entity_id()`，
+  `ensure_entity_image_mapping` 创建 mapping 前校验 `entity_id > 0`，非法直接跳过
+  并记 warning——宁可少一条 mapping，也不让脏键污染映射表。
+
+**回归测试**：`tests/utils/test_media_mapping_util.py`（`TestIsValidEntityId` 7 例、
+`TestUpsertKeepsLastInsertId` 3 例、`TestEnsureEntityImageMappingRejectsInvalidEntityId` 4 例）。
+
+**遗留**：`POST /api/submit-to-database` 的调用方（内网 `192.168.10.187`）仍会反复
+提交整批数据。本修复只消除重复上传，不消除无效调用，需另行排查调用方。
+
+### 10. CDN 关闭后历史映射任务被轮询报成「处理中」（2026-12-16 修复）
+
+**现象**：`GET /api/video-workflow/{id}/poll-status` 对「有 project_id 但 url 为空」的
+节点回查 `ai_tools`。任务已完成且带 `media_mapping_id`，但环境关闭了 CDN
+（`server.auto_upload_to_cdn=false`，或开关为 true 而 `file_storage.qiniu_long_term`
+配置不完整）时，节点被报成「处理中」且没有结果地址，一直不恢复。按此条件统计，
+关闭 CDN 后 trial3 有 16 个任务会落入此情形（dev2 若关闭则有 24 个）。
+
+**根因**：`CDNUtil.get_cdn_url()` 在「云端文件还没上传完」和「CDN 未启用 / 配置不完整」
+两种情况下都返回 `None`；`get_media_url()` 把 `None` 一律当作 `PENDING` 返回，
+`poll_workflow_node_status` 又把 `PENDING` 映射成处理中。代码只覆盖了「CDN 一直开着」
+的路径，关闭 CDN 后历史上已建映射的任务就卡在这个误判上。
+
+**修复**（`utils/cdn_util.py`）：`get_media_url()` 在查映射之前先调
+`CDNUtil._get_cdn_storage()` 判断 CDN 是否可用——未启用直接返回
+`(local_url, NOT_ENABLED)`；开关为 true 但存储配置不完整（抛 `ValueError`）记 warning
+并返回 `(local_url, ERROR)`。两种情况都不再查映射、不再签名。`PENDING` 从此只在
+「CDN 已启用、映射已建、云端文件未就绪」时返回。调用方（`poll_workflow_node_status`）
+无需改动：`NOT_ENABLED` / `ERROR` 落入既有的「使用本地 URL」分支。
+
+**测试**：`tests/utils/test_cdn_util.py::TestGetMediaUrl`（7 例）。原有 3 例显式 mock
+`_get_cdn_storage` 为已启用，新增 2 例覆盖未启用与配置不完整（断言
+`get_cdn_url` 不被调用）。
+
+**运维注意（共用桶的多环境互删，同日排查）**：`cleanup_orphan_workflow_uploads`
+只查**本环境数据库**的 `media_file_mapping`。多套环境把 `file_storage.qiniu_long_term`
+指向同一个七牛桶、且都开 `auto_upload_to_cdn` 时，每套环境的清理任务都会把其他环境
+已确认的直传对象当成孤儿挪进 `wait_delete/`，7 天后永久删除。**一个七牛桶同一时间
+只能由一套环境开启 `auto_upload_to_cdn`**；其余共用该桶的环境必须同时关闭
+`server.auto_upload_to_cdn` 并移除 `file_storage.qiniu_long_term`（含后台「系统配置」
+`system_config` 表里的同名覆盖项——数据库值优先于 YAML）。清理任务启动时只校验
+`qiniu_long_term` 四项凭证是否齐全，不读 `auto_upload_to_cdn`，所以只关开关、不删凭证时
+清理任务照常运行。
+
 ## 生效链路
 
 ```

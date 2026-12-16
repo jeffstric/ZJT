@@ -278,7 +278,12 @@ export function shotConformitySummaryHtml() {
         { tone: 'error', icon: 'error', count: s.error, label: i18nT('shot_conformity_badge_error', '3D审查失败') },
     ].filter((chip) => chip.count > 0);
     const detail = [
-        i18nT('shot_conformity_summary_detail', '已审 {done} / {total} 个可审查分镜'),
+        // 占位符 {done}/{total} 必须经 tpl 替换（与上方 reviewedText 同口径），
+        // 否则悬浮提示会直接显示 "{done} / {total}" 原文
+        tpl(
+            i18nT('shot_conformity_summary_detail', '已审 {done} / {total} 个可审查分镜'),
+            { done: s.reviewed, total: s.eligible },
+        ),
         ...chips.map((chip) => `${chip.label} ${chip.count}`),
     ].join(' · ');
     return `<span class="scf-summary" data-shot-conformity-summary title="${window.escapeHtmlAttr(detail)}">`

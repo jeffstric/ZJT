@@ -1,6 +1,9 @@
 # vLLM 本地推理服务支持
 
-本文档介绍如何配置和使用 vLLM 本地推理服务作为剧本智能体的 LLM 后端（`qwen3.8:27b` 模型）。
+本文档介绍如何配置和使用 vLLM 本地推理服务作为剧本智能体的 LLM 后端。
+
+当前生产主力是 **Qwen4-35B-A3B**（2026-12-15 接入，见下文「Qwen4-35B-A3B」一节）；
+`qwen3.8:27b` 为历史模型，其 vLLM 实例已随服务端换模型下线。
 
 ## 概述
 
@@ -9,6 +12,53 @@
 - vLLM 进程由**部署侧外部拉起**（docker / systemd / `vllm serve`），`comfyui_server` 仅做客户端对接，不管理其生命周期
 - `qwen3.8:27b` 与 Ollama 供应商**复用同一条 model 记录**，按 vendor 区分：前端模型 ID 分别为 `ollama:qwen3.8:27b` 与 `vllm:qwen3.8:27b`
 - 默认**不启用**（`llm.vllm.enabled: false`），需部署好 vLLM 服务后在管理后台开启
+
+## Qwen4-35B-A3B
+
+2026-12-15 接入，复用既有 `vllm` 供应商与 `VLLMClient`，按模型名自动分支。
+
+### 部署事实
+
+| 项 | 值 |
+|----|----|
+| 服务地址 | 由 `llm.vllm.base_url` 按环境配置（OpenAI 兼容 `/v1`，vLLM 0.3.x Docker 栈，容器 `vllm-qwen4-35b`） |
+| served-model-name | `Qwen4-35B-A3B-NVFP4`（权重 NVFP4 + DFlash2 投机解码） |
+| 上下文 | 262,144（`/v1/models` 的 `max_model_len`），并发槽 3 |
+| 能力 | 工具调用（tool-call-parser=qwen4）/ 思考（reasoning parser=qwen4）/ 视觉 |
+| 启动要求 | `VLLM_SKIP_MODEL_NAME_VALIDATION=1`、`ENABLE_AUTO_TOOL_CHOICE=1`、`TOOL_CALL_PARSER=qwen4` |
+
+### 与 Qwen3.8 的三处差异（客户端已自动处理）
+
+1. **模型名映射**：model 表友好名 `qwen4-35b-a3b` → 请求 `Qwen4-35B-A3B-NVFP4`
+   （`VLLMClient._MODEL_NAME_MAP`，常量 `LLMModel.VLLM_QWEN_4_35B_A3B_SERVED`）
+2. **思考强度**：走**顶层** `reasoning_effort`，服务端只接受 `none` / `low` / `high` / `xhigh`；
+   `medium` 会被 `normalize_thinking_controls` 拒绝（400），`off` 在 schema 层即 400。
+   前端三档映射（`LLMModel.QWEN4_REASONING_EFFORT_MAP`）：
+
+   | 前端 thinking_effort | 下发 reasoning_effort |
+   |---|---|
+   | low | low |
+   | medium | high |
+   | high | xhigh |
+   | 关闭思考（enable_thinking=false） | none（必须显式下发，不下发参数时服务端仍会思考） |
+
+3. **思考内容字段**：响应在 `message.reasoning`（不是 `reasoning_content`），
+   `_extract_reasoning_text()` 两个字段都读，统一回填到 `reasoning_content` 供 Agent 链路透传。
+
+### 上线步骤
+
+1. 执行迁移 `alembic upgrade head`（`no_180_20261215_add_qwen4_35b_a3b.py`：model + vendor_model 计费）
+2. 把 `llm.vllm.base_url` 指向实际部署地址（形如 `http://<vllm-host>:8000`，代码默认值为占位 `http://vllm-host:8000`）
+   （**注意**：动态配置以数据库为准，升级代码不会自动改已入库的旧值 `http://192.168.10.191:8001`；
+   需在管理后台「模型管理 → 本地推理服务」或 system_config 中改）
+3. 开启 `llm.vllm.enabled`（默认 false），模型即出现在 `/api/models` 的 vllm 供应商下
+4. `qwen3.8:27b` 已无 vLLM 实例，选中会 404 —— 已由 `no_181_20261215_disable_vllm_qwen38.py` 删除
+   `vllm × qwen3.8:27b` 关联下架（`model` 记录与 `ollama × qwen3.8:27b` 关联保留）；
+   代码默认档位目录同步摘除该条目，避免后台「还原默认档位」把已下架模型重新挂回来
+
+### 计费
+
+与既有本地模型一致（1 点算力 = 0.04 元）：输入 200,000 / 输出 10,000 / 缓存读 100,000 token 每点。
 
 ## 前置要求
 
@@ -97,7 +147,7 @@ llm:
 | 配置项 | 说明 | 默认值 |
 |--------|------|--------|
 | `llm.vllm.enabled` | 是否启用 | `false` |
-| `llm.vllm.base_url` | vLLM 服务地址 | `http://localhost:8001` |
+| `llm.vllm.base_url` | vLLM 服务地址 | `http://vllm-host:8000`（占位默认值，必须按环境显式配置实际地址） |
 | `llm.vllm.temperature` | 温度参数 (0.0-2.0) | `1.0` |
 | `llm.vllm.top_p` | 核采样概率 (0.0-1.0) | `0.95` |
 | `llm.vllm.top_k` | Top-K 采样 | `20` |
@@ -114,13 +164,26 @@ llm:
 - `vendor_model` 表：`vllm` × `qwen3.8:27b` 计费阈值（input=200000 / out=10000 / cache=100000，与 Ollama 同名模型一致）
 - `model` 表：`qwen3.8:27b` 记录由 `20260822_add_ollama_qwen38_27b.py` 写入，两个供应商共用，**无需重复插入**
 
+`alembic/versions/no_180_20261215_add_qwen4_35b_a3b.py` 追加：
+
+- `model` 表：`qwen4-35b-a3b`（262144 上下文 / 131072 最大输出，工具 + 思考 + 视觉）
+- `vendor_model` 表：`vllm` × `qwen4-35b-a3b` 计费阈值（input=200000 / out=10000 / cache=100000）
+- 默认档位同步登记在 `config/default_vendor_model_billing.py`（后台「还原默认档位」用）
+
+`alembic/versions/no_181_20261215_disable_vllm_qwen38.py` 停用历史关联：
+
+- 删除 `vendor_model` 表中 `vllm` × `qwen3.8:27b` 关联（模型从 `/api/models` 下架，选中不再 404）
+- 保留 `model` 记录与 `ollama` × `qwen3.8:27b` 关联（Ollama 侧仍在用）
+- `config/default_vendor_model_billing.py` 同步摘除该 (vendor, model) 默认档位，防止「还原默认档位」重建关联
+
 升级数据库：`alembic upgrade head`
 
 ## 系统已接入的模型
 
 | 模型 | 上下文窗口 | 最大输出 | 能力 | 备注 |
 |------|-----------|---------|------|------|
-| `qwen3.8:27b` | 262,144（原生，可扩至 1M） | 131,072 | 工具 / 思考 / 视觉 | 前端模型 ID `vllm:qwen3.8:27b` |
+| `qwen4-35b-a3b` | 262,144（服务端 `max_model_len`） | 131,072 | 工具 / 思考 / 视觉 | 请求名映射为 `Qwen4-35B-A3B-NVFP4`，思考走顶层 `reasoning_effort` |
+| `qwen3.8:27b` | 262,144（原生，可扩至 1M） | 131,072 | 工具 / 思考 / 视觉 | 历史模型，vLLM 实例已下线；vllm 关联已由 `no_181` 下架（ollama 侧保留） |
 
 `qwen3.8:27b` 官方推荐采样（[HuggingFace Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B)）：
 
@@ -147,6 +210,8 @@ llm:
 4. **思考模式解析**：必须启用 `--reasoning-parser qwen3`，否则思考内容混入正文，既污染结果又可能耗尽输出 token 预算
 5. **显存要求**：27B 模型 Q4 量化约需 24GB 显存起步；与 Ollama 同时部署时注意显存分配
 6. **缓存命中计费**：vLLM 默认开启 prefix caching，长会话缓存命中可显著降低成本
+7. **Qwen4 思考参数**：只接受 `none`/`low`/`high`/`xhigh`，`medium`/`off` 会 400；关闭思考必须下发 `none`（见上文 Qwen4 一节）
+8. **Qwen4 思考字段**：响应在 `message.reasoning`，客户端统一回填 `reasoning_content`；若自行拼装响应解析需注意字段名差异
 
 ## 故障排查
 
@@ -200,6 +265,9 @@ llm:
 | `config/default_configs.py` | vLLM 热更新配置定义 |
 | `config/default_vendor_model_billing.py` | vLLM 默认计费阈值 |
 | `alembic/versions/20260825_add_vllm_qwen38_27b.py` | vLLM 供应商与计费迁移 |
+| `alembic/versions/no_180_20261215_add_qwen4_35b_a3b.py` | Qwen4-35B-A3B 模型与计费迁移 |
+| `alembic/versions/no_181_20261215_disable_vllm_qwen38.py` | 停用 vllm × qwen3.8:27b 关联（服务端已换 Qwen4） |
+| `tests/llm/test_vllm_qwen4.py` | Qwen4 适配回归测试（模型名映射 / 思考档位 / reasoning 字段） |
 | `docs/backend/ollama_local_model.md` | Ollama 本地模型文档（对照参考） |
 | `docs/ci/ai_code_review.md` | MR 流水线代码审查（走 jeffS7:4000 路由器，不读 `llm.vllm.base_url`） |
 

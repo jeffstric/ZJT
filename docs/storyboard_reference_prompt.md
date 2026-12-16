@@ -6,7 +6,7 @@
 
 - **角色**：只识别当前画面提示词或视频提示词中的 `【【角色名】】`。
   - 扫描字段：`scene_desc`、`opening_frame_description`、`image_prompt`、`video_prompt`（及 scene 级 `video_prompt`）。
-  - 每个标记名独立按 `world_id + 精确全名` 查世界角色库；**不依赖**剧本拆分时的 `characters_present` / 对白列表。
+  - 每个标记名独立按 `world_id + name_key 完整匹配` 查世界角色库（标点/空白差异不影响，不做子段匹配，见 [角色名匹配键](backend/character_name_key_design.md)）；**不依赖**剧本拆分时的 `characters_present` / 对白列表。
   - 用户后改提示词**新加**的 `【【角色】】`，只要库中同名且有参考图，同样会进入清单。
   - 已知角色全名被写成单层 `【角色名】`，或历史编辑把标记收成三层 `【【【角色名】】】` 时，先按世界角色库全名收成 `【【角色名】】` 再匹配。非角色库的单层括号（如 `【扫帚】`）不当成角色。`〖〖道具〗〗` 内部不改写。画面提示词的角色芯片用同一规则，避免括号层数不对时芯片变成橙色、无法选参考图。
 - **道具**：优先识别 `〖〖道具名〗〗`，也兼容提示词正文中明确出现的道具名。
@@ -101,11 +101,15 @@ video_workflow 画布的两条生视频提交路径——分镜节点逐个生�
 
 ### 门窗条件句按需注入（2026-12-08）
 
+> 2026-12-14 临时停用门状态生成：`build_composition_directive` 中调用
+> `_closed_door_state_lines` 的逻辑已注释，当前构图指令不再生成 `【门窗状态】`，
+> 因此正常生图也不会触发下述门窗补充句。保留下文作为原逻辑与恢复参考。
+
 `REFERENCE_PRIORITY_WITH_3D` 里的门窗那句（56 字）已拆成独立常量
 `REFERENCE_PRIORITY_DOOR_NOTE`，**只在构图指令含 `【门窗状态】` 时才拼**。
 
 判断是确定性的字符串标记检查，**不调模型**：`【门窗状态】` 由
-`enterprise/services/storyboard_spatial/three_composition.py` 在「3D 几何判定门板与
+`services/storyboard_spatial/three_composition.py` 在「3D 几何判定门板与
 门框共面 = 关闭」且本镜文字未要求开门时输出；拼装侧用
 `COMPOSITION_DOOR_STATE_MARKER in prompt` 判断（`config/constant.py`）。
 
@@ -159,6 +163,71 @@ video_workflow 画布的两条生视频提交路径——分镜节点逐个生�
 - 若前一分镜图 URL 与已有角色/道具/场景参考图重复，会被去重，不重复出现在说明里。
 - 速度模式（speed）不引入前一分镜图，说明中也不会出现该项。
 
+### 3D 构图指令强制注入（2026-12-10）
+
+构图指令（`【构图指令（以 3D 空间的机位和站位为准）】…`）由落库 `three_scene_code`
+的机位**确定性投影**而来（谁在画面左/右、离机位多远、朝向档位、彩色人偶对应谁），
+是「画面左右以 3D 相机为准」的唯一真源。**任何生图入口的最终提示词都必须带它，
+不能被调用方自己拼的提示词覆盖掉。**
+
+事故背景：2026-12-10 故事板144分镜3，UI「直填生图」把前端拼的
+`perspective，style，scene_desc` 作为 `prompt` 传给 `/scene/{id}/generate-image`，
+后端 `prompt or context["image_prompt"]` 整份丢弃了带构图指令的 `image_prompt`；
+提示词只剩描述里的「太太坐沙发左座、爱莉丝坐右座」（沙发自身的左右），生图模型按
+画面左右理解，成图与 3D 机位相反，一致性审查判 `fail`。同一镜 15:17 走批量路径
+（带构图指令）的那张左右是对的。
+
+| 入口 | 改动前 | 改动后 |
+|---|---|---|
+| 批量补图（不传 prompt） | 用 `image_prompt`（含指令） | 不变 |
+| Agent 命令 / CLI `generate-image`（传 prompt） | 丢 | 指令拼在调用方 prompt 前 |
+| UI 单镜「直填生图」 | 丢 | 同上（文本框内容保留） |
+| 智能体聊天生图（Agent 调 `edit_image`） | Agent 自己写，不保证 | 工具层强制拼在 prompt 最前 |
+| 宫格失败回退单图 | 丢 | 同 Agent 命令 |
+
+实现：`services/storyboard_reference_prompt_service.ensure_composition_directive(prompt, directive)`
+——指令固定拼在最前面；调用方提示词里自带的指令行（整行以
+`COMPOSITION_DIRECTIVE_PREFIX` 开头，含 Agent 自造的「【构图指令…】」）整行剔除后
+换成最新指令，同一提示词只留一份。`scene_context()` 随上下文返回
+`composition_directive`；`generate_image()` 对传入的 `prompt` 调 helper，不传时仍用
+`image_prompt`；`StoryboardAgentImageToolExecutor` 在 `execute_tool` 里对
+`generate_text_to_image` / `edit_image` 调同一个 helper，指令由 ai-chat 写入
+`execution_context_json.composition_directive` 下发。
+
+无 3D 空间（速度/均衡模式）或商业能力不可用时没有构图指令，行为不变。指令按**当前
+落库机位**算，用户在 3D 编辑器改机位后再生图会跟着变——所以画面左右不写进描述，
+只由生图时的机位投影决定（描述侧禁用左右词见
+`docs/storyboard/spatial_3d_preview_repair.md` §15.2）。
+
+### 智能体路径参考图去重按归一化路径判同（2026-12-12 任务 88870）
+
+`StoryboardAgentImageToolExecutor` 把强制参考列表（`task.image_urls`）与 Agent 自己传的
+`edit_image.image_url` 合并后再提交。两者**判同必须按归一化后的本站路径**，不能按原字符串：
+
+| 来源 | 形态 | 产生位置 |
+|---|---|---|
+| 强制列表 | `http://<server.host>/upload/...`（绝对） | `api/storyboard.py::_normalize_storyboard_agent_reference_url` |
+| Agent 回传 | `/upload/...`（相对） | `edit_image` 工具 schema 明确要求「仅支持本站 /upload/ 相对路径，不要拼接域名」 |
+
+事故背景：2026-11-14 任务 13572 的修复把图片工具改成只收相对路径，但
+`merge_forced_reference_urls` 仍按原字符串去重，从此每次调用都是
+`final = forced + llm`（12 月日志 207/207 次）。88870 的 6 张参考图（角色 / 道具 / 场景 /
+当前首帧 / 前后分镜首帧）全部翻倍成 12 张，图例多出「图7是参考图……图12是参考图」；
+`/api/image-edit` 截断到 10 张后仍有 4 张重复进入生图模型。
+
+修复分三层，共用同一判同键 `utils/media_mapping_util.site_upload_image_url_key`
+（本站 `/upload/` 资源取归一化相对路径，与 host、query 无关；其余取原字符串）：
+
+- `merge_forced_reference_urls` / `build_legend_items_for_urls`：按归一化键去重、查表，
+  URL 与「参考图说明」保持一一对应；
+- `mcp_tool.edit_image`：归一化之后保序去重（`dedupe_site_upload_image_urls`）；
+- `/api/image-edit`：**先去重再截断**到 `IMAGE_EDIT_MAX_REFERENCE_IMAGES`——先截断会让
+  重复项占掉名额、挤掉排在后面的不同参考图。
+
+回归测试：`tests/services/test_storyboard_agent_image_tool.py`、
+`tests/script_writer_core/test_mcp_tool_edit_image_upload_only.py`、
+`tests/api/test_image_edit_reference_dedupe.py`、`tests/utils/test_media_mapping_util.py`。
+
 ## 代码入口
 
 当前复用 helper 位于 `services/storyboard_reference_prompt_service.py`：
@@ -168,13 +237,14 @@ video_workflow 画布的两条生视频提交路径——分镜节点逐个生�
 - `reference_urls(...)`：按顺序提取工具调用 URL。
 - `append_reference_legend(...)`：把“参考图说明”追加到最终工具提示词。
 - `append_storyboard_visual_suffix(...)`：项目级画风/构图幂等后缀。
+- `ensure_composition_directive(prompt, directive)`：把 3D 构图指令固定拼在生图提示词最前面（调用方自带的指令行整行替换）。
 
 业务接入：
 
 - `services/storyboard_agent_cli_service.py` 的 `scene_context()` / `_collect_reference_image_items`：每个 `【【】】` 独立查库（含新引用），生成 `reference_image_items`。
 - `generate_image()`：确定性 `join` 全部参考 URL 后调用 `edit_image`。
 - `/api/storyboard/scene/{scene_id}/ai-chat`：把 `reference_image_items` 与【参考图说明】注入智能体上下文；创建任务时把 URL 列表写入 `task.image_urls`。
-- `StoryboardAgentImageToolExecutor`：在 `edit_image` / 误用的 `generate_text_to_image` 边界强制注入全量参考 URL，并按最终 URL 顺序重写尾部「参考图说明」，同时追加画风/构图/画幅。
+- `StoryboardAgentImageToolExecutor`：在 `edit_image` / 误用的 `generate_text_to_image` 边界强制注入全量参考 URL（与 Agent 回传的 URL 按归一化路径去重），并按最终 URL 顺序重写尾部「参考图说明」，同时追加画风/构图/画幅。
 - 质量宫格：`StoryboardFirstFrameGridService._scene_reference_items`（spatial + tag fallback）。
 
 ## 与 video_workflow 分镜节点对齐点

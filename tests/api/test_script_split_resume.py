@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import pytest
 
@@ -202,7 +203,9 @@ def test_resume_endpoint_restores_planned_task_to_generating(monkeypatch):
     monkeypatch.setattr(
         script_split.ScriptSplitSegmentModel,
         "reset_retry_budget",
-        lambda task_id: reset_budgets.append(task_id),
+        lambda task_id, preserve_exhausted_budget=False: reset_budgets.append(
+            (task_id, preserve_exhausted_budget)
+        ),
         raising=False,
     )
 
@@ -214,7 +217,7 @@ def test_resume_endpoint_restores_planned_task_to_generating(monkeypatch):
     ))
 
     assert response["data"]["status"] == ScriptSplitConstants.STATUS_GENERATING
-    assert reset_budgets == [23]
+    assert reset_budgets == [(23, False)]
     assert updates == [
         ((23, ScriptSplitConstants.STATUS_GENERATING), {
             "phase": "segment_generation",
@@ -249,7 +252,9 @@ def test_resume_qc_exhausted_task_preserves_round_for_forced_accept(monkeypatch)
     monkeypatch.setattr(
         script_split.ScriptSplitSegmentModel,
         "reset_retry_budget",
-        lambda task_id: reset_budgets.append(task_id),
+        lambda task_id, preserve_exhausted_budget=False: reset_budgets.append(
+            (task_id, preserve_exhausted_budget)
+        ),
         raising=False,
     )
 
@@ -261,7 +266,9 @@ def test_resume_qc_exhausted_task_preserves_round_for_forced_accept(monkeypatch)
     ))
 
     assert response["data"]["status"] == ScriptSplitConstants.STATUS_GENERATING
-    assert reset_budgets == []
+    # 仍会调用（重置其余无候选段），但 preserve=True：有候选段的 QC 轮数保留，
+    # 引擎下一 tick 直接强制接纳（逐段语义见 tests/model/test_script_split_segment.py）。
+    assert reset_budgets == [(24, True)]
     assert updates == [
         ((24, ScriptSplitConstants.STATUS_GENERATING), {
             "phase": "segment_generation",
@@ -300,7 +307,9 @@ def test_resume_retry_exhausted_task_preserves_budget_when_candidate_exists(monk
     monkeypatch.setattr(
         script_split.ScriptSplitSegmentModel,
         "reset_retry_budget",
-        lambda task_id: reset_budgets.append(task_id),
+        lambda task_id, preserve_exhausted_budget=False: reset_budgets.append(
+            (task_id, preserve_exhausted_budget)
+        ),
     )
     monkeypatch.setattr(
         script_split.ScriptSplitTaskModel,
@@ -316,7 +325,72 @@ def test_resume_retry_exhausted_task_preserves_budget_when_candidate_exists(monk
     ))
 
     assert response["data"]["status"] == ScriptSplitConstants.STATUS_GENERATING
-    assert reset_budgets == []
+    assert reset_budgets == [(25, True)]
+
+
+def test_resume_resets_all_parallel_exhausted_segments(monkeypatch):
+    """回归（task 364）：效果模式并行耗尽，段 2、段 5 同时 3 次调用失败且均无
+    候选。此前只重置第一个未完成段，段 5 恢复后在下一 tick 零调用直接再次
+    paused，每点一次「继续」只能推进一段。"""
+    task = ScriptSplitTask(
+        id=364,
+        user_id=7,
+        status=ScriptSplitConstants.STATUS_PAUSED,
+        phase="segment_generation",
+        segment_plan_json={"segments": [{}]},
+        last_error_code="segment_max_retries",
+    )
+    segments = [
+        ScriptSplitSegment(
+            task_id=364,
+            segment_index=index,
+            status="failed",
+            validation_errors=[{
+                "code": "segment_call_failed",
+                "message": "算力不足",
+                "_call_failure_count": 3,
+            }],
+        )
+        for index in (2, 5)
+    ]
+    segment_updates = []
+
+    async def fake_get_task(_task_id):
+        return task
+
+    monkeypatch.setattr(script_split, "_get_task_async", fake_get_task)
+    monkeypatch.setattr(
+        script_split.ScriptSplitSegmentModel,
+        "get_first_uncompleted",
+        lambda _task_id: segments[0],
+    )
+    monkeypatch.setattr(
+        script_split.ScriptSplitSegmentModel,
+        "get_all_uncompleted",
+        lambda _task_id: segments,
+    )
+    monkeypatch.setattr(
+        "model.script_split_segment.execute_update",
+        lambda sql, params: segment_updates.append(params),
+    )
+    monkeypatch.setattr(
+        script_split.ScriptSplitTaskModel,
+        "update_status",
+        lambda *args, **kwargs: None,
+    )
+
+    response = asyncio.run(script_split.resume_task(
+        task_id=364,
+        request=None,
+        auth_token="t7",
+        user_id=7,
+    ))
+
+    assert response["data"]["status"] == ScriptSplitConstants.STATUS_GENERATING
+    assert [params[3] for params in segment_updates] == [2, 5]
+    for params in segment_updates:
+        assert params[0] == "pending"
+        assert json.loads(params[1])[0]["_call_failure_count"] == 0
 
 
 def test_duplicate_submission_auto_resumes_paused_task(monkeypatch):
@@ -355,7 +429,9 @@ def test_duplicate_submission_auto_resumes_paused_task(monkeypatch):
     monkeypatch.setattr(
         script_split.ScriptSplitSegmentModel,
         "reset_retry_budget",
-        lambda task_id: reset_budgets.append(task_id),
+        lambda task_id, preserve_exhausted_budget=False: reset_budgets.append(
+            (task_id, preserve_exhausted_budget)
+        ),
         raising=False,
     )
 
@@ -370,7 +446,7 @@ def test_duplicate_submission_auto_resumes_paused_task(monkeypatch):
     ))
 
     assert (task_id, is_new) == (31, False)
-    assert reset_budgets == [31]
+    assert reset_budgets == [(31, False)]
     assert saved_fields == [((31,), {"auth_token": "fresh-token"})]
     assert updates == [
         ((31, ScriptSplitConstants.STATUS_GENERATING), {
@@ -563,7 +639,7 @@ def test_resume_without_plan_resets_plan_retry_checkpoint(monkeypatch):
     monkeypatch.setattr(
         script_split.ScriptSplitSegmentModel,
         "reset_retry_budget",
-        lambda _task_id: None,
+        lambda *_args, **_kwargs: None,
         raising=False,
     )
 

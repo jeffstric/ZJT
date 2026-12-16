@@ -7,6 +7,7 @@ from config.unified_config import SceneVideoType
 from config.constant import SceneDifficulty
 import logging
 import json
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -325,6 +326,155 @@ class StoryboardSceneModel:
             return affected
         except Exception as e:
             logger.error("Failed to patch storyboard_scene %s prompt_json: %s", record_id, e)
+            raise
+
+    @staticmethod
+    def patch_prompt_json_if_unchanged(
+        record_id: int,
+        updates: Dict[str, Any],
+        expected_update_at: Any,
+        last_modified_user_id: Optional[int] = None,
+        video_prompt: Optional[str] = None,
+    ) -> int:
+        """带乐观并发校验的 patch_prompt_json（异步 3D 写回保护）。
+
+        与 patch_prompt_json 相同的 JSON_SET 原子补丁，但额外要求当前
+        update_at 等于调用方快照值——不等说明用户已删镜/插镜/改文本，返回
+        0 由调用方按 scene_modified 处理（storyboard_spatial_prompt_plan.md
+        P2 写回保护）。expected_update_at 为空时退化为无条件 patch。
+        video_prompt 非空时同条 SQL 更新该列（异步 3D 把【机位朝向与背景】
+        派生段补进视频 prompt；调用方负责拼好完整文本）。
+        注意：MySQL 同值更新 affected rows = 0 可能只是幂等重写，调用方应
+        以 update_at 重读为准区分「幂等」与「冲突」。
+        """
+        if expected_update_at in (None, ""):
+            result = StoryboardSceneModel.patch_prompt_json(
+                record_id, updates, last_modified_user_id=last_modified_user_id,
+            )
+            if video_prompt is None:
+                return result
+            return StoryboardSceneModel.update_video_prompt_if_unchanged(
+                record_id, video_prompt, None,
+            )
+        allowed_fields = {
+            'three_scene_code',
+            'three_scene_code_initial',
+            'location_diagnostics',
+        }
+        invalid = sorted(set(updates) - allowed_fields)
+        if invalid:
+            raise ValueError(f"Unsupported storyboard scene prompt fields: {invalid}")
+        json_set_args = []
+        params: list = []
+        for field, value in updates.items():
+            json_set_args.append("%s, CAST(%s AS JSON)")
+            params.extend((f"$.{field}", json.dumps(value, ensure_ascii=False)))
+        set_clauses = [
+            "prompt_json = JSON_SET(COALESCE(prompt_json, JSON_OBJECT()), "
+            + ", ".join(json_set_args) + ")"
+        ]
+        if video_prompt is not None:
+            set_clauses.append("video_prompt = %s")
+            params.append(str(video_prompt))
+        if last_modified_user_id is not None:
+            set_clauses.append("last_modified_user_id = %s")
+            params.append(int(last_modified_user_id))
+        # WHERE 占位符顺序是 id → update_at，参数必须同序（曾写反：有快照时
+        # WHERE 永不匹配，写回恒报 scene_modified；2026-12-15 复核修复）
+        params.append(int(record_id))
+        params.append(expected_update_at)
+        sql = (
+            "UPDATE storyboard_scene SET " + ", ".join(set_clauses)
+            + " WHERE id = %s AND update_at = %s"
+        )
+        try:
+            affected = execute_update(sql, tuple(params))
+            if affected:
+                logger.info(
+                    "Patched (guarded) storyboard_scene %s prompt fields: %s",
+                    record_id, sorted(updates),
+                )
+            else:
+                logger.info(
+                    "Guarded patch skipped for storyboard_scene %s "
+                    "(update_at changed or idempotent rewrite)",
+                    record_id,
+                )
+            return affected
+        except Exception as e:
+            logger.error(
+                "Failed guarded patch storyboard_scene %s prompt_json: %s",
+                record_id, e,
+            )
+            raise
+
+    @staticmethod
+    def update_video_prompt_if_unchanged(
+        record_id: int,
+        video_prompt: str,
+        expected_update_at: Any,
+    ) -> int:
+        """带乐观并发校验的 video_prompt 列更新（异步 3D 派生空间段补写）。
+
+        expected_update_at 为空时无条件更新；不匹配返回 0（scene_modified）。
+        """
+        params: list = [str(video_prompt)]
+        if expected_update_at not in (None, ""):
+            params.append(expected_update_at)
+        params.append(int(record_id))
+        where = " WHERE id = %s" + (
+            " AND update_at = %s" if expected_update_at not in (None, "") else ""
+        )
+        sql = "UPDATE storyboard_scene SET video_prompt = %s" + where
+        try:
+            return execute_update(sql, tuple(params))
+        except Exception as e:
+            logger.error(f"Failed to update video_prompt for scene {record_id}: {e}")
+            raise
+
+    @staticmethod
+    def patch_prompt_json_keys(
+        record_id: int,
+        updates: Dict[str, Any],
+        last_modified_user_id: Optional[int] = None,
+    ) -> int:
+        """按 key 原子 JSON_SET 更新 prompt_json 的任意顶层键（PUT /scene/{id}/prompt）。
+
+        与 patch_prompt_json（白名单 3D 键）同一条原子 SQL 形态，但不限键名
+        ——描述保存不再整列写回（lost update：整列覆盖会吞掉读取后并发的
+        3D patch / 底图 / 用户编辑，storyboard_spatial_prompt_plan.md P4）。
+        键名必须是合法 JSON 路径成员（[A-Za-z_][A-Za-z0-9_]*），值任意可
+        JSON 序列化。注意：JSON_SET 只增改不删——调用方删除键需显式传
+        None 值或走整列接口（现网调用方均为合并后的全量载荷，语义不变）。
+        """
+        if not updates:
+            return 0
+        key_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+        invalid = [key for key in updates if not isinstance(key, str) or not key_re.match(key)]
+        if invalid:
+            raise ValueError(f"Invalid storyboard scene prompt keys: {invalid}")
+        json_set_args = []
+        params: list = []
+        for field, value in updates.items():
+            json_set_args.append("%s, CAST(%s AS JSON)")
+            params.extend((f"$.{field}", json.dumps(value, ensure_ascii=False)))
+        set_clauses = [
+            "prompt_json = JSON_SET(COALESCE(prompt_json, JSON_OBJECT()), "
+            + ", ".join(json_set_args) + ")"
+        ]
+        if last_modified_user_id is not None:
+            set_clauses.append("last_modified_user_id = %s")
+            params.append(int(last_modified_user_id))
+        params.append(int(record_id))
+        sql = "UPDATE storyboard_scene SET " + ", ".join(set_clauses) + " WHERE id = %s"
+        try:
+            affected = execute_update(sql, tuple(params))
+            logger.info(
+                "Patched storyboard_scene %s prompt keys: %s", record_id, sorted(updates),
+            )
+            return affected
+        except Exception as e:
+            logger.error("Failed to patch storyboard_scene %s prompt_json keys: %s", record_id, e)
             raise
 
     @staticmethod

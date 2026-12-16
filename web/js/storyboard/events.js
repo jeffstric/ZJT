@@ -20,6 +20,7 @@ import state, {
     ensureVideoGenerationPrefsSupported,
     clampMaxGroupDurationToSplitModel,
     buildVideoSlotUrls,
+    currentVideoFrameUrls,
     mentionableVideoFrameUrls,
     submitVideoFrameUrls,
     buildVideoGenerationPayloadExtras,
@@ -1512,8 +1513,24 @@ async function sendDirectVideo(current) {
     const isDh = String(current?.videoType || current?.video_type || '').toLowerCase() === 'digital_human';
     const firstFrameUrl = current.firstFrameUrl || current.first_frame_url;
     const imageMode = state.videoImageMode || 'first_last_frame';
-    // 对口型 / 首尾帧必须有选中首帧；全能参考可直接用角色/场景/道具参考图。
-    if ((isDh || imageMode === 'first_last_frame') && !firstFrameUrl) {
+    // 提交前按当前分镜重建一次槽位：保留用户上传，同时让场景首/尾帧与界面一致。
+    // 不能只检查 current.firstFrameUrl——用户刚上传到槽位的首帧尚未写回分镜资产。
+    if (!isDh) syncVideoMediaFromScene(current, { resetUploads: false });
+    const frameUrls = currentVideoFrameUrls();
+    const firstFrameDismissed = state.videoFirstFrameDismissedSceneId != null
+        && String(state.videoFirstFrameDismissedSceneId) === String(sceneId);
+    const hasSelectedFirstFrameAsset = Boolean(
+        current.selectedFirstFrameId || current.selected_first_frame_id
+    );
+    // 对口型 / 首尾帧必须有可用首帧；全能参考可直接用角色/场景/道具参考图。
+    if (isDh && !firstFrameUrl) {
+        notify(t('msg_select_first_frame_first', '请先生成并选中首帧图片后再生成视频'));
+        return;
+    }
+    if (
+        !isDh && imageMode === 'first_last_frame' && !frameUrls.frame_first_url
+        && (firstFrameDismissed || (!firstFrameUrl && !hasSelectedFirstFrameAsset))
+    ) {
         notify(t('msg_select_first_frame_first', '请先生成并选中首帧图片后再生成视频'));
         return;
     }
@@ -1585,7 +1602,24 @@ async function sendDirectVideo(current) {
             config.enable_face_mask = getEffectiveEnableFaceMask();
             const extraUrls = buildVideoSlotUrls();
             if (extraUrls.length) config.reference_image_urls = extraUrls;
-            if (imageMode === 'multi_reference') Object.assign(config, submitVideoFrameUrls(prompt));
+            if (imageMode === 'first_last_frame') {
+                // 有槽位 URL 时显式提交；用户主动移除时传空值，禁止历史资产兜底。
+                // 两者都不是则省略字段，让后端按 selected_first_frame_id 解析。
+                if (frameUrls.frame_first_url) {
+                    config.frame_first_url = frameUrls.frame_first_url;
+                } else if (firstFrameDismissed) {
+                    config.frame_first_url = '';
+                }
+                const lastFrameDismissed = state.videoLastFrameDismissedSceneId != null
+                    && String(state.videoLastFrameDismissedSceneId) === String(sceneId);
+                if (frameUrls.frame_last_url) {
+                    config.frame_last_url = frameUrls.frame_last_url;
+                } else if (lastFrameDismissed) {
+                    config.frame_last_url = '';
+                }
+            } else if (imageMode === 'multi_reference') {
+                Object.assign(config, submitVideoFrameUrls(prompt));
+            }
         }
         const result = await api.generateSceneVideo(sceneId, config);
         if (result && result.success === false) {
@@ -1751,9 +1785,15 @@ export async function sendDirectImage(current) {
             ),
         });
         // 场景顶视图兜底 ensure：主路径是场景照片落库时的后台预生成，这里只处理
-        // 「点生图时还没好」——短轮询最多 60s，超时放行，后端注入侧回退默认场景
-        // 照片，绝不阻断生图。
-        await ensurePhotoTopViewForScene(sceneId);
+        // 「点生图时还没好」——短轮询最多 180s，超时放行，后端注入侧回退默认场景
+        // 照片，绝不阻断生图。未就绪给出可见提示（不再静默降级）。
+        const photoTopView = await ensurePhotoTopViewForScene(sceneId);
+        if (photoTopView.status === 'generating' || photoTopView.status === 'skipped') {
+            showToast(
+                t('msg_photo_topview_not_ready_single', '场景顶视图尚未就绪，本次生图先回退场景默认照片；后台生成中，下次生图自动生效'),
+                'info',
+            );
+        }
 
         // 乐观占位卡/清输入的时机保持原语义：前置全部就绪、真正提交前才插入
         optimisticId = insertOptimisticGeneratingCandidate(sceneId, 'images');
@@ -3471,7 +3511,9 @@ function handleRoute(route) {
             // 防重复点击：创建路径进行中再点会产生第二个画布（首个成为孤儿）
             if (handleRoute._convertingCanvas) return;
             handleRoute._convertingCanvas = true;
-            api.convertStoryboardToWorkflow(state.storyboardId)
+            api.convertStoryboardToWorkflow(
+                state.storyboardId, null, state.maxGroupDuration || 15,
+            )
                 .then((res) => {
                     state.workflowId = res.workflow_id;
                     // 已关联画布：后端附带增量资产包，暂存给画布页在
@@ -4392,11 +4434,16 @@ export function bindEvents() {
             const type = promptDisplay.dataset.promptType;
             const scene = getCurrentScene();
             if (!scene) return;
+            // 只读展示（3D 已生成的空间提示词等）不进编辑态
+            if (type === 'spatial-readonly') return;
             let raw = '';
             if (type === 'scene') {
                 raw = scene.promptJson ? scene.promptJson.scene_desc || '' : '';
             } else if (type === 'video') {
                 raw = scene.videoPrompt || '';
+            } else if (type === 'spatial') {
+                // 空间提示词仅非 3D 镜可编辑（3D 镜是只读卡片，类型 spatial-readonly）
+                raw = scene.promptJson ? scene.promptJson.spatial_prompt || '' : '';
             }
             const ta = createPromptRichEditor(raw, scene);
             promptDisplay.innerHTML = '';
@@ -4743,9 +4790,25 @@ async function persistPromptValue(scene, type, value) {
             if (state.chatMode === 'video' && !isDigitalHumanScene(scene)) {
                 applyUneditedDirectInput(previous, scene.videoPrompt || '');
             }
+        } else if (type === 'spatial') {
+            // 空间提示词（storyboard_spatial_prompt_plan.md P4）：仅非 3D 镜
+            // 可编辑（3D 镜渲染为只读卡片，服务端也有 409 冻结保护兜底）。
+            if (!scene.promptJson) scene.promptJson = {};
+            scene.promptJson.spatial_prompt = value;
+            const payload = sceneToPromptPayload(scene);
+            await api.updateScenePrompt(scene.id, payload);
+            scene.promptJson = payload;
+            scene._fullPrompt = payload;
+            if (scene.raw) scene.raw.prompt_json = payload;
         }
     } catch (e) {
-        console.error(e);
+        // 409 spatial_prompt_frozen（3D 生成后字段冻结）：提示用户去 3D 编辑器
+        if (String(e && e.message || '').includes('409') || (e && e.code === 'spatial_prompt_frozen')) {
+            showToast('空间由 3D 决定，请到 3D 编辑器调整', 'error');
+        } else {
+            console.error(e);
+            showToast(e && e.message ? e.message : '保存失败', 'error');
+        }
     }
 }
 

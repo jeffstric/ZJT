@@ -40,9 +40,26 @@
 - `web/js/storyboard/api.js`：
   - `authHeaders` 每次请求**现读** `localStorage.getItem('auth_token')`（`state.authToken` 仅兜底），避免模块级捕获的旧 token 在多标签页重登录后仍被轮询使用；
   - `handleAuthError` 按上表分级：确证失效才清存储并跳 `/?login=1`；缺 token/未知 401 且本地有 token 时按普通错误处理。
-- `web/js/index_app.js`：`login=1` 不再无条件清 localStorage；本地有 token 时调用 `verifyAuthTokenOnLoginEntry()` 主动校验（`GET /api/user/computing_power`，只带 Authorization 不带 X-User-Id），确证失效才清 5 个 key（auth_token/phone/email/user_id/invite_code，各清除点 key 集合统一）并弹登录框。
+- `web/js/index_app.js`：`login=1` 不再无条件清 localStorage；本地有 token 时调用 `verifyAuthTokenOnLoginEntry()` 主动校验（`GET /api/user/computing_power`，只带 Authorization 不带 X-User-Id），确证失效才清 5 个 key（auth_token/phone/email/user_id/invite_code，各清除点 key 集合统一）并弹登录框。`handleAuthError` 带顶号株连防护：`extractFailedToken` 取出错请求的 Bearer 与 localStorage 当前 token 比对，不一致说明是旧 token 的迟到 401（见下节），保留当前登录态；`handleLogin` 入口有 `loginLoading` 防抖，双击不再产生两个互顶 token 的并发登录请求。
+- `web/js/auth_self_heal.js`（公共 401 自愈模块，营销智能体等页面引用）：`handle401` 支持 `opts.failedToken` 顶号株连防护——与 localStorage 当前 token 不一致时仅 60s 节流 reload（页面重新读取本地新 token），不清理、不跳登录；`probeSession` 成功时返回 `/api/user/role` 的 data（含 `id` 即 user_id），供调用方恢复本地 user_id。
+- `web/js/marketing_agent.js`：初始化门禁的 cookie 兜底不再要求 user_id 非空（401 株连清理可能把 user_id 一并清掉而 HttpOnly cookie 仍有效），放行后借探测响应恢复 user_id（页面接口如会话列表依赖 user_id）。
 - `web/js/admin.js`：仅 401 清 token；403（已登录但非管理员）只跳转，保留登录态。
 - `web/js/script_writer.js` `checkTokenExpired`：其接口的 401 现在只在确证失效时返回，原有处理无需变更。
+
+## 顶号株连防护（2026-12-13 "登录后又自动登出"事故）
+
+**事故**：用户反馈登录成功后又立刻被登出，需反复登录。access.log 显示大量"登录成功 200 后紧跟整组初始化 API 401"（639/33447 个 401 位于登录成功后 40 请求内）。
+
+**根因链**：
+
+1. 单会话策略（见上文背景）下任何新登录都顶掉旧 token；旧 token 的迟到响应（双击登录的另一请求、其他标签页的轮询）必然 401——服务器行为正确，无法区分新旧 token。
+2. 旧版前端收到任何 `invalid_auth_token`/`TOKEN_EXPIRED` 401 就无差别 `clearLocalAuthInfo()` 清空共享 localStorage，把刚写入的新登录态（token + user_id）一并清掉；localStorage 同源共享，任何标签页的 401 都会株连其他标签页。
+3. marketing-agent 初始化门禁要求 user_id 非空才探测 cookie 兜底：user_id 被清后，即使 HttpOnly cookie 里的新 token 在服务器端仍有效，也被直接踢回登录页，形成"登录 → 被登出 → 再登录"的循环。
+
+**防护约定（现行代码契约）**：
+
+- 清理登录态前必须做 token 指纹比对：从出错请求提取 Bearer（index_app 用 `error.config.headers`，营销智能体页面用内存 `authToken.value`——页面内请求统一用它），与 localStorage 当前 `auth_token` 比对；**不一致 = 旧凭证迟到 401，只节流 reload 或静默忽略，不清理、不跳登录**；一致或无法提取时才按"确证失效"清理。
+- 登录入口必须防抖，杜绝并发重复登录请求互顶 token。
 
 ## 已知行为缺口
 
@@ -51,4 +68,4 @@
 ## 相关测试
 
 - 后端：`tests/api/test_script_writer_auth.py`（401 分类、文案误报回归、源头打标透传）。
-- 前端：`web/tests/storyboard_api_auth.test.js`（handleAuthError 分级）、`web/tests/index_login_token_verify.test.js`（login=1 主动校验约定）。
+- 前端：`web/tests/storyboard_api_auth.test.js`（handleAuthError 分级）、`web/tests/index_login_token_verify.test.js`（login=1 主动校验约定）、`web/tests/marketing_agent_poll_auth.test.js`（401 自愈契约 + 2026-12-13 顶号株连防护回归组）。

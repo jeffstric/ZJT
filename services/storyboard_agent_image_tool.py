@@ -11,7 +11,9 @@ from services.storyboard_reference_prompt_service import (
     append_reference_legend,
     append_single_frame_guard,
     append_storyboard_visual_suffix,
+    ensure_composition_directive,
 )
+from utils.media_mapping_util import dedupe_site_upload_image_urls, site_upload_image_url_key
 
 logger = logging.getLogger(__name__)
 
@@ -31,16 +33,14 @@ def merge_forced_reference_urls(
     forced_urls: Sequence[str],
     llm_urls: Sequence[str],
 ) -> List[str]:
-    """Keep all authoritative reference URLs, then append extra LLM URLs (deduped, order-preserving)."""
-    seen = set()
-    merged: List[str] = []
-    for url in list(forced_urls or []) + list(llm_urls or []):
-        text = str(url or "").strip()
-        if not text or text in seen:
-            continue
-        seen.add(text)
-        merged.append(text)
-    return merged
+    """Keep all authoritative reference URLs, then append extra LLM URLs (deduped, order-preserving).
+
+    判同按归一化后的本站路径，不按原字符串：强制列表（task.image_urls）是带域名的
+    绝对 URL，而 edit_image 的工具 schema 要求 LLM 传 ``/upload/...`` 相对路径——
+    LLM 照抄同一批图时两种形态永远不相等，精确比较会让参考图整批翻倍
+    （2026-12-12 任务 88870）。
+    """
+    return dedupe_site_upload_image_urls(list(forced_urls or []) + list(llm_urls or []))
 
 
 def strip_trailing_reference_legend(prompt: str) -> str:
@@ -62,20 +62,24 @@ def build_legend_items_for_urls(
     urls: Sequence[str],
     reference_items: Sequence[Dict[str, Any]],
 ) -> List[Dict[str, str]]:
-    """Align legend entries to the final image_url order."""
-    by_url = {}
+    """Align legend entries to the final image_url order.
+
+    查表同样按归一化键：URL 与条目的形态不一致（绝对 / 相对）时也必须对上类型，
+    否则同一张图会被标成无名的「参考图」。
+    """
+    by_key: Dict[str, Dict[str, Any]] = {}
     for item in reference_items or []:
         if not isinstance(item, dict):
             continue
-        url = str(item.get("url") or "").strip()
-        if url and url not in by_url:
-            by_url[url] = item
+        key = site_upload_image_url_key(str(item.get("url") or ""))
+        if key and key not in by_key:
+            by_key[key] = item
     ordered: List[Dict[str, str]] = []
     for url in urls:
         text = str(url or "").strip()
         if not text:
             continue
-        item = by_url.get(text) or {}
+        item = by_key.get(site_upload_image_url_key(text)) or {}
         ordered.append({
             "type": str(item.get("type") or "参考图"),
             "name": str(item.get("name") or ""),
@@ -97,11 +101,15 @@ class StoryboardAgentImageToolExecutor:
         workflow_ratio: str = "",
         forced_reference_urls: Optional[Sequence[str]] = None,
         forced_reference_items: Optional[Sequence[Dict[str, Any]]] = None,
+        composition_directive: str = "",
     ):
         self._delegate = delegate
         self._style = style or ""
         self._generation_snapshot = dict(generation_snapshot or {})
         self._workflow_ratio = str(workflow_ratio or "").strip()
+        # 3D 构图指令（机位投影，画面左右的唯一真源）：Agent 自己写的 prompt 不能
+        # 覆盖它，execute_tool 里固定拼在 prompt 最前面。
+        self._composition_directive = str(composition_directive or "").strip()
         self._forced_reference_urls = [
             str(url).strip()
             for url in (forced_reference_urls or [])
@@ -206,6 +214,13 @@ class StoryboardAgentImageToolExecutor:
             if forced_ratio:
                 args["aspect_ratio"] = forced_ratio
                 snapshot["ratio"] = forced_ratio
+
+            # 构图指令固定拼在 prompt 最前面：Agent 自己写的 prompt 不带机位投影，
+            # 画面左右无从判断（真机 2026-12-10 故事板144分镜3：描述写「沙发左座」，
+            # 成图左右与 3D 机位相反）。Agent 自带的指令行整行换成最新指令。
+            args["prompt"] = ensure_composition_directive(
+                args.get("prompt") or "", self._composition_directive,
+            )
 
             # 先强制参考 URL + 图例，再把画风/构图幂等接到末尾（对齐 generate_image）。
             effective_tool = self._apply_forced_reference_urls(tool_name, args)

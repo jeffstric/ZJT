@@ -26,6 +26,7 @@ from config.constant import (
     SPATIAL_REFERENCE_USAGE_NOTE,
     SHOT_TOP_VIEW_USAGE_NOTE,
     SCENE_PHOTO_TOPVIEW_USAGE_NOTE,
+    SpatialPromptConstants,
 )
 from config.unified_config import (
     SceneVideoType,
@@ -59,6 +60,7 @@ from services.storyboard_spatial.three_code import (
     SCENE_START_MARKER,
     compose_chain,
     extract_last_set_camera,
+    normalize_entity_name,
 )
 from services.storyboard_spatial.three_framing import (
     aspect_from_ratio,
@@ -82,24 +84,30 @@ def _scene_plate_legend_note() -> str:
     return str(getattr(provider, "SCENE_PLATE_LEGEND_NOTE") or "")
 
 from services.storyboard_reference_prompt_service import (
+    append_chain_actor_supplement_block,
     append_reference_legend,
     append_limb_integrity_guard,
     append_single_frame_guard,
     append_storyboard_visual_suffix,
     append_voice_casting_note,
     append_voice_reference_note,
+    build_chain_actor_reference_item,
+    build_chain_actor_supplement_block,
     build_scene_photo_topview_item,
     build_shot_top_view_item,
     build_spatial_reference_item,
     build_storyboard_reference_items,
     build_voice_casting_note,
     cameras_match,
+    chain_frame_actors_to_supplement,
     collect_character_voice_references,
+    ensure_composition_directive,
     extract_speaking_character_ids,
     extract_storyboard_reference_names,
     has_3d_composition_reference,
     has_scene_photo_topview_item,
     has_shot_top_view_item,
+    insert_chain_actor_reference_items,
     load_known_character_names,
     normalize_character_mention_tokens,
     reference_urls,
@@ -311,6 +319,16 @@ def _compose_location_chain_for_scene(
     prompt_json.location.id 变更（新拆分产物口径）；world 读
     location.three_scene_code 作链头。旧数据（段首带 startScene）回溯到
     startScene 为止，replay 端 reset 语义自动归一，行为与旧全链等价。
+
+    段边界不可跨越（2026-12-15 修复）：回溯时**先判 location 变更、再判
+    startScene**。startScene 只在「同一个 location 段内」才代表本段段首；
+    跨 location 的前镜即便带 startScene，也只是「别的段的段首」，不得并入
+    本镜链——并入会让上一个场景的布景/演员/道具污染本镜构图指令（真机
+    2026-12-15 故事板158 分镜3：门厅镜把客厅段首镜的整段代码当链头，构图
+    指令多出两个客厅角色与折扇）。口径与读侧
+    api/storyboard.py::_build_location_segment_map、
+    three_code.location_segment_starts 对齐（段起点 = location 变更 ∪
+    startScene）。
     """
     def _prompt_of(row: Any) -> Dict[str, Any]:
         return _parse_json(_get_field(row, "prompt_json"), {}) or {}
@@ -324,7 +342,9 @@ def _compose_location_chain_for_scene(
     except (TypeError, ValueError):
         location_id = None
 
-    # 从本镜向前收集段内 codes（从近到远）
+    # 从本镜向前收集段内 codes（从近到远）。
+    # 判定顺序：location 变更（段边界）→ startScene（同段旧数据段首）。
+    # 反过来会让「别的段的段首」被当成「本镜的段首」整段吞进链。
     seg_codes_desc: List[str] = []
     prev_location_id = location_id
     for prior in sorted(
@@ -335,9 +355,6 @@ def _compose_location_chain_for_scene(
         prior_code = _code_of(prior)
         if not prior_code:
             continue
-        if SCENE_START_MARKER in prior_code:
-            seg_codes_desc.append(prior_code)
-            break
         prior_location_id = _scene_prompt_location_id(prior)
         if (
             location_id is not None
@@ -345,6 +362,11 @@ def _compose_location_chain_for_scene(
             and prior_location_id is not None
             and prior_location_id != prev_location_id
         ):
+            # 跨 location = 段边界：不并入、直接停，本镜按段首处理。
+            break
+        if SCENE_START_MARKER in prior_code:
+            # 同 location 的旧数据段首：并入并停（段首自带完整世界）。
+            seg_codes_desc.append(prior_code)
             break
         seg_codes_desc.append(prior_code)
         if prior_location_id is not None:
@@ -1018,6 +1040,85 @@ class StoryboardAgentCliService:
             "source_type": "three_shot",
         }
 
+    def _chain_actor_character(self, world_id: Any, library_name: Optional[str]) -> Optional[Dict[str, Any]]:
+        """按角色库全名取角色（dict）；未命中或查询失败返回 None，不抛错。"""
+        if not library_name or world_id in (None, ""):
+            return None
+        try:
+            character = CharacterModel.get_by_name(int(world_id), library_name)
+        except Exception as exc:
+            logger.warning(
+                "[three-shot] 链上在画角色查询失败 name=%r world_id=%s err=%s",
+                library_name, world_id, exc,
+            )
+            return None
+        return _to_dict(character) if character else None
+
+    def _chain_actor_supplement_block(
+        self,
+        reference_items: List[Dict[str, Any]],
+        context: Dict[str, Any],
+        *,
+        world_id: Any,
+        prompt_json: Dict[str, Any],
+        scene_id: Any,
+    ) -> str:
+        """给「构图指令判在画、画面描述没提到」的链上角色补外观依据，返回提示词补充段。
+
+        名单来自 scene_context（three_chain_frame_actors），按距机位由近到远。
+        角色库查得到的：有可送出的参考图且本镜本来就送参考图时，参考图插到既有
+        角色项之后（图例与外观锚点随之带出）；没有参考图的带角色库外观文本；
+        查不到的只列名字——「不得画成人偶」禁则对它们同样生效。本镜原本没有
+        参考图时不补图：补充不得把文生图翻成图生图（换模型与计费口径）。
+
+        任何失败都不阻断生图（fail-open），返回空串即完全不改变原有提示词。
+        """
+        if not StoryboardFeatureFlags.THREE_CHAIN_ACTOR_SUPPLEMENT_ENABLED:
+            return ""
+        actors = list(context.get("three_chain_frame_actors") or [])
+        if not actors:
+            return ""
+        try:
+            allow_images = any(item.get("url") for item in reference_items)
+            # 链上角色名与角色库全名可能只差一个间隔符（「约瑟夫·斯坦杰逊」vs
+            # 「约瑟夫.斯坦杰逊」），按归一化名对上；参考图项用角色库全名，
+            # 外观锚点才查得到。
+            library_names: Dict[str, str] = {}
+            for library_name in load_known_character_names(
+                world_id, getattr(CharacterModel, "list_names_by_world", None)
+            ):
+                library_names.setdefault(normalize_entity_name(library_name), library_name)
+            entries: List[Dict[str, Any]] = []
+            items: List[Dict[str, Any]] = []
+            for actor in actors:
+                name = str((actor or {}).get("name") or "").strip()
+                if not name:
+                    continue
+                entry: Dict[str, Any] = {"name": name}
+                library_name = library_names.get(normalize_entity_name(name))
+                character = self._chain_actor_character(world_id, library_name)
+                if character:
+                    item = (
+                        build_chain_actor_reference_item(prompt_json, character, library_name)
+                        if allow_images else None
+                    )
+                    public_url = _public_upload_url((item or {}).get("url"))
+                    if item and public_url:
+                        item["url"] = public_url
+                        items.append(item)
+                        entry["has_reference"] = True
+                    if not entry.get("has_reference"):
+                        entry["appearance"] = str(character.get("appearance") or "")
+                entries.append(entry)
+            insert_chain_actor_reference_items(reference_items, items)
+            return build_chain_actor_supplement_block(entries)
+        except Exception as exc:
+            logger.warning(
+                "[three-shot] scene=%s 链上在画角色外观补充失败（不阻断生图）: %s",
+                scene_id, exc,
+            )
+            return ""
+
     def _apply_scene_photo_topview(
         self,
         reference_items: List[Dict[str, Any]],
@@ -1026,7 +1127,7 @@ class StoryboardAgentCliService:
         insert_at: int,
         scene_id: Any = None,
         auth_token: str = "",
-    ) -> None:
+    ) -> Dict[str, Any]:
         """把场景项换成「场景顶视图」（由场景默认照片 AI 生成），就地改 reference_items。
 
         顶视图就绪 → 场景项（默认照片 / 对面图）整项换成顶视图项，插到 insert_at
@@ -1037,9 +1138,13 @@ class StoryboardAgentCliService:
 
         顶视图的 source_type 与 location 分键，后续门状态剪枝（只摘 location）
         不会误删它。
+
+        返回 ``{"status": ready|fallback|skipped|disabled, ...}``：调用方据此把
+        「回退默认照片」回传前端做可见提示——真机 2026-12-11 故事板 155 整批静默
+        回退，门状态剪枝再把默认照片摘掉，用户完全不知道这次生图没有场景参考。
         """
         if not StoryboardFeatureFlags.SCENE_PHOTO_TOPVIEW_ENABLED:
-            return
+            return {"status": "disabled"}
         location_id = ""
         if isinstance(location, dict):
             location_id = str(
@@ -1053,17 +1158,25 @@ class StoryboardAgentCliService:
         topview_url = _public_upload_url((topview_item or {}).get("url"))
         if not topview_item or not topview_url:
             # 回退：保留默认场景照片，并后台补一张顶视图（下次生图即可用上）。
-            if location_id:
-                try:
-                    schedule_auto_generate_photo_top_view(
-                        location_id, auth_token=auth_token
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "[photo-topview] scene=%s 触发后台生成失败（不阻断生图）: %s",
-                        scene_id, exc,
-                    )
-            return
+            if not location_id:
+                return {"status": "skipped"}
+            triggered = True
+            try:
+                schedule_auto_generate_photo_top_view(
+                    location_id, auth_token=auth_token
+                )
+            except Exception as exc:
+                triggered = False
+                logger.warning(
+                    "[photo-topview] scene=%s 触发后台生成失败（不阻断生图）: %s",
+                    scene_id, exc,
+                )
+            logger.warning(
+                "[photo-topview] scene=%s location=%s 场景顶视图未就绪，本次回退默认场景照片"
+                "（可能被门状态剪枝摘掉），后台生成%s",
+                scene_id, location_id, "已触发" if triggered else "触发失败",
+            )
+            return {"status": "fallback", "location_id": location_id}
         # 场景项（默认照片 / 对面图）整项摘掉，换成顶视图项。
         reference_items[:] = [
             item for item in reference_items
@@ -1083,6 +1196,7 @@ class StoryboardAgentCliService:
             "[photo-topview] scene=%s 场景项已替换为场景顶视图: %s",
             scene_id, topview_url,
         )
+        return {"status": "ready", "location_id": location_id, "url": topview_url}
 
     def scene_context(self, scene_id: int, user_id: Optional[int] = None) -> Dict[str, Any]:
         scene, storyboard = self._load_scene_pair(scene_id)
@@ -1110,6 +1224,10 @@ class StoryboardAgentCliService:
         # 根因修复（拆分 LLM 的 scene_desc 与 three_scene_code 构图表述互不
         # 同步，真实素材「文字双手微距 vs 3D 全身站位+怼腿机位 0.9m」）。
         composition_directive = None
+        # 构图指令判在画、画面描述却没提到的链上角色：生图时给它们补外观依据
+        # （generate_image._chain_actor_supplement_block）。这里只算名单不查库，
+        # 视频链路不消费，零额外开销。
+        chain_frame_actors: List[Dict[str, Any]] = []
         three_code = str(prompt_json.get("three_scene_code") or "").strip()
         # 3D 构图指令是商业能力：无 Provider 时存量 three_scene_code 镜
         # 走普通参考图路径（构图指令留空），普通生图行为不变。
@@ -1152,15 +1270,37 @@ class StoryboardAgentCliService:
                     str(prompt_json.get(key) or "")
                     for key in ("opening_frame_description", "scene_detail", "scene_desc")
                 )
-                composition_directive, _, _ = build_directive_for_scene(
+                if SpatialPromptConstants.SPATIAL_PROMPT_ENABLED:
+                    # 门/窗开闭改由 spatial_prompt 声明（P5 词表通道处置：叙事
+                    # 不再写门窗状态）——开/关词检测把空间提示词并入。
+                    scene_text_for_doors = " ".join(
+                        [scene_text_for_doors, str(prompt_json.get("spatial_prompt") or "")]
+                    )
+                composition_directive, chain_actors, chain_camera = build_directive_for_scene(
                     three_code, chain_codes, tan_h=directive_tan_h,
                     include_color_identity=three_shot_usable,
                     actor_visibility=actor_visibility,
                     scene_text=scene_text_for_doors,
+                    aspect=directive_aspect,
                 )
+                if StoryboardFeatureFlags.THREE_CHAIN_ACTOR_SUPPLEMENT_ENABLED:
+                    # 名单只是外观补充的输入：算不出来就不补，绝不能连带丢掉
+                    # 已经算好的构图指令。
+                    try:
+                        chain_frame_actors = chain_frame_actors_to_supplement(
+                            composition_directive, chain_actors, chain_camera,
+                            prompt_json=prompt_json,
+                            video_prompt=video_prompt_raw,
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "[three-shot] scene=%s 链上在画角色名单计算失败（不补，不影响构图指令）: %s",
+                            scene_id, exc,
+                        )
             except (TypeError, ValueError, RuntimeError):
                 # RuntimeError 兜住 enterprise_only/许可证未放行（fail-open）
                 composition_directive = None
+                chain_frame_actors = []
 
         image_prompt = self._compose_image_prompt(
             scene, storyboard, prompt_json, characters, location, props,
@@ -1212,6 +1352,13 @@ class StoryboardAgentCliService:
             "prompt_json": prompt_json,
             "video_config_json": video_config,
             "image_prompt": image_prompt,
+            # 构图指令原文（未拼进 image_prompt 的调用方提示词由 generate_image
+            # 用它补齐，见 ensure_composition_directive）：智能体聊天生图也按它
+            # 在工具层注入，任何入口的最终提示词都带同一份机位投影。
+            "composition_directive": composition_directive,
+            # 构图指令判在画、画面描述却没提到的链上角色
+            # [{name, distance}]——只给图片链路补外观依据用，参考图清单不含它们。
+            "three_chain_frame_actors": chain_frame_actors,
             "video_prompt": video_prompt,
             "selected_assets": selected_assets,
             "reference_images": reference_images,
@@ -1257,7 +1404,14 @@ class StoryboardAgentCliService:
         context = self.scene_context(scene_id, user_id=user_id)
         storyboard = context["storyboard"]
         world_id = str(storyboard.get("world_id") or "")
-        prompt_text = prompt or context["image_prompt"]
+        # 构图指令（机位投影，画面左右的唯一真源）任何入口都不能被调用方提示词
+        # 覆盖：调用方传了 prompt 时把构图指令拼在它前面，而不是整份丢弃
+        # （真机 2026-12-10 故事板144分镜3：UI 直填生图丢了构图指令，成图左右
+        # 与 3D 机位相反）。不传 prompt 时 image_prompt 已含构图指令，原样用。
+        prompt_text = (
+            ensure_composition_directive(prompt, context.get("composition_directive"))
+            if prompt else context["image_prompt"]
+        )
         ratio_value = ratio or storyboard.get("workflow_ratio") or "16:9"
         reference_items = list(context.get("reference_image_items") or [])
         prompt_json = context.get("prompt_json") or {}
@@ -1265,7 +1419,8 @@ class StoryboardAgentCliService:
         # 分镜上已存的 scene_background_plate 也不再顶替场景库照片。
         # 3D 机位截图只进图片链路，不进 scene_context（视频 multi_reference 不收这张人偶图）。
         # 有截图时插在参考图首位，场景库照片留在后面。图例为「图1是3D空间构图」。
-        # 文字构图指令仍由 scene_context 拼进 prompt，和这两张图一起用。
+        # 文字构图指令与这两张图一起用：不传 prompt 时已在 image_prompt 里，
+        # 传了 prompt 时已由上面的 ensure_composition_directive 补在最前面。
         three_ref = self._three_shot_ref_item(prompt_json)
         if three_ref:
             reference_items = [
@@ -1334,7 +1489,7 @@ class StoryboardAgentCliService:
         # 顶视图就绪 → 场景项换成顶视图（默认照片不再传）；未就绪/失败 → 回退默认
         # 照片并 fire-and-forget 触发一次后台生成（本次不阻塞，批量/CLI 入口也自愈）。
         # 顶视图的 source_type 与 location 分键，不受下面的门状态剪枝影响。
-        self._apply_scene_photo_topview(
+        photo_topview_state = self._apply_scene_photo_topview(
             reference_items,
             context.get("location"),
             insert_at=insert_at,
@@ -1370,6 +1525,13 @@ class StoryboardAgentCliService:
                     "[three-shot] scene=%s 检测到结构/门状态事实，已移除冲突的场景写实参考图（%d→%d 张）",
                     scene_id, before_count, len(reference_items),
                 )
+        # 链上在画角色外观补充（止血）：构图指令要求在画、描述却没提到的角色，
+        # 有角色库参考图的带图，没有的带外观文本，并追加「不得画成人偶」禁则。
+        # 只进图片链路：共享 scene_context 的参考图清单不变（视频不收）。
+        chain_actor_block = self._chain_actor_supplement_block(
+            reference_items, context,
+            world_id=world_id, prompt_json=prompt_json, scene_id=scene_id,
+        )
         reference_urls = [item["url"] for item in reference_items if item.get("url")]
 
         # 外部 location grid readiness check（Phase 6）：
@@ -1406,6 +1568,7 @@ class StoryboardAgentCliService:
         from script_writer_core.mcp_tool import scoped_image_generation_snapshot
         with scoped_image_generation_snapshot(generation_snapshot):
             if mode == "text_to_image":
+                prompt_text = append_chain_actor_supplement_block(prompt_text, chain_actor_block)
                 prompt_text = append_limb_integrity_guard(append_single_frame_guard(
                     append_storyboard_visual_suffix(
                         prompt_text,
@@ -1435,6 +1598,9 @@ class StoryboardAgentCliService:
                 )
                 if anchor_block:
                     prompt_text = f"{str(prompt_text or '').rstrip()}\n\n{anchor_block}"
+                # 链上在画角色的外观补充紧随外观锚点、排在图例之前：同属「人物
+                # 长什么样」，且紧挨着它引用的角色参考图图例。
+                prompt_text = append_chain_actor_supplement_block(prompt_text, chain_actor_block)
                 prompt_text = self._append_reference_prompt_suffix(
                     prompt_text,
                     legend_items,
@@ -1496,6 +1662,9 @@ class StoryboardAgentCliService:
             submission["missing_characters"] = list(context["missing_characters"])
         if context.get("characters_without_reference"):
             submission["characters_without_reference"] = list(context["characters_without_reference"])
+        # 场景顶视图未就绪（本次回退默认场景照片）同样回传，不再静默降级
+        if photo_topview_state.get("status") == "fallback":
+            submission["scene_photo_topview"] = photo_topview_state
         return submission
 
     def generate_video(
@@ -5593,6 +5762,17 @@ class StoryboardAgentCliService:
             prompt_json.get("perspective"),
             prompt_json.get("lighting"),
         ]
+        # 空间提示词（storyboard_spatial_prompt_plan.md P3，D1）：**非 3D 镜**
+        # 的空间层来自 spatial_prompt 原文（无 3D 可冲突）；**3D 镜不读**——
+        # 空间层 100% 由构图指令（含【机位朝向与背景】派生段）承载，叙事里的
+        # 空间句进不了空间层（事故根因链第 4 环的隔离）。
+        if (
+            SpatialPromptConstants.SPATIAL_PROMPT_ENABLED
+            and not str(prompt_json.get("three_scene_code") or "").strip()
+        ):
+            spatial_prompt = str(prompt_json.get("spatial_prompt") or "").strip()
+            if spatial_prompt:
+                parts.append(spatial_prompt)
         # 有 3D 结构事实时会移除 location 写实图，材质改由这段文字承接；
         # 只取 material_caption（材质/色调），不引入场景名、剧情作用或空间设定。
         material_caption = (

@@ -49,9 +49,18 @@
 别人的链接打开后身份对不上，世界和素材接口持续 403，用户停在当前页无法操作。
 
 入口现改为：`DOMContentLoaded` 先用 `/api/user/role`（失败则用 `localStorage.user_id`）
-取登录身份。与地址栏不一致时，把 `user_id` 改成登录用户并 `location.replace`；
-同时去掉配套的 `world_id`（那是对方的世界）。本人链接不刷新。`/api/user/role`
-的 `data.id` 即当前用户 id。
+取登录身份。与地址栏不一致时，把 `user_id` 改成登录用户并 `location.replace`。
+本人链接不刷新。`/api/user/role` 的 `data.id` 即当前用户 id。
+
+## 后续（2026-12-15）：reconcile 时保留 world_id 等其余参数
+
+10-20 的实现替换 `user_id` 的同时会删掉地址栏 `world_id`（当时的考虑：那是对方的
+世界，无权访问会停在报错页面）。实际使用中分享链接正是靠 `world_id` 带出世界上下文，
+删掉后接收方落到无世界的空白入口，还要自己重新选世界。
+
+现改为：替换 `user_id` 后其余参数（`world_id`/`workflow_id` 等）**原样保留**。
+接收方若对该世界有权限（共享/协作）则直接进入；无权限时页面会展示世界的真实错误，
+由用户自行切换世界，不再替用户丢弃上下文。
 
 ## 后续（2026-11-14）：403 user_mismatch 前端不跳转
 

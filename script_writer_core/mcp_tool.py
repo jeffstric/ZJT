@@ -1281,7 +1281,10 @@ def edit_image(user_id: str, world_id: str, auth_token: str, prompt: str,
         # 对话里图片标签给出的就是 /upload/... 相对路径；若要求绝对 URL，LLM 会在
         # 被拒后自行拼造域名前缀（13572 事故），且外部图片链接本无消费需求——
         # 消费链（visual_drivers）按 /upload/ 前缀做域名无关本地映射，相对路径即完备形态。
-        from utils.media_mapping_util import normalize_site_upload_image_url
+        from utils.media_mapping_util import (
+            dedupe_site_upload_image_urls,
+            normalize_site_upload_image_url,
+        )
         normalized_urls = []
         for u in parsed_urls:
             normalized = normalize_site_upload_image_url(u)
@@ -1291,7 +1294,10 @@ def edit_image(user_id: str, world_id: str, auth_token: str, prompt: str,
                     'error': f'图片参数仅支持本站 /upload/ 图片路径（对话中 [图片N] 标签内的相对路径即可，无需拼接域名），不支持外部图片链接: {u[:100]}'
                 }
             normalized_urls.append(normalized)
-        parsed_urls = normalized_urls
+        # 归一化之后再去重：同一张图以「绝对 URL + 相对路径」两种形态重复出现时，
+        # 归一化前字符串不等、归一化后才是同一个地址——重复项会原样进参考素材并
+        # 占掉 /api/image-edit 的 10 张名额（2026-12-12 任务 88870）。
+        parsed_urls = dedupe_site_upload_image_urls(normalized_urls)
         logger.info(f"[edit_image] 解析到 {len(parsed_urls)} 张图片: {parsed_urls}")
 
         # 绑定 item 时做冲突与已有图像检查（与 generate_text_to_image 对齐）

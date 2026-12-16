@@ -190,6 +190,9 @@ def test_scene_to_shot_field_mapping():
     assert shot['opening_frame_description'] == '中景，夜市街口，林小雨'
     assert shot['description'] == '镜头推进，穿过人群'
     assert shot['db_location_id'] == 3 and shot['location_name'] == '码头'
+    # 画布分镜帧「场景」标签兜底数据（shot_frame_refs.resolveSceneRef 消费）
+    assert shot['db_location_pic'] == ''
+    assert shot['allLocationInfo'] == [{'id': 3, 'name': '码头', 'pic': ''}]
     assert shot['dialogue'] == [{'character_name': '林小雨', 'text': '到货了。', 'character_id': '2'}]
     assert shot['db_character_info'] == [{'character_id': '2', 'db_character_id': 2, 'db_character_name': '林小雨'}]
     assert shot['characters_present'] == ['2']
@@ -201,9 +204,17 @@ def test_scene_to_shot_field_mapping():
     assert shot2['shot_id'] == 'sb_7'
 
 
-def test_build_workflow_data_carries_assets():
+def test_build_workflow_data_carries_assets(monkeypatch):
     """故事板选中首帧进视频首帧槽并连到分镜首帧端口；尾帧只写 lastFrameUrl。"""
+    import api.storyboard_conversion as conv
     from api.storyboard_conversion import _build_workflow_data_from_storyboard
+
+    # 布景世界来自 location 行（_load_location_worlds 查库）；单测以 monkeypatch
+    # 提供码表，避免真实 DB 依赖
+    monkeypatch.setattr(
+        conv, '_load_location_worlds',
+        lambda scenes: {5: "startScene('码头');\nmakeStage('地面', 6, 6, 0, 0);"},
+    )
 
     storyboard = SimpleNamespace(
         id=4, title='测试板', world_id=1, workflow_ratio='16:9', style='写实',
@@ -214,7 +225,8 @@ def test_build_workflow_data_carries_assets():
         {
             'id': 11, 'title': '分镜1', 'duration': 5, 'act_name': '第一幕',
             'prompt_json': {'perspective': '', 'scene_desc': '码头清晨', 'character_desc': '',
-                            'location': {}, 'props': []},
+                            'location': {'id': 5, 'name': '码头'},
+                            'props': [{'id': 'p1', 'name': '缆绳', 'db_id': 8}]},
             'video_prompt': '货轮进港', 'video_config_json': {}, 'source_shot_key': 's101',
             'first_frame_url': 'https://cdn/f1.png',
             'last_frame_url': 'https://cdn/f1_last.png',
@@ -242,6 +254,15 @@ def test_build_workflow_data_carries_assets():
     assert frame1['data']['previewImageUrl'] == 'https://cdn/f1.png'
     assert frame1['data']['imageUrl'] == ''
     assert frame1['data']['lastFrameUrl'] == 'https://cdn/f1_last.png'
+    # 分镜帧自带本镜轻量 scriptData（props_present 只有脚本 id，前端要靠它解析道具名）
+    assert frame1['data']['shotJson']['scriptData'] == {
+        'props': [{'id': 'p1', 'name': '缆绳', 'props_db_id': 8}],
+        'characters': [],
+    }
+    assert frame1['data']['shotJson']['allLocationInfo'] == [{'id': 5, 'name': '码头', 'pic': ''}]
+    # scriptData 只进帧节点，不进分镜组 shots（避免整组数据逐镜翻倍）
+    group_node = next(n for n in wf['nodes'] if n['type'] == 'shot_group')
+    assert all('scriptData' not in s for s in group_node['data']['shots'])
 
     image_node = next(n for n in wf['nodes'] if n['type'] == 'image')
     assert image_node['data']['url'] == 'https://cdn/f1.png'
@@ -282,6 +303,10 @@ def test_build_workflow_data_carries_assets():
     assert frame2['data']['previewImageUrl'] == ''
     assert frame2['data']['imageUrl'] == '' and frame2['data']['lastFrameUrl'] == ''
     assert not any(c['from'] == frame2['id'] for c in wf['connections'])
+    # 带 3D 数据（布景世界，location 5）的分镜：一次性转换标记自动跟随导演台
+    assert frame1['data']['shotJson']['auto_director_stage'] is True
+    # 无 3D 数据的分镜不打标记
+    assert 'auto_director_stage' not in frame2['data']['shotJson']
 
     # 计数器覆盖全部节点与连线
     assert wf['nextNodeId'] == max(nodes) + 1
@@ -597,7 +622,11 @@ def test_roundtrip_preserves_all_assets_and_selection():
 def test_build_workflow_data_generates_timeline_pillars():
     """转出画布自带时间轴柱子（每分镜一格）；scriptId 口径：有剧本用剧本节点
     id，无剧本退回分镜组节点 id（与前端 getPillarForNode/autoMigratePillars 一致）。"""
-    from api.storyboard_conversion import _build_workflow_data_from_storyboard
+    from api.storyboard_conversion import (
+        _build_workflow_data_from_storyboard,
+        _build_parsed_data_from_frames,
+        _collect_frames_from_workflow,
+    )
 
     storyboard = SimpleNamespace(
         id=5, title='柱子板', world_id=1, workflow_ratio='16:9', style='',
@@ -618,11 +647,16 @@ def test_build_workflow_data_generates_timeline_pillars():
 
     # 无剧本：pillar id = 分镜组节点 id _ 分镜号
     wf = _build_workflow_data_from_storyboard(storyboard, scenes, {}, None)
-    group_ids = [n['id'] for n in wf['nodes'] if n['type'] == 'shot_group']
+    group_nodes = [n for n in wf['nodes'] if n['type'] == 'shot_group']
+    group_ids = [n['id'] for n in group_nodes]
     pillars = wf['timeline']['pillars']
     assert [p['shotNumber'] for p in pillars] == [1, 2, 3]   # 全故事板连续编号
+    # 默认 9 格容量：第一幕 2 镜 + 第二幕 1 镜合并为一个画布幕
+    assert len(group_nodes) == 1
+    assert group_nodes[0]['data']['sourceActNames'] == ['第一幕', '第二幕']
+    assert group_nodes[0]['data']['gridLayout'] == '9'
     assert pillars[0]['id'] == f'{group_ids[0]}_1'
-    assert pillars[2]['id'] == f'{group_ids[1]}_3'           # 第二幕归第二组维度
+    assert pillars[2]['id'] == f'{group_ids[0]}_3'
     assert pillars[0]['defaultDuration'] == 5
     assert pillars[1]['defaultDuration'] == 4
     assert pillars[2]['defaultDuration'] == 5                # duration=0 经 _safe_duration 回退 5
@@ -636,6 +670,76 @@ def test_build_workflow_data_generates_timeline_pillars():
     pillars2 = wf2['timeline']['pillars']
     assert all(p['scriptId'] == script_id for p in pillars2)
     assert [p['id'] for p in pillars2] == [f'{script_id}_1', f'{script_id}_2', f'{script_id}_3']
+
+    # 多幕合并到一个画布幕后，反向重建故事板仍按 sb_act_name 恢复原幕名
+    groups, script_meta, frame_videos, frame_images = _collect_frames_from_workflow(wf)
+    parsed, _ = _build_parsed_data_from_frames(
+        groups, script_meta, '', frame_videos, frame_images,
+    )
+    assert [g['group_name'] for g in parsed['shot_groups']] == ['第一幕', '第二幕']
+    assert [[s['shot_number'] for s in g['shots']] for g in parsed['shot_groups']] == [[1, 2], [3]]
+
+
+def test_storyboard_to_workflow_packs_existing_scenes_by_grid_capacity():
+    """每个原 act 只有一个分镜时，也按 4 格容量合并；镜头与来源 key 不丢。"""
+    from api.storyboard_conversion import (
+        _build_workflow_data_from_storyboard,
+        _canvas_grid_capacity,
+        _chunk_scenes_for_canvas,
+    )
+
+    storyboard = SimpleNamespace(
+        id=9, title='宫格分组板', world_id=1, workflow_ratio='16:9', style='',
+        style_reference_image='', script_id=None,
+    )
+    scenes = []
+    for index in range(10):
+        scenes.append({
+            'id': 100 + index,
+            'title': f'分镜{index + 1}',
+            'duration': 4,
+            'act_name': f'第{index + 1}幕',
+            'prompt_json': {'perspective': '', 'scene_desc': '', 'character_desc': '',
+                            'location': {}, 'props': []},
+            'video_prompt': '',
+            'video_config_json': {},
+            'source_shot_key': f'existing_{index + 1}',
+            'first_frame_url': '',
+            'last_frame_url': '',
+            'video_url': '',
+            'dialogues': [],
+        })
+
+    assert _canvas_grid_capacity(None) == 9
+    assert _canvas_grid_capacity(16) == 9
+    duration_chunks = _chunk_scenes_for_canvas(scenes[:6], 9, 10)
+    assert [len(chunk) for chunk in duration_chunks] == [2, 2, 2]
+    assert all(
+        sum(float(scene['duration']) for scene in chunk) <= 10
+        for chunk in duration_chunks
+    )
+
+    script = SimpleNamespace(id=77, title='剧名', content='正文')
+    wf = _build_workflow_data_from_storyboard(
+        storyboard, scenes, {}, script, grid_size=4, max_group_duration=60,
+    )
+    groups = [n for n in wf['nodes'] if n['type'] == 'shot_group']
+
+    assert [len(g['data']['shots']) for g in groups] == [4, 4, 2]
+    assert all(g['data']['gridLayout'] == '4' for g in groups)
+    script_node = next(n for n in wf['nodes'] if n['type'] == 'script')
+    assert script_node['data']['maxGroupDuration'] == 60
+    assert script_node['data']['gridLayout'] == '4'
+    assert [len(g['data']['sourceActNames']) for g in groups] == [4, 4, 2]
+    flattened_keys = [
+        shot['shot_id']
+        for group in groups
+        for shot in group['data']['shots']
+    ]
+    assert flattened_keys == [f'existing_{index + 1}' for index in range(10)]
+    frame_nodes = [n for n in wf['nodes'] if n['type'] == 'shot_frame']
+    assert len(frame_nodes) == 10
+    assert [n['data']['shotJson']['sb_scene_id'] for n in frame_nodes] == list(range(100, 110))
 
 
 def test_scene_to_shot_carries_three_scene_code():
@@ -768,3 +872,94 @@ def test_segment_starts_explicit_start_scene_wins():
     ]
     starts = _location_segment_start_ids(scenes)
     assert starts == {1: True, 2: True}
+
+
+def _patch_own_cdn(monkeypatch, mapping=None, known_paths=None):
+    """把自有 CDN 判定与映射查询打桩成无 DB 依赖。
+
+    known_paths: {local_path: mapping_id}，按路径返回映射；否则固定返回 mapping。
+    """
+    from api import storyboard_conversion as sc
+
+    monkeypatch.setattr(
+        sc.CDNUtil, 'is_cdn_url',
+        staticmethod(lambda url: 'cdntest.perseids.cn' in str(url)))
+    monkeypatch.setattr(
+        sc.MediaFileMappingModel, '_compute_local_path_hash',
+        staticmethod(lambda local_path: local_path))
+
+    def _fake_lookup(url_hash):
+        if known_paths is not None:
+            if url_hash not in known_paths:
+                return None
+            return SimpleNamespace(id=known_paths[url_hash], local_path=url_hash, cloud_path=url_hash)
+        return mapping
+
+    monkeypatch.setattr(
+        sc.MediaFileMappingModel, 'get_by_local_path_hash', staticmethod(_fake_lookup))
+    return sc
+
+
+def _mapping(local_path='upload/cache/a.png', mapping_id=14988):
+    return SimpleNamespace(id=mapping_id, local_path=local_path, cloud_path=local_path)
+
+
+def test_normalize_own_cdn_asset_url_relativizes_signed_url(monkeypatch):
+    """自有 CDN 签名地址落库前转为站内相对路径，并带回 media_mapping_id。"""
+    sc = _patch_own_cdn(monkeypatch, _mapping())
+
+    url = ('https://cdntest.perseids.cn/upload/cache/a.png'
+           '?e=1796885353&token=IAM-xxx:yyy=')
+    assert sc._normalize_own_cdn_asset_url(url) == ('/upload/cache/a.png', 14988)
+    # 已是相对路径：不再查 CDN 域名，但补回映射 id
+    assert sc._resolve_asset_url_and_mapping('/upload/cache/a.png') == ('/upload/cache/a.png', 14988)
+
+
+def test_normalize_own_cdn_asset_url_keeps_url_without_mapping(monkeypatch):
+    """查不到映射（文件没上传 CDN / 映射已删）时原样返回，不把可用地址改成 404。"""
+    sc = _patch_own_cdn(monkeypatch, None)
+
+    url = 'https://cdntest.perseids.cn/upload/cache/gone.png?e=1&token=x'
+    assert sc._normalize_own_cdn_asset_url(url) == (url, None)
+    # 映射存在但没有 cloud_path（未上传成功）同样保持原样
+    sc2 = _patch_own_cdn(monkeypatch, SimpleNamespace(id=1, local_path='upload/cache/a.png', cloud_path=None))
+    assert sc2._normalize_own_cdn_asset_url(
+        'https://cdntest.perseids.cn/upload/cache/a.png?e=1&token=x')[1] is None
+
+
+def test_normalize_own_cdn_asset_url_ignores_foreign_and_local_urls(monkeypatch):
+    """外站地址、本机地址、站内相对路径都不归一化（各有既有处理）。"""
+    sc = _patch_own_cdn(monkeypatch, _mapping())
+
+    assert sc._normalize_own_cdn_asset_url('https://example.com/a.png') == ('https://example.com/a.png', None)
+    assert sc._normalize_own_cdn_asset_url('http://127.0.0.1:13010/upload/a.png') == (
+        'http://127.0.0.1:13010/upload/a.png', None)
+    assert sc._normalize_own_cdn_asset_url('/upload/cache/a.png') == ('/upload/cache/a.png', None)
+
+
+def test_plan_scene_asset_sync_matches_expired_signed_url(monkeypatch):
+    """存量资产存着过期签名地址、画布存着另一串签名：归一化后同图不重复 INSERT。"""
+    sc = _patch_own_cdn(monkeypatch, known_paths={
+        'upload/cache/a.png': 11,
+        'upload/cache/b.png': 12,
+    })
+
+    existing = [{
+        'id': 11, 'asset_type': 'first_frame',
+        'result_url': 'https://cdntest.perseids.cn/upload/cache/a.png?e=100&token=old',
+    }]
+    incoming = {
+        'image_candidates': [
+            'https://cdntest.perseids.cn/upload/cache/a.png?e=200&token=new',
+            'https://cdntest.perseids.cn/upload/cache/b.png?e=200&token=new2',
+            # 同一张图的不同签名串归一化后是同一地址，不重复建资产
+            'https://cdntest.perseids.cn/upload/cache/b.png?e=201&token=new3',
+        ],
+        'selected_first_frame': 'https://cdntest.perseids.cn/upload/cache/b.png?e=200&token=new2',
+        'videos': [],
+        'last_frame': '',
+    }
+    plan = sc._plan_scene_asset_sync(existing, incoming)
+
+    assert plan['insert_first_frames'] == ['/upload/cache/b.png']
+    assert plan['select_first_frame'] == '/upload/cache/b.png'

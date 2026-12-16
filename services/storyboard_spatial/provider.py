@@ -1,9 +1,10 @@
 """3D 空间商业能力的公共 Provider 门面。
 
-主仓只依赖本模块声明的 ``StoryboardSpatialProvider`` 协议，不读取私有模块
-（``enterprise.services.storyboard_spatial``）内部状态。商业包在 Web、独立
-Scheduler、拆分 worker、同步任务子进程启动时经 ``register_provider`` 注入
-同一套实现；加载失败或旧商业包缺新 Provider 时保持社区行为（``None``），
+主仓只依赖本模块声明的 ``StoryboardSpatialProvider`` 协议，不直接读取商业
+实现模块内部状态。商业实现在主仓内（``services.storyboard_spatial.
+commercial_provider`` 聚合的各模块），在 Web、独立 Scheduler、拆分 worker、
+同步任务子进程启动时经 enterprise bootstrap ``register_provider`` 注入同一
+套实现；加载失败或旧商业包缺新 Provider 时保持社区行为（``None``），
 显式商业请求由 ``require_spatial_provider`` 抛出
 ``StoryboardEnterpriseFeatureRequired``（error_code=``enterprise_only``）。
 
@@ -58,7 +59,7 @@ class StoryboardSpatialProvider(Protocol):
 
     def repair_code_sequence(self, *args: Any, **kwargs: Any): ...
     def repair_framing_sequence(self, *args: Any, **kwargs: Any): ...
-    # 相邻镜越轴（180° 轴线）修复策略（enterprise/three_axis_repair）：
+    # 相邻镜越轴（180° 轴线）修复策略（three_axis_repair，仓内商业实现）：
     # 判定口径在公共层 three_axis（社区可用），修复动作属商业实现。
     # 老商业包未提供该入口时，facade 返回 None → 调用方只诊断不改机位。
     def repair_axis_sequence(self, *args: Any, **kwargs: Any): ...
@@ -110,6 +111,12 @@ class StoryboardSpatialProvider(Protocol):
     def iter_code_shots(self, *args: Any, **kwargs: Any): ...
     def verify_frame_coverage(self, *args: Any, **kwargs: Any): ...
 
+    # --- 角色定向补写（three_actor_fill；检测/验收/标记在社区层
+    #     three_actor_presence，这里只有提示词资产） ---
+
+    def build_actor_fill_digest(self, *args: Any, **kwargs: Any): ...
+    # 常量 ACTOR_FILL_SYSTEM 以 Provider 属性提供（与 SPACE_REVIEW_SYSTEM 同款）。
+
     # --- 道具注册表（prop_build_registry）与描述方位校对 ---
 
     def format_locked_prop_prompt(self, *args: Any, **kwargs: Any): ...
@@ -152,8 +159,9 @@ class StoryboardSpatialProvider(Protocol):
     def spawn_shot_conformity_review(self, *args: Any, **kwargs: Any): ...
     def build_location_worlds_prompt(self, *args: Any, **kwargs: Any): ...
     def build_incremental_spatial_prompt(self, *args: Any, **kwargs: Any): ...
-    def inject_three_code_example(self, *args: Any, **kwargs: Any): ...
     def apply_three_code_desc_style_example(self, *args: Any, **kwargs: Any): ...
+    # 空间提示词改造（storyboard_spatial_prompt_plan.md P1）新增资产
+    def apply_spatial_prompt_example(self, *args: Any, **kwargs: Any): ...
 
     # 后续任务 3（空间生成/拆分提示词）与任务 4（生图决策/成图审查）
     # 的业务入口随迁移逐批补入本协议，保持既有函数签名不变。

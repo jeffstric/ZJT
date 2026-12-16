@@ -230,7 +230,7 @@ class ImplementationAttemptModel:
             result = execute_query(sql, (ai_tool_id,), fetch_one=True)
             if not result or result.get('retry_count') is None:
                 return 0
-            return int(result['retry_count'])
+            return int(result.get('retry_count'))
         except Exception as e:
             logger.error(
                 "Failed to count retry implementations for ai_tool_id=%s: %s",
@@ -238,6 +238,36 @@ class ImplementationAttemptModel:
                 e,
             )
             return 0
+
+    @staticmethod
+    def get_first_attempt_implementation(ai_tool_id: int) -> Optional[int]:
+        """返回任务首次提交所用的实现方 ID（attempt_number 最小的一条）。
+
+        用于「自动替换实现方价格差异上限」的基准：ai_tools.implementation 会被
+        重试改写，价格差异必须锚定用户提交任务时实际选定的实现方，而不是
+        当前失败的实现方（否则多轮重试基准会越漂越贵）。
+
+        Returns:
+            实现方 ID；无任何尝试记录时返回 None
+        """
+        sql = """
+            SELECT implementation FROM implementation_attempts
+            WHERE ai_tool_id = %s
+            ORDER BY attempt_number ASC, id ASC
+            LIMIT 1
+        """
+        try:
+            result = execute_query(sql, (ai_tool_id,), fetch_one=True)
+            if result and result.get('implementation') is not None:
+                return int(result['implementation'])
+            return None
+        except Exception as e:
+            logger.error(
+                "Failed to get first attempt implementation for ai_tool_id=%s: %s",
+                ai_tool_id,
+                e,
+            )
+            return None
 
     @staticmethod
     def get_stats(days: int = 7, start_date: Optional[str] = None, end_date: Optional[str] = None) -> List[Dict[str, Any]]:

@@ -32,6 +32,7 @@
 - 标记在但对应图片没有：拒绝提交（400 / 前端 toast），不回退文生视频。
 - 当前下拉模型是 MiniMax H3 参考生视频（`minimax_h3_r2v`）时，任务保持类型 37：实现方在扣费前按（偏好 → 排序 → 默认）统一解析，默认即首帧参考混合实现方 `minimax_h3_keyframe_ref_runninghub_v1`（挂在类型 37 的 implementations 下，sort 5204；没有参考视频时排在首位）。参考图不再裁剪——混合 webapp 六槽（P1~P6）全容量接收：点名首尾帧时 P1=首帧、P6=尾帧、中间参考（KFRef 优化变体），没点名时全部当参考图（Ref2VA 优化变体）；用户固定 AutoDL 等其他供应商时尊重偏好。`image_mode` 仍是 `multi_reference`，分镜齿轮和用户偏好始终保存下拉里的参考模型。其他参考模型只重排图片。带参考视频且没有固定供应商时，选择阶段跳过无视频槽的实现方，扣费前落到带视频槽的参考生 RunningHub；已固定不支持参考视频的供应商则直接返回中文原因且不扣费。见 `docs/video/shot_frame_video_mode.md` 与 `docs/video/h3_keyframe_ref_as_reference_impl_design.md`。
 - 直连 `POST /scene/{id}/generate-video` 额外传 `frame_first_url` / `frame_last_url`。字段在请求里时以传入值为准。全能参考下，槽位有图用槽位；槽位空且提示词点名了该帧时，前端改传分镜上的对应图片；没点名时仍传空字符串，服务端不会把分镜图当成关键帧。字段不在请求里时，服务端用分镜已选首尾帧。批量补视频不单独解析标记，走 `generate_video` 读 `scene.video_prompt`。
+- 首尾帧直连同样以助手媒体槽为准：提交前 `syncVideoMediaFromScene(..., {resetUploads: false})` 保留用户刚上传、尚未写回分镜资产的图片；首/尾帧有 URL 时显式提交，用户主动移除时提交空值，未初始化或省略字段时才回退 `selected_first_frame_id`。后端首帧 URL 解析优先级为 `frame_first_url` → 旧客户端 `reference_image_urls[0]` → 分镜已选首帧；尾帧取 `frame_last_url` 或 `reference_image_urls[1]`，两者按逗号顺序写入 `ai_tool.image_path`，与 `get_first_last_frames` 契约一致。
 
 ## 入口
 
