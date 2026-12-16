@@ -1895,6 +1895,14 @@ class DriverImplementation:
     WAN3_VIDEO_PRIME_DASHSCOPE_V1 = 'wan3_video_prime_dashscope_v1'
     WAN3_VIDEO_PRIME_DASHSCOPE_R2V_V1 = 'wan3_video_prime_dashscope_r2v_v1'
     WAN3_VIDEO_PRIME_DASHSCOPE_T2V_V1 = 'wan3_video_prime_dashscope_t2v_v1'
+    # Wan3.0 AutoDL.Art 转发（协议同 DashScope，复用 autodl.api_key）
+    WAN3_VIDEO_AUTODL_V1 = 'wan3_video_autodl_v1'
+    WAN3_VIDEO_AUTODL_R2V_V1 = 'wan3_video_autodl_r2v_v1'
+    WAN3_VIDEO_AUTODL_T2V_V1 = 'wan3_video_autodl_t2v_v1'
+    # Wan3.0 AutoDL.Art 转发 高速版（wan3.0-video-prime，与标准版同密钥/同端点）
+    WAN3_VIDEO_PRIME_AUTODL_V1 = 'wan3_video_prime_autodl_v1'
+    WAN3_VIDEO_PRIME_AUTODL_R2V_V1 = 'wan3_video_prime_autodl_r2v_v1'
+    WAN3_VIDEO_PRIME_AUTODL_T2V_V1 = 'wan3_video_prime_autodl_t2v_v1'
 
     HAPPYWAN_DASHSCOPE_V1 = 'happywan_dashscope_v1'
     HAPPYWAN_DASHSCOPE_R2V_V1 = 'happywan_dashscope_r2v_v1'
@@ -2108,6 +2116,14 @@ class DriverImplementationId:
 
     GEMINI_NANO_BANANA_3_DUOMI_V1 = 144
 
+    # Wan3.0 AutoDL.Art 转发（i2v / r2v / t2v）
+    WAN3_VIDEO_AUTODL_V1 = 145
+    WAN3_VIDEO_AUTODL_R2V_V1 = 146
+    WAN3_VIDEO_AUTODL_T2V_V1 = 147
+    WAN3_VIDEO_PRIME_AUTODL_V1 = 148
+    WAN3_VIDEO_PRIME_AUTODL_R2V_V1 = 149
+    WAN3_VIDEO_PRIME_AUTODL_T2V_V1 = 150
+
 
 # implementation 字符串到 ID 的映射
 IMPLEMENTATION_TO_ID = {
@@ -2212,6 +2228,12 @@ IMPLEMENTATION_TO_ID = {
     'wan3_video_prime_dashscope_v1': DriverImplementationId.WAN3_VIDEO_PRIME_DASHSCOPE_V1,
     'wan3_video_prime_dashscope_r2v_v1': DriverImplementationId.WAN3_VIDEO_PRIME_DASHSCOPE_R2V_V1,
     'wan3_video_prime_dashscope_t2v_v1': DriverImplementationId.WAN3_VIDEO_PRIME_DASHSCOPE_T2V_V1,
+    'wan3_video_autodl_v1': DriverImplementationId.WAN3_VIDEO_AUTODL_V1,
+    'wan3_video_autodl_r2v_v1': DriverImplementationId.WAN3_VIDEO_AUTODL_R2V_V1,
+    'wan3_video_autodl_t2v_v1': DriverImplementationId.WAN3_VIDEO_AUTODL_T2V_V1,
+    'wan3_video_prime_autodl_v1': DriverImplementationId.WAN3_VIDEO_PRIME_AUTODL_V1,
+    'wan3_video_prime_autodl_r2v_v1': DriverImplementationId.WAN3_VIDEO_PRIME_AUTODL_R2V_V1,
+    'wan3_video_prime_autodl_t2v_v1': DriverImplementationId.WAN3_VIDEO_PRIME_AUTODL_T2V_V1,
     'happywan_dashscope_v1': DriverImplementationId.HAPPYWAN_DASHSCOPE_V1,
     'happywan_dashscope_r2v_v1': DriverImplementationId.HAPPYWAN_DASHSCOPE_R2V_V1,
     'happywan_dashscope_t2v_v1': DriverImplementationId.HAPPYWAN_DASHSCOPE_T2V_V1,
@@ -3997,6 +4019,8 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         implementations=[
             DriverImplementation.WAN3_VIDEO_DASHSCOPE_V1,
             DriverImplementation.WAN3_VIDEO_PRIME_DASHSCOPE_V1,
+            DriverImplementation.WAN3_VIDEO_AUTODL_V1,
+            DriverImplementation.WAN3_VIDEO_PRIME_AUTODL_V1,
         ],
         supported_ratios=['adaptive', '16:9', '4:3', '1:1', '3:4', '9:16'],
         supported_durations=[2, 3, 5, 8, 10, 15, 20, 25, 30],
@@ -4032,6 +4056,8 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         implementations=[
             DriverImplementation.WAN3_VIDEO_DASHSCOPE_R2V_V1,
             DriverImplementation.WAN3_VIDEO_PRIME_DASHSCOPE_R2V_V1,
+            DriverImplementation.WAN3_VIDEO_AUTODL_R2V_V1,
+            DriverImplementation.WAN3_VIDEO_PRIME_AUTODL_R2V_V1,
         ],
         supported_ratios=['adaptive', '16:9', '4:3', '1:1', '3:4', '9:16'],
         supported_durations=[2, 3, 5, 8, 10, 15, 20, 25, 30],
@@ -4068,6 +4094,8 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         implementations=[
             DriverImplementation.WAN3_VIDEO_DASHSCOPE_T2V_V1,
             DriverImplementation.WAN3_VIDEO_PRIME_DASHSCOPE_T2V_V1,
+            DriverImplementation.WAN3_VIDEO_AUTODL_T2V_V1,
+            DriverImplementation.WAN3_VIDEO_PRIME_AUTODL_T2V_V1,
         ],
         supported_ratios=['adaptive', '16:9', '4:3', '1:1', '3:4', '9:16'],
         supported_durations=[2, 3, 5, 8, 10, 15, 20, 25, 30],
@@ -6218,6 +6246,117 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         description='阿里云百炼 万相3.0 文生视频接口（高速版）',
         sort_order=2.0,
         required_config_keys=['llm.qwen.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+
+    # ==================== Wan3.0 AutoDL.Art 转发 ====================
+    # AutoDL 将百炼万相3.0 API 透明转发到固定端点，协议与 DashScope 版一致，
+    # 复用 autodl.api_key（非 AutoDL Pro）。算力暂按百炼标准版配置，
+    # 若 AutoDL 对万相转发有加价需另行调整（官网未公开加价比例）。
+    ImplementationConfig(
+        name='wan3_video_autodl_v1',
+        display_name='模型广场特惠',
+        driver_class='Wan3AutodlV1Driver',
+        default_computing_power={2: 34, 3: 51, 5: 85, 8: 136, 10: 170, 15: 255, 20: 340, 25: 425, 30: 510},
+        enabled=True,
+        description='AutoDL.Art 转发 万相3.0 图生视频接口（标准版）',
+        sort_order=3.0,
+        provider=TaskProvider.AUTODL,
+        required_config_keys=['autodl.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+    ImplementationConfig(
+        name='wan3_video_autodl_r2v_v1',
+        display_name='模型广场特惠',
+        driver_class='Wan3AutodlR2VV1Driver',
+        default_computing_power={2: 34, 3: 51, 5: 85, 8: 136, 10: 170, 15: 255, 20: 340, 25: 425, 30: 510},
+        enabled=True,
+        description='AutoDL.Art 转发 万相3.0 参考生视频接口（标准版）',
+        sort_order=3.0,
+        provider=TaskProvider.AUTODL,
+        required_config_keys=['autodl.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+    ImplementationConfig(
+        name='wan3_video_autodl_t2v_v1',
+        display_name='模型广场特惠',
+        driver_class='Wan3AutodlT2VV1Driver',
+        default_computing_power={2: 34, 3: 51, 5: 85, 8: 136, 10: 170, 15: 255, 20: 340, 25: 425, 30: 510},
+        enabled=True,
+        description='AutoDL.Art 转发 万相3.0 文生视频接口（标准版）',
+        sort_order=3.0,
+        provider=TaskProvider.AUTODL,
+        required_config_keys=['autodl.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+
+    # Wan3.0 AutoDL.Art 转发 高速版（wan3.0-video-prime）
+    # 与标准版共用 autodl.api_key 与固定转发端点，仅模型名不同；
+    # 算力对齐百炼 prime 档，若 AutoDL 对 prime 转发加价需另行调整。
+    ImplementationConfig(
+        name='wan3_video_prime_autodl_v1',
+        display_name='模型广场特惠',
+        driver_class='Wan3VideoPrimeAutodlV1Driver',
+        default_computing_power={2: 50, 3: 75, 5: 125, 8: 200, 10: 250, 15: 375, 20: 500, 25: 625, 30: 750},
+        enabled=True,
+        description='AutoDL.Art 转发 万相3.0 图生视频接口（高速版）',
+        sort_order=4.0,
+        provider=TaskProvider.AUTODL,
+        required_config_keys=['autodl.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+    ImplementationConfig(
+        name='wan3_video_prime_autodl_r2v_v1',
+        display_name='模型广场特惠',
+        driver_class='Wan3VideoPrimeAutodlR2VV1Driver',
+        default_computing_power={2: 50, 3: 75, 5: 125, 8: 200, 10: 250, 15: 375, 20: 500, 25: 625, 30: 750},
+        enabled=True,
+        description='AutoDL.Art 转发 万相3.0 参考生视频接口（高速版）',
+        sort_order=4.0,
+        provider=TaskProvider.AUTODL,
+        required_config_keys=['autodl.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+    ImplementationConfig(
+        name='wan3_video_prime_autodl_t2v_v1',
+        display_name='模型广场特惠',
+        driver_class='Wan3VideoPrimeAutodlT2VV1Driver',
+        default_computing_power={2: 50, 3: 75, 5: 125, 8: 200, 10: 250, 15: 375, 20: 500, 25: 625, 30: 750},
+        enabled=True,
+        description='AutoDL.Art 转发 万相3.0 文生视频接口（高速版）',
+        sort_order=4.0,
+        provider=TaskProvider.AUTODL,
+        required_config_keys=['autodl.api_key'],
         supported_video_resolutions=[
             {'value': VideoResolution.P480, 'label': VideoResolution.P480},
             {'value': VideoResolution.P720, 'label': VideoResolution.P720},

@@ -525,6 +525,26 @@ const PROVIDER_DEFINITIONS = [
         testEndpoint: null
     },
     {
+        // AutoDL.Art 万相3.0 转发：独立可选项便于发现与配置，但与 H3 工作流
+        // 共用 baseName=autodl 和 autodl.api_key，不引入第二套密钥，也不使用 AutoDL Pro。
+        id: 'autodl_wan3_video',
+        nameKey: 'provider_autodl_wan3_name',
+        descKey: 'provider_autodl_wan3_desc',
+        category: 'multimedia',
+        icon: '🎬',
+        docUrl: 'https://docs.autodl.art/model/model/wan',
+        lazyRecommended: false,
+        displayOrder: 22.1,
+        baseName: 'autodl',
+        isOfficialAPI: false,
+        impactsKey: 'provider_autodl_wan3_impacts',
+        fields: [
+            { id: 'api_key', labelKey: 'field_api_key_label', type: 'text', placeholderKey: 'field_api_key_placeholder_autodl_wan3', required: true, helpTextKey: 'field_api_key_help_autodl_wan3' }
+        ],
+        configKeyMap: { api_key: 'autodl.api_key' },
+        testEndpoint: null
+    },
+    {
         // 晨羽智云工作流 API：Minimax-H3 图生视频（仅首帧）。
         // API Key 在 chenyu.cn 控制台「API 服务」页创建
         id: 'chenyu_video',

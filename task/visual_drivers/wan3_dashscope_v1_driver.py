@@ -42,17 +42,29 @@ class Wan3DashscopeV1Driver(BaseVideoDriver):
         super().__init__(driver_name=driver_name, driver_type=driver_type)
 
         # 加载配置（复用 LLM 配置的阿里云百炼 API Key）
-        self._api_key = get_dynamic_config_value("llm", "qwen", "api_key", default="")
+        self._api_key = self._load_api_key()
         self._timeout = get_dynamic_config_value("timeout", "request_timeout", default=30)
 
         self._config = get_config()
-        self._workspace_id, self._region = self._resolve_workspace()
-        self._base_url = f"https://{self._workspace_id}.{self._region}.maas.aliyuncs.com/api/v1"
+        self._base_url = self._resolve_base_url()
 
-        self._validate_required({
+        self._validate_required(self._required_config())
+
+    def _load_api_key(self) -> str:
+        """读取 API Key（子类可覆盖以更换密钥来源，如 AutoDL 转发驱动复用 autodl.api_key）"""
+        return get_dynamic_config_value("llm", "qwen", "api_key", default="")
+
+    def _resolve_base_url(self) -> str:
+        """解析 API 基础地址（子类可覆盖为网关转发地址）"""
+        self._workspace_id, self._region = self._resolve_workspace()
+        return f"https://{self._workspace_id}.{self._region}.maas.aliyuncs.com/api/v1"
+
+    def _required_config(self) -> Dict[str, str]:
+        """必需配置校验项（子类可覆盖，如 AutoDL 转发驱动只校验 autodl.api_key）"""
+        return {
             "DashScope API Key": self._api_key,
             "百炼业务空间ID（可配置 wan3.workspace_id，或把 llm.qwen.base_url 填为密钥弹窗中的 API Host 自动解析）": self._workspace_id,
-        })
+        }
 
     def _get_task_mode(self) -> str:
         if self.TASK_MODE != "i2v":

@@ -1460,6 +1460,62 @@ def register_all_drivers():
     except ImportError as e:
         logger.warning(f"Failed to import Wan3VideoPrimeDashscopeT2VV1Driver: {e}")
 
+    # Wan3.0 AutoDL.Art 转发驱动注册（复用 autodl.api_key，协议同 DashScope 版）
+    try:
+        from .wan3_autodl_v1_driver import Wan3AutodlV1Driver
+        VideoDriverFactory.register_driver(
+            DriverImplementation.WAN3_VIDEO_AUTODL_V1,
+            Wan3AutodlV1Driver
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import Wan3AutodlV1Driver: {e}")
+
+    try:
+        from .wan3_autodl_v1_driver import Wan3AutodlR2VV1Driver
+        VideoDriverFactory.register_driver(
+            DriverImplementation.WAN3_VIDEO_AUTODL_R2V_V1,
+            Wan3AutodlR2VV1Driver
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import Wan3AutodlR2VV1Driver: {e}")
+
+    try:
+        from .wan3_autodl_v1_driver import Wan3AutodlT2VV1Driver
+        VideoDriverFactory.register_driver(
+            DriverImplementation.WAN3_VIDEO_AUTODL_T2V_V1,
+            Wan3AutodlT2VV1Driver
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import Wan3AutodlT2VV1Driver: {e}")
+
+    # Wan3.0 AutoDL.Art 转发 高速版（wan3.0-video-prime，与标准版同密钥/同端点）
+    try:
+        from .wan3_autodl_v1_driver import Wan3VideoPrimeAutodlV1Driver
+        VideoDriverFactory.register_driver(
+            DriverImplementation.WAN3_VIDEO_PRIME_AUTODL_V1,
+            Wan3VideoPrimeAutodlV1Driver
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import Wan3VideoPrimeAutodlV1Driver: {e}")
+
+    try:
+        from .wan3_autodl_v1_driver import Wan3VideoPrimeAutodlR2VV1Driver
+        VideoDriverFactory.register_driver(
+            DriverImplementation.WAN3_VIDEO_PRIME_AUTODL_R2V_V1,
+            Wan3VideoPrimeAutodlR2VV1Driver
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import Wan3VideoPrimeAutodlR2VV1Driver: {e}")
+
+    try:
+        from .wan3_autodl_v1_driver import Wan3VideoPrimeAutodlT2VV1Driver
+        VideoDriverFactory.register_driver(
+            DriverImplementation.WAN3_VIDEO_PRIME_AUTODL_T2V_V1,
+            Wan3VideoPrimeAutodlT2VV1Driver
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import Wan3VideoPrimeAutodlT2VV1Driver: {e}")
+
     try:
         from .happywan_dashscope_v1_driver import (
             HappyWanDashscopeV1Driver,

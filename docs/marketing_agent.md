@@ -445,6 +445,14 @@ Agent 模式下，如果用户没有在本轮偏好、历史对话或明确指�
 
 直连视频模式不提供 auto 选项：`videoImageModeDisplay` 计算属性在 `selectedType !== 'agent'` 且状态为 `auto` 时按素材形态显示落定后的具体模式，`/api/ai-app-run-image` 提交时经 `resolveConcreteVideoImageMode()` 落定具体值（避免接口层 422）；算力预估 context 同口径（2 张图按 `first_last_with_tail` 保守预估）。URL 参数 `?video_mode=auto` 合法（用于灵感页跳转智能体模式）。
 
+**直连模式模型列表按落定模式过滤（2026-12-16 修复，事故会话 `866fb904`）**：此前 `currentModels` 在 `auto` 状态下一律展示全部图生视频模型（为智能体模式大模型判定设计），但直连提交会把 `auto` 落定为具体 `image_mode`，导致用户选中「万相3.0 (参考生)」（task 41，仅支持 `multi_reference`）后，提交却带 `first_last_frame`，后端 `validate_model` 抛出 `MODEL_INPUT_UNSUPPORTED`「模型 万相3.0 (参考生) 不支持首帧/首尾帧输入」。修复后：
+- `currentModels` 在直连模式（`selectedType !== 'agent'`）且状态为 `auto` 时，先经 `resolveConcreteVideoImageMode()` 落定，再按落定模式过滤模型列表（与 `videoImageModeDisplay`、提交逻辑口径一致）；智能体模式 `auto` 仍展示全部模型。
+- 新增 `watch(currentModels)` 兜底：直连视频模式下，若当前选中模型被过滤（典型场景为 Agent 模式残留的「参考生」模型切到直连首帧后不在列表中），自动切换到列表首个兼容模型，避免 `selectedVideoModelKey` 残留导致 `task_id` 与 `image_mode` 不匹配。
+
+**直连视频模式生成模式选择器始终可见（2026-12-16 需求）**：此前工具栏「生成方式」选择器（`showVideoModeBtn`）要求 `hasMedia`（有图片）才显示，直连视频模式下看不到「首尾帧/多图参考」切换入口。调整后：
+- `showVideoModeBtn`：直连视频模式（`selectedType === 'video'`）下始终显示生成模式选择器（二选一，不含 auto），不再要求 `hasMedia`；智能体模式保持有媒体才显示（含 auto 智能适配项）。
+- 新增 `watch(selectedType)`：切入直连视频模式时，把 `videoImageMode` 从 `auto`（智能体模式默认值）经 `resolveConcreteVideoImageMode()` 落定为具体模式，与「首尾帧/多图参考」二选一 UI 语义一致，避免 `auto` 残留到提交/偏好同步环节；切回智能体模式不强制改回 `auto`（保留用户选择）。
+
 ### 素材输出语言（output_language）
 
 自定义设置面板提供「输出语言」下拉，控制生成素材中呈现给观众的文字与口播语言（图片中的海报文案/招牌/包装文字、视频口播旁白/字幕、数字人播报文案、营销文案交付物）。选项：`自动（跟随界面语言）` / `中文` / `English` / `日本語` / `한국어` / `Español` / `自定义…`（自由输入，≤50 字符），选择持久化在 localStorage（`marketing_output_language` / `marketing_output_language_custom`）。

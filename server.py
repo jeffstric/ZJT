@@ -585,23 +585,8 @@ def _get_processed_html(file_path: str) -> bytes:
     if "</head>" in content:
         content = content.replace("</head>", branding_inject + "</head>", 1)
 
-    # 检查是否启用了缓存失效功能
+    # 注入版本号到 JS 变量，用于 i18n JSON 等动态 fetch 的缓存失效
     if CACHE_BUST_ENABLED:
-        # 匹配 <script src="..."> 和 <link ... href="..."> 中引用的 .js 和 .css 文件
-        # 只匹配以 /js/、/css/ 或 /i18n/ 开头的本地引用
-        pattern = r'(<(?:script|link)[^>]*(?:src|href)=")(/(?:js|css|i18n)/[^"]+)(")'
-
-        def replace_with_version(match):
-            prefix = match.group(1)
-            path = match.group(2)
-            suffix = match.group(3)
-            # 如果已经有 v= 参数，先移除再添加新的
-            path = re.sub(r'\?v=[^"\']*', '', path)
-            return f'{prefix}{path}?v={STATIC_VERSION}{suffix}'
-
-        content = re.sub(pattern, replace_with_version, content)
-
-        # 注入版本号到 JS 变量，用于 i18n JSON 等动态 fetch 的缓存失效
         content = content.replace(
             "window.__STATIC_VERSION = window.__STATIC_VERSION || '';",
             f"window.__STATIC_VERSION = window.__STATIC_VERSION || '{STATIC_VERSION}';"
