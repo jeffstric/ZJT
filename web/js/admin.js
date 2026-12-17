@@ -640,6 +640,29 @@ const PROVIDER_DEFINITIONS = [
         configKeyMap: { api_key: 'autodl_pro.api_key', base_url: 'autodl_pro.base_url' },
         testEndpoint: null
     },
+    {
+        // 智剧一键通（任务式托管 API：提交 + 轮询；H3 参考生 / 首尾帧 / 首帧参考混合 /
+        // 视频人物替换）。形态对齐「智剧通API」：卡片**只暴露密钥**，base_url 仅在
+        // config.example.yml / config_*.base.yml（或「系统配置」）配置，后台不暴露。
+        // 契约见仓库根目录《对外接口文档-智剧一键通H3视频接口.md》（第三方供应商实现）。
+        id: 'yijiantong',
+        nameKey: 'provider_yijiantong_name',
+        descKey: 'provider_yijiantong_desc',
+        category: 'multimedia',
+        icon: '⚡',
+        docUrl: null,
+        lazyRecommended: false,
+        displayOrder: 28,
+        baseName: 'yijiantong',
+        isOfficialAPI: false,
+        impactsKey: 'provider_yijiantong_impacts',
+        fields: [
+            { id: 'api_key', labelKey: 'field_api_key_label', type: 'text', placeholderKey: 'field_api_key_placeholder_yijiantong', required: true, helpTextKey: 'field_api_key_help_yijiantong' }
+        ],
+        // base_url 不在快速配置管理：仅配置文件 / 「系统配置」可改（yijiantong.base_url）
+        configKeyMap: { api_key: 'yijiantong.api_key' },
+        testEndpoint: null
+    },
 
     // ===== 其他推荐服务 =====
     {

@@ -129,6 +129,12 @@ autodl_pro:
   idle_shutdown_minutes: "10"
   min_balance_yuan: "2.0"
 
+# 智剧一键通（H3 参考生 / 首尾帧 / 首帧参考混合 / 视频人物替换；任务式托管 API：提交 + 轮询）
+# 密钥在管理后台「快速配置 → 智剧一键通」填写；base_url 供应商就绪后填写（留空则提交阶段明确报错）
+yijiantong:
+  api_key: ""
+  base_url: ""
+
 # 优云智算（Compshare，UCloud 旗下 GPU 云）自托管 ComfyUI（H3 四工作流，固定实例按需开关机，空闲自动关机停费）
 # 凭据获取：控制台「账户中心 → API 密钥」创建 AccessKey ID/Secret（非裸 token；平台 api.compshare.cn）
 compshare:

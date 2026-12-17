@@ -1203,6 +1203,34 @@ def register_all_drivers():
         logger.warning(f"Failed to import MinimaxH3I2vAutodlProV1Driver: {e}")
 
     try:
+        from .minimax_h3_yijiantong_v1_driver import (
+            MinimaxH3CharReplaceYijiantongV1Driver,
+            MinimaxH3I2vYijiantongV1Driver,
+            MinimaxH3KeyframeRefYijiantongV1Driver,
+            MinimaxH3ReferenceYijiantongV1Driver,
+        )
+        # 注册 MiniMax H3 智剧一键通四能力（任务式托管 API：提交 + 轮询，无实例池；
+        # 素材逻辑复用仙宫云子类，仅传输层不同）
+        VideoDriverFactory.register_driver(
+            DriverImplementation.MINIMAX_H3_REFERENCE_YIJIANTONG_V1,
+            MinimaxH3ReferenceYijiantongV1Driver,
+        )
+        VideoDriverFactory.register_driver(
+            DriverImplementation.MINIMAX_H3_I2V_YIJIANTONG_V1,
+            MinimaxH3I2vYijiantongV1Driver,
+        )
+        VideoDriverFactory.register_driver(
+            DriverImplementation.MINIMAX_H3_KEYFRAME_REF_YIJIANTONG_V1,
+            MinimaxH3KeyframeRefYijiantongV1Driver,
+        )
+        VideoDriverFactory.register_driver(
+            DriverImplementation.MINIMAX_H3_CHAR_REPLACE_YIJIANTONG_V1,
+            MinimaxH3CharReplaceYijiantongV1Driver,
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import MinimaxH3*YijiantongV1Driver: {e}")
+
+    try:
         from .video_watermark_runninghub_v1_driver import VideoWatermarkRunninghubV1Driver
         VideoDriverFactory.register_driver(
             DriverImplementation.VIDEO_WATERMARK_RUNNINGHUB_V1,
