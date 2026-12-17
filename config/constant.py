@@ -1747,7 +1747,7 @@ RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT = 30
 # ==================== AutoDL.Art 阿里云万相3.0 转发 ====================
 # AutoDL 将阿里云百炼万相3.0 API 透明转发到固定端点（无需业务空间 ID），
 # 协议与 DashScope 版完全一致（X-DashScope-Async 异步 + output.task_id 轮询），
-# 仅 base_url 与密钥来源（autodl.api_key）不同。路径拼接复用父类：
+# 仅 base_url 与密钥来源（autodl_cheap.api_key）不同。路径拼接复用父类：
 # 提交 = base + /services/aigc/video-generation/video-synthesis
 # 查询 = base + /tasks/{task_id}
 AUTODL_ALIYUN_WAN3_API_BASE = "https://www.autodl.art/api/v1/ali/api/v1"

@@ -52,12 +52,12 @@ function makeAdmin() {
 }
 
 describe('Autodl特惠广场 快速配置', () => {
-    it('在多媒体分类提供独立选项且使用独立配置键 autodl_wan3.api_key', () => {
+    it('在多媒体分类提供独立选项且使用独立配置键 autodl_cheap.api_key', () => {
         const provider = providerDefinitions.find(p => p.id === 'autodl_wan3_video');
         expect(provider).toBeDefined();
         expect(provider.category).toBe('multimedia');
-        expect(provider.baseName).toBe('autodl_wan3');
-        expect(provider.configKeyMap).toEqual({ api_key: 'autodl_wan3.api_key' });
+        expect(provider.baseName).toBe('autodl_cheap');
+        expect(provider.configKeyMap).toEqual({ api_key: 'autodl_cheap.api_key' });
         expect(JSON.stringify(provider.configKeyMap)).not.toContain('autodl_pro');
 
         const admin = makeAdmin();
@@ -71,21 +71,21 @@ describe('Autodl特惠广场 快速配置', () => {
         const cards = appOptions.computed.selectedProvidersDetail.call(admin);
         expect(cards.map(p => p.id)).toEqual(['autodl_video', 'autodl_wan3_video']);
         const wan3Card = cards.find(p => p.id === 'autodl_wan3_video');
-        expect(wan3Card.configKeyMap).toEqual({ api_key: 'autodl_wan3.api_key' });
+        expect(wan3Card.configKeyMap).toEqual({ api_key: 'autodl_cheap.api_key' });
     });
 
-    it('autodl.api_key 只映射 H3 入口，autodl_wan3.api_key 映射特惠广场入口', () => {
+    it('autodl.api_key 只映射 H3 入口，autodl_cheap.api_key 映射特惠广场入口', () => {
         expect(configKeyMappings['autodl.api_key']).toEqual([
             { providerId: 'autodl_video', fieldId: 'api_key' },
         ]);
-        expect(configKeyMappings['autodl_wan3.api_key']).toEqual([
+        expect(configKeyMappings['autodl_cheap.api_key']).toEqual([
             { providerId: 'autodl_wan3_video', fieldId: 'api_key' },
         ]);
-        expect(configKeyMappings['autodl_wan3.api_key']
+        expect(configKeyMappings['autodl_cheap.api_key']
             .some(({ providerId }) => providerId === 'autodl_pro_video')).toBe(false);
     });
 
-    it('从 Autodl特惠广场 入口保存只写独立的 autodl_wan3.api_key', async () => {
+    it('从 Autodl特惠广场 入口保存只写独立的 autodl_cheap.api_key', async () => {
         const admin = makeAdmin();
         admin.quickConfigModal.selectedProviderIds = ['autodl_wan3_video'];
         admin.quickConfigModal.providerFormData.autodl_wan3_video = { api_key: 'new-token' };
@@ -100,7 +100,7 @@ describe('Autodl特惠广场 快速配置', () => {
 
         expect(put).toHaveBeenCalledWith(
             '/api/admin/config/batch',
-            { configs: [{ key: 'autodl_wan3.api_key', value: 'new-token' }] },
+            { configs: [{ key: 'autodl_cheap.api_key', value: 'new-token' }] },
             { headers: { Authorization: 'Bearer test-token' } },
         );
     });

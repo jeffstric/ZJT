@@ -621,11 +621,11 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'quick_config': True
     },
 
-    # ==================== AutoDL.Art 配置（H3 工作流 / Autodl特惠广场万相转发，两套独立密钥） ====================
+    # ==================== AutoDL.Art 配置（H3 ComfyUI 工作流 / Autodl特惠广场，两套独立密钥） ====================
     {
         'key': 'autodl.api_key',
         'value_type': 'string',
-        'description': 'AutoDL.Art API Token（MiniMax H3 ComfyUI 工作流专用；获取：autodl.art 令牌管理 https://www.autodl.art/large-model/tokens，分组必须选 ComfyUI，非 AutoDL Pro）。Autodl特惠广场（万相3.0 转发）使用独立密钥 autodl_wan3.api_key，仅在其留空时兼容回落本项',
+        'description': 'AutoDL.Art ComfyUI API Token（MiniMax H3 ComfyUI 工作流专用；获取：autodl.art 令牌管理 https://www.autodl.art/large-model/tokens，分组必须选 ComfyUI，非 AutoDL Pro）',
         'editable': True,
         'is_sensitive': True,
         'quick_config': True,
@@ -640,11 +640,11 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'quick_config': True
     },
 
-    # ==================== Autodl特惠广场密钥（万相3.0 转发，独立于 H3 工作流） ====================
+    # ==================== Autodl特惠广场通用密钥（当前用于万相3.0，独立于 H3 ComfyUI 工作流） ====================
     {
-        'key': 'autodl_wan3.api_key',
+        'key': 'autodl_cheap.api_key',
         'value_type': 'string',
-        'description': 'Autodl特惠广场 API Token（AutoDL.Art 万相3.0 转发专用，与 H3 工作流的 autodl.api_key 相互独立；获取：autodl.art 令牌管理 https://www.autodl.art/large-model/tokens，非 AutoDL Pro）。留空时兼容回落 autodl.api_key',
+        'description': 'Autodl特惠广场通用 API Token（当前供 AutoDL.Art 万相3.0 转发使用，与 H3 ComfyUI 工作流的 autodl.api_key 相互独立；获取：autodl.art 令牌管理 https://www.autodl.art/large-model/tokens，非 AutoDL Pro）',
         'editable': True,
         'is_sensitive': True,
         'quick_config': True,

@@ -1488,7 +1488,7 @@ def register_all_drivers():
     except ImportError as e:
         logger.warning(f"Failed to import Wan3VideoPrimeDashscopeT2VV1Driver: {e}")
 
-    # Wan3.0 AutoDL.Art 转发驱动注册（复用 autodl.api_key，协议同 DashScope 版）
+    # Wan3.0 AutoDL.Art 转发驱动注册（使用 autodl_cheap.api_key，协议同 DashScope 版）
     try:
         from .wan3_autodl_v1_driver import Wan3AutodlV1Driver
         VideoDriverFactory.register_driver(

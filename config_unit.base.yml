@@ -154,8 +154,8 @@ autodl:
   api_key: "unittest"
   base_url: "https://autodl.art"
 
-# Autodl特惠广场（AutoDL.Art 万相3.0 转发）：独立 Token，留空兼容回落 autodl.api_key
-autodl_wan3:
+# Autodl特惠广场通用 Token（当前用于万相3.0 转发），与 ComfyUI 工作流密钥独立
+autodl_cheap:
   api_key: "unittest"
 
 # 晨羽智云（chenyu.cn）工作流 API
