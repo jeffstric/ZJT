@@ -122,6 +122,7 @@
 
 时间轴工具栏「导出视频」→ 确认弹窗 → POST 建 job 立即返回 job_id → 前端 2s 轮询
 `GET /api/export_timeline_video/job/{id}`（阶段：下载素材→渲染中→上传→完成/失败）→ 自动下载。
+弹窗仅保留底部「关闭」按钮，导出开始前、进行中及结束后均可关闭；任务提交后关闭弹窗不会取消后台导出与进度轮询。
 
 - **服务**：`services/timeline_video_service.py`（同步函数纪律：API 层 `asyncio.to_thread` + `wait_for(TimelineVideoExportConstants.FFMPEG_TIMEOUT_SECONDS=1800)`）
 - **合成模型**：一条 24fps 黑底画布（`TimelineVideoExportConstants.OUTPUT_FPS`），每段视频
