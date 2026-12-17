@@ -644,7 +644,7 @@ class ImplementationConfig:
     # 实现方与任务类型同供应商）。跨供应商挂载的实现方必须显式标注（如 H3 任务类型下的
     # AutoDL 实现方标 autodl），供运行时供应商判定使用（见 is_runninghub_implementation）
     provider: Optional[str] = None
-    required_config_keys: List[str] = field(default_factory=list)  # 依赖的动态配置键，全部存在且有值时才算配置完整
+    required_config_keys: List[str] = field(default_factory=list)  # 依赖的动态配置键，全部存在且有值时才算配置完整；单项内可用 `|` 声明备选键（任一有值即通过，用于独立密钥+兼容回落）
     supported_video_resolutions: List[Dict[str, Any]] = field(default_factory=list)  # 视频分辨率选项
     default_video_resolution: str = ''  # 默认视频分辨率 value
     # 实现方级时长档位（空 = 跟随任务级 supported_durations）。
@@ -1912,7 +1912,7 @@ class DriverImplementation:
     WAN3_VIDEO_PRIME_DASHSCOPE_V1 = 'wan3_video_prime_dashscope_v1'
     WAN3_VIDEO_PRIME_DASHSCOPE_R2V_V1 = 'wan3_video_prime_dashscope_r2v_v1'
     WAN3_VIDEO_PRIME_DASHSCOPE_T2V_V1 = 'wan3_video_prime_dashscope_t2v_v1'
-    # Wan3.0 AutoDL.Art 转发（协议同 DashScope，复用 autodl.api_key）
+    # Wan3.0 AutoDL.Art 转发（协议同 DashScope，使用 autodl_cheap.api_key）
     WAN3_VIDEO_AUTODL_V1 = 'wan3_video_autodl_v1'
     WAN3_VIDEO_AUTODL_R2V_V1 = 'wan3_video_autodl_r2v_v1'
     WAN3_VIDEO_AUTODL_T2V_V1 = 'wan3_video_autodl_t2v_v1'
@@ -6271,20 +6271,21 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         default_video_resolution=VideoResolution.P1080
     ),
 
-    # ==================== Wan3.0 AutoDL.Art 转发 ====================
-    # AutoDL 将百炼万相3.0 API 透明转发到固定端点，协议与 DashScope 版一致，
-    # 复用 autodl.api_key（非 AutoDL Pro）。算力暂按百炼标准版配置，
-    # 若 AutoDL 对万相转发有加价需另行调整（官网未公开加价比例）。
+    # ==================== Wan3.0 AutoDL.Art 转发（Autodl特惠广场） ====================
+    # AutoDL 将百炼万相3.0 API 透明转发到固定端点，协议与 DashScope 版一致。
+    # 使用特惠广场通用密钥 autodl_cheap.api_key（非 AutoDL Pro），与 ComfyUI 密钥完全独立；
+    # required_config_keys 仅声明该键，不允许回落到 autodl.api_key。
+    # 算力暂按百炼标准版配置，若 AutoDL 对万相转发有加价需另行调整（官网未公开加价比例）。
     ImplementationConfig(
         name='wan3_video_autodl_v1',
-        display_name='模型广场特惠',
+        display_name='Autodl特惠广场',
         driver_class='Wan3AutodlV1Driver',
         default_computing_power={2: 34, 3: 51, 5: 85, 8: 136, 10: 170, 15: 255, 20: 340, 25: 425, 30: 510},
         enabled=True,
         description='AutoDL.Art 转发 万相3.0 图生视频接口（标准版）',
         sort_order=3.0,
         provider=TaskProvider.AUTODL,
-        required_config_keys=['autodl.api_key'],
+        required_config_keys=['autodl_cheap.api_key'],
         supported_video_resolutions=[
             {'value': VideoResolution.P480, 'label': VideoResolution.P480},
             {'value': VideoResolution.P720, 'label': VideoResolution.P720},
@@ -6294,14 +6295,14 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
     ),
     ImplementationConfig(
         name='wan3_video_autodl_r2v_v1',
-        display_name='模型广场特惠',
+        display_name='Autodl特惠广场',
         driver_class='Wan3AutodlR2VV1Driver',
         default_computing_power={2: 34, 3: 51, 5: 85, 8: 136, 10: 170, 15: 255, 20: 340, 25: 425, 30: 510},
         enabled=True,
         description='AutoDL.Art 转发 万相3.0 参考生视频接口（标准版）',
         sort_order=3.0,
         provider=TaskProvider.AUTODL,
-        required_config_keys=['autodl.api_key'],
+        required_config_keys=['autodl_cheap.api_key'],
         supported_video_resolutions=[
             {'value': VideoResolution.P480, 'label': VideoResolution.P480},
             {'value': VideoResolution.P720, 'label': VideoResolution.P720},
@@ -6311,14 +6312,14 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
     ),
     ImplementationConfig(
         name='wan3_video_autodl_t2v_v1',
-        display_name='模型广场特惠',
+        display_name='Autodl特惠广场',
         driver_class='Wan3AutodlT2VV1Driver',
         default_computing_power={2: 34, 3: 51, 5: 85, 8: 136, 10: 170, 15: 255, 20: 340, 25: 425, 30: 510},
         enabled=True,
         description='AutoDL.Art 转发 万相3.0 文生视频接口（标准版）',
         sort_order=3.0,
         provider=TaskProvider.AUTODL,
-        required_config_keys=['autodl.api_key'],
+        required_config_keys=['autodl_cheap.api_key'],
         supported_video_resolutions=[
             {'value': VideoResolution.P480, 'label': VideoResolution.P480},
             {'value': VideoResolution.P720, 'label': VideoResolution.P720},
@@ -6328,18 +6329,18 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
     ),
 
     # Wan3.0 AutoDL.Art 转发 高速版（wan3.0-video-prime）
-    # 与标准版共用 autodl.api_key 与固定转发端点，仅模型名不同；
+    # 与标准版共用 autodl_cheap.api_key 与固定转发端点，仅模型名不同；
     # 算力对齐百炼 prime 档，若 AutoDL 对 prime 转发加价需另行调整。
     ImplementationConfig(
         name='wan3_video_prime_autodl_v1',
-        display_name='模型广场特惠',
+        display_name='Autodl特惠广场',
         driver_class='Wan3VideoPrimeAutodlV1Driver',
         default_computing_power={2: 50, 3: 75, 5: 125, 8: 200, 10: 250, 15: 375, 20: 500, 25: 625, 30: 750},
         enabled=True,
         description='AutoDL.Art 转发 万相3.0 图生视频接口（高速版）',
         sort_order=4.0,
         provider=TaskProvider.AUTODL,
-        required_config_keys=['autodl.api_key'],
+        required_config_keys=['autodl_cheap.api_key'],
         supported_video_resolutions=[
             {'value': VideoResolution.P480, 'label': VideoResolution.P480},
             {'value': VideoResolution.P720, 'label': VideoResolution.P720},
@@ -6349,14 +6350,14 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
     ),
     ImplementationConfig(
         name='wan3_video_prime_autodl_r2v_v1',
-        display_name='模型广场特惠',
+        display_name='Autodl特惠广场',
         driver_class='Wan3VideoPrimeAutodlR2VV1Driver',
         default_computing_power={2: 50, 3: 75, 5: 125, 8: 200, 10: 250, 15: 375, 20: 500, 25: 625, 30: 750},
         enabled=True,
         description='AutoDL.Art 转发 万相3.0 参考生视频接口（高速版）',
         sort_order=4.0,
         provider=TaskProvider.AUTODL,
-        required_config_keys=['autodl.api_key'],
+        required_config_keys=['autodl_cheap.api_key'],
         supported_video_resolutions=[
             {'value': VideoResolution.P480, 'label': VideoResolution.P480},
             {'value': VideoResolution.P720, 'label': VideoResolution.P720},
@@ -6366,14 +6367,14 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
     ),
     ImplementationConfig(
         name='wan3_video_prime_autodl_t2v_v1',
-        display_name='模型广场特惠',
+        display_name='Autodl特惠广场',
         driver_class='Wan3VideoPrimeAutodlT2VV1Driver',
         default_computing_power={2: 50, 3: 75, 5: 125, 8: 200, 10: 250, 15: 375, 20: 500, 25: 625, 30: 750},
         enabled=True,
         description='AutoDL.Art 转发 万相3.0 文生视频接口（高速版）',
         sort_order=4.0,
         provider=TaskProvider.AUTODL,
-        required_config_keys=['autodl.api_key'],
+        required_config_keys=['autodl_cheap.api_key'],
         supported_video_resolutions=[
             {'value': VideoResolution.P480, 'label': VideoResolution.P480},
             {'value': VideoResolution.P720, 'label': VideoResolution.P720},

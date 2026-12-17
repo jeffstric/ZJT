@@ -6,7 +6,8 @@ AutoDL 将阿里云百炼万相3.0 API 透明转发到固定端点（无需业�
   查询: GET  https://www.autodl.art/api/v1/ali/api/v1/tasks/{task_id}
 协议与 DashScope 版完全一致（X-DashScope-Async 异步 + output.task_id 轮询），
 鉴权头同为 `Bearer {token}`，差异只有 base_url 与密钥来源：
-复用 AutoDL 平台配置 autodl.api_key（非 AutoDL Pro）。
+使用 AutoDL.Art 特惠广场通用密钥 autodl_cheap.api_key（非 AutoDL Pro），
+与 H3 ComfyUI 工作流的 autodl.api_key 完全独立，不可混用。
 
 本文件通过继承 Wan3Dashscope 驱动家族复用全部 payload 构建、媒体上传、
 响应校验与状态映射，仅覆盖初始化的密钥来源与地址解析。
@@ -26,6 +27,11 @@ from .wan3_dashscope_v1_driver import (
 )
 
 
+def _load_autodl_cheap_api_key() -> str:
+    """读取 AutoDL.Art 特惠广场通用 Token（当前用于万相3.0）"""
+    return get_dynamic_config_value("autodl_cheap", "api_key", default="")
+
+
 class Wan3AutodlV1Driver(Wan3DashscopeV1Driver):
     """
     Wan3.0 图生视频驱动（AutoDL.Art 转发，标准版 wan3.0-video）
@@ -36,8 +42,8 @@ class Wan3AutodlV1Driver(Wan3DashscopeV1Driver):
         super().__init__(driver_name="wan3_video_autodl_v1", driver_type=40)
 
     def _load_api_key(self) -> str:
-        """AutoDL 转发驱动：复用 AutoDL 平台 Token（非 AutoDL Pro）"""
-        return get_dynamic_config_value("autodl", "api_key", default="")
+        """读取特惠广场通用 Token（autodl_cheap.api_key）"""
+        return _load_autodl_cheap_api_key()
 
     def _resolve_base_url(self) -> str:
         """AutoDL 固定转发端点，无需业务空间 ID / 地域解析"""
@@ -45,7 +51,7 @@ class Wan3AutodlV1Driver(Wan3DashscopeV1Driver):
 
     def _required_config(self) -> Dict[str, str]:
         return {
-            "AutoDL.Art API Token": self._api_key,
+            "Autodl特惠广场 Token": self._api_key,
         }
 
 
@@ -62,14 +68,14 @@ class Wan3AutodlR2VV1Driver(Wan3DashscopeR2VV1Driver):
         )
 
     def _load_api_key(self) -> str:
-        return get_dynamic_config_value("autodl", "api_key", default="")
+        return _load_autodl_cheap_api_key()
 
     def _resolve_base_url(self) -> str:
         return AUTODL_ALIYUN_WAN3_API_BASE
 
     def _required_config(self) -> Dict[str, str]:
         return {
-            "AutoDL.Art API Token": self._api_key,
+            "Autodl特惠广场 Token": self._api_key,
         }
 
 
@@ -86,20 +92,20 @@ class Wan3AutodlT2VV1Driver(Wan3DashscopeT2VV1Driver):
         )
 
     def _load_api_key(self) -> str:
-        return get_dynamic_config_value("autodl", "api_key", default="")
+        return _load_autodl_cheap_api_key()
 
     def _resolve_base_url(self) -> str:
         return AUTODL_ALIYUN_WAN3_API_BASE
 
     def _required_config(self) -> Dict[str, str]:
         return {
-            "AutoDL.Art API Token": self._api_key,
+            "Autodl特惠广场 Token": self._api_key,
         }
 
 
 # ==================== Wan3.0 高速版（wan3.0-video-prime）====================
-# 继承标准版 AutoDL 驱动，复用 autodl.api_key 与固定转发端点，
-# 仅覆盖模型名与 driver_name，与百炼 prime 的扩展方式一致。
+# 继承标准版 AutoDL 驱动，复用特惠广场通用密钥 autodl_cheap.api_key
+# 与固定转发端点，仅覆盖模型名与 driver_name，与百炼 prime 的扩展方式一致。
 # __init__ 直调基类 Wan3DashscopeV1Driver，保证 logger 名称与 driver_name 一致。
 
 
