@@ -27,7 +27,7 @@ from .wan3_dashscope_v1_driver import (
 )
 
 
-def _load_wan3_autodl_api_key() -> str:
+def _load_autodl_cheap_api_key() -> str:
     """读取 AutoDL.Art 特惠广场通用 Token（当前用于万相3.0）"""
     return get_dynamic_config_value("autodl_cheap", "api_key", default="")
 
@@ -43,7 +43,7 @@ class Wan3AutodlV1Driver(Wan3DashscopeV1Driver):
 
     def _load_api_key(self) -> str:
         """读取特惠广场通用 Token（autodl_cheap.api_key）"""
-        return _load_wan3_autodl_api_key()
+        return _load_autodl_cheap_api_key()
 
     def _resolve_base_url(self) -> str:
         """AutoDL 固定转发端点，无需业务空间 ID / 地域解析"""
@@ -68,7 +68,7 @@ class Wan3AutodlR2VV1Driver(Wan3DashscopeR2VV1Driver):
         )
 
     def _load_api_key(self) -> str:
-        return _load_wan3_autodl_api_key()
+        return _load_autodl_cheap_api_key()
 
     def _resolve_base_url(self) -> str:
         return AUTODL_ALIYUN_WAN3_API_BASE
@@ -92,7 +92,7 @@ class Wan3AutodlT2VV1Driver(Wan3DashscopeT2VV1Driver):
         )
 
     def _load_api_key(self) -> str:
-        return _load_wan3_autodl_api_key()
+        return _load_autodl_cheap_api_key()
 
     def _resolve_base_url(self) -> str:
         return AUTODL_ALIYUN_WAN3_API_BASE
