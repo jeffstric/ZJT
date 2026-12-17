@@ -36,6 +36,8 @@ from config.unified_config import (
 # 小于阈值的值视为已经是秒（单测里的 30、同步接口的 300/600）。
 HTTP_REQUEST_TIMEOUT_MS_THRESHOLD = 1000
 HTTP_REQUEST_TIMEOUT_DEFAULT_SECONDS = 30
+# HTTP 非 2xx 响应附加到异常详情时的最大字符数，避免大型 base64/HTML 响应撑爆日志与任务记录。
+UPSTREAM_HTTP_ERROR_DETAIL_MAX_CHARS = 2000
 
 
 def coerce_http_timeout_seconds(value, default=None) -> float:
