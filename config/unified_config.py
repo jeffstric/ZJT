@@ -1227,8 +1227,11 @@ class UnifiedTaskConfig:
                     'power_modifiers': frontend_modifiers,
                 })
 
-        # 按 sort_order 排序（排序值小的在前）
-        result.sort(key=lambda x: x.get('sort_order', 999999) or 999999)
+        # 按 sort_order 排序（排序值小的在前）。
+        # ⚠️ 必须用显式 None 判断：sort_order=0 是合法的「最高优先级」，用 `or 999999` 兜底会
+        # 因 0 是 falsy 被当成「未设置」排到最后（后台把实现方设成最高优先级后，自动选择/重试链
+        # 反而选不中它）。
+        result.sort(key=lambda x: x['sort_order'] if x.get('sort_order') is not None else 999999)
         return result
 
 
