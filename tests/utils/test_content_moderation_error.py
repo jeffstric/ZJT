@@ -162,6 +162,53 @@ class TestBuildSubmitErrorFromHttpException:
     def test_missing_response_body_returns_none(self):
         assert build_submit_error_from_http_exception(self._FakeHttpError(None)) is None
 
+    def test_nested_autodl_moderation_body_returns_user_error(self):
+        result = build_submit_error_from_http_exception(
+            self._FakeHttpError({
+                "error": {
+                    "message": "Your input contains content restricted by our safety guidelines.",
+                    "type": "api_error",
+                    "code": "sensitive_words_detected",
+                },
+                "request_id": "req-wan3-1",
+            })
+        )
+        assert result is not None
+        assert result["error_type"] == "USER"
+        assert result["error_code"] == "sensitive_words_detected"
+        assert result["error"].startswith("内容审核未通过")
+        assert "request_id: req-wan3-1" in result["error_detail"]
+
+    def test_non_moderation_400_opt_in_returns_business_error(self):
+        error = self._FakeHttpError({"code": "InvalidParameter", "message": "duration 不合法"})
+        error.response = type("Response", (), {"status_code": 400})()
+
+        result = build_submit_error_from_http_exception(
+            error,
+            driver_label="任务提交失败",
+            include_business_errors=True,
+        )
+
+        assert result is not None
+        assert result["error_type"] == "USER"
+        assert "[InvalidParameter] duration 不合法" in result["error"]
+
+    def test_non_moderation_500_remains_system_fallback(self):
+        error = self._FakeHttpError({"code": "InternalError", "message": "upstream failed"})
+        error.response = type("Response", (), {"status_code": 500})()
+        assert build_submit_error_from_http_exception(
+            error,
+            include_business_errors=True,
+        ) is None
+
+    def test_empty_400_error_payload_remains_system_fallback(self):
+        error = self._FakeHttpError({"request_id": "r1"})
+        error.response = type("Response", (), {"status_code": 400})()
+        assert build_submit_error_from_http_exception(
+            error,
+            include_business_errors=True,
+        ) is None
+
 
 class TestGeminiCustomerLogPatterns:
     def test_image_safety(self):

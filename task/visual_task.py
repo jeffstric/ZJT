@@ -259,6 +259,23 @@ def _resolve_submit_failure_reason(error, error_type, error_detail=None):
 
     return "服务异常，请联系技术支持"
 
+
+def _resolve_poll_failure_reason(error, error_type, error_detail=None):
+    """轮询失败时从内部详情恢复内容审核原因，其他错误保持现有文案。"""
+    if error_type == "USER" or not error_detail:
+        return error
+
+    from utils.content_moderation_error import (
+        is_content_moderation_user_message,
+        rewrite_failure_reason_if_moderation,
+    )
+
+    rewritten = rewrite_failure_reason_if_moderation(str(error_detail))
+    if is_content_moderation_user_message(rewritten):
+        return rewritten
+    return error
+
+
 if _is_test_mode_enabled():
     logger.info("=" * 60)
     logger.info("TEST MODE ENABLED - Using mock API responses")
@@ -1000,13 +1017,18 @@ async def _check_task_status(ai_tool):
             # 兜底读取，避免真实失败原因（内容审核拒绝/GPU 异常等）丢失成"任务失败"
             error = result.get("error") or result.get("message") or "任务失败"
             error_type = result.get("error_type", "SYSTEM")
+            error_detail = result.get("error_detail", "")
+            error = _resolve_poll_failure_reason(error, error_type, error_detail)
 
             logger.error(f"Task {task_id} failed: {error} (type: {error_type})")
+            if error_detail:
+                logger.error(f"Task {task_id} failure detail: {error_detail}")
             AIToolsLogModel.log(task_id, AIToolsLogEvent.UPSTREAM_FAILED,
                                user_id=ai_tool.user_id, project_id=project_id,
                                implementation=ai_tool.implementation,
                                message=f"上游返回失败: {error}",
-                               detail={'error': error, 'error_type': error_type})
+                               detail={'error': error, 'error_type': error_type,
+                                       'error_detail': error_detail})
             return _handle_task_failure(
                 task_id, ai_tool_type, error, ai_tool.user_id, project_id=project_id,
                 allow_implementation_retry=not result.get("result_uncertain", False),

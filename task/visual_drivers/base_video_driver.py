@@ -9,7 +9,10 @@ import traceback
 from datetime import datetime
 import json
 import requests
-from config.constant import coerce_http_timeout_seconds
+from config.constant import (
+    UPSTREAM_HTTP_ERROR_DETAIL_MAX_CHARS,
+    coerce_http_timeout_seconds,
+)
 from .exceptions import DriverConfigError
 from utils.logger_config import DailyFileHandler
 
@@ -280,9 +283,9 @@ class BaseVideoDriver(ABC):
             try:
                 response.raise_for_status()
             except requests.exceptions.HTTPError as e:
-                # 4xx/5xx 时把已解析的响应体挂到异常上，便于下游识别内容审核/额度不足等业务错误
-                # （否则响应原文在此丢失，驱动只能返回笼统的“服务异常”）
-                e.response_body = result if isinstance(result, dict) else {}
+                # 保留响应体并追加到异常文本：既有驱动即使只在通用 except 中记录
+                # str(e)，也不会再把内容审核、参数错误等真实原因吞成笼统系统异常。
+                self._attach_upstream_http_error_details(e, response, result)
                 raise
             return result
 
@@ -296,6 +299,52 @@ class BaseVideoDriver(ABC):
             elif isinstance(e, requests.exceptions.ConnectionError):
                 raise ConnectionError(str(e)) from e
             raise
+
+    def _format_upstream_error_payload(self, payload: Any) -> str:
+        """序列化并截断上游错误载荷，避免大型响应进入异常文本。"""
+        if isinstance(payload, (dict, list)):
+            payload = self._truncate_base64_in_response(payload)
+            try:
+                text = json.dumps(payload, ensure_ascii=False, default=str)
+            except (TypeError, ValueError):
+                text = str(payload)
+        else:
+            text = str(payload or "")
+        text = text.strip()
+        if len(text) > UPSTREAM_HTTP_ERROR_DETAIL_MAX_CHARS:
+            return text[:UPSTREAM_HTTP_ERROR_DETAIL_MAX_CHARS] + "...[truncated]"
+        return text
+
+    def _attach_upstream_http_error_details(
+        self,
+        exc: requests.exceptions.HTTPError,
+        response: requests.Response,
+        result: Any,
+    ) -> None:
+        """把上游响应挂到 HTTPError，并让 str(exc) 携带安全截断后的详情。"""
+        try:
+            raw_text = response.text or ""
+        except Exception:
+            raw_text = ""
+        exc.response_body = result if isinstance(result, dict) else {}
+        exc.response_payload = result
+        exc.response_text = raw_text[:UPSTREAM_HTTP_ERROR_DETAIL_MAX_CHARS]
+        detail = self._format_upstream_error_payload(result or raw_text)
+        exc.upstream_error_detail = detail
+        if detail:
+            exc.args = (f"{str(exc)} | 上游响应: {detail}",) + exc.args[1:]
+
+    def _format_http_exception_detail(self, exc: Exception) -> str:
+        """供驱动通用异常分支使用；兼容测试或其他层手动挂接 response_body。"""
+        text = str(exc)
+        detail = getattr(exc, "upstream_error_detail", "")
+        if not detail:
+            body = getattr(exc, "response_body", None)
+            if isinstance(body, dict) and body:
+                detail = self._format_upstream_error_payload(body)
+        if detail and detail not in text:
+            return f"{text} | 上游响应: {detail}"
+        return text
 
     def _mask_sensitive_headers(self, headers: dict) -> dict:
         """脱敏请求头中的敏感信息"""

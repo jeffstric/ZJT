@@ -1,5 +1,8 @@
 from unittest.mock import MagicMock, patch
 
+import pytest
+import requests
+
 from task.visual_drivers.base_video_driver import BaseVideoDriver
 
 
@@ -120,3 +123,54 @@ def test_request_logs_multipart_context_form_data_and_files(mock_request, mock_a
     assert "Form Data: {'size': '1024x1536', 'api_key': 'secr***alue'}" in logged
     assert "Files: [{'field': 'image', 'filename': 'input.png', 'content_type': 'image/png', 'size_bytes': 11}]" in logged
     assert "request_context" not in mock_request.call_args.kwargs
+
+
+@patch("task.visual_drivers.base_video_driver.api_logger")
+@patch("task.visual_drivers.base_video_driver.requests.request")
+def test_request_http_error_preserves_sanitized_upstream_body(mock_request, mock_api_logger):
+    driver = DummyVideoDriver()
+    body = {
+        "error": {
+            "code": "sensitive_words_detected",
+            "message": "blocked by safety guidelines",
+        },
+        "b64_json": "a" * 100,
+    }
+    response = MagicMock()
+    response.status_code = 400
+    response.headers = {"content-type": "application/json"}
+    response.json.return_value = body
+    response.text = "upstream-json"
+    response.raise_for_status.side_effect = requests.exceptions.HTTPError("400 Client Error")
+    mock_request.return_value = response
+
+    with pytest.raises(requests.exceptions.HTTPError) as exc_info:
+        driver._request("https://example.test/v1/video")
+
+    error = exc_info.value
+    assert error.response_body == body
+    assert "sensitive_words_detected" in str(error)
+    assert "blocked by safety guidelines" in str(error)
+    assert "[b64_json masked]" in str(error)
+    assert "a" * 100 not in str(error)
+
+
+@patch("task.visual_drivers.base_video_driver.api_logger")
+@patch("task.visual_drivers.base_video_driver.requests.request")
+def test_request_http_error_preserves_and_truncates_raw_body(mock_request, mock_api_logger):
+    driver = DummyVideoDriver()
+    response = MagicMock()
+    response.status_code = 502
+    response.headers = {"content-type": "text/html"}
+    response.json.side_effect = ValueError("not json")
+    response.text = "x" * 2500
+    response.raise_for_status.side_effect = requests.exceptions.HTTPError("502 Server Error")
+    mock_request.return_value = response
+
+    with pytest.raises(requests.exceptions.HTTPError) as exc_info:
+        driver._request("https://example.test/v1/video")
+
+    error = exc_info.value
+    assert error.response_body == {}
+    assert len(error.response_text) == 2000
+    assert "...[truncated]" in str(error)
