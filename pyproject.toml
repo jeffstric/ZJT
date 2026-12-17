@@ -1,6 +1,6 @@
 [project]
 name = "ZJT"
-version = "2.7.2"
+version = "2.7.3"
 requires-python = "==3.10.*"
 
 [[tool.uv.index]]

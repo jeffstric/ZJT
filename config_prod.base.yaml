@@ -105,6 +105,10 @@ autodl:
   api_key: ""
   base_url: "https://autodl.art"
 
+# Autodl特惠广场通用 Token（当前用于万相3.0 转发），与 ComfyUI 工作流密钥独立
+autodl_cheap:
+  api_key: ""
+
 # 晨羽智云（chenyu.cn）工作流 API（Minimax-H3 图生视频等）
 # API Key 获取：登录 https://www.chenyu.cn 控制台「API 服务」页创建
 chenyu:
