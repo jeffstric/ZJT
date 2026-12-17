@@ -73,6 +73,17 @@ _SUCCESS_STATES = {'SUCCEEDED', 'SUCCESS', 'COMPLETED'}
 _FAILURE_STATES = {'FAILED', 'ERROR', 'CANCELED', 'CANCELLED'}
 _RUNNING_STATES = {'QUEUED', 'PENDING', 'RUNNING', 'PROCESSING'}
 
+# 网络异常（提交/轮询共用）。基类 BaseVideoDriver._request 会把 requests 的
+# Timeout / ConnectionError 转成**内置** TimeoutError / ConnectionError 再抛，
+# 所以只捕 requests.exceptions.* 永远匹配不上（会落到外层 except：提交变 SYSTEM 不重试、
+# 查询直接判死退款）。两类都捕，兼容直接抛 requests 异常的路径。
+_NETWORK_ERRORS = (
+    ConnectionError,
+    TimeoutError,
+    requests.exceptions.Timeout,
+    requests.exceptions.ConnectionError,
+)
+
 
 class MinimaxH3YijiantongBaseDriver(BaseVideoDriver):
     """
@@ -412,7 +423,10 @@ class MinimaxH3YijiantongBaseDriver(BaseVideoDriver):
                 )
             except requests.exceptions.HTTPError as http_error:
                 return self._handle_submit_http_error(http_error, task_id)
-            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as network_error:
+            except _NETWORK_ERRORS as network_error:
+                # 基类 _request 会把 requests 的超时/连接异常转成**内置** TimeoutError/ConnectionError
+                # （base_video_driver.py），只捕 requests.exceptions.* 永远匹配不上 → 落到外层 except
+                # 变成 SYSTEM + 不重试。两类都捕，行为不变且不再漏。
                 # 幂等键保证重试安全（供应商侧返回同一 task_id），故允许重试
                 self.logger.warning(f"{self._PROVIDER_LABEL}提交网络异常（幂等键保证可安全重试）: {network_error}")
                 return {
@@ -619,7 +633,9 @@ class MinimaxH3YijiantongBaseDriver(BaseVideoDriver):
                     "error_type": "SYSTEM",
                     "error_detail": str(http_error),
                 }
-            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as network_error:
+            except _NETWORK_ERRORS as network_error:
+                # 同提交：基类已把 requests 超时/连接异常转成内置异常，必须一起捕，
+                # 否则落到外层 except → 任务被误判死并退款（本应保持 RUNNING 等绝对时限兜底）
                 self.logger.warning(f"{self._PROVIDER_LABEL}状态查询网络异常: {network_error}")
                 return {"status": "RUNNING", "message": "网络连接异常，稍后将重试"}
 

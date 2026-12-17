@@ -411,6 +411,27 @@ def test_submit_upstream_5xx_is_retryable():
     assert result["retry"] is True
 
 
+def test_submit_network_error_after_base_conversion_is_retryable():
+    """基类 _request 把 requests 超时/连接异常转成**内置**异常后再抛：
+    提交仍必须判可重试（幂等键保证安全），不能落到外层 except 变成 SYSTEM + 不重试。
+
+    这里不打桩 driver._request，而是打桩基类底下的 requests.request，
+    走真实异常转换链路（历史缺陷就是被 mock 绕过才没暴露）。
+    """
+    driver = make_driver(MinimaxH3ReferenceYijiantongV1Driver)
+    driver.driver_name = "test-yijiantong"  # make_driver 绕过了 __init__，基类日志要用
+    ai_tool = make_ai_tool(reference_images='["a.png"]')
+    image_patch, media_patch = _patch_public_urls()
+    for error in (requests.exceptions.Timeout("timeout"), requests.exceptions.ConnectionError("boom")):
+        with image_patch, media_patch, patch(
+            "task.visual_drivers.base_video_driver.requests.request", side_effect=error
+        ):
+            result = driver.submit_task(ai_tool)
+        assert result["success"] is False
+        assert result["error_type"] == "USER"
+        assert result["retry"] is True
+
+
 def test_submit_invalid_response_format_alerts_and_fails():
     driver = make_driver(MinimaxH3ReferenceYijiantongV1Driver)
     ai_tool = make_ai_tool(reference_images='["a.png"]')
@@ -462,6 +483,17 @@ def test_check_status_transient_errors_keep_running():
             assert driver.check_status("t-1")["status"] == "RUNNING"
     with patch.object(driver, "_request", side_effect=requests.exceptions.ConnectionError("boom")):
         assert driver.check_status("t-1")["status"] == "RUNNING"
+
+
+def test_check_status_network_error_after_base_conversion_keeps_running():
+    """同上，走真实异常转换链路：查询遇网络异常必须保持 RUNNING，
+    不能落到外层 except 判死退款（历史缺陷：只捕 requests.exceptions.*，转换后永远匹配不上）。"""
+    driver = make_driver(MinimaxH3ReferenceYijiantongV1Driver)
+    driver.driver_name = "test-yijiantong"
+    for error in (requests.exceptions.Timeout("timeout"), requests.exceptions.ConnectionError("boom")):
+        with patch("task.visual_drivers.base_video_driver.requests.request", side_effect=error):
+            result = driver.check_status("t-1")
+        assert result["status"] == "RUNNING"
 
 
 def test_check_status_success_without_video_url_fails():

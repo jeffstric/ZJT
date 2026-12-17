@@ -93,13 +93,18 @@ DB `implementation_power_config` 可覆盖；供应商真实成本出来后在�
 4. **成片 URL 有效期**：我方在 `SUCCEEDED` 后立即下载转存，供应商地址过期会导致任务失败。
 5. **密钥是敏感凭据**：is_sensitive 存储、日志脱敏、不进 URL；仅「快速配置」暴露该字段。
 6. **轮询不判死**：429 / 404 / 5xx / 网络异常一律保持 RUNNING，由 1800s 绝对时限兜底终态。
+7. **网络异常必须捕内置异常**：基类 `BaseVideoDriver._request` 会把 requests 的超时/连接异常转成
+   **内置** `TimeoutError` / `ConnectionError` 再抛；驱动若只捕 `requests.exceptions.*` 永远匹配不上，
+   会落到外层 `except` —— 提交变 SYSTEM + 不重试、查询直接判死退款。提交/查询两处统一用
+   `_NETWORK_ERRORS`（内置 + requests 两类都捕），并由两条走真实转换链路的单测兜底
+   （`test_*_after_base_conversion_*`）。
 
 ## 后续待办
 
 - [x] 配置键注册（default_configs + example + 三 base + alembic 迁移）
 - [x] 驱动实现（4 能力）+ 工厂注册 + 提示词变体登记
 - [x] 管理后台卡片（仅密钥）+ 中英文案
-- [x] 单测（驱动 30 例 + 配置 8 例）与回归同步
+- [x] 单测（驱动 32 例 + 配置 8 例）与回归同步
 - [x] 对外接口文档（仓库根目录）
 - [ ] 供应商交付后填写 `yijiantong.base_url` 并按接口文档 §9 逐条验收
 - [ ] 按供应商真实成本校准算力档位（`implementation_power`）
