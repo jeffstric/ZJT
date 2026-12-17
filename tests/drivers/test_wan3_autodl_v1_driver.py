@@ -3,9 +3,9 @@ Wan3.0 AutoDL.Art 转发驱动单元测试
 纯单元测试，不依赖数据库，使用 mock 替代所有外部依赖
 
 测试覆盖：
-- 初始化：密钥来源 autodl.api_key、base_url 为 AutoDL 转发端点、无需业务空间 ID
+- 初始化：密钥来源 autodl_wan3.api_key（兼容回落 autodl.api_key）、base_url 为 AutoDL 转发端点、无需业务空间 ID
 - 与百炼密钥解耦：未配置 llm.qwen.api_key 时仍可初始化（区别于 DashScope 版）
-- 缺 autodl.api_key 时抛 DriverConfigError
+- 两个密钥均为空时抛 DriverConfigError
 - 提交/查询请求结构与鉴权头（Bearer + AutoDL 转发地址）
 - i2v/r2v/t2v 请求构建与 payload 口径（与 DashScope 版一致）
 - check_status 状态映射（继承自父类，冒烟验证）
@@ -40,11 +40,13 @@ _DASHSCOPE_CONFIG_NS = 'task.visual_drivers.wan3_dashscope_v1_driver.get_dynamic
 _DASHSCOPE_GET_CONFIG_NS = 'task.visual_drivers.wan3_dashscope_v1_driver.get_config'
 
 
-def _create_driver(cls=Wan3AutodlV1Driver, autodl_key='autodl_test_token'):
+def _create_driver(cls=Wan3AutodlV1Driver, autodl_key='autodl_test_token', autodl_wan3_key=None):
     """创建 AutoDL Wan3 驱动实例（mock 两个模块的配置读取）"""
     autodl_key_map = {
         ('autodl', 'api_key'): autodl_key,
     }
+    if autodl_wan3_key is not None:
+        autodl_key_map[('autodl_wan3', 'api_key')] = autodl_wan3_key
     dashscope_key_map = {
         ('timeout', 'request_timeout'): 30,
     }
@@ -102,6 +104,53 @@ class TestWan3AutodlDriverInit(unittest.TestCase):
              patch(_DASHSCOPE_GET_CONFIG_NS, return_value={}):
             with self.assertRaises(DriverConfigError):
                 Wan3AutodlV1Driver()
+
+
+# ============================================================
+# Autodl特惠广场独立密钥（autodl_wan3.api_key）解析测试
+# ============================================================
+class TestWan3AutodlKeyResolution(unittest.TestCase):
+    """独立密钥优先，留空兼容回落共享 autodl.api_key"""
+
+    def test_wan3_key_takes_precedence_over_shared_autodl_key(self):
+        """同时配置时优先使用 autodl_wan3.api_key"""
+        driver = _create_driver(
+            Wan3AutodlV1Driver, autodl_key='shared-token', autodl_wan3_key='wan3-token'
+        )
+        self.assertEqual(driver._api_key, 'wan3-token')
+
+    def test_fallback_to_shared_autodl_key_when_wan3_key_empty(self):
+        """autodl_wan3.api_key 留空时回落 autodl.api_key（存量配置兼容）"""
+        driver = _create_driver(
+            Wan3AutodlV1Driver, autodl_key='shared-token', autodl_wan3_key=''
+        )
+        self.assertEqual(driver._api_key, 'shared-token')
+
+    def test_wan3_key_only_without_shared_key(self):
+        """只配置 autodl_wan3.api_key 即可初始化（不再依赖 H3 共享密钥）"""
+        driver = _create_driver(
+            Wan3AutodlV1Driver, autodl_key='', autodl_wan3_key='wan3-token'
+        )
+        self.assertEqual(driver._api_key, 'wan3-token')
+
+
+class TestWan3AutodlRequiredConfigKeys(unittest.TestCase):
+    """实现方可用性检查：required_config_keys 备选键任一有值即可用"""
+
+    def _check_with(self, config_map):
+        from utils.config_checker import check_implementation_config_exists
+        with patch('config.config_util.get_dynamic_config_value',
+                   side_effect=lambda *keys, default="": config_map.get(keys, default)):
+            return check_implementation_config_exists('wan3_video_autodl_v1')
+
+    def test_available_with_dedicated_wan3_key_only(self):
+        self.assertTrue(self._check_with({('autodl_wan3', 'api_key'): 'wan3-token'}))
+
+    def test_available_with_legacy_shared_key_only(self):
+        self.assertTrue(self._check_with({('autodl', 'api_key'): 'shared-token'}))
+
+    def test_unavailable_when_both_empty(self):
+        self.assertFalse(self._check_with({}))
 
 
 # ============================================================
@@ -308,7 +357,7 @@ class TestWan3AutodlSubclasses(unittest.TestCase):
 # 高速版（wan3.0-video-prime）测试
 # ============================================================
 class TestWan3AutodlPrime(unittest.TestCase):
-    """测试 AutoDL 高速版驱动：模型名、与标准版区分、复用 autodl 密钥与端点"""
+    """测试 AutoDL 高速版驱动：模型名、与标准版区分、复用 autodl_wan3 密钥与端点"""
 
     def test_prime_i2v_subclass(self):
         driver = _create_driver(Wan3VideoPrimeAutodlV1Driver)
@@ -329,13 +378,13 @@ class TestWan3AutodlPrime(unittest.TestCase):
         self.assertEqual(driver.driver_name, 'wan3_video_prime_autodl_t2v_v1')
 
     def test_prime_reuses_autodl_key_and_forward_base_url(self):
-        """prime 与标准版复用同一 autodl.api_key 与固定转发端点，无需业务空间"""
+        """prime 与标准版复用同一 autodl_wan3.api_key（兼容回落 autodl.api_key）与固定转发端点，无需业务空间"""
         driver = _create_driver(Wan3VideoPrimeAutodlV1Driver, autodl_key='token-prime')
         self.assertEqual(driver._api_key, 'token-prime')
         self.assertEqual(driver._base_url, AUTODL_ALIYUN_WAN3_API_BASE)
 
     def test_prime_missing_autodl_key_raises(self):
-        """prime 缺 autodl.api_key 时同样抛 DriverConfigError"""
+        """prime 两个密钥（autodl_wan3.api_key / autodl.api_key）均为空时同样抛 DriverConfigError"""
         with patch(_AUTODL_CONFIG_NS, return_value=''), \
              patch(_DASHSCOPE_CONFIG_NS, return_value=30), \
              patch(_DASHSCOPE_GET_CONFIG_NS, return_value={}):

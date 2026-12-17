@@ -218,9 +218,9 @@ AutoDL 将阿里云百炼万相3.0 API 透明转发到固定端点（`https://ww
 驱动复用 `Wan3Dashscope` 家族实现，仅密钥来源与 base_url 不同，且无需业务空间 ID。
 
 **必需配置**:
-- `autodl.api_key`（AutoDL 平台 Token，与 MiniMax H3 的 AutoDL 实现方复用同一个配置；**非 AutoDL Pro**）
+- `autodl_wan3.api_key`（Autodl特惠广场独立 Token，与 MiniMax H3 的 AutoDL 实现方所用的 `autodl.api_key` 相互独立；**非 AutoDL Pro**）。留空时兼容回落 `autodl.api_key`（存量共享配置无需迁移）
 
-**配置入口**：admin「系统配置 → 供应商快速配置 → 多媒体」中的 **模型广场特惠**（Autodl.Wan3.0）独立选项。该选项与 **AutoDL.Art**（H3 工作流）读写同一个 `autodl.api_key`，任一处保存都会同步到另一处，不会创建 `autodl_wan3.*` 或 `autodl_pro.*` 配置。密钥为空时，「实现方管理」会按现有规则过滤对应实现方；填写 Token 并刷新后，万相3.0 文生、首尾帧、参考生三个分组会分别显示 **模型广场特惠**。
+**配置入口**：admin「系统配置 → 供应商快速配置 → 多媒体」中的 **Autodl特惠广场**（AutoDL.Art 万相3.0 转发）独立选项。该选项是独立接入模块：`baseName=autodl_wan3`，与 **AutoDL.Art**（H3 工作流）拆成两张卡片，读写独立的 `autodl_wan3.api_key`，互不影响，也不使用 `autodl_pro.*` 配置。两个密钥均为空时，「实现方管理」会按现有规则过滤对应实现方；实现方可用性检查声明为备选键 `autodl_wan3.api_key|autodl.api_key`，任一配置有值即可用。填写 Token 并刷新后，万相3.0 文生、首尾帧、参考生三个分组会分别显示 **Autodl特惠广场**。
 
 适用驱动：
 - `wan3_video_autodl_v1` - 万相3.0 图生视频，标准版（任务类型 40），模型 `wan3.0-video`
@@ -230,7 +230,7 @@ AutoDL 将阿里云百炼万相3.0 API 透明转发到固定端点（`https://ww
 - `wan3_video_prime_autodl_r2v_v1` - 万相3.0 参考生视频，高速版（任务类型 41），模型 `wan3.0-video-prime`
 - `wan3_video_prime_autodl_t2v_v1` - 万相3.0 文生视频，高速版（任务类型 39），模型 `wan3.0-video-prime`
 
-标准版与高速版（prime）是两个独立的实现方，`display_name` 均为 **模型广场特惠**（通过描述「标准版/高速版」区分），共用同一个 `autodl.api_key` 与固定转发端点，**不新增供应商、不需要额外配置**。prime 驱动继承标准版 AutoDL 驱动，仅覆盖 `MODEL = "wan3.0-video-prime"` 与 `driver_name`，与百炼 prime 的扩展方式一致。
+标准版与高速版（prime）是两个独立的实现方，`display_name` 均为 **Autodl特惠广场**（通过描述「标准版/高速版」区分），共用同一个 `autodl_wan3.api_key`（留空兼容回落 `autodl.api_key`）与固定转发端点。prime 驱动继承标准版 AutoDL 驱动，仅覆盖 `MODEL = "wan3.0-video-prime"` 与 `driver_name`，与百炼 prime 的扩展方式一致。
 
 能力限制与百炼标准版一致（见上方 i2v/r2v/t2v 限制说明）。
 
@@ -240,8 +240,8 @@ AutoDL 将阿里云百炼万相3.0 API 透明转发到固定端点（`https://ww
 
 配置示例：
 ```yaml
-autodl:
-  api_key: "your-autodl-token"
+autodl_wan3:
+  api_key: "your-autodl-wan3-token"
 ```
 
 ### 阿里云百炼驱动 (HappyWan)
