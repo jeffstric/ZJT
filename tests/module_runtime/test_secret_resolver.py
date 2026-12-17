@@ -16,6 +16,9 @@ def test_grantable_aliases_generated_from_default_configs():
     assert aliases["VIDU_TOKEN"] == ("vidu", "token")
     assert aliases["API_AGGREGATOR_SITE_0_API_KEY"] == ("api_aggregator", "site_0", "api_key")
     assert aliases["LLM_GOOGLE_API_KEY"] == ("llm", "google", "api_key")
+    assert aliases["AUTODL_API_KEY"] == ("autodl", "api_key")
+    assert aliases["AUTODL_CHEAP_API_KEY"] == ("autodl_cheap", "api_key")
+    assert "AUTODL_WAN3_API_KEY" not in aliases
     # 未标记 user_module_grantable 的敏感配置不得出现在映射中
     assert "ZJT_TOKEN" not in aliases
     assert "PAY_WXPAY_API_KEY" not in aliases

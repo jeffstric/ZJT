@@ -47,8 +47,8 @@ def check_implementation_config_exists(implementation_name: str) -> bool:
 
     优先读取 ImplementationConfig 中声明的 required_config_keys，
     统一检查所有依赖配置是否都有值。
-    单个键支持 `|` 分隔的备选写法（如 autodl_wan3.api_key|autodl.api_key），
-    任一备选键有值即视为该项满足（用于独立密钥 + 存量共享密钥兼容回落场景）。
+    单个键支持 `|` 分隔的备选写法（如 provider_a.api_key|provider_b.api_key），
+    任一备选键有值即视为该项满足。
 
     Args:
         implementation_name: 实现方名称

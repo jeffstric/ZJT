@@ -1895,7 +1895,7 @@ class DriverImplementation:
     WAN3_VIDEO_PRIME_DASHSCOPE_V1 = 'wan3_video_prime_dashscope_v1'
     WAN3_VIDEO_PRIME_DASHSCOPE_R2V_V1 = 'wan3_video_prime_dashscope_r2v_v1'
     WAN3_VIDEO_PRIME_DASHSCOPE_T2V_V1 = 'wan3_video_prime_dashscope_t2v_v1'
-    # Wan3.0 AutoDL.Art 转发（协议同 DashScope，复用 autodl.api_key）
+    # Wan3.0 AutoDL.Art 转发（协议同 DashScope，使用 autodl_cheap.api_key）
     WAN3_VIDEO_AUTODL_V1 = 'wan3_video_autodl_v1'
     WAN3_VIDEO_AUTODL_R2V_V1 = 'wan3_video_autodl_r2v_v1'
     WAN3_VIDEO_AUTODL_T2V_V1 = 'wan3_video_autodl_t2v_v1'
@@ -6256,8 +6256,8 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
 
     # ==================== Wan3.0 AutoDL.Art 转发（Autodl特惠广场） ====================
     # AutoDL 将百炼万相3.0 API 透明转发到固定端点，协议与 DashScope 版一致。
-    # 使用独立密钥 autodl_wan3.api_key（非 AutoDL Pro），留空兼容回落 autodl.api_key；
-    # required_config_keys 用 `|` 备选写法保持两种配置下实现方均可用。
+    # 使用特惠广场通用密钥 autodl_cheap.api_key（非 AutoDL Pro），与 ComfyUI 密钥完全独立；
+    # required_config_keys 仅声明该键，不允许回落到 autodl.api_key。
     # 算力暂按百炼标准版配置，若 AutoDL 对万相转发有加价需另行调整（官网未公开加价比例）。
     ImplementationConfig(
         name='wan3_video_autodl_v1',
@@ -6268,7 +6268,7 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         description='AutoDL.Art 转发 万相3.0 图生视频接口（标准版）',
         sort_order=3.0,
         provider=TaskProvider.AUTODL,
-        required_config_keys=['autodl_wan3.api_key|autodl.api_key'],
+        required_config_keys=['autodl_cheap.api_key'],
         supported_video_resolutions=[
             {'value': VideoResolution.P480, 'label': VideoResolution.P480},
             {'value': VideoResolution.P720, 'label': VideoResolution.P720},
@@ -6285,7 +6285,7 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         description='AutoDL.Art 转发 万相3.0 参考生视频接口（标准版）',
         sort_order=3.0,
         provider=TaskProvider.AUTODL,
-        required_config_keys=['autodl_wan3.api_key|autodl.api_key'],
+        required_config_keys=['autodl_cheap.api_key'],
         supported_video_resolutions=[
             {'value': VideoResolution.P480, 'label': VideoResolution.P480},
             {'value': VideoResolution.P720, 'label': VideoResolution.P720},
@@ -6302,7 +6302,7 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         description='AutoDL.Art 转发 万相3.0 文生视频接口（标准版）',
         sort_order=3.0,
         provider=TaskProvider.AUTODL,
-        required_config_keys=['autodl_wan3.api_key|autodl.api_key'],
+        required_config_keys=['autodl_cheap.api_key'],
         supported_video_resolutions=[
             {'value': VideoResolution.P480, 'label': VideoResolution.P480},
             {'value': VideoResolution.P720, 'label': VideoResolution.P720},
@@ -6312,7 +6312,7 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
     ),
 
     # Wan3.0 AutoDL.Art 转发 高速版（wan3.0-video-prime）
-    # 与标准版共用 autodl_wan3.api_key（兼容回落 autodl.api_key）与固定转发端点，仅模型名不同；
+    # 与标准版共用 autodl_cheap.api_key 与固定转发端点，仅模型名不同；
     # 算力对齐百炼 prime 档，若 AutoDL 对 prime 转发加价需另行调整。
     ImplementationConfig(
         name='wan3_video_prime_autodl_v1',
@@ -6323,7 +6323,7 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         description='AutoDL.Art 转发 万相3.0 图生视频接口（高速版）',
         sort_order=4.0,
         provider=TaskProvider.AUTODL,
-        required_config_keys=['autodl_wan3.api_key|autodl.api_key'],
+        required_config_keys=['autodl_cheap.api_key'],
         supported_video_resolutions=[
             {'value': VideoResolution.P480, 'label': VideoResolution.P480},
             {'value': VideoResolution.P720, 'label': VideoResolution.P720},
@@ -6340,7 +6340,7 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         description='AutoDL.Art 转发 万相3.0 参考生视频接口（高速版）',
         sort_order=4.0,
         provider=TaskProvider.AUTODL,
-        required_config_keys=['autodl_wan3.api_key|autodl.api_key'],
+        required_config_keys=['autodl_cheap.api_key'],
         supported_video_resolutions=[
             {'value': VideoResolution.P480, 'label': VideoResolution.P480},
             {'value': VideoResolution.P720, 'label': VideoResolution.P720},
@@ -6357,7 +6357,7 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         description='AutoDL.Art 转发 万相3.0 文生视频接口（高速版）',
         sort_order=4.0,
         provider=TaskProvider.AUTODL,
-        required_config_keys=['autodl_wan3.api_key|autodl.api_key'],
+        required_config_keys=['autodl_cheap.api_key'],
         supported_video_resolutions=[
             {'value': VideoResolution.P480, 'label': VideoResolution.P480},
             {'value': VideoResolution.P720, 'label': VideoResolution.P720},

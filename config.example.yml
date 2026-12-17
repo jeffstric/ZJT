@@ -192,10 +192,10 @@ autodl:
   api_key: ""
   base_url: "https://autodl.art"
 
-# Autodl特惠广场（AutoDL.Art 万相3.0 转发，文生/首尾帧/参考生视频）
-# 独立 Token，与 H3 工作流的 autodl.api_key 分开配置；留空时兼容回落 autodl.api_key
+# Autodl特惠广场通用 Token（当前用于万相3.0 转发，文生/首尾帧/参考生视频）
+# 与 H3 ComfyUI 工作流的 autodl.api_key 是两种不同 Token，必须独立配置
 # Token 获取：登录 https://www.autodl.art/large-model/tokens （令牌管理）→ 创建令牌
-autodl_wan3:
+autodl_cheap:
   api_key: ""
 
 # 晨羽智云（chenyu.cn）工作流 API（Minimax-H3 图生视频等）

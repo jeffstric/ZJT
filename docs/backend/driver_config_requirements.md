@@ -218,9 +218,9 @@ AutoDL 将阿里云百炼万相3.0 API 透明转发到固定端点（`https://ww
 驱动复用 `Wan3Dashscope` 家族实现，仅密钥来源与 base_url 不同，且无需业务空间 ID。
 
 **必需配置**:
-- `autodl_wan3.api_key`（Autodl特惠广场独立 Token，与 MiniMax H3 的 AutoDL 实现方所用的 `autodl.api_key` 相互独立；**非 AutoDL Pro**）。留空时兼容回落 `autodl.api_key`（存量共享配置无需迁移）
+- `autodl_cheap.api_key`（Autodl特惠广场通用 Token，当前供万相3.0 转发使用；与 MiniMax H3 ComfyUI 工作流所用的 `autodl.api_key` 是两种不同 Token，不可混用；**非 AutoDL Pro**）。万相驱动与实现方可用性检查均不回落到 `autodl.api_key`
 
-**配置入口**：admin「系统配置 → 供应商快速配置 → 多媒体」中的 **Autodl特惠广场**（AutoDL.Art 万相3.0 转发）独立选项。该选项是独立接入模块：`baseName=autodl_wan3`，与 **AutoDL.Art**（H3 工作流）拆成两张卡片，读写独立的 `autodl_wan3.api_key`，互不影响，也不使用 `autodl_pro.*` 配置。两个密钥均为空时，「实现方管理」会按现有规则过滤对应实现方；实现方可用性检查声明为备选键 `autodl_wan3.api_key|autodl.api_key`，任一配置有值即可用。填写 Token 并刷新后，万相3.0 文生、首尾帧、参考生三个分组会分别显示 **Autodl特惠广场**。
+**配置入口**：admin「系统配置 → 供应商快速配置 → 多媒体」中的 **Autodl特惠广场**独立选项。该选项使用 `baseName=autodl_cheap`，与 **AutoDL.Art**（H3 ComfyUI 工作流）拆成两张卡片，分别读写 `autodl_cheap.api_key` 和 `autodl.api_key`，互不影响，也不使用 `autodl_pro.*` 配置。特惠广场密钥为空时，「实现方管理」会过滤对应实现方；6 个 AutoDL 万相实现方的 `required_config_keys` 均只声明 `autodl_cheap.api_key`。填写 Token 并刷新后，万相3.0 文生、首尾帧、参考生三个分组会分别显示 **Autodl特惠广场**。
 
 适用驱动：
 - `wan3_video_autodl_v1` - 万相3.0 图生视频，标准版（任务类型 40），模型 `wan3.0-video`
@@ -230,18 +230,18 @@ AutoDL 将阿里云百炼万相3.0 API 透明转发到固定端点（`https://ww
 - `wan3_video_prime_autodl_r2v_v1` - 万相3.0 参考生视频，高速版（任务类型 41），模型 `wan3.0-video-prime`
 - `wan3_video_prime_autodl_t2v_v1` - 万相3.0 文生视频，高速版（任务类型 39），模型 `wan3.0-video-prime`
 
-标准版与高速版（prime）是两个独立的实现方，`display_name` 均为 **Autodl特惠广场**（通过描述「标准版/高速版」区分），共用同一个 `autodl_wan3.api_key`（留空兼容回落 `autodl.api_key`）与固定转发端点。prime 驱动继承标准版 AutoDL 驱动，仅覆盖 `MODEL = "wan3.0-video-prime"` 与 `driver_name`，与百炼 prime 的扩展方式一致。
+标准版与高速版（prime）是两个独立的实现方，`display_name` 均为 **Autodl特惠广场**（通过描述「标准版/高速版」区分），共用同一个 `autodl_cheap.api_key` 与固定转发端点。prime 驱动继承标准版 AutoDL 驱动，仅覆盖 `MODEL = "wan3.0-video-prime"` 与 `driver_name`，与百炼 prime 的扩展方式一致。
 
 能力限制与百炼标准版一致（见上方 i2v/r2v/t2v 限制说明）。
 
 **注意**:
 - AutoDL 官网未公开万相转发的加价比例，实现方算力暂按百炼对应档位配置（标准版对齐百炼标准版、prime 对齐百炼 prime）；若 AutoDL 有加价需调整 `default_computing_power`，避免亏损
-- AutoDL 的万相转发是否接受与 ComfyUI 工作流（H3）相同的令牌分组需实测；若提交报 401，需另建令牌或确认令牌分组
+- 必须填写特惠广场 Token，不能使用 ComfyUI 分组 Token；若提交报 401，优先检查是否填错密钥类型
 
 配置示例：
 ```yaml
-autodl_wan3:
-  api_key: "your-autodl-wan3-token"
+autodl_cheap:
+  api_key: "your-autodl-cheap-token"
 ```
 
 ### 阿里云百炼驱动 (HappyWan)
