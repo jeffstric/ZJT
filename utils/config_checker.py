@@ -47,6 +47,8 @@ def check_implementation_config_exists(implementation_name: str) -> bool:
 
     优先读取 ImplementationConfig 中声明的 required_config_keys，
     统一检查所有依赖配置是否都有值。
+    单个键支持 `|` 分隔的备选写法（如 autodl_wan3.api_key|autodl.api_key），
+    任一备选键有值即视为该项满足（用于独立密钥 + 存量共享密钥兼容回落场景）。
 
     Args:
         implementation_name: 实现方名称
@@ -63,10 +65,13 @@ def check_implementation_config_exists(implementation_name: str) -> bool:
         if not impl_config:
             return False
 
-        # 检查声明的依赖配置键
+        # 检查声明的依赖配置键（每项为 AND；项内 `|` 分隔的备选键为 OR，任一有值即通过）
         for key in impl_config.required_config_keys:
-            value = get_dynamic_config_value(*key.split('.'), default="")
-            if not value:
+            alternatives = [k.strip() for k in key.split('|') if k.strip()]
+            if not any(
+                get_dynamic_config_value(*alt.split('.'), default="")
+                for alt in alternatives
+            ):
                 return False
 
         return True

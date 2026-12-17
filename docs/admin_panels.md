@@ -151,7 +151,7 @@ UPDATE users SET role = 'admin' WHERE phone = '你的手机号';
 
 快速配置采用两栏模式：
 - **左侧面板**：按分类标签（大模型、多媒体）展示服务商卡片；每个分类内推荐供应商（带 ★ 徽章）优先排在最前，其余按内部编号排列。「多媒体」合并了生图/生视频/其他三类。生图与生视频共用同一配置键的服务商（多米、火山引擎、火山引擎海外版、聚合站 1-5）在多媒体分类中各只有**一个条目**，选中即同时覆盖生图与生视频。点击未选中的卡片即选中；点击已选中的卡片**不会取消选中**，而是联动右侧面板滚动定位到该服务商的配置卡片（短暂高亮）。取消选中请使用右侧配置卡片右上角的 ✕（按 `baseName` 整组移除，如火山大模型/多媒体条目一起取消）
-- **AutoDL.Art 共享密钥**：「多媒体」分类中 **AutoDL.Art**（MiniMax H3 ComfyUI 工作流）与 **模型广场特惠**（Autodl.Wan3.0，万相 3.0 转发）共用同一个 `autodl.api_key`，任一处保存都会同步到另一处；配置的是 AutoDL.Art 令牌管理页获取的 Token（分组选 ComfyUI），**不是** `autodl_pro.api_key`（后者属于 AutoDL Pro 自托管 ComfyUI，是两个平台）
+- **Autodl特惠广场独立密钥**：「多媒体」分类中 **AutoDL.Art**（MiniMax H3 ComfyUI 工作流，配置键 `autodl.api_key`）与 **Autodl特惠广场**（AutoDL.Art 万相 3.0 转发，配置键 `autodl_wan3.api_key`）是两个独立接入模块，各自一张配置卡片、独立保存，互不同步；驱动侧 `autodl_wan3.api_key` 留空时兼容回落 `autodl.api_key`（存量共享配置无需迁移）。两者的 Token 都在 AutoDL.Art 令牌管理页获取（H3 工作流分组选 ComfyUI），均**不是** `autodl_pro.api_key`（后者属于 AutoDL Pro 自托管 ComfyUI，是另一个平台）
 - **实例站点引导**：聚合站卡片的描述文案为「例如: openlux 等中转站」，其中站点名 openlux 本身渲染为指向注册页的超链接（[openlux](https://www.openlux.ai/register?aff=OIt4)），引导用户去对应站点注册并获取 API Key。链接在 `web/js/admin.js` 的 `PROVIDER_DEFINITIONS` 中通过可选字段 `exampleName` / `exampleUrl` 配置：描述文案中出现 exampleName 时，该名称被替换为指向 exampleUrl 的超链接（静态 i18n 文案 + 常量 URL，无用户输入），未配置则描述显示纯文本（聚合站 2-5 暂未配置，待定站点后补充）
 - **右侧面板**：选中服务商的配置表单，支持保存、测试连接、移除操作
 - **密钥毛玻璃遮罩**：右侧配置卡片中的密钥字段（api_key/token/app_key/access_key/secret_key/asset_api_key）默认覆盖一层毛玻璃遮罩，密钥不可见；点击输入框右侧的眼睛按钮后移除遮罩显示完整密钥，再次点击眼睛可重新遮住。空字段不显示遮罩，可直接输入。共享同一密钥的条目（按 `baseName` 分组，如火山大模型/多媒体）眼睛状态同步。每次打开弹窗遮罩恢复默认遮住状态

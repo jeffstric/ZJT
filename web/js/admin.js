@@ -525,8 +525,10 @@ const PROVIDER_DEFINITIONS = [
         testEndpoint: null
     },
     {
-        // AutoDL.Art 万相3.0 转发：独立可选项便于发现与配置，但与 H3 工作流
-        // 共用 baseName=autodl 和 autodl.api_key，不引入第二套密钥，也不使用 AutoDL Pro。
+        // Autodl特惠广场（AutoDL.Art 万相3.0 转发）：独立接入模块，
+        // baseName=autodl_wan3 + 独立配置键 autodl_wan3.api_key，与 H3 工作流卡片
+        // （baseName=autodl）不再合并、各自保存；驱动侧留空时兼容回落 autodl.api_key。
+        // 不使用 AutoDL Pro。
         id: 'autodl_wan3_video',
         nameKey: 'provider_autodl_wan3_name',
         descKey: 'provider_autodl_wan3_desc',
@@ -535,13 +537,13 @@ const PROVIDER_DEFINITIONS = [
         docUrl: 'https://docs.autodl.art/model/model/wan',
         lazyRecommended: false,
         displayOrder: 22.1,
-        baseName: 'autodl',
+        baseName: 'autodl_wan3',
         isOfficialAPI: false,
         impactsKey: 'provider_autodl_wan3_impacts',
         fields: [
             { id: 'api_key', labelKey: 'field_api_key_label', type: 'text', placeholderKey: 'field_api_key_placeholder_autodl_wan3', required: true, helpTextKey: 'field_api_key_help_autodl_wan3' }
         ],
-        configKeyMap: { api_key: 'autodl.api_key' },
+        configKeyMap: { api_key: 'autodl_wan3.api_key' },
         testEndpoint: null
     },
     {
