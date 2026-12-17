@@ -2607,7 +2607,6 @@
         <div class="modal-card" style="max-width: 460px; background: white;">
           <div class="modal-header" style="background: white; border-bottom: 1px solid #e5e7eb;">
             <div class="modal-title" style="color: #111827;">导出成品视频</div>
-            <button class="modal-close" type="button" aria-label="关闭" style="background: #f3f4f6; color: #374151;">×</button>
           </div>
           <div class="modal-body" style="padding: 20px; background: white; color: #374151;">
             <div style="font-size: 13px; line-height: 1.7;">
@@ -2622,7 +2621,7 @@
               <div id="ttExportVideoStage" style="font-size: 12px; color: #6b7280; margin-top: 8px;">准备中...</div>
             </div>
             <div style="display: flex; gap: 8px; justify-content: flex-end; margin-top: 20px;">
-              <button class="mini-btn btn-secondary" id="ttExportVideoCloseBtn" type="button" style="display:none;">关闭</button>
+              <button class="mini-btn btn-secondary" id="ttExportVideoCloseBtn" type="button">关闭</button>
               <button class="btn btn-primary" id="ttExportVideoStartBtn" type="button">开始导出</button>
             </div>
           </div>
@@ -2631,13 +2630,13 @@
       document.body.appendChild(dialog);
 
       const closeDialog = () => { dialog.classList.remove('show'); setTimeout(() => dialog.remove(), 300); };
-      dialog.querySelectorAll('.modal-close').forEach(btn => btn.addEventListener('click', closeDialog));
 
       const progressWrap = dialog.querySelector('#ttExportVideoProgress');
       const bar = dialog.querySelector('#ttExportVideoBar');
       const stageEl = dialog.querySelector('#ttExportVideoStage');
       const closeBtn = dialog.querySelector('#ttExportVideoCloseBtn');
       const startBtn = dialog.querySelector('#ttExportVideoStartBtn');
+      closeBtn.addEventListener('click', closeDialog);
 
       const setProgress = (pct, stage) => {
         progressWrap.style.display = 'block';
