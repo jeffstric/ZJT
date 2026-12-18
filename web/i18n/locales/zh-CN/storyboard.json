@@ -152,7 +152,7 @@
     "hint_char_not_in_library": "未在角色库中，生成分镜图将跳过该角色参考",
     "hint_char_not_in_library_detail": "未在角色库中，生成分镜图将跳过其参考图；请先在角色管理中创建或改名对齐",
     "hint_char_variant": "（检测换装/变身等变化并生成角色新形象，分镜生图自动使用）",
-    "hint_clip_to_audio": "开启后写入分镜配置，导出时将视频裁到与配音（分镜时长）一致；关闭则导出完整视频",
+    "hint_clip_to_audio": "开启后写入分镜配置；TTS 镜头按分镜时长裁剪，视频原声镜头始终完整保留以避免台词截断；关闭则所有视频完整保留",
     "hint_community_sequential_first_frames": "当前社区版将逐镜生成首帧",
     "hint_declared_duration": "剧本标注时长约",
     "hint_dh_single_character_only": "对口型模式仅支持单个说话角色",

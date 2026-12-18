@@ -3,7 +3,7 @@
 // .preview-subtitle 按视频进度显示字幕，与「TTS 配音模式」（对照组）行为一致。
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import state from '../js/storyboard/state.js';
-import { startPlayback, stopPlayback } from '../js/storyboard/playback.js';
+import { startPlayback, stopPlayback, resolveSceneSpan } from '../js/storyboard/playback.js';
 
 /** jsdom 不实现媒体播放：补 readyState/play/pause，让预加载与播放循环可推进 */
 function stubMediaElements() {
@@ -134,6 +134,31 @@ describe('故事板播放界面字幕实测（真实 playback.js）', () => {
         expect(sampled.exists).toBe(true);
         expect(sampled.hidden).toBe(false);
         expect(sampled.text.length).toBeGreaterThan(0);
+    });
+
+    it('视频原声镜头覆盖完整视频，不在 scene.duration 处提前切镜', async () => {
+        const scene = makeScene({ audioEmbedded: true, duration: 2 });
+        state.scenes = [scene];
+        state.currentSceneId = 101;
+        startPlayback();
+
+        await vi.advanceTimersByTimeAsync(2100);
+        expect(state.playback.status).toBe('playing');
+        expect(resolveSceneSpan(scene)).toBe(5);
+
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(state.playback.status).toBe('ended');
+    });
+
+    it('TTS 镜头仍按 scene.duration 切镜', async () => {
+        const scene = makeScene({ audioEmbedded: false, duration: 2 });
+        state.scenes = [scene];
+        state.currentSceneId = 101;
+        startPlayback();
+
+        await vi.advanceTimersByTimeAsync(2100);
+        expect(state.playback.status).toBe('ended');
+        expect(resolveSceneSpan(scene)).toBe(2);
     });
 
     it('上一镜 TTS 延迟收尾时保留当前分镜的视频原声字幕', async () => {

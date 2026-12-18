@@ -3394,7 +3394,7 @@ function renderVideoModelConfig() {
             <input type="checkbox" data-action="toggle-clip-to-audio" ${clipChecked}>
             <span>${i18nT('label_clip_to_audio', '裁剪至配音时长')}</span>
         </label>
-        <div class="config-hint">${i18nT('hint_clip_to_audio', '开启后写入分镜配置，导出时将视频裁到与配音（分镜时长）一致；关闭则导出完整视频')}</div>
+        <div class="config-hint">${i18nT('hint_clip_to_audio', '开启后写入分镜配置；TTS 镜头按分镜时长裁剪，视频原声镜头始终完整保留以避免台词截断；关闭则所有视频完整保留')}</div>
     </div>`;
 
     return html;

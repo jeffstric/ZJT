@@ -152,7 +152,7 @@
     "hint_char_not_in_library": "Not in the character library; its reference will be skipped when generating scene images",
     "hint_char_not_in_library_detail": "Not in the character library; its reference image will be skipped. Create or rename it in Character Management first",
     "hint_char_variant": "(Detects outfit/transform changes, generates new character looks; used automatically in scene image generation)",
-    "hint_clip_to_audio": "When on, exports clip the video to the voiceover (scene) duration; when off, the full video is exported",
+    "hint_clip_to_audio": "When on, TTS scenes are clipped to the scene duration, while scenes with embedded video audio are always kept in full to prevent cut-off speech. When off, all videos are kept in full",
     "hint_community_sequential_first_frames": "Community edition generates first frames scene by scene",
     "hint_declared_duration": "Script declares about",
     "hint_dh_single_character_only": "Lip-sync mode supports only a single speaking character",
