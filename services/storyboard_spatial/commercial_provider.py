@@ -87,6 +87,7 @@ _COMMERCIAL_EXPORTS = {
     "THREE_SCENE_AXIS_REQUIREMENTS": ("split_prompts", "THREE_SCENE_AXIS_REQUIREMENTS"),
     "SPATIAL_PROMPT_REQUIREMENTS": ("split_prompts", "SPATIAL_PROMPT_REQUIREMENTS"),
     "build_location_worlds_prompt": ("split_prompts", "_build_location_worlds_prompt"),
+    "build_env_glb_prompt": ("split_prompts", "_build_env_glb_prompt"),
     "build_incremental_spatial_prompt": ("split_prompts", "_build_incremental_spatial_prompt"),
     "apply_spatial_prompt_example": ("split_prompts", "apply_spatial_prompt_example"),
     "apply_three_code_desc_style_example": ("split_prompts", "_apply_three_code_desc_style_example"),

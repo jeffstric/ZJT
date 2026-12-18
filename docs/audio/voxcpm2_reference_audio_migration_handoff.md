@@ -26,11 +26,11 @@ RunningHub 上的音频 App（`2055657238609571841`）底层是 **VoxCPM2 声音
 | 提交重试 | `async_task_submission.py`「不需要槽位」分支补齐参数过滤与 `retry=True` 指数退避，重试耗尽时保留最后一次真实错误 | 原计划假设该分支已有重试队列；实际是死代码（失败即判 FAILED、参数不按驱动签名过滤） |
 | E2E 挡板 | 在 `_submit_task_with_retry` 提交处补 mock 短路，轮询侧判断扩为音频类实现方集合 | 参考音频入口走 `create_and_schedule`，不经过 `BaseAsyncDriver.submit_with_slot_management` 的短路——**此前 mock 模式下该链路会真连 RunningHub**，原计划只扩了轮询侧 |
 | 本地路径直通 | `_handle_audio_task_success` 识别 `/upload/...` 本地路径，不再下载 | 一致 |
-| 默认通道与 Key | `tts.reference_audio_provider` 缺省 **`voxcpm`**（RunningHub 仅作应急回退）；默认 Key 内置在 `VoxCpm2Constants.DEFAULT_API_KEY`，迁移 `no_182_20261217_seed_voxcpm_api_key` 对已存在的每个 env 把 `tts.voxcpm_api_key` 种入 `system_config`（缺行/空值补齐、管理员改过的值不覆盖；downgrade 只删仍是默认值的行） | 2026-12-17 用户拍板「默认全部走新接口、用户无需额外配置」，推翻本表第 4.1 节「缺省 runninghub」的灰度口径；全新环境无 env 行，由代码内置同一默认值兜底 |
+| 默认通道与 Key | `tts.reference_audio_provider` 缺省 **`voxcpm`**（RunningHub 仅作应急回退）；默认 Key 内置在 `VoxCpm2Constants.DEFAULT_API_KEY`，迁移 `no_183_20261217_seed_voxcpm_api_key` 对已存在的每个 env 把 `tts.voxcpm_api_key` 种入 `system_config`（缺行/空值补齐、管理员改过的值不覆盖；downgrade 只删仍是默认值的行） | 2026-12-17 用户拍板「默认全部走新接口、用户无需额外配置」，推翻本表第 4.1 节「缺省 runninghub」的灰度口径；全新环境无 env 行，由代码内置同一默认值兜底 |
 | 管理后台 | `config/default_configs.py` 注册三个 `tts.*` 快速配置项；`web/js/admin.js` 新增供应商条目「VoxCPM2 自托管语音合成」（Key / 地址 / 通道下拉，下拉缺省 VoxCPM2），中英文案齐备 | 有内置默认后 Key/地址均为可选覆盖项，仅在换 Key 或切内网时使用 |
 | MCP 前置检查 | 统一走 `check_reference_audio_provider_configured()`：`runninghub` 查 Key；`voxcpm` 不拦 | 未做 `/health` 探活（地址与 Key 有内置默认，401/连通性由任务状态回报） |
 
-**上线步骤**：合并 → `alembic upgrade head`（含 no_182 种 Key）→ 重启 13009 → 角色编辑页「生成参考音频」直接验证：任务 `implementation=4`、`upload/character/voice/vox_voice_*.mp3` 落盘、`result_data` 含 seed、scheduler 日志 `X-Generation-Mode=design`。回退演练：管理后台通道下拉切回 RunningHub（需已配 `runninghub.api_key`）。
+**上线步骤**：合并 → `alembic upgrade head`（含 no_183 种 Key）→ 重启 13009 → 角色编辑页「生成参考音频」直接验证：任务 `implementation=4`、`upload/character/voice/vox_voice_*.mp3` 落盘、`result_data` 含 seed、scheduler 日志 `X-Generation-Mode=design`。回退演练：管理后台通道下拉切回 RunningHub（需已配 `runninghub.api_key`）。
 
 **验证状态**：单测（驱动用 `httpx.MockTransport` 模拟流式响应、提交重试、mock 短路、通道选择、三个入口、前端供应商条目）与 CI lint 已通过；迁移逻辑用 sqlite 模拟验证过幂等（种入/重跑不覆盖/选择性回滚）。**真实服务冒烟已通过**（2026-12-17，真实驱动直连公网入口：五要素描述 7.6s 出片、147KB 合法 mp3、`generation_mode=design`、seed 回显、无临时文件残留）；上线后按第 6.3 节在完整业务链路（角色页发起 → default_voice 更新 → 前端播放）再做一次确认即可。
 

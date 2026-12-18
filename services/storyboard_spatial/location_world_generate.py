@@ -61,6 +61,7 @@ from .location_world_generate_prompts import (
     PREVIOUS_WORLD_SECTION_TMPL,
 )
 from model.location import LocationModel
+from .env_glbs import env_glb_from_row
 from .photo_camera_solver import solve_photo_camera
 from .scene_plate_angle_cache import camera_yaw_deg
 from .three_collision import _find_call_span, _split_top_level_args
@@ -735,6 +736,10 @@ async def _auto_generate_world(
             return
         if not str(getattr(location, "reference_image", None) or "").strip():
             return
+        # GLB 唯一权威（§30）：绑定 GLB 环境的场景已有 3D 权威源（网页版
+        # 编辑器维护），不再自动生成体块世界
+        if env_glb_from_row(location):
+            return
         if normalize_three_scene_code(getattr(location, "three_scene_code", None)):
             return
 
@@ -763,9 +768,13 @@ async def _auto_generate_world(
                 asyncio.to_thread(LocationModel.get_by_id, location_id),
                 timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
             )
-            if latest is not None and normalize_three_scene_code(getattr(latest, "three_scene_code", None)):
+            if latest is not None and (
+                env_glb_from_row(latest)
+                or normalize_three_scene_code(getattr(latest, "three_scene_code", None))
+            ):
                 logger.info(
-                    "场景 %s 世界已在生成期间落库（手动/并发先到），自动放弃自动生成的落库",
+                    "场景 %s 世界已在生成期间落库（手动/并发先到/改绑 GLB），"
+                    "自动放弃自动生成的落库",
                     location_id,
                 )
                 return

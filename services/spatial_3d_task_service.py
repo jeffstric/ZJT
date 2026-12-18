@@ -37,8 +37,8 @@ from model.location import LocationModel
 from model.spatial_3d_task import Spatial3dTaskModel
 from model.storyboard import StoryboardModel
 from model.storyboard_scene import StoryboardSceneModel
+from services.storyboard_spatial.env_glbs import location_world_code
 from services.storyboard_spatial.three_code import (
-    normalize_three_scene_code,
     parse_stage_blocks,
 )
 from utils.sentry_util import SentryUtil
@@ -343,9 +343,8 @@ async def _audit_shot(
     if location_id:
         try:
             row = await asyncio.to_thread(LocationModel.get_by_id, int(location_id))
-            world_code = normalize_three_scene_code(
-                getattr(row, "three_scene_code", None) or ""
-            )
+            # GLB 唯一权威（§30）：绑定 GLB 的场景按无世界处理
+            world_code = location_world_code(row)
         except Exception:
             world_code = ""
     return await provider.audit_spatial_intent(
@@ -399,9 +398,8 @@ def _recomputed_diagnostics(
             blocks = []
             if location_id:
                 row = LocationModel.get_by_id(int(location_id))
-                world_code = normalize_three_scene_code(
-                    getattr(row, "three_scene_code", None) or ""
-                )
+                # GLB 唯一权威（§30）：绑定 GLB 的场景按无世界处理
+                world_code = location_world_code(row)
                 blocks = list(parse_stage_blocks(world_code) or [])
             if blocks:
                 vis_list = provider.stage_block_visibility(camera, blocks, aspect) or []
@@ -462,11 +460,11 @@ def _derived_video_segment(
             return ""
         location_id = _location_id_of(prompt)
         world_code = ""
+        location_row = None
         if location_id:
-            row = LocationModel.get_by_id(int(location_id))
-            world_code = normalize_three_scene_code(
-                getattr(row, "three_scene_code", None) or ""
-            )
+            location_row = LocationModel.get_by_id(int(location_id))
+            # GLB 唯一权威（§30）：绑定 GLB 的场景按无世界处理
+            world_code = location_world_code(location_row)
         ordered = sorted(
             StoryboardSceneModel.list_by_storyboard(int(storyboard_id)) or [],
             key=_sort_key,
@@ -487,7 +485,18 @@ def _derived_video_segment(
         actors = replay_actor_chain(chain)
         blocks = replay_stage_blocks(chain)
         facts = provider.build_background_facts(camera, actors, blocks, aspect)
-        return provider.background_segment_text(facts, camera=camera, chain_codes=chain)
+        # 基准锚点走 resolve_location_anchors（anchor_json 优先，GLB 唯一权威 §30）
+        anchors = None
+        if location_row is not None:
+            try:
+                from services.storyboard_spatial.location_anchors import (
+                    resolve_location_anchors,
+                )
+                anchors = resolve_location_anchors(location_row)
+            except Exception:
+                anchors = None
+        return provider.background_segment_text(
+            facts, camera=camera, chain_codes=chain, anchors=anchors)
     except Exception as exc:
         logger.warning("scene %s 派生视频空间段失败（跳过）: %s", scene_id, exc)
         return ""

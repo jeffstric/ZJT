@@ -1042,6 +1042,14 @@ ASSET_LIST_DB_QUERY_TIMEOUT = 30
 ASSET_MUTATION_DB_TIMEOUT = 30
 # 删除已入库资产时顺带删除暂存 JSON
 ASSET_STAGING_IO_TIMEOUT = 15
+# 网页编辑器「对话改建模」磁盘队列（services/storyboard_spatial/editor_chat.py）的 IO 超时：
+# 轮询接口读 message.json / spec.json
+EDITOR_CHAT_READ_IO_TIMEOUT = 15
+# 建请求目录 + base64 解码落盘附件（最多 4 张约 8MB）、视口截图回传落盘
+EDITOR_CHAT_WRITE_IO_TIMEOUT = 60
+# 对话改建模附图的保留期（秒）：附图读入内存后即删；创建超过该时长仍没终态的
+# 遗弃请求（进程被杀、旧版本遗留），建新请求巡检时兜底删除
+EDITOR_CHAT_ATTACHMENT_TTL_SECONDS = 7 * 24 * 60 * 60
 
 # SSE 任务流（/task/{id}/stream）单条事件发送超时（秒）。
 # 客户端链路静默假死时（TCP 不报错、发送背压冻结生成器协程），超过该时长判定连接已死，
@@ -4663,9 +4671,11 @@ class MediaUploadSafetyConstants:
         'IMAGE_EXTS': '图片扩展名白名单',
         'VIDEO_EXTS': '视频扩展名白名单',
         'AUDIO_EXTS': '音频扩展名白名单',
+        'SCENE_3D_EXTS': '3D 场景资产扩展名白名单（GLB）',
         'MAX_IMAGE_SIZE': '单张图片大小上限',
         'MAX_VIDEO_SIZE': '单个视频大小上限',
         'MAX_AUDIO_SIZE': '单个音频大小上限',
+        'MAX_SCENE_3D_SIZE': '单个 3D 场景 GLB 大小上限',
         'CHUNK_SIZE': '分块读取块大小',
         'MAGIC_SCAN_BYTES': '魔数校验读取的头部字节数',
         'TIFF_EXTS': '允许上传但落盘前必须转码的 TIFF 扩展名',
@@ -4685,6 +4695,10 @@ class MediaUploadSafetyConstants:
     IMAGE_EXTS = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.tif', '.tiff', '.jfif')
     VIDEO_EXTS = ('.mp4', '.mov', '.webm', '.avi', '.mkv')
     AUDIO_EXTS = ('.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac')
+    # 3D 场景资产（GLB 唯一权威改造 §30）：3D 空间编辑器导出的场景 GLB，
+    # 魔数 'glTF'（glTF 容器头 4 字节）。二进制模型文件不可被浏览器执行，
+    # 但 Content-Type 由 StaticFiles 按扩展名给出，仍需白名单+魔数双校验。
+    SCENE_3D_EXTS = ('.glb',)
     DOWNLOAD_MEDIA_MIMES = {
         ".mov": ("video/quicktime",),
         ".avi": ("video/x-msvideo",),
@@ -4701,6 +4715,7 @@ class MediaUploadSafetyConstants:
     MAX_IMAGE_SIZE = 10 * 1024 * 1024                             # 图片 10MB（与公告上传一致）
     MAX_VIDEO_SIZE = 200 * 1024 * 1024                            # 视频 200MB
     MAX_AUDIO_SIZE = 50 * 1024 * 1024                             # 音频 50MB
+    MAX_SCENE_3D_SIZE = 50 * 1024 * 1024                          # 场景 GLB 50MB（体块级房间环境远低于此）
 
     # 分块读取参数
     CHUNK_SIZE = 1024 * 1024                                      # 每块 1MB

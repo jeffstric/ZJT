@@ -109,6 +109,8 @@ from config.constant import (
     ASSET_LIST_DB_QUERY_TIMEOUT,
     ASSET_MUTATION_DB_TIMEOUT,
     ASSET_STAGING_IO_TIMEOUT,
+    EDITOR_CHAT_READ_IO_TIMEOUT,
+    EDITOR_CHAT_WRITE_IO_TIMEOUT,
     AIGC_MARK_TIMEOUT_SECONDS,
     BrandingConstants,
     MediaUploadSafetyConstants,
@@ -11594,12 +11596,12 @@ async def get_location_spatial(
     auth_token: str = Header(None, alias="Authorization"),
     user_id: int = Header(None, alias="X-User-Id")
 ):
-    """场景 3D 空间读取（location_3d_space_design.md §4.1）。
+    """场景 3D 空间读取（location_3d_space_design.md §4.1 / §30）。
 
-    返回场景布景世界 three_scene_code（分镜 3D = world ⊕ 段内增量链 ⊕
-    本镜 setCamera 的世界真源）与双锚点解析结果。场景无世界时 three_scene_code
-    返回空串（调用方按 location_world_missing 处理，不报错——功能未上线
-    无存量，不做历史数据回填）。
+    GLB 唯一权威：glb_url（场景 GLB 环境）+ anchors（编辑器摆点，
+    anchor_json 优先、迁移期回退世界代码 setAnchor）为场景 3D 权威源。
+    three_scene_code / three_scene_code_initial 保留返回仅为迁移期兼容，
+    编辑器与下游渲染不再消费（无世界时为空串，不报错）。
     """
     try:
         user_id = _get_user_id_from_header(user_id)
@@ -11618,10 +11620,11 @@ async def get_location_spatial(
         )
 
         def _build_payload():
+            from services.storyboard_spatial.env_glbs import normalize_env_glb_url
+            from services.storyboard_spatial.location_anchors import resolve_location_anchors
             from services.storyboard_spatial.three_code import (
                 audit_anchor_constraints,
                 audit_entrance,
-                extract_anchor_cameras,
                 normalize_three_scene_code,
             )
             world_code = normalize_three_scene_code(location.three_scene_code)
@@ -11635,10 +11638,14 @@ async def get_location_spatial(
                     'parent_id': location.parent_id,
                     'world_id': location.world_id,
                 },
+                # GLB 唯一权威（§30）：glb_url + anchor_json 为场景 3D 权威源；
+                # three_scene_code* 保留返回仅为迁移期兼容，编辑器侧不再消费。
+                'glb_url': normalize_env_glb_url(getattr(location, 'glb_url', None)),
+                'anchor_json': location.to_dict().get('anchor_json'),
+                'anchors': resolve_location_anchors(location),
                 'three_scene_code': world_code,
                 'three_scene_code_initial': normalize_three_scene_code(
                     location.three_scene_code_initial),
-                'anchors': extract_anchor_cameras(world_code),
                 'reference_image': location.reference_image,
                 'reference_images': location.to_dict().get('reference_images') or [],
                 'reference_yaw': location.reference_yaw,
@@ -11674,13 +11681,13 @@ async def delete_location_spatial(
     auth_token: str = Header(None, alias="Authorization"),
     user_id: int = Header(None, alias="X-User-Id")
 ):
-    """删除场景 3D 空间（location_3d_space_design.md §4.5）。
+    """删除场景 3D 空间（GLB 唯一权威改造 §30）。
 
-    清空 three_scene_code / three_scene_code_initial / entrances
-    （cleared_world_fields），场景回到「从未上提世界」的状态：引用本场景的
-    分镜 3D 预览显示空世界（location_world_missing），重新拆分时按「空则
-    上提」从段首镜布景重建世界。参考图与 reference_yaw 不动。仅创建者可删；
-    幂等（本就无世界也返回成功，cleared=false）。
+    清空 glb_url / anchor_json 与退役中的体块世界三件套
+    （cleared_world_fields），场景回到「从未绑定 3D 空间」的状态：网页版
+    编辑器可重新保存 GLB + 锚点再绑定，手动生成 /spatial/generate 恢复可用。
+    参考图与 reference_yaw 不动。仅创建者可删；幂等（本就无空间也返回成功，
+    cleared=false）。
     """
     try:
         user_id = _get_user_id_from_header(user_id)
@@ -11698,7 +11705,10 @@ async def delete_location_spatial(
         if not owner_user_id_matches(location.user_id, user_id):
             return _asset_not_owner_response('无权限删除此场景的 3D 空间')
 
-        had_world = bool(normalize_three_scene_code(location.three_scene_code))
+        # 「有 3D 空间」判定以 GLB 权威为准（§30），兼容退役中的体块世界列
+        from services.storyboard_spatial.env_glbs import env_glb_from_row
+        had_world = bool(env_glb_from_row(location)) or bool(
+            normalize_three_scene_code(location.three_scene_code))
         await asyncio.wait_for(
             asyncio.to_thread(
                 LocationModel.update, location_id, **cleared_world_fields()),
@@ -11723,6 +11733,497 @@ async def delete_location_spatial(
         raise
     except Exception as e:
         logger.error(f"Failed to delete location spatial {location_id}: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={'code': -1, 'message': str(e), 'data': None}
+        )
+
+
+def _save_scene_glb(file: UploadFile) -> str:
+    """场景 GLB 落盘（GLB 唯一权威改造 §30）：upload/scene/glb/ 下随机名。
+
+    走 media_upload 安全链路（扩展名白名单 + 'glTF' 魔数 + 50MB 上限），
+    另强制 .glb 后缀——白名单同时放行图片/音视频，场景资产只认 GLB。
+    """
+    ext = resolve_media_extension(file.filename)
+    if ext != '.glb':
+        raise UploadValidationError("3D 场景资产仅支持 .glb 格式（网页版编辑器导出）")
+    directory = os.path.join(upload_dir, "scene", "glb")
+    os.makedirs(directory, exist_ok=True)
+    filename = f"scene_glb_{uuid.uuid4().hex}{ext}"
+    path = os.path.join(directory, filename)
+    save_upload_chunked(file, path, ext)
+    return f"{SERVER_HOST}/upload/scene/glb/{filename}"
+
+
+@app.post('/api/locations/{location_id}/scene-asset')
+async def save_location_scene_asset(
+    location_id: int,
+    glb_file: Optional[UploadFile] = File(None, description="编辑器导出的场景 GLB"),
+    anchor_json: Optional[str] = Form(None, description="编辑器摆点双锚点 JSON {default,opposite}"),
+    spatial_json: Optional[str] = Form(None, description="编辑器世界坐标空间元数据 JSON {room,objects}"),
+    auth_token: str = Header(None, alias="Authorization"),
+    user_id: int = Header(None, alias="X-User-Id")
+):
+    """保存场景 3D 资产（GLB 唯一权威改造 §30）：编辑器保存的唯一落库路径。
+
+    glb_file（可选）：二进制 GLB 上传，落盘 upload/scene/glb/ 并写
+    location.glb_url；anchor_json（可选）：编辑器摆的双锚点机位，校验后写
+    location.anchor_json（{default,opposite} 同构 extract_anchor_cameras 输出）；
+    spatial_json（可选）：编辑器世界坐标空间元数据（serializeSceneToSpec 口径
+    {room,objects}），校验为对象后写 location.spatial_json，故事板/画布 3D
+    拆分镜 prompt 注入据此摆站位（Image #81）。glb/anchor 至少给一个。
+    仅创建者可写（与 DELETE /spatial 同口径）。three_scene_code
+    世界代码不在此路径读写（保留列，全链路停读写）。
+    """
+    try:
+        from services.storyboard_spatial.location_anchors import (
+            ANCHOR_NAMES,
+            normalize_anchor,
+        )
+
+        user_id = _get_user_id_from_header(user_id)
+        location = await asyncio.wait_for(
+            asyncio.to_thread(LocationModel.get_by_id, location_id),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+        if not location:
+            return JSONResponse(
+                status_code=404,
+                content={'code': -1, 'message': '场景不存在', 'data': None}
+            )
+        if not owner_user_id_matches(location.user_id, user_id):
+            return _asset_not_owner_response('无权限保存此场景的 3D 资产')
+
+        if glb_file is None and not (anchor_json or '').strip():
+            return JSONResponse(
+                status_code=400,
+                content={'code': -1, 'message': '请提供 GLB 文件或锚点数据', 'data': None}
+            )
+
+        update_kwargs = {}
+
+        if glb_file is not None:
+            try:
+                glb_url = await asyncio.wait_for(
+                    asyncio.to_thread(_save_scene_glb, glb_file),
+                    timeout=ASSET_MUTATION_DB_TIMEOUT,
+                )
+            except UploadValidationError as e:
+                return JSONResponse(
+                    status_code=400,
+                    content={'code': -1, 'message': str(e), 'data': None}
+                )
+            update_kwargs['glb_url'] = glb_url
+
+        if (anchor_json or '').strip():
+            try:
+                anchors_data = json.loads(anchor_json)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return JSONResponse(
+                    status_code=400,
+                    content={'code': -1, 'message': 'anchor_json 不是合法 JSON', 'data': None}
+                )
+            if not isinstance(anchors_data, dict):
+                return JSONResponse(
+                    status_code=400,
+                    content={'code': -1, 'message': 'anchor_json 必须为对象 {default,opposite}', 'data': None}
+                )
+            # 归一化落库：合法侧存 {eye,target,fov}，脏/缺侧存 null
+            normalized = {
+                name: normalize_anchor(anchors_data.get(name))
+                for name in ANCHOR_NAMES
+            }
+            unknown = set(anchors_data) - set(ANCHOR_NAMES)
+            if unknown:
+                logger.warning(
+                    f"scene-asset 保存忽略未知锚点键 {sorted(unknown)} (location {location_id})")
+            update_kwargs['anchor_json'] = json.dumps(normalized, ensure_ascii=False)
+
+        if (spatial_json or '').strip():
+            try:
+                spatial_data = json.loads(spatial_json)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return JSONResponse(
+                    status_code=400,
+                    content={'code': -1, 'message': 'spatial_json 不是合法 JSON', 'data': None}
+                )
+            if not isinstance(spatial_data, dict):
+                return JSONResponse(
+                    status_code=400,
+                    content={'code': -1, 'message': 'spatial_json 必须为对象 {room,objects}', 'data': None}
+                )
+            update_kwargs['spatial_json'] = json.dumps(spatial_data, ensure_ascii=False)
+
+        await asyncio.wait_for(
+            asyncio.to_thread(LocationModel.update, location_id, **update_kwargs),
+            timeout=ASSET_MUTATION_DB_TIMEOUT,
+        )
+        updated_location = await asyncio.wait_for(
+            asyncio.to_thread(LocationModel.get_by_id, location_id),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+        updated_dict = updated_location.to_dict() if updated_location else {}
+        from services.storyboard_spatial.env_glbs import normalize_env_glb_url
+        from services.storyboard_spatial.location_anchors import resolve_location_anchors
+        return JSONResponse(
+            status_code=200,
+            content={
+                'code': 0,
+                'message': '场景 3D 资产已保存',
+                'data': {
+                    'glb_url': normalize_env_glb_url(updated_dict.get('glb_url')),
+                    'anchor_json': updated_dict.get('anchor_json'),
+                    'spatial_json': updated_dict.get('spatial_json'),
+                    'anchors': resolve_location_anchors(updated_location) if updated_location else None,
+                },
+                # 与世界编辑保存同形：前端据此失效预览/鸟瞰缓存
+                'world_updated': True,
+            }
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to save location scene asset {location_id}: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={'code': -1, 'message': str(e), 'data': None}
+        )
+
+
+@app.post('/api/locations/{location_id}/scene-spec')
+async def generate_location_scene_spec(
+    location_id: int,
+    auth_token: str = Header(None, alias="Authorization"),
+    user_id: int = Header(None, alias="X-User-Id")
+):
+    """场景默认图 → 场景规格 JSON（GLB 唯一权威改造 §30 Phase 4）。
+
+    视觉模型看场景默认图输出结构化「场景规格」（room/objects/colors），
+    编辑器按规格拼装 3D 场景，用户微调后走 scene-asset 落库。本接口只
+    生成不落库（规格不落列）。仅创建者可调用（与 scene-asset 同口径）。
+    同步等待，整体超时 LOCATION_WORLD_GEN_TOTAL_TIMEOUT。
+    """
+    try:
+        from services.storyboard_spatial.scene_spec_generate import (
+            generate_scene_spec_with_total_timeout,
+        )
+        from services.storyboard_spatial.exceptions import LocationWorldGenerateError
+
+        user_id = _get_user_id_from_header(user_id)
+        location = await asyncio.wait_for(
+            asyncio.to_thread(LocationModel.get_by_id, location_id),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+        if not location:
+            return JSONResponse(
+                status_code=404,
+                content={'code': -1, 'message': '场景不存在', 'data': None}
+            )
+        if not owner_user_id_matches(location.user_id, user_id):
+            return _asset_not_owner_response('无权限生成此场景的 3D 场景规格')
+
+        try:
+            result = await generate_scene_spec_with_total_timeout(
+                location, auth_token=auth_token)
+        except LocationWorldGenerateError as e:
+            logger.warning(
+                f"scene-spec generate failed for location {location_id}: "
+                f"[{e.code}] {e}")
+            return JSONResponse(
+                status_code=e.status_code,
+                content={'code': -1, 'message': str(e), 'data': None, 'error_code': e.code}
+            )
+
+        return JSONResponse(
+            status_code=200,
+            content={
+                'code': 0,
+                'message': '场景规格已生成',
+                'data': {'spec': result['spec'], 'model': result['model']},
+            }
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to generate location scene spec {location_id}: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={'code': -1, 'message': str(e), 'data': None}
+        )
+
+
+# ==================== 网页编辑器「对话改建模」队列（editor.html 对话坞） ====================
+# 协议移植自 blender_building_projects 的 chat_requests 队列 + chat_worker：
+#   POST /api/locations/{id}/editor-chat           提交请求 {text, images[], spec, new_scene} → {id}
+#   GET  /api/locations/{id}/editor-chat/{rid}     轮询状态 {status, reply, spec, shot_ts, ...}
+#   POST /api/locations/{id}/editor-chat/{rid}/shot 视口截图回传 {data(dataURL)}
+# 规划走站内 VLM 链路（services/storyboard_spatial/editor_chat.py），产物是
+# buildSceneFromSpec 同形的场景规格；落库仍走 scene-asset（GLB 唯一权威 §30）。
+
+@app.post('/api/locations/{location_id}/editor-chat')
+async def create_location_editor_chat(
+    location_id: int,
+    request: Request,
+    auth_token: str = Header(None, alias="Authorization"),
+    user_id: int = Header(None, alias="X-User-Id"),
+):
+    """对话改建模：文字 + 附图 + 当前场景规格 → 入队，后台 VLM 出场景规格。
+
+    仅创建者可提交（与 scene-spec 同口径）。spec 为编辑器序列化的当前场景
+    （modify 模式）；new_scene=true 或无 spec 时走新建模式。只入队不同步等待，
+    前端轮询 GET 取结果。
+    """
+    try:
+        from services.storyboard_spatial import editor_chat as ec
+
+        user_id = _get_user_id_from_header(user_id)
+        location = await asyncio.wait_for(
+            asyncio.to_thread(LocationModel.get_by_id, location_id),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+        if not location:
+            return JSONResponse(
+                status_code=404,
+                content={'code': -1, 'message': '场景不存在', 'data': None}
+            )
+        if not owner_user_id_matches(location.user_id, user_id):
+            return _asset_not_owner_response('无权限对此场景使用对话改建模')
+
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse(
+                status_code=400,
+                content={'code': -1, 'message': '请求体必须是 JSON', 'data': None}
+            )
+        if not isinstance(payload, dict):
+            return JSONResponse(
+                status_code=400,
+                content={'code': -1, 'message': '请求体必须是 JSON 对象', 'data': None}
+            )
+        text = str(payload.get('text') or '').strip()
+        images = payload.get('images')
+        spec = payload.get('spec')
+        new_scene = bool(payload.get('new_scene'))
+        if not text and not images:
+            return JSONResponse(
+                status_code=400,
+                content={'code': -1, 'message': '请输入修改内容或附一张图', 'data': None}
+            )
+        if len(text) > ec.MAX_TEXT_CHARS:
+            return JSONResponse(
+                status_code=400,
+                content={'code': -1,
+                         'message': f'文字太长（上限 {ec.MAX_TEXT_CHARS} 字）', 'data': None}
+            )
+        if images is None:
+            images = []
+        if not isinstance(images, list) or len(images) > ec.MAX_IMAGES:
+            return JSONResponse(
+                status_code=400,
+                content={'code': -1,
+                         'message': f'附图最多 {ec.MAX_IMAGES} 张', 'data': None}
+            )
+        for i, item in enumerate(images):
+            data = str((item or {}).get('data') or '') if isinstance(item, dict) else ''
+            if not data.startswith('data:image/'):
+                return JSONResponse(
+                    status_code=400,
+                    content={'code': -1,
+                             'message': f'第 {i + 1} 张附图不是图片 data URL', 'data': None}
+                )
+            if len(data) > ec.MAX_IMAGE_DATAURL_CHARS:
+                return JSONResponse(
+                    status_code=400,
+                    content={'code': -1,
+                             'message': f'第 {i + 1} 张附图太大（上限约 8MB）', 'data': None}
+                )
+        if spec is not None and not isinstance(spec, dict):
+            spec = None
+
+        try:
+            # 磁盘队列 IO（扫 stale 请求 + base64 解码落盘附件）放线程，
+            # 不阻塞事件循环（AGENTS.md 规则 1）
+            msg = await asyncio.wait_for(
+                asyncio.to_thread(
+                    ec.create_request,
+                    ec.EDITOR_CHAT_ROOT,
+                    location_id=location_id, text=text, images=images,
+                    spec=spec, new_scene=new_scene,
+                ),
+                timeout=EDITOR_CHAT_WRITE_IO_TIMEOUT,
+            )
+        except ValueError as e:
+            return JSONResponse(
+                status_code=400,
+                content={'code': -1, 'message': str(e), 'data': None}
+            )
+        except asyncio.TimeoutError:
+            return JSONResponse(
+                status_code=504,
+                content={'code': -1, 'error_code': 'editor_chat_io_timeout',
+                         'message': '对话请求落盘超时，请稍后重试', 'data': None}
+            )
+
+        asyncio.create_task(ec.process_request(
+            ec.EDITOR_CHAT_ROOT, msg['id'], location, auth_token=auth_token))
+        return JSONResponse(
+            status_code=200,
+            content={
+                'code': 0,
+                'message': '对话改建模请求已提交',
+                'data': {'id': msg['id'], 'status': 'pending', 'mode': msg['mode']},
+            }
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to create editor chat request {location_id}: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={'code': -1, 'message': str(e), 'data': None}
+        )
+
+
+@app.get('/api/locations/{location_id}/editor-chat/{rid}')
+async def get_location_editor_chat(
+    location_id: int,
+    rid: str,
+    user_id: int = Header(None, alias="X-User-Id"),
+):
+    """轮询对话改建模请求状态：{status, reply, spec, shot_ts, images[], ...}。
+
+    仅创建者可查；rid 必须是 32 位 hex（防路径穿越），且请求归属本场景。
+    """
+    try:
+        from services.storyboard_spatial import editor_chat as ec
+
+        user_id = _get_user_id_from_header(user_id)
+        if not ec.RID_RE.match(rid or ''):
+            return JSONResponse(
+                status_code=404,
+                content={'code': -1, 'message': '请求不存在', 'data': None}
+            )
+        location = await asyncio.wait_for(
+            asyncio.to_thread(LocationModel.get_by_id, location_id),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+        if not location:
+            return JSONResponse(
+                status_code=404,
+                content={'code': -1, 'message': '场景不存在', 'data': None}
+            )
+        if not owner_user_id_matches(location.user_id, user_id):
+            return _asset_not_owner_response('无权限查看此场景的对话改建模请求')
+
+        # 读盘放线程（轮询接口，不阻塞事件循环，AGENTS.md 规则 1）
+        msg = await asyncio.wait_for(
+            asyncio.to_thread(ec.read_request, ec.EDITOR_CHAT_ROOT, rid),
+            timeout=EDITOR_CHAT_READ_IO_TIMEOUT,
+        )
+        if not msg or msg.get('location_id') != location_id:
+            return JSONResponse(
+                status_code=404,
+                content={'code': -1, 'message': '请求不存在', 'data': None}
+            )
+        return JSONResponse(
+            status_code=200,
+            content={
+                'code': 0,
+                'message': 'ok',
+                'data': {
+                    'id': rid,
+                    'status': msg.get('status') or 'pending',
+                    'reply': msg.get('reply') or '',
+                    'text': msg.get('text') or '',
+                    'mode': msg.get('mode') or '',
+                    'spec': msg.get('spec'),
+                    'shot_ts': msg.get('shot_ts') or '',
+                    'created_ts': msg.get('created_ts') or '',
+                    'images': [f'/upload/editor_chat/{rid}/{fn}'
+                               for fn in (msg.get('images') or [])],
+                },
+            }
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to get editor chat request {rid}: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={'code': -1, 'message': str(e), 'data': None}
+        )
+
+
+@app.post('/api/locations/{location_id}/editor-chat/{rid}/shot')
+async def post_location_editor_chat_shot(
+    location_id: int,
+    rid: str,
+    request: Request,
+    user_id: int = Header(None, alias="X-User-Id"),
+):
+    """编辑器视口截图回传：{data: dataURL(png)} → 落盘 shot.png 并记 shot_ts。"""
+    try:
+        from services.storyboard_spatial import editor_chat as ec
+
+        user_id = _get_user_id_from_header(user_id)
+        if not ec.RID_RE.match(rid or ''):
+            return JSONResponse(
+                status_code=404,
+                content={'code': -1, 'message': '请求不存在', 'data': None}
+            )
+        location = await asyncio.wait_for(
+            asyncio.to_thread(LocationModel.get_by_id, location_id),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+        if not location:
+            return JSONResponse(
+                status_code=404,
+                content={'code': -1, 'message': '场景不存在', 'data': None}
+            )
+        if not owner_user_id_matches(location.user_id, user_id):
+            return _asset_not_owner_response('无权限对此场景回传对话改建模截图')
+
+        # 读盘放线程（AGENTS.md 规则 1）
+        msg = await asyncio.wait_for(
+            asyncio.to_thread(ec.read_message, ec.EDITOR_CHAT_ROOT, rid),
+            timeout=EDITOR_CHAT_READ_IO_TIMEOUT,
+        )
+        if not msg or msg.get('location_id') != location_id:
+            return JSONResponse(
+                status_code=404,
+                content={'code': -1, 'message': '请求不存在', 'data': None}
+            )
+
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse(
+                status_code=400,
+                content={'code': -1, 'message': '请求体必须是 JSON', 'data': None}
+            )
+        data = str((payload or {}).get('data') or '') if isinstance(payload, dict) else ''
+        # 截图 base64 解码 + 落盘放线程（AGENTS.md 规则 1）
+        saved = await asyncio.wait_for(
+            asyncio.to_thread(ec.save_shot, ec.EDITOR_CHAT_ROOT, rid, data),
+            timeout=EDITOR_CHAT_WRITE_IO_TIMEOUT,
+        )
+        if not saved:
+            return JSONResponse(
+                status_code=400,
+                content={'code': -1,
+                         'message': '截图缺失/非法（需要 data:image/png;base64 且请求存在）',
+                         'data': None}
+            )
+        return JSONResponse(
+            status_code=200,
+            content={'code': 0, 'message': '截图已保存', 'data': None}
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to save editor chat shot {rid}: {e}")
         return JSONResponse(
             status_code=500,
             content={'code': -1, 'message': str(e), 'data': None}
@@ -11771,6 +12272,21 @@ async def generate_location_spatial(
         # 验证权限：仅创建者可操作（与 DELETE /spatial 同口径）
         if not owner_user_id_matches(location.user_id, user_id):
             return _asset_not_owner_response('无权限为此场景生成 3D 空间')
+
+        # GLB 唯一权威（§30）：绑定 GLB 3D 环境的场景由网页版编辑器维护，
+        # 体块世界生成通道不再使用（先删 3D 空间解绑后才可手动生成）
+        from services.storyboard_spatial.env_glbs import env_glb_from_row
+        if env_glb_from_row(location):
+            return JSONResponse(
+                status_code=409,
+                content={
+                    'code': -1,
+                    'error_code': 'env_glb_bound',
+                    'message': '场景已绑定 GLB 3D 环境，请在网页版编辑器中维护；'
+                               '如需改回体块世界，请先删除场景 3D 空间',
+                    'data': None,
+                }
+            )
 
         try:
             body = await request.json()
@@ -12274,12 +12790,13 @@ async def update_location(
     user_id: int = Header(None, alias="X-User-Id")
 ):
     """
-    更新场景信息。three_scene_code 为场景 3D 编辑器的世界保存通道
-    （location_3d_space_design.md §4.2）：保存前校验双锚点约束/入口完整性/
-    叙事态残留（violation 只出 warning 不阻断）；reference_yaw 仅空时由
-    default 锚点写入（已有值不自动改——桶图以它为 0 号桶中心，锚点一改
-    已生成桶图全部错位）。three_scene_code 传空 = 删除 3D 空间（§4.5，
-    与 DELETE /spatial 同一语义）。
+    更新场景信息（名称/父场景/描述/参考图）。
+
+    three_scene_code 世界代码保存通道已退役（GLB 唯一权威改造 §30）：
+    3D 空间一律走 POST /api/locations/{id}/scene-asset（GLB + 双锚点），
+    删除 3D 空间走 DELETE /api/locations/{id}/spatial。本端点收到非空
+    three_scene_code 直接 400 拒绝（防止旧客户端写出第二权威）；
+    传空/缺省 = 忽略（不再触发「清空 = 删除 3D 空间」旧语义）。
     """
     try:
         user_id = _get_user_id_from_header(user_id)
@@ -12302,8 +12819,6 @@ async def update_location(
 
         # 准备更新数据
         update_data = {}
-        world_warnings: list = []
-        world_updated = False
 
         if name is not None and name.strip():
             update_data['name'] = name.strip()
@@ -12314,64 +12829,23 @@ async def update_location(
         if description is not None:
             update_data['description'] = description.strip() if description else None
 
-        # 场景 3D 布景世界保存（§4.2）：校验全 warning 不阻断；锚点缺失时
-        # 自动补齐——opposite 恒可从包围盒推导，default 无来源时跳过并告警
-        if three_scene_code is not None:
-            from services.storyboard_spatial.three_code import (
-                append_anchor_lines,
-                audit_anchor_constraints,
-                audit_entrance,
-                audit_world_code,
-                extract_anchor_cameras,
-                extract_entrances,
-                extract_last_set_camera,
-                normalize_three_scene_code,
+        # 3D 世界代码保存通道已退役（GLB 唯一权威改造 §30）：编辑器保存一律
+        # 走 POST /api/locations/{id}/scene-asset（GLB + 双锚点）。旧客户端
+        # 仍传非空世界代码时显式拒绝，防止写出第二权威；传空/纯空白 = 忽略
+        # （旧「清空 = 删除 3D 空间」语义迁移到 DELETE /api/locations/{id}/spatial）。
+        if three_scene_code is not None and unify_code_newlines(three_scene_code):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    'code': -1,
+                    'error_code': 'world_code_channel_retired',
+                    'message': '3D 世界代码保存通道已退役：场景 3D 空间请通过 '
+                               'POST /api/locations/{id}/scene-asset 保存'
+                               '（GLB + 双锚点，网页编辑器保存按钮已自动走该通道）；'
+                               '删除 3D 空间请用 DELETE /api/locations/{id}/spatial',
+                    'data': None,
+                }
             )
-            from services.storyboard_spatial import camera_yaw_deg
-
-            # 换行统一 LF 落库：浏览器 FormData 发文本字段时规范要求换行为
-            # CRLF，而拆分上提的世界是 LF（见 unify_code_newlines）
-            world_code = unify_code_newlines(three_scene_code)
-            if not world_code:
-                # 世界代码清空 = 删除 3D 空间：与 DELETE /spatial 同一语义
-                # （只清 three_scene_code 会留下旧初始副本与门位登记）
-                world_warnings.extend(audit_world_code(world_code))
-                update_data.update(cleared_world_fields())
-                world_updated = True
-            else:
-                existing_anchors = extract_anchor_cameras(world_code)
-                # default 缺失时从世界现有 setCamera 反推（编辑器保存的世界可能
-                # 带机位行，§5.2「锚点缺失自动补齐」）；真无机位才跳过并告警。
-                # append_anchor_lines 幂等：已有 default/opposite 不重复追加。
-                default_from_code = extract_last_set_camera(world_code)
-                world_code = append_anchor_lines(world_code, default_from_code)
-                world_warnings.extend(audit_world_code(world_code))
-                world_warnings.extend(audit_anchor_constraints(world_code))
-                world_warnings.extend(audit_entrance(world_code))
-                if not extract_anchor_cameras(world_code).get('default'):
-                    world_warnings.append({
-                        "code": "anchor_default_missing",
-                        "severity": "warning",
-                        "message": "世界没有 default 锚点（无任何机位可反推），"
-                                   "场景库照片将无法与空间建立朝向基准",
-                    })
-                update_data['three_scene_code'] = world_code
-                # 门位登记（2026-11-21 门位纠偏）：编辑器保存即重算固化，与
-                # three_scene_code 始终同版本（code_hash 校验，不匹配自动回退实时检测）
-                update_data['entrances'] = json.dumps(
-                    extract_entrances(world_code), ensure_ascii=False)
-                # 初始副本仅首次写入（「返回初始」回退点；后续编辑不覆盖）
-                if not str(getattr(location, 'three_scene_code_initial', None) or '').strip():
-                    update_data['three_scene_code_initial'] = world_code
-                # reference_yaw 仅空写入：default 锚点 yaw（与现状「首镜机位反推
-                # reference_yaw」对齐）；已有值不自动改
-                if location.reference_yaw is None:
-                    default_anchor = extract_anchor_cameras(world_code).get('default')
-                    if default_anchor:
-                        yaw = camera_yaw_deg(default_anchor["eye"], default_anchor["target"])
-                        if yaw is not None:
-                            update_data['reference_yaw'] = float(yaw)
-                world_updated = True
         
         # 验证图片文件大小
         is_valid, error_msg = await _validate_image_size(reference_image)
@@ -12494,27 +12968,9 @@ async def update_location(
             'message': '更新成功',
             'data': updated_location.to_dict() if updated_location else None
         }
-        if world_updated:
-            # 世界编辑保存：前端据此失效 previewCache 并提示过期截图
-            # （已落库 three_shot_ref_image 是旧世界像素，按需 refresh:true 重截）
-            response['world_updated'] = True
-            response['world_warnings'] = world_warnings
-            # 世界漂移重守卫（2026-12-01 故事板8 穿模再现案）：体块挪动/增删会把
-            # 已发布分镜的站位重新变成穿模，保存即对引用本场景的全部故事板重跑
-            # 站位碰撞守卫链并落库修复；守卫失败不影响保存本身（fail-open）。
-            new_world_code = str(update_data.get('three_scene_code') or '').strip()
-            if new_world_code:
-                try:
-                    reguard_stats = await asyncio.to_thread(
-                        reguard_storyboards_for_location_world, location_id)
-                    response['stage_reguard'] = reguard_stats
-                    if reguard_stats.get('written'):
-                        logger.info(
-                            "[world-reguard] location=%s 世界保存后重守卫：%s",
-                            location_id, reguard_stats)
-                except Exception:
-                    logger.exception(
-                        "[world-reguard] location=%s 世界保存后重守卫失败", location_id)
+        # 世界保存重守卫已随 PUT 世界通道退役（§30）：GLB 场景没有体块世界，
+        # 遮挡/站位由前端 GLB 通道承载；体块世界的生成/重建通道
+        # （/spatial/generate）自带重守卫。
         return JSONResponse(
             status_code=200,
             content=response
@@ -14549,10 +15005,15 @@ async def serve_spa(full_path: str, request: Request):
                 response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
                 response.headers["Pragma"] = "no-cache"
                 response.headers["Expires"] = "0"
-        elif ext in ('.js', '.css', '.json'):
+        elif ext in ('.js', '.css', '.json', '.html'):
             # ES 模块相对导入（import './x.js'）不经过 HTML 指纹替换，URL 永远不变，
             # 浏览器启发式缓存会在部署新代码后提供旧模块，与新入口混搭导致模块图
             # 实例化失败（页面永久停在"正在打开故事板…"，无任何报错、无 API 请求）。
+            # .html 同理必须纳入：3D 空间面板的 iframe 地址（/editor.html?location_id=…）
+            # 由宿主 JS 动态拼接、无指纹参数，且 Ctrl+F5 只强化顶层文档资源树、
+            # 不覆盖动态 iframe 导航——FileResponse 默认的 etag+last-modified（无
+            # Cache-Control）会让启发式缓存拿旧 editor.html 数小时不重验（2026-12-17
+            # 「锚点拖拽功能没实现」事故根因：旧代码有锚点渲染、无拖拽绑定）。
             # 带指纹 ?v=<version>.<hash> 的引用内容变即 URL 变，保持启发式缓存；
             # 裸 URL 强制协商缓存（未变更时回 304，代价 ~1ms）。
             if 'v=' not in (request.url.query or ''):

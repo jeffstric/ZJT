@@ -514,6 +514,93 @@ def test_assemble_sync_payload_carries_location_world():
     assert 'three_scene_world' not in payload2['scenes'][0]
 
 
+def test_scene_to_shot_injects_glb_load_env():
+    """一次性转换：GLB 绑定场景段首镜漏写 loadEnv 时按 env_glb 确定性补齐
+    （2026-12-17 画布导演台「再次打开没有场景建模」防复发）。
+
+    GLB 场景的房间环境唯一载体是序列首镜代码的 loadEnv（世界代码已停读写）；
+    不补则导演台重放 environment=null、场景建模缺失。
+    """
+    from api.storyboard_conversion import _scene_to_shot
+
+    glb = 'http://localhost:13018/upload/scene/glb/scene_glb_x.glb'
+
+    def scene(code):
+        return {
+            'id': 101, 'title': '分镜3', 'duration': 4,
+            'prompt_json': {'location': {'id': 6929}, 'three_scene_code': code},
+            'source_shot_key': 's003', 'dialogues': [],
+        }
+
+    # 段首写成纯增量（LLM 漏写 startScene + loadEnv）→ 首部补 loadEnv
+    shot, _, _ = _scene_to_shot(
+        scene("moveActor('苏敏', 0.85, 0.3);\nsetCamera(0, 1.45, -1, 0.8, 0.8, 0.3, 40);"),
+        3, {}, segment_start=True, env_glb=glb)
+    assert shot['three_scene_code'] == f"loadEnv('{glb}');\nmoveActor('苏敏', 0.85, 0.3);\nsetCamera(0, 1.45, -1, 0.8, 0.8, 0.3, 40);"
+    assert shot['three_scene_seq_start'] is True
+
+    # 有 startScene 但漏 loadEnv → startScene 之后注入（契约顺序）
+    shot2, _, _ = _scene_to_shot(
+        scene("startScene('403室');\nmakeActor('甲', 0, 0);\nsetCamera(0, 1.5, 3, 0, 1, 0, 45);"),
+        3, {}, segment_start=True, env_glb=glb)
+    lines = shot2['three_scene_code'].split('\n')
+    assert lines[0] == "startScene('403室');"
+    assert lines[1] == f"loadEnv('{glb}');"
+
+    # 续镜（segment_start=False 且代码无 startScene）→ 不注入（段首继承）
+    shot3, _, _ = _scene_to_shot(
+        scene("setCamera(0.16, 1.5, -1.77, -0.7, 1, 0.3, 42);"),
+        4, {}, segment_start=False, env_glb=glb)
+    assert 'loadEnv' not in shot3['three_scene_code']
+
+    # 未绑定 GLB（env_glb 缺省）→ 原样（行为与注入前一致）
+    shot4, _, _ = _scene_to_shot(
+        scene("startScene('s');\nmakeActor('甲', 0, 0);\nsetCamera(0, 1.5, 3, 0, 1, 0, 45);"),
+        3, {}, segment_start=True)
+    assert 'loadEnv' not in shot4['three_scene_code']
+
+    # 已有 loadEnv → 不重复注入
+    shot5, _, _ = _scene_to_shot(
+        scene(f"startScene('s');\nloadEnv('{glb}');\nsetCamera(0, 1.5, 3, 0, 1, 0, 45);"),
+        3, {}, segment_start=True, env_glb=glb)
+    assert shot5['three_scene_code'].count('loadEnv') == 1
+
+
+def test_assemble_sync_payload_injects_glb_load_env():
+    """增量同步包同口径注入：已关联画布「转画布」重同步时，段首镜补来的
+    loadEnv 随包下发，前端 syncFrame 写入 shotJson 并触发导演台环境修复。"""
+    from api.storyboard_conversion import _assemble_sync_payload
+
+    glb = 'http://localhost:13018/upload/scene/glb/scene_glb_y.glb'
+    scenes = [
+        # 段首镜（location 变更判定）：纯增量代码漏 loadEnv → 补
+        {'id': 41, 'source_shot_key': 's001', 'prompt_json': {
+            'location': {'id': 6929},
+            'three_scene_code': "makeActor('苏敏', 0.85, 0.3);\nsetCamera(0, 1.45, -1, 0.8, 0.8, 0.3, 40);",
+        }},
+        # 同段续镜 → 不注入
+        {'id': 42, 'source_shot_key': 's002', 'prompt_json': {
+            'location': {'id': 6929},
+            'three_scene_code': 'setCamera(0.16, 1.5, -1.77, -0.7, 1, 0.3, 42);',
+        }},
+        # 另一 location（未绑定 GLB）段首 → 不注入
+        {'id': 43, 'source_shot_key': 's003', 'prompt_json': {
+            'location': {'id': 7001},
+            'three_scene_code': "makeActor('林砚', 0, 0, {});\nsetCamera(0, 1.5, 3, 0, 1, 0, 45);",
+        }},
+    ]
+
+    payload = _assemble_sync_payload(scenes, [], None, {6929: glb})
+    codes = {s['source_shot_key']: s['three_scene_code'] for s in payload['scenes']}
+    assert codes['s001'] == f"loadEnv('{glb}');\nmakeActor('苏敏', 0.85, 0.3);\nsetCamera(0, 1.45, -1, 0.8, 0.8, 0.3, 40);"
+    assert 'loadEnv' not in codes['s002']
+    assert 'loadEnv' not in codes['s003']
+
+    # 不传 location_glbs → 完全不影响既有行为（向后兼容）
+    payload2 = _assemble_sync_payload(scenes, [], None, None)
+    assert 'loadEnv' not in payload2['scenes'][0]['three_scene_code']
+
+
 def _multi_asset_storyboard():
     storyboard = SimpleNamespace(
         id=6, title='多资产板', world_id=1, workflow_ratio='16:9', style='',

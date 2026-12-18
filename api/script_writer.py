@@ -71,6 +71,7 @@ from services.storyboard_spatial import (
     schedule_auto_generate_photo_top_view,
     schedule_auto_generate_world,
 )
+from services.storyboard_spatial.env_glbs import normalize_env_glb_url
 from llm.llm_client_factory import get_available_models, get_llm_client
 
 # ==================== 加载 API 配置 ====================
@@ -3321,11 +3322,17 @@ def build_location_publish_fields(existing: Any, loc_data: dict) -> Dict[str, An
       3D 世界，被清空代价高，空值 / 缺键不动 DB（清空走专用删除接口）；
     - reference_images：文件仓给出列表（含 []）才做条目级合并——系统条目（顶视图 /
       对面图）以 DB 为准，草稿条目以文件仓为准；键缺失不动；合并结果无变化不写。
+    - glb_url：草稿所有（现成 3D 环境 GLB 绑定），只在文件仓有合法值时覆盖
+      （normalize 失败/空值/缺键不动 DB；与 reference_image 同所有权语义，
+      清除绑定走 DB/API 专用路径）。
     """
     fields: Dict[str, Any] = {'description': loc_data.get('description')}
     reference_image = loc_data.get('reference_image')
     if reference_image:
         fields['reference_image'] = reference_image
+    glb_url = normalize_env_glb_url(loc_data.get('glb_url'))
+    if glb_url:
+        fields['glb_url'] = glb_url
     reference_images = loc_data.get('reference_images')
     if isinstance(reference_images, list):
         current = getattr(existing, 'reference_images', None)
@@ -3554,6 +3561,7 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                     description = loc_data.get('description')
                     reference_image = loc_data.get('reference_image')
                     reference_images = loc_data.get('reference_images')
+                    glb_url = normalize_env_glb_url(loc_data.get('glb_url'))
                     pending_parent_by_name[name] = resolve_location_parent_name(loc_data)
                     pending_parent_id_raw[name] = loc_data.get('parent_id')
 
@@ -3571,6 +3579,7 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                             reference_image=reference_image,
                             reference_images=reference_images,
                             description=description,
+                            glb_url=glb_url or None,
                         )
                     name_to_db_id[name] = int(loc_id)
                     # 「生成完场景」同步出 3D 空间：带默认图的场景登记待后台生成

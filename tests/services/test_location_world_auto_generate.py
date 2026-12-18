@@ -1,8 +1,9 @@
 """场景保存后自动生成 3D 空间（schedule_auto_generate_world）单测。
 
-守护点：触发条件复核（默认图非空 + 世界为空才生成）；进程内 inflight 防
-并发双跑；批量生成走全局信号量限流；落库前二次复核（生成期间世界已出现
-则放弃）；失败仅记日志且清理 inflight；Bearer 前缀剥离。
+守护点：触发条件复核（默认图非空 + 世界为空才生成；GLB 唯一权威 §30：
+绑定 GLB 环境的场景直接跳过）；进程内 inflight 防并发双跑；批量生成走
+全局信号量限流；落库前二次复核（生成期间世界已出现/改绑 GLB 则放弃）；
+失败仅记日志且清理 inflight；Bearer 前缀剥离。
 """
 import asyncio
 from types import SimpleNamespace
@@ -12,10 +13,10 @@ import pytest
 from services.storyboard_spatial import location_world_generate as lwg
 
 
-def _row(*, location_id=10, code=None, image="/upload/location/pic/a.png"):
+def _row(*, location_id=10, code=None, image="/upload/location/pic/a.png", glb_url=None):
     return SimpleNamespace(
         id=location_id, user_id=1, world_id=3, name="403室",
-        reference_image=image, three_scene_code=code,
+        reference_image=image, three_scene_code=code, glb_url=glb_url,
     )
 
 
@@ -92,6 +93,25 @@ def test_skips_when_world_exists(monkeypatch):
     assert _schedule_and_await() is not None
     assert gen_calls == []
     assert persist_calls == []
+
+
+def test_skips_when_glb_bound(monkeypatch):
+    """GLB 唯一权威（§30）：绑定 GLB 环境的场景已有 3D 权威源（网页版
+    编辑器维护），不再自动生成体块世界。"""
+    gen_calls, persist_calls = _install_fakes(
+        monkeypatch, [_row(glb_url="/assets/scenes/hall.glb")])
+    assert _schedule_and_await() is not None
+    assert gen_calls == []
+    assert persist_calls == []
+
+
+def test_abandons_persist_when_glb_bound_mid_generation(monkeypatch):
+    """落库前二次复核：生成期间场景改绑 GLB（编辑器重新保存），放弃落库。"""
+    gen_calls, persist_calls = _install_fakes(
+        monkeypatch, [_row(), _row(glb_url="/assets/scenes/hall.glb")])
+    _schedule_and_await()
+    assert len(gen_calls) == 1   # 生成已开跑（触发复核时尚未绑定）
+    assert persist_calls == []   # 但落库被二次复核拦下
 
 
 def test_skips_when_no_reference_image(monkeypatch):

@@ -58,6 +58,8 @@ from model.script import ScriptModel
 from model.media_file_mapping import MediaFileMappingModel
 from services.storyboard_spatial import (
     aspect_from_ratio,
+    ensure_glb_load_env,
+    refresh_load_env_urls,
     is_available as is_spatial_available,
     is_sequence_start_code,
     normalize_three_scene_code,
@@ -718,12 +720,14 @@ def _assemble_sync_payload(
     scenes: List[Dict],
     assets: List[Dict],
     location_worlds: Optional[Dict[int, str]] = None,
+    location_glbs: Optional[Dict[int, str]] = None,
 ) -> Dict:
     """故事板 → 画布的增量同步包（纯函数，供前端合并）。
 
     scenes: list_by_storyboard 行（含 selected_*_id、first_frame_url/last_frame_url/
     video_url、source_shot_key、prompt_json）；assets: list_storyboard_assets 行；
-    location_worlds: {location_id: 布景世界代码}（调用方预取，保持本函数无 DB 依赖）。
+    location_worlds: {location_id: 布景世界代码}（调用方预取，保持本函数无 DB 依赖）；
+    location_glbs: {location_id: GLB 环境地址}（同前，段首镜漏写 loadEnv 时补齐）。
     URL 统一可用过滤 + 相对化 + 去重（与 S→W 一次性转换同口径）；无资产也
     无选中、且无 3D 空间代码的场景不进包。选中 URL 优先按资产 id 匹配，
     匹配不到回退场景的选中 URL 列（list_by_storyboard 已带 ai_tools 兜底）。
@@ -807,11 +811,17 @@ def _assemble_sync_payload(
             'last_frame_url': last_frame_url,
         }
         if three_code:
-            entry['three_scene_code'] = three_code
-            entry['three_scene_seq_start'] = bool(
+            seq_start = bool(
                 segment_ids.get(int(scene.get('id') or 0), False)
                 or is_sequence_start_code(three_code)
             )
+            # GLB 环境确定性注入（与 _scene_to_shot 同口径，2026-12-17 防复发）：
+            # 段首镜漏写 loadEnv 时按 location.glb_url 补齐，导演台才有房间环境；
+            # 烤死旧 URL 对齐当前绑定（2026-12-18 故事板8 椅子不更新防复发）
+            glb_url = (location_glbs or {}).get(_scene_location_id(scene) or 0, '')
+            three_code = ensure_glb_load_env(refresh_load_env_urls(three_code, glb_url), glb_url, seq_start)
+            entry['three_scene_code'] = three_code
+            entry['three_scene_seq_start'] = seq_start
         if world_code:
             entry['three_scene_world'] = world_code
         out_scenes.append(entry)
@@ -823,7 +833,11 @@ def _build_sync_asset_payload(storyboard) -> Dict:
     后合并——画布保存是前端整体覆盖写，后端直写会被下一次 autoSave 回滚）。"""
     scenes = StoryboardSceneModel.list_by_storyboard(storyboard.id)
     assets = StoryboardSceneAssetModel.list_storyboard_assets(storyboard.id)
-    return _assemble_sync_payload(scenes, assets, _load_location_worlds(scenes))
+    return _assemble_sync_payload(
+        scenes, assets,
+        _load_location_worlds(scenes),
+        _load_location_glbs(scenes),
+    )
 
 
 def _resolve_int(value) -> Optional[int]:
@@ -946,6 +960,7 @@ def _scene_to_shot(
     characters: Dict[int, str],
     segment_start: bool = False,
     world_code: str = '',
+    env_glb: str = '',
 ) -> Tuple[Dict, List[Dict], List[Dict]]:
     """故事板场景 → 工作流 shotJson。返回 (shot, script_props, db_character_info)。
 
@@ -958,6 +973,10 @@ def _scene_to_shot(
     产物把布景（startScene + makeStage/makeProp）上提到 location 行，分镜
     prompt_json 只剩段内增量 + setCamera——不带布景世界，导演台只能还原人偶与
     机位、没有场景体块（见 docs/video/director_stage_node.md）。
+
+    env_glb：本镜 location 的 GLB 环境地址（location.glb_url，调用方经
+    _load_location_glbs 预取）。段首镜代码漏写 loadEnv 时按它确定性补齐
+    （GLB 房间环境唯一载体，见 ensure_glb_load_env）。
     """
     prompt_json = _load_json_field(scene.get('prompt_json'))
     video_config = _load_json_field(scene.get('video_config_json'))
@@ -1067,10 +1086,14 @@ def _scene_to_shot(
     # prompt_json.three_scene_code，往返稳定。
     three_code = normalize_three_scene_code(prompt_json.get('three_scene_code'))
     if three_code:
+        seq_start = bool(segment_start or is_sequence_start_code(three_code))
+        # GLB 环境确定性注入（2026-12-17 画布导演台「再次打开没有场景建模」
+        # 防复发）：GLB 绑定场景段首镜漏写 loadEnv 时导演台 environment=null、
+        # 场景建模缺失——进画布前按 location.glb_url 补齐（同步包同口径）；
+        # 烤死旧 URL 对齐当前绑定（GLB 唯一权威 §30）
+        three_code = ensure_glb_load_env(refresh_load_env_urls(three_code, env_glb), env_glb, seq_start)
         shot['three_scene_code'] = three_code
-        shot['three_scene_seq_start'] = bool(
-            segment_start or is_sequence_start_code(three_code)
-        )
+        shot['three_scene_seq_start'] = seq_start
     # 布景世界（location 行）：导演台重放的 seed——先跑世界再跑分镜链，场景体块
     # （makeStage）与初始站位才完整。只读展示，导演台不提供体块编辑
     world = normalize_three_scene_code(world_code)
@@ -1204,6 +1227,31 @@ def _load_location_worlds(scenes: List[Dict]) -> Dict[int, str]:
     return out
 
 
+def _load_location_glbs(scenes: List[Dict]) -> Dict[int, str]:
+    """场景列表涉及的 location GLB 环境地址 {location_id: glb_url}（同 id 只查一次库）。
+
+    2026-12-17 画布导演台「再次打开没有场景建模」防复发：GLB 绑定场景的房间
+    环境唯一由 three_scene_code 序列首镜的 loadEnv 承载（世界代码已停读写），
+    拆分 LLM 漏写 loadEnv 时转换/同步侧确定性补齐（ensure_glb_load_env）。
+    fail-open：读不到返回空串，转换不因 GLB 绑定缺失而失败。
+    """
+    out: Dict[int, str] = {}
+    for scene in scenes or []:
+        location_id = _scene_location_id(scene)
+        if location_id is None or location_id in out:
+            continue
+        try:
+            from model.location import LocationModel
+            from services.storyboard_spatial.env_glbs import env_glb_from_row
+            row = LocationModel.get_by_id(location_id)
+        except Exception:
+            logger.exception("location %s glb load failed for conversion", location_id)
+            out[location_id] = ""
+            continue
+        out[location_id] = env_glb_from_row(row)
+    return out
+
+
 def _scene_location_id(scene: Dict) -> Optional[int]:
     """场景 prompt_json.location.id（缺失/非法返回 None）。"""
     prompt_json = _load_json_field(scene.get('prompt_json'))
@@ -1227,11 +1275,14 @@ def _load_location_world(prompt_json: Optional[Dict]) -> str:
         return ""
     try:
         from model.location import LocationModel
+        from services.storyboard_spatial.env_glbs import location_world_code
         row = LocationModel.get_by_id(location_id)
     except Exception:
         logger.exception("location %s world load failed for conversion", location_id)
         return ""
-    return str(getattr(row, 'three_scene_code', None) or '').strip()
+    # GLB 唯一权威（§30）：绑定 GLB 环境的场景按无世界处理——房间由分镜代码
+    # 里的 loadEnv 承载（导演台 GLB 环境类型，§29.4），不再带体块世界。
+    return location_world_code(row)
 
 
 def _canvas_grid_capacity(grid_size: Any = None) -> int:
@@ -1348,6 +1399,8 @@ def _build_workflow_data_from_storyboard(
     segment_ids = _location_segment_start_ids(scenes)
     # 布景世界（location 行）：导演台重放的 seed，缺失时导演台退化为只有人偶+机位
     location_worlds = _load_location_worlds(scenes)
+    # GLB 环境（location.glb_url）：段首镜代码漏写 loadEnv 时转换侧确定性补齐
+    location_glbs = _load_location_glbs(scenes)
 
     # 按宫格容量 + 剧本节点镜头组时长顺序分块：相邻短 act 合并，超限则拆分。
     capacity = _canvas_grid_capacity(grid_size)
@@ -1411,6 +1464,7 @@ def _build_workflow_data_from_storyboard(
                 scene, shot_number, characters,
                 segment_start=segment_ids.get(int(scene.get('id') or 0), False),
                 world_code=location_worlds.get(_scene_location_id(scene) or 0, ''),
+                env_glb=location_glbs.get(_scene_location_id(scene) or 0, ''),
             )
             group_shots.append(shot)
             for prop in script_props:

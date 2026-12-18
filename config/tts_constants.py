@@ -42,7 +42,7 @@ class ReferenceAudioConstants:
 
     PROVIDER_VOXCPM = "voxcpm"           # 自托管 VoxCPM2（control_instruction 音色设计）
     PROVIDER_RUNNINGHUB = "runninghub"   # RunningHub AI App（仅作应急回退）
-    # 缺省走 VoxCPM2：默认 Key 已由迁移 no_182 种入（代码另有内置兜底），部署即用、无需额外配置；
+    # 缺省走 VoxCPM2：默认 Key 已由迁移 no_183 种入（代码另有内置兜底），部署即用、无需额外配置；
     # RunningHub 不再默认使用，需要回退时在管理后台快速配置里切回
     PROVIDER_DEFAULT = PROVIDER_VOXCPM
 
@@ -66,7 +66,7 @@ class VoxCpm2Constants:
     CONFIG_SECTION = "tts"
     API_URL_CONFIG_KEY = "voxcpm_api_url"
     API_KEY_CONFIG_KEY = "voxcpm_api_key"       # 鉴权头 X-API-Key
-    # 公网入口的默认 Key：随产品开箱即用，迁移 no_182 把它种入 system_config，
+    # 公网入口的默认 Key：随产品开箱即用，迁移 no_183 把它种入 system_config，
     # 未配置/留空时代码也回退到它；更换 Key 时在管理后台覆盖即可
     DEFAULT_API_KEY = "c9f4cb0ad8110f69848e5b25eeecbcf6a2726d4fb0af1272"
     GENERATE_PATH = "/generate"

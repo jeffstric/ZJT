@@ -26,6 +26,9 @@ class Location:
         self.plot_role = kwargs.get('plot_role')
         self.three_scene_code = kwargs.get('three_scene_code')
         self.three_scene_code_initial = kwargs.get('three_scene_code_initial')
+        self.glb_url = kwargs.get('glb_url')
+        self.anchor_json = kwargs.get('anchor_json')
+        self.spatial_json = kwargs.get('spatial_json')
         self.entrances = kwargs.get('entrances')
         self.user_id = kwargs.get('user_id')
         self.create_time = kwargs.get('create_time')
@@ -47,6 +50,20 @@ class Location:
             except (TypeError, ValueError):
                 entrances = None
 
+        anchor_json = self.anchor_json
+        if isinstance(anchor_json, str):
+            try:
+                anchor_json = json.loads(anchor_json)
+            except (TypeError, ValueError):
+                anchor_json = None
+
+        spatial_json = self.spatial_json
+        if isinstance(spatial_json, str):
+            try:
+                spatial_json = json.loads(spatial_json)
+            except (TypeError, ValueError):
+                spatial_json = None
+
         return {
             'id': self.id,
             'world_id': self.world_id,
@@ -60,6 +77,9 @@ class Location:
             'plot_role': self.plot_role,
             'three_scene_code': self.three_scene_code,
             'three_scene_code_initial': self.three_scene_code_initial,
+            'glb_url': self.glb_url,
+            'anchor_json': anchor_json,
+            'spatial_json': spatial_json,
             'entrances': entrances,
             'user_id': self.user_id,
             'create_time': self.create_time.isoformat() if self.create_time else None,
@@ -113,7 +133,8 @@ class LocationModel:
         reference_image: Optional[str] = None,
         reference_images: Optional[List[Dict]] = None,
         description: Optional[str] = None,
-        plot_role: Optional[str] = None
+        plot_role: Optional[str] = None,
+        glb_url: Optional[str] = None
     ) -> int:
         """
         Create a new location record
@@ -127,6 +148,7 @@ class LocationModel:
             reference_images: Multiple reference images list (optional)
             description: Location description (optional)
             plot_role: Plot role of the location (optional)
+            glb_url: 现成 3D 环境 GLB 地址（optional）
 
         Returns:
             Inserted record ID
@@ -134,10 +156,10 @@ class LocationModel:
         reference_images_str = json.dumps(reference_images, ensure_ascii=False) if reference_images else None
         sql = """
             INSERT INTO location
-            (world_id, name, user_id, parent_id, reference_image, reference_images, description, plot_role)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            (world_id, name, user_id, parent_id, reference_image, reference_images, description, plot_role, glb_url)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
-        params = (world_id, name, user_id, parent_id, reference_image, reference_images_str, description, plot_role)
+        params = (world_id, name, user_id, parent_id, reference_image, reference_images_str, description, plot_role, glb_url)
         
         try:
             record_id = execute_insert(sql, params)
@@ -371,7 +393,7 @@ class LocationModel:
             record_id: Record ID
             **kwargs: Fields to update (world_id, name, parent_id, reference_image, reference_images,
                       reference_yaw, material_caption, description, plot_role,
-                      three_scene_code, three_scene_code_initial, entrances)
+                      three_scene_code, three_scene_code_initial, glb_url, anchor_json, entrances)
 
         Returns:
             Number of affected rows
@@ -379,15 +401,20 @@ class LocationModel:
         allowed_fields = [
             'world_id', 'name', 'parent_id', 'reference_image', 'reference_images',
             'reference_yaw', 'material_caption', 'description', 'plot_role',
-            'three_scene_code', 'three_scene_code_initial', 'entrances',
+            'three_scene_code', 'three_scene_code_initial', 'glb_url', 'anchor_json',
+            'spatial_json', 'entrances',
         ]
-        
+
         update_fields = []
         params = []
-        
+
         for field, value in kwargs.items():
             if field in allowed_fields:
                 if field == 'reference_images' and isinstance(value, list):
+                    value = json.dumps(value, ensure_ascii=False)
+                if field == 'anchor_json' and isinstance(value, dict):
+                    value = json.dumps(value, ensure_ascii=False)
+                if field == 'spatial_json' and isinstance(value, dict):
                     value = json.dumps(value, ensure_ascii=False)
                 update_fields.append(f"{field} = %s")
                 params.append(value)
@@ -539,6 +566,9 @@ CREATE TABLE IF NOT EXISTS `location` (
   `reference_images` text COLLATE utf8mb4_unicode_ci COMMENT 'Multiple reference images JSON array',
   `three_scene_code` text COLLATE utf8mb4_unicode_ci COMMENT '3D 布景世界代码：该场景的静态布景（体块/道具，不含演员站位），分镜 3D 读取此世界叠加段内增量与各自 setCamera',
   `three_scene_code_initial` text COLLATE utf8mb4_unicode_ci COMMENT '3D 世界初始副本：首次写入 three_scene_code 时保存，场景 3D 编辑器「返回初始」用，不随后续编辑更新',
+  `glb_url` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '现成 3D 环境 GLB 地址（站内 /assets/... 或 http(s) URL，.glb 结尾）。非空时 3D 代码用 loadEnv 加载该环境替代 makeStage 房间布景，GLB 优先于体块世界',
+  `anchor_json` text COLLATE utf8mb4_unicode_ci COMMENT '双锚点机位 JSON（GLB 唯一权威改造）：编辑器摆点落库 {default,opposite}，每项 {eye{x,y,z},target{x,y,z},fov}，0° 场景照 / 180° 桶相机位读取，替代世界代码 setAnchor 解析',
+  `spatial_json` text COLLATE utf8mb4_unicode_ci COMMENT '世界坐标空间元数据 JSON（编辑器保存落库）：{room{width,depth,height},objects[{name,type,size,position,rotation_y,color}]}，世界坐标 Y-up 米制原点=地板中心；故事板/画布 3D 拆分镜 prompt 注入据此摆人物站位与机位',
   `entrances` text COLLATE utf8mb4_unicode_ci COMMENT '门位登记（2026-11-21 门位纠偏）：拆分落库/编辑器保存时 audit_entrance 的入口候选结构化固化 {code_hash, entries[]}，对面图生成直接读取确定门位置，hash 不匹配自动回退实时检测',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_world_name` (`world_id`,`name`),

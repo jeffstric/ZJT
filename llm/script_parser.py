@@ -652,6 +652,14 @@ def _build_three_code_diag_meta(
         for item in (ctx.get("location_worlds") or [])
         if isinstance(item, dict)
     ]
+    env_glbs = [
+        {
+            "name": str(item.get("name") or ""),
+            "glb_url": str(item.get("glb_url") or ""),
+        }
+        for item in (ctx.get("env_glbs") or [])
+        if isinstance(item, dict)
+    ]
     # 3D 条款在 user prompt 里偏后（注册表/尾部摘要/剧本内容都排在它后面），
     # 记下条款起点到结尾的距离，用于判断条款是否被后置内容稀释。
     three_block_start = user_prompt.find(
@@ -675,6 +683,7 @@ def _build_three_code_diag_meta(
             "json_example_mentions_three_code": "three_scene_code" in json_format_example,
             "previous_three_code_chars": len(str(ctx.get("previous_three_scene_code") or "")),
             "location_worlds": worlds,
+            "env_glbs": env_glbs,
             "has_upstream_handoff": bool(ctx.get("upstream_spatial_handoff")),
             "tail_shot_count": len(tail) if isinstance(tail, (list, tuple)) else 0,
             "scene_image_count": scene_image_count,
@@ -2368,6 +2377,15 @@ async def parse_script_to_shots(
                     )
                     if location_worlds_block:
                         three_code_block += location_worlds_block
+                    # 现成 3D 环境（GLB）清单：location.glb_url 非空的场景注入
+                    # 【现成 3D 环境】小节（空表返回 ""，行为与现状一致）。放在
+                    # 布景世界小节之后——GLB 优先级更高，后注入的小节声明覆盖
+                    # 先前行文（与世界小节的冲突消解口径一致）。
+                    env_glb_block = _spatial_prompt_asset("build_env_glb_prompt")(
+                        segment_context.get("env_glbs")
+                    )
+                    if env_glb_block:
+                        three_code_block += env_glb_block
                     locked_prop_block = format_locked_prop_prompt(
                         segment_context.get("locked_prop_entries") or []
                     )
