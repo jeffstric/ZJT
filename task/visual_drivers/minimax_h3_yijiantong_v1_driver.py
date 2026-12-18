@@ -737,6 +737,22 @@ class MinimaxH3ReferenceYijiantongV1Driver(
             driver_type=TaskTypeId.MINIMAX_H3_REFERENCE_TO_VIDEO,
         )
 
+    def validate_input_compatibility(self, ai_tool) -> Tuple[bool, Optional[str]]:
+        """契约不收参考视频：带视频的任务不能落到本实现方。
+
+        仙宫云 ref2v 模板 2026-12-04 起加了 3 个参考视频槽，所以它的钩子恒返回 True；
+        但本实现方的 payload 不带视频字段、网关也会 400 拒带视频的请求 → 落到这里只会
+        「静默丢视频」或「明确失败」，都该提前判不兼容，让自动选择/重试链换一家。
+
+        ⚠️ 只能定义在子类：基类在 MRO 中排在仙宫云子类之前，在基类定义会遮蔽仙宫云钩子。
+        """
+        ok, reason = super().validate_input_compatibility(ai_tool)
+        if not ok:
+            return False, reason
+        if self._split_reference_paths(self.get_video_path(ai_tool)):
+            return False, "智剧一键通不接收参考视频（契约只有参考图/音频槽）"
+        return True, None
+
     def _build_payload(self, ctx: Dict[str, Any], uploaded: Dict[str, str]) -> Dict[str, Any]:
         extra_config = ctx.get("extra_config") or {}
         ratio = ctx.get("ratio") or "9:16"
@@ -784,6 +800,18 @@ class MinimaxH3I2vYijiantongV1Driver(
             driver_name=DriverImplementation.MINIMAX_H3_I2V_YIJIANTONG_V1,
             driver_type=TaskTypeId.MINIMAX_H3_IMAGE_TO_VIDEO,
         )
+
+    def validate_input_compatibility(self, ai_tool) -> Tuple[bool, Optional[str]]:
+        """契约只有首帧/尾帧槽：带参考视频的任务判不兼容（否则视频被静默丢弃）。
+
+        先走仙宫云钩子（首帧必填），再叠加视频检查；原因同 ref2v 子类。
+        """
+        ok, reason = super().validate_input_compatibility(ai_tool)
+        if not ok:
+            return False, reason
+        if self._split_reference_paths(self.get_video_path(ai_tool)):
+            return False, "智剧一键通首尾帧能力不接收参考视频"
+        return True, None
 
     def _build_payload(self, ctx: Dict[str, Any], uploaded: Dict[str, str]) -> Dict[str, Any]:
         extra_config = ctx.get("extra_config") or {}

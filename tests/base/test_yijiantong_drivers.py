@@ -145,14 +145,15 @@ def test_provider_identity(driver_class, capability):
 
 
 def test_materials_hooks_reused_from_xiangongyun():
-    """前三个能力的素材/兼容性钩子必须零复制复用仙宫云子类（与 AutoDL Pro 同构）"""
+    """前三个能力的**素材钩子**必须零复制复用仙宫云子类（与 AutoDL Pro 同构）。
+
+    兼容性钩子 ref2v / i2v 有意覆盖（契约不收参考视频），但必须先 super() 走仙宫云钩子、
+    不能遮蔽它的校验（见 test_i2v_rejects_reference_video_and_keeps_first_frame_check）；
+    kfref 的仙宫云钩子本来就拒视频，智剧一键通 kfref 保持零复制。
+    """
     assert (
         MinimaxH3ReferenceYijiantongV1Driver._prepare_materials
         is MinimaxH3ReferenceXiangongyunV1Driver._prepare_materials
-    )
-    assert (
-        MinimaxH3ReferenceYijiantongV1Driver.validate_input_compatibility
-        is MinimaxH3ReferenceXiangongyunV1Driver.validate_input_compatibility
     )
     assert (
         MinimaxH3I2vYijiantongV1Driver._prepare_materials
@@ -161,6 +162,18 @@ def test_materials_hooks_reused_from_xiangongyun():
     assert (
         MinimaxH3KeyframeRefYijiantongV1Driver._prepare_materials
         is MinimaxH3KeyframeRefXiangongyunV1Driver._prepare_materials
+    )
+    assert (
+        MinimaxH3KeyframeRefYijiantongV1Driver.validate_input_compatibility
+        is MinimaxH3KeyframeRefXiangongyunV1Driver.validate_input_compatibility
+    )
+    assert (
+        MinimaxH3ReferenceYijiantongV1Driver.validate_input_compatibility
+        is not MinimaxH3ReferenceXiangongyunV1Driver.validate_input_compatibility
+    )
+    assert (
+        MinimaxH3I2vYijiantongV1Driver.validate_input_compatibility
+        is not MinimaxH3I2vXiangongyunV1Driver.validate_input_compatibility
     )
 
 
@@ -292,6 +305,46 @@ def test_i2v_payload_with_last_frame():
     payload = _build_request(driver, ai_tool)["json"]
     assert payload["first_frame"] == "https://cdn.example/first.png"
     assert payload["last_frame"] == "https://cdn.example/last.png"
+
+
+def test_ref2v_rejects_reference_video():
+    """契约不收参考视频：带视频的任务不能落到智剧一键通（否则网关 400 拒 / 视频被静默丢弃）"""
+    driver = make_driver(MinimaxH3ReferenceYijiantongV1Driver)
+    ok, reason = driver.validate_input_compatibility(
+        make_ai_tool(reference_images='["a.png"]', video_path="guide.mp4")
+    )
+    assert ok is False
+    assert "视频" in reason
+    # 无视频仍兼容（仙宫云 ref2v 钩子恒 True，本子类只叠加视频检查）
+    assert driver.validate_input_compatibility(make_ai_tool(reference_images='["a.png"]'))[0] is True
+
+
+def test_i2v_rejects_reference_video_and_keeps_first_frame_check():
+    """i2v 子类：叠加视频检查，但不能遮蔽仙宫云钩子的「首帧必填」"""
+    driver = make_driver(MinimaxH3I2vYijiantongV1Driver)
+    with_video = make_ai_tool(
+        type=34,
+        image_path="first.png",
+        video_path="guide.mp4",
+        extra_config='{"image_mode": "first_last_frame", "video_resolution": "480P"}',
+    )
+    ok, reason = driver.validate_input_compatibility(with_video)
+    assert ok is False
+    assert "视频" in reason
+
+    no_video = make_ai_tool(
+        type=34,
+        image_path="first.png",
+        extra_config='{"image_mode": "first_last_frame", "video_resolution": "480P"}',
+    )
+    assert driver.validate_input_compatibility(no_video)[0] is True
+
+    no_first = make_ai_tool(
+        type=34, extra_config='{"image_mode": "first_last_frame", "video_resolution": "480P"}'
+    )
+    ok3, reason3 = driver.validate_input_compatibility(no_first)
+    assert ok3 is False
+    assert "首帧" in reason3
 
 
 def test_kfref_payload_uses_positional_picture_slots():

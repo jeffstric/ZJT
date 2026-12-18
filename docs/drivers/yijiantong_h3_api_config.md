@@ -35,8 +35,10 @@
 
 - 素材一律转公网 URL（`compress_and_upload_image_sync` / `upload_media_to_cdn_sync`，七牛 CDN）。
 - 成片 URL 短时效：`SUCCEEDED` 后返回 `result_url`，由既有 `download_queue` 立即下载转存。
-- 错误分类：400/401/403/404/409/422 → USER 不重试；429 → 拥堵回队（`UPSTREAM_CONGESTED`）；
+- 错误分类：400/401/403/404/409/422 → USER 不重试；429 → 拥堵回队（`UPSTREAM_CONGESTED`，**同一实现方**稍后重试）；
   5xx / 网络超时 → 提交可重试（幂等键保证不重复建单）、查询保持 RUNNING；响应格式异常 → SYSTEM + Sentry。
+- **409 队列满**（网关 `code=40902`，排队中+运行中达上限）：按「明确提交失败」处理 → 企业版 `before_finish`
+  **切换下一个实现方**（不是重试本实现方）；社区版直接失败 + 退费。
 - 绝对时限：提交成功后记录锚点，超过 `YIJIANTONG_TASK_MAX_AGE_SECONDS`（1800s）判 FAILED。
 - 提示词变体分派：`minimax_h3_keyframe_ref_yijiantong_v1` 已登记
   `h3_prompt_optimize_util._HYBRID_KEYFRAME_REF_IMPLEMENTATIONS`（点名首尾帧 → KFRef，否则 Ref2VA）。
@@ -48,14 +50,16 @@
 | 键 | 说明 | 默认 | 快速配置卡片 |
 |---|---|---|---|
 | `yijiantong.api_key` | 智剧一键通 API Key（is_sensitive，热更新） | — | ✅ 唯一暴露字段 |
-| `yijiantong.base_url` | 服务基础 URL（供应商提供） | 空 | ❌ 不暴露（仅配置文件 /「系统配置」） |
+| `yijiantong.base_url` | 服务基础 URL（**自建网关**，内网 `http://192.168.10.142:8090`） | 空 | ❌ 不暴露（仅配置文件 /「系统配置」） |
 
-**base_url 刻意留空且不设兜底域名**：供应商就绪后填写；留空时驱动在提交阶段返回明确错误
-（`error_type=USER`、`retry=False`），避免静默打到错误地址。实现方可见性门控只依赖
-`required_config_keys=['yijiantong.api_key']`，因此**只填密钥即可在「实现方管理」看到条目**。
+**base_url 不设兜底域名**：留空时驱动在提交阶段返回明确错误（`error_type=USER`、`retry=False`），
+避免静默打到错误地址。实现方可见性门控只依赖 `required_config_keys=['yijiantong.api_key']`，
+因此**只填密钥即可在「实现方管理」看到条目**。密钥必须与网关 `deploy/yijiantong-gateway.env`
+的 `YJT_API_KEYS` 一致，否则提交 401。
 
 配置方式：管理后台「快速配置 → 智剧一键通」填密钥；base_url 走本地 `config.yml`
-或后台「系统配置」搜索 `yijiantong.base_url`。
+或后台「系统配置」搜索 `yijiantong.base_url`。**注意按 env 分别配置**（后端用 `comfyui_env`，
+未设默认 `dev`；本地 `start.bat` 默认 `prod`）。
 
 ### 算力口径（沿用 AutoDL）
 
@@ -84,13 +88,13 @@ DB `implementation_power_config` 可覆盖；供应商真实成本出来后在�
 
 ## 已知限制与红线
 
-1. **供应商未就绪**：base_url 留空期间，任务若被切到本实现方会在提交阶段明确失败（不产生费用）。
-   建议在供应商联调通过前，不要把本实现方设为默认或在重试链中启用。
-2. **重试链末端**：sort_order 5217–5220 位于各组末尾（含 AutoDL Pro 之后），
-   上游全部失败时才会尝试本实现方；base_url 未配置时会浪费一次重试机会。
-3. **无幂等键则可能重复计费**：提交超时后我方会重试，依赖供应商按 `Idempotency-Key` 去重；
-   联调必须验证（验收用例 #8）。
-4. **成片 URL 有效期**：我方在 `SUCCEEDED` 后立即下载转存，供应商地址过期会导致任务失败。
+1. **服务端是我方自建网关**（2026-12-17 起，jeffNas1:8090，GitLab `aigc/yijiantong`）：
+   base_url / api_key 留空时任务会在提交阶段明确失败（不产生费用），所以上线前必须按 env 配好。
+2. **排序**：`sort_order` 小的优先，`0` 就是最高优先级（曾因 `or 999999` 把 0 当未设置排到最后，
+   已修 `40fa02a0`，**需重启后端生效**）；代码默认 5217–5220 仍在各组末尾。
+3. **幂等**：`Idempotency-Key` 由网关侧去重（同键同体返回同一 `task_id`、同键异体 409），
+   提交超时后我方重试不会重复建单（验收用例 #8）。
+4. **成片 URL**：网关返回七牛 CDN 私有桶**签名地址（24h）**，我方 `SUCCEEDED` 后立即下载转存。
 5. **密钥是敏感凭据**：is_sensitive 存储、日志脱敏、不进 URL；仅「快速配置」暴露该字段。
 6. **轮询不判死**：429 / 404 / 5xx / 网络异常一律保持 RUNNING，由 1800s 绝对时限兜底终态。
 7. **网络异常必须捕内置异常**：基类 `BaseVideoDriver._request` 会把 requests 的超时/连接异常转成
@@ -98,14 +102,20 @@ DB `implementation_power_config` 可覆盖；供应商真实成本出来后在�
    会落到外层 `except` —— 提交变 SYSTEM + 不重试、查询直接判死退款。提交/查询两处统一用
    `_NETWORK_ERRORS`（内置 + requests 两类都捕），并由两条走真实转换链路的单测兜底
    （`test_*_after_base_conversion_*`）。
+8. **不收参考视频**：契约只有参考图/音频槽（ref2v）与首/尾帧槽（i2v），所以这两个子类**有意覆盖**
+   `validate_input_compatibility` 叠加「带参考视频 → 不兼容」（先 `super()` 走仙宫云钩子，不遮蔽它的校验）；
+   kfref 的仙宫云钩子本来就拒视频，保持零复制。覆盖后带视频的任务不会再被路由到本实现方
+   （否则网关会 400 拒、或视频被静默丢弃）。
 
 ## 后续待办
 
 - [x] 配置键注册（default_configs + example + 三 base + alembic 迁移）
 - [x] 驱动实现（4 能力）+ 工厂注册 + 提示词变体登记
 - [x] 管理后台卡片（仅密钥）+ 中英文案
-- [x] 单测（驱动 32 例 + 配置 8 例）与回归同步
-- [x] 对外接口文档（仓库根目录）
-- [ ] 供应商交付后填写 `yijiantong.base_url` 并按接口文档 §9 逐条验收
-- [ ] 按供应商真实成本校准算力档位（`implementation_power`）
-- [ ] 验收通过后评估是否上调 sort_order（从重试链末端前移）
+- [x] 单测（驱动 34 例 + 配置 8 例）与回归同步
+- [x] 对外接口文档（仓库根目录；已按 32 倍数 / 帧栅格 + `duration_actual` / 409 队列满修订）
+- [x] 自建网关交付（jeffNas1:8090，GitLab `aigc/yijiantong`）
+- [ ] 按 env 填 `yijiantong.base_url` / `api_key`（本地 prod env 已填；生产库需单独配）
+- [ ] 按接口文档 §9 逐条验收（清单见网关仓库 `docs/acceptance_checklist.md`）
+- [ ] 按真实成本校准算力档位（`implementation_power`）
+- [ ] 评估是否上调 sort_order（i2v 本地已设 0；其余实现方仍在末尾）
