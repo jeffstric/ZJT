@@ -155,6 +155,31 @@ DEFAULT_VENDOR_MODEL_BILLING: List[Dict[str, Any]] = [
             },
         ],
     },
+    # ---------- 中国移动 DeepSeek（MoMA 官方刊例价，峰谷两档，2026-12-17 生效）----------
+    # 高峰时段(北京时间工作日 9-12,14-18)价格为空闲时段的 2 倍，与 no_188 迁移初始档一致
+    {
+        "vendor_name": "china_mobile",
+        "model_name": "deepseek-v4-flash",
+        "note": "中国移动 DeepSeek-V4.1-Flash-1017（企业版）峰谷计费：高峰 2/8/0.04，空闲 1/4/0.02 元/百万",
+        "tiers": [
+            {
+                "raw_token_threshold": None,
+                "time_period": "peak",
+                "input_yuan_per_m": 2.0,
+                "out_yuan_per_m": 8.0,
+                "cache_yuan_per_m": 0.04,
+                "commission_rate": 0.0,
+            },
+            {
+                "raw_token_threshold": None,
+                "time_period": "off_peak",
+                "input_yuan_per_m": 1.0,
+                "out_yuan_per_m": 4.0,
+                "cache_yuan_per_m": 0.02,
+                "commission_rate": 0.0,
+            },
+        ],
+    },
     # ---------- 火山引擎 GLM ----------
     {
         "vendor_name": "volcengine",
