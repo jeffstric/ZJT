@@ -387,6 +387,25 @@ def reset_stale_processing(root: str) -> None:
             logger.warning("[editor-chat] %s 卡死 processing → pending（重启丢任务）", rid)
 
 
+def _append_text(path: str, text: str) -> None:
+    """追加写文本日志（agent_log / error_log）。"""
+    with open(path, "a", encoding="utf-8", errors="replace") as f:
+        f.write(text)
+
+
+def _write_json(path: str, data: Any) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+
+
+async def _read_message_async(root: str, rid: str) -> Optional[Dict[str, Any]]:
+    return await asyncio.to_thread(read_message, root, rid)
+
+
+async def _write_message_async(root: str, msg: Dict[str, Any]) -> None:
+    await asyncio.to_thread(write_message, root, msg)
+
+
 # ==================== 规划（VLM） ====================
 
 def _data_url_from_file(path: str) -> Optional[str]:
@@ -402,11 +421,17 @@ def _data_url_from_file(path: str) -> Optional[str]:
         return None
 
 
+def _attached_image_urls(root: str, rid: str, msg: Dict[str, Any]) -> List[str]:
+    """附件 data URL 列表（按序）：读盘 + base64，同步函数，调用方放线程。"""
+    return [u for u in (_data_url_from_file(os.path.join(_req_dir(root, rid), fn))
+                        for fn in msg.get("images") or []) if u]
+
+
 async def _collect_images(root: str, rid: str, msg: Dict[str, Any],
                          location: Any) -> Tuple[List[str], Optional[str]]:
     """附件 data URL 列表（按序）；无附件时回退场景默认图。返回 (urls, 错误)。"""
-    urls = [u for u in (_data_url_from_file(os.path.join(_req_dir(root, rid), fn))
-                        for fn in msg.get("images") or []) if u]
+    # 附件读盘（最多 4 张约 8MB）放线程，不阻塞事件循环（AGENTS.md 规则 1）
+    urls = await asyncio.to_thread(_attached_image_urls, root, rid, msg)
     if urls:
         return urls, None
     photo = str(getattr(location, "reference_image", None) or "").strip()
@@ -427,19 +452,24 @@ async def _collect_images(root: str, rid: str, msg: Dict[str, Any],
     return [], None
 
 
-def _fail(root: str, rid: str, why: str) -> None:
-    """失败收尾：完整输出进 error_log.txt，对话框只展示简短原因。"""
-    msg = read_message(root, rid) or {"id": rid}
+async def _fail(root: str, rid: str, why: str) -> None:
+    """失败收尾：完整输出进 error_log.txt，对话框只展示简短原因。
+
+    只被后台协程调用：磁盘 IO 一律放线程（AGENTS.md 规则 1）。
+    """
+    msg = await _read_message_async(root, rid) or {"id": rid}
     short = why if len(why) <= 160 else why.splitlines()[0][:160] + "…（详见 error_log.txt）"
     msg["status"] = "failed"
     msg["reply"] = short
     try:
-        with open(os.path.join(_req_dir(root, rid), "error_log.txt"), "a",
-                  encoding="utf-8") as f:
-            f.write("\n=== " + time.strftime("%Y-%m-%d %H:%M:%S") + " ===\n" + why + "\n")
+        await asyncio.to_thread(
+            _append_text,
+            os.path.join(_req_dir(root, rid), "error_log.txt"),
+            "\n=== " + time.strftime("%Y-%m-%d %H:%M:%S") + " ===\n" + why + "\n",
+        )
     except OSError:
         pass
-    write_message(root, msg)
+    await _write_message_async(root, msg)
 
 
 async def process_request(root: str, rid: str, location: Any, *,
@@ -452,7 +482,7 @@ async def process_request(root: str, rid: str, location: Any, *,
     except Exception as e:  # 后台 task 兜底：任何漏网异常都必须落成 failed
         logger.exception("[editor-chat] %s 处理异常", rid)
         try:
-            _fail(root, rid, f"处理异常: {e}")
+            await _fail(root, rid, f"处理异常: {e}")
         except Exception:
             logger.exception("[editor-chat] %s 失败收尾也异常", rid)
 
@@ -460,18 +490,18 @@ async def process_request(root: str, rid: str, location: Any, *,
 async def _process_request(root: str, rid: str, location: Any, *,
                            auth_token: Optional[str] = None,
                            max_attempts: int = 2) -> None:
-    msg = read_message(root, rid)
+    msg = await _read_message_async(root, rid)
     if msg is None or msg.get("status") != "pending":
         return
     msg["status"] = "processing"
     msg["started_ts"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    write_message(root, msg)
+    await _write_message_async(root, msg)
     logger.info("[editor-chat] %s -> processing (location=%s mode=%s)",
                 rid, msg.get("location_id"), msg.get("mode"))
 
     picked = await pick_generation_model(None)
     if not picked:
-        _fail(root, rid, "未配置可用的视觉模型（对话改建模需要能看图的模型）")
+        await _fail(root, rid, "未配置可用的视觉模型（对话改建模需要能看图的模型）")
         return
 
     try:
@@ -532,9 +562,11 @@ async def _process_request(root: str, rid: str, location: Any, *,
             logger.warning("[editor-chat] %s 第 %s 次调用失败: %s", rid, attempts, err)
             continue
         try:
-            with open(os.path.join(_req_dir(root, rid), "agent_log.txt"), "a",
-                      encoding="utf-8", errors="replace") as f:
-                f.write((content or "")[-8000:] + "\n")
+            await asyncio.to_thread(
+                _append_text,
+                os.path.join(_req_dir(root, rid), "agent_log.txt"),
+                (content or "")[-8000:] + "\n",
+            )
             spec = parse_scene_spec(content)
         except LocationWorldGenerateError as e:
             feedback = str(e)
@@ -548,10 +580,9 @@ async def _process_request(root: str, rid: str, location: Any, *,
             # 机、别的家具跟着转」这类 VLM 顺手重写）
             spec = _reconcile_modify(msg.get("spec_snapshot") or {}, spec,
                                      str(msg.get("text") or ""))
-        with open(os.path.join(_req_dir(root, rid), "spec.json"), "w",
-                  encoding="utf-8") as f:
-            json.dump(spec, f, ensure_ascii=False)
-        msg = read_message(root, rid) or msg
+        await asyncio.to_thread(
+            _write_json, os.path.join(_req_dir(root, rid), "spec.json"), spec)
+        msg = await _read_message_async(root, rid) or msg
         note = str(spec.get("summary") or "").strip()
         msg["status"] = "done"
         msg["reply"] = (
@@ -561,8 +592,8 @@ async def _process_request(root: str, rid: str, location: Any, *,
                "确认满意后点「💾 保存场景」落库。" if is_modify else
                "编辑器会按新规格重建场景，确认满意后点「💾 保存场景」落库。")
         )
-        write_message(root, msg)
+        await _write_message_async(root, msg)
         logger.info("[editor-chat] %s -> done (%s)", rid, msg.get("mode"))
         return
 
-    _fail(root, rid, "视觉模型多次未产出合法场景规格，请稍后重试或更换模型")
+    await _fail(root, rid, "视觉模型多次未产出合法场景规格，请稍后重试或更换模型")

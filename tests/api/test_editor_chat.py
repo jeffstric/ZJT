@@ -12,6 +12,8 @@
 import asyncio
 import json
 import os
+import re
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -208,3 +210,20 @@ def test_post_shot_validation(chat_root):
             resp = asyncio.run(post_location_editor_chat_shot(
                 10, rid, _FakeRequest({"data": PNG_DATA_URL}), user_id=1))
         assert resp.status_code == 403
+
+
+# ==================== 磁盘 IO 不占事件循环（AGENTS.md 规则 1） ====================
+
+def test_editor_chat_disk_io_runs_off_event_loop():
+    """editor_chat 的同步磁盘 IO 必须经 asyncio.to_thread 下放线程（源码守卫）。
+
+    create_request（全量扫队列目录 + 解码落盘最多 4 张约 8MB 附图）、read_request /
+    read_message（轮询接口）、save_shot（截图 base64 解码落盘）都是同步 IO，直接在
+    async 接口里调用会阻塞整个事件循环——只许以函数引用形式交给 to_thread。
+    """
+    source = Path(server.__file__).read_text(encoding="utf-8")
+    for name in ("create_request", "read_request", "read_message", "save_shot"):
+        assert re.search(rf"asyncio\.to_thread\(\s*ec\.{name},", source), name
+    direct_call = re.compile(
+        r"\bec\.(?:create_request|read_request|read_message|save_shot)\s*\(")
+    assert not direct_call.search(source), "editor_chat 同步 IO 不许在接口里直接调用"

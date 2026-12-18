@@ -109,6 +109,8 @@ from config.constant import (
     ASSET_LIST_DB_QUERY_TIMEOUT,
     ASSET_MUTATION_DB_TIMEOUT,
     ASSET_STAGING_IO_TIMEOUT,
+    EDITOR_CHAT_READ_IO_TIMEOUT,
+    EDITOR_CHAT_WRITE_IO_TIMEOUT,
     AIGC_MARK_TIMEOUT_SECONDS,
     BrandingConstants,
     MediaUploadSafetyConstants,
@@ -12041,15 +12043,27 @@ async def create_location_editor_chat(
             spec = None
 
         try:
-            msg = ec.create_request(
-                ec.EDITOR_CHAT_ROOT,
-                location_id=location_id, text=text, images=images,
-                spec=spec, new_scene=new_scene,
+            # 磁盘队列 IO（扫 stale 请求 + base64 解码落盘附件）放线程，
+            # 不阻塞事件循环（AGENTS.md 规则 1）
+            msg = await asyncio.wait_for(
+                asyncio.to_thread(
+                    ec.create_request,
+                    ec.EDITOR_CHAT_ROOT,
+                    location_id=location_id, text=text, images=images,
+                    spec=spec, new_scene=new_scene,
+                ),
+                timeout=EDITOR_CHAT_WRITE_IO_TIMEOUT,
             )
         except ValueError as e:
             return JSONResponse(
                 status_code=400,
                 content={'code': -1, 'message': str(e), 'data': None}
+            )
+        except asyncio.TimeoutError:
+            return JSONResponse(
+                status_code=504,
+                content={'code': -1, 'error_code': 'editor_chat_io_timeout',
+                         'message': '对话请求落盘超时，请稍后重试', 'data': None}
             )
 
         asyncio.create_task(ec.process_request(
@@ -12103,7 +12117,11 @@ async def get_location_editor_chat(
         if not owner_user_id_matches(location.user_id, user_id):
             return _asset_not_owner_response('无权限查看此场景的对话改建模请求')
 
-        msg = ec.read_request(ec.EDITOR_CHAT_ROOT, rid)
+        # 读盘放线程（轮询接口，不阻塞事件循环，AGENTS.md 规则 1）
+        msg = await asyncio.wait_for(
+            asyncio.to_thread(ec.read_request, ec.EDITOR_CHAT_ROOT, rid),
+            timeout=EDITOR_CHAT_READ_IO_TIMEOUT,
+        )
         if not msg or msg.get('location_id') != location_id:
             return JSONResponse(
                 status_code=404,
@@ -12167,7 +12185,11 @@ async def post_location_editor_chat_shot(
         if not owner_user_id_matches(location.user_id, user_id):
             return _asset_not_owner_response('无权限对此场景回传对话改建模截图')
 
-        msg = ec.read_message(ec.EDITOR_CHAT_ROOT, rid)
+        # 读盘放线程（AGENTS.md 规则 1）
+        msg = await asyncio.wait_for(
+            asyncio.to_thread(ec.read_message, ec.EDITOR_CHAT_ROOT, rid),
+            timeout=EDITOR_CHAT_READ_IO_TIMEOUT,
+        )
         if not msg or msg.get('location_id') != location_id:
             return JSONResponse(
                 status_code=404,
@@ -12182,7 +12204,12 @@ async def post_location_editor_chat_shot(
                 content={'code': -1, 'message': '请求体必须是 JSON', 'data': None}
             )
         data = str((payload or {}).get('data') or '') if isinstance(payload, dict) else ''
-        if not ec.save_shot(ec.EDITOR_CHAT_ROOT, rid, data):
+        # 截图 base64 解码 + 落盘放线程（AGENTS.md 规则 1）
+        saved = await asyncio.wait_for(
+            asyncio.to_thread(ec.save_shot, ec.EDITOR_CHAT_ROOT, rid, data),
+            timeout=EDITOR_CHAT_WRITE_IO_TIMEOUT,
+        )
+        if not saved:
             return JSONResponse(
                 status_code=400,
                 content={'code': -1,
