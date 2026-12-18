@@ -8,7 +8,8 @@
 - 巡检兜底（reset_stale_processing）：已终态请求、超过保留期仍没终态的遗弃
   请求（进程被杀、旧版本遗留）附图删除；新鲜的 pending / 在途 processing 不动；
 - 只删 message.images 登记过的裸文件名：目录里的 spec.json / shot.png / 未登记
-  文件不碰，带路径分隔符的登记项原样保留（不会删到请求目录之外）；
+  文件不碰，含路径分隔符 / 点目录 / 空字节的登记项原样保留（不会删到请求目录
+  之外），且判定与平台无关——Windows / Linux / macOS 结论一致；
 - 单个文件删不掉只记日志（fail-open），登记项保留待下次巡检；
 - AST 守卫：后台协程体里的同步磁盘 IO 只许交给 asyncio.to_thread
   （AGENTS.md 规则 1，process_request 跑在事件循环上）；
@@ -189,8 +190,9 @@ class EditorChatAttachmentLifecycleTest(unittest.TestCase):
         with open(outside, "wb") as f:
             f.write(b"keep")
         stored = ec.read_message(self.root, msg["id"])
-        # 非法登记项：带路径的分隔符项、非字符串、空串——不猜，原样保留
-        stored["images"] = ["img_0.png", "../outside.txt", "..\\outside.txt", 5, ""]
+        # 非法登记项：两种路径分隔符、点目录、空字节、非字符串、空串——不猜，原样保留
+        illegal = ["../outside.txt", "..\\outside.txt", ".", "..", "a\x00b", 5, ""]
+        stored["images"] = ["img_0.png"] + illegal
         ec.write_message(self.root, stored)
 
         removed = ec.purge_attachments(self.root, msg["id"], stored)
@@ -201,7 +203,20 @@ class EditorChatAttachmentLifecycleTest(unittest.TestCase):
         for name in ("notes.txt", "spec.json", "shot.png"):
             self.assertTrue(_exists(os.path.join(rid_dir, name)), name)
         # 登记项就地收敛为没删掉的；写回 message.json 由调用方负责
-        self.assertEqual(stored["images"], ["../outside.txt", "..\\outside.txt", 5, ""])
+        self.assertEqual(stored["images"], illegal)
+
+    def test_registered_name_check_is_platform_independent(self):
+        """「裸文件名」判定不能随平台漂移（AGENTS.md 规则 6）。
+
+        CI 跑在 Linux：首版用 os.path.basename(name) == name 判断，反斜杠在
+        Linux 上不是分隔符，'..\\\\x' 被当成合法文件名，本文件上一条用例在
+        Windows 过、CI 实挂（MR !995）。
+        """
+        for bad in ("../x.png", "..\\x.png", "dir/x.png", "dir\\x.png",
+                    ".", "..", "", "a\x00b", 5, None):
+            self.assertFalse(ec._is_plain_file_name(bad), repr(bad))
+        for good in ("img_0.png", "img_12.jpeg", "img_3.webp", "图片.png"):
+            self.assertTrue(ec._is_plain_file_name(good), repr(good))
 
     def test_purge_keeps_registration_when_file_unremovable(self):
         msg = self._create(self.root, images=TWO_IMAGES[:1])

@@ -57,6 +57,12 @@ MAX_TEXT_CHARS = 2000
 _IMG_EXT = {"png": ".png", "jpeg": ".jpg", "jpg": ".jpg", "webp": ".webp", "gif": ".gif"}
 _DATA_URL_RE = re.compile(r"^data:image/(png|jpeg|jpg|webp|gif);base64,", re.I)
 
+# 附图登记项里的非法片段：任一平台的路径分隔符、父目录引用、空字节（与
+# script_writer_core/file_manager.py 的纯文件名校验同口径）。判「裸文件名」
+# 不能用 os.path.basename(name) == name：反斜杠只在 Windows 是分隔符，同一份
+# message.json 在 Linux / macOS 上会被当成合法文件名，口径随平台漂移。
+_UNSAFE_NAME_MARKS = ("/", "\\", "..", "\x00")
+
 # 无图兜底：1x1 透明 PNG（纯文字改建模时 call_vl 仍需要一个 image  part）
 _BLANK_PNG = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
               "AAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
@@ -381,15 +387,25 @@ def _parse_ts(value: Any) -> Optional[float]:
         return None
 
 
+def _is_plain_file_name(name: Any) -> bool:
+    """登记项是否为裸文件名（非空字符串，不含 _UNSAFE_NAME_MARKS，不是 .）。
+
+    Windows / Linux / macOS 结论一致（AGENTS.md 规则 6）。
+    """
+    return (isinstance(name, str) and name not in ("", ".")
+            and not any(mark in name for mark in _UNSAFE_NAME_MARKS))
+
+
 def purge_attachments(root: str, rid: str, msg: Optional[Dict[str, Any]] = None) -> int:
     """删除请求附图，返回删掉的文件数；单个文件删不掉只记日志（fail-open）。
 
     附图只在规划（_collect_images → VLM）时读一次，之后没有任何代码再读：
     读入内存后、请求终态时各删一次，reset_stale_processing 再兜底存量。
-    只认 message.images 登记过的文件名（create_request 生成），带路径分隔符
-    的登记项原样保留，不会删到请求目录之外。msg 的 images 就地收敛为没删掉
-    的文件（调用方负责写回 message.json，之后不再重复尝试）；msg 未传时从
-    磁盘读。同步磁盘 IO：协程里须经 asyncio.to_thread。
+    只认 message.images 登记过的裸文件名（create_request 生成），含路径分隔符
+    等非法片段的登记项原样保留（_is_plain_file_name，与平台无关），不会删到
+    请求目录之外。msg 的 images 就地收敛为没删掉的文件（调用方负责写回
+    message.json，之后不再重复尝试）；msg 未传时从磁盘读。同步磁盘 IO：
+    协程里须经 asyncio.to_thread。
     """
     if msg is None:
         msg = read_message(root, rid) or {}
@@ -397,7 +413,7 @@ def purge_attachments(root: str, rid: str, msg: Optional[Dict[str, Any]] = None)
     remaining: List[str] = []
     removed = 0
     for name in registered if isinstance(registered, list) else []:
-        if not (isinstance(name, str) and name and os.path.basename(name) == name):
+        if not _is_plain_file_name(name):
             remaining.append(name)  # 非法登记项：不猜，原样留着
             continue
         try:

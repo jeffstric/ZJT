@@ -2272,9 +2272,12 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
     默认 7 天）仍没终态的遗弃请求（进程被杀、旧版本遗留）删附图——收尾上线前
     的存量与漏网的；新鲜的 pending / 在途 processing 不动；
   - 安全口径：只删 `message.images` 登记过的裸文件名（`create_request` 生成），
-    带路径分隔符的登记项原样保留，不会删到请求目录之外；`spec.json` /
+    含路径分隔符的登记项原样保留，不会删到请求目录之外；`spec.json` /
     `shot.png` / 日志不碰；单个文件删不掉只记 warning、登记项保留待下次巡检
-    （fail-open）；
+    （fail-open）。裸文件名判定（`_is_plain_file_name`）**与平台无关**：含
+    `/`、`\`、`..`、空字节的登记项在 Windows / Linux / macOS 上一律保留——
+    首版用 `os.path.basename(name) == name` 判，反斜杠在 Linux 上不是分隔符，
+    `..\x` 被当成合法文件名，MR !995 的 CI（Linux）实挂 1 例后改掉；
   - 删除的磁盘 IO 一律在 `asyncio.to_thread` 里（AGENTS.md 规则 1；协程 AST
     守卫 `_SYNC_IO_FUNCS` 已含 `purge_attachments`）。
 - **对账链上约束**（`actor_name_reconcile.py` + `shot_three_scene_generate.py`）：
@@ -2284,8 +2287,9 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
   代码名（归一后）在其中的不改，只对账本镜新入场的称呼；上游若用的是全名、
   本镜写称呼，照常对账回全名。口径详见 `storyboard_three_scene_ops.md` §3。
 - **验证**：`tests/services/test_editor_chat_attachment_lifecycle.py`（unittest
-  14 例，CI 会跑：正常 / 规划前失败 / VLM 非法 / 漏网异常四路删除、巡检收尾存量
-  与遗弃请求、新鲜请求不动、只删登记裸文件名、删不掉 fail-open、巡检幂等不重写、
+  15 例，CI 会跑：正常 / 规划前失败 / VLM 非法 / 漏网异常四路删除、巡检收尾存量
+  与遗弃请求、新鲜请求不动、只删登记裸文件名、裸文件名判定与平台无关、删不掉
+  fail-open、巡检幂等不重写、
   协程 AST 守卫、server.py 接口层源码守卫——CI 单测按 `tests/` 子目录分类发现，
   `tests/api` 不在分类内，接口层守卫放这里才进 CI）；`tests/services/test_actor_name_reconcile_chain.py`（unittest
   7 例）；`test_shot_three_scene_generate.py` 接线 3 例（变异验证：去掉
