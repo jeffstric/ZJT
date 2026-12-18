@@ -853,6 +853,96 @@ def test_stale_reference_yaw_follows_new_photo_anchor(monkeypatch):
     assert '眼镜' not in '\n'.join(result['orientation_lines'])
 
 
+def _anchor_json_row(monkeypatch, service, scene, location):
+    """对面图 phase1 通用装置：场景行 + location 行 + 落库记录。"""
+    monkeypatch.setattr(service.StoryboardSceneModel, 'get_by_id', staticmethod(lambda sid: scene))
+    monkeypatch.setattr(
+        service.StoryboardSceneModel, 'list_by_storyboard',
+        staticmethod(lambda sb: [_scene_row(scene.id, scene.sort_order,
+                                            _prompt_dict_code(scene))]),
+    )
+    monkeypatch.setattr(service.LocationModel, 'get_by_id', staticmethod(lambda lid: location))
+    monkeypatch.setattr(
+        service.LocationModel, 'update',
+        staticmethod(lambda rid, **kw: setattr(location, 'reference_yaw',
+                                               kw.get('reference_yaw', location.reference_yaw)) or 1),
+    )
+
+
+def _prompt_dict_code(scene):
+    return json.loads(scene.prompt_json)['three_scene_code']
+
+
+def test_phase1_anchor_json_authority_over_world_code(monkeypatch):
+    """锚点权威（GLB 唯一权威 §30）：anchor_json 存在时 reference_yaw 与
+    opposite 机位一律以它为准——世界码里的 setAnchor 不再被消费。
+
+    世界码 default 锚点朝 -Z（yaw=180）：若被消费 reference_yaw=180，本镜
+    （yaw=180）偏角 0 → not_needed；anchor_json default 朝 +Z（yaw=0）才是
+    正确基准 → 偏角 180 → 对面图 need_build。两分支结果互斥，可判定权威。
+    """
+    import services.storyboard_spatial.scene_plate_angle_service as service
+
+    world = (
+        "startScene('更衣室');\n"
+        "makeStage('近墙左段', 1.5, 0.2, -1.3, -3, {h: 2.9});\n"
+        "setAnchor('default', 0, 1.6, 2.5, 0, 1.2, -2.8, 45);\n"
+        "setAnchor('opposite', 0, 1.6, -2.6, 0, 1.6, 2.5, 45);"
+    )
+    scene = SimpleNamespace(
+        id=903, storyboard_id=4, sort_order=2.0,
+        prompt_json=json.dumps({
+            'three_scene_code': 'setCamera(0, 1.6, 10, 0, 1.6, 0, 50);',  # 朝 -Z，yaw=180
+            'location': {'id': 15, 'name': '更衣室'},
+        }, ensure_ascii=False),
+    )
+    location = _FakeLocation(reference_yaw=None)
+    location.three_scene_code = world
+    location.anchor_json = json.dumps({
+        'default': {'eye': {'x': 0.0, 'y': 1.6, 'z': -3.0},
+                    'target': {'x': 0.0, 'y': 1.6, 'z': 0.0}, 'fov': 45},
+        'opposite': {'eye': {'x': 0.0, 'y': 1.6, 'z': 3.0},
+                     'target': {'x': 0.0, 'y': 1.6, 'z': 0.0}, 'fov': 45},
+    })
+    _anchor_json_row(monkeypatch, service, scene, location)
+    result = ensure_scene_plate_phase1(903, '9:16')
+    # 基准 = anchor_json default（yaw=0），不是世界码 setAnchor（yaw=180）
+    assert location.reference_yaw == 0.0
+    assert result['status'] == 'need_build'
+    assert result['anchor_source'] == 'opposite_anchor'
+    assert '近墙左段' in '\n'.join(result['orientation_lines'])
+    # 方位清单重放的是世界码体块（非空世界码）
+    assert result['codes'] == [world]
+
+
+def test_phase1_pure_glb_scene_opposite_fails_open(monkeypatch):
+    """纯 GLB 场景（无世界码）：opposite 锚点存在但无体块可重放 →
+    空方位清单 → not_needed（GLB 场景朝向图由前端鸟瞰通道承载，fail-open）。"""
+    import services.storyboard_spatial.scene_plate_angle_service as service
+
+    scene = SimpleNamespace(
+        id=904, storyboard_id=4, sort_order=2.0,
+        prompt_json=json.dumps({
+            'three_scene_code': 'setCamera(0, 1.6, 10, 0, 1.6, 0, 50);',  # 朝 -Z，yaw=180
+            'location': {'id': 15, 'name': '更衣室'},
+        }, ensure_ascii=False),
+    )
+    location = _FakeLocation(reference_yaw=None)
+    location.three_scene_code = None
+    location.anchor_json = json.dumps({
+        'default': {'eye': {'x': 0.0, 'y': 1.6, 'z': -3.0},
+                    'target': {'x': 0.0, 'y': 1.6, 'z': 0.0}, 'fov': 45},
+        'opposite': {'eye': {'x': 0.0, 'y': 1.6, 'z': 3.0},
+                     'target': {'x': 0.0, 'y': 1.6, 'z': 0.0}, 'fov': 45},
+    })
+    _anchor_json_row(monkeypatch, service, scene, location)
+    result = ensure_scene_plate_phase1(904, '9:16')
+    # 基准仍由 anchor_json 写入；对面图因无体块清单 fail-open
+    assert location.reference_yaw == 0.0
+    assert result['status'] == 'not_needed'
+    assert result['reason'] == 'no_orientation'
+
+
 def test_status_idempotent_after_bucket_stored(angle_env):
     # 真机事故回归（2026-11-19）：完成态重复 poll 每次都重拷文件并覆盖桶条目
     # （同一任务两次 poll 返回两个不同 uuid 文件名）。短路后文件拷贝只发生一次。

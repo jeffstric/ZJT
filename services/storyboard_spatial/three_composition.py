@@ -765,6 +765,7 @@ def build_directive_for_scene(
     actor_visibility: Optional[Dict[str, bool]] = None,
     scene_text: str = "",
     aspect: Optional[float] = None,
+    anchors: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Optional[str], Dict[str, Tuple[float, float]], Dict[str, Any]]:
     """便捷入口：链重放 + 本镜机位 → (构图指令, 最终角色表, 本镜机位)。
 
@@ -779,6 +780,9 @@ def build_directive_for_scene(
     缺省时退回中心点投影。
     aspect：画幅宽高比——派生空间事实（【机位朝向与背景】段）需要它做视锥
     投影与机位偏转角；缺省时背景段只含与画幅无关的事实（fail-open）。
+    anchors：场景已解析双锚点（location.anchor_json 优先，
+    resolve_location_anchors 口径），作【机位朝向与背景】段机位偏转角的
+    基准；缺省回退链代码 setAnchor（迁移期口径，GLB 唯一权威 §30）。
     """
     codes = [c for c in (chain_codes or []) if normalize_three_scene_code(c)]
     codes.append(scene_three_scene_code or "")
@@ -794,6 +798,7 @@ def build_directive_for_scene(
             build_background_facts(camera, actors, stage_blocks, aspect),
             camera=camera,
             chain_codes=codes,
+            anchors=anchors,
         )
     directive = (
         build_composition_directive(
@@ -1274,12 +1279,16 @@ def background_segment_text(
     facts: Optional[Dict[str, Any]],
     camera: Optional[Dict[str, Any]] = None,
     chain_codes: Optional[List[str]] = None,
+    anchors: Optional[Dict[str, Any]] = None,
 ) -> str:
     """派生事实 + 机位偏转角 →【机位朝向与背景】段（无可用事实返回空串）。
 
-    偏转角：本镜机位 yaw 对 location 世界 ``setAnchor('default')`` 基准锚点
-    yaw 的差（extract_anchor_cameras + camera_yaw_deg）；≥120° 注「反打」、
+    偏转角：本镜机位 yaw 对 location 基准锚点 yaw 的差；≥120° 注「反打」、
     ≥45° 注「侧打」，其余不注（正打不占 prompt 字数）。
+
+    基准锚点优先级（GLB 唯一权威 §30）：调用方经 ``anchors`` 传入已解析的
+    双锚点（location.anchor_json 优先，resolve_location_anchors 口径）；
+    未传时回退 chain_codes 末尾的 setAnchor 行（迁移期口径）。
     """
     if not isinstance(facts, dict):
         return ""
@@ -1287,10 +1296,16 @@ def background_segment_text(
     yaw_note = ""
     if camera:
         try:
-            anchors = extract_anchor_cameras(
-                normalize_three_scene_code("\n".join(chain_codes or []))
-            )
-            default_anchor = anchors.get("default") if isinstance(anchors, dict) else None
+            default_anchor = None
+            if isinstance(anchors, dict) and anchors.get("default"):
+                default_anchor = anchors.get("default")
+            else:
+                extracted = extract_anchor_cameras(
+                    normalize_three_scene_code("\n".join(chain_codes or []))
+                )
+                default_anchor = (
+                    extracted.get("default") if isinstance(extracted, dict) else None
+                )
             if default_anchor and default_anchor.get("eye") and default_anchor.get("target"):
                 shot_yaw = camera_yaw_deg(camera.get("eye"), camera.get("target"))
                 base_yaw = camera_yaw_deg(default_anchor["eye"], default_anchor["target"])

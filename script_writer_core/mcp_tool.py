@@ -9,6 +9,7 @@ import re
 import time
 import logging
 import httpx
+from urllib.parse import urlparse
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Callable, Dict, Any, Optional, List, Tuple
@@ -1702,6 +1703,49 @@ def validate_image_url(url: str, field_name: str = "reference_image") -> Dict[st
     }
 
 
+def validate_glb_url(url: str, field_name: str = "glb_url") -> Dict[str, Any]:
+    """
+    验证现成 3D 环境 GLB 地址（location.glb_url）。
+
+    规则与 services/storyboard_spatial/env_glbs.normalize_env_glb_url 一致
+    （那里是消费侧真相源，这里保持 planner 工具链轻量不引 DB 层依赖）：
+    - 站内相对路径（/ 开头，如 /assets/scenes/xxx.glb）或 http(s):// 绝对地址；
+    - path 部分（去 query/fragment）必须以 .glb 结尾（大小写不敏感）。
+
+    Returns:
+        dict: {'valid': bool, 'error': str|None, 'url': 归一地址}
+    """
+    if not url or not isinstance(url, str):
+        return {
+            'valid': False,
+            'error': f'{field_name}必须是字符串类型'
+        }
+
+    text = url.strip()
+    if not text.startswith('/') and not text.startswith('http://') and not text.startswith('https://'):
+        return {
+            'valid': False,
+            'error': (f'{field_name}仅支持站内相对路径（如 /assets/scenes/xxx.glb）'
+                      f'或 http(s):// 绝对地址: {text[:100]}')
+        }
+
+    try:
+        path = urlparse(text).path or ''
+    except ValueError:
+        path = ''
+    if not path.lower().endswith('.glb'):
+        return {
+            'valid': False,
+            'error': f'{field_name}必须指向 .glb 文件（现成 3D 环境模型）: {text[:100]}'
+        }
+
+    return {
+        'valid': True,
+        'error': None,
+        'url': text
+    }
+
+
 def create_character_json(user_id: str, world_id: str, auth_token: str, name: str, age: str = None, identity: str = None,
                          appearance: str = None, personality: str = None, behavior: str = None,
                          other_info: str = None, reference_image: str = None, default_voice: str = None,
@@ -2309,11 +2353,12 @@ def update_world(
 
 def create_location_json(user_id: str, world_id: str, auth_token: str, name: str, description: str = None,
                         reference_image: str = None, parent_id=None, parent_name: str = None,
+                        glb_url: str = None,
                         _temp_filename: str = None, language: str = "zh-CN",
                         _skip_image_validation: bool = False, **additional_fields) -> Dict[str, Any]:
     """
     创建标准格式的地点JSON文件 - MCP工具函数
-    
+
     Args:
         user_id: 用户ID（必填）
         world_id: 世界ID（必填）
@@ -2323,6 +2368,8 @@ def create_location_json(user_id: str, world_id: str, auth_token: str, name: str
         reference_image: 参考图片（可选）
         parent_id: 父级地点 ID 或兼容字段（可选；文件层优先用 parent_name）
         parent_name: 父级地点名称（可选；未落库稳定键，父须为顶级场景名）
+        glb_url: 现成 3D 环境 GLB 地址（可选；站内 /assets/... 相对路径或 http(s) URL，.glb 结尾。
+                 仅在系统提供现成 GLB 房间环境时填写，3D 分镜将用 loadEnv 加载它替代体块布景）
         **additional_fields: 额外字段（可选）
     
     Returns:
@@ -2358,6 +2405,16 @@ def create_location_json(user_id: str, world_id: str, auth_token: str, name: str
             # 归一化为本站 /upload/ 相对路径后再落库（host 无关存储，asset_library §5）
             reference_image = url_validation['url']
 
+        # 验证 glb_url（如果提供）：现成 3D 环境 GLB 地址，站内路径或 http(s)，.glb 结尾
+        if glb_url is not None:
+            glb_validation = validate_glb_url(glb_url, "glb_url")
+            if not glb_validation['valid']:
+                return {
+                    'success': False,
+                    'error': glb_validation['error']
+                }
+            glb_url = glb_validation['url']
+
         # 创建地点数据
         location_data = {
             'name': validated_name,
@@ -2381,7 +2438,9 @@ def create_location_json(user_id: str, world_id: str, auth_token: str, name: str
             location_data['reference_image'] = reference_image
         if description is not None:
             location_data['description'] = description
-        
+        if glb_url:
+            location_data['glb_url'] = glb_url
+
         # 添加额外字段（不覆盖已规范化的 parent_*）
         for key, value in additional_fields.items():
             if key in ('parent_id', 'parent_name'):
@@ -3002,10 +3061,11 @@ def update_character_json(user_id: str, world_id: str, auth_token: str, name: st
 
 def update_location_json(user_id: str, world_id: str, auth_token: str, name: str, parent_id: str = None,
                         parent_name: str = None,
-                        reference_image: str = None, description: str = None, **additional_fields) -> Dict[str, Any]:
+                        reference_image: str = None, description: str = None,
+                        glb_url: str = None, **additional_fields) -> Dict[str, Any]:
     """
     更新地点JSON文件 - MCP工具函数
-    
+
     Args:
         user_id: 用户ID（必填）
         world_id: 世界ID（必填）
@@ -3015,6 +3075,8 @@ def update_location_json(user_id: str, world_id: str, auth_token: str, name: str
         parent_name: 父级地点名称（可选；文件层主字段）
         reference_image: 参考图片（可选）
         description: 地点描述（可选）
+        glb_url: 现成 3D 环境 GLB 地址（可选；站内 /assets/... 相对路径或 http(s) URL，.glb 结尾；
+                 传空字符串 "" 表示清除绑定）
         **additional_fields: 额外字段（可选）
     
     Returns:
@@ -3072,7 +3134,19 @@ def update_location_json(user_id: str, world_id: str, auth_token: str, name: str
             existing_data['reference_image'] = reference_image
         if description is not None:
             existing_data['description'] = description
-        
+        if glb_url is not None:
+            # 空串 = 清除绑定；非空须通过 GLB 地址校验
+            if glb_url.strip():
+                glb_validation = validate_glb_url(glb_url, "glb_url")
+                if not glb_validation['valid']:
+                    return {
+                        'success': False,
+                        'error': glb_validation['error']
+                    }
+                existing_data['glb_url'] = glb_validation['url']
+            else:
+                existing_data['glb_url'] = None
+
         # 添加额外字段
         for key, value in additional_fields.items():
             if key in ('parent_id', 'parent_name'):
@@ -3592,6 +3666,10 @@ MCP_TOOLS = [
                 "description": {
                     "type": "string",
                     "description": "地点描述（可选）"
+                },
+                "glb_url": {
+                    "type": "string",
+                    "description": "现成 3D 环境 GLB 地址（可选），仅当系统/用户明确提供现成 GLB 房间环境时填写：站内相对路径（如 /assets/scenes/xxx.glb）或 http(s):// 绝对地址，必须以 .glb 结尾。绑定后该场景 3D 分镜用 loadEnv 加载此环境替代体块布景。"
                 }
             },
             "required": ["name"]
@@ -3789,6 +3867,10 @@ MCP_TOOLS = [
                 "description": {
                     "type": "string",
                     "description": "地点描述（可选）"
+                },
+                "glb_url": {
+                    "type": "string",
+                    "description": "现成 3D 环境 GLB 地址（可选），站内相对路径（如 /assets/scenes/xxx.glb）或 http(s):// 绝对地址，必须以 .glb 结尾；传空字符串表示清除绑定。"
                 }
             },
             "required": ["name"]

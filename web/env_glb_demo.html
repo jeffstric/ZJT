@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GLB 场景环境验证页（loadEnv 环境层）</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #10141a; font-family: "PingFang SC", "Microsoft YaHei", sans-serif; }
+  #bar { position: fixed; top: 0; left: 0; right: 0; z-index: 10; display: flex; gap: 10px; align-items: center;
+         padding: 10px 14px; background: rgba(16,20,26,.88); color: #d7dee8; font-size: 13px; border-bottom: 1px solid #2a3340; }
+  #bar select { background: #1c242e; color: #d7dee8; border: 1px solid #3a4656; border-radius: 6px; padding: 4px 8px; font-size: 13px; }
+  #status { color: #8fa3b8; }
+  #status.ok { color: #4ade80; } #status.err { color: #f87171; }
+  #hint { position: fixed; bottom: 8px; left: 14px; z-index: 10; color: #5c6b7d; font-size: 12px; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <strong>GLB 场景环境验证</strong>
+  <select id="envSel"></select>
+  <span id="status">就绪</span>
+</div>
+<div id="hint">拖拽旋转 · 滚轮缩放 · 本页验证 spatial_env_glb.js 环境层（Blender 房间 GLB + three r128 同源加载）</div>
+
+<script src="/assets/vendor/three.min.js"></script>
+<script type="module">
+import { resolveEnvUrl, loadEnvGLB, ensureEnvGlbLoader, ENV_GLB_REGISTRY } from './js/storyboard/spatial_env_glb.js';
+
+const THREE = window.THREE;
+const statusEl = document.getElementById('status');
+const selEl = document.getElementById('envSel');
+
+// ============ 渲染基础 ============
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputEncoding = THREE.sRGBEncoding;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x10141a);
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.05, 300);
+
+scene.add(new THREE.HemisphereLight(0xbfd4ff, 0x30281e, 0.75));
+const dir = new THREE.DirectionalLight(0xfff2dd, 0.9);
+dir.position.set(4, 8, 6);
+scene.add(dir);
+const grid = new THREE.GridHelper(14, 28, 0x3a4656, 0x232c38);
+scene.add(grid);
+
+// 两个示例人偶位（体块），验证「环境 + 站位 + 机位」共存
+function makeActorBox(color, x, z, facingDeg) {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.18, 0.18, 1.1, 14),
+    new THREE.MeshLambertMaterial({ color }));
+  body.position.y = 0.75;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 12), new THREE.MeshLambertMaterial({ color: 0xf0d0b0 }));
+  head.position.y = 1.52;
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.12, 8), new THREE.MeshLambertMaterial({ color: 0x4f8ef7 }));
+  nose.rotation.x = Math.PI / 2; nose.position.set(0, 1.52, 0.16);
+  g.add(body, head, nose);
+  g.position.set(x, 0, z);
+  g.rotation.y = facingDeg * Math.PI / 180;
+  scene.add(g);
+}
+makeActorBox(0x4f8ef7, -0.6, 0.4, 90);
+makeActorBox(0xe8915a, 0.7, 0.2, -90);
+
+// ============ 迷你轨道控制（无 OrbitControls 依赖） ============
+const orbit = { theta: Math.PI / 4, phi: Math.PI / 3, radius: 9, target: new THREE.Vector3(0, 1, 0) };
+function updateCamera() {
+  camera.position.set(
+    orbit.target.x + orbit.radius * Math.sin(orbit.phi) * Math.sin(orbit.theta),
+    orbit.target.y + orbit.radius * Math.cos(orbit.phi),
+    orbit.target.z + orbit.radius * Math.sin(orbit.phi) * Math.cos(orbit.theta));
+  camera.lookAt(orbit.target);
+}
+let dragging = false, px = 0, py = 0;
+renderer.domElement.addEventListener('mousedown', (e) => { dragging = true; px = e.clientX; py = e.clientY; });
+window.addEventListener('mousemove', (e) => {
+  if (!dragging) return;
+  orbit.theta -= (e.clientX - px) * 0.005;
+  orbit.phi = Math.max(0.1, Math.min(Math.PI - 0.1, orbit.phi - (e.clientY - py) * 0.005));
+  px = e.clientX; py = e.clientY;
+  updateCamera();
+});
+window.addEventListener('mouseup', () => { dragging = false; });
+renderer.domElement.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  orbit.radius = Math.max(1, Math.min(80, orbit.radius * (1 + Math.sign(e.deltaY) * 0.1)));
+  updateCamera();
+}, { passive: false });
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ============ 环境加载（与沙箱 loadEnv 同一契约） ============
+let currentEnv = null;
+
+async function loadEnv(name) {
+  const url = resolveEnvUrl(name);
+  if (!url) { statusEl.className = 'err'; statusEl.textContent = `未注册: ${name}`; return; }
+  statusEl.className = ''; statusEl.textContent = `加载中… ${url}`;
+  const t0 = performance.now();
+  try {
+    const group = await loadEnvGLB(THREE, url);
+    if (currentEnv) scene.remove(currentEnv);   // 只摘除，不 dispose（模板共享契约）
+    currentEnv = group;
+    scene.add(group);
+    group.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(group);
+    const size = box.getSize(new THREE.Vector3());
+    let tris = 0;
+    group.traverse((o) => {
+      const g = o.geometry;
+      if (!g) return;
+      tris += (g.index ? g.index.count : (g.attributes.position ? g.attributes.position.count : 0)) / 3;
+    });
+    orbit.target.copy(box.getCenter(new THREE.Vector3()));
+    orbit.radius = Math.max(size.length() * 0.85, 4);
+    updateCamera();
+    statusEl.className = 'ok';
+    statusEl.textContent = `✅ ${name} · ${Math.round(performance.now() - t0)}ms · 包围盒 ${size.x.toFixed(1)}×${size.y.toFixed(1)}×${size.z.toFixed(1)} m · 三角面 ${Math.round(tris).toLocaleString()}`;
+  } catch (error) {
+    statusEl.className = 'err';
+    statusEl.textContent = `❌ 加载失败: ${(error && error.message) || error}`;
+  }
+}
+
+for (const name of Object.keys(ENV_GLB_REGISTRY)) {
+  const opt = document.createElement('option');
+  opt.value = name; opt.textContent = name;
+  selEl.appendChild(opt);
+}
+selEl.addEventListener('change', () => loadEnv(selEl.value));
+
+// GLTFLoader 注入 + 首个环境预载（失败可在下拉里重试，缓存不保留失败结果）
+(async () => {
+  try {
+    await ensureEnvGlbLoader(THREE);
+    await loadEnv(selEl.value || Object.keys(ENV_GLB_REGISTRY)[0]);
+  } catch (error) {
+    statusEl.className = 'err';
+    statusEl.textContent = `❌ GLTFLoader 注入失败: ${(error && error.message) || error}`;
+  }
+})();
+
+(function loop() { requestAnimationFrame(loop); renderer.render(scene, camera); })();
+</script>
+</body>
+</html>

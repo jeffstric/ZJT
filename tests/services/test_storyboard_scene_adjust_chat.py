@@ -267,3 +267,122 @@ def test_empty_patch_returns_reason_fallback():
 def test_unparseable_content_returns_none():
     assert parse_scene_adjust_json("抱歉我无法理解", ENTITIES) is None
     assert parse_scene_adjust_json("", ENTITIES) is None
+
+
+# ---------------- dir 方向字段（世界元数据/画面基准换算） ----------------
+
+CAMERA_3D = {"eye": {"x": 0, "y": 1.5, "z": 3}, "target": {"x": 0, "y": 1, "z": 0}, "fov": 45}
+
+
+def test_dir_compass_uses_world_metadata():
+    """dir compass 以场景朝向元数据换算：北=(0,-1) 时「向北 1.2m」→ z 减小。"""
+    moves = _parse_moves(
+        [{"name": "张三", "kind": "actor", "x": 0.5, "z": 0.2,
+          "dir": {"compass": "北", "dist": 1.2}}],
+        ENTITIES, world_compass={"north": [0, -1], "east": [1, 0]},
+    )
+    assert moves[0]["x"] == 0.5
+    assert moves[0]["z"] == -1.0   # 0.2 - 1.2
+
+
+def test_dir_compass_default_axes_when_no_metadata():
+    """无元数据（默认图方块世界）回退默认轴：北=-Z、东=+X，与场景元数据同口径。"""
+    moves = _parse_moves(
+        [{"name": "张三", "kind": "actor", "x": 0.5, "z": 0.2,
+          "dir": {"compass": "东", "dist": 1.0}}],
+        ENTITIES,
+    )
+    assert moves[0]["x"] == 1.5
+    assert moves[0]["z"] == 0.2
+
+
+def test_dir_compass_overrides_llm_xz():
+    """dir 有效时覆盖 LLM 自报 x/z（服务端换算为准，模型不做三角）。"""
+    moves = _parse_moves(
+        [{"name": "张三", "kind": "actor", "x": 9.9, "z": 9.9,
+          "dir": {"compass": "南", "dist": 2.0}}],
+        ENTITIES,
+    )
+    assert moves[0]["x"] == 0.5
+    assert moves[0]["z"] == 2.2    # 0.2 + 2.0（南=+Z）
+
+
+def test_dir_compass_rotated_metadata():
+    """元数据旋转口径：北=+X、东=+Z 时「向北」= +X 方向。"""
+    moves = _parse_moves(
+        [{"name": "张三", "kind": "actor", "x": 0.5, "z": 0.2,
+          "dir": {"compass": "北", "dist": 1.0}}],
+        ENTITIES, world_compass={"north": [1, 0], "east": [0, 1]},
+    )
+    assert moves[0]["x"] == 1.5
+    assert moves[0]["z"] == 0.2
+
+
+def test_dir_screen_uses_camera_basis():
+    """dir screen 按画面基准换算：相机在 +Z 看向 -Z → 画面右=+X、入屏=-Z。"""
+    left = _parse_moves(
+        [{"name": "张三", "kind": "actor", "x": 0.5, "z": 0.2,
+          "dir": {"screen": "left", "dist": 1.0}}],
+        ENTITIES, current_camera=CAMERA_3D,
+    )
+    assert left[0]["x"] == -0.5 and left[0]["z"] == 0.2
+    fwd = _parse_moves(
+        [{"name": "张三", "kind": "actor", "x": 0.5, "z": 0.2,
+          "dir": {"screen": "fwd", "dist": 1.0}}],
+        ENTITIES, current_camera=CAMERA_3D,
+    )
+    assert fwd[0]["x"] == 0.5 and fwd[0]["z"] == -0.8
+    back = _parse_moves(
+        [{"name": "张三", "kind": "actor", "x": 0.5, "z": 0.2,
+          "dir": {"screen": "back", "dist": 1.0}}],
+        ENTITIES, current_camera=CAMERA_3D,
+    )
+    assert back[0]["x"] == 0.5 and back[0]["z"] == 1.2
+
+
+def test_dir_invalid_falls_back_to_llm_xz():
+    """dist 非法（≤0 / >30）或方位词不认识 → 忽略 dir，回退 LLM 自报 x/z。"""
+    base = {"name": "张三", "kind": "actor", "x": 1.0, "z": 2.0}
+    for bad_dir in (
+        {"compass": "北", "dist": 0},
+        {"compass": "北", "dist": -1},
+        {"compass": "北", "dist": 999},
+        {"compass": "左上", "dist": 1},
+        {"screen": "斜着", "dist": 1},
+        None,
+    ):
+        item = dict(base, dir=bad_dir)
+        moves = _parse_moves([item], ENTITIES, current_camera=CAMERA_3D)
+        assert moves[0]["x"] == 1.0 and moves[0]["z"] == 2.0, bad_dir
+
+
+def test_dir_without_current_coords_dropped():
+    """清单缺当前坐标时 dir 无法换算 → move 被丢弃（不猜坐标）。"""
+    entities = [{"name": "张三", "kind": "actor", "facing": 90}]
+    moves = _parse_moves(
+        [{"name": "张三", "kind": "actor", "dir": {"compass": "北", "dist": 1.0}}],
+        entities,
+    )
+    assert moves == []
+
+
+def test_messages_include_basis_and_metadata_lines():
+    """机位附带「画面基准」行、world_compass 附带「场景朝向元数据」行。"""
+    messages = build_scene_adjust_messages(
+        "让张三向北走两步", CAMERA_3D, ENTITIES,
+        world_compass={"north": [0, -1], "east": [1, 0]},
+    )
+    content = messages[0]["content"]
+    assert "画面基准" in content and "画面右单位向量=(1.00, 0.00)" in content
+    assert "场景朝向元数据" in content and "北方向=(0.00, -1.00)" in content
+    # 无 world_compass 时不注入元数据行（服务端回退默认轴）
+    content2 = build_scene_adjust_messages("走两步", CAMERA_3D, ENTITIES)[0]["content"]
+    assert "场景朝向元数据" not in content2
+
+
+def test_entity_facing_word_uses_new_convention():
+    """朝向行罗盘词按新口径：facing 90（rotation.y）= 脸朝 +X = 东。"""
+    messages = build_scene_adjust_messages("站好", None, ENTITIES)
+    content = messages[0]["content"]
+    assert "朝向90°(东)" in content
+    assert "朝向-90°(西)" in content or "朝向270°(西)" in content

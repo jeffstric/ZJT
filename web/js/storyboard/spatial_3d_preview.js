@@ -12,6 +12,9 @@
  *   人偶使用工作流导演台同款 manny_mannequin.glb 蒙皮人台（UE5 Manny，
  *   CC-BY 4.0 © sketchpunk；加载与构建见 spatial_mannequin_glb.js，
  *   失败回退程序化人偶）；
+ * - 场景序列首镜可用 loadEnv('场景名') 加载 Blender 建模的 GLB 真实房间
+ *   环境替换 makeStage 体块（注册表与加载契约见 spatial_env_glb.js，
+ *   失败记诊断不阻塞其余场景）；
  * - 机位可编辑（手动：主视图拖拽机位方块/对焦十字 + 侧栏滑杆/预设；
  *   对话：弹窗底部输入条走 /scene/{id}/camera-chat 单轮 LLM 参数提取）。
  *   所有修改统一经 rewriteSetCamera 写回本镜 three_scene_code 的 setCamera
@@ -55,6 +58,7 @@ import {
 } from './spatial_actor_palette.js';
 // [shot-conformity] 独立模块挂点：「审查成图」按钮、结论面板、机位保存后对账
 import { mountShotConformityPanel, reviewShotConformity, syncShotConformity } from './shot_conformity.js';
+import { ENV_GLB_REGISTRY, resolveEnvUrl, ensureEnvGlbLoader, loadEnvGLB, compassFromWallCenters } from './spatial_env_glb.js';
 
 // 转义统一收敛到 web/js/escape.js（window.escapeHtml，经典 script 先于本 module 执行）
 const escapeHtml = (typeof window !== 'undefined' && typeof window.escapeHtml === 'function')
@@ -786,13 +790,20 @@ function createReplayContext(THREE, aspect, actorColors = actorColorMap) {
         replayErrors: [],
         replayWarnings: [],    // 隐式创建等容错动作（不中断，但要可见）
         propShapeNotes: [],
+        envPending: [],          // loadEnv 异步任务（重放完成后等其 settle 再重定取景）
+        envGroups: [],           // 已加载环境 [{name, url}]（诊断/侧栏展示）
     };
 
     const disposeChildren = (object) => {
         for (const child of [...object.children]) {
             object.remove(child);
             child.traverse((node) => {
-                if (node.geometry) node.geometry.dispose();
+                const flags = node.userData || {};
+                // GLB 人偶/环境 geometry 是模板共享（clone 不复制几何体），禁止 dispose；
+                // 环境 clone 的材质同样模板共享，一并跳过；人偶材质每偶独立照常回收
+                const sharedGeometry = flags.isGlbMannequin || flags.isEnvGlb;
+                if (node.geometry && !sharedGeometry) node.geometry.dispose();
+                if (flags.isEnvGlb) return;
                 const materials = Array.isArray(node.material) ? node.material : [node.material];
                 for (const material of materials) {
                     if (!material) continue;
@@ -1013,6 +1024,42 @@ function createReplayContext(THREE, aspect, actorColors = actorColorMap) {
                 fov: Number(fov) || 50,
             };
         },
+        // GLB 场景环境（Blender 建模真实房间）：loadEnv('场景名') 替换 makeStage 体块。
+        // 异步加载：任务挂 ctx.envPending，重放完成后由调用方等其 settle 再重定取景；
+        // 失败记诊断不阻塞其余场景（与人偶回退同策略），缓存不保留失败结果可重试。
+        loadEnv(nameOrUrl = '', options = {}) {
+            const key = String(nameOrUrl == null ? '' : nameOrUrl);
+            const url = resolveEnvUrl(key);
+            if (!url) {
+                ctx.replayErrors.push({
+                    shot: 'loadEnv',
+                    message: `场景环境未注册: ${key}（可用: ${Object.keys(ENV_GLB_REGISTRY).join('、')}）`,
+                });
+                return null;
+            }
+            const task = ensureEnvGlbLoader(THREE)
+                .then(() => loadEnvGLB(THREE, url))
+                .then((group) => {
+                    group.position.set(Number(options.x) || 0, Number(options.y) || 0, Number(options.z) || 0);
+                    if (options.rotationY != null) group.rotation.y = Number(options.rotationY) * Math.PI / 180;
+                    if (options.scale != null) {
+                        const s = Number(options.scale) || 1;
+                        group.scale.set(s, s, s);
+                    }
+                    ctx.root.add(group);
+                    // group 一并留存：机位遮挡自检（checkEnvCameraOcclusion）对
+                    // 环境网格做射线检测，只认现成房间 mesh，不碰 makeStage 体块
+                    ctx.envGroups.push({ name: key, url, group });
+                })
+                .catch((error) => {
+                    ctx.replayErrors.push({
+                        shot: 'loadEnv',
+                        message: `场景环境加载失败: ${url}（${(error && error.message) || error}）`,
+                    });
+                });
+            ctx.envPending.push(task);
+            return null;
+        },
     };
     return { ctx, helpers };
 }
@@ -1023,14 +1070,14 @@ function runThreeCode(THREE, ctx, helpers, code, shotLabel) {
         const runner = new Function(
             'THREE', 'scene', 'camera', 'actors', 'props', 'stage',
             'startScene', 'makeStage', 'makeActor', 'makeProp',
-            'moveActor', 'moveProp', 'setCamera', 'setAnchor',
+            'moveActor', 'moveProp', 'setCamera', 'setAnchor', 'loadEnv',
             `"use strict";\n${code}`,
         );
         runner(
             THREE, ctx.root, ctx.shotCamera,
             ctx.actors, ctx.props, ctx.stage,
             helpers.startScene, helpers.makeStage, helpers.makeActor, helpers.makeProp,
-            helpers.moveActor, helpers.moveProp, helpers.setCamera, helpers.setAnchor,
+            helpers.moveActor, helpers.moveProp, helpers.setCamera, helpers.setAnchor, helpers.loadEnv,
         );
     } catch (error) {
         ctx.replayErrors.push({
@@ -1412,15 +1459,40 @@ export function replayToIndex(THREE, previews, index) {
         finishReplay(ctx);
         return { ctx, chainStart: start, chainLength };
     }
-    let i = index;
-    while (
-        i >= 0
-        && isCodePreview(previews[i])
-        && !previews[i].three_scene.is_sequence_start
-    ) {
-        i--;
+    // 存量完整序列链回退：段边界防御与 composed 分支同口径——当前镜自身是
+    // 段首（is_segment_start/is_sequence_start）时链只含本镜；否则回退中
+    // 前一镜是段首即停在前一镜（含），location_id 变化或非代码镜即停。
+    // 旧逻辑只认 is_sequence_start 一路回退：GLB 场景（world_code 空串、
+    // 段首无 startScene 标记的存量镜）会穿进上一 location 的完整序列，
+    // 本镜角色坐标落进别人的房间（2026-12-17 真机 world1 故事板3 分镜3：
+    // 楼道坐标的程野/小安渲在配电房 GLB 外，「人物跑到场景外」）。存量镜
+    // 无 is_segment_start/location_id 字段时标记为 falsy/undefined，回退
+    // 行为与旧逻辑完全一致（零回归）。
+    if (!isCodePreview(preview)) {
+        const { ctx: emptyCtx } = createReplayContext(THREE, previewAspect());
+        finishReplay(emptyCtx);
+        return { ctx: emptyCtx, chainStart: index + 1, chainLength: 0 };
     }
-    const start = (i >= 0 && isCodePreview(previews[i])) ? i : i + 1;
+    const currentLocationId = preview.three_scene.location_id;
+    let start = index;
+    const selfIsStart = Boolean(
+        preview.three_scene.is_segment_start
+        || preview.three_scene.is_sequence_start,
+    );
+    if (!selfIsStart) {
+        while (start > 0) {
+            const prev = previews[start - 1];
+            if (!isCodePreview(prev)) break;
+            if (prev.three_scene.is_segment_start || prev.three_scene.is_sequence_start) {
+                start--;
+                break;
+            }
+            const prevLocationId = prev.three_scene.location_id;
+            if (currentLocationId != null && prevLocationId != null
+                && prevLocationId !== currentLocationId) break;
+            start--;
+        }
+    }
     const { ctx, helpers } = createReplayContext(THREE, previewAspect());
     let chainLength = 0;
     for (let j = start; j <= index; j++) {
@@ -1864,7 +1936,7 @@ function previewShellHtml() {
                     <div class="spatial3d-missing-code" data-spatial3d-missing-code hidden role="note"></div>
                     <div class="spatial3d-prop-tip" data-spatial3d-prop-tip hidden></div>
                     <div class="spatial3d-compass" data-spatial3d-compass
-                        title="空间方位球：北=+Z、东=+X、上=+Y（对话调整的方位口径，随视角旋转）"></div>
+                        title="空间方位球：北=-Z、东=+X、上=+Y（对话调整的方位口径，随视角旋转；GLB 环境按场景元数据轴向）"></div>
                     <div class="spatial3d-credit" title="Mannequin model: &quot;UE5 Male Mannequin - Manny - Web Ready&quot; by sketchpunk (sketchfab.com/sketchpunk) — CC-BY 4.0">人偶模型 Manny © sketchpunk · CC-BY 4.0</div>
                     <div class="spatial3d-pip-frame" data-spatial3d-pip hidden>
                         <span>镜头视角（本镜 setCamera）</span>
@@ -2001,9 +2073,63 @@ const DIAG_LABELS = {
     three_actor_fill_added: '已补',
     three_actor_fill_absent: '不在场',
     three_actor_fill_failed: '补写失败',
+    env_camera_occluded: '遮挡',
 };
 
-export function diagnosticsHtml(preview, replayCtx, cameraDiag, colorWarnings = []) {
+/**
+ * 机位遮挡自检（§29.3 ②）：绑定现成 3D 环境（GLB）的场景，LLM 机位可能
+ * 落在墙外/墙内，画面被房间 mesh 整体挡死。从机位眼点向注视点发射线，
+ * 命中环境网格即返回告警（不自动改机位——机位是创作决策，前端只暴露矛盾）。
+ *
+ * 只检测现成环境网格（roots=ctx.envGroups 的 group），makeStage 体块是
+ * 示意表达不参与；注视点近端留 0.15m 缓冲，脚位小误差不算遮挡；
+ * Raycaster 异常/入参缺失一律返回 []（自检失败不影响预览，fail-open）。
+ *
+ * @param {object} THREE three 命名空间（需要 Vector3 / Raycaster）
+ * @param {object} cameraInfo setCamera 解析结果 {eye:{x,y,z}, target:{x,y,z}, fov}
+ * @param {Array} envRoots 已加载环境根对象（THREE.Group）
+ * @returns {Array<{distance: number, message: string}>}
+ */
+export function checkEnvCameraOcclusion(THREE, cameraInfo, envRoots) {
+    if (!cameraInfo || !cameraInfo.eye || !cameraInfo.target) return [];
+    const roots = (envRoots || []).filter(Boolean);
+    if (!roots.length) return [];
+    if (!THREE || typeof THREE.Vector3 !== 'function' || typeof THREE.Raycaster !== 'function') return [];
+    let dir;
+    let dist;
+    let raycaster;
+    try {
+        const eye = new THREE.Vector3(cameraInfo.eye.x, cameraInfo.eye.y, cameraInfo.eye.z);
+        const target = new THREE.Vector3(cameraInfo.target.x, cameraInfo.target.y, cameraInfo.target.z);
+        dir = new THREE.Vector3().subVectors(target, eye);
+        dist = dir.length();
+        if (!(dist > 1e-4)) return [];
+        dir.normalize();
+        raycaster = new THREE.Raycaster(eye, dir, 0, Math.max(dist - 0.15, 0));
+    } catch (error) {
+        return [];
+    }
+    let hits;
+    try {
+        hits = raycaster.intersectObjects(roots, true) || [];
+    } catch (error) {
+        return [];
+    }
+    if (!hits.length) return [];
+    const first = hits[0];
+    const hitDist = Number(first && first.distance);
+    const e = cameraInfo.eye;
+    const t = cameraInfo.target;
+    return [{
+        distance: Number.isFinite(hitDist) ? Math.round(hitDist * 100) / 100 : 0,
+        message: `机位被房间网格遮挡：眼点 (${Number(e.x).toFixed(2)}, ${Number(e.y).toFixed(2)}, `
+            + `${Number(e.z).toFixed(2)}) 到注视点 (${Number(t.x).toFixed(2)}, ${Number(t.y).toFixed(2)}, `
+            + `${Number(t.z).toFixed(2)}) 的视线在距机位约 ${Number.isFinite(hitDist) ? hitDist.toFixed(2) : '?'} 米处`
+            + '被现成环境（GLB）网格挡住——机位可能在墙外或墙内，请把机位移进房间真实范围或调整构图',
+    }];
+}
+
+export function diagnosticsHtml(preview, replayCtx, cameraDiag, colorWarnings = [], envOcclusionWarnings = []) {
     const diags = [...(preview.three_scene && preview.three_scene.diagnostics) || []];
     if (preview.missing_three_code) {
         diags.unshift({
@@ -2015,6 +2141,10 @@ export function diagnosticsHtml(preview, replayCtx, cameraDiag, colorWarnings = 
     if (cameraDiag) {
         // 空镜诊断（LLM 产出的机位与站位矛盾，前端重放后校验，见 §8 已知边界）
         diags.unshift({ severity: 'warning', message: cameraDiag });
+    }
+    for (const message of envOcclusionWarnings || []) {
+        // 机位遮挡自检（GLB 房间网格射线检测，checkEnvCameraOcclusion）
+        diags.unshift({ severity: 'warning', code: 'env_camera_occluded', message });
     }
     for (const message of colorWarnings || []) {
         diags.push({ severity: 'warning', message: `配色：${message}` });
@@ -2380,6 +2510,9 @@ class Spatial3dSession {
                 message,
                 current_camera: this.shotCameraInfo,
                 entities: this._collectEntities(),
+                // 世界朝向元数据（GLB 墙名解析）：服务端方位换算的唯一口径，
+                // null 时服务端回退默认轴（北=-Z、东=+X，与场景元数据同口径）
+                world_compass: this._collectWorldCompass(),
                 model,
                 model_id: modelId,
                 vendor_id: vendorId,
@@ -2538,6 +2671,43 @@ class Spatial3dSession {
         return entities;
     }
 
+    /**
+     * 世界朝向元数据：从 GLB 环境的墙节点名（墙_北/墙_南/墙_东/墙_西）提取
+     * 北/东单位向量（编辑器与 GLB 约定：墙_北在 -Z、墙_东在 +X）。对话调整
+     * 站位时服务端按它做确定性方位换算；无 GLB 环境或墙不足（默认图方块
+     * 世界）返回 null，服务端回退到同口径默认轴（北=-Z、东=+X）。
+     */
+    _collectWorldCompass() {
+        const ctx = this.replayCtx;
+        const THREE = this.THREE;
+        if (!ctx || !THREE || !Array.isArray(ctx.envGroups) || !ctx.envGroups.length) return null;
+        const wallRe = /^墙_(北|南|东|西)$/;
+        const centers = {};
+        for (const env of ctx.envGroups) {
+            const group = env && env.group;
+            if (!group) continue;
+            group.updateWorldMatrix(true, true);
+            group.traverse((node) => {
+                const matched = wallRe.exec(node.name || '');
+                if (!matched || centers[matched[1]]) return;
+                const box = new THREE.Box3().setFromObject(node);
+                if (box.isEmpty()) return;
+                const center = box.getCenter(new THREE.Vector3());
+                centers[matched[1]] = [
+                    Math.round(center.x * 1e4) / 1e4,
+                    Math.round(center.z * 1e4) / 1e4,
+                ];
+            });
+        }
+        if (!centers['北'] || !centers['东']) return null;
+        return compassFromWallCenters({
+            north: centers['北'],
+            south: centers['南'] || null,
+            east: centers['东'],
+            west: centers['西'] || null,
+        });
+    }
+
     _showChatNote(text, kind) {
         this.el.chatNote.hidden = false;
         this.el.chatNote.textContent = text;
@@ -2561,9 +2731,25 @@ class Spatial3dSession {
         return `机位视野内无角色（注视点约 (${t.x.toFixed(2)}, ${t.y.toFixed(2)}, ${t.z.toFixed(2)})，所有角色均在视锥外），镜头画面将为空景；可调整机位`;
     }
 
+    /**
+     * 机位遮挡自检告警（仅 GLB 环境场景）：对已加载环境网格做射线检测。
+     * 环境未加载完成（envGroups 空）返回 []，加载 settle 后由
+     * _awaitEnvGroups → _refreshDiagnostics 重算；机位编辑同路径刷新。
+     */
+    _envOcclusionWarnings() {
+        const ctx = this.replayCtx;
+        if (!ctx || !(ctx.envGroups || []).length) return [];
+        const roots = ctx.envGroups.map((entry) => entry && entry.group).filter(Boolean);
+        if (!roots.length) return [];
+        return checkEnvCameraOcclusion(this.THREE, this.shotCameraInfo, roots)
+            .map((hit) => hit.message);
+    }
+
     _refreshDiagnostics() {
         this._cameraDiag = this._computeCameraDiag();
-        this.el.diagnostics.innerHTML = diagnosticsHtml(this.previews[this.index], this.replayCtx, this._cameraDiag, actorColorWarnings);
+        this.el.diagnostics.innerHTML = diagnosticsHtml(
+            this.previews[this.index], this.replayCtx, this._cameraDiag,
+            actorColorWarnings, this._envOcclusionWarnings());
         this._syncBadge();
     }
 
@@ -2572,7 +2758,8 @@ class Spatial3dSession {
         const preview = this.previews[this.index] || {};
         const summary = preview.diagnostic_summary || { errors: 0, warnings: 0 };
         const errors = summary.errors + (preview.missing_three_code ? 1 : 0);
-        const totalWarnings = summary.warnings + (this._cameraDiag ? 1 : 0);
+        const totalWarnings = summary.warnings + (this._cameraDiag ? 1 : 0)
+            + this._envOcclusionWarnings().length;
         const diags = (preview.three_scene && preview.three_scene.diagnostics) || [];
         // 越轴是最影响成片观感的一类，角标单独点名（条目详情在诊断面板）
         const axisCrossing = diags.some((d) => d && d.code === 'axis_crossing');
@@ -2912,10 +3099,11 @@ class Spatial3dSession {
 
     /**
      * 空间方位球（右上角，类 Blender 导航球）：实现在 three_compass_overlay.js
-     * （与场景 3D 编辑器共用）。独立小场景只画方位轴，叠加相机姿态每帧与主
-     * 视图同步（从注视点看向相机方向），拖拽/滚轮/对话改机位时实时跟转。
-     * 方位口径与对话调整的罗盘约定一致（北=+Z、东=+X、上=+Y）。渲染在主画布
-     * 透明叠加，不占额外 DOM；圆环底框是模板里的 .spatial3d-compass。
+     * （可复用模块）。独立小场景只画方位轴，叠加相机姿态每帧与主视图同步
+     * （从注视点看向相机方向），拖拽/滚轮/对话改机位时实时跟转。方位口径与
+     * 对话调整的罗盘约定一致（默认北=-Z、东=+X、上=+Y；GLB 环境加载后按
+     * _worldCompassBasis 场景元数据轴向重建，见 _syncCompassBasis）。渲染在
+     * 主画布透明叠加，不占额外 DOM；圆环底框是模板里的 .spatial3d-compass。
      */
     _renderCompass(target) {
         const anchor = this.el.compass;
@@ -2926,9 +3114,15 @@ class Spatial3dSession {
                 renderer: this.renderer,
                 viewport: this.el.viewport,
                 anchor,
+                basis: this._worldCompassBasis,
             });
         }
         this._compass.render(this.camera, target);
+    }
+
+    /** 方位球轴向随场景朝向元数据更新（GLB 墙名解析；null = 默认轴向）。 */
+    _syncCompassBasis() {
+        if (this._compass) this._compass.setBasis(this._worldCompassBasis);
     }
 
     _animate() {
@@ -2988,6 +3182,10 @@ class Spatial3dSession {
             // location 世界模板共享，只 remove 不 dispose（模板复用中）
             const isWorldClone = node.userData && node.userData.isWorldClone;
             if (isWorldClone) return;
+            // GLB 场景环境（isEnvGlb）：geometry 与材质均模板共享
+            // （loadEnvGLB 模板缓存 + clone），全部跳过
+            const isEnvGlb = node.userData && node.userData.isEnvGlb;
+            if (isEnvGlb) return;
             if (node.geometry && !isGlbMannequin) node.geometry.dispose();
             const materials = Array.isArray(node.material) ? node.material : [node.material];
             for (const material of materials) {
@@ -2996,6 +3194,16 @@ class Spatial3dSession {
                 material.dispose();
             }
         });
+    }
+
+    /** 观察焦点与视野半径：取实体/机位的包围盒中心（GLB 环境异步加载完成后重算）。 */
+    _frameWorld() {
+        const box = new this.THREE.Box3().setFromObject(this.worldGroup);
+        const center = box.isEmpty() ? new this.THREE.Vector3(0, 0.8, 0) : box.getCenter(new this.THREE.Vector3());
+        const size = box.isEmpty() ? 4 : box.getSize(new this.THREE.Vector3()).length();
+        this.orbit.target = center;
+        this.orbit.radius = Math.min(Math.max(size * 1.1, 3.5), 22);
+        this._contentRadius = Math.min(Math.max(size * 0.35, 2.2), 12);
     }
 
     show(index) {
@@ -3017,6 +3225,9 @@ class Spatial3dSession {
         this.gizmoGroup = null;
         this._prevCameraInfo = null;
         this._chainInfo = null;
+        // 方位球随镜重建：切镜先清轴向（GLB 环境 settle 后再按元数据重建）
+        this._worldCompassBasis = null;
+        this._syncCompassBasis();
 
         let replayCtx = null;
         let chainStart = this.index;
@@ -3055,16 +3266,16 @@ class Spatial3dSession {
 
         // 有本镜机位时，主视图对准 setCamera，切镜才能看到膝盖特写和中景的差别。
         // 没有机位时才退回整场包围盒。拖动或滚轮会离开这个对准。
+        // （包围盒分支收敛到 _frameWorld：GLB 环境异步加载完成后按新包围盒重定取景；
+        //  _contentRadius 两分支都要新鲜——相机预设离它取轨道半径）
         const box = new this.THREE.Box3().setFromObject(this.worldGroup);
-        const center = box.isEmpty() ? new this.THREE.Vector3(0, 0.8, 0) : box.getCenter(new this.THREE.Vector3());
         const size = box.isEmpty() ? 4 : box.getSize(new this.THREE.Vector3()).length();
         this._contentRadius = Math.min(Math.max(size * 0.35, 2.2), 12);
         if (this.shotCameraInfo && this.shotCameraInfo.eye && this.shotCameraInfo.target) {
             this._frameOrbitToShot(this.shotCameraInfo);
         } else {
+            this._frameWorld();
             this._viewingShot = false;
-            this.orbit.target = center;
-            this.orbit.radius = Math.min(Math.max(size * 1.1, 3.5), 22);
             this.camera.fov = 45;
             this.camera.updateProjectionMatrix();
         }
@@ -3088,7 +3299,7 @@ class Spatial3dSession {
         } else {
             this.el.code.hidden = true;
         }
-        this.el.diagnostics.innerHTML = diagnosticsHtml(preview, replayCtx, this._computeCameraDiag(), actorColorWarnings);
+        this.el.diagnostics.innerHTML = diagnosticsHtml(preview, replayCtx, this._computeCameraDiag(), actorColorWarnings, this._envOcclusionWarnings());
 
         // 机位编辑（手动 + 对话）仅代码方案分镜可用
         const editable = isCodePreview(preview) && !!this.shotCameraInfo;
@@ -3113,6 +3324,35 @@ class Spatial3dSession {
         this._syncInitialButton();
         // [shot-conformity] 独立模块挂点：渲染「成图一致性审查」面板并向服务端对账
         mountShotConformityPanel(this.el.conformityPanel, this.el.conformityBtn, preview);
+        // GLB 环境异步加载：显示 loading，全部 settle 后重定取景并刷新诊断
+        if (replayCtx && replayCtx.envPending && replayCtx.envPending.length) {
+            this._awaitEnvGroups(replayCtx);
+        } else {
+            // 无挂起加载（环境已缓存/无 GLB）：就地解析一次方位球轴向
+            this._worldCompassBasis = this._collectWorldCompass();
+            this._syncCompassBasis();
+        }
+    }
+
+    /**
+     * 等待 loadEnv 异步任务：clone 已挂入 worldGroup（下一帧 rAF 即渲染），
+     * 这里只按新包围盒重定取景、刷新诊断（环境加载失败会进 replayErrors）。
+     * 加载中切镜或关闭预览则放弃回调（stale 守卫）。
+     */
+    _awaitEnvGroups(replayCtx) {
+        const session = this;
+        if (this.el.loading) this.el.loading.hidden = false;
+        Promise.allSettled(replayCtx.envPending).then(() => {
+            if (activePreview !== session || session.replayCtx !== replayCtx) return;
+            if (session.el.loading) session.el.loading.hidden = true;
+            session._frameWorld();
+            // 环境网格就位后解析世界朝向元数据（墙_北/墙_东），方位球按真实
+            // 轴向重建；对话调整站位时随 world_compass 一并上传服务端
+            session._worldCompassBasis = session._collectWorldCompass();
+            session._syncCompassBasis();
+            // 环境网格就位后统一重刷诊断：重定取景 + 空镜校验 + 机位遮挡自检 + 角标
+            session._refreshDiagnostics();
+        });
     }
 
     destroy() {

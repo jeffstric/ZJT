@@ -59,10 +59,12 @@ def _register_enterprise_spatial_provider(monkeypatch):
 
 
 class FakeLocationRow:
-    def __init__(self, three_scene_code=None, reference_image=None, user_id=None):
+    def __init__(self, three_scene_code=None, reference_image=None, user_id=None,
+                 glb_url=None):
         self.three_scene_code = three_scene_code
         self.reference_image = reference_image
         self.user_id = user_id
+        self.glb_url = glb_url
 
 
 @pytest.fixture()
@@ -77,6 +79,7 @@ def fake_locations(monkeypatch):
                 record.get("three_scene_code"),
                 reference_image=record.get("reference_image"),
                 user_id=record.get("user_id"),
+                glb_url=record.get("glb_url"),
             )
         return FakeLocationRow(None)
 
@@ -208,6 +211,51 @@ def test_decompose_keeps_full_chain_without_db_location(fake_locations):
     assert shots[0]["three_scene_code"] == FIRST_SHOT  # 原样
     assert summary == []
     assert fake_locations == {}
+
+
+GLB_ASSET = "/assets/scenes/hall.glb"
+
+
+def test_decompose_glb_bound_scene_never_lifts_or_strips(fake_locations):
+    """GLB 唯一权威（§30）：绑定 GLB 环境的场景不上提、不剥离布景——
+    房间由段首代码里的 loadEnv 承载，本段保持完整代码链（防第二权威写库）。"""
+    fake_locations[11] = {"three_scene_code": None, "glb_url": GLB_ASSET}
+    parsed = _parsed([
+        {"shot_id": "s001", "db_location_id": 11, "three_scene_code": FIRST_SHOT},
+        {"shot_id": "s002", "db_location_id": 11, "three_scene_code": SECOND_SHOT},
+    ])
+    summary = decompose_parsed_three_codes(parsed)
+    shots = parsed["shot_groups"][0]["shots"]
+    # 段首镜完整链保留：startScene / makeStage 都不被剥离
+    assert "startScene('更衣室');" in shots[0]["three_scene_code"]
+    assert "makeStage('地板'" in shots[0]["three_scene_code"]
+    assert "makeStage('地板'" in shots[0]["three_scene_code_initial"]
+    # 段内增量镜同样不动
+    assert shots[1]["three_scene_code"] == SECOND_SHOT
+    # location 零写入（无第二权威）；summary 无动作
+    assert fake_locations[11].get("updates", []) == []
+    assert summary == []
+
+
+def test_decompose_glb_legacy_head_without_stage_keeps_chain(fake_locations):
+    """GLB 存量形态（startScene+loadEnv 无 makeStage）：无布景可剥，
+    完整链原样保留，同样不写 location。"""
+    fake_locations[12] = {"three_scene_code": None, "glb_url": GLB_ASSET}
+    glb_head = (
+        "startScene('门厅');\n"
+        f"loadEnv('{GLB_ASSET}');\n"
+        "makeActor('李卫国', 0, 0);\n"
+        "setCamera(0, 1.6, 3, 0, 1.4, 0, 50);"
+    )
+    parsed = _parsed([
+        {"shot_id": "s001", "db_location_id": 12, "three_scene_code": glb_head},
+    ])
+    summary = decompose_parsed_three_codes(parsed)
+    shots = parsed["shot_groups"][0]["shots"]
+    assert shots[0]["three_scene_code"] == glb_head
+    assert shots[0]["three_scene_code_initial"] == glb_head
+    assert fake_locations[12].get("updates", []) == []
+    assert summary == []
 
 
 def test_decompose_location_change_starts_new_segment(fake_locations):

@@ -56,6 +56,7 @@ from model.world import WorldModel
 from model.grid_image_tasks import GridImageTasksModel, GridImageTaskStatus
 # 构图指令生成已迁 enterprise 包，经门面 Provider 委托。
 from services.storyboard_spatial import build_directive_for_scene, tan_h_from
+from services.storyboard_spatial.env_glbs import location_world_code
 from services.storyboard_spatial.three_code import (
     SCENE_START_MARKER,
     compose_chain,
@@ -388,7 +389,8 @@ def _compose_location_chain_for_scene(
         except Exception:
             logger.exception("location %s world load failed for scene chain", location_id)
             location_row = None
-        world_code = str(getattr(location_row, "three_scene_code", None) or "").strip()
+        # GLB 唯一权威（§30）：绑定 GLB 环境的场景按无世界处理
+        world_code = location_world_code(location_row)
     return compose_chain(world_code, seg_codes)
 
 

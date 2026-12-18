@@ -5072,7 +5072,9 @@
         }
 
         /** 解析场景的数据库行上下文：已入库数据带 db_id 直接用；暂存文件数据不带，
-         *  按场景名反查 DB 行（uk_world_name 同名唯一）。查不到返回 null。 */
+         *  按场景名反查 DB 行（uk_world_name 同名唯一）。查不到返回 null。
+         *  §30 彻底替换：场景 3D 以 glb_url（GLB）+ anchor_json（编辑器锚点）
+         *  为唯一权威，three_scene_code 世界代码不再读取。 */
         async function resolveLocationWorldContext(data, fileName) {
             const name = String((data && data.name) || fileName || '').trim();
             if (!name) return null;
@@ -5081,7 +5083,8 @@
                 row = {
                     id: data.db_id,
                     user_id: data.user_id,
-                    three_scene_code: data.three_scene_code,
+                    glb_url: data.glb_url,
+                    anchor_json: data.anchor_json,
                     reference_image: data.reference_image,
                 };
             } else {
@@ -5098,18 +5101,31 @@
                 id: Number(row.id),
                 userId: row.user_id,
                 name,
-                worldCode: row.three_scene_code,
-                // 默认图是「生成 3D 空间」的输入（取库里已保存的，不看表单未保存的改动）
+                // 场景 3D 资产（GLB 唯一权威）：入口状态行与编辑器宿主共用
+                glbUrl: String((row || {}).glb_url || '').trim(),
+                anchors: (row || {}).anchor_json || null,
+                // 默认图：场景底图（编辑器参考），不再作为「生成」输入
                 referenceImage: String((row || {}).reference_image || '').trim(),
             };
         }
 
-        function renderLocationWorldStatus(statusEl, worldCode, referenceImage) {
-            const summary = window.LocationWorldEditor.summarizeWorldCode(worldCode);
-            statusEl.className = 'lwe-entry-status' + (summary.hasWorld ? ' is-present' : '');
-            statusEl.textContent = summary.hasWorld || referenceImage
-                ? window.LocationWorldEditor.describeWorld(worldCode)
-                : locationWorldText('lwe_entry_absent_no_image', '暂无 3D 空间（需先上传并保存默认图才能生成）');
+        function renderLocationWorldStatus(statusEl, context) {
+            const summary = window.LocationWorldEditor.summarizeSceneAsset({
+                glbUrl: context.glbUrl,
+                anchors: context.anchors,
+            });
+            statusEl.className = 'lwe-entry-status' + (summary.hasScene ? ' is-present' : '');
+            if (summary.hasScene) {
+                statusEl.textContent = window.LocationWorldEditor.describeScene({
+                    glbUrl: context.glbUrl,
+                    anchors: context.anchors,
+                });
+            } else {
+                statusEl.textContent = locationWorldText(
+                    'lwe_entry_absent_editor',
+                    '暂无 3D 空间（在 3D 空间编辑器中建模或导入 GLB 后保存）',
+                );
+            }
         }
 
         /** 各入口最近一次解析出的上下文：编辑器保存/删除/生成后，按新的世界
@@ -5119,9 +5135,8 @@
         /** 「3D 空间」入口（location_3d_space_design.md §5.2）：布景世界存在
          *  location 数据库行上。按前缀定位容器/按钮/状态行（view-loc / loc），
          *  解析出 DB 行后显示入口；查不到（未入库）时整行不显示。
-         *  查看弹窗只读；编辑表单仅创建者可改（与后端 DELETE /spatial 同口径）。
-         *  场景还没有 3D 空间且有默认图时，按钮直接是「生成 3D 空间」——打开
-         *  编辑器后自动按默认图生成（§4.6）。 */
+         *  查看弹窗只读；编辑表单仅创建者可改（与后端保存接口同口径）。
+         *  §30 彻底替换：打开即网页版 3D 编辑器（GLB 唯一权威），无「生成」变体。 */
         async function setupLocationWorldEntry(prefix, data, fileName, options) {
             const readonly = !!(options && options.readonly);
             const container = document.getElementById(`${prefix}-3d-container`);
@@ -5138,55 +5153,51 @@
             }
             if (seq !== locationWorldEntrySeq) return;
             if (!context) return;
-            applyLocationWorldEntry(prefix, context, { readonly, worldCode: context.worldCode });
+            applyLocationWorldEntry(prefix, context, { readonly });
         }
 
-        /** 按当前世界状态渲染入口（按钮文案 / 样式 / 点击行为 + 状态行）。 */
+        /** 按当前场景 3D 资产（GLB）状态渲染入口（按钮文案 / 点击行为 + 状态行）。
+         *  §30 彻底替换：不再有「✨ 生成 3D 空间」变体——建模/导入在编辑器内完成，
+         *  入口只区分可编辑（创建者）/只读。 */
         function applyLocationWorldEntry(prefix, context, options) {
             const readonly = !!(options && options.readonly);
-            const worldCode = (options && options.worldCode) || '';
             const container = document.getElementById(`${prefix}-3d-container`);
             const button = document.getElementById(`${prefix}-3d-btn`);
             const status = document.getElementById(`${prefix}-3d-status`);
             const editor = window.LocationWorldEditor;
             if (!container || !button || !status || !editor) return;
             const canEdit = !readonly && String(context.userId) === String(USER_ID);
-            const hasWorld = editor.summarizeWorldCode(worldCode).hasWorld;
-            const canGenerate = canEdit && !hasWorld && !!context.referenceImage;
             locationWorldEntryContexts[prefix] = { context, readonly };
             container.dataset.locationId = String(context.id);
             container.dataset.referenceImage = context.referenceImage ? '1' : '0';
             container.style.display = 'block';
-            renderLocationWorldStatus(status, worldCode, context.referenceImage);
-            button.textContent = canGenerate
-                ? locationWorldText('lwe_btn_generate', '✨ 生成 3D 空间')
-                : (canEdit
-                    ? locationWorldText('lwe_btn_edit', '🌍 编辑 3D 空间')
-                    : locationWorldText('lwe_btn_view', '🌍 查看 3D 空间'));
-            // 可生成时是这一行的主动作，用主按钮样式
-            button.classList.toggle('btn-primary', canGenerate);
-            button.classList.toggle('btn-secondary', !canGenerate);
+            renderLocationWorldStatus(status, context);
+            button.textContent = canEdit
+                ? locationWorldText('lwe_btn_edit', '🌍 编辑 3D 空间')
+                : locationWorldText('lwe_btn_view', '🌍 查看 3D 空间');
+            button.classList.toggle('btn-primary', canEdit);
+            button.classList.toggle('btn-secondary', !canEdit);
             button.onclick = () => editor.open({
                 locationId: context.id,
                 locationName: context.name,
                 authToken: AUTH_TOKEN,
                 userId: USER_ID,
                 readonly: !canEdit,
-                autoGenerate: canGenerate,
             });
         }
 
-        // 场景 3D 编辑器保存/删除/生成后，按新的世界状态重渲染各入口
+        // 场景 3D 资产保存后（编辑器内保存 → scene-asset 落库 → 宿主广播），
+        // 按新的 GLB/锚点状态重渲染各入口
         document.addEventListener('location-world-changed', (event) => {
             const detail = event && event.detail;
             if (!detail || !window.LocationWorldEditor) return;
             for (const prefix of ['loc', 'view-loc']) {
                 const entry = locationWorldEntryContexts[prefix];
                 if (!entry || String(entry.context.id) !== String(detail.locationId)) continue;
-                applyLocationWorldEntry(prefix, entry.context, {
-                    readonly: entry.readonly,
-                    worldCode: detail.worldCode,
-                });
+                // detail 携带编辑器回传的最新资产；旧会话晚到回调不改写入口
+                if (detail.glbUrl !== undefined) entry.context.glbUrl = String(detail.glbUrl || '').trim();
+                if (detail.anchors !== undefined) entry.context.anchors = detail.anchors;
+                applyLocationWorldEntry(prefix, entry.context, { readonly: entry.readonly });
             }
         });
 
