@@ -1460,6 +1460,7 @@
                                         <th>{{ t('impl_col_enabled') }}</th>
                                         <th>{{ t('impl_col_power_config') }}</th>
                                         <th>{{ t('impl_col_desc') }}</th>
+                                        <th class="impl-reorder-column">{{ t('impl_usage_hint_priority') }}</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -1477,31 +1478,15 @@
 
                                         <!-- 排序值输入 -->
                                         <td class="sort-order-column">
-                                            <div class="sort-order-controls">
-                                                <button
-                                                    type="button"
-                                                    class="impl-drag-handle"
-                                                    draggable="true"
-                                                    :disabled="implementations.dragSort.saving"
-                                                    :title="t('impl_drag_to_reorder')"
-                                                    :aria-label="t('impl_drag_to_reorder')"
-                                                    @dragstart="startImplementationDrag($event, item, group)"
-                                                    @dragend="endImplementationDrag"
-                                                >
-                                                    <svg viewBox="0 0 16 20" aria-hidden="true">
-                                                        <path d="M3.5 7 8 2.5 12.5 7M3.5 13 8 17.5 12.5 13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
-                                                    </svg>
-                                                </button>
-                                                <input
-                                                    type="number"
-                                                    class="sort-input"
-                                                    v-model.number="item.sort_order"
-                                                    @change="updateSortOrder(item, item.sort_order, group)"
-                                                    :disabled="implementations.updating === item.name || implementations.dragSort.saving"
-                                                    min="0"
-                                                    step="1"
-                                                >
-                                            </div>
+                                            <input
+                                                type="number"
+                                                class="sort-input"
+                                                v-model.number="item.sort_order"
+                                                @change="updateSortOrder(item, item.sort_order, group)"
+                                                :disabled="implementations.updating === item.name || implementations.dragSort.saving"
+                                                min="0"
+                                                step="1"
+                                            >
                                         </td>
 
                                         <td><code>{{ item.name }}</code></td>
@@ -1596,6 +1581,30 @@
                                             </div>
                                         </td>
                                         <td>{{ item.description || '-' }}</td>
+                                        <td class="impl-reorder-column">
+                                            <button
+                                                v-if="group.implementations.length > 1"
+                                                type="button"
+                                                class="impl-drag-handle"
+                                                draggable="true"
+                                                :disabled="implementations.dragSort.saving"
+                                                :title="t('impl_drag_to_reorder')"
+                                                :aria-label="t('impl_drag_to_reorder')"
+                                                @dragstart="startImplementationDrag($event, item, group)"
+                                                @dragend="endImplementationDrag"
+                                            >
+                                                <svg viewBox="0 0 16 20" aria-hidden="true">
+                                                    <g fill="currentColor">
+                                                        <circle cx="5" cy="4" r="1.25"></circle>
+                                                        <circle cx="11" cy="4" r="1.25"></circle>
+                                                        <circle cx="5" cy="10" r="1.25"></circle>
+                                                        <circle cx="11" cy="10" r="1.25"></circle>
+                                                        <circle cx="5" cy="16" r="1.25"></circle>
+                                                        <circle cx="11" cy="16" r="1.25"></circle>
+                                                    </g>
+                                                </svg>
+                                            </button>
+                                        </td>
                                     </tr>
                                 </tbody>
                             </table>

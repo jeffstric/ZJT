@@ -41,6 +41,7 @@ beforeEach(() => {
     };
     window.axios = axiosMock;
     globalThis.axios = axiosMock;
+    window.scrollTo = vi.fn();
 });
 
 // groups 需与页面一致放进 implementations.groups：拖拽只认完整分组，不认模板传入的（可能是搜索过滤后的）分组
@@ -52,6 +53,7 @@ function makeAdmin(groups = []) {
     vm.t = vi.fn((key) => key);
     vm.showToast = vi.fn();
     vm.loadImplementations = vi.fn().mockResolvedValue(undefined);
+    vm.$nextTick = vi.fn().mockResolvedValue(undefined);
     vm.authToken = 'token';
     vm.implementations.groups = groups;
     return vm;
@@ -123,6 +125,41 @@ describe('实现方拖拽排序', () => {
         expect(admin.loadImplementations).toHaveBeenCalledTimes(1);
         expect(admin.showToast).toHaveBeenCalledWith('toast_sort_updated', 'success');
         expect(admin.implementations.dragSort.saving).toBe(false);
+    });
+
+    it('拖拽排序刷新后恢复原滚动位置', async () => {
+        let scrollX = 24;
+        let scrollY = 860;
+        Object.defineProperty(window, 'scrollX', { configurable: true, get: () => scrollX });
+        Object.defineProperty(window, 'scrollY', { configurable: true, get: () => scrollY });
+        window.scrollTo = vi.fn((x, y) => {
+            scrollX = x;
+            scrollY = y;
+        });
+        const group = makeGroup();
+        const admin = makeAdmin([group]);
+        admin.loadImplementations.mockImplementation(async () => {
+            scrollY = 0;
+        });
+        axiosMock.post.mockResolvedValue({ data: { code: 0 } });
+
+        admin.startImplementationDrag(makeDragEvent(), group.implementations[0], group);
+        await admin.dropImplementation(makeDragEvent(), group.implementations[2], group);
+
+        expect(admin.$nextTick).toHaveBeenCalledTimes(1);
+        expect(window.scrollTo).toHaveBeenCalledWith(24, 860);
+        expect(window.scrollY).toBe(860);
+    });
+
+    it('手动修改排序值后也使用保留滚动位置的刷新', async () => {
+        const group = makeGroup();
+        const admin = makeAdmin([group]);
+        const reload = vi.spyOn(admin, 'reloadImplementationsPreservingScroll').mockResolvedValue(undefined);
+        axiosMock.post.mockResolvedValue({ data: { code: 0 } });
+
+        await admin.updateSortOrder(group.implementations[0], 5, group);
+
+        expect(reload).toHaveBeenCalledTimes(1);
     });
 
     it('支持向上拖拽到目标行之前', async () => {
@@ -210,10 +247,15 @@ describe('实现方拖拽排序', () => {
         expect(group.implementations.map(item => item.name)).toEqual(['impl_a', 'impl_b', 'impl_c']);
     });
 
-    it('页面提供拖拽手柄、放置目标样式和双语文案', () => {
+    it('页面在行尾提供六点拖拽手柄，单实现方时隐藏，并提供双语文案', () => {
         const html = readSource('web/admin.html');
         expect(html).toContain('class="impl-drag-handle"');
-        expect(html).toContain('M3.5 7 8 2.5 12.5 7M3.5 13 8 17.5 12.5 13');
+        expect(html).toContain('v-if="group.implementations.length > 1"');
+        expect(html).toContain('<circle cx="5" cy="4" r="1.25"></circle>');
+        expect(html).not.toContain('M3.5 7 8 2.5 12.5 7M3.5 13 8 17.5 12.5 13');
+        const reorderHeader = '<th class="impl-reorder-column">{{ t(\'impl_usage_hint_priority\') }}</th>';
+        expect(html).toContain(reorderHeader);
+        expect(html.indexOf("t('impl_col_desc')")).toBeLessThan(html.indexOf(reorderHeader));
         expect(html).toContain('@dragstart="startImplementationDrag($event, item, group)"');
         expect(html).toContain('@drop="dropImplementation($event, item, group)"');
         expect(html).toContain('implementation-row-drop-target');
@@ -221,6 +263,7 @@ describe('实现方拖拽排序', () => {
 
         for (const locale of ['zh-CN', 'en']) {
             const dict = readJson(`web/i18n/locales/${locale}/admin.json`);
+            expect(dict.impl_usage_hint_priority).toBeTruthy();
             expect(dict.impl_drag_to_reorder).toBeTruthy();
         }
     });

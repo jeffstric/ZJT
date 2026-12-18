@@ -2061,28 +2061,27 @@ body {
 
 /* 排序列样式 */
 .sort-order-column {
-    width: 132px;
+    width: 92px;
     text-align: center;
     padding: 8px !important;
 }
 
-.sort-order-controls {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
+.impl-reorder-column {
+    width: 104px;
+    padding: 8px 16px !important;
+    text-align: center;
 }
 
 .impl-drag-handle {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 28px;
-    height: 32px;
+    width: 32px;
+    height: 36px;
     padding: 0;
-    border: 1px solid var(--admin-border);
-    border-radius: 4px;
-    background: var(--admin-card-bg);
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
     color: var(--admin-text-muted);
     cursor: grab;
 }
@@ -2090,11 +2089,10 @@ body {
 .impl-drag-handle svg {
     width: 16px;
     height: 20px;
-    fill: currentColor;
 }
 
 .impl-drag-handle:hover:not(:disabled) {
-    border-color: var(--admin-primary);
+    background: rgba(102, 126, 234, 0.1);
     color: var(--admin-primary);
 }
 
