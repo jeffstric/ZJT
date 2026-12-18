@@ -62,14 +62,15 @@ from perseids_server.utils.auth_identity import (
     normalize_authorization_token,
 )
 from config.model_catalog import ModelScene, annotate_llm_models, build_tracks_payload
+from config.tts_constants import ReferenceAudioConstants
 from utils.resource_access import get_user_id_from_header, ensure_world_access
+from utils.reference_audio_util import get_reference_audio_implementation
 from task.audio_task import analyze_character_voice
 from services.reference_images_merge import merge_published_entries, parse_reference_images
 from services.storyboard_spatial import (
     schedule_auto_generate_photo_top_view,
     schedule_auto_generate_world,
 )
-from task.async_drivers.runninghub_audio_driver import RunningHubAudioConfig
 from llm.llm_client_factory import get_available_models, get_llm_client
 
 # ==================== 加载 API 配置 ====================
@@ -3819,7 +3820,7 @@ async def generate_character_reference_audio(
         )
         style_prompt = (audio_request.style_prompt or '').strip() or str(
             voice_analysis.get('voice_description') or ''
-        ).strip() or RunningHubAudioConfig.AUDIO_STYLE_DEFAULT_PROMPT
+        ).strip() or ReferenceAudioConstants.DEFAULT_STYLE_PROMPT
         text = (audio_request.text or '').strip() or str(
             voice_analysis.get('sample_text') or ''
         ).strip() or f"大家好，我是{character_data.get('name', '角色')}。"
@@ -3827,11 +3828,11 @@ async def generate_character_reference_audio(
         voice_desc = str(voice_analysis.get('voice_desc') or voice_analysis.get('voice_description') or '').strip()
 
         # 写入异步任务表，由 scheduler 后台统一处理提交
+        # 生成通道（RunningHub / 自托管 VoxCPM2）由 tts.reference_audio_provider 灰度开关决定
         from model import AsyncTasksModel
-        from config.unified_config import AsyncTaskImplementationId
 
         task_id = AsyncTasksModel.create_and_schedule(
-            implementation=AsyncTaskImplementationId.RUNNINGHUB_AUDIO,
+            implementation=get_reference_audio_implementation(),
             user_id=int(auth_user_id),
             params={'style_prompt': style_prompt, 'text': text}
         )

@@ -39,6 +39,10 @@ from utils.script_duration import (
     estimate_dialogue_seconds,
     rate_per_second,
 )
+from utils.reference_audio_util import (
+    check_reference_audio_provider_configured,
+    get_reference_audio_implementation,
+)
 
 # 模块级日志
 logger = logging.getLogger(__name__)
@@ -4343,7 +4347,7 @@ MCP_TOOLS = [
     },
     {
         "name": "check_reference_audio_status",
-        "description": "查询参考音频生成任务状态。后台 scheduler 会自动轮询 RunningHub 状态并更新数据库。若音频仍在生成中（queued/processing），本函数会在服务端自动等待并重查（最长约60秒）后才返回，因此无需高频重复调用；返回 processing 时稍等片刻再查即可。",
+        "description": "查询参考音频生成任务状态。后台 scheduler 会自动跟进音频生成并更新数据库。若音频仍在生成中（queued/processing），本函数会在服务端自动等待并重查（最长约60秒）后才返回，因此无需高频重复调用；返回 processing 时稍等片刻再查即可。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4653,7 +4657,10 @@ def _create_reference_audio_task(
     style_prompt: Optional[str] = None,
     character_name: Optional[str] = None,
 ) -> int:
-    """Create a RunningHub reference-audio async task."""
+    """Create a reference-audio async task (RunningHub or self-hosted VoxCPM2).
+
+    通道由 tts.reference_audio_provider 决定，两种实现方共用 style_prompt / text 参数语义。
+    """
     try:
         normalized_user_id = int(user_id)
     except (ValueError, TypeError):
@@ -4669,7 +4676,6 @@ def _create_reference_audio_task(
         raise ValueError('音频文本不能为空')
 
     from model import AsyncTasksModel
-    from config.unified_config import AsyncTaskImplementationId
 
     params = {
         'style_prompt': final_style_prompt,
@@ -4680,7 +4686,7 @@ def _create_reference_audio_task(
         params['character_name'] = character_name
 
     return AsyncTasksModel.create_and_schedule(
-        implementation=AsyncTaskImplementationId.RUNNINGHUB_AUDIO,
+        implementation=get_reference_audio_implementation(),
         user_id=normalized_user_id,
         params=params,
         max_attempts=25
@@ -4701,12 +4707,11 @@ def generate_reference_audio(
     后续通过 check_reference_audio_status 查询完成后的 audio_url。
     """
     try:
-        from config.config_util import get_dynamic_config_value
-        runninghub_api_key = get_dynamic_config_value("runninghub", "api_key", default="")
-        if not runninghub_api_key:
+        config_error = check_reference_audio_provider_configured()
+        if config_error:
             return {
                 'success': False,
-                'error': '参考音频生成功能依赖 RunningHub 服务，但尚未配置 RunningHub API Key。'
+                'error': config_error
             }
 
         task_id = _create_reference_audio_task(
@@ -4738,7 +4743,8 @@ def generate_character_reference_audio(user_id: str, world_id: str, auth_token: 
     """
     为角色生成参考音频 - MCP工具函数（同步非阻塞）
 
-    创建异步任务记录，由 scheduler 后台统一处理提交到 RunningHub 和状态轮询。
+    创建异步任务记录，由 scheduler 后台统一处理提交和状态轮询
+    （生成通道由 tts.reference_audio_provider 决定：RunningHub 或自托管 VoxCPM2）。
 
     Args:
         user_id: 用户ID（必填）
@@ -4752,13 +4758,12 @@ def generate_character_reference_audio(user_id: str, world_id: str, auth_token: 
         dict: 包含 task_id 的结果，可用于 check_reference_audio_status 查询
     """
     try:
-        # 检查 RunningHub API Key 是否已配置
-        from config.config_util import get_dynamic_config_value
-        runninghub_api_key = get_dynamic_config_value("runninghub", "api_key", default="")
-        if not runninghub_api_key:
+        # 当前生成通道未配置时直接快速失败，避免落一个注定失败的任务让智能体空等
+        config_error = check_reference_audio_provider_configured()
+        if config_error:
             return {
                 'success': False,
-                'error': '参考音频生成功能依赖 RunningHub 服务，但尚未配置 RunningHub API Key。请在系统设置的快速配置中填写 runninghub.api_key 后重试。'
+                'error': config_error
             }
 
         # 验证必填字段
@@ -4826,7 +4831,7 @@ def check_reference_audio_status(user_id: str, world_id: str, auth_token: str,
     """
     查询参考音频生成任务状态 - MCP工具函数（任务仍生成中时会同步等待一段时间再返回）
 
-    后台 scheduler 会自动轮询 RunningHub 状态并更新数据库，本函数直接读取数据库中的任务状态；
+    后台 scheduler 会自动跟进音频生成并更新数据库，本函数直接读取数据库中的任务状态；
     若任务仍为 queued/processing，会在服务端同步等待并重查（最长约 60 秒），
     尽量在单次调用内拿到终态，无需高频重复查询。
     task_id 为 create_and_schedule 返回的 async_tasks 表主键。
@@ -4870,10 +4875,10 @@ def check_reference_audio_status(user_id: str, world_id: str, auth_token: str,
 
 
 def _fetch_reference_audio_task(task_id: str) -> Optional[Any]:
-    """按 async_tasks 主键或 external_task_id（RunningHub project_id）查找任务记录"""
+    """按 async_tasks 主键或 external_task_id（外部任务 ID）查找任务记录"""
     from model import AsyncTasksModel
 
-    # task_id 可能是 async_tasks 主键，也可能是 external_task_id（RunningHub project_id）
+    # task_id 可能是 async_tasks 主键，也可能是 external_task_id（外部任务 ID）
     # 优先按主键（数字）查询，失败则按 external_task_id 查询
     task = None
     if task_id.isdigit():

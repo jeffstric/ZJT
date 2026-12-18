@@ -28,7 +28,7 @@ from config.constant import (
     TASK_STATUS_FAILED,
     normalize_dialogue_tts_speed
 )
-from task.async_drivers.runninghub_audio_driver import RunningHubAudioConfig
+from config.tts_constants import ReferenceAudioConstants
 from utils.index_tts_util import generate_audio, validate_emotion_vector
 from utils.audio_duration_util import probe_audio_duration
 from utils.media_mapping_util import extract_local_path_from_url, register_uploaded_file_mapping
@@ -973,7 +973,7 @@ async def build_character_audio_style_prompt(
         return custom_prompt.strip()
 
     if not character_data:
-        return RunningHubAudioConfig.AUDIO_STYLE_DEFAULT_PROMPT
+        return ReferenceAudioConstants.DEFAULT_STYLE_PROMPT
 
     voice_analysis = await _analyze_character_voice_capability(character_data, model, vendor_id)
-    return voice_analysis.get('voice_description', RunningHubAudioConfig.AUDIO_STYLE_DEFAULT_PROMPT)
+    return voice_analysis.get('voice_description', ReferenceAudioConstants.DEFAULT_STYLE_PROMPT)

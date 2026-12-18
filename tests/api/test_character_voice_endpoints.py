@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from api import script_writer
+from config.unified_config import AsyncTaskImplementationId
 
 
 def _unwrap(endpoint):
@@ -240,6 +241,47 @@ def test_reference_audio_analysis_failure_uses_default_prompt(monkeypatch):
     # style_prompt 回退默认提示词，text 回退默认自我介绍
     assert params["style_prompt"]
     assert "大家好" in params["text"]
+
+
+def _schedule_reference_audio(monkeypatch):
+    """跑一次参考音频端点，返回 create_and_schedule 的 mock（implementation 由通道开关决定）。"""
+    _identity(monkeypatch, user_id=7)
+    own = SimpleNamespace(user_id=7, world_id=10, to_dict=lambda: {"name": "A"})
+    _mock_character(monkeypatch, own)
+    _mock_analyze(monkeypatch, {"sample_text": "大家好"})
+
+    async_model = MagicMock()
+    async_model.create_and_schedule.return_value = 1
+    import model as model_pkg
+    monkeypatch.setattr(model_pkg, "AsyncTasksModel", async_model)
+
+    resp = asyncio.run(_unwrap(script_writer.generate_character_reference_audio)(
+        request=SimpleNamespace(headers={}, query_params={}),
+        audio_request=_AudioRequest(),
+        auth_token="tok", user_id=None,
+    ))
+    assert resp.status_code == 200
+    return async_model.create_and_schedule
+
+
+@pytest.mark.parametrize("provider, expected", [
+    ("runninghub", AsyncTaskImplementationId.RUNNINGHUB_AUDIO),
+    ("voxcpm", AsyncTaskImplementationId.VOXCPM_AUDIO),
+])
+def test_reference_audio_implementation_follows_provider_switch(monkeypatch, provider, expected):
+    """生成通道由 tts.reference_audio_provider 决定；params 对两种实现方通用。"""
+    import utils.reference_audio_util as reference_audio_util
+    values = {"tts.reference_audio_provider": provider}
+    monkeypatch.setattr(
+        reference_audio_util, "get_dynamic_config_value",
+        lambda *keys, default=None: values.get(".".join(keys), default),
+    )
+
+    create_and_schedule = _schedule_reference_audio(monkeypatch)
+
+    assert create_and_schedule.call_args.kwargs["implementation"] == expected
+    params = create_and_schedule.call_args.kwargs["params"]
+    assert set(params) == {"style_prompt", "text"}
 
 
 # ==================== 预置音色指纹推导（纯函数） ====================

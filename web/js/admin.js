@@ -287,6 +287,37 @@ const PROVIDER_DEFINITIONS = [
         testEndpoint: null
     },
     {
+        // 自托管 VoxCPM2 语音合成：角色参考音频生成（文字音色设计），替代 RunningHub 音频应用。
+        // 服务地址与 Key 都有内置默认值，开箱即用；公网入口带 X-API-Key，内网直连免鉴权。
+        // 通道下拉缺省 VoxCPM2（未配置时选中首项），RunningHub 仅作应急回退。
+        // 见 docs/audio/voxcpm2_reference_audio_migration_handoff.md
+        id: 'voxcpm_audio',
+        nameKey: 'provider_voxcpm_name',
+        descKey: 'provider_voxcpm_desc',
+        category: 'multimedia',
+        icon: '🎙️',
+        lazyRecommended: false,
+        displayOrder: 3,
+        baseName: 'voxcpm',
+        isOfficialAPI: false,
+        impactsKey: 'provider_voxcpm_impacts',
+        fields: [
+            { id: 'api_key', labelKey: 'field_api_key_label', type: 'text', placeholderKey: 'field_api_key_placeholder_voxcpm', required: false, helpTextKey: 'field_api_key_help_voxcpm' },
+            { id: 'api_url', labelKey: 'field_base_url_label_optional', type: 'url', placeholder: 'http://47.98.190.124:6010', required: false, helpTextKey: 'field_api_url_help_voxcpm' },
+            { id: 'reference_audio_provider', labelKey: 'field_reference_audio_provider_label', type: 'select', required: false, helpTextKey: 'field_reference_audio_provider_help',
+              options: [
+                  { value: 'voxcpm', labelKey: 'option_reference_audio_provider_voxcpm' },
+                  { value: 'runninghub', labelKey: 'option_reference_audio_provider_runninghub' }
+              ] }
+        ],
+        configKeyMap: {
+            api_key: 'tts.voxcpm_api_key',
+            api_url: 'tts.voxcpm_api_url',
+            reference_audio_provider: 'tts.reference_audio_provider'
+        },
+        testEndpoint: null
+    },
+    {
         // 阿里云百炼（多媒体）：与大模型条目 qwen 共享配置，生图/生视频自动追加 /api/v1
         id: 'qwen_media',
         nameKey: 'provider_qwen_name',

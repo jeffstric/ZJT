@@ -505,6 +505,34 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'quick_config': True
     },
 
+    # ==================== 自托管 VoxCPM2（角色参考音频生成） ====================
+    # 文字音色设计替换 RunningHub 音频 App，地址与 Key 都有内置默认值、开箱即用。
+    # 见 docs/audio/voxcpm2_reference_audio_migration_handoff.md
+    {
+        'key': 'tts.voxcpm_api_url',
+        'value_type': 'string',
+        'description': 'VoxCPM2 语音合成服务地址（角色参考音频生成；留空用内置公网入口，内网直连免鉴权）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': True
+    },
+    {
+        'key': 'tts.voxcpm_api_key',
+        'value_type': 'string',
+        'description': 'VoxCPM2 语音合成 API Key（公网入口鉴权头 X-API-Key；已内置默认值，一般无需填写）',
+        'editable': True,
+        'is_sensitive': True,
+        'quick_config': True
+    },
+    {
+        'key': 'tts.reference_audio_provider',
+        'value_type': 'string',
+        'description': '参考音频生成通道：voxcpm（自托管 VoxCPM2，缺省）/ runninghub（RunningHub 音频 App，应急回退），修改后热生效',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': True
+    },
+
     # ==================== 火山引擎海外版配置 ====================
     {
         'key': 'volcengine_oversea.api_key',
