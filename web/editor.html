@@ -1032,13 +1032,21 @@ function deleteSel() {
 }
 
 function duplicateSel() {
-  if (!selected) return;
+  if (!selected) { statusEl.textContent = '请先选中一个物体再复制'; return; }
   const c = selected.clone(true);
-  c.traverse(o => { if (o.isMesh) o.material = o.material.clone(); });
+  // 合并家具是多材质 Mesh（material 为数组）：数组没有 .clone()，逐份映射，
+  // 否则复制在 traverse 里抛 TypeError、按钮点了没反应（2026-12-18 修复）
+  c.traverse(o => {
+    if (!o.isMesh || !o.material) return;
+    o.material = Array.isArray(o.material)
+      ? o.material.map(m => m.clone())
+      : o.material.clone();
+  });
   c.name = selected.name + '_copy';
   c.position.x += 0.25;
   modelRoot.add(c);
   select(c); renderOutliner();
+  statusEl.textContent = '已复制: ' + c.name;
 }
 
 /* ---------------- 导出 / 截图 / 回传 ---------------- */
