@@ -12,6 +12,12 @@
 单射（一个称呼只许映射到一个全名），不唯一/不确定一律保留原名（fail-open），
 绝不猜错名字。只改写 makeActor/moveActor/removeActor 的字符串名实参
 与 makeProp 的 hold 引用，不动其它代码。
+
+链上已建立的名字不改（established_names）：人偶身份是整条重放链共用的，
+对账却只作用于当前这一镜——上游各镜已按称呼 makeActor 出来的人偶
+（辉哥），本镜被改成 moveActor('张兆辉') 后，沙箱对不认识的名字会隐式新建，
+同一个人变成两个人偶、原人偶停在旧位置。所以调用方把上游链代码里出现过
+的人偶名传进来，代码名与之相同的保留称呼，只对账本镜新入场、链上没建立过的。
 """
 from __future__ import annotations
 
@@ -109,9 +115,17 @@ def _candidates_for(old: str, roster: Sequence[str]) -> List[str]:
 def build_name_mapping(
     code_names: Iterable[str],
     roster: Iterable[str],
+    established_names: Iterable[str] = (),
 ) -> Dict[str, str]:
-    """代码名 → 名单全名 的单射映射；不确定/冲突的不映射（fail-open）。"""
+    """代码名 → 名单全名 的单射映射；不确定/冲突的不映射（fail-open）。
+
+    established_names：链上（上游各镜代码）已经建立的人偶名；代码名在其中
+    的不改（见模块 docstring），避免镜级改写把链上的同一个人拆成两个。
+    """
     canon_roster = [str(c).strip() for c in roster if str(c or "").strip()]
+    established = {
+        _normalize(name) for name in (established_names or ()) if str(name or "").strip()
+    }
     mapping: Dict[str, str] = {}
     used: set = set()
     for old in code_names:
@@ -121,6 +135,8 @@ def build_name_mapping(
         norm_old = _normalize(old_text)
         if any(norm_old == _normalize(c) for c in canon_roster):
             continue  # 已是名单名
+        if norm_old in established:
+            continue  # 链上已按这个名字建立人偶：改了会让同一个人拆成两个
         candidates = _candidates_for(old_text, canon_roster)
         if len(candidates) != 1:
             continue  # 不唯一：不猜
@@ -135,18 +151,20 @@ def build_name_mapping(
 def reconcile_actor_names(
     code: Any,
     roster: Iterable[str],
+    established_names: Iterable[str] = (),
 ) -> Tuple[str, Dict[str, str]]:
     """把代码里的人偶称呼改写成名单全名；返回 (新代码, {旧名: 新名})。
 
     只改写 makeActor/moveActor/removeActor 的字符串名实参；映射为空时
     原样返回（幂等）。名单为空/代码为空直接原样返回（fail-open）。
+    established_names：链上已建立的人偶名，代码名在其中的不改（见模块 docstring）。
     """
     text = str(code or "")
     canon_roster = [str(c).strip() for c in roster if str(c or "").strip()]
     if not text or not canon_roster:
         return text, {}
     code_names = extract_actor_names(text)
-    mapping = build_name_mapping(code_names, canon_roster)
+    mapping = build_name_mapping(code_names, canon_roster, established_names)
     if not mapping:
         return text, {}
     new_code = text

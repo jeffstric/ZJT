@@ -57,7 +57,7 @@ from services.storyboard_spatial.three_code import (
 from services.storyboard_spatial.three_framing import (
     aspect_from_ratio,
 )
-from .actor_name_reconcile import reconcile_actor_names
+from .actor_name_reconcile import extract_actor_names, reconcile_actor_names
 from .three_framing_repair import (
     portrait_coframe_hint,
     repair_code_sequence,
@@ -668,10 +668,15 @@ async def supplement_scene_three_scene(
     # 对白称呼写 makeActor 名字（辉哥/莲姐…），与角色卡/character_desc 全名
     # 对不上号；按包含/称谓剥核规则映射到名单全名，不唯一 fail-open 保留原名。
     # 放守卫链之前：守卫重放与诊断都用对齐后的名字。
+    # 链上已建立的人偶名不改：人偶身份是整条重放链共用的，上游各镜已按称呼
+    # makeActor 出来的人偶，只改本镜会让沙箱对改名后的 moveActor 隐式新建，
+    # 同一个人变成两个（上游代码 = seed_codes：世界 + 段首→上一镜）。
     diagnostics: List[Dict[str, Any]] = []
     try:
         roster = await asyncio.to_thread(_actor_roster_names, prompt, storyboard)
-        code, name_map = reconcile_actor_names(code, roster)
+        established_names = extract_actor_names("\n".join(seed_codes))
+        code, name_map = reconcile_actor_names(
+            code, roster, established_names=established_names)
         if name_map:
             diagnostics.append({
                 "code": "actor_name_reconciled",

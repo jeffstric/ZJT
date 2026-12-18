@@ -484,3 +484,80 @@ def test_continuation_not_injected(monkeypatch):
     assert "loadEnv" not in result["three_scene_code"]
     assert not [d for d in result.get("diagnostics") or []
                 if d.get("code") == "env_glb_loadenv_injected"]
+
+
+# ---------------------------------------------------------------------------
+# 人偶名对账的链上约束（2026-12-18 故事板 8 真机案）：对账只改当前这一镜，人偶
+# 身份却是整条重放链共用——上游按称呼 makeActor 的「辉哥」，续镜若被改成
+# moveActor('张兆辉')，沙箱对不认识的名字会隐式新建，同一个人变两个。补建把
+# 上游链代码（seed_codes）里的人偶名作为 established_names 传给对账。
+# ---------------------------------------------------------------------------
+
+UPSTREAM_ALIAS_CODE = "makeActor('辉哥', 0.5, 1.2, {facing: 0});\nsetCamera(0, 1.6, 3, 0, 1.4, 0, 50);"
+UPSTREAM_FULL_CODE = UPSTREAM_ALIAS_CODE.replace("makeActor('辉哥'", "makeActor('张兆辉'")
+ALIAS_MOVE_REPLY = json.dumps({
+    "three_scene_code": "moveActor('辉哥', 1.5, 1.0);\nsetCamera(0, 1.6, 3, 0, 1.4, 0, 50);"})
+
+
+def _install_roster(monkeypatch, scene, full_name="张兆辉"):
+    """名单只含角色卡全名（character_desc）；世界角色卡置空，不受本地库影响。"""
+    scene.prompt_json["character_desc"] = full_name
+    monkeypatch.setattr(stg.CharacterModel, "list_names_by_world", lambda _world_id: [])
+
+
+def test_continuation_keeps_actor_name_established_upstream(monkeypatch):
+    """上游已按称呼「辉哥」建了人偶：续镜的 moveActor 不改名（改名 = 隐式新建）。"""
+    scene = _scene_obj(2)
+    ordered = [
+        _scene_dict(1, 1, code=UPSTREAM_ALIAS_CODE),
+        _scene_dict(2, 2),                              # 目标镜：续镜
+    ]
+    patches, _llm_calls = _install_fakes(
+        monkeypatch, scene_obj=scene, ordered=ordered, llm_replies=[ALIAS_MOVE_REPLY])
+    _install_roster(monkeypatch, scene)
+
+    result = asyncio.run(stg.supplement_scene_three_scene(2, auth_token="t", user_id=1))
+
+    code = result["three_scene_code"]
+    assert "moveActor('辉哥'" in code
+    assert "张兆辉" not in code
+    assert patches[0]["updates"]["three_scene_code"] == code
+
+
+def test_continuation_alias_maps_when_chain_uses_full_name(monkeypatch):
+    """上游是段首、已对账成全名「张兆辉」：续镜写称呼「辉哥」仍要对账回全名。"""
+    scene = _scene_obj(2)
+    ordered = [
+        _scene_dict(1, 1, code=UPSTREAM_FULL_CODE),
+        _scene_dict(2, 2),                              # 目标镜：续镜
+    ]
+    patches, _llm_calls = _install_fakes(
+        monkeypatch, scene_obj=scene, ordered=ordered, llm_replies=[ALIAS_MOVE_REPLY])
+    _install_roster(monkeypatch, scene)
+
+    result = asyncio.run(stg.supplement_scene_three_scene(2, auth_token="t", user_id=1))
+
+    code = result["three_scene_code"]
+    assert "moveActor('张兆辉'" in code
+    assert "辉哥" not in code
+    assert patches[0]["updates"]["three_scene_code"] == code
+
+
+def test_first_shot_alias_still_reconciled(monkeypatch):
+    """段首（上游没有可继承的人偶）不受 established_names 影响：称呼照常对账。"""
+    scene = _scene_obj(1)
+    ordered = [
+        _scene_dict(1, 1),                              # 目标镜：段首，无代码
+        _scene_dict(2, 2, code=INC_CODE),               # 另一镜有代码 → 3D 故事板
+    ]
+    alias_make_reply = json.dumps({"three_scene_code": UPSTREAM_ALIAS_CODE})
+    patches, _llm_calls = _install_fakes(
+        monkeypatch, scene_obj=scene, ordered=ordered, llm_replies=[alias_make_reply])
+    _install_roster(monkeypatch, scene)
+
+    result = asyncio.run(stg.supplement_scene_three_scene(1, auth_token="t", user_id=1))
+
+    code = result["three_scene_code"]
+    assert "makeActor('张兆辉'" in code
+    assert "辉哥" not in code
+    assert patches[0]["updates"]["three_scene_code"] == code
