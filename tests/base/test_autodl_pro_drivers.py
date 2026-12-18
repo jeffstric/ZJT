@@ -370,8 +370,11 @@ def test_autodl_pro_registration_chain():
 
     # 任务类型 37 挂载（追加在仙宫云之后），默认实现方不变
     ref_cfg = [t for t in ALL_TASK_CONFIGS if t.id == 37][0]
-    assert DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1 in ref_cfg.implementations
-    assert ref_cfg.implementations[-1] == DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1
+    ref_impls = ref_cfg.implementations
+    assert DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1 in ref_impls
+    # 智剧一键通（2026-12-04 接入）挂在 AutoDL Pro 之后，成为新的重试链末端
+    assert ref_impls[-2] == DriverImplementation.MINIMAX_H3_REFERENCE_YIJIANTONG_V1
+    assert ref_impls[-1] == DriverImplementation.MINIMAX_H3_KEYFRAME_REF_YIJIANTONG_V1
     assert ref_cfg.implementation == DriverImplementation.MINIMAX_H3_REFERENCE_RUNNINGHUB_V1
 
     # ImplementationConfig：provider/凭据键/时长档位
@@ -382,7 +385,10 @@ def test_autodl_pro_registration_chain():
 
     # DriverKey 映射（与任务类型 implementations 一致）
     mapping = DRIVER_IMPLEMENTATION_MAPPING[DriverKey.MINIMAX_H3_REFERENCE_TO_VIDEO]
-    assert mapping[-1] == DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1
+    assert mapping.index(DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1) < mapping.index(
+        DriverImplementation.MINIMAX_H3_REFERENCE_YIJIANTONG_V1
+    )
+    assert mapping[-1] == DriverImplementation.MINIMAX_H3_KEYFRAME_REF_YIJIANTONG_V1
 
     # 双队列分流集合：autodl_pro 全集 + 与仙宫云的并集
     assert AUTODL_PRO_IMPLEMENTATION_IDS == frozenset({
@@ -407,7 +413,9 @@ def test_autodl_pro_i2v_registration_chain():
     assert DriverImplementation.MINIMAX_H3_I2V_AUTODL_PRO_V1 == name
 
     task_cfg = next(t for t in ALL_TASK_CONFIGS if t.id == TaskTypeId.MINIMAX_H3_IMAGE_TO_VIDEO)
-    assert task_cfg.implementations[-1] == name
+    assert name in task_cfg.implementations
+    # 智剧一键通（2026-12-04 接入）接在 AutoDL Pro 之后成为新的末端
+    assert task_cfg.implementations[-1] == DriverImplementation.MINIMAX_H3_I2V_YIJIANTONG_V1
     assert task_cfg.implementation == DriverImplementation.MINIMAX_H3_RUNNINGHUB_V1
 
     impl_cfg = next(i for i in ALL_IMPLEMENTATIONS if i.name == name)
@@ -425,7 +433,8 @@ def test_autodl_pro_i2v_registration_chain():
     assert impl_cfg.default_computing_power == xiangongyun_cfg.default_computing_power
     assert impl_cfg.power_modifiers == xiangongyun_cfg.power_modifiers
 
-    assert DRIVER_IMPLEMENTATION_MAPPING[DriverKey.MINIMAX_H3_IMAGE_TO_VIDEO][-1] == name
+    i2v_mapping = DRIVER_IMPLEMENTATION_MAPPING[DriverKey.MINIMAX_H3_IMAGE_TO_VIDEO]
+    assert i2v_mapping.index(name) < i2v_mapping.index(DriverImplementation.MINIMAX_H3_I2V_YIJIANTONG_V1)
     assert 137 in AUTODL_PRO_IMPLEMENTATION_IDS
     assert 137 in SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS
 

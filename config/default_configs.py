@@ -903,6 +903,28 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'quick_config': False
     },
 
+    # ==================== 智剧一键通（任务式托管 API，H3 四能力） ====================
+    # 独立项目由第三方实现，契约见docs/drivers/《对外接口文档-智剧一键通H3视频接口.md》。
+    # 后台「快速配置」卡片只暴露密钥；base_url 仅配置文件/系统配置可改（quick_config=False），
+    # 供应商就绪后填写，留空时驱动在提交阶段报明确错误（不设兜底域名）。
+    {
+        'key': 'yijiantong.api_key',
+        'value_type': 'string',
+        'description': '智剧一键通 API Key（H3 参考生 / 首尾帧 / 首帧参考 / 视频人物替换；任务式托管 API）',
+        'editable': True,
+        'is_sensitive': True,
+        'quick_config': True,
+        'user_module_grantable': True
+    },
+    {
+        'key': 'yijiantong.base_url',
+        'value_type': 'string',
+        'description': '智剧一键通 API 基础 URL（供应商提供；留空时提交任务会明确报错，不使用兜底域名）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+
     # ==================== 优云智算（Compshare）自托管 ComfyUI 配置 ====================
     # UCloud 旗下 GPU 云（api.compshare.cn）：凭据是控制台「账户中心 → API 密钥」的
     # AccessKey ID/Secret（键名沿用 public_key/private_key，仅内部标识）

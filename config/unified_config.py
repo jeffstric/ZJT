@@ -469,6 +469,7 @@ class TaskProvider:
         'XIANGONGYUN': '仙宫云供应商',
         'COMPSHARE': '优云智算供应商',
         'AUTODL_PRO': 'AutoDL Pro 供应商',
+        'YIJIANTONG': '智剧一键通供应商',
     }
     DUOMI = 'duomi'
     RUNNINGHUB = 'runninghub'
@@ -481,6 +482,7 @@ class TaskProvider:
     XIANGONGYUN = 'xiangongyun'
     COMPSHARE = 'compshare'
     AUTODL_PRO = 'autodl_pro'
+    YIJIANTONG = 'yijiantong'
 
 
 class SceneVideoType:
@@ -1225,8 +1227,11 @@ class UnifiedTaskConfig:
                     'power_modifiers': frontend_modifiers,
                 })
 
-        # 按 sort_order 排序（排序值小的在前）
-        result.sort(key=lambda x: x.get('sort_order', 999999) or 999999)
+        # 按 sort_order 排序（排序值小的在前）。
+        # ⚠️ 必须用显式 None 判断：sort_order=0 是合法的「最高优先级」，用 `or 999999` 兜底会
+        # 因 0 是 falsy 被当成「未设置」排到最后（后台把实现方设成最高优先级后，自动选择/重试链
+        # 反而选不中它）。
+        result.sort(key=lambda x: x['sort_order'] if x.get('sort_order') is not None else 999999)
         return result
 
 
@@ -1776,6 +1781,13 @@ class DriverImplementation:
     MINIMAX_H3_REFERENCE_AUTODL_PRO_V1 = 'minimax_h3_reference_autodl_pro_v1'  # 参考生视频（复用仙宫云 ref2v 模板，实例池 autodl_pro）
     MINIMAX_H3_I2V_AUTODL_PRO_V1 = 'minimax_h3_i2v_autodl_pro_v1'  # 标准图生视频（复用仙宫云 FL2VA 模板，实例池 autodl_pro）
 
+    # MiniMax H3 智剧一键通（任务式托管 API：POST /v1/h3/tasks + GET /v1/h3/tasks/{task_id}；
+    # 独立项目由第三方实现，契约见docs/drivers/《对外接口文档-智剧一键通H3视频接口.md》）
+    MINIMAX_H3_REFERENCE_YIJIANTONG_V1 = 'minimax_h3_reference_yijiantong_v1'  # 参考生视频（复用仙宫云 ref2v 素材逻辑）
+    MINIMAX_H3_I2V_YIJIANTONG_V1 = 'minimax_h3_i2v_yijiantong_v1'  # 首尾帧（复用仙宫云 FL2VA 素材逻辑）
+    MINIMAX_H3_KEYFRAME_REF_YIJIANTONG_V1 = 'minimax_h3_keyframe_ref_yijiantong_v1'  # 首帧参考混合（复用仙宫云 kfref 素材逻辑）
+    MINIMAX_H3_CHAR_REPLACE_YIJIANTONG_V1 = 'minimax_h3_character_replace_yijiantong_v1'  # 视频人物替换（槽位口径同 AutoDL.Art zm_titim）
+
     # MiniMax H3 数字人
     DIGITAL_HUMAN_MINIMAX_H3_RUNNINGHUB_V1 = 'digital_human_minimax_h3_runninghub_v1'
     DIGITAL_HUMAN_MINIMAX_H3_XIANGONGYUN_V1 = 'digital_human_minimax_h3_xiangongyun_v1'  # 数字人固定镜头（音频驱动口型，仙宫云自托管）
@@ -2141,6 +2153,12 @@ class DriverImplementationId:
     WAN3_VIDEO_PRIME_AUTODL_R2V_V1 = 149
     WAN3_VIDEO_PRIME_AUTODL_T2V_V1 = 150
 
+    # MiniMax H3 智剧一键通（151 起，紧接 Wan3.0 AutoDL 段；任务式托管 API）
+    MINIMAX_H3_REFERENCE_YIJIANTONG_V1 = 151
+    MINIMAX_H3_I2V_YIJIANTONG_V1 = 152
+    MINIMAX_H3_KEYFRAME_REF_YIJIANTONG_V1 = 153
+    MINIMAX_H3_CHAR_REPLACE_YIJIANTONG_V1 = 154
+
 
 # implementation 字符串到 ID 的映射
 IMPLEMENTATION_TO_ID = {
@@ -2238,6 +2256,10 @@ IMPLEMENTATION_TO_ID = {
     'digital_human_minimax_h3_compshare_v1': DriverImplementationId.DIGITAL_HUMAN_MINIMAX_H3_COMPSHARE_V1,
     'minimax_h3_reference_autodl_pro_v1': DriverImplementationId.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1,
     'minimax_h3_i2v_autodl_pro_v1': DriverImplementationId.MINIMAX_H3_I2V_AUTODL_PRO_V1,
+    'minimax_h3_reference_yijiantong_v1': DriverImplementationId.MINIMAX_H3_REFERENCE_YIJIANTONG_V1,
+    'minimax_h3_i2v_yijiantong_v1': DriverImplementationId.MINIMAX_H3_I2V_YIJIANTONG_V1,
+    'minimax_h3_keyframe_ref_yijiantong_v1': DriverImplementationId.MINIMAX_H3_KEYFRAME_REF_YIJIANTONG_V1,
+    'minimax_h3_character_replace_yijiantong_v1': DriverImplementationId.MINIMAX_H3_CHAR_REPLACE_YIJIANTONG_V1,
     'digital_human_minimax_h3_runninghub_v1': DriverImplementationId.DIGITAL_HUMAN_MINIMAX_H3_RUNNINGHUB_V1,
     'wan3_video_dashscope_v1': DriverImplementationId.WAN3_VIDEO_DASHSCOPE_V1,
     'wan3_video_dashscope_r2v_v1': DriverImplementationId.WAN3_VIDEO_DASHSCOPE_R2V_V1,
@@ -3423,6 +3445,7 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
             DriverImplementation.MINIMAX_H3_CHENYU_V1,               # 晨羽智云（仅首帧，无尾帧/音频槽）
             DriverImplementation.MINIMAX_H3_I2V_XIANGONGYUN_V1,     # 仙宫云自托管 FL2VA（尾帧可选，需 xiangongyun 配置）
             DriverImplementation.MINIMAX_H3_I2V_AUTODL_PRO_V1,      # AutoDL Pro 自托管 FL2VA（尾帧可选，需 autodl_pro 配置）
+            DriverImplementation.MINIMAX_H3_I2V_YIJIANTONG_V1,      # 智剧一键通托管 API FL2VA（尾帧可选，需 yijiantong 配置）
             # [搁置 2026-11-27] DriverImplementation.MINIMAX_H3_I2V_COMPSHARE_V1,  # 优云智算自托管 FL2VA（与仙宫云同工作流，需 compshare 凭据）
         ],
         computing_power=0,
@@ -3468,6 +3491,8 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
             DriverImplementation.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,  # 仙宫云自托管 ComfyUI（固定实例按需开关机，空闲 10 分钟自动关机停费）
             DriverImplementation.MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1,  # 仙宫云自托管首帧参考混合（6图槽+2音频，与 KFR 同语义）
             DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1,  # AutoDL Pro 自托管 ComfyUI（复用仙宫云 ref2v 模板，空闲自动关机停费）
+            DriverImplementation.MINIMAX_H3_REFERENCE_YIJIANTONG_V1,  # 智剧一键通托管 API 参考生（复用仙宫云 ref2v 素材逻辑，需 yijiantong 配置）
+            DriverImplementation.MINIMAX_H3_KEYFRAME_REF_YIJIANTONG_V1,  # 智剧一键通托管 API 首帧参考混合（6图槽+2音频，与 KFR 同语义）
             # [搁置 2026-11-27] DriverImplementation.MINIMAX_H3_REFERENCE_COMPSHARE_V1,  # 优云智算自托管参考生（与仙宫云同图，需 compshare 凭据）
             # [搁置 2026-11-27] DriverImplementation.MINIMAX_H3_KEYFRAME_REF_COMPSHARE_V1,  # 优云智算自托管首帧参考混合（仙宫云兜底后的次级备选）
         ],
@@ -4547,7 +4572,10 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         provider=TaskProvider.AUTODL,
         driver_name=DriverKey.VIDEO_CHARACTER_REPLACE,
         implementation=DriverImplementation.MINIMAX_H3_CHAR_REPLACE_AUTODL_V1,
-        implementations=[DriverImplementation.MINIMAX_H3_CHAR_REPLACE_AUTODL_V1],
+        implementations=[
+            DriverImplementation.MINIMAX_H3_CHAR_REPLACE_AUTODL_V1,      # AutoDL.Art 托管工作流 zm_titim（默认）
+            DriverImplementation.MINIMAX_H3_CHAR_REPLACE_YIJIANTONG_V1,  # 智剧一键通托管 API（槽位口径同 zm_titim，需 yijiantong 配置）
+        ],
         # 按输出秒数计费（5-25 档），表见 VIDEO_CHARACTER_REPLACE_COMPUTING_POWER
         computing_power=VIDEO_CHARACTER_REPLACE_COMPUTING_POWER,
         supported_durations=sorted(VIDEO_CHARACTER_REPLACE_COMPUTING_POWER),
@@ -5703,6 +5731,104 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         provider=TaskProvider.AUTODL,
         required_config_keys=['autodl.api_key'],
         # 输出仅 768p 一档（竖/横跟随参考视频方向，端点 ffprobe 探测后写入 extra_config）
+        supported_video_resolutions=[
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+        ],
+        default_video_resolution=VideoResolution.P720,
+        supported_durations=list(range(5, 26)),
+    ),
+    # ==================== MiniMax H3 智剧一键通（任务式托管 API） ====================
+    # 独立项目由第三方实现，契约见docs/drivers/《对外接口文档-智剧一键通H3视频接口.md》。
+    # 传输层 = POST {base}/v1/h3/tasks + GET {base}/v1/h3/tasks/{task_id}（无实例池、
+    # 无 ComfyUI 细节）；素材/提示词/时长/分辨率口径复用仙宫云子类（与 AutoDL Pro 同构的
+    # 多重继承）。算力沿用 AutoDL 口径（MINIMAX_H3_AUTODL_768P_COMPUTING_POWER + 480P 倍率
+    # 0.8 / 人物替换沿用 VIDEO_CHARACTER_REPLACE_COMPUTING_POWER），DB implementation_power 可覆盖。
+    ImplementationConfig(
+        name='minimax_h3_reference_yijiantong_v1',
+        display_name='智剧一键通',
+        driver_class='MinimaxH3ReferenceYijiantongV1Driver',
+        default_computing_power=MINIMAX_H3_AUTODL_768P_COMPUTING_POWER,
+        enabled=True,
+        description='智剧一键通 MiniMax H3 参考生视频（任务式托管 API，素材逻辑复用仙宫云 ref2v：最多 9 参考图 + 3 参考音频，无参考视频槽）',
+        sort_order=5217.0,
+        # 跨供应商挂载：任务类型 37 原生供应商是 RunningHub，必须显式标注（口径同仙宫云/AutoDL）
+        provider=TaskProvider.YIJIANTONG,
+        # 只依赖密钥：base_url 走配置文件（后台不暴露），不作为实现方可见性门控
+        required_config_keys=['yijiantong.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+        ],
+        default_video_resolution=VideoResolution.P720,
+        # 4-10s：与复用的仙宫云素材逻辑同口径（SelfHostedComfyBaseDriver 时长钳制 4-10）
+        supported_durations=list(range(4, 11)),
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={VideoResolution.P480: MINIMAX_H3_AUTODL_480P_PRICE_MULTIPLIER},
+                default=1.0
+            )
+        ]
+    ),
+    ImplementationConfig(
+        name='minimax_h3_i2v_yijiantong_v1',
+        display_name='智剧一键通',
+        driver_class='MinimaxH3I2vYijiantongV1Driver',
+        default_computing_power=MINIMAX_H3_AUTODL_768P_COMPUTING_POWER,
+        enabled=True,
+        description='智剧一键通 MiniMax H3 首尾帧图生视频（任务式托管 API，素材逻辑复用仙宫云 FL2VA：首帧必填、尾帧可选）',
+        sort_order=5218.0,
+        provider=TaskProvider.YIJIANTONG,
+        required_config_keys=['yijiantong.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+        ],
+        default_video_resolution=VideoResolution.P720,
+        supported_durations=list(range(4, 11)),
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={VideoResolution.P480: MINIMAX_H3_AUTODL_480P_PRICE_MULTIPLIER},
+                default=1.0
+            )
+        ]
+    ),
+    ImplementationConfig(
+        name='minimax_h3_keyframe_ref_yijiantong_v1',
+        display_name='智剧一键通（首帧参考）',
+        driver_class='MinimaxH3KeyframeRefYijiantongV1Driver',
+        default_computing_power=MINIMAX_H3_AUTODL_768P_COMPUTING_POWER,
+        enabled=True,
+        description='智剧一键通 MiniMax H3 首帧参考混合生视频（任务式托管 API，与 KFR 同语义：点名首尾帧锁帧/未点名全参考图，6 图槽 + 2 路音频）',
+        sort_order=5219.0,
+        provider=TaskProvider.YIJIANTONG,
+        required_config_keys=['yijiantong.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+        ],
+        default_video_resolution=VideoResolution.P720,
+        supported_durations=list(range(4, 11)),
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={VideoResolution.P480: MINIMAX_H3_AUTODL_480P_PRICE_MULTIPLIER},
+                default=1.0
+            )
+        ]
+    ),
+    ImplementationConfig(
+        name='minimax_h3_character_replace_yijiantong_v1',
+        display_name='智剧一键通',
+        driver_class='MinimaxH3CharReplaceYijiantongV1Driver',
+        default_computing_power=VIDEO_CHARACTER_REPLACE_COMPUTING_POWER,
+        enabled=True,
+        description='智剧一键通 MiniMax H3 视频人物替换（任务式托管 API，槽位口径同 AutoDL.Art zm_titim：参考视频必填 + 最多 9 参考图，5-25s，768p 竖/横跟随视频方向，原声保留）',
+        sort_order=5220.0,
+        # 任务类型 54 原生供应商是 AutoDL，本实现方走智剧一键通，必须显式标注
+        provider=TaskProvider.YIJIANTONG,
+        required_config_keys=['yijiantong.api_key'],
         supported_video_resolutions=[
             {'value': VideoResolution.P720, 'label': VideoResolution.P720},
         ],

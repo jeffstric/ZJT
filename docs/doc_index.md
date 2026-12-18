@@ -155,6 +155,8 @@
 |------|------|----------|
 | [Seedance 火山引擎驱动](drivers/seedance_volcengine_v1_driver.md) | 视频生成驱动 | [在线版](https://bq3mlz1jiae.feishu.cn/docx/GzfKdYJZ3o6oGQxBoRgc4MQAn5b) |
 | [Gemini 图片预览驱动](drivers/gemini_image_preview_common_v1_driver.md) | 图片生成预览 | [在线版](https://bq3mlz1jiae.feishu.cn/docx/Rmi1dXVg6oRRQsxbtiocIjmQnMe) |
+| [智剧一键通 H3 接口契约](drivers/对外接口文档-智剧一键通H3视频接口.md) | 智剧一键通任务式托管 API 调用契约（H3 四能力） | 本地文档 |
+| [智剧一键通 H3 接入配置](drivers/yijiantong_h3_api_config.md) | `yijiantong.*` 配置键、管理后台卡片与后续待办 | 本地文档 |
 
 ---
 

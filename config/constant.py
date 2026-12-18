@@ -1477,6 +1477,7 @@ DRIVER_IMPLEMENTATION_MAPPING = {
         DriverImplementation.MINIMAX_H3_CHENYU_V1,             # 晨羽智云（仅首帧）
         DriverImplementation.MINIMAX_H3_I2V_XIANGONGYUN_V1,    # 仙宫云自托管 FL2VA（尾帧可选，sort 5211）
         DriverImplementation.MINIMAX_H3_I2V_AUTODL_PRO_V1,     # AutoDL Pro 自托管 FL2VA（尾帧可选，sort 5216）
+        DriverImplementation.MINIMAX_H3_I2V_YIJIANTONG_V1,     # 智剧一键通托管 API FL2VA（尾帧可选，sort 5218）
         # [搁置 2026-11-27] 优云智算实现方已摘除注册（不自启+仅 SSH 拉起，复杂度过高），见 unified_config 顶部说明
     ],
     # MiniMax H3 参考生视频（RunningHub 默认 + AutoDL.Art zm_u24 + 首帧参考混合实现方）
@@ -1487,6 +1488,8 @@ DRIVER_IMPLEMENTATION_MAPPING = {
         DriverImplementation.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,  # 仙宫云自托管 ComfyUI（固定实例按需开关机，sort 5209）
         DriverImplementation.MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1,  # 仙宫云自托管首帧参考混合（6图槽+2音频，sort 5213）
         DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1,  # AutoDL Pro 自托管 ComfyUI（复用仙宫云 ref2v 模板，sort 5215）
+        DriverImplementation.MINIMAX_H3_REFERENCE_YIJIANTONG_V1,  # 智剧一键通托管 API 参考生（复用仙宫云 ref2v 素材逻辑，sort 5217）
+        DriverImplementation.MINIMAX_H3_KEYFRAME_REF_YIJIANTONG_V1,  # 智剧一键通托管 API 首帧参考混合（6图槽+2音频，sort 5219）
         # [搁置 2026-11-27] 优云智算实现方已摘除注册（不自启+仅 SSH 拉起，复杂度过高），见 unified_config 顶部说明
     ],
     DriverKey.MINIMAX_H3_TEXT_TO_VIDEO: DriverImplementation.MINIMAX_H3_TEXT_RUNNINGHUB_V1,  # 使用 RunningHub 的 MiniMax H3 文生视频（复用参考生工作流）
@@ -1891,6 +1894,26 @@ AUTODL_PRO_START_COMMAND = "bash /root/autodl_start.sh"
 AUTODL_PRO_SSH_START_RETRY_COOLDOWN_SECONDS = 60
 AUTODL_PRO_SSH_CONNECT_TIMEOUT_SECONDS = 15      # SSH 连接/横幅/鉴权各阶段超时
 AUTODL_PRO_SSH_COMMAND_TIMEOUT_SECONDS = 60      # 单条启动命令执行上限（脚本内后台起服务，应秒回）
+
+# ==================== 智剧一键通（任务式托管 API，H3 四能力） ====================
+# 独立项目，由第三方供应商实现；契约见docs/drivers/《对外接口文档-智剧一键通H3视频接口.md》。
+# 形态：提交 POST {base}/v1/h3/tasks → 轮询 GET {base}/v1/h3/tasks/{task_id}，
+# 素材一律传公网 HTTPS URL（我方七牛 CDN），成片 URL 短时效（SUCCESS 后由 download_queue 转存）。
+# 无实例池/无 ComfyUI 细节：base_url 走配置文件（yijiantong.base_url，后台不暴露），
+# 刻意**不设兜底默认域名**——留空时驱动在提交阶段报明确配置错误，避免静默打到错误地址。
+YIJIANTONG_TASKS_PATH = "/v1/h3/tasks"          # 提交与查询（查询拼 /{task_id}）统一路径前缀
+YIJIANTONG_SUBMIT_TIMEOUT_SECONDS = 60          # 提交单请求超时（含素材 URL 校验，供应商侧可能同步拉取素材）
+YIJIANTONG_STATUS_POLL_TIMEOUT_SECONDS = 30     # 状态查询单请求超时
+YIJIANTONG_TASK_MAX_AGE_SECONDS = 1800          # 提交成功后任务绝对时限（超时判 FAILED「生成超时」，口径同自托管）
+YIJIANTONG_MAX_REFERENCE_IMAGES = 9             # 参考生视频图片槽上限（ref_image_0..8）
+YIJIANTONG_MAX_REFERENCE_AUDIOS = 3             # 参考生视频音频槽上限（ref_audio_0..2）
+YIJIANTONG_MAX_KEYFRAME_REF_PICTURES = 6        # 首帧参考混合图片槽上限（picture_1..6：P1/P6 锚点 + P2-P5 参考）
+YIJIANTONG_MAX_KEYFRAME_REF_AUDIOS = 2          # 首帧参考混合音频槽上限（audio_1..2）
+YIJIANTONG_CHAR_REPLACE_PROMPT_MAX_CHARS = 2048  # 人物替换提示词长度上限（上游内置替换提示词，仅增量描述）
+# 人物替换分辨率：仅 768p 竖/横两档（跟随参考视频方向，端点 ffprobe 探测后写入 extra_config）
+YIJIANTONG_CHAR_REPLACE_RESOLUTION_EXTRA_KEY = 'char_replace_resolution'
+YIJIANTONG_CHAR_REPLACE_RESOLUTION_VALUES = ('768p竖', '768p横')
+YIJIANTONG_CHAR_REPLACE_RESOLUTION_DEFAULT = '768p竖'
 
 # ==================== 优云智算（Compshare）自托管 ComfyUI（H3 四工作流） ====================
 # 实例生命周期常量（CompshareInstanceManager 使用）。优云智算是 UCloud 旗下 GPU 云

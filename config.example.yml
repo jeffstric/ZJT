@@ -244,6 +244,14 @@ autodl_pro:
   # 余额防护阈值（元）：低于拒绝开机；运行期低于阈值持续告警；≤0 禁用闸门（AutoDL 欠费不会自动停机）
   min_balance_yuan: "2.0"
 
+# 智剧一键通（H3 参考生 / 首尾帧 / 首帧参考混合 / 视频人物替换；任务式托管 API：提交 + 轮询）
+# 独立项目由第三方供应商实现，契约见仓库根目录《对外接口文档-智剧一键通H3视频接口.md》。
+# 密钥在管理后台「快速配置 → 智剧一键通」填写（卡片只暴露密钥）；base_url 仅在此配置，
+# 供应商就绪后填写——留空时驱动在提交阶段明确报错，刻意不设兜底域名。
+yijiantong:
+  api_key: ""
+  base_url: ""
+
 # 优云智算（Compshare，UCloud 旗下 GPU 云）自托管 ComfyUI（H3 四工作流，固定实例按需开关机，空闲自动关机停费）
 # 凭据获取：登录 console.compshare.cn 控制台 → 账户中心 → API 密钥，创建 AccessKey ID/Secret（非裸 token）
 compshare:
