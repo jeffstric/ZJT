@@ -7,9 +7,13 @@ from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional
 import logging
 import traceback
+import json
 from datetime import datetime
 import httpx
-from config.constant import coerce_http_timeout_seconds
+from config.constant import (
+    UPSTREAM_HTTP_ERROR_DETAIL_MAX_CHARS,
+    coerce_http_timeout_seconds,
+)
 from utils.logger_config import DailyFileHandler
 from utils.runninghub_error import is_upstream_congested_error
 
@@ -337,7 +341,11 @@ class BaseAsyncDriver(ABC):
                 api_logger.info(f"Response Body (raw): {response.text[:1000]}")
 
             api_logger.info(f"========== 异步 API 请求结束 ==========")
-            response.raise_for_status()
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError as e:
+                self._attach_upstream_http_error_details(e, response, result)
+                raise
             return result
 
         except httpx.TimeoutException as e:
@@ -357,6 +365,52 @@ class BaseAsyncDriver(ABC):
             api_logger.error(f"Traceback: {traceback.format_exc()}")
             api_logger.info(f"========== 异步 API 请求失败 ==========")
             raise
+
+    def _format_upstream_error_payload(self, payload: Any) -> str:
+        """序列化并截断上游错误载荷，避免大型响应进入异常文本。"""
+        if isinstance(payload, (dict, list)):
+            payload = self._truncate_base64_in_response(payload)
+            try:
+                text = json.dumps(payload, ensure_ascii=False, default=str)
+            except (TypeError, ValueError):
+                text = str(payload)
+        else:
+            text = str(payload or "")
+        text = text.strip()
+        if len(text) > UPSTREAM_HTTP_ERROR_DETAIL_MAX_CHARS:
+            return text[:UPSTREAM_HTTP_ERROR_DETAIL_MAX_CHARS] + "...[truncated]"
+        return text
+
+    def _attach_upstream_http_error_details(
+        self,
+        exc: httpx.HTTPStatusError,
+        response: httpx.Response,
+        result: Any,
+    ) -> None:
+        """把上游响应挂到 HTTPStatusError，并让 str(exc) 携带安全截断后的详情。"""
+        try:
+            raw_text = response.text or ""
+        except Exception:
+            raw_text = ""
+        exc.response_body = result if isinstance(result, dict) else {}
+        exc.response_payload = result
+        exc.response_text = raw_text[:UPSTREAM_HTTP_ERROR_DETAIL_MAX_CHARS]
+        detail = self._format_upstream_error_payload(result or raw_text)
+        exc.upstream_error_detail = detail
+        if detail:
+            exc.args = (f"{str(exc)} | 上游响应: {detail}",) + exc.args[1:]
+
+    def _format_http_exception_detail(self, exc: Exception) -> str:
+        """供异步驱动通用异常分支使用，保留上游响应详情。"""
+        text = str(exc)
+        detail = getattr(exc, "upstream_error_detail", "")
+        if not detail:
+            body = getattr(exc, "response_body", None)
+            if isinstance(body, dict) and body:
+                detail = self._format_upstream_error_payload(body)
+        if detail and detail not in text:
+            return f"{text} | 上游响应: {detail}"
+        return text
 
     # ==================== 日志脱敏工具方法 ====================
 
