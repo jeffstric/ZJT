@@ -383,18 +383,32 @@ class AsyncTasksModel:
             raise
 
     @staticmethod
-    def mark_submitted(record_id: int, external_task_id: str) -> int:
-        """原子记录提交结果，并确保任务退出待提交重试队列。"""
-        sql = """
-            UPDATE async_tasks
-            SET external_task_id = %s,
-                status = %s,
-                next_retry_at = NULL
-            WHERE id = %s
+    def mark_submitted(
+        record_id: int,
+        external_task_id: str,
+        result_data: Dict[str, Any] = None
+    ) -> int:
+        """原子记录提交结果，并确保任务退出待提交重试队列。
+
+        result_data 为提交阶段就能确定的附加结果（如 VoxCPM2 回显的 seed），随提交一并落库。
         """
-        params = (external_task_id, AsyncTaskStatus.PROCESSING, record_id)
+        update_fields = [
+            "external_task_id = %s",
+            "status = %s",
+            "next_retry_at = NULL"
+        ]
+        params = [external_task_id, AsyncTaskStatus.PROCESSING]
+
+        if result_data is not None:
+            update_fields.append("result_data = %s")
+            params.append(json.dumps(result_data))
+
+        params.append(record_id)
+        sql = f"UPDATE async_tasks SET {', '.join(update_fields)} WHERE id = %s"
         try:
-            return execute_update(sql, params)
+            affected = execute_update(sql, tuple(params))
+            logger.info(f"Marked async task {record_id} as submitted, external_task_id={external_task_id}")
+            return affected
         except pymysql.MySQLError as e:
             logger.error(f"Failed to mark async task submitted for id={record_id}: {e}")
             raise

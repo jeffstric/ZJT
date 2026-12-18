@@ -13,6 +13,7 @@ Async Task 提交重试处理
 """
 import logging
 import asyncio
+import inspect
 from typing import Dict, Any
 
 from model import AsyncTasksModel, AsyncTaskStatus, RunningHubSlotsModel
@@ -31,6 +32,7 @@ DRIVER_MAP = {
     AsyncTaskImplementationId.RUNNINGHUB_AUDIO: 'task.async_drivers.runninghub_audio_driver.RunningHubAudioDriver',
     AsyncTaskImplementationId.RUNNINGHUB_FACE_MASK: 'task.async_drivers.runninghub_face_mask_driver.RunningHubFaceMaskDriver',
     AsyncTaskImplementationId.RUNNINGHUB_IMAGE_FACE_MASK: 'task.async_drivers.runninghub_image_face_mask_driver.RunningHubImageFaceMaskDriver',
+    AsyncTaskImplementationId.VOXCPM_AUDIO: 'task.async_drivers.voxcpm_audio_driver.VoxCpm2AudioDriver',
 }
 
 
@@ -43,6 +45,16 @@ def _get_driver_class(impl_id: int):
     import importlib
     module = importlib.import_module(module_path)
     return getattr(module, class_name)
+
+
+def _filter_submit_params(driver: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+    """只保留 driver.submit_task 声明过的参数。
+
+    params 里混有成功后处理要用的业务字段（character_id / character_name / world_id 等），
+    驱动签名不收这些，直接展开会抛 TypeError。
+    """
+    sig = inspect.signature(driver.submit_task)
+    return {k: v for k, v in params.items() if k in sig.parameters}
 
 
 def _calculate_retry_delay(retry_count: int) -> int:
@@ -78,6 +90,19 @@ async def _submit_task_with_retry(task: AsyncTasksModel) -> Dict[str, Any]:
             'success': False,
             'error': f'未知的实现类型: {task.implementation}'
         }
+
+    # ===== E2E Mock 短路：不真实提交外部服务，直接写 mock project_id =====
+    # 参考音频等入口经 create_and_schedule 进入本流程，不经过
+    # BaseAsyncDriver.submit_with_slot_management 的短路，只能在提交处拦；
+    # 轮询侧（process_runninghub_async_tasks）按 mock id 前缀短路完成。
+    from task.mock_interceptor import is_mock_enabled, generate_mock_project_id
+    if is_mock_enabled():
+        mock_pid = generate_mock_project_id()
+        AsyncTasksModel.mark_submitted(task.id, mock_pid)
+        logger.info(f"[MOCK] async submit short-circuit task={task.id} "
+                    f"impl={task.implementation} pid={mock_pid}")
+        return {'success': True, 'project_id': mock_pid, 'mock': True}
+    # =====================================================================
 
     config = get_async_task_config(task.implementation)
     driver = driver_class()
@@ -129,11 +154,7 @@ async def _submit_task_with_retry(task: AsyncTasksModel) -> Dict[str, Any]:
 
         try:
             # 调用 driver 的 submit_task 提交任务（只传 submit_task 接受的参数）
-            import inspect
-            params = task.get_params_dict()
-            sig = inspect.signature(driver.submit_task)
-            valid_params = {k: v for k, v in params.items() if k in sig.parameters}
-            result = await driver.submit_task(**valid_params)
+            result = await driver.submit_task(**_filter_submit_params(driver, task.get_params_dict()))
 
             if not result.get('success'):
                 RunningHubSlotsModel.release_slot(task.id, source=RunningHubSlot.SOURCE_ASYNC)
@@ -149,7 +170,7 @@ async def _submit_task_with_retry(task: AsyncTasksModel) -> Dict[str, Any]:
 
             # 提交成功：原子记录 external_task_id、切换为 PROCESSING 并退出重试队列
             project_id = result.get('project_id')
-            AsyncTasksModel.mark_submitted(task.id, project_id)
+            AsyncTasksModel.mark_submitted(task.id, project_id, result_data=result.get('result_data'))
             RunningHubSlotsModel.update_project_id(task.id, project_id, source=RunningHubSlot.SOURCE_ASYNC)
             await runninghub_key_pool.report_success_async(api_key_index)
             logger.info(f"任务 {task.id} 提交成功，project_id={project_id}")
@@ -167,10 +188,19 @@ async def _submit_task_with_retry(task: AsyncTasksModel) -> Dict[str, Any]:
             raise
     else:
         # 不需要槽位，直接提交
-        params = task.get_params_dict()
+        params = _filter_submit_params(driver, task.get_params_dict())
         result = await driver.submit_task(**params)
 
         if not result.get('success'):
+            if result.get('retry') and task.retry_count + 1 < task.max_retries:
+                # 瞬时故障（VoxCPM2 冷启动 503、网络抖动）：留在 QUEUED 走指数退避，
+                # 下次由 get_ready_to_retry_tasks 拾取
+                delay = _calculate_retry_delay(task.retry_count)
+                AsyncTasksModel.schedule_retry(task.id, delay)
+                logger.info(f"任务 {task.id} 提交失败待重试，{delay}s 后重试: {result.get('error', '')}")
+                return result
+
+            # 不可重试，或重试次数已用尽：保留最后一次的真实错误，标记 FAILED
             AsyncTasksModel.update_status(
                 record_id=task.id,
                 status=AsyncTaskStatus.FAILED,
@@ -179,7 +209,7 @@ async def _submit_task_with_retry(task: AsyncTasksModel) -> Dict[str, Any]:
             return result
 
         project_id = result.get('project_id')
-        AsyncTasksModel.mark_submitted(task.id, project_id)
+        AsyncTasksModel.mark_submitted(task.id, project_id, result_data=result.get('result_data'))
         return result
 
 

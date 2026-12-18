@@ -506,11 +506,13 @@ class AsyncTaskImplementationId:
         'RUNNINGHUB_AUDIO': 'RunningHub 音频生成',
         'RUNNINGHUB_FACE_MASK': 'RunningHub 人脸遮盖视频生成',
         'RUNNINGHUB_IMAGE_FACE_MASK': 'RunningHub 人脸遮盖图片生成',
+        'VOXCPM_AUDIO': 'VoxCPM2 自托管音频生成',
     }
     UNKNOWN = 0
     RUNNINGHUB_AUDIO = 1
     RUNNINGHUB_FACE_MASK = 2
     RUNNINGHUB_IMAGE_FACE_MASK = 3
+    VOXCPM_AUDIO = 4
 
 
 @dataclass
@@ -538,6 +540,12 @@ ASYNC_TASK_CONFIGS: Dict[int, AsyncTaskConfig] = {
     ),
     AsyncTaskImplementationId.RUNNINGHUB_IMAGE_FACE_MASK: AsyncTaskConfig(
         impl_id=3, name="RunningHub图片人脸遮盖", need_runninghub_slot=True, slot_task_type=3
+    ),
+    # 自托管 VoxCPM2：不占 RunningHub 槽位、不进 key pool，提交阶段直接生成并落盘
+    AsyncTaskImplementationId.VOXCPM_AUDIO: AsyncTaskConfig(
+        impl_id=AsyncTaskImplementationId.VOXCPM_AUDIO,
+        name="VoxCPM2音频",
+        need_runninghub_slot=False,
     ),
 }
 
