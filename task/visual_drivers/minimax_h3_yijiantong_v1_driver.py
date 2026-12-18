@@ -13,6 +13,8 @@ MiniMax H3 智剧一键通驱动（任务式托管 API）
   4. 轮询：GET {base}/v1/h3/tasks/{task_id}；SUCCEEDED 后返回 result_url，
      由既有 download_queue 立即下载转存（成片 URL 短时效）
   5. 兜底：提交成功后记录锚点，超过 YIJIANTONG_TASK_MAX_AGE_SECONDS 判 FAILED
+  6. 参考生「去油腻」LoRA：动态配置 yijiantong.realism_lora_strength > 0 时在请求体追加
+     realism_lora_strength（契约选填字段），LoRA 节点与触发词由网关拼接；仅 reference_to_video 下发
 
 与 AutoDL Pro 的差异只有传输层：AutoDL Pro 走「实例池 + ComfyUI 原生 API」，
 本驱动走「智剧一键通任务式 REST API」，因此**不进** SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS、
@@ -21,8 +23,10 @@ MiniMax H3 智剧一键通驱动（任务式托管 API）
 配置：yijiantong.api_key（后台「快速配置 → 智剧一键通」填写，仅密钥）
       yijiantong.base_url（仅配置文件/系统配置，后台不暴露；留空时提交阶段报明确错误，
       刻意不设兜底域名，避免静默打到错误地址）
+      yijiantong.realism_lora_strength（去油腻 LoRA 强度，0 = 关闭，建议 0.6）
 """
 import json
+import math
 import threading
 import time
 import traceback
@@ -44,6 +48,9 @@ from config.constant import (
     YIJIANTONG_MAX_KEYFRAME_REF_PICTURES,
     YIJIANTONG_MAX_REFERENCE_AUDIOS,
     YIJIANTONG_MAX_REFERENCE_IMAGES,
+    YIJIANTONG_REALISM_LORA_CAPABILITIES,
+    YIJIANTONG_REALISM_LORA_FIELD,
+    YIJIANTONG_REALISM_LORA_STRENGTH_MAX,
     YIJIANTONG_STATUS_POLL_TIMEOUT_SECONDS,
     YIJIANTONG_SUBMIT_TIMEOUT_SECONDS,
     YIJIANTONG_TASK_MAX_AGE_SECONDS,
@@ -272,6 +279,45 @@ class MinimaxH3YijiantongBaseDriver(BaseVideoDriver):
 
         return uploaded, None
 
+    # ==================== 去油腻 LoRA（契约选填字段） ====================
+
+    def _resolve_realism_lora_strength(self) -> Optional[float]:
+        """参考生「真人质感（去油腻）」LoRA 强度；None = 不下发（不启用）。
+
+        读动态配置 yijiantong.realism_lora_strength（提交时读取，吃 TTL 热更新）：0 / 空 / 非法 = 关闭，
+        超上限钳制并告警。只在契约支持的 capability 下发——其它能力带该字段网关直接 400。
+        """
+        if self._CAPABILITY not in YIJIANTONG_REALISM_LORA_CAPABILITIES:
+            return None
+        raw = get_dynamic_config_value(self._CONFIG_PREFIX, "realism_lora_strength", default=0)
+        if raw is None or str(raw).strip() == "":
+            return None
+        try:
+            if isinstance(raw, bool):
+                raise ValueError("bool 不是合法强度")
+            strength = float(raw)
+        except (TypeError, ValueError):
+            self.logger.warning(
+                f"{self._PROVIDER_LABEL}去油腻 LoRA 强度配置非法"
+                f"（yijiantong.realism_lora_strength={raw!r}），按关闭处理"
+            )
+            return None
+        if not math.isfinite(strength) or strength <= 0:
+            return None
+        if strength > YIJIANTONG_REALISM_LORA_STRENGTH_MAX:
+            self.logger.warning(
+                f"{self._PROVIDER_LABEL}去油腻 LoRA 强度 {strength} 超上限，"
+                f"已钳制为 {YIJIANTONG_REALISM_LORA_STRENGTH_MAX}"
+            )
+            strength = float(YIJIANTONG_REALISM_LORA_STRENGTH_MAX)
+        return strength
+
+    def _apply_realism_lora(self, payload: Dict[str, Any]) -> None:
+        """启用时把 LoRA 强度写进请求体（基类一处生效，四个子类的 _build_payload 零复制）。"""
+        strength = self._resolve_realism_lora_strength()
+        if strength is not None:
+            payload[YIJIANTONG_REALISM_LORA_FIELD] = strength
+
     # ==================== 请求构建（基类抽象钩子） ====================
 
     def build_create_request(self, ai_tool) -> Dict[str, Any]:
@@ -301,6 +347,7 @@ class MinimaxH3YijiantongBaseDriver(BaseVideoDriver):
             return upload_error
 
         payload = self._build_payload(ctx, uploaded)
+        self._apply_realism_lora(payload)
         task_id = getattr(ai_tool, "id", None)
         return {
             "url": f"{self._base_url}{YIJIANTONG_TASKS_PATH}",
@@ -409,7 +456,8 @@ class MinimaxH3YijiantongBaseDriver(BaseVideoDriver):
             payload = request_params.get("json") or {}
             self.logger.info(
                 f"{self._PROVIDER_LABEL}提交任务: capability={self._CAPABILITY} "
-                f"duration={payload.get('duration')} resolution={payload.get('resolution')}"
+                f"duration={payload.get('duration')} resolution={payload.get('resolution')} "
+                f"realism_lora={payload.get(YIJIANTONG_REALISM_LORA_FIELD)}"
             )
 
             # 3. 发送请求

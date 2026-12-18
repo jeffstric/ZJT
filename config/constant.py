@@ -1914,6 +1914,13 @@ YIJIANTONG_CHAR_REPLACE_PROMPT_MAX_CHARS = 2048  # 人物替换提示词长度�
 YIJIANTONG_CHAR_REPLACE_RESOLUTION_EXTRA_KEY = 'char_replace_resolution'
 YIJIANTONG_CHAR_REPLACE_RESOLUTION_VALUES = ('768p竖', '768p横')
 YIJIANTONG_CHAR_REPLACE_RESOLUTION_DEFAULT = '768p竖'
+# 参考生「真人质感（去油腻）」LoRA（fal/MiniMax-H3-Realism-People-LoRA）：强度走动态配置
+# yijiantong.realism_lora_strength（0 / 非法 = 关闭；建议 0.6，1.0 质感最强但脸型略收窄、镜头偏特写）。
+# LoraLoaderModelOnly 节点与触发词（r34l1sm）由网关拼接，我方只在契约支持的 capability 下透传强度；
+# 不传 = 不启用（旧网关不认该字段会 400，所以发布顺序必须是网关先升级）。
+YIJIANTONG_REALISM_LORA_FIELD = 'realism_lora_strength'          # 契约字段名
+YIJIANTONG_REALISM_LORA_CAPABILITIES = ('reference_to_video',)   # 契约仅参考生支持（其它能力带该字段网关返 400）
+YIJIANTONG_REALISM_LORA_STRENGTH_MAX = 1.0                       # 强度上限（超出钳制并告警）
 
 # ==================== 优云智算（Compshare）自托管 ComfyUI（H3 四工作流） ====================
 # 实例生命周期常量（CompshareInstanceManager 使用）。优云智算是 UCloud 旗下 GPU 云

@@ -16,6 +16,9 @@ import requests
 from config.constant import (
     DRIVER_IMPLEMENTATION_MAPPING,
     SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS,
+    YIJIANTONG_REALISM_LORA_CAPABILITIES,
+    YIJIANTONG_REALISM_LORA_FIELD,
+    YIJIANTONG_REALISM_LORA_STRENGTH_MAX,
     YIJIANTONG_TASK_MAX_AGE_SECONDS,
 )
 from config.unified_config import (
@@ -395,6 +398,103 @@ def test_char_replace_requires_video_and_reference_images():
         make_ai_tool(type=54, video_path="guide.mp4", reference_images='["role.png"]')
     )
     assert compatible is True and reason is None
+
+
+# ==================== 去油腻 LoRA（yijiantong.realism_lora_strength → realism_lora_strength）====================
+
+
+def _patch_lora_config(value):
+    """强度来自动态配置（提交时读取、热更新）；这里统一打桩，不碰 DB / YAML。"""
+    return patch(f"{DRIVER_MODULE}.get_dynamic_config_value", return_value=value)
+
+
+def test_ref2v_payload_carries_realism_lora_strength_when_enabled():
+    driver = make_driver(MinimaxH3ReferenceYijiantongV1Driver)
+    with _patch_lora_config(0.6) as config:
+        payload = _build_request(driver, make_ai_tool(reference_images='["a.png"]'))["json"]
+    assert payload["realism_lora_strength"] == 0.6
+    # 读的是 yijiantong.realism_lora_strength，缺省 0（= 关闭）
+    assert config.call_args.args == ("yijiantong", "realism_lora_strength")
+    assert config.call_args.kwargs == {"default": 0}
+
+
+def test_ref2v_realism_lora_reads_config_per_submit():
+    """每次提交重新读：后台改强度后下一笔任务即生效（吃 TTL 热更新）。"""
+    driver = make_driver(MinimaxH3ReferenceYijiantongV1Driver)
+    with _patch_lora_config(0.6):
+        first = _build_request(driver, make_ai_tool(reference_images='["a.png"]'))["json"]
+    with _patch_lora_config(0):
+        second = _build_request(driver, make_ai_tool(reference_images='["a.png"]'))["json"]
+    assert first["realism_lora_strength"] == 0.6
+    assert "realism_lora_strength" not in second
+
+
+@pytest.mark.parametrize("value", [0, 0.0, -0.5, None, "", "  ", "abc", True, float("nan")])
+def test_ref2v_payload_omits_realism_lora_when_disabled_or_invalid(value):
+    driver = make_driver(MinimaxH3ReferenceYijiantongV1Driver)
+    with _patch_lora_config(value):
+        payload = _build_request(driver, make_ai_tool(reference_images='["a.png"]'))["json"]
+    assert "realism_lora_strength" not in payload
+
+
+def test_ref2v_realism_lora_clamped_to_max():
+    driver = make_driver(MinimaxH3ReferenceYijiantongV1Driver)
+    with _patch_lora_config(1.5):
+        payload = _build_request(driver, make_ai_tool(reference_images='["a.png"]'))["json"]
+    assert payload["realism_lora_strength"] == 1.0
+
+
+@pytest.mark.parametrize("value, expected", [(1, 1.0), ("0.8", 0.8), ("1", 1.0)])
+def test_ref2v_realism_lora_accepts_int_and_numeric_string(value, expected):
+    """DB 行可能是 int（填 1）、YAML/后台也可能给字符串：都要能用。"""
+    driver = make_driver(MinimaxH3ReferenceYijiantongV1Driver)
+    with _patch_lora_config(value):
+        payload = _build_request(driver, make_ai_tool(reference_images='["a.png"]'))["json"]
+    assert payload["realism_lora_strength"] == expected
+
+
+@pytest.mark.parametrize(
+    "driver_class, ai_tool",
+    [
+        (
+            MinimaxH3I2vYijiantongV1Driver,
+            make_ai_tool(
+                type=34,
+                image_path="first.png",
+                extra_config='{"image_mode": "first_last_frame", "video_resolution": "720P"}',
+            ),
+        ),
+        (
+            MinimaxH3KeyframeRefYijiantongV1Driver,
+            make_ai_tool(reference_images='["p1.png"]'),
+        ),
+        (
+            MinimaxH3CharReplaceYijiantongV1Driver,
+            make_ai_tool(
+                type=54,
+                video_path="guide.mp4",
+                reference_images='["role1.png"]',
+                extra_config='{"char_replace_resolution": "768p竖"}',
+            ),
+        ),
+    ],
+)
+def test_realism_lora_not_sent_for_unsupported_capabilities(driver_class, ai_tool):
+    """契约仅参考生支持：其它能力即使配置了强度也不带该字段（带了网关直接 400）。"""
+    driver = make_driver(driver_class)
+    with _patch_lora_config(0.6) as config:
+        payload = _build_request(driver, ai_tool)["json"]
+    assert payload["capability"] != "reference_to_video"
+    assert "realism_lora_strength" not in payload
+    # 不支持的能力连配置都不读（省一次 DB 查询，也不会因误配产生副作用）
+    config.assert_not_called()
+
+
+def test_realism_lora_contract_field_name_is_pinned():
+    """契约字段名与网关实现（aigc/yijiantong app/validation.py）对齐，改了必须两边一起改。"""
+    assert YIJIANTONG_REALISM_LORA_FIELD == "realism_lora_strength"
+    assert YIJIANTONG_REALISM_LORA_CAPABILITIES == ("reference_to_video",)
+    assert YIJIANTONG_REALISM_LORA_STRENGTH_MAX == 1.0
 
 
 def test_empty_base_url_fails_fast_without_uploading():

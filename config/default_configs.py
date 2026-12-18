@@ -952,6 +952,16 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'is_sensitive': False,
         'quick_config': False
     },
+    # 参考生「真人质感（去油腻）」LoRA 强度（契约选填字段 realism_lora_strength）：0 = 关闭，建议 0.6。
+    # 未随迁移种入 DB 行：值经 YAML 兜底直接生效；要在后台调整需先点一次「初始化配置」生成该行。
+    {
+        'key': 'yijiantong.realism_lora_strength',
+        'value_type': 'float',
+        'description': '智剧一键通 H3 参考生「去油腻 LoRA」强度（0-1：0=关闭，建议 0.6；1.0 质感最强但脸型略收窄、镜头偏特写；仅参考生能力，需网关支持该字段）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
 
     # ==================== 优云智算（Compshare）自托管 ComfyUI 配置 ====================
     # UCloud 旗下 GPU 云（api.compshare.cn）：凭据是控制台「账户中心 → API 密钥」的
