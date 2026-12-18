@@ -52,8 +52,14 @@ def _filter_submit_params(driver: Any, params: Dict[str, Any]) -> Dict[str, Any]
 
     params 里混有成功后处理要用的业务字段（character_id / character_name / world_id 等），
     驱动签名不收这些，直接展开会抛 TypeError。
+
+    签名内省失败（如测试用的裸 AsyncMock 在 py3.10 上不可内省）时回退为全量透传，
+    即「无槽位」分支改动前的行为；真实驱动方法均可正常内省，不走该兜底。
     """
-    sig = inspect.signature(driver.submit_task)
+    try:
+        sig = inspect.signature(driver.submit_task)
+    except (TypeError, ValueError):
+        return dict(params)
     return {k: v for k, v in params.items() if k in sig.parameters}
 
 
