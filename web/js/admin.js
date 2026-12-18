@@ -644,7 +644,7 @@ const PROVIDER_DEFINITIONS = [
         // 智剧一键通（任务式托管 API：提交 + 轮询；H3 参考生 / 首尾帧 / 首帧参考混合 /
         // 视频人物替换）。形态对齐「智剧通API」：卡片**只暴露密钥**，base_url 仅在
         // config.example.yml / config_*.base.yml（或「系统配置」）配置，后台不暴露。
-        // 契约见仓库根目录《对外接口文档-智剧一键通H3视频接口.md》（第三方供应商实现）。
+        // 契约见docs/drivers/《对外接口文档-智剧一键通H3视频接口.md》（第三方供应商实现）。
         id: 'yijiantong',
         nameKey: 'provider_yijiantong_name',
         descKey: 'provider_yijiantong_desc',

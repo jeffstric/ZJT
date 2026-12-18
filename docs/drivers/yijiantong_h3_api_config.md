@@ -2,7 +2,7 @@
 
 > **服务形态**：智剧一键通是**独立项目**，由第三方供应商按我方契约实现；我方只调用
 > 「提交任务 + 查询结果」两个 REST 接口，**不涉及实例池 / 实例生命周期 / ComfyUI 细节**。
-> 契约全文见仓库根目录《对外接口文档-智剧一键通H3视频接口.md》（发给供应商的那份）。
+> 契约全文见同目录《对外接口文档-智剧一键通H3视频接口.md》（发给供应商的那份）。
 >
 > **平台区分**：本段配置前缀 `yijiantong.*`，与 `autodl.*`（AutoDL.Art 托管工作流）、
 > `autodl_pro.*`（AutoDL.com 容器实例 Pro 自托管）、`api_aggregator.site_0.*`（智剧通API）
@@ -113,7 +113,7 @@ DB `implementation_power_config` 可覆盖；供应商真实成本出来后在�
 - [x] 驱动实现（4 能力）+ 工厂注册 + 提示词变体登记
 - [x] 管理后台卡片（仅密钥）+ 中英文案
 - [x] 单测（驱动 34 例 + 配置 8 例）与回归同步
-- [x] 对外接口文档（仓库根目录；已按 32 倍数 / 帧栅格 + `duration_actual` / 409 队列满修订）
+- [x] 对外接口文档（`docs/drivers/`；已按 32 倍数 / 帧栅格 + `duration_actual` / 409 队列满修订）
 - [x] 自建网关交付（jeffNas1:8090，GitLab `aigc/yijiantong`）
 - [ ] 按 env 填 `yijiantong.base_url` / `api_key`（本地 prod env 已填；生产库需单独配）
 - [ ] 按接口文档 §9 逐条验收（清单见网关仓库 `docs/acceptance_checklist.md`）

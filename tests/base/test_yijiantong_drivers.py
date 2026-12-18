@@ -1,7 +1,7 @@
 """智剧一键通（任务式托管 API）H3 四能力驱动：provider 归属、素材钩子复用、契约 payload、
 提交/轮询错误分类、注册链路。
 
-传输层 = POST {base}/v1/h3/tasks + GET {base}/v1/h3/tasks/{task_id}（契约见仓库根目录
+传输层 = POST {base}/v1/h3/tasks + GET {base}/v1/h3/tasks/{task_id}（契约见docs/drivers/
 《对外接口文档-智剧一键通H3视频接口.md》），素材逻辑复用仙宫云子类（与 AutoDL Pro 同构的
 多重继承），本文件验证：① 归属与注册正确 ② 素材钩子零复制 ③ 四能力 payload 槽位正确
 ④ 提交/轮询的状态与错误分类符合契约 ⑤ base_url 留空时明确报错（不静默打兜底域名）。

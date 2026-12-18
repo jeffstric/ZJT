@@ -1782,7 +1782,7 @@ class DriverImplementation:
     MINIMAX_H3_I2V_AUTODL_PRO_V1 = 'minimax_h3_i2v_autodl_pro_v1'  # 标准图生视频（复用仙宫云 FL2VA 模板，实例池 autodl_pro）
 
     # MiniMax H3 智剧一键通（任务式托管 API：POST /v1/h3/tasks + GET /v1/h3/tasks/{task_id}；
-    # 独立项目由第三方实现，契约见仓库根目录《对外接口文档-智剧一键通H3视频接口.md》）
+    # 独立项目由第三方实现，契约见docs/drivers/《对外接口文档-智剧一键通H3视频接口.md》）
     MINIMAX_H3_REFERENCE_YIJIANTONG_V1 = 'minimax_h3_reference_yijiantong_v1'  # 参考生视频（复用仙宫云 ref2v 素材逻辑）
     MINIMAX_H3_I2V_YIJIANTONG_V1 = 'minimax_h3_i2v_yijiantong_v1'  # 首尾帧（复用仙宫云 FL2VA 素材逻辑）
     MINIMAX_H3_KEYFRAME_REF_YIJIANTONG_V1 = 'minimax_h3_keyframe_ref_yijiantong_v1'  # 首帧参考混合（复用仙宫云 kfref 素材逻辑）
@@ -5738,7 +5738,7 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         supported_durations=list(range(5, 26)),
     ),
     # ==================== MiniMax H3 智剧一键通（任务式托管 API） ====================
-    # 独立项目由第三方实现，契约见仓库根目录《对外接口文档-智剧一键通H3视频接口.md》。
+    # 独立项目由第三方实现，契约见docs/drivers/《对外接口文档-智剧一键通H3视频接口.md》。
     # 传输层 = POST {base}/v1/h3/tasks + GET {base}/v1/h3/tasks/{task_id}（无实例池、
     # 无 ComfyUI 细节）；素材/提示词/时长/分辨率口径复用仙宫云子类（与 AutoDL Pro 同构的
     # 多重继承）。算力沿用 AutoDL 口径（MINIMAX_H3_AUTODL_768P_COMPUTING_POWER + 480P 倍率

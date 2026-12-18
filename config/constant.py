@@ -1894,7 +1894,7 @@ AUTODL_PRO_SSH_CONNECT_TIMEOUT_SECONDS = 15      # SSH 连接/横幅/鉴权各�
 AUTODL_PRO_SSH_COMMAND_TIMEOUT_SECONDS = 60      # 单条启动命令执行上限（脚本内后台起服务，应秒回）
 
 # ==================== 智剧一键通（任务式托管 API，H3 四能力） ====================
-# 独立项目，由第三方供应商实现；契约见仓库根目录《对外接口文档-智剧一键通H3视频接口.md》。
+# 独立项目，由第三方供应商实现；契约见docs/drivers/《对外接口文档-智剧一键通H3视频接口.md》。
 # 形态：提交 POST {base}/v1/h3/tasks → 轮询 GET {base}/v1/h3/tasks/{task_id}，
 # 素材一律传公网 HTTPS URL（我方七牛 CDN），成片 URL 短时效（SUCCESS 后由 download_queue 转存）。
 # 无实例池/无 ComfyUI 细节：base_url 走配置文件（yijiantong.base_url，后台不暴露），
