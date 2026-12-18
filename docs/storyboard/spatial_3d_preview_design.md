@@ -1567,7 +1567,7 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
 | `POST /api/locations/{id}/spatial/generate` | 体块世界生成通道保留但设防：GLB 绑定场景拒绝（须先 DELETE 解绑），未绑定场景仍可手动生成恢复 |
 | `POST /api/locations/{id}/scene-spec` | 场景默认图 → 场景规格 JSON（VLM，只生成不落库），✨生成 3D 场景用 |
 | `POST /api/locations/{id}/editor-chat` | 对话改建模入队 `{text, images[], spec, new_scene}` → `{id}`（仅创建者；串行单在途） |
-| `GET /api/locations/{id}/editor-chat/{rid}` | 轮询 `{status, reply, spec, shot_ts, ...}` |
+| `GET /api/locations/{id}/editor-chat/{rid}` | 轮询 `{status, reply, spec, shot_ts, images[], ...}`（`images[]` 为附图 URL；附图规划后即删，届时为空，前端不消费，§30.7.23） |
 | `POST /api/locations/{id}/editor-chat/{rid}/shot` | 视口截图回传 `{data(dataURL png)}` |
 
 ### 30.3 网页编辑器（`web/editor.html`）
@@ -1589,7 +1589,8 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
 - **对话改建模**（协议移植自旧 web 编辑器 chat_requests 队列 +
   `chat_worker.py`，适配为站内链路）：对话坞（文字 + 附图 ≤4 + 当前视口
   场景规格）入队 `upload/editor_chat/<rid>/`（message.json 状态机
-  pending→processing→done/failed + img_N.* / spec.json / shot.png /
+  pending→processing→done/failed + img_N.*（附图，规划读入内存后即删，
+  §30.7.23）/ spec.json / shot.png /
   agent_log.txt / error_log.txt）；规划走站内 VLM（
   `services/storyboard_spatial/editor_chat.py`，`vl_gateway.call_vl` 多图，
   复用 `parse_scene_spec` 清洗校验），产物为 buildSceneFromSpec 同形规格；
@@ -2250,3 +2251,55 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
   的世界代码兜底（§30.6 遗留项不变）。Arc G spatial_json 世界坐标链路不受影响。
 - **结论**：锚点 = 生成后锁定的机位，编辑器只读展示；改动入口与上送通道双断。
   Git 提交仍暂缓（待用户人工确认后统一提交）。
+
+### 30.7.23 附图用完即删 + 补建人偶名对账的链上约束（2026-12-18）
+
+- **触发**：develop_f1369 评审两项遗留。① 对话改建模的附图 `img_N.*` 落盘后
+  无人清理，`upload/editor_chat/` 随对话条数无限增长（每条最多 4 张约 8MB）；
+  ② 故事板 8 真机案：分镜补建的人偶名对账只作用于当前这一镜——上游按称呼
+  `makeActor('辉哥')` 建了人偶，续镜补建被对账成 `moveActor('张兆辉')`，沙箱
+  `moveActor` 对不认识的名字隐式新建（`spatial_3d_preview.js`），同一个人变成
+  两个人偶、原人偶停在旧位置（真机复现：`actors=["辉哥","张兆辉"]` + 警告
+  「角色未 makeActor，已隐式创建」）。
+- **附图生命周期**（`editor_chat.py` `purge_attachments`）：附图只在规划
+  （`_collect_images` → VLM）时读一次，之后没有任何读者（编辑器对话坞缩略图用
+  本地 data URL，不读 GET 的 `images[]`）。
+  - 正常路径：读入内存（重试复用内存里的 `urls`，不再读盘）后即删，
+    `message.images` 同步清空并写回；
+  - 失败路径：`_fail()`（规划前失败 / VLM 多次非法 / 漏网异常兜底）终态时删；
+  - 巡检兜底：`reset_stale_processing`（每次建请求前跑）对**已终态**请求、
+    以及创建超过 `EDITOR_CHAT_ATTACHMENT_TTL_SECONDS`（`config/constant.py`，
+    默认 7 天）仍没终态的遗弃请求（进程被杀、旧版本遗留）删附图——收尾上线前
+    的存量与漏网的；新鲜的 pending / 在途 processing 不动；
+  - 安全口径：只删 `message.images` 登记过的裸文件名（`create_request` 生成），
+    带路径分隔符的登记项原样保留，不会删到请求目录之外；`spec.json` /
+    `shot.png` / 日志不碰；单个文件删不掉只记 warning、登记项保留待下次巡检
+    （fail-open）；
+  - 删除的磁盘 IO 一律在 `asyncio.to_thread` 里（AGENTS.md 规则 1；协程 AST
+    守卫 `_SYNC_IO_FUNCS` 已含 `purge_attachments`）。
+- **对账链上约束**（`actor_name_reconcile.py` + `shot_three_scene_generate.py`）：
+  `reconcile_actor_names` / `build_name_mapping` 新增 `established_names`
+  （缺省空，旧调用方行为不变）；补建把上游链代码（`seed_codes` = 世界 +
+  段首→上一镜，与守卫 seed 同口径）里的人偶名 `extract_actor_names` 后传入，
+  代码名（归一后）在其中的不改，只对账本镜新入场的称呼；上游若用的是全名、
+  本镜写称呼，照常对账回全名。口径详见 `storyboard_three_scene_ops.md` §3。
+- **验证**：`tests/services/test_editor_chat_attachment_lifecycle.py`（unittest
+  14 例，CI 会跑：正常 / 规划前失败 / VLM 非法 / 漏网异常四路删除、巡检收尾存量
+  与遗弃请求、新鲜请求不动、只删登记裸文件名、删不掉 fail-open、巡检幂等不重写、
+  协程 AST 守卫、server.py 接口层源码守卫——CI 单测按 `tests/` 子目录分类发现，
+  `tests/api` 不在分类内，接口层守卫放这里才进 CI）；`tests/services/test_actor_name_reconcile_chain.py`（unittest
+  7 例）；`test_shot_three_scene_generate.py` 接线 3 例（变异验证：去掉
+  `established_names` 传参，「续镜保留链上称呼」即挂，另两条是不变行为护栏）。
+- **遗留**：
+  1. 请求目录本身（message.json / spec.json / shot.png / 日志）与
+     `upload/scene/glb/` 仍只增不删——本轮只清附图，整目录按 TTL 清理需另行
+     拍板；`reset_stale_processing` 每次建请求全量读一遍历史 `message.json`
+     是原有口径，本轮未加重。
+  2. 对账取的是**最小修复**（链上已建立的名字不改），不是整条链统一成全名：
+     段首镜用了称呼的链，续镜的人偶标签 / 角色卡对账仍按称呼显示；单独
+     「重新生成」段首镜时上游链为空、称呼照常对账成全名，已落库的续镜若仍按
+     旧称呼引用会断，需自段首起依次重新生成；修复前已落库的续镜（已被改成
+     全名）不会自动回写，对该镜「重新生成」一次即按新口径落回称呼。要彻底
+     消除需链级统一改名（整段回写），另行设计。
+  3. 续镜里 LLM 若**直接写全名**（而非称呼），对账不反向改回链上的称呼——
+     段首镜是称呼的链上仍会隐式新建；同属遗留 2 的链级统一问题。

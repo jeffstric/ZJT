@@ -1047,6 +1047,9 @@ ASSET_STAGING_IO_TIMEOUT = 15
 EDITOR_CHAT_READ_IO_TIMEOUT = 15
 # 建请求目录 + base64 解码落盘附件（最多 4 张约 8MB）、视口截图回传落盘
 EDITOR_CHAT_WRITE_IO_TIMEOUT = 60
+# 对话改建模附图的保留期（秒）：附图读入内存后即删；创建超过该时长仍没终态的
+# 遗弃请求（进程被杀、旧版本遗留），建新请求巡检时兜底删除
+EDITOR_CHAT_ATTACHMENT_TTL_SECONDS = 7 * 24 * 60 * 60
 
 # SSE 任务流（/task/{id}/stream）单条事件发送超时（秒）。
 # 客户端链路静默假死时（TCP 不报错、发送背压冻结生成器协程），超过该时长判定连接已死，

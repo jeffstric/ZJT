@@ -10,8 +10,9 @@
   buildSceneFromSpec 的拼装契约同形：room/floor_color/wall_color/objects/
   summary），由编辑器拉取后 three.js 重建 + 截图回传；
 - 队列仍是磁盘目录 upload/editor_chat/<rid>/：message.json（状态机
-  pending→processing→done/failed）、img_N.*（附件）、spec.json（产物）、
-  shot.png（编辑器视口截图回传）、agent_log.txt / error_log.txt（排障）。
+  pending→processing→done/failed）、img_N.*（附件，只在规划时读一次，读入
+  内存后即删，见 purge_attachments）、spec.json（产物）、shot.png（编辑器
+  视口截图回传）、agent_log.txt / error_log.txt（排障）。
 
 请求由接口层 asyncio.create_task 后台处理（FIFO 由前端串行发送保证，
 服务端对同一 rid 幂等：非 pending 直接跳过）。
@@ -31,6 +32,7 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from config.constant import (
+    EDITOR_CHAT_ATTACHMENT_TTL_SECONDS,
     LOCATION_WORLD_GEN_IMAGE_TIMEOUT,
     LOCATION_WORLD_GEN_LLM_TIMEOUT,
 )
@@ -47,6 +49,8 @@ EDITOR_CHAT_ROOT = os.path.join(PROJECT_ROOT, "upload", "editor_chat")
 
 RID_RE = re.compile(r"^[0-9a-f]{32}$")
 STALE_PROCESSING_SEC = 2100        # processing 超 35 分钟视为卡死（服务重启丢任务）
+TERMINAL_STATUSES = ("done", "failed")   # 终态：后台任务不再读写该请求
+_TS_FORMAT = "%Y-%m-%d %H:%M:%S"          # message.json 时间戳（本地时间）
 MAX_IMAGES = 4
 MAX_IMAGE_DATAURL_CHARS = 11_000_000   # base64 文本上限（≈8MB 二进制）
 MAX_TEXT_CHARS = 2000
@@ -283,7 +287,8 @@ def create_request(
     spec: Optional[Dict[str, Any]],
     new_scene: bool,
 ) -> Dict[str, Any]:
-    """建请求目录 + message.json（status=pending）。附件解码落盘 img_N.*。
+    """建请求目录 + message.json（status=pending）。附件解码落盘 img_N.*
+    （规划读入内存后即删，见 purge_attachments）。
 
     返回 message dict（含 id）。调用方负责校验 text/images/spec 合法性。
     """
@@ -323,7 +328,7 @@ def create_request(
         "spec_snapshot": spec if isinstance(spec, dict) else None,
         "status": "pending",
         "reply": "",
-        "created_ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "created_ts": time.strftime(_TS_FORMAT),
         "started_ts": "",
         "shot_ts": "",
     }
@@ -368,19 +373,76 @@ def save_shot(root: str, rid: str, data_url: str) -> bool:
     return True
 
 
-def reset_stale_processing(root: str) -> None:
-    """服务重启会丢后台任务：processing 超 35 分钟的卡回 pending（防双开冲突）。"""
-    if not os.path.isdir(root):
-        return
-    for rid in sorted(os.listdir(root)):
-        msg = read_message(root, rid)
-        if not msg or msg.get("status") != "processing" or not msg.get("started_ts"):
+def _parse_ts(value: Any) -> Optional[float]:
+    """message.json 时间戳（本地时间）→ epoch 秒；缺失 / 格式错返回 None。"""
+    try:
+        return time.mktime(time.strptime(str(value or ""), _TS_FORMAT))
+    except (ValueError, OverflowError):
+        return None
+
+
+def purge_attachments(root: str, rid: str, msg: Optional[Dict[str, Any]] = None) -> int:
+    """删除请求附图，返回删掉的文件数；单个文件删不掉只记日志（fail-open）。
+
+    附图只在规划（_collect_images → VLM）时读一次，之后没有任何代码再读：
+    读入内存后、请求终态时各删一次，reset_stale_processing 再兜底存量。
+    只认 message.images 登记过的文件名（create_request 生成），带路径分隔符
+    的登记项原样保留，不会删到请求目录之外。msg 的 images 就地收敛为没删掉
+    的文件（调用方负责写回 message.json，之后不再重复尝试）；msg 未传时从
+    磁盘读。同步磁盘 IO：协程里须经 asyncio.to_thread。
+    """
+    if msg is None:
+        msg = read_message(root, rid) or {}
+    registered = msg.get("images")
+    remaining: List[str] = []
+    removed = 0
+    for name in registered if isinstance(registered, list) else []:
+        if not (isinstance(name, str) and name and os.path.basename(name) == name):
+            remaining.append(name)  # 非法登记项：不猜，原样留着
             continue
         try:
-            started = time.mktime(time.strptime(msg["started_ts"], "%Y-%m-%d %H:%M:%S"))
-        except ValueError:
+            os.remove(os.path.join(_req_dir(root, rid), name))
+            removed += 1
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logger.warning("[editor-chat] %s 附图清理失败（忽略）: %s", rid, exc)
+            remaining.append(name)
+    msg["images"] = remaining
+    return removed
+
+
+def reset_stale_processing(root: str) -> None:
+    """队列巡检（每次建请求前跑一遍；同步磁盘 IO，调用方放线程）。
+
+    - 服务重启会丢后台任务：processing 超 35 分钟的卡回 pending（防双开冲突）；
+    - 附图清理兜底：已终态（done / failed）的请求、以及创建超过
+      EDITOR_CHAT_ATTACHMENT_TTL_SECONDS 仍没终态的遗弃请求（进程被杀、旧版本
+      遗留），附图一律删除——正常路径读入内存后即删，这里收尾存量与漏网的。
+    """
+    if not os.path.isdir(root):
+        return
+    now = time.time()
+    for rid in sorted(os.listdir(root)):
+        msg = read_message(root, rid)
+        if not msg:
             continue
-        if time.time() - started > STALE_PROCESSING_SEC:
+        created = _parse_ts(msg.get("created_ts"))
+        expired = (
+            created is not None
+            and now - created > EDITOR_CHAT_ATTACHMENT_TTL_SECONDS
+        )
+        if msg.get("status") in TERMINAL_STATUSES or expired:
+            registered = list(msg.get("images") or [])
+            purge_attachments(root, rid, msg)
+            if msg.get("images") != registered:
+                write_message(root, msg)
+        if msg.get("status") != "processing":
+            continue
+        started = _parse_ts(msg.get("started_ts"))
+        if started is None:
+            continue
+        if now - started > STALE_PROCESSING_SEC:
             msg["status"] = "pending"
             msg["reply"] = ""
             write_message(root, msg)
@@ -465,10 +527,12 @@ async def _fail(root: str, rid: str, why: str) -> None:
         await asyncio.to_thread(
             _append_text,
             os.path.join(_req_dir(root, rid), "error_log.txt"),
-            "\n=== " + time.strftime("%Y-%m-%d %H:%M:%S") + " ===\n" + why + "\n",
+            "\n=== " + time.strftime(_TS_FORMAT) + " ===\n" + why + "\n",
         )
     except OSError:
         pass
+    # 终态：附图不会再被读（规划前就失败的请求附图从未被读）——用完即删
+    await asyncio.to_thread(purge_attachments, root, rid, msg)
     await _write_message_async(root, msg)
 
 
@@ -494,7 +558,7 @@ async def _process_request(root: str, rid: str, location: Any, *,
     if msg is None or msg.get("status") != "pending":
         return
     msg["status"] = "processing"
-    msg["started_ts"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    msg["started_ts"] = time.strftime(_TS_FORMAT)
     await _write_message_async(root, msg)
     logger.info("[editor-chat] %s -> processing (location=%s mode=%s)",
                 rid, msg.get("location_id"), msg.get("mode"))
@@ -508,6 +572,9 @@ async def _process_request(root: str, rid: str, location: Any, *,
         urls, _ = await _collect_images(root, rid, msg, location)
     except asyncio.TimeoutError:
         urls = []
+    # 附图已读入内存（重试复用 urls，不再读盘）：用完即删，磁盘不留副本
+    await asyncio.to_thread(purge_attachments, root, rid, msg)
+    await _write_message_async(root, msg)
     main_url = urls[0] if urls else _BLANK_PNG
     extra_images = [{"caption": f"参考附图 {i + 1}", "data_url": u}
                     for i, u in enumerate(urls[1:], start=1)]
