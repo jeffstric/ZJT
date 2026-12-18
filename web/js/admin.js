@@ -6539,13 +6539,21 @@ const AdminApp = {
 
         // ==================== 排序管理方法 ====================
 
+        async reloadImplementationsPreservingScroll() {
+            const scrollX = window.scrollX;
+            const scrollY = window.scrollY;
+            await this.loadImplementations();
+            await this.$nextTick();
+            window.scrollTo(scrollX, scrollY);
+        },
+
         // 更新单个实现方的排序值
         async updateSortOrder(implementation, newSortOrder, group) {
             const sortOrder = parseInt(newSortOrder);
             if (isNaN(sortOrder) || sortOrder < 0) {
                 this.showToast(this.t('toast_invalid_sort_value'), 'error');
                 // 恢复原值
-                this.loadImplementations();
+                await this.reloadImplementationsPreservingScroll();
                 return;
             }
 
@@ -6566,17 +6574,17 @@ const AdminApp = {
                     // 更新本地数据
                     implementation.sort_order = sortOrder;
                     // 重新加载以获取排序后的数据
-                    await this.loadImplementations();
+                    await this.reloadImplementationsPreservingScroll();
                     this.showToast(this.t('toast_sort_updated'), 'success');
                 } else {
                     this.showToast(response.data.message || this.t('error_update_failed'), 'error');
-                    this.loadImplementations();
+                    await this.reloadImplementationsPreservingScroll();
                 }
             } catch (error) {
                 console.error('Update sort order failed:', error);
                 const detail = error?.response?.data?.detail || this.t('error_update_failed');
                 this.showToast(detail, 'error');
-                this.loadImplementations();
+                await this.reloadImplementationsPreservingScroll();
             } finally {
                 this.implementations.updating = null;
             }
@@ -6664,11 +6672,11 @@ const AdminApp = {
                 if (response.data.code !== 0) {
                     throw new Error(response.data.message || this.t('error_update_failed'));
                 }
-                await this.loadImplementations();
+                await this.reloadImplementationsPreservingScroll();
                 this.showToast(this.t('toast_sort_updated'), 'success');
             } catch (error) {
                 console.error('Drag sort implementations failed:', error);
-                await this.loadImplementations();
+                await this.reloadImplementationsPreservingScroll();
                 const detail = error?.response?.data?.detail || error?.message || this.t('error_update_failed');
                 this.showToast(detail, 'error');
             } finally {
