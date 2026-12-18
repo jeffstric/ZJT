@@ -48,6 +48,7 @@
   - `SPATIAL_3D_TASK_TIMEOUT_SECONDS` / `SPATIAL_3D_LLM_TIMEOUT_SECONDS` /
     `SPATIAL_3D_MAX_OUTPUT_TOKENS` / `SHOT_STEP_BUDGET_SECONDS`
   - `SPATIAL_DERIVED_FACTS_MAX_ITEMS`（派生事实条数上限）/ `SPATIAL_DERIVED_FACTS_ENABLED`（派生段单独开关）
+  - `SPATIAL_MISSING_CODE_BACKFILL_ENABLED = True`（发布后缺码兜底①，见 [拆分质检](storyboard_script_split_qc.md)「three_scene_code 缺失诊断」）
 - 基线脚本 `temp/spatial_baseline_stats.py` + `temp/_baseline_spatial.md`。
 
 ### P1 拆分侧（llm/script_parser.py + 企业包 split_prompts.py）
@@ -193,6 +194,8 @@
 | True | True | 全量新链路：拆分发布即返回，3D 异步生成 + 审核 + 守卫写回 |
 
 `SPATIAL_DERIVED_FACTS_ENABLED`：单独关闭【机位朝向与背景】派生段（P3 回退位）。
+
+`SPATIAL_MISSING_CODE_BACKFILL_ENABLED`（默认开）：发布后缺码兜底①的开关。缺码双保险（解析处定向补写 ② + 发布后自动补建 ①）只在异步 3D 管线关闭的前两行生效；`True/True` 行的 3D 代码由 `spatial_3d_task` 全量负责，不重复补。
 
 ## 6. 已知边界
 

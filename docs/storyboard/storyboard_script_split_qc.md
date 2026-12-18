@@ -77,6 +77,11 @@ P0 以规则预检为主；LLM 语义质检可后续打开 `use_llm=True`。
 
 诊断只记录、不改变放行行为：缺代码的段仍由段校验裁决（见「质检耗尽」）。
 
+**缺码双保险**（2026-12-18 故事板 11 分镜 2：段内 LLM 响应里该镜整个缺失 `three_scene_code` 键，同段其余镜正常；当时链路只记诊断快照不补救 → 前端常驻缺码横幅、3D 预览回退布局示意图）。两层都 fail-open，且只在异步 3D 管线关闭时生效（`SPATIAL_PROMPT_ENABLED` 与 `SPATIAL_3D_ASYNC_ENABLED` 同时开启时由 `spatial_3d_task` 全量负责，不重复补）：
+
+- **② 解析处定向补写**（`llm/script_parser.py` `_retry_missing_three_codes`）：解析收尾、上述诊断之前，对本段缺代码的镜追加一次定向生成调用。提示词带 3D 条款、上一镜代码（链式续接）与缺码镜的画面信息（`shot_id`、镜号、`location_id`、在场角色、视角/景别/机位、首帧画面、场景细节），只要求输出 `{"codes": [{"shot_id", "three_scene_code"}]}`；每镜代码须含 `setCamera` 才采纳并写回 `parsed_data`。补写成功 → 对账缺码为空，不再落快照；响应非法、代码不合格或调用异常只告警（`[split-three-retry]`），解析结果原样保留。触发条件与诊断同源（`_three_code_requested`）。
+- **① 发布后自动补建**（`services/script_split_engine.py` `_backfill_missing_three_codes`，开关 `SpatialPromptConstants.SPATIAL_MISSING_CODE_BACKFILL_ENABLED`，默认开）：拆分发布收尾时 fire-and-forget 起后台任务，不阻塞完成路径。按 `sort_order` 扫全板（读库在线程中执行），全板都无代码的故事板（旧 JSON 存量、关闭 3D 导演台拆分）不算缺失；对缺代码的镜逐镜调 `supplement_scene_three_scene`（沿用任务的 `auth_token` / `user_id`），单镜失败只告警、其余继续；任何异常都不影响拆分 `completed`。只对故事板来源的任务运行。
+
 ## 角色提示词硬门禁
 
 > 默认放行：`ScriptSplitConstants.CHARACTER_CONTRACT_STRICT_MODE = False` 时，本节描述的所有校验不匹配项仅记录 warning 日志，不再阻塞或暂停拆分任务；置为 `True` 恢复严格硬门禁。
@@ -126,4 +131,4 @@ P0 以规则预检为主；LLM 语义质检可后续打开 `use_llm=True`。
 
 强制接纳只适用于“已经获得合法候选，但普通业务质检仍未通过”。角色提示词硬门禁、模型超时、调用异常、认证失败、用户取消或没有合法 JSON 候选时，仍按各自的重试和暂停规则处理。
 
-`three_code_missing` 属于会被强制采用的普通校验 error：该镜落库后没有 `three_scene_code`，3D 预览退回旧版 `spatial_layout` 示意图（不叠加场景世界），生图也拿不到 3D 截图参考与构图指令。发生时解析层会落现场快照，见「three_scene_code 缺失诊断」；前端会在分镜卡与 3D 预览弹窗里把这类分镜明确标成「缺 3D 代码」，见 [3D 空间预览设计](spatial_3d_preview_design.md) §19。
+`three_code_missing` 属于会被强制采用的普通校验 error：该镜落库后没有 `three_scene_code`，3D 预览退回旧版 `spatial_layout` 示意图（不叠加场景世界），生图也拿不到 3D 截图参考与构图指令。发生时解析层先做一次定向补写、仍缺则落现场快照，发布后再由兜底自动补建，见「three_scene_code 缺失诊断」；前端会在分镜卡与 3D 预览弹窗里把这类分镜明确标成「缺 3D 代码」，见 [3D 空间预览设计](spatial_3d_preview_design.md) §19。

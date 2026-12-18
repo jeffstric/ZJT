@@ -3239,6 +3239,107 @@ async def step_publish(task: ScriptSplitTask) -> None:
     await _reconcile_voiceover_and_finalize(task, final_result)
 
 
+# ① 发布后缺码兜底（双保险，开关 SpatialPromptConstants.SPATIAL_MISSING_CODE_BACKFILL_ENABLED）：
+# fire-and-forget 任务持引用防 GC，完成后回调移除。
+_BACKFILL_TASKS: set = set()
+
+
+def _spawn_missing_three_code_backfill(task: ScriptSplitTask) -> None:
+    """异步拉起发布后缺码兜底：不阻塞发布完成路径，异常只告警。"""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        logger.warning("task %s 缺码兜底跳过：无事件循环", getattr(task, "id", None))
+        return
+    bg = loop.create_task(_backfill_missing_three_codes(task))
+    _BACKFILL_TASKS.add(bg)
+    bg.add_done_callback(_BACKFILL_TASKS.discard)
+
+
+async def _backfill_missing_three_codes(task: ScriptSplitTask) -> None:
+    """① 发布后缺码兜底：轻量扫描全板，对仍缺 three_scene_code 的分镜自动补建。
+
+    与 ②（llm/script_parser.py 解析处单镜定向重试）构成双保险：② 只覆盖
+    「段内 LLM 响应漏写整段缺键」这一最高频路径；这里覆盖发布后仍可能缺码的
+    其余路径（② 重试失败/被跳过、段级部分发布、补建中途异常等）。
+    2026-12-18 故事板11 分镜2 事故：拆分响应里该镜整个缺失 three_scene_code，
+    链路只记诊断快照不补救 → 前端常驻缺码横幅、3D 预览回退布局示意图。
+
+    幂等：supplement_scene_three_scene 对已有代码的分镜直接 reused=True。
+    仅异步 3D 管线（SPATIAL_3D_ASYNC_ENABLED + SPATIAL_PROMPT_ENABLED）关闭时
+    运行——开启时 spatial_3d_task 全量负责，不重复补建。
+    全板 fail-open：任何异常只告警，不影响拆分 completed 状态。
+    """
+    try:
+        if not SpatialPromptConstants.SPATIAL_MISSING_CODE_BACKFILL_ENABLED:
+            return
+        if (
+            SpatialPromptConstants.SPATIAL_3D_ASYNC_ENABLED
+            and SpatialPromptConstants.SPATIAL_PROMPT_ENABLED
+        ):
+            return
+        if not task.source_id or str(task.source_type or "") != ScriptSplitConstants.SOURCE_TYPE_STORYBOARD:
+            return
+        storyboard_id = int(task.source_id)
+
+        from model.storyboard_scene import StoryboardSceneModel
+        from services.storyboard_spatial import supplement_scene_three_scene
+        from services.storyboard_spatial.shot_three_scene_generate import (
+            scene_missing_three_code,
+            storyboard_three_enabled,
+        )
+
+        scenes = await asyncio.to_thread(StoryboardSceneModel.list_by_storyboard, storyboard_id)
+        scenes = sorted(
+            scenes or [],
+            key=lambda item: (
+                float((item.get("sort_order") if isinstance(item, dict) else getattr(item, "sort_order", 0)) or 0),
+                int((item.get("id") if isinstance(item, dict) else getattr(item, "id", 0)) or 0),
+            ),
+        )
+        # 全板都无代码的故事板（旧 JSON 方案存量 / 关闭 3D 导演台拆分）不属于缺失
+        if not storyboard_three_enabled(scenes):
+            return
+        missing = [s for s in scenes if scene_missing_three_code(s)]
+        if not missing:
+            return
+        logger.info(
+            "task %s 发布后缺码兜底：storyboard=%s %d/%d 镜缺 three_scene_code，开始自动补建",
+            task.id, storyboard_id, len(missing), len(scenes),
+        )
+        filled = 0
+        for scene in missing:
+            scene_id = int((scene.get("id") if isinstance(scene, dict) else getattr(scene, "id", 0)) or 0)
+            if not scene_id:
+                continue
+            try:
+                result = await supplement_scene_three_scene(
+                    scene_id,
+                    auth_token=task.auth_token,
+                    user_id=int(task.user_id or 0),
+                )
+                filled += 1
+                logger.info(
+                    "task %s 缺码兜底补建成功：storyboard=%s 分镜=%s reused=%s",
+                    task.id, storyboard_id, scene_id, (result or {}).get("reused"),
+                )
+            except Exception as exc:
+                # 单镜失败只告警不阻断：其余分镜继续补，缺的留下次拆分/手动补建
+                logger.warning(
+                    "task %s 缺码兜底补建失败（跳过）：storyboard=%s 分镜=%s: %s",
+                    task.id, storyboard_id, scene_id, exc,
+                )
+        logger.info(
+            "task %s 缺码兜底完成：storyboard=%s 补建成功 %d/%d 镜",
+            task.id, storyboard_id, filled, len(missing),
+        )
+    except Exception as exc:
+        logger.warning(
+            "task %s 缺码兜底异常（不影响拆分完成态）: %s",
+            getattr(task, "id", None), exc, exc_info=True,
+        )
+
+
 async def _reconcile_voiceover_and_finalize(task: ScriptSplitTask, final_result: Dict[str, Any]) -> None:
     """对账本任务的对话配音，并据此决定拆分任务是否进入 completed。
 
@@ -3350,6 +3451,11 @@ async def _reconcile_voiceover_and_finalize(task: ScriptSplitTask, final_result:
                 "task %s 异步 3D 任务入队失败（storyboard=%s）: %s",
                 task.id, task.source_id, exc,
             )
+
+    # ① 发布后缺码兜底（双保险）：轻量扫描全板，对仍缺 three_scene_code 的
+    # 分镜自动补建。fire-and-forget 不阻塞完成路径；异步 3D 管线开启或开关
+    # 关闭时函数内部直接跳过。
+    _spawn_missing_three_code_backfill(task)
 
 
 def _merge_segments(segments) -> Dict[str, Any]:
