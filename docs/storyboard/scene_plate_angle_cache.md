@@ -83,6 +83,32 @@
 > VL 手性自检与重试策略。见本文 `docs/storyboard/scene_plate_angle_cache.md` 的
 > 「§0.12 对面图三参考、动态图号与手性自检」。
 
+### 0.13 角度口径统一为罗盘方位角 + GLB 绑定场景以世界元数据为准（2026-12-19）
+
+> **对外契约变化（社区版也需知）**：
+> 1. **角度口径**：机位 yaw 与 `location.reference_yaw` 自 2026-12-19 起统一为
+>    罗盘方位角（`services/storyboard_spatial/compass.py::azimuth_deg`：0=北=-Z、
+>    90=东=+X、180=南=+Z、顺时针），与对话调整、罗盘球、prompt 方位话术同一套数。
+>    历史值（atan2(dx,dz)：0=+Z、逆时针）由 alembic
+>    `no_191_20261219_ref_yaw_compass` 换算：**新值 = (180° − 旧值) mod 360**
+>    （方向不变；自反，downgrade 同一条 SQL）。人工读写 `reference_yaw`（§10.1
+>    朝向基准接口）须按新口径填数。
+> 2. **权威**：绑定 GLB（`location.glb_url` 合法）的场景，锚点只认
+>    `location.anchor_json`，**不再回退**退役的体块世界代码 setAnchor；没有
+>    `anchor_json` 就没有朝向基准，`ensure` 一律 `not_needed/no_reference_yaw`，
+>    库内遗留的 `reference_yaw` 不作数。未绑定 GLB 的存量体块世界维持迁移期回退。
+> 3. **补齐通道**：缺锚点的 GLB 场景由系统按世界元数据生成双锚点并锁定
+>    （`glb_anchor_service`，§30.7.31）：创建者**保存场景**时后台生成（「摆完
+>    再首次保存」，读取场景 3D 空间不触发），或调
+>    `POST /api/locations/{id}/anchors/generate`；`ensure` 接口判到
+>    `no_reference_yaw` 时也会先补锚点再重判。生成后 `reference_yaw`
+>    对齐新 default 锚点的罗盘方位角（同一规则：`sync_reference_yaw_to_default_anchor`）。
+>
+> **商业实现细节不在本文**：根因（体块世界与 GLB 差 180° 致偏角整圈反向）、逐消费点
+> 改动与测试清单见本文 `docs/storyboard/scene_plate_angle_cache.md` 的
+> 「§0.13 角度口径统一为罗盘方位角 + GLB 绑定场景以世界元数据为准」；
+> 全链路说明见 `spatial_3d_preview_design.md` §30.7.30。
+
 ### 0.9 偏角示意图（2026-11-21）
 
 > **商业实现细节不在本文**：本节讲偏角定义与 `normalize180` 折返区间、选图阈值口径，以及
@@ -156,7 +182,10 @@
 `location` 表扩展（模型在主仓 `model/location.py`，迁移脚本
 `alembic/versions/no_172_20261119_location_scene_plate_fields.py`）：
 
-- `reference_yaw FLOAT NULL` — 朝向基准（度）。首次启用时取该 storyboard 首条 setCamera 的 yaw 写入；已有角度图时以其为准
+- `reference_yaw FLOAT NULL` — 朝向基准（度，**罗盘方位角**：0=北=-Z、90=东=+X、180=南=+Z、
+  顺时针，2026-12-19 起，换算见 §0.13）。取自场景 default 锚点（`location.anchor_json`）的
+  机位方位角；未绑定 GLB 的存量体块世界没有锚点时才按该 storyboard 首条 setCamera 的方位角
+  初始化。**绑定 GLB 但没有 `anchor_json` 的场景没有基准**（库内遗留值不作数）。
 - `material_caption TEXT NULL` — 材质描述（100~200 字：家具清单/颜色/材质/光照风格）。首次需要时由 VLM/LLM 对 `reference_image` 生成并缓存；可人工修改
 - `reference_images JSON NULL`（字段已存在）— 元素结构扩展：
 
@@ -173,7 +202,8 @@
 
 面向普通生图的**选图口径**（对外可见的行为；判定与生成过程属商业实现）：
 
-- 偏角 `Δ = normalize180(yaw_shot - location.reference_yaw)`，取值范围 (-180°, 180°]；
+- 偏角 `Δ = normalize180(方位角_shot - location.reference_yaw)`，取值范围 (-180°, 180°]；
+  两个角度同口径（罗盘方位角，`compass.azimuth_deg`）；
 - `|Δ| < SCENE_PLATE_DELTA_MIN`：用场景库默认照片 `location.reference_image`；
 - `|Δ| ≥ SCENE_PLATE_DELTA_MIN`：用该场景、该画幅的那一张对面图（`source=scene_plate_t2i`、
   标签固定「对面」`SCENE_PLATE_OPPOSITE_LABEL`）。
@@ -244,7 +274,7 @@
 |---|---|---|---|
 | POST | `/api/storyboard/scene/{scene_id}/scene-plate/ensure` | `storyboard:generate` | 判定是否需要对面图并提交生成。请求体 `{ ratio?, opposite_view_url?, top_view_url? }`（两个 URL 必须是本站 `/upload/` 或 http(s) 绝对地址，否则丢弃该项）。返回 `not_needed`（用默认照片）/ `ready`（已有，直接给 `url`）/ `need_build` → `submitted` + `project_id`（含 `ref_mode`）。 |
 | GET | `/api/storyboard/scene/{scene_id}/scene-plate/status?project_id=&ratio=&bucket=` | `storyboard:generate` | 轮询生成终态；`ready` 时给出 `url` 并写回 `location.reference_images`，`failed` 时静默降级默认照片、不阻断生图。`bucket` 查询参数已忽略（保留兼容）。 |
-| PATCH | `/api/storyboard/location/{location_id}/scene-plate-meta` | `location:update` | 人工读写 `reference_yaw` / `material_caption`，请求体 `{ reference_yaw?: number|null, material_caption?: string|null }`。按白名单挑键后透传商业实现（2026-12-09：此前请求体任意键 `**data` 裸展开，未知键 TypeError 500、force 类参数可被注入；白名单外键返回 400「无可更新字段」）。 |
+| PATCH | `/api/storyboard/location/{location_id}/scene-plate-meta` | `location:update` | 人工读写 `reference_yaw` / `material_caption`，请求体 `{ reference_yaw?: number|null, material_caption?: string|null }`。`reference_yaw` 按罗盘方位角填数（0=北=-Z、90=东=+X，顺时针，§0.13）。按白名单挑键后透传商业实现（2026-12-09：此前请求体任意键 `**data` 裸展开，未知键 TypeError 500、force 类参数可被注入；白名单外键返回 400「无可更新字段」）。 |
 
 生成任务状态另走通用 `GET /api/get-status/{ai_tool_id}`。
 
@@ -637,6 +667,59 @@ world 3 真机：180° 对面图柜子仍在左（默认照片柜子在左，旋
 走「空则上提 + VL 推导」；或用场景编辑器「返回初始」前先删除世界），
 确认 0° 蓝标落在门洞侧朝窗。
 
+### 0.13 角度口径统一为罗盘方位角 + GLB 绑定场景以世界元数据为准（2026-12-19）
+
+根因（真机故事板 14 大堂，location 13）：全库 14 个场景都已绑定 GLB，其中 9 个
+`anchor_json` 为空，`resolve_location_anchors` 迁移期回退到退役的体块世界代码
+setAnchor——体块世界与 GLB 是两套世界（大堂体块世界公案在 +Z、GLB 在 -Z，
+差 180°），于是 `reference_yaw=0°`、默认/对面锚点全是旧世界口径：对面图分桶
+对大堂 15 镜全部反向（分镜 1 与照片同向却判偏差 168.8°，分镜 14 差 123° 却判
+56.7°）。当前未影响出图（注入侧 2026-12-07 起停用，15 镜实际带的都是照片
+顶视图），但 ensure 仍按错基准触发了空场景图生成；视频派生段的「反打/侧打」
+也是对着旧锚点算的。另有两套角度口径并存（见下）。
+
+实施：
+
+1. **口径统一**：`camera_yaw_deg` 改为委托 `compass.azimuth_deg`（函数名、导出、
+   Provider 映射不动），`three_code._yaw_deg` 同。旧口径 atan2(dx, dz) 与新口径
+   是镜像关系：方位角 = (180° − yaw) mod 360；存量 `reference_yaw` 由 alembic
+   `no_191_20261219_ref_yaw_compass` 换算（自反，downgrade 同一条 SQL）+ 列注释，
+   `model/location.py` CREATE_TABLE_SQL 同步。`yaw_delta` 正值语义变为「机位在
+   基准顺时针侧」；对面图判定只看 |Δ|、`audit_anchor_constraints` 取 abs，均不受
+   影响。真机只读对账：有 anchor_json 的 5 个场景换算值与权威锚点方位角一致。
+2. **锚点权威**：`resolve_location_anchors` 对绑定 GLB 的场景不回退体块世界码，
+   支持行对象 / dict；新增 `env_glbs.env_glb_of`。
+3. **朝向基准**：GLB 场景没有 `anchor_json` 的 default 锚点即无基准——
+   `_init_reference_yaw` 不拿首镜机位猜、`_photo_reference_yaw` 不沿用库内遗留值，
+   phase1 返回 `not_needed/no_reference_yaw`。有 opposite 锚点时方位清单经
+   `location_world_code` 取世界码（GLB 场景为空 → `no_orientation`），`entrances`
+   不消费；`resolve_scene_plate_override` 同口径，且不重放体块世界算隔离实体。
+4. **视频派生段**：`three_composition.background_segment_text` 收到调用方解析好的
+   `anchors`（dict）时只认它，没有 default 不注偏转角；传 None 才回退链码 setAnchor。
+5. **补齐通道**（同日稍后，`spatial_3d_preview_design.md` §30.7.31）：
+   `glb_anchor_service` 按 GLB 世界元数据（`spatial_json` 布局清单，罗盘俯视
+   坐标）让 VL 看场景照片推照片机位 → default，几何推导 → opposite，写入
+   `anchor_json`（只在为空时写，生成后锁定）。朝向基准的写入规则抽成公共函数
+   `sync_reference_yaw_to_default_anchor`（对面图 ensure 与锚点生成共用）。接口
+   层 `POST /scene/{id}/scene-plate/ensure`：phase1 返回
+   `not_needed/no_reference_yaw` 时先调一次补锚点，补上后重判 phase1；补不上
+   按原状态返回，不阻断生图。
+6. **材质描述识图取图不带 user_id**（同日）：`ensure` 接口里
+   `describe_image(reference_image, purpose='location_material')` 改为
+   `user_id=None`。场景照片是共享目录 `/upload/location/pic` 下的可信资产，
+  VL 链取图带 `user_id` 只放行该用户的 `upload/workflow/<uid>/`，相对路径照片
+   会报「非法的图片路径」，材质描述静默生成失败（真机：只有照片是绝对地址、
+   走远程下载兜底的大堂有描述，其余 13 个场景全无）。通用识图接口（用户自填
+   URL）仍带 `user_id`，那是真实的用户隔离边界。
+
+测试：pytest `tests/services/test_scene_plate_angle_cache.py` 79 例（存量 20 例按
+新口径更新断言；新增 3 例）/ `test_location_anchors.py`（新增 2 例）/
+`test_background_facts_derived.py`（新增 1 例）；`scripts/lint_migration_names.py`
+通过（单头、no_ 命名）。补齐通道的测试见 §30.7.31。
+
+行为变化：无 `anchor_json` 的 GLB 场景在锚点补齐之前没有朝向基准——对面图
+不启用、视频派生段不出现偏转角提示（宁缺勿错）；补齐之后两者恢复可用。
+
 ### 0.9 偏角示意图（2026-11-21）
 
 偏角是本镜水平朝向减去照片基准朝向。换算在
@@ -645,6 +728,11 @@ world 3 真机：180° 对面图柜子仍在左（默认照片柜子在左，旋
 ```
 delta = normalize180(yaw_shot - location.reference_yaw)
 ```
+
+> **口径（2026-12-19 起，§0.13）**：两个角度都是**罗盘方位角**（0=北=-Z、90=东=+X、
+> 顺时针，`compass.azimuth_deg`）。下文的「度数」「蓝箭头记 0°」是 2026-11-21
+> 体块世界旧口径（照片视线 = 朝 +Z = 0°）的历史记法，按新口径这条视线是 180°；
+> 选图只看 |Δ|，不受影响。
 
 `normalize180` 把结果折进 **(-180°, 180°]**。左端开着，-180° 不会出现；右端关着，
 +180° 可以取到。190° 折成 -170°，-190° 折成 +170°，-180° 与 +180° 都记成 +180°。
@@ -662,7 +750,10 @@ delta = normalize180(yaw_shot - location.reference_yaw)
 
 - 蓝箭头朝下，是照片视线，记 0°。它对着当前记下的照片基准朝向（default 锚点 / `reference_yaw`）。基准一变，整圈一起转。
 - 红箭头朝上，是对面视线，记 +180°。-180° 也折到这根箭头上。
-- 正偏角从照片视线往画面右侧转，负偏角往左侧转。
+- 正偏角从照片视线往画面右侧转，负偏角往左侧转。**2026-12-19 换成罗盘口径后
+  正负含义对调**：方位角顺时针增大，正偏角 = 机位在基准的右手边（按这张图的
+  朝向是画面左侧）。示意图 `yaw-delta.png` 仍是旧正负标注，读图时以本条为准
+  （重绘待办）；选图只看 |Δ|，不受正负影响。
 - 下半圆（不到 90°）用默认照片。上半圆（达到或超过 90°）用对面图。正好 ±90° 用对面图。
 
 `主仓 docs/storyboard/spatial_3d_preview_design.md` §13.5 指向本节。改偏角口径时两处一起改。

@@ -9,7 +9,9 @@
 // （列保留，不破坏性迁移）。
 //
 // 流程：
-//   1. open(opts) → GET /api/locations/{id}/spatial 取 glb_url + anchors；
+//   1. open(opts) → GET /api/locations/{id}/spatial 取 glb_url + anchors；读取
+//      不触发锚点生成，但刚保存过、后台正在补锚点时（§30.7.27，响应
+//      anchor_generation=pending）本面板短轮询等它到位；
 //   2. iframe 装载 editor.html?location_id&name&glb&readonly；
 //   3. postMessage 握手：编辑器 ready → 下发鉴权 + 已存锚点（只读）；编辑器
 //      保存（POST /api/locations/{id}/scene-asset，GLB+空间元数据落库，锚点
@@ -381,10 +383,88 @@
             anchors: s.anchors,
           });
         });
+        // 首次保存的 GLB 场景还没有锚点：服务端保存后即后台生成（§30.7.27），轮询等它到位
+        if (!s.anchors && s.glbUrl) startAnchorPolling(stamp, 'pending');
       }
     };
     SESSION.frameListener = listener;
     window.addEventListener('message', listener);
+  }
+
+  // ---------- 锚点后台生成轮询（§30.7.27） ----------
+
+  // 轮询窗口须盖住 VL 整链最坏耗时（真机单次 15~37 秒，链路总超时 100 秒），
+  // 否则锚点稍后到手了面板却已收手
+  const ANCHOR_POLL_DELAY_MS = 3000;
+  const ANCHOR_POLL_MAX_ATTEMPTS = 40;
+
+  /** 单次轮询的决策（纯逻辑，vitest）：apply=锚点到手；wait=仍在生成；
+   *  stop=服务端不在生成（没保存过 / 布局为空 / 生成失败退避 / 非创建者），收手。 */
+  function anchorPollDecision(data) {
+    const source = data || {};
+    const anchors = normalizeAnchorSet(
+      source.anchors != null ? source.anchors : source.anchor_json);
+    if (anchors) return { action: 'apply', anchors };
+    return {
+      action: cleanText(source.anchor_generation) === 'pending' ? 'wait' : 'stop',
+      anchors: null,
+    };
+  }
+
+  /** 把锚点下发给编辑器 iframe（专用消息，编辑器按 changed 重画静态标记）。 */
+  function postAnchorsToFrame(anchors) {
+    const frame = document.getElementById('lwe-frame');
+    if (!frame || !frame.contentWindow) return;
+    try {
+      frame.contentWindow.postMessage(
+        { type: 'zjt-editor-anchors', anchors }, window.location.origin);
+    } catch (_) { /* iframe 已卸载时丢弃（下次打开面板会重新下发） */ }
+  }
+
+  /** 锚点由服务端在创建者**保存场景**时后台按世界元数据补（VL 看场景照片
+   *  推照片机位，生成后锁定；摆完再首次保存，读取不触发），结果晚于首屏到达。
+   *  generation=pending（刚保存过、后台正在生成）才轮询；到手即下发 iframe、
+   *  失效 3D 缓存并通知宿主页面。旧会话晚到的响应一律丢弃。 */
+  async function startAnchorPolling(stamp, generation) {
+    if (cleanText(generation) !== 'pending' || !stamp || !stamp.locationId) return;
+    setStatus(tr('lwe_anchor_generating', '⏳ 正在按场景照片生成 0°/180° 锚点…'));
+    for (let attempt = 0; attempt < ANCHOR_POLL_MAX_ATTEMPTS; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, ANCHOR_POLL_DELAY_MS));
+      if (!isCurrentSession(stamp)) return;
+      let data = null;
+      let failed = false;
+      try {
+        data = await requestJson(`/api/locations/${stamp.locationId}/spatial`);
+      } catch (_) {
+        failed = true;
+      }
+      if (!isCurrentSession(stamp)) return;
+      if (failed) {
+        setStatus(tr('lwe_anchor_failed', '锚点暂未生成，在编辑器里重新「保存场景」即可重试'), 'warning');
+        return;
+      }
+      const decision = anchorPollDecision(data);
+      if (decision.action === 'wait') continue;
+      if (decision.action === 'apply') {
+        SESSION.anchors = decision.anchors;
+        postAnchorsToFrame(decision.anchors);
+        setStatus(tr('lwe_anchor_generated', '✅ 场景锚点已生成并锁定'), 'success');
+        await invalidateCaches(stamp.locationId);
+        if (!isCurrentSession(stamp)) return;
+        notifyChanged('saved', {
+          locationId: stamp.locationId,
+          hasScene: !!SESSION.glbUrl,
+          glbUrl: SESSION.glbUrl,
+          anchors: decision.anchors,
+        });
+        return;
+      }
+      setStatus(tr('lwe_anchor_failed', '锚点暂未生成，在编辑器里重新「保存场景」即可重试'), 'warning');
+      return;
+    }
+    if (isCurrentSession(stamp)) {
+      setStatus(tr('lwe_anchor_slow', '锚点仍在生成，稍后重新打开本面板查看'), 'warning');
+    }
   }
 
   function setFrameSrc() {
@@ -444,6 +524,8 @@
         data.anchors != null ? data.anchors : data.anchor_json);
       hideState();
       setFrameSrc();
+      // 刚保存过、后台正在补锚点（§30.7.27）：弹窗内短轮询等它到位；读取本身不触发生成
+      startAnchorPolling(stamp, data.anchor_generation);
     } catch (error) {
       if (!isCurrentSession(stamp)) return;
       showState('error', tr('lwe_load_fail', '3D 空间加载失败'),
@@ -481,6 +563,7 @@
 
   // 纯逻辑测试钩子（仅 vitest 使用，生产不依赖）
   window.__lweInternals = {
+    anchorPollDecision,
     buildAuthHeaders,
     buildEditorFrameSrc,
     cleanText,

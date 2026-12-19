@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../js/storyboard/location_world_editor.js';
 
 const {
+    anchorPollDecision,
     buildAuthHeaders,
     buildEditorFrameSrc,
     cleanText,
@@ -189,5 +190,30 @@ describe('summarizeSceneAsset（场景 3D 资产概览，GLB 唯一权威）', (
 
     it('锚点脏 → hasAnchor=false', () => {
         expect(summarizeSceneAsset({ glbUrl: 'g.glb', anchors: 'oops' }).hasAnchor).toBe(false);
+    });
+});
+
+describe('anchorPollDecision（锚点后台生成轮询，§30.7.27）', () => {
+    it('锚点已到手 → apply（即使服务端仍报 pending 也以锚点为准）', () => {
+        const anchors = { default: anchor(), opposite: null };
+        expect(anchorPollDecision({ anchor_generation: 'pending', anchors })).toEqual({
+            action: 'apply', anchors,
+        });
+        // 兼容只带 anchor_json 的旧响应
+        expect(anchorPollDecision({ anchor_json: JSON.stringify(anchors) }).action).toBe('apply');
+    });
+
+    it('无锚点 + pending → wait', () => {
+        expect(anchorPollDecision({
+            anchor_generation: 'pending',
+            anchors: { default: null, opposite: null },
+        })).toEqual({ action: 'wait', anchors: null });
+    });
+
+    it('无锚点 + 非 pending（ready / skipped / 缺省）→ stop', () => {
+        for (const state of ['ready', 'skipped', '', undefined, null]) {
+            expect(anchorPollDecision({ anchor_generation: state }).action).toBe('stop');
+        }
+        expect(anchorPollDecision(null).action).toBe('stop');
     });
 });

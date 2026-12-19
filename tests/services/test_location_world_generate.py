@@ -442,14 +442,14 @@ def test_persist_writes_world_trinity_and_reference_yaw_only_when_missing(monkey
             return SimpleNamespace(to_dict=lambda: {"id": record_id, **saved["fields"]})
 
     monkeypatch.setattr(gen, "LocationModel", _Model)
-    # default 锚点 (0.2, -2.6) → (0.6, 2.5)：atan2(0.4, 5.1) ≈ 4.49°
+    # default 锚点 (0.2, -2.6) → (0.6, 2.5)：罗盘方位角 atan2(0.4, -5.1) ≈ 175.51°
     world = "startScene('x');\nmakeStage('地面', 4, 4, 0, 0);\nsetAnchor('default', 0.2, 1.6, -2.6, 0.6, 1.3, 2.5, 45);\nsetAnchor('opposite', 0, 1.6, 2.6, 0, 1.6, -2.6, 45);"
     row = gen.persist_generated_world(10, world, previous=_location(reference_yaw=None))
     assert saved["id"] == 10
     assert saved["fields"]["three_scene_code"] == world
     assert saved["fields"]["three_scene_code_initial"] == world
     assert json.loads(saved["fields"]["entrances"]) == []
-    assert saved["fields"]["reference_yaw"] == pytest.approx(4.49, abs=0.01)   # default 锚点朝向
+    assert saved["fields"]["reference_yaw"] == pytest.approx(175.51, abs=0.01)   # default 锚点罗盘方位角
     assert row["id"] == 10
 
     saved.clear()

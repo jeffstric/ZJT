@@ -17,6 +17,7 @@ import {
     previewAspect,
 } from './spatial_3d_preview.js';
 import { ensureMannequinTemplate } from './spatial_mannequin_glb.js';
+import { awaitEnvGroups } from './spatial_env_glb.js';
 import { uploadReferenceImage, updateScenePrompt } from './api.js';
 import { normalizeCamera } from './spatial_camera_edit.js';
 import { sceneToPromptPayload } from './adapters.js';
@@ -25,6 +26,9 @@ import state from './state.js';
 const CAPTURE_WIDTH = 720;
 // 截图底色（renderer 关 alpha，避免透明底参考图）
 const CLEAR_COLOR = 0xeef1f6;
+// 截图渲染契约版本：渲染链路修复（2026-12-18 补 awaitEnvGroups）时上调。
+// 无 ver（或 ver 过期）的旧截图下一次 ensure 一律重拍自愈存量错图。
+export const CAPTURE_VER = 2;
 // 构图俯瞰参数（米）：水平后退距离与相机高度（须高于常见体块高度，防穿模）
 const COMPOSITION_BACK_DISTANCE = 3.5;
 const COMPOSITION_HEIGHT = 4.0;
@@ -129,6 +133,8 @@ export async function captureShotRef(scene) {
         renderer.setClearColor(CLEAR_COLOR, 1);
         // 道具外形来自 makeProp 的 build，不把参考图贴进场景。
         const { ctx } = replayToIndex(THREE, previews, index);
+        // GLB 房间环境是异步加载（loadEnv 挂 envPending）：不等就渲染=缺房间空帧
+        await awaitEnvGroups(ctx);
         // 名牌（人偶名/道具名 Sprite，userData.isLabel）是编辑辅助 UI，
         // 大字入参考图会污染生图（模型可能把文字/构图重心带偏），全部移除。
         removeLabelSprites(ctx.root);
@@ -166,6 +172,8 @@ export async function captureShotRef(scene) {
             actorVisibility,
             camera: ctx.cameraInfo ? normalizeCamera(ctx.cameraInfo) : null,
             aspect: width / height,
+            // 等待 GLB 环境超时：本帧缺房间，调用方不落 ver（下次 ensure 重拍自愈）
+            envTimedOut: !!ctx.envAwaitTimedOut,
         };
     } finally {
         renderer.dispose();
@@ -189,6 +197,20 @@ export function hashThreeSceneCode(code) {
     return `h${hash.toString(36)}`;
 }
 
+/**
+ * 重拍判定（纯函数，供 vitest）：有 3D 代码且满足任一——强制刷新 / 缺截图 /
+ * 代码 hash 过期 / 渲染契约 ver 过期——才重拍。2026-12-18 补 ver 与 hash 门：
+ * hash 一致但缺房间（同步渲染空帧）与 hash 过期的旧截图都不能继续当构图真源。
+ */
+export function shouldRecaptureShotRef(prompt, { refresh = false } = {}) {
+    const p = prompt && typeof prompt === 'object' ? prompt : {};
+    if (!String(p.three_scene_code || '').trim()) return false;
+    if (refresh) return true;
+    if (!String(p.three_shot_ref_image || '').trim()) return true;
+    if (p.three_shot_ref_code_hash !== hashThreeSceneCode(p.three_scene_code)) return true;
+    return p.three_shot_ref_capture_ver !== CAPTURE_VER;
+}
+
 /** 单镜 ensure：截图+上传+写回 prompt_json。refresh 或 3D 代码变化时重拍。 */
 export async function ensureThreeShotRefImage(scene, { refresh = false } = {}) {
     if (!scene || !scene.id) return false;
@@ -196,10 +218,9 @@ export async function ensureThreeShotRefImage(scene, { refresh = false } = {}) {
     const code = String(prompt.three_scene_code || '');
     if (!code.trim()) return false;      // 无 3D：不需要
     const codeHash = hashThreeSceneCode(code);
-    // 旧截图没有 code hash（2026-12-03 之前）→ 一律重拍一次：坏机位截图不能
-    // 继续作为生图的构图真源。此后站位/姿态/机位任一变化都会使 hash 不同。
-    if (!refresh && String(prompt.three_shot_ref_image || '').trim()
-        && prompt.three_shot_ref_code_hash === codeHash) return false;
+    // 重拍判定统一走 shouldRecaptureShotRef：缺图 / hash 过期 / ver 过期（含
+    // 无 ver 的旧截图）都重拍；图+hash+ver 全一致才复用。
+    if (!shouldRecaptureShotRef(prompt, { refresh })) return false;
     const capture = await captureShotRef(scene);
     if (!capture?.dataUrl) return false;
     const upload = await uploadReferenceImage(
@@ -220,6 +241,9 @@ export async function ensureThreeShotRefImage(scene, { refresh = false } = {}) {
     const writeShotFields = (target) => {
         target.three_shot_ref_image = upload.url;
         target.three_shot_ref_code_hash = codeHash;
+        // 等 GLB 环境超时拍出的帧缺房间：不落 ver，下一次 ensure 重拍自愈
+        if (capture.envTimedOut) delete target.three_shot_ref_capture_ver;
+        else target.three_shot_ref_capture_ver = CAPTURE_VER;
         if (visibility) target.three_shot_actor_visibility = visibility;
         else delete target.three_shot_actor_visibility;
     };
@@ -244,11 +268,9 @@ export async function ensureThreeShotRefImage(scene, { refresh = false } = {}) {
 /** 批量 ensure。refresh 时每镜都重拍，单个失败不阻断（打日志继续）。
  * options.onProgress(done, total)：每完成一镜回调一次（含失败镜），供调用方展示进度。 */
 export async function ensureThreeShotRefImages(scenes, { refresh = false, onProgress = null } = {}) {
-    const targets = (scenes || []).filter(scene => {
-        const prompt = scene?._fullPrompt || {};
-        if (!String(prompt.three_scene_code || '').trim()) return false;
-        return refresh || !String(prompt.three_shot_ref_image || '').trim();
-    });
+    const targets = (scenes || []).filter(scene => (
+        shouldRecaptureShotRef(scene?._fullPrompt || {}, { refresh })
+    ));
     if (!targets.length) return 0;
     let done = 0;
     for (const scene of targets) {
