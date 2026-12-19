@@ -1360,6 +1360,7 @@
   "shot_conformity_dialog_three_ref": "3D 机位截图（灰盒布局图；彩色人偶=人物）",
   "shot_conformity_dialog_no_three_ref": "本镜没有 3D 机位截图（生成与审查时也未提供）",
   "shot_conformity_dialog_top_view": "俯视鸟瞰（绿色标记=本镜机位的位置与朝向）",
+  "shot_conformity_dialog_plan": "3D 场景平面图（生图时的参考图；蓝点=本镜机位，扇形=本镜拍摄范围，上方=画面深处）",
   "shot_conformity_dialog_section_inputs": "生成输入",
   "shot_conformity_dialog_source_uploaded": "本图为上传图，没有生成任务记录（无提示词与参考图存档）",
   "shot_conformity_dialog_prompt_label": "提示词（生成时刻完整版）",

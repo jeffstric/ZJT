@@ -1369,6 +1369,7 @@
   "shot_conformity_dialog_three_ref": "3D camera screenshot (grey-box layout; colored mannequins = actors)",
   "shot_conformity_dialog_no_three_ref": "No 3D camera screenshot for this shot (none was provided at generation or review time)",
   "shot_conformity_dialog_top_view": "Top view (green marker = this shot's camera position & facing)",
+  "shot_conformity_dialog_plan": "3D scene plan (the reference image fed to generation; blue dot = this shot's camera, cone = covered range, top = far side of the frame)",
   "shot_conformity_dialog_section_inputs": "Generation inputs",
   "shot_conformity_dialog_source_uploaded": "This image was uploaded and has no generation task record (no prompt or reference images archived)",
   "shot_conformity_dialog_prompt_label": "Prompt (complete, as of generation)",

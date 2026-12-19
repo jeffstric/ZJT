@@ -400,7 +400,7 @@ def get_generation_inputs(scene_id: int, asset_id: Any = None) -> Dict[str, Any]
     out: Dict[str, Any] = {
         "scene_id": int(scene_id), "asset_id": None,
         "eligible": False, "reason": None,
-        "shot_url": "", "three_ref_url": "", "top_view_url": "",
+        "shot_url": "", "three_ref_url": "", "top_view_url": "", "top_view_kind": "",
         "scene_url": "", "scene_label": "",
         "actor_refs": [], "perspective": "", "character_desc": "", "scene_desc": "",
         "composition_directive": "", "generation": None,
@@ -442,6 +442,7 @@ def get_generation_inputs(scene_id: int, asset_id: Any = None) -> Dict[str, Any]
         out.update({
             "three_ref_url": inputs.three_ref_url,
             "top_view_url": inputs.top_view_url,
+            "top_view_kind": inputs.top_view_kind,
             "scene_url": inputs.scene_url,
             "scene_label": inputs.scene_label,
             "actor_refs": inputs.actor_refs,
