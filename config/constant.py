@@ -4340,6 +4340,7 @@ class LLMVendor:
         'MIMO': '小米 MiMo 供应商（mimo-v2.5 / mimo-v2.6 系列，Token Plan 套餐）',
         'VLLM': '本地推理供应商（vLLM 模型）',
         'GLMCN': '智谱 BigModel 国内站供应商（GLM-5.3 / GLM-5.3-Flash 模型）',
+        'CHINA_MOBILE': '中国移动一站式模型服务平台（DeepSeek-V4.1-Flash 模型）',
     }
     JIEKOU = 'jiekou'
     ALIYUN = 'aliyun'
@@ -4352,6 +4353,7 @@ class LLMVendor:
     MIMO = 'mimo'
     VLLM = 'vllm'
     GLMCN = 'glmcn'
+    CHINA_MOBILE = 'china_mobile'
 
 
 class LLMModel:
@@ -4490,6 +4492,7 @@ VENDOR_ICONS = {
     'mimo': '📱',
     'vllm': '⚡',
     'glmcn': '🤖',
+    'china_mobile': '📡',
 }
 
 # 模型前缀 -> 供应商映射（用于 LLMClientFactory 路由）

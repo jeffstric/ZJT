@@ -1655,6 +1655,25 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'quick_config': True
     },
 
+    # ==================== 中国移动一站式模型服务平台配置 ====================
+    {
+        'key': 'llm.china_mobile.api_key',
+        'value_type': 'string',
+        'description': '中国移动一站式模型服务平台 API Key',
+        'editable': True,
+        'is_sensitive': True,
+        'quick_config': True,
+        'user_module_grantable': True
+    },
+    {
+        'key': 'llm.china_mobile.base_url',
+        'value_type': 'string',
+        'description': '中国移动一站式模型服务平台 API 基础URL（默认 https://vip.moma.cmecloud.cn/v1）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': True
+    },
+
     # ==================== 七牛云存储配置 ====================
     {
         'key': 'file_storage.qiniu.access_key',

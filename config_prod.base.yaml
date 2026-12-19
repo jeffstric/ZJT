@@ -285,6 +285,9 @@ llm:
   glmcn:
     api_key: ""  # 智谱 BigModel API Key（国内站 open.bigmodel.cn）
     base_url: "https://open.bigmodel.cn/api/paas/v4"
+  china_mobile:
+    api_key: ""  # 中国移动一站式模型服务平台（MoMA） API Key
+    base_url: "https://vip.moma.cmecloud.cn/v1"  # DeepSeek-V4.1-Flash-1017 专属调用地址；其他模型为 https://zhenze-huhehaote.cmecloud.cn/v1
 
 # Wan3.0 视频模型（阿里云百炼 DashScope，API Key 复用上面的 llm.qwen.api_key）
 wan3:

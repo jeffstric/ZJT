@@ -125,6 +125,7 @@
             claude: 'Claude',
             agnes: 'Agnes',
             mimo: 'MiMo',
+            china_mobile: '移动',
             ollama: 'Ollama',
             vllm: 'vLLM',
             zjt_api: 'ZJT',

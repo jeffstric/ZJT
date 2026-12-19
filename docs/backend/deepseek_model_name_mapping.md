@@ -1,4 +1,4 @@
-# DeepSeek 官方模型名映射（deepseek-flash 切换）
+# DeepSeek 多供应商模型名映射
 
 ## 背景
 
@@ -92,9 +92,91 @@ H3 提示词优化参考图注入等）；`deepseek-v4-flash-vision-exp`（vl=1�
 `deepseek-v4-flash` 走同一 API 模型，两者等效，旧名保留兼容。
 与 no_132（mimo 误标 vl=1 回退 0）方向相反：本迁移基于 API 实测能力开启。
 
+## 中国移动 DeepSeek-V4.1-Flash-1017（2026-12-18）
+
+中国移动一站式模型服务平台（MoMA）采用 OpenAI 兼容协议，作为 `deepseek-v4-flash` 的
+新供应商接入。移动云帮助中心是 JS 渲染页面，WebFetch 等静态抓取只能取到空壳，
+需用浏览器渲染后阅读。已核对的官方文档：
+
+- DeepSeek模型API调用文档：<https://ecloud.10086.cn/op-help-center/doc/article/90655>
+- DeepSeek系列模型API调用（能力表，2026-12-17）：<https://ecloud.10086.cn/op-help-center/doc/article/103075>
+- Token按量计费-自营模型（刊例价）：<https://ecloud.10086.cn/op-help-center/doc/article/91592>
+- 使用第三方工具实现API调用（SDK 的 Base URL 规则）：<https://ecloud.10086.cn/op-help-center/doc/article/96834>
+
+### 接入参数（2026-12-19 对照官方文档核实）
+
+- 供应商标识：`china_mobile`，显示名称为“中国移动”；通过 `vendor_id` 精确路由，
+  既有 `deepseek` 模型前缀仍默认路由 DeepSeek 官方供应商。
+- 配置：`llm.china_mobile.api_key`、`llm.china_mobile.base_url`，均可在后台快速配置。
+- 出口模型 ID：`DeepSeek-V4.1-Flash-1017`（官方标准名）。官方声明 `model` 参数
+  “仅支持标准模型名称，使用非法或自定义名称将导致请求失败”。需求最初写作
+  `deepseek-v4.1Flash-1017`，2026-12-19 经确认改为官方标准名；实测原写法返回
+  `400 model_not_found`，模型名严格匹配。若账号购买的是
+  TPM 预留 / 模型单元 MU，需改用控制台【订购模型管理】给出的专属模型 code。
+- 默认 Base URL：`https://vip.moma.cmecloud.cn/v1`。官方模型表中 1017 这一行的
+  调用地址与其余模型的呼和浩特资源池（`zhenze-huhehaote.cmecloud.cn`）不同，
+  价格表中该模型标注为“企业版”。实测三个官方网关（vip / zhenze-huhehaote /
+  moma.cmecloud.cn）用有效 Key 都能调到该模型。实际以控制台
+  【模型广场 → 模型卡片 → API调用】弹窗给出的地址去掉 `chat/completions` 为准。
+- 模型形态：官方标注为多模态模型（上下文 1M、最大输出 384K），支持图片输入，与
+  `deepseek-v4-flash` 行 `supports_vl=1` 的 VL 场景口径一致；默认限流 1000 万 TPM、300 RPM。
+- 思考开关：请求携带 `extra_body.chat_template_kwargs.enable_thinking`，开启和关闭
+  分别传 `true` / `false`。实测 1017 忽略该参数：传 `false` 时仍返回
+  `reasoning_content`，不报错（官方也只在 `deepseek-v3.1` 下说明该参数）。即该模型
+  始终思考，关闭开关不省 token，思考 token 按输出计费。
+- `reasoning_content`：官方说明仅 r1-distill-qwen 系列返回，但 1017 实测会返回。
+
+### 计费（官方刊例价，峰谷两档）
+
+高峰时段为北京时间周一至周五 9:00–12:00、14:00–18:00，其余时段及周末为空闲，
+与 `PeakValleyBillingConstants` 的窗口一致，因此和 DeepSeek 官方一样建
+`peak` / `off_peak` 两档，由 `no_188_20261218_add_china_mobile_deepseek.py` 写入。
+单价单位为元/百万 token：
+
+| 时段 | 输入 | 输出 | 缓存命中 | 阈值（输入 / 输出 / 缓存） |
+| --- | ---: | ---: | ---: | --- |
+| 高峰 `peak` | 2 | 8 | 0.04 | 20000 / 5000 / 1000000 |
+| 空闲 `off_peak` | 1 | 4 | 0.02 | 40000 / 10000 / 2000000 |
+
+已知偏差：中国移动把法定节假日全天算作空闲，项目的峰谷判定只区分周末、不含节假日，
+节假日落在工作日的时段会按高峰档扣费。
+
+### 数据迁移
+
+`no_188_20261218_add_china_mobile_deepseek.py` 新增 `china_mobile` 供应商及
+`vendor_model` 峰谷两档，共用现有模型记录，插入均幂等。
+
+「还原默认档位」同步登记于 `config/default_vendor_model_billing.py`。
+
+### 前端展示
+
+管理后台供应商卡片走 i18n（`provider_china_mobile_*`）；剧本创作模型选择器的供应商
+徽标与闭合态后缀取自 `web/js/script_writer.js` 的 `VENDOR_SHORT_LABELS`
+（`china_mobile` → “移动”），未登记时会回退显示原始 `vendor_name`，新增供应商时需
+同步该映射。
+
+### 线上实测结果（2026-12-19）
+
+配置密钥后，模型下拉框才会显示 `deepseek-v4-flash` 的中国移动条目。以下结论来自
+本机 13008 的真实请求（PM Agent 链路和直连网关各一组）：
+
+- 工具调用：带 13 个 `tools` 的请求正常返回 `tool_calls`。官方能力表未列入
+  V4.1-Flash 系列，但实际可用。
+- 思考开关：见上，参数被忽略、不报错。
+- `usage`：返回 `prompt_tokens_details.cached_tokens`、
+  `completion_tokens_details.reasoning_tokens`、`prompt_cache_hit_tokens` /
+  `prompt_cache_miss_tokens`。`token_log` 记到了 `cache_read=9600`，扣费按调用时的
+  空闲档阈值（40000 / 10000 / 2000000）计算，未命中输入 = 输入 − 缓存读取。
+- 错误格式：Key 无效返回
+  `401 {"error": {"code": "401", "message": "token expired or incorrect"}}`；
+  模型名不存在返回 `400 model_not_found`。
+
 ## 关联
 
 - 代码：`llm/openai_deepseek.py` `_MODEL_NAME_MAP`、`llm/volcengine_openai_client.py` `_MODEL_NAME_MAP`
+- 中国移动：`llm/openai_china_mobile.py`、`tests/llm/test_china_mobile_client.py`、
+  `web/tests/admin_china_mobile_quick_config.test.js`、
+  `web/tests/script_writer_china_mobile_vendor_label.test.js`
 - 测试：`tests/script_writer_core/test_vision_model_registration.py::test_deepseek_client_maps_vision_model`
 - 测试：`tests/llm/test_volcengine_humanize_error.py`（映射同步 + 404 翻译）
 - 后续事故：2026-10-26 方舟下线 doubao lite 260215 快照致
