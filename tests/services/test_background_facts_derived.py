@@ -4,11 +4,31 @@ storyboard_spatial_prompt_plan.md P3：3D 镜生图/视频 prompt 的空间层 1
 来自本段——「入画大件包围盒中心」「角色身后背景物」「机位身后清单」必须
 可由 makeStage/setCamera 确定性复算。
 """
+import pytest
+
 from services.storyboard_spatial.three_composition import (
     build_background_facts,
     background_segment_text,
 )
 from services.storyboard_spatial.three_framing import parse_three_code
+
+
+@pytest.fixture(autouse=True)
+def _register_enterprise_spatial_provider(monkeypatch):
+    """camera_yaw_deg 等几何函数经商业 Provider 门面委托：本文件统一注册
+    真实 Provider 并放行许可证 gate（本地无许可证）。"""
+    import enterprise.services.license.runtime as license_runtime_module
+
+    monkeypatch.setattr(license_runtime_module, "require_commercial_license", lambda: None)
+    monkeypatch.setattr(license_runtime_module, "is_commercial_license_allowed", lambda: True)
+    from services.storyboard_spatial.commercial_provider import (
+        EnterpriseStoryboardSpatialProvider,
+    )
+    from services.storyboard_spatial import provider as spatial_provider_module
+
+    monkeypatch.setattr(
+        spatial_provider_module, "_provider", EnterpriseStoryboardSpatialProvider()
+    )
 
 
 SHOT_CODE = "setCamera(0, 1.6, 4, 0, 1.2, 0, 45);"
@@ -86,4 +106,46 @@ def test_segment_text_empty_facts_returns_empty_string():
 def test_segment_text_contains_in_frame_zone():
     facts = {"in_frame_blocks": [{"name": "后墙", "zone": "画面中央"}]}
     text = background_segment_text(facts)
+    assert "后墙在画面中央" in text
+
+
+# ---------------------------------------------------------------------------
+# 锚点权威（GLB 唯一权威 §30）：anchors 参数 > 链码 setAnchor 回退
+# ---------------------------------------------------------------------------
+
+# 反打锚点：与本镜机位（eye z=+4 → 朝 -Z）朝向相反（+Z）
+_REVERSE_ANCHORS = {
+    "default": {
+        "eye": {"x": 0.0, "y": 1.6, "z": -4.0},
+        "target": {"x": 0.0, "y": 1.2, "z": 0.0},
+        "fov": 45,
+    },
+    "opposite": None,
+}
+
+
+def test_segment_text_anchor_json_authority_for_glb_scene():
+    """GLB 场景：链码无 setAnchor，偏转角由调用方传入的 anchors
+    （location.anchor_json 优先，resolve_location_anchors 口径）判定。"""
+    facts = {"in_frame_blocks": [{"name": "后墙", "zone": "画面中央"}]}
+    text = background_segment_text(
+        facts, camera=_camera(), chain_codes=[], anchors=_REVERSE_ANCHORS)
+    assert "反打" in text
+
+
+def test_segment_text_fallback_extracts_anchor_from_chain_codes():
+    """迁移期口径（零回归）：未传 anchors 时回退链码 setAnchor 行提取。"""
+    facts = {"in_frame_blocks": [{"name": "后墙", "zone": "画面中央"}]}
+    chain = WORLD_CODE + (
+        "\nsetAnchor('default', 0, 1.6, -4, 0, 1.2, 0, 45);\n" + SHOT_CODE)
+    text = background_segment_text(facts, camera=_camera(), chain_codes=[chain])
+    assert "反打" in text
+
+
+def test_segment_text_dirty_anchor_falls_back_without_yaw_note():
+    """脏 anchors fail-open：不注偏转角，其余事实段照常。"""
+    facts = {"in_frame_blocks": [{"name": "后墙", "zone": "画面中央"}]}
+    text = background_segment_text(
+        facts, camera=_camera(), chain_codes=[], anchors={"default": "junk"})
+    assert "偏转" not in text
     assert "后墙在画面中央" in text

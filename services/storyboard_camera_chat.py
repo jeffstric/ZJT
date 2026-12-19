@@ -37,8 +37,8 @@ from config.constant import (
 )
 from services.storyboard_spatial.compass import (
     COMPASS_PROMPT_NOTE,
-    compass_name,
     describe_camera,
+    facing_compass_name,
 )
 from llm.llm_client_factory import get_llm_client
 
@@ -110,7 +110,7 @@ def build_camera_chat_messages(
             kind = str(entity.get("kind") or "actor")
             facing = entity.get("facing")
             facing_note = (
-                f" 朝向{facing}°({compass_name(facing)})"
+                f" 朝向{facing}°({facing_compass_name(facing)})"
                 if isinstance(facing, (int, float)) else ""
             )
             obj_lines.append(

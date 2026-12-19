@@ -1,7 +1,9 @@
-/* 剧本工作台：场景（location）级 3D 空间查看/编辑器
+/* 剧本工作台：场景（location）级 3D 空间面板 = 网页版编辑器宿主（§30）
    弹窗 DOM 由 web/js/storyboard/location_world_editor.js 动态构建，
    样式统一放这里（不写内联，降低 HTML/JS 体积）。
-   入口行（.lwe-entry）在 script_writer.html 的「查看场景」「编辑场景」里。 */
+   入口行（.lwe-entry）在 script_writer.html 的「查看场景」「编辑场景」里。
+   主体是 iframe（/editor.html 网页版简易 Blender）：世界代码文本域 / 重放
+   画布 / 对话坞 / 工具条样式已随彻底替换移除。 */
 
 /* ---------- 入口行（查看弹窗 / 编辑表单） ---------- */
 
@@ -24,7 +26,7 @@
 
 /* ---------- 弹窗骨架 ---------- */
 
-/* 通用 .modal-dialog 上限 700px；3D 画布需要更宽 */
+/* 通用 .modal-dialog 上限 700px；3D 编辑器需要更宽 */
 .modal-dialog.lwe-dialog {
     width: min(1080px, 94vw);
     max-width: 1080px;
@@ -50,93 +52,27 @@
     padding: 12px 16px 16px;
 }
 
-/* ---------- 3D 画布区 ---------- */
+/* ---------- 3D 编辑器画布区（iframe 主画布） ---------- */
 
 .lwe-canvas-wrap {
     position: relative;
-    height: 52vh;
-    min-height: 320px;
+    height: 62vh;
+    min-height: 360px;
     border-radius: 8px;
     overflow: hidden;
     background: #101826;
-    cursor: grab;
 }
 
-.lwe-canvas-wrap.is-dragging {
-    cursor: grabbing;
-}
-
-.lwe-canvas-wrap.is-over-anchor {
-    cursor: pointer;
-}
-
-.lwe-canvas {
+/* 编辑器 iframe：铺满画布区，无边框（同源 postMessage 握手，见 editor.html） */
+.lwe-editor-frame {
     display: block;
     width: 100%;
     height: 100%;
+    border: none;
+    background: #101826;
 }
 
-.lwe-legend {
-    position: absolute;
-    left: 10px;
-    top: 10px;
-    /* 右侧留出方位球的位置（10 + 76 + 10），长文案在罗盘前折行而不是压到它下面 */
-    max-width: calc(100% - 116px);
-    padding: 6px 10px;
-    border-radius: 6px;
-    background: rgba(16, 24, 38, 0.72);
-    color: #cbd5e1;
-    font-size: 12px;
-    line-height: 1.6;
-    pointer-events: none;
-}
-
-/* 空间方位球（右上角）：圆环只是定位锚和描边，方位轴由 WebGL 叠加渲染
-   （three_compass_overlay.js，北=+Z、东=+X、上=+Y，随视角旋转）；
-   口径与分镜 3D 预览的 .spatial3d-compass 一致 */
-.lwe-compass {
-    position: absolute;
-    right: 10px;
-    top: 10px;
-    z-index: 4;
-    width: 76px;
-    height: 76px;
-    border-radius: 50%;
-    background: transparent;
-    border: 1px solid rgba(148, 163, 184, 0.45);
-    box-shadow: 0 1px 5px rgba(15, 23, 42, 0.14);
-    pointer-events: auto;
-    user-select: none;
-}
-
-.lwe-warnings {
-    position: absolute;
-    left: 10px;
-    right: 10px;
-    bottom: 10px;
-    max-height: 88px;
-    overflow: hidden;
-    color: #fcd34d;
-    font-size: 12px;
-    line-height: 1.6;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
-    pointer-events: none;
-}
-
-.lwe-warnings:empty {
-    display: none;
-}
-
-.lwe-warnings .is-error {
-    color: #fca5a5;
-}
-
-/* 说明性消息（入口候选、锚点来源、生成摘要）：灰色，不是告警 */
-.lwe-warnings .is-info {
-    color: #cbd5e1;
-}
-
-/* 画布居中浮层：加载中 / 暂无 3D 空间 / 加载失败 */
+/* 画布居中浮层：加载中 / 加载失败 / 未入库 */
 .lwe-state {
     position: absolute;
     left: 50%;
@@ -172,118 +108,11 @@
     color: #fca5a5;
 }
 
-/* 按默认图生成中 */
 .lwe-state.is-loading .lwe-state-title::before {
     content: '⏳ ';
 }
 
-/* ---------- 世界代码 ---------- */
-
-.lwe-code-details {
-    margin-top: 10px;
-}
-
-.lwe-code-details > summary {
-    color: var(--text-secondary, #64748b);
-    font-size: 13px;
-    cursor: pointer;
-}
-
-.lwe-code {
-    display: block;
-    width: 100%;
-    height: 180px;
-    margin-top: 8px;
-    padding: 8px;
-    border: 1px solid #334155;
-    border-radius: 6px;
-    background: #0b1220;
-    color: #e2e8f0;
-    font-family: Consolas, Menlo, monospace;
-    font-size: 12px;
-    line-height: 1.5;
-    resize: vertical;
-}
-
-.lwe-code[readonly] {
-    opacity: 0.85;
-}
-
-/* ---------- 二次确认条（删除 / 放弃未保存修改） ---------- */
-
-.lwe-confirm {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-top: 10px;
-    padding: 10px 12px;
-    border: 1px solid #fed7aa;
-    border-radius: 8px;
-    background: #fff7ed;
-    color: #9a3412;
-    font-size: 13px;
-}
-
-.lwe-confirm[hidden] {
-    display: none;
-}
-
-.lwe-confirm-text {
-    flex: 1;
-    min-width: 0;
-    line-height: 1.6;
-}
-
-/* ---------- 工具栏与状态行 ---------- */
-
-.lwe-toolbar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 10px;
-    flex-wrap: wrap;
-}
-
-.lwe-toolbar-spacer {
-    flex: 1;
-}
-
-.lwe-toolbar .btn[hidden] {
-    display: none;
-}
-
-.lwe-toolbar .btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-    transform: none;
-    box-shadow: none;
-}
-
-.lwe-btn-danger {
-    border: 1px solid #fecaca;
-    background: #fef2f2;
-    color: var(--error-color, #ef4444);
-}
-
-.lwe-btn-danger:hover {
-    background: #fee2e2;
-}
-
-.lwe-btn-danger.is-armed {
-    background: var(--error-color, #ef4444);
-    color: #fff;
-}
-
-/* 根据默认图生成：场景还没有 3D 空间时的主动作，用主按钮渐变 */
-.lwe-btn-generate {
-    background: var(--primary-gradient, linear-gradient(135deg, #8b5cf6 0%, #6366f1 100%));
-    color: #fff;
-}
-
-.lwe-btn-generate:hover:not(:disabled) {
-    transform: translateY(-1px);
-    box-shadow: var(--shadow-md);
-}
+/* ---------- 状态行与说明 ---------- */
 
 .lwe-status {
     margin-top: 8px;
@@ -306,116 +135,6 @@
 
 .lwe-status.is-warning {
     color: var(--warning-color, #f59e0b);
-}
-
-/* ---------- 对话调整布景 ---------- */
-
-.lwe-chat {
-    margin-top: 10px;
-    padding: 10px 12px;
-    border: 1px solid var(--border-color, #e2e8f0);
-    border-radius: 8px;
-    background: var(--bg-secondary, #f8fafc);
-}
-
-.lwe-chat[hidden] {
-    display: none;
-}
-
-.lwe-chat-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-
-.lwe-chat-title {
-    flex: 1;
-    color: var(--text-primary, #1e293b);
-    font-size: 13px;
-    font-weight: 600;
-}
-
-.lwe-chat-undo[hidden] {
-    display: none;
-}
-
-.lwe-chat-messages {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    max-height: 168px;
-    margin-top: 8px;
-    overflow-y: auto;
-}
-
-.lwe-chat-messages[hidden] {
-    display: none;
-}
-
-.lwe-chat-msg {
-    display: flex;
-}
-
-.lwe-chat-msg.is-user {
-    justify-content: flex-end;
-}
-
-.lwe-chat-bubble {
-    max-width: 84%;
-    padding: 6px 10px;
-    border-radius: 10px;
-    font-size: 12px;
-    line-height: 1.65;
-    white-space: pre-wrap;
-    word-break: break-word;
-}
-
-.lwe-chat-msg.is-user .lwe-chat-bubble {
-    border-bottom-right-radius: 2px;
-    background: var(--primary-color, #6366f1);
-    color: #fff;
-}
-
-.lwe-chat-msg.is-assistant .lwe-chat-bubble {
-    border: 1px solid var(--border-color, #e2e8f0);
-    border-bottom-left-radius: 2px;
-    background: #fff;
-    color: var(--text-primary, #334155);
-}
-
-.lwe-chat-input-row {
-    display: flex;
-    align-items: flex-end;
-    gap: 8px;
-    margin-top: 8px;
-}
-
-.lwe-chat-input {
-    flex: 1;
-    min-width: 0;
-    height: 38px;
-    max-height: 96px;
-    padding: 8px 10px;
-    border: 1px solid #cbd5e1;
-    border-radius: 8px;
-    background: #fff;
-    color: var(--text-primary, #1e293b);
-    font-family: inherit;
-    font-size: 13px;
-    line-height: 1.5;
-    resize: vertical;
-}
-
-.lwe-chat-input:disabled {
-    background: #f1f5f9;
-    cursor: not-allowed;
-}
-
-.lwe-chat-hint {
-    margin: 6px 0 0;
-    color: var(--text-muted, #94a3b8);
-    font-size: 11px;
-    line-height: 1.6;
 }
 
 .lwe-note {

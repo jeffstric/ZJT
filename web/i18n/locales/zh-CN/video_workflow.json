@@ -768,6 +768,7 @@
   "director_stage_from_sb_blocks": "已迁移角色站位、机位与 {n} 个场景体块（只读展示）",
   "director_stage_from_sb_world_only": "该分镜暂无分镜级 3D 代码，已载入场景布景；人偶与机位可在导演台手动摆放",
   "director_stage_from_sb_implicit_create": "{n} 处角色/道具未在 3D 代码中 makeActor/makeProp，已按移动位置补建",
+  "director_stage_from_sb_env": "已迁移 GLB 环境「{name}」（Blender 真实房间）",
   "director_stage_from_sb_empty_shot": "机位视野内无角色，镜头预览为空景；可拖拽机位方块或点预设机位调整",
   "director_stage_export_hint": "在导演台中「导出快照」会自动生成图片节点",
   "director_stage_puppets_zero": "人偶 ×0",

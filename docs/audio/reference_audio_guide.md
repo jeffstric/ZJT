@@ -63,7 +63,7 @@
 | `runninghub` | `RUNNINGHUB_AUDIO` | RunningHub AI App，占 RunningHub 槽位；仅作应急回退，不再默认使用 |
 
 - 两个通道的参数语义一致：音色描述 `style_prompt` 原样作为 VoxCPM2 的 `control_instruction` 直传（与 RunningHub 工作流的「声音特征描述」是同名输入），**描述文本无需改造**
-- 默认 Key 由迁移 `no_182_20261217_seed_voxcpm_api_key` 种入 `system_config`（对已存在的每个 env 补齐，管理员改过的值不覆盖），代码也内置同一默认值兜底——开箱即用，无需任何配置；更换 Key 或切内网地址时在管理后台「快速配置 → 多媒体 → VoxCPM2 自托管语音合成」覆盖 `tts.voxcpm_api_url` / `tts.voxcpm_api_key` / 通道下拉即可，保存后热生效
+- 默认 Key 由迁移 `no_183_20261217_seed_voxcpm_api_key` 种入 `system_config`（对已存在的每个 env 补齐，管理员改过的值不覆盖），代码也内置同一默认值兜底——开箱即用，无需任何配置；更换 Key 或切内网地址时在管理后台「快速配置 → 多媒体 → VoxCPM2 自托管语音合成」覆盖 `tts.voxcpm_api_url` / `tts.voxcpm_api_key` / 通道下拉即可，保存后热生效
 - VoxCPM2 是同步流式接口：提交阶段完成生成并落盘到 `upload/character/voice/vox_voice_*.mp3`，响应回显的实际种子（`X-Seed`）存进任务 `result_data`（同描述 + 同 seed 再生成即同一音色）；服务重启后约 60~70 秒的冷启动期返回 503，任务留在重试队列按 30s/60s/120s/300s 退避重试
 - 回退演练：把 `tts.reference_audio_provider` 改成 `runninghub`（需已配 `runninghub.api_key`）即走旧通道，存量 `implementation=1` 的任务继续由旧驱动处理
 

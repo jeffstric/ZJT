@@ -4,7 +4,10 @@
  * 独立小场景只画五根方位轴（北 / 东 / 南 / 西 / 上），叠加渲染在主画布上
  * 由宿主提供的定位元素处；叠加相机姿态与主视图同步（从注视点看向相机
  * 方向），拖拽 / 滚轮 / 对话改机位时实时跟转。方位口径与对话调整的罗盘
- * 约定一致（北=+Z、东=+X、上=+Y，见 services/storyboard_spatial/compass.py）。
+ * 约定一致（默认北=-Z、东=+X、上=+Y，见 services/storyboard_spatial/compass.py；
+ * 2026-12-18 起与 3D 场景世界元数据同口径）。宿主拿到场景自身的朝向元数据
+ * （GLB 墙节点名解析的北 / 东世界向量）时经 `basis` 传入或 `setBasis()` 更新，
+ * 方位轴按元数据重建；缺省回退默认轴向。
  *
  * 宿主（分镜 3D 预览、场景 3D 编辑器…）需要做的：
  * 1. 在主画布上方放一个定位元素，圆环底框由宿主的 CSS 提供；
@@ -17,14 +20,49 @@
  * alpha）的宿主传 `clearColor` / `clearAlpha` 指定该区域的底色。
  */
 
-// 红=北(+Z)、绿=东(+X)、灰=南/西、蓝=上(+Y)
-const AXES = [
-    { dir: [0, 0, 1], color: 0xe04b3a, label: '北', labelColor: '#e04b3a' },
-    { dir: [1, 0, 0], color: 0x34a46f, label: '东', labelColor: '#2c8a5d' },
-    { dir: [0, 0, -1], color: 0x7c8aa0, label: '南', labelColor: '#7c8aa0' },
-    { dir: [-1, 0, 0], color: 0x7c8aa0, label: '西', labelColor: '#7c8aa0' },
-    { dir: [0, 1, 0], color: 0x4f8ef7, label: '上', labelColor: '#4f8ef7' },
-];
+// 默认轴向（世界 XZ 平面单位向量）：北=-Z、东=+X
+export const COMPASS_DEFAULT_NORTH = [0, -1];
+export const COMPASS_DEFAULT_EAST = [1, 0];
+
+/** XZ 单位向量归一：缺失 / 非数组 / 零向量返回 null。 */
+function unitXZ(vector) {
+    if (!Array.isArray(vector) || vector.length < 2) return null;
+    const x = Number(vector[0]);
+    const z = Number(vector[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
+    const norm = Math.hypot(x, z);
+    if (norm < 1e-6) return null;
+    return [x / norm, z / norm];
+}
+
+/** 场景朝向元数据 → 归一后的 {north, east}；任一侧非法整体回退默认轴向。 */
+function normalizeBasis(basis) {
+    const north = unitXZ(basis && basis.north);
+    const east = unitXZ(basis && basis.east);
+    if (!north || !east) {
+        return { north: COMPASS_DEFAULT_NORTH, east: COMPASS_DEFAULT_EAST };
+    }
+    return { north, east };
+}
+
+/** 五根方位轴：红=北、绿=东、灰=南/西、蓝=上(+Y)，水平轴向取 basis。 */
+function axesForBasis(basis) {
+    const { north, east } = normalizeBasis(basis);
+    return [
+        { dir: [north[0], 0, north[1]], color: 0xe04b3a, label: '北', labelColor: '#e04b3a' },
+        { dir: [east[0], 0, east[1]], color: 0x34a46f, label: '东', labelColor: '#2c8a5d' },
+        { dir: [-north[0], 0, -north[1]], color: 0x7c8aa0, label: '南', labelColor: '#7c8aa0' },
+        { dir: [-east[0], 0, -east[1]], color: 0x7c8aa0, label: '西', labelColor: '#7c8aa0' },
+        { dir: [0, 1, 0], color: 0x4f8ef7, label: '上', labelColor: '#4f8ef7' },
+    ];
+}
+
+/** 轴向是否变化的比较键（归一后保留 6 位小数，忽略浮点抖动）。 */
+function basisKey(basis) {
+    const { north, east } = normalizeBasis(basis);
+    return [north[0], north[1], east[0], east[1]]
+        .map((value) => value.toFixed(6)).join(',');
+}
 
 /**
  * 创建方位球叠加层。
@@ -36,13 +74,16 @@ const AXES = [
  * @param {HTMLElement} options.anchor 罗盘定位元素（圆环底框）
  * @param {number} [options.clearColor=0x000000] 罗盘区域底色
  * @param {number} [options.clearAlpha=0] 罗盘区域底色透明度
- * @returns {{ render: Function, dispose: Function }}
+ * @param {{north:[number,number], east:[number,number]}} [options.basis] 场景朝向
+ *        元数据（北 / 东的世界 XZ 单位向量）；缺省回退默认轴向
+ * @returns {{ render: Function, dispose: Function, setBasis: Function }}
  */
 export function createCompassOverlay({
-    THREE, renderer, viewport, anchor, clearColor = 0x000000, clearAlpha = 0,
+    THREE, renderer, viewport, anchor, clearColor = 0x000000, clearAlpha = 0, basis = null,
 }) {
     let scene = null;
     let camera = null;
+    let currentBasis = normalizeBasis(basis);
 
     /** 字标：画进小 canvas 再做成 Sprite，始终正对叠加相机。 */
     function makeLabel(text, color) {
@@ -69,7 +110,7 @@ export function createCompassOverlay({
         scene = new THREE.Scene();
         camera = new THREE.OrthographicCamera(-1.75, 1.75, 1.75, -1.75, 0.1, 10);
         const up = new THREE.Vector3(0, 1, 0);
-        for (const { dir, color, label, labelColor } of AXES) {
+        for (const { dir, color, label, labelColor } of axesForBasis(currentBasis)) {
             const v = new THREE.Vector3(dir[0], dir[1], dir[2]);
             scene.add(new THREE.Line(
                 new THREE.BufferGeometry().setFromPoints([
@@ -151,5 +192,21 @@ export function createCompassOverlay({
         camera = null;
     }
 
-    return { render, dispose };
+    /**
+     * 更新场景朝向元数据（宿主在 GLB 环境加载完成后调用）。轴向没变则不动
+     * （不重建场景）；变了则释放旧场景，下一次 render 按新轴向重建。
+     *
+     * @param {{north:[number,number], east:[number,number]}} basis 北 / 东的
+     *        世界 XZ 单位向量；null 回退默认轴向
+     * @returns {boolean} 轴向是否发生变化
+     */
+    function setBasis(basis) {
+        const next = normalizeBasis(basis);
+        if (basisKey(next) === basisKey(currentBasis)) return false;
+        currentBasis = next;
+        dispose();
+        return true;
+    }
+
+    return { render, dispose, setBasis };
 }

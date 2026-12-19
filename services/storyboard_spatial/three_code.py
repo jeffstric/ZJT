@@ -50,12 +50,17 @@ CAMERA_MARKERS = (
     "camera.position.set",
     "camera.position.copy",
 )
-# 序列首镜必须出现的构建类调用（startScene 之外至少一种）
+# 序列首镜必须出现的构建类调用（startScene 之外至少一种）。
+# loadEnv( 计入：绑定现成 GLB 环境的场景首镜 = startScene + loadEnv +
+# makeActor + setCamera，房间由 GLB 承载、无 makeStage 布景行。
+# 注意 WORLD_BUILD_MARKERS 不含 loadEnv——环境加载留在分镜链（legacy 全链
+# 重放天然保留），不上提进 location 布景世界。
 SCENE_BUILD_MARKERS = (
     "makeActor(",
     "makeProp(",
     "makeStage(",
     "addGround(",
+    "loadEnv(",
 )
 
 # 场景级 3D 空间：布景世界/段内增量的调用分类（两端同口径，见模块 docstring）
@@ -208,6 +213,63 @@ def is_sequence_start_code(code: str) -> bool:
     return SCENE_START_MARKER in (code or "")
 
 
+# GLB 环境加载调用（spatial_3d_preview_design.md §29）：GLB 绑定场景的房间
+# 环境唯一由序列首镜的 loadEnv('<url>') 承载（世界代码已停读写，§30）。
+LOAD_ENV_MARKER = "loadEnv("
+
+_START_SCENE_CALL_RE = re.compile(r"startScene\s*\([^)]*\)\s*;")
+
+
+def ensure_glb_load_env(code: Any, glb_url: Any, is_seq_start: bool = True) -> str:
+    """GLB 场景序列首镜代码缺 loadEnv 时的确定性注入（不适用返回原代码）。
+
+    背景（2026-12-17 画布导演台「再次打开没有场景建模」）：GLB 绑定场景的
+    房间环境只能由 three_scene_code 序列首镜的 loadEnv 承载——拆分 LLM 漏写
+    （段首写成纯增量）时，故事板预览/导演台重放都拿不到 GLB 环境，导演台
+    environment=null、场景建模缺失。LLM 产出不可靠，读取侧逐处注入不可维护，
+    故在代码离开生成侧的每个边界（补建/重新生成落库前、故事板→画布转换、
+    增量同步包组装）统一做确定性补齐；与 api/storyboard._build_spatial_scene_preview
+    的响应侧注入同口径。
+
+    注入位置：startScene 语句之后（契约顺序 startScene → loadEnv）；无
+    startScene 时代码首部。续镜（is_seq_start=False）环境由段首 loadEnv 承载
+    重放继承，禁止注入（否则 GLB 房间内双重加载）。glb_url 空/代码空/已有
+    loadEnv 一律原样返回（fail-open）。
+    """
+    text = normalize_three_scene_code(code)
+    url = str(glb_url or "").strip()
+    if not url or not text or not is_seq_start:
+        return text
+    if LOAD_ENV_MARKER in text:
+        return text
+    stmt = f"loadEnv('{url}');"
+    match = _START_SCENE_CALL_RE.search(text)
+    if match:
+        return text[: match.end()] + "\n" + stmt + text[match.end():]
+    return stmt + "\n" + text
+
+
+# loadEnv 里的 http(s) URL 实参（注册表场景名等非 URL 实参不动）
+_LOAD_ENV_URL_RE = re.compile(r"(loadEnv\(\s*)(['\"])(https?://[^'\"]*)\2")
+
+
+def refresh_load_env_urls(code: Any, glb_url: Any) -> str:
+    """把代码里 loadEnv 烤死的 http(s) URL 确定性对齐到当前绑定 glb_url。
+
+    背景（2026-12-18 故事板8 分镜2 椅子位置不更新）：生成时把 GLB URL 烤进
+    three_scene_code；编辑器保存后 location.glb_url 换新随机名，存量代码里的
+    旧 URL 过期——链式重放回退段首取环境，仍按旧房间渲染。GLB 唯一权威（§30）：
+    读取侧（预览响应组装）与生成落库侧统一把 loadEnv 的 URL 实参替换为当前
+    绑定；非 URL 实参（注册表场景名）保持原样。glb_url 空/无 loadEnv 原样返回。
+    """
+    text = str(code or "")
+    url = str(glb_url or "").strip()
+    if not url or not text or LOAD_ENV_MARKER not in text:
+        return text
+    return _LOAD_ENV_URL_RE.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}{url}{m.group(2)}", text)
+
+
 def _has_camera(code: str) -> bool:
     return any(marker in code for marker in CAMERA_MARKERS)
 
@@ -330,23 +392,33 @@ def audit_three_scene_codes_for_shots(
     shots: List[Dict[str, Any]],
     *,
     first_shot_starts_sequence: bool = True,
+    segment_starts: Optional[Sequence[bool]] = None,
 ) -> List[Dict[str, Any]]:
     """按镜头顺序校验整段 three.js 代码链（序列起点自动识别）。
 
     first_shot_starts_sequence：段首镜是否必须以 startScene 自建序列
     （独立段/上游无代码时为 True；继承段且上游带代码时为 False）。
+    segment_starts：逐镜 location 段首判定（location_segment_starts 输出，
+    与读侧 _build_location_segment_map 同口径）。给定后，段首镜即使有上游
+    代码播种也按空间序列首镜审计——场景切换后的第一镜必须 startScene
+    （GLB 场景再加 loadEnv）自建序列，纯增量没有房间基座（2026-12-17
+    故事板3 分镜3：楼道段首镜写成纯增量，预览把走廊角色渲进配电房外）。
     """
     diagnostics: List[Dict[str, Any]] = []
     previous_code = ""
     pending_sequence_start = bool(first_shot_starts_sequence)
+    starts = list(segment_starts or [])
     for index, shot in enumerate(shots or []):
         if not isinstance(shot, dict):
             continue
         code = normalize_three_scene_code(shot.get("three_scene_code"))
         shot_ref = str(shot.get("shot_id") or shot.get("id") or f"shot_{index + 1}")
+        is_seq_start = pending_sequence_start or (
+            index < len(starts) and bool(starts[index])
+        )
         issues = audit_three_scene_code(
             code,
-            is_first_shot=pending_sequence_start,
+            is_first_shot=is_seq_start,
             previous_code=previous_code or None,
         )
         for issue in issues:
@@ -999,18 +1071,22 @@ def audit_world_code(world_code: Any) -> List[Dict[str, Any]]:
 
 
 def cleared_world_fields() -> Dict[str, Any]:
-    """场景「无 3D 空间」的落库字段集（删除 3D 空间 / 世界代码清空时写回）。
+    """场景「无 3D 空间」的落库字段集（删除 3D 空间时写回）。
 
-    three_scene_code / three_scene_code_initial / entrances 三者同源同版本：
-    世界由拆分落库「空则上提」一次性写入（decompose_parsed_three_codes），
-    删除必须整体回到 NULL，只清 three_scene_code 会留两处残留——
-    旧初始副本占住「初始副本仅首次写入」判定，下次保存世界后「返回初始」
-    会恢复出已删除的旧世界；旧门位登记让对面图生成读到已删除世界的门。
+    GLB 唯一权威（§30）：glb_url / anchor_json 是 3D 空间的现行权威，
+    删除即解绑（网页编辑器重新保存可再绑定）。
+
+    three_scene_code / three_scene_code_initial / entrances 是退役中的
+    体块世界三件套（保留列，全链路停读写）：删除时一并清回 NULL，避免
+    旧初始副本占住「初始副本仅首次写入」判定、旧门位登记让对面图生成
+    读到已删除世界的门。
 
     不含 reference_yaw / reference_images：朝向基准与参考图是场景照片资产，
-    新世界上提后 reference_yaw 按 default 锚点自愈（差值超 1° 即改写）。
+    新空间绑定后 reference_yaw 按 default 锚点自愈（差值超 1° 即改写）。
     """
     return {
+        "glb_url": None,
+        "anchor_json": None,
         "three_scene_code": None,
         "three_scene_code_initial": None,
         "entrances": None,
@@ -1304,6 +1380,117 @@ def _clamp_to_bounds(x: float, z: float, bounds: Dict[str, float]) -> Tuple[floa
         min(max(x, bounds["min_x"]), bounds["max_x"]),
         min(max(z, bounds["min_z"]), bounds["max_z"]),
     )
+
+
+# 站位钳制守卫（2026-12-17 故事板3 分镜3「人物跑到场景外」防复发）：
+# makeActor/moveActor/makeProp/moveProp 是仅有的写 XZ 站位的 API；setCamera
+# 机位归景别/越轴守卫管，不进钳制。margin = 包围盒内收量（贴墙不嵌墙，与
+# 站位间距规则的 0.35m 半宽同精神，略保守）。
+_POSITION_CLAMP_MARGIN = 0.3
+_POSITION_CLAMP_APIS = ("makeActor", "moveActor", "makeProp", "moveProp")
+_POSITION_CLAMP_RE = re.compile(
+    r"(?<![A-Za-z0-9_$])(makeActor|moveActor|makeProp|moveProp)\s*\("
+)
+
+
+def _format_coord(value: float) -> str:
+    """坐标格式化：最多 3 位小数、去尾零；-0 归一为 0。"""
+    if abs(value) < 1e-9:
+        return "0"
+    text = f"{value:.3f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _effective_clamp_bounds(bounds: Dict[str, float], margin: float) -> Dict[str, float]:
+    """包围盒按 margin 内收；房间过小（内收后区间反转）退化为中线点。
+
+    退化保证 clamp 区间恒 valid（min<=max），不把站位甩到反转区间端点。
+    """
+    min_x = float(bounds["min_x"]) + margin
+    max_x = float(bounds["max_x"]) - margin
+    min_z = float(bounds["min_z"]) + margin
+    max_z = float(bounds["max_z"]) - margin
+    if min_x > max_x:
+        mid = (float(bounds["min_x"]) + float(bounds["max_x"])) / 2
+        min_x = max_x = mid
+    if min_z > max_z:
+        mid = (float(bounds["min_z"]) + float(bounds["max_z"])) / 2
+        min_z = max_z = mid
+    return {"min_x": min_x, "max_x": max_x, "min_z": min_z, "max_z": max_z}
+
+
+def clamp_three_scene_code_positions(
+    code: Any,
+    bounds: Optional[Dict[str, float]],
+    *,
+    margin: float = _POSITION_CLAMP_MARGIN,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """把 makeActor/moveActor/makeProp/moveProp 的 XZ 站位钳制进 bounds。
+
+    bounds 为房间 XZ 包围盒 {min_x,max_x,min_z,max_z}（world_bounds 或
+    spatial_json.room 口径，原点=地板中心）；None/空/脏数据原样返回
+    （fail-open，零回归）。只改写名字参数后的前两个数值参数（x, z），
+    options/facing/y/hold 等一律不动；解析失败的语句跳过（fail-open，
+    不丢字符——丢字符会让重放状态与旧链不等价）。
+
+    返回 (new_code, diagnostics)：每处被钳制的站位产生一条
+    three_code_position_clamped 告警（severity=warning，不阻断落库）。
+    确定性纯函数、幂等（钳制后再钳制无变化），零 LLM。
+    """
+    text = normalize_three_scene_code(code)
+    if not text or not bounds:
+        return text, []
+    try:
+        eff = _effective_clamp_bounds(bounds, margin)
+    except (TypeError, ValueError, KeyError):
+        return text, []
+    replacements: List[Tuple[int, int, str]] = []
+    diagnostics: List[Dict[str, Any]] = []
+    for match in _POSITION_CLAMP_RE.finditer(text):
+        api_name = match.group(1)
+        open_index = match.end() - 1
+        close_index = _matching_paren(text, open_index)
+        if close_index is None:
+            continue
+        args_text = text[open_index + 1: close_index]
+        name_match = _STRING_ARG_RE.search(args_text)
+        if not name_match:
+            continue
+        rest = args_text[name_match.end():]
+        rest_offset = open_index + 1 + name_match.end()
+        nums = list(NUM_RE.finditer(rest))
+        if len(nums) < 2:
+            continue
+        try:
+            x = float(nums[0].group())
+            z = float(nums[1].group())
+        except (TypeError, ValueError):
+            continue
+        nx, nz = _clamp_to_bounds(x, z, eff)
+        if abs(nx - x) < 1e-9 and abs(nz - z) < 1e-9:
+            continue
+        replacements.append((
+            rest_offset + nums[0].start(), rest_offset + nums[0].end(),
+            _format_coord(nx),
+        ))
+        replacements.append((
+            rest_offset + nums[1].start(), rest_offset + nums[1].end(),
+            _format_coord(nz),
+        ))
+        diagnostics.append({
+            "code": "three_code_position_clamped",
+            "severity": "warning",
+            "message": f"{api_name}({name_match.group(0)}) 站位 ({x:.2f}, {z:.2f}) "
+                       f"越出房间包围盒，已钳制到 ({nx:.2f}, {nz:.2f})",
+        })
+    if not replacements:
+        return text, []
+    # 从后往前替换，保持先前偏移有效（各调用语句的 span 互不重叠）
+    replacements.sort(key=lambda item: item[0], reverse=True)
+    new_text = text
+    for start, end, value in replacements:
+        new_text = new_text[:start] + value + new_text[end:]
+    return new_text, diagnostics
 
 
 def _yaw_deg(eye: Dict[str, float], target: Dict[str, float]) -> float:
@@ -1772,6 +1959,7 @@ __all__ = [
     "audit_world_code",
     "append_anchor_lines",
     "build_three_code_preview",
+    "clamp_three_scene_code_positions",
     "compose_chain",
     "derive_opposite_anchor",
     "extract_anchor_cameras",

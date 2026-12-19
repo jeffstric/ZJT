@@ -60,7 +60,8 @@ from .plate_chirality_check import (
     stamp_plate_chirality_meta,
 )
 from .scene_plate_job import _location_id, _prompt_dict
-from services.storyboard_spatial.three_code import extract_anchor_cameras, extract_last_set_camera, normalize_three_scene_code
+from .location_anchors import resolve_location_anchors
+from services.storyboard_spatial.three_code import extract_last_set_camera, normalize_three_scene_code
 
 
 logger = logging.getLogger(__name__)
@@ -110,13 +111,13 @@ def _init_reference_yaw(storyboard_id: int, location_id: int) -> Optional[float]
         location_row = LocationModel.get_by_id(int(location_id))
     except Exception:
         location_row = None
-    world_code = normalize_three_scene_code(getattr(location_row, "three_scene_code", None))
-    if world_code:
-        default_anchor = extract_anchor_cameras(world_code).get("default")
-        if default_anchor:
-            anchor_yaw = camera_yaw_deg(default_anchor["eye"], default_anchor["target"])
-            if anchor_yaw is not None:
-                return anchor_yaw
+    # 锚点权威（GLB 唯一权威 §30）：anchor_json 优先，迁移期回退世界码
+    # setAnchor（resolve_location_anchors 统一口径）。
+    default_anchor = resolve_location_anchors(location_row).get("default")
+    if default_anchor:
+        anchor_yaw = camera_yaw_deg(default_anchor["eye"], default_anchor["target"])
+        if anchor_yaw is not None:
+            return anchor_yaw
     for item in _storyboard_codes(storyboard_id):
         if item.get("location_id") != int(location_id):
             continue
@@ -139,12 +140,12 @@ def _photo_reference_yaw(location: Any, storyboard_id: int) -> Optional[float]:
     新机位会被算成另一个桶，对面机位反而落进 0°。锚点存在且与库存差值
     超过 1° 时改写库存。没有锚点时沿用已有值，再没有才按首镜机位初始化。
     """
-    world_code = normalize_three_scene_code(getattr(location, "three_scene_code", None))
+    # 锚点权威（GLB 唯一权威 §30）：anchor_json 优先，迁移期回退世界码
+    # setAnchor（resolve_location_anchors 统一口径）。
     anchor_yaw = None
-    if world_code:
-        default_anchor = extract_anchor_cameras(world_code).get("default")
-        if default_anchor:
-            anchor_yaw = camera_yaw_deg(default_anchor["eye"], default_anchor["target"])
+    default_anchor = resolve_location_anchors(location).get("default")
+    if default_anchor:
+        anchor_yaw = camera_yaw_deg(default_anchor["eye"], default_anchor["target"])
     stored = getattr(location, "reference_yaw", None)
     try:
         stored_value = float(stored) if stored is not None else None
@@ -315,15 +316,19 @@ def ensure_scene_plate_phase1(scene_id: int, ratio: str) -> Dict[str, Any]:
     # 不能用触发镜自己的机位：那一镜往往只剩道具增量，方位清单会变成
     # 「眼镜、领带、衬衫」，图像模型就照抄 0° 照片。没有锚点时回退触发镜。
     anchor_source = ""
-    world_code = normalize_three_scene_code(getattr(location, "three_scene_code", None))
-    opposite = extract_anchor_cameras(world_code).get("opposite") if world_code else None
+    # 锚点权威（GLB 唯一权威 §30）：anchor_json 优先，迁移期回退世界码
+    # setAnchor（resolve_location_anchors 统一口径）。
+    opposite = resolve_location_anchors(location).get("opposite")
     if opposite:
         camera = {
             "eye": opposite["eye"],
             "target": opposite["target"],
             "fov": opposite.get("fov") or 45.0,
         }
-        codes = [world_code]
+        # 方位清单重放世界码体块；纯 GLB 场景无世界码 → 空清单走
+        # not_needed（fail-open，GLB 场景的朝向图由前端鸟瞰通道承载）。
+        world_code = normalize_three_scene_code(getattr(location, "three_scene_code", None))
+        codes = [world_code] if world_code else []
         anchor_source = "opposite_anchor"
     lines = build_orientation_lines(
         codes, camera, stored_entrances=getattr(location, "entrances", None))

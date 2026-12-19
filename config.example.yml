@@ -381,7 +381,7 @@ tts:
   upload_url: "http://47.98.190.124/result_audio/"
   # 自托管 VoxCPM2：角色参考音频生成（文字音色设计），见 docs/audio/voxcpm2_reference_audio_migration_handoff.md
   voxcpm_api_url: "http://47.98.190.124:6010"  # 内网可达时改为 http://192.168.10.101:6010（免鉴权）
-  voxcpm_api_key: ""  # 留空用内置默认 Key（迁移 no_182 会种入 system_config）；更换 Key 时在管理后台覆盖
+  voxcpm_api_key: ""  # 留空用内置默认 Key（迁移 no_183 会种入 system_config）；更换 Key 时在管理后台覆盖
   reference_audio_provider: "voxcpm"  # 参考音频生成通道：voxcpm（自托管 VoxCPM2，缺省）/ runninghub（RunningHub 音频应用，应急回退）
 
 # 火山引擎（豆包语音）大模型语音合成 - 快速合成 + 音色库

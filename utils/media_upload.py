@@ -65,6 +65,8 @@ _MAGIC_CHECKS = {
     '.wav':  lambda b: len(b) >= 12 and b[:4] == b'RIFF' and b[8:12] == b'WAVE',
     '.ogg':  lambda b: b[:4] == b'OggS',
     '.flac': lambda b: b[:4] == b'fLaC',
+    # glTF 二进制容器：头 4 字节固定 'glTF'（GLB 场景资产，§30）
+    '.glb':  lambda b: b[:4] == b'glTF',
 }
 
 # 白名单全集（与 _MAGIC_CHECKS 的键保持一致）
@@ -72,6 +74,7 @@ _ALLOWED_EXTS = (
     MediaUploadSafetyConstants.IMAGE_EXTS
     + MediaUploadSafetyConstants.VIDEO_EXTS
     + MediaUploadSafetyConstants.AUDIO_EXTS
+    + MediaUploadSafetyConstants.SCENE_3D_EXTS
 )
 
 
@@ -95,7 +98,7 @@ def resolve_media_extension(filename: Optional[str]) -> str:
     if ext not in _ALLOWED_EXTS:
         raise UploadValidationError(
             "不支持的文件格式，仅支持图片（jpg/png/webp/gif/bmp/tif/tiff/jfif）、"
-            "视频（mp4/mov/webm/avi/mkv）、音频（mp3/wav/m4a/aac/ogg/flac）"
+            "视频（mp4/mov/webm/avi/mkv）、音频（mp3/wav/m4a/aac/ogg/flac）、3D 场景（glb）"
         )
     return ext
 
@@ -106,6 +109,8 @@ def max_upload_size_for_ext(ext: str) -> int:
         return MediaUploadSafetyConstants.MAX_IMAGE_SIZE
     if ext in MediaUploadSafetyConstants.VIDEO_EXTS:
         return MediaUploadSafetyConstants.MAX_VIDEO_SIZE
+    if ext in MediaUploadSafetyConstants.SCENE_3D_EXTS:
+        return MediaUploadSafetyConstants.MAX_SCENE_3D_SIZE
     return MediaUploadSafetyConstants.MAX_AUDIO_SIZE
 
 

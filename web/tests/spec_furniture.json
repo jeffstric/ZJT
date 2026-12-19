@@ -1,0 +1,18 @@
+{
+  "room": { "width": 4.0, "depth": 5.0, "height": 2.8 },
+  "floor_color": "#8a7a66",
+  "wall_color": "#d8d2c8",
+  "objects": [
+    { "name": "铁架单人床", "type": "box", "size": [1.5, 0.5, 2.0], "position": [-1.0, 0.25, -1.2], "color": "#c8b89a", "rotation_y": 0 },
+    { "name": "折叠旧方桌", "type": "box", "size": [1.0, 0.75, 0.7], "position": [1.1, 0.375, 1.4], "color": "#a07850", "rotation_y": 0 },
+    { "name": "木椅", "type": "box", "size": [0.45, 0.9, 0.45], "position": [0.5, 0.45, 0.9], "color": "#705030", "rotation_y": 0.3 },
+    { "name": "布帘衣柜", "type": "box", "size": [1.2, 2.0, 0.6], "position": [1.6, 1.0, -2.0], "color": "#8a6a4a", "rotation_y": 0 },
+    { "name": "老式显像管电视", "type": "box", "size": [0.6, 0.5, 0.5], "position": [1.1, 1.0, 1.4], "color": "#c8c060", "rotation_y": 0 },
+    { "name": "墙角旧木箱", "type": "box", "size": [0.5, 0.45, 0.45], "position": [-1.6, 0.225, 1.8], "color": "#b09060", "rotation_y": 0 },
+    { "name": "壁挂洗手池", "type": "box", "size": [0.6, 0.5, 0.45], "position": [-1.7, 0.55, -1.6], "color": "#d0d0d0", "rotation_y": 0 },
+    { "name": "木质房门", "type": "box", "size": [0.9, 2.0, 0.08], "position": [-0.6, 1.0, -2.46], "color": "#8a5a30", "rotation_y": 0 },
+    { "name": "后墙旧窗户", "type": "box", "size": [1.2, 1.2, 0.06], "position": [0.8, 1.5, -2.47], "color": "#a8c0d8", "rotation_y": 0 },
+    { "name": "圆桌", "type": "cylinder", "size": [0.9, 0.7, 0.9], "position": [0.0, 0.35, 0.2], "color": "#a08060", "rotation_y": 0 }
+  ],
+  "summary": "家具轮廓细化验证场景"
+}

@@ -349,3 +349,94 @@ def test_list_actor_calls_reports_api_and_name_in_order():
     ]
     assert list_actor_calls("") == []
     assert list_actor_calls(None) == []
+
+
+# ---------------------------------------------------------------------------
+# GLB 环境 loadEnv 确定性注入（2026-12-17 画布导演台「再次打开没有场景建模」
+# 防复发）：GLB 绑定场景的房间环境唯一由序列首镜代码的 loadEnv 承载，拆分
+# LLM 漏写时由 ensure_glb_load_env 在代码离开生成侧的边界统一补齐。
+# ---------------------------------------------------------------------------
+
+def test_ensure_glb_load_env_injects_after_start_scene():
+    from services.storyboard_spatial.three_code import ensure_glb_load_env
+
+    code = (
+        "startScene('403室');\n"
+        "makeActor('甲', 0, 0, {facing: 180});\n"
+        "setCamera(0, 1.6, 3, 0, 1.4, 0, 50);"
+    )
+    out = ensure_glb_load_env(code, 'http://localhost:13018/upload/scene/glb/a.glb')
+    lines = out.split('\n')
+    assert lines[0] == "startScene('403室');"
+    # 契约顺序：startScene 之后紧跟 loadEnv，其余代码原样保留
+    assert lines[1] == "loadEnv('http://localhost:13018/upload/scene/glb/a.glb');"
+    assert lines[2:] == code.split('\n')[1:]
+
+
+def test_ensure_glb_load_env_prepends_without_start_scene():
+    """段首写成纯增量（无 startScene）也补：置于代码首部（LLM 漏写形态）。"""
+    from services.storyboard_spatial.three_code import ensure_glb_load_env
+
+    code = "moveActor('甲', 1, 1);\nsetCamera(0, 1.5, 3, 0, 1, 0, 45);"
+    out = ensure_glb_load_env(code, '/assets/env.glb')
+    assert out == "loadEnv('/assets/env.glb');\n" + code
+
+
+def test_ensure_glb_load_env_skips_when_already_present():
+    from services.storyboard_spatial.three_code import ensure_glb_load_env
+
+    code = "startScene('s');\nloadEnv('http://x/a.glb');\nsetCamera(0, 1.5, 3, 0, 1, 0, 45);"
+    assert ensure_glb_load_env(code, 'http://y/b.glb') == code
+
+
+def test_ensure_glb_load_env_skips_continuation():
+    """续镜不注入：环境由段首 loadEnv 重放继承，重复注入会在 GLB 房间内双重加载。"""
+    from services.storyboard_spatial.three_code import ensure_glb_load_env
+
+    code = "moveActor('甲', 1, 1);\nsetCamera(0, 1.5, 3, 0, 1, 0, 45);"
+    assert ensure_glb_load_env(code, 'http://x/a.glb', is_seq_start=False) == code
+
+
+def test_ensure_glb_load_env_fail_open():
+    from services.storyboard_spatial.three_code import ensure_glb_load_env
+
+    code = "startScene('s');\nsetCamera(0, 1.5, 3, 0, 1, 0, 45);"
+    # 无 GLB 绑定 / 空白 URL / 空代码 → 原样返回（仅规范化）
+    assert ensure_glb_load_env(code, '') == code
+    assert ensure_glb_load_env(code, '   ') == code
+    assert ensure_glb_load_env('', 'http://x/a.glb') == ''
+    assert ensure_glb_load_env(None, 'http://x/a.glb') == ''
+
+
+def test_ensure_glb_load_env_idempotent():
+    from services.storyboard_spatial.three_code import ensure_glb_load_env
+
+    code = "startScene('s');\nmakeActor('甲', 0, 0);\nsetCamera(0, 1.5, 3, 0, 1, 0, 45);"
+    once = ensure_glb_load_env(code, 'http://x/a.glb')
+    assert ensure_glb_load_env(once, 'http://x/a.glb') == once
+
+
+def test_refresh_load_env_urls_aligns_stale_baked_url():
+    """烤死旧 GLB URL 对齐当前绑定（GLB 唯一权威 §30，2026-12-18 椅子不更新）。"""
+    from services.storyboard_spatial.three_code import refresh_load_env_urls
+
+    stale = "http://localhost:13018/upload/scene/glb/scene_glb_old111.glb"
+    fresh = "http://localhost:13018/upload/scene/glb/scene_glb_new222.glb"
+    code = (
+        "startScene('s');\n"
+        f"loadEnv('{stale}');\n"
+        "makeActor('甲', 0, 0);\n"
+        "setCamera(0, 1.5, 3, 0, 1, 0, 45);"
+    )
+    out = refresh_load_env_urls(code, fresh)
+    assert f"loadEnv('{fresh}')" in out
+    assert stale not in out
+    # 幂等 + fail-open（空绑定原样）
+    assert refresh_load_env_urls(out, fresh) == out
+    assert refresh_load_env_urls(code, '') == code
+    # 非 URL 实参（注册表场景名）不动
+    named = "loadEnv('走廊');\nmakeActor('甲', 0, 0);"
+    assert refresh_load_env_urls(named, fresh) == named
+    # 双引号同口径且引号字符保留
+    dq = 'loadEnv("http://x/old.glb");'
+    assert refresh_load_env_urls(dq, fresh) == f'loadEnv("{fresh}");'

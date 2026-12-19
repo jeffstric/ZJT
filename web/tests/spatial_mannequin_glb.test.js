@@ -322,9 +322,12 @@ describe('接线断言（3D 预览 / 空间快照链路）', () => {
     expect(previewSrc).toContain('const group = buildPreviewMannequin(THREE, color, String(name)');
   });
 
-  it('dispose 跳过 GLB 共享 geometry/贴图（材质是每偶独立克隆，仍要 dispose）', () => {
+  it('dispose 跳过 GLB 共享 geometry/贴图，GLB 环境整体跳过（材质是每偶独立克隆，仍要 dispose）', () => {
     expect(previewSrc).toContain('if (node.geometry && !isGlbMannequin) node.geometry.dispose();');
     expect(previewSrc).toContain('if (material.map && !isGlbMannequin) material.map.dispose();');
+    // GLB 场景环境（isEnvGlb）geometry 与材质均模板共享（loadEnvGLB 模板缓存 + clone），全部跳过
+    expect(previewSrc).toContain('const isEnvGlb = node.userData && node.userData.isEnvGlb;');
+    expect(previewSrc).toContain('if (isEnvGlb) return;');
   });
 
   it('头部保持 Manny 原生五官，不附加任何五官小件（用户否决，2026-11-18）', () => {

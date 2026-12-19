@@ -1097,6 +1097,8 @@
     this.gridVisible = true;
     this.envSphere = null;
     this.envBackdrop = null;
+    this.envGlb = null;         // GLB 环境根节点（type:'glb'，与 envSphere 互斥）
+    this._envGlbKey = null;     // 当前 GLB 加载的场景标识（异步完成时校验是否已被顶替）
     this._envHint = '';
     this._envLoading = false;
     this._envFitAbort = null;
@@ -1467,8 +1469,8 @@
       this.applyTimelineAt(0);
     }
 
-    // 全景环境（来自 360全景图节点连线）
-    if (d && d.environment && d.environment.url) {
+    // 环境（全景：来自 360全景图节点连线；GLB：故事板 3D 空间 loadEnv 迁移）
+    if (hasEnvData(d && d.environment)) {
       this.setupEnvironment(d.environment);
     }
     // 场景体块（故事板 3D 空间迁移，只读展示）
@@ -1550,16 +1552,7 @@
     return {
       version: 2,
       puppets: puppets,
-      environment: (env && env.url) ? {
-        url: env.url,
-        ratio: env.ratio || '21:9',
-        yaw: round2(env.yaw || 0),
-        horizonY: typeof env.horizonY === 'number' ? round2(env.horizonY) : 1.5,
-        sceneScale: typeof env.sceneScale === 'number' ? round2(env.sceneScale) : 1,
-        groundY: typeof env.groundY === 'number' ? round2(env.groundY) : 0,
-        autoFitDone: !!env.autoFitDone,
-        fitVersion: env.fitVersion || 0
-      } : null,
+      environment: serializeEnvironment(env),
       cameras: this.cameras.map(function (c) {
         return {
           id: c.id,
@@ -1601,6 +1594,49 @@
   function round2(v) { return Math.round(v * 100) / 100; }
 
   function num(v) { return (typeof v === 'number' && isFinite(v)) ? v : 0; }
+
+  // 环境数据有效性：全景须有 url；GLB 环境（type:'glb'）允许只有场景名
+  // （URL 由 spatial_env_glb.js 注册表/直通口径解析，见 setupGlbEnvironment）
+  function hasEnvData(env) {
+    return !!(env && (env.url || (env.type === 'glb' && String(env.name || '').trim())));
+  }
+
+  // 环境序列化（随 markDirty 落盘）：全景（默认，不带 type 字段，兼容旧数据）
+  // 与 GLB（type:'glb' + 场景标识 + 变换）。GLB 的地平线/智能对齐字段是全景
+  // 专用（图像贴球参数），不落盘
+  function serializeEnvironment(env) {
+    if (!hasEnvData(env)) return null;
+    if (env.type === 'glb') {
+      var out = {
+        type: 'glb',
+        name: String(env.name || '').trim(),
+        url: env.url || '',
+        yaw: round2(env.yaw || 0)
+      };
+      var opts = env.options || {};
+      var pos = { x: Number(opts.x) || 0, y: Number(opts.y) || 0, z: Number(opts.z) || 0 };
+      if (pos.x || pos.y || pos.z) out.options = { x: round2(pos.x), y: round2(pos.y), z: round2(pos.z) };
+      var s = Number(opts.scale);
+      if (isFinite(s) && s > 0) {
+        out.options = out.options || {};
+        out.options.scale = round2(s);
+      }
+      // 场景比例/贴地滑杆改的是人偶相对环境（applyPuppetTransform 读取），有改动才落盘
+      if (typeof env.sceneScale === 'number' && isFinite(env.sceneScale)) out.sceneScale = round2(env.sceneScale);
+      if (typeof env.groundY === 'number' && isFinite(env.groundY)) out.groundY = round2(env.groundY);
+      return out;
+    }
+    return {
+      url: env.url,
+      ratio: env.ratio || '21:9',
+      yaw: round2(env.yaw || 0),
+      horizonY: typeof env.horizonY === 'number' ? round2(env.horizonY) : 1.5,
+      sceneScale: typeof env.sceneScale === 'number' ? round2(env.sceneScale) : 1,
+      groundY: typeof env.groundY === 'number' ? round2(env.groundY) : 0,
+      autoFitDone: !!env.autoFitDone,
+      fitVersion: env.fitVersion || 0
+    };
+  }
 
   function serializeJoints(jointDeg) {
     var out = {};
@@ -1656,7 +1692,13 @@
     if (typeof this.renderTimeline === 'function') this.renderTimeline();
     this.selectedPuppetId = null;
     this.selectedJointKey = null;
-    if (snap.environment && snap.environment.url) {
+    if (snap.environment && snap.environment.type === 'glb') {
+      // GLB 环境撤销恢复：重新装配（模板缓存命中时同步返回 clone，开销小）
+      if (!this.node.data.directorData) this.node.data.directorData = {};
+      this.node.data.directorData.environment = snap.environment;
+      this.setupEnvironment(snap.environment);
+      this.applyAllPuppetTransforms();
+    } else if (snap.environment && snap.environment.url) {
       if (!this.node.data.directorData) this.node.data.directorData = {};
       this.node.data.directorData.environment = snap.environment;
       this.applyEnvHorizon();
@@ -1721,9 +1763,10 @@
     }
   }
 
-  // 加载全景环境球：equirectangular 纹理贴到部分球面内壁
-  // 比例→视场换算与 panorama_node.js computePanoramaFov 保持一致
+  // 环境装配分发：GLB 环境（type:'glb'，故事板 3D 空间 loadEnv 迁移）与
+  // 全景环境球（默认）两种类型
   DirectorEditor.prototype.setupEnvironment = function (env) {
+    if (env && env.type === 'glb') return this.setupGlbEnvironment(env);
     var self = this;
     this.removeEnvironment();
     if (!env || !env.url) return;
@@ -1809,7 +1852,77 @@
     });
   };
 
+  // GLB 环境（Blender 建模真实房间）：dynamic import 复用
+  // spatial_env_glb.js 的加载契约（resolveEnvUrl 注册表/直通、模板缓存、
+  // 共享 geometry 的 clone）——与故事板 3D 预览同源同口径（设计文档 §29）。
+  // clone 共享模板资源，移除时只摘节点不 dispose。异步完成时校验
+  // _envGlbKey：加载期间被移除/顶替则丢弃结果。
+  DirectorEditor.prototype.setupGlbEnvironment = function (env) {
+    var self = this;
+    this.removeEnvironment();
+    if (!env) return;
+    var key = String(env.name || env.url || '').trim();
+    if (!key) {
+      this.setStatus('GLB 环境缺少场景名或 URL');
+      return;
+    }
+    this._envGlbKey = key;
+    this._envLoading = true;
+    this.renderEnvSection();
+    import('/js/storyboard/spatial_env_glb.js').then(function (mod) {
+      var url = mod.resolveEnvUrl(key);
+      if (!url) throw new Error('场景环境未注册: ' + key);
+      return mod.ensureEnvGlbLoader(window.THREE).then(function () {
+        return mod.loadEnvGLB(window.THREE, url);
+      });
+    }).then(function (group) {
+      // 编辑器已关闭或加载期间环境被顶替：丢弃（clone 无需 dispose）
+      if (!self.overlay || !self.overlay.classList.contains('show')) return;
+      if (self._envGlbKey !== key) return;
+      var opts = env.options || {};
+      group.position.set(Number(opts.x) || 0, Number(opts.y) || 0, Number(opts.z) || 0);
+      var s = Number(opts.scale);
+      if (isFinite(s) && s > 0) group.scale.set(s, s, s);
+      self.envGlb = group;
+      self.scene.add(group);
+      self._envLoading = false;
+      self.applyEnvGlbTransforms();
+      self.applyGroundVisibility();
+      // 真实房间自带地面与墙体，默认网格/站位圆台会穿模
+      if (!self._envGridAutoOff) {
+        self.gridVisible = false;
+        self._envGridAutoOff = true;
+        self.syncGridBtn();
+      }
+      self.applyAllPuppetTransforms();
+      self.renderEnvSection();
+      self.setStatus('GLB 环境已加载');
+    }).catch(function (err) {
+      if (self._envGlbKey !== key) return;
+      self._envGlbKey = null;
+      self._envLoading = false;
+      self.renderEnvSection();
+      var msg = 'GLB 环境加载失败: ' + ((err && err.message) || err);
+      self.setStatus(msg);
+      if (typeof showToast === 'function') showToast('GLB 环境加载失败', 'error');
+    });
+  };
+
+  // GLB 环境变换：旋转（yaw，度）作用于环境根节点；场景比例/贴地走人偶
+  // 路径（applyPuppetTransform 读 getEnvSceneScale/getEnvGroundY），与全景同口径
+  DirectorEditor.prototype.applyEnvGlbTransforms = function () {
+    if (!this.envGlb) return;
+    var env = this.getEnvData();
+    this.envGlb.rotation.y = deg2rad(env ? (Number(env.yaw) || 0) : 0);
+  };
+
   DirectorEditor.prototype.removeEnvironment = function () {
+    if (this.envGlb) {
+      this.scene.remove(this.envGlb);
+      // clone 共享 spatial_env_glb.js 模板缓存的 geometry/材质，禁止 dispose
+      this.envGlb = null;
+      this._envGlbKey = null;
+    }
     if (this.envSphere) {
       this.scene.remove(this.envSphere);
       this.envSphere.geometry.dispose();
@@ -1837,9 +1950,9 @@
     this.renderEnvSection();
   };
 
-  // 有环境时隐藏默认地面/站位圆台（露出全景自带地面）
+  // 有环境时隐藏默认地面/站位圆台（露出全景/ GLB 房间自带地面）
   DirectorEditor.prototype.applyGroundVisibility = function () {
-    var hasEnv = !!this.envSphere;
+    var hasEnv = !!this.envSphere || !!this.envGlb;
     if (this.groundPlane) this.groundPlane.visible = !hasEnv;
     if (this.groundDisc) this.groundDisc.visible = !hasEnv;
   };
@@ -1998,10 +2111,10 @@
     if (typeof showToast === 'function') showToast(this._envFitStatus, 'info');
   };
 
-  // 当前保存的环境数据（随 markDirty 序列化）
+  // 当前保存的环境数据（随 markDirty 序列化；全景须有 url，GLB 场景名即可）
   DirectorEditor.prototype.getEnvData = function () {
     var d = this.node.data.directorData;
-    return (d && d.environment && d.environment.url) ? d.environment : null;
+    return hasEnvData(d && d.environment) ? d.environment : null;
   };
 
   // 从画布上相连的 360全景节点重新拉取最新结果（全景重新生成后使用）
@@ -2041,7 +2154,35 @@
     var env = this.getEnvData();
     var html = '';
     if (this._envLoading) {
-      html = '<div style="padding:10px; font-size:12px; color:#9ca3af;">🌐 全景环境加载中…</div>';
+      html = '<div style="padding:10px; font-size:12px; color:#9ca3af;">' +
+        ((env && env.type === 'glb') ? '🏠 GLB 环境加载中…' : '🌐 全景环境加载中…') + '</div>';
+    } else if (env && env.type === 'glb') {
+      // GLB 环境（故事板 3D 空间 loadEnv 迁移）：真实房间，无地平线/智能对齐
+      //（图像贴球专用）与全景节点刷新；旋转/场景比例/贴地与全景同款滑杆
+      html =
+        '<div style="border:1px solid #2a2e3a; border-radius:8px; background:#20232e; padding:8px 10px;">' +
+          '<div style="font-size:11px; color:#9ca3af;">🏠 GLB 环境 · ' + esc(env.name || env.url) + '</div>' +
+          '<div style="font-size:10px; color:#6b7280; line-height:1.5; margin-top:2px;">Blender 建模真实房间，与故事板 3D 预览同源。</div>' +
+        '</div>' +
+        '<div class="ds-slider-row" style="margin-top:8px;">' +
+          '<label title="环境旋转">旋转</label>' +
+          '<input type="range" id="dsEnvYaw" min="0" max="360" step="1" value="' + Math.round(env.yaw || 0) + '" />' +
+          '<input type="number" class="ds-num" id="dsEnvYawNum" min="0" max="360" value="' + Math.round(env.yaw || 0) + '" />' +
+        '</div>' +
+        '<div class="ds-slider-row">' +
+          '<label title="人偶相对房间的大小">场景比例</label>' +
+          '<input type="range" id="dsEnvScale" min="0.5" max="4" step="0.05" value="' + this.getEnvSceneScale() + '" />' +
+          '<input type="number" class="ds-num" id="dsEnvScaleNum" min="0.5" max="4" value="' + this.getEnvSceneScale() + '" />' +
+        '</div>' +
+        '<div class="ds-slider-row">' +
+          '<label title="负值让人偶下落到可见地面">贴地</label>' +
+          '<input type="range" id="dsEnvGround" min="-2.5" max="1.5" step="0.05" value="' + this.getEnvGroundY() + '" />' +
+          '<input type="number" class="ds-num" id="dsEnvGroundNum" min="-2.5" max="1.5" value="' + this.getEnvGroundY() + '" />' +
+        '</div>' +
+        '<div style="font-size:10px; color:#6b7280; line-height:1.5; padding:2px 0 6px;">旋转=转房间；场景比例=人偶大小；贴地=人偶升降。</div>' +
+        '<div style="display:flex; gap:6px; margin-top:4px;">' +
+          '<button class="ds-mini-btn danger" id="dsEnvRemove" style="flex:1; justify-content:center;">✕ 移除</button>' +
+        '</div>';
     } else if (!env) {
       html = '<div style="padding:10px 12px; font-size:11px; color:#6b7280; line-height:1.7;">' +
         '在画布上把「360全景图」节点的输出连到导演台节点左侧的环境端口，即可把全景作为舞台背景。</div>';
@@ -2102,6 +2243,7 @@
           e.yaw = parseFloat(yawSlider.value) || 0;
           if (yawNum) yawNum.value = e.yaw;
           self.syncEnvToCamera(self.viewCam);
+          self.applyEnvGlbTransforms();
           self.markDirty(true);
         });
         this.on(yawSlider, 'change', function () { self.markDirty(); });
@@ -2113,6 +2255,7 @@
           e.yaw = clamp(parseFloat(yawNum.value) || 0, 0, 360);
           if (yawSlider) yawSlider.value = e.yaw;
           self.syncEnvToCamera(self.viewCam);
+          self.applyEnvGlbTransforms();
           self.markDirty();
         });
       }
@@ -2195,7 +2338,7 @@
           if (self.node.data.directorData) self.node.data.directorData.environment = null;
           self.removeEnvironment();
           self.markDirty();
-          self.setStatus('已移除全景环境');
+          self.setStatus(env && env.type === 'glb' ? '已移除 GLB 环境' : '已移除全景环境');
         });
       }
     }
@@ -4246,7 +4389,7 @@
     if (!ed || !isDirectorStageEditorOpen()) return;
     if (nodeId != null && ed.nodeId !== nodeId) return;
     var env = ed.getEnvData();
-    if (env && env.url) ed.setupEnvironment(env);
+    if (env) ed.setupEnvironment(env);
     else ed.removeEnvironment();
   }
 
