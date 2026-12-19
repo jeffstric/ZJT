@@ -2614,6 +2614,14 @@ class ScriptDurationRateConstants:
     DIALOGUE_SHARE = 0.6
     # 生成端允许超出台词字数预算的比例（超过即要求 story-writer 删减）
     DIALOGUE_BUDGET_TOLERANCE = 0.2
+    # 动作/舞台提示行首标记：这类行是画面描写而非口播，启发式台词过滤时
+    # 只保留行内成对引号台词与「首个冒号后的正文」（内心独白等），其余不计入台词。
+    # 背景：2026-12-19 故事板 178 事故——14 行「△…」动作描写（374 字符）被整行
+    # 计入台词，段时长预算虚高到 218.1 秒（落库阶段逐镜台词锚定的实际目标仅
+    # 106.5 秒），提示词据此要求 36~72 个镜头，单段输出连续 3 次顶满 65536
+    # token 被截断 → JSON 解析失败 → 段达到重试上限 3 进入 paused。
+    # 修改必须同步：web/js/storyboard/render.js、web/js/script_node.js。
+    STAGE_DIRECTION_MARKERS = "△▲※＊*"
 
 
 class ScriptSplitConstants:

@@ -35,10 +35,15 @@
     const DIALOGUE_HEADER_KEYWORD_RE = /^(?:时间|地点|人物|场景|幕|场|章节|备注|BGM|音效)\s*[:：]/i;
     const DIALOGUE_QUOTED_RE = /[“"「『]([^”"」』]*)[”"」』]/g;
     const DIALOGUE_PAREN_WRAPPED_RE = /^[（(][\s\S]*[）)]$/;
+    // 动作/舞台提示行首标记（△/▲/※/＊/*），与后端
+    // ScriptDurationRateConstants.STAGE_DIRECTION_MARKERS 同源。
+    const DIALOGUE_STAGE_DIRECTION_MARKERS = '△▲※＊*';
 
     // 启发式从剧本文本过滤台词/旁白：跳过空行、[ / 【 / # / 场景编号 开头行、
     // 整行括号包裹行、头部关键词+冒号元信息行；「角色：台词」行只取第一个冒号
     // 后的正文；无冒号非括号行只取成对引号内的文字，无引号则整行计入。
+    // 以动作标记（△/▲/※/＊/*）开头的行按画面描写处理：行内引号台词与首个冒号
+    // 后的正文照常计入，其余不计入（2026-12-19 故事板 178 预算虚高事故）。
     // 整篇零匹配时返回空串（调用方回退整篇估算）。
     function extractScriptDialogueText(text) {
       const parts = [];
@@ -48,6 +53,7 @@
         if ('[【#'.includes(line[0]) || line.startsWith('场景编号')) continue;
         if (DIALOGUE_PAREN_WRAPPED_RE.test(line)) continue;
         if (DIALOGUE_HEADER_KEYWORD_RE.test(line)) continue;
+        const isStageDirection = DIALOGUE_STAGE_DIRECTION_MARKERS.includes(line[0]);
         const colonPositions = [line.indexOf(':'), line.indexOf('：')].filter(p => p >= 0);
         if (colonPositions.length) {
           const body = line.slice(Math.min(...colonPositions) + 1).trim();
@@ -57,7 +63,8 @@
         const quoted = (line.match(DIALOGUE_QUOTED_RE) || [])
           .map(item => item.slice(1, -1).trim())
           .filter(Boolean);
-        if (quoted.length) parts.push(...quoted); else parts.push(line);
+        if (quoted.length) parts.push(...quoted);
+        else if (!isStageDirection) parts.push(line);
       }
       return parts.join('\n');
     }
