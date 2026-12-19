@@ -16,6 +16,7 @@ from config.three_scene_constants import (
     ThreeSceneEntranceConstants,
 )
 from config.constant import (
+    ScriptDurationRateConstants,
     ScriptParserConstants,
     ScriptSplitConstants,
     SpatialPromptConstants,
@@ -1020,6 +1021,9 @@ _DIALOGUE_HEADER_KEYWORD_RE = re.compile(
 _DIALOGUE_QUOTED_RE = re.compile(r"[“\"「『]([^”\"」』]*)[”\"」』]")
 # 整行被括号包裹的视为舞台提示/动作说明，不计入台词
 _DIALOGUE_PAREN_WRAPPED_RE = re.compile(r"^[（(].*[）)]$")
+# 动作/舞台提示行首标记（△/▲/※/＊/*），常量收敛到 config/constant.py。
+# 这类行是画面描写而非口播：无冒号无引号时整行不计入台词。
+_DIALOGUE_STAGE_DIRECTION_MARKERS = ScriptDurationRateConstants.STAGE_DIRECTION_MARKERS
 
 
 def extract_script_dialogue_text(text: str) -> str:
@@ -1029,6 +1033,9 @@ def extract_script_dialogue_text(text: str) -> str:
     跳过整行被（）/() 包裹的行；跳过头部关键词 + 冒号的元信息行；
     「角色：台词」行只数第一个冒号后的正文；无冒号非括号行只数成对引号
     （“”、"…"、「」、『』）内的文字，该行无引号则整行计入。
+    以动作标记（△/▲/※/＊/*）开头的行按画面描写处理：行内成对引号台词与
+    首个冒号后的正文（内心独白等）照常计入，其余不计入（2026-12-19 故事板
+    178 预算虚高事故，见 ScriptDurationRateConstants.STAGE_DIRECTION_MARKERS）。
     整篇零匹配时返回空串，由调用方决定回退口径。
     """
     parts: List[str] = []
@@ -1042,6 +1049,7 @@ def extract_script_dialogue_text(text: str) -> str:
             continue
         if _DIALOGUE_HEADER_KEYWORD_RE.match(line):
             continue
+        is_stage_direction = line[0] in _DIALOGUE_STAGE_DIRECTION_MARKERS
         colon_positions = [
             pos for pos in (line.find(":"), line.find("：")) if pos >= 0
         ]
@@ -1051,7 +1059,10 @@ def extract_script_dialogue_text(text: str) -> str:
                 parts.append(body)
             continue
         quoted = [q for q in _DIALOGUE_QUOTED_RE.findall(line) if q.strip()]
-        parts.extend(quoted if quoted else [line])
+        if quoted:
+            parts.extend(quoted)
+        elif not is_stage_direction:
+            parts.append(line)
     return "\n".join(parts)
 
 

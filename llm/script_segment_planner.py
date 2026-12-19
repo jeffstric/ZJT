@@ -128,6 +128,25 @@ def build_declared_duration_instruction() -> str:
 - 该标注常位于将被 excluded_block_ids 排除的元信息块（剧名/集标题行等）中，仍需正常提炼。"""
 
 
+def build_dialogue_text_instruction() -> str:
+    """分段台词逐字摘录指引（输出 segments[].dialogue_text 字段）。
+
+    与 build_exclusion_instruction / build_declared_duration_instruction 同理：
+    speed / quality 两种规划提示词共用，文案只此一份，避免双处漂移。
+    背景：2026-12-19 故事板 178 事故——enterprise quality 规划提示词不输出
+    dialogue_text，_segment_plan_dialogue_chars 返回 None，时长预算整条退化为
+    启发式行过滤（代码判断），而该兜底不认「△」动作标记行，把 374 字符动作
+    描写计入台词，段预算虚高到 218.1 秒（落库实际目标仅 106.5 秒），提示词
+    据此要求 36~72 镜，单段输出连续 3 次顶满 65536 token 截断 → 段达到重试
+    上限 3 进入 paused。补齐本指引让两种模式都由 LLM 判断台词口径。
+    """
+    return """【分段台词逐字摘录（segments[].dialogue_text）】
+- 每个 segment 输出 `dialogue_text`：该段全部台词/旁白的逐字原文拼接，不含角色名、语气/动作标注（如「（低声）」「（皱眉）」）与画面描写。
+- 动作/舞台提示行（以 △/▲/※/＊/* 开头或整行被括号包裹）属于画面描写，不得摘录；行内成对引号内的台词照常摘录。
+- 仅用于后端估算时长：必须逐字摘录原文，不要改写、概括或补写。
+- 该段没有任何台词/旁白时输出空字符串 ""。"""
+
+
 def build_planning_prompt(
     anchors: List[Dict[str, Any]],
     max_output_tokens: int = ScriptSplitConstants.SEGMENT_MAX_OUTPUT_TOKENS,
@@ -151,6 +170,8 @@ def build_planning_prompt(
 
 {build_declared_duration_instruction()}
 
+{build_dialogue_text_instruction()}
+
 【输出格式】只输出纯 JSON，不要 markdown 标记，不要解释文字：
 {{
   "schema_version": 1,
@@ -173,7 +194,6 @@ def build_planning_prompt(
 - segment 顺序必须与原文一致。
 - block_ids 必须来自下方锚点列表，连续不跳越。
 - segment_id 全局唯一，按顺序编号 seg_0001、seg_0002……
-- dialogue_text 仅用于后端估算时长：必须逐字摘录原文台词，不要改写、概括或补写。
 
 【锚点化剧本】
 ```json
@@ -213,6 +233,7 @@ def compose_planning_prompt(
         prompt = (
             f"{prompt}\n\n{build_exclusion_instruction()}"
             f"\n\n{build_declared_duration_instruction()}"
+            f"\n\n{build_dialogue_text_instruction()}"
         )
     if feedback:
         prompt = f"{prompt}\n\n【上轮规划反馈，请修正】\n{feedback}\n\n请重新输出完整分段计划 JSON。"
@@ -289,6 +310,7 @@ async def plan_segments(
 __all__ = [
     "SegmentPlanLogContext",
     "build_declared_duration_instruction",
+    "build_dialogue_text_instruction",
     "build_exclusion_instruction",
     "build_planning_prompt",
     "compose_planning_prompt",

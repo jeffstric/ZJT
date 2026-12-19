@@ -149,6 +149,46 @@ def test_extract_dialogue_quoted_text_only_for_plain_lines():
     assert extract_script_dialogue_text("他走进房间看了看四周") == "他走进房间看了看四周"
 
 
+def test_extract_dialogue_skips_action_marker_lines():
+    """△/▲/※/＊/* 开头的动作描写行不计入台词（2026-12-19 故事板 178 事故回归）。
+
+    事故：14 行「△…」动作描写（374 字符）被整行计入台词，段时长预算虚高到
+    218.1 秒（落库阶段逐镜台词锚定实际目标仅 106.5 秒），提示词要求 36~72 镜，
+    单段输出连续 3 次顶满 65536 token 截断 → JSON 解析失败 → 段达到重试上限 3。
+    """
+    assert extract_script_dialogue_text("△宋怀远蹲在库房里反复检视。") == ""
+    assert extract_script_dialogue_text("▲郑虎一脸怀疑地看了看宋怀远。") == ""
+    assert extract_script_dialogue_text("※本场为过火现场。") == ""
+    assert extract_script_dialogue_text("＊苏璃冲进来——") == ""
+    assert extract_script_dialogue_text("* 苏璃冲进来——") == ""
+    # 动作行内的引号台词仍计入（说的是话，不是画面描写）
+    assert extract_script_dialogue_text("△苏璃冲进来，喊了声“你好”") == "你好"
+    # 动作行内首个冒号后的正文（内心独白）仍计入；冒号分支优先于引号分支
+    assert extract_script_dialogue_text("△宋怀远看着她。【内心独白：原来认识】") == "原来认识】"
+    # 普通台词行不受影响
+    assert extract_script_dialogue_text("林深：你藏了什么。") == "你藏了什么。"
+
+
+def test_action_marker_lines_do_not_inflate_segment_budget():
+    """动作描写行不再抬高段时长预算（2026-12-19 故事板 178 事故回归）。
+
+    事故：14 行「△…」动作描写（374 字符）被整行计入台词，段时长预算虚高到
+    218.1 秒（落库阶段逐镜台词锚定实际目标仅 106.5 秒），提示词要求 36~72 镜，
+    单段输出连续 3 次顶满 65536 token 截断 → JSON 解析失败 → 段达到重试上限 3。
+    """
+    dialogue = "林深：你藏了什么。\n郑虎：故意？谁有这本事？"
+    action = "△宋怀远蹲在已清理一半的库房里反复检视，最终在通风口暗处发现一只油纸包。"
+    # 动作行对台词口径零贡献：提取结果与纯台词段完全一致
+    assert extract_script_dialogue_text(dialogue + "\n" + action) == \
+        extract_script_dialogue_text(dialogue)
+    # 段预算随之不因动作行增长（速率按全文混合，故按同速率口径比较台词字数）
+    plain_chars = len([c for c in extract_script_dialogue_text(dialogue) if not c.isspace()])
+    with_action_chars = len([
+        c for c in extract_script_dialogue_text(dialogue + "\n" + action) if not c.isspace()
+    ])
+    assert with_action_chars == plain_chars
+
+
 def test_dialogue_estimate_proportional_to_dialogue_chars():
     text = "林深：" + "你" * 90  # 90 个 CJK 台词字 ÷ 4.5 = 20s
     assert estimate_script_dialogue_seconds(text) == 20.0
