@@ -92,8 +92,9 @@ declared、目标 180s，表面达标），但 34 条台词 TTS 真实朗读 393
    ↓ 无标注
 ② 阶段一规划 segments[].dialogue_text（该段全部台词/旁白逐字原文拼接，
    不含角色名/语气标注/画面描写；无台词段输出空字符串。
-   随 segment_plan_json 持久化，validate_segment_plan 对该额外字段天然容忍）
-   ↓ 字段缺失（如企业版 quality 模式 prompt_override 不输出该字段）
+   随 segment_plan_json 持久化，validate_segment_plan 对该额外字段天然容忍，
+   enterprise quality 的 compile_quality_plan 以 deepcopy(raw) 起步故额外字段存活）
+   ↓ 字段缺失（企业版自定义 prompt_override 未输出该字段时）
 ③ 启发式行过滤 estimate_script_dialogue_seconds（llm/script_parser.py）：
    逐行跳过空行、[ / 【 / # / 场景编号 开头行、整行括号包裹行、
    「时间/地点/人物/场景/幕/场/章节/备注/BGM/音效 + 冒号」头部行；
@@ -108,6 +109,15 @@ declared、目标 180s，表面达标），但 34 条台词 TTS 真实朗读 393
 动作标记行规则由 `ScriptDurationRateConstants.STAGE_DIRECTION_MARKERS`
 （config/constant.py）收敛，改动必须同步 `web/js/storyboard/render.js` 与
 `web/js/script_node.js` 两处前端副本。
+
+`segments[].dialogue_text` 的摘录指引由 `build_dialogue_text_instruction()`
+（llm/script_segment_planner.py）收敛，与排除指引、标注总时长指引同理：
+默认 speed 提示词内嵌、`prompt_override`（enterprise quality 等）路径由
+`compose_planning_prompt` 统一注入，**文案只此一份，避免双处漂移**。
+历史缺口：2026-12-19 之前 `prompt_override` 路径只注入排除与标注总时长两段
+指引，enterprise quality 规划（`enterprise/services/script_split_quality/planner.py`）
+从不输出 `dialogue_text` → `_segment_plan_dialogue_chars` 返回 None → 预算整条
+退化为第 ③ 级代码启发式判断。已补齐第三段注入。
 
 > **2026-12-19 故事板 178 事故**：该规则缺失时，14 行「△…」动作描写
 > （374 字符，占启发式台词 739 字符的 51%）被整行计入台词，段预算虚高到
