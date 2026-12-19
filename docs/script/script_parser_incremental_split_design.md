@@ -105,6 +105,8 @@
 
 **非正文 block 排除（2026-09-04 起）**：剧本头部的剧名/集标题、爽点/概要/风格/基调等元信息说明、`---` 分隔线、创作备注不构成剧情，由规划模型在分段的同时输出顶层 `excluded_block_ids` 一并排除——这些 block 不进入任何 segment、不生成分镜。判定指引由 `llm/script_segment_planner.py:build_exclusion_instruction` 统一维护：speed 模式内嵌于默认提示词；quality 等策略自定义提示词（`prompt_override`）在 `plan_segments` 必经点统一追加注入（enterprise 代码不进 git，无法也无需单独修改）。对白、旁白、括号动作描述、`[场景 …]` 声明行、`场景编号：` 行属于正文，提示词明确禁止排除。背景：此类“纯标题段”曾导致阶段二拆分模型为无剧情段落凭空编造分镜、与后续段落内容重复（线上事故，工作流 1646 / 任务 656）。被排除 block 中首个 `#{1,3}` 标题行由 `extract_script_title_from_excluded` 提取，持久化于 `plan.metadata.script_title`，合并阶段 `_merge_segments` 未取到剧名时回填。`plan.metadata` 非 dict（模型输出 `null`/`[]` 等）时按缺省重置为 `{}`（`_ensure_metadata_dict` 兜底，规划/合并/发布阶段统一走该函数），不会把已成功的规划拖成 failed——`setdefault` 不会覆盖已存在的非 dict 值，直接对 `null` 赋键会 TypeError。
 
+**分段内容下限（2026-12-19 起）**：与上面的排除指引互补——排除指引管「哪些 block 不进任何 segment」，本指引管「哪些 block 不得单独成段」。`anchorize_script` 按空行切自然段，剧本的场景头（`[场景 …]` + `场景编号：2-2`）恰好独立成一个 block；这类元信息 block 属于正文（排除指引明确禁止排除），但**单独成段**会让阶段二因没有可拍的剧情内容而凭空编造分镜。判定指引由 `llm/script_segment_planner.py:build_segment_content_instruction` 统一维护，注入方式与排除指引一致（speed 内嵌、`prompt_override` 必经点追加），排在全部共享指引最后以获得最高权重。背景：2026-12-19 故事板 180 事故——quality 规划把 23 字符的场景头单独切成 seg_0001（标题「焦黑库房现场开场」），阶段二凭空编造 4 个镜头 31 秒；与 2026-09「纯标题段」事故（工作流 1646 / 任务 656）同型，那次同样用纯提示词修好。本指引**不设代码门禁**：`validate_segment_plan` 仍只做结构校验，模型违反时不会被拦截——先上线观察，复现再补门禁（`segment_without_narrative` 错误码 + 规划重试）。
+
 ### 6.3 分段计划协议
 
 ```json

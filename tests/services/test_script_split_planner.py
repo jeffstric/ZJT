@@ -17,6 +17,7 @@ from llm.script_segment_planner import (
     build_dialogue_text_instruction,
     build_exclusion_instruction,
     build_planning_prompt,
+    build_segment_content_instruction,
     compose_planning_prompt,
 )
 
@@ -403,7 +404,23 @@ def test_override_prompt_injects_shared_instructions():
     assert "excluded_block_ids" in prompt
     assert "declared_duration_seconds" in prompt
     assert "dialogue_text" in prompt
+    assert "不得单独成段" in prompt
     assert prompt.index("自定义质量模式提示词") < prompt.index("excluded_block_ids")
+
+
+def test_segment_content_instruction_forbids_meta_only_segments():
+    """分段内容下限指引可独立注入，且与排除指引不冲突（元信息不得排除、也不得单独成段）。
+
+    回归：2026-12-19 故事板 180——anchorize 按空行切自然段，「[场景 …] + 场景编号：」
+    独立成 block；quality 规划把它单独切成 seg_0001（原文仅 23 字符、剧情内容为 0），
+    阶段二仍凭空编造 4 镜 31 秒。与 2026-09「纯标题段」事故同型。
+    """
+    instruction = build_segment_content_instruction()
+    assert "不得单独成段" in instruction
+    assert "场景编号" in instruction
+    assert "凭空编造" in instruction
+    # 默认 speed 提示词内嵌同一份文案（文案只此一份）
+    assert build_segment_content_instruction() in build_planning_prompt(_make_script_anchors())
 
 
 def test_dialogue_text_instruction_is_self_contained():

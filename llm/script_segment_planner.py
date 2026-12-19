@@ -147,6 +147,25 @@ def build_dialogue_text_instruction() -> str:
 - 该段没有任何台词/旁白时输出空字符串 ""。"""
 
 
+def build_segment_content_instruction() -> str:
+    """分段内容下限指引（禁止只有元信息行的空壳 segment）。
+
+    与 build_exclusion_instruction 等同理：speed / quality 两种规划提示词共用，
+    文案只此一份，避免双处漂移。
+    背景：2026-12-19 故事板 180 事故——anchorize_script 按空行切自然段，剧本的
+    「[场景 …] + 场景编号：2-2」恰好独立成一个 block；quality 规划把它单独切成
+    seg_0001（标题「焦黑库房现场开场」），原文仅 23 字符、剧情内容为 0，阶段二
+    仍为它凭空编造 4 个镜头 31 秒。与 2026-09「纯标题段」事故（工作流 1646 /
+    任务 656）同型：那次用排除指引（纯提示词）修好，本次同理——元信息 block
+    既不得排除（属正文），也不得单独成段，只能并入相邻剧情段。
+    """
+    return """【分段内容下限（禁止纯元信息空壳段）】
+- 每个 segment 必须包含实际剧情内容：对白、旁白或动作描写。
+- 场景声明行等元信息 block（`[场景 …]`、`场景编号：` 行，以及 `时间：/地点：/人物：/场景：/幕：/场：/章节：/备注：/BGM：/音效：` 等头部行）**不得单独成段**，必须与其紧随的剧情 block 归入同一个 segment。
+- 判断依据是 block 的原文内容而非 block 数量：只含上述元信息行的 segment 即使 block_ids 非空也视为无效——阶段二会因没有可拍的剧情内容而凭空编造分镜（2026-12-19 故事板 180 事故）。
+- 宁可把段切得稍长，也不要切出没有剧情内容的空壳段。"""
+
+
 def build_planning_prompt(
     anchors: List[Dict[str, Any]],
     max_output_tokens: int = ScriptSplitConstants.SEGMENT_MAX_OUTPUT_TOKENS,
@@ -171,6 +190,8 @@ def build_planning_prompt(
 {build_declared_duration_instruction()}
 
 {build_dialogue_text_instruction()}
+
+{build_segment_content_instruction()}
 
 【输出格式】只输出纯 JSON，不要 markdown 标记，不要解释文字：
 {{
@@ -234,6 +255,7 @@ def compose_planning_prompt(
             f"{prompt}\n\n{build_exclusion_instruction()}"
             f"\n\n{build_declared_duration_instruction()}"
             f"\n\n{build_dialogue_text_instruction()}"
+            f"\n\n{build_segment_content_instruction()}"
         )
     if feedback:
         prompt = f"{prompt}\n\n【上轮规划反馈，请修正】\n{feedback}\n\n请重新输出完整分段计划 JSON。"
@@ -313,6 +335,7 @@ __all__ = [
     "build_dialogue_text_instruction",
     "build_exclusion_instruction",
     "build_planning_prompt",
+    "build_segment_content_instruction",
     "compose_planning_prompt",
     "create_plan_log_context",
     "plan_segments",
