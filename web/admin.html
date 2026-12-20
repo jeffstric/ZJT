@@ -33,8 +33,8 @@
                     <div class="admin-i18n-switcher" id="i18nSwitcher"></div>
                 </div>
             </div>
-            <ul class="admin-nav">
-                <li>
+            <ul class="admin-nav" :class="{ 'nav-scoped': groupAdminOnly }">
+                <li class="nav-always">
                     <a href="/">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
@@ -180,7 +180,7 @@
                         <span>{{ t('nav_task_timeline') }}</span>
                     </a>
                 </li>
-                <li>
+                <li class="nav-always">
                     <a href="#" :class="{ active: currentPage === 'userGroups' }" @click.prevent="switchPage('userGroups')">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
@@ -208,8 +208,8 @@
             </ul>
         </aside>
 
-        <!-- 主内容区 -->
-        <main class="admin-main">
+        <!-- 主内容区（后台身份校验结束后再渲染：分组管理员不应先闪一下仪表盘骨架） -->
+        <main class="admin-main" v-if="authReady">
             <!-- 顶部栏 -->
             <header class="admin-header">
                 <h2 v-if="currentPage === 'dashboard'">{{ t('nav_dashboard') }}</h2>
@@ -949,14 +949,16 @@
                     <div class="table-header">
                         <h3>{{ t('user_groups_title') }}</h3>
                         <div class="table-actions">
-                            <button class="action-btn primary" @click="openUserGroupCreateModal">{{ t('btn_create_group') }}</button>
+                            <button class="action-btn primary" @click="openUserGroupCreateModal()">{{ groupAdminOnly ? t('btn_create_subgroup') : t('btn_create_group') }}</button>
+                            <button class="action-btn" @click="setAllUserGroupsCollapsed(false)" :disabled="userGroups.loading">{{ t('btn_expand_all') }}</button>
+                            <button class="action-btn" @click="setAllUserGroupsCollapsed(true)" :disabled="userGroups.loading">{{ t('btn_collapse_all') }}</button>
                             <button class="action-btn" @click="loadUserGroups(true)" :disabled="userGroups.loading">
                                 {{ userGroups.loading ? t('loading') : '↻ ' + t('btn_refresh') }}
                             </button>
                         </div>
                     </div>
 
-                    <p class="form-hint" style="padding: 0 22px;">{{ t('user_groups_hint') }}</p>
+                    <p class="form-hint" style="padding: 0 22px;">{{ groupAdminOnly ? t('user_groups_hint_scoped') : t('user_groups_hint') }}</p>
 
                     <div v-if="userGroups.error" class="report-error" style="margin: 12px 22px;">{{ userGroups.error }}</div>
 
@@ -964,25 +966,35 @@
                         <div class="loading-spinner"></div>
                         <p>{{ t('loading') }}</p>
                     </div>
-                    <table v-else class="admin-table">
+                    <table v-else class="admin-table user-group-tree">
                         <thead>
                             <tr>
                                 <th>{{ t('col_group_id') }}</th>
                                 <th>{{ t('col_group_name') }}</th>
                                 <th>{{ t('col_group_remark') }}</th>
                                 <th>{{ t('col_member_count') }}</th>
+                                <th>{{ t('col_group_admins') }}</th>
                                 <th>{{ t('col_create_time') }}</th>
                                 <th>{{ t('col_actions') }}</th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr v-if="userGroups.list.length === 0">
-                                <td colspan="6" style="text-align: center; color: #64748b;">{{ t('no_data') }}</td>
+                                <td colspan="7" style="text-align: center; color: #64748b;">{{ t('no_data') }}</td>
                             </tr>
-                            <tr v-for="group in userGroups.list" :key="group.id">
+                            <tr v-for="group in userGroupRows" :key="group.id">
                                 <td>{{ group.id }}</td>
-                                <td>
+                                <td :style="userGroupIndentStyle(group)">
                                     <div class="group-name-cell">
+                                        <button
+                                            v-if="group.has_children"
+                                            class="group-tree-toggle"
+                                            type="button"
+                                            :aria-expanded="!userGroups.collapsed[String(group.id)]"
+                                            :title="userGroups.collapsed[String(group.id)] ? t('btn_expand') : t('btn_collapse')"
+                                            @click="toggleUserGroupRow(group)"
+                                        >{{ userGroups.collapsed[String(group.id)] ? '▸' : '▾' }}</button>
+                                        <span v-else class="group-tree-toggle group-tree-toggle-leaf" aria-hidden="true"></span>
                                         <span class="group-name-badge">{{ group.name }}</span>
                                     </div>
                                 </td>
@@ -991,13 +1003,20 @@
                                     <span v-else class="remark-empty">-</span>
                                 </td>
                                 <td>
-                                    <span class="group-member-count">{{ t('member_count_label', { count: group.member_count }) }}</span>
+                                    <span class="group-member-count">{{ t('member_count_tree_label', { count: group.member_count, total: group.total_member_count }) }}</span>
+                                </td>
+                                <td>
+                                    <span v-if="group.group_admins && group.group_admins.length" class="group-admin-badge" :title="userGroupAdminNames(group)">{{ userGroupAdminNames(group) }}</span>
+                                    <span v-else class="remark-empty">-</span>
                                 </td>
                                 <td>{{ formatDateOnly(group.create_at) }}</td>
                                 <td>
-                                    <button class="action-btn primary" @click="openUserGroupMembersModal(group)">{{ t('btn_view_members') }}</button>
-                                    <button class="action-btn" @click="openUserGroupEditModal(group)">{{ t('edit_btn') }}</button>
-                                    <button class="action-btn danger" @click="deleteUserGroup(group)">{{ t('delete_btn') }}</button>
+                                    <div class="group-row-actions">
+                                        <button class="action-btn primary" @click="openUserGroupMembersModal(group)">{{ t('btn_view_members') }}</button>
+                                        <button class="action-btn" @click="openUserGroupCreateModal(group)">{{ t('btn_create_subgroup') }}</button>
+                                        <button class="action-btn" @click="openUserGroupEditModal(group)">{{ t('edit_btn') }}</button>
+                                        <button class="action-btn danger" @click="deleteUserGroup(group)">{{ t('delete_btn') }}</button>
+                                    </div>
                                 </td>
                             </tr>
                         </tbody>
@@ -3134,6 +3153,15 @@
                         <input type="text" v-model="userGroupModal.name" maxlength="100" :placeholder="t('modal_group_name_placeholder')">
                     </div>
                     <div class="form-group">
+                        <label>{{ t('modal_parent_group') }}</label>
+                        <select v-if="userGroupParentEditable" v-model="userGroupModal.parentId">
+                            <option v-if="userGroupCanUseRoot()" value="">{{ t('group_root_option') }}</option>
+                            <option v-for="option in userGroupParentOptions" :key="option.id" :value="String(option.id)">{{ option.label }}</option>
+                        </select>
+                        <p v-else class="form-hint">{{ t('group_parent_locked_hint') }}</p>
+                        <p v-if="userGroupParentEditable" class="form-hint">{{ t('modal_parent_group_hint') }}</p>
+                    </div>
+                    <div class="form-group">
                         <label>{{ t('modal_group_remark') }}</label>
                         <textarea v-model="userGroupModal.remark" rows="3" maxlength="500" :placeholder="t('modal_group_remark_placeholder')"></textarea>
                     </div>
@@ -3147,14 +3175,78 @@
             </div>
         </div>
 
-        <!-- 分组成员列表弹窗 -->
+        <!-- 分组成员列表弹窗：查看/移出成员、任命分组管理员、添加成员 -->
         <div class="modal-overlay" v-if="userGroupMembersModal.show" @click.self="closeUserGroupMembersModal">
-            <div class="modal">
+            <div class="modal modal-user-groups">
                 <div class="modal-header">
                     <h3>{{ t('modal_group_members', { name: userGroupMembersModal.groupName }) }}</h3>
                     <button class="modal-close" @click="closeUserGroupMembersModal">&times;</button>
                 </div>
                 <div class="modal-body">
+                    <div class="group-members-toolbar">
+                        <label class="group-members-scope">
+                            <input
+                                type="checkbox"
+                                :checked="userGroupMembersModal.includeDescendants"
+                                @change="setUserGroupMembersScope($event.target.checked)"
+                            >
+                            <span>{{ t('members_include_descendants') }}</span>
+                        </label>
+                        <button class="action-btn primary" @click="openUserGroupCandidates">{{ t('btn_add_member') }}</button>
+                    </div>
+
+                    <!-- 添加成员：候选搜索（后端已按管理范围过滤） -->
+                    <div v-if="userGroupMembersModal.showCandidates" class="group-candidates">
+                        <div class="group-candidates-search">
+                            <input
+                                type="text"
+                                v-model="userGroupMembersModal.candidateKeyword"
+                                maxlength="100"
+                                :placeholder="t('candidate_search_placeholder')"
+                                @keyup.enter="searchUserGroupCandidates"
+                            >
+                            <button class="action-btn" @click="searchUserGroupCandidates" :disabled="userGroupMembersModal.candidateLoading">
+                                {{ t('btn_search_candidate') }}
+                            </button>
+                            <button class="action-btn" @click="closeUserGroupCandidates">{{ t('cancel_btn') }}</button>
+                        </div>
+                        <p class="form-hint">{{ t('candidate_scope_hint') }}</p>
+                        <table class="admin-table">
+                            <thead>
+                                <tr>
+                                    <th>{{ t('col_id') }}</th>
+                                    <th>{{ t('col_nickname') }}</th>
+                                    <th>{{ t('col_group') }}</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-if="userGroupMembersModal.candidateLoading">
+                                    <td colspan="4" class="group-cell-muted">{{ t('loading') }}</td>
+                                </tr>
+                                <tr v-else-if="userGroupMembersModal.candidateList.length === 0">
+                                    <td colspan="4" class="group-cell-muted">{{ t('no_data') }}</td>
+                                </tr>
+                                <tr v-for="candidate in userGroupMembersModal.candidateList" :key="candidate.user_id">
+                                    <td>{{ candidate.user_id }}</td>
+                                    <td>
+                                        {{ candidate.display_name }}
+                                        <span v-if="candidate.phone || candidate.email" class="group-candidate-account">{{ candidate.phone || candidate.email }}</span>
+                                    </td>
+                                    <td>{{ candidate.current_group_name || t('group_ungrouped') }}</td>
+                                    <td>
+                                        <button class="action-btn primary" @click="addUserGroupCandidate(candidate)">{{ t('btn_add_candidate') }}</button>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                        <div class="pagination" v-if="userGroupMembersModal.candidateTotal > userGroupMembersModal.pageSize">
+                            <button class="page-btn" @click="prevUserGroupCandidatesPage" :disabled="userGroupMembersModal.candidatePage === 1">{{ t('page_prev') }}</button>
+                            <span class="page-info">{{ t('page_info_simple', { current: userGroupMembersModal.candidatePage, total: userGroupCandidatesTotalPages() }) }}</span>
+                            <button class="page-btn" @click="nextUserGroupCandidatesPage" :disabled="userGroupMembersModal.candidatePage >= userGroupCandidatesTotalPages()">{{ t('page_next') }}</button>
+                        </div>
+                    </div>
+
                     <div v-if="userGroupMembersModal.loading" class="loading">
                         <div class="loading-spinner"></div>
                         <p>{{ t('loading') }}</p>
@@ -3166,20 +3258,36 @@
                                 <th>{{ t('col_account') }}</th>
                                 <th>{{ t('col_nickname') }}</th>
                                 <th>{{ t('col_remark') }}</th>
+                                <th>{{ t('col_group_admin') }}</th>
+                                <th>{{ t('col_actions') }}</th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr v-if="userGroupMembersModal.members.length === 0">
-                                <td colspan="4" style="text-align: center; color: #64748b;">{{ t('no_data') }}</td>
+                                <td colspan="6" class="group-cell-muted">{{ t('no_data') }}</td>
                             </tr>
                             <tr v-for="member in userGroupMembersModal.members" :key="member.user_id">
                                 <td>{{ member.user_id }}</td>
                                 <td>{{ member.phone || member.email || '-' }}</td>
                                 <td>{{ member.nickname }}</td>
                                 <td>{{ member.remark || '-' }}</td>
+                                <td>
+                                    <button
+                                        class="group-admin-toggle"
+                                        type="button"
+                                        :class="{ active: member.is_group_admin }"
+                                        :disabled="!userGroupMembersModal.canManageAdmins"
+                                        :title="userGroupMembersModal.canManageAdmins ? t('group_admin_toggle_hint') : t('group_admin_locked_hint')"
+                                        @click="toggleUserGroupAdmin(member)"
+                                    >{{ member.is_group_admin ? t('group_admin_yes') : t('group_admin_no') }}</button>
+                                </td>
+                                <td>
+                                    <button class="action-btn danger" @click="removeUserGroupMember(member)">{{ t('btn_remove_member') }}</button>
+                                </td>
                             </tr>
                         </tbody>
                     </table>
+                    <p v-if="!userGroupMembersModal.canManageAdmins" class="form-hint">{{ t('group_admin_locked_hint') }}</p>
                     <div class="pagination" v-if="userGroupMembersModal.total > userGroupMembersModal.pageSize">
                         <button class="page-btn" @click="prevGroupMembersPage" :disabled="userGroupMembersModal.page === 1">{{ t('page_prev') }}</button>
                         <span class="page-info">{{ t('page_info_simple', { current: userGroupMembersModal.page, total: userGroupMembersTotalPages() }) }}</span>
@@ -3209,7 +3317,7 @@
                         <select v-model="userGroupSetModal.selectedGroupId">
                             <option value="">{{ t('group_ungrouped') }}</option>
                             <option v-for="group in userGroups.list" :key="group.id" :value="String(group.id)">
-                                {{ group.name }}
+                                {{ userGroupOptionLabel(group) }}
                             </option>
                         </select>
                         <p class="form-hint">{{ t('modal_set_group_hint') }}</p>
@@ -4717,6 +4825,7 @@
         </div>
     </div>
 
+    <script src="/js/admin/user_group_tree.js?v=__VERSION__"></script>
     <script src="/js/admin/user_modules.js?v=__VERSION__"></script>
     <script src="/js/admin/user_groups.js?v=__VERSION__"></script>
     <script src="/js/admin/reports.js?v=__VERSION__"></script>

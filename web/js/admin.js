@@ -831,6 +831,10 @@ const AdminApp = {
             // 认证
             authToken: '',
             adminUser: null,
+            // 后台身份（GET /api/admin/me）：全局管理员，或只能进「用户分组」页的分组管理员
+            adminMe: null,
+            // 身份校验结束前不渲染主内容区，避免分组管理员先闪一下仪表盘骨架
+            authReady: false,
 
             // 版本号
             appVersion: '',
@@ -1504,6 +1508,12 @@ const AdminApp = {
             return phone.substring(0, 3) + '****' + phone.substring(7);
         },
 
+        // 仅分组管理员：没有全局管理员权限，只开放「用户分组」页。
+        // 这里只收窄导航与入口，真正的边界仍由各接口的鉴权保证。
+        groupAdminOnly() {
+            return Boolean(this.adminMe && this.adminMe.is_group_admin && !this.adminMe.is_global_admin);
+        },
+
         filteredImplementationGroups() {
             let groups = this.implementations.groups;
 
@@ -1702,13 +1712,17 @@ const AdminApp = {
             this.initModelAnalysisDates();
             this.initDailyPowerStatsDates();
             window.addEventListener('resize', this.resizeModelAnalysisCharts);
-            this.initAuth();
-            this.fetchServerConfig();
-            this.pollNotifications();
-            this.notificationsPollTimer = setInterval(() => this.pollNotifications(), 30000);
-            // 许可证状态轮询：管理员身份验证在 initAuth 内完成，
-            // 这里仅启动定时器；首次拉取在 initAuth 成功后触发。
-            this.licensePollTimer = setInterval(() => this.pollLicenseStatus(), 60000);
+                const authReady = this.initAuth();
+                this.fetchServerConfig();
+                this.pollNotifications();
+                this.notificationsPollTimer = setInterval(() => this.pollNotifications(), 30000);
+                // 许可证状态轮询：管理员身份验证在 initAuth 内完成，
+                // 这里仅启动定时器；首次拉取在 initAuth 成功后触发。
+                // 仅分组管理员无权访问许可证接口（403 会被当成失去后台权限），不启动。
+                Promise.resolve(authReady).then(() => {
+                    if (this.groupAdminOnly) return;
+                    this.licensePollTimer = setInterval(() => this.pollLicenseStatus(), 60000);
+                });
         });
     },
 
@@ -1828,12 +1842,33 @@ const AdminApp = {
             this.authToken = localStorage.getItem('auth_token') || '';
 
             // 验证管理员权限
-            this.verifyAdmin();
+            return this.verifyAdmin();
         },
         
         // 验证管理员权限
         async verifyAdmin() {
             try {
+                // 先确认后台身份：全局管理员加载完整后台；仅分组管理员只进入
+                // 「用户分组」页。两者都不是时 /me 返回 403，走下方的无权限处理。
+                const meResponse = await axios.get('/api/admin/me', {
+                    headers: { 'Authorization': `Bearer ${this.authToken}` }
+                });
+                if (meResponse.data.code !== 0 || !meResponse.data.data) {
+                    // /me 只会返回「200 + 身份」或 401/403；异常响应一律按无权限处理
+                    throw Object.assign(new Error('unexpected /me response'), {
+                        response: { status: 403, data: {} },
+                    });
+                }
+                this.adminMe = meResponse.data.data;
+                this.adminUser = { phone: localStorage.getItem('phone') || '' };
+
+                if (this.groupAdminOnly) {
+                    // 分组管理员：不请求仪表盘、全量用户、报表等全局接口
+                    this.currentPage = 'userGroups';
+                    await this.loadUserGroups(true);
+                    return;
+                }
+
                 const response = await axios.get('/api/admin/dashboard', {
                     headers: { 'Authorization': `Bearer ${this.authToken}` }
                 });
@@ -1907,6 +1942,9 @@ const AdminApp = {
                 } else {
                     this.showToast(this.t('toast_load_failed') + ': ' + detail, 'error');
                 }
+            } finally {
+                // 无论身份校验成功与否都放出主内容区：失败路径靠上方 toast + 跳转收尾
+                this.authReady = true;
             }
         },
 
@@ -2012,6 +2050,8 @@ const AdminApp = {
         // 不在前端解析 edition/claims。临时网络错误保持上次结果；
         // 401/403 走现有认证失效流程。
         async pollLicenseStatus() {
+            // 仅分组管理员无权访问许可证接口，403 会被 handleAuthError 当成失去后台权限
+            if (this.groupAdminOnly) return;
             // 许可证控制面未完整注册时跳过，避免社区版和注册失败状态打 404。
             if (!this.licenseControlAvailable) return;
             if (this.licenseStatusInFlight) return;
@@ -2148,6 +2188,8 @@ const AdminApp = {
         
         // 切换页面
         switchPage(page) {
+            // 仅分组管理员只能停留在「用户分组」页（导航已收窄，这里兜住手输/残留调用）。
+            if (this.groupAdminOnly && page !== 'userGroups') return;
             // 品牌页前置拒绝：避免缓存残留导致无权限用户进入品牌页。
             // 真正的安全边界仍由品牌 API 的 403 保证。
             if (page === 'branding' && !this.brandingAvailable) {
