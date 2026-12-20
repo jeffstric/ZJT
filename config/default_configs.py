@@ -56,6 +56,18 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'is_sensitive': False
     },
     {
+        'key': 'task_queue.submit_retry_count',
+        'value_type': 'int',
+        'description': (
+            '提交任务时未送达供应商（DNS 解析失败/连接被拒/连接超时）的连续失败次数上限，'
+            '达到即判定失败并按失败流程处理（企业版可切换备用供应商）。'
+            '仅统计请求确定未发出的提交失败；已提交后等结果的重试不受此影响。'
+            '热更新生效（约 30 秒内）。默认 3，合法范围 1-30'
+        ),
+        'editable': True,
+        'is_sensitive': False
+    },
+    {
         'key': 'task_queue.task_expire_days',
         'value_type': 'int',
         'description': '任务过期天数，创建后超过此天数的任务将被自动失败',

@@ -2199,6 +2199,20 @@ REFUND_COMPENSATION_RECONCILIATION_LOOKBACK_DAYS = 90
 VIDEO_TASK_RETRY_DELAY_MAX_SECONDS = 96
 
 
+# ===== 提交阶段「请求未送达」失败的快速判失败上限 =====
+# 提交时连供应商都没连上（DNS 解析失败 / 连接被拒 / 连接超时）：HTTP 请求还没写出，
+# 上游不可能受理，结果确定。此类失败在 tasks.submit_retry_count 单独计数，连续达到
+# 该上限即按明确失败收口（企业版可切换实现方），不再占用 try_count——那是 RUNNING
+# 轮询与失败重试共用的调度轮次预算（max_retry_count=30 轮、退避封顶 96s ≈ 41 分钟），
+# 是给「已提交、等结果」用的。
+# 2026-12-20 生产 DNS 故障：单次提交 0.13s 即失败，79 个任务却各空等 43 分钟才判失败。
+TASK_SUBMIT_RETRY_COUNT_DEFAULT = 3
+# 支持管理后台热更新（system_config: task_queue.submit_retry_count），此为合法区间钳制边界。
+# 上限与 max_retry_count 默认值对齐：提交失败次数没有理由超过调度轮次预算。
+TASK_SUBMIT_RETRY_COUNT_MIN = 1
+TASK_SUBMIT_RETRY_COUNT_MAX = 30
+
+
 # ===== 智能体 CLI 直接生图接口（POST /api/agent-auth/generate-image）=====
 # 用户从首页「智能体连接」弹窗复制的 CLI 信息（含 agent_token）可直接调用本接口生图。
 # 服务端编排见 services/agent_image_service.py + api/agent_auth.py；文档见

@@ -29,6 +29,7 @@ import json
 import asyncio
 import threading
 from datetime import datetime, timedelta
+from typing import Optional
 import uuid
 from config.config_util import get_dynamic_config_value
 from model import TasksModel, AIToolsModel, RunningHubSlotsModel
@@ -57,6 +58,9 @@ from config.constant import (
     RUNNINGHUB_SLOT_SKIP_GLOBAL_LIMIT,
     RUNNINGHUB_UPSTREAM_CONGEST_RETRY_DELAY_DEFAULT,
     VIDEO_TASK_RETRY_DELAY_MAX_SECONDS,
+    TASK_SUBMIT_RETRY_COUNT_DEFAULT,
+    TASK_SUBMIT_RETRY_COUNT_MIN,
+    TASK_SUBMIT_RETRY_COUNT_MAX,
     SELF_HOSTED_COMFYUI_IMPLEMENTATION_IDS,
     get_sync_orphan_grace_seconds
 )
@@ -190,6 +194,35 @@ def _is_test_mode_enabled():
 def _get_max_retry_count():
     """动态获取最大重试次数"""
     return get_dynamic_config_value("task_queue", "max_retry_count", default=30)
+
+def _get_submit_retry_count():
+    """提交阶段「请求未送达上游」失败的连续次数上限，支持管理后台热更新。
+
+    读取链同 _get_max_retry_count：system_config(task_queue.submit_retry_count) →
+    YAML → 常量默认值（TASK_SUBMIT_RETRY_COUNT_DEFAULT=3）。越界/非法值钳制到
+    [MIN, MAX] 并告警，保证调度器永不因配置错误停摆。
+    """
+    default_count = int(TASK_SUBMIT_RETRY_COUNT_DEFAULT)
+    raw = get_dynamic_config_value(
+        "task_queue", "submit_retry_count", default=default_count
+    )
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        logger.warning(
+            "[submit-retry] task_queue.submit_retry_count 非法值 %r，回退默认 %s",
+            raw, default_count,
+        )
+        return default_count
+    min_count = int(TASK_SUBMIT_RETRY_COUNT_MIN)
+    max_count = int(TASK_SUBMIT_RETRY_COUNT_MAX)
+    if value < min_count or value > max_count:
+        logger.warning(
+            "[submit-retry] task_queue.submit_retry_count=%s 越界，钳制到 [%s, %s]",
+            value, min_count, max_count,
+        )
+        return max(min_count, min(value, max_count))
+    return value
 
 def _get_task_expire_days():
     """动态获取任务过期天数"""
@@ -402,6 +435,10 @@ async def _submit_new_task(ai_tool):
     Returns:
         PROCESS_RESULT_SUCCESS / PROCESS_RESULT_IN_FLIGHT / PROCESS_RESULT_FAILED / False
         （False 表示 transient 失败，调度循环按 try_count 退避后再调度）
+
+    提交阶段请求未送达上游（驱动声明 request_sent=False，建连阶段就失败）的失败在
+    tasks.submit_retry_count 单独计数：连续达到 task_queue.submit_retry_count 次即不再
+    退避，改走 _handle_task_failure 并允许切换实现方（见 _count_submit_not_delivered）。
     """
     from task.visual_drivers import VideoDriverFactory
     from config.unified_config import (
@@ -649,7 +686,9 @@ async def _submit_new_task(ai_tool):
                                user_id=ai_tool.user_id,
                                message=f"提交失败: {error}",
                                detail={'error': error, 'error_type': error_type,
-                                       'error_detail': error_detail})
+                                       'error_detail': error_detail,
+                                       # None = 驱动未声明；False = 建连阶段就失败，请求未到上游
+                                       'request_sent': result.get("request_sent")})
 
             # 多密钥熔断反馈：非上游拥堵的失败计入密钥失败计数（按实现方级供应商判定，
             # 非 RunningHub 实现方的失败不得污染 RunningHub 密钥熔断统计）
@@ -680,6 +719,28 @@ async def _submit_new_task(ai_tool):
 
             # 处理需要重试的情况（通常是网络异常）
             if result.get("retry"):
+                # 请求确定没到上游（驱动声明 request_sent=False）：上游不可能受理，单独计数，
+                # 连续达到 task_queue.submit_retry_count 即按明确失败收口。不能等到 try_count
+                # 用满 max_retry_count——那 30 轮是给「已提交、等结果」的轮询预算
+                # （2026-12-20 DNS 故障：单次提交 0.13s 即失败，任务却空等 43 分钟）。
+                if result.get("request_sent") is False:
+                    submit_failures = _count_submit_not_delivered(task_id)
+                    if submit_failures is not None and submit_failures >= _get_submit_retry_count():
+                        logger.warning(
+                            f"Task {task_id} submission never reached upstream "
+                            f"for {submit_failures} consecutive attempts, failing fast"
+                        )
+                        return _handle_task_failure(
+                            task_id=task_id, ai_tool_type=ai_tool_type,
+                            reason=(
+                                f"{_resolve_submit_failure_reason(error, error_type, error_detail)}"
+                                f"（请求未能送达供应商，已连续失败 {submit_failures} 次）"
+                            ),
+                            user_id=ai_tool.user_id,
+                            # 请求没发出去，上游未受理：不存在跨供应商重复计费，允许切换实现方
+                            allow_implementation_retry=True,
+                        )
+
                 logger.warning(f"Task {task_id} will retry later due to network error")
                 # 回滚抢占的 PROCESSING(1) → PENDING(0)，让下一轮调度以 PENDING 重新提交
                 AIToolsModel.transition_status(
@@ -903,7 +964,11 @@ async def _check_task_status(ai_tool):
         ) == 0:
             logger.info(f"AI tool {task_id} orphan reset CAS missed, keep current state")
             return PROCESS_RESULT_IN_FLIGHT
-        TasksModel.update_by_task_id(task_id, status=TASK_STATUS_QUEUED, try_count=0, next_trigger=datetime.now())
+        # 重新提交即新一轮提交失败计数，与 try_count 一同清零
+        TasksModel.update_by_task_id(
+            task_id, status=TASK_STATUS_QUEUED, try_count=0,
+            submit_retry_count=0, next_trigger=datetime.now(),
+        )
         return PROCESS_RESULT_IN_FLIGHT  # 已自行重置 try_count/next_trigger，外层不得再退避覆盖
     
     if _is_test_mode_enabled() and isinstance(project_id, str) and project_id.startswith("mock_task_"):
@@ -1661,6 +1726,45 @@ def _check_max_retry_exceeded(task):
         return True
     
     return False
+
+
+def _count_submit_not_delivered(task_id: int) -> Optional[int]:
+    """提交阶段「请求未送达上游」失败计数 +1，返回自增后的次数；无法计数返回 None。
+
+    只在驱动明确声明 request_sent=False（建连阶段就失败，上游不可能受理）时调用。
+    与 try_count 分开计：try_count 是 RUNNING 轮询与失败重试共用的调度轮次预算，
+    切换实现方后也不清零，不能当作「本实现方连续提交失败次数」。
+
+    计数带活跃状态前置条件：调度行已被别处推进（切换实现方 / 终态 / 取消）时不动它。
+    任何原因导致计数不可用（调度行缺失、前置条件未命中、读写异常）都返回 None，
+    由调用方保守地照常退避重试——快速判失败是优化，失效时不得比没有它更糟
+    （否则计数列缺失这类部署问题会让任务第一次建连失败就被判死）。
+    """
+    # 按 (task_type, task_id) 定位：tasks 表混存多种业务行，只按 task_id 会撞号
+    # （见 TasksModel.get_by_type_and_task_id）。
+    try:
+        task_row = TasksModel.get_by_type_and_task_id(TASK_TYPE_GENERATE_VIDEO, task_id)
+        if not task_row:
+            logger.warning(f"Task {task_id} submit failure cannot be counted: scheduler row not found")
+            return None
+        submit_failures = int(getattr(task_row, 'submit_retry_count', 0) or 0) + 1
+        affected = TasksModel.update(
+            task_row.id,
+            submit_retry_count=submit_failures,
+            expected_statuses=TASK_STATUS_ACTIVE_STATUSES,
+        )
+    except Exception as exc:  # noqa: BLE001 - 计数失败不得升级为任务失败
+        logger.warning(
+            f"Task {task_id} submit failure count unavailable, keep legacy backoff: {exc}"
+        )
+        return None
+    if not affected:
+        logger.info(
+            f"Task {task_id} submit failure count not written: "
+            f"scheduler row no longer active"
+        )
+        return None
+    return submit_failures
 
 
 # ai_tools 终态 → tasks 对应终态。业务终态以 ai_tools 为准：调度循环认领后先读
