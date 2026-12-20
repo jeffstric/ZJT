@@ -143,7 +143,7 @@
 
 **空计划错误码区分（2026-10-15 起）**：`segments` 缺失/为空时，若全部锚点都被 `excluded_block_ids` 排除，说明模型认为剧本没有任何正文（全部是标题/概要/占位文本），重试不会改变结论——报专门错误码 `plan_all_blocks_excluded`（消息提示"请检查剧本内容是否完整"），替代含糊的 `plan_no_segments`。内容信息不足的主拦截点在任务创建前：正文（strip 后）低于 `ScriptSplitConstants.MIN_SCRIPT_SPLIT_CHARS`（20 字）直接 4xx `script_content_insufficient`，不创建任务（见 `docs/script/script_split_precondition_and_time_suffix.md`）。
 
-**规划重试跨 tick 检查点（2026-09-04 起）**：阶段一规划同样严格遵守"一次 scheduler tick 最多一次 LLM 调用"。效果模式（v3 空间连续性规划）+ thinking 模型单次规划调用可达数分钟，若在同一个 `step_plan()` 内循环重试，多轮调用会共享 `WORKER_STEP_TIMEOUT_SECONDS`（540s）看门狗预算：第 1 次尝试校验失败后，第 2 次尝试会在看门狗到点时被整体取消，任务被误标为 `step_watchdog_timeout` 暂停且丢失全部规划进度（历史事故：2800 字剧本 + 效果模式 + 深度思考反复命中该误杀）。现在每次校验失败后将 `{"attempt": N, "last_errors": [...]}` 检查点持久化到 `request_config[_plan_checkpoint]`（常量 `PLAN_CHECKPOINT_CONFIG_KEY`）并正常结束当前 tick、释放租约；下一 tick 携带 feedback 定向重试。达到 `PLAN_MAX_RETRIES` 上限后以最后一轮首个错误进入 `paused(plan_failed 或具体校验码)`。用户显式 resume（恢复目标为 `queued`，即无已持久化计划）时清除该检查点给满重试预算，与段级 `reset_retry_budget` 语义一致；`step_plan` 的 L0 复检清空旧计划重规划时同样重置检查点。
+**规划重试跨 tick 检查点（2026-09-04 起）**：阶段一规划同样严格遵守"一次 scheduler tick 最多一次 LLM 调用"。效果模式（v3 空间连续性规划）+ thinking 模型单次规划调用可达数分钟，若在同一个 `step_plan()` 内循环重试，多轮调用会共享 `WORKER_STEP_TIMEOUT_SECONDS`（2026-12-20 起为 1080s）看门狗预算：第 1 次尝试校验失败后，第 2 次尝试会在看门狗到点时被整体取消，任务被误标为 `step_watchdog_timeout` 暂停且丢失全部规划进度（历史事故：2800 字剧本 + 效果模式 + 深度思考反复命中该误杀）。现在每次校验失败后将 `{"attempt": N, "last_errors": [...]}` 检查点持久化到 `request_config[_plan_checkpoint]`（常量 `PLAN_CHECKPOINT_CONFIG_KEY`）并正常结束当前 tick、释放租约；下一 tick 携带 feedback 定向重试。达到 `PLAN_MAX_RETRIES` 上限后以最后一轮首个错误进入 `paused(plan_failed 或具体校验码)`。用户显式 resume（恢复目标为 `queued`，即无已持久化计划）时清除该检查点给满重试预算，与段级 `reset_retry_budget` 语义一致；`step_plan` 的 L0 复检清空旧计划重规划时同样重置检查点。
 
 阶段二发生 `MAX_TOKENS`、重复截断或调用失败时，只在当前分段的有限重试范围内处理。调用重试达到上限时，如果检查点中已经存在最近一次成功解析的完整 `parsed_result_json`，则强制保存该候选为 `completed`，并在最后一次错误上保留 `_forced_accept=true` 后继续合并发布；只有从未得到任何可解析候选时，当前段才保留为 `failed`、根任务进入 `paused`。质检失败采用相同的可用候选优先原则：拆分与质检最多循环 `qc_max_rounds` 次，仍不通过时采用最后一轮完整 JSON。该线性失败路径避免 `planning/replan → generating → planning` 循环和检查点重建复杂度，同时不会让非致命质检问题或后续修正调用异常永久阻塞拆分。
 
@@ -320,7 +320,7 @@ strict_json: bool = False
 
 单次段级 LLM coroutine 使用 `LLM_CALL_TIMEOUT_SECONDS`，底层 HTTP 使用 `LLM_HTTP_TIMEOUT_SECONDS`，整个调度步骤使用更大的 `WORKER_STEP_TIMEOUT_SECONDS`。三者满足 `HTTP < LLM call < worker step`，为异常转换、检查点写入和租约释放保留余量。worker watchdog 触发时根任务进入可恢复的 `paused` 并保留 `active_key` 和 segment 检查点，不再进入终态 `failed`。
 
-**单步统一预算与 3D 回看 post-processing 检查点（2026-12-04 起）**：worker 单步开始即建立 `loop.time() + WORKER_STEP_TIMEOUT_SECONDS` 的绝对 deadline（`task/script_split_task.py:_advance_claimed_step`），串行与 quality 并行子任务共享同一值；540s 看门狗本身不再调大。
+**单步统一预算与 3D 回看 post-processing 检查点（2026-12-04 起）**：worker 单步开始即建立 `loop.time() + WORKER_STEP_TIMEOUT_SECONDS` 的绝对 deadline（`task/script_split_task.py:_advance_claimed_step`），串行与 quality 并行子任务共享同一值；看门狗 2026-12-20 随段级输出额度提升到 128K token（`SEGMENT_MAX_OUTPUT_TOKENS=131072`，见 §超时常量）由 540s 整链翻倍到 1080s（单段生成墙钟需求约 7~8 分钟），层级数值见 §17。
 
 **角色定向补写 post-processing 检查点（2026-12-10 起）**：效果模式且开启 3D 导演台时，段生成落回看 pending 检查点后，下一 tick 先做一次**角色定向补写**——确定性检测「提示词提到但本场景段 3D 链上没有」的角色（`services/storyboard_spatial/three_actor_presence.detect_missing_actors`），有候选才调用一次模型逐角色判定是否物理在场（**提到 ≠ 在场**，不在场只留诊断），在场才按确定性验收插入 `makeActor`。补写后重跑守卫链，用 `save_post_processing_checkpoint` 落 `space_actor_fill_done` 标记后 return，回看推到再下一 tick（回看摘要因此能看到补进去的人偶）。失败/超时/解析失败一律 fail-open 保留第一稿并落 done，不重试、不重复付费；老商业包缺入口时整段跳过。设计口径见 `docs/storyboard/location_3d_space_design.md` §2.3 / §12.12。
 
@@ -780,7 +780,7 @@ SCRIPT_SPLIT_DEFAULT_POLL_MS
 SCRIPT_SPLIT_HISTORY_TAIL_SHOTS
 ```
 
-单步统一预算的层级约束（2026-12-04，测试保证）：`DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS`（描述校对两次尝试共享的总预算）与 `SPACE_REVIEW_TIMEOUT_SECONDS`（3D 回看上限）各自加上 `SEGMENT_STORE_QC_RESERVE_SECONDS`（落库/QC 预留）与 `WORKER_STEP_BUDGET_MARGIN_SECONDS`（安全余量）都必须小于 `WORKER_STEP_TIMEOUT_SECONDS`，确保「回看补丁落库 → 描述校对 → 校验/QC → 写检查点」在 540s 看门狗到点前完成。`ACTOR_FILL_TIMEOUT_SECONDS`（角色定向补写上限，2026-12-10）与 `ACTOR_FILL_MAX_OUTPUT_TOKENS` 遵循同一层级约束，helper `_actor_fill_timeout_seconds` 与回看同款收口（剩余预算不足时跳过付费补写，fail-open 保留第一稿并落 done）。
+单步统一预算的层级约束（2026-12-04，测试保证）：`DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS`（描述校对两次尝试共享的总预算）与 `SPACE_REVIEW_TIMEOUT_SECONDS`（3D 回看上限）各自加上 `SEGMENT_STORE_QC_RESERVE_SECONDS`（落库/QC 预留）与 `WORKER_STEP_BUDGET_MARGIN_SECONDS`（安全余量）都必须小于 `WORKER_STEP_TIMEOUT_SECONDS`，确保「回看补丁落库 → 描述校对 → 校验/QC → 写检查点」在 1080s 看门狗（2026-12-20 由 540s 翻倍）到点前完成。`ACTOR_FILL_TIMEOUT_SECONDS`（角色定向补写上限，2026-12-10）与 `ACTOR_FILL_MAX_OUTPUT_TOKENS` 遵循同一层级约束，helper `_actor_fill_timeout_seconds` 与回看同款收口（剩余预算不足时跳过付费补写，fail-open 保留第一稿并落 done）。
 
 回看 done 检查点的跨失败存活（2026-12-09 修复）：`ScriptSplitSegmentModel.save_failure` 的 `validation_errors` 是整体替换写入，但会合并保留旧行里的 `space_review_done` 阶段标记——回看完成后若角色硬校验/场景结构/QC 失败走 save_failure，标记不再被新错误列表冲掉，恢复时凭它跳过回看直接续跑，不二次付费（`pending` 标记不保留，由 `should_schedule_space_review` 重新判定）。2026-12-10 起同一机制扩展到 `space_actor_fill_done`（方法更名为 `_preserve_stage_done_markers`）。同批配套：`llm/openai_base_client.py` 代理直连重试重建 client 后重新应用 `request_max_retries`（此前 SDK 默认 2 次隐式重试静默恢复，回看单步预算被击穿为 3×timeout）。
 

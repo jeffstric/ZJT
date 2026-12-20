@@ -2738,25 +2738,33 @@ class ScriptSplitConstants:
     # 单个持久化分段允许包含的原文字符硬上限；LLM 负责主语义边界，后端仅切细超限段。
     SEGMENT_MAX_SOURCE_CHARS = 1500
     # ---- 模型输出预算 ----
-    # 控制单段模型输出的 token 上限，传给 call_api 的 max_tokens
-    SEGMENT_MAX_OUTPUT_TOKENS = 65536
+    # 控制单段模型输出的 token 上限，传给 call_api 的 max_tokens。
+    # 2026-12-20 由 65536 提升到 131072：deepseek-flash（V4.1-Flash）输出上限
+    # 384K、thinking 模式默认 64K，65536 只是默认值而非模型硬墙。2026-12-19
+    # 故事板 180 / 任务 404 事故：quality + 3D 导演台 + thinking 下 924 字符长段
+    # 连续 3 次顶满 65536（第 1 次思维链 15.4 万字符耗尽额度、正文 0 字符）被
+    # 截断 → JSON 解析失败 → segment_max_retries 暂停。超时链路同步翻倍。
+    SEGMENT_MAX_OUTPUT_TOKENS = 131072
 
     # ---- 超时（秒）----
     # 层级约束（必须满足）：
     #   LLM_HTTP / LLM_TIMEOUT < LLM_CALL < WORKER_STEP < TASK_LEASE
-    # 效果模式 + thinking 模型单段可能 5～8 分钟；过短会误杀为 segment_timeout。
+    # 2026-12-20 随输出额度 128K 整链翻倍：65536 token 实测约 3.5 分钟，
+    # 131072 token 需 ~7-8 分钟生成时间，原 480/540s 会先撞上限被误杀为
+    # segment_timeout / step_watchdog_timeout。效果模式 + thinking 模型单段
+    # 可能 8～16 分钟。
     # 单次模型调用的 transport 超时，传给底层同步 HTTP 请求
-    LLM_TIMEOUT_SECONDS = 450
+    LLM_TIMEOUT_SECONDS = 900
     # OpenAI 兼容客户端（DeepSeek/通义/Claude 等）的 HTTP 请求超时。
     # 专供 OpenAI SDK 的 client.chat.completions.create(timeout=...) 使用，
     # 防止 TCP 连接建立后等待响应体时永久挂起。
-    LLM_HTTP_TIMEOUT_SECONDS = 450
+    LLM_HTTP_TIMEOUT_SECONDS = 900
     # 单次段级 LLM coroutine 外层超时；必须大于 HTTP timeout，且小于整个 worker step
     # watchdog，为异常转换、检查点写入和租约释放预留时间。
-    LLM_CALL_TIMEOUT_SECONDS = 480
+    LLM_CALL_TIMEOUT_SECONDS = 960
     # worker 单步（规划/单段/合并/发布之一）的外层 wait_for 预算，
     # 必须 > LLM_CALL_TIMEOUT_SECONDS，确保段级调用先结束再触发外层取消
-    WORKER_STEP_TIMEOUT_SECONDS = 540
+    WORKER_STEP_TIMEOUT_SECONDS = 1080
     # ---- 单步统一预算（2026-12-04，见设计文档 §17）----
     # 单步开始即建立 loop.time() + WORKER_STEP_TIMEOUT_SECONDS 的绝对 deadline，
     # 串行与 quality 并行子任务共享；以下三个常量把 deadline 内的剩余时间
@@ -2776,7 +2784,9 @@ class ScriptSplitConstants:
     # 单步预算安全余量：异常转换、检查点写入与租约释放。
     WORKER_STEP_BUDGET_MARGIN_SECONDS = 30
     # 任务租约时长，必须 > WORKER_STEP_TIMEOUT_SECONDS
-    TASK_LEASE_SECONDS = 720
+    # （2026-12-20 随 WORKER_STEP 1080s 同步由 720 翻倍；续租周期 120s 仍满足
+    #   <= TASK_LEASE_SECONDS / 3 = 480s，无需调整）
+    TASK_LEASE_SECONDS = 1440
     # 长步骤续租周期；必须满足 0 < interval <= TASK_LEASE_SECONDS / 3。
     LEASE_RENEW_INTERVAL_SECONDS = 120
     # 单次租约数据库续期的异步等待上限，必须小于续租周期。
