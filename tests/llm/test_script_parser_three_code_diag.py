@@ -25,6 +25,7 @@ _HAS_ENTERPRISE_SPATIAL = (
     and importlib.util.find_spec("services.storyboard_spatial") is not None
 )
 if _HAS_ENTERPRISE_SPATIAL:
+    from services.storyboard_spatial.glb_object_anchor import build_glb_anchor_clause
     from services.storyboard_spatial.split_prompts import THREE_SCENE_CODE_REQUIREMENTS
 
 pytestmark = pytest.mark.skipif(
@@ -83,12 +84,13 @@ def _three_segment(**overrides):
 
 
 def _run(monkeypatch, tmp_path, shots, *, segment_context=None, reasoning=REASONING,
-         finish_reason="stop", retry_content=None, calls_out=None):
+         finish_reason="stop", retry_content=None, calls_out=None, locations=None):
     """假 LLM 客户端跑一遍解析并返回 (parsed, 首次调用 messages)。不读库、不调模型。
 
     retry_content：第 2 次及以后的 call_api 固定返回该内容（② 缺码定向重试用）；
     不传时所有调用都返回拆分响应（重试会因缺 codes 列表而 fail-open）。
     calls_out：传入列表则追加全部 call_api kwargs，供断言重试提示词。
+    locations：拆分响应 locations 数组（缺码补写按它把 location_id 换成场景名）。
     """
     monkeypatch.chdir(tmp_path)
     if segment_context is None:
@@ -96,7 +98,7 @@ def _run(monkeypatch, tmp_path, shots, *, segment_context=None, reasoning=REASON
     content = json.dumps(
         {
             "characters": [],
-            "locations": [],
+            "locations": list(locations or []),
             "props": [],
             "shot_groups": [{"group_id": "grp_001", "group_name": "撞见", "shots": shots}],
         },
@@ -331,6 +333,7 @@ def test_retry_fills_missing_three_code_and_suppresses_snapshot(monkeypatch, tmp
         parsed, _messages = _run(
             monkeypatch, tmp_path, [_shot("s001", None), _shot("s002", CODE)],
             retry_content=retry_content, calls_out=calls,
+            locations=[{"id": "loc_001", "name": "更衣室"}],
         )
 
     shots = _flat_shots(parsed)
@@ -347,6 +350,65 @@ def test_retry_fills_missing_three_code_and_suppresses_snapshot(monkeypatch, tmp
     assert THREE_SCENE_CODE_REQUIREMENTS in retry_prompt
     assert "s001" in retry_prompt
     assert "three_scene_code" in retry_prompt
+    # 补写明细只带内部 location_id 时模型得自己猜场景（2026-12-20 画布工作流 14：
+    # 补写出的 15 镜全部靠猜）→ 同时给场景名
+    assert "location_id=loc_001 location_name=更衣室 " in retry_prompt
+
+
+# ---- 参照物锚定条款（glb_object_anchor，2026-12-20 画布工作流 14「点名了卷帘门
+# 却站反」）：场景带空间元数据时，拆分主调用与缺码补写共用的 3D 条款里要求模型
+# 在角色调用 options 里用 near 点名站位参照物，服务端据此校验/吸附。----
+
+GLB_ENTRY = {
+    "id": "loc_001",
+    "name": "更衣室",
+    "glb_url": "/assets/scenes/locker.glb",
+    "spatial": {
+        "room": {"width": 5.02, "depth": 4.5, "height": 3.2},
+        "objects": [{"name": "顶部卷帘门", "position": [0.0, 1.25, -2.17],
+                     "size": [3.0, 2.5, 0.16], "rotation_y": 0}],
+    },
+}
+
+
+def test_main_call_prompt_carries_anchor_clause_when_glb_scene_has_spatial_meta(monkeypatch, tmp_path):
+    parsed, messages = _run(
+        monkeypatch, tmp_path, [_shot("s001", CODE)],
+        segment_context=_three_segment(env_glbs=[GLB_ENTRY]),
+    )
+
+    user_prompt = messages[1]["content"]
+    assert "【现成 3D 环境（GLB）清单" in user_prompt
+    assert build_glb_anchor_clause() in user_prompt
+    # 条款紧跟在空间元数据小节之后
+    assert user_prompt.index("顶部卷帘门") < user_prompt.index(build_glb_anchor_clause())
+
+
+def test_main_call_prompt_without_spatial_meta_has_no_anchor_clause(monkeypatch, tmp_path):
+    parsed, messages = _run(
+        monkeypatch, tmp_path, [_shot("s001", CODE)],
+        segment_context=_three_segment(env_glbs=[{k: v for k, v in GLB_ENTRY.items() if k != "spatial"}]),
+    )
+
+    user_prompt = messages[1]["content"]
+    assert "【现成 3D 环境（GLB）清单" in user_prompt
+    # 3D 条款的 API 说明行会提到 near（「见下方条款」），这里只断言条款正文没注入
+    assert build_glb_anchor_clause() not in user_prompt
+
+
+def test_retry_prompt_carries_anchor_clause_too(monkeypatch, tmp_path):
+    retry_content = json.dumps(
+        {"codes": [{"shot_id": "s001", "three_scene_code": CODE}]}, ensure_ascii=False)
+    calls: list = []
+
+    _run(
+        monkeypatch, tmp_path, [_shot("s001", None), _shot("s002", CODE)],
+        segment_context=_three_segment(env_glbs=[GLB_ENTRY]),
+        retry_content=retry_content, calls_out=calls,
+    )
+
+    assert len(calls) == 2
+    assert build_glb_anchor_clause() in calls[1]["messages"][1]["content"]
 
 
 def test_retry_rejects_code_without_setcamera(monkeypatch, tmp_path):

@@ -34,6 +34,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import pytest
 
+from services.storyboard_spatial.glb_object_anchor import build_glb_anchor_clause
 from services.storyboard_spatial.env_glbs import (
     collect_env_glbs_by_world,
     env_glb_from_row,
@@ -568,11 +569,15 @@ def test_user_prompt_spatial_meta_section():
     assert "【场景世界坐标空间元数据（Y-up 米制、原点=地板中心）】" in text
     assert "角色站位、入场动线与机位必须按它落点" in text
     assert "房间约 6.00m(宽)×4.00m(深)×2.80m(高)" in text
+    # 元数据小节之后紧跟参照物锚定条款（角色调用用 near 点名站位参照物）
+    assert build_glb_anchor_clause() in text
+    assert text.index("【场景世界坐标空间元数据") < text.index(build_glb_anchor_clause())
 
 
 def test_user_prompt_spatial_meta_empty_zero_regression():
     text = _user_prompt(env_glb=GLB_URL)
     assert "世界坐标空间元数据" not in text
+    assert "场景参照物锚定" not in text
 
 
 def test_location_spatial_meta(monkeypatch):

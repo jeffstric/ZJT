@@ -554,6 +554,35 @@ POST /api/parse-script
 
 HTTP 状态码为 `202 Accepted`。
 
+`enable_director_stage`（请求体，缺省 false）与 `workflow_ratio`：画布直连拆分同样把
+「生成 3D 导演台」开关透传进 `request_config`（语义同下节故事板提交）。**2026-12-19
+修复**：本接口在 `server.py` 里的 `request_config` 是手写字段清单，此前漏了
+`enable_director_stage`——前端勾选后被静默丢弃、按默认关闭处理，画布拆分从不产出
+`three_scene_code`（分镜帧既没有「创建导演台」按钮，也不会自动跟随创建）。画幅
+`workflow_ratio` 由前端在开启 3D 导演台时携带（3D 空间代码的景别取景守卫与竖屏同框
+提示按它换算，故事板链路同样注入）；缺省不写该键，未开 3D 的请求幂等键保持不变，
+引擎按竖屏保守口径。回归用例 `tests/api/test_parse_script_director_stage.py`。
+
+**发布终检（2026-12-20）**：画布直拆不物化分镜（节点由前端自行生成），但任务标记
+completed 之前同样过一遍发布终检——越界钳制（角色/道具站位移入场景房间包围盒，GLB
+场景取 `spatial_json.room`）、整链取景复检、越轴守卫、道具定义回收与终检后诊断，有改动
+才写回 `final_result_json`；故事板专用的世界分解与资产化不在其列，终检异常放行。此前
+非故事板来源直接标记完成、守卫从不执行（画布工作流 14：GLB 房间外的角色进了导演台）。
+回归用例 `tests/services/test_script_split_publish_final_check.py`，机制见
+`docs/storyboard/scene_3d_world_binding.md` §2.3。
+
+**参照物锚定（2026-12-20）**：越界钳制修不了「点名了参照物却站反」（同一事故：卷帘门在
+z=-2.17，模型把角色摆到 z=2.6，钳到 z=1.95 后仍在房间另一头、朝向也反）。GLB 场景带空间
+元数据时，拆分主调用与缺码补写共用的 3D 条款在「世界坐标空间元数据」小节之后追加
+「场景参照物锚定」条款：角色站位以清单里某件物体为依据时，在该角色 `makeActor/moveActor`
+的 options 里写 `near: '<物体名>'`。发布终检最前面按声明校验站位，离所点名的物体占地超过
+2.5 米即吸附到物体旁（房间摆反时朝向镜像），之后才轮到取景复检与越界钳制；点名的物体
+不在清单里只出告警。缺码补写的分镜明细同时带 `location_name`（此前只有内部 `location_id`，
+补写提示词里的场景清单与元数据按场景名索引，模型只能猜）。存量代码没有 `near`，不回溯，
+要重新拆分才生效；模型是否照约定写 `near` 须经真实拆分验证，看发布日志
+`参照物锚定：GLB 场景镜 N、角色调用 N、点名 near N`。机制与阈值取舍见
+`docs/storyboard/scene_3d_world_binding.md` §2.3。
+
 ### 13.2 故事板提交
 
 保留：

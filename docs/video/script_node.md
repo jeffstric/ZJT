@@ -33,6 +33,7 @@
 3. AI 自动分析剧本结构并生成镜头
 4. 画布在物化幕节点前按所选宫格容量二次整理分镜：显式选择 4/9 宫格时，每幕最多包含 4/9 个镜头；自动模式按宫格模型和总镜头数解析容量
 5. 生成分镜节点，每幕可对应多个分镜；末尾不足一格的镜头单独成幕，不补造空镜头
+6. 效果模式并勾选「生成 3D 导演台」时，本次新建且带 3D 空间代码的分镜会同时自动创建各自的导演台节点（分镜帧右侧），分镜帧按钮直接显示「打开导演台（3D 空间）」，详见 [导演台节点](director_stage_node.md)；速度/均衡模式或未勾选时不产出 3D 代码，也就没有导演台
 
 ### 宫格容量优先的幕分组
 
@@ -76,6 +77,7 @@
 | 分镜拆分模式 | `sequenceMode` | `sequence_mode` | `balanced`（均衡） |
 | 开启拆分质检 | `enableScriptSplitQc` | `enable_script_split_qc` | `false` |
 | 质检最大循环次数 | `scriptSplitQcMaxRounds` | `script_split_qc_max_rounds` | `2`（1–5） |
+| 生成 3D 导演台（仅效果模式可勾选） | `enableDirectorStage` | `enable_director_stage` | `false` |
 
 ### 模式说明
 
@@ -91,6 +93,7 @@
 - 开启后后端 `request_config` 写入 `enable_qc=true` 与 `qc_max_rounds`；关闭时 `enable_qc=false` 且 `qc_max_rounds=1`。
 - 普通「拆分幕」与「拆分幕 + 宫格生图」共用 `ScriptSplitTask.buildSplitRequestBody()`，都会携带上述字段。
 - 工作流保存/重载会恢复 `sequenceMode`、`enableScriptSplitQc`、`scriptSplitQcMaxRounds`。
+- **生成 3D 导演台**：勾选后（仅效果模式）拆分会为每镜产出 `three_scene_code`，分镜帧物化时自动跟随创建导演台节点。提交时同时携带画布画幅 `workflow_ratio`（`state.ratio`），3D 机位的景别取景守卫按画幅换算；未勾选不带该字段，请求幂等键不变。2026-12-19 修复：此前服务端 `/api/parse-script` 漏传 `enable_director_stage`，画布上勾选了也不产出 3D 代码。2026-12-20：画布直拆产出的 3D 代码在任务完成前同样过发布终检（越界钳制等，人偶不再被摆到 GLB 房间外）；同日追加 GLB 场景参照物锚定——拆分模型在角色调用里用 `near` 点名站位参照物，终检发现站位离它超过 2.5 米就吸附到物体旁（修「人在房间里但站错侧」）。两项都要重启服务后重新拆分才生效，存量工作流不回溯，见 `docs/script/script_parser_incremental_split_design.md` §13.1。
 
 ## 参数区分组折叠（UI）
 

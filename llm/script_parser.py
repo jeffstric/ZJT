@@ -27,6 +27,7 @@ from services.storyboard_spatial.scene_ref_images import (
     load_scene_ref_images,
     scene_ref_message_content,
 )
+from services.storyboard_spatial.glb_object_anchor import build_glb_anchor_clause
 from services.storyboard_spatial.three_code import strip_json_code_fence
 from utils import script_duration as _script_duration
 
@@ -778,7 +779,17 @@ async def _log_three_code_diagnostics(
 
 
 def _collect_missing_shot_details(parsed: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """缺 three_scene_code 分镜的画面信息（② 解析处定向重试的输入）。"""
+    """缺 three_scene_code 分镜的画面信息（② 解析处定向重试的输入）。
+
+    带 location_name：补写提示词里的 GLB 清单 / 空间元数据按场景名索引，只有内部
+    location_id 时模型得自己猜是哪个场景（2026-12-20 画布工作流 14：补写出的
+    15 镜全部靠猜）。合并阶段回填的 shot.location_name 优先，其次按 locations 表映射。
+    """
+    location_names = {
+        str(loc.get("id")): str(loc.get("name") or "").strip()
+        for loc in (parsed or {}).get("locations") or []
+        if isinstance(loc, dict) and loc.get("id")
+    }
     details: List[Dict[str, Any]] = []
     for group in (parsed or {}).get("shot_groups") or []:
         if not isinstance(group, dict):
@@ -793,6 +804,10 @@ def _collect_missing_shot_details(parsed: Dict[str, Any]) -> List[Dict[str, Any]
                 "shot_id": str(shot.get("shot_id") or ""),
                 "shot_number": shot.get("shot_number"),
                 "location_id": shot.get("location_id"),
+                "location_name": (
+                    str(shot.get("location_name") or "").strip()
+                    or location_names.get(str(shot.get("location_id") or ""))
+                ),
                 "characters_present": shot.get("characters_present"),
                 "perspective": shot.get("perspective"),
                 "camera_angle": shot.get("camera_angle"),
@@ -841,7 +856,7 @@ async def _retry_missing_three_codes(
     for d in missing_details:
         shot_lines.append(
             f"- shot_id={d['shot_id']} shot_number={d.get('shot_number')} "
-            f"location_id={d.get('location_id')} "
+            f"location_id={d.get('location_id')} location_name={d.get('location_name')} "
             f"characters_present={d.get('characters_present')} "
             f"perspective={d.get('perspective')} shot_type={d.get('shot_type')} "
             f"camera_angle={d.get('camera_angle')} camera_movement={d.get('camera_movement')}\n"
@@ -2542,6 +2557,13 @@ async def parse_script_to_shots(
                     )
                     if env_glb_block:
                         three_code_block += env_glb_block
+                        # GLB 场景参照物锚定条款（glb_object_anchor）：场景带空间元数据时
+                        # 要求模型点名站位参照物，服务端据此校验/吸附（与越界钳制互补）
+                        if any(
+                            isinstance(entry, dict) and entry.get("spatial")
+                            for entry in (segment_context.get("env_glbs") or [])
+                        ):
+                            three_code_block += "\n" + build_glb_anchor_clause()
                     locked_prop_block = format_locked_prop_prompt(
                         segment_context.get("locked_prop_entries") or []
                     )
