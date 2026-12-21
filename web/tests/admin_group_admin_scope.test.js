@@ -4,8 +4,9 @@
  *
  * 关注点是「收紧只作用于分组管理员」：
  * - 全局管理员：/api/admin/me → 仪表盘 → 各加载器 → 两个定时器，与引入 /me 之前一致
- * - 仅分组管理员：只请求 /api/admin/me 与分组列表，不碰任何全局接口；
- *   许可证轮询必须被守卫拦下（它遇到 403 会触发 handleAuthError 直接跳回首页）
+ * - 仅分组管理员：只请求 /api/admin/me、分组列表与范围内成员列表（「用户管理」
+ *   模块的成员页签），不碰任何全局接口；许可证轮询必须被守卫拦下
+ *   （它遇到 403 会触发 handleAuthError 直接跳回首页）
  * - 401/403/5xx 的提示与跳转沿用原有分支，只是前移到了 /me 这一步
  *
  * 做法与 admin_implementation_drag_sort.test.js 相同：用假的 Vue.createApp 截获
@@ -23,6 +24,7 @@ const readJson = (relativePath) => JSON.parse(readSource(relativePath));
 const ME_URL = '/api/admin/me';
 const DASHBOARD_URL = '/api/admin/dashboard';
 const GROUPS_URL = '/api/admin/user-groups';
+const MEMBERS_URL = '/api/admin/members';
 const LICENSE_URL = '/api/admin/commercial-license/status';
 const TOKEN = 'secret-token';
 
@@ -50,6 +52,12 @@ const GROUP_ROWS = [
     { id: 3, parent_id: 2, name: 'A1a', depth: 1, has_children: false, member_count: 2, total_member_count: 2, group_admins: [] },
 ];
 
+const MEMBER_ROWS = [
+    { user_id: 11, phone: '139****0000', email: null, nickname: '分组管理员', remark: '', display_name: '分组管理员', created_at: '2026-12-01T10:00:00', group_id: 2, group_name: 'A1', is_group_admin: true, is_global_admin: false, can_manage_admins: false },
+    { user_id: 20, phone: '138****0000', email: null, nickname: '成员甲', remark: '', display_name: '成员甲', created_at: '2026-12-02T10:00:00', group_id: 3, group_name: 'A1a', is_group_admin: false, is_global_admin: false, can_manage_admins: true },
+];
+const MEMBER_PAGE = { scope_group_id: 2, total: MEMBER_ROWS.length, page: 1, page_size: 20, members: MEMBER_ROWS };
+
 const respond = (data) => ({ respond: { data: { code: 0, data } } });
 const fail = (status, detail = '') => {
     const error = new Error(detail || `HTTP ${status}`);
@@ -75,11 +83,15 @@ function installAxios(responses) {
 
 let appOptions;
 let groupMixin;
+let membersMixin;
 
 beforeAll(() => {
     window.eval(readSource('web/js/admin/user_group_tree.js'));
+    // 与 admin.html 的脚本顺序一致：成员页签复用分组 mixin 暴露的请求工具
     window.eval(readSource('web/js/admin/user_groups.js'));
     groupMixin = window.UserGroupsAdminMixin;
+    window.eval(readSource('web/js/admin/user_members.js'));
+    membersMixin = window.UserMembersAdminMixin;
     window.UserModulesAdminMixin = undefined;
     window.ReportsAdminMixin = undefined;
     window.Vue = {
@@ -126,12 +138,12 @@ const GLOBAL_LOADERS = [
 ];
 
 function makeAdmin() {
-    const vm = Object.assign(appOptions.data(), groupMixin.data());
-    const methods = Object.assign({}, groupMixin.methods, appOptions.methods);
+    const vm = Object.assign(appOptions.data(), groupMixin.data(), membersMixin.data());
+    const methods = Object.assign({}, groupMixin.methods, membersMixin.methods, appOptions.methods);
     for (const [name, method] of Object.entries(methods)) {
         vm[name] = method.bind(vm);
     }
-    const computed = Object.assign({}, groupMixin.computed, appOptions.computed);
+    const computed = Object.assign({}, groupMixin.computed, membersMixin.computed, appOptions.computed);
     for (const [name, getter] of Object.entries(computed)) {
         Object.defineProperty(vm, name, { get: () => getter.call(vm), configurable: true });
     }
@@ -151,6 +163,17 @@ const flush = () => vi.advanceTimersByTimeAsync(0);
 describe('后台身份识别：先调 /api/admin/me 再决定加载什么', () => {
     // 失败分支里真实代码会 console.error 记录，属于预期输出，测试中静音
     const silenceConsoleError = () => vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    it('根应用确实挂上了分组与成员页签两个 mixin（后面的用例是手工合并 mixin 的，这里单独把关接线）', () => {
+        // UserModules / Reports 两个 mixin 在本文件里被置空，剩下的应当恰好是分组相关的两个
+        expect(appOptions.mixins).toEqual([groupMixin, membersMixin]);
+        // 成员页签依赖分组 mixin 暴露的请求工具，注册顺序上排在后面
+        expect(window.UserGroupsAdminShared).toEqual({
+            API_ROOT: '/api/admin',
+            unwrapData: expect.any(Function),
+            apiError: expect.any(Function),
+        });
+    });
 
     it('全局管理员：仍按原流程请求仪表盘并触发各加载器', async () => {
         const { vm, spies } = makeAdmin();
@@ -198,26 +221,52 @@ describe('后台身份识别：先调 /api/admin/me 再决定加载什么', () =
         expect(window.location.href).toBe('http://localhost/admin');
     });
 
-    it('仅分组管理员：只请求身份和分组列表，不碰任何全局接口', async () => {
+    it('仅分组管理员：只请求身份、分组列表和范围内成员列表，不碰任何全局接口', async () => {
         const { vm, spies } = makeAdmin();
-        const axios = installAxios({ [ME_URL]: respond(GROUP_ADMIN), [GROUPS_URL]: respond(GROUP_ROWS) });
+        const axios = installAxios({
+            [ME_URL]: respond(GROUP_ADMIN),
+            [GROUPS_URL]: respond(GROUP_ROWS),
+            [MEMBERS_URL]: respond(MEMBER_PAGE),
+        });
 
         await vm.initAuth();
 
-        expect(axios.calls).toEqual([ME_URL, GROUPS_URL]);
+        expect(axios.calls).toEqual([ME_URL, GROUPS_URL, MEMBERS_URL]);
         expect(axios.post).not.toHaveBeenCalled();
         expect(axios.put).not.toHaveBeenCalled();
         expect(axios.delete).not.toHaveBeenCalled();
         expect(vm.groupAdminOnly).toBe(true);
         expect(vm.currentPage).toBe('userGroups');
+        // 唯一的「用户管理」模块默认停在「成员」页签
+        expect(vm.userGroupTab).toBe('members');
         expect(vm.userGroups.list).toEqual(GROUP_ROWS);
         expect(vm.userGroups.loaded).toBe(true);
         expect(vm.userGroups.error).toBe('');
+        expect(vm.scopeMembers.list).toEqual(MEMBER_ROWS);
+        expect(vm.scopeMembers.loaded).toBe(true);
+        expect(vm.scopeMembers.error).toBe('');
         expect(vm.authReady).toBe(true);
         expect(noGlobalLoaderRan(spies)).toBe(true);
+        // 凭据只走 Authorization 头，不进 URL
+        for (const [url, config] of axios.get.mock.calls) {
+            expect(url).not.toContain(TOKEN);
+            expect(config.headers.Authorization).toBe(`Bearer ${TOKEN}`);
+        }
         // 仪表盘保持「未加载」，页面上也不存在依赖它的内容
         expect(vm.dashboard.loading).toBe(true);
         expect(vm.showToast).not.toHaveBeenCalled();
+    });
+
+    it('全局管理员：进入后台不请求分组与成员列表，用户分组页仍按需懒加载', async () => {
+        const { vm, spies } = makeAdmin();
+        const axios = installAxios({ [ME_URL]: respond(GLOBAL_ADMIN), [DASHBOARD_URL]: respond(DASHBOARD) });
+
+        await vm.initAuth();
+
+        // 成员页签只属于分组管理员的「用户管理」模块：全局管理员的原有两个页面不变
+        expect(axios.calls).toEqual([ME_URL, DASHBOARD_URL]);
+        expect(vm.scopeMembers.loaded).toBe(false);
+        expect(spies.loadUsers).toHaveBeenCalledTimes(1);
     });
 
     it('全局管理员同时带分组管理员标记：以全局身份为准，与后端 require_group_admin 一致', async () => {
@@ -357,21 +406,26 @@ describe('受限模式的页面与定时器守卫', () => {
         expect(noGlobalLoaderRan(spies)).toBe(true);
     });
 
-    it('分组管理员 switchPage("userGroups") 正常加载分组列表', async () => {
+    it('分组管理员 switchPage("userGroups") 懒加载分组列表与成员列表', async () => {
         const { vm, spies } = makeAdmin();
         vm.adminMe = GROUP_ADMIN;
-        const axios = installAxios({ [GROUPS_URL]: respond(GROUP_ROWS) });
+        const axios = installAxios({ [GROUPS_URL]: respond(GROUP_ROWS), [MEMBERS_URL]: respond(MEMBER_PAGE) });
 
         vm.switchPage('userGroups');
         await flush();
 
         expect(vm.currentPage).toBe('userGroups');
-        expect(axios.calls).toEqual([GROUPS_URL]);
+        expect(axios.calls).toEqual([GROUPS_URL, MEMBERS_URL]);
         expect(vm.userGroups.list).toEqual(GROUP_ROWS);
+        expect(vm.scopeMembers.list).toEqual(MEMBER_ROWS);
+        // 已加载过后再次切到本页不再重复请求
+        vm.switchPage('userGroups');
+        await flush();
+        expect(axios.calls).toEqual([GROUPS_URL, MEMBERS_URL]);
         expect(noGlobalLoaderRan(spies)).toBe(true);
     });
 
-    it('全局管理员 switchPage 不受守卫影响（含品牌页前置拒绝的旧行为）', () => {
+    it('全局管理员 switchPage 不受守卫影响（含品牌页前置拒绝的旧行为）', async () => {
         const { vm, spies } = makeAdmin();
         vm.adminMe = GLOBAL_ADMIN;
         // 报表 mixin 未加载：这里只关心守卫不拦全局管理员
@@ -391,9 +445,12 @@ describe('受限模式的页面与定时器守卫', () => {
         expect(spies.loadDashboard).toHaveBeenCalledTimes(1);
         expect(spies.startQueueBacklogPoll).toHaveBeenCalledTimes(1);
 
-        // 全局管理员可以切到用户分组页
+        // 全局管理员可以切到用户分组页：只加载分组树，不请求成员页签的数据
+        const axios = installAxios({ [GROUPS_URL]: respond(GROUP_ROWS) });
         vm.switchPage('userGroups');
+        await flush();
         expect(vm.currentPage).toBe('userGroups');
+        expect(axios.calls).toEqual([GROUPS_URL]);
     });
 
     it('许可证轮询：分组管理员被守卫拦下；全局管理员照常请求', async () => {
@@ -433,7 +490,7 @@ describe('受限模式的页面与定时器守卫', () => {
 
     it('mounted：分组管理员不启动许可证轮询；通知轮询（公开接口）照常', async () => {
         const { vm, spies } = makeAdmin();
-        installAxios({ [ME_URL]: respond(GROUP_ADMIN), [GROUPS_URL]: respond(GROUP_ROWS) });
+        installAxios({ [ME_URL]: respond(GROUP_ADMIN), [GROUPS_URL]: respond(GROUP_ROWS), [MEMBERS_URL]: respond(MEMBER_PAGE) });
         stubMountedEnvironment(vm);
 
         appOptions.mounted.call(vm);
@@ -478,6 +535,7 @@ describe('受限模式的页面与定时器守卫', () => {
                 [ME_URL]: respond(identity),
                 [DASHBOARD_URL]: respond(DASHBOARD),
                 [GROUPS_URL]: respond(GROUP_ROWS),
+                [MEMBERS_URL]: respond(MEMBER_PAGE),
             });
             stubMountedEnvironment(vm);
             vm.stopQueueBacklogPoll = vi.fn();
@@ -508,7 +566,7 @@ describe('模板：受限导航与文案', () => {
         };
     }
 
-    it('导航对分组管理员只保留「返回首页」和「用户分组」，其余菜单项全部受 switchPage 守卫约束', () => {
+    it('导航对分组管理员只保留「返回首页」和「用户管理」，其余菜单项全部受 switchPage 守卫约束', () => {
         const { html, nav } = adminTemplateParts();
         expect(nav).toContain(":class=\"{ 'nav-scoped': groupAdminOnly }\"");
 
@@ -517,8 +575,13 @@ describe('模板：受限导航与文案', () => {
         const isAlways = (item) => /\bnav-always\b/.test(item.slice(0, item.indexOf('>')));
         const always = items.filter(isAlways);
         expect(always).toHaveLength(2);
-        expect(always.some((item) => item.includes("switchPage('userGroups')"))).toBe(true);
+        const userManagement = always.find((item) => item.includes("switchPage('userGroups')"));
+        expect(userManagement).toBeTruthy();
         expect(always.some((item) => item.includes('href="/"'))).toBe(true);
+        // 同一个页面：分组管理员看到的名称是「用户管理」，全局管理员仍是「用户分组」
+        const scopedTitle = "groupAdminOnly ? t('nav_users') : t('nav_user_groups')";
+        expect(userManagement).toContain(scopedTitle);
+        expect(html).toContain(`<h2 v-else-if="currentPage === 'userGroups'">{{ ${scopedTitle} }}</h2>`);
         // 被样式隐藏的每一项都通过 switchPage 切页，守卫能兜住（手输/残留调用也进不去）
         for (const item of items.filter((candidate) => !isAlways(candidate))) {
             expect(item).toMatch(/switchPage\('(?!userGroups')[A-Za-z]+'\)/);
@@ -541,6 +604,7 @@ describe('模板：受限导航与文案', () => {
             ...Array.from(adminTemplateParts().page.matchAll(/\bt\('([A-Za-z0-9_]+)'/g), (match) => match[1]),
             ...Array.from(adminTemplateParts().modals.matchAll(/\bt\('([A-Za-z0-9_]+)'/g), (match) => match[1]),
             ...Array.from(readSource('web/js/admin/user_groups.js').matchAll(/\bt\('([A-Za-z0-9_]+)'/g), (match) => match[1]),
+            ...Array.from(readSource('web/js/admin/user_members.js').matchAll(/\bt\('([A-Za-z0-9_]+)'/g), (match) => match[1]),
         ]);
         expect(used.size).toBeGreaterThan(20);
         const missing = Array.from(used).filter((key) => !(key in zh) || !(key in en));

@@ -5,6 +5,7 @@ MySQL 沙箱上（tests/api/test_admin_user_group_realdb.py）。这里验证的
 的授权与范围计算：
 - 每个管理员只能看到、改到「本组 + 全部后代」，兄弟分组、上下级、别的树互不影响
 - 越权请求一律被拒，且不留下任何痕迹
+- 分组管理员分配算力：只能把自己账户里的算力分给范围内的人，余额与流水严格守恒
 - 多角色随机混合操作（含大量越权）后，接口返回与底层状态始终吻合
 - 分组管理员身份不放开任何其他后台接口
 """
@@ -20,6 +21,7 @@ from api import admin as admin_api
 from tests.base import user_group_isolation as iso
 from tests.base.user_group_fake_store import (
     FakeGroupModel,
+    FakePowerModel,
     FakeTokensModel,
     FakeUsersModel,
     UserGroupFakeStore,
@@ -51,8 +53,17 @@ class FakeHarness(iso.IsolationHarness):
             [dict(user) for user in self.store.users.values()],
         )
 
+    def raw_power(self):
+        return dict(self.store.power)
+
+    def power_logs(self):
+        return [dict(log) for log in self.store.power_logs]
+
     def set_remark(self, user_id: int, remark: str):
         self.store.users[user_id]['remark'] = remark
+
+    def set_power(self, user_id: int, amount: int):
+        self.store.set_power(user_id, amount)
 
 
 @pytest.fixture
@@ -61,6 +72,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(admin_api, 'UserGroupModel', FakeGroupModel(store))
     monkeypatch.setattr(admin_api, 'UsersModel', FakeUsersModel(store))
     monkeypatch.setattr(admin_api, 'UserTokensModel', FakeTokensModel(store))
+    monkeypatch.setattr(admin_api, 'ComputingPowerModel', FakePowerModel(store))
     harness = FakeHarness(store)
     harness.seed()
     return harness
@@ -71,7 +83,7 @@ def test_isolation_scenario(harness, name):
     iso.SCENARIOS[name](harness)
 
 
-OPERATIONS = ('create', 'rename', 'move', 'delete', 'set_member', 'set_admin', 'members', 'candidates')
+OPERATIONS = ('create', 'rename', 'move', 'delete', 'set_member', 'set_admin', 'members', 'candidates', 'transfer')
 
 
 @pytest.mark.parametrize('seed', [20261220, 1, 2, 3])
@@ -95,12 +107,32 @@ def test_randomized_operations_cover_every_outcome(harness):
     # 越权拒绝（范围外按不存在处理）确实是随机操作的主体之一
     assert stats.get('rename:404', 0) > 0 and stats.get('set_member:404', 0) > 0
     assert stats.get('move:400', 0) > 0 and stats.get('set_admin:403', 0) > 0
+    # 分配算力：既出现过成功，也出现过「范围外 404」与「余额不足 400」
+    assert stats.get('transfer:404', 0) > 0 and stats.get('transfer:400', 0) > 0
 
 
 # ============ 分组管理员身份不放开其他后台接口 ============
 
+# 分组管理员可以走的路由：身份、分组及其成员归属、「用户管理 → 成员」页签的只读列表、
+# 把自己账户里的算力分给成员。这份白名单与下面的 test_routes_open_to_group_admins_are_exactly_the_group_surface 配套。
+GROUP_ADMIN_OPEN_ROUTES = (
+    'GET /api/admin/me',
+    'GET /api/admin/members',
+    'POST /api/admin/members/{user_id}/power-transfer',
+    'GET /api/admin/user-groups',
+    'POST /api/admin/user-groups',
+    'PUT /api/admin/user-groups/{group_id}',
+    'DELETE /api/admin/user-groups/{group_id}',
+    'GET /api/admin/user-groups/{group_id}/members',
+    'GET /api/admin/user-groups/{group_id}/member-candidates',
+    'PUT /api/admin/users/{user_id}/group',
+    'PUT /api/admin/users/{user_id}/group-admin',
+)
+
+
 def _group_allowed(path: str) -> bool:
-    return path in (iso.ME, GROUP_PREFIX) or path.startswith(GROUP_PREFIX + '/') \
+    return path in (iso.ME, GROUP_PREFIX, iso.SCOPE_MEMBERS) \
+        or path.startswith(GROUP_PREFIX + '/') or path.startswith(iso.SCOPE_MEMBERS + '/') \
         or path.endswith('/group') or path.endswith('/group-admin')
 
 
@@ -108,6 +140,15 @@ def _admin_routes(method: str):
     for route in admin_api.router.routes:
         if isinstance(route, APIRoute) and method in route.methods and not _group_allowed(route.path):
             yield route
+
+
+def test_routes_open_to_group_admins_are_exactly_the_group_surface():
+    """对分组管理员放行的路由恰好是上面这些：往白名单里加路由必须同步改这里，防止悄悄放开别的接口"""
+    allowed = sorted(
+        f'{sorted(route.methods)[0]} {route.path}' for route in admin_api.router.routes
+        if isinstance(route, APIRoute) and _group_allowed(route.path)
+    )
+    assert allowed == sorted(GROUP_ADMIN_OPEN_ROUTES)
 
 
 def _fill_path(route: APIRoute) -> str:

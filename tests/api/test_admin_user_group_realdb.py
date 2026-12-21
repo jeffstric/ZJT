@@ -34,6 +34,8 @@ import pymysql
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import model.computing_power
+import model.computing_power_log
 import model.user_group
 import model.user_tokens
 import model.users
@@ -44,7 +46,7 @@ from tests.base import user_group_isolation as iso
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = PROJECT_ROOT / 'alembic' / 'versions' / 'no_189_20261220_user_group_hierarchy.py'
-TABLES = ('user_tokens', 'user_group', 'users')
+TABLES = ('user_tokens', 'user_group', 'users', 'computing_power_log', 'computing_power')
 LEGACY_GROUPS = [(1, '设计组'), (2, '运营组'), (3, '外部合作')]
 LEGACY_USERS = [(101, 'user', 2), (102, 'user', None), (103, 'admin', None)]
 
@@ -84,13 +86,17 @@ def _create_legacy_schema(conn):
         'users': _strip_ddl(model.users.CREATE_TABLE_SQL, ('`is_group_admin`',)),
         'user_group': _strip_ddl(model.user_group.CREATE_TABLE_SQL, ('`parent_id`',)),
         'user_tokens': model.user_tokens.CREATE_TABLE_SQL,
+        # 分组管理员分配算力要用的两张表（结构不变，直接按当前建表语句建）
+        'computing_power': model.computing_power.CREATE_TABLE_SQL,
+        'computing_power_log': model.computing_power_log.CREATE_TABLE_SQL,
     }
     with conn.cursor() as cursor:
         cursor.execute("SET FOREIGN_KEY_CHECKS = 0")
         for table in TABLES:
             cursor.execute(f"DROP TABLE IF EXISTS `{table}`")
         cursor.execute("SET FOREIGN_KEY_CHECKS = 1")
-        for table in ('users', 'user_group', 'user_tokens'):
+        # 建表顺序有讲究：user_tokens 外键引用 users，必须排在它后面（TABLES 是清理用的顺序）
+        for table in ('users', 'user_group', 'user_tokens', 'computing_power', 'computing_power_log'):
             assert 'IF NOT EXISTS' in ddl[table]
             cursor.execute(ddl[table])
 
@@ -254,6 +260,27 @@ class RealHarness(iso.IsolationHarness):
     def set_remark(self, user_id: int, remark: str):
         self.execute("UPDATE users SET remark = %s WHERE id = %s", (remark, user_id))
 
+    def raw_power(self):
+        with self.conn.cursor() as cursor:
+            cursor.execute("SELECT user_id, computing_power FROM computing_power ORDER BY user_id")
+            return {row[0]: int(row[1] or 0) for row in cursor.fetchall()}
+
+    def power_logs(self):
+        keys = ('user_id', 'behavior', 'computing_power', 'from', 'to', 'message', 'note', 'transaction_id')
+        with self.conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT user_id, behavior, computing_power, `from`, `to`, message, note, transaction_id "
+                "FROM computing_power_log ORDER BY id"
+            )
+            return [dict(zip(keys, row)) for row in cursor.fetchall()]
+
+    def set_power(self, user_id: int, amount: int):
+        self.execute(
+            "INSERT INTO computing_power (user_id, computing_power) VALUES (%s, %s) "
+            "ON DUPLICATE KEY UPDATE computing_power = VALUES(computing_power)",
+            (user_id, amount),
+        )
+
 
 @pytest.fixture
 def real_harness(sandbox):
@@ -323,7 +350,7 @@ def test_randomized_mixed_operations_on_real_mysql(real_harness):
         real_harness.seed()
         total.update(iso.run_randomized(real_harness, seed=seed, iterations=200, check_every=25))
     stats = dict(total)
-    for kind in ('create', 'move', 'delete', 'set_member', 'set_admin', 'rename'):
+    for kind in ('create', 'move', 'delete', 'set_member', 'set_admin', 'rename', 'transfer'):
         assert stats.get(f'{kind}:200', 0) > 0, f'{kind} 没有出现过成功用例: {stats}'
         assert sum(count for key, count in stats.items()
                    if key.startswith(f'{kind}:') and not key.endswith(':200')) > 0, \
@@ -399,6 +426,72 @@ def test_concurrent_conflicting_moves_never_form_cycle(sandbox, monkeypatch):
                 iso.relative_depth(state['groups'], gid, None)
             outcomes.append(tuple(results))
         assert outcomes, '至少完成一轮'
+    finally:
+        harness.conn.close()
+
+
+def test_concurrent_power_transfers_never_double_credit_or_overspend(sandbox, monkeypatch):
+    """两笔同时提交的分配只能靠数据库事务保证一致：
+
+    ① 同一请求号重复提交两次 → 恰好一笔 200、一笔 409，只到账一次、只写一对流水；
+    ② 两笔不同请求号、合计超过余额 → 恰好一笔 200、一笔 400，余额不会变成负数。
+
+    刻意把「幂等预检之后、拿到行锁之前」的窗口拉大到 50ms：没有行锁与流水唯一索引
+    兜底时，① 会重复到账、② 会超支。内存桩是串行的，看不出这两种问题。
+    """
+    original_upsert = model.computing_power.execute_update_in_transaction
+
+    def slow_upsert(*args, **kwargs):
+        time.sleep(0.05)
+        return original_upsert(*args, **kwargs)
+
+    monkeypatch.setattr(model.computing_power, 'execute_update_in_transaction', slow_upsert)
+
+    app = FastAPI()
+    app.include_router(admin_api.router)
+    harness = RealHarness()
+    try:
+        for attempt in range(10):
+            harness.seed()
+            token = harness.token(iso.ADMIN_A1)
+            headers = {'Authorization': f'Bearer {token}'}
+            harness.set_power(iso.ADMIN_A1, 100)
+
+            def transfer(target, amount, request_id, barrier, results):
+                client = TestClient(app)
+                barrier.wait()
+                results.append(client.post(
+                    iso.POWER_TRANSFER.format(uid=target), headers=headers,
+                    json={'amount': amount, 'request_id': request_id},
+                ).status_code)
+
+            def fire(first, second):
+                barrier, results = threading.Barrier(2), []
+                threads = [
+                    threading.Thread(target=transfer, args=(*first, barrier, results)),
+                    threading.Thread(target=transfer, args=(*second, barrier, results)),
+                ]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(timeout=30)
+                return sorted(results)
+
+            # ① 同一请求号发给同一个人两次：只到账一次
+            same = f'race-{attempt}-same'
+            assert fire((iso.U_A1, 30, same), (iso.U_A1, 30, same)) == [200, 409]
+            assert harness.power(iso.ADMIN_A1) == 70 and harness.power(iso.U_A1) == 30
+            assert len(harness.power_logs()) == 2
+
+            # ② 两笔各 60、余额只有 70：只能成一笔
+            outcome = fire(
+                (iso.U_A1, 60, f'race-{attempt}-a'),
+                (iso.U_A1A, 60, f'race-{attempt}-b'),
+            )
+            assert outcome == [200, 400], outcome
+            assert harness.power(iso.ADMIN_A1) == 10
+            assert harness.power(iso.U_A1) + harness.power(iso.U_A1A) == 90
+            assert len(harness.power_logs()) == 4
     finally:
         harness.conn.close()
 

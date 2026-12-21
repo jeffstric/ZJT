@@ -4,12 +4,13 @@
 
 ## 访问入口
 
-1. **顶部导航栏**：管理员登录成功后，首页会立即刷新当前用户角色，并在顶部导航栏显示「管理后台」按钮
+1. **顶部导航栏**：管理员登录成功后，首页会立即刷新当前用户角色，并在顶部导航栏显示「管理后台」按钮。**全局管理员与分组管理员（大组和任意层级子组的管理员）都有这个入口**：首页按 `GET /api/user/role` 返回的 `role == 'admin'` 或 `is_group_admin == true` 判断，入口只是一个跳转，真正的边界仍由后台各接口的鉴权保证
 2. **直接访问**：访问 `/admin` 路径
 
 ## 权限要求
 
-- 需要登录且用户角色为 `admin`
+- 需要登录，且是全局管理员（用户角色为 `admin`）或分组管理员（有归属分组且被任命为该分组的管理员，见「9. 用户分组」）
+- 分组管理员进入后**只有「用户管理」一个模块**（分「成员」「分组」两个页签，见 9.2.1），其余模块不可见、对应接口返回 403
 - 普通用户访问管理后台会被拒绝并跳转
 
 ## 如何成为管理员
@@ -364,10 +365,10 @@ POST /api/admin/models/{id}/billing/reset-defaults?vendor_id=可选
 | 身份 | 判定 | 能进入的后台 | 管理范围 |
 |------|------|--------------|----------|
 | 全局管理员 | `users.role = 'admin'` | 完整后台 | 全部分组与用户 |
-| 分组管理员 | `users.is_group_admin = 1` 且有归属分组 | 仅「用户分组」页（侧栏只剩返回首页 / 用户分组 / 退出） | **所在分组及其全部后代分组**的分组结构与成员归属 |
+| 分组管理员 | `users.is_group_admin = 1` 且有归属分组 | 仅「用户管理」一个模块（成员 / 分组两个页签；侧栏只剩返回首页 / 用户管理 / 退出） | **所在分组及其全部后代分组**的分组结构与成员归属；并可把自己账户里的算力分给成员 |
 
 - 分组管理员身份**绑定归属**：管理员就是所在分组的管理员。用户换组时同一条 UPDATE 把 `is_group_admin` 清零（`UsersModel.set_group_membership`），不会留下悬空授权。
-- 分组管理员的 `role` 仍是 `user`：仪表盘、用户管理、报表、系统配置等接口仍走 `require_admin`，对其返回 403；只有分组相关接口走 `require_group_admin`。
+- 分组管理员的 `role` 仍是 `user`：仪表盘、用户列表（`/api/admin/users`）、报表、系统配置等接口仍走 `require_admin`，对其返回 403；只有分组相关接口（含「用户管理 → 成员」页签的 `GET /api/admin/members` 与分配算力 `POST /api/admin/members/{user_id}/power-transfer`）走 `require_group_admin`。
 - **层层嵌套的权限边界**：任意层级的管理员都只能管自己的子树——管不到上级分组、兄弟分组、其他分组，以及这些分组里的用户。
 
 #### 9.2 操作与约束
@@ -379,15 +380,33 @@ POST /api/admin/models/{id}/billing/reset-defaults?vendor_id=可选
 | 移动分组（改父分组） | 任意；不能移到自身或自己的后代下 | 被移分组、其**当前父分组**、**新父分组**都必须在范围内；不能移到顶级，也不能移动自己所在的分组 |
 | 删除分组 | **仍有子分组或成员时拒绝**（400），需先移走 | 同左，且仅限范围内分组 |
 | 查看成员 | 任意分组，可勾选「含全部下级分组的成员」 | 同左；手机号/邮箱脱敏 |
+| 成员平铺列表（搜索、按分组筛选） | 「用户管理」页的用户列表 | 「用户管理 → 成员」页签：只列范围内的成员，手机号/邮箱脱敏，搜索不匹配管理员备注 |
 | 添加成员 | 任意用户 | 仅「未分组用户」或已在自己范围内的用户 |
 | 移出成员 | 移出后回到未分组 | 同左 |
 | 转移到其他分组 | 任意 | 只能转到范围内的分组；不能把成员移到范围外，也不能调整全局管理员的归属 |
 | 任命/移除分组管理员 | 任意分组的成员 | 只能任命/移除**严格后代分组**的管理员；不能动所在分组（含自己）、上级、兄弟分组 |
+| 分配算力 | 「调整算力」：凭空增减成员的余额（不扣自己的） | 「分配算力」：从**自己账户**里的算力转出，自己扣多少、成员加多少，余额不足拒绝；界面显示我的可用算力，不能分给自己 |
 
 - 范围外的分组/用户对分组管理员按「不存在」（404）处理，避免借接口探测 id。
 - 分组名称仍全局唯一（≤100 字符），备注 ≤500 字符。
 - **成员数口径**：列表里的「直属」只算直接归属该组的用户（与成员弹窗、报表一致），「含下级」为自身及全部后代分组之和。
 - 父分组下拉会排除自身及其全部后代；后端在事务内加锁复查，并发移动也不会成环。
+
+#### 9.2.1 分组管理员的「用户管理」模块
+
+分组管理员进入后台只有这一个模块（页面标识仍是 `userGroups`，侧栏与页头对它显示「用户管理」，对全局管理员显示「用户分组」），分两个页签，进入时默认停在「成员」：
+
+| 页签 | 内容 |
+|------|------|
+| 成员 | 管理范围内（所在分组及其全部下级分组）全部成员的**平铺列表**：按分组筛选、按手机号 / 邮箱 / 昵称搜索（回车或点「搜索」才生效，不匹配管理员备注）、翻页。每行显示算力余额，可「分配算力」（从自己的余额转给 TA）、「设组」（换到范围内的分组，或选「未分组」移出）、「移出」、设为 / 取消所在分组的管理员——所在分组是自己管理范围的根时不能改，按钮置灰并提示。表头实时显示「我的可用算力」 |
+| 分组 | 即上面的分组树：新建 / 编辑 / 移动 / 删除分组、查看成员、任命管理员，按管理范围裁剪，操作与全局管理员的「用户分组」页一致 |
+
+- **新增的写操作只有「分配算力」**：`POST /api/admin/members/{user_id}/power-transfer`，转出方恒为调用者本人（模型层 `ComputingPowerModel.transfer_between_users`：单个事务内建行加锁、余额不足不写、写转出 / 转入两条流水、按请求号幂等）；其余操作全部复用 9.2 表里已有的接口。能不能操作以接口返回的行级开关 `can_manage_admins` 为准，前端只负责置灰。
+- 「添加成员」先选要加入的分组（默认是管理范围的根分组），确认后打开该分组的成员弹窗并直接展开候选搜索。
+- **分组管理员不能改自己的归属**：身份绑定归属，改了自己的归属会立刻失去管理员身份。所以成员页签里本人那一行的「设组」「移出」、成员弹窗里的「移出」、添加成员候选里的「加入」，对本人一律置灰并提示「由全局管理员或上级分组的管理员操作」，对应的方法入口也直接返回（判定 `isOwnMemberRow`，依据是 `GET /api/admin/me` 返回的 `user_id`，只对分组管理员生效）。**这只是界面约束，后端接口没有改**——直接调接口仍能对自己设组 / 移出；全局管理员没有这个限制。
+- 成员页签、分组页签的成员弹窗、设组弹窗里发生的归属变更会互相刷新（`refreshAfterMembershipChange`）；每次切回「成员」页签都会重新拉取。
+- 代码：`web/js/admin/user_members.js`（mixin，`window.UserMembersAdminMixin`）复用 `user_groups.js` 暴露的请求工具（`window.UserGroupsAdminShared`）与设组、成员弹窗；样式在 `web/css/admin_groups_reports.css` 的 `.scope-tabs` / `.scope-tab`。
+- 全局管理员不受影响：仍是原来的「用户管理」「用户分组」两个页面，没有页签栏，进入后台也不请求 `/api/admin/members`。
 
 数据表：`user_group`（`parent_id` 指向父分组，NULL=顶级；model/user_group.py），`users.group_id` 指向直接所属分组，`users.is_group_admin` 为分组管理员标记。迁移脚本 `no_167_20261119_add_user_group`、`no_189_20261220_user_group_hierarchy`。树形计算（子树 / 祖先 / 先序平铺）在内存完成，见 `services/user_group_tree.py`；脏数据（自指、成环、父分组不存在）只会截断并告警，不会死循环。
 
@@ -398,11 +417,13 @@ POST /api/admin/models/{id}/billing/reset-defaults?vendor_id=可选
 | 文件 | 覆盖 |
 |------|------|
 | `tests/services/test_user_group_tree.py` | 子树 / 祖先 / 先序 / 深度；脏环数据不死循环 |
-| `tests/model/test_user_group_model.py` | 移动与删除的加锁复查及结果常量、成员与候选查询、任命幂等、换组清零管理员标记 |
-| `tests/api/test_admin_user_group_hierarchy.py`、`tests/api/test_admin_user_group_routes.py` | 鉴权矩阵、范围裁剪、成环 / 非空删除、任命约束、同步 DB 调用全部经 `asyncio.to_thread` |
-| `tests/api/test_admin_user_group_isolation.py` | 10 个隔离场景；随机混合操作；后台其余读写接口对分组管理员全部 403 |
+| `tests/model/test_user_group_model.py` | 移动与删除的加锁复查及结果常量、成员与候选查询、范围内成员搜索的 SQL（范围 IN、关键字字段、是否含备注、空范围不查库）、任命幂等、换组清零管理员标记 |
+| `tests/api/test_admin_user_group_hierarchy.py`、`tests/api/test_admin_user_group_routes.py` | 鉴权矩阵、范围裁剪、成环 / 非空删除、任命约束、`GET /api/admin/members` 的范围 / 脱敏 / 越权筛选 404，同步 DB 调用全部经 `asyncio.to_thread` |
+| `tests/api/test_admin_user_group_isolation.py` | 12 个隔离场景（含「范围内成员列表」与「分配算力」：范围外 404、余额不足不留痕、幂等 409、流水成对守恒）；随机混合操作；后台其余读写接口对分组管理员全部 403，对分组管理员放行的路由恰好是白名单那 11 条 |
 | `tests/api/test_admin_user_group_realdb.py` | 同一组场景跑在真实 MySQL 上（默认跳过，见下） |
-| `web/tests/admin_user_group_tree.test.js`、`web/tests/admin_group_admin_scope.test.js`、`web/tests/admin_template_compiles.test.js` | 树形展示与弹窗；受限模式不改变全局管理员流程；模板可编译且标签配平 |
+| `tests/api/test_user_role_group_admin_entry.py` | 首页入口判定：`GET /api/user/role` 的 `is_group_admin` 只对「有归属分组且被任命」的用户为真，角色仍是 `user`，不泄漏备注与分组 id |
+| `web/tests/admin_user_group_tree.test.js`、`web/tests/admin_group_admin_scope.test.js`、`web/tests/admin_template_compiles.test.js` | 树形展示与弹窗；受限模式不改变全局管理员流程、分组管理员进入后台只请求身份 / 分组 / 成员三个接口、根应用确实挂上了两个分组相关 mixin；模板可编译且标签配平 |
+| `web/tests/admin_scope_members.test.js`、`web/tests/index_admin_entry.test.js` | 成员页签：加载 / 搜索 / 筛选 / 翻页、过期请求结果丢弃、任命 / 移出 / 设组各打到哪个接口、行级开关为假时不发请求、归属变化的联动刷新、添加成员流程、不能对自己设组 / 移出 / 加入（三处入口都拦、全局管理员不受影响）、模板挂载点与文案键；首页入口：按模板里的真实条件表达式求值、`isGroupAdmin` 的赋值（严格布尔）与 6 处清空 |
 
 - **随机混合操作**：全局管理员、两棵树里 5 个不同层级的分组管理员、普通成员、未分组用户混着发成批随机请求（约四成是越权或非法的），每一步都把接口返回与一个**独立实现**的判定器（`Oracle`）比对，并核对底层状态的不变量（无环、管理员标记与归属一致等）。
 - **其余后台接口**：测试直接枚举 `api/admin.py` 的全部路由，用分组管理员的 token 逐个调用（带能通过参数校验的请求体），除分组相关路由外必须全部 403 且不改动任何状态。以后新增后台接口会自动纳入这项检查。
@@ -433,7 +454,7 @@ USER_GROUP_REALDB=1 DB_HOST=127.0.0.1 DB_PORT=13390 DB_USER=root DB_PASSWORD= DB
 
 ## API 接口
 
-所有管理接口需要在请求头中携带 `Authorization: Bearer <token>`，且用户角色必须为 `admin`。例外：「当前后台身份」与「用户分组管理」两组接口同时接受分组管理员，详见对应章节。
+所有管理接口需要在请求头中携带 `Authorization: Bearer <token>`，且用户角色必须为 `admin`。例外：「当前后台身份」「用户分组管理」两组接口（含「用户管理 → 成员」页签的 `GET /api/admin/members`）同时接受分组管理员，详见对应章节。
 
 ### 仪表盘
 
@@ -621,7 +642,9 @@ GET /api/admin/dashboard/queues
 GET /api/admin/me
 ```
 
-返回 `{user_id, is_global_admin, is_group_admin, scope_group_id, scope_group_name}`。前端进入 `/admin` 时先调它：全局管理员加载完整后台；仅分组管理员只进入「用户分组」页；两者都不是返回 403。
+返回 `{user_id, is_global_admin, is_group_admin, scope_group_id, scope_group_name}`。前端进入 `/admin` 时先调它：全局管理员加载完整后台；仅分组管理员只进入「用户管理」模块（依次加载分组树与范围内成员列表，默认停在「成员」页签）；两者都不是返回 403。
+
+首页的「管理后台」入口不看这个接口（它需要后台权限），而是看 `GET /api/user/role` 响应里的 `is_group_admin`：有归属分组且 `users.is_group_admin` 为真时为 `true`（判定与这里的 `is_group_admin` 一致），全局管理员为 `false`、入口仍由 `role == 'admin'` 显示。它只告知用户自己的身份，不带分组 id、备注等信息。
 
 ### 用户分组管理
 
@@ -668,6 +691,37 @@ GET /api/admin/user-groups/{group_id}/members?page=1&page_size=20&include_descen
 ```
 
 分页返回成员（`page_size` 最大 100），`display_name` 备注优先，每行带 `group_id` 与 `is_group_admin`。`include_descendants=true` 时连同全部后代分组的成员一起返回。响应里的 `can_manage_admins` 表示调用者能否在本组任命/移除分组管理员。分组管理员看到的 `phone` / `email` 为脱敏值。
+
+#### 管理范围内的成员列表（「用户管理 → 成员」页签）
+
+```
+GET /api/admin/members?keyword=张&group_id=3&page=1&page_size=20
+```
+
+把调用者管理范围内的成员**平铺**返回（全局管理员是全部用户；分组管理员是所在分组及其全部后代分组的成员），用于分组管理员的成员页签：
+
+- `keyword` 可选，匹配手机号 / 邮箱 / 昵称；**分组管理员的搜索不匹配管理员备注**（与候选接口口径一致），去首尾空白后为空视为不筛。
+- `group_id` 可选，只看某个分组；不在管理范围内（或不存在）返回 404。
+- `page_size` 最大 100，按用户 id 升序。
+- 响应 `data`：`{scope_group_id（全局为 null）, total, page, page_size, my_power（调用者自己的算力余额）, members[]}`；每行 `user_id / phone / email / nickname / remark / display_name / status / created_at / group_id / group_name / is_group_admin / is_global_admin / computing_power / can_manage_admins`。分组管理员看到的 `phone` / `email` 为脱敏值。
+- `can_manage_admins` 是行级开关：调用者能否改这个人所在分组的管理员（所在分组是自己管理范围的根、或这个人是全局管理员时为 `false`）。它是给界面置灰用的，真正的约束仍由 `PUT /api/admin/users/{user_id}/group-admin` 校验。
+- 只读。页签里的任命 / 移出 / 设组 / 添加成员分别复用下面已有的接口；「分配算力」见下一节。
+
+#### 分配算力（把调用者自己账户里的算力分给成员）
+
+```
+POST /api/admin/members/{user_id}/power-transfer
+{"amount": 100, "request_id": "8-64位字母数字下划线连字符", "note": "可选备注，≤200 字"}
+```
+
+1:1 实时到账：调用者自己扣多少、成员加多少，**不凭空发放**，到账后不可撤回。
+
+- 范围：分组管理员只能分给所在分组及其全部后代分组的成员（范围外或不存在的用户按 404，防探测）；全局管理员的范围是全部用户（界面未使用，其「调整算力」仍是原接口）。
+- 转出方恒为调用者本人：给自己分返回 400；`amount` 必须为正整数；`request_id` 不合法返回 400。
+- **幂等**：同一个 `request_id` 重复提交返回 409（上一次其实已到账）；前端每次打开分配弹窗生成一次、失败重试沿用。并发重复由流水表唯一索引兜底。
+- **余额不足**返回 400，不写任何数据（不像「调整算力」那样钳到 0）。
+- 实现：`ComputingPowerModel.transfer_between_users`（model/computing_power.py）——单个事务内对双方 `INSERT ... ON DUPLICATE KEY UPDATE` 建行、按 user_id 升序 `SELECT ... FOR UPDATE` 加锁读余额、扣减 / 到账、写两条 `computing_power_log`（转出方 `gat_<request_id>:out` 为 `deduct`、接收方 `gat_<request_id>:in` 为 `increase`）。这类划转流水**不计入**月度分组报表、每日统计与月活（按 `gat_` 前缀排除，否则给成员分算力会显示为本组消耗）。
+- 响应：`{code: 0, data: {amount, from_before, from_after, to_before, to_after}}`。
 
 #### 添加成员候选
 

@@ -355,6 +355,67 @@ class UserGroupModel:
             raise
 
     @staticmethod
+    def search_members(
+        group_ids: Optional[Sequence[int]],
+        keyword: Optional[str] = None,
+        search_remark: bool = True,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> Dict[str, Any]:
+        """按管理范围分页搜索成员（「用户管理 → 成员」页签的平铺列表）。
+
+        Args:
+            group_ids: 归属范围。None 表示不限（全局管理员看全部用户）；传列表时
+                只返回归属在其内的用户（分组管理员看本组及全部后代分组）。
+            keyword: 搜索关键词（手机号/邮箱/昵称，可选备注）。
+            search_remark: 关键词是否匹配管理员备注。组管理员传 False，口径同候选搜索。
+
+        每行带 computing_power（当前算力余额；分组管理员给成员分配算力时需要看到），
+        没有算力记录的用户按 0 处理。
+        """
+        page = max(page, 1)
+        page_size = max(page_size, 1)
+        offset = (page - 1) * page_size
+        ids = [] if group_ids is None else [int(gid) for gid in group_ids if gid is not None]
+        if group_ids is not None and not ids:
+            return {'total': 0, 'page': page, 'page_size': page_size, 'data': []}
+
+        where: List[str] = []
+        params: List[Any] = []
+        if ids:
+            placeholders = ', '.join(['%s'] * len(ids))
+            where.append(f"u.group_id IN ({placeholders})")
+            params.extend(ids)
+        if keyword:
+            like = f"%{keyword}%"
+            fields = ["u.phone LIKE %s", "u.email LIKE %s", "u.nickname LIKE %s"]
+            if search_remark:
+                fields.append("u.remark LIKE %s")
+            where.append("(" + " OR ".join(fields) + ")")
+            params.extend([like] * len(fields))
+
+        where_clause = (" WHERE " + " AND ".join(where)) if where else ""
+        columns = (
+            "u.id AS user_id, u.phone, u.email, u.nickname, u.remark, u.status, "
+            "u.role, u.created_at, u.group_id, ug.name AS group_name, u.is_group_admin, "
+            "cp.computing_power"
+        )
+        count_sql = f"SELECT COUNT(*) AS total FROM users u{where_clause}"
+        data_sql = (
+            f"SELECT {columns} FROM users u LEFT JOIN user_group ug ON ug.id = u.group_id"
+            " LEFT JOIN computing_power cp ON cp.user_id = u.id"
+            f"{where_clause} ORDER BY u.id ASC LIMIT %s OFFSET %s"
+        )
+        try:
+            total_row = execute_query(count_sql, tuple(params), fetch_one=True)
+            total = int(total_row['total']) if total_row else 0
+            rows = execute_query(data_sql, tuple(params) + (page_size, offset), fetch_all=True) or []
+            return {'total': total, 'page': page, 'page_size': page_size, 'data': rows}
+        except pymysql.MySQLError as e:
+            logger.error(f"Failed to search members of user groups {group_ids}: {e}")
+            raise
+
+    @staticmethod
     def clear_group_for_users(user_ids: List[int]) -> int:
         """批量移出分组（预留批量操作用）"""
         if not user_ids:

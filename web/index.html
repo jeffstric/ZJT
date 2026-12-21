@@ -139,7 +139,7 @@
               </div>
               <button class="btn secondary" @click="handleRechargeClick" style="margin-top: 8px; font-size: 12px; padding: 4px 12px;">{{ $t('recharge') }}</button>
             </div>
-            <a v-if="userRole === 'admin'" href="/admin" class="btn secondary" style="text-decoration: none;">{{ $t('admin_panel') }}</a>
+            <a v-if="userRole === 'admin' || isGroupAdmin" href="/admin" class="btn secondary" style="text-decoration: none;">{{ $t('admin_panel') }}</a>
             <button class="btn secondary" @click="showUserSettingsModal">{{ $t('settings') }}</button>
             <button class="btn secondary" @click="handleLogout">{{ $t('logout') }}</button>
           </template>

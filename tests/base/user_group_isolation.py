@@ -33,6 +33,8 @@ GROUP_A, GROUP_A1, GROUP_A1A, GROUP_A2, GROUP_B, GROUP_B1 = 1, 2, 3, 4, 5, 6
 
 GROUPS = '/api/admin/user-groups'
 ME = '/api/admin/me'
+SCOPE_MEMBERS = '/api/admin/members'   # 「用户管理 → 成员」页签：调用者范围内的成员平铺列表
+POWER_TRANSFER = SCOPE_MEMBERS + '/{uid}/power-transfer'   # 把调用者自己的算力分给成员
 
 DEFAULT_WORLD = {
     'groups': [
@@ -126,6 +128,18 @@ class IsolationHarness:
         """直接改底层的管理员备注（不经过接口）"""
         raise NotImplementedError
 
+    def raw_power(self) -> Dict[int, int]:
+        """返回 {用户id: 算力余额}，只有拿到过算力的用户才在里面（computing_power 表）"""
+        raise NotImplementedError
+
+    def power_logs(self) -> List[dict]:
+        """返回算力流水原始行：user_id / behavior / computing_power / from / to / message / note / transaction_id"""
+        raise NotImplementedError
+
+    def set_power(self, uid: int, amount: int) -> None:
+        """直接设置某人的算力余额（不经过接口）"""
+        raise NotImplementedError
+
     # --- 状态 ---
     def state(self) -> dict:
         group_rows, user_rows = self.raw_state()
@@ -141,6 +155,9 @@ class IsolationHarness:
                 }
                 for row in user_rows
             },
+            # 算力余额与分配流水：只有「分配算力」会改它们，其余任何操作（含被拒绝的分配）前后必须原样
+            'power': dict(self.raw_power()),
+            'power_logs': [dict(log) for log in self.power_logs()],
         }
 
     def view(self, root: int) -> dict:
@@ -207,6 +224,29 @@ class IsolationHarness:
     def candidate_ids(self, user: int, gid: int) -> Set[int]:
         response = self.get(user, f'{GROUPS}/{gid}/member-candidates', params={'page_size': 100}, expect=200)
         return {candidate['user_id'] for candidate in response.json()['data']['candidates']}
+
+    def scope_members(self, user: int, params: Optional[dict] = None) -> List[dict]:
+        query = {'page_size': 100, **(params or {})}
+        return self.get(user, SCOPE_MEMBERS, params=query, expect=200).json()['data']['members']
+
+    def scope_member_ids(self, user: int, params: Optional[dict] = None) -> Set[int]:
+        return {member['user_id'] for member in self.scope_members(user, params)}
+
+    def my_power(self, user: int) -> int:
+        """成员列表接口报告的「调用者自己的算力余额」"""
+        return self.get(user, SCOPE_MEMBERS, expect=200).json()['data']['my_power']
+
+    # --- 算力 ---
+    def power(self, uid: int) -> int:
+        """底层的算力余额；没有算力记录按 0 处理"""
+        return self.raw_power().get(uid, 0)
+
+    def transfer(self, user, target: int, amount: int, request_id: str, note: Optional[str] = None, expect=None):
+        """把 user 自己的算力分给 target；request_id 用于幂等"""
+        return self.post(
+            user, POWER_TRANSFER.format(uid=target),
+            json={'amount': amount, 'request_id': request_id, 'note': note}, expect=expect,
+        )
 
 
 # ---------- 固定场景 ----------
@@ -523,6 +563,152 @@ def scenario_candidate_search_privacy(h: IsolationHarness):
     assert outsider.json()['data']['candidates'] == []
 
 
+def scenario_scope_member_list(h: IsolationHarness):
+    """「用户管理 → 成员」平铺列表：只含调用者范围内的成员，搜不到范围外的人，账号脱敏，备注不可搜"""
+    all_users = {ROOT, ADMIN_A, ADMIN_A1, ADMIN_A2, ADMIN_B, ADMIN_B1, U_A1, U_A1A, U_A2, U_B1, U_A,
+                 U_UNGROUPED, PLAIN}
+    # 范围：本组 + 全部后代；全局管理员看全部（含未分组）
+    assert h.scope_member_ids(ADMIN_A) == {ADMIN_A, U_A, ADMIN_A1, U_A1, U_A1A, ADMIN_A2, U_A2}
+    assert h.scope_member_ids(ADMIN_A1) == {ADMIN_A1, U_A1, U_A1A}
+    assert h.scope_member_ids(ADMIN_A2) == {ADMIN_A2, U_A2}
+    assert h.scope_member_ids(ADMIN_B) == {ADMIN_B, ADMIN_B1, U_B1}
+    assert h.scope_member_ids(ADMIN_B1) == {ADMIN_B1, U_B1}
+    assert h.scope_member_ids(ROOT) == all_users
+    # 普通成员、未分组用户、未登录：一律拒绝
+    for user in (U_A1, PLAIN):
+        h.get(user, SCOPE_MEMBERS, expect=403)
+    h.get(None, SCOPE_MEMBERS, expect=401)
+
+    # 分页：按 id 升序
+    data = h.get(ADMIN_A, SCOPE_MEMBERS, params={'page': 1, 'page_size': 3}, expect=200).json()['data']
+    assert data['total'] == 7 and [row['user_id'] for row in data['members']] == [11, 12, 13]
+    data = h.get(ADMIN_A, SCOPE_MEMBERS, params={'page': 3, 'page_size': 3}, expect=200).json()['data']
+    assert data['total'] == 7 and [row['user_id'] for row in data['members']] == [26]
+
+    # 关键字：昵称 / 手机号都能命中范围内的人；范围外的人命中不了
+    for keyword in (f'用户{U_A1A}', f'139{U_A1A:08d}'):
+        assert h.scope_member_ids(ADMIN_A1, {'keyword': keyword}) == {U_A1A}
+        assert h.scope_member_ids(ADMIN_A2, {'keyword': keyword}) == set()
+        assert h.scope_member_ids(ADMIN_B, {'keyword': keyword}) == set()
+    # 分组管理员搜不了管理员备注（口径同候选搜索）；全局管理员可以
+    h.set_remark(U_A1, '内部标记-成员')
+    assert h.scope_member_ids(ADMIN_A1, {'keyword': '内部标记-成员'}) == set()
+    assert h.scope_member_ids(ROOT, {'keyword': '内部标记-成员'}) == {U_A1}
+
+    # 按分组筛选：只剩该分组的直属成员（不含下级）；范围外的分组按不存在处理
+    assert h.scope_member_ids(ADMIN_A, {'group_id': GROUP_A1}) == {ADMIN_A1, U_A1}
+    assert h.scope_member_ids(ADMIN_A, {'group_id': GROUP_A}) == {ADMIN_A, U_A}
+    h.get(ADMIN_A2, SCOPE_MEMBERS, params={'group_id': GROUP_A}, expect=404)
+    h.get(ADMIN_A1, SCOPE_MEMBERS, params={'group_id': GROUP_A2}, expect=404)
+
+    # 行内容：带所属分组名；能否任命取决于所在分组是不是管理范围的根
+    rows = {row['user_id']: row for row in h.scope_members(ADMIN_A)}
+    assert rows[U_A1]['group_id'] == GROUP_A1 and rows[U_A1]['group_name'] == 'A1'
+    assert rows[ADMIN_A]['is_group_admin'] is True and rows[ADMIN_A]['can_manage_admins'] is False
+    assert rows[U_A1]['is_group_admin'] is False and rows[U_A1]['can_manage_admins'] is True
+    # 范围内成员的备注对该管理员可见（与分组成员弹窗口径一致），展示时备注优先
+    assert rows[U_A1]['display_name'] == '内部标记-成员'
+    # 脱敏：分组管理员看到的是掩码，全局管理员看到完整账号
+    masked = h.scope_members(ADMIN_A1, {'keyword': f'用户{U_A1}'})[0]['phone']
+    full = h.scope_members(ROOT, {'keyword': f'用户{U_A1}'})[0]['phone']
+    assert masked == f'139****{U_A1:04d}' and full == f'139{U_A1:08d}'
+
+    # 范围内的全局管理员：会被列出，但标记为全局管理员且不可任命
+    h.put(ROOT, f'/api/admin/users/{ROOT}/group', json={'group_id': GROUP_A1}, expect=200)
+    rows = {row['user_id']: row for row in h.scope_members(ADMIN_A1)}
+    assert rows[ROOT]['is_global_admin'] is True and rows[ROOT]['can_manage_admins'] is False
+    assert rows[ROOT]['is_group_admin'] is False
+
+    # 成员归属变化后列表随之更新：移出后不再出现在原管理员的列表里
+    h.put(ADMIN_A1, f'/api/admin/users/{U_A1A}/group', json={'group_id': None}, expect=200)
+    assert h.scope_member_ids(ADMIN_A1) == {ADMIN_A1, U_A1, ROOT}
+
+
+def scenario_power_transfer(h: IsolationHarness):
+    """分配算力：把调用者自己账户里的算力分给管理范围内的成员，自己扣多少、对方加多少。
+
+    范围外的人（上级分组的直属成员、兄弟分组、另一棵树、未分组）与不存在的用户一律 404；
+    给自己分、数量不为正、请求号不合法、备注超长一律 400；余额不足 400 且不写任何数据；
+    同一请求号重复提交 409 且不会重复到账。普通成员与未分组用户没有这个权限。
+    """
+    h.set_power(ADMIN_A1, 100)
+    h.set_power(ADMIN_A, 50)
+    h.set_power(U_A1, 7)
+    before = h.state()
+    total = sum(before['power'].values())
+
+    # 权限：未登录 401；普通成员、未分组用户 403
+    path, body = POWER_TRANSFER.format(uid=U_A1A), {'amount': 5, 'request_id': 'denied-01'}
+    h.post(None, path, json=body, expect=401)
+    for user in (U_A1, PLAIN):
+        h.post(user, path, json=body, expect=403)
+
+    # 参数校验：数量不为正、给自己分、请求号不合法、备注超长
+    h.transfer(ADMIN_A1, U_A1A, 0, 'req-00001', expect=400)
+    h.transfer(ADMIN_A1, U_A1A, -5, 'req-00002', expect=400)
+    h.transfer(ADMIN_A1, ADMIN_A1, 5, 'req-00003', expect=400)
+    h.transfer(ADMIN_A1, U_A1A, 5, 'bad id!', expect=400)
+    h.transfer(ADMIN_A1, U_A1A, 5, 'req-00005', note='长' * 201, expect=400)
+
+    # 范围外：上级分组的直属成员、兄弟分组的成员与管理员、另一棵树、未分组、不存在
+    for target in (U_A, U_A2, ADMIN_A2, U_B1, ADMIN_B, U_UNGROUPED, PLAIN, 999):
+        h.transfer(ADMIN_A1, target, 5, f'out-{target:06d}', expect=404)
+
+    # 余额不足（A1 的管理员只有 100）：拒绝
+    h.transfer(ADMIN_A1, U_A1A, 101, 'over-0001', expect=400)
+    # 以上全部不留痕：余额、流水、分组与成员归属都是原样。唯一例外是余额不足时会给还没有
+    # 算力记录的双方各补一行 0 余额（转账实现先建行加锁、再查余额），这不算改动，比对时去掉
+    def effective(state: dict) -> dict:
+        return {**state, 'power': {uid: balance for uid, balance in state['power'].items() if balance}}
+
+    assert effective(h.state()) == effective(before)
+    assert h.power_logs() == []
+
+    # 正常：A1 的管理员分 30 给下级分组 A1a 的成员，带备注
+    response = h.transfer(ADMIN_A1, U_A1A, 30, 'ok-000001', note='项目补贴', expect=200)
+    assert response.json()['data'] == {
+        'amount': 30, 'from_before': 100, 'from_after': 70, 'to_before': 0, 'to_after': 30,
+    }
+    assert h.power(ADMIN_A1) == 70 and h.power(U_A1A) == 30
+    assert sum(h.raw_power().values()) == total, '分配不产生也不销毁算力'
+    logs = h.power_logs()
+    assert [(log['user_id'], log['behavior'], log['computing_power'], log['transaction_id']) for log in logs] == [
+        (ADMIN_A1, 'deduct', 30, 'gat_ok-000001:out'),
+        (U_A1A, 'increase', 30, 'gat_ok-000001:in'),
+    ]
+    assert (logs[0]['from'], logs[0]['to'], logs[1]['from'], logs[1]['to']) == (100, 70, 0, 30)
+    # 流水备注：转出方写明分给了谁与原因，接收方写明来自哪位管理员；都不带手机号
+    assert f'UID {U_A1A}' in logs[0]['note'] and '项目补贴' in logs[0]['note']
+    assert f'UID {ADMIN_A1}' in logs[1]['note']
+    assert all('139' not in (log['note'] or '') for log in logs)
+
+    # 同一请求号重复提交：409，不重复到账、不重复写流水
+    h.transfer(ADMIN_A1, U_A1A, 30, 'ok-000001', expect=409)
+    assert h.power(ADMIN_A1) == 70 and h.power(U_A1A) == 30 and len(h.power_logs()) == 2
+
+    # 上级管理员可以分给下级分组的成员（下级分不了上级分组的，上面 404 已覆盖）
+    h.transfer(ADMIN_A, U_A1A, 10, 'ok-000002', expect=200)
+    assert h.power(ADMIN_A) == 40 and h.power(U_A1A) == 40
+    # 另一棵树的管理员对 A 树的人：404，自己的余额不动
+    h.set_power(ADMIN_B, 80)
+    h.transfer(ADMIN_B, U_A1A, 5, 'bb-000001', expect=404)
+    assert h.power(ADMIN_B) == 80
+
+    # 全局管理员也可以把自己的算力分出去，范围是全部用户（含未分组）
+    h.set_power(ROOT, 1000)
+    h.transfer(ROOT, PLAIN, 100, 'root-00001', expect=200)
+    assert h.power(ROOT) == 900 and h.power(PLAIN) == 100
+
+    # 成员列表带余额，并报告调用者自己的余额；没有算力记录的成员按 0 显示
+    rows = {row['user_id']: row for row in h.scope_members(ADMIN_A1)}
+    assert rows[ADMIN_A1]['computing_power'] == 70
+    assert rows[U_A1A]['computing_power'] == 40
+    assert rows[U_A1]['computing_power'] == 7
+    assert h.my_power(ADMIN_A1) == 70
+    assert h.my_power(ADMIN_A2) == 0
+    assert {row['user_id']: row['computing_power'] for row in h.scope_members(ROOT)}[U_UNGROUPED] == 0
+
+
 # ---------- 期望结果判定（独立实现，不复用被测代码） ----------
 _UNSET = object()
 
@@ -536,6 +722,7 @@ class Oracle:
     def __init__(self, state: dict):
         self.groups = state['groups']
         self.users = state['users']
+        self.power = state.get('power', {})
 
     def scope_root(self, actor: int) -> Optional[int]:
         user = self.users.get(actor)
@@ -674,6 +861,22 @@ class Oracle:
             and (user['group_id'] is None or (user['group_id'] in scope and user['group_id'] != gid))
         }
 
+    def transfer(self, actor: int, uid: int, amount: int) -> int:
+        """把自己账户里的算力分给成员：先身份，再参数，再目标是否在范围内，最后余额"""
+        scope = self.scope(actor)
+        if scope is None:
+            return 403
+        if amount <= 0 or uid == actor:
+            return 400
+        user = self.users.get(uid)
+        root = self.scope_root(actor)
+        # 全局管理员的范围是全部用户（含未分组）；分组管理员只能分给自己子树里的人
+        if user is None or (root is not None and (user['group_id'] is None or user['group_id'] not in scope)):
+            return 404
+        if self.power.get(actor, 0) < amount:
+            return 400
+        return 200
+
 
 # ---------- 整体一致性：接口返回必须与底层原始状态吻合 ----------
 def check_invariants(h: IsolationHarness):
@@ -691,6 +894,8 @@ def check_invariants(h: IsolationHarness):
         if scope is None:
             h.get(uid, GROUPS, expect=403)
             continue
+        # 成员列表报告的「我的余额」与底层一致
+        assert h.my_power(uid) == state['power'].get(uid, 0)
         rows = h.get(uid, GROUPS, expect=200).json()['data']
         assert [row['id'] for row in rows] == [gid for gid in _preorder(groups, oracle.scope_root(uid))]
         assert len({row['id'] for row in rows}) == len(rows), '列表出现重复分组'
@@ -713,6 +918,20 @@ def check_invariants(h: IsolationHarness):
             expected = oracle.members(uid, gid['id'])[1]
             assert h.member_ids(uid, gid['id'], include_descendants=True) == expected
             assert h.candidate_ids(uid, gid['id']) == oracle.candidates(uid, gid['id'])[1]
+
+    # 算力：余额不为负；每笔分配的转出 / 转入流水成对出现、金额一致，且流水号不重复
+    assert all(balance >= 0 for balance in state['power'].values()), '余额出现负数'
+    logs = state['power_logs']
+    by_key = {(log['transaction_id'], log['behavior']): log for log in logs}
+    assert len(by_key) == len(logs), '流水号重复'
+    outs = [log for log in logs if log['behavior'] == 'deduct']
+    ins = [log for log in logs if log['behavior'] == 'increase']
+    assert len(outs) == len(ins), '转出与转入流水不成对'
+    for log in outs:
+        base = log['transaction_id'][:-len(':out')]
+        counterpart = by_key.get((base + ':in', 'increase'))
+        assert counterpart is not None and counterpart['computing_power'] == log['computing_power']
+        assert counterpart['user_id'] != log['user_id']
 
 
 def _preorder(groups: Dict[int, Dict[str, Any]], scope_root: Optional[int]) -> List[int]:
@@ -739,6 +958,9 @@ def run_randomized(h: IsolationHarness, *, seed: int = 20261220, iterations: int
     """
     rng = random.Random(seed)
     stats: Dict[str, int] = {}
+    # 给每个角色一笔初始算力：分配操作要既能成功（小额）、也会因余额不足被拒（大额）
+    for uid in h.state()['users']:
+        h.set_power(uid, 200)
     for step in range(1, iterations + 1):
         state = h.state()
         oracle = Oracle(state)
@@ -763,7 +985,7 @@ def run_randomized(h: IsolationHarness, *, seed: int = 20261220, iterations: int
             return rng.choice(uids)
 
         kind = rng.choice(('create', 'rename', 'move', 'delete', 'set_member',
-                           'set_admin', 'members', 'candidates'))
+                           'set_admin', 'members', 'candidates', 'transfer'))
         # 名称：大多数是新名字（让分组结构能不断生长、挪动、被删），少量故意用已有名称制造重名
         if rng.random() < 0.15 and state['groups']:
             name = rng.choice([group['name'] for group in state['groups'].values()])
@@ -793,6 +1015,11 @@ def run_randomized(h: IsolationHarness, *, seed: int = 20261220, iterations: int
             expected = oracle.set_admin(actor, uid, flag)
             actual = h.put(actor, f'/api/admin/users/{uid}/group-admin',
                            json={'is_group_admin': flag}).status_code
+        elif kind == 'transfer':
+            # 金额：小额能成功，500 会让余额不足；目标偶尔是自己（恒 400）
+            uid, amount = pick_uid(), rng.choice((1, 5, 20, 60, 500))
+            expected = oracle.transfer(actor, uid, amount)
+            actual = h.transfer(actor, uid, amount, f'rnd-{step:06d}').status_code
         elif kind == 'members':
             gid = pick_gid()
             expected, expected_ids = oracle.members(actor, gid)
@@ -829,4 +1056,6 @@ SCENARIOS = {
     'delete': scenario_delete,
     'global_admin_other_tree': scenario_global_admin_other_tree,
     'candidate_search_privacy': scenario_candidate_search_privacy,
+    'scope_member_list': scenario_scope_member_list,
+    'power_transfer': scenario_power_transfer,
 }

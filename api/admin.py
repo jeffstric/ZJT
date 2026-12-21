@@ -51,6 +51,11 @@ from config.constant import (
     REPORT_MONTHLY_DEFAULT_MONTHS,
     REPORT_MONTHLY_MAX_MONTHS,
     USER_GROUP_MEMBERS_PAGE_SIZE_MAX,
+    GROUP_ADMIN_TRANSFER_TXN_PREFIX,
+    GROUP_ADMIN_TRANSFER_LOG_MESSAGE,
+    GROUP_ADMIN_TRANSFER_NOTE_MAX_LEN,
+    GROUP_ADMIN_TRANSFER_REQUEST_ID_PATTERN,
+    COMPUTING_POWER_LOG_NOTE_MAX_LEN,
 )
 from config.strategy import EditionStrategy, IS_COMMUNITY_EDITION
 from services.system_config_batch_service import batch_update_system_configs
@@ -1240,6 +1245,183 @@ async def admin_list_user_group_member_candidates(
     except Exception as e:
         logger.error(f"Failed to list member candidates of user group {group_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/members")
+async def admin_list_scope_members(
+    keyword: Optional[str] = Query(None, max_length=100),
+    group_id: Optional[int] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=USER_GROUP_MEMBERS_PAGE_SIZE_MAX),
+    auth_token: str = Header(None, alias="Authorization")
+):
+    """
+    调用者管理范围内的成员平铺列表（分组管理员后台「用户管理 → 成员」页签）。
+
+    分组管理员：所在分组及其全部后代分组的成员，手机号 / 邮箱脱敏，搜索不匹配
+    管理员备注（与候选搜索同口径）；group_id 可再筛选到范围内的某个分组。
+    全局管理员：全部用户（界面未使用，仅保证语义完整）。
+    每行带当前算力余额 computing_power，data.my_power 是调用者自己的余额（分组管理员
+    「分配算力」从自己的余额转出，界面需要显示还能分多少）。
+    只读：成员的归属与管理员标记仍只能经分组相关的写接口调整。
+    """
+    admin, scope_root = await require_group_admin(auth_token)
+
+    try:
+        index = await _load_group_index()
+        scoped = scope_root is not None
+        group_ids = None
+        if scoped:
+            group_ids = sorted(descendant_ids(index, scope_root, include_self=True))
+        if group_id is not None:
+            _require_group_in_scope(index, scope_root, group_id)
+            group_ids = [group_id]
+
+        result = await asyncio.to_thread(
+            UserGroupModel.search_members,
+            group_ids,
+            keyword=((keyword or '').strip() or None),
+            search_remark=not scoped,
+            page=page,
+            page_size=page_size,
+        )
+        my_power = await asyncio.to_thread(ComputingPowerModel.get_by_user_id, admin.id)
+
+        members = []
+        for row in result['data']:
+            user_id = row['user_id']
+            nickname = row.get('nickname') or f'用户{user_id}'
+            remark = (row.get('remark') or '').strip()
+            member_group_id = row.get('group_id')
+            is_global_admin = row.get('role') == 'admin'
+            members.append({
+                'user_id': user_id,
+                'phone': mask_phone(row.get('phone')) if scoped else row.get('phone'),
+                'email': mask_email(row.get('email')) if scoped else row.get('email'),
+                'nickname': nickname,
+                'remark': remark,
+                # 有管理员备注时优先展示备注，便于管理员识别用户（与分组成员弹窗口径一致）
+                'display_name': remark or nickname,
+                'status': row.get('status'),
+                'created_at': _iso(row['created_at']),
+                'group_id': member_group_id,
+                'group_name': row.get('group_name'),
+                'is_group_admin': bool(row.get('is_group_admin')),
+                'is_global_admin': is_global_admin,
+                # 当前算力余额；没有算力记录的用户按 0 处理
+                'computing_power': int(row.get('computing_power') or 0),
+                # 所在分组就是管理范围的根时，分组管理员不能任命 / 移除它的管理员
+                'can_manage_admins': _can_manage_admins(scope_root, member_group_id) and not is_global_admin,
+            })
+        return {
+            "code": 0,
+            "data": {
+                'scope_group_id': scope_root,
+                'my_power': int(my_power.computing_power or 0) if my_power else 0,
+                'total': result['total'],
+                'page': result['page'],
+                'page_size': result['page_size'],
+                'members': members,
+            }
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to list members in admin scope: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+def _power_transfer_display(user_id: int, nickname: Optional[str], remark: Optional[str]) -> str:
+    """流水备注里对用户的称呼：备注优先、其次昵称、最后「用户{id}」（与成员列表的 display_name 一致）"""
+    return (remark or '').strip() or (nickname or '').strip() or f'用户{user_id}'
+
+
+class GroupAdminPowerTransferRequest(BaseModel):
+    amount: int
+    # 前端每次打开分配弹窗生成一次，失败重试沿用：同一请求号只会到账一次
+    request_id: str
+    note: Optional[str] = None
+
+
+@router.post("/members/{user_id}/power-transfer")
+async def admin_transfer_power_to_member(
+    user_id: int = Path(...),
+    request: GroupAdminPowerTransferRequest = None,
+    auth_token: str = Header(None, alias="Authorization")
+):
+    """
+    把调用者自己账户里的算力分给管理范围内的成员（分组管理员「用户管理 → 成员」页签）。
+
+    1:1 实时到账：调用者扣多少、成员加多少，不凭空发放，到账后不可撤回。
+    同一 request_id 重复提交返回 409（幂等）；余额不足返回 400 且不写任何数据。
+    分组管理员只能分给所在分组及其全部后代分组的成员；全局管理员的范围是全部用户
+    （界面未使用，全局管理员的「调整算力」仍是原接口）。
+    """
+    admin, scope_root = await require_group_admin(auth_token)
+
+    if request is None:
+        raise HTTPException(status_code=400, detail="缺少请求体")
+    amount = request.amount
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="分配数量必须为正整数")
+    if user_id == admin.id:
+        raise HTTPException(status_code=400, detail="不能给自己分配算力")
+    request_id = request.request_id or ''
+    if not re.fullmatch(GROUP_ADMIN_TRANSFER_REQUEST_ID_PATTERN, request_id):
+        raise HTTPException(status_code=400, detail="无效的请求号")
+    note = (request.note or '').strip()
+    if len(note) > GROUP_ADMIN_TRANSFER_NOTE_MAX_LEN:
+        raise HTTPException(
+            status_code=400, detail=f"备注不能超过 {GROUP_ADMIN_TRANSFER_NOTE_MAX_LEN} 个字符"
+        )
+
+    try:
+        index = await _load_group_index()
+        target = await asyncio.to_thread(UsersModel.get_by_id, user_id)
+        target_group = getattr(target, 'group_id', None) if target else None
+        # 范围外的用户按「不存在」处理，避免借接口探测其他分组的人
+        if not target or not (scope_root is None or in_subtree(index, scope_root, target_group)):
+            raise HTTPException(status_code=404, detail="成员不存在或不在管理范围内")
+
+        target_name = _power_transfer_display(user_id, target.nickname, target.remark)
+        admin_name = _power_transfer_display(admin.id, admin.nickname, getattr(admin, 'remark', ''))
+        target_group_name = index.by_id[target_group]['name'] if target_group in index.by_id else ''
+        # 给接收方的备注写明来自谁：分组管理员带所在分组；全局管理员没有所在分组
+        if scope_root in index.by_id:
+            to_note = f"来自分组管理员 {admin_name}（UID {admin.id}，分组「{index.by_id[scope_root]['name']}」）"
+        elif scope_root is None:
+            to_note = f"来自管理员 {admin_name}（UID {admin.id}）"
+        else:
+            to_note = f"来自分组管理员 {admin_name}（UID {admin.id}）"
+        result = await asyncio.to_thread(
+            ComputingPowerModel.transfer_between_users,
+            from_user_id=admin.id,
+            to_user_id=user_id,
+            amount=amount,
+            transaction_id=f"{GROUP_ADMIN_TRANSFER_TXN_PREFIX}_{request_id}",
+            message=GROUP_ADMIN_TRANSFER_LOG_MESSAGE,
+            from_note=(
+                f"分给 {target_name}（UID {user_id}，分组「{target_group_name}」）"
+                + (f"｜{note}" if note else "")
+            )[:COMPUTING_POWER_LOG_NOTE_MAX_LEN],
+            to_note=to_note[:COMPUTING_POWER_LOG_NOTE_MAX_LEN],
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to transfer power: admin={admin.id} -> user={user_id} amount={amount}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+    if result.get('already_processed'):
+        raise HTTPException(status_code=409, detail=result.get('message') or "该分配已处理")
+    if not result.get('success'):
+        raise HTTPException(status_code=400, detail=result.get('message') or "算力分配失败")
+
+    logger.info(
+        f"[GroupAdmin] 算力分配: scope={scope_root} admin={admin.id} -> user={user_id} "
+        f"amount={amount} request_id={request_id}"
+    )
+    return {"code": 0, "message": "算力分配成功", "data": result.get('data', {})}
 
 
 # ============ 报表：月度分组算力消耗汇总 + 组内用户下钻 ============

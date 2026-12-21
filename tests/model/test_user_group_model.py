@@ -179,6 +179,63 @@ class TestListMemberCandidates:
         assert params == ()
 
 
+class TestSearchMembers:
+    """search_members：「用户管理 → 成员」页签的平铺列表，范围用 IN，分组名靠 LEFT JOIN 带出"""
+
+    def _capture(self, monkeypatch):
+        calls = []
+
+        def fake_query(sql, params, fetch_one=False, fetch_all=False):
+            calls.append((" ".join(sql.split()), params))
+            return {"total": 0} if fetch_one else []
+
+        monkeypatch.setattr(ug, "execute_query", fake_query)
+        return calls
+
+    def test_scoped_search_filters_by_group_ids_without_remark(self, monkeypatch):
+        calls = self._capture(monkeypatch)
+        result = ug.UserGroupModel.search_members([2, 4, 7], keyword="张", search_remark=False,
+                                                   page=2, page_size=10)
+        count_sql, count_params = calls[0]
+        assert "FROM users u WHERE u.group_id IN (%s, %s, %s)" in count_sql
+        assert count_sql.count("LIKE %s") == 3  # phone/email/nickname，不含 remark
+        assert count_params == (2, 4, 7, "%张%", "%张%", "%张%")
+        data_sql, data_params = calls[1]
+        assert "LEFT JOIN user_group ug ON ug.id = u.group_id" in data_sql
+        assert "ug.name AS group_name" in data_sql and "u.role" in data_sql
+        # 算力余额靠 LEFT JOIN computing_power 带出（没有算力记录为 NULL，接口层按 0 处理）；
+        # 只有取数的查询联表，计数查询不联
+        assert "LEFT JOIN computing_power cp ON cp.user_id = u.id" in data_sql
+        assert "cp.computing_power" in data_sql
+        assert "computing_power" not in count_sql
+        assert data_sql.endswith("ORDER BY u.id ASC LIMIT %s OFFSET %s")
+        assert data_params == (2, 4, 7, "%张%", "%张%", "%张%", 10, 10)  # page=2 → offset 10
+        assert result == {'total': 0, 'page': 2, 'page_size': 10, 'data': []}
+
+    def test_global_search_has_no_scope_filter_and_matches_remark(self, monkeypatch):
+        calls = self._capture(monkeypatch)
+        ug.UserGroupModel.search_members(None, keyword="张", page=1, page_size=20)
+        count_sql, params = calls[0]
+        assert "IN (" not in count_sql
+        assert count_sql.count("LIKE %s") == 4  # 全局管理员可按备注搜索
+        assert params == ("%张%", "%张%", "%张%", "%张%")
+
+    def test_no_filters_at_all(self, monkeypatch):
+        calls = self._capture(monkeypatch)
+        ug.UserGroupModel.search_members(None)
+        count_sql, params = calls[0]
+        assert "WHERE" not in count_sql and params == ()
+        data_sql, data_params = calls[1]
+        assert "WHERE" not in data_sql and data_params == (20, 0)
+
+    def test_empty_scope_short_circuits(self, monkeypatch):
+        def fail(*args, **kwargs):
+            raise AssertionError("must not query")
+
+        monkeypatch.setattr(ug, "execute_query", fail)
+        assert ug.UserGroupModel.search_members([]) == {'total': 0, 'page': 1, 'page_size': 20, 'data': []}
+
+
 class TestListAll:
     def test_attaches_direct_admins_to_their_group(self, monkeypatch):
         groups = [

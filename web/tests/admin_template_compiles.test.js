@@ -120,4 +120,40 @@ describe('后台页模板回归', () => {
             expect(html).toContain(hook);
         }
     });
+
+    it('分组管理员的「用户管理」模块：页签栏、成员页签、分组页签与添加成员弹窗都在模板里', () => {
+        // 属性里的 && 序列化后会被转义，所以直接看源码（统一成 LF 后再做多行匹配）
+        const source = readSource('web/admin.html').replace(/\r\n/g, '\n');
+        const sectionStart = source.indexOf("<section v-if=\"currentPage === 'userGroups'\">");
+        expect(sectionStart).toBeGreaterThan(-1);
+        const section = source.slice(sectionStart, source.indexOf('</section>', sectionStart));
+        const groupsBlockStart = section.indexOf("v-if=\"!groupAdminOnly || userGroupTab === 'groups'\"");
+        expect(groupsBlockStart).toBeGreaterThan(-1);
+        const membersTab = section.slice(0, groupsBlockStart);
+
+        // 成员页签嵌在同一个 section 里（没有再开一层 <section>，页面上只有一个用户管理页）
+        expect(section.match(/<section\b/g)).toHaveLength(1);
+        // 页签栏与成员页签只对分组管理员显示；分组页签那一块对全局管理员始终显示
+        expect(section).toContain('<div v-if="groupAdminOnly" class="scope-tabs">');
+        expect(membersTab).toContain('<div v-if="groupAdminOnly && userGroupTab === \'members\'" class="table-container">');
+        for (const hook of [
+            "@click=\"setUserGroupTab('members')\"",
+            "@click=\"setUserGroupTab('groups')\"",
+            '@click="openScopeMemberAddModal"',
+            '@keyup.enter="searchScopeMembers"',
+            'v-for="member in scopeMembers.list"',
+            ':disabled="!member.can_manage_admins"',
+            '@click="toggleScopeMemberAdmin(member)"',
+            '@click="openSetUserGroupModal(member)"',
+            '@click="removeScopeMember(member)"',
+        ]) {
+            expect(section).toContain(hook);
+        }
+        // 添加成员弹窗（独立于上面的三个分组弹窗）
+        const addModalStart = source.indexOf('v-if="scopeMemberAddModal.show"');
+        expect(addModalStart).toBeGreaterThan(-1);
+        const addModal = source.slice(addModalStart, source.indexOf('</div>\n        </div>', addModalStart));
+        expect(addModal).toContain('v-model="scopeMemberAddModal.groupId"');
+        expect(addModal).toContain('@click="confirmScopeMemberAdd"');
+    });
 });

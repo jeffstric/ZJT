@@ -2,12 +2,13 @@
 """用户分组隔离测试用的内存「数据库」。
 
 把 api/admin.py 分组接口依赖的模型方法，按 model/user_group.py、model/users.py、
-model/user_tokens.py 的 SQL 语义在内存里实现一遍，让同一组多角色隔离场景
-既能在不连库的单测里跑（tests/api/test_admin_user_group_isolation.py），
+model/user_tokens.py、model/computing_power.py 的 SQL 语义在内存里实现一遍，让同一组
+多角色隔离场景既能在不连库的单测里跑（tests/api/test_admin_user_group_isolation.py），
 也能原样跑在真实 MySQL 上（tests/api/test_admin_user_group_realdb.py）。
 
 它只是 SQL 语义的镜像，不能证明 SQL 本身正确——SQL 文本与参数由
-tests/model/test_user_group_model.py 断言。改了模型层的语义，这里要同步。
+tests/model/test_user_group_model.py 断言，用户间划转的 SQL 由
+tests/model/test_computing_power_transfer.py 断言。改了模型层的语义，这里要同步。
 """
 from datetime import datetime
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import pymysql
 
+from model.computing_power import TRANSFER_ALREADY_PROCESSED_MESSAGE
 from model.user_group import (
     GROUP_DELETE_DELETED,
     GROUP_DELETE_HAS_CHILDREN,
@@ -41,6 +43,10 @@ class UserGroupFakeStore:
         self.groups: Dict[int, Dict[str, Any]] = {}
         self.users: Dict[int, Dict[str, Any]] = {}
         self.tokens: Dict[str, Dict[str, Any]] = {}
+        # computing_power：只有拿到过算力的用户才有记录（与真实表一致，没记录按 0 处理）
+        self.power: Dict[int, int] = {}
+        # computing_power_log：分配算力写的流水
+        self.power_logs: List[Dict[str, Any]] = []
         self._next_group_id = 1
         self._next_user_id = 1
 
@@ -49,6 +55,8 @@ class UserGroupFakeStore:
         self.groups.clear()
         self.users.clear()
         self.tokens.clear()
+        self.power.clear()
+        self.power_logs.clear()
 
     def add_group(self, gid: int, name: str, parent_id: Optional[int] = None, remark: Optional[str] = None):
         self.groups[gid] = {
@@ -81,6 +89,10 @@ class UserGroupFakeStore:
 
     def add_token(self, token: str, user_id: int, valid: bool = True):
         self.tokens[token] = {'user_id': user_id, 'valid': valid}
+
+    def set_power(self, user_id: int, amount: int):
+        """直接设置某人的算力余额（测试夹具用，不经过接口）"""
+        self.power[user_id] = amount
 
     # ---------- 内部工具 ----------
     @staticmethod
@@ -237,6 +249,37 @@ class FakeGroupModel:
             rows.append(self._user_row(user))
         return self._store._paginate(rows, page, page_size)
 
+    def search_members(
+        self,
+        group_ids: Optional[Sequence[int]],
+        keyword: Optional[str] = None,
+        search_remark: bool = True,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> Dict[str, Any]:
+        """对应 SQL 的 LEFT JOIN user_group：行里多一个 group_name；范围用 IN，None 表示不限"""
+        allowed = None if group_ids is None else [int(gid) for gid in group_ids if gid is not None]
+        if group_ids is not None and not allowed:
+            return {'total': 0, 'page': page, 'page_size': page_size, 'data': []}
+        rows = []
+        for user in sorted(self._store.users.values(), key=lambda row: row['id']):
+            if allowed is not None and user['group_id'] not in allowed:
+                continue
+            if keyword:
+                fields = [user.get('phone'), user.get('email'), user.get('nickname')]
+                if search_remark:
+                    fields.append(user.get('remark'))
+                if not any(_contains(value, keyword) for value in fields):
+                    continue
+            group = self._store.groups.get(user['group_id'])
+            rows.append({
+                **self._user_row(user),
+                'group_name': group['name'] if group else None,
+                # 对应 LEFT JOIN computing_power：没有算力记录为 NULL，接口层按 0 处理
+                'computing_power': self._store.power.get(user['id']),
+            })
+        return self._store._paginate(rows, page, page_size)
+
 
 class FakeUsersModel:
     """对应 UsersModel 里分组接口用到的三个方法。"""
@@ -251,6 +294,7 @@ class FakeUsersModel:
         return SimpleNamespace(
             id=user['id'], role=user['role'], group_id=user['group_id'],
             is_group_admin=bool(user['is_group_admin']),
+            nickname=user['nickname'], remark=user['remark'],
         )
 
     def set_group_membership(self, user_id: int, group_id: Optional[int]) -> int:
@@ -283,3 +327,88 @@ class FakeTokensModel:
             return None
         user = self._store.users.get(record['user_id'])
         return user['id'] if user else None
+
+
+class FakePowerModel:
+    """对应 ComputingPowerModel 里分配算力用到的两个方法（语义镜像 model/computing_power.py）。
+
+    transfer_between_users 的返回结构必须与真实实现一致：success / message /
+    already_processed / data，接口层据此映射成 400 / 409 / 200。
+    """
+
+    def __init__(self, store: UserGroupFakeStore):
+        self._store = store
+
+    def get_by_user_id(self, user_id: int) -> Optional[SimpleNamespace]:
+        """没有算力记录返回 None（与真实模型一致）"""
+        if user_id not in self._store.power:
+            return None
+        return SimpleNamespace(user_id=user_id, computing_power=self._store.power[user_id])
+
+    def transfer_between_users(
+        self,
+        from_user_id: int,
+        to_user_id: int,
+        amount: int,
+        transaction_id: str,
+        message: Optional[str] = None,
+        from_note: Optional[str] = None,
+        to_note: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        store = self._store
+        if amount <= 0:
+            return {"success": False, "message": "算力值必须大于0", "already_processed": False}
+        if from_user_id == to_user_id:
+            return {"success": False, "message": "转出方与接收方不能相同", "already_processed": False}
+
+        out_txn = f"{transaction_id}:out"
+        in_txn = f"{transaction_id}:in"
+        already_processed = {
+            "success": False,
+            "message": TRANSFER_ALREADY_PROCESSED_MESSAGE,
+            "already_processed": True,
+        }
+        # 幂等预检：转出方流水已存在 → 已处理
+        if any(log['transaction_id'] == out_txn for log in store.power_logs):
+            return already_processed
+
+        # 双方都保证有算力行（真实实现是 INSERT ... ON DUPLICATE KEY UPDATE）
+        store.power.setdefault(from_user_id, 0)
+        store.power.setdefault(to_user_id, 0)
+        from_before = store.power[from_user_id]
+        to_before = store.power[to_user_id]
+        if from_before < amount:
+            # 余额不足：不扣不减（上面新建的 0 余额行会留下，与真实实现一致）
+            return {
+                "success": False,
+                "message": "算力不足，无法转移",
+                "already_processed": False,
+                "data": {
+                    "amount": amount,
+                    "from_before": from_before, "from_after": from_before,
+                    "to_before": to_before, "to_after": to_before,
+                },
+            }
+
+        from_after = from_before - amount
+        to_after = to_before + amount
+        store.power[from_user_id] = from_after
+        store.power[to_user_id] = to_after
+        store.power_logs.extend([
+            {'user_id': from_user_id, 'behavior': 'deduct', 'computing_power': amount,
+             'from': from_before, 'to': from_after, 'message': message, 'note': from_note,
+             'transaction_id': out_txn},
+            {'user_id': to_user_id, 'behavior': 'increase', 'computing_power': amount,
+             'from': to_before, 'to': to_after, 'message': message, 'note': to_note,
+             'transaction_id': in_txn},
+        ])
+        return {
+            "success": True,
+            "message": "算力转移成功",
+            "already_processed": False,
+            "data": {
+                "amount": amount,
+                "from_before": from_before, "from_after": from_after,
+                "to_before": to_before, "to_after": to_after,
+            },
+        }

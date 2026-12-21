@@ -4044,6 +4044,12 @@ async def get_user_role(auth_token: str = Header(None, alias="Authorization")):
         if not user:
             return {"code": -1, "message": "用户不存在"}
 
+        # 分组管理员（users.is_group_admin 且有归属分组，role 仍是 user）：首页据此显示「管理后台」入口，
+        # 进后台后再由 /api/admin/me 收窄为「用户管理」一个模块。只告知用户自己的身份，不带分组 id / 备注。
+        is_group_admin = bool(
+            getattr(user, 'is_group_admin', False) and getattr(user, 'group_id', None) is not None
+        )
+
         return {
             "code": 0,
             "data": {
@@ -4051,6 +4057,7 @@ async def get_user_role(auth_token: str = Header(None, alias="Authorization")):
                 "role": user.role,
                 "nickname": user.nickname,
                 "display_name": user.nickname or f"用户{user.id}",
+                "is_group_admin": is_group_admin,
             }
         }
     except Exception as e:

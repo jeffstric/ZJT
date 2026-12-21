@@ -191,6 +191,55 @@
     color: var(--admin-text-muted, #64748b);
 }
 
+/* ---------- 分组管理员的「用户管理」模块：成员 / 分组 页签 ---------- */
+.scope-tabs {
+    display: flex;
+    gap: 4px;
+    margin-bottom: 12px;
+}
+
+.scope-tab {
+    padding: 8px 20px;
+    border: 1px solid var(--admin-border, #e2e8f0);
+    border-radius: 8px 8px 0 0;
+    background: var(--admin-card-bg, #ffffff);
+    color: var(--admin-text-muted, #64748b);
+    font-size: 14px;
+    cursor: pointer;
+    transition: color 0.15s ease, background 0.15s ease;
+}
+
+.scope-tab:hover {
+    color: var(--admin-primary, #4f46e5);
+}
+
+.scope-tab.active {
+    background: var(--admin-primary, #4f46e5);
+    border-color: var(--admin-primary, #4f46e5);
+    color: #fff;
+    font-weight: 500;
+}
+
+/* 成员页签筛选栏右侧的人数 */
+.scope-members-total {
+    align-self: center;
+    color: var(--admin-text-muted, #64748b);
+    font-size: 13px;
+}
+
+/* 成员页签表头：我的可用算力（「分配算力」从这里转出） */
+.scope-my-power {
+    align-self: center;
+    margin-right: 4px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.1);
+    color: #0f766e;
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+}
+
 /* ============ 报表中心 ============ */
 .report-summary-cards {
     display: grid;

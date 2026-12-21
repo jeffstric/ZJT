@@ -6,7 +6,7 @@
 存量分组自动成为顶级分组，存量用户标记默认 0，无需数据迁移。
 
 Revision ID: 20261220_user_group_hierarchy
-Revises: 20261217_add_location_s
+Revises: 20261218_add_china_mobile_deepse
 Create Date: 2026-12-20
 """
 from typing import Sequence, Union
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 # revision identifiers, used by Alembic.
 # ⚠️ revision 长度必须 <= 32 字符 (alembic_version.version_num 为 varchar(32))
 revision: str = '20261220_user_group_hierarchy'
-down_revision: Union[str, None] = '20261217_add_location_s'
+down_revision: Union[str, None] = '20261218_add_china_mobile_deepse'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

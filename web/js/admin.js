@@ -825,7 +825,7 @@ const COMPSHARE_PROVISION_TIMEOUT_MS = 20 * 60 * 1000;
 const XGY_PROVISION_FAILED_STATUS_HINTS = ['fail', 'error', 'destroy', 'expire'];
 
 const AdminApp = {
-    mixins: [window.UserModulesAdminMixin, window.UserGroupsAdminMixin, window.ReportsAdminMixin].filter(Boolean),
+    mixins: [window.UserModulesAdminMixin, window.UserGroupsAdminMixin, window.UserMembersAdminMixin, window.ReportsAdminMixin].filter(Boolean),
     data() {
         return {
             // 认证
@@ -1508,7 +1508,8 @@ const AdminApp = {
             return phone.substring(0, 3) + '****' + phone.substring(7);
         },
 
-        // 仅分组管理员：没有全局管理员权限，只开放「用户分组」页。
+        // 仅分组管理员：没有全局管理员权限，只开放「用户管理」一个模块
+        // （成员 / 分组两个页签，页面标识仍是 userGroups）。
         // 这里只收窄导航与入口，真正的边界仍由各接口的鉴权保证。
         groupAdminOnly() {
             return Boolean(this.adminMe && this.adminMe.is_group_admin && !this.adminMe.is_global_admin);
@@ -1849,7 +1850,7 @@ const AdminApp = {
         async verifyAdmin() {
             try {
                 // 先确认后台身份：全局管理员加载完整后台；仅分组管理员只进入
-                // 「用户分组」页。两者都不是时 /me 返回 403，走下方的无权限处理。
+                // 「用户管理」模块。两者都不是时 /me 返回 403，走下方的无权限处理。
                 const meResponse = await axios.get('/api/admin/me', {
                     headers: { 'Authorization': `Bearer ${this.authToken}` }
                 });
@@ -1863,9 +1864,12 @@ const AdminApp = {
                 this.adminUser = { phone: localStorage.getItem('phone') || '' };
 
                 if (this.groupAdminOnly) {
-                    // 分组管理员：不请求仪表盘、全量用户、报表等全局接口
+                    // 分组管理员：不请求仪表盘、全量用户、报表等全局接口；
+                    // 默认停在「成员」页签（范围内成员的平铺列表）
                     this.currentPage = 'userGroups';
+                    this.userGroupTab = 'members';
                     await this.loadUserGroups(true);
+                    await this.loadScopeMembers(true);
                     return;
                 }
 
@@ -2188,7 +2192,7 @@ const AdminApp = {
         
         // 切换页面
         switchPage(page) {
-            // 仅分组管理员只能停留在「用户分组」页（导航已收窄，这里兜住手输/残留调用）。
+            // 仅分组管理员只能停留在「用户管理」页（导航已收窄，这里兜住手输/残留调用）。
             if (this.groupAdminOnly && page !== 'userGroups') return;
             // 品牌页前置拒绝：避免缓存残留导致无权限用户进入品牌页。
             // 真正的安全边界仍由品牌 API 的 403 保证。
@@ -2223,6 +2227,8 @@ const AdminApp = {
                 if (this.userModulesAvailable) this.loadUserModules();
             } else if (page === 'userGroups') {
                 this.loadUserGroups();
+                // 分组管理员的「成员」页签与分组列表一起懒加载
+                if (this.groupAdminOnly) this.loadScopeMembers();
             } else if (page === 'reports') {
                 this.loadMonthlyGroupReport();
             } else if (page === 'runninghubKeyPool') {

@@ -2,9 +2,10 @@
  * 管理后台「用户分组」页面（mixin，挂载到 admin 根应用）。
  *
  * 分组支持无限层级嵌套（组中组）；用户单组制：一个用户最多属于一个组。
- * 全局管理员可管理全部分组；分组管理员（users.is_group_admin）登录后只
- * 进入本页，只能管理其所在分组及其全部后代分组——管理范围由后端逐请求
- * 校验，这里只按接口返回的范围与开关（can_manage_admins）渲染。
+ * 全局管理员可管理全部分组；分组管理员（users.is_group_admin）登录后只有
+ * 「用户管理」一个模块（成员 / 分组两个页签，成员页签见 user_members.js），
+ * 只能管理其所在分组及其全部后代分组——管理范围由后端逐请求校验，这里只按
+ * 接口返回的范围与开关（can_manage_admins）渲染。
  * 所有请求复用 admin 根应用中的 Bearer 凭据（this.authToken）。
  */
 (function () {
@@ -26,6 +27,9 @@
             || error?.message
             || String(error);
     }
+
+    // 同属「用户管理」模块的成员页签（user_members.js）复用这里的请求工具
+    window.UserGroupsAdminShared = { API_ROOT, unwrapData, apiError };
 
     window.UserGroupsAdminMixin = {
         data() {
@@ -100,6 +104,15 @@
             userGroupParentEditable() {
                 return this.userGroupCanUseRoot() || this.userGroupParentOptions.length > 0;
             },
+
+            // 成员弹窗 / 候选列表里是否列着当前分组管理员本人（用于显示「不能对自己操作」的提示）
+            userGroupMembersModalHasSelf() {
+                return this.userGroupMembersModal.members.some((row) => this.isOwnMemberRow(row));
+            },
+
+            userGroupCandidatesHasSelf() {
+                return this.userGroupMembersModal.candidateList.some((row) => this.isOwnMemberRow(row));
+            },
         },
 
         methods: {
@@ -158,11 +171,24 @@
                 return !this.groupAdminOnly;
             },
 
-            // 成员归属变更后刷新分组列表的成员数；用户管理页列表只有全局管理员能看
+            // 这一行是不是当前登录的分组管理员本人。分组管理员身份绑定归属：对自己设组、
+            // 移出或加入别的分组，都会立刻失去管理员身份，所以界面上这类操作对本人一律
+            // 置灰，方法入口也一并拦下。只是界面约束，后端接口没有改。
+            isOwnMemberRow(member) {
+                return Boolean(
+                    this.groupAdminOnly && this.adminMe && member && member.user_id === this.adminMe.user_id
+                );
+            },
+
+            // 成员归属变更后刷新分组列表的成员数；用户管理页列表只有全局管理员能看，
+            // 分组管理员的「用户管理 → 成员」页签则由 reloadScopeMembersAfterChange 刷新
             async refreshAfterMembershipChange() {
                 await this.loadUserGroups(true);
                 if (!this.groupAdminOnly && typeof this.loadUsers === 'function') {
                     await this.loadUsers();
+                }
+                if (this.groupAdminOnly && typeof this.reloadScopeMembersAfterChange === 'function') {
+                    await this.reloadScopeMembersAfterChange();
                 }
             },
 
@@ -372,6 +398,7 @@
 
             // ---------- 移出成员（回到未分组） ----------
             async removeUserGroupMember(member) {
+                if (this.isOwnMemberRow(member)) return;
                 const state = this.userGroupMembersModal;
                 const name = member.display_name || member.nickname;
                 if (!confirm(this.t('confirm_group_member_remove', { name, group: state.groupName }))) return;
@@ -460,6 +487,8 @@
             },
 
             async addUserGroupCandidate(candidate) {
+                // 把自己加进下级分组同样会换组：与移出一样不许对自己操作
+                if (this.isOwnMemberRow(candidate)) return;
                 const state = this.userGroupMembersModal;
                 try {
                     await axios.put(`${API_ROOT}/users/${candidate.user_id}/group`, {
@@ -475,6 +504,8 @@
 
             // ---------- 用户管理页「设组」 ----------
             async openSetUserGroupModal(user) {
+                // 分组管理员不能给自己设组（成员页签里本人那一行的按钮已置灰，这里兜住入口）
+                if (this.isOwnMemberRow(user)) return;
                 // 分组下拉需要分组列表；未加载过则先拉取
                 if (!this.userGroups.loaded) {
                     await this.loadUserGroups();

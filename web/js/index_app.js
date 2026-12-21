@@ -152,6 +152,8 @@
       adminSwitchSuccess: '',
       isAdminMode: false,
       userRole: '',
+      // 分组管理员标记（/api/user/role 带出）：首页据此对分组管理员也显示「管理后台」入口
+      isGroupAdmin: false,
       // 用户昵称（/api/user/role 带出；空=未取到，顶栏回退打码账号）
       nickname: '',
       // 模式选择相关
@@ -1097,6 +1099,7 @@
           this.inviteCode = '';
           this.computingPower = null;
           this.userRole = '';
+          this.isGroupAdmin = false;
 
           // 设置错误信息并显示登录框
           this.loginError = '登录已过期，请重新登录';
@@ -1490,6 +1493,7 @@
             this.userEmail = '';
             this.computingPower = null;
             this.userRole = '';
+            this.isGroupAdmin = false;
             this.nickname = '';
             this.inviteCode = '';
             localStorage.removeItem('auth_token');
@@ -1510,6 +1514,7 @@
             this.userEmail = '';
             this.computingPower = null;
             this.userRole = '';
+            this.isGroupAdmin = false;
             this.nickname = '';
             this.inviteCode = '';
             localStorage.removeItem('auth_token');
@@ -1530,8 +1535,9 @@
           this.userPhone = '';
           this.userEmail = '';
           this.computingPower = null;
-          this.userRole = '';
-          localStorage.removeItem('auth_token');
+            this.userRole = '';
+            this.isGroupAdmin = false;
+            localStorage.removeItem('auth_token');
           localStorage.removeItem('token');
           localStorage.removeItem('phone');
           localStorage.removeItem('email');
@@ -2526,6 +2532,7 @@
       async fetchUserRole() {
         if (!this.authToken && !this.cookieSession) {
           this.userRole = '';
+          this.isGroupAdmin = false;
           return;
         }
         
@@ -2537,11 +2544,13 @@
           });
           if (response.data.code === 0) {
             this.userRole = response.data.data.role || '';
+            this.isGroupAdmin = response.data.data.is_group_admin === true;
             this.nickname = response.data.data.nickname || '';
           }
         } catch (error) {
           console.error('Fetch user role error:', error);
           this.userRole = '';
+          this.isGroupAdmin = false;
         }
       },
 

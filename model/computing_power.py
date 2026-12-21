@@ -4,11 +4,41 @@ ComputingPower Model - Database operations for computing_power table
 """
 from typing import Optional, Dict, Any, Tuple
 from datetime import datetime
-from .database import execute_query, execute_update, execute_insert
+
+import pymysql
+
+from .database import (
+    execute_query,
+    execute_update,
+    execute_insert,
+    transaction,
+    execute_update_in_transaction,
+    execute_query_in_transaction,
+    execute_insert_in_transaction,
+)
 from .computing_power_log import ComputingPowerLogModel
 import logging
 
 logger = logging.getLogger(__name__)
+
+# 用户间划转流水的插入语句（与 perseids_server 的算力服务同构；事务内必须用
+# execute_insert_in_transaction，不能走 ComputingPowerLogModel.create 的独立连接）
+_POWER_LOG_INSERT_SQL = """
+    INSERT INTO computing_power_log
+    (user_id, behavior, computing_power, `from`, `to`, message, note, transaction_id)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+"""
+# 划转幂等重放时的返回文案（与算力服务的 ALREADY_PROCESSED_MESSAGE 同义）
+TRANSFER_ALREADY_PROCESSED_MESSAGE = "该转移已处理，请勿重复提交"
+
+
+def _is_duplicate_transaction_error(exc: BaseException) -> bool:
+    """唯一索引冲突且落在 transaction_id 上，视为这笔划转已经入过账。"""
+    if not isinstance(exc, pymysql.err.IntegrityError):
+        return False
+    if not exc.args or exc.args[0] != 1062:
+        return False
+    return "transaction_id" in str(exc.args[1] if len(exc.args) > 1 else exc)
 
 
 class ComputingPower:
@@ -180,6 +210,148 @@ class ComputingPowerModel:
             # 不影响主流程，继续执行
         
         return (old_value, new_value)
+
+    # ==================== 用户间划转（分组管理员转移算力） ====================
+
+    @staticmethod
+    def transfer_between_users(
+        from_user_id: int,
+        to_user_id: int,
+        amount: int,
+        transaction_id: str,
+        message: Optional[str] = None,
+        from_note: Optional[str] = None,
+        to_note: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        用户间算力划转：转出方扣减、接收方到账、双方流水在同一事务内完成。
+
+        与 admin_adjust 的区别：行锁 + 幂等，且不做「不足时钳到 0」——余额不足
+        直接拒绝。行锁按 user_id 升序获取（固定顺序，避免并发划转互相死锁）。
+        幂等以转出方流水号 `<transaction_id>:out` 为准：重复提交返回
+        already_processed；并发重复由 computing_power_log.uk_transaction_id 兜底回滚。
+
+        Args:
+            from_user_id: 转出方（扣减）
+            to_user_id: 接收方（到账）
+            amount: 划转数量（正整数）
+            transaction_id: 划转单号（不含 :out / :in 后缀）
+            message: 双方流水的 message
+            from_note / to_note: 转出方 / 接收方流水的 note
+
+        Returns:
+            {
+                'success': bool, 'message': str, 'already_processed': bool,
+                'data': {'amount', 'from_before', 'from_after', 'to_before', 'to_after'}
+            }
+        """
+        if amount <= 0:
+            return {"success": False, "message": "算力值必须大于0", "already_processed": False}
+        if from_user_id == to_user_id:
+            return {"success": False, "message": "转出方与接收方不能相同", "already_processed": False}
+
+        out_txn = f"{transaction_id}:out"
+        in_txn = f"{transaction_id}:in"
+        already_processed = {
+            "success": False,
+            "message": TRANSFER_ALREADY_PROCESSED_MESSAGE,
+            "already_processed": True,
+        }
+
+        try:
+            with transaction() as conn:
+                # 幂等预检：快照读即可，并发重复由下方唯一索引兜底
+                existing = execute_query_in_transaction(
+                    conn,
+                    "SELECT id FROM computing_power_log WHERE transaction_id = %s LIMIT 1",
+                    (out_txn,),
+                    fetch_one=True,
+                )
+                if existing:
+                    return already_processed
+
+                # 确保双方都有算力行并持有行锁。接收方可能是首次获得算力（行尚不存在），
+                # 用 upsert 而非「先查后插」避免与并发首笔入账撞唯一键。
+                for uid in sorted((from_user_id, to_user_id)):
+                    execute_update_in_transaction(
+                        conn,
+                        """
+                        INSERT INTO computing_power (user_id, computing_power, expiration_time)
+                        VALUES (%s, 0, NULL)
+                        ON DUPLICATE KEY UPDATE computing_power = computing_power
+                        """,
+                        (uid,),
+                    )
+                # 必须用当前读（FOR UPDATE）：事务的读视图在幂等预检时已建立，
+                # 普通快照读会读到其他事务提交之前的旧余额。
+                rows = execute_query_in_transaction(
+                    conn,
+                    "SELECT user_id, computing_power FROM computing_power "
+                    "WHERE user_id IN (%s, %s) FOR UPDATE",
+                    (from_user_id, to_user_id),
+                )
+                balance = {int(row["user_id"]): int(row["computing_power"] or 0) for row in rows}
+                from_before = balance.get(from_user_id, 0)
+                to_before = balance.get(to_user_id, 0)
+
+                if from_before < amount:
+                    return {
+                        "success": False,
+                        "message": "算力不足，无法转移",
+                        "already_processed": False,
+                        "data": {
+                            "amount": amount,
+                            "from_before": from_before,
+                            "from_after": from_before,
+                            "to_before": to_before,
+                            "to_after": to_before,
+                        },
+                    }
+
+                from_after = from_before - amount
+                to_after = to_before + amount
+                execute_update_in_transaction(
+                    conn,
+                    "UPDATE computing_power SET computing_power = %s, updated_at = NOW() WHERE user_id = %s",
+                    (from_after, from_user_id),
+                )
+                execute_update_in_transaction(
+                    conn,
+                    "UPDATE computing_power SET computing_power = %s, updated_at = NOW() WHERE user_id = %s",
+                    (to_after, to_user_id),
+                )
+                execute_insert_in_transaction(
+                    conn,
+                    _POWER_LOG_INSERT_SQL,
+                    (from_user_id, "deduct", amount, from_before, from_after, message, from_note, out_txn),
+                )
+                execute_insert_in_transaction(
+                    conn,
+                    _POWER_LOG_INSERT_SQL,
+                    (to_user_id, "increase", amount, to_before, to_after, message, to_note, in_txn),
+                )
+        except pymysql.err.IntegrityError as exc:
+            if _is_duplicate_transaction_error(exc):
+                return already_processed
+            raise
+
+        logger.info(
+            "Computing power transferred: %s -> %s, amount=%s, %s -> %s / %s -> %s, txn=%s",
+            from_user_id, to_user_id, amount,
+            from_before, from_after, to_before, to_after, transaction_id,
+        )
+        return {
+            "success": True,
+            "message": "算力转移成功",
+            "already_processed": False,
+            "data": {
+                "amount": amount,
+                "from_before": from_before,
+                "from_after": from_after,
+                "to_before": to_before,
+                "to_after": to_after,
+            },
+        }
 
 
 CREATE_TABLE_SQL = """
