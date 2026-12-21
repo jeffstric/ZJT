@@ -167,25 +167,12 @@ class TestScriptParserPromptRules:
             / "SKILL.md"
         ).read_text(encoding="utf-8")
 
-    def test_presentation_field_rule_exists(self):
-        """系统 prompt（skill）要求输出 presentation 字段。"""
+    def test_presentation_field_rule_retired(self):
+        """2026-12-22 presentation 退役：拆分不再要求模型输出（落库走
+        resolve_scene_video_type 规则重算），系统 prompt（skill）不得再出现该字段要求。"""
         src = self._system_skill
-        assert "presentation" in src
-        assert "digital_human" in src
-        assert "video" in src
-
-    def test_multi_speaker_must_be_video_rule(self):
-        """dialogue 中 ≥2 说话角色时 presentation 必须为 video。"""
-        src = self._system_skill
-        assert "2 个及以上" in src or "2个及以上" in src
-
-    def test_digital_human_requires_one_visible_speaker(self):
-        """对口型必须是唯一说话者单人出镜；无人/多人/画外音均为 video。"""
-        src = self._system_skill
-        assert "characters_present" in src
-        assert "恰好只有 1 个" in src
-        assert "画外音" in src
-        assert "蚊子" in src
+        assert "presentation" not in src
+        assert "digital_human" not in src
 
     def test_strict_json_param_exists(self):
         """parse_script_to_shots 支持 strict_json 参数。"""

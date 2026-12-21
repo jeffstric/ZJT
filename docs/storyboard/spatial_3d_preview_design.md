@@ -1078,6 +1078,38 @@ build_directive_for_scene）输出档位。
 
 > 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「L. orbit 环位确定性求解（2026-11-29）」。
 
+### 22.4 拆分提示词侧退役（2026-12-22，develop_f1396c）
+
+§22.1 的字段契约与拆分提示词互相矛盾：商业 3D 条款第 10 条称「系统不再读取任何环位角
+结构化字段」，而 `llm/script_parser.py` 用户提示词第 6 节仍要求 `relative_to_character`
+存在时必须写数值 `orbit_degrees`，代码侧 `apply_orbit_sequence()` 也仍在读并重写
+`setCamera` 的 eye——模型既要写 `orbit_degrees` 又要写 `setCamera`，两者不一致时后者
+被覆盖。本次把这一组字段连同其它零消费字段从拆分提示词（SKILL 正文 + 用户提示词模板
++ JSON 示例）中一并退役：
+
+| 字段 | 退役依据 | 读侧现状 |
+|---|---|---|
+| `camera_anchor.relative_to_character`（含 `orbit_degrees` / `distance_m` / `eye_height_m`） | 与 `setCamera` 争同一机位语义；环位由 3D 派生（§D3） | 求解器缺字段返回 None，`apply_orbit_sequence()` 跳过重算（fail-open） |
+| `camera_anchor.view_direction` | 仅在 `api/storyboard.py` 的 `anchor_keys` 里被拷贝，无逻辑读取 | 同左，缺则不拷 |
+| `spatial_layout.schema_version` | 仅透传（落库 `or 1` 兜底），无按值分支 | 效果模式由物化器自行写入 |
+| `focus_character_ids` | 全仓无生产消费点（仅 ID 重写时顺带改写） | 镜头焦点改由单句 `dialogue` + `slots[].framing_role=primary_subject` 表达 |
+| `presentation` / `presentation_reason` | 落库走 `resolve_scene_video_type` 规则重算，模型输出从未被读取 | 见 `docs/script/script_parser_incremental_split_design.md` |
+
+**读侧代码全部保留**（求解器、`validate_camera_orbit_structure()` 硬门禁、ID 重写），
+用于兼容历史数据与 3D 回看回写的补丁；缺字段一律按「无 orbit 意图」处理。硬门禁只对
+「写了部分意图」的 `relative_to_character`（有 `name` 但缺/错 `orbit_degrees`）报错，
+因此用户若仍沿用自定义的旧版 script-parser 技能，理论上仍可能触发——实测（deepseek-v4-flash，
+旧技能正文 + 新示例，普通/效果模式各 1 次）模型以「必须严格按照」的 JSON 示例为准，
+退役字段 0 输出、门禁通过。
+
+同等输入下提示词体积实测（字符，同一剧本 world 15 / script 40）：输入侧系统提示词
+13,623 → 12,735，用户提示词普通模式 22,556 → 21,462、效果模式 37,771 → 36,677（最小段
+上下文）；输出侧改动前代码这 9 个字段每次拆分约占 4.0k 字符（12 镜 × 约 335 字符，
+约为响应长度的 6~7%），改动后为 0。真实任务（普通 12 镜 / 效果 12 镜）发布落库后：
+模型输出的退役字段 0 处、`video_type` 与 `presentation_reason` 均为规则值域、效果模式
+`three_scene_code` 12/12 且机位环位全部在主体正脸 ±14° 内。验证脚本与原始输出留在
+本机 `temp/f1396c_*`（不入仓）。
+
 ## 23. 跨 location 段边界穿透修复（2026-12-03，world2 故事板3 分镜9-13）
 
 > **商业实现细节不在本文**：守卫链跨场景注入的修复与同类写侧缺陷。已迁入企业包文档

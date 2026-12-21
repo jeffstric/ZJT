@@ -1245,6 +1245,12 @@ eye     = actor + distance × (cos(orbit°) × forward + sin(orbit°) × right)
   段 10 s001 是无人物镜头，模型用 `{}` 占位，此前被 `camera_orbit_actor_missing`
   硬门禁把整段任务暂停（`enable_qc=false` 时零重试）。现在只对「写了部分意图」
   的 `relative_to_character`（如 `{"name": ""}`、缺 `orbit_degrees`）报错。
+- **拆分提示词侧退役（2026-12-22，develop_f1396c）**：拆分提示词（SKILL 正文、用户
+  提示词第 6 节、JSON 示例）不再要求输出 `relative_to_character` / `orbit_degrees` /
+  `distance_m` / `eye_height_m`，首稿里 `get_camera_orbit_anchor()` 返回 None，
+  `apply_orbit_sequence()` 逐镜跳过，`setCamera` 完全由模型代码 + 前两级守卫决定。
+  本节的求解器、硬门禁、回看 orbit 通道全部保留（兼容历史数据与回看回写）；
+  字段清单与依据见 `docs/storyboard/spatial_3d_preview_design.md` §22.4。
 - 3D 回看：`SPACE_REVIEW_SYSTEM` 要求带「机位意图」的镜头用
   `camera.orbit={orbit_degrees,distance_m,eye_height_m}` 表达水平环位；
   `apply_review_response()` 先应用 actor/raw camera 补丁，再按 orbit 重算 eye，

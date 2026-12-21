@@ -43,21 +43,38 @@ def test_script_parser_prompt_requires_spatial_layout_schema():
     assert "camera_anchor" in prompt
     assert "camera_position" in prompt
     assert "shooting_direction" in prompt
-    assert "relative_to_character" in prompt
     assert "screen_composition" in prompt
 
     example = JSON_FORMAT_EXAMPLE
-    assert "orbit_degrees" in example
-    assert "distance_m" in example
-    assert "eye_height_m" in example
-    source = (MAIN_ROOT / "llm" / "script_parser.py").read_text(encoding="utf-8")
-    assert "0°=角色脸正前方" in source
-    assert "±180°=正背面" in source
     assert "seat_source_constraint" in prompt
     assert "真实" in prompt and "场景" in prompt and "道具" in prompt
     assert "透过车窗" in prompt
     assert "车外" in prompt
     assert "一致性自检" in prompt
+
+
+def test_script_parser_prompt_drops_retired_structured_fields():
+    """2026-12-22 退役结构化字段：示例与提示词均不得再要求模型输出。
+
+    presentation / presentation_reason 由 storyboard_scene_type.resolve_scene_
+    video_type 规则重算落库；focus_character_ids 无任何生产消费点；
+    relative_to_character / orbit_degrees 环位角由 3D 派生（split_prompts
+    条款 10），机位由 three_scene_code setCamera 承载；schema_version /
+    view_direction 只透传无逻辑消费。
+    """
+    prompt = SCRIPT_PARSER_SYSTEM_PROMPT
+    example = JSON_FORMAT_EXAMPLE
+    source = (MAIN_ROOT / "llm" / "script_parser.py").read_text(encoding="utf-8")
+
+    assert "orbit_degrees" not in example
+    assert "relative_to_character" not in example
+    assert "focus_character_ids" not in example
+    assert '"presentation"' not in example
+    assert "0°=角色脸正前方" not in source
+    assert "±180°=正背面" not in source
+    assert "orbit_degrees" not in prompt
+    assert "relative_to_character" not in prompt
+    assert "focus_character_ids" not in prompt
 
 
 def test_v3_incremental_spatial_context_bypasses_legacy_repair():
@@ -69,7 +86,6 @@ def test_v3_incremental_spatial_context_bypasses_legacy_repair():
 def test_script_parser_prompt_preserves_secondary_characters_in_closeups():
     prompt = SCRIPT_PARSER_SYSTEM_PROMPT
 
-    assert "focus_character_ids" in prompt
     assert "visibility" in prompt
     assert "framing_role" in prompt
     assert "secondary_continuity" in prompt

@@ -556,19 +556,14 @@ _spatial_3d_async_enabled = spatial_3d_async_enabled
 
 # camera_anchor 机位语义条款 → spatial_prompt 口径的锚点替换表（装配后应用；
 # 仅 _spatial_prompt_mode() 时生效，开关关闭时模板逐字节不变）。锚点取自
-# 提示词模板第 6 节的 4 条 camera_anchor 要求原文（f-string 装配后的形态）。
+# 提示词模板第 6 节的 camera_anchor 要求原文（f-string 装配后的形态）。
+# 2026-12-22：relative_to_character / orbit_degrees 条款（含"无在场角色省略"
+# 防呆条款）已从模板删除——环位角结构化字段全面退役，机位由 three_scene_code
+# setCamera 与 camera_anchor 自由文本承载，此两条替换条目随之移除。
 _CAMERA_ANCHOR_REQUIREMENT_REPLACEMENTS = (
     (
         "   - 必须与 `spatial_layout.camera_anchor` 保持一致：首帧描述要写清相机在真实空间中的位置、拍摄方向、相对主要角色的方位角度，以及主要角色在画面左右/前后/边界上的落点。禁止只写\"从车内拍摄\"、\"室内视角\"这类无法复原机位的笼统描述。（开启 3D 空间代码时，本条中「场景布局/构图信息/相机位置/画面落点」相关要求以 3D 空间代码条款第 12 条为准：布局与构图由机位代码承载，画面描述不写）",
         "   - **【机位语义只写进 spatial_prompt·硬性要求】**首帧描述与场景细节**禁止写相机位置、拍摄方向、相对主要角色的方位角度，以及角色在画面中的落点**；机位站在哪、朝哪拍、拍多远、机位高度一律写进本镜 `spatial_prompt` 字段（如「机位站在楼梯上方，朝大门方向俯视拍全景」），空间由它承载。禁止只写\"从车内拍摄\"、\"室内视角\"这类无法复原机位的笼统描述——这类机位语义同样只写进 spatial_prompt。",
-    ),
-    (
-        "   - **【角色相对机位·硬性要求】**`spatial_layout.camera_anchor.relative_to_character` 存在时，必须写数值 `orbit_degrees`：0°=角色脸正前方，正值=角色右侧，负值=角色左侧，±45°=前侧 3/4，±90°=侧位，±135°=后侧 3/4，±180°=正背面；`distance_m`、`eye_height_m` 可省略，省略时服务端沿用 `setCamera` 的距离和高度。机位语义只由该结构化字段承载，不要再用自由文本 `position` / `distance` 表达左右前后。",
-        "",
-    ),
-    (
-        "   - **【无在场角色时省略该字段·硬性要求】**`characters_present` 为空（纯环境/道具镜头，画面里没有任何角色）的镜头，必须**整个省略** `spatial_layout.camera_anchor.relative_to_character` 这个键，**严禁**写成 `{}`、`null`、空字符串或只有 `character_id` 的空壳——这类镜头没有可锚定的角色，写了也无法参与机位求解。`camera_anchor` 的其余字段（`description` / `camera_position` / `shooting_direction` / `view_direction` 等）照常输出。",
-        "   - **【纯环境/道具镜】**`characters_present` 为空（画面里没有任何角色）的镜头，`spatial_prompt` 仍必须写机位（站在哪/朝哪拍/拍多远）与背景事实，人物空间两小项略过。",
     ),
     (
         "   - 如果首帧描述使用\"透过车窗可见\"、\"隔着玻璃看到车内\"、\"窗外看向车内\"等外部观察措辞，`spatial_layout.camera_anchor.camera_position` 必须写成车外/窗外位置；禁止同时输出车内后排、车内中央扶手区等内部机位。",
@@ -1594,13 +1589,10 @@ JSON_FORMAT_EXAMPLE = """{
           "camera_angle": "平视/俯拍/仰拍/微俯拍/荷兰角",
           "shot_type": "远景/中景/近景/特写",
           "camera_movement": "固定/推进/拉远/跟随/摇移/升降",
-          "presentation": "video（固定填 video：拆分不再自动产出对口型；对口型仅支持用户在分镜详情手动切换）",
-          "presentation_reason": "呈现类型判定原因",
           "description": "本镜核心事件一两句（谁+做了什么；台词首选载体：若有对白在此逐字写出，如【【角色】】说：\\"台词原文\\"，台词引号内角色名保持纯文本、不加【【】】；涉及道具时用〖〖道具名〗〗格式。严禁与 action/scene_detail 重复同一动作节拍）",
           "opening_frame_description": "镜头起始画面的详细描述（用于AI生成首帧图像,必须详细到能让AI准确还原画面,包括：画面中所有在场角色（用【【角色名】】格式）的位置、姿态、表情或动作（固有外貌如发型/体型/标志服装不要写，交给角色库）；场景布局、物品摆放、光线方向和强度；构图信息如三分法、景深、视角等。涉及道具时用〖〖道具名〗〗格式；首帧可不写台词。只描述同一个定格瞬间的单幅画面，严禁先后多个画面或多个并列场景，否则会生成宫格图）",
           "scene_detail": "环境与画面变化（只写场景环境、氛围、光线与镜头过程中的画面变化；严禁复述 description/action 已有的角色动作与台词；涉及道具时用〖〖道具名〗〗格式）",
           "characters_present": ["char_001"],
-          "focus_character_ids": ["char_001"],
           "character_appearance_changes": [
             {
               "character_id": "char_001",
@@ -1625,7 +1617,6 @@ JSON_FORMAT_EXAMPLE = """{
           "difficulty": "易/中/难",
           "difficulty_reason": "难度判定依据（一句话，综合人物数量/动作/时长/道具/镜头运动）",
           "spatial_layout": {
-            "schema_version": 2,
             "space_unit_refs": ["space_prop_001_cabin"],
             "camera_pose": {
               "space_unit_id": "space_prop_001_cabin",
@@ -1638,14 +1629,6 @@ JSON_FORMAT_EXAMPLE = """{
               "description": "从车外左侧车窗外向车内拍摄，机位位于【【奶酪_Cheese】】的左前方约30度，隔着车窗玻璃观察车内",
               "camera_position": "车外左侧车窗外",
               "shooting_direction": "穿过左侧车窗向车内驾驶台方向拍摄",
-              "relative_to_character": {
-                "character_id": "char_001",
-                "name": "奶酪_Cheese",
-                "orbit_degrees": -30,
-                "distance_m": 2.5,
-                "eye_height_m": 1.4
-              },
-              "view_direction": "left_to_right",
               "screen_axis_mapping": {
                 "container_left": "screen_left",
                 "container_right": "screen_right",
@@ -2045,7 +2028,7 @@ async def parse_script_to_shots(
 
 - **【核心规则 - 必须严格遵守】：**
   * **每个拆分后的镜头只能包含一个角色的对话**
-  * **【焦点规则】每个镜头只能聚焦一个说话角色：`focus_character_ids` 只放该说话角色，`framing_role=primary_subject` 只给该角色**
+  * **【焦点规则】每个镜头只能聚焦一个说话角色：该镜 dialogue 只保留当前说话角色那一句台词，`framing_role=primary_subject` 只给该角色**
   * **【空间连续性例外】非说话角色如果上一镜头已经在同一载具、房间、座位或空间关系中，且本镜头没有在 `spatial_layout.continuity.changed_positions` 声明真实空间变化，不能从 `spatial_layout` 中删除；应以 `secondary_continuity`、`background` 或 `offscreen_continuity` 保留**
   * **【正确做法】画面描述聚焦说话角色，但允许用弱化方式交代非说话角色：例如“画面边缘/背景中/模糊轮廓/肩部局部/镜头外仍在副驾驶位”。严禁把非说话角色写成发言主体或抢占画面主体**
   * **【禁止行为】严禁把非说话角色写成发言主体、动作主体或第二主角；但不要为了单人近景而让仍在场的角色凭空消失**
@@ -2069,7 +2052,6 @@ async def parse_script_to_shots(
   * 拆分后（正确）：
     - 镜头1：中景，A说话
       - dialogue: [{"character_id": "A", "text": "你好吗？"}]
-      - focus_character_ids: ["char_001"]  // 只有A是说话焦点
       - characters_present: ["char_001"]  // 如果B被构图裁切到镜头外，则只放可见的A
       - description: "【【A】】视线看向镜头外的对座，微笑着说：\\"你好吗？\\""  // 聚焦A，且视频提示词含完整台词
       - opening_frame_description: "中景：【【A】】坐在咖啡厅的座位上，身体微微前倾，双手放在桌上，面带微笑，眼神看向画面右侧（镜头外），嘴唇微动正在说话；对座的B仍在原座位但被当前构图裁切到镜头外"  ✓ 正确！A是焦点，B以镜头外空间连续性保留
@@ -2079,7 +2061,6 @@ async def parse_script_to_shots(
       
     - 镜头2：中景，B回应
       - dialogue: [{"character_id": "B", "text": "我很好，谢谢"}]
-      - focus_character_ids: ["char_002"]  // 只有B是说话焦点
       - characters_present: ["char_002"]
       - description: "【【B】】视线看向镜头外的对座，点头回应：\\"我很好，谢谢\\""
       - opening_frame_description: "中景：【【B】】坐在咖啡厅的另一侧座位，身体放松靠在椅背上，双手交叉放在胸前，面带笑容，眼神看向画面左侧（镜头外），点头回应；对座的A仍在原座位但被当前构图裁切到镜头外"  ✓ 正确！B是焦点，A以镜头外空间连续性保留
@@ -2094,8 +2075,8 @@ async def parse_script_to_shots(
     - 问题：把非说话角色B写成动作主体；应改为“A看向镜头外的对座说话”，B只在 spatial_layout 中保留空间位置
   * ❌ 错误3：description: "【【A】】和【【B】】在对话"
     - 问题：没有明确当前说话焦点
-  * ❌ 错误4：focus_character_ids: ["char_001", "char_002"]
-    - 问题：单人对话镜头包含了两个焦点/说话主体
+  * ❌ 错误4：dialogue 同时保留 A 和 B 两句台词
+    - 问题：单人对话镜头只能包含当前说话角色那一句台词
   
 - **【正确示例 - 应该这样做】：**
   * ✓ 正确1：opening_frame_description: "中景：【【A】】坐在咖啡厅，身体前倾，面带微笑看向镜头外右侧，正在说话"
@@ -2104,7 +2085,7 @@ async def parse_script_to_shots(
     - 只描述B的状态
   * ✓ 正确3：description: "【【A】】说：\\"你好吗？\\""
     - 只提一个说话焦点，且含完整台词（禁止只写"说话/回应"而无原文）
-  * ✓ 正确4：focus_character_ids: ["char_001"]；characters_present 可包含首帧中可见/局部可见的空间连续性角色
+  * ✓ 正确4：dialogue 只含 char_001 那一句台词；characters_present 可包含首帧中可见/局部可见的空间连续性角色
     - 只有一个说话焦点；非说话角色如仍在画面边缘或背景中，可作为 secondary_continuity 保留
   * ✓ 正确5：opening_frame_description: "中景：【【A】】左手撑着伞站在仓库门口的雨中，右手推开启仓库铁门，身体侧向门内，雨水顺着伞沿滴落"
     - 手部动作预算制示例：左手、右手各司一事，单人单镜最多两只手，严禁"双手+另一只手"式凭空第三只手表述（会导致生图多手畸变）
@@ -2635,10 +2616,8 @@ async def parse_script_to_shots(
    - **【重要】不得遗漏任何在场角色，即便某角色只是静态出现也必须点名并写出位置/姿态**
    - **【近景/特写连续性】近景、特写只改变构图焦点，不自动改变角色是否在场。如果上一镜头中另一个角色仍在同一车舱/房间/座位，且本镜头没有在 `spatial_layout.continuity.changed_positions` 声明真实空间变化，必须说明他在本镜头中是边缘可见、背景模糊、局部可见，还是因裁切处于镜头外；禁止让角色凭空消失。**
    - **【真实空间变化】角色离开原容器/原场景、换座、进入其他区域等语义必须由你在同一次 JSON 输出的 `spatial_layout.continuity.changed_positions[]` 中结构化表达；后处理只读取这个结构化字段，不会从自然语言描述里猜测。**
-   - 必须与 `focus_character_ids`、`spatial_layout.slots[].visibility`、`spatial_layout.slots[].framing_role` 保持一致：主角写充分，secondary_continuity 角色弱化但保留空间关系。
+   - 必须与 `spatial_layout.slots[].visibility`、`spatial_layout.slots[].framing_role` 保持一致：本镜说话焦点写充分（framing_role=primary_subject），secondary_continuity 角色弱化但保留空间关系。
    - 必须与 `spatial_layout.camera_anchor` 保持一致：首帧描述要写清相机在真实空间中的位置、拍摄方向、相对主要角色的方位角度，以及主要角色在画面左右/前后/边界上的落点。禁止只写"从车内拍摄"、"室内视角"这类无法复原机位的笼统描述。（开启 3D 空间代码时，本条中「场景布局/构图信息/相机位置/画面落点」相关要求以 3D 空间代码条款第 12 条为准：布局与构图由机位代码承载，画面描述不写）
-   - **【角色相对机位·硬性要求】**`spatial_layout.camera_anchor.relative_to_character` 存在时，必须写数值 `orbit_degrees`：0°=角色脸正前方，正值=角色右侧，负值=角色左侧，±45°=前侧 3/4，±90°=侧位，±135°=后侧 3/4，±180°=正背面；`distance_m`、`eye_height_m` 可省略，省略时服务端沿用 `setCamera` 的距离和高度。机位语义只由该结构化字段承载，不要再用自由文本 `position` / `distance` 表达左右前后。
-   - **【无在场角色时省略该字段·硬性要求】**`characters_present` 为空（纯环境/道具镜头，画面里没有任何角色）的镜头，必须**整个省略** `spatial_layout.camera_anchor.relative_to_character` 这个键，**严禁**写成 `{{}}`、`null`、空字符串或只有 `character_id` 的空壳——这类镜头没有可锚定的角色，写了也无法参与机位求解。`camera_anchor` 的其余字段（`description` / `camera_position` / `shooting_direction` / `view_direction` 等）照常输出。
    - 如果首帧描述使用"透过车窗可见"、"隔着玻璃看到车内"、"窗外看向车内"等外部观察措辞，`spatial_layout.camera_anchor.camera_position` 必须写成车外/窗外位置；禁止同时输出车内后排、车内中央扶手区等内部机位。
    - 遵守 `seat_source_constraint`：载具内角色座位必须继承原文或上一镜头已建立的物理座位。若角色原本是左右并排/副驾驶位/驾驶室左侧或右侧，不能因为近景、单人焦点或机位变化而改成后排座位；后排座位只有原文明确写出或 `changed_positions[]` 声明真实换座时才可出现。
    - **涉及角色名称时必须用【【角色名】】格式包裹（注意：只对角色名称使用，场景名称不要使用）**
@@ -2660,7 +2639,7 @@ async def parse_script_to_shots(
    - **画面提示词（opening_frame_description、scene_detail）**：characters_present 中的**每一个角色**都必须点名（用【【角色名】】格式），并写出其位置、姿态、表情或当前动作
    - **视频提示词（description、action）**：characters_present 中的**每一个角色**都至少在其中一处有可见动作或位置交代
    - 即使某角色没有台词或处于静态（如操控载具、观察、等待），也必须写出其位置与姿态，不能因为"不显眼"而漏写
-   - **【与多人对话拆分的关系】**：若下方“多人对话拆分要求”生效，则多人对话镜头会被拆成多个单人焦点镜头；`focus_character_ids` 只包含当前说话角色，但 `characters_present` 仍应包含首帧中可见或局部可见的空间连续性角色。非说话角色如果完全被近景/特写裁切到画面外，则可不放入 `characters_present`，但必须在 `spatial_layout` 保留原 slot，并标记 `visibility=offscreen`、`framing_role=offscreen_continuity`。拆分时必须保证原镜头中**每一个有对话的角色都被拆出对应镜头**，不能只拆部分角色（详见拆分要求中的防漏拆说明）
+   - **【与多人对话拆分的关系】**：若下方“多人对话拆分要求”生效，则多人对话镜头会被拆成多个单人焦点镜头；每个单人镜头的 dialogue 只保留当前说话角色那一句台词，但 `characters_present` 仍应包含首帧中可见或局部可见的空间连续性角色。非说话角色如果完全被近景/特写裁切到画面外，则可不放入 `characters_present`，但必须在 `spatial_layout` 保留原 slot，并标记 `visibility=offscreen`、`framing_role=offscreen_continuity`。拆分时必须保证原镜头中**每一个有对话的角色都被拆出对应镜头**，不能只拆部分角色（详见拆分要求中的防漏拆说明）
    - 错误示例：characters_present 含某角色，但画面/动作描写中完全没有提到该角色 ✗
    - 错误示例（只点名无动态）：只写"【【A】】和【【B】】在场"，没有各自的位置/姿态/动作 ✗
 
