@@ -185,8 +185,18 @@ except (ConnectionError, TimeoutError) as network_error:
     return failure
 ```
 
-**已接入的驱动**：`gpt_image_duomi_v1_driver`（多米 GPT Image 2）。其余驱动未声明
-`request_sent`，行为与修复前完全一致；接入方式即在上面那段 `except` 里加两行。
+**已接入的驱动**：
+
+- `gpt_image_duomi_v1_driver`（多米 GPT Image 2）；
+- `gemini_duomi_v1_driver`（多米 Gemini 系列；`gemini_nano_banana_3_duomi_v1_driver` 继承其
+  `submit_task`，随父类一并接入）；
+- `grok_duomi_v1_driver`（多米 Grok）；
+- `kling_duomi_v1_driver`（多米 Kling）；
+- `sora2_duomi_v1_driver`（多米 Sora2）；
+- `veo3_duomi_v1_driver`（多米 VEO3）。
+
+多米 GPT Image 2.5 / 2.6 驱动继承 `gpt_image_duomi_v1_driver` 的 `submit_task`，也已覆盖。
+其余驱动未声明 `request_sent`，行为与修复前完全一致；接入方式即在上面那段 `except` 里加两行。
 
 **降级保护**：计数不可用时（调度行缺失、已被并发推进、读写异常——例如代码先于迁移
 `no_190` 生效导致列不存在）一律退回旧行为（照常退避），不会把任务误判失败。
