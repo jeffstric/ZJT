@@ -240,7 +240,8 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
 - **单一真源**：`makeActor` 只从映射取色，**显式忽略 `options.color`**；
   `startScene` 不再重置颜色序号。预扫描漏网的名字走 `pickFallbackColor`：
   优先选「未被同镜占用且与已用色 ΔE00 ≥35」的颜色；无达标项时选最小距离
-  最大的颜色，并向 `ctx.replayWarnings` 写告警（不再固定回退第一色蓝）。
+  最大的颜色；同镜色板全部占用时复用同镜使用次数最少的颜色。两种降级都向
+  `ctx.replayWarnings` 写如实告警（不再固定回退第一色蓝）。
 - **GLB 人偶色彩空间**：`spatial_mannequin_glb.js` 的材质色直接使用 sRGB 色值，
   **不得额外 `convertSRGBToLinear()`**——r128 预览/截图渲染器保持默认 Linear
   输出，程序化人偶与其他材质也未做该转换；额外转一次会让蓝/天蓝在画面里

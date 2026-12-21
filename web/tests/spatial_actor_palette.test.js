@@ -323,8 +323,23 @@ describe('pickFallbackColor', () => {
         expect(pickFallbackColor([])).toBe(ACTOR_PALETTE[0]);
     });
 
-    it('全部占用时回退第一色（不抛错）', () => {
-        expect(pickFallbackColor(ACTOR_PALETTE)).toBe(ACTOR_PALETTE[0]);
+    it('全部占用时复用同镜使用次数最少的颜色，并如实告警', () => {
+        const blue = ACTOR_PALETTE[0];
+        const gray = ACTOR_PALETTE[ACTOR_COLOR_NAMES.indexOf('灰')];
+        // 蓝色已用 5 次、其余各 1 次：不得再选蓝
+        const warnings = [];
+        const picked = pickFallbackColor([...ACTOR_PALETTE, blue, blue, blue, blue], {
+            actorName: '测试角色', warnings,
+        });
+        expect(picked).not.toBe(blue);
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain('使用次数最少');
+        expect(warnings[0]).toContain(ACTOR_COLOR_NAMES[ACTOR_PALETTE.indexOf(picked)]);
+        // 灰色已用 5 次、其余各 1 次：不得再选灰
+        const picked2 = pickFallbackColor([...ACTOR_PALETTE, gray, gray, gray, gray], {
+            actorName: '测试角色', warnings: [],
+        });
+        expect(picked2).not.toBe(gray);
     });
 });
 

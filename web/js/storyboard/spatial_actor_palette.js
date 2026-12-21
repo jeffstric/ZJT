@@ -405,7 +405,8 @@ export function assignActorColors(previews) {
 
 /**
  * 预扫描漏网角色的兜底取色：优先未被同镜使用且感知色差达标的颜色；
- * 无法满足时选最小感知距离最大的颜色，并向重放诊断写入 warning。
+ * 仍有空闲色但都不达标时选最小感知距离最大的颜色；同镜色板全部占用时
+ * 复用使用次数最少的颜色。两种降级都向重放诊断写入如实告警。
  */
 export function pickFallbackColor(usedHexes, { actorName = '', warnings = null } = {}) {
     const used = [...(usedHexes || [])].map(Number).filter(Number.isFinite);
@@ -417,26 +418,43 @@ export function pickFallbackColor(usedHexes, { actorName = '', warnings = null }
     ));
     if (good >= 0) return free[good];
 
-    const candidates = free.length ? free : [...ACTOR_PALETTE];
-    let selected = candidates[0];
-    let bestDistance = -1;
-    for (const hex of candidates) {
-        const distance = minActorColorDistance(hex, used);
-        if (distance > bestDistance) {
-            selected = hex;
-            bestDistance = distance;
+    if (!free.length) {
+        // 同镜超过色板容量：选谁都必然重复。复用同镜使用次数最少的颜色（并列取
+        // 色板顺序靠前的），让同色人数尽量少——这里不存在"最远色"，提示语如实说明。
+        const useCount = new Map();
+        for (const hex of used) useCount.set(hex, (useCount.get(hex) || 0) + 1);
+        let leastUsed = ACTOR_PALETTE[0];
+        let least = Infinity;
+        for (const hex of ACTOR_PALETTE) {
+            const count = useCount.get(hex) || 0;
+            if (count < least) {
+                least = count;
+                leastUsed = hex;
+            }
         }
-    }
-    if (Array.isArray(warnings)) {
-        const name = actorName || '未登记角色';
-        if (!free.length) {
-            warnings.push(`角色「${name}」同镜色板已用尽，已选择当前最远色；仍可能与现有角色重复`);
-        } else if (bestDistance < ACTOR_SHOT_MIN_COLOR_DISTANCE) {
+        if (Array.isArray(warnings)) {
             warnings.push(
-                `角色「${name}」回退配色与同镜角色颜色过近（ΔE00 ${bestDistance.toFixed(1)}，`
-                + `目标 ≥${ACTOR_SHOT_MIN_COLOR_DISTANCE}），已选择当前最远色`,
+                `角色「${actorName || '未登记角色'}」同镜色板已用尽（超过 ${ACTOR_PALETTE.length} 人），`
+                + `已复用同镜使用次数最少的「${actorColorName(leastUsed)}」色，仍会与现有角色重复`,
             );
         }
+        return leastUsed;
+    }
+
+    // 仍有空闲色但都不达标：选与已用色最小距离最大的颜色。
+    let selected = free[0];
+    let bestDistance = freeDistances[0];
+    for (let index = 1; index < free.length; index++) {
+        if (freeDistances[index] > bestDistance) {
+            selected = free[index];
+            bestDistance = freeDistances[index];
+        }
+    }
+    if (Array.isArray(warnings) && bestDistance < ACTOR_SHOT_MIN_COLOR_DISTANCE) {
+        warnings.push(
+            `角色「${actorName || '未登记角色'}」回退配色与同镜角色颜色过近（ΔE00 ${bestDistance.toFixed(1)}，`
+            + `目标 ≥${ACTOR_SHOT_MIN_COLOR_DISTANCE}），已选择当前最远色`,
+        );
     }
     return selected;
 }
