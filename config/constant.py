@@ -3094,6 +3094,9 @@ class SpatialPromptConstants:
 
     # ---- 3D 机位截图的实际人偶颜色（前端渲染结果的唯一传输契约）----
     # 后端只校验并消费，不按段链重新推色；顺序/色值与 spatial_actor_palette.js 一致。
+    # 色板一旦增删改，本版本与前端 ACTOR_COLORS_VER 须同步 +1：旧截图才会因版本不符
+    # 重拍；只改色板不提版本，旧元数据在前端仍判新鲜、在这里却因色名/色值不在色板内
+    # 被拒收，颜色身份行会被静默省略。
     THREE_SHOT_ACTOR_COLORS_KEY = "three_shot_actor_colors"
     THREE_SHOT_ACTOR_COLORS_VERSION = 1
     THREE_SHOT_ACTOR_PALETTE = (

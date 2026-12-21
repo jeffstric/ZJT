@@ -32,6 +32,9 @@ const CLEAR_COLOR = 0xeef1f6;
 // 无 ver（或 ver 过期）的旧截图下一次 ensure 一律重拍自愈存量错图。
 export const CAPTURE_VER = 4;
 // prompt_json.three_shot_actor_colors 的结构版本（与后端解析器契约一致）。
+// 色板 ACTOR_PALETTE 一旦增删改，本版本与后端 THREE_SHOT_ACTOR_COLORS_VERSION 须同步 +1：
+// 旧截图才会因版本不符重拍；只改色板不提版本，旧元数据这里仍判新鲜、后端却因
+// 色名/色值不在色板内拒收，颜色身份行会被静默省略。
 export const ACTOR_COLORS_VER = 1;
 // 构图俯瞰参数（米）：水平后退距离与相机高度（须高于常见体块高度，防穿模）
 const COMPOSITION_BACK_DISTANCE = 3.5;

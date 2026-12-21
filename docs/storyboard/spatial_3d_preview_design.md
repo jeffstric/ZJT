@@ -257,6 +257,12 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   `resolve_three_shot_actor_colors` 校验版本、12 色色名/色值后直接生成身份行；
   旧 `replay_actor_colors` 5 色局部链重放已删除。旧截图缺映射或映射非法时省略
   颜色身份行，其余构图指令不变，绝不按 `startScene` 重置或 `makeActor` 顺序猜色。
+- **版本联动**：12 色色板（前端 `ACTOR_PALETTE` / 后端
+  `THREE_SHOT_ACTOR_PALETTE`）一旦增删改，两端 `ACTOR_COLORS_VER` /
+  `THREE_SHOT_ACTOR_COLORS_VERSION` 必须同步 +1，旧截图才会因版本不符重拍。
+  只改色板不提版本时，旧元数据在前端 `hasShotActorColorMetadata` 仍判新鲜
+  （只查结构与版本、不逐色核对色板），后端却因色名/色值不在色板内拒收，
+  颜色身份行会被静默省略且不会自愈。
 - **图例**：侧栏图例按当前镜角色动态生成（色块 + 色名 + 角色名），空间对象
   清单的角色行带同色色块；存量 JSON 回退路径的角色同样按名字取色（保留
   offscreen 半透明语义）。
