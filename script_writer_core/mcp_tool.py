@@ -994,9 +994,53 @@ def get_file_manager() -> FileManager:
     return _file_manager
 
 
+def _read_task_status_result(user_id: str, world_id: str, item_type: int, item_name: str) -> Dict[str, Any]:
+    """按 item_type + item_name 读取状态文件，返回 get_task_status 的标准 result（不含 waited_seconds）"""
+    # 使用task_manager读取任务状态
+    task_manager = get_task_manager()
+    data = task_manager._read_task_status_file(user_id, world_id)
+
+    # 查找指定项目的状态
+    item_type_key = str(item_type)
+    if item_type_key not in data:
+        return {
+            'success': True,
+            'status': 'not_found',
+            'message': '未找到该项目的任务状态',
+            'item_type': item_type,
+            'item_name': item_name
+        }
+
+    # 查找具体项目（使用item_name作为key）
+    items = data[item_type_key]
+    if item_name in items:
+        item = items[item_name]
+        return {
+            'success': True,
+            'status': item.get('status', 'unknown'),
+            'update_time': item.get('update_time', ''),
+            'message': f"项目 '{item_name}' 的任务状态: {item.get('status', 'unknown')}",
+            'item_type': item_type,
+            'item_name': item_name
+        }
+
+    # 未找到指定项目
+    return {
+        'success': True,
+        'status': 'not_found',
+        'message': f"未找到项目 '{item_name}' 的任务状态",
+        'item_type': item_type,
+        'item_name': item_name
+    }
+
+
 def get_task_status(user_id: str, world_id: str, auth_token: str, item_type: int, item_name: str) -> Dict[str, Any]:
     """
-    查询指定项目的任务状态
+    查询指定项目的任务状态（任务仍生成中时会同步等待一段时间再返回）
+
+    后台 scheduler 会自动轮询生图状态并更新状态文件，本函数读取该文件；
+    若任务仍为进行中状态，会在服务端同步等待并重读（最长约 60 秒），
+    尽量在单次调用内拿到终态，无需高频重复查询。
 
     **重要限制**: 此函数仅支持单个图片生成任务（generate_text_to_image）的状态查询。
     不适用于多宫格图片生成任务（generate_4grid_character_images、generate_4grid_location_images、generate_4grid_prop_images）。
@@ -1005,56 +1049,36 @@ def get_task_status(user_id: str, world_id: str, auth_token: str, item_type: int
     ⚠️ 与 check_image_status 的区别：
       - get_task_status: 按 item_type + item_name 查询，适用于剧本创作场景（角色/场景/道具）
       - check_image_status: 按 project_id 查询，适用于营销等通用生图场景
-    
+
     Args:
         user_id: 用户ID（必填）
         world_id: 世界ID（必填）
         auth_token: 认证令牌（必填）
         item_type: 项目类型 (1=character, 2=location, 3=props)
         item_name: 项目名称
-    
+
     Returns:
-        Dict[str, Any]: 包含任务状态信息的字典
+        Dict[str, Any]: 包含任务状态信息的字典；等待过则额外包含 waited_seconds
     """
     try:
-        
-        # 使用task_manager读取任务状态
-        task_manager = get_task_manager()
-        data = task_manager._read_task_status_file(user_id, world_id)
-        
-        # 查找指定项目的状态
-        item_type_key = str(item_type)
-        if item_type_key not in data:
-            return {
-                'success': True,
-                'status': 'not_found',
-                'message': '未找到该项目的任务状态',
-                'item_type': item_type,
-                'item_name': item_name
-            }
-        
-        # 查找具体项目（使用item_name作为key）
-        items = data[item_type_key]
-        if item_name in items:
-            item = items[item_name]
-            return {
-                'success': True,
-                'status': item.get('status', 'unknown'),
-                'update_time': item.get('update_time', ''),
-                'message': f"项目 '{item_name}' 的任务状态: {item.get('status', 'unknown')}",
-                'item_type': item_type,
-                'item_name': item_name
-            }
-        
-        # 未找到指定项目
-        return {
-            'success': True,
-            'status': 'not_found',
-            'message': f"未找到项目 '{item_name}' 的任务状态",
-            'item_type': item_type,
-            'item_name': item_name
-        }
-        
+        def _refetch() -> Dict[str, Any]:
+            return _read_task_status_result(user_id, world_id, item_type, item_name)
+
+        result = _refetch()
+
+        if _is_in_progress_status(result):
+            result, waited = _wait_for_terminal_task_status(_refetch, result)
+            if waited:
+                result['waited_seconds'] = waited
+            if _is_in_progress_status(result):
+                result['message'] = (
+                    f'任务仍在处理中（本次已等待约 {waited} 秒）。图片生成通常需要 30-120 秒，'
+                    f'排队任务较多时可能需要数分钟，这是正常现象——请过 30-60 秒再调用本查询，'
+                    f'任务完成后会自动回写，无需重发生成、也不要就此向用户提问打断创作流程。'
+                )
+
+        return result
+
     except Exception as e:
         return {
             'success': False,
@@ -4219,7 +4243,7 @@ MCP_TOOLS = [
     },
     {
         "name": "get_task_status",
-        "description": "查询指定项目的图片生成任务状态，从文件系统中读取状态信息。**重要**: 仅支持单个图片生成任务（generate_text_to_image），不支持多宫格生成任务（generate_4grid_character_images、generate_4grid_location_images、generate_4grid_prop_images），请勿对多宫格任务调用此工具",
+        "description": "查询指定项目的图片生成任务状态，从文件系统中读取状态信息。**重要**: 仅支持单个图片生成任务（generate_text_to_image），不支持多宫格生成任务（generate_4grid_character_images、generate_4grid_location_images、generate_4grid_prop_images），请勿对多宫格任务调用此工具。若任务仍在生成中，本函数会在服务端自动等待并重查（最长约60秒）后才返回，因此无需高频重复调用；返回 running 时稍等片刻再查即可。",
         "inputSchema": {
             "type": "object",
             "properties": {
