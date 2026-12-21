@@ -108,7 +108,7 @@
         };
 
         // 登录后带回当前页（含 user_id/world_id/workflow_id 参数），
-        // 不再硬编码 video-workflow-list——那会把用户带去视频工作流列表而非原目标
+        // 不再硬编码 video-workflow-list——那会把用户带去视频画布列表而非原目标
         const LOGIN_URL = window.location.origin + '/?login=1&redirect_url='
             + encodeURIComponent(window.location.pathname + window.location.search);
 
@@ -506,7 +506,7 @@
 
             // 检查是否缺少 user_id 参数
             if (!USER_ID || USER_ID === 'null' || USER_ID === '') {
-                alert('⚠️ ' + (window.t ? window.t('alert_missing_params') : '缺少关键参数\n\n请回到工作流列表后，再进入。'));
+                alert('⚠️ ' + (window.t ? window.t('alert_missing_params') : '缺少关键参数\n\n请回到画布列表后，再进入。'));
                 const baseUrl = window.location.origin;
                 const redirectUrl = baseUrl + '/video-workflow-list';
                 window.location.href = redirectUrl;
@@ -7984,7 +7984,7 @@
             const confirmed = confirm(
                 `⚠️ 删除暂存区${typeName}\n\n` +
                 `确定要删除 "${fileName}" 吗？\n\n` +
-                `提示：此操作只会删除暂存区的文件，工作流中的${typeName}不会被删除。`
+                `提示：此操作只会删除暂存区的文件，画布中的${typeName}不会被删除。`
             );
             
             if (!confirmed) {
@@ -9864,7 +9864,7 @@
                             <div onclick="selectMode('canvas')" style="flex:1;background:#0f3460;border:2px solid transparent;border-radius:10px;padding:20px;cursor:pointer;text-align:center;transition:all 0.2s;" onmouseenter="this.style.borderColor='#4f46e5'" onmouseleave="this.style.borderColor='transparent'">
                                 <div style="font-size:36px;margin-bottom:8px;">🎨</div>
                                 <h3 style="color:#e8e8e8;margin:0 0 6px;font-size:16px;">画布模式</h3>
-                                <p style="color:#a0a0b0;margin:0;font-size:12px;">节点式工作流，自由连接各类处理节点</p>
+                                <p style="color:#a0a0b0;margin:0;font-size:12px;">节点式画布，自由连接各类处理节点</p>
                             </div>
                             <div onclick="selectMode('storyboard')" style="flex:1;background:#0f3460;border:2px solid transparent;border-radius:10px;padding:20px;cursor:pointer;text-align:center;transition:all 0.2s;" onmouseenter="this.style.borderColor='#4f46e5'" onmouseleave="this.style.borderColor='transparent'">
                                 <div style="font-size:36px;margin-bottom:8px;">📋</div>
@@ -9943,11 +9943,11 @@
             window.location.href = `/storyboard?${params.toString()}`;
         }
 
-        // 跳转到工作流画布
+        // 跳转到画布
         async function goToWorkflowCanvas() {
-            // 如果没有WORKFLOW_ID，尝试从当前世界获取关联的工作流
+            // 如果没有WORKFLOW_ID，尝试从当前世界获取关联的画布
             if (!WORKFLOW_ID && window.currentWorldId) {
-                // 可以在这里添加获取世界关联工作流的逻辑
+                // 可以在这里添加获取世界关联画布的逻辑
                 console.log('当前世界ID:', window.currentWorldId);
             }
             
@@ -9963,20 +9963,20 @@
                 }
             }
             
-            // 跳转到工作流画布
+            // 跳转到画布
             if (WORKFLOW_ID) {
-                // 传递当前世界ID，供工作流页面自动同步世界配置
+                // 传递当前世界ID，供画布页面自动同步世界配置
                 const currentWorldId = window.currentWorldId || WORLD_ID;
                 let url = `/video-workflow?id=${WORKFLOW_ID}`;
                 if (currentWorldId) {
                     url += `&from_world_id=${currentWorldId}`;
                 }
-                // 传递 auto_load_script 参数，让工作流自动打开剧本选择框
+                // 传递 auto_load_script 参数，让画布自动打开剧本选择框
                 url += `&auto_load_script=true`;
                 window.location.href = url;
             } else {
-                // 没有WORKFLOW_ID，跳转到工作流列表
-                alert(window.t ? window.t('alert_no_workflow') : '未找到关联的工作流，请先创建工作流');
+                // 没有WORKFLOW_ID，跳转到画布列表
+                alert(window.t ? window.t('alert_no_workflow') : '未找到关联的画布，请先创建画布');
                 window.location.href = '/video-workflow-list';
             }
         }

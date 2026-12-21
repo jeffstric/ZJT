@@ -155,7 +155,7 @@
           "step": 1,
           "action": "打开新建模态框",
           "operation": "click",
-          "selector": "button:has-text('新建工作流')",
+          "selector": "button:has-text('新建画布')",
           "expected_result": "模态框可见",
           "pass": false,
           "remark": "",

@@ -1133,7 +1133,7 @@ function renderHeader() {
             <nav class="header-nav" aria-label="${i18nT('aria_creative_nav', '创作工坊导航')}">
                 <button class="header-nav-btn" data-route="script">${i18nT('btn_back_to_script', '剧本策划')}</button>
                 <button class="header-nav-btn" data-route="canvas">${i18nT('btn_canvas_mode', '画布')}</button>
-                <button class="header-nav-btn active" type="button">${i18nT('btn_editor_mode', '编辑器')}</button>
+                <button class="header-nav-btn active" type="button">${i18nT('btn_editor_mode', '故事板')}</button>
             </nav>
             <div class="header-right">
                 <span class="header-lang-slot" data-lang-switcher-slot></span>
@@ -2789,7 +2789,7 @@ function renderGenerateFromScriptDialog() {
         const directorLocked = qualityLocked || !isSpatialGenerationAvailable();
         const directorHint = directorLocked
             ? i18nT('hint_director_stage_locked', '3D 空间为商业版功能，当前社区版/开源版不可用')
-            : i18nT('hint_director_stage', '为每镜生成 3D 空间，用于 3D 空间预览与工作流导演台');
+            : i18nT('hint_director_stage', '为每镜生成 3D 空间，用于 3D 空间预览与画布导演台');
         const directorCheck = isQuality ? `
             <label class="sequence-mode-director-check${directorLocked || busy ? ' is-disabled' : ''}"
                    title="${escapeHtmlAttr(directorHint)}">

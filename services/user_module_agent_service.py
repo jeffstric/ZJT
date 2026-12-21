@@ -66,21 +66,21 @@ def load_comfyui_workflow_text(
     if path_value:
         candidate = Path(path_value)
         if candidate.is_symlink() or not candidate.is_file():
-            raise ValueError("工作流路径必须是普通文件")
+            raise ValueError("画布路径必须是普通文件")
         size = candidate.stat().st_size
         if size > USER_MODULE_GENERATION_MAX_FILE_BYTES:
-            raise ValueError("工作流 JSON 超过大小限制")
+            raise ValueError("画布 JSON 超过大小限制")
         raw = candidate.read_text(encoding="utf-8")
     if not raw:
-        raise ValueError("缺少 ComfyUI 工作流 JSON")
+        raise ValueError("缺少 ComfyUI 画布 JSON")
     if len(raw.encode("utf-8")) > USER_MODULE_GENERATION_MAX_FILE_BYTES:
-        raise ValueError("工作流 JSON 超过大小限制")
+        raise ValueError("画布 JSON 超过大小限制")
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise ValueError(f"工作流不是合法 JSON: {exc}") from exc
+        raise ValueError(f"画布不是合法 JSON: {exc}") from exc
     if not isinstance(parsed, dict) or not parsed:
-        raise ValueError("工作流 JSON 必须是非空对象")
+        raise ValueError("画布 JSON 必须是非空对象")
     return json.dumps(parsed, ensure_ascii=False, indent=2)
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 RECOVERY_POLICY = "fail_on_stale_heartbeat"
