@@ -663,9 +663,7 @@ def _build_three_code_diag_meta(
     ]
     # 3D 条款在 user prompt 里偏后（注册表/尾部摘要/剧本内容都排在它后面），
     # 记下条款起点到结尾的距离，用于判断条款是否被后置内容稀释。
-    three_block_start = user_prompt.find(
-        _spatial_prompt_asset("THREE_SCENE_CODE_REQUIREMENTS")[:40]
-    )
+    three_block_start = user_prompt.find(three_code_block[:40]) if three_code_block else -1
     # 各计数对类型做保护：摘要日志不因某个字段形态异常而整条丢失
     tail = ctx.get("previous_tail_summary")
     return {
@@ -2353,7 +2351,9 @@ async def parse_script_to_shots(
                     previous_three_code = str(
                         segment_context.get("previous_three_scene_code") or ""
                     ).strip()
-                    three_code_block = _spatial_prompt_asset("THREE_SCENE_CODE_REQUIREMENTS")
+                    # 拆分口径条款（由 3D 生成任务真源派生，2026-12-22）：直接注入
+                    # 「3D 生成任务产物约定」会让模型判定该字段不属于本次输出而整段不写。
+                    three_code_block = _spatial_prompt_asset("SPLIT_THREE_SCENE_CODE_REQUIREMENTS")
                     # 竖屏同框硬约束：画幅已知且为竖屏才注入（横屏 / 未知零开销，
                     # 静态条款不变）。数值与取景守卫同源——2026-11-25 真机故事板18
                     # 分镜4/5：拆分模型把两人摆成一近一远（纵深差 4.3 米），9:16
@@ -2476,12 +2476,16 @@ async def parse_script_to_shots(
         # 空间提示词模式（SPATIAL_PROMPT_ENABLED）：JSON 输出示例切换到
         # 新口径——每镜补 spatial_prompt 字段、spatial_layout 精简掉位置类
         # 字段、描述字段说明切纯叙事（两种模式都应用，D1）。
-        # 旧路径（开关关闭）：效果模式且开 3D 才做描述口径替换，示例其余部分
-        # 逐字节不变（three_scene_code 示例注入已随拆分侧 3D 契约移除）。
+        # 旧路径（开关关闭）：效果模式且开 3D 时给示例补 three_scene_code 字段
+        # （2026-12-22 恢复注入：示例里没有该字段时，模型照「必须严格按照」的
+        # 示例输出就会整段/整镜省略），并做描述口径替换。
         if _spatial_prompt_mode():
             json_format_example = _spatial_prompt_asset("apply_spatial_prompt_example")(json_format_example)
             json_format_example = _spatial_prompt_asset("apply_three_code_desc_style_example")(json_format_example)
         elif _three_code_requested(segment_context):
+            inject_three_code_example = _spatial_prompt_asset("inject_three_code_example")
+            if inject_three_code_example:
+                json_format_example = inject_three_code_example(json_format_example)
             json_format_example = _spatial_prompt_asset("apply_three_code_desc_style_example")(json_format_example)
 
         # 总分镜时长预算块（总分镜时长控制开启时注入，见

@@ -77,6 +77,13 @@ P0 以规则预检为主；LLM 语义质检可后续打开 `use_llm=True`。
 
 诊断只记录、不改变放行行为：缺代码的段仍由段校验裁决（见「质检耗尽」）。
 
+**缺码根因修复（2026-12-22）**：2026-12-11 空间提示词改造把 JSON 示例的 `three_scene_code` 注入随拆分侧 3D 契约一起移除，但异步 3D 管线关闭时旧同步路径仍要求拆分 LLM 每镜直出该字段——线上 2026-12-17~19 共 8 起缺码现场（7 起整段全缺、1 起单镜缺），8/8 的 `json_example_mentions_three_code` 为 false、注入条款自称「3D 生成任务产物约定」并引用拆分根本不要求的 `spatial_prompt`。修复两处（`services/storyboard_spatial/split_prompts.py`）：
+
+- 拆分侧改注入 `SPLIT_THREE_SCENE_CODE_REQUIREMENTS`（由 3D 生成任务真源派生的拆分口径；锚点缺失只告警不阻断）；
+- JSON 输出示例恢复 `_inject_three_code_example` 注入。
+
+回归断言见 `tests/services/test_split_prompts_three_code_clause.py`；自此诊断摘要的 `json_example_mentions_three_code` 应为 true。
+
 ## 角色提示词硬门禁
 
 > 默认放行：`ScriptSplitConstants.CHARACTER_CONTRACT_STRICT_MODE = False` 时，本节描述的所有校验不匹配项仅记录 warning 日志，不再阻塞或暂停拆分任务；置为 `True` 恢复严格硬门禁。

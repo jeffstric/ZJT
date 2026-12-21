@@ -65,8 +65,10 @@ LLM 在效果模式拆分时为每个 shot 输出。执行环境（沙箱）注�
 
 ### 2.2 prompt 契约（`llm/script_parser.py`）
 
-- `THREE_SCENE_CODE_REQUIREMENTS`：效果模式分段 prompt 硬约束块（规则 +
-  正例），v2/v3 链路共用，随 `segment_context_block` 注入。
+- `SPLIT_THREE_SCENE_CODE_REQUIREMENTS`（2026-12-22 起）：效果模式分段 prompt 硬约束块
+  （规则 + 正例），v2/v3 链路共用，随 `segment_context_block` 注入。它由
+  `THREE_SCENE_CODE_REQUIREMENTS`（3D 生成任务真源）派生：标题不再自称「3D 生成任务
+  产物约定」、去掉对 `spatial_prompt` 的引用（默认配置下拆分根本不要求该字段）。
 - 上一镜 `three_scene_code`（来自 spatial handoff）与「场景权威 3D 布景世界」小节
   （重拆场景才有）都注入 three.js 代码条款块内，顺序为 条款 → 上一镜代码 → 世界
   小节 → 道具锁；要求继承段首镜基于上一镜增量调整、不写 `startScene`。v2/v3 共用
@@ -74,9 +76,12 @@ LLM 在效果模式拆分时为每个 shot 输出。执行环境（沙箱）注�
   重复的世界小节与上一镜代码；该函数现在只声明二维空间意图）。
 - v2 链路：handoff JSON 序列化文本中自然携带上游末镜代码。
 - 效果模式且开 3D 时，JSON 输出示例的两个示例镜头各补一行 `three_scene_code`
-  （`_inject_three_code_example`，首镜 startScene、后续镜增量，都以 setCamera 收尾）；
-  非 3D 调用不做替换，示例逐字节不变。system prompt（script-parser SKILL.md）本身
-  不提该字段，示例是模型判断「必须输出哪些字段」的依据之一。
+  （`split_prompts._inject_three_code_example`，首镜 startScene、后续镜增量，都以
+  setCamera 收尾）；非 3D 调用不做替换，示例逐字节不变。system prompt（script-parser
+  SKILL.md）本身不提该字段，示例是模型判断「必须输出哪些字段」的依据之一。
+  2026-12-11 空间提示词改造曾随拆分侧 3D 契约一起移除该注入，2026-12-22 恢复：示例里
+  没有该字段时，模型照「必须严格按照」的示例输出就会整段/整镜省略（线上 2026-12-17~19
+  共 8 起缺码现场，8/8 的 `json_example_mentions_three_code` 为 false）。
 - 道具外形不靠把历史 `build` 源码反复塞进 prompt。效果模式且「生成 3D 导演台」开启时，`_build_segment_context` 按已完成段的顺序登记每件道具的唯一 id，prompt 只追加「id + 显示名」（`locked_prop_entries`）。网格源码留在 `locked_prop_builds`，供 `script_split_engine._lock_prop_builds` 在实体 ID 改写之后、取景守卫之前写回：同一 id 的后续镜改成 `moveProp`，换场 `startScene` 则填回第一次的 `build`。模型没写 id 时补 `p3d_N`，并避开本镜已经写出的 id。同一镜里如果先 `makeProp` 再用中文名 `moveProp`，会改成刚才那个 id。同名且不止一件时不按名字猜测；换场时同一个旧名字只接回一次，多出来的同名道具另给新 id。导演台关闭时不登记、不改写。
 - **道具 id 命名空间（2026-12-08）**：沙箱/后端共用的注册键规则 = `options.id` 非空取 id，否则取 `makeProp` 首参显示名。`prop_NNN` 是剧本道具（props 数组）专用；`p3d_N` 是道具外形注册表给没写 id 的道具自动补的；`fixture_NNN` 是布景件（世界代码里的非手持摆件）专用前缀（见 location_3d_space_design.md §2.3）。提示词契约要求 `moveProp` 按 id 移动、不写中文名。
 
