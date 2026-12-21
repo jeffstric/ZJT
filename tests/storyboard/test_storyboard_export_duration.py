@@ -8,6 +8,7 @@ import pytest
 from services.storyboard_export_service import (
     SceneExportItem,
     apply_clip_to_audio_override,
+    build_merged_video,
     resolve_scene_clip_to_audio,
     resolve_scene_export_span,
 )
@@ -45,13 +46,68 @@ def test_resolve_scene_clip_to_audio(config, expected):
     assert resolve_scene_clip_to_audio({"video_config_json": config}) is expected
 
 
-def test_clip_to_audio_true_keeps_configured_span_and_truncates_video():
+def test_clip_to_audio_true_keeps_configured_span_without_video_audio():
     scene = _scene(3.0, clip_to_audio=True)
     with patch("services.storyboard_export_service._probe_duration") as probe:
         span, source_duration = resolve_scene_export_span(scene, "/tmp/package")
     assert span == 3.0
     assert source_duration is None
     probe.assert_not_called()
+
+
+def test_clip_to_audio_true_preserves_full_video_with_video_audio():
+    scene = _scene(3.0, clip_to_audio=True)
+    with patch("services.storyboard_export_service._probe_duration", return_value=7.5):
+        span, source_duration = resolve_scene_export_span(scene, "/tmp/package", keep_audio=True)
+    assert span == pytest.approx(7.5)
+    assert source_duration == pytest.approx(7.5)
+
+
+def test_video_audio_span_still_covers_longer_configured_duration():
+    scene = _scene(5.0, clip_to_audio=True)
+    with patch("services.storyboard_export_service._probe_duration", return_value=4.2):
+        span, source_duration = resolve_scene_export_span(scene, "/tmp/package", keep_audio=True)
+    assert span == pytest.approx(5.0)
+    assert source_duration == pytest.approx(4.2)
+
+
+def test_video_audio_probe_failure_aborts_instead_of_truncating():
+    scene = _scene(3.0, clip_to_audio=True)
+    with patch("services.storyboard_export_service._probe_duration", return_value=None):
+        with pytest.raises(RuntimeError, match="避免视频原声被截断"):
+            resolve_scene_export_span(scene, "/tmp/package", keep_audio=True)
+
+
+def test_build_merged_video_uses_video_audio_for_span(tmp_path):
+    scene = _scene(2.589, clip_to_audio=True)
+    scene.audio_embedded = True
+    plan = SimpleNamespace(scenes=[scene], workflow_ratio="16:9")
+    package_dir = tmp_path / "package"
+    package_dir.mkdir()
+    (package_dir / scene.visual_file).write_bytes(b"video")
+    captured = {}
+
+    def stop_after_visual_span(*args, **kwargs):
+        captured["span"] = args[3]
+        captured.update(kwargs)
+        raise RuntimeError("stop after span check")
+
+    with (
+        patch("services.storyboard_export_service._has_audio_stream", return_value=True),
+        patch("services.storyboard_export_service._probe_duration", return_value=4.458333),
+        patch("services.storyboard_export_service._build_scene_visual", side_effect=stop_after_visual_span),
+    ):
+        with pytest.raises(RuntimeError, match="stop after span check"):
+            build_merged_video(
+                plan,
+                str(tmp_path),
+                burn_subtitles=False,
+                clip_to_audio_duration_override=True,
+            )
+
+    assert captured["span"] == pytest.approx(4.458333)
+    assert captured["source_duration"] == pytest.approx(4.458333)
+    assert captured["keep_audio"] is True
 
 
 def test_clip_to_audio_false_preserves_full_video():

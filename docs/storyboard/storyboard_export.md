@@ -39,16 +39,18 @@
 
 ## 完整视频合成规则
 
-默认裁剪模式与时间轴预览一致（`storyboard_timeline_playback.md`）；关闭「裁剪至配音」时，完整视频保留规则作用于**导出成片**，预览仍按 `scene.duration` 切镜：
+完整视频时长由有效音轨与「裁剪至配音」开关共同决定；视频原声镜头的完整保留规则同时作用于导出和时间轴预览（`storyboard_timeline_playback.md`）：
 
-- 裁剪至配音开启（默认/旧数据兼容）：镜时长 = `max(scene.duration, 2s)`
+- **保留视频原声时**：无论裁剪开关是否开启，镜时长均为
+  `max(scene.duration, ffprobe 视频真实时长, 2s)`，确保人物台词不会被分镜配音/估算时长截断
+- 视频原声的时长探测失败：中止导出并明确报错，禁止退回 `scene.duration` 短裁
+- 其他视频开启裁剪：镜时长 = `max(scene.duration, 2s)`；Web 新会话默认关闭，已保存偏好按原值恢复，Agent/CLI 旧数据缺省仍为开启
 - 画面：按上节规则选视频 / 图 / 黑场（默认使用对话配音时视频静音，见下「视频原声」例外）
-- 视频短于 span 定格补满，长于则截断
+- 视频短于 span 定格补满；仅在允许裁剪的模式下截断长视频
 - 配音串行，总长相对 span 截断/静音垫
 - 镜间直接 concat，无转场
-- 裁剪至配音关闭（`clip_to_audio_duration=false`）：视频分镜的
-  镜时长 = `max(scene.duration, ffprobe 视频真实时长, 2s)`，即保留完整视频，同时避免
-  配音/估算时长更长时 TTS 被截断；图片、黑场分镜仍按 `scene.duration`
+- 其他视频关闭裁剪（`clip_to_audio_duration=false`）：镜时长同样取
+  `max(scene.duration, ffprobe 视频真实时长, 2s)`；图片、黑场分镜仍按 `scene.duration`
 - Web 导出会把当前齿轮里的 `clipToAudioDuration` 随请求透传，统一覆盖存量分镜的历史
   生成快照，因此切换后无需重新生成视频；Agent/CLI 未传覆盖值时仍按每镜
   `scene.video_config_json.clip_to_audio_duration` 执行，旧数据缺省为开启
@@ -68,6 +70,7 @@
 - 音源口径（2026-10-19 起，详见 `storyboard_timeline_playback.md`）：新分镜默认 `audio_embedded=1`（视频原声）；首条配音落地时后端锁定为 1（配音生成后**保持视频原声**，不自动切 TTS）；`0` 仅在「有配音且用户显式选 TTS」时成立，删除对话使配音清零时自动归位 1。
 - `audio_embedded=0` 且无 TTS 的自动兜底保留，仅覆盖存量 `0` 值分镜的过渡态。
 - 数字人分镜默认 `audio_embedded=1`。
+- 原声完整保留：`build_merged_video()` 先确定 `keep_audio`，再计算分镜 span；`keep_audio=True` 时源视频时长是 span 的硬下限，FFmpeg 的 `-t` / `atrim` 不会在原视频结束前生效。
 - 字幕不受影响：只控制音轨，字幕仍按对白 `text` 时间轴生成 ASS 硬烧。
 - 素材包导出（方式1）不受影响：视频与配音 wav 分开打包。
 - 前端：左栏「对话」页签互斥选择，切换后 `PUT /scene/{id}` 写 `audio_embedded`；无配音时「对话配音（TTS）」按钮禁选。
