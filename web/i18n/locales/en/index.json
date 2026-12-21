@@ -1150,7 +1150,7 @@
   "success_world_updated_detail": "World \"{name}\" updated!",
   "success_test_passed": "Test passed! Full LLM chain verified!",
   "confirm_compress_history": "Compress chat history?\n\nThis will:\n• Keep key decisions and important info\n• Remove redundant dialogue\n• Reduce context length to save tokens\n\nCannot be undone. Continue?",
-  "confirm_import_world": "Import \"{name}\"?\n\nThis will overwrite matching data in the current world.",
+  "confirm_import_world": "Import \"{name}\"?\n\nThis will overwrite matching data in the current world.\n\nTip: if the package contains canvases or storyboards, create a blank world and finish the import before creating new canvases.",
   "error_parse_failed": "Parse failed",
   "status_file_updated": "File updated",
   "label_multi_outfit_ref": "Multi-outfit Reference Images",
