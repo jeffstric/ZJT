@@ -3092,6 +3092,25 @@ class SpatialPromptConstants:
     SPATIAL_PLAN_MIN_HEIGHT_PX = 640
     SPATIAL_PLAN_MAX_HEIGHT_PX = 1400
 
+    # ---- 3D 机位截图的实际人偶颜色（前端渲染结果的唯一传输契约）----
+    # 后端只校验并消费，不按段链重新推色；顺序/色值与 spatial_actor_palette.js 一致。
+    THREE_SHOT_ACTOR_COLORS_KEY = "three_shot_actor_colors"
+    THREE_SHOT_ACTOR_COLORS_VERSION = 1
+    THREE_SHOT_ACTOR_PALETTE = (
+        ("蓝", 0x2563EB),
+        ("橙", 0xF97316),
+        ("绿", 0x4D7C0F),
+        ("粉", 0xF9A8D4),
+        ("青", 0x2DD4BF),
+        ("紫", 0xC026D3),
+        ("黄", 0xFBBF24),
+        ("天蓝", 0x38BDF8),
+        ("红", 0xE11D48),
+        ("青柠", 0xA3E635),
+        ("灰", 0x737373),
+        ("银白", 0xF8FAFC),
+    )
+
     # ---- 异步 3D 任务（spatial_3d_task）----
     # 任务租约：单镜 3D 生成（LLM + 守卫链 + 审核）可能到分钟级，租约按
     # 「段内串行逐镜推进」的整体任务发放，必须大于单镜 LLM 调用链预算。

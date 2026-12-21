@@ -29,6 +29,7 @@ from services.storyboard_agent_cli_service import (
 )
 from services.storyboard_reference_prompt_service import (
     build_shot_top_view_item,
+    resolve_three_shot_actor_colors,
     resolve_three_shot_actor_visibility,
 )
 from services.storyboard_spatial.three_composition import (
@@ -223,6 +224,7 @@ def build_review_inputs(
         directive = build_directive_for_scene(
             three_code, chain_codes, tan_h=tan_h, include_color_identity=bool(three_ref_raw),
             actor_visibility=resolve_three_shot_actor_visibility(prompt_json, aspect=aspect),
+            actor_color_names=resolve_three_shot_actor_colors(prompt_json),
             scene_text=scene_text,
             aspect=aspect,
             glb_boxes=glb_boxes,

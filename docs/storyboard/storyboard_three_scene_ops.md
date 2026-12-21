@@ -63,7 +63,7 @@ Enterprise（本文档所在仓）：
 - **补建接口**：`POST /api/storyboard/scene/{scene_id}/supplement-three-scene`（主仓 `api/storyboard.py` 路由；商业实现见本文档 §3）；成功后把返回的 `prompt_json` 写回 `scene._fullPrompt`。
 - **失败降级**：单镜补建失败不阻断批次（该镜按无 3D 空间降级生成，与既有缺代码行为一致），汇总 toast 提示。
 - **预览缓存失效**：有补建成功时调 `invalidateSpatialPreviewCache()`（主仓 `web/js/storyboard/spatial_3d_preview.js`）——截图步骤按预览缓存查各镜 preview，不失效则新补建的镜截不到图。
-- **3D 机位截图就绪**：检测/补建完成后，对目标镜中有 `three_scene_code` 的镜跑 `ensureThreeShotRefImages(targets, { refresh:false })`——只拍缺 `three_shot_ref_image` 的镜（含刚补建成功的），已有截图复用不重拍；截图异常不阻断批次。
+- **3D 机位截图就绪**：检测/补建完成后，对目标镜中有 `three_scene_code` 的镜跑 `ensureThreeShotRefImages(targets, { refresh:false })`——缺截图、代码 hash/渲染契约版本过期，或缺 `three_shot_actor_colors` 颜色元数据的镜会重拍（含刚补建成功的）；新鲜截图及其同次颜色映射直接复用，截图异常不阻断批次。
 
 busy 与阶段进度约定：计算完 `missing` 集合后**立即** `setAutoImageBatchSubmitting(true)` 并刷新头部，前置全程保持 submitting：
 

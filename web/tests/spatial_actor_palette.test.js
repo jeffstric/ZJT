@@ -2,7 +2,9 @@
  * 角色配色纯函数测试（spatial_actor_palette）。
  *
  * 覆盖：
- * - 12 色色板互不相同、色名一一对应；
+ * - 12 色色板互不相同、色名一一对应、两两感知色差达标；
+ * - 同镜 2～5 人感知色差达标（蓝/天蓝等近色不再同镜），超过 5 人时最远化并合并告警；
+ * - loadEnv 后创建的角色（李健明/张兆辉真机案）不漏扫；
  * - 同名角色跨镜头、跨空间序列、跨 location 段颜色恒定；
  * - 同镜角色数 > 5（原 5 色色板必然撞色的场景）时不再撞色；
  * - LLM 显式传的 color 不参与分配；
@@ -16,7 +18,10 @@ import path from 'node:path';
 import {
     ACTOR_PALETTE,
     ACTOR_COLOR_NAMES,
+    ACTOR_SHOT_MIN_COLOR_DISTANCE,
     actorColorCss,
+    actorColorDistance,
+    actorColorLab,
     actorColorName,
     assignActorColors,
     pickFallbackColor,
@@ -50,20 +55,79 @@ describe('色板', () => {
         expect(new Set(ACTOR_COLOR_NAMES).size).toBe(ACTOR_PALETTE.length);
     });
 
-    it('前 5 色沿用历史色值（存量分镜观感不变）', () => {
-        expect(ACTOR_PALETTE.slice(0, 5)).toEqual([0x4f8ef7, 0xe8915a, 0x34c38f, 0xb57de8, 0xe8b34d]);
+    it('12 色两两感知色差 >= 25，且深色背景下保持可见明度', () => {
+        const labs = ACTOR_PALETTE.map(actorColorLab);
+        for (let i = 0; i < labs.length; i++) {
+            expect(labs[i][0], ACTOR_COLOR_NAMES[i]).toBeGreaterThanOrEqual(45);
+            for (let j = i + 1; j < labs.length; j++) {
+                const pair = `${ACTOR_COLOR_NAMES[i]}/${ACTOR_COLOR_NAMES[j]}`;
+                expect(actorColorDistance(ACTOR_PALETTE[i], ACTOR_PALETTE[j]), pair)
+                    .toBeGreaterThanOrEqual(25);
+            }
+        }
     });
 
     it('actorColorCss / actorColorName', () => {
-        expect(actorColorCss(0x4f8ef7)).toBe('#4f8ef7');
+        expect(actorColorCss(ACTOR_PALETTE[0])).toBe('#2563eb');
         expect(actorColorCss(0x0a0b0c)).toBe('#0a0b0c');
         expect(actorColorCss(NaN)).toBe('#94a3b8');
-        expect(actorColorName(0x4f8ef7)).toBe('蓝');
+        expect(actorColorName(ACTOR_PALETTE[0])).toBe('蓝');
         expect(actorColorName(0x123456)).toBe('');
     });
 });
 
 describe('assignActorColors', () => {
+    it('loadEnv 后的李健明/张兆辉不漏扫，且同镜感知色差达标', () => {
+        const previews = [codePreview(`startScene('会议室');
+            loadEnv('会议室');
+            makeActor('李健明', 1.1, 1.1);
+            makeActor('张兆辉', -2.0, 2.1);
+            setCamera(0, 1.5, 4, 0, 1, 0, 50);`, true)];
+        const { order, shots } = scanActorNames(previews);
+        expect(order).toEqual(['李健明', '张兆辉']);
+        expect([...shots[0]]).toEqual(['李健明', '张兆辉']);
+        const { colors, warnings } = assignActorColors(previews);
+        const li = colors.get('李健明');
+        const zhang = colors.get('张兆辉');
+        expect(li.hex).not.toBe(zhang.hex);
+        expect(actorColorDistance(li.hex, zhang.hex))
+            .toBeGreaterThanOrEqual(ACTOR_SHOT_MIN_COLOR_DISTANCE);
+        expect(warnings).toEqual([]);
+    });
+
+    it('同镜候选过滤蓝/天蓝等近色，而不只过滤相同色号', () => {
+        const blue = ACTOR_PALETTE[ACTOR_COLOR_NAMES.indexOf('蓝')];
+        const sky = ACTOR_PALETTE[ACTOR_COLOR_NAMES.indexOf('天蓝')];
+        expect(actorColorDistance(blue, sky)).toBeLessThan(ACTOR_SHOT_MIN_COLOR_DISTANCE);
+        // 已有蓝色人偶时，回退色不得是天蓝（色号不同但肉眼接近）
+        const warnings = [];
+        const fallback = pickFallbackColor([blue], { actorName: '张兆辉', warnings });
+        expect(fallback).not.toBe(sky);
+        expect(actorColorDistance(fallback, blue)).toBeGreaterThanOrEqual(ACTOR_SHOT_MIN_COLOR_DISTANCE);
+        expect(warnings).toEqual([]);
+    });
+
+    it('前五色（常见 2～5 人同镜）两两感知色差达标，且五人镜无告警', () => {
+        for (let i = 0; i < 5; i++) {
+            for (let j = i + 1; j < 5; j++) {
+                expect(
+                    actorColorDistance(ACTOR_PALETTE[i], ACTOR_PALETTE[j]),
+                    `${ACTOR_COLOR_NAMES[i]}/${ACTOR_COLOR_NAMES[j]}`,
+                ).toBeGreaterThanOrEqual(ACTOR_SHOT_MIN_COLOR_DISTANCE);
+            }
+        }
+        const names = ['甲', '乙', '丙', '丁', '戊'];
+        const code = `startScene('会议室');\n${names.map((n, i) => `makeActor('${n}', ${i}, 0);`).join('\n')}`;
+        const { colors, warnings } = assignActorColors([codePreview(code, true)]);
+        expect(warnings).toEqual([]);
+        for (let i = 0; i < names.length; i++) {
+            for (let j = i + 1; j < names.length; j++) {
+                expect(actorColorDistance(colors.get(names[i]).hex, colors.get(names[j]).hex))
+                    .toBeGreaterThanOrEqual(ACTOR_SHOT_MIN_COLOR_DISTANCE);
+            }
+        }
+    });
+
     it('同名角色跨镜头、跨空间序列颜色恒定', () => {
         const previews = [
             codePreview(`startScene('客厅');
@@ -90,6 +154,35 @@ describe('assignActorColors', () => {
         expect(hexOf('乙')).not.toBe(hexOf('丙'));
         // 结果确定：重复计算一致
         expect(assignActorColors(previews).colors.get('甲').hex).toBe(hexOf('甲'));
+    });
+
+    it('moveActor 隐式创建的角色进入全局映射，startScene 不换色', () => {
+        const previews = [
+            codePreview(`startScene('客厅');
+                makeActor('甲', 0, 0);
+                moveActor('乙', 1, 0);`, true),
+            codePreview(`startScene('车内');
+                moveActor('乙', 0, 0);
+                makeActor('甲', 1, 0);`, true),
+        ];
+        const { order, shots } = scanActorNames(previews);
+        expect(order).toEqual(['甲', '乙']);
+        expect([...shots[0]]).toEqual(['甲', '乙']);
+        const { colors } = assignActorColors(previews);
+        expect(colors.get('甲').hex).toBe(ACTOR_PALETTE[0]);
+        expect(colors.get('乙').hex).toBe(ACTOR_PALETTE[1]);
+    });
+
+    it('存量完整序列也按 is_segment_start 与 location 切断链', () => {
+        const first = codePreview("makeActor('甲', 0, 0);");
+        first.three_scene.location_id = 1;
+        first.three_scene.is_segment_start = true;
+        const second = codePreview("makeActor('乙', 1, 0);");
+        second.three_scene.location_id = 2;
+        second.three_scene.is_segment_start = true;
+        const { shots } = scanActorNames([first, second]);
+        expect([...shots[0]]).toEqual(['甲']);
+        expect([...shots[1]]).toEqual(['乙']);
     });
 
     it('世界布景 ⊕ 段内增量链：跨 location 段同名同色、段内同镜不撞色', () => {
@@ -123,42 +216,45 @@ describe('assignActorColors', () => {
         expect(colors.get('甲').hex).not.toBe(colors.get('乙').hex);
     });
 
-    it('同镜 8 个角色全部不同色（原 5 色色板会回绕撞色）', () => {
-        const names = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛'];
-        const code = `startScene('会议室');
-            ${names.map((n, i) => `makeActor('${n}', ${i}, 0, {facing: 0});`).join('\n')}
-            setCamera(0, 1.5, 6, 0, 1, 0, 50);`;
-        const { colors, warnings } = assignActorColors([codePreview(code, true)]);
-        expect(warnings).toEqual([]);
-        expect(colors.size).toBe(names.length);
-        const hexes = names.map((n) => colors.get(n).hex);
-        expect(new Set(hexes).size).toBe(names.length);
-        // 每个角色都拿到色板内的合法颜色与色名
-        for (const n of names) {
-            expect(ACTOR_PALETTE).toContain(colors.get(n).hex);
-            expect(ACTOR_COLOR_NAMES).toContain(colors.get(n).colorName);
-        }
-    });
-
-    it('同镜 12 个角色正好用满色板且不重复', () => {
-        const names = Array.from({ length: 12 }, (_, i) => `角色${i + 1}`);
+    /** 8/12 人：色号仍全部不同；受色板容量限制只会有一条合并的「区分度不足」告警，绝不出现「重复」。 */
+    function expectUniqueButCapacityLimited(names) {
         const code = `startScene('广场');
             ${names.map((n, i) => `makeActor('${n}', ${i}, 0);`).join('\n')}
             setCamera(0, 1.5, 8, 0, 1, 0, 50);`;
         const { colors, warnings } = assignActorColors([codePreview(code, true)]);
-        expect(warnings).toEqual([]);
-        expect(new Set(names.map((n) => colors.get(n).hex)).size).toBe(12);
+        expect(colors.size).toBe(names.length);
+        const hexes = names.map((n) => colors.get(n).hex);
+        expect(new Set(hexes).size).toBe(names.length);
+        for (const n of names) {
+            expect(ACTOR_PALETTE).toContain(colors.get(n).hex);
+            expect(ACTOR_COLOR_NAMES).toContain(colors.get(n).colorName);
+        }
+        expect(warnings.length).toBeLessThanOrEqual(1);
+        expect(warnings.join('\n')).not.toContain('颜色重复');
+        if (warnings.length) expect(warnings[0]).toContain('区分度不足');
+        return { colors, warnings };
+    }
+
+    it('同镜 8 个角色全部不同色（原 5 色色板会回绕撞色）', () => {
+        expectUniqueButCapacityLimited(['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛']);
     });
 
-    it('单镜超过 12 个角色：仍有颜色但给出 warning', () => {
+    it('同镜 12 个角色正好用满色板且不重复', () => {
+        expectUniqueButCapacityLimited(Array.from({ length: 12 }, (_, i) => `角色${i + 1}`));
+    });
+
+    it('单镜超过 12 个角色：仍选最远色，重复与过近各合并为一条告警', () => {
         const names = Array.from({ length: 14 }, (_, i) => `角色${i + 1}`);
         const code = `startScene('广场');
             ${names.map((n, i) => `makeActor('${n}', ${i}, 0);`).join('\n')}
             setCamera(0, 1.5, 8, 0, 1, 0, 50);`;
         const { colors, warnings } = assignActorColors([codePreview(code, true)]);
         expect(colors.size).toBe(14);
-        expect(warnings.length).toBe(2);
+        expect(warnings).toHaveLength(2);
+        expect(warnings[0]).toContain('颜色重复');
         expect(warnings[0]).toContain('角色13');
+        expect(warnings[0]).toContain('角色14');
+        expect(warnings[1]).toContain('区分度不足');
     });
 
     it('LLM 显式传的 color 不影响分配', () => {
@@ -223,7 +319,7 @@ describe('assignActorColors', () => {
 
 describe('pickFallbackColor', () => {
     it('返回第一个未占用的色板色', () => {
-        expect(pickFallbackColor([0x4f8ef7, 0xe8915a])).toBe(0x34c38f);
+        expect(pickFallbackColor([ACTOR_PALETTE[0], ACTOR_PALETTE[1]])).toBe(ACTOR_PALETTE[2]);
         expect(pickFallbackColor([])).toBe(ACTOR_PALETTE[0]);
     });
 

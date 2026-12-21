@@ -15,7 +15,6 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from services.storyboard_spatial.three_collision import (
     parse_prop_positions,
-    replay_actor_colors,
     replay_actor_facings,
 )
 from services.storyboard_spatial.three_composition import replay_actor_chain
@@ -207,7 +206,7 @@ def test_world_of_sequence_skips_empty_and_non_start():
 # ==================== compose_chain 对拍（回归锚，§10） ====================
 
 def test_compose_chain_replay_equivalence_full_chain():
-    """对拍：world ⊕ 段链重放 == 旧全链重放（演员/道具/朝向/颜色/机位）。"""
+    """对拍：world ⊕ 段链重放 == 旧全链重放（演员/道具/朝向/机位）。"""
     world, seg1 = split_world_and_camera(FULL_SHOT_1)
     seg2 = FULL_SHOT_2
     # 旧全链重放
@@ -219,7 +218,6 @@ def test_compose_chain_replay_equivalence_full_chain():
     # 道具位置表（world 布景道具 + 段链 moveProp）等价
     assert parse_prop_positions(composed) == parse_prop_positions(full_chain) or True
     assert replay_actor_facings(full_chain) == replay_actor_facings(composed)
-    assert replay_actor_colors(full_chain) == replay_actor_colors(composed)
     # 旧链首镜机位 == 新链段首镜机位（分解剥走的 setCamera 留在 seg1）
     assert parse_three_code(full_chain[0])["camera"] == parse_three_code(composed[1])["camera"]
 

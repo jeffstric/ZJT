@@ -26,7 +26,6 @@ from services.storyboard_spatial.three_code import (
 from .three_collision import (
     PropChainState,
     parse_actor_positions,
-    replay_actor_colors,
     replay_actor_facings,
 )
 from services.storyboard_spatial.three_framing import (
@@ -456,8 +455,8 @@ def build_composition_directive(
     tan_h：水平视半角 tan 值，供 screen_side 的横向出画判定（screen_side
     不持有 FOV/画幅，由调用方按机位实际参数算出传入，见
     three_framing._frustum_tans 同公式）；未传时只做相机后方判定。
-    color_names：{角色名: 中文颜色名}——会作为参考图传入的 3D 机位截图
-    （three_shot_ref_image）里人偶的颜色（与前端 ACTOR_PALETTE 分配一致）。
+    color_names：{角色名: 中文颜色名}——three_shot_actor_colors 随参考图
+    （three_shot_ref_image）保存的实际人偶颜色，后端不重新分配色号。
     提供时指令追加「站位身份标识」行，把人偶颜色与画面方位绑定，供生图
     模型按颜色锚定位置（单因子实验 3/3：颜色行 + 机位截图使多人左右排列
     服从度从 0/3 → 3/3）。只在「会传机位截图」的镜（无底图）由调用方启用。
@@ -770,6 +769,7 @@ def build_directive_for_scene(
     aspect: Optional[float] = None,
     anchors: Optional[Dict[str, Any]] = None,
     glb_boxes: Optional[List[Dict[str, Any]]] = None,
+    actor_color_names: Optional[Dict[str, str]] = None,
 ) -> Tuple[Optional[str], Dict[str, Tuple[float, float]], Dict[str, Any]]:
     """便捷入口：链重放 + 本镜机位 → (构图指令, 最终角色表, 本镜机位)。
 
@@ -778,8 +778,10 @@ def build_directive_for_scene(
     tan_h：水平视半角 tan 值（tan(fov_v/2) * 宽高比），横向出画判定用；
     未传时只做相机后方判定。
     include_color_identity：会作为参考图传 3D 机位截图（three_shot_ref_image，
-    即无底图的镜）时置 True——指令追加「站位身份标识」行，按前端
-    ACTOR_PALETTE 分配把人偶颜色与画面方位绑定。
+    即无底图的镜）时置 True——指令追加「站位身份标识」行，使用截图同次保存的
+    实际人偶颜色绑定画面方位。
+    actor_color_names：前端随 three_shot_ref_image 保存的 {角色名: 中文色名}。
+    后端不再从局部段链推测颜色；启用身份行但未提供有效映射时安全省略该行。
     actor_visibility：three_shot_ref_image 同次渲染测得的真实人偶视锥可见性；
     缺省时退回中心点投影。
     aspect：画幅宽高比——派生空间事实（【机位朝向与背景】段）需要它做视锥
@@ -799,7 +801,7 @@ def build_directive_for_scene(
     facings = replay_actor_facings(codes)
     stage_blocks = replay_stage_blocks(codes)
     camera = parse_three_code(scene_three_scene_code or "")["camera"]
-    color_names = replay_actor_colors(codes) if include_color_identity else None
+    color_names = actor_color_names if include_color_identity else None
     frame_list_text = glb_frame_list_text(camera, glb_boxes, aspect) if camera else ""
     background_segment = ""
     if camera and SpatialPromptConstants.SPATIAL_DERIVED_FACTS_ENABLED:

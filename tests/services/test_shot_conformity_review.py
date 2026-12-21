@@ -313,6 +313,13 @@ def test_build_review_inputs_uses_shot_actor_visibility(monkeypatch):
             "setCamera(1.2, 1.6, 0.5, 0.1, 1.5, -2.0, 45);"
         ),
         "three_shot_ref_image": "/upload/three.png",
+        "three_shot_actor_colors": {
+            "version": 1,
+            "actors": {
+                "李卫国": {"hex": 0x2563EB, "colorName": "蓝"},
+                "王小胖": {"hex": 0xF97316, "colorName": "橙"},
+            },
+        },
         "three_shot_actor_visibility": {
             "camera": {
                 "eye": {"x": 1.2, "y": 1.6, "z": 0.5},
@@ -334,6 +341,14 @@ def test_build_review_inputs_uses_shot_actor_visibility(monkeypatch):
     assert "李卫国位于画面外、镜头拍不到" in review_inputs.composition_directive
     assert "蓝色人偶=李卫国" not in review_inputs.composition_directive
     assert "橙色人偶=王小胖（画面中央）" in review_inputs.composition_directive
+
+    prompt.pop("three_shot_actor_colors")
+    legacy_inputs = inputs_mod.build_review_inputs(
+        scene, prompt, storyboard, shot_url="/upload/shot.png", chain_codes=[],
+    )
+    assert legacy_inputs is not None
+    assert "机位距焦点" in legacy_inputs.composition_directive
+    assert "站位身份标识" not in legacy_inputs.composition_directive
 
 
 def test_build_review_inputs_passes_glb_boxes_of_generation_location(monkeypatch):

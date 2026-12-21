@@ -34,6 +34,7 @@ from config.constant import (
     THREE_CHAIN_ACTOR_SUPPLEMENT_MAX,
     THREE_CHAIN_ACTOR_SUPPLEMENT_TAIL,
     THREE_DIRECTIVE_OFFSCREEN_MARKS,
+    SpatialPromptConstants,
     StoryboardAutoGenerateConstants,
     StoryboardFeatureFlags,
 )
@@ -797,6 +798,51 @@ def resolve_three_shot_actor_visibility(prompt_json: Any, aspect: Any = None) ->
         if isinstance(visible, bool)
     }
     return visibility or None
+
+
+def resolve_three_shot_actor_colors(prompt_json: Any) -> Optional[Dict[str, str]]:
+    """读取机位截图同次渲染的实际人偶颜色，返回 {角色名: 中文色名}。
+
+    契约：``three_shot_actor_colors = {version, actors: {角色名: {hex,
+    colorName}}}``。后端只校验前端渲染结果，不按局部段链重新分配颜色；
+    缺图、版本不符或任一颜色值不合法时返回 None，调用方省略颜色身份行。
+    """
+    prompt = _as_dict(prompt_json)
+    if not str(prompt.get("three_shot_ref_image") or "").strip():
+        return None
+    snapshot = prompt.get(SpatialPromptConstants.THREE_SHOT_ACTOR_COLORS_KEY)
+    if not isinstance(snapshot, dict):
+        return None
+    version = snapshot.get("version")
+    if (
+        isinstance(version, bool)
+        or not isinstance(version, int)
+        or version != SpatialPromptConstants.THREE_SHOT_ACTOR_COLORS_VERSION
+    ):
+        return None
+    actors = snapshot.get("actors")
+    if not isinstance(actors, dict):
+        return None
+    palette = dict(SpatialPromptConstants.THREE_SHOT_ACTOR_PALETTE)
+    colors: Dict[str, str] = {}
+    for name, item in actors.items():
+        if not isinstance(item, dict):
+            return None
+        color_name = item.get("colorName")
+        hex_value = item.get("hex")
+        if (
+            not isinstance(color_name, str)
+            or color_name not in palette
+            or isinstance(hex_value, bool)
+            or not isinstance(hex_value, int)
+            or hex_value != palette[color_name]
+        ):
+            return None
+        actor_name = str(name)
+        if not actor_name:
+            return None
+        colors[actor_name] = f"{color_name}色"
+    return colors or None
 
 
 def build_spatial_reference_item(prompt_json: Any) -> Optional[Dict[str, str]]:

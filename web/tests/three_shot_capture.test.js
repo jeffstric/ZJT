@@ -61,6 +61,7 @@ const {
     measureShotActorVisibility,
     shouldRecaptureShotRef,
     CAPTURE_VER,
+    ACTOR_COLORS_VER,
 } = await import('../js/storyboard/three_shot_capture.js');
 const { awaitEnvGroups } = await import('../js/storyboard/spatial_env_glb.js');
 
@@ -134,10 +135,12 @@ describe('measureShotActorVisibility', () => {
 });
 
 describe('ensureThreeShotRefImage', () => {
-    it('把真实可见性与截图同次写回 prompt_json', async () => {
+    it('把真实可见性、实际人偶颜色与截图同次写回 prompt_json', async () => {
         const ctx = makeCtx();
         addActor(ctx, '李卫国', { x: 0.15, z: -0.45 }, 0.3);
         addActor(ctx, '王小胖', { x: 0.0, z: -2.0 }, 0.3);
+        ctx.actors['李卫国'].userData.actorColor = 0x2563eb;
+        ctx.actors['王小胖'].userData.actorColor = 0x38bdf8;
         ctx.cameraInfo = {
             eye: { x: 1.2, y: 1.6, z: 0.5 },
             target: { x: 0.1, y: 1.5, z: -2.0 },
@@ -179,6 +182,14 @@ describe('ensureThreeShotRefImage', () => {
             actors: { 李卫国: false, 王小胖: true },
         });
         expect(scene._fullPrompt.three_shot_actor_visibility).toEqual(payload.three_shot_actor_visibility);
+        expect(payload.three_shot_actor_colors).toEqual({
+            version: ACTOR_COLORS_VER,
+            actors: {
+                李卫国: { hex: 0x2563eb, colorName: '蓝' },
+                王小胖: { hex: 0x38bdf8, colorName: '天蓝' },
+            },
+        });
+        expect(scene._fullPrompt.three_shot_actor_colors).toEqual(payload.three_shot_actor_colors);
     });
 });
 
@@ -201,6 +212,7 @@ describe('shouldRecaptureShotRef（重拍判定：缺图 / hash 过期 / ver 过
         three_shot_ref_image: '/upload/three.png',
         three_shot_ref_code_hash: hashThreeSceneCode(CODE),
         three_shot_ref_capture_ver: CAPTURE_VER,
+        three_shot_actor_colors: { version: ACTOR_COLORS_VER, actors: {} },
     };
 
     it('无 3D 代码 → 不重拍（非空间镜不打扰）', () => {
@@ -225,6 +237,16 @@ describe('shouldRecaptureShotRef（重拍判定：缺图 / hash 过期 / ver 过
         const legacy = { ...BASE };
         delete legacy.three_shot_ref_capture_ver;
         expect(shouldRecaptureShotRef(legacy)).toBe(true);
+    });
+
+    it('同 capture_ver 但缺颜色映射 → 重拍补齐（空角色镜也写空映射）', () => {
+        const legacy = { ...BASE };
+        delete legacy.three_shot_actor_colors;
+        expect(shouldRecaptureShotRef(legacy)).toBe(true);
+        expect(shouldRecaptureShotRef({
+            ...BASE,
+            three_shot_actor_colors: { version: ACTOR_COLORS_VER, actors: null },
+        })).toBe(true);
     });
 
     it('refresh: true → 无条件重拍（单镜手动重拍）', () => {

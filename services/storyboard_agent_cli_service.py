@@ -122,6 +122,7 @@ from services.storyboard_reference_prompt_service import (
     load_known_character_names,
     normalize_character_mention_tokens,
     reference_urls,
+    resolve_three_shot_actor_colors,
     resolve_three_shot_actor_visibility,
 )
 from task.pipeline_drivers import PipelineDriverFactory
@@ -1356,6 +1357,10 @@ class StoryboardAgentCliService:
                 # 颜色身份行必须与实际传入的 3D 截图一致：过期截图被
                 # _three_shot_ref_item 跳过时，也不能再提「附加参考图中的人偶」。
                 three_shot_usable = bool(self._three_shot_ref_item(prompt_json))
+                actor_color_names = (
+                    resolve_three_shot_actor_colors(prompt_json)
+                    if three_shot_usable else None
+                )
                 actor_visibility = resolve_three_shot_actor_visibility(
                     prompt_json, aspect=directive_aspect,
                 )
@@ -1377,6 +1382,7 @@ class StoryboardAgentCliService:
                     three_code, chain_codes, tan_h=directive_tan_h,
                     include_color_identity=three_shot_usable,
                     actor_visibility=actor_visibility,
+                    actor_color_names=actor_color_names,
                     scene_text=scene_text_for_doors,
                     aspect=directive_aspect,
                     glb_boxes=glb_boxes,

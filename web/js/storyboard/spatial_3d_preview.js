@@ -882,7 +882,10 @@ function createReplayContext(THREE, aspect, actorColors = actorColorMap) {
             const assigned = actorColors && actorColors.get(String(name));
             const color = assigned
                 ? assigned.hex
-                : pickFallbackColor(Object.values(ctx.actors).map((group) => group.userData.actorColor));
+                : pickFallbackColor(
+                    Object.values(ctx.actors).map((group) => group.userData.actorColor),
+                    { actorName: String(name), warnings: ctx.replayWarnings },
+                );
             const group = buildPreviewMannequin(THREE, color, String(name), Number(options.facing) || 0, options.pose);
             group.position.set(x, 0, z);
             applyPose(group, options.pose);
@@ -1768,19 +1771,17 @@ function toThree(pos) {
     return { x: x * SCALE, y: (z || 0) * SCALE, z: -(y || 0) * SCALE };
 }
 
-/** 存量 JSON 实体取色：道具固定绿；角色按名字取固定色（映射缺失时回退可见性色）。 */
-function entityColor(entity, actorColors = actorColorMap) {
+/** 存量 JSON：角色按名字取固定色；映射缺失时按本镜已用颜色选最远回退色。 */
+function entityColor(entity, actorColors = actorColorMap, usedHexes = []) {
     if (entity.kind === 'prop') return COLORS.prop;
     const assigned = actorColors && actorColors.get(String(entity.name || entity.id || ''));
     if (assigned) return assigned.hex;
-    const key = String(entity.visibility || 'visible').toLowerCase();
-    if (COLORS[key] !== undefined) return COLORS[key];
-    return COLORS.visible;
+    return pickFallbackColor(usedHexes);
 }
 
-function makeEntityMesh(THREE, entity, actorColors = actorColorMap) {
+function makeEntityMesh(THREE, entity, actorColors = actorColorMap, usedHexes = []) {
     const group = new THREE.Group();
-    const color = entityColor(entity, actorColors);
+    const color = entityColor(entity, actorColors, usedHexes);
     const isProp = entity.kind === 'prop';
     const opacity = String(entity.visibility || '').toLowerCase() === 'offscreen' ? 0.38 : 0.92;
 
@@ -1889,7 +1890,10 @@ function buildWorldGroup(THREE, threeScene, actorColors = actorColorMap) {
     for (const entity of threeScene.entities || []) {
         const pos = toThree(entity.position);
         if (!pos) continue;
-        const mesh = makeEntityMesh(THREE, entity, actorColors);
+        const usedHexes = group.children
+            .map((child) => child.userData && child.userData.actorColor)
+            .filter(Number.isFinite);
+        const mesh = makeEntityMesh(THREE, entity, actorColors, usedHexes);
         mesh.position.set(pos.x, pos.y, pos.z);
         group.add(mesh);
     }
@@ -2029,11 +2033,14 @@ function legendHtml(preview, replayCtx) {
             actors.push({ name: String(name), color: Number(group.userData.actorColor) });
         }
     } else {
+        const usedHexes = [];
         for (const entity of (preview.three_scene && preview.three_scene.entities) || []) {
             if (!entity || entity.kind === 'prop') continue;
+            const color = entityColor(entity, actorColorMap, usedHexes);
+            usedHexes.push(color);
             actors.push({
                 name: String(entity.name || entity.id || '?'),
-                color: entityColor(entity),
+                color,
             });
         }
     }

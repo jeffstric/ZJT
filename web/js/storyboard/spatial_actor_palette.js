@@ -18,25 +18,107 @@
  * 本模块不依赖 DOM / three.js，可被 vitest 直接 import 测试。
  */
 
-// 12 色：前 5 个沿用历史色值（存量分镜观感不变），后 7 个补高区分度色；
-// 色相 + 明度都拉开，深色背景（0x101826）下都能看清。
+// 12 个高区分度色：同时使用色相与明度分层，避免亮紫/洋红/粉聚在一起。
+// 两两 CIEDE2000 色差 >= 25，且 CIE L* >= 45（深色背景 0x101826 下仍可辨）。
 export const ACTOR_PALETTE = [
-    0x4f8ef7, // 蓝
-    0xe8915a, // 橙
-    0x34c38f, // 绿
-    0xb57de8, // 紫
-    0xe8b34d, // 金
-    0x22d3ee, // 青
-    0xf472b6, // 粉
-    0xef4444, // 红
+    0x2563eb, // 蓝
+    0xf97316, // 橙
+    0x4d7c0f, // 绿（橄榄绿）
+    0xf9a8d4, // 粉
+    0x2dd4bf, // 青
+    0xc026d3, // 紫
+    0xfbbf24, // 黄
+    0x38bdf8, // 天蓝
+    0xe11d48, // 红
     0xa3e635, // 青柠
-    0xb45309, // 棕
-    0xe879f9, // 洋红
-    0xf1f5f9, // 银白
+    0x737373, // 灰
+    0xf8fafc, // 银白
 ];
 
 // 与 ACTOR_PALETTE 一一对应的中文色名（图例与替换提示词用）
-export const ACTOR_COLOR_NAMES = ['蓝', '橙', '绿', '紫', '金', '青', '粉', '红', '青柠', '棕', '洋红', '银白'];
+export const ACTOR_COLOR_NAMES = ['蓝', '橙', '绿', '粉', '青', '紫', '黄', '天蓝', '红', '青柠', '灰', '银白'];
+
+// 同镜角色不仅色号不同，感知色差也要达到更高门槛；不足时选最远色并告警。
+// 前五色（蓝/橙/绿/粉/青）两两 >=35.4，覆盖常见 2～5 人分镜。
+export const ACTOR_SHOT_MIN_COLOR_DISTANCE = 35;
+
+/** sRGB 色值转 CIE Lab（D65），供同镜配色与测试共用同一实现。 */
+export function actorColorLab(hex) {
+    const [r, g, b] = [hex >> 16, (hex >> 8) & 255, hex & 255].map((value) => {
+        const channel = value / 255;
+        return channel <= 0.04045
+            ? channel / 12.92
+            : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    let x = (r * 0.4124564 + g * 0.3575761 + b * 0.1804375) / 0.95047;
+    let y = r * 0.2126729 + g * 0.7151522 + b * 0.072175;
+    let z = (r * 0.0193339 + g * 0.119192 + b * 0.9503041) / 1.08883;
+    [x, y, z] = [x, y, z].map((value) => (
+        value > 0.008856 ? Math.cbrt(value) : 7.787 * value + 16 / 116
+    ));
+    return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+
+/** CIEDE2000 感知色差。 */
+export function actorColorDistance(leftHex, rightHex) {
+    const [l1, a1, b1] = actorColorLab(Number(leftHex));
+    const [l2, a2, b2] = actorColorLab(Number(rightHex));
+    const degrees = (value) => value * Math.PI / 180;
+    const radians = (value) => value * 180 / Math.PI;
+    const c1 = Math.hypot(a1, b1);
+    const c2 = Math.hypot(a2, b2);
+    const cMean = (c1 + c2) / 2;
+    const g = 0.5 * (1 - Math.sqrt(cMean ** 7 / (cMean ** 7 + 25 ** 7)));
+    const ap1 = (1 + g) * a1;
+    const ap2 = (1 + g) * a2;
+    const cp1 = Math.hypot(ap1, b1);
+    const cp2 = Math.hypot(ap2, b2);
+    const cpMean = (cp1 + cp2) / 2;
+    let hp1 = radians(Math.atan2(b1, ap1));
+    let hp2 = radians(Math.atan2(b2, ap2));
+    if (hp1 < 0) hp1 += 360;
+    if (hp2 < 0) hp2 += 360;
+    let dh = cp1 * cp2 ? hp2 - hp1 : 0;
+    if (dh > 180) dh -= 360;
+    if (dh < -180) dh += 360;
+    const dL = l2 - l1;
+    const dC = cp2 - cp1;
+    const dH = 2 * Math.sqrt(cp1 * cp2) * Math.sin(degrees(dh) / 2);
+    const lMean = (l1 + l2) / 2;
+    let hMean = hp1 + hp2;
+    if (cp1 * cp2) {
+        if (Math.abs(hp1 - hp2) > 180) hMean += hp1 + hp2 < 360 ? 360 : -360;
+        hMean /= 2;
+    }
+    const t = 1
+        - 0.17 * Math.cos(degrees(hMean - 30))
+        + 0.24 * Math.cos(degrees(2 * hMean))
+        + 0.32 * Math.cos(degrees(3 * hMean + 6))
+        - 0.20 * Math.cos(degrees(4 * hMean - 63));
+    const rt = -Math.sin(degrees(60 * Math.exp(-Math.pow((hMean - 275) / 25, 2))))
+        * 2 * Math.sqrt(cpMean ** 7 / (cpMean ** 7 + 25 ** 7));
+    const sl = 1 + 0.015 * (lMean - 50) ** 2 / Math.sqrt(20 + (lMean - 50) ** 2);
+    const sc = 1 + 0.045 * cpMean;
+    const sh = 1 + 0.015 * cpMean * t;
+    return Math.sqrt(
+        (dL / sl) ** 2 + (dC / sc) ** 2 + (dH / sh) ** 2
+        + rt * (dC / sc) * (dH / sh),
+    );
+}
+
+function minActorColorDistance(hex, usedHexes, ignoreOneSame = false) {
+    let skippedSame = false;
+    const distances = (usedHexes || [])
+        .map(Number)
+        .filter(Number.isFinite)
+        .filter((used) => {
+            if (!ignoreOneSame || skippedSame || used !== Number(hex)) return true;
+            skippedSame = true;
+            return false;
+        })
+        .map((used) => actorColorDistance(hex, used));
+    return distances.length ? Math.min(...distances) : Infinity;
+}
 
 /** 0xRRGGBB → '#rrggbb'；非法色值回退中性灰（保证内联 style 始终是合法 CSS）。 */
 export function actorColorCss(hex) {
@@ -82,7 +164,7 @@ function getRunner(code) {
         runner = new Function(
             'THREE', 'scene', 'camera', 'actors', 'props', 'stage',
             'startScene', 'makeStage', 'makeActor', 'makeProp',
-            'moveActor', 'moveProp', 'setCamera', 'setAnchor',
+            'moveActor', 'moveProp', 'setCamera', 'setAnchor', 'loadEnv',
             `"use strict";\n${src}`,
         );
         runnerCache.set(src, runner);
@@ -98,28 +180,37 @@ function runDryCode(code, helpers) {
             dummy, dummy, dummy, dummy, dummy, dummy,
             helpers.startScene, helpers.makeStage, helpers.makeActor, helpers.makeProp,
             helpers.moveActor, helpers.moveProp, helpers.setCamera, helpers.setAnchor,
+            helpers.loadEnv,
         );
     } catch (error) {
         // 预扫描失败不影响配色：与重放一致（重放同样在异常处中断本镜），继续下一镜
     }
 }
 
-/** 记录器 helper：只把 makeActor 的角色名记进 alive（startScene 清场，与重放一致）。 */
+/** 记录器 helper：重放 makeActor / moveActor 隐式创建（startScene 清场）。 */
 function makeDryHelpers(alive, mark) {
+    const ensureActor = (name) => {
+        const key = String(name);
+        if (!key) return;
+        mark(key);
+        alive.add(key);
+    };
     return {
         startScene: () => { alive.clear(); },
         makeStage: () => {},
-        makeActor: (name) => {
-            const key = String(name);
-            if (!key) return;
-            mark(key);
-            alive.add(key);
-        },
+        makeActor: ensureActor,
         makeProp: () => {},
-        moveActor: () => {},
+        // 与真实重放一致：已存在角色只移动；未创建角色隐式 makeActor。
+        moveActor: (name) => {
+            const key = String(name);
+            if (!key || alive.has(key)) return;
+            ensureActor(key);
+        },
         moveProp: () => {},
         setCamera: () => {},
         setAnchor: () => {},
+        // GLB 场景代码通常先 loadEnv 再建人偶；缺此注入会中断干跑并漏扫角色。
+        loadEnv: () => {},
     };
 }
 
@@ -146,15 +237,23 @@ function chainStartIndex(previews, index) {
         }
         return start;
     }
-    let i = index;
-    while (
-        i >= 0
-        && isCodePreview(previews[i])
-        && !previews[i].three_scene.is_sequence_start
-    ) {
-        i--;
+    let start = index;
+    const selfIsStart = Boolean(scene.is_segment_start || scene.is_sequence_start);
+    if (!selfIsStart) {
+        while (start > 0) {
+            const prev = previews[start - 1];
+            if (!isCodePreview(prev)) break;
+            if (prev.three_scene.is_segment_start || prev.three_scene.is_sequence_start) {
+                start--;
+                break;
+            }
+            const prevLocationId = prev.three_scene.location_id;
+            if (scene.location_id != null && prevLocationId != null
+                && scene.location_id !== prevLocationId) break;
+            start--;
+        }
     }
-    return (i >= 0 && isCodePreview(previews[i])) ? i : i + 1;
+    return start;
 }
 
 /**
@@ -225,8 +324,10 @@ export function scanActorNames(previews) {
  * 为故事板全部角色分配固定颜色。
  * 返回 { colors: Map<角色名, {index, hex, colorName}>, warnings: string[] }。
  *
- * 贪心着色：按首次出现顺序，每个名字取第一个不与「任何同镜在场角色」冲突的
- * 色板色；12 色用尽仍有冲突（单镜角色数超过 12）时取冲突最少的颜色并记 warning。
+ * 贪心着色：按首次出现顺序，优先取与同镜邻居「色号不同且感知色差达标」的
+ * 第一个色板色；无法满足时先避免重复色号，再最大化最小感知色差。
+ * 降级告警按「重复 / 过近」两类各合并为一条，不逐角色刷屏。
+ * 注意：当前 12 色中最多 5 色能两两 ≥35，同镜超过 5 人时必然进入降级。
  */
 export function assignActorColors(previews) {
     const { order, shots } = scanActorNames(previews);
@@ -244,18 +345,40 @@ export function assignActorColors(previews) {
     }
 
     const colors = new Map();
-    const warnings = [];
+    const duplicated = [];
+    const tooClose = [];
     for (const name of order) {
         const conflictCount = new Array(ACTOR_PALETTE.length).fill(0);
+        const neighborHexes = [];
         for (const other of neighbors.get(name) || []) {
             const got = colors.get(other);
-            if (got) conflictCount[got.index] += 1;
+            if (got) {
+                conflictCount[got.index] += 1;
+                neighborHexes.push(got.hex);
+            }
         }
-        let index = conflictCount.findIndex((count) => count === 0);
+        const distances = ACTOR_PALETTE.map((hex, candidate) => minActorColorDistance(
+            hex, neighborHexes, conflictCount[candidate] > 0,
+        ));
+        let index = conflictCount.findIndex((count, candidate) => (
+            count === 0 && distances[candidate] >= ACTOR_SHOT_MIN_COLOR_DISTANCE
+        ));
         if (index < 0) {
-            // 色板用尽：取冲突最少的颜色（并列取序号最小）
-            index = conflictCount.indexOf(Math.min(...conflictCount));
-            warnings.push(`角色「${name}」与同镜角色颜色重复（单镜角色数超过 ${ACTOR_PALETTE.length}）`);
+            // 无完全满足项：先减少 exact 撞色，再让最近色的感知距离尽量大。
+            let bestConflict = Infinity;
+            let bestDistance = -1;
+            for (let candidate = 0; candidate < ACTOR_PALETTE.length; candidate++) {
+                if (
+                    conflictCount[candidate] < bestConflict
+                    || (conflictCount[candidate] === bestConflict && distances[candidate] > bestDistance)
+                ) {
+                    index = candidate;
+                    bestConflict = conflictCount[candidate];
+                    bestDistance = distances[candidate];
+                }
+            }
+            if (conflictCount[index] > 0) duplicated.push(name);
+            else if (distances[index] < ACTOR_SHOT_MIN_COLOR_DISTANCE) tooClose.push(name);
         }
         colors.set(name, {
             index,
@@ -263,15 +386,57 @@ export function assignActorColors(previews) {
             colorName: ACTOR_COLOR_NAMES[index],
         });
     }
+    // 多人同镜受色板容量限制是可预期的降级：按类合并告警，避免逐角色刷屏。
+    const warnings = [];
+    if (duplicated.length) {
+        warnings.push(
+            `以下角色在同镜中无法避免颜色重复（同镜角色数超过色板容量或全板约束冲突），`
+            + `请减少同镜人数或人工核对外观：${duplicated.join('、')}`,
+        );
+    }
+    if (tooClose.length) {
+        warnings.push(
+            `以下角色与同镜角色颜色区分度不足 ΔE00 ${ACTOR_SHOT_MIN_COLOR_DISTANCE}`
+            + `（已选当前最远色，同镜人数较多时属色板容量限制）：${tooClose.join('、')}`,
+        );
+    }
     return { colors, warnings };
 }
 
 /**
- * 预扫描漏网角色的兜底取色：返回第一个未被 usedHexes 占用的色板色；
- * 全部占用时返回色板第一色（此时同镜必然撞色，仅保证不抛错）。
+ * 预扫描漏网角色的兜底取色：优先未被同镜使用且感知色差达标的颜色；
+ * 无法满足时选最小感知距离最大的颜色，并向重放诊断写入 warning。
  */
-export function pickFallbackColor(usedHexes) {
-    const used = new Set([...(usedHexes || [])].map(Number));
-    const free = ACTOR_PALETTE.find((hex) => !used.has(hex));
-    return free === undefined ? ACTOR_PALETTE[0] : free;
+export function pickFallbackColor(usedHexes, { actorName = '', warnings = null } = {}) {
+    const used = [...(usedHexes || [])].map(Number).filter(Number.isFinite);
+    const usedSet = new Set(used);
+    const free = ACTOR_PALETTE.filter((hex) => !usedSet.has(hex));
+    const freeDistances = free.map((hex) => minActorColorDistance(hex, used));
+    const good = free.findIndex((hex, index) => (
+        freeDistances[index] >= ACTOR_SHOT_MIN_COLOR_DISTANCE
+    ));
+    if (good >= 0) return free[good];
+
+    const candidates = free.length ? free : [...ACTOR_PALETTE];
+    let selected = candidates[0];
+    let bestDistance = -1;
+    for (const hex of candidates) {
+        const distance = minActorColorDistance(hex, used);
+        if (distance > bestDistance) {
+            selected = hex;
+            bestDistance = distance;
+        }
+    }
+    if (Array.isArray(warnings)) {
+        const name = actorName || '未登记角色';
+        if (!free.length) {
+            warnings.push(`角色「${name}」同镜色板已用尽，已选择当前最远色；仍可能与现有角色重复`);
+        } else if (bestDistance < ACTOR_SHOT_MIN_COLOR_DISTANCE) {
+            warnings.push(
+                `角色「${name}」回退配色与同镜角色颜色过近（ΔE00 ${bestDistance.toFixed(1)}，`
+                + `目标 ≥${ACTOR_SHOT_MIN_COLOR_DISTANCE}），已选择当前最远色`,
+            );
+        }
+    }
+    return selected;
 }

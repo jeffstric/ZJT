@@ -1,3 +1,7 @@
+import re
+from pathlib import Path
+
+from config.constant import SpatialPromptConstants
 from services.storyboard_reference_prompt_service import (
     append_reference_legend,
     append_storyboard_visual_suffix,
@@ -796,6 +800,91 @@ def test_resolve_three_shot_actor_visibility_rejects_malformed_payload():
     assert resolve_three_shot_actor_visibility({
         "three_shot_actor_visibility": {"actors": {"甲": "false"}},
     }) is None
+
+
+# ==================== 机位截图实际人偶颜色（three_shot_actor_colors） ====================
+
+def test_actor_color_palette_matches_frontend_source():
+    """后端只校验传输契约；12 色顺序、色名和色值由跨端测试防漂移。"""
+    source = (
+        Path(__file__).resolve().parents[2]
+        / "web/js/storyboard/spatial_actor_palette.js"
+    ).read_text(encoding="utf-8")
+    palette_block = re.search(r"ACTOR_PALETTE\s*=\s*\[(.*?)\];", source, re.S)
+    names_block = re.search(r"ACTOR_COLOR_NAMES\s*=\s*\[(.*?)\];", source, re.S)
+    assert palette_block and names_block
+    hexes = [int(value, 16) for value in re.findall(r"0x([0-9a-fA-F]{6})", palette_block.group(1))]
+    names = re.findall(r"'([^']+)'", names_block.group(1))
+    assert tuple(zip(names, hexes)) == SpatialPromptConstants.THREE_SHOT_ACTOR_PALETTE
+    assert len(hexes) == len(names) == 12
+    capture_source = (
+        Path(__file__).resolve().parents[2]
+        / "web/js/storyboard/three_shot_capture.js"
+    ).read_text(encoding="utf-8")
+    version = re.search(r"ACTOR_COLORS_VER\s*=\s*(\d+)", capture_source)
+    assert version
+    assert int(version.group(1)) == SpatialPromptConstants.THREE_SHOT_ACTOR_COLORS_VERSION
+
+
+def test_resolve_three_shot_actor_colors_accepts_all_frontend_colors():
+    from services.storyboard_reference_prompt_service import resolve_three_shot_actor_colors
+
+    actors = {
+        f"角色{index}": {"hex": hex_value, "colorName": color_name}
+        for index, (color_name, hex_value) in enumerate(
+            SpatialPromptConstants.THREE_SHOT_ACTOR_PALETTE,
+            start=1,
+        )
+    }
+    prompt = {
+        "three_shot_ref_image": "/upload/three.png",
+        "three_shot_actor_colors": {
+            "version": SpatialPromptConstants.THREE_SHOT_ACTOR_COLORS_VERSION,
+            "actors": actors,
+        },
+    }
+    assert resolve_three_shot_actor_colors(prompt) == {
+        f"角色{index}": f"{color_name}色"
+        for index, (color_name, _) in enumerate(
+            SpatialPromptConstants.THREE_SHOT_ACTOR_PALETTE,
+            start=1,
+        )
+    }
+
+
+def test_resolve_three_shot_actor_colors_rejects_missing_or_mismatched_metadata():
+    from services.storyboard_reference_prompt_service import resolve_three_shot_actor_colors
+
+    prompt = {
+        "three_shot_ref_image": "/upload/three.png",
+        "three_shot_actor_colors": {
+            "version": 1,
+            "actors": {"甲": {"hex": 0x2563EB, "colorName": "蓝"}},
+        },
+    }
+    assert resolve_three_shot_actor_colors(prompt) == {"甲": "蓝色"}
+    assert resolve_three_shot_actor_colors({}) is None
+
+    for key, value in (
+        ("version", 0),
+        ("version", True),
+        ("actors", None),
+        ("actors", {"甲": {"hex": 0xF97316, "colorName": "蓝"}}),
+        ("actors", {"甲": {"hex": 0x2563EB, "colorName": "洋红"}}),
+        ("actors", {"甲": {"hex": True, "colorName": "蓝"}}),
+        ("actors", {"甲": "蓝色"}),
+    ):
+        broken = {
+            **prompt,
+            "three_shot_actor_colors": {
+                **prompt["three_shot_actor_colors"],
+                key: value,
+            },
+        }
+        assert resolve_three_shot_actor_colors(broken) is None
+
+    without_image = {**prompt, "three_shot_ref_image": ""}
+    assert resolve_three_shot_actor_colors(without_image) is None
 
 
 def test_append_limb_integrity_guard_appends_and_is_idempotent():

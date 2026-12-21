@@ -6,7 +6,8 @@
  * 图片参考图首位（不进 scene_context，避免混进视频参考图）。
  *
  * 数据链：离屏 WebGL 重放 three_scene_code 链到本镜 → setCamera 渲染一帧 →
- * toDataURL → uploadReferenceImage 上传 → URL 写回 prompt_json.three_shot_ref_image
+ * toDataURL → uploadReferenceImage 上传 → URL 写回 prompt_json.three_shot_ref_image；
+ * 同次 replay 的实际人偶颜色写回 prompt_json.three_shot_actor_colors
  * （sceneToPromptPayload 保留全部原始字段，three_scene_code 不丢）。
  */
 import {
@@ -21,14 +22,17 @@ import { awaitEnvGroups } from './spatial_env_glb.js';
 import { uploadReferenceImage, updateScenePrompt } from './api.js';
 import { normalizeCamera } from './spatial_camera_edit.js';
 import { sceneToPromptPayload } from './adapters.js';
+import { actorColorName } from './spatial_actor_palette.js';
 import state from './state.js';
 
 const CAPTURE_WIDTH = 720;
 // 截图底色（renderer 关 alpha，避免透明底参考图）
 const CLEAR_COLOR = 0xeef1f6;
-// 截图渲染契约版本：渲染链路修复（2026-12-18 补 awaitEnvGroups）时上调。
+// 截图渲染契约版本：渲染链路或身份元数据变化时上调。
 // 无 ver（或 ver 过期）的旧截图下一次 ensure 一律重拍自愈存量错图。
-export const CAPTURE_VER = 2;
+export const CAPTURE_VER = 4;
+// prompt_json.three_shot_actor_colors 的结构版本（与后端解析器契约一致）。
+export const ACTOR_COLORS_VER = 1;
 // 构图俯瞰参数（米）：水平后退距离与相机高度（须高于常见体块高度，防穿模）
 const COMPOSITION_BACK_DISTANCE = 3.5;
 const COMPOSITION_HEIGHT = 4.0;
@@ -95,6 +99,32 @@ export function measureShotActorVisibility(THREE, replayCtx) {
         result[name] = visible;
     }
     return result;
+}
+
+/**
+ * 保存本次重放实际使用的人偶颜色，而非在后端重新推测色号。
+ * 返回 {version, actors: {角色名: {hex, colorName}}}；空角色镜保留空 actors。
+ */
+export function buildShotActorColorMetadata(replayCtx) {
+    const actors = {};
+    for (const [name, group] of Object.entries(replayCtx?.actors || {})) {
+        const hex = Number(group?.userData?.actorColor);
+        const colorName = actorColorName(hex);
+        if (!Number.isInteger(hex) || hex < 0 || hex > 0xffffff || !colorName) continue;
+        actors[name] = { hex, colorName };
+    }
+    return { version: ACTOR_COLORS_VER, actors };
+}
+
+function hasShotActorColorMetadata(prompt) {
+    const metadata = prompt.three_shot_actor_colors;
+    return Boolean(
+        metadata
+        && metadata.version === ACTOR_COLORS_VER
+        && metadata.actors
+        && typeof metadata.actors === 'object'
+        && !Array.isArray(metadata.actors)
+    );
 }
 
 function dataUrlToFile(dataUrl, filename) {
@@ -170,6 +200,7 @@ export async function captureShotRef(scene) {
         return {
             dataUrl: renderer.domElement.toDataURL('image/png'),
             actorVisibility,
+            actorColors: buildShotActorColorMetadata(ctx),
             camera: ctx.cameraInfo ? normalizeCamera(ctx.cameraInfo) : null,
             aspect: width / height,
             // 等待 GLB 环境超时：本帧缺房间，调用方不落 ver（下次 ensure 重拍自愈）
@@ -198,9 +229,9 @@ export function hashThreeSceneCode(code) {
 }
 
 /**
- * 重拍判定（纯函数，供 vitest）：有 3D 代码且满足任一——强制刷新 / 缺截图 /
- * 代码 hash 过期 / 渲染契约 ver 过期——才重拍。2026-12-18 补 ver 与 hash 门：
- * hash 一致但缺房间（同步渲染空帧）与 hash 过期的旧截图都不能继续当构图真源。
+ * 重拍判定（纯函数，供 vitest）：强制刷新 / 缺截图 / 代码 hash 过期 /
+ * 渲染契约 ver 过期 / 缺角色颜色元数据时重拍。hash 一致但缺房间
+ * （同步渲染空帧）或缺同次颜色映射的旧截图都不能继续当构图真源。
  */
 export function shouldRecaptureShotRef(prompt, { refresh = false } = {}) {
     const p = prompt && typeof prompt === 'object' ? prompt : {};
@@ -208,6 +239,7 @@ export function shouldRecaptureShotRef(prompt, { refresh = false } = {}) {
     if (refresh) return true;
     if (!String(p.three_shot_ref_image || '').trim()) return true;
     if (p.three_shot_ref_code_hash !== hashThreeSceneCode(p.three_scene_code)) return true;
+    if (!hasShotActorColorMetadata(p)) return true;
     return p.three_shot_ref_capture_ver !== CAPTURE_VER;
 }
 
@@ -218,8 +250,8 @@ export async function ensureThreeShotRefImage(scene, { refresh = false } = {}) {
     const code = String(prompt.three_scene_code || '');
     if (!code.trim()) return false;      // 无 3D：不需要
     const codeHash = hashThreeSceneCode(code);
-    // 重拍判定统一走 shouldRecaptureShotRef：缺图 / hash 过期 / ver 过期（含
-    // 无 ver 的旧截图）都重拍；图+hash+ver 全一致才复用。
+    // 重拍判定统一走 shouldRecaptureShotRef：缺图 / hash 或 ver 过期 / 缺颜色
+    // 映射都重拍；截图、hash、ver 与同次颜色元数据全部新鲜才复用。
     if (!shouldRecaptureShotRef(prompt, { refresh })) return false;
     const capture = await captureShotRef(scene);
     if (!capture?.dataUrl) return false;
@@ -246,6 +278,7 @@ export async function ensureThreeShotRefImage(scene, { refresh = false } = {}) {
         else target.three_shot_ref_capture_ver = CAPTURE_VER;
         if (visibility) target.three_shot_actor_visibility = visibility;
         else delete target.three_shot_actor_visibility;
+        target.three_shot_actor_colors = capture.actorColors;
     };
     // sceneToPromptPayload 保留原始 prompt_json 全部字段（three_scene_code 等）
     const payload = sceneToPromptPayload(scene);

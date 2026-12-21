@@ -213,30 +213,52 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
 ### 5.1 角色配色（`web/js/storyboard/spatial_actor_palette.js`）
 
 3D 机位截图会作为构图参考图喂给生图模型（§13），人偶颜色必须满足
-**同镜不撞色** + **同一角色全片同色**——历史实现是 5 色按 `makeActor` 序号
-轮转，角色一多就回绕撞色；LLM 显式传 `color` 也会撞色，参考图里两个同色
-人偶无法区分谁是谁。
+**同镜不撞色且感知色差达标** + **同一角色全片同色**——历史实现是 5 色按
+`makeActor` 序号轮转，角色一多就回绕撞色；LLM 显式传 `color` 也会撞色。
+2026-12-21 真机（故事板9 分镜12 李健明/张兆辉）进一步暴露：色号不同也可能
+肉眼接近（蓝/天蓝），且 GLB 材质额外 sRGB→linear 会把两者都压成深蓝。
 
-- **色板**：12 色（`ACTOR_PALETTE` + `ACTOR_COLOR_NAMES` 中文色名），前 5 色
-  沿用历史色值，新增青/粉/红/青柠/棕/洋红/银白；色相与明度都拉开，深色背景
-  下可辨。
+- **色板**：12 个高区分度色（`ACTOR_PALETTE` + `ACTOR_COLOR_NAMES`），顺序
+  即分配优先级：蓝 `#2563eb`、橙 `#f97316`、绿 `#4d7c0f`、粉 `#f9a8d4`、
+  青 `#2dd4bf`、紫 `#c026d3`、黄 `#fbbf24`、天蓝 `#38bdf8`、红 `#e11d48`、
+  青柠 `#a3e635`、灰 `#737373`、银白 `#f8fafc`。全板两两 CIEDE2000 ≥25、
+  CIE L* ≥45；**前五色两两 ≥35.4**，覆盖常见 2～5 人同镜。
+- **同镜感知色差门槛**：`ACTOR_SHOT_MIN_COLOR_DISTANCE = 35`（CIEDE2000，
+  生产实现 `actorColorDistance` 与测试共用）。当前色板中最多 5 色能两两
+  ≥35，因此同镜 ≤5 人可严格达标；超过 5 人受色板容量限制，按下方降级规则
+  选最远组合并合并告警。
 - **分配**：`fetchSpatialPreviews` 拿到载荷后调 `assignActorColors(previews)`
-  预扫描全部镜头（轻量记录器只取 `makeActor` 的角色名，链语义与
-  `replayToIndex` 同口径：世界布景 ⊕ 段内增量链 / 完整序列），按首次出现顺序
-  **贪心着色**——每个名字取第一个不与「任何同镜在场角色」冲突的色板色。结果
-  由代码内容唯一确定，无需持久化；同名角色跨镜头、跨序列、跨 location 段同色。
+  预扫描全部镜头（轻量记录器处理 `makeActor`、`moveActor` 隐式创建与
+  `loadEnv`，链语义与 `replayToIndex` 同口径：世界布景 ⊕ 段内增量链 / 完整
+  序列），按首次出现顺序贪心着色——每个名字取第一个「未被同镜邻居占用且
+  与所有已着色邻居 ΔE00 ≥35」的色板色。结果由代码内容唯一确定，无需持久化；
+  同名角色跨镜头、跨序列、跨 location 段同色。
 - **共用一份映射**：映射存模块级 `actorColorMap`，`createReplayContext` 默认
   取用——预览弹窗、空间参考图快照（`spatial_snapshot.js`）、顶视图抓拍
   （`three_topview_capture.js`）、镜头抓拍（`three_shot_capture.js`）都走
   `fetchSpatialPreviews` + `replayToIndex`，参考图与预览里的颜色一致。
 - **单一真源**：`makeActor` 只从映射取色，**显式忽略 `options.color`**；
-  `startScene` 不再重置颜色序号；预扫描漏网的名字回退到「本镜未占用的第一个
-  色板色」（`pickFallbackColor`）。
+  `startScene` 不再重置颜色序号。预扫描漏网的名字走 `pickFallbackColor`：
+  优先选「未被同镜占用且与已用色 ΔE00 ≥35」的颜色；无达标项时选最小距离
+  最大的颜色，并向 `ctx.replayWarnings` 写告警（不再固定回退第一色蓝）。
+- **GLB 人偶色彩空间**：`spatial_mannequin_glb.js` 的材质色直接使用 sRGB 色值，
+  **不得额外 `convertSRGBToLinear()`**——r128 预览/截图渲染器保持默认 Linear
+  输出，程序化人偶与其他材质也未做该转换；额外转一次会让蓝/天蓝在画面里
+  都变成相近深蓝（上面的真机案例）。
+- **存量 JSON 回退**：`entityColor` 映射缺失时同样走 `pickFallbackColor`
+  并传入本镜已用色，多个未命中角色不再共用同一个默认蓝。
+- **降级与告警**：无完全达标候选时，先避免同镜重复色号，再最大化与已着色
+  邻居的最小感知距离。告警按「同镜颜色重复」「区分度不足 ΔE00 35」两类
+  各合并为一条（列出角色名），不逐角色刷屏；同镜 ≤12 人时不会出现重复告警。
+- **后端不再推色**：机位截图从重放后的 `ctx.actors[name].userData.actorColor`
+  收集实际颜色（包含全局映射与 fallback），同次写入
+  `prompt_json.three_shot_actor_colors = {version, actors}`。生图与成图审查经
+  `resolve_three_shot_actor_colors` 校验版本、12 色色名/色值后直接生成身份行；
+  旧 `replay_actor_colors` 5 色局部链重放已删除。旧截图缺映射或映射非法时省略
+  颜色身份行，其余构图指令不变，绝不按 `startScene` 重置或 `makeActor` 顺序猜色。
 - **图例**：侧栏图例按当前镜角色动态生成（色块 + 色名 + 角色名），空间对象
   清单的角色行带同色色块；存量 JSON 回退路径的角色同样按名字取色（保留
   offscreen 半透明语义）。
-- **告警**：单镜角色数超过 12（色板用尽）时取冲突最少的颜色，并在诊断区报
-  warning。
 - **提示词侧**：`THREE_SCENE_CODE_REQUIREMENTS` 属商业拆分提示词资产
   （`enterprise` 包，不在本仓库），未同步改写「禁止传 color」条款；前端忽略
   已足够，资产侧可另行补一句。
@@ -263,10 +285,17 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   `TestFacadeExport` 为 facade 回归用例：断言 facade 直接导出社区实现
   （`assertIs` 恒等），防止再被改回 edition 分发导致企业老包 500
   （2026-11-30 真机事故回归）。
-- `web/tests/spatial_actor_palette.test.js`：18 例——12 色互不相同、同名跨镜
-  /跨序列/跨 location 段同色、同镜 8/12 个角色不撞色、LLM 传 color 不影响
-  分配、预扫描链语义（世界布景 ⊕ 段内增量链）、非法代码不抛错、超 12 色告警、
-  存量 JSON 取名、预览接线（无 `options.color`/`actorColorIndex`、图例动态生成）。
+- `web/tests/spatial_actor_palette.test.js`：23 例——12 色互不相同、两两
+  CIEDE2000 ≥25 / L* ≥45、前五色两两 ≥35 且五人镜无告警、loadEnv 后创建的
+  李健明/张兆辉同镜感知色差达标、蓝/天蓝近色不同镜、同名跨镜/跨序列/跨
+  location 段同色、同镜 8/12 人色号不重复且仅一条合并告警、超 12 人重复与
+  过近各一条告警、LLM 传 color 不影响分配、预扫描链语义（含 moveActor 隐式
+  创建与存量段边界）、非法代码不抛错、存量 JSON 取名、预览接线。
+- `web/tests/spatial_mannequin_glb.test.js`：断言 GLB 材质色不做额外
+  sRGB→linear 转换（防止蓝/天蓝再次被压成相近深蓝）。
+- `web/tests/three_shot_capture.test.js` + `tests/services/test_storyboard_reference_prompt_service.py`：
+  截图/可见性/实际颜色同次保存，空角色镜写空映射，缺映射重拍；后端接受全部
+  12 色、拒绝错版本/错色值，且 Python 测试直接读取 JS 色板做跨端防漂移。
 - 注意：涉及企业版门禁的用例在无许可证本地环境会 `LicenseAccessDenied`
   （预存行为，与本功能无关）。
 
@@ -725,7 +754,9 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
   （经 `sceneToPromptPayload` 全量写回，three_scene_code 不丢）。同一次渲染还按
   真实角色网格顶点做视锥检测（蒙皮人偶先经 `boneTransform` 取当前姿态），写回
   `prompt_json.three_shot_actor_visibility = {camera, aspect, actors}`——不再用
-  固定人宽猜「中心出画但身体可能入画」；
+  固定人宽猜「中心出画但身体可能入画」；同时从实际重放人偶读取颜色并写入
+  `prompt_json.three_shot_actor_colors = {version, actors}`，其中每个演员记录
+  `{hex, colorName}`。颜色与截图、可见性来自同一次 replay，后端不再另算色号；
 - ensure 时机：批量生成（`submitMissingFirstFrameBatch`，仅补缺失）+ 单镜直填生图
   （`sendDirectImage`）+ 3D 预览之外的任何生图入口都会自动补齐；
 - 服务端 `generate_image` 把该截图插到**图片链路参考图首位**+图例「图1是3D空间构图：
@@ -737,7 +768,9 @@ three.js）把该镜空间映射为导演台人偶与机位，首次点击自动
   也不要求离焦点最近的人物当构图中心。画面描述里的三分线不能把左右改到另一侧。
   角色可见性优先消费 `three_shot_actor_visibility`（机位与画幅新鲜校验通过才用）；
   缺失或过期时只按角色中心点投影，不再复用取景守卫的 `FRAMING_ACTOR_HALF_WIDTH`
-  猜人体轮廓——该常量仍只服务取景修复。图1的图例要求成图左右跟这张 3D 截图，
+  猜人体轮廓——该常量仍只服务取景修复。【站位身份标识】只消费
+  `three_shot_actor_colors`：色名/色值与当前 12 色契约一致才输出；旧数据缺失时
+  省略身份行而非回退 5 色循环。图1的图例要求成图左右跟这张 3D 截图，
   场景图只提供材质和气氛。
   指令尾部禁则（2026-11-30 缺陷修复：成图人物悬浮/机位偏移）：
   ①落地——每个人物脚底接触地面（或所站家具顶面）、重心落在双脚之间，
@@ -2471,10 +2504,12 @@ GLB 唯一权威后，绑定 GLB 的场景没有体块世界，两样东西跟�
   超时空帧会被版本门永久当成新鲜。
 - **渲染契约版本**（让存量错图自愈）：代码 hash 只覆盖代码内容，修复前按旧
   链路渲出的缺房间截图 hash 是对的，必须另立版本门。
-  - 机位截图：`CAPTURE_VER = 2`，写 `prompt_json.three_shot_ref_capture_ver`；
+  - 机位截图：`CAPTURE_VER = 4`（v4：GLB 人偶去掉额外 sRGB→linear、色板重排
+    并加入同镜感知色差约束），写 `prompt_json.three_shot_ref_capture_ver`；
     重拍判定统一走纯函数 `shouldRecaptureShotRef`（强制刷新 / 缺图 / 代码
-    hash 过期 / ver 过期任一成立才重拍），单镜 ensure 与批量
-    `ensureThreeShotRefImages` 同口径。
+    hash 过期 / ver 过期 / 缺 `three_shot_actor_colors` 或结构版本不符任一成立
+    才重拍），单镜 ensure 与批量 `ensureThreeShotRefImages` 同口径。空角色镜也写
+    `{version, actors:{}}`，不会因合法空映射反复重拍。
   - 本镜鸟瞰：`TOPVIEW_VER = 2`，写 `shot_top_view_image.capture_ver`；
     `shotTopViewFresh` 在「url 存在 + 机位一致」之外要求 ver 现行。
   - 重拍时机：成图一致性审查（`shot_conformity.js` `reviewShotConformity`）
