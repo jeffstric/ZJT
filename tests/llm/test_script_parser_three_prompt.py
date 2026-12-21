@@ -29,6 +29,7 @@ _HAS_ENTERPRISE_SPATIAL = (
 if _HAS_ENTERPRISE_SPATIAL:
     from services.storyboard_spatial.split_prompts import (
         SPATIAL_PROMPT_REQUIREMENTS,
+        SPLIT_THREE_SCENE_CODE_REQUIREMENTS,
         THREE_SCENE_CODE_REQUIREMENTS,
         _build_incremental_spatial_prompt,
         _build_location_worlds_prompt,
@@ -152,32 +153,35 @@ def test_world_and_previous_code_appear_exactly_once_inside_code_block(prompt_of
     assert user.count(PREV_CODE) == 1
     assert PREV_CODE_V3_TITLE not in user
     # 顺序：代码条款 → 上一镜代码 → 权威世界 → 资产注册表
-    code_start = user.find(THREE_SCENE_CODE_REQUIREMENTS[:40])
+    code_start = user.find(SPLIT_THREE_SCENE_CODE_REQUIREMENTS[:40])
+    assert code_start >= 0
     assert code_start < user.find(PREV_CODE_TITLE) < user.find(WORLD_TITLE) < user.find(REGISTRY_TITLE)
 
 
 def test_world_and_code_blocks_absent_when_director_stage_off(prompt_of):
     _system, user = prompt_of(_segment(enable_three_scene_code=False))
 
+    assert SPLIT_THREE_SCENE_CODE_REQUIREMENTS[:40] not in user
     assert THREE_SCENE_CODE_REQUIREMENTS[:40] not in user
     assert WORLD_TITLE not in user
     assert PREV_CODE not in user
     assert INTENT_REQUIREMENT in user
 
 
-# ---- JSON 输出示例：three_scene_code 示例注入已随拆分侧 3D 契约移除 ----
+# ---- JSON 输出示例：缺码根因修复后示例必须带 three_scene_code（2026-12-22） ----
 
-def test_json_example_has_no_three_scene_code_for_3d_calls(prompt_of):
-    """异步 3D（D2）后拆分不再产出代码；过渡态（异步关）下示例也不再注入
-    （示例注入函数已随拆分侧 3D 契约删除），代码要求只存在于条款正文。"""
+def test_json_example_has_three_scene_code_for_3d_calls(prompt_of):
+    """「必须严格按照」的示例不含该字段时，模型照示例输出就整段/整镜省略
+    （线上 2026-12-17~19 共 8 起缺码现场，8/8 的 json_example_mentions=false）。"""
     _system, user = prompt_of(_segment())
 
     format_start = user.find("9. **输出格式**")
     example = user[format_start:user.find("数据库中的场景列表：")]
-    assert FIELD_LINE not in example
-    assert '"three_scene_code"' not in example
-    # 条款正文仍要求每镜输出代码（过渡态：同步产 3D）
-    assert THREE_SCENE_CODE_REQUIREMENTS[:40] in user
+    assert FIELD_LINE in example
+    assert '"three_scene_code"' in example
+    # 条款正文仍要求每镜输出代码（过渡态：同步产 3D），且是拆分口径条款
+    assert SPLIT_THREE_SCENE_CODE_REQUIREMENTS[:40] in user
+    assert THREE_SCENE_CODE_REQUIREMENTS[:40] not in user
 
 
 # ---- 空间提示词模式：条款注入 / 3D 条款退场 / 示例改造 ----
@@ -186,6 +190,7 @@ def test_spatial_prompt_requirements_injected_when_async_enabled(prompt_of, spat
     _system, user = prompt_of(_segment())
 
     # 3D 代码条款与世界/上一镜代码不进拆分 prompt（3D 由异步任务生成）
+    assert SPLIT_THREE_SCENE_CODE_REQUIREMENTS[:40] not in user
     assert THREE_SCENE_CODE_REQUIREMENTS[:40] not in user
     assert WORLD_TITLE not in user
     assert PREV_CODE not in user
@@ -198,7 +203,7 @@ def test_spatial_prompt_clause_appended_in_hybrid_mode(prompt_of, spatial_prompt
     """P1 过渡态（总开关开、异步关）：旧 3D 路径照旧 + 追加空间提示词条款。"""
     _system, user = prompt_of(_segment())
 
-    assert THREE_SCENE_CODE_REQUIREMENTS[:40] in user
+    assert SPLIT_THREE_SCENE_CODE_REQUIREMENTS[:40] in user
     assert SPATIAL_PROMPT_REQUIREMENTS.strip()[:40] in user
 
 
@@ -343,7 +348,8 @@ def test_portrait_coframe_hint_injected_once_inside_code_block(prompt_of):
     # 与第 8 条「阶梯分布」消歧
     assert "不是让同框的人一近一远" in user
     # 位置：紧跟静态代码条款、在上一镜代码之前；不进 system prompt
-    code_start = user.find(THREE_SCENE_CODE_REQUIREMENTS[:40])
+    code_start = user.find(SPLIT_THREE_SCENE_CODE_REQUIREMENTS[:40])
+    assert code_start >= 0
     assert code_start < user.find(COFRAME_TITLE) < user.find(PREV_CODE_TITLE)
     assert COFRAME_TITLE not in _system
     # 静态条款本身不带画幅专属数字（常量对任何画幅逐字节不变）

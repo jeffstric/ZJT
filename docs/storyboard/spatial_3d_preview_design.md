@@ -117,6 +117,11 @@ three_scene_code 是故事板「3D」预览与视频工作流「导演台」节�
   （`audit_three_scene_codes=False`）跳过代码链校验（否则缺码判 error 触发
   质检重拆）→ 合并阶段 `_strip_three_scene_code` 确定性兜底剥离 LLM 偶发
   产出。spatial_layout 空间一致性约束不受影响，效果模式照常工作。
+  2026-12-22 起判定同源：是否要求该字段只由 `services/storyboard_spatial/three_code_gate.py`
+  的 `three_code_gate()` 三态决定（条款/示例注入、场景参考图、缺码诊断、代码链审计、
+  角色补写、道具 id 锁定、空间回看共用），且开关在 `_build_segment_context` 判定一次后
+  固化到 `segment_plan_json.director_stage_enabled`，合并/发布阶段不再重判 `request_config`
+  （见 [拆分质检](storyboard_script_split_qc.md)「判定同源」）。
 - **故事板侧展示门控**：生成接口把 `directorStageGenerated` 写入故事板
   `config_json`；前端分镜卡「3D」按钮渲染条件为
   `state.directorStageGenerated !== false && hasSpatialLayout(scene)`
@@ -143,8 +148,10 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
 `_spatial_diagnostics`，`validate_materialized_segment` 收集后触发质检重拆。
 
 是否真的重拆取决于拆分任务的质检配置：`enable_qc=false`（默认）时
-`qc_max_rounds` 被强制为 1，error **首次失败即被强制采用、不重拆**
+`qc_max_rounds` 被强制为 1，普通 error **首次失败即被强制采用、不重拆**
 （2026-11-24 故事板 18 分镜 6/7/8 的 3 条 `three_code_missing` 即走此路径）。
+**2026-12-22 起**：本节这组代码链 error 在判定为 `requested` 时保底给 1 轮带
+`qc_feedback` 的重拆修正（轮数上界抬到 2），修正后仍不合规才强制采用。
 此类 error 落库后，对应分镜在 3D 预览里退回旧版 `spatial_layout` 示意图且不叠加
 场景世界。诊断日志与放行规则见
 [剧本拆分质检](storyboard_script_split_qc.md)的「开关语义」「质检耗尽」
@@ -278,7 +285,8 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
 - LLM 偶发引用未创建实体（如 moveProp 引用没有 makeProp 过的道具），重放
   按契约报错收集（预览诊断/导演台 console.warn），不中断后续镜头。
 - 效果模式开了 3D 拆分的故事板里，个别分镜可能因拆分漏写而没有
-  `three_scene_code`（校验报 `three_code_missing` 后仍被强制采用发布，见
+  `three_scene_code`（校验报 `three_code_missing`、用尽 1 轮保底修正后仍缺，
+  最终被强制采用发布，见
   [剧本拆分质检](storyboard_script_split_qc.md)「质检耗尽」）。这类镜仍走存量
   JSON 渲染路径、生图不带 3D 参考；界面上的明确标识见 §19。
 
@@ -985,7 +993,7 @@ build_directive_for_scene）输出档位。
    - 头部角标计数含这一条（`_syncBadge`：原先 `show()` 与
      `_refreshDiagnostics()` 两处重复的角标逻辑合并于此）。
 
-**范围**：只做标识。不改变放行规则（缺代码的段仍被强制采用）、预览渲染（仍走
+**范围**：只做标识。不改变放行规则（缺代码的段在保底修正轮用尽后仍被强制采用）、预览渲染（仍走
 存量 JSON 路径）与生图行为（仍不带 3D 参考）。
 
 > 2026-12-01 起新增**补建**通道：补全分镜图前的 3D 覆盖检测会对缺代码的目标镜

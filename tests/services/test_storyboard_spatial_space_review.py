@@ -110,10 +110,18 @@ def test_review_does_not_move_a_held_prop_and_keeps_the_draft_on_empty_json():
     assert apply_review_response(original, '{"shots":[]}') is original
 
 
-def test_space_review_is_skipped_when_director_stage_is_off():
+def test_space_review_is_skipped_when_three_code_not_requested():
+    """判定同源（three_code_gate 三态）：未要求 3D 代码时一律不排回看。
+
+    2026-12-22 前只看 enable_three_scene_code，许可证失效/资产缺失/异步 3D
+    接管时仍会为一个必然不存在的字段排一次回看。
+    """
     parsed = _parsed()
-    assert should_schedule_space_review(parsed, {}) is True
+    assert should_schedule_space_review(parsed, {}) is False
     assert should_schedule_space_review(parsed, {"enable_three_scene_code": False}) is False
+    assert should_schedule_space_review(
+        parsed, {"quality_mode": True, "enable_three_scene_code": False},
+    ) is False
     assert ScriptSplitConstants.SPACE_REVIEW_TIMEOUT_SECONDS < (
         ScriptSplitConstants.WORKER_STEP_TIMEOUT_SECONDS
     )

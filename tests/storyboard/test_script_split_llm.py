@@ -214,7 +214,11 @@ class TestScriptParserPromptRules:
 
     def test_director_stage_disabled_skips_three_code_block(self):
         """「生成 3D 导演台」关闭（enable_three_scene_code=False）时不注入
-        three_scene_code 硬约束，效果模式仅保留 spatial_layout 一致性约束。"""
+        three_scene_code 硬约束，效果模式仅保留 spatial_layout 一致性约束。
+
+        判定同源（2026-12-22）：注入条件收敛到 three_code_gate 三态，解析器
+        不再各自读 segment_context 的 enable_three_scene_code。
+        """
         src = self._source
-        assert 'segment_context.get("enable_three_scene_code", True)' in src
+        assert "three_code_gate_state == ThreeCodeGateConstants.REQUESTED" in src
         assert "three_code_block" in src

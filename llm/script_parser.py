@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple
 from config.three_scene_constants import (
     ThreeCodeDiagConstants,
+    ThreeCodeGateConstants,
     ThreeSceneEntranceConstants,
 )
 from config.constant import (
@@ -29,6 +30,13 @@ from services.storyboard_spatial.scene_ref_images import (
     scene_ref_message_content,
 )
 from services.storyboard_spatial.three_code import strip_json_code_fence
+from services.storyboard_spatial.three_code_gate import (
+    missing_three_code_assets,
+    provider_asset,
+    spatial_3d_async_enabled,
+    spatial_prompt_mode,
+    three_code_gate,
+)
 from utils import script_duration as _script_duration
 
 logger = logging.getLogger(__name__)
@@ -506,69 +514,44 @@ def _should_repair_spatial_layout(
 def _spatial_prompt_asset(name: str):
     """商业拆分提示词资产（已迁 enterprise 包）经 Provider 白名单读取。
 
-    调用点全部位于 _three_code_requested（含能力判定）为真的分支内，
-    Provider 必然已注册且授权放行。老商业包可能缺少后加的资产（如
+    实现同源：three_code_gate.provider_asset（取不到返回 None，这里归一成
+    空串）。老商业包可能缺少后加的资产（如
     THREE_SCENE_AXIS_REQUIREMENTS，AttributeError）、缺实现模块
     （ImportError）或许可证在能力判定后瞬间失效（LicenseAccessDenied）
     ——统一按「取不到就不注入」处理，不能让整个拆分因附加条款缺失崩掉
     （真机事故模式：老投递包缺模块导致接口 500）。"""
-    from services.storyboard_spatial.provider import get_spatial_provider
+    return provider_asset(name) or ""
 
-    provider = get_spatial_provider()
-    if provider is None:
-        return ""
-    try:
-        return getattr(provider, name)
-    except Exception:
-        logger.warning("商业提示词资产不可用，跳过注入：%s", name, exc_info=True)
-        return ""
+
+def _call_spatial_asset(name: str, *args):
+    """取商业资产并调用；资产缺失或不可调用时返回 None（不注入、不崩）。
+
+    2026-12-22 修复：此前多处直接 ``_spatial_prompt_asset(name)(...)``，而
+    ``_spatial_prompt_asset`` 取不到时返回空串，``""(...)`` 抛
+    TypeError: 'str' object is not callable，整个段解析 500——与「取不到就
+    不注入」的承诺直接矛盾。资产自身的调用异常仍然照常抛出，不静默吞掉。
+    """
+    asset = _spatial_prompt_asset(name)
+    if not callable(asset):
+        return None
+    return asset(*args)
 
 
 def _three_code_requested(segment_context: Optional[Dict[str, Any]]) -> bool:
-    """本次调用是否要求 LLM 每镜输出 three_scene_code。
+    """本次调用是否要求 LLM 每镜输出 three_scene_code（兼容布尔口径）。
 
-    three.js 代码条款注入、场景参考图附加、缺代码诊断日志三处共用同一判定，
-    保证日志口径与提示词实际注入条件不会漂移。
-
-    3D 生成提示词（代码条款/同框约束/锁定道具清单等）属商业实现：当前进程
-    未注册商业 Provider（社区版/旧商业包/注册失败）或许可证失效时恒为
-    False——拆分照常完成但不输出 three_scene_code，也不触发修复链
-    （is_available 与 /api/edition 能力位同源；2026-12-09 审查修复：
-    此前只判注册不判授权，许可证过期会让段级提示词组装在商业资产读取处
-    抛 LicenseAccessDenied 而非按承诺降级）。
+    判定真源已收敛到 services.storyboard_spatial.three_code_gate（三态：
+    NOT_REQUESTED / ASSET_MISSING / REQUESTED），本函数只把 REQUESTED 映射成
+    True，供仍按布尔消费的调用方与测试使用；新代码请直接读三态，避免把
+    「资产缺失」与「要求但模型没写」混为一谈。
     """
-    ctx = segment_context if isinstance(segment_context, dict) else {}
-    if not (ctx.get("quality_mode") and ctx.get("enable_three_scene_code", True)):
-        return False
-    from services.storyboard_spatial.provider import is_available
-
-    return is_available()
+    return three_code_gate(segment_context) == ThreeCodeGateConstants.REQUESTED
 
 
-def _spatial_prompt_mode() -> bool:
-    """空间提示词新 schema 是否生效（storyboard_spatial_prompt_plan.md P1）。
-
-    总开关 SpatialPromptConstants.SPATIAL_PROMPT_ENABLED + 商业资产可用
-    （SPATIAL_PROMPT_REQUIREMENTS 属企业包 split_prompts；老商业包没有该
-    资产时降级回旧链路，避免「示例要求 spatial_prompt 却没有条款解释」的
-    半启用态）。开关关闭时所有调用点行为逐字节不变。
-    """
-    if not SpatialPromptConstants.SPATIAL_PROMPT_ENABLED:
-        return False
-    return bool(_spatial_prompt_asset("SPATIAL_PROMPT_REQUIREMENTS"))
-
-
-def _spatial_3d_async_enabled() -> bool:
-    """3D 是否改由异步任务生成（D2；依赖空间提示词模式开启）。
-
-    开启时拆分不再要求/消费 three_scene_code——3D 代码条款、上一镜代码、
-    布景世界、取景/orbit 守卫都不进拆分，由 spatial_3d_task 后台补齐。
-    关闭时保留旧拆分路径（同步产 3D 代码），作为 P2 的独立回退位。
-    """
-    return (
-        SpatialPromptConstants.SPATIAL_3D_ASYNC_ENABLED
-        and SpatialPromptConstants.SPATIAL_PROMPT_ENABLED
-    )
+# 空间提示词模式 / 异步 3D 判定同源：实现见 three_code_gate（别名绑定同一
+# 函数对象，不会漂移）。开关关闭时所有调用点行为逐字节不变。
+_spatial_prompt_mode = spatial_prompt_mode
+_spatial_3d_async_enabled = spatial_3d_async_enabled
 
 
 # camera_anchor 机位语义条款 → spatial_prompt 口径的锚点替换表（装配后应用；
@@ -641,6 +624,7 @@ def _build_three_code_diag_meta(
     reasoning_content: str,
     finish_reason: Optional[str],
     scene_image_count: int,
+    gate_state: Optional[str] = None,
 ) -> Dict[str, Any]:
     """效果模式 3D 代码对账的形态摘要（一条日志即可判断提示词给了什么、LLM 交了什么）。"""
     ctx = segment_context if isinstance(segment_context, dict) else {}
@@ -694,6 +678,9 @@ def _build_three_code_diag_meta(
         },
         "shots": coverage,
         "missing_shots": [row["shot_id"] for row in coverage if not row["code_chars"]],
+        # 判定三态：requested=要求且资产齐备；asset_missing=未要求（资产缺失）；
+        # not_requested=未要求（模式/开关/能力）。缺码快照只在 requested 下落盘。
+        "three_code_gate": gate_state,
     }
 
 
@@ -720,13 +707,22 @@ async def _log_three_code_diagnostics(
     reasoning_content: str,
     finish_reason: Optional[str],
     scene_image_count: int,
+    gate_state: Optional[str] = None,
 ) -> None:
     """效果模式 3D 代码对账日志：每次调用记一条形态摘要，有镜缺代码时落现场快照。
 
     快照只在出错时写、不受 DIAGNOSTIC_LOGGING_ENABLED 门控；user_prompt 为纯
     文字（不含 base64 图）。fail-open：任何异常只告警，不影响解析结果。
     """
-    if not _three_code_requested(segment_context):
+    if gate_state is None:
+        gate_state = three_code_gate(segment_context)
+    if gate_state != ThreeCodeGateConstants.REQUESTED:
+        if gate_state == ThreeCodeGateConstants.ASSET_MISSING:
+            # 资产缺失＝本次根本没要求该字段，不按缺码诊断（否则与模型漏写混淆）。
+            logger.warning(
+                "[split-three-diag] three_scene_code 商业资产缺失，拆分未要求该字段：%s",
+                missing_three_code_assets(),
+            )
         return
     try:
         meta = _build_three_code_diag_meta(
@@ -740,6 +736,7 @@ async def _log_three_code_diagnostics(
             reasoning_content=reasoning_content,
             finish_reason=finish_reason,
             scene_image_count=scene_image_count,
+            gate_state=gate_state,
         )
         logger.info("[split-three-diag] %s", json.dumps(meta, ensure_ascii=False))
         if not meta["missing_shots"]:
@@ -2240,6 +2237,10 @@ async def parse_script_to_shots(
         segment_context_block = ""
         # three_code_block 在块外初始化：收尾处的 3D 代码对账日志要读它的长度。
         three_code_block = ""
+        # 本次是否要求 LLM 每镜输出 three_scene_code 的唯一判定（三态，同源见
+        # services/storyboard_spatial/three_code_gate）：条款注入、示例注入、
+        # 场景参考图、缺码诊断全部读它，不再各自判段上下文/常量/许可证。
+        three_code_gate_state = three_code_gate(segment_context)
         if segment_context:
             import json as _json_for_ctx
             seg_id = segment_context.get("segment_id", "")
@@ -2266,8 +2267,8 @@ async def parse_script_to_shots(
                 and int(segment_context.get("spatial_state_version") or 0) == 1
             )
             if incremental_spatial:
-                spatial_contract_block = _spatial_prompt_asset("build_incremental_spatial_prompt")(
-                    segment_context
+                spatial_contract_block = (
+                    _call_spatial_asset("build_incremental_spatial_prompt", segment_context) or ""
                 )
             if quality_mode and not incremental_spatial:
                 spatial_contract = segment_context.get("spatial_contract") or {}
@@ -2347,7 +2348,7 @@ async def parse_script_to_shots(
             if _spatial_prompt_mode() and _spatial_3d_async_enabled():
                 three_code_block = _spatial_prompt_asset("SPATIAL_PROMPT_REQUIREMENTS")
             else:
-                if _three_code_requested(segment_context):
+                if three_code_gate_state == ThreeCodeGateConstants.REQUESTED:
                     previous_three_code = str(
                         segment_context.get("previous_three_scene_code") or ""
                     ).strip()
@@ -2383,8 +2384,8 @@ async def parse_script_to_shots(
                     # P0-A 生成侧世界绑定：重拆场景注入权威布景世界小节
                     # （空表返回 ""，行为与现状完全一致）。放在上一镜代码块
                     # 之后、锁定道具清单之前——世界是布景真源，道具锁是 id 锁。
-                    location_worlds_block = _spatial_prompt_asset("build_location_worlds_prompt")(
-                        segment_context.get("location_worlds")
+                    location_worlds_block = _call_spatial_asset(
+                        "build_location_worlds_prompt", segment_context.get("location_worlds")
                     )
                     if location_worlds_block:
                         three_code_block += location_worlds_block
@@ -2392,8 +2393,8 @@ async def parse_script_to_shots(
                     # 【现成 3D 环境】小节（空表返回 ""，行为与现状一致）。放在
                     # 布景世界小节之后——GLB 优先级更高，后注入的小节声明覆盖
                     # 先前行文（与世界小节的冲突消解口径一致）。
-                    env_glb_block = _spatial_prompt_asset("build_env_glb_prompt")(
-                        segment_context.get("env_glbs")
+                    env_glb_block = _call_spatial_asset(
+                        "build_env_glb_prompt", segment_context.get("env_glbs")
                     )
                     if env_glb_block:
                         three_code_block += env_glb_block
@@ -2480,13 +2481,21 @@ async def parse_script_to_shots(
         # （2026-12-22 恢复注入：示例里没有该字段时，模型照「必须严格按照」的
         # 示例输出就会整段/整镜省略），并做描述口径替换。
         if _spatial_prompt_mode():
-            json_format_example = _spatial_prompt_asset("apply_spatial_prompt_example")(json_format_example)
-            json_format_example = _spatial_prompt_asset("apply_three_code_desc_style_example")(json_format_example)
-        elif _three_code_requested(segment_context):
-            inject_three_code_example = _spatial_prompt_asset("inject_three_code_example")
-            if inject_three_code_example:
-                json_format_example = inject_three_code_example(json_format_example)
-            json_format_example = _spatial_prompt_asset("apply_three_code_desc_style_example")(json_format_example)
+            for asset_name in (
+                "apply_spatial_prompt_example",
+                ThreeCodeGateConstants.DESC_STYLE_ASSET,
+            ):
+                applied = _call_spatial_asset(asset_name, json_format_example)
+                if applied is not None:
+                    json_format_example = applied
+        elif three_code_gate_state == ThreeCodeGateConstants.REQUESTED:
+            for asset_name in (
+                ThreeCodeGateConstants.EXAMPLE_ASSET,
+                ThreeCodeGateConstants.DESC_STYLE_ASSET,
+            ):
+                applied = _call_spatial_asset(asset_name, json_format_example)
+                if applied is not None:
+                    json_format_example = applied
 
         # 总分镜时长预算块（总分镜时长控制开启时注入，见
         # docs/script/script_split_total_duration_control.md）
@@ -2751,7 +2760,7 @@ JSON格式示例：
         # 日志里的 user_prompt 仍是纯文字，不写入 base64。没有图时消息保持字符串。
         user_content = user_prompt
         scene_images: List[Any] = []
-        attach_scene_refs = _three_code_requested(segment_context)
+        attach_scene_refs = three_code_gate_state == ThreeCodeGateConstants.REQUESTED
         if attach_scene_refs:
             scene_images = await load_scene_ref_images(
                 db_locations,
@@ -3049,6 +3058,7 @@ LLM响应:
             reasoning_content=llm_reasoning_content,
             finish_reason=llm_finish_reason,
             scene_image_count=len(scene_images),
+            gate_state=three_code_gate_state,
         )
 
         if ENABLE_SCRIPT_PARSER_LOGGING:
