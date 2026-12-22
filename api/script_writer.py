@@ -2122,9 +2122,16 @@ async def get_latest_task_for_session(request: Request, session_id: str):
         if owner_error:
             return owner_error
 
+        from model.agent_task_messages import AgentTaskMessagesModel
+        latest_message = await asyncio.to_thread(
+            AgentTaskMessagesModel.get_latest_message, task.task_id
+        )
+        task_data = task.to_dict()
+        task_data['last_event_id'] = latest_message.id if latest_message else 0
+
         return JSONResponse({
             'success': True,
-            'task': task.to_dict()
+            'task': task_data
         })
     except Exception as e:
         logger.error(f'获取最新任务失败: {str(e)}')

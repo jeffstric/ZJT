@@ -56,6 +56,10 @@ def _client(monkeypatch, token_user_id=7, task=None):
         'model.agent_tasks.AgentTasksModel.get_latest_by_session',
         staticmethod(lambda session_id: task),
     )
+    monkeypatch.setattr(
+        'model.agent_task_messages.AgentTaskMessagesModel.get_latest_message',
+        staticmethod(lambda task_id: type('MessageStub', (), {'id': 37})()),
+    )
     app = FastAPI()
     app.get('/api/session/{session_id}/latest-task')(script_writer.get_latest_task_for_session)
     return TestClient(app)
@@ -79,6 +83,7 @@ def test_own_session_task_ok_and_token_redacted(monkeypatch):
     assert resp.status_code == 200
     body = resp.json()
     assert body['success'] is True
+    assert body['task']['last_event_id'] == 37
     assert 'auth_token' not in body['task']
     assert 'PLAINTEXT-TOKEN-SHOULD-NOT-LEAK' not in resp.text
 

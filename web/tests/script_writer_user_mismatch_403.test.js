@@ -34,7 +34,7 @@ describe('script_writer user_mismatch 403 self heal', () => {
         expect(checkBody).toContain('handleUserMismatch()');
     });
 
-    it('403 user_mismatch 走 handleUserMismatch 跳首页（行为级验证）', () => {
+    it('403 user_mismatch 走 handleUserMismatch 跳首页（行为级验证）', async () => {
         const alertSpy = vi.fn();
         vi.stubGlobal('alert', alertSpy);
         const hrefSetter = vi.fn();
@@ -60,8 +60,16 @@ describe('script_writer user_mismatch 403 self heal', () => {
             ${source.slice(source.indexOf('function handleUserMismatch'), checkEnd)}
             return { checkTokenExpired };
         `;
-        const factory = new Function('window', snippet);
-        const { checkTokenExpired } = factory(window);
+        const localStorageMock = { removeItem: vi.fn() };
+        const sessionStorageMock = { getItem: vi.fn(() => '0'), setItem: vi.fn() };
+        const fetchMock = vi.fn().mockResolvedValue({
+            ok: false,
+            json: vi.fn().mockResolvedValue(null),
+        });
+        const factory = new Function('window', 'localStorage', 'sessionStorage', 'fetch', snippet);
+        const { checkTokenExpired } = factory(
+            window, localStorageMock, sessionStorageMock, fetchMock,
+        );
 
         // 403 + user_mismatch（query 参数身份不一致的实际响应）
         const handled403 = checkTokenExpired(
@@ -82,6 +90,11 @@ describe('script_writer user_mismatch 403 self heal', () => {
 
         // 401 无 error_code → token 过期语义（不清 userMismatch 分支的账）
         expect(checkTokenExpired(null, { status: 401 })).toBe(true);
+        await vi.waitFor(() => expect(alertSpy).toHaveBeenCalledTimes(2));
+        expect(localStorageMock.removeItem).toHaveBeenCalledWith('auth_token');
+        expect(localStorageMock.removeItem).toHaveBeenCalledWith('token');
+        expect(localStorageMock.removeItem).toHaveBeenCalledWith('logged_in');
+        expect(fetchMock).toHaveBeenCalledWith('/api/user/role', { credentials: 'same-origin' });
 
         vi.unstubAllGlobals();
     });
