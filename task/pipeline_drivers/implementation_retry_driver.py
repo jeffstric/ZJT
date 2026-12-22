@@ -107,7 +107,11 @@ class ImplementationRetryPipelineDriver(BasePipelineDriver):
             except Exception as e:
                 self.logger.warning(f"Failed to record retry attempt for ai_tool {ai_tool.id}: {e}")
 
-            TasksModel.update_by_task_id(ai_tool.id, status=TASK_STATUS_QUEUED)
+            # 切到新实现方即新一轮提交：清零提交阶段「请求未送达」失败计数，让新实现方
+            # 拿到完整的 task_queue.submit_retry_count 次机会（try_count 是轮询预算，保持不清零）。
+            TasksModel.update_by_task_id(
+                ai_tool.id, status=TASK_STATUS_QUEUED, submit_retry_count=0,
+            )
 
             self.logger.info(
                 f"Implementation retry: ai_tool_id={ai_tool.id}, "

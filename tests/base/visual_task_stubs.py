@@ -75,6 +75,10 @@ def visual_task_stub_table() -> dict:
             RUNNINGHUB_SLOT_FULL_RETRY_DELAY_SECONDS=30,
             RUNNINGHUB_SLOT_SKIP_GLOBAL_LIMIT=999999,
             VIDEO_TASK_RETRY_DELAY_MAX_SECONDS=96,
+            # 提交阶段「请求未送达」快速判失败上限（visual_task 顶层引用），与 config/constant.py 对齐
+            TASK_SUBMIT_RETRY_COUNT_DEFAULT=3,
+            TASK_SUBMIT_RETRY_COUNT_MIN=1,
+            TASK_SUBMIT_RETRY_COUNT_MAX=30,
             # XGY 双队列分流（visual_task 顶层引用）：本表消费者不涉队列分流
             XIANGONGYUN_IMPLEMENTATION_IDS=frozenset({128, 129, 130, 131}),
             # 自托管实现方包含仙宫云、优云智算和 AutoDL Pro，与 config/constant.py 对齐。
