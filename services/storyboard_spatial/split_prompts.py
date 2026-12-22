@@ -397,14 +397,13 @@ _EXAMPLE_AUDIO_NOTES_TAIL = '          "audio_notes": "音频备注"'
 _EXAMPLE_AUDIO_NOTES_LAST = '          "audio_notes": "音频备注"\n        }\n      ]'
 
 # 精简版 spatial_layout 示例（缩进与主仓 JSON_FORMAT_EXAMPLE 的 s001 对齐）：
-# 保留 schema_version / space_unit_refs / camera_anchor.screen_axis_mapping
-# （非 3D 宫格二维左右核对用）/ location_path / containers[].slots 的 art
+# 保留 space_unit_refs / camera_anchor.screen_axis_mapping
+# （非 3D 宫格二维左右核对用）/ containers[].slots 的 art
 # 字段；删除 camera_pose、camera_anchor 自由文本与 relative_to_character
 # （orbit_degrees）、slots 位置类字段、loose_positions、continuity 位置
 # 字段——空间由 spatial_prompt 声明、由物化器/3D 任务派生。
 _EXAMPLE_SPATIAL_LAYOUT_V2 = '''          "spatial_prompt": "机位在车外左侧车窗外约2.5米处，穿过左侧车窗向车内驾驶台方向平视拍摄；【【奶酪_Cheese】】坐在驾驶室左侧座位，面朝右侧方向盘；背景是车内驾驶台与前挡风玻璃；左手搭在车窗框上",
           "spatial_layout": {
-            "schema_version": 2,
             "space_unit_refs": ["space_prop_001_cabin"],
             "camera_anchor": {
               "screen_axis_mapping": {
@@ -414,22 +413,12 @@ _EXAMPLE_SPATIAL_LAYOUT_V2 = '''          "spatial_prompt": "机位在车外左�
                 "container_rear": "screen_depth_back"
               }
             },
-            "location_path": [
-              {
-                "location_id": "loc_001",
-                "location_db_id": 123,
-                "name": "真实场景名称",
-                "role": "current_scene"
-              }
-            ],
             "containers": [
               {
                 "container_type": "prop",
                 "prop_id": "prop_001",
-                "props_db_id": 456,
                 "name": "真实道具名称",
                 "area": "容器内区域，如驾驶室",
-                "position_in_location": "该容器在当前场景中的位置",
                 "slots": [
                   {
                     "space_unit_id": "space_prop_001_cabin",

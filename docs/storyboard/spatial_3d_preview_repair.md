@@ -1483,7 +1483,7 @@ eye     = actor + distance × (cos(orbit°) × forward + sin(orbit°) × right)
   `spatial_prompt`（机位/人物空间/背景/接触与家具/门窗开闭五类事实）；叙事字段
   禁写空间事实（靠契约，不靠词表）；不写画面方位与构图术语。
 - `apply_spatial_prompt_example(example)`：JSON 示例锚点 surgery——s001 的
-  `spatial_layout` 整块替换为精简版（保留 screen_axis_mapping/location_path/
+  `spatial_layout` 整块替换为精简版（保留 screen_axis_mapping/
   slots 的 art 字段，删 camera_pose/camera_anchor 自由文本/orbit/位置类字段/
   loose_positions/continuity 位置字段）并前置 spatial_prompt 字段；s002 补一行
   spatial_prompt。锚点失效只告警不阻断（防御同 `_apply_three_code_desc_style_

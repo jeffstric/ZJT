@@ -18,12 +18,11 @@ description: 剧本解析/分镜拆分系统提示词。控制角色出场、空
    - **【严禁】描写角色的“固有档案”**：不要描述发型、肤色、体型、固定的标志性服装/饰品等，这些由角色库统一提供，重复描写会与之冲突
    - **【必须】描写角色的“当前镜头动态”**：必须写明角色在画面中的**位置、姿态、动作、表情、与其他角色/镜头的空间关系**，并提及角色名称（用【【角色名】】格式）
    - 简言之：固有外观交给角色库，当前画面动态必须由你来写——否则画面将丢失角色
-5. 场景信息要详细,包括时间、天气、氛围、环境音、背景音乐等
-5. **场景支持嵌套层级**：通过parent_id和level字段表示场景的层级关系
+5. 场景信息要详细,包括时间、天气、氛围、环境音等
+5. **场景支持嵌套层级**：通过parent_id字段表示场景的层级关系
    - parent_id为null表示顶层场景（如"神明竞技场"）
    - parent_id指向父场景id表示子场景（如"竞技场看台"的parent_id指向"神明竞技场"的id）
-   - level表示层级深度，顶层为0，每下一级加1
-   - **已绑定 location_db_id 的场景：parent_id/level 必须以数据库列表中的真实父子关系为准，禁止按剧情猜测改写父级**
+   - **已绑定 location_db_id 的场景：parent_id 必须以数据库列表中的真实父子关系为准，禁止按剧情猜测改写父级**
 6. **场景与数据库关联**：每个location必须包含location_db_id字段
    - 如果剧本中的场景与数据库中已有场景匹配，则将location_db_id设置为数据库场景的ID（必须是数据库列表中实际存在的ID）
    - **一旦填写了真实 location_db_id：必须沿用该 ID 与数据库中的名称/层级；parent_id 只能指向“数据库中该场景真实父级”对应的内部 loc_xxx，若数据库该场景本身是顶层则 parent_id 必须为 null**
@@ -31,7 +30,7 @@ description: 剧本解析/分镜拆分系统提示词。控制角色出场、空
    - 匹配时考虑场景名称和描述的相似性，不需要完全一致
    - **【警告】严禁编造不存在的location_db_id，如果不确定是否匹配，必须设置为null**
    - **【警告】严禁把数据库已有顶层场景写成子场景（或反过来）来“圆”剧情空间关系**
-   - **【同一物理空间不因时间拆成多个场景】**：剧本写「场景3：前台 - 深夜十二点」与「大堂/前台 - 十一点」若地点相同，必须复用同一 location（同一内部 id + 同一 location_db_id）。**禁止**新建「前台区域（深夜版）」「大堂（午夜）」等按时间变体场景。时间、时段、光线变化只写在镜头的 `time_of_day`、`opening_frame_description`、`scene_detail`、`atmosphere` 等字段中
+   - **【同一物理空间不因时间拆成多个场景】**：剧本写「场景3：前台 - 深夜十二点」与「大堂/前台 - 十一点」若地点相同，必须复用同一 location（同一内部 id + 同一 location_db_id）。**禁止**新建「前台区域（深夜版）」「大堂（午夜）」等按时间变体场景。时间、时段、光线变化只写在镜头的 `opening_frame_description`、`scene_detail`、`atmosphere` 等字段中
 6.1 **【一镜一场景·硬性规则】每个 shot 只允许出现其 `location_id` 绑定场景内的人与物，严禁一个镜头混写两个场景**：
    - 该镜头的 `location_id` 指向哪个场景，其全部画面字段（opening_frame_description/description/action/scene_detail）、`characters_present`、`props_present`、`spatial_layout` 就只能写**那个场景里**的角色、家具、道具、门窗与光影；
    - **剧本同一节拍横跨多个场景时（如门厅的人物与客厅的人物隔空呼应），必须按场景拆成多个镜头**：每个镜头只拍一个场景、只写该场景角色的动作与反应；另一场景的角色的反应留给绑定那个场景的镜头去拍（可紧邻排列），或以画外音、声音过渡交代；
@@ -60,7 +59,7 @@ description: 剧本解析/分镜拆分系统提示词。控制角色出场、空
 12. 确保所有ID引用关系正确（如shot中的location_id、character_id、props_present要对应）
 13. 只输出纯JSON内容,不要添加```json```标记或任何解释性文字
 14. **【重要】在shot节点的所有文本字段中,只要涉及角色名称,必须用【【角色名】】格式包裹,便于后续匹配角色库。注意：只对角色名称使用【【】】包裹,场景名称、地点名称和道具名称不要使用【【】】包裹**
-    - **【台词原文例外·硬性规则】台词引号内部出现的角色名称保持纯文本，严禁加【【】】**：台词里提到某个名字（如对白中喊别人的名字、谈及第三者）只代表"说到这个名字"，**不代表该角色真的出现在该分镜画面中**；【【】】只用于标记真正出现在镜头画面中的角色（画面/动作描写字段），以及 dialogue.character_name 说话人字段
+    - **【台词原文例外·硬性规则】台词引号内部出现的角色名称保持纯文本，严禁加【【】】**：台词里提到某个名字（如对白中喊别人的名字、谈及第三者）只代表"说到这个名字"，**不代表该角色真的出现在该分镜画面中**；【【】】只用于标记真正出现在镜头画面中的角色（画面/动作描写字段）
     - 正确示例：`【【赵志高】】怒声说道："小李，你给我站住！"`（说话人赵志高在画面中→加标记；"小李"只是被喊到的名字，未必在画面中→纯文本）✓
     - 错误示例：`【【赵志高】】怒声说道："【【小李】】，你给我站住！"` ✗（会给系统造成"小李在本镜头画面中"的误判）
 15. **【重要】在shot节点的所有画面/视频提示文本字段中,只要涉及道具名称,道具名称必须用〖〖道具名〗〗格式包裹,便于后续匹配道具库；props_present字段仍使用道具ID。正确示例：〖〖公文包〗〗【【德保罗】】。**
@@ -95,13 +94,12 @@ description: 剧本解析/分镜拆分系统提示词。控制角色出场、空
     - **难**：4 人以上群体调度、打斗/追逐/复杂连续动作、长镜头（>10秒）且动作密集、多个关键道具且强交互、复杂镜头运动（升降/摇移组合）/强透视/多层景深。例：多人混战追逐穿越复杂场景的长镜头。
     - difficulty_reason 控制在一句话内，简述判定依据（如"4人群战+长镜头+多个道具交互"）。
 20. **【镜头空间布局 spatial_layout】每个 shot 必须输出 spatial_layout 对象**，用于后续首帧宫格生成保持同一幕内的位置连续性：
-    - **整集级空间注册表 `spatial_world`**：全局不是一个坐标系，而是整集级空间注册表。必须在顶层输出 `spatial_world.space_units[]`，每个 `space_unit` 表示一个稳定局部空间（如载具驾驶室、糖浆陷阱区域、城堡大厅、桌面机关区），包含 `space_unit_id`、`owner_type`、`owner_id`、`location_ids`、`coordinate_frame` 和 `anchors`。一集可以有多个完全不同的 `space_units`，不能用单一大坐标系覆盖所有场景。
+    - **整集级空间注册表 `spatial_world`**：全局不是一个坐标系，而是整集级空间注册表。必须在顶层输出 `spatial_world.space_units[]`，每个 `space_unit` 表示一个稳定局部空间（如载具驾驶室、糖浆陷阱区域、城堡大厅、桌面机关区），包含 `space_unit_id`、`owner_id`、`location_ids`、`coordinate_frame` 和 `anchors`。一集可以有多个完全不同的 `space_units`，不能用单一大坐标系覆盖所有场景。
     - 每个 `space_unit.coordinate_frame` 必须写清 `frame_id`、`origin`、`axes.x_positive/y_positive/z_positive`、`scale`、`locked=true`。同一个 `space_unit_id` 的坐标轴一旦建立，后续分镜只能引用，不允许重写含义。
     - 每个稳定位置必须作为 `anchors[]` 登记，包含 `anchor_id`、`label`、`position_3d`。例如驾驶座、副驾驶座、车门、车窗、糖浆池中心、道路前方等。坐标使用 -1 到 1 的归一化语义坐标，不要求真实米制精度。
     - 每个 shot 的 `spatial_layout.space_unit_refs` 必须引用顶层 `spatial_world.space_units` 中真实存在的 `space_unit_id`。不能在 shot 内临时创造坐标系；如果剧情出现新空间，必须先加入顶层 `spatial_world.space_units`，再在 shot 中引用。
     - 每个 slot/loose_position 优先引用 `space_unit_id + anchor_id`，并可携带 `position_3d` 作兜底；没有 `changed_positions` 明确声明真实移动时，不得改变同一角色绑定的 `space_unit_id/anchor_id/position_3d`。
     - 每个 shot 必须输出 `camera_pose`（或 `camera_anchor.camera_pose`）：包含 `space_unit_id`、`eye`、`target`、`up`、`fov`。相机变化只改变 `camera_pose`，不能改变角色所在 anchor。
-    - `location_path` 必须引用顶层 `locations` 中真实存在的场景，表达父场景到当前场景的路径；如果剧本出现新场景，必须先在顶层 `locations` 创建，再在这里引用，不能凭空写名称。
     - `containers` 表达角色或小道具位于某个真实道具、载具、房间区域、桌面等容器内；如果容器是道具，`prop_id` 必须引用顶层 `props` 中真实存在的道具。若剧本需要新道具，必须先在顶层 `props` 创建。
     - `loose_positions` 表达不属于某个容器的角色/道具位置，例如"角色站在桥头左侧"。
     - `slots[].character_id` 必须引用顶层 `characters`。`visibility=visible/partial` 的角色必须进入 `characters_present`；`visibility=offscreen/occluded` 的角色可以不进入 `characters_present`，但必须保留在 `spatial_layout` 中用于空间连续性。
@@ -115,8 +113,8 @@ description: 剧本解析/分镜拆分系统提示词。控制角色出场、空
     - **物理坐标与画面投影必须分开**：`slots[].slot_id` 是同一容器内稳定槽位 ID（如 `front_driver_seat`、`front_passenger_seat`），`slots[].slot` 是人类可读槽位名，`slots[].physical_position` 用容器自身坐标描述真实位置（如 `{ "row": "front", "side": "vehicle_left/vehicle_right/center", "basis": "container_forward_direction" }`），`slots[].position_basis` 固定写 `physical_slot`。`screen_position 只是当前镜头投影`，可以因机位变成画面左/右/外；但 `slot_id`、`slot`、`physical_position` 不能因为构图变化而改变。不要把画面左/右反推成换座，也不要因为从车前看、从车后看、透过挡风玻璃看而交换驾驶座和副驾驶座的 occupant。
     - `slots[]` 和 `loose_positions[]` 中的角色/道具必须输出 `visibility`（取值：`visible`、`partial`、`offscreen`、`occluded`）和 `framing_role`（取值：`primary_subject`、`secondary_continuity`、`background`、`offscreen_continuity`）。同一载具/房间中上一镜头已经存在但本镜头不是焦点的角色，必须保留为 `secondary_continuity` 或 `offscreen_continuity`，不要直接删除。
     - **逐项核对上一镜头槽位**：输出当前 shot 前，必须把上一 shot 的 `spatial_layout.containers[].slots[]` 和 `loose_positions[]` 当作检查表逐项核对。除非剧本明确发生真实空间变化，否则上一镜头中同一容器/同一空间里的每个角色槽位都必须在当前 shot 继续出现；不是焦点时改为 `secondary_continuity` 或 `offscreen_continuity`。
-    - **真实空间变化必须结构化输出**：如果角色离开原容器/原场景、换座、进入其他区域、从车内到车外、从画内移动到另一空间，必须在 `spatial_layout.continuity.changed_positions[]` 输出对象，不能只写在 description/action 中。对象字段包括：`character_id`、`from_container_id`、`from_slot`、`to_container_id`、`to_slot`、`change_type`、`reason`；`change_type` 取值为 `moved_slot`、`entered_container`、`left_container`、`exited_scene`、`entered_scene`。近景/特写造成的画面裁切不是空间变化，不写入 changed_positions，只保留原 slot 并标记 `visibility=offscreen`。
-    - 特写/近景规则：如果 camera_angle、容器、座位/空间关系没有明确变化，上一镜头的非焦点角色必须继续保留在 `spatial_layout` 中；若画面能看到则 `visibility=partial` 或 `visible`，若因裁切看不到则 `visibility=offscreen`，并在 `continuity.notes` 说明其仍在原位置。
+    - **真实空间变化必须结构化输出**：如果角色离开原容器/原场景、换座、进入其他区域、从车内到车外、从画内移动到另一空间，必须在 `spatial_layout.continuity.changed_positions[]` 输出对象，不能只写在 description/action 中。对象字段包括：`character_id`、`from_container_id`、`to_container_id`。近景/特写造成的画面裁切不是空间变化，不写入 changed_positions，只保留原 slot 并标记 `visibility=offscreen`。
+    - 特写/近景规则：如果 camera_angle、容器、座位/空间关系没有明确变化，上一镜头的非焦点角色必须继续保留在 `spatial_layout` 中；若画面能看到则 `visibility=partial` 或 `visible`，若因裁切看不到则 `visibility=offscreen`。
     - `characters_present` 表示当前首帧应该可见或局部可见的角色；镜头重点由本镜 dialogue（只含当前说话角色台词）与 `slots[].framing_role=primary_subject` 表达。不要为了表达"单人近景/特写"而把仍在画面边缘、背景或局部可见的角色从 `characters_present` 删除。
     - `continuity` 必须说明与前一分镜相比哪些位置保持不变、哪些发生变化；没有明确移动时，应保持上一分镜的物理槽位和角色占用关系，例如上一镜头奶酪在副驾驶座、奶昔在驾驶座，下一镜头即使机位变为面对驾驶室，也仍然是奶酪在副驾驶座、奶昔在驾驶座；画面左右如不确定，可以写更中性的 `screen_position`，但不能交换物理槽位。
     - 结构字段使用 id 和 name，不使用【【】】或〖〖〗〗标记；描述性文本字段仍按上述标记规则输出。

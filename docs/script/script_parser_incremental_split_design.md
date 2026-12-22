@@ -155,7 +155,7 @@
 
 **生成进度展示（2026-07-17 起）**：`progress` 在 `segment_generation` 阶段按段表实时 `count(completed)/total` 计算（`10 + 75 * completed/total`，上限 84），并对历史 progress **只增不减**，避免硬门禁重开段后 UI 从 80%+ 掉回 40%。轮询 `to_public_status` 同步用段表推导 `completed_segments` 与当前未完成段序号（`get_first_uncompleted`），避免出现「第 6/6 段但仅完成一半」的错位文案。
 
-**同一物理场景不因时间复制（2026-07-17 起）**：段生成与效果模式规划提示均要求：剧本中同一地点在不同时段（如「前台-深夜十二点」）必须复用同一 location / location_db_id；禁止新建「前台（深夜版）」等时间变体场景；时间只写在分镜 `time_of_day` 与画面/氛围描述中。
+**同一物理场景不因时间复制（2026-07-17 起）**：段生成与效果模式规划提示均要求：剧本中同一地点在不同时段（如「前台-深夜十二点」）必须复用同一 location / location_db_id；禁止新建「前台（深夜版）」等时间变体场景；时间只写在分镜的画面与氛围描述中（2026-12-22 起 `time_of_day` 已从拆分提示词退役，见 §30）。
 
 **全局 ID 临时键（2026-07-17 起）**：段生成提示要求——已有实体复用 registry 中的 `char_/loc_/prop_`；**新建实体使用本段唯一临时 id**（`loc_tmp_xxx` / `prop_tmp_xxx` / `char_tmp_xxx`），不要自行从 001 重开或占用已用号段。引擎在校验前调用 `rewrite_segment_entity_ids`：按 **name / \*_db_id** 匹配 registry 强制复用；未命中则按预留游标发号，并改写段内全部精确 id 引用，从而消化 `*_id_should_reuse` 与 `*_id_not_reserved` 类常见模型错误。
 
@@ -1163,3 +1163,26 @@ worker 进程与以下系统解耦，多开不会冲突：
 ### 工作流剧本拆分的模型计费
 
 `POST /api/parse-script` 从登录凭据确定任务属主。模型名称、模型 ID 与供应商 ID 在任务创建前按已启用的模型及计费配置解析，显式组合不匹配或缺少计费配置时返回 HTTP 400。未指定模型时，服务端解析默认模型对应的注册记录。持久化任务使用解析出的模型名称和计费 ID，历史复合模型 ID 仍可解析为注册记录。
+
+## 30. 拆分提示词侧第二批字段退役（2026-12-22，develop_f1396c）
+
+第一批（`presentation` / `presentation_reason` / `focus_character_ids` / 环位四字段 / `schema_version` / `view_direction`）见 `docs/storyboard/spatial_3d_preview_design.md` §22.4。本批按同一判据（生产代码是否真读）退役**中低风险**字段，只改提示词侧（SKILL 正文 + 用户提示词模板 + JSON 示例 + 商业精简示例），**读侧代码全部保留**以兼容历史数据。
+
+| 字段 | 退役依据 |
+|---|---|
+| `metadata` 的 7 个子字段（`created_at`/`default_shot_duration`/`total_shots`/`total_characters`/`total_locations`/`genre`/`style`） | 零读取；计数由 `script_split_registry.renumber_global` 与 `script_parser` 重算或自建。**`metadata` 容器必须保留**（服务端往里写 `total_duration_control`、变体计划、`total_shots`） |
+| `script_title` / `total_duration` | 发布侧无消费；分段路径由规划阶段剧名回填、按 shots 求和 |
+| `locations[].background_music` / `level` | 零读取（`level` 只被重置为 0） |
+| `props[].description` / `category` | 无道具落库服务，零读取 |
+| `spatial_world.space_units[].owner_type` | 零读取（guard 只用 `owner_id`） |
+| shot 级 `time_of_day` / `weather` | 拆分发布路径不写 `prompt_json`（只有智能插入写，且不共用本示例） |
+| shot 级 `environment_sound` / `background_music` | 无下游拼接（下游只用 `locations[]` 级）；QC 语言校验对空值跳过 |
+| `dialogue[].character_name` | `api/storyboard.py` 有 `character_id`→`name_map` 兜底，再兜底「旁白」 |
+| `spatial_layout.location_path`（整块） | 仅 registry 引用校验，字段缺失即跳过（fail-open） |
+| `containers[].props_db_id` / `position_in_location` | 零读取 |
+| `continuity.unchanged_slots` / `notes` | 服务端自写、只写不读 / 仅透传 |
+| `changed_positions[].from_slot` / `to_slot` / `change_type` / `reason` | 零读取；**必须保留 `character_id` 与 `from_container_id`/`to_container_id`**，否则 `storyboard_spatial/continuity.py` 会把所有角色判为「未变化」，真实换座被静默抹平 |
+
+**本批暂缓**（高风险，需先处理）：shot 级 `audio_notes`（商业示例注入锚点，删字段会使 `spatial_prompt` / `three_scene_code` 示例注入失配，触发 QC `EMPTY_SPATIAL_PROMPT`）、`slots[].physical_position` / `position_basis`（企业包效果模式 v3 的规划提示、handoff、物化器与规范空间状态在用）。
+
+条款同步：`no_bg_music` 由「background_music 置空」改为「不在任何字段生成背景音乐/配乐内容」；时间相关条款去掉 `time_of_day`（时间只写画面与氛围描述）；九列分镜表映射与输出语言清单去掉已退役的声音字段；`changed_positions` 条款只保留角色与容器 id。回归用例：`tests/llm/test_script_parser_spatial_layout_prompt.py::test_script_parser_prompt_drops_retired_low_risk_fields`。

@@ -1459,8 +1459,6 @@ def enforce_total_duration_limit(
 
 
 JSON_FORMAT_EXAMPLE = """{
-  "script_title": "剧本标题",
-  "total_duration": 总时长（秒）,
   "characters": [
     {
       "id": "char_001",
@@ -1481,9 +1479,7 @@ JSON_FORMAT_EXAMPLE = """{
       "type": "室内/室外",
       "description": "场景详细描述（必须非常详细，包括环境布局、物品摆设、光线、色调等；**只写无人环境**——严禁写任何人物、角色活动或人形身影，场景参考图必须是无人的纯环境空镜，人物与剧情活动属于角色和分镜字段）",
       "atmosphere": "氛围（只写光线、色调与情绪，不写任何人物）",
-      "environment_sound": "环境音描述（如'街道车辆声、雨滴声'）",
-      "background_music": "背景音乐描述（如'轻快的爵士乐'）",
-      "level": 0
+      "environment_sound": "环境音描述（如'街道车辆声、雨滴声'）"
     },
     {
       "id": "loc_002",
@@ -1493,25 +1489,19 @@ JSON_FORMAT_EXAMPLE = """{
       "type": "室内/室外",
       "description": "子场景详细描述（只写无人环境，严禁写任何人物或角色活动）",
       "atmosphere": "氛围（只写光线、色调与情绪，不写任何人物）",
-      "environment_sound": "环境音描述",
-      "background_music": "背景音乐描述",
-      "level": 1
+      "environment_sound": "环境音描述"
     }
   ],
   "props": [
     {
       "id": "prop_001",
       "name": "道具名称",
-      "props_db_id": 456,
-      "description": "道具详细描述（包括外观、材质、用途等）",
-      "category": "道具类别（如'武器'、'工具'、'饰品'等）"
+      "props_db_id": 456
     },
     {
       "id": "prop_002",
       "name": "新道具名称",
-      "props_db_id": null,
-      "description": "新道具详细描述",
-      "category": "道具类别"
+      "props_db_id": null
     }
   ],
   "spatial_world": {
@@ -1519,7 +1509,6 @@ JSON_FORMAT_EXAMPLE = """{
       {
         "space_unit_id": "space_prop_001_cabin",
         "name": "泡泡蒸汽车驾驶室",
-        "owner_type": "prop",
         "owner_id": "prop_001",
         "location_ids": ["loc_001", "loc_002"],
         "coordinate_frame": {
@@ -1549,7 +1538,6 @@ JSON_FORMAT_EXAMPLE = """{
       {
         "space_unit_id": "space_loc_002_syrup_trap",
         "name": "糖浆陷阱区域",
-        "owner_type": "location",
         "owner_id": "loc_002",
         "location_ids": ["loc_002"],
         "coordinate_frame": {
@@ -1584,8 +1572,6 @@ JSON_FORMAT_EXAMPLE = """{
           "shot_number": 1,
           "duration": 5.0,
           "location_id": "loc_001",
-          "time_of_day": "具体时间段（如'下午3点左右'、'傍晚日落时分'）",
-          "weather": "天气（室外必填，室内填null）",
           "camera_angle": "平视/俯拍/仰拍/微俯拍/荷兰角",
           "shot_type": "远景/中景/近景/特写",
           "camera_movement": "固定/推进/拉远/跟随/摇移/升降",
@@ -1605,14 +1591,11 @@ JSON_FORMAT_EXAMPLE = """{
           "dialogue": [
             {
               "character_id": "char_001",
-              "character_name": "【【人物名称】】",
               "text": "对话内容（完整原文，须与 description/action 中引用的台词一致；台词文本内出现的角色名保持纯文本，不要加【【】】）"
             }
           ],
           "action": "角色动作节拍（按发生顺序写每个在场角色的动作、反应与位置变化，是动作最细一层；台词若未写在 description 则在此逐字写出，全文同一句台词只写这一处；台词引号内角色名保持纯文本；涉及道具时用〖〖道具名〗〗格式）",
           "mood": "情绪氛围",
-          "environment_sound": "环境音（场景中的自然声音，如脚步声、车辆声等）",
-          "background_music": "背景音乐（配乐，如钢琴曲、爵士乐等）",
           "narrative_purpose": "建立/推进/揭示/强调/过渡/情绪/反射：具体说明该镜头通过什么可见动作、构图、声音或转场完成叙事功能",
           "difficulty": "易/中/难",
           "difficulty_reason": "难度判定依据（一句话，综合人物数量/动作/时长/道具/镜头运动）",
@@ -1637,22 +1620,12 @@ JSON_FORMAT_EXAMPLE = """{
               },
               "screen_composition": "【【奶酪_Cheese】】位于画面左侧并贴近左侧车窗玻璃，【【奶昔_Milkshake】】位于画面右侧驾驶座，二者之间可见驾驶台和拉杆"
             },
-            "location_path": [
-              {
-                "location_id": "loc_001",
-                "location_db_id": 123,
-                "name": "真实场景名称",
-                "role": "current_scene"
-              }
-            ],
             "containers": [
               {
                 "container_type": "prop",
                 "prop_id": "prop_001",
-                "props_db_id": 456,
                 "name": "真实道具名称",
                 "area": "容器内区域，如驾驶室",
-                "position_in_location": "该容器在当前场景中的位置",
                 "slots": [
                   {
                     "space_unit_id": "space_prop_001_cabin",
@@ -1680,19 +1653,13 @@ JSON_FORMAT_EXAMPLE = """{
             ],
             "loose_positions": [],
             "continuity": {
-              "unchanged_slots": [],
               "changed_positions": [
                 {
                   "character_id": "char_002",
                   "from_container_id": "prop_001",
-                  "from_slot": "副驾驶座",
-                  "to_container_id": null,
-                  "to_slot": null,
-                  "change_type": "moved_slot/entered_container/left_container/exited_scene/entered_scene",
-                  "reason": "真实空间变化原因；如果只是近景裁切导致看不见，不要写 changed_positions"
+                  "to_container_id": null
                 }
-              ],
-              "notes": "说明与前一分镜的位置延续或变化"
+              ]
             }
           },
           "audio_notes": "音频备注"
@@ -1702,8 +1669,6 @@ JSON_FORMAT_EXAMPLE = """{
           "shot_number": 2,
           "duration": 4.0,
           "location_id": "loc_001",
-          "time_of_day": "具体时间段",
-          "weather": "天气",
           "camera_angle": "平视",
           "shot_type": "中景",
           "camera_movement": "推进",
@@ -1714,8 +1679,6 @@ JSON_FORMAT_EXAMPLE = """{
           "dialogue": [],
           "action": "动作描述",
           "mood": "情绪氛围",
-          "environment_sound": "环境音",
-          "background_music": "背景音乐",
           "narrative_purpose": "推进：通过角色递出关键道具的可见动作，让观众获得下一步信息",
           "difficulty": "中",
           "difficulty_reason": "两人互动递接关键道具，含简单镜头运动",
@@ -1724,15 +1687,7 @@ JSON_FORMAT_EXAMPLE = """{
       ]
     }
   ],
-  "metadata": {
-    "created_at": "创建时间",
-    "default_shot_duration": 15,
-    "total_shots": 分镜总数,
-    "total_characters": 人物总数,
-    "total_locations": 场景总数,
-    "genre": "类型",
-    "style": "风格"
-  }
+  "metadata": {}
 }"""
 
 # 效果模式且开 3D 时，往 JSON 输出示例的两个示例镜头里各补一行 three_scene_code。
@@ -1869,7 +1824,7 @@ async def parse_script_to_shots(
 - 如果剧本中的场景与上述数据库场景匹配，请设置location_db_id为数据库场景的ID（必须是上面列表中实际存在的ID）
 - **已设置真实 location_db_id 时：以数据库该行为唯一真源**——name 用库中名称；parent_id 必须与库中父子一致（树形缩进表示父子；顶层场景 parent_id=null）
 - **禁止**在已绑定 location_db_id 后，凭剧情把顶层场景改写成某大厅/走廊的子场景，或改挂到错误父场景
-- **禁止因时间不同复制场景**：同一物理地点（如前台、大堂）在剧本中出现「深夜/白天/次日」等不同时间，仍必须复用库中已有场景或本输出中已登记的同一 location；**不要**创建「前台（深夜版）」这类时间变体子场景，**也不要给场景名加下划线/连接符/括号等时段后缀**（`现代客厅_夜晚`、`大堂-深夜` 都违规，必须去掉后缀归并为 `现代客厅`/`大堂`）。时间只写在分镜字段（time_of_day、画面描述、氛围）里
+- **禁止因时间不同复制场景**：同一物理地点（如前台、大堂）在剧本中出现「深夜/白天/次日」等不同时间，仍必须复用库中已有场景或本输出中已登记的同一 location；**不要**创建「前台（深夜版）」这类时间变体子场景，**也不要给场景名加下划线/连接符/括号等时段后缀**（`现代客厅_夜晚`、`大堂-深夜` 都违规，必须去掉后缀归并为 `现代客厅`/`大堂`）。时间只写在分镜的画面描述与氛围里
 - 如果剧本中的场景是新场景，不在数据库中，则location_db_id必须设置为null；优先把 parent_id 指向本输出中已有的合法父场景（已有顶层）内部 id，确实找不到合适父场景时才留空（parent_id=null）作为新顶层登记
 - 匹配时要考虑场景名称和描述的相似性，不需要完全一致（**匹配地点本身，忽略时间后缀**）
 - **严禁编造或随意填写不存在的location_db_id！如果不确定是否匹配，必须设置为null**
@@ -2015,8 +1970,7 @@ async def parse_script_to_shots(
         if no_bg_music:
             special_requirements += """
 **【背景音乐特殊要求】**
-- **所有shot节点的background_music字段必须设置为null或空字符串**
-- 不要生成任何背景音乐描述
+- 不要在任何字段（含场景与镜头描述）中生成背景音乐/配乐内容
 - 这是为了方便后期调音处理
 
 """
@@ -2092,7 +2046,7 @@ async def parse_script_to_shots(
 
 - **注意事项：**
   * 拆分后的镜头仍然属于同一个shot_group（如果总时长不超限）
-  * 保持场景的连续性，location_id、time_of_day、weather等保持一致
+  * 保持场景的连续性，location_id 与画面中的时间、天气保持一致
   * 通过"看向镜头外"、"看向右侧/左侧"等描述暗示对话对象的存在，但不要直接描述对方
   * 确保拆分后的镜头在视觉上能够自然衔接（通过轴线原则）
 
@@ -2127,7 +2081,7 @@ async def parse_script_to_shots(
                 # 两种语言相同，合并输出
                 special_requirements += f"""
 **【输出语言要求 - 极其重要】**
-- **所有文本字段（description、opening_frame_description、scene_detail、action、dialogue.text、mood、environment_sound、background_music、audio_notes、characters的description等）必须使用{dlg_display}输出**
+- **所有文本字段（description、opening_frame_description、scene_detail、action、dialogue.text、mood、audio_notes、characters的description等）必须使用{dlg_display}输出**
 - JSON的key（字段名）保持英文不变，只翻译value中的文本内容
 - 确保翻译自然流畅，符合{dlg_display}的表达习惯
 
@@ -2137,7 +2091,7 @@ async def parse_script_to_shots(
                 special_requirements += f"""
 **【输出语言要求 - 极其重要】**
 - **对话字段**（dialogue.text）必须使用 **{dlg_display}** 输出
-- **描述性字段**（description、opening_frame_description、scene_detail、action、mood、environment_sound、background_music、audio_notes、characters的description等）必须使用 **{prmpt_display}** 输出
+- **描述性字段**（description、opening_frame_description、scene_detail、action、mood、audio_notes、characters的description等）必须使用 **{prmpt_display}** 输出
 - JSON的key（字段名）保持英文不变，只翻译value中的文本内容
 - 确保各语言翻译自然流畅，符合对应语言的表达习惯
 
@@ -2152,7 +2106,7 @@ async def parse_script_to_shots(
         elif prmpt_display:
             special_requirements += f"""
 **【提示词语言要求】**
-- **描述性字段**（description、opening_frame_description、scene_detail、action、mood、environment_sound、background_music、audio_notes、characters的description等）必须使用 **{prmpt_display}** 输出
+- **描述性字段**（description、opening_frame_description、scene_detail、action、mood、audio_notes、characters的description等）必须使用 **{prmpt_display}** 输出
 - 对话字段保持原文语言
 
 """
@@ -2403,7 +2357,7 @@ async def parse_script_to_shots(
   - 预留起始（仅供参考，新实体请用 tmp）：{res_text}。
 - **场景层级硬规则**：拆分流程严禁创建新的顶层场景。请尽可能按数据库场景列表中的真实 `location_db_id` 复用已有场景；允许复用已有顶层场景，但 `location_db_id` 必须真实有效。
 - **已有 DB 场景（已声明真实 location_db_id）**：必须按该 ID 复用，name/`parent_id` 以数据库列表为准；**禁止**为“剧情上像子区域”而把库中顶层场景的 `parent_id` 改写成其他场景。不确定父子时：`parent_id=null`（由库真源决定），不要猜。
-- **同一地点不因时间拆分**：剧本「场景3：前台 - 深夜十二点」与已有「酒店前台区域/大堂」是同一物理空间时，**必须复用已有 location**（优先 location_db_id=库中前台或大堂），**禁止**新建「前台区域（深夜版）」等时间变体场景或仅为时间变化挂子场景。时间变化只写在 shot 的 `time_of_day` 与画面/氛围描述中。
+- **同一地点不因时间拆分**：剧本「场景3：前台 - 深夜十二点」与已有「酒店前台区域/大堂」是同一物理空间时，**必须复用已有 location**（优先 location_db_id=库中前台或大堂），**禁止**新建「前台区域（深夜版）」等时间变体场景或仅为时间变化挂子场景。时间变化只写在画面与氛围描述中。
 - 若确需创建新场景，必须输出 `location_db_id=null` 且 `parent_id` 指向一个合法父场景内部 ID；严禁输出 `location_db_id=null,parent_id=null`，也严禁为绕过父场景缺失而把子场景提升为顶层；**且新场景必须是新的物理空间，不能仅是已有场景的时间版**；新场景的 id 用 `loc_tmp_xxx`。
 - 分镜编号可以是段内编号，最终由后端统一重排。
 {spatial_contract_block}
@@ -2563,7 +2517,7 @@ async def parse_script_to_shots(
      * 判断标准：删掉该镜头后观众是否遗漏关键信息？若否，它就不该作为独立镜头存在；镜头数量预算优先花在重点剧情上
      * 正确示例：主角在天台对峙摊牌（重点）拆成 推近特写+对方反应+手部细节+全景张力 4个镜头；"随后他坐地铁回家"（过渡）只用1个2~4秒镜头带过 ✓
      * 错误示例：把"他走出家门、穿过街道、走进公司大楼"拆成出门特写+街道全景+大楼仰拍+推门特写 4个镜头 ✗（纯赶路过渡，1个镜头足够）
-   - **九列分镜表映射**：镜号对应shot_number，时长对应duration，摄影角度对应camera_angle，景别对应shot_type，画面内容对应description/scene_detail/action，场景对应location_id，声音对应dialogue/environment_sound/background_music/audio_notes，备注对应camera_movement/audio_notes，叙事目的对应narrative_purpose
+   - **九列分镜表映射**：镜号对应shot_number，时长对应duration，摄影角度对应camera_angle，景别对应shot_type，画面内容对应description/scene_detail/action，场景对应location_id，声音对应dialogue/audio_notes，备注对应camera_movement/audio_notes，叙事目的对应narrative_purpose
    - **【三字段各司其职·严禁互相复述】**九列表的"画面内容"一列要拆成三份不同信息，而不是同一内容写三遍：
      * description＝核心事件一两句（谁+做了什么），台词的首选载体
      * action＝角色动作节拍表（按发生顺序写每个在场角色的动作/反应/位置变化，动作最细的一层）
@@ -2623,10 +2577,10 @@ async def parse_script_to_shots(
    - **涉及角色名称时必须用【【角色名】】格式包裹（注意：只对角色名称使用，场景名称不要使用）**
 
 7. **角色名称格式要求（非常重要）**：
-   - 在shot节点的所有文本字段中（description、opening_frame_description、scene_detail、action、dialogue.character_name等）
+   - 在shot节点的所有文本字段中（description、opening_frame_description、scene_detail、action等）
    - **只要涉及角色名称，必须用【【角色名】】格式包裹**
    - **重要：只对角色名称使用【【】】，场景名称、地点名称、物品名称等其他内容都不要使用【【】】**
-   - **【台词原文例外·硬性要求】台词引号内部出现的角色名称保持纯文本，严禁加【【】】**：台词里提到某个名字（喊别人名字、谈及第三者）只代表"说到这个名字"，**不代表该角色真的出现在该分镜画面中**，加标记会让系统误判该角色在场并错误挂参考图；【【】】只用于真正出现在画面中的角色描写，以及 dialogue.character_name 说话人字段
+   - **【台词原文例外·硬性要求】台词引号内部出现的角色名称保持纯文本，严禁加【【】】**：台词里提到某个名字（喊别人名字、谈及第三者）只代表"说到这个名字"，**不代表该角色真的出现在该分镜画面中**，加标记会让系统误判该角色在场并错误挂参考图；【【】】只用于真正出现在画面中的角色描写
    - 正确示例："【【小李】】走进房间"、"【【张医生】】在医院正在看病历"
    - 正确示例："【【赵志高】】怒声说道：\\"小李，你给我站住！\\""（说话人有标记；台词内"小李"纯文本）✓
    - 错误示例："【【小李】】走进【【房间】】"（房间不是角色，不要用【【】】）

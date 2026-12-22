@@ -263,14 +263,15 @@ def test_apply_spatial_prompt_example_rewrites_layout_and_adds_field():
     # 两个示例镜头各带一行 spatial_prompt；three_scene_code 仍不存在
     assert len(SPATIAL_PROMPT_LINE_RE.findall(rewritten)) == 2
     assert "three_scene_code" not in rewritten
-    # 位置类字段从示例删除；保留 art 字段与 screen_axis_mapping / location_path
+    # 位置类字段从示例删除；保留 art 字段与 screen_axis_mapping
     assert '"camera_pose"' not in rewritten
     assert '"relative_to_character"' not in rewritten
     assert '"orbit_degrees"' not in rewritten
     assert '"loose_positions"' not in rewritten
     assert '"unchanged_slots"' not in rewritten
     assert '"screen_axis_mapping"' in rewritten
-    assert '"location_path"' in rewritten
+    assert '"location_path"' not in rewritten
+    assert '"schema_version"' not in rewritten
     assert '"framing_role"' in rewritten
     assert '"screen_composition"' not in rewritten
     # shot 级 spatial_layout 的位置类字段删除（spatial_world 锚点的 position_3d
