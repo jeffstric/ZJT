@@ -561,6 +561,7 @@ def get_task_status(user_id, world_id, auth_token, item_type, item_name)
 **原理**：
 - 读取文件系统状态：`{user_id}/{world_id}/task_status/task_status.json`
 - 查找指定 `item_type` + `item_name` 的状态记录
+- **有界等待（2026-12-21）**：状态仍为进行中（`queued/processing/pending/running/retrying/scheduled`）时，复用 `_wait_for_terminal_task_status` 在服务端同步等待并重读状态文件（最长 `AGENT_CHECK_TOOL_WAIT_SECONDS`=60s，间隔 `AGENT_CHECK_TOOL_POLL_INTERVAL_SECONDS`=5s），终态立即返回。修复前本函数即时返回，而 `ExpertAgent._check_progress` 又把它计入"纯状态轮询"轮次，15 轮≈14 秒即触发"任务异常卡住"收尾（单图实际需 70-120 秒），导致任务已完成并回写却未被确认。
 
 4宫格任务的状态需直接查询 `grid_image_tasks` 表，或通过观察 JSON 文件中 `reference_image` 字段是否被更新来判断。
 

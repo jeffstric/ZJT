@@ -636,7 +636,8 @@ AGENT_LLM_IMAGE_TOKEN_ESTIMATE = 2048
 # 而 RunningHub TTS 实际耗时 44 秒，音频在 agent 退出 30 秒后才完成，
 # generate_digital_human 从未提交。修复：工具内置有界等待拉长单次轮询间隔，
 # 同时 _check_progress 豁免"纯状态轮询"轮次，双保险防误杀。）
-# check_*_status 工具在任务仍为 queued/processing 时，服务端同步等待终态的最长时间（秒）。
+# check_*_status / get_task_status 工具在任务仍为进行中状态（见下方
+# AGENT_TASK_IN_PROGRESS_STATUSES）时，服务端同步等待终态的最长时间（秒）。
 # agent 循环跑在 task_manager 的 daemon 线程，同步 sleep 不阻塞事件循环。
 # 60s：图片生成通常 30-120s，排队场景更久；20s 时单次调用几乎永远等不到终态，
 # LLM 只能高频重查、很快失去耐心转 ask_user 打断创作（真机 2026-11-30 缺陷：
@@ -648,6 +649,9 @@ AGENT_CHECK_TOOL_POLL_INTERVAL_SECONDS = 5
 # 纯状态轮询轮次的独立豁免上限：轮询类工具 + 结果仍在进行中时不计入
 # consecutive_no_progress，改计连续轮询轮数，达到本值才判死循环。
 # 须小于相关专家的 max_iterations（数字人专家为 20）。
+# 轮数上限隐含"每轮≈一次工具等待"的前提，故轮询工具必须内置有界等待：
+# get_task_status 在 2026-12-21 前漏掉等待，15 轮≈14 秒即误判卡住（单图需 70-120 秒），
+# 现已接入 mcp_tool._wait_for_terminal_task_status。
 AGENT_STATUS_POLL_MAX_ROUNDS = 15
 # "仍在进行中"的任务状态词汇表（expert_agent._is_status_poll_round 与
 # mcp_tool._is_in_progress_status 共用）。状态文件实际写入的中间态还包括
