@@ -9469,7 +9469,21 @@ async def parse_script(
                 body.get('enable_character_variant'),
                 ScriptSplitConstants.ENABLE_CHARACTER_VARIANT_DEFAULT,
             ),
+            # 「生成 3D 导演台」：效果模式下为每镜生成 three_scene_code（画布导演台
+            # 节点的数据源）。2026-12-19 修复：这份手写字段清单此前漏了它——前端
+            # 勾选后被静默丢弃，按服务端默认关闭处理，画布拆分从不产出 3D 空间
+            # （分镜帧既没有「创建导演台」按钮，也不会自动跟随创建）。
+            "enable_director_stage": _json_bool(
+                body.get('enable_director_stage'),
+                ScriptSplitConstants.ENABLE_DIRECTOR_STAGE_DEFAULT,
+            ),
         }
+        # 画布画幅：3D 空间代码的景别取景守卫与竖屏同框提示按它换算（故事板链路
+        # generate-from-script 同样注入，缺省时引擎按竖屏保守口径）。前端仅在开启
+        # 3D 导演台时携带；缺省不写该键，未开 3D 的请求幂等键保持不变。
+        workflow_ratio = str(body.get('workflow_ratio') or '').strip()
+        if workflow_ratio:
+            request_config["workflow_ratio"] = workflow_ratio
         task_id, is_new = await create_split_task(
             user_id=user_id,
             source_type=ScriptSplitConstants.SOURCE_TYPE_VIDEO_WORKFLOW,

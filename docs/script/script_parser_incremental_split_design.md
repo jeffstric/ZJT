@@ -554,6 +554,15 @@ POST /api/parse-script
 
 HTTP 状态码为 `202 Accepted`。
 
+`enable_director_stage`（请求体，缺省 false）与 `workflow_ratio`：画布直连拆分同样把
+「生成 3D 导演台」开关透传进 `request_config`（语义同下节故事板提交）。**2026-12-19
+修复**：本接口在 `server.py` 里的 `request_config` 是手写字段清单，此前漏了
+`enable_director_stage`——前端勾选后被静默丢弃、按默认关闭处理，画布拆分从不产出
+`three_scene_code`（分镜帧既没有「创建导演台」按钮，也不会自动跟随创建）。画幅
+`workflow_ratio` 由前端在开启 3D 导演台时携带（3D 空间代码的景别取景守卫与竖屏同框
+提示按它换算，故事板链路同样注入）；缺省不写该键，未开 3D 的请求幂等键保持不变，
+引擎按竖屏保守口径。回归用例 `tests/api/test_parse_script_director_stage.py`。
+
 ### 13.2 故事板提交
 
 保留：
