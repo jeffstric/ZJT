@@ -1492,7 +1492,7 @@
         try {
           // 异步任务：提交后立即返回 task_id，前端轮询直到完成再物化节点。
           // 见 docs/script/script_parser_incremental_split_design.md §14。
-          const submitData = await window.ScriptSplitTask.submitSplitTask(node.data, state.defaultWorldId);
+          const submitData = await window.ScriptSplitTask.submitSplitTask(node.data, state.defaultWorldId, state.ratio);
           const taskId = submitData.task_id;
           node.data.splitTaskId = taskId;
           node.data.splitTaskMode = 'split';
@@ -2032,7 +2032,7 @@
         try {
           // 异步任务：提交拆分 → 轮询 → 完成后执行宫格流程。
           // 见 docs/script/script_parser_incremental_split_design.md §14。
-          const submitData = await window.ScriptSplitTask.submitSplitTask(node.data, state.defaultWorldId);
+          const submitData = await window.ScriptSplitTask.submitSplitTask(node.data, state.defaultWorldId, state.ratio);
           const taskId = submitData.task_id;
           node.data.splitTaskId = taskId;
           node.data.splitTaskMode = 'split_and_generate_grid';

@@ -3522,7 +3522,7 @@
               }
               node.data.splitTaskId = null;
               try {
-                const submitData = await window.ScriptSplitTask.submitSplitTask(node.data, state.defaultWorldId);
+                const submitData = await window.ScriptSplitTask.submitSplitTask(node.data, state.defaultWorldId, state.ratio);
                 node.data.splitTaskId = submitData.task_id;
                 node.data.splitTaskMode = node.data.splitTaskMode || 'split';
                 node.data.splitTaskResultApplied = false;
