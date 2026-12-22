@@ -2777,8 +2777,9 @@ JSON格式示例：
         llm_client = get_llm_client(model, vendor_id=vendor_id)
 
         # 输出上限（开思考的模型推理内容也计入，见 llm/openai_base_client）：
-        # 调用参数与下方解析总结同源。
-        llm_max_tokens = 65536
+        # 调用参数与下方解析总结同源。统一走 ScriptSplitConstants.SEGMENT_MAX_OUTPUT_TOKENS
+        # （2026-12-20 起为 131072，避免与本段曾硬编码的 65536 漂移）。
+        llm_max_tokens = ScriptSplitConstants.SEGMENT_MAX_OUTPUT_TOKENS
 
         # 使用 asyncio.to_thread 包装同步调用
         response = await asyncio.to_thread(

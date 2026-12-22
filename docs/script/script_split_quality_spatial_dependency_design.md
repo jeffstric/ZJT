@@ -377,16 +377,16 @@ handoff 结构化压缩阈值等参数常量在主仓 `config/constant.py` 维�
 
 ### 20.1 看门狗与单段墙钟上限（现状代码结构，本方案不改变）
 
-worker 单步看门狗为 `WORKER_STEP_TIMEOUT_SECONDS=540s`（`task/script_split_task.py`，`asyncio.wait_for` 包住整个 `_advance_one_step`）。但一个 parallel_child 段在一个 tick 内跑**两个串行的 wait_for**：
+worker 单步看门狗为 `WORKER_STEP_TIMEOUT_SECONDS=1080s`（`task/script_split_task.py`，`asyncio.wait_for` 包住整个 `_advance_one_step`；2026-12-20 随段级输出额度 128K token 由 540s 翻倍）。但一个 parallel_child 段在一个 tick 内跑**两个串行的 wait_for**：
 
-1. `parse_script_to_shots`：timeout = `LLM_CALL_TIMEOUT_SECONDS=480s`（`engine.py`）
-2. 段级 QC `run_script_split_qc`：timeout = `WORKER_STEP_TIMEOUT_SECONDS=540s`（`engine.py`）
+1. `parse_script_to_shots`：timeout = `LLM_CALL_TIMEOUT_SECONDS=960s`（`engine.py`）
+2. 段级 QC `run_script_split_qc`：timeout = `WORKER_STEP_TIMEOUT_SECONDS=1080s`（`engine.py`）
 
-因此单段墙钟理论上限 = 480 + 540 = **1020s**，超过 540s 看门狗。当 LLM 偏慢（接近 480s）且 QC 也占用可观时间时，看门狗可能先触发，把任务误杀进 `paused(step_watchdog_timeout)`。
+因此单段墙钟理论上限 = 960 + 1080 = **2040s**，超过 1080s 看门狗。当 LLM 偏慢（接近 960s）且 QC 也占用可观时间时，看门狗可能先触发，把任务误杀进 `paused(step_watchdog_timeout)`。
 
 **缓和因素**：当前 QC `use_llm=False`（纯规则校验，正常毫秒级），实际触发概率低。若要根治，应将段级 QC 的 timeout 调整为独立的小值常量（如 30s），而非复用 `WORKER_STEP_TIMEOUT_SECONDS`。
 
-超时层级（秒）：HTTP/transport **450** < 段级 LLM call **480** < worker step **540** < 任务租约 **720**。
+超时层级（秒，2026-12-20 起整链翻倍）：HTTP/transport **900** < 段级 LLM call **960** < worker step **1080** < 任务租约 **1440**。
 
 ### 20.2 接口命名：build_runtime_segment_context 是新建，不是改造现有
 
