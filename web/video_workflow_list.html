@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <title data-i18n="page_title">视频工作流列表</title>
+  <title data-i18n="page_title">视频画布列表</title>
   <link rel="icon" href="__BRANDING_FAVICON_URL__" type="image/vnd.microsoft.icon"/>
   <!-- i18n 支持 -->
   <script src="/i18n/i18n-core.js?v=__VERSION__"></script>
@@ -27,11 +27,11 @@
           <img src="__BRANDING_LOGO_URL__" alt="Logo">
           <span class="brand-title" data-i18n="brand_title">__BRANDING_SITE_NAME__ AI短剧制作平台</span>
         </a>
-        <h1 class="page-title" data-i18n="page_title">视频工作流</h1>
+        <h1 class="page-title" data-i18n="page_title">视频画布</h1>
         <nav class="breadcrumb">
           <a href="/" data-i18n="breadcrumb_home">首页</a>
           <span class="breadcrumb-separator">/</span>
-          <span class="breadcrumb-current" data-i18n="breadcrumb_current">视频工作流</span>
+          <span class="breadcrumb-current" data-i18n="breadcrumb_current">视频画布</span>
         </nav>
       </div>
       <button class="btn" onclick="openCreateModal()" data-i18n="create_workflow">
@@ -39,7 +39,7 @@
           <line x1="12" y1="5" x2="12" y2="19"></line>
           <line x1="5" y1="12" x2="19" y2="12"></line>
         </svg>
-        新建工作流
+        新建画布
       </button>
     </div>
 
@@ -57,7 +57,7 @@
 
     <div class="toolbar">
       <div class="search-box">
-        <input type="text" class="search-input" id="searchInput" data-i18n="search_placeholder:placeholder" placeholder="搜索工作流名称..." onkeyup="handleSearch(event)">
+        <input type="text" class="search-input" id="searchInput" data-i18n="search_placeholder:placeholder" placeholder="搜索画布名称..." onkeyup="handleSearch(event)">
         <select class="filter-select" id="statusFilter" onchange="loadWorkflows()">
           <option value="" data-i18n="status_all">全部状态</option>
           <option value="1" data-i18n="status_enabled">已启用</option>
@@ -68,7 +68,7 @@
     </div>
 
     <section id="workflowOwnerScope" class="owner-scope" hidden>
-      <div class="owner-scope-tabs" role="tablist" data-i18n="owner_scope_label:aria-label" aria-label="工作流范围">
+      <div class="owner-scope-tabs" role="tablist" data-i18n="owner_scope_label:aria-label" aria-label="画布范围">
         <button type="button" class="owner-scope-btn is-active" data-scope="mine" data-i18n="scope_workflow_mine">只看自己</button>
         <button type="button" class="owner-scope-btn" data-scope="all" data-i18n="scope_workflow_all">查看全部</button>
         <button type="button" class="owner-scope-btn" data-scope="user" data-i18n="scope_workflow_user">查看指定用户</button>
@@ -97,13 +97,13 @@
   <!-- Create/Edit Modal -->
   <div class="modal-overlay" id="createModal">
     <div class="modal">
-      <h2 class="modal-title" id="modalTitle" data-i18n="create_modal_title">新建工作流</h2>
+      <h2 class="modal-title" id="modalTitle" data-i18n="create_modal_title">新建画布</h2>
       <form id="workflowForm" onsubmit="handleSubmit(event)">
         <input type="hidden" id="workflowId">
         <div class="modal-two-column">
           <div class="modal-left-column">
             <div class="form-group">
-              <label class="form-label" data-i18n="workflow_name_label">工作流名称 *</label>
+              <label class="form-label" data-i18n="workflow_name_label">画布名称 *</label>
               <input type="text" class="form-input" id="workflowName" required>
             </div>
             <div class="form-group">
@@ -157,7 +157,7 @@
           </div>
           <div class="modal-right-column">
             <div class="form-group">
-              <label class="form-label" data-i18n="workflow_ratio_label">工作流比例 *</label>
+              <label class="form-label" data-i18n="workflow_ratio_label">画布比例 *</label>
               <div style="display: flex; flex-direction: column; gap: 12px;">
                 <!-- 16:9 横屏 -->
                 <label class="ratio-option">
@@ -183,7 +183,7 @@
         </div>
         <div class="modal-actions">
           <button type="button" class="btn btn-secondary" onclick="closeModal()" data-i18n="cancel_btn">取消</button>
-          <button type="button" class="btn btn-secondary btn-sm" onclick="handleSubmit(event)" data-i18n="create_only_btn">仅创建工作流</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="handleSubmit(event)" data-i18n="create_only_btn">仅创建画布</button>
           <button type="button" class="btn" onclick="handleSubmitAndGoScript(event)" data-i18n="create_and_script_btn">创建并生成剧本</button>
         </div>
       </form>
@@ -218,7 +218,7 @@
   <div class="modal-overlay" id="deleteModal">
     <div class="modal">
       <h2 class="modal-title" data-i18n="delete_confirm_title">确认删除</h2>
-      <p style="color: var(--muted); margin-bottom: 24px;" data-i18n="delete_confirm_desc">确定要删除这个工作流吗？此操作不可撤销。</p>
+      <p style="color: var(--muted); margin-bottom: 24px;" data-i18n="delete_confirm_desc">确定要删除这个画布吗？此操作不可撤销。</p>
       <input type="hidden" id="deleteWorkflowId">
       <div class="modal-actions">
         <button type="button" class="btn btn-secondary" onclick="closeDeleteModal()" data-i18n="cancel_btn">取消</button>

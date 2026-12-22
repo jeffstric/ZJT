@@ -153,7 +153,9 @@ get-or-create 命中已有故事板时**不改** title。历史空 title 不自�
 
 `web/storyboard.html` 左上角 `.header-logo` 使用 `data-route="storyboard-list"` 接入现有路由事件代理，点击后跳转 `/storyboard-list`，返回故事板列表页。
 
-头部「画布」按钮（`data-route="canvas"`）：已关联画布（`state.workflowId`）直接跳 `/video-workflow?id=...`；未关联时调用 `POST /api/storyboard/{id}/to-workflow` 把当前故事板内容转换为工作流画布后跳转（仅首次创建，见 `docs/storyboard/storyboard_workflow_conversion.md`）。工作流画布顶栏另有「转故事板」按钮，走 `POST /api/storyboard/from-workflow` 反向增量同步。
+头部页签为「剧本策划 / 画布 / 故事板」，当前页签的文案键为 `btn_editor_mode`。
+
+头部「画布」按钮（`data-route="canvas"`）：已关联画布（`state.workflowId`）直接跳 `/video-workflow?id=...`；未关联时调用 `POST /api/storyboard/{id}/to-workflow` 把当前故事板内容转换为画布后跳转（仅首次创建，见 `docs/storyboard/storyboard_workflow_conversion.md`）。画布顶栏另有「转故事板」按钮，走 `POST /api/storyboard/from-workflow` 反向增量同步。
 
 ### 空故事板生成分镜
 
@@ -163,7 +165,7 @@ get-or-create 命中已有故事板时**不改** title。历史空 title 不自�
 - 取消：关闭弹框，保留空故事板，用户仍可手动添加分镜。
 - 确认：调用 `POST /api/storyboard/{storyboard_id}/generate-from-script`，由后端一次性完成剧本解析和数据落库。
 
-弹框中可配置以下剧本拆分参数（与视频工作流的剧本节点保持一致，选项会持久化到 UI 配置，刷新后保留）：
+弹框中可配置以下剧本拆分参数（与视频画布的剧本节点保持一致，选项会持久化到 UI 配置，刷新后保留）：
 
 | 参数 | 控件 | 默认值 | 说明 |
 |------|------|--------|------|
@@ -173,7 +175,7 @@ get-or-create 命中已有故事板时**不改** title。历史空 title 不自�
 | `no_bg_music` | 不生成背景音乐 开关 | 开 | 所有分镜的 background_music 置空，方便后期调音 |
 | `split_multi_dialogue` | 拆分多人对话镜头 开关 | 关 | 多人对话镜头按对话顺序拆成多个单人镜头，遵守 180 度轴线原则 |
 
-> 这些参数在 `web/js/storyboard/state.js`（`maxGroupDuration`/`forceMediumShot`/`noBgMusic`/`splitMultiDialogue`）中维护，由 `events.js` 的 `generate-from-script-confirm` 读取后透传给后端。两套入口（视频工作流剧本节点 / 故事板详情页弹框）共用同一个 `parse_script_to_shots` 后端逻辑。
+> 这些参数在 `web/js/storyboard/state.js`（`maxGroupDuration`/`forceMediumShot`/`noBgMusic`/`splitMultiDialogue`）中维护，由 `events.js` 的 `generate-from-script-confirm` 读取后透传给后端。两套入口（视频画布剧本节点 / 故事板详情页弹框）共用同一个 `parse_script_to_shots` 后端逻辑。
 
 前端 state（`state.js`）：`maxGroupDuration`/`forceMediumShot`/`noBgMusic`/`splitMultiDialogue`，通过 `serializeUiConfig`/`restoreUiConfig` 持久化（含取值合法性校验）。弹框渲染见 `render.js` 的 `renderScriptSplitOptions`，事件处理见 `events.js` 的 `generate-from-script-confirm` 与 `toggle-force-medium-shot` 等 action。
 
@@ -182,7 +184,7 @@ get-or-create 命中已有故事板时**不改** title。历史空 title 不自�
 1. 后端校验故事板归属和编辑权限。
 2. 如果故事板已存在分镜，返回 `409`，防止重复生成。
 3. 根据 `storyboard.script_id` 或 `world_id + episode_number` 解析出剧本。
-4. 调用 `llm.script_parser.parse_script_to_shots()`，复用视频工作流的剧本拆分核心逻辑。
+4. 调用 `llm.script_parser.parse_script_to_shots()`，复用视频画布的剧本拆分核心逻辑。
 5. 将解析出的 `shot_groups[].shots[]` 转换为 `storyboard_scene`，将 `shot.dialogue[]` 转换为 `storyboard_dialogue`。
 6. 使用 `StoryboardModel.create_scenes()` 在一个事务中写入所有分镜和对话，并更新 `storyboard.total_duration`。
 

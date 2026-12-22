@@ -1,5 +1,5 @@
 """
-工作流列表页面 E2E 测试。
+画布列表页面 E2E 测试。
 覆盖列表加载、卡片展示、搜索筛选、增删改查交互、页面跳转等场景。
 """
 import time
@@ -12,30 +12,30 @@ import pytest
 
 @pytest.mark.workflow_list
 class TestWorkflowListP0:
-    """工作流列表页面 P0 核心测试"""
+    """画布列表页面 P0 核心测试"""
 
     def test_workflow_list_page_loads(self, workflow_list_page):
-        """list_001 - 工作流列表页正常加载，页面包含工作流卡片网格"""
+        """list_001 - 画布列表页正常加载，页面包含画布卡片网格"""
         workflow_list_page.navigate()
         workflow_list_page.wait_for_load()
-        assert workflow_list_page.is_loaded(), "工作流列表页未能正常加载"
+        assert workflow_list_page.is_loaded(), "画布列表页未能正常加载"
 
-        # 等待工作流容器渲染完成（loading 消失后出现 .workflow-grid 或 .empty-state）
+        # 等待画布容器渲染完成（loading 消失后出现 .workflow-grid 或 .empty-state）
         workflow_list_page.page.wait_for_selector(
             ".workflow-grid, .empty-state", timeout=10000
         )
 
-        # 页面中应存在工作流容器
+        # 页面中应存在画布容器
         container = workflow_list_page.page.query_selector("#workflowContainer")
         assert container is not None, "页面缺少 #workflowContainer 容器"
 
-        # 验证有工作流卡片或空状态提示
+        # 验证有画布卡片或空状态提示
         cards = workflow_list_page.page.query_selector_all(".workflow-card")
         empty = workflow_list_page.page.query_selector(".empty-state")
-        assert cards or empty, "页面既无工作流卡片也无空状态提示"
+        assert cards or empty, "页面既无画布卡片也无空状态提示"
 
     def test_workflow_card_display(self, workflow_list_page, test_workflow):
-        """list_002 - 工作流卡片展示名称、状态、编辑和删除按钮"""
+        """list_002 - 画布卡片展示名称、状态、编辑和删除按钮"""
         workflow_list_page.navigate()
         workflow_list_page.wait_for_load()
 
@@ -57,14 +57,14 @@ class TestWorkflowListP0:
             return { count: cards.length, items };
         }""")
 
-        assert card_info["count"] > 0, "页面未渲染出任何工作流卡片"
+        assert card_info["count"] > 0, "页面未渲染出任何画布卡片"
 
-        # 验证存在包含测试工作流名称的卡片
+        # 验证存在包含测试画布名称的卡片
         test_wf_name = test_workflow["data"].get("data", test_workflow["data"]).get(
-            "name", "E2E测试工作流"
+            "name", "E2E测试画布"
         )
         found = any(test_wf_name in item["name"] for item in card_info["items"])
-        assert found, f"未找到包含 '{test_wf_name}' 的工作流卡片"
+        assert found, f"未找到包含 '{test_wf_name}' 的画布卡片"
 
         # 验证每张卡片都有编辑和删除按钮
         for item in card_info["items"]:
@@ -72,22 +72,22 @@ class TestWorkflowListP0:
             assert item["hasDelete"], f"卡片 '{item['name']}' 缺少删除按钮"
 
     def test_create_workflow_from_list(self, workflow_list_page, page, api_client):
-        """list_006 - 从列表页新建工作流：点击新建按钮 -> 填写表单 -> 保存 -> 验证卡片出现"""
+        """list_006 - 从列表页新建画布：点击新建按钮 -> 填写表单 -> 保存 -> 验证卡片出现"""
         workflow_list_page.navigate()
         workflow_list_page.wait_for_load()
 
         # 等待页面加载完成
         page.wait_for_selector(".workflow-grid, .empty-state", timeout=10000)
 
-        # 点击新建工作流按钮
-        create_btn = page.query_selector("button:has-text('新建工作流')")
-        assert create_btn is not None, "未找到新建工作流按钮"
+        # 点击新建画布按钮
+        create_btn = page.query_selector("button:has-text('新建画布')")
+        assert create_btn is not None, "未找到新建画布按钮"
         create_btn.click()
 
         # 等待模态框打开
         page.wait_for_selector("#createModal.active", timeout=5000)
 
-        # 填写工作流名称
+        # 填写画布名称
         name_input = page.query_selector("#workflowName")
         assert name_input is not None, "模态框中未找到名称输入框"
         test_name = f"E2E新建测试_{int(time.time())}"
@@ -100,7 +100,7 @@ class TestWorkflowListP0:
         if ratio_input:
             ratio_input.check()
 
-        # 点击"仅创建工作流"按钮（第2个 button，class="btn btn-secondary btn-sm"）
+        # 点击"仅创建画布"按钮（第2个 button，class="btn btn-secondary btn-sm"）
         submit_btn = page.query_selector(
             "#workflowForm .modal-actions button:nth-child(2)"
         )
@@ -116,13 +116,13 @@ class TestWorkflowListP0:
         # 等待列表刷新，查找新创建的卡片
         page.wait_for_selector(".workflow-card", timeout=10000)
 
-        # 验证新工作流卡片出现
+        # 验证新画布卡片出现
         card_names = page.evaluate("""() => {
             return Array.from(document.querySelectorAll('.workflow-name'))
                 .map(el => el.textContent.trim());
         }""")
         assert test_name in card_names, (
-            f"新建的工作流 '{test_name}' 未出现在列表中，当前卡片: {card_names}"
+            f"新建的画布 '{test_name}' 未出现在列表中，当前卡片: {card_names}"
         )
 
         # 清理：通过 API 删除
@@ -138,10 +138,10 @@ class TestWorkflowListP0:
     def test_edit_workflow_from_list(
         self, workflow_list_page, page, api_client, test_workflow
     ):
-        """list_007 - 从列表页编辑工作流：点击编辑 -> 修改名称 -> 保存 -> 验证更新"""
+        """list_007 - 从列表页编辑画布：点击编辑 -> 修改名称 -> 保存 -> 验证更新"""
         wf_data = test_workflow["data"].get("data", test_workflow["data"])
         wf_id = test_workflow["id"]
-        original_name = wf_data.get("name", "E2E测试工作流")
+        original_name = wf_data.get("name", "E2E测试画布")
 
         workflow_list_page.navigate()
         workflow_list_page.wait_for_load()
@@ -164,7 +164,7 @@ class TestWorkflowListP0:
             }}
             return false;
         }}""")
-        assert edit_btn, f"未找到工作流 '{original_name}' 的编辑按钮"
+        assert edit_btn, f"未找到画布 '{original_name}' 的编辑按钮"
 
         # 等待模态框打开
         page.wait_for_selector("#createModal.active", timeout=5000)
@@ -175,7 +175,7 @@ class TestWorkflowListP0:
         name_input.fill("")
         name_input.fill(new_name)
 
-        # 点击保存按钮（仅创建工作流按钮，编辑模式下也是同一个）
+        # 点击保存按钮（仅创建画布按钮，编辑模式下也是同一个）
         submit_btn = page.query_selector(
             "#workflowForm .modal-actions button:nth-child(2)"
         )
@@ -197,7 +197,7 @@ class TestWorkflowListP0:
                 .map(el => el.textContent.trim());
         }""")
         assert new_name in card_names, (
-            f"编辑后的工作流 '{new_name}' 未出现在列表中，当前卡片: {card_names}"
+            f"编辑后的画布 '{new_name}' 未出现在列表中，当前卡片: {card_names}"
         )
 
         # 清理：恢复原名
@@ -207,14 +207,14 @@ class TestWorkflowListP0:
         )
 
     def test_delete_workflow_from_list(self, workflow_list_page, page, api_client):
-        """list_008 - 从列表页删除工作流：点击删除 -> 确认 -> 验证从列表移除"""
-        # 先通过 API 创建一个待删除的工作流
+        """list_008 - 从列表页删除画布：点击删除 -> 确认 -> 验证从列表移除"""
+        # 先通过 API 创建一个待删除的画布
         del_name = f"E2E待删除_{int(time.time())}"
         resp = api_client.post(
             "/api/video-workflow/create",
-            json={"name": del_name, "description": "将被删除的测试工作流"},
+            json={"name": del_name, "description": "将被删除的测试画布"},
         )
-        assert resp.status_code in (200, 201), f"创建待删除工作流失败: {resp.text}"
+        assert resp.status_code in (200, 201), f"创建待删除画布失败: {resp.text}"
         resp_data = resp.json()
         del_id = resp_data.get("id") or resp_data.get("data", {}).get("id")
         assert del_id, f"创建响应中未找到 ID: {resp_data}"
@@ -242,7 +242,7 @@ class TestWorkflowListP0:
                 }}
                 return false;
             }}""")
-            assert clicked, f"未找到工作流 '{del_name}' 的删除按钮"
+            assert clicked, f"未找到画布 '{del_name}' 的删除按钮"
 
             # 等待删除确认模态框出现
             page.wait_for_selector("#deleteModal.active", timeout=5000)
@@ -261,13 +261,13 @@ class TestWorkflowListP0:
             # 等待列表刷新
             page.wait_for_timeout(2000)
 
-            # 验证该工作流已不在列表中
+            # 验证该画布已不在列表中
             card_names = page.evaluate("""() => {
                 return Array.from(document.querySelectorAll('.workflow-name'))
                     .map(el => el.textContent.trim());
             }""")
             assert del_name not in card_names, (
-                f"已删除的工作流 '{del_name}' 仍在列表中"
+                f"已删除的画布 '{del_name}' 仍在列表中"
             )
         finally:
             # 确保清理
@@ -279,10 +279,10 @@ class TestWorkflowListP0:
     def test_click_card_enters_editor(
         self, workflow_list_page, page, test_workflow
     ):
-        """list_009 - 点击工作流卡片主体，验证跳转到 /video-workflow?id= 编辑器页面"""
+        """list_009 - 点击画布卡片主体，验证跳转到 /video-workflow?id= 编辑器页面"""
         wf_data = test_workflow["data"].get("data", test_workflow["data"])
         wf_id = test_workflow["id"]
-        wf_name = wf_data.get("name", "E2E测试工作流")
+        wf_name = wf_data.get("name", "E2E测试画布")
 
         workflow_list_page.navigate()
         workflow_list_page.wait_for_load()
@@ -292,7 +292,7 @@ class TestWorkflowListP0:
 
         # 使用 Playwright 原生点击触发 onclick="enterWorkflow(id)"
         card = page.locator(f".workflow-card:has(.workflow-name:has-text('{wf_name}'))").first
-        assert card.count() > 0, f"未找到工作流 '{wf_name}' 的卡片"
+        assert card.count() > 0, f"未找到画布 '{wf_name}' 的卡片"
         card.click()
 
         # 等待页面跳转
@@ -301,11 +301,11 @@ class TestWorkflowListP0:
         except Exception:
             pytest.skip(f"点击卡片后未跳转到编辑器，可能页面结构变化")
 
-        # 验证 URL 包含工作流 ID
+        # 验证 URL 包含画布 ID
         current_url = page.url
         assert "/video-workflow" in current_url, f"未跳转到编辑器页面: {current_url}"
         assert f"id={wf_id}" in current_url, (
-            f"URL 中未包含工作流 ID {wf_id}: {current_url}"
+            f"URL 中未包含画布 ID {wf_id}: {current_url}"
         )
 
 
@@ -314,12 +314,12 @@ class TestWorkflowListP0:
 
 @pytest.mark.workflow_list
 class TestWorkflowListP1:
-    """工作流列表页面 P1 测试"""
+    """画布列表页面 P1 测试"""
 
     def test_search_workflows(self, workflow_list_page, page, test_workflow):
         """list_003 - 搜索框输入关键词，验证列表过滤结果"""
         wf_data = test_workflow["data"].get("data", test_workflow["data"])
-        wf_name = wf_data.get("name", "E2E测试工作流")
+        wf_name = wf_data.get("name", "E2E测试画布")
 
         workflow_list_page.navigate()
         workflow_list_page.wait_for_load()
@@ -331,7 +331,7 @@ class TestWorkflowListP1:
         search_input = page.query_selector("#searchInput")
         assert search_input is not None, "未找到搜索输入框"
 
-        # 使用工作流名称的前几个字符作为搜索关键词
+        # 使用画布名称的前几个字符作为搜索关键词
         keyword = wf_name[:6]
         search_input.fill(keyword)
 
@@ -411,8 +411,8 @@ class TestWorkflowListP1:
         page.wait_for_selector(".workflow-grid, .empty-state", timeout=10000)
 
         # 点击新建按钮
-        create_btn = page.query_selector("button:has-text('新建工作流')")
-        assert create_btn is not None, "未找到新建工作流按钮"
+        create_btn = page.query_selector("button:has-text('新建画布')")
+        assert create_btn is not None, "未找到新建画布按钮"
         create_btn.click()
 
         # 等待模态框打开
@@ -423,7 +423,7 @@ class TestWorkflowListP1:
         assert name_input is not None, "未找到名称输入框"
         name_input.fill("")
 
-        # 点击提交按钮（"仅创建工作流"）
+        # 点击提交按钮（"仅创建画布"）
         submit_btn = page.query_selector(
             "#workflowForm .modal-actions button:nth-child(2)"
         )

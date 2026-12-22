@@ -17,7 +17,7 @@
           "action": "访问不存在的工作流",
           "operation": "navigate",
           "target_url": "/video-workflow?id=99999",
-          "expected_result": "显示错误提示「工作流不存在」或跳转到列表页",
+          "expected_result": "显示错误提示「画布不存在」或跳转到列表页",
           "pass": false,
           "remark": "",
           "is_processed": false
@@ -155,7 +155,7 @@
           "step": 1,
           "action": "打开新建模态框",
           "operation": "click",
-          "selector": "button:has-text('新建工作流')",
+          "selector": "button:has-text('新建画布')",
           "expected_result": "模态框可见",
           "pass": false,
           "remark": "",

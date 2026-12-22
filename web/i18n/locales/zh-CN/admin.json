@@ -32,7 +32,7 @@
   "total_users": "用户总数",
   "active_users_quota": "激活用户 / 上限",
   "active_users_quota_warning": "激活用户数已达到当前版本上限，请及时购买商业版本，或通过禁用用户的方式降低激活用户数。",
-  "active_workflows_3d": "3天活跃工作流",
+  "active_workflows_3d": "3天活跃画布",
   "monthly_active_users": "月活跃用户",
   "query_this_month": "查询本月",
   "querying": "查询中...",
