@@ -17,7 +17,7 @@
           "action": "访问不存在的工作流",
           "operation": "navigate",
           "target_url": "/video-workflow?id=99999",
-          "expected_result": "显示错误提示「工作流不存在」或跳转到列表页",
+          "expected_result": "显示错误提示「画布不存在」或跳转到列表页",
           "pass": false,
           "remark": "",
           "is_processed": false

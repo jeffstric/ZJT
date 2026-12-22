@@ -98,9 +98,9 @@ class ModuleAgentTaskCreateRequest(BaseModel):
             has_json = bool((self.workflow_json or "").strip())
             has_path = bool((self.workflow_path or "").strip())
             if not has_json and not has_path:
-                raise ValueError("本地 ComfyUI 需要上传画布 API JSON 或提供文件路径")
+                raise ValueError("本地 ComfyUI 需要上传工作流 API JSON 或提供文件路径")
             if has_json and has_path:
-                raise ValueError("画布 JSON 与路径只能提供其中一项")
+                raise ValueError("工作流 JSON 与路径只能提供其中一项")
         elif len(requirement) < 10:
             raise ValueError("需求描述至少 10 个字符")
         self.requirement = requirement
