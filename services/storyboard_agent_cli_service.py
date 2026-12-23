@@ -1219,7 +1219,7 @@ class StoryboardAgentCliService:
         auth_token: str = "",
         enabled_by_plate: bool = True,
     ) -> Dict[str, Any]:
-        """叠加场景宽幅环境参考图（21:9 照片扩写，非真 360°），就地改 reference_items。
+        """叠加场景宽幅环境参考图（21:9 球面展开全景风格），就地改 reference_items。
 
         与顶视图不同：宽幅图**不替换**默认照片或顶视图，而是追加在顶视图项之后、
         角色/道具之前（只补陈设、材质、色调，布局仍归机位截图与入画清单管）。

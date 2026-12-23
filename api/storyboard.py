@@ -6123,7 +6123,7 @@ async def ensure_location_scene_wide(
     auth_token: Optional[str] = Header(None, alias="Authorization"),
     user_id: Optional[int] = Header(None, alias="X-User-Id"),
 ):
-    """场景宽幅环境参考图 ensure（21:9 照片扩写，非真 360°；生图前兜底）。
+    """场景宽幅环境参考图 ensure（21:9 球面展开全景风格；生图前兜底）。
 
     幂等三态：
     - ``ready``：已有可用宽幅图（源照片未变），直接返回 url；

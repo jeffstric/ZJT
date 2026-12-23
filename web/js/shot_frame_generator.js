@@ -27,9 +27,10 @@ const SCENE_WIDE_SOURCE_VALUE = 'scene_photo_wide';
 // 与后端 config/constant.py 的 IMAGE_EDIT_MAX_REFERENCE_IMAGES 一致：/api/image-edit 硬截 10 张
 const IMAGE_EDIT_SERVER_MAX_REFS = 10;
 const SCENE_WIDE_FALLBACK_USAGE_NOTE = (
-  '场景宽幅环境参考图使用说明：该图由场景默认照片向左右延展得到，只覆盖照片朝向附近，' +
-  '不是360°全景图，也不代表本镜视角。只参考其中的陈设、材质与色调；本镜构图、人物站位、' +
-  '物体是否入画仍以3D机位、构图指令和入画清单为准，不要把宽幅图两端的内容全部画进本镜。'
+  '场景宽幅环境参考图使用说明：该图是球面展开（等距圆柱投影）风格的场景全景图，' +
+  '画面里梁架、墙面、地面的弯曲属于全景投影变形，严禁照抄这种弯曲透视，也不代表本镜机位视角。' +
+  '只参考其中的陈设样式、材质与色调；本镜透视、构图、人物站位、物体是否入画仍以3D机位、' +
+  '构图指令和入画清单为准，不要把全景图四周的内容全部画进本镜，与3D空间冲突时以3D空间为准。'
 );
 
 function _shotSceneWideImageKey(url) {

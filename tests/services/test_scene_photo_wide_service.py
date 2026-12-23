@@ -58,13 +58,31 @@ def test_record_and_find_freshness():
     entry = _entry()
     assert entry["source"] == StoryboardAutoGenerateConstants.SCENE_WIDE_SOURCE
     assert entry["ratio"] == "21:9"
+    assert entry["style_version"] == StoryboardAutoGenerateConstants.SCENE_WIDE_STYLE_VERSION
     assert find_scene_photo_wide([entry], _PHOTO) == entry
     # 默认照片换了 → 旧宽幅图作废
     assert find_scene_photo_wide([entry], "/upload/location/pic/new.png") is None
+    # 旧版直线扩写条目（无 style_version）→ 自动判失效，下次触发按新画法重做
+    legacy = {"url": "/upload/old_wide.png", "source": "scene_photo_wide", "source_photo_url": _PHOTO}
+    assert find_scene_photo_wide([legacy], _PHOTO) is None
     # 兼容 text 列 JSON 字符串；坏 JSON / 非列表容错
     assert find_scene_photo_wide('["x", ' + json.dumps(entry) + "]", _PHOTO) == entry
     assert find_scene_photo_wide("not-json", _PHOTO) is None
     assert find_scene_photo_wide(None, _PHOTO) is None
+
+
+def test_wide_prompt_and_usage_note_match_equirectangular_no_people():
+    prompt = StoryboardAutoGenerateConstants.SCENE_WIDE_PROMPT
+    # 画布全景同款 equirectangular 技术后缀 + 中英文硬性禁人
+    assert "equirectangular panorama" in prompt
+    assert "spherical projection" in prompt
+    assert "seamless horizontal wrap" in prompt
+    assert "禁止出现任何人物" in prompt
+    assert "no people" in prompt
+    # 使用说明不得再残留「不是360°全景图」等与球面全景自相矛盾的字样
+    assert "等距圆柱投影" in SCENE_WIDE_USAGE_NOTE
+    assert "弯曲" in SCENE_WIDE_USAGE_NOTE
+    assert "不是360°全景图" not in SCENE_WIDE_USAGE_NOTE
 
 
 def test_merge_replaces_only_own_source():

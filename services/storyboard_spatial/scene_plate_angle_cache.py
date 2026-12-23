@@ -273,7 +273,7 @@ def merge_scene_photo_topview(
     )
 
 
-# ============ 场景宽幅环境图条目（照片向左右扩写，非真 360°） ============
+# ============ 场景宽幅环境图条目（球面展开全景风格，按 style_version 换代失效） ============
 
 
 def scene_photo_wide_record(
@@ -283,7 +283,7 @@ def scene_photo_wide_record(
     ratio: str = "",
     generated_at: str = "",
 ) -> Dict[str, Any]:
-    """场景宽幅环境图条目；source_photo_url 是与默认照片一致的保鲜键。"""
+    """场景宽幅环境图条目；source_photo_url 是默认照片保鲜键，style_version 管画法换代。"""
     return {
         "url": str(url or "").strip(),
         "label": StoryboardAutoGenerateConstants.SCENE_WIDE_LABEL,
@@ -291,6 +291,7 @@ def scene_photo_wide_record(
         "source": StoryboardAutoGenerateConstants.SCENE_WIDE_SOURCE,
         "source_photo_url": str(source_photo_url or "").strip(),
         "generated_at": str(generated_at or ""),
+        "style_version": StoryboardAutoGenerateConstants.SCENE_WIDE_STYLE_VERSION,
     }
 
 
@@ -298,7 +299,7 @@ def find_scene_photo_wide(
     reference_images: Any,
     source_photo_url: str,
 ) -> Optional[Dict[str, Any]]:
-    """查当前可用的宽幅环境图；没有或源照片已变返回 None。"""
+    """查当前可用的宽幅环境图；没有、源照片已变或 style_version 过期返回 None。"""
     items = reference_images
     if isinstance(items, str):
         try:
@@ -314,6 +315,8 @@ def find_scene_photo_wide(
         if str(item.get("source") or "") != StoryboardAutoGenerateConstants.SCENE_WIDE_SOURCE:
             continue
         if not str(item.get("url") or "").strip():
+            continue
+        if item.get("style_version") != StoryboardAutoGenerateConstants.SCENE_WIDE_STYLE_VERSION:
             continue
         if wanted and str(item.get("source_photo_url") or "").strip() != wanted:
             continue

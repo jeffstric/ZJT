@@ -907,7 +907,7 @@ def build_scene_photo_topview_item(
     }
 
 
-# 场景宽幅环境参考图（默认照片向左右扩写为 21:9，不是真 360°）：叠加在顶视图之后，
+# 场景宽幅环境参考图（21:9 球面展开 equirectangular 风格）：叠加在顶视图之后，
 # 只补陈设/材质/色调。source_type 独立，不与 location 或顶视图混用。
 SCENE_WIDE_SOURCE_TYPE = StoryboardAutoGenerateConstants.SCENE_WIDE_SOURCE
 SCENE_WIDE_LEGEND_TYPE = "场景宽幅环境图"
