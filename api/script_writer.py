@@ -73,6 +73,7 @@ from services.storyboard_spatial import (
 )
 from services.storyboard_spatial.env_glbs import normalize_env_glb_url
 from llm.llm_client_factory import get_available_models, get_llm_client
+from script_writer_core.world_package import has_full_world_snapshot, restore_full_world
 
 # ==================== 加载 API 配置 ====================
 def _load_api_config():
@@ -3358,7 +3359,28 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
 
         user_id = int(auth_user_id)
         world_id = int(submit_request.world_id)
-        
+
+        if has_full_world_snapshot(file_manager.base_dir, str(user_id), str(world_id)):
+            try:
+                full_result = await asyncio.to_thread(
+                    restore_full_world, file_manager.base_dir, str(user_id), str(world_id),
+                )
+            except ValueError as e:
+                return JSONResponse(
+                    status_code=409,
+                    content={'success': False, 'error': str(e)},
+                )
+            return JSONResponse({
+                'success': True,
+                'total': full_result['total'],
+                'skipped': 0,
+                'details': full_result,
+                'message': (
+                    f"完整世界恢复成功：{full_result['total']} 条记录，"
+                    f"{full_result['assets']} 个媒体资产"
+                ),
+            })
+
         from model.world import WorldModel
         from model.character import CharacterModel
         from model.location import LocationModel
@@ -7199,9 +7221,10 @@ async def delete_skill(
 async def export_world(
     request: Request,
     user_id: str = QueryParam(...),
-    world_id: str = QueryParam(...)
+    world_id: str = QueryParam(...),
+    include_history: bool = QueryParam(False),
 ):
-    """导出世界完整数据（含图片）为 zip 包，上传到图床后返回下载链接"""
+    """导出世界完整数据为 v3 流式快照包，include_history 控制任务与聊天历史"""
     # 属主断言：user_id 必须与登录身份一致，且对该世界有 VIEW 权限（防跨用户越权导出）
     auth_uid = get_auth_user_id(request)
     if auth_uid is not None and str(auth_uid) != str(user_id):
@@ -7217,7 +7240,10 @@ async def export_world(
 
     zip_path = None
     try:
-        zip_path = await asyncio.to_thread(file_manager.export_world, user_id, world_id)
+        zip_path = await asyncio.to_thread(
+            file_manager.export_world_full, user_id, world_id,
+            include_history=include_history,
+        )
         filename = os.path.basename(zip_path)
         storage = get_file_storage(get_config())
         storage_key = storage.generate_key_with_datetime(filename)

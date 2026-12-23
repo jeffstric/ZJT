@@ -24,8 +24,14 @@ from config.constant import (
     CHARACTER_IMAGE_HISTORY_MAX_ENTRIES,
     WORLD_IMPORT_MAX_TOTAL_UNCOMPRESSED_BYTES,
     WORLD_IMPORT_MAX_ENTRY_UNCOMPRESSED_BYTES,
+    WORLD_FULL_SNAPSHOT_FILENAME,
+    WORLD_FULL_ASSET_METADATA_FILENAME,
+    WORLD_FULL_EXPORT_VERSION,
 )
 from utils.project_path import get_project_root
+from script_writer_core.world_package.streaming import export_full_world_streaming as export_full_world
+from script_writer_core.world_package.importer import restore_legacy_media, stage_full_world
+from script_writer_core.world_package.streaming_import import get_full_world_zip_version, stage_full_world_v3
 
 logger = logging.getLogger(__name__)
 
@@ -1606,6 +1612,9 @@ class FileManager:
         logger.info(f"世界导出完成: {zip_path} (图片 {len(collected_images)} 张, 音频 {len(collected_audios)} 个)")
         return str(zip_path)
 
+    def export_world_full(self, user_id: str, world_id: str, include_history: bool = False) -> str:
+        return export_full_world(self, user_id, world_id, self.export_world, include_history=include_history)
+
     def export_world_docx(self, user_id: str, world_id: str) -> str:
         """
         将世界完整数据（大纲/剧本/角色/场景/道具 + 图片）生成为 Word 文档
@@ -1990,6 +1999,28 @@ class FileManager:
                     (base_path / "script_problem.json").write_text(content, encoding='utf-8')
                 except Exception as e:
                     result["errors"].append(f"导入 script_problem.json 失败: {e}")
+            # 5. 全量快照与资产进入暂存区，点击「提交」时统一恢复数据库引用
+            full_version = get_full_world_zip_version(zipf)
+            if full_version is not None:
+                try:
+                    if full_version == WORLD_FULL_EXPORT_VERSION:
+                        result["full_assets"] = stage_full_world_v3(zipf, base_path)
+                        full_assets = json.loads(zipf.read(WORLD_FULL_ASSET_METADATA_FILENAME).decode('utf-8'))
+                    else:
+                        result["full_assets"] = stage_full_world(zipf, base_path)
+                        snapshot = json.loads(zipf.read(WORLD_FULL_SNAPSHOT_FILENAME).decode('utf-8'))
+                        full_assets = snapshot['assets']
+                    legacy_counts = restore_legacy_media(
+                        zipf, full_assets, image_mapping, audio_mapping,
+                        upload_base, self._safe_zip_entry_file,
+                    )
+                    result["images"] += legacy_counts["images"]
+                    result["audios"] += legacy_counts["audios"]
+                    result["full_world"] = True
+                    result["full_world_version"] = full_version
+                except Exception as e:
+                    result["full_world"] = False
+                    result["errors"].append(f"导入全量世界快照失败: {e}")
 
         logger.info(f"世界导入完成: {result}")
         return result

@@ -759,6 +759,19 @@ WORLD_IMPORT_MAX_TOTAL_UNCOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024   # 2 GB
 # 单个 entry 声明的未压缩大小上限
 WORLD_IMPORT_MAX_ENTRY_UNCOMPRESSED_BYTES = 512 * 1024 * 1024        # 512 MB
 
+# ===== 世界包 v2：全量逻辑快照与包内资产 =====
+WORLD_FULL_EXPORT_FORMAT = "world-full-export"
+WORLD_FULL_EXPORT_VERSION = 3
+WORLD_FULL_EXPORT_LEGACY_VERSION = 2
+WORLD_FULL_SNAPSHOT_FILENAME = "world_full.json"
+WORLD_FULL_MANIFEST_FILENAME = "manifest.json"
+WORLD_FULL_SNAPSHOT_DIR_NAME = "snapshot"
+WORLD_FULL_ASSET_METADATA_FILENAME = "assets.json"
+WORLD_FULL_V3_MARKER_FILENAME = "world_full_v3.json"
+WORLD_FULL_DB_BATCH_SIZE = 1000
+WORLD_FULL_ASSET_DIR_NAME = "full_assets"
+WORLD_FULL_STAGING_SNAPSHOT_FILENAME = "world_full.json"
+
 # ===== 图片 URL 过期保护（签名 URL 自动刷新/转存）=====
 # 探测只针对「非自有 CDN」的第三方 URL（自有 CDN 走重签名，不探测）。
 # 过期 URL 会立即返回 401（不等超时）；只有「不可达」(DNS/连接失败) 才卡满 connect。
