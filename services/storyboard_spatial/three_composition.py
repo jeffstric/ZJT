@@ -820,9 +820,10 @@ def build_directive_for_scene(
         )
         if camera else None
     )
-    if directive is None and background_segment:
+    if directive is None and background_segment and frame_list_text:
         # 空镜（没有角色也没有道具）原本不出构图指令。GLB 场景的入画清单管的是
-        # 背景布局，与有没有人物无关，单独成段下发；未绑定 GLB 的场景清单恒空，行为不变。
+        # 背景布局，与有没有人物无关，单独成段下发；清单为空（未绑定 GLB、物体盒
+        # 读不到、SPATIAL_FRAME_LIST_ENABLED 关着）时仍不出，行为不变。
         directive = background_segment
     return directive, actors, camera or {}
 

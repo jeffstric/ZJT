@@ -264,6 +264,42 @@ def test_load_fail_open(upload_dir, url):
     assert load_glb_boxes(url) is None
 
 
+@pytest.fixture
+def asset_dir(tmp_path, monkeypatch):
+    """/assets/scenes/ 形态：项目根下的 web/assets/scenes（随仓库分发的现成房间）。"""
+    root = tmp_path / "web" / "assets" / "scenes"
+    root.mkdir(parents=True)
+    monkeypatch.setattr(glb_layout, "get_project_path", lambda relative="": str(tmp_path / relative))
+    glb_layout._glb_box_cache.clear()
+    yield root
+    glb_layout._glb_box_cache.clear()
+
+
+def test_load_reads_asset_scenes_url(asset_dir):
+    """/assets/scenes/… 是项目里 GLB 绑定的标准形态（前端注册表与 MCP 入口都用它）。"""
+    (asset_dir / "a.glb").write_bytes(_glb(_doc()))
+    assert [box["name"] for box in load_glb_boxes("/assets/scenes/a.glb")] == HALL_NAMES
+    assert load_glb_boxes("assets/scenes/a.glb") is not None                        # 无前导斜杠同口径
+    assert load_glb_boxes("http://127.0.0.1:1/assets/scenes/a.glb?v=2") is not None  # 只取路径，不发请求
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/assets/scenes/missing.glb",
+        "/assets/scenes/a.png",
+        "/assets/scenes/../secret.glb",
+        "/assets/scenes/..\\secret.glb",
+        "/assets/scene/glb/a.glb",
+        "/assets/puppet/manny_mannequin.glb",
+        "/assets/scenes",
+    ],
+    ids=["文件不存在", "后缀不对", "目录穿越", "反斜杠穿越", "目录名不是 scenes", "不在 scenes 下", "只有目录"],
+)
+def test_asset_scenes_fail_open(asset_dir, url):
+    assert load_glb_boxes(url) is None
+
+
 def test_load_invalid_content_is_cached_as_missing(upload_dir):
     local = upload_dir / "scene" / "glb" / "bad.glb"
     local.write_bytes(b"not a glb at all")

@@ -238,11 +238,19 @@ GLB 唯一权威（spatial_3d_preview_design.md §30）之后，绑定 `glb_url`
 - `load_location_glb_boxes(location)`：按场景行的 `glb_url` 读文件，进程内缓存
   （路径 + mtime + size 失效，每次返回逐件拷贝）；未绑定、文件缺失、解析失败一律
   None。本模块不依赖模型层。
+- 两类站内地址都要能落到本地文件（`_glb_local_path`，前缀常量见
+  `SpatialPromptConstants.GLB_UPLOAD_URL_PREFIXES` / `GLB_ASSET_URL_PREFIXES`）：
+  `/upload/…` 是 3D 编辑器导出的随机名 GLB（落 upload 根）；`/assets/scenes/…` 是
+  随仓库分发的现成房间（`web/assets/scenes`，web 静态服务直出，前端 `ENV_GLB_REGISTRY`
+  与 MCP 绑定入口用的就是这个形态）。其余前缀、越出对应根目录、后缀不是 `.glb`
+  一律 None——读不到物体盒只让本镜不带清单，**不报错也不告警**，所以前缀漏配是静默失效。
 
 ### 7.2 本镜入画清单：`frame_list.py`
 接在构图指令【机位朝向与背景】段里（`background_segment_text(frame_list=…)`，收尾句
 之前；清单自带句号，拼接时不再加「；」）。`build_directive_for_scene(glb_boxes=…)`
-传入物体盒即追加；没有角色也没有道具的空镜原本不出构图指令，此时清单单独成段。
+传入物体盒即追加；没有角色也没有道具的空镜原本不出构图指令，**清单非空时**单独成段
+（清单为空——未绑定 GLB、物体盒读不到、`SPATIAL_FRAME_LIST_ENABLED` 关着——仍不出，
+体块世界空镜的行为逐字节不变）。
 - 位置只给粗分档（画面左侧 / 中部偏左 / 中部 / 中部偏右 / 右侧，贴边写「贴着画面
   左 / 右缘」），不给百分比。
 - 「应有」第一批只列立柱与门洞（`SPATIAL_FRAME_LIST_IN_KINDS`）。

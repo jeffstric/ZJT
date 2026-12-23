@@ -37,7 +37,7 @@ from urllib.parse import unquote, urlparse
 
 from config.constant import SpatialPromptConstants
 from services.storyboard_spatial.env_glbs import env_glb_from_row, normalize_env_glb_url
-from utils.project_path import get_upload_dir
+from utils.project_path import get_project_path, get_upload_dir
 
 logger = logging.getLogger(__name__)
 
@@ -350,26 +350,44 @@ _glb_box_cache: Dict[str, Tuple[Tuple[int, int], Optional[Tuple[Dict[str, Any], 
 _glb_box_cache_lock = threading.Lock()
 
 
+def _split_glb_url_prefix(path: str) -> Optional[Tuple[bool, str]]:
+    """站内路径前缀 → (是否 /assets/scenes 形态, 去掉前缀后的相对路径)；不认识的形态 None。"""
+    for prefix in SpatialPromptConstants.GLB_UPLOAD_URL_PREFIXES:
+        if path.startswith(prefix):
+            return False, path[len(prefix):]
+    for prefix in SpatialPromptConstants.GLB_ASSET_URL_PREFIXES:
+        if path.startswith(prefix):
+            return True, path[len(prefix):]
+    return None
+
+
 def _glb_local_path(glb_url: Any) -> Optional[Path]:
-    """站内 glb_url → 本地路径。非法、越出 upload 目录、后缀不对 → None（与 vl_gateway.resolve_upload_path 同一套防穿越规则）。"""
+    """站内 glb_url → 本地路径。非法、越出对应根目录、后缀不对 → None。
+
+    两类站内地址（防穿越规则与 vl_gateway.resolve_upload_path 同一套）：
+    - /upload/…        → upload 根（3D 编辑器导出的随机名 GLB）；
+    - /assets/scenes/… → 项目内 web/assets/scenes（随仓库分发的现成房间，
+      前端 ENV_GLB_REGISTRY 与 MCP 绑定入口用的就是这个形态）。
+    其余前缀一律 None：读不到物体盒只让本镜不带清单，不报错。
+    """
     raw = str(glb_url or "").strip()
     parsed = urlparse(raw)
     path = unquote(parsed.path if parsed.scheme else raw)
     if "\\" in path:
         return None
-    if path.startswith("/upload/"):
-        path = path[len("/upload/"):]
-    elif path.startswith("upload/"):
-        path = path[len("upload/"):]
-    else:
+    split = _split_glb_url_prefix(path)
+    if split is None:
         return None
-    parts = [part for part in path.split("/") if part]
+    is_asset, relative = split
+    parts = [part for part in relative.split("/") if part]
     if not parts or any(part in (".", "..") for part in parts):
         return None
     try:
-        upload_root = Path(get_upload_dir()).resolve()
-        local = upload_root.joinpath(*parts).resolve(strict=False)
-        local.relative_to(upload_root)
+        root = Path(
+            get_project_path(SpatialPromptConstants.GLB_ASSET_DIR) if is_asset else get_upload_dir()
+        ).resolve()
+        local = root.joinpath(*parts).resolve(strict=False)
+        local.relative_to(root)
     except (OSError, RuntimeError, ValueError):
         return None
     if local.suffix.lower() != ".glb":

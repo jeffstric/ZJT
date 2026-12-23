@@ -3022,6 +3022,17 @@ class SpatialPromptConstants:
     # 进程内缓存的 GLB 布局条数上限（按文件路径 + mtime + size 失效）。
     SPATIAL_FRAME_LIST_CACHE_MAX = 64
 
+    # ---- 站内 glb_url → 本地路径（glb_layout._glb_local_path）----
+    # 两类站内地址都要能落到本地文件，否则「本镜入画清单」与「3D 场景平面图」
+    # 静默失效（读不到物体盒只返回 None，不报错、不告警）：
+    # - /upload/…         3D 编辑器导出的随机名 GLB，落 upload 根；
+    # - /assets/scenes/…  随仓库分发的现成房间，web 静态服务直出——前端
+    #   ENV_GLB_REGISTRY 与 MCP 绑定入口用的就是这个形态。
+    GLB_UPLOAD_URL_PREFIXES = ("/upload/", "upload/")
+    GLB_ASSET_URL_PREFIXES = ("/assets/scenes/", "assets/scenes/")
+    # /assets/scenes/ 对应的项目内目录（相对项目根）。
+    GLB_ASSET_DIR = "web/assets/scenes"
+
     # ---- GLB 场景「3D 场景平面图」（替换空白的前端鸟瞰图，生图参考图之一）----
     # 绑定 GLB 的场景没有布景世界，前端渲染的俯视鸟瞰图几乎空白。2026-12-19
     # 拍板：这类场景改注入后端按 GLB 物体盒 + 本镜机位 + 人物站位画的平面

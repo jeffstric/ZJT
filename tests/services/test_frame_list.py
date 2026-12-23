@@ -336,6 +336,21 @@ def test_empty_shot_still_gets_frame_list_alone(monkeypatch):
     assert directive == "【机位朝向与背景】" + SHOT12_TEXT + "画面描述与本段冲突时以本段为准。"
 
 
+def test_empty_shot_without_frame_list_still_gets_no_directive(monkeypatch):
+    """体块世界（非 GLB）空镜：有派生事实也不出构图指令。
+
+    入画清单为空时不该把【机位朝向与背景】段单独成段——未绑定 GLB 的场景
+    空镜原本不出指令，不能因为有入画大件 / 机位身后清单就改行为。
+    """
+    monkeypatch.setattr(SpatialPromptConstants, "SPATIAL_DERIVED_FACTS_ENABLED", True)
+    code = (
+        "makeStage('后墙', 6, 0.2, 0, -2, {h: 2.8});\n"
+        "makeStage('长桌', 2.0, 1.0, 0, -1.2, {h: 1.0});\n"
+        "setCamera(0, 1.6, 3, 0, 1.2, 0, 45);"
+    )
+    assert build_directive_for_scene(code, [], aspect=ASPECT)[0] is None
+
+
 def test_directive_without_frame_list_when_derived_facts_disabled(monkeypatch):
     """派生事实总开关关着时清单也不下发（清单是【机位朝向与背景】段的一部分）。"""
     monkeypatch.setattr(SpatialPromptConstants, "SPATIAL_DERIVED_FACTS_ENABLED", False)
