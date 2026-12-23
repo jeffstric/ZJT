@@ -2352,3 +2352,51 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
      消除需链级统一改名（整段回写），另行设计。
   3. 续镜里 LLM 若**直接写全名**（而非称呼），对账不反向改回链上的称呼——
      段首镜是称呼的链上仍会隐式新建；同属遗留 2 的链级统一问题。
+
+### 30.7.24 多材质物件 Ctrl+D 复制报错：`o.material.clone is not a function`（2026-12-23）
+
+- **现象**：剧本工作台「场景 3D 空间 — 四楼走廊」（location 165）里选中物件按
+  Ctrl+D（或点左栏「复制」）报 `Uncaught TypeError: o.material.clone is not a
+  function`，堆栈落在 `editor.html` 的 `duplicateSel`。
+- **根因**：`duplicateSel()` 是 `web/editor.html` 里**唯一没兼容多材质数组**的
+  地方——复制体遍历时直接 `o.material = o.material.clone()`，而 ✨生成 / 拼装
+  家具（`mergePartsToMesh` 按部件分材质槽，门 / 窗 / 空调等 2～6 槽）与 glTF
+  多图元 Mesh 的 `material` 是**数组**，数组没有 `.clone()`。同文件其余 5 处
+  （X 光透视、属性面板、场景序列化、modify 差量改色）都做了 `Array.isArray`
+  判断，只有复制漏了。
+- **修复**（`web/editor.html` `duplicateSel`）：复制体逐 Mesh 脱钩材质——数组
+  逐槽克隆、单材质直接克隆；同一材质在副本内被多个 Mesh 共用时**只克隆一次**
+  （保持原件的共用关系，避免一件家具复制出几十份材质）；材质对象没有 `clone`
+  的异常数据沿用原引用、不抛错。geometry 仍共享、偏移 +0.25、命名 `_copy`
+  等行为不变。
+- **验证**：内置无头 Chrome 打开真实 `/editor.html`（调试模式，无 `location_id`
+  → 保存 / 对话坞关闭，不落库），`__editorDebug.buildSceneFromSpec` 造多材质
+  「门_走廊」（6 槽）→ 旧表达式在同对象上复现 `o.material.clone is not a
+  function` → 真实 Ctrl+D 键入后 `modelRoot` 子节点 8→9、副本仍是 6 槽数组、
+  与原件共享材质 0 个、改副本颜色原件不变；单材质「地板」复制无回归；两个
+  Mesh 共用一个材质的 Group 复制后副本内仍共用同一新材质；控制台 0 报错。
+- **遗留**：X 光透视（Alt+Z）开启时复制，副本材质克隆的是透视态且未登记进
+  `matSave`，关掉 X 光后副本不会恢复不透明——既有行为，非本次报错，本轮未改。
+
+### 30.7.25 对话改建模收尾报错：`Assignment to constant variable`（2026-12-23）
+
+- **现象**：四楼走廊（location 165）对话改建模跑完后控制台抛
+  `Uncaught (in promise) TypeError: Assignment to constant variable. at pollChat`。
+  状态行已提示「✅ 对话改建模完成（应用 3 处改动，场景细节保留）」，但对话气泡
+  一直停在「处理中」，模型的回复与建模结果图都不显示。
+- **根因**：`pollChat()` 用 `const changed = …` 声明，随后在 `done` 分支末尾
+  `changed = true`（强制重绘气泡）——对 const 赋值。抛出点在 fetch 的
+  `try/catch` 之外、又在 `renderChat()` 之前，所以**改动已应用、截图已回传**
+  （`/shot` POST 已发出），只是 UI 不重绘；`chatBusyRid` 已在应用改动前清空，
+  轮询下一拍自动停掉，不会自愈。
+- **修复**（`web/editor.html` `pollChat`）：`const changed` → `let changed`，并
+  注释说明必须是 `let`。
+- **同类排查**：用 `@babel/parser` 对 `editor.html` 内联脚本做作用域感知的
+  const 重新赋值扫描（373 个 const 绑定），确认全文件仅此一处，无同类隐患。
+- **验证**：内置无头 Chrome 打开真实 `/editor.html?location_id=999999`，把
+  `/editor-chat` 的 fetch 换成桩（不落库、不调模型），真实键入 + Enter 发送。
+  修复前复现同一报错、气泡卡「待处理 / 处理中」且无回复无结果图；修复后两轮
+  轮询（processing → done）气泡「处理中」→「已完成」、回复与 PNG 结果图正常
+  渲染、`/shot` 回传正常、未处理拒绝 0。
+- **注意**：已卡住的那条气泡不会补渲染（对话状态只在页面内存里），重新打开
+  3D 空间面板后新对话即正常。

@@ -1034,7 +1034,21 @@ function deleteSel() {
 function duplicateSel() {
   if (!selected) return;
   const c = selected.clone(true);
-  c.traverse(o => { if (o.isMesh) o.material = o.material.clone(); });
+  // 复制体材质必须与原件脱钩（改副本颜色/透明度不连累原件）。材质可能是多材质
+  // 数组（✨生成家具由 mergePartsToMesh 按部件分材质槽，glTF 多图元也会带数组）
+  // ——数组没有 .clone()，直接调用会抛 "o.material.clone is not a function"
+  // （四楼走廊 Ctrl+D 事故）。同一材质在副本内被多个 Mesh 共用时只克隆一次，
+  // 保持原件的共用关系；个别材质对象没有 clone（异常数据）时沿用原引用不抛错。
+  const clonedMats = new Map();
+  const cloneMat = (m) => {
+    if (!m || typeof m.clone !== 'function') return m;
+    if (!clonedMats.has(m)) clonedMats.set(m, m.clone());
+    return clonedMats.get(m);
+  };
+  c.traverse(o => {
+    if (!o.isMesh) return;
+    o.material = Array.isArray(o.material) ? o.material.map(cloneMat) : cloneMat(o.material);
+  });
   c.name = selected.name + '_copy';
   c.position.x += 0.25;
   modelRoot.add(c);
@@ -2012,7 +2026,10 @@ async function pollChat() {
   if (!d) return;
   const m = chatMsgs.find(x => x.id === chatBusyRid);
   if (!m) { chatBusyRid = null; return; }
-  const changed = m.status !== d.status || m.reply !== (d.reply || '');
+  // 注意必须是 let：done 分支末尾要把它强制置 true（强制重绘气泡），
+  // 写成 const 会在收尾时抛 "Assignment to constant variable"——改动已应用、
+  // 截图已回传，但气泡永远停在「处理中」、回复与结果图不渲染。
+  let changed = m.status !== d.status || m.reply !== (d.reply || '');
   m.status = d.status || 'pending';
   m.reply = d.reply || '';
   if (d.status === 'done') {
