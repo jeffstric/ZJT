@@ -5,7 +5,10 @@ BaseAsyncDriver 脱敏方法单元测试
 """
 import sys
 import unittest
-from unittest.mock import MagicMock
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
 
 # Mock 依赖
 sys.modules['utils.logger_config'] = MagicMock()
@@ -225,6 +228,40 @@ class TestTruncateBase64InResponse(unittest.TestCase):
         result = self.driver._truncate_base64_in_response(data)
         # 这个字符串包含空格和标点，不是纯 base64，所以保留原样
         self.assertEqual(result["data"], "This is a normal text with spaces and punctuation!")
+
+
+class TestHttpErrorDetails(unittest.TestCase):
+    """异步 HTTP 非 2xx 必须保留可分类的上游响应。"""
+
+    def test_http_status_error_contains_response_body(self):
+        driver = _ConcreteDriver("test_driver")
+        response = httpx.Response(
+            400,
+            json={
+                "error": {
+                    "code": "sensitive_words_detected",
+                    "message": "blocked by safety guidelines",
+                }
+            },
+            request=httpx.Request("POST", "https://example.test/v1/video"),
+        )
+        client = MagicMock()
+        client.__aenter__ = AsyncMock(return_value=client)
+        client.__aexit__ = AsyncMock(return_value=None)
+        client.request = AsyncMock(return_value=response)
+
+        with patch("task.async_drivers.base_async_driver.httpx.AsyncClient", return_value=client), \
+             patch("task.async_drivers.base_async_driver.api_logger"):
+            with self.assertRaises(httpx.HTTPStatusError) as exc_info:
+                asyncio.run(driver._request("https://example.test/v1/video"))
+
+        error = exc_info.exception
+        self.assertEqual(
+            error.response_body["error"]["code"],
+            "sensitive_words_detected",
+        )
+        self.assertIn("sensitive_words_detected", str(error))
+        self.assertIn("blocked by safety guidelines", str(error))
 
 
 if __name__ == '__main__':

@@ -94,6 +94,10 @@ def plan_images(inputs: ReviewInputs) -> List[Dict[str, str]]:
             "key": "scene", "url": inputs.scene_url, "caption": _P.CAPTION_SCENE,
             "label": inputs.scene_label,
         })
+    if inputs.wide_scene_url:
+        plan.append({
+            "key": "wide_scene", "url": inputs.wide_scene_url, "caption": _P.CAPTION_WIDE_SCENE,
+        })
     for ref in inputs.actor_refs:
         if ref.get("url"):
             plan.append({
@@ -101,7 +105,10 @@ def plan_images(inputs: ReviewInputs) -> List[Dict[str, str]]:
                 "name": str(ref.get("name") or ""),
             })
     if inputs.top_view_url:
-        plan.append({"key": "top_view", "url": inputs.top_view_url, "caption": _P.CAPTION_TOP_VIEW})
+        plan.append({
+            "key": "top_view", "url": inputs.top_view_url,
+            "caption": _P.CAPTION_PLAN if inputs.top_view_kind == "plan" else _P.CAPTION_TOP_VIEW,
+        })
     return plan
 
 
@@ -224,5 +231,6 @@ async def judge_review(inputs: ReviewInputs) -> Dict[str, Any]:
         "has_three_ref": has_three_ref,
         "actor_ref_count": sum(1 for entry in loaded if entry["key"] == "actor"),
         "has_top_view": any(entry["key"] == "top_view" for entry in loaded),
+        "has_wide_scene": any(entry["key"] == "wide_scene" for entry in loaded),
     }
     return parsed

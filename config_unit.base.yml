@@ -193,6 +193,13 @@ autodl_pro:
   idle_shutdown_minutes: "10"
   min_balance_yuan: "2.0"
 
+# 智剧一键通（任务式托管 API；契约见仓库根目录《对外接口文档-智剧一键通H3视频接口.md》）
+yijiantong:
+  api_key: "unittest"
+  base_url: "https://yijiantong.unittest.local"
+  # 单测默认关闭去油腻 LoRA：需要它的用例显式打桩 get_dynamic_config_value
+  realism_lora_strength: 0
+
 # 优云智算（Compshare，UCloud 旗下 GPU 云）自托管 ComfyUI（H3 四工作流，固定实例按需开关机，空闲自动关机停费）
 compshare:
   public_key: "unittest-public-key"

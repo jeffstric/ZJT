@@ -23,6 +23,20 @@ class _FakePowerModel:
         return {}
 
 
+@pytest.fixture(autouse=True)
+def _no_db_modifiers(monkeypatch):
+    """屏蔽 effective_resolution_multipliers 内部的真实查库。
+
+    它在函数内局部 import 模型类，各用例对 admin_api.ImplementationPowerModel 的打桩管不到；
+    本机无 MySQL 时每个实现方都要等连接被拒绝，整个文件会跑几分钟。
+    """
+    import model.implementation_power as power_module
+
+    monkeypatch.setattr(
+        power_module.ImplementationPowerModel, "get_modifiers", staticmethod(lambda *_a, **_k: {})
+    )
+
+
 def _task_config():
     from config.unified_config import TaskCategory, UnifiedConfigRegistry
 
@@ -184,3 +198,51 @@ def test_implementation_configs_same_impl_appears_in_each_bound_driver(monkeypat
             SimpleNamespace(list_effective=lambda: []),
         )
         load_user_module_bindings()
+
+
+def test_implementation_configs_code_disabled_impl_not_shown_enabled(monkeypatch):
+    """代码级硬禁用的实现方：即使库里被写成 enabled=1，管理页也不能显示成启用。
+
+    历史缺陷：只改排序值（拖拽/手改）时 set_config 会把不存在的配置行 INSERT 成 enabled=1，
+    管理页按「库里有的就用库里的」显示为已启用，而运行时 is_enabled 仍是硬禁用。
+    """
+    from config.constant import DriverKey
+    from config.unified_config import UnifiedConfigRegistry
+    from task.visual_drivers import VideoDriverFactory
+    import config.config_util as config_util
+    import utils.config_checker as config_checker
+
+    code_disabled = "veo3_duomi_v1"
+    driver_key = DriverKey.VEO3_IMAGE_TO_VIDEO
+    assert UnifiedConfigRegistry.get_implementation(code_disabled).enabled is False
+
+    class _FakePowerModelWithBadRow(_FakePowerModel):
+        @staticmethod
+        def get_all_configs():
+            return [
+                {
+                    "implementation_name": code_disabled,
+                    "driver_key": driver_key,
+                    "enabled": 1,
+                    "sort_order": 5,
+                    "site_number": None,
+                    "display_name": None,
+                    "power_config": {},
+                }
+            ]
+
+    async def require_admin(_auth_token):
+        return SimpleNamespace(id=1)
+
+    monkeypatch.setattr(admin_api, "require_admin", require_admin)
+    monkeypatch.setattr(admin_api, "ImplementationPowerModel", _FakePowerModelWithBadRow)
+    # 不实例化任何驱动、不展示聚合站点，避免查库
+    monkeypatch.setattr(VideoDriverFactory, "_registered_drivers", {})
+    monkeypatch.setattr(config_checker, "check_api_aggregator_config_exists", lambda _site_id: False)
+    monkeypatch.setattr(config_util, "get_dynamic_config_value", lambda *a, **k: k.get("default"))
+
+    response = asyncio.run(admin_api.admin_get_implementation_configs(auth_token="t"))
+
+    groups = {group["driver_key"]: group["implementations"] for group in response["data"]}
+    entry = next(item for item in groups[driver_key] if item["name"] == code_disabled)
+    assert entry["enabled"] is False

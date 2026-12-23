@@ -14,6 +14,7 @@ from config.unified_config import VideoResolution
 from api.media import _get_media_duration_seconds
 from utils.sentry_util import SentryUtil, AlertLevel
 from utils.image_upload_utils import upload_local_images_to_cdn_sync
+from utils.content_moderation_error import build_submit_error_from_http_exception
 
 # 支持的比例（adaptive 由 API 自动推断）
 SUPPORTED_RATIOS = ('adaptive', '16:9', '4:3', '1:1', '3:4', '9:16')
@@ -605,14 +606,26 @@ class Wan3DashscopeV1Driver(BaseVideoDriver):
             }
 
         except Exception as e:
-            self.logger.error(f"Unexpected exception in Wan3.0 submit_task: {str(e)}")
+            http_error = build_submit_error_from_http_exception(
+                e,
+                driver_label="任务提交失败",
+                include_business_errors=True,
+            )
+            if http_error:
+                self.logger.warning(
+                    f"Wan3.0 submission rejected by upstream: {http_error.get('error_detail', '')}"
+                )
+                return http_error
+
+            error_detail = self._format_http_exception_detail(e)
+            self.logger.error(f"Unexpected exception in Wan3.0 submit_task: {error_detail}")
             self.logger.error(traceback.format_exc())
 
             self._send_alert(
                 alert_type="UNEXPECTED_EXCEPTION",
-                message=f"Wan3.0 submit_task 发生未预期异常: {str(e)}",
+                message=f"Wan3.0 submit_task 发生未预期异常: {error_detail}",
                 context={
-                    "exception": str(e),
+                    "exception": error_detail,
                     "traceback": traceback.format_exc(),
                     "ai_tool_id": ai_tool.id
                 }
@@ -622,7 +635,7 @@ class Wan3DashscopeV1Driver(BaseVideoDriver):
                 "success": False,
                 "error": "服务异常，请联系技术支持",
                 "error_type": "SYSTEM",
-                "error_detail": f"未预期异常: {str(e)}",
+                "error_detail": f"未预期异常: {error_detail}",
                 "retry": False
             }
 
@@ -727,14 +740,32 @@ class Wan3DashscopeV1Driver(BaseVideoDriver):
                 }
 
         except Exception as e:
-            self.logger.error(f"Unexpected exception in Wan3.0 check_status: {str(e)}")
+            http_error = build_submit_error_from_http_exception(
+                e,
+                driver_label="查询任务状态失败",
+                include_business_errors=True,
+            )
+            if http_error:
+                self.logger.warning(
+                    f"Wan3.0 status query rejected by upstream: {http_error.get('error_detail', '')}"
+                )
+                return {
+                    "status": "FAILED",
+                    "error": http_error["error"],
+                    "error_type": http_error["error_type"],
+                    "error_code": http_error.get("error_code", ""),
+                    "error_detail": http_error.get("error_detail", ""),
+                }
+
+            error_detail = self._format_http_exception_detail(e)
+            self.logger.error(f"Unexpected exception in Wan3.0 check_status: {error_detail}")
             self.logger.error(traceback.format_exc())
 
             self._send_alert(
                 alert_type="UNEXPECTED_EXCEPTION",
-                message=f"Wan3.0 check_status 发生未预期异常: {str(e)}",
+                message=f"Wan3.0 check_status 发生未预期异常: {error_detail}",
                 context={
-                    "exception": str(e),
+                    "exception": error_detail,
                     "traceback": traceback.format_exc(),
                     "project_id": project_id
                 }
@@ -744,7 +775,7 @@ class Wan3DashscopeV1Driver(BaseVideoDriver):
                 "status": "FAILED",
                 "error": "服务异常，请联系技术支持",
                 "error_type": "SYSTEM",
-                "error_detail": f"未预期异常: {str(e)}"
+                "error_detail": f"未预期异常: {error_detail}"
             }
 
 

@@ -16,7 +16,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from config.constant import SpatialPromptConstants
+from config.constant import (
+    SpatialPromptConstants,
+    StoryboardAutoGenerateConstants,
+)
 
 from .constants import ShotConformityConstants as _C
 from model.storyboard_scene import StoryboardSceneModel
@@ -32,10 +35,13 @@ from services.storyboard_spatial.three_composition import (
     build_directive_for_scene,
     tan_h_from,
 )
+from services.storyboard_spatial.glb_layout import load_location_glb_boxes
+from services.storyboard_spatial.plan_figure import build_shot_plan_item
 from services.storyboard_spatial.three_framing import (
     aspect_from_ratio,
     parse_three_code,
 )
+from utils.media_mapping_util import normalize_site_upload_image_url
 
 
 @dataclass
@@ -47,7 +53,11 @@ class ReviewInputs:
     scene_url: str = ""                             # 场景图（默认照片或对面图）
     scene_label: str = ""
     actor_refs: List[Dict[str, str]] = field(default_factory=list)   # [{name, url}]
-    top_view_url: str = ""                          # 带本镜机位绿标的鸟瞰图
+    top_view_url: str = ""                          # 鸟瞰位的那张图（空=无），是哪种见 top_view_kind
+    # 鸟瞰位放的是哪种图："plan" = 3D 场景平面图（绑定 GLB 的场景生图时注入的那张，
+    # plan_figure.py）；"" = 前端渲染的俯视鸟瞰图（绿色机位标记）。审查模型的图注不同。
+    top_view_kind: str = ""
+    wide_scene_url: str = ""                      # 场景宽幅环境参考图（仅当次 image_path 实发时非空）
     perspective: str = ""
     character_desc: str = ""
     scene_desc: str = ""
@@ -164,11 +174,15 @@ def build_review_inputs(
     *,
     shot_url: str,
     chain_codes: Optional[List[str]] = None,
+    generation_ref_urls: Optional[List[str]] = None,
 ) -> Optional[ReviewInputs]:
     """组装一次审查的材料；无 3D 空间代码返回 None。
 
     这里只收集与翻译，不做任何判定。参考图清单来自生图同一函数
     （scene_context），保证审查对照的材料与生图当时注入的一致。
+    宽幅环境图例外：它只在 generate_image 本地清单按需注入、事后才异步落库，
+    因此只认 ``generation_ref_urls``（当次 ai_tools.image_path 实发参考图）里
+    实际发出的那张；未传或未实发一律不带（fail-closed）。
     """
     three_code = str(prompt_json.get("three_scene_code") or "").strip()
     if not three_code:
@@ -178,11 +192,23 @@ def build_review_inputs(
         rows = StoryboardSceneModel.list_by_storyboard(int(field_of(storyboard, "id") or 0))
         chain_codes = chain_codes_for_scene(scene, prompt_json, rows)
 
+    # 参考图清单：生图实际注入的同一批（场景项已含对面图替换）；context 里还有
+    # 已解析的场景行——下面构图指令的 GLB 物体盒取自它（与生图同一来源）。
+    items: List[Dict[str, Any]] = []
+    location: Any = None
+    try:
+        context = StoryboardAgentCliService().scene_context(int(field_of(scene, "id")))
+        items = list((context or {}).get("reference_image_items") or [])
+        location = (context or {}).get("location")
+    except Exception:
+        items = []
+
     # 文字事实：与生图提示词里的构图指令同一函数产出（有 3D 截图时带颜色身份行；
     # 空间提示词模式下另含【机位朝向与背景】派生段——背景/机位身后清单进事实）。
     three_ref_raw = str(prompt_json.get("three_shot_ref_image") or "").strip()
     directive = ""
     aspect = None
+    plan_item: Optional[Dict[str, str]] = None
     try:
         camera = parse_three_code(three_code)["camera"]
         aspect = aspect_from_ratio(str(field_of(storyboard, "workflow_ratio", "") or ""))
@@ -191,14 +217,22 @@ def build_review_inputs(
             str(prompt_json.get(key) or "")
             for key in ("opening_frame_description", "scene_detail", "scene_desc")
         )
+        # 绑定 GLB 的场景带上 GLB 物体盒：【机位朝向与背景】段里追加「本镜入画清单」。
+        # 与生图提示词同一函数、同一场景行，审查核对的事实才是生图时真正下发的那些。
+        glb_boxes = load_location_glb_boxes(location)
         directive = build_directive_for_scene(
             three_code, chain_codes, tan_h=tan_h, include_color_identity=bool(three_ref_raw),
             actor_visibility=resolve_three_shot_actor_visibility(prompt_json, aspect=aspect),
             scene_text=scene_text,
             aspect=aspect,
+            glb_boxes=glb_boxes,
         )[0] or ""
+        # 鸟瞰位：绑定 GLB 的场景生图时放的是「3D 场景平面图」，审查对照同一张。
+        plan_item = build_shot_plan_item(location, three_code, chain_codes, aspect, glb_boxes=glb_boxes)
     except Exception:
         directive = ""
+    # 平面图拿不到（未绑定 GLB / 画不出来）→ 前端渲染的俯视鸟瞰图，与生图同口径。
+    top_view = plan_item or build_shot_top_view_item(prompt_json) or {}
 
     # 空间核对清单（storyboard_spatial_prompt_plan.md P3）：冻结的 spatial_prompt
     # 逐条拆成断言（对照构图指令的派生事实 + 成图逐条 yes/no）。清单非空时
@@ -214,24 +248,27 @@ def build_review_inputs(
     if checklist:
         scene_desc = ""
 
-    # 参考图清单：生图实际注入的同一批（场景项已含对面图替换）。
-    items: List[Dict[str, Any]] = []
-    try:
-        context = StoryboardAgentCliService().scene_context(int(field_of(scene, "id")))
-        items = list((context or {}).get("reference_image_items") or [])
-    except Exception:
-        items = []
-
+    # 参考图清单的取用（three_shot / location / character 三类）。
     def _first(source_type: str) -> Dict[str, Any]:
         return next((item for item in items if item.get("source_type") == source_type), {}) or {}
 
     three_item = _first("three_shot")
     scene_item = _first("location")
+    # 宽幅环境图不在 scene_context.reference_image_items 里，且只在 generate_image
+    # 本地清单按需注入（未就绪不加、事后异步落库，门/结构剪枝与参考图超上限也会摘除）。
+    # 审查只认当次生成实际发出的参考图（ai_tools.image_path，已截断去重落库），按
+    # 落盘 URL 前缀识别其中的 wide——不现查 DB、不复刻剪枝，避免拿事后才生成/换源
+    # 重做的 wide 去审一张根本没参考它的成图。保留 image_path 原串，与弹窗 ref_images 一致。
+    wide_scene_url = ""
+    for ref_url in generation_ref_urls or []:
+        raw = str(ref_url or "").strip()
+        normalized = normalize_site_upload_image_url(raw) or ""
+        if normalized.startswith(StoryboardAutoGenerateConstants.SCENE_WIDE_URL_PREFIX):
+            wide_scene_url = raw
+            break
     actor_items = [
         item for item in items if item.get("source_type") == "character" and item.get("url")
     ][:_C.MAX_ACTOR_REFS]
-
-    top_view = build_shot_top_view_item(prompt_json) or {}
 
     return ReviewInputs(
         scene_id=int(field_of(scene, "id")),
@@ -244,6 +281,8 @@ def build_review_inputs(
             for item in actor_items
         ],
         top_view_url=str(top_view.get("url") or "").strip(),
+        top_view_kind="plan" if plan_item else "",
+        wide_scene_url=wide_scene_url,
         perspective=str(prompt_json.get("perspective") or "").strip(),
         character_desc=str(prompt_json.get("character_desc") or "").strip(),
         scene_desc=scene_desc[: _C.SCENE_DESC_MAX_CHARS],

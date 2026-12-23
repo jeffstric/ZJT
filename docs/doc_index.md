@@ -15,7 +15,7 @@
 
 ---
 
-## 一、视频工作流 — 画布与全局
+## 一、视频画布 — 画布与全局
 
 | 文档 | 说明 | 飞书链接 |
 |------|------|----------|
@@ -31,7 +31,7 @@
 
 ---
 
-## 二、视频工作流 — 节点文档
+## 二、视频画布 — 节点文档
 
 ### 核心节点
 
@@ -69,7 +69,7 @@
 
 ---
 
-## 三、视频工作流 — 视频生成
+## 三、视频画布 — 视频生成
 
 | 文档 | 说明 | 飞书链接 |
 |------|------|----------|
@@ -155,6 +155,8 @@
 |------|------|----------|
 | [Seedance 火山引擎驱动](drivers/seedance_volcengine_v1_driver.md) | 视频生成驱动 | [在线版](https://bq3mlz1jiae.feishu.cn/docx/GzfKdYJZ3o6oGQxBoRgc4MQAn5b) |
 | [Gemini 图片预览驱动](drivers/gemini_image_preview_common_v1_driver.md) | 图片生成预览 | [在线版](https://bq3mlz1jiae.feishu.cn/docx/Rmi1dXVg6oRRQsxbtiocIjmQnMe) |
+| [智剧一键通 H3 接口契约](drivers/对外接口文档-智剧一键通H3视频接口.md) | 智剧一键通任务式托管 API 调用契约（H3 四能力） | 本地文档 |
+| [智剧一键通 H3 接入配置](drivers/yijiantong_h3_api_config.md) | `yijiantong.*` 配置键、管理后台卡片与后续待办 | 本地文档 |
 
 ---
 
@@ -239,6 +241,7 @@
 | [通知系统设计](notification_system.md) | 系统通知架构 | [在线版](https://bq3mlz1jiae.feishu.cn/docx/EvAMd3e1IoUbiRxXXiocIPh3nYW) |
 | [轮询状态世界数据](poll_status_world_data.md) | 轮询世界数据 | 待补充 |
 | [自动保存上传去重门](web/video_workflow_upload_dedup.md) | 工作流保存按已确认内容基线去重，消除周期性全量 PUT | 待补充 |
+| [i18n 词典未就绪导致裸 key 落库](web/i18n_not_ready_raw_key.md) | 画布节点文案/分镜视频提示词显示成 key 的根因（异步词典竞态）与三层修复（就绪门 + 硬兜底 + 存量自愈） | 待补充 |
 | [SSE 回调作用域回归修复](web/sse_stream_bubble_regression_fix.md) | script_writer 白点刷屏与选项不可点的根因（气泡初始化误入 onMessage 回调）与修复 | 待补充 |
 | [常量使用示例](常量使用示例.md) | 代码常量定义 | 待补充 |
 | [短信驱动架构](短信驱动架构说明.md) | 短信服务架构 | 待补充 |

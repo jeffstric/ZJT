@@ -298,6 +298,7 @@
     // 机位、没有场景体块——三者一起同步。
     var spatialChanged = false;
     var spatialSkipped = false;
+    var spatialRepaired = false;
     var threeCode = typeof scenePayload.three_scene_code === 'string'
       ? scenePayload.three_scene_code : '';
     var threeWorld = typeof scenePayload.three_scene_world === 'string'
@@ -327,6 +328,16 @@
     if (spatialChanged && typeof frame.refreshDirectorStageButton === 'function') {
       frame.refreshDirectorStageButton();
     }
+    // 已关联导演台环境修复（2026-12-17「再次打开没有场景建模」防复发）：
+    // 同步补来的代码带 loadEnv 而导演台 directorData 是修复前烘焙的空环境
+    // 快照时，重放补 environment（只补环境，不动用户在导演台的摆位/机位）
+    if (spatialChanged && typeof window.repairLinkedDirectorStageEnvironment === 'function') {
+      try {
+        if (window.repairLinkedDirectorStageEnvironment(frame.id)) spatialRepaired++;
+      } catch (e) {
+        console.warn('[故事板资产同步] 导演台环境修复异常:', e);
+      }
+    }
 
     // 刷新分镜帧：新建的节点不在恢复期，没有 restoreWorkflow 的统一回刷。
     // updatePreview 仅在本次改动了选中首帧时调用（此时 previewImageUrl 已有值，
@@ -344,6 +355,7 @@
       videos: addedVideos,
       spatial: spatialChanged,
       spatialSkipped: spatialSkipped,
+      spatialRepaired: spatialRepaired,
       changed: (addedImages + addedVideos > 0) || selectionChanged || spatialChanged,
     };
   }
@@ -352,11 +364,13 @@
    * 应用整个资产包。ctx: {state, createImageNodeWithData, createVideoNodeWithData,
    * renderAllConnections, renderMinimap, safeAutoSave, showToast}（测试注入用；
    * 生产默认取画布全局函数）。返回 {addedImages, addedVideos, spatialFrames,
-   * spatialSkipped, skippedScenes}。
+   * spatialSkipped, spatialRepaired, skippedScenes}。spatialRepaired：同步补来
+   * loadEnv 代码后实际修复了 GLB 环境的关联导演台数（2026-12-17 防复发）。
    */
   function applyPayload(payload, ctx) {
     var scenes = (payload && payload.scenes) || [];
     var addedImages = 0, addedVideos = 0, spatialFrames = 0, spatialSkipped = 0;
+    var envRepaired = 0;
     var skippedScenes = 0, changed = false;
     scenes.forEach(function (scene) {
       var frame = findFrameForScene(ctx.state, scene);
@@ -366,7 +380,8 @@
       addedVideos += res.videos;
       if (res.spatial) spatialFrames++;
       if (res.spatialSkipped) spatialSkipped++;
-      changed = changed || res.changed;
+      if (res.spatialRepaired) envRepaired++;
+      changed = changed || res.changed || res.spatialRepaired;
     });
     // 有新增节点或选中/尾帧/3D 空间同步过 → 渲染并保存；否则画布已最新，静默
     if (changed) {
@@ -374,12 +389,13 @@
       if (ctx.renderMinimap) ctx.renderMinimap();
       if (ctx.safeAutoSave) ctx.safeAutoSave();
     }
-    if (ctx.showToast && (addedImages || addedVideos || spatialFrames)) {
+    if (ctx.showToast && (addedImages || addedVideos || spatialFrames || envRepaired)) {
       var parts = [];
       if (addedImages || addedVideos) {
         parts.push(addedImages + ' 张分镜图 / ' + addedVideos + ' 个视频');
       }
       if (spatialFrames) parts.push(spatialFrames + ' 镜 3D 空间');
+      if (envRepaired) parts.push(envRepaired + ' 个导演台已补场景环境');
       ctx.showToast('已从故事板同步 ' + parts.join('、'), 'success');
     }
     // 不同源未同步 3D：明确告知（否则用户只会看到导演台按钮始终不出现）
@@ -395,6 +411,7 @@
       addedVideos: addedVideos,
       spatialFrames: spatialFrames,
       spatialSkipped: spatialSkipped,
+      spatialRepaired: envRepaired,
       skippedScenes: skippedScenes,
       changed: changed,
     };

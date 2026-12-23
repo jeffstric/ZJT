@@ -14,7 +14,7 @@
 | 分镜图 | `scene.firstFrameUrl` | 无视频时定格展示 |
 | 配音 | `scene.dialogues[].audioUrl` | 按 `sortOrder` **串行**；音量用 `volume`（0–100 或 0–1） |
 | 音频来源偏好 | `scene.audioEmbedded` | 用户/数字人选择；与「是否有对话配音」一起解析为有效音源（见下） |
-| 分镜时长 | `scene.duration` | **本镜占用与播放头分母**；配音全部完成后由后端同步为选中配音时长之和（见 `storyboard_auto_dialogue_audio.md`，前端 `polling` 读 `scene_duration`） |
+| 分镜时长 | `scene.duration` | 本镜基准时长；配音全部完成后由后端同步为选中配音时长之和。视频原声模式在元数据就绪后取 `max(scene.duration, video.duration)`，并作为播放头分母 |
 
 ### 单镜音轨决策
 
@@ -51,12 +51,16 @@
 ### 单镜占用时长（权威）
 
 ```
-sceneSpan = scene.duration > 0 ? scene.duration : EMPTY_HOLD_FALLBACK(2s)
+configuredSpan = scene.duration > 0 ? scene.duration : EMPTY_HOLD_FALLBACK(2s)
+sceneSpan = audioMode === 'video' && 视频元数据已就绪
+  ? Math.max(configuredSpan, video.duration)
+  : configuredSpan
 ```
 
-- **不使用**视频 `duration` 作为本镜时长或切镜条件  
-- 镜内播放头比例：`sceneLocalTime / sceneSpan`（再映射到该卡片宽度）  
-- 全局 `currentTime`：已完成镜的 `duration` 累加 + 镜内本地时间  
+- **视频原声模式必须使用**视频 `duration` 作为本镜时长下限，确保人物台词不会在预览时被切断；其他模式仍按 `configuredSpan` 切镜
+- 视频预加载完成后、播放时钟启动前确定最终 `sceneSpan`；有效的时长与视频 URL 缓存在当前分镜，供播放头和总时长共同使用
+- 镜内播放头比例：`sceneLocalTime / sceneSpan`（再映射到该卡片宽度）
+- 全局 `currentTime`：已完成镜的实际 `sceneSpan` 累加 + 镜内本地时间；尚未加载元数据的原声镜头先显示基准时长，加载后自动校正
 
 ### 起播前预加载
 
@@ -75,12 +79,13 @@ sceneSpan = scene.duration > 0 ? scene.duration : EMPTY_HOLD_FALLBACK(2s)
 
 | 情况 | 行为 |
 |------|------|
-| 视频原声 + 视频 | 只播放视频自身音轨；到 `sceneSpan` 截断音画并切下一镜 |
+| 视频原声 + 视频 | 只播放视频自身音轨；`sceneSpan` 至少覆盖完整视频，播完后才切下一镜 |
 | 对话配音 + 视频 | 视频静音、对白串行；到 `sceneSpan` 截断音画并切下一镜 |
 | 视频短于 `sceneSpan` | 视频 `ended` 后定格末帧，等到 span 结束再切镜 |
-| 视频长于 `sceneSpan` | **截断视频**，不卡在本镜等 `video.ended` |
+| 非原声模式的视频长于 `sceneSpan` | **截断视频**，不卡在本镜等 `video.ended` |
 | 仅图 | 定格至 `sceneSpan` 结束 |
-| 无配音 | 仍按 `scene.duration`（或 2s fallback）推进 |
+| 无配音且有视频音轨 | 自动兜底视频原声，同样完整保留视频 |
+| 无配音且无可用视频音轨 | 按 `scene.duration`（或 2s fallback）推进 |
 
 > 配音齐后 `scene.duration` ≈ 对白时长和，故进度与听感对齐。未齐时以当前库内 `duration` 为准。
 
@@ -136,4 +141,4 @@ state.playback = {
 
 - 拖拽 playhead seek  
 - 进度条 scrub  
-- 预览「裁到配音」与导出开关对齐  
+- TTS 模式关闭「裁到配音」时的预览与导出时长对齐

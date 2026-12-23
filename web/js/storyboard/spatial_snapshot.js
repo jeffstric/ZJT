@@ -26,6 +26,7 @@ import {
     replayToIndex,
 } from './spatial_3d_preview.js';
 import { ensureMannequinTemplate } from './spatial_mannequin_glb.js';
+import { awaitEnvGroups } from './spatial_env_glb.js';
 import { findLastSetCameraCall, normalizeCamera } from './spatial_camera_edit.js';
 
 // 快照长边像素：参考图只需传达构图，1280 足够且控制上传体积
@@ -219,6 +220,8 @@ export async function generateSpatialSnapshotForScene(sceneId, {
     // GLB 人偶模板预载（与 3D 预览同款形象；失败自动回退程序化人偶）
     await ensureMannequinTemplate();
     const { ctx } = replayToIndex(engine, list, index);
+    // GLB 房间环境异步加载（loadEnv 挂 envPending）：不等就渲染=缺房间空帧
+    await awaitEnvGroups(ctx);
     const cameraInfo = normalizeCamera(ctx.cameraInfo);
     const dataUrl = renderSpatialSnapshotImage(engine, ctx, cameraInfo, previewAspect());
     const url = await saveSpatialSnapshot(sceneId, dataUrl, cameraInfo);

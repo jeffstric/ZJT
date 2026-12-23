@@ -238,6 +238,9 @@ _HYBRID_KEYFRAME_REF_IMPLEMENTATIONS = frozenset({
     # 优云智算 kfref（134，直接继承仙宫云 kfref 驱动）：2026-11-27 起搁置出
     # 选择列表，但驱动已注册、用户偏好可锁定，变体分派口径必须与仙宫云一致。
     DriverImplementation.MINIMAX_H3_KEYFRAME_REF_COMPSHARE_V1,
+    # 智剧一键通 kfref（140，任务式托管 API，素材逻辑复用仙宫云 kfref）：
+    # 6 图槽 + 2 音频、点名锁帧语义与仙宫云完全一致，变体分派口径必须相同。
+    DriverImplementation.MINIMAX_H3_KEYFRAME_REF_YIJIANTONG_V1,
 })
 
 

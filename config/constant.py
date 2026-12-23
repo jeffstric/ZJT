@@ -36,6 +36,8 @@ from config.unified_config import (
 # 小于阈值的值视为已经是秒（单测里的 30、同步接口的 300/600）。
 HTTP_REQUEST_TIMEOUT_MS_THRESHOLD = 1000
 HTTP_REQUEST_TIMEOUT_DEFAULT_SECONDS = 30
+# HTTP 非 2xx 响应附加到异常详情时的最大字符数，避免大型 base64/HTML 响应撑爆日志与任务记录。
+UPSTREAM_HTTP_ERROR_DETAIL_MAX_CHARS = 2000
 
 
 def coerce_http_timeout_seconds(value, default=None) -> float:
@@ -300,6 +302,10 @@ VIDEO_EDIT_BILLING_TASK_TYPES = {
     # Flash 与 2.5 同接口同约束：视频编辑 duration 仅 -1、ratio 仅 adaptive，
     # 计费时长同样按参考视频总时长吸附档位（Seedance 2.5 Flash 接口文档 2.1 节）
     TaskTypeId.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO,
+    # 2.6 / 2.6 Flash 与 2.5 同接口同约束（创建任务 API omni_reference_task_type=edit：
+    # duration 仅 -1、ratio 仅 adaptive），计费时长同样按参考视频总时长吸附档位
+    TaskTypeId.SEEDANCE_2_6_IMAGE_TO_VIDEO,
+    TaskTypeId.SEEDANCE_2_6_FLASH_IMAGE_TO_VIDEO,
 }
 # 火山 Seedance 2.5 / 2.5 Flash 全模态参考任务类型：显式 edit 使接口提交时提前校验参数限制，
 # 消除 auto 自动判定错型导致的异步报错（InvalidParameter.TaskTypeConstraint/Mismatch）
@@ -375,6 +381,17 @@ SHOT_TOP_VIEW_USAGE_NOTE = (
     "图中绿色圆点标出本镜机位所在位置，绿色短线标出本镜机位的朝向。"
 )
 
+# GLB 场景的「3D 场景平面图」使用说明（替换空白鸟瞰图，2026-12-19 拍板）：
+# 绑定 GLB 的场景没有布景世界，前端鸟瞰几乎空白，生图改注入后端按 GLB 物体盒
+# 画的平面示意图（services/storyboard_spatial/plan_figure.py）。平面图朝向 =
+# 本镜拍摄方向朝上，左右与成图一致。由注入侧在含该项时追加。
+SHOT_PLAN_USAGE_NOTE = (
+    "3D场景平面图使用说明：该图是本镜所在场景的俯视平面示意，图的上方是本镜画面深处，"
+    "左右与成图一致。蓝色圆点是本镜机位，蓝色扇形是本镜拍到的范围：扇形里的陈设按位置入画，"
+    "扇形外的不入画；带名字的圆点是人物站位。该图只说明布局，"
+    "不要把图中的线条、色块和文字画进成图，也不要画成俯视构图。"
+)
+
 # ===== 场景顶视图（由场景默认照片 AI 生成的俯视图）注入生图 =====
 # 替代场景默认照片作为场景项参考（默认照片的平视视角会带偏成图构图/门状态）。
 # 落 location.reference_images（source=SCENE_PHOTO_TOPVIEW_SOURCE），location 级一张。
@@ -389,6 +406,15 @@ SHOT_TOP_VIEW_USAGE_NOTE = (
 # 10/12。保留属保守取舍，若要证伪需把每臂样本加到 8 次以上。
 SCENE_PHOTO_TOPVIEW_USAGE_NOTE = (
     "场景顶视图使用说明：严禁照抄它的视角与构图。"
+)
+
+# 场景宽幅环境参考图（21:9 球面展开 / equirectangular 风格，与画布 360° 全景节点同一投影画法）。
+# 只补陈设、材质与色调线索，不覆盖本镜透视、机位、3D 构图与入画清单。
+SCENE_WIDE_USAGE_NOTE = (
+    "场景宽幅环境参考图使用说明：该图是球面展开（等距圆柱投影）风格的场景全景图，"
+    "画面里梁架、墙面、地面的弯曲属于全景投影变形，严禁照抄这种弯曲透视，也不代表本镜机位视角。"
+    "只参考其中的陈设样式、材质与色调；本镜透视、构图、人物站位、物体是否入画仍以3D机位、"
+    "构图指令和入画清单为准，不要把全景图四周的内容全部画进本镜，与3D空间冲突时以3D空间为准。"
 )
 
 # ===== 链上在画角色外观补充（3D 人偶照抄止血，生图提示词拼装）=====
@@ -540,6 +566,17 @@ PHOTO_CAMERA_LLM_TIMEOUT = 60
 # 挑模型 + 取图 + 推导整链外层总超时（秒），超过即回退首镜机位。
 PHOTO_CAMERA_TOTAL_TIMEOUT = 100
 
+# ===== GLB 场景双锚点生成（services/storyboard_spatial/glb_anchor_service.py）=====
+# 绑定 GLB 且没有 anchor_json 的场景：default（0° 场景照片机位）= VL 看场景照片 +
+# spatial_json 世界元数据布局清单推导，opposite（180° 对面机位）= 几何推导；
+# 生成一次即锁定。超时沿用 PHOTO_CAMERA_*。
+# 同一场景推导失败（VL 不可用 / 返回非法）后的重试间隔（秒）：避免每次读取
+# 场景 3D 空间、每次保存都打一次 VL。
+GLB_ANCHOR_ENSURE_RETRY_SECONDS = 600
+# 显式生成接口（POST /api/locations/{id}/anchors/generate）同步等待的整体超时（秒）：
+# 盖住 VL 整链（PHOTO_CAMERA_TOTAL_TIMEOUT）+ 前后几次 DB 读写与朝向基准同步。
+GLB_ANCHOR_GENERATE_API_TIMEOUT = PHOTO_CAMERA_TOTAL_TIMEOUT + 20
+
 # ===== 场景 3D 空间「根据默认图生成」（services/storyboard_spatial/location_world_generate.py）=====
 # 剧本工作台场景编辑处一键按默认图生成布景世界，不依赖剧本拆分上提。
 # 生成参数在 config/location_world_generate_constants.py（提示词正文属商业资产，
@@ -634,7 +671,8 @@ AGENT_LLM_IMAGE_TOKEN_ESTIMATE = 2048
 # 而 RunningHub TTS 实际耗时 44 秒，音频在 agent 退出 30 秒后才完成，
 # generate_digital_human 从未提交。修复：工具内置有界等待拉长单次轮询间隔，
 # 同时 _check_progress 豁免"纯状态轮询"轮次，双保险防误杀。）
-# check_*_status 工具在任务仍为 queued/processing 时，服务端同步等待终态的最长时间（秒）。
+# check_*_status / get_task_status 工具在任务仍为进行中状态（见下方
+# AGENT_TASK_IN_PROGRESS_STATUSES）时，服务端同步等待终态的最长时间（秒）。
 # agent 循环跑在 task_manager 的 daemon 线程，同步 sleep 不阻塞事件循环。
 # 60s：图片生成通常 30-120s，排队场景更久；20s 时单次调用几乎永远等不到终态，
 # LLM 只能高频重查、很快失去耐心转 ask_user 打断创作（真机 2026-11-30 缺陷：
@@ -646,6 +684,9 @@ AGENT_CHECK_TOOL_POLL_INTERVAL_SECONDS = 5
 # 纯状态轮询轮次的独立豁免上限：轮询类工具 + 结果仍在进行中时不计入
 # consecutive_no_progress，改计连续轮询轮数，达到本值才判死循环。
 # 须小于相关专家的 max_iterations（数字人专家为 20）。
+# 轮数上限隐含"每轮≈一次工具等待"的前提，故轮询工具必须内置有界等待：
+# get_task_status 在 2026-12-21 前漏掉等待，15 轮≈14 秒即误判卡住（单图需 70-120 秒），
+# 现已接入 mcp_tool._wait_for_terminal_task_status。
 AGENT_STATUS_POLL_MAX_ROUNDS = 15
 # "仍在进行中"的任务状态词汇表（expert_agent._is_status_poll_round 与
 # mcp_tool._is_in_progress_status 共用）。状态文件实际写入的中间态还包括
@@ -737,6 +778,18 @@ WORLD_IMPORT_JOB_MAX_CONCURRENT = 2
 WORLD_IMPORT_MAX_TOTAL_UNCOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024   # 2 GB
 # 单个 entry 声明的未压缩大小上限
 WORLD_IMPORT_MAX_ENTRY_UNCOMPRESSED_BYTES = 512 * 1024 * 1024        # 512 MB
+
+# 世界包（5类基础数据）中场景需要保留的 3D 空间字段（DB 权威，随 locations JSON 导出并在提交时写回）
+LOCATION_SPATIAL_FIELDS = (
+    "three_scene_code",
+    "three_scene_code_initial",
+    "glb_url",
+    "anchor_json",
+    "spatial_json",
+    "entrances",
+)
+# 世界包 zip 内本地 3D 环境 GLB 存放目录（glbs/<filename> 与 glb_mapping.json 对应）
+LOCATION_GLB_ZIP_DIR = "glbs"
 
 # ===== 图片 URL 过期保护（签名 URL 自动刷新/转存）=====
 # 探测只针对「非自有 CDN」的第三方 URL（自有 CDN 走重签名，不探测）。
@@ -1040,6 +1093,14 @@ ASSET_LIST_DB_QUERY_TIMEOUT = 30
 ASSET_MUTATION_DB_TIMEOUT = 30
 # 删除已入库资产时顺带删除暂存 JSON
 ASSET_STAGING_IO_TIMEOUT = 15
+# 网页编辑器「对话改建模」磁盘队列（services/storyboard_spatial/editor_chat.py）的 IO 超时：
+# 轮询接口读 message.json / spec.json
+EDITOR_CHAT_READ_IO_TIMEOUT = 15
+# 建请求目录 + base64 解码落盘附件（最多 4 张约 8MB）、视口截图回传落盘
+EDITOR_CHAT_WRITE_IO_TIMEOUT = 60
+# 对话改建模附图的保留期（秒）：附图读入内存后即删；创建超过该时长仍没终态的
+# 遗弃请求（进程被杀、旧版本遗留），建新请求巡检时兜底删除
+EDITOR_CHAT_ATTACHMENT_TTL_SECONDS = 7 * 24 * 60 * 60
 
 # SSE 任务流（/task/{id}/stream）单条事件发送超时（秒）。
 # 客户端链路静默假死时（TCP 不报错、发送背压冻结生成器协程），超过该时长判定连接已死，
@@ -1475,6 +1536,7 @@ DRIVER_IMPLEMENTATION_MAPPING = {
         DriverImplementation.MINIMAX_H3_CHENYU_V1,             # 晨羽智云（仅首帧）
         DriverImplementation.MINIMAX_H3_I2V_XIANGONGYUN_V1,    # 仙宫云自托管 FL2VA（尾帧可选，sort 5211）
         DriverImplementation.MINIMAX_H3_I2V_AUTODL_PRO_V1,     # AutoDL Pro 自托管 FL2VA（尾帧可选，sort 5216）
+        DriverImplementation.MINIMAX_H3_I2V_YIJIANTONG_V1,     # 智剧一键通托管 API FL2VA（尾帧可选，sort 5218）
         # [搁置 2026-11-27] 优云智算实现方已摘除注册（不自启+仅 SSH 拉起，复杂度过高），见 unified_config 顶部说明
     ],
     # MiniMax H3 参考生视频（RunningHub 默认 + AutoDL.Art zm_u24 + 首帧参考混合实现方）
@@ -1485,6 +1547,8 @@ DRIVER_IMPLEMENTATION_MAPPING = {
         DriverImplementation.MINIMAX_H3_REFERENCE_XIANGONGYUN_V1,  # 仙宫云自托管 ComfyUI（固定实例按需开关机，sort 5209）
         DriverImplementation.MINIMAX_H3_KEYFRAME_REF_XIANGONGYUN_V1,  # 仙宫云自托管首帧参考混合（6图槽+2音频，sort 5213）
         DriverImplementation.MINIMAX_H3_REFERENCE_AUTODL_PRO_V1,  # AutoDL Pro 自托管 ComfyUI（复用仙宫云 ref2v 模板，sort 5215）
+        DriverImplementation.MINIMAX_H3_REFERENCE_YIJIANTONG_V1,  # 智剧一键通托管 API 参考生（复用仙宫云 ref2v 素材逻辑，sort 5217）
+        DriverImplementation.MINIMAX_H3_KEYFRAME_REF_YIJIANTONG_V1,  # 智剧一键通托管 API 首帧参考混合（6图槽+2音频，sort 5219）
         # [搁置 2026-11-27] 优云智算实现方已摘除注册（不自启+仅 SSH 拉起，复杂度过高），见 unified_config 顶部说明
     ],
     DriverKey.MINIMAX_H3_TEXT_TO_VIDEO: DriverImplementation.MINIMAX_H3_TEXT_RUNNINGHUB_V1,  # 使用 RunningHub 的 MiniMax H3 文生视频（复用参考生工作流）
@@ -1545,6 +1609,14 @@ DRIVER_IMPLEMENTATION_MAPPING = {
     DriverKey.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO: [
         DriverImplementation.SEEDANCE_2_5_FLASH_VOLCENGINE_V1,   # 火山引擎国内版
         DriverImplementation.SEEDANCE_2_5_FLASH_TOPENROUTER_V1,  # TopenRouter 网关
+    ],
+    DriverKey.SEEDANCE_2_6_IMAGE_TO_VIDEO: [
+        DriverImplementation.SEEDANCE_2_6_VOLCENGINE_V1,   # 火山引擎国内版
+        DriverImplementation.SEEDANCE_2_6_TOPENROUTER_V1,  # TopenRouter 网关（数据宝）
+    ],
+    DriverKey.SEEDANCE_2_6_FLASH_IMAGE_TO_VIDEO: [
+        DriverImplementation.SEEDANCE_2_6_FLASH_VOLCENGINE_V1,   # 火山引擎国内版
+        DriverImplementation.SEEDANCE_2_6_FLASH_TOPENROUTER_V1,  # TopenRouter 网关（数据宝）
     ],
 
     # GPT Image 相关驱动
@@ -1890,6 +1962,33 @@ AUTODL_PRO_SSH_START_RETRY_COOLDOWN_SECONDS = 60
 AUTODL_PRO_SSH_CONNECT_TIMEOUT_SECONDS = 15      # SSH 连接/横幅/鉴权各阶段超时
 AUTODL_PRO_SSH_COMMAND_TIMEOUT_SECONDS = 60      # 单条启动命令执行上限（脚本内后台起服务，应秒回）
 
+# ==================== 智剧一键通（任务式托管 API，H3 四能力） ====================
+# 独立项目，由第三方供应商实现；契约见docs/drivers/《对外接口文档-智剧一键通H3视频接口.md》。
+# 形态：提交 POST {base}/v1/h3/tasks → 轮询 GET {base}/v1/h3/tasks/{task_id}，
+# 素材一律传公网 HTTPS URL（我方七牛 CDN），成片 URL 短时效（SUCCESS 后由 download_queue 转存）。
+# 无实例池/无 ComfyUI 细节：base_url 走配置文件（yijiantong.base_url，后台不暴露），
+# 刻意**不设兜底默认域名**——留空时驱动在提交阶段报明确配置错误，避免静默打到错误地址。
+YIJIANTONG_TASKS_PATH = "/v1/h3/tasks"          # 提交与查询（查询拼 /{task_id}）统一路径前缀
+YIJIANTONG_SUBMIT_TIMEOUT_SECONDS = 60          # 提交单请求超时（含素材 URL 校验，供应商侧可能同步拉取素材）
+YIJIANTONG_STATUS_POLL_TIMEOUT_SECONDS = 30     # 状态查询单请求超时
+YIJIANTONG_TASK_MAX_AGE_SECONDS = 1800          # 提交成功后任务绝对时限（超时判 FAILED「生成超时」，口径同自托管）
+YIJIANTONG_MAX_REFERENCE_IMAGES = 9             # 参考生视频图片槽上限（ref_image_0..8）
+YIJIANTONG_MAX_REFERENCE_AUDIOS = 3             # 参考生视频音频槽上限（ref_audio_0..2）
+YIJIANTONG_MAX_KEYFRAME_REF_PICTURES = 6        # 首帧参考混合图片槽上限（picture_1..6：P1/P6 锚点 + P2-P5 参考）
+YIJIANTONG_MAX_KEYFRAME_REF_AUDIOS = 2          # 首帧参考混合音频槽上限（audio_1..2）
+YIJIANTONG_CHAR_REPLACE_PROMPT_MAX_CHARS = 2048  # 人物替换提示词长度上限（上游内置替换提示词，仅增量描述）
+# 人物替换分辨率：仅 768p 竖/横两档（跟随参考视频方向，端点 ffprobe 探测后写入 extra_config）
+YIJIANTONG_CHAR_REPLACE_RESOLUTION_EXTRA_KEY = 'char_replace_resolution'
+YIJIANTONG_CHAR_REPLACE_RESOLUTION_VALUES = ('768p竖', '768p横')
+YIJIANTONG_CHAR_REPLACE_RESOLUTION_DEFAULT = '768p竖'
+# 参考生「真人质感（去油腻）」LoRA（fal/MiniMax-H3-Realism-People-LoRA）：强度走动态配置
+# yijiantong.realism_lora_strength（0 / 非法 = 关闭；建议 0.6，1.0 质感最强但脸型略收窄、镜头偏特写）。
+# LoraLoaderModelOnly 节点与触发词（r34l1sm）由网关拼接，我方只在契约支持的 capability 下透传强度；
+# 不传 = 不启用（旧网关不认该字段会 400，所以发布顺序必须是网关先升级）。
+YIJIANTONG_REALISM_LORA_FIELD = 'realism_lora_strength'          # 契约字段名
+YIJIANTONG_REALISM_LORA_CAPABILITIES = ('reference_to_video',)   # 契约仅参考生支持（其它能力带该字段网关返 400）
+YIJIANTONG_REALISM_LORA_STRENGTH_MAX = 1.0                       # 强度上限（超出钳制并告警）
+
 # ==================== 优云智算（Compshare）自托管 ComfyUI（H3 四工作流） ====================
 # 实例生命周期常量（CompshareInstanceManager 使用）。优云智算是 UCloud 旗下 GPU 云
 # （api.compshare.cn，Region cn-wlcb），Postpay 按小时后付费、关机不收计算费；凭据是
@@ -2159,6 +2258,20 @@ REFUND_COMPENSATION_RECONCILIATION_LOOKBACK_DAYS = 90
 VIDEO_TASK_RETRY_DELAY_MAX_SECONDS = 96
 
 
+# ===== 提交阶段「请求未送达」失败的快速判失败上限 =====
+# 提交时连供应商都没连上（DNS 解析失败 / 连接被拒 / 连接超时）：HTTP 请求还没写出，
+# 上游不可能受理，结果确定。此类失败在 tasks.submit_retry_count 单独计数，连续达到
+# 该上限即按明确失败收口（企业版可切换实现方），不再占用 try_count——那是 RUNNING
+# 轮询与失败重试共用的调度轮次预算（max_retry_count=30 轮、退避封顶 96s ≈ 41 分钟），
+# 是给「已提交、等结果」用的。
+# 2026-12-20 生产 DNS 故障：单次提交 0.13s 即失败，79 个任务却各空等 43 分钟才判失败。
+TASK_SUBMIT_RETRY_COUNT_DEFAULT = 3
+# 支持管理后台热更新（system_config: task_queue.submit_retry_count），此为合法区间钳制边界。
+# 上限与 max_retry_count 默认值对齐：提交失败次数没有理由超过调度轮次预算。
+TASK_SUBMIT_RETRY_COUNT_MIN = 1
+TASK_SUBMIT_RETRY_COUNT_MAX = 30
+
+
 # ===== 智能体 CLI 直接生图接口（POST /api/agent-auth/generate-image）=====
 # 用户从首页「智能体连接」弹窗复制的 CLI 信息（含 agent_token）可直接调用本接口生图。
 # 服务端编排见 services/agent_image_service.py + api/agent_auth.py；文档见
@@ -2354,9 +2467,16 @@ class StoryboardFeatureFlags:
     # 3D 俯视鸟瞰图是否全镜必传（2026-12-07 拍板）。
     # False = 回滚到「仅 |Δyaw|≥90° 对面图镜注入」的旧口径。
     SHOT_TOP_VIEW_ALWAYS_INJECT = True
+    # 绑定 GLB 的场景生图是否改注入后端画的「3D 场景平面图」替代前端鸟瞰图
+    # （GLB 场景没有布景世界，前端鸟瞰几乎空白；2026-12-19 拍板）。
+    # False = 回滚到只注入前端鸟瞰图（prompt_json.shot_top_view_image）。
+    SHOT_PLAN_FOR_GLB_ENABLED = True
     # 场景顶视图（照片衍生）是否替代场景默认照片作为场景项参考。
     # False = 始终回退传默认场景照片（等价于该功能未上线）。
     SCENE_PHOTO_TOPVIEW_ENABLED = True
+    # 场景宽幅环境参考图（默认照片向左右扩写为 21:9，非真 360°）是否自动准备并注入分镜生图。
+    # False = 不预生成、不注入，已有资产保留，恢复无宽幅图的老行为。
+    SCENE_WIDE_REFERENCE_ENABLED = True
     # 注：曾有「后台补齐存量场景顶视图」的 scheduler 任务（task/location_photo_topview_task）
     # 与开关 SCENE_PHOTO_TOPVIEW_BACKFILL_ENABLED，2026-12-07 事故后**整体删除**：
     # scheduler 全局任务没有请求上下文 → 必然跨用户跨世界扫场景、在用户不知情下扣其
@@ -2574,6 +2694,14 @@ class ScriptDurationRateConstants:
     DIALOGUE_SHARE = 0.6
     # 生成端允许超出台词字数预算的比例（超过即要求 story-writer 删减）
     DIALOGUE_BUDGET_TOLERANCE = 0.2
+    # 动作/舞台提示行首标记：这类行是画面描写而非口播，启发式台词过滤时
+    # 只保留行内成对引号台词与「首个冒号后的正文」（内心独白等），其余不计入台词。
+    # 背景：2026-12-19 故事板 178 事故——14 行「△…」动作描写（374 字符）被整行
+    # 计入台词，段时长预算虚高到 218.1 秒（落库阶段逐镜台词锚定的实际目标仅
+    # 106.5 秒），提示词据此要求 36~72 个镜头，单段输出连续 3 次顶满 65536
+    # token 被截断 → JSON 解析失败 → 段达到重试上限 3 进入 paused。
+    # 修改必须同步：web/js/storyboard/render.js、web/js/script_node.js。
+    STAGE_DIRECTION_MARKERS = "△▲※＊*"
 
 
 class ScriptSplitConstants:
@@ -2659,6 +2787,10 @@ class ScriptSplitConstants:
     # 空间一致性约束（画面构图用），但不产出任何 3D 导演台数据。
     # 注意：仅效果模式（quality）会生成 three_scene_code，速度/均衡模式天然无此产物。
     ENABLE_DIRECTOR_STAGE_DEFAULT = False
+    # segment_plan_json 里固化「生成 3D 导演台」开关的键：拆分开始时判定一次并
+    # 持久化，合并/发布阶段只读它，不再重判 request_config（见
+    # services/script_split_engine.py _freeze_director_stage）。
+    PLAN_KEY_DIRECTOR_STAGE = "director_stage_enabled"
     # 3D 空间回看单独占一个调度 tick，因此可以用接近段级调用的预算。
     # 必须小于 WORKER_STEP_TIMEOUT_SECONDS。失败则保留第一稿。
     SPACE_REVIEW_TIMEOUT_SECONDS = 420
@@ -2690,25 +2822,33 @@ class ScriptSplitConstants:
     # 单个持久化分段允许包含的原文字符硬上限；LLM 负责主语义边界，后端仅切细超限段。
     SEGMENT_MAX_SOURCE_CHARS = 1500
     # ---- 模型输出预算 ----
-    # 控制单段模型输出的 token 上限，传给 call_api 的 max_tokens
-    SEGMENT_MAX_OUTPUT_TOKENS = 65536
+    # 控制单段模型输出的 token 上限，传给 call_api 的 max_tokens。
+    # 2026-12-20 由 65536 提升到 131072：deepseek-flash（V4.1-Flash）输出上限
+    # 384K、thinking 模式默认 64K，65536 只是默认值而非模型硬墙。2026-12-19
+    # 故事板 180 / 任务 404 事故：quality + 3D 导演台 + thinking 下 924 字符长段
+    # 连续 3 次顶满 65536（第 1 次思维链 15.4 万字符耗尽额度、正文 0 字符）被
+    # 截断 → JSON 解析失败 → segment_max_retries 暂停。超时链路同步翻倍。
+    SEGMENT_MAX_OUTPUT_TOKENS = 131072
 
     # ---- 超时（秒）----
     # 层级约束（必须满足）：
     #   LLM_HTTP / LLM_TIMEOUT < LLM_CALL < WORKER_STEP < TASK_LEASE
-    # 效果模式 + thinking 模型单段可能 5～8 分钟；过短会误杀为 segment_timeout。
+    # 2026-12-20 随输出额度 128K 整链翻倍：65536 token 实测约 3.5 分钟，
+    # 131072 token 需 ~7-8 分钟生成时间，原 480/540s 会先撞上限被误杀为
+    # segment_timeout / step_watchdog_timeout。效果模式 + thinking 模型单段
+    # 可能 8～16 分钟。
     # 单次模型调用的 transport 超时，传给底层同步 HTTP 请求
-    LLM_TIMEOUT_SECONDS = 450
+    LLM_TIMEOUT_SECONDS = 900
     # OpenAI 兼容客户端（DeepSeek/通义/Claude 等）的 HTTP 请求超时。
     # 专供 OpenAI SDK 的 client.chat.completions.create(timeout=...) 使用，
     # 防止 TCP 连接建立后等待响应体时永久挂起。
-    LLM_HTTP_TIMEOUT_SECONDS = 450
+    LLM_HTTP_TIMEOUT_SECONDS = 900
     # 单次段级 LLM coroutine 外层超时；必须大于 HTTP timeout，且小于整个 worker step
     # watchdog，为异常转换、检查点写入和租约释放预留时间。
-    LLM_CALL_TIMEOUT_SECONDS = 480
+    LLM_CALL_TIMEOUT_SECONDS = 960
     # worker 单步（规划/单段/合并/发布之一）的外层 wait_for 预算，
     # 必须 > LLM_CALL_TIMEOUT_SECONDS，确保段级调用先结束再触发外层取消
-    WORKER_STEP_TIMEOUT_SECONDS = 540
+    WORKER_STEP_TIMEOUT_SECONDS = 1080
     # ---- 单步统一预算（2026-12-04，见设计文档 §17）----
     # 单步开始即建立 loop.time() + WORKER_STEP_TIMEOUT_SECONDS 的绝对 deadline，
     # 串行与 quality 并行子任务共享；以下三个常量把 deadline 内的剩余时间
@@ -2728,7 +2868,9 @@ class ScriptSplitConstants:
     # 单步预算安全余量：异常转换、检查点写入与租约释放。
     WORKER_STEP_BUDGET_MARGIN_SECONDS = 30
     # 任务租约时长，必须 > WORKER_STEP_TIMEOUT_SECONDS
-    TASK_LEASE_SECONDS = 720
+    # （2026-12-20 随 WORKER_STEP 1080s 同步由 720 翻倍；续租周期 120s 仍满足
+    #   <= TASK_LEASE_SECONDS / 3 = 480s，无需调整）
+    TASK_LEASE_SECONDS = 1440
     # 长步骤续租周期；必须满足 0 < interval <= TASK_LEASE_SECONDS / 3。
     LEASE_RENEW_INTERVAL_SECONDS = 120
     # 单次租约数据库续期的异步等待上限，必须小于续租周期。
@@ -2889,6 +3031,66 @@ class SpatialPromptConstants:
     # 派生事实条数上限（入画大件 + 角色身后背景 + 机位身后清单合计），
     # 防止 prompt 膨胀。
     SPATIAL_DERIVED_FACTS_MAX_ITEMS = 8
+
+    # ---- GLB 场景「本镜入画清单」（【机位朝向与背景】段的追加部分）----
+    # 只对绑定 glb_url 的场景生效：物体盒取自场景 GLB（与 3D 机位截图同源），
+    # 按本镜机位算出「画面里应有 / 不该有」。未绑定 GLB 的场景沿用旧体块
+    # 世界的派生事实，逐字节不变。依据：2026-12-19 余杭县衙大堂三镜八轮
+    # 对照（40 张）——加清单后不该入画的公案 0/20 入画（不加清单 14/20）。
+    SPATIAL_FRAME_LIST_ENABLED = True
+    # 清单规则版本：规则变更时 +1，日志与单测据此确认线上提示词用的是哪一版。
+    SPATIAL_FRAME_LIST_VERSION = 1
+    # 「画面里应有」列哪几类物体。第一批只列最稳的立柱与门洞；贴边陈设的
+    # 措辞和人物遮挡验证后，再把 sign / window / rail / major 加进来。
+    SPATIAL_FRAME_LIST_IN_KINDS = ('pillar', 'door')
+    # 「画面里不该有」只列大件、立牌与门（少提：列多了反而把东西「提」进画面）。
+    # 机位身后的门照旧点名，不要改成不点名：2026-12-19 试过（分镜 14 各 5 张），
+    # 不点名门并不会少（5/5 都有门），反而从左缘（大堂正门一侧）挪到画面中间
+    # （点名 5/5 在左缘，不点名 4/5 在中间）。
+    SPATIAL_FRAME_LIST_OUT_KINDS = ('major', 'sign', 'door')
+    # 「不该有」只列出界这个角度以内、或在机位身后的物体（度）。
+    SPATIAL_FRAME_LIST_OUT_MAX_GAP_DEG = 30.0
+    # 离机位这么近的「不该有」物体，补一句「在镜头左/右手边」（米）。
+    SPATIAL_FRAME_LIST_NEAR_M = 1.0
+    # 柱心离机位不足这个距离的入画柱子不用粗分档，单独写「紧贴镜头…」；
+    # 其余这么近的入画物体不写（米）。
+    SPATIAL_FRAME_LIST_NEAR_SKIP_M = 0.5
+    # 大件判定：包围盒水平最长边不小于该值（米）；椅子、凳子一类不算大件。
+    SPATIAL_FRAME_LIST_MAJOR_MIN_M = 0.6
+    # 柱子按圆柱算遮挡时的半径（米）：取包围盒水平短边的一半，夹在这个区间内。
+    SPATIAL_FRAME_LIST_PILLAR_R_MIN_M = 0.08
+    SPATIAL_FRAME_LIST_PILLAR_R_MAX_M = 0.6
+    # 名字里的「左侧/右侧」按 GLB 世界坐标换算成「西侧/东侧」（罗盘口径：
+    # +X = 东、-X = 西）：物体中心离房间中轴至少这么远才按坐标判东西，否则
+    # 按编辑器约定（面向场景照片时左 = 西）（米）。
+    SPATIAL_FRAME_LIST_SIDE_MIN_X_M = 0.3
+    # 「应有」「不该有」各最多列几条（防 prompt 膨胀）。
+    SPATIAL_FRAME_LIST_MAX_ITEMS = 8
+    # 进程内缓存的 GLB 布局条数上限（按文件路径 + mtime + size 失效）。
+    SPATIAL_FRAME_LIST_CACHE_MAX = 64
+
+    # ---- 站内 glb_url → 本地路径（glb_layout._glb_local_path）----
+    # 两类站内地址都要能落到本地文件，否则「本镜入画清单」与「3D 场景平面图」
+    # 静默失效（读不到物体盒只返回 None，不报错、不告警）：
+    # - /upload/…         3D 编辑器导出的随机名 GLB，落 upload 根；
+    # - /assets/scenes/…  随仓库分发的现成房间，web 静态服务直出——前端
+    #   ENV_GLB_REGISTRY 与 MCP 绑定入口用的就是这个形态。
+    GLB_UPLOAD_URL_PREFIXES = ("/upload/", "upload/")
+    GLB_ASSET_URL_PREFIXES = ("/assets/scenes/", "assets/scenes/")
+    # /assets/scenes/ 对应的项目内目录（相对项目根）。
+    GLB_ASSET_DIR = "web/assets/scenes"
+
+    # ---- GLB 场景「3D 场景平面图」（替换空白的前端鸟瞰图，生图参考图之一）----
+    # 绑定 GLB 的场景没有布景世界，前端渲染的俯视鸟瞰图几乎空白。2026-12-19
+    # 拍板：这类场景改注入后端按 GLB 物体盒 + 本镜机位 + 人物站位画的平面
+    # 示意图（services/storyboard_spatial/plan_figure.py），与「本镜入画清单」
+    # 同一份数据。未绑定 GLB 的场景仍用前端鸟瞰图。
+    # 画法版本：改动画法时 +1（产物按内容寻址落盘，版本号参与文件名）。
+    #   1 首版；2 人物名字不让位置、改外移画引线（分镜14 人名叠在家具名上）。
+    SPATIAL_PLAN_VERSION = 2
+    SPATIAL_PLAN_WIDTH_PX = 1024
+    SPATIAL_PLAN_MIN_HEIGHT_PX = 640
+    SPATIAL_PLAN_MAX_HEIGHT_PX = 1400
 
     # ---- 异步 3D 任务（spatial_3d_task）----
     # 任务租约：单镜 3D 生成（LLM + 守卫链 + 审核）可能到分钟级，租约按
@@ -3063,7 +3265,8 @@ class StoryboardAutoGenerateConstants:
         SCENE_PLATE_WAIT_TIMEOUT_SECONDS + BATCH_SCHEDULER_INTERVAL_SECONDS - 1
     ) // BATCH_SCHEDULER_INTERVAL_SECONDS
     # ---- 场景朝向分桶缓存（scene_plate_angle_cache，t2i/image_edit 空场景图） ----
-    # 偏角 = normalize180(机位 yaw - location.reference_yaw)，范围 (-180°, 180°]。
+    # 偏角 = normalize180(机位罗盘方位角 - location.reference_yaw)，范围 (-180°, 180°]；
+    # 两个角度同口径（compass.azimuth_deg：0=北=-Z、90=东=+X，顺时针）。
     # |Δ| < DELTA_MIN（90°）用场景库默认照片；|Δ| ≥ 90° 用该场景该画幅的一张对面图。
     # 对面半圈不再按 60° 分格起名或分库存。标签固定为 SCENE_PLATE_OPPOSITE_LABEL。
     # 每场景 (location, 画幅) 只保留这一张，已有则复用，绝不另建（多图会互相矛盾）。
@@ -3091,6 +3294,42 @@ class StoryboardAutoGenerateConstants:
     # 单张 edit_image 提交 + 轮询终态的硬超时（超时常量统一在此维护）。
     PHOTO_TOPVIEW_GENERATE_TIMEOUT_SECONDS = 10 * 60
     PHOTO_TOPVIEW_POLL_INTERVAL_SECONDS_BACKEND = 5
+    # ---- 场景宽幅环境参考图（默认照片向左右扩写，21:9；非真 360°） ----
+    # 每场景一张，与顶视图并列存 location.reference_images；默认照片变更即失效。
+    SCENE_WIDE_SOURCE = "scene_photo_wide"
+    # 落盘目录（upload 下相对子路径与对应 URL 前缀）：落库与审查按前缀识别
+    # 当次实际发出的宽幅图共用同一份真源，避免路径漂移。
+    SCENE_WIDE_UPLOAD_SUBDIR = ("location", "wide")
+    SCENE_WIDE_URL_PREFIX = "/upload/" + "/".join(SCENE_WIDE_UPLOAD_SUBDIR) + "/"
+    SCENE_WIDE_LABEL = "宽幅环境图"
+    SCENE_WIDE_RATIO = "21:9"
+    # 条目风格版本：画法/投影变化时递增/改名，旧版本条目直接判为不可用并自动重做。
+    # 首个无版本号的直线扩写版（旧）自动失效；当前为球面展开 equirectangular + 严格无人版。
+    SCENE_WIDE_STYLE_VERSION = "equirect_no_people_v1"
+    SCENE_WIDE_PROMPT = (
+        "以参考照片为场景依据，生成同一个空房间的360°等距圆柱全景环境图（equirectangular panorama），"
+        "水平方向环绕房间一周、左右边缘尽量无缝衔接，地平线位于画面垂直中线。"
+        "保持参考照片的建筑结构、门窗位置、原有陈设样式、材质、色调和光照方向一致，"
+        "把照片两侧及身后未拍到的同一房间空间自然补全为完整的球面展开全景。"
+        "【硬性禁人】画面中绝对禁止出现任何人物、人影、人像、背影、剪影、人群或身体局部，"
+        "参考照片里如果有任何人也必须全部移除，只保留空无一人的房间、家具与陈设，不添加水印。"
+        "no people, no persons, no human figures, no silhouettes, no crowds, empty scene without people. "
+        "360 degree equirectangular panorama, spherical projection, seamless horizontal wrap, "
+        "horizon at the vertical center, VR ready"
+    )
+    SCENE_WIDE_IMAGE_SIZE = "1K"
+    # 必须显式锁定支持 21:9 的模型（默认 nano-banana-3，id=62）：不传 task_type 时 edit_image
+    # 会落到用户默认图片编辑模型（GPT Image 2，不支持 21:9），驱动再把未知比例回退成 1:1 方图。
+    SCENE_WIDE_TASK_TYPE_ID = TaskTypeId.NANO_BANANA_3_IMAGE
+    # 落库前按实际像素校验宽高比，允许模型输出的 21:9 取整偏差（相对容差 ±5%）。
+    SCENE_WIDE_RATIO_TOLERANCE = 0.05
+    # 与顶视图同一生成队列口径；内层同步轮询也必须能自行到时退出。
+    SCENE_WIDE_AUTO_MAX_CONCURRENT = 2
+    SCENE_WIDE_GENERATE_TIMEOUT_SECONDS = PHOTO_TOPVIEW_GENERATE_TIMEOUT_SECONDS
+    SCENE_WIDE_POLL_INTERVAL_SECONDS_BACKEND = PHOTO_TOPVIEW_POLL_INTERVAL_SECONDS_BACKEND
+    # 生图参考图只做按体积保质压缩，不使用 VL 读图的强制像素上限。
+    SCENE_WIDE_MAX_SIZE_MB = 10.0
+    SCENE_WIDE_JPEG_QUALITY_MIN = 75
     BATCH_SCHEDULER_JOB_LIMIT = 10
     # BATCH_SCHEDULER_JOB_LIMIT 支持管理后台热更新（system_config:
     # storyboard.batch_scheduler_job_limit），此为其合法区间钳制边界。
@@ -4307,6 +4546,7 @@ class LLMVendor:
         'MIMO': '小米 MiMo 供应商（mimo-v2.5 / mimo-v2.6 系列，Token Plan 套餐）',
         'VLLM': '本地推理供应商（vLLM 模型）',
         'GLMCN': '智谱 BigModel 国内站供应商（GLM-5.3 / GLM-5.3-Flash 模型）',
+        'CHINA_MOBILE': '中国移动一站式模型服务平台（DeepSeek-V4.1-Flash 模型）',
     }
     JIEKOU = 'jiekou'
     ALIYUN = 'aliyun'
@@ -4319,6 +4559,7 @@ class LLMVendor:
     MIMO = 'mimo'
     VLLM = 'vllm'
     GLMCN = 'glmcn'
+    CHINA_MOBILE = 'china_mobile'
 
 
 class LLMModel:
@@ -4457,6 +4698,7 @@ VENDOR_ICONS = {
     'mimo': '📱',
     'vllm': '⚡',
     'glmcn': '🤖',
+    'china_mobile': '📡',
 }
 
 # 模型前缀 -> 供应商映射（用于 LLMClientFactory 路由）
@@ -4638,9 +4880,11 @@ class MediaUploadSafetyConstants:
         'IMAGE_EXTS': '图片扩展名白名单',
         'VIDEO_EXTS': '视频扩展名白名单',
         'AUDIO_EXTS': '音频扩展名白名单',
+        'SCENE_3D_EXTS': '3D 场景资产扩展名白名单（GLB）',
         'MAX_IMAGE_SIZE': '单张图片大小上限',
         'MAX_VIDEO_SIZE': '单个视频大小上限',
         'MAX_AUDIO_SIZE': '单个音频大小上限',
+        'MAX_SCENE_3D_SIZE': '单个 3D 场景 GLB 大小上限',
         'CHUNK_SIZE': '分块读取块大小',
         'MAGIC_SCAN_BYTES': '魔数校验读取的头部字节数',
         'TIFF_EXTS': '允许上传但落盘前必须转码的 TIFF 扩展名',
@@ -4660,6 +4904,10 @@ class MediaUploadSafetyConstants:
     IMAGE_EXTS = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.tif', '.tiff', '.jfif')
     VIDEO_EXTS = ('.mp4', '.mov', '.webm', '.avi', '.mkv')
     AUDIO_EXTS = ('.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac')
+    # 3D 场景资产（GLB 唯一权威改造 §30）：3D 空间编辑器导出的场景 GLB，
+    # 魔数 'glTF'（glTF 容器头 4 字节）。二进制模型文件不可被浏览器执行，
+    # 但 Content-Type 由 StaticFiles 按扩展名给出，仍需白名单+魔数双校验。
+    SCENE_3D_EXTS = ('.glb',)
     DOWNLOAD_MEDIA_MIMES = {
         ".mov": ("video/quicktime",),
         ".avi": ("video/x-msvideo",),
@@ -4676,6 +4924,7 @@ class MediaUploadSafetyConstants:
     MAX_IMAGE_SIZE = 10 * 1024 * 1024                             # 图片 10MB（与公告上传一致）
     MAX_VIDEO_SIZE = 200 * 1024 * 1024                            # 视频 200MB
     MAX_AUDIO_SIZE = 50 * 1024 * 1024                             # 音频 50MB
+    MAX_SCENE_3D_SIZE = 50 * 1024 * 1024                          # 场景 GLB 50MB（体块级房间环境远低于此）
 
     # 分块读取参数
     CHUNK_SIZE = 1024 * 1024                                      # 每块 1MB
@@ -4952,6 +5201,22 @@ USER_GROUP_NAME_MAX_LEN = 100
 USER_GROUP_REMARK_MAX_LEN = 500
 # 报表"未分组"桶的虚拟分组 id（users.group_id IS NULL 的用户归入此桶）
 REPORT_UNGROUPED_GROUP_ID = 0
+
+# ============ 分组管理员分配算力（model/computing_power.py、api/admin.py） ============
+# 分组管理员把自有算力分给成员的流水号前缀：一次划转写两条 computing_power_log，
+# gat_<request_id>:out（转出方 deduct）/ gat_<request_id>:in（接收方 increase）。
+# 消耗类统计（每日统计/月度分组报表/月活）按此前缀排除，避免自有算力的组内划转被算成消耗。
+GROUP_ADMIN_TRANSFER_TXN_PREFIX = 'gat'
+# 上述排除用的 LIKE 模式（绑定参数传入；\_ 转义下划线，只匹配字面 gat_ 前缀）
+GROUP_ADMIN_TRANSFER_TXN_LIKE_PATTERN = GROUP_ADMIN_TRANSFER_TXN_PREFIX + r'\_%'
+# 分配流水的 message 文案（转出/接收两条流水相同，方向由 behavior 与 note 体现）
+GROUP_ADMIN_TRANSFER_LOG_MESSAGE = '分组管理员转移算力'
+# 分配备注长度上限（落 computing_power_log.note，DB 列 VARCHAR(500)）
+GROUP_ADMIN_TRANSFER_NOTE_MAX_LEN = 200
+# 前端每次打开分配弹窗生成的请求号格式（幂等用：同一请求号重复提交返回 409）
+GROUP_ADMIN_TRANSFER_REQUEST_ID_PATTERN = r'^[A-Za-z0-9_-]{8,64}$'
+# computing_power_log.note 列长度：分配备注加上「分给谁 / 来自谁」后落库前的截断上限
+COMPUTING_POWER_LOG_NOTE_MAX_LEN = 500
 
 # ============ 管理端报表（api/admin.py /reports/*） ============
 # 月度分组算力报表默认查询月数

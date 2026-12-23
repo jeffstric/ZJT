@@ -189,3 +189,144 @@ def test_split_preview_segments_by_marker():
     ]
     segments = _split_preview_segments(previews)
     assert [len(s) for s in segments] == [2, 2]
+
+
+# ---------------------------------------------------------------------------
+# GLB 绑定场景段首缺 loadEnv 的响应侧注入（2026-12-17 故事板3 分镜3
+# 「人物跑到场景外」修复：存量段首代码是走廊增量坐标，不注入则预览按
+# 空世界渲染，人物落在房间外）。注入只发生在响应载荷，DB 代码不动。
+# ---------------------------------------------------------------------------
+GLB_URL = "http://localhost:13018/static/env/corridor_a4f2.glb"
+
+
+def _glb_location_row():
+    return type('R', (), {'three_scene_code': None, 'glb_url': GLB_URL})()
+
+
+def test_preview_glb_segment_head_injects_loadenv(monkeypatch):
+    """GLB 绑定 + missing_world + 段首 + 代码无 loadEnv → 响应侧前缀注入。"""
+    from services.storyboard_spatial.three_code import extract_last_set_camera
+
+    monkeypatch.setattr(
+        "api.storyboard.LocationModel.get_by_id", lambda loc_id: _glb_location_row()
+    )
+    scene = _scene(100, SEG_SHOT_1, location_id=4)
+    seg_map = _build_location_segment_map([scene])
+    info = seg_map['100']
+    assert info['mode'] == 'missing_world'
+    assert info['env_glb'] == GLB_URL
+    assert info['is_segment_start'] is True
+
+    preview = _build_spatial_scene_preview(scene, info)
+    three = preview['three_scene']
+    assert three['code'] == f"loadEnv('{GLB_URL}'); " + SEG_SHOT_1
+    # 机位取自注入后的代码（前缀不含 setCamera，语义不变）
+    assert three['camera'] == extract_last_set_camera(SEG_SHOT_1)
+    codes = [d['code'] for d in three['diagnostics']]
+    assert 'location_env_glb_without_loadenv' in codes
+    assert 'location_world_missing' not in codes
+    msg = next(d['message'] for d in three['diagnostics']
+               if d['code'] == 'location_env_glb_without_loadenv')
+    assert '自动补 loadEnv' in msg and '数据库代码未改动' in msg
+    # 数据库数据不动：注入只发生在响应侧
+    assert scene['prompt_json']['three_scene_code'] == SEG_SHOT_1
+
+
+def test_preview_glb_non_head_no_injection(monkeypatch):
+    """段首已带 loadEnv → 不注入不告警；非段首缺 loadEnv → 不注入、告警提示沿用段首。"""
+    monkeypatch.setattr(
+        "api.storyboard.LocationModel.get_by_id", lambda loc_id: _glb_location_row()
+    )
+    head = _scene(
+        1,
+        f"loadEnv('{GLB_URL}');\n"
+        "makeActor('李卫国', -1, 1, {facing: 0});\n"
+        "setCamera(0, 1.6, 4, 0, 1, 0, 45);",
+        location_id=4,
+    )
+    nxt = _scene(2, SEG_SHOT_2, location_id=4)
+    seg_map = _build_location_segment_map([head, nxt])
+
+    p_head = _build_spatial_scene_preview(head, seg_map['1'])
+    three_head = p_head['three_scene']
+    assert three_head['code'].startswith(f"loadEnv('{GLB_URL}')")
+    assert three_head['code'].count('loadEnv(') == 1  # 原样，无二次注入
+    assert 'location_env_glb_without_loadenv' not in [
+        d['code'] for d in three_head['diagnostics']]
+
+    p_next = _build_spatial_scene_preview(nxt, seg_map['2'])
+    three_next = p_next['three_scene']
+    assert three_next['code'] == SEG_SHOT_2  # 非段首不注入（沿段首链继承 loadEnv）
+    assert three_next['is_segment_start'] is False
+    diags = [d['code'] for d in three_next['diagnostics']]
+    assert 'location_env_glb_without_loadenv' in diags
+    msg = next(d['message'] for d in three_next['diagnostics']
+               if d['code'] == 'location_env_glb_without_loadenv')
+    assert '沿用本段段首镜的 loadEnv' in msg
+
+
+def test_preview_legacy_stale_loadenv_refreshed_to_current_binding(monkeypatch):
+    """编辑器保存后 location.glb_url 换新；存量段首代码烤死旧 loadEnv URL →
+    响应侧对齐当前绑定（房间/物件位置随之更新，2026-12-18 故事板8 分镜2
+    椅子不更新）；DB 代码不动；非段首镜沿链继承新房间、自身代码不动。"""
+    stale = "http://localhost:13018/upload/scene/glb/scene_glb_old111.glb"
+    fresh = "http://localhost:13018/upload/scene/glb/scene_glb_new222.glb"
+    monkeypatch.setattr(
+        "api.storyboard.LocationModel.get_by_id",
+        lambda loc_id: type('R', (), {'three_scene_code': None, 'glb_url': fresh})(),
+    )
+    head = _scene(
+        1,
+        f"startScene('莲记云吞面店');\nloadEnv('{stale}');\n"
+        "makeActor('李卫国', -1, 1, {facing: 0});\n"
+        "setCamera(0, 1.6, 4, 0, 1, 0, 45);",
+        location_id=4,
+    )
+    nxt = _scene(2, SEG_SHOT_2, location_id=4)
+    seg_map = _build_location_segment_map([head, nxt])
+    assert seg_map['1']['mode'] == 'legacy'
+    assert seg_map['1']['env_glb'] == fresh
+
+    p_head = _build_spatial_scene_preview(head, seg_map['1'])
+    three_head = p_head['three_scene']
+    assert three_head['code'].count(f"loadEnv('{fresh}')") == 1
+    assert stale not in three_head['code']
+    assert 'env_glb_loadenv_refreshed' in [d['code'] for d in three_head['diagnostics']]
+    # DB 数据不动：原始代码里旧 URL 仍在
+    assert stale in head['prompt_json']['three_scene_code']
+
+    p_next = _build_spatial_scene_preview(nxt, seg_map['2'])
+    three_next = p_next['three_scene']
+    assert three_next['code'] == SEG_SHOT_2
+    assert stale not in three_next['code']
+
+
+def test_preview_composed_mode_never_injects_loadenv(monkeypatch):
+    """composed（体块世界）路径不受 GLB 注入影响：代码原样、无该告警。"""
+    monkeypatch.setattr(
+        "api.storyboard.LocationModel.get_by_id",
+        lambda loc_id: type('R', (), {'three_scene_code': WORLD_CODE, 'glb_url': None})(),
+    )
+    scene = _scene(100, SEG_SHOT_1, location_id=41)
+    seg_map = _build_location_segment_map([scene])
+    assert seg_map['100']['mode'] == 'composed'
+    preview = _build_spatial_scene_preview(scene, seg_map['100'])
+    three = preview['three_scene']
+    assert three['code'] == SEG_SHOT_1
+    assert three['world_code'] == WORLD_CODE
+    assert 'location_env_glb_without_loadenv' not in [
+        d['code'] for d in three['diagnostics']]
+
+
+def test_preview_legacy_head_with_glb_row_unchanged():
+    """存量段首（startScene+体块建房）即使 location 绑定 GLB 也走 legacy 原样：
+    体块代码自建房间，注入 loadEnv 会造成 GLB 房间与体块房间双重渲染。"""
+    scene = _scene(1, LEGACY_SHOT_1, location_id=11)
+    seg_map = _build_location_segment_map([scene])
+    assert seg_map['1']['mode'] == 'legacy'
+    preview = _build_spatial_scene_preview(scene, seg_map['1'])
+    three = preview['three_scene']
+    assert "startScene('更衣室')" in three['code']
+    assert 'loadEnv(' not in three['code']
+    assert 'location_env_glb_without_loadenv' not in [
+        d['code'] for d in three['diagnostics']]

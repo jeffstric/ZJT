@@ -10,6 +10,7 @@ from tests.base.visual_task_stubs import stubbed_visual_task, visual_task_stub_t
 with stubbed_visual_task(visual_task_stub_table()) as visual_task:
     _normalize_failure_reason = visual_task._normalize_failure_reason
     _resolve_submit_failure_reason = visual_task._resolve_submit_failure_reason
+    _resolve_poll_failure_reason = visual_task._resolve_poll_failure_reason
 
 
 class TestNormalizeFailureReason(unittest.TestCase):
@@ -107,6 +108,35 @@ class TestResolveSubmitFailureReason(unittest.TestCase):
         self.assertEqual(
             _resolve_submit_failure_reason('参数错误', 'USER', '任意详情'),
             '参数错误'
+        )
+
+
+class TestResolvePollFailureReason(unittest.TestCase):
+    """轮询失败同样不能丢掉 error_detail 中的审核原因。"""
+
+    def test_system_moderation_detail_rewritten(self):
+        detail = (
+            "400 Client Error | 上游响应: {\"error\": {"
+            "\"code\": \"sensitive_words_detected\", "
+            "\"message\": \"Your input contains content restricted by our safety guidelines.\"}}"
+        )
+        reason = _resolve_poll_failure_reason(
+            '服务异常，请联系技术支持', 'SYSTEM', detail
+        )
+        self.assertIn('内容审核未通过', reason)
+
+    def test_non_moderation_system_error_unchanged(self):
+        self.assertEqual(
+            _resolve_poll_failure_reason(
+                'GPU worker failed', 'SYSTEM', 'InternalError: CUDA failure'
+            ),
+            'GPU worker failed'
+        )
+
+    def test_user_error_not_overridden_by_detail(self):
+        self.assertEqual(
+            _resolve_poll_failure_reason('任务已取消', 'USER', 'sensitive_words_detected'),
+            '任务已取消'
         )
 
 

@@ -10,6 +10,7 @@ import logging
 import math
 import os
 import re
+import traceback
 import uuid
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
@@ -149,10 +150,12 @@ from services.storyboard_spatial.three_code import (
     find_world_narrative_calls,
     namespace_fixture_prop_ids,
     parse_stage_blocks,
+    refresh_load_env_urls,
     rewrite_fixture_prop_references,
     split_world_and_camera,
     world_bounds,
 )
+from services.storyboard_spatial.env_glbs import env_glb_from_row, location_world_code
 from services.storyboard_spatial.three_framing import parse_three_code
 # 相邻镜越轴判定（社区公共测量层，读侧只诊断不改机位）。
 from services.storyboard_spatial.three_axis import detect_axis_crossings
@@ -1005,8 +1008,10 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
     segment_ref_rewrites: Dict[str, str] = {}  # 本段旧布景件 id → 新 id（非剧本道具才改写）
 
     def _load_world(location_db_id: int) -> str:
-        """惰性读取 location 行与 three_scene_code（同一 id 只查一次库）。
+        """惰性读取 location 行与可用世界代码（同一 id 只查一次库）。
 
+        GLB 唯一权威（§30）：绑定 glb_url 的场景一律按无世界处理
+        （location_world_code），上提/复用/一致性校验全部不消费旧世界码。
         P1-E 每镜一致性校验与非段首镜也需要世界现值，统一走此入口；
         段首镜复用缓存（photo VL 锚点推导的 row 从 location_rows 取）。
         """
@@ -1018,9 +1023,12 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
                     "decompose: load location %s failed", location_db_id)
                 row = None
             location_rows[location_db_id] = row
-            world_cache[location_db_id] = normalize_three_scene_code(
-                getattr(row, 'three_scene_code', None)) or ''
+            world_cache[location_db_id] = location_world_code(row)
         return world_cache[location_db_id]
+
+    def _env_glb_bound(location_db_id: int) -> bool:
+        """本镜场景是否绑定 GLB 环境（row 经 _load_world 预热后判定）。"""
+        return bool(env_glb_from_row(location_rows.get(location_db_id)))
 
     for group in parsed_data.get('shot_groups') or []:
         if not isinstance(group, dict):
@@ -1124,6 +1132,15 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
                 # 「无布景可剥」路径）
                 shot['three_scene_code_initial'] = code
                 continue
+            if _env_glb_bound(location_db_id):
+                # GLB 唯一权威（§30）：绑定 GLB 环境的场景不上提、不剥离布景——
+                # 房间由段首代码里的 loadEnv 承载，本段保持完整代码链走
+                # legacy 全链重放（spatial_3d_preview_design.md §29.2）。先于
+                # 叙事态泄漏校验：GLB 场景根本不上提，不该再出上提失败的 error。
+                shot['three_scene_code_initial'] = code
+                if shot_diagnostics:
+                    shot['location_diagnostics'] = shot_diagnostics
+                continue
             leaked_calls = find_world_narrative_calls(world)
             if leaked_calls:
                 # 布景里混着角色 / 手持道具 / 机位（语句没被切开，整段被当成
@@ -1205,10 +1222,14 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
                 try:
                     from services.storyboard_spatial import solve_photo_camera_sync
                     row = location_rows.get(location_db_id)
+                    # 取图不带 user_id：场景照片在共享目录 /upload/location/pic，
+                    # resolve_upload_path 带 user_id 只放行 upload/workflow/<uid>/，
+                    # 相对路径照片会报「非法的图片路径」而静默回退首镜机位
+                    # （2026-12-19；与 GLB 锚点通道同款事故）
                     photo_camera = solve_photo_camera_sync(
                         getattr(row, 'reference_image', None),
                         world,
-                        user_id=getattr(row, 'user_id', None),
+                        user_id=None,
                     )
                 except Exception:
                     logger.exception(
@@ -4250,7 +4271,9 @@ def _build_location_segment_map(scenes: List[Dict]) -> Dict[str, Dict]:
     missing_world（场景无世界，空世界告警）。world 同 location 只读一次。
     """
     segment_map: Dict[str, Dict] = {}
-    world_cache: Dict[int, Optional[str]] = {}
+    # location_id → (体块世界代码, 现成 GLB 环境地址)；GLB 非空时世界不参与
+    # 合成（GLB 优先，避免 GLB 房间与体块房间双重渲染）。
+    world_cache: Dict[int, tuple] = {}
     prev_location_id: Optional[int] = None
     current_segment: Optional[Dict] = None
     for scene in scenes or []:
@@ -4270,32 +4293,38 @@ def _build_location_segment_map(scenes: List[Dict]) -> Dict[str, Dict]:
             or (location_id is not None and location_id != prev_location_id)
         )
         if is_segment_start:
+            env_glb = ''
+            world_code = ''
+            if location_id is not None:
+                if location_id not in world_cache:
+                    try:
+                        location_row = LocationModel.get_by_id(location_id)
+                    except Exception:
+                        logger.exception(
+                            "spatial previews: load location %s failed", location_id)
+                        location_row = None
+                    world_cache[location_id] = (
+                        normalize_three_scene_code(getattr(location_row, 'three_scene_code', None))
+                        or '',
+                        env_glb_from_row(location_row),
+                    )
+                cached_world, env_glb = world_cache[location_id] or ('', '')
+                if not has_start:
+                    # 现成 3D 环境（GLB）优先：绑定 GLB 的场景不叠加体块世界
+                    # （房间由序列首镜代码里的 loadEnv 承载，spatial_3d_preview_design.md §29）。
+                    world_code = '' if env_glb else cached_world
             if has_start:
                 mode = SEGMENT_MODE_LEGACY
-                world_code = ''
+            elif location_id is None:
+                mode = SEGMENT_MODE_MISSING_WORLD
             else:
-                world_code = ''
-                if location_id is None:
-                    mode = SEGMENT_MODE_MISSING_WORLD
-                else:
-                    if location_id not in world_cache:
-                        try:
-                            location_row = LocationModel.get_by_id(location_id)
-                        except Exception:
-                            logger.exception(
-                                "spatial previews: load location %s failed", location_id)
-                            location_row = None
-                        world_cache[location_id] = (
-                            normalize_three_scene_code(getattr(location_row, 'three_scene_code', None))
-                            or ''
-                        )
-                    world_code = world_cache[location_id] or ''
-                    mode = SEGMENT_MODE_COMPOSED if world_code else SEGMENT_MODE_MISSING_WORLD
+                mode = SEGMENT_MODE_COMPOSED if world_code else SEGMENT_MODE_MISSING_WORLD
             current_segment = {
                 'location_id': location_id,
                 'is_segment_start': True,
                 'mode': mode,
                 'world_code': world_code,
+                'env_glb': env_glb,
             }
             segment_map[scene_key] = {
                 **current_segment,
@@ -4329,31 +4358,80 @@ def _build_spatial_scene_preview(scene: Dict, segment_info: Optional[Dict] = Non
     info = segment_info or {}
     mode = info.get('mode') or SEGMENT_MODE_LEGACY
     code = normalize_three_scene_code(prompt.get('three_scene_code'))
+    # GLB 唯一权威（§30）：代码里烤死的 loadEnv URL 可能早于编辑器保存
+    # （location.glb_url 每次保存换随机名）——响应侧对齐到当前绑定，
+    # 否则链式重放仍按旧房间渲染（2026-12-18 故事板8 分镜2 椅子不更新）。
+    env_glb = str(info.get('env_glb') or '')
+    glb_refreshed = False
+    if code and env_glb:
+        refreshed = refresh_load_env_urls(code, env_glb)
+        if refreshed != code:
+            code = refreshed
+            glb_refreshed = True
     if code:
         if mode == SEGMENT_MODE_LEGACY:
             three_code = build_three_code_preview(code)
             diagnostics = three_code.get('diagnostics') or []
+            if glb_refreshed:
+                diagnostics.append({
+                    "code": "env_glb_loadenv_refreshed",
+                    "severity": "info",
+                    "message": "预览已把代码里 loadEnv 的旧 GLB URL 对齐到场景当前绑定"
+                               "（数据库代码未改动）",
+                })
+            # audit 空列表时上面 `or []` 是新列表，append 必须写回载荷
+            three_code['diagnostics'] = diagnostics
         else:
             diagnostics = audit_three_scene_code(code)
-            if mode == SEGMENT_MODE_MISSING_WORLD:
+            if glb_refreshed:
                 diagnostics.append({
-                    "code": "location_world_missing",
-                    "severity": "warning",
-                    "message": "本镜所属场景没有 3D 布景世界（场景未资产化或未上提），"
-                               "预览按空世界渲染；重新拆分本故事板可自动上提场景世界",
+                    "code": "env_glb_loadenv_refreshed",
+                    "severity": "info",
+                    "message": "预览已把代码里 loadEnv 的旧 GLB URL 对齐到场景当前绑定"
+                               "（数据库代码未改动）",
                 })
+            preview_code = code
+            if mode == SEGMENT_MODE_MISSING_WORLD:
+                if env_glb:
+                    if 'loadEnv(' not in code:
+                        if bool(info.get('is_segment_start')):
+                            # 响应侧注入（DB 不动，2026-12-17 故事板3 分镜3
+                            # 「人物跑到场景外」修复）：GLB 绑定场景的存量段首
+                            # 代码缺 loadEnv 时按真实房间补上——不注入则预览按
+                            # 空世界渲染，本镜增量坐标（走廊等）落在房间外。
+                            preview_code = f"loadEnv('{env_glb}'); {code}"
+                            glb_note = "预览已在段首自动补 loadEnv 按真实房间渲染（数据库代码未改动）"
+                        else:
+                            glb_note = "本镜不是段首，预览沿用本段段首镜的 loadEnv 按真实房间渲染"
+                        diagnostics.append({
+                            "code": "location_env_glb_without_loadenv",
+                            "severity": "warning",
+                            "message": "本镜所属场景已绑定现成 3D 环境（GLB），但存量代码没有 "
+                                       f"loadEnv（早于 GLB 绑定）：{glb_note}；"
+                                       "点击「重新生成 3D 场景」可把 loadEnv 固化进本镜代码",
+                        })
+                else:
+                    diagnostics.append({
+                        "code": "location_world_missing",
+                        "severity": "warning",
+                        "message": "本镜所属场景没有 3D 布景世界（场景未资产化或未上提），"
+                                   "预览按空世界渲染；重新拆分本故事板可自动上提场景世界",
+                    })
             for diag in prompt.get('location_diagnostics') or []:
                 if isinstance(diag, dict):
                     diagnostics.append(dict(diag))
             three_code = {
                 'kind': 'three_code',
-                # world_code 空串 = 空世界段（missing_world）——前端按
-                # compose 语义（world ⊕ 段内增量链）重放，与空串世界等价
+                # world_code 空串 = 空世界段（missing_world / GLB 场景）——前端按
+                # compose 语义（world ⊕ 段内增量链）重放，与空串世界等价；
+                # GLB 场景的房间由序列首镜代码里的 loadEnv 承载（段首缺
+                # loadEnv 时上方已按响应侧注入补齐）。
                 'world_code': str(info.get('world_code') or ''),
-                'code': code,
-                'camera': extract_last_set_camera(code),
+                'code': preview_code,
+                'camera': extract_last_set_camera(preview_code),
                 'is_segment_start': bool(info.get('is_segment_start')),
                 'location_id': info.get('location_id'),
+                'env_glb': env_glb,
                 'diagnostics': diagnostics,
             }
         error_count = sum(1 for d in diagnostics if d.get('severity') == 'error')
@@ -5723,6 +5801,9 @@ async def scene_three_scene_chat(
         vendor_id=vendor_id,
         model_id=numeric_model_id,
         auth_token=_auth_header_token(auth_token),
+        # 3D 场景世界元数据朝向（北/东世界单位向量，前端从 GLB 墙名解析）：
+        # 东西南北与 dir compass 以它为准；缺省回退默认轴向
+        world_compass=(data or {}).get('world_compass'),
     )
     status = 200 if result.get('success') else 502
     return JSONResponse(result, status_code=status)
@@ -5793,6 +5874,37 @@ async def generate_scene_image(
     return JSONResponse(result)
 
 
+async def _ensure_glb_anchors_for_plate(scene, user_id, auth_token) -> bool:
+    """对面图 ensure 前置补锚点（以世界元数据为准，§30.7.27）：返回是否补上了锚点。
+
+    只对「绑定 GLB 且没有任何一侧锚点」的场景调 VL 推导（其余一次 DB 读即
+    返回）；生成后锁定并同步朝向基准。整体超时 GLB_ANCHOR_GENERATE_API_TIMEOUT。
+    任何失败只告警、返回 False，对面图按 not_needed/no_reference_yaw 降级。
+    """
+    from config.constant import GLB_ANCHOR_GENERATE_API_TIMEOUT
+    from services.storyboard_spatial.glb_anchor_service import ensure_location_glb_anchors
+    from services.storyboard_spatial.scene_plate_job import _location_id, _prompt_dict
+
+    location_id = _location_id(_prompt_dict(scene))
+    if not location_id:
+        return False
+    try:
+        result = await asyncio.wait_for(
+            ensure_location_glb_anchors(
+                location_id, user_id=user_id,
+                auth_token=_normalize_auth_token(auth_token),
+            ),
+            timeout=GLB_ANCHOR_GENERATE_API_TIMEOUT,
+        )
+    except Exception as exc:
+        logger.warning("[scene-plate] 前置补锚点失败 location=%s: %s", location_id, exc)
+        return False
+    if result.get('status') == 'generated':
+        logger.info("[scene-plate] 前置补锚点成功 location=%s", location_id)
+        return True
+    return False
+
+
 @router.post('/scene/{scene_id}/scene-plate/ensure')
 @require_permission("storyboard:generate")
 async def ensure_scene_plate(
@@ -5857,6 +5969,16 @@ async def ensure_scene_plate(
         logger.warning("[scene-plate] ensure phase1 失败 scene=%s: %s", scene_id, exc)
         return JSONResponse({'status': 'not_needed', 'reason': 'error'})
 
+    # 以世界元数据为准（§30.7.27）：绑定 GLB 却没有锚点的场景没有朝向基准——
+    # 显式请求对面图时先补锚点，补上后重判一次；补不上按 not_needed 返回，不阻断生图。
+    if state.get('status') == 'not_needed' and state.get('reason') == 'no_reference_yaw':
+        if await _ensure_glb_anchors_for_plate(scene, user_id, auth_token):
+            try:
+                state = await asyncio.to_thread(ensure_scene_plate_phase1, scene_id, ratio)
+            except Exception as exc:
+                logger.warning("[scene-plate] ensure phase1 重判失败 scene=%s: %s", scene_id, exc)
+                state = {'status': 'not_needed', 'reason': 'error'}
+
     if state.get('status') in ('not_needed', 'ready'):
         return JSONResponse(state)
 
@@ -5867,7 +5989,10 @@ async def ensure_scene_plate(
         try:
             described = await describe_image(
                 str(state.get('reference_image')),
-                user_id=user_id,
+                # 取图不带 user_id：场景照片是共享目录 /upload/location/pic 下的
+                # 可信资产（取自场景行），带 user_id 会被限定到该用户的 workflow
+                # 目录而报「非法的图片路径」，材质描述静默生成失败（2026-12-19）
+                user_id=None,
                 purpose='location_material',
             )
             caption = str(described.get('description') or '').strip() if described.get('success') else ''
@@ -5956,7 +6081,9 @@ async def update_scene_plate_meta(
 
     Body: { reference_yaw?: number|null, material_caption?: string|null }。
     reference_yaw 是全部桶位的锚点：改写会整体重排桶映射（既有桶图错位），
-    调用方需确认场景照片更换后才允许修改。
+    调用方需确认场景照片更换后才允许修改。口径为罗盘方位角（0=北=-Z、
+    90=东=+X，顺时针，与 compass.azimuth_deg 同口径）；绑定 GLB 的场景没有
+    anchor_json 时该值不作为朝向基准（以世界元数据为准）。
     """
     user_id = get_user_id_from_header(user_id)
     # 3D 空间商业能力门：未注册 Provider 时统一 403（fail-closed，计划任务 5）。
@@ -6033,6 +6160,54 @@ async def ensure_location_photo_top_view(
     if await asyncio.to_thread(is_photo_topview_inflight, int(location_id)):
         return JSONResponse({'success': True, 'status': 'generating'})
     schedule_auto_generate_photo_top_view(
+        int(location_id), auth_token=_normalize_auth_token(auth_token)
+    )
+    return JSONResponse({'success': True, 'status': 'generating'})
+
+
+@router.post('/location/{location_id}/scene-wide/ensure')
+@require_permission("location:update")
+async def ensure_location_scene_wide(
+    request: Request,
+    location_id: int,
+    auth_token: Optional[str] = Header(None, alias="Authorization"),
+    user_id: Optional[int] = Header(None, alias="X-User-Id"),
+    trigger: bool = True,
+):
+    """场景宽幅环境参考图 ensure（21:9 球面展开全景风格；生图前兜底）。
+
+    幂等四态：
+    - ``ready``：已有可用宽幅图（源照片未变），直接返回 url；
+    - ``generating``：后台正在生成（inflight），前端可短轮询，超时放行（本次不加宽幅图）；
+    - ``disabled``：开关关闭或社区版（无商业 Provider）；
+    - ``missing``：当前无可用图且后台未在生成。仅 ``trigger=true``（默认，首次触发）
+      时 fire-and-forget 后台生成一次并立即返回 ``generating``；``trigger=false``
+      （前端短轮询）只读返回 ``missing``，绝不重复下单。前端轮询据此提前放行，
+      避免失败后空等满超时或每次轮询重复扣费。不阻塞 Web 请求。
+    """
+    user_id = get_user_id_from_header(user_id)
+    location = await asyncio.to_thread(LocationModel.get_by_id, int(location_id))
+    if location is None:
+        return JSONResponse(status_code=404, content={'success': False, 'error': '场景不存在'})
+    ensure_resource_access(location, user_id, Action.EDIT, "场景")
+
+    from services.storyboard_spatial import (
+        is_scene_wide_inflight,
+        scene_wide_state,
+        schedule_auto_generate_scene_wide,
+    )
+
+    state = await asyncio.to_thread(scene_wide_state, location)
+    if state.get('status') == 'ready':
+        return JSONResponse({'success': True, **state})
+    if state.get('status') == 'disabled':
+        return JSONResponse({'success': True, 'status': 'disabled'})
+    if await asyncio.to_thread(is_scene_wide_inflight, int(location_id)):
+        return JSONResponse({'success': True, 'status': 'generating'})
+    if not trigger:
+        # 轮询只读：后台未在跑（失败/预检跳过）时如实返回 missing，不重复触发生成
+        return JSONResponse({'success': True, 'status': 'missing'})
+    schedule_auto_generate_scene_wide(
         int(location_id), auth_token=_normalize_auth_token(auth_token)
     )
     return JSONResponse({'success': True, 'status': 'generating'})

@@ -25,7 +25,10 @@ from config.constant import (
     SPATIAL_REFERENCE_SOURCE_TYPE,
     SPATIAL_REFERENCE_USAGE_NOTE,
     SHOT_TOP_VIEW_USAGE_NOTE,
+    SHOT_PLAN_USAGE_NOTE,
     SCENE_PHOTO_TOPVIEW_USAGE_NOTE,
+    SCENE_WIDE_USAGE_NOTE,
+    IMAGE_EDIT_MAX_REFERENCE_IMAGES,
     SpatialPromptConstants,
 )
 from config.unified_config import (
@@ -56,6 +59,9 @@ from model.world import WorldModel
 from model.grid_image_tasks import GridImageTasksModel, GridImageTaskStatus
 # 构图指令生成已迁 enterprise 包，经门面 Provider 委托。
 from services.storyboard_spatial import build_directive_for_scene, tan_h_from
+from services.storyboard_spatial.env_glbs import location_world_code
+from services.storyboard_spatial.glb_layout import load_location_glb_boxes
+from services.storyboard_spatial.plan_figure import build_shot_plan_item, has_shot_plan_item
 from services.storyboard_spatial.three_code import (
     SCENE_START_MARKER,
     compose_chain,
@@ -71,8 +77,10 @@ from services.storyboard_spatial.three_framing import (
 from services.storyboard_spatial import (
     character_image_continues_after_plate_failure,
     find_usable_photo_topview,
+    find_usable_scene_wide,
     resolve_scene_plate_override,
     schedule_auto_generate_photo_top_view,
+    schedule_auto_generate_scene_wide,
 )
 from services.storyboard_spatial.provider import get_spatial_provider
 
@@ -84,6 +92,7 @@ def _scene_plate_legend_note() -> str:
     return str(getattr(provider, "SCENE_PLATE_LEGEND_NOTE") or "")
 
 from services.storyboard_reference_prompt_service import (
+    SCENE_WIDE_SOURCE_TYPE,
     append_chain_actor_supplement_block,
     append_reference_legend,
     append_limb_integrity_guard,
@@ -94,6 +103,7 @@ from services.storyboard_reference_prompt_service import (
     build_chain_actor_reference_item,
     build_chain_actor_supplement_block,
     build_scene_photo_topview_item,
+    build_scene_wide_item,
     build_shot_top_view_item,
     build_spatial_reference_item,
     build_storyboard_reference_items,
@@ -106,6 +116,7 @@ from services.storyboard_reference_prompt_service import (
     extract_storyboard_reference_names,
     has_3d_composition_reference,
     has_scene_photo_topview_item,
+    has_scene_wide_item,
     has_shot_top_view_item,
     insert_chain_actor_reference_items,
     load_known_character_names,
@@ -388,7 +399,8 @@ def _compose_location_chain_for_scene(
         except Exception:
             logger.exception("location %s world load failed for scene chain", location_id)
             location_row = None
-        world_code = str(getattr(location_row, "three_scene_code", None) or "").strip()
+        # GLB 唯一权威（§30）：绑定 GLB 环境的场景按无世界处理
+        world_code = location_world_code(location_row)
     return compose_chain(world_code, seg_codes)
 
 
@@ -1198,6 +1210,84 @@ class StoryboardAgentCliService:
         )
         return {"status": "ready", "location_id": location_id, "url": topview_url}
 
+    def _apply_scene_wide(
+        self,
+        reference_items: List[Dict[str, Any]],
+        location: Optional[Dict[str, Any]],
+        *,
+        scene_id: Any = None,
+        auth_token: str = "",
+        enabled_by_plate: bool = True,
+    ) -> Dict[str, Any]:
+        """叠加场景宽幅环境参考图（21:9 球面展开全景风格），就地改 reference_items。
+
+        与顶视图不同：宽幅图**不替换**默认照片或顶视图，而是追加在顶视图项之后、
+        角色/道具之前（只补陈设、材质、色调，布局仍归机位截图与入画清单管）。
+        未就绪时不等待、不加图，fire-and-forget 触发一次后台生成（下次生图生效）；
+        ``enabled_by_plate=False``（写实图降级）或社区版 disabled 时原样不动。
+        """
+        if not StoryboardFeatureFlags.SCENE_WIDE_REFERENCE_ENABLED or not enabled_by_plate:
+            return {"status": "disabled"}
+        location_id = ""
+        if isinstance(location, dict):
+            location_id = str(
+                location.get("id")
+                or location.get("db_id")
+                or location.get("location_db_id")
+                or ""
+            ).strip()
+        entry = find_usable_scene_wide(location) if location is not None else None
+        wide_item = build_scene_wide_item(location, entry)
+        wide_url = _public_upload_url((wide_item or {}).get("url"))
+        if not wide_item or not wide_url:
+            if not location_id:
+                return {"status": "skipped"}
+            try:
+                schedule_auto_generate_scene_wide(location_id, auth_token=auth_token)
+            except Exception as exc:
+                logger.warning(
+                    "[scene-wide] scene=%s 触发后台生成失败（不阻断生图）: %s",
+                    scene_id, exc,
+                )
+            logger.info(
+                "[scene-wide] scene=%s location=%s 宽幅环境图未就绪，本次不加宽幅图（后台生成已触发）",
+                scene_id, location_id,
+            )
+            return {"status": "fallback", "location_id": location_id}
+
+        topview_idx = next(
+            (
+                idx for idx, item in enumerate(reference_items)
+                if item.get("source_type") == "scene_photo_top_view"
+            ),
+            None,
+        )
+        if topview_idx is not None:
+            insert_at = topview_idx + 1
+        else:
+            insert_at = next(
+                (
+                    idx for idx, item in enumerate(reference_items)
+                    if item.get("source_type") in ("character", "prop")
+                ),
+                len(reference_items),
+            )
+        reference_items.insert(insert_at, {
+            "type": wide_item["type"],
+            "source_type": wide_item["source_type"],
+            "name": wide_item.get("name") or "",
+            "label": (
+                f"{wide_item['type']}：{wide_item['name']}"
+                if wide_item.get("name") else wide_item["type"]
+            ),
+            "url": wide_url,
+        })
+        logger.info(
+            "[scene-wide] scene=%s 已注入场景宽幅环境图: %s",
+            scene_id, wide_url,
+        )
+        return {"status": "ready", "location_id": location_id, "url": wide_url}
+
     def scene_context(self, scene_id: int, user_id: Optional[int] = None) -> Dict[str, Any]:
         scene, storyboard = self._load_scene_pair(scene_id)
         prompt_json = _parse_json(_get_field(scene, "prompt_json"), {}) or {}
@@ -1228,6 +1318,9 @@ class StoryboardAgentCliService:
         # （generate_image._chain_actor_supplement_block）。这里只算名单不查库，
         # 视频链路不消费，零额外开销。
         chain_frame_actors: List[Dict[str, Any]] = []
+        # 绑定 GLB 的场景的「3D 场景平面图」参考图项（plan_figure.py）；未绑定 / 画不出来为 None，
+        # generate_image 那里回退到前端鸟瞰图。
+        shot_plan_item: Optional[Dict[str, str]] = None
         three_code = str(prompt_json.get("three_scene_code") or "").strip()
         # 3D 构图指令是商业能力：无 Provider 时存量 three_scene_code 镜
         # 走普通参考图路径（构图指令留空），普通生图行为不变。
@@ -1276,12 +1369,22 @@ class StoryboardAgentCliService:
                     scene_text_for_doors = " ".join(
                         [scene_text_for_doors, str(prompt_json.get("spatial_prompt") or "")]
                     )
+                # 绑定 GLB 的场景带上 GLB 物体盒：【机位朝向与背景】段里追加「本镜入画
+                # 清单」（不该有的大件、立柱与门洞）。复用上面已解析的场景行，不重复
+                # 查库；未绑定 GLB 时为 None，指令不变。
+                glb_boxes = load_location_glb_boxes(location)
                 composition_directive, chain_actors, chain_camera = build_directive_for_scene(
                     three_code, chain_codes, tan_h=directive_tan_h,
                     include_color_identity=three_shot_usable,
                     actor_visibility=actor_visibility,
                     scene_text=scene_text_for_doors,
                     aspect=directive_aspect,
+                    glb_boxes=glb_boxes,
+                )
+                # 绑定 GLB 的场景：前端鸟瞰图是按布景世界渲染的，没有布景世界时几乎空白。
+                # 生图改注入后端按同一份 GLB 物体盒画的「3D 场景平面图」，顶替鸟瞰图位。
+                shot_plan_item = build_shot_plan_item(
+                    location, three_code, chain_codes, directive_aspect, glb_boxes=glb_boxes,
                 )
                 if StoryboardFeatureFlags.THREE_CHAIN_ACTOR_SUPPLEMENT_ENABLED:
                     # 名单只是外观补充的输入：算不出来就不补，绝不能连带丢掉
@@ -1356,6 +1459,8 @@ class StoryboardAgentCliService:
             # 用它补齐，见 ensure_composition_directive）：智能体聊天生图也按它
             # 在工具层注入，任何入口的最终提示词都带同一份机位投影。
             "composition_directive": composition_directive,
+            # 「3D 场景平面图」参考图项（仅绑定 GLB 的场景有）：generate_image 用它顶替鸟瞰图位。
+            "shot_plan_item": shot_plan_item,
             # 构图指令判在画、画面描述却没提到的链上角色
             # [{name, distance}]——只给图片链路补外观依据用，参考图清单不含它们。
             "three_chain_frame_actors": chain_frame_actors,
@@ -1432,9 +1537,13 @@ class StoryboardAgentCliService:
         # （不再只在 |Δ|≥90° 对面图镜注入）。独立于 plate_override，与 three_ref 同级。
         # 注入序 = [3D构图截图, 鸟瞰, 场景顶视图/场景照片, 角色, 道具]。
         # 「绿点=本镜机位」的语义由 SHOT_TOP_VIEW_USAGE_NOTE 常驻说明段传达。
+        # 绑定 GLB 的场景（2026-12-19）：鸟瞰图位改放后端画的「3D 场景平面图」（scene_context
+        # 已备好；前端鸟瞰图在这类场景里几乎空白），语义由 SHOT_PLAN_USAGE_NOTE 传达。
+        # 未绑定 GLB 的场景、或平面图画不出来，照旧用鸟瞰图。
+        plan_item = context.get("shot_plan_item") or None
         insert_at = 1 if three_ref else 0
         if StoryboardFeatureFlags.SHOT_TOP_VIEW_ALWAYS_INJECT:
-            shot_top_item = build_shot_top_view_item(prompt_json)
+            shot_top_item = plan_item or build_shot_top_view_item(prompt_json)
             shot_top_url = _public_upload_url((shot_top_item or {}).get("url"))
             if shot_top_item and shot_top_url:
                 reference_items.insert(insert_at, {
@@ -1465,7 +1574,7 @@ class StoryboardAgentCliService:
                 plate_item = reference_items.pop(plate_idx)
                 if not StoryboardFeatureFlags.SHOT_TOP_VIEW_ALWAYS_INJECT:
                     # 旧口径回滚：鸟瞰仍只在对面图镜注入，且排在对面图之前。
-                    shot_top_item = build_shot_top_view_item(prompt_json)
+                    shot_top_item = plan_item or build_shot_top_view_item(prompt_json)
                     shot_top_url = _public_upload_url((shot_top_item or {}).get("url"))
                     if shot_top_item and shot_top_url:
                         reference_items.insert(insert_at, {
@@ -1481,9 +1590,10 @@ class StoryboardAgentCliService:
         elif suppress_scene_plate:
             # 降级重生成的"写实图不传"含默认场景库照片（handoff §3 降级路线：
             # 仅保留本镜3D截图 + 角色/道具 + 场景材质文字），把场景项整项摘除。
+            # 宽幅环境图也是平视写实照片，一并摘除。
             reference_items = [
                 item for item in reference_items
-                if item.get("source_type") != "location"
+                if item.get("source_type") not in ("location", SCENE_WIDE_SOURCE_TYPE)
             ]
         # 场景顶视图（由场景默认照片 AI 生成）替代默认照片作为场景项参考：
         # 顶视图就绪 → 场景项换成顶视图（默认照片不再传）；未就绪/失败 → 回退默认
@@ -1496,12 +1606,22 @@ class StoryboardAgentCliService:
             scene_id=scene_id,
             auth_token=auth_token,
         )
+        # 场景宽幅环境图叠加在顶视图之后（只补陈设/材质/色调，不代表本镜视角）。
+        # 未就绪时不加图、不阻塞，触发后台补建；suppress_scene_plate 时不注入。
+        scene_wide_state = self._apply_scene_wide(
+            reference_items,
+            context.get("location"),
+            scene_id=scene_id,
+            auth_token=auth_token,
+            enabled_by_plate=not suppress_scene_plate,
+        )
         # 门状态冲突隔离：3D 几何已高置信判定门关闭，而场景默认照片可能是
         # 另一时刻的敞开状态。实测即使文字明确「保持关闭」，GPT Image 仍会
         # 照抄照片里的开门（2026-12-03 分镜1 两次复现）。有 3D 截图时直接
         # 不把 location 写实图交给模型，保留 3D 构图 + 角色/道具图与文字；
         # 对面图/场景 plate 同属 location 项，一并移除，避免换张图继续带偏。
-        # 场景顶视图（俯视布局图，无平视视角误导风险）不在剪枝范围内。
+        # 宽幅环境图同为平视照片，也一并摘除；场景顶视图（俯视布局图，无平视
+        # 视角误导风险）豁免剪枝。
         scene_prompt_text = str(context.get("image_prompt") or "")
         structure_fact = COMPOSITION_SPACE_STRUCTURE_MARKER in scene_prompt_text
         door_fact = COMPOSITION_DOOR_STATE_MARKER in scene_prompt_text
@@ -1509,7 +1629,7 @@ class StoryboardAgentCliService:
             before_count = len(reference_items)
             reference_items = [
                 item for item in reference_items
-                if item.get("source_type") != "location"
+                if item.get("source_type") not in ("location", SCENE_WIDE_SOURCE_TYPE)
             ]
             if len(reference_items) != before_count:
                 hard_rules = []
@@ -1532,6 +1652,21 @@ class StoryboardAgentCliService:
             reference_items, context,
             world_id=world_id, prompt_json=prompt_json, scene_id=scene_id,
         )
+        # 参考图上限（IMAGE_EDIT_MAX_REFERENCE_IMAGES，下游按序截断）：超限时
+        # 宽幅环境图作为第一个被丢弃的项，优先保住机位、顶视图、角色和道具图。
+        max_ref_items = max(
+            0, int(IMAGE_EDIT_MAX_REFERENCE_IMAGES) - (1 if source_image else 0)
+        )
+        if len(reference_items) > max_ref_items and has_scene_wide_item(reference_items):
+            dropped_wide_count = len(reference_items)
+            reference_items = [
+                item for item in reference_items
+                if item.get("source_type") != SCENE_WIDE_SOURCE_TYPE
+            ]
+            logger.info(
+                "[scene-wide] scene=%s 参考图超限，优先摘除宽幅环境图（%d→%d 张）",
+                scene_id, dropped_wide_count, len(reference_items),
+            )
         reference_urls = [item["url"] for item in reference_items if item.get("url")]
 
         # 外部 location grid readiness check（Phase 6）：
@@ -1665,6 +1800,8 @@ class StoryboardAgentCliService:
         # 场景顶视图未就绪（本次回退默认场景照片）同样回传，不再静默降级
         if photo_topview_state.get("status") == "fallback":
             submission["scene_photo_topview"] = photo_topview_state
+        if scene_wide_state.get("status") == "fallback":
+            submission["scene_photo_wide"] = scene_wide_state
         return submission
 
     def generate_video(
@@ -6090,10 +6227,16 @@ class StoryboardAgentCliService:
         # 故在此补一条常驻说明段。
         if has_shot_top_view_item(list(reference_items)):
             prompt = f"{prompt}\n\n{SHOT_TOP_VIEW_USAGE_NOTE}"
+        # 「3D 场景平面图」（绑定 GLB 的场景顶替鸟瞰图位的那张）：蓝点 = 本镜机位、
+        # 扇形 = 拍摄范围、上方 = 画面深处；只说明布局，不得照抄成俯视构图。
+        if has_shot_plan_item(list(reference_items)):
+            prompt = f"{prompt}\n\n{SHOT_PLAN_USAGE_NOTE}"
         # 场景顶视图（照片衍生）：声明它只提供材质/陈设外观，不得覆盖 3D 空间
         # 结构与本镜机位——防止模型照抄顶视图的俯视构图。
         if has_scene_photo_topview_item(list(reference_items)):
             prompt = f"{prompt}\n\n{SCENE_PHOTO_TOPVIEW_USAGE_NOTE}"
+        if has_scene_wide_item(list(reference_items)):
+            prompt = f"{prompt}\n\n{SCENE_WIDE_USAGE_NOTE}"
         return prompt
 
     def _scene_has_video_reference_inputs(self, scene_id: int) -> bool:

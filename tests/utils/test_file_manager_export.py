@@ -981,5 +981,114 @@ class TestVoiceExportImport(unittest.TestCase):
             shutil.rmtree(import_dir, ignore_errors=True)
 
 
+class TestExportImportLocationSpatial(unittest.TestCase):
+    """测试 5 类世界包保留场景 3D 空间字段与本地 GLB，且不包含全量快照内容。"""
+
+    def setUp(self):
+        self.export_dir = tempfile.mkdtemp(prefix="test_spatial_export_")
+        self.import_dir = tempfile.mkdtemp(prefix="test_spatial_import_")
+        self.fm_export = FileManager(base_dir=self.export_dir)
+        self.fm_import = FileManager(base_dir=self.import_dir)
+        self.user_id = "11"
+        self.world_id = "22"
+        base_path = self.fm_export._get_user_world_path(self.user_id, self.world_id)
+        (base_path / "locations").mkdir(parents=True, exist_ok=True)
+        self.loc_json = {
+            "name": "客厅",
+            "description": "客厅描述",
+            "reference_image": "",
+        }
+        (base_path / "locations" / "location_客厅.json").write_text(
+            json.dumps(self.loc_json, ensure_ascii=False), encoding='utf-8'
+        )
+        glb_dir = Path(self.export_dir) / "upload" / "scene" / "glb"
+        glb_dir.mkdir(parents=True, exist_ok=True)
+        (glb_dir / "room_abc.glb").write_bytes(b"GLB-DATA")
+
+        self.db_row = {
+            "id": 9001,
+            "world_id": int(self.world_id),
+            "name": "客厅",
+            "three_scene_code": "function build(){ setCamera(1,2,3); }",
+            "three_scene_code_initial": "function buildInit(){}",
+            "glb_url": "https://example.com/upload/scene/glb/room_abc.glb",
+            "anchor_json": {"default": {"eye": {"x": 1, "y": 2, "z": 3}}},
+            "spatial_json": {"room": {"width": 6, "depth": 4, "height": 3}},
+            "entrances": [{"edge": "z-", "width": 1.2}],
+        }
+
+    def tearDown(self):
+        shutil.rmtree(self.export_dir, ignore_errors=True)
+        shutil.rmtree(self.import_dir, ignore_errors=True)
+
+    def test_export_import_roundtrip_keeps_3d_and_excludes_full_snapshot(self):
+        with patch('model.location.LocationModel.list_by_world', return_value={"data": [self.db_row]}):
+            zip_path = self.fm_export.export_world(self.user_id, self.world_id)
+        self.addCleanup(lambda: os.path.exists(zip_path) and os.remove(zip_path))
+
+        with zipfile.ZipFile(zip_path, 'r') as zf:
+            names = zf.namelist()
+            self.assertFalse(any(n.startswith('snapshot/') for n in names))
+            self.assertNotIn('manifest.json', names)
+            self.assertIn('glbs/room_abc.glb', names)
+            self.assertIn('glb_mapping.json', names)
+            exported_loc = json.loads(zf.read('locations/location_客厅.json').decode('utf-8'))
+            self.assertEqual(exported_loc['glb_url'], 'glbs/room_abc.glb')
+            self.assertEqual(exported_loc['three_scene_code'], self.db_row['three_scene_code'])
+            self.assertEqual(exported_loc['spatial_json'], self.db_row['spatial_json'])
+            self.assertEqual(exported_loc['entrances'], self.db_row['entrances'])
+            metadata = json.loads(zf.read('metadata.json').decode('utf-8'))
+            self.assertEqual(metadata['glb_count'], 1)
+            self.assertEqual(set(metadata['subdirs']), {'characters', 'locations', 'props', 'scripts', 'worlds'})
+
+        # 预置旧 v3 全量暂存残留，验证导入 5 类包时会被清理
+        target_base = self.fm_import._get_user_world_path('33', '44')
+        target_base.mkdir(parents=True, exist_ok=True)
+        (target_base / 'world_full_v3.json').write_text('{}', encoding='utf-8')
+        (target_base / 'world_full.json').write_text('{}', encoding='utf-8')
+        (target_base / 'snapshot').mkdir(exist_ok=True)
+        (target_base / 'snapshot' / 'world.ndjson').write_text('{}', encoding='utf-8')
+        (target_base / 'full_assets').mkdir(exist_ok=True)
+
+        result = self.fm_import.import_world('33', '44', zip_path)
+        self.assertEqual(result['errors'], [])
+        self.assertEqual(result['locations'], 1)
+        self.assertFalse((target_base / 'world_full_v3.json').exists())
+        self.assertFalse((target_base / 'world_full.json').exists())
+        self.assertFalse((target_base / 'snapshot').exists())
+        self.assertFalse((target_base / 'full_assets').exists())
+
+        imported_loc = json.loads((target_base / 'locations' / 'location_客厅.json').read_text(encoding='utf-8'))
+        self.assertEqual(imported_loc['glb_url'], '/upload/scene/glb/room_abc.glb')
+        self.assertEqual(imported_loc['three_scene_code'], self.db_row['three_scene_code'])
+        self.assertEqual(imported_loc['three_scene_code_initial'], self.db_row['three_scene_code_initial'])
+        self.assertEqual(imported_loc['anchor_json'], self.db_row['anchor_json'])
+        self.assertEqual(imported_loc['spatial_json'], self.db_row['spatial_json'])
+        self.assertEqual(imported_loc['entrances'], self.db_row['entrances'])
+        self.assertNotIn('id', imported_loc)
+        restored_glb = Path(self.import_dir) / 'upload' / 'scene' / 'glb' / 'room_abc.glb'
+        self.assertEqual(restored_glb.read_bytes(), b"GLB-DATA")
+
+    def test_collect_glb_from_url_rejects_non_upload_and_traversal(self):
+        self.assertIsNone(self.fm_export._collect_glb_from_url('/assets/scenes/builtin.glb'))
+        self.assertIsNone(self.fm_export._collect_glb_from_url('https://x/upload/../secret.glb'))
+        self.assertIsNone(self.fm_export._collect_glb_from_url('https://x/upload/scene/glb/missing.glb'))
+        self.assertIsNone(self.fm_export._collect_glb_from_url('not-a-url'))
+
+    def test_non_local_glb_url_kept_unchanged(self):
+        base_path = self.fm_export._get_user_world_path(self.user_id, self.world_id)
+        loc_file = base_path / 'locations' / 'location_客厅.json'
+        data = dict(self.loc_json, glb_url='/assets/scenes/builtin.glb')
+        loc_file.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        db_row = dict(self.db_row, glb_url='/assets/scenes/builtin.glb')
+        with patch('model.location.LocationModel.list_by_world', return_value={"data": [db_row]}):
+            zip_path = self.fm_export.export_world(self.user_id, self.world_id)
+        self.addCleanup(lambda: os.path.exists(zip_path) and os.remove(zip_path))
+        with zipfile.ZipFile(zip_path, 'r') as zf:
+            exported_loc = json.loads(zf.read('locations/location_客厅.json').decode('utf-8'))
+            self.assertEqual(exported_loc['glb_url'], '/assets/scenes/builtin.glb')
+            self.assertNotIn('glb_mapping.json', zf.namelist())
+
+
 if __name__ == '__main__':
     unittest.main()

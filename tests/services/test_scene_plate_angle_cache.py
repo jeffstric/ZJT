@@ -24,6 +24,7 @@ import pytest
 
 from config.constant import AI_TOOL_STATUS_COMPLETED, StoryboardAutoGenerateConstants
 from services.storyboard_spatial.three_code import normalize_three_scene_code
+from services.storyboard_spatial.compass import azimuth_deg
 from services.storyboard_spatial.scene_plate_angle_cache import (
     SCENE_PLATE_SOURCE,
     SCENE_PLATE_OPPOSITE_VIEW_ROLE,
@@ -95,11 +96,17 @@ def test_yaw_delta_and_opposite_half():
 
 
 def test_camera_yaw_deg_dict_and_tuple():
-    # 视线 -Z（three.js 默认相机方向）
-    assert camera_yaw_deg((0, 0, 10), (0, 0, 0)) == 180.0
-    assert camera_yaw_deg({'x': 0, 'y': 0, 'z': 10}, {'x': 0, 'y': 0, 'z': 0}) == 180.0
-    # 视线 +X
+    # 罗盘方位角口径（世界元数据约定，与 compass.azimuth_deg 同口径）：
+    # 视线 -Z = 北 = 0°
+    assert camera_yaw_deg((0, 0, 10), (0, 0, 0)) == 0.0
+    assert camera_yaw_deg({'x': 0, 'y': 0, 'z': 10}, {'x': 0, 'y': 0, 'z': 0}) == 0.0
+    # 视线 +X = 东 = 90°；视线 +Z = 南 = 180°；视线 -X = 西 = 270°
     assert camera_yaw_deg((0, 0, 0), (10, 0, 0)) == 90.0
+    assert camera_yaw_deg((0, 0, 0), (0, 0, 10)) == 180.0
+    assert camera_yaw_deg((0, 0, 0), (-10, 0, 0)) == 270.0
+    # 与罗盘公共层同一套数（全链路单一口径）
+    assert camera_yaw_deg((1, 1.4, -1.61), (0.05, 1.5, -0.6)) == pytest.approx(
+        azimuth_deg((0.05, -0.6), (1, -1.61)))
     # 退化（重合）None
     assert camera_yaw_deg((1, 2, 3), (1, 2, 3)) is None
 
@@ -498,8 +505,10 @@ CODE_BODY = (
     "makeStage('左侧墙', 0.2, 10, -5, 0, {h: 3});\n"
     "makeProp('立柱洗手池', -2, -3, {});\n"
 )
-CODE_FACE_180 = CODE_BODY + 'setCamera(0, 1.6, 10, 0, 1.6, 0, 50);'  # delta=180 → 桶 3
-CODE_BASELINE = CODE_BODY + 'setCamera(0, 1.6, -10, 0, 1.6, 0, 50);'  # 首镜基准机位（yaw=0）
+# 机位朝向角口径 = 罗盘方位角（compass.azimuth_deg，2026-12-19 起）：
+# 朝 -Z（北）= 0°，朝 +Z（南）= 180°；下同。
+CODE_FACE_180 = CODE_BODY + 'setCamera(0, 1.6, 10, 0, 1.6, 0, 50);'  # 朝 -Z（方位角 0°），与基准差 180° → 对面半圈
+CODE_BASELINE = CODE_BODY + 'setCamera(0, 1.6, -10, 0, 1.6, 0, 50);'  # 首镜基准机位（朝 +Z，方位角 180°）
 
 
 def _prompt_with_plate(bucket=3, ratio='9:16', code=CODE_FACE_180, url=PLATE_URL):
@@ -510,7 +519,7 @@ def _prompt_with_plate(bucket=3, ratio='9:16', code=CODE_FACE_180, url=PLATE_URL
 
 
 def test_resolve_scene_plate_override_valid_hit():
-    location = {'reference_yaw': 0, 'reference_images': [BUCKET_ENTRY], 'name': '更衣室'}
+    location = {'reference_yaw': 180, 'reference_images': [BUCKET_ENTRY], 'name': '更衣室'}
     resolved = resolve_scene_plate_override(_prompt_with_plate(), location)
     assert resolved['url'] == PLATE_URL
     assert resolved['ratio'] == '9:16'
@@ -527,13 +536,13 @@ def test_resolve_scene_plate_override_valid_hit():
 
 
 def test_resolve_scene_plate_override_reuses_across_buckets():
-    # 每场景一张（2026-11-19）：机位从 180° 改到 120°（桶 2，|Δ|≥90）仍复用桶3 图，
-    # 不再要求分镜缓存桶号与重算桶号一致；url 以 location 条目为真源。
+    # 每场景一张（2026-11-19）：机位方位角 60°（dx=8.66, dz=-5）对基准 180°
+    # 偏 120°（|Δ|≥90）仍复用同一张对面图，不再要求分镜缓存桶号与重算桶号
+    # 一致；url 以 location 条目为真源。
     location = {
-        'reference_yaw': 0,
+        'reference_yaw': 180,
         'reference_images': [scene_plate_record(PLATE_URL, '9:16')],
     }
-    # yaw≈120°：dx=sin120*10≈8.66, dz=cos120*10=-5
     prompt = _prompt_with_plate(
         bucket=3,
         code='setCamera(-8.66, 1.6, 5, 0, 1.6, 0, 50);',
@@ -546,8 +555,8 @@ def test_resolve_scene_plate_override_reuses_across_buckets():
 
 def test_resolve_scene_plate_override_rejects_small_delta():
     # |Δ|<90°（同向偏角）→ 走默认照片，不注入桶图
-    location = {'reference_yaw': 0, 'reference_images': [BUCKET_ENTRY]}
-    # yaw≈60°：dx=sin60*10≈8.66, dz=cos60*10=5
+    location = {'reference_yaw': 180, 'reference_images': [BUCKET_ENTRY]}
+    # 方位角≈120°（dx=8.66, dz=5）：对基准 180° 偏 60°
     prompt = _prompt_with_plate(code='setCamera(-8.66, 1.6, -5, 0, 1.6, 0, 50);')
     assert resolve_scene_plate_override(prompt, location) is None
 
@@ -557,17 +566,17 @@ def test_resolve_scene_plate_override_rejects_missing_baseline():
 
 
 def test_resolve_scene_plate_override_rejects_cleared_bucket():
-    location = {'reference_yaw': 0, 'reference_images': []}
+    location = {'reference_yaw': 180, 'reference_images': []}
     assert resolve_scene_plate_override(_prompt_with_plate(), location) is None
 
 
 def test_resolve_scene_plate_override_rejects_ratio_mismatch():
-    location = {'reference_yaw': 0, 'reference_images': [scene_plate_record('/x.png', '16:9')]}
+    location = {'reference_yaw': 180, 'reference_images': [scene_plate_record('/x.png', '16:9')]}
     assert resolve_scene_plate_override(_prompt_with_plate(), location) is None
 
 
 def test_resolve_scene_plate_override_rejects_no_code_or_no_plate():
-    location = {'reference_yaw': 0, 'reference_images': [BUCKET_ENTRY]}
+    location = {'reference_yaw': 180, 'reference_images': [BUCKET_ENTRY]}
     assert resolve_scene_plate_override({'three_scene_code': ''}, location) is None
     assert resolve_scene_plate_override(_prompt_with_plate(), None) is None
     assert resolve_scene_plate_override(None, location) is None
@@ -614,7 +623,7 @@ def angle_env(monkeypatch):
         )
 
     def _list_rows(storyboard_id):
-        # 分镜1（基准机位 yaw=0，同场景）+ 分镜2（本镜，机位差 180°）
+        # 分镜1（基准机位朝 +Z 即方位角 180°，同场景）+ 分镜2（本镜，机位差 180°）
         return [_scene_row(1, 1.0, CODE_BASELINE), _scene_row(2, 2.0, CODE_FACE_180)]
 
     def _get_location(location_id):
@@ -678,14 +687,14 @@ def angle_env(monkeypatch):
 
 
 def test_first_ensure_submits_t2i_then_reuse_never_resubmits(angle_env):
-    # 第一次：基准初始化（首镜机位 yaw=180 写入 reference_yaw）→ 缺桶 → 提交 t2i
+    # 第一次：基准初始化（首镜机位方位角 180° 写入 reference_yaw）→ 缺桶 → 提交 t2i
     state = angle_env
     first = ensure_scene_plate_phase1(1, '9:16')
     assert first['status'] == 'need_build'
     assert 'bucket' not in first
     assert '白色门' in '\n'.join(first['orientation_lines'])
-    # reference_yaw 已按首镜机位（yaw=0）落库作为朝向基准
-    assert state['location'].reference_yaw == 0.0
+    # reference_yaw 已按首镜机位（朝 +Z，罗盘方位角 180°）落库作为朝向基准
+    assert state['location'].reference_yaw == 180.0
 
     submitted = service_submit(angle_env, first)
     assert submitted['status'] == 'submitted'
@@ -717,8 +726,8 @@ def test_first_ensure_submits_t2i_then_reuse_never_resubmits(angle_env):
 def test_phase1_not_needed_when_same_direction(angle_env):
     import services.storyboard_spatial.scene_plate_angle_service as service
     state = angle_env
-    # 基准先写好（180），机位与基准同向（delta=0）→ 不进本机制
-    state['location'].reference_yaw = 180.0
+    # 基准先写好（0°，朝 -Z），机位与基准同向（delta=0）→ 不进本机制
+    state['location'].reference_yaw = 0.0
     result = ensure_scene_plate_phase1(1, '9:16')
     assert result['status'] == 'not_needed'
     assert result['delta'] == 0.0
@@ -730,10 +739,10 @@ def test_baseline_anchors_to_same_location_first_shot(monkeypatch):
     # 更衣室的朝向基准必须锚到**同 location** 的首镜，而不是全板首镜。
     import services.storyboard_spatial.scene_plate_angle_service as service
 
-    OTHER_LOC_CODE = 'setCamera(0, 1.6, 3.6, 0.5, 1.15, -0.3, 45);'  # 大堂首镜（yaw≈172）
+    OTHER_LOC_CODE = 'setCamera(0, 1.6, 3.6, 0.5, 1.15, -0.3, 45);'  # 大堂首镜（方位角≈7°）
     rows = [
         _scene_row(900, 0.0, OTHER_LOC_CODE, location_id=4),      # 别的场景的镜
-        _scene_row(901, 1.0, CODE_BASELINE, location_id=15),      # 本场景首镜（yaw=0）
+        _scene_row(901, 1.0, CODE_BASELINE, location_id=15),      # 本场景首镜（方位角 180°）
         _scene_row(902, 2.0, CODE_FACE_180, location_id=15),      # 本场景大偏角镜
     ]
     scene = SimpleNamespace(
@@ -754,8 +763,8 @@ def test_baseline_anchors_to_same_location_first_shot(monkeypatch):
         staticmethod(lambda rid, **kw: written.update(kw) or 1),
     )
     result = ensure_scene_plate_phase1(902, '9:16')
-    # 基准 = 本场景首镜 yaw=0（大堂首镜 yaw≈172 不参与）
-    assert written.get('reference_yaw') == 0.0
+    # 基准 = 本场景首镜方位角 180°（大堂首镜方位角≈7° 不参与）
+    assert written.get('reference_yaw') == 180.0
     assert result['status'] == 'need_build'
     assert 'bucket' not in result
 
@@ -773,8 +782,8 @@ def test_baseline_prefers_world_default_anchor_yaw(monkeypatch):
         "setAnchor('opposite', -1.2, 1.8, 2.9, 0, 1.6, 0, 45);"
     )
     rows = [
-        _scene_row(901, 1.0, CODE_BASELINE, location_id=15),   # 首镜 yaw=0
-        _scene_row(902, 2.0, CODE_FACE_180, location_id=15),   # 本镜 yaw=180
+        _scene_row(901, 1.0, CODE_BASELINE, location_id=15),   # 首镜方位角 180°
+        _scene_row(902, 2.0, CODE_FACE_180, location_id=15),   # 本镜方位角 0°
     ]
     scene = SimpleNamespace(
         id=902, storyboard_id=4, sort_order=2.0,
@@ -783,8 +792,8 @@ def test_baseline_prefers_world_default_anchor_yaw(monkeypatch):
             'location': {'id': 15, 'name': '更衣室'},
         }, ensure_ascii=False),
     )
-    # 锚点 yaw：eye=(0,-2.5) → target=(0,2.8)，atan2(0, 5.3) = 0°；首镜也是 0°
-    # 用反向锚点区分优先级：default 朝 -z（yaw=180），首镜 yaw=0
+    # 锚点方位角：eye=(0,-2.5) → target=(0,2.8) 朝 +Z = 180°；首镜也是 180°。
+    # 用反向锚点区分优先级：default 朝 -Z（方位角 0°），首镜 180°
     WORLD_REVERSED = WORLD_WITH_ANCHOR.replace(
         "setAnchor('default', 0, 1.6, -2.5, 0, 1.2, 2.8, 45)",
         "setAnchor('default', 0, 1.6, 2.5, 0, 1.2, -2.8, 45)",
@@ -801,16 +810,16 @@ def test_baseline_prefers_world_default_anchor_yaw(monkeypatch):
         staticmethod(lambda rid, **kw: written.update(kw) or 1),
     )
     result = ensure_scene_plate_phase1(902, '9:16')
-    # 基准 = 锚点 yaw=180（照片机位），不是首镜 yaw=0；
-    # 本镜（CODE_FACE_180 yaw=180）与照片同向 → not_needed 走默认照片
-    assert written.get('reference_yaw') == 180.0
+    # 基准 = 锚点方位角 0°（照片机位），不是首镜 180°；
+    # 本镜（CODE_FACE_180 方位角 0°）与照片同向 → not_needed 走默认照片
+    assert written.get('reference_yaw') == 0.0
     assert result['status'] == 'not_needed'
 
 
 def test_stale_reference_yaw_follows_new_photo_anchor(monkeypatch):
     # 重新拆分后世界换了，库存 reference_yaw 仍是上一份世界的照片朝向。
-    # 新照片锚点朝 -Z（yaw=180）。本镜朝 +Z（yaw=0），跟上基准后偏角 180°，
-    # 落在对面半圈，用世界里的 opposite 锚点出图，不吃触发镜里的道具。
+    # 新照片锚点朝 -Z（方位角 0°）。本镜朝 +Z（方位角 180°），跟上基准后偏角
+    # 180°，落在对面半圈，用世界里的 opposite 锚点出图，不吃触发镜里的道具。
     import services.storyboard_spatial.scene_plate_angle_service as service
 
     world = (
@@ -819,7 +828,7 @@ def test_stale_reference_yaw_follows_new_photo_anchor(monkeypatch):
         "setAnchor('default', 0, 1.6, 2.5, 0, 1.2, -2.8, 45);\n"
         "setAnchor('opposite', 0, 1.6, -2.6, 0, 1.6, 2.5, 45);"
     )
-    # 朝 +Z：与新照片锚点（yaw=180）正好对面。镜头代码里的眼镜不能进方位清单。
+    # 朝 +Z：与新照片锚点（方位角 0°）正好对面。镜头代码里的眼镜不能进方位清单。
     shot_facing_opposite = (
         "startScene('更衣室');\n"
         "makeProp('眼镜', 0.2, 0.4);\n"
@@ -832,7 +841,7 @@ def test_stale_reference_yaw_follows_new_photo_anchor(monkeypatch):
             'location': {'id': 15, 'name': '更衣室'},
         }, ensure_ascii=False),
     )
-    location = _FakeLocation(reference_yaw=0.0)
+    location = _FakeLocation(reference_yaw=180.0)
     location.three_scene_code = world
     monkeypatch.setattr(service.StoryboardSceneModel, 'get_by_id', staticmethod(lambda sid: scene))
     monkeypatch.setattr(
@@ -845,12 +854,211 @@ def test_stale_reference_yaw_follows_new_photo_anchor(monkeypatch):
         staticmethod(lambda rid, **kw: setattr(location, 'reference_yaw', kw.get('reference_yaw', location.reference_yaw)) or 1),
     )
     result = ensure_scene_plate_phase1(902, '9:16')
-    assert location.reference_yaw == 180.0
+    assert location.reference_yaw == 0.0
     assert result['status'] == 'need_build'
     assert result['anchor_source'] == 'opposite_anchor'
     assert 'bucket' not in result
     assert '近墙左段' in '\n'.join(result['orientation_lines'])
     assert '眼镜' not in '\n'.join(result['orientation_lines'])
+
+
+def _anchor_json_row(monkeypatch, service, scene, location):
+    """对面图 phase1 通用装置：场景行 + location 行 + 落库记录。"""
+    monkeypatch.setattr(service.StoryboardSceneModel, 'get_by_id', staticmethod(lambda sid: scene))
+    monkeypatch.setattr(
+        service.StoryboardSceneModel, 'list_by_storyboard',
+        staticmethod(lambda sb: [_scene_row(scene.id, scene.sort_order,
+                                            _prompt_dict_code(scene))]),
+    )
+    monkeypatch.setattr(service.LocationModel, 'get_by_id', staticmethod(lambda lid: location))
+    monkeypatch.setattr(
+        service.LocationModel, 'update',
+        staticmethod(lambda rid, **kw: setattr(location, 'reference_yaw',
+                                               kw.get('reference_yaw', location.reference_yaw)) or 1),
+    )
+
+
+def _prompt_dict_code(scene):
+    return json.loads(scene.prompt_json)['three_scene_code']
+
+
+def test_phase1_anchor_json_authority_over_world_code(monkeypatch):
+    """锚点权威（GLB 唯一权威 §30）：anchor_json 存在时 reference_yaw 与
+    opposite 机位一律以它为准——世界码里的 setAnchor 不再被消费。
+
+    世界码 default 锚点朝 -Z（方位角 0°）：若被消费 reference_yaw=0，本镜
+    （方位角 0°）偏角 0 → not_needed；anchor_json default 朝 +Z（方位角 180°）
+    才是正确基准 → 偏角 180 → 对面图 need_build。两分支结果互斥，可判定权威。
+    """
+    import services.storyboard_spatial.scene_plate_angle_service as service
+
+    world = (
+        "startScene('更衣室');\n"
+        "makeStage('近墙左段', 1.5, 0.2, -1.3, -3, {h: 2.9});\n"
+        "setAnchor('default', 0, 1.6, 2.5, 0, 1.2, -2.8, 45);\n"
+        "setAnchor('opposite', 0, 1.6, -2.6, 0, 1.6, 2.5, 45);"
+    )
+    scene = SimpleNamespace(
+        id=903, storyboard_id=4, sort_order=2.0,
+        prompt_json=json.dumps({
+            'three_scene_code': 'setCamera(0, 1.6, 10, 0, 1.6, 0, 50);',  # 朝 -Z，方位角 0°
+            'location': {'id': 15, 'name': '更衣室'},
+        }, ensure_ascii=False),
+    )
+    location = _FakeLocation(reference_yaw=None)
+    location.three_scene_code = world
+    location.anchor_json = json.dumps({
+        'default': {'eye': {'x': 0.0, 'y': 1.6, 'z': -3.0},
+                    'target': {'x': 0.0, 'y': 1.6, 'z': 0.0}, 'fov': 45},
+        'opposite': {'eye': {'x': 0.0, 'y': 1.6, 'z': 3.0},
+                     'target': {'x': 0.0, 'y': 1.6, 'z': 0.0}, 'fov': 45},
+    })
+    _anchor_json_row(monkeypatch, service, scene, location)
+    result = ensure_scene_plate_phase1(903, '9:16')
+    # 基准 = anchor_json default（方位角 180°），不是世界码 setAnchor（方位角 0°）
+    assert location.reference_yaw == 180.0
+    assert result['status'] == 'need_build'
+    assert result['anchor_source'] == 'opposite_anchor'
+    assert '近墙左段' in '\n'.join(result['orientation_lines'])
+    # 方位清单重放的是世界码体块（非空世界码）
+    assert result['codes'] == [world]
+
+
+def test_phase1_pure_glb_scene_opposite_fails_open(monkeypatch):
+    """纯 GLB 场景（无世界码）：opposite 锚点存在但无体块可重放 →
+    空方位清单 → not_needed（GLB 场景朝向图由前端鸟瞰通道承载，fail-open）。"""
+    import services.storyboard_spatial.scene_plate_angle_service as service
+
+    scene = SimpleNamespace(
+        id=904, storyboard_id=4, sort_order=2.0,
+        prompt_json=json.dumps({
+            'three_scene_code': 'setCamera(0, 1.6, 10, 0, 1.6, 0, 50);',  # 朝 -Z，方位角 0°
+            'location': {'id': 15, 'name': '更衣室'},
+        }, ensure_ascii=False),
+    )
+    location = _FakeLocation(reference_yaw=None)
+    location.three_scene_code = None
+    location.anchor_json = json.dumps({
+        'default': {'eye': {'x': 0.0, 'y': 1.6, 'z': -3.0},
+                    'target': {'x': 0.0, 'y': 1.6, 'z': 0.0}, 'fov': 45},
+        'opposite': {'eye': {'x': 0.0, 'y': 1.6, 'z': 3.0},
+                     'target': {'x': 0.0, 'y': 1.6, 'z': 0.0}, 'fov': 45},
+    })
+    _anchor_json_row(monkeypatch, service, scene, location)
+    result = ensure_scene_plate_phase1(904, '9:16')
+    # 基准仍由 anchor_json 写入（方位角 180°）；对面图因无体块清单 fail-open
+    assert location.reference_yaw == 180.0
+    assert result['status'] == 'not_needed'
+    assert result['reason'] == 'no_orientation'
+
+
+GLB_URL = '/upload/scene/glb/room.glb'
+
+
+def test_phase1_glb_bound_without_anchor_has_no_baseline(monkeypatch):
+    """以世界元数据为准（2026-12-19）：绑定 GLB 但没有 anchor_json 的场景，
+    旧体块世界里的 setAnchor 与库内遗留 reference_yaw 都不作朝向基准——
+    否则偏角整圈反向（真机故事板 14 大堂 15 镜全反）。返回 not_needed 且不写库。"""
+    import services.storyboard_spatial.scene_plate_angle_service as service
+
+    world = (
+        "startScene('更衣室');\n"
+        "makeStage('近墙左段', 1.5, 0.2, -1.3, -3, {h: 2.9});\n"
+        "setAnchor('default', 0, 1.6, 2.5, 0, 1.2, -2.8, 45);\n"
+        "setAnchor('opposite', 0, 1.6, -2.6, 0, 1.6, 2.5, 45);"
+    )
+    scene = SimpleNamespace(
+        id=905, storyboard_id=4, sort_order=2.0,
+        prompt_json=json.dumps({
+            # 朝 -Z（方位角 0°）：与体块世界 default 锚点同向。若回退旧世界 →
+            # 基准 0°、偏角 0（not_needed 带 delta=0）；若吃库存遗留值 180° →
+            # 偏角 180° 去建对面图。无基准 → not_needed(no_reference_yaw)，三分支可判定。
+            'three_scene_code': 'setCamera(0, 1.6, 10, 0, 1.6, 0, 50);',
+            'location': {'id': 15, 'name': '更衣室'},
+        }, ensure_ascii=False),
+    )
+    location = _FakeLocation(reference_yaw=180.0)  # 旧体块世界遗留值
+    location.glb_url = GLB_URL
+    location.anchor_json = None
+    location.three_scene_code = world
+    _anchor_json_row(monkeypatch, service, scene, location)
+    result = ensure_scene_plate_phase1(905, '9:16')
+    assert result['status'] == 'not_needed'
+    assert result['reason'] == 'no_reference_yaw'
+    assert 'delta' not in result
+    assert location.reference_yaw == 180.0  # 不写库
+
+
+def test_phase1_glb_bound_does_not_replay_block_world(monkeypatch):
+    """绑定 GLB 且有 anchor_json：对面图方位清单不再重放旧体块世界码、
+    不消费旧门位登记（与 GLB 不是同一世界）→ 空清单 fail-open。"""
+    import services.storyboard_spatial.scene_plate_angle_service as service
+
+    world = (
+        "startScene('更衣室');\n"
+        "makeStage('近墙左段', 1.5, 0.2, -1.3, -3, {h: 2.9});\n"
+        "setAnchor('default', 0, 1.6, 2.5, 0, 1.2, -2.8, 45);\n"
+        "setAnchor('opposite', 0, 1.6, -2.6, 0, 1.6, 2.5, 45);"
+    )
+    scene = SimpleNamespace(
+        id=906, storyboard_id=4, sort_order=2.0,
+        prompt_json=json.dumps({
+            'three_scene_code': 'setCamera(0, 1.6, 10, 0, 1.6, 0, 50);',  # 朝 -Z，方位角 0°
+            'location': {'id': 15, 'name': '更衣室'},
+        }, ensure_ascii=False),
+    )
+    entrances = json.dumps([{
+        'edge': 'z-', 'from': -0.7, 'to': 0.7,
+        'center': {'x': 0.0, 'z': -4.625}, 'width': 1.4, 'kind': 'gap', 'code_hash': 'deadbeef',
+    }])
+    location = _FakeLocation(reference_yaw=None)
+    location.glb_url = GLB_URL
+    location.three_scene_code = world
+    location.entrances = entrances
+    location.anchor_json = json.dumps({
+        'default': {'eye': {'x': 0.0, 'y': 1.6, 'z': -3.0},
+                    'target': {'x': 0.0, 'y': 1.6, 'z': 0.0}, 'fov': 45},   # 朝 +Z，方位角 180°
+        'opposite': {'eye': {'x': 0.0, 'y': 1.6, 'z': 3.0},
+                     'target': {'x': 0.0, 'y': 1.6, 'z': 0.0}, 'fov': 45},
+    })
+    _anchor_json_row(monkeypatch, service, scene, location)
+
+    captured = {}
+    real_build = service.build_orientation_lines
+
+    def _spy(codes, camera, stored_entrances=None):
+        captured['codes'] = list(codes or [])
+        captured['stored_entrances'] = stored_entrances
+        return real_build(codes, camera, stored_entrances=stored_entrances)
+
+    monkeypatch.setattr(service, 'build_orientation_lines', _spy)
+    result = ensure_scene_plate_phase1(906, '9:16')
+    # 基准 = anchor_json default（方位角 180°）；本镜偏角 180° → 走到方位清单
+    assert location.reference_yaw == 180.0
+    # 旧体块世界码与门位登记都不进方位清单 → fail-open
+    assert captured['codes'] == []
+    assert captured['stored_entrances'] is None
+    assert result['status'] == 'not_needed'
+    assert result['reason'] == 'no_orientation'
+
+
+def test_resolve_override_glb_bound_without_anchor_rejects():
+    """生图注入侧同口径：绑定 GLB、无 anchor_json → 不拿库内 reference_yaw 当基准。"""
+    location = {
+        'reference_yaw': 180, 'reference_images': [BUCKET_ENTRY],
+        'glb_url': GLB_URL, 'anchor_json': None,
+        'three_scene_code': "startScene('更衣室');\nsetAnchor('default', 0, 1.6, 2.5, 0, 1.2, -2.8, 45);",
+    }
+    assert resolve_scene_plate_override(_prompt_with_plate(), location) is None
+    # 有权威 default 锚点 → 照常判定（本镜朝 -Z，对基准 180° 偏 180° → 注入）
+    anchored = dict(location, anchor_json=json.dumps({
+        'default': {'eye': {'x': 0.0, 'y': 1.6, 'z': -3.0},
+                    'target': {'x': 0.0, 'y': 1.6, 'z': 0.0}, 'fov': 45},
+    }))
+    resolved = resolve_scene_plate_override(_prompt_with_plate(), anchored)
+    assert resolved is not None and resolved['url'] == PLATE_URL
+    # GLB 绑定场景不重放旧体块世界：隔离实体清单为空
+    assert resolved['entities'] == []
 
 
 def test_status_idempotent_after_bucket_stored(angle_env):
@@ -934,7 +1142,7 @@ def test_phase1_missing_orientation_lines_degrades(angle_env):
     # 场景代码只有机位没有任何体块/道具 → 方位清单为空 → 降级默认照片
     import services.storyboard_spatial.scene_plate_angle_service as service
     state = angle_env
-    state['location'].reference_yaw = 180.0
+    state['location'].reference_yaw = 0.0
     bare_code = 'setCamera(0, 1.6, -10, 0, 1.6, 0, 50);'
     service.StoryboardSceneModel.get_by_id = staticmethod(lambda scene_id: SimpleNamespace(
         id=1, storyboard_id=4, sort_order=1.0,
@@ -956,8 +1164,8 @@ def test_phase1_not_needed_when_delta_under_90(angle_env):
     # DELTA_MIN 90°（2026-11-19 起）：|Δ|=60° 同向偏角 → 默认照片，不建桶图
     import services.storyboard_spatial.scene_plate_angle_service as service
     state = angle_env
-    state['location'].reference_yaw = 0.0
-    code60 = 'setCamera(-8.66, 1.6, -5, 0, 1.6, 0, 50);'  # yaw≈60°，delta≈60
+    state['location'].reference_yaw = 180.0
+    code60 = 'setCamera(-8.66, 1.6, -5, 0, 1.6, 0, 50);'  # 方位角≈120°，对基准 180° 偏 60°
     service.StoryboardSceneModel.get_by_id = staticmethod(lambda scene_id: SimpleNamespace(
         id=1, storyboard_id=4, sort_order=1.0,
         prompt_json=json.dumps({
@@ -967,14 +1175,14 @@ def test_phase1_not_needed_when_delta_under_90(angle_env):
     ))
     result = ensure_scene_plate_phase1(1, '9:16')
     assert result['status'] == 'not_needed'
-    assert result['delta'] == pytest.approx(60.0, abs=0.1)
+    assert result['delta'] == pytest.approx(-60.0, abs=0.1)
     assert state['t2i_calls'] == 0
 
 
 def test_phase1_reuses_any_bucket_never_resubmits(angle_env):
     # 每场景每画幅一张：已有对面图直接复用，不再按 60° 槽位另建。
     state = angle_env
-    state['location'].reference_yaw = 0.0
+    state['location'].reference_yaw = 180.0
     state['location'].reference_images = [scene_plate_record('/b1.png', '9:16')]
     result = ensure_scene_plate_phase1(1, '9:16')  # 本镜 delta=180，仍复用这一张
     assert result['status'] == 'ready'
@@ -1227,7 +1435,7 @@ def test_collect_keeps_default_photo_when_plate_injection_disabled():
     prompt_json = _prompt_with_plate()
     location = {
         'id': 15, 'name': '更衣室', 'reference_image': '/upload/location/pic/room.png',
-        'reference_yaw': 0, 'reference_images': [BUCKET_ENTRY],
+        'reference_yaw': 180, 'reference_images': [BUCKET_ENTRY],
     }
     items = _collect_with(prompt_json, location, plate_enabled=False)
     loc_items = [item for item in items if item.get('source_type') == 'location']
@@ -1239,7 +1447,7 @@ def test_collect_swaps_location_item_with_bucket_plate():
     prompt_json = _prompt_with_plate()
     location = {
         'id': 15, 'name': '更衣室', 'reference_image': '/upload/location/pic/room.png',
-        'reference_yaw': 0, 'reference_images': [BUCKET_ENTRY],
+        'reference_yaw': 180, 'reference_images': [BUCKET_ENTRY],
     }
     items = _collect_with(prompt_json, location)
     loc_items = [item for item in items if item.get('source_type') == 'location']
@@ -1257,7 +1465,7 @@ def test_collect_keeps_default_photo_when_small_delta():
     prompt_json = _prompt_with_plate(code='setCamera(-8.66, 1.6, -5, 0, 1.6, 0, 50);')
     location = {
         'id': 15, 'name': '更衣室', 'reference_image': '/upload/location/pic/room.png',
-        'reference_yaw': 0, 'reference_images': [BUCKET_ENTRY],
+        'reference_yaw': 180, 'reference_images': [BUCKET_ENTRY],
     }
     items = _collect_with(prompt_json, location)
     loc_items = [item for item in items if item.get('source_type') == 'location']
@@ -1265,11 +1473,11 @@ def test_collect_keeps_default_photo_when_small_delta():
 
 
 def test_collect_swaps_bucket_plate_across_buckets():
-    # 机位跨桶（120°，|Δ|≥90）→ 仍替换为场景唯一桶图（复用优先，不精确匹配桶号）
+    # 机位跨桶（方位角 60°，对基准 180° 偏 120°，|Δ|≥90）→ 仍替换为场景唯一桶图（复用优先，不精确匹配桶号）
     prompt_json = _prompt_with_plate(code='setCamera(-8.66, 1.6, 5, 0, 1.6, 0, 50);')
     location = {
         'id': 15, 'name': '更衣室', 'reference_image': '/upload/location/pic/room.png',
-        'reference_yaw': 0, 'reference_images': [BUCKET_ENTRY],
+        'reference_yaw': 180, 'reference_images': [BUCKET_ENTRY],
     }
     items = _collect_with(prompt_json, location)
     loc_items = [item for item in items if item.get('source_type') == 'location']
@@ -1279,7 +1487,7 @@ def test_collect_swaps_bucket_plate_across_buckets():
 def test_collect_appends_plate_when_location_has_no_photo():
     # 场景库无照片（未发过场景项）但桶图已建 → 补一张场景项
     prompt_json = _prompt_with_plate()
-    location = {'id': 15, 'name': '更衣室', 'reference_yaw': 0, 'reference_images': [BUCKET_ENTRY]}
+    location = {'id': 15, 'name': '更衣室', 'reference_yaw': 180, 'reference_images': [BUCKET_ENTRY]}
     items = _collect_with(prompt_json, location)
     loc_items = [item for item in items if item.get('source_type') == 'location']
     assert len(loc_items) == 1
@@ -1541,7 +1749,7 @@ def test_build_plate_isolation_prompt_no_contradiction_without_hit():
 
 def _iso_location():
     return {
-        'reference_yaw': 0,
+        'reference_yaw': 180,
         'reference_images': [BUCKET_ENTRY],
         'name': '保安更衣室',
         'three_scene_code': ISO_WORLD,

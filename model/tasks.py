@@ -26,6 +26,9 @@ class Task:
         self.task_type = kwargs.get('task_type')
         self.task_id = kwargs.get('task_id')
         self.try_count = kwargs.get('try_count', 0)
+        # 提交阶段「请求未送达上游」的连续失败次数（与 try_count 分开计，见
+        # task/visual_task.py _count_submit_not_delivered）。迁移前的库没有该列，默认 0。
+        self.submit_retry_count = kwargs.get('submit_retry_count', 0) or 0
         self.status = kwargs.get('status', TASK_STATUS_QUEUED)
         self.next_trigger = kwargs.get('next_trigger')
         self.created_at = kwargs.get('created_at')
@@ -38,6 +41,7 @@ class Task:
             'task_type': self.task_type,
             'task_id': self.task_id,
             'try_count': self.try_count,
+            'submit_retry_count': self.submit_retry_count,
             'status': self.status,
             'next_trigger': self.next_trigger.isoformat() if self.next_trigger else None,
             'created_at': self.created_at.isoformat() if self.created_at else None,
@@ -362,14 +366,14 @@ class TasksModel:
                 按写入成功继续处理；显式传空集合视为无状态可满足，直接返回 0。
             due_only: True 时附加 next_trigger <= NOW()（数据库时钟），未到期的
                 行不更新。
-            **kwargs: Fields to update (task_type, task_id, try_count, status, next_trigger)
+            **kwargs: Fields to update (task_type, task_id, try_count, submit_retry_count, status, next_trigger)
 
         省略 expected_statuses / due_only 时 SQL 与原接口完全一致。
         
         Returns:
             Number of affected rows
         """
-        allowed_fields = ['task_type', 'task_id', 'try_count', 'status', 'next_trigger']
+        allowed_fields = ['task_type', 'task_id', 'try_count', 'submit_retry_count', 'status', 'next_trigger']
         
         update_fields = []
         params = []
@@ -421,7 +425,7 @@ class TasksModel:
         Returns:
             Number of affected rows
         """
-        allowed_fields = ['task_type', 'try_count', 'status', 'next_trigger']
+        allowed_fields = ['task_type', 'try_count', 'submit_retry_count', 'status', 'next_trigger']
         
         update_fields = []
         params = []
@@ -579,6 +583,7 @@ CREATE TABLE IF NOT EXISTS `tasks` (
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `updated_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '更新时间',
   `status` tinyint DEFAULT '0' COMMENT '状态（0-队列中，1-处理中，2-处理完成，-1-处理失败）',
+  `submit_retry_count` int NOT NULL DEFAULT '0' COMMENT '提交阶段请求未送达上游的连续失败次数（达 task_queue.submit_retry_count 即判失败）；切换实现方/孤儿重置时清零',
   PRIMARY KEY (`id`),
   KEY `idx_tasks_task_id` (`task_id`),
   KEY `idx_tasks_task_type` (`task_type`,`status`) USING BTREE,

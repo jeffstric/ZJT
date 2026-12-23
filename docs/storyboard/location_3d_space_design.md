@@ -217,7 +217,13 @@ DDL 注释建议：
 - **生成规则（LLM 契约不变，锚点由系统写）**：default 由场景照片推导、opposite
   由布景包围盒推导，均由系统写入，LLM 不写锚点。
 - **消费方**：
-  - `reference_yaw` 初始化 = default 锚点 yaw（§4.2，仅空时写入）；
+  - `reference_yaw` 初始化 = default 锚点的**罗盘方位角**（§4.2，仅空时写入；
+    2026-12-19 起机位 yaw 与本列统一为罗盘口径，见
+    `spatial_3d_preview_design.md` §30.7.30 与 `scene_plate_angle_cache.md` §0.13）。
+    **绑定 GLB 的场景只认 `location.anchor_json`**，没有即无基准、不回退本节的
+    体块世界 setAnchor（体块世界与 GLB 是两套世界）；缺锚点时由 GLB 锚点生成
+    通道补齐（VL 看 `spatial_json` 布局清单推照片机位，生成后锁定，
+    `spatial_3d_preview_design.md` §30.7.31）；
   - 桶图生成（`scene_plate_angle_cache`）：**180° 桶图机位改用 opposite
     锚点**（现按触发镜机位生成，首张不稳定）——桶图从此与触发镜解耦、
     跨故事板稳定复用；锚点缺失时回退现行为；
@@ -329,7 +335,9 @@ DDL 注释建议：
 - `reference_yaw` **仅空时写入**：default 锚点（§2.4）的 yaw 在
   `reference_yaw` 为空时写入（复用
   `services/storyboard_spatial/scene_plate_angle_service.py` 的 yaw 计算，
-  与现状「首镜机位反推 reference_yaw」对齐）。已有值**不自动改**——桶图以
+  与现状「首镜机位反推 reference_yaw」对齐）。yaw 一律是**罗盘方位角**
+  （0=北=-Z、90=东=+X，顺时针，2026-12-19 起；存量值由 alembic
+  `no_191_20261219_ref_yaw_compass` 换算）。已有值**不自动改**——桶图以
   `reference_yaw` 为 0 号桶中心，锚点一改已生成桶图全部错位（见
   `scene_plate_angle_cache.md` §0.6）；锚点与世界明显不一致时出 warning
   诊断，由用户决定是否重置朝向缓存。
@@ -438,6 +446,9 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
 - **不动** `reference_yaw` / `reference_image` / `reference_images`：朝向基准
   与参考图是场景照片资产。新世界上提后 `reference_yaw` 按 default 锚点
   自愈（差值超 1° 即改写，见 `scene_plate_angle_service._photo_reference_yaw`）。
+  绑定 GLB 的场景没有 `anchor_json` 时不自愈也不沿用库内值——按无基准处理
+  （`spatial_3d_preview_design.md` §30.7.30）；创建者在编辑器里重新保存一次
+  场景即后台按世界元数据补锚点并对齐基准（打开面板 / 读取不触发，§30.7.31）。
 - 幂等：本就无世界也返回成功，响应 `cleared=false`。
 - 响应：`{code: 0, message, data: <location.to_dict()>, world_updated: true,
   cleared: <bool>}`；`world_updated` 与世界编辑保存同形，前端据此失效
@@ -622,6 +633,12 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
     底色 `0x101826` 清屏。指针事件绑在**画布容器**而非 canvas 上（罗盘盖在
     canvas 上方，绑 canvas 会让它变成拖拽 / 滚轮的死区），左上角图例限宽避开
     罗盘；
+    > **2026-12-18 起本节描述的页内编辑器已下线（GLB 唯一权威，见
+    > `spatial_3d_preview_design.md` §30）**：场景 3D 编辑器整体换成 iframe 宿主的
+    > 网页版编辑器（`editor.html`，右上角自带方位指示器，口径北=-Z / 东=+X），
+    > 页内画布 / `#lwe-compass` 罗盘 / 世界代码文本编辑 / `lwe_compass_title`
+    > 均已移除。`three_compass_overlay.js` 保留给分镜 3D 预览，并支持场景朝向
+    > 元数据（`basis` / `setBasis`，见 `spatial_3d_preview_design.md` §9.2.1.1）。
   - 双锚点 gizmo（§2.4）可拖：眼高点位放透明大球做拖拽把手（`dragKind` 与
     `anchorName` 写在把手自身 userData 上，不依赖 gizmo 子节点顺序），拖拽
     沿「眼高」水平面改 eye 的 XZ、target 不动，实时写回 `setAnchor` 行。
@@ -1189,7 +1206,9 @@ git 自动合并把两套 UI 直接叠在一起且结果是坏的（`lwe-chat-in
 - **方位球复用**：分镜预览里内联的 `_buildCompassScene` 抽成独立模块
   `web/js/storyboard/three_compass_overlay.js`（`createCompassOverlay`：THREE
   与渲染器由宿主注入，圆环定位元素由宿主 CSS 提供，画完还原视口 / 裁剪 /
-  清除色，`dispose()` 释放），两个宿主共用：
+  清除色，`dispose()` 释放），两个宿主共用（**2026-12-18 起场景编辑器宿主随
+  页内编辑器下线，仅剩分镜预览**；默认轴向同日改为北=-Z / 东=+X 并支持场景
+  朝向元数据，见 §5.2 注与 `spatial_3d_preview_design.md` §9.2.1.1）：
   - 分镜预览 `spatial_3d_preview.js`：行为不变（透明清屏、76px 圆环），补了关闭
     时释放；
   - 场景编辑器 `location_world_editor.js`：模板加 `#lwe-compass`，`ensureEngine`

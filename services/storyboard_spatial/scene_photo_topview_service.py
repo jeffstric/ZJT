@@ -46,6 +46,7 @@ from config.constant import (
 from model.ai_tools import AIToolsModel
 from model.location import LocationModel
 from model.user_tokens import UserTokensModel
+from perseids_server.utils.auth_identity import normalize_authorization_token
 from script_writer_core.mcp_tool import edit_image
 from services.vl_gateway import resolve_upload_path
 from utils.media_mapping_util import normalize_site_upload_image_url
@@ -128,32 +129,33 @@ def photo_topview_state(location: Any) -> Dict[str, Any]:
 
 
 def _submit_identity(location: Any, auth_token: str) -> tuple:
-    """服务端提交用的 ``(user_id, token)``：**令牌属主（请求者）优先**。
+    """服务端提交用的 ``(user_id, token)``：**只使用请求者本人的有效令牌**。
 
     ⚠️ 2026-12-11 真机（故事板 155 / 世界 316）：故事板属于 user 2、场景属于
     user 111，旧实现固定用 ``location.user_id`` 提交却带请求者令牌，
-    ``/api/image-edit`` 校验 ``user_id_from_token != user_id`` → 400「用户ID不匹配」
-    → 顶视图永远生成不出来（只记一行日志），直到场景主人自己触发生图才补上。
+    ``/api/image-edit`` 校验 ``user_id_from_token != user_id`` → 400「用户ID不匹配」。
+    原则：谁触发谁用自己的身份与算力。
 
-    改为按令牌属主提交：谁触发谁用自己的身份与算力。请求令牌缺失/失效才回退
-    场景主人（主人令牌 + 主人 id，身份始终一致，不再出现令牌与 user_id 错配）。
+    **绝不回退 ``location.user_id``（场景主人）的 DB token**：场景主人未必是本次
+    任务发起人，用主人 token 会越权扣场景主人的算力。请求令牌缺失/失效（含被顶号
+    删除、查询异常）一律返回 ``("", "")``，由调用方跳过本次生成、不扣任何账户算力
+    （顶视图回退默认照片、宽幅图本次不加，均 fail-open 不阻断主流程）。
+
+    ``location`` 参数仅为签名兼容保留（不再读取其 user_id）；入参兼容裸 token 与
+    带 ``Bearer `` 前缀的 Authorization 原值，返回的 token 为已剥前缀的裸 token
+    （下游 ``edit_image`` 会自行拼 ``Bearer {token}``）。
     """
-    token = str(auth_token or "").strip()
-    if token:
-        try:
-            requester_id = UserTokensModel.get_user_id_by_token(token)
-        except Exception:
-            requester_id = None
-        if requester_id:
-            return str(int(requester_id)), token
-    owner_id = str(_field(location, "user_id", "") or "")
+    token = normalize_authorization_token(auth_token)
+    if not token:
+        return "", ""
     try:
-        owner_token = str(
-            UserTokensModel.get_token_by_user_id(int(owner_id or 0)) or ""
-        ).strip()
+        requester_id = UserTokensModel.get_user_id_by_token(token)
     except Exception:
-        owner_token = ""
-    return owner_id, owner_token
+        logger.warning("校验请求者令牌异常（本次跳过生成，不回退场景主人令牌）", exc_info=True)
+        requester_id = None
+    if requester_id:
+        return str(int(requester_id)), token
+    return "", ""
 
 
 def _topview_local_path(result_url: str) -> Optional[str]:
@@ -234,6 +236,10 @@ def generate_photo_top_view_sync(location_id: int, auth_token: str = "") -> Dict
 
     submit_user_id, token = _submit_identity(location, auth_token)
     if not token:
+        logger.warning(
+            "[photo-topview] location=%s 无有效请求者令牌，跳过本次生成（不回退场景主人令牌，不扣费）",
+            location_id,
+        )
         return {"status": "failed", "error": "没有可用的登录令牌"}
 
     try:

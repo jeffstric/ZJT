@@ -22,6 +22,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from config.constant import StoryboardFeatureFlags
+
 try:
     from enterprise.services.license.errors import LicenseAccessDenied
     from services.shot_conformity.constants import ShotConformityConstants as C
@@ -334,6 +336,83 @@ def test_build_review_inputs_uses_shot_actor_visibility(monkeypatch):
     assert "橙色人偶=王小胖（画面中央）" in review_inputs.composition_directive
 
 
+def test_build_review_inputs_passes_glb_boxes_of_generation_location(monkeypatch):
+    """GLB 场景的「本镜入画清单」随构图指令进审查事实：物体盒取自生图同一份
+    scene_context 里已解析的场景行；未绑定 GLB、或 scene_context 失败时不带。
+    鸟瞰位同理：绑定 GLB 的场景放生图时注入的「3D 场景平面图」，其余放前端鸟瞰图。"""
+    state = {"location": {"id": 13, "glb_url": "/upload/scene/glb/a.glb"}, "error": None}
+
+    class _Cli:
+        def scene_context(self, scene_id):
+            if state["error"]:
+                raise state["error"]
+            return {"reference_image_items": [], "location": state["location"]}
+
+    boxes = [{"name": "知县公案桌", "label": "知县公案桌", "kind": "major"}]
+    plan_item = {"type": "3D场景平面图", "source_type": "shot_plan", "name": "", "label": "3D场景平面图",
+                 "url": "/upload/three_plan/plan_abc.png"}
+    top_view_item = {"type": "3D俯视鸟瞰", "source_type": "shot_top_view", "name": "", "url": "/upload/topview.png"}
+    seen_locations, directive_calls, plan_calls = [], [], []
+
+    def fake_load(location):
+        seen_locations.append(location)
+        return boxes if (location or {}).get("glb_url") else None
+
+    def fake_directive(*args, **kwargs):
+        directive_calls.append(kwargs)
+        return ("DIRECTIVE", {}, {})
+
+    def fake_plan(location, three_code, chain_codes, aspect, glb_boxes=None):
+        plan_calls.append((location, glb_boxes))
+        return plan_item if (location or {}).get("glb_url") else None
+
+    monkeypatch.setattr(inputs_mod, "StoryboardAgentCliService", lambda: _Cli())
+    monkeypatch.setattr(inputs_mod, "build_shot_top_view_item", lambda prompt: top_view_item)
+    monkeypatch.setattr(inputs_mod, "load_location_glb_boxes", fake_load)
+    monkeypatch.setattr(inputs_mod, "build_directive_for_scene", fake_directive)
+    monkeypatch.setattr(inputs_mod, "build_shot_plan_item", fake_plan)
+    prompt = {"three_scene_code": "setCamera(1.2, 1.6, 0.5, 0.1, 1.5, -2.0, 45);", "three_shot_ref_image": ""}
+    scene = {"id": 963, "storyboard_id": 24, "prompt_json": prompt}
+    storyboard = {"id": 24, "workflow_ratio": "16:9"}
+
+    review_inputs = inputs_mod.build_review_inputs(
+        scene, prompt, storyboard, shot_url="/upload/shot.png", chain_codes=[],
+    )
+    assert review_inputs.composition_directive == "DIRECTIVE"
+    assert seen_locations == [{"id": 13, "glb_url": "/upload/scene/glb/a.glb"}]
+    assert directive_calls[-1]["glb_boxes"] is boxes
+    assert plan_calls == [(seen_locations[0], boxes)]                # 与构图指令共用同一份物体盒
+    assert review_inputs.top_view_url == "/upload/three_plan/plan_abc.png"
+    assert review_inputs.top_view_kind == "plan"
+
+    state["location"] = {"id": 7, "glb_url": ""}                 # 未绑定 GLB
+    review_inputs = inputs_mod.build_review_inputs(
+        scene, prompt, storyboard, shot_url="/upload/shot.png", chain_codes=[],
+    )
+    assert directive_calls[-1]["glb_boxes"] is None
+    assert review_inputs.top_view_url == "/upload/topview.png" and review_inputs.top_view_kind == ""
+
+    state["error"] = RuntimeError("context down")                 # 取不到 scene_context：清单照旧不带，审查照常
+    review_inputs = inputs_mod.build_review_inputs(
+        scene, prompt, storyboard, shot_url="/upload/shot.png", chain_codes=[],
+    )
+    assert review_inputs.composition_directive == "DIRECTIVE"
+    assert directive_calls[-1]["glb_boxes"] is None and seen_locations[-1] is None
+    assert review_inputs.top_view_url == "/upload/topview.png" and review_inputs.top_view_kind == ""
+
+
+def test_plan_images_caption_follows_top_view_kind():
+    """审查模型拿到的鸟瞰位图注跟着图种走：平面图说蓝点 / 扇形 / 上方 = 画面深处，鸟瞰图说绿点。"""
+    base = {"scene_id": 1, "shot_url": "/upload/shot.png", "top_view_url": "/upload/x.png"}
+
+    def caption(inputs):
+        return [entry for entry in judge_mod.plan_images(inputs) if entry["key"] == "top_view"][0]["caption"]
+
+    assert "绿色标记" in caption(ReviewInputs(**base)) and "3D场景平面图" not in caption(ReviewInputs(**base))
+    assert "3D场景平面图" in caption(ReviewInputs(**base, top_view_kind="plan"))
+    assert "扇形外的不应入画" in caption(ReviewInputs(**base, top_view_kind="plan"))
+
+
 # ==================== judge_review ====================
 
 async def _fake_pick_model(pref_vendor, pref_model):
@@ -379,7 +458,9 @@ def test_judge_loads_images_in_order_with_captions(monkeypatch):
     assert call["model"] == "vl-x"
     assert P.NO_THREE_REF_NOTE not in call["system"]
     assert result["verdict"] == "fail" and result["model"] == "vl-x"
-    assert result["inputs"] == {"has_three_ref": True, "actor_ref_count": 2, "has_top_view": True}
+    assert result["inputs"] == {
+        "has_three_ref": True, "actor_ref_count": 2, "has_top_view": True, "has_wide_scene": False,
+    }
 
 
 def test_judge_skips_unreadable_ref_and_adds_low_confidence_note(monkeypatch):
@@ -1326,6 +1407,56 @@ def test_generation_inputs_full_chain(world, monkeypatch):
     assert gen["ref_images"] == ["http://x/three.png", "http://x/scene.png"]
     assert gen["ratio"] == "16:9"
     assert gen["created_at"] == "2026-11-28 10:00:00"
+
+
+def test_review_and_dialog_wide_follow_tool_image_path(world, monkeypatch):
+    """端到端：审查 VL 入参与弹窗 wide 图都以当次 ai_tools.image_path 为准（DB 有 wide 不背锅）。"""
+    from services.storyboard_spatial.scene_plate_angle_cache import scene_photo_wide_record
+
+    wide_url = "/upload/location/wide/scene_photo_wide_in_db.jpg"
+    entry = scene_photo_wide_record(wide_url, "/upload/location/pic/main.png", ratio="21:9")
+    location = {
+        "id": 6951, "name": "更衣室", "reference_image": "/upload/location/pic/main.png",
+        "reference_images": [entry],
+    }
+
+    class _CliWithLoc:
+        def scene_context(self, scene_id):
+            return {
+                "reference_image_items": [
+                    {"source_type": "three_shot", "url": "http://x/three.png"},
+                    {"source_type": "location", "url": "/upload/location/pic/main.png"},
+                ],
+                "location": location,
+            }
+
+    holder = {"image_path": "http://x/three.png,/upload/location/pic/main.png"}
+    monkeypatch.setattr(inputs_mod, "StoryboardAgentCliService", _CliWithLoc)
+    monkeypatch.setattr(inputs_mod, "load_location_glb_boxes", lambda loc: None)
+    monkeypatch.setattr(StoryboardFeatureFlags, "SCENE_WIDE_REFERENCE_ENABLED", True)
+    monkeypatch.setattr(
+        svc.AIToolsModel, "get_by_id",
+        staticmethod(lambda _id: SimpleNamespace(
+            id=900, image_path=holder["image_path"], prompt="", result_url="", status=2,
+            extra_config=json.dumps(world.extra, ensure_ascii=False),
+        )),
+    )
+
+    # 1) 当次 image_path 没有 wide，即使 DB location 里已有可用 wide，审查与弹窗都不带
+    out_review = review_shot_conformity(1, 2, trigger="auto")
+    assert out_review.get("persisted") is True
+    assert world.judge_calls[-1].wide_scene_url == ""
+    dialog = get_generation_inputs(1)
+    assert dialog["wide_scene_url"] == ""
+    assert wide_url not in dialog["generation"]["ref_images"]
+
+    # 2) 当次 image_path 里实发了 wide（可能被服务端截断去重后保留在其中），审查与弹窗带同一张
+    holder["image_path"] = f"http://x/three.png,{wide_url},/upload/location/pic/main.png"
+    review_shot_conformity(1, 2, trigger="auto", force=True)
+    assert world.judge_calls[-1].wide_scene_url == wide_url
+    dialog = get_generation_inputs(1)
+    assert dialog["wide_scene_url"] == wide_url
+    assert dialog["wide_scene_url"] in dialog["generation"]["ref_images"]
 
 
 def test_generation_inputs_uploaded_image(world, monkeypatch):

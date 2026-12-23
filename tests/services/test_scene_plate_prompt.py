@@ -239,7 +239,7 @@ def _iso_location():
     return {
         "id": 10,
         "name": "保安更衣室",
-        "reference_yaw": 0,
+        "reference_yaw": 180,  # 罗盘方位角口径（朝 +Z）；本镜 ISO 机位方位角≈337°，偏角≈157°
         "reference_images": [PLATE_ENTRY],
         "three_scene_code": ISO_WORLD,
     }

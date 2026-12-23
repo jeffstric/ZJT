@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from services.storyboard_spatial import shot_three_scene_generate as stg
+from services.storyboard_spatial.glb_object_anchor import build_glb_anchor_clause
 
 
 WORLD = "startScene('房间');\nmakeStage('地面', 4, 6, 0, 0, {h: 0.06});\nsetAnchor('default', 0, 1.6, -2.6, 0, 1.3, 2.5, 45);"
@@ -352,3 +353,301 @@ def test_concurrent_edits_preserved_by_atomic_patch(monkeypatch):
         "three_scene_code": INC_CODE,
         "three_scene_code_initial": INC_CODE,
     }
+
+
+# ---------------------------------------------------------------------------
+# 越界钳制守卫（2026-12-17 故事板3 分镜3「人物跑到场景外」防复发）：
+# 守卫链收敛后的确定性兜底——LLM 站位越出房间包围盒时落库前钳制 + 告警诊断。
+# WORLD 的 makeStage('地面', 4, 6) → world_bounds x∈[-2,2]、z∈[-3,3]；
+# margin 0.3 → 有效钳制区间 [-1.7,1.7]×[-2.7,2.7]。
+# ---------------------------------------------------------------------------
+
+def test_out_of_bounds_actor_clamped_before_persist(monkeypatch):
+    scene = _scene_obj(3)
+    ordered = [
+        _scene_dict(1, 1, code=INC_CODE),
+        _scene_dict(2, 2, code=INC_CODE),
+        _scene_dict(3, 3),
+    ]
+    # x=1.9 在 4×6 地板内（碰撞/取景守卫不动）但越出钳制有效区间 1.7
+    oob = "makeActor('甲', 1.9, 0.2, {facing: 180});\nsetCamera(0, 1.6, 3, 0, 1.4, 0, 50);"
+    reply = json.dumps({"three_scene_code": oob})
+    patches, llm_calls = _install_fakes(
+        monkeypatch, scene_obj=scene, ordered=ordered, llm_replies=[reply])
+
+    result = asyncio.run(stg.supplement_scene_three_scene(3, auth_token="t", user_id=1))
+
+    code = result["three_scene_code"]
+    # 钳制后落库：x 被拉回 1.7，z/facing/机位原样
+    assert "makeActor('甲', 1.7, 0.2, {facing: 180});" in code
+    assert "setCamera(0, 1.6, 3, 0, 1.4, 0, 50);" in code
+    # 落库的也是钳制后代码（原子 patch 两键）
+    assert patches[0]["updates"]["three_scene_code"] == code
+    assert patches[0]["updates"]["three_scene_code_initial"] == code
+    # 告警诊断随守卫诊断返回
+    clamp_diags = [d for d in result.get("diagnostics") or []
+                   if d.get("code") == "three_code_position_clamped"]
+    assert len(clamp_diags) == 1
+    assert "越出房间包围盒" in clamp_diags[0]["message"]
+
+
+# ---------------------------------------------------------------------------
+# GLB 环境 loadEnv 补注入（2026-12-17 画布导演台「再次打开没有场景建模」
+# 防复发）：GLB 绑定场景首镜代码漏写 loadEnv 时，守卫链收敛后、落库前按
+# location.glb_url 确定性补齐（ensure_glb_load_env）+ 告警诊断。
+# ---------------------------------------------------------------------------
+
+GLB_URL = 'http://localhost:13018/upload/scene/glb/scene_glb_fix_test.glb'
+
+
+def _install_glb_location(monkeypatch, location_id=5):
+    """目标 location 绑定 GLB 环境（世界代码按 GLB 唯一权威口径置空）。"""
+    def _get_by_id(_id):
+        if int(_id) == location_id:
+            return SimpleNamespace(id=_id, three_scene_code="", glb_url=GLB_URL)
+        return SimpleNamespace(id=_id, three_scene_code="", glb_url="")
+    monkeypatch.setattr(stg.LocationModel, "get_by_id", _get_by_id)
+
+
+def test_first_shot_injects_glb_load_env_before_persist(monkeypatch):
+    scene = _scene_obj(1, location_id=5)
+    ordered = [
+        _scene_dict(1, 1, location_id=5),                   # 目标镜：无代码、GLB 绑定
+        _scene_dict(2, 2, code=INC_CODE, location_id=9),    # 另一镜有代码 → 3D 故事板
+    ]
+    # LLM 漏写 loadEnv（startScene + makeActor + setCamera 齐全）
+    reply = json.dumps({
+        "three_scene_code": (
+            "startScene('403室');\n"
+            "makeActor('甲', 0, 0, {facing: 180});\n"
+            "setCamera(0, 1.6, 3, 0, 1.4, 0, 50);"
+        )
+    })
+    patches, _llm_calls = _install_fakes(
+        monkeypatch, scene_obj=scene, ordered=ordered, llm_replies=[reply])
+    _install_glb_location(monkeypatch)
+
+    result = asyncio.run(stg.supplement_scene_three_scene(1, auth_token="t", user_id=1))
+
+    code = result["three_scene_code"]
+    lines = code.split("\n")
+    assert lines[0] == "startScene('403室');"
+    assert lines[1] == f"loadEnv('{GLB_URL}');"   # 契约顺序：startScene 后紧跟
+    assert "makeActor('甲', 0, 0, {facing: 180});" in code
+    # 落库的是注入后代码（原子 patch 两键）
+    assert patches[0]["updates"]["three_scene_code"] == code
+    assert patches[0]["updates"]["three_scene_code_initial"] == code
+    # 告警诊断随返回值
+    diags = [d for d in result.get("diagnostics") or []
+             if d.get("code") == "env_glb_loadenv_injected"]
+    assert len(diags) == 1
+
+
+def test_first_shot_keeps_existing_load_env(monkeypatch):
+    """LLM 已写 loadEnv → 不重复注入、无诊断。"""
+    scene = _scene_obj(1, location_id=5)
+    ordered = [
+        _scene_dict(1, 1, location_id=5),
+        _scene_dict(2, 2, code=INC_CODE, location_id=9),
+    ]
+    reply = json.dumps({
+        "three_scene_code": (
+            "startScene('403室');\n"
+            f"loadEnv('{GLB_URL}');\n"
+            "makeActor('甲', 0, 0, {facing: 180});\n"
+            "setCamera(0, 1.6, 3, 0, 1.4, 0, 50);"
+        )
+    })
+    _install_fakes(monkeypatch, scene_obj=scene, ordered=ordered, llm_replies=[reply])
+    _install_glb_location(monkeypatch)
+
+    result = asyncio.run(stg.supplement_scene_three_scene(1, auth_token="t", user_id=1))
+
+    assert result["three_scene_code"].count("loadEnv") == 1
+    assert not [d for d in result.get("diagnostics") or []
+                if d.get("code") == "env_glb_loadenv_injected"]
+
+
+# ---------------------------------------------------------------------------
+# GLB 场景参照物锚定（2026-12-20 画布工作流 14「点名了卷帘门却站反」防复发）：
+# 场景带空间元数据时补建提示词要求角色调用用 near 点名站位参照物；站位离所点名
+# 的物体过远 → 先于其余守卫吸附到物体旁（房间摆反时朝向镜像），再落库。
+# ---------------------------------------------------------------------------
+
+# 卷帘门在房间北侧 z=-2.17；房间 5.02×4.5m（原点=地板中心）
+ANCHOR_META = json.dumps({
+    "room": {"width": 5.02, "depth": 4.5, "height": 3.2},
+    "objects": [{"name": "顶部卷帘门", "position": [0.0, 1.25, -2.17], "size": [3.0, 2.5, 0.16]}],
+})
+
+
+def _install_glb_location_with_meta(monkeypatch, location_id=5):
+    """目标 location 绑定 GLB 且带空间元数据（参照物清单与房间范围都从这里来）。"""
+    def _get_by_id(_id):
+        if int(_id) == location_id:
+            return SimpleNamespace(
+                id=_id, three_scene_code="", glb_url=GLB_URL, spatial_json=ANCHOR_META,
+            )
+        return SimpleNamespace(id=_id, three_scene_code="", glb_url="")
+
+    monkeypatch.setattr(stg.LocationModel, "get_by_id", _get_by_id)
+
+
+def _glb_first_shot(actor_call):
+    return json.dumps({
+        "three_scene_code": (
+            "startScene('403室');\n"
+            f"loadEnv('{GLB_URL}');\n"
+            f"{actor_call}\n"
+            "setCamera(0, 1.6, 2, 0, 1.4, -1.5, 50);"
+        )
+    })
+
+
+def test_supplement_prompt_carries_anchor_clause_and_snaps_declared_actor(monkeypatch):
+    scene = _scene_obj(1, location_id=5)
+    ordered = [
+        _scene_dict(1, 1, location_id=5),
+        _scene_dict(2, 2, code=INC_CODE, location_id=9),
+    ]
+    # 模型按「门在南墙」把人摆到 z=2.6（房间 z 最大 2.25），但点名了卷帘门
+    patches, llm_calls = _install_fakes(
+        monkeypatch, scene_obj=scene, ordered=ordered,
+        llm_replies=[_glb_first_shot(
+            "makeActor('甲', 0.0, 2.6, {facing: 180, pose: 1, near: '顶部卷帘门'});")],
+    )
+    _install_glb_location_with_meta(monkeypatch)
+
+    result = asyncio.run(stg.supplement_scene_three_scene(1, auth_token="t", user_id=1))
+
+    # 提示词：空间元数据小节之后带参照物锚定条款
+    prompt = llm_calls[0]["user_prompt"]
+    assert "【场景世界坐标空间元数据" in prompt
+    assert build_glb_anchor_clause() in prompt
+    # 吸附后落库：人挪到卷帘门内侧 0.5 米处，朝向沿南北轴镜像
+    code = result["three_scene_code"]
+    assert "makeActor('甲', 0, -1.59, {facing: 0, pose: 1, near: '顶部卷帘门'});" in code
+    assert patches[0]["updates"]["three_scene_code"] == code
+    assert patches[0]["updates"]["three_scene_code_initial"] == code
+    anchor_diags = [d for d in result.get("diagnostics") or []
+                    if "anchor" in str(d.get("code"))]
+    assert [d["code"] for d in anchor_diags] == [
+        "three_code_anchor_snapped", "three_code_anchor_facing_mirrored",
+    ]
+    assert all(d.get("shot_ref") == "1" for d in anchor_diags)
+
+
+def test_supplement_without_near_declaration_leaves_position_to_clamp(monkeypatch):
+    """模型没点名：锚定守卫不动坐标，出房间仍由越界钳制兜底。"""
+    scene = _scene_obj(1, location_id=5)
+    ordered = [
+        _scene_dict(1, 1, location_id=5),
+        _scene_dict(2, 2, code=INC_CODE, location_id=9),
+    ]
+    _install_fakes(
+        monkeypatch, scene_obj=scene, ordered=ordered,
+        llm_replies=[_glb_first_shot("makeActor('甲', 0.0, 2.6, {facing: 180, pose: 1});")],
+    )
+    _install_glb_location_with_meta(monkeypatch)
+
+    result = asyncio.run(stg.supplement_scene_three_scene(1, auth_token="t", user_id=1))
+
+    assert "makeActor('甲', 0, 1.95, {facing: 180, pose: 1});" in result["three_scene_code"]
+    assert not [d for d in result.get("diagnostics") or []
+                if "anchor" in str(d.get("code"))]
+
+
+def test_continuation_not_injected(monkeypatch):
+    """续镜（有上一镜代码可继承）不注入：环境由段首 loadEnv 重放继承，
+    重复注入会在 GLB 房间内双重加载。"""
+    scene = _scene_obj(2, location_id=5)
+    ordered = [
+        _scene_dict(1, 1, code=INC_CODE, location_id=5),
+        _scene_dict(2, 2, location_id=5),   # 目标镜：同段续镜
+    ]
+    reply = json.dumps({"three_scene_code": INC_CODE})
+    _install_fakes(monkeypatch, scene_obj=scene, ordered=ordered, llm_replies=[reply])
+    _install_glb_location(monkeypatch)
+
+    result = asyncio.run(stg.supplement_scene_three_scene(2, auth_token="t", user_id=1))
+
+    assert "loadEnv" not in result["three_scene_code"]
+    assert not [d for d in result.get("diagnostics") or []
+                if d.get("code") == "env_glb_loadenv_injected"]
+
+
+# ---------------------------------------------------------------------------
+# 人偶名对账的链上约束（2026-12-18 故事板 8 真机案）：对账只改当前这一镜，人偶
+# 身份却是整条重放链共用——上游按称呼 makeActor 的「辉哥」，续镜若被改成
+# moveActor('张兆辉')，沙箱对不认识的名字会隐式新建，同一个人变两个。补建把
+# 上游链代码（seed_codes）里的人偶名作为 established_names 传给对账。
+# ---------------------------------------------------------------------------
+
+UPSTREAM_ALIAS_CODE = "makeActor('辉哥', 0.5, 1.2, {facing: 0});\nsetCamera(0, 1.6, 3, 0, 1.4, 0, 50);"
+UPSTREAM_FULL_CODE = UPSTREAM_ALIAS_CODE.replace("makeActor('辉哥'", "makeActor('张兆辉'")
+ALIAS_MOVE_REPLY = json.dumps({
+    "three_scene_code": "moveActor('辉哥', 1.5, 1.0);\nsetCamera(0, 1.6, 3, 0, 1.4, 0, 50);"})
+
+
+def _install_roster(monkeypatch, scene, full_name="张兆辉"):
+    """名单只含角色卡全名（character_desc）；世界角色卡置空，不受本地库影响。"""
+    scene.prompt_json["character_desc"] = full_name
+    monkeypatch.setattr(stg.CharacterModel, "list_names_by_world", lambda _world_id: [])
+
+
+def test_continuation_keeps_actor_name_established_upstream(monkeypatch):
+    """上游已按称呼「辉哥」建了人偶：续镜的 moveActor 不改名（改名 = 隐式新建）。"""
+    scene = _scene_obj(2)
+    ordered = [
+        _scene_dict(1, 1, code=UPSTREAM_ALIAS_CODE),
+        _scene_dict(2, 2),                              # 目标镜：续镜
+    ]
+    patches, _llm_calls = _install_fakes(
+        monkeypatch, scene_obj=scene, ordered=ordered, llm_replies=[ALIAS_MOVE_REPLY])
+    _install_roster(monkeypatch, scene)
+
+    result = asyncio.run(stg.supplement_scene_three_scene(2, auth_token="t", user_id=1))
+
+    code = result["three_scene_code"]
+    assert "moveActor('辉哥'" in code
+    assert "张兆辉" not in code
+    assert patches[0]["updates"]["three_scene_code"] == code
+
+
+def test_continuation_alias_maps_when_chain_uses_full_name(monkeypatch):
+    """上游是段首、已对账成全名「张兆辉」：续镜写称呼「辉哥」仍要对账回全名。"""
+    scene = _scene_obj(2)
+    ordered = [
+        _scene_dict(1, 1, code=UPSTREAM_FULL_CODE),
+        _scene_dict(2, 2),                              # 目标镜：续镜
+    ]
+    patches, _llm_calls = _install_fakes(
+        monkeypatch, scene_obj=scene, ordered=ordered, llm_replies=[ALIAS_MOVE_REPLY])
+    _install_roster(monkeypatch, scene)
+
+    result = asyncio.run(stg.supplement_scene_three_scene(2, auth_token="t", user_id=1))
+
+    code = result["three_scene_code"]
+    assert "moveActor('张兆辉'" in code
+    assert "辉哥" not in code
+    assert patches[0]["updates"]["three_scene_code"] == code
+
+
+def test_first_shot_alias_still_reconciled(monkeypatch):
+    """段首（上游没有可继承的人偶）不受 established_names 影响：称呼照常对账。"""
+    scene = _scene_obj(1)
+    ordered = [
+        _scene_dict(1, 1),                              # 目标镜：段首，无代码
+        _scene_dict(2, 2, code=INC_CODE),               # 另一镜有代码 → 3D 故事板
+    ]
+    alias_make_reply = json.dumps({"three_scene_code": UPSTREAM_ALIAS_CODE})
+    patches, _llm_calls = _install_fakes(
+        monkeypatch, scene_obj=scene, ordered=ordered, llm_replies=[alias_make_reply])
+    _install_roster(monkeypatch, scene)
+
+    result = asyncio.run(stg.supplement_scene_three_scene(1, auth_token="t", user_id=1))
+
+    code = result["three_scene_code"]
+    assert "makeActor('张兆辉'" in code
+    assert "辉哥" not in code
+    assert patches[0]["updates"]["three_scene_code"] == code

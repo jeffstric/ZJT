@@ -72,7 +72,7 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
    - 台词 → `dialogue[{character_name, text, character_id}]`，角色名经世界角色精确匹配；未匹配为旁白；
    - `db_character_info` / `characters_present` / `scriptData.characters` / `scriptData.props` 由台词角色与 `character_desc` 名单解析，供分镜节点生图参考图匹配；
    - `db_location_pic` / `allLocationInfo`（`[{id, name, pic}]`）随 shot 输出——分镜帧「场景」标签的兜底数据（前端 `shot_frame_refs.resolveSceneRef` 消费；2026-12-10 修复：此前只带 `location_name/db_location_id`，前端只认 `allLocationInfo`，画布「场景/道具」标签识别不到）；
-   - **`auto_director_stage: true` 一次性标记**（2026-12-10 新增）：带分镜级 `three_scene_code` 或布景世界 `three_scene_world` 的分镜帧，画布首次加载恢复完成后自动跟随创建导演台节点（`web/js/director_stage_from_storyboard.js` 的 `autoCreateDirectorStagesForConvertedCanvas`，静默不弹 toast、不打开编辑器）。**有且仅有一次性转换新建画布触发**：标记只出现在本函数产物；前端创建（或判定无需创建）后立即清除标记并持久化——增量同步、普通打开已有画布不带标记，用户删除导演台节点后不会被重新补建。
+   - **`auto_director_stage: true` 一次性标记**（2026-12-10 新增）：带分镜级 `three_scene_code` 或布景世界 `three_scene_world` 的分镜帧，画布首次加载恢复完成后自动跟随创建导演台节点（`web/js/director_stage_from_storyboard.js` 的 `autoCreateDirectorStagesForConvertedCanvas`，静默不弹 toast、不打开编辑器）。**有且仅有一次性转换新建画布触发**：标记只出现在本函数产物；前端创建（或判定无需创建）后立即清除标记并持久化——增量同步、普通打开已有画布不带标记，用户删除导演台节点后不会被重新补建（标记机制仅此一处；画布直接拆分幕的自动跟随见「3D 空间 → 导演台」一节，不走标记）。
    - `shot_type/camera_angle/camera_movement` 取自 `video_config_json`。
 3. `_build_workflow_data_from_storyboard` 生成 `serializeWorkflow` 同构的 `workflow_data`：
    - 剧本节点（可取到正文时）→ 按宫格容量和镜头组总时长顺序分块的 `shot_group` 节点 → 每场景一个 `shot_frame` 节点。默认每幕最多 9 个已有故事板分镜且总时长不超过 15 秒；传入 `grid_size=4` 时每幕最多 4 个，`max_group_duration` 可调整时长上限。贪心分组只在加入下一镜仍不超过容量和时长时继续，单个镜头自身超时时允许保留。剧本节点的 `data.maxGroupDuration/gridLayout` 保存本次设置；相邻的短 `act_name` 会合并，超长 act 会拆分，不再因每个原 act 只有一个场景而创建大量单镜幕；合并幕的 `data.sourceActNames` 保留全部原幕名，`data.gridLayout` 记录本次容量，镜头的 `source_shot_key` / `sb_scene_id` 和全部资产连线保持不变；
@@ -185,6 +185,18 @@ Body：`{ "workflow_id": int }`。返回 `{success, storyboard_id, created}`（�
 3. **首次点击**自动在分镜帧右侧创建导演台节点 + 连线，写入 `directorData`
    后打开编辑器；**再次点击**直接打开（帧记住节点 id，不重复创建）。导演台内
    摆位/快照/录制经既有链路持久化，不受故事板后续修改影响。
+
+**自动跟随的三个时机**（都只建节点、不打开编辑器）：
+
+| 时机 | 触发点 | 范围 |
+| --- | --- | --- |
+| 故事板一次性转换新建画布 | `auto_director_stage` 标记 → `autoCreateDirectorStagesForConvertedCanvas`（`loadWorkflow` 恢复尾部） | 带标记的分镜帧，一次性消费 |
+| 画布直接拆分幕（不经过故事板，2026-12-19） | `web/js/nodes.js` `syncShotFramesToShots` → `autoCreateDirectorStagesForShotFrames` | 本次**新建**且带 3D 数据的分镜帧 |
+| 分镜图生成成功后 | `web/js/shot_frame_generator.js` 成功回调 | 该分镜帧 |
+
+画布直接拆分（「拆分幕」「拆分幕 + 宫格生图」、分镜组「生成分镜」）没有 `auto_director_stage` 标记，触发点在分镜帧物化处：帧重排到位后批量创建（导演台节点落在分镜帧右侧，依赖分镜帧最终坐标），按钮随即翻转为「打开导演台」。只认本次新建的帧——用户删掉的导演台不会因再次同步被补建，刷新恢复重复执行同步时帧已存在、不会重复创建。批量创建期间不捕获撤销历史快照（N 个导演台 ≠ N 步撤销），连线/小地图建完统一渲染一次，随分镜帧同一次自动保存落盘。前提同样是效果模式 + 勾选「生成 3D 导演台」。
+
+画布拆分产物与故事板转换产物不同：拆分任务不经过故事板发布阶段（`step_publish` 仅 storyboard 来源，不做布景上提），分镜 `three_scene_code` 保持**完整链**（换场景的段首镜自带 `startScene` + 布景），且不带 `three_scene_seq_start` / `three_scene_world`。因此重放从画布上最早的带 3D 帧开始、靠代码里的 `startScene` 清场，站位/机位正确、体块来自段首镜代码；GLB 房间依赖拆分模型在段首镜写 `loadEnv`（画布路径没有 `ensure_glb_load_env` 兜底）。
 
 转换前对场景列表跑一次景别取景守卫（`api/storyboard_conversion
 ._repair_scene_three_framing`，商业实现经门面 `_delegate`）。该守卫是「尽力增强」：

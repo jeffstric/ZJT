@@ -69,6 +69,20 @@
 
 触发符本身会被剔除，不会写入提示词文本。
 
+### 视频提示词文本的生成与兜底
+
+视频提示词文本（`data.videoPromptText`）由 `nodes.js convertVideoPromptToText()` 从分镜
+数据（`shotJson`）格式化而来，是**用户可编辑、且会随自动保存落库**的字段，生成视频时
+按 `videoPromptText || videoPrompt` 提交。
+
+- 文案走 i18n（`video_prompt_*` 词条），但**词典未加载或缺 key 时必须走内置中文兜底**：
+  `videoPromptTextT()` 在 `t()` 原样返回 key 时判定为未命中，改用内置文案并自行替换
+  `{value}`，任何情况下都不会把裸 key（如 `video_prompt_scene`）写进提示词。
+- 存量自愈：整段每一行都是 `video_prompt_*` 裸 key 的旧数据（早期在词典就绪前生成并落库）
+  会在画布加载时由 `healShotFrameVideoPromptText()` 用 `shotJson` 重新格式化，并触发一次
+  自动保存把修复结果写回服务端；用户编辑过的文本不会被改动。
+- 详细事故与修复见 [docs/web/i18n_not_ready_raw_key.md](../web/i18n_not_ready_raw_key.md)。
+
 下拉列表为两级视图（每次触发都回到一级）：
 
 - **一级**：置顶「📁 资产库」入口（进入共享资产库二级视图）；之后是首帧图/尾帧图（仅视频提示词，已设置对应图片时出现，插入 `@首帧图` / `@尾帧图`）与当前世界的角色列表（选中后以 `【【角色名】】` 格式插入；无参考图的角色红底警示）。

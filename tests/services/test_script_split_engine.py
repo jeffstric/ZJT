@@ -6,7 +6,7 @@ import pytest
 from llm import script_parser
 from llm import script_segment_planner
 from llm.script_split_qc_agent import QcIssue, QcReport
-from config.constant import ScriptSplitConstants
+from config.constant import ScriptSplitConstants, ScriptSplitQcConstants
 from model.script_split_segment import ScriptSplitSegment
 from model.script_split_task import ScriptSplitTask
 from services import script_split_engine
@@ -749,6 +749,23 @@ def _prepare_segment_generation_test(monkeypatch, task, segment):
         )
 
 
+def _enable_quality_segment_context(monkeypatch):
+    """给段上下文补 quality_mode：3D 回看/角色补写链路只在效果模式发生。
+
+    2026-12-22 判定同源（three_code_gate 三态）后，回看排期、角色补写、
+    道具锁定都要求 REQUESTED；这些用例用 speed 策略夹具，需显式声明效果
+    模式，否则按「未要求 3D 代码」整链跳过。
+    """
+    original = script_split_engine._build_segment_context
+
+    def _build(*args, **kwargs):
+        context = original(*args, **kwargs)
+        context["quality_mode"] = True
+        return context
+
+    monkeypatch.setattr(script_split_engine, "_build_segment_context", _build)
+
+
 def test_segment_generation_materializes_before_all_validators_and_qc(monkeypatch):
     events = []
     raw = {
@@ -922,6 +939,7 @@ def test_space_review_waits_for_the_next_tick(monkeypatch):
         lambda *args, **kwargs: successes.append((args, kwargs)),
     )
 
+    _enable_quality_segment_context(monkeypatch)
     asyncio.run(script_split_engine.step_generate_segment(task))
 
     assert len(parse_calls) == 1
@@ -1031,6 +1049,7 @@ def _prepare_actor_fill_test(monkeypatch, task, segment, fill_llm, review_llm):
         fake_checkpoint,
     )
     monkeypatch.setattr(script_parser, "parse_script_to_shots", _forbid_parse)
+    _enable_quality_segment_context(monkeypatch)
     return fill_calls, review_calls, checkpoints
 
 
@@ -1478,8 +1497,13 @@ def test_step_plan_retries_on_new_root_from_compile(monkeypatch):
     assert "new_root_location_forbidden" in plan_calls[1]["feedback"]
 
 
-def test_segment_extended_hard_gate_on_space_unit_registry_new_root(monkeypatch):
-    """L1：locations 合法但 space_unit 引用规划非法顶层 → hard pause。"""
+def test_segment_extended_allows_space_unit_registry_new_root(monkeypatch):
+    """L1：locations 合法 + space_unit 引用规划新顶层 → 政策放行，段正常落库。
+
+    政策变更（见 location_structure_guard.validate_segment_new_roots 文档）：
+    DB 无法复用的新顶层场景不再硬拒绝（历史硬门禁在空世界/新地点剧本上必然
+    死锁），改由 publish 阶段 BootstrapService 自动落库。
+    """
     parsed = {
         "characters": [],
         "locations": [{
@@ -1541,19 +1565,29 @@ def test_segment_extended_hard_gate_on_space_unit_registry_new_root(monkeypatch)
         "save_failure",
         lambda *args, **kwargs: saved_failures.append((args, kwargs)),
     )
-
-    with pytest.raises(script_split_engine.TaskPaused) as exc_info:
-        asyncio.run(script_split_engine.step_generate_segment(task))
-
-    assert exc_info.value.code == "new_root_location_forbidden"
-    assert saved_failures
-    assert any(
-        error.get("location_id") == "loc_004"
-        for error in saved_failures[0][0][2]
+    saved_successes = []
+    monkeypatch.setattr(
+        script_split_engine.ScriptSplitSegmentModel,
+        "save_success",
+        lambda *args, **kwargs: saved_successes.append((args, kwargs)),
     )
 
+    # 新顶层政策放行后 L1 不再报 new_root_location_forbidden：
+    # space_unit 引用的 loc_004 能从规划 registry 解析（collect_segment_location_graph
+    # 拉入），无悬挂引用，段直接完成落库。
+    asyncio.run(script_split_engine.step_generate_segment(task))
 
-def test_disabled_qc_pauses_on_new_root_location_without_forced_accept(monkeypatch):
+    assert saved_failures == []
+    assert len(saved_successes) == 1
+    assert saved_successes[0][0][2]["locations"][0]["location_db_id"] == 565
+
+
+def test_disabled_qc_allows_new_root_location_candidate(monkeypatch):
+    """QC 关闭时段级新顶层场景照常落库（政策放行，publish 层负责落库）。
+
+    历史行为是 new_root_location_forbidden 硬门禁暂停；政策变更后
+    validate_segment_new_roots 恒空，本测试锁定「不再误伤新地点剧本」。
+    """
     parsed = {
         "characters": [],
         "locations": [{
@@ -1598,24 +1632,38 @@ def test_disabled_qc_pauses_on_new_root_location_without_forced_accept(monkeypat
         lambda *args, **kwargs: saved_successes.append((args, kwargs)),
     )
 
-    with pytest.raises(script_split_engine.TaskPaused) as exc_info:
-        asyncio.run(script_split_engine.step_generate_segment(task))
+    asyncio.run(script_split_engine.step_generate_segment(task))
 
-    assert exc_info.value.code == "new_root_location_forbidden"
-    assert saved_successes == []
-    assert saved_failures[0][1]["parsed_result"] is parsed
-    assert saved_failures[0][0][2][0]["_hard_gate"] is True
+    assert saved_failures == []
+    assert len(saved_successes) == 1
+    saved_parsed = saved_successes[0][0][2]
+    # 新顶层候选原样落库（location_db_id 保持 None，publish 阶段落库）
+    assert saved_parsed["locations"][0]["location_db_id"] is None
 
 
 def test_exhausted_qc_checkpoint_cannot_force_accept_hard_location_error(monkeypatch):
+    """硬门禁轮次耗尽仍暂停：强制接纳不能绕过真硬错误（父级成环）。
+
+    新顶层政策放行后，历史 new_root_location_forbidden 检查点可正常恢复完成
+    （见 engine 恢复分支对白名单）；「硬错误不可被强制接纳绕过」的覆盖改用
+    仍然硬门禁的 location_parent_invalid（环）场景。
+    """
     parsed = {
         "characters": [],
-        "locations": [{
-            "location_id": "loc_001",
-            "location_name": "非法顶层场景",
-            "location_db_id": None,
-            "parent_id": None,
-        }],
+        "locations": [
+            {
+                "location_id": "loc_001",
+                "location_name": "环形走廊A",
+                "location_db_id": None,
+                "parent_id": "loc_002",
+            },
+            {
+                "location_id": "loc_002",
+                "location_name": "环形走廊B",
+                "location_db_id": None,
+                "parent_id": "loc_001",
+            },
+        ],
         "props": [],
         "spatial_world": {"space_units": []},
         "shot_groups": [],
@@ -1628,9 +1676,11 @@ def test_exhausted_qc_checkpoint_cannot_force_accept_hard_location_error(monkeyp
         attempt_count=2,
         parsed_result_json=parsed,
         validation_errors=[{
-            "code": "new_root_location_forbidden",
+            "code": "location_parent_invalid",
             "severity": "error",
-            "message": "禁止新建顶层场景",
+            "message": "场景父级形成环：loc_001 -> loc_002 -> loc_001",
+            "location_id": "loc_001",
+            "involved_location_ids": ["loc_001", "loc_002", "loc_001"],
             "_hard_gate": True,
             "_qc_round": 2,
             "_call_failure_count": 0,
@@ -1650,6 +1700,12 @@ def test_exhausted_qc_checkpoint_cannot_force_accept_hard_location_error(monkeyp
 
     monkeypatch.setattr(script_parser, "parse_script_to_shots", forbidden_parse)
     _prepare_segment_generation_test(monkeypatch, task, segment)
+    # 恢复分支复检全量图需要历史段候选（_revalidate_saved_full_location_graph）
+    monkeypatch.setattr(
+        script_split_engine.ScriptSplitSegmentModel,
+        "get_all",
+        lambda _task_id: [segment],
+    )
     monkeypatch.setattr(
         script_split_engine.ScriptSplitSegmentModel,
         "save_success",
@@ -1659,7 +1715,7 @@ def test_exhausted_qc_checkpoint_cannot_force_accept_hard_location_error(monkeyp
     with pytest.raises(script_split_engine.TaskPaused) as exc_info:
         asyncio.run(script_split_engine.step_generate_segment(task))
 
-    assert exc_info.value.code == "new_root_location_forbidden"
+    assert exc_info.value.code == "location_parent_invalid"
     assert saved_successes == []
 
 
@@ -1787,6 +1843,9 @@ def test_qc_agent_exception_is_returned_as_validation_error(monkeypatch):
 
 
 def test_enabled_qc_passes_registry_characters_to_agent(monkeypatch):
+    # DIAGNOSTIC_LOGGING_ENABLED=False 是已提交默认值（log_context 恒 None）。
+    # 本测试验证 create_qc_log_context 的字段透传，测试内临时打开开关。
+    monkeypatch.setattr(ScriptSplitQcConstants, "DIAGNOSTIC_LOGGING_ENABLED", True)
     captured = {}
 
     async def passing_agent(**kwargs):
@@ -2194,12 +2253,21 @@ def test_step_merge_reopens_completed_segment_when_location_graph_is_illegal(mon
         segment_id="seg_0001",
         status="completed",
         parsed_result_json={
-            "locations": [{
-                "id": "loc_001",
-                "name": "非法新顶层",
-                "location_db_id": None,
-                "parent_id": None,
-            }],
+            # 新顶层政策放行后，合并阶段仍然硬门禁的非法图是父级成环
+            "locations": [
+                {
+                    "id": "loc_001",
+                    "name": "环形走廊A",
+                    "location_db_id": None,
+                    "parent_id": "loc_002",
+                },
+                {
+                    "id": "loc_002",
+                    "name": "环形走廊B",
+                    "location_db_id": None,
+                    "parent_id": "loc_001",
+                },
+            ],
             "shot_groups": [],
         },
     )
@@ -2240,7 +2308,7 @@ def test_step_merge_reopens_completed_segment_when_location_graph_is_illegal(mon
     with pytest.raises(script_split_engine.TaskPaused) as exc_info:
         asyncio.run(script_split_engine.step_merge(task))
 
-    assert exc_info.value.code == "new_root_location_forbidden"
+    assert exc_info.value.code == "location_parent_invalid"
     assert reopened[0][0] == 15
     assert reopened[0][1][1][0]["location_id"] == "loc_001"
     assert not any("final_result_json" in fields for fields in saved)
@@ -2616,6 +2684,39 @@ class TestDirectorStageSwitch:
         assert script_split_engine._director_stage_enabled({"enable_director_stage": "true"}) is True
         assert script_split_engine._director_stage_enabled({"enable_director_stage": "0"}) is False
 
+    def test_director_stage_is_frozen_at_split_time(self, monkeypatch):
+        """拆分开始时固化开关：合并/发布阶段只读 plan，cfg 中途变更不再影响剥离。"""
+        saved = {}
+        monkeypatch.setattr(
+            script_split_engine.ScriptSplitTaskModel,
+            "save_field",
+            lambda task_id, **fields: saved.update(fields),
+        )
+        monkeypatch.setattr(
+            script_split_engine.ScriptSplitSegmentModel,
+            "get_completed",
+            lambda task_id: [],
+        )
+        task = _planning_task(request_config={"enable_director_stage": True})
+        task.segment_plan_json = {"schema_version": 1}
+        seg = SimpleNamespace(
+            segment_id="seg_0001", segment_index=0,
+            get_block_ids=lambda: ["block_0001"],
+        )
+        registry = SimpleNamespace(to_context=lambda: {}, id_reservations=lambda: {})
+        script_split_engine._build_segment_context(task, seg, registry)
+
+        assert saved["segment_plan_json"]["director_stage_enabled"] is True
+        # cfg 中途被关：固化值仍是「开」，不会把模型写出的代码整段 pop 掉
+        assert script_split_engine._director_stage_frozen(
+            task, {"enable_director_stage": False},
+        ) is True
+        # 老任务没有固化值：回退实时判定
+        legacy = _planning_task(request_config={"enable_director_stage": False})
+        assert script_split_engine._director_stage_frozen(
+            legacy, {"enable_director_stage": False},
+        ) is False
+
     def test_strip_three_scene_code_removes_code_and_seq_start(self):
         parsed = {
             "shot_groups": [{
@@ -2738,7 +2839,7 @@ class TestDirectorStageSwitch:
                 "makeProp('糖果', 2, 2, {y: 0.4, build: function (group) { group.add(2); }});\n"
             ),
         }]}]}
-        changed = script_split_engine._lock_prop_builds(parsed, {})
+        changed = script_split_engine._lock_prop_builds(parsed, {"quality_mode": True})
         code = parsed["shot_groups"][0]["shots"][0]["three_scene_code"]
         assert changed == 1
         assert "id: 'p3d_1'" in code
@@ -2756,7 +2857,7 @@ class TestDirectorStageSwitch:
                 "build: function (group) { group.add(9); }});\n"
             )},
         ]}]}
-        script_split_engine._lock_prop_builds(parsed, {})
+        script_split_engine._lock_prop_builds(parsed, {"quality_mode": True})
         second = parsed["shot_groups"][0]["shots"][1]["three_scene_code"]
         assert "moveProp('prop_002', 3, 4, {y: 0.5})" in second
         assert "group.add(9)" not in second
@@ -3218,6 +3319,8 @@ def test_space_review_done_resume_after_pause_skips_parse_and_review(monkeypatch
         script_split_engine, "_reconcile_desc_sides_logged", fake_reconcile,
     )
     monkeypatch.setattr(script_split_engine, "_store_parsed_segment", fake_store)
+
+    _enable_quality_segment_context(monkeypatch)
 
     # tick 1：首稿 parse → space_review_pending 检查点
     asyncio.run(script_split_engine.step_generate_segment(task))

@@ -13,7 +13,9 @@
 - 校验：audit_three_scene_code（序列首镜/机位/场景构建硬校验）；
 - 取景/碰撞守卫：repair_code_sequence（three_framing.py，与拆分/转换同链）；
 - 链式上下文：场景权威布景世界（location.three_scene_code）+ 上一镜代码，
-  与拆分「上一镜 three_scene_code」注入同口径。
+  与拆分「上一镜 three_scene_code」注入同口径；场景绑定现成 3D 环境
+  （location.glb_url）时 GLB 优先——世界不进链，首镜写 startScene +
+  loadEnv 替代 makeStage 布景（spatial_3d_preview_design.md §29）。
 
 模型解析优先级与 StoryboardAgentCliService._resolve_split_model_context 一致：
 显式入参 > 故事板 config_json.selectedScriptSplitLlmModel > 服务端默认拆分模型。
@@ -35,17 +37,32 @@ from model.storyboard import StoryboardModel
 from model.storyboard_dialogue import StoryboardDialogueModel
 from model.storyboard_scene import StoryboardSceneModel
 
+from services.storyboard_spatial.env_glbs import (
+    env_glb_from_row,
+    format_spatial_meta_prompt,
+    room_bounds_from_spatial_meta,
+)
+from services.storyboard_spatial.glb_object_anchor import (
+    anchor_objects_from_spatial_meta,
+    build_glb_anchor_clause,
+    snap_code_actor_anchors,
+)
 from services.storyboard_spatial.three_code import (
     audit_three_scene_code,
+    clamp_three_scene_code_positions,
+    ensure_glb_load_env,
     extract_three_scene_code_reply,
     is_sequence_start_code,
     normalize_three_scene_code,
     parse_stage_blocks,
+    refresh_load_env_urls,
     unify_code_newlines,
+    world_bounds,
 )
 from services.storyboard_spatial.three_framing import (
     aspect_from_ratio,
 )
+from .actor_name_reconcile import extract_actor_names, reconcile_actor_names
 from .three_framing_repair import (
     portrait_coframe_hint,
     repair_code_sequence,
@@ -121,6 +138,67 @@ def _location_world_code(location_id: Optional[int]) -> str:
     return normalize_three_scene_code(getattr(row, "three_scene_code", None) or "")
 
 
+def _location_env_glb(location_id: Optional[int]) -> str:
+    """本镜所属场景绑定的现成 3D 环境 GLB 地址（location.glb_url，归一后）。
+
+    未绑定/非法/查询失败返回 ""（fail-open，行为与无 GLB 时代一致）。
+    """
+    if not location_id:
+        return ""
+    try:
+        row = LocationModel.get_by_id(int(location_id))
+    except Exception:
+        return ""
+    return env_glb_from_row(row)
+
+
+def _location_spatial_meta(location_id: Optional[int]) -> str:
+    """本镜所属场景的世界坐标空间元数据 prompt 文本（location.spatial_json，Image #81）。
+
+    编辑器保存落库的房间/家具世界布局；未落库/脏/查询失败返回 ""
+    （fail-open，与无元数据时代行为一致）。
+    """
+    if not location_id:
+        return ""
+    try:
+        row = LocationModel.get_by_id(int(location_id))
+    except Exception:
+        return ""
+    return format_spatial_meta_prompt(getattr(row, "spatial_json", None))
+
+
+def _location_room_bounds(location_id: Optional[int]) -> Optional[Dict[str, float]]:
+    """本镜所属场景的房间 XZ 包围盒（spatial_json.room，原点=地板中心）。
+
+    越界钳制守卫用；无 room/未落库/查询失败返回 None（fail-open，钳制跳过）。
+    """
+    if not location_id:
+        return None
+    try:
+        row = LocationModel.get_by_id(int(location_id))
+    except Exception:
+        return None
+    return room_bounds_from_spatial_meta(getattr(row, "spatial_json", None))
+
+
+def _location_anchor_objects(location_id: Optional[int]) -> List[Dict[str, Any]]:
+    """本镜所属场景（须绑定 GLB）的空间元数据物体清单，参照物锚定守卫用。
+
+    体块世界的固定件锚定走 repair_slot_anchor_sequence（世界代码为真源），这里
+    只收 GLB 场景——固定件只存在于 spatial_json。未绑定 / 无物体 / 未落库 /
+    查询失败返回 []（fail-open）。
+    """
+    if not location_id:
+        return []
+    try:
+        row = LocationModel.get_by_id(int(location_id))
+    except Exception:
+        return []
+    if not env_glb_from_row(row):
+        return []
+    return anchor_objects_from_spatial_meta(getattr(row, "spatial_json", None))
+
+
 def _segment_chain_codes(ordered_scenes: List[Any], index: int, world_code: str) -> Tuple[List[str], str]:
     """本镜所在 location 段的链式代码（段首→前一镜），供守卫 seed 与 LLM 上下文。
 
@@ -177,6 +255,29 @@ def _in_frame_names_from_prompt(prompt: Dict[str, Any]) -> List[str]:
         if name and name not in names:
             names.append(name)
     return names
+
+
+def _actor_roster_names(prompt: Dict[str, Any], storyboard: Any) -> List[str]:
+    """人偶名对齐的名单：本镜在场角色（character_desc + 【【名】】）∪ 世界角色卡全名。
+
+    角色卡全名单独并入：本镜 character_desc 可能只列部分角色（真机 2026-12-18
+    故事板 8 分镜 4 只列 2 人、链上却继承 5 人），称呼映射要对着全名单才完整。
+    """
+    names: List[str] = list(_in_frame_names_from_prompt(prompt))
+    world_id = getattr(storyboard, "world_id", None)
+    if world_id is None and isinstance(storyboard, dict):
+        world_id = storyboard.get("world_id")
+    if world_id not in (None, ""):
+        try:
+            names.extend(CharacterModel.list_names_by_world(int(world_id)))
+        except Exception:
+            pass
+    unique: List[str] = []
+    for name in names:
+        item = str(name or "").strip()
+        if item and item not in unique:
+            unique.append(item)
+    return unique
 
 
 def _dialogue_lines(scene_id: int) -> List[str]:
@@ -289,6 +390,8 @@ def _build_user_prompt(
     spatial_prompt: str = "",
     props_line: str = "",
     prompt_suffix: str = "",
+    env_glb: str = "",
+    spatial_meta: str = "",
 ) -> str:
     parts: List[str] = [f"【分镜所属场景】{location_name or '未命名场景'}"]
     if world_code:
@@ -304,11 +407,46 @@ def _build_user_prompt(
             "禁止重建场景；剧情硬切换场景才 startScene 重建：\n```js\n"
             + previous_code + "\n```"
         )
-    if not world_code and not previous_code:
+    if env_glb:
+        # 现成 3D 环境（GLB）小节：放在世界/上一镜之后——GLB 优先级最高，
+        # 后声明的小节覆盖先前行文（与拆分侧 _build_env_glb_prompt 同口径）。
+        # 调用方在 env_glb 非空时已把 world_code 置空，两节不会同时出现。
+        if previous_code:
+            parts.append(
+                "【场景现成 3D 环境（GLB，优先级最高）】本场景已绑定现成 3D 房间环境"
+                "（GLB 模型：墙/地板/门窗/固定家具已内置，Y-up、米制、原点在地板中心）："
+                f"`{env_glb}`。本镜与上一镜同场景连续，不是序列首镜："
+                "**不写 startScene、不写 loadEnv**，只写增量（moveActor/moveProp/"
+                "新入场 makeActor/新道具 makeProp）与 setCamera——环境由系统在序列"
+                "首镜加载后自动保留，禁止用 makeStage 重建房间。"
+            )
+        else:
+            parts.append(
+                "【场景现成 3D 环境（GLB，优先级最高）】本场景已绑定现成 3D 房间环境"
+                "（GLB 模型：墙/地板/门窗/固定家具已内置，Y-up、米制、原点在地板中心）："
+                f"`{env_glb}`。本镜是该场景空间序列的首镜：以 startScene('场景名') 开头，"
+                "紧接着写 loadEnv('上面的URL')，再用 makeActor 给出全部在场角色站位、"
+                "手持道具 makeProp（带 hold），最后 setCamera。"
+                "**禁止写任何 makeStage、addGround、固定 makeProp（fixture_）布景行**"
+                "——房间以 GLB 环境为准，再写体块会在 GLB 房间里双重渲染出体块房。"
+                "角色站位与机位必须落在环境的真实房间范围内（原点=地板中心、地面 y=0），"
+                "入场动线经过环境的真实门位。"
+            )
+    elif not world_code and not previous_code:
         parts.append(
             "本镜所属场景暂无布景世界、上一镜也无代码可继承：按「空间序列首镜」自建——"
             "startScene('场景名') + makeStage 布景 + makeActor 站位 + setCamera。"
         )
+    if spatial_meta:
+        # 世界坐标空间元数据（编辑器保存落库，Image #81）：房间/家具真实布局，
+        # 站位/机位按它落点，不再按参考图常识猜（人物站位混乱根因）
+        parts.append(
+            "【场景世界坐标空间元数据（Y-up 米制、原点=地板中心）】本场景房间的"
+            "真实世界布局（编辑器保存落库）：角色站位、入场动线与机位必须按它落点，"
+            "避开家具占位、落在房间范围内：\n" + spatial_meta
+        )
+        # 参照物锚定条款（glb_object_anchor）：要求模型点名站位参照物，服务端校验/吸附
+        parts.append(build_glb_anchor_clause())
     info = ["【本镜画面信息】"]
     if spatial_prompt:
         # 空间提示词模式（storyboard_spatial_prompt_plan.md P2）：spatial_prompt
@@ -481,7 +619,12 @@ async def supplement_scene_three_scene(
         raise ShotThreeSceneGenerateError("分镜不在故事板中", code="no_scene", status_code=404)
 
     location_id = _location_id_of(ordered[index])
-    world_code = await asyncio.to_thread(_location_world_code, location_id)
+    # 现成 3D 环境（GLB）优先：场景绑定 glb_url 时体块世界不进链——注入世界
+    # 会诱导 LLM 在 GLB 房间里再摆体块布景；预览侧同样不叠加该场景世界
+    # （api/storyboard._build_location_segment_map 同口径）。
+    env_glb = await asyncio.to_thread(_location_env_glb, location_id)
+    world_code = "" if env_glb else await asyncio.to_thread(_location_world_code, location_id)
+    spatial_meta = await asyncio.to_thread(_location_spatial_meta, location_id)
     seed_codes, previous_code = _segment_chain_codes(ordered, index, world_code)
     is_first_shot = not world_code and not previous_code
 
@@ -532,6 +675,8 @@ async def supplement_scene_three_scene(
         )[: _GEN.DESC_MAX_CHARS],
         props_line=props_line,
         prompt_suffix=str(prompt_suffix or "").strip(),
+        env_glb=env_glb,
+        spatial_meta=spatial_meta,
     )
 
     code = await _generate_code(
@@ -544,8 +689,53 @@ async def supplement_scene_three_scene(
         scene_id=int(scene_id),
     )
 
-    # 取景/碰撞守卫（与拆分/转换同链）：seed = 世界 + 段内链，fail-open。
+    # 人偶名对齐角色卡全名（确定性、2026-12-18 故事板 8 真机案）：LLM 常按
+    # 对白称呼写 makeActor 名字（辉哥/莲姐…），与角色卡/character_desc 全名
+    # 对不上号；按包含/称谓剥核规则映射到名单全名，不唯一 fail-open 保留原名。
+    # 放守卫链之前：守卫重放与诊断都用对齐后的名字。
+    # 链上已建立的人偶名不改：人偶身份是整条重放链共用的，上游各镜已按称呼
+    # makeActor 出来的人偶，只改本镜会让沙箱对改名后的 moveActor 隐式新建，
+    # 同一个人变成两个（上游代码 = seed_codes：世界 + 段首→上一镜）。
     diagnostics: List[Dict[str, Any]] = []
+    try:
+        roster = await asyncio.to_thread(_actor_roster_names, prompt, storyboard)
+        established_names = extract_actor_names("\n".join(seed_codes))
+        code, name_map = reconcile_actor_names(
+            code, roster, established_names=established_names)
+        if name_map:
+            diagnostics.append({
+                "code": "actor_name_reconciled",
+                "severity": "info",
+                "message": "人偶名已对齐角色卡全名："
+                + "、".join(f"{old}→{canon}" for old, canon in name_map.items()),
+                "shot_ref": str(scene_id),
+            })
+    except Exception as exc:
+        logger.warning("[three-supplement] scene=%s 人偶名对齐异常（保留原代码）: %s", scene_id, exc)
+    # GLB 场景参照物锚定（与发布终检同口径，glb_object_anchor）：模型在角色调用
+    # options 里点名站位参照物（near），站位离它过远则吸附到物体旁。先于全部
+    # 守卫——人先挪到位，碰撞/取景/槽位锚定再在最终站位上收敛。
+    try:
+        anchor_objects = await asyncio.to_thread(_location_anchor_objects, location_id)
+        if anchor_objects:
+            anchor_stats: Dict[str, int] = {}
+            code, anchor_diags = snap_code_actor_anchors(
+                code, anchor_objects,
+                room=await asyncio.to_thread(_location_room_bounds, location_id),
+                stats=anchor_stats,
+            )
+            logger.info(
+                "[three-supplement] scene=%s 参照物锚定：角色调用 %d、点名 near %d",
+                scene_id, anchor_stats.get("calls", 0), anchor_stats.get("declared", 0),
+            )
+            if anchor_diags:
+                diagnostics.extend(dict(diag, shot_ref=str(scene_id)) for diag in anchor_diags)
+                logger.info(
+                    "[three-supplement] scene=%s 参照物锚定守卫：%s",
+                    scene_id, [diag["code"] for diag in anchor_diags],
+                )
+    except Exception as exc:
+        logger.warning("[three-supplement] scene=%s 参照物锚定守卫异常（保留原代码）: %s", scene_id, exc)
     try:
         stage_blocks = parse_stage_blocks(world_code) if world_code else ()
         repaired = repair_code_sequence(
@@ -555,7 +745,8 @@ async def supplement_scene_three_scene(
         )
         if repaired:
             code = repaired[0].get("code") or code
-            diagnostics = list(repaired[0].get("diagnostics") or [])
+            # 追加而非覆盖：前面人偶名对齐 / 参照物锚定已挂的诊断不能被冲掉
+            diagnostics.extend(repaired[0].get("diagnostics") or [])
     except Exception as exc:
         logger.warning("[three-supplement] scene=%s 守卫链异常（保留原代码）: %s", scene_id, exc)
 
@@ -604,6 +795,56 @@ async def supplement_scene_three_scene(
     except Exception as exc:
         logger.warning("[three-supplement] scene=%s 槽位锚定守卫异常（保留原代码）: %s", scene_id, exc)
 
+    # 越界钳制（确定性兜底，2026-12-17 故事板3 分镜3「人物跑到场景外」防复发）：
+    # 守卫链收敛后把角色/道具 XZ 站位钳进房间包围盒——GLB 场景=spatial_json.room
+    # 矩形（原点=地板中心），体块场景=world_bounds(world_code)；包围盒拿不到
+    # fail-open。放最后：避家具/取景/槽位锚定改写在前，钳制只把越界站位拉回，
+    # 不会再被后续守卫覆盖；诊断随守卫诊断返回调用方。
+    try:
+        clamp_bounds = await asyncio.to_thread(_location_room_bounds, location_id)
+        if clamp_bounds is None and world_code:
+            clamp_bounds = world_bounds(world_code)
+        if clamp_bounds:
+            code, clamp_diags = clamp_three_scene_code_positions(code, clamp_bounds)
+            if clamp_diags:
+                diagnostics.extend(clamp_diags)
+                logger.info(
+                    "[three-supplement] scene=%s 越界钳制守卫改写 %d 处站位",
+                    scene_id, len(clamp_diags),
+                )
+    except Exception as exc:
+        logger.warning("[three-supplement] scene=%s 越界钳制守卫异常（保留原代码）: %s", scene_id, exc)
+
+    # GLB 环境 loadEnv 确定性注入（2026-12-17 画布导演台「再次打开没有场景
+    # 建模」防复发）：GLB 场景序列首镜的提示词要求 startScene + loadEnv，LLM
+    # 漏写 loadEnv 时故事板预览/导演台重放都拿不到房间环境（environment=null）
+    # ——按绑定的 glb_url 确定性补齐（放守卫链最后：守卫改写不动 loadEnv 行）。
+    # 续镜（is_first_shot=False）不注入：环境由段首 loadEnv 重放继承，重复
+    # 注入会在 GLB 房间内双重加载。
+    # 烤死 URL 对齐（2026-12-18 故事板8 分镜2 椅子不更新防复发）：LLM 可能把
+    # 上一镜代码里的旧 loadEnv URL 抄进新代码；GLB 唯一权威（§30）——落库前
+    # 确定性把 URL 实参对齐到场景当前绑定 glb_url。
+    if env_glb and "loadEnv(" in code:
+        refreshed = refresh_load_env_urls(code, env_glb)
+        if refreshed != code:
+            code = refreshed
+            diagnostics.append({
+                "code": "env_glb_loadenv_refreshed",
+                "severity": "info",
+                "message": "代码里 loadEnv 的旧 GLB URL 已对齐到场景当前绑定",
+            })
+
+    if env_glb and is_first_shot and "loadEnv(" not in code:
+        injected = ensure_glb_load_env(code, env_glb, True)
+        if "loadEnv(" in injected:
+            code = injected
+            diagnostics.append({
+                "code": "env_glb_loadenv_injected",
+                "severity": "warning",
+                "message": "序列首镜代码缺 loadEnv，已按场景绑定 GLB 环境自动补齐",
+            })
+            logger.info("[three-supplement] scene=%s 首镜补注入 loadEnv（GLB 环境）", scene_id)
+
     # 落库只原子 patch 两个 3D 键：整列写回旧 prompt dict 会覆盖读取后并发的
     # 底图/用户编辑等修改（lost update）。patch 后重读最新 scene 用于返回值/日志，
     # 不再基于重读结果回写。write_back=False（异步 3D 任务）只返回生成结果，
@@ -623,9 +864,9 @@ async def supplement_scene_three_scene(
     else:
         latest_prompt = {**prompt, "three_scene_code": code, "three_scene_code_initial": code}
     logger.info(
-        "[three-supplement] scene=%s %s 3D 代码成功（%d 字符，world=%s prev=%s）",
+        "[three-supplement] scene=%s %s 3D 代码成功（%d 字符，world=%s prev=%s env_glb=%s）",
         scene_id, "重新生成" if force and existing else "补建",
-        len(code), bool(world_code), bool(previous_code),
+        len(code), bool(world_code), bool(previous_code), bool(env_glb),
     )
     return {
         "scene_id": int(scene_id),

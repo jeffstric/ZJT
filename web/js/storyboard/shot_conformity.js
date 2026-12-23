@@ -424,9 +424,19 @@ export function buildDialogBodyHtml({ sceneTitle, report, reviewing, inputs, inp
             (inputs && inputs.three_ref_url) || '',
             i18nT('shot_conformity_dialog_no_three_ref', '本镜没有 3D 机位截图（生成与审查时也未提供）'))
         + `</section>`;
+    // 鸟瞰位的图有两种：绑定 GLB 的场景是生图时注入的「3D 场景平面图」，其余是前端鸟瞰图
+    const topViewCaption = inputs && inputs.top_view_kind === 'plan'
+        ? i18nT('shot_conformity_dialog_plan', '3D 场景平面图（生图时的参考图；蓝点=本镜机位，扇形=本镜拍摄范围，上方=画面深处）')
+        : i18nT('shot_conformity_dialog_top_view', '俯视鸟瞰（绿色标记=本镜机位的位置与朝向）');
     const topView = inputs && inputs.top_view_url
-        ? `<figure class="scf-topview"><figcaption>${window.escapeHtml(i18nT('shot_conformity_dialog_top_view', '俯视鸟瞰（绿色标记=本镜机位的位置与朝向）'))}</figcaption>`
+        ? `<figure class="scf-topview"><figcaption>${window.escapeHtml(topViewCaption)}</figcaption>`
             + `<img src="${window.escapeHtmlAttr(inputs.top_view_url)}" alt="" loading="lazy"></figure>`
+        : '';
+    // 宽幅环境图复用顶视图 figure 展示通道，不新增样式或交互组件。
+    const wideCaption = i18nT('shot_conformity_dialog_wide_scene', '场景宽幅环境图（只参考陈设、材质与色调，不代表本镜视角）');
+    const wideScene = inputs && inputs.wide_scene_url
+        ? `<figure class="scf-topview"><figcaption>${window.escapeHtml(wideCaption)}</figcaption>`
+            + `<img src="${window.escapeHtmlAttr(inputs.wide_scene_url)}" alt="" loading="lazy"></figure>`
         : '';
     const reportSection = (report || reviewing)
         ? `<section class="scf-dialog-section">${buildPanelHtml({ hasImage: true, report, reviewing })}</section>`
@@ -436,7 +446,7 @@ export function buildDialogBodyHtml({ sceneTitle, report, reviewing, inputs, inp
             i18nT('shot_conformity_label_hint', '提示'), inputsError)}</section>`
         : `<section class="scf-dialog-section">${generationSectionHtml(inputs && inputs.generation)}`
             + infoDetailsHtml(inputs || {}) + `</section>`;
-    return sceneName + compare + topView + reportSection + inputsSection;
+    return sceneName + compare + topView + wideScene + reportSection + inputsSection;
 }
 
 /** 打开对比弹窗：先出骨架立即返回，两组只读数据并行到位后原地渲染。 */
@@ -823,6 +833,15 @@ export async function reviewShotConformity(sceneId) {
                 await ensureThreeShotRefImage(scene, { refresh: true });
             } catch (error) {
                 console.warn('[shot-conformity] 3D 截图重拍失败，沿用已有截图:', error);
+            }
+            // 俯视鸟瞰同样保鲜：审查输入里的鸟瞰取自落库的 shot_top_view_image，修复前
+            // 按旧链路渲出的鸟瞰缺房间（无 capture_ver），不在这里 ensure 就一直沿用。
+            // ensureShotTopViewUrl 自带保鲜判定（ver 现行且机位一致才复用），不会每次审查都重渲
+            try {
+                const { ensureShotTopViewUrl } = await import('./three_topview_capture.js');
+                await ensureShotTopViewUrl(id);
+            } catch (error) {
+                console.warn('[shot-conformity] 本镜鸟瞰保鲜失败，沿用已有鸟瞰:', error);
             }
         }
         const data = await api.reviewSceneShotConformity(id, { force: true });

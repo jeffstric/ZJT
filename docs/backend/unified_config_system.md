@@ -115,6 +115,16 @@ const data = await response.json();
 | `enabled` | bool | ❌ | 是否启用，默认 True |
 | `sort_order` | int | ❌ | 排序顺序 |
 
+### 实现方优先级（sort_order）
+
+自动选择与失败重试链都按实现方 `sort_order` **升序**取第一个可用项（`TaskConfig._get_implementations_info()`，
+`config/unified_config.py`）：值越小优先级越高，`0` 是合法的最高优先级；DB（`implementation_power_config`）
+没配时回退代码默认值（`ImplementationConfig.sort_order`，默认 `999999.0`，排最后）。
+
+⚠️ 排序必须用显式 `None` 判断（`x['sort_order'] if x.get('sort_order') is not None else 999999`）。
+用 `or 999999` 兜底会把 `0` 当成「未设置」排到最后——后台把实现方设成最高优先级后，自动选择/重试链
+反而选不中它（回归测试：`tests/config/test_implementation_sort_order.py`）。
+
 ## 图片编辑任务（节选）
 
 | ID | key | 名称 | 说明 |

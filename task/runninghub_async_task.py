@@ -6,6 +6,7 @@ RunningHub 异步任务处理
 - RUNNINGHUB_AUDIO: 音频生成
 - RUNNINGHUB_FACE_MASK: 人脸遮盖视频生成
 - RUNNINGHUB_IMAGE_FACE_MASK: 人脸遮盖图片生成
+- VOXCPM_AUDIO: 自托管 VoxCPM2 音频生成（提交阶段已落盘，轮询只确认产物）
 """
 import asyncio
 import logging
@@ -14,10 +15,12 @@ from typing import Any
 
 from model import AsyncTasksModel, AsyncTaskStatus, RunningHubSlotsModel
 from model.runninghub_slots import RunningHubSlot
+from config.constant import UploadPathConstants
 from config.unified_config import AsyncTaskImplementationId
 from task.async_drivers.runninghub_audio_driver import RunningHubAudioDriver
 from task.async_drivers.runninghub_face_mask_driver import RunningHubFaceMaskDriver
 from task.async_drivers.runninghub_image_face_mask_driver import RunningHubImageFaceMaskDriver
+from task.async_drivers.voxcpm_audio_driver import VoxCpm2AudioDriver
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +28,14 @@ DRIVER_MAP = {
     AsyncTaskImplementationId.RUNNINGHUB_AUDIO: RunningHubAudioDriver,
     AsyncTaskImplementationId.RUNNINGHUB_FACE_MASK: RunningHubFaceMaskDriver,
     AsyncTaskImplementationId.RUNNINGHUB_IMAGE_FACE_MASK: RunningHubImageFaceMaskDriver,
+    AsyncTaskImplementationId.VOXCPM_AUDIO: VoxCpm2AudioDriver,
 }
+
+# 音频类实现方：mock 短路返回 character_audio 预设并补写角色 default_voice
+AUDIO_IMPLEMENTATIONS = frozenset({
+    AsyncTaskImplementationId.RUNNINGHUB_AUDIO,
+    AsyncTaskImplementationId.VOXCPM_AUDIO,
+})
 
 
 def _setup_cdn_mapping(task: Any, local_path: str, original_url: str, character_id: int):
@@ -51,16 +61,26 @@ def _setup_cdn_mapping(task: Any, local_path: str, original_url: str, character_
     )
 
 
+def _is_local_upload_path(url: str) -> bool:
+    """判断 result_url 是否为本机 upload 相对路径（如 /upload/character/voice/xxx.mp3）。
+
+    自托管实现方（VoxCPM2）在提交阶段已把产物落盘，result_url 就是本地路径，无需再下载。
+    """
+    return not url.startswith(("http://", "https://")) and url.lstrip("/").startswith(
+        f"{UploadPathConstants.UPLOAD_ROOT}/"
+    )
+
+
 def _handle_audio_task_success(task: Any, result_url: str):
     """
     处理音频任务成功的情况：
-    1. 下载音频到本地 upload/character/voice/
+    1. 下载音频到本地 upload/character/voice/（result_url 已是本地路径时直接采用）
     2. 如果开启图床，创建 CDN mapping 并触发上传
     3. 更新角色的 default_voice 为本地路径
 
     Args:
         task: AsyncTask 对象
-        result_url: RunningHub 远程音频 URL
+        result_url: 远程音频 URL，或自托管实现方落盘的本地路径
     """
     from datetime import datetime
 
@@ -73,16 +93,21 @@ def _handle_audio_task_success(task: Any, result_url: str):
     local_path = None
 
     try:
-        from utils.audio_utils import download_and_save_character_voice
-        local_path = download_and_save_character_voice(
-            remote_url=result_url,
-            filename_prefix="rh_voice"
-        )
-        if local_path:
+        if _is_local_upload_path(result_url):
+            local_path = result_url.lstrip("/")
             voice_url = f"/{local_path}"
-            logger.info(f"Audio saved locally, voice_url: {voice_url}")
+            logger.info(f"Audio already stored locally, voice_url: {voice_url}")
         else:
-            logger.warning(f"Failed to download audio, using remote URL: {result_url}")
+            from utils.audio_utils import download_and_save_character_voice
+            local_path = download_and_save_character_voice(
+                remote_url=result_url,
+                filename_prefix="rh_voice"
+            )
+            if local_path:
+                voice_url = f"/{local_path}"
+                logger.info(f"Audio saved locally, voice_url: {voice_url}")
+            else:
+                logger.warning(f"Failed to download audio, using remote URL: {result_url}")
     except Exception as e:
         logger.error(f"Download audio failed: {e}", exc_info=True)
 
@@ -386,6 +411,7 @@ def _handle_image_face_mask_task_success(task: Any, result_url: str):
 
 SUCCESS_HANDLER_MAP = {
     AsyncTaskImplementationId.RUNNINGHUB_AUDIO: _handle_audio_task_success,
+    AsyncTaskImplementationId.VOXCPM_AUDIO: _handle_audio_task_success,
     AsyncTaskImplementationId.RUNNINGHUB_FACE_MASK: _handle_face_mask_task_success,
     AsyncTaskImplementationId.RUNNINGHUB_IMAGE_FACE_MASK: _handle_image_face_mask_task_success,
 }
@@ -444,7 +470,7 @@ def process_runninghub_async_tasks(app=None):
                         from task.mock_interceptor import is_mock_id, mock_audio, mock_video
                         if is_mock_id(task.external_task_id):
                             params = task.get_params_dict()
-                            if impl_id == AsyncTaskImplementationId.RUNNINGHUB_AUDIO:
+                            if impl_id in AUDIO_IMPLEMENTATIONS:
                                 async_result_url = mock_audio("character_audio") or "/upload/mock/e2e_char.mp3"
                                 # 替代 _handle_audio_task_success 的副作用：直接写角色 default_voice
                                 character_id = params.get('character_id')

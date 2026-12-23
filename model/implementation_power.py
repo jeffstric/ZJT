@@ -648,6 +648,8 @@ class ImplementationPowerModel:
         """
         设置实现方配置（启用状态、排序顺序、显示名称等）
 
+        只写入传了值的字段；配置行不存在时新建，未传的字段为 NULL（不覆盖代码默认值）
+
         Args:
             implementation_name: 实现方名称
             driver_key: DriverKey（必填，用于复合唯一键）
@@ -709,11 +711,14 @@ class ImplementationPowerModel:
                     (implementation_name, driver_key, site_number, enabled, sort_order, display_name, updated_by, updated_at)
                     VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
                 """
+                # 未传的字段写 NULL，表示「不覆盖、跟随代码默认值」（与 display_name 同约定）。
+                # enabled 尤其不能写死 1：只改排序值的调用方（管理页拖拽、手改排序值）
+                # 否则会把代码级硬禁用的实现方在库里标成启用，管理页随之显示已启用，而运行时仍禁用
                 insert_params = [
                     implementation_name,
                     driver_key,
                     site_number,
-                    enabled if enabled is not None else 1,
+                    enabled,
                     sort_order if sort_order is not None else 999999.0,
                     display_name,
                     updated_by

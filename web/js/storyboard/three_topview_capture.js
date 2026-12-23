@@ -31,6 +31,7 @@ import {
     replayWorldCode,
 } from './spatial_3d_preview.js';
 import { renderSpatialSnapshotImage } from './spatial_snapshot.js';
+import { awaitEnvGroups } from './spatial_env_glb.js';
 
 // 鸟瞰渲染边长（正方形）：布局示意图 1024 足够，控制上传体积
 export const TOPVIEW_EDGE_PX = 1024;
@@ -39,6 +40,9 @@ export const TOPVIEW_FOV_DEG = 45;
 export const TOPVIEW_PADDING_RATIO = 1.12;
 // eye 与 target 的水平安全偏移：lookAt 方向与 up=(0,1,0) 严格共线会退化
 export const TOPVIEW_Z_OFFSET = 0.02;
+// 鸟瞰渲染契约版本：渲染链路修复（2026-12-18 补 awaitEnvGroups）时上调。
+// 无 ver（或 ver 过期）的旧快照下一次 ensure 一律重渲自愈存量错图。
+export const TOPVIEW_VER = 2;
 
 /**
  * 收集鸟瞰取景的内容对象（纯函数，供 vitest 测试）：只保留实体网格——
@@ -432,6 +436,19 @@ export function sceneLocationKey(prompt) {
     return key ? String(key) : '';
 }
 
+/**
+ * 按 id 取分镜（纯函数，供 vitest 测试）。state.scenes 里的 id 是接口给的数字，
+ * 但调用方传进来的可能是字符串（手动审查路径 reviewShotConformity 先
+ * String(sceneId) 再调 ensureShotTopViewUrl）：严格相等永远找不到，保鲜
+ * 静默返回空串——2026-12-19 真机：手动审查从不重渲本镜鸟瞰，一直沿用
+ * 修复前渲的缺房间旧图（同故事板经批量路径重渲的分镜鸟瞰已带房间）。
+ * 统一按字符串比较，数字 / 字符串两种入参都能命中。
+ */
+export function findSceneById(sceneId, scenes = state.scenes) {
+    const key = String(sceneId);
+    return (scenes || []).find((item) => String(item.id) === key) || null;
+}
+
 /** 从 prompt 提取本镜机位（最后 setCamera）；无调用返回 null。 */
 export function shotCameraFromPrompt(prompt) {
     const code = prompt && typeof prompt.three_scene_code === 'string'
@@ -486,11 +503,13 @@ export function shotTopViewCacheKey(prompt, sceneId) {
     return `${locationKey}|${sceneId}|${digest}`;
 }
 
-/** 已落库的本镜绿标鸟瞰是否新鲜：url 存在且 camera 与当前代码机位一致。 */
+/** 已落库的本镜绿标鸟瞰是否新鲜：url 存在、capture_ver 现行且 camera 与当前代码机位一致。 */
 export function shotTopViewFresh(prompt) {
     const snapshot = prompt && typeof prompt.shot_top_view_image === 'object'
         ? prompt.shot_top_view_image : null;
     if (!snapshot || !String(snapshot.url || '').trim()) return false;
+    // 契约版本门：修复前同步渲染链渲的旧快照缺房间，一律不新鲜（重渲一次自愈）
+    if (snapshot.capture_ver !== TOPVIEW_VER) return false;
     const camera = shotCameraFromPrompt(prompt);
     if (!camera) return true; // 代码无 setCamera 无法比对：有快照视为新鲜（与后端口径一致）
     return camerasClose(snapshot.camera, camera);
@@ -498,7 +517,7 @@ export function shotTopViewFresh(prompt) {
 
 /** 取（或渲染上传）location 的鸟瞰图 URL（对面图 ensure 用，无 shot 标）；失败返回空串，绝不抛错。 */
 export async function ensureTopViewUrl(sceneId) {
-    const scene = state.scenes.find((item) => item.id === sceneId);
+    const scene = findSceneById(sceneId);
     const prompt = scene && scene._fullPrompt;
     if (!prompt || typeof prompt.three_scene_code !== 'string' || !prompt.three_scene_code.trim()) {
         return '';
@@ -518,6 +537,8 @@ export async function ensureTopViewUrl(sceneId) {
         const ctx = worldCode
             ? replayWorldCode(engine, worldCode).ctx
             : replayToIndex(engine, list, index).ctx;
+        // GLB 房间环境异步加载：取景包围盒渲染时现算，等完环境顶视才含房间
+        await awaitEnvGroups(ctx);
         concealTopViewActors(ctx);
         const dataUrl = renderTopViewImage(engine, ctx, null);
         const blob = dataUrlToBlob(dataUrl);
@@ -540,11 +561,11 @@ export async function ensureTopViewUrl(sceneId) {
  * prompt_json.shot_top_view_image = {url, camera, generated_at}（后端
  * build_shot_top_view_item 按保鲜契约注入图2位）。失败返回空串，绝不抛错
  * （后端 fail-open：无鸟瞰时隔离指令去掉图号引用，只注入机位几何描述）。
- * 保鲜优先：已落库快照新鲜（机位一致）直接复用，不重渲染——工作流重载/
- * 换会话后从 prompt_json 复原（AGENTS.md #4）。
+ * 保鲜优先：已落库快照新鲜（机位一致且 capture_ver 现行）直接复用，不重
+ * 渲染——工作流重载/换会话后从 prompt_json 复原（AGENTS.md #4）。
  */
 export async function ensureShotTopViewUrl(sceneId) {
-    const scene = state.scenes.find((item) => item.id === sceneId);
+    const scene = findSceneById(sceneId);
     const prompt = scene && scene._fullPrompt;
     if (!prompt || typeof prompt.three_scene_code !== 'string' || !prompt.three_scene_code.trim()) {
         return '';
@@ -571,6 +592,8 @@ export async function ensureShotTopViewUrl(sceneId) {
         // 定的；对面图已停用，该约束只对 location 级鸟瞰（ensureTopViewUrl）与
         // opposite 平视（ensureOppositeViewUrl）继续成立。
         const ctx = replayToIndex(engine, list, index).ctx;
+        // GLB 房间环境异步加载（loadEnv 挂 envPending）：不等就渲染=缺房间空帧
+        await awaitEnvGroups(ctx);
         const dataUrl = renderTopViewImage(engine, ctx, null, {
             shotCamera,
             legendText: SHOT_TOPVIEW_LEGEND_TEXT,
@@ -587,6 +610,9 @@ export async function ensureShotTopViewUrl(sceneId) {
                 url: uploaded.url,
                 camera: shotCamera,
                 generated_at: new Date().toISOString(),
+                // 等 GLB 环境超时渲出的帧缺房间：不落 ver（序列化时省略），
+                // 下次会话判不新鲜重渲自愈
+                capture_ver: ctx.envAwaitTimedOut ? undefined : TOPVIEW_VER,
             },
         };
         const resp = await updateScenePrompt(sceneId, payload);
@@ -675,7 +701,7 @@ export function oppositeViewCacheKey(locationKey, worldCode, camera, sceneId) {
  * 误记为本镜机位。失败 warn + 返回空串，失败结果不缓存。
  */
 export async function ensureOppositeViewUrl(sceneId) {
-    const scene = state.scenes.find((item) => item.id === sceneId);
+    const scene = findSceneById(sceneId);
     const prompt = scene && scene._fullPrompt;
     if (!prompt || typeof prompt.three_scene_code !== 'string' || !prompt.three_scene_code.trim()) {
         return '';
@@ -692,6 +718,8 @@ export async function ensureOppositeViewUrl(sceneId) {
         const ctx = worldCode
             ? replayWorldCode(engine, worldCode).ctx
             : replayToIndex(engine, list, index).ctx;
+        // GLB 房间环境异步加载（loadEnv 挂 envPending）：不等就渲染=缺房间空帧
+        await awaitEnvGroups(ctx);
         const oppositeCam = (ctx.anchors && ctx.anchors.opposite)
             || ctx.cameraInfo
             || null;

@@ -56,6 +56,18 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'is_sensitive': False
     },
     {
+        'key': 'task_queue.submit_retry_count',
+        'value_type': 'int',
+        'description': (
+            '提交任务时未送达供应商（DNS 解析失败/连接被拒/连接超时）的连续失败次数上限，'
+            '达到即判定失败并按失败流程处理（企业版可切换备用供应商）。'
+            '仅统计请求确定未发出的提交失败；已提交后等结果的重试不受此影响。'
+            '热更新生效（约 30 秒内）。默认 3，合法范围 1-30'
+        ),
+        'editable': True,
+        'is_sensitive': False
+    },
+    {
         'key': 'task_queue.task_expire_days',
         'value_type': 'int',
         'description': '任务过期天数，创建后超过此天数的任务将被自动失败',
@@ -505,6 +517,34 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'quick_config': True
     },
 
+    # ==================== 自托管 VoxCPM2（角色参考音频生成） ====================
+    # 文字音色设计替换 RunningHub 音频 App，地址与 Key 都有内置默认值、开箱即用。
+    # 见 docs/audio/voxcpm2_reference_audio_migration_handoff.md
+    {
+        'key': 'tts.voxcpm_api_url',
+        'value_type': 'string',
+        'description': 'VoxCPM2 语音合成服务地址（角色参考音频生成；留空用内置公网入口，内网直连免鉴权）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': True
+    },
+    {
+        'key': 'tts.voxcpm_api_key',
+        'value_type': 'string',
+        'description': 'VoxCPM2 语音合成 API Key（公网入口鉴权头 X-API-Key；已内置默认值，一般无需填写）',
+        'editable': True,
+        'is_sensitive': True,
+        'quick_config': True
+    },
+    {
+        'key': 'tts.reference_audio_provider',
+        'value_type': 'string',
+        'description': '参考音频生成通道：voxcpm（自托管 VoxCPM2，缺省）/ runninghub（RunningHub 音频 App，应急回退），修改后热生效',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': True
+    },
+
     # ==================== 火山引擎海外版配置 ====================
     {
         'key': 'volcengine_oversea.api_key',
@@ -898,6 +938,38 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'key': 'autodl_pro.min_balance_yuan',
         'value_type': 'string',
         'description': 'AutoDL 余额防护阈值（元）：开机前余额低于阈值拒绝开机；运行期低于阈值持续告警；≤0 禁用闸门。AutoDL 欠费不会自动停机，请保持余额充足（默认 2.0）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+
+    # ==================== 智剧一键通（任务式托管 API，H3 四能力） ====================
+    # 独立项目由第三方实现，契约见docs/drivers/《对外接口文档-智剧一键通H3视频接口.md》。
+    # 后台「快速配置」卡片只暴露密钥；base_url 仅配置文件/系统配置可改（quick_config=False），
+    # 供应商就绪后填写，留空时驱动在提交阶段报明确错误（不设兜底域名）。
+    {
+        'key': 'yijiantong.api_key',
+        'value_type': 'string',
+        'description': '智剧一键通 API Key（H3 参考生 / 首尾帧 / 首帧参考 / 视频人物替换；任务式托管 API）',
+        'editable': True,
+        'is_sensitive': True,
+        'quick_config': True,
+        'user_module_grantable': True
+    },
+    {
+        'key': 'yijiantong.base_url',
+        'value_type': 'string',
+        'description': '智剧一键通 API 基础 URL（供应商提供；留空时提交任务会明确报错，不使用兜底域名）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    # 参考生「真人质感（去油腻）」LoRA 强度（契约选填字段 realism_lora_strength）：0 = 关闭，建议 0.6。
+    # 未随迁移种入 DB 行：值经 YAML 兜底直接生效；要在后台调整需先点一次「初始化配置」生成该行。
+    {
+        'key': 'yijiantong.realism_lora_strength',
+        'value_type': 'float',
+        'description': '智剧一键通 H3 参考生「去油腻 LoRA」强度（0-1：0=关闭，建议 0.6；1.0 质感最强但脸型略收窄、镜头偏特写；仅参考生能力，需网关支持该字段）',
         'editable': True,
         'is_sensitive': False,
         'quick_config': False
@@ -1600,6 +1672,25 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'key': 'llm.glmcn.base_url',
         'value_type': 'string',
         'description': '智谱 BigModel API 基础URL（默认 https://open.bigmodel.cn/api/paas/v4）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': True
+    },
+
+    # ==================== 中国移动一站式模型服务平台配置 ====================
+    {
+        'key': 'llm.china_mobile.api_key',
+        'value_type': 'string',
+        'description': '中国移动一站式模型服务平台 API Key',
+        'editable': True,
+        'is_sensitive': True,
+        'quick_config': True,
+        'user_module_grantable': True
+    },
+    {
+        'key': 'llm.china_mobile.base_url',
+        'value_type': 'string',
+        'description': '中国移动一站式模型服务平台 API 基础URL（默认 https://vip.moma.cmecloud.cn/v1）',
         'editable': True,
         'is_sensitive': False,
         'quick_config': True

@@ -31,6 +31,8 @@ from .three_collision import (
     _split_top_level_args,
 )
 from services.storyboard_spatial.three_code import normalize_three_scene_code
+from services.storyboard_spatial.three_code_gate import three_code_gate
+from config.three_scene_constants import ThreeCodeGateConstants
 from .three_composition import (
     SIDE_OFFSCREEN_BACK,
     SIDE_OFFSCREEN_SIDE,
@@ -1250,7 +1252,10 @@ def verify_frame_coverage(
 def should_schedule_space_review(parsed: Dict[str, Any], segment_context: Dict[str, Any]) -> bool:
     if not isinstance(segment_context, dict):
         return False
-    if segment_context.get("enable_three_scene_code") is False:
+    # 判定同源（three_code_gate 三态）：仅 REQUESTED 才排回看。此前只看
+    # enable_three_scene_code，许可证失效/资产缺失/异步 3D 接管时仍会为一个
+    # 必然不存在的字段排一次回看。
+    if three_code_gate(segment_context) != ThreeCodeGateConstants.REQUESTED:
         return False
     return bool(build_space_digest(
         parsed,

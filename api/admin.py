@@ -3,7 +3,7 @@
 """
 from fastapi import APIRouter, HTTPException, Header, Query, Path
 from pydantic import BaseModel
-from typing import Optional, List, Union, Dict
+from typing import Optional, List, Union, Dict, Tuple
 import logging
 import httpx
 import asyncio
@@ -13,7 +13,14 @@ from datetime import datetime, timedelta
 
 from model.users import UsersModel, User
 from model.user_tokens import UserTokensModel
-from model.user_group import UserGroupModel
+from model.user_group import (
+    UserGroupModel,
+    GROUP_REPARENT_CYCLE,
+    GROUP_REPARENT_NOT_FOUND,
+    GROUP_DELETE_DELETED,
+    GROUP_DELETE_HAS_CHILDREN,
+    GROUP_DELETE_HAS_MEMBERS,
+)
 from model.computing_power import ComputingPowerModel
 from model.computing_power_log import ComputingPowerLogModel
 from model.video_workflow import VideoWorkflowModel
@@ -29,7 +36,7 @@ from model.system_config import SystemConfigModel
 from model.system_config_history import SystemConfigHistoryModel
 from config.config_util import get_current_env, get_dynamic_config_value, invalidate_dynamic_cache, normalize_aliyun_bailian_base_url
 from config.default_configs import init_default_configs
-from utils.log_sanitizer import mask_phone
+from utils.log_sanitizer import mask_email, mask_phone
 from config.constant import (
     ADMIN_CONFIG_BATCH_MAX_ITEMS,
     DRIVER_IMPLEMENTATION_MAPPING,
@@ -44,10 +51,22 @@ from config.constant import (
     REPORT_MONTHLY_DEFAULT_MONTHS,
     REPORT_MONTHLY_MAX_MONTHS,
     USER_GROUP_MEMBERS_PAGE_SIZE_MAX,
+    GROUP_ADMIN_TRANSFER_TXN_PREFIX,
+    GROUP_ADMIN_TRANSFER_LOG_MESSAGE,
+    GROUP_ADMIN_TRANSFER_NOTE_MAX_LEN,
+    GROUP_ADMIN_TRANSFER_REQUEST_ID_PATTERN,
+    COMPUTING_POWER_LOG_NOTE_MAX_LEN,
 )
 from config.strategy import EditionStrategy, IS_COMMUNITY_EDITION
 from services.system_config_batch_service import batch_update_system_configs
 from services.queue_backlog import collect_queue_backlog
+from services.user_group_tree import (
+    GroupTreeIndex,
+    build_index,
+    descendant_ids,
+    in_subtree,
+    preorder,
+)
 from services.implementation_preference_cleanup import (
     cleanup_preferences_for_implementations,
     find_affected_implementations,
@@ -108,33 +127,97 @@ def _is_commercial_base_license_active() -> bool:
         return False
 
 
+def _authenticate_token(auth_token: Optional[str]) -> User:
+    """
+    解析 Authorization 头里的 Bearer token 并返回当前用户。
+
+    只验证登录态、不验证角色；角色判定由 require_admin / require_group_admin
+    各自负责。未登录或 token 失效时抛 401。
+    """
+    if not auth_token:
+        raise HTTPException(status_code=401, detail="需要登录")
+
+    # 移除 "Bearer " 前缀
+    if auth_token.startswith("Bearer "):
+        auth_token = auth_token[7:]
+
+    # 验证 token 并获取用户ID
+    user_id = UserTokensModel.get_user_id_by_token(auth_token)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="无效或已过期的认证信息")
+
+    # 获取用户信息
+    user = UsersModel.get_by_id(user_id)
+    if not user:
+        raise HTTPException(status_code=401, detail="用户不存在")
+    return user
+
+
 async def require_admin(auth_token: str = Header(None, alias="Authorization")) -> User:
     """
     管理员权限校验中间件
     从 Authorization header 中获取 token，验证用户是否为管理员
     """
-    if not auth_token:
-        raise HTTPException(status_code=401, detail="需要登录")
-    
-    # 移除 "Bearer " 前缀
-    if auth_token.startswith("Bearer "):
-        auth_token = auth_token[7:]
-    
-    # 验证 token 并获取用户ID
-    user_id = UserTokensModel.get_user_id_by_token(auth_token)
-    if not user_id:
-        raise HTTPException(status_code=401, detail="无效或已过期的认证信息")
-    
-    # 获取用户信息
-    user = UsersModel.get_by_id(user_id)
-    if not user:
-        raise HTTPException(status_code=401, detail="用户不存在")
-    
+    user = _authenticate_token(auth_token)
+
     # 检查管理员权限
     if user.role != 'admin':
         raise HTTPException(status_code=403, detail="需要管理员权限")
-    
+
     return user
+
+
+async def require_group_admin(
+    auth_token: str = Header(None, alias="Authorization")
+) -> Tuple[User, Optional[int]]:
+    """
+    分组管理权限校验，返回 (当前用户, 管理范围根分组 id)。
+
+    - 全局管理员（role='admin'）：范围不限，返回 None；
+    - 分组管理员（users.is_group_admin=1 且有归属分组）：范围为其所在分组
+      id，可管理该分组及其全部后代分组；
+    - 其余用户：403。
+
+    分组管理员只应访问分组相关接口；其他后台接口仍走 require_admin，
+    不会被分组管理员身份放开。
+    """
+    user = await asyncio.to_thread(_authenticate_token, auth_token)
+
+    if user.role == 'admin':
+        return user, None
+
+    scope_root = getattr(user, 'group_id', None)
+    if getattr(user, 'is_group_admin', False) and scope_root is not None:
+        return user, int(scope_root)
+
+    raise HTTPException(status_code=403, detail="需要管理员权限")
+
+
+@router.get("/me")
+async def admin_me(auth_token: str = Header(None, alias="Authorization")):
+    """
+    当前登录账号的后台身份。
+
+    前端进入 /admin 时先调它：全局管理员加载完整后台；仅分组管理员时只
+    进入「用户分组」页；两者都不是返回 403（走原有的无权限处理）。
+    """
+    user, scope_root = await require_group_admin(auth_token)
+
+    scope_group_name = None
+    if scope_root is not None:
+        group = await asyncio.to_thread(UserGroupModel.get_by_id, scope_root)
+        scope_group_name = group.name if group else None
+
+    return {
+        "code": 0,
+        "data": {
+            "user_id": user.id,
+            "is_global_admin": user.role == 'admin',
+            "is_group_admin": scope_root is not None,
+            "scope_group_id": scope_root,
+            "scope_group_name": scope_group_name,
+        },
+    }
 
 
 @router.get("/dashboard")
@@ -643,11 +726,13 @@ async def admin_update_user_remark(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-# ============ 用户分组（管理员创建，单组制：一个用户最多属于一个组） ============
+# ============ 用户分组（无限层级嵌套；分组管理员只管理所在分组及其后代） ============
 
 class SaveUserGroupRequest(BaseModel):
     name: str
     remark: Optional[str] = None
+    # 所属父分组；None=顶级分组（分组管理员不能创建或移动到顶级分组）
+    parent_id: Optional[int] = None
 
 
 def _validate_group_fields(name: str, remark: Optional[str]) -> tuple:
@@ -663,26 +748,115 @@ def _validate_group_fields(name: str, remark: Optional[str]) -> tuple:
     return name, remark
 
 
+def _iso(value) -> Optional[str]:
+    """datetime → ISO 字符串；已是字符串或 None 原样返回"""
+    return value.isoformat() if hasattr(value, 'isoformat') else value
+
+
+async def _load_group_index() -> GroupTreeIndex:
+    """取全部分组（含直属成员数、直属管理员）并建树索引；分组表很小，整表加载"""
+    rows = await asyncio.to_thread(UserGroupModel.list_all)
+    return build_index(rows)
+
+
+def _require_group_in_scope(
+    index: GroupTreeIndex,
+    scope_root: Optional[int],
+    group_id: int,
+) -> Dict:
+    """分组必须存在且在调用者管理范围内，否则 404。
+
+    范围外的分组按「不存在」处理而不是 403，避免借接口探测其他分组的 id。
+    """
+    if group_id not in index.by_id:
+        raise HTTPException(status_code=404, detail="分组不存在")
+    if scope_root is not None and not in_subtree(index, scope_root, group_id):
+        raise HTTPException(status_code=404, detail="分组不存在")
+    return index.by_id[group_id]
+
+
+def _can_manage_admins(scope_root: Optional[int], group_id: int) -> bool:
+    """能否任命/移除某分组的管理员。
+
+    全局管理员均可；分组管理员只能动严格后代分组的，不能动所在分组
+    （否则可以给自己或同组其他人加冕/摘除，绕过上级任命）。
+    """
+    return scope_root is None or group_id != scope_root
+
+
+def _check_group_move_allowed(
+    index: GroupTreeIndex,
+    scope_root: Optional[int],
+    group_id: int,
+    new_parent_id: Optional[int],
+) -> None:
+    """移动分组前的范围与成环校验（不落库）。
+
+    被移分组已由调用方确认在范围内；这里再要求其当前父分组与新父分组
+    也在范围内——否则能把别处的子树搬到自己名下，或把自己的分组挂到别处。
+    """
+    current_parent = index.by_id[group_id].get('parent_id')
+    if scope_root is not None:
+        if group_id == scope_root:
+            raise HTTPException(status_code=403, detail="分组管理员不能移动自己所在的分组")
+        if current_parent is None or not in_subtree(index, scope_root, current_parent):
+            raise HTTPException(status_code=403, detail="无权移动该分组：它的上级不在您的管理范围内")
+        if new_parent_id is None:
+            raise HTTPException(status_code=403, detail="分组管理员不能把分组移动到顶级")
+
+    if new_parent_id is not None:
+        if new_parent_id not in index.by_id:
+            raise HTTPException(status_code=404, detail="父分组不存在")
+        if scope_root is not None and not in_subtree(index, scope_root, new_parent_id):
+            raise HTTPException(status_code=404, detail="父分组不存在")
+        # 把 X 移到 P 下面会成环，当且仅当 P 是 X 自己或 X 的后代
+        if new_parent_id == group_id or new_parent_id in descendant_ids(index, group_id):
+            raise HTTPException(status_code=400, detail="不能把分组移动到自身或其子分组下")
+
+
+def _group_row_for_admin(node: Dict, index: GroupTreeIndex, scope_root: Optional[int]) -> Dict:
+    """分组树节点 → 列表接口输出（含含后代的成员总数）"""
+    total_member_count = sum(
+        int(index.by_id[gid].get('member_count') or 0)
+        for gid in descendant_ids(index, node['id'], include_self=True)
+    )
+    return {
+        'id': node['id'],
+        'parent_id': node.get('parent_id'),
+        'name': node['name'],
+        'remark': node.get('remark'),
+        'depth': node['depth'],
+        'has_children': node['has_children'],
+        # member_count 只算直属成员，与成员弹窗、报表口径一致
+        'member_count': int(node.get('member_count') or 0),
+        'total_member_count': total_member_count,
+        'group_admins': node.get('group_admins') or [],
+        'can_manage_admins': _can_manage_admins(scope_root, node['id']),
+        'create_at': _iso(node['create_at']),
+        'update_at': _iso(node['update_at']),
+    }
+
+
 @router.get("/user-groups")
 async def admin_list_user_groups(
     auth_token: str = Header(None, alias="Authorization")
 ):
-    """管理员获取用户分组列表（含各组当前成员数）"""
-    await require_admin(auth_token)
+    """
+    获取用户分组列表（先序平铺的分组树，每行带 depth）。
+
+    全局管理员返回全部分组；分组管理员只返回其所在分组及其全部后代。
+    """
+    _, scope_root = await require_group_admin(auth_token)
 
     try:
-        groups = await asyncio.to_thread(UserGroupModel.list_all)
-        data = []
-        for row in groups:
-            data.append({
-                'id': row['id'],
-                'name': row['name'],
-                'remark': row.get('remark'),
-                'member_count': int(row.get('member_count') or 0),
-                'create_at': row['create_at'].isoformat() if hasattr(row['create_at'], 'isoformat') else row['create_at'],
-                'update_at': row['update_at'].isoformat() if hasattr(row['update_at'], 'isoformat') else row['update_at'],
-            })
+        index = await _load_group_index()
+        data = [
+            _group_row_for_admin(node, index, scope_root)
+            for node in preorder(index, scope_root)
+        ]
         return {"code": 0, "data": data}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to list user groups: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -693,21 +867,38 @@ async def admin_create_user_group(
     request: SaveUserGroupRequest = None,
     auth_token: str = Header(None, alias="Authorization")
 ):
-    """管理员创建用户分组（名称全局唯一）"""
-    admin = await require_admin(auth_token)
+    """创建用户分组（名称全局唯一）。parent_id 为所属父分组；None=顶级分组，仅全局管理员可用"""
+    admin, scope_root = await require_group_admin(auth_token)
 
     if request is None:
         raise HTTPException(status_code=400, detail="缺少请求体")
     name, remark = _validate_group_fields(request.name, request.remark)
+    parent_id = request.parent_id
 
     try:
+        if scope_root is None:
+            if parent_id is not None:
+                parent = await asyncio.to_thread(UserGroupModel.get_by_id, parent_id)
+                if not parent:
+                    raise HTTPException(status_code=404, detail="父分组不存在")
+        else:
+            # 分组管理员只能在所管理的分组下建子组，不能另起一个顶级分组
+            if parent_id is None:
+                raise HTTPException(status_code=403, detail="分组管理员只能在所管理的分组下创建子分组")
+            index = await _load_group_index()
+            # 范围外的父分组按「不存在」处理，避免借接口探测其他分组的 id
+            if parent_id not in index.by_id or not in_subtree(index, scope_root, parent_id):
+                raise HTTPException(status_code=404, detail="父分组不存在")
+
         existing = await asyncio.to_thread(UserGroupModel.get_by_name, name)
         if existing:
             raise HTTPException(status_code=400, detail="分组名称已存在")
 
-        group_id = await asyncio.to_thread(UserGroupModel.create, name, remark)
-        logger.info(f"[Admin] 用户分组创建: group={group_id} name={name} by admin={admin.id}")
-        return {"code": 0, "data": {"id": group_id, "name": name, "remark": remark}}
+        group_id = await asyncio.to_thread(UserGroupModel.create, name, remark, parent_id)
+        logger.info(
+            f"[Admin] 用户分组创建: group={group_id} name={name} parent={parent_id} by admin={admin.id}"
+        )
+        return {"code": 0, "data": {"id": group_id, "name": name, "remark": remark, "parent_id": parent_id}}
     except HTTPException:
         raise
     except Exception as e:
@@ -724,25 +915,47 @@ async def admin_update_user_group(
     request: SaveUserGroupRequest = None,
     auth_token: str = Header(None, alias="Authorization")
 ):
-    """管理员更新用户分组（名称/备注）"""
-    admin = await require_admin(auth_token)
+    """
+    更新用户分组（名称/备注，可选移动父分组）。
+
+    请求体带 parent_id 字段才会移动：传分组 id 移到其下，传 null 移到顶级
+    （仅全局管理员）。移动要求被移分组、其当前父分组与新父分组都在管理
+    范围内，且不能移到自身或其后代下（会成环）。
+    """
+    admin, scope_root = await require_group_admin(auth_token)
 
     if request is None:
         raise HTTPException(status_code=400, detail="缺少请求体")
     name, remark = _validate_group_fields(request.name, request.remark)
+    # 用「实际出现的字段集合」区分没传 parent_id 与传了 null（移到顶级）
+    moving = 'parent_id' in request.model_fields_set
+    new_parent_id = request.parent_id
 
     try:
-        group = await asyncio.to_thread(UserGroupModel.get_by_id, group_id)
-        if not group:
-            raise HTTPException(status_code=404, detail="分组不存在")
+        index = await _load_group_index()
+        group = _require_group_in_scope(index, scope_root, group_id)
 
         existing = await asyncio.to_thread(UserGroupModel.get_by_name, name)
         if existing and existing.id != group_id:
             raise HTTPException(status_code=400, detail="分组名称已存在")
 
+        moved_to = group.get('parent_id')
+        if moving and new_parent_id != moved_to:
+            _check_group_move_allowed(index, scope_root, group_id, new_parent_id)
+            # 模型层在行锁内复查一遍，兜住两个并发移动互相成环的情况
+            outcome = await asyncio.to_thread(UserGroupModel.reparent, group_id, new_parent_id)
+            if outcome == GROUP_REPARENT_CYCLE:
+                raise HTTPException(status_code=400, detail="不能把分组移动到自身或其子分组下")
+            if outcome == GROUP_REPARENT_NOT_FOUND:
+                raise HTTPException(status_code=404, detail="分组不存在")
+            moved_to = new_parent_id
+
         await asyncio.to_thread(UserGroupModel.update, group_id, name=name, remark=remark)
-        logger.info(f"[Admin] 用户分组更新: group={group_id} name={name} by admin={admin.id}")
-        return {"code": 0, "data": {"id": group_id, "name": name, "remark": remark}}
+        logger.info(
+            f"[Admin] 用户分组更新: group={group_id} name={name} "
+            f"parent={group.get('parent_id')}->{moved_to} by admin={admin.id}"
+        )
+        return {"code": 0, "data": {"id": group_id, "name": name, "remark": remark, "parent_id": moved_to}}
     except HTTPException:
         raise
     except Exception as e:
@@ -757,17 +970,22 @@ async def admin_delete_user_group(
     group_id: int = Path(...),
     auth_token: str = Header(None, alias="Authorization")
 ):
-    """管理员删除用户分组；组内用户自动回到未分组"""
-    admin = await require_admin(auth_token)
+    """
+    删除用户分组。仍有子分组或成员时拒绝删除（400），需先移走子分组、移出成员。
+    """
+    admin, scope_root = await require_group_admin(auth_token)
 
     try:
-        group = await asyncio.to_thread(UserGroupModel.get_by_id, group_id)
-        if not group:
-            raise HTTPException(status_code=404, detail="分组不存在")
+        index = await _load_group_index()
+        group = _require_group_in_scope(index, scope_root, group_id)
 
-        affected = await asyncio.to_thread(UserGroupModel.delete, group_id)
-        logger.info(f"[Admin] 用户分组删除: group={group_id} name={group.name} members_released by admin={admin.id}")
-        return {"code": 0, "data": {"id": group_id, "deleted": bool(affected)}}
+        outcome = await asyncio.to_thread(UserGroupModel.delete, group_id)
+        if outcome == GROUP_DELETE_HAS_CHILDREN:
+            raise HTTPException(status_code=400, detail="该分组下还有子分组，请先移走或删除子分组")
+        if outcome == GROUP_DELETE_HAS_MEMBERS:
+            raise HTTPException(status_code=400, detail="该分组内还有成员，请先移出成员")
+        logger.info(f"[Admin] 用户分组删除: group={group_id} name={group['name']} by admin={admin.id}")
+        return {"code": 0, "data": {"id": group_id, "deleted": outcome == GROUP_DELETE_DELETED}}
     except HTTPException:
         raise
     except Exception as e:
@@ -780,17 +998,26 @@ async def admin_list_user_group_members(
     group_id: int = Path(...),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=USER_GROUP_MEMBERS_PAGE_SIZE_MAX),
+    include_descendants: bool = Query(False),
     auth_token: str = Header(None, alias="Authorization")
 ):
-    """管理员分页查看分组内用户"""
-    await require_admin(auth_token)
+    """
+    分页查看分组内用户；include_descendants=true 时连同全部后代分组的成员。
+
+    分组管理员看到的手机号/邮箱为脱敏值：它只管分组与成员，不应拿到完整账号。
+    """
+    _, scope_root = await require_group_admin(auth_token)
 
     try:
-        group = await asyncio.to_thread(UserGroupModel.get_by_id, group_id)
-        if not group:
-            raise HTTPException(status_code=404, detail="分组不存在")
+        index = await _load_group_index()
+        group = _require_group_in_scope(index, scope_root, group_id)
 
-        result = await asyncio.to_thread(UserGroupModel.list_members, group_id, page, page_size)
+        group_ids = [group_id]
+        if include_descendants:
+            group_ids = sorted(descendant_ids(index, group_id, include_self=True))
+        result = await asyncio.to_thread(UserGroupModel.list_members, group_ids, page, page_size)
+
+        scoped = scope_root is not None
         members = []
         for row in result['data']:
             user_id = row['user_id']
@@ -798,20 +1025,24 @@ async def admin_list_user_group_members(
             remark = (row.get('remark') or '').strip()
             members.append({
                 'user_id': user_id,
-                'phone': row.get('phone'),
-                'email': row.get('email'),
+                'phone': mask_phone(row.get('phone')) if scoped else row.get('phone'),
+                'email': mask_email(row.get('email')) if scoped else row.get('email'),
                 'nickname': nickname,
                 'remark': remark,
                 # 有管理员备注时优先展示备注，便于管理员识别用户（与每日算力统计口径一致）
                 'display_name': remark or nickname,
                 'status': row.get('status'),
-                'created_at': row['created_at'].isoformat() if hasattr(row['created_at'], 'isoformat') else row['created_at'],
+                'created_at': _iso(row['created_at']),
+                'group_id': row.get('group_id'),
+                'is_group_admin': bool(row.get('is_group_admin')),
             })
         return {
             "code": 0,
             "data": {
                 'group_id': group_id,
-                'group_name': group.name,
+                'group_name': group['name'],
+                'include_descendants': include_descendants,
+                'can_manage_admins': _can_manage_admins(scope_root, group_id),
                 'total': result['total'],
                 'page': result['page'],
                 'page_size': result['page_size'],
@@ -835,24 +1066,40 @@ async def admin_set_user_group(
     request: UpdateUserGroupMembershipRequest = None,
     auth_token: str = Header(None, alias="Authorization")
 ):
-    """管理员把用户归入分组；group_id 为 null 表示移出分组（回到未分组）"""
-    admin = await require_admin(auth_token)
+    """
+    把用户归入分组；group_id 为 null 表示移出分组（回到未分组）。
+
+    分组管理员要求「用户当前归属」与「目标分组」同时在管理范围内，且不能调整
+    全局管理员的归属。未分组用户不在范围内：分组管理员不能吸收未分组用户，
+    也不能借本接口逐个 id 试探出全站未分组用户（按「不存在」处理）。
+    用户换组时其分组管理员标记自动撤销（管理员身份绑定归属，见
+    UsersModel.set_group_membership）。
+    """
+    admin, scope_root = await require_group_admin(auth_token)
 
     if request is None:
         raise HTTPException(status_code=400, detail="缺少请求体")
     group_id = request.group_id
 
     try:
+        index = await _load_group_index()
         target = await asyncio.to_thread(UsersModel.get_by_id, user_id)
         if not target:
             raise HTTPException(status_code=404, detail="目标用户不存在")
 
         if group_id is not None:
-            group = await asyncio.to_thread(UserGroupModel.get_by_id, group_id)
-            if not group:
-                raise HTTPException(status_code=404, detail="分组不存在")
+            _require_group_in_scope(index, scope_root, group_id)
 
-        await asyncio.to_thread(UserGroupModel.set_user_group, user_id, group_id)
+        if scope_root is not None:
+            if target.role == 'admin':
+                raise HTTPException(status_code=403, detail="无权调整全局管理员的分组")
+            current_group = getattr(target, 'group_id', None)
+            # 范围外的用户与未分组用户一律按「不存在」处理：既避免借接口探测其他分组的
+            # 成员，也避免逐个 id 试探出全站未分组用户（分组管理员只能在自己范围内调配）
+            if current_group is None or not in_subtree(index, scope_root, current_group):
+                raise HTTPException(status_code=404, detail="目标用户不存在")
+
+        await asyncio.to_thread(UsersModel.set_group_membership, user_id, group_id)
         logger.info(f"[Admin] 用户归组变更: user={user_id} group={group_id} by admin={admin.id}")
         return {
             "code": 0,
@@ -866,6 +1113,321 @@ async def admin_set_user_group(
     except Exception as e:
         logger.error(f"Failed to set group of user {user_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+class UpdateUserGroupAdminRequest(BaseModel):
+    is_group_admin: bool
+
+
+@router.put("/users/{user_id}/group-admin")
+async def admin_set_user_group_admin(
+    user_id: int = Path(...),
+    request: UpdateUserGroupAdminRequest = None,
+    auth_token: str = Header(None, alias="Authorization")
+):
+    """
+    任命 / 移除分组管理员。分组管理员只能是其所在分组的管理员（身份绑定归属）。
+
+    全局管理员可任命任意分组（含顶级分组）的成员；分组管理员只能任命或
+    移除其严格后代分组的管理员，不能动所在分组（含自己）、上级或兄弟分组。
+    """
+    admin, scope_root = await require_group_admin(auth_token)
+
+    if request is None:
+        raise HTTPException(status_code=400, detail="缺少请求体")
+
+    try:
+        target = await asyncio.to_thread(UsersModel.get_by_id, user_id)
+        if not target:
+            raise HTTPException(status_code=404, detail="目标用户不存在")
+
+        target_group = getattr(target, 'group_id', None)
+
+        if scope_root is not None:
+            if target.role == 'admin':
+                raise HTTPException(status_code=403, detail="无权调整全局管理员")
+            index = await _load_group_index()
+            # 未分组与范围外的用户一律按「不存在」处理：范围校验必须排在下面的
+            # 「未分组不能设为分组管理员」之前，否则 400/403 的差异就是未分组用户的探测通道
+            if target_group is None or not in_subtree(index, scope_root, target_group):
+                raise HTTPException(status_code=404, detail="目标用户不存在")
+            if not _can_manage_admins(scope_root, target_group):
+                raise HTTPException(status_code=403, detail="只能任命或移除所管理分组下级分组的管理员")
+
+        if request.is_group_admin and target_group is None:
+            raise HTTPException(status_code=400, detail="未分组用户不能设为分组管理员，请先为其设置分组")
+
+        affected = await asyncio.to_thread(
+            UsersModel.set_group_admin_flag, user_id, request.is_group_admin
+        )
+        if request.is_group_admin and not affected:
+            # get_by_id 与更新之间用户被移出了分组
+            raise HTTPException(status_code=400, detail="未分组用户不能设为分组管理员，请先为其设置分组")
+        logger.info(
+            f"[Admin] 分组管理员变更: user={user_id} group={target_group} "
+            f"is_group_admin={request.is_group_admin} by admin={admin.id}"
+        )
+        return {
+            "code": 0,
+            "data": {
+                "target_user_id": user_id,
+                "group_id": target_group,
+                "is_group_admin": request.is_group_admin,
+            },
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to set group admin flag of user {user_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/user-groups/{group_id}/member-candidates")
+async def admin_list_user_group_member_candidates(
+    group_id: int = Path(...),
+    keyword: Optional[str] = Query(None, max_length=100),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=USER_GROUP_MEMBERS_PAGE_SIZE_MAX),
+    auth_token: str = Header(None, alias="Authorization")
+):
+    """
+    可加入该分组的候选用户（不含已在本组的），供「添加成员」搜索。
+
+    全局管理员可把任何用户加入（含未分组用户）；分组管理员只能看到其管理
+    范围内（所在分组及全部后代分组）的用户，手机号/邮箱脱敏、不匹配管理员
+    备注。未分组用户一律不可见：分组管理员不能枚举全站未分组用户。
+    """
+    _, scope_root = await require_group_admin(auth_token)
+
+    try:
+        index = await _load_group_index()
+        _require_group_in_scope(index, scope_root, group_id)
+
+        scoped = scope_root is not None
+        allowed_group_ids = None
+        if scoped:
+            allowed_group_ids = sorted(descendant_ids(index, scope_root, include_self=True))
+        result = await asyncio.to_thread(
+            UserGroupModel.list_member_candidates,
+            group_id,
+            allowed_group_ids,
+            keyword=((keyword or '').strip() or None),
+            search_remark=not scoped,
+            exclude_global_admins=scoped,
+            page=page,
+            page_size=page_size,
+        )
+
+        candidates = []
+        for row in result['data']:
+            user_id = row['user_id']
+            current_group_id = row.get('group_id')
+            nickname = row.get('nickname') or f'用户{user_id}'
+            # 分组管理员只看得到范围内的人（未分组用户不会出现在这里）；仍保留「无归属
+            # 就不给备注」的兜底，避免将来放宽候选范围时漏掉这层保护
+            remark = (row.get('remark') or '').strip() if current_group_id is not None else ''
+            current_group = index.by_id.get(current_group_id)
+            candidates.append({
+                'user_id': user_id,
+                'display_name': remark or nickname,
+                'phone': mask_phone(row.get('phone')) if scoped else row.get('phone'),
+                'email': mask_email(row.get('email')) if scoped else row.get('email'),
+                'current_group_id': current_group_id,
+                'current_group_name': current_group['name'] if current_group else None,
+                'is_group_admin': bool(row.get('is_group_admin')),
+            })
+        return {
+            "code": 0,
+            "data": {
+                'group_id': group_id,
+                'total': result['total'],
+                'page': result['page'],
+                'page_size': result['page_size'],
+                'candidates': candidates,
+            }
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to list member candidates of user group {group_id}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/members")
+async def admin_list_scope_members(
+    keyword: Optional[str] = Query(None, max_length=100),
+    group_id: Optional[int] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=USER_GROUP_MEMBERS_PAGE_SIZE_MAX),
+    auth_token: str = Header(None, alias="Authorization")
+):
+    """
+    调用者管理范围内的成员平铺列表（分组管理员后台「用户管理 → 成员」页签）。
+
+    分组管理员：所在分组及其全部后代分组的成员，手机号 / 邮箱脱敏，搜索不匹配
+    管理员备注（与候选搜索同口径）；group_id 可再筛选到范围内的某个分组。
+    全局管理员：全部用户（界面未使用，仅保证语义完整）。
+    每行带当前算力余额 computing_power，data.my_power 是调用者自己的余额（分组管理员
+    「分配算力」从自己的余额转出，界面需要显示还能分多少）。
+    只读：成员的归属与管理员标记仍只能经分组相关的写接口调整。
+    """
+    admin, scope_root = await require_group_admin(auth_token)
+
+    try:
+        index = await _load_group_index()
+        scoped = scope_root is not None
+        group_ids = None
+        if scoped:
+            group_ids = sorted(descendant_ids(index, scope_root, include_self=True))
+        if group_id is not None:
+            _require_group_in_scope(index, scope_root, group_id)
+            group_ids = [group_id]
+
+        result = await asyncio.to_thread(
+            UserGroupModel.search_members,
+            group_ids,
+            keyword=((keyword or '').strip() or None),
+            search_remark=not scoped,
+            page=page,
+            page_size=page_size,
+        )
+        my_power = await asyncio.to_thread(ComputingPowerModel.get_by_user_id, admin.id)
+
+        members = []
+        for row in result['data']:
+            user_id = row['user_id']
+            nickname = row.get('nickname') or f'用户{user_id}'
+            remark = (row.get('remark') or '').strip()
+            member_group_id = row.get('group_id')
+            is_global_admin = row.get('role') == 'admin'
+            members.append({
+                'user_id': user_id,
+                'phone': mask_phone(row.get('phone')) if scoped else row.get('phone'),
+                'email': mask_email(row.get('email')) if scoped else row.get('email'),
+                'nickname': nickname,
+                'remark': remark,
+                # 有管理员备注时优先展示备注，便于管理员识别用户（与分组成员弹窗口径一致）
+                'display_name': remark or nickname,
+                'status': row.get('status'),
+                'created_at': _iso(row['created_at']),
+                'group_id': member_group_id,
+                'group_name': row.get('group_name'),
+                'is_group_admin': bool(row.get('is_group_admin')),
+                'is_global_admin': is_global_admin,
+                # 当前算力余额；没有算力记录的用户按 0 处理
+                'computing_power': int(row.get('computing_power') or 0),
+                # 所在分组就是管理范围的根时，分组管理员不能任命 / 移除它的管理员
+                'can_manage_admins': _can_manage_admins(scope_root, member_group_id) and not is_global_admin,
+            })
+        return {
+            "code": 0,
+            "data": {
+                'scope_group_id': scope_root,
+                'my_power': int(my_power.computing_power or 0) if my_power else 0,
+                'total': result['total'],
+                'page': result['page'],
+                'page_size': result['page_size'],
+                'members': members,
+            }
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to list members in admin scope: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+def _power_transfer_display(user_id: int, nickname: Optional[str], remark: Optional[str]) -> str:
+    """流水备注里对用户的称呼：备注优先、其次昵称、最后「用户{id}」（与成员列表的 display_name 一致）"""
+    return (remark or '').strip() or (nickname or '').strip() or f'用户{user_id}'
+
+
+class GroupAdminPowerTransferRequest(BaseModel):
+    amount: int
+    # 前端每次打开分配弹窗生成一次，失败重试沿用：同一请求号只会到账一次
+    request_id: str
+    note: Optional[str] = None
+
+
+@router.post("/members/{user_id}/power-transfer")
+async def admin_transfer_power_to_member(
+    user_id: int = Path(...),
+    request: GroupAdminPowerTransferRequest = None,
+    auth_token: str = Header(None, alias="Authorization")
+):
+    """
+    把调用者自己账户里的算力分给管理范围内的成员（分组管理员「用户管理 → 成员」页签）。
+
+    1:1 实时到账：调用者扣多少、成员加多少，不凭空发放，到账后不可撤回。
+    同一 request_id 重复提交返回 409（幂等）；余额不足返回 400 且不写任何数据。
+    分组管理员只能分给所在分组及其全部后代分组的成员；全局管理员的范围是全部用户
+    （界面未使用，全局管理员的「调整算力」仍是原接口）。
+    """
+    admin, scope_root = await require_group_admin(auth_token)
+
+    if request is None:
+        raise HTTPException(status_code=400, detail="缺少请求体")
+    amount = request.amount
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="分配数量必须为正整数")
+    if user_id == admin.id:
+        raise HTTPException(status_code=400, detail="不能给自己分配算力")
+    request_id = request.request_id or ''
+    if not re.fullmatch(GROUP_ADMIN_TRANSFER_REQUEST_ID_PATTERN, request_id):
+        raise HTTPException(status_code=400, detail="无效的请求号")
+    note = (request.note or '').strip()
+    if len(note) > GROUP_ADMIN_TRANSFER_NOTE_MAX_LEN:
+        raise HTTPException(
+            status_code=400, detail=f"备注不能超过 {GROUP_ADMIN_TRANSFER_NOTE_MAX_LEN} 个字符"
+        )
+
+    try:
+        index = await _load_group_index()
+        target = await asyncio.to_thread(UsersModel.get_by_id, user_id)
+        target_group = getattr(target, 'group_id', None) if target else None
+        # 范围外的用户按「不存在」处理，避免借接口探测其他分组的人
+        if not target or not (scope_root is None or in_subtree(index, scope_root, target_group)):
+            raise HTTPException(status_code=404, detail="成员不存在或不在管理范围内")
+
+        target_name = _power_transfer_display(user_id, target.nickname, target.remark)
+        admin_name = _power_transfer_display(admin.id, admin.nickname, getattr(admin, 'remark', ''))
+        target_group_name = index.by_id[target_group]['name'] if target_group in index.by_id else ''
+        # 给接收方的备注写明来自谁：分组管理员带所在分组；全局管理员没有所在分组
+        if scope_root in index.by_id:
+            to_note = f"来自分组管理员 {admin_name}（UID {admin.id}，分组「{index.by_id[scope_root]['name']}」）"
+        elif scope_root is None:
+            to_note = f"来自管理员 {admin_name}（UID {admin.id}）"
+        else:
+            to_note = f"来自分组管理员 {admin_name}（UID {admin.id}）"
+        result = await asyncio.to_thread(
+            ComputingPowerModel.transfer_between_users,
+            from_user_id=admin.id,
+            to_user_id=user_id,
+            amount=amount,
+            transaction_id=f"{GROUP_ADMIN_TRANSFER_TXN_PREFIX}_{request_id}",
+            message=GROUP_ADMIN_TRANSFER_LOG_MESSAGE,
+            from_note=(
+                f"分给 {target_name}（UID {user_id}，分组「{target_group_name}」）"
+                + (f"｜{note}" if note else "")
+            )[:COMPUTING_POWER_LOG_NOTE_MAX_LEN],
+            to_note=to_note[:COMPUTING_POWER_LOG_NOTE_MAX_LEN],
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to transfer power: admin={admin.id} -> user={user_id} amount={amount}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+    if result.get('already_processed'):
+        raise HTTPException(status_code=409, detail=result.get('message') or "该分配已处理")
+    if not result.get('success'):
+        raise HTTPException(status_code=400, detail=result.get('message') or "算力分配失败")
+
+    logger.info(
+        f"[GroupAdmin] 算力分配: scope={scope_root} admin={admin.id} -> user={user_id} "
+        f"amount={amount} request_id={request_id}"
+    )
+    return {"code": 0, "message": "算力分配成功", "data": result.get('data', {})}
 
 
 # ============ 报表：月度分组算力消耗汇总 + 组内用户下钻 ============
@@ -2854,7 +3416,7 @@ async def admin_get_implementation_configs(
                 impl_data = {
                     'name': impl_name,
                     'display_name': display_name if impl_config.site_number is not None else (db_config.get('display_name') if db_config else None) or display_name,  # 聚合站点始终使用系统配置名称，其他实现方优先使用数据库值
-                    'enabled': bool(db_config.get('enabled')) if db_config and db_config.get('enabled') is not None else impl_config.enabled,
+                    'enabled': impl_config.resolve_enabled(db_config.get('enabled') if db_config else None),  # 与运行时 is_enabled 同口径：代码级硬禁用优先
                     'sort_order': db_config.get('sort_order') if db_config else impl_config.sort_order,  # 优先使用数据库排序，否则使用配置文件默认值
                     'driver_key': db_config.get('driver_key') if db_config else impl_config.driver_class,  # 使用 driver_key 字段
                     # 优先使用任务配置中的 computing_power，其次使用实现方的默认算力

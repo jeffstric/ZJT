@@ -27,4 +27,6 @@ class ReferenceImagesConstants:
         SCENE_TOPVIEW_SOURCE,
         # 场景顶视图：字面量以 StoryboardAutoGenerateConstants 为准，这里只做聚合
         StoryboardAutoGenerateConstants.SCENE_PHOTO_TOPVIEW_SOURCE,
+        # 场景宽幅环境图：同为运行时生成、DB 所有的系统条目
+        StoryboardAutoGenerateConstants.SCENE_WIDE_SOURCE,
     })

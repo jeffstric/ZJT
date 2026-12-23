@@ -1,346 +1,298 @@
 /**
- * 场景 3D 空间编辑器会话隔离测试（SESSION epoch）：
- * 「生成 A → 关闭 → 打开 B → A 的响应晚到」时，旧会话回调不得写 B 的
- * 代码框 / savedCode / 诊断 / 状态行 / root / RAF / busy / generating；
- * 缓存失效与 location-world-changed 通知显式携带请求捕获的 A locationId /
- * worldCode 照发（生成中允许关闭，服务端已落库），但不触碰 B 的 UI。
+ * 场景 3D 空间面板（编辑器宿主，§30 彻底替换）会话隔离测试（SESSION epoch）：
+ * 「打开 A → 关闭 → 打开 B → A 的空间 GET 晚到」时，旧会话不得写 B 的
+ * iframe src / 状态浮层 / 资产；iframe postMessage 握手（ready → 鉴权+锚点，
+ * saved → 资产更新 + 缓存失效 + location-world-changed）按当前 locationId
+ * 过滤——旧场景晚到的 saved 消息不得广播；关闭后 iframe 复位 about:blank。
  *
- * 全部用 deferred Promise 精确控制响应顺序：
- * - A/B 空间 GET 乱序（B 先到，A 晚到不覆盖）；
- * - ensureEngine（loadThree）晚到：旧会话不得启动 RAF、不得发 GET；
- * - A 生成晚到：不写 B UI，缓存失效/事件携带 A 的 id 与代码；
- * - A/B 生成 finally 交错：A 的 finally 不得解 B 的 generating 锁；
- * - A 生成失败晚到：不得回写 B 的代码框与状态行；
- * - B 保存仍提交 B 的代码（PUT 用捕获的 locationId）。
+ * invalidateCaches 的动态 import 用 vi.mock 替换（不引入 three.js 依赖）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('/js/storyboard/spatial_3d_preview.js', () => ({
+    invalidateSpatialPreviewCache: vi.fn(),
+    invalidateWorldReplayCache: vi.fn(),
+}));
+vi.mock('/js/storyboard/three_topview_capture.js', () => ({
+    resetTopViewCache: vi.fn(),
+}));
+
 // 副作用加载 IIFE：挂 window.openLocationWorldEditor / closeLocationWorldEditor
 import '../js/storyboard/location_world_editor.js';
 
-const mocks = vi.hoisted(() => {
-    const makeRoot = () => ({ traverse() {}, add() {}, remove() {} });
-    class FakeRenderer { setClearColor() {} setSize() {} render() {} }
-    class FakeScene { add() {} remove() {} updateMatrixWorld() {} }
-    class FakeLight { constructor() { this.position = { set() {} }; } }
-    class FakeCamera {
-        constructor() { this.position = { set() {} }; this.aspect = 1; }
-        lookAt() {}
-        updateProjectionMatrix() {}
-    }
-    class FakeRaycaster { setFromCamera() {} intersectObjects() { return []; } }
-    const fakeTHREE = {
-        WebGLRenderer: FakeRenderer,
-        Scene: FakeScene,
-        AmbientLight: FakeLight,
-        DirectionalLight: FakeLight,
-        PerspectiveCamera: FakeCamera,
-        Raycaster: FakeRaycaster,
-    };
-    return {
-        fakeTHREE,
-        makeRoot,
-        loadThreeMock: vi.fn(),
-        replayWorldCodeMock: vi.fn(),
-        makeAnchorGizmoMock: vi.fn(),
-        invalidateSpatialPreviewCacheMock: vi.fn(),
-        invalidateWorldReplayCacheMock: vi.fn(),
-        resetTopViewCacheMock: vi.fn(),
-    };
-});
+const ANCHORS = {
+    default: { eye: { x: 0.5, y: 1.6, z: -2.5 }, target: { x: 0, y: 1.4, z: 0 }, fov: 45 },
+    opposite: null,
+};
 
-// 编辑器内的动态 import（部署根路径，vitest.config.js 别名到 web/js/）
-vi.mock('/js/storyboard/spatial_3d_preview.js', () => ({
-    loadThree: mocks.loadThreeMock,
-    replayWorldCode: mocks.replayWorldCodeMock,
-    makeAnchorGizmo: mocks.makeAnchorGizmoMock,
-    invalidateSpatialPreviewCache: mocks.invalidateSpatialPreviewCacheMock,
-    invalidateWorldReplayCache: mocks.invalidateWorldReplayCacheMock,
-}));
-vi.mock('/js/storyboard/three_topview_capture.js', () => ({
-    resetTopViewCache: mocks.resetTopViewCacheMock,
-}));
+const GLB_A = '/upload/scene/glb/a.glb';
+const GLB_B = '/upload/scene/glb/b.glb';
 
-const CODE_A = "startScene('场景A');\nmakeStage('地面A', 4, 4, 0, 0);";
-const CODE_B = "startScene('场景B');\nmakeStage('地面B', 6, 6, 0, 0);";
-const CODE_A_GEN = "startScene('场景A生成');\nmakeStage('地面AG', 5, 5, 0, 0);";
-const CODE_B_GEN = "startScene('场景B生成');\nmakeStage('地面BG', 7, 7, 0, 0);";
-
-function deferred() {
-    let resolve;
-    let reject;
-    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
-    return { promise, resolve, reject };
+function jsonResponse(payload) {
+    return { ok: true, status: 200, json: async () => payload };
 }
 
-function jsonResponse(body, status = 200) {
-    return { ok: status >= 200 && status < 300, status, json: async () => body };
+/** 以「来自 iframe」的名义派发 message 事件（origin/source 手工定义）。 */
+function postFromFrame(data) {
+    const frame = document.getElementById('lwe-frame');
+    expect(frame).toBeTruthy();
+    const event = new Event('message');
+    Object.defineProperty(event, 'origin', { value: window.location.origin });
+    Object.defineProperty(event, 'source', { value: frame.contentWindow });
+    Object.defineProperty(event, 'data', { value: data });
+    window.dispatchEvent(event);
 }
 
-function spatialBody(code, referenceImage) {
-    return {
-        three_scene_code: code,
-        three_scene_code_initial: code,
-        diagnostics: [],
-        reference_image: referenceImage,
-    };
-}
-
-function generateBody(code) {
-    return {
-        code: 0,
-        data: { three_scene_code: code, three_scene_code_initial: code },
-        world_warnings: [],
-        generated: { model: { name: 'vl-model' }, stage_count: 2 },
-    };
-}
-
-/** fetch 路由：按 method+locationId 挂 deferred，测试侧精确控制响应顺序。 */
-function setupFetchRouter() {
-    const pending = new Map();
-    const gateOf = (kind, id) => {
-        const key = `${kind}:${id}`;
-        if (!pending.has(key)) pending.set(key, deferred());
-        return pending.get(key);
-    };
-    const fetchMock = vi.fn((url, init = {}) => {
-        const method = String(init.method || 'GET').toUpperCase();
-        const text = String(url);
-        // 能力位探测（商业门控）：生成流程前置调用，恒返回可用。
-        if (text.includes('/api/edition')) {
-            return Promise.resolve({ ok: true, json: async () => ({ data: {
-                mode: 'enterprise', storyboard_spatial_generation: true } }) });
-        }
-        let match = text.match(/^\/api\/locations\/(\d+)\/spatial\/generate$/);
-        if (match) return gateOf('POST', match[1]).promise;
-        match = text.match(/^\/api\/locations\/(\d+)\/spatial$/);
-        if (match) return gateOf(method === 'DELETE' ? 'DELETE' : 'GET', match[1]).promise;
-        match = text.match(/^\/api\/locations\/(\d+)$/);
-        if (match) return gateOf('PUT', match[1]).promise;
-        return Promise.reject(new Error(`unexpected fetch: ${method} ${text}`));
-    });
-    const called = (fragment) => fetchMock.mock.calls.some((call) => String(call[0]).includes(fragment));
-    return { fetchMock, gate: gateOf, called };
-}
-
-const codeBox = () => document.getElementById('lwe-code');
-const statusBox = () => document.getElementById('lwe-status');
-const generateBtn = () => document.getElementById('lwe-generate-btn');
-const saveBtn = () => document.getElementById('lwe-save-btn');
-
-/** flush 微任务链（stale 失败等无可观察事件的路径用） */
-async function flushMicrotasks(times = 30) {
-    for (let i = 0; i < times; i += 1) await Promise.resolve();
-}
-
-let worldChangedEvents = [];
-let worldChangedListener = null;
-let rafMock = null;
-
-function openEditor(locationId, extra = {}) {
-    return window.openLocationWorldEditor({
-        locationId,
-        locationName: `场景${locationId}`,
-        authToken: 'tok',
-        userId: 'user-1',
-        ...extra,
-    });
-}
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
-    mocks.loadThreeMock.mockReset().mockResolvedValue(mocks.fakeTHREE);
-    mocks.replayWorldCodeMock.mockReset()
-        .mockImplementation(() => ({ ctx: { anchors: {}, root: mocks.makeRoot(), replayErrors: [] } }));
-    mocks.makeAnchorGizmoMock.mockReset().mockReturnValue(null);
-    mocks.invalidateSpatialPreviewCacheMock.mockReset();
-    mocks.invalidateWorldReplayCacheMock.mockReset();
-    mocks.resetTopViewCacheMock.mockReset();
-    rafMock = vi.fn(() => 1);
-    vi.stubGlobal('requestAnimationFrame', rafMock);
-    vi.stubGlobal('cancelAnimationFrame', vi.fn());
-    worldChangedEvents = [];
-    worldChangedListener = (event) => worldChangedEvents.push(event.detail);
-    document.addEventListener('location-world-changed', worldChangedListener);
+    vi.restoreAllMocks();
+    document.body.innerHTML = '';
 });
 
 afterEach(() => {
-    document.removeEventListener('location-world-changed', worldChangedListener);
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
 });
 
-describe('location world editor session epoch（A/B 会话隔离）', () => {
-    it('A/B 空间 GET 乱序：B 先回来后 A 晚到不得覆盖 B 的代码框与状态', async () => {
-        const router = setupFetchRouter();
-        vi.stubGlobal('fetch', router.fetchMock);
-
-        const openA = openEditor(1);
-        await vi.waitFor(() => expect(router.called('/api/locations/1/spatial')).toBe(true));
-        window.closeLocationWorldEditor();
-        const openB = openEditor(2);
-        await vi.waitFor(() => expect(router.called('/api/locations/2/spatial')).toBe(true));
-
-        // B 的 GET 先回来：正常回填
-        router.gate('GET', 2).resolve(jsonResponse(spatialBody(CODE_B, '/u/b.png')));
-        await openB;
-        expect(codeBox().value).toBe(CODE_B);
-
-        // A 的 GET 晚到：不得写 B 的代码框 / 状态行
-        router.gate('GET', 1).resolve(jsonResponse(spatialBody(CODE_A, '/u/a.png')));
-        await openA;
-        expect(codeBox().value).toBe(CODE_B);
-        expect(statusBox().textContent).not.toContain('场景A');
-        expect(statusBox().textContent).not.toContain('失败');
-    });
-
-    it('ensureEngine 晚到：旧会话不得启动 RAF，也不得再发空间 GET', async () => {
-        const router = setupFetchRouter();
-        vi.stubGlobal('fetch', router.fetchMock);
-        const engineA = deferred();
-        mocks.loadThreeMock.mockImplementationOnce(() => engineA.promise);
-
-        const openA = openEditor(1);
-        // 先让 A 确定地挂在 loadThree 上（并发动态 import 的解析顺序不保证
-        // FIFO，不 flush 的话 once 实现可能被 B 的消费掉）
-        await flushMicrotasks();
-        expect(mocks.loadThreeMock).toHaveBeenCalledTimes(1);
-        // A 卡在 ensureEngine；此时关闭并打开 B（第二次 loadThree 走默认立即解析）
-        window.closeLocationWorldEditor();
-        const openB = openEditor(2);
-        router.gate('GET', 2).resolve(jsonResponse(spatialBody(CODE_B, '')));
-        await openB;
-        expect(rafMock).toHaveBeenCalledTimes(1); // 只有 B 启动了渲染循环
-        expect(router.called('/api/locations/1/')).toBe(false);
-
-        // A 的引擎晚到：不得再启动 RAF，也不得发 A 的 GET
-        engineA.resolve(mocks.fakeTHREE);
-        await openA;
-        expect(rafMock).toHaveBeenCalledTimes(1);
-        expect(router.called('/api/locations/1/')).toBe(false);
-        expect(codeBox().value).toBe(CODE_B);
-    });
-
-    it('A 生成晚到：不写 B 的 UI，缓存失效与 location-world-changed 携带 A 的 id/代码', async () => {
-        const router = setupFetchRouter();
-        vi.stubGlobal('fetch', router.fetchMock);
-
-        // A：空世界 + 有默认图 → 点「生成 3D 空间」
-        router.gate('GET', 1).resolve(jsonResponse(spatialBody('', '/u/a.png')));
-        await openEditor(1);
-        generateBtn().click();
-        await vi.waitFor(() => expect(router.called('/api/locations/1/spatial/generate')).toBe(true));
-
-        // 生成中允许关闭；打开 B（已有世界）
-        window.closeLocationWorldEditor();
-        router.gate('GET', 2).resolve(jsonResponse(spatialBody(CODE_B, '/u/b.png')));
-        await openEditor(2);
-        expect(codeBox().value).toBe(CODE_B);
-
-        // A 的生成晚到完成
-        router.gate('POST', 1).resolve(jsonResponse(generateBody(CODE_A_GEN)));
-        await vi.waitFor(() => {
-            expect(worldChangedEvents.some((e) => e.action === 'generated')).toBe(true);
-        });
-
-        // 缓存失效与通知显式携带捕获的 A locationId / worldCode
-        expect(mocks.invalidateWorldReplayCacheMock).toHaveBeenCalledWith(1);
-        const event = worldChangedEvents.find((e) => e.action === 'generated');
-        expect(event.locationId).toBe(1);
-        expect(event.hasWorld).toBe(true);
-        expect(event.worldCode).toBe(CODE_A_GEN);
-
-        // B 的 UI 未被 A 触碰：代码框仍是 B，状态行没有 A 的生成成功文案，B 不 busy
-        expect(codeBox().value).toBe(CODE_B);
-        expect(statusBox().textContent).not.toContain('已根据默认图生成');
-        expect(saveBtn().disabled).toBe(false);
-    });
-
-    it('A/B 生成 finally 交错：A 晚到的 finally 不得解 B 的 generating 锁', async () => {
-        const router = setupFetchRouter();
-        vi.stubGlobal('fetch', router.fetchMock);
-
-        // A 空世界有默认图 → 生成（POST A 挂起）
-        router.gate('GET', 1).resolve(jsonResponse(spatialBody('', '/u/a.png')));
-        await openEditor(1);
-        generateBtn().click();
-        await vi.waitFor(() => expect(router.called('/api/locations/1/spatial/generate')).toBe(true));
-
-        // B 空世界有默认图 → 生成（POST B 挂起）
-        window.closeLocationWorldEditor();
-        router.gate('GET', 2).resolve(jsonResponse(spatialBody('', '/u/b.png')));
-        await openEditor(2);
-        generateBtn().click();
-        await vi.waitFor(() => expect(router.called('/api/locations/2/spatial/generate')).toBe(true));
-        expect(generateBtn().textContent).toContain('生成中');
-
-        // A 的生成晚到完成：B 仍在生成中，按钮不得被 A 的 finally 解锁
-        router.gate('POST', 1).resolve(jsonResponse(generateBody(CODE_A_GEN)));
-        await vi.waitFor(() => {
-            expect(worldChangedEvents.some((e) => e.action === 'generated' && e.locationId === 1)).toBe(true);
-        });
-        expect(generateBtn().textContent).toContain('生成中');
-        expect(generateBtn().disabled).toBe(true);
-        expect(codeBox().value).toBe(''); // A 的世界没有写进 B 的代码框
-
-        // B 完成：正常回填并恢复按钮
-        router.gate('POST', 2).resolve(jsonResponse(generateBody(CODE_B_GEN)));
-        await vi.waitFor(() => expect(codeBox().value).toBe(CODE_B_GEN));
-        expect(generateBtn().textContent).toContain('重新生成');
-        expect(generateBtn().disabled).toBe(false);
-    });
-
-    it('A 生成失败晚到：不得回写 B 的代码框（含未保存修改）与状态行', async () => {
-        const router = setupFetchRouter();
-        vi.stubGlobal('fetch', router.fetchMock);
-
-        router.gate('GET', 1).resolve(jsonResponse(spatialBody('', '/u/a.png')));
-        await openEditor(1);
-        generateBtn().click();
-        await vi.waitFor(() => expect(router.called('/api/locations/1/spatial/generate')).toBe(true));
-
-        // B：有世界，且用户在代码框里有未保存修改
-        window.closeLocationWorldEditor();
-        router.gate('GET', 2).resolve(jsonResponse(spatialBody(CODE_B, '/u/b.png')));
-        await openEditor(2);
-        const edited = `${CODE_B}\nmakeProp('水杯B', 0.1, 0.5, {hold: false});`;
-        codeBox().value = edited;
-        codeBox().dispatchEvent(new Event('input', { bubbles: true }));
-
-        // A 的生成晚到失败：不得把代码框回写成 savedCode，不得写失败状态
-        router.gate('POST', 1).reject(new Error('network down'));
-        await flushMicrotasks();
-        expect(codeBox().value).toBe(edited);
-        expect(statusBox().textContent).not.toContain('生成失败');
-        expect(worldChangedEvents.some((e) => e.locationId === 1)).toBe(false);
-        // B 的会话状态未被 A 的 finally 触碰：保存仍可用
-        expect(saveBtn().disabled).toBe(false);
-    });
-
-    it('B 保存仍提交 B 的代码：PUT 用捕获的 locationId，响应回填 B 的编辑器', async () => {
-        const router = setupFetchRouter();
-        vi.stubGlobal('fetch', router.fetchMock);
-
-        router.gate('GET', 2).resolve(jsonResponse(spatialBody(CODE_B, '/u/b.png')));
-        await openEditor(2);
-        const edited = `${CODE_B}\nmakeProp('台灯B', 0.2, 0.6, {hold: false});`;
-        codeBox().value = edited;
-        codeBox().dispatchEvent(new Event('input', { bubbles: true }));
-
-        saveBtn().click();
-        await vi.waitFor(() => expect(router.called('/api/locations/2')).toBe(true));
-        const putCall = router.fetchMock.mock.calls.find((call) => call[1] && call[1].method === 'PUT');
-        expect(putCall[0]).toBe('/api/locations/2');
-        expect(putCall[1].body.get('three_scene_code')).toBe(edited);
-
-        router.gate('PUT', 2).resolve(jsonResponse({
-            code: 0,
-            data: { three_scene_code: edited, three_scene_code_initial: CODE_B },
-            world_warnings: [],
+describe('打开面板：GET /spatial → iframe 装载编辑器', () => {
+    it('glb_url / anchors 落会话，iframe src 带 location_id/name/glb', async () => {
+        const fetchSpy = vi.fn().mockResolvedValue(jsonResponse({
+            glb_url: GLB_A,
+            anchors: ANCHORS,
         }));
-        await vi.waitFor(() => expect(statusBox().textContent).toContain('已保存'));
-        expect(codeBox().value).toBe(edited);
-        const event = worldChangedEvents.find((e) => e.action === 'saved');
-        expect(event.locationId).toBe(2);
-        expect(event.worldCode).toBe(edited);
-        expect(mocks.invalidateWorldReplayCacheMock).toHaveBeenCalledWith(2);
+        vi.stubGlobal('fetch', fetchSpy);
+        await window.openLocationWorldEditor({
+            locationId: 5,
+            locationName: '门厅',
+            authToken: 'tok-1',
+            userId: 1,
+        });
+        expect(fetchSpy).toHaveBeenCalledWith(
+            '/api/locations/5/spatial',
+            expect.objectContaining({
+                headers: expect.objectContaining({
+                    Authorization: 'Bearer tok-1',
+                    'X-User-Id': '1',
+                }),
+            }),
+        );
+        const frame = document.getElementById('lwe-frame');
+        expect(frame.src).toContain('location_id=5');
+        expect(frame.src).toContain('name=' + encodeURIComponent('门厅'));
+        expect(frame.src).toContain('glb=' + encodeURIComponent(GLB_A));
+    });
+
+    it('未入库（locationId 缺失/为 0）不发起请求，显示错误浮层', async () => {
+        const fetchSpy = vi.fn();
+        vi.stubGlobal('fetch', fetchSpy);
+        await window.openLocationWorldEditor({ locationId: '0', userId: 1 });
+        expect(fetchSpy).not.toHaveBeenCalled();
+        const state = document.getElementById('lwe-state');
+        expect(state.hidden).toBe(false);
+        expect(state.className).toContain('is-error');
+    });
+
+    it('GET 失败 → 错误浮层 + 状态行，不装 iframe', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+            ok: false,
+            status: 500,
+            json: async () => ({ code: -1, message: 'boom' }),
+        }));
+        await window.openLocationWorldEditor({ locationId: 6, userId: 1 });
+        const state = document.getElementById('lwe-state');
+        expect(state.hidden).toBe(false);
+        expect(document.getElementById('lwe-state-desc').textContent).toBe('boom');
+        expect(document.getElementById('lwe-frame').src).toBe('about:blank');
+    });
+});
+
+describe('iframe 握手：ready → 鉴权+锚点；saved → 广播', () => {
+    it('saved 消息更新资产并广播 location-world-changed（携带 GLB/锚点）', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+            glb_url: '',
+            anchors: null,
+        })));
+        await window.openLocationWorldEditor({ locationId: 7, userId: 1 });
+        const events = [];
+        const listener = (event) => events.push(event.detail);
+        document.addEventListener('location-world-changed', listener);
+        try {
+            postFromFrame({
+                type: 'zjt-editor-saved',
+                location_id: '7',
+                glbUrl: GLB_A,
+                anchors: ANCHORS,
+            });
+            await flush();
+            expect(events.length).toBe(1);
+            expect(events[0]).toMatchObject({
+                locationId: '7',
+                action: 'saved',
+                hasScene: true,
+                glbUrl: GLB_A,
+            });
+            expect(events[0].anchors.default.eye.x).toBe(0.5);
+            expect(document.getElementById('lwe-status').textContent).toContain('已保存');
+        } finally {
+            document.removeEventListener('location-world-changed', listener);
+        }
+    });
+
+    it('旧场景晚到的 saved（location_id 不匹配）不广播', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ glb_url: GLB_B })));
+        await window.openLocationWorldEditor({ locationId: 8, userId: 1 });
+        const events = [];
+        const listener = (event) => events.push(event.detail);
+        document.addEventListener('location-world-changed', listener);
+        try {
+            postFromFrame({ type: 'zjt-editor-saved', location_id: '99', glbUrl: GLB_A });
+            await flush();
+            expect(events).toEqual([]);
+        } finally {
+            document.removeEventListener('location-world-changed', listener);
+        }
+    });
+});
+
+describe('会话隔离：打开 A → 关闭 → 打开 B → A 响应晚到', () => {
+    it('A 的 GET 结果不得覆盖 B 的 iframe src / 资产', async () => {
+        let resolveA;
+        vi.stubGlobal('fetch', vi.fn((url) => {
+            if (String(url).includes('/locations/1/spatial')) {
+                return new Promise((resolve) => { resolveA = resolve; });
+            }
+            return Promise.resolve(jsonResponse({ glb_url: GLB_B, anchors: null }));
+        }));
+        const promiseA = window.openLocationWorldEditor({ locationId: 1, userId: 1 });
+        window.closeLocationWorldEditor();
+        const promiseB = window.openLocationWorldEditor({ locationId: 2, userId: 1 });
+        await promiseB;
+        // A 晚到：会话已换 B（epoch 不同），响应被丢弃
+        resolveA(jsonResponse({ glb_url: GLB_A, anchors: ANCHORS }));
+        await promiseA;
+        const frame = document.getElementById('lwe-frame');
+        expect(frame.src).toContain('location_id=2');
+        expect(frame.src).toContain('glb=' + encodeURIComponent(GLB_B));
+        expect(frame.src).not.toContain('a.glb');
+    });
+
+    it('关闭后 iframe 复位 about:blank，且不再响应握手消息', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ glb_url: GLB_A })));
+        await window.openLocationWorldEditor({ locationId: 3, userId: 1 });
+        window.closeLocationWorldEditor();
+        const frame = document.getElementById('lwe-frame');
+        expect(frame.src).toBe('about:blank');
+        const events = [];
+        const listener = (event) => events.push(event.detail);
+        document.addEventListener('location-world-changed', listener);
+        try {
+            postFromFrame({ type: 'zjt-editor-saved', location_id: '3', glbUrl: GLB_A });
+            await flush();
+            // 监听器已解绑：无任何广播
+            expect(events).toEqual([]);
+        } finally {
+            document.removeEventListener('location-world-changed', listener);
+        }
+    });
+});
+
+describe('关闭前未保存提醒（保存 / 不保存 / 取消）', () => {
+    const openPanel = async (locationId) => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+            glb_url: GLB_A,
+            anchors: null,
+        })));
+        await window.openLocationWorldEditor({ locationId, userId: 1 });
+        const frame = document.getElementById('lwe-frame');
+        // 立即在当前 contentWindow 上打桩：宿主 postToFrame 用的就是它
+        return { frame, post: vi.spyOn(frame.contentWindow, 'postMessage') };
+    };
+    const clickClose = () => document.getElementById('lwe-close-btn').click();
+    const confirmBox = () => document.getElementById('lwe-confirm');
+    const isOpen = () => document
+        .getElementById('location-world-editor-modal').classList.contains('show');
+    const reply = async (locationId, data) => {
+        postFromFrame({ location_id: String(locationId), ...data });
+        await flush();
+    };
+    const askDirty = async (locationId, dirty, canSave = true) => {
+        clickClose();
+        await flush();
+        await reply(locationId, { type: 'zjt-editor-dirty-state', dirty, canSave });
+    };
+
+    it('无未保存改动 → 直接关闭，不弹确认框', async () => {
+        const { frame, post } = await openPanel(21);
+        clickClose();
+        await flush();
+        expect(post).toHaveBeenCalledWith(
+            { type: 'zjt-editor-query-dirty' }, window.location.origin);
+        await reply(21, { type: 'zjt-editor-dirty-state', dirty: false, canSave: true });
+        expect(confirmBox().hidden).toBe(true);
+        expect(isOpen()).toBe(false);
+        expect(frame.src).toBe('about:blank');
+    });
+
+    it('有未保存改动 → 弹确认框；取消则弹窗保持打开', async () => {
+        await openPanel(22);
+        await askDirty(22, true);
+        expect(confirmBox().hidden).toBe(false);
+        document.getElementById('lwe-confirm-cancel').click();
+        await flush();
+        expect(confirmBox().hidden).toBe(true);
+        expect(isOpen()).toBe(true);
+    });
+
+    it('有未保存改动 → 「不保存」直接关闭', async () => {
+        await openPanel(23);
+        await askDirty(23, true);
+        document.getElementById('lwe-confirm-discard').click();
+        await flush();
+        expect(isOpen()).toBe(false);
+    });
+
+    it('有未保存改动 → 「保存」等 saved 回执才关闭', async () => {
+        const { post } = await openPanel(24);
+        await askDirty(24, true);
+        document.getElementById('lwe-confirm-save').click();
+        await flush();
+        expect(post).toHaveBeenCalledWith(
+            { type: 'zjt-editor-save-request' }, window.location.origin);
+        expect(isOpen()).toBe(true);   // 还没收到回执：不能关
+        await reply(24, {
+            type: 'zjt-editor-saved',
+            glbUrl: GLB_A,
+            anchors: ANCHORS,
+        });
+        expect(isOpen()).toBe(false);
+    });
+
+    it('「保存」但编辑器回报 save-failed → 保持打开并提示原因', async () => {
+        await openPanel(25);
+        await askDirty(25, true);
+        document.getElementById('lwe-confirm-save').click();
+        await flush();
+        await reply(25, { type: 'zjt-editor-save-failed', reason: '场景是空的' });
+        expect(isOpen()).toBe(true);
+        expect(document.getElementById('lwe-status').textContent).toContain('场景是空的');
+    });
+
+    it('确认框打开时 Esc = 取消确认，弹窗保持打开', async () => {
+        await openPanel(26);
+        await askDirty(26, true);
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        await flush();
+        expect(confirmBox().hidden).toBe(true);
+        expect(isOpen()).toBe(true);
+    });
+
+    it('编辑器没回查询但曾上报 dirty → 仍弹确认框（不静默丢改动）', async () => {
+        await openPanel(27);
+        await reply(27, { type: 'zjt-editor-dirty', dirty: true });
+        clickClose();
+        await new Promise((resolve) => setTimeout(resolve, 1000));   // 越过 800ms 查询超时
+        expect(confirmBox().hidden).toBe(false);
+        expect(isOpen()).toBe(true);
     });
 });

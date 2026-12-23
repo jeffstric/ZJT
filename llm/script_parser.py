@@ -13,9 +13,11 @@ from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple
 from config.three_scene_constants import (
     ThreeCodeDiagConstants,
+    ThreeCodeGateConstants,
     ThreeSceneEntranceConstants,
 )
 from config.constant import (
+    ScriptDurationRateConstants,
     ScriptParserConstants,
     ScriptSplitConstants,
     SpatialPromptConstants,
@@ -27,7 +29,15 @@ from services.storyboard_spatial.scene_ref_images import (
     load_scene_ref_images,
     scene_ref_message_content,
 )
+from services.storyboard_spatial.glb_object_anchor import build_glb_anchor_clause
 from services.storyboard_spatial.three_code import strip_json_code_fence
+from services.storyboard_spatial.three_code_gate import (
+    missing_three_code_assets,
+    provider_asset,
+    spatial_3d_async_enabled,
+    spatial_prompt_mode,
+    three_code_gate,
+)
 from utils import script_duration as _script_duration
 
 logger = logging.getLogger(__name__)
@@ -505,86 +515,56 @@ def _should_repair_spatial_layout(
 def _spatial_prompt_asset(name: str):
     """商业拆分提示词资产（已迁 enterprise 包）经 Provider 白名单读取。
 
-    调用点全部位于 _three_code_requested（含能力判定）为真的分支内，
-    Provider 必然已注册且授权放行。老商业包可能缺少后加的资产（如
+    实现同源：three_code_gate.provider_asset（取不到返回 None，这里归一成
+    空串）。老商业包可能缺少后加的资产（如
     THREE_SCENE_AXIS_REQUIREMENTS，AttributeError）、缺实现模块
     （ImportError）或许可证在能力判定后瞬间失效（LicenseAccessDenied）
     ——统一按「取不到就不注入」处理，不能让整个拆分因附加条款缺失崩掉
     （真机事故模式：老投递包缺模块导致接口 500）。"""
-    from services.storyboard_spatial.provider import get_spatial_provider
+    return provider_asset(name) or ""
 
-    provider = get_spatial_provider()
-    if provider is None:
-        return ""
-    try:
-        return getattr(provider, name)
-    except Exception:
-        logger.warning("商业提示词资产不可用，跳过注入：%s", name, exc_info=True)
-        return ""
+
+def _call_spatial_asset(name: str, *args):
+    """取商业资产并调用；资产缺失或不可调用时返回 None（不注入、不崩）。
+
+    2026-12-22 修复：此前多处直接 ``_spatial_prompt_asset(name)(...)``，而
+    ``_spatial_prompt_asset`` 取不到时返回空串，``""(...)`` 抛
+    TypeError: 'str' object is not callable，整个段解析 500——与「取不到就
+    不注入」的承诺直接矛盾。资产自身的调用异常仍然照常抛出，不静默吞掉。
+    """
+    asset = _spatial_prompt_asset(name)
+    if not callable(asset):
+        return None
+    return asset(*args)
 
 
 def _three_code_requested(segment_context: Optional[Dict[str, Any]]) -> bool:
-    """本次调用是否要求 LLM 每镜输出 three_scene_code。
+    """本次调用是否要求 LLM 每镜输出 three_scene_code（兼容布尔口径）。
 
-    three.js 代码条款注入、场景参考图附加、缺代码诊断日志三处共用同一判定，
-    保证日志口径与提示词实际注入条件不会漂移。
-
-    3D 生成提示词（代码条款/同框约束/锁定道具清单等）属商业实现：当前进程
-    未注册商业 Provider（社区版/旧商业包/注册失败）或许可证失效时恒为
-    False——拆分照常完成但不输出 three_scene_code，也不触发修复链
-    （is_available 与 /api/edition 能力位同源；2026-12-09 审查修复：
-    此前只判注册不判授权，许可证过期会让段级提示词组装在商业资产读取处
-    抛 LicenseAccessDenied 而非按承诺降级）。
+    判定真源已收敛到 services.storyboard_spatial.three_code_gate（三态：
+    NOT_REQUESTED / ASSET_MISSING / REQUESTED），本函数只把 REQUESTED 映射成
+    True，供仍按布尔消费的调用方与测试使用；新代码请直接读三态，避免把
+    「资产缺失」与「要求但模型没写」混为一谈。
     """
-    ctx = segment_context if isinstance(segment_context, dict) else {}
-    if not (ctx.get("quality_mode") and ctx.get("enable_three_scene_code", True)):
-        return False
-    from services.storyboard_spatial.provider import is_available
-
-    return is_available()
+    return three_code_gate(segment_context) == ThreeCodeGateConstants.REQUESTED
 
 
-def _spatial_prompt_mode() -> bool:
-    """空间提示词新 schema 是否生效（storyboard_spatial_prompt_plan.md P1）。
-
-    总开关 SpatialPromptConstants.SPATIAL_PROMPT_ENABLED + 商业资产可用
-    （SPATIAL_PROMPT_REQUIREMENTS 属企业包 split_prompts；老商业包没有该
-    资产时降级回旧链路，避免「示例要求 spatial_prompt 却没有条款解释」的
-    半启用态）。开关关闭时所有调用点行为逐字节不变。
-    """
-    if not SpatialPromptConstants.SPATIAL_PROMPT_ENABLED:
-        return False
-    return bool(_spatial_prompt_asset("SPATIAL_PROMPT_REQUIREMENTS"))
-
-
-def _spatial_3d_async_enabled() -> bool:
-    """3D 是否改由异步任务生成（D2；依赖空间提示词模式开启）。
-
-    开启时拆分不再要求/消费 three_scene_code——3D 代码条款、上一镜代码、
-    布景世界、取景/orbit 守卫都不进拆分，由 spatial_3d_task 后台补齐。
-    关闭时保留旧拆分路径（同步产 3D 代码），作为 P2 的独立回退位。
-    """
-    return (
-        SpatialPromptConstants.SPATIAL_3D_ASYNC_ENABLED
-        and SpatialPromptConstants.SPATIAL_PROMPT_ENABLED
-    )
+# 空间提示词模式 / 异步 3D 判定同源：实现见 three_code_gate（别名绑定同一
+# 函数对象，不会漂移）。开关关闭时所有调用点行为逐字节不变。
+_spatial_prompt_mode = spatial_prompt_mode
+_spatial_3d_async_enabled = spatial_3d_async_enabled
 
 
 # camera_anchor 机位语义条款 → spatial_prompt 口径的锚点替换表（装配后应用；
 # 仅 _spatial_prompt_mode() 时生效，开关关闭时模板逐字节不变）。锚点取自
-# 提示词模板第 6 节的 4 条 camera_anchor 要求原文（f-string 装配后的形态）。
+# 提示词模板第 6 节的 camera_anchor 要求原文（f-string 装配后的形态）。
+# 2026-12-22：relative_to_character / orbit_degrees 条款（含"无在场角色省略"
+# 防呆条款）已从模板删除——环位角结构化字段全面退役，机位由 three_scene_code
+# setCamera 与 camera_anchor 自由文本承载，此两条替换条目随之移除。
 _CAMERA_ANCHOR_REQUIREMENT_REPLACEMENTS = (
     (
         "   - 必须与 `spatial_layout.camera_anchor` 保持一致：首帧描述要写清相机在真实空间中的位置、拍摄方向、相对主要角色的方位角度，以及主要角色在画面左右/前后/边界上的落点。禁止只写\"从车内拍摄\"、\"室内视角\"这类无法复原机位的笼统描述。（开启 3D 空间代码时，本条中「场景布局/构图信息/相机位置/画面落点」相关要求以 3D 空间代码条款第 12 条为准：布局与构图由机位代码承载，画面描述不写）",
         "   - **【机位语义只写进 spatial_prompt·硬性要求】**首帧描述与场景细节**禁止写相机位置、拍摄方向、相对主要角色的方位角度，以及角色在画面中的落点**；机位站在哪、朝哪拍、拍多远、机位高度一律写进本镜 `spatial_prompt` 字段（如「机位站在楼梯上方，朝大门方向俯视拍全景」），空间由它承载。禁止只写\"从车内拍摄\"、\"室内视角\"这类无法复原机位的笼统描述——这类机位语义同样只写进 spatial_prompt。",
-    ),
-    (
-        "   - **【角色相对机位·硬性要求】**`spatial_layout.camera_anchor.relative_to_character` 存在时，必须写数值 `orbit_degrees`：0°=角色脸正前方，正值=角色右侧，负值=角色左侧，±45°=前侧 3/4，±90°=侧位，±135°=后侧 3/4，±180°=正背面；`distance_m`、`eye_height_m` 可省略，省略时服务端沿用 `setCamera` 的距离和高度。机位语义只由该结构化字段承载，不要再用自由文本 `position` / `distance` 表达左右前后。",
-        "",
-    ),
-    (
-        "   - **【无在场角色时省略该字段·硬性要求】**`characters_present` 为空（纯环境/道具镜头，画面里没有任何角色）的镜头，必须**整个省略** `spatial_layout.camera_anchor.relative_to_character` 这个键，**严禁**写成 `{}`、`null`、空字符串或只有 `character_id` 的空壳——这类镜头没有可锚定的角色，写了也无法参与机位求解。`camera_anchor` 的其余字段（`description` / `camera_position` / `shooting_direction` / `view_direction` 等）照常输出。",
-        "   - **【纯环境/道具镜】**`characters_present` 为空（画面里没有任何角色）的镜头，`spatial_prompt` 仍必须写机位（站在哪/朝哪拍/拍多远）与背景事实，人物空间两小项略过。",
     ),
     (
         "   - 如果首帧描述使用\"透过车窗可见\"、\"隔着玻璃看到车内\"、\"窗外看向车内\"等外部观察措辞，`spatial_layout.camera_anchor.camera_position` 必须写成车外/窗外位置；禁止同时输出车内后排、车内中央扶手区等内部机位。",
@@ -640,6 +620,7 @@ def _build_three_code_diag_meta(
     reasoning_content: str,
     finish_reason: Optional[str],
     scene_image_count: int,
+    gate_state: Optional[str] = None,
 ) -> Dict[str, Any]:
     """效果模式 3D 代码对账的形态摘要（一条日志即可判断提示词给了什么、LLM 交了什么）。"""
     ctx = segment_context if isinstance(segment_context, dict) else {}
@@ -652,11 +633,17 @@ def _build_three_code_diag_meta(
         for item in (ctx.get("location_worlds") or [])
         if isinstance(item, dict)
     ]
+    env_glbs = [
+        {
+            "name": str(item.get("name") or ""),
+            "glb_url": str(item.get("glb_url") or ""),
+        }
+        for item in (ctx.get("env_glbs") or [])
+        if isinstance(item, dict)
+    ]
     # 3D 条款在 user prompt 里偏后（注册表/尾部摘要/剧本内容都排在它后面），
     # 记下条款起点到结尾的距离，用于判断条款是否被后置内容稀释。
-    three_block_start = user_prompt.find(
-        _spatial_prompt_asset("THREE_SCENE_CODE_REQUIREMENTS")[:40]
-    )
+    three_block_start = user_prompt.find(three_code_block[:40]) if three_code_block else -1
     # 各计数对类型做保护：摘要日志不因某个字段形态异常而整条丢失
     tail = ctx.get("previous_tail_summary")
     return {
@@ -675,6 +662,7 @@ def _build_three_code_diag_meta(
             "json_example_mentions_three_code": "three_scene_code" in json_format_example,
             "previous_three_code_chars": len(str(ctx.get("previous_three_scene_code") or "")),
             "location_worlds": worlds,
+            "env_glbs": env_glbs,
             "has_upstream_handoff": bool(ctx.get("upstream_spatial_handoff")),
             "tail_shot_count": len(tail) if isinstance(tail, (list, tuple)) else 0,
             "scene_image_count": scene_image_count,
@@ -686,6 +674,9 @@ def _build_three_code_diag_meta(
         },
         "shots": coverage,
         "missing_shots": [row["shot_id"] for row in coverage if not row["code_chars"]],
+        # 判定三态：requested=要求且资产齐备；asset_missing=未要求（资产缺失）；
+        # not_requested=未要求（模式/开关/能力）。缺码快照只在 requested 下落盘。
+        "three_code_gate": gate_state,
     }
 
 
@@ -712,13 +703,22 @@ async def _log_three_code_diagnostics(
     reasoning_content: str,
     finish_reason: Optional[str],
     scene_image_count: int,
+    gate_state: Optional[str] = None,
 ) -> None:
     """效果模式 3D 代码对账日志：每次调用记一条形态摘要，有镜缺代码时落现场快照。
 
     快照只在出错时写、不受 DIAGNOSTIC_LOGGING_ENABLED 门控；user_prompt 为纯
     文字（不含 base64 图）。fail-open：任何异常只告警，不影响解析结果。
     """
-    if not _three_code_requested(segment_context):
+    if gate_state is None:
+        gate_state = three_code_gate(segment_context)
+    if gate_state != ThreeCodeGateConstants.REQUESTED:
+        if gate_state == ThreeCodeGateConstants.ASSET_MISSING:
+            # 资产缺失＝本次根本没要求该字段，不按缺码诊断（否则与模型漏写混淆）。
+            logger.warning(
+                "[split-three-diag] three_scene_code 商业资产缺失，拆分未要求该字段：%s",
+                missing_three_code_assets(),
+            )
         return
     try:
         meta = _build_three_code_diag_meta(
@@ -732,6 +732,7 @@ async def _log_three_code_diagnostics(
             reasoning_content=reasoning_content,
             finish_reason=finish_reason,
             scene_image_count=scene_image_count,
+            gate_state=gate_state,
         )
         logger.info("[split-three-diag] %s", json.dumps(meta, ensure_ascii=False))
         if not meta["missing_shots"]:
@@ -1011,6 +1012,9 @@ _DIALOGUE_HEADER_KEYWORD_RE = re.compile(
 _DIALOGUE_QUOTED_RE = re.compile(r"[“\"「『]([^”\"」』]*)[”\"」』]")
 # 整行被括号包裹的视为舞台提示/动作说明，不计入台词
 _DIALOGUE_PAREN_WRAPPED_RE = re.compile(r"^[（(].*[）)]$")
+# 动作/舞台提示行首标记（△/▲/※/＊/*），常量收敛到 config/constant.py。
+# 这类行是画面描写而非口播：无冒号无引号时整行不计入台词。
+_DIALOGUE_STAGE_DIRECTION_MARKERS = ScriptDurationRateConstants.STAGE_DIRECTION_MARKERS
 
 
 def extract_script_dialogue_text(text: str) -> str:
@@ -1020,6 +1024,9 @@ def extract_script_dialogue_text(text: str) -> str:
     跳过整行被（）/() 包裹的行；跳过头部关键词 + 冒号的元信息行；
     「角色：台词」行只数第一个冒号后的正文；无冒号非括号行只数成对引号
     （“”、"…"、「」、『』）内的文字，该行无引号则整行计入。
+    以动作标记（△/▲/※/＊/*）开头的行按画面描写处理：行内成对引号台词与
+    首个冒号后的正文（内心独白等）照常计入，其余不计入（2026-12-19 故事板
+    178 预算虚高事故，见 ScriptDurationRateConstants.STAGE_DIRECTION_MARKERS）。
     整篇零匹配时返回空串，由调用方决定回退口径。
     """
     parts: List[str] = []
@@ -1033,6 +1040,7 @@ def extract_script_dialogue_text(text: str) -> str:
             continue
         if _DIALOGUE_HEADER_KEYWORD_RE.match(line):
             continue
+        is_stage_direction = line[0] in _DIALOGUE_STAGE_DIRECTION_MARKERS
         colon_positions = [
             pos for pos in (line.find(":"), line.find("：")) if pos >= 0
         ]
@@ -1042,7 +1050,10 @@ def extract_script_dialogue_text(text: str) -> str:
                 parts.append(body)
             continue
         quoted = [q for q in _DIALOGUE_QUOTED_RE.findall(line) if q.strip()]
-        parts.extend(quoted if quoted else [line])
+        if quoted:
+            parts.extend(quoted)
+        elif not is_stage_direction:
+            parts.append(line)
     return "\n".join(parts)
 
 
@@ -1449,8 +1460,6 @@ def enforce_total_duration_limit(
 
 
 JSON_FORMAT_EXAMPLE = """{
-  "script_title": "剧本标题",
-  "total_duration": 总时长（秒）,
   "characters": [
     {
       "id": "char_001",
@@ -1471,9 +1480,7 @@ JSON_FORMAT_EXAMPLE = """{
       "type": "室内/室外",
       "description": "场景详细描述（必须非常详细，包括环境布局、物品摆设、光线、色调等；**只写无人环境**——严禁写任何人物、角色活动或人形身影，场景参考图必须是无人的纯环境空镜，人物与剧情活动属于角色和分镜字段）",
       "atmosphere": "氛围（只写光线、色调与情绪，不写任何人物）",
-      "environment_sound": "环境音描述（如'街道车辆声、雨滴声'）",
-      "background_music": "背景音乐描述（如'轻快的爵士乐'）",
-      "level": 0
+      "environment_sound": "环境音描述（如'街道车辆声、雨滴声'）"
     },
     {
       "id": "loc_002",
@@ -1483,25 +1490,19 @@ JSON_FORMAT_EXAMPLE = """{
       "type": "室内/室外",
       "description": "子场景详细描述（只写无人环境，严禁写任何人物或角色活动）",
       "atmosphere": "氛围（只写光线、色调与情绪，不写任何人物）",
-      "environment_sound": "环境音描述",
-      "background_music": "背景音乐描述",
-      "level": 1
+      "environment_sound": "环境音描述"
     }
   ],
   "props": [
     {
       "id": "prop_001",
       "name": "道具名称",
-      "props_db_id": 456,
-      "description": "道具详细描述（包括外观、材质、用途等）",
-      "category": "道具类别（如'武器'、'工具'、'饰品'等）"
+      "props_db_id": 456
     },
     {
       "id": "prop_002",
       "name": "新道具名称",
-      "props_db_id": null,
-      "description": "新道具详细描述",
-      "category": "道具类别"
+      "props_db_id": null
     }
   ],
   "spatial_world": {
@@ -1509,7 +1510,6 @@ JSON_FORMAT_EXAMPLE = """{
       {
         "space_unit_id": "space_prop_001_cabin",
         "name": "泡泡蒸汽车驾驶室",
-        "owner_type": "prop",
         "owner_id": "prop_001",
         "location_ids": ["loc_001", "loc_002"],
         "coordinate_frame": {
@@ -1539,7 +1539,6 @@ JSON_FORMAT_EXAMPLE = """{
       {
         "space_unit_id": "space_loc_002_syrup_trap",
         "name": "糖浆陷阱区域",
-        "owner_type": "location",
         "owner_id": "loc_002",
         "location_ids": ["loc_002"],
         "coordinate_frame": {
@@ -1574,18 +1573,13 @@ JSON_FORMAT_EXAMPLE = """{
           "shot_number": 1,
           "duration": 5.0,
           "location_id": "loc_001",
-          "time_of_day": "具体时间段（如'下午3点左右'、'傍晚日落时分'）",
-          "weather": "天气（室外必填，室内填null）",
           "camera_angle": "平视/俯拍/仰拍/微俯拍/荷兰角",
           "shot_type": "远景/中景/近景/特写",
           "camera_movement": "固定/推进/拉远/跟随/摇移/升降",
-          "presentation": "video（固定填 video：拆分不再自动产出对口型；对口型仅支持用户在分镜详情手动切换）",
-          "presentation_reason": "呈现类型判定原因",
           "description": "本镜核心事件一两句（谁+做了什么；台词首选载体：若有对白在此逐字写出，如【【角色】】说：\\"台词原文\\"，台词引号内角色名保持纯文本、不加【【】】；涉及道具时用〖〖道具名〗〗格式。严禁与 action/scene_detail 重复同一动作节拍）",
           "opening_frame_description": "镜头起始画面的详细描述（用于AI生成首帧图像,必须详细到能让AI准确还原画面,包括：画面中所有在场角色（用【【角色名】】格式）的位置、姿态、表情或动作（固有外貌如发型/体型/标志服装不要写，交给角色库）；场景布局、物品摆放、光线方向和强度；构图信息如三分法、景深、视角等。涉及道具时用〖〖道具名〗〗格式；首帧可不写台词。只描述同一个定格瞬间的单幅画面，严禁先后多个画面或多个并列场景，否则会生成宫格图）",
           "scene_detail": "环境与画面变化（只写场景环境、氛围、光线与镜头过程中的画面变化；严禁复述 description/action 已有的角色动作与台词；涉及道具时用〖〖道具名〗〗格式）",
           "characters_present": ["char_001"],
-          "focus_character_ids": ["char_001"],
           "character_appearance_changes": [
             {
               "character_id": "char_001",
@@ -1598,19 +1592,15 @@ JSON_FORMAT_EXAMPLE = """{
           "dialogue": [
             {
               "character_id": "char_001",
-              "character_name": "【【人物名称】】",
               "text": "对话内容（完整原文，须与 description/action 中引用的台词一致；台词文本内出现的角色名保持纯文本，不要加【【】】）"
             }
           ],
           "action": "角色动作节拍（按发生顺序写每个在场角色的动作、反应与位置变化，是动作最细一层；台词若未写在 description 则在此逐字写出，全文同一句台词只写这一处；台词引号内角色名保持纯文本；涉及道具时用〖〖道具名〗〗格式）",
           "mood": "情绪氛围",
-          "environment_sound": "环境音（场景中的自然声音，如脚步声、车辆声等）",
-          "background_music": "背景音乐（配乐，如钢琴曲、爵士乐等）",
           "narrative_purpose": "建立/推进/揭示/强调/过渡/情绪/反射：具体说明该镜头通过什么可见动作、构图、声音或转场完成叙事功能",
           "difficulty": "易/中/难",
           "difficulty_reason": "难度判定依据（一句话，综合人物数量/动作/时长/道具/镜头运动）",
           "spatial_layout": {
-            "schema_version": 2,
             "space_unit_refs": ["space_prop_001_cabin"],
             "camera_pose": {
               "space_unit_id": "space_prop_001_cabin",
@@ -1623,14 +1613,6 @@ JSON_FORMAT_EXAMPLE = """{
               "description": "从车外左侧车窗外向车内拍摄，机位位于【【奶酪_Cheese】】的左前方约30度，隔着车窗玻璃观察车内",
               "camera_position": "车外左侧车窗外",
               "shooting_direction": "穿过左侧车窗向车内驾驶台方向拍摄",
-              "relative_to_character": {
-                "character_id": "char_001",
-                "name": "奶酪_Cheese",
-                "orbit_degrees": -30,
-                "distance_m": 2.5,
-                "eye_height_m": 1.4
-              },
-              "view_direction": "left_to_right",
               "screen_axis_mapping": {
                 "container_left": "screen_left",
                 "container_right": "screen_right",
@@ -1639,22 +1621,12 @@ JSON_FORMAT_EXAMPLE = """{
               },
               "screen_composition": "【【奶酪_Cheese】】位于画面左侧并贴近左侧车窗玻璃，【【奶昔_Milkshake】】位于画面右侧驾驶座，二者之间可见驾驶台和拉杆"
             },
-            "location_path": [
-              {
-                "location_id": "loc_001",
-                "location_db_id": 123,
-                "name": "真实场景名称",
-                "role": "current_scene"
-              }
-            ],
             "containers": [
               {
                 "container_type": "prop",
                 "prop_id": "prop_001",
-                "props_db_id": 456,
                 "name": "真实道具名称",
                 "area": "容器内区域，如驾驶室",
-                "position_in_location": "该容器在当前场景中的位置",
                 "slots": [
                   {
                     "space_unit_id": "space_prop_001_cabin",
@@ -1682,19 +1654,13 @@ JSON_FORMAT_EXAMPLE = """{
             ],
             "loose_positions": [],
             "continuity": {
-              "unchanged_slots": [],
               "changed_positions": [
                 {
                   "character_id": "char_002",
                   "from_container_id": "prop_001",
-                  "from_slot": "副驾驶座",
-                  "to_container_id": null,
-                  "to_slot": null,
-                  "change_type": "moved_slot/entered_container/left_container/exited_scene/entered_scene",
-                  "reason": "真实空间变化原因；如果只是近景裁切导致看不见，不要写 changed_positions"
+                  "to_container_id": null
                 }
-              ],
-              "notes": "说明与前一分镜的位置延续或变化"
+              ]
             }
           },
           "audio_notes": "音频备注"
@@ -1704,8 +1670,6 @@ JSON_FORMAT_EXAMPLE = """{
           "shot_number": 2,
           "duration": 4.0,
           "location_id": "loc_001",
-          "time_of_day": "具体时间段",
-          "weather": "天气",
           "camera_angle": "平视",
           "shot_type": "中景",
           "camera_movement": "推进",
@@ -1716,8 +1680,6 @@ JSON_FORMAT_EXAMPLE = """{
           "dialogue": [],
           "action": "动作描述",
           "mood": "情绪氛围",
-          "environment_sound": "环境音",
-          "background_music": "背景音乐",
           "narrative_purpose": "推进：通过角色递出关键道具的可见动作，让观众获得下一步信息",
           "difficulty": "中",
           "difficulty_reason": "两人互动递接关键道具，含简单镜头运动",
@@ -1726,15 +1688,7 @@ JSON_FORMAT_EXAMPLE = """{
       ]
     }
   ],
-  "metadata": {
-    "created_at": "创建时间",
-    "default_shot_duration": 15,
-    "total_shots": 分镜总数,
-    "total_characters": 人物总数,
-    "total_locations": 场景总数,
-    "genre": "类型",
-    "style": "风格"
-  }
+  "metadata": {}
 }"""
 
 # 效果模式且开 3D 时，往 JSON 输出示例的两个示例镜头里各补一行 three_scene_code。
@@ -1871,7 +1825,7 @@ async def parse_script_to_shots(
 - 如果剧本中的场景与上述数据库场景匹配，请设置location_db_id为数据库场景的ID（必须是上面列表中实际存在的ID）
 - **已设置真实 location_db_id 时：以数据库该行为唯一真源**——name 用库中名称；parent_id 必须与库中父子一致（树形缩进表示父子；顶层场景 parent_id=null）
 - **禁止**在已绑定 location_db_id 后，凭剧情把顶层场景改写成某大厅/走廊的子场景，或改挂到错误父场景
-- **禁止因时间不同复制场景**：同一物理地点（如前台、大堂）在剧本中出现「深夜/白天/次日」等不同时间，仍必须复用库中已有场景或本输出中已登记的同一 location；**不要**创建「前台（深夜版）」这类时间变体子场景，**也不要给场景名加下划线/连接符/括号等时段后缀**（`现代客厅_夜晚`、`大堂-深夜` 都违规，必须去掉后缀归并为 `现代客厅`/`大堂`）。时间只写在分镜字段（time_of_day、画面描述、氛围）里
+- **禁止因时间不同复制场景**：同一物理地点（如前台、大堂）在剧本中出现「深夜/白天/次日」等不同时间，仍必须复用库中已有场景或本输出中已登记的同一 location；**不要**创建「前台（深夜版）」这类时间变体子场景，**也不要给场景名加下划线/连接符/括号等时段后缀**（`现代客厅_夜晚`、`大堂-深夜` 都违规，必须去掉后缀归并为 `现代客厅`/`大堂`）。时间只写在分镜的画面描述与氛围里
 - 如果剧本中的场景是新场景，不在数据库中，则location_db_id必须设置为null；优先把 parent_id 指向本输出中已有的合法父场景（已有顶层）内部 id，确实找不到合适父场景时才留空（parent_id=null）作为新顶层登记
 - 匹配时要考虑场景名称和描述的相似性，不需要完全一致（**匹配地点本身，忽略时间后缀**）
 - **严禁编造或随意填写不存在的location_db_id！如果不确定是否匹配，必须设置为null**
@@ -2017,8 +1971,7 @@ async def parse_script_to_shots(
         if no_bg_music:
             special_requirements += """
 **【背景音乐特殊要求】**
-- **所有shot节点的background_music字段必须设置为null或空字符串**
-- 不要生成任何背景音乐描述
+- 不要在任何字段（含场景与镜头描述）中生成背景音乐/配乐内容
 - 这是为了方便后期调音处理
 
 """
@@ -2030,7 +1983,7 @@ async def parse_script_to_shots(
 
 - **【核心规则 - 必须严格遵守】：**
   * **每个拆分后的镜头只能包含一个角色的对话**
-  * **【焦点规则】每个镜头只能聚焦一个说话角色：`focus_character_ids` 只放该说话角色，`framing_role=primary_subject` 只给该角色**
+  * **【焦点规则】每个镜头只能聚焦一个说话角色：该镜 dialogue 只保留当前说话角色那一句台词，`framing_role=primary_subject` 只给该角色**
   * **【空间连续性例外】非说话角色如果上一镜头已经在同一载具、房间、座位或空间关系中，且本镜头没有在 `spatial_layout.continuity.changed_positions` 声明真实空间变化，不能从 `spatial_layout` 中删除；应以 `secondary_continuity`、`background` 或 `offscreen_continuity` 保留**
   * **【正确做法】画面描述聚焦说话角色，但允许用弱化方式交代非说话角色：例如“画面边缘/背景中/模糊轮廓/肩部局部/镜头外仍在副驾驶位”。严禁把非说话角色写成发言主体或抢占画面主体**
   * **【禁止行为】严禁把非说话角色写成发言主体、动作主体或第二主角；但不要为了单人近景而让仍在场的角色凭空消失**
@@ -2054,7 +2007,6 @@ async def parse_script_to_shots(
   * 拆分后（正确）：
     - 镜头1：中景，A说话
       - dialogue: [{"character_id": "A", "text": "你好吗？"}]
-      - focus_character_ids: ["char_001"]  // 只有A是说话焦点
       - characters_present: ["char_001"]  // 如果B被构图裁切到镜头外，则只放可见的A
       - description: "【【A】】视线看向镜头外的对座，微笑着说：\\"你好吗？\\""  // 聚焦A，且视频提示词含完整台词
       - opening_frame_description: "中景：【【A】】坐在咖啡厅的座位上，身体微微前倾，双手放在桌上，面带微笑，眼神看向画面右侧（镜头外），嘴唇微动正在说话；对座的B仍在原座位但被当前构图裁切到镜头外"  ✓ 正确！A是焦点，B以镜头外空间连续性保留
@@ -2064,7 +2016,6 @@ async def parse_script_to_shots(
       
     - 镜头2：中景，B回应
       - dialogue: [{"character_id": "B", "text": "我很好，谢谢"}]
-      - focus_character_ids: ["char_002"]  // 只有B是说话焦点
       - characters_present: ["char_002"]
       - description: "【【B】】视线看向镜头外的对座，点头回应：\\"我很好，谢谢\\""
       - opening_frame_description: "中景：【【B】】坐在咖啡厅的另一侧座位，身体放松靠在椅背上，双手交叉放在胸前，面带笑容，眼神看向画面左侧（镜头外），点头回应；对座的A仍在原座位但被当前构图裁切到镜头外"  ✓ 正确！B是焦点，A以镜头外空间连续性保留
@@ -2079,8 +2030,8 @@ async def parse_script_to_shots(
     - 问题：把非说话角色B写成动作主体；应改为“A看向镜头外的对座说话”，B只在 spatial_layout 中保留空间位置
   * ❌ 错误3：description: "【【A】】和【【B】】在对话"
     - 问题：没有明确当前说话焦点
-  * ❌ 错误4：focus_character_ids: ["char_001", "char_002"]
-    - 问题：单人对话镜头包含了两个焦点/说话主体
+  * ❌ 错误4：dialogue 同时保留 A 和 B 两句台词
+    - 问题：单人对话镜头只能包含当前说话角色那一句台词
   
 - **【正确示例 - 应该这样做】：**
   * ✓ 正确1：opening_frame_description: "中景：【【A】】坐在咖啡厅，身体前倾，面带微笑看向镜头外右侧，正在说话"
@@ -2089,14 +2040,14 @@ async def parse_script_to_shots(
     - 只描述B的状态
   * ✓ 正确3：description: "【【A】】说：\\"你好吗？\\""
     - 只提一个说话焦点，且含完整台词（禁止只写"说话/回应"而无原文）
-  * ✓ 正确4：focus_character_ids: ["char_001"]；characters_present 可包含首帧中可见/局部可见的空间连续性角色
+  * ✓ 正确4：dialogue 只含 char_001 那一句台词；characters_present 可包含首帧中可见/局部可见的空间连续性角色
     - 只有一个说话焦点；非说话角色如仍在画面边缘或背景中，可作为 secondary_continuity 保留
   * ✓ 正确5：opening_frame_description: "中景：【【A】】左手撑着伞站在仓库门口的雨中，右手推开启仓库铁门，身体侧向门内，雨水顺着伞沿滴落"
     - 手部动作预算制示例：左手、右手各司一事，单人单镜最多两只手，严禁"双手+另一只手"式凭空第三只手表述（会导致生图多手畸变）
 
 - **注意事项：**
   * 拆分后的镜头仍然属于同一个shot_group（如果总时长不超限）
-  * 保持场景的连续性，location_id、time_of_day、weather等保持一致
+  * 保持场景的连续性，location_id 与画面中的时间、天气保持一致
   * 通过"看向镜头外"、"看向右侧/左侧"等描述暗示对话对象的存在，但不要直接描述对方
   * 确保拆分后的镜头在视觉上能够自然衔接（通过轴线原则）
 
@@ -2131,7 +2082,7 @@ async def parse_script_to_shots(
                 # 两种语言相同，合并输出
                 special_requirements += f"""
 **【输出语言要求 - 极其重要】**
-- **所有文本字段（description、opening_frame_description、scene_detail、action、dialogue.text、mood、environment_sound、background_music、audio_notes、characters的description等）必须使用{dlg_display}输出**
+- **所有文本字段（description、opening_frame_description、scene_detail、action、dialogue.text、mood、audio_notes、characters的description等）必须使用{dlg_display}输出**
 - JSON的key（字段名）保持英文不变，只翻译value中的文本内容
 - 确保翻译自然流畅，符合{dlg_display}的表达习惯
 
@@ -2141,7 +2092,7 @@ async def parse_script_to_shots(
                 special_requirements += f"""
 **【输出语言要求 - 极其重要】**
 - **对话字段**（dialogue.text）必须使用 **{dlg_display}** 输出
-- **描述性字段**（description、opening_frame_description、scene_detail、action、mood、environment_sound、background_music、audio_notes、characters的description等）必须使用 **{prmpt_display}** 输出
+- **描述性字段**（description、opening_frame_description、scene_detail、action、mood、audio_notes、characters的description等）必须使用 **{prmpt_display}** 输出
 - JSON的key（字段名）保持英文不变，只翻译value中的文本内容
 - 确保各语言翻译自然流畅，符合对应语言的表达习惯
 
@@ -2156,7 +2107,7 @@ async def parse_script_to_shots(
         elif prmpt_display:
             special_requirements += f"""
 **【提示词语言要求】**
-- **描述性字段**（description、opening_frame_description、scene_detail、action、mood、environment_sound、background_music、audio_notes、characters的description等）必须使用 **{prmpt_display}** 输出
+- **描述性字段**（description、opening_frame_description、scene_detail、action、mood、audio_notes、characters的description等）必须使用 **{prmpt_display}** 输出
 - 对话字段保持原文语言
 
 """
@@ -2222,6 +2173,10 @@ async def parse_script_to_shots(
         segment_context_block = ""
         # three_code_block 在块外初始化：收尾处的 3D 代码对账日志要读它的长度。
         three_code_block = ""
+        # 本次是否要求 LLM 每镜输出 three_scene_code 的唯一判定（三态，同源见
+        # services/storyboard_spatial/three_code_gate）：条款注入、示例注入、
+        # 场景参考图、缺码诊断全部读它，不再各自判段上下文/常量/许可证。
+        three_code_gate_state = three_code_gate(segment_context)
         if segment_context:
             import json as _json_for_ctx
             seg_id = segment_context.get("segment_id", "")
@@ -2248,8 +2203,8 @@ async def parse_script_to_shots(
                 and int(segment_context.get("spatial_state_version") or 0) == 1
             )
             if incremental_spatial:
-                spatial_contract_block = _spatial_prompt_asset("build_incremental_spatial_prompt")(
-                    segment_context
+                spatial_contract_block = (
+                    _call_spatial_asset("build_incremental_spatial_prompt", segment_context) or ""
                 )
             if quality_mode and not incremental_spatial:
                 spatial_contract = segment_context.get("spatial_contract") or {}
@@ -2329,11 +2284,13 @@ async def parse_script_to_shots(
             if _spatial_prompt_mode() and _spatial_3d_async_enabled():
                 three_code_block = _spatial_prompt_asset("SPATIAL_PROMPT_REQUIREMENTS")
             else:
-                if _three_code_requested(segment_context):
+                if three_code_gate_state == ThreeCodeGateConstants.REQUESTED:
                     previous_three_code = str(
                         segment_context.get("previous_three_scene_code") or ""
                     ).strip()
-                    three_code_block = _spatial_prompt_asset("THREE_SCENE_CODE_REQUIREMENTS")
+                    # 拆分口径条款（由 3D 生成任务真源派生，2026-12-22）：直接注入
+                    # 「3D 生成任务产物约定」会让模型判定该字段不属于本次输出而整段不写。
+                    three_code_block = _spatial_prompt_asset("SPLIT_THREE_SCENE_CODE_REQUIREMENTS")
                     # 竖屏同框硬约束：画幅已知且为竖屏才注入（横屏 / 未知零开销，
                     # 静态条款不变）。数值与取景守卫同源——2026-11-25 真机故事板18
                     # 分镜4/5：拆分模型把两人摆成一近一远（纵深差 4.3 米），9:16
@@ -2363,11 +2320,27 @@ async def parse_script_to_shots(
                     # P0-A 生成侧世界绑定：重拆场景注入权威布景世界小节
                     # （空表返回 ""，行为与现状完全一致）。放在上一镜代码块
                     # 之后、锁定道具清单之前——世界是布景真源，道具锁是 id 锁。
-                    location_worlds_block = _spatial_prompt_asset("build_location_worlds_prompt")(
-                        segment_context.get("location_worlds")
+                    location_worlds_block = _call_spatial_asset(
+                        "build_location_worlds_prompt", segment_context.get("location_worlds")
                     )
                     if location_worlds_block:
                         three_code_block += location_worlds_block
+                    # 现成 3D 环境（GLB）清单：location.glb_url 非空的场景注入
+                    # 【现成 3D 环境】小节（空表返回 ""，行为与现状一致）。放在
+                    # 布景世界小节之后——GLB 优先级更高，后注入的小节声明覆盖
+                    # 先前行文（与世界小节的冲突消解口径一致）。
+                    env_glb_block = _call_spatial_asset(
+                        "build_env_glb_prompt", segment_context.get("env_glbs")
+                    )
+                    if env_glb_block:
+                        three_code_block += env_glb_block
+                        # GLB 场景参照物锚定条款（glb_object_anchor）：场景带空间元数据时
+                        # 要求模型点名站位参照物，服务端据此校验/吸附（与越界钳制互补）
+                        if any(
+                            isinstance(entry, dict) and entry.get("spatial")
+                            for entry in (segment_context.get("env_glbs") or [])
+                        ):
+                            three_code_block += "\n" + build_glb_anchor_clause()
                     locked_prop_block = format_locked_prop_prompt(
                         segment_context.get("locked_prop_entries") or []
                     )
@@ -2392,7 +2365,7 @@ async def parse_script_to_shots(
   - 预留起始（仅供参考，新实体请用 tmp）：{res_text}。
 - **场景层级硬规则**：拆分流程严禁创建新的顶层场景。请尽可能按数据库场景列表中的真实 `location_db_id` 复用已有场景；允许复用已有顶层场景，但 `location_db_id` 必须真实有效。
 - **已有 DB 场景（已声明真实 location_db_id）**：必须按该 ID 复用，name/`parent_id` 以数据库列表为准；**禁止**为“剧情上像子区域”而把库中顶层场景的 `parent_id` 改写成其他场景。不确定父子时：`parent_id=null`（由库真源决定），不要猜。
-- **同一地点不因时间拆分**：剧本「场景3：前台 - 深夜十二点」与已有「酒店前台区域/大堂」是同一物理空间时，**必须复用已有 location**（优先 location_db_id=库中前台或大堂），**禁止**新建「前台区域（深夜版）」等时间变体场景或仅为时间变化挂子场景。时间变化只写在 shot 的 `time_of_day` 与画面/氛围描述中。
+- **同一地点不因时间拆分**：剧本「场景3：前台 - 深夜十二点」与已有「酒店前台区域/大堂」是同一物理空间时，**必须复用已有 location**（优先 location_db_id=库中前台或大堂），**禁止**新建「前台区域（深夜版）」等时间变体场景或仅为时间变化挂子场景。时间变化只写在画面与氛围描述中。
 - 若确需创建新场景，必须输出 `location_db_id=null` 且 `parent_id` 指向一个合法父场景内部 ID；严禁输出 `location_db_id=null,parent_id=null`，也严禁为绕过父场景缺失而把子场景提升为顶层；**且新场景必须是新的物理空间，不能仅是已有场景的时间版**；新场景的 id 用 `loc_tmp_xxx`。
 - 分镜编号可以是段内编号，最终由后端统一重排。
 {spatial_contract_block}
@@ -2447,13 +2420,25 @@ async def parse_script_to_shots(
         # 空间提示词模式（SPATIAL_PROMPT_ENABLED）：JSON 输出示例切换到
         # 新口径——每镜补 spatial_prompt 字段、spatial_layout 精简掉位置类
         # 字段、描述字段说明切纯叙事（两种模式都应用，D1）。
-        # 旧路径（开关关闭）：效果模式且开 3D 才做描述口径替换，示例其余部分
-        # 逐字节不变（three_scene_code 示例注入已随拆分侧 3D 契约移除）。
+        # 旧路径（开关关闭）：效果模式且开 3D 时给示例补 three_scene_code 字段
+        # （2026-12-22 恢复注入：示例里没有该字段时，模型照「必须严格按照」的
+        # 示例输出就会整段/整镜省略），并做描述口径替换。
         if _spatial_prompt_mode():
-            json_format_example = _spatial_prompt_asset("apply_spatial_prompt_example")(json_format_example)
-            json_format_example = _spatial_prompt_asset("apply_three_code_desc_style_example")(json_format_example)
-        elif _three_code_requested(segment_context):
-            json_format_example = _spatial_prompt_asset("apply_three_code_desc_style_example")(json_format_example)
+            for asset_name in (
+                "apply_spatial_prompt_example",
+                ThreeCodeGateConstants.DESC_STYLE_ASSET,
+            ):
+                applied = _call_spatial_asset(asset_name, json_format_example)
+                if applied is not None:
+                    json_format_example = applied
+        elif three_code_gate_state == ThreeCodeGateConstants.REQUESTED:
+            for asset_name in (
+                ThreeCodeGateConstants.EXAMPLE_ASSET,
+                ThreeCodeGateConstants.DESC_STYLE_ASSET,
+            ):
+                applied = _call_spatial_asset(asset_name, json_format_example)
+                if applied is not None:
+                    json_format_example = applied
 
         # 总分镜时长预算块（总分镜时长控制开启时注入，见
         # docs/script/script_split_total_duration_control.md）
@@ -2540,7 +2525,7 @@ async def parse_script_to_shots(
      * 判断标准：删掉该镜头后观众是否遗漏关键信息？若否，它就不该作为独立镜头存在；镜头数量预算优先花在重点剧情上
      * 正确示例：主角在天台对峙摊牌（重点）拆成 推近特写+对方反应+手部细节+全景张力 4个镜头；"随后他坐地铁回家"（过渡）只用1个2~4秒镜头带过 ✓
      * 错误示例：把"他走出家门、穿过街道、走进公司大楼"拆成出门特写+街道全景+大楼仰拍+推门特写 4个镜头 ✗（纯赶路过渡，1个镜头足够）
-   - **九列分镜表映射**：镜号对应shot_number，时长对应duration，摄影角度对应camera_angle，景别对应shot_type，画面内容对应description/scene_detail/action，场景对应location_id，声音对应dialogue/environment_sound/background_music/audio_notes，备注对应camera_movement/audio_notes，叙事目的对应narrative_purpose
+   - **九列分镜表映射**：镜号对应shot_number，时长对应duration，摄影角度对应camera_angle，景别对应shot_type，画面内容对应description/scene_detail/action，场景对应location_id，声音对应dialogue/audio_notes，备注对应camera_movement/audio_notes，叙事目的对应narrative_purpose
    - **【三字段各司其职·严禁互相复述】**九列表的"画面内容"一列要拆成三份不同信息，而不是同一内容写三遍：
      * description＝核心事件一两句（谁+做了什么），台词的首选载体
      * action＝角色动作节拍表（按发生顺序写每个在场角色的动作/反应/位置变化，动作最细的一层）
@@ -2593,19 +2578,17 @@ async def parse_script_to_shots(
    - **【重要】不得遗漏任何在场角色，即便某角色只是静态出现也必须点名并写出位置/姿态**
    - **【近景/特写连续性】近景、特写只改变构图焦点，不自动改变角色是否在场。如果上一镜头中另一个角色仍在同一车舱/房间/座位，且本镜头没有在 `spatial_layout.continuity.changed_positions` 声明真实空间变化，必须说明他在本镜头中是边缘可见、背景模糊、局部可见，还是因裁切处于镜头外；禁止让角色凭空消失。**
    - **【真实空间变化】角色离开原容器/原场景、换座、进入其他区域等语义必须由你在同一次 JSON 输出的 `spatial_layout.continuity.changed_positions[]` 中结构化表达；后处理只读取这个结构化字段，不会从自然语言描述里猜测。**
-   - 必须与 `focus_character_ids`、`spatial_layout.slots[].visibility`、`spatial_layout.slots[].framing_role` 保持一致：主角写充分，secondary_continuity 角色弱化但保留空间关系。
+   - 必须与 `spatial_layout.slots[].visibility`、`spatial_layout.slots[].framing_role` 保持一致：本镜说话焦点写充分（framing_role=primary_subject），secondary_continuity 角色弱化但保留空间关系。
    - 必须与 `spatial_layout.camera_anchor` 保持一致：首帧描述要写清相机在真实空间中的位置、拍摄方向、相对主要角色的方位角度，以及主要角色在画面左右/前后/边界上的落点。禁止只写"从车内拍摄"、"室内视角"这类无法复原机位的笼统描述。（开启 3D 空间代码时，本条中「场景布局/构图信息/相机位置/画面落点」相关要求以 3D 空间代码条款第 12 条为准：布局与构图由机位代码承载，画面描述不写）
-   - **【角色相对机位·硬性要求】**`spatial_layout.camera_anchor.relative_to_character` 存在时，必须写数值 `orbit_degrees`：0°=角色脸正前方，正值=角色右侧，负值=角色左侧，±45°=前侧 3/4，±90°=侧位，±135°=后侧 3/4，±180°=正背面；`distance_m`、`eye_height_m` 可省略，省略时服务端沿用 `setCamera` 的距离和高度。机位语义只由该结构化字段承载，不要再用自由文本 `position` / `distance` 表达左右前后。
-   - **【无在场角色时省略该字段·硬性要求】**`characters_present` 为空（纯环境/道具镜头，画面里没有任何角色）的镜头，必须**整个省略** `spatial_layout.camera_anchor.relative_to_character` 这个键，**严禁**写成 `{{}}`、`null`、空字符串或只有 `character_id` 的空壳——这类镜头没有可锚定的角色，写了也无法参与机位求解。`camera_anchor` 的其余字段（`description` / `camera_position` / `shooting_direction` / `view_direction` 等）照常输出。
    - 如果首帧描述使用"透过车窗可见"、"隔着玻璃看到车内"、"窗外看向车内"等外部观察措辞，`spatial_layout.camera_anchor.camera_position` 必须写成车外/窗外位置；禁止同时输出车内后排、车内中央扶手区等内部机位。
    - 遵守 `seat_source_constraint`：载具内角色座位必须继承原文或上一镜头已建立的物理座位。若角色原本是左右并排/副驾驶位/驾驶室左侧或右侧，不能因为近景、单人焦点或机位变化而改成后排座位；后排座位只有原文明确写出或 `changed_positions[]` 声明真实换座时才可出现。
    - **涉及角色名称时必须用【【角色名】】格式包裹（注意：只对角色名称使用，场景名称不要使用）**
 
 7. **角色名称格式要求（非常重要）**：
-   - 在shot节点的所有文本字段中（description、opening_frame_description、scene_detail、action、dialogue.character_name等）
+   - 在shot节点的所有文本字段中（description、opening_frame_description、scene_detail、action等）
    - **只要涉及角色名称，必须用【【角色名】】格式包裹**
    - **重要：只对角色名称使用【【】】，场景名称、地点名称、物品名称等其他内容都不要使用【【】】**
-   - **【台词原文例外·硬性要求】台词引号内部出现的角色名称保持纯文本，严禁加【【】】**：台词里提到某个名字（喊别人名字、谈及第三者）只代表"说到这个名字"，**不代表该角色真的出现在该分镜画面中**，加标记会让系统误判该角色在场并错误挂参考图；【【】】只用于真正出现在画面中的角色描写，以及 dialogue.character_name 说话人字段
+   - **【台词原文例外·硬性要求】台词引号内部出现的角色名称保持纯文本，严禁加【【】】**：台词里提到某个名字（喊别人名字、谈及第三者）只代表"说到这个名字"，**不代表该角色真的出现在该分镜画面中**，加标记会让系统误判该角色在场并错误挂参考图；【【】】只用于真正出现在画面中的角色描写
    - 正确示例："【【小李】】走进房间"、"【【张医生】】在医院正在看病历"
    - 正确示例："【【赵志高】】怒声说道：\\"小李，你给我站住！\\""（说话人有标记；台词内"小李"纯文本）✓
    - 错误示例："【【小李】】走进【【房间】】"（房间不是角色，不要用【【】】）
@@ -2618,7 +2601,7 @@ async def parse_script_to_shots(
    - **画面提示词（opening_frame_description、scene_detail）**：characters_present 中的**每一个角色**都必须点名（用【【角色名】】格式），并写出其位置、姿态、表情或当前动作
    - **视频提示词（description、action）**：characters_present 中的**每一个角色**都至少在其中一处有可见动作或位置交代
    - 即使某角色没有台词或处于静态（如操控载具、观察、等待），也必须写出其位置与姿态，不能因为"不显眼"而漏写
-   - **【与多人对话拆分的关系】**：若下方“多人对话拆分要求”生效，则多人对话镜头会被拆成多个单人焦点镜头；`focus_character_ids` 只包含当前说话角色，但 `characters_present` 仍应包含首帧中可见或局部可见的空间连续性角色。非说话角色如果完全被近景/特写裁切到画面外，则可不放入 `characters_present`，但必须在 `spatial_layout` 保留原 slot，并标记 `visibility=offscreen`、`framing_role=offscreen_continuity`。拆分时必须保证原镜头中**每一个有对话的角色都被拆出对应镜头**，不能只拆部分角色（详见拆分要求中的防漏拆说明）
+   - **【与多人对话拆分的关系】**：若下方“多人对话拆分要求”生效，则多人对话镜头会被拆成多个单人焦点镜头；每个单人镜头的 dialogue 只保留当前说话角色那一句台词，但 `characters_present` 仍应包含首帧中可见或局部可见的空间连续性角色。非说话角色如果完全被近景/特写裁切到画面外，则可不放入 `characters_present`，但必须在 `spatial_layout` 保留原 slot，并标记 `visibility=offscreen`、`framing_role=offscreen_continuity`。拆分时必须保证原镜头中**每一个有对话的角色都被拆出对应镜头**，不能只拆部分角色（详见拆分要求中的防漏拆说明）
    - 错误示例：characters_present 含某角色，但画面/动作描写中完全没有提到该角色 ✗
    - 错误示例（只点名无动态）：只写"【【A】】和【【B】】在场"，没有各自的位置/姿态/动作 ✗
 
@@ -2718,7 +2701,7 @@ JSON格式示例：
         # 日志里的 user_prompt 仍是纯文字，不写入 base64。没有图时消息保持字符串。
         user_content = user_prompt
         scene_images: List[Any] = []
-        attach_scene_refs = _three_code_requested(segment_context)
+        attach_scene_refs = three_code_gate_state == ThreeCodeGateConstants.REQUESTED
         if attach_scene_refs:
             scene_images = await load_scene_ref_images(
                 db_locations,
@@ -2744,8 +2727,9 @@ JSON格式示例：
         llm_client = get_llm_client(model, vendor_id=vendor_id)
 
         # 输出上限（开思考的模型推理内容也计入，见 llm/openai_base_client）：
-        # 调用参数与下方解析总结同源。
-        llm_max_tokens = 65536
+        # 调用参数与下方解析总结同源。统一走 ScriptSplitConstants.SEGMENT_MAX_OUTPUT_TOKENS
+        # （2026-12-20 起为 131072，避免与本段曾硬编码的 65536 漂移）。
+        llm_max_tokens = ScriptSplitConstants.SEGMENT_MAX_OUTPUT_TOKENS
 
         # 使用 asyncio.to_thread 包装同步调用
         response = await asyncio.to_thread(
@@ -3016,6 +3000,7 @@ LLM响应:
             reasoning_content=llm_reasoning_content,
             finish_reason=llm_finish_reason,
             scene_image_count=len(scene_images),
+            gate_state=three_code_gate_state,
         )
 
         if ENABLE_SCRIPT_PARSER_LOGGING:

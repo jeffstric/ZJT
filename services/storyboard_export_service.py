@@ -193,21 +193,27 @@ def apply_clip_to_audio_override(
 def resolve_scene_export_span(
     scene: SceneExportItem,
     pack_dir: str,
+    *,
+    keep_audio: bool = False,
 ) -> Tuple[float, Optional[float]]:
     """返回 (最终导出时长, 视频真实时长)。
 
-    - clip_to_audio_duration=True：沿用 scene.duration（最低 2s），视频截断/定格补齐。
-    - False 且有视频：至少保留完整视频，同时不短于配音/估算时长，避免 TTS 被截。
+    - 保留视频原声时：至少保留完整视频，避免人物台词被分镜时长截断。
+    - 其他视频开启 clip_to_audio_duration：沿用 scene.duration（最低 2s）。
+    - 其他视频关闭裁剪：至少保留完整视频，同时不短于配音/估算时长。
     - 图片/黑场没有「完整视频」概念，仍按 scene.duration。
     """
     configured = max(float(scene.duration or 0), StoryboardExportConstants.DEFAULT_FALLBACK_SPAN_SECONDS)
 
     video_duration: Optional[float] = None
-    if scene.clip_to_audio_duration or scene.visual_type != "video" or not scene.visual_file:
+    should_probe = keep_audio or not scene.clip_to_audio_duration
+    if not should_probe or scene.visual_type != "video" or not scene.visual_file:
         return configured, video_duration
 
     video_path = os.path.join(pack_dir, scene.visual_file)
     video_duration = _probe_duration(video_path)
+    if keep_audio and (video_duration is None or video_duration <= 0):
+        raise RuntimeError(f"无法读取分镜 {scene.index} 的视频真实时长，已停止导出以避免视频原声被截断")
     if video_duration and video_duration > configured:
         return video_duration, video_duration
     return configured, video_duration
@@ -917,9 +923,6 @@ def build_merged_video(
     apply_clip_to_audio_override(plan, clip_to_audio_duration_override)
 
     for sc in plan.scenes:
-        span, source_duration = resolve_scene_export_span(sc, pack_dir)
-        # 字幕与后续诊断必须使用视频/音频实际采用的 span，不能再各算各的。
-        sc.duration = span
         # 音轨：显式视频原声 / 无 TTS 时默认视频原声；有 TTS 且未选视频原声则混 TTS。
         # 仅当选中视频确实含音轨时 keep_audio；无音轨降级 TTS/静音。
         keep_audio = False
@@ -932,6 +935,10 @@ def build_merged_video(
                 visual_type=sc.visual_type,
                 video_has_audio=video_has_audio,
             )
+        # 视频原声必须先参与时长决策，确保 span 覆盖完整原声。
+        span, source_duration = resolve_scene_export_span(sc, pack_dir, keep_audio=keep_audio)
+        # 字幕与后续诊断必须使用视频/音频实际采用的 span，不能再各算各的。
+        sc.duration = span
         silent = _build_scene_visual(
             sc,
             pack_dir,

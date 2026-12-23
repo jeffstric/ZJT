@@ -1,0 +1,2579 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智剧通 — 3D 场景编辑器（网页版 Blender）</title>
+<!--
+  网页版简易 Blender 的 ZJT 内嵌版（spatial_3d_preview_design.md §30 GLB 桥）。
+  源出 blender_building_projects/web_editor/index.html，改造点：
+  - three.js 用站内 vendored r128 经典脚本（/assets/vendor/...），不走 CDN importmap；
+  - 场景数据不再来自 SCENES/chat_requests：由 URL 参数驱动
+      ?location_id=<id>&name=<场景名>&glb=<GLB地址>
+    glb 非空 → 加载该 GLB（location.glb_url 预绑定）；为空 → 空场景从头搭；
+  - 对话坞已移植（blender_building_projects 网页简易 Blender 的「对话改建模」）：
+    文字+附图+当前场景规格 → POST /api/locations/{id}/editor-chat 入队，站内 VLM
+    （services/storyboard_spatial/editor_chat.py）出场景规格，轮询 done 后
+    轮询 done 后应用改动（modify=差量应用到现有节点保精细度；新建=整屋重建）+ 视口截图回传；空场景（无家具）时后端自动转新建模式；
+  - 场景下拉移除（ZJT 由 URL 参数单场景驱动）；
+  - 新增「导入 GLB」（本地文件）与「💾 保存」（导出 → POST /api/locations/{id}/scene-asset，
+    GLB + 世界坐标空间元数据落库：location.glb_url + location.spatial_json，
+    §30 GLB 唯一权威；spatial_json = serializeSceneToSpec 的世界口径房间/家具布局，
+    故事板/画布 3D 拆分镜据此摆站位，Image #81）；保存不上送 anchor_json，
+    已落库锚点保持不可改动（见下）；
+  - 双锚点（0° default=蓝 / 180° opposite=红）为生成后锁定的机位，编辑器内只读：
+    宿主经 postMessage 下发已存锚点 → 场景内渲染静态球形标记（不进 GLB）；
+    摆点/拖拽/清除等编辑功能已按用户要求整体移除（Image #82 撤回）；
+    下游用途：0° 锚点 = 故事板/画布版工作流的 0°「场景照片」机位，180° 锚点 =
+    180°「桶图」机位（见 services/storyboard_spatial/location_anchors.py）；
+  - 0° 照片视角覆盖范围：宿主下发场景照片实际宽高比后，按 0° 锚点机位（fov=垂直
+    视场角，水平半视场正切 = tan(fov/2)×宽高比）画半透明视锥体 + 地面覆盖扇形，
+    全部裁剪到房间包围盒（延伸到墙/地/顶即止）；只画 0° 机位，挂在 anchorRoot
+    （不随 GLB 导出、不可拾取）；
+  - 未保存提醒：任何改场景内容的操作置未保存标记，保存成功清除；宿主关闭弹窗前
+    发 zjt-editor-query-dirty 查询，未保存时弹「保存 / 不保存 / 取消」；
+  - 与父页面（3D 空间面板 iframe）postMessage 握手：
+      → {type:'zjt-editor-ready', location_id}              加载完成，向父页面要鉴权
+      ← {type:'zjt-editor-auth', token, userId, anchors, photoAspect}  鉴权头 + 已存锚点 + 照片宽高比
+      → {type:'zjt-editor-saved', location_id, glbUrl, anchors, name}  保存成功，父页面刷新
+      → {type:'zjt-editor-dirty', location_id, dirty}       有/无未保存改动（首次变化时上报）
+      ← {type:'zjt-editor-query-dirty'}                     父页面关闭前查询未保存状态
+      → {type:'zjt-editor-dirty-state', location_id, dirty, canSave}  查询结果
+      ← {type:'zjt-editor-save-request'}                    父页面请求保存（关闭前选「保存」）
+      → {type:'zjt-editor-save-failed', location_id, reason} 保存没成（前置校验/导出/落库失败）
+      ← {type:'zjt-editor-photo-aspect', photoAspect}       场景照片宽高比（0° 视锥画幅）
+      ← {type:'zjt-editor-anchors', anchors}                父页面推送锚点（后台生成到手）
+  同源约束：本页必须由 ZJT web 静态服务直出（iframe 同源才可握手/保存）。
+-->
+<style>
+  html, body { margin:0; height:100%; background:#111; color:#ccc;
+    font:12px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif; overflow:hidden; }
+  #app { display:flex; height:100%; }
+  #left { width:230px; background:#1d1d1d; border-right:1px solid #333;
+    display:flex; flex-direction:column; }
+  #right { width:250px; background:#1d1d1d; border-left:1px solid #333;
+    overflow-y:auto; }
+  #view { flex:1; position:relative; }
+  #view canvas { display:block; }
+  h3 { margin:0; padding:7px 8px; font-size:12px; background:#252525;
+    border-bottom:1px solid #333; color:#eee; font-weight:600; }
+  .panel { padding:8px; }
+  #outliner { flex:1; overflow-y:auto; }
+  .item { padding:2px 8px; cursor:pointer; display:flex;
+    justify-content:space-between; gap:6px; white-space:nowrap; }
+  .item:hover { background:#2a2a2a; }
+  .item.sel { background:#3d2b18; color:#ffb066; }
+  .item .eye { opacity:.55; }
+  button, select, input { background:#2a2a2a; color:#ddd; border:1px solid #444;
+    border-radius:3px; padding:3px 8px; font:12px inherit; }
+  button { cursor:pointer; }
+  button:hover { background:#3a3a3a; }
+  button:disabled { opacity:.5; cursor:default; }
+  button.on { background:#7a4a1a; border-color:#a06020; color:#ffd9a0; }
+  .row { display:flex; gap:4px; flex-wrap:wrap; margin-bottom:6px; }
+  label { display:flex; justify-content:space-between; align-items:center;
+    margin:3px 0; gap:6px; }
+  label input[type=number] { width:72px; text-align:right; }
+  input[type=color] { width:34px; height:20px; border:none; padding:0; background:none; }
+  input[type=range] { width:120px; }
+  input[type=text] { width:150px; }
+  #hint { position:absolute; left:auto; right:8px; bottom:8px; background:rgba(0,0,0,.55);
+    padding:4px 8px; border-radius:4px; color:#aaa; font-size:11px;
+    pointer-events:none; }
+  #toolbar { position:absolute; top:8px; left:8px; display:flex; gap:4px; }
+  #status { position:absolute; top:8px; right:8px; background:rgba(0,0,0,.55);
+    padding:4px 8px; border-radius:4px; color:#9cf; font-size:11px;
+    max-width:46%; }
+  /* 生成 3D 场景时的画布状态浮层（转圈 + 计时 + 文案） */
+  #genOverlay { position:absolute; inset:0; z-index:20; background:rgba(8,10,14,.72);
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:14px; color:#cfe3ff; }
+  #genOverlay[hidden] { display:none; }
+  .genSpin { width:44px; height:44px; border-radius:50%;
+    border:4px solid rgba(120,170,255,.25); border-top-color:#5b9dff;
+    animation:genSpin 1s linear infinite; }
+  @keyframes genSpin { to { transform:rotate(360deg); } }
+  #genOverlayText { font-size:13px; }
+  #genOverlayTime { font-size:11px; color:#8ab4dc; }
+  /* 没有 3D 空间时的画布空状态：居中提示 + 「✨ 生成 3D 空间」大按钮（只读查看 /
+     调试模式不显示，见 refreshEmptyState）。容器不吃鼠标（仍可拖拽转视角），只有按钮可点。 */
+  /* 居中于「右侧视角按钮列」以左的空白区：按钮列占右侧 104px（right:8 + width:96），
+     卡片总宽 = width + 48 内边距 + 2 边框，所以 width 上限取 100% - 170px。 */
+  #emptyState { position:absolute; left:calc((100% - 104px) / 2); top:50%;
+    transform:translate(-50%,-50%);
+    z-index:10; width:min(420px, calc(100% - 170px)); padding:20px 24px; border-radius:10px;
+    background:rgba(22,24,28,.86); border:1px solid #3a3a3a; color:#cfcfcf;
+    display:flex; flex-direction:column; align-items:center; text-align:center;
+    pointer-events:none; }
+  #emptyState[hidden] { display:none; }
+  #emptyStateTitle { font-size:15px; font-weight:600; color:#f0f0f0; }
+  #emptyStateDesc { margin-top:8px; font-size:12px; line-height:1.75; color:#a8a8a8; }
+  #emptyGenBtn { margin-top:14px; padding:8px 20px; font-size:14px; font-weight:600;
+    background:#7a4a1a; border-color:#a06020; color:#ffd9a0; pointer-events:auto; }
+  #emptyGenBtn:hover { background:#8f5a22; }
+  #axisGizmo { position:absolute; top:40px; right:8px; width:96px; height:96px;
+    z-index:5; cursor:pointer; }
+  #viewReset { position:absolute; top:140px; right:8px; z-index:5; width:96px;
+    background:rgba(0,0,0,.55); border:1px solid #444; color:#ccc; }
+  #viewReset:hover { background:rgba(70,70,70,.8); }
+  #camView { position:absolute; top:170px; right:8px; z-index:5; width:96px;
+    background:rgba(0,0,0,.55); border:1px solid #444; color:#ccc; }
+  #camView:hover { background:rgba(70,70,70,.8); }
+  #xrayBtn { position:absolute; top:202px; right:8px; z-index:5; width:96px;
+    background:rgba(0,0,0,.55); border:1px solid #444; color:#ccc; }
+  #xrayBtn:hover { background:rgba(70,70,70,.8); }
+  #camFrame { position:absolute; z-index:4; display:none; pointer-events:none;
+    border:1px solid rgba(255,255,255,.45); box-shadow:0 0 0 1px rgba(0,0,0,.6); }
+  #lensBox { position:absolute; top:234px; right:8px; z-index:5; width:96px; display:none;
+    background:rgba(0,0,0,.55); border:1px solid #444; color:#ccc; font-size:11px;
+    text-align:center; padding:3px 0 5px; }
+  #lensBox.on { display:block; }
+  #lensBox input { width:86px; accent-color:#c90; vertical-align:middle; }
+  .sec { color:#888; margin:8px 0 2px; border-top:1px solid #333; padding-top:6px; }
+  /* ---- 底部对话坞：传图 + 文字，对话改建模（ZJT VLM 队列 editor_chat.py） ---- */
+  #chatDock { position:absolute; left:8px; bottom:8px; z-index:6;
+    width:min(560px, 62%); transition:opacity .25s; }
+  #chatDock[hidden] { display:none; }
+  #chatDock.dragging { opacity:.12; pointer-events:none; }  /* 转视角时淡出不挡观察 */
+  #chatBar { display:flex; gap:5px; align-items:center; background:rgba(20,20,22,.85);
+    border:1px solid #3a3a3a; border-radius:8px; padding:5px 6px; }
+  #chatBar input[type=text] { flex:1; width:auto; }
+  #chatLog { display:none; max-height:34vh; overflow-y:auto; margin-bottom:4px;
+    background:rgba(20,20,22,.85); border:1px solid #3a3a3a;
+    border-radius:8px; padding:8px 10px; }
+  #chatDock.open #chatLog { display:block; }
+  #chatThumbs { display:none; gap:5px; flex-wrap:wrap; margin-bottom:4px;
+    background:rgba(20,20,22,.85); border:1px solid #3a3a3a;
+    border-radius:8px; padding:5px 6px; }
+  #chatDock.hasImg #chatThumbs { display:flex; }
+  .chatMsg { margin:5px 0; }
+  .chatMsg .who { color:#ffb066; font-weight:600; margin-right:6px; }
+  .chatMsg .st { color:#e0a040; margin-left:6px; }
+  .chatMsg .st.done { color:#7ec97e; }
+  .chatMsg .st.proc { color:#6ab0f3; }
+  .chatMsg .st.fail { color:#e06060; }
+  .chatMsg img { max-height:54px; border-radius:4px; margin:3px 5px 0 0; }
+  .chatMsg img.shot { max-height:150px; max-width:300px; display:block; margin-top:4px; }
+  .chatMsg .rp { color:#9cf; margin-top:2px; }
+  .thumb { position:relative; }
+  .thumb img { width:52px; height:52px; object-fit:cover; border-radius:4px; display:block; }
+  .thumb .x { position:absolute; top:-5px; right:-5px; background:#333; color:#eee;
+    border:1px solid #555; border-radius:50%; width:16px; height:16px; font-size:11px;
+    line-height:14px; padding:0; text-align:center; cursor:pointer; }
+  #sendBackBtn { flex:1; background:#2b4a6f; border-color:#4a7ab0; color:#cfe6ff; }
+  #sendBackBtn:hover { background:#35597f; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="left">
+    <h3 id="sceneTitle">场景</h3>
+    <h3>物体操作</h3>
+    <div class="panel">
+      <div class="row">
+        <button id="addCube">立方体</button>
+        <button id="addSph">球</button>
+        <button id="addCyl">圆柱</button>
+        <button id="addCone">圆锥</button>
+      </div>
+      <div class="row">
+        <button id="dupBtn">复制 Ctrl+D</button>
+        <button id="delBtn">删除 Del</button>
+      </div>
+      <div class="row" title="移动/旋转模式切换：选中物件默认回移动模式；旋转模式下点按球面上的方向箭头（−90/+90/−15/+15）旋转选中物件">
+        <button id="lmMove" class="on">移动</button>
+        <button id="lmRot">旋转</button>
+      </div>
+      <div class="row" title="选中物件绕竖直轴（Y）快速旋转，与球面上显示的四个方向角一一对应；精确角度用属性面板旋转 XYZ">
+        <button id="rotM90" title="绕 Y 轴 −90°">− 90°</button>
+        <button id="rotP90" title="绕 Y 轴 +90°">+ 90°</button>
+        <button id="rotM15" title="绕 Y 轴 −15°">− 15°</button>
+        <button id="rotP15" title="绕 Y 轴 +15°">+ 15°</button>
+      </div>
+      <div class="row">
+        <button id="importBtn" title="从本地文件导入 .glb 房间模型（替换当前内容）">导入 GLB</button>
+        <input type="file" id="importFile" accept=".glb" style="display:none">
+      </div>
+      <div class="row">
+        <button id="exportBtn">导出 GLB</button>
+        <button id="shotBtn">截图 PNG</button>
+      </div>
+      <div class="row" id="genRow" hidden>
+        <button id="genBtn" title="视觉模型看场景默认图，生成可拼装的 3D 场景（房间 + 家具块），生成后可微调再保存">✨ 生成 3D 场景</button>
+        <button id="regenBtn" title="按场景默认图重新生成，覆盖当前场景内容（会先弹二次确认）">🔄 重新生成</button>
+      </div>
+      <div class="row" id="sendBackRow" hidden>
+        <button id="sendBackBtn" title="导出当前场景为 GLB 保存到本场景（location.glb_url + spatial_json；锚点为生成后锁定的机位，不随保存改动）">💾 保存场景</button>
+      </div>
+    </div>
+    <h3>大纲 (Outliner)</h3>
+    <div id="outliner"></div>
+  </div>
+
+  <div id="view">
+    <div id="toolbar">
+      <button id="mMove" class="on">移动 W</button>
+      <button id="mRot">旋转 E</button>
+      <button id="mScl">缩放 R</button>
+      <button id="mSpace">局部坐标 T</button>
+      <button id="mToggle" title="在「移动 / 旋转」两种模式之间切换；旋转模式下点按球面上的四个方向箭头即可步进旋转选中物件">⇆ 移动/旋转</button>
+    </div>
+    <div id="status">加载中…</div>
+    <div id="genOverlay" hidden>
+      <div class="genSpin"></div>
+      <div id="genOverlayText">正在根据默认图生成 3D 场景…</div>
+      <div id="genOverlayTime">已用时 0 秒 · 通常需 30~90 秒</div>
+    </div>
+    <div id="emptyState" hidden>
+      <div id="emptyStateTitle">这个场景还没有 3D 空间</div>
+      <div id="emptyStateDesc">按场景默认图自动生成房间 + 家具块（约 30~90 秒），生成后可以微调再「💾 保存场景」；也可以用左侧「物体操作」手动搭建，或「导入 GLB」载入现成房间。</div>
+      <button id="emptyGenBtn" type="button" title="视觉模型看场景默认图，生成可拼装的 3D 场景（房间 + 家具块），生成后可微调再保存">✨ 生成 3D 空间</button>
+    </div>
+    <canvas id="axisGizmo" title="视角方位指示器（东南西北 + 上下）：亮球=当前视角朝向，点击 6 个方位球把视角移到大方向"></canvas>
+    <button id="viewReset" title="回到本场景初始机位">⌂ 初始视角</button>
+    <button id="camView" title="摄像机模式：16:9 取景框 + 可调焦距镜头；WASD/方向键前后左右移动，R/F 升降，Shift 慢速，滚轮推拉">🎥 摄像机</button>
+    <button id="xrayBtn" title="X 光透视：透明场景显示，连点同一位置可逐件选中被挡条目（快捷键 Alt Z）">👁 X 光</button>
+    <div id="lensBox" title="镜头焦距（全画幅等效）：18mm 广角 ~ 100mm 长焦；正交模式下变为缩放"><span id="lensVal">50mm</span><br><input id="lens" type="range" min="18" max="100" step="1" value="50"></div>
+    <div id="camFrame"></div>
+    <div id="hint">左键拖拽=转视角 · 滚轮=缩放 · 右键=平移 · 单击=选择 · W/E/R=移动/旋转/缩放</div>
+    <div id="chatDock" hidden>
+      <div id="chatLog"></div>
+      <div id="chatThumbs"></div>
+      <div id="chatBar">
+        <button id="chatToggle" title="展开/收起对话记录">💬</button>
+        <button id="chatAttach" title="上传参考图（最多 4 张）">🖼</button>
+        <input type="file" id="chatFile" accept="image/*" multiple style="display:none">
+        <input type="text" id="chatInput" placeholder="描述要修改的内容，可附图后发送（Enter）…">
+        <button id="chatSend">发送</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="right">
+    <h3>属性 (Properties)</h3>
+    <div id="props" class="panel">未选中物体</div>
+  </div>
+</div>
+
+<script src="/assets/vendor/three.min.js"></script>
+<script src="/assets/vendor/three-examples/controls/OrbitControls.js"></script>
+<script src="/assets/vendor/three-examples/loaders/GLTFLoader.js"></script>
+<script src="/assets/vendor/three-examples/controls/TransformControls.js?v=20261217"></script>
+<script src="/assets/vendor/three-examples/exporters/GLTFExporter.js"></script>
+<script>
+(function () {
+'use strict';
+const THREE = window.THREE;
+const OrbitControls = THREE.OrbitControls;
+const GLTFLoader = THREE.GLTFLoader;
+const GLTFExporter = THREE.GLTFExporter;
+const TransformControls = THREE.TransformControls;
+
+// ---- ZJT 内嵌参数（location_world_editor.js 的 iframe 拼进来） ----
+const Q = new URLSearchParams(location.search);
+const EMBED_ID = (Q.get('location_id') || '').trim();
+const EMBED_GLB = (Q.get('glb') || '').trim();
+const EMBED_NAME = (Q.get('name') || '').trim();
+// 只读查看（宿主入口的「查看 3D 空间」）：隐藏保存，仍可自由浏览
+const EMBED_READONLY = Q.get('readonly') === '1';
+let EDITOR_AUTH = { token: '', userId: '' };
+
+if (EMBED_NAME) document.getElementById('sceneTitle').textContent = '场景：' + EMBED_NAME;
+if (EMBED_ID) {
+  if (!EMBED_READONLY) {
+    document.getElementById('sendBackRow').hidden = false;
+    document.getElementById('genRow').hidden = false;
+  }
+}
+if (EMBED_ID) document.title = '3D 场景编辑器 — ' + (EMBED_NAME || ('场景 #' + EMBED_ID));
+
+function postToParent(msg) {
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(msg, location.origin);
+    }
+  } catch (e) { /* 父页面不可达时静默（独立打开调试） */ }
+}
+// 父页面鉴权 + 已存锚点下发（token/userId 不进 URL，避免落访问日志）
+window.addEventListener('message', (e) => {
+  if (e.origin !== location.origin) return;
+  const d = e.data || {};
+  if (d.type === 'zjt-editor-auth') {
+    EDITOR_AUTH = { token: String(d.token || ''), userId: String(d.userId || '') };
+    if (d.anchors !== undefined) applyAnchorsFromParent(d.anchors);
+    if (d.photoAspect !== undefined) setPhotoAspect(d.photoAspect);
+  } else if (d.type === 'zjt-editor-anchors') {
+    applyAnchorsFromParent(d.anchors);
+  } else if (d.type === 'zjt-editor-photo-aspect') {
+    setPhotoAspect(d.photoAspect);
+  } else if (d.type === 'zjt-editor-query-dirty') {
+    // 宿主关闭弹窗前查询：dirty=有未保存改动；canSave=本次能否落库
+    postToParent({
+      type: 'zjt-editor-dirty-state', location_id: EMBED_ID,
+      dirty: sceneDirty, canSave: !EMBED_READONLY && !!EMBED_ID,
+    });
+  } else if (d.type === 'zjt-editor-save-request') {
+    sendBackToZJT();   // 复用「💾 保存场景」同一条落库路径
+  }
+});
+
+/* ---------------- 右上角视角方位指示器（东南西北 + 上下） ----------------
+ * 坐标口径与 buildSceneFromSpec 的墙名一致：+x 东 / -x 西、+z 南 / -z 北、
+ * +y 上 / -y 下。近端亮球内写该方向字（视角正对着哪边一目了然），远端暗球
+ * 旁挂同色暗字；6 个方位球都可点击把相机移到大方向。 */
+const GIZM = { cv: document.getElementById('axisGizmo'), hits: [] };
+GIZM.ctx = GIZM.cv.getContext('2d');
+const GAXES = [
+  { v: new THREE.Vector3(1, 0, 0), c: '#d9534f', pos: '东', neg: '西' },
+  { v: new THREE.Vector3(0, 1, 0), c: '#8a9a5b', pos: '上', neg: '下' },
+  { v: new THREE.Vector3(0, 0, 1), c: '#4a7ab0', pos: '南', neg: '北' },
+];
+function fitGizmo() {
+  const d = window.devicePixelRatio || 1;
+  GIZM.cv.width = 96 * d; GIZM.cv.height = 96 * d;
+  GIZM.ctx.setTransform(d, 0, 0, d, 0, 0);
+}
+function shade(hex, k) {
+  const n = parseInt(hex.slice(1), 16);
+  return 'rgb(' + Math.round(((n >> 16) & 255) * k) + ',' +
+         Math.round(((n >> 8) & 255) * k) + ',' +
+         Math.round((n & 255) * k) + ')';
+}
+function drawGizmo() {
+  const S = 96, cx = S / 2, cy = S / 2, R = 30, BR = 9, ctx = GIZM.ctx;
+  ctx.clearRect(0, 0, S, S);
+  const q = camera.quaternion.clone().invert();   // 世界→相机空间，跟随视角旋转
+  const items = GAXES.map(a => {
+    const v = a.v.clone().applyQuaternion(q);
+    return { a, x: v.x, y: v.y, z: v.z };
+  }).sort((p, w) => p.z - w.z);                   // 远轴先画，近轴后画压在上层
+  GIZM.hits = [];
+  for (const it of items) {                       // 连线 + 两端暗球（6 个方位点都可点击）
+    const ex = cx + it.x * R, ey = cy - it.y * R;
+    const fx = cx - it.x * R, fy = cy + it.y * R;
+    ctx.strokeStyle = it.a.c; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(fx, fy); ctx.lineTo(ex, ey); ctx.stroke();
+    ctx.fillStyle = shade(it.a.c, 0.45);
+    ctx.beginPath(); ctx.arc(fx, fy, BR - 2, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(ex, ey, BR - 2, 0, 7); ctx.fill();
+    GIZM.hits.push({ x: ex, y: ey, v: it.a.v });
+    GIZM.hits.push({ x: fx, y: fy, v: it.a.v.clone().negate() });
+  }
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const it of items) {                       // 近端亮球内方位字 + 远端暗球外暗字
+    const plus = it.z > 0;
+    const bx = plus ? cx + it.x * R : cx - it.x * R;
+    const by = plus ? cy - it.y * R : cy + it.y * R;
+    const fx = cx - it.x * R, fy = cy + it.y * R;
+    ctx.fillStyle = it.a.c;
+    ctx.beginPath(); ctx.arc(bx, by, BR, 0, 7); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,.5)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 10px "Microsoft YaHei", "Segoe UI", sans-serif';
+    ctx.fillText(plus ? it.a.pos : it.a.neg, bx, by + 0.5);
+    // 远端暗球太小塞不下字：暗字挂球外侧（沿轴向外偏一个球半径）
+    const len = Math.hypot(fx - cx, fy - cy) || 1;
+    ctx.fillStyle = shade(it.a.c, 0.8);
+    ctx.font = '9px "Microsoft YaHei", "Segoe UI", sans-serif';
+    ctx.fillText(plus ? it.a.neg : it.a.pos,
+                 fx + (fx - cx) / len * (BR + 4), fy + (fy - cy) / len * (BR + 4));
+  }
+  ctx.fillStyle = '#666';
+  ctx.beginPath(); ctx.arc(cx, cy, 3, 0, 7); ctx.fill();
+}
+// 6 个大方向：点击指示器上的方位球把相机移到该方向（保持当前环绕距离）
+function moveViewDir(v) {
+  const t = orbit.target.clone();
+  const d = Math.max(camera.position.distanceTo(t), 0.5);
+  camera.position.copy(t).addScaledVector(v, d);
+  if (Math.abs(v.y) > 0.9) camera.up.set(0, 0, v.y > 0 ? -1 : 1);  // 顶/底视 up 取水平轴
+  else camera.up.set(0, 1, 0);
+  orbit.update();
+}
+GIZM.cv.addEventListener('pointerdown', e => {
+  const r = GIZM.cv.getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  for (let i = GIZM.hits.length - 1; i >= 0; i--) {   // 逆序=上层球优先命中
+    const h = GIZM.hits[i];
+    if (Math.hypot(x - h.x, y - h.y) <= 12) { moveViewDir(h.v); return; }
+  }
+});
+// 恢复初始视角：加载场景时记录初始机位，点按钮一键回位
+let initialView = null;
+document.getElementById('viewReset').onclick = () => {
+  if (!initialView) return;
+  camera.position.fromArray(initialView.pos);
+  orbit.target.fromArray(initialView.tgt);
+  camera.up.set(0, 1, 0);
+  orbit.update();
+};
+// 摄像机视角模拟：16:9 取景框 + 可调等效镜头，框外压黑边，截图按框裁
+let camView = false;
+const viewEl = document.getElementById('view');
+function camRect() {
+  const W = viewEl.clientWidth, H = viewEl.clientHeight;
+  let w = W * 0.94, h = w * 9 / 16;
+  if (h > H * 0.94) { h = H * 0.94; w = h * 16 / 9; }
+  return { x: (W - w) / 2, y: (H - h) / 2, w, h };
+}
+function applyLens() {   // 焦距(mm, 全画幅等效) → 竖直 fov；感应高度按 24mm
+  const f = +document.getElementById('lens').value;
+  camera.fov = 2 * Math.atan(12 / f) * 180 / Math.PI;
+  camera.updateProjectionMatrix();
+  document.getElementById('lensVal').textContent = f + 'mm';
+}
+function applyCamLens() {
+  if (camView) { camera.aspect = 16 / 9; applyLens(); }
+  else { camera.fov = 60; camera.aspect = viewEl.clientWidth / viewEl.clientHeight; camera.updateProjectionMatrix(); }
+}
+function placeCamFrame() {
+  const f = document.getElementById('camFrame');
+  const r = camRect();
+  f.style.display = camView ? 'block' : 'none';
+  if (camView) {
+    f.style.left = r.x + 'px'; f.style.top = r.y + 'px';
+    f.style.width = r.w + 'px'; f.style.height = r.h + 'px';
+  }
+}
+function fullClear() {   // 摄像机模式下把框外压成底色
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, viewEl.clientWidth, viewEl.clientHeight);
+  renderer.clear();
+}
+document.getElementById('lens').addEventListener('input', applyLens);
+const hintEl = document.getElementById('hint');
+const HINT_EDIT = hintEl.textContent;
+document.getElementById('camView').onclick = () => {
+  const toCam = !camView;
+  if (toCam) select(null);   // 先取消选择（摄像机模式下 select 会被忽略）
+  camView = toCam;
+  document.getElementById('camView').classList.toggle('on', camView);
+  document.getElementById('lensBox').classList.toggle('on', camView);
+  for (const k in camKeys) camKeys[k] = false;
+  if (camView) {
+    gizmo.detach(); rotSphere.visible = false; boxHelper.visible = false;   // 只看不改
+    hintEl.textContent = '摄像机模式：拖拽=转视角 · 滚轮=推拉 · WASD/方向键=前后左右 · R/F=升降 · Shift=慢速 · 滑杆=焦距';
+    fullClear();
+  } else {
+    hintEl.textContent = HINT_EDIT;
+  }
+  applyCamLens(); placeCamFrame();
+};
+// —— 运镜：WASD/方向键平移机位，R/F 升降，Shift 慢速微调 ——
+const camKeys = {};
+const CAM_MOVE = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyF',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+addEventListener('keydown', e => {
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+  if (!camView || !CAM_MOVE.has(e.code)) return;
+  camKeys[e.code] = true;
+  e.preventDefault();
+});
+addEventListener('keyup', e => { camKeys[e.code] = false; });
+addEventListener('blur', () => { for (const k in camKeys) camKeys[k] = false; });
+const rigClock = new THREE.Clock();
+function camRigMove(dt) {
+  if (!camView) return;
+  const slow = camKeys['ShiftLeft'] || camKeys['ShiftRight'];
+  const sp = (slow ? 0.5 : 2.2) * dt;   // 米/秒
+  let fwd = 0, side = 0, up = 0;
+  if (camKeys['KeyW'] || camKeys['ArrowUp']) fwd += 1;
+  if (camKeys['KeyS'] || camKeys['ArrowDown']) fwd -= 1;
+  if (camKeys['KeyA'] || camKeys['ArrowLeft']) side -= 1;
+  if (camKeys['KeyD'] || camKeys['ArrowRight']) side += 1;
+  if (camKeys['KeyR']) up += 1;
+  if (camKeys['KeyF']) up -= 1;
+  if (!fwd && !side && !up) return;
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  const right = new THREE.Vector3().crossVectors(dir, camera.up).normalize();
+  const move = new THREE.Vector3().addScaledVector(dir, fwd * sp).addScaledVector(right, side * sp);
+  move.y += up * sp;
+  camera.position.add(move);
+  orbit.target.add(move);   // 目标点随行，视线方向不变 → 纯平移运镜
+}
+function viewportShotDataURL() {
+  const src = renderer.domElement;
+  if (!camView) return src.toDataURL('image/png');
+  const d = window.devicePixelRatio || 1, r = camRect();
+  const c = document.createElement('canvas');
+  c.width = Math.round(r.w * d); c.height = Math.round(r.h * d);
+  c.getContext('2d').drawImage(src,
+    r.x * d, r.y * d, r.w * d, r.h * d, 0, 0, c.width, c.height);
+  return c.toDataURL('image/png');
+}
+/* ---------------- X 光透视（Blender Alt Z）：场景透明 + 穿透选择 ---------------- */
+let xray = false;
+const matSave = new Map();   // material → 原始 {transparent, opacity, depthWrite}
+function applyXrayMat(on) {
+  if (on) {
+    modelRoot.traverse(o => {
+      if (!o.isMesh) return;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) {
+        if (!m || matSave.has(m)) continue;
+        matSave.set(m, { t: m.transparent, o: m.opacity, d: m.depthWrite });
+        m.transparent = true; m.opacity = 0.32; m.depthWrite = false;
+      }
+    });
+  } else {
+    for (const [m, s] of matSave) { m.transparent = s.t; m.opacity = s.o; m.depthWrite = s.d; }
+    matSave.clear();
+  }
+}
+function setXray(on) {
+  if (on === xray) return;
+  xray = on;
+  applyXrayMat(on);
+  document.getElementById('xrayBtn').classList.toggle('on', on);
+  hintEl.textContent = on
+    ? 'X 光透视：场景透明 · 连点同一位置可逐件选中被挡条目'
+    : HINT_EDIT;
+}
+document.getElementById('xrayBtn').onclick = () => setXray(!xray);
+const pickCycle = { x: -1, y: -1, i: 0 };
+
+let scene, camera, renderer, orbit, gizmo, boxHelper;
+let rotSphere = null;    // 薄纱球壳（旋转模式下显示，承载四方向箭头手柄）
+let rotHandles = [];     // 球面四个旋转方向手柄（−90/+90/−15/+15 绕 Y 轴）
+let keyLight = null, warmLight = null;   // 生成的房间按尺度重布光用
+let modelRoot = new THREE.Group();   // 可导出内容都放在这里
+let anchorRoot = null;               // 锚点标记（不进 modelRoot，不随 GLB 导出）
+let selected = null;
+let handleHit = false;   // 球面手柄点击标记：init 选择逻辑据此跳过选中
+const statusEl = document.getElementById('status');
+
+// 注意：init() 的调用放在脚本末尾（见文件底部）——init 里会读
+// anchorState / sceneGenBusy 等 const/let，提前调用会踩 TDZ。
+function init() {
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0a0a0c);
+  scene.add(modelRoot);
+  anchorRoot = new THREE.Group();
+  anchorRoot.name = '__anchors__';
+  scene.add(anchorRoot);
+
+  camera = new THREE.PerspectiveCamera(60, 1, 0.05, 500);
+  renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  // r128 无色彩管理：显式 sRGB 输出，与 ZJT 其他页面（导演台/演示页）同口径
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.setClearColor(0x0a0a0c);
+  document.getElementById('view').appendChild(renderer.domElement);
+
+  orbit = new OrbitControls(camera, renderer.domElement);
+  orbit.enableDamping = true;
+
+  // 受控灯光（GLB 不带灯光）
+  scene.add(new THREE.HemisphereLight(0x8899aa, 0x332211, 0.45));
+  keyLight = new THREE.PointLight(0xffd9a0, 26, 0, 2);
+  keyLight.position.set(0.8, 2.4, -0.8); scene.add(keyLight);
+  warmLight = new THREE.PointLight(0xffb066, 16, 0, 2);
+  warmLight.position.set(-0.8, 1.9, 1.2); scene.add(warmLight);
+
+  gizmo = new TransformControls(camera, renderer.domElement);
+  gizmo.addEventListener('dragging-changed', e => { orbit.enabled = !e.value; });
+  gizmo.addEventListener('objectChange', () => { syncTransformUI(); updateBox(); markSceneDirty(); });
+  scene.add(gizmo);
+  // 默认局部坐标：物件旋转后箭头圆锥尖随物件一起转、拖拽沿圆锥尖方向移动（用户定稿）；
+  // 需沿房间世界轴移动时点「局部坐标 T」切世界坐标。未旋转时局部=世界，常规操作不变。
+  gizmo.setSpace('local');
+
+  boxHelper = new THREE.BoxHelper(new THREE.Object3D(), 0xff8040);
+  boxHelper.visible = false; scene.add(boxHelper);
+
+  // 旋转手柄球壳：旋转模式下罩在选中物件外，球面显示四个方向角弧箭头
+  rotSphere = new THREE.Mesh(
+    new THREE.SphereGeometry(1, 24, 16),
+    new THREE.MeshBasicMaterial({
+      color: 0x9fd8ff, transparent: true, opacity: 0.1,
+      depthWrite: false, depthTest: false,   // 薄纱球壳：不遮挡被调物体，仅作拖拽面
+    })
+  );
+  rotSphere.visible = false; scene.add(rotSphere);
+  // 球面四个旋转方向手柄（用户定稿：−90/+90/−15/+15 绕 Y 轴）：
+  // 弧段+切向箭头，点按执行对应步进旋转；球壳薄纱不遮挡物体
+  rotHandles = [];
+  const Y_UP = new THREE.Vector3(0, 1, 0);
+  const handleDefs = [
+    { deg: -90, lon: 0,           arc: 1.9,  tilt: 0,    color: 0xffb066, css: '#ffb066' },
+    { deg: 90,  lon: Math.PI,     arc: 1.9,  tilt: 0,    color: 0x7fd4ff, css: '#7fd4ff' },
+    { deg: -15, lon: Math.PI / 2, arc: 0.55, tilt: 0.7,  color: 0xffd9a8, css: '#ffd9a8' },
+    { deg: 15,  lon: -Math.PI / 2, arc: 0.55, tilt: -0.7, color: 0xbfe9ff, css: '#bfe9ff' },
+  ];
+  for (const hd of handleDefs) {
+    const g = new THREE.Group();
+    g.userData.deg = hd.deg;
+    const mat = new THREE.MeshBasicMaterial({
+      color: hd.color, transparent: true, opacity: 0.95,
+      depthTest: false, depthWrite: false,
+    });
+    // 圆环弧段：XY 平面 0..arc，旋到 XZ 平面（弧参数增大 = 绕 +Y 正向）
+    const arc = new THREE.Mesh(new THREE.TorusGeometry(1, 0.02, 8, 32, hd.arc), mat);
+    arc.rotation.x = -Math.PI / 2;
+    g.add(arc);
+    // 箭头：正向在弧末端、负向在弧始端，沿切向定向
+    const a = hd.deg > 0 ? hd.arc : 0;
+    const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.26, 10), mat);
+    arrow.position.set(Math.cos(a), 0, -Math.sin(a));
+    arrow.quaternion.setFromUnitVectors(Y_UP,
+      new THREE.Vector3(-Math.sin(a), 0, -Math.cos(a))
+        .multiplyScalar(hd.deg > 0 ? 1 : -1).normalize());
+    g.add(arrow);
+    // 方向角文字标注（canvas 贴图 sprite，与手柄同组：点标签=同方向旋转）
+    const lab = document.createElement('canvas');
+    lab.width = 160; lab.height = 80;
+    const lc = lab.getContext('2d');
+    lc.font = 'bold 46px sans-serif';
+    lc.textAlign = 'center'; lc.textBaseline = 'middle';
+    lc.fillStyle = hd.css;
+    lc.fillText((hd.deg > 0 ? '+' : '−') + Math.abs(hd.deg) + '°', 80, 40);
+    const spr = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: new THREE.CanvasTexture(lab), transparent: true,
+      depthTest: false, depthWrite: false,
+    }));
+    spr.scale.set(0.62, 0.31, 1);
+    const am = hd.arc / 2;
+    spr.position.set(Math.cos(am) * 1.22, 0.16, -Math.sin(am) * 1.22);
+    g.add(spr);
+    g.rotation.order = 'YXZ';
+    g.rotation.y = hd.lon;
+    g.rotation.x = hd.tilt;   // 微调弧倾斜错开，避免与大弧重叠
+    rotSphere.add(g);
+    rotHandles.push(g);
+  }
+
+  // 球面手柄点按：旋转模式下点中某个弧箭头 = 执行对应步进旋转（与左栏按钮同逻辑）
+  // handleHit 标记本次点击，pointerup 的选择逻辑据此跳过（避免选中跳到球后物件）
+  const handleRay = new THREE.Raycaster();
+  renderer.domElement.addEventListener('pointerdown', e => {
+    if (!rotSphere.visible || !selected || !rotHandles.length) return;
+    const rc = renderer.domElement.getBoundingClientRect();
+    handleRay.setFromCamera(new THREE.Vector2(
+      ((e.clientX - rc.left) / rc.width) * 2 - 1,
+      -(((e.clientY - rc.top) / rc.height) * 2 - 1)), camera);
+    const hits = handleRay.intersectObjects(rotHandles, true);
+    if (!hits.length) return;
+    let g = hits[0].object;
+    while (g && g.userData.deg === undefined) g = g.parent;
+    if (g) { handleHit = true; rotateSelDir(g.userData.deg); }
+  });
+
+  // 点击选择（区分拖拽与单击）
+  let downXY = null;
+  renderer.domElement.addEventListener('pointerdown', e => { downXY = [e.clientX, e.clientY]; });
+  renderer.domElement.addEventListener('pointerup', e => {
+    if (!downXY) return;
+    const moved = Math.hypot(e.clientX - downXY[0], e.clientY - downXY[1]);
+    downXY = null;
+    if (handleHit) { handleHit = false; return; }   // 球面手柄点击，不做选择
+    if (moved > 5 || camView) return;
+    pick(e);
+  });
+
+  // 工具栏 + 左栏模式按钮
+  const modes = { mMove: 'translate', mRot: 'rotate', mScl: 'scale' };
+  for (const [id, mode] of Object.entries(modes)) {
+    document.getElementById(id).onclick = () => setMode(mode, id);
+  }
+  document.getElementById('lmMove').onclick = () => setMode('translate');
+  document.getElementById('lmRot').onclick = () => setMode('rotate');
+  document.getElementById('mSpace').onclick = () => {
+    // r128 API：setSpace/space（r160 才是 setSpaceMode/spaceMode）
+    gizmo.setSpace(gizmo.space === 'local' ? 'world' : 'local');
+    document.getElementById('mSpace').textContent =
+      (gizmo.space === 'local' ? '局部坐标' : '世界坐标') + ' T';
+  };
+  // 「⇆ 移动/旋转」：在默认移动/旋转两种模式之间一键切换
+  document.getElementById('mToggle').onclick = () => {
+    const toRot = gizmo.mode !== 'rotate';
+    setMode(toRot ? 'rotate' : 'translate', toRot ? 'mRot' : 'mMove');
+    if (!toRot) statusEl.textContent = '移动模式';   // 旋转提示由 setMode 统一给
+  };
+
+  // 增删改 / 导入导出 / 回传
+  document.getElementById('addCube').onclick = () => addPrim('cube');
+  document.getElementById('addSph').onclick = () => addPrim('sphere');
+  document.getElementById('addCyl').onclick = () => addPrim('cylinder');
+  document.getElementById('addCone').onclick = () => addPrim('cone');
+  document.getElementById('dupBtn').onclick = duplicateSel;
+  document.getElementById('delBtn').onclick = deleteSel;
+  // 物块快速旋转：绕竖直轴 Y 步进（与球面四方向手柄共用 rotateSelDir）
+  const rotSelY = (deg) => rotateSelDir(deg);
+  document.getElementById('rotM90').onclick = () => rotSelY(-90);
+  document.getElementById('rotP90').onclick = () => rotSelY(90);
+  document.getElementById('rotM15').onclick = () => rotSelY(-15);
+  document.getElementById('rotP15').onclick = () => rotSelY(15);
+  document.getElementById('exportBtn').onclick = () => exportGLBBlob(blob => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (EMBED_NAME || 'scene') + '_edited.glb';
+    a.click();
+    URL.revokeObjectURL(a.href);
+    statusEl.textContent = '已导出，可用 Blender 打开';
+  });
+  document.getElementById('shotBtn').onclick = screenshot;
+  document.getElementById('importBtn').onclick = () => document.getElementById('importFile').click();
+  document.getElementById('importFile').onchange = importGlbFile;
+  document.getElementById('sendBackBtn').onclick = sendBackToZJT;
+  document.getElementById('genBtn').onclick = () => generateScene(false);
+  document.getElementById('regenBtn').onclick = () => generateScene(true);
+  document.getElementById('emptyGenBtn').onclick = () => generateScene(false);
+
+  // 快捷键
+  addEventListener('keydown', e => {
+    const tag = document.activeElement.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (e.altKey && e.code === 'KeyZ') { e.preventDefault(); setXray(!xray); return; }
+    if (camView) return;   // 摄像机模式下 W/E/R 等编辑快捷键让位给运镜
+    if (e.code === 'KeyW') setMode('translate', 'mMove');
+    else if (e.code === 'KeyE') setMode('rotate', 'mRot');
+    else if (e.code === 'KeyR') setMode('scale', 'mScl');
+    else if (e.code === 'KeyT') document.getElementById('mSpace').click();
+    else if (e.code === 'Delete' || e.code === 'Backspace') deleteSel();
+    else if (e.code === 'KeyD' && e.ctrlKey) { e.preventDefault(); duplicateSel(); }
+    else if (e.code === 'Escape') select(null);
+  });
+
+  addEventListener('resize', onResize);
+  onResize();
+  renderer.setAnimationLoop(() => {
+    // 场景改动后房间包围盒可能变了：0° 视锥按新边界重画（节流 300ms）
+    if (frustumStale && performance.now() - frustumBuiltAt > 300) refreshPhotoFrustum();
+    camRigMove(Math.min(rigClock.getDelta(), 0.1));
+    orbit.update();
+    if (camView) {   // 16:9 取景框内渲染，框外保留黑边
+      const H = viewEl.clientHeight, r = camRect();
+      renderer.setScissorTest(true);
+      renderer.setScissor(r.x, H - r.y - r.h, r.w, r.h);
+      renderer.setViewport(r.x, H - r.y - r.h, r.w, r.h);
+      renderer.render(scene, camera);
+      renderer.setScissorTest(false);
+    } else {
+      renderer.setViewport(0, 0, viewEl.clientWidth, viewEl.clientHeight);
+      renderer.render(scene, camera);
+    }
+    drawGizmo();
+  });
+
+  // 初始内容：?glb= 有值 → 加载绑定的现成房间；否则空场景从头搭
+  if (EMBED_GLB) loadGlbUrl(EMBED_GLB);
+  else emptyScene();
+  // 握手：告诉父页面编辑器已就绪，等鉴权下发
+  postToParent({ type: 'zjt-editor-ready', location_id: EMBED_ID });
+  setupChatDock();
+}
+
+function onResize() {
+  const v = document.getElementById('view');
+  camera.aspect = v.clientWidth / v.clientHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(v.clientWidth, v.clientHeight);
+  fitGizmo();
+  placeCamFrame();
+  if (camView) fullClear();
+}
+
+/* ---------------- 场景内容装载 ---------------- */
+function clearModel() {
+  modelRoot.clear();
+  disposePhotoFrustum();   // 房间没了，旧覆盖范围一并撤掉
+  matSave.clear();
+  selected = null; gizmo.detach(); boxHelper.visible = false;
+  restoreLightsDefault();   // 生成房间的定制布光随场景一起撤销，防止手工场景变暗
+  renderOutliner(); renderProps();
+}
+
+function emptyScene() {
+  camera.position.set(2.5, 1.6, 3.5);
+  orbit.target.set(0, 1.1, 0);
+  camera.up.set(0, 1, 0);
+  orbit.update();
+  initialView = { pos: camera.position.toArray(), tgt: orbit.target.toArray() };
+  statusEl.textContent = EMBED_ID
+    ? '空场景：用左侧「物体操作」搭建，或「导入 GLB」载入现成房间，满意后「💾 保存场景」'
+    : '空场景（调试模式：无 location_id，保存按钮不可用）';
+  refreshEmptyState();
+}
+
+// 任意 GLB 的默认取景：包围盒外 45° 俯瞰，房间整体入画（可再推进室内）
+/* ---------------- 没有 3D 空间时的画布空状态 ----------------
+ * 场景还没绑 3D 空间（?glb= 为空）且画布里一个物体都没有时，在画布中央给一个
+ * 「✨ 生成 3D 空间」大按钮——省得用户对着黑色空白到处找左侧面板里的小按钮。
+ * 只读查看（readonly=1）不显示：只读不能生成也不能保存（用户定稿）；调试模式
+ * （无 location_id）同样不能生成。绑了 GLB 却加载失败、或用户自己把场景清空，
+ * 都不算「没有 3D 空间」，不显示（状态条已有提示）。
+ * 所有改场景内容的路径都会重算（renderOutliner / emptyScene / 导入 / 生成）。 */
+function refreshEmptyState() {
+  const box = document.getElementById('emptyState');
+  if (!box) return;
+  const show = !!EMBED_ID && !EMBED_READONLY && !EMBED_GLB
+    && !sceneGenBusy && modelRoot.children.length === 0;
+  box.hidden = !show;
+}
+
+function frameObject(obj) {
+  const box = new THREE.Box3().setFromObject(obj);
+  if (box.isEmpty()) { emptyScene(); return; }
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const radius = Math.max(size.x, size.y, size.z) / 2 || 1;
+  const dist = radius * 1.9;
+  camera.position.set(center.x + dist * 0.72, center.y + dist * 0.55, center.z + dist * 0.72);
+  orbit.target.copy(center);
+  camera.up.set(0, 1, 0);
+  orbit.update();
+  initialView = { pos: camera.position.toArray(), tgt: orbit.target.toArray() };
+}
+
+function loadGlbUrl(url) {
+  clearModel();
+  statusEl.textContent = '加载 ' + (EMBED_NAME || 'GLB') + ' …';
+  // 加时间戳防浏览器缓存：GLB 回传更新后重开编辑器即可看到新版本。
+  // 仅 http(s) 加——blob:/data: 等非 http URL 带查询串会取不到资源。
+  const bust = /^https?:/i.test(url)
+    ? url + (url.includes('?') ? '&' : '?') + 't=' + Date.now()
+    : url;
+  new GLTFLoader().load(bust, gltf => {
+    flattenGltfScene(gltf.scene).forEach((o) => modelRoot.add(o));
+    if (xray) applyXrayMat(true);
+    frameObject(modelRoot);
+    fitLightsToScene();   // 重开已保存场景：按 GLB 包围盒标定布光，防过曝
+    renderOutliner();
+    statusEl.textContent = (EMBED_NAME || 'GLB 环境') + ' · ' + countMeshes() + ' 个物体';
+    refreshPhotoFrustum();   // 房间边界到位后补画 0° 照片视角覆盖范围
+  }, undefined, err => { statusEl.textContent = 'GLB 加载失败: ' + err; });
+}
+
+function importGlbFile() {
+  const f = document.getElementById('importFile').files[0];
+  if (!f) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    new GLTFLoader().parse(rd.result, '', gltf => {
+      clearModel();
+      flattenGltfScene(gltf.scene).forEach((o) => modelRoot.add(o));
+      if (xray) applyXrayMat(true);
+      frameObject(modelRoot);
+      fitLightsToScene();   // 同 loadGlbUrl：按导入场景包围盒标定布光
+      statusEl.textContent = f.name + ' · ' + countMeshes() + ' 个物体';
+      refreshEmptyState();   // 导入后场景非空 → 收起空状态（clearModel 里那次是清空瞬间）
+      markSceneDirty();
+      refreshPhotoFrustum();
+    }, err => { statusEl.textContent = '导入失败: ' + err; });
+  };
+  rd.readAsArrayBuffer(f);
+  document.getElementById('importFile').value = '';
+}
+
+function countMeshes() {
+  let n = 0; modelRoot.traverse(o => { if (o.isMesh) n++; }); return n;
+}
+
+/* ---------------- 选择 ----------------
+ * 「家具节点」语义与 serializeSceneToSpec 保持一致：直接挂的 Mesh（✨生成拼装）
+ * 或命名 Group（GLB 重开后多材质部件被拆成 Group+部件 Mesh，家具名在 Group
+ * 上）；无意义包装节点（gltf.scene/AuxScene 等）不算家具。点选/大纲/属性/
+ * 复制/删除都作用在家具节点上，而不是单个部件 Mesh——否则删一件家具只会删掉
+ * 它的一个部件。 */
+const WRAPPERS = new Set(['', 'Scene', 'AuxScene', 'Scene.gltf', 'Object3D']);
+// 包装节点判定统一走这里（用户复测 Image #79 事故 2026-12-17）：r128
+// GLTFExporter 的 processObjects 会把整场景包进一个名字 'AuxScene' 的
+// scene；保存→重开链路里旧包装残件作为内层节点与 scene 名撞名，
+// GLTFLoader.createUniqueName 去重加 _1 后缀（AuxScene_1）——精确名
+// 匹配漏掉它、整场景被当成一件巨型家具（大纲只剩一行、无法再修改）。
+const AUX_SCENE_RE = /^AuxScene(_\d+)?$/;
+function isWrapperName(nm) {
+  return WRAPPERS.has(nm) || AUX_SCENE_RE.test(nm);
+}
+// 剥离导出包装层：r128 导出会包 AuxScene scene + 旧 modelRoot（无名）两层，
+// 整份 gltf.scene 塞回 modelRoot 会让包装逐轮嵌套。剥壳只跳包装层、
+// 家具节点原样提升；包装层变换恒为 identity（exporter scene 与 modelRoot
+// 都是 identity），reparent 不丢变换。
+function flattenGltfScene(scene) {
+  const out = [];
+  const walk = (n) => {
+    const nm = String(n.name || '');
+    if (!n.isMesh && n.children.length > 0 && isWrapperName(nm)) {
+      n.children.forEach(walk);
+      return;
+    }
+    out.push(n);
+  };
+  scene.children.forEach(walk);
+  return out;
+}
+// 从命中节点向上找到最外层家具节点（部件 Mesh → 所属家具 Group；独立家具
+// Mesh → 自身）
+function furnitureNode(obj) {
+  let n = obj, top = null;
+  while (n && n !== modelRoot) {
+    const nm = String(n.name || '');
+    if (n.isMesh || (!isWrapperName(nm) && n.children.length > 0)) top = n;
+    n = n.parent;
+  }
+  return top || obj;
+}
+// 大纲行 = 全部家具节点（树序；含地板/墙，方便 👁 隐藏；不含部件 Mesh）
+function listFurnitureNodes() {
+  const rows = [];
+  const walk = (n) => {
+    const nm = String(n.name || '');
+    if (n.isMesh) { rows.push(n); return; }
+    if (isWrapperName(nm)) { n.children.forEach(walk); return; }
+    if (n.children.length) rows.push(n);
+  };
+  modelRoot.children.forEach(walk);
+  return rows;
+}
+
+function pick(e) {
+  const r = renderer.domElement.getBoundingClientRect();
+  const nd = new THREE.Vector2(
+    ((e.clientX - r.left) / r.width) * 2 - 1,
+    -((e.clientY - r.top) / r.height) * 2 + 1);
+  const rc = new THREE.Raycaster();
+  rc.setFromCamera(nd, camera);
+  const hits = rc.intersectObjects(modelRoot.children, true);
+  if (!hits.length) { pickCycle.x = -1; select(null); return; }
+  // 命中部件 Mesh 时解析到最外层家具节点（与大纲/序列化同语义）
+  const cands = hits.map(h => furnitureNode(h.object));
+  let obj = cands[0];
+  if (xray) {   // 穿透选择：同一位置连点，由近及远循环切换选中
+    if (Math.hypot(e.clientX - pickCycle.x, e.clientY - pickCycle.y) < 5)
+      pickCycle.i = (pickCycle.i + 1) % cands.length;
+    else pickCycle.i = 0;
+    pickCycle.x = e.clientX; pickCycle.y = e.clientY;
+    obj = cands[pickCycle.i];
+  }
+  select(obj);
+}
+
+function select(obj) {
+  if (camView) return;   // 摄像机模式只看不改
+  selected = obj;
+  if (obj) {
+    // 用户需求：选中物体默认移动模式（避免停留在旋转/缩放模式误操作）
+    if (gizmo.mode !== 'translate') setMode('translate');
+    boxHelper.visible = true; updateBox();
+    statusEl.textContent = '已选: ' + obj.name;
+  } else {
+    boxHelper.visible = false;
+    statusEl.textContent = '未选中';
+  }
+  refreshRotateHandle();
+  renderOutliner(); renderProps();
+}
+
+function updateBox() { if (selected) boxHelper.setFromObject(selected); }
+
+/* ---------------- 大纲 ---------------- */
+function renderOutliner() {
+  const box = document.getElementById('outliner');
+  box.textContent = '';
+  const rows = listFurnitureNodes();   // 家具节点（部件 Mesh 不单列，避免 mesh_5_1 之类刷屏）
+  for (const o of rows) {
+    const div = document.createElement('div');
+    div.className = 'item' + (o === selected ? ' sel' : '');
+    const nm = document.createElement('span');
+    nm.textContent = (o.isGroup ? '▸ ' : '') + (o.name || '(未命名)');
+    nm.onclick = () => select(o);
+    const eye = document.createElement('span');
+    eye.className = 'eye';
+    eye.textContent = o.visible ? '👁' : '—';
+    eye.onclick = ev => {
+      ev.stopPropagation();
+      o.visible = !o.visible; renderOutliner(); markSceneDirty();
+    };
+    div.append(nm, eye);
+    box.appendChild(div);
+  }
+  refreshEmptyState();   // 场景增删/清空/生成后同步画布空状态
+}
+
+/* ---------------- 属性面板 ---------------- */
+function renderProps() {
+  const box = document.getElementById('props');
+  box.textContent = '';
+  if (!selected) { box.textContent = '未选中物体'; return; }
+
+  box.appendChild(field('名称', 'text', selected.name,
+    v => { selected.name = v; renderOutliner(); statusEl.textContent = '已选: ' + v; }));
+
+  box.appendChild(sec('变换'));
+  // r128 的 Euler 没有 getComponent/setComponent（Vector3 才有）——旋转轴
+  // 直接读写 .x/.y/.z，否则面板在「位置X」之后抛异常截断
+  const AX = ['x', 'y', 'z'];
+  for (const [axis, i] of [['X', 0], ['Y', 1], ['Z', 2]]) {
+    box.appendChild(numField('位置' + axis, () => selected.position.getComponent(i),
+      v => { selected.position.setComponent(i, v); updateBox(); }));
+    box.appendChild(numField('旋转' + axis + '(°)',
+      () => THREE.MathUtils.radToDeg(selected.rotation[AX[i]]),
+      v => { selected.rotation[AX[i]] = THREE.MathUtils.degToRad(v); updateBox(); }));
+    box.appendChild(numField('缩放' + axis, () => selected.scale.getComponent(i),
+      v => { selected.scale.setComponent(i, v); updateBox(); }));
+  }
+
+  // 家具 Group / 多材质 Mesh：收集其下全部材质，编辑时整体生效（单材质
+  // Mesh 就是只含它自己的列表，行为与旧版一致）
+  const mats = [];
+  selected.traverse(o => {
+    if (!o.isMesh) return;
+    const ms = Array.isArray(o.material) ? o.material : [o.material];
+    for (const mt of ms) if (mt && mt.color && !mats.includes(mt)) mats.push(mt);
+  });
+  if (mats.length) {
+    const mat = mats[0];   // 数值显示取首个材质的当前值
+    const each = cb => mats.forEach(cb);
+    box.appendChild(sec('材质'));
+    box.appendChild(field('颜色', 'color', '#' + mat.color.getHexString(),
+      v => each(mt => mt.color.set(v))));
+    box.appendChild(rangeField('粗糙度', mat.roughness != null ? mat.roughness : 0.5, 0, 1, 0.01,
+      v => each(mt => mt.roughness = v)));
+    box.appendChild(rangeField('金属度', mat.metalness != null ? mat.metalness : 0, 0, 1, 0.01,
+      v => each(mt => mt.metalness = v)));
+    if (mat.emissive) {
+      box.appendChild(field('自发光', 'color', '#' + mat.emissive.getHexString(),
+        v => each(mt => { if (mt.emissive) mt.emissive.set(v); })));
+      box.appendChild(rangeField('发光强度', mat.emissiveIntensity != null ? mat.emissiveIntensity : 1, 0, 20, 0.1,
+        v => each(mt => { if (mt.emissive) mt.emissiveIntensity = v; })));
+    }
+    box.appendChild(rangeField('透明度', mat.opacity != null ? mat.opacity : 1, 0, 1, 0.01,
+      v => each(mt => { mt.opacity = v; mt.transparent = v < 1; })));
+  }
+}
+
+function syncTransformUI() { /* 拖拽 gizmo 时刷新属性数值 */ renderProps(); }
+
+function sec(t) {
+  const d = document.createElement('div'); d.className = 'sec'; d.textContent = t; return d;
+}
+function field(label, type, value, cb) {
+  const l = document.createElement('label');
+  const s = document.createElement('span'); s.textContent = label;
+  const inp = document.createElement('input'); inp.type = type; inp.value = value;
+  // 属性面板改的是场景内容（名称/颜色/自发光）：统一标未保存
+  inp.onchange = () => { cb(inp.value); markSceneDirty(); };
+  l.append(s, inp); return l;
+}
+function numField(label, get, cb) {
+  const l = document.createElement('label');
+  const s = document.createElement('span'); s.textContent = label;
+  const inp = document.createElement('input');
+  inp.type = 'number';
+  inp.step = '0.05'; inp.value = get().toFixed(2);
+  // 位置/旋转/缩放：改的是场景内容，统一标未保存
+  inp.onchange = () => { cb(parseFloat(inp.value) || 0); markSceneDirty(); };
+  l.append(s, inp); return l;
+}
+function rangeField(label, value, min, max, step, cb) {
+  const l = document.createElement('label');
+  const s = document.createElement('span'); s.textContent = label;
+  const inp = document.createElement('input');
+  inp.type = 'range';
+  inp.min = min; inp.max = max; inp.step = step; inp.value = value;
+  // 材质滑杆（oninput 连续触发）：markSceneDirty 内部幂等，只上报一次
+  inp.oninput = () => { cb(parseFloat(inp.value)); markSceneDirty(); };
+  l.append(s, inp); return l;
+}
+
+/* ---------------- 增 / 删 / 复制 ---------------- */
+function addPrim(kind) {
+  const geo = kind === 'cube' ? new THREE.BoxGeometry(0.5, 0.5, 0.5)
+    : kind === 'sphere' ? new THREE.SphereGeometry(0.3, 24, 16)
+    : kind === 'cylinder' ? new THREE.CylinderGeometry(0.25, 0.25, 0.6, 24)
+    : new THREE.ConeGeometry(0.3, 0.6, 24);
+  const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+    color: 0xb08050, roughness: 0.6 }));
+  m.name = kind + '_' + Date.now() % 10000;
+  // 放在相机前方 2 米处
+  const dir = new THREE.Vector3(); camera.getWorldDirection(dir);
+  m.position.copy(camera.position).add(dir.multiplyScalar(2));
+  modelRoot.add(m);
+  select(m); renderOutliner();
+  statusEl.textContent = '已添加: ' + m.name;
+  markSceneDirty();
+}
+
+function deleteSel() {
+  if (!selected) return;
+  const n = selected.name;
+  // vendored three r128 无 Object3D.removeFromParent（r129+ 才有），用 parent.remove
+  if (selected.parent) selected.parent.remove(selected);
+  select(null); renderOutliner();
+  statusEl.textContent = '已删除: ' + n;
+  markSceneDirty();
+}
+
+function duplicateSel() {
+  if (!selected) { statusEl.textContent = '请先选中一个物体再复制'; return; }
+  const c = selected.clone(true);
+  // 复制体材质必须与原件脱钩（改副本颜色/透明度不连累原件）。材质可能是多材质
+  // 数组（✨生成家具由 mergePartsToMesh 按部件分材质槽，glTF 多图元也会带数组）
+  // ——数组没有 .clone()，直接调用会抛 "o.material.clone is not a function"
+  // （四楼走廊 Ctrl+D 事故）。同一材质在副本内被多个 Mesh 共用时只克隆一次，
+  // 保持原件的共用关系；个别材质对象没有 clone（异常数据）时沿用原引用不抛错。
+  const clonedMats = new Map();
+  const cloneMat = (m) => {
+    if (!m || typeof m.clone !== 'function') return m;
+    if (!clonedMats.has(m)) clonedMats.set(m, m.clone());
+    return clonedMats.get(m);
+  };
+  c.traverse(o => {
+    if (!o.isMesh) return;
+    o.material = Array.isArray(o.material) ? o.material.map(cloneMat) : cloneMat(o.material);
+  });
+  c.name = selected.name + '_copy';
+  c.position.x += 0.25;
+  modelRoot.add(c);
+  select(c); renderOutliner();
+  statusEl.textContent = '已复制: ' + c.name;
+  markSceneDirty();
+}
+
+/* ---------------- 导出 / 截图 / 回传 ---------------- */
+// r128 GLTFExporter.parse(input, onDone, options)：无 onError 回调，
+// 同步异常 try/catch 兜住；onDone 产物类型再校验一道。
+function exportGLBBlob(done, fail) {
+  let out;
+  try {
+    new GLTFExporter().parse(modelRoot, (result) => {
+      if (!(result instanceof ArrayBuffer)) {
+        fail('导出失败：输出不是二进制 GLB');
+        return;
+      }
+      done(new Blob([result], { type: 'model/gltf-binary' }));
+    }, { binary: true });
+  } catch (e) {
+    fail('导出失败: ' + (e && e.message ? e.message : e));
+  }
+}
+
+function screenshot() {
+  const a = document.createElement('a');
+  a.href = viewportShotDataURL();   // 摄像机模式下按 16:9 取景框裁切
+  a.download = 'zjt_scene_shot.png';
+  a.click();
+  statusEl.textContent = '截图已保存';
+}
+
+/* ---------------- 双锚点（0° default 蓝 / 180° opposite 红）只读展示 ----------------
+ * 锚点 = 生成后锁定的机位（Image #82 用户要求：生成出来之后不可移动）。编辑器
+ * 只做宿主下发锚点的静态标记展示，不提供摆点/拖拽/清除入口；保存不上送
+ * anchor_json，已落库锚点保持不变。锚点存 location.anchor_json，不随 GLB 导出
+ * （anchorRoot 不在 modelRoot 里，拾取 pick() 只打 modelRoot，锚点球也不会被选中）。 */
+const ANCHOR_FOV = 45;
+const ANCHOR_COLORS = { default: 0x3d8bff, opposite: 0xff4d4d };
+// 下游用途：0° = 故事板/画布版工作流「场景照片」机位，180° = 「桶图」机位
+// （location.anchor_json 双锚点，见 services/storyboard_spatial/location_anchors.py）
+const anchorState = { default: null, opposite: null };
+
+/* ---------------- 0° 照片视角覆盖范围（半透明视锥体 + 地面覆盖扇形） ----------------
+ * 0° 锚点 = 场景照片（location.reference_image）的拍摄机位。宿主下发照片实际宽高比
+ * （zjt-editor-photo-aspect / 随 auth 下发）后，这里按机位 eye/target/fov 画出
+ * 「照片能拍到的范围」：半透明视锥体（四个侧面 + 落在墙/顶上的面）+ 地面上更亮的
+ * 覆盖扇形，全部裁剪到房间包围盒（延伸到墙/地/顶即止）。
+ * fov 口径与下游一致：three.js 的 fov 是垂直视场角，水平半视场正切 = tan(fov/2)×
+ * 画幅宽高比（services/storyboard_spatial/three_axis.py、frame_list.py）。
+ * 只画 0°（default）机位，180° 保持球+连线。挂在 anchorRoot 下：不随 GLB 导出、
+ * pick() 打不到（不可选中）；重画前先释放旧几何体，避免拖拽时堆积显存。 */
+const PHOTO_ASPECT_FALLBACK = 16 / 9;   // 宿主拿不到照片尺寸时的兜底画幅
+const PHOTO_ASPECT_MIN = 0.1, PHOTO_ASPECT_MAX = 10;
+const FRUSTUM_GROUND_COLOR = 0x8ec5ff;  // 地面覆盖扇形（比体积更亮，便于辨认）
+let photoAspect = null;        // 场景照片宽高比（null=未知，按 16:9 兜底）
+let photoFrustumRoot = null;   // 视锥/地面覆盖挂点（anchorRoot 的子节点）
+let frustumStale = false;      // 场景改动后待重画（渲染循环节流，见 setAnimationLoop）
+let frustumBuiltAt = 0;
+
+function effectivePhotoAspect() {
+  return photoAspect || PHOTO_ASPECT_FALLBACK;
+}
+
+// 宿主下发场景照片宽高比（数字；非法/缺省 → null，走兜底画幅）
+function setPhotoAspect(value) {
+  const n = Number(value);
+  const next = (Number.isFinite(n) && n > 0)
+    ? Math.min(PHOTO_ASPECT_MAX, Math.max(PHOTO_ASPECT_MIN, n)) : null;
+  if (next === photoAspect) return;
+  photoAspect = next;
+  refreshPhotoFrustum();
+}
+
+// 凸多边形按半空间裁剪（Sutherland–Hodgman）：保留 normal·p + constant <= 0 一侧
+function clipPolyHalfSpace(poly, normal, constant) {
+  const out = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const da = normal.dot(a) + constant;
+    const db = normal.dot(b) + constant;
+    if (da <= 0) out.push(a);
+    if ((da < 0 && db > 0) || (da > 0 && db < 0)) {
+      out.push(a.clone().lerp(b, da / (da - db)));
+    }
+  }
+  return out;
+}
+
+// 凸多边形列表 → 三角扇顶点（无索引 BufferGeometry）
+function polygonsToTriangles(polys) {
+  const pos = [];
+  for (const poly of polys) {
+    for (let i = 1; i + 1 < poly.length; i++) {
+      pos.push(poly[0].x, poly[0].y, poly[0].z,
+               poly[i].x, poly[i].y, poly[i].z,
+               poly[i + 1].x, poly[i + 1].y, poly[i + 1].z);
+    }
+  }
+  return pos;
+}
+
+// 凸多边形列表 → 轮廓线段顶点
+function polygonsToEdges(polys) {
+  const pos = [];
+  for (const poly of polys) {
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length];
+      pos.push(a.x, a.y, a.z, b.x, b.y, b.z);
+    }
+  }
+  return pos;
+}
+
+// 可见地面高度：自上而下打 9 根射线取最低命中面（桌面/床面在上，地板在下）；
+// 一根都没打中（场景没有地板网格）时回退包围盒底面。
+function findFloorY(box) {
+  modelRoot.updateMatrixWorld(true);
+  const ray = new THREE.Raycaster();
+  const down = new THREE.Vector3(0, -1, 0);
+  const cx = (box.min.x + box.max.x) / 2, cz = (box.min.z + box.max.z) / 2;
+  const sx = box.max.x - box.min.x, sz = box.max.z - box.min.z;
+  ray.far = (box.max.y - box.min.y) + 1;
+  let floorY = null;
+  for (const fx of [-0.3, 0, 0.3]) {
+    for (const fz of [-0.3, 0, 0.3]) {
+      ray.set(new THREE.Vector3(cx + fx * sx, box.max.y + 0.5, cz + fz * sz), down);
+      const hits = ray.intersectObject(modelRoot, true);
+      if (!hits.length) continue;
+      const y = hits[hits.length - 1].point.y;
+      if (floorY === null || y < floorY) floorY = y;
+    }
+  }
+  return floorY === null ? box.min.y : floorY;
+}
+
+// 0° 机位视锥 ∩ 房间包围盒 → {sides, caps, ground}（凸多边形列表，元素为 Vector3）
+function buildPhotoFrustum(anchor, box) {
+  const V = (x, y, z) => new THREE.Vector3(x, y, z);
+  const eye = V(anchor.eye.x, anchor.eye.y, anchor.eye.z);
+  const fwd = V(anchor.target.x, anchor.target.y, anchor.target.z).sub(eye);
+  if (fwd.lengthSq() < 1e-8) return null;
+  fwd.normalize();
+  const fov = Number.isFinite(+anchor.fov) && +anchor.fov > 0 ? +anchor.fov : ANCHOR_FOV;
+  const tanV = Math.tan(THREE.MathUtils.degToRad(Math.min(fov, 170)) / 2);
+  const tanH = tanV * effectivePhotoAspect();
+  // 相机基：right = fwd × up，up = right × fwd（俯视/仰视到竖直时换参考轴）
+  const upRef = Math.abs(fwd.y) > 0.999 ? V(0, 0, -1) : V(0, 1, 0);
+  const right = new THREE.Vector3().crossVectors(fwd, upRef).normalize();
+  const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
+  const far = box.getSize(new THREE.Vector3()).length() * 2 + 10;   // 远超房间，后面按包围盒裁剪
+  const corner = (sx, sy) => eye.clone()
+    .addScaledVector(fwd, far)
+    .addScaledVector(right, sx * tanH * far)
+    .addScaledVector(up, sy * tanV * far);
+  const c = [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)];
+  // 视锥 = 4 个过 eye 的侧面半空间 + 过 eye 的近平面（朝前）之交集
+  const planes = [];
+  for (let i = 0; i < 4; i++) {
+    const n = new THREE.Vector3()
+      .crossVectors(c[i].clone().sub(eye), c[(i + 1) % 4].clone().sub(eye)).normalize();
+    if (n.dot(fwd) > 0) n.negate();
+    planes.push({ n, d: -n.dot(eye) });
+  }
+  planes.push({ n: fwd.clone().negate(), d: fwd.dot(eye) });
+  const clipPyramid = (poly) => planes.reduce(
+    (p, pl) => (p.length >= 3 ? clipPolyHalfSpace(p, pl.n, pl.d) : p), poly);
+  const boxPlanes = [
+    { n: V(-1, 0, 0), d: box.min.x }, { n: V(1, 0, 0), d: -box.max.x },
+    { n: V(0, -1, 0), d: box.min.y }, { n: V(0, 1, 0), d: -box.max.y },
+    { n: V(0, 0, -1), d: box.min.z }, { n: V(0, 0, 1), d: -box.max.z },
+  ];
+  const clipBox = (poly) => boxPlanes.reduce(
+    (p, pl) => (p.length >= 3 ? clipPolyHalfSpace(p, pl.n, pl.d) : p), poly);
+  const keep = (poly) => (poly && poly.length >= 3 ? poly : null);
+  // 四个侧面：本身就在视锥边界上，只按房间盒裁剪（再按视锥平面裁会因浮点噪声丢面）
+  const sides = [];
+  for (let i = 0; i < 4; i++) {
+    const poly = keep(clipBox([eye.clone(), c[i].clone(), c[(i + 1) % 4].clone()]));
+    if (poly) sides.push(poly);
+  }
+  // 墙/顶上的落点：各面矩形内缩 1cm，避免与墙面共面闪烁
+  const eps = 0.01;
+  const x0 = box.min.x + eps, x1 = box.max.x - eps;
+  const y0 = box.min.y + eps, y1 = box.max.y - eps;
+  const z0 = box.min.z + eps, z1 = box.max.z - eps;
+  const capRects = [
+    [V(x0, y0, z0), V(x0, y0, z1), V(x0, y1, z1), V(x0, y1, z0)],   // 西墙 x=min
+    [V(x1, y0, z0), V(x1, y0, z1), V(x1, y1, z1), V(x1, y1, z0)],   // 东墙 x=max
+    [V(x0, y0, z0), V(x1, y0, z0), V(x1, y1, z0), V(x0, y1, z0)],   // 北墙 z=min
+    [V(x0, y0, z1), V(x1, y0, z1), V(x1, y1, z1), V(x0, y1, z1)],   // 南墙 z=max
+    [V(x0, y1, z0), V(x1, y1, z0), V(x1, y1, z1), V(x0, y1, z1)],   // 顶面 y=max
+  ];
+  const caps = capRects.map((r) => keep(clipPyramid(r))).filter(Boolean);
+  // 地面覆盖扇形：视锥与可见地面（上方 1.2cm）的交集
+  const floorY = findFloorY(box) + 0.012;
+  const ground = keep(clipPyramid(
+    [V(x0, floorY, z0), V(x1, floorY, z0), V(x1, floorY, z1), V(x0, floorY, z1)]));
+  return { sides, caps, ground };
+}
+
+function disposePhotoFrustum() {
+  if (!photoFrustumRoot) return;
+  photoFrustumRoot.traverse((o) => {
+    if (o.geometry) o.geometry.dispose();
+    const mats = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
+    mats.forEach((m) => m.dispose());
+  });
+  if (photoFrustumRoot.parent) photoFrustumRoot.parent.remove(photoFrustumRoot);
+  photoFrustumRoot = null;
+}
+
+// 按当前 0° 锚点 + 照片画幅 + 房间包围盒重画覆盖范围（无锚点/空场景不画）
+function refreshPhotoFrustum() {
+  frustumStale = false;
+  frustumBuiltAt = performance.now();
+  disposePhotoFrustum();
+  if (!anchorRoot) return;
+  const a = anchorState.default;
+  if (!a || !modelRoot || modelRoot.children.length === 0) return;
+  const box = new THREE.Box3().setFromObject(modelRoot);
+  if (box.isEmpty()) return;
+  const geo = buildPhotoFrustum(a, box);
+  if (!geo) return;
+  const root = new THREE.Group();
+  root.name = '__photo_frustum__';
+  const addMesh = (polys, color, opacity, depthTest) => {
+    const tris = polygonsToTriangles(polys);
+    if (!tris.length) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(tris, 3));
+    root.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({
+      color, transparent: true, opacity, side: THREE.DoubleSide,
+      depthWrite: false, depthTest,
+    })));
+  };
+  const addLines = (polys, color, opacity) => {
+    const segs = polygonsToEdges(polys);
+    if (!segs.length) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(segs, 3));
+    root.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({
+      color, transparent: true, opacity, depthWrite: false,
+    })));
+  };
+  const volume = geo.sides.concat(geo.caps);
+  addMesh(volume, ANCHOR_COLORS.default, 0.10, true);    // 体积：正常遮挡
+  addMesh(volume, ANCHOR_COLORS.default, 0.04, false);   // 被墙/家具挡住的部分留一层极淡轮廓
+  addLines(volume, ANCHOR_COLORS.default, 0.55);
+  if (geo.ground) {
+    addMesh([geo.ground], FRUSTUM_GROUND_COLOR, 0.30, true);
+    addLines([geo.ground], FRUSTUM_GROUND_COLOR, 0.9);
+  }
+  anchorRoot.add(root);
+  photoFrustumRoot = root;
+}
+
+/* ---------------- 未保存改动标记（宿主关闭弹窗前据此询问是否保存） ----------------
+ * 任何会改场景内容的操作都调 markSceneDirty()；保存成功清标记。宿主关闭弹窗前
+ * 发 zjt-editor-query-dirty 查询，dirty=true 时弹「保存 / 不保存 / 取消」。
+ * 只读模式不置标记（不能保存，问了也没用）。 */
+let sceneDirty = false;
+let sceneVersion = 0;   // 每次改动 +1：保存期间又改了内容时，保存成功也不清标记
+
+function markSceneDirty() {
+  if (EMBED_READONLY) return;
+  sceneVersion += 1;
+  frustumStale = true;   // 房间包围盒可能变了：0° 视锥按新边界重画（渲染循环节流）
+  if (sceneDirty) return;
+  sceneDirty = true;
+  postToParent({ type: 'zjt-editor-dirty', location_id: EMBED_ID, dirty: true });
+}
+
+function clearSceneDirty(version) {
+  if (!sceneDirty) return;
+  // 保存期间又有新改动（version 落后）→ 仍是未保存状态，不能清
+  if (version !== undefined && version !== sceneVersion) return;
+  sceneDirty = false;
+  postToParent({ type: 'zjt-editor-dirty', location_id: EMBED_ID, dirty: false });
+}
+
+/* 保存前置校验没过 / 落库失败：告诉宿主「这次保存没成」，宿主据此不关弹窗。 */
+function notifySaveFailed(reason) {
+  postToParent({
+    type: 'zjt-editor-save-failed', location_id: EMBED_ID,
+    reason: String((reason && reason.message) || reason || ''),
+  });
+}
+
+function renderAnchorMarkers() {
+  if (!anchorRoot) return;
+  disposePhotoFrustum();
+  anchorRoot.clear();
+  for (const [name, a] of Object.entries(anchorState)) {
+    if (!a) continue;
+    const color = ANCHOR_COLORS[name];
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.12, 16, 12),
+      new THREE.MeshBasicMaterial({ color }));
+    eye.position.set(a.eye.x, a.eye.y, a.eye.z);
+    const tgt = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 10),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.7 }));
+    tgt.position.set(a.target.x, a.target.y, a.target.z);
+    const line = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(a.eye.x, a.eye.y, a.eye.z),
+        new THREE.Vector3(a.target.x, a.target.y, a.target.z)]),
+      new THREE.LineBasicMaterial({ color }));
+    anchorRoot.add(eye, tgt, line);
+  }
+  refreshPhotoFrustum();   // 0° 照片视角覆盖范围随锚点一起重画
+}
+
+// 父页面下发的已存锚点（结构与 anchor_json / extract_anchor_cameras 同构）
+function applyAnchorsFromParent(raw) {
+  let data = raw;
+  if (typeof data === 'string') { try { data = JSON.parse(data); } catch (e) { data = null; } }
+  if (!data || typeof data !== 'object') return;
+  const ok = (a) => a && typeof a === 'object' && a.eye && a.target
+    && isFinite(a.eye.x) && isFinite(a.eye.y) && isFinite(a.eye.z)
+    && isFinite(a.target.x) && isFinite(a.target.y) && isFinite(a.target.z);
+  let changed = false;
+  for (const name of ['default', 'opposite']) {
+    const a = data[name];
+    if (ok(a)) {
+      anchorState[name] = {
+        eye: { x: +a.eye.x, y: +a.eye.y, z: +a.eye.z },
+        target: { x: +a.target.x, y: +a.target.y, z: +a.target.z },
+        fov: isFinite(+a.fov) && +a.fov > 0 ? +a.fov : ANCHOR_FOV,
+      };
+      changed = true;
+    }
+  }
+  if (changed) renderAnchorMarkers();
+}
+
+// 保存：导出 GLB + 世界坐标空间元数据 → POST /api/locations/{id}/scene-asset
+// （§30 唯一落库路径）。锚点为生成后锁定的机位（Image #82）：保存不上送
+// anchor_json——scene-asset 端点在该字段缺省时保持库内锚点不动，DB 锚点
+// 因此对编辑器保存物理锁死；宿主回传的也是库内锚点原值。
+let saveInFlight = false;   // 导出/落库进行中：宿主再次请求保存时不重复发（等本次结果）
+
+function sendBackToZJT() {
+  if (!EMBED_ID) {
+    statusEl.textContent = '缺少 location_id，无法保存';
+    notifySaveFailed('缺少 location_id');
+    return;
+  }
+  if (EMBED_READONLY) {
+    statusEl.textContent = '只读查看，不能保存';
+    notifySaveFailed('只读查看，不能保存');
+    return;
+  }
+  if (modelRoot.children.length === 0) {
+    statusEl.textContent = '场景是空的——先搭建/导入 GLB 再保存';
+    notifySaveFailed('场景是空的');
+    return;
+  }
+  if (saveInFlight) { statusEl.textContent = '正在保存中…'; return; }
+  const btn = document.getElementById('sendBackBtn');
+  const version = sceneVersion;   // 保存期间又有改动时不清未保存标记
+  btn.disabled = true;
+  saveInFlight = true;
+  const finish = (msg) => { statusEl.textContent = msg; btn.disabled = false; saveInFlight = false; };
+  statusEl.textContent = '导出并保存中…';
+  exportGLBBlob(blob => {
+    // 回调内任何异常都必须走 finish：否则状态条会永远卡在「导出并保存中…」
+    try {
+      const fd = new FormData();
+      fd.append('glb_file', blob, (EMBED_NAME || 'scene') + '.glb');
+      // 世界坐标空间元数据（房间尺寸 + 家具世界布局，serializeSceneToSpec 口径）：
+      // 落库 spatial_json，故事板/画布 3D 拆分镜据此摆人物站位与机位，
+      // 不再让 LLM 按参考图常识猜房间布局（Image #81）
+      const meta = serializeSceneToSpec();
+      if (meta) fd.append('spatial_json', JSON.stringify(meta));
+      postSceneAsset(fd, finish, version);
+    } catch (err) {
+      const msg = '导出/保存失败: ' + (err && err.message ? err.message : err);
+      finish(msg);
+      notifySaveFailed(msg);
+    }
+  }, msg => { finish(msg); notifySaveFailed(msg); });
+}
+
+// 父页面下发的鉴权 → fetch headers（保存与生成共用；token 不进 URL）
+function editorAuthHeaders() {
+  const headers = {};
+  if (EDITOR_AUTH.token) {
+    headers.Authorization = EDITOR_AUTH.token.toLowerCase().startsWith('bearer ')
+      ? EDITOR_AUTH.token : 'Bearer ' + EDITOR_AUTH.token;
+  }
+  if (EDITOR_AUTH.userId) headers['X-User-Id'] = EDITOR_AUTH.userId;
+  return headers;
+}
+
+function postSceneAsset(fd, finish, version) {
+  fetch('/api/locations/' + encodeURIComponent(EMBED_ID) + '/scene-asset',
+      { method: 'POST', headers: editorAuthHeaders(), body: fd })
+    .then(async (r) => {
+      const d = await r.json().catch(() => null);
+      if (!r.ok || !d || d.code !== 0) {
+        throw new Error((d && (d.message || d.error)) || ('HTTP ' + r.status));
+      }
+      return d;
+    })
+    .then(d => {
+      const glbUrl = (d.data && d.data.glb_url) || '';
+      finish('✅ 已保存，本场景 3D 资产已落库');
+      clearSceneDirty(version);   // 保存期间没再改动才清未保存标记
+      // location_id 随消息带出：父页面据此校验会话（旧场景晚到的保存不写新 UI）
+      postToParent({
+        type: 'zjt-editor-saved', location_id: EMBED_ID, glbUrl,
+        anchors: (d.data && d.data.anchor_json) || anchorState, name: EMBED_NAME,
+      });
+    })
+    .catch(err => {
+      finish('保存失败: ' + (err && err.message ? err.message : err));
+      notifySaveFailed(err);
+    });
+}
+
+/* ---------------- 默认图 → 3D 场景生成（§30 Phase 4：VLM 出规格，编辑器拼装） ----------
+ * POST /api/locations/{id}/scene-spec 返回 {room, floor_color, wall_color,
+ * objects[], summary}。buildSceneFromSpec 按规格清空重建：地板 + 四片薄墙 +
+ * 原物体块（box/cylinder/sphere/cone），坐标原点在房间地面中心（+y 上）。
+ * 「重新生成」在场景非空时先二次确认（覆盖警告）。生成不落库——满意后仍走
+ * 「💾 保存场景」。锚点（anchorRoot）不受生成影响。 */
+let sceneGenBusy = false;
+
+function specNum(v, fb) { const n = Number(v); return Number.isFinite(n) ? n : fb; }
+
+function specColorInt(v, fb) {
+  const s = String(v == null ? '' : v).trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? parseInt(s.slice(1), 16) : fb;
+}
+
+// 物件辨识度调色盘：VLM 给的色偏灰/太暗（破屋子全灰褐色）时按名字哈希换色，
+// 同名的物件每次生成颜色稳定，方便一眼认出「这是床、那是桌」。
+const GEN_PALETTE = [
+  0xe05c5c, 0xe8964c, 0xe8c84c, 0x7cc47c, 0x5cc8c8,
+  0x5c8ce0, 0x9a6cd0, 0xd06ca8, 0x8cd05c, 0xc8a068,
+];
+
+function vividifyObjectColor(name, colorInt) {
+  const r = (colorInt >> 16 & 255) / 255;
+  const g = (colorInt >> 8 & 255) / 255;
+  const b = (colorInt & 255) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  const sat = max <= 0 ? 0 : (max - min) / max;
+  // 已有辨识度的颜色（够艳、不太暗不太曝）保留原色
+  if (sat >= 0.28 && max > 0.12 && max < 0.95) return colorInt;
+  let h = 7;
+  for (const ch of String(name || '')) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return GEN_PALETTE[h % GEN_PALETTE.length];
+}
+
+function specGeometry(o, size) {
+  const r = Math.max(size[0], size[2]) / 2 || 0.1;
+  if (o.type === 'sphere') return new THREE.SphereGeometry(r, 24, 16);
+  if (o.type === 'cylinder') return new THREE.CylinderGeometry(r, r, size[1], 24);
+  if (o.type === 'cone') return new THREE.ConeGeometry(r, size[1], 24);
+  return new THREE.BoxGeometry(size[0], size[1], size[2]);
+}
+
+/* ---------------- 家具轮廓细化（单 Mesh · 多材质组） ----------------
+ * 单方块轮廓千篇一律（床≈箱子≈盒）。按物件名把部件拆拼：床=床架+床垫+床头板+枕头、
+ * 桌=桌面+四腿（圆桌=转盘+独柱底座）、椅=坐面+靠背+四腿、门=门框+门扇+凹线+把手、
+ * 窗=框+玻璃+十字窗棂、柜=柜体+柜门+把手+顶线、沙发=底座+靠背+扶手+坐垫、
+ * 电视=机身+屏幕+底座、洗手池=盆+柱+龙头、木箱=箱体+盖+箍带、落地灯=座+杆+罩。
+ * 部件在页内合并成【一个】BufferGeometry（每部件 addGroup、Mesh 挂材质数组），
+ * 于是选择/大纲/X 光/GLB 导出重载都仍把它当「单个物体」，下游链路零改动。 */
+function shadeInt(colorInt, f) {
+  const c = new THREE.Color(colorInt);
+  c.r = Math.min(1, c.r * f); c.g = Math.min(1, c.g * f); c.b = Math.min(1, c.b * f);
+  return c;
+}
+// 材质槽：0 主色 / 1 深件 / 2 浅件 / 3 玻璃 / 4 屏幕 / 5 床品
+function furnMats(base) {
+  return [
+    { c: base },
+    { c: shadeInt(base, 0.62) },
+    { c: shadeInt(base, 1.22) },
+    { c: 0xbcd8ee, r: 0.25, t: 0.45 },
+    { c: 0x2a3038, r: 0.4 },
+    { c: 0xf2ede2, r: 0.9 }];
+}
+const FB = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+const FC = (rt, rb, h, s) => new THREE.CylinderGeometry(rt, rb, h, s || 12);
+
+// 返回 {parts, mats} 或 null（null = 名字不匹配任何轮廓规则，走原单几何体路径）。
+// 局部坐标：原点=物块中心，地面 y=-h/2；size=[w,h,d]。
+function furnitureParts(name, size, type, base) {
+  const w = size[0], h = size[1], d = size[2];
+  const nm = String(name || '');
+  const has = (s) => nm.includes(s);
+  const P = (g, x, y, z, m) => ({ g, p: [x, y, z], m });
+  let parts = null;
+  if (has('窗')) {
+    parts = [
+      P(FB(w, 0.07, 0.07), 0, h / 2 - 0.035, 0, 1),
+      P(FB(w, 0.07, 0.07), 0, -h / 2 + 0.035, 0, 1),
+      P(FB(0.07, h - 0.14, 0.07), -w / 2 + 0.035, 0, 0, 1),
+      P(FB(0.07, h - 0.14, 0.07), w / 2 - 0.035, 0, 0, 1),
+      P(FB(w - 0.14, h - 0.14, 0.02), 0, 0, 0, 3),
+      P(FB(0.045, h - 0.14, 0.05), 0, 0, 0.01, 1),
+      P(FB(w - 0.14, 0.045, 0.05), 0, 0, 0.01, 1)];
+  } else if (has('空调') || has('外机')) {
+    // 空调外机：机体 + 正面格栅/百叶 + 双支脚 + 顶部管头
+    parts = [
+      P(FB(w, h - 0.08, d), 0, 0.04, 0, 0),
+      P(FB(w * 0.5, (h - 0.08) * 0.72, 0.03), -w * 0.2, 0.04, d / 2 + 0.005, 1),
+      P(FB(w * 0.3, (h - 0.08) * 0.72, 0.03), w * 0.28, 0.04, d / 2 + 0.005, 1),
+      P(FB(0.08, 0.08, d * 0.9), -w * 0.35, -h / 2 + 0.04, 0, 1),
+      P(FB(0.08, 0.08, d * 0.9), w * 0.35, -h / 2 + 0.04, 0, 1),
+      P(FC(0.03, 0.03, 0.1, 8), w * 0.35, h / 2 - 0.03, 0, 1)];
+  } else if (has('雨棚') || has('门檐') || has('檐')) {
+    // 雨棚/门檐：顶板 + 前封檐板 + 双后立柱（贴墙侧 -z）
+    parts = [
+      P(FB(w, 0.07, d), 0, h / 2 - 0.04, 0, 0),
+      P(FB(w, 0.12, 0.05), 0, h / 2 - 0.12, d / 2 - 0.02, 1),
+      P(FB(0.05, h * 0.7, 0.05), -w * 0.4, h / 2 - 0.07 - h * 0.35, -d / 2 + 0.04, 1),
+      P(FB(0.05, h * 0.7, 0.05), w * 0.4, h / 2 - 0.07 - h * 0.35, -d / 2 + 0.04, 1)];
+  } else if (has('落水管') || has('雨水管') || has('排水管')) {
+    // 落水管：主管 + 三道管箍
+    parts = [
+      P(FC(w / 2, w / 2, h, 10), 0, 0, 0, 0),
+      P(FC(w * 0.72, w * 0.72, 0.08, 10), 0, -h / 3, 0, 1),
+      P(FC(w * 0.72, w * 0.72, 0.08, 10), 0, 0, 0, 1),
+      P(FC(w * 0.72, w * 0.72, 0.08, 10), 0, h / 3, 0, 1)];
+  } else if (has('门')) {
+    parts = [
+      P(FB(w, 0.07, 0.08), 0, h / 2 - 0.035, 0, 1),
+      P(FB(w, 0.07, 0.08), 0, -h / 2 + 0.035, 0, 1),
+      P(FB(0.07, h - 0.14, 0.08), -w / 2 + 0.035, 0, 0, 1),
+      P(FB(0.07, h - 0.14, 0.08), w / 2 - 0.035, 0, 0, 1),
+      P(FB(w - 0.14, h - 0.14, 0.05), 0, 0, 0.01, 0),
+      P(FB(w - 0.3, h * 0.34, 0.03), 0, h * 0.22, 0.045, 1),
+      P(FB(w - 0.3, h * 0.34, 0.03), 0, -h * 0.22, 0.045, 1),
+      P(FB(0.05, 0.05, 0.1), w * 0.3, 0, 0.06, 2)];
+  } else if (has('柜') || has('橱') || has('冰箱')) {
+    parts = [P(FB(w, h, d), 0, 0, 0, 0)];
+    if (w > 0.7) {
+      parts.push(P(FB(w * 0.46, h * 0.88, 0.03), -w * 0.245, 0, d / 2 + 0.015, 1));
+      parts.push(P(FB(w * 0.46, h * 0.88, 0.03), w * 0.245, 0, d / 2 + 0.015, 1));
+      parts.push(P(FB(0.035, 0.14, 0.05), -0.06, 0, d / 2 + 0.04, 2));
+      parts.push(P(FB(0.035, 0.14, 0.05), 0.06, 0, d / 2 + 0.04, 2));
+    } else {
+      parts.push(P(FB(w * 0.86, h * 0.88, 0.03), 0, 0, d / 2 + 0.015, 1));
+      parts.push(P(FB(0.035, 0.14, 0.05), w * 0.3, 0, d / 2 + 0.04, 2));
+    }
+    parts.push(P(FB(w + 0.05, 0.05, d + 0.05), 0, h / 2 + 0.02, 0, 1));
+  } else if (has('床')) {
+    parts = [
+      P(FB(w, h * 0.4, d), 0, -h / 2 + h * 0.2, 0, 1),
+      P(FB(w * 0.94, h * 0.32, d * 0.92), 0, -h / 2 + h * 0.56, 0, 2),
+      P(FB(w, h * 0.8, 0.07), 0, -h / 2 + h * 0.4, -d / 2 + 0.035, 1),
+      P(FB(w * 0.55, h * 0.16, d * 0.18), 0, -h / 2 + h * 0.78, -d / 2 + d * 0.2, 5)];
+  } else if (has('沙发')) {
+    parts = [
+      P(FB(w, h * 0.42, d), 0, -h / 2 + h * 0.21, 0, 0),
+      P(FB(w, h * 0.55, d * 0.26), 0, -h / 2 + h * 0.7, -d / 2 + d * 0.13, 0),
+      P(FB(w * 0.13, h * 0.6, d * 0.8), -w / 2 + w * 0.065, -h / 2 + h * 0.3, d * 0.06, 1),
+      P(FB(w * 0.13, h * 0.6, d * 0.8), w / 2 - w * 0.065, -h / 2 + h * 0.3, d * 0.06, 1),
+      P(FB(w * 0.36, h * 0.16, d * 0.55), -w * 0.19, -h / 2 + h * 0.5, d * 0.1, 2),
+      P(FB(w * 0.36, h * 0.16, d * 0.55), w * 0.19, -h / 2 + h * 0.5, d * 0.1, 2)];
+  } else if (has('电视') || has('显像管') || has('显示')) {
+    parts = [
+      P(FB(w, h * 0.88, d * 0.8), 0, h * 0.06, -d * 0.08, 0),
+      P(FB(w * 0.8, h * 0.68, 0.03), 0, h * 0.08, d * 0.32 + 0.015, 4),
+      P(FB(w * 0.55, h * 0.1, d * 0.5), 0, -h / 2 + h * 0.05, 0, 1)];
+  } else if (has('椅') || has('凳')) {
+    const s = Math.min(0.1, Math.max(0.04, Math.min(w, d) * 0.09));
+    parts = [
+      P(FB(s, h * 0.5, s), -w / 2 + s, -h / 2 + h * 0.25, -d / 2 + s, 1),
+      P(FB(s, h * 0.5, s), w / 2 - s, -h / 2 + h * 0.25, -d / 2 + s, 1),
+      P(FB(s, h * 0.5, s), -w / 2 + s, -h / 2 + h * 0.25, d / 2 - s, 1),
+      P(FB(s, h * 0.5, s), w / 2 - s, -h / 2 + h * 0.25, d / 2 - s, 1),
+      P(FB(w, h * 0.09, d), 0, -h / 2 + h * 0.545, 0, 0),
+      P(FB(w * 0.92, h * 0.4, 0.05), 0, -h / 2 + h * 0.79, -d / 2 + 0.025, 0)];
+  } else if (has('洗手') || has('池') || has('盆') || has('洗漱')) {
+    // 老式壁挂洗手池（参考图 Image #78）：盆体+沿口、明落水管+存水弯到地面、
+    // 墙侧(−Z)龙头立管+出水嘴+双把手。包络由 buildSceneFromSpec 的洗手池归正
+    // 统一为 1.0m（盆沿 0.8m 处 = h*0.30），比例按 h 写、兼容任意包络高度。
+    parts = [
+      P(FB(w, h * 0.16, d), 0, h * 0.22, 0, 0),                    // 盆体
+      P(FB(w + 0.05, h * 0.045, d + 0.05), 0, h * 0.28, 0, 2),     // 沿口
+      P(FC(0.032, 0.032, h * 0.62, 10), 0, -h * 0.19, 0, 1),       // 落水管到地
+      P(FC(0.05, 0.05, h * 0.1, 10), 0, -h * 0.36, 0, 1),          // 存水弯
+      P(FC(0.02, 0.02, h * 0.2, 8), 0, h * 0.4, -d / 2 + 0.05, 2), // 龙头立管
+      P(FB(0.045, 0.045, d * 0.32), 0, h * 0.47, -d / 2 + 0.05 + d * 0.16, 2), // 出水嘴
+      P(FB(w * 0.12, h * 0.035, h * 0.035), -w * 0.2, h * 0.35, -d / 2 + 0.06, 1),
+      P(FB(w * 0.12, h * 0.035, h * 0.035), w * 0.2, h * 0.35, -d / 2 + 0.06, 1)];
+  } else if (has('桌') || has('台') || has('案') || has('几')) {
+    if (type === 'cylinder') {
+      parts = [
+        P(FC(Math.max(w, d) / 2, Math.max(w, d) / 2, h * 0.08, 20), 0, h / 2 - h * 0.04, 0, 2),
+        P(FC(w * 0.07, w * 0.12, h * 0.84, 12), 0, -h / 2 + h * 0.42, 0, 1),
+        P(FC(w * 0.24, w * 0.26, h * 0.06, 16), 0, -h / 2 + h * 0.03, 0, 1)];
+    } else {
+      const s = Math.min(0.09, Math.max(0.04, Math.min(w, d) * 0.08));
+      parts = [
+        P(FB(w, h * 0.09, d), 0, h / 2 - h * 0.045, 0, 0),
+        P(FB(s, h * 0.91, s), -w / 2 + s, -h / 2 + h * 0.455, -d / 2 + s, 1),
+        P(FB(s, h * 0.91, s), w / 2 - s, -h / 2 + h * 0.455, -d / 2 + s, 1),
+        P(FB(s, h * 0.91, s), -w / 2 + s, -h / 2 + h * 0.455, d / 2 - s, 1),
+        P(FB(s, h * 0.91, s), w / 2 - s, -h / 2 + h * 0.455, d / 2 - s, 1)];
+    }
+  } else if (has('箱') || has('盒')) {
+    parts = [
+      P(FB(w * 0.94, h * 0.84, d * 0.94), 0, -h / 2 + h * 0.42, 0, 0),
+      P(FB(w, h * 0.14, d), 0, -h / 2 + h * 0.91, 0, 1),
+      P(FB(0.05, h * 0.86, d * 0.98), -w * 0.26, -h / 2 + h * 0.43, 0, 1),
+      P(FB(0.05, h * 0.86, d * 0.98), w * 0.26, -h / 2 + h * 0.43, 0, 1)];
+  } else if (has('灯')) {
+    parts = [
+      P(FC(w * 0.22, w * 0.26, h * 0.05, 14), 0, -h / 2 + h * 0.025, 0, 1),
+      P(FC(0.025, 0.025, h * 0.78, 8), 0, -h / 2 + h * 0.44, 0, 1),
+      P(new THREE.ConeGeometry(Math.max(w, d) / 2, h * 0.28, 16), 0, -h / 2 + h * 0.86, 0, 2)];
+  } else if (has('护栏') || has('扶手') || has('栏杆')) {
+    // 楼梯口/走廊护栏：顶部扶手 + 两道横杆 + 端柱（长段加中柱）+ 均布竖杆，全部在 size 包络内
+    parts = [
+      P(FB(w, 0.06, d), 0, h / 2 - 0.03, 0, 0),
+      P(FB(w, 0.05, d * 0.8), 0, h * 0.1, 0, 1),
+      P(FB(w, 0.05, d * 0.8), 0, -h / 2 + h * 0.12, 0, 1),
+      P(FB(0.07, h, d * 1.2), -w / 2 + 0.035, 0, 0, 1),
+      P(FB(0.07, h, d * 1.2), w / 2 - 0.035, 0, 0, 1)];
+    if (w > 1.4) parts.push(P(FB(0.06, h, d * 1.1), 0, 0, 0, 1));
+    const nBars = Math.min(11, Math.max(1, Math.floor(w / 0.22)));
+    for (let i = 0; i < nBars; i++) {
+      parts.push(P(FB(0.025, h * 0.86, 0.025), -w / 2 + (i + 0.5) * (w / nBars), -h * 0.04, 0, 1));
+    }
+  } else if (has('踏步') || has('台阶')) {
+    // 楼梯踏步：踏板 + 踢面 + 两侧侧板
+    parts = [
+      P(FB(w, 0.05, d), 0, h / 2 - 0.025, 0, 0),
+      P(FB(w, h * 0.8, 0.04), 0, -h * 0.08, -d / 2 + 0.02, 1),
+      P(FB(0.04, h * 0.9, d), -w / 2 + 0.02, -h * 0.05, 0, 1),
+      P(FB(0.04, h * 0.9, d), w / 2 - 0.02, -h * 0.05, 0, 1)];
+  }
+  return parts ? { parts, mats: furnMats(base) } : null;
+}
+
+// 部件 → 单 Mesh：各部件 geometry 非索引化、平移后拼接顶点，逐部件 addGroup 指材质槽。
+function mergePartsToMesh(parts, mats) {
+  const cat = (arrs) => {
+    let n = 0; for (const a of arrs) n += a.length;
+    const out = new Float32Array(n); let o = 0;
+    for (const a of arrs) { out.set(a, o); o += a.length; }
+    return out;
+  };
+  const pos = [], nor = [], uv = [], groups = [];
+  let start = 0;
+  const mtx = new THREE.Matrix4();
+  for (const pt of parts) {
+    let g = pt.g.index ? pt.g.toNonIndexed() : pt.g;
+    mtx.makeTranslation(pt.p[0], pt.p[1], pt.p[2]);
+    g.applyMatrix4(mtx);
+    const pa = g.attributes.position.array;
+    pos.push(pa);
+    nor.push(g.attributes.normal.array);
+    uv.push(g.attributes.uv ? g.attributes.uv.array : new Float32Array((pa.length / 3) * 2));
+    groups.push({ s: start, c: pa.length / 3, m: pt.m });
+    start += pa.length / 3;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(cat(pos), 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(cat(nor), 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(cat(uv), 2));
+  for (const gr of groups) geo.addGroup(gr.s, gr.c, gr.m);
+  const materials = mats.map(sp => new THREE.MeshStandardMaterial({
+    color: sp.c, roughness: sp.r != null ? sp.r : 0.8,
+    transparent: !!sp.t, opacity: sp.t != null ? sp.t : 1 }));
+  return new THREE.Mesh(geo, materials);
+}
+
+// 手工搭 / GLB 导入场景的默认灯（与 init 里的初始值一致）
+function restoreLightsDefault() {
+  if (!keyLight || !warmLight) return;
+  keyLight.intensity = 26; keyLight.distance = 0;
+  keyLight.position.set(0.8, 2.4, -0.8);
+  warmLight.intensity = 16; warmLight.distance = 0;
+  warmLight.position.set(-0.8, 1.9, 1.2);
+}
+
+// 生成场景的布光适配。注意：vendored three r128 是 legacy 灯模式，
+// PointLight distance=0 时【没有距离衰减】——初始那对灯 intensity 26/16
+// 恒定照到所有表面，小场景凑合、几米见方的生成房间必白成一片。
+// 解法：给灯设 distance 截断（legacy 衰减 = (1-d/L)^decay），L 随房间尺寸走，
+// 强度 2.5/1.5 为无头浏览器逐组截图标定的经验值（地面呈暖米色、墙有明暗渐变）。
+// 生成场景与 GLB 加载/导入场景都走本函数标定（见 fitLightsToScene）；
+// 只有手工搭的空场景维持原灯，零回归。
+function fitLightsToRoom(W, D, H) {
+  if (!keyLight || !warmLight) return;
+  const L = Math.max(H * 1.6, Math.sqrt(W * W + D * D) * 0.55);
+  keyLight.position.set(W * 0.15, H - 0.15, -D * 0.15);
+  keyLight.intensity = 2.5;
+  keyLight.distance = L;
+  warmLight.position.set(-W * 0.2, Math.max(1.6, H - 0.4), D * 0.2);
+  warmLight.intensity = 1.5;
+  warmLight.distance = L;
+}
+
+// GLB 加载/导入完成 → 按装载场景的包围盒标定布光。
+// 重开已保存场景走 clearModel()（灯回 26/16 恒定、r128 下无衰减）+ loadGlbUrl，
+// 不在这里补标定就会复现「保存后重开过曝白茫茫」。空包围盒回退默认灯。
+function fitLightsToScene() {
+  const box = new THREE.Box3().setFromObject(modelRoot);
+  if (box.isEmpty()) { restoreLightsDefault(); return; }
+  const size = box.getSize(new THREE.Vector3());
+  fitLightsToRoom(Math.max(1, size.x), Math.max(1, size.z), Math.max(1.5, size.y));
+}
+
+// 门状态强制（用户 directive 2026-12-17）：生成结果里房间门的朝向必须
+// 「贴最近墙」，不信任 VLM 的 rotation_y——历史事故是侧墙门 rotation_y=0、
+// 垂直于墙立着（用户截图复测 #68/#69）。房间门 = 名字含「门」且不含
+// 柜/橱/抽/窗/把手/锁/护栏/栏杆/扶/帘 等词（那些是家具子部件，走
+// furnitureParts，不归这里管）。朝向约定：西墙 +π/2、东墙 −π/2、北墙 0、
+// 南墙 π——门面（+Z，含把手侧）恒朝房间内部。只归正朝向、不吸附位置：
+// VLM 门位置通常已贴墙，且外壳内外侧面有歧义，吸附易把门埋进墙里。
+const ROOM_DOOR_RE = /门/;
+const ROOM_DOOR_EXCLUDE_RE = /(柜|橱|抽|窗|把手|锁|护栏|栏杆|扶|帘)/;
+function isRoomDoorName(name) {
+  return ROOM_DOOR_RE.test(name) && !ROOM_DOOR_EXCLUDE_RE.test(name);
+}
+function doorRotationForNearestWall(x, z, minX, maxX, minZ, maxZ) {
+  const dW = x - minX, dE = maxX - x, dN = z - minZ, dS = maxZ - z;
+  const m = Math.min(dW, dE, dN, dS);
+  if (m === dW) return Math.PI / 2;
+  if (m === dE) return -Math.PI / 2;
+  if (m === dN) return 0;
+  return Math.PI;
+}
+// 壁挂洗手池归正（用户复测 2026-12-17 Image #77：「洗手池和参考图的差距较大，
+// 高度都不合适」）。VLM 常给扁包络（如 0.55×0.18×0.45 挂墙高）：furnitureParts
+// 的「柱」被压成薄片、落水管到不了地面，整体像浮空板、高度也与参考图（老式
+// 壁挂池：盆沿 ~0.8m + 明落水管到地 + 墙挂龙头）不符。不信任 VLM：包络统一
+// 定为 1.0m（地面→盆沿 0.8m + 龙头区）、中心 y=0.5；朝向同门归正约定：
+// 龙头在 −Z 侧贴最近墙、+Z 朝室内。柜/橱类洗手柜不在此列（走柜规则）。
+const SINK_NAME_RE = /(洗手|洗漱|洗脸|面盆|台盆)/;
+function isSinkName(name) {
+  return SINK_NAME_RE.test(name) && !/(柜|橱)/.test(name);
+}
+
+// 外景守卫（用户 directive 2026-12-17，原话：「只需要照顾楼正面的大致建模就也可以了，
+// 涉及到室外场景建模时，四周的墙都可以舍弃不强制保留」）。命中判据：summary/房间描述
+// 含外景标记词，或物件名带 _立面/_室外/路灯。命中后三件事：① 舍弃 spec 里的四周墙壳件
+// 墙_北..墙_东，且不加自动四墙壳（地板仍加当地坪）；② spec 没有立面主墙且窗 ≥2 樘时
+// 在窗后排一面墙_立面（VLM 常只给窗格忘了立面墙，窗会浮空）；③ 其余物件照常拼装。
+// ⚠️ 标记词只用无歧义词：楼道/街巷/大厅这类词室内场景 summary 里高频出现
+// （安和里楼道事故 2026-12-17：summary 含「楼道」被「街巷」误判外景、四墙壳被丢），
+// 室内场景必须保留四周墙壁——室内壳补全见下方 !outdoor 分支。
+const OUTDOOR_MARKER_RE = /(立面|室外|街景|院子|天台|露台|楼顶)/;
+const OUTDOOR_NAME_RE = /(_立面|_室外|路灯)/;
+const OUTDOOR_WALL_RE = /^墙_(北|南|东|西)$/;
+function isOutdoorSpec(spec) {
+  const room = (spec && spec.room) || {};
+  const hay = [spec && spec.summary, room.description, room.name]
+    .map((s) => String(s || '')).join('|');
+  if (OUTDOOR_MARKER_RE.test(hay)) return true;
+  const objs = Array.isArray(spec && spec.objects) ? spec.objects : [];
+  return objs.some((o) => OUTDOOR_NAME_RE.test(String((o && o.name) || '')));
+}
+// 外景缺立面主墙时合成一面：取窗物件包围盒向外扩（无窗则整间宽 × 房高兜底）。
+// 返回 spec 形状对象，由调用方直接建 Mesh（不走 objs 夹取，否则会被夹到房间边界
+// 与窗共面 z-fighting）。
+function facadeWallSpec(objs, W, D, H) {
+  const wins = objs.filter((o) => String((o && o.name) || '').includes('窗')
+    && Array.isArray(o.position) && o.position.length >= 3
+    && Array.isArray(o.size) && o.size.length >= 3);
+  if (wins.length >= 2) {
+    let a = Infinity, b = -Infinity, top = 0, zmin = Infinity;
+    wins.forEach((o) => {
+      const p = o.position, s = o.size;
+      a = Math.min(a, p[0] - s[0] / 2); b = Math.max(b, p[0] + s[0] / 2);
+      top = Math.max(top, p[1] + s[1] / 2);
+      zmin = Math.min(zmin, p[2] - s[2] / 2);
+    });
+    const w = Math.max(4, b - a + 1.6);
+    const h = Math.max(3, Math.min(H, top + 0.8));
+    return { name: '墙_立面', size: [w, h, 0.24],
+      position: [(a + b) / 2, h / 2, zmin - 0.18], color: '#c2a878' };
+  }
+  return { name: '墙_立面', size: [W, H, 0.24],
+    position: [0, H / 2, -D / 2 + 0.18], color: '#c2a878' };
+}
+// 外景立面窗格合成（用户 directive 2026-12-17 补充，原话：「过于粗糙了，和参考图
+// 差距过大，至少要把窗户做一下」，Image #74 复测 VLM 只给两三樘底层窗样）。
+// 在立面主墙上按宽高校算开间：开间距 2.6m、层高 2.85m、底层窗台 2.2m，窗 1.4×1.5；
+// 入口让位（第 0 排离单元门 ±2m 内的窗不摆）。VLM 的窗样件先被丢弃避免与格重复。
+function windowGridForFacade(fw, doorObjs) {
+  const w = specNum(fw.size[0], 4), h = specNum(fw.size[1], 3);
+  const fx = specNum(fw.position[0], 0);
+  const fz = specNum(fw.position[2], 0) + specNum(fw.size[2], 0.24) / 2;
+  const cols = Math.max(3, Math.min(8, Math.floor(w / 2.6)));
+  const rows = Math.max(2, Math.min(6, Math.floor((h - 2.2) / 2.85)));
+  const span = (cols - 1) * 2.6;
+  const doorX = doorObjs.length ? specNum(doorObjs[0].position[0], null) : null;
+  const out = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const x = fx - span / 2 + c * 2.6;
+      if (r === 0 && doorX !== null && Math.abs(x - doorX) < 2.0) continue;
+      out.push({ name: '窗_' + (r + 1) + '_' + (c + 1), type: 'box',
+        size: [1.4, 1.5, 0.12],
+        position: [x, 2.2 + r * 2.85 + 0.75, fz + 0.06],
+        color: '#6a5a4a' });
+    }
+  }
+  return out;
+}
+
+// 规格 → 场景。返回家具件数。脏字段全部兜底（后端已清洗，这里再防一道）。
+function buildSceneFromSpec(spec) {
+  clearModel();
+  const room = (spec && spec.room) || {};
+  const W = Math.min(50, Math.max(1, specNum(room.width, 4)));
+  const D = Math.min(50, Math.max(1, specNum(room.depth, 4)));
+  // 高度上限 30：楼立面/室外场景（6~10 层楼 ~18-30m）需要；室内 spec 恒给
+  // 2.8~3.5，不受影响。y 夹取用同一 H，立面物件不再被压到天花板。
+  const H = Math.min(30, Math.max(1.5, specNum(room.height, 2.8)));
+  const hx = W / 2, hz = D / 2;
+  const outdoor = isOutdoorSpec(spec);
+  let objs = Array.isArray(spec && spec.objects) ? spec.objects : [];
+  if (outdoor) {
+    // 外景：四周的墙舍弃不强制保留（用户 directive）
+    objs = objs.filter((o) => !OUTDOOR_WALL_RE.test(String((o && o.name) || '')));
+    // 立面主墙：VLM 有就用，没有按窗包围盒/整间合成
+    if (!objs.some((o) => String((o && o.name) || '').includes('立面'))) {
+      objs = objs.concat([facadeWallSpec(objs, W, D, H)]);
+    }
+    // 地坪：立面件会让 hasShellParts 为真、自动外壳不再补地板，这里显式补一片
+    if (!objs.some((o) => String((o && o.name) || '').includes('地板'))) {
+      objs = objs.concat([{ name: '地板_室外', type: 'box', size: [W, 0.05, D],
+        position: [0, 0.025, 0], color: '#35505c' }]);
+    }
+    // 窗格：丢弃 VLM 窗样件（Image #74 只给两三樘、与参考图窗格差距过大），
+    // 在立面墙上合成完整格排（用户：「至少要把窗户做一下」）
+    const fw = objs.find((o) => String((o && o.name) || '').includes('立面'));
+    if (fw) {
+      const doors = objs.filter((o) => isRoomDoorName(String((o && o.name) || '')));
+      objs = objs.filter((o) => !String((o && o.name) || '').includes('窗'))
+        .concat(windowGridForFacade(fw, doors));
+    }
+  }
+  // spec 自带外壳件（地板/墙_，如走廊楼梯开口需要分片地板留洞）时跳过自动外壳，
+  // 避免满铺自动地板把开口盖住、单面墙与 spec 实体墙重影。
+  const hasShellParts = objs.some((o) => {
+    const n = String((o && o.name) || '');
+    return n.includes('地板') || n.includes('墙_');
+  });
+  // 门归正基准面：spec 自带外壳件时取外壳范围，否则取房间半幅
+  let refMinX = -hx, refMaxX = hx, refMinZ = -hz, refMaxZ = hz;
+  if (hasShellParts) {
+    let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity;
+    objs.forEach((o) => {
+      const n = String((o && o.name) || '');
+      if (!n.includes('地板') && !n.includes('墙_')) return;
+      const p = Array.isArray(o.position) && o.position.length >= 3 ? o.position : [0, 0, 0];
+      const s = Array.isArray(o.size) && o.size.length >= 3 ? o.size : [0.1, 0.1, 0.1];
+      a = Math.min(a, p[0] - s[0] / 2); b = Math.max(b, p[0] + s[0] / 2);
+      c = Math.min(c, p[2] - s[2] / 2); d = Math.max(d, p[2] + s[2] / 2);
+    });
+    if (Number.isFinite(a) && b > a) { refMinX = a; refMaxX = b; }
+    if (Number.isFinite(c) && d > c) { refMinZ = c; refMaxZ = d; }
+  }
+  // 室内壳逐面补全（用户 directive 2026-12-17：室内还是要四周墙壁的，需要被限制；
+  // 与室外场景区分）：spec 外壳件可能只盖部分面（安和里楼道只给「墙_走廊尽头」），
+  // 缺的面补自动壳；旧的二分逻辑（有任一外壳件就整壳跳过）会漏侧墙。
+  // 外景不走这里（四墙壳舍弃，地坪在上方外景分支已保证）。
+  if (!outdoor) {
+    if (!objs.some((o) => String((o && o.name) || '').includes('地板'))) {
+      const floor = new THREE.Mesh(new THREE.BoxGeometry(W, 0.05, D),
+        new THREE.MeshStandardMaterial({ color: specColorInt(spec && spec.floor_color, 0x8a7a66), roughness: 0.9 }));
+      floor.position.set(0, -0.025, 0);
+      floor.name = '地板';
+      modelRoot.add(floor);
+    }
+    // 外壳件覆盖判定：贴边界的薄壁件才算壳面（走廊尽头墙=北；内隔墙不计）
+    const covered = { north: false, south: false, west: false, east: false };
+    objs.forEach((o) => {
+      const n = String((o && o.name) || '');
+      if (!n.includes('墙_')) return;
+      const p = Array.isArray(o.position) && o.position.length >= 3 ? o.position : [0, 0, 0];
+      const s = Array.isArray(o.size) && o.size.length >= 3 ? o.size : [0.1, 0.1, 0.1];
+      if (s[2] < 0.5 && s[0] >= 1 && Math.abs(p[2]) >= D / 2 - 1.5) {
+        if (p[2] < 0) covered.north = true; else covered.south = true;
+      } else if (s[0] < 0.5 && s[2] >= 1 && Math.abs(p[0]) >= W / 2 - 1.5) {
+        if (p[0] < 0) covered.west = true; else covered.east = true;
+      }
+    });
+    // 墙体用「朝内的单面平面」：从房间外看背面被剔除（看得见室内布置），
+    // 从室内看是正常的墙。Box 实心墙会把整个房间糊成白块。
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: specColorInt(spec && spec.wall_color, 0xd8d2c8), roughness: 0.95 });
+    const mkWall = (name, w, x, z, ry) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, H), wallMat);
+      m.position.set(x, H / 2, z);
+      m.rotation.y = ry;   // Plane 法线默认 +z，旋到朝房间中心
+      m.name = name;
+      modelRoot.add(m);
+    };
+    if (!covered.north) mkWall('墙_北', W, 0, -D / 2, 0);            // 法线 +z（朝南=朝内）
+    if (!covered.south) mkWall('墙_南', W, 0, D / 2, Math.PI);       // 法线 -z
+    if (!covered.west) mkWall('墙_西', D, -W / 2, 0, Math.PI / 2);   // 法线 +x
+    if (!covered.east) mkWall('墙_东', D, W / 2, 0, -Math.PI / 2);   // 法线 -x
+  }
+  objs.forEach((o, i) => {
+    let size = Array.isArray(o.size) && o.size.length >= 3 ? o.size : [0.5, 0.5, 0.5];
+    let pos = Array.isArray(o.position) && o.position.length >= 3 ? o.position : [0, size[1] / 2, 0];
+    const objName = String(o.name || ('物件' + (i + 1))).slice(0, 24);
+    if (isSinkName(objName)) {
+      // 洗手池包络归正：地面→盆沿 0.8m + 龙头区 = 1.0m，中心 0.5m（不信任 VLM
+      // 扁包络/挂墙高度；x/z 保留，只归正高度与朝向）
+      size = [size[0], 1.0, size[2]];
+      pos = [pos[0], 0.5, pos[2]];
+    }
+    const baseCol = vividifyObjectColor(objName, specColorInt(o.color, 0xb08050));
+    // 名字匹配到轮廓规则 → 多部件合并单 Mesh；否则维持原单几何体
+    const furn = furnitureParts(objName, size, o.type, baseCol);
+    const mesh = furn
+      ? mergePartsToMesh(furn.parts, furn.mats)
+      : new THREE.Mesh(specGeometry(o, size),
+          new THREE.MeshStandardMaterial({ color: baseCol, roughness: 0.7 }));
+    mesh.name = objName;
+    // 兜底夹取（后端已夹过一道）：物块不许穿墙、不许沉地板
+    mesh.position.set(
+      Math.max(-hx, Math.min(hx, specNum(pos[0], 0))),
+      Math.max(0, Math.min(H, specNum(pos[1], size[1] / 2))),
+      Math.max(-hz, Math.min(hz, specNum(pos[2], 0))));
+    if (isRoomDoorName(objName)) {
+      // 门状态强制：朝向恒按最近墙归正，忽略 spec 的 rotation_y
+      mesh.rotation.y = doorRotationForNearestWall(
+        mesh.position.x, mesh.position.z, refMinX, refMaxX, refMinZ, refMaxZ);
+    } else if (isSinkName(objName)) {
+      // 洗手池龙头(−Z)贴最近墙，同门归正约定
+      mesh.rotation.y = doorRotationForNearestWall(
+        mesh.position.x, mesh.position.z, refMinX, refMaxX, refMinZ, refMaxZ);
+    } else if (Number.isFinite(+o.rotation_y) && +o.rotation_y !== 0) {
+      mesh.rotation.y = +o.rotation_y;
+    }
+    modelRoot.add(mesh);
+  });
+  fitLightsToRoom(W, D, H);
+  if (xray) applyXrayMat(true);
+  frameObject(modelRoot);
+  renderOutliner();
+  markSceneDirty();   // ✨生成 / 对话新建模式都是未保存改动
+  refreshPhotoFrustum();
+  return objs.length;
+}
+
+function generateScene(regen) {
+  if (!EMBED_ID) { statusEl.textContent = '缺少 location_id，无法生成'; return; }
+  if (EMBED_READONLY) { statusEl.textContent = '只读查看，不能生成'; return; }
+  if (sceneGenBusy) return;
+  if (regen && modelRoot.children.length > 0 &&
+      !window.confirm('重新生成会按场景默认图重建 3D 场景，覆盖当前场景内容（含手动搭建或导入的模型），已保存的锚点（锁定机位）保留不受影响。\n\n确定继续吗？')) {
+    statusEl.textContent = '已取消重新生成';
+    return;
+  }
+  sceneGenBusy = true;
+  refreshEmptyState();   // 生成中收起空状态按钮（生成浮层也会盖住画布）
+  const genBtn = document.getElementById('genBtn');
+  const regenBtn = document.getElementById('regenBtn');
+  genBtn.disabled = regenBtn.disabled = true;
+  statusEl.textContent = '⏳ 正在根据默认图生成 3D 场景（约需 30~90 秒），请稍候…';
+  // 画布状态浮层：转圈 + 计时（生成期间盖住视口，完成/失败即收起）
+  const ov = document.getElementById('genOverlay');
+  const ovTime = document.getElementById('genOverlayTime');
+  document.getElementById('genOverlayText').textContent = regen
+    ? '正在按默认图重新生成 3D 场景…' : '正在根据默认图生成 3D 场景…';
+  const t0 = Date.now();
+  const tick = () => {
+    ovTime.textContent = '已用时 ' + Math.round((Date.now() - t0) / 1000)
+      + ' 秒 · 通常需 30~90 秒';
+  };
+  tick();
+  const timer = setInterval(tick, 1000);
+  ov.hidden = false;
+  const finish = (msg) => {
+    sceneGenBusy = false;
+    clearInterval(timer);
+    ov.hidden = true;
+    genBtn.disabled = regenBtn.disabled = false;
+    refreshEmptyState();   // 生成失败后场景仍空 → 空状态按钮回来，可直接重试
+    statusEl.textContent = msg;
+  };
+  fetch('/api/locations/' + encodeURIComponent(EMBED_ID) + '/scene-spec',
+      { method: 'POST', headers: editorAuthHeaders() })
+    .then(async (r) => {
+      const d = await r.json().catch(() => null);
+      if (!r.ok || !d || d.code !== 0) {
+        throw new Error((d && (d.message || d.error)) || ('HTTP ' + r.status));
+      }
+      return d;
+    })
+    .then(d => {
+      const spec = d.data && d.data.spec;
+      if (!spec || !spec.room) throw new Error('响应里没有场景规格');
+      const n = buildSceneFromSpec(spec);
+      const room = spec.room;
+      finish('✅ 已按默认图生成：房间 ' + Number(room.width).toFixed(1) + '×' + Number(room.depth).toFixed(1)
+        + 'm · ' + n + ' 件家具。可微调后点「💾 保存场景」。'
+        + (spec.summary ? '（' + spec.summary + '）' : ''));
+    })
+    .catch(err => { finish('生成失败: ' + (err && err.message ? err.message : err)); });
+}
+
+/* ---------------- 对话改建模（对话坞 → ZJT VLM 队列 editor_chat.py） ----------------
+ * 协议移植自 blender_building_projects 网页简易 Blender 的 chat_requests 队列：
+ *   POST /api/locations/{id}/editor-chat        {text, images[], spec, new_scene} → {id}
+ *   GET  /api/locations/{id}/editor-chat/{rid}  2 秒轮询 {status, reply, spec, shot_ts}
+ *   POST /api/locations/{id}/editor-chat/{rid}/shot  视口截图回传 {data(dataURL)}
+ * done 后拿 spec → modify 模式 applyModifySpec 把改动差量应用到现有场景节点
+ * （精细部件不重建不降级），新建模式才 buildSceneFromSpec 整屋重建 → 截图回传
+ * 对话框。modify 的 spec 由 serializeSceneToSpec 从当前视口场景序列化（GLB/
+ * 手工场景也能改）；空场景（无家具）序列化为 null → 后端自动转新建模式按描述
+ * 生成。只入队不同步等待；落库仍走「💾 保存场景」。 */
+const dockEl = document.getElementById('chatDock');
+const chatLog = document.getElementById('chatLog');
+const chatInput = document.getElementById('chatInput');
+const chatFile = document.getElementById('chatFile');
+let pendingImgs = [];      // 待发送附件 [{name, data(dataURL)}]
+let chatBusyRid = null;    // 进行中的请求 id（串行：同一时间只处理一条）
+let chatPollTimer = null;
+let lastSentSpec = null;   // 本次请求随附的旧 spec：done 后据此把改动应用到
+                           // 现有场景（不整屋重建，保精细度）；null=新建模式
+const chatMsgs = [];       // {id, text, imgs[数据URL], status, reply, shot}
+// 后端状态 key → [显示文字, 样式类]
+const CHAT_ST = { pending: ['待处理', ''], processing: ['处理中', ' proc'],
+  done: ['已完成', ' done'], failed: ['失败', ' fail'] };
+const stOf = k => CHAT_ST[k] || ['待处理', ''];
+
+/* 当前视口场景 → 场景规格（modify 模式随请求提交）。跳过地板/墙；按「家具
+ * 节点」序列化：直接子级 Mesh（✨生成拼装）或命名 Group（GLB 重开后多材质
+ * 部件被拆成 Group+部件 Mesh，名字在 Group 上）；未命名包装节点（gltf.scene/
+ * AuxScene 等）继续下钻。每件取世界中心 + 世界 Y 角进 rotation_y：朝向单独
+ * 成字段，未提及的部件才能原样往返重建；无可序列化家具 → null（后端自动走
+ * 新建模式）。 */
+function serializeSceneToSpec() {
+  const box = new THREE.Box3().setFromObject(modelRoot);
+  if (box.isEmpty()) return null;
+  const size = box.getSize(new THREE.Vector3());
+  const objects = [];
+  const q = new THREE.Quaternion(), eul = new THREE.Euler(), ws = new THREE.Vector3();
+  // WRAPPERS（GLB 包装节点）与家具节点语义见上方「选择」段，两处共用同一常量
+  const firstMat = (node) => {
+    let m = null;
+    node.traverse(o => {
+      if (!m && o.isMesh) {
+        const mt = Array.isArray(o.material) ? o.material[0] : o.material;
+        if (mt && mt.color) m = mt;
+      }
+    });
+    return m;
+  };
+  const pushEntry = (n, mat, sizeVec) => {
+    const nm = String(n.name || '');
+    const ob = new THREE.Box3().setFromObject(n);
+    if (ob.isEmpty()) return;
+    const os = ob.getSize(new THREE.Vector3());
+    if (Math.max(os.x, os.y, os.z) < 0.15) return;   // 碎片不计
+    const oc = ob.getCenter(new THREE.Vector3());
+    n.getWorldQuaternion(q); eul.setFromQuaternion(q);
+    const entry = {
+      name: nm || '物件', type: 'box',
+      size: [+sizeVec.x.toFixed(3), +sizeVec.y.toFixed(3), +sizeVec.z.toFixed(3)],
+      position: [+oc.x.toFixed(3), +oc.y.toFixed(3), +oc.z.toFixed(3)],
+      color: (mat && mat.color) ? '#' + mat.color.getHexString() : '#b08050',
+    };
+    if (Math.abs(eul.y) > 1e-6) entry.rotation_y = +eul.y.toFixed(4);
+    objects.push(entry);
+  };
+  const stack = [...modelRoot.children];
+  while (stack.length && objects.length < 40) {
+    const n = stack.pop();
+    const nm = String(n.name || '');
+    if (nm === '地板' || nm.indexOf('墙_') === 0) continue;
+    if (n.isMesh) {
+      // 单 Mesh：size 用局部（未旋转）几何包围盒 × 世界缩放（世界 AABB 会把
+      // 旋转过的物体外廓放大）
+      n.geometry.computeBoundingBox();
+      n.getWorldScale(ws);
+      const lb = n.geometry.boundingBox
+        ? n.geometry.boundingBox.getSize(new THREE.Vector3()) : new THREE.Vector3();
+      const mat = Array.isArray(n.material) ? n.material[0] : n.material;
+      pushEntry(n, mat, lb.multiply(ws));
+      continue;
+    }
+    // 命名 Group = 家具容器（GLB 导入形态）；包装节点继续下钻
+    if (isWrapperName(nm)) { stack.push(...n.children); continue; }
+    if (n.children.length) pushEntry(n, firstMat(n), new THREE.Box3().setFromObject(n).getSize(new THREE.Vector3()));
+  }
+  if (!objects.length) return null;
+  return {
+    room: { width: +Math.max(1, size.x).toFixed(2),
+            depth: +Math.max(1, size.z).toFixed(2),
+            height: +Math.max(1.5, size.y).toFixed(2) },
+    objects: objects,
+    summary: '编辑器从当前视口场景序列化（包围盒体块近似）',
+  };
+}
+
+/* modify 模式不「清空整屋重建」——那会把已保存的精细场景降级成方块近似
+ * （用户实测保真度更差）。返回的 spec 当作「改动」应用到现有场景节点：
+ * 名字匹配上的部件在原节点上应用变换差量（位置差 / Y 角 / 尺寸比 / 颜色），
+ * 精细部件原样保留；新增件单独搭一件；原先有、现在没有的节点移除。 */
+function relatedName(a, b) {
+  if (!a || !b) return false;
+  return a.indexOf(b) >= 0 || b.indexOf(a) >= 0;
+}
+function findFurnitureFor(entry) {
+  const nodes = listFurnitureNodes();
+  let n = nodes.find(o => o.name === String(entry.name || ''));
+  if (!n) n = nodes.find(o => relatedName(o.name, String(entry.name || '')));
+  return n || null;
+}
+// 单件搭建（与 buildSceneFromSpec 的物件循环同逻辑，不清场景）
+function buildObjectEntry(o, room) {
+  const size = Array.isArray(o.size) && o.size.length >= 3 ? o.size : [0.5, 0.5, 0.5];
+  const pos = Array.isArray(o.position) && o.position.length >= 3 ? o.position : [0, size[1] / 2, 0];
+  const objName = String(o.name || '物件').slice(0, 24);
+  const baseCol = vividifyObjectColor(objName, specColorInt(o.color, 0xb08050));
+  const furn = furnitureParts(objName, size, o.type, baseCol);
+  const mesh = furn
+    ? mergePartsToMesh(furn.parts, furn.mats)
+    : new THREE.Mesh(specGeometry(o, size),
+        new THREE.MeshStandardMaterial({ color: baseCol, roughness: 0.7 }));
+  mesh.name = objName;
+  const W = Math.min(50, Math.max(1, specNum(room && room.width, 4)));
+  const D = Math.min(50, Math.max(1, specNum(room && room.depth, 4)));
+  const H = Math.min(10, Math.max(1.5, specNum(room && room.height, 2.8)));
+  const hx = W / 2, hz = D / 2;
+  mesh.position.set(
+    Math.max(-hx, Math.min(hx, specNum(pos[0], 0))),
+    Math.max(0, Math.min(H, specNum(pos[1], size[1] / 2))),
+    Math.max(-hz, Math.min(hz, specNum(pos[2], 0))));
+  if (Number.isFinite(+o.rotation_y) && +o.rotation_y !== 0) mesh.rotation.y = +o.rotation_y;
+  modelRoot.add(mesh);
+  return mesh;
+}
+// 在现有节点上应用差量：返回应用了几处改动
+function applyEntryDelta(node, oe, ne) {
+  let changed = 0;
+  const op = oe.position || [0, 0, 0], np = ne.position || op;
+  const dx = np[0] - op[0], dy = np[1] - op[1], dz = np[2] - op[2];
+  if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01 || Math.abs(dz) > 0.01) {
+    node.position.x += dx; node.position.y += dy; node.position.z += dz; changed++;
+  }
+  const oy = +oe.rotation_y || 0, ny = +ne.rotation_y || 0;
+  if (Math.abs(ny - oy) > 0.005) { node.rotation.y = ny; changed++; }
+  const os = oe.size || [1, 1, 1], ns = ne.size || os;
+  const rx = ns[0] / (os[0] || 1), ry = ns[1] / (os[1] || 1), rz = ns[2] / (os[2] || 1);
+  if (Math.abs(rx - 1) > 0.02 || Math.abs(ry - 1) > 0.02 || Math.abs(rz - 1) > 0.02) {
+    node.scale.multiply(new THREE.Vector3(rx, ry, rz)); changed++;
+  }
+  if (ne.color && oe.color && ne.color !== oe.color) {
+    node.traverse(o => {
+      if (!o.isMesh) return;
+      const ms = Array.isArray(o.material) ? o.material : [o.material];
+      for (const mt of ms) if (mt && mt.color) mt.color.set(ne.color);
+    });
+    changed++;
+  }
+  if (changed) updateBox();
+  return changed;
+}
+function applyModifySpec(oldSpec, newSpec) {
+  const olds = (oldSpec && oldSpec.objects) || [];
+  const news = (newSpec && newSpec.objects) || [];
+  const claimed = new Map();   // 家具节点 → {oe, ne}
+  for (const oe of olds) {
+    const n = findFurnitureFor(oe);
+    if (n && !claimed.has(n)) claimed.set(n, { oe: oe });
+  }
+  for (const ne of news) {
+    const n = findFurnitureFor(ne);
+    if (n && claimed.has(n)) claimed.get(n).ne = ne;
+  }
+  let applied = 0;
+  for (const [n, c] of claimed) {
+    if (c.ne) applied += applyEntryDelta(n, c.oe, c.ne);
+    else { if (n.parent) n.parent.remove(n); applied++; }   // 原先有、现在没有 → 移除
+  }
+  for (const ne of news) {
+    let seen = false;
+    for (const c of claimed.values()) if (c.ne === ne) { seen = true; break; }
+    if (!seen) { buildObjectEntry(ne, newSpec.room); applied++; }
+  }
+  renderOutliner(); renderProps();
+  if (applied) { markSceneDirty(); refreshPhotoFrustum(); }   // 真的改了才算未保存
+  return applied;
+}
+
+function chatEditorHeaders(json) {
+  const h = editorAuthHeaders();
+  if (json) h['Content-Type'] = 'application/json';
+  return h;
+}
+
+async function sendChat() {
+  const text = chatInput.value.trim();
+  if (!text && !pendingImgs.length) return;
+  if (!EMBED_ID) { statusEl.textContent = '缺少 location_id，无法使用对话改建模'; return; }
+  if (chatBusyRid) { statusEl.textContent = '上一条对话请求还在处理中，请稍候…'; return; }
+  chatInput.value = '';
+  const m = { id: null, text,
+    imgs: pendingImgs.map(p => p.data), status: 'pending', reply: '', shot: null };
+  chatMsgs.push(m);
+  const sent = pendingImgs; pendingImgs = []; renderChatThumbs();
+  dockEl.classList.add('open'); renderChat();
+  // 空场景序列化不出家具 → spec=null，后端自动转新建模式（按描述生成）
+  const spec = serializeSceneToSpec();
+  lastSentSpec = spec;
+  try {
+    const r = await fetch('/api/locations/' + encodeURIComponent(EMBED_ID) + '/editor-chat',
+      { method: 'POST', headers: chatEditorHeaders(true),
+        body: JSON.stringify({ text, images: sent, spec }) });
+    const d = await r.json().catch(() => null);
+    if (!r.ok || !d || d.code !== 0) {
+      throw new Error((d && (d.message || d.error)) || ('HTTP ' + r.status));
+    }
+    m.id = d.data.id;
+    m.status = d.data.status || 'pending';
+    chatBusyRid = m.id;
+    startChatPolling();
+  } catch (e) {
+    m.status = 'failed'; m.reply = String((e && e.message) || e);
+  }
+  renderChat();
+}
+
+function startChatPolling() {
+  if (chatPollTimer) return;
+  chatPollTimer = setInterval(pollChat, 2000);
+}
+
+async function pollChat() {
+  if (!chatBusyRid) {
+    clearInterval(chatPollTimer); chatPollTimer = null;
+    return;
+  }
+  let d = null;
+  try {
+    const r = await fetch('/api/locations/' + encodeURIComponent(EMBED_ID)
+        + '/editor-chat/' + encodeURIComponent(chatBusyRid),
+      { headers: chatEditorHeaders(false) });
+    const j = await r.json().catch(() => null);
+    if (r.ok && j && j.code === 0) d = j.data;
+  } catch (e) { /* 网络瞬时错误：下一轮再试 */ }
+  if (!d) return;
+  const m = chatMsgs.find(x => x.id === chatBusyRid);
+  if (!m) { chatBusyRid = null; return; }
+  // 注意必须是 let：done 分支末尾要把它强制置 true（强制重绘气泡），
+  // 写成 const 会在收尾时抛 "Assignment to constant variable"——改动已应用、
+  // 截图已回传，但气泡永远停在「处理中」、回复与结果图不渲染。
+  let changed = m.status !== d.status || m.reply !== (d.reply || '');
+  m.status = d.status || 'pending';
+  m.reply = d.reply || '';
+  if (d.status === 'done') {
+    chatBusyRid = null;   // 收尾（应用改动+截图）不再占串行位
+    if (d.spec) {
+      try {
+        let n;
+        if (lastSentSpec && (lastSentSpec.objects || []).length) {
+          // modify：把改动应用到现有场景节点，精细部件原样保留
+          n = applyModifySpec(lastSentSpec, d.spec);
+          statusEl.textContent = (n ? '✅ 对话改建模完成（应用 ' + n + ' 处改动，场景细节保留）。'
+            : '✅ 场景已与要求一致（无需改动）。')
+            + '确认满意后点「💾 保存场景」落库。';
+        } else {
+          // 新建模式（空场景/无 spec）：整屋重建
+          n = buildSceneFromSpec(d.spec);
+          statusEl.textContent = '✅ 对话改建模完成（' + n + ' 件物件）。'
+            + '确认满意后点「💾 保存场景」落库。';
+        }
+        const shot = viewportShotDataURL();
+        m.shot = shot;
+        fetch('/api/locations/' + encodeURIComponent(EMBED_ID)
+            + '/editor-chat/' + encodeURIComponent(m.id) + '/shot',
+          { method: 'POST', headers: chatEditorHeaders(true),
+            body: JSON.stringify({ data: shot }) }).catch(() => { /* 回传失败不影响展示 */ });
+      } catch (e) {
+        try { buildSceneFromSpec(d.spec); } catch (_) { /* 兜底也失败：保留原场景 */ }
+        m.reply += '（应用改动失败，已回退整屋重建: ' + String((e && e.message) || e) + '）';
+      }
+    }
+    lastSentSpec = null;
+    changed = true;
+  } else if (d.status === 'failed') {
+    chatBusyRid = null;
+  }
+  if (changed) renderChat();
+}
+
+function renderChatThumbs() {
+  dockEl.classList.toggle('hasImg', pendingImgs.length > 0);
+  const box = document.getElementById('chatThumbs');
+  box.textContent = '';
+  pendingImgs.forEach((p, i) => {
+    const d = document.createElement('div'); d.className = 'thumb';
+    const im = document.createElement('img'); im.src = p.data; im.title = p.name;
+    const x = document.createElement('div'); x.className = 'x'; x.textContent = '×';
+    x.onclick = () => { pendingImgs.splice(i, 1); renderChatThumbs(); };
+    d.append(im, x); box.appendChild(d);
+  });
+}
+
+function renderChat() {
+  chatLog.textContent = '';
+  for (const m of chatMsgs) {
+    const d = document.createElement('div'); d.className = 'chatMsg';
+    const who = document.createElement('span'); who.className = 'who';
+    who.textContent = '[对话]';
+    d.appendChild(who);
+    if (m.text) d.appendChild(document.createTextNode(m.text));
+    for (const src of m.imgs) {
+      const im = document.createElement('img'); im.src = src; d.appendChild(im);
+    }
+    const st = document.createElement('span');
+    st.className = 'st' + stOf(m.status)[1];
+    st.textContent = ' ' + stOf(m.status)[0];
+    // 失败详情不进对话框正文（完整内容在服务端 error_log.txt），悬停角标可见简述
+    if (m.status === 'failed') st.title = (m.reply || '').slice(0, 160);
+    d.appendChild(st);
+    if (m.reply && m.status !== 'failed') {
+      const rp = document.createElement('div');
+      rp.className = 'rp'; rp.textContent = '↳ ' + m.reply; d.appendChild(rp);
+    }
+    // 建模结果图（重建后视口截图）直接显示在对话里
+    if (m.shot) {
+      const im = document.createElement('img'); im.className = 'shot';
+      im.src = m.shot; d.appendChild(im);
+    }
+    chatLog.appendChild(d);
+  }
+  chatLog.scrollTop = chatLog.scrollHeight;
+}
+
+function setupChatDock() {
+  if (!EMBED_ID || EMBED_READONLY) return;   // 只读查看/调试模式不显示对话坞
+  dockEl.hidden = false;
+  // 拖动观察模型时对话框淡出且不拦截鼠标，松开后恢复
+  orbit.addEventListener('start', () => dockEl.classList.add('dragging'));
+  orbit.addEventListener('end', () => dockEl.classList.remove('dragging'));
+  document.getElementById('chatToggle').onclick = () => {
+    dockEl.classList.toggle('open');
+    if (dockEl.classList.contains('open')) renderChat();
+  };
+  document.getElementById('chatAttach').onclick = () => chatFile.click();
+  chatFile.onchange = () => {
+    for (const f of chatFile.files) {
+      if (pendingImgs.length >= 4) break;
+      const rd = new FileReader();
+      rd.onload = () => { pendingImgs.push({ name: f.name, data: rd.result }); renderChatThumbs(); };
+      rd.readAsDataURL(f);
+    }
+    chatFile.value = '';
+  };
+  document.getElementById('chatSend').onclick = sendChat;
+  chatInput.addEventListener('keydown', e => { if (e.key === 'Enter') sendChat(); });
+}
+
+function setMode(mode, btnId) {
+  gizmo.setMode(mode);
+  syncModeButtons();
+  refreshRotateHandle();
+  if (mode === 'rotate') {   // 无反馈=用户以为坏了：进旋转模式必给状态提示
+    statusEl.textContent = selected
+      ? '旋转模式：点按球面方向箭头（−90/+90/−15/+15）旋转 ' + selected.name
+      : '旋转模式：先点选物件，再点球面方向箭头旋转';
+  }
+}
+
+// 工具栏 + 左栏模式按钮高亮同步（mToggle 是切换键不高亮）
+function syncModeButtons() {
+  const on = { translate: ['mMove', 'lmMove'], rotate: ['mRot', 'lmRot'], scale: ['mScl'] }[gizmo.mode] || [];
+  for (const id of ['mMove', 'mRot', 'mScl', 'lmMove', 'lmRot']) {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('on', on.includes(id));
+  }
+}
+
+// 旋转模式用带四方向箭头手柄的球壳替代 TransformControls 圆环；
+// 其余模式恢复常规 gizmo。选择/模式/摄像机模式变化后都要调。
+function refreshRotateHandle() {
+  if (camView) { gizmo.detach(); rotSphere.visible = false; return; }
+  if (selected && gizmo.mode === 'rotate') {
+    gizmo.detach();
+    rotSphere.visible = true;
+    updateRotSphere();
+  } else if (selected) {
+    rotSphere.visible = false;
+    gizmo.attach(selected);
+  } else {
+    rotSphere.visible = false;
+    gizmo.detach();
+  }
+}
+
+// 球面位置/尺寸跟随选中物件的包围盒（中心+外接球半径×1.15）
+function updateRotSphere() {
+  if (!rotSphere.visible || !selected) return;
+  const box = new THREE.Box3().setFromObject(selected);
+  if (box.isEmpty()) return;
+  const r = box.getBoundingSphere(new THREE.Sphere()).radius;
+  rotSphere.position.copy(box.getCenter(new THREE.Vector3()));
+  rotSphere.scale.setScalar(Math.max(r * 1.15, 0.15));
+}
+
+// 四方向步进旋转（球面弧箭头手柄与左栏快速按钮共用）：
+// 绕竖直轴 Y 步进 −90/+90/−15/+15 度
+function rotateSelDir(deg) {
+  if (!selected) { statusEl.textContent = '先选中物件再旋转'; return false; }
+  selected.rotation.y += THREE.MathUtils.degToRad(deg);
+  updateRotSphere(); updateBox(); syncTransformUI();
+  statusEl.textContent = '已旋转 ' + (deg > 0 ? '+' : '') + deg + '°: ' + selected.name;
+  markSceneDirty();
+  return true;
+}
+
+// 测试缝：无头浏览器自动化验证拼装/布光用（不含鉴权与保存路径）
+window.__editorDebug = {
+  buildSceneFromSpec, fitLightsToRoom, fitLightsToScene, loadGlbUrl,
+  serializeSceneToSpec, furnitureNode, listFurnitureNodes, select,
+  flattenGltfScene, isWrapperName,
+  get anchorState() { return anchorState; },
+  get sceneDirty() { return sceneDirty; },
+  get photoAspect() { return photoAspect; },
+  get photoFrustumRoot() { return photoFrustumRoot; },
+  setPhotoAspect, refreshPhotoFrustum,
+  applyModifySpec,
+  rotateSelDir, exportGLBBlob,
+  get rotSphere() { return rotSphere; },
+  get rotHandles() { return rotHandles; },
+  get gizmo() { return gizmo; },
+  get gizmoMode() { return gizmo.mode; },
+  get camera() { return camera; },
+  get canvas() { return renderer.domElement; },
+  get keyLight() { return keyLight; },
+  get warmLight() { return warmLight; },
+  get modelRoot() { return modelRoot; },
+  get anchorRoot() { return anchorRoot; }
+};
+
+// 所有 const/let/function 声明求值完毕后再启动，避免 TDZ
+init();
+})();
+</script>
+</body>
+</html>
