@@ -7791,7 +7791,7 @@ async def get_video_workflow_list(
         logger.error(traceback.format_exc())
         return JSONResponse(
             status_code=500,
-            content={"code": -1, "message": f"获取工作流列表失败: {str(e)}"}
+            content={"code": -1, "message": f"获取画布列表失败: {str(e)}"}
         )
 
 
@@ -7812,14 +7812,14 @@ async def get_video_workflow(
         if not workflow:
             return JSONResponse(
                 status_code=404,
-                content={"code": -1, "message": "工作流不存在"}
+                content={"code": -1, "message": "画布不存在"}
             )
 
         # 独立空间：创建者或管理员可查看。共享空间所有人可访问。
         if await _workflow_view_forbidden(workflow, user_id):
             return JSONResponse(
                 status_code=403,
-                content={"code": -1, "message": "无权限访问该工作流"}
+                content={"code": -1, "message": "无权限访问该画布"}
             )
         
         data = workflow.to_dict()
@@ -7836,7 +7836,7 @@ async def get_video_workflow(
         logger.error(traceback.format_exc())
         return JSONResponse(
             status_code=500,
-            content={"code": -1, "message": f"获取工作流详情失败: {str(e)}"}
+            content={"code": -1, "message": f"获取画布详情失败: {str(e)}"}
         )
 
 
@@ -7860,14 +7860,14 @@ async def poll_workflow_node_status(
         if not workflow:
             return JSONResponse(
                 status_code=404,
-                content={"code": -1, "message": "工作流不存在"}
+                content={"code": -1, "message": "画布不存在"}
             )
         
         # 独立空间：创建者或管理员可查看。共享空间所有人可访问。
         if await _workflow_view_forbidden(workflow, user_id):
             return JSONResponse(
                 status_code=403,
-                content={"code": -1, "message": "无权限访问该工作流"}
+                content={"code": -1, "message": "无权限访问该画布"}
             )
         
         # 解析 workflow_data
@@ -9469,7 +9469,21 @@ async def parse_script(
                 body.get('enable_character_variant'),
                 ScriptSplitConstants.ENABLE_CHARACTER_VARIANT_DEFAULT,
             ),
+            # 「生成 3D 导演台」：效果模式下为每镜生成 three_scene_code（画布导演台
+            # 节点的数据源）。2026-12-19 修复：这份手写字段清单此前漏了它——前端
+            # 勾选后被静默丢弃，按服务端默认关闭处理，画布拆分从不产出 3D 空间
+            # （分镜帧既没有「创建导演台」按钮，也不会自动跟随创建）。
+            "enable_director_stage": _json_bool(
+                body.get('enable_director_stage'),
+                ScriptSplitConstants.ENABLE_DIRECTOR_STAGE_DEFAULT,
+            ),
         }
+        # 画布画幅：3D 空间代码的景别取景守卫与竖屏同框提示按它换算（故事板链路
+        # generate-from-script 同样注入，缺省时引擎按竖屏保守口径）。前端仅在开启
+        # 3D 导演台时携带；缺省不写该键，未开 3D 的请求幂等键保持不变。
+        workflow_ratio = str(body.get('workflow_ratio') or '').strip()
+        if workflow_ratio:
+            request_config["workflow_ratio"] = workflow_ratio
         task_id, is_new = await create_split_task(
             user_id=user_id,
             source_type=ScriptSplitConstants.SOURCE_TYPE_VIDEO_WORKFLOW,
@@ -9678,7 +9692,7 @@ async def create_video_workflow(
         logger.error(traceback.format_exc())
         return JSONResponse(
             status_code=500,
-            content={"code": -1, "message": f"创建工作流失败: {str(e)}"}
+            content={"code": -1, "message": f"创建画布失败: {str(e)}"}
         )
 
 
@@ -9698,7 +9712,7 @@ def _normalize_client_write_id(raw):
 def _cas_conflict_payload(current_hash, last_write_id):
     return {
         "code": 409,
-        "message": "工作流内容已被其他会话修改，本次保存被拒绝",
+        "message": "画布内容已被其他会话修改，本次保存被拒绝",
         "data": {
             "content_hash": current_hash,
             "last_write_id": last_write_id,
@@ -9725,14 +9739,14 @@ async def update_video_workflow(
         if not workflow:
             return JSONResponse(
                 status_code=404,
-                content={"code": -1, "message": "工作流不存在"}
+                content={"code": -1, "message": "画布不存在"}
             )
 
         # 独立空间模式才检查权限，共享空间所有人可修改
         if Edition.is_space_isolated() and getattr(workflow, 'user_id', None) != user_id:
             return JSONResponse(
                 status_code=403,
-                content={"code": -1, "message": "无权限修改该工作流"}
+                content={"code": -1, "message": "无权限修改该画布"}
             )
         
         # 构建更新字段
@@ -9895,7 +9909,7 @@ async def update_video_workflow(
         logger.error(traceback.format_exc())
         return JSONResponse(
             status_code=500,
-            content={"code": -1, "message": f"更新工作流失败: {str(e)}"}
+            content={"code": -1, "message": f"更新画布失败: {str(e)}"}
         )
 
 
@@ -9917,13 +9931,13 @@ async def delete_video_workflow(
         if not workflow:
             return JSONResponse(
                 status_code=404,
-                content={"code": -1, "message": "工作流不存在"}
+                content={"code": -1, "message": "画布不存在"}
             )
 
         if getattr(workflow, 'user_id', None) != user_id:
             return JSONResponse(
                 status_code=403,
-                content={"code": -1, "message": "无权限删除该工作流"}
+                content={"code": -1, "message": "无权限删除该画布"}
             )
         
         VideoWorkflowModel.delete(workflow_id)
@@ -9937,7 +9951,7 @@ async def delete_video_workflow(
         logger.error(traceback.format_exc())
         return JSONResponse(
             status_code=500,
-            content={"code": -1, "message": f"删除工作流失败: {str(e)}"}
+            content={"code": -1, "message": f"删除画布失败: {str(e)}"}
         )
 
 
@@ -13966,7 +13980,7 @@ class ExportTimelineDraftRequest(BaseModel):
     video_clips: List[dict] = []
     audio_clips: List[dict] = []
     pillars: List[dict] = []
-    workflow_name: Optional[str] = "未命名工作流"
+    workflow_name: Optional[str] = "未命名画布"
     request_origin: Optional[str] = None
     ratio: Optional[str] = None  # 画布比例，如 9:16 / 16:9
     # 兼容旧版本
@@ -14496,7 +14510,7 @@ async def export_timeline_draft(
 class ExportTimelineAssetsRequest(BaseModel):
     video_clips: List[dict] = []
     audio_clips: List[dict] = []
-    workflow_name: Optional[str] = "未命名工作流"
+    workflow_name: Optional[str] = "未命名画布"
     request_origin: Optional[str] = None
 
 
@@ -14541,7 +14555,7 @@ async def export_timeline_assets(
             )
 
         safe_workflow_name = "".join(
-            c for c in (payload.workflow_name or '未命名工作流')
+            c for c in (payload.workflow_name or '未命名画布')
             if c.isalnum() or c in (' ', '-', '_')
         ).strip()
         safe_workflow_name = safe_workflow_name.replace(' ', '_') or 'workflow'
@@ -14711,7 +14725,7 @@ class ExportTimelineVideoRequest(BaseModel):
     video_clips: List[dict] = []
     audio_clips: List[dict] = []
     ratio: Optional[str] = None  # 画布比例，如 9:16 / 16:9
-    workflow_name: Optional[str] = "未命名工作流"
+    workflow_name: Optional[str] = "未命名画布"
     request_origin: Optional[str] = None
 
 

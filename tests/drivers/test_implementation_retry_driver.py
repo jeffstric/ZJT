@@ -61,3 +61,24 @@ def test_ai_tool_update_failure_does_not_queue_task():
 
     assert result['success'] is False
     update_task.assert_not_called()
+
+
+def test_retry_handoff_resets_submit_retry_count_for_new_implementation():
+    """切到新实现方即新一轮提交：清零提交阶段「请求未送达」失败计数。
+
+    不清零的话，新实现方第一次建连失败就会超过 task_queue.submit_retry_count 被判死，
+    等于备用实现方一次机会都没有。
+    """
+    step = _step({'target_implementation': 'impl_b', 'attempt_number': 2})
+    ai_tool = MagicMock(id=10, implementation=1)
+
+    with patch.object(module, 'get_implementation_id', return_value=2), \
+            patch.object(module.AIToolsModel, 'transition_status', return_value=1), \
+            patch.object(module.TasksModel, 'update_by_task_id') as update_task, \
+            patch.object(module, 'ImplementationAttemptModel', create=True):
+        result = asyncio.run(module.ImplementationRetryPipelineDriver().execute(step, ai_tool))
+
+    assert result['success'] is True
+    update_task.assert_called_once_with(
+        10, status=module.TASK_STATUS_QUEUED, submit_retry_count=0,
+    )

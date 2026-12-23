@@ -251,6 +251,9 @@ autodl_pro:
 yijiantong:
   api_key: ""
   base_url: ""
+  # H3 参考生「去油腻 LoRA」强度（0 = 关闭；建议 0.6，1.0 质感最强但脸型略收窄、镜头偏特写）
+  # LoRA 节点与触发词由网关拼接，需网关支持契约字段 realism_lora_strength；仅参考生能力生效
+  realism_lora_strength: 0.6
 
 # 优云智算（Compshare，UCloud 旗下 GPU 云）自托管 ComfyUI（H3 四工作流，固定实例按需开关机，空闲自动关机停费）
 # 凭据获取：登录 console.compshare.cn 控制台 → 账户中心 → API 密钥，创建 AccessKey ID/Secret（非裸 token）
@@ -366,6 +369,9 @@ llm:
   glmcn:
     api_key: ""  # 智谱 BigModel API Key（国内站 open.bigmodel.cn）
     base_url: "https://open.bigmodel.cn/api/paas/v4"
+  china_mobile:
+    api_key: ""  # 中国移动一站式模型服务平台（MoMA） API Key
+    base_url: "https://vip.moma.cmecloud.cn/v1"  # DeepSeek-V4.1-Flash-1017 专属调用地址；其他模型为 https://zhenze-huhehaote.cmecloud.cn/v1
 
 # Wan3.0 视频模型（阿里云百炼 DashScope，API Key 复用上面的 llm.qwen.api_key）
 wan3:

@@ -162,6 +162,9 @@ autodl_pro:
 yijiantong:
   api_key: ""
   base_url: ""
+  # H3 参考生「去油腻 LoRA」强度（0 = 关闭；建议 0.6，1.0 质感最强但脸型略收窄、镜头偏特写）
+  # LoRA 节点与触发词由网关拼接，需网关支持契约字段 realism_lora_strength；仅参考生能力生效
+  realism_lora_strength: 0.6
 
 # 优云智算（Compshare，UCloud 旗下 GPU 云）自托管 ComfyUI（H3 四工作流，固定实例按需开关机，空闲自动关机停费）
 # 凭据获取：控制台「账户中心 → API 密钥」创建 AccessKey ID/Secret（非裸 token；平台 api.compshare.cn）
@@ -285,6 +288,9 @@ llm:
   glmcn:
     api_key: ""  # 智谱 BigModel API Key（国内站 open.bigmodel.cn）
     base_url: "https://open.bigmodel.cn/api/paas/v4"
+  china_mobile:
+    api_key: ""  # 中国移动一站式模型服务平台（MoMA） API Key
+    base_url: "https://vip.moma.cmecloud.cn/v1"  # DeepSeek-V4.1-Flash-1017 专属调用地址；其他模型为 https://zhenze-huhehaote.cmecloud.cn/v1
 
 # Wan3.0 视频模型（阿里云百炼 DashScope，API Key 复用上面的 llm.qwen.api_key）
 wan3:
@@ -296,7 +302,7 @@ tts:
   upload_url: "http://47.98.190.124/result_audio/"
   # 自托管 VoxCPM2：角色参考音频生成（文字音色设计），见 docs/audio/voxcpm2_reference_audio_migration_handoff.md
   voxcpm_api_url: "http://47.98.190.124:6010"  # 内网可达时改为 http://192.168.10.101:6010（免鉴权）
-  voxcpm_api_key: ""  # 留空用内置默认 Key（迁移 no_182 会种入 system_config）；更换 Key 时在管理后台覆盖
+  voxcpm_api_key: ""  # 留空用内置默认 Key（迁移 no_183 会种入 system_config）；更换 Key 时在管理后台覆盖
   reference_audio_provider: "voxcpm"  # 参考音频生成通道：voxcpm（自托管 VoxCPM2，缺省）/ runninghub（RunningHub 音频应用，应急回退）
 
 # SenseVoice ASR（句级字幕用），公网地址开箱即用；自建服务可覆盖 api_url

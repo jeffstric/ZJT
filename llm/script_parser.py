@@ -16,6 +16,7 @@ from config.three_scene_constants import (
     ThreeSceneEntranceConstants,
 )
 from config.constant import (
+    ScriptDurationRateConstants,
     ScriptParserConstants,
     ScriptSplitConstants,
     SpatialPromptConstants,
@@ -663,9 +664,7 @@ def _build_three_code_diag_meta(
     ]
     # 3D 条款在 user prompt 里偏后（注册表/尾部摘要/剧本内容都排在它后面），
     # 记下条款起点到结尾的距离，用于判断条款是否被后置内容稀释。
-    three_block_start = user_prompt.find(
-        _spatial_prompt_asset("THREE_SCENE_CODE_REQUIREMENTS")[:40]
-    )
+    three_block_start = user_prompt.find(three_code_block[:40]) if three_code_block else -1
     # 各计数对类型做保护：摘要日志不因某个字段形态异常而整条丢失
     tail = ctx.get("previous_tail_summary")
     return {
@@ -1191,6 +1190,9 @@ _DIALOGUE_HEADER_KEYWORD_RE = re.compile(
 _DIALOGUE_QUOTED_RE = re.compile(r"[“\"「『]([^”\"」』]*)[”\"」』]")
 # 整行被括号包裹的视为舞台提示/动作说明，不计入台词
 _DIALOGUE_PAREN_WRAPPED_RE = re.compile(r"^[（(].*[）)]$")
+# 动作/舞台提示行首标记（△/▲/※/＊/*），常量收敛到 config/constant.py。
+# 这类行是画面描写而非口播：无冒号无引号时整行不计入台词。
+_DIALOGUE_STAGE_DIRECTION_MARKERS = ScriptDurationRateConstants.STAGE_DIRECTION_MARKERS
 
 
 def extract_script_dialogue_text(text: str) -> str:
@@ -1200,6 +1202,9 @@ def extract_script_dialogue_text(text: str) -> str:
     跳过整行被（）/() 包裹的行；跳过头部关键词 + 冒号的元信息行；
     「角色：台词」行只数第一个冒号后的正文；无冒号非括号行只数成对引号
     （“”、"…"、「」、『』）内的文字，该行无引号则整行计入。
+    以动作标记（△/▲/※/＊/*）开头的行按画面描写处理：行内成对引号台词与
+    首个冒号后的正文（内心独白等）照常计入，其余不计入（2026-12-19 故事板
+    178 预算虚高事故，见 ScriptDurationRateConstants.STAGE_DIRECTION_MARKERS）。
     整篇零匹配时返回空串，由调用方决定回退口径。
     """
     parts: List[str] = []
@@ -1213,6 +1218,7 @@ def extract_script_dialogue_text(text: str) -> str:
             continue
         if _DIALOGUE_HEADER_KEYWORD_RE.match(line):
             continue
+        is_stage_direction = line[0] in _DIALOGUE_STAGE_DIRECTION_MARKERS
         colon_positions = [
             pos for pos in (line.find(":"), line.find("：")) if pos >= 0
         ]
@@ -1222,7 +1228,10 @@ def extract_script_dialogue_text(text: str) -> str:
                 parts.append(body)
             continue
         quoted = [q for q in _DIALOGUE_QUOTED_RE.findall(line) if q.strip()]
-        parts.extend(quoted if quoted else [line])
+        if quoted:
+            parts.extend(quoted)
+        elif not is_stage_direction:
+            parts.append(line)
     return "\n".join(parts)
 
 
@@ -2513,7 +2522,9 @@ async def parse_script_to_shots(
                     previous_three_code = str(
                         segment_context.get("previous_three_scene_code") or ""
                     ).strip()
-                    three_code_block = _spatial_prompt_asset("THREE_SCENE_CODE_REQUIREMENTS")
+                    # 拆分口径条款（由 3D 生成任务真源派生，2026-12-22）：直接注入
+                    # 「3D 生成任务产物约定」会让模型判定该字段不属于本次输出而整段不写。
+                    three_code_block = _spatial_prompt_asset("SPLIT_THREE_SCENE_CODE_REQUIREMENTS")
                     # 竖屏同框硬约束：画幅已知且为竖屏才注入（横屏 / 未知零开销，
                     # 静态条款不变）。数值与取景守卫同源——2026-11-25 真机故事板18
                     # 分镜4/5：拆分模型把两人摆成一近一远（纵深差 4.3 米），9:16
@@ -2643,12 +2654,16 @@ async def parse_script_to_shots(
         # 空间提示词模式（SPATIAL_PROMPT_ENABLED）：JSON 输出示例切换到
         # 新口径——每镜补 spatial_prompt 字段、spatial_layout 精简掉位置类
         # 字段、描述字段说明切纯叙事（两种模式都应用，D1）。
-        # 旧路径（开关关闭）：效果模式且开 3D 才做描述口径替换，示例其余部分
-        # 逐字节不变（three_scene_code 示例注入已随拆分侧 3D 契约移除）。
+        # 旧路径（开关关闭）：效果模式且开 3D 时给示例补 three_scene_code 字段
+        # （2026-12-22 恢复注入：示例里没有该字段时，模型照「必须严格按照」的
+        # 示例输出就会整段/整镜省略），并做描述口径替换。
         if _spatial_prompt_mode():
             json_format_example = _spatial_prompt_asset("apply_spatial_prompt_example")(json_format_example)
             json_format_example = _spatial_prompt_asset("apply_three_code_desc_style_example")(json_format_example)
         elif _three_code_requested(segment_context):
+            inject_three_code_example = _spatial_prompt_asset("inject_three_code_example")
+            if inject_three_code_example:
+                json_format_example = inject_three_code_example(json_format_example)
             json_format_example = _spatial_prompt_asset("apply_three_code_desc_style_example")(json_format_example)
 
         # 总分镜时长预算块（总分镜时长控制开启时注入，见
@@ -2940,8 +2955,9 @@ JSON格式示例：
         llm_client = get_llm_client(model, vendor_id=vendor_id)
 
         # 输出上限（开思考的模型推理内容也计入，见 llm/openai_base_client）：
-        # 调用参数与下方解析总结同源。
-        llm_max_tokens = 65536
+        # 调用参数与下方解析总结同源。统一走 ScriptSplitConstants.SEGMENT_MAX_OUTPUT_TOKENS
+        # （2026-12-20 起为 131072，避免与本段曾硬编码的 65536 漂移）。
+        llm_max_tokens = ScriptSplitConstants.SEGMENT_MAX_OUTPUT_TOKENS
 
         # 使用 asyncio.to_thread 包装同步调用
         response = await asyncio.to_thread(

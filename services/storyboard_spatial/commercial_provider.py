@@ -91,6 +91,8 @@ _COMMERCIAL_EXPORTS = {
     "build_incremental_spatial_prompt": ("split_prompts", "_build_incremental_spatial_prompt"),
     "apply_spatial_prompt_example": ("split_prompts", "apply_spatial_prompt_example"),
     "apply_three_code_desc_style_example": ("split_prompts", "_apply_three_code_desc_style_example"),
+    "SPLIT_THREE_SCENE_CODE_REQUIREMENTS": ("split_prompts", "SPLIT_THREE_SCENE_CODE_REQUIREMENTS"),
+    "inject_three_code_example": ("split_prompts", "_inject_three_code_example"),
     # --- 空间生成链（location_world_generate / shot_three_scene_generate / photo_camera_solver） ---
     "generate_location_world": ("location_world_generate", "generate_location_world"),
     "persist_generated_world": ("location_world_generate", "persist_generated_world"),

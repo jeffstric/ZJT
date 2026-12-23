@@ -647,7 +647,8 @@ AGENT_LLM_IMAGE_TOKEN_ESTIMATE = 2048
 # 而 RunningHub TTS 实际耗时 44 秒，音频在 agent 退出 30 秒后才完成，
 # generate_digital_human 从未提交。修复：工具内置有界等待拉长单次轮询间隔，
 # 同时 _check_progress 豁免"纯状态轮询"轮次，双保险防误杀。）
-# check_*_status 工具在任务仍为 queued/processing 时，服务端同步等待终态的最长时间（秒）。
+# check_*_status / get_task_status 工具在任务仍为进行中状态（见下方
+# AGENT_TASK_IN_PROGRESS_STATUSES）时，服务端同步等待终态的最长时间（秒）。
 # agent 循环跑在 task_manager 的 daemon 线程，同步 sleep 不阻塞事件循环。
 # 60s：图片生成通常 30-120s，排队场景更久；20s 时单次调用几乎永远等不到终态，
 # LLM 只能高频重查、很快失去耐心转 ask_user 打断创作（真机 2026-11-30 缺陷：
@@ -659,6 +660,9 @@ AGENT_CHECK_TOOL_POLL_INTERVAL_SECONDS = 5
 # 纯状态轮询轮次的独立豁免上限：轮询类工具 + 结果仍在进行中时不计入
 # consecutive_no_progress，改计连续轮询轮数，达到本值才判死循环。
 # 须小于相关专家的 max_iterations（数字人专家为 20）。
+# 轮数上限隐含"每轮≈一次工具等待"的前提，故轮询工具必须内置有界等待：
+# get_task_status 在 2026-12-21 前漏掉等待，15 轮≈14 秒即误判卡住（单图需 70-120 秒），
+# 现已接入 mcp_tool._wait_for_terminal_task_status。
 AGENT_STATUS_POLL_MAX_ROUNDS = 15
 # "仍在进行中"的任务状态词汇表（expert_agent._is_status_poll_round 与
 # mcp_tool._is_in_progress_status 共用）。状态文件实际写入的中间态还包括
@@ -1933,6 +1937,13 @@ YIJIANTONG_CHAR_REPLACE_PROMPT_MAX_CHARS = 2048  # 人物替换提示词长度�
 YIJIANTONG_CHAR_REPLACE_RESOLUTION_EXTRA_KEY = 'char_replace_resolution'
 YIJIANTONG_CHAR_REPLACE_RESOLUTION_VALUES = ('768p竖', '768p横')
 YIJIANTONG_CHAR_REPLACE_RESOLUTION_DEFAULT = '768p竖'
+# 参考生「真人质感（去油腻）」LoRA（fal/MiniMax-H3-Realism-People-LoRA）：强度走动态配置
+# yijiantong.realism_lora_strength（0 / 非法 = 关闭；建议 0.6，1.0 质感最强但脸型略收窄、镜头偏特写）。
+# LoraLoaderModelOnly 节点与触发词（r34l1sm）由网关拼接，我方只在契约支持的 capability 下透传强度；
+# 不传 = 不启用（旧网关不认该字段会 400，所以发布顺序必须是网关先升级）。
+YIJIANTONG_REALISM_LORA_FIELD = 'realism_lora_strength'          # 契约字段名
+YIJIANTONG_REALISM_LORA_CAPABILITIES = ('reference_to_video',)   # 契约仅参考生支持（其它能力带该字段网关返 400）
+YIJIANTONG_REALISM_LORA_STRENGTH_MAX = 1.0                       # 强度上限（超出钳制并告警）
 
 # ==================== 优云智算（Compshare）自托管 ComfyUI（H3 四工作流） ====================
 # 实例生命周期常量（CompshareInstanceManager 使用）。优云智算是 UCloud 旗下 GPU 云
@@ -2201,6 +2212,20 @@ REFUND_COMPENSATION_RECONCILIATION_LOOKBACK_DAYS = 90
 # RUNNING 轮询与失败重试共用：上游任务完成到被调度器发现之间的空窗最坏 = 此封顶值
 # （360s 时代实测成片跑完后最久 195s+ 才被发现，分镜长时间停在「生成中」）。
 VIDEO_TASK_RETRY_DELAY_MAX_SECONDS = 96
+
+
+# ===== 提交阶段「请求未送达」失败的快速判失败上限 =====
+# 提交时连供应商都没连上（DNS 解析失败 / 连接被拒 / 连接超时）：HTTP 请求还没写出，
+# 上游不可能受理，结果确定。此类失败在 tasks.submit_retry_count 单独计数，连续达到
+# 该上限即按明确失败收口（企业版可切换实现方），不再占用 try_count——那是 RUNNING
+# 轮询与失败重试共用的调度轮次预算（max_retry_count=30 轮、退避封顶 96s ≈ 41 分钟），
+# 是给「已提交、等结果」用的。
+# 2026-12-20 生产 DNS 故障：单次提交 0.13s 即失败，79 个任务却各空等 43 分钟才判失败。
+TASK_SUBMIT_RETRY_COUNT_DEFAULT = 3
+# 支持管理后台热更新（system_config: task_queue.submit_retry_count），此为合法区间钳制边界。
+# 上限与 max_retry_count 默认值对齐：提交失败次数没有理由超过调度轮次预算。
+TASK_SUBMIT_RETRY_COUNT_MIN = 1
+TASK_SUBMIT_RETRY_COUNT_MAX = 30
 
 
 # ===== 智能体 CLI 直接生图接口（POST /api/agent-auth/generate-image）=====
@@ -2622,6 +2647,14 @@ class ScriptDurationRateConstants:
     DIALOGUE_SHARE = 0.6
     # 生成端允许超出台词字数预算的比例（超过即要求 story-writer 删减）
     DIALOGUE_BUDGET_TOLERANCE = 0.2
+    # 动作/舞台提示行首标记：这类行是画面描写而非口播，启发式台词过滤时
+    # 只保留行内成对引号台词与「首个冒号后的正文」（内心独白等），其余不计入台词。
+    # 背景：2026-12-19 故事板 178 事故——14 行「△…」动作描写（374 字符）被整行
+    # 计入台词，段时长预算虚高到 218.1 秒（落库阶段逐镜台词锚定的实际目标仅
+    # 106.5 秒），提示词据此要求 36~72 个镜头，单段输出连续 3 次顶满 65536
+    # token 被截断 → JSON 解析失败 → 段达到重试上限 3 进入 paused。
+    # 修改必须同步：web/js/storyboard/render.js、web/js/script_node.js。
+    STAGE_DIRECTION_MARKERS = "△▲※＊*"
 
 
 class ScriptSplitConstants:
@@ -2738,25 +2771,33 @@ class ScriptSplitConstants:
     # 单个持久化分段允许包含的原文字符硬上限；LLM 负责主语义边界，后端仅切细超限段。
     SEGMENT_MAX_SOURCE_CHARS = 1500
     # ---- 模型输出预算 ----
-    # 控制单段模型输出的 token 上限，传给 call_api 的 max_tokens
-    SEGMENT_MAX_OUTPUT_TOKENS = 65536
+    # 控制单段模型输出的 token 上限，传给 call_api 的 max_tokens。
+    # 2026-12-20 由 65536 提升到 131072：deepseek-flash（V4.1-Flash）输出上限
+    # 384K、thinking 模式默认 64K，65536 只是默认值而非模型硬墙。2026-12-19
+    # 故事板 180 / 任务 404 事故：quality + 3D 导演台 + thinking 下 924 字符长段
+    # 连续 3 次顶满 65536（第 1 次思维链 15.4 万字符耗尽额度、正文 0 字符）被
+    # 截断 → JSON 解析失败 → segment_max_retries 暂停。超时链路同步翻倍。
+    SEGMENT_MAX_OUTPUT_TOKENS = 131072
 
     # ---- 超时（秒）----
     # 层级约束（必须满足）：
     #   LLM_HTTP / LLM_TIMEOUT < LLM_CALL < WORKER_STEP < TASK_LEASE
-    # 效果模式 + thinking 模型单段可能 5～8 分钟；过短会误杀为 segment_timeout。
+    # 2026-12-20 随输出额度 128K 整链翻倍：65536 token 实测约 3.5 分钟，
+    # 131072 token 需 ~7-8 分钟生成时间，原 480/540s 会先撞上限被误杀为
+    # segment_timeout / step_watchdog_timeout。效果模式 + thinking 模型单段
+    # 可能 8～16 分钟。
     # 单次模型调用的 transport 超时，传给底层同步 HTTP 请求
-    LLM_TIMEOUT_SECONDS = 450
+    LLM_TIMEOUT_SECONDS = 900
     # OpenAI 兼容客户端（DeepSeek/通义/Claude 等）的 HTTP 请求超时。
     # 专供 OpenAI SDK 的 client.chat.completions.create(timeout=...) 使用，
     # 防止 TCP 连接建立后等待响应体时永久挂起。
-    LLM_HTTP_TIMEOUT_SECONDS = 450
+    LLM_HTTP_TIMEOUT_SECONDS = 900
     # 单次段级 LLM coroutine 外层超时；必须大于 HTTP timeout，且小于整个 worker step
     # watchdog，为异常转换、检查点写入和租约释放预留时间。
-    LLM_CALL_TIMEOUT_SECONDS = 480
+    LLM_CALL_TIMEOUT_SECONDS = 960
     # worker 单步（规划/单段/合并/发布之一）的外层 wait_for 预算，
     # 必须 > LLM_CALL_TIMEOUT_SECONDS，确保段级调用先结束再触发外层取消
-    WORKER_STEP_TIMEOUT_SECONDS = 540
+    WORKER_STEP_TIMEOUT_SECONDS = 1080
     # ---- 单步统一预算（2026-12-04，见设计文档 §17）----
     # 单步开始即建立 loop.time() + WORKER_STEP_TIMEOUT_SECONDS 的绝对 deadline，
     # 串行与 quality 并行子任务共享；以下三个常量把 deadline 内的剩余时间
@@ -2776,7 +2817,9 @@ class ScriptSplitConstants:
     # 单步预算安全余量：异常转换、检查点写入与租约释放。
     WORKER_STEP_BUDGET_MARGIN_SECONDS = 30
     # 任务租约时长，必须 > WORKER_STEP_TIMEOUT_SECONDS
-    TASK_LEASE_SECONDS = 720
+    # （2026-12-20 随 WORKER_STEP 1080s 同步由 720 翻倍；续租周期 120s 仍满足
+    #   <= TASK_LEASE_SECONDS / 3 = 480s，无需调整）
+    TASK_LEASE_SECONDS = 1440
     # 长步骤续租周期；必须满足 0 < interval <= TASK_LEASE_SECONDS / 3。
     LEASE_RENEW_INTERVAL_SECONDS = 120
     # 单次租约数据库续期的异步等待上限，必须小于续租周期。
@@ -4410,6 +4453,7 @@ class LLMVendor:
         'MIMO': '小米 MiMo 供应商（mimo-v2.5 / mimo-v2.6 系列，Token Plan 套餐）',
         'VLLM': '本地推理供应商（vLLM 模型）',
         'GLMCN': '智谱 BigModel 国内站供应商（GLM-5.3 / GLM-5.3-Flash 模型）',
+        'CHINA_MOBILE': '中国移动一站式模型服务平台（DeepSeek-V4.1-Flash 模型）',
     }
     JIEKOU = 'jiekou'
     ALIYUN = 'aliyun'
@@ -4422,6 +4466,7 @@ class LLMVendor:
     MIMO = 'mimo'
     VLLM = 'vllm'
     GLMCN = 'glmcn'
+    CHINA_MOBILE = 'china_mobile'
 
 
 class LLMModel:
@@ -4560,6 +4605,7 @@ VENDOR_ICONS = {
     'mimo': '📱',
     'vllm': '⚡',
     'glmcn': '🤖',
+    'china_mobile': '📡',
 }
 
 # 模型前缀 -> 供应商映射（用于 LLMClientFactory 路由）

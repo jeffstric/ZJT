@@ -56,6 +56,18 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'is_sensitive': False
     },
     {
+        'key': 'task_queue.submit_retry_count',
+        'value_type': 'int',
+        'description': (
+            '提交任务时未送达供应商（DNS 解析失败/连接被拒/连接超时）的连续失败次数上限，'
+            '达到即判定失败并按失败流程处理（企业版可切换备用供应商）。'
+            '仅统计请求确定未发出的提交失败；已提交后等结果的重试不受此影响。'
+            '热更新生效（约 30 秒内）。默认 3，合法范围 1-30'
+        ),
+        'editable': True,
+        'is_sensitive': False
+    },
+    {
         'key': 'task_queue.task_expire_days',
         'value_type': 'int',
         'description': '任务过期天数，创建后超过此天数的任务将被自动失败',
@@ -952,6 +964,16 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'is_sensitive': False,
         'quick_config': False
     },
+    # 参考生「真人质感（去油腻）」LoRA 强度（契约选填字段 realism_lora_strength）：0 = 关闭，建议 0.6。
+    # 未随迁移种入 DB 行：值经 YAML 兜底直接生效；要在后台调整需先点一次「初始化配置」生成该行。
+    {
+        'key': 'yijiantong.realism_lora_strength',
+        'value_type': 'float',
+        'description': '智剧一键通 H3 参考生「去油腻 LoRA」强度（0-1：0=关闭，建议 0.6；1.0 质感最强但脸型略收窄、镜头偏特写；仅参考生能力，需网关支持该字段）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
 
     # ==================== 优云智算（Compshare）自托管 ComfyUI 配置 ====================
     # UCloud 旗下 GPU 云（api.compshare.cn）：凭据是控制台「账户中心 → API 密钥」的
@@ -1650,6 +1672,25 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'key': 'llm.glmcn.base_url',
         'value_type': 'string',
         'description': '智谱 BigModel API 基础URL（默认 https://open.bigmodel.cn/api/paas/v4）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': True
+    },
+
+    # ==================== 中国移动一站式模型服务平台配置 ====================
+    {
+        'key': 'llm.china_mobile.api_key',
+        'value_type': 'string',
+        'description': '中国移动一站式模型服务平台 API Key',
+        'editable': True,
+        'is_sensitive': True,
+        'quick_config': True,
+        'user_module_grantable': True
+    },
+    {
+        'key': 'llm.china_mobile.base_url',
+        'value_type': 'string',
+        'description': '中国移动一站式模型服务平台 API 基础URL（默认 https://vip.moma.cmecloud.cn/v1）',
         'editable': True,
         'is_sensitive': False,
         'quick_config': True

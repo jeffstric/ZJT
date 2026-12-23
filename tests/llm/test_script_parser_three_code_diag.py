@@ -26,7 +26,10 @@ _HAS_ENTERPRISE_SPATIAL = (
 )
 if _HAS_ENTERPRISE_SPATIAL:
     from services.storyboard_spatial.glb_object_anchor import build_glb_anchor_clause
-    from services.storyboard_spatial.split_prompts import THREE_SCENE_CODE_REQUIREMENTS
+    from services.storyboard_spatial.split_prompts import (
+        SPLIT_THREE_SCENE_CODE_REQUIREMENTS,
+        THREE_SCENE_CODE_REQUIREMENTS,
+    )
 
 pytestmark = pytest.mark.skipif(
     not _HAS_ENTERPRISE_SPATIAL,
@@ -181,12 +184,12 @@ def test_missing_code_writes_snapshot_and_warns(monkeypatch, tmp_path, caplog):
     assert [row["code_chars"] == 0 for row in meta["shots"]] == [True, False]
     # 提示词形态：3D 条款确实注入了，但它排在 user prompt 后段（块 ≥ 条款正文：
     # 相邻镜同侧轴线条款等附加资产按注入实况累计）
-    assert meta["prompt"]["three_code_block_chars"] >= len(THREE_SCENE_CODE_REQUIREMENTS)
-    assert meta["prompt"]["chars_from_three_block_to_end"] > len(THREE_SCENE_CODE_REQUIREMENTS)
-    # 修复后的提示词事实：system prompt 仍不含该字段；JSON 输出示例不再注入
-    # three_scene_code（2026-12-11 空间提示词改造：示例注入随拆分侧 3D 契约移除）
+    assert meta["prompt"]["three_code_block_chars"] >= len(SPLIT_THREE_SCENE_CODE_REQUIREMENTS)
+    assert meta["prompt"]["chars_from_three_block_to_end"] > len(SPLIT_THREE_SCENE_CODE_REQUIREMENTS)
+    # 提示词事实：system prompt 仍不含该字段；JSON 输出示例已恢复注入
+    # three_scene_code（2026-12-22 缺码修复，见 split_prompts._inject_three_code_example）
     assert meta["prompt"]["system_mentions_three_code"] is False
-    assert meta["prompt"]["json_example_mentions_three_code"] is False
+    assert meta["prompt"]["json_example_mentions_three_code"] is True
     assert meta["prompt"]["scene_image_count"] == 0
     assert meta["response"]["reasoning_chars"] == len(REASONING)
     assert meta["response"]["finish_reason"] == "stop"
@@ -199,7 +202,9 @@ def test_missing_code_writes_snapshot_and_warns(monkeypatch, tmp_path, caplog):
     # user prompt 与实际发给模型的文字一致（无 base64 图），且含 3D 条款
     assert isinstance(messages[1]["content"], str)
     assert _read_snapshot("user_prompt.txt") == messages[1]["content"]
-    assert THREE_SCENE_CODE_REQUIREMENTS in _read_snapshot("user_prompt.txt")
+    assert SPLIT_THREE_SCENE_CODE_REQUIREMENTS in _read_snapshot("user_prompt.txt")
+    # 拆分注入的是拆分口径条款，不是 3D 生成任务真源
+    assert THREE_SCENE_CODE_REQUIREMENTS not in _read_snapshot("user_prompt.txt")
     assert _read_snapshot("system_prompt.txt") == messages[0]["content"]
     assert meta["response"]["content_chars"] == len(_read_snapshot("response.txt"))
     assert json.loads(_read_snapshot("response.txt"))["shot_groups"][0]["shots"][0]["shot_id"] == "s001"
@@ -345,9 +350,11 @@ def test_retry_fills_missing_three_code_and_suppresses_snapshot(monkeypatch, tmp
     meta = json.loads(summaries[0].getMessage().split("[split-three-diag] ", 1)[1])
     assert meta["missing_shots"] == []
     # 拆分调用 1 次 + 定向重试 1 次；重试提示词带 3D 条款与缺代码镜信息
+    # （合并 develop 2026-12-22 缺码根因修复后，three_code_block 注入的是拆分口径
+    # 条款 SPLIT_THREE_SCENE_CODE_REQUIREMENTS，不再是 3D 生成任务真源）
     assert len(calls) == 2
     retry_prompt = calls[1]["messages"][1]["content"]
-    assert THREE_SCENE_CODE_REQUIREMENTS in retry_prompt
+    assert SPLIT_THREE_SCENE_CODE_REQUIREMENTS in retry_prompt
     assert "s001" in retry_prompt
     assert "three_scene_code" in retry_prompt
     # 补写明细只带内部 location_id 时模型得自己猜场景（2026-12-20 画布工作流 14：

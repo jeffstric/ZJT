@@ -21,6 +21,10 @@
 //      可在导演台拖拽机位/预设修正。
 //   3. 首次点击自动创建导演台节点（分镜帧右侧 + 连线），写入
 //      directorData 后打开编辑器；再次点击直接打开（帧记住节点 id）。
+//   4. 自动跟随（只建不打开编辑器）有三个时机：故事板一次性转换新建画布
+//      （auto_director_stage 标记，autoCreateDirectorStagesForConvertedCanvas）、
+//      画布拆分幕/分镜同步新建分镜帧（autoCreateDirectorStagesForShotFrames）、
+//      分镜图生成成功后（shot_frame_generator.js）。
 // ============================
 
 (function () {
@@ -425,14 +429,17 @@
 
   /**
    * 由分镜帧创建（并可选打开）关联的导演台节点。
-   * 供两处调用：按钮点击（open=true）与分镜图生成成功后的自动跟随
-   * （open=false，见 shot_frame_generator.js）。
+   * 供三处调用：按钮点击（open=true）、分镜图生成成功后的自动跟随
+   * （open=false，见 shot_frame_generator.js）、画布拆分幕/分镜同步后的批量
+   * 自动创建（open=false + deferRender，见 autoCreateDirectorStagesForShotFrames）。
    * 返回新导演台节点 id；分镜无 3D 数据或创建失败返回 null。
    */
   window.createDirectorStageFromShotFrame = function (frameNodeId, opts) {
     var openEditor = !!(opts && opts.open);
     // silent=true：自动跟随/批量创建时不弹迁移提示 toast（多节点会叠层刷屏）
     var silent = !!(opts && opts.silent);
+    // deferRender=true：批量创建时不在逐帧里重画连线/小地图，由调用方统一渲染
+    var deferRender = !!(opts && opts.deferRender);
     var st = canvasState() || { nodes: [], connections: [], nextConnId: 1 };
     var frameNode = st.nodes.find(function (n) { return n.id === frameNodeId; });
     if (!frameNode) return null;
@@ -471,8 +478,10 @@
     // 分镜帧 → 导演台 连线（空间来源可追溯）
     st.connections.push({ id: st.nextConnId++, from: frameNodeId, to: newNodeId });
 
-    if (typeof renderAllConnections === 'function') renderAllConnections();
-    if (typeof renderMinimap === 'function') renderMinimap();
+    if (!deferRender) {
+      if (typeof renderAllConnections === 'function') renderAllConnections();
+      if (typeof renderMinimap === 'function') renderMinimap();
+    }
     if (typeof updateDirectorStageNodeShell === 'function') updateDirectorStageNodeShell(newNodeId);
     if (typeof safeAutoSave === 'function') safeAutoSave();
 
@@ -567,6 +576,49 @@
       }
     });
     if (dirty && typeof safeAutoSave === 'function') safeAutoSave();
+    return created;
+  };
+
+  /**
+   * 画布拆分幕 / 分镜同步：为本次新建且携带 3D 空间数据的分镜帧自动跟随创建
+   * 导演台节点（不打开编辑器、不弹提示），分镜帧按钮随即翻转为「打开导演台」。
+   *
+   * 画布拆分产物没有 auto_director_stage 标记（那是故事板一次性转换专用），
+   * 触发点在分镜帧物化处（nodes.js syncShotFramesToShots）——「拆分幕」
+   * 「拆分幕 + 宫格生图」、分镜组「生成分镜」都走那里。只认本次新建的帧：
+   * 用户删掉的导演台不会因再次同步被补建（与故事板转换画布同口径）；
+   * 已关联存活的导演台幂等跳过。
+   *
+   * 批量口径：逐帧创建期间不捕获撤销历史快照（否则 N 个导演台 = N 步撤销，
+   * 还会把 historyLimit 内的用户历史挤掉），连线/小地图延迟到全部建完渲染
+   * 一次；落盘由调用方随分镜帧一起保存。
+   * frameNodeIds：本次新建的分镜帧节点 id（建议按分镜顺序）。返回新创建数。
+   */
+  window.autoCreateDirectorStagesForShotFrames = function (frameNodeIds) {
+    var st = canvasState();
+    if (!st || !Array.isArray(st.nodes)) return 0;
+    var ids = Array.isArray(frameNodeIds) ? frameNodeIds : [];
+    if (!ids.length) return 0;
+    var created = 0;
+    var wasRestoring = st.isRestoringHistory;
+    st.isRestoringHistory = true;
+    try {
+      ids.forEach(function (frameNodeId) {
+        var frameNode = st.nodes.find(function (n) { return n.id === frameNodeId; });
+        if (!frameNode || frameNode.type !== 'shot_frame') return;
+        if (window.shotFrameDirectorLinked(frameNode)) return;
+        if (!window.shotFrameHasSpatialCode(frameNode)) return;
+        if (window.createDirectorStageFromShotFrame(frameNode.id, { open: false, silent: true, deferRender: true })) {
+          created++;
+        }
+      });
+    } finally {
+      st.isRestoringHistory = wasRestoring;
+    }
+    if (created > 0) {
+      if (typeof renderAllConnections === 'function') renderAllConnections();
+      if (typeof renderMinimap === 'function') renderMinimap();
+    }
     return created;
   };
 

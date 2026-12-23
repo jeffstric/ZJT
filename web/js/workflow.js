@@ -94,7 +94,7 @@
     let driverStatusConfig = {};
     // 模型配置（比例、尺寸、时长等）- 从 TaskConfig 模块获取
     let modelConfigs = {};
-    // 工作流配置（轮询间隔等，单位：毫秒）
+    // 画布配置（轮询间隔等，单位：毫秒）
     let workflowConfig = {
       poll_status_interval: 60000  // 默认60秒
     };
@@ -105,7 +105,7 @@
         taskComputingPowerConfig = window.TaskConfig.getTaskComputingPowerConfig();
         videoModelDurationOptions = window.TaskConfig.getVideoModelDurationOptions();
         modelConfigs = window.TaskConfig.getModelConfigs();
-        console.log('[工作流] 已从 TaskConfig 同步配置');
+        console.log('[画布] 已从 TaskConfig 同步配置');
       }
     }
     
@@ -120,11 +120,11 @@
           if(data.code === 0 && data.data && data.data.value != null){
             // 后端配置单位为秒，前端转换为毫秒
             workflowConfig.poll_status_interval = data.data.value * 1000;
-            console.log('[工作流配置] 轮询间隔:', data.data.value, '秒');
+            console.log('[画布配置] 轮询间隔:', data.data.value, '秒');
           }
         }
       } catch(e){
-        console.warn('[工作流配置] 获取失败，使用默认值:', e);
+        console.warn('[画布配置] 获取失败，使用默认值:', e);
       }
     }
     
@@ -573,7 +573,7 @@
       poll();
     }
 
-    // 序列化工作流数据（用于保存）
+    // 序列化画布数据（用于保存）
     // 性能优化：data:URL base64 大字符串剔除阈值（字节），超过则不进入快照/保存数据
     const DATA_URL_STRIP_THRESHOLD = 4096;
     // preview 类字段 -> 已上传 url 字段（注意 preview 为小写，不能用正则统一推导）
@@ -650,12 +650,12 @@
 
         // 瘦身 workflow_data（去重而非压缩）：
         // 1) shot_frame.data.videoPrompt 是 shotJson 的 JSON.stringify 美化版（纯重复，
-        //    实测占大工作流体积的一半以上），不落库；展示/生成用 videoPromptText
+        //    实测占大画布体积的一半以上），不落库；展示/生成用 videoPromptText
         //   （用户可编辑），缺失时各消费点可由 shotJson 现场格式化兜底。
         // 2) shot_frame 的 shotJson.scriptData 与 shot_group 的 scriptData 是同一份剧本
         //    解析数据的逐字拷贝（每节点一份），只保留各消费点实际读取的轻量引用
         //   （props/characters/剧本元信息），世界数据由 state.worldXxx 全局加载兜底。
-        // 兼容性：旧工作流加载后内存保持完整数据，此处仅在序列化时精简，重新保存即瘦身；
+        // 兼容性：旧画布加载后内存保持完整数据，此处仅在序列化时精简，重新保存即瘦身；
         // buildSlimScriptData 为不可变实现（nodes.js），不会污染运行态 state。
         if(typeof buildSlimScriptData === 'function'){
           if(node.type === 'shot_frame'){
@@ -756,7 +756,7 @@
     }
 
     /**
-     * 409 冲突（工作流已被其他会话覆盖）：保存按钮变黄并弹出冲突解决对话框，
+     * 409 冲突（画布已被其他会话覆盖）：保存按钮变黄并弹出冲突解决对话框，
      * 由用户选择「用本地版本覆盖」或「使用服务器版本」（见 resolveSaveConflict）。
      * 本地修改已写入 IndexedDB 恢复快照兜底。冲突状态随解决/刷新解除。
      */
@@ -771,7 +771,7 @@
       if(saveBtn.dataset.origTitle === undefined){
         saveBtn.dataset.origTitle = saveBtn.title || '';
       }
-      saveBtn.title = '工作流已被其他会话覆盖，点击选择如何处理（本地修改已保留）';
+      saveBtn.title = '画布已被其他会话覆盖，点击选择如何处理（本地修改已保留）';
       if(saveBtnText) saveBtnText.textContent = '⚠ 保存冲突';
       // 仅首次进入冲突态时自动弹出选择对话框；重复 409 不重复弹
       if(!alreadyConflict) showSaveConflictDialog();
@@ -961,8 +961,8 @@
         markSaveConflict();
         if(dialog === 'manual' || (dialog === 'auto' && stateApi && !alreadyBlocked)){
           const fallback = dialog === 'manual'
-            ? '工作流内容已被其他会话修改，本次保存被拒绝，请刷新页面'
-            : '工作流内容已被其他会话修改，自动保存已暂停；本地修改已保留，刷新页面后将自动恢复';
+            ? '画布内容已被其他会话修改，本次保存被拒绝，请刷新页面'
+            : '画布内容已被其他会话修改，自动保存已暂停；本地修改已保留，刷新页面后将自动恢复';
           showToast((result && result.message) || fallback, 'warning');
         }
         return { action: 'conflict', follow: false };
@@ -976,20 +976,20 @@
       return { action: 'fail', follow: follow };
     }
 
-    // 保存工作流
+    // 保存画布
     async function saveWorkflow(){
       const saveBtn = document.getElementById('saveBtn');
       const saveBtnText = document.getElementById('saveBtnText');
       const workflowId = getWorkflowIdFromUrl();
 
       if(!workflowId){
-        showToast('请先从列表创建或选择工作流', 'error');
+        showToast('请先从列表创建或选择画布', 'error');
         return;
       }
 
-      // 工作流未就绪，不允许保存（新建空工作流 workflowReady=true，允许保存画风等元数据）
+      // 画布未就绪，不允许保存（新建空画布 workflowReady=true，允许保存画风等元数据）
       if(!state.workflowReady){
-        showToast('工作流尚未加载完成，无法保存', 'warning');
+        showToast('画布尚未加载完成，无法保存', 'warning');
         return;
       }
 
@@ -1133,7 +1133,7 @@
       const workflowId = getWorkflowIdFromUrl();
       if(!workflowId) return;
       
-      // 工作流未就绪或没有节点，不自动保存
+      // 画布未就绪或没有节点，不自动保存
       if(!state.workflowReady || state.nodes.length === 0) return;
 
       // 直接调用点（undo/redo、shot_group 模型切换/人脸选项等）不经过
@@ -1203,7 +1203,7 @@
 
         // 上传去重门：body 与服务端最近确认内容逐字节一致时跳过本次 PUT。
         // 典型触发：poll-status 对失败/CDN PENDING 节点每轮重复返回相同的
-        // updated_nodes，前端内容实际未变却全量上传——大工作流可达十余 MB，
+        // updated_nodes，前端内容实际未变却全量上传——大画布可达十余 MB，
         // 经 frp 转发会周期性打满 ECS 公网出带宽。基线只在 PUT 成功或
         // loadWorkflow 成功时建立，上传失败不会记录（下次照常重传）。
         // 只中止还停在写 IndexedDB、尚未 fetch 的请求。已经发出的请求不 abort。
@@ -1420,13 +1420,13 @@
       }
     }
 
-    // 加载工作流
+    // 加载画布
     /**
-     * 重放上次的自动保存恢复记录（大工作流关页丢失的兜底）。
+     * 重放上次的自动保存恢复记录（大画布关页丢失的兜底）。
      *
      * autoSaveWorkflow 在常规 PUT 发送前把 payload 写入 IndexedDB（WorkflowRecovery），
      * 确认成功后按 snapshotId/version 条件清除。页面卸载导致请求丢失时记录仍在：
-     * 此处把当前用户 + 当前工作流独立 key 下的未确认 payload 重放给服务器。
+     * 此处把当前用户 + 当前画布独立 key 下的未确认 payload 重放给服务器。
      * 重放前仍经 matchesReplayContext 做 fail-closed 二次校验。
      * 重放成功后 reload 一次让 UI 展示恢复状态，且显式跳过二次恢复，
      * 避免记录删除失败或被另一标签页替换时发生无界递归。
@@ -1445,12 +1445,12 @@
       if(!record || !record.payload) return;
 
       // 双重门控：loadSnapshot 已按 userId/workflowId 读取独立 key，此处再次校验
-      // 记录内容，损坏或缺少身份字段时 fail-closed，绝不跨工作流/账号重放。
+      // 记录内容，损坏或缺少身份字段时 fail-closed，绝不跨画布/账号重放。
       if(!WorkflowRecovery.matchesReplayContext(record, {
         workflowId: workflowId,
         userId: getUserId()
       })){
-        console.warn('[自动保存恢复] 恢复记录不属于当前工作流/用户，跳过重放以避免跨工作流覆盖');
+        console.warn('[自动保存恢复] 恢复记录不属于当前画布/用户，跳过重放以避免跨画布覆盖');
         return;
       }
 
@@ -1473,7 +1473,7 @@
         const result = await response.json();
         if(result.code === 0){
           const cleared = await WorkflowRecovery.clearSnapshot(record).catch(() => false);
-          console.warn('[自动保存恢复] 未确认的自动保存已重放到服务器，重新加载工作流');
+          console.warn('[自动保存恢复] 未确认的自动保存已重放到服务器，重新加载画布');
           showToast('已恢复上次未送达的自动保存', 'success');
           if(!cleared){
             // 可能是另一标签页已写入更新快照，也可能是 IDB 删除失败。
@@ -1485,7 +1485,7 @@
           // CAS 冲突：服务器已有更新版本，重放会覆盖他人内容——放弃并清除
           console.warn('[自动保存恢复] 服务器版本较新，放弃重放:', result.message);
           await WorkflowRecovery.clearSnapshot(record).catch(() => false);
-          showToast('服务器上的工作流已有更新版本，未恢复本地未送达的修改', 'warning');
+          showToast('服务器上的画布已有更新版本，未恢复本地未送达的修改', 'warning');
         } else {
           console.warn('[自动保存恢复] 重放失败:', result.message);
           showToast('上次自动保存可能未送达，恢复失败，请手动保存', 'error');
@@ -1522,7 +1522,7 @@
           // 更新页面标题
           if(workflow.name){
             document.querySelector('.brand-title').textContent = workflow.name;
-            document.title = workflow.name + ' - 视频工作流';
+            document.title = workflow.name + ' - 视频画布';
           }
 
           // 加载画风信息
@@ -1535,7 +1535,7 @@
 
           // 从数据库主表加载 workflow_ratio
           if(workflow.workflow_ratio){
-            console.log('[加载工作流] 从数据库加载 workflow_ratio:', workflow.workflow_ratio);
+            console.log('[加载画布] 从数据库加载 workflow_ratio:', workflow.workflow_ratio);
             window.__loadedWorkflowRatio = workflow.workflow_ratio;
           }
 
@@ -1543,13 +1543,13 @@
           const urlParams = new URLSearchParams(window.location.search);
           const fromWorldId = urlParams.get('from_world_id');
 
-          // 判断工作流是否已配置世界
+          // 判断画布是否已配置世界
           const hasWorldConfigured = workflow.default_world_id || (workflow.workflow_data && workflow.workflow_data.defaultWorldId);
 
-          // 如果工作流没有配置世界，且从剧本智能体跳转过来带有世界ID，则自动同步
+          // 如果画布没有配置世界，且从剧本智能体跳转过来带有世界ID，则自动同步
           if(!hasWorldConfigured && fromWorldId){
-            console.log('[加载工作流] 工作流未配置世界，从剧本智能体同步世界ID:', fromWorldId);
-            // 更新工作流的默认世界；saveDefaultWorld 返回落库后的最新内容哈希
+            console.log('[加载画布] 画布未配置世界，从剧本智能体同步世界ID:', fromWorldId);
+            // 更新画布的默认世界；saveDefaultWorld 返回落库后的最新内容哈希
             const syncedWorldHash = await saveDefaultWorld(workflowId, parseInt(fromWorldId, 10));
             if(syncedWorldHash) baselineHash = syncedWorldHash;
             workflow.default_world_id = parseInt(fromWorldId, 10);
@@ -1558,7 +1558,7 @@
           // 加载默认世界
           if(workflow.default_world_id){
             state.defaultWorldId = workflow.default_world_id;
-            console.log('[加载工作流] 从服务器加载 default_world_id:', workflow.default_world_id);
+            console.log('[加载画布] 从服务器加载 default_world_id:', workflow.default_world_id);
             const defaultWorldSelect = document.getElementById('defaultWorldSelect');
             if(defaultWorldSelect){
               // select option.value 始终是字符串，显式转换避免 number/string 匹配失败
@@ -1571,7 +1571,7 @@
               // 主动刷新一次世界选择器（populateWorldSelector 内部会恢复 state.defaultWorldId）
               const cachedWorld = (typeof getCachedWorld === 'function') ? getCachedWorld(workflow.default_world_id) : null;
               if(!cachedWorld && typeof populateWorldSelector === 'function'){
-                console.log('[加载工作流] 世界缓存未就绪，重新填充世界选择器');
+                console.log('[加载画布] 世界缓存未就绪，重新填充世界选择器');
                 await populateWorldSelector();
               }
             }
@@ -1582,23 +1582,23 @@
 
           // 如果有workflow_data，恢复状态
           if(workflow.workflow_data){
-            console.log('[加载工作流] workflow_data.defaultWorldId:', workflow.workflow_data.defaultWorldId);
+            console.log('[加载画布] workflow_data.defaultWorldId:', workflow.workflow_data.defaultWorldId);
             restoreWorkflow(workflow.workflow_data);
             state.workflowReady = true;  // 恢复成功才标记就绪
-            console.log('[加载工作流] 恢复后 state.defaultWorldId:', state.defaultWorldId);
+            console.log('[加载画布] 恢复后 state.defaultWorldId:', state.defaultWorldId);
           } else {
-            // 新建工作流，直接就绪
+            // 新建画布，直接就绪
             state.workflowReady = true;
-            // 新建工作流时，workflow_data为空，需要应用主表的workflow_ratio
+            // 新建画布时，workflow_data为空，需要应用主表的workflow_ratio
             if(window.__loadedWorkflowRatio){
               state.ratio = window.__loadedWorkflowRatio;
               ratioSelectEl.value = window.__loadedWorkflowRatio;
-              console.log('[加载工作流] 新工作流应用 workflow_ratio:', state.ratio);
+              console.log('[加载画布] 新画布应用 workflow_ratio:', state.ratio);
               delete window.__loadedWorkflowRatio;
             }
           }
 
-          // 自动继承世界画风：当工作流画风为空但关联的世界有画风时，自动填充
+          // 自动继承世界画风：当画布画风为空但关联的世界有画风时，自动填充
           if(!state.style.name && state.defaultWorldId){
             // 确保世界列表已加载
             if(typeof populateWorldSelector === 'function'){
@@ -1607,9 +1607,9 @@
             if(typeof getCachedWorld === 'function'){
               const world = getCachedWorld(state.defaultWorldId);
               if(world && world.visual_style){
-                console.log('[加载工作流] 工作流画风为空，自动继承世界画风:', world.visual_style);
+                console.log('[加载画布] 画布画风为空，自动继承世界画风:', world.visual_style);
                 state.style.name = world.visual_style;
-                // 保存继承的画风到工作流；PUT 改变服务端内容哈希，
+                // 保存继承的画风到画布；PUT 改变服务端内容哈希，
                 // 用响应哈希滚动基线，避免下一次保存被 CAS 误拒
                 try {
                   const styleHeaders = {
@@ -1632,13 +1632,13 @@
                   });
                   const styleResult = await response.json();
                   if(styleResult.code === 0){
-                    console.log('[加载工作流] 已将世界画风保存到工作流');
+                    console.log('[加载画布] 已将世界画风保存到画布');
                     if(styleResult.data && styleResult.data.content_hash){
                       baselineHash = styleResult.data.content_hash;
                     }
                   }
                 } catch(e){
-                  console.error('[加载工作流] 保存世界画风失败:', e);
+                  console.error('[加载画布] 保存世界画风失败:', e);
                 }
               }
             }
@@ -1660,7 +1660,7 @@
               autoSaveState.noteServerHash(workflowId, baselineHash);
             }
           } catch(e) {
-            console.warn('[加载工作流] 建立保存去重基线失败:', e);
+            console.warn('[加载画布] 建立保存去重基线失败:', e);
           }
 
           // 还原期异步回填（模型目录加载后回写 splitModel 元数据等）会在
@@ -1682,14 +1682,14 @@
             } catch(e) { /* 基线重建失败不影响主流程，下次保存照常收敛 */ }
           }, 3000);
         } else {
-          showToast(result.message || '加载工作流失败', 'error');
+          showToast(result.message || '加载画布失败', 'error');
         }
       } catch(error){
         console.error('Load error:', error);
-        showToast('加载工作流失败', 'error');
+        showToast('加载画布失败', 'error');
       }
 
-      // 加载成功后检查未确认的自动保存恢复记录（大工作流关页丢失的兜底）
+      // 加载成功后检查未确认的自动保存恢复记录（大画布关页丢失的兜底）
       if(success && !loadOptions.skipAutoSaveRecovery){
         await maybeRecoverPendingAutoSave(workflowId);
       }
@@ -1729,7 +1729,7 @@
       // 检查是否已有剧本节点
       const hasScriptNode = state.nodes.some(n => n.type === 'script');
       if (hasScriptNode) {
-        console.log('[自动创建剧本节点] 工作流已有剧本节点，跳过');
+        console.log('[自动创建剧本节点] 画布已有剧本节点，跳过');
         return;
       }
 
@@ -1798,7 +1798,7 @@
           }
         }
 
-        // 刷新宫格生图模型，旧工作流中的 auto 智能模式迁移到 GPT Image 2
+        // 刷新宫格生图模型，旧画布中的 auto 智能模式迁移到 GPT Image 2
         if (gridModelEl && window.TaskConfig) {
           const gridOptions = window.TaskConfig
             .getModelOptionsForCategory('image_edit')
@@ -2018,7 +2018,7 @@
       }
     }
 
-    // 恢复工作流状态
+    // 恢复画布状态
     function restoreWorkflow(data){
       // 迁移旧版相机参数
       migrateCameraParams(data);
@@ -2031,7 +2031,7 @@
           const el = canvasEl.querySelector(`.node[data-node-id="${node.id}"]`);
           if(el) el.remove();
         }
-        // 清理节点级持有资源（如全景查看器的 WebGL 上下文），避免跨工作流泄漏
+        // 清理节点级持有资源（如全景查看器的 WebGL 上下文），避免跨画布泄漏
         if(window.PanoramaViewerRegistry) window.PanoramaViewerRegistry.destroyAll();
         
         // 重置状态
@@ -2065,12 +2065,12 @@
         if(window.__loadedWorkflowRatio){
           state.ratio = window.__loadedWorkflowRatio;
           ratioSelectEl.value = window.__loadedWorkflowRatio;
-          console.log('[恢复工作流] 从主表恢复 workflow_ratio:', state.ratio);
+          console.log('[恢复画布] 从主表恢复 workflow_ratio:', state.ratio);
           delete window.__loadedWorkflowRatio;  // 清理临时变量
         } else if(data.ratio){
           state.ratio = data.ratio;
           ratioSelectEl.value = data.ratio;
-          console.log('[恢复工作流] 从 workflow_data 恢复 ratio:', state.ratio);
+          console.log('[恢复画布] 从 workflow_data 恢复 ratio:', state.ratio);
         }
         
         // 恢复画风（从 workflow_data 中恢复）
@@ -2096,11 +2096,11 @@
           }
         };
         if(data.defaultWorldId !== undefined && data.defaultWorldId !== null){
-          console.log('[恢复工作流] 从 workflow_data 恢复 defaultWorldId:', data.defaultWorldId);
+          console.log('[恢复画布] 从 workflow_data 恢复 defaultWorldId:', data.defaultWorldId);
           state.defaultWorldId = data.defaultWorldId;
           syncDefaultWorldSelector();
         }else{
-          console.log('[恢复工作流] workflow_data 中没有有效的 defaultWorldId，保持当前值:', state.defaultWorldId);
+          console.log('[恢复画布] workflow_data 中没有有效的 defaultWorldId，保持当前值:', state.defaultWorldId);
           syncDefaultWorldSelector();
         }
         
@@ -2220,13 +2220,13 @@
           // 不能只看 length：仅剩 __free__ 的画布正是柱子缺失期受损的形态，
           // 误落自由柱的片段也要靠迁移后的归位逻辑收回分镜柱
           if(!state.timeline.pillars.some(p => p.id !== '__free__')){
-            console.log('[恢复工作流] 无分镜柱子数据，尝试自动迁移柱子...');
+            console.log('[恢复画布] 无分镜柱子数据，尝试自动迁移柱子...');
             // 延迟执行迁移，确保所有节点都已恢复
             setTimeout(() => {
               if(typeof autoMigratePillars === 'function'){
                 const migrated = autoMigratePillars();
                 if(migrated){
-                  console.log('[恢复工作流] 历史数据迁移成功');
+                  console.log('[恢复画布] 历史数据迁移成功');
                   if(typeof migrateTimelineToV2 === 'function') migrateTimelineToV2();
                   renderTimeline();
                   safeAutoSave()
@@ -2235,7 +2235,7 @@
             }, 500);
           }
 
-          console.log(`[恢复工作流] 恢复了 ${state.timeline.pillars.length} 个柱子`);
+          console.log(`[恢复画布] 恢复了 ${state.timeline.pillars.length} 个柱子`);
           renderTimeline();
         }
 
@@ -2250,7 +2250,7 @@
         if (typeof window.autoCreateDirectorStagesForConvertedCanvas === 'function') {
           const autoDirectorCreated = window.autoCreateDirectorStagesForConvertedCanvas();
           if (autoDirectorCreated > 0) {
-            console.log('[恢复工作流] 故事板转换画布：自动跟随创建导演台节点 x' + autoDirectorCreated);
+            console.log('[恢复画布] 故事板转换画布：自动跟随创建导演台节点 x' + autoDirectorCreated);
           }
         }
 
@@ -2271,7 +2271,7 @@
           });
         }, 100);
       } catch(error) {
-        console.error('[恢复工作流] 恢复失败:', error);
+        console.error('[恢复画布] 恢复失败:', error);
         // workflowReady 保持 false，所有保存路径都不会写入
         // 清理已创建的不完整 DOM 节点
         try {
@@ -2280,7 +2280,7 @@
             if(el) el.remove();
           }
         } catch(cleanupError) {
-          console.error('[恢复工作流] 清理DOM失败:', cleanupError);
+          console.error('[恢复画布] 清理DOM失败:', cleanupError);
         }
         state.nodes = [];
         state.connections = [];
@@ -2295,7 +2295,7 @@
         } else {
           state.groups = [];
         }
-        showToast('工作流恢复失败，请刷新页面重试', 'error');
+        showToast('画布恢复失败，请刷新页面重试', 'error');
         throw error;  // 重新抛出，让 loadWorkflow 感知恢复失败
       } finally {
         state.isRestoringHistory = wasRestoring;
@@ -2368,14 +2368,14 @@
         styleImagePreview.style.display = 'none';
       }
 
-      // 检查世界画风与当前工作流是否一致
+      // 检查世界画风与当前画布是否一致
       _checkWorldStyleSync();
 
       styleModal.classList.add('show');
       styleModal.setAttribute('aria-hidden', 'false');
     }
 
-    // 检查世界画风与当前工作流是否一致，不一致则显示同步按钮
+    // 检查世界画风与当前画布是否一致，不一致则显示同步按钮
     function _checkWorldStyleSync(){
       if (!styleSyncBanner) return;
 
@@ -2399,7 +2399,7 @@
       if (styleDiffers) {
         styleSyncBanner.style.display = 'flex';
         const parts = [`画风: "${worldStyle}"`];
-        if (styleSyncBannerText) styleSyncBannerText.textContent = `世界中的 ${parts.join('、')} 与当前工作流不一致`;
+        if (styleSyncBannerText) styleSyncBannerText.textContent = `世界中的 ${parts.join('、')} 与当前画布不一致`;
       } else {
         styleSyncBanner.style.display = 'none';
       }
@@ -2416,7 +2416,7 @@
     async function saveStyleSettings(){
       const workflowId = getWorkflowIdFromUrl();
       if(!workflowId){
-        showToast('请先从列表创建或选择工作流', 'error');
+        showToast('请先从列表创建或选择画布', 'error');
         return;
       }
       
@@ -3072,7 +3072,7 @@
             const thumbVideo = el.querySelector('.video-thumb');
             const nameEl = el.querySelector('.video-name');
             if(previewField && thumbVideo && nameEl){
-              // 封面帧与悬停播放逻辑已内置于 setupVideoThumbnail（工作流重载后同样生效）
+              // 封面帧与悬停播放逻辑已内置于 setupVideoThumbnail（画布重载后同样生效）
               setupVideoThumbnail(thumbVideo, node.data.url);
               const name = node.data.name || '';
               const displayName = name.length > 10 ? name.substring(0, 10) + '...' : name;
@@ -3182,7 +3182,7 @@
             }
           }
           if(ratioEl) ratioEl.value = node.data.ratio;
-          // 恢复分辨率档位选项（image_size，与模型配置联动；旧工作流无该字段时回落默认值）
+          // 恢复分辨率档位选项（image_size，与模型配置联动；旧画布无该字段时回落默认值）
           const imageSizeEl = el.querySelector('.image-size');
           if(imageSizeEl){
             const config = modelConfigs[node.data.model];
@@ -3328,12 +3328,12 @@
         node.data.forceMediumShot = nodeData.data.forceMediumShot !== undefined ? nodeData.data.forceMediumShot : true;
         node.data.noBgMusic = nodeData.data.noBgMusic !== undefined ? nodeData.data.noBgMusic : true;
         node.data.splitMultiDialogue = nodeData.data.splitMultiDialogue !== undefined ? nodeData.data.splitMultiDialogue : false;
-        // 总分镜时长控制倍率（旧工作流缺省 0=不限制）
+        // 总分镜时长控制倍率（旧画布缺省 0=不限制）
         const savedTotalDurationMultiplier = Number(nodeData.data.totalDurationMultiplier);
         node.data.totalDurationMultiplier = [0, 1, 2, 3].includes(savedTotalDurationMultiplier)
           ? savedTotalDurationMultiplier
           : 0;
-        // 分镜拆分模式 + 质检（与故事板对齐；旧工作流缺省 balanced / 关闭质检）
+        // 分镜拆分模式 + 质检（与故事板对齐；旧画布缺省 balanced / 关闭质检）
         const savedSequenceMode = nodeData.data.sequenceMode;
         node.data.sequenceMode = ['speed', 'balanced', 'quality'].includes(savedSequenceMode)
           ? savedSequenceMode
@@ -3522,7 +3522,7 @@
               }
               node.data.splitTaskId = null;
               try {
-                const submitData = await window.ScriptSplitTask.submitSplitTask(node.data, state.defaultWorldId);
+                const submitData = await window.ScriptSplitTask.submitSplitTask(node.data, state.defaultWorldId, state.ratio);
                 node.data.splitTaskId = submitData.task_id;
                 node.data.splitTaskMode = node.data.splitTaskMode || 'split';
                 node.data.splitTaskResultApplied = false;
@@ -3633,7 +3633,7 @@
     let _pollStatusRunning = false;
     let _pollLoginWarned = false;
     
-    // 轮询工作流节点状态
+    // 轮询画布节点状态
     async function pollWorkflowNodeStatus(){
       // 防止重叠执行（定时器 + 手动触发可能并发）
       if(_pollStatusRunning){
@@ -4066,7 +4066,7 @@
           const videoDurationEl = nodeEl.querySelector('.shot-frame-video-duration');
           
           // 恢复视频生成模式（先恢复模式，再填充模型列表）。
-          // 新建分镜默认是参考生视频；没有 videoMode 的旧工作流仍按首帧生视频复原。
+          // 新建分镜默认是参考生视频；没有 videoMode 的旧画布仍按首帧生视频复原。
           const restoredVideoMode = nodeData.data.videoMode || 'first_last_frame';
           node.data.videoMode = restoredVideoMode;
           if (typeof nodeEl._syncVideoModeButtons === 'function') {

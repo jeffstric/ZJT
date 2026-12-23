@@ -61,6 +61,10 @@
 - `THREE_SCENE_CODE_REQUIREMENTS` 退出拆分 prompt（保留为 3D 生成 prompt 的
   单一真源）：标题改「3D 生成任务产物约定」；第 10 条环位（orbit）改写为
   「环位由 facing + setCamera 决定」；第 5/12 条的机位语义来源改为 spatial_prompt。
+  **2026-12-22 缺码修复**：异步 3D 关闭的旧同步路径改注入由它派生的
+  `SPLIT_THREE_SCENE_CODE_REQUIREMENTS`（标题改回拆分口径、去掉 spatial_prompt 引用），
+  并恢复 JSON 示例的 `three_scene_code` 注入——见
+  [拆分质检](storyboard_script_split_qc.md)「three_scene_code 缺失诊断」。
 - 新增 `SPATIAL_PROMPT_REQUIREMENTS` 拆分条款（契约约束，不靠词表）。
 - 模板 `camera_anchor` 四条机位要求 → spatial_prompt 口径（锚点替换表）。
 - QC（`llm/script_split_qc_agent.py`）：新增 `EMPTY_SPATIAL_PROMPT`（新 schema 每镜必填）；

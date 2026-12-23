@@ -20,6 +20,15 @@ makeActor/moveActor 的 options 键 `near`（2026-12-20，参照物锚定）：�
   （机位/人物空间/背景/接触/门窗开闭），叙事字段禁写空间事实；
 - orbit_degrees（环位）条款删除（D3）：机位相对角色脸的环位角由 3D
   派生（ring_degrees），不再让 LLM 写数值 orbit_degrees 重写机位。
+
+缺码修复（2026-12-22）：异步 3D 管线关闭时旧同步路径仍要求拆分 LLM 每镜
+直出 three_scene_code，但 12-11 改造后该字段既不在「必须严格按照」的 JSON
+示例里、条款又自称「3D 生成任务产物约定」→ 模型整段/整镜省略（线上
+2026-12-17~19 共 8 起缺码现场，8/8 的 json_example_mentions_three_code=false）。
+- 拆分侧改注入 SPLIT_THREE_SCENE_CODE_REQUIREMENTS（由单一真源派生的拆分口径：
+  标题不再自称 3D 生成任务产物、去掉对 spatial_prompt 的引用——默认配置下
+  拆分根本不要求该字段）；
+- JSON 输出示例恢复 three_scene_code 字段注入（_inject_three_code_example）。
 """
 import json
 import logging
@@ -125,6 +134,48 @@ def _entrance_gap_range_text() -> str:
 
 THREE_SCENE_CODE_REQUIREMENTS = _THREE_SCENE_CODE_REQUIREMENTS_RAW.replace(
     "__ENTRANCE_GAP_RANGE__", _entrance_gap_range_text())
+
+
+# ---- 拆分侧专用 3D 条款（异步 3D 管线关闭、拆分内联产 three_scene_code 时注入）----
+# 单一真源仍是 THREE_SCENE_CODE_REQUIREMENTS（3D 生成任务在用），这里只按拆分口径
+# 派生、不复制全文：拆分模型读到「3D 生成任务产物约定」会判定该字段不属于本次
+# 输出而整段不写（线上 2026-12-17~19 共 8 起缺码现场）。锚点缺失只告警不阻断，
+# 由 tests/services/test_split_prompts_three_code_clause.py 断言全部命中。
+_SPLIT_CLAUSE_REPLACEMENTS = (
+    (
+        "（3D 生成任务产物约定）",
+        "（每镜必须输出 three_scene_code）",
+    ),
+    (
+        "本次任务为分镜生成 `three_scene_code` 字符串",
+        "本次剧本拆分必须为**每一个分镜**输出 `three_scene_code` 字符串",
+    ),
+    (
+        "与本镜 `spatial_prompt` 的空间语义一致",
+        "与本镜的画面描述一致",
+    ),
+    (
+        "（生成任务输入的 `spatial_prompt` 是空间依据，不是要抄进描述的文本）",
+        "",
+    ),
+)
+
+
+def _split_clause_text() -> str:
+    """按拆分口径派生 3D 条款（避免与 3D 生成任务真源漂移）。"""
+    text = THREE_SCENE_CODE_REQUIREMENTS
+    for anchor, replacement in _SPLIT_CLAUSE_REPLACEMENTS:
+        if anchor not in text:
+            logger.warning(
+                "拆分侧 3D 条款锚点未命中，口径切换缺一条: %r", anchor[:48],
+            )
+            continue
+        text = text.replace(anchor, replacement, 1)
+    return text
+
+
+SPLIT_THREE_SCENE_CODE_REQUIREMENTS = _split_clause_text()
+
 
 
 # 相邻镜机位同侧（180° 轴线）条款：与静态条款分开，便于按商业包版本单独
@@ -483,3 +534,42 @@ def _apply_three_code_desc_style_example(example: str) -> str:
         )
         return example
     return example.replace(_DESC_EXAMPLE_ANCHOR, _DESC_EXAMPLE_3D, 1)
+
+
+# ---- JSON 示例的 three_scene_code 字段注入（拆分侧，异步 3D 管线关闭时）----
+# 2026-12-11 随拆分侧 3D 契约一起移除，2026-12-22 恢复：拆分仍要求 LLM 每镜直出
+# 代码时，「必须严格按照」的输出示例里没有该字段，模型就会整段/整镜省略。
+_THREE_CODE_EXAMPLE_FIRST_SHOT = (
+    "startScene('泡泡蒸汽车驾驶室');\\n"
+    "makeActor('奶酪_Cheese', -0.55, 0.25, {facing: 90, pose: 0.55});\\n"
+    "setCamera(1.6, 1.2, 0.9, -0.55, 0.9, 0.25, 45);"
+)
+_THREE_CODE_EXAMPLE_NEXT_SHOT = (
+    "moveActor('奶酪_Cheese', 0.2, 0.8, {facing: 180});\\n"
+    "setCamera(0.3, 1.5, -0.8, 0.2, 1.0, 0.8, 45);"
+)
+# (锚点, 示例代码)：锚点取示例镜头结尾的 audio_notes 行（s001 后跟下一镜、s002 后跟数组结束）
+_THREE_CODE_EXAMPLE_SLOTS = (
+    (
+        '\n          "audio_notes": "音频备注"\n        },\n        {',
+        _THREE_CODE_EXAMPLE_FIRST_SHOT,
+    ),
+    (
+        '\n          "audio_notes": "音频备注"\n        }\n      ]',
+        _THREE_CODE_EXAMPLE_NEXT_SHOT,
+    ),
+)
+
+
+def _inject_three_code_example(example: str) -> str:
+    """给 JSON 输出示例的每个示例镜头补一行 three_scene_code（首镜 startScene、后续镜增量，都以 setCamera 收尾）。"""
+    for anchor, code in _THREE_CODE_EXAMPLE_SLOTS:
+        if anchor not in example:
+            # 示例模板改动后锚点失效：只告警不阻断，条款正文仍在
+            logger.warning(
+                "JSON 输出示例锚点未命中，three_scene_code 示例字段未注入: %r", anchor[:48],
+            )
+            continue
+        field = '\n          "three_scene_code": "' + code + '",'
+        example = example.replace(anchor, field + anchor, 1)
+    return example

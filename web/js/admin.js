@@ -194,6 +194,26 @@ const PROVIDER_DEFINITIONS = [
         testEndpoint: null
     },
 
+    {
+        id: 'china_mobile',
+        nameKey: 'provider_china_mobile_name',
+        descKey: 'provider_china_mobile_desc',
+        category: 'llm',
+        icon: '📡',
+        docUrl: 'https://ecloud.10086.cn/op-help-center/doc/article/90655',
+        lazyRecommended: false,
+        displayOrder: 10,
+        baseName: 'china_mobile',
+        isOfficialAPI: false,
+        impactsKey: 'provider_china_mobile_impacts',
+        fields: [
+            { id: 'api_key', labelKey: 'field_api_key_label', type: 'text', placeholderKey: 'field_api_key_placeholder', required: true },
+            { id: 'base_url', labelKey: 'field_base_url_label_optional', type: 'url', placeholder: 'https://vip.moma.cmecloud.cn/v1', required: false, helpTextKey: 'field_base_url_placeholder' }
+        ],
+        configKeyMap: { api_key: 'llm.china_mobile.api_key', base_url: 'llm.china_mobile.base_url' },
+        testEndpoint: null
+    },
+
     // ===== 生图/生视频共享键供应商 =====
     // 多米、火山引擎（多媒体）、火山引擎海外版、阿里云百炼（多媒体）、聚合站 1-5 的生图与生视频共用同一配置键，
     // 各仅保留一个条目，选中即同时覆盖生图与生视频实现方

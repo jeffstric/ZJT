@@ -82,6 +82,13 @@ P0 以规则预检为主；LLM 语义质检可后续打开 `use_llm=True`。
 - **② 解析处定向补写**（`llm/script_parser.py` `_retry_missing_three_codes`）：解析收尾、上述诊断之前，对本段缺代码的镜追加一次定向生成调用。提示词带 3D 条款、上一镜代码（链式续接）与缺码镜的画面信息（`shot_id`、镜号、`location_id`、在场角色、视角/景别/机位、首帧画面、场景细节），只要求输出 `{"codes": [{"shot_id", "three_scene_code"}]}`；每镜代码须含 `setCamera` 才采纳并写回 `parsed_data`。补写成功 → 对账缺码为空，不再落快照；响应非法、代码不合格或调用异常只告警（`[split-three-retry]`），解析结果原样保留。触发条件与诊断同源（`_three_code_requested`）。
 - **① 发布后自动补建**（`services/script_split_engine.py` `_backfill_missing_three_codes`，开关 `SpatialPromptConstants.SPATIAL_MISSING_CODE_BACKFILL_ENABLED`，默认开）：拆分发布收尾时 fire-and-forget 起后台任务，不阻塞完成路径。按 `sort_order` 扫全板（读库在线程中执行），全板都无代码的故事板（旧 JSON 存量、关闭 3D 导演台拆分）不算缺失；对缺代码的镜逐镜调 `supplement_scene_three_scene`（沿用任务的 `auth_token` / `user_id`），单镜失败只告警、其余继续；任何异常都不影响拆分 `completed`。只对故事板来源的任务运行。
 
+**缺码根因修复（2026-12-22）**：2026-12-11 空间提示词改造把 JSON 示例的 `three_scene_code` 注入随拆分侧 3D 契约一起移除，但异步 3D 管线关闭时旧同步路径仍要求拆分 LLM 每镜直出该字段——线上 2026-12-17~19 共 8 起缺码现场（7 起整段全缺、1 起单镜缺），8/8 的 `json_example_mentions_three_code` 为 false、注入条款自称「3D 生成任务产物约定」并引用拆分根本不要求的 `spatial_prompt`。修复两处（`services/storyboard_spatial/split_prompts.py`）：
+
+- 拆分侧改注入 `SPLIT_THREE_SCENE_CODE_REQUIREMENTS`（由 3D 生成任务真源派生的拆分口径；锚点缺失只告警不阻断）；
+- JSON 输出示例恢复 `_inject_three_code_example` 注入。
+
+回归断言见 `tests/services/test_split_prompts_three_code_clause.py`；自此诊断摘要的 `json_example_mentions_three_code` 应为 true。
+
 ## 角色提示词硬门禁
 
 > 默认放行：`ScriptSplitConstants.CHARACTER_CONTRACT_STRICT_MODE = False` 时，本节描述的所有校验不匹配项仅记录 warning 日志，不再阻塞或暂停拆分任务；置为 `True` 恢复严格硬门禁。

@@ -128,6 +128,44 @@ def build_declared_duration_instruction() -> str:
 - 该标注常位于将被 excluded_block_ids 排除的元信息块（剧名/集标题行等）中，仍需正常提炼。"""
 
 
+def build_dialogue_text_instruction() -> str:
+    """分段台词逐字摘录指引（输出 segments[].dialogue_text 字段）。
+
+    与 build_exclusion_instruction / build_declared_duration_instruction 同理：
+    speed / quality 两种规划提示词共用，文案只此一份，避免双处漂移。
+    背景：2026-12-19 故事板 178 事故——enterprise quality 规划提示词不输出
+    dialogue_text，_segment_plan_dialogue_chars 返回 None，时长预算整条退化为
+    启发式行过滤（代码判断），而该兜底不认「△」动作标记行，把 374 字符动作
+    描写计入台词，段预算虚高到 218.1 秒（落库实际目标仅 106.5 秒），提示词
+    据此要求 36~72 镜，单段输出连续 3 次顶满 65536 token 截断 → 段达到重试
+    上限 3 进入 paused。补齐本指引让两种模式都由 LLM 判断台词口径。
+    """
+    return """【分段台词逐字摘录（segments[].dialogue_text）】
+- 每个 segment 输出 `dialogue_text`：该段全部台词/旁白的逐字原文拼接，不含角色名、语气/动作标注（如「（低声）」「（皱眉）」）与画面描写。
+- 动作/舞台提示行（以 △/▲/※/＊/* 开头或整行被括号包裹）属于画面描写，不得摘录；行内成对引号内的台词照常摘录。
+- 仅用于后端估算时长：必须逐字摘录原文，不要改写、概括或补写。
+- 该段没有任何台词/旁白时输出空字符串 ""。"""
+
+
+def build_segment_content_instruction() -> str:
+    """分段内容下限指引（禁止只有元信息行的空壳 segment）。
+
+    与 build_exclusion_instruction 等同理：speed / quality 两种规划提示词共用，
+    文案只此一份，避免双处漂移。
+    背景：2026-12-19 故事板 180 事故——anchorize_script 按空行切自然段，剧本的
+    「[场景 …] + 场景编号：2-2」恰好独立成一个 block；quality 规划把它单独切成
+    seg_0001（标题「焦黑库房现场开场」），原文仅 23 字符、剧情内容为 0，阶段二
+    仍为它凭空编造 4 个镜头 31 秒。与 2026-09「纯标题段」事故（工作流 1646 /
+    任务 656）同型：那次用排除指引（纯提示词）修好，本次同理——元信息 block
+    既不得排除（属正文），也不得单独成段，只能并入相邻剧情段。
+    """
+    return """【分段内容下限（禁止纯元信息空壳段）】
+- 每个 segment 必须包含实际剧情内容：对白、旁白或动作描写。
+- 场景声明行等元信息 block（`[场景 …]`、`场景编号：` 行，以及 `时间：/地点：/人物：/场景：/幕：/场：/章节：/备注：/BGM：/音效：` 等头部行）**不得单独成段**，必须与其紧随的剧情 block 归入同一个 segment。
+- 判断依据是 block 的原文内容而非 block 数量：只含上述元信息行的 segment 即使 block_ids 非空也视为无效——阶段二会因没有可拍的剧情内容而凭空编造分镜（2026-12-19 故事板 180 事故）。
+- 宁可把段切得稍长，也不要切出没有剧情内容的空壳段。"""
+
+
 def build_planning_prompt(
     anchors: List[Dict[str, Any]],
     max_output_tokens: int = ScriptSplitConstants.SEGMENT_MAX_OUTPUT_TOKENS,
@@ -151,6 +189,10 @@ def build_planning_prompt(
 
 {build_declared_duration_instruction()}
 
+{build_dialogue_text_instruction()}
+
+{build_segment_content_instruction()}
+
 【输出格式】只输出纯 JSON，不要 markdown 标记，不要解释文字：
 {{
   "schema_version": 1,
@@ -173,7 +215,6 @@ def build_planning_prompt(
 - segment 顺序必须与原文一致。
 - block_ids 必须来自下方锚点列表，连续不跳越。
 - segment_id 全局唯一，按顺序编号 seg_0001、seg_0002……
-- dialogue_text 仅用于后端估算时长：必须逐字摘录原文台词，不要改写、概括或补写。
 
 【锚点化剧本】
 ```json
@@ -213,6 +254,8 @@ def compose_planning_prompt(
         prompt = (
             f"{prompt}\n\n{build_exclusion_instruction()}"
             f"\n\n{build_declared_duration_instruction()}"
+            f"\n\n{build_dialogue_text_instruction()}"
+            f"\n\n{build_segment_content_instruction()}"
         )
     if feedback:
         prompt = f"{prompt}\n\n【上轮规划反馈，请修正】\n{feedback}\n\n请重新输出完整分段计划 JSON。"
@@ -289,8 +332,10 @@ async def plan_segments(
 __all__ = [
     "SegmentPlanLogContext",
     "build_declared_duration_instruction",
+    "build_dialogue_text_instruction",
     "build_exclusion_instruction",
     "build_planning_prompt",
+    "build_segment_content_instruction",
     "compose_planning_prompt",
     "create_plan_log_context",
     "plan_segments",

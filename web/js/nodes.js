@@ -3649,12 +3649,27 @@
       orderedNodes.forEach(reposition);
       orphanNodes.forEach(reposition);
 
+      // 画布拆分幕 / 分镜同步：本次新建且携带 3D 空间数据的分镜帧自动跟随创建
+      // 导演台节点（不打开编辑器），分镜帧按钮随即翻转为「打开导演台（3D 空间）」。
+      // 必须在重排之后——导演台节点落在分镜帧右侧，依赖分镜帧最终坐标；只认本次
+      // 新建的帧，用户删掉的导演台不会因再次同步被补建（见
+      // director_stage_from_storyboard.js autoCreateDirectorStagesForShotFrames）
+      let directorStageCreated = 0;
+      if(createdNodeIds.length > 0 && typeof window.autoCreateDirectorStagesForShotFrames === 'function'){
+        try {
+          directorStageCreated = window.autoCreateDirectorStagesForShotFrames(createdNodeIds);
+        } catch(directorErr) {
+          console.error('[分镜同步] 自动创建导演台失败:', directorErr);
+        }
+      }
+
       renderAllConnections();
       safeAutoSave();
 
       // 提示
       const parts = [];
       if(createdNodeIds.length > 0) parts.push(`新增 ${createdNodeIds.length} 个`);
+      if(directorStageCreated > 0) parts.push(`自动创建导演台 ${directorStageCreated} 个`);
       if(updatedCount > 0) parts.push(`更新 ${updatedCount} 个`);
       if(orphanNodes.length > 0) parts.push(`保留 ${orphanNodes.length} 个已从列表移除的节点`);
       const msg = parts.length > 0 ? `分镜已同步：${parts.join('、')}` : '分镜已是最新，无需同步';

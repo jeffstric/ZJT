@@ -571,7 +571,7 @@
                 );
                 if (linkedScript) scriptId = linkedScript.id;
               }
-              // 无剧本节点的工作流（如无剧本故事板转出的画布）：以分镜组节点 id
+              // 无剧本节点的画布（如无剧本故事板转出的画布）：以分镜组节点 id
               // 兜底，与 autoMigratePillars/服务端转换的柱子 id 口径一致
               if (scriptId === null) {
                 scriptId = shotGroupNode.id;
@@ -744,7 +744,7 @@
     /**
      * 自动迁移历史数据：扫描画布节点，创建缺失的柱子
      * 来源一：剧本节点的解析结果 parsedData（画布内拆分的正常链路）
-     * 来源二：分镜组节点的 shots 数组（「故事板→工作流」转换等无 parsedData 的产物）
+     * 来源二：分镜组节点的 shots 数组（「故事板→画布」转换等无 parsedData 的产物）
      */
     function autoMigratePillars() {
       // 已存在分镜柱子时不需要迁移。不能只看 pillars.length：视频落入自由柱时
@@ -991,7 +991,7 @@
     let untrimmedDurationRefreshPromise = null;
 
     /**
-     * v4：旧工作流的 clip.endTime 可能是整数秒/生成档位，导致完整视频被截短。
+     * v4：旧画布的 clip.endTime 可能是整数秒/生成档位，导致完整视频被截短。
      * 后台探测未手动剪短的视频；只延长、不自动缩短，避免改变用户已有节奏。
      */
     function refreshUntrimmedVideoDurationsV6() {
@@ -2522,8 +2522,8 @@
           audioClipIds: pillar.audioClipIds
         }));
         
-        // 获取工作流名称
-        const workflowName = document.querySelector('.brand-title')?.textContent || '未命名工作流';
+        // 获取画布名称
+        const workflowName = document.querySelector('.brand-title')?.textContent || '未命名画布';
         
         try {
           showToast('正在导出草稿，请稍候...', 'info');
@@ -2597,7 +2597,7 @@
         return;
       }
 
-      const workflowName = document.querySelector('.brand-title')?.textContent || '未命名工作流';
+      const workflowName = document.querySelector('.brand-title')?.textContent || '未命名画布';
       const total = getTimelineTotalDuration();
       const estMin = Math.max(1, Math.ceil(total / 60 * 2)); // 粗略估计：约 2 倍成片时长
 
@@ -2734,7 +2734,7 @@
       }
 
       const { videoClipsData, audioClipsData } = collectTimelineExportClips();
-      const workflowName = document.querySelector('.brand-title')?.textContent || '未命名工作流';
+      const workflowName = document.querySelector('.brand-title')?.textContent || '未命名画布';
 
       try {
         showToast(window.t ? window.t('timeline_assets_packing') : '正在打包素材，请稍候...', 'info');
