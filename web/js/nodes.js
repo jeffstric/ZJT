@@ -3677,32 +3677,42 @@
       return await syncShotFramesToShots(shotGroupNodeId, shotGroupNode, { isAsync: true });
     }
 
+    // 视频提示词各字段的中文兜底文案。
+    // 生成的文本会随节点落库并原样发给视频模型，因此 i18n 词典未加载或缺 key 时
+    // 必须走这里的兜底，绝不能把裸 key（如 video_prompt_scene）写进提示词。
+    const VIDEO_PROMPT_TEXT_FALLBACKS = {
+      'video_prompt_duration': '时长：{value}秒',
+      'video_prompt_time': '时间：{value}',
+      'video_prompt_weather': '天气：{value}',
+      'video_prompt_scene': '场景：{value}',
+      'video_prompt_shot_type': '镜头类型：{value}',
+      'video_prompt_camera_movement': '运镜：{value}',
+      'video_prompt_description': '视频提示词：{value}',
+      'video_prompt_scene_detail': '场景细节：{value}',
+      'video_prompt_action': '动作：{value}',
+      'video_prompt_mood': '情绪：{value}',
+      'video_prompt_dialogue': '对话：{value}',
+      'video_prompt_audio_notes': '音频备注：{value}',
+      'video_prompt_environment_sound': '环境音：{value}',
+      'video_prompt_background_music': '背景音乐：{value}'
+    };
+
+    function videoPromptTextT(key, params){
+      if(typeof window !== 'undefined' && typeof window.t === 'function'){
+        const translated = window.t(key, params);
+        // t() 在词典未加载/缺 key 时原样返回 key（且不做占位符替换）：视为未命中
+        if(typeof translated === 'string' && translated !== key) return translated;
+      }
+      let str = VIDEO_PROMPT_TEXT_FALLBACKS[key] || key;
+      if(params) Object.keys(params).forEach(k => { str = str.replace(`{${k}}`, params[k]); });
+      return str;
+    }
+
     // 将视频提示词JSON转换为可读文本格式
     function convertVideoPromptToText(jsonString){
       try {
         const data = JSON.parse(jsonString);
-        const t = window.t || ((key, params) => {
-          // 回退：从 key 中提取默认值
-          const fallbacks = {
-            'video_prompt_duration': '时长：{value}秒',
-            'video_prompt_time': '时间：{value}',
-            'video_prompt_weather': '天气：{value}',
-            'video_prompt_scene': '场景：{value}',
-            'video_prompt_shot_type': '镜头类型：{value}',
-            'video_prompt_camera_movement': '运镜：{value}',
-            'video_prompt_description': '视频提示词：{value}',
-            'video_prompt_scene_detail': '场景细节：{value}',
-            'video_prompt_action': '动作：{value}',
-            'video_prompt_mood': '情绪：{value}',
-            'video_prompt_dialogue': '对话：{value}',
-            'video_prompt_audio_notes': '音频备注：{value}',
-            'video_prompt_environment_sound': '环境音：{value}',
-            'video_prompt_background_music': '背景音乐：{value}'
-          };
-          let str = fallbacks[key] || key;
-          if(params) Object.keys(params).forEach(k => { str = str.replace(`{${k}}`, params[k]); });
-          return str;
-        });
+        const t = videoPromptTextT;
 
         let text = '';
         if(data.duration) text += t('video_prompt_duration', { value: data.duration }) + '\n';
@@ -3738,6 +3748,30 @@
         console.error('Failed to convert video prompt to text:', e);
         return jsonString;
       }
+    }
+
+    // 存量脏数据判定：整段文本的每一行都是 i18n 裸 key（词典未加载时 t() 的回落结果）。
+    // 用户编辑过的提示词不会整段只有 key，因此不会被误判。
+    function isRawI18nKeyPromptText(text){
+      if(typeof text !== 'string' || !text.trim()) return false;
+      const lines = text.split('\n').map(line => line.trim()).filter(Boolean);
+      if(lines.length === 0) return false;
+      return lines.every(line => /^video_prompt_[a-z_]+$/.test(line));
+    }
+
+    // 存量自愈：早期版本在 i18n 词典就绪前生成 videoPromptText，t() 回落成裸 key
+    // 并随自动保存落库（刷新也不会恢复）。这类文本既不可读，也会被原样发给视频
+    // 模型，这里用 shotJson 重新格式化。返回是否发生了修复。
+    function healShotFrameVideoPromptText(node){
+      if(!node || !node.data) return false;
+      const shotJson = node.data.shotJson;
+      if(!shotJson || typeof shotJson !== 'object') return false;
+      if(!isRawI18nKeyPromptText(node.data.videoPromptText)) return false;
+      const healed = convertVideoPromptToText(JSON.stringify(shotJson));
+      // 重新格式化仍失败（JSON 异常等）时保持原样，避免把异常内容写进节点
+      if(typeof healed !== 'string' || !healed.trim() || isRawI18nKeyPromptText(healed)) return false;
+      node.data.videoPromptText = healed;
+      return true;
     }
 
     // 瘦身 workflow_data：scriptData（剧本解析结果）含全量 locations/shot_groups/世界数据，
@@ -4883,5 +4917,5 @@
 
     // ES Module exports（供 Vitest 测试使用，不影响浏览器全局变量）
     if (typeof module !== 'undefined') {
-      module.exports = { truncateErrorMessage, resolveGridConfig, buildGridPrompt, normalizeGridImageModelValue, getDefaultGridImageModelValue };
+      module.exports = { truncateErrorMessage, resolveGridConfig, buildGridPrompt, normalizeGridImageModelValue, getDefaultGridImageModelValue, convertVideoPromptToText, isRawI18nKeyPromptText, healShotFrameVideoPromptText };
     }

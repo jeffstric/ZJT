@@ -17,6 +17,19 @@ window.ZJTi18n = (() => {
     loadedNamespaces: [] // 记录已加载的命名空间
   };
 
+  // 就绪态：词典是异步 fetch 的，init()/setLocale() 完成后才置位。
+  // 页面里「文案在渲染期求值后被固化」的链路（画布节点 DOM、随自动保存落库的
+  // 提示词文本）必须先 whenReady()，否则 t() 会回落成裸 key（见 t() 注释）。
+  let ready = false;
+  let markReady = null;
+  const readyPromise = new Promise((resolve) => { markReady = resolve; });
+
+  function setReady() {
+    if (ready) return;
+    ready = true;
+    markReady();
+  }
+
   /**
    * 加载翻译文件
    * @param {string} locale - 语言代码（如 'zh-CN', 'en'）
@@ -157,6 +170,8 @@ window.ZJTi18n = (() => {
       await loadMessages(locale, ns);
     }
 
+    setReady();
+
     // 语言变化时通知所有监听器
     if (localeChanged) {
       emit('locale-changed', { locale, namespaces: namespacesToLoad });
@@ -204,6 +219,29 @@ window.ZJTi18n = (() => {
     for (const ns of namespaces) {
       await loadMessages(state.locale, ns);
     }
+    setReady();
+  }
+
+  /**
+   * 词典是否已加载完成（t() 能返回真实文案）
+   */
+  function isReady() {
+    return ready;
+  }
+
+  /**
+   * 等待词典就绪。渲染期会把 t() 结果固化进 DOM / 落库数据的链路（画布节点、
+   * 分镜视频提示词）必须先等待，否则未加载时 t() 回落成裸 key 并被永久保存。
+   * 超时返回 false（不阻塞页面），调用方应保证自身有兜底文案。
+   * @param {number} timeoutMs - 最长等待毫秒数
+   * @returns {Promise<boolean>} 是否已就绪
+   */
+  function whenReady(timeoutMs = 5000) {
+    if (ready) return Promise.resolve(true);
+    return Promise.race([
+      readyPromise.then(() => true),
+      new Promise((resolve) => setTimeout(() => resolve(false), timeoutMs))
+    ]);
   }
 
   // 公共 API
@@ -214,7 +252,9 @@ window.ZJTi18n = (() => {
     setLocale,
     on,
     off,
-    init
+    init,
+    isReady,
+    whenReady
   };
 })();
 
