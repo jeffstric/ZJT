@@ -200,3 +200,70 @@ def test_submit_to_database_phase_a_uses_ownership_merge(monkeypatch):
     assert phase_a_kwargs["reference_images"] == [_topview()]
     assert "reference_image" not in phase_a_kwargs
     assert calls[1] == (10, {"parent_id": None})
+
+
+def test_build_location_spatial_publish_fields_non_empty_only():
+    fields = script_writer.build_location_spatial_publish_fields({
+        'three_scene_code': '  buildWorld();  ',
+        'three_scene_code_initial': '',
+        'glb_url': '/upload/scene/glb/a.glb?token=1',
+        'anchor_json': {'default': {'fov': 50}},
+        'spatial_json': {'room': {'width': 4}},
+        'entrances': [],
+    })
+    assert fields['three_scene_code'] == '  buildWorld();  '
+    assert 'three_scene_code_initial' not in fields
+    assert fields['glb_url'] == '/upload/scene/glb/a.glb?token=1'
+    assert json.loads(fields['anchor_json']) == {'default': {'fov': 50}}
+    assert json.loads(fields['spatial_json']) == {'room': {'width': 4}}
+    assert fields['entrances'] == '[]'
+
+    merged = script_writer.build_location_publish_fields(_existing([]), {'description': 'd', 'three_scene_code': 'abc()'})
+    assert merged['three_scene_code'] == 'abc()'
+    empty = script_writer.build_location_spatial_publish_fields({'three_scene_code': ' ', 'glb_url': 'bad'})
+    assert empty == {}
+
+
+def test_submit_to_database_create_applies_spatial_fields(monkeypatch):
+    created_calls = []
+    updates = []
+
+    monkeypatch.setattr(script_writer, "get_auth_user_id", lambda request: 1)
+    monkeypatch.setattr(script_writer, "check_claimed_user_id", lambda claimed, auth: None)
+
+    async def fake_owner(world_id, auth_user_id):
+        return None
+
+    monkeypatch.setattr(script_writer, "_ensure_world_owner", fake_owner)
+
+    fm = script_writer.file_manager
+    monkeypatch.setattr(fm, "get_world_json", lambda user_id, world_id: None)
+    monkeypatch.setattr(fm, "list_characters", lambda user_id, world_id: [])
+    monkeypatch.setattr(fm, "list_scripts", lambda user_id, world_id: [])
+    monkeypatch.setattr(fm, "list_props", lambda user_id, world_id: [])
+    loc_json = _loc_data(three_scene_code='world3D()', entrances=[{'edge': 'x-'}])
+    monkeypatch.setattr(fm, "list_locations", lambda user_id, world_id: [
+        {"name": "保安更衣室", "json_data": loc_json},
+    ])
+
+    from model.location import LocationModel
+    monkeypatch.setattr(LocationModel, "get_by_name", staticmethod(lambda world_id, name: None))
+
+    def fake_create(**kwargs):
+        created_calls.append(kwargs)
+        return 55
+
+    monkeypatch.setattr(LocationModel, "create", staticmethod(fake_create))
+    monkeypatch.setattr(LocationModel, "update", staticmethod(lambda record_id, **kw: updates.append((record_id, kw)) or 1))
+
+    request = SimpleNamespace(headers={})
+    response = asyncio.run(script_writer.submit_to_database.__wrapped__(
+        request, script_writer.SubmitDatabaseRequest(user_id="1", world_id="3")))
+
+    payload = json.loads(response.body)
+    assert payload["success"] is True, payload
+    assert created_calls[0]['glb_url'] is None
+    spatial_updates = [kw for rid, kw in updates if rid == 55 and 'three_scene_code' in kw]
+    assert len(spatial_updates) == 1
+    assert spatial_updates[0]['three_scene_code'] == 'world3D()'
+    assert json.loads(spatial_updates[0]['entrances']) == [{'edge': 'x-'}]

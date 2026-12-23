@@ -73,7 +73,6 @@ from services.storyboard_spatial import (
 )
 from services.storyboard_spatial.env_glbs import normalize_env_glb_url
 from llm.llm_client_factory import get_available_models, get_llm_client
-from script_writer_core.world_package import has_full_world_snapshot, restore_full_world
 
 # ==================== 加载 API 配置 ====================
 def _load_api_config():
@@ -3314,6 +3313,27 @@ async def sync_files(request: Request, sync_request: SyncFilesRequest):
             'message': f'同步失败: {str(e)}'
         }, status_code=500)
 
+def build_location_spatial_publish_fields(loc_data: dict) -> Dict[str, Any]:
+    """场景 3D 空间字段写回规划：草稿非空才写，缺键/空值不动 DB（清除走专用接口）。"""
+    if not isinstance(loc_data, dict):
+        return {}
+    fields: Dict[str, Any] = {}
+    for key in ('three_scene_code', 'three_scene_code_initial'):
+        value = loc_data.get(key)
+        if isinstance(value, str) and value.strip():
+            fields[key] = value
+    glb_url = normalize_env_glb_url(loc_data.get('glb_url'))
+    if glb_url:
+        fields['glb_url'] = glb_url
+    for key in ('anchor_json', 'spatial_json', 'entrances'):
+        value = loc_data.get(key)
+        if isinstance(value, (dict, list)):
+            fields[key] = json.dumps(value, ensure_ascii=False)
+        elif isinstance(value, str) and value.strip():
+            fields[key] = value
+    return fields
+
+
 def build_location_publish_fields(existing: Any, loc_data: dict) -> Dict[str, Any]:
     """入库 Phase A：已存在场景本次要写哪些字段（纯函数，便于单测）。
 
@@ -3331,9 +3351,7 @@ def build_location_publish_fields(existing: Any, loc_data: dict) -> Dict[str, An
     reference_image = loc_data.get('reference_image')
     if reference_image:
         fields['reference_image'] = reference_image
-    glb_url = normalize_env_glb_url(loc_data.get('glb_url'))
-    if glb_url:
-        fields['glb_url'] = glb_url
+    fields.update(build_location_spatial_publish_fields(loc_data))
     reference_images = loc_data.get('reference_images')
     if isinstance(reference_images, list):
         current = getattr(existing, 'reference_images', None)
@@ -3359,27 +3377,6 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
 
         user_id = int(auth_user_id)
         world_id = int(submit_request.world_id)
-
-        if has_full_world_snapshot(file_manager.base_dir, str(user_id), str(world_id)):
-            try:
-                full_result = await asyncio.to_thread(
-                    restore_full_world, file_manager.base_dir, str(user_id), str(world_id),
-                )
-            except ValueError as e:
-                return JSONResponse(
-                    status_code=409,
-                    content={'success': False, 'error': str(e)},
-                )
-            return JSONResponse({
-                'success': True,
-                'total': full_result['total'],
-                'skipped': 0,
-                'details': full_result,
-                'message': (
-                    f"完整世界恢复成功：{full_result['total']} 条记录，"
-                    f"{full_result['assets']} 个媒体资产"
-                ),
-            })
 
         from model.world import WorldModel
         from model.character import CharacterModel
@@ -3603,6 +3600,12 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                             description=description,
                             glb_url=glb_url or None,
                         )
+                        create_spatial_fields = {
+                            k: v for k, v in build_location_spatial_publish_fields(loc_data).items()
+                            if k != 'glb_url'
+                        }
+                        if create_spatial_fields:
+                            LocationModel.update(loc_id, **create_spatial_fields)
                     name_to_db_id[name] = int(loc_id)
                     # 「生成完场景」同步出 3D 空间：带默认图的场景登记待后台生成
                     # （worker 复核 默认图非空+世界为空 后才真正生成，见 §4.6）
@@ -7222,9 +7225,8 @@ async def export_world(
     request: Request,
     user_id: str = QueryParam(...),
     world_id: str = QueryParam(...),
-    include_history: bool = QueryParam(False),
 ):
-    """导出世界完整数据为 v3 流式快照包，include_history 控制任务与聊天历史"""
+    """导出世界 5 类基础数据（世界/角色/场景/道具/剧本）及场景 3D 空间、图片音频为 zip 包"""
     # 属主断言：user_id 必须与登录身份一致，且对该世界有 VIEW 权限（防跨用户越权导出）
     auth_uid = get_auth_user_id(request)
     if auth_uid is not None and str(auth_uid) != str(user_id):
@@ -7241,8 +7243,7 @@ async def export_world(
     zip_path = None
     try:
         zip_path = await asyncio.to_thread(
-            file_manager.export_world_full, user_id, world_id,
-            include_history=include_history,
+            file_manager.export_world, user_id, world_id,
         )
         filename = os.path.basename(zip_path)
         storage = get_file_storage(get_config())
