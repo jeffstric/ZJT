@@ -82,16 +82,8 @@
 | `WORLD_IMPORT_JOB_MAX_CONCURRENT` | `2` | 同时进行的导入任务上限（跨 worker 统计） |
 | `WORLD_IMPORT_MAX_TOTAL_UNCOMPRESSED_BYTES` | `2 * 1024 * 1024 * 1024` | zip 解压总量上限（2 GB），超过直接拒绝导入（防 zip 炸弹） |
 | `WORLD_IMPORT_MAX_ENTRY_UNCOMPRESSED_BYTES` | `512 * 1024 * 1024` | 单 entry 未压缩大小上限（512 MB），超过直接拒绝导入 |
-| `WORLD_FULL_EXPORT_FORMAT` | `world-full-export` | 全量世界包格式标识 |
-| `WORLD_FULL_EXPORT_VERSION` | `3` | 当前分表 NDJSON 快照版本 |
-| `WORLD_FULL_EXPORT_LEGACY_VERSION` | `2` | 兼容单一 `world_full.json` 的快照版本 |
-| `WORLD_FULL_SNAPSHOT_FILENAME` | `world_full.json` | v2 单一快照文件名 |
-| `WORLD_FULL_MANIFEST_FILENAME` | `manifest.json` | v3 清单文件名 |
-| `WORLD_FULL_SNAPSHOT_DIR_NAME` | `snapshot` | v3 分表 NDJSON 目录 |
-| `WORLD_FULL_ASSET_METADATA_FILENAME` | `assets.json` | v3 资产元数据文件名 |
-| `WORLD_FULL_V3_MARKER_FILENAME` | `world_full_v3.json` | v3 暂存标记文件名 |
-| `WORLD_FULL_DB_BATCH_SIZE` | `1000` | 主键游标分页及 NDJSON 批处理大小 |
-| `WORLD_FULL_ASSET_DIR_NAME` | `full_assets` | 全量资产目录及暂存目录名 |
+| `LOCATION_SPATIAL_FIELDS` | 6 个场景 3D 字段 | 世界包随 `locations` 导出的 3D 空间字段清单（见 `constant.py`） |
+| `LOCATION_GLB_ZIP_DIR` | `glbs` | 世界包 zip 内场景本地 3D 环境 GLB 存放目录名 |
 
 ## Zip Slip 防护（2026-09 安全修复）
 
@@ -118,7 +110,7 @@
 
 ## 兼容性
 
-- `GET /api/export-world` 已升级为 v3 流式逻辑快照，同时保留 v1 草稿结构和 v2 恢复兼容性；数据范围、历史分级、身份脱敏、3D/GLB 资产、分页与提交恢复规则见 [世界导出与导入](script/world_export_import.md)。
+- `GET /api/export-world` 仅导出 5 类基础数据（世界、角色、场景、道具、剧本）及场景 3D 空间（含本地 GLB）与参考图/音频，已彻底去掉 v2/v3 全量快照导出与提交恢复；数据范围与 3D 空间写回规则见 [世界导出与导入](script/world_export_import.md)。
 - 旧的 `POST /api/import-world` **保留作为小文件兜底**，但已修复事件循环阻塞：
   - `await file.read()` 改为流式分块（1 MB/chunk）写临时文件；
   - `file_manager.import_world(...)` 用 `asyncio.to_thread` 包裹；

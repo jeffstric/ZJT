@@ -97,7 +97,11 @@ def test_implementation_configs_registered():
         assert config.provider == TaskProvider.YIJIANTONG
         # 可见性门控只依赖密钥（base_url 留空时管理页仍能看到条目）
         assert config.required_config_keys == ["yijiantong.api_key"]
-        assert config.enabled is True
+        if name == DriverImplementation.MINIMAX_H3_KEYFRAME_REF_YIJIANTONG_V1:
+            assert config.enabled is False
+            assert config.is_enabled("minimax_h3_reference_to_video") is False
+        else:
+            assert config.enabled is True
 
 
 def test_implementations_mounted_on_tasks():

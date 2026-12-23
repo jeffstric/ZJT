@@ -1,115 +1,76 @@
-# 世界导出与导入：v3 流式全量快照
+# 世界导出与导入：5 类基础数据包（含场景 3D 空间）
 
 ## 功能口径
 
-`GET /api/export-world` 默认导出“当前作品”v3 世界包，包含世界、角色、场景、道具、剧本、画布、故事板、分镜、分镜资产、对白、3D 数据和被引用的媒体文件。
+`GET /api/export-world?user_id=...&world_id=...` 只导出 5 类基础数据及其媒体文件：
 
-需要同时迁移任务执行记录和剧本智能体聊天历史时，使用：
+- 世界（`worlds/`）
+- 角色（`characters/`）
+- 场景（`locations/`）
+- 道具（`props/`）
+- 剧本（`scripts/`）
 
-```text
-GET /api/export-world?user_id=...&world_id=...&include_history=true
-```
+除此之外，**场景（location）的 3D 空间数据**也会随场景 JSON 一起导出，并在提交入库时写回。
 
-`include_history=true` 额外包含：
+**已移除全量世界包（v2/v3 全量快照）导出与提交恢复**：不再打包故事板、分镜、分镜资产、对白、画布（`video_workflow`）、配音任务（`ai_audio`）、对话/任务历史等数据，也不再接受 `include_history` 参数。前端「导出世界数据」按钮无需改动，直接请求上述接口即可。
 
-- 故事板图片批次、场景多角度任务；
-- 剧本拆分任务与分段检查点、异步 3D 任务；
-- 剧本智能体会话、消息、摘要、任务和验证记录。
+这样导出后通过「提交到数据库」（`POST /api/submit-to-database`）时，始终走 5 类基础数据入库分支（世界、角色、剧本、场景、道具），可提交到已有世界更新对应基础数据，**不要求目标必须是空白世界**，也不会把分镜/画布等数据写库。
 
-宫格生图任务（`grid_image_tasks`）不属于世界内容，任何模式下都不进包：产物已回写到角色、场景、道具和分镜资产，任务记录只被轮询与 7 天清理使用。
+## 场景 3D 空间的保留方式
 
-v1 老包继续走基础草稿导入。v2 的单一 `world_full.json` 包和 v3 的分表 NDJSON 包均可恢复。v1 包没有画布、故事板、分镜和 3D 环境，完整迁移需要重新导出。
+3D 空间主要存储在数据库 `location` 表的以下字段（DB 权威），而日常磁盘草稿 `locations/*.json` 不一定包含这些键：
 
-## v3 性能设计
+| 字段 | 说明 |
+|---|---|
+| `three_scene_code` | 3D 布景世界代码 |
+| `three_scene_code_initial` | 3D 世界初始副本 |
+| `glb_url` | 现成 3D 环境 GLB 地址 |
+| `anchor_json` | 双锚点机位 JSON |
+| `spatial_json` | 世界坐标空间元数据 JSON |
+| `entrances` | 门位登记 JSON |
 
-### 分页与流式写入
+处理规则：
 
-`script_writer_core/world_package/streaming.py` 先建立轻量 ID 关系索引，再按表、按主键游标分批读取：
+1. **导出**：`FileManager.export_world` 按场景名从 `LocationModel.list_by_world` 读取上述 6 个字段，将 DB 中非空值合并进对应 `locations/*.json`（草稿里已有的非空其他基础字段不变）。
+   - `glb_url` 若指向本地 `<base_dir>/upload/` 下实际存在的 `.glb` 文件（如 `/upload/scene/glb/xxx.glb` 或站内完整 URL），会把 GLB 文件打包进 zip 的 `glbs/<filename>`，JSON 中的 `glb_url` 改写为 `glbs/<filename>`，并写入 `glb_mapping.json`（`filename → /upload/...`）。
+   - 非本地 `/upload/` 路径的 `glb_url`（如内置 `/assets/scenes/...` 或外部 CDN URL）原样保留；本地文件缺失时同样保留原 URL，不中断导出。
+2. **导入**：`FileManager.import_world` 将 zip 内 `glbs/<filename>` 按 `glb_mapping.json` 中的 `url_path` 安全解压到 `<base_dir>/upload/...`（经 `_safe_zip_entry_file` 做 Zip Slip 防护，已存在的文件不覆盖），并把 JSON 中的 `glbs/<filename>` 还原为 `/upload/...` 相对 URL。
+3. **提交入库（`submit_to_database`）**：
+   - 已存在场景：`build_location_publish_fields` 在原有所有权合并基础上并入 `build_location_spatial_publish_fields` 的结果——`three_scene_code` / `three_scene_code_initial` 非空字符串才写；`glb_url` 经 `normalize_env_glb_url` 校验合法才写；`anchor_json` / `spatial_json` / `entrances` 为 dict/list 时序列化为 JSON 字符串写入（含空列表 `[]`），缺键或空值不动 DB。
+   - 新建场景：先 `LocationModel.create`（写入基础字段与 `glb_url`），再对其余非空 3D 空间字段调用一次 `LocationModel.update` 补齐。
 
-```sql
-SELECT * FROM storyboard_scene
-WHERE storyboard_id IN (...) AND id > %s
-ORDER BY id
-LIMIT 1000
-```
-
-每批记录序列化后立即写入 `snapshot/<table>.ndjson`，不再把全部表和完整快照 JSON 同时放入内存。分页大小由 `WORLD_FULL_DB_BATCH_SIZE` 控制，默认 1000。
-
-### 媒体去重
-
-ZIP 中只保留一份 `full_assets`。v1 的 `images/`、`audios/` 不再重复打包；导入时从同一份全量资产恢复 v1 兼容目录，保证提交前的草稿图片和音频仍可使用。相同源路径只登记一个资产 ID。
-
-### 精简二次写回
-
-恢复时先在首轮 INSERT 解析已有引用，仅把存在前后向引用、确实需要延迟回填的记录放入第二阶段。第二阶段重新计算目标数据，并且只在结果与首轮数据不同时执行 UPDATE，避免对所有记录进行约 2N 次写入。
-
-## 包结构
+## zip 包结构
 
 ```text
-manifest.json                 # format/version/include_history/counts
-assets.json                   # 资产大小、SHA-256、目标目录
-snapshot/
-  world.ndjson
-  location.ndjson
-  video_workflow.ndjson
-  storyboard.ndjson
-  storyboard_scene.ndjson
-  ...
-full_assets/                  # 唯一一份全量媒体
-characters/ ... worlds/       # v1 兼容草稿 JSON，不含重复媒体
-metadata.json                 # 已脱敏的 v1 元数据
+metadata.json             # export_version=1.0、image_count、audio_count、glb_count、subdirs（5类）
+image_mapping.json        # 可选，图片 filename → 原 URL 路径
+audio_mapping.json        # 可选，音频 filename → 原 URL 路径
+glb_mapping.json          # 可选，GLB filename → 原 URL 路径
+script_problem.json       # 可选
+worlds/*.json
+characters/*.json
+locations/*.json
+props/*.json
+scripts/*.json
+images/*                  # 参考图文件
+audios/*                  # 角色默认音频文件
+glbs/*                    # 场景 3D 环境本地 GLB 文件（如有）
 ```
 
-NDJSON 每行一条记录，导入恢复时逐行读取。`include_history=false` 时，分镜中的 `script_split_task_id` 会置空，避免当前作品包引用未导出的执行任务。
+导出 JSON 会清除顶层数据库 ID 字段（`id` / `user_id` 等），图片、角色默认音频和本地 GLB 引用改写为包内相对路径。
 
-## 身份与安全
+## 导入与旧暂存清理
 
-压缩包不携带源 `user_id`、`world_id` 或其嵌套 JSON 变体。嵌套身份位置使用 `target://user`、`target://world` 占位，导入时替换为当前登录用户和目标世界。世界草稿统一命名为 `worlds/world.json`，包内路径不包含源用户/世界目录。
+- 导入接口与旧版一致：`POST /api/import-world` 或七牛直传 + `POST /api/import-world-from-cloud` 后台任务，最终调用 `FileManager.import_world`。
+- `import_world` 每次导入开始时都会清理目标世界目录下可能残留的历史全量快照暂存文件/目录（`world_full_v3.json`、`world_full.json`、`snapshot/`、`full_assets/`），避免先导过全量包的世界在重新导入 5 类包后仍残留旧快照文件。
+- 导入只是写入 `files/script_writer/<user_id>/<world_id>/` 草稿文件和 `upload/` 媒体文件；用户点击「提交」后才通过 `submit_to_database` 入库。
 
-其他内部主键转换为 `ref://<table>/<old_id>`，业务 UUID 转换为 `key://...`。`business.py` 额外建立业务逻辑 ID 别名表：通过 `db_id`、`character_db_id`、`props_db_id`、`location_db_id` 将 `char_xxx`、`loc_xxx`、`prop_xxx` 映射到对应数字 ID；相关辅助字段同步重映射。`db_id: null` 的临时实体保留业务 ID，不强制创建数据库实体。恢复时生成目标主键和 UUID，重建：
+## 非阻塞说明
 
-- 场景父子关系；
-- 画布、故事板、剧本、分镜关联；
-- 分镜选中资产、对白、配音和角色关联；
-- AI 生成记录与媒体映射；
-- 智能体会话、任务、消息、验证和摘要；
-- `workflow_data`、`prompt_json`、任务配置等嵌套 JSON。
+- `GET /api/export-world` 在异步接口内通过 `asyncio.to_thread(file_manager.export_world, ...)` 执行同步打包与 DB 读取，上传存储也通过异步 `storage.upload_file` 完成。
+- 导入链路（直传后台任务与旧 `import-world` 兜底）均在协程内通过 `asyncio.to_thread` 调用同步 `file_manager.import_world`。
 
-`auth_token`、API Key、Cookie、Worker 租约和活跃幂等键不进入压缩包。运行中的任务以取消/失败终态恢复。`character.name_key` 等数据库生成列由目标数据库重新生成。
+## 测试
 
-资产使用 `asset://`（URL）和 `asset-path://`（相对路径）引用。导入暂存时校验路径、大小和 SHA-256，异常会清除整份暂存快照。恢复 URL 时按资产 ID 长度倒序替换，避免 `asset_2` 误匹配 `asset_20` 等多位编号前缀。
-
-## 导出与恢复流程
-
-主要模块：
-
-- `streaming.py`：v3 ID 索引、分页读取、NDJSON 流式导出和历史分级；
-- `streaming_import.py`：v3 暂存校验、逐行恢复和延迟引用回填；
-- `exporter.py` / `importer.py`：v2 兼容导出与恢复、公共序列化和资产处理；
-- `schema.py`：表关系、身份字段、敏感字段、生成列和任务状态规则；
-- `store.py`：MySQL 一致性读取、游标分页和事务写入。
-
-`FileManager.export_world_full` 使用 v3 流式导出。Web 接口通过 `asyncio.to_thread` 调用同步导出/恢复函数，不阻塞事件循环。
-
-点击「提交」时，`POST /api/submit-to-database` 自动识别 v2/v3 暂存快照：
-
-1. 校验目标世界为空；已有角色、场景、剧本、画布、故事板或相关生成任务时返回 409，并提示“请先创建空白世界并完成导入，再新建画布”。导入确认框会提前展示同一操作顺序。
-2. 将资产复制到目标 `upload`，生成新文件名和 URL。
-3. 锁定目标世界，在一个事务中恢复全部记录。
-4. 替换空白世界打开页面时生成的占位智能体历史。
-5. 重算 `media_file_mapping.local_path_hash`，清空源 `cloud_path`。
-6. 成功后清理暂存；失败回滚数据库并删除本次复制的资产。
-
-世界偏好按 `user_id + world_id + pref_type` upsert。恢复全量包后不再走 v1 逐文件提交，也不触发场景 3D 自动重建。
-
-## 验证
-
-- `tests/utils/test_world_package.py`：v2/v3 round-trip、2 条一批的游标分页、历史分级、GLB 与嵌套引用、业务 ID 别名与临时实体、超过 20 个资产的编号前缀替换、媒体去重、精简 UPDATE、异常清理、非空世界拒绝。
-- `tests/api/test_world_full_export.py`：`include_history` 参数传递。
-- `tests/api/test_world_full_submit.py`：提交入口全量恢复和 409 分支。
-- `tests/utils/test_file_manager_export.py`、`tests/utils/test_file_manager_zip_slip.py`：v1 兼容与 Zip Slip 防护。
-- `tests/api/test_openvuln_cvss8_owner_guards.py`：导入属主权限回归。
-
-真机验证应覆盖 v3 导出、空白世界导入提交、故事板 3D、画布导演台、刷新后重新打开，以及 v1/v2 老包导入。
-
-2026-12-21 世界 19 真实问题包已完成修复验证：62 个分镜、3 个画布、2 个故事板及 353 个资产成功恢复，共 407 条记录；数据库中无 `ref://` 残留、无失效选中资产，实际引用的 277 个本地 URL 文件全部存在。
+- `tests/utils/test_file_manager_export.py`：`TestExportImportLocationSpatial` 覆盖 3D 字段合并导出、GLB 打包与导入还原、非 `/upload/` GLB 保留原 URL、路径穿越拒绝、导入时清理旧全量暂存残留；其余用例覆盖 5 类基础导出导入与 Zip Slip 防护。
+- `tests/api/test_submit_to_database_location_publish.py`：覆盖 `build_location_spatial_publish_fields` 纯函数边界、已存在场景 Phase A 合并，以及新建场景写回 3D 空间字段。
