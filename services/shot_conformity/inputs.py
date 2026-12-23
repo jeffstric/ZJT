@@ -17,9 +17,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from config.constant import (
-    COMPOSITION_DOOR_STATE_MARKER,
-    COMPOSITION_SPACE_STRUCTURE_MARKER,
     SpatialPromptConstants,
+    StoryboardAutoGenerateConstants,
 )
 
 from .constants import ShotConformityConstants as _C
@@ -29,11 +28,9 @@ from services.storyboard_agent_cli_service import (
     _compose_location_chain_for_scene,
 )
 from services.storyboard_reference_prompt_service import (
-    build_scene_wide_item,
     build_shot_top_view_item,
     resolve_three_shot_actor_visibility,
 )
-from services.storyboard_spatial import find_usable_scene_wide
 from services.storyboard_spatial.three_composition import (
     build_directive_for_scene,
     tan_h_from,
@@ -44,6 +41,7 @@ from services.storyboard_spatial.three_framing import (
     aspect_from_ratio,
     parse_three_code,
 )
+from utils.media_mapping_util import normalize_site_upload_image_url
 
 
 @dataclass
@@ -59,7 +57,7 @@ class ReviewInputs:
     # 鸟瞰位放的是哪种图："plan" = 3D 场景平面图（绑定 GLB 的场景生图时注入的那张，
     # plan_figure.py）；"" = 前端渲染的俯视鸟瞰图（绿色机位标记）。审查模型的图注不同。
     top_view_kind: str = ""
-    wide_scene_url: str = ""                      # 场景宽幅环境参考图（空=生图未注入/已剪枝）
+    wide_scene_url: str = ""                      # 场景宽幅环境参考图（仅当次 image_path 实发时非空）
     perspective: str = ""
     character_desc: str = ""
     scene_desc: str = ""
@@ -176,11 +174,15 @@ def build_review_inputs(
     *,
     shot_url: str,
     chain_codes: Optional[List[str]] = None,
+    generation_ref_urls: Optional[List[str]] = None,
 ) -> Optional[ReviewInputs]:
     """组装一次审查的材料；无 3D 空间代码返回 None。
 
     这里只收集与翻译，不做任何判定。参考图清单来自生图同一函数
     （scene_context），保证审查对照的材料与生图当时注入的一致。
+    宽幅环境图例外：它只在 generate_image 本地清单按需注入、事后才异步落库，
+    因此只认 ``generation_ref_urls``（当次 ai_tools.image_path 实发参考图）里
+    实际发出的那张；未传或未实发一律不带（fail-closed）。
     """
     three_code = str(prompt_json.get("three_scene_code") or "").strip()
     if not three_code:
@@ -252,20 +254,18 @@ def build_review_inputs(
 
     three_item = _first("three_shot")
     scene_item = _first("location")
-    # 宽幅环境图不在 scene_context.reference_image_items 里（它只在 generate_image
-    # 的本地清单注入），这里按同一 location、同一保鲜口径显式取，并复刻生图侧
-    # 门状态/空间结构冲突剪枝（顶视图豁免，宽幅图不豁免），保证审查同图。
+    # 宽幅环境图不在 scene_context.reference_image_items 里，且只在 generate_image
+    # 本地清单按需注入（未就绪不加、事后异步落库，门/结构剪枝与参考图超上限也会摘除）。
+    # 审查只认当次生成实际发出的参考图（ai_tools.image_path，已截断去重落库），按
+    # 落盘 URL 前缀识别其中的 wide——不现查 DB、不复刻剪枝，避免拿事后才生成/换源
+    # 重做的 wide 去审一张根本没参考它的成图。保留 image_path 原串，与弹窗 ref_images 一致。
     wide_scene_url = ""
-    wide_entry = find_usable_scene_wide(location) if location is not None else None
-    wide_item = build_scene_wide_item(location, wide_entry)
-    if wide_item:
-        has_three = bool(str(three_item.get("url") or three_ref_raw).strip())
-        pruned = has_three and (
-            COMPOSITION_DOOR_STATE_MARKER in directive
-            or COMPOSITION_SPACE_STRUCTURE_MARKER in directive
-        )
-        if not pruned:
-            wide_scene_url = wide_item["url"]
+    for ref_url in generation_ref_urls or []:
+        raw = str(ref_url or "").strip()
+        normalized = normalize_site_upload_image_url(raw) or ""
+        if normalized.startswith(StoryboardAutoGenerateConstants.SCENE_WIDE_URL_PREFIX):
+            wide_scene_url = raw
+            break
     actor_items = [
         item for item in items if item.get("source_type") == "character" and item.get("url")
     ][:_C.MAX_ACTOR_REFS]

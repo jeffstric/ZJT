@@ -3,10 +3,9 @@
  *
  * 覆盖：
  * - 纯函数 applySceneWideToShotRefs：插在场景图之后、图号重排、超上限先丢宽幅、尾截后图号仍对齐、不改入参；
- * - findLocalSceneWideEntry：JSON 字符串解析、source_photo_url 保鲜、忽略非本来源；
  * - generateShotFrameImage 端到端（模拟 /api/characters、ensure、authPostForm）：
  *   ready 时 ref_image_urls 与 prompt 图例/使用说明一致；generating 本次不加且不等待；
- *   disabled 不加；ensure 403 时用本地保鲜条目兜底；异常完全回退原行为；
+ *   disabled 不加；ensure 非 200（400/401/403/404/500）与网络异常均不走本地兜底、完全回退原行为；
  *   视频侧共用的 collectShotFrameRefImages 本身不含宽幅逻辑。
  */
 import fs from 'node:fs';
@@ -142,15 +141,9 @@ describe('画布分镜宽幅环境图：纯函数', () => {
         expect(overBoth.promptSuffix[9]).toBe('图10是素材10');
     });
 
-    it('findLocalSceneWideEntry 校验来源与源照片保鲜', () => {
+    it('不再暴露本地兜底选择器（只认后端 ready，本地不自选条目）', () => {
         const s = loadHelpers();
-        const raw = JSON.stringify([
-            { source: 'scene_photo_wide', url: '/upload/old.jpg', source_photo_url: '/upload/old-main.png' },
-            { source: 'scene_photo_wide', url: '/upload/w.jpg', source_photo_url: 'https://a.example.com/upload/main.png' },
-        ]);
-        expect(s.findLocalSceneWideEntry(raw, '/upload/main.png').url).toBe('/upload/w.jpg');
-        expect(s.findLocalSceneWideEntry(raw, '/upload/changed.png')).toBeNull();
-        expect(s.findLocalSceneWideEntry('bad json', '/upload/main.png')).toBeNull();
+        expect(s.findLocalSceneWideEntry).toBeUndefined();
     });
 });
 
@@ -187,8 +180,11 @@ describe('画布分镜生成分镜图：完整提交链路', () => {
         expect(toasts.some(t => t.msg.includes('宽幅环境图生成中'))).toBe(true);
     });
 
-    it('ensure disabled：不加宽幅图、也不走本地兜底', async () => {
-        const localWide = { source: 'scene_photo_wide', url: '/upload/local-wide.jpg', source_photo_url: '/upload/location/pic/main.png' };
+    it('ensure disabled：不加宽幅图，即使本地有同版本条目也不注入', async () => {
+        const localWide = {
+            source: 'scene_photo_wide', url: '/upload/local-wide.jpg',
+            source_photo_url: '/upload/location/pic/main.png', style_version: 'equirect_no_people_v1',
+        };
         const env = runGenerateShotFrameImage({
             ensureResponder: async () => ({ ok: true, json: async () => ({ success: true, status: 'disabled' }) }),
             extraLocRefs: [localWide],
@@ -198,22 +194,43 @@ describe('画布分镜生成分镜图：完整提交链路', () => {
         expect(submitted[0].prompt).not.toContain('宽幅');
     });
 
-    it('ensure 403（无 location:update 权限）：退回本地已过保鲜比对的宽幅条目', async () => {
-        const localWide = { source: 'scene_photo_wide', url: '/upload/local-wide.jpg', source_photo_url: '/upload/location/pic/main.png' };
+    // 非 200 一律不走本地兜底：即使本地有源照片相同的新版（或旧版）条目，也不绕过
+    // 后端 style_version 与开关判定。
+    for (const statusCode of [400, 401, 403, 404, 500]) {
+        it(`ensure HTTP ${statusCode}：本地即使有 wide 条目也不注入，照常生图`, async () => {
+            const localWide = {
+                source: 'scene_photo_wide', url: '/upload/local-wide.jpg',
+                source_photo_url: '/upload/location/pic/main.png', style_version: 'equirect_no_people_v1',
+            };
+            const legacyWide = {
+                source: 'scene_photo_wide', url: '/upload/legacy-wide.jpg',
+                source_photo_url: '/upload/location/pic/main.png',
+            };
+            const env = runGenerateShotFrameImage({
+                ensureResponder: async () => ({ ok: false, status: statusCode, json: async () => ({ error: 'error' }) }),
+                extraLocRefs: [localWide, legacyWide],
+            });
+            const { submitted } = await env.run();
+            expect(submitted).toHaveLength(1);
+            expect(submitted[0].apiUrl).toBe('/api/image-edit');
+            expect(submitted[0].urls).toEqual([env.charUrl, env.scenePhoto, env.propUrl]);
+            expect(submitted[0].urls).not.toContain('/upload/local-wide.jpg');
+            expect(submitted[0].urls).not.toContain('/upload/legacy-wide.jpg');
+            expect(submitted[0].prompt).not.toContain('宽幅');
+        });
+    }
+
+    it('ensure 网络异常（即使本地有 wide 条目）：回退原参考图与原提示词形态', async () => {
+        const localWide = {
+            source: 'scene_photo_wide', url: '/upload/local-wide.jpg',
+            source_photo_url: '/upload/location/pic/main.png', style_version: 'equirect_no_people_v1',
+        };
         const env = runGenerateShotFrameImage({
-            ensureResponder: async () => ({ ok: false, status: 403, json: async () => ({ error: 'forbidden' }) }),
+            ensureResponder: async () => { throw new Error('network down'); },
             extraLocRefs: [localWide],
         });
         const { submitted } = await env.run();
-        expect(submitted[0].urls).toContain('/upload/local-wide.jpg');
-        expect(submitted[0].prompt).toContain('场景宽幅环境参考图使用说明');
-    });
-
-    it('ensure 网络异常且无本地条目：完全回退原参考图与原提示词形态', async () => {
-        const env = runGenerateShotFrameImage({
-            ensureResponder: async () => { throw new Error('network down'); },
-        });
-        const { submitted } = await env.run();
+        expect(submitted).toHaveLength(1);
         expect(submitted[0].urls).toEqual([env.charUrl, env.scenePhoto, env.propUrl]);
         expect(submitted[0].prompt).not.toContain('宽幅');
     });

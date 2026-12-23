@@ -42,7 +42,7 @@ describe('场景宽幅环境图前端 ensure', () => {
         expect(ensureLocationSceneWideMock).toHaveBeenCalledTimes(1);
     });
 
-    it('generating 后轮询到 ready', async () => {
+    it('generating 后轮询到 ready（首次触发、后续轮询全部 trigger:false 只读）', async () => {
         ensureLocationSceneWideMock
             .mockResolvedValueOnce({ status: 'generating' })
             .mockResolvedValueOnce({ status: 'ready', url: '/upload/w2.jpg' });
@@ -51,14 +51,35 @@ describe('场景宽幅环境图前端 ensure', () => {
         const result = await pending;
         expect(result).toEqual({ status: 'ready', url: '/upload/w2.jpg' });
         expect(ensureLocationSceneWideMock).toHaveBeenCalledTimes(2);
+        expect(ensureLocationSceneWideMock.mock.calls[0]).toEqual(['6951']);
+        expect(ensureLocationSceneWideMock.mock.calls[1]).toEqual(['6951', { trigger: false }]);
     });
 
-    it('超时放行：预算耗尽后返回 generating，不抛错', async () => {
+    it('后台失败后只读轮询收到 missing：3s 即返回 skipped 停止轮询，不等满 180s', async () => {
+        ensureLocationSceneWideMock
+            .mockResolvedValueOnce({ status: 'generating' })   // 首次触发后台生成
+            .mockResolvedValue({ status: 'missing' });          // 后台失败退出，inflight 清除
+        const pending = ensureSceneWideForScene(101);
+        await vi.advanceTimersByTimeAsync(3100);
+        const result = await pending;
+        expect(result).toEqual({ status: 'skipped' });
+        expect(ensureLocationSceneWideMock).toHaveBeenCalledTimes(2);
+        expect(ensureLocationSceneWideMock.mock.calls[1]).toEqual(['6951', { trigger: false }]);
+        // 继续推进时间也不再发任何轮询请求（彻底停止，不是仅提前 resolve）
+        await vi.advanceTimersByTimeAsync(200000);
+        expect(ensureLocationSceneWideMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('超时放行：持续 generating（确实在生成）时预算耗尽返回 generating，轮询全程只读', async () => {
         ensureLocationSceneWideMock.mockResolvedValue({ status: 'generating' });
         const pending = ensureSceneWideForScene(101);
         await vi.advanceTimersByTimeAsync(185000);
         const result = await pending;
         expect(result).toEqual({ status: 'generating' });
+        expect(ensureLocationSceneWideMock.mock.calls.length).toBeGreaterThan(1);
+        for (const call of ensureLocationSceneWideMock.mock.calls.slice(1)) {
+            expect(call).toEqual(['6951', { trigger: false }]);
+        }
     });
 
     it('网络异常返回 skipped 放行；disabled 原样返回', async () => {

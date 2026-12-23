@@ -2,9 +2,9 @@
  * 场景宽幅环境参考图（21:9 球面展开全景风格）生图前兜底 ensure。
  *
  * 主路径是场景照片落库时的后台预生成；本模块只兜底「点生图时还没好」：
- * 调一次 ensure 触发后台生成并短轮询，沿用顶视图的等待预算
- * （PHOTO_TOPVIEW_WAIT_TIMEOUT_MS / PHOTO_TOPVIEW_POLL_INTERVAL_MS）。
- * 超时、网络异常、disabled 一律放行——后端注入侧本次不加宽幅图，绝不阻断生图。
+ * 首次调 ensure 触发后台生成并短轮询，后续轮询只读状态（trigger=false）不重复触发；
+ * 沿用顶视图的等待预算（PHOTO_TOPVIEW_WAIT_TIMEOUT_MS / PHOTO_TOPVIEW_POLL_INTERVAL_MS）。
+ * 后台未在生成（失败/预检跳过）、超时、网络异常、disabled 一律放行——本次不加宽幅图，绝不阻断生图。
  */
 import { ensureLocationSceneWide } from './api.js';
 import {
@@ -23,6 +23,7 @@ function sleep(ms) {
 
 /**
  * 按 locationId ensure 场景宽幅环境图（同 location 并发调用共享同一 Promise）。
+ * 首次请求触发后台生成；后续短轮询只读状态（trigger=false），后台未在生成即提前放行。
  * 返回 { status: 'ready'|'generating'|'disabled'|'skipped', url? }，绝不抛错。
  */
 export function ensureSceneWideForLocation(locationId) {
@@ -35,13 +36,16 @@ export function ensureSceneWideForLocation(locationId) {
             if (!first || typeof first !== 'object') return { status: 'skipped' };
             if (first.status === 'ready') return { status: 'ready', url: first.url || '' };
             if (first.status === 'disabled') return { status: 'disabled' };
+            if (first.status !== 'generating') return { status: 'skipped' };
             const deadline = Date.now() + PHOTO_TOPVIEW_WAIT_TIMEOUT_MS;
             while (Date.now() < deadline) {
                 await sleep(PHOTO_TOPVIEW_POLL_INTERVAL_MS);
-                const next = await ensureLocationSceneWide(key);
+                const next = await ensureLocationSceneWide(key, { trigger: false });
                 if (!next || typeof next !== 'object') return { status: 'skipped' };
                 if (next.status === 'ready') return { status: 'ready', url: next.url || '' };
                 if (next.status === 'disabled') return { status: 'disabled' };
+                // 后台已结束但未产出可用图（失败/预检跳过）：不空等也不重复触发，直接放行
+                if (next.status !== 'generating') return { status: 'skipped' };
             }
             return { status: 'generating' };
         } catch (error) {

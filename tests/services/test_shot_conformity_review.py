@@ -22,6 +22,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from config.constant import StoryboardFeatureFlags
+
 try:
     from enterprise.services.license.errors import LicenseAccessDenied
     from services.shot_conformity.constants import ShotConformityConstants as C
@@ -1405,6 +1407,56 @@ def test_generation_inputs_full_chain(world, monkeypatch):
     assert gen["ref_images"] == ["http://x/three.png", "http://x/scene.png"]
     assert gen["ratio"] == "16:9"
     assert gen["created_at"] == "2026-11-28 10:00:00"
+
+
+def test_review_and_dialog_wide_follow_tool_image_path(world, monkeypatch):
+    """端到端：审查 VL 入参与弹窗 wide 图都以当次 ai_tools.image_path 为准（DB 有 wide 不背锅）。"""
+    from services.storyboard_spatial.scene_plate_angle_cache import scene_photo_wide_record
+
+    wide_url = "/upload/location/wide/scene_photo_wide_in_db.jpg"
+    entry = scene_photo_wide_record(wide_url, "/upload/location/pic/main.png", ratio="21:9")
+    location = {
+        "id": 6951, "name": "更衣室", "reference_image": "/upload/location/pic/main.png",
+        "reference_images": [entry],
+    }
+
+    class _CliWithLoc:
+        def scene_context(self, scene_id):
+            return {
+                "reference_image_items": [
+                    {"source_type": "three_shot", "url": "http://x/three.png"},
+                    {"source_type": "location", "url": "/upload/location/pic/main.png"},
+                ],
+                "location": location,
+            }
+
+    holder = {"image_path": "http://x/three.png,/upload/location/pic/main.png"}
+    monkeypatch.setattr(inputs_mod, "StoryboardAgentCliService", _CliWithLoc)
+    monkeypatch.setattr(inputs_mod, "load_location_glb_boxes", lambda loc: None)
+    monkeypatch.setattr(StoryboardFeatureFlags, "SCENE_WIDE_REFERENCE_ENABLED", True)
+    monkeypatch.setattr(
+        svc.AIToolsModel, "get_by_id",
+        staticmethod(lambda _id: SimpleNamespace(
+            id=900, image_path=holder["image_path"], prompt="", result_url="", status=2,
+            extra_config=json.dumps(world.extra, ensure_ascii=False),
+        )),
+    )
+
+    # 1) 当次 image_path 没有 wide，即使 DB location 里已有可用 wide，审查与弹窗都不带
+    out_review = review_shot_conformity(1, 2, trigger="auto")
+    assert out_review.get("persisted") is True
+    assert world.judge_calls[-1].wide_scene_url == ""
+    dialog = get_generation_inputs(1)
+    assert dialog["wide_scene_url"] == ""
+    assert wide_url not in dialog["generation"]["ref_images"]
+
+    # 2) 当次 image_path 里实发了 wide（可能被服务端截断去重后保留在其中），审查与弹窗带同一张
+    holder["image_path"] = f"http://x/three.png,{wide_url},/upload/location/pic/main.png"
+    review_shot_conformity(1, 2, trigger="auto", force=True)
+    assert world.judge_calls[-1].wide_scene_url == wide_url
+    dialog = get_generation_inputs(1)
+    assert dialog["wide_scene_url"] == wide_url
+    assert dialog["wide_scene_url"] in dialog["generation"]["ref_images"]
 
 
 def test_generation_inputs_uploaded_image(world, monkeypatch):

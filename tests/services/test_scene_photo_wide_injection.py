@@ -8,7 +8,7 @@
 - suppress_scene_plate 与门/结构冲突同时摘掉 location 和宽幅图（顶视图豁免）；
 - 参考图上限超限时首个丢弃宽幅图，保住机位/顶视图/角色/道具；
 - 不进视频 multi-reference（scene_context 参考清单不被污染）；
-- shot_conformity 显式带同一张宽幅图，冲突剪枝时也不带。
+- shot_conformity 只带当次实发参考图（ai_tools.image_path）里的那张宽幅图，未实发则不带。
 """
 from pathlib import Path
 import sys
@@ -28,6 +28,10 @@ from services.storyboard_reference_prompt_service import (
     build_scene_wide_item,
     has_scene_wide_item,
 )
+from services.storyboard_spatial.scene_photo_wide_service import (
+    find_usable_scene_wide as real_find_usable_scene_wide,
+)
+from services.storyboard_spatial.scene_plate_angle_cache import scene_photo_wide_record
 
 # shot_conformity 包 __init__ → api.py 依赖 enterprise（CI 干净检出不含该目录）：
 # 顶层裸 import 会让 unittest.TestLoader 把整模块记成 _FailedTest（同 test_shot_conformity_review.py）。
@@ -263,10 +267,19 @@ def test_generate_image_limit_drops_wide_first(monkeypatch):
     assert sum("c" in u and "character/pic" in u for u in sent_urls) == 9
 
 
-# ==================== 审查同图 ====================
+# ==================== 审查同图（严格按当次实发参考图） ====================
 
-@pytest.mark.skipif(not _HAS_SHOT_CONFORMITY, reason="需要 enterprise 包（CI 测试镜像未提供）")
-def test_review_inputs_and_plan_include_same_wide_scene(monkeypatch):
+def _location_with_usable_wide(monkeypatch):
+    """构造 DB 当前确有「可用」宽幅图的 location，并证明真实查询能查到它。"""
+    monkeypatch.setattr(StoryboardFeatureFlags, "SCENE_WIDE_REFERENCE_ENABLED", True)
+    photo = _LOCATION["reference_image"]
+    entry = scene_photo_wide_record(_WIDE_URL, photo, ratio="21:9")
+    location = dict(_LOCATION, reference_images=[entry])
+    assert real_find_usable_scene_wide(location)["url"] == _WIDE_URL
+    return location
+
+
+def _patch_review_context(monkeypatch, location, directive="构图事实"):
     scene = {
         "id": 963, "storyboard_id": 24,
         "prompt_json": {
@@ -282,33 +295,66 @@ def test_review_inputs_and_plan_include_same_wide_scene(monkeypatch):
                     {"source_type": "three_shot", "url": _THREE_URL},
                     {"source_type": "location", "url": "/upload/location/pic/main.png"},
                 ],
-                "location": dict(_LOCATION),
+                "location": location,
             }
 
     monkeypatch.setattr(inputs_mod, "StoryboardAgentCliService", lambda: _Cli())
-    monkeypatch.setattr(inputs_mod, "build_directive_for_scene", lambda *a, **k: ("构图事实", {}, {}))
+    monkeypatch.setattr(inputs_mod, "build_directive_for_scene", lambda *a, **k: (directive, {}, {}))
     monkeypatch.setattr(inputs_mod, "build_shot_plan_item", lambda *a, **k: None)
     monkeypatch.setattr(inputs_mod, "build_shot_top_view_item", lambda p: {"url": _PLAN_URL})
     monkeypatch.setattr(inputs_mod, "load_location_glb_boxes", lambda loc: None)
     monkeypatch.setattr(inputs_mod, "resolve_three_shot_actor_visibility", lambda *a, **k: None)
-    monkeypatch.setattr(inputs_mod, "find_usable_scene_wide", lambda loc: {"url": _WIDE_URL})
+    return scene
+
+
+@pytest.mark.skipif(not _HAS_SHOT_CONFORMITY, reason="需要 enterprise 包（CI 测试镜像未提供）")
+@pytest.mark.parametrize("case", ["late_generated", "dropped_by_limit_or_gate", "not_passed"])
+def test_review_inputs_omits_wide_not_sent_in_generation(monkeypatch, case):
+    """DB 当前已有可用 wide，但当次成图生成时未实发 → 审查绝不带 wide。
+
+    覆盖原 bug 主路径：生图时 wide 未就绪本次不加、后台随后落库，审查时现查 DB 误带；
+    以及生图超上限/门冲突/suppress 摘掉 wide 后审查又复刻失败误带。
+    """
+    location = _location_with_usable_wide(monkeypatch)
+    scene = _patch_review_context(
+        monkeypatch, location,
+        # 即使构图指令带结构标记，只要当次实发里有 wide 也不该由审查侧乱剪（见下条用例）；
+        # 这里反向验证「当次实发无 wide 时，指令没标记也不会凭空加图」。
+        directive="构图事实",
+    )
+    gen_refs = {
+        "late_generated": [_THREE_URL, "/upload/location/pic/main.png", _TOPVIEW_URL],
+        # 前缀边界：不能误认非本目录的相似路径
+        "dropped_by_limit_or_gate": [
+            _THREE_URL, "/upload/location/wide_extra/not_wide.jpg", "/upload/location/wide",
+        ],
+        "not_passed": [_THREE_URL],
+    }[case]
+    kwargs = {} if case == "not_passed" else {"generation_ref_urls": gen_refs}
 
     review_inputs = inputs_mod.build_review_inputs(
         scene, scene["prompt_json"], {"id": 24, "workflow_ratio": "16:9"},
-        shot_url="/upload/shot.png", chain_codes=[],
+        shot_url="/upload/shot.png", chain_codes=[], **kwargs,
     )
-    assert review_inputs.wide_scene_url == _WIDE_URL
-    plan = judge_mod.plan_images(review_inputs)
-    wide_entries = [e for e in plan if e["key"] == "wide_scene"]
-    assert len(wide_entries) == 1 and wide_entries[0]["url"] == _WIDE_URL
+    assert review_inputs.wide_scene_url == ""
+    assert all(e["key"] != "wide_scene" for e in judge_mod.plan_images(review_inputs))
 
-    # 门/结构冲突时生图侧摘掉宽幅图 → 审查侧也不能带
-    monkeypatch.setattr(
-        inputs_mod, "build_directive_for_scene", lambda *a, **k: ("构图事实 【门窗状态】门关闭", {}, {}),
+
+@pytest.mark.skipif(not _HAS_SHOT_CONFORMITY, reason="需要 enterprise 包（CI 测试镜像未提供）")
+def test_review_inputs_uses_exact_wide_sent_at_generation(monkeypatch):
+    """当次实发了 wide → 审查带当次那张；即使 DB 已换源重做或带 host 绝对 URL 也不串图。"""
+    location = _location_with_usable_wide(monkeypatch)  # DB 当前可用的是 _WIDE_URL
+    scene = _patch_review_context(
+        monkeypatch, location, directive="构图事实 【空间结构】墙A",
     )
-    pruned_inputs = inputs_mod.build_review_inputs(
+    sent_wide = "https://api.example.com/upload/location/wide/scene_photo_wide_old.jpg"
+    review_inputs = inputs_mod.build_review_inputs(
         scene, scene["prompt_json"], {"id": 24, "workflow_ratio": "16:9"},
         shot_url="/upload/shot.png", chain_codes=[],
+        generation_ref_urls=[_THREE_URL, sent_wide],
     )
-    assert pruned_inputs.wide_scene_url == ""
-    assert all(e["key"] != "wide_scene" for e in judge_mod.plan_images(pruned_inputs))
+    # 用当次 image_path 里那张原 URL，不用 DB 现存的 _WIDE_URL；directive 带标记也不误剪
+    assert review_inputs.wide_scene_url == sent_wide
+    wide_entries = [e for e in judge_mod.plan_images(review_inputs) if e["key"] == "wide_scene"]
+    assert len(wide_entries) == 1 and wide_entries[0]["url"] == sent_wide
+    assert "球面展开全景投影" in wide_entries[0]["caption"]

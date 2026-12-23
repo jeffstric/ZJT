@@ -352,8 +352,12 @@ prompt 侧追加 `SCENE_PHOTO_TOPVIEW_USAGE_NOTE`：只提供材质与陈设外�
    回归测试 `web/tests/auto_missing_images_photo_topview.test.js`（旧代码下 2/3 用例失败）。
 2. **提交身份改为请求者**（`services/storyboard_spatial/scene_photo_topview_service.py`）：
    `_location_token` 换成 `_submit_identity(location, auth_token) -> (user_id, token)`——
-   令牌属主（请求者）优先，解析失败才回退场景主人（主人令牌 + 主人 id，身份始终一致）。
-   谁触发谁用自己的身份与算力。测试 `enterprise/tests/services/test_scene_photo_topview_identity.py`。
+   **只使用请求者本人的有效令牌**（内部用 `normalize_authorization_token` 兼容裸 token 与
+   `Bearer ` 前缀并返回裸 token，`user_id` 取该令牌属主）。**不再回退场景主人
+   `location.user_id` 的 DB token**（主人非发起人，回退会越权扣主人算力）；请求令牌缺失/失效
+   一律返回 `("", "")`，调用方记日志后跳过本次生成、不调用 `edit_image`、不扣费（顶视图回退
+   默认照片、宽幅图本次不加，fail-open 不阻断主流程）。
+   测试 `tests/services/test_scene_photo_topview_identity.py`（与 wide 共用 `_submit_identity`）。
 3. **未就绪给出可见提示**（不再静默降级）：
    - 后端 `_apply_scene_photo_topview` 返回 `{"status": ready|fallback|skipped|disabled, ...}`，
      `generate_image` 在 fallback 时把 `scene_photo_topview` 写进提交结果并打 warning 日志；

@@ -23,7 +23,6 @@ function removeMissingCharacterMarkers(prompt, missingCharacters){
 // ==================== 场景宽幅环境参考图（21:9 照片扩写，非真 360°） ====================
 // 只进画布分镜的图片生成（generateShotFrameImage），不进 collectShotFrameRefImages，
 // 因此分镜视频生成（shot_frame_video_generator.js 的 video 调用）完全不受影响。
-const SCENE_WIDE_SOURCE_VALUE = 'scene_photo_wide';
 // 与后端 config/constant.py 的 IMAGE_EDIT_MAX_REFERENCE_IMAGES 一致：/api/image-edit 硬截 10 张
 const IMAGE_EDIT_SERVER_MAX_REFS = 10;
 const SCENE_WIDE_FALLBACK_USAGE_NOTE = (
@@ -56,22 +55,6 @@ function _resolveShotNodeLocationForWide(node) {
       ((_shotRefsLib.sameId && _shotRefsLib.sameId(l.id, refScene.id)) || String(l.id) === String(refScene.id)))
     || (refScene.name && l.name === refScene.name)
   ) || null;
-}
-
-function findLocalSceneWideEntry(referenceImages, sourcePhotoUrl) {
-  let items = referenceImages;
-  if (typeof items === 'string') {
-    try { items = JSON.parse(items); } catch (_) { return null; }
-  }
-  if (!Array.isArray(items)) return null;
-  const wanted = _shotSceneWideImageKey(sourcePhotoUrl);
-  if (!wanted) return null;
-  for (const item of items) {
-    if (!item || typeof item !== 'object') continue;
-    if (item.source !== SCENE_WIDE_SOURCE_VALUE || !String(item.url || '').trim()) continue;
-    if (_shotSceneWideImageKey(item.source_photo_url) === wanted) return item;
-  }
-  return null;
 }
 
 /**
@@ -120,10 +103,10 @@ function applySceneWideToShotRefs(referenceImageUrls, promptSuffix, wideInfo, ma
 }
 
 /**
- * 读取画布分镜当前场景的可用宽幅环境图：先调一次 ensure（ready 直接用；
- * generating 后台已在生成，本次不等待直接放行；disabled 关闭不加）。
- * ensure 不可达（如无 location:update 权限/网络异常）时，退回本地 location.reference_images
- * 里已过源照片保鲜比对的条目。任何异常返回 null，绝不阻断生图。
+ * 读取画布分镜当前场景的可用宽幅环境图：只认后端 ensure 返回的 ready。
+ * generating 后台已在生成（本次不等待直接放行）、disabled 关闭不加；
+ * 非 200 / 网络异常一律返回 null 不加（不走本地兜底，确保总开关与 style_version
+ * 只由后端判定），绝不阻断本次生图。
  */
 async function fetchSceneWideForShotNode(node, loc) {
   const nodeData = (node && node.data) || {};
@@ -133,12 +116,6 @@ async function fetchSceneWideForShotNode(node, loc) {
   const sourcePhotoUrl = (loc && loc.reference_image) || refScene.pic || '';
   const sceneUrl = nodeData.selectedSceneRefUrl || sourcePhotoUrl || '';
   const name = (loc && loc.name) || refScene.name || '';
-
-  const localFallback = () => {
-    const entry = findLocalSceneWideEntry(loc && loc.reference_images, sourcePhotoUrl);
-    if (!entry) return null;
-    return { url: entry.url, name, usageNote: SCENE_WIDE_FALLBACK_USAGE_NOTE, sceneUrl };
-  };
 
   try {
     const authToken = (typeof localStorage !== 'undefined' && localStorage.getItem('auth_token')) || '';
@@ -170,9 +147,9 @@ async function fetchSceneWideForShotNode(node, loc) {
       }
     }
   } catch (error) {
-    console.warn('[scene-wide] ensure 请求失败（尝试本地条目，仍不行则跳过宽幅图）:', error);
+    console.warn('[scene-wide] ensure 请求异常（本次不加宽幅图，继续生图）:', error);
   }
-  return localFallback();
+  return null;
 }
 
 /**

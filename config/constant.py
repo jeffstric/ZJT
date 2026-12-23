@@ -3273,6 +3273,10 @@ class StoryboardAutoGenerateConstants:
     # ---- 场景宽幅环境参考图（默认照片向左右扩写，21:9；非真 360°） ----
     # 每场景一张，与顶视图并列存 location.reference_images；默认照片变更即失效。
     SCENE_WIDE_SOURCE = "scene_photo_wide"
+    # 落盘目录（upload 下相对子路径与对应 URL 前缀）：落库与审查按前缀识别
+    # 当次实际发出的宽幅图共用同一份真源，避免路径漂移。
+    SCENE_WIDE_UPLOAD_SUBDIR = ("location", "wide")
+    SCENE_WIDE_URL_PREFIX = "/upload/" + "/".join(SCENE_WIDE_UPLOAD_SUBDIR) + "/"
     SCENE_WIDE_LABEL = "宽幅环境图"
     SCENE_WIDE_RATIO = "21:9"
     # 条目风格版本：画法/投影变化时递增/改名，旧版本条目直接判为不可用并自动重做。

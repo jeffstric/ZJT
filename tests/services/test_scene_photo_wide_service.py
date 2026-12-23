@@ -5,6 +5,7 @@
 压缩结果文件不存在按失败处理、成功后 staging 清理与失败全量清理。
 """
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -45,11 +46,14 @@ def _location(**overrides):
 
 
 @pytest.fixture(autouse=True)
-def _clean_inflight(monkeypatch):
+def _clean_inflight(monkeypatch, tmp_path):
     monkeypatch.setattr(StoryboardFeatureFlags, "SCENE_WIDE_REFERENCE_ENABLED", True)
-    svc._AUTO_WIDE_INFLIGHT.clear()
+    monkeypatch.setattr(svc, "_WIDE_LOCK_DIR", str(tmp_path / "scene_wide_locks"))
+    with svc._INFLIGHT_SET_LOCK:
+        svc._AUTO_WIDE_INFLIGHT.clear()
     yield
-    svc._AUTO_WIDE_INFLIGHT.clear()
+    with svc._INFLIGHT_SET_LOCK:
+        svc._AUTO_WIDE_INFLIGHT.clear()
 
 
 # ==================== 条目纯函数与保鲜 ====================
@@ -319,3 +323,148 @@ def test_schedule_dedupes_inflight_and_respects_flag(monkeypatch):
     monkeypatch.setattr(StoryboardFeatureFlags, "SCENE_WIDE_REFERENCE_ENABLED", True)
     assert svc.schedule_auto_generate_scene_wide("bad") is None
     assert svc.schedule_auto_generate_scene_wide(0) is None
+
+
+# ==================== 真实 _submit_identity（不 mock）扣费归属 ====================
+
+def _patch_sync_pre_identity(monkeypatch):
+    """预检全通过、只到提交身份检查为止的真实路径桩。"""
+    monkeypatch.setattr(
+        svc.LocationModel, "get_by_id", staticmethod(lambda _id: _location(user_id=111)),
+    )
+    monkeypatch.setattr(
+        svc, "resolve_upload_path", lambda photo, user_id=None: ("/local/main.png", None),
+    )
+    monkeypatch.setattr(svc.os.path, "isfile", lambda path: True)
+    monkeypatch.setattr(svc, "_resolve_wide_task_type_id", lambda: 62)
+
+
+def test_sync_real_identity_uses_requester_token_not_owner(monkeypatch):
+    """传带 Bearer 的 Authorization 原值：剥前缀后扣请求者（222），绝不用场景主人（111）token。"""
+    from services.storyboard_spatial import scene_photo_topview_service as topview_svc
+
+    _patch_sync_pre_identity(monkeypatch)
+    monkeypatch.setattr(
+        topview_svc.UserTokensModel, "get_user_id_by_token",
+        staticmethod(lambda t: 222 if t == "requester-token" else None),
+    )
+    monkeypatch.setattr(
+        topview_svc.UserTokensModel, "get_token_by_user_id",
+        staticmethod(lambda uid: pytest.fail("不应回退查询场景主人的 DB token")),
+    )
+    captured = {}
+
+    def _edit(**kwargs):
+        captured.update(kwargs)
+        return {"success": False, "error": "stop"}  # 提交即停，不进入轮询
+
+    monkeypatch.setattr(svc, "edit_image", _edit)
+
+    result = svc.generate_scene_wide_sync(6951, "Bearer requester-token")
+    assert result["status"] == "failed"
+    assert captured["user_id"] == "222"
+    assert captured["auth_token"] == "requester-token"  # 裸 token，下游不会拼成 Bearer Bearer
+
+
+def test_sync_real_identity_invalid_token_skips_without_edit(monkeypatch):
+    """请求 token 失效：不回退场景主人 token、不调用 edit_image（不扣任何账户算力）。"""
+    from services.storyboard_spatial import scene_photo_topview_service as topview_svc
+
+    _patch_sync_pre_identity(monkeypatch)
+    monkeypatch.setattr(
+        topview_svc.UserTokensModel, "get_user_id_by_token", staticmethod(lambda t: None),
+    )
+    monkeypatch.setattr(
+        topview_svc.UserTokensModel, "get_token_by_user_id",
+        staticmethod(lambda uid: pytest.fail("不应回退查询场景主人的 DB token")),
+    )
+    monkeypatch.setattr(
+        svc, "edit_image",
+        lambda **k: pytest.fail("无有效请求者令牌时不应提交生图扣费"),
+    )
+
+    result = svc.generate_scene_wide_sync(6951, "expired-token")
+    assert result["status"] == "failed"
+    assert "令牌" in result["error"]
+
+
+# ==================== 跨进程文件锁与 inflight 探测 ====================
+
+def test_file_lock_mutual_exclusion_and_release():
+    """真实 OS 文件锁：同路径同时只能一个持有者；释放后可立即重新获取（含 Windows 偏移解锁）。"""
+    path = os.path.join(svc._WIDE_LOCK_DIR, "test_mutex.lock")
+    fd1 = svc._try_file_lock(path)
+    assert fd1 is not None
+    try:
+        assert svc._try_file_lock(path) is None  # 非阻塞立即返回 None
+    finally:
+        svc._release_file_lock(fd1)
+    fd2 = svc._try_file_lock(path)
+    assert fd2 is not None
+    svc._release_file_lock(fd2)
+
+
+def test_inflight_uses_cross_process_file_lock_not_memory_set():
+    """is_scene_wide_inflight 以文件锁占用为准：内存 set 为空但另一 fd 持锁时返回 True，释放后变 False。
+
+    用同一进程内独立打开的第二个 fd 模拟另一持有方（flock / msvcrt.locking 对不同句柄同样互斥）。
+    """
+    assert svc.is_scene_wide_inflight(6951) is False
+    holder_fd = svc._try_file_lock(svc._wide_lock_path(6951))
+    assert holder_fd is not None
+    try:
+        assert svc.is_scene_wide_inflight(6951) is True
+    finally:
+        svc._release_file_lock(holder_fd)
+    assert svc.is_scene_wide_inflight(6951) is False
+    # 锁文件本身仍在（不删除），且不污染本进程内存 set
+    assert os.path.isfile(svc._wide_lock_path(6951))
+    assert 6951 not in svc._AUTO_WIDE_INFLIGHT
+
+
+def test_guarded_worker_skips_without_running_sync_when_locked(monkeypatch):
+    """锁被其他持有者占用时：worker 包装器直接 skipped，绝不调用 generate_scene_wide_sync。"""
+    holder_fd = svc._try_file_lock(svc._wide_lock_path(6951))
+    assert holder_fd is not None
+    monkeypatch.setattr(
+        svc, "generate_scene_wide_sync",
+        lambda *a, **k: pytest.fail("跨进程锁被占用时不应执行生成扣费"),
+    )
+    try:
+        result = svc._run_scene_wide_locked(6951, "tok")
+        assert result["status"] == "skipped"
+    finally:
+        svc._release_file_lock(holder_fd)
+
+    # 释放锁后正常执行
+    monkeypatch.setattr(svc, "generate_scene_wide_sync", lambda _id, _tok: {"status": "ready", "url": "ok"})
+    assert svc._run_scene_wide_locked(6951, "tok")["status"] == "ready"
+
+
+def test_guarded_worker_releases_lock_even_when_sync_fails(monkeypatch):
+    """generate_scene_wide_sync 抛异常/失败时 finally 释放锁，不残留 inflight。"""
+    def _boom(_id, _tok):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(svc, "generate_scene_wide_sync", _boom)
+    result = svc._run_scene_wide_locked(6951, "tok")
+    assert result["status"] == "failed"
+    assert svc.is_scene_wide_inflight(6951) is False
+
+    monkeypatch.setattr(svc, "generate_scene_wide_sync", lambda _id, _tok: {"status": "ready"})
+    assert svc._run_scene_wide_locked(6951, "tok")["status"] == "ready"
+
+
+def test_schedule_thread_start_failure_rolls_back_inflight(monkeypatch):
+    """无 running loop 分支 thread.start() 抛异常时回滚内存 inflight，不永久卡死该场景。"""
+
+    class _FailingThread:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(svc.threading, "Thread", _FailingThread)
+    assert svc.schedule_auto_generate_scene_wide(6951, auth_token="t") is None
+    assert 6951 not in svc._AUTO_WIDE_INFLIGHT

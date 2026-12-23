@@ -13,6 +13,7 @@ import asyncio
 import logging
 import os
 import shutil
+import sys
 import threading
 import time
 import uuid
@@ -21,6 +22,11 @@ from typing import Any, Dict, Optional, Set
 
 import httpx
 from PIL import Image
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 from config.constant import (
     AI_TOOL_STATUS_COMPLETED,
@@ -37,7 +43,7 @@ from model.location import LocationModel
 from script_writer_core.mcp_tool import edit_image
 from services.vl_gateway import resolve_upload_path
 from utils.image_compressor import compress_image_to_limit
-from utils.project_path import get_upload_dir
+from utils.project_path import get_project_path, get_upload_dir
 
 from .scene_plate_angle_cache import (
     find_scene_photo_wide,
@@ -53,11 +59,19 @@ from .scene_photo_topview_service import (
 
 logger = logging.getLogger(__name__)
 
-_WIDE_SUBDIR = ("location", "wide")
+_WIDE_SUBDIR = StoryboardAutoGenerateConstants.SCENE_WIDE_UPLOAD_SUBDIR
 _AUTO_WIDE_INFLIGHT: Set[int] = set()
+# 仅保护本进程内存 set 的微秒级增删（纯内存无 IO/无 await），跨进程防重不依赖它。
+_INFLIGHT_SET_LOCK = threading.Lock()
 _AUTO_WIDE_SEMAPHORE = asyncio.Semaphore(
     StoryboardAutoGenerateConstants.SCENE_WIDE_AUTO_MAX_CONCURRENT
 )
+
+# 跨进程防重锁目录：data/runtime/scene_wide_locks（已在 .gitignore 忽略，不在根目录/upload 下）。
+# 锁文件永不删除、文件名按 location_id 固定；锁在文件远端字节处由 OS 内核维护，
+# 持有者进程崩溃/被杀时内核自动释放锁，绝不残留死锁文件。
+_WIDE_LOCK_DIR = get_project_path(os.path.join("data", "runtime", "scene_wide_locks"))
+_WIDE_LOCK_BYTE_OFFSET = 1048576
 
 
 def _wide_enabled() -> bool:
@@ -225,6 +239,10 @@ def generate_scene_wide_sync(location_id: int, auth_token: str = "") -> Dict[str
 
     submit_user_id, token = _submit_identity(location, auth_token)
     if not token:
+        logger.warning(
+            "[scene-wide] location=%s 无有效请求者令牌，跳过本次生成（不回退场景主人令牌，不扣费）",
+            location_id,
+        )
         return {"status": "failed", "error": "没有可用的登录令牌"}
 
     try:
@@ -290,7 +308,7 @@ def generate_scene_wide_sync(location_id: int, auth_token: str = "") -> Dict[str
         final_path = _compress_wide_result(staged)
         owned.add(final_path)
         _assert_wide_pixel_ratio(final_path)
-        relative_url = "/upload/" + "/".join(_WIDE_SUBDIR) + "/" + os.path.basename(final_path)
+        relative_url = StoryboardAutoGenerateConstants.SCENE_WIDE_URL_PREFIX + os.path.basename(final_path)
         entry = scene_photo_wide_record(
             relative_url,
             photo,
@@ -323,29 +341,128 @@ def generate_scene_wide_sync(location_id: int, auth_token: str = "") -> Dict[str
             _remove_owned({p for p in owned if os.path.basename(p) != final_name})
 
 
-def is_scene_wide_inflight(location_id: Any) -> bool:
+def _wide_lock_path(location_id: int) -> str:
+    return os.path.join(_WIDE_LOCK_DIR, f"loc_{int(location_id)}.lock")
+
+
+def _try_file_lock(path: str) -> Optional[int]:
+    """跨进程非阻塞文件锁：拿到返回整数 fd，锁已被其他进程/worker 持有返回 None。
+
+    锁冲突只在 ``fcntl.flock(LOCK_NB)`` / ``msvcrt.locking(LK_NBLCK)`` 抛出 OSError 时返回 None
+    （绝不阻塞排队）；``os.open`` 失败（如权限/磁盘异常）向上抛由调用方兜底处理。
+    文件句柄 fd 由调用方持有到任务结束，永不删除锁文件。
+    """
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
     try:
-        return int(location_id) in _AUTO_WIDE_INFLIGHT
+        if sys.platform == "win32":
+            # 锁在远端字节（1MB 处），与 scheduler.py 已验证写法一致；解锁必须 seek 回同偏移
+            os.lseek(fd, _WIDE_LOCK_BYTE_OFFSET, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return None
+    return fd
+
+
+def _release_file_lock(fd: Optional[int]) -> None:
+    """释放文件锁：显式解锁后 close fd（进程死亡时内核也会自动释放），不删除锁文件。"""
+    if fd is None:
+        return
+    try:
+        if sys.platform == "win32":
+            os.lseek(fd, _WIDE_LOCK_BYTE_OFFSET, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        logger.warning("释放宽幅图文件锁异常 fd=%s", fd, exc_info=True)
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _run_scene_wide_locked(location_id: int, auth_token: str) -> Dict[str, Any]:
+    """跨进程防重包装：在真正干活的线程内持 per-location 文件锁执行生成。
+
+    锁由干活线程 finally 释放（外层协程 wait_for 取消也不会提前放锁）；同一场景已被
+    其他进程/worker 持锁时立即返回 skipped，不调用 generate_scene_wide_sync、不扣算力。
+    """
+    fd: Optional[int] = None
+    try:
+        fd = _try_file_lock(_wide_lock_path(location_id))
+        if fd is None:
+            logger.info(
+                "[scene-wide] location=%s 已有进程在生成（跨进程文件锁占用），本次跳过",
+                location_id,
+            )
+            return {"status": "skipped", "error": "inflight_other_process"}
+        return generate_scene_wide_sync(location_id, auth_token)
+    except Exception as exc:
+        logger.warning("[scene-wide] location=%s 加锁/后台生成异常: %s", location_id, exc)
+        return {"status": "failed", "error": str(exc)[:200]}
+    finally:
+        _release_file_lock(fd)
+
+
+def _discard_wide_inflight(location_id: int) -> None:
+    with _INFLIGHT_SET_LOCK:
+        _AUTO_WIDE_INFLIGHT.discard(location_id)
+
+
+def is_scene_wide_inflight(location_id: Any) -> bool:
+    """该场景是否有**任意进程/worker**正在生成（以跨进程文件锁占用为真源，进程死自动准确）。
+
+    非阻塞试抢该 location 文件锁：抢不到说明有进程持锁生成中 → True；抢到立即释放 → False。
+    探测失败 fail-open 返回 False（不卡 ensure/前端轮询）。调用方需在 ``to_thread`` 中调用。
+    """
+    try:
+        lid = int(location_id)
+        if lid <= 0:
+            return False
     except (TypeError, ValueError):
         return False
+    fd: Optional[int] = None
+    try:
+        fd = _try_file_lock(_wide_lock_path(lid))
+        if fd is None:
+            return True
+        return False
+    except Exception:
+        logger.warning("[scene-wide] location=%s 探测跨进程生成状态异常（按未在跑处理）", lid, exc_info=True)
+        return False
+    finally:
+        _release_file_lock(fd)
 
 
 def schedule_auto_generate_scene_wide(location_id: Any, *, auth_token: str = "") -> Optional[asyncio.Task]:
-    """后台触发一次宽幅图生成并立即返回；同场景防重入，无事件循环时起守护线程。"""
+    """后台触发一次宽幅图生成并立即返回；本进程预过滤防重入，跨进程防重由 worker 文件锁保证。"""
     if not _wide_enabled():
         return None
     try:
         location_id = int(location_id)
     except (TypeError, ValueError):
         return None
-    if location_id <= 0 or location_id in _AUTO_WIDE_INFLIGHT:
+    if location_id <= 0:
         return None
-    _AUTO_WIDE_INFLIGHT.add(location_id)
+    with _INFLIGHT_SET_LOCK:
+        if location_id in _AUTO_WIDE_INFLIGHT:
+            return None
+        _AUTO_WIDE_INFLIGHT.add(location_id)
     try:
-        return asyncio.get_running_loop().create_task(
-            _auto_generate_scene_wide(location_id, auth_token=auth_token)
-        )
-    except RuntimeError:
+        try:
+            return asyncio.get_running_loop().create_task(
+                _auto_generate_scene_wide(location_id, auth_token=auth_token)
+            )
+        except RuntimeError:
+            pass  # 无 running loop 或 loop 已关闭：降级守护线程执行
         thread = threading.Thread(
             target=_run_scene_wide_in_thread,
             args=(location_id, auth_token),
@@ -354,15 +471,20 @@ def schedule_auto_generate_scene_wide(location_id: Any, *, auth_token: str = "")
         )
         thread.start()
         return None
+    except Exception:
+        # 启动失败立即回滚本进程内存占位，避免永久残留 inflight
+        _discard_wide_inflight(location_id)
+        logger.warning("[scene-wide] location=%s 启动后台生成任务失败，已回滚 inflight", location_id, exc_info=True)
+        return None
 
 
 def _run_scene_wide_in_thread(location_id: int, auth_token: str) -> None:
     try:
-        generate_scene_wide_sync(location_id, auth_token)
+        _run_scene_wide_locked(location_id, auth_token)
     except Exception as exc:
         logger.warning("场景 %s 宽幅图后台线程生成失败: %s", location_id, exc)
     finally:
-        _AUTO_WIDE_INFLIGHT.discard(location_id)
+        _discard_wide_inflight(location_id)
 
 
 async def _auto_generate_scene_wide(location_id: int, *, auth_token: str) -> None:
@@ -379,7 +501,7 @@ async def _auto_generate_scene_wide(location_id: int, *, auth_token: str) -> Non
             return
         async with _AUTO_WIDE_SEMAPHORE:
             await asyncio.wait_for(
-                asyncio.to_thread(generate_scene_wide_sync, location_id, auth_token),
+                asyncio.to_thread(_run_scene_wide_locked, location_id, auth_token),
                 timeout=float(StoryboardAutoGenerateConstants.SCENE_WIDE_GENERATE_TIMEOUT_SECONDS)
                 + ASSET_MUTATION_DB_TIMEOUT,
             )
@@ -388,7 +510,7 @@ async def _auto_generate_scene_wide(location_id: int, *, auth_token: str) -> Non
     except Exception as exc:
         logger.warning("场景 %s 宽幅图自动生成失败: %s", location_id, exc)
     finally:
-        _AUTO_WIDE_INFLIGHT.discard(location_id)
+        _discard_wide_inflight(location_id)
 
 
 __all__ = [
