@@ -13,8 +13,12 @@ const {
     buildEditorFrameSrc,
     cleanText,
     normalizeAnchorSet,
+    normalizePhotoAspect,
+    pickPhotoUrl,
     responseErrorMessage,
+    saveWaitOutcome,
     summarizeSceneAsset,
+    unsavedPromptDecision,
 } = window.__lweInternals;
 
 afterEach(() => {
@@ -215,5 +219,66 @@ describe('anchorPollDecision（锚点后台生成轮询，§30.7.27）', () => {
             expect(anchorPollDecision({ anchor_generation: state }).action).toBe('stop');
         }
         expect(anchorPollDecision(null).action).toBe('stop');
+    });
+});
+
+describe('normalizePhotoAspect（场景照片实际宽高比）', () => {
+    it('正数宽高 → 宽高比', () => {
+        expect(normalizePhotoAspect(1920, 1080)).toBeCloseTo(16 / 9, 6);
+        expect(normalizePhotoAspect('1080', '1920')).toBeCloseTo(0.5625, 6);
+    });
+
+    it('非法 / 缺省 → null（编辑器按 16:9 兜底）', () => {
+        const bad = [[0, 1080], [1920, 0], [-1, 2], [NaN, 1], [1, Infinity],
+            [null, null], [undefined, undefined], ['', '']];
+        for (const [w, h] of bad) {
+            expect(normalizePhotoAspect(w, h)).toBeNull();
+        }
+    });
+});
+
+describe('pickPhotoUrl（0° 照片地址 = spatial.reference_image）', () => {
+    it('取 reference_image 并去空白', () => {
+        expect(pickPhotoUrl({ reference_image: ' /upload/location/pic/a.jpg ' }))
+            .toBe('/upload/location/pic/a.jpg');
+    });
+
+    it('空 / 哨兵文本 / 缺字段 → 空串（不读图）', () => {
+        expect(pickPhotoUrl({ reference_image: '' })).toBe('');
+        expect(pickPhotoUrl({ reference_image: 'undefined' })).toBe('');
+        expect(pickPhotoUrl({})).toBe('');
+        expect(pickPhotoUrl(null)).toBe('');
+    });
+});
+
+describe('unsavedPromptDecision（关闭前是否弹三选一）', () => {
+    it('无未保存改动 → 直接关', () => {
+        expect(unsavedPromptDecision({ dirty: false, canSave: true })).toBe('close');
+        expect(unsavedPromptDecision({})).toBe('close');
+        expect(unsavedPromptDecision(null)).toBe('close');
+    });
+
+    it('有未保存改动且可保存 → 弹「保存 / 不保存 / 取消」', () => {
+        expect(unsavedPromptDecision({ dirty: true, canSave: true })).toBe('prompt');
+    });
+
+    it('有未保存改动但不能保存（只读查看）→ 不弹，直接关', () => {
+        expect(unsavedPromptDecision({ dirty: true, canSave: false })).toBe('close');
+    });
+});
+
+describe('saveWaitOutcome（保存回执判定）', () => {
+    it('saved 回执 → 可关闭', () => {
+        expect(saveWaitOutcome({ type: 'zjt-editor-saved' })).toBe('saved');
+    });
+
+    it('save-failed 回执 → 保持打开', () => {
+        expect(saveWaitOutcome({ type: 'zjt-editor-save-failed', reason: '场景是空的' }))
+            .toBe('failed');
+    });
+
+    it('没等到回执（超时 / 会话失效）→ timeout，保持打开', () => {
+        expect(saveWaitOutcome(null)).toBe('timeout');
+        expect(saveWaitOutcome(undefined)).toBe('timeout');
     });
 });

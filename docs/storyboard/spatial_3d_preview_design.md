@@ -1641,10 +1641,14 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
 ### 30.3 网页编辑器（`web/editor.html`）
 
 - **iframe 宿主 + postMessage 握手**：`zjt-editor-ready`（要鉴权）/
-  `zjt-editor-auth`（父页下发 token/userId/已存锚点，token 不进 URL 避免
-  落访问日志）/ `zjt-editor-saved`（保存成功父页刷新）/
+  `zjt-editor-auth`（父页下发 token/userId/已存锚点/照片宽高比，token 不进
+  URL 避免落访问日志）/ `zjt-editor-saved`（保存成功父页刷新）/
   `zjt-editor-anchors`（父页推送锚点）。同源约束：须由 ZJT web 静态服务
-  直出。只读查看模式隐藏保存/摆锚点。
+  直出。只读查看模式隐藏保存/摆锚点。未保存提醒与照片画幅另有四条
+  （§30.7.32）：`zjt-editor-dirty`（编辑器上报未保存状态）/
+  `zjt-editor-query-dirty` ↔ `zjt-editor-dirty-state`（关闭前查询）/
+  `zjt-editor-save-request` ↔ `zjt-editor-save-failed`（关闭前保存）/
+  `zjt-editor-photo-aspect`（场景照片宽高比）。
 - **能力**：建模（立方体/球/圆柱/圆锥 + 变换）、导入/导出 GLB、截图 PNG、
   双锚点两段式摆点（第一次=机位眼点 raycast+1.6m 眼高，第二次=注视目标，
   fov 45；标记在 `anchorRoot` 不随 GLB 导出）、💾 保存场景（导出 GLB +
@@ -2685,3 +2689,69 @@ GLB 唯一权威后，绑定 GLB 的场景没有体块世界，两样东西跟�
     在编辑器里各保存一次，或调显式接口；给这些场景的分镜生图时，对面图
     ensure 也会自动补。补齐前它们仍无朝向基准（§30.7.30 的宁缺勿错行为
     不变）。
+
+### 30.7.32 3D 空间面板：关闭前未保存提醒 + 0° 照片视角覆盖范围（2026-12-23）
+
+用户定稿两件事（3D 空间编辑弹窗）：① 已生成/修改场景但没点保存就关弹窗时要
+提醒；② 3D 空间里要能看到场景照片对应的视角覆盖范围。实现全在前端
+（`web/editor.html` 编辑器 + `web/js/storyboard/location_world_editor.js` 宿主
++ `web/css/location_world_editor.css` 确认框样式 + `lwe_*` i18n 键），后端零改动。
+
+**未保存提醒（保存 / 不保存 / 取消）**
+
+- 覆盖**所有**改场景内容的操作：✨生成 / 重新生成、对话改建模（modify 与新建
+  两条分支）、手动增删复制、四方向旋转、拖拽/旋转/缩放（gizmo `objectChange`）、
+  大纲可见性、属性面板（名称/颜色/自发光/位置/旋转/缩放）、导入 GLB。只读查看
+  不置标记（不能保存，问了也没用）。
+- 编辑器侧：`markSceneDirty()` 置标记并向宿主上报 `zjt-editor-dirty`；保存成功
+  `clearSceneDirty(version)` 清标记——**保存期间又有改动**（版本号变了）则不清，
+  仍是未保存状态；前置校验没过（缺 location_id / 只读 / 空场景）、导出失败、
+  落库失败一律回 `zjt-editor-save-failed`（带原因）；保存进行中重复请求不重复发。
+- 宿主侧：`requestClose()`（✕ / 遮罩 / Esc 三个入口共用）改为异步——先发
+  `zjt-editor-query-dirty`，等 `zjt-editor-dirty-state`（800ms 超时；超时时按
+  编辑器最近一次上报兜底，曾报过 dirty 就当作有未保存，宁可多问一次也不静默丢
+  改动）；`dirty && canSave` 才弹确认框。**保存** → `zjt-editor-save-request`
+  （复用编辑器「💾 保存场景」同一条落库路径），等 `zjt-editor-saved` 才真正
+  关闭；`zjt-editor-save-failed` 或 90 秒超时 → 弹窗保持打开并在状态行提示。
+  **不保存** → 直接关。**取消** / 确认框开着时按 Esc → 保持打开。关闭流程进行中
+  忽略重复触发；任何一步回来会话已换（弹窗被别处关掉）即收手；
+  `closeLocationWorldEditor()` 仍是同步函数（外部直接调用行为不变）。
+
+**0° 照片视角覆盖范围（半透明视锥体 + 地面覆盖扇形）**
+
+- 只画 0°（default）照片机位；180° 保持现有球 + 连线。
+- 画幅：宿主打开面板时读场景照片 `reference_image`（0° 锚点即由它推导）的
+  `naturalWidth/naturalHeight` 下发（随 `zjt-editor-auth`，照片尺寸迟到时走
+  `zjt-editor-photo-aspect`）；读不到尺寸时编辑器按 16:9 兜底。
+- fov 口径与下游一致：three.js 的 fov 是**垂直**视场角，水平半视场正切 =
+  `tan(fov/2) × 画幅宽高比`（`three_axis.py` / `frame_list.py` 同式）。
+- 几何：视锥（4 个侧面半空间 + 过 eye 的近平面）按 Sutherland–Hodgman 裁剪到
+  房间包围盒 `Box3.setFromObject(modelRoot)`——四个侧面 + 四面墙/顶上的落点面
+  （内缩 1cm 防共面闪烁）+ 地面覆盖扇形（视锥 ∩ 可见地面；可见地面用 9 根自上
+  而下的射线取最低命中面，避开 5cm 地板厚度把扇形埋在板内，画在地面上方 1.2cm）。
+  「延伸到房间边界」即此裁剪：机位平视时地面扇形从下缘射线落地点开始、一直到墙。
+- 渲染：体积半透明（0.10）+ 被墙/家具挡住的部分留一层不做深度测试的极淡轮廓
+  （0.04）+ 轮廓线（0.55）+ 地面扇形更亮（0.30）+ 扇形描边。挂在 `anchorRoot`
+  下：不随 GLB 导出、`pick()` 打不到；重画前释放旧几何体。
+- 重画时机：锚点变化、画幅下发、GLB 载入完成、生成/导入/对话改建模完成；拖拽类
+  改动由渲染循环按 300ms 节流重画（房间包围盒变了才需要）。
+
+**验证**
+
+- `web/tests/location_world_editor.test.js` 增 8 例（照片宽高比、照片地址、关闭
+  决策、保存回执判定）、`web/tests/location_world_editor_session.test.js` 增 7 例
+  （无改动直接关 / 取消 / 不保存 / 保存等回执才关 / 保存失败保持打开 / 确认框 Esc /
+  查询超时兜底）；两份共 46 例通过。
+- 真机（内置浏览器，真实宿主脚本 + 真实编辑器 iframe，临时验收页已删除）：4:3
+  假照片 → 编辑器拿到 4:3 画幅（非 16:9 兜底）并渲染出视锥 + 地面扇形；点 ✕ 弹
+  「保存 / 不保存 / 取消」；取消保持打开、不保存直接关、保存失败保持打开并提示
+  原因、保存成功才关闭且未保存标记清除；控制台无告警。
+- 四项 lint（migration / blocking / tool_executor_signature / frontend_xss）通过。
+
+**注意与遗留**
+
+- 覆盖范围是**几何示意**：按锚点机位 + 画幅 + 房间包围盒算，不含家具遮挡（被家具
+  挡住的部分仍画在范围内）。
+- 照片尺寸读不到（无照片 / 加载失败 / 8 秒超时）时按 16:9 画，不是照片真实画幅。
+- 面板打开期间场景照片被替换不会重新下发画幅（锚点同样锁定，不重算）。
+
