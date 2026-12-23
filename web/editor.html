@@ -1032,7 +1032,7 @@ function deleteSel() {
 }
 
 function duplicateSel() {
-  if (!selected) return;
+  if (!selected) { statusEl.textContent = '请先选中一个物体再复制'; return; }
   const c = selected.clone(true);
   // 复制体材质必须与原件脱钩（改副本颜色/透明度不连累原件）。材质可能是多材质
   // 数组（✨生成家具由 mergePartsToMesh 按部件分材质槽，glTF 多图元也会带数组）
@@ -1053,6 +1053,7 @@ function duplicateSel() {
   c.position.x += 0.25;
   modelRoot.add(c);
   select(c); renderOutliner();
+  statusEl.textContent = '已复制: ' + c.name;
 }
 
 /* ---------------- 导出 / 截图 / 回传 ---------------- */

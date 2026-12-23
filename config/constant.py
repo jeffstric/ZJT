@@ -377,6 +377,17 @@ SHOT_TOP_VIEW_USAGE_NOTE = (
     "图中绿色圆点标出本镜机位所在位置，绿色短线标出本镜机位的朝向。"
 )
 
+# GLB 场景的「3D 场景平面图」使用说明（替换空白鸟瞰图，2026-12-19 拍板）：
+# 绑定 GLB 的场景没有布景世界，前端鸟瞰几乎空白，生图改注入后端按 GLB 物体盒
+# 画的平面示意图（services/storyboard_spatial/plan_figure.py）。平面图朝向 =
+# 本镜拍摄方向朝上，左右与成图一致。由注入侧在含该项时追加。
+SHOT_PLAN_USAGE_NOTE = (
+    "3D场景平面图使用说明：该图是本镜所在场景的俯视平面示意，图的上方是本镜画面深处，"
+    "左右与成图一致。蓝色圆点是本镜机位，蓝色扇形是本镜拍到的范围：扇形里的陈设按位置入画，"
+    "扇形外的不入画；带名字的圆点是人物站位。该图只说明布局，"
+    "不要把图中的线条、色块和文字画进成图，也不要画成俯视构图。"
+)
+
 # ===== 场景顶视图（由场景默认照片 AI 生成的俯视图）注入生图 =====
 # 替代场景默认照片作为场景项参考（默认照片的平视视角会带偏成图构图/门状态）。
 # 落 location.reference_images（source=SCENE_PHOTO_TOPVIEW_SOURCE），location 级一张。
@@ -2412,6 +2423,10 @@ class StoryboardFeatureFlags:
     # 3D 俯视鸟瞰图是否全镜必传（2026-12-07 拍板）。
     # False = 回滚到「仅 |Δyaw|≥90° 对面图镜注入」的旧口径。
     SHOT_TOP_VIEW_ALWAYS_INJECT = True
+    # 绑定 GLB 的场景生图是否改注入后端画的「3D 场景平面图」替代前端鸟瞰图
+    # （GLB 场景没有布景世界，前端鸟瞰几乎空白；2026-12-19 拍板）。
+    # False = 回滚到只注入前端鸟瞰图（prompt_json.shot_top_view_image）。
+    SHOT_PLAN_FOR_GLB_ENABLED = True
     # 场景顶视图（照片衍生）是否替代场景默认照片作为场景项参考。
     # False = 始终回退传默认场景照片（等价于该功能未上线）。
     SCENE_PHOTO_TOPVIEW_ENABLED = True
@@ -2969,6 +2984,66 @@ class SpatialPromptConstants:
     # 派生事实条数上限（入画大件 + 角色身后背景 + 机位身后清单合计），
     # 防止 prompt 膨胀。
     SPATIAL_DERIVED_FACTS_MAX_ITEMS = 8
+
+    # ---- GLB 场景「本镜入画清单」（【机位朝向与背景】段的追加部分）----
+    # 只对绑定 glb_url 的场景生效：物体盒取自场景 GLB（与 3D 机位截图同源），
+    # 按本镜机位算出「画面里应有 / 不该有」。未绑定 GLB 的场景沿用旧体块
+    # 世界的派生事实，逐字节不变。依据：2026-12-19 余杭县衙大堂三镜八轮
+    # 对照（40 张）——加清单后不该入画的公案 0/20 入画（不加清单 14/20）。
+    SPATIAL_FRAME_LIST_ENABLED = True
+    # 清单规则版本：规则变更时 +1，日志与单测据此确认线上提示词用的是哪一版。
+    SPATIAL_FRAME_LIST_VERSION = 1
+    # 「画面里应有」列哪几类物体。第一批只列最稳的立柱与门洞；贴边陈设的
+    # 措辞和人物遮挡验证后，再把 sign / window / rail / major 加进来。
+    SPATIAL_FRAME_LIST_IN_KINDS = ('pillar', 'door')
+    # 「画面里不该有」只列大件、立牌与门（少提：列多了反而把东西「提」进画面）。
+    # 机位身后的门照旧点名，不要改成不点名：2026-12-19 试过（分镜 14 各 5 张），
+    # 不点名门并不会少（5/5 都有门），反而从左缘（大堂正门一侧）挪到画面中间
+    # （点名 5/5 在左缘，不点名 4/5 在中间）。
+    SPATIAL_FRAME_LIST_OUT_KINDS = ('major', 'sign', 'door')
+    # 「不该有」只列出界这个角度以内、或在机位身后的物体（度）。
+    SPATIAL_FRAME_LIST_OUT_MAX_GAP_DEG = 30.0
+    # 离机位这么近的「不该有」物体，补一句「在镜头左/右手边」（米）。
+    SPATIAL_FRAME_LIST_NEAR_M = 1.0
+    # 柱心离机位不足这个距离的入画柱子不用粗分档，单独写「紧贴镜头…」；
+    # 其余这么近的入画物体不写（米）。
+    SPATIAL_FRAME_LIST_NEAR_SKIP_M = 0.5
+    # 大件判定：包围盒水平最长边不小于该值（米）；椅子、凳子一类不算大件。
+    SPATIAL_FRAME_LIST_MAJOR_MIN_M = 0.6
+    # 柱子按圆柱算遮挡时的半径（米）：取包围盒水平短边的一半，夹在这个区间内。
+    SPATIAL_FRAME_LIST_PILLAR_R_MIN_M = 0.08
+    SPATIAL_FRAME_LIST_PILLAR_R_MAX_M = 0.6
+    # 名字里的「左侧/右侧」按 GLB 世界坐标换算成「西侧/东侧」（罗盘口径：
+    # +X = 东、-X = 西）：物体中心离房间中轴至少这么远才按坐标判东西，否则
+    # 按编辑器约定（面向场景照片时左 = 西）（米）。
+    SPATIAL_FRAME_LIST_SIDE_MIN_X_M = 0.3
+    # 「应有」「不该有」各最多列几条（防 prompt 膨胀）。
+    SPATIAL_FRAME_LIST_MAX_ITEMS = 8
+    # 进程内缓存的 GLB 布局条数上限（按文件路径 + mtime + size 失效）。
+    SPATIAL_FRAME_LIST_CACHE_MAX = 64
+
+    # ---- 站内 glb_url → 本地路径（glb_layout._glb_local_path）----
+    # 两类站内地址都要能落到本地文件，否则「本镜入画清单」与「3D 场景平面图」
+    # 静默失效（读不到物体盒只返回 None，不报错、不告警）：
+    # - /upload/…         3D 编辑器导出的随机名 GLB，落 upload 根；
+    # - /assets/scenes/…  随仓库分发的现成房间，web 静态服务直出——前端
+    #   ENV_GLB_REGISTRY 与 MCP 绑定入口用的就是这个形态。
+    GLB_UPLOAD_URL_PREFIXES = ("/upload/", "upload/")
+    GLB_ASSET_URL_PREFIXES = ("/assets/scenes/", "assets/scenes/")
+    # /assets/scenes/ 对应的项目内目录（相对项目根）。
+    GLB_ASSET_DIR = "web/assets/scenes"
+
+    # ---- GLB 场景「3D 场景平面图」（替换空白的前端鸟瞰图，生图参考图之一）----
+    # 绑定 GLB 的场景没有布景世界，前端渲染的俯视鸟瞰图几乎空白。2026-12-19
+    # 拍板：这类场景改注入后端按 GLB 物体盒 + 本镜机位 + 人物站位画的平面
+    # 示意图（services/storyboard_spatial/plan_figure.py），与「本镜入画清单」
+    # 同一份数据。未绑定 GLB 的场景仍用前端鸟瞰图。
+    # 画法版本：改动画法时 +1（产物按内容寻址落盘，版本号参与文件名）。
+    #   1 首版；2 人物名字不让位置、改外移画引线（分镜14 人名叠在家具名上）。
+    SPATIAL_PLAN_VERSION = 2
+    SPATIAL_PLAN_WIDTH_PX = 1024
+    SPATIAL_PLAN_MIN_HEIGHT_PX = 640
+    SPATIAL_PLAN_MAX_HEIGHT_PX = 1400
 
     # ---- 异步 3D 任务（spatial_3d_task）----
     # 任务租约：单镜 3D 生成（LLM + 守卫链 + 审核）可能到分钟级，租约按

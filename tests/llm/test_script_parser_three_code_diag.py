@@ -25,6 +25,7 @@ _HAS_ENTERPRISE_SPATIAL = (
     and importlib.util.find_spec("services.storyboard_spatial") is not None
 )
 if _HAS_ENTERPRISE_SPATIAL:
+    from services.storyboard_spatial.glb_object_anchor import build_glb_anchor_clause
     from services.storyboard_spatial.split_prompts import (
         SPLIT_THREE_SCENE_CODE_REQUIREMENTS,
         THREE_SCENE_CODE_REQUIREMENTS,
@@ -85,8 +86,9 @@ def _three_segment(**overrides):
     return context
 
 
-def _run(monkeypatch, tmp_path, shots, *, segment_context=None, reasoning=REASONING, finish_reason="stop"):
-    """假 LLM 客户端跑一遍解析并返回 (parsed, messages)。不读库、不调模型。"""
+def _run(monkeypatch, tmp_path, shots, *, segment_context=None, reasoning=REASONING,
+         finish_reason="stop"):
+    """假 LLM 客户端跑一遍解析并返回 (parsed, 首次调用 messages)。不读库、不调模型。"""
     monkeypatch.chdir(tmp_path)
     if segment_context is None:
         segment_context = _three_segment()
@@ -99,11 +101,11 @@ def _run(monkeypatch, tmp_path, shots, *, segment_context=None, reasoning=REASON
         },
         ensure_ascii=False,
     )
-    captured = {}
+    calls = []
 
     class FakeClient:
         def call_api(self, **kwargs):
-            captured["messages"] = kwargs["messages"]
+            calls.append(kwargs)
             message = SimpleNamespace(content=content)
             if reasoning is not None:
                 message.reasoning_content = reasoning
@@ -122,7 +124,7 @@ def _run(monkeypatch, tmp_path, shots, *, segment_context=None, reasoning=REASON
         segment_context=segment_context,
         strict_json=True,
     ))
-    return parsed, captured["messages"]
+    return parsed, calls[0]["messages"]
 
 
 def _diag_records(caplog):
@@ -349,3 +351,60 @@ def test_snapshot_truncates_oversized_file_and_keeps_lf(tmp_path):
     assert "已截断".encode("utf-8") in truncated
     assert b"\r\n" not in truncated
     assert (directory / "task1_seg_0001_x_response.txt").read_bytes() == b"{}"
+
+
+# ---- 参照物锚定条款（glb_object_anchor，2026-12-20 画布工作流 14「点名了卷帘门
+# 却站反」）：场景带空间元数据时，拆分主调用与单镜补建共用的 3D 条款里要求模型
+# 在角色调用 options 里用 near 点名站位参照物，服务端据此校验/吸附。----
+
+GLB_ENTRY = {
+    "id": "loc_001",
+    "name": "更衣室",
+    "glb_url": "/assets/scenes/locker.glb",
+    "spatial": {
+        "room": {"width": 5.02, "depth": 4.5, "height": 3.2},
+        "objects": [{"name": "顶部卷帘门", "position": [0.0, 1.25, -2.17],
+                     "size": [3.0, 2.5, 0.16], "rotation_y": 0}],
+    },
+}
+
+
+def test_main_call_prompt_carries_anchor_clause_when_glb_scene_has_spatial_meta(monkeypatch, tmp_path):
+    parsed, messages = _run(
+        monkeypatch, tmp_path, [_shot("s001", CODE)],
+        segment_context=_three_segment(env_glbs=[GLB_ENTRY]),
+    )
+
+    user_prompt = messages[1]["content"]
+    assert "【现成 3D 环境（GLB）清单" in user_prompt
+    assert build_glb_anchor_clause() in user_prompt
+    # 条款紧跟在空间元数据小节之后
+    assert user_prompt.index("顶部卷帘门") < user_prompt.index(build_glb_anchor_clause())
+
+
+def test_main_call_prompt_without_spatial_meta_has_no_anchor_clause(monkeypatch, tmp_path):
+    parsed, messages = _run(
+        monkeypatch, tmp_path, [_shot("s001", CODE)],
+        segment_context=_three_segment(env_glbs=[{k: v for k, v in GLB_ENTRY.items() if k != "spatial"}]),
+    )
+
+    user_prompt = messages[1]["content"]
+    assert "【现成 3D 环境（GLB）清单" in user_prompt
+    # 3D 条款的 API 说明行会提到 near（「见下方条款」），这里只断言条款正文没注入
+    assert build_glb_anchor_clause() not in user_prompt
+
+
+def test_diag_skipped_when_async_3d_pipeline_enabled(monkeypatch, tmp_path):
+    """异步 3D 管线开启时代码由 spatial_3d_task 全量负责，解析处不诊断缺码。
+
+    判定同源（three_code_gate）：异步接管时返回 NOT_REQUESTED，缺码诊断整条不执行
+    （此前「只换条款不参与判定」会每次误报缺码并落快照）。
+    """
+    from config.constant import SpatialPromptConstants
+
+    monkeypatch.setattr(SpatialPromptConstants, "SPATIAL_PROMPT_ENABLED", True)
+    monkeypatch.setattr(SpatialPromptConstants, "SPATIAL_3D_ASYNC_ENABLED", True)
+    parsed, _messages = _run(monkeypatch, tmp_path, [_shot("s001", None)])
+
+    assert "three_scene_code" not in _flat_shots(parsed)[0]
+    assert not SNAPSHOT_DIR.exists()  # 判定为 NOT_REQUESTED，不诊断缺码

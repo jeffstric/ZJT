@@ -25,6 +25,7 @@ from config.constant import (
     SPATIAL_REFERENCE_SOURCE_TYPE,
     SPATIAL_REFERENCE_USAGE_NOTE,
     SHOT_TOP_VIEW_USAGE_NOTE,
+    SHOT_PLAN_USAGE_NOTE,
     SCENE_PHOTO_TOPVIEW_USAGE_NOTE,
     SpatialPromptConstants,
 )
@@ -57,6 +58,8 @@ from model.grid_image_tasks import GridImageTasksModel, GridImageTaskStatus
 # 构图指令生成已迁 enterprise 包，经门面 Provider 委托。
 from services.storyboard_spatial import build_directive_for_scene, tan_h_from
 from services.storyboard_spatial.env_glbs import location_world_code
+from services.storyboard_spatial.glb_layout import load_location_glb_boxes
+from services.storyboard_spatial.plan_figure import build_shot_plan_item, has_shot_plan_item
 from services.storyboard_spatial.three_code import (
     SCENE_START_MARKER,
     compose_chain,
@@ -1230,6 +1233,9 @@ class StoryboardAgentCliService:
         # （generate_image._chain_actor_supplement_block）。这里只算名单不查库，
         # 视频链路不消费，零额外开销。
         chain_frame_actors: List[Dict[str, Any]] = []
+        # 绑定 GLB 的场景的「3D 场景平面图」参考图项（plan_figure.py）；未绑定 / 画不出来为 None，
+        # generate_image 那里回退到前端鸟瞰图。
+        shot_plan_item: Optional[Dict[str, str]] = None
         three_code = str(prompt_json.get("three_scene_code") or "").strip()
         # 3D 构图指令是商业能力：无 Provider 时存量 three_scene_code 镜
         # 走普通参考图路径（构图指令留空），普通生图行为不变。
@@ -1278,12 +1284,22 @@ class StoryboardAgentCliService:
                     scene_text_for_doors = " ".join(
                         [scene_text_for_doors, str(prompt_json.get("spatial_prompt") or "")]
                     )
+                # 绑定 GLB 的场景带上 GLB 物体盒：【机位朝向与背景】段里追加「本镜入画
+                # 清单」（不该有的大件、立柱与门洞）。复用上面已解析的场景行，不重复
+                # 查库；未绑定 GLB 时为 None，指令不变。
+                glb_boxes = load_location_glb_boxes(location)
                 composition_directive, chain_actors, chain_camera = build_directive_for_scene(
                     three_code, chain_codes, tan_h=directive_tan_h,
                     include_color_identity=three_shot_usable,
                     actor_visibility=actor_visibility,
                     scene_text=scene_text_for_doors,
                     aspect=directive_aspect,
+                    glb_boxes=glb_boxes,
+                )
+                # 绑定 GLB 的场景：前端鸟瞰图是按布景世界渲染的，没有布景世界时几乎空白。
+                # 生图改注入后端按同一份 GLB 物体盒画的「3D 场景平面图」，顶替鸟瞰图位。
+                shot_plan_item = build_shot_plan_item(
+                    location, three_code, chain_codes, directive_aspect, glb_boxes=glb_boxes,
                 )
                 if StoryboardFeatureFlags.THREE_CHAIN_ACTOR_SUPPLEMENT_ENABLED:
                     # 名单只是外观补充的输入：算不出来就不补，绝不能连带丢掉
@@ -1358,6 +1374,8 @@ class StoryboardAgentCliService:
             # 用它补齐，见 ensure_composition_directive）：智能体聊天生图也按它
             # 在工具层注入，任何入口的最终提示词都带同一份机位投影。
             "composition_directive": composition_directive,
+            # 「3D 场景平面图」参考图项（仅绑定 GLB 的场景有）：generate_image 用它顶替鸟瞰图位。
+            "shot_plan_item": shot_plan_item,
             # 构图指令判在画、画面描述却没提到的链上角色
             # [{name, distance}]——只给图片链路补外观依据用，参考图清单不含它们。
             "three_chain_frame_actors": chain_frame_actors,
@@ -1434,9 +1452,13 @@ class StoryboardAgentCliService:
         # （不再只在 |Δ|≥90° 对面图镜注入）。独立于 plate_override，与 three_ref 同级。
         # 注入序 = [3D构图截图, 鸟瞰, 场景顶视图/场景照片, 角色, 道具]。
         # 「绿点=本镜机位」的语义由 SHOT_TOP_VIEW_USAGE_NOTE 常驻说明段传达。
+        # 绑定 GLB 的场景（2026-12-19）：鸟瞰图位改放后端画的「3D 场景平面图」（scene_context
+        # 已备好；前端鸟瞰图在这类场景里几乎空白），语义由 SHOT_PLAN_USAGE_NOTE 传达。
+        # 未绑定 GLB 的场景、或平面图画不出来，照旧用鸟瞰图。
+        plan_item = context.get("shot_plan_item") or None
         insert_at = 1 if three_ref else 0
         if StoryboardFeatureFlags.SHOT_TOP_VIEW_ALWAYS_INJECT:
-            shot_top_item = build_shot_top_view_item(prompt_json)
+            shot_top_item = plan_item or build_shot_top_view_item(prompt_json)
             shot_top_url = _public_upload_url((shot_top_item or {}).get("url"))
             if shot_top_item and shot_top_url:
                 reference_items.insert(insert_at, {
@@ -1467,7 +1489,7 @@ class StoryboardAgentCliService:
                 plate_item = reference_items.pop(plate_idx)
                 if not StoryboardFeatureFlags.SHOT_TOP_VIEW_ALWAYS_INJECT:
                     # 旧口径回滚：鸟瞰仍只在对面图镜注入，且排在对面图之前。
-                    shot_top_item = build_shot_top_view_item(prompt_json)
+                    shot_top_item = plan_item or build_shot_top_view_item(prompt_json)
                     shot_top_url = _public_upload_url((shot_top_item or {}).get("url"))
                     if shot_top_item and shot_top_url:
                         reference_items.insert(insert_at, {
@@ -6092,6 +6114,10 @@ class StoryboardAgentCliService:
         # 故在此补一条常驻说明段。
         if has_shot_top_view_item(list(reference_items)):
             prompt = f"{prompt}\n\n{SHOT_TOP_VIEW_USAGE_NOTE}"
+        # 「3D 场景平面图」（绑定 GLB 的场景顶替鸟瞰图位的那张）：蓝点 = 本镜机位、
+        # 扇形 = 拍摄范围、上方 = 画面深处；只说明布局，不得照抄成俯视构图。
+        if has_shot_plan_item(list(reference_items)):
+            prompt = f"{prompt}\n\n{SHOT_PLAN_USAGE_NOTE}"
         # 场景顶视图（照片衍生）：声明它只提供材质/陈设外观，不得覆盖 3D 空间
         # 结构与本镜机位——防止模型照抄顶视图的俯视构图。
         if has_scene_photo_topview_item(list(reference_items)):

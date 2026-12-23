@@ -101,7 +101,10 @@ def plan_images(inputs: ReviewInputs) -> List[Dict[str, str]]:
                 "name": str(ref.get("name") or ""),
             })
     if inputs.top_view_url:
-        plan.append({"key": "top_view", "url": inputs.top_view_url, "caption": _P.CAPTION_TOP_VIEW})
+        plan.append({
+            "key": "top_view", "url": inputs.top_view_url,
+            "caption": _P.CAPTION_PLAN if inputs.top_view_kind == "plan" else _P.CAPTION_TOP_VIEW,
+        })
     return plan
 
 

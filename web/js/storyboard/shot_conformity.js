@@ -424,8 +424,12 @@ export function buildDialogBodyHtml({ sceneTitle, report, reviewing, inputs, inp
             (inputs && inputs.three_ref_url) || '',
             i18nT('shot_conformity_dialog_no_three_ref', '本镜没有 3D 机位截图（生成与审查时也未提供）'))
         + `</section>`;
+    // 鸟瞰位的图有两种：绑定 GLB 的场景是生图时注入的「3D 场景平面图」，其余是前端鸟瞰图
+    const topViewCaption = inputs && inputs.top_view_kind === 'plan'
+        ? i18nT('shot_conformity_dialog_plan', '3D 场景平面图（生图时的参考图；蓝点=本镜机位，扇形=本镜拍摄范围，上方=画面深处）')
+        : i18nT('shot_conformity_dialog_top_view', '俯视鸟瞰（绿色标记=本镜机位的位置与朝向）');
     const topView = inputs && inputs.top_view_url
-        ? `<figure class="scf-topview"><figcaption>${window.escapeHtml(i18nT('shot_conformity_dialog_top_view', '俯视鸟瞰（绿色标记=本镜机位的位置与朝向）'))}</figcaption>`
+        ? `<figure class="scf-topview"><figcaption>${window.escapeHtml(topViewCaption)}</figcaption>`
             + `<img src="${window.escapeHtmlAttr(inputs.top_view_url)}" alt="" loading="lazy"></figure>`
         : '';
     const reportSection = (report || reviewing)

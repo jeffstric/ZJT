@@ -19,7 +19,8 @@ audit_entrance 校验、对面图门洞行三处且数值互相矛盾（文案 0
 按功能面分类（每面一个类）：门位/入口检测 ThreeSceneEntranceConstants、
 构图关系行 ThreeSceneStageRelationConstants、拆分缺代码诊断 ThreeCodeDiagConstants、
 取景守卫后退限位与竖屏同框 ThreeSceneFramingConstants、
-存量布局转换 ThreeSceneLayoutConvConstants、分镜 3D 代码补建 ShotThreeSceneGenerateConstants。
+存量布局转换 ThreeSceneLayoutConvConstants、分镜 3D 代码补建 ShotThreeSceneGenerateConstants、
+GLB 场景参照物锚定 ThreeObjectAnchorConstants。
 """
 
 
@@ -345,3 +346,34 @@ class ThreeSceneAxisConstants:
     # （enterprise/services/storyboard_spatial/split_prompts.py 的
     # THREE_SCENE_AXIS_REQUIREMENTS），社区不保留副本——社区拆分链路拿不到
     # 商业包时按「不注入」处理，行为与注入前一致。
+
+
+class ThreeObjectAnchorConstants:
+    """GLB 场景参照物锚定守卫（glb_object_anchor）参数。
+
+    背景（真机 2026-12-20 画布工作流 14）：拆分提示词带着 GLB 场景的空间元数据
+    （房间 5.02×4.5m、卷帘门在 z=-2.17），模型仍把「站在卷帘闸下」的角色摆到
+    z=2.6——越界钳制只能拉回房间内，修不了「点名了参照物却站反」。守卫不猜
+    参照物：模型在角色调用 options 里显式写 near: '<物体名>'，这里只定「声明
+    与坐标差多远算不自洽」与吸附落点；提示词条款文案同源引用本组数值。
+    """
+    _CONSTANT_GROUP = True
+
+    # 声明参照物后，站位离该物体占地（XZ 矩形）超过该距离（米）视为坐标写反/
+    # 写飞，吸附到物体旁；以内一律不动（走位途中与家具的距离有正当变化；模型
+    # 把 near 写松时也不至于把本来站对的人挪走——误报比漏报代价高）。取值依据
+    # （2026-12-20 库内 14 个带元数据的 GLB 场景、176 件非贴地物体）：房间摆反
+    # 的偏差中位数 3.3~4.3 米，2.5 米覆盖约六到七成；事故镜（画布工作流 14）
+    # 的偏差是 4.69 米。
+    MAX_ANCHOR_DISTANCE_METERS = 2.5
+    # 吸附落点距物体占地的余量（米）：贴墙薄物件沿进深轴、方桌按角色所在侧。
+    ANCHOR_REACH_METERS = 0.5
+    # 房间范围已知时吸附落点距墙的最小余量（米，与越界钳制 margin 同值）：
+    # 角色当前所在一侧的落点贴墙/出房间时改落到另一侧。
+    ROOM_EDGE_MARGIN_METERS = 0.3
+    # 翻转判定：吸附前后站位分居房间中心两侧、且两侧离中心都不小于该值（米）
+    # 才视为「模型把房间摆反了」，朝向沿该轴镜像（背朝卷帘门面向房间 → 仍面向房间）。
+    FLIP_MIN_OFFSET_METERS = 0.3
+    # 贴地薄物件（地毯/地垫：高度 ≤ 该值且底面贴地）的「旁边」= 站到它上面
+    # （占地内离角色最近的点），而不是占地外。
+    FLOOR_MAX_HEIGHT = 0.20

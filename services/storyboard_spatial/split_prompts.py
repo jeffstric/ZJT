@@ -8,6 +8,10 @@ web/js/storyboard/spatial_3d_preview.js replaySequence 注入的 helper
 主仓拆分编排经 Provider（EnterpriseStoryboardSpatialProvider 白名单）
 读取本模块；社区版不注入这些条款。
 
+makeActor/moveActor 的 options 键 `near`（2026-12-20，参照物锚定）：站位所依据的
+固定件名，只是给服务端校验站位用的声明（glb_object_anchor）——沙箱与前端 helper
+不读它，无需两端同步；条款见 glb_object_anchor.build_glb_anchor_clause。
+
 空间提示词改造（storyboard_spatial_prompt_plan.md，2026-12-11）：
 - THREE_SCENE_CODE_REQUIREMENTS 不再进拆分 prompt（3D 由独立异步任务
   生成），保留为 3D 生成 prompt 的代码要求单一真源
@@ -46,9 +50,9 @@ _THREE_SCENE_CODE_REQUIREMENTS_RAW = """
 - `THREE`：three.js 命名空间；`scene`：当前场景；`camera`：本镜相机；`actors` / `props` / `stage`：已注册对象表（如 `actors.林晓`）。
 - `startScene('场景名')`：开始新的空间序列（清空并重建）。
 - `makeStage('名字', 宽, 深, x, z, {h, y, color})`：场景体块（桌/车/沙发/墙），默认落地。宽沿横向（X），深沿纵深（Z）；默认照片约定 -Z 近、+Z 远。顺着视线的长条家具，较大的数写在深，不要写在宽。**`y` 是体块底面（落地那一面）的离地高度，不是中心高度**——落地的东西（墙、门、落地家具）一律写 `y: 0` 或省略 `y`；只有确实架空的体块才写 `y`（门楣=门顶上方、吊顶、吊柜、挂在墙上的便签/海报/窗框，此时 y=下沿离地高度）。把 y 写成中心高度会让门和墙悬空约一米（真机返工实锤）。
-- `makeActor('角色名', x, z, {facing, pose})`：创建角色站位（人偶）；facing 为朝向角度（度，0=+Z，90=+X）。`pose` 是身体高度相对站姿的比例，写数字：站着 `1`，蹲着约 `0.62`（会弯膝），坐着约 `0.55`。预览按这个数摆人偶，不从画面文字里猜蹲或坐。旧代码里的 `蹲` / `坐` 仍能用。**名字契约**：`makeActor`/`moveActor` 的 `'角色名'` 与 `makeProp` 的 `hold: '角色名'` 必须与角色卡全名（下方「在场角色」名单里的名字）**逐字一致**，禁止写对白里的称呼/昵称（如对白带「辉哥」而名单全名是「张兆辉」，必须写「张兆辉」）；同一人跨镜也沿用同一全名，链上 moveActor 引用同一名字。
+- `makeActor('角色名', x, z, {facing, pose, near})`：创建角色站位（人偶）；facing 为朝向角度（度，0=+Z，90=+X）。`pose` 是身体高度相对站姿的比例，写数字：站着 `1`，蹲着约 `0.62`（会弯膝），坐着约 `0.55`。预览按这个数摆人偶，不从画面文字里猜蹲或坐。旧代码里的 `蹲` / `坐` 仍能用。`near` 是可选的站位参照声明：写站位所依据的那件固定件的名字（见下方「场景参照物锚定」条款），沙箱不读它、只供系统校验站位，没有参照依据就不写。**名字契约**：`makeActor`/`moveActor` 的 `'角色名'` 与 `makeProp` 的 `hold: '角色名'` 必须与角色卡全名（下方「在场角色」名单里的名字）**逐字一致**，禁止写对白里的称呼/昵称（如对白带「辉哥」而名单全名是「张兆辉」，必须写「张兆辉」）；同一人跨镜也沿用同一全名，链上 moveActor 引用同一名字。
 - `makeProp('道具名', x, z, {id, y, hold, hand, aim, build})`：创建道具。`id` 必须等于本段 props 数组里的道具 id（如 `prop_001`），同一件道具在整段空间序列里只用这一个 id。两件外形相近或显示名相同的道具必须用两个 id，不能共用，也不能靠名字并成一件。**布景件（非手持、不随剧情移动的摆件，如灯列、吊灯）不属于剧本道具**，`id` 用 `fixture_序号`（如 `fixture_001`、`fixture_002`），**禁止写 `prop_数字`**——那是剧本道具专用命名空间，撞号会让移动指令指错件。y 为中心高度（可选，默认 0.3）。桌面按桌面高度写。相对身体的高度先按常识估，不要写死膝高或眼高；拆分后系统会把这套人偶的髋、膝、脚、手、头实测坐标发回，你再改一版坐标。**手里握着/拿着的道具必须写 `hold: '角色名', hand: 'right'`（左手写 `'left'`）**。预览会把这件道具放到该角色这只手的掌心，不要用脚边坐标或一个固定高度冒充手持。这根道具的尖端要碰到另一件道具时，由你写 `aim: '目标道具的 id'`（例如 `aim: 'prop_001'`）。预览只认这个 id，把尖端贴到那件道具表面，杆身从手指向它。不从画面文字猜，所以换语言也不用维护说法列表。没写 `aim` 就不转向。后续镜仍要指向时，`moveProp` 继续带上 `aim`。被指向的道具必须先摆在角色面前，预览不会把身后的道具搬到面前。x,z 写在角色身侧约 0.25 米，只作为没有手骨时的回退。**外形必须写 `build: function (group) { ... }`**，在 group 的局部坐标里用 three.js 网格画出这件道具的真实大小和形状（原点就是道具中心）。糖果可以是半径 0.025 的小球，南瓜可以是半径 0.12 的球，魔杖可以是细圆柱再 `rotation.x = Math.PI / 2` 放倒。只允许 `THREE.Mesh`、`SphereGeometry`、`BoxGeometry`、`CylinderGeometry`、`ConeGeometry`、`MeshLambertMaterial`。禁止 `scene.add`、`TextureLoader`、贴图、外部加载。人用 `makeActor`，桌/墙/车/台阶用 `makeStage`。
-- `moveActor('角色名', x, z, {facing, pose})`：人物运动（后续镜修改已有角色位置/朝向/姿态，姿态取值同 makeActor）。
+- `moveActor('角色名', x, z, {facing, pose, near})`：人物运动（后续镜修改已有角色位置/朝向/姿态，姿态取值同 makeActor）。
 - `moveProp('prop_001', x, z, {y, hold, hand})`：按道具 id 移动。第一个参数必须是这件道具的 id，与 `makeProp` 里的 `id` 相同，不要写中文名。不改外形，外形只在第一次 `makeProp` 的 `build` 里写。没有单独 id 的旧道具才把显示名当作 id。道具仍握在手里时必须带上原来的 `hold` 和 `hand`；放下或改放到桌上/地上时不要写 `hold`。
 - `setCamera(eyeX, eyeY, eyeZ, targetX, targetY, targetZ, fov)`：**每镜必须调用**，确定镜头位置与朝向（fov 默认 50）。
 - `loadEnv('GLB地址', {x, y, z, rotationY, scale})`：加载现成 3D 房间环境（GLB 模型：墙/地板/门窗/固定家具已内置，Y-up、米制、原点在地板中心）。**只有下方给出「现成 3D 环境（GLB）清单」且列出了本场景时才允许写**：空间序列首镜 `startScene('场景名')` 之后紧跟 `loadEnv('<该场景的URL>')`，并且**此后禁止再写 `makeStage`、`addGround`、固定 `makeProp`（fixture_）等任何布景行**——房间以 GLB 环境为准，再写体块会在 GLB 房间里双重渲染出体块房。之后照常 `makeActor` 写角色站位、手持道具 `makeProp`（带 `hold`）、`setCamera`。未列出的场景仍按条款用 `makeStage` 自建布景。`x, y, z, rotationY, scale` 均可选（默认 0/0/0/0/1），一般什么都不写；环境加载是异步的，预览会等加载完成再摆人物与机位，不用考虑时序。

@@ -29,6 +29,7 @@ from services.storyboard_spatial.scene_ref_images import (
     load_scene_ref_images,
     scene_ref_message_content,
 )
+from services.storyboard_spatial.glb_object_anchor import build_glb_anchor_clause
 from services.storyboard_spatial.three_code import strip_json_code_fence
 from services.storyboard_spatial.three_code_gate import (
     missing_three_code_assets,
@@ -2333,6 +2334,13 @@ async def parse_script_to_shots(
                     )
                     if env_glb_block:
                         three_code_block += env_glb_block
+                        # GLB 场景参照物锚定条款（glb_object_anchor）：场景带空间元数据时
+                        # 要求模型点名站位参照物，服务端据此校验/吸附（与越界钳制互补）
+                        if any(
+                            isinstance(entry, dict) and entry.get("spatial")
+                            for entry in (segment_context.get("env_glbs") or [])
+                        ):
+                            three_code_block += "\n" + build_glb_anchor_clause()
                     locked_prop_block = format_locked_prop_prompt(
                         segment_context.get("locked_prop_entries") or []
                     )
