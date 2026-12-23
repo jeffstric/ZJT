@@ -95,6 +95,22 @@
   @keyframes genSpin { to { transform:rotate(360deg); } }
   #genOverlayText { font-size:13px; }
   #genOverlayTime { font-size:11px; color:#8ab4dc; }
+  /* 没有 3D 空间时的画布空状态：居中提示 + 「✨ 生成 3D 空间」大按钮（只读查看 /
+     调试模式不显示，见 refreshEmptyState）。容器不吃鼠标（仍可拖拽转视角），只有按钮可点。 */
+  /* 居中于「右侧视角按钮列」以左的空白区：按钮列占右侧 104px（right:8 + width:96），
+     卡片总宽 = width + 48 内边距 + 2 边框，所以 width 上限取 100% - 170px。 */
+  #emptyState { position:absolute; left:calc((100% - 104px) / 2); top:50%;
+    transform:translate(-50%,-50%);
+    z-index:10; width:min(420px, calc(100% - 170px)); padding:20px 24px; border-radius:10px;
+    background:rgba(22,24,28,.86); border:1px solid #3a3a3a; color:#cfcfcf;
+    display:flex; flex-direction:column; align-items:center; text-align:center;
+    pointer-events:none; }
+  #emptyState[hidden] { display:none; }
+  #emptyStateTitle { font-size:15px; font-weight:600; color:#f0f0f0; }
+  #emptyStateDesc { margin-top:8px; font-size:12px; line-height:1.75; color:#a8a8a8; }
+  #emptyGenBtn { margin-top:14px; padding:8px 20px; font-size:14px; font-weight:600;
+    background:#7a4a1a; border-color:#a06020; color:#ffd9a0; pointer-events:auto; }
+  #emptyGenBtn:hover { background:#8f5a22; }
   #axisGizmo { position:absolute; top:40px; right:8px; width:96px; height:96px;
     z-index:5; cursor:pointer; }
   #viewReset { position:absolute; top:140px; right:8px; z-index:5; width:96px;
@@ -207,6 +223,11 @@
       <div class="genSpin"></div>
       <div id="genOverlayText">正在根据默认图生成 3D 场景…</div>
       <div id="genOverlayTime">已用时 0 秒 · 通常需 30~90 秒</div>
+    </div>
+    <div id="emptyState" hidden>
+      <div id="emptyStateTitle">这个场景还没有 3D 空间</div>
+      <div id="emptyStateDesc">按场景默认图自动生成房间 + 家具块（约 30~90 秒），生成后可以微调再「💾 保存场景」；也可以用左侧「物体操作」手动搭建，或「导入 GLB」载入现成房间。</div>
+      <button id="emptyGenBtn" type="button" title="视觉模型看场景默认图，生成可拼装的 3D 场景（房间 + 家具块），生成后可微调再保存">✨ 生成 3D 空间</button>
     </div>
     <canvas id="axisGizmo" title="视角方位指示器（东南西北 + 上下）：亮球=当前视角朝向，点击 6 个方位球把视角移到大方向"></canvas>
     <button id="viewReset" title="回到本场景初始机位">⌂ 初始视角</button>
@@ -698,6 +719,7 @@ function init() {
   document.getElementById('sendBackBtn').onclick = sendBackToZJT;
   document.getElementById('genBtn').onclick = () => generateScene(false);
   document.getElementById('regenBtn').onclick = () => generateScene(true);
+  document.getElementById('emptyGenBtn').onclick = () => generateScene(false);
 
   // 快捷键
   addEventListener('keydown', e => {
@@ -772,9 +794,25 @@ function emptyScene() {
   statusEl.textContent = EMBED_ID
     ? '空场景：用左侧「物体操作」搭建，或「导入 GLB」载入现成房间，满意后「💾 保存场景」'
     : '空场景（调试模式：无 location_id，保存按钮不可用）';
+  refreshEmptyState();
 }
 
 // 任意 GLB 的默认取景：包围盒外 45° 俯瞰，房间整体入画（可再推进室内）
+/* ---------------- 没有 3D 空间时的画布空状态 ----------------
+ * 场景还没绑 3D 空间（?glb= 为空）且画布里一个物体都没有时，在画布中央给一个
+ * 「✨ 生成 3D 空间」大按钮——省得用户对着黑色空白到处找左侧面板里的小按钮。
+ * 只读查看（readonly=1）不显示：只读不能生成也不能保存（用户定稿）；调试模式
+ * （无 location_id）同样不能生成。绑了 GLB 却加载失败、或用户自己把场景清空，
+ * 都不算「没有 3D 空间」，不显示（状态条已有提示）。
+ * 所有改场景内容的路径都会重算（renderOutliner / emptyScene / 导入 / 生成）。 */
+function refreshEmptyState() {
+  const box = document.getElementById('emptyState');
+  if (!box) return;
+  const show = !!EMBED_ID && !EMBED_READONLY && !EMBED_GLB
+    && !sceneGenBusy && modelRoot.children.length === 0;
+  box.hidden = !show;
+}
+
 function frameObject(obj) {
   const box = new THREE.Box3().setFromObject(obj);
   if (box.isEmpty()) { emptyScene(); return; }
@@ -820,6 +858,7 @@ function importGlbFile() {
       frameObject(modelRoot);
       fitLightsToScene();   // 同 loadGlbUrl：按导入场景包围盒标定布光
       statusEl.textContent = f.name + ' · ' + countMeshes() + ' 个物体';
+      refreshEmptyState();   // 导入后场景非空 → 收起空状态（clearModel 里那次是清空瞬间）
       markSceneDirty();
       refreshPhotoFrustum();
     }, err => { statusEl.textContent = '导入失败: ' + err; });
@@ -950,6 +989,7 @@ function renderOutliner() {
     div.append(nm, eye);
     box.appendChild(div);
   }
+  refreshEmptyState();   // 场景增删/清空/生成后同步画布空状态
 }
 
 /* ---------------- 属性面板 ---------------- */
@@ -2047,6 +2087,7 @@ function generateScene(regen) {
     return;
   }
   sceneGenBusy = true;
+  refreshEmptyState();   // 生成中收起空状态按钮（生成浮层也会盖住画布）
   const genBtn = document.getElementById('genBtn');
   const regenBtn = document.getElementById('regenBtn');
   genBtn.disabled = regenBtn.disabled = true;
@@ -2069,6 +2110,7 @@ function generateScene(regen) {
     clearInterval(timer);
     ov.hidden = true;
     genBtn.disabled = regenBtn.disabled = false;
+    refreshEmptyState();   // 生成失败后场景仍空 → 空状态按钮回来，可直接重试
     statusEl.textContent = msg;
   };
   fetch('/api/locations/' + encodeURIComponent(EMBED_ID) + '/scene-spec',
