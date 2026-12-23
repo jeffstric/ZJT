@@ -17,8 +17,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-import services.shot_conformity.inputs as inputs_mod
-import services.shot_conformity.judge as judge_mod
+import pytest
+
 import services.storyboard_agent_cli_service as cli_mod
 import services.storyboard_spatial as spatial_facade
 from config.constant import SCENE_WIDE_USAGE_NOTE, StoryboardFeatureFlags
@@ -28,6 +28,18 @@ from services.storyboard_reference_prompt_service import (
     build_scene_wide_item,
     has_scene_wide_item,
 )
+
+# shot_conformity 包 __init__ → api.py 依赖 enterprise（CI 干净检出不含该目录）：
+# 顶层裸 import 会让 unittest.TestLoader 把整模块记成 _FailedTest（同 test_shot_conformity_review.py）。
+try:
+    import services.shot_conformity.inputs as inputs_mod
+    import services.shot_conformity.judge as judge_mod
+except ModuleNotFoundError as exc:
+    if exc.name != "enterprise":
+        raise
+    inputs_mod = judge_mod = None
+
+_HAS_SHOT_CONFORMITY = inputs_mod is not None
 
 _LOCATION = {"id": 6951, "name": "夏朋捷府邸门厅", "reference_image": "/upload/location/pic/main.png"}
 _WIDE_URL = "/upload/location/wide/scene_photo_wide_test.jpg"
@@ -253,6 +265,7 @@ def test_generate_image_limit_drops_wide_first(monkeypatch):
 
 # ==================== 审查同图 ====================
 
+@pytest.mark.skipif(not _HAS_SHOT_CONFORMITY, reason="需要 enterprise 包（CI 测试镜像未提供）")
 def test_review_inputs_and_plan_include_same_wide_scene(monkeypatch):
     scene = {
         "id": 963, "storyboard_id": 24,
