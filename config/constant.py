@@ -5130,6 +5130,22 @@ USER_GROUP_REMARK_MAX_LEN = 500
 # 报表"未分组"桶的虚拟分组 id（users.group_id IS NULL 的用户归入此桶）
 REPORT_UNGROUPED_GROUP_ID = 0
 
+# ============ 分组管理员分配算力（model/computing_power.py、api/admin.py） ============
+# 分组管理员把自有算力分给成员的流水号前缀：一次划转写两条 computing_power_log，
+# gat_<request_id>:out（转出方 deduct）/ gat_<request_id>:in（接收方 increase）。
+# 消耗类统计（每日统计/月度分组报表/月活）按此前缀排除，避免自有算力的组内划转被算成消耗。
+GROUP_ADMIN_TRANSFER_TXN_PREFIX = 'gat'
+# 上述排除用的 LIKE 模式（绑定参数传入；\_ 转义下划线，只匹配字面 gat_ 前缀）
+GROUP_ADMIN_TRANSFER_TXN_LIKE_PATTERN = GROUP_ADMIN_TRANSFER_TXN_PREFIX + r'\_%'
+# 分配流水的 message 文案（转出/接收两条流水相同，方向由 behavior 与 note 体现）
+GROUP_ADMIN_TRANSFER_LOG_MESSAGE = '分组管理员转移算力'
+# 分配备注长度上限（落 computing_power_log.note，DB 列 VARCHAR(500)）
+GROUP_ADMIN_TRANSFER_NOTE_MAX_LEN = 200
+# 前端每次打开分配弹窗生成的请求号格式（幂等用：同一请求号重复提交返回 409）
+GROUP_ADMIN_TRANSFER_REQUEST_ID_PATTERN = r'^[A-Za-z0-9_-]{8,64}$'
+# computing_power_log.note 列长度：分配备注加上「分给谁 / 来自谁」后落库前的截断上限
+COMPUTING_POWER_LOG_NOTE_MAX_LEN = 500
+
 # ============ 管理端报表（api/admin.py /reports/*） ============
 # 月度分组算力报表默认查询月数
 REPORT_MONTHLY_DEFAULT_MONTHS = 6

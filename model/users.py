@@ -3,7 +3,14 @@ Users Model - Database operations for users table
 """
 from typing import Optional, Dict, Any, List
 from datetime import datetime
-from .database import execute_query, execute_update, execute_insert
+from .database import (
+    execute_query,
+    execute_update,
+    execute_insert,
+    transaction,
+    execute_update_in_transaction,
+    execute_query_in_transaction,
+)
 import logging
 import random
 import string
@@ -94,6 +101,10 @@ class User:
         self.first_recharge = kwargs.get('first_recharge', 0)
         self.zjt_token_enabled = kwargs.get('zjt_token_enabled', 0)
         self.zjt_token_expire_at = kwargs.get('zjt_token_expire_at')
+        # 分组归属与分组管理员标记：仅供后台分组接口鉴权，故意不进 to_dict
+        #（to_dict 被用户侧接口复用，不应把后台权限标记暴露给用户自己）
+        self.group_id = kwargs.get('group_id')
+        self.is_group_admin = bool(kwargs.get('is_group_admin', 0))
         # 实现方偏好相关字段
         prefs = kwargs.get('implementation_preferences')
         if isinstance(prefs, str):
@@ -1115,6 +1126,65 @@ class UsersModel:
             logger.error(f"Failed to set zjt_token_expire_at for user {user_id}: {e}")
             raise
 
+    @staticmethod
+    def set_group_membership(user_id: int, group_id: Optional[int]) -> int:
+        """
+        设置用户分组归属；group_id 为 None 表示移出分组（回到未分组）。
+
+        分组管理员身份绑定归属：归属发生变化时同一条语句把 is_group_admin 清零，
+        避免管理员被挪到别的组后仍保留原组的管理权。MySQL 的 SET 按书写顺序
+        求值、后面的列能读到前面列更新后的值，所以 is_group_admin 必须写在
+        group_id 之前（此处 <=> 为 NULL 安全的相等比较）。
+
+        Returns:
+            受影响的行数
+        """
+        sql = """
+            UPDATE users
+            SET is_group_admin = IF(group_id <=> %s, is_group_admin, 0),
+                group_id = %s
+            WHERE id = %s
+        """
+        try:
+            affected = execute_update(sql, (group_id, group_id, user_id))
+            logger.info(f"Set group of user {user_id} to {group_id}")
+            return affected
+        except Exception as e:
+            logger.error(f"Failed to set group of user {user_id} to {group_id}: {e}")
+            raise
+
+    @staticmethod
+    def set_group_admin_flag(user_id: int, is_group_admin: bool) -> int:
+        """
+        设置/取消「分组管理员」标记
+
+        未分组用户不能成为分组管理员：先在行锁内读取归属，此时不做任何修改。
+        不能拿 UPDATE 的影响行数当结果：MySQL 对「值没变化」的 UPDATE 返回 0 行，
+        重复任命已是管理员的用户会被误判成失败，所以先比对当前值再决定是否更新。
+
+        Returns:
+            1 = 已处于目标状态或已更新；0 = 用户不存在或未分组（未做任何修改）
+        """
+        target = 1 if is_group_admin else 0
+        with transaction() as conn:
+            row = execute_query_in_transaction(
+                conn,
+                "SELECT group_id, is_group_admin FROM users WHERE id = %s FOR UPDATE",
+                (user_id,),
+                fetch_one=True,
+            )
+            if not row or row['group_id'] is None:
+                return 0
+            if int(row['is_group_admin'] or 0) == target:
+                return 1
+            affected = execute_update_in_transaction(
+                conn,
+                "UPDATE users SET is_group_admin = %s WHERE id = %s",
+                (target, user_id),
+            )
+            logger.info(f"Set is_group_admin of user {user_id} to {bool(is_group_admin)}")
+            return affected
+
 
 CREATE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS `users` (
@@ -1142,6 +1212,7 @@ CREATE TABLE IF NOT EXISTS `users` (
   `zjt_token_enabled` tinyint(1) NOT NULL DEFAULT '0' COMMENT '是否启用智剧通Token（0-未启用，1-已启用）',
   `zjt_token_expire_at` datetime DEFAULT NULL COMMENT '智剧通Token过期时间',
   `group_id` int DEFAULT NULL COMMENT '所属用户分组id（NULL=未分组）',
+  `is_group_admin` tinyint(1) NOT NULL DEFAULT '0' COMMENT '是否所在分组（含后代分组）的管理员：0-否，1-是；换组自动清零',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE KEY `idx_phone` (`phone`) USING BTREE,
   UNIQUE KEY `idx_email` (`email`) USING BTREE,
