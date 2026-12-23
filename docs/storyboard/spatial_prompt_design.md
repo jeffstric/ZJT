@@ -385,7 +385,7 @@ GLB 唯一权威（spatial_3d_preview_design.md §30）之后，绑定 `glb_url`
    后台 worker 复核默认照片非空且尚无可用宽幅图才真正生成，已有条目直接复用不重复扣费。
 2. **生图前 ensure（前端短轮询）**：`POST /api/storyboard/location/{location_id}/scene-wide/ensure`
    （权限 `location:update`，`ensure_resource_access(..., Action.EDIT, "场景")`）幂等返回
-   `ready`（带 url）/ `generating` / `disabled`，立即返回不等待。前端
+   `ready`（带 `url` 与后端统一下发的 `usage_note`）/ `generating` / `disabled`，立即返回不等待。前端
    `web/js/storyboard/scene_wide_cache.js` 沿用顶视图 `PHOTO_TOPVIEW_WAIT_TIMEOUT_MS`（180s）与
    `PHOTO_TOPVIEW_POLL_INTERVAL_MS`（3s）预算：单镜与顶视图并行 ensure；批量按 location 去重
    并行 ensure。超时（`generating`）给提示但放行，网络异常（`skipped`）与 `disabled` 静默放行。
@@ -398,6 +398,16 @@ GLB 唯一权威（spatial_3d_preview_design.md §30）之后，绑定 `glb_url`
   构造 item 用 `build_scene_wide_item`（`source_type = "scene_photo_wide"`，图例类型 `场景宽幅环境图`），
   叠加而非替换顶视图。注入只发生在 `generate_image` 的本地 `reference_items` 副本上，
   **不写入 `scene_context.reference_image_items`**，视频 `multi_reference` / 首尾帧+参考天然不带它。
+- **画布分镜节点「生成分镜图」（`web/js/shot_frame_generator.js` 的 `generateShotFrameImage`）**：
+  这条链路在前端直调 `/api/image-edit`，不走 `generate_image`，因此在图片提交函数内单独接入：
+  调一次 `scene-wide/ensure`（不轮询等待），`ready` 时把宽幅图插在**场景默认照片之后、道具之前**
+  （图号 `promptSuffix` 统一重排，并拼后端下发的 `usage_note`），走 `/api/image-edit`。
+  未就绪（`generating`，后端同时触发后台生成）时本次不加并 toast 告知、下次自动带上；`disabled`
+  直接不加；ensure 无权限（403）或网络异常时退回 `location.reference_images` 里已过源照片保鲜比对的
+  本地条目，仍无则按原参考图生图。上限取 `min(模型档位上限, IMAGE_EDIT_MAX_REFERENCE_IMAGES=10)`，
+  超限时**先丢宽幅图**再截原有尾项，截断后图号与 URL 严格一一对应。所有异常 fail-open。
+  视频生成共用函数 `collectShotFrameRefImages` 未改，画布分镜生视频（`shot_frame_video_generator.js`）
+  与智能体视频链路均不带宽幅图。画布剧本/幕的宫格生图仍不在覆盖范围内。
 - **任何失败 fail-open**：开关 `StoryboardFeatureFlags.SCENE_WIDE_REFERENCE_ENABLED=False`、
   社区版无 Provider、许可证未放行、生成失败或超时，行为都回到没有宽幅图之前，不阻断生图。
 - **「写实图不传」与门/结构冲突剪枝**：

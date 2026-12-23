@@ -11,6 +11,7 @@ import pytest
 
 from config.constant import (
     AI_TOOL_STATUS_COMPLETED,
+    SCENE_WIDE_USAGE_NOTE,
     StoryboardAutoGenerateConstants,
     StoryboardFeatureFlags,
 )
@@ -80,6 +81,7 @@ def test_find_usable_and_state(monkeypatch):
     assert svc.find_usable_scene_wide(loc)["url"] == _WIDE_URL
     assert svc.scene_wide_state(loc)["status"] == "ready"
     assert svc.scene_wide_state(loc)["url"] == _WIDE_URL
+    assert svc.scene_wide_state(loc)["usage_note"] == SCENE_WIDE_USAGE_NOTE
     assert svc.scene_wide_state(None)["status"] == "missing"
     assert svc.scene_wide_state(_location(reference_image=""))["status"] == "missing"
     assert svc.scene_wide_state(_location(reference_images=[_entry(photo="/upload/other.png")]))["status"] == "missing"

@@ -25,6 +25,7 @@ from config.constant import (
     ASSET_LIST_DB_QUERY_TIMEOUT,
     ASSET_MUTATION_DB_TIMEOUT,
     GRID_IMAGE_DOWNLOAD_TIMEOUT,
+    SCENE_WIDE_USAGE_NOTE,
     StoryboardAutoGenerateConstants,
     StoryboardFeatureFlags,
 )
@@ -83,6 +84,8 @@ def scene_wide_state(location: Any) -> Dict[str, Any]:
             "url": str(entry.get("url") or "").strip(),
             "source_photo_url": str(entry.get("source_photo_url") or "").strip(),
             "generated_at": str(entry.get("generated_at") or ""),
+            # 前端非 ES 模块入口（如画布分镜生图）直接取后端同一份使用说明，避免文案漂移
+            "usage_note": SCENE_WIDE_USAGE_NOTE,
         }
     return {"status": "missing"}
 
