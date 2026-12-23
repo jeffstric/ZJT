@@ -104,7 +104,6 @@ class FullWorldSnapshotBuilder:
             'storyboard_image_batch_item', 'job_id', batch_job_ids,
         )
 
-        tables['grid_image_tasks'] = store.fetch_where_in('grid_image_tasks', 'world_id', [world_id])
         tables['location_multi_angle_tasks'] = store.fetch_where_in(
             'location_multi_angle_tasks', 'world_id', [world_id],
         )

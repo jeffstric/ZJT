@@ -287,7 +287,7 @@ def _assert_blank_world(store, user_id: str, world_id: str) -> None:
     del user_id
     for table in (
         'character', 'location', 'props', 'script', 'video_workflow',
-        'storyboard', 'grid_image_tasks', 'location_multi_angle_tasks',
+        'storyboard', 'location_multi_angle_tasks',
     ):
         column = DIRECT_WORLD_TABLES[table]
         if store.fetch_where_in(table, column, [world_id]):

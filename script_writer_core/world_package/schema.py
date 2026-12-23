@@ -67,7 +67,6 @@ TABLE_SPECS = {
         'storyboard_id': 'storyboard',
         'script_split_task_id': 'script_split_task',
     }),
-    'grid_image_tasks': TableSpec(uuid_fields=('task_key',)),
     'location_multi_angle_tasks': TableSpec(
         relations={'ai_tool_task_id': 'ai_tools'},
         uuid_fields=('task_key',),
@@ -130,7 +129,6 @@ EXPORT_ORDER = [
     'storyboard_image_batch_item',
     'script_split_segment',
     'spatial_3d_task',
-    'grid_image_tasks',
     'location_multi_angle_tasks',
     'chat_sessions',
     'agent_tasks',
@@ -162,7 +160,6 @@ IMPORT_ORDER = [
     'storyboard_image_batch_item',
     'script_split_segment',
     'spatial_3d_task',
-    'grid_image_tasks',
     'location_multi_angle_tasks',
     'chat_sessions',
     'agent_tasks',
@@ -181,7 +178,6 @@ DIRECT_WORLD_TABLES = {
     'script': 'world_id',
     'video_workflow': 'default_world_id',
     'storyboard': 'world_id',
-    'grid_image_tasks': 'world_id',
     'location_multi_angle_tasks': 'world_id',
     'agent_tasks': 'world_id',
     'chat_sessions': 'world_id',
@@ -205,7 +201,6 @@ IDENTITY_INJECTION = {
     'storyboard_image_batch_job': ('user_id', None),
     'script_split_task': ('user_id', None),
     'spatial_3d_task': ('user_id', None),
-    'grid_image_tasks': ('user_id', 'world_id'),
     'location_multi_angle_tasks': ('user_id', 'world_id'),
     'agent_tasks': ('user_id', 'world_id'),
     'chat_sessions': ('user_id', 'world_id'),
@@ -290,15 +285,6 @@ SCRIPT_SOURCE_TABLES = {
 }
 
 
-GRID_TARGET_TABLES = {
-    4: 'character',
-    5: 'location',
-    6: 'props',
-    8: 'storyboard_scene',
-    9: 'storyboard_scene',
-}
-
-
 GENERATED_COLUMNS = {
     'character': {'name_key'},
 }
@@ -310,7 +296,6 @@ ACTIVE_STATUS_VALUES = {
     'compose_jobs': ({0, 1}, -1),
     'script_split_task': ({'queued', 'planning', 'generating', 'running', 'merging', 'validating', 'publishing', 'paused', 'waiting_auth', 'cancelling'}, 'cancelled'),
     'spatial_3d_task': ({'queued', 'running'}, 'cancelled'),
-    'grid_image_tasks': ({0, 1}, -3),
     'location_multi_angle_tasks': ({0, 1}, -1),
     'storyboard_image_batch_job': ({0, 1}, -1),
     'storyboard_image_batch_item': ({0, 1}, -1),

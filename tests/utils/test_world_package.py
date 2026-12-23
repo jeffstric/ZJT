@@ -412,9 +412,10 @@ def test_full_world_roundtrip_restores_3d_assets_and_all_relations(tmp_path):
     assert 'auth_token' not in split_task
     assert 'active_key' not in split_task
     assert json.loads(split_task['request_config']) == {'world_id': 3, 'user_id': '99'}
-    grid_task = target.tables['grid_image_tasks'][0]
     assert 'name_key' not in target.tables['character'][0]
-    assert json.loads(grid_task['target_entity_ids_json']) == [target.tables['character'][0]['id']]
+    # 宫格生图任务只是过程记录，不属于世界内容：源世界有记录也不进包
+    assert 'grid_image_tasks' not in snapshot['tables']
+    assert 'grid_image_tasks' not in target.tables
     assert len(target.update_calls) - 1 < result['total']
     assert not (staging / WORLD_FULL_SNAPSHOT_FILENAME).exists()
 
@@ -639,6 +640,9 @@ def test_v3_streaming_export_paginates_and_supports_history_profiles(tmp_path, m
         assert manifest['version'] == 3
         assert manifest['include_history'] is True
         assert manifest['counts']['storyboard_scene'] == 1
+        # 源世界有宫格任务记录，带 history 导出也不带这张表
+        assert 'snapshot/grid_image_tasks.ndjson' not in names
+        assert 'grid_image_tasks' not in manifest['counts']
         scene = json.loads(zipf.read('snapshot/storyboard_scene.ndjson').strip())
         assert scene['script_split_task_id'] == 'ref://script_split_task/50'
         assert len(json.loads(zipf.read('assets.json'))) == len(files)
@@ -680,6 +684,7 @@ def test_v3_streaming_export_paginates_and_supports_history_profiles(tmp_path, m
     assert scene['selected_first_frame_id'] == target.tables['storyboard_scene_asset'][0]['id']
     assert target.tables['agent_tasks'][0]['session_id'] == target.tables['chat_sessions'][0]['session_id']
     assert target.tables['script_split_task'][0]['source_id'] == storyboard['id']
+    assert 'grid_image_tasks' not in target.tables
     assert len(target.update_calls) - 1 < result['total']
     assert not (target_dir / 'files' / 'script_writer' / '99' / '3' / 'world_full_v3.json').exists()
 

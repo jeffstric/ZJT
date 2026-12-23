@@ -72,7 +72,6 @@ def _build_filters(store, world_id: int, include_history: bool) -> Dict[str, Tup
         )
         filters['storyboard_image_batch_item'] = ('job_id', batch_job_ids)
         ai_tool_ids = _unique(ai_tool_ids + [row.get('ai_tool_id') for row in batch_items])
-        filters['grid_image_tasks'] = ('world_id', [world_id])
         location_tasks = _rows(
             store, 'location_multi_angle_tasks', ['id', 'ai_tool_task_id'],
             'world_id', [world_id],

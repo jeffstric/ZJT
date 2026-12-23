@@ -8,7 +8,6 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Optional
 
 from .schema import (
-    GRID_TARGET_TABLES,
     GENERATED_COLUMNS,
     IDENTITY_KEYS,
     MEDIA_SOURCE_TABLES,
@@ -141,30 +140,12 @@ def scrub_nested(value: Any, parent_key: Optional[str] = None) -> Any:
     return value
 
 
-def _serialize_grid_targets(row: Dict[str, Any]) -> None:
-    table = GRID_TARGET_TABLES.get(int(row.get('item_type') or 0))
-    raw = row.get('target_entity_ids_json')
-    if not table or not raw:
-        return
-    parsed = raw
-    if isinstance(raw, str):
-        try:
-            parsed = json.loads(raw)
-        except (TypeError, ValueError):
-            return
-    if isinstance(parsed, list):
-        converted = [make_ref(table, item) for item in parsed]
-        row['target_entity_ids_json'] = dumps(converted) if isinstance(raw, str) else converted
-
-
 def serialize_table_row(table: str, row: Dict[str, Any]) -> Dict[str, Any]:
     spec = TABLE_SPECS[table]
     record_id = row['id']
     result = {}
     for key, value in row.items():
         if key == 'id' or key in GENERATED_COLUMNS.get(table, set()) or _is_identity_key(key) or _is_sensitive_key(key):
-            continue
-        if key == 'comfyui_base_url':
             continue
         if key in spec.relations:
             result[key] = make_ref(spec.relations[key], value) if value is not None else None
@@ -188,9 +169,6 @@ def serialize_table_row(table: str, row: Dict[str, Any]) -> Dict[str, Any]:
         result['source_id'] = make_ref(source_table, row['source_id']) if source_table else None
     elif table == 'script_split_task':
         result['source_type'] = row.get('source_type')
-
-    if table == 'grid_image_tasks':
-        _serialize_grid_targets(result)
 
     result = scrub_nested(result)
     result['ref'] = 'world' if table == 'world' else f'{table}:{record_id}'
