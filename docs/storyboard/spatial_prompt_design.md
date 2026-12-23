@@ -333,3 +333,116 @@ GLB 唯一权威（spatial_3d_preview_design.md §30）之后，绑定 `glb_url`
 **服务端校验**：站位离所点名的物体占地超过 2.5 米即吸附到物体旁（房间摆反时朝向镜像），
 点名的物体对不上只出告警；挂在发布终检最前、取景守卫之前。机制、阈值取舍与可观测性见
 `docs/storyboard/scene_3d_world_binding.md` §2.3。
+
+---
+
+## 9. 场景宽幅环境参考图（21:9 球面展开全景风格，严格无人）
+
+> 2026-12-23 新增（分支 `develop_f1381b`）。定位：**叠加在顶视图之后的陈设/材质/色调补充图**，
+> 不替代机位截图、3D 场景平面图/鸟瞰或入画清单。初版为直线透视左右扩写，同日按用户验收意见
+> 改为与画布「360° 全景节点」同款的**球面展开（equirectangular）全景风格**，并硬性要求画面无人物。
+
+### 9.1 是什么、投影口径与边界
+
+- 以场景**默认照片**（`location.reference_image`）为场景参考，经 `edit_image` 生成 **21:9**
+  全景环境图一张，**location 级一张**，同场景所有分镜复用。
+- **画法对齐画布全景节点**：提示词末尾拼 `panorama_node.js` 在宽比 ≥2 时使用的原样英文技术后缀
+  `360 degree equirectangular panorama, spherical projection, seamless horizontal wrap, horizon at the vertical center, VR ready`，
+  因此产出类似画布全景图的球面展开外观（梁架/地面带投影弯曲畸变、试图表达环绕视野）。
+- **严格禁止任何人物**：提示词含中文【硬性禁人】条款与英文 `no people, no persons, no human figures,
+  no silhouettes, no crowds, empty scene without people`，并要求即使参考照片里有人也全部移除，
+  只保留空房间与家具陈设。注意禁人约束目前由提示词保证，代码未接人物检测器复检；抽样人工/VL 核查。
+- **21:9 只是外框比例**：画布全景 21:9 与本图同为 2.33:1 外框，但投影画法由提示词决定，二者同为
+  球面展开画法；直线透视扩写版会平直，球面展开版弯曲是正常投影特征。
+- **诚实边界**：代码校验落库文件**真实宽高比 ≈ 21:9**（±5%），但**不校验首尾像素是否严格无缝**，
+  也不校验模型是否精确环绕 360°——它与画布全景节点一样属于「模型生成的球面展开风格图」。
+- **分工不变**：只补陈设、材质、色调；本镜透视、构图、人物站位和物体是否入画仍由 3D 机位截图、
+  构图指令与 GLB 入画清单负责。
+
+### 9.2 存储、生成、保鲜与画法换代
+
+- 条目存 `location.reference_images`，`source = "scene_photo_wide"`
+  （`StoryboardAutoGenerateConstants.SCENE_WIDE_SOURCE`），字段含 `url / label / ratio /
+  source / source_photo_url / generated_at / style_version`。已登记进
+  `ReferenceImagesConstants.SYSTEM_ENTRY_SOURCES`，入库发布按系统条目保留、不被草稿覆盖。
+- **双重保鲜/失效键**：
+  - `source_photo_url`：与当前默认照片归一化值不一致即失效；落库前重读场景行复核，生成期间换过照片则放弃落库。
+  - `style_version`：`StoryboardAutoGenerateConstants.SCENE_WIDE_STYLE_VERSION`（当前
+    `equirect_no_people_v1`）。`find_scene_photo_wide` 要求版本完全一致，旧的无 `style_version`
+    直线扩写条目**自动判为不可用**，下次生图/ensure/保存触发后台重做，`merge_scene_photo_wide`
+    写入新条目时按 `source` 整体替换旧条目，**无需手工清库**。
+- **生成参数与模型锁定**：`task_type = SCENE_WIDE_TASK_TYPE_ID`（默认 `TaskTypeId.NANO_BANANA_3_IMAGE`
+  = 62，nano-banana-3 支持 21:9），`aspect_ratio="21:9"`、`count=1`、`image_size="1K"`、
+  `lock_ratio=True`、`lock_count=True`，**不传 `item_type`**。不传 `task_type` 会落到默认 GPT Image 2
+  （不支持 21:9，驱动把未知比例回退成 1:1 方图），提交前检查模型启用且 `supported_ratios` 含 `'21:9'`，
+  不符返回 `skipped` 不扣算力。提交身份复用顶视图 `_submit_identity`（内部统一剥离可选 `Bearer `
+  前缀并校验令牌有效性，**只使用请求者本人的有效令牌；不再回退场景主人 `location.user_id` 的 DB
+  token**，令牌缺失/失效直接跳过本次生成不扣任何账户算力）。提交前确认默认照片本机存在
+  （`resolve_upload_path(photo, user_id=None)`）再扣算力。
+- **像素比例验收**：压缩后用 PIL 读取 `final_path` 实际宽高，宽高比与 21:9 相对偏差超过
+  `SCENE_WIDE_RATIO_TOLERANCE`（5%）或 `w <= h` 时抛错按失败处理，`finally` 清理本次临时文件，
+  绝不写入 `reference_images`（防止非 21:9 图片顶着 `ratio="21:9"` 标签被长期复用）。
+- **落盘与压缩**：结果复制/下载到 `upload/location/wide/scene_photo_wide_<uuid>.png`，
+  `compress_image_to_limit` 按体积保质压缩（上限 `SCENE_WIDE_MAX_SIZE_MB=10MB`，质量 95→最低 75），
+  原图未超体积时原样保留扩展名（可能出现 `.png` 后缀内容为 JPEG，消费端按内容解码不受影响）。
+- **超时与并发 / 跨进程防重**：单张提交+轮询硬超时 `SCENE_WIDE_GENERATE_TIMEOUT_SECONDS`（600s），轮询间隔
+  `SCENE_WIDE_POLL_INTERVAL_SECONDS_BACKEND`（5s）；后台并发上限 `SCENE_WIDE_AUTO_MAX_CONCURRENT=2`
+  （作用于 async 调度分支）。所有 DB/下载/压缩/生图调用同步执行、由异步层 `to_thread` 包裹。
+  **跨进程防重（适配 `run_prod.py` gunicorn 多 worker + scheduler 多进程）**：真正执行生成的后台线程统一经
+  `_run_scene_wide_locked` 持有 `location_id` 级 OS 非阻塞文件锁（`data/runtime/scene_wide_locks/loc_<id>.lock`，
+  Linux/macOS `fcntl.flock(LOCK_EX|LOCK_NB)`、Windows `msvcrt.locking(LK_NBLCK)` 锁远端 1MB 偏移字节）。
+  同一场景已被任一进程/worker 持锁生成时，其他进程立即返回 `skipped` 不重复提交扣费；不同 `location_id` 互不阻塞。
+  锁文件永不删除，锁由干活线程 `finally` 释放（外层协程取消不会提前放锁），进程崩溃/被杀由 OS 内核自动释放，
+  无 TTL 强删残留死锁。`is_scene_wide_inflight` 以试抢该文件锁探测（抢不到=True，抢到立即释放=False），
+  保证 ensure 与前端 `trigger=false` 只读轮询在任意 worker 上都能看到全局真实「生成中」状态，不误提前放行。
+
+### 9.3 生成时机（无全局 scheduler 扫库任务）
+
+1. **预生成（主路径）**：创建场景（`/api/locations`）、更新场景带 `reference_image` / `reference_images`、
+   剧本提交入库 `submit_to_database` 带默认图的场景，在顶视图排程旁调 `schedule_auto_generate_scene_wide`
+   （经 `services.storyboard_spatial` 社区版安全门面）。后台 worker 复核默认照片非空且尚无可用新画法
+   条目才真正生成，已有新版本条目直接复用不重复扣费。
+2. **生图前 ensure（首次触发 + 前端只读短轮询）**：`POST /api/storyboard/location/{location_id}/scene-wide/ensure`
+   （权限 `location:update`，`ensure_resource_access(..., Action.EDIT, "场景")`）支持查询参数
+   `trigger: bool = True`（默认 true）。`trigger=true` 时幂等返回 `ready`（带 `url` 与后端统一下发的
+   `usage_note`）/ `generating`（后台未在生成则触发一次生成后返回）/ `disabled`，立即返回不等待；
+   `trigger=false` 为**轮询只读模式**：只在 `ready` / `disabled` / `generating`（inflight 中）间返回，
+   若后台已结束但未产出可用图（失败或预检跳过）则返回 `missing` 且**绝不调用 schedule 重复下单**。
+   前端 `web/js/storyboard/scene_wide_cache.js` 首次请求默认 `trigger=true` 触发一次生成，后续沿用
+   `PHOTO_TOPVIEW_POLL_INTERVAL_MS`（3s）间隔调 `trigger=false` 只读轮询，预算上限
+   `PHOTO_TOPVIEW_WAIT_TIMEOUT_MS`（180s）：单镜与顶视图并行 ensure；批量按 location 去重并行 ensure。
+   轮询收到 `missing`（后台已失败/未在跑）在 3s 内提前按 `skipped` 放行（不空等 180s、不连环扣费）；
+   持续 `generating` 满 180s 超时提示后放行，异常（`skipped`）与 `disabled` 同样放行。
+3. **注入侧自愈**：`generate_image` 未读到可用条目时不加图、不等待，fire-and-forget 触发后台生成
+   （无事件循环时降级守护线程），CLI/scheduler 入口也能自愈补齐。
+
+### 9.4 注入顺序、使用说明、降级规则与隔离边界
+
+- **注入顺序**：3D 机位截图 → 鸟瞰 / 3D 场景平面图 → 场景顶视图 → **场景宽幅环境图** → 角色 / 道具。
+  `build_scene_wide_item` 构造 `source_type = "scene_photo_wide"`、图例类型 `场景宽幅环境图`，叠加而非
+  替换顶视图。只发生在 `generate_image` 本地 `reference_items` 副本上，不写入
+  `scene_context.reference_image_items`，视频 `multi_reference` 等视频链路天然不带它。
+- **画布分镜节点「生成分镜图」（`web/js/shot_frame_generator.js` 的 `generateShotFrameImage`）**：
+  前端直调 `/api/image-edit` 链路，单独在图片提交前调一次 `scene-wide/ensure`（不轮询），**仅在返回 `ready`
+  时**把宽幅图插在场景默认照片之后、道具之前，`promptSuffix` 图号统一重排并拼后端 `usage_note`；
+  `generating` 本次不加并 toast 提示（后台生成已触发）、`disabled` 不加；**非 200（401/403/400/5xx 等）
+  或网络异常也一律返回 `null` 不加**（无本地兜底，确保总开关 `SCENE_WIDE_REFERENCE_ENABLED` 与
+  `style_version` 只由后端判定，避免绕过开关或注入已失效版本条目），绝不阻断本次生图。
+  上限取 `min(模型档位上限, IMAGE_EDIT_MAX_REFERENCE_IMAGES=10)`，超限先丢宽幅再截尾项。`ready` 缺
+  `usage_note` 时的兜底文案常量 `SCENE_WIDE_FALLBACK_USAGE_NOTE` 与后端 `SCENE_WIDE_USAGE_NOTE` 同文。
+  视频共用的 `collectShotFrameRefImages` 未改，画布生视频不带宽幅图。画布剧本/幕宫格生图不在覆盖范围内。
+- **球面展开专用 `SCENE_WIDE_USAGE_NOTE`**：明确告知模型该图是球面展开全景、画面弯曲属投影变形、
+  严禁照抄弯曲透视，只参考陈设样式/材质/色调，本镜透视构图与入画仍以 3D 机位、构图指令与入画清单为准，
+  与 3D 空间冲突时以 3D 空间为准。旧的「不是360°全景图/两端不要入画（直线图）」说明已废弃。
+- **一致性审查同图与图注**：`ReviewInputs.wide_scene_url` **只认当次生成任务实际发出的参考图**
+  （`service.py` 从目标 `ai_tools.image_path` 解析传入 `build_review_inputs` 的 `generation_ref_urls`），
+  按落库 URL 前缀 `StoryboardAutoGenerateConstants.SCENE_WIDE_URL_PREFIX`（`/upload/location/wide/`）
+  归一化匹配识别其中的宽幅图；不现查 `find_usable_scene_wide`、不复刻生图剪枝。因此「生图时 wide 未就绪
+  本次未带、审查前才落库」「超上限/门结构剪枝/suppress 摘除」「生图后换源重做」都不会让审查或弹窗带上
+  当次未发送的 wide，弹窗 `wide_scene_url` 与 `generation.ref_images` 严格一致。`judge.plan_images`
+  带 `CAPTION_WIDE_SCENE`（注明球面投影弯曲与只取陈设材质），审查弹窗复用顶视图 `<figure class="scf-topview">`
+  展示通道。
+- **任何失败 fail-open**：开关 `SCENE_WIDE_REFERENCE_ENABLED=False`、社区版无 Provider、许可证未放行、
+  生成/比例校验失败或超时，均回到没有宽幅图之前的原行为，绝不阻断生图。
+- **剪枝与上限**：`suppress_scene_plate=True` 时不注入且移除 location；3D 门/空间结构冲突剪枝同时摘掉
+  `location` 与宽幅图（顶视图豁免），被剪枝后不残留图例与使用说明；参考图超 10 张上限时首个丢弃宽幅图。

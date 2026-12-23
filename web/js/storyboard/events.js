@@ -57,6 +57,7 @@ import { showToast, t } from './utils.js';
 import { ensureSpatialSnapshotsQuiet } from './spatial_snapshot.js';
 import { ensureScenePlatesQuiet } from './scene_plate_cache.js';
 import { ensurePhotoTopViewForScene } from './photo_topview_cache.js';
+import { ensureSceneWideForScene } from './scene_wide_cache.js';
 import {
     findFrameMentionError,
     frameMentionErrorMessage,
@@ -1787,10 +1788,21 @@ export async function sendDirectImage(current) {
         // 场景顶视图兜底 ensure：主路径是场景照片落库时的后台预生成，这里只处理
         // 「点生图时还没好」——短轮询最多 180s，超时放行，后端注入侧回退默认场景
         // 照片，绝不阻断生图。未就绪给出可见提示（不再静默降级）。
-        const photoTopView = await ensurePhotoTopViewForScene(sceneId);
+        const [photoTopView, sceneWide] = await Promise.all([
+            ensurePhotoTopViewForScene(sceneId),
+            ensureSceneWideForScene(sceneId),
+        ]);
         if (photoTopView.status === 'generating' || photoTopView.status === 'skipped') {
             showToast(
                 t('msg_photo_topview_not_ready_single', '场景顶视图尚未就绪，本次生图先回退场景默认照片；后台生成中，下次生图自动生效'),
+                'info',
+            );
+        }
+        // 场景宽幅环境图兜底 ensure：与顶视图并行短轮询（共享 180s 预算），
+        // 超时/异常/disabled 一律放行，本次不加宽幅图照常生图。
+        if (sceneWide.status === 'generating') {
+            showToast(
+                t('msg_scene_wide_not_ready_single', '场景宽幅环境图尚未就绪，本次生图暂不加宽幅图；后台生成中，下次生图自动生效'),
                 'info',
             );
         }

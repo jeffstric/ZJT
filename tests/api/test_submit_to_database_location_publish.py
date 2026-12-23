@@ -75,6 +75,22 @@ def test_missing_key_keeps_db_only_draft_entries():
     assert "reference_images" not in fields
 
 
+def test_scene_wide_entry_survives_publish_and_draft_replace():
+    """宽幅环境图是 DB 所有的系统条目：提交入库不能被草稿冲掉。"""
+    wide = {
+        "url": "http://x/wide.jpg", "label": "宽幅环境图",
+        "source": StoryboardAutoGenerateConstants.SCENE_WIDE_SOURCE,
+    }
+    fields = script_writer.build_location_publish_fields(
+        _existing([_topview(), wide]), _loc_data(reference_images=[_draft("a")])
+    )
+    assert fields["reference_images"] == [_draft("a"), _topview(), wide]
+    # 草稿为空且 DB 已有宽幅图 → 幂等不写（不含 reference_images 键即 DB 原样保留）
+    assert "reference_images" not in script_writer.build_location_publish_fields(
+        _existing([wide]), _loc_data(reference_images=[])
+    )
+
+
 def test_draft_entries_flow_through_system_appended_last():
     fields = script_writer.build_location_publish_fields(
         _existing([_topview()]), _loc_data(reference_images=[_draft("a"), _draft("b")]))

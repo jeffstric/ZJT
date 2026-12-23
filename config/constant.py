@@ -408,6 +408,15 @@ SCENE_PHOTO_TOPVIEW_USAGE_NOTE = (
     "场景顶视图使用说明：严禁照抄它的视角与构图。"
 )
 
+# 场景宽幅环境参考图（21:9 球面展开 / equirectangular 风格，与画布 360° 全景节点同一投影画法）。
+# 只补陈设、材质与色调线索，不覆盖本镜透视、机位、3D 构图与入画清单。
+SCENE_WIDE_USAGE_NOTE = (
+    "场景宽幅环境参考图使用说明：该图是球面展开（等距圆柱投影）风格的场景全景图，"
+    "画面里梁架、墙面、地面的弯曲属于全景投影变形，严禁照抄这种弯曲透视，也不代表本镜机位视角。"
+    "只参考其中的陈设样式、材质与色调；本镜透视、构图、人物站位、物体是否入画仍以3D机位、"
+    "构图指令和入画清单为准，不要把全景图四周的内容全部画进本镜，与3D空间冲突时以3D空间为准。"
+)
+
 # ===== 链上在画角色外观补充（3D 人偶照抄止血，生图提示词拼装）=====
 # 背景（2026-12-10 故事板144 分镜19/25）：构图指令按「3D 空间是唯一标准」如实
 # 投影机位看得见的每个链上角色，画缘角色还带「可见身体局部必须保留」；角色
@@ -2465,6 +2474,9 @@ class StoryboardFeatureFlags:
     # 场景顶视图（照片衍生）是否替代场景默认照片作为场景项参考。
     # False = 始终回退传默认场景照片（等价于该功能未上线）。
     SCENE_PHOTO_TOPVIEW_ENABLED = True
+    # 场景宽幅环境参考图（默认照片向左右扩写为 21:9，非真 360°）是否自动准备并注入分镜生图。
+    # False = 不预生成、不注入，已有资产保留，恢复无宽幅图的老行为。
+    SCENE_WIDE_REFERENCE_ENABLED = True
     # 注：曾有「后台补齐存量场景顶视图」的 scheduler 任务（task/location_photo_topview_task）
     # 与开关 SCENE_PHOTO_TOPVIEW_BACKFILL_ENABLED，2026-12-07 事故后**整体删除**：
     # scheduler 全局任务没有请求上下文 → 必然跨用户跨世界扫场景、在用户不知情下扣其
@@ -3282,6 +3294,42 @@ class StoryboardAutoGenerateConstants:
     # 单张 edit_image 提交 + 轮询终态的硬超时（超时常量统一在此维护）。
     PHOTO_TOPVIEW_GENERATE_TIMEOUT_SECONDS = 10 * 60
     PHOTO_TOPVIEW_POLL_INTERVAL_SECONDS_BACKEND = 5
+    # ---- 场景宽幅环境参考图（默认照片向左右扩写，21:9；非真 360°） ----
+    # 每场景一张，与顶视图并列存 location.reference_images；默认照片变更即失效。
+    SCENE_WIDE_SOURCE = "scene_photo_wide"
+    # 落盘目录（upload 下相对子路径与对应 URL 前缀）：落库与审查按前缀识别
+    # 当次实际发出的宽幅图共用同一份真源，避免路径漂移。
+    SCENE_WIDE_UPLOAD_SUBDIR = ("location", "wide")
+    SCENE_WIDE_URL_PREFIX = "/upload/" + "/".join(SCENE_WIDE_UPLOAD_SUBDIR) + "/"
+    SCENE_WIDE_LABEL = "宽幅环境图"
+    SCENE_WIDE_RATIO = "21:9"
+    # 条目风格版本：画法/投影变化时递增/改名，旧版本条目直接判为不可用并自动重做。
+    # 首个无版本号的直线扩写版（旧）自动失效；当前为球面展开 equirectangular + 严格无人版。
+    SCENE_WIDE_STYLE_VERSION = "equirect_no_people_v1"
+    SCENE_WIDE_PROMPT = (
+        "以参考照片为场景依据，生成同一个空房间的360°等距圆柱全景环境图（equirectangular panorama），"
+        "水平方向环绕房间一周、左右边缘尽量无缝衔接，地平线位于画面垂直中线。"
+        "保持参考照片的建筑结构、门窗位置、原有陈设样式、材质、色调和光照方向一致，"
+        "把照片两侧及身后未拍到的同一房间空间自然补全为完整的球面展开全景。"
+        "【硬性禁人】画面中绝对禁止出现任何人物、人影、人像、背影、剪影、人群或身体局部，"
+        "参考照片里如果有任何人也必须全部移除，只保留空无一人的房间、家具与陈设，不添加水印。"
+        "no people, no persons, no human figures, no silhouettes, no crowds, empty scene without people. "
+        "360 degree equirectangular panorama, spherical projection, seamless horizontal wrap, "
+        "horizon at the vertical center, VR ready"
+    )
+    SCENE_WIDE_IMAGE_SIZE = "1K"
+    # 必须显式锁定支持 21:9 的模型（默认 nano-banana-3，id=62）：不传 task_type 时 edit_image
+    # 会落到用户默认图片编辑模型（GPT Image 2，不支持 21:9），驱动再把未知比例回退成 1:1 方图。
+    SCENE_WIDE_TASK_TYPE_ID = TaskTypeId.NANO_BANANA_3_IMAGE
+    # 落库前按实际像素校验宽高比，允许模型输出的 21:9 取整偏差（相对容差 ±5%）。
+    SCENE_WIDE_RATIO_TOLERANCE = 0.05
+    # 与顶视图同一生成队列口径；内层同步轮询也必须能自行到时退出。
+    SCENE_WIDE_AUTO_MAX_CONCURRENT = 2
+    SCENE_WIDE_GENERATE_TIMEOUT_SECONDS = PHOTO_TOPVIEW_GENERATE_TIMEOUT_SECONDS
+    SCENE_WIDE_POLL_INTERVAL_SECONDS_BACKEND = PHOTO_TOPVIEW_POLL_INTERVAL_SECONDS_BACKEND
+    # 生图参考图只做按体积保质压缩，不使用 VL 读图的强制像素上限。
+    SCENE_WIDE_MAX_SIZE_MB = 10.0
+    SCENE_WIDE_JPEG_QUALITY_MIN = 75
     BATCH_SCHEDULER_JOB_LIMIT = 10
     # BATCH_SCHEDULER_JOB_LIMIT 支持管理后台热更新（system_config:
     # storyboard.batch_scheduler_job_limit），此为其合法区间钳制边界。

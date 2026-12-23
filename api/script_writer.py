@@ -69,6 +69,7 @@ from task.audio_task import analyze_character_voice
 from services.reference_images_merge import merge_published_entries, parse_reference_images
 from services.storyboard_spatial import (
     schedule_auto_generate_photo_top_view,
+    schedule_auto_generate_scene_wide,
     schedule_auto_generate_world,
 )
 from services.storyboard_spatial.env_glbs import normalize_env_glb_url
@@ -3773,6 +3774,10 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                         # 场景顶视图预生成（2026-12-07）：剧本入库带默认照片的场景
                         # 同步补一张顶视图，fire-and-forget 不阻塞提交响应。
                         schedule_auto_generate_photo_top_view(
+                            loc_id, auth_token=auto_gen_token
+                        )
+                        # 场景宽幅环境图预生成：同为 fire-and-forget，失败不影响入库。
+                        schedule_auto_generate_scene_wide(
                             loc_id, auth_token=auto_gen_token
                         )
                 else:

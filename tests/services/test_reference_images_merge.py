@@ -2,10 +2,10 @@
 
 覆盖：
 - parse_reference_images：None / 合法 JSON 串 / 坏 JSON 串 / 非 dict 条目 / 非列表；
-- is_system_entry：三种系统 source 为真；无 source、其它 source、非 dict 为假；
+- is_system_entry：四种系统 source 为真；无 source、其它 source、非 dict 为假；
 - merge_entries：只丢指定 source、保序、追加的是拷贝；
 - merge_published_entries：入库发布边界表（设计文档 §4.1 的 8 行）；
-- 常量一致性：SYSTEM_ENTRY_SOURCES 与三个来源常量集合一致，防止新增系统
+- 常量一致性：SYSTEM_ENTRY_SOURCES 与四个来源常量集合一致，防止新增系统
   source 时漏进保护集；scene_plate_angle_cache 的模块级名字与常量类同值；
 - 薄封装等价：merge_bucket_plate / merge_scene_photo_topview 丢自己的 source、
   保留其它条目、兼容 JSON 字符串输入（LocationModel.get_by_id 返回原始 text 列）。
@@ -171,6 +171,7 @@ def test_system_entry_sources_match_source_constants():
         ReferenceImagesConstants.SCENE_PLATE_SOURCE,
         ReferenceImagesConstants.SCENE_TOPVIEW_SOURCE,
         StoryboardAutoGenerateConstants.SCENE_PHOTO_TOPVIEW_SOURCE,
+        StoryboardAutoGenerateConstants.SCENE_WIDE_SOURCE,
     })
 
 

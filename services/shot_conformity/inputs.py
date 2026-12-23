@@ -16,7 +16,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from config.constant import SpatialPromptConstants
+from config.constant import (
+    SpatialPromptConstants,
+    StoryboardAutoGenerateConstants,
+)
 
 from .constants import ShotConformityConstants as _C
 from model.storyboard_scene import StoryboardSceneModel
@@ -38,6 +41,7 @@ from services.storyboard_spatial.three_framing import (
     aspect_from_ratio,
     parse_three_code,
 )
+from utils.media_mapping_util import normalize_site_upload_image_url
 
 
 @dataclass
@@ -53,6 +57,7 @@ class ReviewInputs:
     # 鸟瞰位放的是哪种图："plan" = 3D 场景平面图（绑定 GLB 的场景生图时注入的那张，
     # plan_figure.py）；"" = 前端渲染的俯视鸟瞰图（绿色机位标记）。审查模型的图注不同。
     top_view_kind: str = ""
+    wide_scene_url: str = ""                      # 场景宽幅环境参考图（仅当次 image_path 实发时非空）
     perspective: str = ""
     character_desc: str = ""
     scene_desc: str = ""
@@ -169,11 +174,15 @@ def build_review_inputs(
     *,
     shot_url: str,
     chain_codes: Optional[List[str]] = None,
+    generation_ref_urls: Optional[List[str]] = None,
 ) -> Optional[ReviewInputs]:
     """组装一次审查的材料；无 3D 空间代码返回 None。
 
     这里只收集与翻译，不做任何判定。参考图清单来自生图同一函数
     （scene_context），保证审查对照的材料与生图当时注入的一致。
+    宽幅环境图例外：它只在 generate_image 本地清单按需注入、事后才异步落库，
+    因此只认 ``generation_ref_urls``（当次 ai_tools.image_path 实发参考图）里
+    实际发出的那张；未传或未实发一律不带（fail-closed）。
     """
     three_code = str(prompt_json.get("three_scene_code") or "").strip()
     if not three_code:
@@ -245,6 +254,18 @@ def build_review_inputs(
 
     three_item = _first("three_shot")
     scene_item = _first("location")
+    # 宽幅环境图不在 scene_context.reference_image_items 里，且只在 generate_image
+    # 本地清单按需注入（未就绪不加、事后异步落库，门/结构剪枝与参考图超上限也会摘除）。
+    # 审查只认当次生成实际发出的参考图（ai_tools.image_path，已截断去重落库），按
+    # 落盘 URL 前缀识别其中的 wide——不现查 DB、不复刻剪枝，避免拿事后才生成/换源
+    # 重做的 wide 去审一张根本没参考它的成图。保留 image_path 原串，与弹窗 ref_images 一致。
+    wide_scene_url = ""
+    for ref_url in generation_ref_urls or []:
+        raw = str(ref_url or "").strip()
+        normalized = normalize_site_upload_image_url(raw) or ""
+        if normalized.startswith(StoryboardAutoGenerateConstants.SCENE_WIDE_URL_PREFIX):
+            wide_scene_url = raw
+            break
     actor_items = [
         item for item in items if item.get("source_type") == "character" and item.get("url")
     ][:_C.MAX_ACTOR_REFS]
@@ -261,6 +282,7 @@ def build_review_inputs(
         ],
         top_view_url=str(top_view.get("url") or "").strip(),
         top_view_kind="plan" if plan_item else "",
+        wide_scene_url=wide_scene_url,
         perspective=str(prompt_json.get("perspective") or "").strip(),
         character_desc=str(prompt_json.get("character_desc") or "").strip(),
         scene_desc=scene_desc[: _C.SCENE_DESC_MAX_CHARS],

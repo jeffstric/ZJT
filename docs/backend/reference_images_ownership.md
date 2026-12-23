@@ -9,7 +9,7 @@
 `reference_images` 从 2026-11 起变成**混合所有权容器**：里面既混着草稿条目
 （用户手传多角度图 / 多角度生图任务产物 / 角色变体图，没有 `source` 字段，
 真源是文件仓 JSON），又混着运行时条目（顶视图 `scene_photo_top_view`、
-对面图 `scene_plate_t2i`，带系统 `source`，只写 DB）。「提交入库」桥原来把
+对面图 `scene_plate_t2i`、宽幅环境图 `scene_photo_wide`，带系统 `source`，只写 DB）。「提交入库」桥原来把
 文件仓 JSON **整字段覆盖**进 DB，运行时条目每次提交被清空——2026-12-14
 故事板 25 整批生图缺场景参考即此事故（覆盖每 60~90 秒一次的自动提交，
 顶视图自愈 80~155 秒追不上）。
@@ -24,6 +24,7 @@
 | 场景顶视图 | `source = "scene_photo_top_view"` | 运行时（DB） | DB，服务生成 |
 | 对面图桶图 | `source = "scene_plate_t2i"` | 运行时（DB） | DB，服务生成 |
 | 3D 俯视鸟瞰图 | `source = "scene_top_view"`（预留位，全仓无写入者） | 运行时（DB） | DB |
+| 场景宽幅环境图 | `source = "scene_photo_wide"` | 运行时（DB） | DB，服务生成 |
 
 系统 `source` 清单统一在 `config/reference_images_constants.py`
 （`ReferenceImagesConstants.SYSTEM_ENTRY_SOURCES`）；新增系统条目类型时必须
@@ -62,7 +63,7 @@
 |---|---|
 | 桥：提交入库（文件→DB） | `api/script_writer.py::submit_to_database`（手动 + 自动提交 60~90s） |
 | 桥：新会话同步（DB→文件） | `api/script_writer.py::sync_database_to_files` |
-| DB 直写：顶视图 / 对面图落库 | `scene_photo_topview_service::generate_photo_top_view_sync`、`scene_plate_angle_service`（经 `merge_scene_photo_topview` / `merge_bucket_plate` 只动自己的 source） |
+| DB 直写：顶视图 / 对面图 / 宽幅图落库 | `scene_photo_topview_service::generate_photo_top_view_sync`、`scene_photo_wide_service::generate_scene_wide_sync`、`scene_plate_angle_service`（经 `merge_scene_photo_topview` / `merge_scene_photo_wide` / `merge_bucket_plate` 只动自己的 source） |
 | DB 直写：资产库 / 画布（读-合并-写） | `server.py` PUT/PATCH 场景、增删场景/角色参考图、`poll_workflow_node_status` 自愈回写 |
 | DB 直写：变体图双写 | `task/grid_image_task.py::_handle_task_success` |
 | 文件仓独写 | 单图生成回写、多角度任务（`task/location_multi_angle_task.py`）、暂存编辑器保存 |

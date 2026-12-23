@@ -290,6 +290,69 @@ def merge_scene_photo_topview(
     )
 
 
+# ============ 场景宽幅环境图条目（球面展开全景风格，按 style_version 换代失效） ============
+
+
+def scene_photo_wide_record(
+    url: str,
+    source_photo_url: str,
+    *,
+    ratio: str = "",
+    generated_at: str = "",
+) -> Dict[str, Any]:
+    """场景宽幅环境图条目；source_photo_url 是默认照片保鲜键，style_version 管画法换代。"""
+    return {
+        "url": str(url or "").strip(),
+        "label": StoryboardAutoGenerateConstants.SCENE_WIDE_LABEL,
+        "ratio": str(ratio or "").strip(),
+        "source": StoryboardAutoGenerateConstants.SCENE_WIDE_SOURCE,
+        "source_photo_url": str(source_photo_url or "").strip(),
+        "generated_at": str(generated_at or ""),
+        "style_version": StoryboardAutoGenerateConstants.SCENE_WIDE_STYLE_VERSION,
+    }
+
+
+def find_scene_photo_wide(
+    reference_images: Any,
+    source_photo_url: str,
+) -> Optional[Dict[str, Any]]:
+    """查当前可用的宽幅环境图；没有、源照片已变或 style_version 过期返回 None。"""
+    items = reference_images
+    if isinstance(items, str):
+        try:
+            items = json.loads(items)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(items, list):
+        return None
+    wanted = str(source_photo_url or "").strip()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("source") or "") != StoryboardAutoGenerateConstants.SCENE_WIDE_SOURCE:
+            continue
+        if not str(item.get("url") or "").strip():
+            continue
+        if item.get("style_version") != StoryboardAutoGenerateConstants.SCENE_WIDE_STYLE_VERSION:
+            continue
+        if wanted and str(item.get("source_photo_url") or "").strip() != wanted:
+            continue
+        return item
+    return None
+
+
+def merge_scene_photo_wide(
+    reference_images: Any,
+    entry: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """只替换自己的 source；顶视图、对面图和手传参考图均原样保留。"""
+    return merge_entries(
+        reference_images,
+        drop_sources={StoryboardAutoGenerateConstants.SCENE_WIDE_SOURCE},
+        append=[entry],
+    )
+
+
 # ============ 方位清单（程序化生成，移植自 annot14 实验，左右以 _camera_basis 为真源） ============
 
 # 贴机位带：最近前向距离小于该值的实体视为「贴在相机旁」，不进方位清单
