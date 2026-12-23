@@ -865,6 +865,67 @@ describe('分配算力：把我自己的算力转给成员', () => {
         expect(vm.scopePowerModal.error).toBe('成员不存在或不在管理范围内');
         expect(vm.scopeMembers.list.map((row) => row.user_id)).toEqual([11]);
     });
+
+    it('在途不可关闭、不可重开：幂等号不会被换掉，提交结束后自己收尾', async () => {
+        const vm = makeAdmin();
+        vm.scopeMembers.myPower = 150;
+        let release;
+        const pending = new Promise((resolve) => { release = resolve; });
+        const axios = installAxios({
+            'POST /api/admin/members/21/power-transfer': { handler: () => pending },
+            ['GET ' + MEMBERS_URL]: respond(memberPage([SELF, IN_CHILD], 1, 120)),
+        });
+        vm.openScopePowerModal(IN_CHILD);
+        vm.scopePowerModal.amount = '30';
+        const modal = vm.scopePowerModal;
+        const requestId = modal.requestId;
+
+        const inflight = vm.submitScopePowerTransfer();
+        expect(modal.loading).toBe(true);
+
+        // × / 遮罩 / 取消都关不掉
+        vm.closeScopePowerModal();
+        expect(vm.scopePowerModal.show).toBe(true);
+        // 重开不会换掉幂等号——否则同一笔会被提交两次
+        vm.openScopePowerModal(IN_CHILD);
+        expect(vm.scopePowerModal).toBe(modal);
+        expect(vm.scopePowerModal.requestId).toBe(requestId);
+        // 在途时重复点提交不会再发第二个请求
+        await vm.submitScopePowerTransfer();
+        expect(axios.urls()).toEqual(['POST /api/admin/members/21/power-transfer']);
+
+        release({ data: { code: 0, data: { amount: 30 } } });
+        await inflight;
+
+        expect(vm.scopePowerModal.show).toBe(false);
+        expect(axios.urls()).toEqual(['POST /api/admin/members/21/power-transfer', 'GET ' + MEMBERS_URL]);
+    });
+
+    it('收尾只关本次提交的对象：对象在途被换掉时不会误关新弹窗', async () => {
+        const vm = makeAdmin();
+        vm.scopeMembers.myPower = 150;
+        let release;
+        const pending = new Promise((resolve) => { release = resolve; });
+        installAxios({
+            'POST /api/admin/members/21/power-transfer': { handler: () => pending },
+            ['GET ' + MEMBERS_URL]: respond(memberPage([SELF, IN_CHILD], 1, 120)),
+        });
+        vm.openScopePowerModal(IN_CHILD);
+        vm.scopePowerModal.amount = '30';
+        const modal = vm.scopePowerModal;
+
+        const inflight = vm.submitScopePowerTransfer();
+        // 兜底路径：对象在途期间被别处替换，提交返回时不能误关新对象
+        const other = { ...modal, show: true, requestId: 'other-request-id', loading: false };
+        vm.scopePowerModal = other;
+
+        release({ data: { code: 0, data: { amount: 30 } } });
+        await inflight;
+
+        expect(vm.scopePowerModal).toBe(other);
+        expect(other.show).toBe(true);
+        expect(modal.show).toBe(true);
+    });
 });
 
 describe('模板与资源', () => {
@@ -931,6 +992,8 @@ describe('模板与资源', () => {
         ]) {
             expect(modal).toContain(hook);
         }
+        // 在途期间关闭入口一律无效：× 与取消都带 loading 置灰（遮罩点击由方法守卫拦下）
+        expect(modal).toContain('@click="closeScopePowerModal" :disabled="scopePowerModal.loading"');
     });
 
     it('本人那一行的按钮置灰：成员页签的分配算力 / 设组 / 移出、成员弹窗的移出、候选里的加入；三处各有一条提示', () => {

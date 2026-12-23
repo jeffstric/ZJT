@@ -19,6 +19,9 @@
     const API_ROOT = shared.API_ROOT || '/api/admin';
     const unwrapData = shared.unwrapData;
     const apiError = shared.apiError;
+    // 分配算力请求的客户端超时：在途期间不允许关闭/重开弹窗，必须保证 loading 一定会被收掉，
+    // 否则一次挂死的请求会把弹窗锁死。超时后用同一个幂等号重试即可（服务端 409 视为已到账）。
+    const SCOPE_POWER_TIMEOUT_MS = 30000;
 
     window.UserMembersAdminMixin = {
         data() {
@@ -238,6 +241,8 @@
             openScopePowerModal(member) {
                 // 分组管理员不能给自己分配（按钮已置灰，这里兜住入口）
                 if (this.isOwnMemberRow(member)) return;
+                // 有划转在途时不允许重开：重开会生成新的幂等号，同一笔可能被提交两次
+                if (this.scopePowerModal.loading) return;
                 this.scopePowerModal = {
                     show: true,
                     userId: member.user_id,
@@ -253,6 +258,9 @@
             },
 
             closeScopePowerModal() {
+                // 请求在途时不允许关闭（× / 遮罩 / 取消都走这里）：关掉再打开会换新的幂等号，
+                // 同一笔可能被提交两次。提交结束后由 submitScopePowerTransfer 自己收尾。
+                if (this.scopePowerModal.loading) return;
                 this.scopePowerModal.show = false;
             },
 
@@ -277,8 +285,14 @@
                         amount,
                         request_id: modal.requestId,
                         note: (modal.note || '').trim() || undefined,
-                    }, { headers: { 'Authorization': `Bearer ${this.authToken}` } });
-                    this.closeScopePowerModal();
+                    }, {
+                        headers: { 'Authorization': `Bearer ${this.authToken}` },
+                        timeout: SCOPE_POWER_TIMEOUT_MS,
+                    });
+                    // 收尾只动本次提交的那个对象（在途期间不允许关闭/重开，这里再兜一层：万一
+                    // 对象被换掉，也不会误关别人后开的弹窗）。不能走 closeScopePowerModal——
+                    // 它在 loading 期间直接返回。
+                    if (this.scopePowerModal === modal) modal.show = false;
                     this.showToast(this.t('toast_transfer_power_done', { name: modal.userName, amount }), 'success');
                     // 余额变了：成员的余额与我的余额都要重新拉
                     await this.loadScopeMembers(true);
@@ -286,7 +300,7 @@
                     const status = error?.response?.status;
                     if (status === 409) {
                         // 这个请求号已经到过账（上一次提交其实成功了，只是响应没回来）：按成功处理
-                        this.closeScopePowerModal();
+                        if (this.scopePowerModal === modal) modal.show = false;
                         await this.loadScopeMembers(true);
                         return;
                     }

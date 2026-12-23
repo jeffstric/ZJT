@@ -718,7 +718,7 @@ POST /api/admin/members/{user_id}/power-transfer
 
 - 范围：分组管理员只能分给所在分组及其全部后代分组的成员（范围外或不存在的用户按 404，防探测）；全局管理员的范围是全部用户（界面未使用，其「调整算力」仍是原接口）。
 - 转出方恒为调用者本人：给自己分返回 400；`amount` 必须为正整数；`request_id` 不合法返回 400。
-- **幂等**：同一个 `request_id` 重复提交返回 409（上一次其实已到账）；前端每次打开分配弹窗生成一次、失败重试沿用。并发重复由流水表唯一索引兜底。
+- **幂等**：同一个 `request_id` 重复提交返回 409（上一次其实已到账）；前端每次打开分配弹窗生成一次、失败重试沿用。并发重复由流水表唯一索引兜底。**请求在途期间弹窗不可关闭、也不可重开**（× / 遮罩 / 取消全部无效，× 与提交按钮置灰）：否则关掉再打开会换一个新的 `request_id`，同一笔可能被提交两次、成员收到两份；请求带 30s 客户端超时，保证 `loading` 一定会被收掉、弹窗不会被锁死。
 - **余额不足**返回 400，不写任何数据（不像「调整算力」那样钳到 0）。
 - 实现：`ComputingPowerModel.transfer_between_users`（model/computing_power.py）——单个事务内对双方 `INSERT ... ON DUPLICATE KEY UPDATE` 建行、按 user_id 升序 `SELECT ... FOR UPDATE` 加锁读余额、扣减 / 到账、写两条 `computing_power_log`（转出方 `gat_<request_id>:out` 为 `deduct`、接收方 `gat_<request_id>:in` 为 `increase`）。这类划转流水**不计入**月度分组报表、每日统计与月活（按 `gat_` 前缀排除，否则给成员分算力会显示为本组消耗）。
 - 响应：`{code: 0, data: {amount, from_before, from_after, to_before, to_after}}`。

@@ -3471,7 +3471,7 @@
             <div class="modal">
                 <div class="modal-header">
                     <h3>{{ t('modal_transfer_power') }}</h3>
-                    <button class="modal-close" @click="closeScopePowerModal">&times;</button>
+                    <button class="modal-close" @click="closeScopePowerModal" :disabled="scopePowerModal.loading">&times;</button>
                 </div>
                 <div class="modal-body">
                     <div class="form-group">
