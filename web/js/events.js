@@ -5021,7 +5021,17 @@
       if(typeof initVideoPromptSuffix === 'function'){
         initVideoPromptSuffix();
       }
-      
+
+      // i18n 词典就绪后再恢复画布：节点 DOM 文案（导演台标题/按钮等）与随自动保存
+      // 落库的分镜视频提示词都在创建期用 t() 求值，词典未加载时 t() 会回落成裸 key
+      //（如 director_stage_title、video_prompt_scene），且提示词落库后刷新也不会自愈。
+      if(window.ZJTi18n && typeof window.ZJTi18n.whenReady === 'function'){
+        const i18nReady = await window.ZJTi18n.whenReady();
+        if(!i18nReady){
+          console.warn('[i18n] 词典加载超时，画布将以兜底文案渲染');
+        }
+      }
+
       const workflowId = getWorkflowIdFromUrl();
       if(workflowId){
         const loadSuccess = await loadWorkflow(workflowId);

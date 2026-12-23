@@ -1708,6 +1708,32 @@
         }
       }
 
+      // 存量脏数据自愈：分镜视频提示词整段是 i18n 裸 key（早期在词典就绪前生成，
+      // t() 回落所致，且已随自动保存落库）的节点，用 shotJson 重新格式化。
+      // 必须放在去重基线建立之后：基线此刻等于服务端内容，自愈产生的差异才会被
+      // 自动保存真正上传；否则自愈结果被基线吸收，脏数据永远留在库里。
+      if(success){
+        try {
+          let healedCount = 0;
+          (state.nodes || []).forEach(function(node){
+            if(!node || node.type !== 'shot_frame') return;
+            if(typeof healShotFrameVideoPromptText !== 'function') return;
+            if(!healShotFrameVideoPromptText(node)) return;
+            healedCount++;
+            if(typeof node.updateReferences === 'function') node.updateReferences();
+          });
+          if(healedCount > 0){
+            console.warn(`[加载画布] 已修复 ${healedCount} 个分镜的视频提示词（存量 i18n 裸 key）`);
+            if(typeof autoSaveState !== 'undefined' && autoSaveState.markDirty) autoSaveState.markDirty();
+            autoSaveWorkflow({ skipHistory: true }).catch(function(saveError){
+              console.warn('[加载画布] 提示词自愈结果保存失败:', saveError);
+            });
+          }
+        } catch(healError) {
+          console.warn('[加载画布] 视频提示词自愈失败:', healError);
+        }
+      }
+
       // ========== 自动创建剧本节点功能 ==========
       const urlParamsForAutoCreate = new URLSearchParams(window.location.search);
       const autoLoadScript = urlParamsForAutoCreate.get('auto_load_script') === 'true';

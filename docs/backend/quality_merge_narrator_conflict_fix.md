@@ -49,7 +49,8 @@ quality_merge_invalid: entity name conflict: 旁白 uses char_016, expected char
 `id_map`，合并后用 `_resolve_id_map_chains` 解析替换链 + `_apply_id_map_inplace`
 对整棵 parsed 树单趟精确重写所有旧 ID 引用（`props_present`/`characters_present`/
 `focus_character_ids`/`location_id`/`dialogue.character_id`/`spatial_layout` 全部
-引用等），杜绝收敛后 shot 残留旧 ID 形成悬空引用。
+引用等），杜绝收敛后 shot 残留旧 ID 形成悬空引用。（`focus_character_ids` 2026-12-22
+起不再由拆分模型输出，仍留在重写清单里以兼容历史数据。）
 
 ### 为何不直接换用 `renumber_entities_by_name`
 
