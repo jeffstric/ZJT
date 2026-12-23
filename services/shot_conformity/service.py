@@ -147,6 +147,7 @@ def _public(stored: Dict[str, Any], *, stale: bool = False) -> Dict[str, Any]:
             "has_three_ref": bool(inputs.get("has_three_ref")),
             "actor_ref_count": actor_ref_count,
             "has_top_view": bool(inputs.get("has_top_view")),
+            "has_wide_scene": bool(inputs.get("has_wide_scene")),
         },
     }
     if verdict in _FINAL_VERDICTS:
@@ -401,6 +402,7 @@ def get_generation_inputs(scene_id: int, asset_id: Any = None) -> Dict[str, Any]
         "scene_id": int(scene_id), "asset_id": None,
         "eligible": False, "reason": None,
         "shot_url": "", "three_ref_url": "", "top_view_url": "", "top_view_kind": "",
+        "wide_scene_url": "",
         "scene_url": "", "scene_label": "",
         "actor_refs": [], "perspective": "", "character_desc": "", "scene_desc": "",
         "composition_directive": "", "generation": None,
@@ -443,6 +445,7 @@ def get_generation_inputs(scene_id: int, asset_id: Any = None) -> Dict[str, Any]
             "three_ref_url": inputs.three_ref_url,
             "top_view_url": inputs.top_view_url,
             "top_view_kind": inputs.top_view_kind,
+            "wide_scene_url": inputs.wide_scene_url,
             "scene_url": inputs.scene_url,
             "scene_label": inputs.scene_label,
             "actor_refs": inputs.actor_refs,

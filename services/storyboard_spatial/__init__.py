@@ -347,6 +347,70 @@ def generate_photo_top_view_sync(location_id: Any, auth_token: str = "") -> Dict
         logger.warning("生成场景顶视图失败（回退默认场景照片）", exc_info=True)
         return {"status": "failed", "error": "provider_error"}
 
+
+# --- 场景宽幅环境图（默认照片向左右扩写 21:9，非真 360°） ---
+# 与顶视图同为读/触发型入口：无 Provider / 许可证未放行时 fail-open 回 disabled，
+# 注入侧据此不加宽幅图，绝不抛 enterprise_only 阻断生图。
+def scene_wide_state(location: Any) -> Dict[str, Any]:
+    """该场景宽幅环境图状态 ``{status: ready|missing|disabled, url?}``。"""
+    provider = get_spatial_provider()
+    if provider is None:
+        return {"status": "disabled"}
+    try:
+        return provider.scene_wide_state(location)
+    except Exception:
+        logger.warning("读取场景宽幅环境图状态失败（本次不加宽幅图）", exc_info=True)
+        return {"status": "disabled"}
+
+
+def find_usable_scene_wide(location: Any) -> Optional[Dict[str, Any]]:
+    """该场景当前可用的宽幅环境图条目（含源照片保鲜比对）；不可用返回 None。"""
+    provider = get_spatial_provider()
+    if provider is None:
+        return None
+    try:
+        return provider.find_usable_scene_wide(location)
+    except Exception:
+        logger.warning("读取场景宽幅环境图条目失败（本次不加宽幅图）", exc_info=True)
+        return None
+
+
+def schedule_auto_generate_scene_wide(location_id: Any, *, auth_token: str = ""):
+    """后台触发一次宽幅环境图生成（fire-and-forget）；不可用返回 None。"""
+    provider = get_spatial_provider()
+    if provider is None:
+        return None
+    try:
+        return provider.schedule_auto_generate_scene_wide(
+            location_id, auth_token=auth_token
+        )
+    except Exception:
+        logger.warning("触发场景宽幅环境图后台生成失败（不阻断生图）", exc_info=True)
+        return None
+
+
+def is_scene_wide_inflight(location_id: Any) -> bool:
+    """该场景是否正在后台生成宽幅环境图；不可用恒为 False。"""
+    provider = get_spatial_provider()
+    if provider is None:
+        return False
+    try:
+        return bool(provider.is_scene_wide_inflight(location_id))
+    except Exception:
+        return False
+
+
+def generate_scene_wide_sync(location_id: Any, auth_token: str = "") -> Dict[str, Any]:
+    """同步生成一张宽幅环境图并落库（调用方必须 to_thread）；不可用返回 disabled。"""
+    provider = get_spatial_provider()
+    if provider is None:
+        return {"status": "disabled"}
+    try:
+        return provider.generate_scene_wide_sync(location_id, auth_token)
+    except Exception:
+        logger.warning("生成场景宽幅环境图失败", exc_info=True)
+        return {"status": "failed", "error": "provider_error"}
+
 # --- 成图一致性审查（任务 4 迁移：shot_conformity 包） ---
 build_shot_conformity_router = _delegate("build_shot_conformity_router")
 spawn_shot_conformity_review = _delegate("spawn_shot_conformity_review")
@@ -368,6 +432,11 @@ __all__ = [
     "schedule_auto_generate_photo_top_view",
     "is_photo_topview_inflight",
     "generate_photo_top_view_sync",
+    "scene_wide_state",
+    "find_usable_scene_wide",
+    "schedule_auto_generate_scene_wide",
+    "is_scene_wide_inflight",
+    "generate_scene_wide_sync",
     "build_spatial_prompt_context",
     "build_spatial_world_index",
     "derive_screen_projection",

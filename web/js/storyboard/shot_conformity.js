@@ -432,6 +432,12 @@ export function buildDialogBodyHtml({ sceneTitle, report, reviewing, inputs, inp
         ? `<figure class="scf-topview"><figcaption>${window.escapeHtml(topViewCaption)}</figcaption>`
             + `<img src="${window.escapeHtmlAttr(inputs.top_view_url)}" alt="" loading="lazy"></figure>`
         : '';
+    // 宽幅环境图复用顶视图 figure 展示通道，不新增样式或交互组件。
+    const wideCaption = i18nT('shot_conformity_dialog_wide_scene', '场景宽幅环境图（只参考陈设、材质与色调，不代表本镜视角）');
+    const wideScene = inputs && inputs.wide_scene_url
+        ? `<figure class="scf-topview"><figcaption>${window.escapeHtml(wideCaption)}</figcaption>`
+            + `<img src="${window.escapeHtmlAttr(inputs.wide_scene_url)}" alt="" loading="lazy"></figure>`
+        : '';
     const reportSection = (report || reviewing)
         ? `<section class="scf-dialog-section">${buildPanelHtml({ hasImage: true, report, reviewing })}</section>`
         : '';
@@ -440,7 +446,7 @@ export function buildDialogBodyHtml({ sceneTitle, report, reviewing, inputs, inp
             i18nT('shot_conformity_label_hint', '提示'), inputsError)}</section>`
         : `<section class="scf-dialog-section">${generationSectionHtml(inputs && inputs.generation)}`
             + infoDetailsHtml(inputs || {}) + `</section>`;
-    return sceneName + compare + topView + reportSection + inputsSection;
+    return sceneName + compare + topView + wideScene + reportSection + inputsSection;
 }
 
 /** 打开对比弹窗：先出骨架立即返回，两组只读数据并行到位后原地渲染。 */

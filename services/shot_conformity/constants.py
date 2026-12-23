@@ -271,6 +271,10 @@ class ShotConformityPrompts:
     CAPTION_SCENE = "图{n}：场景图——{label}"
     CAPTION_ACTOR = "图{n}：角色「{name}」的参考图"
     CAPTION_TOP_VIEW = "图{n}：俯视鸟瞰图（绿色标记=本镜机位的位置与朝向）"
+    CAPTION_WIDE_SCENE = (
+        "图{n}：场景宽幅环境参考图（由场景默认照片向左右延展，只参考其中的陈设、材质与色调，"
+        "不代表本镜机位与构图，两端内容不要求入画）"
+    )
     # 绑定 GLB 的场景：鸟瞰位放的是生图时注入的「3D 场景平面图」（plan_figure.py），图注跟着换。
     CAPTION_PLAN = (
         "图{n}：3D场景平面图（俯视平面示意；图的上方=本镜画面深处，左右与成图一致。"

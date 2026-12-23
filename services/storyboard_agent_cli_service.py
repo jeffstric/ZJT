@@ -27,6 +27,8 @@ from config.constant import (
     SHOT_TOP_VIEW_USAGE_NOTE,
     SHOT_PLAN_USAGE_NOTE,
     SCENE_PHOTO_TOPVIEW_USAGE_NOTE,
+    SCENE_WIDE_USAGE_NOTE,
+    IMAGE_EDIT_MAX_REFERENCE_IMAGES,
     SpatialPromptConstants,
 )
 from config.unified_config import (
@@ -75,8 +77,10 @@ from services.storyboard_spatial.three_framing import (
 from services.storyboard_spatial import (
     character_image_continues_after_plate_failure,
     find_usable_photo_topview,
+    find_usable_scene_wide,
     resolve_scene_plate_override,
     schedule_auto_generate_photo_top_view,
+    schedule_auto_generate_scene_wide,
 )
 from services.storyboard_spatial.provider import get_spatial_provider
 
@@ -88,6 +92,7 @@ def _scene_plate_legend_note() -> str:
     return str(getattr(provider, "SCENE_PLATE_LEGEND_NOTE") or "")
 
 from services.storyboard_reference_prompt_service import (
+    SCENE_WIDE_SOURCE_TYPE,
     append_chain_actor_supplement_block,
     append_reference_legend,
     append_limb_integrity_guard,
@@ -98,6 +103,7 @@ from services.storyboard_reference_prompt_service import (
     build_chain_actor_reference_item,
     build_chain_actor_supplement_block,
     build_scene_photo_topview_item,
+    build_scene_wide_item,
     build_shot_top_view_item,
     build_spatial_reference_item,
     build_storyboard_reference_items,
@@ -110,6 +116,7 @@ from services.storyboard_reference_prompt_service import (
     extract_storyboard_reference_names,
     has_3d_composition_reference,
     has_scene_photo_topview_item,
+    has_scene_wide_item,
     has_shot_top_view_item,
     insert_chain_actor_reference_items,
     load_known_character_names,
@@ -1203,6 +1210,84 @@ class StoryboardAgentCliService:
         )
         return {"status": "ready", "location_id": location_id, "url": topview_url}
 
+    def _apply_scene_wide(
+        self,
+        reference_items: List[Dict[str, Any]],
+        location: Optional[Dict[str, Any]],
+        *,
+        scene_id: Any = None,
+        auth_token: str = "",
+        enabled_by_plate: bool = True,
+    ) -> Dict[str, Any]:
+        """叠加场景宽幅环境参考图（21:9 照片扩写，非真 360°），就地改 reference_items。
+
+        与顶视图不同：宽幅图**不替换**默认照片或顶视图，而是追加在顶视图项之后、
+        角色/道具之前（只补陈设、材质、色调，布局仍归机位截图与入画清单管）。
+        未就绪时不等待、不加图，fire-and-forget 触发一次后台生成（下次生图生效）；
+        ``enabled_by_plate=False``（写实图降级）或社区版 disabled 时原样不动。
+        """
+        if not StoryboardFeatureFlags.SCENE_WIDE_REFERENCE_ENABLED or not enabled_by_plate:
+            return {"status": "disabled"}
+        location_id = ""
+        if isinstance(location, dict):
+            location_id = str(
+                location.get("id")
+                or location.get("db_id")
+                or location.get("location_db_id")
+                or ""
+            ).strip()
+        entry = find_usable_scene_wide(location) if location is not None else None
+        wide_item = build_scene_wide_item(location, entry)
+        wide_url = _public_upload_url((wide_item or {}).get("url"))
+        if not wide_item or not wide_url:
+            if not location_id:
+                return {"status": "skipped"}
+            try:
+                schedule_auto_generate_scene_wide(location_id, auth_token=auth_token)
+            except Exception as exc:
+                logger.warning(
+                    "[scene-wide] scene=%s 触发后台生成失败（不阻断生图）: %s",
+                    scene_id, exc,
+                )
+            logger.info(
+                "[scene-wide] scene=%s location=%s 宽幅环境图未就绪，本次不加宽幅图（后台生成已触发）",
+                scene_id, location_id,
+            )
+            return {"status": "fallback", "location_id": location_id}
+
+        topview_idx = next(
+            (
+                idx for idx, item in enumerate(reference_items)
+                if item.get("source_type") == "scene_photo_top_view"
+            ),
+            None,
+        )
+        if topview_idx is not None:
+            insert_at = topview_idx + 1
+        else:
+            insert_at = next(
+                (
+                    idx for idx, item in enumerate(reference_items)
+                    if item.get("source_type") in ("character", "prop")
+                ),
+                len(reference_items),
+            )
+        reference_items.insert(insert_at, {
+            "type": wide_item["type"],
+            "source_type": wide_item["source_type"],
+            "name": wide_item.get("name") or "",
+            "label": (
+                f"{wide_item['type']}：{wide_item['name']}"
+                if wide_item.get("name") else wide_item["type"]
+            ),
+            "url": wide_url,
+        })
+        logger.info(
+            "[scene-wide] scene=%s 已注入场景宽幅环境图: %s",
+            scene_id, wide_url,
+        )
+        return {"status": "ready", "location_id": location_id, "url": wide_url}
+
     def scene_context(self, scene_id: int, user_id: Optional[int] = None) -> Dict[str, Any]:
         scene, storyboard = self._load_scene_pair(scene_id)
         prompt_json = _parse_json(_get_field(scene, "prompt_json"), {}) or {}
@@ -1505,9 +1590,10 @@ class StoryboardAgentCliService:
         elif suppress_scene_plate:
             # 降级重生成的"写实图不传"含默认场景库照片（handoff §3 降级路线：
             # 仅保留本镜3D截图 + 角色/道具 + 场景材质文字），把场景项整项摘除。
+            # 宽幅环境图也是平视写实照片，一并摘除。
             reference_items = [
                 item for item in reference_items
-                if item.get("source_type") != "location"
+                if item.get("source_type") not in ("location", SCENE_WIDE_SOURCE_TYPE)
             ]
         # 场景顶视图（由场景默认照片 AI 生成）替代默认照片作为场景项参考：
         # 顶视图就绪 → 场景项换成顶视图（默认照片不再传）；未就绪/失败 → 回退默认
@@ -1520,12 +1606,22 @@ class StoryboardAgentCliService:
             scene_id=scene_id,
             auth_token=auth_token,
         )
+        # 场景宽幅环境图叠加在顶视图之后（只补陈设/材质/色调，不代表本镜视角）。
+        # 未就绪时不加图、不阻塞，触发后台补建；suppress_scene_plate 时不注入。
+        scene_wide_state = self._apply_scene_wide(
+            reference_items,
+            context.get("location"),
+            scene_id=scene_id,
+            auth_token=auth_token,
+            enabled_by_plate=not suppress_scene_plate,
+        )
         # 门状态冲突隔离：3D 几何已高置信判定门关闭，而场景默认照片可能是
         # 另一时刻的敞开状态。实测即使文字明确「保持关闭」，GPT Image 仍会
         # 照抄照片里的开门（2026-12-03 分镜1 两次复现）。有 3D 截图时直接
         # 不把 location 写实图交给模型，保留 3D 构图 + 角色/道具图与文字；
         # 对面图/场景 plate 同属 location 项，一并移除，避免换张图继续带偏。
-        # 场景顶视图（俯视布局图，无平视视角误导风险）不在剪枝范围内。
+        # 宽幅环境图同为平视照片，也一并摘除；场景顶视图（俯视布局图，无平视
+        # 视角误导风险）豁免剪枝。
         scene_prompt_text = str(context.get("image_prompt") or "")
         structure_fact = COMPOSITION_SPACE_STRUCTURE_MARKER in scene_prompt_text
         door_fact = COMPOSITION_DOOR_STATE_MARKER in scene_prompt_text
@@ -1533,7 +1629,7 @@ class StoryboardAgentCliService:
             before_count = len(reference_items)
             reference_items = [
                 item for item in reference_items
-                if item.get("source_type") != "location"
+                if item.get("source_type") not in ("location", SCENE_WIDE_SOURCE_TYPE)
             ]
             if len(reference_items) != before_count:
                 hard_rules = []
@@ -1556,6 +1652,21 @@ class StoryboardAgentCliService:
             reference_items, context,
             world_id=world_id, prompt_json=prompt_json, scene_id=scene_id,
         )
+        # 参考图上限（IMAGE_EDIT_MAX_REFERENCE_IMAGES，下游按序截断）：超限时
+        # 宽幅环境图作为第一个被丢弃的项，优先保住机位、顶视图、角色和道具图。
+        max_ref_items = max(
+            0, int(IMAGE_EDIT_MAX_REFERENCE_IMAGES) - (1 if source_image else 0)
+        )
+        if len(reference_items) > max_ref_items and has_scene_wide_item(reference_items):
+            dropped_wide_count = len(reference_items)
+            reference_items = [
+                item for item in reference_items
+                if item.get("source_type") != SCENE_WIDE_SOURCE_TYPE
+            ]
+            logger.info(
+                "[scene-wide] scene=%s 参考图超限，优先摘除宽幅环境图（%d→%d 张）",
+                scene_id, dropped_wide_count, len(reference_items),
+            )
         reference_urls = [item["url"] for item in reference_items if item.get("url")]
 
         # 外部 location grid readiness check（Phase 6）：
@@ -1689,6 +1800,8 @@ class StoryboardAgentCliService:
         # 场景顶视图未就绪（本次回退默认场景照片）同样回传，不再静默降级
         if photo_topview_state.get("status") == "fallback":
             submission["scene_photo_topview"] = photo_topview_state
+        if scene_wide_state.get("status") == "fallback":
+            submission["scene_photo_wide"] = scene_wide_state
         return submission
 
     def generate_video(
@@ -6122,6 +6235,8 @@ class StoryboardAgentCliService:
         # 结构与本镜机位——防止模型照抄顶视图的俯视构图。
         if has_scene_photo_topview_item(list(reference_items)):
             prompt = f"{prompt}\n\n{SCENE_PHOTO_TOPVIEW_USAGE_NOTE}"
+        if has_scene_wide_item(list(reference_items)):
+            prompt = f"{prompt}\n\n{SCENE_WIDE_USAGE_NOTE}"
         return prompt
 
     def _scene_has_video_reference_inputs(self, scene_id: int) -> bool:

@@ -16,7 +16,11 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from config.constant import SpatialPromptConstants
+from config.constant import (
+    COMPOSITION_DOOR_STATE_MARKER,
+    COMPOSITION_SPACE_STRUCTURE_MARKER,
+    SpatialPromptConstants,
+)
 
 from .constants import ShotConformityConstants as _C
 from model.storyboard_scene import StoryboardSceneModel
@@ -25,9 +29,11 @@ from services.storyboard_agent_cli_service import (
     _compose_location_chain_for_scene,
 )
 from services.storyboard_reference_prompt_service import (
+    build_scene_wide_item,
     build_shot_top_view_item,
     resolve_three_shot_actor_visibility,
 )
+from services.storyboard_spatial import find_usable_scene_wide
 from services.storyboard_spatial.three_composition import (
     build_directive_for_scene,
     tan_h_from,
@@ -53,6 +59,7 @@ class ReviewInputs:
     # 鸟瞰位放的是哪种图："plan" = 3D 场景平面图（绑定 GLB 的场景生图时注入的那张，
     # plan_figure.py）；"" = 前端渲染的俯视鸟瞰图（绿色机位标记）。审查模型的图注不同。
     top_view_kind: str = ""
+    wide_scene_url: str = ""                      # 场景宽幅环境参考图（空=生图未注入/已剪枝）
     perspective: str = ""
     character_desc: str = ""
     scene_desc: str = ""
@@ -245,6 +252,20 @@ def build_review_inputs(
 
     three_item = _first("three_shot")
     scene_item = _first("location")
+    # 宽幅环境图不在 scene_context.reference_image_items 里（它只在 generate_image
+    # 的本地清单注入），这里按同一 location、同一保鲜口径显式取，并复刻生图侧
+    # 门状态/空间结构冲突剪枝（顶视图豁免，宽幅图不豁免），保证审查同图。
+    wide_scene_url = ""
+    wide_entry = find_usable_scene_wide(location) if location is not None else None
+    wide_item = build_scene_wide_item(location, wide_entry)
+    if wide_item:
+        has_three = bool(str(three_item.get("url") or three_ref_raw).strip())
+        pruned = has_three and (
+            COMPOSITION_DOOR_STATE_MARKER in directive
+            or COMPOSITION_SPACE_STRUCTURE_MARKER in directive
+        )
+        if not pruned:
+            wide_scene_url = wide_item["url"]
     actor_items = [
         item for item in items if item.get("source_type") == "character" and item.get("url")
     ][:_C.MAX_ACTOR_REFS]
@@ -261,6 +282,7 @@ def build_review_inputs(
         ],
         top_view_url=str(top_view.get("url") or "").strip(),
         top_view_kind="plan" if plan_item else "",
+        wide_scene_url=wide_scene_url,
         perspective=str(prompt_json.get("perspective") or "").strip(),
         character_desc=str(prompt_json.get("character_desc") or "").strip(),
         scene_desc=scene_desc[: _C.SCENE_DESC_MAX_CHARS],

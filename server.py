@@ -239,6 +239,7 @@ from services.storyboard_spatial import (
     is_auto_generate_world_inflight,
     persist_generated_world,
     schedule_auto_generate_photo_top_view,
+    schedule_auto_generate_scene_wide,
     schedule_auto_generate_world,
 )
 from services.video_frame_extract_service import (
@@ -12631,6 +12632,8 @@ async def patch_location_json(
             # 这里 fire-and-forget 重做一张；生图前兜底由 ensure 端点与注入侧自愈覆盖。
             # 顶视图入口是读/触发型门面（无 Provider 时返回 disabled），无需 gate。
             schedule_auto_generate_photo_top_view(location_id, auth_token=auth_token)
+            # 场景宽幅环境图预生成（与顶视图并列）：同为读/触发型门面，无 Provider 安全跳过。
+            schedule_auto_generate_scene_wide(location_id, auth_token=auth_token)
         return JSONResponse(
             status_code=200,
             content={'code': 0, 'message': '更新成功', 'data': updated.to_dict() if updated else None}
@@ -12769,6 +12772,8 @@ async def create_location(
             # 场景顶视图预生成（2026-12-07）：创建即带默认图时同步补一张顶视图。
             # 顶视图入口是读/触发型门面（无 Provider 时返回 disabled），无需 gate。
             schedule_auto_generate_photo_top_view(location_id, auth_token=auth_token)
+            # 场景宽幅环境图预生成（与顶视图并列）：同为读/触发型门面，无 Provider 安全跳过。
+            schedule_auto_generate_scene_wide(location_id, auth_token=auth_token)
 
         return JSONResponse(
             status_code=200,

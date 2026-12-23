@@ -408,6 +408,14 @@ SCENE_PHOTO_TOPVIEW_USAGE_NOTE = (
     "场景顶视图使用说明：严禁照抄它的视角与构图。"
 )
 
+# 场景宽幅环境参考图（照片向左右扩写，21:9；不是首尾相接的真 360° 全景图）。
+# 只补陈设、材质与色调线索，不能覆盖本镜机位、3D 构图与入画清单。
+SCENE_WIDE_USAGE_NOTE = (
+    "场景宽幅环境参考图使用说明：该图由场景默认照片向左右延展得到，只覆盖照片朝向附近，"
+    "不是360°全景图，也不代表本镜视角。只参考其中的陈设、材质与色调；本镜构图、人物站位、"
+    "物体是否入画仍以3D机位、构图指令和入画清单为准，不要把宽幅图两端的内容全部画进本镜。"
+)
+
 # ===== 链上在画角色外观补充（3D 人偶照抄止血，生图提示词拼装）=====
 # 背景（2026-12-10 故事板144 分镜19/25）：构图指令按「3D 空间是唯一标准」如实
 # 投影机位看得见的每个链上角色，画缘角色还带「可见身体局部必须保留」；角色
@@ -2442,6 +2450,9 @@ class StoryboardFeatureFlags:
     # 场景顶视图（照片衍生）是否替代场景默认照片作为场景项参考。
     # False = 始终回退传默认场景照片（等价于该功能未上线）。
     SCENE_PHOTO_TOPVIEW_ENABLED = True
+    # 场景宽幅环境参考图（默认照片向左右扩写为 21:9，非真 360°）是否自动准备并注入分镜生图。
+    # False = 不预生成、不注入，已有资产保留，恢复无宽幅图的老行为。
+    SCENE_WIDE_REFERENCE_ENABLED = True
     # 注：曾有「后台补齐存量场景顶视图」的 scheduler 任务（task/location_photo_topview_task）
     # 与开关 SCENE_PHOTO_TOPVIEW_BACKFILL_ENABLED，2026-12-07 事故后**整体删除**：
     # scheduler 全局任务没有请求上下文 → 必然跨用户跨世界扫场景、在用户不知情下扣其
@@ -3258,6 +3269,25 @@ class StoryboardAutoGenerateConstants:
     # 单张 edit_image 提交 + 轮询终态的硬超时（超时常量统一在此维护）。
     PHOTO_TOPVIEW_GENERATE_TIMEOUT_SECONDS = 10 * 60
     PHOTO_TOPVIEW_POLL_INTERVAL_SECONDS_BACKEND = 5
+    # ---- 场景宽幅环境参考图（默认照片向左右扩写，21:9；非真 360°） ----
+    # 每场景一张，与顶视图并列存 location.reference_images；默认照片变更即失效。
+    SCENE_WIDE_SOURCE = "scene_photo_wide"
+    SCENE_WIDE_LABEL = "宽幅环境图"
+    SCENE_WIDE_RATIO = "21:9"
+    SCENE_WIDE_PROMPT = (
+        "以参考照片为唯一依据，把同一空间向画面左右自然延展为21:9宽幅环境图。"
+        "保持原照片的建筑结构、已有陈设、材质、色调和光线一致，不改变相机高度与朝向，"
+        "不新增大件陈设、人物、文字或水印。只扩展当前照片朝向附近的场景，"
+        "不要生成360°环绕、球面投影或多视角拼接效果。"
+    )
+    SCENE_WIDE_IMAGE_SIZE = "1K"
+    # 与顶视图同一生成队列口径；内层同步轮询也必须能自行到时退出。
+    SCENE_WIDE_AUTO_MAX_CONCURRENT = 2
+    SCENE_WIDE_GENERATE_TIMEOUT_SECONDS = PHOTO_TOPVIEW_GENERATE_TIMEOUT_SECONDS
+    SCENE_WIDE_POLL_INTERVAL_SECONDS_BACKEND = PHOTO_TOPVIEW_POLL_INTERVAL_SECONDS_BACKEND
+    # 生图参考图只做按体积保质压缩，不使用 VL 读图的强制像素上限。
+    SCENE_WIDE_MAX_SIZE_MB = 10.0
+    SCENE_WIDE_JPEG_QUALITY_MIN = 75
     BATCH_SCHEDULER_JOB_LIMIT = 10
     # BATCH_SCHEDULER_JOB_LIMIT 支持管理后台热更新（system_config:
     # storyboard.batch_scheduler_job_limit），此为其合法区间钳制边界。

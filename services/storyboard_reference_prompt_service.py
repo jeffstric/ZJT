@@ -34,6 +34,7 @@ from config.constant import (
     THREE_CHAIN_ACTOR_SUPPLEMENT_MAX,
     THREE_CHAIN_ACTOR_SUPPLEMENT_TAIL,
     THREE_DIRECTIVE_OFFSCREEN_MARKS,
+    StoryboardAutoGenerateConstants,
     StoryboardFeatureFlags,
 )
 
@@ -906,6 +907,39 @@ def build_scene_photo_topview_item(
     }
 
 
+# 场景宽幅环境参考图（默认照片向左右扩写为 21:9，不是真 360°）：叠加在顶视图之后，
+# 只补陈设/材质/色调。source_type 独立，不与 location 或顶视图混用。
+SCENE_WIDE_SOURCE_TYPE = StoryboardAutoGenerateConstants.SCENE_WIDE_SOURCE
+SCENE_WIDE_LEGEND_TYPE = "场景宽幅环境图"
+
+
+def build_scene_wide_item(
+    location: Any,
+    entry: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, str]]:
+    """从 location 的宽幅环境图条目构造参考图 item；不可用返回 None。
+
+    ``entry`` 由调用方用 ``services.storyboard_spatial.find_usable_scene_wide``
+    取（含源照片保鲜比对）；传 None 或非 dict 时返回 None。
+    """
+    if not isinstance(entry, dict):
+        return None
+    url = str(entry.get("url") or "").strip()
+    if not url:
+        return None
+    loc_name = ""
+    if isinstance(location, dict):
+        loc_name = str(location.get("name") or "").strip()
+    elif location is not None:
+        loc_name = str(getattr(location, "name", "") or "").strip()
+    return {
+        "type": SCENE_WIDE_LEGEND_TYPE,
+        "name": loc_name,
+        "url": url,
+        "source_type": SCENE_WIDE_SOURCE_TYPE,
+    }
+
+
 # ===== 链上在画角色外观补充（3D 人偶照抄止血，2026-12-10 故事板144分镜19/25）=====
 #
 # 构图指令按「3D 空间是唯一标准」如实投影机位看得见的每个链上角色，画缘角色还带
@@ -1101,6 +1135,12 @@ def append_chain_actor_supplement_block(prompt: str, block: str) -> str:
 def has_scene_photo_topview_item(items: List[Dict[str, Any]]) -> bool:
     return any(
         item.get("source_type") == SCENE_PHOTO_TOPVIEW_SOURCE_TYPE for item in items or []
+    )
+
+
+def has_scene_wide_item(items: List[Dict[str, Any]]) -> bool:
+    return any(
+        item.get("source_type") == SCENE_WIDE_SOURCE_TYPE for item in items or []
     )
 
 

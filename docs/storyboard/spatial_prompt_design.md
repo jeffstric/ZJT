@@ -333,3 +333,80 @@ GLB 唯一权威（spatial_3d_preview_design.md §30）之后，绑定 `glb_url`
 **服务端校验**：站位离所点名的物体占地超过 2.5 米即吸附到物体旁（房间摆反时朝向镜像），
 点名的物体对不上只出告警；挂在发布终检最前、取景守卫之前。机制、阈值取舍与可观测性见
 `docs/storyboard/scene_3d_world_binding.md` §2.3。
+
+---
+
+## 9. 场景宽幅环境参考图（照片扩写 21:9，非真 360°）
+
+> 2026-12-23 新增（分支 `develop_f1381b`）。定位：**叠加在顶视图之后的材质/陈设补充图**，
+> 不替代机位截图、3D 场景平面图/鸟瞰或入画清单。
+
+### 9.1 是什么、不是什么
+
+- 由场景**默认照片**（`location.reference_image`）经 `edit_image` 向左右扩写为 **21:9**
+  一张图，**location 级一张**，同场景所有分镜复用。
+- 它是**宽幅扩写图，不是首尾相接的真 360° 全景图**：照片原样约占七成宽，只覆盖
+  照片朝向附近，照片背后的区域单张照片给不出依据。提示词明确禁止 360° 环绕、
+  球面投影或多视角拼接。
+- **只补陈设、材质、色调，管不了布局。** 三镜八轮实验结论是全景图配说明能锁陈设，
+  锁不住布局；布局仍由按 GLB 生成的入画清单与 3D 机位截图负责。
+- `SCENE_WIDE_USAGE_NOTE` 明确告诉生图模型：该图只覆盖照片朝向附近、不代表本镜视角，
+  本镜构图/站位/入画范围以 3D 机位、构图指令与入画清单为准，不要把两端内容全画进本镜。
+
+### 9.2 存储、生成与保鲜
+
+- 条目存 `location.reference_images`，`source = "scene_photo_wide"`
+  （`StoryboardAutoGenerateConstants.SCENE_WIDE_SOURCE`），字段含 `url / label / ratio /
+  source / source_photo_url / generated_at`。已登记进
+  `ReferenceImagesConstants.SYSTEM_ENTRY_SOURCES`，入库发布按系统条目保留、不被草稿覆盖。
+- 读写纯函数在 `scene_plate_angle_cache.py`（`scene_photo_wide_record` /
+  `find_scene_photo_wide` / `merge_scene_photo_wide`），合并只替换自己的 `source`，
+  顶视图、对面图与手传条目原样保留。
+- **保鲜**：`find_usable_scene_wide` 要求条目 `source_photo_url` 与当前默认照片
+  归一化值一致；默认照片变更后旧宽幅图立即失效。落库前重读场景行，生成期间默认照片
+  已换则放弃落库并清理临时文件。
+- **生成参数**：`aspect_ratio="21:9"`、`count=1`、`image_size="1K"`（`SCENE_WIDE_IMAGE_SIZE`）、
+  `lock_ratio=True`、`lock_count=True`，**不传 `item_type`**（避免比例被强制改 16:9 及
+  回写覆盖 `reference_image`）。提交身份复用顶视图 `_submit_identity`（令牌属主优先）。
+  提交前先确认默认照片在本机存在（`resolve_upload_path(photo, user_id=None)`）再扣算力。
+- **落盘与压缩**：结果复制/下载到 `upload/location/wide/scene_photo_wide_<uuid>.png`，
+  再用 `compress_image_to_limit` 压成高质量 `.jpg`（上限 `SCENE_WIDE_MAX_SIZE_MB=10MB`，
+  质量 95 起、最低 `SCENE_WIDE_JPEG_QUALITY_MIN=75`），**保留像素、只按体积压缩**，
+  不使用大模型读图的 `max_pixels` 降像素压缩。未落库或多余 staging 文件在 `finally` 清理。
+- **超时与并发**：单张提交+轮询硬超时 `SCENE_WIDE_GENERATE_TIMEOUT_SECONDS`（600s，同顶视图），
+  后端轮询间隔 `SCENE_WIDE_POLL_INTERVAL_SECONDS_BACKEND`（5s）；后台并发上限
+  `SCENE_WIDE_AUTO_MAX_CONCURRENT=2`。所有 DB/生图/压缩调用同步执行、由异步层 `to_thread` 包裹。
+
+### 9.3 生成时机（无全局 scheduler 扫库任务）
+
+1. **预生成（主路径）**：创建场景（`/api/locations`）、更新场景带 `reference_image` /
+   `reference_images`、剧本提交入库 `submit_to_database` 带默认图的场景，在既有顶视图排程
+   旁调用 `schedule_auto_generate_scene_wide`（经 `services.storyboard_spatial` 社区版安全门面）。
+   后台 worker 复核默认照片非空且尚无可用宽幅图才真正生成，已有条目直接复用不重复扣费。
+2. **生图前 ensure（前端短轮询）**：`POST /api/storyboard/location/{location_id}/scene-wide/ensure`
+   （权限 `location:update`，`ensure_resource_access(..., Action.EDIT, "场景")`）幂等返回
+   `ready`（带 url）/ `generating` / `disabled`，立即返回不等待。前端
+   `web/js/storyboard/scene_wide_cache.js` 沿用顶视图 `PHOTO_TOPVIEW_WAIT_TIMEOUT_MS`（180s）与
+   `PHOTO_TOPVIEW_POLL_INTERVAL_MS`（3s）预算：单镜与顶视图并行 ensure；批量按 location 去重
+   并行 ensure。超时（`generating`）给提示但放行，网络异常（`skipped`）与 `disabled` 静默放行。
+3. **注入侧自愈**：`generate_image` 未读到可用宽幅图时不加图、不等待，fire-and-forget 触发一次
+   后台生成（无事件循环时降级守护线程，同顶视图），CLI/scheduler 等不走前端 ensure 的入口也能补齐。
+
+### 9.4 注入顺序、降级规则与隔离边界
+
+- **注入顺序**：3D 机位截图 → 鸟瞰 / 3D 场景平面图 → 场景顶视图 → **场景宽幅环境图** → 角色 / 道具。
+  构造 item 用 `build_scene_wide_item`（`source_type = "scene_photo_wide"`，图例类型 `场景宽幅环境图`），
+  叠加而非替换顶视图。注入只发生在 `generate_image` 的本地 `reference_items` 副本上，
+  **不写入 `scene_context.reference_image_items`**，视频 `multi_reference` / 首尾帧+参考天然不带它。
+- **任何失败 fail-open**：开关 `StoryboardFeatureFlags.SCENE_WIDE_REFERENCE_ENABLED=False`、
+  社区版无 Provider、许可证未放行、生成失败或超时，行为都回到没有宽幅图之前，不阻断生图。
+- **「写实图不传」与门/结构冲突剪枝**：
+  - `suppress_scene_plate=True` 时 `location` 与宽幅图都不注入（宽幅图也是平视照片）；
+  - 3D 门状态 / 空间结构冲突剪枝同时摘掉 `location` 与宽幅图；**顶视图豁免（俯视图），宽幅图不豁免**；
+  - 被剪枝后不追加 `SCENE_WIDE_USAGE_NOTE`、不进图例。
+- **参考图上限降级**：下游 `IMAGE_EDIT_MAX_REFERENCE_IMAGES = 10` 按顺序截断。`generate_image`
+  在超限时**首个丢弃宽幅环境图**，优先保住机位截图、顶视图、角色和道具图。
+- **一致性审查同图**：`shot_conformity` 的 `ReviewInputs.wide_scene_url` 由 `build_review_inputs`
+  按同一 `find_usable_scene_wide` 保鲜口径显式取值，并复刻门/结构冲突剪枝（`inputs.py`）；
+  `judge.plan_images` 加入 `wide_scene` 与 `CAPTION_WIDE_SCENE` 图注。审查弹窗复用顶视图
+  `<figure class="scf-topview">` 展示通道显示同一张宽幅图，不另造 UI。

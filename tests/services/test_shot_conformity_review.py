@@ -456,7 +456,9 @@ def test_judge_loads_images_in_order_with_captions(monkeypatch):
     assert call["model"] == "vl-x"
     assert P.NO_THREE_REF_NOTE not in call["system"]
     assert result["verdict"] == "fail" and result["model"] == "vl-x"
-    assert result["inputs"] == {"has_three_ref": True, "actor_ref_count": 2, "has_top_view": True}
+    assert result["inputs"] == {
+        "has_three_ref": True, "actor_ref_count": 2, "has_top_view": True, "has_wide_scene": False,
+    }
 
 
 def test_judge_skips_unreadable_ref_and_adds_low_confidence_note(monkeypatch):

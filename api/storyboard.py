@@ -6115,6 +6115,49 @@ async def ensure_location_photo_top_view(
     return JSONResponse({'success': True, 'status': 'generating'})
 
 
+@router.post('/location/{location_id}/scene-wide/ensure')
+@require_permission("location:update")
+async def ensure_location_scene_wide(
+    request: Request,
+    location_id: int,
+    auth_token: Optional[str] = Header(None, alias="Authorization"),
+    user_id: Optional[int] = Header(None, alias="X-User-Id"),
+):
+    """场景宽幅环境参考图 ensure（21:9 照片扩写，非真 360°；生图前兜底）。
+
+    幂等三态：
+    - ``ready``：已有可用宽幅图（源照片未变），直接返回 url；
+    - ``generating``：后台正在生成，前端可短轮询，超时放行（本次不加宽幅图）；
+    - ``disabled``：开关关闭或社区版（无商业 Provider）。
+
+    首次触发 ``missing`` 时 fire-and-forget 后台生成并立即返回 ``generating``，
+    不阻塞 Web 请求。状态读取和 in-flight 判断都走 ``asyncio.to_thread``。
+    """
+    user_id = get_user_id_from_header(user_id)
+    location = await asyncio.to_thread(LocationModel.get_by_id, int(location_id))
+    if location is None:
+        return JSONResponse(status_code=404, content={'success': False, 'error': '场景不存在'})
+    ensure_resource_access(location, user_id, Action.EDIT, "场景")
+
+    from services.storyboard_spatial import (
+        is_scene_wide_inflight,
+        scene_wide_state,
+        schedule_auto_generate_scene_wide,
+    )
+
+    state = await asyncio.to_thread(scene_wide_state, location)
+    if state.get('status') == 'ready':
+        return JSONResponse({'success': True, **state})
+    if state.get('status') == 'disabled':
+        return JSONResponse({'success': True, 'status': 'disabled'})
+    if await asyncio.to_thread(is_scene_wide_inflight, int(location_id)):
+        return JSONResponse({'success': True, 'status': 'generating'})
+    schedule_auto_generate_scene_wide(
+        int(location_id), auth_token=_normalize_auth_token(auth_token)
+    )
+    return JSONResponse({'success': True, 'status': 'generating'})
+
+
 @router.post('/scene/{scene_id}/supplement-three-scene')
 @require_permission("storyboard:generate")
 async def supplement_scene_three_scene(
