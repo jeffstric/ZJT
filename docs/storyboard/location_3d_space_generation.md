@@ -329,7 +329,7 @@ no_169）、诊断码（`entrance_missing`）与编辑器标注行为；本文�
 | 描述方位校对 `desc_side_reconciler._collect_desc_shots`（`previous_three_scene_code` 播种 → `build_composition_directive` 投影） | 企业包 `services/storyboard_spatial/desc_side_reconciler.py` | 播种改为 world_code + 段链，投影人位才不会空 |
 | 空间回看 digest/复验 | 企业包 `services/storyboard_spatial/three_space_review.py` | 同上 |
 | 朝向档位 `replay_actor_facings` | 企业包 `services/storyboard_spatial/three_collision.py` | world 无演员，朝向由段链决定；隐式创建语义（spatial §18.4）不变 |
-| 人偶颜色身份行 `three_shot_actor_colors` | 前端截图实际重放结果 → 主仓 `storyboard_reference_prompt_service.py` | 颜色不再由段链决定；后端只校验并消费截图同次保存的 12 色映射，旧数据缺映射时省略身份行 |
+| 人偶颜色身份行（后端唯一颜色表 `actor_palette`） | 主仓 `services/storyboard_spatial/actor_palette.py` → `scene_context` / 审查 `build_review_inputs` | 后端纯 Python 统一分配 12 色并下发 `/spatial-previews` 供前端染色；颜色行只取后端颜色表 `prompt_colors`，且仅在机位截图通过统一新鲜度门（`capture_ver`/`code_hash`/`actor_colors_hash`）时输出，否则省略身份行且不传旧截图 |
 
 ## 10 测试（商业生成链路）
 

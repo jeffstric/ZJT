@@ -219,7 +219,7 @@ export async function generateSpatialSnapshotForScene(sceneId, {
     const engine = THREE || await loadThree();
     // GLB 人偶模板预载（与 3D 预览同款形象；失败自动回退程序化人偶）
     await ensureMannequinTemplate();
-    const { ctx } = replayToIndex(engine, list, index);
+    const { ctx } = replayToIndex(engine, list, index, list.actorColors || undefined);
     // GLB 房间环境异步加载（loadEnv 挂 envPending）：不等就渲染=缺房间空帧
     await awaitEnvGroups(ctx);
     const cameraInfo = normalizeCamera(ctx.cameraInfo);

@@ -3092,13 +3092,18 @@ class SpatialPromptConstants:
     SPATIAL_PLAN_MIN_HEIGHT_PX = 640
     SPATIAL_PLAN_MAX_HEIGHT_PX = 1400
 
-    # ---- 3D 机位截图的实际人偶颜色（前端渲染结果的唯一传输契约）----
-    # 后端只校验并消费，不按段链重新推色；顺序/色值与 spatial_actor_palette.js 一致。
-    # 色板一旦增删改，本版本与前端 ACTOR_COLORS_VER 须同步 +1：旧截图才会因版本不符
-    # 重拍；只改色板不提版本，旧元数据在前端仍判新鲜、在这里却因色名/色值不在色板内
-    # 被拒收，颜色身份行会被静默省略。
-    THREE_SHOT_ACTOR_COLORS_KEY = "three_shot_actor_colors"
+    # ---- 3D 人偶颜色唯一真源（后端计算下发，前端只按表染色）----
+    # 后端 services/storyboard_spatial/actor_palette.py 是全链路唯一配色方；
+    # 前端不再自行分配颜色，只消费 /spatial-previews 下发的 actor_colors。
+    # 顺序/色值与前端 spatial_actor_palette.js 的 ACTOR_PALETTE 保持一致。
     THREE_SHOT_ACTOR_COLORS_VERSION = 1
+    # 同镜颜色感知色差（CIEDE2000）门槛，与配色算法配套。
+    ACTOR_SHOT_MIN_COLOR_DISTANCE = 35
+    # 机位截图渲染契约版本：后端配色表唯一化后升到 5。前端 three_shot_capture.js
+    # CAPTURE_VER 与此保持一致（跨端测试对拍），后端消费截图时也强制校验。
+    THREE_SHOT_CAPTURE_VER = 5
+    # 带人偶的俯视鸟瞰渲染契约版本：色板/染色变更时同步 +1，避免旧色人偶鸟瞰与新截图同传。
+    TOPVIEW_VER = 3
     THREE_SHOT_ACTOR_PALETTE = (
         ("蓝", 0x2563EB),
         ("橙", 0xF97316),

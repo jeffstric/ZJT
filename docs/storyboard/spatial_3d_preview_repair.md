@@ -1106,12 +1106,21 @@ test_script_parser_three_prompt.py`（竖屏注入一次且落在代码条款内
 `test_directive_shot4_real_chain_vertical_facing_and_color`（整链集成：
 微仰档 + 背位标注 + 紫色人偶身份行）。
 
-> **现行口径（2026-12-21）**：以上仅保留为当时局部 5 色链的历史案例。
-> 当前前端按全故事板固定分配 12 个高区分度色，截图把实际人偶颜色写入
-> `three_shot_actor_colors`；后端 `replay_actor_colors` 及其色号消耗规则已删除，
-> 生图/审查直接消费该映射，缺映射时省略颜色身份行。现行回归见
-> `web/tests/spatial_actor_palette.test.js` 的 moveActor 隐式创建用例、
-> `test_resolve_three_shot_actor_colors_*` 与 `test_directive_color_identity_line`。
+> **现行口径（2026-12-23 更新，替代 12-21 截图回写口径）**：以上仅保留为当时
+> 局部 5 色链的历史案例。当前颜色分配唯一真源是后端纯 Python 模块
+> `services/storyboard_spatial/actor_palette.py`（`moveActor` 隐式创建同样计入在场
+> 角色集合与首次出场顺序），经 `/spatial-previews` 下发 `actor_colors` +
+> `actor_colors_hash`，前端只按该表染色；截图不再写有效 `three_shot_actor_colors`
+> （写 `null` 清旧键），只记录 `three_shot_ref_actor_color_hash`。后端生图/审查直接用
+> 后端颜色表 `prompt_colors`，且仅在截图通过统一新鲜度门时输出颜色身份行；纯 CLI 无
+> 新鲜截图时走纯文字站位（省略颜色行），纯 CLI 服务端 3D 参考图生成留后续 issue。
+> 现行回归见 `tests/services/test_actor_palette.py` 与
+> `tests/services/test_storyboard_reference_prompt_service.py` 的新鲜度门用例。
+>
+> （历史留存：2026-12-21 版曾由前端按全故事板分配 12 色并把截图实际颜色写入
+> `three_shot_actor_colors`、后端经 `resolve_three_shot_actor_colors` 消费；该模式因
+> 纯 CLI 无浏览器无法自愈、部分写/JSON_SET 会把旧颜色映射与新截图 URL 错配、前端
+> 判新鲜而后端拒收等问题被上述后端唯一颜色表方案取代。）
 
 ### 18.5 同镜人偶颜色接近（故事板9 分镜12，2026-12-21）
 
@@ -1132,9 +1141,10 @@ test_script_parser_three_prompt.py`（竖屏注入一次且落在代码条款内
    fallback 与存量 JSON 同样按最远色选取并写告警；降级告警按「重复 / 过近」
    两类各合并一条。
 
-已知边界：12 色中最多 5 色能两两 ≥35，同镜超过 5 人必然进入最远色降级并提示，
-这是色板容量限制，不是漏扫。回归：`spatial_actor_palette.test.js`（loadEnv 后
-李健明/张兆辉、蓝/天蓝不同镜、五人镜无告警、8/12/14 人降级）、
+已知边界：12 色中最多 5 色能两两 ≥35，单镜超过 5 人或跨镜全局约束冲突时会进入
+降级并提示（前端全局分配已迁至后端 `actor_palette.py`，上述第 2、3 条的干跑实现
+为 2026-12-21 历史实现记录）。现行回归：`tests/services/test_actor_palette.py`
+（五人镜无告警、条件分支不漏扫、段边界、hash 稳定性）、
 `spatial_mannequin_glb.test.js`（材质色不做 sRGB→linear）。
 
 

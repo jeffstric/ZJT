@@ -455,9 +455,9 @@ def build_composition_directive(
     tan_h：水平视半角 tan 值，供 screen_side 的横向出画判定（screen_side
     不持有 FOV/画幅，由调用方按机位实际参数算出传入，见
     three_framing._frustum_tans 同公式）；未传时只做相机后方判定。
-    color_names：{角色名: 中文颜色名}——three_shot_actor_colors 随参考图
-    （three_shot_ref_image）保存的实际人偶颜色，后端不重新分配色号。
-    提供时指令追加「站位身份标识」行，把人偶颜色与画面方位绑定，供生图
+    color_names：{角色名: 带“色”字中文色名（如“蓝色”）}——来自后端唯一颜色表
+    （services/storyboard_spatial/actor_palette.py 的 prompt_colors）；前端截图
+    也按同一张颜色表染色。提供时指令追加「站位身份标识」行，供生图
     模型按颜色锚定位置（单因子实验 3/3：颜色行 + 机位截图使多人左右排列
     服从度从 0/3 → 3/3）。只在「会传机位截图」的镜（无底图）由调用方启用。
     actor_facings：{角色名: 朝向角度}——链重放得到的 rotation.y 朝向
@@ -778,10 +778,10 @@ def build_directive_for_scene(
     tan_h：水平视半角 tan 值（tan(fov_v/2) * 宽高比），横向出画判定用；
     未传时只做相机后方判定。
     include_color_identity：会作为参考图传 3D 机位截图（three_shot_ref_image，
-    即无底图的镜）时置 True——指令追加「站位身份标识」行，使用截图同次保存的
-    实际人偶颜色绑定画面方位。
-    actor_color_names：前端随 three_shot_ref_image 保存的 {角色名: 中文色名}。
-    后端不再从局部段链推测颜色；启用身份行但未提供有效映射时安全省略该行。
+    即无底图的镜）时置 True——指令追加「站位身份标识」行，使用后端唯一颜色表
+    的人偶颜色绑定画面方位（前端截图也按同一张颜色表染色）。
+    actor_color_names：后端颜色表映射出的 {角色名: 带“色”字中文色名}（如“蓝色”）。
+    仅由调用方在截图通过统一新鲜度门时启用；未提供映射时安全省略该行。
     actor_visibility：three_shot_ref_image 同次渲染测得的真实人偶视锥可见性；
     缺省时退回中心点投影。
     aspect：画幅宽高比——派生空间事实（【机位朝向与背景】段）需要它做视锥

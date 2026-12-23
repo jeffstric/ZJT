@@ -59,13 +59,16 @@ from model.world import WorldModel
 from model.grid_image_tasks import GridImageTasksModel, GridImageTaskStatus
 # 构图指令生成已迁 enterprise 包，经门面 Provider 委托。
 from services.storyboard_spatial import build_directive_for_scene, tan_h_from
+from services.storyboard_spatial.actor_palette import (
+    compute_storyboard_actor_palette,
+    make_location_world_code_resolver,
+)
 from services.storyboard_spatial.env_glbs import location_world_code
 from services.storyboard_spatial.glb_layout import load_location_glb_boxes
 from services.storyboard_spatial.plan_figure import build_shot_plan_item, has_shot_plan_item
 from services.storyboard_spatial.three_code import (
     SCENE_START_MARKER,
     compose_chain,
-    extract_last_set_camera,
     normalize_entity_name,
 )
 from services.storyboard_spatial.three_framing import (
@@ -108,7 +111,6 @@ from services.storyboard_reference_prompt_service import (
     build_spatial_reference_item,
     build_storyboard_reference_items,
     build_voice_casting_note,
-    cameras_match,
     chain_frame_actors_to_supplement,
     collect_character_voice_references,
     ensure_composition_directive,
@@ -119,10 +121,10 @@ from services.storyboard_reference_prompt_service import (
     has_scene_wide_item,
     has_shot_top_view_item,
     insert_chain_actor_reference_items,
+    is_three_shot_ref_usable,
     load_known_character_names,
     normalize_character_mention_tokens,
     reference_urls,
-    resolve_three_shot_actor_colors,
     resolve_three_shot_actor_visibility,
 )
 from task.pipeline_drivers import PipelineDriverFactory
@@ -1018,36 +1020,29 @@ class StoryboardAgentCliService:
             "message": "故事板及全部分镜已删除（CASCADE）",
         }
 
-    def _three_shot_ref_item(self, prompt_json: Dict[str, Any]) -> Optional[Dict[str, str]]:
-        """scene 有 3D 空间代码且前端已上传机位截图时，返回构图参考图 item。
+    def _three_shot_ref_item(
+        self,
+        prompt_json: Dict[str, Any],
+        actor_colors_hash: Optional[str] = None,
+    ) -> Optional[Dict[str, str]]:
+        """scene 有 3D 空间代码且已上传新鲜机位截图时，返回构图参考图 item。
 
-        截图由前端按 three_scene_code 链式重放到本镜、以 setCamera 机位渲染
-        后上传（upload-agent-image），URL 写回 prompt_json.three_shot_ref_image。
-        缺截图（CLI 直调/前端未就绪）返回 None——不阻塞生图，降级纯文字。
+        截图由前端按后端下发的 actor_colors 染色、以 setCamera 机位渲染后上传。
+        统一走 is_three_shot_ref_usable 新鲜度门（capture_ver、代码 hash、配色表
+        hash、机位）：任一过期即返回 None，后端绝不把旧截图与当前颜色身份行混搭。
+        缺截图（纯 CLI 直调/前端未就绪/重拍失败）不阻塞生图，降级纯文字指令；
+        纯 CLI 3D 参考图的生成留后续专项 issue。
         """
-        code = str((prompt_json or {}).get("three_scene_code") or "").strip()
-        url = str((prompt_json or {}).get("three_shot_ref_image") or "").strip()
-        if not code or not url:
+        if not is_three_shot_ref_usable(prompt_json, actor_colors_hash=actor_colors_hash):
+            if str((prompt_json or {}).get("three_shot_ref_image") or "").strip():
+                logger.info(
+                    "[three-shot] 跳过过期或配色不一致的机位截图: %s",
+                    (prompt_json or {}).get("scene_id") or "",
+                )
             return None
-        # 截图后机位/代码已变（如景别守卫、对话调机位、世界重守卫）：旧图与
-        # 当前 setCamera 不一致，传给生图会让文字投影和截图两个机位互相矛盾，
-        # 宁可跳过 3D 图（降级文字）也不用过期构图（真机 2026-12-03 分镜12）。
-        visibility = (prompt_json or {}).get("three_shot_actor_visibility")
-        saved_camera = visibility.get("camera") if isinstance(visibility, dict) else None
-        current_camera = extract_last_set_camera(code)
-        if saved_camera and current_camera and not cameras_match(saved_camera, current_camera):
-            logger.info(
-                "[three-shot] 跳过过期机位截图 scene 代码机位已变化: %s",
-                (prompt_json or {}).get("scene_id") or "",
-            )
-            return None
+        url = str(prompt_json.get("three_shot_ref_image") or "").strip()
         return {
             "type": "3D空间构图",
-            # 图1 的说明只保留「本镜机位视角」。原先挂在 name 上的三句
-            # （左右以这张图为准 / 朝向以构图指令标注为准 / 场景图不改朝向）
-            # 与构图指令站位句、固定尾段朝向档位释义、参考图使用优先级三处重复，
-            # 且第三句硬编码「走廊」（本镜可能是大堂）。2026-12-08 A/B 实测
-            # （3 分镜 × 4 臂 × 4 次）站位 12/12 全程成立，删除无副作用。
             "name": "本镜机位视角",
             "url": _public_upload_url(url),
             "source_type": "three_shot",
@@ -1322,6 +1317,10 @@ class StoryboardAgentCliService:
         # 绑定 GLB 的场景的「3D 场景平面图」参考图项（plan_figure.py）；未绑定 / 画不出来为 None，
         # generate_image 那里回退到前端鸟瞰图。
         shot_plan_item: Optional[Dict[str, str]] = None
+        # 后端唯一人偶颜色表（community 纯函数计算，不走 Provider）：下发给前端染色，
+        # 同时供后端提示词写颜色身份行，颜色真源只有这一份。
+        actor_colors_hash: Optional[str] = None
+        actor_prompt_colors: Dict[str, str] = {}
         three_code = str(prompt_json.get("three_scene_code") or "").strip()
         # 3D 构图指令是商业能力：无 Provider 时存量 three_scene_code 镜
         # 走普通参考图路径（构图指令留空），普通生图行为不变。
@@ -1330,6 +1329,19 @@ class StoryboardAgentCliService:
                 storyboard_id_int = int(_get_field(storyboard, "id") or 0)
                 scene_sort = float(_get_field(scene, "sort_order") or 0)
                 ordered = StoryboardSceneModel.list_by_storyboard(storyboard_id_int) or []
+                try:
+                    palette_info = compute_storyboard_actor_palette(
+                        ordered, make_location_world_code_resolver(),
+                    )
+                    actor_colors_hash = palette_info["hash"]
+                    actor_prompt_colors = palette_info["prompt_colors"]
+                except Exception:
+                    actor_colors_hash = ""
+                    actor_prompt_colors = {}
+                    logger.warning(
+                        "[three-shot] scene=%s 后端颜色表计算失败（本镜跳过机位截图与颜色行）",
+                        scene_id, exc_info=True,
+                    )
                 chain_codes = _compose_location_chain_for_scene(
                     scene, prompt_json, scene_sort, ordered,
                 )
@@ -1356,11 +1368,10 @@ class StoryboardAgentCliService:
                 # （真机 2026-11-16：auto-generate 全 21 镜带了无锚点颜色行）。
                 # 颜色身份行必须与实际传入的 3D 截图一致：过期截图被
                 # _three_shot_ref_item 跳过时，也不能再提「附加参考图中的人偶」。
-                three_shot_usable = bool(self._three_shot_ref_item(prompt_json))
-                actor_color_names = (
-                    resolve_three_shot_actor_colors(prompt_json)
-                    if three_shot_usable else None
-                )
+                three_shot_usable = bool(self._three_shot_ref_item(
+                    prompt_json, actor_colors_hash=actor_colors_hash,
+                ))
+                actor_color_names = actor_prompt_colors if three_shot_usable else None
                 actor_visibility = resolve_three_shot_actor_visibility(
                     prompt_json, aspect=directive_aspect,
                 )
@@ -1482,6 +1493,9 @@ class StoryboardAgentCliService:
             # （无机位截图，机位与站位把握有限，confidence 不会为 high）。
             "has_three_scene_code": bool(three_code),
             "has_three_ref": bool(str(prompt_json.get("three_shot_ref_image") or "").strip()),
+            # 后端唯一颜色表的版本 hash 与提示词色名映射（审查 build_review_inputs 复用）
+            "actor_colors_hash": actor_colors_hash,
+            "actor_prompt_colors": actor_prompt_colors,
             "user_id": user_id,
         }
 
@@ -1532,7 +1546,9 @@ class StoryboardAgentCliService:
         # 有截图时插在参考图首位，场景库照片留在后面。图例为「图1是3D空间构图」。
         # 文字构图指令与这两张图一起用：不传 prompt 时已在 image_prompt 里，
         # 传了 prompt 时已由上面的 ensure_composition_directive 补在最前面。
-        three_ref = self._three_shot_ref_item(prompt_json)
+        three_ref = self._three_shot_ref_item(
+            prompt_json, actor_colors_hash=context.get("actor_colors_hash"),
+        )
         if three_ref:
             reference_items = [
                 item for item in reference_items

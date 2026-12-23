@@ -40,9 +40,9 @@ export const TOPVIEW_FOV_DEG = 45;
 export const TOPVIEW_PADDING_RATIO = 1.12;
 // eye 与 target 的水平安全偏移：lookAt 方向与 up=(0,1,0) 严格共线会退化
 export const TOPVIEW_Z_OFFSET = 0.02;
-// 鸟瞰渲染契约版本：渲染链路修复（2026-12-18 补 awaitEnvGroups）时上调。
+// 鸟瞰渲染契约版本：渲染链路或染色契约变化时上调（3：人偶染色切到后端颜色表）。
 // 无 ver（或 ver 过期）的旧快照下一次 ensure 一律重渲自愈存量错图。
-export const TOPVIEW_VER = 2;
+export const TOPVIEW_VER = 3;
 
 /**
  * 收集鸟瞰取景的内容对象（纯函数，供 vitest 测试）：只保留实体网格——
@@ -536,7 +536,7 @@ export async function ensureTopViewUrl(sceneId) {
         const worldCode = topViewWorldCode(list[index]);
         const ctx = worldCode
             ? replayWorldCode(engine, worldCode).ctx
-            : replayToIndex(engine, list, index).ctx;
+            : replayToIndex(engine, list, index, list.actorColors || undefined).ctx;
         // GLB 房间环境异步加载：取景包围盒渲染时现算，等完环境顶视才含房间
         await awaitEnvGroups(ctx);
         concealTopViewActors(ctx);
@@ -591,7 +591,7 @@ export async function ensureShotTopViewUrl(sceneId) {
         // 旧口径（只重放布景世界 + 藏人偶）是 2026-11-20 为「对面图 t2i 必须空场景」
         // 定的；对面图已停用，该约束只对 location 级鸟瞰（ensureTopViewUrl）与
         // opposite 平视（ensureOppositeViewUrl）继续成立。
-        const ctx = replayToIndex(engine, list, index).ctx;
+        const ctx = replayToIndex(engine, list, index, list.actorColors || undefined).ctx;
         // GLB 房间环境异步加载（loadEnv 挂 envPending）：不等就渲染=缺房间空帧
         await awaitEnvGroups(ctx);
         const dataUrl = renderTopViewImage(engine, ctx, null, {
@@ -610,9 +610,9 @@ export async function ensureShotTopViewUrl(sceneId) {
                 url: uploaded.url,
                 camera: shotCamera,
                 generated_at: new Date().toISOString(),
-                // 等 GLB 环境超时渲出的帧缺房间：不落 ver（序列化时省略），
-                // 下次会话判不新鲜重渲自愈
-                capture_ver: ctx.envAwaitTimedOut ? undefined : TOPVIEW_VER,
+                // 等 GLB 环境超时渲出的帧缺房间：写 null 覆盖 DB 旧 ver
+                // （后端 JSON_SET 只增改不删），下次判不新鲜重渲自愈
+                capture_ver: ctx.envAwaitTimedOut ? null : TOPVIEW_VER,
             },
         };
         const resp = await updateScenePrompt(sceneId, payload);
@@ -717,7 +717,7 @@ export async function ensureOppositeViewUrl(sceneId) {
         const worldCode = topViewWorldCode(list[index]);
         const ctx = worldCode
             ? replayWorldCode(engine, worldCode).ctx
-            : replayToIndex(engine, list, index).ctx;
+            : replayToIndex(engine, list, index, list.actorColors || undefined).ctx;
         // GLB 房间环境异步加载（loadEnv 挂 envPending）：不等就渲染=缺房间空帧
         await awaitEnvGroups(ctx);
         const oppositeCam = (ctx.anchors && ctx.anchors.opposite)
