@@ -19,8 +19,28 @@
   ZJTi18n.getLocale()              // 获取当前语言
   ZJTi18n.setLocale(locale, namespaces) // 切换语言
   ZJTi18n.init(namespaces)        // 初始化加载翻译文件
+  ZJTi18n.isReady()                // 词典是否已加载完成
+  ZJTi18n.whenReady(timeoutMs)     // 等待词典就绪（Promise<boolean>，默认 5s 超时）
   ZJTi18n.on/off(event, callback) // 监听语言变化
   ```
+
+- **就绪态（重要）**：词典是异步 fetch 的，`init()` / `setLocale()` 完成后才进入就绪态。
+  **词典未加载时 `t()` 会原样返回 key（且不做占位符替换）**。因此凡是「文案在渲染期
+  求值后被固化」的链路——写进 DOM 后不再重绘的节点、或会随自动保存落库的数据
+  （如分镜节点的 `videoPromptText`）——必须先 `await ZJTi18n.whenReady()`，否则裸 key
+  会被永久保存（事故见 [docs/web/i18n_not_ready_raw_key.md](../../docs/web/i18n_not_ready_raw_key.md)）：
+
+  ```javascript
+  // 画布页面：events.js 在 loadWorkflow 之前等待词典
+  if (window.ZJTi18n && typeof window.ZJTi18n.whenReady === 'function') {
+    const ready = await window.ZJTi18n.whenReady();   // 超时返回 false，不阻塞页面
+    if (!ready) console.warn('[i18n] 词典加载超时，使用兜底文案渲染');
+  }
+  ```
+
+  落库类文本还必须自带兜底文案（不能只依赖 `window.t ? window.t(key) : '默认'`——词典
+  未加载时 `window.t` 是存在的，只是返回 key），参见 `web/js/nodes.js` 的
+  `videoPromptTextT()`。
 
 ### 2. **i18n-vue-plugin.js** - Vue 3 插件
 - **功能**：
