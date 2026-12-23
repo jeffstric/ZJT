@@ -3281,6 +3281,11 @@ class StoryboardAutoGenerateConstants:
         "不要生成360°环绕、球面投影或多视角拼接效果。"
     )
     SCENE_WIDE_IMAGE_SIZE = "1K"
+    # 必须显式锁定支持 21:9 的模型（默认 nano-banana-3，id=62）：不传 task_type 时 edit_image
+    # 会落到用户默认图片编辑模型（GPT Image 2，不支持 21:9），驱动再把未知比例回退成 1:1 方图。
+    SCENE_WIDE_TASK_TYPE_ID = TaskTypeId.NANO_BANANA_3_IMAGE
+    # 落库前按实际像素校验宽高比，允许模型输出的 21:9 取整偏差（相对容差 ±5%）。
+    SCENE_WIDE_RATIO_TOLERANCE = 0.05
     # 与顶视图同一生成队列口径；内层同步轮询也必须能自行到时退出。
     SCENE_WIDE_AUTO_MAX_CONCURRENT = 2
     SCENE_WIDE_GENERATE_TIMEOUT_SECONDS = PHOTO_TOPVIEW_GENERATE_TIMEOUT_SECONDS

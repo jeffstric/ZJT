@@ -8,6 +8,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from config.constant import (
     AI_TOOL_STATUS_COMPLETED,
@@ -222,7 +223,12 @@ def test_sync_success_persists_merged_and_cleans_staging(monkeypatch, tmp_path):
     staged = tmp_path / "stage.png"
     final = tmp_path / "final.jpg"
     monkeypatch.setattr(svc, "_stage_wide_result", lambda _u: (staged.write_bytes(b"p"), str(staged))[1])
-    monkeypatch.setattr(svc, "_compress_wide_result", lambda _p: (final.write_bytes(b"j"), str(final))[1])
+
+    def _fake_compress(_p):
+        Image.new("RGB", (210, 90), color=(120, 100, 80)).save(str(final), format="JPEG")
+        return str(final)
+
+    monkeypatch.setattr(svc, "_compress_wide_result", _fake_compress)
     saved = {}
 
     def _update(loc_id, **kwargs):
@@ -233,6 +239,7 @@ def test_sync_success_persists_merged_and_cleans_staging(monkeypatch, tmp_path):
     result = svc.generate_scene_wide_sync(6951, "tok")
     assert result["status"] == "ready"
     assert edit_kwargs["aspect_ratio"] == "21:9"
+    assert edit_kwargs["task_type"] == StoryboardAutoGenerateConstants.SCENE_WIDE_TASK_TYPE_ID
     assert edit_kwargs["image_size"] == "1K"
     assert edit_kwargs["lock_ratio"] is True and edit_kwargs["lock_count"] is True
     assert "item_type" not in edit_kwargs
@@ -242,6 +249,46 @@ def test_sync_success_persists_merged_and_cleans_staging(monkeypatch, tmp_path):
     assert any(i.get("url") == "/upload/draft.png" for i in saved["reference_images"])
     assert not staged.exists()
     assert final.exists()
+
+
+def test_sync_skips_when_model_not_support_21_9(monkeypatch):
+    _patch_common(monkeypatch, _location())
+    monkeypatch.setattr(
+        svc.UnifiedConfigRegistry, "get_by_id",
+        classmethod(lambda cls, _id: SimpleNamespace(enabled=True, supported_ratios=["16:9", "1:1"])),
+    )
+    monkeypatch.setattr(svc, "edit_image", lambda **k: pytest.fail("模型不支持 21:9 不应提交扣算力"))
+    result = svc.generate_scene_wide_sync(6951, "tok")
+    assert result["status"] == "skipped"
+    assert "21:9" in result["error"]
+
+
+def test_sync_rejects_non_wide_square_output(monkeypatch, tmp_path):
+    loc = _location()
+    _patch_common(monkeypatch, loc)
+    monkeypatch.setattr(svc, "edit_image", lambda **k: {"success": True, "project_ids": [321]})
+    monkeypatch.setattr(
+        svc.AIToolsModel, "get_by_id",
+        staticmethod(lambda _id: SimpleNamespace(status=AI_TOOL_STATUS_COMPLETED, result_url="/upload/gen.png")),
+    )
+    staged = tmp_path / "stage.png"
+    final = tmp_path / "square.jpg"
+    monkeypatch.setattr(svc, "_stage_wide_result", lambda _u: (staged.write_bytes(b"p"), str(staged))[1])
+
+    def _fake_square_compress(_p):
+        Image.new("RGB", (1024, 1024), color=(80, 80, 80)).save(str(final), format="JPEG")
+        return str(final)
+
+    monkeypatch.setattr(svc, "_compress_wide_result", _fake_square_compress)
+    monkeypatch.setattr(
+        svc.LocationModel, "update",
+        staticmethod(lambda *a, **k: pytest.fail("1:1 方图不应写入 reference_images")),
+    )
+
+    result = svc.generate_scene_wide_sync(6951, "tok")
+    assert result["status"] == "failed"
+    assert "21:9" in result["error"] and "1024x1024" in result["error"]
+    assert not staged.exists() and not final.exists()
 
 
 # ==================== schedule / inflight ====================

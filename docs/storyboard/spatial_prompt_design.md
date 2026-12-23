@@ -369,6 +369,12 @@ GLB 唯一权威（spatial_3d_preview_design.md §30）之后，绑定 `glb_url`
   `lock_ratio=True`、`lock_count=True`，**不传 `item_type`**（避免比例被强制改 16:9 及
   回写覆盖 `reference_image`）。提交身份复用顶视图 `_submit_identity`（令牌属主优先）。
   提交前先确认默认照片在本机存在（`resolve_upload_path(photo, user_id=None)`）再扣算力。
+  **显式锁定模型与像素比例校验（2026-12-23 修复）**：`task_type=SCENE_WIDE_TASK_TYPE_ID`
+  （默认 `TaskTypeId.NANO_BANANA_3_IMAGE` = 62，支持 21:9）。不传 `task_type` 会落到默认
+  GPT Image 2（不支持 21:9，驱动把未知比例回退成 1:1 方图），提交前先查模型启用且
+  `supported_ratios` 含 `'21:9'`，不符直接 `skipped` 不扣算力；生成压缩后落库前用 PIL 读真实
+  像素，宽高比与 21:9 相对偏差超过 `SCENE_WIDE_RATIO_TOLERANCE`（5%）或宽不大于高时按失败处理，
+  清理临时文件、绝不写入 `reference_images`（防止非 21:9 图片带着 `ratio="21:9"` 标签被长期复用）。
 - **落盘与压缩**：结果复制/下载到 `upload/location/wide/scene_photo_wide_<uuid>.png`，
   再用 `compress_image_to_limit` 压成高质量 `.jpg`（上限 `SCENE_WIDE_MAX_SIZE_MB=10MB`，
   质量 95 起、最低 `SCENE_WIDE_JPEG_QUALITY_MIN=75`），**保留像素、只按体积压缩**，

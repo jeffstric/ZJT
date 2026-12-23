@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import Any, Dict, Optional, Set
 
 import httpx
+from PIL import Image
 
 from config.constant import (
     AI_TOOL_STATUS_COMPLETED,
@@ -29,6 +30,7 @@ from config.constant import (
     StoryboardAutoGenerateConstants,
     StoryboardFeatureFlags,
 )
+from config.unified_config import UnifiedConfigRegistry
 from model.ai_tools import AIToolsModel
 from model.location import LocationModel
 from script_writer_core.mcp_tool import edit_image
@@ -59,6 +61,35 @@ _AUTO_WIDE_SEMAPHORE = asyncio.Semaphore(
 
 def _wide_enabled() -> bool:
     return bool(StoryboardFeatureFlags.SCENE_WIDE_REFERENCE_ENABLED)
+
+
+def _resolve_wide_task_type_id() -> int:
+    """取支持 21:9 的指定模型 task_id；模型缺失/禁用/不支持 21:9 时抛 ValueError（提交前拦截）。"""
+    task_id = int(StoryboardAutoGenerateConstants.SCENE_WIDE_TASK_TYPE_ID)
+    cfg = UnifiedConfigRegistry.get_by_id(task_id)
+    ratio = StoryboardAutoGenerateConstants.SCENE_WIDE_RATIO
+    if cfg is None or not getattr(cfg, "enabled", True):
+        raise ValueError(f"宽幅环境图指定模型 {task_id} 不存在或未启用")
+    ratios = getattr(cfg, "supported_ratios", None) or []
+    if ratio not in ratios:
+        raise ValueError(f"宽幅环境图模型 {task_id} 不支持 {ratio}")
+    return task_id
+
+
+def _assert_wide_pixel_ratio(image_path: str) -> None:
+    """按真实像素校验结果宽高比为宽幅比例；不符抛 RuntimeError 由上层放弃落库并清理文件。"""
+    try:
+        with Image.open(image_path) as im:
+            w, h = int(im.size[0]), int(im.size[1])
+    except Exception as exc:
+        raise RuntimeError(f"无法读取宽幅图尺寸: {exc}") from exc
+    ratio = StoryboardAutoGenerateConstants.SCENE_WIDE_RATIO
+    w_part, h_part = ratio.split(":")
+    expected = float(w_part) / float(h_part)
+    actual = (w / h) if w > 0 and h > 0 else 0.0
+    tolerance = float(StoryboardAutoGenerateConstants.SCENE_WIDE_RATIO_TOLERANCE)
+    if w <= h or abs(actual - expected) / expected > tolerance:
+        raise RuntimeError(f"宽幅图实际尺寸 {w}x{h} 不符合比例 {ratio}，已放弃落库")
 
 
 def find_usable_scene_wide(location: Any) -> Optional[Dict[str, Any]]:
@@ -184,6 +215,13 @@ def generate_scene_wide_sync(location_id: int, auth_token: str = "") -> Dict[str
         logger.warning("[scene-wide] location=%s 默认照片在本机不存在，跳过: %s", location_id, photo)
         return {"status": "skipped", "error": "默认照片在本机不存在"}
 
+    # 先校验指定模型支持 21:9 再提交：不支持时直接跳过，不扣算力、绝不回退给其它比例模型。
+    try:
+        wide_task_type = _resolve_wide_task_type_id()
+    except Exception as exc:
+        logger.warning("[scene-wide] location=%s 模型比例校验未通过（跳过提交）: %s", location_id, exc)
+        return {"status": "skipped", "error": str(exc)[:200]}
+
     submit_user_id, token = _submit_identity(location, auth_token)
     if not token:
         return {"status": "failed", "error": "没有可用的登录令牌"}
@@ -198,6 +236,7 @@ def generate_scene_wide_sync(location_id: int, auth_token: str = "") -> Dict[str
             aspect_ratio=StoryboardAutoGenerateConstants.SCENE_WIDE_RATIO,
             count=1,
             image_size=StoryboardAutoGenerateConstants.SCENE_WIDE_IMAGE_SIZE,
+            task_type=wide_task_type,
             lock_ratio=True,
             lock_count=True,
             # 不传 item_type：绝不能把结果回写覆盖 location.reference_image。
@@ -249,6 +288,7 @@ def generate_scene_wide_sync(location_id: int, auth_token: str = "") -> Dict[str
         owned.add(staged)
         final_path = _compress_wide_result(staged)
         owned.add(final_path)
+        _assert_wide_pixel_ratio(final_path)
         relative_url = "/upload/" + "/".join(_WIDE_SUBDIR) + "/" + os.path.basename(final_path)
         entry = scene_photo_wide_record(
             relative_url,
