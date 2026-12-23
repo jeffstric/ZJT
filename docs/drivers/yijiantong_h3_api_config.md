@@ -17,7 +17,7 @@
 |---|---|---|---|---|
 | `minimax_h3_reference_yijiantong_v1` | 151 | 37 参考生视频 | 5217 | `MinimaxH3ReferenceYijiantongV1Driver` |
 | `minimax_h3_i2v_yijiantong_v1` | 152 | 34 首尾帧 | 5218 | `MinimaxH3I2vYijiantongV1Driver` |
-| `minimax_h3_keyframe_ref_yijiantong_v1` | 153 | 37（混合 KFRef/Ref2VA） | 5219 | `MinimaxH3KeyframeRefYijiantongV1Driver` |
+| `minimax_h3_keyframe_ref_yijiantong_v1` | 153 | 37（混合 KFRef/Ref2VA；**`enabled=False` 硬禁用**） | 5219 | `MinimaxH3KeyframeRefYijiantongV1Driver` |
 | `minimax_h3_character_replace_yijiantong_v1` | 154 | 54 视频人物替换 | 5220 | `MinimaxH3CharReplaceYijiantongV1Driver` |
 
 - **实现方式与 AutoDL Pro 同构**：前三个能力用多重继承复用仙宫云子类的素材钩子
@@ -42,6 +42,10 @@
 - 绝对时限：提交成功后记录锚点，超过 `YIJIANTONG_TASK_MAX_AGE_SECONDS`（1800s）判 FAILED。
 - 提示词变体分派：`minimax_h3_keyframe_ref_yijiantong_v1` 已登记
   `h3_prompt_optimize_util._HYBRID_KEYFRAME_REF_IMPLEMENTATIONS`（点名首尾帧 → KFRef，否则 Ref2VA）。
+- **153 代码级硬禁用（2026-12-23）**：上游网关本期未实现 `keyframe_reference`（按契约返 `422 / 42202`），
+  且该驱动当前无条件下发 `capability=keyframe_reference`（含 `Ref2VA` 变体），上线即必败。
+  故将 `ImplementationConfig.enabled` 设为 `False`（不可被 DB 覆盖），前端可选列表与用户偏好均不再返回；
+  驱动与静态挂载保留，供历史行解析与后续上游交付后恢复。
 
 ## 智剧通侧配置
 
