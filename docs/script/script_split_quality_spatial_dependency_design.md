@@ -42,6 +42,8 @@
 - `screen_composition`
 - `visibility`、`framing_role`、`pose`
 
+> 2026-12-22 起：`location_path`、`continuity.unchanged_slots`/`notes`、`containers[].props_db_id`/`position_in_location`、`changed_positions` 的 `from_slot`/`to_slot`/`change_type`/`reason` 已从拆分提示词退役，不再要求模型输出；读侧与物化器保留，字段缺失按 fail-open 处理。
+
 效果模式并发子任务目前还会主动清空 `previous_tail_summary`，并把 `continuity_state` 替换为阶段一规划契约。因此，下一个 segment 无法看到上一个 segment 实际生成的机位、空间容器、角色三维位置和镜头外连续性。
 
 这会造成以下问题：

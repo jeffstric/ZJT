@@ -108,6 +108,45 @@ class ThreeCodeDiagConstants:
     SNAPSHOT_MAX_CHARS = 600_000
 
 
+class ThreeCodeGateConstants:
+    """「本次是否要求 LLM 每镜输出 three_scene_code」的同源判定常量。
+
+    背景（2026-12-22）：该判定此前散在 6 处各自回答（解析器段上下文+许可证、
+    条款/示例注入分支的 config 常量、编排层下发与合并剥离的 request_config、
+    下游补写/道具锁定/回看只看段上下文），任意两处漂移都不报错，只会表现为
+    模型没写、诊断误报缺码、写完被合并阶段删掉。判定真源收敛到
+    ``services/storyboard_spatial/three_code_gate.py``，本组定义其三态与必需资产。
+    """
+    _CONSTANT_GROUP = True
+
+    # 不要求：速度/均衡模式、导演台关闭、异步 3D 接管、社区版或许可证失效。
+    # 不注入条款与示例、不附场景参考图、不做缺码诊断、不做 3D 后处理。
+    NOT_REQUESTED = "not_requested"
+    # 要求但商业资产缺失：同样不注入，但诊断明确记「未要求」而非「要求但缺码」，
+    # 避免与模型自己漏写混淆（快照形态完全一样，事后无法区分）。
+    ASSET_MISSING = "asset_missing"
+    # 要求且资产齐备：注入条款与示例、附场景参考图、缺码时落现场快照。
+    REQUESTED = "requested"
+
+    # 拆分口径 3D 链路必需的三个商业资产（缺任一即 ASSET_MISSING）。
+    CLAUSE_ASSET = "SPLIT_THREE_SCENE_CODE_REQUIREMENTS"
+    EXAMPLE_ASSET = "inject_three_code_example"
+    DESC_STYLE_ASSET = "apply_three_code_desc_style_example"
+    REQUIRED_ASSETS = (CLAUSE_ASSET, EXAMPLE_ASSET, DESC_STYLE_ASSET)
+
+    # 代码链 error 的保底修正轮数下界（2026-12-22）：判定为 REQUESTED 时，即使
+    # enable_qc=false 把 qc_max_rounds 强制为 1（server.py / api/storyboard.py），
+    # 缺码/断链的段也至少给 1 轮带 qc_feedback 的重拆修正机会——「首次生成 +
+    # 保底 1 轮修正」= 2。该值只抬升下界、不改 qc_max_rounds 自身的上限语义：
+    # 第 2 轮仍不合规即强制采用，成本上界 = 每个违规段至多 1 次额外付费调用。
+    CORRECTION_FLOOR_ROUNDS = 2
+
+    # 标记键：_audit_segment_three_code_chain 产出的 error 带此键，编排层据此识别
+    # 「3D 代码链 error」并套用 CORRECTION_FLOOR_ROUNDS。标记随 validation_errors
+    # 一起 JSON 落库，检查点恢复分支同样能识别（与 _qc_round 等私有键同口径）。
+    CHAIN_ERROR_TAG = "_three_code_chain"
+
+
 class ThreeSceneFramingConstants:
     """取景守卫（three_framing）后退限位与拆分/空间回看提示词共用的竖屏同框常量。
 

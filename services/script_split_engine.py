@@ -26,6 +26,7 @@ from config.constant import (
     ScriptSplitQcConstants,
     SpatialPromptConstants,
 )
+from config.three_scene_constants import ThreeCodeGateConstants
 from config.three_world_binding_constants import ThreeWorldBindingConstants
 from llm.llm_client_factory import get_llm_client
 from llm.script_parser import (
@@ -103,6 +104,7 @@ from services.storyboard_spatial import (
     space_review_constant,
 )
 from services.storyboard_spatial.provider import get_spatial_provider
+from services.storyboard_spatial.three_code_gate import three_code_gate
 from services.storyboard_spatial.env_glbs import (
     collect_env_glbs_by_world,
     env_glb_from_row,
@@ -1335,7 +1337,7 @@ async def step_generate_segment(
         and isinstance(last_parsed_result, dict)
         and not is_actor_fill_done(last_errors)
         and (is_space_review_pending(last_errors) or is_space_review_done(last_errors))
-        and (segment_context or {}).get("enable_three_scene_code") is not False
+        and three_code_gate(segment_context) == ThreeCodeGateConstants.REQUESTED
     ):
         actor_candidates = detect_missing_actors(
             last_parsed_result,
@@ -1527,7 +1529,13 @@ async def step_generate_segment(
             )
             return
         _handle_segment_exhausted(task, seg, registry)
-    if enable_qc and qc_rounds >= qc_max_rounds and last_parsed_result is not None:
+    # 检查点里的代码链 error 同样享受保底修正轮：否则上一 tick 刚被
+    # _store_parsed_segment 放行重拆的段，会在这里按 qc_max_rounds=1 直接强制
+    # 采用，保底轮形同虚设。
+    checkpoint_max_rounds = _effective_qc_max_rounds(
+        qc_max_rounds, last_errors, segment_context,
+    )
+    if enable_qc and qc_rounds >= checkpoint_max_rounds and last_parsed_result is not None:
         if checkpoint_character_errors:
             _pause_for_character_contract(checkpoint_character_errors)
         if checkpoint_hard_errors:
@@ -1537,7 +1545,7 @@ async def step_generate_segment(
             "task %s 段 %d 质检修正已达到上限 %d 轮，强制采用检查点中的最后候选；issues=%s",
             task.id,
             seg.segment_index,
-            qc_max_rounds,
+            checkpoint_max_rounds,
             [error.get("code", "unknown") for error in forced_errors],
         )
         _complete_segment_result(
@@ -1801,15 +1809,13 @@ def _audit_segment_three_code_chain(
     见 llm/script_parser._shot_three_code_coverage 口径注释），error 级诊断
     走段级 QC 重试通道（下一 tick 带 qc_feedback 重拆本段）。
 
-    仅当提示词真的要求每镜产出代码时才审计（_three_code_requested：效果模式
-    + 导演台未关 + 商业 Provider 可用）；速度/均衡模式与社区版恒返回空、
-    零开销。warning 级（道具外形未提供等）不作重拆条件。上游段留有代码
+    仅当提示词真的要求每镜产出代码时才审计（three_code_gate 判为 REQUESTED：
+    效果模式 + 导演台未关 + 商业 Provider 可用 + 必需资产齐备）；速度/均衡
+    模式与社区版恒返回空、零开销。warning 级（道具外形未提供等）不作重拆条件。上游段留有代码
     （效果模式代码链播种 previous_three_scene_code）时段首镜允许增量，
     与补建链 is_first_shot = not previous_code 口径一致。
     """
-    from llm.script_parser import _three_code_requested
-
-    if not _three_code_requested(segment_context):
+    if three_code_gate(segment_context) != ThreeCodeGateConstants.REQUESTED:
         return []
     shots = list(_iter_parsed_shots(parsed or {}))
     if not shots:
@@ -1838,7 +1844,41 @@ def _audit_segment_three_code_chain(
         first_shot_starts_sequence=not seed,
         segment_starts=starts,
     )
-    return [item for item in diagnostics if item.get("severity") == "error"]
+    # 打标记：编排层据此识别「3D 代码链 error」并套用保底修正轮（见
+    # _effective_qc_max_rounds）。标记随 validation_errors 一起持久化，检查点
+    # 恢复分支同样能识别。
+    return [
+        dict(item, **{ThreeCodeGateConstants.CHAIN_ERROR_TAG: True})
+        for item in diagnostics
+        if item.get("severity") == "error"
+    ]
+
+
+def _effective_qc_max_rounds(
+    qc_max_rounds: int,
+    errors: List[Dict[str, Any]],
+    segment_context: Optional[Dict[str, Any]],
+) -> int:
+    """按 3D 代码链 error 抬升本段可用的质检轮数上界（2026-12-22）。
+
+    判定为 REQUESTED 且错误里含代码链审计 error 时，返回
+    max(qc_max_rounds, CORRECTION_FLOOR_ROUNDS)：enable_qc=false 会把
+    qc_max_rounds 强制为 1，缺码/断链的段首次校验失败即被强制采用发布、零修正
+    轮（2026-11-24 故事板 18 分镜 6/7/8 即走此路径）。保底 1 轮修正后仍不合规
+    即强制采用，任务不会挂死。
+
+    非代码链 error、判定非 REQUESTED（导演台关闭 / 商业资产缺失 / 许可证失效 /
+    异步 3D 接管）时原样返回，零行为变化。
+    """
+    tag = ThreeCodeGateConstants.CHAIN_ERROR_TAG
+    if not any(
+        isinstance(error, dict) and error.get(tag)
+        for error in (errors or [])
+    ):
+        return qc_max_rounds
+    if three_code_gate(segment_context) != ThreeCodeGateConstants.REQUESTED:
+        return qc_max_rounds
+    return max(int(qc_max_rounds), ThreeCodeGateConstants.CORRECTION_FLOOR_ROUNDS)
 
 
 async def _store_parsed_segment(
@@ -2003,13 +2043,16 @@ async def _store_parsed_segment(
                        _call_failure_count=call_failure_count) for error in errors]
         logger.warning("task %s 段 %d 第 %d 次校验失败: %s",
                        task.id, seg.segment_index, generation_attempt, errors)
-        if current_qc_round >= qc_max_rounds:
+        effective_max_rounds = _effective_qc_max_rounds(
+            qc_max_rounds, errors, segment_context,
+        )
+        if current_qc_round >= effective_max_rounds:
             forced_errors = _mark_forced_accept_errors(errors)
             logger.warning(
                 "task %s 段 %d 质检修正已达到上限 %d 轮，强制采用当前最后候选；issues=%s",
                 task.id,
                 seg.segment_index,
-                qc_max_rounds,
+                effective_max_rounds,
                 [error.get("code", "unknown") for error in forced_errors],
             )
             _complete_segment_result(
@@ -2024,6 +2067,15 @@ async def _store_parsed_segment(
                 validation_errors=forced_errors,
             )
             return
+        if effective_max_rounds > qc_max_rounds:
+            logger.warning(
+                "task %s 段 %d 命中 3D 代码链 error，保底修正轮生效（%d → %d），"
+                "下一 tick 带 qc_feedback 重拆本段",
+                task.id,
+                seg.segment_index,
+                qc_max_rounds,
+                effective_max_rounds,
+            )
         ScriptSplitSegmentModel.save_failure(
             task.id,
             seg.segment_index,
@@ -2833,7 +2885,7 @@ async def step_merge(task: ScriptSplitTask) -> None:
 
     # 「生成 3D 导演台」关闭：确定性剥离 three.js 空间代码（LLM 偶发产出兜底），
     # 保证故事板 / 视频工作流两侧均不出现 3D 导演台数据。
-    if not _director_stage_enabled(cfg):
+    if not _director_stage_frozen(task, cfg):
         stripped = _strip_three_scene_code(merged)
         if stripped:
             logger.info(
@@ -3087,7 +3139,9 @@ async def _run_publish_guard_repairs(
     # 首次引用镜补回；找不到 build 的道具保持现状（占位球 + 既有隐式创建
     # 诊断）。数据源核实结论见函数 docstring（真机任务 69：完整注入可行）。
     reinstated = 0
-    if _director_stage_enabled(cfg):
+    # 判定同源（develop_f1399）：导演台开关以拆分时固化到 segment_plan_json 的值为准，
+    # 老任务没有该键时 _director_stage_frozen 内部回退 _director_stage_enabled(cfg)。
+    if _director_stage_frozen(task, cfg):
         # _spatial_enabled() 关闭时该函数裸 return None，按 0 计
         reinstated = int(await asyncio.to_thread(
             _reinstate_prop_builds_from_checkpoints, task.id, final_result,
@@ -3438,7 +3492,7 @@ async def step_publish(task: ScriptSplitTask) -> None:
     # 「非空则复用」分支剥离丢弃。分解含同步 DB 读写，落在 to_thread
     # 线程中，不阻塞事件循环。「生成 3D 导演台」关闭时无 three_scene_code
     # 产物，天然不分解。
-    if _director_stage_enabled(cfg):
+    if _director_stage_frozen(task, cfg):
         await asyncio.to_thread(decompose_parsed_three_codes, final_result)
 
     # 发布终检（守卫修复 + 诊断附加）：两种任务来源共用，顺序与说明见
@@ -3790,6 +3844,43 @@ def _director_stage_enabled(cfg: Dict[str, Any]) -> bool:
     return bool(value)
 
 
+def _director_stage_frozen(task: ScriptSplitTask, cfg: Dict[str, Any]) -> bool:
+    """读取拆分开始时固化的「生成 3D 导演台」开关（无固化值时回退实时判定）。
+
+    合并/发布阶段只读固化值，不再重判 cfg：cfg 若在拆分过程中被改（用户中途
+    关导演台、任务恢复走了未归一化的路径），旧实现会把模型按「要」写出的代码
+    整段 pop 掉（或反过来保留空字段），且诊断日志与落库结果对不上账。
+    老任务没有该键时回退 _director_stage_enabled(cfg)。
+    """
+    plan = task.get_segment_plan() or {}
+    frozen = plan.get(ScriptSplitConstants.PLAN_KEY_DIRECTOR_STAGE) if isinstance(plan, dict) else None
+    if isinstance(frozen, bool):
+        return frozen
+    return _director_stage_enabled(cfg)
+
+
+def _freeze_director_stage(task: ScriptSplitTask, cfg: Dict[str, Any]) -> bool:
+    """拆分开始时固化一次开关并写进 plan；已有固化值时直接复用（幂等）。
+
+    持久化失败只告警：退化成实时判定等于旧行为，不能因此让拆分失败。
+    """
+    plan = task.get_segment_plan()
+    if not isinstance(plan, dict) or not plan:
+        return _director_stage_enabled(cfg)
+    frozen = plan.get(ScriptSplitConstants.PLAN_KEY_DIRECTOR_STAGE)
+    if isinstance(frozen, bool):
+        return frozen
+    frozen = _director_stage_enabled(cfg)
+    plan[ScriptSplitConstants.PLAN_KEY_DIRECTOR_STAGE] = frozen
+    try:
+        ScriptSplitTaskModel.save_field(task.id, segment_plan_json=plan)
+    except Exception:
+        logger.warning(
+            "task %s 固化 3D 导演台开关失败，回退实时判定", task.id, exc_info=True,
+        )
+    return frozen
+
+
 def _iter_parsed_shots(parsed: Dict[str, Any]):
     for group in (parsed.get("shot_groups") or []):
         if not isinstance(group, dict):
@@ -3800,15 +3891,17 @@ def _iter_parsed_shots(parsed: Dict[str, Any]):
 
 
 def _lock_prop_builds(parsed: Dict[str, Any], segment_context: Dict[str, Any]) -> int:
-    """把本段道具调用改写成已锁定的 id。导演台关闭时不改代码。
-    没有上游道具时也会跑：本段第一次出现、又没写 id 的道具会补上 p3d_N。
+    """把本段道具调用改写成已锁定的 id。判定同源（three_code_gate 三态）：
+    非 REQUESTED（导演台关闭/非效果模式/许可证失效/资产缺失/异步 3D 接管）
+    一律不改代码。没有上游道具时也会跑：本段第一次出现、又没写 id 的道具
+    会补上 p3d_N。
     """
     if not _spatial_enabled():
         return 0
 
     if not isinstance(segment_context, dict):
         return 0
-    if segment_context.get("enable_three_scene_code") is False:
+    if three_code_gate(segment_context) != ThreeCodeGateConstants.REQUESTED:
         return 0
     registry = PropBuildRegistry.from_context_list(segment_context.get("locked_prop_builds"))
     changed = 0
@@ -4877,6 +4970,8 @@ def _build_segment_context(
 ) -> Dict[str, Any]:
     """构建传给 parse_script_to_shots 的 segment_context。"""
     cfg = task.get_request_config() or {}
+    # 「生成 3D 导演台」开关在本函数内只判一次并固化到 plan，后续阶段读固化值。
+    director_stage = _freeze_director_stage(task, cfg)
     # 上一段尾部镜头摘要
     tail = []
     previous_three_code = ""
@@ -4890,7 +4985,7 @@ def _build_segment_context(
         tail = shots[-ScriptSplitConstants.HISTORY_TAIL_SHOTS:] if shots else []
         # 上一镜 three.js 空间代码：本段首镜基于它增量调整（效果模式代码链）。
         # 「生成 3D 导演台」关闭时不注入，避免链上残留代码诱导 LLM 继续产出。
-        if shots and _director_stage_enabled(cfg):
+        if shots and director_stage:
             previous_three_code = str(shots[-1].get("three_scene_code") or "").strip()
             # 上一段尾镜的 location 段键（_shot_location_key 同口径）：段级
             # 代码链审计据此判定本段首镜是「与上一镜同场景连续」（继承链，
@@ -4899,7 +4994,7 @@ def _build_segment_context(
             previous_location_key = str(_shot_location_key(shots[-1]) or "")
 
     locked_props = None
-    if prev_segs and _director_stage_enabled(cfg):
+    if prev_segs and director_stage:
         locked_props = PropBuildRegistry()
         for prev in prev_segs:
             prev_parsed = prev.get_parsed_result() or {}
@@ -4948,7 +5043,7 @@ def _build_segment_context(
         # llm/script_parser._build_incremental_spatial_prompt 与
         # three_framing.portrait_coframe_hint）；守卫只读上面的宽高比。
         context["workflow_ratio"] = workflow_ratio
-    if not _director_stage_enabled(cfg):
+    if not director_stage:
         # 「生成 3D 导演台」关闭：段上下文显式置 False，效果模式据此跳过
         # three.js 空间代码的 prompt 要求与物化校验（见 llm/script_parser.py
         # 与企业版 spatial_materializer）；spatial_layout 一致性约束不受影响。

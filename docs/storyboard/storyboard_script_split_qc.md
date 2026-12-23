@@ -49,6 +49,7 @@ P0 以规则预检为主；LLM 语义质检可后续打开 `use_llm=True`。
 - `enable_qc=true`：两套检查都执行且不短路，错误合并后一次性反馈给下一轮 LLM。
 - `qc_max_rounds` 只限制已经获得可解析结果后的质检修正轮数，不吞掉网络调用重试预算。
 - 两条任务创建入口（`server.py`、`api/storyboard.py`）在 `enable_qc=false` 时都会把 `qc_max_rounds` 强制置为 1，与请求里填写的值无关。效果模式的段仍会执行企业版策略的确定性校验（`validate_segment_result`，含 `three_code_missing`、`spatial_*` 等），其 error 在 `qc_max_rounds=1` 下**首次失败即达到上限并强制采用**，没有修正轮；修正轮数只在 `enable_qc=true` 时生效。（2026-11-24 故事板 18 分镜 6/7/8：这条路径放行了 3 条 `three_code_missing`，见下文「three_scene_code 缺失诊断」。）
+- **例外·3D 代码链 error 保底 1 轮修正（2026-12-22）**：判定为 `requested`（见下文「判定同源」）且本轮错误含 3D 代码链审计 error（`_audit_segment_three_code_chain` 产出，带 `ThreeCodeGateConstants.CHAIN_ERROR_TAG` 标记，含 `three_code_missing` / `three_code_camera_missing` / `three_code_scene_build_missing` / `three_code_sequence_start_empty`）时，本段轮数上界抬到 `ThreeCodeGateConstants.CORRECTION_FLOOR_ROUNDS`（2）——`enable_qc=false` 下也保底给 **1 轮**带 `qc_feedback` 的重拆修正，第 2 轮仍不合规才强制采用，任务不会挂死。成本上界 = 每个违规段至多 1 次额外付费调用；用户显式配置的更高轮数不被压低。非代码链 error、判定非 `requested`（导演台关闭 / 商业资产缺失 / 许可证失效 / 异步 3D 接管）时零行为变化。实现见 `services/script_split_engine.py` 的 `_effective_qc_max_rounds`，落库路径与检查点恢复分支同口径（标记随 `validation_errors` 持久化）。回归断言见 `tests/services/test_script_split_three_code_chain_gate.py`。
 
 ### 质检重试日志
 
@@ -65,13 +66,14 @@ P0 以规则预检为主；LLM 语义质检可后续打开 `use_llm=True`。
 
 ### three_scene_code 缺失诊断
 
-效果模式拆分要求 LLM 每镜输出 `three_scene_code`——它承载的是人物站位/走位、手持道具和 `setCamera`；场景布景在场景的权威 3D 布景世界里，不由拆分生成。2026-11-24 故事板 18 分镜 6/7/8：某段 LLM 整段未输出该字段，段校验报 `three_code_missing` 后仍被强制采用发布，而提示词正文、原始响应、推理过程都没有落盘，事后无法判定漏写诱因。事后用库内数据重建当时的提示词，实测到三个提示词侧因素——「必须严格按照」的 JSON 输出示例不含该字段、权威世界小节与上一镜代码各被重复注入两遍、段首镜要不要 `startScene` 的规则互相矛盾——已于同日修复（见 [3D 空间预览设计](spatial_3d_preview_design.md) §2.2）。为此在 `llm/script_parser.py` 加了两层日志，触发条件与 3D 条款注入同源（`_three_code_requested`：效果模式且「生成 3D 导演台」开启；其余调用不产生任何日志）：
+效果模式拆分要求 LLM 每镜输出 `three_scene_code`——它承载的是人物站位/走位、手持道具和 `setCamera`；场景布景在场景的权威 3D 布景世界里，不由拆分生成。2026-11-24 故事板 18 分镜 6/7/8：某段 LLM 整段未输出该字段，段校验报 `three_code_missing` 后仍被强制采用发布，而提示词正文、原始响应、推理过程都没有落盘，事后无法判定漏写诱因。事后用库内数据重建当时的提示词，实测到三个提示词侧因素——「必须严格按照」的 JSON 输出示例不含该字段、权威世界小节与上一镜代码各被重复注入两遍、段首镜要不要 `startScene` 的规则互相矛盾——已于同日修复（见 [3D 空间预览设计](spatial_3d_preview_design.md) §2.2）。为此在 `llm/script_parser.py` 加了两层日志，触发条件与 3D 条款注入同源（`services/storyboard_spatial/three_code_gate.py` 的 `three_code_gate` 三态判定，2026-12-22 起为唯一真源；仅 `requested` 产生摘要与快照）：
 
 1. **形态摘要**（每次调用一条 INFO，前缀 `[split-three-diag]`，值为 JSON）：
    - `prompt`：system / user 提示词长度、3D 条款块长度、条款起点到 user prompt 结尾的距离、system prompt 与 JSON 输出示例是否提及 `three_scene_code`、是否带上一镜代码及其长度、注入的权威世界清单、是否有上游 handoff、尾部摘要镜数、场景参考图张数；
    - `response`：响应长度、推理内容长度、结束原因；
    - `shots` / `missing_shots`：逐镜代码字符数，以及缺代码的镜。
-2. **缺代码现场快照**（仅当本段有镜缺代码时写）：一条 WARNING 指出缺代码的镜，并在 `logs/script_parser/three_code_missing/`（`ThreeCodeDiagConstants.SNAPSHOT_SUBDIR`，`config/three_scene_constants.py`）写入前缀为 `task{任务}_{段}_{时间戳}_` 的 `meta.json`、`system_prompt.txt`、`user_prompt.txt`（纯文字，不含 base64 图）、`response.txt`、`reasoning.txt`（有推理内容才生成）。
+   - `three_code_gate`：判定三态（`requested` / `asset_missing` / `not_requested`，见下文「判定同源」）。
+2. **缺代码现场快照**（仅当判定为 `requested` 且本段有镜缺代码时写）：一条 WARNING 指出缺代码的镜，并在 `logs/script_parser/three_code_missing/`（`ThreeCodeDiagConstants.SNAPSHOT_SUBDIR`，`config/three_scene_constants.py`）写入前缀为 `task{任务}_{段}_{时间戳}_` 的 `meta.json`、`system_prompt.txt`、`user_prompt.txt`（纯文字，不含 base64 图）、`response.txt`、`reasoning.txt`（有推理内容才生成）。
 
 快照**不受** `DIAGNOSTIC_LOGGING_ENABLED` 门控——只在出错时写，量小；单文件超过 `SNAPSHOT_MAX_CHARS` 时截断并标注原长。日志与快照都不写入 `auth_token`；落盘在线程中执行，失败只记 WARNING，不影响解析结果。
 
@@ -88,6 +90,18 @@ P0 以规则预检为主；LLM 语义质检可后续打开 `use_llm=True`。
 - JSON 输出示例恢复 `_inject_three_code_example` 注入。
 
 回归断言见 `tests/services/test_split_prompts_three_code_clause.py`；自此诊断摘要的 `json_example_mentions_three_code` 应为 true。
+
+**判定同源（2026-12-22）**：同一问题「本次是否要求 LLM 每镜输出 `three_scene_code`」此前散在 6 处各自回答——解析器 `_three_code_requested`（段上下文 + 许可证）、条款/示例注入分支（`SpatialPromptConstants` 常量）、编排层下发与合并剥离（`request_config`）、下游角色补写/道具 id 锁定/空间回看（只看段上下文）。任意两处漂移都不报错，只会表现为模型没写、诊断误报缺码、写完被合并阶段删掉。现收敛到 `services/storyboard_spatial/three_code_gate.py` 的 `three_code_gate()`（三态，常量见 `config/three_scene_constants.py` 的 `ThreeCodeGateConstants`）：
+
+- `not_requested`：不要求（速度/均衡模式、导演台关闭、异步 3D 接管、社区版或许可证失效）——不注入条款与示例、不附场景参考图、不做缺码诊断、不做 3D 后处理；
+- `asset_missing`：要求但必需商业资产缺失（`SPLIT_THREE_SCENE_CODE_REQUIREMENTS` / `inject_three_code_example` / `apply_three_code_desc_style_example`）——同样不注入，但只记一条 WARNING 明确「未要求」，**不落缺码快照**（此前与「模型自己漏写」在快照里完全一样，事后无法区分）；
+- `requested`：要求且资产齐备——注入条款与示例、附场景参考图、缺码时落现场快照。
+
+配套修复：
+
+- 商业资产读取统一走 `three_code_gate.provider_asset`（取不到返回 `None`，解析器 `_spatial_prompt_asset` 归一成空串）；所有 `资产(...)` 调用点改用 `_call_spatial_asset`，资产缺失不再触发 `TypeError: 'str' object is not callable` 导致段解析 500；
+- 「生成 3D 导演台」开关在 `_build_segment_context` 判定一次并固化到 `segment_plan_json.director_stage_enabled`（键常量 `ScriptSplitConstants.PLAN_KEY_DIRECTOR_STAGE`），合并阶段剥离与发布阶段分解/道具回收只读固化值，不再重判 `request_config`；老任务无该键时回退实时判定；
+- 诊断摘要新增 `three_code_gate` 字段；回归断言见 `tests/services/test_three_code_gate.py`。
 
 ## 角色提示词硬门禁
 
@@ -138,4 +152,4 @@ P0 以规则预检为主；LLM 语义质检可后续打开 `use_llm=True`。
 
 强制接纳只适用于“已经获得合法候选，但普通业务质检仍未通过”。角色提示词硬门禁、模型超时、调用异常、认证失败、用户取消或没有合法 JSON 候选时，仍按各自的重试和暂停规则处理。
 
-`three_code_missing` 属于会被强制采用的普通校验 error：该镜落库后没有 `three_scene_code`，3D 预览退回旧版 `spatial_layout` 示意图（不叠加场景世界），生图也拿不到 3D 截图参考与构图指令。发生时解析层先做一次定向补写、仍缺则落现场快照，发布后再由兜底自动补建，见「three_scene_code 缺失诊断」；前端会在分镜卡与 3D 预览弹窗里把这类分镜明确标成「缺 3D 代码」，见 [3D 空间预览设计](spatial_3d_preview_design.md) §19。
+`three_code_missing` 属于会被强制采用的普通校验 error（判定为 `requested` 时先享 1 轮保底修正，见「开关语义」的例外条目；修正后仍缺才强制采用）：该镜落库后没有 `three_scene_code`，3D 预览退回旧版 `spatial_layout` 示意图（不叠加场景世界），生图也拿不到 3D 截图参考与构图指令。发生时解析层先做一次定向补写、仍缺则落现场快照，发布后再由兜底自动补建，见「three_scene_code 缺失诊断」；前端会在分镜卡与 3D 预览弹窗里把这类分镜明确标成「缺 3D 代码」，见 [3D 空间预览设计](spatial_3d_preview_design.md) §19。

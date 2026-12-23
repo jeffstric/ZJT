@@ -53,11 +53,14 @@
 
 ### P1 拆分侧（llm/script_parser.py + 企业包 split_prompts.py）
 - JSON 示例改造（企业包 `apply_spatial_prompt_example`，锚点 surgery）：每镜补
-  `spatial_prompt`；`spatial_layout` 精简为 schema_version / space_unit_refs /
-  `camera_anchor.screen_axis_mapping`（保留）/ location_path / containers[].slots
+  `spatial_prompt`；`spatial_layout` 精简为 space_unit_refs /
+  `camera_anchor.screen_axis_mapping`（保留）/ containers[].slots
   的 art 字段；删除 `camera_pose`、camera_anchor 自由文本与
   `relative_to_character`（orbit）、slots 位置类字段、`loose_positions`、
   `continuity.unchanged_slots/notes` 示例。
+  （2026-12-22 起 `schema_version`、`location_path` 与 `containers[].props_db_id`/
+  `position_in_location` 也已从主仓示例与本精简示例退役，见
+  `docs/script/script_parser_incremental_split_design.md` §30。）
 - `THREE_SCENE_CODE_REQUIREMENTS` 退出拆分 prompt（保留为 3D 生成 prompt 的
   单一真源）：标题改「3D 生成任务产物约定」；第 10 条环位（orbit）改写为
   「环位由 facing + setCamera 决定」；第 5/12 条的机位语义来源改为 spatial_prompt。

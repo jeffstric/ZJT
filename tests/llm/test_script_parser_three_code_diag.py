@@ -155,6 +155,14 @@ def _read_snapshot(suffix):
 
 
 def test_three_code_requested_is_the_single_source_for_injection():
+    # 三态判定同源（three_code_gate）：资产齐备 → requested
+    from config.three_scene_constants import ThreeCodeGateConstants
+    from services.storyboard_spatial.three_code_gate import three_code_gate
+
+    assert three_code_gate({"quality_mode": True}) == ThreeCodeGateConstants.REQUESTED
+    assert three_code_gate(
+        {"quality_mode": True, "enable_three_scene_code": False}
+    ) == ThreeCodeGateConstants.NOT_REQUESTED
     assert script_parser._three_code_requested({"quality_mode": True}) is True
     assert script_parser._three_code_requested({"quality_mode": True, "enable_three_scene_code": True}) is True
     assert script_parser._three_code_requested({"quality_mode": True, "enable_three_scene_code": False}) is False
@@ -193,6 +201,8 @@ def test_missing_code_writes_snapshot_and_warns(monkeypatch, tmp_path, caplog):
     assert meta["prompt"]["scene_image_count"] == 0
     assert meta["response"]["reasoning_chars"] == len(REASONING)
     assert meta["response"]["finish_reason"] == "stop"
+    # 判定三态落进摘要：只有 requested 才会落缺码快照
+    assert meta["three_code_gate"] == "requested"
 
     names = sorted(path.name for path in SNAPSHOT_DIR.iterdir())
     assert len(names) == 5
@@ -236,6 +246,36 @@ def test_non_3d_calls_stay_silent(monkeypatch, tmp_path, caplog):
 
     assert _diag_records(caplog) == []
     assert not SNAPSHOT_DIR.exists()
+
+
+def test_asset_missing_is_not_reported_as_missing_code(monkeypatch, tmp_path, caplog):
+    """商业资产缺失＝本次没要求该字段：不落缺码快照，只记一条明确告警。
+
+    2026-12-22 前「资产取不到」与「模型自己漏写」在快照里完全一样（两个
+    mentions 字段都是 false），事后无法区分。
+    """
+    from config.three_scene_constants import ThreeCodeGateConstants
+    from services.storyboard_spatial import provider as spatial_provider_module
+
+    class _PartialProvider:
+        available = True
+
+        def __getattr__(self, name):
+            if name == ThreeCodeGateConstants.CLAUSE_ASSET:
+                raise AttributeError(name)
+            from services.storyboard_spatial.commercial_provider import (
+                EnterpriseStoryboardSpatialProvider,
+            )
+
+            return getattr(EnterpriseStoryboardSpatialProvider(), name)
+
+    monkeypatch.setattr(spatial_provider_module, "_provider", _PartialProvider())
+    with caplog.at_level(logging.INFO, logger="llm.script_parser"):
+        _run(monkeypatch, tmp_path, [_shot("s001", None)])
+
+    assert not SNAPSHOT_DIR.exists()
+    warnings = [r for r in _diag_records(caplog) if "商业资产缺失" in r.getMessage()]
+    assert len(warnings) == 1 and warnings[0].levelno == logging.WARNING
 
 
 def test_empty_segment_is_not_treated_as_missing(monkeypatch, tmp_path, caplog):
@@ -445,7 +485,12 @@ def test_retry_garbage_response_is_fail_open(monkeypatch, tmp_path, caplog):
 
 
 def test_retry_skipped_when_async_3d_pipeline_enabled(monkeypatch, tmp_path):
-    """异步 3D 管线开启时代码由 spatial_3d_task 全量负责，解析处不重复重试。"""
+    """异步 3D 管线开启时代码由 spatial_3d_task 全量负责，解析处不重复重试。
+
+    合并 develop_f1399 判定同源后：异步接管时 three_code_gate 返回 NOT_REQUESTED，
+    缺码诊断整条不执行（此前「只换条款不参与判定」会每次误报缺码并落快照），
+    所以本镜既不重试也不落快照。
+    """
     from config.constant import SpatialPromptConstants
 
     monkeypatch.setattr(SpatialPromptConstants, "SPATIAL_PROMPT_ENABLED", True)
@@ -457,4 +502,4 @@ def test_retry_skipped_when_async_3d_pipeline_enabled(monkeypatch, tmp_path):
 
     assert len(calls) == 1  # 只有拆分调用，无定向重试
     assert "three_scene_code" not in _flat_shots(parsed)[0]
-    assert SNAPSHOT_DIR.exists()
+    assert not SNAPSHOT_DIR.exists()  # 判定为 NOT_REQUESTED，不诊断缺码

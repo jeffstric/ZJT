@@ -749,6 +749,23 @@ def _prepare_segment_generation_test(monkeypatch, task, segment):
         )
 
 
+def _enable_quality_segment_context(monkeypatch):
+    """给段上下文补 quality_mode：3D 回看/角色补写链路只在效果模式发生。
+
+    2026-12-22 判定同源（three_code_gate 三态）后，回看排期、角色补写、
+    道具锁定都要求 REQUESTED；这些用例用 speed 策略夹具，需显式声明效果
+    模式，否则按「未要求 3D 代码」整链跳过。
+    """
+    original = script_split_engine._build_segment_context
+
+    def _build(*args, **kwargs):
+        context = original(*args, **kwargs)
+        context["quality_mode"] = True
+        return context
+
+    monkeypatch.setattr(script_split_engine, "_build_segment_context", _build)
+
+
 def test_segment_generation_materializes_before_all_validators_and_qc(monkeypatch):
     events = []
     raw = {
@@ -922,6 +939,7 @@ def test_space_review_waits_for_the_next_tick(monkeypatch):
         lambda *args, **kwargs: successes.append((args, kwargs)),
     )
 
+    _enable_quality_segment_context(monkeypatch)
     asyncio.run(script_split_engine.step_generate_segment(task))
 
     assert len(parse_calls) == 1
@@ -1031,6 +1049,7 @@ def _prepare_actor_fill_test(monkeypatch, task, segment, fill_llm, review_llm):
         fake_checkpoint,
     )
     monkeypatch.setattr(script_parser, "parse_script_to_shots", _forbid_parse)
+    _enable_quality_segment_context(monkeypatch)
     return fill_calls, review_calls, checkpoints
 
 
@@ -2665,6 +2684,39 @@ class TestDirectorStageSwitch:
         assert script_split_engine._director_stage_enabled({"enable_director_stage": "true"}) is True
         assert script_split_engine._director_stage_enabled({"enable_director_stage": "0"}) is False
 
+    def test_director_stage_is_frozen_at_split_time(self, monkeypatch):
+        """拆分开始时固化开关：合并/发布阶段只读 plan，cfg 中途变更不再影响剥离。"""
+        saved = {}
+        monkeypatch.setattr(
+            script_split_engine.ScriptSplitTaskModel,
+            "save_field",
+            lambda task_id, **fields: saved.update(fields),
+        )
+        monkeypatch.setattr(
+            script_split_engine.ScriptSplitSegmentModel,
+            "get_completed",
+            lambda task_id: [],
+        )
+        task = _planning_task(request_config={"enable_director_stage": True})
+        task.segment_plan_json = {"schema_version": 1}
+        seg = SimpleNamespace(
+            segment_id="seg_0001", segment_index=0,
+            get_block_ids=lambda: ["block_0001"],
+        )
+        registry = SimpleNamespace(to_context=lambda: {}, id_reservations=lambda: {})
+        script_split_engine._build_segment_context(task, seg, registry)
+
+        assert saved["segment_plan_json"]["director_stage_enabled"] is True
+        # cfg 中途被关：固化值仍是「开」，不会把模型写出的代码整段 pop 掉
+        assert script_split_engine._director_stage_frozen(
+            task, {"enable_director_stage": False},
+        ) is True
+        # 老任务没有固化值：回退实时判定
+        legacy = _planning_task(request_config={"enable_director_stage": False})
+        assert script_split_engine._director_stage_frozen(
+            legacy, {"enable_director_stage": False},
+        ) is False
+
     def test_strip_three_scene_code_removes_code_and_seq_start(self):
         parsed = {
             "shot_groups": [{
@@ -2787,7 +2839,7 @@ class TestDirectorStageSwitch:
                 "makeProp('糖果', 2, 2, {y: 0.4, build: function (group) { group.add(2); }});\n"
             ),
         }]}]}
-        changed = script_split_engine._lock_prop_builds(parsed, {})
+        changed = script_split_engine._lock_prop_builds(parsed, {"quality_mode": True})
         code = parsed["shot_groups"][0]["shots"][0]["three_scene_code"]
         assert changed == 1
         assert "id: 'p3d_1'" in code
@@ -2805,7 +2857,7 @@ class TestDirectorStageSwitch:
                 "build: function (group) { group.add(9); }});\n"
             )},
         ]}]}
-        script_split_engine._lock_prop_builds(parsed, {})
+        script_split_engine._lock_prop_builds(parsed, {"quality_mode": True})
         second = parsed["shot_groups"][0]["shots"][1]["three_scene_code"]
         assert "moveProp('prop_002', 3, 4, {y: 0.5})" in second
         assert "group.add(9)" not in second
@@ -3267,6 +3319,8 @@ def test_space_review_done_resume_after_pause_skips_parse_and_review(monkeypatch
         script_split_engine, "_reconcile_desc_sides_logged", fake_reconcile,
     )
     monkeypatch.setattr(script_split_engine, "_store_parsed_segment", fake_store)
+
+    _enable_quality_segment_context(monkeypatch)
 
     # tick 1：首稿 parse → space_review_pending 检查点
     asyncio.run(script_split_engine.step_generate_segment(task))

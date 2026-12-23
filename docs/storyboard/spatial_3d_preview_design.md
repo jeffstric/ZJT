@@ -117,6 +117,11 @@ three_scene_code 是故事板「3D」预览与视频工作流「导演台」节�
   （`audit_three_scene_codes=False`）跳过代码链校验（否则缺码判 error 触发
   质检重拆）→ 合并阶段 `_strip_three_scene_code` 确定性兜底剥离 LLM 偶发
   产出。spatial_layout 空间一致性约束不受影响，效果模式照常工作。
+  2026-12-22 起判定同源：是否要求该字段只由 `services/storyboard_spatial/three_code_gate.py`
+  的 `three_code_gate()` 三态决定（条款/示例注入、场景参考图、缺码诊断、代码链审计、
+  角色补写、道具 id 锁定、空间回看共用），且开关在 `_build_segment_context` 判定一次后
+  固化到 `segment_plan_json.director_stage_enabled`，合并/发布阶段不再重判 `request_config`
+  （见 [拆分质检](storyboard_script_split_qc.md)「判定同源」）。
 - **故事板侧展示门控**：生成接口把 `directorStageGenerated` 写入故事板
   `config_json`；前端分镜卡「3D」按钮渲染条件为
   `state.directorStageGenerated !== false && hasSpatialLayout(scene)`
@@ -143,8 +148,10 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
 `_spatial_diagnostics`，`validate_materialized_segment` 收集后触发质检重拆。
 
 是否真的重拆取决于拆分任务的质检配置：`enable_qc=false`（默认）时
-`qc_max_rounds` 被强制为 1，error **首次失败即被强制采用、不重拆**
+`qc_max_rounds` 被强制为 1，普通 error **首次失败即被强制采用、不重拆**
 （2026-11-24 故事板 18 分镜 6/7/8 的 3 条 `three_code_missing` 即走此路径）。
+**2026-12-22 起**：本节这组代码链 error 在判定为 `requested` 时保底给 1 轮带
+`qc_feedback` 的重拆修正（轮数上界抬到 2），修正后仍不合规才强制采用。
 此类 error 落库后，对应分镜在 3D 预览里退回旧版 `spatial_layout` 示意图且不叠加
 场景世界。诊断日志与放行规则见
 [剧本拆分质检](storyboard_script_split_qc.md)的「开关语义」「质检耗尽」
@@ -278,7 +285,8 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
 - LLM 偶发引用未创建实体（如 moveProp 引用没有 makeProp 过的道具），重放
   按契约报错收集（预览诊断/导演台 console.warn），不中断后续镜头。
 - 效果模式开了 3D 拆分的故事板里，个别分镜可能因拆分漏写而没有
-  `three_scene_code`（校验报 `three_code_missing` 后仍被强制采用发布，见
+  `three_scene_code`（校验报 `three_code_missing`、用尽 1 轮保底修正后仍缺，
+  最终被强制采用发布，见
   [剧本拆分质检](storyboard_script_split_qc.md)「质检耗尽」）。这类镜仍走存量
   JSON 渲染路径、生图不带 3D 参考；界面上的明确标识见 §19。
 
@@ -985,7 +993,7 @@ build_directive_for_scene）输出档位。
    - 头部角标计数含这一条（`_syncBadge`：原先 `show()` 与
      `_refreshDiagnostics()` 两处重复的角标逻辑合并于此）。
 
-**范围**：只做标识。不改变放行规则（缺代码的段仍被强制采用）、预览渲染（仍走
+**范围**：只做标识。不改变放行规则（缺代码的段在保底修正轮用尽后仍被强制采用）、预览渲染（仍走
 存量 JSON 路径）与生图行为（仍不带 3D 参考）。
 
 > 2026-12-01 起新增**补建**通道：补全分镜图前的 3D 覆盖检测会对缺代码的目标镜
@@ -1069,6 +1077,38 @@ build_directive_for_scene）输出档位。
 ### 22.3 测试
 
 > 已迁入企业包文档 `docs/storyboard/spatial_3d_preview_repair.md` 的「L. orbit 环位确定性求解（2026-11-29）」。
+
+### 22.4 拆分提示词侧退役（2026-12-22，develop_f1396c）
+
+§22.1 的字段契约与拆分提示词互相矛盾：商业 3D 条款第 10 条称「系统不再读取任何环位角
+结构化字段」，而 `llm/script_parser.py` 用户提示词第 6 节仍要求 `relative_to_character`
+存在时必须写数值 `orbit_degrees`，代码侧 `apply_orbit_sequence()` 也仍在读并重写
+`setCamera` 的 eye——模型既要写 `orbit_degrees` 又要写 `setCamera`，两者不一致时后者
+被覆盖。本次把这一组字段连同其它零消费字段从拆分提示词（SKILL 正文 + 用户提示词模板
++ JSON 示例）中一并退役：
+
+| 字段 | 退役依据 | 读侧现状 |
+|---|---|---|
+| `camera_anchor.relative_to_character`（含 `orbit_degrees` / `distance_m` / `eye_height_m`） | 与 `setCamera` 争同一机位语义；环位由 3D 派生（§D3） | 求解器缺字段返回 None，`apply_orbit_sequence()` 跳过重算（fail-open） |
+| `camera_anchor.view_direction` | 仅在 `api/storyboard.py` 的 `anchor_keys` 里被拷贝，无逻辑读取 | 同左，缺则不拷 |
+| `spatial_layout.schema_version` | 仅透传（落库 `or 1` 兜底），无按值分支 | 效果模式由物化器自行写入 |
+| `focus_character_ids` | 全仓无生产消费点（仅 ID 重写时顺带改写） | 镜头焦点改由单句 `dialogue` + `slots[].framing_role=primary_subject` 表达 |
+| `presentation` / `presentation_reason` | 落库走 `resolve_scene_video_type` 规则重算，模型输出从未被读取 | 见 `docs/script/script_parser_incremental_split_design.md` |
+
+**读侧代码全部保留**（求解器、`validate_camera_orbit_structure()` 硬门禁、ID 重写），
+用于兼容历史数据与 3D 回看回写的补丁；缺字段一律按「无 orbit 意图」处理。硬门禁只对
+「写了部分意图」的 `relative_to_character`（有 `name` 但缺/错 `orbit_degrees`）报错，
+因此用户若仍沿用自定义的旧版 script-parser 技能，理论上仍可能触发——实测（deepseek-v4-flash，
+旧技能正文 + 新示例，普通/效果模式各 1 次）模型以「必须严格按照」的 JSON 示例为准，
+退役字段 0 输出、门禁通过。
+
+同等输入下提示词体积实测（字符，同一剧本 world 15 / script 40）：输入侧系统提示词
+13,623 → 12,735，用户提示词普通模式 22,556 → 21,462、效果模式 37,771 → 36,677（最小段
+上下文）；输出侧改动前代码这 9 个字段每次拆分约占 4.0k 字符（12 镜 × 约 335 字符，
+约为响应长度的 6~7%），改动后为 0。真实任务（普通 12 镜 / 效果 12 镜）发布落库后：
+模型输出的退役字段 0 处、`video_type` 与 `presentation_reason` 均为规则值域、效果模式
+`three_scene_code` 12/12 且机位环位全部在主体正脸 ±14° 内。验证脚本与原始输出留在
+本机 `temp/f1396c_*`（不入仓）。
 
 ## 23. 跨 location 段边界穿透修复（2026-12-03，world2 故事板3 分镜9-13）
 

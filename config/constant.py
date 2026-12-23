@@ -2740,6 +2740,10 @@ class ScriptSplitConstants:
     # 空间一致性约束（画面构图用），但不产出任何 3D 导演台数据。
     # 注意：仅效果模式（quality）会生成 three_scene_code，速度/均衡模式天然无此产物。
     ENABLE_DIRECTOR_STAGE_DEFAULT = False
+    # segment_plan_json 里固化「生成 3D 导演台」开关的键：拆分开始时判定一次并
+    # 持久化，合并/发布阶段只读它，不再重判 request_config（见
+    # services/script_split_engine.py _freeze_director_stage）。
+    PLAN_KEY_DIRECTOR_STAGE = "director_stage_enabled"
     # 3D 空间回看单独占一个调度 tick，因此可以用接近段级调用的预算。
     # 必须小于 WORKER_STEP_TIMEOUT_SECONDS。失败则保留第一稿。
     SPACE_REVIEW_TIMEOUT_SECONDS = 420
