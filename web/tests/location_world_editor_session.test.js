@@ -196,3 +196,103 @@ describe('会话隔离：打开 A → 关闭 → 打开 B → A 响应晚到', (
         }
     });
 });
+
+describe('关闭前未保存提醒（保存 / 不保存 / 取消）', () => {
+    const openPanel = async (locationId) => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+            glb_url: GLB_A,
+            anchors: null,
+        })));
+        await window.openLocationWorldEditor({ locationId, userId: 1 });
+        const frame = document.getElementById('lwe-frame');
+        // 立即在当前 contentWindow 上打桩：宿主 postToFrame 用的就是它
+        return { frame, post: vi.spyOn(frame.contentWindow, 'postMessage') };
+    };
+    const clickClose = () => document.getElementById('lwe-close-btn').click();
+    const confirmBox = () => document.getElementById('lwe-confirm');
+    const isOpen = () => document
+        .getElementById('location-world-editor-modal').classList.contains('show');
+    const reply = async (locationId, data) => {
+        postFromFrame({ location_id: String(locationId), ...data });
+        await flush();
+    };
+    const askDirty = async (locationId, dirty, canSave = true) => {
+        clickClose();
+        await flush();
+        await reply(locationId, { type: 'zjt-editor-dirty-state', dirty, canSave });
+    };
+
+    it('无未保存改动 → 直接关闭，不弹确认框', async () => {
+        const { frame, post } = await openPanel(21);
+        clickClose();
+        await flush();
+        expect(post).toHaveBeenCalledWith(
+            { type: 'zjt-editor-query-dirty' }, window.location.origin);
+        await reply(21, { type: 'zjt-editor-dirty-state', dirty: false, canSave: true });
+        expect(confirmBox().hidden).toBe(true);
+        expect(isOpen()).toBe(false);
+        expect(frame.src).toBe('about:blank');
+    });
+
+    it('有未保存改动 → 弹确认框；取消则弹窗保持打开', async () => {
+        await openPanel(22);
+        await askDirty(22, true);
+        expect(confirmBox().hidden).toBe(false);
+        document.getElementById('lwe-confirm-cancel').click();
+        await flush();
+        expect(confirmBox().hidden).toBe(true);
+        expect(isOpen()).toBe(true);
+    });
+
+    it('有未保存改动 → 「不保存」直接关闭', async () => {
+        await openPanel(23);
+        await askDirty(23, true);
+        document.getElementById('lwe-confirm-discard').click();
+        await flush();
+        expect(isOpen()).toBe(false);
+    });
+
+    it('有未保存改动 → 「保存」等 saved 回执才关闭', async () => {
+        const { post } = await openPanel(24);
+        await askDirty(24, true);
+        document.getElementById('lwe-confirm-save').click();
+        await flush();
+        expect(post).toHaveBeenCalledWith(
+            { type: 'zjt-editor-save-request' }, window.location.origin);
+        expect(isOpen()).toBe(true);   // 还没收到回执：不能关
+        await reply(24, {
+            type: 'zjt-editor-saved',
+            glbUrl: GLB_A,
+            anchors: ANCHORS,
+        });
+        expect(isOpen()).toBe(false);
+    });
+
+    it('「保存」但编辑器回报 save-failed → 保持打开并提示原因', async () => {
+        await openPanel(25);
+        await askDirty(25, true);
+        document.getElementById('lwe-confirm-save').click();
+        await flush();
+        await reply(25, { type: 'zjt-editor-save-failed', reason: '场景是空的' });
+        expect(isOpen()).toBe(true);
+        expect(document.getElementById('lwe-status').textContent).toContain('场景是空的');
+    });
+
+    it('确认框打开时 Esc = 取消确认，弹窗保持打开', async () => {
+        await openPanel(26);
+        await askDirty(26, true);
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        await flush();
+        expect(confirmBox().hidden).toBe(true);
+        expect(isOpen()).toBe(true);
+    });
+
+    it('编辑器没回查询但曾上报 dirty → 仍弹确认框（不静默丢改动）', async () => {
+        await openPanel(27);
+        await reply(27, { type: 'zjt-editor-dirty', dirty: true });
+        clickClose();
+        await new Promise((resolve) => setTimeout(resolve, 1000));   // 越过 800ms 查询超时
+        expect(confirmBox().hidden).toBe(false);
+        expect(isOpen()).toBe(true);
+    });
+});

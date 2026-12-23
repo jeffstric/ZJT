@@ -18,6 +18,7 @@ import {
   resolveEnvUrl,
   loadEnvGLB,
   ensureEnvGlbLoader,
+  awaitEnvGroups,
   ENV_GLB_REGISTRY,
   clearEnvTemplateCache,
   compassFromWallCenters,
@@ -195,5 +196,48 @@ describe('spatial_3d_preview.js 环境层接线', () => {
   it('未注册环境名记入诊断（replayErrors）而非抛断言', () => {
     expect(src).toContain('场景环境未注册');
     expect(src).toContain('场景环境加载失败');
+  });
+});
+
+// ============ awaitEnvGroups（截图渲染链等环境组） ============
+
+describe('awaitEnvGroups', () => {
+  it('envPending 全部 settle 后返回同一 ctx（截图链等 GLB 房间到位）', async () => {
+    const ctx = { envPending: [] };
+    let settled = 0;
+    ctx.envPending.push(
+      new Promise((resolve) => setTimeout(() => { settled += 1; resolve(); }, 5)),
+      new Promise((resolve) => setTimeout(() => { settled += 1; resolve(); }, 5)),
+    );
+    const out = await awaitEnvGroups(ctx);
+    expect(settled).toBe(2);
+    expect(out).toBe(ctx);
+  });
+
+  it('envPending 内含 reject 不阻断等待（allSettled fail-open）', async () => {
+    const ctx = { envPending: [Promise.reject(new Error('env boom')), Promise.resolve()] };
+    await expect(awaitEnvGroups(ctx)).resolves.toBe(ctx);
+  });
+
+  it('fail-open：null ctx / 无 envPending / 空数组立即返回', async () => {
+    expect(await awaitEnvGroups(null)).toBe(null);
+    const empty = {};
+    expect(await awaitEnvGroups(empty)).toBe(empty);
+    const ctx = { envPending: [] };
+    expect(await awaitEnvGroups(ctx)).toBe(ctx);
+  });
+
+  it('超时 fail-open：环境一直不 settle 时到点放行并标记 envAwaitTimedOut（截图链不挂起）', async () => {
+    const ctx = { envPending: [new Promise(() => {})] };
+    const out = await awaitEnvGroups(ctx, 20);
+    expect(out).toBe(ctx);
+    expect(ctx.envAwaitTimedOut).toBe(true);
+  });
+
+  it('按时 settle 不标记超时；再次调用先清上一轮的超时标记', async () => {
+    const ctx = { envPending: [new Promise((resolve) => setTimeout(resolve, 5))] };
+    ctx.envAwaitTimedOut = true;
+    await awaitEnvGroups(ctx, 1000);
+    expect(ctx.envAwaitTimedOut).toBe(false);
   });
 });

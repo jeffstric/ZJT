@@ -16,10 +16,18 @@ location.anchor_json。
 
 fail-open 口径与 extract_anchor_cameras 一致：任一侧缺失/脏数据只让该侧为
 None，另一侧与调用方不受影响。
+
+权威口径（2026-12-19，以世界元数据为准）：绑定 GLB 的场景（glb_url 合法）
+只认 anchor_json，**不回退**旧体块世界代码——体块世界与 GLB 是两套世界，
+坐标未必同向（真机 location 13：体块世界公案在 +Z、GLB 在 -Z，差 180°），
+拿它的锚点当基准会把机位偏角整圈算反。这类场景没有 anchor_json 就是没有
+锚点，调用方按无基准 fail-open。
 """
 import json
 import logging
 from typing import Any, Dict, Optional
+
+from services.storyboard_spatial.env_glbs import env_glb_of
 
 logger = logging.getLogger(__name__)
 
@@ -99,17 +107,25 @@ def has_any_anchor(raw: Any) -> bool:
 def resolve_location_anchors(location: Any) -> Dict[str, Optional[Dict[str, Any]]]:
     """场景双锚点统一读取入口。
 
-    优先级：location.anchor_json（编辑器摆点，唯一权威）→ 迁移期回退
-    location.three_scene_code 世界代码末尾的 setAnchor 行（存量场景在编辑器
-    重新摆点落库 anchor_json 后移除该回退，见 §30 迁移计划）。
+    优先级：location.anchor_json（编辑器摆点，唯一权威）→ **未绑定 GLB** 的
+    存量场景迁移期回退 location.three_scene_code 世界代码末尾的 setAnchor 行。
+    绑定合法 glb_url 的场景不回退（体块世界不是它的世界，见模块头「权威口径」）：
+    anchor_json 为空即双侧 None。行对象或 dict 均可。
     """
-    anchors = parse_anchor_json(getattr(location, "anchor_json", None))
+    if isinstance(location, dict):
+        anchors = parse_anchor_json(location.get("anchor_json"))
+        world_code = location.get("three_scene_code")
+    else:
+        anchors = parse_anchor_json(getattr(location, "anchor_json", None))
+        world_code = getattr(location, "three_scene_code", None)
     if anchors["default"] is not None or anchors["opposite"] is not None:
+        return anchors
+    if env_glb_of(location):
         return anchors
     # 迁移期回退：世界代码 setAnchor（编辑器锚点全量落库后删除）。
     try:
         from services.storyboard_spatial.three_code import extract_anchor_cameras
-        fallback = extract_anchor_cameras(getattr(location, "three_scene_code", None))
+        fallback = extract_anchor_cameras(world_code)
     except Exception:
         logger.exception("world-code 锚点回退解析失败，按无锚点处理")
         return anchors

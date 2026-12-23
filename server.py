@@ -223,6 +223,7 @@ from services.storyboard_spatial.three_code import (
     unify_code_newlines,
 )
 from config.constant import (
+    GLB_ANCHOR_GENERATE_API_TIMEOUT,
     LOCATION_WORLD_ADJUST_MAX_CODE_CHARS,
     LOCATION_WORLD_ADJUST_TOTAL_TIMEOUT,
     LOCATION_WORLD_GEN_TOTAL_TIMEOUT,
@@ -11611,6 +11612,58 @@ async def get_location_detail(
         )
 
 
+def _glb_anchor_generation_state(location) -> str:
+    """GLB 场景锚点生成状态（只读、不排程；以世界元数据为准，§30.7.27）。
+
+    锚点只在创建者**保存场景**时生成（2026-12-19 用户定稿「摆完再首次保存」：
+    保存时机由用户掌握；打开面板不触发生成，免得回来接着建模时锁到半成品
+    布局）。读取接口只回报状态供 3D 面板轮询：ready=已有锚点；pending=后台
+    正在生成（刚保存过）；skipped=没有锚点且不在生成（未绑定 GLB / 保存时
+    布局为空或生成失败 / 非本进程在跑）。
+    """
+    from services.storyboard_spatial.env_glbs import env_glb_of
+    from services.storyboard_spatial.glb_anchor_service import (
+        is_glb_anchor_generation_inflight,
+    )
+    from services.storyboard_spatial.location_anchors import has_any_anchor
+
+    if not env_glb_of(location):
+        return 'skipped'
+    if has_any_anchor(getattr(location, 'anchor_json', None)):
+        return 'ready'
+    if is_glb_anchor_generation_inflight(int(location.id)):
+        return 'pending'
+    return 'skipped'
+
+
+def _schedule_glb_anchor_generation_after_save(location, user_id, auth_token) -> str:
+    """场景保存后仍无锚点：创建者触发后台补锚点（§30.7.27），返回轮询状态。
+
+    保存是「摆完了」的信号，也是唯一的自动触发点（显式生成接口与对面图
+    ensure 前置除外）。保存可能改了布局 / 元数据，先清失败退避再排程，退避
+    细节在任务里判，排程方零 DB、零阻塞。非创建者不触发（只读场景，正常
+    到不了保存这一步）。返回：ready=已有锚点；pending=已排程或正在生成；
+    skipped=不满足条件（未绑定 GLB / 非创建者 / 无事件循环）。
+    """
+    from services.storyboard_spatial.env_glbs import env_glb_of
+    from services.storyboard_spatial.glb_anchor_service import (
+        reset_glb_anchor_backoff,
+        schedule_location_glb_anchors,
+    )
+    from services.storyboard_spatial.location_anchors import has_any_anchor
+
+    if not env_glb_of(location):
+        return 'skipped'
+    if has_any_anchor(getattr(location, 'anchor_json', None)):
+        return 'ready'
+    if not owner_user_id_matches(location.user_id, user_id):
+        return 'skipped'
+    reset_glb_anchor_backoff(int(location.id))
+    scheduled = schedule_location_glb_anchors(
+        int(location.id), user_id=user_id, auth_token=extract_bearer_token(auth_token))
+    return 'pending' if scheduled else 'skipped'
+
+
 @app.get('/api/locations/{location_id}/spatial')
 async def get_location_spatial(
     location_id: int,
@@ -11619,10 +11672,11 @@ async def get_location_spatial(
 ):
     """场景 3D 空间读取（location_3d_space_design.md §4.1 / §30）。
 
-    GLB 唯一权威：glb_url（场景 GLB 环境）+ anchors（编辑器摆点，
-    anchor_json 优先、迁移期回退世界代码 setAnchor）为场景 3D 权威源。
-    three_scene_code / three_scene_code_initial 保留返回仅为迁移期兼容，
-    编辑器与下游渲染不再消费（无世界时为空串，不报错）。
+    GLB 唯一权威：glb_url（场景 GLB 环境）+ anchors（anchor_json 唯一权威，
+    以世界元数据为准）为场景 3D 权威源。three_scene_code / three_scene_code_initial
+    保留返回仅为迁移期兼容，编辑器与下游渲染不再消费（无世界时为空串，不报错）。
+    响应带 anchor_generation（ready / pending / skipped）供 3D 面板轮询锚点生成
+    结果（§30.7.27）；读取本身不触发生成——锚点只在创建者保存场景时生成。
     """
     try:
         user_id = _get_user_id_from_header(user_id)
@@ -11685,6 +11739,8 @@ async def get_location_spatial(
             asyncio.to_thread(_build_payload),
             timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
         )
+        # 响应只回报锚点生成状态（§30.7.27）：读取不触发生成，锚点只在保存场景时生成
+        payload['anchor_generation'] = _glb_anchor_generation_state(location)
         return JSONResponse(status_code=200, content=payload)
     except HTTPException:
         raise
@@ -11796,6 +11852,8 @@ async def save_location_scene_asset(
     拆分镜 prompt 注入据此摆站位（Image #81）。glb/anchor 至少给一个。
     仅创建者可写（与 DELETE /spatial 同口径）。three_scene_code
     世界代码不在此路径读写（保留列，全链路停读写）。
+    保存后仍无锚点时后台按世界元数据补锚点（摆完再首次保存，§30.7.27），
+    响应 data.anchor_generation 供前端轮询。
     """
     try:
         from services.storyboard_spatial.location_anchors import (
@@ -11887,6 +11945,12 @@ async def save_location_scene_asset(
         updated_dict = updated_location.to_dict() if updated_location else {}
         from services.storyboard_spatial.env_glbs import normalize_env_glb_url
         from services.storyboard_spatial.location_anchors import resolve_location_anchors
+        # 保存后仍无锚点（编辑器自 §30.7.22 起不上送锚点）：创建者保存即后台按
+        # 世界元数据补锚点（摆完再首次保存，§30.7.27），前端据 anchor_generation 轮询
+        anchor_generation = (
+            _schedule_glb_anchor_generation_after_save(updated_location, user_id, auth_token)
+            if updated_location else 'skipped'
+        )
         return JSONResponse(
             status_code=200,
             content={
@@ -11897,6 +11961,7 @@ async def save_location_scene_asset(
                     'anchor_json': updated_dict.get('anchor_json'),
                     'spatial_json': updated_dict.get('spatial_json'),
                     'anchors': resolve_location_anchors(updated_location) if updated_location else None,
+                    'anchor_generation': anchor_generation,
                 },
                 # 与世界编辑保存同形：前端据此失效预览/鸟瞰缓存
                 'world_updated': True,
@@ -11906,6 +11971,74 @@ async def save_location_scene_asset(
         raise
     except Exception as e:
         logger.error(f"Failed to save location scene asset {location_id}: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={'code': -1, 'message': str(e), 'data': None}
+        )
+
+
+@app.post('/api/locations/{location_id}/anchors/generate')
+async def generate_location_anchors(
+    location_id: int,
+    auth_token: str = Header(None, alias="Authorization"),
+    user_id: int = Header(None, alias="X-User-Id")
+):
+    """为绑定 GLB 却没有锚点的场景生成双锚点并锁定（以世界元数据为准，§30.7.27）。
+
+    视觉模型看场景照片 + spatial_json 世界元数据布局清单推导照片机位
+    （default），几何推导对面机位（opposite），写 location.anchor_json 并把
+    朝向基准 reference_yaw 对齐到新 default 锚点。生成一次即锁定：已有锚点
+    返回 ready、不重算不覆盖。同步等待，整体超时
+    GLB_ANCHOR_GENERATE_API_TIMEOUT。data.status：ready / generated /
+    skipped（附 reason）/ failed（附 reason）。仅创建者可操作（与
+    DELETE /spatial 同口径）。
+    """
+    from services.storyboard_spatial.glb_anchor_service import ensure_location_glb_anchors
+
+    try:
+        user_id = _get_user_id_from_header(user_id)
+        location = await asyncio.wait_for(
+            asyncio.to_thread(LocationModel.get_by_id, location_id),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+        if not location:
+            return JSONResponse(
+                status_code=404,
+                content={'code': -1, 'message': '场景不存在', 'data': None}
+            )
+        if not owner_user_id_matches(location.user_id, user_id):
+            return _asset_not_owner_response('无权限为此场景生成锚点')
+        try:
+            result = await asyncio.wait_for(
+                ensure_location_glb_anchors(
+                    location_id,
+                    user_id=user_id,
+                    # 剥掉 Bearer 前缀：VL 客户端会自行拼 Bearer 上报用量
+                    auth_token=extract_bearer_token(auth_token),
+                ),
+                timeout=GLB_ANCHOR_GENERATE_API_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            return JSONResponse(
+                status_code=504,
+                content={'code': -1, 'error_code': 'generate_timeout',
+                         'message': '生成锚点超时，请稍后重试', 'data': None}
+            )
+        status = str(result.get('status') or 'failed')
+        message = {
+            'ready': '场景已有锚点（生成后锁定，不重算）',
+            'generated': '场景锚点已生成并锁定',
+            'skipped': '场景暂不满足生成条件',
+            'failed': '锚点推导失败，请稍后重试',
+        }.get(status, '锚点生成结束')
+        return JSONResponse(
+            status_code=200,
+            content={'code': 0, 'message': message, 'data': result}
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to generate location anchors {location_id}: {e}")
         return JSONResponse(
             status_code=500,
             content={'code': -1, 'message': str(e), 'data': None}

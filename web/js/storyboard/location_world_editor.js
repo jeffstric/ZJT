@@ -9,7 +9,9 @@
 // （列保留，不破坏性迁移）。
 //
 // 流程：
-//   1. open(opts) → GET /api/locations/{id}/spatial 取 glb_url + anchors；
+//   1. open(opts) → GET /api/locations/{id}/spatial 取 glb_url + anchors；读取
+//      不触发锚点生成，但刚保存过、后台正在补锚点时（§30.7.27，响应
+//      anchor_generation=pending）本面板短轮询等它到位；
 //   2. iframe 装载 editor.html?location_id&name&glb&readonly；
 //   3. postMessage 握手：编辑器 ready → 下发鉴权 + 已存锚点（只读）；编辑器
 //      保存（POST /api/locations/{id}/scene-asset，GLB+空间元数据落库，锚点
@@ -17,6 +19,16 @@
 //      location-world-changed；
 //   4. 建模/导入 GLB/保存全在编辑器内完成（editor.html），锚点为生成后锁定的
 //      机位（Image #82），本面板只管会话、鉴权、缓存失效与宿主通知。
+//
+//   5. 关闭前未保存提醒：任何改场景内容的操作（✨生成 / 对话改建模 / 手动增删复制 /
+//      导入 GLB / 属性面板 / 拖拽旋转缩放）都在编辑器内置未保存标记。关闭入口
+//      （✕ / 遮罩 / Esc）先发 zjt-editor-query-dirty 查询，有未保存改动且可保存时
+//      弹「保存 / 不保存 / 取消」：保存走 zjt-editor-save-request（复用编辑器
+//      「💾 保存场景」同一条落库路径），等 zjt-editor-saved 才真正关闭；
+//      zjt-editor-save-failed 或超时则保持打开并提示。
+//   6. 0° 照片视角覆盖范围：打开时读场景照片（reference_image）实际宽高比下发
+//      编辑器（随 auth / zjt-editor-photo-aspect），编辑器按 0° 锚点机位画半透明
+//      视锥体 + 地面覆盖扇形并裁剪到房间边界；取不到照片尺寸时按 16:9 兜底。
 //
 // 鉴权：token / user_id 由入口显式传入（opts.authToken / opts.userId），
 // 缺 token 回退 localStorage。script_writer.js 的 AUTH_TOKEN / USER_ID 是
@@ -41,6 +53,11 @@
     glbUrl: '',
     anchors: null,        // {default, opposite}（编辑器摆点，anchor_json 同构）
     frameListener: null,  // iframe postMessage 监听器（close 时解绑）
+    dirty: null,          // 编辑器最近一次上报的未保存状态（null=未知，查询超时的兜底）
+    photoAspect: null,    // 场景照片宽高比（number|null）
+    waiter: null,         // 等待中的 iframe 回执 {types, stamp, settle}
+    confirmCancel: null,  // 未保存确认框打开时的 Esc 取消钩子
+    closing: false,       // 关闭流程进行中（防重入）
   };
 
   function captureSession() {
@@ -159,6 +176,33 @@
     };
   }
 
+  /** 场景照片宽高比：宽高都得是正数，否则 null（编辑器按 16:9 兜底）。 */
+  function normalizePhotoAspect(width, height) {
+    const w = Number(width);
+    const h = Number(height);
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null;
+    return w / h;
+  }
+
+  /** 0° 照片地址：锚点由 location.reference_image 推导（glb_anchor_service），
+   *  与 GET /spatial 的 reference_image 同源；空值返回 ''。 */
+  function pickPhotoUrl(data) {
+    return cleanText((data || {}).reference_image);
+  }
+
+  /** 关闭前决策（纯逻辑）：无未保存改动 / 不能保存 → 直接关；否则弹三选一。 */
+  function unsavedPromptDecision(state) {
+    const source = state || {};
+    if (!source.dirty) return 'close';
+    return source.canSave ? 'prompt' : 'close';
+  }
+
+  /** 保存回执判定（纯逻辑）：saved=成功可关闭；failed=保存没成；timeout=没等到回执。 */
+  function saveWaitOutcome(reply) {
+    if (!reply) return 'timeout';
+    return reply.type === 'zjt-editor-saved' ? 'saved' : 'failed';
+  }
+
   // ---------- 文案 ----------
 
   /** 取 i18n 文案；键缺失时用中文兜底并做 {name} 插值。 */
@@ -221,13 +265,28 @@
           <div class="lwe-status" id="lwe-status" role="status" aria-live="polite"></div>
           <p class="lwe-note" id="lwe-note"></p>
         </div>
+        <div class="lwe-confirm" id="lwe-confirm" hidden>
+          <div class="lwe-confirm-box" role="alertdialog" aria-modal="true"
+               aria-labelledby="lwe-confirm-title" aria-describedby="lwe-confirm-desc">
+            <div class="lwe-confirm-title" id="lwe-confirm-title"></div>
+            <div class="lwe-confirm-desc" id="lwe-confirm-desc"></div>
+            <div class="lwe-confirm-actions">
+              <button type="button" class="lwe-confirm-btn is-danger" id="lwe-confirm-discard"></button>
+              <button type="button" class="lwe-confirm-btn" id="lwe-confirm-cancel"></button>
+              <button type="button" class="lwe-confirm-btn is-primary" id="lwe-confirm-save"></button>
+            </div>
+          </div>
+        </div>
       </div>`;
     document.body.appendChild(wrap);
     document.getElementById('lwe-close-btn').addEventListener('click', requestClose);
     document.getElementById('lwe-close-btn').title = tr('lwe_close_title', '关闭');
     document.getElementById('lwe-overlay').addEventListener('click', requestClose);
     document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && isModalOpen()) requestClose();
+      if (event.key !== 'Escape' || !isModalOpen()) return;
+      // 确认框开着时 Esc = 取消确认（不触发关闭流程）
+      if (SESSION.confirmCancel) { SESSION.confirmCancel(); return; }
+      requestClose();
     });
     try {
       if (window.ZJTi18n && typeof window.ZJTi18n.on === 'function') {
@@ -261,8 +320,8 @@
     const note = document.getElementById('lwe-note');
     if (note) {
       note.textContent = s.readonly
-        ? tr('lwe_note_view', '网页版 3D 编辑器：左键拖拽转视角 · 滚轮缩放 · 右键平移。本场景 3D 以 GLB 为唯一权威。')
-        : tr('lwe_note_edit', '网页版 3D 编辑器：建模/导入 GLB，点「💾 保存场景」落库（GLB + 世界坐标空间元数据）；0°/180° 锚点为生成后锁定的机位，编辑器内不可改动。左键拖拽转视角 · 滚轮缩放 · 右键平移。');
+        ? tr('lwe_note_view', '网页版 3D 编辑器：左键拖拽转视角 · 滚轮缩放 · 右键平移。蓝色半透明视锥与地面扇形 = 0° 场景照片的视角覆盖范围。本场景 3D 以 GLB 为唯一权威。')
+        : tr('lwe_note_edit', '网页版 3D 编辑器：建模/导入 GLB，点「💾 保存场景」落库（GLB + 世界坐标空间元数据）；0°/180° 锚点为生成后锁定的机位，编辑器内不可改动。蓝色半透明视锥与地面扇形 = 0° 场景照片的视角覆盖范围。左键拖拽转视角 · 滚轮缩放 · 右键平移。');
     }
   }
 
@@ -356,6 +415,21 @@
       const d = event.data || {};
       const id = cleanText(d.location_id);
       if (id && s.locationId && id !== s.locationId) return;
+      // 关闭前「保存 / 查询」在等的回执：命中即结算（会话已换则作废）
+      const waiter = s.waiter;
+      const settleWaiter = (type) => {
+        if (waiter && waiter.types.includes(type) && isCurrentSession(waiter.stamp)) {
+          waiter.settle(d);
+        }
+      };
+      if (d.type === 'zjt-editor-dirty') {   // 编辑器主动上报（查询超时时的兜底依据）
+        s.dirty = !!d.dirty;
+        return;
+      }
+      if (d.type === 'zjt-editor-dirty-state' || d.type === 'zjt-editor-save-failed') {
+        settleWaiter(d.type);
+        return;
+      }
       if (d.type === 'zjt-editor-ready') {
         try {
           frame.contentWindow.postMessage({
@@ -363,11 +437,13 @@
             token: s.auth.token,
             userId: s.auth.userId,
             anchors: s.anchors,
+            photoAspect: s.photoAspect,
           }, window.location.origin);
         } catch (_) { /* iframe 未就绪时丢弃（编辑器会重试或用户重开） */ }
         return;
       }
       if (d.type === 'zjt-editor-saved') {
+        s.dirty = false;
         s.glbUrl = cleanText(d.glbUrl);
         s.anchors = normalizeAnchorSet(d.anchors);
         const stamp = captureSession();
@@ -381,10 +457,89 @@
             anchors: s.anchors,
           });
         });
+        // 首次保存的 GLB 场景还没有锚点：服务端保存后即后台生成（§30.7.27），轮询等它到位
+        if (!s.anchors && s.glbUrl) startAnchorPolling(stamp, 'pending');
+        settleWaiter(d.type);   // 关闭前选「保存」等的就是这条回执
       }
     };
     SESSION.frameListener = listener;
     window.addEventListener('message', listener);
+  }
+
+  // ---------- 锚点后台生成轮询（§30.7.27） ----------
+
+  // 轮询窗口须盖住 VL 整链最坏耗时（真机单次 15~37 秒，链路总超时 100 秒），
+  // 否则锚点稍后到手了面板却已收手
+  const ANCHOR_POLL_DELAY_MS = 3000;
+  const ANCHOR_POLL_MAX_ATTEMPTS = 40;
+
+  /** 单次轮询的决策（纯逻辑，vitest）：apply=锚点到手；wait=仍在生成；
+   *  stop=服务端不在生成（没保存过 / 布局为空 / 生成失败退避 / 非创建者），收手。 */
+  function anchorPollDecision(data) {
+    const source = data || {};
+    const anchors = normalizeAnchorSet(
+      source.anchors != null ? source.anchors : source.anchor_json);
+    if (anchors) return { action: 'apply', anchors };
+    return {
+      action: cleanText(source.anchor_generation) === 'pending' ? 'wait' : 'stop',
+      anchors: null,
+    };
+  }
+
+  /** 把锚点下发给编辑器 iframe（专用消息，编辑器按 changed 重画静态标记）。 */
+  function postAnchorsToFrame(anchors) {
+    const frame = document.getElementById('lwe-frame');
+    if (!frame || !frame.contentWindow) return;
+    try {
+      frame.contentWindow.postMessage(
+        { type: 'zjt-editor-anchors', anchors }, window.location.origin);
+    } catch (_) { /* iframe 已卸载时丢弃（下次打开面板会重新下发） */ }
+  }
+
+  /** 锚点由服务端在创建者**保存场景**时后台按世界元数据补（VL 看场景照片
+   *  推照片机位，生成后锁定；摆完再首次保存，读取不触发），结果晚于首屏到达。
+   *  generation=pending（刚保存过、后台正在生成）才轮询；到手即下发 iframe、
+   *  失效 3D 缓存并通知宿主页面。旧会话晚到的响应一律丢弃。 */
+  async function startAnchorPolling(stamp, generation) {
+    if (cleanText(generation) !== 'pending' || !stamp || !stamp.locationId) return;
+    setStatus(tr('lwe_anchor_generating', '⏳ 正在按场景照片生成 0°/180° 锚点…'));
+    for (let attempt = 0; attempt < ANCHOR_POLL_MAX_ATTEMPTS; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, ANCHOR_POLL_DELAY_MS));
+      if (!isCurrentSession(stamp)) return;
+      let data = null;
+      let failed = false;
+      try {
+        data = await requestJson(`/api/locations/${stamp.locationId}/spatial`);
+      } catch (_) {
+        failed = true;
+      }
+      if (!isCurrentSession(stamp)) return;
+      if (failed) {
+        setStatus(tr('lwe_anchor_failed', '锚点暂未生成，在编辑器里重新「保存场景」即可重试'), 'warning');
+        return;
+      }
+      const decision = anchorPollDecision(data);
+      if (decision.action === 'wait') continue;
+      if (decision.action === 'apply') {
+        SESSION.anchors = decision.anchors;
+        postAnchorsToFrame(decision.anchors);
+        setStatus(tr('lwe_anchor_generated', '✅ 场景锚点已生成并锁定'), 'success');
+        await invalidateCaches(stamp.locationId);
+        if (!isCurrentSession(stamp)) return;
+        notifyChanged('saved', {
+          locationId: stamp.locationId,
+          hasScene: !!SESSION.glbUrl,
+          glbUrl: SESSION.glbUrl,
+          anchors: decision.anchors,
+        });
+        return;
+      }
+      setStatus(tr('lwe_anchor_failed', '锚点暂未生成，在编辑器里重新「保存场景」即可重试'), 'warning');
+      return;
+    }
+    if (isCurrentSession(stamp)) {
+      setStatus(tr('lwe_anchor_slow', '锚点仍在生成，稍后重新打开本面板查看'), 'warning');
+    }
   }
 
   function setFrameSrc() {
@@ -413,6 +568,8 @@
     s.readonly = !!(opts && opts.readonly);
     s.glbUrl = '';
     s.anchors = null;
+    s.dirty = null;
+    s.photoAspect = null;
     // 会话戳必须在字段赋值之后捕获：GET /spatial 用 stamp.locationId，
     // 捕获早了会拿上一个场景的 id（首次打开为空 → /api/locations//spatial）
     const stamp = captureSession();
@@ -444,6 +601,14 @@
         data.anchors != null ? data.anchors : data.anchor_json);
       hideState();
       setFrameSrc();
+      // 0° 照片视角覆盖范围的画幅：按场景照片实际尺寸取（取不到 → 编辑器 16:9 兜底）
+      loadPhotoAspect(pickPhotoUrl(data)).then((aspect) => {
+        if (!isCurrentSession(stamp)) return;
+        s.photoAspect = aspect;
+        if (aspect) postToFrame({ type: 'zjt-editor-photo-aspect', photoAspect: aspect });
+      });
+      // 刚保存过、后台正在补锚点（§30.7.27）：弹窗内短轮询等它到位；读取本身不触发生成
+      startAnchorPolling(stamp, data.anchor_generation);
     } catch (error) {
       if (!isCurrentSession(stamp)) return;
       showState('error', tr('lwe_load_fail', '3D 空间加载失败'),
@@ -452,12 +617,174 @@
     }
   }
 
-  function requestClose() {
-    closeLocationWorldEditor();
+  // ---------- 未保存确认框（保存 / 不保存 / 取消） ----------
+
+  /** 弹三选一确认框，resolve 'save' | 'discard' | 'cancel'。
+   *  Esc 走 SESSION.confirmCancel（= 取消）；弹窗被别处直接关掉时也按取消结算。 */
+  function askUnsaved() {
+    return new Promise((resolve) => {
+      const box = document.getElementById('lwe-confirm');
+      if (!box) { resolve('cancel'); return; }
+      const title = document.getElementById('lwe-confirm-title');
+      const desc = document.getElementById('lwe-confirm-desc');
+      const btnSave = document.getElementById('lwe-confirm-save');
+      const btnDiscard = document.getElementById('lwe-confirm-discard');
+      const btnCancel = document.getElementById('lwe-confirm-cancel');
+      if (title) title.textContent = tr('lwe_unsaved_title', '场景有未保存的改动');
+      if (desc) desc.textContent = tr('lwe_unsaved_desc', '关闭前要先保存吗？不保存的话，这些改动会丢失。');
+      if (btnSave) btnSave.textContent = tr('lwe_unsaved_save', '保存');
+      if (btnDiscard) btnDiscard.textContent = tr('lwe_unsaved_discard', '不保存');
+      if (btnCancel) btnCancel.textContent = tr('lwe_unsaved_cancel', '取消');
+      const finish = (choice) => {
+        SESSION.confirmCancel = null;
+        box.hidden = true;
+        btnSave.onclick = btnDiscard.onclick = btnCancel.onclick = null;
+        resolve(choice);
+      };
+      btnSave.onclick = () => finish('save');
+      btnDiscard.onclick = () => finish('discard');
+      btnCancel.onclick = () => finish('cancel');
+      SESSION.confirmCancel = () => finish('cancel');
+      box.hidden = false;
+      btnSave.focus();
+    });
+  }
+
+  // ---------- 与编辑器 iframe 的回执配对（查询未保存 / 请求保存） ----------
+
+  const DIRTY_QUERY_TIMEOUT_MS = 800;     // 查询未保存状态：编辑器没回就按最近一次上报兜底
+  const SAVE_WAIT_TIMEOUT_MS = 90000;     // 保存 = 导出 GLB + 上传，给足时间；超时不算成功
+  const PHOTO_ASPECT_TIMEOUT_MS = 8000;   // 读场景照片尺寸的上限
+
+  /** 等编辑器回执：types 命中其一即结算；超时 / 会话失效回 null。 */
+  function waitForFrameMessage(types, timeoutMs) {
+    const wanted = Array.isArray(types) ? types : [types];
+    return new Promise((resolve) => {
+      const stamp = captureSession();
+      let timer = null;
+      const waiter = {
+        types: wanted,
+        stamp,
+        settle: (value) => {
+          if (timer) clearTimeout(timer);
+          if (SESSION.waiter === waiter) SESSION.waiter = null;
+          resolve(value);
+        },
+      };
+      SESSION.waiter = waiter;
+      timer = setTimeout(() => waiter.settle(null), timeoutMs);
+    });
+  }
+
+  function postToFrame(message) {
+    const frame = document.getElementById('lwe-frame');
+    if (!frame || !frame.contentWindow) return false;
+    try {
+      frame.contentWindow.postMessage(message, window.location.origin);
+      return true;
+    } catch (_) {
+      return false;   // iframe 已卸载 / 跨源：本次请求作废
+    }
+  }
+
+  /** 关闭前问编辑器有没有未保存改动。查询超时（iframe 未就绪 / 卡住）时按最近一次
+   *  上报兜底：曾报过 dirty 且没收到过清除 → 当作有未保存，宁可多问一次也不丢改动。 */
+  async function queryEditorDirty() {
+    const wait = waitForFrameMessage('zjt-editor-dirty-state', DIRTY_QUERY_TIMEOUT_MS);
+    if (!postToFrame({ type: 'zjt-editor-query-dirty' })) {
+      return { dirty: SESSION.dirty === true, canSave: !SESSION.readonly };
+    }
+    const reply = await wait;
+    if (reply) {
+      SESSION.dirty = !!reply.dirty;
+      return { dirty: !!reply.dirty, canSave: !!reply.canSave };
+    }
+    return { dirty: SESSION.dirty === true, canSave: !SESSION.readonly };
+  }
+
+  /** 请编辑器保存（复用「💾 保存场景」同一条落库路径），等回执判定结果。 */
+  async function requestEditorSave() {
+    const wait = waitForFrameMessage(
+      ['zjt-editor-saved', 'zjt-editor-save-failed'], SAVE_WAIT_TIMEOUT_MS);
+    if (!postToFrame({ type: 'zjt-editor-save-request' })) {
+      return { outcome: 'failed', reason: '' };
+    }
+    setStatus(tr('lwe_saving', '⏳ 正在保存场景…'));
+    const reply = await wait;
+    return { outcome: saveWaitOutcome(reply), reason: cleanText(reply && reply.reason) };
+  }
+
+  /** 读场景照片实际尺寸 → 宽高比（number|null）。照片与锚点生成同源
+   *  （location.reference_image，静态目录直出），<img> 即可取尺寸，不需要鉴权头。 */
+  function loadPhotoAspect(url) {
+    const src = cleanText(url);
+    if (!src) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const img = new Image();
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => finish(null), PHOTO_ASPECT_TIMEOUT_MS);
+      img.onload = () => finish(normalizePhotoAspect(img.naturalWidth, img.naturalHeight));
+      img.onerror = () => finish(null);
+      img.src = src;
+    });
+  }
+
+  /** 关闭入口（✕ / 遮罩 / Esc）：有未保存改动先问「保存 / 不保存 / 取消」。
+   *  关闭流程进行中忽略重复触发；任何一步回来会话已换（弹窗被别处关掉）即收手。 */
+  async function requestClose() {
+    if (!isModalOpen() || SESSION.closing) return;
+    SESSION.closing = true;
+    const stamp = captureSession();
+    try {
+      const state = await queryEditorDirty();
+      if (!isCurrentSession(stamp)) return;
+      if (unsavedPromptDecision(state) === 'close') {
+        closeLocationWorldEditor();
+        return;
+      }
+      const choice = await askUnsaved();
+      if (!isCurrentSession(stamp)) return;
+      if (choice === 'discard') {
+        closeLocationWorldEditor();
+        return;
+      }
+      if (choice !== 'save') return;   // 取消：弹窗保持打开
+      const result = await requestEditorSave();
+      if (!isCurrentSession(stamp)) return;
+      if (result.outcome === 'saved') {
+        closeLocationWorldEditor();
+        return;
+      }
+      if (result.outcome === 'timeout') {
+        setStatus(tr('lwe_save_unconfirmed',
+          '保存结果未确认，弹窗保持打开——请在编辑器里确认是否已保存'), 'warning');
+      } else {
+        setStatus(tr('lwe_save_failed', '保存失败，弹窗保持打开：{reason}', {
+          reason: result.reason || tr('lwe_save_failed_unknown', '未知原因'),
+        }), 'error');
+      }
+    } catch (error) {
+      // 关闭流程自身出错：保持打开（不静默丢改动），提示后用户可再点一次关闭
+      try { console.error('[lwe] requestClose failed', error); } catch (_) { /* noop */ }
+      if (isCurrentSession(stamp)) {
+        setStatus(tr('lwe_close_error', '关闭流程出错，弹窗保持打开——请再点一次关闭'), 'error');
+      }
+    } finally {
+      SESSION.closing = false;
+    }
   }
 
   function closeLocationWorldEditor() {
     const s = SESSION;
+    // 确认框 / 等待中的回执一并作废（按取消 / 无回执结算，避免悬挂）
+    if (s.confirmCancel) s.confirmCancel();
+    if (s.waiter) s.waiter.settle(null);
     // 关闭递增会话序号：晚到的 GET 响应/iframe 消息据此判定会话失效
     s.epoch += 1;
     unbindFrameListener();
@@ -470,6 +797,9 @@
     setStatus('');
     s.glbUrl = '';
     s.anchors = null;
+    s.dirty = null;
+    s.photoAspect = null;
+    s.closing = false;
   }
 
   /** 宿主入口状态行文案（§30 GLB 唯一权威）：有 GLB = 已有 3D 空间。 */
@@ -481,12 +811,17 @@
 
   // 纯逻辑测试钩子（仅 vitest 使用，生产不依赖）
   window.__lweInternals = {
+    anchorPollDecision,
     buildAuthHeaders,
     buildEditorFrameSrc,
     cleanText,
     normalizeAnchorSet,
+    normalizePhotoAspect,
+    pickPhotoUrl,
     responseErrorMessage,
+    saveWaitOutcome,
     summarizeSceneAsset,
+    unsavedPromptDecision,
   };
 
   window.openLocationWorldEditor = openLocationWorldEditor;

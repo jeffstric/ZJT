@@ -201,6 +201,18 @@ def env_glb_from_row(row: Any) -> str:
     return normalize_env_glb_url(getattr(row, 'glb_url', None))
 
 
+def env_glb_of(location: Any) -> str:
+    """location 行对象**或 dict**（to_dict 结果）的归一 glb_url；未绑定/脏 → ""。
+
+    与 env_glb_from_row 同口径，只是兼容属性访问与键访问两种形态（下游有的
+    拿模型行、有的拿 prompt 参考图收集时的 dict）。朝向类消费点（锚点/朝向
+    基准）判「是否以 GLB 为权威」统一用它。
+    """
+    if isinstance(location, dict):
+        return normalize_env_glb_url(location.get('glb_url'))
+    return env_glb_from_row(location)
+
+
 def location_world_code(row: Any) -> str:
     """GLB 唯一权威（§30）消费点统一入口：取 location 的「可用世界代码」。
 

@@ -557,6 +557,17 @@ PHOTO_CAMERA_LLM_TIMEOUT = 60
 # 挑模型 + 取图 + 推导整链外层总超时（秒），超过即回退首镜机位。
 PHOTO_CAMERA_TOTAL_TIMEOUT = 100
 
+# ===== GLB 场景双锚点生成（services/storyboard_spatial/glb_anchor_service.py）=====
+# 绑定 GLB 且没有 anchor_json 的场景：default（0° 场景照片机位）= VL 看场景照片 +
+# spatial_json 世界元数据布局清单推导，opposite（180° 对面机位）= 几何推导；
+# 生成一次即锁定。超时沿用 PHOTO_CAMERA_*。
+# 同一场景推导失败（VL 不可用 / 返回非法）后的重试间隔（秒）：避免每次读取
+# 场景 3D 空间、每次保存都打一次 VL。
+GLB_ANCHOR_ENSURE_RETRY_SECONDS = 600
+# 显式生成接口（POST /api/locations/{id}/anchors/generate）同步等待的整体超时（秒）：
+# 盖住 VL 整链（PHOTO_CAMERA_TOTAL_TIMEOUT）+ 前后几次 DB 读写与朝向基准同步。
+GLB_ANCHOR_GENERATE_API_TIMEOUT = PHOTO_CAMERA_TOTAL_TIMEOUT + 20
+
 # ===== 场景 3D 空间「根据默认图生成」（services/storyboard_spatial/location_world_generate.py）=====
 # 剧本工作台场景编辑处一键按默认图生成布景世界，不依赖剧本拆分上提。
 # 生成参数在 config/location_world_generate_constants.py（提示词正文属商业资产，
@@ -3243,7 +3254,8 @@ class StoryboardAutoGenerateConstants:
         SCENE_PLATE_WAIT_TIMEOUT_SECONDS + BATCH_SCHEDULER_INTERVAL_SECONDS - 1
     ) // BATCH_SCHEDULER_INTERVAL_SECONDS
     # ---- 场景朝向分桶缓存（scene_plate_angle_cache，t2i/image_edit 空场景图） ----
-    # 偏角 = normalize180(机位 yaw - location.reference_yaw)，范围 (-180°, 180°]。
+    # 偏角 = normalize180(机位罗盘方位角 - location.reference_yaw)，范围 (-180°, 180°]；
+    # 两个角度同口径（compass.azimuth_deg：0=北=-Z、90=东=+X，顺时针）。
     # |Δ| < DELTA_MIN（90°）用场景库默认照片；|Δ| ≥ 90° 用该场景该画幅的一张对面图。
     # 对面半圈不再按 60° 分格起名或分库存。标签固定为 SCENE_PLATE_OPPOSITE_LABEL。
     # 每场景 (location, 画幅) 只保留这一张，已有则复用，绝不另建（多图会互相矛盾）。

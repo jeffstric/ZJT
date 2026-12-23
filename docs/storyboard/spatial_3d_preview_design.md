@@ -395,6 +395,17 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
     对话里的「东西南北」换算（机位偏转角取的是相对基准锚点的 yaw 差，不受影响）。
   - **场景朝向元数据优先**：场景自带朝向（前端从 GLB 墙名解析的北 / 东世界
     单位向量，`normalize_world_compass`）时以它为准，默认轴向只是缺省回退。
+  - **机位 yaw 同口径（2026-12-19，§30.7.30）**：对面图 / 锚点链路的
+    `camera_yaw_deg`、`three_code._yaw_deg` 与库内 `location.reference_yaw`
+    一律改用 `compass.azimuth_deg`（此前为 atan2(dx, dz)：0=+Z、逆时针），
+    全链路只剩这一套角度口径；存量 reference_yaw 由 alembic
+    `no_191_20261219_ref_yaw_compass` 换算（新值 = (180° − 旧值) mod 360，
+    方向不变）。
+  - **取图不带 user_id**（2026-12-19）：拆分上提处调 `solve_photo_camera_sync`
+    不再透传场景归属用户的 `user_id`——场景照片在共享目录
+    `/upload/location/pic`，VL 链取图带 `user_id` 只放行该用户的
+    `upload/workflow/<uid>/`，相对路径照片会报「非法的图片路径」而静默回退
+    首镜机位（GLB 锚点通道同款事故，见 §30.7.31）。
   - **遗留**：`photo_camera_solver.py` 的 VL 提示词仍按旧口径标注（+Z=远端=北），
     只影响该次 VL 调用内部的文字标注，不影响坐标，待统一。
 - **上下/斜向**：罗盘只管水平分量；俯仰角（仰+/俯−）+ 水平距离 + eye 高度
@@ -1251,7 +1262,9 @@ build_directive_for_scene）输出档位。
   用例变红。
 - 存量截图不会自动重拍：`three_shot_ref_code_hash` 只覆盖本镜自身代码，批量
   补图（`refresh: false`）会继续复用旧截图；单镜生图与手动审查会强制重拍
-  （`refresh: true`）。
+  （`refresh: true`）。例外是**渲染契约版本**门（`three_shot_ref_capture_ver`，
+  §30.7.29）：渲染链路修复时上调版本，旧截图即使代码 hash 一致也会在批量
+  路径重拍一次自愈。
 
 ### 26.5 为什么不是「中心偏移」判据（2026-12-08 复核记录）
 
@@ -1466,7 +1479,8 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
   挂起任务显示 loading，`Promise.allSettled` 后重定取景（`_frameWorld`，
   从原 show 内联块提取）并刷新诊断（`_awaitEnvGroups`，切镜/关闭带 stale
   守卫）。环境在 `startScene` 时加载一次、序列内后续镜天然复用——与
-  「增量镜禁止重建」契约一致。
+  「增量镜禁止重建」契约一致。离屏截图/快照链路渲染前同样要等——见
+  §30.7.29（`awaitEnvGroups`，带超时 fail-open）。
 - **dispose 契约**：clone 整棵子树打 `userData.isEnvGlb` 标记；
   `disposeChildren`（startScene 重建）与 `_disposeObject`（切镜/关闭）两条
   路径均跳过标记节点的 geometry 与材质（模板共享，销毁即破坏后续镜头缓存；
@@ -1594,9 +1608,17 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
   （`services/storyboard_spatial/location_anchors.py`；编辑器 UI 以
   `ANCHOR_USE` 常量在按钮提示/状态行标明该对应）。
 - **统一读取入口** `resolve_location_anchors(location)`：anchor_json 有值
-  即权威；空时**迁移期**回退 `three_scene_code` 世界代码末尾的 setAnchor 行
-  （存量场景在编辑器重新摆点落库后移除，见 §30.6）。fail-open 口径与
-  `extract_anchor_cameras` 一致：单侧脏数据只让该侧为 None。
+  即权威；空时仅**未绑定 GLB** 的存量场景**迁移期**回退 `three_scene_code`
+  世界代码末尾的 setAnchor 行。绑定合法 glb_url 的场景不回退（2026-12-19，
+  §30.7.30）：体块世界与 GLB 是两套世界，anchor_json 为空即无锚点。行对象与
+  dict（`to_dict` 结果）均可。fail-open 口径与 `extract_anchor_cameras` 一致：
+  单侧脏数据只让该侧为 None。
+- **锚点生成通道**（`services/storyboard_spatial/glb_anchor_service.py`，
+  2026-12-19，§30.7.31）：绑定 GLB 却没有 anchor_json 的场景由系统按世界
+  元数据补双锚点——`default` = VL 看场景照片 + `spatial_json` 布局清单
+  推导的照片机位（罗盘俯视坐标），`opposite` = 几何推导；生成一次即锁定
+  （只在 anchor_json 为空时写入，永不覆盖）。触发点是创建者保存场景
+  （「摆完再首次保存」），读取不触发。
 - **世界代码列**：`three_scene_code` / `three_scene_code_initial` 保留在
   库但停读写；`GET /spatial` 仍返回二者仅为迁移期兼容，编辑器与下游渲染
   不消费（无世界时为空串，不报错）。
@@ -1605,8 +1627,9 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
 
 | 端点 | 语义 |
 | --- | --- |
-| `POST /api/locations/{id}/scene-asset` | 编辑器保存的**唯一落库路径**：glb_file（可选，落盘 `upload/scene/glb/` 写 glb_url）+ anchor_json（可选，校验后写列），至少给一个；仅创建者；世界代码不在此路径读写 |
-| `GET /api/locations/{id}/spatial` | 读权威源 glb_url/anchor_json/anchors（resolve 口径）+ 迁移期兼容字段 |
+| `POST /api/locations/{id}/scene-asset` | 编辑器保存的**唯一落库路径**：glb_file（可选，落盘 `upload/scene/glb/` 写 glb_url）+ anchor_json（可选，校验后写列），至少给一个；仅创建者；世界代码不在此路径读写。保存后仍无锚点时后台补锚点（摆完再首次保存，唯一的自动触发点），响应 `data.anchor_generation`（§30.7.31） |
+| `GET /api/locations/{id}/spatial` | 读权威源 glb_url/anchor_json/anchors（resolve 口径）+ 迁移期兼容字段；不触发锚点生成，只回报 `anchor_generation` = ready / pending / skipped 供面板轮询（§30.7.31） |
+| `POST /api/locations/{id}/anchors/generate` | 显式补锚点：VL 照片机位 + 几何对面推导，写 anchor_json 并同步朝向基准；已有锚点返回 ready 不重算；仅创建者；同步等待，超时 504；`data.status` = ready / generated / skipped / failed（§30.7.31） |
 | `DELETE /api/locations/{id}/spatial` | 回「从未绑定」态：`cleared_world_fields()` 清 glb_url + anchor_json + 退役中的体块世界三件套；仅创建者；幂等（本就无空间 cleared=false） |
 | `PUT /api/locations/{id}` | 世界代码保存通道**退役**：非空世界代码 → 400 `world_code_channel_retired`（防写第二权威）；空/纯空白 = 忽略（旧「清空=删除」语义迁到 DELETE /spatial） |
 | `POST /api/locations/{id}/spatial/generate` | 体块世界生成通道保留但设防：GLB 绑定场景拒绝（须先 DELETE 解绑），未绑定场景仍可手动生成恢复 |
@@ -1618,10 +1641,14 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
 ### 30.3 网页编辑器（`web/editor.html`）
 
 - **iframe 宿主 + postMessage 握手**：`zjt-editor-ready`（要鉴权）/
-  `zjt-editor-auth`（父页下发 token/userId/已存锚点，token 不进 URL 避免
-  落访问日志）/ `zjt-editor-saved`（保存成功父页刷新）/
+  `zjt-editor-auth`（父页下发 token/userId/已存锚点/照片宽高比，token 不进
+  URL 避免落访问日志）/ `zjt-editor-saved`（保存成功父页刷新）/
   `zjt-editor-anchors`（父页推送锚点）。同源约束：须由 ZJT web 静态服务
-  直出。只读查看模式隐藏保存/摆锚点。
+  直出。只读查看模式隐藏保存/摆锚点。未保存提醒与照片画幅另有四条
+  （§30.7.32）：`zjt-editor-dirty`（编辑器上报未保存状态）/
+  `zjt-editor-query-dirty` ↔ `zjt-editor-dirty-state`（关闭前查询）/
+  `zjt-editor-save-request` ↔ `zjt-editor-save-failed`（关闭前保存）/
+  `zjt-editor-photo-aspect`（场景照片宽高比）。
 - **能力**：建模（立方体/球/圆柱/圆锥 + 变换）、导入/导出 GLB、截图 PNG、
   双锚点两段式摆点（第一次=机位眼点 raycast+1.6m 眼高，第二次=注视目标，
   fov 45；标记在 `anchorRoot` 不随 GLB 导出）、💾 保存场景（导出 GLB +
@@ -1629,6 +1656,7 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
 - **✨生成 3D 场景 / 重新生成**：POST scene-spec 拿规格 → 前端
   `buildSceneFromSpec` 拼装（房间/地面墙色/objects 组合部件轮廓）→ 用户
   微调 → scene-asset 落库；规格不落列。
+- **没有 3D 空间时的画布空状态**（§30.7.34）：场景未绑 GLB 且画布为空时，画布中央显示「✨ 生成 3D 空间」大按钮（与左侧面板同一条生成路径）；只读查看不显示。
 - **视角方位指示器**：东南西北 + 上下（与建模墙面命名同口径：墙_北=-z、
   墙_南=+z、墙_东=+x、墙_西=-x）；亮球=当前视角朝向，点击 6 方位球移视角。
 - **对话改建模**（协议移植自旧 web 编辑器 chat_requests 队列 +
@@ -1686,6 +1714,9 @@ Provider 委托调用；商业修复不可用时只出诊断、不改机位。�
 1. **移除世界代码锚点回退**：存量场景在编辑器重新摆点、anchor_json 全量
    落库后（回退分支不再命中），删除 `resolve_location_anchors` 里
    `extract_anchor_cameras(three_scene_code)` 回退分支及对应测试用例。
+   **2026-12-19 起该回退只对未绑定 GLB 的存量场景生效**（GLB 绑定场景
+   不回退，§30.7.30）——回退分支的命中面已收缩到纯体块世界场景；GLB 场景
+   的锚点改由生成通道补齐（§30.7.31）。
 2. **列退役**：`three_scene_code` / `three_scene_code_initial` 当前保留作
    回滚底；回退移除且确认无存量消费后可在后续 alembic 迁移 drop 列。
 3. **保真度后续**：场景规格作为 scene-plate prompt 的布局摘要注入；
@@ -2417,3 +2448,331 @@ GLB 唯一权威后，绑定 GLB 的场景没有体块世界，两样东西跟�
 
 未绑定 GLB 的场景三项都不生效，逐字节保持老行为。规则、常量、实验依据与已知
 局限见 `spatial_prompt_design.md` §7。
+
+### 30.7.29 截图链路等待 GLB 环境 + 渲染契约版本（2026-12-19）
+
+- **现象**：GLB 绑定场景的 3D 机位截图、俯视鸟瞰、空间快照只有人偶和空网格，
+  没有房间（真机：故事板 9 分镜 147、故事板 14 分镜 1——后者代码完整，含
+  `startScene` + `loadEnv` + 3 个 `makeActor` + `setCamera`，与「缺码双保险」
+  无关）。根因：`loadEnv` 把 GLB 加载挂在 `ctx.envPending` 异步进行，三条离屏
+  链路重放后**同步立即渲染**，永远跑在加载完成的微任务之前；GLB 模板缓存
+  命中时同理。只有 3D 预览弹窗 `_awaitEnvGroups` 在等。
+- **等待环境**（`spatial_env_glb.js` `awaitEnvGroups(ctx, timeoutMs)`）：三条
+  链路（`three_shot_capture.js` `captureShotRef`、`three_topview_capture.js`
+  `ensureTopViewUrl` / `ensureShotTopViewUrl` / `ensureOppositeViewUrl`、
+  `spatial_snapshot.js` `generateSpatialSnapshotForScene`）重放后、渲染前
+  `await awaitEnvGroups(ctx)`。无挂起任务（非 GLB 场景、加载失败）立即返回；
+  挂起任务 `allSettled`（单个 reject 不阻断）。
+- **超时 fail-open**：等待上限 `ENV_AWAIT_TIMEOUT_MS`（8 秒）。网络卡住时到点
+  放行、按缺房间继续渲染——截图链路跑在生图之前的批量 ensure 与一致性审查
+  里，不能无限期挂起。超时的帧在 `ctx.envAwaitTimedOut` 置位，调用方**不落
+  渲染契约版本**（机位截图不写 `three_shot_ref_capture_ver`；本镜鸟瞰
+  `capture_ver` 置 `undefined`），下一次 ensure 判不新鲜重拍自愈；否则一张
+  超时空帧会被版本门永久当成新鲜。
+- **渲染契约版本**（让存量错图自愈）：代码 hash 只覆盖代码内容，修复前按旧
+  链路渲出的缺房间截图 hash 是对的，必须另立版本门。
+  - 机位截图：`CAPTURE_VER = 2`，写 `prompt_json.three_shot_ref_capture_ver`；
+    重拍判定统一走纯函数 `shouldRecaptureShotRef`（强制刷新 / 缺图 / 代码
+    hash 过期 / ver 过期任一成立才重拍），单镜 ensure 与批量
+    `ensureThreeShotRefImages` 同口径。
+  - 本镜鸟瞰：`TOPVIEW_VER = 2`，写 `shot_top_view_image.capture_ver`；
+    `shotTopViewFresh` 在「url 存在 + 机位一致」之外要求 ver 现行。
+  - 重拍时机：成图一致性审查（`shot_conformity.js` `reviewShotConformity`）
+    先强制重拍机位截图（`refresh: true`），再对本镜鸟瞰做保鲜
+    （`ensureShotTopViewUrl`，ver 过期才重渲，否则复用）——审查输入里的鸟瞰
+    取自落库的 `shot_top_view_image`，不在这里 ensure 就一直沿用修复前的旧图
+    （2026-12-19 真机：故事板 14 分镜 1 机位截图 12:33 已重拍出房间，鸟瞰仍是
+    11:54 的空网格）；单镜生图、单镜手动重拍（`events.js`）同样会重拍。批量
+    补图（`auto_missing_images.js`，`refresh: false`）只处理缺图待生成的镜，
+    这些镜的旧截图即使 hash 一致也会因 ver 过期重拍一次。
+  - **审查路径的鸟瞰保鲜此前从不生效（2026-12-19 晚修复）**：上一条写了审查
+    会对本镜鸟瞰保鲜，实际一直静默跳过——`reviewShotConformity` 先
+    `String(sceneId)` 再调 `ensureShotTopViewUrl`，而函数内
+    `state.scenes.find(item => item.id === sceneId)` 严格相等；接口给的分镜 id
+    是数字，字符串永远找不到 → 直接返回空串（应用日志坐实：19:25:15 手动
+    审查只上传了机位截图一张，没有第二张，审查用的仍是 11:54 的空网格鸟瞰）。
+    生图路径传的是 `current.id`（数字），批量路径传 `scene.id`，都不受影响——
+    所以同一故事板里批量重渲过的分镜鸟瞰带房间，手动审查过的分镜一直是旧图。
+    修复：三个 ensure 入口（`ensureTopViewUrl` / `ensureShotTopViewUrl` /
+    `ensureOppositeViewUrl`）统一改用类型无关的 `findSceneById`（按字符串比较）。
+- **验证**：`web/tests/spatial_env_glb.test.js`（`awaitEnvGroups` 5 例：settle
+  后返回同一 ctx、reject 不阻断、fail-open 三态、超时放行并置标记、按时
+  settle 清旧标记）；`web/tests/three_shot_capture.test.js`（`shouldRecaptureShotRef`
+  6 例 + ver 契约 3 例：旧截图重拍写回新 ver、超时帧不落 ver仍判需重拍、
+  渲染前确实等待环境）；`web/tests/three_topview_capture.test.js`（ver 门：
+  无 ver / 旧 ver 不新鲜，机位一致 + ver 现行才复用；字符串 id 进渲染链路
+  回归 + `findSceneById` 数字 / 字符串双形态）。
+- **遗留**：location 级鸟瞰（`ensureTopViewUrl`）与空间快照（`spatial_reference_image`）
+  只补了等待，没有版本门——修复前渲出的存量图要等各自既有的失效条件（场景
+  世界代码变化 / 手动刷新）才重渲。
+
+### 30.7.30 朝向口径统一 + GLB 绑定场景以世界元数据为准（2026-12-19）
+
+- **触发**：用户让排查故事板 14 分镜 14「当前 3D 场景的方位角度是否与 3D
+  空间的世界元数据一致」，随后拍板「保持口径一致，以世界元数据为准」。
+  排查结论：罗盘口径本身一致（大堂 GLB 墙_北 z=-6 / 墙_东 x=+4 解析出
+  north=(0,-1)/east=(1,0)，机位罗盘方位角 236.7°、自北左转 123.3°，与平面
+  示意图、预览截图、落库鸟瞰三方对得上）；但查出两类不一致：
+  1. **两套角度口径**：`scene_plate_angle_cache.camera_yaw_deg` 与
+     `three_code._yaw_deg` 用 atan2(dx, dz)（0=+Z、逆时针），与罗盘
+     `compass.azimuth_deg`（0=北=-Z、顺时针）是镜像关系，关系为
+     方位角 = (180° − yaw) mod 360。
+  2. **旧体块世界当权威**：绑定 GLB 但 `anchor_json` 为空的场景（本机库
+     14 个场景里 9 个，含大堂 location 13），`resolve_location_anchors`
+     迁移期回退到 `three_scene_code` 体块世界的 setAnchor——体块世界与 GLB
+     是两套世界（大堂：体块世界公案在 +Z、GLB 在 -Z，差 180°），
+     `reference_yaw=0°` 与默认/对面锚点全是旧世界口径。对面图分桶对大堂
+     15 镜全部反向（分镜 1 与照片同向却判偏差 168.8°，分镜 14 差 123°
+     却判 56.7°）。当前未影响出图：`SCENE_PLATE_INJECTION_ENABLED=False`
+     （2026-12-07 起），实际生图 15 镜带的都是照片顶视图。
+- **口径统一**：`camera_yaw_deg` 改为委托 `compass.azimuth_deg`（名称保留，
+  导出与 Provider 映射不动），`three_code._yaw_deg` 同；`yaw_delta` 的正值
+  语义随之变为「机位在基准顺时针侧（右手边）」，对面图判定只看 |Δ| 不受
+  影响；`audit_anchor_constraints` 取 abs，不受影响。存量数据由 alembic
+  `no_191_20261219_ref_yaw_compass` 换算：`reference_yaw = (180 − 旧值)
+  mod 360`（自反，downgrade 同一条 SQL）+ 列注释同步；`model/location.py`
+  CREATE_TABLE_SQL 注释同口径。真机数据只读对账：有 anchor_json 的 5 个
+  场景换算值与权威锚点方位角一致（差 <0.2°）。
+- **以世界元数据为准**（绑定合法 glb_url 的场景）：
+  - `location_anchors.resolve_location_anchors`：只认 `anchor_json`，不回退
+    体块世界码；新增行对象 / dict 双形态支持。未绑定 GLB 的存量场景维持
+    迁移期回退（命中面收缩到纯体块世界场景）。
+  - `scene_plate_angle_service`：没有 `anchor_json` 的 default 锚点即**无
+    朝向基准**——`_init_reference_yaw` 不再拿首镜机位猜、`_photo_reference_yaw`
+    不沿用库内遗留值（多半是旧体块世界写的），phase1 返回
+    `not_needed/no_reference_yaw`；有 opposite 锚点时方位清单经
+    `location_world_code` 取世界码（GLB 场景为空 → `no_orientation`
+    fail-open），门位登记 `entrances` 对 GLB 场景不再消费。
+  - `scene_plate_angle_cache.resolve_scene_plate_override`（生图注入侧）同
+    口径：无权威 default 锚点不注入，且不重放体块世界算隔离实体。
+  - `three_composition.background_segment_text`：调用方传入已解析的
+    `anchors`（dict）时只认它——没有 default 就不注「反打/侧打」，不再回退
+    链码 setAnchor；传 None 才回退（迁移期口径不变）。这是现行活跃链路
+    （3D 镜视频 prompt 的【机位朝向与背景】派生段）：此前 9 个场景的偏转角
+    都是对着旧体块世界锚点算的。
+  - 新增 `env_glbs.env_glb_of(location)`：行对象或 dict 的归一 glb_url，
+    朝向类消费点判「是否以 GLB 为权威」统一用它。
+- **行为变化须知**：无 `anchor_json` 的 GLB 场景从此没有朝向基准——对面图
+  不启用（顺带省掉按错基准触发的空场景图生成），视频派生段不再出现偏转角
+  提示。宁缺勿错：此前这些场景的偏转角是反的。补齐通道见 §30.7.31
+  （锚点生成后，对面图与视频派生段对这些场景恢复可用）。
+- **验证**：`tests/services/test_scene_plate_angle_cache.py` 79 例（存量 20 例
+  按新口径更新断言；新增 GLB 无锚点无基准、GLB 不重放体块世界/不消费门位、
+  注入侧同口径 3 例）、`test_location_anchors.py`（新增 GLB 绑定不回退、dict
+  形态 2 例）、`test_background_facts_derived.py`（新增已解析 anchors 无 default
+  不回退链码 1 例）；另按新口径更新 `test_location_world_generate.py`（体块
+  世界生成写入的 reference_yaw）、`test_scene_plate_prompt.py`（注入侧夹具），
+  并补齐 `test_spatial_3d_task_service.py` 里漏收 `anchors` 参数的过期 fake
+  （此前 TypeError 被吞、派生段恒为空串）。引用到 yaw / 锚点的 11 个测试文件
+  共 282 例通过；`scripts/lint_migration_names.py`（单头）/ `lint_blocking_calls.py` /
+  `lint_tool_executor_signature.py` 通过。全量 `tests/services` 本机回归另有 20
+  例环境性失败（许可证未启动 `LicenseAccessDenied`、unit 环境连不上 MySQL、
+  缺 `config_unit.yml`、过期 fake），失败栈不经过本次改动的函数，未处理。
+- **遗留**：`photo_camera_solver.py` 与体块世界生成提示词仍是旧口径
+  （+Z=远端=北），只作用于已退役的体块世界生成通道（§9.2.1.1 遗留项）；
+  本机库 9 个无锚点 GLB 场景的朝向基准由 §30.7.31 的生成通道补齐。
+- **用户操作**：后端重启（auto_migrate 开时 `no_191` 随启动自动执行，否则手跑
+  `alembic upgrade head`；换算只跑一次，勿手工重跑 upgrade()）。
+
+### 30.7.31 GLB 场景锚点生成通道（以世界元数据为准，2026-12-19）
+
+- **触发**：§30.7.30 起 GLB 绑定场景只认 `anchor_json`，本机库 14 个场景里
+  9 个（含大堂 location 13）没有锚点 → 对面图不启用、视频派生段不出偏转角。
+  编辑器自 §30.7.22 起不上送锚点，新建场景同样一直没有锚点。用户回复
+  「继续」推进补齐。
+- **方案**（`services/storyboard_spatial/glb_anchor_service.py`）：把 GLB 的
+  世界元数据 `spatial_json`（房间尺寸 + 家具世界坐标）转成 VL 可读的布局
+  清单，按**罗盘俯视坐标**（北=-Z 在上、南=+Z 在下、东=+X 在右、西=-X 在
+  左，与 `compass.py` 世界元数据约定、系统俯视鸟瞰同手性）让 VL 看场景照片
+  推导照片机位，落到 GLB 坐标：
+  - `build_glb_layout_brief(meta)`：房间四面墙坐标 + 家具逐行「位置、
+    旋转后的轴对齐占地、高度、离地、贴墙 / 三分区方位注记」；
+  - `default`（0° 照片机位）= VL 推导（提示词无「照片从哪边拍」的预设，
+    先认照片深处主体 → target 落其位置，拍摄者站在对侧后退）→
+    `parse_camera_json` 容错解析 → `sanitize_photo_camera` 几何钳制
+    （包围盒只取地面：站位严格在房间内缩 0.5 米范围，高度钳制，视线距离
+    下限）；
+  - `opposite`（180° 对面机位）= `derive_opposite_anchor` 几何推导（沿
+    default 视线推进到内缩房间边缘 / 挡视线物体前 0.35 米，回看 default）；
+  - VL 链复用 `photo_camera_solver`：`_solve_photo_camera` 增加可选
+    `system_prompt` / `user_text`，新增 `solve_camera_with_prompts` 入口
+    （同一组 `PHOTO_CAMERA_*` 超时）。体块世界自己的提示词（+Z=远端=北）
+    不动。
+- **遮挡码**（`occluder_world_code`）：`derive_opposite_anchor` 的「途中第一面
+  高体块前停下」为体块世界的墙段设计，只看 h≥1.2 不看竖直范围。GLB 家具里
+  顶面低于眼高的矮柜不挡视线，直接套用会把 180° 机位逼到「退化取远角」分支
+  （真机修表铺：1.3 米展示柜 → 对面机位偏到西南角、偏轴 30°）。推对面时传
+  遮挡码：竖直范围覆盖 default 眼高（含容差）且高过墙高阈值的物体保留原高，
+  其余压成矮块。修表铺修正后对面机位回到轴线（工作台与挂钟墙之间）。
+- **生成一次即锁定 + 宁缺勿错**：`anchor_json` 只在为空时写入（已有任一侧
+  锚点返回 ready，永不覆盖，与 §30.7.22 同口径）；落库前重读确认仍无锚点
+  （并发触发只锁一次）。因为锁定不可改，以下情形**不生成**、留给下次触发：
+  VL 失败 / 返回非法、站位落进挡眼高的物体里（`eye_inside_occluder`）、布局
+  里一件家具都没有（空房间没有可对的照片主体）。
+- **触发点**（2026-12-19 用户定稿「**摆完再首次保存**」：锚点在创建者摆完
+  布局后**首次保存**时生成，保存时机由用户掌握；读取场景 3D 空间 / 打开
+  3D 面板**不触发**——否则回来接着建模时一打开面板就可能锁到半成品布局。
+  编辑器里「生成」本就不落库，只有点「💾 保存场景」才调 `/scene-asset`，
+  所以「首次保存」天然是用户的主动动作）：
+  | 位置 | 方式 | 权限 |
+  | --- | --- | --- |
+  | `POST /api/locations/{id}/scene-asset` | **唯一的自动触发点**：保存后仍无锚点 → 后台排程（先清失败退避），响应 `data.anchor_generation` | 仅创建者 |
+  | `POST /api/locations/{id}/anchors/generate` | 同步等待，`data.status` = ready / generated / skipped(reason) / failed(reason)，超时 504 | 仅创建者 |
+  | `POST /scene/{id}/scene-plate/ensure` | phase1 判 `no_reference_yaw` 时先补锚点，补上后重判一次；补不上按原状态返回 | 分镜 EDIT（与该接口写 reference_yaw / material_caption 同口径） |
+  | `GET /api/locations/{id}/spatial` | 不触发，只回报 `anchor_generation`（供面板轮询生成结果） | 任何可读者 |
+  `anchor_generation`：ready = 已有锚点；pending = 已排程或正在生成（进程内
+  单飞表）；skipped = 没有锚点且不在生成。生成成功后调
+  `scene_plate_angle_service.sync_reference_yaw_to_default_anchor` 把朝向基准
+  对齐到新 default 锚点（与对面图 ensure 共用这一条规则）。
+- **取图不带 user_id**（2026-12-19 晚真机事故「锚点生成失效」）：VL 链的
+  `image_url_to_base64` / `resolve_upload_path` 一旦收到 `user_id`，就把可读
+  范围限定到该用户的 `upload/workflow/{user_id}` 目录；场景照片在共享目录
+  `/upload/location/pic`，首版把触发方的 `user_id` 透传了进去，相对路径照片
+  全部报「照片读取失败: 非法的图片路径」——茶寮、库房保存四次都失败，只有
+  大堂靠绝对 URL 的远程下载兜底碰巧通过。修复：`solve_glb_photo_camera` /
+  `generate_glb_anchors` 不再收 `user_id`（计费归因走 auth_token），与体块
+  世界链路同样传 None；公共入口仍接受 `user_id` 仅作调用方统一传参。干跑
+  没暴露是因为独立进程里没带 `user_id`，单测没拦住是因为把 VL 链整体打了桩
+  ——新增 `test_relative_scene_photo_fetch_ignores_user` 走**真实**取图链路
+  （只打桩压缩 / 选模型 / VL 调用），按线上调用形态带 `user_id` 触发。修复后
+  只读复现（未落库）：茶寮 24.8 秒、库房 37.2 秒、面馆 14.8 秒、走廊 25.2 秒
+  均推导成功。**同款坑一并修复**（仓库里对面图隔离检查、角色外观锚定早已
+  各自在调用处改成不传并留有注释）：① `api/storyboard.py` 拆分上提处的体块
+  世界照片机位推导（`solve_photo_camera_sync`）此前透传场景归属用户的
+  `user_id`，相对路径照片的场景 VL 推导静默失败、default 锚点退回「段首镜
+  机位」——只影响未绑定 GLB 的体块世界场景；② 同文件对面图 ensure 的材质
+  描述识图（`describe_image(..., purpose='location_material')`）同病：真机上
+  只有照片是绝对地址的大堂有 `material_caption`，其余 13 个相对路径场景全无
+  （确定性复现：带 `user_id` 报「非法的图片路径」，不带则取图通过）。两处都
+  改为 `user_id=None`（图片取自场景行，是可信的服务端资产）。**保留不动**：
+  通用识图接口（`POST /api/video-workflow/describe-image`，图片 URL 由用户
+  自填、多为用户自己 workflow 目录下的图）继续带 `user_id`——那里是真实的
+  用户目录隔离边界。
+- **单飞与退避**（进程内）：同一场景同时只跑一个生成任务，排程时同步占位
+  （并发的触发不会再排一个任务白打一次 VL）；VL 失败按
+  `GLB_ANCHOR_ENSURE_RETRY_SECONDS`（600 秒）退避（显式接口与对面图 ensure
+  前置直接调服务，受它保护：一批分镜连续 ensure 时首个失败后其余不再各打
+  一次 VL）。场景保存（`/scene-asset`）排程前先清退避：保存可能改了布局，
+  应立刻重试。多进程部署下各进程各一份，最坏多推导一次，重读保证只锁一次。
+  显式接口整体超时 `GLB_ANCHOR_GENERATE_API_TIMEOUT`（120 秒）。
+- **前端**（`location_world_editor.js`）：编辑器保存后（尚无锚点）或面板打开
+  时若 `anchor_generation=pending`，每 3 秒轮询 `/spatial`（最多 40 次 ≈
+  120 秒，盖住 VL 整链最坏耗时——真机单次 15~37 秒、链路总超时 100 秒）；
+  锚点到手即经 `zjt-editor-anchors` 下发 iframe（编辑器重画静态标记）、失效
+  3D 缓存并广播 `location-world-changed`；服务端回报不在生成时收手并提示
+  「在编辑器里重新保存场景即可重试」，轮询到头仍在生成则提示「仍在生成」。
+  决策逻辑 `anchorPollDecision` 纯函数化（vitest）。
+- **真机干跑**（只读、不写库；VL = doubao-seed-2-0-lite，单次 13~17 秒）：
+  | 场景 | default（eye → target） | opposite |
+  | --- | --- | --- |
+  | 13 余杭县衙大堂 | (0, 1.6, 2.5) → (0, 1.2, −3.2) 公案桌，方位角 0°（站南侧朝北） | (0, 1.6, −5.5) 贴北墙回看 |
+  | 9 周伯修表铺 | (0, 1.6, 1.8) → (0, 1.5, −2.1) 挂钟墙 | (0, 1.6, −1.76) |
+  | 6 303室案发现场 | (0, 1.6, 2.4) → (0, 1.2, 0.5) 麻将桌 | (0, 1.6, −2.44) 阳台推拉门前 |
+  三个场景方位角都是 0°（站南侧朝北）：编辑器按照片建模时约定「照片深处 =
+  北」，属预期，不是 VL 偷懒。
+- **验证**：新增 `tests/services/test_glb_anchor_service.py` 47 例（布局清单
+  罗盘坐标与方位注记、等价体块代码、遮挡码、对面推导含矮柜不拦回归、
+  solve / generate fail-open、真实取图链路不带 user_id 回归、ensure 全部分支、
+  单飞 / 失败退避 / 保存清退避即重试 / 排程）、`tests/api/test_location_anchor_generate.py` 25 例（显式接口、
+  `/spatial` 只回报状态不排程、`/scene-asset` 保存触发、对面图 ensure 前置）；
+  `web/tests/location_world_editor.test.js` 增 3 例（共 29 例通过）。受影响的
+  19 个服务 / 接口测试文件回归 402 例：401 通过，1 例
+  `test_scene_plate_batch.py` 为单测环境连不上 MySQL 的环境性失败（用户查询
+  处抛连接拒绝，栈不经过本次改动的函数）。`lint_migration_names` /
+  `lint_blocking_calls` / `lint_tool_executor_signature` / `lint_frontend_xss`
+  通过。
+- **注意与遗留**：
+  - 锚点生成后布局再改，锚点不跟着变（与编辑器锚点「生成后锁定」同口径）；
+    没有「重新生成」入口——用户明确「其他的先不动」，暂不提供。
+  - 新建场景：摆完布局再点首次保存即生成并锁定；保存时布局为空（一件家具
+    都没有）不生成，摆完再保存一次即可。
+  - 存量 9 个无锚点场景在后端重启后**不会自动补齐**（读取不触发）：由创建者
+    在编辑器里各保存一次，或调显式接口；给这些场景的分镜生图时，对面图
+    ensure 也会自动补。补齐前它们仍无朝向基准（§30.7.30 的宁缺勿错行为
+    不变）。
+
+### 30.7.32 3D 空间面板：关闭前未保存提醒 + 0° 照片视角覆盖范围（2026-12-23）
+
+用户定稿两件事（3D 空间编辑弹窗）：① 已生成/修改场景但没点保存就关弹窗时要
+提醒；② 3D 空间里要能看到场景照片对应的视角覆盖范围。实现全在前端
+（`web/editor.html` 编辑器 + `web/js/storyboard/location_world_editor.js` 宿主
++ `web/css/location_world_editor.css` 确认框样式 + `lwe_*` i18n 键），后端零改动。
+
+**未保存提醒（保存 / 不保存 / 取消）**
+
+- 覆盖**所有**改场景内容的操作：✨生成 / 重新生成、对话改建模（modify 与新建
+  两条分支）、手动增删复制、四方向旋转、拖拽/旋转/缩放（gizmo `objectChange`）、
+  大纲可见性、属性面板（名称/颜色/自发光/位置/旋转/缩放）、导入 GLB。只读查看
+  不置标记（不能保存，问了也没用）。
+- 编辑器侧：`markSceneDirty()` 置标记并向宿主上报 `zjt-editor-dirty`；保存成功
+  `clearSceneDirty(version)` 清标记——**保存期间又有改动**（版本号变了）则不清，
+  仍是未保存状态；前置校验没过（缺 location_id / 只读 / 空场景）、导出失败、
+  落库失败一律回 `zjt-editor-save-failed`（带原因）；保存进行中重复请求不重复发。
+- 宿主侧：`requestClose()`（✕ / 遮罩 / Esc 三个入口共用）改为异步——先发
+  `zjt-editor-query-dirty`，等 `zjt-editor-dirty-state`（800ms 超时；超时时按
+  编辑器最近一次上报兜底，曾报过 dirty 就当作有未保存，宁可多问一次也不静默丢
+  改动）；`dirty && canSave` 才弹确认框。**保存** → `zjt-editor-save-request`
+  （复用编辑器「💾 保存场景」同一条落库路径），等 `zjt-editor-saved` 才真正
+  关闭；`zjt-editor-save-failed` 或 90 秒超时 → 弹窗保持打开并在状态行提示。
+  **不保存** → 直接关。**取消** / 确认框开着时按 Esc → 保持打开。关闭流程进行中
+  忽略重复触发；任何一步回来会话已换（弹窗被别处关掉）即收手；
+  `closeLocationWorldEditor()` 仍是同步函数（外部直接调用行为不变）。
+
+**0° 照片视角覆盖范围（半透明视锥体 + 地面覆盖扇形）**
+
+- 只画 0°（default）照片机位；180° 保持现有球 + 连线。
+- 画幅：宿主打开面板时读场景照片 `reference_image`（0° 锚点即由它推导）的
+  `naturalWidth/naturalHeight` 下发（随 `zjt-editor-auth`，照片尺寸迟到时走
+  `zjt-editor-photo-aspect`）；读不到尺寸时编辑器按 16:9 兜底。
+- fov 口径与下游一致：three.js 的 fov 是**垂直**视场角，水平半视场正切 =
+  `tan(fov/2) × 画幅宽高比`（`three_axis.py` / `frame_list.py` 同式）。
+- 几何：视锥（4 个侧面半空间 + 过 eye 的近平面）按 Sutherland–Hodgman 裁剪到
+  房间包围盒 `Box3.setFromObject(modelRoot)`——四个侧面 + 四面墙/顶上的落点面
+  （内缩 1cm 防共面闪烁）+ 地面覆盖扇形（视锥 ∩ 可见地面；可见地面用 9 根自上
+  而下的射线取最低命中面，避开 5cm 地板厚度把扇形埋在板内，画在地面上方 1.2cm）。
+  「延伸到房间边界」即此裁剪：机位平视时地面扇形从下缘射线落地点开始、一直到墙。
+- 渲染：体积半透明（0.10）+ 被墙/家具挡住的部分留一层不做深度测试的极淡轮廓
+  （0.04）+ 轮廓线（0.55）+ 地面扇形更亮（0.30）+ 扇形描边。挂在 `anchorRoot`
+  下：不随 GLB 导出、`pick()` 打不到；重画前释放旧几何体。
+- 重画时机：锚点变化、画幅下发、GLB 载入完成、生成/导入/对话改建模完成；拖拽类
+  改动由渲染循环按 300ms 节流重画（房间包围盒变了才需要）。
+
+**验证**
+
+- `web/tests/location_world_editor.test.js` 增 8 例（照片宽高比、照片地址、关闭
+  决策、保存回执判定）、`web/tests/location_world_editor_session.test.js` 增 7 例
+  （无改动直接关 / 取消 / 不保存 / 保存等回执才关 / 保存失败保持打开 / 确认框 Esc /
+  查询超时兜底）；两份共 46 例通过。
+- 真机（内置浏览器，真实宿主脚本 + 真实编辑器 iframe，临时验收页已删除）：4:3
+  假照片 → 编辑器拿到 4:3 画幅（非 16:9 兜底）并渲染出视锥 + 地面扇形；点 ✕ 弹
+  「保存 / 不保存 / 取消」；取消保持打开、不保存直接关、保存失败保持打开并提示
+  原因、保存成功才关闭且未保存标记清除；控制台无告警。
+- 四项 lint（migration / blocking / tool_executor_signature / frontend_xss）通过。
+
+**注意与遗留**
+
+- 覆盖范围是**几何示意**：按锚点机位 + 画幅 + 房间包围盒算，不含家具遮挡（被家具
+  挡住的部分仍画在范围内）。
+- 照片尺寸读不到（无照片 / 加载失败 / 8 秒超时）时按 16:9 画，不是照片真实画幅。
+- 面板打开期间场景照片被替换不会重新下发画幅（锚点同样锁定，不重算）。
+
+### 30.7.34 没有 3D 空间时的画布空状态（2026-12-23）
+
+用户反馈：场景还没有 3D 空间时，打开 3D 空间面板只有一片黑色空白，找不到创建入口。
+定稿：**画布中央空状态**放一个「✨ 生成 3D 空间」大按钮；**只读查看不显示**。
+
+- **显示条件**（`editor.html` 的 `refreshEmptyState()`）：有 `location_id` + 非只读 + 未绑 GLB
+  （`?glb=` 为空）+ 画布里一个物体都没有 + 不在生成中。绑了 GLB 却加载失败、用户自己
+  把场景清空，都不算「没有 3D 空间」，不显示（状态条已有提示）。
+- **行为**：按钮与左侧面板的「✨ 生成 3D 场景」同一条路径（`generateScene(false)` →
+  `POST /scene-spec` → `buildSceneFromSpec`）；生成中由 `#genOverlay` 浮层盖住并收起按钮，
+  生成失败后场景仍空、按钮自动回来可直接重试，生成成功后场景非空、按钮自动收起。
+- **刷新时机**：`renderOutliner()`（增/删/复制/清空/生成/对话改建模都会走）、`emptyScene()`、
+  导入 GLB、`generateScene()` 开始与结束。容器 `pointer-events:none`、只有按钮可点，
+  不挡拖拽转视角。
+- **位置**：卡片在右侧视角按钮列（方位指示器 / 初始视角 / 摄像机 / X 光，占右侧 104px）以左的
+  空白区居中，窄视口自动收窄，不压按钮（弹窗内画布只有约 568px 宽，单纯居中会压住按钮）。
+- **只读查看**（`readonly=1`，「🌍 查看 3D 空间」入口）保持不显示：只读不能生成也不能保存。
+- **验证**：`web/tests/editor_empty_state.test.js` 源码不变量（位置在画布、只读不显示、
+  未绑 GLB 且空场景才显示、按钮走生成、各变更点刷新）。
+

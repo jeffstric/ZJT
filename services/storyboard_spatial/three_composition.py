@@ -786,7 +786,8 @@ def build_directive_for_scene(
     投影与机位偏转角；缺省时背景段只含与画幅无关的事实（fail-open）。
     anchors：场景已解析双锚点（location.anchor_json 优先，
     resolve_location_anchors 口径），作【机位朝向与背景】段机位偏转角的
-    基准；缺省回退链代码 setAnchor（迁移期口径，GLB 唯一权威 §30）。
+    基准；传入即只认它（无 default = 无基准、不注偏转角），未传（None）
+    才回退链代码 setAnchor（迁移期口径，GLB 唯一权威 §30）。
     glb_boxes：场景 GLB 的物体盒（glb_layout.load_location_glb_boxes），
     只有绑定 GLB 的场景才有；传了就在【机位朝向与背景】段里追加「本镜入画
     清单」（frame_list.py）。未绑定 GLB 的场景不传，指令逐字节不变。
@@ -1298,12 +1299,14 @@ def background_segment_text(
 ) -> str:
     """派生事实 + 机位偏转角 →【机位朝向与背景】段（无可用事实返回空串）。
 
-    偏转角：本镜机位 yaw 对 location 基准锚点 yaw 的差；≥120° 注「反打」、
-    ≥45° 注「侧打」，其余不注（正打不占 prompt 字数）。
+    偏转角：本镜机位罗盘方位角对 location 基准锚点方位角的差；≥120° 注
+    「反打」、≥45° 注「侧打」，其余不注（正打不占 prompt 字数）。
 
-    基准锚点优先级（GLB 唯一权威 §30）：调用方经 ``anchors`` 传入已解析的
-    双锚点（location.anchor_json 优先，resolve_location_anchors 口径）；
-    未传时回退 chain_codes 末尾的 setAnchor 行（迁移期口径）。
+    基准锚点优先级（GLB 唯一权威 §30，以世界元数据为准）：调用方经
+    ``anchors`` 传入已按权威源解析的双锚点（resolve_location_anchors 口径）
+    时**只认它**——dict 里没有 default 就是无基准、不注偏转角（GLB 绑定
+    场景无 anchor_json 即此情形，不再拿旧体块世界的 setAnchor 当基准）；
+    调用方未解析（None）才回退 chain_codes 末尾的 setAnchor 行。
 
     frame_list：GLB 场景的「本镜入画清单」正文（frame_list.glb_frame_list_text），
     接在派生事实之后、收尾句之前；空串时本段逐字节不变。
@@ -1315,7 +1318,7 @@ def background_segment_text(
     if camera:
         try:
             default_anchor = None
-            if isinstance(anchors, dict) and anchors.get("default"):
+            if isinstance(anchors, dict):
                 default_anchor = anchors.get("default")
             else:
                 extracted = extract_anchor_cameras(

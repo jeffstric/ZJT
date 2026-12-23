@@ -1222,10 +1222,14 @@ def decompose_parsed_three_codes(parsed_data: dict) -> List[Dict[str, Any]]:
                 try:
                     from services.storyboard_spatial import solve_photo_camera_sync
                     row = location_rows.get(location_db_id)
+                    # 取图不带 user_id：场景照片在共享目录 /upload/location/pic，
+                    # resolve_upload_path 带 user_id 只放行 upload/workflow/<uid>/，
+                    # 相对路径照片会报「非法的图片路径」而静默回退首镜机位
+                    # （2026-12-19；与 GLB 锚点通道同款事故）
                     photo_camera = solve_photo_camera_sync(
                         getattr(row, 'reference_image', None),
                         world,
-                        user_id=getattr(row, 'user_id', None),
+                        user_id=None,
                     )
                 except Exception:
                     logger.exception(
@@ -5870,6 +5874,37 @@ async def generate_scene_image(
     return JSONResponse(result)
 
 
+async def _ensure_glb_anchors_for_plate(scene, user_id, auth_token) -> bool:
+    """对面图 ensure 前置补锚点（以世界元数据为准，§30.7.27）：返回是否补上了锚点。
+
+    只对「绑定 GLB 且没有任何一侧锚点」的场景调 VL 推导（其余一次 DB 读即
+    返回）；生成后锁定并同步朝向基准。整体超时 GLB_ANCHOR_GENERATE_API_TIMEOUT。
+    任何失败只告警、返回 False，对面图按 not_needed/no_reference_yaw 降级。
+    """
+    from config.constant import GLB_ANCHOR_GENERATE_API_TIMEOUT
+    from services.storyboard_spatial.glb_anchor_service import ensure_location_glb_anchors
+    from services.storyboard_spatial.scene_plate_job import _location_id, _prompt_dict
+
+    location_id = _location_id(_prompt_dict(scene))
+    if not location_id:
+        return False
+    try:
+        result = await asyncio.wait_for(
+            ensure_location_glb_anchors(
+                location_id, user_id=user_id,
+                auth_token=_normalize_auth_token(auth_token),
+            ),
+            timeout=GLB_ANCHOR_GENERATE_API_TIMEOUT,
+        )
+    except Exception as exc:
+        logger.warning("[scene-plate] 前置补锚点失败 location=%s: %s", location_id, exc)
+        return False
+    if result.get('status') == 'generated':
+        logger.info("[scene-plate] 前置补锚点成功 location=%s", location_id)
+        return True
+    return False
+
+
 @router.post('/scene/{scene_id}/scene-plate/ensure')
 @require_permission("storyboard:generate")
 async def ensure_scene_plate(
@@ -5934,6 +5969,16 @@ async def ensure_scene_plate(
         logger.warning("[scene-plate] ensure phase1 失败 scene=%s: %s", scene_id, exc)
         return JSONResponse({'status': 'not_needed', 'reason': 'error'})
 
+    # 以世界元数据为准（§30.7.27）：绑定 GLB 却没有锚点的场景没有朝向基准——
+    # 显式请求对面图时先补锚点，补上后重判一次；补不上按 not_needed 返回，不阻断生图。
+    if state.get('status') == 'not_needed' and state.get('reason') == 'no_reference_yaw':
+        if await _ensure_glb_anchors_for_plate(scene, user_id, auth_token):
+            try:
+                state = await asyncio.to_thread(ensure_scene_plate_phase1, scene_id, ratio)
+            except Exception as exc:
+                logger.warning("[scene-plate] ensure phase1 重判失败 scene=%s: %s", scene_id, exc)
+                state = {'status': 'not_needed', 'reason': 'error'}
+
     if state.get('status') in ('not_needed', 'ready'):
         return JSONResponse(state)
 
@@ -5944,7 +5989,10 @@ async def ensure_scene_plate(
         try:
             described = await describe_image(
                 str(state.get('reference_image')),
-                user_id=user_id,
+                # 取图不带 user_id：场景照片是共享目录 /upload/location/pic 下的
+                # 可信资产（取自场景行），带 user_id 会被限定到该用户的 workflow
+                # 目录而报「非法的图片路径」，材质描述静默生成失败（2026-12-19）
+                user_id=None,
                 purpose='location_material',
             )
             caption = str(described.get('description') or '').strip() if described.get('success') else ''
@@ -6033,7 +6081,9 @@ async def update_scene_plate_meta(
 
     Body: { reference_yaw?: number|null, material_caption?: string|null }。
     reference_yaw 是全部桶位的锚点：改写会整体重排桶映射（既有桶图错位），
-    调用方需确认场景照片更换后才允许修改。
+    调用方需确认场景照片更换后才允许修改。口径为罗盘方位角（0=北=-Z、
+    90=东=+X，顺时针，与 compass.azimuth_deg 同口径）；绑定 GLB 的场景没有
+    anchor_json 时该值不作为朝向基准（以世界元数据为准）。
     """
     user_id = get_user_id_from_header(user_id)
     # 3D 空间商业能力门：未注册 Provider 时统一 403（fail-closed，计划任务 5）。

@@ -828,6 +828,15 @@ export async function reviewShotConformity(sceneId) {
             } catch (error) {
                 console.warn('[shot-conformity] 3D 截图重拍失败，沿用已有截图:', error);
             }
+            // 俯视鸟瞰同样保鲜：审查输入里的鸟瞰取自落库的 shot_top_view_image，修复前
+            // 按旧链路渲出的鸟瞰缺房间（无 capture_ver），不在这里 ensure 就一直沿用。
+            // ensureShotTopViewUrl 自带保鲜判定（ver 现行且机位一致才复用），不会每次审查都重渲
+            try {
+                const { ensureShotTopViewUrl } = await import('./three_topview_capture.js');
+                await ensureShotTopViewUrl(id);
+            } catch (error) {
+                console.warn('[shot-conformity] 本镜鸟瞰保鲜失败，沿用已有鸟瞰:', error);
+            }
         }
         const data = await api.reviewSceneShotConformity(id, { force: true });
         const report = (data && data.report) || null;
