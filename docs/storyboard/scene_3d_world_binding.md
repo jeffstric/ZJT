@@ -352,7 +352,7 @@ context["location_worlds"] = [
 > (怕误伤走位);GLB 场景的固定件只存在于 `spatial_json`,同样不能猜。本守卫改为
 > **由模型显式点名、服务端只校验自洽**:
 >
-> - **约定**:场景带空间元数据时,拆分主调用、缺码补写(`_retry_missing_three_codes`)与
+> - **约定**:场景带空间元数据时,拆分主调用与
 >   单镜补建(`shot_three_scene_generate`)的 3D 条款在「世界坐标空间元数据」小节之后追加
 >   `build_glb_anchor_clause()`:角色站位以清单里某件物体为依据时,在该角色
 >   `makeActor/moveActor` 的 options 里写 `near: '<物体名>'`(名称与清单逐字一致),坐标由
@@ -547,7 +547,7 @@ audit 告警/冲突检测/自动生成世界落库前归一）。
     最后一次调用、其余 options 保留、幂等、角色名带数字、遵守率统计;
 23. `tests/services/test_shot_three_scene_generate.py` / `test_env_glb_binding.py` /
     `tests/llm/test_script_parser_three_code_diag.py`:补建提示词带条款、单镜路径吸附后落库、
-    拆分主调用与缺码补写提示词带条款、缺码补写明细带场景名。
+    拆分主调用提示词带条款。
 
 **回归**:企业包 `enterprise/tests/services/test_storyboard_spatial_three_framing.py` /
 `enterprise/tests/services/test_storyboard_spatial_space_review.py`、主仓

@@ -2979,12 +2979,6 @@ class SpatialPromptConstants:
     SPATIAL_INTENT_AUDIT_MAX_RETRIES = 2
     # 派生事实段单独开关（P3 回退位；只关派生段，不影响 prompt schema）。
     SPATIAL_DERIVED_FACTS_ENABLED = True
-    # 发布后缺码兜底（双保险①）：拆分发布完成后轻量扫描全板，对仍缺
-    # three_scene_code 的分镜调 supplement_scene_three_scene 自动补建。
-    # 仅在异步 3D 管线关闭时生效（开启时由 spatial_3d_task 全量负责）。
-    # 2026-12-18 故事板11 分镜2 事故：段内 LLM 漏写整段缺键、链路只记快照
-    # 不补救 → 前端常驻缺码横幅。默认开；出问题可关回旧行为。
-    SPATIAL_MISSING_CODE_BACKFILL_ENABLED = True
 
     # ---- 派生事实（构图指令【机位朝向与背景】段）----
     # 派生事实条数上限（入画大件 + 角色身后背景 + 机位身后清单合计），

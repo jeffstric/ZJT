@@ -87,21 +87,15 @@ def _three_segment(**overrides):
 
 
 def _run(monkeypatch, tmp_path, shots, *, segment_context=None, reasoning=REASONING,
-         finish_reason="stop", retry_content=None, calls_out=None, locations=None):
-    """假 LLM 客户端跑一遍解析并返回 (parsed, 首次调用 messages)。不读库、不调模型。
-
-    retry_content：第 2 次及以后的 call_api 固定返回该内容（② 缺码定向重试用）；
-    不传时所有调用都返回拆分响应（重试会因缺 codes 列表而 fail-open）。
-    calls_out：传入列表则追加全部 call_api kwargs，供断言重试提示词。
-    locations：拆分响应 locations 数组（缺码补写按它把 location_id 换成场景名）。
-    """
+         finish_reason="stop"):
+    """假 LLM 客户端跑一遍解析并返回 (parsed, 首次调用 messages)。不读库、不调模型。"""
     monkeypatch.chdir(tmp_path)
     if segment_context is None:
         segment_context = _three_segment()
     content = json.dumps(
         {
             "characters": [],
-            "locations": list(locations or []),
+            "locations": [],
             "props": [],
             "shot_groups": [{"group_id": "grp_001", "group_name": "撞见", "shots": shots}],
         },
@@ -112,8 +106,7 @@ def _run(monkeypatch, tmp_path, shots, *, segment_context=None, reasoning=REASON
     class FakeClient:
         def call_api(self, **kwargs):
             calls.append(kwargs)
-            body = retry_content if retry_content is not None and len(calls) > 1 else content
-            message = SimpleNamespace(content=body)
+            message = SimpleNamespace(content=content)
             if reasoning is not None:
                 message.reasoning_content = reasoning
             choice = SimpleNamespace(message=message, finish_reason=finish_reason)
@@ -131,8 +124,6 @@ def _run(monkeypatch, tmp_path, shots, *, segment_context=None, reasoning=REASON
         segment_context=segment_context,
         strict_json=True,
     ))
-    if calls_out is not None:
-        calls_out.extend(calls)
     return parsed, calls[0]["messages"]
 
 
@@ -362,48 +353,8 @@ def test_snapshot_truncates_oversized_file_and_keeps_lf(tmp_path):
     assert (directory / "task1_seg_0001_x_response.txt").read_bytes() == b"{}"
 
 
-# ---- ② 解析处单镜定向重试（_retry_missing_three_codes，双保险②）----
-#
-# 真机背景（2026-12-18 故事板11 分镜2）：段内 LLM 响应里该镜整个缺失
-# three_scene_code 键（同段其余镜正常），链路只记诊断快照不补救 →
-# 前端常驻缺码横幅。这里在解析收尾对缺代码镜追加一次定向生成。
-
-def test_retry_fills_missing_three_code_and_suppresses_snapshot(monkeypatch, tmp_path, caplog):
-    retry_content = json.dumps(
-        {"codes": [{"shot_id": "s001", "three_scene_code": CODE}]},
-        ensure_ascii=False,
-    )
-    calls: list = []
-    with caplog.at_level(logging.INFO, logger="llm.script_parser"):
-        parsed, _messages = _run(
-            monkeypatch, tmp_path, [_shot("s001", None), _shot("s002", CODE)],
-            retry_content=retry_content, calls_out=calls,
-            locations=[{"id": "loc_001", "name": "更衣室"}],
-        )
-
-    shots = _flat_shots(parsed)
-    assert shots[0]["three_scene_code"] == CODE
-    # 补写成功 → 对账缺码为空，不再落现场快照
-    assert not SNAPSHOT_DIR.exists()
-    summaries = [r for r in _diag_records(caplog) if r.getMessage().startswith("[split-three-diag] {")]
-    assert len(summaries) == 1
-    meta = json.loads(summaries[0].getMessage().split("[split-three-diag] ", 1)[1])
-    assert meta["missing_shots"] == []
-    # 拆分调用 1 次 + 定向重试 1 次；重试提示词带 3D 条款与缺代码镜信息
-    # （合并 develop 2026-12-22 缺码根因修复后，three_code_block 注入的是拆分口径
-    # 条款 SPLIT_THREE_SCENE_CODE_REQUIREMENTS，不再是 3D 生成任务真源）
-    assert len(calls) == 2
-    retry_prompt = calls[1]["messages"][1]["content"]
-    assert SPLIT_THREE_SCENE_CODE_REQUIREMENTS in retry_prompt
-    assert "s001" in retry_prompt
-    assert "three_scene_code" in retry_prompt
-    # 补写明细只带内部 location_id 时模型得自己猜场景（2026-12-20 画布工作流 14：
-    # 补写出的 15 镜全部靠猜）→ 同时给场景名
-    assert "location_id=loc_001 location_name=更衣室 " in retry_prompt
-
-
 # ---- 参照物锚定条款（glb_object_anchor，2026-12-20 画布工作流 14「点名了卷帘门
-# 却站反」）：场景带空间元数据时，拆分主调用与缺码补写共用的 3D 条款里要求模型
+# 却站反」）：场景带空间元数据时，拆分主调用与单镜补建共用的 3D 条款里要求模型
 # 在角色调用 options 里用 near 点名站位参照物，服务端据此校验/吸附。----
 
 GLB_ENTRY = {
@@ -443,63 +394,17 @@ def test_main_call_prompt_without_spatial_meta_has_no_anchor_clause(monkeypatch,
     assert build_glb_anchor_clause() not in user_prompt
 
 
-def test_retry_prompt_carries_anchor_clause_too(monkeypatch, tmp_path):
-    retry_content = json.dumps(
-        {"codes": [{"shot_id": "s001", "three_scene_code": CODE}]}, ensure_ascii=False)
-    calls: list = []
+def test_diag_skipped_when_async_3d_pipeline_enabled(monkeypatch, tmp_path):
+    """异步 3D 管线开启时代码由 spatial_3d_task 全量负责，解析处不诊断缺码。
 
-    _run(
-        monkeypatch, tmp_path, [_shot("s001", None), _shot("s002", CODE)],
-        segment_context=_three_segment(env_glbs=[GLB_ENTRY]),
-        retry_content=retry_content, calls_out=calls,
-    )
-
-    assert len(calls) == 2
-    assert build_glb_anchor_clause() in calls[1]["messages"][1]["content"]
-
-
-def test_retry_rejects_code_without_setcamera(monkeypatch, tmp_path):
-    """重试响应缺 setCamera（坏镜）：不采纳，仍走快照诊断 + 发布后兜底①。"""
-    retry_content = json.dumps(
-        {"codes": [{"shot_id": "s001", "three_scene_code": "makeActor('李卫国', 0, 0);"}]},
-        ensure_ascii=False,
-    )
-    parsed, _messages = _run(monkeypatch, tmp_path, [_shot("s001", None)], retry_content=retry_content)
-
-    assert "three_scene_code" not in _flat_shots(parsed)[0]
-    assert SNAPSHOT_DIR.exists()
-
-
-def test_retry_garbage_response_is_fail_open(monkeypatch, tmp_path, caplog):
-    """重试响应不是 JSON：只告警，解析结果原样保留（缺码走快照+兜底①）。"""
-    with caplog.at_level(logging.INFO, logger="llm.script_parser"):
-        parsed, _messages = _run(
-            monkeypatch, tmp_path, [_shot("s001", None)],
-            retry_content="抱歉，我无法生成代码。",
-        )
-
-    assert "three_scene_code" not in _flat_shots(parsed)[0]
-    assert SNAPSHOT_DIR.exists()
-    retries = [r for r in caplog.records if "[split-three-retry]" in r.getMessage()]
-    assert any(r.levelno == logging.WARNING and "补写失败" in r.getMessage() for r in retries)
-
-
-def test_retry_skipped_when_async_3d_pipeline_enabled(monkeypatch, tmp_path):
-    """异步 3D 管线开启时代码由 spatial_3d_task 全量负责，解析处不重复重试。
-
-    合并 develop_f1399 判定同源后：异步接管时 three_code_gate 返回 NOT_REQUESTED，
-    缺码诊断整条不执行（此前「只换条款不参与判定」会每次误报缺码并落快照），
-    所以本镜既不重试也不落快照。
+    判定同源（three_code_gate）：异步接管时返回 NOT_REQUESTED，缺码诊断整条不执行
+    （此前「只换条款不参与判定」会每次误报缺码并落快照）。
     """
     from config.constant import SpatialPromptConstants
 
     monkeypatch.setattr(SpatialPromptConstants, "SPATIAL_PROMPT_ENABLED", True)
     monkeypatch.setattr(SpatialPromptConstants, "SPATIAL_3D_ASYNC_ENABLED", True)
-    calls: list = []
-    parsed, _messages = _run(
-        monkeypatch, tmp_path, [_shot("s001", None)], calls_out=calls,
-    )
+    parsed, _messages = _run(monkeypatch, tmp_path, [_shot("s001", None)])
 
-    assert len(calls) == 1  # 只有拆分调用，无定向重试
     assert "three_scene_code" not in _flat_shots(parsed)[0]
     assert not SNAPSHOT_DIR.exists()  # 判定为 NOT_REQUESTED，不诊断缺码

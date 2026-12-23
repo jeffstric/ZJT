@@ -48,7 +48,6 @@
   - `SPATIAL_3D_TASK_TIMEOUT_SECONDS` / `SPATIAL_3D_LLM_TIMEOUT_SECONDS` /
     `SPATIAL_3D_MAX_OUTPUT_TOKENS` / `SHOT_STEP_BUDGET_SECONDS`
   - `SPATIAL_DERIVED_FACTS_MAX_ITEMS`（派生事实条数上限）/ `SPATIAL_DERIVED_FACTS_ENABLED`（派生段单独开关）
-  - `SPATIAL_MISSING_CODE_BACKFILL_ENABLED = True`（发布后缺码兜底①，见 [拆分质检](storyboard_script_split_qc.md)「three_scene_code 缺失诊断」）
 - 基线脚本 `temp/spatial_baseline_stats.py` + `temp/_baseline_spatial.md`。
 
 ### P1 拆分侧（llm/script_parser.py + 企业包 split_prompts.py）
@@ -202,8 +201,6 @@
 
 `SPATIAL_DERIVED_FACTS_ENABLED`：单独关闭【机位朝向与背景】派生段（P3 回退位）。
 
-`SPATIAL_MISSING_CODE_BACKFILL_ENABLED`（默认开）：发布后缺码兜底①的开关。缺码双保险（解析处定向补写 ② + 发布后自动补建 ①）只在异步 3D 管线关闭的前两行生效；`True/True` 行的 3D 代码由 `spatial_3d_task` 全量负责，不重复补。
-
 `SpatialPromptConstants.SPATIAL_FRAME_LIST_ENABLED`（默认开）：GLB 场景「本镜入画清单」
 总开关（§7.2）。清单是【机位朝向与背景】段的一部分，`SPATIAL_DERIVED_FACTS_ENABLED=False`
 时一并关闭。
@@ -323,8 +320,7 @@ GLB 唯一权威（spatial_3d_preview_design.md §30）之后，绑定 `glb_url`
 **输出约定（提示词条款 `glb_object_anchor.build_glb_anchor_clause`）**：场景带空间元数据时，
 在「世界坐标空间元数据」小节之后要求——角色站位以清单里某件物体为依据时，在该角色
 `makeActor/moveActor` 的 options 里写 `near: '<物体名>'`（名称与清单逐字一致），坐标由该物体
-的位置与尺寸推算；没有参照依据的角色不写。拆分主调用、缺码补写、单镜补建三处同条款；
-缺码补写的分镜明细同时带 `location_name`（场景清单与元数据按场景名索引）。
+的位置与尺寸推算；没有参照依据的角色不写。拆分主调用与单镜补建两处同条款。
 
 **服务端校验**：站位离所点名的物体占地超过 2.5 米即吸附到物体旁（房间摆反时朝向镜像），
 点名的物体对不上只出告警；挂在发布终检最前、取景守卫之前。机制、阈值取舍与可观测性见
