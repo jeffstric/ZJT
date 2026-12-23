@@ -39,6 +39,17 @@ LIMIT 1000
 
 ZIP 中只保留一份 `full_assets`。v1 的 `images/`、`audios/` 不再重复打包；导入时从同一份全量资产恢复 v1 兼容目录，保证提交前的草稿图片和音频仍可使用。相同源路径只登记一个资产 ID。
 
+### 本地缺失资产兜底与降级
+
+导出登记资产时，若本地 `<base_dir>/upload/` 下找不到对应文件（例如远端 TTS 落盘的配音仅存在于远端磁盘/共享目录），不再直接抛 `FileNotFoundError` 中断导出，而按以下顺序处理：
+
+1. 按 `local_path`（`upload/...` 或 `/upload/...`）查询 `media_file_mapping`，对非空 `cloud_path` 通过七牛存储（`qiniu_long_term` / `qiniu`）生成下载 URL 并尝试下载；
+2. 若云端下载不可用，且引用本身是 `http(s)://` 源 URL，则尝试从该源 URL 流式下载；
+3. 兜底下载成功：文件仍打包进 `full_assets`，保留原 `upload_dir` 与文件名生成 `asset://` / `asset-path://` 引用，包保持自包含，导入流程不变。下载临时目录在导出结束（`AssetCollector.close()`）时统一清理；单次下载超时与大小上限由 `config/constant.py` 的 `WORLD_FULL_ASSET_DOWNLOAD_*` 常量控制；
+4. 所有兜底均失败：记录 warning 日志并保留原始 URL（不替换为 `asset://`），导出继续进行，对应资产不进入 `assets.json`。
+
+非法路径（绝对路径穿越、`..` 等）仍抛 `ValueError`，不做降级。
+
 ### 精简二次写回
 
 恢复时先在首轮 INSERT 解析已有引用，仅把存在前后向引用、确实需要延迟回填的记录放入第二阶段。第二阶段重新计算目标数据，并且只在结果与首轮数据不同时执行 UPDATE，避免对所有记录进行约 2N 次写入。

@@ -1,11 +1,25 @@
 import base64
 import hashlib
 import json
+import logging
 import re
+import shutil
+import tempfile
+import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
+
+import httpx
+
+from config.constant import (
+    WORLD_FULL_ASSET_DOWNLOAD_CHUNK_SIZE,
+    WORLD_FULL_ASSET_DOWNLOAD_MAX_BYTES,
+    WORLD_FULL_ASSET_DOWNLOAD_TIMEOUT_SECONDS,
+    WORLD_FULL_CDN_URL_EXPIRES_SECONDS,
+)
+from utils.file_storage import get_file_storage
 
 from .schema import (
     GENERATED_COLUMNS,
@@ -23,6 +37,8 @@ REF_PREFIX = 'ref://'
 KEY_PREFIX = 'key://'
 ASSET_PREFIX = 'asset://'
 ASSET_PATH_PREFIX = 'asset-path://'
+
+logger = logging.getLogger(__name__)
 
 
 def make_ref(table: str, value: Any) -> str:
@@ -186,10 +202,19 @@ class AssetCollector:
     _URL_RE = re.compile(r"(?P<url>(?:https?://[^\s/'\"()<>]+)?/upload/[\w./%@+-]+)")
     _RELATIVE_RE = re.compile(r"(?<![\w/])(?P<url>upload/[\w./%@+-]+)")
 
-    def __init__(self, base_dir: Path):
+    def __init__(self, base_dir: Path, store=None, storage_factory=None):
         self.base_dir = Path(base_dir)
-        self.assets = []
-        self._by_upload_path = {}
+        self.store = store
+        self._storage_factory = storage_factory or get_file_storage
+        self._storages: Dict[str, Any] = {}
+        self.assets: List[Dict[str, Any]] = []
+        self._by_upload_path: Dict[str, Optional[Dict[str, Any]]] = {}
+        self._temp_dir: Optional[Path] = None
+
+    def close(self) -> None:
+        if self._temp_dir is not None:
+            shutil.rmtree(self._temp_dir, ignore_errors=True)
+            self._temp_dir = None
 
     def sanitize(self, value: Any) -> Any:
         if isinstance(value, dict):
@@ -202,7 +227,9 @@ class AssetCollector:
             if normalized.startswith(f'{upload_root}/'):
                 relative = normalized[len(upload_root) + 1:]
                 asset_id = self._register(f'upload/{relative}')
-                return f'{ASSET_PATH_PREFIX}{asset_id}'
+                if asset_id is not None:
+                    return f'{ASSET_PATH_PREFIX}{asset_id}'
+                return value
             value = self._URL_RE.sub(self._replace_match, value)
             if ASSET_PREFIX not in value:
                 value = self._RELATIVE_RE.sub(self._replace_match, value)
@@ -213,14 +240,18 @@ class AssetCollector:
         url = match.group('url')
         upload_path = url.split('/upload/', 1)[1] if '/upload/' in url else url[len('upload/'):]
         upload_path = f'upload/{upload_path}'
-        asset_id = self._register(upload_path)
+        source_url = url if url.startswith(('http://', 'https://')) else None
+        asset_id = self._register(upload_path, source_url=source_url)
+        if asset_id is None:
+            return match.group(0)
         if url.startswith('upload/'):
             return f'{ASSET_PATH_PREFIX}{asset_id}'
         return match.group(0).replace(url, f'{ASSET_PREFIX}{asset_id}')
 
-    def _register(self, upload_path: str) -> str:
+    def _register(self, upload_path: str, source_url: Optional[str] = None) -> Optional[str]:
         if upload_path in self._by_upload_path:
-            return self._by_upload_path[upload_path]['asset_id']
+            cached = self._by_upload_path[upload_path]
+            return cached['asset_id'] if cached else None
         pure = PurePosixPath(upload_path)
         if pure.is_absolute() or '..' in pure.parts or '\\' in upload_path:
             raise ValueError(f'非法资产路径: {upload_path}')
@@ -228,27 +259,116 @@ class AssetCollector:
         source = self.base_dir / 'upload' / Path(*relative.parts)
         resolved = source.resolve()
         upload_root = (self.base_dir / 'upload').resolve()
-        if upload_root not in resolved.parents or not resolved.is_file():
-            raise FileNotFoundError(f'世界资产文件不存在: {upload_path}')
+        if upload_root not in resolved.parents:
+            raise ValueError(f'非法资产路径: {upload_path}')
+        materialized: Optional[Path] = resolved if resolved.is_file() else self._recover_missing(
+            upload_path, relative, source_url,
+        )
+        if materialized is None:
+            logger.warning(
+                '世界资产本地缺失且云端/源URL兜底均不可用，保留原 URL: %s (source=%s)',
+                upload_path, source_url,
+            )
+            self._by_upload_path[upload_path] = None
+            return None
+        metadata = self._build_metadata(materialized, relative, resolved.name)
+        self.assets.append(metadata)
+        self._by_upload_path[upload_path] = metadata
+        return metadata['asset_id']
+
+    def _build_metadata(
+        self, source: Path, relative: PurePosixPath, original_name: str,
+    ) -> Dict[str, Any]:
         digest = hashlib.sha256()
-        with resolved.open('rb') as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+        with source.open('rb') as stream:
+            for chunk in iter(lambda: stream.read(WORLD_FULL_ASSET_DOWNLOAD_CHUNK_SIZE), b''):
                 digest.update(chunk)
         asset_id = f'asset_{len(self.assets) + 1}'
-        suffix = resolved.suffix
+        suffix = PurePosixPath(original_name).suffix
         entry = f'full_assets/{asset_id}{suffix}'
-        metadata = {
+        return {
             'asset_id': asset_id,
             'entry': entry,
             'upload_dir': relative.parent.as_posix(),
-            'file_name': resolved.name,
+            'file_name': original_name,
             'sha256': digest.hexdigest(),
-            'size': resolved.stat().st_size,
-            'source_path': str(resolved),
+            'size': source.stat().st_size,
+            'source_path': str(source),
         }
-        self.assets.append(metadata)
-        self._by_upload_path[upload_path] = metadata
-        return asset_id
+
+    def _recover_missing(
+        self, upload_path: str, relative: PurePosixPath, source_url: Optional[str],
+    ) -> Optional[Path]:
+        for url in self._candidate_download_urls(upload_path, source_url):
+            downloaded = self._download_asset(url, relative.suffix)
+            if downloaded is not None:
+                return downloaded
+        return None
+
+    def _candidate_download_urls(
+        self, upload_path: str, source_url: Optional[str],
+    ) -> List[str]:
+        urls: List[str] = []
+        for cloud_path in self._lookup_cloud_paths(upload_path):
+            for section in ('qiniu_long_term', 'qiniu'):
+                try:
+                    if section not in self._storages:
+                        self._storages[section] = self._storage_factory(section=section)
+                    storage = self._storages[section]
+                    url = storage.get_download_url(
+                        cloud_path, expires=WORLD_FULL_CDN_URL_EXPIRES_SECONDS,
+                    )
+                    if url and url not in urls:
+                        urls.append(url)
+                except Exception as e:
+                    logger.debug('生成云端资产下载地址失败 section=%s: %s', section, e)
+        if source_url and source_url not in urls:
+            urls.append(source_url)
+        return urls
+
+    def _lookup_cloud_paths(self, upload_path: str) -> List[str]:
+        if self.store is None:
+            return []
+        try:
+            rows = self.store.fetch_where_in(
+                'media_file_mapping', 'local_path', [upload_path, f'/{upload_path}'],
+            )
+        except Exception as e:
+            logger.warning('查询 media_file_mapping 兜底记录失败 %s: %s', upload_path, e)
+            return []
+        paths: List[str] = []
+        for row in rows or []:
+            cloud_path = row.get('cloud_path')
+            if cloud_path and cloud_path not in paths:
+                paths.append(cloud_path)
+        return paths
+
+    def _download_asset(self, url: str, suffix: str) -> Optional[Path]:
+        if self._temp_dir is None:
+            self._temp_dir = Path(tempfile.mkdtemp(prefix='world_export_assets_'))
+        dest = self._temp_dir / f'{uuid.uuid4().hex}{suffix}'
+        timeout = httpx.Timeout(WORLD_FULL_ASSET_DOWNLOAD_TIMEOUT_SECONDS)
+        try:
+            with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+                with client.stream('GET', url) as response:
+                    response.raise_for_status()
+                    content_length = response.headers.get('content-length', '')
+                    if content_length.isdigit() and int(content_length) > WORLD_FULL_ASSET_DOWNLOAD_MAX_BYTES:
+                        raise ValueError(f'文件大小超过上限 {WORLD_FULL_ASSET_DOWNLOAD_MAX_BYTES}')
+                    total = 0
+                    with dest.open('wb') as output:
+                        for chunk in response.iter_bytes(WORLD_FULL_ASSET_DOWNLOAD_CHUNK_SIZE):
+                            total += len(chunk)
+                            if total > WORLD_FULL_ASSET_DOWNLOAD_MAX_BYTES:
+                                raise ValueError(f'文件大小超过上限 {WORLD_FULL_ASSET_DOWNLOAD_MAX_BYTES}')
+                            output.write(chunk)
+            if dest.stat().st_size <= 0:
+                raise ValueError('下载文件为空')
+            return dest
+        except Exception as e:
+            dest.unlink(missing_ok=True)
+            logger.warning('世界资产兜底下载失败 url=%s: %s', url.split('?', 1)[0], e)
+            return None
 
     def public_metadata(self) -> list:
         return [

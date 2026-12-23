@@ -228,7 +228,7 @@ def export_full_world_streaming(
     legacy_zip = legacy_export(user_id, world_id)
     output_path = f'{legacy_zip}.full.tmp'
     store = store or MySQLWorldPackageStore()
-    collector = AssetCollector(Path(manager.base_dir))
+    collector = AssetCollector(Path(manager.base_dir), store=store)
     try:
         with zipfile.ZipFile(legacy_zip, 'r') as source, zipfile.ZipFile(
             output_path, 'w', zipfile.ZIP_DEFLATED,
@@ -273,3 +273,5 @@ def export_full_world_streaming(
         if os.path.exists(legacy_zip):
             os.unlink(legacy_zip)
         raise
+    finally:
+        collector.close()

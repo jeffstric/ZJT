@@ -58,7 +58,7 @@ class FullWorldSnapshotBuilder:
         serialized = serialize_tables(tables)
         aliases = build_business_id_aliases(tables)
         serialized = normalize_business_refs(serialized, aliases)
-        collector = AssetCollector(Path(base_dir))
+        collector = AssetCollector(Path(base_dir), store=self.store)
         serialized = collector.sanitize(serialized)
         counts = {table: len(rows) for table, rows in serialized.items()}
         return {
@@ -212,6 +212,7 @@ def export_full_world(manager, user_id: str, world_id: str, legacy_export, store
     legacy_zip = legacy_export(user_id, world_id)
     snapshot = None
     output_path = f'{legacy_zip}.full.tmp'
+    collector = None
     try:
         builder = FullWorldSnapshotBuilder(store=store)
         snapshot = builder.build(user_id, world_id, manager.base_dir)
@@ -258,3 +259,6 @@ def export_full_world(manager, user_id: str, world_id: str, legacy_export, store
         if os.path.exists(legacy_zip):
             os.unlink(legacy_zip)
         raise
+    finally:
+        if collector is not None:
+            collector.close()

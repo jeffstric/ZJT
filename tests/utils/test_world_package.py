@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from config.constant import WORLD_FULL_SNAPSHOT_FILENAME
-from script_writer_core.world_package.common import dumps
+from script_writer_core.world_package import common as world_common
+from script_writer_core.world_package.common import AssetCollector, dumps
 from script_writer_core.world_package.exporter import FullWorldSnapshotBuilder, export_full_world
 from script_writer_core.world_package.streaming import export_full_world_streaming
 from script_writer_core.world_package.streaming_import import restore_full_world_v3
@@ -706,3 +707,147 @@ def test_asset_replacement_does_not_confuse_prefix_ids():
         'path': 'upload/scene/glb/twenty-one.glb',
         'voice': '/upload/character/pic/one.png',
     }
+
+
+class _FakeStreamResponse:
+    def __init__(self, status_code=200, content=b'', headers=None):
+        self.status_code = status_code
+        self._content = content
+        self.headers = headers or {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f'HTTP {self.status_code}')
+
+    def iter_bytes(self, chunk_size):
+        for offset in range(0, len(self._content), chunk_size):
+            yield self._content[offset:offset + chunk_size]
+
+
+class _FakeHttpClient:
+    routes = {}
+    requested = []
+
+    def __init__(self, **kwargs):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def stream(self, method, url):
+        self.requested.append(url)
+        route = self.routes.get(url)
+        if isinstance(route, Exception):
+            raise route
+        if isinstance(route, dict):
+            return _FakeStreamResponse(**route)
+        return _FakeStreamResponse(404, b'')
+
+
+def _fake_storage_factory(section='qiniu'):
+    return SimpleNamespace(
+        get_download_url=lambda key, expires: f'https://cdn.example.com/{section}/{key}?e=1',
+    )
+
+
+def test_asset_collector_missing_local_uses_cloud_mapping_download(tmp_path, monkeypatch):
+    _FakeHttpClient.routes = {
+        'https://cdn.example.com/qiniu_long_term/tts/a.wav?e=1': {'content': b'CLOUD-WAV'},
+    }
+    _FakeHttpClient.requested = []
+    monkeypatch.setattr(world_common.httpx, 'Client', _FakeHttpClient)
+    store = FakeStore({'media_file_mapping': [{
+        'id': 1, 'local_path': 'upload/tts/result_audio/a.wav',
+        'cloud_path': 'tts/a.wav', 'status': 'active',
+    }]})
+    collector = AssetCollector(tmp_path, store=store, storage_factory=_fake_storage_factory)
+    try:
+        source_url = 'https://remote.example.com/upload/tts/result_audio/a.wav'
+        assert collector.sanitize({'voice': source_url}) == {'voice': 'asset://asset_1'}
+        assert collector.sanitize({'voice_again': source_url}) == {'voice_again': 'asset://asset_1'}
+        assert _FakeHttpClient.requested == [
+            'https://cdn.example.com/qiniu_long_term/tts/a.wav?e=1',
+        ]
+        assert collector.assets[0]['upload_dir'] == 'tts/result_audio'
+        assert collector.assets[0]['file_name'] == 'a.wav'
+        assert collector.assets[0]['sha256'] == hashlib.sha256(b'CLOUD-WAV').hexdigest()
+        zip_path = tmp_path / 'out.zip'
+        with zipfile.ZipFile(zip_path, 'w') as zipf:
+            collector.write_assets(zipf)
+        with zipfile.ZipFile(zip_path) as zipf:
+            assert zipf.read('full_assets/asset_1.wav') == b'CLOUD-WAV'
+        temp_dir = collector._temp_dir
+        assert temp_dir is not None and temp_dir.exists()
+    finally:
+        collector.close()
+    assert not temp_dir.exists()
+
+
+def test_asset_collector_falls_back_to_source_url_then_keeps_missing_url(tmp_path, monkeypatch, caplog):
+    _FakeHttpClient.routes = {
+        'https://cdn.example.com/qiniu_long_term/cloud/b.wav?e=1': {'status_code': 404},
+        'https://cdn.example.com/qiniu/cloud/b.wav?e=1': {'status_code': 404},
+        'https://remote.example.com/upload/tts/result_audio/b.wav': {'content': b'SOURCE-WAV'},
+        'https://remote.example.com/upload/tts/result_audio/gone.wav': {'status_code': 404},
+    }
+    _FakeHttpClient.requested = []
+    monkeypatch.setattr(world_common.httpx, 'Client', _FakeHttpClient)
+    store = FakeStore({'media_file_mapping': [{
+        'id': 2, 'local_path': 'upload/tts/result_audio/b.wav',
+        'cloud_path': 'cloud/b.wav', 'status': 'active',
+    }]})
+    collector = AssetCollector(tmp_path, store=store, storage_factory=_fake_storage_factory)
+    try:
+        b_url = 'https://remote.example.com/upload/tts/result_audio/b.wav'
+        gone_url = 'https://remote.example.com/upload/tts/result_audio/gone.wav'
+        with caplog.at_level('WARNING', logger='script_writer_core.world_package.common'):
+            sanitized = collector.sanitize({'b': b_url, 'gone': gone_url, 'rel': 'upload/props/none.png'})
+        assert sanitized == {'b': 'asset://asset_1', 'gone': gone_url, 'rel': 'upload/props/none.png'}
+        assert len(collector.assets) == 1
+        assert collector.assets[0]['file_name'] == 'b.wav'
+        # 同一缺失资产重复引用只尝试一次下载
+        collector.sanitize(gone_url)
+        assert _FakeHttpClient.requested.count(gone_url) == 1
+        assert '世界资产本地缺失且云端/源URL兜底均不可用' in caplog.text
+    finally:
+        collector.close()
+
+
+def test_streaming_export_keeps_unavailable_asset_urls(tmp_path, monkeypatch):
+    _FakeHttpClient.routes = {}
+    _FakeHttpClient.requested = []
+    monkeypatch.setattr(world_common.httpx, 'Client', _FakeHttpClient)
+    source_dir = tmp_path / 'source'
+    source_dir.mkdir()
+    missing_url = 'https://remote.example.com/upload/character/voice/gone.wav'
+    source = FakeStore({
+        'world': [{'id': 2, 'user_id': 1, 'name': 'W'}],
+        'character': [{'id': 11, 'world_id': 2, 'name': 'c', 'voice_desc': missing_url}],
+    })
+    manager = SimpleNamespace(base_dir=source_dir)
+
+    def legacy_export(user_id, world_id):
+        path = tmp_path / 'legacy.zip'
+        with zipfile.ZipFile(path, 'w') as zipf:
+            zipf.writestr('worlds/world_2.json', _json({'name': 'W'}))
+            zipf.writestr('metadata.json', _json({'export_version': '1.0'}))
+        return str(path)
+
+    full_path = export_full_world_streaming(
+        manager, '1', '2', legacy_export, store=source, include_history=False,
+    )
+    with zipfile.ZipFile(full_path) as zipf:
+        manifest = json.loads(zipf.read('manifest.json'))
+        assert manifest['asset_count'] == 0
+        assert json.loads(zipf.read('assets.json')) == []
+        character = json.loads(zipf.read('snapshot/character.ndjson').strip())
+        assert character['voice_desc'] == missing_url
