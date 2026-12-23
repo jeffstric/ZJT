@@ -377,21 +377,19 @@ def scenario_move_group(h: IsolationHarness):
 
 
 def scenario_membership(h: IsolationHarness):
-    """成员归属：只能吸收未分组用户、只能在范围内挪动；范围外的人挪不动，也不会被改到"""
+    """成员归属：只能在范围内挪动；未分组用户与范围外的人挪不动，也不会被改到"""
     b_before, a2_before = h.view(GROUP_B), h.view(GROUP_A2)
-    # 候选：未分组 + 本范围内其他分组的成员；叶子分组的管理员只能看到未分组的
-    assert h.candidate_ids(ADMIN_A1, GROUP_A1) == {U_A1A, U_UNGROUPED, PLAIN}
-    assert h.candidate_ids(ADMIN_A2, GROUP_A2) == {U_UNGROUPED, PLAIN}
-    assert h.candidate_ids(ADMIN_B1, GROUP_B1) == {U_UNGROUPED, PLAIN}
-    assert h.candidate_ids(ADMIN_A, GROUP_A) == {
-        U_UNGROUPED, PLAIN, ADMIN_A1, U_A1, U_A1A, ADMIN_A2, U_A2,
-    }
+    # 候选：本范围内其他分组的成员；未分组用户一律不可见（分组管理员不能枚举全站未分组用户）
+    assert h.candidate_ids(ADMIN_A1, GROUP_A1) == {U_A1A}
+    assert h.candidate_ids(ADMIN_A2, GROUP_A2) == set()
+    assert h.candidate_ids(ADMIN_B1, GROUP_B1) == set()
+    assert h.candidate_ids(ADMIN_A, GROUP_A) == {ADMIN_A1, U_A1, U_A1A, ADMIN_A2, U_A2}
     everyone = set(h.state()['users'])
     assert h.candidate_ids(ROOT, GROUP_A1) == everyone - {ADMIN_A1, U_A1}
 
     before = h.state()
-    # 树外的人（兄弟分组、另一棵树、上级分组的直属成员）：404，归属不变
-    for target_user in (U_A2, U_B1, U_A, ADMIN_B, 999):
+    # 树外的人（兄弟分组、另一棵树、上级分组的直属成员）与未分组用户：404，归属不变
+    for target_user in (U_A2, U_B1, U_A, ADMIN_B, U_UNGROUPED, PLAIN, 999):
         h.put(ADMIN_A1, f'/api/admin/users/{target_user}/group', json={'group_id': GROUP_A1A}, expect=404)
     # 自己的人也不能挪到范围外（兄弟、另一棵树、不存在的分组）
     for target_group in (GROUP_A2, GROUP_B1, 999):
@@ -400,21 +398,19 @@ def scenario_membership(h: IsolationHarness):
     h.put(ADMIN_A1, f'/api/admin/users/{ROOT}/group', json={'group_id': GROUP_A1A}, expect=403)
     assert h.state() == before
 
-    # 吸收未分组用户
-    h.put(ADMIN_A1, f'/api/admin/users/{U_UNGROUPED}/group', json={'group_id': GROUP_A1A}, expect=200)
-    assert h.user(U_UNGROUPED)['group_id'] == GROUP_A1A
     # 范围内挪动：A1a → A1
-    h.put(ADMIN_A1, f'/api/admin/users/{U_UNGROUPED}/group', json={'group_id': GROUP_A1}, expect=200)
-    assert h.user(U_UNGROUPED)['group_id'] == GROUP_A1
-    # 移出到未分组
+    h.put(ADMIN_A1, f'/api/admin/users/{U_A1A}/group', json={'group_id': GROUP_A1}, expect=200)
+    assert h.user(U_A1A)['group_id'] == GROUP_A1
+    # 移出到未分组：范围内的人可以移出，移出后分组管理员就管不到他了
     h.put(ADMIN_A1, f'/api/admin/users/{U_A1}/group', json={'group_id': None}, expect=200)
     assert h.user(U_A1)['group_id'] is None
-    assert h.member_ids(ADMIN_A1, GROUP_A1, include_descendants=True) == {ADMIN_A1, U_UNGROUPED, U_A1A}
+    assert h.member_ids(ADMIN_A1, GROUP_A1, include_descendants=True) == {ADMIN_A1, U_A1A}
     # 别的分组、别的树一个都没变
     assert h.view(GROUP_B) == b_before and h.view(GROUP_A2) == a2_before
     assert h.user(U_A)['group_id'] == GROUP_A
-    # 候选随之更新，仍然不含范围外的人
-    assert h.candidate_ids(ADMIN_A1, GROUP_A1) == {U_A1, U_A1A, PLAIN}
+    assert h.user(U_UNGROUPED)['group_id'] is None and h.user(PLAIN)['group_id'] is None
+    # 候选随之更新：A1a 已空，移出的 U_A1 变成未分组后不可见
+    assert h.candidate_ids(ADMIN_A1, GROUP_A1) == set()
 
 
 def scenario_admin_appointment(h: IsolationHarness):
@@ -425,15 +421,15 @@ def scenario_admin_appointment(h: IsolationHarness):
     # 本组（含自己）
     h.put(ADMIN_A1, appoint.format(uid=U_A1), json={'is_group_admin': True}, expect=403)
     h.put(ADMIN_A1, appoint.format(uid=ADMIN_A1), json={'is_group_admin': False}, expect=403)
-    # 兄弟分组、另一棵树、上级分组的管理员
+    # 兄弟分组、另一棵树、上级分组的管理员：范围外，按「不存在」处理
     for target in (ADMIN_A2, ADMIN_B, ADMIN_B1, ADMIN_A):
-        h.put(ADMIN_A1, appoint.format(uid=target), json={'is_group_admin': False}, expect=403)
+        h.put(ADMIN_A1, appoint.format(uid=target), json={'is_group_admin': False}, expect=404)
     # 范围外的人不能被任命
     for target in (U_A, U_A2, U_B1):
-        h.put(ADMIN_A1, appoint.format(uid=target), json={'is_group_admin': True}, expect=403)
-    # 未分组的人 / 全局管理员
-    h.put(ADMIN_A1, appoint.format(uid=U_UNGROUPED), json={'is_group_admin': True}, expect=400)
-    h.put(ADMIN_A1, appoint.format(uid=ROOT), json={'is_group_admin': True}, expect=400)
+        h.put(ADMIN_A1, appoint.format(uid=target), json={'is_group_admin': True}, expect=404)
+    # 未分组的人同样按「不存在」处理（不能借 400/403 的差异探测未分组用户）；全局管理员 403
+    h.put(ADMIN_A1, appoint.format(uid=U_UNGROUPED), json={'is_group_admin': True}, expect=404)
+    h.put(ADMIN_A1, appoint.format(uid=ROOT), json={'is_group_admin': True}, expect=403)
     assert h.state() == before
 
     # 任命严格下级分组（A1a）的成员
@@ -445,9 +441,9 @@ def scenario_admin_appointment(h: IsolationHarness):
     # 重复任命必须幂等：MySQL 对「值没变化」的 UPDATE 返回 0 行，不能据此判成「用户未分组」
     h.put(ADMIN_A1, appoint.format(uid=U_A1A), json={'is_group_admin': True}, expect=200)
     assert h.user(U_A1A)['is_group_admin'] == 1
-    # 新管理员同样管不到上级、兄弟和别的管理员
-    h.put(U_A1A, appoint.format(uid=ADMIN_A1), json={'is_group_admin': False}, expect=403)
-    h.put(U_A1A, appoint.format(uid=ADMIN_A2), json={'is_group_admin': False}, expect=403)
+    # 新管理员同样管不到上级、兄弟和别的管理员（范围外一律 404）
+    h.put(U_A1A, appoint.format(uid=ADMIN_A1), json={'is_group_admin': False}, expect=404)
+    h.put(U_A1A, appoint.format(uid=ADMIN_A2), json={'is_group_admin': False}, expect=404)
     h.put(U_A1A, f'{GROUPS}/{GROUP_A1}', json={'name': 'x'}, expect=404)
     # 任命它的上级可以撤销它；撤销后立即失权
     h.put(ADMIN_A1, appoint.format(uid=U_A1A), json={'is_group_admin': False}, expect=200)
@@ -541,23 +537,28 @@ def scenario_global_admin_other_tree(h: IsolationHarness):
 
 
 def scenario_candidate_search_privacy(h: IsolationHarness):
-    """添加成员的候选搜索：全局管理员可按备注搜；分组管理员搜不到未分组用户的备注，也搜不到范围外的人"""
+    """添加成员的候选搜索：全局管理员可按备注搜；分组管理员搜不到未分组用户与范围外的人，备注也不参与搜索"""
     h.set_remark(PLAIN, '内部标记-VIP')
     h.set_remark(U_B1, '内部标记-B')
+    h.set_remark(U_A1A, '内部标记-A1a')
     path = f'{GROUPS}/{GROUP_A1}/member-candidates'
     keyword = {'keyword': '内部标记', 'page_size': 100}
     # 全局管理员：备注参与搜索
     found = h.get(ROOT, path, params=keyword, expect=200).json()['data']['candidates']
-    assert {candidate['user_id'] for candidate in found} == {PLAIN, U_B1}
-    # 分组管理员：备注不参与搜索（未分组用户的备注对它不可见），只能靠昵称/账号命中
+    assert {candidate['user_id'] for candidate in found} == {PLAIN, U_B1, U_A1A}
+    # 分组管理员：备注不参与搜索
     assert h.get(ADMIN_A1, path, params=keyword, expect=200).json()['data']['candidates'] == []
-    by_nickname = h.get(ADMIN_A1, path, params={'keyword': f'用户{PLAIN}', 'page_size': 100}, expect=200)
+    # 未分组用户对分组管理员完全不可见：按昵称也搜不到（不能枚举全站未分组用户）
+    ungrouped = h.get(ADMIN_A1, path, params={'keyword': f'用户{PLAIN}', 'page_size': 100}, expect=200)
+    assert ungrouped.json()['data']['candidates'] == []
+    # 范围内其他分组的成员：命中，账号脱敏、备注可见
+    by_nickname = h.get(ADMIN_A1, path, params={'keyword': f'用户{U_A1A}', 'page_size': 100}, expect=200)
     candidates = by_nickname.json()['data']['candidates']
-    assert {candidate['user_id'] for candidate in candidates} == {PLAIN}
-    # 命中未分组用户时只给昵称与脱敏账号，不给备注
+    assert {candidate['user_id'] for candidate in candidates} == {U_A1A}
     candidate = candidates[0]
-    assert candidate['display_name'] == f'用户{PLAIN}'
-    assert candidate['phone'] == f'139****{PLAIN:04d}'
+    assert candidate['display_name'] == '内部标记-A1a'
+    assert candidate['phone'] == f'139****{U_A1A:04d}'
+    assert candidate['current_group_id'] == GROUP_A1A
     # 搜范围外的人（兄弟分组成员）：命中不了
     outsider = h.get(ADMIN_A1, path, params={'keyword': f'用户{U_A2}', 'page_size': 100}, expect=200)
     assert outsider.json()['data']['candidates'] == []
@@ -817,7 +818,8 @@ class Oracle:
         if root is not None:
             if user['role'] == 'admin':
                 return 403
-            if user['group_id'] is not None and user['group_id'] not in scope:
+            # 未分组用户与范围外的用户一律按「不存在」处理
+            if user['group_id'] is None or user['group_id'] not in scope:
                 return 404
         return 200
 
@@ -828,14 +830,18 @@ class Oracle:
         user = self.users.get(uid)
         if user is None:
             return 404
-        if flag and user['group_id'] is None:
-            return 400
         root = self.scope_root(actor)
         if root is not None:
             if user['role'] == 'admin':
                 return 403
-            if user['group_id'] is None or user['group_id'] == root or user['group_id'] not in scope:
+            # 范围校验排在「未分组不能设为管理员」之前：未分组与范围外一律 404，
+            # 否则 400/403 的差异就是未分组用户的探测通道
+            if user['group_id'] is None or user['group_id'] not in scope:
+                return 404
+            if user['group_id'] == root:
                 return 403
+        if flag and user['group_id'] is None:
+            return 400
         return 200
 
     def members(self, actor: int, gid: int, include_descendants: bool = True) -> Tuple[int, Optional[Set[int]]]:
@@ -855,10 +861,12 @@ class Oracle:
             return 404, None
         if self.scope_root(actor) is None:
             return 200, {uid for uid, user in self.users.items() if user['group_id'] != gid}
+        # 分组管理员只看范围内其他分组的成员：未分组用户不可见（防枚举全站未分组用户）
         return 200, {
             uid for uid, user in self.users.items()
             if user['role'] != 'admin'
-            and (user['group_id'] is None or (user['group_id'] in scope and user['group_id'] != gid))
+            and user['group_id'] is not None
+            and user['group_id'] in scope and user['group_id'] != gid
         }
 
     def transfer(self, actor: int, uid: int, amount: int) -> int:

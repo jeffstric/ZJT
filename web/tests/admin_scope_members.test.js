@@ -552,7 +552,7 @@ describe('添加成员', () => {
             'GET /api/admin/user-groups/3/members',
             'GET /api/admin/user-groups/3/member-candidates',
         ]);
-        // 候选只含未分组用户与管理范围内的用户：由后端按管理范围裁剪，前端不带范围参数
+        // 候选只含管理范围内的用户（未分组用户由后端排除）：由后端按管理范围裁剪，前端不带范围参数
         expect(axios.calls[1].config.params).toEqual({ page: 1, page_size: 20 });
         expect(axios.calls[1].config.headers.Authorization).toBe(`Bearer ${TOKEN}`);
     });

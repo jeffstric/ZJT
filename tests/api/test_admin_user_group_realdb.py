@@ -45,7 +45,7 @@ from model.user_tokens import UserTokensModel
 from tests.base import user_group_isolation as iso
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-MIGRATION = PROJECT_ROOT / 'alembic' / 'versions' / 'no_189_20261220_user_group_hierarchy.py'
+MIGRATION = PROJECT_ROOT / 'alembic' / 'versions' / 'no_194_20261220_user_group_hierarchy.py'
 TABLES = ('user_tokens', 'user_group', 'users', 'computing_power_log', 'computing_power')
 LEGACY_GROUPS = [(1, '设计组'), (2, '运营组'), (3, '外部合作')]
 LEGACY_USERS = [(101, 'user', 2), (102, 'user', None), (103, 'admin', None)]

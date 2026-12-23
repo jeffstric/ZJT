@@ -6,8 +6,17 @@
 存量分组自动成为顶级分组，存量用户标记默认 0，无需数据迁移。
 
 Revision ID: 20261220_user_group_hierarchy
-Revises: 20261218_add_china_mobile_deepse
+Revises: 20261220_add_submit_retry_count
 Create Date: 2026-12-20
+
+改号与改挂说明（2026-12-23，rebase 到最新 develop 后）：
+- 原文件名 no_189_20261220_user_group_hierarchy.py，down_revision 原为
+  20261218_add_china_mobile_deepse（no_188）。develop 已合入的
+  no_190_20261220_add_submit_retry_count 同样挂在 no_188 下，按原样合入会形成
+  双 head，alembic upgrade head 整体报错，故改挂当前唯一 head。
+- 编号 189 已被在途分支 develop_f1403（no_189_20261222_add_agent_task_cancellation_billing）
+  占用，191/192 被 develop_f1380 占用，193 被已放弃的 develop_f1371 占用，故改用 194。
+- revision id 保持不变：已经跑过本迁移的库不需要重跑。
 """
 from typing import Sequence, Union
 
@@ -21,7 +30,7 @@ logger = logging.getLogger(__name__)
 # revision identifiers, used by Alembic.
 # ⚠️ revision 长度必须 <= 32 字符 (alembic_version.version_num 为 varchar(32))
 revision: str = '20261220_user_group_hierarchy'
-down_revision: Union[str, None] = '20261218_add_china_mobile_deepse'
+down_revision: Union[str, None] = '20261220_add_submit_retry_count'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

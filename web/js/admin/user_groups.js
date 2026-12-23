@@ -420,7 +420,7 @@
             },
 
             // ---------- 添加成员：搜索可加入本组的用户 ----------
-            // 全局管理员可把任何用户加入；分组管理员只能看到未分组用户及其管理范围内的用户
+            // 全局管理员可把任何用户加入；分组管理员只能看到管理范围内的用户（未分组用户不可见）
             openUserGroupCandidates() {
                 const state = this.userGroupMembersModal;
                 state.showCandidates = true;

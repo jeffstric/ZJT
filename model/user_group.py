@@ -302,11 +302,11 @@ class UserGroupModel:
 
         Args:
             exclude_group_id: 目标分组，已在其内的用户不作为候选。
-            allowed_group_ids: 候选的当前归属范围。None 表示不限（全局管理员）；
-                传列表时只返回「未分组」或归属在该列表内的用户（组管理员）。
+            allowed_group_ids: 候选的当前归属范围。None 表示不限（全局管理员，含未分组）；
+                传列表时只返回归属在该列表内的用户（组管理员）——未分组用户一律不返回，
+                否则分组管理员可以翻页枚举全站未分组用户。
             keyword: 搜索关键词（手机号/邮箱/昵称，可选备注）。
-            search_remark: 关键词是否匹配管理员备注。组管理员对未分组用户
-                不可见备注，应传 False，避免借搜索探测备注内容。
+            search_remark: 关键词是否匹配管理员备注。组管理员传 False，避免借搜索探测备注内容。
             exclude_global_admins: 排除全局管理员（组管理员不能调整其归属）。
         """
         page = max(page, 1)
@@ -323,12 +323,13 @@ class UserGroupModel:
             params.append(exclude_group_id)
         else:
             allowed = [int(gid) for gid in allowed_group_ids if gid != exclude_group_id]
-            if allowed:
-                placeholders = ', '.join(['%s'] * len(allowed))
-                where.append(f"(group_id IS NULL OR group_id IN ({placeholders}))")
-                params.extend(allowed)
-            else:
-                where.append("group_id IS NULL")
+            if not allowed:
+                # 范围内除目标分组外没有别的分组：没有可调入的人，直接返回空
+                return {'total': 0, 'page': page, 'page_size': page_size, 'data': []}
+            placeholders = ', '.join(['%s'] * len(allowed))
+            # 只看范围内的分组：未分组用户对分组管理员不可见（防枚举全站未分组用户）
+            where.append(f"group_id IN ({placeholders})")
+            params.extend(allowed)
 
         if keyword:
             like = f"%{keyword}%"

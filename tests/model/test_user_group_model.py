@@ -160,23 +160,25 @@ class TestListMemberCandidates:
         assert count_sql.count("LIKE %s") == 4  # phone/email/nickname/remark
         assert params == (5, "%张%", "%张%", "%张%", "%张%")
 
-    def test_group_admin_sees_ungrouped_and_in_scope_only(self, monkeypatch):
+    def test_group_admin_sees_in_scope_only(self, monkeypatch):
         calls = self._capture(monkeypatch)
         # 目标分组 5 自己要从可选范围里扣掉
         ug.UserGroupModel.list_member_candidates(5, [2, 4, 5, 7], keyword="张", search_remark=False,
                                                  exclude_global_admins=True, page=1, page_size=20)
         count_sql, params = calls[0]
         assert "(role IS NULL OR role <> 'admin')" in count_sql
-        assert "(group_id IS NULL OR group_id IN (%s, %s, %s))" in count_sql
+        assert "group_id IN (%s, %s, %s)" in count_sql
+        # 未分组用户不可见：分组管理员不能枚举全站未分组用户
+        assert "group_id IS NULL" not in count_sql
         assert count_sql.count("LIKE %s") == 3  # 不含 remark，避免借搜索探测备注
         assert params == (2, 4, 7, "%张%", "%张%", "%张%")
 
-    def test_group_admin_without_other_groups_sees_ungrouped_only(self, monkeypatch):
+    def test_group_admin_without_other_groups_sees_nobody(self, monkeypatch):
         calls = self._capture(monkeypatch)
-        ug.UserGroupModel.list_member_candidates(2, [2])
-        count_sql, params = calls[0]
-        assert "group_id IS NULL" in count_sql and "IN (" not in count_sql
-        assert params == ()
+        result = ug.UserGroupModel.list_member_candidates(2, [2])
+        # 范围内除目标分组外没有别的分组：直接返回空，不查库
+        assert calls == []
+        assert result == {'total': 0, 'page': 1, 'page_size': 20, 'data': []}
 
 
 class TestSearchMembers:

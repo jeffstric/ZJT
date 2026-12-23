@@ -230,7 +230,10 @@ class FakeGroupModel:
         page: int = 1,
         page_size: int = 20,
     ) -> Dict[str, Any]:
-        allowed = None if allowed_group_ids is None else set(int(gid) for gid in allowed_group_ids)
+        allowed = None if allowed_group_ids is None else {int(gid) for gid in allowed_group_ids} - {exclude_group_id}
+        if allowed_group_ids is not None and not allowed:
+            # 范围内除目标分组外没有别的分组：对应 SQL 的提前返回，不查库
+            return {'total': 0, 'page': page, 'page_size': page_size, 'data': []}
         rows = []
         for user in sorted(self._store.users.values(), key=lambda row: row['id']):
             if exclude_global_admins and user['role'] == 'admin':
@@ -238,7 +241,8 @@ class FakeGroupModel:
             if allowed is None:
                 if user['group_id'] is not None and user['group_id'] == exclude_group_id:
                     continue
-            elif user['group_id'] is not None and user['group_id'] not in (allowed - {exclude_group_id}):
+            elif user['group_id'] is None or user['group_id'] not in allowed:
+                # 分组管理员只看范围内其他分组的成员：未分组用户不可见（防枚举）
                 continue
             if keyword:
                 fields = [user.get('phone'), user.get('email'), user.get('nickname')]

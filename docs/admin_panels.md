@@ -381,7 +381,7 @@ POST /api/admin/models/{id}/billing/reset-defaults?vendor_id=可选
 | 删除分组 | **仍有子分组或成员时拒绝**（400），需先移走 | 同左，且仅限范围内分组 |
 | 查看成员 | 任意分组，可勾选「含全部下级分组的成员」 | 同左；手机号/邮箱脱敏 |
 | 成员平铺列表（搜索、按分组筛选） | 「用户管理」页的用户列表 | 「用户管理 → 成员」页签：只列范围内的成员，手机号/邮箱脱敏，搜索不匹配管理员备注 |
-| 添加成员 | 任意用户 | 仅「未分组用户」或已在自己范围内的用户 |
+| 添加成员 | 任意用户（含未分组用户） | 仅已在自己范围内的用户；未分组用户不可见、不能吸收 |
 | 移出成员 | 移出后回到未分组 | 同左 |
 | 转移到其他分组 | 任意 | 只能转到范围内的分组；不能把成员移到范围外，也不能调整全局管理员的归属 |
 | 任命/移除分组管理员 | 任意分组的成员 | 只能任命/移除**严格后代分组**的管理员；不能动所在分组（含自己）、上级、兄弟分组 |
@@ -408,7 +408,7 @@ POST /api/admin/models/{id}/billing/reset-defaults?vendor_id=可选
 - 代码：`web/js/admin/user_members.js`（mixin，`window.UserMembersAdminMixin`）复用 `user_groups.js` 暴露的请求工具（`window.UserGroupsAdminShared`）与设组、成员弹窗；样式在 `web/css/admin_groups_reports.css` 的 `.scope-tabs` / `.scope-tab`。
 - 全局管理员不受影响：仍是原来的「用户管理」「用户分组」两个页面，没有页签栏，进入后台也不请求 `/api/admin/members`。
 
-数据表：`user_group`（`parent_id` 指向父分组，NULL=顶级；model/user_group.py），`users.group_id` 指向直接所属分组，`users.is_group_admin` 为分组管理员标记。迁移脚本 `no_167_20261119_add_user_group`、`no_189_20261220_user_group_hierarchy`。树形计算（子树 / 祖先 / 先序平铺）在内存完成，见 `services/user_group_tree.py`；脏数据（自指、成环、父分组不存在）只会截断并告警，不会死循环。
+数据表：`user_group`（`parent_id` 指向父分组，NULL=顶级；model/user_group.py），`users.group_id` 指向直接所属分组，`users.is_group_admin` 为分组管理员标记。迁移脚本 `no_167_20261119_add_user_group`、`no_194_20261220_user_group_hierarchy`。树形计算（子树 / 祖先 / 先序平铺）在内存完成，见 `services/user_group_tree.py`；脏数据（自指、成环、父分组不存在）只会截断并告警，不会死循环。
 
 #### 9.3 测试
 
@@ -729,7 +729,7 @@ POST /api/admin/members/{user_id}/power-transfer
 GET /api/admin/user-groups/{group_id}/member-candidates?keyword=张&page=1&page_size=20
 ```
 
-返回可加入该分组、且当前不在该分组的用户 `candidates[]`（`user_id / display_name / phone / email / current_group_id / current_group_name / is_group_admin`）。全局管理员可把任何用户加入；分组管理员只能看到未分组用户（仅昵称与脱敏账号，不含管理员备注）及其范围内的用户，候选中也不含全局管理员。
+返回可加入该分组、且当前不在该分组的用户 `candidates[]`（`user_id / display_name / phone / email / current_group_id / current_group_name / is_group_admin`）。全局管理员可把任何用户加入（含未分组用户）；分组管理员只能看到其管理范围内的用户（手机号 / 邮箱脱敏、不匹配管理员备注、候选中不含全局管理员），**未分组用户一律不可见**——分组管理员不能枚举全站未分组用户。
 
 #### 设置用户分组
 
@@ -738,7 +738,7 @@ PUT /api/admin/users/{user_id}/group
 {"group_id": 3}
 ```
 
-`group_id` 传 `null` 表示移出分组（回到未分组）。单组制：设组即覆盖原分组归属。分组管理员要求用户的**当前归属**（未分组或在范围内）与**目标分组**（null 或范围内）同时满足，且不能调整全局管理员的归属。**用户换组时其分组管理员标记自动撤销**。
+`group_id` 传 `null` 表示移出分组（回到未分组）。单组制：设组即覆盖原分组归属。分组管理员要求用户的**当前归属**（必须在范围内；未分组用户按「不存在」处理，不能吸收、也不能逐个 id 试探）与**目标分组**（null 或范围内）同时满足，且不能调整全局管理员的归属。**用户换组时其分组管理员标记自动撤销**。
 
 #### 任命 / 移除分组管理员
 
@@ -747,7 +747,7 @@ PUT /api/admin/users/{user_id}/group-admin
 {"is_group_admin": true}
 ```
 
-分组管理员只能是某个分组的成员：给未分组用户任命返回 400。全局管理员可任命任意分组的成员；分组管理员只能操作其严格后代分组的成员，不能动所在分组（含自己）、上级、兄弟分组（403）。
+分组管理员只能是某个分组的成员：全局管理员给未分组用户任命返回 400。分组管理员只能操作其严格后代分组的成员，不能动所在分组（含自己，403）；未分组用户与范围外的用户一律按「不存在」处理（404），避免借 400/403 的差异探测未分组用户。
 
 ### 用户列表
 

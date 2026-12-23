@@ -1069,9 +1069,11 @@ async def admin_set_user_group(
     """
     把用户归入分组；group_id 为 null 表示移出分组（回到未分组）。
 
-    分组管理员要求「用户当前归属」与「目标分组」同时在管理范围内（未分组
-    视为可吸收），且不能调整全局管理员的归属。用户换组时其分组管理员
-    标记自动撤销（管理员身份绑定归属，见 UsersModel.set_group_membership）。
+    分组管理员要求「用户当前归属」与「目标分组」同时在管理范围内，且不能调整
+    全局管理员的归属。未分组用户不在范围内：分组管理员不能吸收未分组用户，
+    也不能借本接口逐个 id 试探出全站未分组用户（按「不存在」处理）。
+    用户换组时其分组管理员标记自动撤销（管理员身份绑定归属，见
+    UsersModel.set_group_membership）。
     """
     admin, scope_root = await require_group_admin(auth_token)
 
@@ -1092,8 +1094,9 @@ async def admin_set_user_group(
             if target.role == 'admin':
                 raise HTTPException(status_code=403, detail="无权调整全局管理员的分组")
             current_group = getattr(target, 'group_id', None)
-            # 范围外的用户按「不存在」处理，避免借接口探测其他分组的成员
-            if current_group is not None and not in_subtree(index, scope_root, current_group):
+            # 范围外的用户与未分组用户一律按「不存在」处理：既避免借接口探测其他分组的
+            # 成员，也避免逐个 id 试探出全站未分组用户（分组管理员只能在自己范围内调配）
+            if current_group is None or not in_subtree(index, scope_root, current_group):
                 raise HTTPException(status_code=404, detail="目标用户不存在")
 
         await asyncio.to_thread(UsersModel.set_group_membership, user_id, group_id)
@@ -1139,19 +1142,20 @@ async def admin_set_user_group_admin(
             raise HTTPException(status_code=404, detail="目标用户不存在")
 
         target_group = getattr(target, 'group_id', None)
-        if request.is_group_admin and target_group is None:
-            raise HTTPException(status_code=400, detail="未分组用户不能设为分组管理员，请先为其设置分组")
 
         if scope_root is not None:
             if target.role == 'admin':
                 raise HTTPException(status_code=403, detail="无权调整全局管理员")
             index = await _load_group_index()
-            if (
-                target_group is None
-                or not in_subtree(index, scope_root, target_group)
-                or not _can_manage_admins(scope_root, target_group)
-            ):
+            # 未分组与范围外的用户一律按「不存在」处理：范围校验必须排在下面的
+            # 「未分组不能设为分组管理员」之前，否则 400/403 的差异就是未分组用户的探测通道
+            if target_group is None or not in_subtree(index, scope_root, target_group):
+                raise HTTPException(status_code=404, detail="目标用户不存在")
+            if not _can_manage_admins(scope_root, target_group):
                 raise HTTPException(status_code=403, detail="只能任命或移除所管理分组下级分组的管理员")
+
+        if request.is_group_admin and target_group is None:
+            raise HTTPException(status_code=400, detail="未分组用户不能设为分组管理员，请先为其设置分组")
 
         affected = await asyncio.to_thread(
             UsersModel.set_group_admin_flag, user_id, request.is_group_admin
@@ -1189,8 +1193,9 @@ async def admin_list_user_group_member_candidates(
     """
     可加入该分组的候选用户（不含已在本组的），供「添加成员」搜索。
 
-    全局管理员可把任何用户加入；分组管理员只能看到未分组用户（仅昵称与
-    脱敏账号，不含邮箱内容与管理员备注）及其管理范围内的用户。
+    全局管理员可把任何用户加入（含未分组用户）；分组管理员只能看到其管理
+    范围内（所在分组及全部后代分组）的用户，手机号/邮箱脱敏、不匹配管理员
+    备注。未分组用户一律不可见：分组管理员不能枚举全站未分组用户。
     """
     _, scope_root = await require_group_admin(auth_token)
 
@@ -1218,7 +1223,8 @@ async def admin_list_user_group_member_candidates(
             user_id = row['user_id']
             current_group_id = row.get('group_id')
             nickname = row.get('nickname') or f'用户{user_id}'
-            # 未分组用户对组管理员不可见备注（它管不到这个人，只是可以吸收进来）
+            # 分组管理员只看得到范围内的人（未分组用户不会出现在这里）；仍保留「无归属
+            # 就不给备注」的兜底，避免将来放宽候选范围时漏掉这层保护
             remark = (row.get('remark') or '').strip() if current_group_id is not None else ''
             current_group = index.by_id.get(current_group_id)
             candidates.append({

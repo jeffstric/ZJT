@@ -603,12 +603,14 @@ class TestSetUserGroup:
         assert _rejected(partial(self._call, 77, 1))[0] == 404
         users.set_group_membership.assert_not_called()
 
-    def test_group_admin_absorbs_ungrouped_user(self, monkeypatch):
+    def test_group_admin_cannot_absorb_ungrouped_user(self, monkeypatch):
+        # 未分组用户不在范围内：按「不存在」处理，避免逐个 id 试探出全站未分组用户
         _as(monkeypatch, SCOPED_ADMIN, 2)
         _groups(monkeypatch)
         users = _users(monkeypatch, {20: _person(20, group_id=None)})
-        self._call(20, 4)
-        users.set_group_membership.assert_called_once_with(20, 4)
+        status, detail = _rejected(partial(self._call, 20, 4))
+        assert (status, detail) == (404, '目标用户不存在')
+        users.set_group_membership.assert_not_called()
 
     def test_group_admin_moves_member_within_scope_or_out_to_ungrouped(self, monkeypatch):
         _as(monkeypatch, SCOPED_ADMIN, 2)
@@ -646,7 +648,8 @@ class TestSetUserGroup:
     def test_queries_run_off_event_loop_in_order(self, monkeypatch):
         _as(monkeypatch, SCOPED_ADMIN, 2)
         groups = _groups(monkeypatch)
-        users = _users(monkeypatch, {20: _person(20)})
+        # 用户必须在范围内（未分组用户会被 404 拦下，走不到写库那一步）
+        users = _users(monkeypatch, {20: _person(20, group_id=5)})
         calls = _record_to_thread(monkeypatch)
         self._call(20, 4)
         assert calls == [groups.list_all, users.get_by_id, users.set_group_membership]
@@ -711,14 +714,17 @@ class TestSetGroupAdmin:
         users.set_group_admin_flag.assert_not_called()
 
     def test_group_admin_cannot_touch_sibling_parent_or_unrelated(self, monkeypatch):
+        # 兄弟分组 / 上级分组 / 无关分组 / 未分组：一律按「不存在」处理（404），
+        # 避免借 400/403 的差异探测未分组用户
         _as(monkeypatch, SCOPED_ADMIN, 2)
         _groups(monkeypatch)
         users = _users(monkeypatch, {
             20: _person(20, group_id=3), 21: _person(21, group_id=1), 22: _person(22, group_id=6),
+            23: _person(23, group_id=None),
         })
-        for user_id in (20, 21, 22):
+        for user_id in (20, 21, 22, 23):
             for flag in (True, False):
-                assert _rejected(partial(self._call, user_id, flag))[0] == 403, (user_id, flag)
+                assert _rejected(partial(self._call, user_id, flag))[0] == 404, (user_id, flag)
         users.set_group_admin_flag.assert_not_called()
 
     def test_group_admin_cannot_touch_global_admin(self, monkeypatch):
