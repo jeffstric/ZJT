@@ -1276,15 +1276,19 @@ def register_all_drivers():
             Seedance20VolcengineV1Driver,
             Seedance20MiniVolcengineV1Driver,
             Seedance25VolcengineV1Driver,
-            Seedance25FlashVolcengineV1Driver
+            Seedance25FlashVolcengineV1Driver,
+            Seedance26VolcengineV1Driver,
+            Seedance26FlashVolcengineV1Driver
         )
-        # 注册 Seedance 火山引擎 v1 版本（6 个模型）
+        # 注册 Seedance 火山引擎 v1 版本（8 个模型）
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_1_5_PRO_VOLCENGINE_V1, Seedance15ProVolcengineV1Driver)
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_0_FAST_VOLCENGINE_V1, Seedance20FastVolcengineV1Driver)
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_0_VOLCENGINE_V1, Seedance20VolcengineV1Driver)
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_0_MINI_VOLCENGINE_V1, Seedance20MiniVolcengineV1Driver)
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_5_VOLCENGINE_V1, Seedance25VolcengineV1Driver)
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_5_FLASH_VOLCENGINE_V1, Seedance25FlashVolcengineV1Driver)
+        VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_6_VOLCENGINE_V1, Seedance26VolcengineV1Driver)
+        VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_6_FLASH_VOLCENGINE_V1, Seedance26FlashVolcengineV1Driver)
     except ImportError as e:
         logger.warning(f"Failed to import Seedance drivers: {e}")
 
@@ -1346,13 +1350,17 @@ def register_all_drivers():
             Seedance20MiniTopenrouterV1Driver,
             Seedance25TopenrouterV1Driver,
             Seedance25FlashTopenrouterV1Driver,
+            Seedance26TopenrouterV1Driver,
+            Seedance26FlashTopenrouterV1Driver,
         )
-        # 注册 Seedance TopenRouter v1 版本（5 个模型：2.0 / 2.0 Fast / 2.0 Mini / 2.5 / 2.5 Flash）
+        # 注册 Seedance TopenRouter v1 版本（7 个模型：2.0 / 2.0 Fast / 2.0 Mini / 2.5 / 2.5 Flash / 2.6 / 2.6 Flash）
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_0_FAST_TOPENROUTER_V1, Seedance20FastTopenrouterV1Driver)
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_0_TOPENROUTER_V1, Seedance20TopenrouterV1Driver)
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_0_MINI_TOPENROUTER_V1, Seedance20MiniTopenrouterV1Driver)
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_5_TOPENROUTER_V1, Seedance25TopenrouterV1Driver)
         VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_5_FLASH_TOPENROUTER_V1, Seedance25FlashTopenrouterV1Driver)
+        VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_6_TOPENROUTER_V1, Seedance26TopenrouterV1Driver)
+        VideoDriverFactory.register_driver(DriverImplementation.SEEDANCE_2_6_FLASH_TOPENROUTER_V1, Seedance26FlashTopenrouterV1Driver)
     except ImportError as e:
         logger.warning(f"Failed to import Seedance topenrouter drivers: {e}")
 

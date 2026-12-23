@@ -207,6 +207,37 @@ SEEDANCE_2_0_1080P_PRICE_MULTIPLIER = (972000 * 31) / (432000 * 28)
 SEEDANCE_2_0_4K_PRICE_MULTIPLIER = (3888000 * 16) / (432000 * 28)
 SEEDANCE_2_5_1080P_PRICE_MULTIPLIER = 1.78
 
+# Seedance 2.6 / 2.6 Flash 分辨率算力倍率（基价 720P，其余档位为相对 720P 的价格比）
+# 口径：每秒 token 量（宽×高×24÷1024）×「含视频输入」单价（元/百万 token）之比
+# 2.6：720p 21600 token/s × 42；1080p 48600 × 46；4K 194400 × 19
+SEEDANCE_2_6_1080P_PRICE_MULTIPLIER = (48600 * 46) / (21600 * 42)
+SEEDANCE_2_6_4K_PRICE_MULTIPLIER = (194400 * 19) / (21600 * 42)
+# 2.6 Flash：720p 21600 × 17；480p 9607.5 × 19；1080p 48600 × 15
+SEEDANCE_2_6_FLASH_480P_PRICE_MULTIPLIER = (9607.5 * 19) / (21600 * 17)
+SEEDANCE_2_6_FLASH_1080P_PRICE_MULTIPLIER = (48600 * 15) / (21600 * 17)
+
+# Seedance 2.6 / 2.6 Flash 720P 按时长算力表（「含视频输入」最大上限口径）
+# token = (输入视频时长 + 输出视频时长) × 宽 × 高 × 帧率 ÷ 1024（24fps），输入视频按官方
+# 上限 30 秒计（即含视频输入的最高成本档）；1 算力 = 0.04 元。表落在实现方级
+# （default_computing_power），便于按实现方在后台热调（网关加价等），故任务级不再写
+# computing_power（任务级优先于实现方级，会挡住实现方级热调）。
+# 2.6：算力 = ceil((30 + N) × 21600 × 42 ÷ 1e6 ÷ 0.04) = ceil((30 + N) × 22.68)
+SEEDANCE_2_6_720P_COMPUTING_POWER = {
+    4: 772, 5: 794, 6: 817, 7: 840, 8: 862, 9: 885, 10: 908,
+    11: 930, 12: 953, 13: 976, 14: 998, 15: 1021, 16: 1044,
+    17: 1066, 18: 1089, 19: 1112, 20: 1134, 21: 1157, 22: 1180,
+    23: 1203, 24: 1225, 25: 1248, 26: 1271, 27: 1293, 28: 1316,
+    29: 1339, 30: 1361,
+}
+# 2.6 Flash：算力 = ceil((30 + N) × 21600 × 17 ÷ 1e6 ÷ 0.04) = ceil((30 + N) × 9.18)
+SEEDANCE_2_6_FLASH_720P_COMPUTING_POWER = {
+    4: 313, 5: 322, 6: 331, 7: 340, 8: 349, 9: 359, 10: 368,
+    11: 377, 12: 386, 13: 395, 14: 404, 15: 414, 16: 423,
+    17: 432, 18: 441, 19: 450, 20: 459, 21: 469, 22: 478,
+    23: 487, 24: 496, 25: 505, 26: 515, 27: 524, 28: 533,
+    29: 542, 30: 551,
+}
+
 # MiniMax H3 分辨率算力倍率（基价为 720P，480P 约为 720P 的 42%）
 MINIMAX_H3_480P_PRICE_MULTIPLIER = 0.42
 # MiniMax H3 720P 按时长算力（秒 -> 算力）。仅视频去水印继续使用此历史表
@@ -393,6 +424,26 @@ SEEDANCE_2_0_VIDEO_RESOLUTIONS = [
 # Seedance 2.5 支持 480P / 720P / 1080P（不支持 4K）
 SEEDANCE_2_5_VIDEO_RESOLUTIONS = [
     {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+    {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+    {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+]
+
+# Seedance 2.6 支持 720P / 1080P / 4K（官方不支持 480P）
+SEEDANCE_2_6_VIDEO_RESOLUTIONS = [
+    {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+    {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+    {'value': VideoResolution.P4K, 'label': VideoResolution.P4K},
+]
+
+# Seedance 2.6 Flash 火山直连支持 480P / 720P / 1080P（不支持 4K）
+SEEDANCE_2_6_FLASH_VIDEO_RESOLUTIONS = [
+    {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+    {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+    {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+]
+
+# Seedance 2.6 Flash TopenRouter（数据宝）网关：接口文档仅列 720p / 1080p，按文档收窄档位
+SEEDANCE_2_6_FLASH_TOPENROUTER_VIDEO_RESOLUTIONS = [
     {'value': VideoResolution.P720, 'label': VideoResolution.P720},
     {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
 ]
@@ -1853,10 +1904,17 @@ class DriverImplementation:
     SEEDANCE_2_0_MINI_TOPENROUTER_V1 = 'seedance_2_0_mini_topenrouter_v1'
     SEEDANCE_2_5_TOPENROUTER_V1 = 'seedance_2_5_topenrouter_v1'
     SEEDANCE_2_5_FLASH_TOPENROUTER_V1 = 'seedance_2_5_flash_topenrouter_v1'
+    SEEDANCE_2_6_TOPENROUTER_V1 = 'seedance_2_6_topenrouter_v1'
+    SEEDANCE_2_6_FLASH_TOPENROUTER_V1 = 'seedance_2_6_flash_topenrouter_v1'
 
     # Seedance 2.5 Flash（2026-11-12 发布，火山引擎国内站；480P/720P 不支持 1080P，
     # 单段最长 30s，单次最多 10 个参考；文生/图生视频 46 元/百万 tokens）
     SEEDANCE_2_5_FLASH_VOLCENGINE_V1 = 'seedance_2_5_flash_volcengine_v1'
+
+    # Seedance 2.6 / 2.6 Flash（doubao-seedance-2-6-261215 / doubao-seedance-2-6-flash-261215；
+    # 2.6 支持 720P/1080P/4K，Flash 支持 480P/720P/1080P；参考音频/视频 2.6 为 10 个、Flash 为 5 个）
+    SEEDANCE_2_6_VOLCENGINE_V1 = 'seedance_2_6_volcengine_v1'
+    SEEDANCE_2_6_FLASH_VOLCENGINE_V1 = 'seedance_2_6_flash_volcengine_v1'
 
     # GPT Image
     DUOMI_GPT_IMAGE_V1 = 'duomi_gpt_image_v1'
@@ -2167,6 +2225,12 @@ class DriverImplementationId:
     MINIMAX_H3_KEYFRAME_REF_YIJIANTONG_V1 = 153
     MINIMAX_H3_CHAR_REPLACE_YIJIANTONG_V1 = 154
 
+    # Seedance 2.6 / 2.6 Flash（155 起，紧接智剧一键通段；火山直连 + TopenRouter 网关）
+    SEEDANCE_2_6_VOLCENGINE_V1 = 155
+    SEEDANCE_2_6_FLASH_VOLCENGINE_V1 = 156
+    SEEDANCE_2_6_TOPENROUTER_V1 = 157
+    SEEDANCE_2_6_FLASH_TOPENROUTER_V1 = 158
+
 
 # implementation 字符串到 ID 的映射
 IMPLEMENTATION_TO_ID = {
@@ -2245,6 +2309,10 @@ IMPLEMENTATION_TO_ID = {
     'seedance_2_5_topenrouter_v1': DriverImplementationId.SEEDANCE_2_5_TOPENROUTER_V1,
     'seedance_2_5_flash_topenrouter_v1': DriverImplementationId.SEEDANCE_2_5_FLASH_TOPENROUTER_V1,
     'seedance_2_5_flash_volcengine_v1': DriverImplementationId.SEEDANCE_2_5_FLASH_VOLCENGINE_V1,
+    'seedance_2_6_volcengine_v1': DriverImplementationId.SEEDANCE_2_6_VOLCENGINE_V1,
+    'seedance_2_6_flash_volcengine_v1': DriverImplementationId.SEEDANCE_2_6_FLASH_VOLCENGINE_V1,
+    'seedance_2_6_topenrouter_v1': DriverImplementationId.SEEDANCE_2_6_TOPENROUTER_V1,
+    'seedance_2_6_flash_topenrouter_v1': DriverImplementationId.SEEDANCE_2_6_FLASH_TOPENROUTER_V1,
     'minimax_h3_runninghub_v1': DriverImplementationId.MINIMAX_H3_RUNNINGHUB_V1,
     'minimax_h3_turbo_runninghub_v1': DriverImplementationId.MINIMAX_H3_TURBO_RUNNINGHUB_V1,
     'minimax_h3_reference_runninghub_v1': DriverImplementationId.MINIMAX_H3_REFERENCE_RUNNINGHUB_V1,
@@ -2506,6 +2574,8 @@ class DriverKey:
     SEEDANCE_2_0_MINI_IMAGE_TO_VIDEO = 'seedance_2_0_mini_image_to_video'
     SEEDANCE_2_5_IMAGE_TO_VIDEO = 'seedance_2_5_image_to_video'
     SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO = 'seedance_2_5_flash_image_to_video'
+    SEEDANCE_2_6_IMAGE_TO_VIDEO = 'seedance_2_6_image_to_video'
+    SEEDANCE_2_6_FLASH_IMAGE_TO_VIDEO = 'seedance_2_6_flash_image_to_video'
 
     # Grok 图生视频
     GROK_IMAGE_TO_VIDEO = 'grok_image_to_video'
@@ -2544,6 +2614,9 @@ SEEDANCE_FACE_MASK_DRIVER_KEYS = frozenset({
     DriverKey.SEEDANCE_2_0_FAST_IMAGE_TO_VIDEO,
     DriverKey.SEEDANCE_2_0_MINI_IMAGE_TO_VIDEO,
     DriverKey.SEEDANCE_2_5_IMAGE_TO_VIDEO,
+    DriverKey.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO,
+    DriverKey.SEEDANCE_2_6_IMAGE_TO_VIDEO,
+    DriverKey.SEEDANCE_2_6_FLASH_IMAGE_TO_VIDEO,
 })
 
 
@@ -2555,6 +2628,9 @@ VIDEO_CLONE_DRIVER_KEYS = frozenset({
     DriverKey.SEEDANCE_2_0_FAST_IMAGE_TO_VIDEO,
     DriverKey.SEEDANCE_2_0_MINI_IMAGE_TO_VIDEO,
     DriverKey.SEEDANCE_2_5_IMAGE_TO_VIDEO,
+    DriverKey.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO,
+    DriverKey.SEEDANCE_2_6_IMAGE_TO_VIDEO,
+    DriverKey.SEEDANCE_2_6_FLASH_IMAGE_TO_VIDEO,
     DriverKey.MINIMAX_H3_REFERENCE_TO_VIDEO,
     DriverKey.WAN3_REFERENCE_TO_VIDEO,
 })
@@ -2690,6 +2766,8 @@ class TaskTypeId:
         'SEEDANCE_2_0_MINI_IMAGE_TO_VIDEO': 'Seedance 2.0 Mini 图生视频',
         'SEEDANCE_2_5_IMAGE_TO_VIDEO': 'Seedance 2.5 图生视频',
         'SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO': 'Seedance 2.5 Flash 图生视频',
+        'SEEDANCE_2_6_IMAGE_TO_VIDEO': 'Seedance 2.6 图生视频',
+        'SEEDANCE_2_6_FLASH_IMAGE_TO_VIDEO': 'Seedance 2.6 Flash 图生视频',
         'GROK_IMAGE_TO_VIDEO': 'Grok 图生视频',
         'HAPPY_HORSE_IMAGE_TO_VIDEO': 'Happy Horse 图生视频',
         'HAPPY_HORSE_REFERENCE_TO_VIDEO': 'Happy Horse 参考生视频',
@@ -2760,6 +2838,9 @@ class TaskTypeId:
     SEEDANCE_2_5_IMAGE_TO_VIDEO = 36
     SEEDREAM_5_5_IMAGE = 57
     SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO = 58
+    # Seedance 2.6 / 2.6 Flash（66、67 空闲：现有最大为 65）
+    SEEDANCE_2_6_IMAGE_TO_VIDEO = 66
+    SEEDANCE_2_6_FLASH_IMAGE_TO_VIDEO = 67
     HAPPYWAN_IMAGE_TO_VIDEO = 59
     HAPPYWAN_REFERENCE_TO_VIDEO = 60
     HAPPYWAN_TEXT_TO_VIDEO = 61
@@ -3969,6 +4050,90 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
                     VideoResolution.P480: SEEDANCE_480P_PRICE_MULTIPLIER,
                     VideoResolution.P720: 1.0,
                     # Flash 官方不支持 1080P，不提供该档位
+                },
+                default=1.0
+            )
+        ],
+    ),
+    UnifiedTaskConfig(
+        id=TaskTypeId.SEEDANCE_2_6_IMAGE_TO_VIDEO,
+        key='seedance_2_6_image_to_video',
+        short_key='seedance_2_6',
+        # doubao-seedance-2-6-261215：720P / 1080P / 4K（官方不支持 480P）；参考素材上限
+        # 30 图 / 10 视频 / 10 音频，参考音频与视频总时长 ≤30s；输出时长 [4,30]s 或 -1。
+        # 算力表落在实现方级（SEEDANCE_2_6_720P_COMPUTING_POWER，含视频输入 30s 上限口径），
+        # 任务级不写 computing_power：任务级优先于实现方级，写了会挡住按实现方后台热调。
+        name='Seedance 2.6',
+        model_name='Seedance 2.6',
+        category=TaskCategory.IMAGE_TO_VIDEO,
+        categories=[TaskCategory.TEXT_TO_VIDEO],  # 支持文生视频
+        provider=TaskProvider.VOLCENGINE,
+        driver_name=DriverKey.SEEDANCE_2_6_IMAGE_TO_VIDEO,
+        implementation=DriverImplementation.SEEDANCE_2_6_VOLCENGINE_V1,
+        implementations=[
+            DriverImplementation.SEEDANCE_2_6_VOLCENGINE_V1,   # 火山引擎国内版
+            DriverImplementation.SEEDANCE_2_6_TOPENROUTER_V1,  # TopenRouter 网关（数据宝）
+        ],
+        supported_ratios=['9:16', '16:9'],
+        # 输出视频时长 [4,30]s 或 -1（官方 duration 下限 4s；「2~30s」是参考素材时长限制）
+        supported_durations=[4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
+        default_ratio='9:16',
+        default_duration=5,
+        sort_order=43,
+        supported_image_modes=[ImageMode.FIRST_LAST_FRAME, ImageMode.MULTI_REFERENCE],
+        supports_last_frame=True,  # 支持首尾帧
+        supports_ref_audio_video=True,  # 支持参考音频和视频（含纯音频输入）
+        supports_voice_input=True,  # 参考生自动带入角色音色
+        max_multi_ref_images=30,  # 2.6 支持最多 30 张参考图
+        supports_grid_merge=True,
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={
+                    VideoResolution.P720: 1.0,
+                    VideoResolution.P1080: SEEDANCE_2_6_1080P_PRICE_MULTIPLIER,
+                    VideoResolution.P4K: SEEDANCE_2_6_4K_PRICE_MULTIPLIER,
+                },
+                default=1.0
+            )
+        ],
+    ),
+    UnifiedTaskConfig(
+        id=TaskTypeId.SEEDANCE_2_6_FLASH_IMAGE_TO_VIDEO,
+        key='seedance_2_6_flash_image_to_video',
+        short_key='seedance_2_6_flash',
+        # doubao-seedance-2-6-flash-261215：火山直连 480P / 720P / 1080P（不支持 4K）；
+        # TopenRouter（数据宝）接口文档仅列 720p / 1080p，按文档收窄该实现方档位。
+        # 参考素材上限 10 图 / 5 视频 / 5 音频，总时长 ≤30s；输出时长 [4,30]s 或 -1。
+        name='Seedance 2.6 Flash',
+        model_name='Seedance 2.6 Flash',
+        category=TaskCategory.IMAGE_TO_VIDEO,
+        categories=[TaskCategory.TEXT_TO_VIDEO],  # 支持文生视频
+        provider=TaskProvider.VOLCENGINE,
+        driver_name=DriverKey.SEEDANCE_2_6_FLASH_IMAGE_TO_VIDEO,
+        implementation=DriverImplementation.SEEDANCE_2_6_FLASH_VOLCENGINE_V1,
+        implementations=[
+            DriverImplementation.SEEDANCE_2_6_FLASH_VOLCENGINE_V1,   # 火山引擎国内版
+            DriverImplementation.SEEDANCE_2_6_FLASH_TOPENROUTER_V1,  # TopenRouter 网关（数据宝）
+        ],
+        supported_ratios=['9:16', '16:9'],
+        supported_durations=[4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
+        default_ratio='9:16',
+        default_duration=5,
+        sort_order=44,
+        supported_image_modes=[ImageMode.FIRST_LAST_FRAME, ImageMode.MULTI_REFERENCE],
+        supports_last_frame=True,  # 支持首尾帧
+        supports_ref_audio_video=True,  # 支持参考音频和视频
+        supports_voice_input=True,  # 参考生自动带入角色音色
+        max_multi_ref_images=10,  # Flash 官方限制单次最多 10 个参考图
+        supports_grid_merge=True,
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={
+                    VideoResolution.P480: SEEDANCE_2_6_FLASH_480P_PRICE_MULTIPLIER,
+                    VideoResolution.P720: 1.0,
+                    VideoResolution.P1080: SEEDANCE_2_6_FLASH_1080P_PRICE_MULTIPLIER,
                 },
                 default=1.0
             )
@@ -6054,6 +6219,35 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         default_video_resolution=VideoResolution.P720
     ),
 
+    ImplementationConfig(
+        name='seedance_2_6_volcengine_v1',
+        display_name='火山引擎',
+        driver_class='Seedance26VolcengineV1Driver',
+        # 720P 基价含视频输入最大上限口径（输入 30s）：算力 = ceil((30+N) × 22.68)，
+        # 1080P / 4K 由任务级 SEEDANCE_2_6_1080P_PRICE_MULTIPLIER / SEEDANCE_2_6_4K_PRICE_MULTIPLIER 折算
+        default_computing_power=SEEDANCE_2_6_720P_COMPUTING_POWER,
+        enabled=True,
+        description='火山引擎 Seedance 2.6 图生视频接口（720P/1080P/4K）',
+        sort_order=10830.0,
+        required_config_keys=['volcengine.api_key'],
+        supported_video_resolutions=SEEDANCE_2_6_VIDEO_RESOLUTIONS,
+        default_video_resolution=VideoResolution.P720
+    ),
+    ImplementationConfig(
+        name='seedance_2_6_flash_volcengine_v1',
+        display_name='火山引擎',
+        driver_class='Seedance26FlashVolcengineV1Driver',
+        # 720P 基价含视频输入最大上限口径（输入 30s）：算力 = ceil((30+N) × 9.18)，
+        # 480P / 1080P 由任务级 SEEDANCE_2_6_FLASH_480P_PRICE_MULTIPLIER / SEEDANCE_2_6_FLASH_1080P_PRICE_MULTIPLIER 折算
+        default_computing_power=SEEDANCE_2_6_FLASH_720P_COMPUTING_POWER,
+        enabled=True,
+        description='火山引擎 Seedance 2.6 Flash 图生视频接口（480P/720P/1080P）',
+        sort_order=10840.0,
+        required_config_keys=['volcengine.api_key'],
+        supported_video_resolutions=SEEDANCE_2_6_FLASH_VIDEO_RESOLUTIONS,
+        default_video_resolution=VideoResolution.P720
+    ),
+
     # ==================== 火山引擎海外版供应商 ====================
     ImplementationConfig(
         name='seedream5_volcengine_oversea_v1',
@@ -6261,6 +6455,32 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         sort_order=11090.0,
         required_config_keys=['topenrouter.api_key'],
         supported_video_resolutions=SEEDANCE_FAST_MINI_VIDEO_RESOLUTIONS,  # Flash 不支持 1080P
+        default_video_resolution=VideoResolution.P720
+    ),
+    ImplementationConfig(
+        name='seedance_2_6_topenrouter_v1',
+        display_name='TopenRouter',
+        driver_class='Seedance26TopenrouterV1Driver',
+        # 算力口径与火山国内版一致（网关加价可在后台按实现方热调：任务级未写 computing_power）
+        default_computing_power=SEEDANCE_2_6_720P_COMPUTING_POWER,
+        enabled=True,
+        description='TopenRouter Seedance 2.6 图生视频接口（火山方舟同构协议，v3 任务路径）',
+        sort_order=11100.0,
+        required_config_keys=['topenrouter.api_key'],
+        supported_video_resolutions=SEEDANCE_2_6_VIDEO_RESOLUTIONS,
+        default_video_resolution=VideoResolution.P720
+    ),
+    ImplementationConfig(
+        name='seedance_2_6_flash_topenrouter_v1',
+        display_name='TopenRouter',
+        driver_class='Seedance26FlashTopenrouterV1Driver',
+        # 算力口径与火山国内版一致；数据宝接口文档仅列 720p / 1080p，按文档收窄档位
+        default_computing_power=SEEDANCE_2_6_FLASH_720P_COMPUTING_POWER,
+        enabled=True,
+        description='TopenRouter Seedance 2.6 Flash 图生视频接口（火山方舟同构协议，v3 任务路径，仅 720P/1080P）',
+        sort_order=11110.0,
+        required_config_keys=['topenrouter.api_key'],
+        supported_video_resolutions=SEEDANCE_2_6_FLASH_TOPENROUTER_VIDEO_RESOLUTIONS,
         default_video_resolution=VideoResolution.P720
     ),
     ImplementationConfig(
