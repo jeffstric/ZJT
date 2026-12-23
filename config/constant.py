@@ -302,6 +302,10 @@ VIDEO_EDIT_BILLING_TASK_TYPES = {
     # Flash 与 2.5 同接口同约束：视频编辑 duration 仅 -1、ratio 仅 adaptive，
     # 计费时长同样按参考视频总时长吸附档位（Seedance 2.5 Flash 接口文档 2.1 节）
     TaskTypeId.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO,
+    # 2.6 / 2.6 Flash 与 2.5 同接口同约束（创建任务 API omni_reference_task_type=edit：
+    # duration 仅 -1、ratio 仅 adaptive），计费时长同样按参考视频总时长吸附档位
+    TaskTypeId.SEEDANCE_2_6_IMAGE_TO_VIDEO,
+    TaskTypeId.SEEDANCE_2_6_FLASH_IMAGE_TO_VIDEO,
 }
 # 火山 Seedance 2.5 / 2.5 Flash 全模态参考任务类型：显式 edit 使接口提交时提前校验参数限制，
 # 消除 auto 自动判定错型导致的异步报错（InvalidParameter.TaskTypeConstraint/Mismatch）
@@ -1573,6 +1577,14 @@ DRIVER_IMPLEMENTATION_MAPPING = {
     DriverKey.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO: [
         DriverImplementation.SEEDANCE_2_5_FLASH_VOLCENGINE_V1,   # 火山引擎国内版
         DriverImplementation.SEEDANCE_2_5_FLASH_TOPENROUTER_V1,  # TopenRouter 网关
+    ],
+    DriverKey.SEEDANCE_2_6_IMAGE_TO_VIDEO: [
+        DriverImplementation.SEEDANCE_2_6_VOLCENGINE_V1,   # 火山引擎国内版
+        DriverImplementation.SEEDANCE_2_6_TOPENROUTER_V1,  # TopenRouter 网关（数据宝）
+    ],
+    DriverKey.SEEDANCE_2_6_FLASH_IMAGE_TO_VIDEO: [
+        DriverImplementation.SEEDANCE_2_6_FLASH_VOLCENGINE_V1,   # 火山引擎国内版
+        DriverImplementation.SEEDANCE_2_6_FLASH_TOPENROUTER_V1,  # TopenRouter 网关（数据宝）
     ],
 
     # GPT Image 相关驱动
