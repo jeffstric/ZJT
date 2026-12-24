@@ -236,6 +236,14 @@ pay:
     api_key: ""
     APIv3_key: ""
     appSecret: ""
+    # 微信内 openid 中转（固定出口 IP，可选）：真实值只写 config_prod.yml
+    openid_relay:
+      enabled: false
+      proxy_url: ""          # 含代理凭据，敏感信息，禁止提交
+      ca_bundle: ""          # 仅 proxy_url 为 https:// 时需要
+      timeout_seconds: 30
+      fallback_direct: false
+      expected_egress_ip: ""
 
 
 llm:
