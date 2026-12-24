@@ -51,8 +51,13 @@ from config.constant import (
 )
 from services.storyboard_spatial.compass import (
     COMPASS_PROMPT_NOTE,
-    compass_name,
+    DEFAULT_EAST_XZ,
+    DEFAULT_NORTH_XZ,
+    compass_unit,
     describe_camera,
+    facing_compass_name,
+    normalize_world_compass,
+    screen_basis,
 )
 from llm.llm_client_factory import get_llm_client
 
@@ -73,8 +78,16 @@ SYSTEM_PROMPT = (
     "把导演指令换算成绝对坐标补丁，只返回一个 JSON 对象，不要 Markdown 或"
     "其它文字。字段：\n"
     'moves: [{"name":"实体名","kind":"actor|prop","x":0.1,"z":0.2,'
-    '"facing":90,"pose":1},{"name":"道具id或名","kind":"prop","x":0.1,"z":0.2,"y":0.8}]，'
-    "要调整的实体列表（可空数组）；actor 的 facing 只在指令明确改变朝向时"
+    '"facing":90,"pose":1,"dir":{"compass":"北","dist":1.2}},'
+    '{"name":"道具id或名","kind":"prop","x":0.1,"z":0.2,"y":0.8}]，'
+    "要调整的实体列表（可空数组）；dir 是可选的方向移动字段：指令含方向词"
+    "（东西南北/八罗盘/画面左右/远近）时填 dir 且 x/z 照抄清单当前坐标，"
+    "服务端按场景朝向元数据或画面基准确定性换算绝对坐标，模型不要自己"
+    "做向量三角换算：dir={\"compass\":\"北|东北|东|东南|南|西南|西|西北\",\"dist\":1.2}"
+    "或 dir={\"screen\":\"left|right|fwd|back\",\"dist\":1.2}（dist 单位米，"
+    "left/right=画面左右，fwd=入屏/远离相机，back=朝相机）；点对点相对关系"
+    "（「站到李四左边」「靠近门口」）不填 dir，自行用清单坐标换算绝对坐标；"
+    "actor 的 facing 只在指令明确改变朝向时"
     "给出（角度 0~360，缺省保持原朝向）；actor 的 pose 只在指令明确改变姿态时"
     "给出，它是身体高度比例、不是枚举编号，只能填这三个数：1=站立、0.62=蹲、"
     "0.55=坐，严禁输出 0、2、3 等其它整数（缺省保持原姿态）；"
@@ -93,6 +106,10 @@ SYSTEM_PROMPT = (
     "相对指令（「站到李四左边」「靠近门口」）用清单坐标换算：画面左/右是"
     "相对当前机位的投影（面向被摄对象时，其左手侧为画面左），近/远沿机位"
     "视线方向。\n"
+    "5. 给了「场景朝向元数据」行（北/东方向世界单位向量）时，东西南北与"
+    "dir compass 一律以该元数据为准（3D 场景自身的朝向，可能与默认轴向"
+    "相反），不得套用默认轴向约定；给了「画面基准」行（画面右/前单位向量）"
+    "时画面左右/远近以它为准。\n"
     "2. 站位必须在地面可站处：不要写进墙里或与清单里其他角色站位重叠"
     "（角色间距 ≥0.8 米）；手持道具跟随角色移动时不需要单独给道具写 move。\n"
     "3. 站位/落点坐标分量绝对值不超过 30（米），道具 y 在 0~3 之间。\n"
@@ -106,8 +123,14 @@ def build_scene_adjust_messages(
     message: str,
     current_camera: Any,
     entities: Optional[List[Dict[str, Any]]] = None,
+    world_compass: Any = None,
 ) -> List[Dict[str, str]]:
-    """组装单轮消息：当前机位 + 对象清单 + 用户指令。"""
+    """组装单轮消息：当前机位 + 对象清单 + 用户指令。
+
+    world_compass：3D 场景世界元数据朝向 {north:[x,z], east:[x,z]}（前端从
+    GLB 墙节点名解析）；机位附带服务端算好的画面基准（画面右/前单位向量），
+    元数据附带北/东方向单位向量——两条基准行让 LLM 不必做向量三角换算。
+    """
     lines: List[str] = []
     if isinstance(current_camera, dict) and current_camera.get('eye') and current_camera.get('target'):
         def _fmt(p: Any) -> str:
@@ -134,6 +157,24 @@ def build_scene_adjust_messages(
         camera_desc = describe_camera(current_camera)
         if camera_desc:
             lines[-1] += f"（{camera_desc}）"
+        # 画面基准：服务端确定性算好画面右/前单位向量，LLM 直接引用
+        basis = screen_basis(current_camera.get('eye'), current_camera.get('target'))
+        if basis:
+            (rx, rz), (fx, fz) = basis
+            lines.append(
+                f"画面基准（服务端按当前机位算好）：画面右单位向量=({rx:.2f}, {rz:.2f})、"
+                f"画面前（入屏）单位向量=({fx:.2f}, {fz:.2f})；画面左=画面右取反、"
+                f"朝相机=画面前取反。"
+            )
+    # 场景朝向元数据：3D 场景世界元数据的东南西北（可能与默认轴向相反），
+    # 有则以它为准换算东西南北/dir compass
+    meta = normalize_world_compass(world_compass)
+    if meta:
+        (nx, nz), (ex, ez) = meta
+        lines.append(
+            f"场景朝向元数据（3D 场景世界元数据，世界坐标单位向量）：北方向=({nx:.2f}, {nz:.2f})、"
+            f"东方向=({ex:.2f}, {ez:.2f})；导演指令的东西南北与 dir compass 以该元数据为准。"
+        )
     clean_entities = (entities or [])[:SB_SCENE_ADJUST_MAX_ENTITIES]
     if clean_entities:
         obj_lines = []
@@ -143,7 +184,7 @@ def build_scene_adjust_messages(
             y = entity.get("y")
             extra = ""
             if kind == "actor" and isinstance(facing, (int, float)):
-                extra += f" 朝向{facing}°({compass_name(facing)})"
+                extra += f" 朝向{facing}°({facing_compass_name(facing)})"
             if kind == "actor":
                 pose = _parse_pose(entity.get("pose"))
                 if pose is not None:
@@ -270,10 +311,50 @@ def _parse_camera(raw: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+def _move_dir_xz(
+    raw_dir: Any,
+    current_xz: Optional[tuple],
+    meta: Optional[tuple],
+    basis: Optional[tuple],
+) -> Optional[tuple]:
+    """dir 方向字段 → 绝对目标坐标（清单当前坐标 + 单位向量 × 距离）。
+
+    compass 走场景朝向元数据（缺省回退默认轴向），screen 走画面基准；
+    非法/缺失/距离不合法返回 None（调用方回退 LLM 自报 x/z）。
+    """
+    if not isinstance(raw_dir, dict) or current_xz is None:
+        return None
+    dist = _finite(raw_dir.get("dist"))
+    if dist is None or dist <= 0.0 or dist > SB_SCENE_ADJUST_POS_ABS_MAX:
+        return None
+    unit = None
+    word = str(raw_dir.get("compass") or "").strip()
+    if word:
+        north, east = meta or (DEFAULT_NORTH_XZ, DEFAULT_EAST_XZ)
+        unit = compass_unit(word, north, east)
+    if unit is None:
+        screen = str(raw_dir.get("screen") or "").strip().lower()
+        if screen and basis:
+            (rx, rz), (fx, fz) = basis
+            if screen in ("left", "left-hand"):
+                unit = (-rx, -rz)
+            elif screen in ("right", "right-hand"):
+                unit = (rx, rz)
+            elif screen in ("fwd", "forward", "into-screen", "away"):
+                unit = (fx, fz)
+            elif screen in ("back", "backward", "toward-camera", "toward"):
+                unit = (-fx, -fz)
+    if unit is None:
+        return None
+    return (current_xz[0] + unit[0] * dist, current_xz[1] + unit[1] * dist)
+
+
 def _parse_moves(
     raw: Any,
     entities: Optional[List[Dict[str, Any]]],
     instruction: str = "",
+    current_camera: Any = None,
+    world_compass: Any = None,
 ) -> List[Dict[str, Any]]:
     """校验 moves：实体名必须在清单内（白名单，防 LLM 发明实体）、坐标 clamp。
 
@@ -300,6 +381,10 @@ def _parse_moves(
             ex, ez = _finite(entity.get("x")), _finite(entity.get("z"))
             if ex is not None and ez is not None:
                 current_xz[name] = (ex, ez)
+    meta = normalize_world_compass(world_compass)
+    basis = None
+    if isinstance(current_camera, dict):
+        basis = screen_basis(current_camera.get('eye'), current_camera.get('target'))
     moves: List[Dict[str, Any]] = []
     for item in raw:
         if not isinstance(item, dict) or len(moves) >= SB_SCENE_ADJUST_MAX_MOVES:
@@ -329,9 +414,14 @@ def _parse_moves(
                         "对话调整姿态：无法识别的 pose=%r，按指令原话归一为 %s（%s）",
                         raw_pose, pose, name,
                     )
+        # dir 方向字段：服务端确定性换算（清单当前坐标 + 单位向量 × 距离），
+        # 覆盖 LLM 自报 x/z——方位指令的坐标换算以前者为准
+        dir_xz = _move_dir_xz(item.get("dir"), current_xz.get(name), meta, basis)
         prop_y = _finite(item.get("y")) if kind == "prop" else None
         x = _finite(item.get("x"))
         z = _finite(item.get("z"))
+        if dir_xz is not None:
+            x, z = dir_xz
         # 只改朝向/姿态/道具高度时 LLM 常省略 x/z：用清单里的当前坐标兜底，
         # 否则整条 move 被丢弃，「张三坐下」这类指令静默无效。
         # 既没坐标也没任何调整字段的空 move 仍丢弃（旧契约）。
@@ -366,8 +456,14 @@ def parse_scene_adjust_json(
     content: str,
     entities: Optional[List[Dict[str, Any]]] = None,
     instruction: str = "",
+    current_camera: Any = None,
+    world_compass: Any = None,
 ) -> Optional[Dict[str, Any]]:
-    """从 LLM 输出提取补丁 JSON；解析失败返回 None（调用方降级提示）。"""
+    """从 LLM 输出提取补丁 JSON；解析失败返回 None（调用方降级提示）。
+
+    current_camera/world_compass 供 dir 方向字段的确定性换算（画面基准/
+    场景朝向元数据）。
+    """
     if not content:
         return None
     candidates = []
@@ -385,7 +481,10 @@ def parse_scene_adjust_json(
             continue
         if not isinstance(obj, dict):
             continue
-        moves = _parse_moves(obj.get("moves"), entities, instruction=instruction)
+        moves = _parse_moves(
+            obj.get("moves"), entities, instruction=instruction,
+            current_camera=current_camera, world_compass=world_compass,
+        )
         camera = _parse_camera(obj.get("camera"))
         if not moves and camera is None:
             # 指令与空间无关或无法理解：reason 带回给前端展示
@@ -410,12 +509,19 @@ async def parse_scene_adjust_instruction(
     vendor_id: Optional[int] = None,
     model_id: Optional[int] = None,
     auth_token: Optional[str] = None,
+    world_compass: Any = None,
 ) -> Dict[str, Any]:
-    """返回 {success, moves[], camera?{eye,target,fov}, reason?, model?, error?}。"""
+    """返回 {success, moves[], camera?{eye,target,fov}, reason?, model?, error?}。
+
+    world_compass：3D 场景世界元数据朝向（北/东世界单位向量），东西南北
+    与 dir compass 以它为准。
+    """
     use_model = str(model or "").strip()
     if not use_model:
         return {"success": False, "error": "缺少模型，请先在故事板选择对话模型"}
-    messages = build_scene_adjust_messages(message, current_camera, entities)
+    messages = build_scene_adjust_messages(
+        message, current_camera, entities, world_compass=world_compass,
+    )
 
     try:
         client = await asyncio.wait_for(
@@ -452,7 +558,10 @@ async def parse_scene_adjust_instruction(
         content = response
     elif getattr(response, "choices", None):
         content = response.choices[0].message.content or ""
-    parsed = parse_scene_adjust_json(content, entities, instruction=message)
+    parsed = parse_scene_adjust_json(
+        content, entities, instruction=message,
+        current_camera=current_camera, world_compass=world_compass,
+    )
     if parsed is None:
         logger.warning("故事板站位对话 LLM 返回无法解析: %s", (content or "")[:300])
         return {"success": False, "error": "无法解析模型结果，请换个说法或手动调整"}

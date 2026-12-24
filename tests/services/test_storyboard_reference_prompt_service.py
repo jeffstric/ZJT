@@ -570,6 +570,9 @@ def test_voice_reference_capability_flag_wired_on_expected_models_only():
         "seedance_2_5",
         # Seedance 2.5 Flash（develop_f1165）：参考生自动带入角色音色
         "seedance_2_5_flash",
+        # Seedance 2.6 / 2.6 Flash（develop_f1400）：参考生自动带入角色音色
+        "seedance_2_6",
+        "seedance_2_6_flash",
     }
     enabled = {
         config.short_key or config.key

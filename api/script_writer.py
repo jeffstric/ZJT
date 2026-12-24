@@ -62,14 +62,17 @@ from perseids_server.utils.auth_identity import (
     normalize_authorization_token,
 )
 from config.model_catalog import ModelScene, annotate_llm_models, build_tracks_payload
+from config.tts_constants import ReferenceAudioConstants
 from utils.resource_access import get_user_id_from_header, ensure_world_access
+from utils.reference_audio_util import get_reference_audio_implementation
 from task.audio_task import analyze_character_voice
 from services.reference_images_merge import merge_published_entries, parse_reference_images
 from services.storyboard_spatial import (
     schedule_auto_generate_photo_top_view,
+    schedule_auto_generate_scene_wide,
     schedule_auto_generate_world,
 )
-from task.async_drivers.runninghub_audio_driver import RunningHubAudioConfig
+from services.storyboard_spatial.env_glbs import normalize_env_glb_url
 from llm.llm_client_factory import get_available_models, get_llm_client
 
 # ==================== 加载 API 配置 ====================
@@ -3311,6 +3314,27 @@ async def sync_files(request: Request, sync_request: SyncFilesRequest):
             'message': f'同步失败: {str(e)}'
         }, status_code=500)
 
+def build_location_spatial_publish_fields(loc_data: dict) -> Dict[str, Any]:
+    """场景 3D 空间字段写回规划：草稿非空才写，缺键/空值不动 DB（清除走专用接口）。"""
+    if not isinstance(loc_data, dict):
+        return {}
+    fields: Dict[str, Any] = {}
+    for key in ('three_scene_code', 'three_scene_code_initial'):
+        value = loc_data.get(key)
+        if isinstance(value, str) and value.strip():
+            fields[key] = value
+    glb_url = normalize_env_glb_url(loc_data.get('glb_url'))
+    if glb_url:
+        fields['glb_url'] = glb_url
+    for key in ('anchor_json', 'spatial_json', 'entrances'):
+        value = loc_data.get(key)
+        if isinstance(value, (dict, list)):
+            fields[key] = json.dumps(value, ensure_ascii=False)
+        elif isinstance(value, str) and value.strip():
+            fields[key] = value
+    return fields
+
+
 def build_location_publish_fields(existing: Any, loc_data: dict) -> Dict[str, Any]:
     """入库 Phase A：已存在场景本次要写哪些字段（纯函数，便于单测）。
 
@@ -3320,11 +3344,15 @@ def build_location_publish_fields(existing: Any, loc_data: dict) -> Dict[str, An
       3D 世界，被清空代价高，空值 / 缺键不动 DB（清空走专用删除接口）；
     - reference_images：文件仓给出列表（含 []）才做条目级合并——系统条目（顶视图 /
       对面图）以 DB 为准，草稿条目以文件仓为准；键缺失不动；合并结果无变化不写。
+    - glb_url：草稿所有（现成 3D 环境 GLB 绑定），只在文件仓有合法值时覆盖
+      （normalize 失败/空值/缺键不动 DB；与 reference_image 同所有权语义，
+      清除绑定走 DB/API 专用路径）。
     """
     fields: Dict[str, Any] = {'description': loc_data.get('description')}
     reference_image = loc_data.get('reference_image')
     if reference_image:
         fields['reference_image'] = reference_image
+    fields.update(build_location_spatial_publish_fields(loc_data))
     reference_images = loc_data.get('reference_images')
     if isinstance(reference_images, list):
         current = getattr(existing, 'reference_images', None)
@@ -3350,7 +3378,7 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
 
         user_id = int(auth_user_id)
         world_id = int(submit_request.world_id)
-        
+
         from model.world import WorldModel
         from model.character import CharacterModel
         from model.location import LocationModel
@@ -3553,6 +3581,7 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                     description = loc_data.get('description')
                     reference_image = loc_data.get('reference_image')
                     reference_images = loc_data.get('reference_images')
+                    glb_url = normalize_env_glb_url(loc_data.get('glb_url'))
                     pending_parent_by_name[name] = resolve_location_parent_name(loc_data)
                     pending_parent_id_raw[name] = loc_data.get('parent_id')
 
@@ -3570,7 +3599,14 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                             reference_image=reference_image,
                             reference_images=reference_images,
                             description=description,
+                            glb_url=glb_url or None,
                         )
+                        create_spatial_fields = {
+                            k: v for k, v in build_location_spatial_publish_fields(loc_data).items()
+                            if k != 'glb_url'
+                        }
+                        if create_spatial_fields:
+                            LocationModel.update(loc_id, **create_spatial_fields)
                     name_to_db_id[name] = int(loc_id)
                     # 「生成完场景」同步出 3D 空间：带默认图的场景登记待后台生成
                     # （worker 复核 默认图非空+世界为空 后才真正生成，见 §4.6）
@@ -3740,6 +3776,10 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                         schedule_auto_generate_photo_top_view(
                             loc_id, auth_token=auto_gen_token
                         )
+                        # 场景宽幅环境图预生成：同为 fire-and-forget，失败不影响入库。
+                        schedule_auto_generate_scene_wide(
+                            loc_id, auth_token=auto_gen_token
+                        )
                 else:
                     logger.info("spatial auto-generate skipped: 商业 Provider 未注册 (%d 个场景)", len(spatial_auto_gen_ids))
 
@@ -3819,7 +3859,7 @@ async def generate_character_reference_audio(
         )
         style_prompt = (audio_request.style_prompt or '').strip() or str(
             voice_analysis.get('voice_description') or ''
-        ).strip() or RunningHubAudioConfig.AUDIO_STYLE_DEFAULT_PROMPT
+        ).strip() or ReferenceAudioConstants.DEFAULT_STYLE_PROMPT
         text = (audio_request.text or '').strip() or str(
             voice_analysis.get('sample_text') or ''
         ).strip() or f"大家好，我是{character_data.get('name', '角色')}。"
@@ -3827,11 +3867,11 @@ async def generate_character_reference_audio(
         voice_desc = str(voice_analysis.get('voice_desc') or voice_analysis.get('voice_description') or '').strip()
 
         # 写入异步任务表，由 scheduler 后台统一处理提交
+        # 生成通道（RunningHub / 自托管 VoxCPM2）由 tts.reference_audio_provider 灰度开关决定
         from model import AsyncTasksModel
-        from config.unified_config import AsyncTaskImplementationId
 
         task_id = AsyncTasksModel.create_and_schedule(
-            implementation=AsyncTaskImplementationId.RUNNINGHUB_AUDIO,
+            implementation=get_reference_audio_implementation(),
             user_id=int(auth_user_id),
             params={'style_prompt': style_prompt, 'text': text}
         )
@@ -7189,9 +7229,9 @@ async def delete_skill(
 async def export_world(
     request: Request,
     user_id: str = QueryParam(...),
-    world_id: str = QueryParam(...)
+    world_id: str = QueryParam(...),
 ):
-    """导出世界完整数据（含图片）为 zip 包，上传到图床后返回下载链接"""
+    """导出世界 5 类基础数据（世界/角色/场景/道具/剧本）及场景 3D 空间、图片音频为 zip 包"""
     # 属主断言：user_id 必须与登录身份一致，且对该世界有 VIEW 权限（防跨用户越权导出）
     auth_uid = get_auth_user_id(request)
     if auth_uid is not None and str(auth_uid) != str(user_id):
@@ -7207,7 +7247,9 @@ async def export_world(
 
     zip_path = None
     try:
-        zip_path = await asyncio.to_thread(file_manager.export_world, user_id, world_id)
+        zip_path = await asyncio.to_thread(
+            file_manager.export_world, user_id, world_id,
+        )
         filename = os.path.basename(zip_path)
         storage = get_file_storage(get_config())
         storage_key = storage.generate_key_with_datetime(filename)

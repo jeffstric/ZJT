@@ -9,7 +9,11 @@ import traceback
 from datetime import datetime
 import json
 import requests
-from config.constant import coerce_http_timeout_seconds
+import urllib3.exceptions as urllib3_exceptions
+from config.constant import (
+    UPSTREAM_HTTP_ERROR_DETAIL_MAX_CHARS,
+    coerce_http_timeout_seconds,
+)
 from .exceptions import DriverConfigError
 from utils.logger_config import DailyFileHandler
 
@@ -45,6 +49,59 @@ def _setup_api_logger():
 
 # 初始化 API 日志记录器
 api_logger = _setup_api_logger()
+
+
+# 异常链遍历深度上限：防御异常互相引用成环。
+_EXCEPTION_CHAIN_MAX_NODES = 16
+
+
+def _iter_exception_chain(exc):
+    """沿 __cause__ / args / reason 遍历异常链（去重、限深）。
+
+    不走 __context__：那是「处理过程中恰好被捕获的另一个异常」，与本异常的成因无关。
+    reason 是 urllib3 MaxRetryError 存放底层失败原因的字段，不在 args 里。
+    """
+    seen = set()
+    stack = [exc]
+    while stack and len(seen) < _EXCEPTION_CHAIN_MAX_NODES:
+        node = stack.pop()
+        if not isinstance(node, BaseException) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        yield node
+        stack.append(node.__cause__)
+        reason = getattr(node, "reason", None)
+        if isinstance(reason, BaseException):
+            stack.append(reason)
+        stack.extend(arg for arg in node.args if isinstance(arg, BaseException))
+
+
+def request_never_reached_upstream(network_error) -> bool:
+    """网络异常是否发生在建连阶段，即 HTTP 请求确定未送达上游。
+
+    只认三类：DNS 解析失败、TCP 连接失败（拒绝/不可达/重置）、连接超时。它们都在
+    请求写出之前失败，上游不可能受理——按失败收口并切换实现方重提不存在重复计费风险，
+    调度器据此走快速判失败（task/visual_task.py _count_submit_not_delivered）。
+
+    其余一律返回 False（视为「可能已送达」）：读超时、复用连接上发送或读响应时连接
+    中断（ProtocolError / RemoteDisconnected）、TLS 握手失败，上游都可能已收到请求，
+    跨供应商重提会重复生成、重复扣费。
+
+    传入的应是 _request 抛出的内置 ConnectionError / TimeoutError：原始 requests 异常
+    挂在 __cause__ 上。没有 cause、链里找不到建连阶段异常 → False。
+    """
+    connect_stage_types = (
+        urllib3_exceptions.NameResolutionError,
+        urllib3_exceptions.NewConnectionError,
+        urllib3_exceptions.ConnectTimeoutError,
+        # requests 把纯连接超时包成 ConnectTimeout（同时是 Timeout 子类，
+        # _request 因此把它转成内置 TimeoutError 而不是 ConnectionError）
+        requests.exceptions.ConnectTimeout,
+    )
+    return any(
+        isinstance(node, connect_stage_types)
+        for node in _iter_exception_chain(network_error)
+    )
 
 
 class BaseVideoDriver(ABC):
@@ -280,9 +337,9 @@ class BaseVideoDriver(ABC):
             try:
                 response.raise_for_status()
             except requests.exceptions.HTTPError as e:
-                # 4xx/5xx 时把已解析的响应体挂到异常上，便于下游识别内容审核/额度不足等业务错误
-                # （否则响应原文在此丢失，驱动只能返回笼统的“服务异常”）
-                e.response_body = result if isinstance(result, dict) else {}
+                # 保留响应体并追加到异常文本：既有驱动即使只在通用 except 中记录
+                # str(e)，也不会再把内容审核、参数错误等真实原因吞成笼统系统异常。
+                self._attach_upstream_http_error_details(e, response, result)
                 raise
             return result
 
@@ -296,6 +353,52 @@ class BaseVideoDriver(ABC):
             elif isinstance(e, requests.exceptions.ConnectionError):
                 raise ConnectionError(str(e)) from e
             raise
+
+    def _format_upstream_error_payload(self, payload: Any) -> str:
+        """序列化并截断上游错误载荷，避免大型响应进入异常文本。"""
+        if isinstance(payload, (dict, list)):
+            payload = self._truncate_base64_in_response(payload)
+            try:
+                text = json.dumps(payload, ensure_ascii=False, default=str)
+            except (TypeError, ValueError):
+                text = str(payload)
+        else:
+            text = str(payload or "")
+        text = text.strip()
+        if len(text) > UPSTREAM_HTTP_ERROR_DETAIL_MAX_CHARS:
+            return text[:UPSTREAM_HTTP_ERROR_DETAIL_MAX_CHARS] + "...[truncated]"
+        return text
+
+    def _attach_upstream_http_error_details(
+        self,
+        exc: requests.exceptions.HTTPError,
+        response: requests.Response,
+        result: Any,
+    ) -> None:
+        """把上游响应挂到 HTTPError，并让 str(exc) 携带安全截断后的详情。"""
+        try:
+            raw_text = response.text or ""
+        except Exception:
+            raw_text = ""
+        exc.response_body = result if isinstance(result, dict) else {}
+        exc.response_payload = result
+        exc.response_text = raw_text[:UPSTREAM_HTTP_ERROR_DETAIL_MAX_CHARS]
+        detail = self._format_upstream_error_payload(result or raw_text)
+        exc.upstream_error_detail = detail
+        if detail:
+            exc.args = (f"{str(exc)} | 上游响应: {detail}",) + exc.args[1:]
+
+    def _format_http_exception_detail(self, exc: Exception) -> str:
+        """供驱动通用异常分支使用；兼容测试或其他层手动挂接 response_body。"""
+        text = str(exc)
+        detail = getattr(exc, "upstream_error_detail", "")
+        if not detail:
+            body = getattr(exc, "response_body", None)
+            if isinstance(body, dict) and body:
+                detail = self._format_upstream_error_payload(body)
+        if detail and detail not in text:
+            return f"{text} | 上游响应: {detail}"
+        return text
 
     def _mask_sensitive_headers(self, headers: dict) -> dict:
         """脱敏请求头中的敏感信息"""

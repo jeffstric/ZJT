@@ -237,3 +237,110 @@ def test_check_image_status_waits_until_completed(monkeypatch):
     assert result["image_url"] == "/upload/img.png"
     assert result["waited_seconds"] == 5
     assert sleeps == [5]
+
+
+# ============ get_task_status 内置等待 ============
+# 事故（2026-12-21，会话 670ef41e / 1cbe6fe9）：get_task_status 即时返回，却被
+# _is_status_poll_tool_name 计入"纯状态轮询"轮次，15 轮≈14 秒即触发"任务异常卡住"
+# 收尾，而单图实际需 70-120 秒；任务随后正常完成并回写，专家却报告"未回写"。
+
+
+def _fake_task_manager(statuses):
+    """构造 _read_task_status_file 依次返回 statuses 的假 task_manager，返回 (manager, calls)
+
+    statuses 元素为状态字符串（状态文件中有该 item 记录）；None 表示状态文件中没有该记录。
+    """
+    calls = []
+
+    class _FakeTaskManager:
+        def _read_task_status_file(self, user_id, world_id):
+            status = statuses[min(len(calls), len(statuses) - 1)]
+            calls.append(status)
+            if status is None:
+                return {}
+            return {"1": {"陈志远": {
+                "item_name": "陈志远",
+                "status": status,
+                "update_time": "2026-12-21 21:04:15",
+            }}}
+
+    return _FakeTaskManager(), calls
+
+
+def _call_get_task_status(monkeypatch, statuses, wait_seconds=30, poll_interval=5):
+    from script_writer_core import mcp_tool
+
+    sleeps = []
+    monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(mcp_tool, "AGENT_CHECK_TOOL_WAIT_SECONDS", wait_seconds)
+    monkeypatch.setattr(mcp_tool, "AGENT_CHECK_TOOL_POLL_INTERVAL_SECONDS", poll_interval)
+    manager, calls = _fake_task_manager(statuses)
+    monkeypatch.setattr(mcp_tool, "get_task_manager", lambda: manager)
+
+    result = mcp_tool.get_task_status(
+        user_id="2562", world_id="2541", auth_token="t", item_type=1, item_name="陈志远")
+    return result, sleeps, calls
+
+
+def test_get_task_status_waits_until_completed(monkeypatch):
+    """首次读到 running → 等待后重读 completed：单次调用内拿到终态"""
+    result, sleeps, calls = _call_get_task_status(monkeypatch, ["running", "completed"])
+
+    assert result["success"] is True
+    assert result["status"] == "completed"
+    assert result["waited_seconds"] == 5
+    assert result["message"] == "项目 '陈志远' 的任务状态: completed"
+    assert sleeps == [5]
+    assert calls == ["running", "completed"]
+
+
+def test_get_task_status_waits_through_intermediate_statuses(monkeypatch):
+    """scheduled → running → completed：中间态都算进行中，继续等到终态"""
+    result, sleeps, calls = _call_get_task_status(
+        monkeypatch, ["scheduled", "running", "completed"])
+
+    assert result["status"] == "completed"
+    assert result["waited_seconds"] == 10
+    assert sleeps == [5, 5]
+
+
+def test_get_task_status_timeout_returns_in_progress_with_guidance(monkeypatch):
+    """超过等待上限仍 running：返回 running + 引导文案，不报错"""
+    result, sleeps, calls = _call_get_task_status(
+        monkeypatch, ["running"], wait_seconds=6, poll_interval=2)
+
+    assert result["success"] is True
+    assert result["status"] == "running"
+    assert result["waited_seconds"] == 6
+    assert "再调用本查询" in result["message"]
+    assert "不要就此向用户提问" in result["message"]
+    assert sleeps == [2, 2, 2]  # 2s * 3 = 6s 上限
+
+
+def test_get_task_status_terminal_status_returns_immediately(monkeypatch):
+    """终态与 not_found 不等待，返回结构与修复前一致（无 waited_seconds）"""
+    for status in ("completed", "failed", "timeout", None):
+        result, sleeps, calls = _call_get_task_status(monkeypatch, [status])
+
+        assert result["status"] == (status or "not_found")
+        assert "waited_seconds" not in result
+        assert sleeps == []
+        assert calls == [status]
+
+
+def test_get_task_status_read_failure_returns_error(monkeypatch):
+    """读取状态文件异常：仍返回 success=False 的错误结构"""
+    from script_writer_core import mcp_tool
+
+    def _boom():
+        raise RuntimeError("disk error")
+
+    monkeypatch.setattr(mcp_tool, "get_task_manager", _boom)
+    result = mcp_tool.get_task_status(
+        user_id="2562", world_id="2541", auth_token="t", item_type=1, item_name="陈志远")
+
+    assert result["success"] is False
+    assert result["error"] == "disk error"
+    assert "查询任务状态失败" in result["message"]
+    assert result["item_type"] == 1
+    assert result["item_name"] == "陈志远"

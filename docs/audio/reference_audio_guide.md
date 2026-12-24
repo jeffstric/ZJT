@@ -47,15 +47,29 @@
 1. 打开角色编辑界面，确保已填写角色名称
 2. 在"参考音频"区域点击"生成参考音频"按钮
 3. 前端调用 `POST /api/script-writer/characters/reference-audio`，后端使用 LLM 分析角色信息生成音色提示词和样本文本，然后创建异步任务（`async_tasks` 表），立即返回 `task_id`
-4. 后台 scheduler 每 10 秒轮询 RunningHub 任务状态，完成后下载音频到本地并更新角色 `default_voice`
+4. 后台 scheduler 按当前**生成通道**处理（见下节）：RunningHub 通道每 10 秒轮询远端任务、完成后下载音频到本地；自托管 VoxCPM2 通道在提交阶段直接生成并把 mp3 落盘，下一轮轮询确认后完成。两条通道都会更新角色 `default_voice`
 5. 前端通过 `GET /api/script-writer/characters/reference-audio-status/{task_id}` 每 10 秒轮询任务状态（最长 30 分钟超时）
 6. 轮询到 `SUCCESS` 后，音频 URL 和预览播放器自动更新；轮询到 `FAILED`/`TIMEOUT` 则显示错误
 
 > **注意**：生成过程是异步的，按钮会显示"音频生成中..."，请耐心等待。后端需要正确传递 `character_id`/`character_name`/`world_id` 到异步任务 params，否则任务完成后无法自动更新角色 `default_voice`。
 
+**生成通道：RunningHub / 自托管 VoxCPM2（2026-12 更新）：**
+
+三条业务入口（角色编辑页 REST 接口、角色 MCP 工具 `generate_character_reference_audio`、通用 MCP 工具 `generate_reference_audio`）共用一个通道开关 `tts.reference_audio_provider`，取值即实现方：
+
+| 取值 | 异步任务实现方 | 说明 |
+|------|----------------|------|
+| `voxcpm`（缺省） | `VOXCPM_AUDIO` | 自托管 VoxCPM2 文字音色设计，不占 RunningHub 槽位、不依赖 RunningHub Key；地址与 API Key 都有内置默认值，部署即用 |
+| `runninghub` | `RUNNINGHUB_AUDIO` | RunningHub AI App，占 RunningHub 槽位；仅作应急回退，不再默认使用 |
+
+- 两个通道的参数语义一致：音色描述 `style_prompt` 原样作为 VoxCPM2 的 `control_instruction` 直传（与 RunningHub 工作流的「声音特征描述」是同名输入），**描述文本无需改造**
+- 默认 Key 由迁移 `no_183_20261217_seed_voxcpm_api_key` 种入 `system_config`（对已存在的每个 env 补齐，管理员改过的值不覆盖），代码也内置同一默认值兜底——开箱即用，无需任何配置；更换 Key 或切内网地址时在管理后台「快速配置 → 多媒体 → VoxCPM2 自托管语音合成」覆盖 `tts.voxcpm_api_url` / `tts.voxcpm_api_key` / 通道下拉即可，保存后热生效
+- VoxCPM2 是同步流式接口：提交阶段完成生成并落盘到 `upload/character/voice/vox_voice_*.mp3`，响应回显的实际种子（`X-Seed`）存进任务 `result_data`（同描述 + 同 seed 再生成即同一音色）；服务重启后约 60~70 秒的冷启动期返回 503，任务留在重试队列按 30s/60s/120s/300s 退避重试
+- 回退演练：把 `tts.reference_audio_provider` 改成 `runninghub`（需已配 `runninghub.api_key`）即走旧通道，存量 `implementation=1` 的任务继续由旧驱动处理
+
 **音色描述（style_prompt）五要素规范（2026-10 更新）：**
 
-音色描述会直接传给 VoxCPM2 声音设计模型（RunningHub 工作流「声音特征描述」输入）。描述过短会导致音色随机漂移、每次生成不一致，因此 LLM 自动生成与手动传入的描述均须为 **60~100 字**，并依次覆盖五要素：
+音色描述会直接传给 VoxCPM2 声音设计模型（RunningHub 通道对应工作流的「声音特征描述」输入，自托管通道对应 `/generate` 的 `control_instruction`）。描述过短会导致音色随机漂移、每次生成不一致，因此 LLM 自动生成与手动传入的描述均须为 **60~100 字**，并依次覆盖五要素：
 
 1. **人口属性**：性别 + 年龄段；角色设定含地域/方言线索时写明口音（如"东北口音"）
 2. **音色质感**：音高与音色（如"低沉浑厚、略带沙哑""清亮稚嫩"）
@@ -65,7 +79,7 @@
 
 示例：`一位六十岁左右的北方老先生，说话带明显的东北口音，声音低沉浑厚、略带沙哑，透着长者的沉稳和蔼，语速偏慢，字字清晰像在讲往事，录音干净清晰，像在耳边近距离说话。`
 
-> 总体语气保持平静自然：参考音频用于声音克隆，描述中不要出现激烈起伏的情绪。相关实现见 `task/audio_task.py` 的 `_analyze_character_voice_capability`（LLM 提示词）与 `task/async_drivers/runninghub_audio_driver.py`（默认描述）。
+> 总体语气保持平静自然：参考音频用于声音克隆，描述中不要出现激烈起伏的情绪。相关实现见 `task/audio_task.py` 的 `_analyze_character_voice_capability`（LLM 提示词）与 `config/tts_constants.py` 的 `ReferenceAudioConstants.DEFAULT_STYLE_PROMPT`（默认描述）；两条通道的驱动分别是 `task/async_drivers/runninghub_audio_driver.py` 与 `task/async_drivers/voxcpm_audio_driver.py`，通道选择在 `utils/reference_audio_util.py`。
 
 **限制条件：**
 - 每个音频文件大小不超过 20MB

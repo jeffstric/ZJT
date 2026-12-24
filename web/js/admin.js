@@ -194,6 +194,26 @@ const PROVIDER_DEFINITIONS = [
         testEndpoint: null
     },
 
+    {
+        id: 'china_mobile',
+        nameKey: 'provider_china_mobile_name',
+        descKey: 'provider_china_mobile_desc',
+        category: 'llm',
+        icon: '📡',
+        docUrl: 'https://ecloud.10086.cn/op-help-center/doc/article/90655',
+        lazyRecommended: false,
+        displayOrder: 10,
+        baseName: 'china_mobile',
+        isOfficialAPI: false,
+        impactsKey: 'provider_china_mobile_impacts',
+        fields: [
+            { id: 'api_key', labelKey: 'field_api_key_label', type: 'text', placeholderKey: 'field_api_key_placeholder', required: true },
+            { id: 'base_url', labelKey: 'field_base_url_label_optional', type: 'url', placeholder: 'https://vip.moma.cmecloud.cn/v1', required: false, helpTextKey: 'field_base_url_placeholder' }
+        ],
+        configKeyMap: { api_key: 'llm.china_mobile.api_key', base_url: 'llm.china_mobile.base_url' },
+        testEndpoint: null
+    },
+
     // ===== 生图/生视频共享键供应商 =====
     // 多米、火山引擎（多媒体）、火山引擎海外版、阿里云百炼（多媒体）、聚合站 1-5 的生图与生视频共用同一配置键，
     // 各仅保留一个条目，选中即同时覆盖生图与生视频实现方
@@ -284,6 +304,37 @@ const PROVIDER_DEFINITIONS = [
             { id: 'api_key', labelKey: 'field_api_key_label', type: 'text', placeholderKey: 'field_api_key_placeholder_huoshan_tts', required: true, helpTextKey: 'field_api_key_help_huoshan_tts' }
         ],
         configKeyMap: { api_key: 'volcengine_tts.api_key' },
+        testEndpoint: null
+    },
+    {
+        // 自托管 VoxCPM2 语音合成：角色参考音频生成（文字音色设计），替代 RunningHub 音频应用。
+        // 服务地址与 Key 都有内置默认值，开箱即用；公网入口带 X-API-Key，内网直连免鉴权。
+        // 通道下拉缺省 VoxCPM2（未配置时选中首项），RunningHub 仅作应急回退。
+        // 见 docs/audio/voxcpm2_reference_audio_migration_handoff.md
+        id: 'voxcpm_audio',
+        nameKey: 'provider_voxcpm_name',
+        descKey: 'provider_voxcpm_desc',
+        category: 'multimedia',
+        icon: '🎙️',
+        lazyRecommended: false,
+        displayOrder: 3,
+        baseName: 'voxcpm',
+        isOfficialAPI: false,
+        impactsKey: 'provider_voxcpm_impacts',
+        fields: [
+            { id: 'api_key', labelKey: 'field_api_key_label', type: 'text', placeholderKey: 'field_api_key_placeholder_voxcpm', required: false, helpTextKey: 'field_api_key_help_voxcpm' },
+            { id: 'api_url', labelKey: 'field_base_url_label_optional', type: 'url', placeholder: 'http://47.98.190.124:6010', required: false, helpTextKey: 'field_api_url_help_voxcpm' },
+            { id: 'reference_audio_provider', labelKey: 'field_reference_audio_provider_label', type: 'select', required: false, helpTextKey: 'field_reference_audio_provider_help',
+              options: [
+                  { value: 'voxcpm', labelKey: 'option_reference_audio_provider_voxcpm' },
+                  { value: 'runninghub', labelKey: 'option_reference_audio_provider_runninghub' }
+              ] }
+        ],
+        configKeyMap: {
+            api_key: 'tts.voxcpm_api_key',
+            api_url: 'tts.voxcpm_api_url',
+            reference_audio_provider: 'tts.reference_audio_provider'
+        },
         testEndpoint: null
     },
     {
@@ -641,6 +692,29 @@ const PROVIDER_DEFINITIONS = [
         configKeyMap: { api_key: 'autodl_pro.api_key', base_url: 'autodl_pro.base_url' },
         testEndpoint: null
     },
+    {
+        // 智剧一键通（任务式托管 API：提交 + 轮询；H3 参考生 / 首尾帧 / 首帧参考混合 /
+        // 视频人物替换）。形态对齐「智剧通API」：卡片**只暴露密钥**，base_url 仅在
+        // config.example.yml / config_*.base.yml（或「系统配置」）配置，后台不暴露。
+        // 契约见docs/drivers/《对外接口文档-智剧一键通H3视频接口.md》（第三方供应商实现）。
+        id: 'yijiantong',
+        nameKey: 'provider_yijiantong_name',
+        descKey: 'provider_yijiantong_desc',
+        category: 'multimedia',
+        icon: '⚡',
+        docUrl: null,
+        lazyRecommended: false,
+        displayOrder: 28,
+        baseName: 'yijiantong',
+        isOfficialAPI: false,
+        impactsKey: 'provider_yijiantong_impacts',
+        fields: [
+            { id: 'api_key', labelKey: 'field_api_key_label', type: 'text', placeholderKey: 'field_api_key_placeholder_yijiantong', required: true, helpTextKey: 'field_api_key_help_yijiantong' }
+        ],
+        // base_url 不在快速配置管理：仅配置文件 / 「系统配置」可改（yijiantong.base_url）
+        configKeyMap: { api_key: 'yijiantong.api_key' },
+        testEndpoint: null
+    },
 
     // ===== 其他推荐服务 =====
     {
@@ -751,12 +825,16 @@ const COMPSHARE_PROVISION_TIMEOUT_MS = 20 * 60 * 1000;
 const XGY_PROVISION_FAILED_STATUS_HINTS = ['fail', 'error', 'destroy', 'expire'];
 
 const AdminApp = {
-    mixins: [window.UserModulesAdminMixin, window.UserGroupsAdminMixin, window.ReportsAdminMixin].filter(Boolean),
+    mixins: [window.UserModulesAdminMixin, window.UserGroupsAdminMixin, window.UserMembersAdminMixin, window.ReportsAdminMixin].filter(Boolean),
     data() {
         return {
             // 认证
             authToken: '',
             adminUser: null,
+            // 后台身份（GET /api/admin/me）：全局管理员，或只能进「用户分组」页的分组管理员
+            adminMe: null,
+            // 身份校验结束前不渲染主内容区，避免分组管理员先闪一下仪表盘骨架
+            authReady: false,
 
             // 版本号
             appVersion: '',
@@ -1119,6 +1197,12 @@ const AdminApp = {
                 loading: false,
                 keyword: '',
                 updating: null,  // 正在更新的实现方名称
+                dragSort: {
+                    driverKey: '',
+                    implementationName: '',
+                    targetName: '',
+                    saving: false
+                },
                 retryGlobalEnabled: false  // 供应商自动切换总开关
             },
 
@@ -1424,6 +1508,13 @@ const AdminApp = {
             return phone.substring(0, 3) + '****' + phone.substring(7);
         },
 
+        // 仅分组管理员：没有全局管理员权限，只开放「用户管理」一个模块
+        // （成员 / 分组两个页签，页面标识仍是 userGroups）。
+        // 这里只收窄导航与入口，真正的边界仍由各接口的鉴权保证。
+        groupAdminOnly() {
+            return Boolean(this.adminMe && this.adminMe.is_group_admin && !this.adminMe.is_global_admin);
+        },
+
         filteredImplementationGroups() {
             let groups = this.implementations.groups;
 
@@ -1622,13 +1713,17 @@ const AdminApp = {
             this.initModelAnalysisDates();
             this.initDailyPowerStatsDates();
             window.addEventListener('resize', this.resizeModelAnalysisCharts);
-            this.initAuth();
-            this.fetchServerConfig();
-            this.pollNotifications();
-            this.notificationsPollTimer = setInterval(() => this.pollNotifications(), 30000);
-            // 许可证状态轮询：管理员身份验证在 initAuth 内完成，
-            // 这里仅启动定时器；首次拉取在 initAuth 成功后触发。
-            this.licensePollTimer = setInterval(() => this.pollLicenseStatus(), 60000);
+                const authReady = this.initAuth();
+                this.fetchServerConfig();
+                this.pollNotifications();
+                this.notificationsPollTimer = setInterval(() => this.pollNotifications(), 30000);
+                // 许可证状态轮询：管理员身份验证在 initAuth 内完成，
+                // 这里仅启动定时器；首次拉取在 initAuth 成功后触发。
+                // 仅分组管理员无权访问许可证接口（403 会被当成失去后台权限），不启动。
+                Promise.resolve(authReady).then(() => {
+                    if (this.groupAdminOnly) return;
+                    this.licensePollTimer = setInterval(() => this.pollLicenseStatus(), 60000);
+                });
         });
     },
 
@@ -1748,12 +1843,36 @@ const AdminApp = {
             this.authToken = localStorage.getItem('auth_token') || '';
 
             // 验证管理员权限
-            this.verifyAdmin();
+            return this.verifyAdmin();
         },
         
         // 验证管理员权限
         async verifyAdmin() {
             try {
+                // 先确认后台身份：全局管理员加载完整后台；仅分组管理员只进入
+                // 「用户管理」模块。两者都不是时 /me 返回 403，走下方的无权限处理。
+                const meResponse = await axios.get('/api/admin/me', {
+                    headers: { 'Authorization': `Bearer ${this.authToken}` }
+                });
+                if (meResponse.data.code !== 0 || !meResponse.data.data) {
+                    // /me 只会返回「200 + 身份」或 401/403；异常响应一律按无权限处理
+                    throw Object.assign(new Error('unexpected /me response'), {
+                        response: { status: 403, data: {} },
+                    });
+                }
+                this.adminMe = meResponse.data.data;
+                this.adminUser = { phone: localStorage.getItem('phone') || '' };
+
+                if (this.groupAdminOnly) {
+                    // 分组管理员：不请求仪表盘、全量用户、报表等全局接口；
+                    // 默认停在「成员」页签（范围内成员的平铺列表）
+                    this.currentPage = 'userGroups';
+                    this.userGroupTab = 'members';
+                    await this.loadUserGroups(true);
+                    await this.loadScopeMembers(true);
+                    return;
+                }
+
                 const response = await axios.get('/api/admin/dashboard', {
                     headers: { 'Authorization': `Bearer ${this.authToken}` }
                 });
@@ -1827,6 +1946,9 @@ const AdminApp = {
                 } else {
                     this.showToast(this.t('toast_load_failed') + ': ' + detail, 'error');
                 }
+            } finally {
+                // 无论身份校验成功与否都放出主内容区：失败路径靠上方 toast + 跳转收尾
+                this.authReady = true;
             }
         },
 
@@ -1932,6 +2054,8 @@ const AdminApp = {
         // 不在前端解析 edition/claims。临时网络错误保持上次结果；
         // 401/403 走现有认证失效流程。
         async pollLicenseStatus() {
+            // 仅分组管理员无权访问许可证接口，403 会被 handleAuthError 当成失去后台权限
+            if (this.groupAdminOnly) return;
             // 许可证控制面未完整注册时跳过，避免社区版和注册失败状态打 404。
             if (!this.licenseControlAvailable) return;
             if (this.licenseStatusInFlight) return;
@@ -2068,6 +2192,8 @@ const AdminApp = {
         
         // 切换页面
         switchPage(page) {
+            // 仅分组管理员只能停留在「用户管理」页（导航已收窄，这里兜住手输/残留调用）。
+            if (this.groupAdminOnly && page !== 'userGroups') return;
             // 品牌页前置拒绝：避免缓存残留导致无权限用户进入品牌页。
             // 真正的安全边界仍由品牌 API 的 403 保证。
             if (page === 'branding' && !this.brandingAvailable) {
@@ -2101,6 +2227,8 @@ const AdminApp = {
                 if (this.userModulesAvailable) this.loadUserModules();
             } else if (page === 'userGroups') {
                 this.loadUserGroups();
+                // 分组管理员的「成员」页签与分组列表一起懒加载
+                if (this.groupAdminOnly) this.loadScopeMembers();
             } else if (page === 'reports') {
                 this.loadMonthlyGroupReport();
             } else if (page === 'runninghubKeyPool') {
@@ -6510,13 +6638,21 @@ const AdminApp = {
 
         // ==================== 排序管理方法 ====================
 
+        async reloadImplementationsPreservingScroll() {
+            const scrollX = window.scrollX;
+            const scrollY = window.scrollY;
+            await this.loadImplementations();
+            await this.$nextTick();
+            window.scrollTo(scrollX, scrollY);
+        },
+
         // 更新单个实现方的排序值
         async updateSortOrder(implementation, newSortOrder, group) {
             const sortOrder = parseInt(newSortOrder);
             if (isNaN(sortOrder) || sortOrder < 0) {
                 this.showToast(this.t('toast_invalid_sort_value'), 'error');
                 // 恢复原值
-                this.loadImplementations();
+                await this.reloadImplementationsPreservingScroll();
                 return;
             }
 
@@ -6537,19 +6673,113 @@ const AdminApp = {
                     // 更新本地数据
                     implementation.sort_order = sortOrder;
                     // 重新加载以获取排序后的数据
-                    await this.loadImplementations();
+                    await this.reloadImplementationsPreservingScroll();
                     this.showToast(this.t('toast_sort_updated'), 'success');
                 } else {
                     this.showToast(response.data.message || this.t('error_update_failed'), 'error');
-                    this.loadImplementations();
+                    await this.reloadImplementationsPreservingScroll();
                 }
             } catch (error) {
                 console.error('Update sort order failed:', error);
                 const detail = error?.response?.data?.detail || this.t('error_update_failed');
                 this.showToast(detail, 'error');
-                this.loadImplementations();
+                await this.reloadImplementationsPreservingScroll();
             } finally {
                 this.implementations.updating = null;
+            }
+        },
+
+        startImplementationDrag(event, implementation, group) {
+            if (this.implementations.dragSort.saving) {
+                event.preventDefault();
+                return;
+            }
+            const dragSort = this.implementations.dragSort;
+            dragSort.driverKey = group.driver_key;
+            dragSort.implementationName = implementation.name;
+            dragSort.targetName = '';
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('text/plain', implementation.name);
+        },
+
+        dragOverImplementation(event, implementation, group) {
+            const dragSort = this.implementations.dragSort;
+            if (dragSort.saving
+                || dragSort.driverKey !== group.driver_key
+                || dragSort.implementationName === implementation.name) {
+                return;
+            }
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'move';
+            dragSort.targetName = implementation.name;
+        },
+
+        endImplementationDrag() {
+            const dragSort = this.implementations.dragSort;
+            dragSort.driverKey = '';
+            dragSort.implementationName = '';
+            dragSort.targetName = '';
+        },
+
+        async dropImplementation(event, target, group) {
+            const dragSort = this.implementations.dragSort;
+            const draggedName = dragSort.implementationName;
+            if (dragSort.saving || dragSort.driverKey !== group.driver_key || !draggedName) {
+                return;
+            }
+            event.preventDefault();
+            if (draggedName === target.name) {
+                this.endImplementationDrag();
+                return;
+            }
+
+            // 搜索过滤时模板里的 group 是 filteredImplementationGroups 产出的子集副本，
+            // 必须回到完整分组上移动并重编号，否则被过滤的行排序值不变，会与可见行的 0..k-1 撞值
+            const sourceGroup = this.implementations.groups.find(item => item.driver_key === group.driver_key);
+            if (!sourceGroup) {
+                this.endImplementationDrag();
+                return;
+            }
+
+            const items = sourceGroup.implementations;
+            const fromIndex = items.findIndex(item => item.name === draggedName);
+            const targetIndex = items.findIndex(item => item.name === target.name);
+            if (fromIndex < 0 || targetIndex < 0) {
+                this.endImplementationDrag();
+                return;
+            }
+
+            const [dragged] = items.splice(fromIndex, 1);
+            items.splice(targetIndex, 0, dragged);
+            const updates = items.map((item, index) => {
+                item.sort_order = index;
+                return {
+                    implementation_name: item.name,
+                    driver_key: group.driver_key,
+                    sort_order: index
+                };
+            });
+
+            dragSort.saving = true;
+            this.endImplementationDrag();
+            try {
+                const response = await axios.post('/api/admin/implementation-configs/sort-order', {
+                    updates
+                }, {
+                    headers: { 'Authorization': `Bearer ${this.authToken}` }
+                });
+                if (response.data.code !== 0) {
+                    throw new Error(response.data.message || this.t('error_update_failed'));
+                }
+                await this.reloadImplementationsPreservingScroll();
+                this.showToast(this.t('toast_sort_updated'), 'success');
+            } catch (error) {
+                console.error('Drag sort implementations failed:', error);
+                await this.reloadImplementationsPreservingScroll();
+                const detail = error?.response?.data?.detail || error?.message || this.t('error_update_failed');
+                this.showToast(detail, 'error');
+            } finally {
+                dragSort.saving = false;
             }
         },
 

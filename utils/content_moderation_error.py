@@ -547,6 +547,13 @@ def format_user_facing_moderation_error(
 
 def extract_api_error_fields(error_payload: Any) -> Tuple[str, str, str]:
     if isinstance(error_payload, dict):
+        # OpenAI 兼容网关、AutoDL 等常把真实错误包在 error 对象中。
+        # 合并时让内层 code/message/type 优先，同时保留外层可能存在的补充字段。
+        if isinstance(error_payload.get("error"), dict):
+            merged = {key: value for key, value in error_payload.items() if key != "error"}
+            merged.update(error_payload["error"])
+            return extract_api_error_fields(merged)
+
         code = error_payload.get("code") or error_payload.get("error_code") or ""
         message = (
             error_payload.get("message")
@@ -600,18 +607,18 @@ def build_user_error_from_api_error(
 def build_submit_error_from_http_exception(
     exc: Any,
     driver_label: str = "任务提交失败",
+    include_business_errors: bool = False,
 ) -> Optional[Dict[str, Any]]:
-    """把驱动层 HTTP 4xx/5xx 业务错误转成统一的提交失败结构。
+    """把驱动层 HTTP 异常中的上游响应转成统一失败结构。
 
-    base_video_driver._request 在 HTTPError 上挂了 response_body（网关返回的
-    JSON 业务错误），但驱动如果只 str(e) 当 error，真实原因（如内容审核/版权
-    拦截码）会丢到 error_detail，最终被兜底成"服务异常，请联系技术支持"。
-    本函数在驱动 except 分支统一调用：命中内容审核返回 USER 友好错误（不可
-    重试），非审核返回 None 由驱动走原有兜底。
+    base_video_driver._request 在 HTTPError 上挂了 response_body。默认只转换
+    内容审核错误，保持既有驱动行为；include_business_errors=True 时，其他带
+    有效 code/message 的 HTTP 4xx 也作为 USER 业务错误返回。非审核 5xx 仍返回
+    None，由驱动按 SYSTEM 处理并保留内部详情。
 
     Returns:
-        None 或 {"success": False, "error": friendly, "error_type": "USER",
-                 "retry": False, "error_code": code}
+        None 或 {"success": False, "error": 用户可读原因, "error_type": "USER",
+                 "retry": False, "error_code": code, "error_detail": 内部详情}
     """
     body = getattr(exc, "response_body", None)
     if not isinstance(body, dict) or not body:
@@ -622,15 +629,32 @@ def build_submit_error_from_http_exception(
         error_message=message,
         error_type=err_type,
     )
+
     if not friendly:
-        return None
+        response = getattr(exc, "response", None)
+        status_code = getattr(response, "status_code", None)
+        is_client_error = isinstance(status_code, int) and 400 <= status_code < 500
+        if not include_business_errors or not is_client_error or not (code or message):
+            return None
+        user_error = build_user_error_from_api_error(body, fallback_prefix=driver_label)
+        error_detail = f"{driver_label}: [{code}] {message}".strip()
+    else:
+        user_error = friendly
+        error_detail = f"{driver_label}被内容安全审核拦截: [{code}] {message}".strip()
+
+    request_id = body.get("request_id") or body.get("requestId") or ""
+    if not request_id and isinstance(body.get("error"), dict):
+        request_id = body["error"].get("request_id") or body["error"].get("requestId") or ""
+    if request_id:
+        error_detail = f"{error_detail} (request_id: {request_id})"
+
     return {
         "success": False,
-        "error": friendly,
+        "error": user_error,
         "error_type": "USER",
         "retry": False,
         "error_code": code,
-        "error_detail": f"{driver_label}被内容安全审核拦截: [{code}] {message}".strip(),
+        "error_detail": error_detail,
     }
 
 

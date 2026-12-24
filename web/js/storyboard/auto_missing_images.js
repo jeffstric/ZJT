@@ -15,6 +15,7 @@ import { hasThreeSceneCode, invalidateSpatialPreviewCache } from './spatial_3d_p
 import { ensureThreeShotRefImages } from './three_shot_capture.js';
 import { ensureShotTopViewUrls } from './three_topview_capture.js';
 import { ensurePhotoTopViewsQuiet, sceneLocationId } from './photo_topview_cache.js';
+import { ensureSceneWidesQuiet } from './scene_wide_cache.js';
 // [shot-conformity] 独立模块挂点：批次补图完成后守望后台的「成图 3D 一致性审查」结果
 import { watchShotConformity, mountShotConformityBadge } from './shot_conformity.js';
 import {
@@ -428,6 +429,25 @@ async function submitMissingFirstFrameBatch({
                 }
             } catch (error) {
                 console.warn('[photo-topview] 场景顶视图批量 ensure 异常:', error);
+            }
+        }
+
+        // 场景宽幅环境参考图批量 ensure：按 location 去重并行短轮询，超时/异常放行。
+        const wideTargets = missing.filter((scene) => sceneLocationId(scene.id));
+        if (wideTargets.length) {
+            try {
+                const wideStats = await ensureSceneWidesQuiet(wideTargets.map((scene) => scene.id));
+                console.info('[scene-wide] 场景宽幅环境图就绪 %d/%d', wideStats.ready, wideStats.total);
+                const notReady = (wideStats.generating || 0);
+                if (notReady > 0) {
+                    showToast(
+                        t('msg_scene_wide_not_ready', '有 {n} 个场景的宽幅环境图尚未就绪，本次生图暂不加宽幅图；后台生成中，下次生图自动生效')
+                            .replace('{n}', String(notReady)),
+                        'info',
+                    );
+                }
+            } catch (error) {
+                console.warn('[scene-wide] 场景宽幅环境图批量 ensure 异常:', error);
             }
         }
     }

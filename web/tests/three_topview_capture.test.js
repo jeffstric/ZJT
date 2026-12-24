@@ -46,6 +46,7 @@ const {
     collectContentObjects,
     concealTopViewActors,
     sceneLocationKey,
+    findSceneById,
     topViewWorldCode,
     ensureTopViewUrl,
     ensureOppositeViewUrl,
@@ -70,6 +71,7 @@ const {
     SHOT_TOPVIEW_LEGEND_TEXT,
     SHOT_TOPVIEW_CAMERA_TOLERANCE,
     TOPVIEW_Z_OFFSET,
+    TOPVIEW_VER,
     TOPVIEW_FOV_DEG,
     TOPVIEW_PADDING_RATIO,
 } = await import('../js/storyboard/three_topview_capture.js');
@@ -468,15 +470,28 @@ describe('shotTopViewCacheKey（分镜级缓存防串图）', () => {
 });
 
 describe('shotTopViewFresh（重载复原 + 机位过期判定）', () => {
-    it('已有快照且机位一致 → 新鲜（直接复用不重渲染，工作流重载复原）', () => {
+    it('已有快照且机位一致、ver 现行 → 新鲜（直接复用不重渲染，工作流重载复原）', () => {
         const prompt = {
             three_scene_code: CODE,
             shot_top_view_image: {
                 url: '/upload/storyboard/topview/a.png',
                 camera: { eye: { x: 0, y: 1.6, z: 10 }, target: { x: 0, y: 1.6, z: 0 }, fov: 50 },
+                capture_ver: TOPVIEW_VER,
             },
         };
         expect(shotTopViewFresh(prompt)).toBe(true);
+    });
+
+    it('无 capture_ver / ver 过期 → 不新鲜（缺房间空帧旧图重渲自愈）', () => {
+        const camera = { eye: { x: 0, y: 1.6, z: 10 }, target: { x: 0, y: 1.6, z: 0 }, fov: 50 };
+        expect(shotTopViewFresh({
+            three_scene_code: CODE,
+            shot_top_view_image: { url: '/upload/a.png', camera },
+        })).toBe(false);
+        expect(shotTopViewFresh({
+            three_scene_code: CODE,
+            shot_top_view_image: { url: '/upload/a.png', camera, capture_ver: 1 },
+        })).toBe(false);
     });
 
     it('机位已改未重渲 → 过期', () => {
@@ -485,6 +500,7 @@ describe('shotTopViewFresh（重载复原 + 机位过期判定）', () => {
             shot_top_view_image: {
                 url: '/upload/storyboard/topview/a.png',
                 camera: { eye: { x: 9, y: 1.6, z: 10 }, target: { x: 0, y: 1.6, z: 0 }, fov: 50 },
+                capture_ver: TOPVIEW_VER,
             },
         };
         expect(shotTopViewFresh(prompt)).toBe(false);
@@ -493,7 +509,10 @@ describe('shotTopViewFresh（重载复原 + 机位过期判定）', () => {
     it('无快照/无 url → 不新鲜；代码无 setCamera → 有快照即新鲜', () => {
         expect(shotTopViewFresh({ three_scene_code: CODE })).toBe(false);
         expect(shotTopViewFresh({ three_scene_code: CODE, shot_top_view_image: { url: '' } })).toBe(false);
-        expect(shotTopViewFresh({ three_scene_code: 'startScene();', shot_top_view_image: { url: '/a.png' } })).toBe(true);
+        expect(shotTopViewFresh({
+            three_scene_code: 'startScene();',
+            shot_top_view_image: { url: '/a.png', capture_ver: TOPVIEW_VER },
+        })).toBe(true);
     });
 });
 
@@ -516,6 +535,7 @@ describe('ensureShotTopViewUrl 降级与复原路径', () => {
                 shot_top_view_image: {
                     url: '/upload/storyboard/topview/persisted.png',
                     camera: { eye: { x: 0, y: 1.6, z: 10 }, target: { x: 0, y: 1.6, z: 0 }, fov: 50 },
+                    capture_ver: TOPVIEW_VER,
                 },
             },
         }];
@@ -524,10 +544,56 @@ describe('ensureShotTopViewUrl 降级与复原路径', () => {
         expect(uploadReferenceImageMock).not.toHaveBeenCalled();
     });
 
+    it('无 capture_ver 旧快照 → 判不新鲜，真进渲染链路（缺房间空帧自愈）', async () => {
+        stateMock.scenes = [{
+            id: 1,
+            _fullPrompt: {
+                three_scene_code: CODE,
+                location: { db_id: 4 },
+                shot_top_view_image: {
+                    url: '/upload/storyboard/topview/legacy.png',
+                    camera: { eye: { x: 0, y: 1.6, z: 10 }, target: { x: 0, y: 1.6, z: 0 }, fov: 50 },
+                },
+            },
+        }];
+        fetchSpatialPreviewsMock.mockRejectedValue(new Error('previews down'));
+        expect(await ensureShotTopViewUrl(1)).toBe('');
+        // 旧图不被复用：渲染链路确实被触发（失败 fail-open 返回空串）
+        expect(fetchSpatialPreviewsMock).toHaveBeenCalled();
+    });
+
     it('渲染/上传链路异常返回空串，绝不抛错（后端降级无鸟瞰仍注入指令）', async () => {
         stateMock.scenes = [{ id: 1, _fullPrompt: { three_scene_code: CODE, location: { db_id: 4 } } }];
         fetchSpatialPreviewsMock.mockRejectedValue(new Error('previews down'));
         expect(await ensureShotTopViewUrl(1)).toBe('');
+    });
+
+    it('手动审查路径传字符串 id 也能命中分镜并进渲染链路（2026-12-19 真机回归）', async () => {
+        // 接口给的分镜 id 是数字；reviewShotConformity 先 String(sceneId) 再调本函数。
+        // 修复前严格相等找不到分镜 → 直接返回空串、连预览都不取，审查一直沿用
+        // 修复前渲的缺房间旧鸟瞰（故事板 14 分镜1）。
+        stateMock.scenes = [{
+            id: 181,
+            _fullPrompt: {
+                three_scene_code: CODE,
+                location: { db_id: 13 },
+                shot_top_view_image: {
+                    url: '/upload/storyboard/pic/legacy.png',
+                    camera: { eye: { x: 0, y: 1.6, z: 10 }, target: { x: 0, y: 1.6, z: 0 }, fov: 50 },
+                },
+            },
+        }];
+        fetchSpatialPreviewsMock.mockRejectedValue(new Error('previews down'));
+        expect(await ensureShotTopViewUrl(String(181))).toBe('');
+        expect(fetchSpatialPreviewsMock).toHaveBeenCalled();
+    });
+
+    it('findSceneById：数字 / 字符串入参都能命中，缺失返回 null', () => {
+        const scenes = [{ id: 181 }, { id: '182' }];
+        expect(findSceneById('181', scenes)).toBe(scenes[0]);
+        expect(findSceneById(182, scenes)).toBe(scenes[1]);
+        expect(findSceneById(999, scenes)).toBeNull();
+        expect(findSceneById(181, [])).toBeNull();
     });
 
     it('图例文案契约：绿=本镜机位（圆点=位置，短线=朝向）；不再提蓝/红', () => {
@@ -547,6 +613,7 @@ describe('ensureShotTopViewUrls（批量补图路径，2026-12-07 补齐）', ()
     const FRESH = {
         url: '/upload/storyboard/topview/persisted.png',
         camera: { eye: { x: 0, y: 1.6, z: 10 }, target: { x: 0, y: 1.6, z: 0 }, fov: 50 },
+        capture_ver: TOPVIEW_VER,
     };
     function freshScene(id) {
         return {

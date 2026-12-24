@@ -13,6 +13,7 @@ task_queue:
   max_retry_count: 30  # 最大重试次数，超过后任务将被标记为失败
   task_expire_days: 7  # 任务过期天数，创建后超过此天数的任务将被自动失败
   enable_expire_check: true  # 是否启用任务过期检查
+  submit_retry_count: 3  # 提交时未送达供应商的连续失败次数上限，达到即判失败（见「提交阶段未送达」）
 ```
 
 ### 配置参数说明
@@ -22,6 +23,16 @@ task_queue:
   - 当任务重试次数达到此值时，任务将被标记为失败（status=-1）
   - 适用于所有任务类型（视频生成、音频生成等）
   - 会自动退还算力并释放资源
+  - ⚠️ 它比较的 `tasks.try_count` 是**调度轮次**，不是失败次数：任务已提交、等结果时每轮询一次也会 +1。
+    所以 30 轮实际是「任务最长能活多久」的预算（退避封顶 96s，约 41~48 分钟），不能调小——
+    调成 3 等于任务最多活 21 秒，近 7 天 89.5% 的生图、100% 的视频任务会被误判失败
+
+- **submit_retry_count**: 提交时未送达供应商的连续失败次数上限
+  - 默认值：3（合法范围 1-30，越界/非法值钳制并告警）
+  - 只统计「请求确定没发出去」的提交失败（DNS 解析失败 / 连接被拒 / 连接超时）
+  - 达到即按明确失败收口：企业版可切换备用实现方，无备用时失败终态并退款
+  - 已提交后等结果的重试不受影响（仍走 `max_retry_count`）
+  - 支持管理后台热更新（约 30 秒内生效）
 
 - **task_expire_days**: 任务过期天数
   - 默认值：7天
@@ -120,6 +131,77 @@ next_trigger = datetime.now() + timedelta(seconds=delay_seconds)
 > （实测 MiniMax H3 Task 104 成片 19:55 跑完、19:57:35 才被发现，轮询间隔已爬到 195s），
 > 分镜长时间停在「生成中」。封顶 96s 后完成发现延迟 ≤96s，代价是 30 次重试约 48 分钟
 > 耗尽（原约 2.9 小时），终态失败与退费更快。
+
+### 6. 提交阶段「请求未送达」的快速判失败
+
+上面的退避对「已提交、等结果」是合理的，但对「连供应商都没连上」的提交失败过于漫长。
+
+**背景（2026-12-20 生产 DNS 故障）**：生产机 5.5 小时解析不了供应商域名，提交时请求根本
+没发出去，单次尝试 0.13 秒即失败。驱动把它归为「网络异常，可重试」，调度器照上面的退避
+重试——79 个任务各空等 43 分钟（30 次尝试合计只花了 3.8 秒）才判失败，期间同一角色组合的
+重新提交一直被去重保护拒绝。
+
+**机制**：驱动明确声明 `request_sent=False` 的提交失败在 `tasks.submit_retry_count` 单独计数，
+连续达到 `task_queue.submit_retry_count` 即不再退避，直接走 `_handle_task_failure`，且
+`allow_implementation_retry=True`：
+
+| | 修复前 | 修复后 |
+|---|---|---|
+| 判失败时机 | 第 30 次调度轮次，约 43 分钟 | 第 3 次提交失败，约 15 秒（两次退避 3s + 6s，加调度周期；按故障日志实测） |
+| 期间能否切换实现方 | 否（重试耗尽路径不经过切换入口） | 是（有备用实现方即切换重提） |
+| 计数器 | `tasks.try_count`（与轮询共用） | `tasks.submit_retry_count`（独立） |
+
+计数在两处清零：切换实现方（`ImplementationRetryPipelineDriver`，新实现方拿到完整的 3 次机会）、
+孤儿重置（`_check_task_status` 里 PROCESSING 且无 project_id 的任务被重置重新提交）。
+提交成功后不再进入提交分支，无需清零。
+
+**驱动返回值契约**（`submit_task`，`task/visual_task.py` 的 `_submit_new_task` 消费）：
+
+```python
+# 建连阶段就失败：请求确定没到上游
+return {"success": False, "error": "网络连接异常，请稍后重试",
+        "error_type": "USER", "retry": True, "request_sent": False}
+```
+
+| `request_sent` | 含义 | 调度器行为 |
+|---|---|---|
+| `False` | 请求确定未发出 | 按 `submit_retry_count` 快速判失败，允许切换实现方 |
+| 缺省 / `None` | 驱动未声明 | 保持旧行为：按 `try_count` 退避重试到 `max_retry_count` |
+| `True` | 请求可能已发出 | 同上。**不得标成 False**：上游可能已受理，跨供应商重提会重复生成、重复扣费 |
+
+判定用 `task/visual_drivers/base_video_driver.py` 的 `request_never_reached_upstream(network_error)`，
+只认建连阶段的三类异常（`NameResolutionError` / `NewConnectionError` / `ConnectTimeoutError` /
+requests 的 `ConnectTimeout`）。读超时、复用连接上中断（`ProtocolError` / `RemoteDisconnected`）、
+TLS 握手失败一律返回 False（视为「可能已送达」）：
+
+```python
+try:
+    result = self._request(**request_params)
+except (ConnectionError, TimeoutError) as network_error:
+    failure = {"success": False, "error": "网络连接异常，请稍后重试",
+               "error_type": "USER", "retry": True}
+    if request_never_reached_upstream(network_error):
+        failure["request_sent"] = False
+    return failure
+```
+
+**已接入的驱动**：
+
+- `gpt_image_duomi_v1_driver`（多米 GPT Image 2）；
+- `gemini_duomi_v1_driver`（多米 Gemini 系列；`gemini_nano_banana_3_duomi_v1_driver` 继承其
+  `submit_task`，随父类一并接入）；
+- `grok_duomi_v1_driver`（多米 Grok）；
+- `kling_duomi_v1_driver`（多米 Kling）；
+- `sora2_duomi_v1_driver`（多米 Sora2）；
+- `veo3_duomi_v1_driver`（多米 VEO3）。
+
+多米 GPT Image 2.5 / 2.6 驱动继承 `gpt_image_duomi_v1_driver` 的 `submit_task`，也已覆盖。
+其余驱动未声明 `request_sent`，行为与修复前完全一致；接入方式即在上面那段 `except` 里加两行。
+
+**降级保护**：计数不可用时（调度行缺失、已被并发推进、读写异常——例如代码先于迁移
+`no_190` 生效导致列不存在）一律退回旧行为（照常退避），不会把任务误判失败。
+`ai_tools_log` 的 `upstream_failed` 事件 `detail.request_sent` 记录每次提交失败的送达判定
+（`None` = 驱动未声明），可直接用于事后归因。
 
 ## 任务状态说明
 

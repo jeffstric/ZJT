@@ -487,3 +487,127 @@ describe('只有布景世界的分镜（场景级 3D）→ 导演台（2026-12-1
     }
   });
 });
+
+describe('画布拆分幕 / 分镜同步 → 导演台自动跟随（2026-12-19）', () => {
+  it('autoCreateDirectorStagesForShotFrames：只为带 3D 数据的新建帧静默创建，已关联/无数据/非分镜帧跳过', () => {
+    const created = [];
+    const historyFlagsDuringCreate = [];
+    let toastCalls = 0;
+    let editorOpened = 0;
+    window.createDirectorStageNode = (opts) => {
+      const id = 900 + created.length + 1;
+      created.push(opts);
+      historyFlagsDuringCreate.push(globalThis.state.isRestoringHistory);
+      globalThis.state.nodes.push({ id, type: 'director_stage', x: opts.x, y: opts.y, data: {} });
+      return id;
+    };
+    window.DirectorStageEditor = { open: () => { editorOpened++; } };
+    window.showToast = () => { toastCalls++; };
+
+    // 画布拆分产物：完整链代码（段首镜带 startScene），无 seq_start / 布景世界
+    const f1 = makeFrame(1, 1, "startScene('走廊');\nmakeActor('何秀莲', 0, 0);\nsetCamera(0, 1.5, 3, 0, 1, 0, 45);");
+    f1.x = 2400; f1.y = 300;
+    const f2 = makeFrame(2, 2, "moveActor('何秀莲', 1, 1);\nsetCamera(1, 1.5, 3, 1, 1, 0, 45);");
+    const f3 = makeFrame(3, 3, '');                 // 无 3D 数据（速度/均衡模式或未开 3D 导演台）
+    const f4 = makeFrame(4, 4, "setCamera(0, 1.5, 3, 0, 1, 0, 45);");
+    f4.data.directorStageNodeId = 777;               // 已关联存活的导演台：幂等跳过
+    const linked = { id: 777, type: 'director_stage', data: {} };
+    const imageNode = { id: 5, type: 'image', data: {} };  // 非分镜帧
+    globalThis.state = {
+      nodes: [f1, f2, f3, f4, linked, imageNode],
+      connections: [], nextConnId: 1, isRestoringHistory: false,
+    };
+
+    const count = window.autoCreateDirectorStagesForShotFrames([f1.id, f2.id, f3.id, f4.id, imageNode.id, 999]);
+    expect(count).toBe(2);
+    expect(created).toHaveLength(2);
+    // 导演台节点落在分镜帧右侧（依赖分镜帧最终坐标）
+    expect(created[0]).toMatchObject({ x: f1.x + 440, y: f1.y, checkCollision: true });
+    expect(f1.data.directorStageNodeId).toBe(901);
+    expect(f2.data.directorStageNodeId).toBe(902);
+    expect(f3.data.directorStageNodeId).toBeUndefined();
+    expect(f4.data.directorStageNodeId).toBe(777);
+    expect(globalThis.state.connections).toEqual([
+      { id: 1, from: f1.id, to: 901 },
+      { id: 2, from: f2.id, to: 902 },
+    ]);
+    // 静默：不弹迁移提示 toast、不打开编辑器（拆分完成后用户点按钮进入）
+    expect(toastCalls).toBe(0);
+    expect(editorOpened).toBe(0);
+    // 批量期间抑制撤销历史快照（N 个导演台 ≠ N 步撤销），结束后恢复
+    expect(historyFlagsDuringCreate).toEqual([true, true]);
+    expect(globalThis.state.isRestoringHistory).toBe(false);
+    // 幂等：帧已关联后再次同步不重建
+    expect(window.autoCreateDirectorStagesForShotFrames([f1.id, f2.id])).toBe(0);
+    expect(created).toHaveLength(2);
+  });
+
+  it('autoCreateDirectorStagesForShotFrames：创建抛错时恢复历史标志并把异常交给调用方', () => {
+    window.createDirectorStageNode = () => { throw new Error('boom'); };
+    window.showToast = () => {};
+    const f = makeFrame(1, 1, "setCamera(0, 1.5, 3, 0, 1, 0, 45);");
+    globalThis.state = { nodes: [f], connections: [], nextConnId: 1, isRestoringHistory: false };
+    expect(() => window.autoCreateDirectorStagesForShotFrames([f.id])).toThrow('boom');
+    expect(globalThis.state.isRestoringHistory).toBe(false);
+    expect(f.data.directorStageNodeId).toBeUndefined();
+  });
+
+  it('autoCreateDirectorStagesForShotFrames：空入参或全局 state 缺失时返回 0', () => {
+    expect(window.autoCreateDirectorStagesForShotFrames([])).toBe(0);
+    expect(window.autoCreateDirectorStagesForShotFrames(null)).toBe(0);
+    const saved = globalThis.state;
+    try {
+      delete globalThis.state;
+      expect(window.autoCreateDirectorStagesForShotFrames([1])).toBe(0);
+    } finally {
+      globalThis.state = saved;
+    }
+  });
+
+  it('批量创建延迟渲染：deferRender 时不逐帧重画连线/小地图', () => {
+    let renderCalls = 0;
+    let minimapCalls = 0;
+    globalThis.renderAllConnections = () => { renderCalls++; };
+    globalThis.renderMinimap = () => { minimapCalls++; };
+    try {
+      window.createDirectorStageNode = (opts) => {
+        const id = 950 + globalThis.state.nodes.length;
+        globalThis.state.nodes.push({ id, type: 'director_stage', x: opts.x, y: opts.y, data: {} });
+        return id;
+      };
+      window.showToast = () => {};
+      const frames = [1, 2, 3].map((n) => makeFrame(n, n, `setCamera(0, 1.5, 3, 0, 1, 0, 45);`));
+      globalThis.state = { nodes: frames, connections: [], nextConnId: 1, isRestoringHistory: false };
+      expect(window.autoCreateDirectorStagesForShotFrames(frames.map((f) => f.id))).toBe(3);
+      // 3 个导演台只统一渲染一次
+      expect(renderCalls).toBe(1);
+      expect(minimapCalls).toBe(1);
+      // 非批量（分镜图生成成功后的自动跟随）保持逐次渲染
+      const f4 = makeFrame(4, 4, "setCamera(0, 1.5, 3, 0, 1, 0, 45);");
+      globalThis.state.nodes.push(f4);
+      window.createDirectorStageFromShotFrame(f4.id, { open: false, silent: true });
+      expect(renderCalls).toBe(2);
+    } finally {
+      delete globalThis.renderAllConnections;
+      delete globalThis.renderMinimap;
+    }
+  });
+
+  it('分镜同步接线：分镜帧重排后、保存前批量创建（nodes.js syncShotFramesToShots）', () => {
+    const nodesSrc = readSource('web/js/nodes.js');
+    const call = 'window.autoCreateDirectorStagesForShotFrames(createdNodeIds)';
+    expect(nodesSrc).toContain(call);
+    const fnStart = nodesSrc.indexOf('async function syncShotFramesToShots(');
+    const fnEnd = nodesSrc.indexOf('return createdNodeIds;', fnStart);
+    const repositionIdx = nodesSrc.indexOf('orderedNodes.forEach(reposition)', fnStart);
+    const autoIdx = nodesSrc.indexOf(call, fnStart);
+    const saveIdx = nodesSrc.indexOf('safeAutoSave();', autoIdx);
+    expect(fnStart).toBeGreaterThan(-1);
+    expect(repositionIdx).toBeGreaterThan(fnStart);
+    // 导演台节点落在分镜帧右侧：必须在分镜帧重排之后创建
+    expect(autoIdx).toBeGreaterThan(repositionIdx);
+    // 与分镜帧同一次保存落盘（撤销历史只记一步）
+    expect(saveIdx).toBeGreaterThan(autoIdx);
+    expect(saveIdx).toBeLessThan(fnEnd);
+  });
+});

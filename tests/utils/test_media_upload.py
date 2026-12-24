@@ -379,3 +379,30 @@ class TestValidateImageSizeChokePoint:
         calls = self._validate_image_size_calls()
         assert "resolve_media_extension" in calls, "必须保留扩展名白名单校验"
         assert "check_media_magic" in calls, "必须保留魔数校验"
+
+
+# ============ GLB 场景资产（3D 空间编辑器导出，§30）============
+
+GLB_BYTES = b'glTF' + b'\x02\x00\x00\x00' + b'\x00' * 64
+
+
+class TestGlbSceneAssetUpload:
+    def test_glb_extension_allowed(self):
+        assert resolve_media_extension("scene.glb") == ".glb"
+        assert resolve_media_extension("SCENE.GLB") == ".glb"
+
+    def test_glb_size_tier(self):
+        assert max_upload_size_for_ext(".glb") == MediaUploadSafetyConstants.MAX_SCENE_3D_SIZE
+
+    def test_glb_magic_accepted(self, tmp_path):
+        target = os.path.join(tmp_path, "scene.glb")
+        save_upload_chunked(_upload(GLB_BYTES, "scene.glb"), target, ".glb")
+        with open(target, "rb") as f:
+            assert f.read() == GLB_BYTES
+
+    def test_glb_forged_extension_rejected(self, tmp_path):
+        # PNG 内容伪装 .glb：魔数不符拒绝，半成品清理
+        target = os.path.join(tmp_path, "fake.glb")
+        with pytest.raises(UploadValidationError):
+            save_upload_chunked(_upload(PNG_BYTES, "fake.glb"), target, ".glb")
+        assert not os.path.exists(target)

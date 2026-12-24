@@ -14,6 +14,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 const ensurePhotoTopViewsQuietMock = vi.fn();
+const ensureSceneWidesQuietMock = vi.fn();
 const autoGenerateMissingImagesMock = vi.fn();
 const showToastMock = vi.fn();
 
@@ -71,6 +72,9 @@ vi.mock('../js/storyboard/photo_topview_cache.js', async (importOriginal) => ({
     ...(await importOriginal()),
     ensurePhotoTopViewsQuiet: ensurePhotoTopViewsQuietMock,
 }));
+vi.mock('../js/storyboard/scene_wide_cache.js', () => ({
+    ensureSceneWidesQuiet: ensureSceneWidesQuietMock,
+}));
 vi.mock('../js/storyboard/shot_conformity.js', () => ({
     watchShotConformity: vi.fn(),
     mountShotConformityBadge: vi.fn(),
@@ -110,6 +114,9 @@ describe('批量补图 · 场景顶视图前置 ensure', () => {
         // 提交阶段直接抛错：前置链已经跑完，断言只看 ensure 的入参与提示。
         autoGenerateMissingImagesMock.mockRejectedValue(new Error('stop-after-preflight'));
         ensurePhotoTopViewsQuietMock.mockResolvedValue({
+            ready: 2, generating: 0, skipped: 0, disabled: 0, total: 2,
+        });
+        ensureSceneWidesQuietMock.mockResolvedValue({
             ready: 2, generating: 0, skipped: 0, disabled: 0, total: 2,
         });
     });

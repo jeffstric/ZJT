@@ -5,8 +5,8 @@
  * - 有 videoUrl 播视频，否则定格 firstFrameUrl
  * - 音频来源为视频原声时保留视频音轨并跳过 TTS
  * - 音频来源为对话配音时静音视频，dialogues 有 audioUrl 的按 sortOrder 串行播放
- * - 本镜占用时长 = scene.duration（配音齐后后端同步为对白时长和）；不用视频 duration
- * - 到点强制切下一镜；视频仅并行画面，不阻塞切镜（长于本镜则截断，短于则定格）
+ * - 本镜占用时长 = scene.duration（配音齐后后端同步为对白时长和）；视频原声模式还须覆盖视频 duration
+ * - 到点强制切下一镜；视频仅并行画面，不阻塞切镜（原声完整保留，其他长视频截断，短于本镜则定格）
  * - 进入本镜后先预加载视频+全部配音，就绪后再开时钟与播放
  * - 播放中禁止依赖全量 rerender 驱动媒体；切镜用局部 DOM
  */
@@ -42,7 +42,7 @@ let sceneStartedAt = 0;
 let pausedAccumMs = 0;
 let pauseStartedAt = 0;
 let runPromise = null;
-/** 已完整播完的分镜累计时长（秒，按各镜 scene.duration 累加） */
+/** 已完整播完的分镜累计时长（秒，按各镜实际 sceneSpan 累加） */
 let playedOffsetSec = 0;
 /** 当前镜计划占用（秒），时钟与 playhead 镜内比例用 */
 let currentSceneSpan = 0;
@@ -187,13 +187,24 @@ export function getSceneTimelineOffset(sceneId) {
 }
 
 /**
- * 本镜占用时长：以 scene.duration 为准（配音全部完成后后端会同步为对白时长和）。
+ * 本镜占用时长：以 scene.duration 为基准（配音全部完成后后端会同步为对白时长和）。
+ * 视频原声模式在元数据就绪后还须覆盖完整视频，避免预览切断人物台词。
  * 无效时回退 EMPTY_HOLD_FALLBACK，避免 0 导致无法推进。
  */
 export function resolveSceneSpan(scene) {
     const d = Number(scene?.duration);
-    if (Number.isFinite(d) && d > 0) return d;
-    return EMPTY_HOLD_FALLBACK;
+    const configured = Number.isFinite(d) && d > 0 ? d : EMPTY_HOLD_FALLBACK;
+    const videoDuration = Number(scene?.playbackVideoDuration);
+    if (
+        scene?.playbackVideoUrl !== scene?.videoUrl
+        || !Number.isFinite(videoDuration)
+        || videoDuration <= 0
+    ) {
+        return configured;
+    }
+    return buildScenePlan(scene).audioMode === SCENE_AUDIO_MODE.VIDEO
+        ? Math.max(configured, videoDuration)
+        : configured;
 }
 
 /** 选中分镜作为播放起点（清 ended、对齐 currentTime） */
@@ -873,8 +884,8 @@ function stopClock() {
 
 async function playOneScene(scene, index, gen) {
     const plan = buildScenePlan(scene);
-    // 本镜时长：scene.duration（配音齐后 = 对白时长和），与视频无关
-    const sceneSpan = Math.max(resolveSceneSpan(scene), 0.1);
+    // 原声镜头的最终时长在视频元数据就绪后确定。
+    let sceneSpan = Math.max(resolveSceneSpan(scene), 0.1);
     currentSceneSpan = sceneSpan;
 
     state.currentSceneId = scene.id;
@@ -910,7 +921,20 @@ async function playOneScene(scene, index, gen) {
         return;
     }
 
-    // 媒体就绪后再开时钟与音画，避免时间轴空转
+    if (plan.audioMode === SCENE_AUDIO_MODE.VIDEO && videoEl) {
+        const videoDuration = Number(videoEl.duration);
+        scene.playbackVideoUrl = plan.visualUrl;
+        scene.playbackVideoDuration = Number.isFinite(videoDuration) && videoDuration > 0
+            ? videoDuration
+            : null;
+        sceneSpan = Math.max(resolveSceneSpan(scene), 0.1);
+        currentSceneSpan = sceneSpan;
+        plan.durationLabel = formatDuration(sceneSpan);
+        updatePreviewCaption(plan);
+        updateProgressChrome();
+    }
+
+    // 媒体就绪并确定最终 sceneSpan 后再开时钟与音画，避免时间轴空转或提前切镜
     startClock(gen);
 
     const session = ++sceneSession;
@@ -932,7 +956,7 @@ async function playOneScene(scene, index, gen) {
     });
 
     try {
-        // 唯一切镜条件：本镜 scene.duration 走完（从就绪后起算）
+        // 唯一切镜条件：本镜最终 sceneSpan 走完（从就绪后起算）
         await waitMs(sceneSpan * 1000, gen);
         if (isActive(gen)) {
             playedOffsetSec += sceneSpan;

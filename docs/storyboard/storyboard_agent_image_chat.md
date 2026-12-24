@@ -169,7 +169,7 @@ snapshot.ratio 优先于世界级 image_preferences 与默认 16:9**。仅改 sk
 |----|------|
 | 分辨率 | 随当前模型 `supported_video_resolutions` 变化；无选项则隐藏 |
 | 视频时长 | `Auto` + 模型档位；Auto = 选 **≥ 当前分镜 `duration`** 的最小支持秒数，若无则取最长档 |
-| 裁剪至配音时长 | 默认开启；写入故事板 `config_json` 偏好，生成时再快照到 `scene.video_config_json` |
+| 裁剪至配音时长 | 默认关闭（不勾选）；写入故事板 `config_json` 偏好，生成时再快照到 `scene.video_config_json`；已保存的勾选状态照常恢复 |
 
 发送视频对话时 body 额外带：`duration`（解析后整数秒）、`duration_mode`、`resolution`、`clip_to_audio_duration`。  
 后端校验后写入分镜 `video_config_json`：
@@ -211,7 +211,7 @@ snapshot.ratio 优先于世界级 image_preferences 与默认 16:9**。仅改 sk
 
 读取已有偏好通过 `asyncio.to_thread` 执行，不阻塞 FastAPI 事件循环。
 
-导出按 `clip_to_audio_duration` 决定是否把视频裁到 `scene.duration`：开启（默认）按分镜配音/估算时长截断或定格补齐；关闭则保留完整生成视频，镜时长取 `max(scene.duration, 视频真实时长)`。Web 导出使用当前齿轮设置并覆盖存量快照；Agent/CLI 未显式传值时按分镜快照执行，旧分镜缺少快照时按开启处理。
+导出按有效音轨与 `clip_to_audio_duration` 共同决定镜时长：保留视频原声时始终取 `max(scene.duration, 视频真实时长)`，避免人物台词被截断；其他视频开启时按分镜配音/估算时长截断或定格补齐，关闭（Web 新会话默认）时同样保留完整生成视频。视频原声的时长探测失败会中止导出，不退回分镜时长短裁。Web 导出使用当前齿轮设置并覆盖存量快照，已保存的勾选偏好按原值恢复；Agent/CLI 未显式传值时按分镜快照执行，旧分镜缺少快照时按开启处理。
 
 ## 视频生成模式：独立 skill + 提示词精简 + 对话台词
 

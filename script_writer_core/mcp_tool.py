@@ -9,6 +9,7 @@ import re
 import time
 import logging
 import httpx
+from urllib.parse import urlparse
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Callable, Dict, Any, Optional, List, Tuple
@@ -38,6 +39,10 @@ from utils.script_duration import (
     dialogue_char_budget,
     estimate_dialogue_seconds,
     rate_per_second,
+)
+from utils.reference_audio_util import (
+    check_reference_audio_provider_configured,
+    get_reference_audio_implementation,
 )
 
 # 模块级日志
@@ -989,9 +994,53 @@ def get_file_manager() -> FileManager:
     return _file_manager
 
 
+def _read_task_status_result(user_id: str, world_id: str, item_type: int, item_name: str) -> Dict[str, Any]:
+    """按 item_type + item_name 读取状态文件，返回 get_task_status 的标准 result（不含 waited_seconds）"""
+    # 使用task_manager读取任务状态
+    task_manager = get_task_manager()
+    data = task_manager._read_task_status_file(user_id, world_id)
+
+    # 查找指定项目的状态
+    item_type_key = str(item_type)
+    if item_type_key not in data:
+        return {
+            'success': True,
+            'status': 'not_found',
+            'message': '未找到该项目的任务状态',
+            'item_type': item_type,
+            'item_name': item_name
+        }
+
+    # 查找具体项目（使用item_name作为key）
+    items = data[item_type_key]
+    if item_name in items:
+        item = items[item_name]
+        return {
+            'success': True,
+            'status': item.get('status', 'unknown'),
+            'update_time': item.get('update_time', ''),
+            'message': f"项目 '{item_name}' 的任务状态: {item.get('status', 'unknown')}",
+            'item_type': item_type,
+            'item_name': item_name
+        }
+
+    # 未找到指定项目
+    return {
+        'success': True,
+        'status': 'not_found',
+        'message': f"未找到项目 '{item_name}' 的任务状态",
+        'item_type': item_type,
+        'item_name': item_name
+    }
+
+
 def get_task_status(user_id: str, world_id: str, auth_token: str, item_type: int, item_name: str) -> Dict[str, Any]:
     """
-    查询指定项目的任务状态
+    查询指定项目的任务状态（任务仍生成中时会同步等待一段时间再返回）
+
+    后台 scheduler 会自动轮询生图状态并更新状态文件，本函数读取该文件；
+    若任务仍为进行中状态，会在服务端同步等待并重读（最长约 60 秒），
+    尽量在单次调用内拿到终态，无需高频重复查询。
 
     **重要限制**: 此函数仅支持单个图片生成任务（generate_text_to_image）的状态查询。
     不适用于多宫格图片生成任务（generate_4grid_character_images、generate_4grid_location_images、generate_4grid_prop_images）。
@@ -1000,56 +1049,36 @@ def get_task_status(user_id: str, world_id: str, auth_token: str, item_type: int
     ⚠️ 与 check_image_status 的区别：
       - get_task_status: 按 item_type + item_name 查询，适用于剧本创作场景（角色/场景/道具）
       - check_image_status: 按 project_id 查询，适用于营销等通用生图场景
-    
+
     Args:
         user_id: 用户ID（必填）
         world_id: 世界ID（必填）
         auth_token: 认证令牌（必填）
         item_type: 项目类型 (1=character, 2=location, 3=props)
         item_name: 项目名称
-    
+
     Returns:
-        Dict[str, Any]: 包含任务状态信息的字典
+        Dict[str, Any]: 包含任务状态信息的字典；等待过则额外包含 waited_seconds
     """
     try:
-        
-        # 使用task_manager读取任务状态
-        task_manager = get_task_manager()
-        data = task_manager._read_task_status_file(user_id, world_id)
-        
-        # 查找指定项目的状态
-        item_type_key = str(item_type)
-        if item_type_key not in data:
-            return {
-                'success': True,
-                'status': 'not_found',
-                'message': '未找到该项目的任务状态',
-                'item_type': item_type,
-                'item_name': item_name
-            }
-        
-        # 查找具体项目（使用item_name作为key）
-        items = data[item_type_key]
-        if item_name in items:
-            item = items[item_name]
-            return {
-                'success': True,
-                'status': item.get('status', 'unknown'),
-                'update_time': item.get('update_time', ''),
-                'message': f"项目 '{item_name}' 的任务状态: {item.get('status', 'unknown')}",
-                'item_type': item_type,
-                'item_name': item_name
-            }
-        
-        # 未找到指定项目
-        return {
-            'success': True,
-            'status': 'not_found',
-            'message': f"未找到项目 '{item_name}' 的任务状态",
-            'item_type': item_type,
-            'item_name': item_name
-        }
-        
+        def _refetch() -> Dict[str, Any]:
+            return _read_task_status_result(user_id, world_id, item_type, item_name)
+
+        result = _refetch()
+
+        if _is_in_progress_status(result):
+            result, waited = _wait_for_terminal_task_status(_refetch, result)
+            if waited:
+                result['waited_seconds'] = waited
+            if _is_in_progress_status(result):
+                result['message'] = (
+                    f'任务仍在处理中（本次已等待约 {waited} 秒）。图片生成通常需要 30-120 秒，'
+                    f'排队任务较多时可能需要数分钟，这是正常现象——请过 30-60 秒再调用本查询，'
+                    f'任务完成后会自动回写，无需重发生成、也不要就此向用户提问打断创作流程。'
+                )
+
+        return result
+
     except Exception as e:
         return {
             'success': False,
@@ -1698,6 +1727,49 @@ def validate_image_url(url: str, field_name: str = "reference_image") -> Dict[st
     }
 
 
+def validate_glb_url(url: str, field_name: str = "glb_url") -> Dict[str, Any]:
+    """
+    验证现成 3D 环境 GLB 地址（location.glb_url）。
+
+    规则与 services/storyboard_spatial/env_glbs.normalize_env_glb_url 一致
+    （那里是消费侧真相源，这里保持 planner 工具链轻量不引 DB 层依赖）：
+    - 站内相对路径（/ 开头，如 /assets/scenes/xxx.glb）或 http(s):// 绝对地址；
+    - path 部分（去 query/fragment）必须以 .glb 结尾（大小写不敏感）。
+
+    Returns:
+        dict: {'valid': bool, 'error': str|None, 'url': 归一地址}
+    """
+    if not url or not isinstance(url, str):
+        return {
+            'valid': False,
+            'error': f'{field_name}必须是字符串类型'
+        }
+
+    text = url.strip()
+    if not text.startswith('/') and not text.startswith('http://') and not text.startswith('https://'):
+        return {
+            'valid': False,
+            'error': (f'{field_name}仅支持站内相对路径（如 /assets/scenes/xxx.glb）'
+                      f'或 http(s):// 绝对地址: {text[:100]}')
+        }
+
+    try:
+        path = urlparse(text).path or ''
+    except ValueError:
+        path = ''
+    if not path.lower().endswith('.glb'):
+        return {
+            'valid': False,
+            'error': f'{field_name}必须指向 .glb 文件（现成 3D 环境模型）: {text[:100]}'
+        }
+
+    return {
+        'valid': True,
+        'error': None,
+        'url': text
+    }
+
+
 def create_character_json(user_id: str, world_id: str, auth_token: str, name: str, age: str = None, identity: str = None,
                          appearance: str = None, personality: str = None, behavior: str = None,
                          other_info: str = None, reference_image: str = None, default_voice: str = None,
@@ -2305,11 +2377,12 @@ def update_world(
 
 def create_location_json(user_id: str, world_id: str, auth_token: str, name: str, description: str = None,
                         reference_image: str = None, parent_id=None, parent_name: str = None,
+                        glb_url: str = None,
                         _temp_filename: str = None, language: str = "zh-CN",
                         _skip_image_validation: bool = False, **additional_fields) -> Dict[str, Any]:
     """
     创建标准格式的地点JSON文件 - MCP工具函数
-    
+
     Args:
         user_id: 用户ID（必填）
         world_id: 世界ID（必填）
@@ -2319,6 +2392,8 @@ def create_location_json(user_id: str, world_id: str, auth_token: str, name: str
         reference_image: 参考图片（可选）
         parent_id: 父级地点 ID 或兼容字段（可选；文件层优先用 parent_name）
         parent_name: 父级地点名称（可选；未落库稳定键，父须为顶级场景名）
+        glb_url: 现成 3D 环境 GLB 地址（可选；站内 /assets/... 相对路径或 http(s) URL，.glb 结尾。
+                 仅在系统提供现成 GLB 房间环境时填写，3D 分镜将用 loadEnv 加载它替代体块布景）
         **additional_fields: 额外字段（可选）
     
     Returns:
@@ -2354,6 +2429,16 @@ def create_location_json(user_id: str, world_id: str, auth_token: str, name: str
             # 归一化为本站 /upload/ 相对路径后再落库（host 无关存储，asset_library §5）
             reference_image = url_validation['url']
 
+        # 验证 glb_url（如果提供）：现成 3D 环境 GLB 地址，站内路径或 http(s)，.glb 结尾
+        if glb_url is not None:
+            glb_validation = validate_glb_url(glb_url, "glb_url")
+            if not glb_validation['valid']:
+                return {
+                    'success': False,
+                    'error': glb_validation['error']
+                }
+            glb_url = glb_validation['url']
+
         # 创建地点数据
         location_data = {
             'name': validated_name,
@@ -2377,7 +2462,9 @@ def create_location_json(user_id: str, world_id: str, auth_token: str, name: str
             location_data['reference_image'] = reference_image
         if description is not None:
             location_data['description'] = description
-        
+        if glb_url:
+            location_data['glb_url'] = glb_url
+
         # 添加额外字段（不覆盖已规范化的 parent_*）
         for key, value in additional_fields.items():
             if key in ('parent_id', 'parent_name'):
@@ -2998,10 +3085,11 @@ def update_character_json(user_id: str, world_id: str, auth_token: str, name: st
 
 def update_location_json(user_id: str, world_id: str, auth_token: str, name: str, parent_id: str = None,
                         parent_name: str = None,
-                        reference_image: str = None, description: str = None, **additional_fields) -> Dict[str, Any]:
+                        reference_image: str = None, description: str = None,
+                        glb_url: str = None, **additional_fields) -> Dict[str, Any]:
     """
     更新地点JSON文件 - MCP工具函数
-    
+
     Args:
         user_id: 用户ID（必填）
         world_id: 世界ID（必填）
@@ -3011,6 +3099,8 @@ def update_location_json(user_id: str, world_id: str, auth_token: str, name: str
         parent_name: 父级地点名称（可选；文件层主字段）
         reference_image: 参考图片（可选）
         description: 地点描述（可选）
+        glb_url: 现成 3D 环境 GLB 地址（可选；站内 /assets/... 相对路径或 http(s) URL，.glb 结尾；
+                 传空字符串 "" 表示清除绑定）
         **additional_fields: 额外字段（可选）
     
     Returns:
@@ -3068,7 +3158,19 @@ def update_location_json(user_id: str, world_id: str, auth_token: str, name: str
             existing_data['reference_image'] = reference_image
         if description is not None:
             existing_data['description'] = description
-        
+        if glb_url is not None:
+            # 空串 = 清除绑定；非空须通过 GLB 地址校验
+            if glb_url.strip():
+                glb_validation = validate_glb_url(glb_url, "glb_url")
+                if not glb_validation['valid']:
+                    return {
+                        'success': False,
+                        'error': glb_validation['error']
+                    }
+                existing_data['glb_url'] = glb_validation['url']
+            else:
+                existing_data['glb_url'] = None
+
         # 添加额外字段
         for key, value in additional_fields.items():
             if key in ('parent_id', 'parent_name'):
@@ -3588,6 +3690,10 @@ MCP_TOOLS = [
                 "description": {
                     "type": "string",
                     "description": "地点描述（可选）"
+                },
+                "glb_url": {
+                    "type": "string",
+                    "description": "现成 3D 环境 GLB 地址（可选），仅当系统/用户明确提供现成 GLB 房间环境时填写：站内相对路径（如 /assets/scenes/xxx.glb）或 http(s):// 绝对地址，必须以 .glb 结尾。绑定后该场景 3D 分镜用 loadEnv 加载此环境替代体块布景。"
                 }
             },
             "required": ["name"]
@@ -3785,6 +3891,10 @@ MCP_TOOLS = [
                 "description": {
                     "type": "string",
                     "description": "地点描述（可选）"
+                },
+                "glb_url": {
+                    "type": "string",
+                    "description": "现成 3D 环境 GLB 地址（可选），站内相对路径（如 /assets/scenes/xxx.glb）或 http(s):// 绝对地址，必须以 .glb 结尾；传空字符串表示清除绑定。"
                 }
             },
             "required": ["name"]
@@ -4133,7 +4243,7 @@ MCP_TOOLS = [
     },
     {
         "name": "get_task_status",
-        "description": "查询指定项目的图片生成任务状态，从文件系统中读取状态信息。**重要**: 仅支持单个图片生成任务（generate_text_to_image），不支持多宫格生成任务（generate_4grid_character_images、generate_4grid_location_images、generate_4grid_prop_images），请勿对多宫格任务调用此工具",
+        "description": "查询指定项目的图片生成任务状态，从文件系统中读取状态信息。**重要**: 仅支持单个图片生成任务（generate_text_to_image），不支持多宫格生成任务（generate_4grid_character_images、generate_4grid_location_images、generate_4grid_prop_images），请勿对多宫格任务调用此工具。若任务仍在生成中，本函数会在服务端自动等待并重查（最长约60秒）后才返回，因此无需高频重复调用；返回 running 时稍等片刻再查即可。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4343,7 +4453,7 @@ MCP_TOOLS = [
     },
     {
         "name": "check_reference_audio_status",
-        "description": "查询参考音频生成任务状态。后台 scheduler 会自动轮询 RunningHub 状态并更新数据库。若音频仍在生成中（queued/processing），本函数会在服务端自动等待并重查（最长约60秒）后才返回，因此无需高频重复调用；返回 processing 时稍等片刻再查即可。",
+        "description": "查询参考音频生成任务状态。后台 scheduler 会自动跟进音频生成并更新数据库。若音频仍在生成中（queued/processing），本函数会在服务端自动等待并重查（最长约60秒）后才返回，因此无需高频重复调用；返回 processing 时稍等片刻再查即可。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4653,7 +4763,10 @@ def _create_reference_audio_task(
     style_prompt: Optional[str] = None,
     character_name: Optional[str] = None,
 ) -> int:
-    """Create a RunningHub reference-audio async task."""
+    """Create a reference-audio async task (RunningHub or self-hosted VoxCPM2).
+
+    通道由 tts.reference_audio_provider 决定，两种实现方共用 style_prompt / text 参数语义。
+    """
     try:
         normalized_user_id = int(user_id)
     except (ValueError, TypeError):
@@ -4669,7 +4782,6 @@ def _create_reference_audio_task(
         raise ValueError('音频文本不能为空')
 
     from model import AsyncTasksModel
-    from config.unified_config import AsyncTaskImplementationId
 
     params = {
         'style_prompt': final_style_prompt,
@@ -4680,7 +4792,7 @@ def _create_reference_audio_task(
         params['character_name'] = character_name
 
     return AsyncTasksModel.create_and_schedule(
-        implementation=AsyncTaskImplementationId.RUNNINGHUB_AUDIO,
+        implementation=get_reference_audio_implementation(),
         user_id=normalized_user_id,
         params=params,
         max_attempts=25
@@ -4701,12 +4813,11 @@ def generate_reference_audio(
     后续通过 check_reference_audio_status 查询完成后的 audio_url。
     """
     try:
-        from config.config_util import get_dynamic_config_value
-        runninghub_api_key = get_dynamic_config_value("runninghub", "api_key", default="")
-        if not runninghub_api_key:
+        config_error = check_reference_audio_provider_configured()
+        if config_error:
             return {
                 'success': False,
-                'error': '参考音频生成功能依赖 RunningHub 服务，但尚未配置 RunningHub API Key。'
+                'error': config_error
             }
 
         task_id = _create_reference_audio_task(
@@ -4738,7 +4849,8 @@ def generate_character_reference_audio(user_id: str, world_id: str, auth_token: 
     """
     为角色生成参考音频 - MCP工具函数（同步非阻塞）
 
-    创建异步任务记录，由 scheduler 后台统一处理提交到 RunningHub 和状态轮询。
+    创建异步任务记录，由 scheduler 后台统一处理提交和状态轮询
+    （生成通道由 tts.reference_audio_provider 决定：RunningHub 或自托管 VoxCPM2）。
 
     Args:
         user_id: 用户ID（必填）
@@ -4752,13 +4864,12 @@ def generate_character_reference_audio(user_id: str, world_id: str, auth_token: 
         dict: 包含 task_id 的结果，可用于 check_reference_audio_status 查询
     """
     try:
-        # 检查 RunningHub API Key 是否已配置
-        from config.config_util import get_dynamic_config_value
-        runninghub_api_key = get_dynamic_config_value("runninghub", "api_key", default="")
-        if not runninghub_api_key:
+        # 当前生成通道未配置时直接快速失败，避免落一个注定失败的任务让智能体空等
+        config_error = check_reference_audio_provider_configured()
+        if config_error:
             return {
                 'success': False,
-                'error': '参考音频生成功能依赖 RunningHub 服务，但尚未配置 RunningHub API Key。请在系统设置的快速配置中填写 runninghub.api_key 后重试。'
+                'error': config_error
             }
 
         # 验证必填字段
@@ -4826,7 +4937,7 @@ def check_reference_audio_status(user_id: str, world_id: str, auth_token: str,
     """
     查询参考音频生成任务状态 - MCP工具函数（任务仍生成中时会同步等待一段时间再返回）
 
-    后台 scheduler 会自动轮询 RunningHub 状态并更新数据库，本函数直接读取数据库中的任务状态；
+    后台 scheduler 会自动跟进音频生成并更新数据库，本函数直接读取数据库中的任务状态；
     若任务仍为 queued/processing，会在服务端同步等待并重查（最长约 60 秒），
     尽量在单次调用内拿到终态，无需高频重复查询。
     task_id 为 create_and_schedule 返回的 async_tasks 表主键。
@@ -4870,10 +4981,10 @@ def check_reference_audio_status(user_id: str, world_id: str, auth_token: str,
 
 
 def _fetch_reference_audio_task(task_id: str) -> Optional[Any]:
-    """按 async_tasks 主键或 external_task_id（RunningHub project_id）查找任务记录"""
+    """按 async_tasks 主键或 external_task_id（外部任务 ID）查找任务记录"""
     from model import AsyncTasksModel
 
-    # task_id 可能是 async_tasks 主键，也可能是 external_task_id（RunningHub project_id）
+    # task_id 可能是 async_tasks 主键，也可能是 external_task_id（外部任务 ID）
     # 优先按主键（数字）查询，失败则按 external_task_id 查询
     task = None
     if task_id.isdigit():

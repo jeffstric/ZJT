@@ -4,6 +4,7 @@
 import state, {
     setModels,
     restoreUiConfig,
+    serializeUiConfig,
     ensureVideoGenerationPrefsSupported,
 } from '../js/storyboard/state.js';
 
@@ -37,6 +38,19 @@ function setup({ refDurations = REF_MODEL.supported_durations, i2vDurations = I2
         selectedReferenceToVideoTaskId: 9201,
     });
 }
+
+describe('storyboard clip-to-audio preference', () => {
+    it('defaults to unchecked and restores the persisted selection', () => {
+        expect(state.clipToAudioDuration).toBe(false);
+
+        restoreUiConfig({ clipToAudioDuration: true });
+        expect(state.clipToAudioDuration).toBe(true);
+        expect(serializeUiConfig().clipToAudioDuration).toBe(true);
+
+        restoreUiConfig({ clipToAudioDuration: false });
+        expect(state.clipToAudioDuration).toBe(false);
+    });
+});
 
 describe('storyboard reference-mode duration follows the reference model', () => {
     it('keeps 15s when the reference implementation supports it but i2v does not', () => {

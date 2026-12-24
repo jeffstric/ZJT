@@ -330,6 +330,56 @@ context["location_worlds"] = [
 > 诊断 `three_code_entity_not_in_segment`(本镜增量引用本段链上没创建过的实体 → warning)。
 > 回归:`tests/services/test_script_split_segment_chain.py`。
 
+> **2026-12-20 修订:发布终检对非故事板来源(画布直拆)同样执行。** `step_publish` 对
+> `source != "storyboard"` 的任务(视频工作流直拆)原先在函数开头直接标记完成,本节的
+> 终检与越界钳制、越轴守卫、道具回收注入都挂在其后,画布直拆从不执行(真机 2026-12-20
+> 画布工作流 14:GLB 房间进深 4.5m,拆分模型把角色摆到 z=2.6,导演台人偶站在墙外;同一
+> 代码干跑 `_clamp_three_scene_bounds` 可修,只是没被调到)。现把终检拆成与任务来源
+> 无关的两段:`_run_publish_guard_repairs`(参照物锚定 → 整链取景复检 → 越界钳制 → 越轴守卫 →
+> 道具回收注入;只读库,修复就地写回 final_result)与 `_append_publish_final_diagnostics`
+> (终检后口径的四项诊断,带去重)。故事板路径的调用顺序与落库时机不变(世界分解 →
+> 守卫 → 有修复才落库 → 诊断 → 物化分镜);画布直拆经 `_finalize_non_storyboard_split`
+> 在标记 completed **之前**过一遍,有改动才落库 `final_result_json`(最终结果接口只在
+> completed 后可取,前端拿到的即终检后代码),终检异常 fail-open 放行。世界分解
+> `decompose_parsed_three_codes` 有 DB 副作用,仍只在故事板路径执行。回归:
+> `tests/services/test_script_split_publish_final_check.py`。注意:钳制只保证
+> 「不出房间」,不修正语义上的站错侧(上例的卷帘门在 z≈-2.17)——由下一条修订处理。
+
+> **2026-12-20 修订:GLB 场景参照物锚定守卫(`services/storyboard_spatial/glb_object_anchor.py`)。**
+> 同一事故里提示词带着「顶部卷帘门在 z=-2.17」的世界坐标元数据,模型仍按「门在南墙」把
+> 角色摆到 z=2.6:钳到 z=1.95 后人还在房间的另一头,朝向也是反的。体块世界的固定件锚定
+> (`three_slot_anchor`)靠关键词从槽位文本猜 fixture,刻意只认触碰类、不做家具邻接修正
+> (怕误伤走位);GLB 场景的固定件只存在于 `spatial_json`,同样不能猜。本守卫改为
+> **由模型显式点名、服务端只校验自洽**:
+>
+> - **约定**:场景带空间元数据时,拆分主调用与
+>   单镜补建(`shot_three_scene_generate`)的 3D 条款在「世界坐标空间元数据」小节之后追加
+>   `build_glb_anchor_clause()`:角色站位以清单里某件物体为依据时,在该角色
+>   `makeActor/moveActor` 的 options 里写 `near: '<物体名>'`(名称与清单逐字一致),坐标由
+>   该物体的位置与尺寸推算;没有参照依据的角色不写 `near`。
+> - **校验与吸附**(`snap_code_actor_anchors`,纯函数、幂等、零 LLM):每个角色只看本镜
+>   **最后一次** `makeActor/moveActor`。声明 `near` 的站位离该物体占地(XZ 矩形,旋转
+>   物件按其局部坐标)超过 `ThreeObjectAnchorConstants.MAX_ANCHOR_DISTANCE_METERS`(2.5 米)
+>   → 视为坐标写反/写飞,吸附到物体旁:占地外 0.5 米,沿角色偏得更远的那根轴;落在角色
+>   当前一侧,房间范围已知而该侧出房间时改落另一侧;贴地薄物件(地垫)直接站到它上面。
+>   吸附前后分居房间中心两侧(模型把房间摆反了)→ 朝向沿该轴镜像(「背朝卷帘门、面向
+>   房间」吸附到真实的卷帘门后仍面向房间)。
+> - **不动的情形**:已在物体旁;没写 `near`;`near` 的值不是引号字符串;点名的物体不在
+>   清单或匹配到多件(先归一后精确匹配,再做唯一包含匹配:「卷帘门」↔「顶部卷帘门」)。
+>   后三种出告警 `three_code_anchor_object_unresolved`。吸附出 `three_code_anchor_snapped` /
+>   `three_code_anchor_facing_mirrored`(warning,不阻断落库),挂 `shot.location_diagnostics`。
+> - **挂点与顺序**:发布终检 `_run_publish_guard_repairs` 的最前(参照物锚定 → 整链取景
+>   复检 → 越界钳制 → 越轴守卫 → 道具回收注入)——人先挪到位、机位再对准;故事板与画布
+>   直拆共用,只收 `glb_url` 非空的场景(`_load_glb_anchor_objects_by_location`,同步查库
+>   走 `to_thread`)。单镜补建/重新生成路径在守卫链最前同口径执行。
+> - **阈值取舍**:误报(模型把 `near` 写松、把本来站对的人挪走)比漏报代价高。2026-12-20
+>   库内 14 个带元数据的 GLB 场景、176 件非贴地物体:房间摆反的偏差中位数 3.3~4.3 米,
+>   2.5 米覆盖约六到七成(2 米约七到八成);事故镜偏差 4.69 米。
+> - **可观测性**:模型不写 `near` 时坐标一律不动,守卫无从校正。发布日志
+>   `参照物锚定:GLB 场景镜 N、角色调用 N、点名 near N、有诊断 N 镜`,点名数明显少于
+>   调用数即模型没按约定写。**存量代码没有 `near`,本守卫对已拆分的结果不生效**(不
+>   回溯);提示词是否足以让模型照约定写,须经真实拆分验证。
+
 ### 2.4 P1-D 诊断可见性(不变量 3)——✅ 已实施
 
 > 本节自 2026-12-08 自主仓 `docs/storyboard/scene_3d_world_binding_design.md` 迁入(商业实现细节不随社区仓分发)。
@@ -487,6 +537,17 @@ audit 告警/冲突检测/自动生成世界落库前归一）。
 
 **P2-F**:
 11. 道具回收注入用例(链上引用未定义道具 + registry 有 build → 注入 makeProp;无 build → 现状)。
+
+**2026-12-20 修订(发布终检对画布直拆生效 + 参照物锚定)**:
+21. `tests/services/test_script_split_publish_final_check.py`:画布来源钳制/吸附落库先于
+    completed、无改动不落库、守卫异常 fail-open、不调世界分解、故事板路径顺序不变;
+22. `tests/services/test_glb_object_anchor.py`:清单解析、事故形态吸附+朝向镜像、已在旁边
+    不动、阈值按到占地的距离、点名对不上/多件/near 未加引号只告警、唯一包含匹配、落点
+    几何(轴向、所在侧、该侧出房间才翻转、旋转物件、贴地物件、吸附后不出房间)、只看
+    最后一次调用、其余 options 保留、幂等、角色名带数字、遵守率统计;
+23. `tests/services/test_shot_three_scene_generate.py` / `test_env_glb_binding.py` /
+    `tests/llm/test_script_parser_three_code_diag.py`:补建提示词带条款、单镜路径吸附后落库、
+    拆分主调用提示词带条款。
 
 **回归**:企业包 `enterprise/tests/services/test_storyboard_spatial_three_framing.py` /
 `enterprise/tests/services/test_storyboard_spatial_space_review.py`、主仓

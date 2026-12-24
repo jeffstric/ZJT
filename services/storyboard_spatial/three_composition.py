@@ -34,6 +34,9 @@ from services.storyboard_spatial.three_framing import (
     parse_three_code,
     ring_degrees,
 )
+# GLB 场景的「本镜入画清单」（GLB 唯一权威 §30：绑定 GLB 的场景没有旧体块世界，
+# 派生事实为空，布局靠这一段约束）。只依赖纯几何 + GLB 解析，不回依赖本模块。
+from services.storyboard_spatial.frame_list import glb_frame_list_text
 # 经主仓门面取 camera_yaw_deg（商业实现在本包 scene_plate_angle_cache）：
 # 直接 from .scene_plate_angle_cache import 会形成
 # three_composition ↔ scene_plate_prompt 循环导入（后者顶层取
@@ -765,6 +768,8 @@ def build_directive_for_scene(
     actor_visibility: Optional[Dict[str, bool]] = None,
     scene_text: str = "",
     aspect: Optional[float] = None,
+    anchors: Optional[Dict[str, Any]] = None,
+    glb_boxes: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[Optional[str], Dict[str, Tuple[float, float]], Dict[str, Any]]:
     """便捷入口：链重放 + 本镜机位 → (构图指令, 最终角色表, 本镜机位)。
 
@@ -779,6 +784,13 @@ def build_directive_for_scene(
     缺省时退回中心点投影。
     aspect：画幅宽高比——派生空间事实（【机位朝向与背景】段）需要它做视锥
     投影与机位偏转角；缺省时背景段只含与画幅无关的事实（fail-open）。
+    anchors：场景已解析双锚点（location.anchor_json 优先，
+    resolve_location_anchors 口径），作【机位朝向与背景】段机位偏转角的
+    基准；传入即只认它（无 default = 无基准、不注偏转角），未传（None）
+    才回退链代码 setAnchor（迁移期口径，GLB 唯一权威 §30）。
+    glb_boxes：场景 GLB 的物体盒（glb_layout.load_location_glb_boxes），
+    只有绑定 GLB 的场景才有；传了就在【机位朝向与背景】段里追加「本镜入画
+    清单」（frame_list.py）。未绑定 GLB 的场景不传，指令逐字节不变。
     """
     codes = [c for c in (chain_codes or []) if normalize_three_scene_code(c)]
     codes.append(scene_three_scene_code or "")
@@ -788,12 +800,15 @@ def build_directive_for_scene(
     stage_blocks = replay_stage_blocks(codes)
     camera = parse_three_code(scene_three_scene_code or "")["camera"]
     color_names = replay_actor_colors(codes) if include_color_identity else None
+    frame_list_text = glb_frame_list_text(camera, glb_boxes, aspect) if camera else ""
     background_segment = ""
     if camera and SpatialPromptConstants.SPATIAL_DERIVED_FACTS_ENABLED:
         background_segment = background_segment_text(
             build_background_facts(camera, actors, stage_blocks, aspect),
             camera=camera,
             chain_codes=codes,
+            anchors=anchors,
+            frame_list=frame_list_text,
         )
     directive = (
         build_composition_directive(
@@ -806,6 +821,11 @@ def build_directive_for_scene(
         )
         if camera else None
     )
+    if directive is None and background_segment and frame_list_text:
+        # 空镜（没有角色也没有道具）原本不出构图指令。GLB 场景的入画清单管的是
+        # 背景布局，与有没有人物无关，单独成段下发；清单为空（未绑定 GLB、物体盒
+        # 读不到、SPATIAL_FRAME_LIST_ENABLED 关着）时仍不出，行为不变。
+        directive = background_segment
     return directive, actors, camera or {}
 
 
@@ -1274,12 +1294,22 @@ def background_segment_text(
     facts: Optional[Dict[str, Any]],
     camera: Optional[Dict[str, Any]] = None,
     chain_codes: Optional[List[str]] = None,
+    anchors: Optional[Dict[str, Any]] = None,
+    frame_list: str = "",
 ) -> str:
     """派生事实 + 机位偏转角 →【机位朝向与背景】段（无可用事实返回空串）。
 
-    偏转角：本镜机位 yaw 对 location 世界 ``setAnchor('default')`` 基准锚点
-    yaw 的差（extract_anchor_cameras + camera_yaw_deg）；≥120° 注「反打」、
-    ≥45° 注「侧打」，其余不注（正打不占 prompt 字数）。
+    偏转角：本镜机位罗盘方位角对 location 基准锚点方位角的差；≥120° 注
+    「反打」、≥45° 注「侧打」，其余不注（正打不占 prompt 字数）。
+
+    基准锚点优先级（GLB 唯一权威 §30，以世界元数据为准）：调用方经
+    ``anchors`` 传入已按权威源解析的双锚点（resolve_location_anchors 口径）
+    时**只认它**——dict 里没有 default 就是无基准、不注偏转角（GLB 绑定
+    场景无 anchor_json 即此情形，不再拿旧体块世界的 setAnchor 当基准）；
+    调用方未解析（None）才回退 chain_codes 末尾的 setAnchor 行。
+
+    frame_list：GLB 场景的「本镜入画清单」正文（frame_list.glb_frame_list_text），
+    接在派生事实之后、收尾句之前；空串时本段逐字节不变。
     """
     if not isinstance(facts, dict):
         return ""
@@ -1287,10 +1317,16 @@ def background_segment_text(
     yaw_note = ""
     if camera:
         try:
-            anchors = extract_anchor_cameras(
-                normalize_three_scene_code("\n".join(chain_codes or []))
-            )
-            default_anchor = anchors.get("default") if isinstance(anchors, dict) else None
+            default_anchor = None
+            if isinstance(anchors, dict):
+                default_anchor = anchors.get("default")
+            else:
+                extracted = extract_anchor_cameras(
+                    normalize_three_scene_code("\n".join(chain_codes or []))
+                )
+                default_anchor = (
+                    extracted.get("default") if isinstance(extracted, dict) else None
+                )
             if default_anchor and default_anchor.get("eye") and default_anchor.get("target"):
                 shot_yaw = camera_yaw_deg(camera.get("eye"), camera.get("target"))
                 base_yaw = camera_yaw_deg(default_anchor["eye"], default_anchor["target"])
@@ -1321,11 +1357,20 @@ def background_segment_text(
     behind = [n for n in (facts.get("behind_camera") or []) if n]
     if behind:
         parts.append("、".join(behind) + "在机位身后，不得入画")
+    frame_text = str(frame_list or "").strip()
+    if frame_text:
+        parts.append(frame_text)
     if not parts:
         return ""
+    # 入画清单自带句号：接在它后面不再加「；」，收尾句号也不重复（不带清单时与逐项 join 等价）
+    body = ""
+    for part in parts:
+        if body and not body.endswith("。"):
+            body += "；"
+        body += part
     return (
-        "【机位朝向与背景】" + "；".join(parts) + "。"
-        "画面描述与本段冲突时以本段为准。"
+        "【机位朝向与背景】" + body + ("" if body.endswith("。") else "。")
+        + "画面描述与本段冲突时以本段为准。"
     )
 
 

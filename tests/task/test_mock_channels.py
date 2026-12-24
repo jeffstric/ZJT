@@ -699,6 +699,42 @@ class TestRunninghubPoll:
         assert async_model.update_status.call_args.kwargs["result_url"] == "/upload/mock/e2e_char.mp3"
         async_model.increment_try_count.assert_not_called()
 
+    def test_voxcpm_audio_mock_task_completes_without_real_check_status(self, mock_enabled, monkeypatch):
+        """自托管 VoxCPM2 同属音频类实现方：mock id 轮询短路，不真实确认产物文件。"""
+        import task.runninghub_async_task as rat
+        import model.character as model_character
+        from config.unified_config import AsyncTaskImplementationId
+
+        monkeypatch.setattr(mi, "mock_audio", lambda k="tts": "/upload/mock/e2e_char.mp3")
+
+        task = MagicMock()
+        task.external_task_id = "mock_task_voxcpm1"   # mock id → 触发短路
+        task.id = 8
+        task.get_params_dict.return_value = {"character_id": 43}
+
+        async_model = MagicMock()
+        async_model.get_pending_tasks.return_value = [task]
+        monkeypatch.setattr(rat, "AsyncTasksModel", async_model)
+        monkeypatch.setattr(rat, "RunningHubSlotsModel", MagicMock())
+        monkeypatch.setattr(model_character, "CharacterModel", MagicMock())
+
+        driver_inst = MagicMock()
+        monkeypatch.setattr(
+            rat, "DRIVER_MAP",
+            {AsyncTaskImplementationId.VOXCPM_AUDIO: MagicMock(return_value=driver_inst)})
+        monkeypatch.setattr(
+            rat, "SUCCESS_HANDLER_MAP",
+            {AsyncTaskImplementationId.VOXCPM_AUDIO: MagicMock()})
+
+        rat.process_runninghub_async_tasks()
+
+        driver_inst.check_status.assert_not_called()
+        async_model.update_status.assert_called_once()
+        assert async_model.update_status.call_args.kwargs["status"] == rat.AsyncTaskStatus.COMPLETED
+        assert async_model.update_status.call_args.kwargs["result_url"] == "/upload/mock/e2e_char.mp3"
+        model_character.CharacterModel.update.assert_called_once_with(
+            43, default_voice="/upload/mock/e2e_char.mp3")
+
 
 # ──────────────── §5.5 ComfyUI 工具直调（generate_text_to_image）────────────────
 class TestMcpToolTextToImage:

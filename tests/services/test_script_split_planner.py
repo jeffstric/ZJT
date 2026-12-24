@@ -14,8 +14,10 @@ from services.script_split_planner import (
 )
 from config.constant import ScriptSplitConstants
 from llm.script_segment_planner import (
+    build_dialogue_text_instruction,
     build_exclusion_instruction,
     build_planning_prompt,
+    build_segment_content_instruction,
     compose_planning_prompt,
 )
 
@@ -386,18 +388,55 @@ def test_exclusion_instruction_is_self_contained():
 
 
 def test_override_prompt_injects_shared_instructions():
-    """自定义提示词（enterprise quality 等）必须同时注入排除与标注总时长提炼指引。
+    """自定义提示词（enterprise quality 等）必须同时注入三段共享指引。
 
     回归：历史上只注入排除指引，quality 模式规划从不输出
     declared_duration_seconds，总分镜时长控制退化为台词锚定口径
     （线上事故：3 分钟自述剧本拆出 8.9 分钟）。
+    回归：2026-12-19 故事板 178——quality 规划同样不输出 dialogue_text，
+    段预算整条退化为启发式行过滤（代码判断），不认「△」动作标记行，
+    预算虚高到 218.1 秒（落库实际目标 106.5 秒），输出顶满 65536 token
+    连续 3 次截断 → 段达到重试上限 3 进入 paused。
     """
     prompt = compose_planning_prompt(
         _make_script_anchors(), prompt_override="自定义质量模式提示词")
     assert "自定义质量模式提示词" in prompt
     assert "excluded_block_ids" in prompt
     assert "declared_duration_seconds" in prompt
+    assert "dialogue_text" in prompt
+    assert "不得单独成段" in prompt
     assert prompt.index("自定义质量模式提示词") < prompt.index("excluded_block_ids")
+
+
+def test_segment_content_instruction_forbids_meta_only_segments():
+    """分段内容下限指引可独立注入，且与排除指引不冲突（元信息不得排除、也不得单独成段）。
+
+    回归：2026-12-19 故事板 180——anchorize 按空行切自然段，「[场景 …] + 场景编号：」
+    独立成 block；quality 规划把它单独切成 seg_0001（原文仅 23 字符、剧情内容为 0），
+    阶段二仍凭空编造 4 镜 31 秒。与 2026-09「纯标题段」事故同型。
+    """
+    instruction = build_segment_content_instruction()
+    assert "不得单独成段" in instruction
+    assert "场景编号" in instruction
+    assert "凭空编造" in instruction
+    # 默认 speed 提示词内嵌同一份文案（文案只此一份）
+    assert build_segment_content_instruction() in build_planning_prompt(_make_script_anchors())
+
+
+def test_dialogue_text_instruction_is_self_contained():
+    """台词摘录指引可独立注入（prompt_override 路径），且与动作标记口径一致。"""
+    instruction = build_dialogue_text_instruction()
+    assert "dialogue_text" in instruction
+    assert "逐字摘录" in instruction
+    # 与后端启发式兜底同口径：△ 等动作标记行是画面描写，不得计入台词
+    assert "△" in instruction
+
+
+def test_default_prompt_embeds_dialogue_text_instruction():
+    """默认 speed 提示词内嵌同一份台词摘录指引（文案只此一份）。"""
+    prompt = build_planning_prompt(_make_script_anchors())
+    assert "dialogue_text" in prompt
+    assert build_dialogue_text_instruction() in prompt
 
 
 def test_compose_prompt_without_override_keeps_default():

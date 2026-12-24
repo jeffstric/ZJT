@@ -542,8 +542,11 @@ else:
 
 | 文件 | 角色 |
 |------|------|
-| `task/visual_task.py` | 失败归一、写 message（A 接入点） |
-| `utils/content_moderation_error.py` | 规则模块（已实现） |
+| `task/visual_task.py` | 失败归一、写 message（A 接入点）；提交与轮询均从 `error_detail` 恢复审核原因 |
+| `utils/content_moderation_error.py` | 规则模块；解析顶层及嵌套 `error` 响应，统一转换 HTTP 审核/业务错误 |
+| `task/visual_drivers/base_video_driver.py` | 同步请求基类；HTTPError 保留脱敏、截断后的响应体与异常详情 |
+| `task/async_drivers/base_async_driver.py` | 异步请求基类；HTTPStatusError 提供同样的响应详情保护 |
+| `task/visual_drivers/wan3_dashscope_v1_driver.py` | Wan3 提交/轮询错误分类，覆盖百炼与 AutoDL 子类 |
 | `task/visual_drivers/gpt_image_common_v1_driver.py` | GPT 提交错误 |
 | `task/visual_drivers/gemini_image_preview_common_v1_driver.py` | Gemini 提交错误 |
 | `task/visual_drivers/seedream_volcengine_v1_driver.py` | Seedream 校验/提交 |
@@ -570,3 +573,4 @@ else:
 | 2026-09-03 | **HTTP 4xx/5xx 响应体保留 + GPT Image 2 驱动接入**：`base_video_driver._request` 在 `raise_for_status()` 抛出 HTTPError 时把已解析的响应体挂到 `e.response_body`（此前 4xx 原文直接丢失，审核/额度错误只能显示「服务异常」）；`gpt_image_common_v1_driver` / `gpt_image_duomi_v1_driver` 提交失败的通用异常分支优先解析 `response_body.error`，经 `build_user_error_from_api_error` 产出审核友好文案或真实业务错误（如 `user quota is not enough`），按 USER 错误透传。修复了 sync_mode 链路（`sync_task_executor` 原样透传驱动 error，无需改动）下审核/额度信息被吞的问题。前端 `web/js/image_node.js` 图片编辑 onComplete 补充失败任务原因展示（违规时弹 `ContentViolation.notify`），不再误报「生成成功，但未获取到图片地址」 |
 | 2026-09-03 | **轮询中文案与 duomi 上游原因透传**：`process_task_with_retry` 的 RETRY_SCHEDULED 时间线文案区分「任务处理中，安排下次轮询」（RUNNING 轮询返回 False 的正常调度，该机制自 2026-02 存在）与「处理失败，安排重试」（真实失败），消除误报；`gpt_image_duomi_v1_driver.check_status` 上游 `state=error` 时透传 `message` 字段（如「抱歉，任务处理遇到了一点小问题」），不再只返回写死的「图片生成失败」 |
 | 2026-12-01 | **参考视频版权拦截不再被吞成「服务异常」**：`utils/content_moderation_error.py` 新增 `SOURCE_REFERENCE_VIDEO`、`upstream_` 前缀剥离、`_is_input_video_copyright` 与「参考视频版权」专属文案（`build_submit_error_from_http_exception` 统一 4xx 转换）；Seedance volcengine/topenrouter、huimengi、kkidc 三驱动的 `submit_task` 异常分支接入；`task/visual_task._resolve_submit_failure_reason` 增加 `error_detail` 入参并参与分类（修复前 `InputVideoSensitiveContentDetected.PolicyViolation` 只存在于 error_detail，最终写库/展示为「服务异常，请联系技术支持」）；前端 `web/js/content_violation.js` 同步 `reference_video` / `video_copyright` 文案，避免提示「更换参考图」误导用户。补充单测：`tests/utils/test_content_moderation_error.py`、`tests/task/test_visual_task_failure_reason.py`、`tests/drivers/test_seedance_volcengine_v1_driver.py` |
+| 2026-12-17 | **HTTP 错误详情公共传递 + Wan3 提交/轮询修复**：`extract_api_error_fields` 支持 AutoDL/OpenAI 兼容网关的嵌套 `{"error": {code, message, type}}`，因此 `sensitive_words_detected` 可直接映射为审核友好文案；同步 `base_video_driver` 与异步 `base_async_driver` 在非 2xx 时同时保留 `response_body`、原始文本和经 base64 清理/长度截断的异常详情，旧驱动即使只记录 `str(e)` 也不再完全丢失上游原因。Wan3 `submit_task` / `check_status` 显式接入统一解析：审核及其他有效 4xx 返回 USER 可读原因，非审核 5xx 仍保持 SYSTEM 且内部详情含上游响应；`visual_task` 轮询 FAILED 也从 `error_detail` 恢复审核原因，非审核系统错误维持原逻辑。网络异常分类和重试机制不变。 |

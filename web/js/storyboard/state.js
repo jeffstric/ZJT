@@ -115,7 +115,7 @@ const state = {
     // 视频生成偏好（齿轮配置，故事板级 config_json）
     videoDurationMode: 'auto', // 'auto' | number
     videoResolution: null,
-    clipToAudioDuration: true,
+    clipToAudioDuration: false,
     /**
      * 是否处理人脸（仅 Seedance 2.0 系列商业版生效；默认不勾选）。
      * 提交时由 getEffectiveEnableFaceMask() 结合模型 needs_face_mask 与版本计算。

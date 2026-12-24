@@ -491,6 +491,8 @@ audio 与 face_mask 两条 RunningHub 异步链路都汇聚到此方法（`face_
 
 > **为何跳过 `success_handler`**：`_handle_face_mask_task_success`（`:132`）与 `_handle_audio_task_success`（`:51`）内部都调下载函数（`download_and_cache` `:168`、`download_and_save_character_voice` `:74`），这些函数**不识别** `/upload/mock/` 本地路径会失败。故 mock 分支直接写 `async_tasks.result_url` 并自行补关键副作用（音频的 `default_voice`）。face_mask 的 `result_url` 经 `pipeline_processor.apply_results`（`:226`）写回 `ai_tool.video_path` 供下游使用——详见 §5.8。
 
+> **补充（2026-12-17，develop_f1362）**：角色「生成参考音频」的三个入口（REST + 两个 MCP 工具）走 `AsyncTasksModel.create_and_schedule`（`next_retry_at = NOW()`），**会**进入 (a) 流程且不经过 `BaseAsyncDriver.submit_with_slot_management` 的短路——此前 mock 模式下这条链路会真连 RunningHub。现已在 `_submit_task_with_retry` 入口补 `is_mock_enabled()` 短路（直接写 mock project_id 并置 PROCESSING），由 (b) 的轮询短路完成；轮询侧的音频判断也从 `== RUNNINGHUB_AUDIO` 扩为音频类实现方集合（含自托管 VoxCPM2）。详见 `docs/audio/voxcpm2_reference_audio_migration_handoff.md` §0.1。
+
 ---
 
 ### 5.5 通道 5：ComfyUI 工具直调（Agent 工具）

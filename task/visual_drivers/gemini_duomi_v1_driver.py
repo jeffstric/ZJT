@@ -4,7 +4,7 @@ Gemini 多米供应商 v1 版本驱动实现
 """
 from typing import Dict, Any, Optional
 import traceback
-from .base_video_driver import BaseVideoDriver
+from .base_video_driver import BaseVideoDriver, request_never_reached_upstream
 from config.config_util import get_config, get_dynamic_config_value
 from config.unified_config import TaskTypeId
 from utils.sentry_util import SentryUtil, AlertLevel
@@ -246,12 +246,18 @@ class GeminiDuomiV1Driver(BaseVideoDriver):
             except (ConnectionError, TimeoutError) as network_error:
                 # 网络异常，允许重试
                 self.logger.warning(f"Network error during Gemini task submission: {str(network_error)}")
-                return {
+                submit_failure = {
                     "success": False,
                     "error": "网络连接异常，请稍后重试",
                     "error_type": "USER",
                     "retry": True
                 }
+                # 建连阶段就失败（DNS 解析失败/连接被拒/连接超时）：请求确定没到上游。
+                # 调度器据此对该类提交失败单独计数，到数即判失败并可切换实现方，
+                # 不再空耗 max_retry_count 的轮询预算。读超时等「可能已送达」的不标记。
+                if request_never_reached_upstream(network_error):
+                    submit_failure["request_sent"] = False
+                return submit_failure
             
             self.logger.info(f"Gemini API response: {result}")
             

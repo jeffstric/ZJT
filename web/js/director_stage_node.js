@@ -210,7 +210,9 @@
     }
     var envEl = el.querySelector('.ds-meta-env');
     if (envEl) {
-      envEl.style.display = (d && d.environment && d.environment.url) ? '' : 'none';
+      // 全景须有 url；GLB 环境（type:'glb'）场景名即可（URL 由注册表解析）
+      var env = d && d.environment;
+      envEl.style.display = (env && (env.url || (env.type === 'glb' && env.name))) ? '' : 'none';
     }
     var tlEl = el.querySelector('.ds-meta-timeline');
     if (tlEl) {

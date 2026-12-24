@@ -12,13 +12,19 @@
 //   2. 映射为导演台 directorData：makeActor → 人偶（两侧朝向约定一致：
 //      度数、0°=+Z、90°=+X），setCamera → 机位1；makeStage → 场景体块 blocks
 //      （只读展示：墙/桌/椅/灯等，随镜头预览/快照/录制出现，导演台不提供
-//      体块编辑）；makeProp 导演台无对应概念，跳过并提示；环境为空
+//      体块编辑）；loadEnv → GLB 环境 environment{type:'glb'}（Blender 建模
+//      真实房间，URL 解析在导演台编辑器侧走 spatial_env_glb.js 注册表）；
+//      makeProp 导演台无对应概念，跳过并提示；无 loadEnv 时环境为空
 //      （可在导演台手动接全景节点）。**空镜检查**：迁移后计算机位视锥内是否
 //      有角色（cameraSeesActors，与故事板 3D 预览同款逻辑），全部在视野外
 //      时 toast 警告"机位视野内无角色"——LLM 偶发产出机位背对角色的空镜，
 //      可在导演台拖拽机位/预设修正。
 //   3. 首次点击自动创建导演台节点（分镜帧右侧 + 连线），写入
 //      directorData 后打开编辑器；再次点击直接打开（帧记住节点 id）。
+//   4. 自动跟随（只建不打开编辑器）有三个时机：故事板一次性转换新建画布
+//      （auto_director_stage 标记，autoCreateDirectorStagesForConvertedCanvas）、
+//      画布拆分幕/分镜同步新建分镜帧（autoCreateDirectorStagesForShotFrames）、
+//      分镜图生成成功后（shot_frame_generator.js）。
 // ============================
 
 (function () {
@@ -37,6 +43,7 @@
       props: {},    // id 或显示名 -> {name, x, z, y}
       stages: {},   // name -> {name, w, d, h, x, y, z, color}
       camera: null, // {eye:[x,y,z], target:[x,y,z], fov}
+      env: null,    // loadEnv 记录 {key, options}（GLB 环境，后写覆盖）
       errors: [],
       // 隐式创建警告（moveActor/moveProp 引用未 make 的实体）——与
       // spatial_3d_preview.js 的 replayWarnings 同语义，不计入 errors
@@ -44,10 +51,23 @@
     };
     var helpers = {
       startScene: function () {
-        // 与重放语义一致：startScene 清空世界重建序列
+        // 与重放语义一致：startScene 清空世界重建序列（环境同清，loadEnv 在
+        // 首镜 startScene 之后调用，序列内后续镜天然复用——与预览侧一致）
         Object.keys(ctx.actors).forEach(function (k) { delete ctx.actors[k]; });
         Object.keys(ctx.props).forEach(function (k) { delete ctx.props[k]; });
         Object.keys(ctx.stages).forEach(function (k) { delete ctx.stages[k]; });
+        ctx.env = null;
+      },
+      // GLB 环境（Blender 建模真实房间）：记录器只记场景标识与变换 options，
+      // URL 解析在导演台编辑器侧做（dynamic import spatial_env_glb.js 注册表，
+      // 与故事板 3D 预览同源）。必须注入——GLB 场景首镜代码带 loadEnv，
+      // 缺注入会 ReferenceError 中断整段代码，其后的 setCamera 停摆
+      //（与 moveActor 隐式创建同类的真机 bug 模式，见设计文档 §29.4）。
+      loadEnv: function (nameOrUrl, options) {
+        ctx.env = {
+          key: String(nameOrUrl == null ? '' : nameOrUrl).trim(),
+          options: (options && typeof options === 'object') ? options : {},
+        };
       },
       // 场景图拍摄点（布景世界上提时系统追加）：导演台无对应概念，只记不渲染
       setAnchor: function () {},
@@ -128,16 +148,18 @@
     try {
       // 参数表与 spatial_3d_preview.js runThreeCode 完全一致（代码里可能引用
       // THREE/scene/camera 等注入名；记录器路径下 LLM 代码不会真正用到它们）。
-      // setAnchor 必须注入：布景世界代码带它，缺失会 ReferenceError 中断整段
+      // setAnchor / loadEnv 必须注入：布景世界代码带 setAnchor、GLB 场景首镜
+      // 代码带 loadEnv，缺失会 ReferenceError 中断整段
       var runner = new Function(
         'THREE', 'scene', 'camera', 'actors', 'props', 'stage',
         'startScene', 'makeStage', 'makeActor', 'makeProp',
-        'moveActor', 'moveProp', 'setCamera', 'setAnchor',
+        'moveActor', 'moveProp', 'setCamera', 'setAnchor', 'loadEnv',
         '"use strict";\n' + String(code || '')
       );
       runner({}, {}, {}, ctx.actors, ctx.props, ctx.stages,
         helpers.startScene, helpers.makeStage, helpers.makeActor, helpers.makeProp,
-        helpers.moveActor, helpers.moveProp, helpers.setCamera, helpers.setAnchor);
+        helpers.moveActor, helpers.moveProp, helpers.setCamera, helpers.setAnchor,
+        helpers.loadEnv);
     } catch (err) {
       ctx.errors.push({ shot: label, message: err && err.message ? err.message : String(err) });
     }
@@ -294,6 +316,29 @@
   }
 
   /**
+   * loadEnv 记录 → 导演台环境数据（type:'glb'）；无记录返回 null。
+   * key 原样保留（场景名或 URL，编辑器侧 resolveEnvUrl 统一解析）；
+   * options.rotationY（度）换算进 yaw，x/y/z 位移与 scale 留 options。
+   */
+  function buildGlbEnvironment(envRec) {
+    if (!envRec || !envRec.key) return null;
+    var opts = envRec.options || {};
+    var out = { type: 'glb', name: envRec.key, yaw: round2(Number(opts.rotationY) || 0) };
+    var pos = {
+      x: Number(opts.x) || 0,
+      y: Number(opts.y) || 0,
+      z: Number(opts.z) || 0,
+    };
+    if (pos.x || pos.y || pos.z) out.options = { x: round2(pos.x), y: round2(pos.y), z: round2(pos.z) };
+    var s = Number(opts.scale);
+    if (isFinite(s) && s > 0 && s !== 1) {
+      out.options = out.options || {};
+      out.options.scale = round2(s);
+    }
+    return out;
+  }
+
+  /**
    * 重放结果 → 导演台 directorData（version 2，结构对齐
    * director_stage_editor.js serializeData）。
    * 无机位时给导演台默认机位（与编辑器初始 virtualCamCfg 一致）。
@@ -347,7 +392,10 @@
       version: 2,
       puppets: puppets,
       blocks: blocks,   // 场景体块（墙/桌/椅/灯等），只读展示
-      environment: null, // 3D 空间代码无全景图；可在导演台手动接全景节点
+      // GLB 环境（loadEnv）：type:'glb' + 场景标识；URL 解析交给编辑器
+      // （注册表/直通两口径见 spatial_env_glb.resolveEnvUrl）。旋转换算到
+      // yaw（度），位置/缩放留在 options 供编辑器一次性套用
+      environment: buildGlbEnvironment(ctx.env),
       cameras: [{ id: 'cam1', name: '镜头 1', pos: cam.pos.slice(), target: cam.target.slice(), fov: cam.fov }],
       activeCameraId: 'cam1',
       camera: { pos: cam.pos.slice(), target: cam.target.slice(), fov: cam.fov },
@@ -370,6 +418,9 @@
     // 已关联的导演台节点：直接打开（用户在导演台的摆位/快照已持久化）
     var linkedId = frameNode.data.directorStageNodeId;
     if (linkedId && st.nodes.some(function (n) { return n.id === linkedId; })) {
+      // 打开前修复：代码已补 loadEnv 而导演台环境还是空快照（修复前的旧数据）
+      // 时补上 GLB 环境（只补 environment，不动摆位/机位）
+      window.repairLinkedDirectorStageEnvironment(frameNodeId);
       window.DirectorStageEditor.open(linkedId);
       return;
     }
@@ -378,14 +429,17 @@
 
   /**
    * 由分镜帧创建（并可选打开）关联的导演台节点。
-   * 供两处调用：按钮点击（open=true）与分镜图生成成功后的自动跟随
-   * （open=false，见 shot_frame_generator.js）。
+   * 供三处调用：按钮点击（open=true）、分镜图生成成功后的自动跟随
+   * （open=false，见 shot_frame_generator.js）、画布拆分幕/分镜同步后的批量
+   * 自动创建（open=false + deferRender，见 autoCreateDirectorStagesForShotFrames）。
    * 返回新导演台节点 id；分镜无 3D 数据或创建失败返回 null。
    */
   window.createDirectorStageFromShotFrame = function (frameNodeId, opts) {
     var openEditor = !!(opts && opts.open);
     // silent=true：自动跟随/批量创建时不弹迁移提示 toast（多节点会叠层刷屏）
     var silent = !!(opts && opts.silent);
+    // deferRender=true：批量创建时不在逐帧里重画连线/小地图，由调用方统一渲染
+    var deferRender = !!(opts && opts.deferRender);
     var st = canvasState() || { nodes: [], connections: [], nextConnId: 1 };
     var frameNode = st.nodes.find(function (n) { return n.id === frameNodeId; });
     if (!frameNode) return null;
@@ -424,8 +478,10 @@
     // 分镜帧 → 导演台 连线（空间来源可追溯）
     st.connections.push({ id: st.nextConnId++, from: frameNodeId, to: newNodeId });
 
-    if (typeof renderAllConnections === 'function') renderAllConnections();
-    if (typeof renderMinimap === 'function') renderMinimap();
+    if (!deferRender) {
+      if (typeof renderAllConnections === 'function') renderAllConnections();
+      if (typeof renderMinimap === 'function') renderMinimap();
+    }
     if (typeof updateDirectorStageNodeShell === 'function') updateDirectorStageNodeShell(newNodeId);
     if (typeof safeAutoSave === 'function') safeAutoSave();
 
@@ -459,6 +515,12 @@
     if (!hasThreeCode(frameNode) && rec.ctx.errors.length === 0) {
       msgs.push(tr('director_stage_from_sb_world_only',
         '该分镜暂无分镜级 3D 代码，已载入场景布景；人偶与机位可在导演台手动摆放'));
+    }
+    // GLB 环境（loadEnv）已迁移：真实房间随导演台展示（编辑器解析 URL 加载）
+    if (rec.ctx.env && rec.ctx.env.key) {
+      msgs.push(tr('director_stage_from_sb_env',
+        '已迁移 GLB 环境「{name}」（Blender 真实房间）')
+        .replace('{name}', rec.ctx.env.key));
     }
     // 隐式创建（moveActor/moveProp 引用未 make 的实体）：提示但不算异常
     if (rec.ctx.replayWarnings && rec.ctx.replayWarnings.length) {
@@ -517,6 +579,49 @@
     return created;
   };
 
+  /**
+   * 画布拆分幕 / 分镜同步：为本次新建且携带 3D 空间数据的分镜帧自动跟随创建
+   * 导演台节点（不打开编辑器、不弹提示），分镜帧按钮随即翻转为「打开导演台」。
+   *
+   * 画布拆分产物没有 auto_director_stage 标记（那是故事板一次性转换专用），
+   * 触发点在分镜帧物化处（nodes.js syncShotFramesToShots）——「拆分幕」
+   * 「拆分幕 + 宫格生图」、分镜组「生成分镜」都走那里。只认本次新建的帧：
+   * 用户删掉的导演台不会因再次同步被补建（与故事板转换画布同口径）；
+   * 已关联存活的导演台幂等跳过。
+   *
+   * 批量口径：逐帧创建期间不捕获撤销历史快照（否则 N 个导演台 = N 步撤销，
+   * 还会把 historyLimit 内的用户历史挤掉），连线/小地图延迟到全部建完渲染
+   * 一次；落盘由调用方随分镜帧一起保存。
+   * frameNodeIds：本次新建的分镜帧节点 id（建议按分镜顺序）。返回新创建数。
+   */
+  window.autoCreateDirectorStagesForShotFrames = function (frameNodeIds) {
+    var st = canvasState();
+    if (!st || !Array.isArray(st.nodes)) return 0;
+    var ids = Array.isArray(frameNodeIds) ? frameNodeIds : [];
+    if (!ids.length) return 0;
+    var created = 0;
+    var wasRestoring = st.isRestoringHistory;
+    st.isRestoringHistory = true;
+    try {
+      ids.forEach(function (frameNodeId) {
+        var frameNode = st.nodes.find(function (n) { return n.id === frameNodeId; });
+        if (!frameNode || frameNode.type !== 'shot_frame') return;
+        if (window.shotFrameDirectorLinked(frameNode)) return;
+        if (!window.shotFrameHasSpatialCode(frameNode)) return;
+        if (window.createDirectorStageFromShotFrame(frameNode.id, { open: false, silent: true, deferRender: true })) {
+          created++;
+        }
+      });
+    } finally {
+      st.isRestoringHistory = wasRestoring;
+    }
+    if (created > 0) {
+      if (typeof renderAllConnections === 'function') renderAllConnections();
+      if (typeof renderMinimap === 'function') renderMinimap();
+    }
+    return created;
+  };
+
   /** 分镜帧是否显示「创建/打开导演台」按钮（携带分镜级 3D 代码或布景世界）。 */
   window.shotFrameHasSpatialCode = function (frameNode) {
     return !!(frameNode && frameNode.data && hasSpatialData(frameNode));
@@ -533,12 +638,46 @@
     return st.nodes.some(function (n) { return n.id === frameNode.data.directorStageNodeId; });
   };
 
+  /**
+   * 已关联导演台的 GLB 环境修复（2026-12-17「再次打开没有场景建模」防复发）。
+   *
+   * 场景：导演台节点创建于代码还缺 loadEnv 的时期（directorData.environment
+   * 为空），其后故事板代码被补注入 loadEnv（转换/同步/重新生成侧），但已关联
+   * 节点的 directorData 是创建时烘焙的快照，不会自动跟随。本函数重放分镜链：
+   * 若重放得到 GLB 环境而节点环境为空，只补 environment 字段——人偶站位/机位/
+   * 时间轴一律不动（保留用户在导演台里的手动编辑）。
+   * 返回 true 表示本次实际补了环境；无需修复/无 GLB 环境返回 false。
+   */
+  window.repairLinkedDirectorStageEnvironment = function (frameNodeId) {
+    var st = canvasState();
+    if (!st || !Array.isArray(st.nodes)) return false;
+    var frameNode = st.nodes.find(function (n) { return n.id === frameNodeId; });
+    if (!frameNode) return false;
+    var linkedId = frameNode.data && frameNode.data.directorStageNodeId;
+    if (!linkedId) return false;
+    var node = st.nodes.find(function (n) { return n.id === linkedId; });
+    if (!node || node.type !== 'director_stage') return false;
+    var dd = node.data && node.data.directorData;
+    if (!dd || typeof dd !== 'object') return false;
+    // 环境已有效不动（hasEnvData 同口径：GLB 有 name/url 即有效，全景有 url）
+    var env = dd.environment;
+    if (env && (env.url || (env.type === 'glb' && String(env.name || '').trim()))) return false;
+    var rec = replayShotSpatialChain(frameNode);
+    if (!rec || !rec.ctx.env || !rec.ctx.env.key) return false;
+    dd.environment = buildGlbEnvironment(rec.ctx.env);
+    if (typeof updateDirectorStageNodeShell === 'function') updateDirectorStageNodeShell(node.id);
+    if (typeof safeAutoSave === 'function') safeAutoSave();
+    return true;
+  };
+
   // 纯逻辑测试钩子（仅 vitest 使用，生产不依赖）
   window.__dsFromSbInternals = {
     createRecorderContext: createRecorderContext,
     runRecorderCode: runRecorderCode,
     replayShotSpatialChain: replayShotSpatialChain,
     buildDirectorData: buildDirectorData,
+    buildGlbEnvironment: buildGlbEnvironment,
     cameraSeesActors: cameraSeesActors,
+    repairLinkedDirectorStageEnvironment: window.repairLinkedDirectorStageEnvironment,
   };
 })();

@@ -17,6 +17,8 @@ import json
 import unittest
 from unittest.mock import patch, MagicMock
 
+import requests
+
 from tests.base.test_isolation import stub_modules
 
 # Mock 外部依赖（在 import driver 之前；stub 随 with 块结束自动恢复，
@@ -89,6 +91,24 @@ def _make_ai_tool(prompt='测试提示词', image_path='http://example.com/first
     tool.audio_path = audio_path
     tool.video_path = video_path
     return tool
+
+
+def _make_http_error(status_code, body):
+    response = MagicMock()
+    response.status_code = status_code
+    error = requests.exceptions.HTTPError(f"{status_code} HTTP Error", response=response)
+    error.response_body = body
+    return error
+
+
+def _make_autodl_moderation_body():
+    return {
+        "error": {
+            "message": "Your input contains content restricted by our safety guidelines.",
+            "type": "api_error",
+            "code": "sensitive_words_detected",
+        }
+    }
 
 
 # ============================================================
@@ -760,6 +780,49 @@ class TestSubmitTask(unittest.TestCase):
         self.assertFalse(result['success'])
         self.assertTrue(result['retry'])
 
+    def test_nested_http_moderation_error_returns_friendly_user_error(self):
+        """AutoDL 嵌套 error 响应不得被吞成系统异常"""
+        driver = _create_driver(driver_type=41)
+        ai_tool = _make_ai_tool(prompt='测试', duration=5)
+        error = _make_http_error(400, _make_autodl_moderation_body())
+        with patch.object(driver, '_request', side_effect=error):
+            result = driver.submit_task(ai_tool)
+
+        self.assertFalse(result['success'])
+        self.assertEqual(result['error_type'], 'USER')
+        self.assertEqual(result['error_code'], 'sensitive_words_detected')
+        self.assertIn('内容审核未通过', result['error'])
+        self.assertNotEqual(result['error'], '服务异常，请联系技术支持')
+
+    def test_non_moderation_http_400_returns_upstream_business_error(self):
+        driver = _create_driver(driver_type=39)
+        ai_tool = _make_ai_tool(prompt='测试', duration=5)
+        error = _make_http_error(400, {
+            "error": {"code": "InvalidParameter", "message": "duration 不合法"}
+        })
+        with patch.object(driver, '_request', side_effect=error):
+            result = driver.submit_task(ai_tool)
+
+        self.assertFalse(result['success'])
+        self.assertEqual(result['error_type'], 'USER')
+        self.assertIn('InvalidParameter', result['error'])
+        self.assertIn('duration 不合法', result['error'])
+
+    def test_http_500_stays_system_error_with_response_detail(self):
+        driver = _create_driver(driver_type=39)
+        ai_tool = _make_ai_tool(prompt='测试', duration=5)
+        error = _make_http_error(500, {
+            "error": {"code": "InternalError", "message": "upstream failed"}
+        })
+        with patch.object(driver, '_request', side_effect=error):
+            result = driver.submit_task(ai_tool)
+
+        self.assertFalse(result['success'])
+        self.assertEqual(result['error_type'], 'SYSTEM')
+        self.assertEqual(result['error'], '服务异常，请联系技术支持')
+        self.assertIn('InternalError', result['error_detail'])
+        self.assertIn('upstream failed', result['error_detail'])
+
 
 # ============================================================
 # check_status 测试
@@ -837,6 +900,41 @@ class TestCheckStatus(unittest.TestCase):
         with patch.object(self.driver, '_request', side_effect=ConnectionError("timeout")):
             result = self.driver.check_status("task-123")
         self.assertEqual(result['status'], 'RUNNING')
+
+    def test_nested_http_moderation_error_returns_friendly_failure(self):
+        error = _make_http_error(400, _make_autodl_moderation_body())
+        with patch.object(self.driver, '_request', side_effect=error):
+            result = self.driver.check_status("task-123")
+
+        self.assertEqual(result['status'], 'FAILED')
+        self.assertEqual(result['error_type'], 'USER')
+        self.assertEqual(result['error_code'], 'sensitive_words_detected')
+        self.assertIn('内容审核未通过', result['error'])
+
+    def test_http_400_business_error_returns_upstream_reason(self):
+        error = _make_http_error(404, {
+            "error": {"code": "TaskNotFound", "message": "任务不存在"}
+        })
+        with patch.object(self.driver, '_request', side_effect=error):
+            result = self.driver.check_status("task-123")
+
+        self.assertEqual(result['status'], 'FAILED')
+        self.assertEqual(result['error_type'], 'USER')
+        self.assertIn('TaskNotFound', result['error'])
+        self.assertIn('任务不存在', result['error'])
+
+    def test_http_500_stays_system_error_with_response_detail(self):
+        error = _make_http_error(503, {
+            "error": {"code": "ServiceUnavailable", "message": "模型暂不可用"}
+        })
+        with patch.object(self.driver, '_request', side_effect=error):
+            result = self.driver.check_status("task-123")
+
+        self.assertEqual(result['status'], 'FAILED')
+        self.assertEqual(result['error_type'], 'SYSTEM')
+        self.assertEqual(result['error'], '服务异常，请联系技术支持')
+        self.assertIn('ServiceUnavailable', result['error_detail'])
+        self.assertIn('模型暂不可用', result['error_detail'])
 
 
 # ============================================================

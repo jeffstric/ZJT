@@ -149,7 +149,7 @@ invalidate_dynamic_cache()
 
 | 分类 | 配置键示例 | 敏感 |
 |------|-----------|------|
-| 任务队列 | `task_queue.max_retry_count` | 否 |
+| 任务队列 | `task_queue.max_retry_count`（调度轮次预算，已提交后等结果的轮询也算一轮；30 轮约 41 分钟，不要当成「失败重试次数」调小）、`task_queue.submit_retry_count`（提交时连不上供应商的连续失败次数上限，默认 3，钳制 1–30；达到即判失败并允许切换备用实现方，详见 `docs/backend/task_queue_management.md`） | 否 |
 | 故事板批量生图调度 | `storyboard.batch_scheduler_job_limit`（调度器每轮推进的活跃批次上限，默认 10，钳制 1–200；高峰期批次排队不出图时可调大，约 30 秒热生效。等待用户重新登录的批次不占该名额，由独立扫描恢复；排队中的批次界面会显示「排队中（前面还有 N 个任务）」，详见 `docs/storyboard/storyboard_auto_missing_images.md`） | 否 |
 | Agent 算力确认 | `agent.power_confirm_threshold`（用户未自定义时的软阈值，默认 35）、`agent.power_confirm_hard_threshold`（免打扰后，多笔小额累计再确认的硬阈值，默认 200；单笔已高于该值不再因此再问） | 否 |
 | 上传限制 | `upload.max_image_size_mb` | 否 |

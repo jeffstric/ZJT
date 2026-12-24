@@ -20,6 +20,138 @@ function removeMissingCharacterMarkers(prompt, missingCharacters){
   });
 }
 
+// ==================== 场景宽幅环境参考图（21:9 照片扩写，非真 360°） ====================
+// 只进画布分镜的图片生成（generateShotFrameImage），不进 collectShotFrameRefImages，
+// 因此分镜视频生成（shot_frame_video_generator.js 的 video 调用）完全不受影响。
+// 与后端 config/constant.py 的 IMAGE_EDIT_MAX_REFERENCE_IMAGES 一致：/api/image-edit 硬截 10 张
+const IMAGE_EDIT_SERVER_MAX_REFS = 10;
+const SCENE_WIDE_FALLBACK_USAGE_NOTE = (
+  '场景宽幅环境参考图使用说明：该图是球面展开（等距圆柱投影）风格的场景全景图，' +
+  '画面里梁架、墙面、地面的弯曲属于全景投影变形，严禁照抄这种弯曲透视，也不代表本镜机位视角。' +
+  '只参考其中的陈设样式、材质与色调；本镜透视、构图、人物站位、物体是否入画仍以3D机位、' +
+  '构图指令和入画清单为准，不要把全景图四周的内容全部画进本镜，与3D空间冲突时以3D空间为准。'
+);
+
+function _shotSceneWideImageKey(url) {
+  const text = String(url || '').trim().split('?')[0].replace(/\\/g, '/');
+  const idx = text.indexOf('/upload/');
+  return (idx >= 0 ? text.slice(idx) : text).replace(/\/+$/, '');
+}
+
+function _shotSceneWideRenumberSuffix(suffix) {
+  return (suffix || []).map((item, idx) => {
+    const text = String(item || '');
+    return /^图\d+是/.test(text) ? text.replace(/^图\d+是/, `图${idx + 1}是`) : text;
+  });
+}
+
+function _resolveShotNodeLocationForWide(node) {
+  const refScene = (node && node.data && node.data.refScene) || {};
+  if (!refScene.id && !refScene.name) return null;
+  const _shotRefsLib = window.ShotFrameRefs || {};
+  const locations = (typeof state !== 'undefined' && state.worldLocations) || [];
+  return locations.find(l =>
+    (l.id !== undefined && refScene.id !== undefined && refScene.id !== null &&
+      ((_shotRefsLib.sameId && _shotRefsLib.sameId(l.id, refScene.id)) || String(l.id) === String(refScene.id)))
+    || (refScene.name && l.name === refScene.name)
+  ) || null;
+}
+
+/**
+ * 把宽幅环境图合并进参考图清单（纯函数，不改入参）：
+ * - 插在场景默认照片之后（找不到场景项则放末尾，不挤占角色位置）；
+ * - 超 maxCount 时先丢宽幅图，再按尾序截断原有参考图；
+ * - 图号后缀 promptSuffix 统一重排，保证与最终 URL 顺序一一对应。
+ */
+function applySceneWideToShotRefs(referenceImageUrls, promptSuffix, wideInfo, maxCount) {
+  let urls = (referenceImageUrls || []).slice();
+  let suffix = (promptSuffix || []).slice();
+  const cap = Math.max(1, Number(maxCount) || IMAGE_EDIT_SERVER_MAX_REFS);
+  let wideIncluded = false;
+
+  if (wideInfo && String(wideInfo.url || '').trim()) {
+    const wideUrl = String(wideInfo.url).trim();
+    const wideKey = _shotSceneWideImageKey(wideUrl);
+    if (!urls.some(u => _shotSceneWideImageKey(u) === wideKey)) {
+      const sceneKey = _shotSceneWideImageKey(wideInfo.sceneUrl || '');
+      const sceneIdx = sceneKey ? urls.findIndex(u => _shotSceneWideImageKey(u) === sceneKey) : -1;
+      const insertAt = sceneIdx >= 0 ? sceneIdx + 1 : urls.length;
+      const labelText = '场景宽幅环境参考图' + (wideInfo.name ? `（${wideInfo.name}）` : '');
+      urls.splice(insertAt, 0, wideUrl);
+      suffix.splice(insertAt, 0, `图0是${labelText}`);
+      suffix = _shotSceneWideRenumberSuffix(suffix);
+      wideIncluded = true;
+    }
+  }
+
+  if (wideIncluded && urls.length > cap) {
+    const wideKey = _shotSceneWideImageKey(wideInfo.url);
+    const wideIdx = urls.findIndex(u => _shotSceneWideImageKey(u) === wideKey);
+    if (wideIdx >= 0) {
+      urls.splice(wideIdx, 1);
+      suffix.splice(wideIdx, 1);
+      suffix = _shotSceneWideRenumberSuffix(suffix);
+    }
+    wideIncluded = false;
+  }
+  if (urls.length > cap) {
+    urls.length = cap;
+    suffix.length = cap;
+    suffix = _shotSceneWideRenumberSuffix(suffix);
+  }
+  return { referenceImageUrls: urls, promptSuffix: suffix, wideIncluded };
+}
+
+/**
+ * 读取画布分镜当前场景的可用宽幅环境图：只认后端 ensure 返回的 ready。
+ * generating 后台已在生成（本次不等待直接放行）、disabled 关闭不加；
+ * 非 200 / 网络异常一律返回 null 不加（不走本地兜底，确保总开关与 style_version
+ * 只由后端判定），绝不阻断本次生图。
+ */
+async function fetchSceneWideForShotNode(node, loc) {
+  const nodeData = (node && node.data) || {};
+  const refScene = nodeData.refScene || {};
+  const locationId = (loc && loc.id) || refScene.db_id || refScene.id || '';
+  if (!locationId) return null;
+  const sourcePhotoUrl = (loc && loc.reference_image) || refScene.pic || '';
+  const sceneUrl = nodeData.selectedSceneRefUrl || sourcePhotoUrl || '';
+  const name = (loc && loc.name) || refScene.name || '';
+
+  try {
+    const authToken = (typeof localStorage !== 'undefined' && localStorage.getItem('auth_token')) || '';
+    const userId = (typeof localStorage !== 'undefined' && localStorage.getItem('user_id')) || '';
+    const headers = { 'Content-Type': 'application/json' };
+    if (authToken) headers['Authorization'] = authToken;
+    if (userId) headers['X-User-Id'] = userId;
+    const res = await fetch(`/api/storyboard/location/${encodeURIComponent(locationId)}/scene-wide/ensure`, {
+      method: 'POST',
+      headers,
+    });
+    if (res && res.ok) {
+      const body = await res.json().catch(() => null);
+      if (body && body.status === 'ready' && body.url) {
+        return {
+          url: body.url,
+          name,
+          usageNote: body.usage_note || SCENE_WIDE_FALLBACK_USAGE_NOTE,
+          sceneUrl,
+        };
+      }
+      if (body && body.status === 'disabled') return null;
+      if (body && body.status === 'generating') {
+        console.info(`[scene-wide] location=${locationId} 宽幅环境图生成中，本次画布分镜不加，下次自动生效`);
+        if (typeof showToast === 'function') {
+          showToast('场景宽幅环境图生成中，本次先按现有参考图生图，下次自动带上', 'info');
+        }
+        return null;
+      }
+    }
+  } catch (error) {
+    console.warn('[scene-wide] ensure 请求异常（本次不加宽幅图，继续生图）:', error);
+  }
+  return null;
+}
+
 /**
  * 收集分镜节点的角色/场景/道具参考图（公共函数）
  * 供 generateShotFrameImage 和 generateShotFrameVideo 共用
@@ -212,7 +344,10 @@ async function generateShotFrameImage(nodeId, node){
       showToast(`检测到${characterNames.length}个角色，正在匹配...`, 'info');
     }
 
-    const { referenceImageUrls, promptSuffix, missingCharacters } = await collectShotFrameRefImages(node);
+    const collectedRefs = await collectShotFrameRefImages(node);
+    const { missingCharacters } = collectedRefs;
+    let referenceImageUrls = collectedRefs.referenceImageUrls.slice();
+    let promptSuffix = collectedRefs.promptSuffix.slice();
 
     // 提示词中的角色在角色库查不到：可见提示（不再静默剥标记），
     // 引导用户先入库/改名，避免生成的画面缺少该角色参考导致形象不一致
@@ -231,13 +366,44 @@ async function generateShotFrameImage(nodeId, node){
       }
     }
 
-    // 2. 构建最终提示词
+    // 1.5 场景宽幅环境参考图（只补陈设/材质/色调）：插在场景图之后、图号重排、
+    // 超上限先丢宽幅图。未就绪/失败/disabled 一律回退原有参考图，不阻断本次生图。
+    // 上限同时受模型档位与后端 IMAGE_EDIT_MAX_REFERENCE_IMAGES(10) 约束。
+    const modelKey2 = node.data.model || 'gemini-2.5-flash-image-preview';
+    const maxImageRefs = Math.min(modelKey2 === 'nano-banana' ? 5 : 14, IMAGE_EDIT_SERVER_MAX_REFS);
+    let wideIncluded = false;
+    let wideUsageNote = '';
+    try {
+      const baseCount = referenceImageUrls.length;
+      const sceneWideInfo = await fetchSceneWideForShotNode(node, _resolveShotNodeLocationForWide(node));
+      const widePlan = applySceneWideToShotRefs(
+        referenceImageUrls, promptSuffix, sceneWideInfo, maxImageRefs,
+      );
+      referenceImageUrls = widePlan.referenceImageUrls;
+      promptSuffix = widePlan.promptSuffix;
+      wideIncluded = widePlan.wideIncluded;
+      if (wideIncluded) {
+        wideUsageNote = (sceneWideInfo && sceneWideInfo.usageNote) || SCENE_WIDE_FALLBACK_USAGE_NOTE;
+      }
+      if (referenceImageUrls.length < baseCount) {
+        console.warn(`参考图数量超过限制 ${maxImageRefs}，将只使用前 ${maxImageRefs} 张`);
+        showToast(`参考图数量超过${maxImageRefs}张，已自动限制为${maxImageRefs}张`, 'warning');
+      }
+    } catch (wideErr) {
+      console.warn('[scene-wide] 宽幅环境图注入异常（回退原有参考图，继续生图）:', wideErr);
+      wideIncluded = false;
+    }
+
+    // 2. 构建最终提示词（在参考图清单最终确定后拼，保证图号说明与实际送出 URL 一一对应）
     let finalPrompt = imagePrompt;
 
     if(promptSuffix.length > 0){
       finalPrompt = `${imagePrompt}\n\n${promptSuffix.join('，')}。`;
     }
-    
+    if(wideIncluded && wideUsageNote){
+      finalPrompt = `${finalPrompt}\n\n${wideUsageNote}`;
+    }
+
     // 4.5. 添加画风文字描述
     if(state.style && state.style.name){
       finalPrompt = `${finalPrompt}\n\n图片风格：${state.style.name}`;
@@ -277,17 +443,7 @@ async function generateShotFrameImage(nodeId, node){
 
       res = await authPostForm('/api/text-to-image', form);
     } else {
-      // 有参考图，使用普通图片编辑API（使用用户所选模型）
-      // 5.5. 根据模型限制参考图数量
-      const modelKey2 = node.data.model || 'gemini-2.5-flash-image-preview';
-      const MAX_REFERENCE_IMAGES = modelKey2 === 'nano-banana' ? 5 : 14;
-      if(referenceImageUrls.length > MAX_REFERENCE_IMAGES){
-        console.warn(`参考图数量 ${referenceImageUrls.length} 超过限制 ${MAX_REFERENCE_IMAGES}，将只使用前 ${MAX_REFERENCE_IMAGES} 张`);
-        referenceImageUrls.splice(MAX_REFERENCE_IMAGES);
-        promptSuffix.splice(MAX_REFERENCE_IMAGES);
-        showToast(`参考图数量超过${MAX_REFERENCE_IMAGES}张，已自动限制为${MAX_REFERENCE_IMAGES}张`, 'warning');
-      }
-
+      // 有参考图，使用普通图片编辑API（使用用户所选模型；参考图数量已在前面统一截断）
       generateBtn.textContent = '生成中...';
       showToast(`找到${referenceImageUrls.length}张参考图，开始生成...`, 'info');
 

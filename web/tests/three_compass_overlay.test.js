@@ -1,7 +1,8 @@
 /**
  * 空间方位球可复用模块（three_compass_overlay.js）测试：
  * 叠加相机姿态与主视图同步、按定位元素裁剪渲染区、渲染后还原渲染状态、
- * 自定义底色、资源释放；以及两个宿主（分镜 3D 预览 / 场景 3D 编辑器）的接入守卫。
+ * 自定义底色、资源释放、场景朝向元数据（basis / setBasis）下的轴向重建；
+ * 以及宿主接入守卫（分镜 3D 预览接入共享模块；场景 3D 编辑器已改为 iframe 宿主）。
  *
  * 模块不自行加载 three，THREE 与渲染器由宿主注入——这里用最小假实现做行为级断言，
  * 不依赖 WebGL。
@@ -337,6 +338,71 @@ describe('createCompassOverlay', () => {
         compass.render(camera, ORIGIN);
         expect(renders()).toBe(before + 1);
     });
+
+    // 每根轴在场景里占三个子节点：线、锥尖、字标；锥尖落在 轴向 × 1.05
+    // （+ 0 把取反产生的 -0 归一，toEqual 区分 ±0）
+    const tipOf = (scene, axis) => scene.children[axis * 3 + 1].position;
+    const xyz = (vec) => [vec.x + 0, vec.y + 0, vec.z + 0];
+
+    it('默认轴向：北=-Z、东=+X（与对话调整的罗盘约定同口径）', () => {
+        const { renderer, compass, camera } = setup();
+        compass.render(camera, ORIGIN);
+
+        const scene = renderer.calls.find((call) => call[0] === 'render')[1];
+        expect(xyz(tipOf(scene, 0))).toEqual([0, 0, -1.05]);
+        expect(xyz(tipOf(scene, 1))).toEqual([1.05, 0, 0]);
+        expect(xyz(tipOf(scene, 2))).toEqual([0, 0, 1.05]);
+        expect(xyz(tipOf(scene, 3))).toEqual([-1.05, 0, 0]);
+        expect(xyz(tipOf(scene, 4))).toEqual([0, 1.05, 0]);
+    });
+
+    it('basis 传入场景朝向元数据：水平四轴按北 / 东世界向量重建，字标不变', () => {
+        // GLB 墙名解析：北=+X、东=-Z（房间相对默认轴向转了 90°）
+        const { renderer, compass, camera } = setup({ basis: { north: [1, 0], east: [0, -1] } });
+        compass.render(camera, ORIGIN);
+
+        const scene = renderer.calls.find((call) => call[0] === 'render')[1];
+        expect(xyz(tipOf(scene, 0))).toEqual([1.05, 0, 0]);
+        expect(xyz(tipOf(scene, 1))).toEqual([0, 0, -1.05]);
+        expect(xyz(tipOf(scene, 2))).toEqual([-1.05, 0, 0]);
+        expect(xyz(tipOf(scene, 3))).toEqual([0, 0, 1.05]);
+        expect(xyz(tipOf(scene, 4))).toEqual([0, 1.05, 0]);
+        expect(ctx2d.fillText.mock.calls.map((call) => call[0])).toEqual(['北', '东', '南', '西', '上']);
+    });
+
+    it('setBasis：轴向不变不重建；变化后释放旧场景，下一次 render 按新轴向重建', () => {
+        const { renderer, compass, camera } = setup();
+        compass.render(camera, ORIGIN);
+        const renderedScenes = () => renderer.calls.filter((call) => call[0] === 'render').map((call) => call[1]);
+
+        // null 与默认轴向等价：不重建，场景复用
+        expect(compass.setBasis(null)).toBe(false);
+        compass.render(camera, ORIGIN);
+        expect(renderedScenes()[1]).toBe(renderedScenes()[0]);
+        expect(disposed).toHaveLength(0);
+
+        // 北=+Z、东=-X：旧场景资源全部释放，换新场景
+        expect(compass.setBasis({ north: [0, 1], east: [-1, 0] })).toBe(true);
+        expect(disposed.filter((kind) => kind === 'geometry')).toHaveLength(10);
+        compass.render(camera, ORIGIN);
+        const rebuilt = renderedScenes()[2];
+        expect(rebuilt).not.toBe(renderedScenes()[0]);
+        expect(xyz(tipOf(rebuilt, 0))).toEqual([0, 0, 1.05]);
+        expect(xyz(tipOf(rebuilt, 1))).toEqual([-1.05, 0, 0]);
+    });
+
+    it('basis 脏数据（零向量 / 缺侧）整体回退默认轴向', () => {
+        const zero = setup({ basis: { north: [0, 0], east: [1, 0] } });
+        zero.compass.render(zero.camera, ORIGIN);
+        const zeroScene = zero.renderer.calls.find((call) => call[0] === 'render')[1];
+        expect(xyz(tipOf(zeroScene, 0))).toEqual([0, 0, -1.05]);
+
+        disposed.length = 0;
+        const partial = setup({ basis: { north: [1, 0] } });
+        partial.compass.render(partial.camera, ORIGIN);
+        const partialScene = partial.renderer.calls.find((call) => call[0] === 'render')[1];
+        expect(xyz(tipOf(partialScene, 0))).toEqual([0, 0, -1.05]);
+    });
 });
 
 describe('宿主接入守卫', () => {
@@ -350,25 +416,20 @@ describe('宿主接入守卫', () => {
         const animate = source.slice(source.indexOf('    _animate() {'), source.indexOf('    _disposeObject(obj) {'));
         expect(animate.indexOf('this.renderer.render(this.scene, this.camera)'))
             .toBeLessThan(animate.indexOf('this._renderCompass(target)'));
+        // 场景朝向元数据（GLB 墙名解析的北 / 东向量）经 basis / setBasis 进入共享模块
+        expect(source).toContain('basis: this._worldCompassBasis,');
+        expect(source).toContain('this._compass.setBasis(this._worldCompassBasis);');
     });
 
-    it('场景 3D 编辑器挂载罗盘：主场景画完后叠加，并用画布底色清屏', () => {
+    it('场景 3D 编辑器是 iframe 宿主（网页版编辑器自带方位指示器），页内不再挂罗盘', () => {
         const source = readSource('web/js/storyboard/location_world_editor.js');
-        expect(source).toContain('<div class="lwe-compass" id="lwe-compass" role="img"></div>');
-        expect(source).toContain("import('/js/storyboard/three_compass_overlay.js')");
-        expect(source).toMatch(
-            /renderer\.render\(SESSION\.scene, SESSION\.camera\);\s*(?:\/\/[^\n]*\n\s*)?if \(SESSION\.compass\) SESSION\.compass\.render\(SESSION\.camera, SESSION\.orbit\.target\);/,
-        );
-        expect(source).toContain('clearColor: 0x101826');
-        // 指针事件绑在画布容器上：罗盘盖在 canvas 上方，绑 canvas 会让它成为拖拽 / 滚轮死区
-        expect(source).toMatch(/const wrap = canvasWrap\(\);\s*if \(!wrap\) return;\s*wrap\.addEventListener\('pointerdown', onPointerDown\);/);
-        expect(source).not.toContain("canvas.addEventListener('pointerdown'");
-
-        const css = readSource('web/css/location_world_editor.css');
-        expect(css).toMatch(/\.lwe-compass\s*\{[^}]*right: 10px;[^}]*top: 10px;/);
-        for (const locale of ['zh-CN', 'en']) {
-            const dict = JSON.parse(readSource(`web/i18n/locales/${locale}/index.json`));
-            expect(dict.lwe_compass_title).toBeTruthy();
-        }
+        expect(source).not.toContain('three_compass_overlay.js');
+        expect(source).not.toContain('<div class="lwe-compass"');
+        expect(source).toContain("document.getElementById('lwe-frame')");
+        // 网页版编辑器自带方位指示器：+x 东 / -z 北，与共享模块默认轴向同口径
+        const editor = readSource('web/editor.html');
+        expect(editor).toContain('id="axisGizmo"');
+        expect(editor).toContain("{ v: new THREE.Vector3(1, 0, 0), c: '#d9534f', pos: '东', neg: '西' }");
+        expect(editor).toContain("{ v: new THREE.Vector3(0, 0, 1), c: '#4a7ab0', pos: '南', neg: '北' }");
     });
 });

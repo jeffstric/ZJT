@@ -1133,7 +1133,7 @@ function renderHeader() {
             <nav class="header-nav" aria-label="${i18nT('aria_creative_nav', '创作工坊导航')}">
                 <button class="header-nav-btn" data-route="script">${i18nT('btn_back_to_script', '剧本策划')}</button>
                 <button class="header-nav-btn" data-route="canvas">${i18nT('btn_canvas_mode', '画布')}</button>
-                <button class="header-nav-btn active" type="button">${i18nT('btn_editor_mode', '编辑器')}</button>
+                <button class="header-nav-btn active" type="button">${i18nT('btn_editor_mode', '故事板')}</button>
             </nav>
             <div class="header-right">
                 <span class="header-lang-slot" data-lang-switcher-slot></span>
@@ -2574,12 +2574,17 @@ function extractScriptDeclaredDurationSeconds(text) {
 const DIALOGUE_HEADER_KEYWORD_RE = /^(?:时间|地点|人物|场景|幕|场|章节|备注|BGM|音效)\s*[:：]/i;
 const DIALOGUE_QUOTED_RE = /[“"「『]([^”"」』]*)[”"」』]/g;
 const DIALOGUE_PAREN_WRAPPED_RE = /^[（(][\s\S]*[）)]$/;
+// 动作/舞台提示行首标记（△/▲/※/＊/*），与后端
+// ScriptDurationRateConstants.STAGE_DIRECTION_MARKERS 同源。
+const DIALOGUE_STAGE_DIRECTION_MARKERS = '△▲※＊*';
 
 /**
  * 启发式从剧本文本过滤台词/旁白：跳过空行、[ / 【 / # / 场景编号 开头行、
  * 整行括号包裹行、头部关键词+冒号元信息行；「角色：台词」行只取第一个冒号
  * 后的正文；无冒号非括号行只取成对引号（“”、"…"、「」、『』）内的文字，
- * 无引号则整行计入。整篇零匹配时返回空串（调用方回退整篇估算）。
+ * 无引号则整行计入。以动作标记（△/▲/※/＊/*）开头的行按画面描写处理：
+ * 行内引号台词与首个冒号后的正文照常计入，其余不计入（2026-12-19 故事板 178
+ * 预算虚高事故）。整篇零匹配时返回空串（调用方回退整篇估算）。
  */
 function extractScriptDialogueText(text) {
     const parts = [];
@@ -2589,6 +2594,7 @@ function extractScriptDialogueText(text) {
         if ('[【#'.includes(line[0]) || line.startsWith('场景编号')) continue;
         if (DIALOGUE_PAREN_WRAPPED_RE.test(line)) continue;
         if (DIALOGUE_HEADER_KEYWORD_RE.test(line)) continue;
+        const isStageDirection = DIALOGUE_STAGE_DIRECTION_MARKERS.includes(line[0]);
         const colonPositions = [line.indexOf(':'), line.indexOf('：')].filter(p => p >= 0);
         if (colonPositions.length) {
             const body = line.slice(Math.min(...colonPositions) + 1).trim();
@@ -2598,7 +2604,8 @@ function extractScriptDialogueText(text) {
         const quoted = (line.match(DIALOGUE_QUOTED_RE) || [])
             .map(item => item.slice(1, -1).trim())
             .filter(Boolean);
-        if (quoted.length) parts.push(...quoted); else parts.push(line);
+        if (quoted.length) parts.push(...quoted);
+        else if (!isStageDirection) parts.push(line);
     }
     return parts.join('\n');
 }
@@ -2782,7 +2789,7 @@ function renderGenerateFromScriptDialog() {
         const directorLocked = qualityLocked || !isSpatialGenerationAvailable();
         const directorHint = directorLocked
             ? i18nT('hint_director_stage_locked', '3D 空间为商业版功能，当前社区版/开源版不可用')
-            : i18nT('hint_director_stage', '为每镜生成 3D 空间，用于 3D 空间预览与工作流导演台');
+            : i18nT('hint_director_stage', '为每镜生成 3D 空间，用于 3D 空间预览与画布导演台');
         const directorCheck = isQuality ? `
             <label class="sequence-mode-director-check${directorLocked || busy ? ' is-disabled' : ''}"
                    title="${escapeHtmlAttr(directorHint)}">
@@ -3394,7 +3401,7 @@ function renderVideoModelConfig() {
             <input type="checkbox" data-action="toggle-clip-to-audio" ${clipChecked}>
             <span>${i18nT('label_clip_to_audio', '裁剪至配音时长')}</span>
         </label>
-        <div class="config-hint">${i18nT('hint_clip_to_audio', '开启后写入分镜配置，导出时将视频裁到与配音（分镜时长）一致；关闭则导出完整视频')}</div>
+        <div class="config-hint">${i18nT('hint_clip_to_audio', '开启后写入分镜配置；TTS 镜头按分镜时长裁剪，视频原声镜头始终完整保留以避免台词截断；关闭则所有视频完整保留')}</div>
     </div>`;
 
     return html;

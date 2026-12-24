@@ -69,12 +69,22 @@ class TestAsyncTaskConfigValues(unittest.TestCase):
         self.assertTrue(config.need_runninghub_slot)
         self.assertEqual(config.slot_task_type, 3)
 
+    def test_voxcpm_audio_config(self):
+        """自托管 VoxCPM2 不占 RunningHub 槽位、不进 key pool，轮询次数保持默认"""
+        config = get_async_task_config(AsyncTaskImplementationId.VOXCPM_AUDIO)
+
+        self.assertEqual(config.impl_id, AsyncTaskImplementationId.VOXCPM_AUDIO)
+        self.assertFalse(config.need_runninghub_slot)
+        self.assertEqual(config.slot_task_type, 0)
+        self.assertEqual(config.max_attempts, 60)
+
     def test_implementation_id_constants(self):
         """验证实现 ID 常量值"""
         self.assertEqual(AsyncTaskImplementationId.UNKNOWN, 0)
         self.assertEqual(AsyncTaskImplementationId.RUNNINGHUB_AUDIO, 1)
         self.assertEqual(AsyncTaskImplementationId.RUNNINGHUB_FACE_MASK, 2)
         self.assertEqual(AsyncTaskImplementationId.RUNNINGHUB_IMAGE_FACE_MASK, 3)
+        self.assertEqual(AsyncTaskImplementationId.VOXCPM_AUDIO, 4)
 
 
 class TestMediaConstants(unittest.TestCase):

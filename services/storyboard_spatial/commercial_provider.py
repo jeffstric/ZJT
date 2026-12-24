@@ -87,9 +87,12 @@ _COMMERCIAL_EXPORTS = {
     "THREE_SCENE_AXIS_REQUIREMENTS": ("split_prompts", "THREE_SCENE_AXIS_REQUIREMENTS"),
     "SPATIAL_PROMPT_REQUIREMENTS": ("split_prompts", "SPATIAL_PROMPT_REQUIREMENTS"),
     "build_location_worlds_prompt": ("split_prompts", "_build_location_worlds_prompt"),
+    "build_env_glb_prompt": ("split_prompts", "_build_env_glb_prompt"),
     "build_incremental_spatial_prompt": ("split_prompts", "_build_incremental_spatial_prompt"),
     "apply_spatial_prompt_example": ("split_prompts", "apply_spatial_prompt_example"),
     "apply_three_code_desc_style_example": ("split_prompts", "_apply_three_code_desc_style_example"),
+    "SPLIT_THREE_SCENE_CODE_REQUIREMENTS": ("split_prompts", "SPLIT_THREE_SCENE_CODE_REQUIREMENTS"),
+    "inject_three_code_example": ("split_prompts", "_inject_three_code_example"),
     # --- 空间生成链（location_world_generate / shot_three_scene_generate / photo_camera_solver） ---
     "generate_location_world": ("location_world_generate", "generate_location_world"),
     "persist_generated_world": ("location_world_generate", "persist_generated_world"),
@@ -120,6 +123,12 @@ _COMMERCIAL_EXPORTS = {
     "generate_photo_top_view_sync": ("scene_photo_topview_service", "generate_photo_top_view_sync"),
     "schedule_auto_generate_photo_top_view": ("scene_photo_topview_service", "schedule_auto_generate_photo_top_view"),
     "is_photo_topview_inflight": ("scene_photo_topview_service", "is_photo_topview_inflight"),
+    # --- 场景宽幅环境图（默认照片向左右扩写 21:9，非真 360°） ---
+    "scene_wide_state": ("scene_photo_wide_service", "scene_wide_state"),
+    "find_usable_scene_wide": ("scene_photo_wide_service", "find_usable_scene_wide"),
+    "generate_scene_wide_sync": ("scene_photo_wide_service", "generate_scene_wide_sync"),
+    "schedule_auto_generate_scene_wide": ("scene_photo_wide_service", "schedule_auto_generate_scene_wide"),
+    "is_scene_wide_inflight": ("scene_photo_wide_service", "is_scene_wide_inflight"),
     # --- 成图一致性审查（shot_conformity 包，跨包映射） ---
     "build_shot_conformity_router": ("shot_conformity.api", "build_shot_conformity_router"),
     "spawn_shot_conformity_review": ("shot_conformity.service", "spawn_shot_conformity_review"),

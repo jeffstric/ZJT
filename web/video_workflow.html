@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title data-i18n="page_title">视频工作流</title>
+  <title data-i18n="page_title">视频画布</title>
   <link rel="icon" href="__BRANDING_FAVICON_URL__" type="image/vnd.microsoft.icon"/>
   <!-- 主题防 FOUC：须在样式前同步应用，默认浅色 -->
   <script>
@@ -70,7 +70,7 @@
               <rect x="3" y="6" width="18" height="12" rx="2"/>
               <path d="M6 9H18M6 12H14M6 15H12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
             </svg>
-            视频工作流
+            视频画布
           </div>
         </a>
         <div class="world-selector">
@@ -117,7 +117,7 @@
           <span id="editionBadge" style="display: none; margin-left: 8px; padding: 2px 8px; background: #22c55e; color: white; border-radius: 4px; font-size: 12px; font-weight: 500;" data-i18n="public_space">公共空间</span>
         </div>
         <div style="display: flex; gap: 4px; align-items: center;">
-          <a href="https://bq3mlz1jiae.feishu.cn/wiki/LBw5w7zZaiuQhuk4sT7c42zcn0e" target="_blank" class="mini-btn secondary icon-only" style="text-decoration: none; display: inline-flex; align-items: center; justify-content: center;" data-i18n="workflow_tutorial:title" aria-label="工作流教程">
+          <a href="https://bq3mlz1jiae.feishu.cn/wiki/LBw5w7zZaiuQhuk4sT7c42zcn0e" target="_blank" class="mini-btn secondary icon-only" style="text-decoration: none; display: inline-flex; align-items: center; justify-content: center;" data-i18n="workflow_tutorial:title" aria-label="画布教程">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
               <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
@@ -546,7 +546,7 @@
       </div>
       <div class="modal-body">
         <div class="conflict-icon">⚠</div>
-        <p class="conflict-lead">该工作流已被其他会话（或浏览器标签页）修改并保存，你的本地修改与服务器上的最新版本冲突。</p>
+        <p class="conflict-lead">该画布已被其他会话（或浏览器标签页）修改并保存，你的本地修改与服务器上的最新版本冲突。</p>
         <p class="conflict-hint">数据只能二选一，请谨慎选择。</p>
       </div>
       <div class="modal-footer">
@@ -595,7 +595,7 @@
           <!-- 同步世界画风提示条 -->
           <div id="styleSyncBanner" style="display: none; padding: 10px 14px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; gap: 10px; align-items: center;">
             <div style="flex: 1; font-size: 13px; color: #1e40af;">
-              <span id="styleSyncBannerText" data-i18n="style_sync_banner">世界的画风与当前工作流不一致</span>
+              <span id="styleSyncBannerText" data-i18n="style_sync_banner">世界的画风与当前画布不一致</span>
             </div>
             <button type="button" id="styleSyncBtn" style="padding: 6px 14px; background: #3b82f6; color: #ffffff; border: none; border-radius: 6px; font-size: 12px; cursor: pointer; white-space: nowrap; font-weight: 500;" data-i18n="sync_world_style">同步世界画风</button>
           </div>
@@ -1039,8 +1039,8 @@
         <div style="display: flex; flex-direction: column; gap: 16px;">
           <!-- 名称 -->
           <div class="field">
-            <label class="label" style="color: #0f172a;" data-i18n="workflow_name_label">工作流名称 <span style="color: #ef4444;">*</span></label>
-            <input type="text" id="createWorkflowNameInput" placeholder="请输入工作流名称..." style="width: 100%; background: #ffffff; color: #0f172a; border: 1px solid #d1d5db; border-radius: 8px; padding: 10px; outline: none; font-size: 14px;" data-i18n="workflow_name_placeholder:placeholder" />
+            <label class="label" style="color: #0f172a;" data-i18n="workflow_name_label">画布名称 <span style="color: #ef4444;">*</span></label>
+            <input type="text" id="createWorkflowNameInput" placeholder="请输入画布名称..." style="width: 100%; background: #ffffff; color: #0f172a; border: 1px solid #d1d5db; border-radius: 8px; padding: 10px; outline: none; font-size: 14px;" data-i18n="workflow_name_placeholder:placeholder" />
           </div>
           <!-- 世界 -->
           <div class="field">
@@ -1355,7 +1355,7 @@
   <script src="/js/create_workflow_modal.js"></script>
   <script src="/js/workflow_storyboard_switch.js?v=__VERSION__"></script>
   <script src="/js/storyboard_asset_sync.js?v=__VERSION__"></script>
-  <script src="/js/timeline.js"></script>
+  <script src="/js/timeline.js?v=__VERSION__"></script>
   <script src="/js/timeline_tracks.js?v=__VERSION__"></script>
   <script src="/js/timeline_trash.js?v=__VERSION__"></script>
   <script src="/js/workflow.js?v=__VERSION__"></script>
@@ -1428,12 +1428,12 @@
       const worldSelect = document.getElementById('defaultWorldSelect');
       const worldId = worldSelect ? worldSelect.value : '';
       
-      // 先保存当前工作流
+      // 先保存当前画布
       if (typeof saveWorkflow === 'function') {
         try {
           await saveWorkflow();
         } catch (e) {
-          console.error('保存工作流失败:', e);
+          console.error('保存画布失败:', e);
         }
       }
       

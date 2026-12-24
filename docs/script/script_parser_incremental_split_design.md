@@ -105,6 +105,8 @@
 
 **非正文 block 排除（2026-09-04 起）**：剧本头部的剧名/集标题、爽点/概要/风格/基调等元信息说明、`---` 分隔线、创作备注不构成剧情，由规划模型在分段的同时输出顶层 `excluded_block_ids` 一并排除——这些 block 不进入任何 segment、不生成分镜。判定指引由 `llm/script_segment_planner.py:build_exclusion_instruction` 统一维护：speed 模式内嵌于默认提示词；quality 等策略自定义提示词（`prompt_override`）在 `plan_segments` 必经点统一追加注入（enterprise 代码不进 git，无法也无需单独修改）。对白、旁白、括号动作描述、`[场景 …]` 声明行、`场景编号：` 行属于正文，提示词明确禁止排除。背景：此类“纯标题段”曾导致阶段二拆分模型为无剧情段落凭空编造分镜、与后续段落内容重复（线上事故，工作流 1646 / 任务 656）。被排除 block 中首个 `#{1,3}` 标题行由 `extract_script_title_from_excluded` 提取，持久化于 `plan.metadata.script_title`，合并阶段 `_merge_segments` 未取到剧名时回填。`plan.metadata` 非 dict（模型输出 `null`/`[]` 等）时按缺省重置为 `{}`（`_ensure_metadata_dict` 兜底，规划/合并/发布阶段统一走该函数），不会把已成功的规划拖成 failed——`setdefault` 不会覆盖已存在的非 dict 值，直接对 `null` 赋键会 TypeError。
 
+**分段内容下限（2026-12-19 起）**：与上面的排除指引互补——排除指引管「哪些 block 不进任何 segment」，本指引管「哪些 block 不得单独成段」。`anchorize_script` 按空行切自然段，剧本的场景头（`[场景 …]` + `场景编号：2-2`）恰好独立成一个 block；这类元信息 block 属于正文（排除指引明确禁止排除），但**单独成段**会让阶段二因没有可拍的剧情内容而凭空编造分镜。判定指引由 `llm/script_segment_planner.py:build_segment_content_instruction` 统一维护，注入方式与排除指引一致（speed 内嵌、`prompt_override` 必经点追加），排在全部共享指引最后以获得最高权重。背景：2026-12-19 故事板 180 事故——quality 规划把 23 字符的场景头单独切成 seg_0001（标题「焦黑库房现场开场」），阶段二凭空编造 4 个镜头 31 秒；与 2026-09「纯标题段」事故（工作流 1646 / 任务 656）同型，那次同样用纯提示词修好。本指引**不设代码门禁**：`validate_segment_plan` 仍只做结构校验，模型违反时不会被拦截——先上线观察，复现再补门禁（`segment_without_narrative` 错误码 + 规划重试）。
+
 ### 6.3 分段计划协议
 
 ```json
@@ -141,7 +143,7 @@
 
 **空计划错误码区分（2026-10-15 起）**：`segments` 缺失/为空时，若全部锚点都被 `excluded_block_ids` 排除，说明模型认为剧本没有任何正文（全部是标题/概要/占位文本），重试不会改变结论——报专门错误码 `plan_all_blocks_excluded`（消息提示"请检查剧本内容是否完整"），替代含糊的 `plan_no_segments`。内容信息不足的主拦截点在任务创建前：正文（strip 后）低于 `ScriptSplitConstants.MIN_SCRIPT_SPLIT_CHARS`（20 字）直接 4xx `script_content_insufficient`，不创建任务（见 `docs/script/script_split_precondition_and_time_suffix.md`）。
 
-**规划重试跨 tick 检查点（2026-09-04 起）**：阶段一规划同样严格遵守"一次 scheduler tick 最多一次 LLM 调用"。效果模式（v3 空间连续性规划）+ thinking 模型单次规划调用可达数分钟，若在同一个 `step_plan()` 内循环重试，多轮调用会共享 `WORKER_STEP_TIMEOUT_SECONDS`（540s）看门狗预算：第 1 次尝试校验失败后，第 2 次尝试会在看门狗到点时被整体取消，任务被误标为 `step_watchdog_timeout` 暂停且丢失全部规划进度（历史事故：2800 字剧本 + 效果模式 + 深度思考反复命中该误杀）。现在每次校验失败后将 `{"attempt": N, "last_errors": [...]}` 检查点持久化到 `request_config[_plan_checkpoint]`（常量 `PLAN_CHECKPOINT_CONFIG_KEY`）并正常结束当前 tick、释放租约；下一 tick 携带 feedback 定向重试。达到 `PLAN_MAX_RETRIES` 上限后以最后一轮首个错误进入 `paused(plan_failed 或具体校验码)`。用户显式 resume（恢复目标为 `queued`，即无已持久化计划）时清除该检查点给满重试预算，与段级 `reset_retry_budget` 语义一致；`step_plan` 的 L0 复检清空旧计划重规划时同样重置检查点。
+**规划重试跨 tick 检查点（2026-09-04 起）**：阶段一规划同样严格遵守"一次 scheduler tick 最多一次 LLM 调用"。效果模式（v3 空间连续性规划）+ thinking 模型单次规划调用可达数分钟，若在同一个 `step_plan()` 内循环重试，多轮调用会共享 `WORKER_STEP_TIMEOUT_SECONDS`（2026-12-20 起为 1080s）看门狗预算：第 1 次尝试校验失败后，第 2 次尝试会在看门狗到点时被整体取消，任务被误标为 `step_watchdog_timeout` 暂停且丢失全部规划进度（历史事故：2800 字剧本 + 效果模式 + 深度思考反复命中该误杀）。现在每次校验失败后将 `{"attempt": N, "last_errors": [...]}` 检查点持久化到 `request_config[_plan_checkpoint]`（常量 `PLAN_CHECKPOINT_CONFIG_KEY`）并正常结束当前 tick、释放租约；下一 tick 携带 feedback 定向重试。达到 `PLAN_MAX_RETRIES` 上限后以最后一轮首个错误进入 `paused(plan_failed 或具体校验码)`。用户显式 resume（恢复目标为 `queued`，即无已持久化计划）时清除该检查点给满重试预算，与段级 `reset_retry_budget` 语义一致；`step_plan` 的 L0 复检清空旧计划重规划时同样重置检查点。
 
 阶段二发生 `MAX_TOKENS`、重复截断或调用失败时，只在当前分段的有限重试范围内处理。调用重试达到上限时，如果检查点中已经存在最近一次成功解析的完整 `parsed_result_json`，则强制保存该候选为 `completed`，并在最后一次错误上保留 `_forced_accept=true` 后继续合并发布；只有从未得到任何可解析候选时，当前段才保留为 `failed`、根任务进入 `paused`。质检失败采用相同的可用候选优先原则：拆分与质检最多循环 `qc_max_rounds` 次，仍不通过时采用最后一轮完整 JSON。该线性失败路径避免 `planning/replan → generating → planning` 循环和检查点重建复杂度，同时不会让非致命质检问题或后续修正调用异常永久阻塞拆分。
 
@@ -155,7 +157,7 @@
 
 **生成进度展示（2026-07-17 起）**：`progress` 在 `segment_generation` 阶段按段表实时 `count(completed)/total` 计算（`10 + 75 * completed/total`，上限 84），并对历史 progress **只增不减**，避免硬门禁重开段后 UI 从 80%+ 掉回 40%。轮询 `to_public_status` 同步用段表推导 `completed_segments` 与当前未完成段序号（`get_first_uncompleted`），避免出现「第 6/6 段但仅完成一半」的错位文案。
 
-**同一物理场景不因时间复制（2026-07-17 起）**：段生成与效果模式规划提示均要求：剧本中同一地点在不同时段（如「前台-深夜十二点」）必须复用同一 location / location_db_id；禁止新建「前台（深夜版）」等时间变体场景；时间只写在分镜 `time_of_day` 与画面/氛围描述中。
+**同一物理场景不因时间复制（2026-07-17 起）**：段生成与效果模式规划提示均要求：剧本中同一地点在不同时段（如「前台-深夜十二点」）必须复用同一 location / location_db_id；禁止新建「前台（深夜版）」等时间变体场景；时间只写在分镜的画面与氛围描述中（2026-12-22 起 `time_of_day` 已从拆分提示词退役，见 §30）。
 
 **全局 ID 临时键（2026-07-17 起）**：段生成提示要求——已有实体复用 registry 中的 `char_/loc_/prop_`；**新建实体使用本段唯一临时 id**（`loc_tmp_xxx` / `prop_tmp_xxx` / `char_tmp_xxx`），不要自行从 001 重开或占用已用号段。引擎在校验前调用 `rewrite_segment_entity_ids`：按 **name / \*_db_id** 匹配 registry 强制复用；未命中则按预留游标发号，并改写段内全部精确 id 引用，从而消化 `*_id_should_reuse` 与 `*_id_not_reserved` 类常见模型错误。
 
@@ -292,7 +294,7 @@ strict_json: bool = False
 
 规则质检中的角色首帧检查以 `characters_present` 的全局 ID 为输入，但不直接在描述文本中搜索 `char_NNN`。执行时先合并任务级 `accepted_registry.characters` 与当前候选段的 `characters`，建立 ID 到角色名称的映射，再严格检查 `opening_frame_description` 是否包含 `【【角色名】】`。这样既保持镜头引用使用稳定 ID，也支持后续分段引用此前已经接受、当前段不再重复声明的角色。
 
-拆分不再自动产出对口型（develop_f1212 起）：提示词要求 `presentation` 固定为 `video`，规则 QC 对任何 `presentation=digital_human` 输出直接报 `DH_AUTO_SPLIT_DISABLED` 打回；发布场景时 `services/storyboard_scene_type.py` 一律推断为 `video`（单人画内对白近景也不再启发式归为对口型）。保留两条边界：硬规则（多说话人/无人出镜/说话者不在画内/强动作）仍强制 `video`；显式存储的 `video_type`（用户在分镜详情手动切换后经反向转换往返携带）经 `_explicit_video_type` 优先采信，手动选择在往返中保真。对口型分镜的唯一入口是用户手动切换（`services/storyboard_video_type_service.py`）。
+拆分不再自动产出对口型（develop_f1212 起）：发布场景时 `services/storyboard_scene_type.py` 一律推断为 `video`（单人画内对白近景也不再启发式归为对口型）。develop_f1396c 起提示词与 JSON 示例**不再要求模型输出 `presentation` / `presentation_reason`**——这两个字段落库值一直由 `resolve_scene_video_type` 规则重算（模型输出从未被读取），规则 QC 仅在模型仍输出 `presentation=digital_human` 时报 `DH_AUTO_SPLIT_DISABLED` 打回（自定义旧技能可能残留该字段），不输出则静默通过。同一批退役的零消费字段见 `docs/storyboard/spatial_3d_preview_design.md` §22.4。保留两条边界：硬规则（多说话人/无人出镜/说话者不在画内/强动作）仍强制 `video`；显式存储的 `video_type`（用户在分镜详情手动切换后经反向转换往返携带）经 `_explicit_video_type` 优先采信，手动选择在往返中保真。对口型分镜的唯一入口是用户手动切换（`services/storyboard_video_type_service.py`）。
 
 无对白镜头占比只保留为 QC 诊断统计，不作为质检失败条件，也不再推断原剧本是否含对白。这样不会误伤压抑氛围、默剧或纯视觉叙事。质检问题进入重拆提示时必须保留原始 `severity`、`shot_ref` 和 `field`，便于模型只修复准确镜头与字段。
 
@@ -318,7 +320,7 @@ strict_json: bool = False
 
 单次段级 LLM coroutine 使用 `LLM_CALL_TIMEOUT_SECONDS`，底层 HTTP 使用 `LLM_HTTP_TIMEOUT_SECONDS`，整个调度步骤使用更大的 `WORKER_STEP_TIMEOUT_SECONDS`。三者满足 `HTTP < LLM call < worker step`，为异常转换、检查点写入和租约释放保留余量。worker watchdog 触发时根任务进入可恢复的 `paused` 并保留 `active_key` 和 segment 检查点，不再进入终态 `failed`。
 
-**单步统一预算与 3D 回看 post-processing 检查点（2026-12-04 起）**：worker 单步开始即建立 `loop.time() + WORKER_STEP_TIMEOUT_SECONDS` 的绝对 deadline（`task/script_split_task.py:_advance_claimed_step`），串行与 quality 并行子任务共享同一值；540s 看门狗本身不再调大。
+**单步统一预算与 3D 回看 post-processing 检查点（2026-12-04 起）**：worker 单步开始即建立 `loop.time() + WORKER_STEP_TIMEOUT_SECONDS` 的绝对 deadline（`task/script_split_task.py:_advance_claimed_step`），串行与 quality 并行子任务共享同一值；看门狗 2026-12-20 随段级输出额度提升到 128K token（`SEGMENT_MAX_OUTPUT_TOKENS=131072`，见 §超时常量）由 540s 整链翻倍到 1080s（单段生成墙钟需求约 7~8 分钟），层级数值见 §17。
 
 **角色定向补写 post-processing 检查点（2026-12-10 起）**：效果模式且开启 3D 导演台时，段生成落回看 pending 检查点后，下一 tick 先做一次**角色定向补写**——确定性检测「提示词提到但本场景段 3D 链上没有」的角色（`services/storyboard_spatial/three_actor_presence.detect_missing_actors`），有候选才调用一次模型逐角色判定是否物理在场（**提到 ≠ 在场**，不在场只留诊断），在场才按确定性验收插入 `makeActor`。补写后重跑守卫链，用 `save_post_processing_checkpoint` 落 `space_actor_fill_done` 标记后 return，回看推到再下一 tick（回看摘要因此能看到补进去的人偶）。失败/超时/解析失败一律 fail-open 保留第一稿并落 done，不重试、不重复付费；老商业包缺入口时整段跳过。设计口径见 `docs/storyboard/location_3d_space_design.md` §2.3 / §12.12。
 
@@ -554,6 +556,34 @@ POST /api/parse-script
 
 HTTP 状态码为 `202 Accepted`。
 
+`enable_director_stage`（请求体，缺省 false）与 `workflow_ratio`：画布直连拆分同样把
+「生成 3D 导演台」开关透传进 `request_config`（语义同下节故事板提交）。**2026-12-19
+修复**：本接口在 `server.py` 里的 `request_config` 是手写字段清单，此前漏了
+`enable_director_stage`——前端勾选后被静默丢弃、按默认关闭处理，画布拆分从不产出
+`three_scene_code`（分镜帧既没有「创建导演台」按钮，也不会自动跟随创建）。画幅
+`workflow_ratio` 由前端在开启 3D 导演台时携带（3D 空间代码的景别取景守卫与竖屏同框
+提示按它换算，故事板链路同样注入）；缺省不写该键，未开 3D 的请求幂等键保持不变，
+引擎按竖屏保守口径。回归用例 `tests/api/test_parse_script_director_stage.py`。
+
+**发布终检（2026-12-20）**：画布直拆不物化分镜（节点由前端自行生成），但任务标记
+completed 之前同样过一遍发布终检——越界钳制（角色/道具站位移入场景房间包围盒，GLB
+场景取 `spatial_json.room`）、整链取景复检、越轴守卫、道具定义回收与终检后诊断，有改动
+才写回 `final_result_json`；故事板专用的世界分解与资产化不在其列，终检异常放行。此前
+非故事板来源直接标记完成、守卫从不执行（画布工作流 14：GLB 房间外的角色进了导演台）。
+回归用例 `tests/services/test_script_split_publish_final_check.py`，机制见
+`docs/storyboard/scene_3d_world_binding.md` §2.3。
+
+**参照物锚定（2026-12-20）**：越界钳制修不了「点名了参照物却站反」（同一事故：卷帘门在
+z=-2.17，模型把角色摆到 z=2.6，钳到 z=1.95 后仍在房间另一头、朝向也反）。GLB 场景带空间
+元数据时，拆分主调用与单镜补建共用的 3D 条款在「世界坐标空间元数据」小节之后追加
+「场景参照物锚定」条款：角色站位以清单里某件物体为依据时，在该角色 `makeActor/moveActor`
+的 options 里写 `near: '<物体名>'`。发布终检最前面按声明校验站位，离所点名的物体占地超过
+2.5 米即吸附到物体旁（房间摆反时朝向镜像），之后才轮到取景复检与越界钳制；点名的物体
+不在清单里只出告警。存量代码没有 `near`，不回溯，
+要重新拆分才生效；模型是否照约定写 `near` 须经真实拆分验证，看发布日志
+`参照物锚定：GLB 场景镜 N、角色调用 N、点名 near N`。机制与阈值取舍见
+`docs/storyboard/scene_3d_world_binding.md` §2.3。
+
 ### 13.2 故事板提交
 
 保留：
@@ -778,7 +808,7 @@ SCRIPT_SPLIT_DEFAULT_POLL_MS
 SCRIPT_SPLIT_HISTORY_TAIL_SHOTS
 ```
 
-单步统一预算的层级约束（2026-12-04，测试保证）：`DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS`（描述校对两次尝试共享的总预算）与 `SPACE_REVIEW_TIMEOUT_SECONDS`（3D 回看上限）各自加上 `SEGMENT_STORE_QC_RESERVE_SECONDS`（落库/QC 预留）与 `WORKER_STEP_BUDGET_MARGIN_SECONDS`（安全余量）都必须小于 `WORKER_STEP_TIMEOUT_SECONDS`，确保「回看补丁落库 → 描述校对 → 校验/QC → 写检查点」在 540s 看门狗到点前完成。`ACTOR_FILL_TIMEOUT_SECONDS`（角色定向补写上限，2026-12-10）与 `ACTOR_FILL_MAX_OUTPUT_TOKENS` 遵循同一层级约束，helper `_actor_fill_timeout_seconds` 与回看同款收口（剩余预算不足时跳过付费补写，fail-open 保留第一稿并落 done）。
+单步统一预算的层级约束（2026-12-04，测试保证）：`DESC_RECONCILE_TOTAL_TIMEOUT_SECONDS`（描述校对两次尝试共享的总预算）与 `SPACE_REVIEW_TIMEOUT_SECONDS`（3D 回看上限）各自加上 `SEGMENT_STORE_QC_RESERVE_SECONDS`（落库/QC 预留）与 `WORKER_STEP_BUDGET_MARGIN_SECONDS`（安全余量）都必须小于 `WORKER_STEP_TIMEOUT_SECONDS`，确保「回看补丁落库 → 描述校对 → 校验/QC → 写检查点」在 1080s 看门狗（2026-12-20 由 540s 翻倍）到点前完成。`ACTOR_FILL_TIMEOUT_SECONDS`（角色定向补写上限，2026-12-10）与 `ACTOR_FILL_MAX_OUTPUT_TOKENS` 遵循同一层级约束，helper `_actor_fill_timeout_seconds` 与回看同款收口（剩余预算不足时跳过付费补写，fail-open 保留第一稿并落 done）。
 
 回看 done 检查点的跨失败存活（2026-12-09 修复）：`ScriptSplitSegmentModel.save_failure` 的 `validation_errors` 是整体替换写入，但会合并保留旧行里的 `space_review_done` 阶段标记——回看完成后若角色硬校验/场景结构/QC 失败走 save_failure，标记不再被新错误列表冲掉，恢复时凭它跳过回看直接续跑，不二次付费（`pending` 标记不保留，由 `should_schedule_space_review` 重新判定）。2026-12-10 起同一机制扩展到 `space_actor_fill_done`（方法更名为 `_preserve_stage_done_markers`）。同批配套：`llm/openai_base_client.py` 代理直连重试重建 client 后重新应用 `request_max_retries`（此前 SDK 默认 2 次隐式重试静默恢复，回看单步预算被击穿为 3×timeout）。
 
@@ -1163,3 +1193,26 @@ worker 进程与以下系统解耦，多开不会冲突：
 ### 工作流剧本拆分的模型计费
 
 `POST /api/parse-script` 从登录凭据确定任务属主。模型名称、模型 ID 与供应商 ID 在任务创建前按已启用的模型及计费配置解析，显式组合不匹配或缺少计费配置时返回 HTTP 400。未指定模型时，服务端解析默认模型对应的注册记录。持久化任务使用解析出的模型名称和计费 ID，历史复合模型 ID 仍可解析为注册记录。
+
+## 30. 拆分提示词侧第二批字段退役（2026-12-22，develop_f1396c）
+
+第一批（`presentation` / `presentation_reason` / `focus_character_ids` / 环位四字段 / `schema_version` / `view_direction`）见 `docs/storyboard/spatial_3d_preview_design.md` §22.4。本批按同一判据（生产代码是否真读）退役**中低风险**字段，只改提示词侧（SKILL 正文 + 用户提示词模板 + JSON 示例 + 商业精简示例），**读侧代码全部保留**以兼容历史数据。
+
+| 字段 | 退役依据 |
+|---|---|
+| `metadata` 的 7 个子字段（`created_at`/`default_shot_duration`/`total_shots`/`total_characters`/`total_locations`/`genre`/`style`） | 零读取；计数由 `script_split_registry.renumber_global` 与 `script_parser` 重算或自建。**`metadata` 容器必须保留**（服务端往里写 `total_duration_control`、变体计划、`total_shots`） |
+| `script_title` / `total_duration` | 发布侧无消费；分段路径由规划阶段剧名回填、按 shots 求和 |
+| `locations[].background_music` / `level` | 零读取（`level` 只被重置为 0） |
+| `props[].description` / `category` | 无道具落库服务，零读取 |
+| `spatial_world.space_units[].owner_type` | 零读取（guard 只用 `owner_id`） |
+| shot 级 `time_of_day` / `weather` | 拆分发布路径不写 `prompt_json`（只有智能插入写，且不共用本示例） |
+| shot 级 `environment_sound` / `background_music` | 无下游拼接（下游只用 `locations[]` 级）；QC 语言校验对空值跳过 |
+| `dialogue[].character_name` | `api/storyboard.py` 有 `character_id`→`name_map` 兜底，再兜底「旁白」 |
+| `spatial_layout.location_path`（整块） | 仅 registry 引用校验，字段缺失即跳过（fail-open） |
+| `containers[].props_db_id` / `position_in_location` | 零读取 |
+| `continuity.unchanged_slots` / `notes` | 服务端自写、只写不读 / 仅透传 |
+| `changed_positions[].from_slot` / `to_slot` / `change_type` / `reason` | 零读取；**必须保留 `character_id` 与 `from_container_id`/`to_container_id`**，否则 `storyboard_spatial/continuity.py` 会把所有角色判为「未变化」，真实换座被静默抹平 |
+
+**本批暂缓**（高风险，需先处理）：shot 级 `audio_notes`（商业示例注入锚点，删字段会使 `spatial_prompt` / `three_scene_code` 示例注入失配，触发 QC `EMPTY_SPATIAL_PROMPT`）、`slots[].physical_position` / `position_basis`（企业包效果模式 v3 的规划提示、handoff、物化器与规范空间状态在用）。
+
+条款同步：`no_bg_music` 由「background_music 置空」改为「不在任何字段生成背景音乐/配乐内容」；时间相关条款去掉 `time_of_day`（时间只写画面与氛围描述）；九列分镜表映射与输出语言清单去掉已退役的声音字段；`changed_positions` 条款只保留角色与容器 id。回归用例：`tests/llm/test_script_parser_spatial_layout_prompt.py::test_script_parser_prompt_drops_retired_low_risk_fields`。

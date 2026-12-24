@@ -59,10 +59,11 @@ class _Request:
         return self._body
 
 
-def _row(*, user_id=1, code=None):
+def _row(*, user_id=1, code=None, glb_url=None):
     return SimpleNamespace(id=10, user_id=user_id, world_id=3, name="保安更衣室",
                            reference_image="/upload/location/pic/995.png",
-                           reference_yaw=None, three_scene_code=code)
+                           reference_yaw=None, three_scene_code=code,
+                           glb_url=glb_url)
 
 
 def _call(monkeypatch, *, row, body=None, auth="Bearer raw-token", user_id=1, generated=None, persist=True):
@@ -185,6 +186,20 @@ def test_manual_generate_conflicts_with_auto_inflight(monkeypatch):
     response, gen_calls, persist_calls = _call(monkeypatch, row=_row())
     assert response.status_code == 409
     assert json.loads(response.body)["error_code"] == "world_generating"
+    assert gen_calls == [] and persist_calls == []
+
+
+def test_glb_bound_scene_rejected_409(monkeypatch):
+    """GLB 唯一权威（§30）：绑定 GLB 环境的场景拒绝体块世界生成，
+    即使显式 overwrite=true 也不放行（先删 3D 空间解绑后才可生成）。"""
+    monkeypatch.setattr(server, "get_default_llm_model", lambda uid, wid: None)
+    monkeypatch.setattr(server, "build_model_hint", lambda body, default: None)
+    row = _row(glb_url="/assets/scenes/hall.glb")
+    response, gen_calls, persist_calls = _call(monkeypatch, row=row, body={"overwrite": True})
+    assert response.status_code == 409
+    body = json.loads(response.body)
+    assert body["error_code"] == "env_glb_bound"
+    assert "网页版编辑器" in body["message"]
     assert gen_calls == [] and persist_calls == []
 
 
