@@ -22,6 +22,7 @@ import tempfile
 import hashlib
 import re
 import socket
+import ssl
 import ipaddress
 from datetime import datetime
 from pathlib import Path
@@ -133,6 +134,7 @@ from config.constant import (
     WORKFLOW_DIRECT_UPLOAD_CONFIRM_TIMEOUT,
     WORKFLOW_DIRECT_DOWNLOAD_HTTP_TIMEOUT,
     QINIU_DIRECT_UPLOAD_TOKEN_EXPIRES,
+    WechatOpenidRelayConstants,
 )
 from api.auth_identity import normalize_authorization_token, resolve_authorization_user_id
 from perseids_server.utils.auth_identity import (
@@ -7028,35 +7030,145 @@ class WechatPayRequest(BaseModel):
 async def get_wechat_openid(code: str):
     """
     通过微信授权code获取用户openid
-    
+
+    可选经由固定出口 IP 的中转节点（squid 正向代理，仅放行
+    CONNECT api.weixin.qq.com:443）发起请求，以满足公众号「API IP 白名单」要求。
+    开关 pay.wxpay.openid_relay.enabled 关闭或未配置时，行为与改动前完全一致
+    （直连、超时 30s、不传 proxy）。运维手册见 docs/backend/wechat_openid_relay.md。
+
     Args:
         code: 微信授权返回的code
-    
+
     Returns:
         包含openid的响应
     """
+    relay_enabled = False
+    fallback_direct = False
+    served_via_relay = False
     try:
         # 从动态配置读取微信配置
         app_id = get_dynamic_config_value("pay", "wxpay", "appId", default="")
         app_secret = get_dynamic_config_value("pay", "wxpay", "appSecret", default="")
-        
+
         if not app_id or not app_secret:
-            raise HTTPException(status_code=500, detail="微信配置不完整")
-        
+            raise HTTPException(
+                status_code=WechatOpenidRelayConstants.HTTP_CONFIG_INCOMPLETE,
+                detail=WechatOpenidRelayConstants.MSG_CONFIG_INCOMPLETE,
+            )
+
+        # —— 中转开关：关闭/未配置 = 完全走现有直连路径（零行为变化）——
+        relay_enabled = WechatOpenidRelayConstants.parse_bool(
+            get_dynamic_config_value(
+                "pay", "wxpay", "openid_relay",
+                WechatOpenidRelayConstants.KEY_ENABLED,
+                default=WechatOpenidRelayConstants.ENABLED_DEFAULT,
+            ),
+            default=WechatOpenidRelayConstants.ENABLED_DEFAULT,
+        )
+        served_via_relay = relay_enabled
+
+        # 直连超时固定 30s（与改动前一致）；仅中转开启时才读 timeout_seconds
+        client_kwargs = {"timeout": WechatOpenidRelayConstants.DIRECT_TIMEOUT_SECONDS}
+        if relay_enabled:
+            proxy_url = str(get_dynamic_config_value(
+                "pay", "wxpay", "openid_relay",
+                WechatOpenidRelayConstants.KEY_PROXY_URL,
+                default=WechatOpenidRelayConstants.PROXY_URL_DEFAULT,
+            ) or "").strip()
+            if not proxy_url:
+                # 显式开启但配置不完整：拒绝服务，绝不静默直连
+                logger.error("openid 中转已开启但 proxy_url 未配置：拒绝服务（不静默直连）")
+                raise HTTPException(
+                    status_code=WechatOpenidRelayConstants.HTTP_RELAY_NOT_CONFIGURED,
+                    detail=WechatOpenidRelayConstants.MSG_RELAY_NOT_CONFIGURED,
+                )
+
+            ca_bundle = str(get_dynamic_config_value(
+                "pay", "wxpay", "openid_relay",
+                WechatOpenidRelayConstants.KEY_CA_BUNDLE,
+                default=WechatOpenidRelayConstants.CA_BUNDLE_DEFAULT,
+            ) or "").strip()
+            fallback_direct = WechatOpenidRelayConstants.parse_bool(
+                get_dynamic_config_value(
+                    "pay", "wxpay", "openid_relay",
+                    WechatOpenidRelayConstants.KEY_FALLBACK_DIRECT,
+                    default=WechatOpenidRelayConstants.FALLBACK_DIRECT_DEFAULT,
+                ),
+                default=WechatOpenidRelayConstants.FALLBACK_DIRECT_DEFAULT,
+            )
+            try:
+                relay_timeout = float(get_dynamic_config_value(
+                    "pay", "wxpay", "openid_relay",
+                    WechatOpenidRelayConstants.KEY_TIMEOUT_SECONDS,
+                    default=WechatOpenidRelayConstants.TIMEOUT_SECONDS_DEFAULT,
+                ))
+            except (TypeError, ValueError):
+                relay_timeout = float(WechatOpenidRelayConstants.TIMEOUT_SECONDS_DEFAULT)
+            if relay_timeout <= 0:
+                relay_timeout = float(WechatOpenidRelayConstants.TIMEOUT_SECONDS_DEFAULT)
+            client_kwargs["timeout"] = relay_timeout
+
+            if proxy_url.startswith(WechatOpenidRelayConstants.HTTPS_PROXY_SCHEME):
+                # ssl_context 只用于校验中转自签证书；隧道内主站↔微信的 TLS 仍由
+                # httpx 默认 verify=True 端到端校验（绝不可设 verify=False）
+                ssl_context = ssl.create_default_context(cafile=ca_bundle or None)
+                client_kwargs["proxy"] = httpx.Proxy(proxy_url, ssl_context=ssl_context)
+            else:
+                client_kwargs["proxy"] = proxy_url
+
         # 调用微信接口获取openid (使用异步 httpx)
-        url = "https://api.weixin.qq.com/sns/oauth2/access_token"
+        url = WechatOpenidRelayConstants.WECHAT_OPENID_URL
         params = {
             "appid": app_id,
             "secret": app_secret,
             "code": code,
-            "grant_type": "authorization_code"
+            "grant_type": WechatOpenidRelayConstants.GRANT_TYPE
         }
-        
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get(url, params=params)
-            result = response.json()
-        
+
+        async def _request_openid(request_kwargs):
+            """发起一次 openid 换取请求，返回 (response, result)；不缓存 client（支持热切换）。"""
+            async with httpx.AsyncClient(**request_kwargs) as client:
+                response = await client.get(url, params=params)
+                return response, response.json()
+
+        started_at = time.monotonic()
+        relay_failure = None  # 中转层失败原因；None 表示请求已抵达微信
+        try:
+            response, result = await _request_openid(client_kwargs)
+            if relay_enabled and response.status_code != 200:
+                # 代理层拦截（如 squid 407 认证失败），微信接口并未被调用
+                relay_failure = f"HTTP {response.status_code}"
+        except (httpx.TransportError, httpx.InvalidURL) as exc:
+            if not relay_enabled:
+                raise  # 直连路径：保持改动前的 500 行为
+            relay_failure = type(exc).__name__
+        except ValueError as exc:
+            if not relay_enabled:
+                raise  # 直连路径：保持改动前的 500 行为
+            relay_failure = f"响应非 JSON（{type(exc).__name__}）"
+
+        if relay_failure is not None:
+            logger.error(
+                f"openid 中转节点不可用（{relay_failure}，耗时 "
+                f"{time.monotonic() - started_at:.2f}s）"
+            )
+            if not fallback_direct:
+                # 默认不回落：中转故障与「IP 不在白名单」必须可区分
+                raise HTTPException(
+                    status_code=WechatOpenidRelayConstants.HTTP_RELAY_UNAVAILABLE,
+                    detail=WechatOpenidRelayConstants.MSG_RELAY_UNAVAILABLE,
+                )
+            logger.warning("openid 中转失败且 fallback_direct=true：回落直连重试一次")
+            served_via_relay = False
+            response, result = await _request_openid(
+                {"timeout": WechatOpenidRelayConstants.DIRECT_TIMEOUT_SECONDS}
+            )
+
         if "openid" in result:
+            logger.info(
+                f"openid 换取成功（relay={served_via_relay}，耗时 "
+                f"{time.monotonic() - started_at:.2f}s）"
+            )
             return JSONResponse({
                 "success": True,
                 "openid": result["openid"],
@@ -7065,12 +7177,20 @@ async def get_wechat_openid(code: str):
             })
         else:
             error_msg = result.get("errmsg", "获取openid失败")
-            logger.error(f"Failed to get openid: {result}")
+            if result.get("errcode") == WechatOpenidRelayConstants.ERRCODE_IP_NOT_IN_WHITELIST:
+                logger.error(
+                    f"{WechatOpenidRelayConstants.MSG_WHITELIST_HINT}"
+                    f"（relay={served_via_relay}）"
+                )
+            else:
+                logger.error(f"Failed to get openid: {result}")
             return JSONResponse({
                 "success": False,
                 "message": error_msg
-            }, status_code=400)
-            
+            }, status_code=WechatOpenidRelayConstants.HTTP_WECHAT_BUSINESS_ERROR)
+
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Get openid failed: {str(e)}")
         logger.error(traceback.format_exc())
