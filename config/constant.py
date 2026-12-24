@@ -3092,6 +3092,33 @@ class SpatialPromptConstants:
     SPATIAL_PLAN_MIN_HEIGHT_PX = 640
     SPATIAL_PLAN_MAX_HEIGHT_PX = 1400
 
+    # ---- 3D 人偶颜色唯一真源（后端计算下发，前端只按表染色）----
+    # 后端 services/storyboard_spatial/actor_palette.py 是全链路唯一配色方；
+    # 前端不再自行分配颜色，只消费 /spatial-previews 下发的 actor_colors。
+    # 顺序/色值与前端 spatial_actor_palette.js 的 ACTOR_PALETTE 保持一致。
+    THREE_SHOT_ACTOR_COLORS_VERSION = 1
+    # 同镜颜色感知色差（CIEDE2000）门槛，与配色算法配套。
+    ACTOR_SHOT_MIN_COLOR_DISTANCE = 35
+    # 机位截图渲染契约版本：后端配色表唯一化后升到 5。前端 three_shot_capture.js
+    # CAPTURE_VER 与此保持一致（跨端测试对拍），后端消费截图时也强制校验。
+    THREE_SHOT_CAPTURE_VER = 5
+    # 带人偶的俯视鸟瞰渲染契约版本：色板/染色变更时同步 +1，避免旧色人偶鸟瞰与新截图同传。
+    TOPVIEW_VER = 3
+    THREE_SHOT_ACTOR_PALETTE = (
+        ("蓝", 0x2563EB),
+        ("橙", 0xF97316),
+        ("绿", 0x4D7C0F),
+        ("粉", 0xF9A8D4),
+        ("青", 0x2DD4BF),
+        ("紫", 0xC026D3),
+        ("黄", 0xFBBF24),
+        ("天蓝", 0x38BDF8),
+        ("红", 0xE11D48),
+        ("青柠", 0xA3E635),
+        ("灰", 0x737373),
+        ("银白", 0xF8FAFC),
+    )
+
     # ---- 异步 3D 任务（spatial_3d_task）----
     # 任务租约：单镜 3D 生成（LLM + 守卫链 + 审核）可能到分钟级，租约按
     # 「段内串行逐镜推进」的整体任务发放，必须大于单镜 LLM 调用链预算。

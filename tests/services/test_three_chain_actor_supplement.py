@@ -23,6 +23,7 @@ from config.constant import (
     THREE_CHAIN_ACTOR_SUPPLEMENT_MARKER,
     THREE_CHAIN_ACTOR_SUPPLEMENT_MAX,
     THREE_CHAIN_ACTOR_SUPPLEMENT_TAIL,
+    SpatialPromptConstants,
     StoryboardFeatureFlags,
 )
 from services.storyboard_reference_prompt_service import (
@@ -30,6 +31,7 @@ from services.storyboard_reference_prompt_service import (
     build_chain_actor_reference_item,
     build_chain_actor_supplement_block,
     chain_frame_actors_to_supplement,
+    hash_three_scene_code,
     insert_chain_actor_reference_items,
 )
 from services.storyboard_agent_cli_service import StoryboardAgentCliService
@@ -362,6 +364,9 @@ def _shot19_prompt_json():
         "location": dict(_HALL),
         "three_scene_code": _SHOT19_CODE,
         "three_shot_ref_image": "upload/storyboard/pic/three_19.png",
+        "three_shot_ref_capture_ver": SpatialPromptConstants.THREE_SHOT_CAPTURE_VER,
+        "three_shot_ref_code_hash": hash_three_scene_code(_SHOT19_CODE),
+        "three_shot_ref_actor_color_hash": "map-h1",
         "three_shot_actor_visibility": dict(_SHOT19_VISIBILITY),
     }
 
@@ -557,6 +562,9 @@ def _shot19_context(reference_items=None, with_three_shot=True):
     }
     if with_three_shot:
         prompt_json["three_shot_ref_image"] = "upload/storyboard/pic/three_19.png"
+        prompt_json["three_shot_ref_capture_ver"] = SpatialPromptConstants.THREE_SHOT_CAPTURE_VER
+        prompt_json["three_shot_ref_code_hash"] = hash_three_scene_code(_SHOT19_CODE)
+        prompt_json["three_shot_ref_actor_color_hash"] = "map-h1"
     return {
         "storyboard": {"id": 144, "world_id": 312, "workflow_ratio": "16:9", "style": ""},
         "image_prompt": f"{_DIRECTIVE}\n分镜19\n{_SHOT19_DESC}\n平视 / 近景",

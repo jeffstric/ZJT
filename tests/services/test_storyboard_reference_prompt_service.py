@@ -1,4 +1,9 @@
+import re
+from pathlib import Path
+
+from config.constant import SpatialPromptConstants
 from services.storyboard_reference_prompt_service import (
+    hash_three_scene_code,
     append_reference_legend,
     append_storyboard_visual_suffix,
     append_voice_casting_note,
@@ -705,11 +710,16 @@ def test_has_spatial_reference_item_detector():
 
 # ==================== 本镜绿标鸟瞰注入项（路线A，2026-11-21 拍板） ====================
 
+def _topview_snapshot(camera=None, url="https://cdn.test/topview.png", capture_ver=SpatialPromptConstants.TOPVIEW_VER):
+    snapshot = dict(_snapshot(camera, url), capture_ver=capture_ver)
+    return snapshot
+
+
 def test_build_shot_top_view_item_returns_item_when_fresh():
     from services.storyboard_reference_prompt_service import build_shot_top_view_item
 
     prompt = {"three_scene_code": "setCamera(-1.8, 1.2, 0.5, 0, 0.9, 0, 55);"}
-    prompt["shot_top_view_image"] = _snapshot(_shot_camera(), url="https://cdn.test/topview.png")
+    prompt["shot_top_view_image"] = _topview_snapshot(_shot_camera(), url="https://cdn.test/topview.png")
     item = build_shot_top_view_item(prompt)
     assert item == {
         "type": "3D俯视鸟瞰",
@@ -724,7 +734,7 @@ def test_build_shot_top_view_item_skips_stale_snapshot():
 
     prompt = {"three_scene_code": "setCamera(-1.8, 1.2, 0.5, 0, 0.9, 0, 55);"}
     # 机位已改未重渲 → 过期不注入（与 build_spatial_reference_item 同保鲜契约）
-    prompt["shot_top_view_image"] = _snapshot({
+    prompt["shot_top_view_image"] = _topview_snapshot({
         "eye": {"x": 9.0, "y": 1.2, "z": 0.5},
         "target": {"x": 0.0, "y": 0.9, "z": 0.0},
         "fov": 55,
@@ -738,11 +748,17 @@ def test_build_shot_top_view_item_edge_cases():
     code = "setCamera(-1.8, 1.2, 0.5, 0, 0.9, 0, 55);"
     assert build_shot_top_view_item({}) is None
     assert build_shot_top_view_item({"three_scene_code": code}) is None
-    assert build_shot_top_view_item({"three_scene_code": code, "shot_top_view_image": _snapshot(url="")}) is None
-    # 代码无 setCamera（无法比对）：有快照即注入
+    assert build_shot_top_view_item({"three_scene_code": code, "shot_top_view_image": _topview_snapshot(url="")}) is None
+    # capture_ver 过期 / 缺失（色板或染色变更前的旧色人偶鸟瞰）→ 不注入
+    for bad_ver in (SpatialPromptConstants.TOPVIEW_VER - 1, None, True):
+        stale_ver = _topview_snapshot(_shot_camera(), capture_ver=bad_ver)
+        assert build_shot_top_view_item({"three_scene_code": code, "shot_top_view_image": stale_ver}) is None
+    missing_ver = {"url": "https://cdn.test/topview.png", "camera": _shot_camera()}
+    assert build_shot_top_view_item({"three_scene_code": code, "shot_top_view_image": missing_ver}) is None
+    # 代码无 setCamera（无法比对）：capture_ver 现行时有快照即注入
     unverifiable = {
         "three_scene_code": "camera.position.set(1, 2, 3);",
-        "shot_top_view_image": _snapshot(_shot_camera()),
+        "shot_top_view_image": _topview_snapshot(_shot_camera()),
     }
     assert build_shot_top_view_item(unverifiable) is not None
 
@@ -796,6 +812,83 @@ def test_resolve_three_shot_actor_visibility_rejects_malformed_payload():
     assert resolve_three_shot_actor_visibility({
         "three_shot_actor_visibility": {"actors": {"甲": "false"}},
     }) is None
+
+
+# ==================== 后端唯一颜色表与截图新鲜度门 ====================
+
+def test_actor_color_palette_and_capture_versions_match_frontend_source():
+    """12 色顺序/色名/色值与截图/鸟瞰渲染版本由跨端源码对拍防漂移。"""
+    web_root = Path(__file__).resolve().parents[2] / "web/js/storyboard"
+    source = (web_root / "spatial_actor_palette.js").read_text(encoding="utf-8")
+    palette_block = re.search(r"ACTOR_PALETTE\s*=\s*\[(.*?)\];", source, re.S)
+    names_block = re.search(r"ACTOR_COLOR_NAMES\s*=\s*\[(.*?)\];", source, re.S)
+    assert palette_block and names_block
+    hexes = [int(value, 16) for value in re.findall(r"0x([0-9a-fA-F]{6})", palette_block.group(1))]
+    names = re.findall(r"'([^']+)'", names_block.group(1))
+    assert tuple(zip(names, hexes)) == SpatialPromptConstants.THREE_SHOT_ACTOR_PALETTE
+    assert len(hexes) == len(names) == 12
+
+    capture_source = (web_root / "three_shot_capture.js").read_text(encoding="utf-8")
+    cap_ver = re.search(r"export const CAPTURE_VER\s*=\s*(\d+)", capture_source)
+    assert cap_ver and int(cap_ver.group(1)) == SpatialPromptConstants.THREE_SHOT_CAPTURE_VER
+
+    topview_source = (web_root / "three_topview_capture.js").read_text(encoding="utf-8")
+    top_ver = re.search(r"export const TOPVIEW_VER\s*=\s*(\d+)", topview_source)
+    assert top_ver and int(top_ver.group(1)) == SpatialPromptConstants.TOPVIEW_VER
+
+
+def test_hash_three_scene_code_matches_js_djb2():
+    # 以下期望值由 Node 按前端 hashThreeSceneCode 实跑生成（含中文与 UTF-16 surrogate emoji）
+    assert hash_three_scene_code("startScene('a');") == "heuc54s"
+    assert hash_three_scene_code("setCamera(0, 1.6, 4, 0, 1.5, 0, 45);") == "h1kaaxlw"
+    assert hash_three_scene_code("😀甲") == "h485o5w"
+    assert hash_three_scene_code("a") != hash_three_scene_code(" a")
+
+
+def _fresh_ref_prompt():
+    code = "moveActor('甲', 1, 0); setCamera(0, 1.6, 4, 0, 1.5, 0, 45);"
+    return {
+        "three_scene_code": code,
+        "three_shot_ref_image": "/upload/three.png",
+        "three_shot_ref_capture_ver": SpatialPromptConstants.THREE_SHOT_CAPTURE_VER,
+        "three_shot_ref_code_hash": hash_three_scene_code(code),
+        "three_shot_ref_actor_color_hash": "map-h1",
+    }
+
+
+def test_is_three_shot_ref_usable_freshness_gates():
+    from services.storyboard_reference_prompt_service import is_three_shot_ref_usable
+
+    base = _fresh_ref_prompt()
+    assert is_three_shot_ref_usable(base) is True
+    assert is_three_shot_ref_usable(base, actor_colors_hash="map-h1") is True
+
+    for patch in (
+        {"three_shot_ref_capture_ver": SpatialPromptConstants.THREE_SHOT_CAPTURE_VER - 1},
+        {"three_shot_ref_capture_ver": None},
+        {"three_shot_ref_capture_ver": True},
+        {"three_shot_ref_code_hash": "h-stale"},
+        {"three_shot_ref_actor_color_hash": ""},
+        {"three_shot_ref_actor_color_hash": None},
+        {"three_shot_ref_actor_color_hash": "other-map"},
+        {"three_shot_ref_image": "  "},
+    ):
+        assert is_three_shot_ref_usable({**base, **patch}, actor_colors_hash="map-h1") is False
+
+    assert is_three_shot_ref_usable(base, actor_colors_hash="") is False
+    assert is_three_shot_ref_usable(base, actor_colors_hash=None) is True
+    assert is_three_shot_ref_usable({}) is False
+
+    # visibility 机位不一致同样判过期
+    bad_camera = {
+        **base,
+        "three_shot_actor_visibility": {
+            "camera": {"eye": {"x": 9, "y": 1.6, "z": 4}, "target": {"x": 0, "y": 1.5, "z": 0}, "fov": 45},
+            "aspect": 16 / 9,
+            "actors": {"甲": True},
+        },
+    }
+    assert is_three_shot_ref_usable(bad_camera) is False
 
 
 def test_append_limb_integrity_guard_appends_and_is_idempotent():
