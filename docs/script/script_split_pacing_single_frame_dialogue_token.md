@@ -71,6 +71,28 @@
 - 抽取侧：user prompt 模板 locations 字段指导改为**只写无人环境**——顶层/子场景 description「严禁写任何人物、角色活动或人形身影」，atmosphere「只写光线、色调与情绪，不写任何人物」；环境声示例「行人脚步声」改为「雨滴声」（避免人物词汇拼进生图 prompt）。
 - 生图侧守卫：`config/constant.py` 新增 `SCENE_NO_PEOPLE_GUARD_TEXT`（`纯环境空镜：画面中不出现任何人物、人形轮廓、手部或身体局部；仅呈现场景空间、物品与光照本身。`），`services/storyboard_reference_prompt_service.py::append_scene_no_people_guard`（幂等，与既有守卫同构），在场景 prompt 唯一组装源 `services/storyboard_location_bootstrap_service.py` 的 `_compose_root_location_prompt`（顶层 t2i）/`_compose_subscene_prompt`（子场景 i2i）尾部幂等追加。enterprise 质检前置（`location_references.py::_submit_ready_layer`）复用同一 bootstrap 服务，自动覆盖；黑色占位格不追加（无场景内容）。
 
+### 6. 反碎镜三处改动汇总（develop_f1410，2026-12-24）
+
+**现象**：总分镜时长控制开启时，提示词三处共同把模型推向「拆更多镜头」，段预算越大镜头越碎。
+
+**修复**（三轮提交，全部为提示词层，不改数据结构与接口）：
+
+- **预算达成方式反转**（`7ecf43ab`）：`llm/script_parser.py` 的 `duration_budget_block` 由「增加总时长的
+  正确方式是拆出更多镜头」反转为「让单个镜头承载更长的连续表演」；镜头数由建议区间（`预算÷6 ~ ÷3`）
+  改为硬上限（`预算÷(shot_cap×0.8)`）；`shot_cap` 默认复用 `TOTAL_DURATION_SHOT_EXPAND_MAX_SECONDS`(10s)、
+  multi_reference 取 `ref_max`，两处逐字 `replace` 随之删除。
+- **SKILL.md 同步**（`f4f792cb`）：system prompt 主源 `script_writer_core/skills/script-parser/SKILL.md`
+  第 2 条（预算达成方式）与第 2.1 条（分镜密度）与 user prompt 同步反转；重点剧情由「详细拆分」改为
+  「充分展开」（表演层次写进 `action`/`scene_detail`），新增「单镜上限内确实装不下才拆 2~3 个镜头」例外。
+- **镜头时长档位上移**（本次）：user prompt 第 2 条档位由 特写2-5 / 中景3-8 / 远景5-10 / 对话3-8 / 动作5-12
+  改为 4-8 / 5-9 / 6-10 / 5-9 / 6-10（上限全部压在 `shot_cap`=10s 以内，避免动作镜头 12 秒被
+  `enforce_total_duration_limit` 截断）；「禁止每个镜头都是组上限秒数」改为「时长必须由内容量决定」；
+  「组内时长应该有变化」改为「可以接近，不必强行制造变化」；「尽量接近 4 秒以上」改为「尽量用满组上限」。
+  「短镜优先并入同一场景或同一幕内的相邻镜头」整行原字保留（`tests/llm/test_script_parser_scene_grouping.py` 断言）。
+
+**未改（仍会把时长往下拉）**：后处理 `TOTAL_DURATION_SHOT_EXPAND_MAX_SECONDS = 10.0`（`config/constant.py`）
+单镜硬夹子、`max_group_duration` 默认 15 秒组上限、预算倍率 `TOTAL_DURATION_MULTIPLIER` 0.5~10.0 本身。
+
 ## 注意事项
 
 - ~~`duration_budget_block` 与 multi_reference `replace` 是**双处文案联动**，今后改动该句必须两处同步（本次已同步）。~~
