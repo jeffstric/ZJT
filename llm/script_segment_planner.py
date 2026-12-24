@@ -161,6 +161,11 @@ def build_segment_content_instruction() -> str:
     """
     return f"""【分段职责、空间边界与容量规则（高优先级·必须遵守）】
 
+零、字数口径（char_count，由后端精确计算，禁止自行数字符）
+1. 每个 block 的 `char_count` 是后端算好的原文字符数（含空白与换行），直接读取即可。
+2. 一个 segment 的原文字符总数 = 该段全部 block 的 `char_count` 之和 + 2 ×（block 数 − 1）。后端用空行拼接各 block，每个拼接处占 2 个字符；单 block 段没有拼接开销。
+3. 本指引中所有“字数”判断一律按该公式累加，不要凭印象估算；合并后超过 {ScriptSplitConstants.SEGMENT_MAX_SOURCE_CHARS} 会被后端编译直接拒绝。
+
 一、segment 的职责与总优先级
 1. segment 是“供下游拆镜的大段原文批次”，不是分镜组（shot_group），也不是单个剧情小节拍。下游拆镜模型会自行把每个 segment 拆成多个 shot_group 和 shots。
 2. 冲突时的规则优先级（从高到低严格执行）：
@@ -180,9 +185,9 @@ def build_segment_content_instruction() -> str:
 
 三、同一物理空间内部：扩大容量、禁止碎切
 1. 同一段物理空间内的对白轮次、动作—反应、多个证据依次揭示（如第一格/第二格）、情绪升级、摊牌、结尾灯光/道具钩子，全部属于 segment 内部的镜头素材，不是切新 segment 的理由。
-2. 同一物理空间内的相邻内容，目标单段原文长度约 700~1300 字；非跨空间边界的段，原文软下限约 400 字。
-3. 只要相邻内容合并后不超过 {ScriptSplitConstants.SEGMENT_MAX_SOURCE_CHARS} 字硬上限，优先合并成一个 segment；只有当合并会超上限、或两段各自都已接近目标容量无法合并时，才在同一空间内拆段。
-4. 单物理空间短剧本段数目标：
+2. 同一物理空间内的相邻内容，目标单段原文长度约 700~1300 字；非跨空间边界的段，原文软下限约 400 字（均按零节字数口径累加计算）。
+3. 只要相邻内容合并后不超过 {ScriptSplitConstants.SEGMENT_MAX_SOURCE_CHARS} 字硬上限（按零节字数口径累加），优先合并成一个 segment；只有当合并会超上限、或两段各自都已接近目标容量无法合并时，才在同一空间内拆段。
+4. 单物理空间短剧本段数目标（正文总量按零节字数口径累加）：
    - 正文总量 ≤1300 字且全篇只有一个物理空间：优先 1 个 segment（一般不超过 2 段）；
    - 正文总量 >1300 且 ≤1800 字且全篇只有一个物理空间：优先 2 个 segment，切在自然的动作/语义停顿处；
    - 正文总量更长时按每段约 700~1300 字组织，不死卡等长字数，但避免一两百字的小段频繁出现。
@@ -218,8 +223,8 @@ def build_segment_content_instruction() -> str:
    - 合并同空间相邻段时：planned_state_changes 按顺序合并去重；段内若发生跨空间移动，必须用空间状态变化字段如实声明，不得省略。
 
 七、输出前自检（输出 JSON 前逐项核对）
-- 是否把同一物理空间内的对白轮次、线索揭示、动作节拍误切成了多个 segment？有则合并且不超 {ScriptSplitConstants.SEGMENT_MAX_SOURCE_CHARS} 字；
-- 是否有主物理空间相同、相邻且合并后仍 ≤{ScriptSplitConstants.SEGMENT_MAX_SOURCE_CHARS} 字的两个小碎段（如 <200 字 + <200 字）没有合并？有则合并；
+- 是否把同一物理空间内的对白轮次、线索揭示、动作节拍误切成了多个 segment？有则合并且按零节字数口径累加后不超 {ScriptSplitConstants.SEGMENT_MAX_SOURCE_CHARS} 字；
+- 是否有主物理空间相同、相邻且合并后仍 ≤{ScriptSplitConstants.SEGMENT_MAX_SOURCE_CHARS} 字（按零节字数口径累加）的两个小碎段（如 <200 字 + <200 字）没有合并？有则合并；
 - 是否有相邻段主物理空间不同却错误使用了 mode='inherit'？有则改为 mode='none'；
 - 是否有 segment 内部出现多个物理空间，但 related_space_unit_ids / allowed_point_ids / spatial_world.space_units 漏写了其中一个？有则补全或改为按空间拆段 + mode='none'；
 - segments 与 excluded_block_ids 是否完整、连续、不重复地覆盖全部 block，且每段 ≤{ScriptSplitConstants.SEGMENT_MAX_SOURCE_CHARS} 字？dialogue_text 是否为该段全部台词逐字原文？
@@ -289,6 +294,7 @@ def build_planning_prompt(
 - segment_id 全局唯一，按顺序编号 seg_0001、seg_0002……
 
 【锚点化剧本】
+每个 block 的 `char_count` 是后端算好的原文字符数（含空白）；段字数按共享指引「零、字数口径」累加，不要自行数字符。
 ```json
 {anchors_text}
 ```

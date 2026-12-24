@@ -102,6 +102,30 @@ def test_anchorize_oversized_paragraph_keeps_short_blocks_untouched():
     assert blocks[0]["content"] == "第一行\n第二行\n第三行"
 
 
+def test_anchorize_provides_backend_char_count():
+    """char_count 由后端精确计算，等于 content 字符数（含空白），切细后同样成立。"""
+    script = "## 场景1：主卧 - 清晨\n晨光透过窗帘。\n\n苏晚醒来。\n\n林诚熟睡。"
+    blocks = anchorize_script(script)
+    assert blocks
+    for b in blocks:
+        assert b["char_count"] == len(b["content"])
+
+
+def test_anchorize_char_count_matches_backend_join_formula():
+    """段字数口径：sum(char_count) + 2*(n-1) 必须等于后端空行拼接后的实际长度。
+
+    quality 编译与 plan_to_segments 都用空行拼接各 block 后 len() 硬校验
+    SEGMENT_MAX_SOURCE_CHARS；提示词公式与它不一致会让模型算出来不超限、
+    后端却判超限（segment exceeds 1500 characters）。
+    """
+    script = "第一段内容。\n\n第二段内容。\n\n第三段内容。"
+    blocks = anchorize_script(script)
+    n = len(blocks)
+    assert n >= 2
+    joined = "\n\n".join(b["content"] for b in blocks)
+    assert sum(b["char_count"] for b in blocks) + 2 * (n - 1) == len(joined)
+
+
 # ---- 计划校验 ----
 
 def _make_anchors(n=4):

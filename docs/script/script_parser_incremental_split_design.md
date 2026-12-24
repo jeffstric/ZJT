@@ -80,6 +80,7 @@
     "start_line": 1,
     "end_line": 4,
     "content_sha256": "...",
+    "char_count": 21,
     "content": "## 场景1：星湖湾别墅·主卧 - 清晨"
   },
   {
@@ -87,10 +88,13 @@
     "start_line": 5,
     "end_line": 12,
     "content_sha256": "...",
+    "char_count": 12,
     "content": "晨光透过白纱窗帘……"
   }
 ]
 ```
+
+**char_count（2026-12-24 起）**：每个 block 额外记录 `char_count`（`len(content)`，含空白与换行），由后端精确计算，供规划模型直接累加判断段容量，避免模型自行数字符产生误差。段原文字符数口径必须与后端拼接方式一致：`sum(char_count) + 2 ×（block 数 − 1)`，因为 quality 编译（`enterprise/services/script_split_quality/contract.py`）与 `plan_to_segments` 都用空行拼接各 block 后再 `len()` 硬校验 `SEGMENT_MAX_SOURCE_CHARS`。口径不一致会导致模型算出来不超限、后端却判超限（`segment {id} exceeds 1500 characters` → `quality_plan_invalid` → 规划重试耗尽后 paused）。
 
 ### 6.2 分段规划提示词
 
@@ -99,7 +103,7 @@
 > **商业实现细节不在本文**：分段规划的判定条款原文（分段语义条款全文）。已迁入企业包文档
 > `enterprise/doc/script_split_spatial_materialize.md` 的「分段规划提示词的空间条款原文」。
 
-不能用“每 N 个字符一段”代替语义分段规划。模型仍根据剧情语义选择主要边界；为保证后续分镜生成稳定性，每段原文同时受 1500 字硬上限约束。
+不能用“每 N 个字符一段”代替语义分段规划。模型仍根据剧情语义选择主要边界；为保证后续分镜生成稳定性，每段原文同时受 1500 字硬上限约束。该上限由后端按 `char_count` 口径精确校验（见 6.1），规划模型只需按公式累加、不必自行数字符。
 
 规划提示词同时给出“单段最大输出 token”和“原文不超过 1500 字”。模型仍必须优先保持语义完整。后端在还原原文时执行最终硬检查：多 block 超限段优先沿 block 边界继续切细，单 block 超限时依次寻找空行、换行和句末标点，最后才按字符上限兜底。该后处理只收紧模型已经确定的段内范围，不跨模型语义边界重新组合文本。规划阶段不预估镜头数量，实际镜头数完全由后续分镜生成模型决定。
 
