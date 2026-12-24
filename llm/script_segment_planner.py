@@ -201,7 +201,7 @@ def build_segment_content_instruction() -> str:
    - 如果不确定能否填全多空间字段，宁可不合并这些跨空间小段，分别成段并用 mode='none'，禁止“合并了多个空间却只声明一个空间”。
 
 五、空间继承依赖（spatial_dependency）硬规则（若当前协议含该字段）
-1. mode='inherit' 只允许用在：相邻两段的主物理空间相同、时间连续、人物位置和道具承接关系不变的切点；且后一段 continuity_in 必须与上游 continuity_out 保持一致。
+1. mode='inherit' 只允许用在：相邻两段的主物理空间相同、时间连续、人物位置和道具承接关系不变的切点。
 2. 出现以下任一情况必须用 mode='none'：
    - 后一段起始物理空间与上一段结束物理空间不同（换场/换房间）；
    - 时间跳跃、闪回、硬切或段间人物位置有未直接承接的变化；
@@ -211,11 +211,11 @@ def build_segment_content_instruction() -> str:
 六、输出字段完整性（合并段时必须同步重写，不能只留某一小段字段）
 1. title / summary：概括合并后整段完整剧情，禁止只写最后一个节拍标题（例如不能把整段合并后标题还叫“灯灭灯亮”而漏掉前面的对峙）。
 2. dialogue_text：必须是合并后所有 block 台词/旁白原文的逐字拼接合集，一句不漏、顺序不变，不要角色名/括号动作，也不要改写成摘要；无台词填空字符串 ""。
-3. 若当前计划协议包含空间字段（如 spatial_world / spatial_scope / initial_spatial_state / continuity_in / continuity_out / planned_state_changes）：
+3. 若当前计划协议包含空间字段（如 spatial_world / spatial_scope / initial_spatial_state / planned_state_changes）：
    - 顶层 spatial_world.space_units 必须完整包含全剧所有 segment 用到的空间单元（含合并段里的次要空间）；
    - 每个 segment 的 spatial_scope.primary_space_unit_id 为本段主空间；若本段内还出现其他物理空间（包括受控合并的短空间段），必须把其余空间全部列入 related_space_unit_ids；
    - allowed_point_ids 必须是本段实际涉及的所有空间合法点位的合集，不能只给主空间的点位而漏掉段内其他空间的点位；
-   - 合并同空间相邻段时：initial_spatial_state / continuity_in 取首段开场状态，continuity_out 取末段结束状态，planned_state_changes 按顺序合并去重；段内若发生跨空间移动，必须用空间状态变化字段如实声明，不得省略。
+   - 合并同空间相邻段时：planned_state_changes 按顺序合并去重；段内若发生跨空间移动，必须用空间状态变化字段如实声明，不得省略。
 
 七、输出前自检（输出 JSON 前逐项核对）
 - 是否把同一物理空间内的对白轮次、线索揭示、动作节拍误切成了多个 segment？有则合并且不超 {ScriptSplitConstants.SEGMENT_MAX_SOURCE_CHARS} 字；
@@ -277,7 +277,6 @@ def build_planning_prompt(
       "block_ids": ["block_0001", "block_0002"],
       "title": "该段简短标题",
       "summary": "该段发生了什么（一句话）",
-      "continuity_notes": "结束时人物位置/空间状态（供下段参考）",
       "dialogue_text": "该段全部台词/旁白的逐字原文拼接（不含角色名/语气标注/画面描写）；无台词的段输出空字符串"
     }}
   ]
