@@ -450,8 +450,8 @@ def test_segment_content_instruction_forbids_meta_only_segments():
 def test_segment_content_instruction_expands_segment_capacity():
     instruction = build_segment_content_instruction()
     assert "目标单段原文长度约 700~1300 字" in instruction
-    assert "正文总量 ≤1300 字且全篇只有一个物理空间：优先 1 个 segment" in instruction
-    assert "正文总量 >1300 且 ≤1800 字且全篇只有一个物理空间：优先 2 个 segment" in instruction
+    assert "正文总量 ≤1500 字且全篇只有一个物理空间：优先 1 个 segment" in instruction
+    assert "正文总量 >1500 且 ≤1800 字且全篇只有一个物理空间：优先 2 个 segment" in instruction
     assert "相邻两个 segment 的主物理空间不同" in instruction
     assert "spatial_scope.primary_space_unit_id" in instruction
     assert "related_space_unit_ids" in instruction
@@ -464,6 +464,19 @@ def test_segment_content_instruction_expands_segment_capacity():
         _make_script_anchors(), prompt_override="自定义质量模式提示词"
     )
     assert instruction in override_prompt
+
+
+def test_segment_content_instruction_has_single_merge_criterion():
+    """1300~1500 区间只保留一条合并判据，段数目标服从它，不得再出现冲突档位。"""
+    instruction = build_segment_content_instruction()
+    limit = str(ScriptSplitConstants.SEGMENT_MAX_SOURCE_CHARS)
+    assert "合并后 ≤1300 字：优先合并成 1 个 segment" in instruction
+    assert f"合并后 >1300 且 ≤{limit} 字（硬上限）：仍可合并成 1 个 segment" in instruction
+    assert f"合并后 >{limit} 字：必须拆段，不得合并" in instruction
+    assert f"正文总量 ≤{limit} 字且全篇只有一个物理空间：优先 1 个 segment" in instruction
+    # 旧冲突档位与不可执行的模糊表述都不得残留
+    assert "正文总量 >1300 且 ≤1800 字" not in instruction
+    assert "一般不超过 2 段" not in instruction
 
 
 def test_dialogue_text_instruction_is_self_contained():
