@@ -423,6 +423,25 @@ def test_segment_content_instruction_forbids_meta_only_segments():
     assert build_segment_content_instruction() in build_planning_prompt(_make_script_anchors())
 
 
+def test_segment_content_instruction_expands_segment_capacity():
+    instruction = build_segment_content_instruction()
+    assert "目标单段原文长度约 700~1300 字" in instruction
+    assert "正文总量 ≤1300 字且全篇只有一个物理空间：优先 1 个 segment" in instruction
+    assert "正文总量 >1300 且 ≤1800 字且全篇只有一个物理空间：优先 2 个 segment" in instruction
+    assert "相邻两个 segment 的主物理空间不同" in instruction
+    assert "spatial_scope.primary_space_unit_id" in instruction
+    assert "related_space_unit_ids" in instruction
+    assert "{SEGMENT_MAX_SOURCE_CHARS}" not in instruction
+    assert str(ScriptSplitConstants.SEGMENT_MAX_SOURCE_CHARS) in instruction
+
+    default_prompt = build_planning_prompt(_make_script_anchors())
+    assert "对白轮次与动作细节交由下游拆成镜头组" in default_prompt
+    override_prompt = compose_planning_prompt(
+        _make_script_anchors(), prompt_override="自定义质量模式提示词"
+    )
+    assert instruction in override_prompt
+
+
 def test_dialogue_text_instruction_is_self_contained():
     """台词摘录指引可独立注入（prompt_override 路径），且与动作标记口径一致。"""
     instruction = build_dialogue_text_instruction()
