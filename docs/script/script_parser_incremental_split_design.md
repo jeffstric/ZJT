@@ -113,6 +113,17 @@
 
 **分段容量与空间边界（2026-12-24 起）**：`build_segment_content_instruction` 在保留空壳段防护的基础上，明确 segment 是供下游拆镜的大段原文批次，同一物理空间内的对白轮次、动作—反应、线索揭示和情绪变化不再作为碎切依据。同空间相邻内容按单一合并判据处理：合并后 ≤1300 字优先合并，>1300 且 ≤1500 字硬上限仍可合并但切点须落在语义停顿处，>1500 字必须拆段；目标单段约 700～1300 字、非跨空间边界段软下限约 400 字（整篇单空间且不超过硬上限时允许 1 段超出该目标上限）；全篇只有一个物理空间时，正文不超过 1500 字优先 1 段，>1500 且 ≤1800 字优先 2 段。不同物理空间默认按空间切换边界分段，跨空间依赖使用 `mode='none'`，避免错误继承并形成可并发的独立段；连续 2～3 个无复杂调度的极短过场允许受控合并，但必须写全 `spatial_world.space_units`、`primary_space_unit_id`、`related_space_unit_ids`、`allowed_point_ids` 及空间状态字段，无法写全时仍按空间拆段。默认 speed 提示词同步改为“同一物理空间内的连续剧情尽量合并成大段，对白轮次与动作细节交由下游拆成镜头组”。这些规则仍属于规划提示词软约束，不新增后端最小分段字数门禁，也不改变 `shot_group` 分组、镜头组合并或参考生图逻辑。
 
+**移除空间继承依赖硬规则（2026-12-24）**：共享指引原第五节「空间继承依赖（`spatial_dependency`）硬规则」整节删除。
+该节对 speed 是死规则——speed 的计划是 schema v1，输出 JSON 模板不含 `spatial_dependency`，
+`services/script_split_planner.py` 全文无 `spatial_*` 字段引用，模型照写后字段被后端直接忽略；
+对 quality 则是方向冲突——它与 enterprise `build_quality_planning_prompt` 的「无法判断时保守选择 inherit」相反
+（本节原话为「不确定上下游空间状态能否严格对齐时，优先 `mode='none'`，不要强行 inherit」），
+两条同时进入 quality 的 prompt 会给模型相反建议。删除后 quality 的 inherit/none 判定完全由 enterprise 提示词负责
+（`mode=none` 必须给 `initial_spatial_state`、`mode=inherit` 禁止输出、首段必须 `none`、
+`from_segment_id` 指向更早段、`camera_pose_policy` 固定 `reference`、`reason` 必填）。
+第四节第 2 条、第六节第 3 条、第七节第 3/4 条与示例 B/C 仍保留，属冗余但无害。
+`build_segment_content_instruction` docstring 已注明勿再加回。
+
 **移除 continuity 字段要求（2026-12-24 复核）**：共享指引已删除对 `continuity_in` / `continuity_out` 的全部要求，包括「后一段 `continuity_in` 必须与上游 `continuity_out` 保持一致」与合并段的「`initial_spatial_state` / `continuity_in` 取首段开场状态、`continuity_out` 取末段结束状态」。这两个字段属于 v2 契约，v3 编译期由 `enterprise/services/script_split_quality/contract.py` 直接 `pop` 丢弃，enterprise v3 提示词也明确禁止输出；继续要求只会与主提示词对撞，并诱导 inherit 段填写 `initial_spatial_state`（`mode=inherit must not define initial_spatial_state` 编译硬失败 → `quality_plan_invalid` → 规划重试耗尽后 paused）。默认 speed 提示词的 `continuity_notes` 同步移除（全仓无后端消费方）。企业提示词的防御指令同步加强为「任何 segment 都禁止输出 `continuity_in` / `continuity_out` / `state_changes` 等 v2 废弃字段」，契约层保持 `pop` 宽容兜底不变（v2 历史 plan 续跑仍依赖这两个字段）。
 
 ### 6.3 分段计划协议
