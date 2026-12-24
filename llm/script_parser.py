@@ -2442,41 +2442,47 @@ async def parse_script_to_shots(
 
         # 总分镜时长预算块（总分镜时长控制开启时注入，见
         # docs/script/script_split_total_duration_control.md）
+        ref_max = max_shot_duration or max_group_duration
+        is_multi_reference = str(video_gen_mode or "").strip().lower() == "multi_reference"
         duration_budget_block = ""
         if duration_budget and duration_budget > 0:
             budget_value = float(duration_budget)
             budget_cap = budget_value * (1 + ScriptSplitConstants.TOTAL_DURATION_TOLERANCE)
             budget_floor = budget_value * (1 - ScriptSplitConstants.TOTAL_DURATION_TOLERANCE)
-            budget_min_shots = max(1, int(budget_value // 6))
-            budget_max_shots = max(budget_min_shots, int(budget_value // 3))
+            # 单镜时长上限：默认取后处理放大上限 TOTAL_DURATION_SHOT_EXPAND_MAX_SECONDS
+            # （与 enforce_total_duration_limit 对齐，避免 LLM 输出被截断）；
+            # multi_reference 模式按参考包上限放宽，与 reference_pack_block 口径一致。
+            shot_cap = (
+                float(ref_max)
+                if is_multi_reference
+                else float(ScriptSplitConstants.TOTAL_DURATION_SHOT_EXPAND_MAX_SECONDS)
+            )
+            # 镜头数按「平均时长 = 上限 × 0.8」估算硬上限：达成总时长优先靠拉长单镜。
+            # 只给上限不给区间下限，避免「至少 N 个镜头」的心理暗示。
+            avg_shot_seconds = shot_cap * 0.8
+            budget_max_shots = max(1, int(budget_value // avg_shot_seconds))
             duration_budget_block = f"""
-**【本段总时长预算·硬性约束（优先级高于镜头数量偏好）】**
+**【本段总时长预算·硬性约束（优先级高于分镜密度偏好）】**
 本段剧本的目标分镜总时长约为{budget_value:.0f}秒（按本段台词量估算，所有台词必须逐字完整呈现）：本段所有shots的duration总和必须落在{budget_floor:.0f}~{budget_cap:.0f}秒之间（目标{budget_value:.0f}秒），既不得明显低于下限，也不得超过上限。
-- 【达成方式·最重要】增加总时长的正确方式是拆出更多镜头，而不是拉长单个镜头：把连续动作/情绪变化/剧情节拍拆细，增加反应镜头、细节特写、氛围空镜与视角切换，且这些镜头必须优先拆在重点剧情上（冲突/转折/高潮/关键对白），过渡情节快速带过、不稀释镜头数
-- 单镜头时长必须保持在3~8秒的正常叙事节奏（平均约5秒），禁止为凑预算把镜头拉长到10秒以上；预算越充裕，镜头数量越多，而不是镜头越长
-- 按此节奏本段建议拆分约{budget_min_shots}~{budget_max_shots}个镜头（下限按平均6秒/镜头、上限按平均3秒/镜头估算）；禁止只拆少量长镜头导致总时长远低于预算
-- 只有按正常节奏拆分后仍难以达到下限时，才允许适当放慢关键动作与对白节奏，并优先保证对白与关键动作完整；禁止把大量镜头压到1~2秒来塞进超额镜头数
+- 【达成方式·最重要】达成总时长的优先方式是让单个镜头承载更长的连续表演，而不是拆出更多镜头：同一场景内相邻的动作、对白与反应应并进同一个镜头；只有换场/换幕/换地点，或单镜已接近{shot_cap:.0f}秒上限时，才新开下一个镜头
+- 单镜头时长目标为6~{shot_cap:.0f}秒，在能讲清剧情的前提下尽量靠近上限，单镜不得超过{shot_cap:.0f}秒；预算越充裕，镜头越少越长，而不是镜头越多
+- 按此节奏本段镜头数上限约为{budget_max_shots}个（按平均{avg_shot_seconds:.0f}秒/镜头估算），在能讲清剧情的前提下镜头越少越好；禁止为了凑总时长拆分反应镜头、细节特写、氛围空镜等无信息量的镜头
+- 时长不足4秒的镜头应优先并入相邻镜头（节奏性插入镜头如快速特写、主观POV可保留少量），禁止把一段连续表演切成一串2~5秒的碎镜
+- 拉长镜头必须靠真实的动作、表演与情绪展开，禁止靠重复动作、放慢语速或注水描写凑时长；只有在拉长后仍明显达不到下限时，才允许在重点剧情上补少量反应镜头或视角切换
 - 该预算与上方「镜头组时长限制」同时生效：组内总时长仍不得超过{max_group_duration}秒
 """
-        ref_max = max_shot_duration or max_group_duration
         reference_pack_block = ""
-        if str(video_gen_mode or "").strip().lower() == "multi_reference":
+        if is_multi_reference:
             reference_pack_block = f"""
-**【参考生视频·单镜拉满（覆盖上方「拆更多短镜头」偏好）】**
+**【参考生视频·单镜拉满】**
 本集按参考生视频生成，每个 shot 就是一次视频生成，应尽量接近{ref_max}秒连续表演。
 - 同一场景/同一幕/同一场内：把能放进{ref_max}秒的相邻动作、对白、反应并进同一个 shot
 - 只有「再写入下一拍会超过{ref_max}秒」或换场/换幕/换地点时，才新开下一个 shot
 - 禁止为了镜头数量把连续表演拆成大量 2~5 秒碎镜
 - 单个 shot 的 duration 不得超过{ref_max}秒（单拍内容本身超过上限时保持完整、不要截对白）
 """
-            duration_budget_block = duration_budget_block.replace(
-                "增加总时长的正确方式是拆出更多镜头，而不是拉长单个镜头：把连续动作/情绪变化/剧情节拍拆细，增加反应镜头、细节特写、氛围空镜与视角切换，且这些镜头必须优先拆在重点剧情上（冲突/转折/高潮/关键对白），过渡情节快速带过、不稀释镜头数",
-                f"增加总时长时优先把相邻表演并进同一个接近{ref_max}秒的 shot，而不是拆成大量碎镜",
-            )
-            duration_budget_block = duration_budget_block.replace(
-                "单镜头时长必须保持在3~8秒的正常叙事节奏（平均约5秒），禁止为凑预算把镜头拉长到10秒以上；预算越充裕，镜头数量越多，而不是镜头越长",
-                f"单镜头时长尽量接近{ref_max}秒；预算充裕时用更多满时长镜头覆盖剧情，而不是把镜头拆碎",
-            )
+            # 不再对 duration_budget_block 做逐字 replace：shot_cap 已按 ref_max 放宽，
+            # 预算块与参考包方向一致（都是拉长单镜），无矛盾文案。
 
         # 构建用户提示词。
         # 【输入缓存优化】消息内容按"稳定 → 易变"排序：DeepSeek 等供应商按前缀
