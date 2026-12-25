@@ -237,6 +237,25 @@ const PROVIDER_DEFINITIONS = [
         testEndpoint: null
     },
     {
+        id: 'kling_official',
+        nameKey: 'provider_kling_official_name',
+        descKey: 'provider_kling_official_desc',
+        category: 'multimedia',
+        icon: 'K',
+        docUrl: 'https://kling.ai/document-api/api/get-started/authentication',
+        lazyRecommended: false,
+        displayOrder: 5,
+        baseName: 'kling_official',
+        isOfficialAPI: false,
+        impactsKey: 'provider_kling_official_impacts',
+        fields: [
+            { id: 'api_key', labelKey: 'field_api_key_label', type: 'text', placeholderKey: 'field_api_key_placeholder', required: true },
+            { id: 'base_url', labelKey: 'field_base_url_label_optional', type: 'url', placeholder: 'https://api-singapore.klingai.com', defaultValue: 'https://api-singapore.klingai.com', required: false }
+        ],
+        configKeyMap: { api_key: 'kling_official.api_key', base_url: 'kling_official.base_url' },
+        testEndpoint: null
+    },
+    {
         id: 'huoshan_image',
         nameKey: 'provider_huoshan_name',
         descKey: 'provider_huoshan_media_desc',

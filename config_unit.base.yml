@@ -118,6 +118,10 @@ llm:
 vidu:
   token: "test"
 
+kling_official:
+  api_key: "unittest"
+  base_url: "https://api-singapore.klingai.com"
+
 yunwu:
   api_key: ""
   base_url: "https://yunwu.ai"

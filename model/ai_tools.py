@@ -400,24 +400,23 @@ class AIToolsModel:
 
                     created_step_count = step_order
 
-                # 创建 MiniMax H3 提示词优化步骤（图生视频 I2VA/FL2VA、参考生视频 Ref2VA、首帧参考 KFRef）。
-                # build_h3_prompt_optimize_step_configs 为纯函数式（只读属性 + 查 config），
-                # 事务内不发起 HTTP/IO，符合 transaction() 短事务约束。
+                # 创建 MiniMax H3 / 可灵 4.5 Preview 提示词优化步骤。
+                # 配置构建为纯函数式（只读属性 + 查 config），事务内不发起 HTTP/IO。
                 import types
                 from config.unified_config import UnifiedConfigRegistry
                 from task.pipeline_drivers import PipelineDriverFactory
                 _task_config = UnifiedConfigRegistry.get_by_id(type) if type else None
-                if _task_config and PipelineDriverFactory.is_h3_prompt_optimize_key(_task_config.key):
+                if _task_config and PipelineDriverFactory.is_prompt_optimize_key(_task_config.key):
                     _ns = types.SimpleNamespace(
                         prompt=prompt, image_path=image_path,
                         reference_images=reference_images, extra_config=extra_config,
                         duration=duration, video_path=video_path, audio_path=audio_path,
                     )
-                    _h3_configs = PipelineDriverFactory.build_h3_prompt_optimize_step_configs(
+                    _prompt_optimize_configs = PipelineDriverFactory.build_prompt_optimize_step_configs(
                         _ns, chat_model=h3_chat_model, chat_vendor_id=h3_chat_vendor_id,
                         task_key=_task_config.key,
                     )
-                    for _idx, _cfg in enumerate(_h3_configs):
+                    for _idx, _cfg in enumerate(_prompt_optimize_configs):
                         PipelineStepModel.create_in_transaction(
                             conn,
                             ai_tool_id=ai_tool_id,
@@ -427,11 +426,11 @@ class AIToolsModel:
                             params=_cfg.get('params'),
                             target=_cfg.get('target'),
                         )
-                    if _h3_configs:
-                        created_step_count += len(_h3_configs)
-                        logger.info(f"Created {len(_h3_configs)} h3_prompt_optimize step(s) for ai_tool {ai_tool_id}")
+                    if _prompt_optimize_configs:
+                        created_step_count += len(_prompt_optimize_configs)
+                        logger.info(f"Created {len(_prompt_optimize_configs)} prompt_optimize step(s) for ai_tool {ai_tool_id}")
 
-                # 无任何 param_prepare 步骤（普通任务误入 / H3 但无首帧图）：
+                # 无任何 param_prepare 步骤（普通任务误入 / H3 无首帧图 / 优化开关关闭）：
                 # 在事务内回退 PENDING，避免任务卡在 WAITING_PARAM_PREPARE。
                 # 调用方可统一传 WAITING_PARAM_PREPARE，状态由此处保证正确。
                 if created_step_count == 0:

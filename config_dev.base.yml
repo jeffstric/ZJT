@@ -63,6 +63,10 @@ volcengine_tts:
   # 开启 = 克隆模式可用火山预置音色样例克隆（侵权+违约风险）。仅可改此文件，后台不可配。
   allow_clone_from_voice_library: false
 
+kling_official:
+  api_key: ""
+  base_url: "https://api-singapore.klingai.com"
+
 # 火山引擎（Seedream 5.0 文生图 / Seedance 视频）
 volcengine:
   api_key: ""

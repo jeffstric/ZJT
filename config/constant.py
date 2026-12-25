@@ -1144,6 +1144,16 @@ H3_PROMPT_OPTIMIZE_VARIANT_REF2VA = "Ref2VA"
 # 不能走 FL2VA（FL2VA 会把 Picture 2 写成尾帧）。
 H3_PROMPT_OPTIMIZE_VARIANT_KF_REF = "KFRef"
 
+# 可灵 4.5 Preview 提交前镜头提示词优化（param_prepare）
+KLING_PROMPT_OPTIMIZE_TIMEOUT = 90
+KLING_PROMPT_OPTIMIZE_MAX_TOKENS = 4096
+KLING_PROMPT_OPTIMIZE_TEMPERATURE = 0.3
+KLING_PROMPT_OPTIMIZE_MAX_IMAGES = 9
+KLING_PROMPT_MODE_TEXT = "text_to_video"
+KLING_PROMPT_MODE_FIRST_LAST = "first_last_frame"
+KLING_PROMPT_MODE_MULTI_REFERENCE = "multi_reference"
+KLING_MULTI_REFERENCE_NO_FRAME_GUARD = "参考图仅用于提取主体外观与场景风格，不得作为首帧或拼入视频画面。"
+
 # [已废弃] 原双模型路由阈值（Wan2.2 / LTX2.3）。分镜对口型已统一为 MiniMax H3，不再使用。
 # 保留常量以免外部引用硬崩；新代码请勿依赖。
 WAN_MAX_SPEECH_DURATION_SECONDS = 1.0
@@ -1465,6 +1475,7 @@ DRIVER_IMPLEMENTATION_MAPPING = {
     DriverKey.SORA2_IMAGE_TO_VIDEO: DriverImplementation.SORA2_DUOMI_V1,     # 使用多米供应商的 Sora2 v1 版本
     
     # Kling 相关驱动
+    DriverKey.KLING_4_5_PREVIEW: DriverImplementation.KLING_4_5_PREVIEW_OFFICIAL_V1,
     DriverKey.KLING_IMAGE_TO_VIDEO: [
         DriverImplementation.KLING_DUOMI_V1,          # 使用多米供应商的 Kling v1 版本
         DriverImplementation.KLING_COMMON_SITE0_V1,   # 智剧通API Kling

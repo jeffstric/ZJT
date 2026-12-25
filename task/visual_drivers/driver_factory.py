@@ -783,6 +783,15 @@ def register_all_drivers():
     except ImportError as e:
         logger.warning(f"Failed to import KlingDuomiV1Driver: {e}")
 
+    try:
+        from .kling_4_5_preview_official_v1_driver import Kling45PreviewOfficialV1Driver
+        VideoDriverFactory.register_driver(
+            DriverImplementation.KLING_4_5_PREVIEW_OFFICIAL_V1,
+            Kling45PreviewOfficialV1Driver,
+        )
+    except ImportError as e:
+        logger.warning(f"Failed to import Kling45PreviewOfficialV1Driver: {e}")
+
     # Kling 通用聚合站点驱动注册（无条件注册，配置检查在运行时 _get_implementations_info 中进行）
     try:
         from .kling_common_v1_driver import (
