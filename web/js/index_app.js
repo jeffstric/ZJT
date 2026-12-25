@@ -485,6 +485,16 @@
       showCommissionPanel() {
         return !this.isCommunityEdition && this.showCommission && Number(this.channelLevel || 0) >= 2;
       },
+      retryPriceToleranceExample() {
+        const threshold = Number(this.retryPriceToleranceThreshold);
+        if (!Number.isInteger(threshold) || threshold < 10) return null;
+        const multiplier = 1 + threshold / 100;
+        const format = value => String(Number(value.toFixed(2)));
+        return {
+          multiplier: format(multiplier),
+          maxPower: format(multiplier * 10),
+        };
+      },
       /**
        * 实际用于 <img src> 的二维码地址：
        * - 页面为 HTTPS 且配置为 http:// 外链时，走后端同源代理，避免混合内容拦截
@@ -2034,8 +2044,8 @@
         this.userSettingsSuccess = '';
         if (this.retryPriceToleranceEnabled) {
           const threshold = Number(this.retryPriceToleranceThreshold);
-          if (!Number.isInteger(threshold) || threshold < 100) {
-            this.userSettingsError = '差异百分比必须是不小于 100 的整数';
+          if (!Number.isInteger(threshold) || threshold < 10) {
+            this.userSettingsError = '算力增幅百分比必须是不小于 10 的整数';
             return;
           }
           this.retryPriceToleranceThreshold = threshold;
@@ -2056,8 +2066,8 @@
             this.retryPriceToleranceEnabled = !!data.enabled;
             this.retryPriceToleranceThreshold = data.threshold || 130;
             this.userSettingsSuccess = this.retryPriceToleranceEnabled
-              ? `已开启价格差异限制（最多贵 ${this.retryPriceToleranceThreshold}%）`
-              : '已关闭价格差异限制';
+              ? `已开启自动替换算力增幅限制（最多高 ${this.retryPriceToleranceThreshold}%）`
+              : '已关闭自动替换算力增幅限制';
             setTimeout(() => { this.userSettingsSuccess = ''; }, 2000);
           } else {
             this.userSettingsError = response.data.message || '保存失败';
