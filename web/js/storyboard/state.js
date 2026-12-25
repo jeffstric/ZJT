@@ -180,7 +180,7 @@ const state = {
     rechargeError: '',
     showMentionPopup: false,
     showGlobalStyleDialog: false,
-    // 分镜编辑弹框（grid 视图卡片「编辑」按钮触发；编辑 title/duration/difficulty/act_name）
+    // 分镜编辑弹框（grid 视图卡片「编辑」按钮触发；编辑 title/difficulty/act_name）
     showSceneEditDialog: false,
     sceneEditTargetId: null,
     sceneEditSaving: false,

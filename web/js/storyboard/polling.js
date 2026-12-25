@@ -7,7 +7,7 @@
 //          script-split 维持固定节奏，服务端 poll_after_ms 仍优先。
 import state, { refreshSceneFirstFrameSlot } from './state.js';
 import * as api from './api.js';
-import { formatDuration } from './adapters.js';
+import { applySceneDuration } from './scene_duration.js';
 import { t } from './utils.js';
 import { loadSceneCandidates } from './scene_candidates.js';
 import {
@@ -21,6 +21,7 @@ import {
     updateDigitalHumanAudioHint,
     updateDialogueRow,
     updateDialogueAudioSourcePanel,
+    updateSceneDurationInput,
     updateTimelineProgress,
     refresh,
     Region,
@@ -277,8 +278,7 @@ function applyTaskStatus(scene, data, requestSelection) {
     if (data.scene_duration != null) {
         const newDuration = Number(data.scene_duration);
         if (Number.isFinite(newDuration) && Math.abs(newDuration - (scene.duration || 0)) > 1e-9) {
-            scene.duration = newDuration;
-            scene.durationLabel = formatDuration(newDuration);
+            applySceneDuration(scene, newDuration);
             scene._durationChanged = true;
         }
     }
@@ -380,8 +380,9 @@ function applySceneUpdate(scene, changedDialogueIds) {
     // 5. 「音频来源」面板：配音落地（TTS 按钮 禁用→可选）、后端音源锁定翻转、
     //    音色替换收尾都会改变其状态；签名防抖，输入未变时不重建
     updateDialogueAudioSourcePanel(scene);
-    // 6. 若本分镜 duration 被音频同步刷新过，进度行总时长需单独更新（其余局部更新不触碰该 span）
+    // 6. 若本分镜 duration 被音频同步刷新过，工作台输入框与进度行总时长需单独更新
     if (scene._durationChanged) {
+        updateSceneDurationInput(scene);
         updateTimelineProgress();
         scene._durationChanged = false;
     }

@@ -52,6 +52,7 @@ import state, {
 } from './state.js';
 import * as api from './api.js';
 import { sceneToPromptPayload, sceneToUpdatePayload } from './adapters.js';
+import { applySceneDuration, formatSceneDurationInput, parseSceneDuration, syncSceneDurationOptions } from './scene_duration.js';
 import { ensureThreeShotRefImage } from './three_shot_capture.js';
 import { showToast, t } from './utils.js';
 import { ensureSpatialSnapshotsQuiet } from './spatial_snapshot.js';
@@ -157,6 +158,7 @@ let isTimelineHovered = false;
 /** 分镜助手输入框打开提及框时的插入位置：即 @ 的触发点，
  *  之后输入到光标的文字是筛选词（见 mention_filter.js readMentionQuery）。 */
 let chatMentionCaret = null;
+const savingSceneDurationIds = new Set();
 
 function notify(message) {
     window.alert(message);
@@ -457,6 +459,87 @@ function rerenderAgentUiForScene(sceneId) {
 
 function rerenderAgentPanelForScene(sceneId) {
     if (String(state.currentSceneId) === String(sceneId)) rerenderAgentPanel();
+}
+
+function closeSceneDurationMenus(except = null) {
+    document.querySelectorAll('[data-scene-duration-combobox]').forEach(combobox => {
+        if (combobox === except) return;
+        const menu = combobox.querySelector('[data-scene-duration-menu]');
+        if (menu) menu.hidden = true;
+        combobox.querySelector('[data-scene-duration-input]')?.setAttribute('aria-expanded', 'false');
+        combobox.querySelector('[data-action="toggle-scene-duration-menu"]')?.setAttribute('aria-expanded', 'false');
+    });
+}
+
+function setSceneDurationMenuOpen(combobox, open) {
+    if (!combobox) return;
+    if (open) closeSceneDurationMenus(combobox);
+    const menu = combobox.querySelector('[data-scene-duration-menu]');
+    if (!menu) return;
+    menu.hidden = !open;
+    combobox.querySelector('[data-scene-duration-input]')?.setAttribute('aria-expanded', String(open));
+    combobox.querySelector('[data-action="toggle-scene-duration-menu"]')?.setAttribute('aria-expanded', String(open));
+}
+
+function focusSceneDurationOption(combobox, fromEnd = false) {
+    const options = [...(combobox?.querySelectorAll('[data-scene-duration]') || [])];
+    if (!options.length) return;
+    const selected = options.findIndex(option => option.getAttribute('aria-selected') === 'true');
+    const index = selected >= 0 ? selected : (fromEnd ? options.length - 1 : 0);
+    options[index].focus();
+}
+
+export async function saveSceneDuration(input) {
+    const combobox = input?.closest?.('[data-scene-duration-combobox]');
+    const toggle = combobox?.querySelector('[data-action="toggle-scene-duration-menu"]');
+    closeSceneDurationMenus();
+    const sceneId = Number(input?.dataset?.sceneId);
+    const scene = state.scenes.find(item => Number(item.id) === sceneId);
+    if (!scene) return false;
+
+    const previousValue = formatSceneDurationInput(scene.duration);
+    const duration = parseSceneDuration(input.value);
+    if (duration === null) {
+        input.value = previousValue;
+        showToast(t('msg_duration_non_negative', '时长必须为非负数字'), 'error');
+        return false;
+    }
+
+    input.value = formatSceneDurationInput(duration);
+    if (duration === Number(scene.duration) || savingSceneDurationIds.has(sceneId)) return true;
+
+    savingSceneDurationIds.add(sceneId);
+    input.disabled = true;
+    if (toggle) toggle.disabled = true;
+    input.setAttribute('aria-busy', 'true');
+    try {
+        await api.updateScene(sceneId, { duration });
+        applySceneDuration(scene, duration);
+        input.value = formatSceneDurationInput(duration);
+        syncSceneDurationOptions(combobox, duration);
+
+        const regions = [Region.TIMELINE_LIST, Region.GRID, Region.TIMELINE_CHROME];
+        if (Number(state.currentSceneId) === sceneId) {
+            state.lastPowerSpend = null;
+            regions.push(Region.PREVIEW, Region.AGENT_PANEL);
+            if (state.showModelConfigModal) regions.push(Region.MODAL);
+        }
+        rerender(regions);
+        showToast(t('msg_scene_duration_updated', '分镜时长已更新'), 'success');
+        return true;
+    } catch (error) {
+        input.value = previousValue;
+        showToast(
+            `${t('msg_autosave_failed', '自动保存失败')}: ${error?.message || String(error)}`,
+            'error',
+        );
+        return false;
+    } finally {
+        savingSceneDurationIds.delete(sceneId);
+        input.disabled = false;
+        if (toggle) toggle.disabled = false;
+        input.removeAttribute('aria-busy');
+    }
 }
 
 function buildQuery(base, params) {
@@ -1859,6 +1942,30 @@ function nextCheckboxState(target, currentEnabled) {
 
 async function handleAction(action, target) {
     const current = getCurrentScene();
+
+    if (action === 'toggle-scene-duration-menu') {
+        const combobox = target.closest('[data-scene-duration-combobox]');
+        const menu = combobox?.querySelector('[data-scene-duration-menu]');
+        if (!combobox || !menu) return;
+        const open = menu.hidden;
+        setSceneDurationMenuOpen(combobox, open);
+        if (open) {
+            const input = combobox.querySelector('[data-scene-duration-input]');
+            input?.focus({ preventScroll: true });
+        }
+        return;
+    }
+
+    if (action === 'select-scene-duration') {
+        const combobox = target.closest('[data-scene-duration-combobox]');
+        const input = combobox?.querySelector('[data-scene-duration-input]');
+        if (!input || input.disabled) return;
+        input.value = formatSceneDurationInput(target.dataset.sceneDuration);
+        closeSceneDurationMenus();
+        await saveSceneDuration(input);
+        if (input.isConnected) input.focus({ preventScroll: true });
+        return;
+    }
 
     if (action === 'enter-batch-selection') {
         if (state.viewMode !== 'grid') return;
@@ -3371,31 +3478,21 @@ async function handleAction(action, target) {
         const scene = state.scenes.find(s => s.id === sceneId);
         if (!scene) return;
         const titleEl = document.querySelector('[data-scene-edit-field="title"]');
-        const durEl = document.querySelector('[data-scene-edit-field="duration"]');
         const diffEl = document.querySelector('[data-scene-edit-field="difficulty"]');
         const actEl = document.querySelector('[data-scene-edit-field="act_name"]');
         const newTitle = titleEl ? titleEl.value.trim() : (scene.title || '');
-        const newDuration = durEl ? parseFloat(durEl.value) : scene.duration;
         const newDifficulty = diffEl ? diffEl.value : (scene.difficulty || '');
         const newActName = actEl ? actEl.value.trim() : (scene.actName || '');
-        // 时长校验（非数字或负数）
-        if (!Number.isFinite(newDuration) || newDuration < 0) {
-            state.sceneEditError = t('msg_duration_non_negative', '时长必须为非负数字');
-            rerenderModals();
-            return;
-        }
         state.sceneEditSaving = true;
         rerenderModals(); // 禁用按钮并显示「保存中…」
         try {
             await api.updateScene(sceneId, {
                 title: newTitle,
-                duration: newDuration,
                 difficulty: newDifficulty,
                 act_name: newActName,
             });
             // 写回本地 state
             scene.title = newTitle;
-            scene.duration = newDuration;
             scene.difficulty = newDifficulty;
             scene.actName = newActName;
             // 关闭弹框 + 刷新 grid 卡片（CENTER 在 grid 视图含卡片网格）
@@ -3587,7 +3684,13 @@ export function bindEvents() {
         state.episodeOwnerQuery = input.value;
     });
 
+    document.addEventListener('focusin', (event) => {
+        const combobox = event.target?.closest?.('[data-scene-duration-combobox]');
+        if (!combobox) closeSceneDurationMenus();
+    });
+
     document.addEventListener('click', async (event) => {
+        closeSceneDurationMenus(event.target.closest('[data-scene-duration-combobox]'));
         // 比例门禁：仅放行比例确认相关操作，禁止拆分/生图等一切业务
         if (state.ratioGateActive) {
             const actionEl = event.target.closest('[data-action]');
@@ -3836,6 +3939,13 @@ export function bindEvents() {
         }
     });
 
+    // 分镜时长：下拉选择或自定义输入变更后立即保存
+    document.addEventListener('change', async (event) => {
+        const target = event.target;
+        if (!target?.matches?.('[data-scene-duration-input]')) return;
+        await saveSceneDuration(target);
+    });
+
     // 对话输入控件变更后自动保存，无需用户再点保存按钮
     document.addEventListener('change', async (event) => {
         const target = event.target;
@@ -3974,12 +4084,51 @@ export function bindEvents() {
         }
     }, true);
 
-    document.addEventListener('keydown', (event) => {
+    document.addEventListener('keydown', async (event) => {
         // 涂鸦编辑弹窗打开期间让位（弹窗自身拦截快捷键），避免左右键切镜干扰
         if (window.imageDoodleEditor && typeof window.imageDoodleEditor.isOpen === 'function' && window.imageDoodleEditor.isOpen()) {
             return;
         }
         const target = event.target;
+        const durationCombobox = target?.closest?.('[data-scene-duration-combobox]');
+        if (durationCombobox) {
+            const durationMenu = durationCombobox.querySelector('[data-scene-duration-menu]');
+            const menuOpen = durationMenu && !durationMenu.hidden;
+            if (event.key === 'Escape' && menuOpen) {
+                event.preventDefault();
+                setSceneDurationMenuOpen(durationCombobox, false);
+                durationCombobox.querySelector('[data-scene-duration-input]')?.focus({ preventScroll: true });
+                return;
+            }
+            if (target.matches('[data-scene-duration-input], [data-action="toggle-scene-duration-menu"]')
+                && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+                event.preventDefault();
+                setSceneDurationMenuOpen(durationCombobox, true);
+                focusSceneDurationOption(durationCombobox, event.key === 'ArrowUp');
+                return;
+            }
+            const durationOption = target.closest('[data-scene-duration]');
+            if (durationOption && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+                event.preventDefault();
+                const options = [...durationCombobox.querySelectorAll('[data-scene-duration]')];
+                const index = options.indexOf(durationOption);
+                let nextIndex = event.key === 'Home' ? 0 : options.length - 1;
+                if (event.key === 'ArrowDown') nextIndex = (index + 1) % options.length;
+                if (event.key === 'ArrowUp') nextIndex = (index - 1 + options.length) % options.length;
+                options[nextIndex]?.focus();
+                return;
+            }
+            if (durationOption && event.key === 'Tab') {
+                setSceneDurationMenuOpen(durationCombobox, false);
+                return;
+            }
+        }
+        if (event.key === 'Enter' && target?.matches?.('[data-scene-duration-input]')) {
+            event.preventDefault();
+            await saveSceneDuration(target);
+            if (target.isConnected) target.blur();
+            return;
+        }
         // @ 提及弹窗打开期间：Enter 选中高亮项（不发送）、↑↓ 移动高亮、Esc 关闭
         if (target.id === 'chat-textarea' && state.showMentionPopup && handleChatMentionKey(event, target)) return;
         if (target.id === 'chat-textarea' && (event.key === '@' || event.key === '＠') && !event.ctrlKey && !event.metaKey && !event.altKey) {
