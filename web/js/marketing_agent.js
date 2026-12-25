@@ -5260,6 +5260,11 @@
 
             // 新建对话
             async function newChat() {
+                currentSessionId.value = null;
+                Object.entries(activeTaskStreams).forEach(([taskId, stream]) => {
+                    stream.close();
+                    delete activeTaskStreams[taskId];
+                });
                 // 清理所有定时器和 SSE 连接
                 clearAllTaskIntervals();
                 if (currentEventSource) { currentEventSource.close(); currentEventSource = null; }
