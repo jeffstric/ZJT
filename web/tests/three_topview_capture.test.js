@@ -470,6 +470,15 @@ describe('shotTopViewCacheKey（分镜级缓存防串图）', () => {
 });
 
 describe('shotTopViewFresh（重载复原 + 机位过期判定）', () => {
+    it('TOPVIEW_VER 已升级到 3（染色切到后端颜色表），旧 ver=2 判不新鲜', () => {
+        expect(TOPVIEW_VER).toBe(3);
+        const camera = { eye: { x: 0, y: 1.6, z: 10 }, target: { x: 0, y: 1.6, z: 0 }, fov: 50 };
+        expect(shotTopViewFresh({
+            three_scene_code: CODE,
+            shot_top_view_image: { url: '/upload/a.png', camera, capture_ver: 2 },
+        })).toBe(false);
+    });
+
     it('已有快照且机位一致、ver 现行 → 新鲜（直接复用不重渲染，工作流重载复原）', () => {
         const prompt = {
             three_scene_code: CODE,

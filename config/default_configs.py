@@ -1350,6 +1350,57 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'is_sensitive': False
     },
     
+    # ==================== 微信内 openid 中转（固定出口 IP）====================
+    {
+        'key': 'pay.wxpay.openid_relay.enabled',
+        'value_type': 'bool',
+        'description': (
+            '微信内换 openid 是否经固定出口 IP 的中转节点（squid 正向代理，仅放行 '
+            'CONNECT api.weixin.qq.com:443）。false/未配置=完全走现有直连路径，行为零变化；'
+            '开启后 proxy_url 必须配置，否则接口返回 503（绝不静默直连）'
+        ),
+        'editable': True,
+        'is_sensitive': False
+    },
+    {
+        'key': 'pay.wxpay.openid_relay.proxy_url',
+        'value_type': 'string',
+        'description': (
+            'openid 中转代理地址，如 http://user:pass@中转IP:端口；中转启用 TLS 监听时为 '
+            'https://...（含代理凭据，属敏感信息：禁止提交到 git、禁止打印到日志）'
+        ),
+        'editable': True,
+        'is_sensitive': True
+    },
+    {
+        'key': 'pay.wxpay.openid_relay.ca_bundle',
+        'value_type': 'string',
+        'description': '中转自签服务端证书的 CA 路径（仅 proxy_url 为 https:// 时需要；留空=用系统 CA）',
+        'editable': True,
+        'is_sensitive': False
+    },
+    {
+        'key': 'pay.wxpay.openid_relay.timeout_seconds',
+        'value_type': 'int',
+        'description': '含中转一跳的请求超时秒数（仅中转开启时生效，默认 30；关闭时固定 30s 与改动前一致）',
+        'editable': True,
+        'is_sensitive': False
+    },
+    {
+        'key': 'pay.wxpay.openid_relay.fallback_direct',
+        'value_type': 'bool',
+        'description': '中转故障时是否回落直连（默认 false 不回落，避免掩盖「IP 不在白名单」等真因）',
+        'editable': True,
+        'is_sensitive': False
+    },
+    {
+        'key': 'pay.wxpay.openid_relay.expected_egress_ip',
+        'value_type': 'string',
+        'description': '巡检用：中转访问微信时的出口 IP（应等于公众号「API IP 白名单」里填的那个）',
+        'editable': True,
+        'is_sensitive': False
+    },
+
     # ==================== Google/Gemini 配置 ====================
     {
         'key': 'llm.google.api_key',

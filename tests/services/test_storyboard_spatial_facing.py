@@ -150,10 +150,10 @@ def test_vertical_label_pitch_buckets():
 
 
 def test_directive_shot4_real_chain_vertical_facing_and_color():
-    """真机分镜4（SB12）整链集成：微仰档 + 王小胖背位 + 身份行含紫色人偶。
+    """真机分镜4（SB12）整链集成：微仰档 + 王小胖背位 + 截图映射的紫色身份。
 
-    回归 2026-11-18 分镜4：低机位被旧分档报成「视线高度」（成图丢微仰）、
-    王小胖 moveActor 隐式创建导致后端颜色链漏色号（身份行缺紫色人偶）。
+    颜色不再从局部链推色号；即使角色由 moveActor 隐式创建，也直接使用截图
+    同次保存的实际人偶颜色。
     """
     chain = [
         "startScene('大厦大堂');\n"
@@ -174,6 +174,7 @@ def test_directive_shot4_real_chain_vertical_facing_and_color():
     )
     directive, _, _ = build_directive_for_scene(
         scene, chain, tan_h=0.233, include_color_identity=True,
+        actor_color_names={"王小胖": "紫色"},
     )
     assert directive
     assert "机位距焦点约 2.7 米、机位高 1.2 米、微仰" in directive
@@ -218,6 +219,7 @@ def test_directive_uses_shot_visibility_over_center_projection():
     directive, _, _ = build_directive_for_scene(
         code, [], tan_h=tan_h_from(45, 9 / 16), include_color_identity=True,
         actor_visibility={"李卫国": False, "王小胖": True},
+        actor_color_names={"李卫国": "蓝色", "王小胖": "橙色"},
     )
 
     assert directive
@@ -237,6 +239,7 @@ def test_directive_visible_actor_at_frame_edge_gets_side_label():
     directive, _, _ = build_directive_for_scene(
         code, [], tan_h=tan_h_from(45, 9 / 16), include_color_identity=True,
         actor_visibility={"李卫国": True},
+        actor_color_names={"李卫国": "蓝色"},
     )
 
     assert directive

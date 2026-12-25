@@ -102,6 +102,30 @@ def test_anchorize_oversized_paragraph_keeps_short_blocks_untouched():
     assert blocks[0]["content"] == "第一行\n第二行\n第三行"
 
 
+def test_anchorize_provides_backend_char_count():
+    """char_count 由后端精确计算，等于 content 字符数（含空白），切细后同样成立。"""
+    script = "## 场景1：主卧 - 清晨\n晨光透过窗帘。\n\n苏晚醒来。\n\n林诚熟睡。"
+    blocks = anchorize_script(script)
+    assert blocks
+    for b in blocks:
+        assert b["char_count"] == len(b["content"])
+
+
+def test_anchorize_char_count_matches_backend_join_formula():
+    """段字数口径：sum(char_count) + 2*(n-1) 必须等于后端空行拼接后的实际长度。
+
+    quality 编译与 plan_to_segments 都用空行拼接各 block 后 len() 硬校验
+    SEGMENT_MAX_SOURCE_CHARS；提示词公式与它不一致会让模型算出来不超限、
+    后端却判超限（segment exceeds 1500 characters）。
+    """
+    script = "第一段内容。\n\n第二段内容。\n\n第三段内容。"
+    blocks = anchorize_script(script)
+    n = len(blocks)
+    assert n >= 2
+    joined = "\n\n".join(b["content"] for b in blocks)
+    assert sum(b["char_count"] for b in blocks) + 2 * (n - 1) == len(joined)
+
+
 # ---- 计划校验 ----
 
 def _make_anchors(n=4):
@@ -421,6 +445,38 @@ def test_segment_content_instruction_forbids_meta_only_segments():
     assert "凭空编造" in instruction
     # 默认 speed 提示词内嵌同一份文案（文案只此一份）
     assert build_segment_content_instruction() in build_planning_prompt(_make_script_anchors())
+
+
+def test_segment_content_instruction_expands_segment_capacity():
+    instruction = build_segment_content_instruction()
+    assert "目标单段原文长度约 700~1300 字" in instruction
+    assert "正文总量 ≤1500 字且全篇只有一个物理空间：优先 1 个 segment" in instruction
+    assert "正文总量 >1500 且 ≤1800 字且全篇只有一个物理空间：优先 2 个 segment" in instruction
+    assert "相邻两个 segment 的主物理空间不同" in instruction
+    assert "spatial_scope.primary_space_unit_id" in instruction
+    assert "related_space_unit_ids" in instruction
+    assert "{SEGMENT_MAX_SOURCE_CHARS}" not in instruction
+    assert str(ScriptSplitConstants.SEGMENT_MAX_SOURCE_CHARS) in instruction
+
+    default_prompt = build_planning_prompt(_make_script_anchors())
+    assert "对白轮次与动作细节交由下游拆成镜头组" in default_prompt
+    override_prompt = compose_planning_prompt(
+        _make_script_anchors(), prompt_override="自定义质量模式提示词"
+    )
+    assert instruction in override_prompt
+
+
+def test_segment_content_instruction_has_single_merge_criterion():
+    """1300~1500 区间只保留一条合并判据，段数目标服从它，不得再出现冲突档位。"""
+    instruction = build_segment_content_instruction()
+    limit = str(ScriptSplitConstants.SEGMENT_MAX_SOURCE_CHARS)
+    assert "合并后 ≤1300 字：优先合并成 1 个 segment" in instruction
+    assert f"合并后 >1300 且 ≤{limit} 字（硬上限）：仍可合并成 1 个 segment" in instruction
+    assert f"合并后 >{limit} 字：必须拆段，不得合并" in instruction
+    assert f"正文总量 ≤{limit} 字且全篇只有一个物理空间：优先 1 个 segment" in instruction
+    # 旧冲突档位与不可执行的模糊表述都不得残留
+    assert "正文总量 >1300 且 ≤1800 字" not in instruction
+    assert "一般不超过 2 段" not in instruction
 
 
 def test_dialogue_text_instruction_is_self_contained():

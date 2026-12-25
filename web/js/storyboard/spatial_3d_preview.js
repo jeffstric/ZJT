@@ -53,7 +53,6 @@ import {
     ACTOR_PALETTE,
     actorColorCss,
     actorColorName,
-    assignActorColors,
     pickFallbackColor,
 } from './spatial_actor_palette.js';
 // [shot-conformity] 独立模块挂点：「审查成图」按钮、结论面板、机位保存后对账
@@ -88,11 +87,11 @@ const COLORS = {
 // ============ 模块状态 ============
 
 let threeLoading = null;       // Promise<THREE> 单例
-let previewCache = null;       // { storyboardId, previews: [] }
+let previewCache = null;       // { storyboardId, previews, actorColors, actorColorsHash }
 let activePreview = null;      // 当前打开的预览会话（见 openSpatial3dPreview）
 let openingPreview = false;    // 打开进行中（activePreview 赋值晚于多个 await，双击防重入用，见 openSpatial3dPreview）
-let actorColorMap = null;      // Map<角色名, {index, hex, colorName}>（当前故事板，见 applyActorColors）
-let actorColorWarnings = [];   // 配色告警（单镜角色数超过色板容量等）
+let actorColorMap = null;      // Map<角色名, {hex, colorName}>（后端下发颜色表，见 applyActorColors）
+let actorColorWarnings = [];   // 后端下发的配色告警（actor_color_warnings）
 
 // ============ 数据获取 ============
 
@@ -270,20 +269,71 @@ export async function fetchSpatialPreviews(storyboardId, { forceRefresh = false 
     }
     fillPreviewSceneDesc(previews);
     markMissingThreeCode(previews);
-    applyActorColors(previews);
-    previewCache = { storyboardId: String(storyboardId), previews };
+    const { actorColors, actorColorsHash } = applyActorColors(previews, result);
+    previewCache = { storyboardId: String(storyboardId), previews, actorColors, actorColorsHash };
     return previews;
 }
 
 /**
- * 预扫描当前故事板全部镜头，按角色名固定分配人偶颜色（同镜不撞色、跨镜同色）。
- * 预览弹窗、空间参考图快照、顶视图抓拍都走 fetchSpatialPreviews + replayToIndex，
- * 因此共用这一份映射——3D 空间参考图里的颜色全片一致。
+ * 把后端下发的 actor_colors（或已构造的 Map）归一化为
+ * Map<角色名, {hex, colorName}>。只收合法 0xRRGGBB 整数色值；
+ * 明确传入空对象/空 Map 时返回空 Map，缺失/非法输入返回 null。
  */
-function applyActorColors(previews) {
-    const { colors, warnings } = assignActorColors(previews);
-    actorColorMap = colors;
-    actorColorWarnings = warnings;
+function normalizeActorColorEntry(raw) {
+    const rawHex = (raw && typeof raw === 'object') ? raw.hex : raw;
+    if (rawHex == null || rawHex === '' || typeof rawHex === 'boolean') return null;
+    const hex = Number(rawHex);
+    if (!Number.isInteger(hex) || hex < 0 || hex > 0xffffff) return null;
+    const colorName = (raw && typeof raw === 'object' && typeof raw.colorName === 'string' && raw.colorName)
+        ? raw.colorName
+        : actorColorName(hex);
+    return { hex, colorName };
+}
+
+function toActorColorMap(source) {
+    if (source instanceof Map) {
+        const map = new Map();
+        for (const [name, raw] of source) {
+            const entry = normalizeActorColorEntry(raw);
+            if (entry) map.set(String(name), entry);
+        }
+        return map;
+    }
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return null;
+    const map = new Map();
+    for (const [name, raw] of Object.entries(source)) {
+        const entry = normalizeActorColorEntry(raw);
+        if (entry) map.set(String(name), entry);
+    }
+    return map;
+}
+
+/**
+ * 消费后端统一下发的角色配色表（services/storyboard_spatial/actor_palette.py）：
+ * 更新模块级映射与配色告警，并把 actorColors / actorColorsHash 以**不可枚举**
+ * 属性挂在返回的 previews 数组上（不影响 toEqual / 展开 / JSON 序列化），
+ * 让跨 await 持有该数组的重放方直接携带本故事板颜色表。
+ */
+function applyActorColors(previews, result) {
+    const mapOrNull = toActorColorMap(result?.actor_colors);
+    actorColorMap = mapOrNull;
+    actorColorWarnings = Array.isArray(result?.actor_color_warnings) ? result.actor_color_warnings : [];
+    const actorColorsHash = typeof result?.actor_colors_hash === 'string' ? result.actor_colors_hash : '';
+    if (Array.isArray(previews)) {
+        Object.defineProperty(previews, 'actorColors', {
+            value: mapOrNull,
+            enumerable: false,
+            configurable: true,
+            writable: true,
+        });
+        Object.defineProperty(previews, 'actorColorsHash', {
+            value: actorColorsHash,
+            enumerable: false,
+            configurable: true,
+            writable: true,
+        });
+    }
+    return { actorColors: mapOrNull, actorColorsHash };
 }
 
 /** 接口没带 scene_desc 时，用当前故事板里该镜的画面描述补上。预览不从这段文字猜握持或机位。 */
@@ -769,10 +819,11 @@ export function previewAspect() {
  * helper 集合与 LLM prompt 契约（llm/script_parser.py THREE_SCENE_CODE_REQUIREMENTS）
  * 一一对应，两端需同步修改（makeActor 只接受 facing/pose，color 由 actorColors 决定）。
  *
- * actorColors：Map<角色名, {index, hex, colorName}>，默认取模块级映射
- * （fetchSpatialPreviews 时由 assignActorColors 预扫描全部分镜得到）。
+ * actorColors：Map<角色名, {hex, colorName}> 或后端 actor_colors 普通对象，
+ * 默认取模块级映射（fetchSpatialPreviews 从后端 actor_colors 下发写入）。
  */
 function createReplayContext(THREE, aspect, actorColors = actorColorMap) {
+    actorColors = toActorColorMap(actorColors);
     const ar = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
     const ctx = {
         THREE,
@@ -877,12 +928,15 @@ function createReplayContext(THREE, aspect, actorColors = actorColorMap) {
             return mesh;
         },
         makeActor(name, x = 0, z = 0, options = {}) {
-            // 颜色只认「角色名 → 颜色」映射（同名跨镜同色、同镜不撞色）；
-            // LLM 显式传的 color 一律忽略——颜色只有这一个真源。
-            const assigned = actorColors && actorColors.get(String(name));
+            // 颜色只认后端下发的「角色名 → 颜色」映射（同名跨镜同色）；
+            // LLM 显式传的 color 一律忽略。未覆盖的动态角色才本地兜底取色。
+            const assigned = actorColors && (actorColors.get(String(name)) || actorColors.get(String(name).trim()));
             const color = assigned
                 ? assigned.hex
-                : pickFallbackColor(Object.values(ctx.actors).map((group) => group.userData.actorColor));
+                : pickFallbackColor(
+                    Object.entries(ctx.actors).filter(([key]) => key !== String(name)).map(([, group]) => group.userData.actorColor),
+                    { actorName: String(name), warnings: ctx.replayWarnings },
+                );
             const group = buildPreviewMannequin(THREE, color, String(name), Number(options.facing) || 0, options.pose);
             group.position.set(x, 0, z);
             applyPose(group, options.pose);
@@ -1414,7 +1468,7 @@ function liftHandheldProps(ctx) {
  * 应用本镜 setCamera。段起点按后端 is_segment_start（location 变更 ∪
  * startScene 同口径）；旧数据（完整序列）走原路径零回归。
  */
-export function replayToIndex(THREE, previews, index) {
+export function replayToIndex(THREE, previews, index, actorColors = actorColorMap) {
     const preview = previews[index];
     const composedWorld = (
         isCodePreview(preview)
@@ -1448,7 +1502,7 @@ export function replayToIndex(THREE, previews, index) {
             }
         }
         const { ctx, helpers } = cloneWorldForShot(
-            THREE, composedWorld, preview.three_scene.location_id,
+            THREE, composedWorld, preview.three_scene.location_id, actorColors,
         );
         let chainLength = 0;
         for (let j = start; j <= index; j++) {
@@ -1469,7 +1523,7 @@ export function replayToIndex(THREE, previews, index) {
     // 无 is_segment_start/location_id 字段时标记为 falsy/undefined，回退
     // 行为与旧逻辑完全一致（零回归）。
     if (!isCodePreview(preview)) {
-        const { ctx: emptyCtx } = createReplayContext(THREE, previewAspect());
+        const { ctx: emptyCtx } = createReplayContext(THREE, previewAspect(), actorColors);
         finishReplay(emptyCtx);
         return { ctx: emptyCtx, chainStart: index + 1, chainLength: 0 };
     }
@@ -1493,7 +1547,7 @@ export function replayToIndex(THREE, previews, index) {
             start--;
         }
     }
-    const { ctx, helpers } = createReplayContext(THREE, previewAspect());
+    const { ctx, helpers } = createReplayContext(THREE, previewAspect(), actorColors);
     let chainLength = 0;
     for (let j = start; j <= index; j++) {
         if (!isCodePreview(previews[j])) continue;
@@ -1567,9 +1621,9 @@ export function replayWorldCode(THREE, worldCode) {
  * 复制几何体），克隆对象打 isWorldClone 标记——销毁时跳过 geometry/
  * material 的 dispose（模板还要复用）。
  */
-function cloneWorldForShot(THREE, worldCode, locationId) {
+function cloneWorldForShot(THREE, worldCode, locationId, actorColors = actorColorMap) {
     const templateCtx = getWorldTemplateCtx(THREE, worldCode, locationId);
-    const fresh = createReplayContext(THREE, previewAspect());
+    const fresh = createReplayContext(THREE, previewAspect(), actorColors);
     const ctx = fresh.ctx;
     ctx.sceneLabel = templateCtx.sceneLabel;
     const templateChildren = templateCtx.root.children;
@@ -1768,19 +1822,17 @@ function toThree(pos) {
     return { x: x * SCALE, y: (z || 0) * SCALE, z: -(y || 0) * SCALE };
 }
 
-/** 存量 JSON 实体取色：道具固定绿；角色按名字取固定色（映射缺失时回退可见性色）。 */
-function entityColor(entity, actorColors = actorColorMap) {
+/** 存量 JSON：角色按名字取固定色；映射缺失时按本镜已用颜色选最远回退色。 */
+function entityColor(entity, actorColors = actorColorMap, usedHexes = []) {
     if (entity.kind === 'prop') return COLORS.prop;
     const assigned = actorColors && actorColors.get(String(entity.name || entity.id || ''));
     if (assigned) return assigned.hex;
-    const key = String(entity.visibility || 'visible').toLowerCase();
-    if (COLORS[key] !== undefined) return COLORS[key];
-    return COLORS.visible;
+    return pickFallbackColor(usedHexes);
 }
 
-function makeEntityMesh(THREE, entity, actorColors = actorColorMap) {
+function makeEntityMesh(THREE, entity, actorColors = actorColorMap, usedHexes = []) {
     const group = new THREE.Group();
-    const color = entityColor(entity, actorColors);
+    const color = entityColor(entity, actorColors, usedHexes);
     const isProp = entity.kind === 'prop';
     const opacity = String(entity.visibility || '').toLowerCase() === 'offscreen' ? 0.38 : 0.92;
 
@@ -1866,6 +1918,7 @@ export function makeAnchorGizmo(THREE, name, anchorInfo) {
 
 /** 按后端 three_scene JSON 构建 three.js 场景内容（不含灯光与观察相机）。 */
 function buildWorldGroup(THREE, threeScene, actorColors = actorColorMap) {
+    actorColors = toActorColorMap(actorColors);
     const group = new THREE.Group();
 
     const grid = new THREE.GridHelper(SCALE * 2.4, 24, 0xcbd5e1, 0xe5eaf1);
@@ -1889,7 +1942,10 @@ function buildWorldGroup(THREE, threeScene, actorColors = actorColorMap) {
     for (const entity of threeScene.entities || []) {
         const pos = toThree(entity.position);
         if (!pos) continue;
-        const mesh = makeEntityMesh(THREE, entity, actorColors);
+        const usedHexes = group.children
+            .map((child) => child.userData && child.userData.actorColor)
+            .filter(Number.isFinite);
+        const mesh = makeEntityMesh(THREE, entity, actorColors, usedHexes);
         mesh.position.set(pos.x, pos.y, pos.z);
         group.add(mesh);
     }
@@ -2022,18 +2078,22 @@ function entitiesHtml(preview, replayCtx) {
  * 角色时对照用），外加道具/场景体块/机位/上一镜机位/焦点的固定色块。
  * 角色色只读重放结果（userData.actorColor），不重新计算。
  */
-function legendHtml(preview, replayCtx) {
+function legendHtml(preview, replayCtx, actorColors = actorColorMap) {
     const actors = [];
     if (replayCtx) {
         for (const [name, group] of Object.entries(replayCtx.actors)) {
             actors.push({ name: String(name), color: Number(group.userData.actorColor) });
         }
     } else {
+        const colorMap = toActorColorMap(actorColors);
+        const usedHexes = [];
         for (const entity of (preview.three_scene && preview.three_scene.entities) || []) {
             if (!entity || entity.kind === 'prop') continue;
+            const color = entityColor(entity, colorMap, usedHexes);
+            usedHexes.push(color);
             actors.push({
                 name: String(entity.name || entity.id || '?'),
-                color: entityColor(entity),
+                color,
             });
         }
     }
@@ -2219,6 +2279,7 @@ class Spatial3dSession {
     constructor(THREE, previews, startIndex) {
         this.THREE = THREE;
         this.previews = previews;
+        this.actorColors = (previews && previews.actorColors) || null;
         this.index = startIndex;
         this.rafId = 0;
         this._destroyed = false;   // destroy 幂等标志（见 destroy）
@@ -2625,6 +2686,17 @@ class Spatial3dSession {
             preview.three_scene.code = newCode;
             scene._fullPrompt = { ...scene._fullPrompt, ...promptJson };
             invalidateSpatialPreviewCache();
+            // 缓存失效同时清掉了全局 actorColorMap：重拉最新预览与后端配色表，
+            // 拉新失败才退回 this.actorColors 旧表，避免全片人偶掉成兜底随机色。
+            try {
+                const fresh = await fetchSpatialPreviews(state.storyboardId, { forceRefresh: true });
+                if (Array.isArray(fresh) && fresh.length) {
+                    this.previews = fresh;
+                    this.actorColors = fresh.actorColors || this.actorColors;
+                    const idx = fresh.findIndex((item) => String(item.scene_id) === String(preview.scene_id));
+                    if (idx >= 0) this.index = idx;
+                }
+            } catch (_) { /* 拉新失败时用 this.actorColors 旧表兜底重放 */ }
             this.show(this.index);
             syncShotConformity(sceneId);
             this._showChatNote('✓ 本镜 3D 场景已重新生成', 'ok');
@@ -3236,7 +3308,7 @@ class Spatial3dSession {
             // three.js 代码方案：重放序列内 startScene → 本镜的代码链
             // （新拆分产物带 world_code 时 replayToIndex 内部走
             // 「location 世界 ⊕ 段内增量链」合成，worldGroup 从缓存克隆）
-            const replay = replayToIndex(this.THREE, this.previews, this.index);
+            const replay = replayToIndex(this.THREE, this.previews, this.index, this.actorColors || actorColorMap);
             replayCtx = replay.ctx;
             chainStart = replay.chainStart;
             chainLength = replay.chainLength;
@@ -3260,7 +3332,7 @@ class Spatial3dSession {
             }
             this.worldGroup.add(this.gizmoGroup);
         } else {
-            this.worldGroup = buildWorldGroup(this.THREE, preview.three_scene);
+            this.worldGroup = buildWorldGroup(this.THREE, preview.three_scene, this.actorColors || actorColorMap);
         }
         this.scene.add(this.worldGroup);
 
@@ -3291,7 +3363,7 @@ class Spatial3dSession {
         this.el.prev.disabled = total <= 1;
         this.el.next.disabled = total <= 1;
         this.el.entities.innerHTML = entitiesHtml(preview, replayCtx);
-        this.el.legend.innerHTML = legendHtml(preview, replayCtx);
+        this.el.legend.innerHTML = legendHtml(preview, replayCtx, this.actorColors || actorColorMap);
         this._refreshSpatialPromptSection(preview);
         if (isCodePreview(preview)) {
             this.el.code.hidden = false;

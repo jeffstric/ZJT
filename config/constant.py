@@ -11,7 +11,7 @@
 
 import random
 from datetime import datetime
-from typing import Union, Dict, List, Optional
+from typing import Any, Union, Dict, List, Optional
 
 # 从统一配置系统导入（新系统）
 from config.unified_config import (
@@ -3092,6 +3092,33 @@ class SpatialPromptConstants:
     SPATIAL_PLAN_MIN_HEIGHT_PX = 640
     SPATIAL_PLAN_MAX_HEIGHT_PX = 1400
 
+    # ---- 3D 人偶颜色唯一真源（后端计算下发，前端只按表染色）----
+    # 后端 services/storyboard_spatial/actor_palette.py 是全链路唯一配色方；
+    # 前端不再自行分配颜色，只消费 /spatial-previews 下发的 actor_colors。
+    # 顺序/色值与前端 spatial_actor_palette.js 的 ACTOR_PALETTE 保持一致。
+    THREE_SHOT_ACTOR_COLORS_VERSION = 1
+    # 同镜颜色感知色差（CIEDE2000）门槛，与配色算法配套。
+    ACTOR_SHOT_MIN_COLOR_DISTANCE = 35
+    # 机位截图渲染契约版本：后端配色表唯一化后升到 5。前端 three_shot_capture.js
+    # CAPTURE_VER 与此保持一致（跨端测试对拍），后端消费截图时也强制校验。
+    THREE_SHOT_CAPTURE_VER = 5
+    # 带人偶的俯视鸟瞰渲染契约版本：色板/染色变更时同步 +1，避免旧色人偶鸟瞰与新截图同传。
+    TOPVIEW_VER = 3
+    THREE_SHOT_ACTOR_PALETTE = (
+        ("蓝", 0x2563EB),
+        ("橙", 0xF97316),
+        ("绿", 0x4D7C0F),
+        ("粉", 0xF9A8D4),
+        ("青", 0x2DD4BF),
+        ("紫", 0xC026D3),
+        ("黄", 0xFBBF24),
+        ("天蓝", 0x38BDF8),
+        ("红", 0xE11D48),
+        ("青柠", 0xA3E635),
+        ("灰", 0x737373),
+        ("银白", 0xF8FAFC),
+    )
+
     # ---- 异步 3D 任务（spatial_3d_task）----
     # 任务租约：单镜 3D 生成（LLM + 守卫链 + 审核）可能到分钟级，租约按
     # 「段内串行逐镜推进」的整体任务发放，必须大于单镜 LLM 调用链预算。
@@ -5304,3 +5331,92 @@ def generate_default_nickname(used_names=None) -> str:
         if name not in used:
             return name
     return random.choice(NICKNAME_ADJECTIVES) + random.choice(NICKNAME_ANIMALS)
+
+# ==================== 微信内 openid 中转（固定出口 IP）====================
+class WechatOpenidRelayConstants:
+    """微信内 openid 中转（固定出口 IP）常量。
+
+    背景：`sns/oauth2/access_token` 属公众号接口，受公众号后台「API IP 白名单」
+    约束；主站出口 IP 不固定，故可选用一台固定出口 IP 的中转节点（squid 正向
+    代理，仅放行 `CONNECT api.weixin.qq.com:443`）发起该请求。
+
+    配置键路径：`pay.wxpay.openid_relay.*`（动态配置：DB 优先 + YAML 兜底）。
+    真实 `proxy_url`（含代理凭据）只写 `config_prod.yml`，禁止提交、禁止入日志。
+
+    未配置 / `enabled=false` 时，行为与改动前完全一致（直连、超时 30s、不传 proxy）。
+    运维手册见 docs/backend/wechat_openid_relay.md。
+    """
+
+    # —— 配置键（相对 pay.wxpay.openid_relay 之下）——
+    KEY_ENABLED = 'enabled'
+    KEY_PROXY_URL = 'proxy_url'
+    KEY_CA_BUNDLE = 'ca_bundle'
+    KEY_TIMEOUT_SECONDS = 'timeout_seconds'
+    KEY_FALLBACK_DIRECT = 'fallback_direct'
+    KEY_EXPECTED_EGRESS_IP = 'expected_egress_ip'
+
+    # —— 默认值 ——
+    ENABLED_DEFAULT = False
+    PROXY_URL_DEFAULT = ''
+    CA_BUNDLE_DEFAULT = ''
+    TIMEOUT_SECONDS_DEFAULT = 30
+    FALLBACK_DIRECT_DEFAULT = False
+    EXPECTED_EGRESS_IP_DEFAULT = ''
+
+    # 改动前的直连超时（秒）：中转关闭时固定用它，保证零行为变化
+    DIRECT_TIMEOUT_SECONDS = 30.0
+
+    # 微信换取 openid 接口（全项目唯一受公众号 IP 白名单影响的调用点）
+    WECHAT_OPENID_URL = 'https://api.weixin.qq.com/sns/oauth2/access_token'
+    GRANT_TYPE = 'authorization_code'
+
+    # 微信返回码：40164 = 调用来源 IP 不在公众号「API IP 白名单」
+    ERRCODE_IP_NOT_IN_WHITELIST = 40164
+    # 微信返回码：40029 = code 无效（正常业务错误，照旧返回）
+    ERRCODE_INVALID_CODE = 40029
+
+    # —— HTTP 状态码 ——
+    HTTP_CONFIG_INCOMPLETE = 500
+    HTTP_RELAY_NOT_CONFIGURED = 503
+    HTTP_RELAY_UNAVAILABLE = 502
+    HTTP_WECHAT_BUSINESS_ERROR = 400
+
+    # —— 提示文案 ——
+    MSG_CONFIG_INCOMPLETE = '微信配置不完整'
+    MSG_RELAY_NOT_CONFIGURED = 'openid 中转节点未配置'
+    MSG_RELAY_UNAVAILABLE = 'openid 中转节点不可用'
+    MSG_WHITELIST_HINT = (
+        'openid 换取被微信拒绝（40164）：中转出口 IP 不在公众号「API IP 白名单」，'
+        '请把中转出口 IP 加入白名单'
+    )
+
+    # 代理跳 TLS 前缀：proxy_url 以此开头时用 httpx.Proxy + 自签 CA 校验
+    HTTPS_PROXY_SCHEME = 'https://'
+
+    @staticmethod
+    def parse_bool(value: Any, default: bool = False) -> bool:
+        """把 YAML/DB 返回的开关值解析成 bool。
+
+        DB 动态配置（value_type=bool）已是真 bool；YAML 里若写成带引号的
+        "false"/"0" 字符串，裸 bool() 会得到 True，必须按字符串语义解析。
+
+        Args:
+            value: 配置原始值（bool / 数字 / 字符串 / None）
+            default: 无法识别时返回的默认值
+
+        Returns:
+            解析后的布尔值
+        """
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return bool(value)
+        text = str(value).strip().lower()
+        if text in ('true', '1', 'yes', 'on'):
+            return True
+        if text in ('false', '0', 'no', 'off', ''):
+            return False
+        return default
+

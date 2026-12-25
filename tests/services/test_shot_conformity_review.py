@@ -22,7 +22,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from config.constant import StoryboardFeatureFlags
+from config.constant import SpatialPromptConstants, StoryboardFeatureFlags
+from services.storyboard_reference_prompt_service import hash_three_scene_code
 
 try:
     from enterprise.services.license.errors import LicenseAccessDenied
@@ -298,21 +299,29 @@ def test_scene_fingerprints_skips_scenes_without_code(monkeypatch):
 
 
 def test_build_review_inputs_uses_shot_actor_visibility(monkeypatch):
-    """审查文字事实与生图同源：three_shot 实测出画的角色不进颜色身份行。"""
+    """审查文字事实与生图同源：后端颜色表写色、实测出画角色不进颜色身份行。"""
     class _Cli:
         def scene_context(self, scene_id):
-            return {"reference_image_items": []}
+            return {
+                "reference_image_items": [],
+                "actor_colors_hash": "map-h1",
+                "actor_prompt_colors": {"李卫国": "蓝色", "王小胖": "橙色"},
+            }
 
     monkeypatch.setattr(inputs_mod, "StoryboardAgentCliService", lambda: _Cli())
     monkeypatch.setattr(inputs_mod, "build_shot_top_view_item", lambda prompt: None)
+    code = (
+        "startScene('保安更衣室');\n"
+        "makeActor('李卫国', 0.15, -0.45, {facing: 0, pose: 1});\n"
+        "makeActor('王小胖', 0.0, -2.0, {facing: 0, pose: 1});\n"
+        "setCamera(1.2, 1.6, 0.5, 0.1, 1.5, -2.0, 45);"
+    )
     prompt = {
-        "three_scene_code": (
-            "startScene('保安更衣室');\n"
-            "makeActor('李卫国', 0.15, -0.45, {facing: 0, pose: 1});\n"
-            "makeActor('王小胖', 0.0, -2.0, {facing: 0, pose: 1});\n"
-            "setCamera(1.2, 1.6, 0.5, 0.1, 1.5, -2.0, 45);"
-        ),
+        "three_scene_code": code,
         "three_shot_ref_image": "/upload/three.png",
+        "three_shot_ref_capture_ver": SpatialPromptConstants.THREE_SHOT_CAPTURE_VER,
+        "three_shot_ref_code_hash": hash_three_scene_code(code),
+        "three_shot_ref_actor_color_hash": "map-h1",
         "three_shot_actor_visibility": {
             "camera": {
                 "eye": {"x": 1.2, "y": 1.6, "z": 0.5},
@@ -334,6 +343,24 @@ def test_build_review_inputs_uses_shot_actor_visibility(monkeypatch):
     assert "李卫国位于画面外、镜头拍不到" in review_inputs.composition_directive
     assert "蓝色人偶=李卫国" not in review_inputs.composition_directive
     assert "橙色人偶=王小胖（画面中央）" in review_inputs.composition_directive
+
+    # 截图拍摄时的配色表 hash 与当前后端表不一致：旧截图与颜色身份行一并拒用
+    mismatch_prompt = {**prompt, "three_shot_ref_actor_color_hash": "old-map-hash"}
+    mismatch_inputs = inputs_mod.build_review_inputs(
+        scene, mismatch_prompt, storyboard, shot_url="/upload/shot.png", chain_codes=[],
+    )
+    assert mismatch_inputs is not None
+    assert mismatch_inputs.three_ref_url == ""
+    assert "机位距焦点" in mismatch_inputs.composition_directive
+    assert "站位身份标识" not in mismatch_inputs.composition_directive
+
+    # capture_ver 为 None（如缺房间超时写 null）同样视为不可用
+    stale_ver_inputs = inputs_mod.build_review_inputs(
+        scene, {**prompt, "three_shot_ref_capture_ver": None},
+        storyboard, shot_url="/upload/shot.png", chain_codes=[],
+    )
+    assert stale_ver_inputs.three_ref_url == ""
+    assert "站位身份标识" not in stale_ver_inputs.composition_directive
 
 
 def test_build_review_inputs_passes_glb_boxes_of_generation_location(monkeypatch):
@@ -485,6 +512,34 @@ def test_judge_without_three_ref_url_warns_model(monkeypatch):
     assert P.NO_THREE_REF_NOTE in calls[0]["system"]
 
 
+def test_judge_explains_missing_color_identity_line(monkeypatch):
+    """有截图但无颜色身份行（或身份行存在但截图读取失败）时，提示词不与材料打架。"""
+    identity_text = (
+        "【构图指令】机位距焦点约 2.0 米。"
+        "【站位身份标识】附加参考图中的彩色人偶仅用于表示站位与身份：蓝色人偶=王小胖（画面中央）。"
+        "请严格按人偶的左右排布安排人物站位；成图中人物穿剧本服装，人偶颜色不保留在成图里。"
+    )
+    calls = _patch_vl(monkeypatch, content=json.dumps(VALID, ensure_ascii=False))
+    asyncio.run(judge_review(_inputs(composition_directive=identity_text)))
+    assert "若文字事实里有「站位身份标识」" in calls[0]["system"]
+
+    # 有截图但身份行被后端省略：system 明确禁止按颜色猜人名
+    calls2 = _patch_vl(monkeypatch, content=json.dumps(VALID, ensure_ascii=False))
+    asyncio.run(judge_review(_inputs()))
+    assert "禁止按人偶颜色猜角色姓名" in calls2[0]["system"]
+
+    # 身份行原本有、但 three_ref 图片加载失败：facts 中剔除身份段，不与 NO_THREE_REF_NOTE 矛盾
+    calls3 = _patch_vl(
+        monkeypatch, content=json.dumps(VALID, ensure_ascii=False),
+        unreadable=("http://x/three.png",),
+    )
+    asyncio.run(judge_review(_inputs(composition_directive=identity_text)))
+    assert P.NO_THREE_REF_NOTE in calls3[0]["system"]
+    assert "站位身份标识" not in calls3[0]["user"]
+    assert "附加参考图中的彩色人偶" not in calls3[0]["user"]
+    assert "机位距焦点约 2.0 米" in calls3[0]["user"]
+
+
 def test_judge_unparsable_reply_raises(monkeypatch):
     _patch_vl(monkeypatch, content="我觉得差不多")
     with pytest.raises(ReviewUnparsableError):
@@ -510,10 +565,12 @@ def test_judge_without_vl_model_raises(monkeypatch):
 # ==================== review_shot_conformity 编排 ====================
 
 class _FakeCliService:
-    """替身 scene_context：返回生图参考图清单。"""
+    """替身 scene_context：返回生图参考图清单与后端颜色表版本。"""
 
     def scene_context(self, scene_id):
         return {
+            "actor_colors_hash": "map-h1",
+            "actor_prompt_colors": {"王小胖": "橙色"},
             "reference_image_items": [
                 {"type": "角色", "source_type": "character", "name": "王小胖", "url": "http://x/a.png"},
                 {"type": "场景", "source_type": "location", "name": "更衣室", "url": "http://x/scene.png",
@@ -531,6 +588,9 @@ def world(monkeypatch):
         "prompt_json": {
             "three_scene_code": "setCamera(0,1.6,3,0,1.0,0,50)",
             "three_shot_ref_image": "/upload/storyboard/pic/t.png",
+            "three_shot_ref_capture_ver": SpatialPromptConstants.THREE_SHOT_CAPTURE_VER,
+            "three_shot_ref_code_hash": hash_three_scene_code("setCamera(0,1.6,3,0,1.0,0,50)"),
+            "three_shot_ref_actor_color_hash": "map-h1",
             "scene_desc": "x", "perspective": "中景", "character_desc": "王小胖",
         },
     }

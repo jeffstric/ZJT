@@ -508,63 +508,8 @@ def test_reconcile_applies_missing_actor_fix(monkeypatch):
     assert "画面边缘站着【【李卫国】】" in parsed["shot_groups"][0]["shots"][0]["opening_frame_description"]
 
 
-def test_replay_actor_colors_follows_palette():
-    """人偶颜色重放：makeActor 递增消耗色号（蓝橙绿紫黄），startScene 重置，
-    moveActor 不消耗。修复前 BUG：moveActor 也被当 makeActor 递增。"""
-    from services.storyboard_spatial.three_collision import (
-        parse_actor_poses,
-        replay_actor_colors,
-    )
-    codes = [
-        "startScene('大堂');\n"
-        "makeActor('李卫国', -2, 2, {facing: 79});\n"   # idx0 → 蓝
-        "makeActor('赵志高', 0.5, 2.5, {facing: -101});\n"  # idx1 → 橙
-        "makeActor('王小胖', -1.0, 1.5, {facing: 56});",  # idx2 → 绿
-        "moveActor('李卫国', -2.0, 2.0, {facing: 79});",  # 不消耗色号
-    ]
-    colors = replay_actor_colors(codes)
-    assert colors == {"李卫国": "蓝色", "赵志高": "橙色", "王小胖": "绿色"}
-    # startScene 重置：新序列首个 makeActor 回到蓝
-    codes2 = [
-        codes[0],
-        "startScene('更衣室');\nmakeActor('李卫国', 0.2, -0.65, {facing: 0});\n"  # idx0 → 蓝
-        "makeActor('王小胖', 2.1, 1.0, {facing: 55});",  # idx1 → 橙
-    ]
-    colors2 = replay_actor_colors(codes2)
-    assert colors2 == {"李卫国": "蓝色", "王小胖": "橙色"}
-
-
-def test_replay_actor_colors_implicit_move_actor_create():
-    """moveActor 隐式创建（前端沙箱容错语义）同样消耗色号。
-
-    真机 2026-11-18 分镜4：王小胖在分镜3 才以 moveActor 首次登场（从未
-    makeActor），前端给他分配紫色，后端旧逻辑只数 makeActor → 「站位身份
-    标识」行漏掉王小胖（只剩橙色人偶=赵志高），颜色锚定少一人。
-    """
-    from services.storyboard_spatial.three_collision import replay_actor_colors
-    codes = [
-        "startScene('大厦大堂');\n"
-        "makeActor('李卫国', -1.2, 0.5);\n"     # idx0 → 蓝
-        "makeActor('赵志高', 2.2, -1.2);\n"     # idx1 → 橙
-        "makeActor('上班族们', 3.2, 3.0);",     # idx2 → 绿
-        "moveActor('王小胖', 1.9, 1.5, {facing: 223});",  # 隐式创建 → idx3 紫
-        "moveActor('赵志高', 0.9, 0.4);",        # 已存在，不消耗
-    ]
-    assert replay_actor_colors(codes) == {
-        "李卫国": "蓝色",
-        "赵志高": "橙色",
-        "上班族们": "绿色",
-        "王小胖": "紫色",
-    }
-    # startScene 重置后，隐式创建同样从蓝色重新数
-    assert replay_actor_colors([
-        "startScene('更衣室');",
-        "moveActor('李卫国', 0, 0);",  # 隐式创建 → 蓝
-    ]) == {"李卫国": "蓝色"}
-
-
 def test_directive_color_identity_line():
-    """无底图镜（传机位截图）的构图指令含站位身份标识行：颜色与方位绑定。"""
+    """颜色身份原样使用截图映射；旧截图缺映射时安全省略，不按调用顺序猜色。"""
     from services.storyboard_spatial.three_composition import (
         build_directive_for_scene,
         tan_h_from,
@@ -577,15 +522,23 @@ def test_directive_color_identity_line():
     # 16:9 横屏 tan_h：竖屏 9:16 下该机位横向视野装不下两人分居两侧
     #（王小胖会被判出画、跳过身份行）
     directive, _, _ = build_directive_for_scene(
-        code, [], tan_h=tan_h_from(45, 16 / 9), include_color_identity=True
+        code, [], tan_h=tan_h_from(45, 16 / 9), include_color_identity=True,
+        actor_color_names={"李卫国": "紫色", "王小胖": "天蓝色"},
     )
     assert "站位身份标识" in directive
-    assert "蓝色人偶=李卫国（画面中央）" in directive
-    assert "橙色人偶=王小胖（画面右侧）" in directive
+    assert "紫色人偶=李卫国（画面中央）" in directive
+    assert "天蓝色人偶=王小胖（画面右侧）" in directive
+    assert "蓝色人偶=李卫国" not in directive
     assert "人偶颜色不保留在成图里" in directive
     # 不启用（有底图镜）时无身份行
     directive2, _, _ = build_directive_for_scene(code, [], include_color_identity=False)
     assert "站位身份标识" not in directive2
+    # 旧截图没有新元数据：保留其余构图指令，但省略可能错误的颜色身份。
+    directive3, _, _ = build_directive_for_scene(
+        code, [], tan_h=tan_h_from(45, 16 / 9), include_color_identity=True,
+    )
+    assert "机位距焦点" in directive3
+    assert "站位身份标识" not in directive3
 
 
 def test_framing_push_in_for_far_medium_shot():

@@ -1,7 +1,9 @@
 """空镜底图文案和写回。分镜出图保留场景库照片和 3D 截图，不读已存空镜。"""
 import json
 
+from config.constant import SpatialPromptConstants
 from model.storyboard_scene import StoryboardScene
+from services.storyboard_reference_prompt_service import hash_three_scene_code
 from script_writer_core.constant import ItemType
 from services.storyboard_agent_cli_service import StoryboardAgentCliService
 from services.storyboard_spatial.scene_plate_prompt import (
@@ -156,6 +158,9 @@ def test_generate_image_keeps_scene_photo_and_three_still(monkeypatch):
     prompt_json = {
         "three_scene_code": "startScene('x');",
         "three_shot_ref_image": "upload/marketing/pic/storyboard/three_118.png",
+        "three_shot_ref_capture_ver": SpatialPromptConstants.THREE_SHOT_CAPTURE_VER,
+        "three_shot_ref_code_hash": hash_three_scene_code("startScene('x');"),
+        "three_shot_ref_actor_color_hash": "map-hash-test",
         "scene_background_plate": {"url": "/upload/storyboard/scene_plate/cell.png"},
     }
     base_items = [
@@ -226,9 +231,13 @@ def _iso_prompt_json():
         "three_scene_code": ISO_CODE,
         "scene_desc": "更衣室内长凳、排开的更衣柜与洗手台依次退入景深。",
         "three_shot_ref_image": "upload/marketing/pic/storyboard/three_805.png",
+        "three_shot_ref_capture_ver": SpatialPromptConstants.THREE_SHOT_CAPTURE_VER,
+        "three_shot_ref_code_hash": hash_three_scene_code(ISO_CODE),
+        "three_shot_ref_actor_color_hash": "map-hash-test",
         "shot_top_view_image": {
             "url": "/upload/storyboard/topview/shot805.png",
             "camera": ISO_CAMERA_SNAPSHOT,
+            "capture_ver": SpatialPromptConstants.TOPVIEW_VER,
             "generated_at": "2026-11-21T00:00:00Z",
         },
         "scene_plate": {"url": "/upload/location/plate/plate_iso.png", "ratio": "9:16"},

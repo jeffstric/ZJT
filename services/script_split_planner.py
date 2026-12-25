@@ -25,8 +25,15 @@ def anchorize_script(script_content: str) -> List[Dict[str, Any]]:
     block 是规划模型不可再分的引用单元——分段校验要求每个 block 恰好归属一段，
     而 quality 编译要求每个 segment 原文不超过该上限，超长 block 会让规划无解
     （重试必败，2026-11-02 task 286/287 事故）。
-    锚点化绝不改变原文内容或顺序。每个 block 记录行号范围、内容 sha256 和原文；
-    切细产生的多个 block 共享原 block 的行号范围（仅辅助元数据，无下游消费）。
+    锚点化绝不改变原文内容或顺序。每个 block 记录行号范围、内容 sha256、字符数
+    char_count 和原文；切细产生的多个 block 共享原 block 的行号范围（仅辅助元数据，
+    无下游消费）。
+
+    char_count 由后端精确计算（len(content)，含空白与换行），供规划模型直接累加判断段
+    容量，避免模型自行数字符产生误差。段原文字符数口径必须与后端拼接方式一致：
+    sum(char_count) + 2 ×（block 数 − 1），因为后端用空行（两个换行符）拼接各 block。
+    quality 编译（enterprise contract.py）与 plan_to_segments 都按该口径用 len() 硬校验
+    SEGMENT_MAX_SOURCE_CHARS，口径不一致会让模型算出来不超限、后端却判超限。
 
     见设计文档 §6.1。
     """
@@ -51,6 +58,8 @@ def anchorize_script(script_content: str) -> List[Dict[str, Any]]:
                 "start_line": block_start_line,
                 "end_line": block_end_line,
                 "content_sha256": hashlib.sha256(part.encode("utf-8")).hexdigest(),
+                # 后端精确字符数（含空白）：段容量判断以它为准，口径与编译期 len() 一致
+                "char_count": len(part),
                 "content": part,
             })
 
