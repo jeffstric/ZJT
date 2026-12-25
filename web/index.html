@@ -614,7 +614,7 @@
             仅支持<span style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; font-weight: bold;">商业版本</span> 智剧通 可以选择服务商
           </div>
 
-          <!-- 自动替换实现方价格差异上限（用户级开关） -->
+          <!-- 自动替换实现方算力增幅上限（用户级开关） -->
           <div class="settings-item" style="margin-bottom: 24px; padding: 12px 14px; background: rgba(0,0,0,0.03); border-radius: 6px;">
             <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 500; color: var(--text);">
               <input
@@ -623,28 +623,39 @@
                 :disabled="isCommunityEdition || retryPriceToleranceSaving"
                 @change="handleRetryPriceToleranceChange"
               >
-              限制自动替换供应商的价格差异
+              限制失败自动替换时的算力增幅
             </label>
             <div v-if="retryPriceToleranceEnabled" style="margin-top: 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-              <span style="font-size: 13px; color: var(--muted);">替换后的供应商价格最多比原供应商贵</span>
+              <span style="font-size: 13px; color: var(--muted);">替换后的供应商，算力消耗最多比任务开始时使用的供应商高</span>
               <input
                 type="number"
                 class="input"
                 style="width: 100px;"
-                min="100"
+                min="10"
                 step="10"
                 placeholder="130"
                 v-model.number="retryPriceToleranceThreshold"
                 :disabled="isCommunityEdition || retryPriceToleranceSaving"
                 @change="handleRetryPriceToleranceChange"
               >
-              <span style="font-size: 13px; color: var(--muted);">%（100% = 最多贵一倍）</span>
+              <span style="font-size: 13px; color: var(--muted);">%</span>
             </div>
-            <p class="settings-lock-hint" style="margin-top: 8px;">
-              开启后，供应商失败自动替换时只选择价格差异不超出的候选，超出差异的供应商将被跳过
-              （价格以任务提交时实际使用的供应商为基准，多轮替换也不会越换越贵）。
-              关闭时不限制价格差异。
+            <p v-if="retryPriceToleranceEnabled && retryPriceToleranceExample" class="settings-lock-hint" style="margin-top: 8px;">
+              即最高为任务开始时使用的供应商的 <strong>{{ retryPriceToleranceExample.multiplier }}</strong> 倍。
+              例如：任务开始时使用的供应商需要 10 算力，替换后最多消耗 {{ retryPriceToleranceExample.maxPower }} 算力。
             </p>
+            <p class="settings-lock-hint" style="margin-top: 8px;">
+              仅在供应商失败后自动替换时生效。每次替换都与任务开始时使用的供应商比较，不会以上一次供应商为基准累计放大上限。
+              关闭后不限制算力增幅。
+            </p>
+            <details class="settings-lock-hint" style="margin-top: 8px;">
+              <summary style="cursor: pointer;">查看详细规则</summary>
+              <ul style="margin: 8px 0 0; padding-left: 20px;">
+                <li>算力消耗根据当前任务类型、时长、分辨率等参数计算，并非供应商的通用单价。</li>
+                <li>算力消耗更低的候选供应商可以正常选择，此设置只限制替换后的算力上限。</li>
+                <li>无法取得任务开始时使用的供应商的算力数据时，本限制不生效；无法取得某个候选供应商的算力数据时，该候选不受此限制。</li>
+              </ul>
+            </details>
           </div>
 
           <div v-if="Object.keys(availableImplementations).length === 0" style="text-align: center; color: var(--muted); padding: 20px;">
