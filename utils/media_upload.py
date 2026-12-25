@@ -104,7 +104,7 @@ def resolve_media_extension(filename: Optional[str]) -> str:
 
 
 def max_upload_size_for_ext(ext: str) -> int:
-    """按扩展名所属媒体类别返回大小上限（字节）。"""
+    """按扩展名所属媒体类别返回安全硬上限（字节）。"""
     if ext in MediaUploadSafetyConstants.IMAGE_EXTS:
         return MediaUploadSafetyConstants.MAX_IMAGE_SIZE
     if ext in MediaUploadSafetyConstants.VIDEO_EXTS:
@@ -128,7 +128,12 @@ def check_media_magic(ext: str, head: bytes) -> bool:
     return check is not None and check(head)
 
 
-def save_upload_chunked(upload_file, file_path: str, ext: str) -> int:
+def save_upload_chunked(
+    upload_file,
+    file_path: str,
+    ext: str,
+    max_size_bytes: Optional[int] = None,
+) -> int:
     """分块读取上传文件写盘，带魔数校验与大小上限。
 
     Args:
@@ -136,6 +141,7 @@ def save_upload_chunked(upload_file, file_path: str, ext: str) -> int:
             须在工作线程中调用）
         file_path: 目标落盘路径
         ext: 已通过白名单校验的扩展名（含点号）
+        max_size_bytes: 可选的业务大小上限；与媒体安全硬上限取较小值
 
     Returns:
         实际写入的字节数
@@ -143,7 +149,11 @@ def save_upload_chunked(upload_file, file_path: str, ext: str) -> int:
     Raises:
         UploadValidationError: 魔数不匹配或超过大小上限（此时半成品文件已被清理）
     """
-    max_size_bytes = max_upload_size_for_ext(ext)
+    hard_limit_bytes = max_upload_size_for_ext(ext)
+    if max_size_bytes is not None:
+        max_size_bytes = min(max_size_bytes, hard_limit_bytes)
+    else:
+        max_size_bytes = hard_limit_bytes
     head = upload_file.file.read(MediaUploadSafetyConstants.MAGIC_SCAN_BYTES)
 
     check = _MAGIC_CHECKS.get(ext)

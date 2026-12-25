@@ -6394,7 +6394,8 @@ async def upload_agent_video(
         else:
             max_duration = get_dynamic_config_value('upload', 'max_video_duration_seconds', default=UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT)
 
-        if video_info['duration'] > max_duration + 1:
+        effective_max_duration = max_duration if purpose == 'reference' else max_duration + 1
+        if video_info['duration'] > effective_max_duration:
             _safe_remove_file(file_path)
             return JSONResponse({
                 'success': False,

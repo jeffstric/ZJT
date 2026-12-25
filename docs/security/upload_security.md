@@ -29,8 +29,11 @@
 | 魔数校验 | `utils/media_upload.py` `save_upload_chunked()` / `check_media_magic()` | 按扩展名校验文件头前 32 字节（PNG/JPEG/RIFF 容器/ftyp/EBML/ID3/TIFF 双字节序 `II*\x00`/`MM\x00*` 等），伪造扩展名的 HTML 一律拒绝；`check_media_magic` 供已持有文件内容的调用方（`_validate_image_size`）复用 |
 | TIFF 归一化 | `utils/media_upload.py` `convert_tiff_file_to_png()` | tif/tiff 落盘后立即转 PNG 并删除原文件（见下节），`/upload/` 目录不得残留 `.tif` |
 | JFIF 归一化 | `utils/media_upload.py` `normalize_jfif_file_to_jpg()` | `.jfif` 内容即标准 JPEG（同 `FF D8 FF` 魔数），落盘后无损重命名为 `.jpg` 并删除原文件（见下节），`/upload/` 目录不得残留 `.jfif` |
-| 大小上限 | 同上 | 分块（1MB）读取累计字节数，超限立即中断并清理半成品：图片 10MB（tif/tiff/jfif 同档）、视频 200MB、音频 50MB |
+| 安全硬上限 | 同上 | 分块（1MB）读取累计字节数，超限立即中断并清理半成品：图片 10MB（tif/tiff/jfif 同档）、视频 200MB、音频 50MB |
+| 生视频业务上限 | `server.py` `/api/image-to-video/upload-media` | 图片读取 `upload.max_image_size_mb`（默认 10MB），视频读取 `upload.max_video_size_mb`（默认 50MB）；业务上限与安全硬上限取较小值。音视频时长读取 `upload.max_video_duration_seconds`（默认 30 秒），超时或解析失败均清理文件 |
 | nosniff 兜底 | `server.py` `cdn_redirect_middleware` | `/upload/` 静态响应统一带 `X-Content-Type-Options: nosniff`，禁止浏览器 MIME 嗅探（nginx 侧可再叠加同款头） |
+
+`/image-to-video` 页面初始化时从 `/api/system/server-config` 读取图片、视频大小及音视频总时长上限，主图、参考图、音频和视频在上传前预检；上传与时长验证请求均携带 `Authorization` 和 `X-User-Id`，时长上限通过 `/api/media/validate-duration` 的 `max_duration_seconds` 查询参数传递；上传失败按 `detail`、`message`、`error` 顺序展示后端具体原因。营销 Agent 的上传规则见 `docs/marketing_agent.md`。
 
 ## TIFF 归一化（tif/tiff 仅作为上传入口格式）
 
@@ -95,6 +98,8 @@ ext = resolve_media_extension(upload_file.filename)   # 白名单
 info = generate_upload_filename(prefix, ext)
 file_path = os.path.join(asset_dir, info.filename)
 save_upload_chunked(upload_file, file_path, ext)      # 魔数 + 分块限流
+# 需要更严格业务上限时传第四个位置参数 max_size_bytes；
+# 函数会与上述安全硬上限取较小值，不传则维持媒体默认硬上限。
 # 在 asyncio 端点中用 await asyncio.to_thread(...) 包裹同步保存
 ```
 

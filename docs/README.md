@@ -122,7 +122,10 @@ python3 scripts/running/run_dev.py
 |--------|------|--------|
 | `task_queue.max_retry_count` | 任务最大重试次数 | `30` |
 | `task_queue.task_expire_days` | 任务过期天数 | `7` |
-| `upload.max_image_size_mb` | 图片上传大小限制 | `10` MB |
+| `upload.max_image_size_mb` | 生视频参考图片上传大小限制 | `10` MB |
+| `upload.max_video_size_mb` | 生视频参考视频上传大小限制 | `50` MB |
+| `upload.max_audio_size_mb` | 营销 Agent 音频上传大小限制 | `20` MB |
+| `upload.max_video_duration_seconds` | 生视频参考视频/音频总时长的平台级上限 | `30` 秒 |
 | `workflow.poll_status_interval` | 工作流状态轮询间隔 | `30` 秒 |
 | `alembic.auto_migrate` | 启动时自动迁移 | `true` |
 | `edition.mode` | 版本模式 | `community` |

@@ -32,6 +32,12 @@
         driverStatus: {},  // 驱动可用状态
         modelConfigs: {},  // 从后端获取的模型配置
         configLoaded: false,  // 配置是否已加载
+        mediaUploadLimits: {
+          image: 10,
+          video: 50,
+          audio: 50,
+          durationSeconds: 30
+        },
         // 图片模式相关
         imageMode: 'first_last_frame',  // 图片模式: first_last_frame, multi_reference, first_last_with_ref
         referenceFiles: [],  // 参考图文件（仅 first_last_with_ref 模式使用）
@@ -55,6 +61,7 @@
       this.fetchTaskTypeConfig();
       // 获取模型配置
       this.fetchModelConfigs();
+      this.fetchMediaUploadLimits();
     },
     watch: {
       videoModel(newModel, oldModel) {
@@ -370,6 +377,26 @@
         }
         return text.split(',').map((item) => item.trim()).filter(Boolean);
       },
+      async fetchMediaUploadLimits() {
+        try {
+          const res = await axios.get('/api/system/server-config');
+          const config = res.data?.data || {};
+          const imageLimit = Number(config.max_image_size_mb);
+          const videoLimit = Number(config.max_video_size_mb);
+          const durationLimit = Number(config.max_video_duration_seconds);
+          if (Number.isFinite(imageLimit) && imageLimit > 0) {
+            this.mediaUploadLimits.image = imageLimit;
+          }
+          if (Number.isFinite(videoLimit) && videoLimit > 0) {
+            this.mediaUploadLimits.video = videoLimit;
+          }
+          if (Number.isFinite(durationLimit) && durationLimit > 0) {
+            this.mediaUploadLimits.durationSeconds = durationLimit;
+          }
+        } catch (err) {
+          console.error('获取媒体上传配置失败:', err);
+        }
+      },
       async fetchComputingPowerConfig() {
         try {
           const response = await axios.get('/api/computing-power-config');
@@ -539,20 +566,21 @@
       
       onReferenceFile(e) {
         const selectedFiles = Array.from(e.target.files || []);
+        const validFiles = selectedFiles.filter(file => this.validateMediaFileSize(file, 'image'));
         const maxRefFiles = 3;
         const remainingSlots = maxRefFiles - this.referenceFiles.length;
-        
+
         if (remainingSlots <= 0) {
           alert('参考图最多3张，请先删除一些图片');
           e.target.value = '';
           return;
         }
-        
-        if (selectedFiles.length > remainingSlots) {
+
+        if (validFiles.length > remainingSlots) {
           alert(`最多还能添加${remainingSlots}张参考图，已自动截取前${remainingSlots}张`);
-          this.referenceFiles = [...this.referenceFiles, ...selectedFiles.slice(0, remainingSlots)];
+          this.referenceFiles = [...this.referenceFiles, ...validFiles.slice(0, remainingSlots)];
         } else {
-          this.referenceFiles = [...this.referenceFiles, ...selectedFiles];
+          this.referenceFiles = [...this.referenceFiles, ...validFiles];
         }
 
         e.target.value = '';
@@ -587,8 +615,17 @@
         e.target.value = '';
       },
 
+      validateMediaFileSize(file, type) {
+        const limitMB = this.mediaUploadLimits[type];
+        const typeLabel = type === 'image' ? '图片' : type === 'video' ? '视频' : '音频';
+        if (!limitMB || file.size <= limitMB * 1024 * 1024) return true;
+        alert(`${typeLabel}大小不能超过 ${limitMB}MB`);
+        return false;
+      },
+
       async uploadAndAddMedia(file, type) {
         const typeLabel = type === 'image' ? '图片' : type === 'video' ? '视频' : '音频';
+        if (!this.validateMediaFileSize(file, type)) return;
         const existingCount = this.mediaItems.filter(m => m.type === type).length;
         const displayName = `${typeLabel}${existingCount + 1}`;
         const id = `${type[0]}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -655,7 +692,9 @@
           console.error('媒体上传失败:', err);
           const idx = this.mediaItems.findIndex(m => m.id === id);
           if (idx >= 0) this.mediaItems.splice(idx, 1);
-          alert(`${displayName} 上传失败: ${err?.response?.data?.detail || err.message}`);
+          const responseData = err?.response?.data;
+          const reason = responseData?.detail || responseData?.message || responseData?.error || err.message;
+          alert(`${displayName} 上传失败: ${reason}`);
         }
       },
 
@@ -804,11 +843,15 @@
             });
           }
 
-          form.append('max_duration_seconds', 15);
+          form.append('max_duration_seconds', this.mediaUploadLimits.durationSeconds);
 
-          const res = await axios.post('/api/media/validate-duration', form, {
-            headers: { 'Content-Type': 'multipart/form-data' }
-          });
+          const headers = { 'Content-Type': 'multipart/form-data' };
+          const userId = localStorage.getItem('user_id');
+          if (userId) headers['X-User-Id'] = userId;
+          if (this.authToken) headers['Authorization'] = this.authToken;
+          const validationUrl = '/api/media/validate-duration?max_duration_seconds='
+            + encodeURIComponent(this.mediaUploadLimits.durationSeconds);
+          const res = await axios.post(validationUrl, form, { headers });
 
           const data = res.data.data;
           if (data.valid) {

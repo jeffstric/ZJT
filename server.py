@@ -115,6 +115,7 @@ from config.constant import (
     AIGC_MARK_TIMEOUT_SECONDS,
     BrandingConstants,
     MediaUploadSafetyConstants,
+    UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT,
     SMART_INSERT_SHOT_TIMEOUT,
     SMART_INSERT_SHOT_DEFAULT_MODEL,
     ScriptSplitConstants,
@@ -749,7 +750,7 @@ app.include_router(admin_comfyui_instance_pool_router)
 app.include_router(system_router)
 
 # 导入并注册媒体验证 API 路由
-from api.media import router as media_router
+from api.media import router as media_router, _get_media_duration_seconds
 app.include_router(media_router)
 
 # 火山引擎（豆包语音）TTS 快速合成 + 音色库（见 docs/audio/volcengine_tts.md）
@@ -9032,14 +9033,58 @@ async def upload_image_to_video_media(
         asset_dir = get_upload_subdir(upload_subdir, str(auth_user_id), date_str)
 
         original_ext = resolve_media_extension(file.filename or "file")
+        max_size_bytes = None
+        if original_ext in MediaUploadSafetyConstants.IMAGE_EXTS:
+            max_size_mb = get_dynamic_config_value('upload', 'max_image_size_mb', default=10)
+            max_size_bytes = int(max_size_mb * 1024 * 1024)
+        elif original_ext in MediaUploadSafetyConstants.VIDEO_EXTS:
+            max_size_mb = get_dynamic_config_value('upload', 'max_video_size_mb', default=50)
+            max_size_bytes = int(max_size_mb * 1024 * 1024)
+
         info = generate_upload_filename(UploadPathConstants.MEDIA_PREFIX, original_ext)
         file_path = os.path.join(asset_dir, info.filename)
 
         # 安全校验（魔数）+ 分块限流保存（工作线程中执行，避免阻塞事件循环）
-        await asyncio.to_thread(save_upload_chunked, file, file_path, original_ext)
+        await asyncio.to_thread(
+            save_upload_chunked, file, file_path, original_ext, max_size_bytes
+        )
 
         # 图片落盘归一化（统一入口）：tif/tiff 转 PNG、jfif 重命名为 jpg，缩略图与 URL 均基于归一化后文件
         file_path = await asyncio.to_thread(normalize_uploaded_image_file, file_path)
+
+        if media_type in ("video", "audio"):
+            max_duration_seconds = get_dynamic_config_value(
+                'upload',
+                'max_video_duration_seconds',
+                default=UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT,
+            )
+            try:
+                duration_seconds = await asyncio.to_thread(
+                    _get_media_duration_seconds, file_path
+                )
+            except Exception:
+                try:
+                    os.remove(file_path)
+                except OSError as cleanup_error:
+                    logger.warning(f"清理时长解析失败的上传文件失败: {cleanup_error}")
+                raise
+            if duration_seconds > max_duration_seconds:
+                try:
+                    os.remove(file_path)
+                except OSError as cleanup_error:
+                    logger.warning(f"清理超时长上传文件失败: {cleanup_error}")
+                media_label = "视频" if media_type == "video" else "音频"
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "code": -1,
+                        "message": (
+                            f"{media_label}时长 {duration_seconds:.2f}秒，"
+                            f"超过限制 {max_duration_seconds}秒"
+                        ),
+                    },
+                )
+
         saved_name = os.path.basename(file_path)
 
         # 生成缩略图

@@ -113,8 +113,9 @@
             // Agent 模式音频上传状态
             const agentAudioFiles = ref([]);  // [{file, previewUrl, serverUrl, uploading, uploadFailed, duration}]
             const AGENT_AUDIO_MAX_COUNT = 5;
-            const maxVideoSizeMB = ref(100);  // 从服务器配置获取
-            const maxVideoDurationSeconds = ref(15);  // 从服务器配置获取
+            const maxVideoSizeMB = ref(50);  // 从服务器配置获取
+            const maxAudioSizeMB = ref(20);  // 从服务器配置获取
+            const maxVideoDurationSeconds = ref(30);  // 从服务器配置获取
 
             // 图片生成任务状态
             const imageProjectIds = ref([]);
@@ -5945,6 +5946,9 @@
                     if (cfg.data?.max_video_size_mb) {
                         maxVideoSizeMB.value = cfg.data.max_video_size_mb;
                     }
+                    if (cfg.data?.max_audio_size_mb) {
+                        maxAudioSizeMB.value = cfg.data.max_audio_size_mb;
+                    }
                     if (cfg.data?.max_video_duration_seconds) {
                         maxVideoDurationSeconds.value = cfg.data.max_video_duration_seconds;
                     }
@@ -6749,8 +6753,8 @@
                                 }
 
                                 for (const file of validAudioFiles) {
-                                    if (file.size > 20 * 1024 * 1024) {
-                                        showError(window.t('audio_file_too_large', {name: file.name}));
+                                    if (file.size > maxAudioSizeMB.value * 1024 * 1024) {
+                                        showError(window.t('audio_file_too_large', {name: file.name, size: maxAudioSizeMB.value}));
                                         continue;
                                     }
                                     if (remainingDuration <= 0) {
@@ -6822,8 +6826,8 @@
                         showError(window.t('image_mode_only_images'));
                         return;
                     }
-                    if (file.size > 20 * 1024 * 1024) {
-                        showError(window.t('audio_size_limit'));
+                    if (file.size > maxAudioSizeMB.value * 1024 * 1024) {
+                        showError(window.t('audio_size_limit', {size: maxAudioSizeMB.value}));
                         return;
                     }
                     (async () => {
@@ -7260,7 +7264,7 @@
                             mediaItem.uploadFailed = true;
                             mediaItems.value = [...mediaItems.value];
                         }
-                        showError(window.t('video_upload_failed_retry'));
+                        showError(data.error || window.t('video_upload_failed_retry'));
                     }
                 } catch (err) {
                     vidItem.uploading = false;
@@ -7417,6 +7421,10 @@
                     const ext = '.' + (f.name.split('.').pop() || '').toLowerCase();
                     if (!ALLOWED_IMAGE_EXTENSIONS_REF.includes(ext)) {
                         showError(window.t('unsupported_image_format', { name: f.name, formats: 'JPG, JPEG, JFIF, PNG, GIF, WebP' }));
+                        return false;
+                    }
+                    if (f.size > maxImageSizeMB.value * 1024 * 1024) {
+                        showError(window.t('file_too_large', { name: f.name, size: maxImageSizeMB.value }));
                         return false;
                     }
                     return true;
@@ -7744,310 +7752,7 @@
             function handleDrop(e) {
                 e.preventDefault();
                 isDragging.value = false;
-                const files = e.dataTransfer.files;
-                if (!files || files.length === 0) return;
-                // Agent 对话模式：支持多图 + 多视频拖拽上传
-                const isAgentChat = selectedType.value === 'agent' && mediaType.value !== 'video';
-                if (isAgentChat) {
-                    const filesToProcess = Array.from(files);
-                    // 分离图片、视频和音频
-                    const imageFiles = filesToProcess.filter(f => f.type.startsWith('image/'));
-                    const videoFiles = filesToProcess.filter(f => f.type.startsWith('video/'));
-                    const audioFiles = filesToProcess.filter(f => f.type.startsWith('audio/'));
-                    const otherFiles = filesToProcess.filter(f => !f.type.startsWith('image/') && !f.type.startsWith('video/') && !f.type.startsWith('audio/'));
-                    otherFiles.forEach(f => showError(window.t('file_not_media', {name: f.name})));
-
-                    // 处理图片（最多 9 张）
-                    const remainingImageSlots = AGENT_IMAGE_MAX_COUNT - agentImageFiles.value.length;
-                    if (imageFiles.length > 0 && remainingImageSlots <= 0) {
-                        showError(window.t('max_images', { max: AGENT_IMAGE_MAX_COUNT }));
-                    }
-                    const ALLOWED_IMAGE_EXTENSIONS_DND = ['.jpg', '.jpeg', '.jfif', '.png', '.gif', '.webp'];
-                    const validImageFiles = imageFiles.slice(0, Math.max(0, remainingImageSlots)).filter(file => {
-                        // 格式校验
-                        const ext = '.' + (file.name.split('.').pop() || '').toLowerCase();
-                        if (!ALLOWED_IMAGE_EXTENSIONS_DND.includes(ext)) {
-                            showError(window.t('unsupported_image_format', { name: file.name, formats: 'JPG, JPEG, JFIF, PNG, GIF, WebP' }));
-                            return false;
-                        }
-                        if (file.size > maxImageSizeMB.value * 1024 * 1024) {
-                            showError(window.t('file_too_large', { name: file.name, size: maxImageSizeMB.value }));
-                            return false;
-                        }
-                        return true;
-                    });
-                    if (imageFiles.length > remainingImageSlots && remainingImageSlots > 0) {
-                        showError(window.t('upload_limit_reached', {remaining: remainingImageSlots, max: AGENT_IMAGE_MAX_COUNT}));
-                    }
-                    validImageFiles.forEach(file => {
-                        const previewUrl = URL.createObjectURL(file);
-                        queueAgentImageUpload(file, previewUrl);
-                    });
-                    if (validImageFiles.length > 0) {
-                        const last = agentImageFiles.value[agentImageFiles.value.length - 1];
-                        uploadedImageFile.value = last.file;
-                        uploadedImageUrl.value = last.previewUrl;
-                        hasUploadedImage.value = true;
-                        refreshModelSettings();
-                    }
-
-                    // 处理视频（最多 3 个，总时长不超过限制）
-                    if (videoFiles.length > 0) {
-                        const remainingVideoSlots = AGENT_VIDEO_MAX_COUNT - agentVideoFiles.value.length;
-                        if (remainingVideoSlots <= 0) {
-                            showError(window.t('max_videos', {max: AGENT_VIDEO_MAX_COUNT}));
-                        } else {
-                            (async () => {
-                                const currentTotalDuration = agentVideoFiles.value.reduce((sum, v) => sum + (v.duration || 0), 0);
-                                let remainingDuration = effectiveUploadDurationLimit.value - currentTotalDuration;
-
-                                if (remainingDuration <= 0) {
-                                    showError(window.t('video_duration_limit_reached', {dur: effectiveUploadDurationLimit.value}));
-                                    return;
-                                }
-
-                                const sizeFiltered = videoFiles.slice(0, remainingVideoSlots).filter(file => {
-                                    if (file.size > maxVideoSizeMB.value * 1024 * 1024) {
-                                        showError(window.t('file_too_large', {name: file.name, size: maxVideoSizeMB.value}));
-                                        return false;
-                                    }
-                                    return true;
-                                });
-                                if (videoFiles.length > remainingVideoSlots) {
-                                    showError(window.t('video_upload_limit_reached', {remaining: remainingVideoSlots, max: AGENT_VIDEO_MAX_COUNT}));
-                                }
-
-                                for (const file of sizeFiltered) {
-                                    if (remainingDuration <= 0) {
-                                        showError(window.t('video_duration_limit_name_skipped', {dur: effectiveUploadDurationLimit.value, name: file.name}));
-                                        break;
-                                    }
-                                    let fileDuration = effectiveUploadDurationLimit.value;
-                                    try {
-                                        const info = await VIDEO_COMPRESSOR.getVideoResolution(file);
-                                        fileDuration = info.duration || 0;
-                                    } catch (e) { /* 无法读取时按最大值预留 */ }
-                                    if (fileDuration > remainingDuration) {
-                                        showError(window.t('name_exceeds_remaining_duration', {name: file.name, dur: fileDuration.toFixed(1), remaining: remainingDuration.toFixed(1)}));
-                                        continue;
-                                    }
-                                    processVideoFile(file, fileDuration);
-                                    remainingDuration -= fileDuration;
-                                }
-                            })();
-                        }
-                    }
-
-                    // 处理音频（最多 5 个，总时长不超过模型上限，随所选模型动态）
-                    if (audioFiles.length > 0) {
-                        const remainingAudioSlots = AGENT_AUDIO_MAX_COUNT - agentAudioFiles.value.length;
-                        if (remainingAudioSlots <= 0) {
-                            showError(window.t('max_audios', {max: AGENT_AUDIO_MAX_COUNT}));
-                        } else {
-                            (async () => {
-                                const currentTotalDuration = agentAudioFiles.value.reduce((sum, a) => sum + (a.duration || 0), 0);
-                                let remainingDuration = effectiveUploadDurationLimit.value - currentTotalDuration;
-
-                                if (remainingDuration <= 0) {
-                                    showError(window.t('audio_duration_limit_reached', {dur: effectiveUploadDurationLimit.value}));
-                                    return;
-                                }
-
-                                const validAudioFiles = audioFiles.slice(0, remainingAudioSlots);
-                                if (audioFiles.length > remainingAudioSlots) {
-                                    showError(window.t('audio_upload_limit_reached', {remaining: remainingAudioSlots, max: AGENT_AUDIO_MAX_COUNT}));
-                                }
-
-                                for (const file of validAudioFiles) {
-                                    if (file.size > 20 * 1024 * 1024) {
-                                        showError(window.t('audio_file_too_large', {name: file.name}));
-                                        continue;
-                                    }
-                                    if (remainingDuration <= 0) {
-                                        showError(window.t('audio_duration_limit_name_skipped', {dur: effectiveUploadDurationLimit.value, name: file.name}));
-                                        break;
-                                    }
-                                    let fileDuration = 0;
-                                    try {
-                                        fileDuration = await getAudioDuration(file);
-                                    } catch (e) { /* 无法读取时长 */ }
-                                    if (fileDuration > remainingDuration) {
-                                        showError(window.t('audio_name_exceeds_remaining_duration', {name: file.name, dur: fileDuration.toFixed(1), remaining: remainingDuration.toFixed(1)}));
-                                        continue;
-                                    }
-                                    processAudioFile(file, fileDuration);
-                                    remainingDuration -= fileDuration;
-                                }
-                            })();
-                        }
-                    }
-
-                    return;
-                }
-                // 其他模式只取第一个文件
-                const file = files[0];
-                if (!file.type.startsWith('image/') && !file.type.startsWith('video/') && !file.type.startsWith('audio/')) {
-                    showError(window.t('please_upload_media'));
-                    return;
-                }
-                // 图片生成模式：只允许上传图片
-                if (selectedType.value === 'image') {
-                    if (!file.type.startsWith('image/')) {
-                        showError(window.t('image_mode_only_images'));
-                        return;
-                    }
-                }
-                // 视频文件：走 processVideoFile 流程
-                if (file.type.startsWith('video/')) {
-                    if (file.size > maxVideoSizeMB.value * 1024 * 1024) {
-                        showError(window.t('video_size_limit', {size: maxVideoSizeMB.value}));
-                        return;
-                    }
-                    (async () => {
-                        const currentTotalDuration = agentVideoFiles.value.reduce((sum, v) => sum + (v.duration || 0), 0);
-                        let remainingDuration = effectiveUploadDurationLimit.value - currentTotalDuration;
-                        if (remainingDuration <= 0) {
-                            showError(window.t('video_duration_limit_reached', {dur: effectiveUploadDurationLimit.value}));
-                            return;
-                        }
-                        let fileDuration = effectiveUploadDurationLimit.value;
-                        try {
-                            const info = await VIDEO_COMPRESSOR.getVideoResolution(file);
-                            fileDuration = info.duration || 0;
-                        } catch (e) { /* 无法读取时按最大值预留 */ }
-                        if (fileDuration > remainingDuration) {
-                            showError(window.t('video_exceeds_remaining_duration', {dur: fileDuration.toFixed(1), remaining: remainingDuration.toFixed(1)}));
-                            return;
-                        }
-                        processVideoFile(file, fileDuration);
-                    })();
-                    return;
-                }
-                // 音频文件：走 processAudioFile 流程
-                if (file.type.startsWith('audio/')) {
-                    if (file.size > 20 * 1024 * 1024) {
-                        showError(window.t('audio_size_limit'));
-                        return;
-                    }
-                    (async () => {
-                        const currentTotalDuration = agentAudioFiles.value.reduce((sum, a) => sum + (a.duration || 0), 0);
-                        let remainingDuration = effectiveUploadDurationLimit.value - currentTotalDuration;
-                        if (remainingDuration <= 0) {
-                            showError(window.t('audio_duration_limit_reached', {dur: effectiveUploadDurationLimit.value}));
-                            return;
-                        }
-                        let fileDuration = 0;
-                        try {
-                            fileDuration = await getAudioDuration(file);
-                        } catch (e) { /* 无法读取时长 */ }
-                        if (fileDuration > remainingDuration) {
-                            showError(window.t('audio_exceeds_remaining_duration', {dur: fileDuration.toFixed(1), remaining: remainingDuration.toFixed(1)}));
-                            return;
-                        }
-                        processAudioFile(file, fileDuration);
-                    })();
-                    return;
-                }
-                // 图片生成模式：只允许上传图片
-                if (selectedType.value === 'image') {
-                    if (!file.type.startsWith('image/')) {
-                        showError(window.t('image_mode_only_images'));
-                        return;
-                    }
-                }
-                // 以下为图片处理逻辑
-                const isVideoMode = selectedType.value === 'video' ||
-                                    (selectedType.value === 'agent' && mediaType.value === 'video');
-                // 首尾帧模式下，不支持尾帧的模型只允许1张图片
-                if (isVideoMode && videoImageMode.value === 'first_last_frame' && !supportsLastFrame.value) {
-                    const imageCount = mediaItems.value.filter(m => m.type === 'image').length;
-                    if (imageCount >= 1) {
-                        showError(window.t('single_image_no_tail'));
-                        return;
-                    }
-                }
-                // 首尾帧模式下，已有主图时，第二张作为尾帧
-                if (isVideoMode && videoImageMode.value === 'first_last_frame' && hasUploadedImage.value) {
-                    if (referenceImageFiles.value.length >= 1) {
-                        showError(window.t('first_last_max_2'));
-                        return;
-                    }
-                    const refUrl = URL.createObjectURL(file);
-                    const imgItem = selectedType.value === 'agent'
-                        ? queueAgentImageUpload(file, refUrl)
-                        : null;
-                    referenceImageFiles.value.push({
-                        file: file,
-                        url: refUrl,
-                        agentImageItem: imgItem
-                    });
-                    if (!imgItem) addMediaItem(file, 'image', refUrl);
-                    return;
-                }
-                // 视频+全能参考/智能适配模式下，已有主图时添加为参考图
-                if (isVideoMode && ['multi_reference', 'auto'].includes(videoImageMode.value) && hasUploadedImage.value) {
-                    // 参考图名额 = 当前模型上限 - 主图 1 张（与 handleReferenceFileChange 口径一致）
-                    const maxRefImages = maxImageCount.value - 1;
-                    if (referenceImageFiles.value.length >= maxRefImages) {
-                        showError(window.t('video_image_mode_max_n', { max: maxImageCount.value }));
-                        return;
-                    }
-                    const refUrl = URL.createObjectURL(file);
-                    const imgItem = selectedType.value === 'agent'
-                        ? queueAgentImageUpload(file, refUrl)
-                        : null;
-                    referenceImageFiles.value.push({
-                        file: file,
-                        url: refUrl,
-                        agentImageItem: imgItem
-                    });
-                    if (!imgItem) addMediaItem(file, 'image', refUrl);
-                    return;
-                }
-                const previewUrl = URL.createObjectURL(file);
-                uploadedImageFile.value = file;
-                uploadedImageUrl.value = previewUrl;
-                hasUploadedImage.value = true;
-                addMediaItem(file, 'image', previewUrl, { uploading: true });
-                refreshModelSettings();
-
-                // 上传到服务器获取 HTTP URL（所有模式统一）
-                uploadedImageServerUrl.value = '';
-                const fd = new FormData();
-                fd.append('file', file);
-                fd.append('session_id', currentSessionId.value || 'temp');
-                if (authToken.value) fd.append('auth_token', authToken.value);
-                fetch('/api/upload-agent-image', {
-                    method: 'POST',
-                    body: fd,
-                    headers: authToken.value ? { 'Authorization': 'Bearer ' + authToken.value } : {}
-                }).then(resp => resp.json()).then(data => {
-                    if (data.success && data.url) {
-                        uploadedImageServerUrl.value = data.url;
-                        const item = mediaItems.value.find(m => m.fileUrl === previewUrl);
-                        if (item) {
-                            item.serverUrl = data.url;
-                            item.fileUrl = data.url;
-                            item.thumbnailUrl = data.thumbnail_url || data.url;
-                            item.uploading = false;
-                            item.uploadFailed = false;
-                            mediaItems.value = [...mediaItems.value];
-                        }
-                        console.log('图片上传成功:', data.url, '缩略图:', data.thumbnail_url);
-                    } else {
-                        console.error('图片上传失败:', data.error);
-                        if (previewUrl?.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
-                        removeMediaItemByFileUrl(previewUrl);
-                        clearSingleImageState(previewUrl);
-                        showError(data.error || window.t('upload_failed_retry'));
-                    }
-                }).catch(err => {
-                    console.error('图片上传异常:', err);
-                    if (previewUrl?.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
-                    removeMediaItemByFileUrl(previewUrl);
-                    clearSingleImageState(previewUrl);
-                    showError(window.t('upload_error_retry'));
-                });
+                processSelectedFiles(e.dataTransfer.files);
             }
 
             // 剪贴板图片扩展名白名单（与上传校验的 ALLOWED_IMAGE_EXTENSIONS 一致）
@@ -8916,6 +8621,7 @@
                 removeAgentVideo,
                 AGENT_VIDEO_MAX_COUNT,
                 maxVideoSizeMB,
+                maxAudioSizeMB,
                 maxVideoDurationSeconds,
                 effectiveUploadDurationLimit,
                 isDragging,
