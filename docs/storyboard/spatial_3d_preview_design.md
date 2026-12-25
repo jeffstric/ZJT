@@ -225,6 +225,14 @@ v3 物化器按整段代码链校验（`audit_three_scene_codes_for_shots`）：
   色板最多 5 色两两 ≥35：常规 2～5 人组合优先取不重复且 ΔE00 ≥35 的颜色；受跨镜约束或
   人数容量限制无完全达标候选时，先避免重复色号，再最大化最小感知距离（跨镜全局约束
   在枢纽角色身上仍可能产生低色差或重复，由后端输出合并告警如实提示）。
+- **LAB 立方根的 Python 3.10 兼容（2026-12-25 修复）**：`_color_lab` 的 `f(t)` 曾用
+  `math.cbrt`（Python 3.11+ 才有），项目锁定 3.10（`pyproject` `requires-python == 3.10.*`、
+  CI `python:3.10-slim`）下抛 `AttributeError`，配色计算整体失败——`/spatial-previews`
+  下发、`scene_context` 颜色行与截图链路（`three_shot_ref_image` /
+  `three_shot_ref_actor_color_hash` 落库）全部异常。现改为 `t ** (1.0 / 3.0)`（该分支
+  `t > 0.008856` 恒正），与 `math.cbrt`、前端 `Math.cbrt`
+  （`web/js/storyboard/spatial_actor_palette.js`）数值等价（差异 ~1e-16，远小于跨端对拍
+  容差 `abs=1e-5`）。新增标准库 API 前须先确认 3.10 可用。
 - **角色扫描**：后端 `color_scan_previews_from_scenes` 基于 DB 场景行（与
   `StoryboardSceneModel.list_by_storyboard` 同序）按语句扫描掩码注释/字符串后的
   `startScene`（语句位置清场）、`makeActor` / `moveActor`（含隐式创建、首参带空格也认），
