@@ -34,6 +34,7 @@ from config.constant import (
     THREE_CHAIN_ACTOR_SUPPLEMENT_MAX,
     THREE_CHAIN_ACTOR_SUPPLEMENT_TAIL,
     THREE_DIRECTIVE_OFFSCREEN_MARKS,
+    SpatialPromptConstants,
     StoryboardAutoGenerateConstants,
     StoryboardFeatureFlags,
 )
@@ -799,6 +800,75 @@ def resolve_three_shot_actor_visibility(prompt_json: Any, aspect: Any = None) ->
     return visibility or None
 
 
+_BASE36_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+
+def hash_three_scene_code(code: Any) -> str:
+    """与前端 hashThreeSceneCode 完全一致的 djb2（UTF-16 code unit）+ base36。
+
+    输入必须是落库 prompt_json.three_scene_code 原字符串（前端 ensure 直接对它做哈希）。
+    """
+    text = str(code or "")
+    h = 5381
+    raw = text.encode("utf-16-le", errors="surrogatepass")
+    for i in range(0, len(raw), 2):
+        unit = raw[i] | (raw[i + 1] << 8)
+        h = (h * 33 + unit) & 0xFFFFFFFF
+    if h == 0:
+        body = "0"
+    else:
+        chars = []
+        value = h
+        while value:
+            value, rem = divmod(value, 36)
+            chars.append(_BASE36_DIGITS[rem])
+        body = "".join(reversed(chars))
+    return "h" + body
+
+
+def is_three_shot_ref_usable(
+    prompt_json: Any,
+    actor_colors_hash: Optional[str] = None,
+) -> bool:
+    """机位截图是否仍新鲜可用（生图与审查共用同一道新鲜度门）。
+
+    必须同时满足：图 URL 与代码存在、capture_ver 为当前契约版本、代码 hash 与
+    当前落库 three_scene_code 一致、截图记录的 actor_colors_hash 与后端当前
+    颜色表 hash 一致（未传 actor_colors_hash 时至少要求非空）、visibility 中
+    记录的机位与当前 setCamera 一致。任一不满足都视为不可用，杜绝旧色板/旧配色
+    表截图与后端当前颜色身份行混搭。
+    """
+    prompt = _as_dict(prompt_json)
+    code = str(prompt.get("three_scene_code") or "")
+    url = str(prompt.get("three_shot_ref_image") or "").strip()
+    if not code.strip() or not url:
+        return False
+    ver = prompt.get("three_shot_ref_capture_ver")
+    if (
+        isinstance(ver, bool)
+        or not isinstance(ver, int)
+        or ver != SpatialPromptConstants.THREE_SHOT_CAPTURE_VER
+    ):
+        return False
+    if prompt.get("three_shot_ref_code_hash") != hash_three_scene_code(code):
+        return False
+    color_hash = prompt.get("three_shot_ref_actor_color_hash")
+    if not isinstance(color_hash, str) or not color_hash:
+        return False
+    if actor_colors_hash is not None and (
+        not isinstance(actor_colors_hash, str)
+        or not actor_colors_hash
+        or color_hash != actor_colors_hash
+    ):
+        return False
+    snapshot = prompt.get(THREE_SHOT_ACTOR_VISIBILITY_KEY)
+    saved_camera = snapshot.get("camera") if isinstance(snapshot, dict) else None
+    current_camera = extract_last_set_camera(code)
+    if saved_camera and current_camera and not cameras_match(saved_camera, current_camera):
+        return False
+    return True
+
+
 def build_spatial_reference_item(prompt_json: Any) -> Optional[Dict[str, str]]:
     """从 prompt_json 解析可用的 3D 空间参考图（生图注入用）。
 
@@ -841,15 +911,12 @@ SHOT_TOP_VIEW_LEGEND_TYPE = "3D俯视鸟瞰"
 def build_shot_top_view_item(prompt_json: Any) -> Optional[Dict[str, str]]:
     """从 prompt_json 解析可用的带本镜机位绿标的俯视鸟瞰图（生图注入用）。
 
-    数据契约：``prompt_json.shot_top_view_image = {url, camera, generated_at}``，
+    数据契约：``prompt_json.shot_top_view_image = {url, camera, capture_ver, generated_at}``，
     由前端按 location 布景世界渲染鸟瞰、叠加本镜 setCamera 绿色机位标记与
     图例后上传写回（three_topview_capture.ensureShotTopViewUrl）。
-    保鲜契约与 build_spatial_reference_item 相同：快照 camera 与
-    ``three_scene_code`` 最后一次 setCamera 参数不一致（用户改过机位未重渲）
-    时返回 None，不注入过期鸟瞰误导生图模型。
-
-    2026-12-07 起**所有 3D 分镜都注入鸟瞰**（不再只在 |Δ|≥90° 对面图镜注入）——
-    「绿点=本镜机位」的语义改由 SHOT_TOP_VIEW_USAGE_NOTE 常驻说明段传达。
+    保鲜契约：capture_ver 必须为 SpatialPromptConstants.TOPVIEW_VER（色板/染色变更
+    会升版本，避免旧色人偶鸟瞰与新截图同传），且快照 camera 与 ``three_scene_code``
+    最后一次 setCamera 参数一致（用户改过机位未重渲则不注入）。
     """
     prompt = _as_dict(prompt_json)
     snapshot = prompt.get("shot_top_view_image")
@@ -857,6 +924,13 @@ def build_shot_top_view_item(prompt_json: Any) -> Optional[Dict[str, str]]:
         return None
     url = str(snapshot.get("url") or "").strip()
     if not url:
+        return None
+    ver = snapshot.get("capture_ver")
+    if (
+        isinstance(ver, bool)
+        or not isinstance(ver, int)
+        or ver != SpatialPromptConstants.TOPVIEW_VER
+    ):
         return None
     code = prompt.get("three_scene_code")
     if isinstance(code, str) and code.strip():

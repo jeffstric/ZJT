@@ -5,8 +5,10 @@
  * 每次生图前按当前预览重放并上传机位截图。服务端 generate_image 把它插到
  * 图片参考图首位（不进 scene_context，避免混进视频参考图）。
  *
- * 数据链：离屏 WebGL 重放 three_scene_code 链到本镜 → setCamera 渲染一帧 →
- * toDataURL → uploadReferenceImage 上传 → URL 写回 prompt_json.three_shot_ref_image
+ * 数据链：离屏 WebGL 按后端颜色表染色重放 three_scene_code 链到本镜 → setCamera
+ * 渲染一帧 → toDataURL → uploadReferenceImage 上传 → URL 写回
+ * prompt_json.three_shot_ref_image；本次重放使用的后端颜色表 actor_colors_hash
+ * 写回 prompt_json.three_shot_ref_actor_color_hash
  * （sceneToPromptPayload 保留全部原始字段，three_scene_code 不丢）。
  */
 import {
@@ -26,9 +28,9 @@ import state from './state.js';
 const CAPTURE_WIDTH = 720;
 // 截图底色（renderer 关 alpha，避免透明底参考图）
 const CLEAR_COLOR = 0xeef1f6;
-// 截图渲染契约版本：渲染链路修复（2026-12-18 补 awaitEnvGroups）时上调。
+// 截图渲染契约版本：渲染链路或染色/元数据契约变化时上调（5：按后端颜色表染色并记录 actor_colors_hash）。
 // 无 ver（或 ver 过期）的旧截图下一次 ensure 一律重拍自愈存量错图。
-export const CAPTURE_VER = 2;
+export const CAPTURE_VER = 5;
 // 构图俯瞰参数（米）：水平后退距离与相机高度（须高于常见体块高度，防穿模）
 const COMPOSITION_BACK_DISTANCE = 3.5;
 const COMPOSITION_HEIGHT = 4.0;
@@ -106,8 +108,8 @@ function dataUrlToFile(dataUrl, filename) {
     return new File([bytes], filename, { type: mime });
 }
 
-/** 离屏渲染本镜 setCamera 机位视角，返回截图与真实角色视锥可见性。 */
-export async function captureShotRef(scene) {
+/** 离屏渲染本镜 setCamera 机位视角，返回截图、颜色表 hash 与真实角色视锥可见性。 */
+export async function captureShotRef(scene, { previews: presetPreviews } = {}) {
     const code = String(scene?._fullPrompt?.three_scene_code || '').trim();
     if (!code) return null;
     const THREE = await loadThree();
@@ -117,7 +119,7 @@ export async function captureShotRef(scene) {
     } catch (error) {
         console.warn('[three-shot] GLB 人偶模板预载失败，回退程序化人偶:', error);
     }
-    const previews = await fetchSpatialPreviews(state.storyboardId);
+    const previews = presetPreviews || await fetchSpatialPreviews(state.storyboardId);
     const index = previews.findIndex(p => String(p.scene_id) === String(scene.id));
     if (index < 0 || !isCodePreview(previews[index])) return null;
 
@@ -132,7 +134,7 @@ export async function captureShotRef(scene) {
         renderer.setSize(width, height, false);
         renderer.setClearColor(CLEAR_COLOR, 1);
         // 道具外形来自 makeProp 的 build，不把参考图贴进场景。
-        const { ctx } = replayToIndex(THREE, previews, index);
+        const { ctx } = replayToIndex(THREE, previews, index, previews.actorColors || undefined);
         // GLB 房间环境是异步加载（loadEnv 挂 envPending）：不等就渲染=缺房间空帧
         await awaitEnvGroups(ctx);
         // 名牌（人偶名/道具名 Sprite，userData.isLabel）是编辑辅助 UI，
@@ -170,6 +172,7 @@ export async function captureShotRef(scene) {
         return {
             dataUrl: renderer.domElement.toDataURL('image/png'),
             actorVisibility,
+            actorColorsHash: typeof previews.actorColorsHash === 'string' ? previews.actorColorsHash : '',
             camera: ctx.cameraInfo ? normalizeCamera(ctx.cameraInfo) : null,
             aspect: width / height,
             // 等待 GLB 环境超时：本帧缺房间，调用方不落 ver（下次 ensure 重拍自愈）
@@ -198,30 +201,41 @@ export function hashThreeSceneCode(code) {
 }
 
 /**
- * 重拍判定（纯函数，供 vitest）：有 3D 代码且满足任一——强制刷新 / 缺截图 /
- * 代码 hash 过期 / 渲染契约 ver 过期——才重拍。2026-12-18 补 ver 与 hash 门：
- * hash 一致但缺房间（同步渲染空帧）与 hash 过期的旧截图都不能继续当构图真源。
+ * 重拍判定（纯函数，供 vitest）：强制刷新 / 缺截图 / 代码 hash 过期 /
+ * 渲染契约 ver 过期 / 缺颜色表 hash 时重拍；入参 actorColorsHash 非空时
+ * 还要求与截图记录的 three_shot_ref_actor_color_hash 一致。
  */
-export function shouldRecaptureShotRef(prompt, { refresh = false } = {}) {
+export function shouldRecaptureShotRef(prompt, { refresh = false, actorColorsHash = '' } = {}) {
     const p = prompt && typeof prompt === 'object' ? prompt : {};
     if (!String(p.three_scene_code || '').trim()) return false;
     if (refresh) return true;
     if (!String(p.three_shot_ref_image || '').trim()) return true;
     if (p.three_shot_ref_code_hash !== hashThreeSceneCode(p.three_scene_code)) return true;
-    return p.three_shot_ref_capture_ver !== CAPTURE_VER;
+    if (p.three_shot_ref_capture_ver !== CAPTURE_VER) return true;
+    if (typeof p.three_shot_ref_actor_color_hash !== 'string' || !p.three_shot_ref_actor_color_hash) return true;
+    if (actorColorsHash && p.three_shot_ref_actor_color_hash !== actorColorsHash) return true;
+    return false;
 }
 
-/** 单镜 ensure：截图+上传+写回 prompt_json。refresh 或 3D 代码变化时重拍。 */
+/** 单镜 ensure：截图+上传+写回 prompt_json。refresh、代码 hash / 配色 hash 或 ver 变化时重拍。 */
 export async function ensureThreeShotRefImage(scene, { refresh = false } = {}) {
     if (!scene || !scene.id) return false;
     const prompt = scene._fullPrompt && typeof scene._fullPrompt === 'object' ? scene._fullPrompt : {};
     const code = String(prompt.three_scene_code || '');
     if (!code.trim()) return false;      // 无 3D：不需要
     const codeHash = hashThreeSceneCode(code);
-    // 重拍判定统一走 shouldRecaptureShotRef：缺图 / hash 过期 / ver 过期（含
-    // 无 ver 的旧截图）都重拍；图+hash+ver 全一致才复用。
-    if (!shouldRecaptureShotRef(prompt, { refresh })) return false;
-    const capture = await captureShotRef(scene);
+    const previews = await fetchSpatialPreviews(state.storyboardId);
+    const actorColorsHash = (previews && typeof previews.actorColorsHash === 'string')
+        ? previews.actorColorsHash
+        : '';
+    if (!actorColorsHash) {
+        console.warn('[three-shot] 后端未下发配色表 hash（actor_colors_hash），跳过截图写回 scene=%s:', scene.id);
+        return false;
+    }
+    // 重拍判定统一走 shouldRecaptureShotRef：缺图 / hash、ver 或颜色表 hash
+    // 不一致都重拍；截图、hash、ver 与颜色表 hash 全部一致才复用。
+    if (!shouldRecaptureShotRef(prompt, { refresh, actorColorsHash })) return false;
+    const capture = await captureShotRef(scene, { previews });
     if (!capture?.dataUrl) return false;
     const upload = await uploadReferenceImage(
         dataUrlToFile(capture.dataUrl, `three_shot_${scene.id}.png`),
@@ -239,15 +253,20 @@ export async function ensureThreeShotRefImage(scene, { refresh = false } = {}) {
         }
         : null;
     const writeShotFields = (target) => {
+        // three_scene_code 与 code_hash 必须同源同串：防 scene.promptJson 里的旧代码
+        // 在 sceneToPromptPayload 里覆盖 _fullPrompt 后造成「hash 算 A、库里存 B」。
+        target.three_scene_code = code;
         target.three_shot_ref_image = upload.url;
         target.three_shot_ref_code_hash = codeHash;
-        // 等 GLB 环境超时拍出的帧缺房间：不落 ver，下一次 ensure 重拍自愈
-        if (capture.envTimedOut) delete target.three_shot_ref_capture_ver;
-        else target.three_shot_ref_capture_ver = CAPTURE_VER;
-        if (visibility) target.three_shot_actor_visibility = visibility;
-        else delete target.three_shot_actor_visibility;
+        // 等 GLB 环境超时拍出的帧缺房间：写 null 覆盖 DB 旧 ver（后端 JSON_SET 只增改不删），
+        // 下一次 ensure 因 ver !== CAPTURE_VER 重拍自愈；同理 visibility 无值写 null。
+        target.three_shot_ref_capture_ver = capture.envTimedOut ? null : CAPTURE_VER;
+        target.three_shot_ref_actor_color_hash = actorColorsHash;
+        target.three_shot_actor_visibility = visibility;
+        // 旧分支遗留键：写 null 清掉 DB 旧值（前端与后端均不再消费）
+        target.three_shot_actor_colors = null;
     };
-    // sceneToPromptPayload 保留原始 prompt_json 全部字段（three_scene_code 等）
+    // sceneToPromptPayload 保留原始 prompt_json 全部字段，再由 writeShotFields 对齐截图键
     const payload = sceneToPromptPayload(scene);
     writeShotFields(payload);
     const resp = await updateScenePrompt(scene.id, payload);
@@ -255,6 +274,11 @@ export async function ensureThreeShotRefImage(scene, { refresh = false } = {}) {
         throw new Error(resp.error || '3D 构图参考图保存失败');
     }
     writeShotFields(prompt);
+    // scene.promptJson 在 sceneToPromptPayload 中优先级高于 _fullPrompt，
+    // 同步这组截图键与 three_scene_code（不改 promptJson 引用与其它字段），防下次组装被旧快照回滚。
+    if (scene.promptJson && typeof scene.promptJson === 'object') {
+        writeShotFields(scene.promptJson);
+    }
     if (scene.raw && scene.raw.prompt_json) {
         const rawPrompt = typeof scene.raw.prompt_json === 'string'
             ? JSON.parse(scene.raw.prompt_json)

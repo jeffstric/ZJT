@@ -155,6 +155,10 @@ from services.storyboard_spatial.three_code import (
     split_world_and_camera,
     world_bounds,
 )
+from services.storyboard_spatial.actor_palette import (
+    compute_storyboard_actor_palette,
+    make_location_world_code_resolver,
+)
 from services.storyboard_spatial.env_glbs import env_glb_from_row, location_world_code
 from services.storyboard_spatial.three_framing import parse_three_code
 # 相邻镜越轴判定（社区公共测量层，读侧只诊断不改机位）。
@@ -4873,9 +4877,24 @@ async def get_storyboard_spatial_previews(
     # 描述方位校对改在拆分链路完成（llm/desc_side_reconciler.py，LLM 语义级、
     # 无词表）：spatial-previews 不再重复报 desc_side_conflict。
 
+    # 后端唯一人偶配色表：与后端生图/审查提示词基于同一份 DB scenes 计算，
+    # 前端不再自行分配颜色，只按这里的 actor_colors 染色。同步 DB + 纯计算放线程池。
+    try:
+        palette_info = await asyncio.to_thread(
+            lambda: compute_storyboard_actor_palette(
+                scenes, make_location_world_code_resolver(),
+            )
+        )
+    except Exception:
+        logger.exception("storyboard %s spatial previews: compute actor palette failed", storyboard_id)
+        palette_info = {'colors': {}, 'hash': '', 'warnings': []}
+
     return JSONResponse({
         'success': True,
         'previews': previews,
+        'actor_colors': palette_info['colors'],
+        'actor_colors_hash': palette_info['hash'],
+        'actor_color_warnings': palette_info['warnings'],
     })
 
 

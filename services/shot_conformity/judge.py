@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import re
+from dataclasses import replace
 from typing import Any, Dict, List, Optional
 
 from .constants import ShotConformityConstants as _C
@@ -201,14 +202,22 @@ async def judge_review(inputs: ReviewInputs) -> Dict[str, Any]:
         number += 1
 
     has_three_ref = any(entry["key"] == "three_ref" for entry in loaded)
+    has_color_identity = "【站位身份标识】" in (inputs.composition_directive or "")
     system_prompt = _P.SYSTEM_PROMPT + ("" if has_three_ref else _P.NO_THREE_REF_NOTE)
+    user_inputs = inputs
+    if not has_three_ref and has_color_identity:
+        # 截图读取失败被跳过时，文字事实里也不能残留「附加参考图中的人偶」指引
+        cleaned_facts = re.sub(
+            r"【站位身份标识】.*?人偶颜色不保留在成图里。", "", inputs.composition_directive,
+        )
+        user_inputs = replace(inputs, composition_directive=cleaned_facts)
     if inputs.checklist:
         # 空间核对清单模式（P3）：机位/场景两项改逐条 yes/no（见 addendum）
         system_prompt += _P.CHECKLIST_ADDENDUM
     ok, content, err = await asyncio.wait_for(
         call_vl(
             system_prompt,
-            build_user_text(inputs, loaded),
+            build_user_text(user_inputs, loaded),
             shot_data_url,
             model=picked.get("name"),
             llm_timeout=_C.LLM_TIMEOUT,

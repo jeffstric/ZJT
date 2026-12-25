@@ -382,50 +382,6 @@ def apply_prop_hold_events(hold_state: Dict[str, Tuple[str, str]], code: Any) ->
             hold_state.pop(key, None)
 
 
-# 人偶色板（镜像前端 ACTOR_PALETTE 顺序：蓝、橙、绿、紫、黄），用于后端
-# 推知每个角色的人偶颜色（与前端 actorColorIndex++ 分配一致）。
-_ACTOR_PALETTE_LEN = 5
-_ACTOR_COLOR_NAMES = {0: "蓝色", 1: "橙色", 2: "绿色", 3: "紫色", 4: "黄色"}
-
-
-def replay_actor_colors(codes: Any) -> Dict[str, str]:
-    """按镜序重放人偶颜色链，返回 {角色名: 中文颜色名}。
-
-    复刻前端 spatial_3d_preview.js 的分配语义：startScene 重置色号；
-    每次 makeActor（含对已存在名字的重建）消耗一个色号
-    （ACTOR_PALETTE[actorColorIndex++ % len]）；moveActor 对已存在角色
-    不变，但对**未创建**角色会隐式 makeActor（沙箱容错语义）——隐式创建
-    同样消耗色号。LLM 偶发显式写 options.color 时前端用指定色而后端无法
-    推知——该形态极罕见，此处按 palette 顺序近似（fail-open）。
-
-    真机 2026-11-18 分镜4：王小胖在分镜3 才以 moveActor 首次登场
-    （从未 makeActor），前端给他分配紫色，后端旧逻辑只数 makeActor，
-    「站位身份标识」行漏掉他（只剩橙色人偶=赵志高），颜色锚定少一人。
-    """
-    colors: Dict[str, str] = {}
-    idx = 0
-    for code in codes or []:
-        text = normalize_three_scene_code(code)
-        if not text:
-            continue
-        if "startScene(" in text:
-            colors.clear()
-            idx = 0
-        for match in _ACTOR_PROP_CALL_RE.finditer(text):
-            api = match.group(1)
-            if "Actor" not in api:
-                continue
-            name = (match.group(2) or "").strip()
-            if not name:
-                continue
-            # makeActor 恒消耗（含同名重建）；moveActor 仅隐式创建消耗
-            # （名字已存在 = 颜色跟随角色，不消耗）。
-            if "makeActor" in api or name not in colors:
-                colors[name] = _ACTOR_COLOR_NAMES[idx % _ACTOR_PALETTE_LEN]
-                idx += 1
-    return colors
-
-
 def parse_prop_positions(code: Any) -> Dict[str, Tuple[float, float]]:
     """本镜代码的最终道具位置表 {显示名: (x, z)}。
 

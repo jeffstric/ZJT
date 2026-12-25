@@ -22,7 +22,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from config.constant import AI_TOOL_STATUS_COMPLETED, StoryboardAutoGenerateConstants
+from config.constant import (
+    AI_TOOL_STATUS_COMPLETED,
+    SpatialPromptConstants,
+    StoryboardAutoGenerateConstants,
+)
 from services.storyboard_spatial.three_code import normalize_three_scene_code
 from services.storyboard_spatial.compass import azimuth_deg
 from services.storyboard_spatial.scene_plate_angle_cache import (
@@ -1801,6 +1805,7 @@ def test_resolve_scene_plate_override_uses_fresh_shot_topview():
     prompt_json = _iso_prompt_with_plate()
     prompt_json['shot_top_view_image'] = {
         'url': '/upload/storyboard/topview/shot805.png',
+        'capture_ver': SpatialPromptConstants.TOPVIEW_VER,
         'camera': {
             'eye': {'x': 1.87, 'y': 1.5, 'z': 1.5},
             'target': {'x': 0.0, 'y': 1.2, 'z': -3.0},

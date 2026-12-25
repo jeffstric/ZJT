@@ -29,6 +29,7 @@ from services.storyboard_agent_cli_service import (
 )
 from services.storyboard_reference_prompt_service import (
     build_shot_top_view_item,
+    is_three_shot_ref_usable,
     resolve_three_shot_actor_visibility,
 )
 from services.storyboard_spatial.three_composition import (
@@ -193,19 +194,31 @@ def build_review_inputs(
         chain_codes = chain_codes_for_scene(scene, prompt_json, rows)
 
     # 参考图清单：生图实际注入的同一批（场景项已含对面图替换）；context 里还有
-    # 已解析的场景行——下面构图指令的 GLB 物体盒取自它（与生图同一来源）。
+    # 已解析的场景行与后端唯一颜色表版本——下面构图指令的 GLB 物体盒、颜色身份行
+    # 与 3D 截图新鲜度校验都取自它，保证审查与生图同源。
     items: List[Dict[str, Any]] = []
     location: Any = None
+    actor_colors_hash: Optional[str] = None
+    actor_prompt_colors: Dict[str, str] = {}
     try:
         context = StoryboardAgentCliService().scene_context(int(field_of(scene, "id")))
         items = list((context or {}).get("reference_image_items") or [])
         location = (context or {}).get("location")
+        actor_colors_hash = (context or {}).get("actor_colors_hash")
+        actor_prompt_colors = dict((context or {}).get("actor_prompt_colors") or {})
     except Exception:
         items = []
 
-    # 文字事实：与生图提示词里的构图指令同一函数产出（有 3D 截图时带颜色身份行；
-    # 空间提示词模式下另含【机位朝向与背景】派生段——背景/机位身后清单进事实）。
+    # 文字事实：与生图提示词里的构图指令同一函数产出。颜色真源是后端唯一颜色表
+    # （actor_prompt_colors），只在 3D 机位截图本身通过统一新鲜度门（版本、代码 hash、
+    # 配色表 hash、机位）时才带颜色身份行；否则既不传过期截图也不写身份行。
     three_ref_raw = str(prompt_json.get("three_shot_ref_image") or "").strip()
+    three_item = next(
+        (item for item in items if item.get("source_type") == "three_shot"), {},
+    ) or {}
+    three_ref_url = str(three_item.get("url") or three_ref_raw).strip() if is_three_shot_ref_usable(
+        prompt_json, actor_colors_hash=actor_colors_hash,
+    ) else ""
     directive = ""
     aspect = None
     plan_item: Optional[Dict[str, str]] = None
@@ -221,8 +234,9 @@ def build_review_inputs(
         # 与生图提示词同一函数、同一场景行，审查核对的事实才是生图时真正下发的那些。
         glb_boxes = load_location_glb_boxes(location)
         directive = build_directive_for_scene(
-            three_code, chain_codes, tan_h=tan_h, include_color_identity=bool(three_ref_raw),
+            three_code, chain_codes, tan_h=tan_h, include_color_identity=bool(three_ref_url),
             actor_visibility=resolve_three_shot_actor_visibility(prompt_json, aspect=aspect),
+            actor_color_names=actor_prompt_colors if three_ref_url else None,
             scene_text=scene_text,
             aspect=aspect,
             glb_boxes=glb_boxes,
@@ -248,11 +262,10 @@ def build_review_inputs(
     if checklist:
         scene_desc = ""
 
-    # 参考图清单的取用（three_shot / location / character 三类）。
+    # 参考图清单的取用（location / character 两类；three_shot 已经上方统一新鲜度门过滤）。
     def _first(source_type: str) -> Dict[str, Any]:
         return next((item for item in items if item.get("source_type") == source_type), {}) or {}
 
-    three_item = _first("three_shot")
     scene_item = _first("location")
     # 宽幅环境图不在 scene_context.reference_image_items 里，且只在 generate_image
     # 本地清单按需注入（未就绪不加、事后异步落库，门/结构剪枝与参考图超上限也会摘除）。
@@ -273,7 +286,7 @@ def build_review_inputs(
     return ReviewInputs(
         scene_id=int(field_of(scene, "id")),
         shot_url=str(shot_url or "").strip(),
-        three_ref_url=str(three_item.get("url") or three_ref_raw).strip(),
+        three_ref_url=three_ref_url,
         scene_url=str(scene_item.get("url") or "").strip(),
         scene_label=str(scene_item.get("label") or "场景").strip(),
         actor_refs=[

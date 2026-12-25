@@ -302,6 +302,25 @@ pay:
       APIv3_key: 76a3bXXXX
       appSecret: 3469XXXX
 
+      # ===== 微信内 openid 中转（固定出口 IP，可选）=====
+      # 背景：sns/oauth2/access_token 属公众号接口，受公众号后台「API IP 白名单」约束；
+      # 主站出口 IP 不固定，可经一台固定出口 IP 的中转节点（squid 正向代理，仅放行
+      # CONNECT api.weixin.qq.com:443）发起请求。详见 docs/backend/wechat_openid_relay.md
+      openid_relay:
+        # 总开关：false/未配置 = 完全走现有直连路径，行为零变化
+        enabled: false
+        # 中转代理地址（含凭据，敏感信息：真实值只写 config_prod.yml，禁止提交）
+        # 形如 http://user:pass@<中转公网IP>:13128；中转启用 TLS 监听时为 https://
+        proxy_url: ""
+        # 中转自签服务端证书的 CA 路径（仅 proxy_url 为 https:// 时需要）
+        ca_bundle: ""
+        # 含中转一跳的请求超时秒数（仅中转开启时生效）
+        timeout_seconds: 30
+        # 中转故障时是否回落直连（默认不回落，避免掩盖「IP 不在白名单」等真因）
+        fallback_direct: false
+        # 巡检用：中转访问微信时的出口 IP（应等于公众号白名单里填的那个）
+        expected_egress_ip: ""
+
 bin:
   # FFmpeg 可执行文件路径配置
   # 支持三种格式：

@@ -196,8 +196,8 @@ context["location_worlds"] = [
 >    「startScene + 只有 moveActor」——清空了上游种子状态又不重建角色)。现统一为:只有
 >    空间序列首镜(剧本第一镜 / 场景切换后的第一镜 / 上一镜没有代码)写 startScene;与
 >    上一镜同场景连续的本段第一镜不写,只写增量。不写 startScene 时上游尾镜的种子状态
->    得以保留;未经 makeActor 的角色由重放的隐式创建语义兜住(`three_collision.
->    replay_actor_colors` 注释与 2026-11-18 真机案例),段内守卫因种子不全而漏掉的
+>    得以保留;未经 makeActor 的角色由重放的隐式创建语义兜住(`moveActor` 未创建即隐式
+>    创建;颜色统一分配见主仓 `actor_palette.py` 对 `moveActor` 的处理),段内守卫因种子不全而漏掉的
 >    角色由发布前整链终检(无种子、从首镜重放)兜住。
 > 3. **「下方 three.js 空间代码条款」改为「上方」**:去重后世界小节只出现在代码条款之后。
 >

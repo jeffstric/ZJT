@@ -164,11 +164,25 @@ declared、目标 180s，表面达标），但 34 条台词 TTS 真实朗读 393
   切成多个 part 时按 part 原文字符占比分摊基段台词字数），再调
   `compute_segment_duration_budget_seconds(script, segment, multiplier, dialogue_chars=...)`。
 
-两种口径的预算都传给 `parse_script_to_shots(duration_budget=...)`。user prompt 顶部注入
+两种口径的预算都传给 `parse_script_to_shots(duration_budget=...)`。user prompt **末尾**注入
 「本段总时长预算·硬性约束」块：预算值（注明按本段台词量估算、台词必须逐字完整呈现）、
-±15% 目标区间、建议镜头数量区间（`预算÷6 ~ 预算÷3`），以及**达成方式引导**：
-增加总时长靠拆出更多镜头而不是拉长单镜头（单镜头保持 3~8 秒正常叙事节奏）。
+±15% 目标区间、镜头数**上限**（`预算 ÷ (shot_cap × 0.8)`，只给上限不给区间下限），
+以及**达成方式引导**：达成总时长优先靠让单个镜头承载更长的连续表演，而不是拆出更多镜头
+（单镜头目标 6~`shot_cap` 秒、不得超过 `shot_cap`；`shot_cap` 默认取后处理放大上限
+`TOTAL_DURATION_SHOT_EXPAND_MAX_SECONDS` 10s，multi_reference 模式取 `ref_max`）。
+禁止为凑总时长拆分反应镜头/细节特写/氛围空镜等无信息量镜头；时长不足 4 秒的镜头
+优先并入相邻镜头；拉长镜头必须靠真实动作与表演展开，禁止注水凑时长。
 镜头组时长上限（`max_group_duration`）同时生效。
+
+> **2026-12-24 反碎镜改动**：原「建议拆分约 预算÷6 ~ 预算÷3 个镜头、增加总时长靠拆出
+> 更多镜头、单镜保持 3~8 秒」已整体反转。预算不变时镜头数与平均单镜时长成反比，
+> 目标是拉长单镜，因此镜头数必然减少（120s 预算由建议 20~40 个改为上限 15 个）。
+>
+> 同批改动还覆盖 **system prompt 主源** `script_writer_core/skills/script-parser/SKILL.md`：
+> 第 2 条（预算达成方式）与第 2.1 条（分镜密度）。「预算达成方式」与「分镜密度」各有两份
+> 同文案（SKILL.md 一份 + user prompt 一份），改动时必须同步，否则 system prompt 与
+> user prompt 会给出相反指令（历史上 multi_reference `replace` 静默失效即同类问题）。
+> 注意 SKILL.md 支持用户在「技能配置」中自定义覆盖，自定义用户不会自动获得新规则。
 
 ### 2. 合并阶段：逐镜台词锚定 + 确定性归一化（硬兜底，双向）
 
@@ -188,10 +202,11 @@ declared、目标 180s，表面达标），但 34 条台词 TTS 真实朗读 393
    卡片 `total` 仍盖不住台词下限时接受超出，报告
    `dialogue_floor_exceeded_seconds`（对比对象是当前 `total`，不是 `target`）；
 3. 低于下限 → 所有镜头 duration 等比放大；单镜头超过 `max_shot_seconds`
-   （= `TOTAL_DURATION_SHOT_EXPAND_MAX_SECONDS` 10s，与 prompt 的 3~8 秒正常节奏配套：
-   **增加总时长靠增加镜头数而非拉长单镜头**）时截断，保证随后 `reorganize_shot_groups`
-   能按组上限重新拆组；镜头数不足、全顶上限仍低于下限时接受差额，报告
-   `shortfall_seconds`（镜头数量只能由 LLM 拆出，由第 1 层建议镜头数区间引导）。
+   （= `TOTAL_DURATION_SHOT_EXPAND_MAX_SECONDS` 10s，与 prompt 的单镜上限 `shot_cap`
+   **对齐**：prompt 引导 LLM 直接输出接近 10s 的长镜头，后处理放大不得突破同一上限）
+   时截断，保证随后 `reorganize_shot_groups` 能按组上限重新拆组；镜头数不足、全顶上限
+   仍低于下限时接受差额，报告 `shortfall_seconds`（后处理不会凭空增加镜头，镜头数量
+   只能由 LLM 拆出，由第 1 层镜头数上限引导）。
 
 归一化必须先于 reorganize：放大后组内总时长会超组上限，由 reorganize 拆组恢复；
 压缩方向只减时长不会破坏组上限。兜底合并减少镜头数、拆组增加组数后均由

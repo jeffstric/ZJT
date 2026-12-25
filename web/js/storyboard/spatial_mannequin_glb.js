@@ -114,11 +114,11 @@ export function buildGlbMannequin(template, { color = 0x4f8ef7, name = '', facin
     let skinned = null;
     model.traverse((o) => { if (o.isSkinnedMesh) skinned = o; });
     if (!skinned) throw new Error('manny_mannequin.glb 缺少 SkinnedMesh');
-    // 保留 Manny 贴图：克隆模板材质避免跨人偶共享染色，color 乘贴图实现角色区分
-    // （贴图为浅色系）；r128 蒙皮由 material.skinning 开关控制，克隆材质已带 true，
-    // 这里兜底再置一次。
+    // 保留 Manny 贴图：克隆模板材质避免跨人偶共享染色，color 乘贴图实现角色区分。
+    // r128 当前预览/截图渲染器保持默认 Linear 输出，且其他材质直接使用 sRGB 色值；
+    // 这里不得额外 convertSRGBToLinear()，否则蓝/天蓝会被压成相近深蓝。
     const mat = skinned.material.clone();
-    mat.color = new THREE.Color(color).convertSRGBToLinear();
+    mat.color = new THREE.Color(color);
     mat.skinning = true;
     mat.envMapIntensity = 0.65;   // 与导演台树脂材质的环境反射强度一致
     skinned.material = mat;
