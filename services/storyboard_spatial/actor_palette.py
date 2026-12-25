@@ -319,7 +319,11 @@ def _color_lab(hex_value: int) -> Tuple[float, float, float]:
     z = (r * 0.0193339 + g * 0.119192 + b * 0.9503041) / 1.08883
 
     def f(t: float) -> float:
-        return math.cbrt(t) if t > 0.008856 else 7.787 * t + 16 / 116
+        # 立方根不用 math.cbrt：它 Python 3.11+ 才提供，而项目锁定 3.10（pyproject
+        # requires-python == 3.10.*、CI python:3.10-slim），3.10 下调用直接 AttributeError。
+        # 本分支 t > 0.008856 恒为正，幂运算与 math.cbrt / 前端 Math.cbrt 数值等价
+        # （相对误差 ~1e-16，远小于跨端 ΔE00 对拍容差 abs=1e-5）。
+        return t ** (1.0 / 3.0) if t > 0.008856 else 7.787 * t + 16 / 116
 
     fx, fy, fz = f(x), f(y), f(z)
     return (116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz))
