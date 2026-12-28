@@ -88,7 +88,7 @@ huimengi:
   asset_base_url: ""
 
 topenrouter:
-  api_key: ""
+  api_key: ""  # Seedance、HappyWan、HappyWan Prime 共用网关 Token
   base_url: "https://tp-api.chinadatapay.com:8000"
   # 素材 Action 接口 Token（缺省回落 api_key，两者相同时无需配置）
   asset_api_key: ""

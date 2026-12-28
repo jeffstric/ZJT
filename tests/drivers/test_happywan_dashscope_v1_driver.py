@@ -173,47 +173,56 @@ class TestHappyWanConfiguration(unittest.TestCase):
                 TaskTypeId.HAPPYWAN_IMAGE_TO_VIDEO,
                 DriverKey.HAPPYWAN_IMAGE_TO_VIDEO,
                 DriverImplementation.HAPPYWAN_DASHSCOPE_V1,
+                DriverImplementation.HAPPYWAN_TOPENROUTER_V1,
                 'HappyWan',
             ),
             (
                 TaskTypeId.HAPPYWAN_REFERENCE_TO_VIDEO,
                 DriverKey.HAPPYWAN_REFERENCE_TO_VIDEO,
                 DriverImplementation.HAPPYWAN_DASHSCOPE_R2V_V1,
+                DriverImplementation.HAPPYWAN_TOPENROUTER_R2V_V1,
                 'HappyWan',
             ),
             (
                 TaskTypeId.HAPPYWAN_TEXT_TO_VIDEO,
                 DriverKey.HAPPYWAN_TEXT_TO_VIDEO,
                 DriverImplementation.HAPPYWAN_DASHSCOPE_T2V_V1,
+                DriverImplementation.HAPPYWAN_TOPENROUTER_T2V_V1,
                 'HappyWan',
             ),
             (
                 TaskTypeId.HAPPYWAN_PRIME_IMAGE_TO_VIDEO,
                 DriverKey.HAPPYWAN_PRIME_IMAGE_TO_VIDEO,
                 DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_V1,
+                DriverImplementation.HAPPYWAN_PRIME_TOPENROUTER_V1,
                 'HappyWan Prime',
             ),
             (
                 TaskTypeId.HAPPYWAN_PRIME_REFERENCE_TO_VIDEO,
                 DriverKey.HAPPYWAN_PRIME_REFERENCE_TO_VIDEO,
                 DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1,
+                DriverImplementation.HAPPYWAN_PRIME_TOPENROUTER_R2V_V1,
                 'HappyWan Prime',
             ),
             (
                 TaskTypeId.HAPPYWAN_PRIME_TEXT_TO_VIDEO,
                 DriverKey.HAPPYWAN_PRIME_TEXT_TO_VIDEO,
                 DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1,
+                DriverImplementation.HAPPYWAN_PRIME_TOPENROUTER_T2V_V1,
                 'HappyWan Prime',
             ),
         ]
         mounted = []
-        for task_id, driver_key, implementation, model_name in cases:
+        for task_id, driver_key, implementation, topenrouter_implementation, model_name in cases:
             with self.subTest(driver_key=driver_key):
                 task = UnifiedConfigRegistry.get_by_id(task_id)
                 self.assertEqual(task.driver_name, driver_key)
                 self.assertEqual(task.model_name, model_name)
-                self.assertEqual(task.implementations, [implementation])
-                self.assertEqual(DRIVER_IMPLEMENTATION_MAPPING[driver_key], implementation)
+                self.assertEqual(task.implementations, [implementation, topenrouter_implementation])
+                self.assertEqual(
+                    DRIVER_IMPLEMENTATION_MAPPING[driver_key],
+                    [implementation, topenrouter_implementation],
+                )
                 self.assertIsNotNone(UnifiedConfigRegistry.get_implementation(implementation))
                 self.assertIn(45, task.supported_durations)
                 mounted.extend(task.implementations)

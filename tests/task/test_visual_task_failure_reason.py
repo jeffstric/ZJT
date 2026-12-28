@@ -38,6 +38,31 @@ class TestNormalizeFailureReason(unittest.TestCase):
     def test_none_uses_default_message(self):
         self.assertEqual(_normalize_failure_reason(None), '任务失败')
 
+    def test_happywan_data_inspection_includes_reason_and_codes(self):
+        raw = (
+            '{"name": "DataInspectionFailed", "code": 400, '
+            '"message": "Green net check rejected image (input)", '
+            '"internal_name": "DataInspectionError"}'
+        )
+        expected = (
+            '内容审核未通过：参考图片包含敏感内容，请更换参考图后重试'
+            '（错误码：DataInspectionFailed / 400）'
+        )
+        self.assertEqual(_normalize_failure_reason(raw), expected)
+
+    def test_happywan_data_inspection_dict_includes_reason_and_codes(self):
+        reason = {
+            'name': 'DataInspectionFailed',
+            'code': 400,
+            'message': 'Green net check rejected image (input)',
+            'internal_name': 'DataInspectionError',
+        }
+        self.assertEqual(
+            _normalize_failure_reason(reason),
+            '内容审核未通过：参考图片包含敏感内容，请更换参考图后重试'
+            '（错误码：DataInspectionFailed / 400）'
+        )
+
 
 class TestResolveSubmitFailureReason(unittest.TestCase):
     """提交失败原因计算：SYSTEM 归类不得屏蔽内容审核违规信息"""
