@@ -97,17 +97,17 @@
                 '<div class="dialogue-status" data-index="' + di + '" style="display:none; font-size: 12px; color: #6b7280; margin-bottom: 8px;"></div>' +
                 '<div class="dialogue-result" data-index="' + di + '" style="display:none;">' +
                   '<audio controls style="width:100%; max-height:32px; margin-bottom: 6px;"></audio>' +
-                  '<button class="mini-btn dialogue-download-btn" data-index="' + di + '" type="button" style="font-size: 11px; padding: 4px 8px; display: none;" data-i18n="dialogue_download_btn">' + (window.t ? window.t('dialogue_download_btn') : '下载') + '</button>' +
+                  '<button class="mini-btn dialogue-download-btn" data-index="' + di + '" type="button" style="font-size: 11px; padding: 4px 8px; display: none;" data-i18n="dialogue_download_btn">' + (typeof window !== 'undefined' && window.t ? window.t('dialogue_download_btn') : '下载') + '</button>' +
                 '</div>' +
               '</div>';
           }
         } else {
-          dialogueItemsHtml = '<div class="gen-meta" style="text-align:center; padding: 20px;" data-i18n="dialogue_no_data">' + (window.t ? window.t('dialogue_no_data') : '暂无对话数据') + '</div>';
+          dialogueItemsHtml = '<div class="gen-meta" style="text-align:center; padding: 20px;" data-i18n="dialogue_no_data">' + (typeof window !== 'undefined' && window.t ? window.t('dialogue_no_data') : '暂无对话数据') + '</div>';
         }
 
         return '<div class="field field-always-visible">' +
           '<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">' +
-            '<div class="label" style="margin: 0;" data-i18n="dialogue_list_label">' + (window.t ? window.t('dialogue_list_label') : '对话列表') + '</div>' +
+            '<div class="label" style="margin: 0;" data-i18n="dialogue_list_label">' + (typeof window !== 'undefined' && window.t ? window.t('dialogue_list_label') : '对话列表') + '</div>' +
           '</div>' +
           '<div class="dialogue-items-container">' + dialogueItemsHtml + '</div>' +
         '</div>' +
@@ -178,9 +178,9 @@
 
           if (!node.data.dialogues || node.data.dialogues.length === 0) {
             container.innerHTML =
-              '<div class="gen-meta" style="text-align:center; padding: 20px;" data-i18n="dialogue_no_data">' + (window.t ? window.t('dialogue_no_data') : '暂无对话数据') + '</div>' +
+              '<div class="gen-meta" style="text-align:center; padding: 20px;" data-i18n="dialogue_no_data">' + (typeof window !== 'undefined' && window.t ? window.t('dialogue_no_data') : '暂无对话数据') + '</div>' +
               '<div style="margin-top: 12px; text-align: center; display: none;">' +
-                '<button class="mini-btn dialogue-add-btn" type="button" style="font-size: 11px; padding: 6px 12px; background: #3b82f6; color: white;" data-i18n="dialogue_add_btn">+ ' + (window.t ? window.t('dialogue_add_btn') : '添加对话') + '</button>' +
+                '<button class="mini-btn dialogue-add-btn" type="button" style="font-size: 11px; padding: 6px 12px; background: #3b82f6; color: white;" data-i18n="dialogue_add_btn">+ ' + (typeof window !== 'undefined' && window.t ? window.t('dialogue_add_btn') : '添加对话') + '</button>' +
               '</div>';
             attachDialogueItemEvents();
             renderDialogueConnections();
@@ -206,36 +206,36 @@
               '<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">' +
                 '<div style="font-weight: 600; color: #374151; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="' + escapeHtml(characterName) + '">' + escapeHtml(truncateName(characterName)) + '</div>' +
                 '<div style="display: flex; gap: 4px;">' +
-                  '<button class="mini-btn dialogue-edit-btn" data-index="' + dli + '" type="button" style="font-size: 11px; padding: 4px 8px;" title="' + (window.t ? window.t('dialogue_edit_btn') : '编辑') + '" data-i18n="dialogue_edit_btn">' + (window.t ? window.t('dialogue_edit_btn') : '编辑') + '</button>' +
-                  '<button class="mini-btn dialogue-delete-btn" data-index="' + dli + '" type="button" style="font-size: 11px; padding: 4px 8px; background: #ef4444; color: white;" title="' + (window.t ? window.t('dialogue_delete_btn') : '删除') + '" data-i18n="dialogue_delete_btn">' + (window.t ? window.t('dialogue_delete_btn') : '删除') + '</button>' +
+                  '<button class="mini-btn dialogue-edit-btn" data-index="' + dli + '" type="button" style="font-size: 11px; padding: 4px 8px;" title="' + (typeof window !== 'undefined' && window.t ? window.t('dialogue_edit_btn') : '编辑') + '" data-i18n="dialogue_edit_btn">' + (typeof window !== 'undefined' && window.t ? window.t('dialogue_edit_btn') : '编辑') + '</button>' +
+                  '<button class="mini-btn dialogue-delete-btn" data-index="' + dli + '" type="button" style="font-size: 11px; padding: 4px 8px; background: #ef4444; color: white;" title="' + (typeof window !== 'undefined' && window.t ? window.t('dialogue_delete_btn') : '删除') + '" data-i18n="dialogue_delete_btn">' + (typeof window !== 'undefined' && window.t ? window.t('dialogue_delete_btn') : '删除') + '</button>' +
                   '<button class="mini-btn dialogue-create-tts-btn" data-index="' + dli + '" type="button" style="font-size: 11px; padding: 4px 8px;" data-i18n="' + ttsBtnKey + '">' + ttsBtnLabel + '</button>' +
                 '</div>' +
               '</div>' +
               '<div class="dialogue-text-display" data-index="' + dli + '" style="color: #6b7280; font-size: 13px; margin-bottom: 8px;">"' + escapeHtml(text) + '"</div>' +
               '<div class="dialogue-edit-form" data-index="' + dli + '" style="display: none; margin-bottom: 8px;">' +
                 '<div style="position: relative;">' +
-                  '<input type="text" class="dialogue-edit-character" value="' + escapeHtml(rawCharacterName) + '" placeholder="' + (window.t ? window.t('dialogue_char_placeholder') : '角色名') + '" style="width: 100%; padding: 6px; margin-bottom: 6px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 12px;">' +
+                  '<input type="text" class="dialogue-edit-character" value="' + escapeHtml(rawCharacterName) + '" placeholder="' + (typeof window !== 'undefined' && window.t ? window.t('dialogue_char_placeholder') : '角色名') + '" style="width: 100%; padding: 6px; margin-bottom: 6px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 12px;">' +
                   '<div class="dialogue-character-dropdown" style="display: none; position: absolute; top: 100%; left: 0; right: 0; background: #fff; border: 1px solid #e5e7eb; border-radius: 6px; max-height: 200px; overflow-y: auto; z-index: 1000; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);"></div>' +
                 '</div>' +
-                '<textarea class="dialogue-edit-text" placeholder="' + (window.t ? window.t('dialogue_text_placeholder') : '对话内容') + '" style="width: 100%; padding: 6px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 12px; resize: vertical;" rows="3">' + escapeHtml(text) + '</textarea>' +
+                '<textarea class="dialogue-edit-text" placeholder="' + (typeof window !== 'undefined' && window.t ? window.t('dialogue_text_placeholder') : '对话内容') + '" style="width: 100%; padding: 6px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 12px; resize: vertical;" rows="3">' + escapeHtml(text) + '</textarea>' +
                 '<div style="display: flex; gap: 4px; margin-top: 6px;">' +
-                  '<button class="mini-btn dialogue-save-btn" data-index="' + dli + '" type="button" style="font-size: 11px; padding: 4px 8px; background: #10b981; color: white;" data-i18n="dialogue_save_btn">' + (window.t ? window.t('dialogue_save_btn') : '保存') + '</button>' +
-                  '<button class="mini-btn dialogue-cancel-btn" data-index="' + dli + '" type="button" style="font-size: 11px; padding: 4px 8px;" data-i18n="dialogue_cancel_btn">' + (window.t ? window.t('dialogue_cancel_btn') : '取消') + '</button>' +
+                  '<button class="mini-btn dialogue-save-btn" data-index="' + dli + '" type="button" style="font-size: 11px; padding: 4px 8px; background: #10b981; color: white;" data-i18n="dialogue_save_btn">' + (typeof window !== 'undefined' && window.t ? window.t('dialogue_save_btn') : '保存') + '</button>' +
+                  '<button class="mini-btn dialogue-cancel-btn" data-index="' + dli + '" type="button" style="font-size: 11px; padding: 4px 8px;" data-i18n="dialogue_cancel_btn">' + (typeof window !== 'undefined' && window.t ? window.t('dialogue_cancel_btn') : '取消') + '</button>' +
                 '</div>' +
               '</div>' +
               '<div class="dialogue-status" data-index="' + dli + '" style="display:none; font-size: 12px; color: #6b7280; margin-bottom: 8px;"></div>' +
               '<div class="dialogue-result" data-index="' + dli + '" style="display:' + (hasAudio ? 'block' : 'none') + ';">' +
                 '<audio controls style="width:100%; max-height:32px; margin-bottom: 6px;"></audio>' +
                 '<div class="dialogue-actions" style="display: none; gap: 4px;">' +
-                  '<button class="mini-btn dialogue-download-btn" data-index="' + dli + '" type="button" style="font-size: 11px; padding: 4px 8px;" data-i18n="dialogue_download_btn">' + (window.t ? window.t('dialogue_download_btn') : '下载') + '</button>' +
-                  '<button class="mini-btn dialogue-add-timeline-btn" data-index="' + dli + '" type="button" style="font-size: 11px; padding: 4px 8px; background: #10b981; color: white;" data-i18n="dialogue_add_timeline">' + (window.t ? window.t('dialogue_add_timeline') : '添加到时间轴') + '</button>' +
+                  '<button class="mini-btn dialogue-download-btn" data-index="' + dli + '" type="button" style="font-size: 11px; padding: 4px 8px;" data-i18n="dialogue_download_btn">' + (typeof window !== 'undefined' && window.t ? window.t('dialogue_download_btn') : '下载') + '</button>' +
+                  '<button class="mini-btn dialogue-add-timeline-btn" data-index="' + dli + '" type="button" style="font-size: 11px; padding: 4px 8px; background: #10b981; color: white;" data-i18n="dialogue_add_timeline">' + (typeof window !== 'undefined' && window.t ? window.t('dialogue_add_timeline') : '添加到时间轴') + '</button>' +
                 '</div>' +
               '</div>' +
             '</div>';
           }
 
           html += '<div style="margin-top: 12px; text-align: center; display: none;">' +
-            '<button class="mini-btn dialogue-add-btn" type="button" style="font-size: 11px; padding: 6px 12px; background: #3b82f6; color: white;" data-i18n="dialogue_add_btn">+ ' + (window.t ? window.t('dialogue_add_btn') : '添加对话') + '</button>' +
+            '<button class="mini-btn dialogue-add-btn" type="button" style="font-size: 11px; padding: 6px 12px; background: #3b82f6; color: white;" data-i18n="dialogue_add_btn">+ ' + (typeof window !== 'undefined' && window.t ? window.t('dialogue_add_btn') : '添加对话') + '</button>' +
           '</div>';
 
           container.innerHTML = html;
@@ -336,7 +336,7 @@
                 var newText = textInput.value.trim();
 
                 if (!newCharacter || !newText) {
-                  showToast(window.t ? window.t('dialogue_fields_required') : '角色名和对话内容不能为空', 'warning');
+                  showToast(typeof window !== 'undefined' && window.t ? window.t('dialogue_fields_required') : (typeof window !== 'undefined' && window.t ? window.t("legacy_fe34bdbadd67") : "角色名和对话内容不能为空"), 'warning');
                   return;
                 }
 
@@ -354,7 +354,7 @@
                 updateDialogueList();
                 refreshConnectedLineVoice(index);
                 safeAutoSave();
-                showToast(window.t ? window.t('dialogue_updated') : '对话已更新', 'success');
+                showToast(typeof window !== 'undefined' && window.t ? window.t('dialogue_updated') : (typeof window !== 'undefined' && window.t ? window.t("legacy_84f0e7a911c6") : "对话已更新"), 'success');
               });
             })(saveBtns[sbi]);
           }
@@ -400,7 +400,7 @@
                 e.stopPropagation();
                 var index = parseInt(btn.dataset.index);
 
-                if (!confirm(window.t ? window.t('dialogue_delete_confirm') : '确定要删除这条对话吗？')) {
+                if (!confirm(typeof window !== 'undefined' && window.t ? window.t('dialogue_delete_confirm') : (typeof window !== 'undefined' && window.t ? window.t("legacy_3428ac24d001") : "确定要删除这条对话吗？"))) {
                   return;
                 }
 
@@ -422,7 +422,7 @@
 
                 updateDialogueList();
                 safeAutoSave();
-                showToast(window.t ? window.t('dialogue_deleted') : '对话已删除', 'success');
+                showToast(typeof window !== 'undefined' && window.t ? window.t('dialogue_deleted') : (typeof window !== 'undefined' && window.t ? window.t("legacy_996fabd6b92f") : "对话已删除"), 'success');
               });
             })(deleteBtns[dbi4]);
           }
@@ -471,7 +471,7 @@
               node.data.dialogues.push(newDialogue);
               updateDialogueList();
               safeAutoSave();
-              showToast(window.t ? window.t('dialogue_added') : '已添加新对话', 'success');
+              showToast(typeof window !== 'undefined' && window.t ? window.t('dialogue_added') : (typeof window !== 'undefined' && window.t ? window.t("legacy_ebdaab1779a8") : "已添加新对话"), 'success');
 
               setTimeout(function() {
                 var newIndex = node.data.dialogues.length - 1;
@@ -581,11 +581,11 @@
           opts = opts || {};
           var dialogue = node.data.dialogues && node.data.dialogues[index];
           if (!dialogue || !String(dialogue.text || '').trim()) {
-            if (!opts.silent) showToast(tr('dialogue_tts_empty_line', '这句对话没有文本，无法创建语音节点'), 'warning');
+            if (!opts.silent) showToast(tr('dialogue_tts_empty_line', (typeof window !== 'undefined' && window.t ? window.t("legacy_51b6dbb4f365") : "这句对话没有文本，无法创建语音节点")), 'warning');
             return null;
           }
           if (typeof createTextToSpeechNode !== 'function') {
-            showToast(tr('dialogue_tts_missing', '文字转语音节点未加载'), 'error');
+            showToast(tr('dialogue_tts_missing', (typeof window !== 'undefined' && window.t ? window.t("legacy_764e979ce3d9") : "文字转语音节点未加载")), 'error');
             return null;
           }
           if (!node.data.ttsNodeIds) node.data.ttsNodeIds = {};
@@ -604,7 +604,7 @@
               if (typeof setSelected === 'function') setSelected(existing.id);
               if (typeof focusOnNode === 'function') focusOnNode(existing.id);
             }
-            if (!opts.silent) showToast(tr('dialogue_tts_opened', '已打开对应的文字转语音节点'), 'success');
+            if (!opts.silent) showToast(tr('dialogue_tts_opened', (typeof window !== 'undefined' && window.t ? window.t("legacy_dc4bafa2e5a0") : "已打开对应的文字转语音节点")), 'success');
             return existing.id;
           }
 
@@ -636,7 +636,7 @@
           ensureDialogueTtsLink(index, newId);
           maybeAutoGenerateTts(created);
           if (opts.focus && typeof focusOnNode === 'function') focusOnNode(newId);
-          if (!opts.silent) showToast(tr('dialogue_tts_created', '已创建文字转语音节点'), 'success');
+          if (!opts.silent) showToast(tr('dialogue_tts_created', (typeof window !== 'undefined' && window.t ? window.t("legacy_3d123fc7853e") : "已创建文字转语音节点")), 'success');
           if (typeof safeAutoSave === 'function') safeAutoSave();
           updateDialogueList();
           return newId;
@@ -644,7 +644,7 @@
 
         async function createDialogueTtsNodes() {
           if (!node.data.dialogues || node.data.dialogues.length === 0) {
-            showToast(tr('dialogue_no_data', '暂无对话数据'), 'warning');
+            showToast(tr('dialogue_no_data', (typeof window !== 'undefined' && window.t ? window.t("legacy_5b01d2de699a") : "暂无对话数据")), 'warning');
             return;
           }
           var ready = 0;
@@ -658,9 +658,9 @@
           }
           if (typeof setSelected === 'function') setSelected(node.id);
           if (ready > 0) {
-            showToast(tr('dialogue_tts_all_created', '已为每句对话准备文字转语音节点'), 'success');
+            showToast(tr('dialogue_tts_all_created', (typeof window !== 'undefined' && window.t ? window.t("legacy_a468de9c3c2c") : "已为每句对话准备文字转语音节点")), 'success');
           } else {
-            showToast(tr('dialogue_tts_empty_line', '这句对话没有文本，无法创建语音节点'), 'warning');
+            showToast(tr('dialogue_tts_empty_line', (typeof window !== 'undefined' && window.t ? window.t("legacy_51b6dbb4f365") : "这句对话没有文本，无法创建语音节点")), 'warning');
           }
           if (typeof safeAutoSave === 'function') safeAutoSave();
         }
@@ -668,7 +668,7 @@
         // 下载对话音频
         function downloadDialogueAudio(index) {
           if (!node.data.audioResults || !node.data.audioResults[index]) {
-            showToast(window.t ? window.t('tts_no_audio_error') : '没有可下载的音频', 'error');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('tts_no_audio_error') : (typeof window !== 'undefined' && window.t ? window.t("legacy_19579246ce55") : "没有可下载的音频"), 'error');
             return;
           }
 
@@ -691,13 +691,13 @@
           document.body.appendChild(link);
           link.click();
           document.body.removeChild(link);
-          showToast(window.t ? window.t('tts_download_start') : '开始下载', 'success');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('tts_download_start') : (typeof window !== 'undefined' && window.t ? window.t("legacy_541961415c3d") : "开始下载"), 'success');
         }
 
         // 添加对话音频到时间轴
         async function addDialogueAudioToTimeline(index) {
           if (!node.data.audioResults || !node.data.audioResults[index]) {
-            showToast(window.t ? window.t('dialogue_no_audio_to_add') : '没有可添加的音频', 'error');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('dialogue_no_audio_to_add') : (typeof window !== 'undefined' && window.t ? window.t("legacy_4d30458ff9f5") : "没有可添加的音频"), 'error');
             return;
           }
 

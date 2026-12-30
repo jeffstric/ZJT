@@ -57,6 +57,8 @@ Authorization: Bearer <token>        # 登录用户本人
 
 `GET /api/user/role` 响应 `data` 新增 `nickname` 与 `display_name`（存量同步 DB 调用已顺手包 `asyncio.to_thread`）。管理后台 `GET /api/admin/users`（列表）与 `GET /api/admin/users/{id}`（详情）响应含 `nickname` / `display_name` / `remark`。
 
+同一响应后来又加了 `is_group_admin`（有归属分组且 `users.is_group_admin` 为真），首页据此对分组管理员也显示「管理后台」入口；只告知用户自己的身份，不带分组 id / 备注，详见 `docs/admin_panels.md` 的「当前后台身份」。
+
 ## 四、前端
 
 ### 管理后台（web/admin.html + web/js/admin.js + web/css/admin.css）

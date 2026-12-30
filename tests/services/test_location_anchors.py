@@ -5,9 +5,10 @@
   fov 缺失/非数/<=0 → 45.0（与 three_code.extract_anchor_cameras 一致）；
 - parse_anchor_json fail-open：dict / JSON 字符串 / 空串 / 非法 JSON /
   非对象 / 半脏 → {'default': None, 'opposite': None} 不抛异常；
-- resolve_location_anchors 优先级：anchor_json 有值即权威；空时迁移期回退
-  世界代码 setAnchor 行；两侧都无 → 双 None（下游 fail-open 语义不变）；
-  anchor_json 半脏时仅回退补缺失侧；
+- resolve_location_anchors 优先级：anchor_json 有值即权威；空时仅**未绑定
+  GLB** 的存量场景迁移期回退世界代码 setAnchor 行（绑定 GLB 不回退，
+  2026-12-19 以世界元数据为准）；两侧都无 → 双 None（下游 fail-open 语义
+  不变）；anchor_json 半脏时仅回退补缺失侧；
 - Location 模型：anchor_json 字符串解码进 to_dict、脏字符串 → None、
   dict 原样；LocationModel.update 白名单含 anchor_json 且 dict 自动序列化。
 """
@@ -148,6 +149,39 @@ def test_resolve_falls_back_to_world_code():
     anchors = resolve_location_anchors(row)
     assert anchors["default"]["eye"] == {"x": 0.0, "y": 1.6, "z": 3.0}
     assert anchors["opposite"]["fov"] == 50.0
+
+
+def test_resolve_glb_bound_never_falls_back_to_world_code():
+    """以世界元数据为准（2026-12-19）：绑定 GLB 的场景 anchor_json 为空时
+    不回退旧体块世界代码——体块世界与 GLB 是两套世界（真机 location 13
+    公案一个在 +Z、一个在 -Z），回退会把朝向基准算反 180°。"""
+    row = _Row(
+        anchor_json=None,
+        glb_url="/upload/scene/glb/room.glb",
+        three_scene_code=WORLD_CODE_WITH_ANCHORS,
+    )
+    assert resolve_location_anchors(row) == {"default": None, "opposite": None}
+    # anchor_json 有值仍权威（GLB 坐标），与是否绑定 GLB 无关
+    authoritative = _Row(
+        anchor_json=json.dumps({"default": _anchor(eyez=-4.0)}),
+        glb_url="/upload/scene/glb/room.glb",
+        three_scene_code=WORLD_CODE_WITH_ANCHORS,
+    )
+    assert resolve_location_anchors(authoritative)["default"]["eye"]["z"] == -4.0
+    # 脏 glb_url（非 .glb）不算绑定：维持迁移期回退
+    dirty = _Row(anchor_json=None, glb_url="/upload/scene/glb/room.obj",
+                 three_scene_code=WORLD_CODE_WITH_ANCHORS)
+    assert resolve_location_anchors(dirty)["default"] is not None
+
+
+def test_resolve_accepts_dict_location():
+    """dict 形态（LocationModel.to_dict 结果）与行对象同口径。"""
+    glb = {"anchor_json": None,
+           "glb_url": "http://localhost:13018/upload/scene/glb/a.glb",
+           "three_scene_code": WORLD_CODE_WITH_ANCHORS}
+    assert resolve_location_anchors(glb) == {"default": None, "opposite": None}
+    legacy = {"anchor_json": None, "three_scene_code": WORLD_CODE_WITH_ANCHORS}
+    assert resolve_location_anchors(legacy)["default"]["eye"]["z"] == 3.0
 
 
 def test_resolve_missing_attrs_fail_open():

@@ -23,8 +23,12 @@
 - 对面图条目存 location 级 ``reference_images``（跨故事板共享），元素含
   source="scene_plate_t2i" + ratio + label="对面"。同一画幅只留一条。
   3D 鸟瞰图条目同址存放，source="scene_top_view"。
-- 朝向基准 location.reference_yaw（首次启用时取该场景（同 location）首条
-  setCamera 的 yaw 写入，此后不再变动——变动会把已有镜的偏角整圈重算）；
+- 朝向基准 location.reference_yaw：**罗盘方位角口径**（与 compass.py 同一
+  约定，2026-12-19 起；历史值为 atan2(dx, dz)，已由 alembic no_191 换算）。
+  取自场景 default 锚点（location.anchor_json，世界元数据唯一权威）；GLB
+  绑定场景没有 anchor_json 即无基准（不回退旧体块世界、不拿首镜机位猜），
+  对面图机制对该场景 fail-open 不启用。基准一经写入不再变动——变动会把
+  已有镜的偏角整圈重算；
 - 分镜级缓存放 ``prompt_json.scene_plate = {url, ratio, generated_at}``，
   后端 _collect_reference_image_items 据此把场景项替换为对面图。
 """
@@ -54,6 +58,9 @@ from services.storyboard_spatial.three_code import (
     normalize_three_scene_code,
     world_bounds,
 )
+from .compass import azimuth_deg
+from .env_glbs import env_glb_of
+from .location_anchors import parse_anchor_json
 from .three_framing_repair import _camera_basis
 
 SCENE_PLATE_SOURCE = ReferenceImagesConstants.SCENE_PLATE_SOURCE
@@ -103,7 +110,11 @@ def normalize180(deg: float) -> float:
 
 
 def yaw_delta(yaw: float, reference_yaw: float) -> float:
-    """机位 yaw 相对照片基准的偏角，范围 (-180, 180]。"""
+    """机位罗盘方位角相对照片基准的偏角，范围 (-180, 180]。
+
+    正值 = 机位在基准的顺时针侧（世界元数据约定：方位角顺时针增大，
+    即基准的右手边），负值 = 逆时针侧。对面图判定只看 |Δ|。
+    """
     return normalize180(float(yaw) - float(reference_yaw))
 
 
@@ -120,15 +131,21 @@ def _xyz(point: Any, axis: int) -> float:
 
 
 def camera_yaw_deg(eye: Any, target: Any) -> Optional[float]:
-    """setCamera 机位朝向（度）：视线水平投影的方位角 atan2(dx, dz) ∈ [0, 360)。
+    """setCamera 机位朝向（度）：罗盘方位角 ∈ [0, 360)，与 compass.azimuth_deg 同口径。
 
-    只用于差值计算，与基准共用同一约定即可；退化（重合）返回 None。
+    世界元数据约定（services/storyboard_spatial/compass.py，全链路唯一真源）：
+    0=北(-Z)、90=东(+X)、180=南(+Z)、270=西(-X)，顺时针增大。机位 yaw、
+    location.reference_yaw 与偏角 yaw_delta 全部按此口径读写，与对话调整、
+    罗盘球、prompt 方位话术同一套数。
+    历史（2026-11-19 ~ 2026-12-19）为 atan2(dx, dz)（0=+Z、逆时针）；存量
+    reference_yaw 已由 alembic no_191 换算：新值 = (180° − 旧值) mod 360，
+    表示的方向不变。退化（eye/target 重合）返回 None。
     """
     dx = _xyz(target, 0) - _xyz(eye, 0)
     dz = _xyz(target, 2) - _xyz(eye, 2)
     if abs(dx) < 1e-9 and abs(dz) < 1e-9:
         return None
-    return math.degrees(math.atan2(dx, dz)) % 360.0
+    return azimuth_deg((dx, dz), (0.0, 0.0))
 
 
 # ============ 对面图条目（location.reference_images 元素） ============
@@ -269,6 +286,69 @@ def merge_scene_photo_topview(
     return merge_entries(
         reference_images,
         drop_sources={StoryboardAutoGenerateConstants.SCENE_PHOTO_TOPVIEW_SOURCE},
+        append=[entry],
+    )
+
+
+# ============ 场景宽幅环境图条目（球面展开全景风格，按 style_version 换代失效） ============
+
+
+def scene_photo_wide_record(
+    url: str,
+    source_photo_url: str,
+    *,
+    ratio: str = "",
+    generated_at: str = "",
+) -> Dict[str, Any]:
+    """场景宽幅环境图条目；source_photo_url 是默认照片保鲜键，style_version 管画法换代。"""
+    return {
+        "url": str(url or "").strip(),
+        "label": StoryboardAutoGenerateConstants.SCENE_WIDE_LABEL,
+        "ratio": str(ratio or "").strip(),
+        "source": StoryboardAutoGenerateConstants.SCENE_WIDE_SOURCE,
+        "source_photo_url": str(source_photo_url or "").strip(),
+        "generated_at": str(generated_at or ""),
+        "style_version": StoryboardAutoGenerateConstants.SCENE_WIDE_STYLE_VERSION,
+    }
+
+
+def find_scene_photo_wide(
+    reference_images: Any,
+    source_photo_url: str,
+) -> Optional[Dict[str, Any]]:
+    """查当前可用的宽幅环境图；没有、源照片已变或 style_version 过期返回 None。"""
+    items = reference_images
+    if isinstance(items, str):
+        try:
+            items = json.loads(items)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(items, list):
+        return None
+    wanted = str(source_photo_url or "").strip()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("source") or "") != StoryboardAutoGenerateConstants.SCENE_WIDE_SOURCE:
+            continue
+        if not str(item.get("url") or "").strip():
+            continue
+        if item.get("style_version") != StoryboardAutoGenerateConstants.SCENE_WIDE_STYLE_VERSION:
+            continue
+        if wanted and str(item.get("source_photo_url") or "").strip() != wanted:
+            continue
+        return item
+    return None
+
+
+def merge_scene_photo_wide(
+    reference_images: Any,
+    entry: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """只替换自己的 source；顶视图、对面图和手传参考图均原样保留。"""
+    return merge_entries(
+        reference_images,
+        drop_sources={StoryboardAutoGenerateConstants.SCENE_WIDE_SOURCE},
         append=[entry],
     )
 
@@ -1006,7 +1086,9 @@ def resolve_scene_plate_override(
     |Δ|≥90° 的镜，只要 location 还有同画幅对面图就注入。偏角不到 90° 不注入。
     校验（任一不过返回 None 走默认照片，重建只能走 ensure 接口）：
     - prompt_json.scene_plate = {url, ratio}（分镜级标记，url 兜底）；
-    - location 带 reference_yaw（未启用过本机制的 location 无基准）；
+    - location 带 reference_yaw（未启用过本机制的 location 无基准）；GLB
+      绑定场景还须有权威 default 锚点（anchor_json）——没有就不拿库内
+      reference_yaw 当基准（与 ensure_scene_plate_phase1 同口径）；
     - 用当前 three_scene_code 机位重算 |Δ|≥DELTA_MIN（偏角不够不注入，
       仍走默认照片）；
     - location.reference_images 里仍存在可复用桶图条目（场景库清桶后缓存
@@ -1031,6 +1113,11 @@ def resolve_scene_plate_override(
     reference_yaw = location.get("reference_yaw")
     if reference_yaw is None:
         return None
+    # 以世界元数据为准：GLB 绑定场景的基准只认 anchor_json 的 default 锚点；
+    # 没有（库内 reference_yaw 多半是旧体块世界遗留）即不注入。
+    glb_bound = bool(env_glb_of(location))
+    if glb_bound and not parse_anchor_json(location.get("anchor_json")).get("default"):
+        return None
     code = prompt_json.get("three_scene_code")
     if not isinstance(code, str) or not code.strip():
         return None
@@ -1046,7 +1133,8 @@ def resolve_scene_plate_override(
     entry = find_reusable_plate(location.get("reference_images"), str(plate.get("ratio") or ""))
     if entry is None:
         return None
-    world_code = normalize_three_scene_code(location.get("three_scene_code"))
+    # GLB 绑定场景不重放旧体块世界（隔离实体清单退化为空）
+    world_code = "" if glb_bound else normalize_three_scene_code(location.get("three_scene_code"))
     isolation_lists = compute_isolation_entities(world_code, camera) if world_code else {"prompt": [], "check": []}
     entities = isolation_lists["prompt"]
     check_entities = isolation_lists["check"]

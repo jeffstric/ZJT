@@ -32,6 +32,7 @@ import re
 
 from config.three_scene_constants import ThreeSceneEntranceConstants as _ENT
 from config.three_scene_constants import ThreeSceneFixtureIdConstants as _FIXTURE
+from services.storyboard_spatial.compass import azimuth_deg
 
 # 数值参数正则（守卫解析共用；与前端沙箱的数值契约一致）
 NUM_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
@@ -1494,11 +1495,12 @@ def clamp_three_scene_code_positions(
 
 
 def _yaw_deg(eye: Dict[str, float], target: Dict[str, float]) -> float:
-    """机位朝向（度）：atan2(dx, dz) ∈ [0, 360)，与
-    scene_plate_angle_service.camera_yaw_deg 同口径。"""
+    """机位朝向（度）：罗盘方位角 ∈ [0, 360)，与 compass.azimuth_deg /
+    scene_plate_angle_cache.camera_yaw_deg 同口径（世界元数据约定：0=北=-Z、
+    90=东=+X，顺时针）。"""
     dx = float(target["x"]) - float(eye["x"])
     dz = float(target["z"]) - float(eye["z"])
-    return math.degrees(math.atan2(dx, dz)) % 360.0
+    return azimuth_deg((dx, dz), (0.0, 0.0))
 
 
 # opposite 推进点与高体块（墙/楼体）之间保留的间隙：贴墙但不嵌墙

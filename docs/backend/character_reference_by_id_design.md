@@ -47,6 +47,9 @@ DB 角色全名 "卢卡莫德里奇"
 > 这些**结构化字段早就用 ID 了**（`char_010`），完全可靠。唯一没用 ID 的是
 > `opening_frame_description` 等**给下游生图模型看的自然语言文本**里的
 > `【【角色名】】` token。
+>
+> （2026-12-22 注：`focus_character_ids` 已从拆分提示词退役、不再由模型输出，
+> 本文结论对其余字段仍成立。见 `docs/storyboard/spatial_3d_preview_design.md` §22.4。）
 
 ## 二、方案核心思路
 

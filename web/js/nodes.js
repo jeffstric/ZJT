@@ -386,7 +386,7 @@
           console.log('Position:', { x: node.x, y: node.y });
           console.log('Data:', node.data);
           console.log('完整节点对象:', node);
-          showToast(window.t ? window.t('node_info_output').replace('${node.title}', node.title) : `节点 ${node.title} 信息已输出到控制台`, 'info');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('node_info_output').replace('${node.title}', node.title) : (typeof window !== 'undefined' && window.t ? window.t("legacy_725ec4e7f9eb", { value0: node.title }) : `节点 ${node.title} 信息已输出到控制台`), 'info');
         });
         
         // 查找按钮容器（场景节点等有按钮容器的情况）
@@ -1031,7 +1031,7 @@
       if(typeof window.openPropsModalForShot === 'function'){
         window.openPropsModalForShot();
       } else {
-        showToast(window.t ? window.t('props_selector_not_init') : '道具选择功能未初始化', 'error');
+        showToast(typeof window !== 'undefined' && window.t ? window.t('props_selector_not_init') : (typeof window !== 'undefined' && window.t ? window.t("legacy_b9d42cb5942c") : "道具选择功能未初始化"), 'error');
       }
     }
     
@@ -1049,7 +1049,7 @@
       shotGroupEditModalContent.innerHTML = renderShotGroupEditForm(node.data);
       bindShotEditEvents();
       
-      showToast(window.t ? window.t('prop_removed') : '已移除道具', 'success');
+      showToast(typeof window !== 'undefined' && window.t ? window.t('prop_removed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_3ab71a92cb53") : "已移除道具"), 'success');
     }
 
     function addNewShot(insertIndex){
@@ -1215,10 +1215,10 @@
         shots.splice(idx, 0, newShot);
         shotGroupEditModalContent.innerHTML = renderShotGroupEditForm(node.data);
         bindShotEditEvents();
-        showToast(window.t ? window.t('smart_insert_success') : '智能插入成功', 'success');
+        showToast(typeof window !== 'undefined' && window.t ? window.t('smart_insert_success') : (typeof window !== 'undefined' && window.t ? window.t("legacy_fe316c14ffad") : "智能插入成功"), 'success');
       } catch (e) {
         console.error('智能插入失败:', e);
-        showToast((window.t ? window.t('smart_insert_failed') : '智能插入失败') + ': ' + e.message, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t('smart_insert_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_bf4f372a97ff") : "智能插入失败")) + ': ' + e.message, 'error');
         // 降级为普通插入
         addNewShot(insertIndex);
       } finally {
@@ -1261,10 +1261,10 @@
         shotGroupModalContent.innerHTML = renderShotGroupTable(node.data, nodeId);
         updateShotGroupNodeDisplay(nodeId);
         safeAutoSave();
-        showToast('智能创建分镜成功', 'success');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_3d5ed7e65f5c") : "智能创建分镜成功"), 'success');
       } catch (e) {
         console.error('智能创建分镜失败:', e);
-        showToast('智能创建分镜失败: ' + e.message, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_9b6383cebb0a") : "智能创建分镜失败: ") + e.message, 'error');
         // 表格重新渲染前恢复按钮状态（按钮可能仍在 DOM 中）
         const currentBtn = shotGroupModalContent.querySelector(`.quick-insert-shot-btn[data-insert-index="${insertIndex}"]`);
         if(currentBtn){
@@ -1353,7 +1353,7 @@
         }
       } catch(e){
         console.error('加载世界列表失败:', e);
-        showToast(window.t ? window.t('load_world_list_failed') : '加载世界列表失败', 'error');
+        showToast(typeof window !== 'undefined' && window.t ? window.t('load_world_list_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_0bd4ca22c268") : "加载世界列表失败"), 'error');
       }
     }
 
@@ -1469,7 +1469,7 @@
         shotGroupModalContent.innerHTML = renderShotGroupTable(node.data, nodeId);
       }
 
-      showToast(window.t ? window.t('location_set_success') : '场景设置成功', 'success');
+      showToast(typeof window !== 'undefined' && window.t ? window.t('location_set_success') : (typeof window !== 'undefined' && window.t ? window.t("legacy_ece599039b2f") : "场景设置成功"), 'success');
       safeAutoSave()
     }
     
@@ -2126,7 +2126,7 @@
       if(typeof window.openPropsModalForShot === 'function'){
         await window.openPropsModalForShot();
       } else {
-        showToast(window.t ? window.t('props_selector_not_init') : '道具选择功能未初始化', 'error');
+        showToast(typeof window !== 'undefined' && window.t ? window.t('props_selector_not_init') : (typeof window !== 'undefined' && window.t ? window.t("legacy_b9d42cb5942c") : "道具选择功能未初始化"), 'error');
       }
     }
     
@@ -2146,7 +2146,7 @@
       }
       
       safeAutoSave()
-      showToast(window.t ? window.t('prop_removed') : '已删除道具', 'success');
+      showToast(typeof window !== 'undefined' && window.t ? window.t('prop_removed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_f108c7d37ae0") : "已删除道具"), 'success');
     }
 
     async function selectLocationForShotDetail(nodeId, shotIndex){
@@ -2330,7 +2330,7 @@
       if(typeof window.openPropsModalForShot === 'function'){
         await window.openPropsModalForShot();
       } else {
-        showToast(window.t ? window.t('props_selector_not_init') : '道具选择功能未初始化', 'error');
+        showToast(typeof window !== 'undefined' && window.t ? window.t('props_selector_not_init') : (typeof window !== 'undefined' && window.t ? window.t("legacy_b9d42cb5942c") : "道具选择功能未初始化"), 'error');
       }
     }
     
@@ -2353,7 +2353,7 @@
       }
       
       safeAutoSave()
-      showToast(window.t ? window.t('prop_removed') : '已移除道具', 'success');
+      showToast(typeof window !== 'undefined' && window.t ? window.t('prop_removed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_3ab71a92cb53") : "已移除道具"), 'success');
     }
     
     // 添加道具到分镜（供 events.js 调用）
@@ -2371,7 +2371,7 @@
       // 检查是否已存在该道具
       const exists = shot.props.some(p => p.id === props.id);
       if(exists){
-        showToast(window.t ? window.t('prop_already_added') : '该道具已添加', 'warning');
+        showToast(typeof window !== 'undefined' && window.t ? window.t('prop_already_added') : (typeof window !== 'undefined' && window.t ? window.t("legacy_727adc3b5659") : "该道具已添加"), 'warning');
         return;
       }
       
@@ -2405,7 +2405,7 @@
       window.currentPropsSelectionContext = null;
       
       safeAutoSave()
-      showToast(window.t ? window.t('prop_added') : '已添加道具', 'success');
+      showToast(typeof window !== 'undefined' && window.t ? window.t('prop_added') : (typeof window !== 'undefined' && window.t ? window.t("legacy_b34c1db9ce31") : "已添加道具"), 'success');
     };
 
     function getNodeCenter(nodeId){
@@ -3257,7 +3257,7 @@
         if(shotCount === 1) {
           gridStatusEl.style.color = '#f59e0b';
           gridStatusEl.textContent = '只有1个分镜，无需宫格生图';
-          showToast('只有1个分镜，无需宫格生图', 'warning');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_2358e30008ab") : "只有1个分镜，无需宫格生图"), 'warning');
           return;
         }
         
@@ -3455,7 +3455,7 @@
 
         gridStatusEl.style.color = '#22c55e';
         gridStatusEl.textContent = `已提交${imageCount}张宫格图片生成任务，等待AI生成...`;
-        showToast(`已提交${imageCount}张宫格图片生成任务`, 'success');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_a92f98818550", { value0: imageCount }) : `已提交${imageCount}张宫格图片生成任务`), 'success');
         
         safeAutoSave()
         
@@ -3463,7 +3463,7 @@
         console.error('[宫格生图] 错误:', error);
         gridStatusEl.style.color = '#ef4444';
         gridStatusEl.textContent = `生成失败: ${error.message}`;
-        showToast(`宫格生图失败: ${error.message}`, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_2bcdae5d4e24", { value0: error.message }) : `宫格生图失败: ${error.message}`), 'error');
       }
     }
 
@@ -3520,7 +3520,7 @@
       const isAsync = options && options.isAsync;
       const shots = shotGroupNode.data.shots || [];
       if(shots.length === 0){
-        if(!isAsync) showToast('幕中没有分镜数据', 'warning');
+        if(!isAsync) showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_21b09f30d1f6") : "幕中没有分镜数据"), 'warning');
         return [];
       }
 
@@ -3649,12 +3649,27 @@
       orderedNodes.forEach(reposition);
       orphanNodes.forEach(reposition);
 
+      // 画布拆分幕 / 分镜同步：本次新建且携带 3D 空间数据的分镜帧自动跟随创建
+      // 导演台节点（不打开编辑器），分镜帧按钮随即翻转为「打开导演台（3D 空间）」。
+      // 必须在重排之后——导演台节点落在分镜帧右侧，依赖分镜帧最终坐标；只认本次
+      // 新建的帧，用户删掉的导演台不会因再次同步被补建（见
+      // director_stage_from_storyboard.js autoCreateDirectorStagesForShotFrames）
+      let directorStageCreated = 0;
+      if(createdNodeIds.length > 0 && typeof window.autoCreateDirectorStagesForShotFrames === 'function'){
+        try {
+          directorStageCreated = window.autoCreateDirectorStagesForShotFrames(createdNodeIds);
+        } catch(directorErr) {
+          console.error('[分镜同步] 自动创建导演台失败:', directorErr);
+        }
+      }
+
       renderAllConnections();
       safeAutoSave();
 
       // 提示
       const parts = [];
       if(createdNodeIds.length > 0) parts.push(`新增 ${createdNodeIds.length} 个`);
+      if(directorStageCreated > 0) parts.push(`自动创建导演台 ${directorStageCreated} 个`);
       if(updatedCount > 0) parts.push(`更新 ${updatedCount} 个`);
       if(orphanNodes.length > 0) parts.push(`保留 ${orphanNodes.length} 个已从列表移除的节点`);
       const msg = parts.length > 0 ? `分镜已同步：${parts.join('、')}` : '分镜已是最新，无需同步';
@@ -3668,7 +3683,7 @@
       // isAsync=false：核心内部用 void offsetHeight 强制同步布局，函数体内无 await，所有工作在本次调用中同步完成
       syncShotFramesToShots(shotGroupNodeId, shotGroupNode, { isAsync: false }).catch(err => {
         console.error('[分镜同步] 同步失败:', err);
-        showToast('分镜同步失败: ' + (err && err.message || err), 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_b4f4ec375c57") : "分镜同步失败: ") + (err && err.message || err), 'error');
       });
     }
 
@@ -3677,32 +3692,42 @@
       return await syncShotFramesToShots(shotGroupNodeId, shotGroupNode, { isAsync: true });
     }
 
+    // 视频提示词各字段的中文兜底文案。
+    // 生成的文本会随节点落库并原样发给视频模型，因此 i18n 词典未加载或缺 key 时
+    // 必须走这里的兜底，绝不能把裸 key（如 video_prompt_scene）写进提示词。
+    const VIDEO_PROMPT_TEXT_FALLBACKS = {
+      'video_prompt_duration': '时长：{value}秒',
+      'video_prompt_time': '时间：{value}',
+      'video_prompt_weather': '天气：{value}',
+      'video_prompt_scene': '场景：{value}',
+      'video_prompt_shot_type': '镜头类型：{value}',
+      'video_prompt_camera_movement': '运镜：{value}',
+      'video_prompt_description': '视频提示词：{value}',
+      'video_prompt_scene_detail': '场景细节：{value}',
+      'video_prompt_action': '动作：{value}',
+      'video_prompt_mood': '情绪：{value}',
+      'video_prompt_dialogue': '对话：{value}',
+      'video_prompt_audio_notes': '音频备注：{value}',
+      'video_prompt_environment_sound': '环境音：{value}',
+      'video_prompt_background_music': '背景音乐：{value}'
+    };
+
+    function videoPromptTextT(key, params){
+      if(typeof window !== 'undefined' && typeof window.t === 'function'){
+        const translated = window.t(key, params);
+        // t() 在词典未加载/缺 key 时原样返回 key（且不做占位符替换）：视为未命中
+        if(typeof translated === 'string' && translated !== key) return translated;
+      }
+      let str = VIDEO_PROMPT_TEXT_FALLBACKS[key] || key;
+      if(params) Object.keys(params).forEach(k => { str = str.replace(`{${k}}`, params[k]); });
+      return str;
+    }
+
     // 将视频提示词JSON转换为可读文本格式
     function convertVideoPromptToText(jsonString){
       try {
         const data = JSON.parse(jsonString);
-        const t = window.t || ((key, params) => {
-          // 回退：从 key 中提取默认值
-          const fallbacks = {
-            'video_prompt_duration': '时长：{value}秒',
-            'video_prompt_time': '时间：{value}',
-            'video_prompt_weather': '天气：{value}',
-            'video_prompt_scene': '场景：{value}',
-            'video_prompt_shot_type': '镜头类型：{value}',
-            'video_prompt_camera_movement': '运镜：{value}',
-            'video_prompt_description': '视频提示词：{value}',
-            'video_prompt_scene_detail': '场景细节：{value}',
-            'video_prompt_action': '动作：{value}',
-            'video_prompt_mood': '情绪：{value}',
-            'video_prompt_dialogue': '对话：{value}',
-            'video_prompt_audio_notes': '音频备注：{value}',
-            'video_prompt_environment_sound': '环境音：{value}',
-            'video_prompt_background_music': '背景音乐：{value}'
-          };
-          let str = fallbacks[key] || key;
-          if(params) Object.keys(params).forEach(k => { str = str.replace(`{${k}}`, params[k]); });
-          return str;
-        });
+        const t = videoPromptTextT;
 
         let text = '';
         if(data.duration) text += t('video_prompt_duration', { value: data.duration }) + '\n';
@@ -3738,6 +3763,30 @@
         console.error('Failed to convert video prompt to text:', e);
         return jsonString;
       }
+    }
+
+    // 存量脏数据判定：整段文本的每一行都是 i18n 裸 key（词典未加载时 t() 的回落结果）。
+    // 用户编辑过的提示词不会整段只有 key，因此不会被误判。
+    function isRawI18nKeyPromptText(text){
+      if(typeof text !== 'string' || !text.trim()) return false;
+      const lines = text.split('\n').map(line => line.trim()).filter(Boolean);
+      if(lines.length === 0) return false;
+      return lines.every(line => /^video_prompt_[a-z_]+$/.test(line));
+    }
+
+    // 存量自愈：早期版本在 i18n 词典就绪前生成 videoPromptText，t() 回落成裸 key
+    // 并随自动保存落库（刷新也不会恢复）。这类文本既不可读，也会被原样发给视频
+    // 模型，这里用 shotJson 重新格式化。返回是否发生了修复。
+    function healShotFrameVideoPromptText(node){
+      if(!node || !node.data) return false;
+      const shotJson = node.data.shotJson;
+      if(!shotJson || typeof shotJson !== 'object') return false;
+      if(!isRawI18nKeyPromptText(node.data.videoPromptText)) return false;
+      const healed = convertVideoPromptToText(JSON.stringify(shotJson));
+      // 重新格式化仍失败（JSON 异常等）时保持原样，避免把异常内容写进节点
+      if(typeof healed !== 'string' || !healed.trim() || isRawI18nKeyPromptText(healed)) return false;
+      node.data.videoPromptText = healed;
+      return true;
     }
 
     // 瘦身 workflow_data：scriptData（剧本解析结果）含全量 locations/shot_groups/世界数据，
@@ -3869,7 +3918,7 @@
         updateScriptContent(newContent, '来源: 文本输入');
         
         closeModal();
-        showToast('剧本内容已更新', 'success');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_9701e3b8c7c3") : "剧本内容已更新"), 'success');
       });
 
       // 自动聚焦到文本框末尾
@@ -3933,7 +3982,7 @@
         }
         
         closeModal();
-        showToast(`${title}已更新`, 'success');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_de0e954554c6", { value0: title }) : `${title}已更新`), 'success');
       });
 
       // 支持触发键唤起角色列表（分镜节点提示词放大窗口）
@@ -3981,7 +4030,7 @@
           .filter(Boolean);
         
         if(shotFrameNodes.length === 0) {
-          showToast('请先生成分镜节点', 'warning');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_19ea4dda83ec") : "请先生成分镜节点"), 'warning');
           return;
         }
 
@@ -3991,7 +4040,7 @@
         if(videoGenMode === 'first_last_frame') {
           const nodesWithImage = shotFrameNodes.filter(n => n.data.previewImageUrl || n.data.imageUrl);
           if(nodesWithImage.length === 0) {
-            showToast('分镜节点没有首帧图片，请先生成分镜图', 'warning');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_7e47d9377dbb") : "分镜节点没有首帧图片，请先生成分镜图"), 'warning');
             return;
           }
         }
@@ -4169,7 +4218,7 @@
         }
 
         generateBtn.textContent = '提交视频...';
-        showToast(`正在生成 ${count} 个视频...`, 'info');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_82dc789f9a58", { value0: count }) : `正在生成 ${count} 个视频...`), 'info');
 
         // 根据模式调用不同的API
         let res;
@@ -4282,7 +4331,7 @@
         }
         
         const projectIds = data.project_ids;
-        showToast(`视频生成任务已提交，正在处理...`, 'info');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_2967961cc294", {  }) : `视频生成任务已提交，正在处理...`), 'info');
         
         // 立即创建对应数量的视频节点并绑定 project_id
         const createdVideoNodeIds = [];
@@ -4398,7 +4447,7 @@
               }
             });
             
-            showToast(`幕视频生成成功！`, 'success');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_efe1b480424f", {  }) : `幕视频生成成功！`), 'success');
             generateBtn.textContent = '生成视频';
             generateBtn.disabled = false;
             
@@ -4406,7 +4455,7 @@
           },
           (error) => {
             console.error('Shot group video generation error:', error);
-            showToast(`视频生成失败: ${error}`, 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_b2e7f51a70a2", { value0: error }) : `视频生成失败: ${error}`), 'error');
             generateBtn.textContent = '生成视频';
             generateBtn.disabled = false;
           }
@@ -4414,7 +4463,7 @@
         
       } catch(error) {
         console.error('Generate shot group video error:', error);
-        showToast(`生成视频失败: ${error.message}`, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_68b4782a557a", { value0: error.message }) : `生成视频失败: ${error.message}`), 'error');
         
         const generateBtn = document.querySelector(`.node[data-node-id="${shotGroupNodeId}"] .shot-group-generate-video-btn`);
         if(generateBtn){
@@ -4439,7 +4488,7 @@
           .filter(Boolean);
 
         if(shotFrameNodes.length === 0) {
-          showToast('请先生成分镜节点', 'warning');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_19ea4dda83ec") : "请先生成分镜节点"), 'warning');
           return;
         }
 
@@ -4450,7 +4499,7 @@
           return groupGenMode === 'multi_reference' || n.data.previewImageUrl || n.data.imageUrl;
         });
         if(nodesReady.length === 0) {
-          showToast('分镜节点没有首帧图片，请先生成分镜图', 'warning');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_7e47d9377dbb") : "分镜节点没有首帧图片，请先生成分镜图"), 'warning');
           return;
         }
 
@@ -4460,7 +4509,7 @@
         // 首次使用提示
         const batchTipKey = 'shot_group_batch_tip_shown';
         if(!localStorage.getItem(batchTipKey)) {
-          showToast('逐个生成：每个分镜独立生成视频，支持所有模型但可能浪费时长', 'info', 5000);
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_720b1b017b2f") : "逐个生成：每个分镜独立生成视频，支持所有模型但可能浪费时长"), 'info', 5000);
           localStorage.setItem(batchTipKey, 'true');
         }
 
@@ -4483,7 +4532,7 @@
           }
 
           try {
-            showToast(`正在生成 ${i + 1}/${shotFrameNodes.length} 分镜视频...`, 'info');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_9fe01d3d3ffb", { value0: i + 1, value1: shotFrameNodes.length }) : `正在生成 ${i + 1}/${shotFrameNodes.length} 分镜视频...`), 'info');
 
             // 将分镜组的生成模式同步到子节点
             shotFrameNode.data.videoMode = effectiveMode;
@@ -4507,14 +4556,14 @@
         setBtnReady(batchGenerateBtn, '逐个生成视频');
 
         if(successCount > 0) {
-          showToast(`批量生成完成！成功 ${successCount} 个，失败 ${failCount} 个`, 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_1495ad98a70b", { value0: successCount, value1: failCount }) : `批量生成完成！成功 ${successCount} 个，失败 ${failCount} 个`), 'success');
         } else {
-          showToast('批量生成失败，请检查分镜节点配置', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_1cda53c63abc") : "批量生成失败，请检查分镜节点配置"), 'error');
         }
 
       } catch(error) {
         console.error('Generate all shot frame videos error:', error);
-        showToast(`批量生成失败: ${error.message}`, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_90f082393dc1", { value0: error.message }) : `批量生成失败: ${error.message}`), 'error');
 
         const batchGenerateBtn = document.querySelector(`.node[data-node-id="${shotGroupNodeId}"] .shot-group-batch-generate-btn`);
         if(batchGenerateBtn) {
@@ -4883,5 +4932,5 @@
 
     // ES Module exports（供 Vitest 测试使用，不影响浏览器全局变量）
     if (typeof module !== 'undefined') {
-      module.exports = { truncateErrorMessage, resolveGridConfig, buildGridPrompt, normalizeGridImageModelValue, getDefaultGridImageModelValue };
+      module.exports = { truncateErrorMessage, resolveGridConfig, buildGridPrompt, normalizeGridImageModelValue, getDefaultGridImageModelValue, convertVideoPromptToText, isRawI18nKeyPromptText, healShotFrameVideoPromptText };
     }

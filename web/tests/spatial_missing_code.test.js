@@ -139,6 +139,68 @@ describe('fetchSpatialPreviews', () => {
         expect(getSpatialPreviewsMock).toHaveBeenCalledTimes(1);
         expect(cached.map((preview) => preview.missing_three_code)).toEqual([false, true, false]);
     });
+
+    it('消费后端 actor_colors / actor_colors_hash：归一化为 Map 并以不可枚举属性挂在数组上', async () => {
+        const rawPreviews = [codePreview(1), layoutPreview(6)];
+        getSpatialPreviewsMock.mockResolvedValue({
+            success: true,
+            previews: rawPreviews,
+            actor_colors: {
+                张三: { index: 0, hex: 0x2563eb, colorName: '蓝' },
+                李四: { hex: 0xf97316 },
+                纯数值: 0x4d7c0f,
+                非法负数: { hex: -1 },
+                超界: { hex: 0x1000000 },
+                非整数: { hex: 1.5 },
+                空值: null,
+            },
+            actor_colors_hash: '0123456789abcdef',
+            actor_color_warnings: ['后端配色告警示例'],
+        });
+
+        const previews = await fetchSpatialPreviews(18);
+        // 返回类型仍是 previews 数组，不可枚举属性不破坏 toEqual / 展开 / JSON 序列化
+        expect(Array.isArray(previews)).toBe(true);
+        expect(previews).toHaveLength(2);
+        expect(previews).toEqual([rawPreviews[0], rawPreviews[1]]);
+        expect(Object.keys(previews)).toEqual(['0', '1']);
+        expect(Object.prototype.propertyIsEnumerable.call(previews, 'actorColors')).toBe(false);
+        expect(Object.prototype.propertyIsEnumerable.call(previews, 'actorColorsHash')).toBe(false);
+        expect(JSON.parse(JSON.stringify(previews))).toEqual(JSON.parse(JSON.stringify(rawPreviews)));
+
+        expect(previews.actorColors).toBeInstanceOf(Map);
+        expect(previews.actorColors.size).toBe(3);
+        expect(previews.actorColors.get('张三')).toEqual({ hex: 0x2563eb, colorName: '蓝' });
+        expect(previews.actorColors.get('李四')).toEqual({ hex: 0xf97316, colorName: '橙' });
+        expect(previews.actorColors.get('纯数值')).toEqual({ hex: 0x4d7c0f, colorName: '绿' });
+        expect(previews.actorColorsHash).toBe('0123456789abcdef');
+
+        // 缓存命中返回同一数组（自带 actorColors / actorColorsHash）
+        const cached = await fetchSpatialPreviews(18);
+        expect(cached).toBe(previews);
+        expect(cached.actorColors.get('张三').hex).toBe(0x2563eb);
+        expect(cached.actorColorsHash).toBe('0123456789abcdef');
+    });
+
+    it('后端明确下发空对象 actor_colors 时给空 Map；缺失 actor_colors / hash 时容错不抛错', async () => {
+        getSpatialPreviewsMock.mockResolvedValueOnce({
+            previews: [codePreview(1)],
+            actor_colors: {},
+        });
+        const withEmpty = await fetchSpatialPreviews(18, { forceRefresh: true });
+        expect(withEmpty.actorColors).toBeInstanceOf(Map);
+        expect(withEmpty.actorColors.size).toBe(0);
+        expect(withEmpty.actorColorsHash).toBe('');
+
+        // 无 actor_colors / actor_colors_hash / actor_color_warnings 字段
+        getSpatialPreviewsMock.mockResolvedValueOnce({
+            previews: [codePreview(1), layoutPreview(6)],
+        });
+        const legacy = await fetchSpatialPreviews(18, { forceRefresh: true });
+        expect(Array.isArray(legacy)).toBe(true);
+        expect(legacy.actorColors == null || legacy.actorColors.size === 0).toBe(true);
+        expect(legacy.actorColorsHash).toBe('');
+    });
 });
 
 describe('diagnosticsHtml（一致性诊断面板）', () => {

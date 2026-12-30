@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import MagicMock, patch
 
+from tests.base.submit_delivery_helpers import SubmitNotDeliveredTests
 from tests.base.test_isolation import stub_modules
 
 with stub_modules({'utils.sentry_util': MagicMock()}):
@@ -46,6 +47,7 @@ def _make_ai_tool(**overrides):
 
 class TestGeminiNanoBanana3DuomiDriver(unittest.TestCase):
     def test_driver_identity_and_official_create_request(self):
+        """驱动身份与官方建图请求参数"""
         driver = _create_driver()
         self.assertEqual(driver.driver_name, 'gemini_nano_banana_3_duomi_v1')
         self.assertEqual(driver.driver_type, TaskTypeId.NANO_BANANA_3_IMAGE)
@@ -68,12 +70,14 @@ class TestGeminiNanoBanana3DuomiDriver(unittest.TestCase):
         })
 
     def test_text_to_image_uses_official_default_size(self):
+        """文生图未指定尺寸时使用官方默认值"""
         driver = _create_driver()
         request = driver.build_create_request(_make_ai_tool(image_path=None, image_size=None))
         self.assertIsNone(request['json']['image_urls'])
         self.assertEqual(request['json']['image_size'], '1K')
 
     def test_submit_uses_model_and_returns_project_id(self):
+        """提交使用 nano-banana-3 模型并返回上游任务 ID"""
         driver = _create_driver()
         with patch.object(driver, 'ensure_public_urls', side_effect=lambda urls: urls), patch.object(
             driver,
@@ -87,6 +91,7 @@ class TestGeminiNanoBanana3DuomiDriver(unittest.TestCase):
         self.assertEqual(request.call_args.kwargs['json']['model'], 'gemini-nano-banana-3')
 
     def test_status_query_and_result_mapping(self):
+        """状态查询地址与成功结果映射"""
         driver = _create_driver()
         query = driver.build_check_query('banana-3-task')
         self.assertEqual(query['method'], 'GET')
@@ -106,6 +111,7 @@ class TestGeminiNanoBanana3DuomiDriver(unittest.TestCase):
         })
 
     def test_processing_and_error_states_match_banana_protocol(self):
+        """处理中与失败状态符合 Banana 协议"""
         driver = _create_driver()
         with patch.object(driver, '_request', return_value={
             'code': 200, 'data': {'state': 'processing'},
@@ -143,6 +149,18 @@ class TestGeminiNanoBanana3Configuration(unittest.TestCase):
             DriverImplementation.GEMINI_NANO_BANANA_3_DUOMI_V1,
         )
         self.assertEqual(validate_configs(), [])
+
+
+class TestGeminiNanoBanana3SubmitNotDelivered(SubmitNotDeliveredTests, unittest.TestCase):
+    """提交阶段「请求未送达」的声明：submit_task 继承自 gemini_duomi_v1_driver，随父类一并接入"""
+
+    def setUp(self):
+        self.driver = _create_driver()
+        self.ai_tool = _make_ai_tool()
+        # _request 会被替换成直接抛异常，请求参数不影响判定，这里不走真实的请求构建
+        self.driver.build_create_request = lambda ai_tool: {
+            'url': 'https://duomiapi.com/api/gemini/nano-banana-edit', 'method': 'POST',
+        }
 
 
 if __name__ == '__main__':

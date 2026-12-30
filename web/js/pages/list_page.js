@@ -197,7 +197,7 @@
         // 兼容期双写：登录态以 localStorage.auth_token 为准
         const loggedIn = !!localStorage.getItem('auth_token');
         if (!loggedIn || !userId) {
-          alert(this.$t('need_login') || '请先登录');
+          alert(this.$t('need_login') || (typeof window !== 'undefined' && window.t ? window.t("legacy_48144f96c150") : "请先登录"));
           return;
         }
 
@@ -209,7 +209,7 @@
         // 兼容期双写：登录态以 localStorage.auth_token 为准
         const loggedIn = !!localStorage.getItem('auth_token');
         if (!loggedIn || !userId) {
-          alert(this.$t('need_login') || '请先登录');
+          alert(this.$t('need_login') || (typeof window !== 'undefined' && window.t ? window.t("legacy_48144f96c150") : "请先登录"));
           return;
         }
 

@@ -83,3 +83,4 @@ auto_test/e2e/.e2e_run.lock
 # 测试运行临时产物
 .pytest_tmp/
 frontend-test-results.xml
+temp/

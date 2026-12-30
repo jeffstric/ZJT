@@ -20,11 +20,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from config.three_scene_constants import ThreeCodeGateConstants
 from llm import script_parser
 from model.script_split_segment import ScriptSplitSegment
 from model.script_split_task import ScriptSplitTask
 from services import script_split_engine
-from services.script_split_engine import _audit_segment_three_code_chain
+from services.script_split_engine import (
+    _audit_segment_three_code_chain,
+    _effective_qc_max_rounds,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -170,8 +174,23 @@ class _QualityStrategy:
         return []
 
 
-def _prepare(monkeypatch, task, segment, responses, schedule_review):
-    """搭好 step_generate_segment 的全套桩；返回各桩的调用记录。"""
+class _OrdinaryErrorStrategy(_QualityStrategy):
+    """校验层返回一条普通（非代码链）error：用于验证保底轮不外溢。"""
+
+    def validate_segment_result(self, parsed, *_args):
+        return [{
+            "code": "entity_unknown",
+            "severity": "error",
+            "message": "引用了未登记的实体",
+        }]
+
+
+def _prepare(monkeypatch, task, segment, responses, schedule_review,
+              strategy=None):
+    """搭好 step_generate_segment 的全套桩；返回各桩的调用记录。
+
+    strategy：替换默认质量模式策略桩（用于注入非代码链 error 的校验层）。
+    """
     parse_calls = []
     failures = []
     successes = []
@@ -206,7 +225,7 @@ def _prepare(monkeypatch, task, segment, responses, schedule_review):
     monkeypatch.setattr(script_parser, "parse_script_to_shots", fake_parse)
     monkeypatch.setattr(
         script_split_engine, "get_script_split_strategy",
-        lambda _mode: _QualityStrategy(),
+        lambda _mode: strategy or _QualityStrategy(),
     )
     monkeypatch.setattr(
         script_split_engine, "should_schedule_space_review",
@@ -332,8 +351,10 @@ def test_audit_failure_resplits_with_qc_feedback_then_completes(monkeypatch):
     assert calls["reconcile_calls"]
 
 
-def test_audit_failure_force_accepts_when_qc_budget_exhausted(monkeypatch):
-    """qc_max_rounds=1 仍不合规：强制接纳兜底（带 validation_errors），任务不挂死。"""
+def test_chain_error_gets_one_correction_round_then_force_accepts(monkeypatch):
+    """qc_max_rounds=1（enable_qc=false 的默认形态）+ 代码链 error：
+    第 1 轮不再直接强制采用，保底给 1 轮带 qc_feedback 的重拆；第 2 轮仍不合规
+    才强制接纳兜底（带 _forced_accept），任务不挂死。"""
     task, segment = _make_task_and_segment(
         903, qc_max_rounds=1,
     )
@@ -343,7 +364,18 @@ def test_audit_failure_force_accepts_when_qc_budget_exhausted(monkeypatch):
 
     asyncio.run(script_split_engine.step_generate_segment(task))
 
-    assert calls["failures"] == []
+    # 第 1 轮：保底修正轮生效，落失败检查点而不是强制采用
+    assert len(calls["failures"]) == 1
+    assert calls["successes"] == []
+    first_error = calls["failures"][0][0]
+    assert first_error["_qc_round"] == 1
+    assert first_error[ThreeCodeGateConstants.CHAIN_ERROR_TAG]
+
+    # 第 2 轮：带 qc_feedback 重拆后仍不合规 → 强制接纳兜底
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert len(calls["parse_calls"]) == 2
+    assert calls["parse_calls"][1]["qc_feedback"] is not None
     assert len(calls["successes"]) == 1
     saved_args, saved_kwargs = calls["successes"][0]
     validation_errors = saved_kwargs.get("validation_errors") or []
@@ -353,6 +385,82 @@ def test_audit_failure_force_accepts_when_qc_budget_exhausted(monkeypatch):
     # 强制接纳的候选仍是坏段首（降级可见：错误已记录在 validation_errors）
     saved_code = saved_args[2]["shot_groups"][0]["shots"][0]["three_scene_code"]
     assert "startScene" not in saved_code
+
+
+def test_chain_error_correction_round_can_fix_segment(monkeypatch):
+    """保底修正轮真的能救回段：qc_max_rounds=1 下第 1 轮坏段首、第 2 轮修好
+    → 正常落库（不带 _forced_accept）。"""
+    task, segment = _make_task_and_segment(904, qc_max_rounds=1)
+    broken = _parsed_with_codes(BROKEN_HEAD_CODE, DELTA_CODE)
+    fixed = _parsed_with_codes(GOOD_HEAD_CODE, DELTA_CODE)
+    calls = _prepare(monkeypatch, task, segment, [broken, fixed],
+                     schedule_review=False)
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+    assert len(calls["failures"]) == 1
+    assert calls["successes"] == []
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert len(calls["successes"]) == 1
+    saved_args, saved_kwargs = calls["successes"][0]
+    assert not (saved_kwargs.get("validation_errors") or [])
+    saved_code = saved_args[2]["shot_groups"][0]["shots"][0]["three_scene_code"]
+    assert "startScene" in saved_code
+
+
+def test_non_chain_error_still_force_accepts_first_round(monkeypatch):
+    """非代码链 error 不享受保底轮：qc_max_rounds=1 时首次失败即强制采用（零回归）。"""
+    task, segment = _make_task_and_segment(905, qc_max_rounds=1)
+    good = _parsed_with_codes(GOOD_HEAD_CODE, DELTA_CODE)
+    calls = _prepare(monkeypatch, task, segment, [good], schedule_review=False,
+                     strategy=_OrdinaryErrorStrategy())
+
+    asyncio.run(script_split_engine.step_generate_segment(task))
+
+    assert calls["failures"] == []
+    assert len(calls["successes"]) == 1
+    validation_errors = calls["successes"][0][1].get("validation_errors") or []
+    assert [item["code"] for item in validation_errors] == ["entity_unknown"]
+    assert all(item.get("_forced_accept") for item in validation_errors)
+
+
+# ---------------------------------------------------------------------------
+# 单元：保底修正轮下界（_effective_qc_max_rounds，2026-12-22）
+# ---------------------------------------------------------------------------
+
+def test_chain_errors_carry_marker_tag():
+    """代码链审计产出的 error 带标记键，供编排层识别。"""
+    parsed = _parsed_with_codes(BROKEN_HEAD_CODE, DELTA_CODE)
+    errors = _audit_segment_three_code_chain(parsed, _quality_ctx())
+    assert errors
+    assert all(item.get(ThreeCodeGateConstants.CHAIN_ERROR_TAG) for item in errors)
+
+
+def test_floor_lifts_rounds_for_chain_errors_when_requested():
+    """判定为 requested：qc_max_rounds=1 抬到 2（首次生成 + 保底 1 轮修正）；
+    用户显式配置的更高轮数不被压低。"""
+    chain = _audit_segment_three_code_chain(
+        _parsed_with_codes(BROKEN_HEAD_CODE, DELTA_CODE), _quality_ctx())
+    assert _effective_qc_max_rounds(1, chain, _quality_ctx()) == 2
+    assert _effective_qc_max_rounds(5, chain, _quality_ctx()) == 5
+
+
+def test_floor_ignores_non_chain_errors():
+    ordinary = [{"code": "entity_unknown", "severity": "error"}]
+    assert _effective_qc_max_rounds(1, ordinary, _quality_ctx()) == 1
+
+
+def test_floor_ignored_when_code_not_requested():
+    """判定非 requested（导演台关闭 / 上下文缺失）时原样返回，零行为变化。"""
+    chain = [{
+        "code": "three_code_missing", "severity": "error",
+        ThreeCodeGateConstants.CHAIN_ERROR_TAG: True,
+    }]
+    assert _effective_qc_max_rounds(1, chain, {}) == 1
+    assert _effective_qc_max_rounds(1, chain, None) == 1
+    assert _effective_qc_max_rounds(
+        1, chain, _quality_ctx(enable_three_scene_code=False)) == 1
 
 # ---------------------------------------------------------------------------
 # 单元：location 感知段首审计（2026-12-17 故事板3 分镜3「人物跑到场景外」防复发）

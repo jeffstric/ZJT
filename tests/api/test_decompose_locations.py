@@ -302,10 +302,13 @@ def test_decompose_default_anchor_from_photo_camera(fake_locations, monkeypatch)
     # 照片机位入 setAnchor（format_set_anchor_line 三位小数），opposite 仍自动推导
     assert "setAnchor('default', 0.000, 1.600, -2.500, 0.000, 1.200, 2.800" in world
     assert "setAnchor('opposite'" in world
-    # VL 收到的是场景照片地址 + 剥离布景后的世界代码 + location 归属用户
+    # VL 收到的是场景照片地址 + 剥离布景后的世界代码
     assert captured["image_url"] == "/upload/location/pic/room.png"
     assert "startScene" in captured["world_head"]
-    assert captured["user_id"] == 1
+    # 取图不带场景归属用户的 user_id：场景照片在共享目录 /upload/location/pic，
+    # 取图链带 user_id 只放行 upload/workflow/<uid>/，相对路径照片会被判
+    # 「非法的图片路径」而静默回退首镜机位（2026-12-19 真机；GLB 锚点同款事故）
+    assert captured["user_id"] is None
     diag_codes = [d["code"] for d in parsed["shot_groups"][0]["shots"][0]["location_diagnostics"]]
     assert "location_anchor_from_photo" in diag_codes
 

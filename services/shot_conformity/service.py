@@ -147,6 +147,7 @@ def _public(stored: Dict[str, Any], *, stale: bool = False) -> Dict[str, Any]:
             "has_three_ref": bool(inputs.get("has_three_ref")),
             "actor_ref_count": actor_ref_count,
             "has_top_view": bool(inputs.get("has_top_view")),
+            "has_wide_scene": bool(inputs.get("has_wide_scene")),
         },
     }
     if verdict in _FINAL_VERDICTS:
@@ -218,6 +219,7 @@ def review_shot_conformity(
         chain = chain_codes_for_scene(scene, prompt_json, rows)
         inputs = build_review_inputs(
             scene, prompt_json, storyboard, shot_url=shot_url, chain_codes=chain,
+            generation_ref_urls=_tool_ref_urls(tool),
         )
     except Exception as exc:
         logger.warning("[shot-conformity] scene=%s 审查材料组装失败（fail-open）: %s", scene_id, exc)
@@ -359,6 +361,15 @@ def list_storyboard_conformity(storyboard_id: int) -> Dict[str, Dict[str, Any]]:
     return items
 
 
+def _tool_ref_urls(tool: Any) -> list:
+    """ai_tools.image_path → 当次生成实际发出的参考图 URL 列表（保序、去空白）。"""
+    if tool is None:
+        return []
+    return [
+        url.strip() for url in str(field_of(tool, "image_path") or "").split(",") if url.strip()
+    ]
+
+
 def _generation_info(tool: Any) -> Dict[str, Any]:
     """ai_tools 行 → 生成输入摘要（弹窗下方展示用）。
 
@@ -384,9 +395,7 @@ def _generation_info(tool: Any) -> Dict[str, Any]:
         "image_size": str(field_of(tool, "image_size") or "").strip(),
         "created_at": str(field_of(tool, "create_time") or "").strip(),
         "prompt": str(field_of(tool, "prompt") or ""),
-        "ref_images": [
-            url.strip() for url in str(field_of(tool, "image_path") or "").split(",") if url.strip()
-        ],
+        "ref_images": _tool_ref_urls(tool),
     }
 
 
@@ -394,13 +403,15 @@ def get_generation_inputs(scene_id: int, asset_id: Any = None) -> Dict[str, Any]
     """只读：徽标弹窗的数据源——成图 vs 3D 空间两侧对比 + 生成输入，不调模型。
 
     对比两侧与审查同源（build_review_inputs 同一函数产出）：3D 侧就是生图/
-    审查实际注入的那批参考图；生成输入读 ai_tools 行（生成时刻的最终提示词
-    与实际传入的参考图）。审查结论由前端合并既有只读接口，这里不重复拼。
+    审查实际注入的那批参考图（其中宽幅环境图严格取自当次 ai_tools.image_path）；
+    生成输入读 ai_tools 行（生成时刻的最终提示词与实际传入的参考图）。审查结论
+    由前端合并既有只读接口，这里不重复拼。
     """
     out: Dict[str, Any] = {
         "scene_id": int(scene_id), "asset_id": None,
         "eligible": False, "reason": None,
-        "shot_url": "", "three_ref_url": "", "top_view_url": "",
+        "shot_url": "", "three_ref_url": "", "top_view_url": "", "top_view_kind": "",
+        "wide_scene_url": "",
         "scene_url": "", "scene_label": "",
         "actor_refs": [], "perspective": "", "character_desc": "", "scene_desc": "",
         "composition_directive": "", "generation": None,
@@ -434,6 +445,7 @@ def get_generation_inputs(scene_id: int, asset_id: Any = None) -> Dict[str, Any]
         chain = chain_codes_for_scene(scene, prompt_json, rows)
         inputs = build_review_inputs(
             scene, prompt_json, storyboard, shot_url=shot_url, chain_codes=chain,
+            generation_ref_urls=_tool_ref_urls(tool),
         )
     except Exception as exc:
         logger.warning("[shot-conformity] scene=%s 对比材料组装失败: %s", scene_id, exc)
@@ -442,6 +454,8 @@ def get_generation_inputs(scene_id: int, asset_id: Any = None) -> Dict[str, Any]
         out.update({
             "three_ref_url": inputs.three_ref_url,
             "top_view_url": inputs.top_view_url,
+            "top_view_kind": inputs.top_view_kind,
+            "wide_scene_url": inputs.wide_scene_url,
             "scene_url": inputs.scene_url,
             "scene_label": inputs.scene_label,
             "actor_refs": inputs.actor_refs,

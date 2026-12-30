@@ -218,11 +218,11 @@
                 renderEvents((res.data && res.data.timeline) || []);
                 scheduleAutoRefresh(res.data.status);
             } else {
-                showError((res && (res.message || res.detail)) || tr('timeline_fetch_failed', '获取时间线失败'));
+                showError((res && (res.message || res.detail)) || tr('timeline_fetch_failed', (typeof window !== 'undefined' && window.t ? window.t("legacy_91c21c726992") : "获取时间线失败")));
             }
         }).catch(function () {
             if (seq !== refreshSeq || !overlayEl) return;
-            showError(tr('timeline_fetch_failed', '获取时间线失败'));
+            showError(tr('timeline_fetch_failed', (typeof window !== 'undefined' && window.t ? window.t("legacy_91c21c726992") : "获取时间线失败")));
         });
     }
 
@@ -554,7 +554,7 @@
         if (!ids.length) return;
         var taskId = ids[0];
         var confirmed = window.confirm(
-            tr('ai_task_cancel_confirm', '确认取消该排队中的任务？取消后将退还已扣算力。')
+            tr('ai_task_cancel_confirm', (typeof window !== 'undefined' && window.t ? window.t("legacy_469909c8c599") : "确认取消该排队中的任务？取消后将退还已扣算力。"))
         );
         if (!confirmed) return;
         // 先记下取消中，避免确认后、响应回来前的 QUEUED 轮询把按钮重新打开。
@@ -565,7 +565,7 @@
                 if (result.status === 'CANCELLING') {
                     markNodeCancelling(node.id);
                     if (typeof showToast === 'function') {
-                        showToast(tr('ai_task_cancel_pending', '取消中，当前步骤结束后退还算力'), 'success');
+                        showToast(tr('ai_task_cancel_pending', (typeof window !== 'undefined' && window.t ? window.t("legacy_2ffd3302f000") : "取消中，当前步骤结束后退还算力")), 'success');
                     }
                 } else {
                     var serverMessage = (result && result.message) || '';
@@ -574,7 +574,7 @@
                         if (serverMessage.indexOf('退款处理中') !== -1) {
                             showToast(serverMessage, 'warning');
                         } else {
-                            showToast(tr('ai_task_cancel_done', '任务已取消，算力将自动退还'), 'success');
+                            showToast(tr('ai_task_cancel_done', (typeof window !== 'undefined' && window.t ? window.t("legacy_2fcaca78ef7e") : "任务已取消，算力将自动退还")), 'success');
                         }
                     }
                 }
@@ -596,7 +596,7 @@
                 done({ success: false, message: tr('ai_task_cancel_failed', '取消任务失败') });
             });
         } else if (typeof showToast === 'function') {
-            showToast(tr('ai_task_cancel_failed', '取消任务失败'), 'error');
+            showToast(tr('ai_task_cancel_failed', (typeof window !== 'undefined' && window.t ? window.t("legacy_2bb7ec1ac349") : "取消任务失败")), 'error');
         }
     }
 

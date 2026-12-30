@@ -149,3 +149,18 @@ def test_segment_text_dirty_anchor_falls_back_without_yaw_note():
         facts, camera=_camera(), chain_codes=[], anchors={"default": "junk"})
     assert "偏转" not in text
     assert "后墙在画面中央" in text
+
+
+def test_segment_text_resolved_anchors_without_default_skip_chain_fallback():
+    """以世界元数据为准（2026-12-19）：调用方已按权威源解析（resolve_location_
+    anchors）但场景没有 default 锚点（GLB 绑定、anchor_json 为空）→ 无基准、
+    不注偏转角；不再回退链码里的 setAnchor（旧体块世界遗留，与 GLB 可能差
+    180°，会把「正打」误判成「反打」）。"""
+    facts = {"in_frame_blocks": [{"name": "后墙", "zone": "画面中央"}]}
+    chain = WORLD_CODE + (
+        "\nsetAnchor('default', 0, 1.6, -4, 0, 1.2, 0, 45);\n" + SHOT_CODE)
+    text = background_segment_text(
+        facts, camera=_camera(), chain_codes=[chain],
+        anchors={"default": None, "opposite": None})
+    assert "偏转" not in text
+    assert "后墙在画面中央" in text

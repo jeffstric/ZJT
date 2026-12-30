@@ -202,9 +202,12 @@ describe('生成链路', () => {
     it('generateSpatialSnapshotForScene：渲染→上传→写回 prompt_json', async () => {
         const scene = makeScene(1, { three_scene_code: CODE, scene_desc: '巷口对峙' });
         stateMock.scenes = [scene];
-        fetchSpatialPreviewsMock.mockResolvedValue([
+        const previews = [
             { scene_id: 1, three_scene: { kind: 'three_code', code: CODE } },
-        ]);
+        ];
+        const actorColors = new Map([['奶酪', { hex: 0x2563eb, colorName: '蓝' }]]);
+        Object.assign(previews, { actorColors });
+        fetchSpatialPreviewsMock.mockResolvedValue(previews);
         loadThreeMock.mockResolvedValue(makeFakeThree());
         replayToIndexMock.mockReturnValue({ ctx: makeReplayCtx(), chainStart: 0, chainLength: 1 });
         uploadReferenceImageMock.mockResolvedValue({ success: true, url: 'https://cdn.test/up.jpg' });
@@ -213,6 +216,7 @@ describe('生成链路', () => {
         const result = await generateSpatialSnapshotForScene(1);
 
         expect(result.status).toBe('generated');
+        expect(replayToIndexMock).toHaveBeenCalledWith(expect.anything(), previews, 0, actorColors);
         expect(result.url).toBe('https://cdn.test/up.jpg');
         expect(uploadReferenceImageMock).toHaveBeenCalledTimes(1);
         const payload = updateScenePromptMock.mock.calls[0][1];

@@ -217,7 +217,13 @@ DDL 注释建议：
 - **生成规则（LLM 契约不变，锚点由系统写）**：default 由场景照片推导、opposite
   由布景包围盒推导，均由系统写入，LLM 不写锚点。
 - **消费方**：
-  - `reference_yaw` 初始化 = default 锚点 yaw（§4.2，仅空时写入）；
+  - `reference_yaw` 初始化 = default 锚点的**罗盘方位角**（§4.2，仅空时写入；
+    2026-12-19 起机位 yaw 与本列统一为罗盘口径，见
+    `spatial_3d_preview_design.md` §30.7.30 与 `scene_plate_angle_cache.md` §0.13）。
+    **绑定 GLB 的场景只认 `location.anchor_json`**，没有即无基准、不回退本节的
+    体块世界 setAnchor（体块世界与 GLB 是两套世界）；缺锚点时由 GLB 锚点生成
+    通道补齐（VL 看 `spatial_json` 布局清单推照片机位，生成后锁定，
+    `spatial_3d_preview_design.md` §30.7.31）；
   - 桶图生成（`scene_plate_angle_cache`）：**180° 桶图机位改用 opposite
     锚点**（现按触发镜机位生成，首张不稳定）——桶图从此与触发镜解耦、
     跨故事板稳定复用；锚点缺失时回退现行为；
@@ -329,7 +335,9 @@ DDL 注释建议：
 - `reference_yaw` **仅空时写入**：default 锚点（§2.4）的 yaw 在
   `reference_yaw` 为空时写入（复用
   `services/storyboard_spatial/scene_plate_angle_service.py` 的 yaw 计算，
-  与现状「首镜机位反推 reference_yaw」对齐）。已有值**不自动改**——桶图以
+  与现状「首镜机位反推 reference_yaw」对齐）。yaw 一律是**罗盘方位角**
+  （0=北=-Z、90=东=+X，顺时针，2026-12-19 起；存量值由 alembic
+  `no_191_20261219_ref_yaw_compass` 换算）。已有值**不自动改**——桶图以
   `reference_yaw` 为 0 号桶中心，锚点一改已生成桶图全部错位（见
   `scene_plate_angle_cache.md` §0.6）；锚点与世界明显不一致时出 warning
   诊断，由用户决定是否重置朝向缓存。
@@ -438,6 +446,9 @@ spatial_3d_preview_design.md §12.9）：门/猫眼等装置随世界挪位后�
 - **不动** `reference_yaw` / `reference_image` / `reference_images`：朝向基准
   与参考图是场景照片资产。新世界上提后 `reference_yaw` 按 default 锚点
   自愈（差值超 1° 即改写，见 `scene_plate_angle_service._photo_reference_yaw`）。
+  绑定 GLB 的场景没有 `anchor_json` 时不自愈也不沿用库内值——按无基准处理
+  （`spatial_3d_preview_design.md` §30.7.30）；创建者在编辑器里重新保存一次
+  场景即后台按世界元数据补锚点并对齐基准（打开面板 / 读取不触发，§30.7.31）。
 - 幂等：本就无世界也返回成功，响应 `cleared=false`。
 - 响应：`{code: 0, message, data: <location.to_dict()>, world_updated: true,
   cleared: <bool>}`；`world_updated` 与世界编辑保存同形，前端据此失效

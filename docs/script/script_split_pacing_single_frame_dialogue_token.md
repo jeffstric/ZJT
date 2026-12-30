@@ -12,8 +12,18 @@
 **修复**（提示词层，两处同文案）：
 
 - `script_writer_core/skills/script-parser/SKILL.md` 新增第 2.1 条「分镜密度必须匹配剧情权重·硬性规则」：重点剧情（冲突/转折/高潮/关键对白）详细拆分；过渡情节压缩为 1 个 2~4 秒镜头或并入相邻镜头，禁止单独拆反应/多角度/空镜；判断标准 = 删掉该镜头观众是否遗漏关键信息。
+  > **已被取代（2026-12-24 反碎镜改动）**：重点剧情由「详细拆分（拆出反应镜头/细节特写/
+  > 视角切换）」改为「**充分展开**（优先用更长的单镜承载完整表演，表演层次写进该镜头的
+  > action / scene_detail）」；新增「单镜上限内确实装不下才拆成 2~3 个镜头」的例外与
+  > 「禁止为同一场重点剧情拆出一串 2~5 秒碎镜」；「镜头数量预算优先」改为「镜头时长预算
+  > 优先」；过渡情节去掉 2~4 秒具体秒数。SKILL.md 2.1 与 `llm/script_parser.py` user
+  > prompt 第 3 条两处同文案已同步修改。
 - `llm/script_parser.py` user prompt 第 3 条「分镜设计质量要求」加入同规则 + 正反例。
 - 总时长预算块（`duration_budget_block`）的「达成方式」句去掉"过渡镜头"字样并加"镜头优先拆在重点剧情上"；**同步更新 multi_reference 分支对该句的 `replace` 匹配串**（两处必须逐字一致，否则参考生视频模式的文案改写静默失效）。
+  > **已被取代（2026-12-24 反碎镜改动）**：该「达成方式」句与两处 `replace` 已整体重写——
+  > 预算块改为**拉长单镜**导向，镜头数由「建议区间」改为「硬上限」；multi_reference 分支
+  > 不再做逐字 `replace`，改由 `shot_cap` 按 `ref_max` 自适应放宽。
+  > 详见 `docs/script/script_split_total_duration_control.md`。
 
 ### 2. 画面提示词出现多个画面 → 生图宫格/多格拼图
 
@@ -61,9 +71,35 @@
 - 抽取侧：user prompt 模板 locations 字段指导改为**只写无人环境**——顶层/子场景 description「严禁写任何人物、角色活动或人形身影」，atmosphere「只写光线、色调与情绪，不写任何人物」；环境声示例「行人脚步声」改为「雨滴声」（避免人物词汇拼进生图 prompt）。
 - 生图侧守卫：`config/constant.py` 新增 `SCENE_NO_PEOPLE_GUARD_TEXT`（`纯环境空镜：画面中不出现任何人物、人形轮廓、手部或身体局部；仅呈现场景空间、物品与光照本身。`），`services/storyboard_reference_prompt_service.py::append_scene_no_people_guard`（幂等，与既有守卫同构），在场景 prompt 唯一组装源 `services/storyboard_location_bootstrap_service.py` 的 `_compose_root_location_prompt`（顶层 t2i）/`_compose_subscene_prompt`（子场景 i2i）尾部幂等追加。enterprise 质检前置（`location_references.py::_submit_ready_layer`）复用同一 bootstrap 服务，自动覆盖；黑色占位格不追加（无场景内容）。
 
+### 6. 反碎镜三处改动汇总（develop_f1410，2026-12-24）
+
+**现象**：总分镜时长控制开启时，提示词三处共同把模型推向「拆更多镜头」，段预算越大镜头越碎。
+
+**修复**（三轮提交，全部为提示词层，不改数据结构与接口）：
+
+- **预算达成方式反转**（`7ecf43ab`）：`llm/script_parser.py` 的 `duration_budget_block` 由「增加总时长的
+  正确方式是拆出更多镜头」反转为「让单个镜头承载更长的连续表演」；镜头数由建议区间（`预算÷6 ~ ÷3`）
+  改为硬上限（`预算÷(shot_cap×0.8)`）；`shot_cap` 默认复用 `TOTAL_DURATION_SHOT_EXPAND_MAX_SECONDS`(10s)、
+  multi_reference 取 `ref_max`，两处逐字 `replace` 随之删除。
+- **SKILL.md 同步**（`f4f792cb`）：system prompt 主源 `script_writer_core/skills/script-parser/SKILL.md`
+  第 2 条（预算达成方式）与第 2.1 条（分镜密度）与 user prompt 同步反转；重点剧情由「详细拆分」改为
+  「充分展开」（表演层次写进 `action`/`scene_detail`），新增「单镜上限内确实装不下才拆 2~3 个镜头」例外。
+- **镜头时长档位上移**（本次）：user prompt 第 2 条档位由 特写2-5 / 中景3-8 / 远景5-10 / 对话3-8 / 动作5-12
+  改为 4-8 / 5-9 / 6-10 / 5-9 / 6-10（上限全部压在 `shot_cap`=10s 以内，避免动作镜头 12 秒被
+  `enforce_total_duration_limit` 截断）；「禁止每个镜头都是组上限秒数」改为「时长必须由内容量决定」；
+  「组内时长应该有变化」改为「可以接近，不必强行制造变化」；「尽量接近 4 秒以上」改为「尽量用满组上限」。
+  「短镜优先并入同一场景或同一幕内的相邻镜头」整行原字保留（`tests/llm/test_script_parser_scene_grouping.py` 断言）。
+
+**未改（仍会把时长往下拉）**：后处理 `TOTAL_DURATION_SHOT_EXPAND_MAX_SECONDS = 10.0`（`config/constant.py`）
+单镜硬夹子、`max_group_duration` 默认 15 秒组上限、预算倍率 `TOTAL_DURATION_MULTIPLIER` 0.5~10.0 本身。
+
 ## 注意事项
 
-- `duration_budget_block` 与 multi_reference `replace` 是**双处文案联动**，今后改动该句必须两处同步（本次已同步）。
+- ~~`duration_budget_block` 与 multi_reference `replace` 是**双处文案联动**，今后改动该句必须两处同步（本次已同步）。~~
+  **（2026-12-24 起失效）**：两处 `replace` 已删除。预算块改为拉长单镜导向后，与
+  `reference_pack_block`（单镜拉满）方向一致，不再需要逐字替换；单镜上限改由
+  `shot_cap = ref_max if is_multi_reference else TOTAL_DURATION_SHOT_EXPAND_MAX_SECONDS`
+  统一控制，不会随文案漂移。改预算块文案时不再有联动风险。
 - SKILL.md 支持用户在「技能配置」中自定义覆盖；自定义用户不会自动获得新规则，如需生效须更新其自定义技能内容。
 - 存量已拆分任务的 dialogue.text 不回溯清洗，仅新生成结果生效。
 

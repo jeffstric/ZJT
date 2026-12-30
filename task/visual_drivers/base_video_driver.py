@@ -9,6 +9,7 @@ import traceback
 from datetime import datetime
 import json
 import requests
+import urllib3.exceptions as urllib3_exceptions
 from config.constant import (
     UPSTREAM_HTTP_ERROR_DETAIL_MAX_CHARS,
     coerce_http_timeout_seconds,
@@ -48,6 +49,59 @@ def _setup_api_logger():
 
 # 初始化 API 日志记录器
 api_logger = _setup_api_logger()
+
+
+# 异常链遍历深度上限：防御异常互相引用成环。
+_EXCEPTION_CHAIN_MAX_NODES = 16
+
+
+def _iter_exception_chain(exc):
+    """沿 __cause__ / args / reason 遍历异常链（去重、限深）。
+
+    不走 __context__：那是「处理过程中恰好被捕获的另一个异常」，与本异常的成因无关。
+    reason 是 urllib3 MaxRetryError 存放底层失败原因的字段，不在 args 里。
+    """
+    seen = set()
+    stack = [exc]
+    while stack and len(seen) < _EXCEPTION_CHAIN_MAX_NODES:
+        node = stack.pop()
+        if not isinstance(node, BaseException) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        yield node
+        stack.append(node.__cause__)
+        reason = getattr(node, "reason", None)
+        if isinstance(reason, BaseException):
+            stack.append(reason)
+        stack.extend(arg for arg in node.args if isinstance(arg, BaseException))
+
+
+def request_never_reached_upstream(network_error) -> bool:
+    """网络异常是否发生在建连阶段，即 HTTP 请求确定未送达上游。
+
+    只认三类：DNS 解析失败、TCP 连接失败（拒绝/不可达/重置）、连接超时。它们都在
+    请求写出之前失败，上游不可能受理——按失败收口并切换实现方重提不存在重复计费风险，
+    调度器据此走快速判失败（task/visual_task.py _count_submit_not_delivered）。
+
+    其余一律返回 False（视为「可能已送达」）：读超时、复用连接上发送或读响应时连接
+    中断（ProtocolError / RemoteDisconnected）、TLS 握手失败，上游都可能已收到请求，
+    跨供应商重提会重复生成、重复扣费。
+
+    传入的应是 _request 抛出的内置 ConnectionError / TimeoutError：原始 requests 异常
+    挂在 __cause__ 上。没有 cause、链里找不到建连阶段异常 → False。
+    """
+    connect_stage_types = (
+        urllib3_exceptions.NameResolutionError,
+        urllib3_exceptions.NewConnectionError,
+        urllib3_exceptions.ConnectTimeoutError,
+        # requests 把纯连接超时包成 ConnectTimeout（同时是 Timeout 子类，
+        # _request 因此把它转成内置 TimeoutError 而不是 ConnectionError）
+        requests.exceptions.ConnectTimeout,
+    )
+    return any(
+        isinstance(node, connect_stage_types)
+        for node in _iter_exception_chain(network_error)
+    )
 
 
 class BaseVideoDriver(ABC):

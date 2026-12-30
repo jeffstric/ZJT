@@ -98,7 +98,10 @@ function makeFakeThree() {
     Box3: class {
       setFromObject() { return { min: { x: -0.5, y: 0.1, z: -0.25 }, max: { x: 0.5, y: 2.1, z: 0.25 } }; }
     },
-    Color: class { constructor(hex) { this.hex = hex; } convertSRGBToLinear() { return this; } },
+    Color: class {
+      constructor(hex) { this.hex = hex; this.__convertedToLinear = 0; }
+      convertSRGBToLinear() { this.__convertedToLinear += 1; return this; }
+    },
     MeshStandardMaterial: class { constructor(params) { Object.assign(this, params); } },
     SkeletonUtils: {
       clone(source) {
@@ -252,6 +255,9 @@ describe('buildGlbMannequin 构建（记录型 fake THREE）', () => {
     expect(skinned.material.__cloned).toBe(true);
     expect(skinned.material.skinning).toBe(true);
     expect(skinned.material.color.hex).toBe(0x123456);
+    // 渲染器保持默认 Linear 输出：材质色不得额外 sRGB→linear，否则蓝/天蓝被压成相近深蓝
+    // （真机 2026-12-21 故事板9 分镜12 李健明/张兆辉）。
+    expect(skinned.material.color.__convertedToLinear).toBe(0);
     expect(skinned.frustumCulled).toBe(false);
     // 共享 geometry 未被克隆替换（dispose 契约：模板几何体共享）
     expect(skinned.geometry.__shared).toBe(true);

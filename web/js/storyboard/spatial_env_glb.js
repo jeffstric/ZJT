@@ -151,3 +151,39 @@ export function compassFromWallCenters(centers) {
     if (!north || !east) return null;
     return { north, east };
 }
+
+/**
+ * 截图/快照链路渲染前等待 loadEnv 异步环境任务 settle（与预览弹窗
+ * _awaitEnvGroups 同契约，但不重定取景——截图机位由代码 setCamera 或
+ * 渲染时包围盒决定，等完环境再算即自动含房间）。
+ *
+ * loadEnv 把 GLB 加载任务挂 ctx.envPending，同步渲染永远跑在微任务之前：
+ * GLB 绑定场景的预生成截图必然缺房间（2026-12-18 CDP 实测坐实，故事板9
+ * scene 147：before=人偶+空网格，after=等 envPending 后房间在位）。
+ * fail-open：无挂起任务（非 GLB 场景/加载失败）立即返回，零行为变化。
+ * 超时 fail-open：等待超过 ENV_AWAIT_TIMEOUT_MS（网络卡住）不再等，按缺房间继续
+ * 渲染，并在 ctx.envAwaitTimedOut 置位——调用方据此不落渲染契约版本，下一次
+ * ensure 重拍自愈（否则一张超时空帧会被 ver 门永久当成新鲜）。
+ */
+export const ENV_AWAIT_TIMEOUT_MS = 8000;
+
+export async function awaitEnvGroups(ctx, timeoutMs = ENV_AWAIT_TIMEOUT_MS) {
+    if (ctx && typeof ctx === 'object') ctx.envAwaitTimedOut = false;
+    const pending = (ctx && Array.isArray(ctx.envPending) && ctx.envPending.length)
+        ? ctx.envPending
+        : null;
+    if (!pending) return ctx;
+    let timer = null;
+    const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => {
+            if (ctx && typeof ctx === 'object') ctx.envAwaitTimedOut = true;
+            resolve();
+        }, timeoutMs);
+    });
+    try {
+        await Promise.race([Promise.allSettled(pending), timeout]);
+    } finally {
+        clearTimeout(timer);
+    }
+    return ctx;
+}

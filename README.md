@@ -11,9 +11,7 @@
 
 ## 🎥 产品演示
 
-![智剧通产品演示视频](files/zjt_product_demo.mp4)
-
-[▶️ 无法内嵌播放时，点击这里打开或下载视频](files/zjt_product_demo.mp4)
+https://github.com/user-attachments/assets/f6e547bd-c168-47e7-b5ab-4b5a49a0b831
 
 ---
 

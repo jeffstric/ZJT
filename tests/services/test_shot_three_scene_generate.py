@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from services.storyboard_spatial import shot_three_scene_generate as stg
+from services.storyboard_spatial.glb_object_anchor import build_glb_anchor_clause
 
 
 WORLD = "startScene('房间');\nmakeStage('地面', 4, 6, 0, 0, {h: 0.06});\nsetAnchor('default', 0, 1.6, -2.6, 0, 1.3, 2.5, 45);"
@@ -465,6 +466,95 @@ def test_first_shot_keeps_existing_load_env(monkeypatch):
     assert result["three_scene_code"].count("loadEnv") == 1
     assert not [d for d in result.get("diagnostics") or []
                 if d.get("code") == "env_glb_loadenv_injected"]
+
+
+# ---------------------------------------------------------------------------
+# GLB 场景参照物锚定（2026-12-20 画布工作流 14「点名了卷帘门却站反」防复发）：
+# 场景带空间元数据时补建提示词要求角色调用用 near 点名站位参照物；站位离所点名
+# 的物体过远 → 先于其余守卫吸附到物体旁（房间摆反时朝向镜像），再落库。
+# ---------------------------------------------------------------------------
+
+# 卷帘门在房间北侧 z=-2.17；房间 5.02×4.5m（原点=地板中心）
+ANCHOR_META = json.dumps({
+    "room": {"width": 5.02, "depth": 4.5, "height": 3.2},
+    "objects": [{"name": "顶部卷帘门", "position": [0.0, 1.25, -2.17], "size": [3.0, 2.5, 0.16]}],
+})
+
+
+def _install_glb_location_with_meta(monkeypatch, location_id=5):
+    """目标 location 绑定 GLB 且带空间元数据（参照物清单与房间范围都从这里来）。"""
+    def _get_by_id(_id):
+        if int(_id) == location_id:
+            return SimpleNamespace(
+                id=_id, three_scene_code="", glb_url=GLB_URL, spatial_json=ANCHOR_META,
+            )
+        return SimpleNamespace(id=_id, three_scene_code="", glb_url="")
+
+    monkeypatch.setattr(stg.LocationModel, "get_by_id", _get_by_id)
+
+
+def _glb_first_shot(actor_call):
+    return json.dumps({
+        "three_scene_code": (
+            "startScene('403室');\n"
+            f"loadEnv('{GLB_URL}');\n"
+            f"{actor_call}\n"
+            "setCamera(0, 1.6, 2, 0, 1.4, -1.5, 50);"
+        )
+    })
+
+
+def test_supplement_prompt_carries_anchor_clause_and_snaps_declared_actor(monkeypatch):
+    scene = _scene_obj(1, location_id=5)
+    ordered = [
+        _scene_dict(1, 1, location_id=5),
+        _scene_dict(2, 2, code=INC_CODE, location_id=9),
+    ]
+    # 模型按「门在南墙」把人摆到 z=2.6（房间 z 最大 2.25），但点名了卷帘门
+    patches, llm_calls = _install_fakes(
+        monkeypatch, scene_obj=scene, ordered=ordered,
+        llm_replies=[_glb_first_shot(
+            "makeActor('甲', 0.0, 2.6, {facing: 180, pose: 1, near: '顶部卷帘门'});")],
+    )
+    _install_glb_location_with_meta(monkeypatch)
+
+    result = asyncio.run(stg.supplement_scene_three_scene(1, auth_token="t", user_id=1))
+
+    # 提示词：空间元数据小节之后带参照物锚定条款
+    prompt = llm_calls[0]["user_prompt"]
+    assert "【场景世界坐标空间元数据" in prompt
+    assert build_glb_anchor_clause() in prompt
+    # 吸附后落库：人挪到卷帘门内侧 0.5 米处，朝向沿南北轴镜像
+    code = result["three_scene_code"]
+    assert "makeActor('甲', 0, -1.59, {facing: 0, pose: 1, near: '顶部卷帘门'});" in code
+    assert patches[0]["updates"]["three_scene_code"] == code
+    assert patches[0]["updates"]["three_scene_code_initial"] == code
+    anchor_diags = [d for d in result.get("diagnostics") or []
+                    if "anchor" in str(d.get("code"))]
+    assert [d["code"] for d in anchor_diags] == [
+        "three_code_anchor_snapped", "three_code_anchor_facing_mirrored",
+    ]
+    assert all(d.get("shot_ref") == "1" for d in anchor_diags)
+
+
+def test_supplement_without_near_declaration_leaves_position_to_clamp(monkeypatch):
+    """模型没点名：锚定守卫不动坐标，出房间仍由越界钳制兜底。"""
+    scene = _scene_obj(1, location_id=5)
+    ordered = [
+        _scene_dict(1, 1, location_id=5),
+        _scene_dict(2, 2, code=INC_CODE, location_id=9),
+    ]
+    _install_fakes(
+        monkeypatch, scene_obj=scene, ordered=ordered,
+        llm_replies=[_glb_first_shot("makeActor('甲', 0.0, 2.6, {facing: 180, pose: 1});")],
+    )
+    _install_glb_location_with_meta(monkeypatch)
+
+    result = asyncio.run(stg.supplement_scene_three_scene(1, auth_token="t", user_id=1))
+
+    assert "makeActor('甲', 0, 1.95, {facing: 180, pose: 1});" in result["three_scene_code"]
+    assert not [d for d in result.get("diagnostics") or []
+                if "anchor" in str(d.get("code"))]
 
 
 def test_continuation_not_injected(monkeypatch):

@@ -384,19 +384,19 @@
           await downloadWithAuth(url, filename);
           if (this.isWechatBrowser()) {
             setTimeout(() => {
-              alert('请长按图片，然后选择"保存图片"');
+              alert((typeof window !== 'undefined' && window.t ? window.t("legacy_8397395401df") : "请长按图片，然后选择\"保存图片\""));
             }, 500);
           }
         } catch (e) {
           if (e && e.status === 401) return;
-          alert((e && e.message) || '下载失败');
+          alert((e && e.message) || (typeof window !== 'undefined' && window.t ? window.t("legacy_8a03e35ad323") : "下载失败"));
         }
       },
       
       async fetchHistory(append = false) {
         const userId = localStorage.getItem('user_id');
         if (!userId) {
-          alert('请先登录');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_48144f96c150") : "请先登录"));
           return;
         }
         
@@ -436,11 +436,11 @@
             this.historyTotal = response.data.data.total || 0;
             this.showHistory = true;
           } else {
-            alert(response.data.message || '获取历史记录失败');
+            alert(response.data.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_ce79db5eba6d") : "获取历史记录失败"));
           }
         } catch (err) {
           console.error(err);
-          alert(err?.response?.data?.message || '获取历史记录失败');
+          alert(err?.response?.data?.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_ce79db5eba6d") : "获取历史记录失败"));
         } finally {
           this.historyLoading = false;
         }

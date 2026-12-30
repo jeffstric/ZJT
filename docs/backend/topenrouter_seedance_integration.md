@@ -11,8 +11,8 @@ TopenRouter（topenrouter.chinadatapay.com）是支持 Seedance 2.x 系列模型
 本次接入包含两部分：
 
 1. **TopenRouter 视频供应商**：作为 Seedance 2.0 Fast / 2.0 / 2.0 Mini / 2.5 /
-   2.5 Flash 五个任务的新实现方（`seedance_*_topenrouter_v1`，2.5 Flash 为
-   2026-11-25 追加，见 3.6）
+   2.5 Flash / 2.6 / 2.6 Flash 七个任务的新实现方（`seedance_*_topenrouter_v1`，
+   2.5 Flash 为 2026-11-25 追加见 3.6；2.6 / 2.6 Flash 为 2026-12 追加见 3.7）
 2. **Seedance 素材 Action 接口客户端**：火山方舟真人库标准接口的平台形态
    （`/v1/api/assets/?Action=...`，Bearer 鉴权），用于真人素材上传加白
 
@@ -54,7 +54,7 @@ TopenRouter（topenrouter.chinadatapay.com）是支持 Seedance 2.x 系列模型
 ### 3.2 TopenRouter 驱动（新增）
 
 `task/visual_drivers/seedance_topenrouter_v1_driver.py` — 基类
-`SeedanceTopenrouterV1Driver(SeedanceVolcengineV1Driver)` + 4 个子类：
+`SeedanceTopenrouterV1Driver(SeedanceVolcengineV1Driver)` + 7 个子类：
 
 | 子类 | driver_type | 发送的模型名（= 火山原名，网关原生支持） |
 |---|---|---|
@@ -63,6 +63,8 @@ TopenRouter（topenrouter.chinadatapay.com）是支持 Seedance 2.x 系列模型
 | `Seedance20MiniTopenrouterV1Driver` | 31 (2.0 Mini) | `doubao-seedance-2-0-mini-260615` |
 | `Seedance25TopenrouterV1Driver` | 36 (2.5) | `doubao-seedance-2-5-260628` |
 | `Seedance25FlashTopenrouterV1Driver` | 58 (2.5 Flash) | `doubao-seedance-2-5-flash-261115` |
+| `Seedance26TopenrouterV1Driver` | 66 (2.6) | `doubao-seedance-2-6-261215` |
+| `Seedance26FlashTopenrouterV1Driver` | 67 (2.6 Flash) | `doubao-seedance-2-6-flash-261215` |
 
 要点：
 
@@ -160,6 +162,34 @@ Task 58（Seedance 2.5 Flash，原仅挂火山国内版）追加 TopenRouter 实
 - Task 58 `implementations` 追加本实现方（供应商轮换/实现方管理可见的前提）；
   视频编辑计费判定沿用 `VIDEO_EDIT_BILLING_TASK_TYPES` 按 driver_type=58 命中
 
+### 3.7 Seedance 2.6 / 2.6 Flash 实现方（2026-12 追加）
+
+Task 66（Seedance 2.6）与 Task 67（Seedance 2.6 Flash）为本次新建任务类型，
+各挂火山国内版 + TopenRouter 两个实现方（配置沿用 `topenrouter.*` 组，无需新增配置键）：
+
+| 实现方 | 数字 ID | 驱动类 | 分辨率档位 |
+|---|---|---|---|
+| `seedance_2_6_topenrouter_v1` | 157 | `Seedance26TopenrouterV1Driver` | 720P / 1080P / 4K |
+| `seedance_2_6_flash_topenrouter_v1` | 158 | `Seedance26FlashTopenrouterV1Driver` | 720P / 1080P（数据宝接口文档仅列这两档） |
+
+- 驱动类以 `SeedanceTopenrouterV1Driver` 为第一基座、**`Seedance26VolcengineV1Driver`
+  为第二基座**：仅复用其 2.6 可选参数钩子 `_apply_generation_params`
+  （output_format / web_search / omni_reference_task_type 透传，且**剔除 bitrate_mode**），
+  其 `__init__` 不会被调用（显式直调 `SeedanceTopenrouterV1Driver.__init__`），
+  不会加载火山国内版配置
+- **任务路径为火山方舟原生 `/api/v3/contents/generations/tasks`**（创建/查询同路径），
+  与 2.5 Flash 同一写法：数据宝《Seedance 2.6 与 2.6 Flash 接口文档》以该路径创建任务
+  （返回 `{id, task_id, upstream_id}`，状态枚举含 `expired` / `cancelled` → 映射为失败）；
+  2.0 / 2.5 的 `/v1/video/tasks` 不受影响
+- 参考音频预算：2.6 为 30s / 10 段，2.6 Flash 为 30s / 5 段（`R2V_AUDIO_MAX_COUNT`）
+- 算力与火山国内版实现方同表（`SEEDANCE_2_6_720P_COMPUTING_POWER` /
+  `SEEDANCE_2_6_FLASH_720P_COMPUTING_POWER`，含视频输入 30s 上限口径）；任务级未写
+  `computing_power`，网关加价可在后台按实现方热调
+- 真人素材沿用写死的 `asset_library`（`topenrouter` 组，素材经平台素材 Action 接口上传
+  加白后以 `asset://` 引用）；视频编辑计费判定按 `VIDEO_EDIT_BILLING_TASK_TYPES`
+  命中 Task 66 / 67（edit 下发 `ratio=adaptive` / `duration=-1`，计费时长按参考视频总时长）
+- 单测：`tests/drivers/test_seedance_2_6_topenrouter_v1_driver.py`
+
 ## 4. 配置说明
 
 ```yaml
@@ -199,3 +229,7 @@ AK/SK 签名直连官方素材库），见 docs/drivers/seedance_volcengine_v1_d
   模式解析回落语义、5 子类实例化（含 2.5 Flash：初始化常量/音频预算/注册表挂载/
   分辨率档位/ID 正反向映射/Task 58 实现方列表/可选参数透传）
 - 火山/海外版回归：`tests/drivers/test_seedance_volcengine_v1_driver.py` 等既有测试
+- 2.6 / 2.6 Flash：`tests/drivers/test_seedance_2_6_topenrouter_v1_driver.py`
+  （初始化常量 / 音频预算 / v3 路径 / 提交超时 / 注册表 ID 与分辨率档位 / 可选参数与
+  bitrate_mode 不下发 / 扩展状态映射）、`tests/drivers/test_seedance_2_6_volcengine_v1_driver.py`
+  （火山直连侧同口径 + 算力表与倍率守卫）

@@ -126,17 +126,17 @@
         setAudioFromFile(file);
         fileEl.value = '';
         try {
-          showToast(window.t ? window.t('uploading_audio') : '正在上传音频...', 'info');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('uploading_audio') : (typeof window !== 'undefined' && window.t ? window.t("legacy_ee3e87c97271") : "正在上传音频..."), 'info');
           const permanentUrl = await uploadFile(file);
           if(permanentUrl){
             node.data.url = permanentUrl;
             playerEl.src = permanentUrl;
-            showToast(window.t ? window.t('audio_upload_success') : '音频上传成功', 'success');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('audio_upload_success') : (typeof window !== 'undefined' && window.t ? window.t("legacy_ce5ccc149e3f") : "音频上传成功"), 'success');
             safeAutoSave()
           }
         } catch(error){
           console.error('音频上传失败:', error);
-          showToast(window.t ? window.t('audio_upload_failed') : '音频上传失败', 'error');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('audio_upload_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_98a0015f299f") : "音频上传失败"), 'error');
         }
       });
 
@@ -150,7 +150,7 @@
       addTimelineBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
         if(!node.data.url){
-          showToast(window.t ? window.t('dialogue_no_audio_to_add') : '没有可添加的音频', 'error');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('dialogue_no_audio_to_add') : (typeof window !== 'undefined' && window.t ? window.t("legacy_4d30458ff9f5") : "没有可添加的音频"), 'error');
           return;
         }
         const audioName = node.data.name || '音频';

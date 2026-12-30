@@ -556,7 +556,7 @@ CREATE TABLE IF NOT EXISTS `location` (
   `name` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' COMMENT '地点名称',
   `parent_id` int unsigned DEFAULT NULL COMMENT '父级地点ID',
   `reference_image` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '参考图片',
-  `reference_yaw` float DEFAULT NULL COMMENT '朝向基准（度）：场景照片对应机位 yaw，首次启用时由首镜机位写入',
+  `reference_yaw` float DEFAULT NULL COMMENT '朝向基准（度，罗盘方位角：0=北=-Z、90=东=+X，顺时针）：场景照片对应机位方位角，取自 default 锚点（location.anchor_json）',
   `material_caption` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT '材质描述缓存：t2i 空场景 prompt 的材质段，一次生成后写库复用，可人工修改',
   `description` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT '地点描述',
   `plot_role` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci COMMENT '剧情作用',

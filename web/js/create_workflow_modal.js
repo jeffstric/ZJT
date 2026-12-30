@@ -1,6 +1,6 @@
 // 新建画布模态框逻辑
 // 在 video_workflow.html 左上角「新建画布」按钮被点击时触发，
-// 提交后调用后端 POST /api/video-workflow/create 创建工作流，
+// 提交后调用后端 POST /api/video-workflow/create 创建画布，
 // 创建成功后跳转到 /video-workflow?id=xxx 进入画布页
 // （画布页 getWorkflowIdFromUrl 以 id 为主参数，与列表页跳转保持一致）
 
@@ -145,7 +145,7 @@
 
     // 字段校验
     if (!name) {
-      const msg = (window.t && window.t('toast_workflow_name_required')) || '请输入工作流名称';
+      const msg = (window.t && window.t('toast_workflow_name_required')) || '请输入画布名称';
       showToast(msg, 'error');
       if (nameInputEl) nameInputEl.focus();
       return;

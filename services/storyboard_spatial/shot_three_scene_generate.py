@@ -42,6 +42,11 @@ from services.storyboard_spatial.env_glbs import (
     format_spatial_meta_prompt,
     room_bounds_from_spatial_meta,
 )
+from services.storyboard_spatial.glb_object_anchor import (
+    anchor_objects_from_spatial_meta,
+    build_glb_anchor_clause,
+    snap_code_actor_anchors,
+)
 from services.storyboard_spatial.three_code import (
     audit_three_scene_code,
     clamp_three_scene_code_positions,
@@ -174,6 +179,24 @@ def _location_room_bounds(location_id: Optional[int]) -> Optional[Dict[str, floa
     except Exception:
         return None
     return room_bounds_from_spatial_meta(getattr(row, "spatial_json", None))
+
+
+def _location_anchor_objects(location_id: Optional[int]) -> List[Dict[str, Any]]:
+    """本镜所属场景（须绑定 GLB）的空间元数据物体清单，参照物锚定守卫用。
+
+    体块世界的固定件锚定走 repair_slot_anchor_sequence（世界代码为真源），这里
+    只收 GLB 场景——固定件只存在于 spatial_json。未绑定 / 无物体 / 未落库 /
+    查询失败返回 []（fail-open）。
+    """
+    if not location_id:
+        return []
+    try:
+        row = LocationModel.get_by_id(int(location_id))
+    except Exception:
+        return []
+    if not env_glb_from_row(row):
+        return []
+    return anchor_objects_from_spatial_meta(getattr(row, "spatial_json", None))
 
 
 def _segment_chain_codes(ordered_scenes: List[Any], index: int, world_code: str) -> Tuple[List[str], str]:
@@ -422,6 +445,8 @@ def _build_user_prompt(
             "真实世界布局（编辑器保存落库）：角色站位、入场动线与机位必须按它落点，"
             "避开家具占位、落在房间范围内：\n" + spatial_meta
         )
+        # 参照物锚定条款（glb_object_anchor）：要求模型点名站位参照物，服务端校验/吸附
+        parts.append(build_glb_anchor_clause())
     info = ["【本镜画面信息】"]
     if spatial_prompt:
         # 空间提示词模式（storyboard_spatial_prompt_plan.md P2）：spatial_prompt
@@ -687,6 +712,30 @@ async def supplement_scene_three_scene(
             })
     except Exception as exc:
         logger.warning("[three-supplement] scene=%s 人偶名对齐异常（保留原代码）: %s", scene_id, exc)
+    # GLB 场景参照物锚定（与发布终检同口径，glb_object_anchor）：模型在角色调用
+    # options 里点名站位参照物（near），站位离它过远则吸附到物体旁。先于全部
+    # 守卫——人先挪到位，碰撞/取景/槽位锚定再在最终站位上收敛。
+    try:
+        anchor_objects = await asyncio.to_thread(_location_anchor_objects, location_id)
+        if anchor_objects:
+            anchor_stats: Dict[str, int] = {}
+            code, anchor_diags = snap_code_actor_anchors(
+                code, anchor_objects,
+                room=await asyncio.to_thread(_location_room_bounds, location_id),
+                stats=anchor_stats,
+            )
+            logger.info(
+                "[three-supplement] scene=%s 参照物锚定：角色调用 %d、点名 near %d",
+                scene_id, anchor_stats.get("calls", 0), anchor_stats.get("declared", 0),
+            )
+            if anchor_diags:
+                diagnostics.extend(dict(diag, shot_ref=str(scene_id)) for diag in anchor_diags)
+                logger.info(
+                    "[three-supplement] scene=%s 参照物锚定守卫：%s",
+                    scene_id, [diag["code"] for diag in anchor_diags],
+                )
+    except Exception as exc:
+        logger.warning("[three-supplement] scene=%s 参照物锚定守卫异常（保留原代码）: %s", scene_id, exc)
     try:
         stage_blocks = parse_stage_blocks(world_code) if world_code else ()
         repaired = repair_code_sequence(
@@ -696,7 +745,8 @@ async def supplement_scene_three_scene(
         )
         if repaired:
             code = repaired[0].get("code") or code
-            diagnostics = list(repaired[0].get("diagnostics") or [])
+            # 追加而非覆盖：前面人偶名对齐 / 参照物锚定已挂的诊断不能被冲掉
+            diagnostics.extend(repaired[0].get("diagnostics") or [])
     except Exception as exc:
         logger.warning("[three-supplement] scene=%s 守卫链异常（保留原代码）: %s", scene_id, exc)
 

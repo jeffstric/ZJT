@@ -1,7 +1,7 @@
 """
 Seedance 火山引擎供应商 v1 版本驱动实现
 异步 API - 创建任务后轮询状态
-支持 Seedance 1.5 Pro / 2.0 Fast / 2.0 / 2.0 Mini / 2.5 五个模型
+支持 Seedance 1.5 Pro / 2.0 Fast / 2.0 / 2.0 Mini / 2.5 / 2.5 Flash / 2.6 / 2.6 Flash 模型
 支持图生视频（首尾帧 / 多参考图）、文生视频（纯文本）与全模态参考（参考图/视频/音频/纯音频）
 
 基类 SeedanceVolcengineV1Driver 包含核心逻辑，
@@ -979,4 +979,70 @@ class Seedance25FlashVolcengineV1Driver(Seedance25VolcengineV1Driver):
             driver_type=TaskTypeId.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO,
             model_name="doubao-seedance-2-5-flash-261115",
             impl_name=DriverImplementation.SEEDANCE_2_5_FLASH_VOLCENGINE_V1,
+        )
+
+
+class Seedance26VolcengineV1Driver(Seedance25VolcengineV1Driver):
+    """
+    Seedance 2.6 全模态视频驱动（doubao-seedance-2-6-261215）
+
+    接口与 2.5 完全兼容（content 数组结构、role 取值、状态轮询一致），仅 model_name 不同。
+    与 2.5 的差异：
+    - 支持 720P / 1080P / 4K（官方不支持 480P，配置层档位不含 480P）
+    - 参考素材上限 30 图 / 10 视频 / 10 音频，参考音频与视频总时长 ≤30s
+    - 视频时长 [4, 30]s 或 -1（与 2.5 一致，官方下限 4s）
+    - 视频编辑（omni_reference_task_type=edit）与 2.5 同一判定/计费入口
+      （VIDEO_EDIT_BILLING_TASK_TYPES 含 Task 66）
+    - 可选生成参数复用 2.5 钩子（output_format / web_search / omni_reference_task_type），
+      但不下发 bitrate_mode：官方创建视频生成任务 API 参数表已无该参数
+    """
+
+    R2V_AUDIO_MAX_TOTAL_SECONDS = SEEDANCE_2_5_AUDIO_MAX_TOTAL_DURATION
+    R2V_AUDIO_MAX_COUNT = 10
+
+    def __init__(self):
+        SeedanceVolcengineV1Driver.__init__(
+            self,
+            driver_type=TaskTypeId.SEEDANCE_2_6_IMAGE_TO_VIDEO,
+            model_name="doubao-seedance-2-6-261215",
+            impl_name=DriverImplementation.SEEDANCE_2_6_VOLCENGINE_V1,
+        )
+
+    def _apply_generation_params(self, payload: Dict[str, Any], extra_config: Dict[str, Any],
+                                 is_video_edit: bool = False) -> None:
+        """
+        2.6 可选生成参数：复用 2.5 钩子后剔除 bitrate_mode。
+
+        官方《创建视频生成任务 API》参数表已无 bitrate_mode（output_format / web_search /
+        omni_reference_task_type 仍在），下发会被上游判非法参数，故一律不下发；
+        用户显式传入时仅告警忽略，不 fail 任务。
+        """
+        super()._apply_generation_params(payload, extra_config, is_video_edit=is_video_edit)
+        if payload.pop("bitrate_mode", None) is not None:
+            self.logger.warning(
+                "Seedance 2.6 创建任务接口参数表已无 bitrate_mode，已忽略该参数"
+            )
+
+
+class Seedance26FlashVolcengineV1Driver(Seedance26VolcengineV1Driver):
+    """
+    Seedance 2.6 Flash 全模态视频驱动（doubao-seedance-2-6-flash-261215）
+
+    接口与 2.6 完全兼容，仅 model_name 不同。与 2.6 的差异：
+    - 火山直连支持 480P / 720P / 1080P（不支持 4K）
+    - 参考素材上限 10 图 / 5 视频 / 5 音频，参考音频与视频总时长 ≤30s
+      （参考音频条数上限由 R2V_AUDIO_MAX_COUNT=5 约束）
+    - 视频编辑与可选参数判定同 2.6（VIDEO_EDIT_BILLING_TASK_TYPES 含 Task 67；
+      同样不下发 bitrate_mode）
+    """
+
+    R2V_AUDIO_MAX_TOTAL_SECONDS = SEEDANCE_2_5_AUDIO_MAX_TOTAL_DURATION
+    R2V_AUDIO_MAX_COUNT = 5
+
+    def __init__(self):
+        SeedanceVolcengineV1Driver.__init__(
+            self,
+            driver_type=TaskTypeId.SEEDANCE_2_6_FLASH_IMAGE_TO_VIDEO,
+            model_name="doubao-seedance-2-6-flash-261215",
+            impl_name=DriverImplementation.SEEDANCE_2_6_FLASH_VOLCENGINE_V1,
         )

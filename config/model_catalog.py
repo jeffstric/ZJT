@@ -161,6 +161,8 @@ MODEL_FAMILIES: Dict[str, str] = {
     "seedance_2_0_mini": "Seedance",
     "seedance_2_5": "Seedance",
     "seedance_2_5_flash": "Seedance",
+    "seedance_2_6": "Seedance",
+    "seedance_2_6_flash": "Seedance",
     "seedance_1_5_pro": "Seedance",
     "happy_horse": "Happy Horse",
     "happy_horse_r2v": "Happy Horse",

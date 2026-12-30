@@ -19,7 +19,8 @@ audit_entrance 校验、对面图门洞行三处且数值互相矛盾（文案 0
 按功能面分类（每面一个类）：门位/入口检测 ThreeSceneEntranceConstants、
 构图关系行 ThreeSceneStageRelationConstants、拆分缺代码诊断 ThreeCodeDiagConstants、
 取景守卫后退限位与竖屏同框 ThreeSceneFramingConstants、
-存量布局转换 ThreeSceneLayoutConvConstants、分镜 3D 代码补建 ShotThreeSceneGenerateConstants。
+存量布局转换 ThreeSceneLayoutConvConstants、分镜 3D 代码补建 ShotThreeSceneGenerateConstants、
+GLB 场景参照物锚定 ThreeObjectAnchorConstants。
 """
 
 
@@ -105,6 +106,45 @@ class ThreeCodeDiagConstants:
     # 单个快照文件的字符上限。提示词各块自带截断上限（注册表 8 万、尾部
     # 摘要 2 万…），推理内容受 max_tokens 约束，正常远低于此值；只防异常膨胀。
     SNAPSHOT_MAX_CHARS = 600_000
+
+
+class ThreeCodeGateConstants:
+    """「本次是否要求 LLM 每镜输出 three_scene_code」的同源判定常量。
+
+    背景（2026-12-22）：该判定此前散在 6 处各自回答（解析器段上下文+许可证、
+    条款/示例注入分支的 config 常量、编排层下发与合并剥离的 request_config、
+    下游补写/道具锁定/回看只看段上下文），任意两处漂移都不报错，只会表现为
+    模型没写、诊断误报缺码、写完被合并阶段删掉。判定真源收敛到
+    ``services/storyboard_spatial/three_code_gate.py``，本组定义其三态与必需资产。
+    """
+    _CONSTANT_GROUP = True
+
+    # 不要求：速度/均衡模式、导演台关闭、异步 3D 接管、社区版或许可证失效。
+    # 不注入条款与示例、不附场景参考图、不做缺码诊断、不做 3D 后处理。
+    NOT_REQUESTED = "not_requested"
+    # 要求但商业资产缺失：同样不注入，但诊断明确记「未要求」而非「要求但缺码」，
+    # 避免与模型自己漏写混淆（快照形态完全一样，事后无法区分）。
+    ASSET_MISSING = "asset_missing"
+    # 要求且资产齐备：注入条款与示例、附场景参考图、缺码时落现场快照。
+    REQUESTED = "requested"
+
+    # 拆分口径 3D 链路必需的三个商业资产（缺任一即 ASSET_MISSING）。
+    CLAUSE_ASSET = "SPLIT_THREE_SCENE_CODE_REQUIREMENTS"
+    EXAMPLE_ASSET = "inject_three_code_example"
+    DESC_STYLE_ASSET = "apply_three_code_desc_style_example"
+    REQUIRED_ASSETS = (CLAUSE_ASSET, EXAMPLE_ASSET, DESC_STYLE_ASSET)
+
+    # 代码链 error 的保底修正轮数下界（2026-12-22）：判定为 REQUESTED 时，即使
+    # enable_qc=false 把 qc_max_rounds 强制为 1（server.py / api/storyboard.py），
+    # 缺码/断链的段也至少给 1 轮带 qc_feedback 的重拆修正机会——「首次生成 +
+    # 保底 1 轮修正」= 2。该值只抬升下界、不改 qc_max_rounds 自身的上限语义：
+    # 第 2 轮仍不合规即强制采用，成本上界 = 每个违规段至多 1 次额外付费调用。
+    CORRECTION_FLOOR_ROUNDS = 2
+
+    # 标记键：_audit_segment_three_code_chain 产出的 error 带此键，编排层据此识别
+    # 「3D 代码链 error」并套用 CORRECTION_FLOOR_ROUNDS。标记随 validation_errors
+    # 一起 JSON 落库，检查点恢复分支同样能识别（与 _qc_round 等私有键同口径）。
+    CHAIN_ERROR_TAG = "_three_code_chain"
 
 
 class ThreeSceneFramingConstants:
@@ -306,3 +346,34 @@ class ThreeSceneAxisConstants:
     # （enterprise/services/storyboard_spatial/split_prompts.py 的
     # THREE_SCENE_AXIS_REQUIREMENTS），社区不保留副本——社区拆分链路拿不到
     # 商业包时按「不注入」处理，行为与注入前一致。
+
+
+class ThreeObjectAnchorConstants:
+    """GLB 场景参照物锚定守卫（glb_object_anchor）参数。
+
+    背景（真机 2026-12-20 画布工作流 14）：拆分提示词带着 GLB 场景的空间元数据
+    （房间 5.02×4.5m、卷帘门在 z=-2.17），模型仍把「站在卷帘闸下」的角色摆到
+    z=2.6——越界钳制只能拉回房间内，修不了「点名了参照物却站反」。守卫不猜
+    参照物：模型在角色调用 options 里显式写 near: '<物体名>'，这里只定「声明
+    与坐标差多远算不自洽」与吸附落点；提示词条款文案同源引用本组数值。
+    """
+    _CONSTANT_GROUP = True
+
+    # 声明参照物后，站位离该物体占地（XZ 矩形）超过该距离（米）视为坐标写反/
+    # 写飞，吸附到物体旁；以内一律不动（走位途中与家具的距离有正当变化；模型
+    # 把 near 写松时也不至于把本来站对的人挪走——误报比漏报代价高）。取值依据
+    # （2026-12-20 库内 14 个带元数据的 GLB 场景、176 件非贴地物体）：房间摆反
+    # 的偏差中位数 3.3~4.3 米，2.5 米覆盖约六到七成；事故镜（画布工作流 14）
+    # 的偏差是 4.69 米。
+    MAX_ANCHOR_DISTANCE_METERS = 2.5
+    # 吸附落点距物体占地的余量（米）：贴墙薄物件沿进深轴、方桌按角色所在侧。
+    ANCHOR_REACH_METERS = 0.5
+    # 房间范围已知时吸附落点距墙的最小余量（米，与越界钳制 margin 同值）：
+    # 角色当前所在一侧的落点贴墙/出房间时改落到另一侧。
+    ROOM_EDGE_MARGIN_METERS = 0.3
+    # 翻转判定：吸附前后站位分居房间中心两侧、且两侧离中心都不小于该值（米）
+    # 才视为「模型把房间摆反了」，朝向沿该轴镜像（背朝卷帘门面向房间 → 仍面向房间）。
+    FLIP_MIN_OFFSET_METERS = 0.3
+    # 贴地薄物件（地毯/地垫：高度 ≤ 该值且底面贴地）的「旁边」= 站到它上面
+    # （占地内离角色最近的点），而不是占地外。
+    FLOOR_MAX_HEIGHT = 0.20

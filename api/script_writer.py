@@ -69,6 +69,7 @@ from task.audio_task import analyze_character_voice
 from services.reference_images_merge import merge_published_entries, parse_reference_images
 from services.storyboard_spatial import (
     schedule_auto_generate_photo_top_view,
+    schedule_auto_generate_scene_wide,
     schedule_auto_generate_world,
 )
 from services.storyboard_spatial.env_glbs import normalize_env_glb_url
@@ -3320,6 +3321,27 @@ async def sync_files(request: Request, sync_request: SyncFilesRequest):
             'message': f'同步失败: {str(e)}'
         }, status_code=500)
 
+def build_location_spatial_publish_fields(loc_data: dict) -> Dict[str, Any]:
+    """场景 3D 空间字段写回规划：草稿非空才写，缺键/空值不动 DB（清除走专用接口）。"""
+    if not isinstance(loc_data, dict):
+        return {}
+    fields: Dict[str, Any] = {}
+    for key in ('three_scene_code', 'three_scene_code_initial'):
+        value = loc_data.get(key)
+        if isinstance(value, str) and value.strip():
+            fields[key] = value
+    glb_url = normalize_env_glb_url(loc_data.get('glb_url'))
+    if glb_url:
+        fields['glb_url'] = glb_url
+    for key in ('anchor_json', 'spatial_json', 'entrances'):
+        value = loc_data.get(key)
+        if isinstance(value, (dict, list)):
+            fields[key] = json.dumps(value, ensure_ascii=False)
+        elif isinstance(value, str) and value.strip():
+            fields[key] = value
+    return fields
+
+
 def build_location_publish_fields(existing: Any, loc_data: dict) -> Dict[str, Any]:
     """入库 Phase A：已存在场景本次要写哪些字段（纯函数，便于单测）。
 
@@ -3337,9 +3359,7 @@ def build_location_publish_fields(existing: Any, loc_data: dict) -> Dict[str, An
     reference_image = loc_data.get('reference_image')
     if reference_image:
         fields['reference_image'] = reference_image
-    glb_url = normalize_env_glb_url(loc_data.get('glb_url'))
-    if glb_url:
-        fields['glb_url'] = glb_url
+    fields.update(build_location_spatial_publish_fields(loc_data))
     reference_images = loc_data.get('reference_images')
     if isinstance(reference_images, list):
         current = getattr(existing, 'reference_images', None)
@@ -3365,7 +3385,7 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
 
         user_id = int(auth_user_id)
         world_id = int(submit_request.world_id)
-        
+
         from model.world import WorldModel
         from model.character import CharacterModel
         from model.location import LocationModel
@@ -3588,6 +3608,12 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                             description=description,
                             glb_url=glb_url or None,
                         )
+                        create_spatial_fields = {
+                            k: v for k, v in build_location_spatial_publish_fields(loc_data).items()
+                            if k != 'glb_url'
+                        }
+                        if create_spatial_fields:
+                            LocationModel.update(loc_id, **create_spatial_fields)
                     name_to_db_id[name] = int(loc_id)
                     # 「生成完场景」同步出 3D 空间：带默认图的场景登记待后台生成
                     # （worker 复核 默认图非空+世界为空 后才真正生成，见 §4.6）
@@ -3755,6 +3781,10 @@ async def submit_to_database(request: Request, submit_request: SubmitDatabaseReq
                         # 场景顶视图预生成（2026-12-07）：剧本入库带默认照片的场景
                         # 同步补一张顶视图，fire-and-forget 不阻塞提交响应。
                         schedule_auto_generate_photo_top_view(
+                            loc_id, auth_token=auto_gen_token
+                        )
+                        # 场景宽幅环境图预生成：同为 fire-and-forget，失败不影响入库。
+                        schedule_auto_generate_scene_wide(
                             loc_id, auth_token=auto_gen_token
                         )
                 else:
@@ -7206,9 +7236,9 @@ async def delete_skill(
 async def export_world(
     request: Request,
     user_id: str = QueryParam(...),
-    world_id: str = QueryParam(...)
+    world_id: str = QueryParam(...),
 ):
-    """导出世界完整数据（含图片）为 zip 包，上传到图床后返回下载链接"""
+    """导出世界 5 类基础数据（世界/角色/场景/道具/剧本）及场景 3D 空间、图片音频为 zip 包"""
     # 属主断言：user_id 必须与登录身份一致，且对该世界有 VIEW 权限（防跨用户越权导出）
     auth_uid = get_auth_user_id(request)
     if auth_uid is not None and str(auth_uid) != str(user_id):
@@ -7224,7 +7254,9 @@ async def export_world(
 
     zip_path = None
     try:
-        zip_path = await asyncio.to_thread(file_manager.export_world, user_id, world_id)
+        zip_path = await asyncio.to_thread(
+            file_manager.export_world, user_id, world_id,
+        )
         filename = os.path.basename(zip_path)
         storage = get_file_storage(get_config())
         storage_key = storage.generate_key_with_datetime(filename)

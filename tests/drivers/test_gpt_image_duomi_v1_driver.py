@@ -170,3 +170,77 @@ def test_check_status_transient_business_error_keeps_running():
     result = driver.check_status("task_123")
 
     assert result["status"] == "RUNNING"
+
+
+def _network_error_as_raised_by_request(requests_exception):
+    """按 BaseVideoDriver._request 的口径构造内置异常：requests 异常挂在 __cause__ 上。"""
+    import requests
+
+    builtin_type = (
+        TimeoutError if isinstance(requests_exception, requests.exceptions.Timeout)
+        else ConnectionError
+    )
+    error = builtin_type(str(requests_exception))
+    error.__cause__ = requests_exception
+    return error
+
+
+def _dns_resolution_failure():
+    import socket
+
+    import requests
+    import urllib3
+    import urllib3.exceptions as urllib3_exc
+
+    pool = urllib3.HTTPSConnectionPool("duomi.example.com")
+    reason = urllib3_exc.NameResolutionError(
+        pool, "Failed to resolve 'duomi.example.com'",
+        socket.gaierror(-2, "Name or service not known"),
+    )
+    return requests.exceptions.ConnectionError(
+        urllib3_exc.MaxRetryError(pool, "/v1/images/generations", reason)
+    )
+
+
+def test_submit_task_connect_stage_failure_flags_request_not_sent():
+    """DNS 解析失败等建连阶段异常：请求没到上游，标记 request_sent=False 供调度器快速判失败。
+
+    2026-12-20 生产 DNS 故障：这类失败此前只返回 retry=True，调度器按「稍后重试」
+    空等 max_retry_count=30 轮（约 43 分钟）才判失败。
+    """
+    import requests
+
+    driver = _make_driver()
+    driver._request = lambda **kwargs: (_ for _ in ()).throw(
+        _network_error_as_raised_by_request(_dns_resolution_failure())
+    )
+
+    result = driver.submit_task(
+        SimpleNamespace(id=1, prompt="test", image_path="", ratio="1:1", image_size="1k")
+    )
+
+    assert result["success"] is False
+    assert result["retry"] is True
+    assert result["error_type"] == "USER"
+    assert result["error"] == "网络连接异常，请稍后重试"
+    assert result["request_sent"] is False
+
+
+def test_submit_task_read_timeout_does_not_claim_request_not_sent():
+    """读超时：请求可能已被上游受理，不得标记未送达（否则切换供应商会重复计费）。"""
+    import requests
+
+    driver = _make_driver()
+    driver._request = lambda **kwargs: (_ for _ in ()).throw(
+        _network_error_as_raised_by_request(
+            requests.exceptions.ReadTimeout("Read timed out. (read timeout=30)")
+        )
+    )
+
+    result = driver.submit_task(
+        SimpleNamespace(id=1, prompt="test", image_path="", ratio="1:1", image_size="1k")
+    )
+
+    assert result["success"] is False
+    assert result["retry"] is True
+    assert result.get("request_sent") is not False

@@ -31,6 +31,8 @@
     width: min(1080px, 94vw);
     max-width: 1080px;
     max-height: 92vh;
+    /* 未保存确认框绝对定位的参照 */
+    position: relative;
 }
 
 .modal-title + .lwe-mode-badge {
@@ -142,4 +144,76 @@
     color: var(--text-muted, #94a3b8);
     font-size: 12px;
     line-height: 1.7;
+}
+
+/* ---------- 未保存确认框（保存 / 不保存 / 取消） ---------- */
+
+/* 盖在弹窗内的遮罩层：关闭前有未保存改动时弹出，Esc = 取消 */
+.lwe-confirm {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(15, 23, 42, 0.55);
+    border-radius: inherit;
+}
+
+.lwe-confirm[hidden] {
+    display: none;
+}
+
+.lwe-confirm-box {
+    width: min(420px, 90%);
+    padding: 18px 20px;
+    border-radius: 10px;
+    background: var(--bg-white, #ffffff);
+    color: var(--text-primary, #1e293b);
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.35);
+}
+
+.lwe-confirm-title {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.lwe-confirm-desc {
+    margin-top: 8px;
+    color: var(--text-secondary, #64748b);
+    font-size: 13px;
+    line-height: 1.7;
+}
+
+.lwe-confirm-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 16px;
+}
+
+.lwe-confirm-btn {
+    padding: 6px 14px;
+    border: 1px solid var(--border-color, #e2e8f0);
+    border-radius: 6px;
+    background: var(--bg-white, #ffffff);
+    color: var(--text-primary, #1e293b);
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.lwe-confirm-btn:hover {
+    background: var(--bg-light, #f5f3ff);
+}
+
+.lwe-confirm-btn.is-primary {
+    border-color: var(--primary-color, #8b5cf6);
+    background: var(--primary-color, #8b5cf6);
+    color: #ffffff;
+}
+
+.lwe-confirm-btn.is-danger {
+    border-color: var(--error-color, #ef4444);
+    color: var(--error-color, #ef4444);
 }

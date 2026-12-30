@@ -9,13 +9,61 @@
  */
 
 window.ZJTi18n = (() => {
+  const languages = [
+    { code: 'zh-CN', nativeName: '简体中文', shortName: 'CN' },
+    { code: 'en', nativeName: 'English', shortName: 'EN' },
+    { code: 'zh-TW', nativeName: '繁體中文', shortName: 'TW' },
+    { code: 'ja', nativeName: '日本語', shortName: 'JP' },
+    { code: 'ko', nativeName: '한국어', shortName: 'KR' },
+    { code: 'es', nativeName: 'Español', shortName: 'ES' },
+    { code: 'fr', nativeName: 'Français', shortName: 'FR' },
+    { code: 'de', nativeName: 'Deutsch', shortName: 'DE' },
+    { code: 'ar', nativeName: 'العربية', shortName: 'AR', dir: 'rtl' },
+    { code: 'ru', nativeName: 'Русский', shortName: 'RU' },
+    { code: 'pt-BR', nativeName: 'Português', shortName: 'BR' },
+    { code: 'id', nativeName: 'Bahasa Indonesia', shortName: 'ID' },
+    { code: 'vi', nativeName: 'Tiếng Việt', shortName: 'VI' }
+  ];
+
+  const storage = window.localStorage || {
+    getItem: () => null,
+    setItem: () => {}
+  };
+  const savedLocale = storage.getItem('zjt_locale');
+
   // 内部状态
   const state = {
-    locale: localStorage.getItem('zjt_locale') || 'zh-CN',
+    locale: languages.some((lang) => lang.code === savedLocale) ? savedLocale : 'zh-CN',
     messages: {},
     listeners: [],
     loadedNamespaces: [] // 记录已加载的命名空间
   };
+
+  // 就绪态：词典是异步 fetch 的，init()/setLocale() 完成后才置位。
+  // 页面里「文案在渲染期求值后被固化」的链路（画布节点 DOM、随自动保存落库的
+  // 提示词文本）必须先 whenReady()，否则 t() 会回落成裸 key（见 t() 注释）。
+  let ready = false;
+  let markReady = null;
+  const readyPromise = new Promise((resolve) => { markReady = resolve; });
+
+  function setReady() {
+    if (ready) return;
+    ready = true;
+    markReady();
+  }
+
+  function getLanguages() {
+    return languages.map((lang) => ({ ...lang }));
+  }
+
+  function applyDocumentLocale(locale) {
+    if (typeof document === 'undefined' || !document.documentElement) return;
+    const language = languages.find((lang) => lang.code === locale) || languages[0];
+    document.documentElement.lang = language.code;
+    document.documentElement.dir = language.dir || 'ltr';
+  }
+
+  applyDocumentLocale(state.locale);
 
   /**
    * 加载翻译文件
@@ -72,6 +120,7 @@ window.ZJTi18n = (() => {
     const brandingKeyTest = (key) =>
       key === 'app_title' ||
       key === 'page_title' ||
+      key === 'home_page_title' ||
       key === 'brand_title' ||
       key === 'copyright' ||
       key === 'footer_text' ||
@@ -109,6 +158,20 @@ window.ZJTi18n = (() => {
 
     // 合并所有命名空间的消息
     const allMessages = Object.assign({}, ...Object.values(messages));
+    if (key === 'page_title') {
+      const pageName = window.location.pathname.split('/').pop().replace(/\.html$/, '') || 'index';
+      const pageNamespaces = {
+        index: 'index',
+        marketing_agent: 'marketing_agent',
+        marketing_inspiration: 'marketing_inspiration',
+        video_workflow: 'video_workflow',
+        video_workflow_list: 'workflow_list'
+      };
+      const pageMessages = messages[pageNamespaces[pageName]];
+      if (pageMessages && pageMessages.page_title) {
+        allMessages.page_title = pageMessages.page_title;
+      }
+    }
 
     // 支持点号分隔的嵌套键，如 'page.title.main'
     const keys = key.split('.');
@@ -145,21 +208,25 @@ window.ZJTi18n = (() => {
    * @param {Array<string>} namespaces - 需要加载的命名空间（可选，默认使用已加载的）
    */
   async function setLocale(locale, namespaces = null) {
-    const localeChanged = state.locale !== locale;
-    state.locale = locale;
-    localStorage.setItem('zjt_locale', locale);
+    const normalizedLocale = languages.some((lang) => lang.code === locale) ? locale : 'zh-CN';
+    const localeChanged = state.locale !== normalizedLocale;
+    state.locale = normalizedLocale;
+    storage.setItem('zjt_locale', normalizedLocale);
+    applyDocumentLocale(normalizedLocale);
 
     // 使用已加载的命名空间，或使用传入的命名空间
     const namespacesToLoad = namespaces || state.loadedNamespaces || ['common'];
 
     // 加载相应语言的翻译文件（包括新传入的命名空间）
     for (const ns of namespacesToLoad) {
-      await loadMessages(locale, ns);
+      await loadMessages(normalizedLocale, ns);
     }
+
+    setReady();
 
     // 语言变化时通知所有监听器
     if (localeChanged) {
-      emit('locale-changed', { locale, namespaces: namespacesToLoad });
+      emit('locale-changed', { locale: normalizedLocale, namespaces: namespacesToLoad });
     }
   }
 
@@ -204,6 +271,30 @@ window.ZJTi18n = (() => {
     for (const ns of namespaces) {
       await loadMessages(state.locale, ns);
     }
+    applyDocumentLocale(state.locale);
+    setReady();
+  }
+
+  /**
+   * 词典是否已加载完成（t() 能返回真实文案）
+   */
+  function isReady() {
+    return ready;
+  }
+
+  /**
+   * 等待词典就绪。渲染期会把 t() 结果固化进 DOM / 落库数据的链路（画布节点、
+   * 分镜视频提示词）必须先等待，否则未加载时 t() 回落成裸 key 并被永久保存。
+   * 超时返回 false（不阻塞页面），调用方应保证自身有兜底文案。
+   * @param {number} timeoutMs - 最长等待毫秒数
+   * @returns {Promise<boolean>} 是否已就绪
+   */
+  function whenReady(timeoutMs = 5000) {
+    if (ready) return Promise.resolve(true);
+    return Promise.race([
+      readyPromise.then(() => true),
+      new Promise((resolve) => setTimeout(() => resolve(false), timeoutMs))
+    ]);
   }
 
   // 公共 API
@@ -211,10 +302,13 @@ window.ZJTi18n = (() => {
     t,
     loadMessages,
     getLocale,
+    getLanguages,
     setLocale,
     on,
     off,
-    init
+    init,
+    isReady,
+    whenReady
   };
 })();
 

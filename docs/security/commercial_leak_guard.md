@@ -83,7 +83,11 @@ services/storyboard_spatial/three_space_review.py
 
 主仓**不得**保留提示词副本。`llm/script_parser.py` 读提示词走
 `_spatial_prompt_asset(name)`，对老商业包缺资产做 `getattr` 兜底（取不到就
-不注入，拆分照常），不得因 `AttributeError` 让接口 500。
+不注入，拆分照常），不得因 `AttributeError` 让接口 500。2026-12-22 起实现
+同源到 `services/storyboard_spatial/three_code_gate.py` 的 `provider_asset`
+（取不到返回 `None`，解析器侧归一成空串），调用点统一走 `_call_spatial_asset`
+——资产缺失不再出现 `""(...)` 抛 `TypeError` 把段解析打成 500。是否要求注入
+该字段也由同模块的 `three_code_gate()` 三态判定。
 
 企业包侧新增商业模块/提示词资产时，**同步**更新
 `scripts/lint_commercial_leak.py` 顶部的清单，否则拦不住它被误放进社区仓。

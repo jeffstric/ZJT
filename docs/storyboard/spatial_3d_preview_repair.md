@@ -1106,6 +1106,47 @@ test_script_parser_three_prompt.py`（竖屏注入一次且落在代码条款内
 `test_directive_shot4_real_chain_vertical_facing_and_color`（整链集成：
 微仰档 + 背位标注 + 紫色人偶身份行）。
 
+> **现行口径（2026-12-23 更新，替代 12-21 截图回写口径）**：以上仅保留为当时
+> 局部 5 色链的历史案例。当前颜色分配唯一真源是后端纯 Python 模块
+> `services/storyboard_spatial/actor_palette.py`（`moveActor` 隐式创建同样计入在场
+> 角色集合与首次出场顺序），经 `/spatial-previews` 下发 `actor_colors` +
+> `actor_colors_hash`，前端只按该表染色；截图不再写有效 `three_shot_actor_colors`
+> （写 `null` 清旧键），只记录 `three_shot_ref_actor_color_hash`。后端生图/审查直接用
+> 后端颜色表 `prompt_colors`，且仅在截图通过统一新鲜度门时输出颜色身份行；纯 CLI 无
+> 新鲜截图时走纯文字站位（省略颜色行），纯 CLI 服务端 3D 参考图生成留后续 issue。
+> 现行回归见 `tests/services/test_actor_palette.py` 与
+> `tests/services/test_storyboard_reference_prompt_service.py` 的新鲜度门用例。
+>
+> （历史留存：2026-12-21 版曾由前端按全故事板分配 12 色并把截图实际颜色写入
+> `three_shot_actor_colors`、后端经 `resolve_three_shot_actor_colors` 消费；该模式因
+> 纯 CLI 无浏览器无法自愈、部分写/JSON_SET 会把旧颜色映射与新截图 URL 错配、前端
+> 判新鲜而后端拒收等问题被上述后端唯一颜色表方案取代。）
+
+### 18.5 同镜人偶颜色接近（故事板9 分镜12，2026-12-21）
+
+李健明、张兆辉同镜人偶都呈深蓝。排查到三处叠加原因并修复：
+
+1. **GLB 材质多做一次色彩转换**：`buildGlbMannequin` 对 `mat.color` 调
+   `convertSRGBToLinear()`，而预览/截图渲染器是 r128 默认 Linear 输出，程序化
+   人偶与其他材质都直接用 sRGB 色值。蓝 `#2563eb` 与天蓝 `#38bdf8` 转线性后
+   在画面里都是相近深蓝，色板的 ΔE00 结论不代表实际像素。修复：去掉该转换，
+   `CAPTURE_VER` 升 4 让旧截图重拍。
+2. **干跑缺 `loadEnv` 注入**：真实重放提供 `loadEnv`，配色干跑没有 → GLB 场景
+   代码在 `loadEnv()` 处抛 ReferenceError 被吞掉，其后的 `makeActor` 全部漏扫，
+   角色转入 fallback。修复：干跑注入 no-op `loadEnv`。
+3. **只避相同色号、不避近色**：`assignActorColors` 的冲突判定只看色号是否被
+   同镜占用；fallback 取第一个未占用色、耗尽后固定回第一色蓝且无告警。修复：
+   引入 `ACTOR_SHOT_MIN_COLOR_DISTANCE = 35`，同镜选色要求与所有已着色邻居
+   ΔE00 达标；前五色重排为蓝/橙/绿/粉/青（两两 ≥35.4）保证常见 2～5 人镜；
+   fallback 与存量 JSON 同样按最远色选取并写告警；降级告警按「重复 / 过近」
+   两类各合并一条。
+
+已知边界：12 色中最多 5 色能两两 ≥35，单镜超过 5 人或跨镜全局约束冲突时会进入
+降级并提示（前端全局分配已迁至后端 `actor_palette.py`，上述第 2、3 条的干跑实现
+为 2026-12-21 历史实现记录）。现行回归：`tests/services/test_actor_palette.py`
+（五人镜无告警、条件分支不漏扫、段边界、hash 稳定性）、
+`spatial_mannequin_glb.test.js`（材质色不做 sRGB→linear）。
+
 
 ## J. 成图 3D 一致性审查（独立模块，2026-11-26）
 
@@ -1245,6 +1286,12 @@ eye     = actor + distance × (cos(orbit°) × forward + sin(orbit°) × right)
   段 10 s001 是无人物镜头，模型用 `{}` 占位，此前被 `camera_orbit_actor_missing`
   硬门禁把整段任务暂停（`enable_qc=false` 时零重试）。现在只对「写了部分意图」
   的 `relative_to_character`（如 `{"name": ""}`、缺 `orbit_degrees`）报错。
+- **拆分提示词侧退役（2026-12-22，develop_f1396c）**：拆分提示词（SKILL 正文、用户
+  提示词第 6 节、JSON 示例）不再要求输出 `relative_to_character` / `orbit_degrees` /
+  `distance_m` / `eye_height_m`，首稿里 `get_camera_orbit_anchor()` 返回 None，
+  `apply_orbit_sequence()` 逐镜跳过，`setCamera` 完全由模型代码 + 前两级守卫决定。
+  本节的求解器、硬门禁、回看 orbit 通道全部保留（兼容历史数据与回看回写）；
+  字段清单与依据见 `docs/storyboard/spatial_3d_preview_design.md` §22.4。
 - 3D 回看：`SPACE_REVIEW_SYSTEM` 要求带「机位意图」的镜头用
   `camera.orbit={orbit_degrees,distance_m,eye_height_m}` 表达水平环位；
   `apply_review_response()` 先应用 actor/raw camera 补丁，再按 orbit 重算 eye，
@@ -1477,7 +1524,7 @@ eye     = actor + distance × (cos(orbit°) × forward + sin(orbit°) × right)
   `spatial_prompt`（机位/人物空间/背景/接触与家具/门窗开闭五类事实）；叙事字段
   禁写空间事实（靠契约，不靠词表）；不写画面方位与构图术语。
 - `apply_spatial_prompt_example(example)`：JSON 示例锚点 surgery——s001 的
-  `spatial_layout` 整块替换为精简版（保留 screen_axis_mapping/location_path/
+  `spatial_layout` 整块替换为精简版（保留 screen_axis_mapping/
   slots 的 art 字段，删 camera_pose/camera_anchor 自由文本/orbit/位置类字段/
   loose_positions/continuity 位置字段）并前置 spatial_prompt 字段；s002 补一行
   spatial_prompt。锚点失效只告警不阻断（防御同 `_apply_three_code_desc_style_

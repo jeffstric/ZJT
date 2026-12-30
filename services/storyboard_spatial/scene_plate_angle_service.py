@@ -61,7 +61,8 @@ from .plate_chirality_check import (
 )
 from .scene_plate_job import _location_id, _prompt_dict
 from .location_anchors import resolve_location_anchors
-from services.storyboard_spatial.three_code import extract_last_set_camera, normalize_three_scene_code
+from .env_glbs import env_glb_of, location_world_code
+from services.storyboard_spatial.three_code import extract_last_set_camera
 
 
 logger = logging.getLogger(__name__)
@@ -97,27 +98,32 @@ def _storyboard_codes(storyboard_id: int) -> List[Dict[str, Any]]:
 
 
 def _init_reference_yaw(storyboard_id: int, location_id: int) -> Optional[float]:
-    """首次启用：优先取 location 世界 default 锚点的 yaw 作朝向基准。
+    """首次启用：取 location 世界 default 锚点的罗盘方位角作朝向基准。
 
-    基准的语义是「该场景照片的朝向」。2026-11-20 起 default 锚点由多模态
-    模型按场景照片推导（photo_camera_solver，布景世界上提时写入），锚点
-    yaw 即照片机位朝向——与照片语义直接对齐；世界无锚点（存量世界/上提前）
-    回退旧口径：该场景（同 location）首条带 setCamera 的机位 yaw（拆分 LLM
-    给某场景写首镜机位时以场景库照片为参照的假设不总成立，真机故事板15
-    首镜机位与照片视角相反 180° 教训，故只作回退）。
+    基准的语义是「该场景照片的朝向」。default 锚点由多模态模型按场景照片
+    推导（photo_camera_solver）或编辑器摆点落库（anchor_json），锚点方位角即
+    照片机位朝向——与照片语义直接对齐。
+    GLB 绑定场景（2026-12-19，以世界元数据为准）没有 anchor_json 就没有
+    基准：不回退旧体块世界，也不拿首镜机位猜。
+    未绑定 GLB 的存量世界保留旧口径回退：该场景（同 location）首条带
+    setCamera 的机位方位角（拆分 LLM 给某场景写首镜机位时以场景库照片为
+    参照的假设不总成立，真机故事板15 首镜机位与照片视角相反 180° 教训，
+    故只作回退）。
     基准一经写入不再变动（变动会整体重排桶位，破坏既有桶图映射）。
     """
     try:
         location_row = LocationModel.get_by_id(int(location_id))
     except Exception:
         location_row = None
-    # 锚点权威（GLB 唯一权威 §30）：anchor_json 优先，迁移期回退世界码
-    # setAnchor（resolve_location_anchors 统一口径）。
+    # 锚点权威（GLB 唯一权威 §30）：anchor_json 优先；绑定 GLB 的场景不回退
+    # 旧体块世界码（resolve_location_anchors 统一口径）。
     default_anchor = resolve_location_anchors(location_row).get("default")
     if default_anchor:
         anchor_yaw = camera_yaw_deg(default_anchor["eye"], default_anchor["target"])
         if anchor_yaw is not None:
             return anchor_yaw
+    if env_glb_of(location_row):
+        return None
     for item in _storyboard_codes(storyboard_id):
         if item.get("location_id") != int(location_id):
             continue
@@ -133,33 +139,57 @@ def _init_reference_yaw(storyboard_id: int, location_id: int) -> Optional[float]
     return None
 
 
-def _photo_reference_yaw(location: Any, storyboard_id: int) -> Optional[float]:
-    """朝向基准以布景世界的 default 锚点为准。
+def sync_reference_yaw_to_default_anchor(location: Any) -> Optional[float]:
+    """库内 reference_yaw 对齐权威 default 锚点的罗盘方位角（朝向基准唯一写入规则）。
 
-    锚点是照片机位。重新拆分会换一份世界，旧的 reference_yaw 若留着，
-    新机位会被算成另一个桶，对面机位反而落进 0°。锚点存在且与库存差值
-    超过 1° 时改写库存。没有锚点时沿用已有值，再没有才按首镜机位初始化。
+    锚点权威（GLB 唯一权威 §30）：anchor_json 优先，绑定 GLB 的场景不回退旧
+    体块世界码（resolve_location_anchors 统一口径）。有 default 锚点时：库内
+    为空、或与锚点方位角相差超过 1° 即改写库内值并同步内存行，返回生效的
+    基准；没有 default 锚点（或锚点退化）返回 None、不动库。GLB 场景锚点生成
+    （glb_anchor_service）落库后调它同步基准，与对面图 ensure 共用这一条规则。
     """
-    # 锚点权威（GLB 唯一权威 §30）：anchor_json 优先，迁移期回退世界码
-    # setAnchor（resolve_location_anchors 统一口径）。
-    anchor_yaw = None
     default_anchor = resolve_location_anchors(location).get("default")
-    if default_anchor:
-        anchor_yaw = camera_yaw_deg(default_anchor["eye"], default_anchor["target"])
+    if not default_anchor:
+        return None
+    anchor_yaw = camera_yaw_deg(default_anchor["eye"], default_anchor["target"])
+    if anchor_yaw is None:
+        return None
     stored = getattr(location, "reference_yaw", None)
     try:
         stored_value = float(stored) if stored is not None else None
     except (TypeError, ValueError):
         stored_value = None
+    stale = (
+        stored_value is None
+        or abs(normalize180(stored_value - float(anchor_yaw))) > 1.0
+    )
+    if stale:
+        LocationModel.update(int(location.id), reference_yaw=float(anchor_yaw))
+        location.reference_yaw = float(anchor_yaw)
+    return float(anchor_yaw)
+
+
+def _photo_reference_yaw(location: Any, storyboard_id: int) -> Optional[float]:
+    """朝向基准以场景世界的 default 锚点为准（罗盘方位角口径）。
+
+    锚点是照片机位。重新拆分会换一份世界，旧的 reference_yaw 若留着，
+    新机位会被算成另一个桶，对面机位反而落进 0°。锚点存在且与库存差值
+    超过 1° 时改写库存（sync_reference_yaw_to_default_anchor）。
+    GLB 绑定场景（以世界元数据为准）没有 anchor_json 的 default 锚点即无
+    基准：库内 reference_yaw 多半是旧体块世界遗留，不作数（返回 None，
+    对面图机制对该场景不启用）。未绑定 GLB 的存量世界沿用已有值，再没有
+    才按首镜机位初始化。
+    """
+    anchor_yaw = sync_reference_yaw_to_default_anchor(location)
     if anchor_yaw is not None:
-        stale = (
-            stored_value is None
-            or abs(normalize180(stored_value - float(anchor_yaw))) > 1.0
-        )
-        if stale:
-            LocationModel.update(int(location.id), reference_yaw=float(anchor_yaw))
-            location.reference_yaw = float(anchor_yaw)
-        return float(anchor_yaw)
+        return anchor_yaw
+    if env_glb_of(location):
+        return None
+    stored = getattr(location, "reference_yaw", None)
+    try:
+        stored_value = float(stored) if stored is not None else None
+    except (TypeError, ValueError):
+        stored_value = None
     if stored_value is None:
         stored_value = _init_reference_yaw(storyboard_id, int(location.id))
         if stored_value is None:
@@ -316,8 +346,8 @@ def ensure_scene_plate_phase1(scene_id: int, ratio: str) -> Dict[str, Any]:
     # 不能用触发镜自己的机位：那一镜往往只剩道具增量，方位清单会变成
     # 「眼镜、领带、衬衫」，图像模型就照抄 0° 照片。没有锚点时回退触发镜。
     anchor_source = ""
-    # 锚点权威（GLB 唯一权威 §30）：anchor_json 优先，迁移期回退世界码
-    # setAnchor（resolve_location_anchors 统一口径）。
+    # 锚点权威（GLB 唯一权威 §30）：anchor_json 优先；绑定 GLB 的场景不回退
+    # 旧体块世界码（resolve_location_anchors 统一口径）。
     opposite = resolve_location_anchors(location).get("opposite")
     if opposite:
         camera = {
@@ -325,13 +355,17 @@ def ensure_scene_plate_phase1(scene_id: int, ratio: str) -> Dict[str, Any]:
             "target": opposite["target"],
             "fov": opposite.get("fov") or 45.0,
         }
-        # 方位清单重放世界码体块；纯 GLB 场景无世界码 → 空清单走
-        # not_needed（fail-open，GLB 场景的朝向图由前端鸟瞰通道承载）。
-        world_code = normalize_three_scene_code(getattr(location, "three_scene_code", None))
+        # 方位清单重放世界码体块；GLB 绑定场景按无世界处理（location_world_code
+        # 统一口径）→ 空清单走 not_needed（fail-open，GLB 场景的朝向图由前端
+        # 鸟瞰通道承载），不再重放旧体块世界。
+        world_code = location_world_code(location)
         codes = [world_code] if world_code else []
         anchor_source = "opposite_anchor"
+    # 以世界元数据为准：GLB 绑定场景的门位登记（旧体块世界提取）不作数
+    glb_bound = bool(env_glb_of(location))
     lines = build_orientation_lines(
-        codes, camera, stored_entrances=getattr(location, "entrances", None))
+        codes, camera,
+        stored_entrances=None if glb_bound else getattr(location, "entrances", None))
     if not lines:
         return {"status": "not_needed", "reason": "no_orientation", "delta": round(delta, 1)}
 

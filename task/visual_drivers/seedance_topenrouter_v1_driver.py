@@ -2,7 +2,7 @@
 """
 Seedance TopenRouter 供应商 v1 版本驱动实现
 异步 API - 创建任务后轮询状态
-支持 Seedance 2.0 Fast / 2.0 / 2.0 Mini / 2.5 / 2.5 Flash 五个模型
+支持 Seedance 2.0 Fast / 2.0 / 2.0 Mini / 2.5 / 2.5 Flash / 2.6 / 2.6 Flash 模型
 
 TopenRouter（topenrouter.chinadatapay.com）的视频接口与火山方舟协议同构：
 - 请求体一致（model + content[] 带 role + ratio/duration/resolution/seed/watermark）
@@ -22,6 +22,7 @@ from typing import Any, Dict
 from .base_video_driver import BaseVideoDriver
 from .seedance_volcengine_v1_driver import (
     Seedance25VolcengineV1Driver,
+    Seedance26VolcengineV1Driver,
     SeedanceVolcengineV1Driver,
 )
 from config.config_util import get_config, get_dynamic_config_value
@@ -214,4 +215,57 @@ class Seedance25FlashTopenrouterV1Driver(Seedance25TopenrouterV1Driver, Seedance
             driver_type=TaskTypeId.SEEDANCE_2_5_FLASH_IMAGE_TO_VIDEO,
             model_name="doubao-seedance-2-5-flash-261115",
             impl_name=DriverImplementation.SEEDANCE_2_5_FLASH_TOPENROUTER_V1,
+        )
+
+
+class Seedance26TopenrouterV1Driver(SeedanceTopenrouterV1Driver, Seedance26VolcengineV1Driver):
+    """
+    Seedance 2.6 全模态 TopenRouter 驱动（数据宝网关）
+
+    接口与火山 2.6 完全兼容，仅配置节（topenrouter）、任务路径与鉴权不同。
+    第二基座 Seedance26VolcengineV1Driver 仅用于复用 2.6 可选参数钩子
+    （output_format / web_search / omni_reference_task_type，且不下发 bitrate_mode），
+    其 __init__ 不会被调用（显式直调 SeedanceTopenrouterV1Driver.__init__），
+    不会加载火山国内版配置。
+
+    任务路径为火山方舟原生 /api/v3/contents/generations/tasks：数据宝《Seedance 2.6
+    与 2.6 Flash 接口文档》以该路径创建任务（返回 {id, task_id, upstream_id}），
+    与 2.5 Flash 同一写法；响应/状态协议一致，cancelled/expired 状态映射与素材库
+    逻辑继承不变（真人素材写死 asset_library，经平台素材 Action 接口上传加白后
+    以 asset:// 引用）。
+    """
+
+    # 数据宝文档以 ark 原生 v3 路径创建/查询任务（与 2.5 Flash 一致）
+    _create_task_path = "/api/v3/contents/generations/tasks"
+    _query_task_path = "/api/v3/contents/generations/tasks"
+
+    R2V_AUDIO_MAX_TOTAL_SECONDS = SEEDANCE_2_5_AUDIO_MAX_TOTAL_DURATION
+    R2V_AUDIO_MAX_COUNT = 10
+
+    def __init__(self):
+        SeedanceTopenrouterV1Driver.__init__(
+            self,
+            driver_type=TaskTypeId.SEEDANCE_2_6_IMAGE_TO_VIDEO,
+            model_name="doubao-seedance-2-6-261215",
+            impl_name=DriverImplementation.SEEDANCE_2_6_TOPENROUTER_V1,
+        )
+
+
+class Seedance26FlashTopenrouterV1Driver(Seedance26TopenrouterV1Driver):
+    """
+    Seedance 2.6 Flash 全模态 TopenRouter 驱动（数据宝网关）
+
+    与 2.6 TopenRouter 仅模型名与参考素材上限不同：参考音频/视频上限 5 个
+    （R2V_AUDIO_MAX_COUNT=5）。数据宝接口文档仅列 720p / 1080p，分辨率档位
+    在实现方配置中按文档收窄（不含 480P）。
+    """
+
+    R2V_AUDIO_MAX_COUNT = 5
+
+    def __init__(self):
+        SeedanceTopenrouterV1Driver.__init__(
+            self,
+            driver_type=TaskTypeId.SEEDANCE_2_6_FLASH_IMAGE_TO_VIDEO,
+            model_name="doubao-seedance-2-6-flash-261215",
+            impl_name=DriverImplementation.SEEDANCE_2_6_FLASH_TOPENROUTER_V1,
         )

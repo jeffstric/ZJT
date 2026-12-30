@@ -324,21 +324,21 @@
 
           // 验证输入
           if (!node.data.prompt || !node.data.prompt.trim()) {
-            showToast(_t('dh_no_prompt_error', '请输入提示词'), 'warning');
+            showToast(_t('dh_no_prompt_error', (typeof window !== 'undefined' && window.t ? window.t("legacy_673bfd286541") : "请输入提示词")), 'warning');
             return;
           }
           if (!node.data.imageFile && !node.data.imageUrl) {
-            showToast(_t('dh_no_image_error', '请上传角色图片或连接图片节点'), 'warning');
+            showToast(_t('dh_no_image_error', (typeof window !== 'undefined' && window.t ? window.t("legacy_299f4d25296d") : "请上传角色图片或连接图片节点")), 'warning');
             return;
           }
           if (!node.data.audioFile && !node.data.audioUrl) {
-            showToast(_t('dh_no_audio_error', '请上传说话音频或连接音频节点'), 'warning');
+            showToast(_t('dh_no_audio_error', (typeof window !== 'undefined' && window.t ? window.t("legacy_a3902666645a") : "请上传说话音频或连接音频节点")), 'warning');
             return;
           }
 
           var userId = getUserId();
           if (!userId) {
-            showToast(_t('dh_login_required', '请先登录后再使用数字人功能'), 'error');
+            showToast(_t('dh_login_required', (typeof window !== 'undefined' && window.t ? window.t("legacy_802c454f3245") : "请先登录后再使用数字人功能")), 'error');
             return;
           }
 
@@ -549,9 +549,9 @@
 
                 setBtnReady(generateBtn, _t('dh_generate_btn', '生成视频'));
                 if (hasVideo) {
-                  showToast(_t('dh_generate_success', '数字人视频生成成功'), 'success');
+                  showToast(_t('dh_generate_success', (typeof window !== 'undefined' && window.t ? window.t("legacy_ad4dd4d38a30") : "数字人视频生成成功")), 'success');
                 } else {
-                  showToast(_t('dh_generate_failed', '数字人视频生成失败'), 'error');
+                  showToast(_t('dh_generate_failed', (typeof window !== 'undefined' && window.t ? window.t("legacy_54c07e7116b0") : "数字人视频生成失败")), 'error');
                 }
                 // 刷新用户算力显示
                 if (typeof fetchComputingPower === 'function') {
@@ -609,7 +609,7 @@
             statusEl.style.color = '#dc2626';
             statusEl.textContent = _t('dh_generate_failed', '生成失败') + ': ' + (error.message || '未知错误');
             setBtnReady(generateBtn, _t('dh_generate_btn', '生成视频'));
-            showToast(_t('dh_generate_failed', '数字人视频生成失败'), 'error');
+            showToast(_t('dh_generate_failed', (typeof window !== 'undefined' && window.t ? window.t("legacy_54c07e7116b0") : "数字人视频生成失败")), 'error');
           }
         });
       }

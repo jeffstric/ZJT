@@ -48,11 +48,11 @@
   function deleteSelection(){
     if(state.selectedGroupId != null && typeof dissolveGroup === 'function'){
       dissolveGroup(state.selectedGroupId);
-      showToast('已解散分组（节点已保留）', 'info');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_74ea642fc4c8") : "已解散分组（节点已保留）"), 'info');
       return;
     }
     if(!state.selectedNodeIds.length) return;
-    if(window.confirm('确定要删除选中的 ' + state.selectedNodeIds.length + ' 个节点吗？')){
+    if(window.confirm((typeof window !== 'undefined' && window.t ? window.t("legacy_2c2f3eee57f4") : "确定要删除选中的 ") + state.selectedNodeIds.length + (typeof window !== 'undefined' && window.t ? window.t("legacy_f005609384d3") : " 个节点吗？"))){
       state.selectedNodeIds.slice().forEach(function(id){ removeNode(id); });
       if(typeof clearSelection === 'function') clearSelection();
     }

@@ -4,6 +4,7 @@ ComputingPowerLog Model - Database operations for computing_power_log table
 """
 from typing import Optional, Dict, Any, List
 from .database import execute_query, execute_insert
+from config.constant import GROUP_ADMIN_TRANSFER_TXN_LIKE_PATTERN
 import logging
 
 logger = logging.getLogger(__name__)
@@ -250,6 +251,8 @@ class ComputingPowerLogModel:
         """
         统计月活跃用户数（间隔超过3天且消耗算力的用户）
         活跃用户定义：在指定月份内有至少2条算力消耗记录，且最早和最晚记录间隔>=3天
+
+        分组管理员转移算力的流水不计入（自有算力的组内划转不是使用行为）。
         """
         # 计算月份范围
         if month == 12:
@@ -270,6 +273,7 @@ class ComputingPowerLogModel:
                 FROM computing_power_log
                 WHERE created_at >= %s
                   AND created_at < %s
+                  AND (transaction_id IS NULL OR transaction_id NOT LIKE %s)
                 GROUP BY user_id
                 HAVING COUNT(*) >= 2
             )
@@ -278,7 +282,11 @@ class ComputingPowerLogModel:
             WHERE active_days_span >= 3
         """
         try:
-            result = execute_query(sql, (start_date, end_date), fetch_one=True)
+            result = execute_query(
+                sql,
+                (start_date, end_date, GROUP_ADMIN_TRANSFER_TXN_LIKE_PATTERN),
+                fetch_one=True,
+            )
             return result['active_user_count'] if result else 0
         except Exception as e:
             logger.error(f"Failed to count monthly active users: {e}")
@@ -291,7 +299,9 @@ class ComputingPowerLogModel:
         end_date: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """
-        按日+用户聚合算力消耗（behavior='deduct'）统计
+        按日+用户聚合算力消耗（behavior='deduct'）统计。
+
+        分组管理员转移算力的转出流水虽为 deduct，但不属于消耗，按流水号前缀排除。
 
         Args:
             start_date: 开始日期（含），格式 YYYY-MM-DD；为空表示不限制
@@ -312,8 +322,9 @@ class ComputingPowerLogModel:
             FROM computing_power_log c
             LEFT JOIN users u ON u.id = c.user_id
             WHERE c.behavior = 'deduct'
+              AND (c.transaction_id IS NULL OR c.transaction_id NOT LIKE %s)
         """
-        params: List[Any] = []
+        params: List[Any] = [GROUP_ADMIN_TRANSFER_TXN_LIKE_PATTERN]
 
         if start_date:
             sql += " AND c.created_at >= %s"
@@ -345,6 +356,9 @@ class ComputingPowerLogModel:
         group_id=0 的"未分组"桶；历史消耗归属当月所在分组的现状快照，不回溯
         分组变动历史。
 
+        分组管理员转移算力的转出流水虽为 deduct，但不属于消耗，按流水号前缀排除
+        （否则分组管理员给成员分配算力会被算成本组/本人消耗）。
+
         Args:
             start_month: 起始月份（含），格式 YYYY-MM；为空表示不限制
             end_month: 结束月份（含），格式 YYYY-MM；为空表示不限制
@@ -365,8 +379,9 @@ class ComputingPowerLogModel:
             LEFT JOIN users u ON u.id = c.user_id
             LEFT JOIN user_group ug ON ug.id = u.group_id
             WHERE c.behavior = 'deduct'
+              AND (c.transaction_id IS NULL OR c.transaction_id NOT LIKE %s)
         """
-        params: List[Any] = []
+        params: List[Any] = [GROUP_ADMIN_TRANSFER_TXN_LIKE_PATTERN]
 
         if start_month:
             # 取起始月份 1 号零点（含）
@@ -396,7 +411,8 @@ class ComputingPowerLogModel:
         指定月份、指定分组内各用户的算力消耗（behavior='deduct'）明细
 
         组内零消耗用户也返回（total_power=0）；group_id 为 None 时统计
-        未分组用户（users.group_id IS NULL）。
+        未分组用户（users.group_id IS NULL）。分组管理员转移算力的流水不计入
+        （排除条件必须写在 ON 子句内，保证零消耗用户仍出现在结果里）。
 
         Args:
             month: 月份，格式 YYYY-MM
@@ -418,17 +434,17 @@ class ComputingPowerLogModel:
             LEFT JOIN computing_power_log c
                 ON c.user_id = u.id
                 AND c.behavior = 'deduct'
+                AND (c.transaction_id IS NULL OR c.transaction_id NOT LIKE %s)
                 AND c.created_at >= {month_start_sql}
                 AND c.created_at < DATE_ADD({month_start_sql}, INTERVAL 1 MONTH)
             WHERE {'u.group_id IS NULL' if group_id is None else 'u.group_id = %s'}
             GROUP BY u.id, u.nickname, u.remark
             ORDER BY total_power DESC, u.id ASC
         """
-        params: List[Any] = []
-        if group_id is None:
-            params = [month, month]
-        else:
-            params = [month, month, group_id]
+        # 占位符按 SQL 文本顺序绑定：排除模式 → 月份起止（各一个）→ 分组 id
+        params: List[Any] = [GROUP_ADMIN_TRANSFER_TXN_LIKE_PATTERN, month, month]
+        if group_id is not None:
+            params.append(group_id)
 
         try:
             results = execute_query(sql, tuple(params), fetch_all=True)

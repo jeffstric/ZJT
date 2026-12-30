@@ -1,13 +1,13 @@
 """
-Storyboard ↔ Video Workflow 互转 API - 故事板与工作流画布内容互转
+Storyboard ↔ Video Workflow 互转 API - 故事板与画布内容互转
 
 路由前缀: /api/storyboard（与 api/storyboard.py 同前缀的独立 router）
 
 转换语义（一次性）：只支持「对方不存在」时的转换。
-- POST /from-workflow                工作流画布 → 故事板：按 workflow_id 查找，
+- POST /from-workflow                画布 → 故事板：按 workflow_id 查找，
   已有关联故事板时直接返回该故事板（不做场景同步）；否则创建故事板并一次性迁移
   分镜帧的首帧图 / 尾帧图 / 视频节点产物。
-- POST /{storyboard_id}/to-workflow  故事板 → 工作流画布：已关联画布时直接返回
+- POST /{storyboard_id}/to-workflow  故事板 → 画布：已关联画布时直接返回
   该画布（不覆盖）；否则创建画布并一次性带入选中首帧/尾帧/视频资产。
 
 所有 DB 操作均为同步 pymysql，在异步路由中必须用 asyncio.to_thread() 包装。
@@ -97,7 +97,7 @@ class StoryboardConversionError(Exception):
 
 
 # ============================================================
-# 工作流画布 → 故事板
+# 画布 → 故事板
 # ============================================================
 
 def _extract_script_meta(nodes: List[Dict]) -> Dict:
@@ -414,7 +414,7 @@ def _build_parsed_data_from_frames(
             # 深拷贝，避免污染调用方数据
             shot = json.loads(json.dumps(raw_shot, ensure_ascii=False))
             scene_index += 1
-            # 台词缺 character_id（工作流 shotJson 常见只有 character_name）时按名回填
+            # 台词缺 character_id（画布 shotJson 常见只有 character_name）时按名回填
             for dialogue in shot.get('dialogue') or []:
                 if not isinstance(dialogue, dict) or dialogue.get('character_id') is not None:
                     continue
@@ -896,7 +896,7 @@ def _convert_workflow_to_storyboard(workflow, user_id: int) -> Dict:
             scenes=[],
             workflow_id=workflow.id,
             script_id=script_id,
-            title=f"{workflow.name or '工作流'}故事板",
+            title=f"{workflow.name or '画布'}故事板",
             style=workflow.style or defaults['style'],
             style_reference_image=workflow.style_reference_image or defaults['style_reference_image'],
             workflow_ratio=workflow_ratio,
@@ -912,7 +912,7 @@ async def storyboard_from_workflow(
     auth_token: Optional[str] = Header(None, alias="Authorization"),
     user_id: Optional[int] = Header(None, alias="X-User-Id"),
 ):
-    """工作流画布 → 故事板（首次一次性转换；已有关联故事板时增量同步资产，
+    """画布 → 故事板（首次一次性转换；已有关联故事板时增量同步资产，
     返回 synced_assets 计数，不重复创建场景/台词）。"""
     user_id, auth_error = _resolve_login_user_id(request, user_id)
     if auth_error is not None:
@@ -925,10 +925,10 @@ async def storyboard_from_workflow(
 
     workflow = await asyncio.to_thread(VideoWorkflowModel.get_by_id, workflow_id)
     if not workflow:
-        return JSONResponse(status_code=404, content={'error': '工作流不存在'})
+        return JSONResponse(status_code=404, content={'error': '画布不存在'})
     # 独立空间模式才检查属主，共享空间所有人可访问（与 GET /api/video-workflow/{id} 一致）
     if Edition.is_space_isolated() and getattr(workflow, 'user_id', None) != user_id:
-        return JSONResponse(status_code=403, content={'error': '无权限访问该工作流'})
+        return JSONResponse(status_code=403, content={'error': '无权限访问该画布'})
 
     try:
         result = await asyncio.to_thread(_convert_workflow_to_storyboard, workflow, user_id)
@@ -942,7 +942,7 @@ async def storyboard_from_workflow(
 
 
 # ============================================================
-# 故事板 → 工作流画布
+# 故事板 → 画布
 # ============================================================
 
 def _load_json_field(value) -> Dict:
@@ -962,7 +962,7 @@ def _scene_to_shot(
     world_code: str = '',
     env_glb: str = '',
 ) -> Tuple[Dict, List[Dict], List[Dict]]:
-    """故事板场景 → 工作流 shotJson。返回 (shot, script_props, db_character_info)。
+    """故事板场景 → 画布 shotJson。返回 (shot, script_props, db_character_info)。
 
     segment_start：本镜是否 location 段起点（_location_segment_start_ids，
     startScene 旧口径 ∪ location 变更新口径）——导演台前端按
@@ -1040,7 +1040,7 @@ def _scene_to_shot(
         str(scene.get('video_prompt') or '').strip(), mention_names,
     )
     shot = {
-        # 沿用场景原 source_shot_key（拆分/工作流来源）保证键稳定可追溯；
+        # 沿用场景原 source_shot_key（拆分/画布来源）保证键稳定可追溯；
         # 手工场景无 key 时用 sb_{scene_id}（sb_ 前缀避免与拆分 shot_id 冲突）
         'shot_id': str(scene.get('source_shot_key') or f"sb_{scene['id']}"),
         'shot_number': shot_number,
@@ -1077,7 +1077,7 @@ def _scene_to_shot(
         'sb_scene_id': scene.get('id'),
         'sb_act_name': str(scene.get('act_name') or '').strip(),
     }
-    # 3D 空间透传：效果模式分镜的 three.js 场景代码随 shotJson 进入工作流
+    # 3D 空间透传：效果模式分镜的 three.js 场景代码随 shotJson 进入画布
     # 分镜帧，供「打开导演台」按增量链重放还原该镜空间（体块/站位/机位）。
     # 序列首镜标记：旧数据 = 代码带 startScene；新拆分产物（startScene 已
     # 剥离）= location 变更段起点（segment_start 参数，见
@@ -1160,7 +1160,7 @@ def _repair_scene_three_framing(scenes: List[Dict], ratio: Any) -> int:
     社区部署上一键转画布曾直接 500）。
     """
     if not is_spatial_available():
-        logger.info("故事板→工作流转换：3D 商业能力不可用，跳过景别取景守卫")
+        logger.info("故事板→画布转换：3D 商业能力不可用，跳过景别取景守卫")
         return 0
     segment_ids = _location_segment_start_ids(scenes)
     # 按段分组收集（保持分镜顺序），composed 段记录 world
@@ -1203,7 +1203,7 @@ def _repair_scene_three_framing(scenes: List[Dict], ratio: Any) -> int:
             prompt_json['three_scene_code'] = result['code']
             repaired += 1
     if repaired:
-        logger.info("故事板→工作流转换：景别取景守卫修复 %d 镜机位", repaired)
+        logger.info("故事板→画布转换：景别取景守卫修复 %d 镜机位", repaired)
     return repaired
 
 
@@ -1775,7 +1775,7 @@ async def storyboard_to_workflow(
     auth_token: Optional[str] = Header(None, alias="Authorization"),
     user_id: Optional[int] = Header(None, alias="X-User-Id"),
 ):
-    """故事板 → 工作流画布（一次性：已关联画布时直接返回，不覆盖画布内容）。"""
+    """故事板 → 画布（一次性：已关联画布时直接返回，不覆盖画布内容）。"""
     user_id, auth_error = _resolve_login_user_id(request, user_id)
     if auth_error is not None:
         return auth_error

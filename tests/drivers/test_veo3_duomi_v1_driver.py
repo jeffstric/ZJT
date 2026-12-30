@@ -13,6 +13,8 @@ import sys
 import unittest
 from unittest.mock import patch, MagicMock
 
+from tests.base.submit_delivery_helpers import SubmitNotDeliveredTests
+
 # Mock 外部依赖（必须在 import driver 之前）
 sys.modules['utils.sentry_util'] = MagicMock()
 sys.modules['utils.image_upload_utils'] = MagicMock()
@@ -524,6 +526,18 @@ class TestVeo3CheckStatus(unittest.TestCase):
         result = self.driver.check_status('task_123')
 
         self.assertEqual(result['status'], 'FAILED')
+
+
+class TestVeo3SubmitNotDelivered(SubmitNotDeliveredTests, unittest.TestCase):
+    """提交阶段「请求未送达」的声明：调度器据此快速判失败并允许切换实现方"""
+
+    def setUp(self):
+        self.driver = _create_veo3_driver()
+        self.ai_tool = _make_ai_tool()
+        # _request 会被替换成直接抛异常，请求参数不影响判定，这里不走真实的请求构建
+        self.driver.build_create_request = lambda ai_tool: {
+            'url': 'https://duomiapi.com/v1/videos', 'method': 'POST',
+        }
 
 
 if __name__ == '__main__':

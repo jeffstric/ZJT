@@ -108,7 +108,7 @@
         };
 
         // 登录后带回当前页（含 user_id/world_id/workflow_id 参数），
-        // 不再硬编码 video-workflow-list——那会把用户带去视频工作流列表而非原目标
+        // 不再硬编码 video-workflow-list——那会把用户带去视频画布列表而非原目标
         const LOGIN_URL = window.location.origin + '/?login=1&redirect_url='
             + encodeURIComponent(window.location.pathname + window.location.search);
 
@@ -217,7 +217,7 @@
                 return;
             }
             userMismatchHandled = true;
-            alert('⚠️ ' + (window.t ? window.t('alert_user_mismatch') : '当前页面所属账号与登录账号不一致\n\n请从首页重新进入。'));
+            alert('⚠️ ' + (typeof window !== 'undefined' && window.t ? window.t('alert_user_mismatch') : (typeof window !== 'undefined' && window.t ? window.t("legacy_cf0feee02b06") : "当前页面所属账号与登录账号不一致\n\n请从首页重新进入。")));
             window.location.href = window.location.origin + '/';
         }
 
@@ -251,7 +251,7 @@
                 // 探测失败（网络异常等）：按登录已过期正常引导重新登录
             }
             localStorage.removeItem('logged_in');
-            alert('⚠️ ' + (window.t ? window.t('alert_login_expired') : '登录已过期\n\n您的登录信息已过期，请重新登录。'));
+            alert('⚠️ ' + (typeof window !== 'undefined' && window.t ? window.t('alert_login_expired') : (typeof window !== 'undefined' && window.t ? window.t("legacy_fd3f0e9b8d94") : "登录已过期\n\n您的登录信息已过期，请重新登录。")));
             window.location.href = LOGIN_URL;
         }
 
@@ -398,7 +398,8 @@
 
         // 在 DOM 加载前恢复语言设置（避免中文闪现）
         const savedLocale = localStorage.getItem('zjt_locale') || 'zh-CN';
-        document.documentElement.lang = savedLocale === 'en' ? 'en' : 'zh-CN';
+        document.documentElement.lang = savedLocale;
+        document.documentElement.dir = savedLocale === 'ar' ? 'rtl' : 'ltr';
 
         function isBlankUserId(value) {
             const text = String(value == null ? '' : value).trim();
@@ -493,7 +494,7 @@
                     window.ZJTi18nDOM.scanDOM(document);
                 }
                 // 初始化语言切换器
-                initLanguageSwitcher();
+                await initLanguageSwitcher();
                 if (window.ScriptWriterVideo) {
                     window.ScriptWriterVideo.refreshTranslations();
                 }
@@ -506,7 +507,7 @@
 
             // 检查是否缺少 user_id 参数
             if (!USER_ID || USER_ID === 'null' || USER_ID === '') {
-                alert('⚠️ ' + (window.t ? window.t('alert_missing_params') : '缺少关键参数\n\n请回到工作流列表后，再进入。'));
+                alert('⚠️ ' + (typeof window !== 'undefined' && window.t ? window.t('alert_missing_params') : (typeof window !== 'undefined' && window.t ? window.t("legacy_e064ea5a7ef4") : "缺少关键参数\n\n请回到画布列表后，再进入。")));
                 const baseUrl = window.location.origin;
                 const redirectUrl = baseUrl + '/video-workflow-list';
                 window.location.href = redirectUrl;
@@ -836,7 +837,7 @@
                             }
 
                             let vHtml = `<div class="verification-question history-mode${expired ? ' is-expired' : ''}${answered ? ' is-answered' : ''}"${vIdAttr}>`;
-                            vHtml += `<strong class="verification-title">${escapeHtml(vContent.title || (window.t ? window.t('ai_question') : 'AI 提问'))}</strong>`;
+                            vHtml += `<strong class="verification-title">${escapeHtml(vContent.title || (typeof window !== 'undefined' && window.t ? window.t('ai_question') : 'AI 提问'))}</strong>`;
                             vHtml += `<p class="verification-description">${escapeHtml(desc)}</p>`;
                             if (options.length > 0) {
                                 vHtml += `<div class="verification-options">`;
@@ -849,7 +850,7 @@
                                 vHtml += `</div>`;
                             }
                             if (expired) {
-                                vHtml += `<p class="verification-expired-badge">${escapeHtml(window.t ? window.t('verification_expired_hint') : '提问已超时，选项已失效')}</p>`;
+                                vHtml += `<p class="verification-expired-badge">${escapeHtml(typeof window !== 'undefined' && window.t ? window.t('verification_expired_hint') : '提问已超时，选项已失效')}</p>`;
                             }
                             vHtml += `</div>`;
                             addMessage('assistant', vHtml);
@@ -894,7 +895,7 @@
                     });
                     
                     if (!pendingVerificationId) {
-                        updateStatus(window.t ? window.t('status_loaded_history', {count: history.length}) : `已加载 ${history.length} 条历史消息`);
+                        updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_loaded_history', {count: history.length}) : `已加载 ${history.length} 条历史消息`);
                     }
                 } else {
                     console.log('没有历史消息');
@@ -980,7 +981,7 @@
                     }
                     
                     console.log(`复用已有会话: ${sessionId}`);
-                    updateStatus(window.t ? window.t('status_orchestrator_ready_reuse') : '剧本编排系统已就绪（复用已有会话）');
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_orchestrator_ready_reuse') : '剧本编排系统已就绪（复用已有会话）');
                     
                     // 加载并显示历史消息
                     await loadAndDisplayHistory(sessionId);
@@ -1064,17 +1065,17 @@
                         warningMsg += window.t ? window.t('alert_file_diff_hint') : '💡 提示：这些文件的本地内容已保留，不会被数据库覆盖。如需同步，请使用"提交"按钮。';
 
                         alert(warningMsg);
-                        updateStatus(window.t ? window.t('status_orchestrator_ready_local') : '剧本编排系统已就绪（检测到未提交的本地修改）');
+                        updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_orchestrator_ready_local') : '剧本编排系统已就绪（检测到未提交的本地修改）');
                     } else {
-                        updateStatus(window.t ? window.t('status_orchestrator_ready') : '剧本编排系统已就绪');
+                        updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_orchestrator_ready') : '剧本编排系统已就绪');
                     }
                     // 会话创建成功后，自动设置生图模型到后端
                     await autoSetTextToImageModel();
                 } else {
-                    showError((window.t ? window.t('error_create_session_failed', {error: data.error}) : '创建会话失败: ' + data.error));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_create_session_failed', {error: data.error}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_881e6876489f") : "创建会话失败: ") + data.error));
                 }
             } catch (error) {
-                showError((window.t ? window.t('error_create_session_failed', {error: error.message}) : '创建会话失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_create_session_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_881e6876489f") : "创建会话失败: ") + error.message));
             }
         }
 
@@ -1084,7 +1085,7 @@
         async function recoverBrokenSession(message, isSystemMessage) {
             hideTypingIndicator();
             hideToolCalls();
-            updateStatus(window.t ? window.t('status_session_recreating') : '会话不可用，正在新建会话...');
+            updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_session_recreating') : '会话不可用，正在新建会话...');
             console.warn('[会话自愈] 创建任务返回 404，丢弃不可用会话并重建:', sessionId);
             sessionId = null;
             try {
@@ -1107,7 +1108,7 @@
                         syncSendBtnLayout();
                     }
                 }
-                showError(window.t ? window.t('error_session_recreate_failed') : '会话重建失败，消息已放回输入框，请稍后重试');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_session_recreate_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_1e7a1af32bd2") : "会话重建失败，消息已放回输入框，请稍后重试"));
                 return;
             }
             // 移除刚才失败尝试的用户气泡，重发时重新入列，避免气泡重复
@@ -1129,7 +1130,7 @@
             
             if (confirm(confirmMessage)) {
                 try {
-                    updateStatus(window.t ? window.t('status_syncing_from_db') : '正在从数据库同步文件...');
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_syncing_from_db') : '正在从数据库同步文件...');
                     const response = await fetch('/api/sync-files', {
                         method: 'POST',
                         headers: {
@@ -1141,8 +1142,8 @@
                     
                     const data = await response.json();
                     if (!data.success) {
-                        showError((window.t ? window.t('error_sync_failed', {error: data.error || (window.t ? window.t('error_unknown') : '未知错误')}) : '同步失败: ' + (data.error || '未知错误')));
-                        updateStatus(window.t ? window.t('status_ready') : '就绪');
+                        showError((typeof window !== 'undefined' && window.t ? window.t('error_sync_failed', {error: data.error || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_7cbe91e0b7f7") : "同步失败: ") + (data.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))));
+                        updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_ready') : '就绪');
                         return;
                     }
                     
@@ -1171,30 +1172,30 @@
                     await createSession();
                     initCarousel();
                     await loadFiles(currentFileType);
-                    updateStatus((window.t ? window.t('status_synced_reset') : '已从数据库同步文件，会话已重置'));
+                    updateStatus((typeof window !== 'undefined' && window.t ? window.t('status_synced_reset') : '已从数据库同步文件，会话已重置'));
                 } catch (error) {
-                    showError((window.t ? window.t('error_operation_failed', {error: error.message}) : '操作失败: ' + error.message));
-                    updateStatus(window.t ? window.t('status_ready') : '就绪');
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_operation_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_7faecbc6743e") : "操作失败: ") + error.message));
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_ready') : '就绪');
                 }
             }
         }
 
         async function refreshFiles() {
             try {
-                updateStatus(window.t ? window.t('status_refreshing') : '正在刷新文件...');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_refreshing') : '正在刷新文件...');
                 await loadFiles(currentFileType);
-                updateStatus(window.t ? window.t('status_files_refreshed') : '文件已刷新');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_files_refreshed') : '文件已刷新');
             } catch (error) {
-                showError((window.t ? window.t('error_refresh_files_failed', {error: error.message}) : '刷新文件失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_refresh_files_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_5e69900fd6c6") : "刷新文件失败: ") + error.message));
             }
         }
 
         async function refreshPage() {
-            if (confirm(window.t ? window.t('confirm_new_session') : '⚠️ 确定要新建会话吗？\n\n这将会刷新页面并清空当前对话历史。\n\n本地文件不会被删除，但对话上下文会丢失。\n\n是否继续？')) {
+            if (confirm(typeof window !== 'undefined' && window.t ? window.t('confirm_new_session') : (typeof window !== 'undefined' && window.t ? window.t("legacy_73f7539355fb") : "⚠️ 确定要新建会话吗？\n\n这将会刷新页面并清空当前对话历史。\n\n本地文件不会被删除，但对话上下文会丢失。\n\n是否继续？"))) {
                 try {
                     // 如果有当前会话，先清空会话历史
                     if (sessionId) {
-                        updateStatus(window.t ? window.t('status_clearing_history') : '正在清空对话历史...');
+                        updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_clearing_history') : '正在清空对话历史...');
                         const response = await fetch(`/api/session/${sessionId}/clear`, {
                             method: 'POST',
                             headers: {
@@ -1220,16 +1221,16 @@
 
         async function compressHistory() {
             if (!sessionId) {
-                showError(window.t ? window.t('error_no_active_session') : '没有活跃的会话，无法压缩历史');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_no_active_session') : (typeof window !== 'undefined' && window.t ? window.t("legacy_1c5d60d0f492") : "没有活跃的会话，无法压缩历史"));
                 return;
             }
 
-            if (!confirm(window.t ? window.t('confirm_compress_history') : '🗜️ 确定要压缩对话历史吗？\n\n这将会：\n• 保留关键决策和重要信息\n• 删除冗余对话内容\n• 减少上下文长度以节省 token\n\n压缩后无法恢复原始历史，是否继续？')) {
+            if (!confirm(typeof window !== 'undefined' && window.t ? window.t('confirm_compress_history') : (typeof window !== 'undefined' && window.t ? window.t("legacy_bd8536d4c992") : "🗜️ 确定要压缩对话历史吗？\n\n这将会：\n• 保留关键决策和重要信息\n• 删除冗余对话内容\n• 减少上下文长度以节省 token\n\n压缩后无法恢复原始历史，是否继续？"))) {
                 return;
             }
 
             try {
-                updateStatus(window.t ? window.t('status_compressing_history') : '正在压缩对话历史...');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_compressing_history') : '正在压缩对话历史...');
                 const response = await fetch(`/api/session/${sessionId}/compress`, {
                     method: 'POST',
                     headers: {
@@ -1239,8 +1240,8 @@
 
                 const data = await response.json();
                 if (data.success) {
-                    showSuccess(window.t ? window.t('success_history_compressed_detail', {before: data.before_count, after: data.after_count}) : `✓ 对话历史已压缩：${data.before_count} → ${data.after_count} 条消息`);
-                    updateStatus(window.t ? window.t('status_history_compressed', {count: data.reduced}) : `对话历史已压缩，减少 ${data.reduced} 条消息`);
+                    showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_history_compressed_detail', {before: data.before_count, after: data.after_count}) : `✓ 对话历史已压缩：${data.before_count} → ${data.after_count} 条消息`);
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_history_compressed', {count: data.reduced}) : `对话历史已压缩，减少 ${data.reduced} 条消息`);
 
                     // 添加系统消息到聊天窗口显示压缩结果
                     addSystemMessage(`对话历史已压缩`,
@@ -1250,13 +1251,13 @@
                         'info'
                     );
                 } else {
-                    showError((window.t ? window.t('error_compress_failed', {error: data.error || (window.t ? window.t('error_unknown') : '未知错误')}) : '压缩失败: ' + (data.error || '未知错误')));
-                    updateStatus(window.t ? window.t('status_compress_failed') : '压缩失败');
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_compress_failed', {error: data.error || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_27836208d7d7") : "压缩失败: ") + (data.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))));
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_compress_failed') : '压缩失败');
                 }
             } catch (error) {
                 console.error('压缩对话历史失败:', error);
-                showError((window.t ? window.t('error_compress_failed', {error: error.message}) : '压缩失败: ' + error.message));
-                updateStatus(window.t ? window.t('status_compress_failed') : '压缩失败');
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_compress_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_27836208d7d7") : "压缩失败: ") + error.message));
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_compress_failed') : '压缩失败');
             }
         }
 
@@ -1339,7 +1340,7 @@
 
             // 检查是否选择了世界
             if (!WORLD_ID) {
-                showError(window.t ? window.t('error_select_world_first') : '请先选择世界');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_select_world_first') : (typeof window !== 'undefined' && window.t ? window.t("legacy_ce2ee7f3c3a3") : "请先选择世界"));
                 return;
             }
 
@@ -1349,7 +1350,7 @@
             let submitOk = false;
 
             try {
-                updateStatus(window.t ? window.t('status_submitting_data') : '正在提交数据...');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_submitting_data') : '正在提交数据...');
                 const response = await fetch('/api/submit-to-database', {
                     method: 'POST',
                     headers: {
@@ -1362,15 +1363,15 @@
                 const data = await response.json();
                 if (data.success) {
                     submitOk = true;
-                    showSuccess(window.t ? window.t('success_submit_detail', {total: data.total}) : `✓ 提交成功！共保存 ${data.total} 个文件到数据库`);
-                    updateStatus(window.t ? window.t('status_data_submitted') : '数据已提交到数据库');
+                    showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_submit_detail', {total: data.total}) : `✓ 提交成功！共保存 ${data.total} 个文件到数据库`);
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_data_submitted') : '数据已提交到数据库');
                 } else {
-                    showError((window.t ? window.t('error_submit_failed', {error: data.error || (window.t ? window.t('error_unknown') : '未知错误')}) : '提交失败: ' + (data.error || '未知错误')));
-                    updateStatus(window.t ? window.t('status_submit_failed') : '提交失败');
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_submit_failed', {error: data.error || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_1aa29a088da7") : "提交失败: ") + (data.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))));
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_submit_failed') : '提交失败');
                 }
             } catch (error) {
-                showError((window.t ? window.t('error_submit_failed', {error: error.message}) : '提交失败: ' + error.message));
-                updateStatus(window.t ? window.t('status_submit_failed') : '提交失败');
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_submit_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_1aa29a088da7") : "提交失败: ") + error.message));
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_submit_failed') : '提交失败');
             } finally {
                 // 仅在整次提交结束后关闭 loading；成功时附加短暂成功反馈
                 isSubmitting = false;
@@ -1743,7 +1744,7 @@
             let videoUrlForDisplay = '';
             let extractedScriptForTask = '';
             if (hasVideoDraft && !hasVideoAttachment) {
-                showError(window.t ? window.t('script_video_not_ready') : '视频尚未上传完成，请等待成功或移除后重试');
+                showError(typeof window !== 'undefined' && window.t ? window.t('script_video_not_ready') : (typeof window !== 'undefined' && window.t ? window.t("legacy_d4cf1733ddaa") : "视频尚未上传完成，请等待成功或移除后重试"));
                 isProcessing = false;
                 sendBtn.disabled = false;
                 sendBtn.classList.remove('sending');
@@ -1786,7 +1787,7 @@
             }
 
             showTypingIndicator();
-            updateStatus(window.t ? window.t('status_ai_thinking') : 'AI 思考中...');
+            updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_ai_thinking') : 'AI 思考中...');
 
             let timeoutId;
             let hasStartedReceiving = false;
@@ -1803,7 +1804,7 @@
 
                 if (!modelId) {
                     hideTypingIndicator();
-                    showError(window.t ? window.t('error_model_unavailable') : '当前模型不可用，请重新加载模型列表');
+                    showError(typeof window !== 'undefined' && window.t ? window.t('error_model_unavailable') : (typeof window !== 'undefined' && window.t ? window.t("legacy_4b43003ad693") : "当前模型不可用，请重新加载模型列表"));
                     isProcessing = false;
                     const sendBtn = document.getElementById('send-btn');
                     sendBtn.disabled = false;
@@ -1828,7 +1829,7 @@
                 }
 
                 if (hasVideoAttachment) {
-                    updateStatus(window.t ? window.t('script_video_preparing') : '正在理解视频并准备改写素材...');
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('script_video_preparing') : '正在理解视频并准备改写素材...');
                     message = await window.ScriptWriterVideo.prepareMessage(message, videoUrlForTask, extractedScriptForTask);
                 }
 
@@ -1840,7 +1841,7 @@
                     if (!hasStartedReceiving) {
                         controller.abort();
                         hideTypingIndicator();
-                        showError(window.t ? window.t('error_timeout_retry') : '请求超时，请稍后重试。');
+                        showError(typeof window !== 'undefined' && window.t ? window.t('error_timeout_retry') : (typeof window !== 'undefined' && window.t ? window.t("legacy_acd97886e8c4") : "请求超时，请稍后重试。"));
                     }
                 }, 300000);
 
@@ -1881,7 +1882,7 @@
                     }
                     // 检查是否是算力不足错误
                     if (taskData.error === '算力不足' || taskData.message?.includes('算力不足')) {
-                        alert('⚠️ ' + (window.t ? window.t('alert_insufficient_power') : '算力不足\n\n您的算力不足，请充值后继续使用。'));
+                        alert('⚠️ ' + (typeof window !== 'undefined' && window.t ? window.t('alert_insufficient_power') : (typeof window !== 'undefined' && window.t ? window.t("legacy_60ffbe5e70cb") : "算力不足\n\n您的算力不足，请充值后继续使用。")));
                         hideTypingIndicator();
                         isProcessing = false;
                         const sendBtn = document.getElementById('send-btn');
@@ -1917,7 +1918,7 @@
                             hasStartedReceiving = true;
                             hideTypingIndicator(); // 收到第一个消息时才移除打字指示器
                             const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-                            updateStatus(window.t ? window.t('status_ai_replying', {elapsed: elapsed}) : `AI 正在回复... (等待了 ${elapsed}s)`);
+                            updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_ai_replying', {elapsed: elapsed}) : `AI 正在回复... (等待了 ${elapsed}s)`);
                             clearTimeout(timeoutId);
                         }
                         
@@ -1937,7 +1938,7 @@
                                 scrollToBottom({ shouldStick });
                             }
                         } else if (data.type === 'progress') {
-                            updateStatus(window.t ? window.t('status_executing', {step: data.step || ''}) : `执行中: ${data.step || ''}`);
+                            updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_executing', {step: data.step || ''}) : `执行中: ${data.step || ''}`);
                         } else if (data.type === 'tool_call') {
                             // 实时显示工具调用
                             if (data.tool_names && data.tool_names.length > 0) {
@@ -1945,13 +1946,13 @@
                                 markGeneratingOnImageTools(data.tool_names);
                             }
                         } else if (data.type === 'context_compression') {
-                            updateStatus(window.t ? window.t('status_context_compressed') : '上下文已自动压缩，继续回复中...');
+                            updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_context_compressed') : '上下文已自动压缩，继续回复中...');
                             console.log('[SSE] 上下文压缩事件:', data.reason);
                         } else if (data.type === 'done') {
                             eventSource.close();
                             hideTypingIndicator(); // 确保移除打字指示器
                             hideToolCalls(); // 确保移除工具调用指示器
-                            updateStatus(window.t ? window.t('status_done') : '完成');
+                            updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_done') : '完成');
                             isProcessing = false;
                             pendingVerificationId = null;
                             pendingVerificationData = null;
@@ -1975,7 +1976,7 @@
                         } else if (data.type === 'error') {
                             eventSource.close();
                             hideToolCalls(); // 确保移除工具调用指示器
-                            showError((window.t ? window.t('error_task_execution', {error: data.error}) : '任务执行错误: ' + data.error));
+                            showError((typeof window !== 'undefined' && window.t ? window.t('error_task_execution', {error: data.error}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_b57d1c91b12b") : "任务执行错误: ") + data.error));
                             isProcessing = false;
                             pendingVerificationId = null;
                             pendingVerificationData = null;
@@ -2006,11 +2007,11 @@
                             // 任务已结束，安全重置状态
                             resetProcessingState();
                             if (!hasStartedReceiving) {
-                                showError(window.t ? window.t('error_connection_failed') : '连接失败，请重试');
+                                showError(typeof window !== 'undefined' && window.t ? window.t('error_connection_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_cad261b3ba9e") : "连接失败，请重试"));
                             }
                         } else {
                             // 任务仍在运行，保持旋转状态并尝试重连
-                            updateStatus(window.t ? window.t('status_reconnecting') : '连接中断，正在重连...');
+                            updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_reconnecting') : '连接中断，正在重连...');
                             setTimeout(() => {
                                 reconnectSSE(taskId, messageDiv, contentDiv, startTime, 0, eventSource.getLastEventId());
                             }, 2000);
@@ -2021,13 +2022,13 @@
                         hideTypingIndicator();
                         hideToolCalls();
                         resetProcessingState();
-                        updateStatus(window.t ? window.t('status_connection_lost') : '连接中断，请刷新页面后重试');
-                        showError(window.t ? window.t('error_connection_lost') : '连接中断，无法确认任务状态，请刷新页面后重试');
+                        updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_connection_lost') : '连接中断，请刷新页面后重试');
+                        showError(typeof window !== 'undefined' && window.t ? window.t('error_connection_lost') : (typeof window !== 'undefined' && window.t ? window.t("legacy_9bf4351c5d51") : "连接中断，无法确认任务状态，请刷新页面后重试"));
                     });
                     }
                 });
 
-                updateStatus(window.t ? window.t('status_ready') : '就绪');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_ready') : '就绪');
             } catch (error) {
                 hideTypingIndicator();
                 clearTimeout(timeoutId);
@@ -2043,9 +2044,9 @@
                 // 用户在视频提取等待中移除了附件（error.cancelled）：按「未发送」收尾，不弹错误
                 if (!(error && error.cancelled)) {
                     if (error.name === 'AbortError') {
-                        showError(tOr('error_orchestrator_timeout', '请求超时。剧本编排系统需要较长时间处理，请稍后重试。'));
+                        showError(tOr('error_orchestrator_timeout', (typeof window !== 'undefined' && window.t ? window.t("legacy_93a4a142e79d") : "请求超时。剧本编排系统需要较长时间处理，请稍后重试。")));
                     } else {
-                        showError(tOr('error_send_message_failed', '发送消息失败: {error}', { error: error.message }));
+                        showError(tOr('error_send_message_failed', (typeof window !== 'undefined' && window.t ? window.t("legacy_20058901602b") : "发送消息失败: {error}"), { error: error.message }));
                     }
                 }
                 if (hasVideoAttachment && !taskCreated) {
@@ -2110,7 +2111,7 @@
             pendingVerificationId = null;
             pendingVerificationData = null;
             restoreSendButtonIdle();
-            updateStatus(window.t ? window.t('status_ready') : '就绪');
+            updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_ready') : '就绪');
             // 终态兜底：清除图片生成中标识 + 尝试排空排队消息（幂等）
             clearAllImageGenerating();
             schedulePendingDrain();
@@ -2122,9 +2123,9 @@
             let hasStartedReceiving = false;
 
             if (retryCount >= MAX_RETRIES) {
-                updateStatus(window.t ? window.t('status_reconnect_failed') : '重连失败，请刷新页面重试');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_reconnect_failed') : '重连失败，请刷新页面重试');
                 resetProcessingState();
-                showError(window.t ? window.t('error_connection_lost') : '连接中断，已尝试重连5次失败，请刷新页面');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_connection_lost') : (typeof window !== 'undefined' && window.t ? window.t("legacy_fcdb336ac8d8") : "连接中断，已尝试重连5次失败，请刷新页面"));
                 return null;
             }
 
@@ -2134,7 +2135,7 @@
                         hasStartedReceiving = true;
                         hideTypingIndicator();
                         const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-                        updateStatus(window.t ? window.t('status_ai_replying', {elapsed: elapsed}) : `AI 正在回复... (等待了 ${elapsed}s)`);
+                        updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_ai_replying', {elapsed: elapsed}) : `AI 正在回复... (等待了 ${elapsed}s)`);
                     }
 
                     if (data.type === 'message') {
@@ -2153,18 +2154,18 @@
                             scrollToBottom({ shouldStick });
                         }
                     } else if (data.type === 'progress') {
-                        updateStatus(window.t ? window.t('status_executing', {step: data.step || ''}) : `执行中: ${data.step || ''}`);
+                        updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_executing', {step: data.step || ''}) : `执行中: ${data.step || ''}`);
                     } else if (data.type === 'tool_call') {
                         if (data.tool_names && data.tool_names.length > 0) {
                             showToolCalls(data.tool_names);
                             markGeneratingOnImageTools(data.tool_names);
                         }
                     } else if (data.type === 'context_compression') {
-                        updateStatus(window.t ? window.t('status_context_compressed') : '上下文已自动压缩，继续回复中...');
+                        updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_context_compressed') : '上下文已自动压缩，继续回复中...');
                     } else if (data.type === 'done') {
                         newEventSource.close();
                         hideToolCalls();
-                        updateStatus(window.t ? window.t('status_done') : '完成');
+                        updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_done') : '完成');
                         resetProcessingState();
                         loadComputingPower();
                         try {
@@ -2175,7 +2176,7 @@
                     } else if (data.type === 'error') {
                         newEventSource.close();
                         hideToolCalls();
-                        showError((window.t ? window.t('error_task_execution', {error: data.error}) : '任务执行错误: ' + data.error));
+                        showError((typeof window !== 'undefined' && window.t ? window.t('error_task_execution', {error: data.error}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_b57d1c91b12b") : "任务执行错误: ") + data.error));
                         resetProcessingState();
                     } else if (data.type === 'human_verification_required') {
                         hideToolCalls();
@@ -2193,7 +2194,7 @@
                     if (taskStatus === 'completed' || taskStatus === 'failed' || taskStatus === 'cancelled') {
                         resetProcessingState();
                     } else {
-                        updateStatus(window.t ? window.t('status_reconnect_retry', {count: retryCount + 1, max: MAX_RETRIES}) : `重连失败，2秒后再次尝试 (${retryCount + 1}/${MAX_RETRIES})...`);
+                        updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_reconnect_retry', {count: retryCount + 1, max: MAX_RETRIES}) : `重连失败，2秒后再次尝试 (${retryCount + 1}/${MAX_RETRIES})...`);
                         setTimeout(() => {
                             reconnectSSE(taskId, messageDiv, contentDiv, startTime, retryCount + 1, newEventSource.getLastEventId());
                         }, 2000);
@@ -2202,8 +2203,8 @@
                     hideTypingIndicator();
                     hideToolCalls();
                     resetProcessingState();
-                    updateStatus(window.t ? window.t('status_reconnect_final') : '重连失败，请刷新页面');
-                    showError(window.t ? window.t('error_connection_lost') : '重连失败，无法确认任务状态，请刷新页面后重试');
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_reconnect_final') : '重连失败，请刷新页面');
+                    showError(typeof window !== 'undefined' && window.t ? window.t('error_connection_lost') : (typeof window !== 'undefined' && window.t ? window.t("legacy_674e0553be6b") : "重连失败，无法确认任务状态，请刷新页面后重试"));
                 });
                 }
             }, { lastId: lastEventId });
@@ -2478,9 +2479,9 @@
                 restoreSendButtonIdle();
                 clearAllImageGenerating();
                 schedulePendingDrain();
-                updateStatus(window.t ? window.t('status_ready') : '就绪');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_ready') : '就绪');
             }
-            showError(window.t ? window.t('error_verification_timeout') : '验证已超时，请重新发送消息');
+            showError(typeof window !== 'undefined' && window.t ? window.t('error_verification_timeout') : (typeof window !== 'undefined' && window.t ? window.t("legacy_19389e4e3242") : "验证已超时，请重新发送消息"));
         }
 
         function isVerificationCardActive(card, verificationId) {
@@ -2515,7 +2516,7 @@
 
             // 如果有选项，显示选择按钮
             if (verification.options && verification.options.length > 0) {
-                html += `<p class="verification-click-hint">${escapeHtml(window.t ? window.t('verification_click_hint') : '请点击下方选项作答')}</p>`;
+                html += `<p class="verification-click-hint">${escapeHtml(typeof window !== 'undefined' && window.t ? window.t('verification_click_hint') : '请点击下方选项作答')}</p>`;
                 html += `<div class="verification-options">`;
                 verification.options.forEach((option, index) => {
                     const optionText = normalizeAskOption(option);
@@ -2554,7 +2555,7 @@
                         input.placeholder = window.t ? window.t('placeholder_custom_answer') : '请输入您的自定义答案...';
                         input.focus();
                         restoreSendButtonIdle();
-                        updateStatus('💬 ' + (window.t ? window.t('status_custom_answer') : '请在下方输入框中输入您的自定义答案'));
+                        updateStatus('💬 ' + (typeof window !== 'undefined' && window.t ? window.t('status_custom_answer') : '请在下方输入框中输入您的自定义答案'));
                         console.log('[VERIFICATION] 用户选择"其他"，等待自定义输入');
                     } else {
                         // 点击预设选项，直接提交（无需用户再输入）
@@ -2587,12 +2588,12 @@
             if (input) {
                 input.disabled = false;
                 input.placeholder = verification.options && verification.options.length > 0
-                    ? (window.t ? window.t('placeholder_select_or_custom') : '点击上方选项或选择"其他"输入自定义答案')
-                    : (window.t ? window.t('placeholder_enter_answer') : '请输入您的回答...');
+                    ? (typeof window !== 'undefined' && window.t ? window.t('placeholder_select_or_custom') : '点击上方选项或选择"其他"输入自定义答案')
+                    : (typeof window !== 'undefined' && window.t ? window.t('placeholder_enter_answer') : '请输入您的回答...');
             }
             restoreSendButtonIdle();
 
-            updateStatus(window.t ? window.t('status_waiting_answer') : '等待您的回答...');
+            updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_waiting_answer') : '等待您的回答...');
         }
 
         /**
@@ -2660,9 +2661,9 @@
                         input.placeholder = window.t ? window.t('placeholder_message') : '输入消息...';
                     }
 
-                    updateStatus(window.t ? window.t('status_waiting_ai') : '等待 AI 继续处理...');
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_waiting_ai') : '等待 AI 继续处理...');
                 } else {
-                    showError((window.t ? window.t('error_verification_submit_failed_detail', {error: response.data.error}) : '验证提交失败：' + response.data.error + '，请重新输入'));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_verification_submit_failed_detail', {error: response.data.error}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_41e6a7dd0a75") : "验证提交失败：") + response.data.error + (typeof window !== 'undefined' && window.t ? window.t("legacy_bc8161a1caef") : "，请重新输入")));
                     // 保持 pendingVerificationId，允许用户重试；失败不清空输入框
                     const input = document.getElementById('message-input');
                     input?.focus();
@@ -2691,7 +2692,7 @@
                     if (input) {
                         input.placeholder = window.t ? window.t('placeholder_message') : '输入消息...';
                     }
-                    showError(error.response.data.message || '您的算力不足，请充值后再试');
+                    showError(error.response.data.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_503b6e186e7d") : "您的算力不足，请充值后再试"));
                     return;
                 }
 
@@ -2705,10 +2706,10 @@
                     if (input) {
                         input.placeholder = window.t ? window.t('placeholder_message') : '输入消息...';
                     }
-                    showError(window.t ? window.t('error_verification_expired') : '验证已过期，请重新发送消息');
+                    showError(typeof window !== 'undefined' && window.t ? window.t('error_verification_expired') : (typeof window !== 'undefined' && window.t ? window.t("legacy_dcfff45d1f38") : "验证已过期，请重新发送消息"));
                 } else {
                     // 其他错误（网络问题等），保持状态与输入内容，允许用户重试
-                    showError((window.t ? window.t('error_verification_error_detail', {error: error.message}) : '提交验证时出错：' + error.message + '，请重新输入'));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_verification_error_detail', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_f1fc7f388ece") : "提交验证时出错：") + error.message + (typeof window !== 'undefined' && window.t ? window.t("legacy_bc8161a1caef") : "，请重新输入")));
                     input?.focus();
                 }
             }
@@ -2930,7 +2931,7 @@
             }
             const limit = Number(raw);
             if (!Number.isInteger(limit) || limit < 0) {
-                showError('⚠ ' + (window.t ? window.t('power_budget_invalid') : '算力上限必须是非负整数（0 表示不限制）'));
+                showError('⚠ ' + (typeof window !== 'undefined' && window.t ? window.t('power_budget_invalid') : (typeof window !== 'undefined' && window.t ? window.t("legacy_9d6233b6fc77") : "算力上限必须是非负整数（0 表示不限制）")));
                 input.value = powerBudgetCurrent ?? '';
                 return;
             }
@@ -2947,9 +2948,9 @@
                         powerBudgetCurrent = payload.limit;
                     }
                     updatePowerBudgetResetVisibility();
-                    updateStatus('✓ ' + (window.t ? window.t('power_budget_saved') : '已保存本次任务算力上限'));
+                    updateStatus('✓ ' + (typeof window !== 'undefined' && window.t ? window.t('power_budget_saved') : '已保存本次任务算力上限'));
                 } else {
-                    showError('⚠ ' + (window.t ? window.t('power_budget_save_failed') : '保存失败'));
+                    showError('⚠ ' + (typeof window !== 'undefined' && window.t ? window.t('power_budget_save_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_6309a3bb5ba4") : "保存失败")));
                     input.value = powerBudgetCurrent ?? '';
                 }
             } catch (error) {
@@ -2959,7 +2960,7 @@
                 }
                 console.error('保存单次任务算力上限失败:', error);
                 const detail = error?.message ? `：${error.message}` : '';
-                showError('⚠ ' + (window.t ? window.t('power_budget_save_failed') : '保存失败') + detail);
+                showError('⚠ ' + (typeof window !== 'undefined' && window.t ? window.t('power_budget_save_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_6309a3bb5ba4") : "保存失败")) + detail);
                 // 保存失败时回显为上次生效值，避免误以为修改已生效
                 input.value = powerBudgetCurrent ?? '';
             }
@@ -2987,14 +2988,14 @@
                     }
                     updatePowerBudgetResetVisibility();
                     applyPowerBudgetHint(powerBudgetDefault);
-                    updateStatus('✓ ' + (window.t ? window.t('power_budget_saved') : '已保存本次任务算力上限'));
+                    updateStatus('✓ ' + (typeof window !== 'undefined' && window.t ? window.t('power_budget_saved') : '已保存本次任务算力上限'));
                 } else {
                     const detail = data?.detail ? `：${data.detail}` : '';
-                    showError('⚠ ' + (window.t ? window.t('power_budget_save_failed') : '保存失败') + detail);
+                    showError('⚠ ' + (typeof window !== 'undefined' && window.t ? window.t('power_budget_save_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_6309a3bb5ba4") : "保存失败")) + detail);
                 }
             } catch (error) {
                 console.error('恢复默认算力上限失败:', error);
-                showError('⚠ ' + (window.t ? window.t('power_budget_save_failed') : '保存失败'));
+                showError('⚠ ' + (typeof window !== 'undefined' && window.t ? window.t('power_budget_save_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_6309a3bb5ba4") : "保存失败")));
             }
         }
 
@@ -3036,7 +3037,7 @@
                     option.value = '';
                     option.textContent = window.t ? window.t('error_model_load_failed') : '模型加载失败';
                     selector.appendChild(option);
-                    showError(data.error || '获取模型列表失败');
+                    showError(data.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_813bec599861") : "获取模型列表失败"));
                     return;
                 }
 
@@ -3315,7 +3316,7 @@
                 ensureValidModelSelected();
             } catch (error) {
                 console.error('加载模型列表失败:', error);
-                showError(window.t ? window.t('error_load_models_failed') : '加载模型列表失败，请稍后重试');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_load_models_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_b94ebe61a25c") : "加载模型列表失败，请稍后重试"));
             }
         }
 
@@ -3957,7 +3958,7 @@
             updateThinkingModeUI();
 
             if (!sessionId) {
-                showError(window.t ? window.t('error_create_session_first') : '请先创建会话');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_create_session_first') : (typeof window !== 'undefined' && window.t ? window.t("legacy_56839d49ffca") : "请先创建会话"));
                 return;
             }
 
@@ -3966,19 +3967,19 @@
             const isLocalModel = ['ollama', 'vllm'].includes(vendorName);
 
             if (isLocalModel) {
-                showWarning('⚠️ ' + (window.t ? window.t('warn_ollama_local', {model: LLMModel.QWEN_3_5_PLUS}) : '本地模型提示：本地模型（Ollama/vLLM）为本地运行，存在不稳定情况。推荐使用 ' + LLMModel.QWEN_3_5_PLUS + ' 模型以获得更好的体验。'));
+                showWarning('⚠️ ' + (typeof window !== 'undefined' && window.t ? window.t('warn_ollama_local', {model: LLMModel.QWEN_3_5_PLUS}) : '本地模型提示：本地模型（Ollama/vLLM）为本地运行，存在不稳定情况。推荐使用 ' + LLMModel.QWEN_3_5_PLUS + ' 模型以获得更好的体验。'));
             }
 
             // 其他模型不推荐提示
             const modelValue = model || '';
             if (modelValue === LLMModel.GEMINI_3_1_PRO) {
-                showWarning('⚠️ ' + (window.t ? window.t('warn_expensive_model', {model: LLMModel.GEMINI_3_FLASH}) : '该模型价格较贵，推荐使用 ' + LLMModel.GEMINI_3_FLASH + ' 以获得更好的性价比。'));
+                showWarning('⚠️ ' + (typeof window !== 'undefined' && window.t ? window.t('warn_expensive_model', {model: LLMModel.GEMINI_3_FLASH}) : '该模型价格较贵，推荐使用 ' + LLMModel.GEMINI_3_FLASH + ' 以获得更好的性价比。'));
             } else if (modelValue.includes('flash-lite')) {
-                showWarning('⚠️ ' + (window.t ? window.t('warn_weak_model', {model: LLMModel.GEMINI_3_FLASH}) : '该模型实际表现不够智能，可能无法胜任复杂任务，谨慎选择。推荐使用 ' + LLMModel.GEMINI_3_FLASH + ' 以获得更好的效果。'));
+                showWarning('⚠️ ' + (typeof window !== 'undefined' && window.t ? window.t('warn_weak_model', {model: LLMModel.GEMINI_3_FLASH}) : '该模型实际表现不够智能，可能无法胜任复杂任务，谨慎选择。推荐使用 ' + LLMModel.GEMINI_3_FLASH + ' 以获得更好的效果。'));
             }
 
             if (!AUTH_TOKEN) {
-                showError(window.t ? window.t('error_auth_missing') : '缺少认证信息，请重新登录');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_auth_missing') : (typeof window !== 'undefined' && window.t ? window.t("legacy_51e76f8ae222") : "缺少认证信息，请重新登录"));
                 return;
             }
 
@@ -3996,18 +3997,18 @@
                 });
                 const data = await response.json();
                 if (data.success) {
-                    showSuccess(window.t ? window.t('success_switched_to', {name: selector.options[selector.selectedIndex].text}) : `已切换到 ${selector.options[selector.selectedIndex].text}`);
+                    showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_switched_to', {name: selector.options[selector.selectedIndex].text}) : `已切换到 ${selector.options[selector.selectedIndex].text}`);
                 } else {
                     // 如果返回了有效模型列表，显示更详细的错误信息
                     if (data.valid_models && data.valid_models.length > 0) {
-                        showError(window.t ? window.t('error_switch_model_detail', {error: data.error, models: data.valid_models.join(', ')}) : `切换模型失败: ${data.error}
-可用模型: ${data.valid_models.join(', ')}`);
+                        showError(typeof window !== 'undefined' && window.t ? window.t('error_switch_model_detail', {error: data.error, models: data.valid_models.join(', ')}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_6e5b5a562454", { value0: data.error, value1: data.valid_models.join(', ') }) : `切换模型失败: ${data.error}
+可用模型: ${data.valid_models.join(', ')}`));
                     } else {
-                        showError(window.t ? window.t('error_switch_model_failed', {error: data.error}) : '切换模型失败: ' + data.error);
+                        showError(typeof window !== 'undefined' && window.t ? window.t('error_switch_model_failed', {error: data.error}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_c52e633e0c01") : "切换模型失败: ") + data.error);
                     }
                 }
             } catch (error) {
-                showError((window.t ? window.t('error_switch_model_failed', {error: error.message}) : '切换模型失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_switch_model_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_c52e633e0c01") : "切换模型失败: ") + error.message));
             }
         }
 
@@ -4046,7 +4047,7 @@
                     option.value = '';
                     option.textContent = window.t ? window.t('error_model_load_failed') : '模型加载失败';
                     selector.appendChild(option);
-                    showError(data.error || '获取生图模型列表失败');
+                    showError(data.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_6b289f9c052a") : "获取生图模型列表失败"));
                     return;
                 }
 
@@ -4120,7 +4121,7 @@
                 if (selector) {
                     selector.innerHTML = `<option value="">${window.t ? window.t('error_model_load_failed') : '模型加载失败'}</option>`;
                 }
-                showError(window.t ? window.t('error_load_image_models_failed') : '加载生图模型列表失败，请稍后重试');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_load_image_models_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_403b5d0aab9d") : "加载生图模型列表失败，请稍后重试"));
             }
         }
 
@@ -4333,11 +4334,11 @@
             const selector = document.getElementById('model-selector');
             const opt = selector?.options?.[selector.selectedIndex];
             if (!selector?.value || !opt || opt.disabled) {
-                showError(window.t ? window.t('error_select_llm_model') : '请先选择一个 LLM 模型');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_select_llm_model') : (typeof window !== 'undefined' && window.t ? window.t("legacy_7637c32520d2") : "请先选择一个 LLM 模型"));
                 throw new Error('no llm selected');
             }
             if (!USER_ID || !WORLD_ID) {
-                showError(window.t ? window.t('error_missing_ids') : '缺少用户ID或世界ID');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_missing_ids') : (typeof window !== 'undefined' && window.t ? window.t("legacy_0bdebaa69a63") : "缺少用户ID或世界ID"));
                 throw new Error('missing ids');
             }
             const payload = {
@@ -4359,7 +4360,7 @@
             });
             const data = await resp.json();
             if (!data.success) {
-                showError(data.error || '设置默认对话模型失败');
+                showError(data.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_92a058789f35") : "设置默认对话模型失败"));
                 throw new Error(data.error || 'set default llm failed');
             }
             worldDefaultModels.llm = {
@@ -4384,11 +4385,11 @@
             const selector = document.getElementById('text-to-image-model-selector');
             const opt = selector?.options?.[selector.selectedIndex];
             if (!selector?.value || !opt || opt.disabled) {
-                showError(window.t ? window.t('error_select_image_model') : '请先选择生图模型');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_select_image_model') : (typeof window !== 'undefined' && window.t ? window.t("legacy_f9c37be70bfe") : "请先选择生图模型"));
                 throw new Error('no image model');
             }
             if (!USER_ID || !WORLD_ID) {
-                showError(window.t ? window.t('error_missing_ids') : '缺少用户ID或世界ID');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_missing_ids') : (typeof window !== 'undefined' && window.t ? window.t("legacy_0bdebaa69a63") : "缺少用户ID或世界ID"));
                 throw new Error('missing ids');
             }
             const resp = await fetch('/api/text-to-image-model', {
@@ -4404,7 +4405,7 @@
             });
             const data = await resp.json();
             if (!data.success) {
-                showError(data.error || '设置默认生图模型失败');
+                showError(data.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_cb2c2de6f049") : "设置默认生图模型失败"));
                 throw new Error(data.error || 'set default image failed');
             }
             worldDefaultModels.image = {
@@ -4424,7 +4425,7 @@
             const model = selector.value;
 
             if (!model) {
-                showError(window.t ? window.t('error_select_image_model') : '请选择生图模型');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_select_image_model') : (typeof window !== 'undefined' && window.t ? window.t("legacy_1ef6345e5979") : "请选择生图模型"));
                 return;
             }
 
@@ -4434,17 +4435,17 @@
             updateImageModelDisplay();
 
             if (!sessionId) {
-                showError(window.t ? window.t('error_create_session_first') : '请先创建会话');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_create_session_first') : (typeof window !== 'undefined' && window.t ? window.t("legacy_56839d49ffca") : "请先创建会话"));
                 return;
             }
 
             if (!USER_ID || !WORLD_ID) {
-                showError(window.t ? window.t('error_missing_ids') : '缺少用户ID或世界ID，请刷新页面重试');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_missing_ids') : (typeof window !== 'undefined' && window.t ? window.t("legacy_f69a259b3310") : "缺少用户ID或世界ID，请刷新页面重试"));
                 return;
             }
 
             if (!AUTH_TOKEN) {
-                showError(window.t ? window.t('error_auth_missing') : '缺少认证信息，请重新登录');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_auth_missing') : (typeof window !== 'undefined' && window.t ? window.t("legacy_51e76f8ae222") : "缺少认证信息，请重新登录"));
                 return;
             }
 
@@ -4470,10 +4471,10 @@
                         { name }
                     ));
                 } else {
-                    showError((window.t ? window.t('error_switch_image_model_failed', {error: data.error}) : '切换生图模型失败: ' + data.error));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_switch_image_model_failed', {error: data.error}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_7382df72c550") : "切换生图模型失败: ") + data.error));
                 }
             } catch (error) {
-                showError((window.t ? window.t('error_switch_image_model_failed', {error: error.message}) : '切换生图模型失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_switch_image_model_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_7382df72c550") : "切换生图模型失败: ") + error.message));
             }
             updateImageModelIcon();
             updateImageModelDisplay();
@@ -4491,13 +4492,13 @@
         async function openStoryboardFromScript(scriptId, episodeNumber) {
             const currentWorldId = window.currentWorldId || WORLD_ID;
             if (!currentWorldId) {
-                alert('请先选择世界');
+                alert((typeof window !== 'undefined' && window.t ? window.t("legacy_ce2ee7f3c3a3") : "请先选择世界"));
                 return;
             }
 
             const ep = parseInt(episodeNumber, 10);
             if (!ep) {
-                alert('该剧本没有集数信息');
+                alert((typeof window !== 'undefined' && window.t ? window.t("legacy_6d26d5387548") : "该剧本没有集数信息"));
                 return;
             }
 
@@ -4563,17 +4564,17 @@
 
         async function exportWorld() {
             try {
-                updateStatus(window.t ? window.t('status_packing_world') : '正在打包并上传世界数据...');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_packing_world') : '正在打包并上传世界数据...');
                 const response = await fetch(`/api/export-world?user_id=${USER_ID}&world_id=${WORLD_ID}`);
                 const result = await response.json().catch(() => ({}));
                 if (!response.ok) {
-                    showError((window.t ? window.t('error_export_failed', {error: result.error || response.statusText}) : '导出失败: ' + (result.error || response.statusText)));
-                    updateStatus(window.t ? window.t('status_export_failed') : '导出失败');
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_export_failed', {error: result.error || response.statusText}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_9e0304e479e9") : "导出失败: ") + (result.error || response.statusText)));
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_export_failed') : '导出失败');
                     return;
                 }
                 if (!result.success || !result.download_url) {
-                    showError((window.t ? window.t('error_export_failed', {error: result.error || (window.t ? window.t('error_no_download_link') : '未获取到下载链接')}) : '导出失败: ' + (result.error || '未获取到下载链接')));
-                    updateStatus(window.t ? window.t('status_export_failed') : '导出失败');
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_export_failed', {error: result.error || (typeof window !== 'undefined' && window.t ? window.t('error_no_download_link') : (typeof window !== 'undefined' && window.t ? window.t("legacy_58247beaf820") : "未获取到下载链接"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_9e0304e479e9") : "导出失败: ") + (result.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_58247beaf820") : "未获取到下载链接"))));
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_export_failed') : '导出失败');
                     return;
                 }
                 const a = document.createElement('a');
@@ -4583,27 +4584,27 @@
                 document.body.appendChild(a);
                 a.click();
                 document.body.removeChild(a);
-                showSuccess(window.t ? window.t('success_world_exported') : '✓ 世界数据导出成功，已生成下载链接');
-                updateStatus(window.t ? window.t('status_export_done') : '导出完成，可通过图床链接下载');
+                showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_world_exported') : '✓ 世界数据导出成功，已生成下载链接');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_export_done') : '导出完成，可通过图床链接下载');
             } catch (error) {
-                showError((window.t ? window.t('error_export_failed', {error: error.message}) : '导出失败: ' + error.message));
-                updateStatus(window.t ? window.t('status_export_failed') : '导出失败');
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_export_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_9e0304e479e9") : "导出失败: ") + error.message));
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_export_failed') : '导出失败');
             }
         }
 
         async function exportWorldDoc() {
             try {
-                updateStatus(window.t ? window.t('status_packing_world_doc') : '正在生成并上传 Word 文档...');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_packing_world_doc') : '正在生成并上传 Word 文档...');
                 const response = await fetch(`/api/export-world-doc?user_id=${USER_ID}&world_id=${WORLD_ID}`);
                 const result = await response.json().catch(() => ({}));
                 if (!response.ok) {
-                    showError((window.t ? window.t('error_export_failed', {error: result.error || response.statusText}) : '导出失败: ' + (result.error || response.statusText)));
-                    updateStatus(window.t ? window.t('status_export_failed') : '导出失败');
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_export_failed', {error: result.error || response.statusText}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_9e0304e479e9") : "导出失败: ") + (result.error || response.statusText)));
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_export_failed') : '导出失败');
                     return;
                 }
                 if (!result.success || !result.download_url) {
-                    showError((window.t ? window.t('error_export_failed', {error: result.error || (window.t ? window.t('error_no_download_link') : '未获取到下载链接')}) : '导出失败: ' + (result.error || '未获取到下载链接')));
-                    updateStatus(window.t ? window.t('status_export_failed') : '导出失败');
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_export_failed', {error: result.error || (typeof window !== 'undefined' && window.t ? window.t('error_no_download_link') : (typeof window !== 'undefined' && window.t ? window.t("legacy_58247beaf820") : "未获取到下载链接"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_9e0304e479e9") : "导出失败: ") + (result.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_58247beaf820") : "未获取到下载链接"))));
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_export_failed') : '导出失败');
                     return;
                 }
                 const a = document.createElement('a');
@@ -4613,11 +4614,11 @@
                 document.body.appendChild(a);
                 a.click();
                 document.body.removeChild(a);
-                showSuccess(window.t ? window.t('success_world_doc_exported') : '✓ Word 文档导出成功，已生成下载链接');
-                updateStatus(window.t ? window.t('status_export_done') : '导出完成，可通过图床链接下载');
+                showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_world_doc_exported') : '✓ Word 文档导出成功，已生成下载链接');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_export_done') : '导出完成，可通过图床链接下载');
             } catch (error) {
-                showError((window.t ? window.t('error_export_failed', {error: error.message}) : '导出失败: ' + error.message));
-                updateStatus(window.t ? window.t('status_export_failed') : '导出失败');
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_export_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_9e0304e479e9") : "导出失败: ") + error.message));
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_export_failed') : '导出失败');
             }
         }
 
@@ -4628,16 +4629,16 @@
         async function importWorldFromFile(file) {
             if (!file) return;
             if (!file.name.endsWith('.zip')) {
-                showError(window.t ? window.t('error_zip_only') : '请选择 .zip 格式的文件');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_zip_only') : (typeof window !== 'undefined' && window.t ? window.t("legacy_f8eacffabf03") : "请选择 .zip 格式的文件"));
                 return;
             }
-            if (!confirm(window.t ? window.t('confirm_import_world', {name: file.name}) : `确定要导入 "${file.name}" 吗？\n\n导入会覆盖当前世界的同名数据，请确认。`)) {
+            if (!confirm(typeof window !== 'undefined' && window.t ? window.t('confirm_import_world', {name: file.name}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_b9307e3cabbf", { value0: file.name }) : `确定要导入 "${file.name}" 吗？\n\n导入会覆盖当前世界的同名数据，请确认。`))) {
                 return;
             }
             try {
                 // 大文件链路：前端直传七牛 → 后端限速下载 → 后台解包 → 轮询
-                updateStatus(window.t ? window.t('status_importing_world') : '正在导入世界数据...');
-                showWorldImportProgress(window.t ? window.t('world_import_stage_uploading') : '上传中…', 0);
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_importing_world') : '正在导入世界数据...');
+                showWorldImportProgress(typeof window !== 'undefined' && window.t ? window.t('world_import_stage_uploading') : '上传中…', 0);
 
                 // 1) 颁发上传 token
                 const tokenResp = await fetch(`/api/world-upload-token`, {
@@ -4682,12 +4683,12 @@
 
                 // 4) 轮询任务进度
                 const result = await pollWorldImportStatus(importData.job_id);
-                showSuccess('✓ ' + (result.message || (window.t ? window.t('status_import_done') : '导入完成')));
-                updateStatus(window.t ? window.t('status_import_done') : '导入完成');
+                showSuccess('✓ ' + (result.message || (typeof window !== 'undefined' && window.t ? window.t('status_import_done') : '导入完成')));
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_import_done') : '导入完成');
                 await loadFiles(currentFileType);
             } catch (error) {
-                showError((window.t ? window.t('error_import_failed', {error: error.message}) : '导入失败: ' + error.message));
-                updateStatus(window.t ? window.t('status_import_failed') : '导入失败');
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_import_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_5f841acfe5be") : "导入失败: ") + error.message));
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_import_failed') : '导入失败');
             } finally {
                 hideWorldImportProgress();
             }
@@ -5110,10 +5111,10 @@
                     
                     document.getElementById('view-modal').classList.add('show');
                 } else {
-                    showError((window.t ? window.t('error_view_file_failed', {error: data.error || (window.t ? window.t('error_unknown') : '未知错误')}) : '查看文件失败: ' + (data.error || '未知错误')));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_view_file_failed', {error: data.error || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_e91efbfdb834") : "查看文件失败: ") + (data.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))));
                 }
             } catch (error) {
-                showError((window.t ? window.t('error_view_file_failed', {error: error.message}) : '查看文件失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_view_file_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_e91efbfdb834") : "查看文件失败: ") + error.message));
             }
         }
 
@@ -5576,10 +5577,10 @@
                     
                     document.getElementById('edit-modal').classList.add('show');
                 } else {
-                    showError((window.t ? window.t('error_read_file_failed', {error: data.error || (window.t ? window.t('error_unknown') : '未知错误')}) : '读取文件失败: ' + (data.error || '未知错误')));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_read_file_failed', {error: data.error || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_0541fcf758ab") : "读取文件失败: ") + (data.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))));
                 }
             } catch (error) {
-                showError((window.t ? window.t('error_edit_file_failed', {error: error.message}) : '编辑文件失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_edit_file_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_b70aa50bdaaa") : "编辑文件失败: ") + error.message));
             }
         }
 
@@ -5897,17 +5898,17 @@
         // 只回填输入框，随角色卡保存链路持久化；用户可手改。
         async function generateCharacterVoiceDesc() {
             if (!currentEditFile || currentEditFile.fileType !== 'characters') {
-                showError(window.t ? window.t('error_open_character_first') : '请先打开一个角色进行编辑');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_open_character_first') : (typeof window !== 'undefined' && window.t ? window.t("legacy_d6f7f48b03e7") : "请先打开一个角色进行编辑"));
                 return;
             }
             const voiceUrl = document.getElementById('char-default-voice').value.trim();
             if (!voiceUrl) {
-                showError(window.t ? window.t('error_voice_desc_need_audio') : '请先生成或上传参考音频');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_voice_desc_need_audio') : (typeof window !== 'undefined' && window.t ? window.t("legacy_fca9ea89da1f") : "请先生成或上传参考音频"));
                 return;
             }
             const characterName = document.getElementById('char-name').value.trim();
             if (!characterName) {
-                showError(window.t ? window.t('error_character_name_required') : '角色名称不能为空');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_character_name_required') : (typeof window !== 'undefined' && window.t ? window.t("legacy_fce51865cefd") : "角色名称不能为空"));
                 return;
             }
             const btn = document.getElementById('generate-voice-desc-btn');
@@ -5915,7 +5916,7 @@
             btn.disabled = true;
             btn.textContent = '生成中...';
             try {
-                updateStatus(window.t ? window.t('status_generating_voice_desc') : '正在生成音色描述...');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_generating_voice_desc') : '正在生成音色描述...');
                 const modelSelector = document.getElementById('model-selector');
                 const selectedModelOption = modelSelector?.options[modelSelector.selectedIndex];
                 const response = await fetch('/api/script-writer/characters/voice-desc', {
@@ -5943,9 +5944,9 @@
                     throw new Error(data.error || '生成失败');
                 }
                 document.getElementById('char-voice-desc').value = data.voice_desc || '';
-                showSuccess(window.t ? window.t('success_voice_desc_generated') : '音色描述已生成，可手动修改后保存');
+                showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_voice_desc_generated') : '音色描述已生成，可手动修改后保存');
             } catch (error) {
-                showError((window.t ? window.t('error_voice_desc_failed', {error: error.message}) : '生成音色描述失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_voice_desc_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_3854b238f74a") : "生成音色描述失败: ") + error.message));
             } finally {
                 btn.textContent = originalText;
                 updateVoiceDescButtonState();
@@ -5964,14 +5965,14 @@
             const allowedExtensions = ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.wma'];
             const fileExtension = file.name.substring(file.name.lastIndexOf('.')).toLowerCase();
             if (!allowedExtensions.includes(fileExtension)) {
-                showError(window.t ? window.t('error_select_audio_file') : '请选择支持的音频格式文件');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_select_audio_file') : (typeof window !== 'undefined' && window.t ? window.t("legacy_206cb4361fbe") : "请选择支持的音频格式文件"));
                 event.target.value = '';
                 return;
             }
 
             const maxSize = 20 * 1024 * 1024;
             if (file.size > maxSize) {
-                showError(window.t ? window.t('error_audio_too_large') : '音频大小不能超过20MB');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_audio_too_large') : (typeof window !== 'undefined' && window.t ? window.t("legacy_21ef041eecd6") : "音频大小不能超过20MB"));
                 event.target.value = '';
                 return;
             }
@@ -5999,7 +6000,7 @@
                     document.getElementById('char-default-voice').value = data.url;
                     showCharacterDefaultVoicePreview(data.url);
                     updateVoiceDescButtonState();
-                    showSuccess(window.t ? window.t('success_audio_uploaded') : '音频上传成功');
+                    showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_audio_uploaded') : '音频上传成功');
                 } else {
                     showError(uploadErrorText(data.error));
                 }
@@ -6012,12 +6013,12 @@
 
         async function generateCharacterReferenceAudio() {
             if (!currentEditFile || currentEditFile.fileType !== 'characters') {
-                showError(window.t ? window.t('error_open_character_first') : '请先打开一个角色进行编辑');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_open_character_first') : (typeof window !== 'undefined' && window.t ? window.t("legacy_d6f7f48b03e7") : "请先打开一个角色进行编辑"));
                 return;
             }
             const characterName = document.getElementById('char-name').value.trim();
             if (!characterName) {
-                showError(window.t ? window.t('error_character_name_required') : '角色名称不能为空');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_character_name_required') : (typeof window !== 'undefined' && window.t ? window.t("legacy_fce51865cefd") : "角色名称不能为空"));
                 return;
             }
             const btn = document.getElementById('generate-character-voice-btn');
@@ -6025,7 +6026,7 @@
             btn.disabled = true;
             btn.textContent = '生成中...';
             try {
-                updateStatus(window.t ? window.t('status_generating_audio') : '正在生成角色参考音频...');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_generating_audio') : '正在生成角色参考音频...');
                 // 获取当前选择的 LLM 模型信息
                 const modelSelector = document.getElementById('model-selector');
                 const selectedModelOption = modelSelector?.options[modelSelector.selectedIndex];
@@ -6061,11 +6062,11 @@
                 }
                 updateVoiceDescButtonState();
                 await saveEditedFile();
-                showSuccess(window.t ? window.t('success_audio_generated') : '角色参考音频生成成功');
-                updateStatus(window.t ? window.t('status_audio_generated') : '角色参考音频已生成');
+                showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_audio_generated') : '角色参考音频生成成功');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_audio_generated') : '角色参考音频已生成');
             } catch (error) {
-                showError((window.t ? window.t('error_generate_audio_failed', {error: error.message}) : '生成参考音频失败: ' + error.message));
-                updateStatus(window.t ? window.t('status_audio_failed') : '生成参考音频失败');
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_generate_audio_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_3acde55c45ce") : "生成参考音频失败: ") + error.message));
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_audio_failed') : '生成参考音频失败');
             } finally {
                 btn.disabled = false;
                 btn.textContent = originalText;
@@ -6142,7 +6143,7 @@
 
             // 验证文件类型
             if (!file.type.startsWith('image/')) {
-                showError(window.t ? window.t('error_select_image_file') : '请选择图片文件');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_select_image_file') : (typeof window !== 'undefined' && window.t ? window.t("legacy_35fc560913c0") : "请选择图片文件"));
                 event.target.value = '';
                 return;
             }
@@ -6182,7 +6183,7 @@
                 if (data.success) {
                     addLocMultiImageItem(list, label, data.url, angle, undefined);
                     labelInput.value = '';
-                    showSuccess(window.t ? window.t('success_image_uploaded') : '图片上传成功');
+                    showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_image_uploaded') : '图片上传成功');
                 } else {
                     showError(uploadErrorText(data.error));
                 }
@@ -6367,7 +6368,7 @@
                                 jsonData = {};
                             }
                         } catch (e) {
-                            showError(window.t ? window.t('error_parse_file_data') : '无法解析文件数据');
+                            showError(typeof window !== 'undefined' && window.t ? window.t('error_parse_file_data') : (typeof window !== 'undefined' && window.t ? window.t("legacy_3dd13b9629f6") : "无法解析文件数据"));
                             return;
                         }
                     }
@@ -6435,10 +6436,10 @@
 
                     document.getElementById('image-preview-modal').classList.add('show');
                 } else {
-                    showError((window.t ? window.t('error_fetch_data_failed', {error: data.error || (window.t ? window.t('error_unknown') : '未知错误')}) : '获取数据失败: ' + (data.error || '未知错误')));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_fetch_data_failed', {error: data.error || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_e30ede49e2b2") : "获取数据失败: ") + (data.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))));
                 }
             } catch (error) {
-                showError((window.t ? window.t('error_preview_image_failed', {error: error.message}) : '预览图片失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_preview_image_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_bb09ec1fdbef") : "预览图片失败: ") + error.message));
             }
         }
 
@@ -6554,7 +6555,7 @@
             // 发送给 AI；若 AI 正在吞吐，sendMessage 会自动将任务压入队列
             sendMessage(prompt, true);
             markAssetImageGenerating('characters', characterName);
-            showInfo(window.t ? window.t('regenerate_image_dispatched') : '已发送重新生成请求，AI 将更新该角色的形象图');
+            showInfo(typeof window !== 'undefined' && window.t ? window.t('regenerate_image_dispatched') : '已发送重新生成请求，AI 将更新该角色的形象图');
         }
 
         function regenerateCharacterImageFromPreview() {
@@ -6566,7 +6567,7 @@
 
         function regenerateCharacterImageFromEditor() {
             if (currentEditFile.fileType !== 'characters' || !currentEditFile.fileName) {
-                showError(window.t ? window.t('error_open_character_first') : '请先打开一个角色进行编辑');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_open_character_first') : (typeof window !== 'undefined' && window.t ? window.t("legacy_d6f7f48b03e7") : "请先打开一个角色进行编辑"));
                 return;
             }
             const characterName = document.getElementById('char-name').value.trim() || currentEditFile.fileName;
@@ -6651,7 +6652,7 @@
                 const data = await response.json();
                 if (checkTokenExpired(data, response)) return;
                 if (!data.success) {
-                    showError((window.t ? window.t('error_fetch_data_failed', {error: data.error || '未知错误'}) : '获取数据失败: ' + (data.error || '未知错误')));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_fetch_data_failed', {error: data.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误")}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_e30ede49e2b2") : "获取数据失败: ") + (data.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))));
                     return;
                 }
                 let jsonData = data.character?.json_data || {};
@@ -6666,7 +6667,7 @@
                 const history = Array.isArray(jsonData.image_history) ? jsonData.image_history : [];
                 const urls = history.filter(u => typeof u === 'string' && u.trim() !== '');
                 if (urls.length === 0) {
-                    showInfo(window.t ? window.t('image_history_empty') : '该角色暂无历史形象图（替换形象图后会自动归档到历史）');
+                    showInfo(typeof window !== 'undefined' && window.t ? window.t('image_history_empty') : '该角色暂无历史形象图（替换形象图后会自动归档到历史）');
                     return;
                 }
                 const typeTitle = document.getElementById('image-preview-title');
@@ -6674,7 +6675,7 @@
                 typeTitle.textContent = `👤 ${window.t ? window.t('image_history_title') : '历史形象图'} - ${previewImageFileName}`;
                 enterPreviewHistoryView(urls);
             } catch (error) {
-                showError((window.t ? window.t('error_preview_image_failed', {error: error.message}) : '预览图片失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_preview_image_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_bb09ec1fdbef") : "预览图片失败: ") + error.message));
             }
         }
 
@@ -6697,7 +6698,7 @@
                 const data = await resp.json();
                 if (checkTokenExpired(data, resp)) return;
                 if (!data.success) {
-                    throw new Error(data.error || (window.t ? window.t('error_unknown') : '未知错误'));
+                    throw new Error(data.error || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : '未知错误'));
                 }
                 let jsonData = data.character?.json_data || {};
                 if (!jsonData || Object.keys(jsonData).length === 0) {
@@ -6705,7 +6706,7 @@
                     jsonData = content.trim() ? JSON.parse(content) : {};
                 }
                 if ((jsonData.reference_image || '') === url) {
-                    showInfo(window.t ? window.t('restore_image_already_current') : '该图已是当前形象图');
+                    showInfo(typeof window !== 'undefined' && window.t ? window.t('restore_image_already_current') : '该图已是当前形象图');
                     return;
                 }
                 jsonData.reference_image = url;
@@ -6724,12 +6725,12 @@
                 if (!saveResp.ok || !saveData.success) {
                     throw new Error(saveData.error || saveData.message || `HTTP ${saveResp.status}`);
                 }
-                showSuccess(window.t ? window.t('restore_image_success') : '已恢复为当前形象图');
+                showSuccess(typeof window !== 'undefined' && window.t ? window.t('restore_image_success') : '已恢复为当前形象图');
                 closeImagePreviewModal();
                 loadFiles('characters');
                 notifyAgentAssetUpdated(`系统通知：角色卡 "${previewImageFileName}" 的形象图已被用户从历史形象图恢复，请重新读取最新内容。`);
             } catch (error) {
-                showError((window.t ? window.t('restore_image_failed', {error: error.message}) : '恢复失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('restore_image_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_02c27c783d91") : "恢复失败: ") + error.message));
                 if (statusEl) statusEl.textContent = originalHint;
             } finally {
                 if (btn) btn.disabled = false;
@@ -6740,16 +6741,16 @@
         function addPreviewImageToAssetLibrary() {
             const currentImage = previewImages[previewImageIndex];
             if (!currentImage || !currentImage.url) {
-                showError(window.t ? window.t('add_preview_image_unavailable') : '当前没有可加入资产库的图片');
+                showError(typeof window !== 'undefined' && window.t ? window.t('add_preview_image_unavailable') : (typeof window !== 'undefined' && window.t ? window.t("legacy_e8ec2bbcb0b9") : "当前没有可加入资产库的图片"));
                 return;
             }
             const sourceUrl = currentImage.url.trim();
             if (/^(data|blob):/i.test(sourceUrl)) {
-                showError(window.t ? window.t('add_preview_image_local_unsupported') : '本地临时图片暂不支持加入资产库，请先上传或生成图片');
+                showError(typeof window !== 'undefined' && window.t ? window.t('add_preview_image_local_unsupported') : (typeof window !== 'undefined' && window.t ? window.t("legacy_c029917a169c") : "本地临时图片暂不支持加入资产库，请先上传或生成图片"));
                 return;
             }
             if (!window.AssetLibrary || typeof window.AssetLibrary.promptAdd !== 'function') {
-                showError(window.t ? window.t('asset_library_unavailable') : '资产库功能暂不可用');
+                showError(typeof window !== 'undefined' && window.t ? window.t('asset_library_unavailable') : (typeof window !== 'undefined' && window.t ? window.t("legacy_818c5873ee18") : "资产库功能暂不可用"));
                 return;
             }
             const name = [previewImageFileName, currentImage.label].filter(Boolean).join('-').slice(0, 200);
@@ -6763,7 +6764,7 @@
             if (!window.AssetLibrary || !['characters', 'locations', 'props'].includes(previewImageFileType)) return;
             const title = previewImageFileType === 'locations'
                 ? '从资产库选择场景主图'
-                : (window.t ? window.t('pick_image_from_asset_library_title') : '从资产库选择形象图');
+                : (typeof window !== 'undefined' && window.t ? window.t('pick_image_from_asset_library_title') : '从资产库选择形象图');
             window.AssetLibrary.openModal({
                 title,
                 onPick: function (asset) {
@@ -6790,7 +6791,7 @@
                 const data = await resp.json();
                 if (checkTokenExpired(data, resp)) return;
                 if (!data.success) {
-                    throw new Error(data.error || (window.t ? window.t('error_unknown') : '未知错误'));
+                    throw new Error(data.error || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : '未知错误'));
                 }
                 let jsonData = data[entityKey]?.json_data || {};
                 if (!jsonData || Object.keys(jsonData).length === 0) {
@@ -6798,7 +6799,7 @@
                     jsonData = content.trim() ? JSON.parse(content) : {};
                 }
                 if ((jsonData.reference_image || '') === url) {
-                    showInfo(window.t ? window.t('restore_image_already_current') : '该图已是当前形象图');
+                    showInfo(typeof window !== 'undefined' && window.t ? window.t('restore_image_already_current') : '该图已是当前形象图');
                     return;
                 }
                 jsonData.reference_image = url;
@@ -6817,12 +6818,12 @@
                 if (!saveResp.ok || !saveData.success) {
                     throw new Error(saveData.error || saveData.message || `HTTP ${saveResp.status}`);
                 }
-                showSuccess(window.t ? window.t('restore_image_success') : '已恢复为当前形象图');
+                showSuccess(typeof window !== 'undefined' && window.t ? window.t('restore_image_success') : '已恢复为当前形象图');
                 closeImagePreviewModal();
                 loadFiles(fileType);
                 notifyAgentAssetUpdated(`系统通知：${typeLabel} "${fileName}" 的${imageLabel}已被用户从资产库设置，请重新读取最新内容。`);
             } catch (error) {
-                showError((window.t ? window.t('restore_image_failed', {error: error.message}) : '设置形象图失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('restore_image_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_91394c295ae6") : "设置形象图失败: ") + error.message));
             }
         }
         window.pickPreviewImageFromAssetLibrary = pickPreviewImageFromAssetLibrary;
@@ -6897,24 +6898,24 @@
             const locationName = document.getElementById('loc-name').value.trim();
 
             if (!mainImage) {
-                showError(window.t ? window.t('error_upload_main_image_first') : '请先上传主图');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_upload_main_image_first') : (typeof window !== 'undefined' && window.t ? window.t("legacy_50bcd897ff0a") : "请先上传主图"));
                 return;
             }
 
             if (!locationDesc) {
-                showError(window.t ? window.t('error_fill_scene_desc') : '请先填写场景描述');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_fill_scene_desc') : (typeof window !== 'undefined' && window.t ? window.t("legacy_2aeb976c5e7d") : "请先填写场景描述"));
                 return;
             }
 
             if (!locationName) {
-                showError(window.t ? window.t('error_fill_scene_name') : '请先填写场景名称');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_fill_scene_name') : (typeof window !== 'undefined' && window.t ? window.t("legacy_013ed86be6d2") : "请先填写场景名称"));
                 return;
             }
 
             // 检查是否已选择生图模型
             const textToImageModelSelect = document.getElementById('text-to-image-model-selector');
             if (!textToImageModelSelect || !textToImageModelSelect.value) {
-                showError(window.t ? window.t('error_select_image_model') : '请先选择生图模型');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_select_image_model') : (typeof window !== 'undefined' && window.t ? window.t("legacy_f9c37be70bfe") : "请先选择生图模型"));
                 return;
             }
 
@@ -6953,7 +6954,7 @@
                 const result = await response.json();
 
                 if (!result.success) {
-                    showError((window.t ? window.t('error_submit_task_failed', {error: result.error}) : '提交任务失败: ' + result.error));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_submit_task_failed', {error: result.error}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_aa7b122c8e0e") : "提交任务失败: ") + result.error));
                     statusSpan.textContent = `[${locationName}] 提交失败`;
                     btn.disabled = false;
                     btn.classList.remove('disabled');
@@ -6971,7 +6972,7 @@
             } catch (error) {
                 console.error('提交多角度生图任务出错:', error);
                 statusSpan.textContent = `[${locationName}] 提交失败`;
-                showError((window.t ? window.t('error_submit_task_failed', {error: error.message}) : '提交任务失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_submit_task_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_aa7b122c8e0e") : "提交任务失败: ") + error.message));
                 btn.disabled = false;
                 btn.classList.remove('disabled');
                 generatingLocationName = null;
@@ -7042,10 +7043,10 @@
 
                         if (generatedImages.length > 0) {
                             statusSpan.textContent = `[${locationName}] 完成！已生成 ${generatedImages.length} 张多角度图`;
-                            showSuccess(window.t ? window.t('success_multi_angle_done', {name: locationName, count: generatedImages.length}) : `[${locationName}] 多角度生图完成！共 ${generatedImages.length} 张图片已保存到暂存区`);
+                            showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_multi_angle_done', {name: locationName, count: generatedImages.length}) : `[${locationName}] 多角度生图完成！共 ${generatedImages.length} 张图片已保存到暂存区`);
                         } else {
                             statusSpan.textContent = `[${locationName}] 任务完成但无图片`;
-                            showWarning(window.t ? window.t('warn_no_images_generated') : '任务完成，但未生成任何图片');
+                            showWarning(typeof window !== 'undefined' && window.t ? window.t('warn_no_images_generated') : '任务完成，但未生成任何图片');
                         }
 
                         btn.disabled = false;
@@ -7065,7 +7066,7 @@
                         });
 
                         statusSpan.textContent = `[${locationName}] 失败: ${task.error_message || '未知错误'}`;
-                        showError(window.t ? window.t('error_multi_angle_failed_named', {name: locationName, error: task.error_message || (window.t ? window.t('error_unknown') : '未知错误')}) : `[${locationName}] 多角度生图失败: ${task.error_message || '未知错误'}`);
+                        showError(typeof window !== 'undefined' && window.t ? window.t('error_multi_angle_failed_named', {name: locationName, error: task.error_message || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_13046421c719", { value0: locationName, value1: task.error_message || '未知错误' }) : `[${locationName}] 多角度生图失败: ${task.error_message || '未知错误'}`));
                         btn.disabled = false;
                         btn.classList.remove('disabled');
                     }
@@ -7092,23 +7093,23 @@
             const statusSpan = document.getElementById('preview-generate-status');
 
             if (!previewMainImage) {
-                showError(window.t ? window.t('error_no_main_image') : '主图信息不存在，无法生成');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_no_main_image') : (typeof window !== 'undefined' && window.t ? window.t("legacy_a3c1cf42f855") : "主图信息不存在，无法生成"));
                 return;
             }
 
             if (!previewDescription) {
-                showError(window.t ? window.t('error_empty_scene_desc') : '场景描述为空，无法生成');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_empty_scene_desc') : (typeof window !== 'undefined' && window.t ? window.t("legacy_4c069dc75a22") : "场景描述为空，无法生成"));
                 return;
             }
 
             if (!previewLocationName) {
-                showError(window.t ? window.t('error_empty_scene_name') : '场景名称为空，无法生成');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_empty_scene_name') : (typeof window !== 'undefined' && window.t ? window.t("legacy_2f031afd5ae0") : "场景名称为空，无法生成"));
                 return;
             }
 
             const textToImageModelSelect = document.getElementById('text-to-image-model-selector');
             if (!textToImageModelSelect || !textToImageModelSelect.value) {
-                showError(window.t ? window.t('error_select_image_model') : '请先选择生图模型');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_select_image_model') : (typeof window !== 'undefined' && window.t ? window.t("legacy_f9c37be70bfe") : "请先选择生图模型"));
                 return;
             }
 
@@ -7141,7 +7142,7 @@
                 const result = await response.json();
 
                 if (!result.success) {
-                    showError((window.t ? window.t('error_submit_task_failed', {error: result.error}) : '提交任务失败: ' + result.error));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_submit_task_failed', {error: result.error}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_aa7b122c8e0e") : "提交任务失败: ") + result.error));
                     statusSpan.textContent = '提交失败';
                     btn.disabled = false;
                     btn.classList.remove('disabled');
@@ -7158,7 +7159,7 @@
             } catch (error) {
                 console.error('提交多角度生图任务出错:', error);
                 statusSpan.textContent = '提交失败';
-                showError((window.t ? window.t('error_submit_task_failed', {error: error.message}) : '提交任务失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_submit_task_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_aa7b122c8e0e") : "提交任务失败: ") + error.message));
                 btn.disabled = false;
                 btn.classList.remove('disabled');
             }
@@ -7236,10 +7237,10 @@
 
                         if (generatedImages.length > 0) {
                             statusSpan.textContent = `完成！已生成 ${generatedImages.length} 张多角度图`;
-                            showSuccess(window.t ? window.t('success_multi_angle_done_short', {count: generatedImages.length}) : `多角度生图完成！共 ${generatedImages.length} 张图片已保存到暂存区`);
+                            showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_multi_angle_done_short', {count: generatedImages.length}) : `多角度生图完成！共 ${generatedImages.length} 张图片已保存到暂存区`);
                         } else {
                             statusSpan.textContent = '任务完成但无图片';
-                            showWarning(window.t ? window.t('warn_no_images_generated') : '任务完成，但未生成任何图片');
+                            showWarning(typeof window !== 'undefined' && window.t ? window.t('warn_no_images_generated') : '任务完成，但未生成任何图片');
                         }
 
                         btn.disabled = false;
@@ -7249,7 +7250,7 @@
                         multiAnglePollInterval = null;
 
                         statusSpan.textContent = `失败: ${task.error_message || '未知错误'}`;
-                        showError(window.t ? window.t('error_multi_angle_failed', {error: task.error_message || (window.t ? window.t('error_unknown') : '未知错误')}) : `多角度生图失败: ${task.error_message || '未知错误'}`);
+                        showError(typeof window !== 'undefined' && window.t ? window.t('error_multi_angle_failed', {error: task.error_message || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_928de2ed2f47", { value0: task.error_message || '未知错误' }) : `多角度生图失败: ${task.error_message || '未知错误'}`));
                         btn.disabled = false;
                         btn.classList.remove('disabled');
                     }
@@ -7279,18 +7280,18 @@
 
             if (!angleInfo) {
                 console.warn('未匹配的角度标签:', img.label);
-                showError(window.t ? window.t('error_unsupported_angle', {label: img.label}) : '不支持的角度标签: ' + img.label);
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_unsupported_angle', {label: img.label}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_75f6bb813f33") : "不支持的角度标签: ") + img.label);
                 return;
             }
 
             if (!previewMainImage) {
-                showError(window.t ? window.t('error_no_main_image') : '主图信息不存在，无法生成');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_no_main_image') : (typeof window !== 'undefined' && window.t ? window.t("legacy_a3c1cf42f855") : "主图信息不存在，无法生成"));
                 return;
             }
 
             const textToImageModelSelect = document.getElementById('text-to-image-model-selector');
             if (!textToImageModelSelect || !textToImageModelSelect.value) {
-                showError(window.t ? window.t('error_select_image_model') : '请先选择生图模型');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_select_image_model') : (typeof window !== 'undefined' && window.t ? window.t("legacy_f9c37be70bfe") : "请先选择生图模型"));
                 return;
             }
 
@@ -7324,11 +7325,11 @@
                 if (result.success) {
                     await pollPreviewSingleAngleTask(result.task_key, index, img.label, btn);
                 } else {
-                    showError((window.t ? window.t('error_generate_failed', {error: result.error}) : '生成失败: ' + result.error));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_generate_failed', {error: result.error}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_d2b740fbeecc") : "生成失败: ") + result.error));
                     if (btn) { btn.textContent = '生成'; btn.disabled = false; }
                 }
             } catch (error) {
-                showError((window.t ? window.t('error_generate_failed', {error: error.message}) : '生成失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_generate_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_d2b740fbeecc") : "生成失败: ") + error.message));
                 if (btn) { btn.textContent = '生成'; btn.disabled = false; }
             }
         }
@@ -7340,7 +7341,7 @@
 
             const poll = async () => {
                 if (Date.now() - startTime > maxWait) {
-                    showError(window.t ? window.t('error_generate_timeout') : '生成超时');
+                    showError(typeof window !== 'undefined' && window.t ? window.t('error_generate_timeout') : (typeof window !== 'undefined' && window.t ? window.t("legacy_b60976e35087") : "生成超时"));
                     if (btn) { btn.textContent = '生成'; btn.disabled = false; }
                     return;
                 }
@@ -7368,11 +7369,11 @@
                             };
                             document.getElementById('preview-image').src = generatedImages[0].url;
                             renderImageThumbnails();
-                            showSuccess(window.t ? window.t('success_generated') : '生成成功');
+                            showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_generated') : '生成成功');
                         }
                         if (btn) { btn.textContent = '生成'; btn.disabled = false; }
                     } else if (task.status === -1) {  // FAILED
-                        showError(window.t ? window.t('error_generate_failed', {error: task.error_message || (window.t ? window.t('error_unknown') : '未知错误')}) : '生成失败: ' + (task.error_message || '未知错误'));
+                        showError(typeof window !== 'undefined' && window.t ? window.t('error_generate_failed', {error: task.error_message || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_d2b740fbeecc") : "生成失败: ") + (task.error_message || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误")));
                         if (btn) { btn.textContent = '生成'; btn.disabled = false; }
                     } else if (task.status === 1) {  // PROCESSING
                         const currentIdx = task.current_angle_index;
@@ -7416,7 +7417,7 @@
 
         // 上传失败提示：透传后端具体原因（i18n 文案含 {error} 占位符），后端未返回原因时兜底“未知错误”
         function uploadErrorText(rawError) {
-            const detail = rawError || (window.t ? window.t('error_unknown') : '未知错误');
+            const detail = rawError || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : '未知错误');
             return window.t ? window.t('error_upload_failed', {error: detail}) : '上传失败: ' + detail;
         }
 
@@ -7448,7 +7449,7 @@
                 const actual = formatFileSize(file.size);
                 showError(window.t
                     ? window.t('error_image_too_large', {size: uploadImageLimitMb, actual: actual})
-                    : '图片大小不能超过' + uploadImageLimitMb + 'MB，当前文件' + actual);
+                    : (typeof window !== 'undefined' && window.t ? window.t("legacy_ddd256afc5f9") : "图片大小不能超过") + uploadImageLimitMb + (typeof window !== 'undefined' && window.t ? window.t("legacy_e94aafa77c61") : "MB，当前文件") + actual);
                 return false;
             }
             return true;
@@ -7469,7 +7470,7 @@
             if (!file) return false;
 
             if (!file.type || !file.type.startsWith('image/')) {
-                showError(window.t ? window.t('error_select_image_file') : '请选择图片文件');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_select_image_file') : (typeof window !== 'undefined' && window.t ? window.t("legacy_35fc560913c0") : "请选择图片文件"));
                 return false;
             }
 
@@ -7506,7 +7507,7 @@
                         // 画风参考图：上传成功后自动识别并弹出确认框，无需再点「识别画风」
                         await autoRecognizeStyleAfterUpload();
                     } else {
-                        showSuccess(window.t ? window.t('success_image_uploaded') : '图片上传成功');
+                        showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_image_uploaded') : '图片上传成功');
                     }
                     return true;
                 }
@@ -7625,8 +7626,8 @@
             const collapsed = section.classList.contains('is-collapsed');
             btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
             btn.title = collapsed
-                ? (window.t ? window.t('style_recognize_expand') : '展开画风识别')
-                : (window.t ? window.t('style_recognize_collapse') : '收起画风识别');
+                ? (typeof window !== 'undefined' && window.t ? window.t('style_recognize_expand') : '展开画风识别')
+                : (typeof window !== 'undefined' && window.t ? window.t('style_recognize_collapse') : '收起画风识别');
         }
 
         function restoreStyleRecognizeCollapseState() {
@@ -7855,8 +7856,8 @@
         // 确认后按链接默认行为（target="_blank"）新标签页打开。
         function confirmJimengExplore(event) {
             const ok = confirm(
-                '即将打开即梦AI探索页。\n\n' +
-                '提示：进入后点击顶部「其他」标签，即可看到可参考的画风。'
+                (typeof window !== 'undefined' && window.t ? window.t("legacy_3421d83de293") : "即将打开即梦AI探索页。\n\n") +
+                (typeof window !== 'undefined' && window.t ? window.t("legacy_02a931a5b3be") : "提示：进入后点击顶部「其他」标签，即可看到可参考的画风。")
             );
             if (!ok) {
                 if (event) event.preventDefault();
@@ -7873,7 +7874,7 @@
             updateRecognizeStyleBtn();
             const select = document.getElementById('style-model-select');
             if (!select || !select.value || !cachedStyleModels.length) {
-                showError(window.t ? window.t('style_recognize_no_models') : '无可用视觉模型（需配置密钥）');
+                showError(typeof window !== 'undefined' && window.t ? window.t('style_recognize_no_models') : (typeof window !== 'undefined' && window.t ? window.t("legacy_93e01973d251") : "无可用视觉模型（需配置密钥）"));
                 return;
             }
             await recognizeStyle();
@@ -7887,11 +7888,11 @@
             const model = select && select.value;
             const imageUrl = imgInput && imgInput.value.trim();
             if (!model) {
-                showError(window.t ? window.t('style_recognize_no_models') : '请先选择识别模型');
+                showError(typeof window !== 'undefined' && window.t ? window.t('style_recognize_no_models') : (typeof window !== 'undefined' && window.t ? window.t("legacy_1e434c136e44") : "请先选择识别模型"));
                 return;
             }
             if (!imageUrl) {
-                showError(window.t ? window.t('style_recognize_upload') : '请先上传画风参考图');
+                showError(typeof window !== 'undefined' && window.t ? window.t('style_recognize_upload') : (typeof window !== 'undefined' && window.t ? window.t("legacy_c09bb84a76d2") : "请先上传画风参考图"));
                 return;
             }
             const selectedOption = select.options[select.selectedIndex];
@@ -7923,10 +7924,10 @@
                 if (data.success) {
                     showStyleConfirmModal(data);
                 } else {
-                    showError((window.t ? window.t('style_recognize_failed', {error: data.error}) : ('画风识别失败: ' + (data.error || ''))));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('style_recognize_failed', {error: data.error}) : ((typeof window !== 'undefined' && window.t ? window.t("legacy_94a80ed37901") : "画风识别失败: ") + (data.error || ''))));
                 }
             } catch (e) {
-                showError((window.t ? window.t('style_recognize_failed', {error: e.message}) : ('画风识别失败: ' + e.message)));
+                showError((typeof window !== 'undefined' && window.t ? window.t('style_recognize_failed', {error: e.message}) : ((typeof window !== 'undefined' && window.t ? window.t("legacy_94a80ed37901") : "画风识别失败: ") + e.message)));
             } finally {
                 if (btn) {
                     btn.dataset.recognizing = '0';
@@ -7967,7 +7968,7 @@
             const pending = window.__pendingStyleRecognition || {};
             const visualStyle = (document.getElementById('confirm-visual-style').value || '').trim();
             if (!visualStyle) {
-                showError(window.t ? window.t('style_confirm_empty') : '画面风格不能为空');
+                showError(typeof window !== 'undefined' && window.t ? window.t('style_confirm_empty') : (typeof window !== 'undefined' && window.t ? window.t("legacy_ddcf6771a535") : "画面风格不能为空"));
                 return;
             }
             const payload = {
@@ -7989,7 +7990,7 @@
                 const data = await response.json();
                 if (data.success) {
                     closeStyleConfirmModal();
-                    showSuccess(data.message || (window.t ? window.t('style_recognize_success') : '✓ 已更新世界画风设定，本次识别已记录'));
+                    showSuccess(data.message || (typeof window !== 'undefined' && window.t ? window.t('style_recognize_success') : '✓ 已更新世界画风设定，本次识别已记录'));
                     // 刷新暂存区世界列表，让 world.json 文件变化可见
                     if (typeof loadFiles === 'function' && currentFileType === 'worlds') {
                         loadFiles('worlds');
@@ -8001,10 +8002,10 @@
                     ].join('\n');
                     await notifyAgentAssetUpdated(notificationMessage);
                 } else {
-                    showError(data.error || (window.t ? window.t('style_recognize_failed', {error: ''}) : '写入失败'));
+                    showError(data.error || (typeof window !== 'undefined' && window.t ? window.t('style_recognize_failed', {error: ''}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_f11e4f82a1eb") : "写入失败")));
                 }
             } catch (e) {
-                showError((window.t ? window.t('style_recognize_failed', {error: e.message}) : ('写入失败: ' + e.message)));
+                showError((typeof window !== 'undefined' && window.t ? window.t('style_recognize_failed', {error: e.message}) : ((typeof window !== 'undefined' && window.t ? window.t("legacy_275c4871418b") : "写入失败: ") + e.message)));
             }
         }
 
@@ -8020,7 +8021,7 @@
                 }
 
                 if (!data.success) {
-                    showError(window.t ? window.t('error_fetch_character_failed') : '获取角色信息失败');
+                    showError(typeof window !== 'undefined' && window.t ? window.t('error_fetch_character_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_b9041e24ca8b") : "获取角色信息失败"));
                     return;
                 }
 
@@ -8031,11 +8032,11 @@
                         if (content.trim()) {
                             jsonData = JSON.parse(content);
                         } else {
-                            showError(window.t ? window.t('error_empty_character_data') : '角色数据为空');
+                            showError(typeof window !== 'undefined' && window.t ? window.t('error_empty_character_data') : (typeof window !== 'undefined' && window.t ? window.t("legacy_76b4799ef50e") : "角色数据为空"));
                             return;
                         }
                     } catch (e) {
-                        showError(window.t ? window.t('error_parse_character_data') : '无法解析角色数据');
+                        showError(typeof window !== 'undefined' && window.t ? window.t('error_parse_character_data') : (typeof window !== 'undefined' && window.t ? window.t("legacy_f83cea24df45") : "无法解析角色数据"));
                         return;
                     }
                 }
@@ -8048,16 +8049,16 @@
 
                 const audio = new Audio(defaultVoice);
                 audio.onerror = () => {
-                    showError(window.t ? window.t('error_audio_load_failed') : '音频加载失败');
+                    showError(typeof window !== 'undefined' && window.t ? window.t('error_audio_load_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_f511d1c67ad4") : "音频加载失败"));
                 };
                 audio.play().catch(err => {
-                    showError(window.t ? window.t('error_play_failed', {error: err.message}) : '播放失败：' + err.message);
+                    showError(typeof window !== 'undefined' && window.t ? window.t('error_play_failed', {error: err.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_b6a1a003b78d") : "播放失败：") + err.message);
                 });
 
-                showSuccess(window.t ? window.t('success_playing_voice', {name: characterName}) : `正在播放 ${characterName} 的音色`);
+                showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_playing_voice', {name: characterName}) : `正在播放 ${characterName} 的音色`);
             } catch (error) {
                 console.error('播放角色音色失败:', error);
-                showError(window.t ? window.t('error_play_failed') : '播放失败');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_play_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_20cca83dc94e") : "播放失败"));
             }
         }
 
@@ -8065,7 +8066,7 @@
             // 从相对路径提取文件类型和文件名
             const pathParts = relativePath.split('/');
             if (pathParts.length < 4) {
-                showError(window.t ? window.t('error_invalid_file_path') : '无效的文件路径');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_invalid_file_path') : (typeof window !== 'undefined' && window.t ? window.t("legacy_555fba237f54") : "无效的文件路径"));
                 return;
             }
             
@@ -8082,9 +8083,9 @@
             const typeName = typeNames[fileType] || '文件';
             
             const confirmed = confirm(
-                `⚠️ 删除暂存区${typeName}\n\n` +
-                `确定要删除 "${fileName}" 吗？\n\n` +
-                `提示：此操作只会删除暂存区的文件，工作流中的${typeName}不会被删除。`
+                (typeof window !== 'undefined' && window.t ? window.t("legacy_f76c16d83bd5", { value0: typeName }) : `⚠️ 删除暂存区${typeName}\n\n`) +
+                (typeof window !== 'undefined' && window.t ? window.t("legacy_a24339651d35", { value0: fileName }) : `确定要删除 "${fileName}" 吗？\n\n`) +
+                (typeof window !== 'undefined' && window.t ? window.t("legacy_e87b705234bb", { value0: typeName }) : `提示：此操作只会删除暂存区的文件，画布中的${typeName}不会被删除。`)
             );
             
             if (!confirmed) {
@@ -8105,14 +8106,14 @@
                 const data = await response.json();
                 
                 if (data.success) {
-                    showSuccess(window.t ? window.t('success_deleted') : '删除成功');
+                    showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_deleted') : '删除成功');
                     // 重新加载文件列表
                     loadFiles(fileType);
                 } else {
-                    showError((window.t ? window.t('error_delete_failed', {error: data.error}) : '删除失败: ' + data.error));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_delete_failed', {error: data.error}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_48477dd59e05") : "删除失败: ") + data.error));
                 }
             } catch (error) {
-                showError((window.t ? window.t('error_delete_failed', {error: error.message}) : '删除失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_delete_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_48477dd59e05") : "删除失败: ") + error.message));
             }
         }
 
@@ -8158,7 +8159,7 @@
 
             try {
                 if (!newContent.trim()) {
-                    showError(window.t ? window.t('error_file_content_empty') : '文件内容不能为空');
+                    showError(typeof window !== 'undefined' && window.t ? window.t('error_file_content_empty') : (typeof window !== 'undefined' && window.t ? window.t("legacy_627f9607db6e") : "文件内容不能为空"));
                     return;
                 }
 
@@ -8183,7 +8184,7 @@
 
                 const data = await response.json();
                 if (data.success) {
-                    showSuccess(window.t ? window.t('success_file_updated', {name: fileName}) : `✓ 文件已更新: ${fileName}`);
+                    showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_file_updated', {name: fileName}) : `✓ 文件已更新: ${fileName}`);
                     closeEditModal();
                     await loadFiles(fileType);
 
@@ -8197,10 +8198,10 @@
                     const notificationMessage = `系统通知：${fileTypeMap[fileType]} "${fileName}" 已被用户编辑更新，请重新读取最新内容。`;
                     await notifyAgentAssetUpdated(notificationMessage);
                 } else {
-                    showError((window.t ? window.t('error_save_failed', {error: data.error || (window.t ? window.t('error_unknown') : '未知错误')}) : '保存失败: ' + (data.error || '未知错误')));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_save_failed', {error: data.error || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_84bd3b614686") : "保存失败: ") + (data.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))));
                 }
             } catch (error) {
-                showError((window.t ? window.t('error_save_file_failed', {error: error.message}) : '保存文件失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_save_file_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_03af09fa2750") : "保存文件失败: ") + error.message));
             } finally {
                 isSavingEditedFile = false;
             }
@@ -8252,7 +8253,7 @@
 
             // 验证文件类型
             if (!file.type.startsWith('image/')) {
-                showError(window.t ? window.t('error_select_image_file') : '请选择图片文件');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_select_image_file') : (typeof window !== 'undefined' && window.t ? window.t("legacy_35fc560913c0") : "请选择图片文件"));
                 event.target.value = '';
                 return;
             }
@@ -8290,7 +8291,7 @@
                 if (data.success) {
                     addCharMultiImageItem(list, label, data.url, undefined);
                     labelInput.value = '';
-                    showSuccess(window.t ? window.t('success_image_uploaded') : '图片上传成功');
+                    showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_image_uploaded') : '图片上传成功');
                 } else {
                     showError(uploadErrorText(data.error));
                 }
@@ -8533,8 +8534,8 @@
             const btn = document.getElementById('world-deleted-toggle');
             if (!btn) return;
             const label = worldListMode === 'deleted'
-                ? (window.t ? window.t('back_to_world_list') : '返回世界列表')
-                : (window.t ? window.t('view_deleted_worlds') : '查看已隐藏的世界');
+                ? (typeof window !== 'undefined' && window.t ? window.t('back_to_world_list') : '返回世界列表')
+                : (typeof window !== 'undefined' && window.t ? window.t('view_deleted_worlds') : '查看已隐藏的世界');
             btn.innerHTML = `<span>${label}</span>`;
             btn.classList.toggle('active-mode', worldListMode === 'deleted');
         }
@@ -8550,12 +8551,12 @@
                 let emptyText;
                 if (isDeletedMode) {
                     emptyText = hasKeyword
-                        ? (window.t ? window.t('no_deleted_worlds_found') : '未找到匹配的已隐藏世界')
-                        : (window.t ? window.t('no_deleted_worlds') : '暂无已隐藏的世界');
+                        ? (typeof window !== 'undefined' && window.t ? window.t('no_deleted_worlds_found') : '未找到匹配的已隐藏世界')
+                        : (typeof window !== 'undefined' && window.t ? window.t('no_deleted_worlds') : '暂无已隐藏的世界');
                 } else {
                     emptyText = hasKeyword
-                        ? (window.t ? window.t('no_worlds_found') : '未找到匹配的世界')
-                        : (window.t ? window.t('no_worlds') : '暂无世界');
+                        ? (typeof window !== 'undefined' && window.t ? window.t('no_worlds_found') : '未找到匹配的世界')
+                        : (typeof window !== 'undefined' && window.t ? window.t('no_worlds') : '暂无世界');
                 }
                 worldList.innerHTML = `<div class="world-empty">${emptyText}</div>`;
                 return;
@@ -8802,7 +8803,7 @@
                     showError(
                         window.t
                             ? window.t('error_hide_world_failed', { error: errorText })
-                            : `隐藏世界失败: ${errorText}`
+                            : (typeof window !== 'undefined' && window.t ? window.t("legacy_ee0430dc7e76", { value0: errorText }) : `隐藏世界失败: ${errorText}`)
                     );
                 }
             } catch (error) {
@@ -8810,7 +8811,7 @@
                 showError(
                     window.t
                         ? window.t('error_hide_world_failed', { error: error.message })
-                        : `隐藏世界失败: ${error.message}`
+                        : (typeof window !== 'undefined' && window.t ? window.t("legacy_ee0430dc7e76", { value0: error.message }) : `隐藏世界失败: ${error.message}`)
                 );
             }
         }
@@ -8852,7 +8853,7 @@
                     showError(
                         window.t
                             ? window.t('error_delete_world_failed', { error: errorText })
-                            : `删除世界失败: ${errorText}`
+                            : (typeof window !== 'undefined' && window.t ? window.t("legacy_a541dcb7b305", { value0: errorText }) : `删除世界失败: ${errorText}`)
                     );
                 }
             } catch (error) {
@@ -8860,7 +8861,7 @@
                 showError(
                     window.t
                         ? window.t('error_delete_world_failed', { error: error.message })
-                        : `删除世界失败: ${error.message}`
+                        : (typeof window !== 'undefined' && window.t ? window.t("legacy_a541dcb7b305", { value0: error.message }) : `删除世界失败: ${error.message}`)
                 );
             }
         }
@@ -8887,7 +8888,7 @@
                     showError(
                         window.t
                             ? window.t('error_restore_world_failed', { error: msg })
-                            : `恢复世界失败: ${msg}`
+                            : (typeof window !== 'undefined' && window.t ? window.t("legacy_e8146bff552f", { value0: msg }) : `恢复世界失败: ${msg}`)
                     );
                 }
             } catch (error) {
@@ -8895,7 +8896,7 @@
                 showError(
                     window.t
                         ? window.t('error_restore_world_failed', { error: error.message })
-                        : `恢复世界失败: ${error.message}`
+                        : (typeof window !== 'undefined' && window.t ? window.t("legacy_e8146bff552f", { value0: error.message }) : `恢复世界失败: ${error.message}`)
                 );
             }
         }
@@ -9024,7 +9025,7 @@
             const storyType = normalizeStoryType(document.getElementById('new-world-story-type').value);
 
             if (!name) {
-                showNewWorldFormError(window.t ? window.t('error_enter_world_name') : '请输入世界名称');
+                showNewWorldFormError(typeof window !== 'undefined' && window.t ? window.t('error_enter_world_name') : '请输入世界名称');
                 return;
             }
 
@@ -9034,7 +9035,7 @@
             if (createBtn) { createBtn.disabled = true; createBtn.textContent = '创建中...'; }
 
             try {
-                updateStatus(window.t ? window.t('status_creating_world') : '正在创建世界...');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_creating_world') : '正在创建世界...');
                 const response = await fetch('/api/worlds', {
                     method: 'POST',
                     headers: {
@@ -9051,13 +9052,13 @@
 
                 const data = await response.json().catch(() => ({}));
                 if (data.code === 0) {
-                    showSuccess(window.t ? window.t('success_world_created_detail', {name: name}) : `✓ 世界 "${name}" 创建成功！`);
+                    showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_world_created_detail', {name: name}) : `✓ 世界 "${name}" 创建成功！`);
                     closeNewWorldModal();
                     // 新建世界一定出现在正常列表；若当前在「已隐藏」视图则切回
                     worldListMode = 'active';
                     updateWorldDeletedToggleUI();
                     await loadUserWorlds();
-                    updateStatus(window.t ? window.t('status_world_created') : '世界创建完成');
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_world_created') : '世界创建完成');
 
                     // 自动选中新创建的世界
                     if (data.data && data.data.id) {
@@ -9067,11 +9068,11 @@
                     // 后端业务错误（含重名「该世界已经存在，请选择其他名称」）原样透传，行内展示
                     const fallback = window.t ? window.t('error_unknown') : '未知错误';
                     showNewWorldFormError(data.message || fallback);
-                    updateStatus(window.t ? window.t('status_create_failed') : '创建失败');
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_create_failed') : '创建失败');
                 }
             } catch (error) {
                 showNewWorldFormError(error && error.message ? error.message : '网络异常，创建世界失败');
-                updateStatus(window.t ? window.t('status_create_failed') : '创建失败');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_create_failed') : '创建失败');
             } finally {
                 if (createBtn) { createBtn.disabled = false; createBtn.textContent = originText || '创建世界'; }
             }
@@ -9155,22 +9156,22 @@
             const episode = parseInt(episodeValue);
 
             if (!title) {
-                showError(window.t ? window.t('error_enter_script_title') : '请输入剧本标题');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_enter_script_title') : (typeof window !== 'undefined' && window.t ? window.t("legacy_4dcf57501e80") : "请输入剧本标题"));
                 return;
             }
             const scriptTitleLabel = window.t ? window.t('label_script_title') : '剧本标题';
             if (!validateEntityName(title, scriptTitleLabel)) return;
             if (!episodeValue || isNaN(episode) || episode < 1) {
-                showError(window.t ? window.t('error_invalid_episode_num') : '请输入有效的集数（正整数）');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_invalid_episode_num') : (typeof window !== 'undefined' && window.t ? window.t("legacy_8a39a0e4928a") : "请输入有效的集数（正整数）"));
                 return;
             }
             if (existingEpisodes.includes(episode)) {
-                showError(window.t ? window.t('error_episode_exists', {episode: episode}) : `第 ${episode} 集已存在，请选择其他集数`);
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_episode_exists', {episode: episode}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_94f72592d771", { value0: episode }) : `第 ${episode} 集已存在，请选择其他集数`));
                 return;
             }
 
             try {
-                updateStatus(window.t ? window.t('status_creating_script') : '正在创建剧本...');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_creating_script') : '正在创建剧本...');
                 const now = new Date().toISOString();
                 const scriptData = JSON.stringify({
                     user_id: USER_ID,
@@ -9195,17 +9196,17 @@
 
                 const data = await response.json();
                 if (data.success) {
-                    showSuccess(window.t ? window.t('success_script_created_detail', {title: title, episode: episode}) : `✓ 剧本 "${title}"（第${episode}集）创建成功！`);
+                    showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_script_created_detail', {title: title, episode: episode}) : `✓ 剧本 "${title}"（第${episode}集）创建成功！`);
                     closeNewScriptModal();
                     await loadFiles('scripts');
-                    updateStatus(window.t ? window.t('status_script_created') : '剧本创建完成');
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_script_created') : '剧本创建完成');
                 } else {
-                    showError((window.t ? window.t('error_create_script_failed', {error: data.error || (window.t ? window.t('error_unknown') : '未知错误')}) : '创建剧本失败: ' + (data.error || '未知错误')));
-                    updateStatus(window.t ? window.t('status_create_failed') : '创建失败');
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_create_script_failed', {error: data.error || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_5559f828a988") : "创建剧本失败: ") + (data.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))));
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_create_failed') : '创建失败');
                 }
             } catch (error) {
-                showError((window.t ? window.t('error_create_script_failed', {error: error.message}) : '创建剧本失败: ' + error.message));
-                updateStatus(window.t ? window.t('status_create_failed') : '创建失败');
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_create_script_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_5559f828a988") : "创建剧本失败: ") + error.message));
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_create_failed') : '创建失败');
             }
         }
 
@@ -9268,13 +9269,13 @@
 
         async function createNewCharacter() {
             const name = document.getElementById('new-char-name').value.trim();
-            if (!name) { showError(window.t ? window.t('error_enter_character_name') : '请输入角色名称'); return; }
+            if (!name) { showError(typeof window !== 'undefined' && window.t ? window.t('error_enter_character_name') : (typeof window !== 'undefined' && window.t ? window.t("legacy_089ccdbcd684") : "请输入角色名称")); return; }
             const characterNameLabel = window.t ? window.t('label_character_name') : '角色名称';
             if (!validateEntityName(name, characterNameLabel)) return;
-            if (existingCharacters.includes(name)) { showError(window.t ? window.t('error_character_exists', {name: name}) : `角色"${name}"已存在`); return; }
+            if (existingCharacters.includes(name)) { showError(typeof window !== 'undefined' && window.t ? window.t('error_character_exists', {name: name}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_00509de357a7", { value0: name }) : `角色"${name}"已存在`)); return; }
 
             try {
-                updateStatus(window.t ? window.t('status_creating_character') : '正在创建角色...');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_creating_character') : '正在创建角色...');
                 const now = new Date().toISOString();
                 const data = {
                     user_id: USER_ID,
@@ -9298,14 +9299,14 @@
                 });
                 const result = await response.json();
                 if (result.success) {
-                    showSuccess(window.t ? window.t('success_character_created_detail', {name: name}) : `✓ 角色"${name}"创建成功！`);
+                    showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_character_created_detail', {name: name}) : `✓ 角色"${name}"创建成功！`);
                     closeNewCharacterModal();
                     await loadFiles('characters');
                 } else {
-                    showError((window.t ? window.t('error_create_character_failed', {error: result.error || (window.t ? window.t('error_unknown') : '未知错误')}) : '创建角色失败: ' + (result.error || '未知错误')));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_create_character_failed', {error: result.error || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_7b46d710925a") : "创建角色失败: ") + (result.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))));
                 }
             } catch (error) {
-                showError((window.t ? window.t('error_create_character_failed', {error: error.message}) : '创建角色失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_create_character_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_7b46d710925a") : "创建角色失败: ") + error.message));
             }
         }
 
@@ -9366,13 +9367,13 @@
 
         async function createNewLocation() {
             const name = document.getElementById('new-loc-name').value.trim();
-            if (!name) { showError(window.t ? window.t('error_enter_scene_name') : '请输入场景名称'); return; }
+            if (!name) { showError(typeof window !== 'undefined' && window.t ? window.t('error_enter_scene_name') : (typeof window !== 'undefined' && window.t ? window.t("legacy_6ee935a6956c") : "请输入场景名称")); return; }
             const locationNameLabel = window.t ? window.t('label_scene_name') : '场景名称';
             if (!validateEntityName(name, locationNameLabel)) return;
-            if (existingLocations.includes(name)) { showError(window.t ? window.t('error_scene_exists', {name: name}) : `场景"${name}"已存在`); return; }
+            if (existingLocations.includes(name)) { showError(typeof window !== 'undefined' && window.t ? window.t('error_scene_exists', {name: name}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_2dd2099cd171", { value0: name }) : `场景"${name}"已存在`)); return; }
 
             try {
-                updateStatus(window.t ? window.t('status_creating_scene') : '正在创建场景...');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_creating_scene') : '正在创建场景...');
                 const now = new Date().toISOString();
                 const parentName = (document.getElementById('new-loc-parent').value || '').trim() || null;
                 const data = {
@@ -9394,14 +9395,14 @@
                 });
                 const result = await response.json();
                 if (result.success) {
-                    showSuccess(window.t ? window.t('success_scene_created_detail', {name: name}) : `✓ 场景"${name}"创建成功！`);
+                    showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_scene_created_detail', {name: name}) : `✓ 场景"${name}"创建成功！`);
                     closeNewLocationModal();
                     await loadFiles('locations');
                 } else {
-                    showError((window.t ? window.t('error_create_scene_failed', {error: result.error || (window.t ? window.t('error_unknown') : '未知错误')}) : '创建场景失败: ' + (result.error || '未知错误')));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_create_scene_failed', {error: result.error || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_d66c0c627048") : "创建场景失败: ") + (result.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))));
                 }
             } catch (error) {
-                showError((window.t ? window.t('error_create_scene_failed', {error: error.message}) : '创建场景失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_create_scene_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_d66c0c627048") : "创建场景失败: ") + error.message));
             }
         }
 
@@ -9455,11 +9456,11 @@
 
         async function createNewProp() {
             const name = document.getElementById('new-prop-name').value.trim();
-            if (!name) { showError(window.t ? window.t('error_enter_prop_name') : '请输入道具名称'); return; }
-            if (existingProps.includes(name)) { showError(window.t ? window.t('error_prop_exists', {name: name}) : `道具"${name}"已存在`); return; }
+            if (!name) { showError(typeof window !== 'undefined' && window.t ? window.t('error_enter_prop_name') : (typeof window !== 'undefined' && window.t ? window.t("legacy_0a4c1ff9c251") : "请输入道具名称")); return; }
+            if (existingProps.includes(name)) { showError(typeof window !== 'undefined' && window.t ? window.t('error_prop_exists', {name: name}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_d8778a823153", { value0: name }) : `道具"${name}"已存在`)); return; }
 
             try {
-                updateStatus(window.t ? window.t('status_creating_prop') : '正在创建道具...');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_creating_prop') : '正在创建道具...');
                 const now = new Date().toISOString();
                 const data = {
                     user_id: USER_ID,
@@ -9478,14 +9479,14 @@
                 });
                 const result = await response.json();
                 if (result.success) {
-                    showSuccess(window.t ? window.t('success_prop_created_detail', {name: name}) : `✓ 道具"${name}"创建成功！`);
+                    showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_prop_created_detail', {name: name}) : `✓ 道具"${name}"创建成功！`);
                     closeNewPropModal();
                     await loadFiles('props');
                 } else {
-                    showError((window.t ? window.t('error_create_prop_failed', {error: result.error || (window.t ? window.t('error_unknown') : '未知错误')}) : '创建道具失败: ' + (result.error || '未知错误')));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_create_prop_failed', {error: result.error || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_1ef1103dca66") : "创建道具失败: ") + (result.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))));
                 }
             } catch (error) {
-                showError((window.t ? window.t('error_create_prop_failed', {error: error.message}) : '创建道具失败: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_create_prop_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_1ef1103dca66") : "创建道具失败: ") + error.message));
             }
         }
 
@@ -9510,7 +9511,7 @@
 
         function openComputingPowerLogsModal() {
             if (!AUTH_TOKEN) {
-                updateStatus(window.t ? window.t('status_auth_missing') : '缺少认证信息', 'error');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_auth_missing') : '缺少认证信息', 'error');
                 return;
             }
             
@@ -9548,7 +9549,7 @@
                 const response = await fetch('/api/system/server-config');
                 const data = await response.json();
                 if (data.data && data.data.is_local) {
-                    alert(window.t ? window.t('alert_cloud_only_payment') : '只有云端环境才能开启二维码支付。本地模式下，管理员用户请进入后台增加算力，非管理员用户请通知管理员。');
+                    alert(typeof window !== 'undefined' && window.t ? window.t('alert_cloud_only_payment') : (typeof window !== 'undefined' && window.t ? window.t("legacy_df9de02d65ad") : "只有云端环境才能开启二维码支付。本地模式下，管理员用户请进入后台增加算力，非管理员用户请通知管理员。"));
                     return;
                 }
             } catch (e) {
@@ -9690,17 +9691,17 @@
             const storyType = normalizeStoryType(document.getElementById('edit-world-story-type').value);
             
             if (!name) {
-                showError(window.t ? window.t('error_enter_world_name') : '请输入世界名称');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_enter_world_name') : (typeof window !== 'undefined' && window.t ? window.t("legacy_3849087dffef") : "请输入世界名称"));
                 return;
             }
             
             if (!currentEditWorld.id) {
-                showError(window.t ? window.t('error_invalid_world_id') : '无效的世界ID');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_invalid_world_id') : (typeof window !== 'undefined' && window.t ? window.t("legacy_e1f54c308047") : "无效的世界ID"));
                 return;
             }
             
             try {
-                updateStatus(window.t ? window.t('status_saving_world') : '正在保存世界信息...');
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_saving_world') : '正在保存世界信息...');
                 const response = await fetch(`/api/worlds/${currentEditWorld.id}`, {
                     method: 'PUT',
                     headers: {
@@ -9717,18 +9718,18 @@
 
                 const data = await response.json().catch(() => ({}));
                 if (data.code === 0) {
-                    showSuccess(window.t ? window.t('success_world_updated_detail', {name: name}) : `✓ 世界 "${name}" 更新成功！`);
+                    showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_world_updated_detail', {name: name}) : `✓ 世界 "${name}" 更新成功！`);
                     closeEditWorldModal();
                     await loadUserWorlds();
                     await loadCurrentWorldName();
-                    updateStatus(window.t ? window.t('status_world_updated') : '世界信息已更新');
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_world_updated') : '世界信息已更新');
                 } else {
-                    showError((window.t ? window.t('error_update_world_failed', {error: data.message || (window.t ? window.t('error_unknown') : '未知错误')}) : '更新世界失败: ' + (data.message || '未知错误')));
-                    updateStatus(window.t ? window.t('status_update_failed') : '更新失败');
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_update_world_failed', {error: data.message || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_4e255e558615") : "更新世界失败: ") + (data.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))));
+                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_update_failed') : '更新失败');
                 }
             } catch (error) {
-                showError((window.t ? window.t('error_update_world_failed', {error: error.message}) : '更新世界失败: ' + error.message));
-                updateStatus(window.t ? window.t('status_update_failed') : '更新失败');
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_update_world_failed', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_4e255e558615") : "更新世界失败: ") + error.message));
+                updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_update_failed') : '更新失败');
             }
         }
 
@@ -9866,7 +9867,7 @@
             }
 
             // 更新状态显示
-            updateStatus(window.t ? window.t('no_world_selected') : '请选择一个世界开始创作');
+            updateStatus(typeof window !== 'undefined' && window.t ? window.t('no_world_selected') : '请选择一个世界开始创作');
             
             // 更新世界名称显示
             const worldNameDisplay = document.getElementById('world-name-display');
@@ -9930,7 +9931,7 @@
                     message += window.t ? window.t('asset_confirm_missing_images') : '\n以下资产图片尚未生成：\n';
                     missingAssets.forEach(asset => {
                         const typeLabel = window.t ? window.t(`label_${asset.type}`) || asset.type : asset.type;
-                        message += `【${typeLabel}】${asset.items.slice(0, 3).join(window.t ? window.t('separator_comma') || '、' : '、')}`;
+                        message += `【${typeLabel}】${asset.items.slice(0, 3).join(typeof window !== 'undefined' && window.t ? window.t('separator_comma') || '、' : '、')}`;
                         if (asset.items.length > 3) {
                             message += window.t ? window.t('asset_confirm_item_count', { count: asset.items.length }) : ` 等${asset.items.length}项`;
                         }
@@ -9964,7 +9965,7 @@
                             <div onclick="selectMode('canvas')" style="flex:1;background:#0f3460;border:2px solid transparent;border-radius:10px;padding:20px;cursor:pointer;text-align:center;transition:all 0.2s;" onmouseenter="this.style.borderColor='#4f46e5'" onmouseleave="this.style.borderColor='transparent'">
                                 <div style="font-size:36px;margin-bottom:8px;">🎨</div>
                                 <h3 style="color:#e8e8e8;margin:0 0 6px;font-size:16px;">画布模式</h3>
-                                <p style="color:#a0a0b0;margin:0;font-size:12px;">节点式工作流，自由连接各类处理节点</p>
+                                <p style="color:#a0a0b0;margin:0;font-size:12px;">节点式画布，自由连接各类处理节点</p>
                             </div>
                             <div onclick="selectMode('storyboard')" style="flex:1;background:#0f3460;border:2px solid transparent;border-radius:10px;padding:20px;cursor:pointer;text-align:center;transition:all 0.2s;" onmouseenter="this.style.borderColor='#4f46e5'" onmouseleave="this.style.borderColor='transparent'">
                                 <div style="font-size:36px;margin-bottom:8px;">📋</div>
@@ -10006,7 +10007,7 @@
 
             const currentWorldId = window.currentWorldId || WORLD_ID;
             if (!currentWorldId) {
-                alert('请先选择世界');
+                alert((typeof window !== 'undefined' && window.t ? window.t("legacy_ce2ee7f3c3a3") : "请先选择世界"));
                 return;
             }
 
@@ -10043,11 +10044,11 @@
             window.location.href = `/storyboard?${params.toString()}`;
         }
 
-        // 跳转到工作流画布
+        // 跳转到画布
         async function goToWorkflowCanvas() {
-            // 如果没有WORKFLOW_ID，尝试从当前世界获取关联的工作流
+            // 如果没有WORKFLOW_ID，尝试从当前世界获取关联的画布
             if (!WORKFLOW_ID && window.currentWorldId) {
-                // 可以在这里添加获取世界关联工作流的逻辑
+                // 可以在这里添加获取世界关联画布的逻辑
                 console.log('当前世界ID:', window.currentWorldId);
             }
             
@@ -10063,20 +10064,20 @@
                 }
             }
             
-            // 跳转到工作流画布
+            // 跳转到画布
             if (WORKFLOW_ID) {
-                // 传递当前世界ID，供工作流页面自动同步世界配置
+                // 传递当前世界ID，供画布页面自动同步世界配置
                 const currentWorldId = window.currentWorldId || WORLD_ID;
                 let url = `/video-workflow?id=${WORKFLOW_ID}`;
                 if (currentWorldId) {
                     url += `&from_world_id=${currentWorldId}`;
                 }
-                // 传递 auto_load_script 参数，让工作流自动打开剧本选择框
+                // 传递 auto_load_script 参数，让画布自动打开剧本选择框
                 url += `&auto_load_script=true`;
                 window.location.href = url;
             } else {
-                // 没有WORKFLOW_ID，跳转到工作流列表
-                alert(window.t ? window.t('alert_no_workflow') : '未找到关联的工作流，请先创建工作流');
+                // 没有WORKFLOW_ID，跳转到画布列表
+                alert(typeof window !== 'undefined' && window.t ? window.t('alert_no_workflow') : (typeof window !== 'undefined' && window.t ? window.t("legacy_60ed16c77574") : "未找到关联的画布，请先创建画布"));
                 window.location.href = '/video-workflow-list';
             }
         }
@@ -10103,7 +10104,7 @@
             const content = textareaContent || importScriptFileContent;
 
             if (!content) {
-                showError(window.t ? window.t('error_no_script_content') : '请上传文件或输入剧本内容');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_no_script_content') : (typeof window !== 'undefined' && window.t ? window.t("legacy_a0754b23d596") : "请上传文件或输入剧本内容"));
                 return;
             }
 
@@ -10115,11 +10116,11 @@
         function readScriptFile(file) {
             if (!file) return;
             if (!file.name.toLowerCase().endsWith('.txt')) {
-                showError(window.t ? window.t('error_txt_only') : '仅支持 TXT 文件');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_txt_only') : (typeof window !== 'undefined' && window.t ? window.t("legacy_a3e67d505e40") : "仅支持 TXT 文件"));
                 return;
             }
             if (file.size > 5 * 1024 * 1024) {
-                showError(window.t ? window.t('error_file_too_large') : '文件大小不能超过5MB');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_file_too_large') : (typeof window !== 'undefined' && window.t ? window.t("legacy_e283a498b657") : "文件大小不能超过5MB"));
                 return;
             }
 
@@ -10127,14 +10128,14 @@
             reader.onload = function(e) {
                 importScriptFileContent = (e.target.result || '').trim();
                 if (!importScriptFileContent) {
-                    showError(window.t ? window.t('error_file_empty') : '文件内容为空');
+                    showError(typeof window !== 'undefined' && window.t ? window.t('error_file_empty') : (typeof window !== 'undefined' && window.t ? window.t("legacy_b28abd77b8a0") : "文件内容为空"));
                     return;
                 }
                 document.getElementById('drop-zone-text').innerHTML = `${window.t ? window.t('msg_file_selected') : '已选择'}: <strong>${escapeHtml(file.name)}</strong>`;
                 document.getElementById('script-drop-zone').classList.add('has-file');
             };
             reader.onerror = function() {
-                showError(window.t ? window.t('error_read_file_failed') : '读取文件失败');
+                showError(typeof window !== 'undefined' && window.t ? window.t('error_read_file_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_0fec6e87c85a") : "读取文件失败"));
             };
             reader.readAsText(file, 'UTF-8');
         }
@@ -10153,7 +10154,7 @@
                 // 获取当前选择的模型
                 const modelSelector = document.getElementById('model-selector');
                 if (!modelSelector || !modelSelector.value) {
-                    showError(window.t ? window.t('error_select_llm_model') : '请先选择一个 LLM 模型');
+                    showError(typeof window !== 'undefined' && window.t ? window.t('error_select_llm_model') : (typeof window !== 'undefined' && window.t ? window.t("legacy_7637c32520d2") : "请先选择一个 LLM 模型"));
                     debugBtn.disabled = false;
                     debugBtn.textContent = '🧪 测试';
                     return;
@@ -10189,12 +10190,12 @@
 
                 if (!taskResp.success) {
                     console.error('❌ 测试任务创建失败:', taskResp);
-                    showError((window.t ? window.t('error_test_failed', {error: taskResp.error || (window.t ? window.t('error_unknown') : '未知错误')}) : '测试失败: ' + (taskResp.error || '未知错误')));
+                    showError((typeof window !== 'undefined' && window.t ? window.t('error_test_failed', {error: taskResp.error || (typeof window !== 'undefined' && window.t ? window.t('error_unknown') : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_8f41c4b41809") : "测试失败: ") + (taskResp.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误"))));
                     return;
                 }
 
                 console.log('✅ 任务已创建:', taskResp);
-                alert('✅ ' + (window.t ? window.t('alert_test_created', {taskId: taskResp.task_id}) : `测试任务已创建！\n\n📋 任务ID: ${taskResp.task_id}\n\n现在 LLM 将向你提问，请在前端回答，然后观察 LLM 的回复。\n\n💡 提示：打开浏览器控制台（F12）可以看到更详细的 SSE 消息日志。`));
+                alert('✅ ' + (typeof window !== 'undefined' && window.t ? window.t('alert_test_created', {taskId: taskResp.task_id}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_19e176ac1795", { value0: taskResp.task_id }) : `测试任务已创建！\n\n📋 任务ID: ${taskResp.task_id}\n\n现在 LLM 将向你提问，请在前端回答，然后观察 LLM 的回复。\n\n💡 提示：打开浏览器控制台（F12）可以看到更详细的 SSE 消息日志。`)));
 
                 // 2. 监听 SSE
                 let hasQuestion = false;
@@ -10226,7 +10227,7 @@
                             // 验证链路
                             if (hasQuestion && hasReply) {
                                 console.log('🎉 完整链路验证成功：LLM 成功提问并基于回答生成了内容！');
-                                showSuccess(window.t ? window.t('success_test_passed') : '🎉 测试成功！LLM 完整链路验证通过！');
+                                showSuccess(typeof window !== 'undefined' && window.t ? window.t('success_test_passed') : '🎉 测试成功！LLM 完整链路验证通过！');
                             } else {
                                 console.warn('⚠️ 链路验证不完整:', { hasQuestion, hasReply });
                             }
@@ -10240,7 +10241,7 @@
 
             } catch (error) {
                 console.error('❌ 测试过程发生错误:', error);
-                showError((window.t ? window.t('error_test_error', {error: error.message}) : '测试过程发生错误: ' + error.message));
+                showError((typeof window !== 'undefined' && window.t ? window.t('error_test_error', {error: error.message}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_f9fa4d4be27c") : "测试过程发生错误: ") + error.message));
             } finally {
                 debugBtn.disabled = false;
                 debugBtn.textContent = '🧪 测试';
@@ -10293,58 +10294,23 @@
         });
 
         // ========== 语言切换器初始化 ==========
-        function initLanguageSwitcher() {
+        async function initLanguageSwitcher() {
             const container = document.getElementById('i18n-switcher-container');
             if (!container) return;
-
-            const currentLocale = localStorage.getItem('zjt_locale') || 'zh-CN';
-            const isEnglish = currentLocale === 'en';
-
-            // 创建切换按钮
-            const btn = document.createElement('button');
-            btn.className = 'i18n-switcher-btn';
-            btn.innerHTML = isEnglish ? '中文' : 'English';
-            btn.title = isEnglish ? '切换为中文' : 'Switch to English';
-            btn.style.cssText = `
-                padding: 6px 12px;
-                border: 1px solid var(--border-color, #d1d5db);
-                background: var(--bg-primary, #ffffff);
-                color: var(--text-primary, #1f2937);
-                border-radius: 6px;
-                cursor: pointer;
-                font-size: 13px;
-                transition: all 0.3s ease;
-                white-space: nowrap;
-            `;
-
-            btn.onmouseover = () => {
-                btn.style.backgroundColor = 'var(--bg-hover, #f3f4f6)';
-            };
-            btn.onmouseout = () => {
-                btn.style.backgroundColor = 'var(--bg-primary, #ffffff)';
-            };
-
-            btn.onclick = async () => {
-                // 每次点击时重新获取当前语言，而不是使用闭包中的变量
-                const currentLocale = localStorage.getItem('zjt_locale') || 'zh-CN';
-                const newLocale = currentLocale === 'en' ? 'zh-CN' : 'en';
-                localStorage.setItem('zjt_locale', newLocale);
-                await ZJTi18n.setLocale(newLocale, ['common', 'index']);
-                // 更新HTML lang属性
-                document.documentElement.lang = newLocale === 'en' ? 'en' : 'zh-CN';
-                // 更新按钮文本
-                btn.innerHTML = newLocale === 'en' ? '中文' : 'English';
-                btn.title = newLocale === 'en' ? '切换为中文' : 'Switch to English';
-                // 重新扫描并翻译 DOM
-                if (window.ZJTi18nDOM && window.ZJTi18nDOM.scanDOM) {
-                    window.ZJTi18nDOM.scanDOM(document);
-                }
-                // 重新渲染轮播卡片
+            if (!window.ZJTi18nSwitcher) {
+                await new Promise((resolve, reject) => {
+                    const script = document.createElement('script');
+                    script.src = `/i18n/i18n-switcher.js?v=${window.__STATIC_VERSION || ''}`;
+                    script.onload = resolve;
+                    script.onerror = reject;
+                    document.head.appendChild(script);
+                });
+            }
+            window.ZJTi18nSwitcher.render(container);
+            window.ZJTi18n.on('locale-changed', () => {
                 renderCarousel();
                 initCarousel();
-            };
-
-            container.appendChild(btn);
+            });
         }
 
         // 监听语言变化事件，更新动态设置的文本值

@@ -21,10 +21,15 @@
         return 'balanced';
     }
 
-    /** 构造提交请求体（两个拆分按钮共用）。 */
-    function buildSplitRequestBody(scriptNodeData, defaultWorldId) {
+    /**
+     * 构造提交请求体（两个拆分按钮共用）。
+     * workflowRatio：画布画幅，只在开启「生成 3D 导演台」时携带——3D 空间代码的
+     * 景别取景守卫与竖屏同框提示按它换算（服务端透传进 request_config.workflow_ratio）。
+     */
+    function buildSplitRequestBody(scriptNodeData, defaultWorldId, workflowRatio) {
         const qcRounds = Number(scriptNodeData.scriptSplitQcMaxRounds);
-        return {
+        const directorStage = scriptNodeData.enableDirectorStage === true;
+        const body = {
             script_content: scriptNodeData.scriptContent,
             max_group_duration: scriptNodeData.maxGroupDuration || 15,
             // 总分镜时长控制：倍率×剧本估算时长=分镜总时长目标；0=不限制
@@ -44,18 +49,22 @@
             sequence_mode: normalizeSequenceMode(scriptNodeData.sequenceMode),
             // 「生成 3D 导演台」：效果模式下为每镜生成 three_scene_code（three.js
             // 空间代码，3D 预览/导演台数据源）。默认关闭，仅显式开启才生成。
-            enable_director_stage: scriptNodeData.enableDirectorStage === true,
+            enable_director_stage: directorStage,
             enable_script_split_qc: scriptNodeData.enableScriptSplitQc === true,
             script_split_qc_max_rounds: [1, 2, 3, 4, 5].includes(qcRounds) ? qcRounds : 2,
         };
+        // 未开 3D 的请求体保持原样：不改变进行中/暂停任务恢复时的幂等匹配
+        const ratio = String(workflowRatio || '').trim();
+        if (directorStage && ratio) body.workflow_ratio = ratio;
+        return body;
     }
 
     /** 提交拆分任务，返回 { task_id, status_url }。后端返回 202。 */
-    async function submitSplitTask(scriptNodeData, defaultWorldId) {
+    async function submitSplitTask(scriptNodeData, defaultWorldId, workflowRatio) {
         const response = await fetch('/api/parse-script', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...(window.getAuthHeaders ? window.getAuthHeaders() : {}) },
-            body: JSON.stringify(buildSplitRequestBody(scriptNodeData, defaultWorldId)),
+            body: JSON.stringify(buildSplitRequestBody(scriptNodeData, defaultWorldId, workflowRatio)),
         });
         const result = await response.json();
         if (!result || result.code !== 0 || !result.data || !result.data.task_id) {

@@ -239,6 +239,11 @@ class Finding:
 def _run_git(root: Path, args: list[str]):
     """调用 git；环境里没有 git（CI 的 python:3.10-slim 镜像即如此）或调用
     失败时返回 None，由调用方降级——脚本不能因为环境缺 git 就整体崩掉。
+
+    encoding/errors 必须显式指定（AGENTS.md 规则 6）：text=True 缺省按 locale
+    解码，Windows 中文环境是 GBK，git 输出里的非 GBK 字节（如 «）会直接抛
+    UnicodeDecodeError——它既不在下面的捕获范围内，也让整条 lint 在 Windows
+    上完全跑不起来。ValueError 一并捕获兜底（UnicodeDecodeError 是其子类）。
     """
     try:
         return subprocess.run(
@@ -246,8 +251,10 @@ def _run_git(root: Path, args: list[str]):
             cwd=str(root),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
-    except (FileNotFoundError, OSError):
+    except (FileNotFoundError, OSError, ValueError):
         return None
 
 

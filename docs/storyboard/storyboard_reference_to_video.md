@@ -93,7 +93,7 @@
 - **H3 有台词镜头按说话人过滤注入（37/50）**：只注入**开口说话角色**的音色（`extract_speaking_character_ids` 从分镜对话记录取 `text` 非空的角色，`collect_character_voice_references` 按 `speaking_character_ids` 过滤）。单人说话镜头不再带非说话人的音色——无声明目标的人声挂槽会被 H3 错配给画面人物或混入成片（server8 分镜 2 事故：单人近景 + 两路音色全传，说话串成别人的声音）。对话记录为空时不过滤（KFRef 无对白由上条拦截、Ref2VA 无对白维持现状）；seedance 等非 H3 链路不过滤。画布链路由 KFRef 驱动「按 `<Audio N>` 声明数上传」兜底收敛到同一终态。有引号台词的镜头维持注入 + 绑定句（lip-sync pacing）不变
 - **时长预算兜底**（seedance 系列）：角色音色源音频上传时裁到 20s（TTS 克隆需要），而火山 r2v 限制音频总时长 2.0 系列 ≤15s / 2.5 ≤30s。seedance 驱动（火山国内/海外/kkidc/huimengi）提交前按「(总上限-0.5s 余量)/条数」均分配额自动截断超长音频到临时文件（不修改角色原音频），详见 `docs/drivers/seedance_volcengine_v1_driver.md`「参考音频总时长预算与自动截断」；MiniMax H3 不受此限制
 - **不支持的模型**（grok / kling / vidu / veo3 / wan3 等默认 False）：不注入音频也不追加文字，行为零变化
-- **能力位配置**：`config/unified_config.py` `UnifiedTaskConfig.supports_voice_input`（`to_frontend_dict` 同步下发前端）；当前 True：`seedance_2_0` / `seedance_2_0_fast` / `seedance_2_0_mini` / `seedance_2_5` / `minimax_h3_r2v`
+- **能力位配置**：`config/unified_config.py` `UnifiedTaskConfig.supports_voice_input`（`to_frontend_dict` 同步下发前端）；当前 True：`seedance_2_0` / `seedance_2_0_fast` / `seedance_2_0_mini` / `seedance_2_5` / `seedance_2_5_flash` / `seedance_2_6` / `seedance_2_6_flash` / `minimax_h3_r2v`
 
 注入点分两条链路：
 

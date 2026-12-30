@@ -22,6 +22,7 @@ import tempfile
 import hashlib
 import re
 import socket
+import ssl
 import ipaddress
 from datetime import datetime
 from pathlib import Path
@@ -133,6 +134,7 @@ from config.constant import (
     WORKFLOW_DIRECT_UPLOAD_CONFIRM_TIMEOUT,
     WORKFLOW_DIRECT_DOWNLOAD_HTTP_TIMEOUT,
     QINIU_DIRECT_UPLOAD_TOKEN_EXPIRES,
+    WechatOpenidRelayConstants,
 )
 from api.auth_identity import normalize_authorization_token, resolve_authorization_user_id
 from perseids_server.utils.auth_identity import (
@@ -223,6 +225,7 @@ from services.storyboard_spatial.three_code import (
     unify_code_newlines,
 )
 from config.constant import (
+    GLB_ANCHOR_GENERATE_API_TIMEOUT,
     LOCATION_WORLD_ADJUST_MAX_CODE_CHARS,
     LOCATION_WORLD_ADJUST_TOTAL_TIMEOUT,
     LOCATION_WORLD_GEN_TOTAL_TIMEOUT,
@@ -239,6 +242,7 @@ from services.storyboard_spatial import (
     is_auto_generate_world_inflight,
     persist_generated_world,
     schedule_auto_generate_photo_top_view,
+    schedule_auto_generate_scene_wide,
     schedule_auto_generate_world,
 )
 from services.video_frame_extract_service import (
@@ -4044,6 +4048,12 @@ async def get_user_role(auth_token: str = Header(None, alias="Authorization")):
         if not user:
             return {"code": -1, "message": "用户不存在"}
 
+        # 分组管理员（users.is_group_admin 且有归属分组，role 仍是 user）：首页据此显示「管理后台」入口，
+        # 进后台后再由 /api/admin/me 收窄为「用户管理」一个模块。只告知用户自己的身份，不带分组 id / 备注。
+        is_group_admin = bool(
+            getattr(user, 'is_group_admin', False) and getattr(user, 'group_id', None) is not None
+        )
+
         return {
             "code": 0,
             "data": {
@@ -4051,6 +4061,7 @@ async def get_user_role(auth_token: str = Header(None, alias="Authorization")):
                 "role": user.role,
                 "nickname": user.nickname,
                 "display_name": user.nickname or f"用户{user.id}",
+                "is_group_admin": is_group_admin,
             }
         }
     except Exception as e:
@@ -7019,35 +7030,145 @@ class WechatPayRequest(BaseModel):
 async def get_wechat_openid(code: str):
     """
     通过微信授权code获取用户openid
-    
+
+    可选经由固定出口 IP 的中转节点（squid 正向代理，仅放行
+    CONNECT api.weixin.qq.com:443）发起请求，以满足公众号「API IP 白名单」要求。
+    开关 pay.wxpay.openid_relay.enabled 关闭或未配置时，行为与改动前完全一致
+    （直连、超时 30s、不传 proxy）。运维手册见 docs/backend/wechat_openid_relay.md。
+
     Args:
         code: 微信授权返回的code
-    
+
     Returns:
         包含openid的响应
     """
+    relay_enabled = False
+    fallback_direct = False
+    served_via_relay = False
     try:
         # 从动态配置读取微信配置
         app_id = get_dynamic_config_value("pay", "wxpay", "appId", default="")
         app_secret = get_dynamic_config_value("pay", "wxpay", "appSecret", default="")
-        
+
         if not app_id or not app_secret:
-            raise HTTPException(status_code=500, detail="微信配置不完整")
-        
+            raise HTTPException(
+                status_code=WechatOpenidRelayConstants.HTTP_CONFIG_INCOMPLETE,
+                detail=WechatOpenidRelayConstants.MSG_CONFIG_INCOMPLETE,
+            )
+
+        # —— 中转开关：关闭/未配置 = 完全走现有直连路径（零行为变化）——
+        relay_enabled = WechatOpenidRelayConstants.parse_bool(
+            get_dynamic_config_value(
+                "pay", "wxpay", "openid_relay",
+                WechatOpenidRelayConstants.KEY_ENABLED,
+                default=WechatOpenidRelayConstants.ENABLED_DEFAULT,
+            ),
+            default=WechatOpenidRelayConstants.ENABLED_DEFAULT,
+        )
+        served_via_relay = relay_enabled
+
+        # 直连超时固定 30s（与改动前一致）；仅中转开启时才读 timeout_seconds
+        client_kwargs = {"timeout": WechatOpenidRelayConstants.DIRECT_TIMEOUT_SECONDS}
+        if relay_enabled:
+            proxy_url = str(get_dynamic_config_value(
+                "pay", "wxpay", "openid_relay",
+                WechatOpenidRelayConstants.KEY_PROXY_URL,
+                default=WechatOpenidRelayConstants.PROXY_URL_DEFAULT,
+            ) or "").strip()
+            if not proxy_url:
+                # 显式开启但配置不完整：拒绝服务，绝不静默直连
+                logger.error("openid 中转已开启但 proxy_url 未配置：拒绝服务（不静默直连）")
+                raise HTTPException(
+                    status_code=WechatOpenidRelayConstants.HTTP_RELAY_NOT_CONFIGURED,
+                    detail=WechatOpenidRelayConstants.MSG_RELAY_NOT_CONFIGURED,
+                )
+
+            ca_bundle = str(get_dynamic_config_value(
+                "pay", "wxpay", "openid_relay",
+                WechatOpenidRelayConstants.KEY_CA_BUNDLE,
+                default=WechatOpenidRelayConstants.CA_BUNDLE_DEFAULT,
+            ) or "").strip()
+            fallback_direct = WechatOpenidRelayConstants.parse_bool(
+                get_dynamic_config_value(
+                    "pay", "wxpay", "openid_relay",
+                    WechatOpenidRelayConstants.KEY_FALLBACK_DIRECT,
+                    default=WechatOpenidRelayConstants.FALLBACK_DIRECT_DEFAULT,
+                ),
+                default=WechatOpenidRelayConstants.FALLBACK_DIRECT_DEFAULT,
+            )
+            try:
+                relay_timeout = float(get_dynamic_config_value(
+                    "pay", "wxpay", "openid_relay",
+                    WechatOpenidRelayConstants.KEY_TIMEOUT_SECONDS,
+                    default=WechatOpenidRelayConstants.TIMEOUT_SECONDS_DEFAULT,
+                ))
+            except (TypeError, ValueError):
+                relay_timeout = float(WechatOpenidRelayConstants.TIMEOUT_SECONDS_DEFAULT)
+            if relay_timeout <= 0:
+                relay_timeout = float(WechatOpenidRelayConstants.TIMEOUT_SECONDS_DEFAULT)
+            client_kwargs["timeout"] = relay_timeout
+
+            if proxy_url.startswith(WechatOpenidRelayConstants.HTTPS_PROXY_SCHEME):
+                # ssl_context 只用于校验中转自签证书；隧道内主站↔微信的 TLS 仍由
+                # httpx 默认 verify=True 端到端校验（绝不可设 verify=False）
+                ssl_context = ssl.create_default_context(cafile=ca_bundle or None)
+                client_kwargs["proxy"] = httpx.Proxy(proxy_url, ssl_context=ssl_context)
+            else:
+                client_kwargs["proxy"] = proxy_url
+
         # 调用微信接口获取openid (使用异步 httpx)
-        url = "https://api.weixin.qq.com/sns/oauth2/access_token"
+        url = WechatOpenidRelayConstants.WECHAT_OPENID_URL
         params = {
             "appid": app_id,
             "secret": app_secret,
             "code": code,
-            "grant_type": "authorization_code"
+            "grant_type": WechatOpenidRelayConstants.GRANT_TYPE
         }
-        
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get(url, params=params)
-            result = response.json()
-        
+
+        async def _request_openid(request_kwargs):
+            """发起一次 openid 换取请求，返回 (response, result)；不缓存 client（支持热切换）。"""
+            async with httpx.AsyncClient(**request_kwargs) as client:
+                response = await client.get(url, params=params)
+                return response, response.json()
+
+        started_at = time.monotonic()
+        relay_failure = None  # 中转层失败原因；None 表示请求已抵达微信
+        try:
+            response, result = await _request_openid(client_kwargs)
+            if relay_enabled and response.status_code != 200:
+                # 代理层拦截（如 squid 407 认证失败），微信接口并未被调用
+                relay_failure = f"HTTP {response.status_code}"
+        except (httpx.TransportError, httpx.InvalidURL) as exc:
+            if not relay_enabled:
+                raise  # 直连路径：保持改动前的 500 行为
+            relay_failure = type(exc).__name__
+        except ValueError as exc:
+            if not relay_enabled:
+                raise  # 直连路径：保持改动前的 500 行为
+            relay_failure = f"响应非 JSON（{type(exc).__name__}）"
+
+        if relay_failure is not None:
+            logger.error(
+                f"openid 中转节点不可用（{relay_failure}，耗时 "
+                f"{time.monotonic() - started_at:.2f}s）"
+            )
+            if not fallback_direct:
+                # 默认不回落：中转故障与「IP 不在白名单」必须可区分
+                raise HTTPException(
+                    status_code=WechatOpenidRelayConstants.HTTP_RELAY_UNAVAILABLE,
+                    detail=WechatOpenidRelayConstants.MSG_RELAY_UNAVAILABLE,
+                )
+            logger.warning("openid 中转失败且 fallback_direct=true：回落直连重试一次")
+            served_via_relay = False
+            response, result = await _request_openid(
+                {"timeout": WechatOpenidRelayConstants.DIRECT_TIMEOUT_SECONDS}
+            )
+
         if "openid" in result:
+            logger.info(
+                f"openid 换取成功（relay={served_via_relay}，耗时 "
+                f"{time.monotonic() - started_at:.2f}s）"
+            )
             return JSONResponse({
                 "success": True,
                 "openid": result["openid"],
@@ -7056,12 +7177,20 @@ async def get_wechat_openid(code: str):
             })
         else:
             error_msg = result.get("errmsg", "获取openid失败")
-            logger.error(f"Failed to get openid: {result}")
+            if result.get("errcode") == WechatOpenidRelayConstants.ERRCODE_IP_NOT_IN_WHITELIST:
+                logger.error(
+                    f"{WechatOpenidRelayConstants.MSG_WHITELIST_HINT}"
+                    f"（relay={served_via_relay}）"
+                )
+            else:
+                logger.error(f"Failed to get openid: {result}")
             return JSONResponse({
                 "success": False,
                 "message": error_msg
-            }, status_code=400)
-            
+            }, status_code=WechatOpenidRelayConstants.HTTP_WECHAT_BUSINESS_ERROR)
+
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Get openid failed: {str(e)}")
         logger.error(traceback.format_exc())
@@ -7791,7 +7920,7 @@ async def get_video_workflow_list(
         logger.error(traceback.format_exc())
         return JSONResponse(
             status_code=500,
-            content={"code": -1, "message": f"获取工作流列表失败: {str(e)}"}
+            content={"code": -1, "message": f"获取画布列表失败: {str(e)}"}
         )
 
 
@@ -7812,14 +7941,14 @@ async def get_video_workflow(
         if not workflow:
             return JSONResponse(
                 status_code=404,
-                content={"code": -1, "message": "工作流不存在"}
+                content={"code": -1, "message": "画布不存在"}
             )
 
         # 独立空间：创建者或管理员可查看。共享空间所有人可访问。
         if await _workflow_view_forbidden(workflow, user_id):
             return JSONResponse(
                 status_code=403,
-                content={"code": -1, "message": "无权限访问该工作流"}
+                content={"code": -1, "message": "无权限访问该画布"}
             )
         
         data = workflow.to_dict()
@@ -7836,7 +7965,7 @@ async def get_video_workflow(
         logger.error(traceback.format_exc())
         return JSONResponse(
             status_code=500,
-            content={"code": -1, "message": f"获取工作流详情失败: {str(e)}"}
+            content={"code": -1, "message": f"获取画布详情失败: {str(e)}"}
         )
 
 
@@ -7860,14 +7989,14 @@ async def poll_workflow_node_status(
         if not workflow:
             return JSONResponse(
                 status_code=404,
-                content={"code": -1, "message": "工作流不存在"}
+                content={"code": -1, "message": "画布不存在"}
             )
         
         # 独立空间：创建者或管理员可查看。共享空间所有人可访问。
         if await _workflow_view_forbidden(workflow, user_id):
             return JSONResponse(
                 status_code=403,
-                content={"code": -1, "message": "无权限访问该工作流"}
+                content={"code": -1, "message": "无权限访问该画布"}
             )
         
         # 解析 workflow_data
@@ -9469,7 +9598,21 @@ async def parse_script(
                 body.get('enable_character_variant'),
                 ScriptSplitConstants.ENABLE_CHARACTER_VARIANT_DEFAULT,
             ),
+            # 「生成 3D 导演台」：效果模式下为每镜生成 three_scene_code（画布导演台
+            # 节点的数据源）。2026-12-19 修复：这份手写字段清单此前漏了它——前端
+            # 勾选后被静默丢弃，按服务端默认关闭处理，画布拆分从不产出 3D 空间
+            # （分镜帧既没有「创建导演台」按钮，也不会自动跟随创建）。
+            "enable_director_stage": _json_bool(
+                body.get('enable_director_stage'),
+                ScriptSplitConstants.ENABLE_DIRECTOR_STAGE_DEFAULT,
+            ),
         }
+        # 画布画幅：3D 空间代码的景别取景守卫与竖屏同框提示按它换算（故事板链路
+        # generate-from-script 同样注入，缺省时引擎按竖屏保守口径）。前端仅在开启
+        # 3D 导演台时携带；缺省不写该键，未开 3D 的请求幂等键保持不变。
+        workflow_ratio = str(body.get('workflow_ratio') or '').strip()
+        if workflow_ratio:
+            request_config["workflow_ratio"] = workflow_ratio
         task_id, is_new = await create_split_task(
             user_id=user_id,
             source_type=ScriptSplitConstants.SOURCE_TYPE_VIDEO_WORKFLOW,
@@ -9678,7 +9821,7 @@ async def create_video_workflow(
         logger.error(traceback.format_exc())
         return JSONResponse(
             status_code=500,
-            content={"code": -1, "message": f"创建工作流失败: {str(e)}"}
+            content={"code": -1, "message": f"创建画布失败: {str(e)}"}
         )
 
 
@@ -9698,7 +9841,7 @@ def _normalize_client_write_id(raw):
 def _cas_conflict_payload(current_hash, last_write_id):
     return {
         "code": 409,
-        "message": "工作流内容已被其他会话修改，本次保存被拒绝",
+        "message": "画布内容已被其他会话修改，本次保存被拒绝",
         "data": {
             "content_hash": current_hash,
             "last_write_id": last_write_id,
@@ -9725,14 +9868,14 @@ async def update_video_workflow(
         if not workflow:
             return JSONResponse(
                 status_code=404,
-                content={"code": -1, "message": "工作流不存在"}
+                content={"code": -1, "message": "画布不存在"}
             )
 
         # 独立空间模式才检查权限，共享空间所有人可修改
         if Edition.is_space_isolated() and getattr(workflow, 'user_id', None) != user_id:
             return JSONResponse(
                 status_code=403,
-                content={"code": -1, "message": "无权限修改该工作流"}
+                content={"code": -1, "message": "无权限修改该画布"}
             )
         
         # 构建更新字段
@@ -9895,7 +10038,7 @@ async def update_video_workflow(
         logger.error(traceback.format_exc())
         return JSONResponse(
             status_code=500,
-            content={"code": -1, "message": f"更新工作流失败: {str(e)}"}
+            content={"code": -1, "message": f"更新画布失败: {str(e)}"}
         )
 
 
@@ -9917,13 +10060,13 @@ async def delete_video_workflow(
         if not workflow:
             return JSONResponse(
                 status_code=404,
-                content={"code": -1, "message": "工作流不存在"}
+                content={"code": -1, "message": "画布不存在"}
             )
 
         if getattr(workflow, 'user_id', None) != user_id:
             return JSONResponse(
                 status_code=403,
-                content={"code": -1, "message": "无权限删除该工作流"}
+                content={"code": -1, "message": "无权限删除该画布"}
             )
         
         VideoWorkflowModel.delete(workflow_id)
@@ -9937,7 +10080,7 @@ async def delete_video_workflow(
         logger.error(traceback.format_exc())
         return JSONResponse(
             status_code=500,
-            content={"code": -1, "message": f"删除工作流失败: {str(e)}"}
+            content={"code": -1, "message": f"删除画布失败: {str(e)}"}
         )
 
 
@@ -11590,6 +11733,58 @@ async def get_location_detail(
         )
 
 
+def _glb_anchor_generation_state(location) -> str:
+    """GLB 场景锚点生成状态（只读、不排程；以世界元数据为准，§30.7.27）。
+
+    锚点只在创建者**保存场景**时生成（2026-12-19 用户定稿「摆完再首次保存」：
+    保存时机由用户掌握；打开面板不触发生成，免得回来接着建模时锁到半成品
+    布局）。读取接口只回报状态供 3D 面板轮询：ready=已有锚点；pending=后台
+    正在生成（刚保存过）；skipped=没有锚点且不在生成（未绑定 GLB / 保存时
+    布局为空或生成失败 / 非本进程在跑）。
+    """
+    from services.storyboard_spatial.env_glbs import env_glb_of
+    from services.storyboard_spatial.glb_anchor_service import (
+        is_glb_anchor_generation_inflight,
+    )
+    from services.storyboard_spatial.location_anchors import has_any_anchor
+
+    if not env_glb_of(location):
+        return 'skipped'
+    if has_any_anchor(getattr(location, 'anchor_json', None)):
+        return 'ready'
+    if is_glb_anchor_generation_inflight(int(location.id)):
+        return 'pending'
+    return 'skipped'
+
+
+def _schedule_glb_anchor_generation_after_save(location, user_id, auth_token) -> str:
+    """场景保存后仍无锚点：创建者触发后台补锚点（§30.7.27），返回轮询状态。
+
+    保存是「摆完了」的信号，也是唯一的自动触发点（显式生成接口与对面图
+    ensure 前置除外）。保存可能改了布局 / 元数据，先清失败退避再排程，退避
+    细节在任务里判，排程方零 DB、零阻塞。非创建者不触发（只读场景，正常
+    到不了保存这一步）。返回：ready=已有锚点；pending=已排程或正在生成；
+    skipped=不满足条件（未绑定 GLB / 非创建者 / 无事件循环）。
+    """
+    from services.storyboard_spatial.env_glbs import env_glb_of
+    from services.storyboard_spatial.glb_anchor_service import (
+        reset_glb_anchor_backoff,
+        schedule_location_glb_anchors,
+    )
+    from services.storyboard_spatial.location_anchors import has_any_anchor
+
+    if not env_glb_of(location):
+        return 'skipped'
+    if has_any_anchor(getattr(location, 'anchor_json', None)):
+        return 'ready'
+    if not owner_user_id_matches(location.user_id, user_id):
+        return 'skipped'
+    reset_glb_anchor_backoff(int(location.id))
+    scheduled = schedule_location_glb_anchors(
+        int(location.id), user_id=user_id, auth_token=extract_bearer_token(auth_token))
+    return 'pending' if scheduled else 'skipped'
+
+
 @app.get('/api/locations/{location_id}/spatial')
 async def get_location_spatial(
     location_id: int,
@@ -11598,10 +11793,11 @@ async def get_location_spatial(
 ):
     """场景 3D 空间读取（location_3d_space_design.md §4.1 / §30）。
 
-    GLB 唯一权威：glb_url（场景 GLB 环境）+ anchors（编辑器摆点，
-    anchor_json 优先、迁移期回退世界代码 setAnchor）为场景 3D 权威源。
-    three_scene_code / three_scene_code_initial 保留返回仅为迁移期兼容，
-    编辑器与下游渲染不再消费（无世界时为空串，不报错）。
+    GLB 唯一权威：glb_url（场景 GLB 环境）+ anchors（anchor_json 唯一权威，
+    以世界元数据为准）为场景 3D 权威源。three_scene_code / three_scene_code_initial
+    保留返回仅为迁移期兼容，编辑器与下游渲染不再消费（无世界时为空串，不报错）。
+    响应带 anchor_generation（ready / pending / skipped）供 3D 面板轮询锚点生成
+    结果（§30.7.27）；读取本身不触发生成——锚点只在创建者保存场景时生成。
     """
     try:
         user_id = _get_user_id_from_header(user_id)
@@ -11664,6 +11860,8 @@ async def get_location_spatial(
             asyncio.to_thread(_build_payload),
             timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
         )
+        # 响应只回报锚点生成状态（§30.7.27）：读取不触发生成，锚点只在保存场景时生成
+        payload['anchor_generation'] = _glb_anchor_generation_state(location)
         return JSONResponse(status_code=200, content=payload)
     except HTTPException:
         raise
@@ -11775,6 +11973,8 @@ async def save_location_scene_asset(
     拆分镜 prompt 注入据此摆站位（Image #81）。glb/anchor 至少给一个。
     仅创建者可写（与 DELETE /spatial 同口径）。three_scene_code
     世界代码不在此路径读写（保留列，全链路停读写）。
+    保存后仍无锚点时后台按世界元数据补锚点（摆完再首次保存，§30.7.27），
+    响应 data.anchor_generation 供前端轮询。
     """
     try:
         from services.storyboard_spatial.location_anchors import (
@@ -11866,6 +12066,12 @@ async def save_location_scene_asset(
         updated_dict = updated_location.to_dict() if updated_location else {}
         from services.storyboard_spatial.env_glbs import normalize_env_glb_url
         from services.storyboard_spatial.location_anchors import resolve_location_anchors
+        # 保存后仍无锚点（编辑器自 §30.7.22 起不上送锚点）：创建者保存即后台按
+        # 世界元数据补锚点（摆完再首次保存，§30.7.27），前端据 anchor_generation 轮询
+        anchor_generation = (
+            _schedule_glb_anchor_generation_after_save(updated_location, user_id, auth_token)
+            if updated_location else 'skipped'
+        )
         return JSONResponse(
             status_code=200,
             content={
@@ -11876,6 +12082,7 @@ async def save_location_scene_asset(
                     'anchor_json': updated_dict.get('anchor_json'),
                     'spatial_json': updated_dict.get('spatial_json'),
                     'anchors': resolve_location_anchors(updated_location) if updated_location else None,
+                    'anchor_generation': anchor_generation,
                 },
                 # 与世界编辑保存同形：前端据此失效预览/鸟瞰缓存
                 'world_updated': True,
@@ -11885,6 +12092,74 @@ async def save_location_scene_asset(
         raise
     except Exception as e:
         logger.error(f"Failed to save location scene asset {location_id}: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={'code': -1, 'message': str(e), 'data': None}
+        )
+
+
+@app.post('/api/locations/{location_id}/anchors/generate')
+async def generate_location_anchors(
+    location_id: int,
+    auth_token: str = Header(None, alias="Authorization"),
+    user_id: int = Header(None, alias="X-User-Id")
+):
+    """为绑定 GLB 却没有锚点的场景生成双锚点并锁定（以世界元数据为准，§30.7.27）。
+
+    视觉模型看场景照片 + spatial_json 世界元数据布局清单推导照片机位
+    （default），几何推导对面机位（opposite），写 location.anchor_json 并把
+    朝向基准 reference_yaw 对齐到新 default 锚点。生成一次即锁定：已有锚点
+    返回 ready、不重算不覆盖。同步等待，整体超时
+    GLB_ANCHOR_GENERATE_API_TIMEOUT。data.status：ready / generated /
+    skipped（附 reason）/ failed（附 reason）。仅创建者可操作（与
+    DELETE /spatial 同口径）。
+    """
+    from services.storyboard_spatial.glb_anchor_service import ensure_location_glb_anchors
+
+    try:
+        user_id = _get_user_id_from_header(user_id)
+        location = await asyncio.wait_for(
+            asyncio.to_thread(LocationModel.get_by_id, location_id),
+            timeout=ASSET_LIST_DB_QUERY_TIMEOUT,
+        )
+        if not location:
+            return JSONResponse(
+                status_code=404,
+                content={'code': -1, 'message': '场景不存在', 'data': None}
+            )
+        if not owner_user_id_matches(location.user_id, user_id):
+            return _asset_not_owner_response('无权限为此场景生成锚点')
+        try:
+            result = await asyncio.wait_for(
+                ensure_location_glb_anchors(
+                    location_id,
+                    user_id=user_id,
+                    # 剥掉 Bearer 前缀：VL 客户端会自行拼 Bearer 上报用量
+                    auth_token=extract_bearer_token(auth_token),
+                ),
+                timeout=GLB_ANCHOR_GENERATE_API_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            return JSONResponse(
+                status_code=504,
+                content={'code': -1, 'error_code': 'generate_timeout',
+                         'message': '生成锚点超时，请稍后重试', 'data': None}
+            )
+        status = str(result.get('status') or 'failed')
+        message = {
+            'ready': '场景已有锚点（生成后锁定，不重算）',
+            'generated': '场景锚点已生成并锁定',
+            'skipped': '场景暂不满足生成条件',
+            'failed': '锚点推导失败，请稍后重试',
+        }.get(status, '锚点生成结束')
+        return JSONResponse(
+            status_code=200,
+            content={'code': 0, 'message': message, 'data': result}
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to generate location anchors {location_id}: {e}")
         return JSONResponse(
             status_code=500,
             content={'code': -1, 'message': str(e), 'data': None}
@@ -12610,6 +12885,8 @@ async def patch_location_json(
             # 这里 fire-and-forget 重做一张；生图前兜底由 ensure 端点与注入侧自愈覆盖。
             # 顶视图入口是读/触发型门面（无 Provider 时返回 disabled），无需 gate。
             schedule_auto_generate_photo_top_view(location_id, auth_token=auth_token)
+            # 场景宽幅环境图预生成（与顶视图并列）：同为读/触发型门面，无 Provider 安全跳过。
+            schedule_auto_generate_scene_wide(location_id, auth_token=auth_token)
         return JSONResponse(
             status_code=200,
             content={'code': 0, 'message': '更新成功', 'data': updated.to_dict() if updated else None}
@@ -12748,6 +13025,8 @@ async def create_location(
             # 场景顶视图预生成（2026-12-07）：创建即带默认图时同步补一张顶视图。
             # 顶视图入口是读/触发型门面（无 Provider 时返回 disabled），无需 gate。
             schedule_auto_generate_photo_top_view(location_id, auth_token=auth_token)
+            # 场景宽幅环境图预生成（与顶视图并列）：同为读/触发型门面，无 Provider 安全跳过。
+            schedule_auto_generate_scene_wide(location_id, auth_token=auth_token)
 
         return JSONResponse(
             status_code=200,
@@ -13966,7 +14245,7 @@ class ExportTimelineDraftRequest(BaseModel):
     video_clips: List[dict] = []
     audio_clips: List[dict] = []
     pillars: List[dict] = []
-    workflow_name: Optional[str] = "未命名工作流"
+    workflow_name: Optional[str] = "未命名画布"
     request_origin: Optional[str] = None
     ratio: Optional[str] = None  # 画布比例，如 9:16 / 16:9
     # 兼容旧版本
@@ -14496,7 +14775,7 @@ async def export_timeline_draft(
 class ExportTimelineAssetsRequest(BaseModel):
     video_clips: List[dict] = []
     audio_clips: List[dict] = []
-    workflow_name: Optional[str] = "未命名工作流"
+    workflow_name: Optional[str] = "未命名画布"
     request_origin: Optional[str] = None
 
 
@@ -14541,7 +14820,7 @@ async def export_timeline_assets(
             )
 
         safe_workflow_name = "".join(
-            c for c in (payload.workflow_name or '未命名工作流')
+            c for c in (payload.workflow_name or '未命名画布')
             if c.isalnum() or c in (' ', '-', '_')
         ).strip()
         safe_workflow_name = safe_workflow_name.replace(' ', '_') or 'workflow'
@@ -14711,7 +14990,7 @@ class ExportTimelineVideoRequest(BaseModel):
     video_clips: List[dict] = []
     audio_clips: List[dict] = []
     ratio: Optional[str] = None  # 画布比例，如 9:16 / 16:9
-    workflow_name: Optional[str] = "未命名工作流"
+    workflow_name: Optional[str] = "未命名画布"
     request_origin: Optional[str] = None
 
 

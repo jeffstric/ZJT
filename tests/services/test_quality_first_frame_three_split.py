@@ -19,6 +19,9 @@ from services.storyboard_agent_cli_service import StoryboardAgentCliService
 
 import pytest
 
+from config.constant import SpatialPromptConstants
+from services.storyboard_reference_prompt_service import hash_three_scene_code
+
 
 # 3D 构图指令已迁 enterprise 包：CI/社区检出没有商业包时整文件干净跳过
 # （CI 的 unittest runner 对 pytest 风格用例只做导入检查，模块级导入失败
@@ -147,12 +150,19 @@ def test_process_job_skip_scene_ids_excludes_items(monkeypatch):
 
 # ---- _three_shot_ref_item ----
 
+def _fresh_three_shot_prompt(code, url="upload/marketing/pic/storyboard/abc.png"):
+    return {
+        "three_scene_code": code,
+        "three_shot_ref_image": url,
+        "three_shot_ref_capture_ver": SpatialPromptConstants.THREE_SHOT_CAPTURE_VER,
+        "three_shot_ref_code_hash": hash_three_scene_code(code),
+        "three_shot_ref_actor_color_hash": "map-h1",
+    }
+
+
 def test_three_shot_ref_item_full():
     svc = _service()
-    item = svc._three_shot_ref_item({
-        "three_scene_code": "startScene('走廊');",
-        "three_shot_ref_image": "upload/marketing/pic/storyboard/abc.png",
-    })
+    item = svc._three_shot_ref_item(_fresh_three_shot_prompt("startScene('走廊');"))
     assert item is not None
     assert item["source_type"] == "three_shot"
     assert item["type"] == "3D空间构图"
@@ -170,11 +180,25 @@ def test_three_shot_ref_item_missing_pieces():
 
 def test_three_shot_ref_item_url_passthrough_http():
     svc = _service()
-    item = svc._three_shot_ref_item({
-        "three_scene_code": "startScene('a');",
-        "three_shot_ref_image": "http://localhost:13003/upload/x.png",
-    })
+    item = svc._three_shot_ref_item(
+        _fresh_three_shot_prompt("startScene('a');", "http://localhost:13003/upload/x.png"),
+    )
     assert item["url"] == "http://localhost:13003/upload/x.png"
+
+
+def test_three_shot_ref_item_rejects_stale_capture_ver_and_color_hash():
+    svc = _service()
+    base = _fresh_three_shot_prompt("startScene('a');")
+    assert svc._three_shot_ref_item(base, actor_colors_hash="map-h1") is not None
+    # 旧 capture_ver / 非整型版本 / 旧配色表 hash / 缺配色表 hash 一律拒用
+    for patch in (
+        {"three_shot_ref_capture_ver": base["three_shot_ref_capture_ver"] - 1},
+        {"three_shot_ref_capture_ver": True},
+        {"three_shot_ref_code_hash": "h-wrong"},
+        {"three_shot_ref_actor_color_hash": "old-map-hash"},
+        {"three_shot_ref_actor_color_hash": ""},
+    ):
+        assert svc._three_shot_ref_item({**base, **patch}, actor_colors_hash="map-h1") is None
 
 
 # ---- scene_context 注入首位 ----
@@ -315,10 +339,9 @@ def test_generate_image_puts_three_capture_first(monkeypatch):
     import services.storyboard_agent_cli_service as cli_mod
 
     svc = StoryboardAgentCliService.__new__(StoryboardAgentCliService)
-    prompt_json = {
-        "three_scene_code": "startScene('x');",
-        "three_shot_ref_image": "upload/marketing/pic/storyboard/three_118.png",
-    }
+    prompt_json = _fresh_three_shot_prompt(
+        "startScene('x');", "upload/marketing/pic/storyboard/three_118.png",
+    )
     base_items = [{"type": "角色", "name": "哈利", "url": "http://x/harry.png"}]
     captured = {}
 
@@ -794,10 +817,7 @@ def test_three_shot_ref_item_skips_stale_camera_screenshot():
     """截图后 setCamera 已变：旧截图不得继续作为生图构图真源。"""
     svc = _service()
     code = "startScene('a'); setCamera(0, 1, 3, 0, 1, 0, 50);"
-    base = {
-        "three_scene_code": code,
-        "three_shot_ref_image": "upload/x.png",
-    }
+    base = _fresh_three_shot_prompt(code, "upload/x.png")
     stale = dict(base, three_shot_actor_visibility={
         "camera": {
             "eye": {"x": 9, "y": 1, "z": 3},

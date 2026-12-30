@@ -16,6 +16,8 @@ api/script_writer.py::submit_to_database:R8
 # —— 运行时系统条目落库（只动自己的 source，经 merge_entries 合并）——
 # 顶视图：merge_scene_photo_topview 合并后落库
 services/storyboard_spatial/scene_photo_topview_service.py::generate_photo_top_view_sync:R8
+# 宽幅环境图：merge_scene_photo_wide 合并后落库（只替换自己的 source）
+services/storyboard_spatial/scene_photo_wide_service.py::generate_scene_wide_sync:R8
 # 对面图：merge_bucket_plate 合并后落库
 services/storyboard_spatial/scene_plate_angle_service.py::scene_plate_status:R8
 # 对面图元数据：reference_yaw / material_caption 白名单字段，不经 reference_images

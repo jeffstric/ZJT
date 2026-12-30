@@ -123,3 +123,15 @@ describe('故事板 → 画布 转换（api/events 侧）', () => {
         expect(eventsSource).toContain('convertStoryboardToWorkflow');
     });
 });
+
+describe('故事板导航文案', () => {
+    it('当前页签统一显示故事板', () => {
+        const renderSource = fs.readFileSync(path.join(root, 'web/js/storyboard/render.js'), 'utf8');
+        const zh = JSON.parse(fs.readFileSync(path.join(root, 'web/i18n/locales/zh-CN/storyboard.json'), 'utf8'));
+        const en = JSON.parse(fs.readFileSync(path.join(root, 'web/i18n/locales/en/storyboard.json'), 'utf8'));
+
+        expect(zh.btn_editor_mode).toBe('故事板');
+        expect(en.btn_editor_mode).toBe('Storyboard');
+        expect(renderSource).toContain("i18nT('btn_editor_mode', '故事板')");
+    });
+});

@@ -13,6 +13,7 @@ import logging
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import List, Dict, Optional, Any, Set, Tuple
+from urllib.parse import urlsplit
 from config.constant import (
     FilePathConstants,
     StoryType,
@@ -24,8 +25,11 @@ from config.constant import (
     CHARACTER_IMAGE_HISTORY_MAX_ENTRIES,
     WORLD_IMPORT_MAX_TOTAL_UNCOMPRESSED_BYTES,
     WORLD_IMPORT_MAX_ENTRY_UNCOMPRESSED_BYTES,
+    LOCATION_SPATIAL_FIELDS,
+    LOCATION_GLB_ZIP_DIR,
 )
 from utils.project_path import get_project_root
+from model.location import LocationModel
 
 logger = logging.getLogger(__name__)
 
@@ -1511,6 +1515,45 @@ class FileManager:
         else:
             return data
 
+    def _load_db_location_spatial_map(self, world_id: str) -> Dict[str, Dict[str, Any]]:
+        try:
+            result = LocationModel.list_by_world(int(world_id), page=1, page_size=1000)
+            rows = result.get('data', []) if isinstance(result, dict) else []
+            return {row['name']: row for row in rows if row.get('name')}
+        except Exception as e:
+            logger.warning(f"导出场景 3D 空间读取数据库失败 world_id={world_id}: {e}")
+            return {}
+
+    @staticmethod
+    def _merge_location_spatial_fields(data: Dict[str, Any], db_row: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        merged = dict(data)
+        if db_row:
+            for field in LOCATION_SPATIAL_FIELDS:
+                value = db_row.get(field)
+                if value is None or (isinstance(value, str) and not value.strip()):
+                    continue
+                merged[field] = value
+        return merged
+
+    def _collect_glb_from_url(self, url: Any) -> Optional[Tuple[str, Path, str]]:
+        if not url or not isinstance(url, str):
+            return None
+        try:
+            path = urlsplit(url.strip()).path
+        except ValueError:
+            return None
+        if not path.lower().endswith('.glb') or '/upload/' not in path:
+            return None
+        rel = path.split('/upload/', 1)[1]
+        pure = PurePosixPath(rel)
+        if pure.is_absolute() or not pure.parts or '..' in pure.parts or '\\' in rel:
+            return None
+        upload_root = (self.base_dir / UploadPathConstants.UPLOAD_ROOT).resolve()
+        source = (upload_root / Path(*pure.parts)).resolve()
+        if upload_root not in source.parents or not source.is_file():
+            return None
+        return source.name, source, f'/upload/{rel}'
+
     def export_world(self, user_id: str, world_id: str) -> str:
         """
         导出世界完整数据（含图片）为 zip 包
@@ -1545,6 +1588,9 @@ class FileManager:
         image_mapping: Dict[str, str] = {}  # filename → original_url_path
         collected_audios: Set[str] = set()
         audio_mapping: Dict[str, str] = {}  # filename → original_url_path
+        collected_glbs: Set[str] = set()
+        glb_mapping: Dict[str, str] = {}  # filename → original_url_path
+        spatial_map = self._load_db_location_spatial_map(world_id)
 
         export_subdirs = ['characters', 'locations', 'props', 'scripts', 'worlds']
 
@@ -1565,6 +1611,18 @@ class FileManager:
                         )
                         # 清除数据库 ID 字段
                         data = self._strip_db_ids(data)
+                        if subdir == 'locations' and isinstance(data, dict):
+                            data = self._merge_location_spatial_fields(
+                                data, spatial_map.get(data.get('name')),
+                            )
+                            glb_info = self._collect_glb_from_url(data.get('glb_url'))
+                            if glb_info:
+                                glb_filename, glb_file_path, glb_url_path = glb_info
+                                if glb_filename not in collected_glbs:
+                                    zipf.write(glb_file_path, f"{LOCATION_GLB_ZIP_DIR}/{glb_filename}")
+                                    collected_glbs.add(glb_filename)
+                                glb_mapping[glb_filename] = glb_url_path
+                                data['glb_url'] = f"{LOCATION_GLB_ZIP_DIR}/{glb_filename}"
                         zipf.writestr(
                             f"{subdir}/{json_file.name}",
                             json.dumps(data, ensure_ascii=False, indent=2)
@@ -1591,6 +1649,13 @@ class FileManager:
                     json.dumps(audio_mapping, ensure_ascii=False, indent=2)
                 )
 
+            # 3.6 写入 glb_mapping.json（导入时用于还原场景 3D 环境 GLB URL）
+            if glb_mapping:
+                zipf.writestr(
+                    "glb_mapping.json",
+                    json.dumps(glb_mapping, ensure_ascii=False, indent=2)
+                )
+
             # 4. 写入 metadata.json
             metadata = {
                 "export_version": "1.0",
@@ -1599,6 +1664,7 @@ class FileManager:
                 "user_id": str(user_id),
                 "image_count": len(collected_images),
                 "audio_count": len(collected_audios),
+                "glb_count": len(collected_glbs),
                 "subdirs": export_subdirs
             }
             zipf.writestr("metadata.json", json.dumps(metadata, ensure_ascii=False, indent=2))
@@ -1694,7 +1760,8 @@ class FileManager:
 
     def _restore_image_urls(self, data: Any, reverse_mapping: Dict[str, str],
                               uploaded: Dict[str, str], upload_base: Path,
-                              audio_mapping: Optional[Dict[str, str]] = None) -> Any:
+                              audio_mapping: Optional[Dict[str, str]] = None,
+                              glb_mapping: Optional[Dict[str, str]] = None) -> Any:
         """
         递归扫描 JSON 数据，将相对路径还原为完整 URL，并复制图片到 upload 目录
 
@@ -1744,16 +1811,22 @@ class FileManager:
                         result[key] = audio_mapping[audio_filename]
                     else:
                         result[key] = value
+                elif key == 'glb_url' and isinstance(value, str) and value.startswith(f'{LOCATION_GLB_ZIP_DIR}/') and glb_mapping:
+                    glb_filename = value[len(f'{LOCATION_GLB_ZIP_DIR}/'):]
+                    if glb_filename in glb_mapping:
+                        result[key] = glb_mapping[glb_filename]
+                    else:
+                        result[key] = value
                 else:
                     result[key] = self._restore_image_urls(
                         value, reverse_mapping, uploaded, upload_base,
-                        audio_mapping=audio_mapping
+                        audio_mapping=audio_mapping, glb_mapping=glb_mapping
                     )
             return result
         elif isinstance(data, list):
             return [self._restore_image_urls(
                 item, reverse_mapping, uploaded, upload_base,
-                audio_mapping=audio_mapping
+                audio_mapping=audio_mapping, glb_mapping=glb_mapping
             ) for item in data]
         else:
             return data
@@ -1837,6 +1910,13 @@ class FileManager:
 
         base_path = self._get_user_world_path(user_id, world_id)
         self._ensure_directories(user_id, world_id)
+        for stale_file in ('world_full_v3.json', 'world_full.json'):
+            try:
+                (base_path / stale_file).unlink(missing_ok=True)
+            except OSError as e:
+                logger.warning(f"清理旧全量快照标记失败 {stale_file}: {e}")
+        for stale_dir in ('snapshot', 'full_assets'):
+            shutil.rmtree(base_path / stale_dir, ignore_errors=True)
 
         upload_base = self.base_dir / UploadPathConstants.UPLOAD_ROOT
 
@@ -1876,6 +1956,14 @@ class FileManager:
                     audio_mapping = json.loads(zipf.read("audio_mapping.json").decode('utf-8'))
                 except Exception as e:
                     logger.warning(f"读取 audio_mapping.json 失败: {e}")
+
+            # 1.6 读取 glb_mapping.json
+            glb_mapping = {}
+            if "glb_mapping.json" in zipf.namelist():
+                try:
+                    glb_mapping = json.loads(zipf.read("glb_mapping.json").decode('utf-8'))
+                except Exception as e:
+                    logger.warning(f"读取 glb_mapping.json 失败: {e}")
 
             # 2. 复制图片到 upload 目录
             uploaded_images: Dict[str, str] = {}  # filename → url_path
@@ -1934,6 +2022,33 @@ class FileManager:
                     except Exception as e:
                         result["errors"].append(f"音频导入失败 {audio_filename}: {e}")
 
+            # 2.6 复制场景 3D 环境 GLB 到 upload 目录（目标路径由 glb_mapping 中的 url_path 决定）
+            for zip_name in zipf.namelist():
+                if not zip_name.startswith(f'{LOCATION_GLB_ZIP_DIR}/') or zip_name.endswith('/'):
+                    continue
+                glb_filename = zip_name[len(f'{LOCATION_GLB_ZIP_DIR}/'):]
+                if not glb_filename or '/' in glb_filename or '\\' in glb_filename:
+                    continue
+                url_path = glb_mapping.get(glb_filename)
+                if not isinstance(url_path, str) or '/upload/' not in url_path:
+                    continue
+                rel_target = url_path.split('/upload/', 1)[1]
+                pure_target = PurePosixPath(rel_target)
+                if pure_target.is_absolute() or not pure_target.parts or '..' in pure_target.parts:
+                    result["errors"].append(f"GLB 导入失败 {glb_filename}: 非法目标路径")
+                    continue
+                dest_dir = upload_base / Path(*pure_target.parts[:-1])
+                dest_file = self._safe_zip_entry_file(dest_dir, pure_target.name)
+                if dest_file is None:
+                    result["errors"].append(f"GLB 导入失败 {glb_filename}: 非法文件路径")
+                    continue
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                if not dest_file.exists():
+                    try:
+                        dest_file.write_bytes(zipf.read(zip_name))
+                    except Exception as e:
+                        result["errors"].append(f"GLB 导入失败 {glb_filename}: {e}")
+
             # 3. 导入各子目录的 JSON 文件
             subdir_map = {
                 'characters': 'characters',
@@ -1956,10 +2071,10 @@ class FileManager:
                     content = zipf.read(zip_name).decode('utf-8')
                     data = json.loads(content)
 
-                    # 还原图片和音频 URL
+                    # 还原图片、音频和场景 GLB URL
                     data = self._restore_image_urls(
                         data, image_mapping, uploaded_images, upload_base,
-                        audio_mapping=audio_mapping
+                        audio_mapping=audio_mapping, glb_mapping=glb_mapping
                     )
 
                     # 写入文件
@@ -1990,7 +2105,6 @@ class FileManager:
                     (base_path / "script_problem.json").write_text(content, encoding='utf-8')
                 except Exception as e:
                     result["errors"].append(f"导入 script_problem.json 失败: {e}")
-
         logger.info(f"世界导入完成: {result}")
         return result
 

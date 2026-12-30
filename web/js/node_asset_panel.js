@@ -483,7 +483,7 @@
       var target = typeof window.unwrapMediaUrl === 'function' ? window.unwrapMediaUrl(mediaUrl) : mediaUrl;
       window.downloadWithAuth(target, title + '.' + ext).catch(function (err) {
         if (typeof showToast === 'function') {
-          showToast((err && err.message) || tr('node_asset_download_failed', '下载失败'), 'error');
+          showToast((err && err.message) || tr('node_asset_download_failed', (typeof window !== 'undefined' && window.t ? window.t("legacy_8a03e35ad323") : "下载失败")), 'error');
         }
       });
       return;
@@ -497,7 +497,7 @@
       return;
     }
     if (typeof showToast === 'function') {
-      showToast(tr('node_asset_download_no_file', '该节点没有可下载的文件'), 'info');
+      showToast(tr('node_asset_download_no_file', (typeof window !== 'undefined' && window.t ? window.t("legacy_b8691be6e426") : "该节点没有可下载的文件")), 'info');
     }
   }
 

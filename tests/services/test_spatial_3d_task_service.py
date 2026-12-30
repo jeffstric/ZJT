@@ -511,7 +511,9 @@ def test_derived_video_segment_locates_scene_among_dict_rows(monkeypatch):
         def build_background_facts(self, camera, actors, blocks, aspect):
             return ["fact"]
 
-        def background_segment_text(self, facts, camera=None, chain_codes=None):
+        def background_segment_text(self, facts, camera=None, chain_codes=None, anchors=None):
+            # 生产调用点按 resolve_location_anchors 口径透传 anchors（None=未解析）
+            seen["anchors"] = anchors
             return "【机位朝向与背景】后墙在画面中央。"
 
     monkeypatch.setattr(provider_module, "get_spatial_provider", lambda: _Provider())
@@ -524,4 +526,6 @@ def test_derived_video_segment_locates_scene_among_dict_rows(monkeypatch):
 
     # 旧实现在 dict 行里永远找不到 12（id 恒 0），派生段静默返回空串
     assert seen["index"] == 1
+    # prompt 无 location → 未解析锚点，anchors 原样为 None（fake 此前漏收该参数， TypeError 被吞成空串）
+    assert seen["anchors"] is None
     assert text == "【机位朝向与背景】后墙在画面中央。"

@@ -440,6 +440,13 @@ export async function getScenePlateStatus(sceneId, { projectId, ratio = '', buck
 export async function ensureLocationPhotoTopView(locationId) {
     return request(`/location/${locationId}/photo-top-view/ensure`, { method: 'POST' });
 }
+// 场景宽幅环境参考图（21:9 照片扩写，非真 360°）ensure：生图前兜底。
+// trigger=true（默认）：无可用图且未在生成时触发一次后台生成；trigger=false：只读查状态不触发。
+// 返回 {success, status: ready|generating|disabled|missing, url?}；超时/异常放行（绝不阻断生图）。
+export async function ensureLocationSceneWide(locationId, { trigger = true } = {}) {
+    const query = trigger ? '' : '?trigger=false';
+    return request(`/location/${locationId}/scene-wide/ensure${query}`, { method: 'POST' });
+}
 // 补建分镜 3D 空间代码（three_scene_code）：效果模式拆分漏写 3D 的分镜，在补全
 // 分镜图前按需补建（复用拆分同一套生成契约与守卫链）。返回
 // {success, scene_id, three_scene_code, prompt_json, reused, diagnostics}；

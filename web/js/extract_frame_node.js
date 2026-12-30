@@ -174,15 +174,15 @@
 
         // 提取动作按钮（通用"提取帧" / 关键帧"提取关键帧列表"）统一置忙/就绪
         function setActionButtonsBusy(busy, busyLabel) {
-          var busyText = busyLabel || (window.t ? window.t('extract_frame_extracting') : '提取中...');
+          var busyText = busyLabel || (typeof window !== 'undefined' && window.t ? window.t('extract_frame_extracting') : '提取中...');
           [extractBtn, keyframeExtractBtn].forEach(function(b) {
             if (!b) return;
             if (busy) {
               setBtnLoading(b, busyText);
             } else {
               var readyText = (b === keyframeExtractBtn)
-                ? (window.t ? window.t('extract_frame_extract_list') : '提取关键帧列表')
-                : (window.t ? window.t('extract_frame_btn') : '提取帧');
+                ? (typeof window !== 'undefined' && window.t ? window.t('extract_frame_extract_list') : '提取关键帧列表')
+                : (typeof window !== 'undefined' && window.t ? window.t('extract_frame_btn') : '提取帧');
               setBtnReady(b, readyText);
             }
           });
@@ -206,11 +206,11 @@
           var file = e.target.files[0];
           if (!file) return;
           if (!file.type.startsWith('video/')) {
-            showToast(window.t ? window.t('extract_frame_select_video') : '请选择视频文件', 'error');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('extract_frame_select_video') : (typeof window !== 'undefined' && window.t ? window.t("legacy_6d5320e8d373") : "请选择视频文件"), 'error');
             return;
           }
           try {
-            showToast('正在处理视频...', 'info');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_f33185057dba") : "正在处理视频..."), 'info');
             var dataUrl = await readFileAsDataUrl(file);
             node.data.videoFile = file;
             node.data.videoName = file.name;
@@ -220,11 +220,11 @@
             previewField.style.display = '';
             nameEl.textContent = file.name;
             clearResult();
-            showToast(window.t ? window.t('extract_frame_loaded') : '视频已加载，点击"提取帧"按钮提取', 'success');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('extract_frame_loaded') : (typeof window !== 'undefined' && window.t ? window.t("legacy_c38422cbd404") : "视频已加载，点击\"提取帧\"按钮提取"), 'success');
             safeAutoSave();
           } catch (error) {
             console.error('视频处理失败:', error);
-            showToast(window.t ? window.t('extract_frame_failed') : '视频处理失败', 'error');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('extract_frame_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_ffa4dd98f1ba") : "视频处理失败"), 'error');
           }
         });
 
@@ -267,8 +267,8 @@
             // 标签文本随模式切换：移除 data-i18n，防止页面 i18n 扫描覆盖动态文本
             timeLabel.removeAttribute('data-i18n');
             timeLabel.textContent = isCustom
-              ? (window.t ? window.t('extract_frame_time_label') : '时间点')
-              : (window.t ? window.t('extract_frame_start_label') : '起始时间');
+              ? (typeof window !== 'undefined' && window.t ? window.t('extract_frame_time_label') : '时间点')
+              : (typeof window !== 'undefined' && window.t ? window.t('extract_frame_start_label') : '起始时间');
           }
           if (showPicker) {
             syncSliderToData();
@@ -407,11 +407,11 @@
           if (connectedVideoNode) {
             var liveUrl = (connectedVideoNode.data && connectedVideoNode.data.url) || '';
             if (!liveUrl) {
-              showToast(window.t ? window.t('extract_frame_source_no_video') : '源视频节点还没有视频，请先上传', 'warning');
+              showToast(typeof window !== 'undefined' && window.t ? window.t('extract_frame_source_no_video') : (typeof window !== 'undefined' && window.t ? window.t("legacy_38d8469eb68f") : "源视频节点还没有视频，请先上传"), 'warning');
               return;
             }
             if (isTemporaryVideoUrl(liveUrl)) {
-              showToast(window.t ? window.t('extract_frame_source_uploading') : '源视频还在上传中，请稍候再试', 'warning');
+              showToast(typeof window !== 'undefined' && window.t ? window.t('extract_frame_source_uploading') : (typeof window !== 'undefined' && window.t ? window.t("legacy_5609bd277fab") : "源视频还在上传中，请稍候再试"), 'warning');
               return;
             }
             if (liveUrl !== node.data.videoUrl) {
@@ -424,7 +424,7 @@
           var hasVideoUrl = node.data.videoUrl && node.data.videoUrl.length > 0;
 
           if (!hasVideoFile && !hasVideoUrl) {
-            showToast(window.t ? window.t('extract_frame_no_video') : '请先上传视频或连接视频节点', 'error');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('extract_frame_no_video') : (typeof window !== 'undefined' && window.t ? window.t("legacy_c77c851bd210") : "请先上传视频或连接视频节点"), 'error');
             return;
           }
 
@@ -432,7 +432,7 @@
           var frameTypeName = frameType === 'last' ? '尾帧' : (frameType === 'custom' ? '自定义帧' : (frameType === 'keyframes' ? '关键帧' : '首帧'));
 
           if (frameType === 'custom' && (node.data.timeSec === null || node.data.timeSec === undefined)) {
-            showToast(window.t ? window.t('extract_frame_time_required') : '请先在时间轴上选择时间点', 'error');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('extract_frame_time_required') : (typeof window !== 'undefined' && window.t ? window.t("legacy_90e9ebd29f1e") : "请先在时间轴上选择时间点"), 'error');
             return;
           }
 
@@ -451,7 +451,7 @@
             } else if (node.data.videoUrl) {
               formData.append('video_url', node.data.videoUrl);
             } else {
-              showToast('没有可提取的视频', 'error');
+              showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_593ab98a71da") : "没有可提取的视频"), 'error');
               setActionButtonsBusy(false);
               return;
             }
@@ -483,7 +483,7 @@
                   node.data.status = 'error';
                   statusEl.textContent = window.t ? window.t('extract_frame_no_more') : '已到视频末尾，没有更多关键帧';
                   statusEl.style.color = '#ef4444';
-                  showToast(window.t ? window.t('extract_frame_no_more') : '已到视频末尾，没有更多关键帧', 'error');
+                  showToast(typeof window !== 'undefined' && window.t ? window.t('extract_frame_no_more') : (typeof window !== 'undefined' && window.t ? window.t("legacy_543ce4344e86") : "已到视频末尾，没有更多关键帧"), 'error');
                   // 起点已推进到末尾：回退到本批起点之前不再自动变化，保留已展示的网格
                   return;
                 }
@@ -496,7 +496,7 @@
                   node.data.keyframeStartSec = result.data.last_time_sec;
                   syncSliderToData();
                 }
-                showToast('关键帧提取成功，起始时间已推进，可继续提取下一批', 'success');
+                showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_109d899c6dd2") : "关键帧提取成功，起始时间已推进，可继续提取下一批"), 'success');
                 safeAutoSave();
                 return;
               }
@@ -519,19 +519,19 @@
               createImageNodeFromExtracted(imageUrl, imageName);
 
               setTimeout(function() { statusField.style.display = 'none'; }, 2000);
-              showToast(frameTypeName + '提取成功，已创建图片节点', 'success');
+              showToast(frameTypeName + (typeof window !== 'undefined' && window.t ? window.t("legacy_23c02c674431") : "提取成功，已创建图片节点"), 'success');
             } else {
               node.data.status = 'error';
               statusEl.textContent = result.message || '提取失败';
               statusEl.style.color = '#ef4444';
-              showToast(result.message || '提取' + frameTypeName + '失败', 'error');
+              showToast(result.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_7f4ee6d02a5e") : "提取") + frameTypeName + (typeof window !== 'undefined' && window.t ? window.t("legacy_28384d7afd2e") : "失败"), 'error');
             }
           } catch (error) {
             console.error('提取帧失败:', error);
             node.data.status = 'error';
             statusEl.textContent = '网络错误';
             statusEl.style.color = '#ef4444';
-            showToast('提取' + frameTypeName + '失败，请检查网络连接', 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_7f4ee6d02a5e") : "提取") + frameTypeName + (typeof window !== 'undefined' && window.t ? window.t("legacy_4d19d8a1c776") : "失败，请检查网络连接"), 'error');
           } finally {
             setActionButtonsBusy(false);
           }

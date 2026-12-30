@@ -237,8 +237,14 @@ async def _solve_photo_camera(
     *,
     user_id: Optional[int],
     auth_token: Optional[str],
+    system_prompt: Optional[str] = None,
+    user_text: Optional[str] = None,
 ) -> str:
-    """异步 VL 链：挑模型 → 图片转 base64 → 识图返回原文。失败抛异常。"""
+    """异步 VL 链：挑模型 → 图片转 base64 → 识图返回原文。失败抛异常。
+
+    system_prompt / user_text 缺省用体块世界口径的提示词；GLB 场景锚点生成
+    （glb_anchor_service）传入自己的罗盘口径提示词复用同一条链。
+    """
     picked = await asyncio.wait_for(
         pick_vl_model(IMAGE_DESCRIBE_PREFERRED_VENDOR, IMAGE_DESCRIBE_PREFERRED_MODEL),
         timeout=PHOTO_CAMERA_FETCH_TIMEOUT,
@@ -259,8 +265,8 @@ async def _solve_photo_camera(
         raise RuntimeError(f"照片读取失败: {err or '未知错误'}")
     ok, content, err = await asyncio.wait_for(
         call_vl(
-            _SYSTEM_PROMPT,
-            _USER_TEXT_TMPL.format(brief=brief),
+            system_prompt or _SYSTEM_PROMPT,
+            user_text or _USER_TEXT_TMPL.format(brief=brief),
             data_url,
             model=picked.get("name"),
             llm_timeout=PHOTO_CAMERA_LLM_TIMEOUT,
@@ -274,6 +280,36 @@ async def _solve_photo_camera(
     )
     if not ok:
         raise RuntimeError(str(err or "视觉模型调用失败"))
+    return str(content or "")
+
+
+async def solve_camera_with_prompts(
+    image_url: Any,
+    *,
+    system_prompt: str,
+    user_text: str,
+    user_id: Optional[int] = None,
+    auth_token: Optional[str] = None,
+) -> Optional[str]:
+    """通用「照片 + 提示词 → VL 原文」入口（同一条 VL 链、同一组超时）。
+
+    供其它锚点口径（GLB 场景，glb_anchor_service）复用：调用方自带提示词，
+    自行解析与几何校验。照片地址为空、VL 失败、超时一律返回 None（fail-open）。
+    """
+    photo = str(image_url or "").strip()
+    if not photo:
+        return None
+    try:
+        content = await asyncio.wait_for(
+            _solve_photo_camera(
+                photo, "", user_id=user_id, auth_token=auth_token,
+                system_prompt=system_prompt, user_text=user_text,
+            ),
+            timeout=PHOTO_CAMERA_TOTAL_TIMEOUT,
+        )
+    except Exception as exc:
+        logger.warning("[photo-camera] VL 机位推导失败: %s", exc)
+        return None
     return str(content or "")
 
 

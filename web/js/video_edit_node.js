@@ -374,7 +374,7 @@
               if (typeof renderMinimap === 'function') renderMinimap();
             }
             node.clearVideoInput();
-            showToast(textOf('video_edit_video_cleared', '已移除视频，可连接新的视频'), 'success');
+            showToast(textOf('video_edit_video_cleared', (typeof window !== 'undefined' && window.t ? window.t("legacy_f533f897262f") : "已移除视频，可连接新的视频")), 'success');
           });
         }
 
@@ -405,7 +405,7 @@
               var idx = state.imageConnections.indexOf(conn);
               if (idx !== -1) state.imageConnections.splice(idx, 1);
               if (typeof renderImageConnections === 'function') renderImageConnections();
-              showToast(textOf('video_edit_max_images', '角色参考图最多 9 张'), 'warning');
+              showToast(textOf('video_edit_max_images', (typeof window !== 'undefined' && window.t ? window.t("legacy_2410bd5635ac") : "角色参考图最多 9 张")), 'warning');
             }
             node.refreshPower();
             safeAutoSave();
@@ -433,41 +433,41 @@
           if (node.data.status === 'submitting') return;
           var source = findConnectedVideo();
           if (!source) {
-            showToast(textOf('video_edit_no_video', '请先连接视频节点'), 'error');
+            showToast(textOf('video_edit_no_video', (typeof window !== 'undefined' && window.t ? window.t("legacy_02346f0b04d2") : "请先连接视频节点")), 'error');
             return;
           }
           var url = (source.data && source.data.url) || '';
           if (source.data && source.data.project_id && !url) {
-            showToast(textOf('video_edit_generating', '视频还在生成，请等成片后再替换'), 'warning');
+            showToast(textOf('video_edit_generating', (typeof window !== 'undefined' && window.t ? window.t("legacy_0b18cd595a6c") : "视频还在生成，请等成片后再替换")), 'warning');
             return;
           }
           if (typeof url === 'string' && url.indexOf('blob:') === 0) {
-            showToast(textOf('video_edit_uploading', '视频还在上传，请稍候'), 'warning');
+            showToast(textOf('video_edit_uploading', (typeof window !== 'undefined' && window.t ? window.t("legacy_4a2f4c211896") : "视频还在上传，请稍候")), 'warning');
             return;
           }
           if (!isUsableMediaUrl(url)) {
-            showToast(textOf('video_edit_bad_url', '请使用已上传到服务器的视频'), 'error');
+            showToast(textOf('video_edit_bad_url', (typeof window !== 'undefined' && window.t ? window.t("legacy_43f63b1a7163") : "请使用已上传到服务器的视频")), 'error');
             return;
           }
 
           var images = findConnectedImages();
           if (!images.length) {
-            showToast(textOf('video_edit_need_images', '请连接至少 1 张角色参考图'), 'error');
+            showToast(textOf('video_edit_need_images', (typeof window !== 'undefined' && window.t ? window.t("legacy_b91d6046c10a") : "请连接至少 1 张角色参考图")), 'error');
             return;
           }
           if (images.length > MAX_REF_IMAGES) {
-            showToast(textOf('video_edit_max_images', '角色参考图最多 9 张'), 'error');
+            showToast(textOf('video_edit_max_images', (typeof window !== 'undefined' && window.t ? window.t("legacy_2410bd5635ac") : "角色参考图最多 9 张")), 'error');
             return;
           }
           var imageUrls = [];
           for (var i = 0; i < images.length; i++) {
             var imgUrl = (images[i].node.data && images[i].node.data.url) || '';
             if (typeof imgUrl === 'string' && imgUrl.indexOf('blob:') === 0) {
-              showToast(textOf('video_edit_image_uploading', '参考图还在上传，请稍候'), 'warning');
+              showToast(textOf('video_edit_image_uploading', (typeof window !== 'undefined' && window.t ? window.t("legacy_9edefd6d411c") : "参考图还在上传，请稍候")), 'warning');
               return;
             }
             if (!isUsableMediaUrl(imgUrl)) {
-              showToast(textOf('video_edit_image_not_ready', '有参考图还未上传到服务器'), 'error');
+              showToast(textOf('video_edit_image_not_ready', (typeof window !== 'undefined' && window.t ? window.t("legacy_4b3049d4e9cb") : "有参考图还未上传到服务器")), 'error');
               return;
             }
             imageUrls.push(imgUrl);
@@ -475,13 +475,13 @@
 
           var duration = durationSelect.value ? Number(durationSelect.value) : null;
           if (duration != null && EDIT_DURATIONS.indexOf(duration) === -1) {
-            showToast(textOf('video_edit_duration_range', '输出时长仅支持 5–25 秒'), 'error');
+            showToast(textOf('video_edit_duration_range', (typeof window !== 'undefined' && window.t ? window.t("legacy_e352f0df3d96") : "输出时长仅支持 5–25 秒")), 'error');
             return;
           }
 
           var prompt = (promptEl.value || '').trim();
           if (prompt.length > MAX_PROMPT_CHARS) {
-            showToast(textOf('video_edit_prompt_too_long', '替换说明不能超过 2048 字'), 'error');
+            showToast(textOf('video_edit_prompt_too_long', (typeof window !== 'undefined' && window.t ? window.t("legacy_1423321e6c26") : "替换说明不能超过 2048 字")), 'error');
             return;
           }
 
@@ -529,7 +529,7 @@
             showStatus(textOf('video_edit_submitted', '已提交，结果视频生成中'), '#22c55e');
             fadeOutSubmittedHint();
             createResultVideoNode(result.project_id);
-            showToast(textOf('video_edit_success', '已提交替换，结果将出现在新的视频节点'), 'success');
+            showToast(textOf('video_edit_success', (typeof window !== 'undefined' && window.t ? window.t("legacy_d785b3381375") : "已提交替换，结果将出现在新的视频节点")), 'success');
           } catch (error) {
             console.error('视频人物替换提交失败:', error);
             node.data.status = 'error';
@@ -660,7 +660,7 @@
         onConnect: function(fromNode, targetNode) {
           var count = state.imageConnections.filter(function(c) { return c.to === targetNode.id; }).length;
           if (count > MAX_REF_IMAGES) {
-            showToast(textOf('video_edit_max_images', '角色参考图最多 9 张'), 'warning');
+            showToast(textOf('video_edit_max_images', (typeof window !== 'undefined' && window.t ? window.t("legacy_2410bd5635ac") : "角色参考图最多 9 张")), 'warning');
           }
           if (targetNode && typeof targetNode.refreshPower === 'function') {
             targetNode.refreshPower();

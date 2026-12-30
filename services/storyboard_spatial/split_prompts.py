@@ -8,6 +8,10 @@ web/js/storyboard/spatial_3d_preview.js replaySequence 注入的 helper
 主仓拆分编排经 Provider（EnterpriseStoryboardSpatialProvider 白名单）
 读取本模块；社区版不注入这些条款。
 
+makeActor/moveActor 的 options 键 `near`（2026-12-20，参照物锚定）：站位所依据的
+固定件名，只是给服务端校验站位用的声明（glb_object_anchor）——沙箱与前端 helper
+不读它，无需两端同步；条款见 glb_object_anchor.build_glb_anchor_clause。
+
 空间提示词改造（storyboard_spatial_prompt_plan.md，2026-12-11）：
 - THREE_SCENE_CODE_REQUIREMENTS 不再进拆分 prompt（3D 由独立异步任务
   生成），保留为 3D 生成 prompt 的代码要求单一真源
@@ -16,6 +20,15 @@ web/js/storyboard/spatial_3d_preview.js replaySequence 注入的 helper
   （机位/人物空间/背景/接触/门窗开闭），叙事字段禁写空间事实；
 - orbit_degrees（环位）条款删除（D3）：机位相对角色脸的环位角由 3D
   派生（ring_degrees），不再让 LLM 写数值 orbit_degrees 重写机位。
+
+缺码修复（2026-12-22）：异步 3D 管线关闭时旧同步路径仍要求拆分 LLM 每镜
+直出 three_scene_code，但 12-11 改造后该字段既不在「必须严格按照」的 JSON
+示例里、条款又自称「3D 生成任务产物约定」→ 模型整段/整镜省略（线上
+2026-12-17~19 共 8 起缺码现场，8/8 的 json_example_mentions_three_code=false）。
+- 拆分侧改注入 SPLIT_THREE_SCENE_CODE_REQUIREMENTS（由单一真源派生的拆分口径：
+  标题不再自称 3D 生成任务产物、去掉对 spatial_prompt 的引用——默认配置下
+  拆分根本不要求该字段）；
+- JSON 输出示例恢复 three_scene_code 字段注入（_inject_three_code_example）。
 """
 import json
 import logging
@@ -37,9 +50,9 @@ _THREE_SCENE_CODE_REQUIREMENTS_RAW = """
 - `THREE`：three.js 命名空间；`scene`：当前场景；`camera`：本镜相机；`actors` / `props` / `stage`：已注册对象表（如 `actors.林晓`）。
 - `startScene('场景名')`：开始新的空间序列（清空并重建）。
 - `makeStage('名字', 宽, 深, x, z, {h, y, color})`：场景体块（桌/车/沙发/墙），默认落地。宽沿横向（X），深沿纵深（Z）；默认照片约定 -Z 近、+Z 远。顺着视线的长条家具，较大的数写在深，不要写在宽。**`y` 是体块底面（落地那一面）的离地高度，不是中心高度**——落地的东西（墙、门、落地家具）一律写 `y: 0` 或省略 `y`；只有确实架空的体块才写 `y`（门楣=门顶上方、吊顶、吊柜、挂在墙上的便签/海报/窗框，此时 y=下沿离地高度）。把 y 写成中心高度会让门和墙悬空约一米（真机返工实锤）。
-- `makeActor('角色名', x, z, {facing, pose})`：创建角色站位（人偶）；facing 为朝向角度（度，0=+Z，90=+X）。`pose` 是身体高度相对站姿的比例，写数字：站着 `1`，蹲着约 `0.62`（会弯膝），坐着约 `0.55`。预览按这个数摆人偶，不从画面文字里猜蹲或坐。旧代码里的 `蹲` / `坐` 仍能用。**名字契约**：`makeActor`/`moveActor` 的 `'角色名'` 与 `makeProp` 的 `hold: '角色名'` 必须与角色卡全名（下方「在场角色」名单里的名字）**逐字一致**，禁止写对白里的称呼/昵称（如对白带「辉哥」而名单全名是「张兆辉」，必须写「张兆辉」）；同一人跨镜也沿用同一全名，链上 moveActor 引用同一名字。
+- `makeActor('角色名', x, z, {facing, pose, near})`：创建角色站位（人偶）；facing 为朝向角度（度，0=+Z，90=+X）。`pose` 是身体高度相对站姿的比例，写数字：站着 `1`，蹲着约 `0.62`（会弯膝），坐着约 `0.55`。预览按这个数摆人偶，不从画面文字里猜蹲或坐。旧代码里的 `蹲` / `坐` 仍能用。`near` 是可选的站位参照声明：写站位所依据的那件固定件的名字（见下方「场景参照物锚定」条款），沙箱不读它、只供系统校验站位，没有参照依据就不写。**名字契约**：`makeActor`/`moveActor` 的 `'角色名'` 与 `makeProp` 的 `hold: '角色名'` 必须与角色卡全名（下方「在场角色」名单里的名字）**逐字一致**，禁止写对白里的称呼/昵称（如对白带「辉哥」而名单全名是「张兆辉」，必须写「张兆辉」）；同一人跨镜也沿用同一全名，链上 moveActor 引用同一名字。
 - `makeProp('道具名', x, z, {id, y, hold, hand, aim, build})`：创建道具。`id` 必须等于本段 props 数组里的道具 id（如 `prop_001`），同一件道具在整段空间序列里只用这一个 id。两件外形相近或显示名相同的道具必须用两个 id，不能共用，也不能靠名字并成一件。**布景件（非手持、不随剧情移动的摆件，如灯列、吊灯）不属于剧本道具**，`id` 用 `fixture_序号`（如 `fixture_001`、`fixture_002`），**禁止写 `prop_数字`**——那是剧本道具专用命名空间，撞号会让移动指令指错件。y 为中心高度（可选，默认 0.3）。桌面按桌面高度写。相对身体的高度先按常识估，不要写死膝高或眼高；拆分后系统会把这套人偶的髋、膝、脚、手、头实测坐标发回，你再改一版坐标。**手里握着/拿着的道具必须写 `hold: '角色名', hand: 'right'`（左手写 `'left'`）**。预览会把这件道具放到该角色这只手的掌心，不要用脚边坐标或一个固定高度冒充手持。这根道具的尖端要碰到另一件道具时，由你写 `aim: '目标道具的 id'`（例如 `aim: 'prop_001'`）。预览只认这个 id，把尖端贴到那件道具表面，杆身从手指向它。不从画面文字猜，所以换语言也不用维护说法列表。没写 `aim` 就不转向。后续镜仍要指向时，`moveProp` 继续带上 `aim`。被指向的道具必须先摆在角色面前，预览不会把身后的道具搬到面前。x,z 写在角色身侧约 0.25 米，只作为没有手骨时的回退。**外形必须写 `build: function (group) { ... }`**，在 group 的局部坐标里用 three.js 网格画出这件道具的真实大小和形状（原点就是道具中心）。糖果可以是半径 0.025 的小球，南瓜可以是半径 0.12 的球，魔杖可以是细圆柱再 `rotation.x = Math.PI / 2` 放倒。只允许 `THREE.Mesh`、`SphereGeometry`、`BoxGeometry`、`CylinderGeometry`、`ConeGeometry`、`MeshLambertMaterial`。禁止 `scene.add`、`TextureLoader`、贴图、外部加载。人用 `makeActor`，桌/墙/车/台阶用 `makeStage`。
-- `moveActor('角色名', x, z, {facing, pose})`：人物运动（后续镜修改已有角色位置/朝向/姿态，姿态取值同 makeActor）。
+- `moveActor('角色名', x, z, {facing, pose, near})`：人物运动（后续镜修改已有角色位置/朝向/姿态，姿态取值同 makeActor）。
 - `moveProp('prop_001', x, z, {y, hold, hand})`：按道具 id 移动。第一个参数必须是这件道具的 id，与 `makeProp` 里的 `id` 相同，不要写中文名。不改外形，外形只在第一次 `makeProp` 的 `build` 里写。没有单独 id 的旧道具才把显示名当作 id。道具仍握在手里时必须带上原来的 `hold` 和 `hand`；放下或改放到桌上/地上时不要写 `hold`。
 - `setCamera(eyeX, eyeY, eyeZ, targetX, targetY, targetZ, fov)`：**每镜必须调用**，确定镜头位置与朝向（fov 默认 50）。
 - `loadEnv('GLB地址', {x, y, z, rotationY, scale})`：加载现成 3D 房间环境（GLB 模型：墙/地板/门窗/固定家具已内置，Y-up、米制、原点在地板中心）。**只有下方给出「现成 3D 环境（GLB）清单」且列出了本场景时才允许写**：空间序列首镜 `startScene('场景名')` 之后紧跟 `loadEnv('<该场景的URL>')`，并且**此后禁止再写 `makeStage`、`addGround`、固定 `makeProp`（fixture_）等任何布景行**——房间以 GLB 环境为准，再写体块会在 GLB 房间里双重渲染出体块房。之后照常 `makeActor` 写角色站位、手持道具 `makeProp`（带 `hold`）、`setCamera`。未列出的场景仍按条款用 `makeStage` 自建布景。`x, y, z, rotationY, scale` 均可选（默认 0/0/0/0/1），一般什么都不写；环境加载是异步的，预览会等加载完成再摆人物与机位，不用考虑时序。
@@ -121,6 +134,48 @@ def _entrance_gap_range_text() -> str:
 
 THREE_SCENE_CODE_REQUIREMENTS = _THREE_SCENE_CODE_REQUIREMENTS_RAW.replace(
     "__ENTRANCE_GAP_RANGE__", _entrance_gap_range_text())
+
+
+# ---- 拆分侧专用 3D 条款（异步 3D 管线关闭、拆分内联产 three_scene_code 时注入）----
+# 单一真源仍是 THREE_SCENE_CODE_REQUIREMENTS（3D 生成任务在用），这里只按拆分口径
+# 派生、不复制全文：拆分模型读到「3D 生成任务产物约定」会判定该字段不属于本次
+# 输出而整段不写（线上 2026-12-17~19 共 8 起缺码现场）。锚点缺失只告警不阻断，
+# 由 tests/services/test_split_prompts_three_code_clause.py 断言全部命中。
+_SPLIT_CLAUSE_REPLACEMENTS = (
+    (
+        "（3D 生成任务产物约定）",
+        "（每镜必须输出 three_scene_code）",
+    ),
+    (
+        "本次任务为分镜生成 `three_scene_code` 字符串",
+        "本次剧本拆分必须为**每一个分镜**输出 `three_scene_code` 字符串",
+    ),
+    (
+        "与本镜 `spatial_prompt` 的空间语义一致",
+        "与本镜的画面描述一致",
+    ),
+    (
+        "（生成任务输入的 `spatial_prompt` 是空间依据，不是要抄进描述的文本）",
+        "",
+    ),
+)
+
+
+def _split_clause_text() -> str:
+    """按拆分口径派生 3D 条款（避免与 3D 生成任务真源漂移）。"""
+    text = THREE_SCENE_CODE_REQUIREMENTS
+    for anchor, replacement in _SPLIT_CLAUSE_REPLACEMENTS:
+        if anchor not in text:
+            logger.warning(
+                "拆分侧 3D 条款锚点未命中，口径切换缺一条: %r", anchor[:48],
+            )
+            continue
+        text = text.replace(anchor, replacement, 1)
+    return text
+
+
+SPLIT_THREE_SCENE_CODE_REQUIREMENTS = _split_clause_text()
+
 
 
 # 相邻镜机位同侧（180° 轴线）条款：与静态条款分开，便于按商业包版本单独
@@ -346,14 +401,13 @@ _EXAMPLE_AUDIO_NOTES_TAIL = '          "audio_notes": "音频备注"'
 _EXAMPLE_AUDIO_NOTES_LAST = '          "audio_notes": "音频备注"\n        }\n      ]'
 
 # 精简版 spatial_layout 示例（缩进与主仓 JSON_FORMAT_EXAMPLE 的 s001 对齐）：
-# 保留 schema_version / space_unit_refs / camera_anchor.screen_axis_mapping
-# （非 3D 宫格二维左右核对用）/ location_path / containers[].slots 的 art
+# 保留 space_unit_refs / camera_anchor.screen_axis_mapping
+# （非 3D 宫格二维左右核对用）/ containers[].slots 的 art
 # 字段；删除 camera_pose、camera_anchor 自由文本与 relative_to_character
 # （orbit_degrees）、slots 位置类字段、loose_positions、continuity 位置
 # 字段——空间由 spatial_prompt 声明、由物化器/3D 任务派生。
 _EXAMPLE_SPATIAL_LAYOUT_V2 = '''          "spatial_prompt": "机位在车外左侧车窗外约2.5米处，穿过左侧车窗向车内驾驶台方向平视拍摄；【【奶酪_Cheese】】坐在驾驶室左侧座位，面朝右侧方向盘；背景是车内驾驶台与前挡风玻璃；左手搭在车窗框上",
           "spatial_layout": {
-            "schema_version": 2,
             "space_unit_refs": ["space_prop_001_cabin"],
             "camera_anchor": {
               "screen_axis_mapping": {
@@ -363,22 +417,12 @@ _EXAMPLE_SPATIAL_LAYOUT_V2 = '''          "spatial_prompt": "机位在车外左�
                 "container_rear": "screen_depth_back"
               }
             },
-            "location_path": [
-              {
-                "location_id": "loc_001",
-                "location_db_id": 123,
-                "name": "真实场景名称",
-                "role": "current_scene"
-              }
-            ],
             "containers": [
               {
                 "container_type": "prop",
                 "prop_id": "prop_001",
-                "props_db_id": 456,
                 "name": "真实道具名称",
                 "area": "容器内区域，如驾驶室",
-                "position_in_location": "该容器在当前场景中的位置",
                 "slots": [
                   {
                     "space_unit_id": "space_prop_001_cabin",
@@ -479,3 +523,42 @@ def _apply_three_code_desc_style_example(example: str) -> str:
         )
         return example
     return example.replace(_DESC_EXAMPLE_ANCHOR, _DESC_EXAMPLE_3D, 1)
+
+
+# ---- JSON 示例的 three_scene_code 字段注入（拆分侧，异步 3D 管线关闭时）----
+# 2026-12-11 随拆分侧 3D 契约一起移除，2026-12-22 恢复：拆分仍要求 LLM 每镜直出
+# 代码时，「必须严格按照」的输出示例里没有该字段，模型就会整段/整镜省略。
+_THREE_CODE_EXAMPLE_FIRST_SHOT = (
+    "startScene('泡泡蒸汽车驾驶室');\\n"
+    "makeActor('奶酪_Cheese', -0.55, 0.25, {facing: 90, pose: 0.55});\\n"
+    "setCamera(1.6, 1.2, 0.9, -0.55, 0.9, 0.25, 45);"
+)
+_THREE_CODE_EXAMPLE_NEXT_SHOT = (
+    "moveActor('奶酪_Cheese', 0.2, 0.8, {facing: 180});\\n"
+    "setCamera(0.3, 1.5, -0.8, 0.2, 1.0, 0.8, 45);"
+)
+# (锚点, 示例代码)：锚点取示例镜头结尾的 audio_notes 行（s001 后跟下一镜、s002 后跟数组结束）
+_THREE_CODE_EXAMPLE_SLOTS = (
+    (
+        '\n          "audio_notes": "音频备注"\n        },\n        {',
+        _THREE_CODE_EXAMPLE_FIRST_SHOT,
+    ),
+    (
+        '\n          "audio_notes": "音频备注"\n        }\n      ]',
+        _THREE_CODE_EXAMPLE_NEXT_SHOT,
+    ),
+)
+
+
+def _inject_three_code_example(example: str) -> str:
+    """给 JSON 输出示例的每个示例镜头补一行 three_scene_code（首镜 startScene、后续镜增量，都以 setCamera 收尾）。"""
+    for anchor, code in _THREE_CODE_EXAMPLE_SLOTS:
+        if anchor not in example:
+            # 示例模板改动后锚点失效：只告警不阻断，条款正文仍在
+            logger.warning(
+                "JSON 输出示例锚点未命中，three_scene_code 示例字段未注入: %r", anchor[:48],
+            )
+            continue
+        field = '\n          "three_scene_code": "' + code + '",'
+        example = example.replace(anchor, field + anchor, 1)
+    return example

@@ -320,7 +320,7 @@ Grid 徽标 / 时间轴角标两种渲染），结论变化时模块用 `mountOr
 | 图3 | 场景图 | 同上 `source_type=location` 的项——已含「机位偏角≥90° 换对面图」的替换逻辑 |
 | 图4.. | 在场角色参考图（上限 4 张） | 同上 `source_type=character` 的项 |
 | 末尾 | 带本镜机位绿标的鸟瞰图（已存在才带） | 主仓 `services/storyboard_reference_prompt_service.py::build_shot_top_view_item(prompt_json)`（自带保鲜校验） |
-| 文字 | 构图指令 | 企业包 `services/storyboard_spatial/three_composition.py::build_directive_for_scene(...)`（社区门面 `主仓 services/storyboard_spatial/__init__.py`），与生图提示词里的构图指令同一函数产出：机位、每人的画面方位 / 距离 / 朝向、颜色人偶身份行；有新鲜的 `three_shot_actor_visibility` 时按截图同次真实网格视锥检测结果判定角色入画，缺失/过期时退回中心点投影。道具方位与角色同口径：按布景世界 ⊕ 同场景前面各镜 ⊕ 本镜代码链重放（`PropChainState`，注册键 = `options.id ||` 首参，与前端沙箱一致）后投影——按 id 移动的道具不再被拆成「显示名 + 裸 id」两条（2026-12-08 修复，见 `主仓 docs/storyboard/spatial_3d_preview_design.md` §12.10） |
+| 文字 | 构图指令 | 企业包 `services/storyboard_spatial/three_composition.py::build_directive_for_scene(...)`（社区门面 `主仓 services/storyboard_spatial/__init__.py`），与生图提示词里的构图指令同一函数产出：机位、每人的画面方位 / 距离 / 朝向、颜色人偶身份行；有新鲜的 `three_shot_actor_visibility` 时按截图同次真实网格视锥检测结果判定角色入画，缺失/过期时退回中心点投影。颜色身份行与生图共同读取后端唯一颜色表 `actor_palette` 的 `prompt_colors`（前端截图同样按该表染色），不再读截图回写的颜色映射；且截图必须先通过统一新鲜度门（`capture_ver`、`code_hash`、截图记录的 `three_shot_ref_actor_color_hash` 等于后端当前表 hash、机位一致）才传入 `three_ref_url` 并输出身份行，过期/不一致时图与颜色行都不进审查（`three_ref_url` 置空），`SYSTEM_PROMPT` 也明确无身份行时禁止按人偶颜色猜角色姓名。道具方位与角色同口径：按布景世界 ⊕ 同场景前面各镜 ⊕ 本镜代码链重放（`PropChainState`，注册键 = `options.id ||` 首参，与前端沙箱一致）后投影——按 id 移动的道具不再被拆成「显示名 + 裸 id」两条（2026-12-08 修复，见 `主仓 docs/storyboard/spatial_3d_preview_design.md` §12.10） |
 | 文字 | 景别、在场角色、画面描述 | `prompt_json`（主仓 model 层，画面描述仅作背景参考，截断 600 字） |
 
 没有 3D 截图时（CLI / 批次生图时前端未截图）：系统提示词追加「材料不全」段，
