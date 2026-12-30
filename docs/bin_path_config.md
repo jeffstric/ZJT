@@ -85,7 +85,7 @@ bin:
 
 | 功能模块 | 文件 | 说明 |
 |---------|------|------|
-| 音频修剪 | `server.py` | 检查音频时长，超过20秒自动修剪 |
+| 音频修剪 | `server.py` | 检查音频时长，超过 `CHARACTER_VOICE_MAX_DURATION`（`config/constant.py`，当前 20 秒）自动修剪 |
 | 视频提取音频 | `server.py` | 从视频下载并提取音频（数字人功能）|
 | 剪映媒体时长 | `jianying/src/media_utils.py` | 获取视频/音频文件时长 |
 

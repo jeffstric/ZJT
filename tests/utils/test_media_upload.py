@@ -164,6 +164,41 @@ class TestSaveUploadChunked:
             save_upload_chunked(_upload(PNG_BYTES, "a.png"), target, ".png")
         assert not os.path.exists(target), "超限时必须清理半成品文件"
 
+    def test_business_limit_rejected_and_cleaned(self, tmp_path):
+        target = os.path.join(tmp_path, "out.mp4")
+        with pytest.raises(UploadValidationError, match="超过限制"):
+            save_upload_chunked(
+                _upload(MP4_BYTES, "a.mp4"),
+                target,
+                ".mp4",
+                len(MP4_BYTES) - 1,
+            )
+        assert not os.path.exists(target)
+
+    def test_business_limit_allows_exact_boundary(self, tmp_path):
+        target = os.path.join(tmp_path, "out.mp4")
+        size = save_upload_chunked(
+            _upload(MP4_BYTES, "a.mp4"),
+            target,
+            ".mp4",
+            len(MP4_BYTES),
+        )
+        assert size == len(MP4_BYTES)
+
+    def test_business_limit_cannot_exceed_hard_limit(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(
+            MediaUploadSafetyConstants, "MAX_VIDEO_SIZE", len(MP4_BYTES) - 1
+        )
+        target = os.path.join(tmp_path, "out.mp4")
+        with pytest.raises(UploadValidationError, match="超过限制"):
+            save_upload_chunked(
+                _upload(MP4_BYTES, "a.mp4"),
+                target,
+                ".mp4",
+                len(MP4_BYTES) * 2,
+            )
+        assert not os.path.exists(target)
+
     def test_multichunk_write(self, tmp_path, monkeypatch):
         # 跨多个 chunk 的正常文件完整落盘（块大小缩到 8 字节）
         monkeypatch.setattr(MediaUploadSafetyConstants, "CHUNK_SIZE", 8)

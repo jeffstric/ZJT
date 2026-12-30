@@ -5870,9 +5870,10 @@
                 return;
             }
 
-            const maxSize = 20 * 1024 * 1024;
+            // 统一读后端下发的生效值（不写死 20MB）
+            const maxSize = uploadAudioLimitMb * 1024 * 1024;
             if (file.size > maxSize) {
-                showError(typeof window !== 'undefined' && window.t ? window.t('error_audio_too_large') : (typeof window !== 'undefined' && window.t ? window.t("legacy_21ef041eecd6") : "音频大小不能超过20MB"));
+                showError(typeof window !== 'undefined' && window.t ? window.t("legacy_21ef041eecd6", { value0: uploadAudioLimitMb }) : `音频大小不能超过${uploadAudioLimitMb}MB`);
                 event.target.value = '';
                 return;
             }
@@ -7321,16 +7322,23 @@
             return window.t ? window.t('error_upload_failed', {error: detail}) : '上传失败: ' + detail;
         }
 
-        // 图片大小限制（MB）：从 server-config 动态获取后端配置，拉取失败时退回默认 10MB
+        // 上传大小限制（MB）：统一读 /api/system/server-config 下发的生效值
+        // （后端 = min(动态配置, 安全硬上限)），拉取失败退回与后端一致的默认值
         let uploadImageLimitMb = 10;
+        let uploadAudioLimitMb = 20;
 
         async function fetchUploadImageLimit() {
             try {
                 const response = await fetch('/api/system/server-config');
                 const result = await response.json();
-                const limitMb = result && result.data ? Number(result.data.max_image_size_mb) : NaN;
-                if (Number.isFinite(limitMb) && limitMb > 0) {
-                    uploadImageLimitMb = limitMb;
+                const data = result && result.data ? result.data : {};
+                const imageMb = Number(data.max_image_size_mb);
+                if (Number.isFinite(imageMb) && imageMb > 0) {
+                    uploadImageLimitMb = imageMb;
+                }
+                const audioMb = Number(data.max_audio_size_mb);
+                if (Number.isFinite(audioMb) && audioMb > 0) {
+                    uploadAudioLimitMb = audioMb;
                 }
             } catch (error) {
                 // 拉取失败保持默认限制，不阻塞上传

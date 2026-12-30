@@ -26,7 +26,13 @@ from typing import Optional
 
 from PIL import Image
 
-from config.constant import MediaUploadSafetyConstants
+from config.constant import (
+    UPLOAD_MAX_AUDIO_SIZE_MB_DEFAULT,
+    UPLOAD_MAX_IMAGE_SIZE_MB_DEFAULT,
+    UPLOAD_MAX_VIDEO_SIZE_MB_DEFAULT,
+    MediaUploadSafetyConstants,
+)
+from config.config_util import get_dynamic_config_value
 
 import logging
 
@@ -103,8 +109,101 @@ def resolve_media_extension(filename: Optional[str]) -> str:
     return ext
 
 
+# ===== 上传大小限制统一口径（唯一实现） =====
+# 各上传入口校验与前端下发（/api/system/server-config、/api/config/upload）
+# 必须共用本节，否则前端提示值与后端实际生效上限分叉（历史缺陷：画布入口固定
+# 10MB、agent 图片入口不受安全硬上限约束、分镜默认 20MB 与全局 10MB 不一致）。
+#
+# 口径：实际生效上限 = min(动态配置 upload.max_{kind}_size_mb, 安全硬上限)。
+# scene_3d（GLB）无动态配置，仅受安全硬上限约束。
+#
+# 本节函数为纯同步实现；resolve_* 会读取动态配置（可能触发 DB 查询），
+# async 端点必须经 asyncio.to_thread 调用，禁止在事件循环内直接调用。
+
+_BYTES_PER_MB = 1024 * 1024
+
+_UPLOAD_LIMIT_CONFIG_KEYS = {
+    'image': ('max_image_size_mb', UPLOAD_MAX_IMAGE_SIZE_MB_DEFAULT),
+    'video': ('max_video_size_mb', UPLOAD_MAX_VIDEO_SIZE_MB_DEFAULT),
+    'audio': ('max_audio_size_mb', UPLOAD_MAX_AUDIO_SIZE_MB_DEFAULT),
+}
+
+_MEDIA_KIND_BY_EXT = {
+    **{ext: 'image' for ext in MediaUploadSafetyConstants.IMAGE_EXTS},
+    **{ext: 'video' for ext in MediaUploadSafetyConstants.VIDEO_EXTS},
+    **{ext: 'audio' for ext in MediaUploadSafetyConstants.AUDIO_EXTS},
+    **{ext: 'scene_3d' for ext in MediaUploadSafetyConstants.SCENE_3D_EXTS},
+}
+
+_UPLOAD_KIND_HARD_LIMIT_BYTES = {
+    'image': MediaUploadSafetyConstants.MAX_IMAGE_SIZE,
+    'video': MediaUploadSafetyConstants.MAX_VIDEO_SIZE,
+    'audio': MediaUploadSafetyConstants.MAX_AUDIO_SIZE,
+    'scene_3d': MediaUploadSafetyConstants.MAX_SCENE_3D_SIZE,
+}
+
+
+def media_kind_for_ext(ext: str) -> str:
+    """扩展名 → 媒体类别（image/video/audio/scene_3d）。
+
+    未知扩展名按 audio 兜底，与 max_upload_size_for_ext 的兜底分支保持一致。
+    """
+    return _MEDIA_KIND_BY_EXT.get((ext or '').lower(), 'audio')
+
+
+def hard_limit_bytes_for_kind(kind: str) -> int:
+    """媒体类别的安全硬上限（字节），不随动态配置变化。"""
+    return _UPLOAD_KIND_HARD_LIMIT_BYTES[kind]
+
+
+def effective_upload_limit_mb(kind: str, configured_mb=None) -> float:
+    """业务配置（MB）与安全硬上限取较小值 → 实际生效上限（MB）。
+
+    configured_mb 为 None / 非法（非数字、<=0）时回退该类别默认值，
+    保证前端下发值与后端校验值永远同源。
+    """
+    hard_mb = hard_limit_bytes_for_kind(kind) / _BYTES_PER_MB
+    config_key = _UPLOAD_LIMIT_CONFIG_KEYS.get(kind)
+    if config_key is None:
+        return hard_mb
+    default_mb = float(config_key[1])
+    try:
+        configured = float(configured_mb) if configured_mb is not None else default_mb
+    except (TypeError, ValueError):
+        configured = default_mb
+    if configured <= 0:
+        configured = default_mb
+    return min(configured, hard_mb)
+
+
+def resolve_upload_limit_mb(kind: str, config_reader=None) -> float:
+    """读取动态配置并与安全硬上限取小 → 实际生效上限（MB）。
+
+    config_reader: 可选的配置读取函数（签名同 get_dynamic_config_value）。
+    端点传入自身模块的读取函数，便于测试 monkeypatch 该模块符号；
+    不传时使用本模块导入的 get_dynamic_config_value。
+
+    同步实现（可能触发 DB 查询），async 端点须经 asyncio.to_thread 调用。
+    """
+    config_key = _UPLOAD_LIMIT_CONFIG_KEYS.get(kind)
+    if config_key is None:
+        return hard_limit_bytes_for_kind(kind) / _BYTES_PER_MB
+    reader = config_reader or get_dynamic_config_value
+    configured = reader('upload', config_key[0], default=config_key[1])
+    return effective_upload_limit_mb(kind, configured)
+
+
+def resolve_upload_limit_bytes(kind: str, config_reader=None) -> int:
+    """媒体类别的实际生效上限（字节）。"""
+    return int(resolve_upload_limit_mb(kind, config_reader) * _BYTES_PER_MB)
+
+
+def resolve_upload_limit_bytes_for_ext(ext: str, config_reader=None) -> int:
+    """按扩展名取实际生效上限（字节）。"""
+    return resolve_upload_limit_bytes(media_kind_for_ext(ext), config_reader)
+
 def max_upload_size_for_ext(ext: str) -> int:
-    """按扩展名所属媒体类别返回大小上限（字节）。"""
+    """按扩展名所属媒体类别返回安全硬上限（字节）。"""
     if ext in MediaUploadSafetyConstants.IMAGE_EXTS:
         return MediaUploadSafetyConstants.MAX_IMAGE_SIZE
     if ext in MediaUploadSafetyConstants.VIDEO_EXTS:
@@ -128,7 +227,12 @@ def check_media_magic(ext: str, head: bytes) -> bool:
     return check is not None and check(head)
 
 
-def save_upload_chunked(upload_file, file_path: str, ext: str) -> int:
+def save_upload_chunked(
+    upload_file,
+    file_path: str,
+    ext: str,
+    max_size_bytes: Optional[int] = None,
+) -> int:
     """分块读取上传文件写盘，带魔数校验与大小上限。
 
     Args:
@@ -136,6 +240,7 @@ def save_upload_chunked(upload_file, file_path: str, ext: str) -> int:
             须在工作线程中调用）
         file_path: 目标落盘路径
         ext: 已通过白名单校验的扩展名（含点号）
+        max_size_bytes: 可选的业务大小上限；与媒体安全硬上限取较小值
 
     Returns:
         实际写入的字节数
@@ -143,7 +248,11 @@ def save_upload_chunked(upload_file, file_path: str, ext: str) -> int:
     Raises:
         UploadValidationError: 魔数不匹配或超过大小上限（此时半成品文件已被清理）
     """
-    max_size_bytes = max_upload_size_for_ext(ext)
+    hard_limit_bytes = max_upload_size_for_ext(ext)
+    if max_size_bytes is not None:
+        max_size_bytes = min(max_size_bytes, hard_limit_bytes)
+    else:
+        max_size_bytes = hard_limit_bytes
     head = upload_file.file.read(MediaUploadSafetyConstants.MAGIC_SCAN_BYTES)
 
     check = _MAGIC_CHECKS.get(ext)

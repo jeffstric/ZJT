@@ -69,8 +69,8 @@ describe('marketing_agent.js 使用点', () => {
 
     it('视频/音频校验与 processVideoFile 截断均使用 effectiveUploadDurationLimit', () => {
         const usages = source.match(/effectiveUploadDurationLimit\.value/g) || [];
-        // 8 个校验/截断块，每块 1~2 处引用（含错误消息 {dur}），共 16+ 处使用
-        expect(usages.length).toBeGreaterThanOrEqual(16);
+        // 拖拽已复用 processSelectedFiles，仅保留一组校验及 processVideoFile 截断，共 14 处
+        expect(usages).toHaveLength(14);
         for (const key of [
             'video_duration_limit_reached',
             'video_duration_limit_name_skipped',

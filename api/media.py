@@ -11,12 +11,13 @@ import os
 import yaml
 from typing import Optional, List
 
-from config.config_util import resolve_bin_path, get_config_path
+from config.config_util import resolve_bin_path, get_config_path, get_dynamic_config_value
 from config.constant import MediaConstants
 from perseids_server.utils.permission import require_permission
 from utils.media_upload import (
     UploadValidationError,
     resolve_media_extension,
+    resolve_upload_limit_bytes_for_ext,
     save_upload_chunked,
 )
 
@@ -109,7 +110,12 @@ async def _save_upload_files(files: List[UploadFile]) -> tuple:
             fd, tmp_name = tempfile.mkstemp(suffix=ext)
             os.close(fd)
             temp_files.append(tmp_name)
-            await asyncio.to_thread(save_upload_chunked, f, tmp_name, ext)
+            # 统一口径：动态配置与安全硬上限取小（读取配置可能触发 DB 查询，
+            # 必须整体放进工作线程，避免阻塞事件循环）
+            max_size_bytes = await asyncio.to_thread(
+                resolve_upload_limit_bytes_for_ext, ext, get_dynamic_config_value
+            )
+            await asyncio.to_thread(save_upload_chunked, f, tmp_name, ext, max_size_bytes)
 
             duration = _get_media_duration_seconds(temp_files[-1])
             total_duration += duration

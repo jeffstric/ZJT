@@ -122,10 +122,17 @@ python3 scripts/running/run_dev.py
 |--------|------|--------|
 | `task_queue.max_retry_count` | 任务最大重试次数 | `30` |
 | `task_queue.task_expire_days` | 任务过期天数 | `7` |
-| `upload.max_image_size_mb` | 图片上传大小限制 | `10` MB |
+| `upload.max_image_size_mb` | 生视频参考图片上传大小限制 | `10` MB |
+| `upload.max_video_size_mb` | 生视频参考视频上传大小限制 | `50` MB |
+| `upload.max_audio_size_mb` | 营销 Agent 音频上传大小限制 | `20` MB |
+| `upload.max_video_duration_seconds` | 生视频参考视频/音频总时长的平台级上限 | `30` 秒 |
 | `workflow.poll_status_interval` | 工作流状态轮询间隔 | `30` 秒 |
 | `alembic.auto_migrate` | 启动时自动迁移 | `true` |
 | `edition.mode` | 版本模式 | `community` |
+
+> 上传类配置的**实际生效值** = min(配置值, 安全硬上限)（图片 20MB / 视频 200MB / 音频 50MB，见 `config/constant.py` `MediaUploadSafetyConstants` 与 `utils/media_upload.py` `resolve_upload_limit_mb`）。`/api/system/server-config` 与 `/api/config/upload` 下发的就是生效值，前端提示与后端校验同源；配置非法或 <=0 时回退默认值。
+
+角色参考音频上传后的自动裁剪阈值是常量 `config/constant.py` `CHARACTER_VOICE_MAX_DURATION`（当前 20 秒，非动态配置），经 `/api/system/server-config` 的 `character_voice_max_duration` 下发，画布裁剪提示读下发值。
 
 ### 文件存储配置
 

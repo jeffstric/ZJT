@@ -30,7 +30,9 @@ from perseids_server.utils.auth_identity import (
     ensure_owner,
 )
 
+from utils.media_upload import resolve_upload_limit_mb
 from config.constant import (
+    UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT,
     Edition, Action,
     TASK_TYPE_GENERATE_VIDEO, TASK_TYPE_GENERATE_AUDIO,
     TASK_STATUS_QUEUED, AI_TOOL_STATUS_PENDING, AI_AUDIO_STATUS_PENDING,
@@ -8226,8 +8228,7 @@ async def upload_scene_asset(
                 status_code=400,
                 content={'success': False, 'error': '视频仅支持 MP4、WebM 格式'},
             )
-        size_config_key = 'max_video_size_mb'
-        max_size_default = MediaConstants.STORYBOARD_VIDEO_MAX_SIZE_MB_DEFAULT
+        size_kind = 'video'
     else:
         if ext not in MediaConstants.STORYBOARD_IMAGE_UPLOAD_EXTENSIONS:
             if not content_type.startswith("image/"):
@@ -8240,19 +8241,13 @@ async def upload_scene_asset(
         # jfif 内容即标准 JPEG，保存前归一化为 .jpg（/upload/ 目录不残留 .jfif 文件）
         if ext == ".jfif":
             ext = ".jpg"
-        size_config_key = 'max_image_size_mb'
-        max_size_default = MediaConstants.STORYBOARD_IMAGE_MAX_SIZE_MB_DEFAULT
+        size_kind = 'image'
 
+    # 统一口径：动态配置 upload.max_{image,video}_size_mb 与安全硬上限取小；
+    # 默认值与全局一致（不再使用分镜私有默认 20MB），与前端显示同源
     max_size_mb = await asyncio.to_thread(
-        get_dynamic_config_value,
-        'upload',
-        size_config_key,
-        default=max_size_default,
+        resolve_upload_limit_mb, size_kind, get_dynamic_config_value
     )
-    try:
-        max_size_mb = float(max_size_mb)
-    except (TypeError, ValueError):
-        max_size_mb = max_size_default
     max_bytes = int(max_size_mb * 1024 * 1024)
     should_select = str(set_selected or "true").strip().lower() not in ("0", "false", "no")
 
@@ -8295,16 +8290,18 @@ async def upload_scene_asset(
                 content={'success': False, 'error': '无法识别该视频，请上传有效的 MP4 或 WebM 文件'},
             )
 
+        # 默认值统一到全局 UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT（30 秒）；
+        # 保留「配置 <= 0 表示不限制」的既有语义
         max_duration = await asyncio.to_thread(
             get_dynamic_config_value,
             'upload',
             'max_video_duration_seconds',
-            default=MediaConstants.STORYBOARD_VIDEO_MAX_DURATION_SECONDS_DEFAULT,
+            default=UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT,
         )
         try:
             max_duration = float(max_duration)
         except (TypeError, ValueError):
-            max_duration = MediaConstants.STORYBOARD_VIDEO_MAX_DURATION_SECONDS_DEFAULT
+            max_duration = float(UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT)
         duration = float(video_info.get("duration") or 0)
         if max_duration > 0 and duration > max_duration:
             await asyncio.to_thread(_remove_file_if_exists, abs_path)
