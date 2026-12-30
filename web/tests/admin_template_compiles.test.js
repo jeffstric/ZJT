@@ -79,6 +79,14 @@ describe('后台页模板回归', () => {
         expect(tagImbalance(adminTemplate())).toEqual({});
     });
 
+    it('语言菜单与按钮起始边对齐，避免被侧栏裁剪', () => {
+        const css = readSource('web/css/admin.css');
+        const rule = css.match(/\.admin-i18n-switcher \.language-dropdown\s*\{[^}]*\}/)?.[0];
+
+        expect(rule).toContain('inset-inline-start: 0');
+        expect(rule).toContain('inset-inline-end: auto');
+    });
+
     it('自检：两类检查都能抓到故意写坏的模板', () => {
         // 编译器：表达式语法错
         expect(compileErrors(vue, '<div>{{ user..name }}</div>')).not.toEqual([]);
