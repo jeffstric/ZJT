@@ -145,6 +145,7 @@ Agent 模式中的视频生成能力由 `enterprise/` 模块提供。企业版�
 - 调用 `POST /api/session/create`，传入 `user_id`、`world_id`、`auth_token`、`session_type: 2`（营销模式标识）
 - 营销智能体使用固定 `world_id = '1'`，无需多世界概念
 - 创建成功后将新会话加入本地 `sessions` 列表头部并持久化到 `localStorage`（`marketing_sessions` 键）
+- 点击「新对话」时，先将 `currentSessionId` 置空并关闭 `activeTaskStreams` 中的全部旧 SSE，再清空页面和创建新会话，避免创建接口等待期间旧图片/视频任务事件通过会话守卫并写入新对话；`sessionActiveTaskId` 保留，切回历史会话后仍可查询任务状态并恢复流。
 - 从 `/marketing-inspiration` 输入框发送或做同款跳转时会携带 `new_session=1`，生成页在加载历史后先创建新会话，再应用 URL 中的 prompt、模式、模型和媒体参数，避免继续写入最近一次对话。
 
 #### 搜索
