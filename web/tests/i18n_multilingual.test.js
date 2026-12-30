@@ -86,6 +86,14 @@ describe('多语言词典', () => {
     window.history.replaceState({}, '', '/');
   });
 
+  test('剧本页顶栏保留横向裁剪并允许语言菜单纵向溢出', () => {
+    const css = fs.readFileSync(path.join(__dirname, '../css/script_writer.css'), 'utf8');
+    const headerRule = css.match(/\.top-header\s*\{[^}]*\}/)?.[0];
+
+    expect(headerRule).toContain('overflow-x: clip');
+    expect(headerRule).toContain('overflow-y: visible');
+  });
+
   test('语言列表包含全部语言并设置阿拉伯语 RTL', async () => {
     vi.resetModules();
     globalThis.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ confirm: 'تأكيد' }) }));

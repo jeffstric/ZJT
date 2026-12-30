@@ -59,7 +59,7 @@ body {
     border-bottom: 1px solid var(--border-color);
     z-index: 100;
     max-width: 100vw;
-    overflow-x: hidden;
+    overflow-x: clip;
     overflow-y: visible;
 }
 
