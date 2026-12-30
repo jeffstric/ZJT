@@ -57,6 +57,7 @@ import {
     applySceneDuration,
     formatSceneDurationInput,
     getSceneDurationMax,
+    getSceneDurationMin,
     parseSceneDuration,
     syncSceneDurationOptions,
 } from './scene_duration.js';
@@ -513,7 +514,12 @@ export async function saveSceneDuration(input) {
         return false;
     }
 
-    // 模型上限（生效实现方档位）：超出则拒绝保存，避免时间轴写 15 秒而模型只出 10 秒
+    input.value = formatSceneDurationInput(duration);
+    // 值未变化：静默返回（存量超上限时长重新输入同一个值不应报错）
+    if (duration === Number(scene.duration)) return true;
+
+    // 模型上限（生效实现方档位）：超出则拒绝保存，避免时间轴写 15 秒而模型只出 10 秒。
+    // 低于最小档不拦截：按最小档生成并计费、导出时裁剪，代价已在输入框下方提示。
     const maxSeconds = getSceneDurationMax(getSceneDurationTiers(scene));
     if (maxSeconds !== null && duration > maxSeconds) {
         input.value = previousValue;
@@ -525,8 +531,7 @@ export async function saveSceneDuration(input) {
         return false;
     }
 
-    input.value = formatSceneDurationInput(duration);
-    if (duration === Number(scene.duration) || savingSceneDurationIds.has(sceneId)) return true;
+    if (savingSceneDurationIds.has(sceneId)) return true;
 
     savingSceneDurationIds.add(sceneId);
     input.disabled = true;
@@ -1988,6 +1993,20 @@ async function handleAction(action, target) {
         return;
     }
 
+    if (action === 'snap-scene-duration-to-min') {
+        // 低于模型最小档的一键吸附：档位由模型实时解析，不把秒数落到 DOM 属性上
+        const input = target.closest('.assets-row')?.querySelector('[data-scene-duration-input]');
+        if (!input || input.disabled) return;
+        const scene = state.scenes.find(item => Number(item.id) === Number(input.dataset.sceneId));
+        const minSeconds = scene ? getSceneDurationMin(getSceneDurationTiers(scene)) : null;
+        if (!scene || minSeconds === null) return;
+        input.value = formatSceneDurationInput(minSeconds);
+        closeSceneDurationMenus();
+        await saveSceneDuration(input);
+        if (input.isConnected) input.focus({ preventScroll: true });
+        return;
+    }
+
     if (action === 'enter-batch-selection') {
         if (state.viewMode !== 'grid') return;
         stopPlayback();
@@ -3209,7 +3228,8 @@ async function handleAction(action, target) {
     if (action === 'toggle-clip-to-audio') {
         state.clipToAudioDuration = nextCheckboxState(target, state.clipToAudioDuration);
         await persistUiConfig();
-        rerenderAgentPanel();
+        // 低于最小档的提示文案随裁剪开关变化（导出是否保留完整视频），同步刷新左栏
+        rerender([Region.AGENT_PANEL, Region.LEFT_TAB_BODY]);
         return;
     }
 

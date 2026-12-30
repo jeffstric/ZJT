@@ -62,8 +62,17 @@ Grid 缩略图虽然复用 `.preview-media`，但会在 `.storyboard-thumb` 内�
   「当前模型最长 {max} 秒」，不发起请求、恢复修改前的值。已存在的超限时长（例如配音
   求和回写）不改写，只在场景行下方显示 `data-scene-duration-hint` 提示
   「超出当前模型上限，将按 {max} 秒生成」（提交时后端会钳到最大档位）。
-- 切换视频模型（`textToVideo` / `imageToVideo` / `referenceToVideo`）或图模式
-  （`set-video-image-mode`）后会重绘左栏工作台，使档位与上限即时生效。
+- 低于模型最小档位**不拦截**（配音求和回写天然会产生这类值，硬拦截会让存量值无法再次
+  保存），只提示代价：生成与计费按最小档走，导出时长取决于「裁剪至配音时长」开关——
+  开启时提示「导出时按分镜时长裁剪（视频原声镜头保留完整视频）」，关闭时提示
+  「导出时保留完整视频（{min} 秒）」（口径见
+  `services/storyboard_export_service.py` 的 `resolve_scene_export_span`）。
+  提示右侧提供 `data-action="snap-scene-duration-to-min"` 的「改为 {min} 秒」按钮，
+  一键吸附到最小档位（秒数由模型实时解析，不落 DOM 属性）。
+- 输入值与当前分镜时长相同时静默返回：不发请求、也不误报上限/下限提示。
+- 切换视频模型（`textToVideo` / `imageToVideo` / `referenceToVideo`）、图模式
+  （`set-video-image-mode`）或「裁剪至配音时长」开关（`toggle-clip-to-audio`）后会重绘
+  左栏工作台，使档位、上下限与提示文案即时生效。
 - 点击箭头展开/收起，点击外部或按 Esc 收起；输入框按 ↑/↓ 可展开并聚焦选项，选项支持
   方向键循环移动及 Home/End 首尾跳转。
 - 输入按三位小数规范化；点击档位或输入失焦后自动保存，输入框内按 Enter 也可保存。
@@ -74,8 +83,9 @@ Grid 缩略图虽然复用 `.preview-media`，但会在 `.storyboard-thumb` 内�
 - 成功后同步 `scene.duration`、`scene.durationLabel` 与 `scene.raw.duration`，局部刷新
   时间轴/Grid 时长、预览标题、总时长和视频参数预估。切换分镜及页面重载均从对应
   `scene.duration` 重新渲染。
-- 配音全部完成触发的后端时长重算经 `polling.js` 同步到该输入框（含上限提示）；输入框
-  正在编辑或保存时不覆盖用户当前输入。格式化与状态写回由 `scene_duration.js` 统一提供。
+- 配音全部完成触发的后端时长重算经 `polling.js` 同步到该输入框（含上下限提示与吸附
+  按钮）；输入框正在编辑或保存时不覆盖用户当前输入。格式化与状态写回由
+  `scene_duration.js` 统一提供。
 
 ## 分镜编辑弹框（grid 视图）
 

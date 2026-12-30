@@ -28,6 +28,12 @@ export function getSceneDurationMax(supportedDurations) {
     return tiers.length ? tiers[tiers.length - 1] : null;
 }
 
+/** 模型时长下限（秒）；无模型档位时返回 null（不限制） */
+export function getSceneDurationMin(supportedDurations) {
+    const tiers = normalizeDurationTiers(supportedDurations);
+    return tiers.length ? tiers[0] : null;
+}
+
 export function parseSceneDuration(value) {
     const text = String(value ?? '').trim();
     if (!text) return null;

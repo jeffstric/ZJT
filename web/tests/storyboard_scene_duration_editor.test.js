@@ -93,6 +93,7 @@ beforeEach(() => {
         selectedReferenceToVideoTaskId: null,
         selectedTextToVideoTaskId: null,
         videoImageMode: 'first_last_frame',
+        clipToAudioDuration: true,
     });
 });
 
@@ -162,6 +163,69 @@ describe('storyboard scene duration editor', () => {
             expect(input.disabled).toBe(false);
         });
         expect(document.querySelector('[data-scene-duration-hint]').hidden).toBe(true);
+    });
+
+    it('warns below the model minimum, still saves, and offers a one-click snap', async () => {
+        useModels([makeModel()]);
+        state.selectedImageToVideoTaskId = 34;
+        state.scenes = [makeScene({ duration: 3, raw: { duration: 3 } })];
+
+        document.body.innerHTML = renderScenePanel(state.scenes[0]);
+        const hint = document.querySelector('[data-scene-duration-hint]');
+        const snap = document.querySelector('[data-scene-duration-snap]');
+        const input = document.querySelector('[data-scene-duration-input]');
+
+        expect(hint.hidden).toBe(false);
+        expect(hint.textContent).toContain('4');
+        expect(snap.hidden).toBe(false);
+        expect(input.getAttribute('max')).toBe('10');
+
+        // 低于最小档不拦截：按最小档生成并计费，代价已在提示里说明
+        input.value = '2.5';
+        await expect(saveSceneDuration(input)).resolves.toBe(true);
+        expect(mocks.updateScene).toHaveBeenCalledWith(7, { duration: 2.5 });
+        await vi.waitFor(() => expect(input.disabled).toBe(false));
+        expect(document.querySelector('[data-scene-duration-hint]').hidden).toBe(false);
+
+        // 一键吸附到最小档位后提示消失
+        document.querySelector('[data-scene-duration-snap]').click();
+        await vi.waitFor(() => {
+            expect(mocks.updateScene).toHaveBeenCalledWith(7, { duration: 4 });
+            expect(input.disabled).toBe(false);
+        });
+        expect(document.querySelector('[data-scene-duration-hint]').hidden).toBe(true);
+        expect(document.querySelector('[data-scene-duration-snap]').hidden).toBe(true);
+    });
+
+    it('switches the below-minimum hint with the clip-to-audio setting', () => {
+        useModels([makeModel()]);
+        state.selectedImageToVideoTaskId = 34;
+        state.scenes = [makeScene({ duration: 3 })];
+
+        state.clipToAudioDuration = true;
+        document.body.innerHTML = renderScenePanel(state.scenes[0]);
+        const clipped = document.querySelector('[data-scene-duration-hint-text]').textContent;
+
+        state.clipToAudioDuration = false;
+        document.body.innerHTML = renderScenePanel(state.scenes[0]);
+        const full = document.querySelector('[data-scene-duration-hint-text]').textContent;
+
+        expect(clipped).toContain('4');
+        expect(full).toContain('4');
+        expect(clipped).not.toBe(full);
+    });
+
+    it('stays silent when re-entering the stored value above the model limit', async () => {
+        useModels([makeModel()]);
+        state.selectedImageToVideoTaskId = 34;
+        state.scenes = [makeScene({ duration: 12.5, raw: { duration: 12.5 } })];
+        document.body.innerHTML = renderScenePanel(state.scenes[0]);
+
+        const input = document.querySelector('[data-scene-duration-input]');
+        input.value = '12.5';
+        await expect(saveSceneDuration(input)).resolves.toBe(true);
+        expect(mocks.updateScene).not.toHaveBeenCalled();
+        expect(input.value).toBe('12.5');
     });
 
     it('follows the reference slot model in reference mode and leaves lip-sync scenes uncapped', () => {
