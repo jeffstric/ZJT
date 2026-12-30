@@ -15,6 +15,7 @@ import state, {
     isEnterpriseEdition,
     isSpatialGenerationAvailable,
     getVideoSupportedDurations,
+    getSceneDurationTiers,
     getSplitVideoModel,
     getSplitMaxShotDurationOptions,
     clampMaxGroupDurationToSplitModel,
@@ -74,6 +75,13 @@ import {
 import { Region } from './ui_regions.js';
 import { choosePreviewMedia } from './candidate_selection_state.js';
 import { canSwitchToDigitalHuman } from './video_type_switch_state.js';
+import {
+    formatSceneDurationInput,
+    getSceneDurationMax,
+    getSceneDurationMin,
+    getSceneDurationPresets,
+    syncSceneDurationOptions,
+} from './scene_duration.js';
 import { ensureLanguageSwitcher } from './lang_switcher.js';
 import {
     getSelectedSceneIds,
@@ -1151,7 +1159,90 @@ function renderHeader() {
         </header>`;
 }
 
-function renderScenePanel(scene) {
+/** 分镜时长超出模型上限时的提示文案（提交时后端会钳到最大档位，成片短于时间轴） */
+function sceneDurationOverMaxHint(maxSeconds) {
+    if (maxSeconds === null) return '';
+    return i18nT('hint_scene_duration_exceeds_model', '超出当前模型上限，将按 {max} 秒生成')
+        .replace('{max}', String(maxSeconds));
+}
+
+/**
+ * 分镜时长低于模型最小档位时的提示文案。
+ * 低于最小档不会拦截：生成与计费按最小档走，导出时长取决于「裁剪至配音时长」开关
+ * （导出逻辑见 services/storyboard_export_service.py resolve_scene_export_span）。
+ */
+function sceneDurationBelowMinHint(minSeconds) {
+    if (minSeconds === null) return '';
+    const clipToScene = state.clipToAudioDuration !== false;
+    const text = clipToScene
+        ? i18nT(
+            'hint_scene_duration_below_min_clipped',
+            '低于当前模型最短档位 {min} 秒：将按 {min} 秒生成并计费，导出时按分镜时长裁剪（视频原声镜头保留完整视频）',
+        )
+        : i18nT(
+            'hint_scene_duration_below_min_full',
+            '低于当前模型最短档位 {min} 秒：将按 {min} 秒生成并计费，导出时保留完整视频（{min} 秒）',
+        );
+    return text.replace(/\{min\}/g, String(minSeconds));
+}
+
+/** 「改为 {min} 秒」吸附按钮文案 */
+function sceneDurationSnapLabel(minSeconds) {
+    return i18nT('btn_scene_duration_use_min', '改为 {min} 秒').replace('{min}', String(minSeconds));
+}
+
+/**
+ * 分镜时长相对模型档位的提示状态（渲染与增量同步共用）。
+ * 超上限：提示 + 手动保存被拒；低于最小档：提示 + 一键吸附按钮，不拦截保存。
+ */
+function sceneDurationLimitState(scene) {
+    const tiers = getSceneDurationTiers(scene);
+    const max = getSceneDurationMax(tiers);
+    const min = getSceneDurationMin(tiers);
+    const value = Number(scene?.duration);
+    const over = max !== null && value > max;
+    const below = min !== null && value < min;
+    return {
+        max,
+        min,
+        over,
+        below,
+        text: over ? sceneDurationOverMaxHint(max) : (below ? sceneDurationBelowMinHint(min) : ''),
+        snapLabel: below ? sceneDurationSnapLabel(min) : '',
+    };
+}
+
+/**
+ * 把模型上下限、提示与吸附按钮写回已渲染的时长控件。
+ * 保存成功 / 配音回写时长后调用，避免整块重绘左栏打断输入焦点。
+ */
+function applySceneDurationLimit(input, scene) {
+    const limit = sceneDurationLimitState(scene);
+    if (input) {
+        if (limit.max === null) input.removeAttribute('max');
+        else input.setAttribute('max', String(limit.max));
+    }
+    const hint = input?.closest?.('.assets-row')?.querySelector('[data-scene-duration-hint]');
+    if (!hint) return;
+    const textEl = hint.querySelector('[data-scene-duration-hint-text]');
+    const snapEl = hint.querySelector('[data-scene-duration-snap]');
+    hint.hidden = !limit.text;
+    if (textEl) textEl.textContent = limit.text;
+    if (snapEl) {
+        snapEl.hidden = !limit.below;
+        snapEl.textContent = limit.snapLabel;
+    }
+}
+
+/** 供 events.js 在保存成功后同步上下限提示（不重绘左栏） */
+export function syncSceneDurationLimit(scene) {
+    const input = document.querySelector('[data-scene-duration-input]');
+    if (!input || !scene || Number(input.dataset.sceneId) !== Number(scene.id)) return false;
+    applySceneDurationLimit(input, scene);
+    return true;
+}
+
+export function renderScenePanel(scene) {
     const prompt = scene.promptJson || {};
     const currentVideoType = String(scene.videoType || 'video');
     const switchState = state.videoTypeSwitch || {};
@@ -1204,6 +1295,19 @@ function renderScenePanel(scene) {
         locationHtml = `<span class="asset-chip add" data-action="switch-location" data-scene-id="${scene.id}">+ ${i18nT('btn_select_scene', '选择场景')}</span>`;
     }
 
+    // 时长档位跟当前视频模型的生效实现方走（MiniMax H3 默认实现方只有 4–10 秒），
+    // 无模型数据 / 对口型分镜回退常用档位；超出档位区间的既有时长只提示，不改写
+    // （超上限提交时后端钳到最大档，低于最小档按最小档生成并计费）。
+    const durationTiers = getSceneDurationTiers(scene);
+    const durationLimit = sceneDurationLimitState(scene);
+    const durationPresetsHtml = getSceneDurationPresets(durationTiers).map(value => {
+        const selected = Number(scene.duration) === value;
+        return `<button type="button" role="option" tabindex="-1"
+            class="scene-duration-option ${selected ? 'active' : ''}"
+            data-action="select-scene-duration" data-scene-duration="${value}"
+            aria-selected="${selected}">${value} ${i18nT('label_seconds', '秒')}</button>`;
+    }).join('');
+
     return `
         <div class="tab-panel">
             ${videoTypeSwitchHtml}
@@ -1211,6 +1315,35 @@ function renderScenePanel(scene) {
                 <div class="assets-row">
                     <span class="assets-label">${i18nT('label_scene', '场景')}:</span>
                     ${locationHtml}
+                    <div class="scene-duration-editor" data-scene-duration-combobox>
+                        <label for="scene-duration-input-${scene.id}">${i18nT('label_duration', '时长')}</label>
+                        <div class="scene-duration-input-wrap">
+                            <input id="scene-duration-input-${scene.id}" type="number" min="0" step="0.001"
+                                ${durationLimit.max !== null ? `max="${durationLimit.max}"` : ''}
+                                value="${escapeHtmlAttr(formatSceneDurationInput(scene.duration))}"
+                                data-scene-duration-input data-scene-id="${scene.id}"
+                                role="combobox" aria-autocomplete="none" aria-expanded="false"
+                                aria-controls="scene-duration-menu-${scene.id}" aria-haspopup="listbox"
+                                aria-label="${i18nT('label_duration_seconds', '时长（秒）')}"
+                                title="${i18nT('title_scene_duration_editor', '选择常用时长，或输入后按回车保存')}">
+                            <button type="button" class="scene-duration-toggle"
+                                data-action="toggle-scene-duration-menu"
+                                aria-label="${i18nT('title_scene_duration_options', '选择分镜时长')}"
+                                aria-expanded="false" aria-controls="scene-duration-menu-${scene.id}">▾</button>
+                            <span>${i18nT('label_seconds', '秒')}</span>
+                        </div>
+                        <div id="scene-duration-menu-${scene.id}" class="scene-duration-menu"
+                            data-scene-duration-menu role="listbox"
+                            aria-label="${i18nT('title_scene_duration_options', '选择分镜时长')}" hidden>
+                            ${durationPresetsHtml}
+                        </div>
+                    </div>
+                    <div class="scene-duration-hint" data-scene-duration-hint ${durationLimit.text ? '' : 'hidden'}>
+                        <span data-scene-duration-hint-text>${escapeHtml(durationLimit.text)}</span>
+                        <button type="button" class="scene-duration-snap" data-scene-duration-snap
+                            data-action="snap-scene-duration-to-min"
+                            ${durationLimit.below ? '' : 'hidden'}>${escapeHtml(durationLimit.snapLabel)}</button>
+                    </div>
                 </div>
             </div>
 
@@ -3432,13 +3565,12 @@ function renderGlobalStyleDialog() {
         </div>`;
 }
 
-/** 分镜编辑弹框：编辑 title / duration / difficulty / act_name（当前 UI 缺失表单的字段） */
+/** 分镜编辑弹框：编辑 title / difficulty / act_name；时长在左侧工作台直接编辑 */
 function renderSceneEditDialog() {
     if (!state.showSceneEditDialog) return '';
     const scene = state.scenes.find(s => s.id === state.sceneEditTargetId);
     if (!scene) return '';
     const titleVal = escapeHtml(scene.title || '');
-    const durationVal = scene.duration ?? '';
     const difficulty = scene.difficulty || '';
     const actNameVal = escapeHtml(scene.actName || '');
     const errHtml = state.sceneEditError ? `<div class="dialog-error">${escapeHtml(state.sceneEditError)}</div>` : '';
@@ -3454,10 +3586,6 @@ function renderSceneEditDialog() {
                     <label style="display:block; margin-bottom:14px; font-size:13px;">
                         ${i18nT('label_title', '标题')}
                         <input data-scene-edit-field="title" value="${titleVal}" style="width:100%; margin-top:6px; padding:6px 8px; border:1px solid #ccc; border-radius:4px;">
-                    </label>
-                    <label style="display:block; margin-bottom:14px; font-size:13px;">
-                        ${i18nT('label_duration_seconds', '时长（秒）')}
-                        <input type="number" step="0.001" min="0" data-scene-edit-field="duration" value="${durationVal}" style="width:100%; margin-top:6px; padding:6px 8px; border:1px solid #ccc; border-radius:4px;">
                     </label>
                     <label style="display:block; margin-bottom:14px; font-size:13px;">
                         ${i18nT('label_difficulty', '难度')}
@@ -3850,6 +3978,17 @@ function restoreFocusIn(container, snap) {
             // ignore
         }
     }
+}
+
+export function updateSceneDurationInput(scene) {
+    if (!scene || Number(scene.id) !== Number(state.currentSceneId)) return false;
+    const input = document.querySelector('[data-scene-duration-input]');
+    if (!input || Number(input.dataset.sceneId) !== Number(scene.id)) return false;
+    if (document.activeElement === input || input.disabled) return false;
+    input.value = formatSceneDurationInput(scene.duration);
+    syncSceneDurationOptions(input.closest('[data-scene-duration-combobox]'), scene.duration);
+    applySceneDurationLimit(input, scene);
+    return true;
 }
 
 /** 仅刷左栏工作台（标题/Tab/画面|对话），不碰助手，保留滚动与焦点 */

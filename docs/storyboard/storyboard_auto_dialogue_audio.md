@@ -66,7 +66,7 @@ ai_audio.result_url
 
 **重新生成某条配音**：`set_selected` 指向新记录，新记录 status=PENDING → 该分镜重新进入"未全部完成"状态；新记录完成且全部完成后再次触发重算，覆盖旧 duration。
 
-**前端即时刷新**：轮询接口 `GET /scene/{id}/task-status` 在原响应基础上新增扁平字段 `scene_duration`（当前分镜时长浮点秒，后端同步后即时反映）。前端 `web/js/storyboard/polling.js:applyTaskStatus` 读取该字段，更新 `scene.duration` / `scene.durationLabel`（`formatDuration` 仍 floor 为 `MM:SS` 显示，与时间线标签口径一致），并标记 `_durationChanged`；`applySceneUpdate` 据此调用 `render.js:updateTimelineProgress` 单独刷新进度行总时长 span（该 span 不随缩略图/预览的局部更新自动重渲）。总时长由前端 `getTotalDuration()` 从 `state.scenes` 求和得出，无需后端返回。
+**前端即时刷新**：轮询接口 `GET /scene/{id}/task-status` 在原响应基础上新增扁平字段 `scene_duration`（当前分镜时长浮点秒，后端同步后即时反映）。前端 `web/js/storyboard/polling.js:applyTaskStatus` 读取该字段，通过 `scene_duration.js:applySceneDuration` 更新 `scene.duration` / `scene.durationLabel` / `scene.raw.duration`（`formatDuration` 仍按 `MM:SS[.t]` 显示，与时间线标签口径一致），并标记 `_durationChanged`；`applySceneUpdate` 据此调用 `render.js:updateSceneDurationInput` 同步左侧工作台的时长输入框（正在编辑或保存时跳过），并调用 `render.js:updateTimelineProgress` 单独刷新进度行总时长 span（该 span 不随缩略图/预览的局部更新自动重渲）。总时长由前端 `getTotalDuration()` 从 `state.scenes` 求和得出，无需后端返回。
 
 **关键文件**：
 

@@ -253,7 +253,9 @@
             if (isNaN(d.getTime())) return String(s);
             var pad = function (n) { return String(n).padStart(2, '0'); };
             var ms = String(d.getMilliseconds()).padStart(3, '0');
-            return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()) + '.' + ms;
+            // 带月日：跨天排查任务时，仅有时分秒无法定位是哪一天发生的事件
+            return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' '
+                + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()) + '.' + ms;
         } catch (e) {
             return String(s);
         }

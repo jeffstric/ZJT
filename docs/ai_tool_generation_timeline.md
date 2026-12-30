@@ -16,7 +16,7 @@ video_workflow.html 与 storyboard.html 中所有「生成中」的图片/视频
   → task/visual_task.py 调度执行，逐事件写 ai_tools_log（append-only）
   → 前端 AiToolTimeline.open(ai_tool_id)
       → GET /api/ai-tools/{id}/timeline（server.py，管理员任意 / 非管理员仅本人）
-      → 渲染事件列表（时间/事件类型/消息/耗时/可展开 detail JSON）
+      → 渲染事件列表（时间 `MM-DD HH:MM:SS.mmm`（本地时区，含月日，便于跨天排查任务）/事件类型/消息/耗时/可展开 detail JSON）
 ```
 
 事件类型（`model/ai_tools_log.py::AIToolsLogEvent`）：record_created / task_started / slot_delayed / implementation_selected / submitted / status_check / upstream_succeeded / upstream_failed / download_started / download_completed / cdn_uploaded / retry_scheduled / max_retry_exceeded / task_completed / exception / pipeline_step。
