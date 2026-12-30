@@ -1397,5 +1397,13 @@
   "label_spatial_prompt": "Spatial prompt",
   "label_spatial_prompt_frozen": "Generation basis · space follows 3D",
   "btn_go_spatial_adjust": "Adjust in 3D",
-  "hint_spatial_prompt_editable": "Camera/position/background go here; keep narrative fields story-only"
+  "hint_spatial_prompt_editable": "Camera/position/background go here; keep narrative fields story-only",
+  "home_page_title": "ZJT AI Short Drama Production Platform",
+  "option_no_parent_scene": "None (top-level scene)",
+  "voice_gender_child": "Child voice",
+  "voice_picker_not_configured": "Volcengine TTS is not configured. Ask an administrator to complete the volcengine_tts configuration.",
+  "voice_preview_playing": "Playing…",
+  "voice_preview_failed": "Preview failed. Please try again later.",
+  "enter_code": "Enter verification code",
+  "register": "Register"
 }

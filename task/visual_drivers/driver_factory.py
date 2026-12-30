@@ -1582,6 +1582,27 @@ def register_all_drivers():
     except ImportError as e:
         logger.warning(f"Failed to import HappyWan Dashscope drivers: {e}")
 
+    try:
+        from .happywan_topenrouter_v1_driver import (
+            HappyWanTopenrouterV1Driver,
+            HappyWanTopenrouterR2VV1Driver,
+            HappyWanTopenrouterT2VV1Driver,
+            HappyWanPrimeTopenrouterV1Driver,
+            HappyWanPrimeTopenrouterR2VV1Driver,
+            HappyWanPrimeTopenrouterT2VV1Driver,
+        )
+        for impl_name, driver_class in [
+            (DriverImplementation.HAPPYWAN_TOPENROUTER_V1, HappyWanTopenrouterV1Driver),
+            (DriverImplementation.HAPPYWAN_TOPENROUTER_R2V_V1, HappyWanTopenrouterR2VV1Driver),
+            (DriverImplementation.HAPPYWAN_TOPENROUTER_T2V_V1, HappyWanTopenrouterT2VV1Driver),
+            (DriverImplementation.HAPPYWAN_PRIME_TOPENROUTER_V1, HappyWanPrimeTopenrouterV1Driver),
+            (DriverImplementation.HAPPYWAN_PRIME_TOPENROUTER_R2V_V1, HappyWanPrimeTopenrouterR2VV1Driver),
+            (DriverImplementation.HAPPYWAN_PRIME_TOPENROUTER_T2V_V1, HappyWanPrimeTopenrouterT2VV1Driver),
+        ]:
+            VideoDriverFactory.register_driver(impl_name, driver_class)
+    except ImportError as e:
+        logger.warning(f"Failed to import HappyWan TopenRouter drivers: {e}")
+
     # Vidu Q3 官方驱动注册（turbo / pro，配置检查在运行时进行）
     try:
         from .vidu_q3_driver import ViduQ3TurboV1Driver

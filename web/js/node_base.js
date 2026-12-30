@@ -212,7 +212,7 @@ function connectToRegisteredImagePort(fromNode, i2vPort) {
   // allowMissingImage：无参考图也允许连接（如全景参考口——场景节点可仅提供描述）
   if (!imageUrl && !portCfg.allowMissingImage) {
     if (typeof showToast === 'function') {
-      showToast(window.t ? window.t('asset_no_reference_image') : '该节点没有参考图，无法连接', 'error');
+      showToast(typeof window !== 'undefined' && window.t ? window.t('asset_no_reference_image') : (typeof window !== 'undefined' && window.t ? window.t("legacy_d042f9914dd9") : "该节点没有参考图，无法连接"), 'error');
     }
     return false;
   }
@@ -507,7 +507,7 @@ function bindInputPortEvents(el, node, portCfg) {
       var acceptTypes = Array.isArray(portCfg.acceptType) ? portCfg.acceptType : [portCfg.acceptType];
       if (!acceptTypes.includes(fromNode.type)) {
         if (typeof showToast === 'function') {
-          showToast(window.t ? window.t('camera_control_input_error') : '连接类型不匹配', 'warning');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('camera_control_input_error') : (typeof window !== 'undefined' && window.t ? window.t("legacy_41c20a60268a") : "连接类型不匹配"), 'warning');
         }
         state.connecting = null;
         return;

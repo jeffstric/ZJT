@@ -240,6 +240,7 @@ def _normalize_failure_reason(reason):
     docs/image/content_moderation_error_design.md）。
     """
     from utils.content_moderation_error import (
+        extract_api_error_fields,
         format_user_facing_moderation_error,
         rewrite_failure_reason_if_moderation,
     )
@@ -249,10 +250,11 @@ def _normalize_failure_reason(reason):
     if isinstance(reason, str):
         return rewrite_failure_reason_if_moderation(reason)
     if isinstance(reason, dict):
+        error_code, error_message, error_type = extract_api_error_fields(reason)
         friendly = format_user_facing_moderation_error(
-            error_code=reason.get("code") or reason.get("error_code"),
-            error_message=reason.get("message") or reason.get("msg") or reason.get("error"),
-            error_type=reason.get("type"),
+            error_code=error_code,
+            error_message=error_message,
+            error_type=error_type,
         )
         if friendly:
             return friendly

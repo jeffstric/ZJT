@@ -41,7 +41,7 @@
   display: none;
   position: absolute;
   top: 100%;
-  right: 0;
+  inset-inline-end: 0;
   background: white;
   border: 1px solid #cbd5e1;
   border-radius: 4px;
@@ -49,7 +49,9 @@
   z-index: 1000;
   min-width: 140px;
   margin-top: 4px;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  max-height: min(420px, 70vh);
 }
 
 .language-dropdown.show {
@@ -66,6 +68,21 @@
   align-items: center;
   gap: 8px;
   white-space: nowrap;
+}
+
+.language-option-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 20px;
+  flex: 0 0 26px;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 600;
 }
 
 .language-option:hover {

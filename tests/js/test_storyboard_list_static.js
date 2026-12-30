@@ -28,6 +28,8 @@ assert.match(jsSource, /query\.set\('scope', ownerScope\)/);
 assert.match(fs.readFileSync(cssPath, 'utf8'), /\.folder-owner/);
 assert.match(fs.readFileSync(cssPath, 'utf8'), /\.owner-scope\[hidden\]/);
 assert.match(html, /\/js\/storyboard_list\.js/);
+assert.match(html, /\/i18n\/i18n-core\.js/);
+assert.match(html, /data-i18n="storyboard_system"/);
 assert.match(listPageJs, /handleStoryboardListClick/);
 assert.match(scriptWriterJs, /openStoryboardFromScript/);
 assert.match(serverPy, /@app\.get\("\/storyboard-list"\)/);

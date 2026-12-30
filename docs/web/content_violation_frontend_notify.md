@@ -41,7 +41,7 @@
 | API | 说明 |
 |---|---|
 | `isViolation(text)` | 是否命中内容违规特征。优先走后端友好文案快速通道（`内容审核未通过` 前缀），再匹配英文/中文特征表 |
-| `describe(text)` | 生成友好中文文案；非违规返回 `null`；已是「内容审核未通过…」开头的不二次包裹。模板与后端 `_SOURCE_HINT_MESSAGES` 同源（prompt / reference_image / output / copyright / general 五类），并解析 `safety_violations=[...]` 与 Gemini `[REASON]` 标签为中文 |
+| `describe(text)` | 生成友好中文文案；非违规返回 `null`；已是「内容审核未通过…」开头的不二次包裹。模板与后端 `_SOURCE_HINT_MESSAGES` 同源（prompt / reference_image / output / copyright / general 五类），并解析 `safety_violations=[...]` 与 Gemini `[REASON]` 标签为中文；HappyWan `DataInspectionFailed` 额外展示供应商错误码及数字 HTTP 状态码 |
 | `notify(key, text, opts)` | 命中违规时弹出「⚠️ 内容违规提醒」弹框（友好文案 + 可展开的原始错误 + 「我知道了」按钮，z-index 100001，样式自注入无外部依赖）；返回是否实际弹出 |
 | `_resetForTest()` | 测试辅助：重置去重状态 |
 
@@ -62,6 +62,22 @@
 `considered unsafe` / `real person` / `gemini blocked`。
 
 中文特征：`内容审核` / `内容安全` / `敏感内容` / `敏感信息` / `违禁` / `违规` / `审核未通过` / `审核不通过` / `版权` / `商标`。
+
+### 2.3 HappyWan 绿网审核原因与错误码（2026-12-28）
+
+数据宝 HappyWan 的异步失败响应可能把完整错误对象放进 `output.message` 字符串：
+
+```json
+{"name":"DataInspectionFailed","code":400,"message":"Green net check rejected image (input)","internal_name":"DataInspectionError"}
+```
+
+后端 `extract_api_error_fields` 解析该 JSON，并组合 `name` 与数字 HTTP `code`；`classify_content_moderation` 识别 `datainspectionfailed` / `green net check` 和输入图片来源。前端 `ContentViolation.describe` 对历史未归一数据执行同样兜底，最终展示：
+
+```text
+内容审核未通过：参考图片包含敏感内容，请更换参考图后重试（错误码：DataInspectionFailed / 400）
+```
+
+HTTP 状态码只接受三位数字，不拼接上游其他不可信字段。原始 JSON 仍可在违规弹框的「查看原始错误信息」中查看。
 
 ## 3. 接入点
 

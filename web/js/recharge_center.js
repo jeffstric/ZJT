@@ -601,8 +601,8 @@
                     state.subOrderId = '';
                     var upgraded = state.lastOrderIsUpgrade;
                     window.alert(upgraded
-                        ? '支付成功！套餐升级已生效，新套餐算力稍后到账'
-                        : '支付成功！订阅已生效，算力稍后到账');
+                        ? (typeof window !== 'undefined' && window.t ? window.t("legacy_37fc385c082e") : "支付成功！套餐升级已生效，新套餐算力稍后到账")
+                        : (typeof window !== 'undefined' && window.t ? window.t("legacy_776d085ceefa") : "支付成功！订阅已生效，算力稍后到账"));
                     state.selectedPlan = null;
                     state.subQr = '';
                     await refreshStatus({ busy: false });
@@ -616,7 +616,7 @@
         if (!state.selectedPlan) return;
         if (state.subQr || state.subOrderId) return; // 已有二维码/订单，防止勾选+点击重复下单
         if (!authToken() || !userId()) {
-            window.alert('请先登录');
+            window.alert((typeof window !== 'undefined' && window.t ? window.t("legacy_48144f96c150") : "请先登录"));
             close();
             return;
         }
@@ -656,8 +656,8 @@
                     invokeJsapi(data.jsapi_params || {}, {
                         onOk: function () {
                             window.alert(state.lastOrderIsUpgrade
-                                ? '支付成功！套餐升级将在确认后生效，新套餐算力稍后到账'
-                                : '支付成功！订阅将在确认后生效，算力稍后到账');
+                                ? (typeof window !== 'undefined' && window.t ? window.t("legacy_8debc76dbd55") : "支付成功！套餐升级将在确认后生效，新套餐算力稍后到账")
+                                : (typeof window !== 'undefined' && window.t ? window.t("legacy_183e3496d8d0") : "支付成功！订阅将在确认后生效，算力稍后到账"));
                             state.selectedPlan = null;
                             refreshStatus({ busy: false });
                             notifyPaid();
@@ -679,7 +679,7 @@
         } catch (e) {
             console.error('创建订阅订单失败:', e);
             if (e.status !== 401) state.subPaymentError = e.message || '创建订阅订单失败，请重试';
-            else window.alert('登录已过期，请重新登录');
+            else window.alert((typeof window !== 'undefined' && window.t ? window.t("legacy_ff536b7aeffd") : "登录已过期，请重新登录"));
         } finally {
             state.subPaymentLoading = false;
             if (state.open) render();
@@ -687,7 +687,7 @@
     }
 
     async function cancelSubscription() {
-        if (!window.confirm('确定取消月度订阅吗？\n取消后当期权益保留至周期结束，之后不再自动扣费。')) return;
+        if (!window.confirm((typeof window !== 'undefined' && window.t ? window.t("legacy_f41736a77d7a") : "确定取消月度订阅吗？\n取消后当期权益保留至周期结束，之后不再自动扣费。"))) return;
         state.subCancelling = true;
         render();
         try {
@@ -698,14 +698,14 @@
             });
             var data = await readJson(resp);
             if (data.success) {
-                window.alert('订阅已取消');
+                window.alert((typeof window !== 'undefined' && window.t ? window.t("legacy_0c59ddbc244e") : "订阅已取消"));
                 await refreshStatus({ busy: false });
             } else {
-                window.alert(data.message || '取消订阅失败');
+                window.alert(data.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_44f125329ddc") : "取消订阅失败"));
             }
         } catch (e) {
             console.error('取消订阅失败:', e);
-            window.alert(e.message || '取消订阅失败，请稍后重试');
+            window.alert(e.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_23061b1d7c52") : "取消订阅失败，请稍后重试"));
         } finally {
             state.subCancelling = false;
             if (state.open) render();
@@ -717,7 +717,7 @@
         var pkg = (state.packages || []).find(function (p) { return String(p.package_id) === id; });
         if (!pkg) return;
         if (!authToken() || !userId()) {
-            window.alert('请先登录');
+            window.alert((typeof window !== 'undefined' && window.t ? window.t("legacy_48144f96c150") : "请先登录"));
             close();
             return;
         }
@@ -754,7 +754,7 @@
             if (data.payment_type === 'JSAPI' || (data.jsapi_params && !data.code_url)) {
                 invokeJsapi(data.jsapi_params || {}, {
                     onOk: function () {
-                        window.alert('支付成功！算力将在几秒内到账');
+                        window.alert((typeof window !== 'undefined' && window.t ? window.t("legacy_1a5c03c54dbe") : "支付成功！算力将在几秒内到账"));
                         notifyPaid();
                         close();
                     },

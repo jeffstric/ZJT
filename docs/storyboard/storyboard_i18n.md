@@ -2,9 +2,9 @@
 
 ## 概述
 
-`web/storyboard.html`（故事板编辑器）已完整接入项目 i18n 框架（`web/i18n/`），支持中文（zh-CN）与英文（en）切换。语言选择持久化在 localStorage（`zjt_locale`），刷新后保持。
+`web/storyboard.html`（故事板编辑器）已完整接入项目 i18n 框架（`web/i18n/`），支持简体中文、English、繁體中文、日本語、한국어、Español、Français、Deutsch、العربية、Русский、Português、Bahasa Indonesia、Tiếng Việt。语言选择持久化在 localStorage（`zjt_locale`），刷新后保持；阿拉伯语页面自动使用 RTL 文字方向。
 
-词条规模：`web/i18n/locales/{zh-CN,en}/storyboard.json` 各约 750 条，两份键集合完全一致（由 CI 之外的校验脚本保证，见下）。
+词条位于 `web/i18n/locales/{locale}/storyboard.json`。所有语言与英文基准词典保持键集合、插值变量、HTML 标签和链接一致，由 `web/tests/i18n_multilingual.test.js` 校验。
 
 ## 接入架构
 
@@ -39,7 +39,7 @@ ZJTi18n.on('locale-changed', () => { document.title = t('storyboard_title', ...)
 
 ### 4. 切换时加载 storyboard 命名空间
 
-`web/i18n/i18n-switcher.js` 的 `selectLanguage` 内置命名空间列表原不含 `storyboard`，已追加；否则切到英文后 `storyboard.json(en)` 不会加载，所有 `t()` 都回落中文兜底。
+`web/i18n/i18n-switcher.js` 的 `selectLanguage` 复用核心已记录的当前页面命名空间。故事板初始化时加载 `common` 与 `storyboard`，切换语言会重载这两个命名空间，不加载其他模块词典，避免同名键互相覆盖。
 
 ### 5. 兼容测试沙箱的本地 t
 
@@ -59,7 +59,7 @@ ZJTi18n.on('locale-changed', () => { document.title = t('storyboard_title', ...)
 
 ## 维护约定
 
-1. 新增 UI 文案必须走 `t(key, '中文')`，并在 `web/i18n/locales/zh-CN/storyboard.json` 与 `en/storyboard.json` **同步**添加词条；同一文案复用同一 key。
+1. 新增 UI 文案必须走 `t(key, '中文')`，并在 `web/i18n/locales/zh-CN/storyboard.json`、`en/storyboard.json` 及其余 11 种语言的 `storyboard.json` 中**同步**添加词条；同一文案复用同一 key。
 2. 键命名沿用 `btn_ label_ tab_ title_ msg_ placeholder_ status_ option_ dialog_ aria_ hint_ step_ confirm_` 前缀 + snake_case。
 3. 含插值的句子在词条里写 `{n}` 占位（`ZJTi18n.t` 支持 `{name}`/`{{name}}` 替换），调用处 `.replace('{n}', ...)`。
 4. 英文界面少量长句为拼接生成（如批量工具条 `批量+生成+分镜图` 按语素拆分词条），语义以词条注释为准；后续新增此类拼接建议改用整句词条。

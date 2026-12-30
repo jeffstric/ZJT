@@ -13,7 +13,7 @@ async function replaceCharacterMarkers(prompt){
   const worldId = defaultWorldSelect ? defaultWorldSelect.value : '';
   
   if(!worldId){
-    showToast('请先选择世界', 'warning');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ce2ee7f3c3a3") : "请先选择世界"), 'warning');
     return prompt;
   }
   
@@ -239,7 +239,7 @@ async function generateShotFrameVideo(nodeId, node){
 
   // 首帧模式需要分镜图，参考图模式不需要
   if(mode === 'first_last_frame' && !node.data.previewImageUrl){
-    showToast('请先生成分镜图', 'warning');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_a59cd63cf384") : "请先生成分镜图"), 'warning');
     return;
   }
 
@@ -314,7 +314,7 @@ async function generateShotFrameVideo(nodeId, node){
       videoPrompt = getVideoPromptWithSuffix(videoPrompt);
     }
 
-    showToast(`正在生成 ${count} 个视频...`, 'info');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_82dc789f9a58", { value0: count }) : `正在生成 ${count} 个视频...`), 'info');
 
     const userId = localStorage.getItem('user_id') || '1';
     const authToken = localStorage.getItem('auth_token') || '';
@@ -347,7 +347,7 @@ async function generateShotFrameVideo(nodeId, node){
       // === 参考图模式 ===
       // 收集角色/场景/道具参考图。角色只取生视频提示词：视频里没点名的角色
       // 不得带参考图与音色（图片提示词的角色属于画面构成，ai_tools 13137 事故）
-      showToast('正在收集参考图...', 'info');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_8d2460677c03") : "正在收集参考图..."), 'info');
       let { referenceImageUrls, promptSuffix, voiceCharacters, characterRefUrls } = await collectShotFrameRefImages(node, { characterSource: 'video' });
 
       // 只读字段按当前首尾帧重算。用户的 videoPromptText 不动。
@@ -439,7 +439,7 @@ async function generateShotFrameVideo(nodeId, node){
           }
         }
 
-        showToast(`使用 ${referenceImageUrls.length} 张参考图生成视频...`, 'info');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_b47552680628", { value0: referenceImageUrls.length }) : `使用 ${referenceImageUrls.length} 张参考图生成视频...`), 'info');
         res = await authPostForm('/api/ai-app-run-image', form);
       } else {
         // 无参考图 → 回退 text_to_video
@@ -453,7 +453,7 @@ async function generateShotFrameVideo(nodeId, node){
         form.set('prompt', replacedPrompt);
 
         form.append('task_id', t2vTaskId);
-        showToast('无参考图，回退为文生视频模式...', 'info');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_17fa4b6c22e2") : "无参考图，回退为文生视频模式..."), 'info');
         res = await authPostForm('/api/ai-app-run', form);
       }
     } else {
@@ -487,7 +487,7 @@ async function generateShotFrameVideo(nodeId, node){
 
     const projectIds = data.project_ids;
     node.data.projectIds = projectIds;
-    showToast(`视频生成任务已提交，正在处理...`, 'info');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_2967961cc294", {  }) : `视频生成任务已提交，正在处理...`), 'info');
 
     // 立即创建对应数量的视频节点并绑定 project_id
     const createdVideoNodeIds = [];
@@ -628,7 +628,7 @@ async function generateShotFrameVideo(nodeId, node){
         
         generateBtn.disabled = false;
         generateBtn.textContent = '生成视频';
-        showToast(`分镜视频生成成功！已创建 ${videoUrls.length} 个视频节点`, 'success');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_7bb932ce50a5", { value0: videoUrls.length }) : `分镜视频生成成功！已创建 ${videoUrls.length} 个视频节点`), 'success');
         
         // 刷新用户算力显示
         if(typeof fetchComputingPower === 'function'){

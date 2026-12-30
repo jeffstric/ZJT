@@ -169,7 +169,7 @@
           const data = await window.VoiceLibraryApi.previewVoice(this.cloneVoiceId);
           if (data.audio_url) new Audio(data.audio_url).play();
         } catch (e) {
-          alert((e && e.message) || '试听失败');
+          alert((e && e.message) || (typeof window !== 'undefined' && window.t ? window.t("legacy_cb9aec8686be") : "试听失败"));
         } finally {
           this.clonePreviewing = false;
         }
@@ -379,7 +379,7 @@
           await downloadWithAuth(url, filename);
         } catch (e) {
           if (e && e.status === 401) return;
-          alert((e && e.message) || '下载失败');
+          alert((e && e.message) || (typeof window !== 'undefined' && window.t ? window.t("legacy_8a03e35ad323") : "下载失败"));
         }
       }
     },

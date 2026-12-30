@@ -506,7 +506,7 @@ class Kling45PreviewConfigTests(unittest.TestCase):
         )
         self.assertEqual(
             DriverImplementationId.KLING_4_5_PREVIEW_OFFICIAL_V1,
-            159,
+            165,
         )
 
         modifier = next(item for item in implementation.power_modifiers if item.attribute == 'resolution')
@@ -535,7 +535,7 @@ class Kling45PreviewConfigTests(unittest.TestCase):
         constants = build_constants_response()
         entries = constants['mappings'][0]['entries']
         self.assertIn(
-            {'name': 'kling_4_5_preview_official_v1', 'id': 159, 'label': ''},
+            {'name': 'kling_4_5_preview_official_v1', 'id': 165, 'label': ''},
             entries,
         )
         unified_group = next(group for group in constants['groups'] if group['group_id'] == 'config_unified')

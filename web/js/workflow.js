@@ -845,7 +845,7 @@
           });
           const result = await response.json();
           if(result.code !== 0){
-            showToast(result.message || '覆盖服务器失败，请重试', 'error');
+            showToast(result.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_2a86d80a6888") : "覆盖服务器失败，请重试"), 'error');
             return;
           }
           if(typeof autoSaveState !== 'undefined'){
@@ -861,7 +861,7 @@
           }
           clearSaveConflict();
           hideSaveConflictDialog();
-          showToast('已用本地版本覆盖服务器内容', 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_90c76ee66c81") : "已用本地版本覆盖服务器内容"), 'success');
         } else {
           acceptServerVersionPending = true;
           if(typeof WorkflowRecovery !== 'undefined'){
@@ -874,7 +874,7 @@
         }
       } catch(error){
         console.error('解决保存冲突失败:', error);
-        showToast('操作失败: ' + error.message, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_7faecbc6743e") : "操作失败: ") + error.message, 'error');
       } finally {
         if(useLocal) saveBtnSavingEnd();
         saveConflictResolving = false;
@@ -983,13 +983,13 @@
       const workflowId = getWorkflowIdFromUrl();
 
       if(!workflowId){
-        showToast('请先从列表创建或选择画布', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_57402ab80017") : "请先从列表创建或选择画布"), 'error');
         return;
       }
 
       // 画布未就绪，不允许保存（新建空画布 workflowReady=true，允许保存画风等元数据）
       if(!state.workflowReady){
-        showToast('画布尚未加载完成，无法保存', 'warning');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_3efd754b2803") : "画布尚未加载完成，无法保存"), 'warning');
         return;
       }
 
@@ -1014,7 +1014,7 @@
         // CAS 409 误伤（双方都"什么都没改"却互相冲突）。
         if(typeof autoSaveState !== 'undefined'
             && autoSaveState.isConfirmedBody(workflowId, body)){
-          showToast('内容没有变化，无需保存', 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_d6bb05f0f6d3") : "内容没有变化，无需保存"), 'success');
           return;
         }
 
@@ -1022,7 +1022,7 @@
         if(typeof autoSaveState !== 'undefined' && autoSaveState.hasStartedInFlight()){
           autoSaveState.markDirty();
           autoSaveState.noteResaveNeeded();
-          showToast('正在保存，完成后会提交最新内容', 'info');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_bc38e762b593") : "正在保存，完成后会提交最新内容"), 'info');
           return;
         }
 
@@ -1033,7 +1033,7 @@
           autoSaveState.markDirty();
           const decision = autoSaveState.beginOrCoalesce(controller);
           if(decision.action !== 'send'){
-            showToast('正在保存，完成后会提交最新内容', 'info');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_bc38e762b593") : "正在保存，完成后会提交最新内容"), 'info');
             return;
           }
           sentVersion = decision.sentVersion;
@@ -1084,9 +1084,9 @@
         const outcome = await applyWorkflowSaveResult(
           workflowId, body, sentVersion, result, recoveryMeta, 'manual', null);
         if(outcome.action === 'confirm'){
-          showToast('保存成功', 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_e05ddf992cc5") : "保存成功"), 'success');
         } else if(outcome.action === 'fail'){
-          showToast(result.message || '保存失败', 'error');
+          showToast(result.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_6309a3bb5ba4") : "保存失败"), 'error');
         } else if(outcome.action === 'ignore'){
           console.warn('[手动保存] 响应已不是当前保存，忽略');
         }
@@ -1101,7 +1101,7 @@
           if(stillCurrent) follow = !!autoSaveState.takeFollowUp(sentVersion);
         }
         console.error('Save error:', error);
-        showToast('保存失败: ' + error.message, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_84bd3b614686") : "保存失败: ") + error.message, 'error');
         if(follow) autoSaveWorkflow({ skipHistory: true });
       } finally {
         clearAutoSaveInflightTimer(sentVersion);
@@ -1379,13 +1379,13 @@
     
     async function undoWorkflowChange(){
       if(state.historyPointer <= 0){
-        showToast('没有更多可撤销的操作', 'warning');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_d2c83e54dd34") : "没有更多可撤销的操作"), 'warning');
         return;
       }
       const targetIndex = state.historyPointer - 1;
       const entry = state.history[targetIndex];
       if(!entry){
-        showToast('撤销失败', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_6f530ef1c275") : "撤销失败"), 'error');
         return;
       }
       try{
@@ -1394,12 +1394,12 @@
         state.isRestoringHistory = true;
         restoreWorkflow(snapshot);
         state.isRestoringHistory = false;
-        showToast('已撤销上一步操作', 'info');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ddf77b6112f9") : "已撤销上一步操作"), 'info');
         autoSaveWorkflow({ skipHistory: true });
       }catch(error){
         state.isRestoringHistory = false;
         console.error('undoWorkflowChange error:', error);
-        showToast('撤销失败', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_6f530ef1c275") : "撤销失败"), 'error');
       }
     }
     
@@ -1474,7 +1474,7 @@
         if(result.code === 0){
           const cleared = await WorkflowRecovery.clearSnapshot(record).catch(() => false);
           console.warn('[自动保存恢复] 未确认的自动保存已重放到服务器，重新加载画布');
-          showToast('已恢复上次未送达的自动保存', 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_f37e480fcc0b") : "已恢复上次未送达的自动保存"), 'success');
           if(!cleared){
             // 可能是另一标签页已写入更新快照，也可能是 IDB 删除失败。
             // 本次只重新加载 UI，不再递归重放，避免 GET → PUT → reload 无界循环。
@@ -1485,14 +1485,14 @@
           // CAS 冲突：服务器已有更新版本，重放会覆盖他人内容——放弃并清除
           console.warn('[自动保存恢复] 服务器版本较新，放弃重放:', result.message);
           await WorkflowRecovery.clearSnapshot(record).catch(() => false);
-          showToast('服务器上的画布已有更新版本，未恢复本地未送达的修改', 'warning');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_a578486edf0e") : "服务器上的画布已有更新版本，未恢复本地未送达的修改"), 'warning');
         } else {
           console.warn('[自动保存恢复] 重放失败:', result.message);
-          showToast('上次自动保存可能未送达，恢复失败，请手动保存', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_88f6aac441fa") : "上次自动保存可能未送达，恢复失败，请手动保存"), 'error');
         }
       } catch(error){
         console.error('[自动保存恢复] 重放异常:', error);
-        showToast('上次自动保存可能未送达，恢复失败，请手动保存', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_88f6aac441fa") : "上次自动保存可能未送达，恢复失败，请手动保存"), 'error');
       }
     }
 
@@ -1682,11 +1682,11 @@
             } catch(e) { /* 基线重建失败不影响主流程，下次保存照常收敛 */ }
           }, 3000);
         } else {
-          showToast(result.message || '加载画布失败', 'error');
+          showToast(result.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_2a7759804330") : "加载画布失败"), 'error');
         }
       } catch(error){
         console.error('Load error:', error);
-        showToast('加载画布失败', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_2a7759804330") : "加载画布失败"), 'error');
       }
 
       // 加载成功后检查未确认的自动保存恢复记录（大画布关页丢失的兜底）
@@ -2321,7 +2321,7 @@
         } else {
           state.groups = [];
         }
-        showToast('画布恢复失败，请刷新页面重试', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_4cc6d597b71f") : "画布恢复失败，请刷新页面重试"), 'error');
         throw error;  // 重新抛出，让 loadWorkflow 感知恢复失败
       } finally {
         state.isRestoringHistory = wasRestoring;
@@ -2442,7 +2442,7 @@
     async function saveStyleSettings(){
       const workflowId = getWorkflowIdFromUrl();
       if(!workflowId){
-        showToast('请先从列表创建或选择画布', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_57402ab80017") : "请先从列表创建或选择画布"), 'error');
         return;
       }
       
@@ -2454,7 +2454,7 @@
         const file = styleImageInput.files[0];
         styleImageUrl = await uploadFile(file);
         if(!styleImageUrl){
-          showToast('参考图上传失败', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_d9ad0090c9a0") : "参考图上传失败"), 'error');
           return;
         }
       }
@@ -2492,14 +2492,14 @@
             autoSaveState.setConfirmedBody(
               workflowId, buildAutoSaveBody(), result.data.content_hash);
           }
-          showToast('画风设置已保存', 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_d5057dc778d4") : "画风设置已保存"), 'success');
           closeStyleModal();
         } else {
-          showToast(result.message || '保存失败', 'error');
+          showToast(result.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_6309a3bb5ba4") : "保存失败"), 'error');
         }
       } catch(error){
         console.error('Save style error:', error);
-        showToast('保存失败: ' + error.message, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_84bd3b614686") : "保存失败: ") + error.message, 'error');
       } finally {
         styleSaveBtn.disabled = false;
         styleSaveBtn.textContent = '保存';
@@ -2562,7 +2562,7 @@
           styleNameInput.value = world.visual_style;
         }
         styleSyncBanner.style.display = 'none';
-        showToast('已同步世界的画风', 'success');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_2b1dfb72a04c") : "已同步世界的画风"), 'success');
       });
     }
     
@@ -3586,7 +3586,7 @@
                       // 失败不标记已应用并回滚守卫：下次刷新可重试完整宫格流程
                       node.data.splitTaskPostActionStarted = false;
                       if (gridStatusEl2) { gridStatusEl2.style.display = 'block'; gridStatusEl2.style.color = '#dc2626'; gridStatusEl2.textContent = '宫格流程失败: ' + (error.message || ''); }
-                      showToast('宫格生图失败: ' + (error.message || '未知错误'), 'error');
+                      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ce721a4ea2ad") : "宫格生图失败: ") + (error.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误")), 'error');
                     }
                   } else {
                     if (node.applyParsedData) { await node.applyParsedData(parsedData, { autoGenerateFrames: false }); }
@@ -4206,14 +4206,14 @@
           if(data.success && data.password === password){
             state.debugMode = true;
             updateDebugModeUI();
-            showToast('Debug 模式已开启', 'success');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_5a28d7f5c239") : "Debug 模式已开启"), 'success');
           } else {
-            showToast('密码错误', 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_4585c8223a69") : "密码错误"), 'error');
           }
         })
         .catch(err => {
           console.error('验证密码失败:', err);
-          showToast('验证失败', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_105f55aa144e") : "验证失败"), 'error');
         });
     }
     

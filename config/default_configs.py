@@ -660,11 +660,11 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'quick_config': True
     },
 
-    # ==================== TopenRouter 网关配置（火山方舟同构协议） ====================
+    # ==================== TopenRouter 网关配置（Seedance / HappyWan 视频） ====================
     {
         'key': 'topenrouter.api_key',
         'value_type': 'string',
-        'description': 'TopenRouter API Key（Seedance 系列视频，sk- 开头）',
+        'description': 'TopenRouter API Key（Seedance、HappyWan、HappyWan Prime 视频，sk- 开头）',
         'editable': True,
         'is_sensitive': True,
         'quick_config': True,

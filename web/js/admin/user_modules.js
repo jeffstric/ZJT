@@ -360,7 +360,7 @@
             formatUserModuleDate(value) {
                 if (!value) return '-';
                 const date = new Date(value);
-                return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString(this.locale === 'en' ? 'en-US' : 'zh-CN');
+                return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString(this.locale || 'zh-CN');
             },
             // 草稿卡片只展示需求首句（能力概述），完整需求在审阅弹窗中查看
             userModuleGenerationSummary(requirement) {

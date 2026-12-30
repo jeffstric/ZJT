@@ -44,15 +44,15 @@ describe('subscription status auto-polling', () => {
         // 关闭充值中心停止轮询
         expect(source).toMatch(/closeRechargeModal\(\) \{\s*this\.showRechargePowerModal = false;\s*this\.stopSubStatusPolling\(\);/);
         // 取消订阅停止轮询
-        expect(source).toMatch(/alert\('订阅已取消'\);\s*this\.stopSubStatusPolling\(\);/);
+        expect(source).toMatch(/alert\(\(typeof window !== 'undefined' && window\.t \? window\.t\("[^"]+"\) : "订阅已取消"\)\);\s*this\.stopSubStatusPolling\(\);/);
     });
 
     it('alerts success only on real status flip to active', () => {
         const source = readSource('web/js/index_app.js');
         // 从 signing/upgrading 翻转到 active 才提示订阅/升级成功
         expect(source).toMatch(/status === 'active' && \(\(prev && prev !== 'active'\) \|\| this\._subStatusSawPending\)/);
-        expect(source).toContain("'升级成功！已切换为新套餐，整期算力稍后到账'");
-        expect(source).toContain("'订阅成功！套餐已生效，算力稍后到账'");
+        expect(source).toContain('升级成功！已切换为新套餐，整期算力稍后到账');
+        expect(source).toContain('订阅成功！套餐已生效，算力稍后到账');
         // 签约失败/超时回落给出可行动的提示文案
         expect(source).toContain('签约未完成（可能超时或已取消），如需订阅请重新发起');
     });

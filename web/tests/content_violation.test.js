@@ -4,6 +4,15 @@
 
 const cv = require('../js/content_violation.js');
 
+const HAPPYWAN_DATA_INSPECTION_ERROR = JSON.stringify({
+  name: 'DataInspectionFailed',
+  code: 400,
+  message: 'Green net check rejected image (input)',
+  internal_name: 'DataInspectionError',
+});
+const HAPPYWAN_DATA_INSPECTION_FRIENDLY =
+  '内容审核未通过：参考图片包含敏感内容，请更换参考图后重试（错误码：DataInspectionFailed / 400）';
+
 function clearOverlays() {
   document.querySelectorAll('.cv-overlay').forEach(el => el.parentNode && el.parentNode.removeChild(el));
 }
@@ -42,6 +51,8 @@ describe('isViolation', () => {
     'InputVideoSensitiveContentDetected: the input video may contain sensitive information',
     'OutputVideoSensitiveContentDetected: the output video contains sensitive content',
     'OutputAudioSensitiveContentDetected.PolicyViolation: copyright policy violation',
+    // HappyWan / TopenRouter 绿网输入图片审核
+    HAPPYWAN_DATA_INSPECTION_ERROR,
     // 后端友好文案（方案 A 归一后的 reason）
     '内容审核未通过：提示词包含敏感/违禁内容，请修改提示词后重试',
     '内容审核未通过（版权/商标）：提示词或参考内容可能涉及受保护形象/标识，请修改后重试',
@@ -90,6 +101,21 @@ describe('describe', () => {
   test('后端友好文案不二次包裹', () => {
     const msg = '内容审核未通过：参考图片包含敏感内容，请更换参考图后重试';
     expect(cv.describe(msg)).toBe(msg);
+  });
+
+  test('HappyWan 绿网输入图片审核 → 中文原因 + 供应商错误码 + HTTP 400', () => {
+    expect(cv.describe(HAPPYWAN_DATA_INSPECTION_ERROR)).toBe(HAPPYWAN_DATA_INSPECTION_FRIENDLY);
+  });
+
+  test('HappyWan 错误码只解析数字 HTTP 状态，不拼接不可信字段', () => {
+    const raw = JSON.stringify({
+      name: 'DataInspectionFailed',
+      code: '<img src=x onerror=alert(1)>',
+      message: 'Green net check rejected image (input)',
+    });
+    const friendly = cv.describe(raw);
+    expect(friendly).toContain('错误码：DataInspectionFailed');
+    expect(friendly).not.toContain('<img');
   });
 
   test('Grok 渠道 → 通用文案', () => {
@@ -197,6 +223,14 @@ describe('notify', () => {
       '内容审核未通过：请求被安全系统拦截，请检查提示词和参考图后重试'
     );
     expect(overlay.querySelector('details').textContent).toContain('Content security audit did not pass');
+  });
+
+  test('HappyWan 弹框正文显示违规原因和错误码', () => {
+    expect(cv.notify('wf:happywan', HAPPYWAN_DATA_INSPECTION_ERROR)).toBe(true);
+    const overlay = document.querySelector('.cv-overlay');
+    expect(overlay.querySelector('.cv-body').textContent).toBe(HAPPYWAN_DATA_INSPECTION_FRIENDLY);
+    expect(overlay.querySelector('.cv-body').textContent).toContain('DataInspectionFailed / 400');
+    expect(overlay.querySelector('details').textContent).toContain('Green net check rejected image (input)');
   });
 
   test('「我知道了」按钮可关闭弹框', () => {
