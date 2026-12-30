@@ -192,13 +192,15 @@ cd zjt
 cp config.example.yml config.prod.yml
 # 编辑 config.prod.yml，填写数据库连接信息
 
-# 3. 安装依赖
-uv sync
+# 3. 安装依赖（需要 Python 3.10）
+uv venv --python 3.10                 # 或：python3 -m venv .venv
+uv pip install -r requirements.txt    # 或：pip install -r requirements.txt
+source .venv/bin/activate
 
 # 4. 启动服务
 python3 scripts/running/run_prod.py
 
-# 4. 访问浏览器
+# 5. 访问浏览器
 http://localhost:9003/
 ```
 
@@ -224,16 +226,20 @@ docker-compose exec app bash  # 进入容器
 
 ### 开发者本地启动
 ```bash
-# 1. 设置开发环境
-export comfyui_env="dev"
-uv sync
+# 1. 安装依赖（需要 Python 3.10；uv sync 不会安装运行时依赖）
+uv venv --python 3.10
+uv pip install -r requirements.txt
+source .venv/bin/activate
 
 # 2. 启动开发服务
+export comfyui_env="dev"
 python3 scripts/running/run_dev.py
 
 # 3. 查看 DEBUG 日志
 http://localhost:9003/admin.html
 ```
+
+📖 **参与开发**: 开发规范、测试与提 PR 流程见 [贡献指南](CONTRIBUTING.md)
 
 ---
 
@@ -612,6 +618,7 @@ ask_user 询问用户 (可选)
 
 ### 👨‍💻 开发者指南
 - 📌 [完整开发文档](docs/README.md)
+- 📌 [参与贡献](CONTRIBUTING.md)
 - 📌 [环境配置说明](docs/Windows启动开发说明.md)
 - 📌 [数据库迁移指南](docs/database_migration.md)
 - 📌 [API 文档](docs/backend/)
@@ -645,7 +652,7 @@ ask_user 询问用户 (可选)
 
 ### 获取帮助
 - 📧 **邮箱**：jeffstricg@gmail.com
-- 💬 **GitHub Issues**：[报告 Bug / 功能请求](https://github.com/jeffstric/zjt/issues)
+- 💬 **GitHub Issues**：[报告 Bug / 功能请求](https://github.com/jeffstric/ZJT/issues)
 
 ### 加入社区
 | 微信群 | 个人微信 |
