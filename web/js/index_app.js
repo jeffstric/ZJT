@@ -485,6 +485,16 @@
       showCommissionPanel() {
         return !this.isCommunityEdition && this.showCommission && Number(this.channelLevel || 0) >= 2;
       },
+      retryPriceToleranceExample() {
+        const threshold = Number(this.retryPriceToleranceThreshold);
+        if (!Number.isInteger(threshold) || threshold < 10) return null;
+        const multiplier = 1 + threshold / 100;
+        const format = value => String(Number(value.toFixed(2)));
+        return {
+          multiplier: format(multiplier),
+          maxPower: format(multiplier * 10),
+        };
+      },
       /**
        * 实际用于 <img src> 的二维码地址：
        * - 页面为 HTTPS 且配置为 http:// 外链时，走后端同源代理，避免混合内容拦截
@@ -1552,6 +1562,47 @@
 
       // ==================== 用户设置方法 ====================
 
+      settingsText(key, fallback, params = {}) {
+        const translationKey = `user_settings.${key}`;
+        const translated = this.$t ? this.$t(translationKey, params) : translationKey;
+        return translated === translationKey ? fallback : translated;
+      },
+
+      settingsTaskName(taskKey, fallback) {
+        const normalizedKey = String(taskKey || '').replace(/\./g, '_');
+        return this.settingsText(`task_names.${normalizedKey}`, fallback);
+      },
+
+      settingsProviderName(displayName) {
+        const name = String(displayName || '').trim();
+        const normalized = name.replace(/\s*[(（]/g, '（').replace(/[)）]/g, '）');
+        const site = normalized.match(/^(聚合站点|Grok 站点)([1-5])$/);
+        if (site) {
+          const key = site[1] === 'Grok 站点' ? 'grok_site' : 'aggregator_site';
+          return this.settingsText(`provider_names.${key}`, name, { number: site[2] });
+        }
+        const providers = {
+          '多米': 'duomi',
+          'RunningHub（加速版）': 'runninghub_turbo',
+          'RunningHub（首帧参考）': 'runninghub_keyframe_reference',
+          '仙宫云（首帧参考）': 'xiangongyun_keyframe_reference',
+          '智剧一键通（首帧参考）': 'yijiantong_keyframe_reference',
+          '优云智算（首帧参考）': 'compshare_keyframe_reference',
+          '仙宫云': 'xiangongyun',
+          '智剧一键通': 'yijiantong',
+          '晨羽智云': 'chenyu',
+          '火山引擎海外版': 'volcengine_global',
+          '火山引擎': 'volcengine',
+          '阿里云百炼': 'aliyun_bailian',
+          'Autodl特惠广场': 'autodl_deals',
+          '本地处理': 'local_processing',
+          '优云智算': 'compshare'
+        };
+        return providers[normalized]
+          ? this.settingsText(`provider_names.${providers[normalized]}`, name)
+          : name;
+      },
+
       showUserSettingsModal() {
         this.showUserSettingsModalFlag = true;
         this.userSettingsError = '';
@@ -1594,7 +1645,7 @@
 
       async loadAigcOptOutStatus() {
         if (!this.authToken && !this.cookieSession) {
-          this.aigcOptOutError = '请先登录后再配置内容标识';
+          this.aigcOptOutError = this.settingsText('aigc_login_required', '请先登录后再配置内容标识');
           return;
         }
         this.aigcOptOutLoading = true;
@@ -1606,11 +1657,13 @@
           if (response.data && response.data.success) {
             this.aigcWatermarkOff = !!response.data.opt_out;
           } else {
-            this.aigcOptOutError = (response.data && response.data.detail) || '加载标识状态失败';
+            this.aigcOptOutError = (response.data && response.data.detail)
+              || this.settingsText('aigc_load_failed', '加载标识状态失败');
           }
         } catch (error) {
           console.error('Load AIGC optout status failed:', error);
-          this.aigcOptOutError = error?.response?.data?.detail || '加载标识状态失败';
+          this.aigcOptOutError = error?.response?.data?.detail
+            || this.settingsText('aigc_load_failed', '加载标识状态失败');
         } finally {
           this.aigcOptOutLoading = false;
         }
@@ -1620,11 +1673,11 @@
         // enable=true 恢复添加明水印（resume）；enable=false 全局关闭明水印（opt-out，第9条留痕）
         if (!enable) {
           const confirmed = confirm(
-            '确认全局关闭"AI生成"提示标识？\n\n' +
-            '· 生成图片、生成视频、数字人视频与语音合成后续不再添加画面/音频提示；\n' +
-            '· 您须自行承担发布、传播 AI 内容时的主动声明义务；\n' +
-            '· 本次变更将依法记录留存不少于 6 个月；\n' +
-            '· 文件元数据中的隐式标识始终保留（法律法规要求，不可关闭）。'
+            (typeof window !== 'undefined' && window.t ? window.t("legacy_3c72100dfb90") : "确认全局关闭\"AI生成\"提示标识？\n\n") +
+            (typeof window !== 'undefined' && window.t ? window.t("legacy_c837a36d0e70") : "· 生成图片、生成视频、数字人视频与语音合成后续不再添加画面/音频提示；\n") +
+            (typeof window !== 'undefined' && window.t ? window.t("legacy_98e694c17e1f") : "· 您须自行承担发布、传播 AI 内容时的主动声明义务；\n") +
+            (typeof window !== 'undefined' && window.t ? window.t("legacy_b6ac051495db") : "· 本次变更将依法记录留存不少于 6 个月；\n") +
+            (typeof window !== 'undefined' && window.t ? window.t("legacy_9417a000b66e") : "· 文件元数据中的隐式标识始终保留（法律法规要求，不可关闭）。")
           );
           if (!confirmed) return;
         }
@@ -1640,15 +1693,18 @@
           });
           if (response.data && response.data.success) {
             this.aigcWatermarkOff = !enable;
-            this.aigcOptOutSuccess = response.data.message
-              || (enable ? '已恢复添加 AI 生成标识' : '已全局关闭 AI 生成标识');
+            this.aigcOptOutSuccess = enable
+              ? this.settingsText('aigc_enabled', '已恢复添加 AI 生成标识')
+              : this.settingsText('aigc_disabled', '已全局关闭 AI 生成标识');
             setTimeout(() => { this.aigcOptOutSuccess = ''; }, 3000);
           } else {
-            this.aigcOptOutError = (response.data && response.data.detail) || '操作失败';
+            this.aigcOptOutError = (response.data && response.data.detail)
+              || this.settingsText('aigc_operation_failed', '操作失败');
           }
         } catch (error) {
           console.error('Toggle AIGC watermark failed:', error);
-          this.aigcOptOutError = error?.response?.data?.detail || '操作失败，请稍后重试';
+          this.aigcOptOutError = error?.response?.data?.detail
+            || this.settingsText('aigc_retry_failed', '操作失败，请稍后重试');
         } finally {
           this.aigcOptOutLoading = false;
         }
@@ -1674,7 +1730,7 @@
       },
 
       flashCreationDefaultsSuccess(message) {
-        this.creationDefaultsSuccess = message || '已保存';
+        this.creationDefaultsSuccess = message || this.settingsText('saved', '已保存');
         if (this._creationDefaultsSuccessTimer) {
           clearTimeout(this._creationDefaultsSuccessTimer);
         }
@@ -1690,7 +1746,7 @@
 
       async ensureCreationDefaultsLoaded() {
         if (!this.authToken && !this.cookieSession) {
-          this.creationDefaultsError = '请先登录后再配置创作偏好';
+          this.creationDefaultsError = this.settingsText('creation_login_required', '请先登录后再配置创作偏好');
           return;
         }
         if (this.creationDefaultsLoading) return;
@@ -1706,7 +1762,8 @@
           }
         } catch (error) {
           console.error('Load creation defaults failed:', error);
-          this.creationDefaultsError = error?.message || '加载创作偏好失败';
+          this.creationDefaultsError = error?.message
+            || this.settingsText('creation_load_failed', '加载创作偏好失败');
         } finally {
           this.creationDefaultsLoading = false;
         }
@@ -1884,7 +1941,7 @@
           console.error('Switch creation defaults world failed:', error);
           this.creationDefaultsError = error?.response?.data?.error
             || error?.message
-            || '切换世界失败';
+            || this.settingsText('creation_world_switch_failed', '切换世界失败');
         } finally {
           this.creationDefaultsLoading = false;
         }
@@ -1913,10 +1970,10 @@
             { headers: this.cliAuthHeaders() }
           );
           if (!response.data?.success) {
-            throw new Error(response.data?.error || '保存默认对话模型失败');
+            throw new Error(response.data?.error || this.settingsText('creation_save_llm_failed', '保存默认对话模型失败'));
           }
           this.creationDefaultsSaved = { ...this.creationDefaultsSaved, llm: true };
-          this.flashCreationDefaultsSuccess(`默认对话模型已保存：${option.name}`);
+          this.flashCreationDefaultsSuccess(this.settingsText('creation_llm_saved', `默认对话模型已保存：${option.name}`, { name: option.name }));
           setTimeout(() => {
             if (this.creationDefaultsSaved.llm) {
               this.creationDefaultsSaved = { ...this.creationDefaultsSaved, llm: false };
@@ -1926,7 +1983,7 @@
           this.creationDefaultsLlmKey = previous;
           this.creationDefaultsError = error?.response?.data?.error
             || error?.message
-            || '保存默认对话模型失败';
+            || this.settingsText('creation_save_llm_failed', '保存默认对话模型失败');
         } finally {
           this.creationDefaultsSaving = { ...this.creationDefaultsSaving, llm: false };
         }
@@ -1956,11 +2013,11 @@
             { headers: this.cliAuthHeaders() }
           );
           if (!response.data?.success) {
-            throw new Error(response.data?.error || '保存默认生图模型失败');
+            throw new Error(response.data?.error || this.settingsText('creation_save_image_failed', '保存默认生图模型失败'));
           }
           this.creationDefaultsSaved = { ...this.creationDefaultsSaved, image: true };
           const name = response.data.model_name || option?.name || String(taskId);
-          this.flashCreationDefaultsSuccess(`默认生图模型已保存：${name}`);
+          this.flashCreationDefaultsSuccess(this.settingsText('creation_image_saved', `默认生图模型已保存：${name}`, { name }));
           setTimeout(() => {
             if (this.creationDefaultsSaved.image) {
               this.creationDefaultsSaved = { ...this.creationDefaultsSaved, image: false };
@@ -1970,7 +2027,7 @@
           this.creationDefaultsImageTaskId = previous;
           this.creationDefaultsError = error?.response?.data?.error
             || error?.message
-            || '保存默认生图模型失败';
+            || this.settingsText('creation_save_image_failed', '保存默认生图模型失败');
         } finally {
           this.creationDefaultsSaving = { ...this.creationDefaultsSaving, image: false };
         }
@@ -1993,11 +2050,13 @@
             this.isCommunityEdition = response.data.data.is_community_edition || false;
             this.isEditionLoaded = true;
           } else {
-            this.userSettingsError = response.data.message || '加载偏好设置失败';
+            this.userSettingsError = response.data.message
+              || this.settingsText('provider_load_failed', '加载偏好设置失败');
           }
         } catch (error) {
           console.error('Load implementation preferences error:', error);
-          this.userSettingsError = error?.response?.data?.detail || '加载偏好设置失败，请重试';
+          this.userSettingsError = error?.response?.data?.detail
+            || this.settingsText('provider_load_failed_retry', '加载偏好设置失败，请重试');
         } finally {
           this.userSettingsLoading = false;
         }
@@ -2034,8 +2093,8 @@
         this.userSettingsSuccess = '';
         if (this.retryPriceToleranceEnabled) {
           const threshold = Number(this.retryPriceToleranceThreshold);
-          if (!Number.isInteger(threshold) || threshold < 100) {
-            this.userSettingsError = '差异百分比必须是不小于 100 的整数';
+          if (!Number.isInteger(threshold) || threshold < 10) {
+            this.userSettingsError = this.settingsText('provider_threshold_invalid', '算力增幅百分比必须是不小于 10 的整数');
             return;
           }
           this.retryPriceToleranceThreshold = threshold;
@@ -2056,17 +2115,19 @@
             this.retryPriceToleranceEnabled = !!data.enabled;
             this.retryPriceToleranceThreshold = data.threshold || 130;
             this.userSettingsSuccess = this.retryPriceToleranceEnabled
-              ? `已开启价格差异限制（最多贵 ${this.retryPriceToleranceThreshold}%）`
-              : '已关闭价格差异限制';
+              ? this.settingsText('provider_retry_enabled', `已开启自动替换算力增幅限制（最多高 ${this.retryPriceToleranceThreshold}%）`, { threshold: this.retryPriceToleranceThreshold })
+              : this.settingsText('provider_retry_disabled', '已关闭自动替换算力增幅限制');
             setTimeout(() => { this.userSettingsSuccess = ''; }, 2000);
           } else {
-            this.userSettingsError = response.data.message || '保存失败';
+            this.userSettingsError = response.data.message
+              || this.settingsText('save_failed', '保存失败');
           }
         } catch (error) {
           // 保存失败时回滚开关状态，避免界面与服务器不一致
           this.retryPriceToleranceEnabled = previousEnabled;
           console.error('Save retry price tolerance error:', error);
-          this.userSettingsError = error?.response?.data?.detail || '保存失败，请重试';
+          this.userSettingsError = error?.response?.data?.detail
+            || this.settingsText('save_failed_retry', '保存失败，请重试');
         } finally {
           this.retryPriceToleranceSaving = false;
         }
@@ -2107,10 +2168,11 @@
             });
 
             if (response.data.code === 0) {
-              this.userSettingsSuccess = '偏好设置已保存';
+              this.userSettingsSuccess = this.settingsText('provider_saved', '偏好设置已保存');
               setTimeout(() => { this.userSettingsSuccess = ''; }, 2000);
             } else {
-              this.userSettingsError = response.data.message || '保存失败';
+              this.userSettingsError = response.data.message
+              || this.settingsText('save_failed', '保存失败');
             }
           } else {
             const response = await axios.delete('/api/user/implementation-preference', {
@@ -2124,15 +2186,17 @@
               const nextLocks = { ...this.userPreferenceLocks };
               delete nextLocks[taskKey];
               this.userPreferenceLocks = nextLocks;
-              this.userSettingsSuccess = '已恢复默认设置';
+              this.userSettingsSuccess = this.settingsText('provider_reset', '已恢复默认设置');
               setTimeout(() => { this.userSettingsSuccess = ''; }, 2000);
             } else {
-              this.userSettingsError = response.data.message || '清除失败';
+              this.userSettingsError = response.data.message
+                || this.settingsText('provider_clear_failed', '清除失败');
             }
           }
         } catch (error) {
           console.error('Save implementation preference error:', error);
-          this.userSettingsError = error?.response?.data?.detail || '保存失败，请重试';
+          this.userSettingsError = error?.response?.data?.detail
+            || this.settingsText('save_failed_retry', '保存失败，请重试');
         }
       },
 
@@ -2156,16 +2220,20 @@
             }
           });
           if (response.data.code === 0) {
-            this.userSettingsSuccess = locked ? '已固定该供应商' : '已改为首选供应商';
+            this.userSettingsSuccess = locked
+              ? this.settingsText('provider_locked', '已固定该供应商')
+              : this.settingsText('provider_preferred', '已改为首选供应商');
             setTimeout(() => { this.userSettingsSuccess = ''; }, 2000);
           } else {
             this.userPreferenceLocks = { ...this.userPreferenceLocks, [taskKey]: previous };
-            this.userSettingsError = response.data.message || '保存失败';
+            this.userSettingsError = response.data.message
+              || this.settingsText('save_failed', '保存失败');
           }
         } catch (error) {
           console.error('Save implementation lock error:', error);
           this.userPreferenceLocks = { ...this.userPreferenceLocks, [taskKey]: previous };
-          this.userSettingsError = error?.response?.data?.detail || '保存失败，请重试';
+          this.userSettingsError = error?.response?.data?.detail
+            || this.settingsText('save_failed_retry', '保存失败，请重试');
         }
       },
 
@@ -2190,12 +2258,14 @@
             this.apiTokenData = response.data.data || { has_token: false, token: '' };
             console.log('apiTokenData updated:', this.apiTokenData);
           } else {
-            this.apiTokenError = response.data.detail || '加载Token失败';
+            this.apiTokenError = response.data.detail
+              || this.settingsText('token_load_failed', '加载Token失败');
             console.log('Error set:', this.apiTokenError);
           }
         } catch (error) {
           console.error('Load API token error:', error);
-          this.apiTokenError = error?.response?.data?.detail || '加载Token失败';
+          this.apiTokenError = error?.response?.data?.detail
+            || this.settingsText('token_load_failed', '加载Token失败');
         } finally {
           this.apiTokenLoading = false;
           console.log('apiTokenLoading set to false');
@@ -2203,7 +2273,7 @@
       },
 
       confirmRegenerateToken() {
-        if (confirm('重新生成Token将导致当前Token失效，确定要继续吗？')) {
+        if (confirm((typeof window !== 'undefined' && window.t ? window.t("legacy_ba89ef2797c9") : "重新生成Token将导致当前Token失效，确定要继续吗？"))) {
           this.generateApiToken();
         }
       },
@@ -2224,11 +2294,13 @@
             this.apiTokenData.has_token = true;
             this.apiTokenData.token = response.data.data.token;
           } else {
-            this.apiTokenError = response.data.detail || '生成Token失败';
+            this.apiTokenError = response.data.detail
+              || this.settingsText('token_generate_failed', '生成Token失败');
           }
         } catch (error) {
           console.error('Generate API token error:', error);
-          this.apiTokenError = error?.response?.data?.detail || '生成Token失败';
+          this.apiTokenError = error?.response?.data?.detail
+            || this.settingsText('token_generate_failed', '生成Token失败');
         } finally {
           this.apiTokenLoading = false;
         }
@@ -2248,11 +2320,13 @@
             this.apiTokenData = { has_token: false, masked_token: '' };
             this.apiTokenNewToken = '';
           } else {
-            this.apiTokenError = response.data.detail || '删除Token失败';
+            this.apiTokenError = response.data.detail
+              || this.settingsText('token_delete_failed', '删除Token失败');
           }
         } catch (error) {
           console.error('Delete API token error:', error);
-          this.apiTokenError = error?.response?.data?.detail || '删除Token失败';
+          this.apiTokenError = error?.response?.data?.detail
+            || this.settingsText('token_delete_failed', '删除Token失败');
         } finally {
           this.apiTokenLoading = false;
         }
@@ -2261,13 +2335,13 @@
       copyApiToken() {
         const textToCopy = this.apiTokenNewToken || this.apiTokenData.token;
         if (!textToCopy) {
-          this.apiTokenError = '没有可复制的Token';
+          this.apiTokenError = this.settingsText('token_none_to_copy', '没有可复制的Token');
           setTimeout(() => { this.apiTokenError = ''; }, 2000);
           return;
         }
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(textToCopy).then(() => {
-            this.userSettingsSuccess = 'Token已复制到剪贴板';
+            this.userSettingsSuccess = this.settingsText('token_copied', 'Token已复制到剪贴板');
             setTimeout(() => { this.userSettingsSuccess = ''; }, 3000);
           }).catch(err => {
             console.error('Copy failed:', err);
@@ -2287,11 +2361,11 @@
         textarea.select();
         try {
           document.execCommand('copy');
-          this.userSettingsSuccess = 'Token已复制到剪贴板';
+          this.userSettingsSuccess = this.settingsText('token_copied', 'Token已复制到剪贴板');
           setTimeout(() => { this.userSettingsSuccess = ''; }, 3000);
         } catch (err) {
           console.error('Fallback copy failed:', err);
-          this.apiTokenError = '复制失败，请手动复制';
+          this.apiTokenError = this.settingsText('token_copy_failed', '复制失败，请手动复制');
           setTimeout(() => { this.apiTokenError = ''; }, 2000);
         }
         document.body.removeChild(textarea);
@@ -2304,14 +2378,14 @@
       },
 
       getDemoAvgTime(index) {
-        const times = ['45秒', '1分12秒', '1分35秒', '2分8秒', '2分45秒', '3分20秒', '4分15秒'];
-        return times[index % times.length];
+        const times = [45, 72, 95, 128, 165, 200, 255];
+        return this.formatDuration(times[index % times.length] * 1000);
       },
 
       // 获取真实成功率（商业版）
       getRealSuccessRate(impl) {
         if (!impl.stats || impl.stats.total_count === 0 || impl.stats.success_rate == null) {
-          return '暂无数据';
+          return this.settingsText('no_data', '暂无数据');
         }
         return impl.stats.success_rate.toFixed(1);
       },
@@ -2319,22 +2393,22 @@
       // 获取真实平均时间（商业版）
       getRealAvgTime(impl) {
         if (!impl.stats || impl.stats.total_count === 0 || impl.stats.avg_duration_ms == null) {
-          return '暂无数据';
+          return this.settingsText('no_data', '暂无数据');
         }
         return this.formatDuration(impl.stats.avg_duration_ms);
       },
 
       // 格式化时长（毫秒转为可读格式）
       formatDuration(ms) {
-        if (!ms || ms === 0) return '0秒';
-        const seconds = Math.floor(ms / 1000);
+        const seconds = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
         const minutes = Math.floor(seconds / 60);
         const remainingSeconds = seconds % 60;
-        
         if (minutes > 0) {
-          return remainingSeconds > 0 ? `${minutes}分${remainingSeconds}秒` : `${minutes}分钟`;
+          return remainingSeconds > 0
+            ? this.settingsText('duration_minutes_seconds', `${minutes}分${remainingSeconds}秒`, { minutes, seconds: remainingSeconds })
+            : this.settingsText('duration_minutes', `${minutes}分钟`, { minutes });
         }
-        return `${seconds}秒`;
+        return this.settingsText('duration_seconds', `${seconds}秒`, { seconds });
       },
 
       // 获取显示的成功率（自动区分社区版和商业版）
@@ -2454,7 +2528,7 @@
             console.log("Computing power response:", response.data.message);
             if (response.data.message === '无效或已过期的认证信息') {
               this.computingPower = null;
-              alert('登录过期，请重新登录');
+              alert((typeof window !== 'undefined' && window.t ? window.t("legacy_97dc0bf4fb58") : "登录过期，请重新登录"));
             } else {
               this.computingPower = 0;
               console.error('Failed to fetch computing power:', response.data.message);
@@ -2514,7 +2588,7 @@
               this.checkinToast.show = false;
             }, 3000);
           } else {
-            alert(response.data.message || '签到失败');
+            alert(response.data.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_a581b4f4871b") : "签到失败"));
             if (response.data.data && response.data.data.checked_in_today) {
               this.checkinStatus.checked_in_today = true;
             }
@@ -2522,7 +2596,7 @@
         } catch (error) {
           console.error('Checkin error:', error);
           if (!this.handleAuthError(error)) {
-            alert('签到请求失败，请稍后重试');
+            alert((typeof window !== 'undefined' && window.t ? window.t("legacy_65de91f99234") : "签到请求失败，请稍后重试"));
           }
         } finally {
           this.checkinLoading = false;
@@ -2579,14 +2653,15 @@
           if (response.data.code === 0) {
             this.nickname = response.data.data.nickname || '';
             this.nicknameInput = this.nickname;
-            this.profileSuccess = '昵称已保存';
+            this.profileSuccess = this.settingsText('nickname_saved', '昵称已保存');
           } else {
-            this.profileError = response.data.message || '保存失败，请重试';
+            this.profileError = response.data.message
+              || this.settingsText('save_failed_retry', '保存失败，请重试');
           }
         } catch (error) {
           console.error('Save nickname error:', error);
           const detail = error?.response?.data?.detail || error?.response?.data?.message;
-          this.profileError = detail || '保存失败，请重试';
+          this.profileError = detail || this.settingsText('save_failed_retry', '保存失败，请重试');
         } finally {
           this.profileSaving = false;
         }
@@ -2711,13 +2786,13 @@
 
       async saveCommissionRate() {
         // 比例已按订阅档位由平台统一设定（新价目），自调入口关闭
-        alert('佣金比例由平台按订阅档位统一设定，暂不支持自定义调整');
+        alert((typeof window !== 'undefined' && window.t ? window.t("legacy_2c76dd66be5b") : "佣金比例由平台按订阅档位统一设定，暂不支持自定义调整"));
       },
 
       openWithdrawForm() {
         const available = Number(this.commissionSummary.available || 0);
         if (available < 10) {
-          alert('可提现佣金不满 ¥10，暂无法提现');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_f2fb9d81c54d") : "可提现佣金不满 ¥10，暂无法提现"));
           return;
         }
         this.showWithdrawForm = true;
@@ -2727,31 +2802,31 @@
         if (!this.authToken && !this.cookieSession) return;
         const f = this.withdrawForm;
         // 前端基础校验（后端也会校验）
-        if (f.method === 'alipay' && !f.alipay_account) { alert('请填写支付宝账号'); return; }
+        if (f.method === 'alipay' && !f.alipay_account) { alert((typeof window !== 'undefined' && window.t ? window.t("legacy_6c7ecacf9150") : "请填写支付宝账号")); return; }
         if (f.method === 'bank' && !(f.bank_card_no && f.bank_account_name && f.bank_name)) {
-          alert('请完整填写银行卡号、开户姓名、开户银行'); return;
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_bcbd1d86f521") : "请完整填写银行卡号、开户姓名、开户银行")); return;
         }
         const available = Number(this.commissionSummary.available || 0);
-        if (!confirm('确认提现 ¥' + available.toFixed(2) + ' 到您填写的'
-          + (f.method === 'alipay' ? '支付宝' : '银行卡') + '？\n申请后进入管理员审核。')) return;
+        if (!confirm((typeof window !== 'undefined' && window.t ? window.t("legacy_0b5d0c8d6022") : "确认提现 ¥") + available.toFixed(2) + (typeof window !== 'undefined' && window.t ? window.t("legacy_29b47defbb1d") : " 到您填写的")
+          + (f.method === 'alipay' ? (typeof window !== 'undefined' && window.t ? window.t("legacy_276a8bc45803") : "支付宝") : (typeof window !== 'undefined' && window.t ? window.t("legacy_063b78481d2e") : "银行卡")) + (typeof window !== 'undefined' && window.t ? window.t("legacy_fa95cdf20b19") : "？\n申请后进入管理员审核。"))) return;
         this.commissionWithdrawing = true;
         try {
           const response = await axios.post('/api/commission/withdraw', f, {
             headers: { 'Authorization': `Bearer ${this.authToken}` }
           });
           if (response.data.code === 0) {
-            alert('提现申请已提交，单号：' + response.data.data.withdraw_no +
-                  '，金额 ¥' + Number(response.data.data.amount).toFixed(2) + '，等待审核。');
+            alert((typeof window !== 'undefined' && window.t ? window.t("legacy_ba640fbf0ee4") : "提现申请已提交，单号：") + response.data.data.withdraw_no +
+                  (typeof window !== 'undefined' && window.t ? window.t("legacy_2b5492c02d16") : "，金额 ¥") + Number(response.data.data.amount).toFixed(2) + (typeof window !== 'undefined' && window.t ? window.t("legacy_d484c4ca8284") : "，等待审核。"));
             this.showWithdrawForm = false;
             // 重置表单
             this.withdrawForm = { method: 'alipay', alipay_account: '', bank_card_no: '', bank_account_name: '', bank_name: '', apply_note: '' };
             this.fetchCommissionSummary();
             this.fetchCommissionWithdrawals();
           } else {
-            alert(response.data.detail || response.data.message || '提现失败');
+            alert(response.data.detail || response.data.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_c77b03159dce") : "提现失败"));
           }
         } catch (error) {
-          alert(error?.response?.data?.detail || '提现失败');
+          alert(error?.response?.data?.detail || (typeof window !== 'undefined' && window.t ? window.t("legacy_c77b03159dce") : "提现失败"));
         } finally {
           this.commissionWithdrawing = false;
         }
@@ -2882,7 +2957,7 @@
           if (response.data.success) {
             // 重置密码成功
             this.closeModal();
-            alert('密码重置成功，请使用新密码登录！');
+            alert(window.t('password_reset_success'));
             // 切换到登录模式
             this.authMode = 'login';
           } else {
@@ -2905,9 +2980,9 @@
           const defaultTermsZh = '/files/AI工具服务使用条款.txt';
           const defaultTermsEn = '/files/AI Tool Service Terms.txt';
           const brandingTerms = (window.__BRANDING_TERMS__ || {});
-          const termsFile = locale === 'en'
-            ? (brandingTerms.en || defaultTermsEn)
-            : (brandingTerms.zh || defaultTermsZh);
+          const termsFile = locale === 'zh-CN'
+            ? (brandingTerms.zh || defaultTermsZh)
+            : (brandingTerms.en || defaultTermsEn);
           const response = await axios.get(termsFile);
           // Convert markdown-like text to HTML
           // First escape HTML entities in raw text to prevent XSS, then apply markdown
@@ -2926,9 +3001,9 @@
         } catch (error) {
           console.error('Failed to load terms:', error);
           const locale = localStorage.getItem('zjt_locale') || 'zh-CN';
-          this.termsContent = locale === 'en'
-            ? '<p>Failed to load terms of service. Please try again later.</p>'
-            : '<p>加载使用条款失败，请稍后重试。</p>';
+          this.termsContent = locale === 'zh-CN'
+            ? '<p>加载使用条款失败，请稍后重试。</p>'
+            : '<p>Failed to load terms of service. Please try again later.</p>';
         }
       },
       
@@ -2940,7 +3015,7 @@
       
       openComputingPowerLogs() {
         if (!this.authToken && !this.cookieSession) {
-          alert('请先登录');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_48144f96c150") : "请先登录"));
           return;
         }
         
@@ -2961,7 +3036,7 @@
 
       copyInviteCode() {
         if (!this.inviteCode) {
-          alert('邀请码加载中，请稍后再试');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_6a5642a0c24c") : "邀请码加载中，请稍后再试"));
           return;
         }
 
@@ -2969,7 +3044,7 @@
         // 使用 Clipboard API 复制
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(textToCopy).then(() => {
-            alert('邀请链接已复制，快发送给好友吧！');
+            alert((typeof window !== 'undefined' && window.t ? window.t("legacy_60ae87a011f0") : "邀请链接已复制，快发送给好友吧！"));
           }).catch(err => {
             console.error('复制失败:', err);
             this.fallbackCopy();
@@ -2990,10 +3065,10 @@
         textarea.select();
         try {
           document.execCommand('copy');
-          alert('邀请链接已复制，快发送给好友吧！');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_60ae87a011f0") : "邀请链接已复制，快发送给好友吧！"));
         } catch (err) {
           console.error('复制失败:', err);
-          alert('复制失败，请手动复制：' + textToCopy);
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_4bbce1508e53") : "复制失败，请手动复制：") + textToCopy);
         }
         document.body.removeChild(textarea);
       },
@@ -3024,7 +3099,7 @@
       
       async selectPackage(pkg) {
         if (!this.authToken && !this.cookieSession || !this.userId) {
-          alert('请先登录');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_48144f96c150") : "请先登录"));
           this.showRechargePowerModal = false;
           this.showLoginModal = true;
           return;
@@ -3442,8 +3517,8 @@
             this.fetchSubscriptionPlans();
             this.fetchComputingPower();
             alert(wasUpgrade
-              ? '升级成功！已切换为新套餐，整期算力稍后到账'
-              : '订阅成功！套餐已生效，算力稍后到账');
+              ? (typeof window !== 'undefined' && window.t ? window.t("legacy_c6b735c7c4bb") : "升级成功！已切换为新套餐，整期算力稍后到账")
+              : (typeof window !== 'undefined' && window.t ? window.t("legacy_5d3f3f3b8272") : "订阅成功！套餐已生效，算力稍后到账"));
           } else if (['terminated', 'none', 'expired'].includes(status)
               && (prev === 'signing' || prev === 'upgrading')) {
             // 签约失败/超时清理：回落到套餐列表，停止轮询
@@ -3659,8 +3734,8 @@
               this.subOrderId = '';
               const isUpgrade = this.lastOrderIsUpgrade;
               alert(isUpgrade
-                ? '支付成功！套餐升级已生效，新套餐算力稍后到账'
-                : '支付成功！订阅已生效，算力稍后到账');
+                ? (typeof window !== 'undefined' && window.t ? window.t("legacy_37fc385c082e") : "支付成功！套餐升级已生效，新套餐算力稍后到账")
+                : (typeof window !== 'undefined' && window.t ? window.t("legacy_776d085ceefa") : "支付成功！订阅已生效，算力稍后到账"));
               this.refreshSubscriptionStatus();
               this.selectedSubPlan = null;
               setTimeout(() => { this.fetchComputingPower(); }, 2000);
@@ -3698,7 +3773,7 @@
         if (!this.selectedSubPlan) return;
         if (this.subQrCode || this.subOrderId) return; // 已有二维码/订单，防止勾选+点击重复下单
         if (!this.authToken || !this.userId) {
-          alert('请先登录');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_48144f96c150") : "请先登录"));
           this.showRechargePowerModal = false;
           this.showLoginModal = true;
           return;
@@ -3789,8 +3864,8 @@
           (res) => {
             if (res.err_msg === 'get_brand_wcpay_request:ok') {
               alert(this.lastOrderIsUpgrade
-                ? '支付成功！套餐升级将在确认后生效，新套餐算力稍后到账'
-                : '支付成功！订阅将在确认后生效，算力稍后到账');
+                ? (typeof window !== 'undefined' && window.t ? window.t("legacy_8debc76dbd55") : "支付成功！套餐升级将在确认后生效，新套餐算力稍后到账")
+                : (typeof window !== 'undefined' && window.t ? window.t("legacy_183e3496d8d0") : "支付成功！订阅将在确认后生效，算力稍后到账"));
               this.refreshSubscriptionStatus();
               this.selectedSubPlan = null;
               setTimeout(() => { this.fetchComputingPower(); }, 2000);
@@ -3806,7 +3881,7 @@
       },
 
       async cancelSubscription() {
-        if (!confirm('确定取消月度订阅吗？\n取消后当期权益保留至周期结束，之后不再自动扣费。')) {
+        if (!confirm((typeof window !== 'undefined' && window.t ? window.t("legacy_f41736a77d7a") : "确定取消月度订阅吗？\n取消后当期权益保留至周期结束，之后不再自动扣费。"))) {
           return;
         }
         this.subCancelling = true;
@@ -3818,17 +3893,17 @@
             headers: { 'Authorization': `Bearer ${this.authToken}` }
           });
           if (response.data.success) {
-            alert('订阅已取消');
+            alert((typeof window !== 'undefined' && window.t ? window.t("legacy_0c59ddbc244e") : "订阅已取消"));
             this.stopSubStatusPolling();
             await this.refreshSubscriptionStatus();
           } else {
-            alert(response.data.message || '取消订阅失败');
+            alert(response.data.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_44f125329ddc") : "取消订阅失败"));
           }
         } catch (error) {
           console.error('Error cancelling subscription:', error);
           if (error?.response?.status === 401) return;
           const errData = error?.response?.data || {};
-          alert(errData.detail || errData.error || errData.message || '取消订阅失败，请稍后重试');
+          alert(errData.detail || errData.error || errData.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_23061b1d7c52") : "取消订阅失败，请稍后重试"));
         } finally {
           this.subCancelling = false;
         }
@@ -3923,7 +3998,7 @@
           (res) => {
             if (res.err_msg === 'get_brand_wcpay_request:ok') {
               // 支付成功
-              alert('支付成功！算力将在几秒内到账');
+              alert((typeof window !== 'undefined' && window.t ? window.t("legacy_1a5c03c54dbe") : "支付成功！算力将在几秒内到账"));
               this.closeRechargeModal();
               // 刷新算力
               setTimeout(() => {

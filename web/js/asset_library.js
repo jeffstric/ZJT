@@ -643,7 +643,7 @@
                 btn.addEventListener('click', function (ev) {
                     ev.stopPropagation();
                     var gid = Number(btn.getAttribute('data-al-g-del'));
-                    if (!confirm('确认删除该分组？（组内仍有资产时无法删除）')) return;
+                    if (!confirm((typeof window !== 'undefined' && window.t ? window.t("legacy_9b9c483e959a") : "确认删除该分组？（组内仍有资产时无法删除）"))) return;
                     api('/groups/' + gid, { method: 'DELETE' })
                         .then(function () {
                             if (view.groupId === gid) { view.groupId = null; loadAssets(); }
@@ -739,7 +739,7 @@
                     var id = Number(btn.getAttribute('data-al-del'));
                     var asset = assetCache[id];
                     var label = asset && asset.name ? asset.name : String(id);
-                    if (!confirm('确认删除资产「' + label + '」？文件与记录将一并删除，不可恢复')) return;
+                    if (!confirm((typeof window !== 'undefined' && window.t ? window.t("legacy_cd734a095634") : "确认删除资产「") + label + (typeof window !== 'undefined' && window.t ? window.t("legacy_0aa5fdd91d7d") : "」？文件与记录将一并删除，不可恢复"))) return;
                     api('/assets/' + id, { method: 'DELETE' }).then(function () {
                         toast('已删除');
                         loadAssets();

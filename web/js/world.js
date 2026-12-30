@@ -334,7 +334,7 @@ function updateWorldSelectorState() {
       trigger.classList.remove('no-world-selected');
       const world = getCachedWorld(worldId);
       if (triggerText) {
-        triggerText.textContent = world ? world.name : (window.t ? window.t('select_world') : '选择世界...');
+        triggerText.textContent = world ? world.name : (typeof window !== 'undefined' && window.t ? window.t('select_world') : '选择世界...');
       }
     }
   }
@@ -370,12 +370,12 @@ function openEditWorldModal() {
   }
   const selectedWorldId = defaultWorldSelect.value;
   if (!selectedWorldId) {
-    showToast('请先选择要编辑的世界', 'error');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_3c5ba8af219c") : "请先选择要编辑的世界"), 'error');
     return;
   }
   const world = getCachedWorld(selectedWorldId);
   if (!world) {
-    showToast('未找到所选世界，请刷新后重试', 'error');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_f0db0d500232") : "未找到所选世界，请刷新后重试"), 'error');
     return;
   }
   nameInput.value = world.name || '';
@@ -403,13 +403,13 @@ async function saveEditedWorld() {
 
   const worldId = editModal.dataset.worldId;
   if (!worldId) {
-    showToast('未找到要编辑的世界', 'error');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_db5ec6c78a22") : "未找到要编辑的世界"), 'error');
     return;
   }
 
   const name = nameInput.value.trim();
   if (!name) {
-    showToast('世界名称不能为空', 'error');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_f76a7e74ef69") : "世界名称不能为空"), 'error');
     nameInput.focus();
     return;
   }
@@ -434,7 +434,7 @@ async function saveEditedWorld() {
     const result = await response.json();
 
     if (result.code === 0) {
-      showToast('世界更新成功', 'success');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_46b01b8cf49e") : "世界更新成功"), 'success');
       closeEditWorldModal();
       await populateWorldSelector();
       if (defaultWorldSelect) {
@@ -442,11 +442,11 @@ async function saveEditedWorld() {
         handleWorldSelectionChange(worldId);
       }
     } else {
-      showToast(result.message || '更新失败', 'error');
+      showToast(result.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_ec99e5c45d64") : "更新失败"), 'error');
     }
   } catch (error) {
     console.error('更新世界失败:', error);
-    showToast('更新世界失败，请稍后重试', 'error');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_046e418d8618") : "更新世界失败，请稍后重试"), 'error');
   } finally {
     saveBtn.disabled = false;
     saveBtn.textContent = '保存';
@@ -458,7 +458,7 @@ async function deleteCurrentWorld() {
   if (!defaultWorldSelect) return;
   const worldId = defaultWorldSelect.value;
   if (!worldId) {
-    showToast('请先选择要删除的世界', 'error');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_7baf0e07316b") : "请先选择要删除的世界"), 'error');
     return;
   }
   const world = getCachedWorld(worldId);
@@ -478,16 +478,16 @@ async function deleteCurrentWorld() {
     });
     const result = await response.json();
     if (result.code === 0) {
-      showToast('世界删除成功', 'success');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_b3862f4ff849") : "世界删除成功"), 'success');
       await populateWorldSelector();
       defaultWorldSelect.value = '';
       handleWorldSelectionChange('');
     } else {
-      showToast(result.message || '删除失败', 'error');
+      showToast(result.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_c228558cf257") : "删除失败"), 'error');
     }
   } catch (error) {
     console.error('删除世界失败:', error);
-    showToast('删除世界失败，请稍后重试', 'error');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_6d48a1a94368") : "删除世界失败，请稍后重试"), 'error');
   }
 }
 

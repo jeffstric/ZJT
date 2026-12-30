@@ -9,7 +9,7 @@
 - **基准** = 任务**首次提交时实际使用的实现方**的算力（`implementation_attempts`
   中 `attempt_number` 最小一条；无记录时回退当前失败实现方）。
   锚定首次实现方而非"当前失败的"，多轮重试（A→B→C）基准不会越漂越贵。
-- **阈值**：100 ~ 1000000 的整数（常量 `RETRY_PRICE_TOLERANCE_MIN/MAX_PERCENT`，
+- **阈值**：10 ~ 1000000 的整数（常量 `RETRY_PRICE_TOLERANCE_MIN/MAX_PERCENT`，
   `config/constant.py`）。100 = 最多贵一倍；数字越大限制越松，关闭开关 = 不限制
   （默认，旧行为）。**默认档 130%**（`RETRY_PRICE_TOLERANCE_DEFAULT_PERCENT`，
   2026-12-15 用户拍板）：从没存过阈值的用户开启开关时，前端预填/接口缺省即 130。
@@ -71,18 +71,23 @@ extra_config.implementation_lock / 用户 lock   （固定供应商：不切换�
 { "enabled": true, "threshold": 150 }
 ```
 
-`threshold` 须为 100 ~ 1000000 的整数（bool 拒绝），否则 400 且不落库。
+`threshold` 须为 10 ~ 1000000 的整数（bool 拒绝），否则 400 且不落库。
 请求体缺省 `threshold` 时取默认档 130。
 社区版（`api/user.py`）与商业版（`enterprise/routes/user.py`）同款实现，
 共享 `api/user.py` 的校验与 payload，行为一致。
 
 ## 前端
 
-`web/index.html` 服务商偏好 tab 顶部：复选框「限制自动替换供应商的价格差异」
-+ 数字输入（min=100，开启时显示，未存过阈值时预填默认档 130）。社区版
-（`isCommunityEdition`）与保存中禁用。保存失败回滚开关状态。
-JS：`web/js/index_app.js`（`loadRetryPriceTolerance` /
-`handleRetryPriceToleranceChange`，随 `loadImplementationPreferences` 一并加载）。
+`web/index.html` 服务商偏好 tab 顶部：复选框「限制失败自动替换时的算力增幅」
++ 百分比数字输入（min=10，开启时显示，未存过阈值时预填默认档 130）。用户侧
+将基准称为「任务开始时使用的供应商」，并展示随阈值联动的总倍率与 10 算力示例；
+默认 130 对应最高 2.3 倍、示例上限 23 算力。折叠的详细规则说明算力口径、低价
+候选放行及算力数据缺失时的容错行为。社区版（`isCommunityEdition`）与保存中禁用，
+保存失败回滚开关状态。
+JS：`web/js/index_app.js`（计算属性 `retryPriceToleranceExample` 生成示例；
+`loadRetryPriceTolerance` / `handleRetryPriceToleranceChange` 随
+`loadImplementationPreferences` 一并加载）。用户设置的固定文案、保存反馈和统计时长使用
+`web/i18n/locales/<locale>/user_settings.json` 中的词条，支持全部 13 种界面语言。
 
 作用范围同实现方偏好：同一 `user_id` 的任务失败重试都会遵守，与入口无关
 （分镜 / 营销智能体 / 工作流 / CLI）。
@@ -92,4 +97,5 @@ JS：`web/js/index_app.js`（`loadRetryPriceTolerance` /
 - `tests/task/test_retry_price_tolerance.py` — 过滤语义（跳过/边界/基准锚定/容错降级）
 - `tests/api/test_user_retry_price_tolerance_api.py` — GET/PUT 校验与落库
 - `tests/model/test_implementation_attempts.py` — `get_first_attempt_implementation`
+- `tests/api/test_retry_price_tolerance_threshold.py` — 最小阈值 10 与非法值校验
 - `web/tests/index_retry_price_tolerance.test.js` — 前端渲染与校验/回滚逻辑

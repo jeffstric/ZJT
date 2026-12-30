@@ -1093,7 +1093,7 @@
         sequenceModeSelectEl.addEventListener('change', () => {
           const next = sequenceModeSelectEl.value;
           if(next === 'quality' && !isEnterpriseEdition()) {
-            showToast(st('script_sequence_mode_quality_locked', '效果模式仅商业版支持，请购买商业版后使用'), 'warning');
+            showToast(st('script_sequence_mode_quality_locked', (typeof window !== 'undefined' && window.t ? window.t("legacy_f42d0a80f9c4") : "效果模式仅商业版支持，请购买商业版后使用")), 'warning');
             sequenceModeSelectEl.value = node.data.sequenceMode || 'balanced';
             return;
           }
@@ -1385,10 +1385,10 @@
           if(isTruncated) {
             content = content.substring(0, 180000);
             warningField.style.display = 'block';
-            showToast(window.t ? window.t('file_content_truncated').replace('${originalLength}', originalLength) : `文件内容已截取至180000字符（原${originalLength}字符）`, 'warning');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('file_content_truncated').replace('${originalLength}', originalLength) : (typeof window !== 'undefined' && window.t ? window.t("legacy_97c6a692faa1", { value0: originalLength }) : `文件内容已截取至180000字符（原${originalLength}字符）`), 'warning');
           } else {
             warningField.style.display = 'none';
-            showToast(window.t ? window.t('script_file_load_success') : '剧本文件加载成功', 'success');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('script_file_load_success') : (typeof window !== 'undefined' && window.t ? window.t("legacy_a446b359a7b3") : "剧本文件加载成功"), 'success');
           }
 
           // 更新文本框内容
@@ -1398,7 +1398,7 @@
           fileEl.value = '';
         } catch(error) {
           console.error('读取文件失败:', error);
-          showToast(window.t ? window.t('file_read_error') : '读取文件失败', 'error');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('file_read_error') : (typeof window !== 'undefined' && window.t ? window.t("legacy_0fec6e87c85a") : "读取文件失败"), 'error');
         }
       });
 
@@ -1458,7 +1458,7 @@
         e.stopPropagation();
 
         if(!node.data.scriptContent) {
-          showToast(window.t ? window.t('upload_script_file_first') : '请先上传剧本文件', 'error');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('upload_script_file_first') : (typeof window !== 'undefined' && window.t ? window.t("legacy_0eff714f24bd") : "请先上传剧本文件"), 'error');
           return;
         }
 
@@ -1471,7 +1471,7 @@
           });
 
           if(hasShotGroupNode) {
-            showToast(window.t ? window.t('duplicate_shot_group_warning') : '已有幕，请勿重复点击', 'warning');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('duplicate_shot_group_warning') : (typeof window !== 'undefined' && window.t ? window.t("legacy_388f9c6cb140") : "已有幕，请勿重复点击"), 'warning');
             return;
           }
         }
@@ -1529,7 +1529,7 @@
               console.error('剧本拆分失败:', error);
               setStatusEl(statusEl, '拆分失败: ' + (error.message || '未知错误'), '#dc2626');
               clearSplitPausedUi();
-              showToast(window.t ? window.t('script_parse_error') : '剧本解析失败', 'error');
+              showToast(typeof window !== 'undefined' && window.t ? window.t('script_parse_error') : (typeof window !== 'undefined' && window.t ? window.t("legacy_c28edb29922b") : "剧本解析失败"), 'error');
               splitBtn.disabled = false;
               splitGridBtn.disabled = false;
             },
@@ -1537,7 +1537,7 @@
         } catch(error) {
           console.error('提交拆分任务失败:', error);
           setStatusEl(statusEl, '提交失败: ' + (error.message || '未知错误'), '#dc2626');
-          showToast(window.t ? window.t('script_parse_error') : '剧本解析失败', 'error');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('script_parse_error') : (typeof window !== 'undefined' && window.t ? window.t("legacy_c28edb29922b") : "剧本解析失败"), 'error');
           splitBtn.disabled = false;
           splitGridBtn.disabled = false;
         }
@@ -1649,7 +1649,7 @@
           }
         }
         setStatusEl(statusEl, `已完成：${createdShotGroupNodes.length}个幕` + (autoGenerateFrames ? '，所有分镜已自动生成' : ''), '#16a34a');
-        showToast(window.t ? window.t('script_split_complete') : '剧本拆分成功！所有分镜已自动生成', 'success');
+        showToast(typeof window !== 'undefined' && window.t ? window.t('script_split_complete') : (typeof window !== 'undefined' && window.t ? window.t("legacy_2eeac35d5f88") : "剧本拆分成功！所有分镜已自动生成"), 'success');
         // 暴露给宫格按钮后续流程
         return createdShotGroupNodes;
       }
@@ -1679,7 +1679,7 @@
         
         if(!node.data.scriptContent) {
           console.log('[宫格生图] 没有剧本内容');
-          showToast('请先上传剧本文件', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_0eff714f24bd") : "请先上传剧本文件"), 'error');
           splitGridBtn.disabled = false;
           splitBtn.disabled = false;
           return;
@@ -1707,7 +1707,7 @@
           console.log(`[宫格生图] 其中 ${shotGroupsWithFrames.length} 个分镜组有分镜节点`);
           
           if(shotGroupsWithFrames.length > 0) {
-            showToast('已有幕和分镜节点，请勿重复点击', 'warning');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_5559a89dfad4") : "已有幕和分镜节点，请勿重复点击"), 'warning');
             splitGridBtn.disabled = false;
             splitBtn.disabled = false;
             return;
@@ -1749,7 +1749,7 @@
               if(shotCount === 1) {
                 gridStatusEl.style.color = '#f59e0b';
                 gridStatusEl.textContent = '只有1个分镜，无需宫格生图';
-                showToast('只有1个分镜，无需宫格生图', 'warning');
+                showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_2358e30008ab") : "只有1个分镜，无需宫格生图"), 'warning');
                 splitGridBtn.disabled = false;
                 splitBtn.disabled = false;
                 return;
@@ -1944,7 +1944,7 @@
 
               gridStatusEl.style.color = '#16a34a';
               gridStatusEl.textContent = `已提交${imageCount}张宫格图片生成任务，正在轮询状态...`;
-              showToast(`已提交${imageCount}张宫格图片生成任务`, 'success');
+              showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_a92f98818550", { value0: imageCount }) : `已提交${imageCount}张宫格图片生成任务`), 'success');
 
               const allAiToolsIds = completedTasks.map(t => t.aiToolsId);
               
@@ -1991,7 +1991,7 @@
                   
                   gridStatusEl.style.color = '#16a34a';
                   gridStatusEl.textContent = '宫格图片生成完成，正在拆分...';
-                  showToast('宫格图片生成完成，正在拆分', 'success');
+                  showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_a9276ec501fb") : "宫格图片生成完成，正在拆分"), 'success');
                   
                   // 立即触发一次拆分（不等 60 秒轮询周期）
                   pollWorkflowNodeStatus();
@@ -2007,7 +2007,7 @@
               console.error('[宫格生图] 失败:', error);
               gridStatusEl.style.color = '#dc2626';
               gridStatusEl.textContent = '失败: ' + (error.message || '未知错误');
-              showToast('宫格生图失败: ' + (error.message || '未知错误'), 'error');
+              showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ce721a4ea2ad") : "宫格生图失败: ") + (error.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误")), 'error');
             } finally {
               splitGridBtn.disabled = false;
               splitBtn.disabled = false;
@@ -2059,7 +2059,7 @@
               } catch (e) {
                 gridStatusEl.style.color = '#dc2626';
                 gridStatusEl.textContent = '失败: ' + (e.message || '未知错误');
-                showToast('宫格生图失败: ' + (e.message || '未知错误'), 'error');
+                showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ce721a4ea2ad") : "宫格生图失败: ") + (e.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误")), 'error');
               } finally {
                 clearSplitPausedUi();
                 splitGridBtn.disabled = false;
@@ -2077,7 +2077,7 @@
               gridStatusEl.style.color = '#dc2626';
               gridStatusEl.textContent = '失败: ' + (error.message || '未知错误');
               clearSplitPausedUi();
-              showToast('宫格生图失败: ' + (error.message || '未知错误'), 'error');
+              showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ce721a4ea2ad") : "宫格生图失败: ") + (error.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误")), 'error');
               splitGridBtn.disabled = false;
               splitBtn.disabled = false;
             },
@@ -2185,7 +2185,7 @@
             if (shotCount === 1) {
             gridStatusEl.style.color = '#f59e0b';
             gridStatusEl.textContent = '只有1个分镜，无需宫格生图';
-            showToast('只有1个分镜，无需宫格生图', 'warning');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_2358e30008ab") : "只有1个分镜，无需宫格生图"), 'warning');
             return;
           }
 
@@ -2377,7 +2377,7 @@
 
           gridStatusEl.style.color = '#16a34a';
           gridStatusEl.textContent = `已提交${imageCount}张宫格图片生成任务，正在轮询状态...`;
-          showToast(`已提交${imageCount}张宫格图片生成任务`, 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_a92f98818550", { value0: imageCount }) : `已提交${imageCount}张宫格图片生成任务`), 'success');
 
           // 收集所有 aiToolsId 用于轮询
           const allAiToolsIds = completedTasks.map(t => t.aiToolsId);
@@ -2429,7 +2429,7 @@
               
               gridStatusEl.style.color = '#16a34a';
               gridStatusEl.textContent = '宫格图片生成完成，正在拆分...';
-              showToast('宫格图片生成完成，正在拆分', 'success');
+              showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_a9276ec501fb") : "宫格图片生成完成，正在拆分"), 'success');
               
               // 立即触发一次拆分（不等 60 秒轮询周期）
               pollWorkflowNodeStatus();
@@ -2447,7 +2447,7 @@
           console.error('提交宫格拆分任务失败:', error);
           gridStatusEl.style.color = '#dc2626';
           gridStatusEl.textContent = '失败: ' + (error.message || '未知错误');
-          showToast('宫格生图失败: ' + (error.message || '未知错误'), 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ce721a4ea2ad") : "宫格生图失败: ") + (error.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误")), 'error');
           splitGridBtn.disabled = false;
           splitBtn.disabled = false;
         }
@@ -2472,7 +2472,7 @@
           if(shotGroupNodes.length === 0) {
             batchStatusEl.style.color = '#dc2626';
             batchStatusEl.textContent = '未找到幕节点，请先拆分幕';
-            showToast('未找到幕节点，请先拆分幕', 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_fc97c66bc980") : "未找到幕节点，请先拆分幕"), 'error');
             return;
           }
           
@@ -2518,7 +2518,7 @@
           if(shotGroupsWithFrames.length === 0) {
             batchStatusEl.style.color = '#dc2626';
             batchStatusEl.textContent = '幕下未找到有预览图的分镜节点';
-            showToast('幕下未找到有预览图的分镜节点，请先生成分镜图', 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_a015871682b0") : "幕下未找到有预览图的分镜节点，请先生成分镜图"), 'error');
             return;
           }
           
@@ -2538,7 +2538,7 @@
           // 首次使用提示
           const batchTipKey = 'script_batch_tip_shown';
           if(!localStorage.getItem(batchTipKey)) {
-            showToast('逐个生成：为整个剧本的所有分镜生成视频，支持所有模型但可能浪费时长', 'info', 5000);
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_316eff641528") : "逐个生成：为整个剧本的所有分镜生成视频，支持所有模型但可能浪费时长"), 'info', 5000);
             localStorage.setItem(batchTipKey, 'true');
           }
           
@@ -2551,7 +2551,7 @@
             const { shotGroupNode, shotFrameNodes } = shotGroupsWithFrames[i];
             
             batchStatusEl.textContent = `正在生成 ${i + 1}/${shotGroupsWithFrames.length} 个幕的视频...`;
-            showToast(`正在生成 ${i + 1}/${shotGroupsWithFrames.length} 个幕的视频...`, 'info');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_fd2cc8414a6e", { value0: i + 1, value1: shotGroupsWithFrames.length }) : `正在生成 ${i + 1}/${shotGroupsWithFrames.length} 个幕的视频...`), 'info');
             
             try {
               // 将剧本节点的视频模型同步到分镜组节点（修复剧本节点视频模型选择不生效的bug）
@@ -2577,7 +2577,7 @@
           safeAutoSave()
         } catch(error) {
           console.error('Generate script videos error:', error);
-          showToast(`批量生成失败: ${error.message}`, 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_90f082393dc1", { value0: error.message }) : `批量生成失败: ${error.message}`), 'error');
           
           setBtnReady(batchGenerateBtn, '逐个生成视频');
           batchStatusEl.style.color = '#dc2626';
@@ -2604,7 +2604,7 @@
           if(shotGroupNodes.length === 0) {
             gridOnlyStatusEl.style.color = '#dc2626';
             gridOnlyStatusEl.textContent = '未找到幕节点，请先拆分幕';
-            showToast('未找到幕节点，请先拆分幕', 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_fc97c66bc980") : "未找到幕节点，请先拆分幕"), 'error');
             return;
           }
           
@@ -2621,7 +2621,7 @@
           if(allShotFrameNodes.length === 0) {
             gridOnlyStatusEl.style.color = '#dc2626';
             gridOnlyStatusEl.textContent = '幕下未找到分镜节点，请先拆分幕';
-            showToast('幕下未找到分镜节点', 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_11001a143b54") : "幕下未找到分镜节点"), 'error');
             return;
           }
           
@@ -2629,7 +2629,7 @@
           if(shotCount === 1) {
             gridOnlyStatusEl.style.color = '#f59e0b';
             gridOnlyStatusEl.textContent = '只有1个分镜，无需宫格生图';
-            showToast('只有1个分镜，无需宫格生图', 'warning');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_2358e30008ab") : "只有1个分镜，无需宫格生图"), 'warning');
             return;
           }
           
@@ -2815,7 +2815,7 @@
 
           gridOnlyStatusEl.style.color = '#16a34a';
           gridOnlyStatusEl.textContent = `已提交${imageCount}张宫格图片生成任务，正在轮询状态...`;
-          showToast(`已提交${imageCount}张宫格图片生成任务`, 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_a92f98818550", { value0: imageCount }) : `已提交${imageCount}张宫格图片生成任务`), 'success');
 
           const allAiToolsIds = completedTasks.map(t => t.aiToolsId);
 
@@ -2858,7 +2858,7 @@
 
               gridOnlyStatusEl.style.color = '#16a34a';
               gridOnlyStatusEl.textContent = '宫格图片生成完成，正在拆分...';
-              showToast('宫格图片生成完成，正在拆分', 'success');
+              showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_a9276ec501fb") : "宫格图片生成完成，正在拆分"), 'success');
               
               pollWorkflowNodeStatus();
             },
@@ -2873,7 +2873,7 @@
           console.error('[宫格生图-仅生图] 失败:', error);
           gridOnlyStatusEl.style.color = '#dc2626';
           gridOnlyStatusEl.textContent = '失败: ' + (error.message || '未知错误');
-          showToast('宫格生图失败: ' + (error.message || '未知错误'), 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ce721a4ea2ad") : "宫格生图失败: ") + (error.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误")), 'error');
         }
       });
 

@@ -276,7 +276,7 @@ function restoreTrashItem(itemId){
       const nodeData = _trashSafeClone(payload.node);
       if(!nodeData) throw new Error('快照数据损坏');
       if(state.nodes.some(n => n.id === nodeData.id)) {
-        showToast('画布上已存在相同编号的节点，无法恢复', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_3ce5811b7f64") : "画布上已存在相同编号的节点，无法恢复"), 'error');
         return false;
       }
       restoreNode(nodeData);
@@ -300,7 +300,7 @@ function restoreTrashItem(itemId){
       renderMinimap();
       safeAutoSave();
       if(typeof focusOnNode === 'function') focusOnNode(nodeData.id);
-      showToast(`已恢复「${item.title}」${restoredClips ? `及 ${restoredClips} 个时间轴片段` : ''}`, 'success');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_4522d9cf2357", { value0: item.title, value1: restoredClips ? `及 ${restoredClips} 个时间轴片段` : '' }) : `已恢复「${item.title}」${restoredClips ? `及 ${restoredClips} 个时间轴片段` : ''}`), 'success');
     } else {
       // 时间轴片段 / 清空恢复
       const restoredV = _trashRestoreClips(payload.videoClips || [], 'video');
@@ -308,7 +308,7 @@ function restoreTrashItem(itemId){
       state.timeline.visible = true;
       renderTimeline();
       safeAutoSave();
-      showToast(`已恢复 ${restoredV} 个视频片段、${restoredA} 个音频片段`, 'success');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_b962b9bcd99b", { value0: restoredV, value1: restoredA }) : `已恢复 ${restoredV} 个视频片段、${restoredA} 个音频片段`), 'success');
     }
 
     // 恢复成功后从垃圾桶移除
@@ -318,7 +318,7 @@ function restoreTrashItem(itemId){
     return true;
   } catch(e) {
     console.error('[垃圾桶] 恢复失败:', e);
-    showToast('恢复失败：' + (e.message || '未知错误'), 'error');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_288bfb28a851") : "恢复失败：") + (e.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误")), 'error');
     return false;
   }
 }
@@ -346,7 +346,7 @@ function clearTrashItems(){
 function undoLastTrash(){
   const latest = state.trash.items[state.trash.items.length - 1];
   if(!latest){
-    showToast('失物找回是空的', 'info');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_7baedc3683f7") : "失物找回是空的"), 'info');
     return;
   }
   restoreTrashItem(latest.id);

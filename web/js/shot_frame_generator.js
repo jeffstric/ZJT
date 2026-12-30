@@ -141,7 +141,7 @@ async function fetchSceneWideForShotNode(node, loc) {
       if (body && body.status === 'generating') {
         console.info(`[scene-wide] location=${locationId} 宽幅环境图生成中，本次画布分镜不加，下次自动生效`);
         if (typeof showToast === 'function') {
-          showToast('场景宽幅环境图生成中，本次先按现有参考图生图，下次自动带上', 'info');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_af8135811df2") : "场景宽幅环境图生成中，本次先按现有参考图生图，下次自动带上"), 'info');
         }
         return null;
       }
@@ -325,7 +325,7 @@ async function generateShotFrameImage(nodeId, node){
     let imagePrompt = node.data.imagePrompt || '';
     console.log('[生成分镜图] 图片提示词:', imagePrompt);
     if(!imagePrompt){
-      showToast('图片提示词不能为空', 'warning');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ade0f22aa1c3") : "图片提示词不能为空"), 'warning');
       return;
     }
 
@@ -341,7 +341,7 @@ async function generateShotFrameImage(nodeId, node){
       ? mergeShotCharacterNames(node)
       : [];
     if(characterNames.length > 0){
-      showToast(`检测到${characterNames.length}个角色，正在匹配...`, 'info');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_7ef8b922115a", { value0: characterNames.length }) : `检测到${characterNames.length}个角色，正在匹配...`), 'info');
     }
 
     const collectedRefs = await collectShotFrameRefImages(node);
@@ -352,7 +352,7 @@ async function generateShotFrameImage(nodeId, node){
     // 提示词中的角色在角色库查不到：可见提示（不再静默剥标记），
     // 引导用户先入库/改名，避免生成的画面缺少该角色参考导致形象不一致
     if (missingCharacters.size > 0) {
-      showToast(`角色 ${Array.from(missingCharacters).join('、')} 不在角色库中，已移除其标记并将跳过对应参考图`, 'warning');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_5eb428d61df7", { value0: Array.from(missingCharacters).join('、') }) : `角色 ${Array.from(missingCharacters).join('、')} 不在角色库中，已移除其标记并将跳过对应参考图`), 'warning');
     }
 
     // 移除不存在角色的标记
@@ -387,7 +387,7 @@ async function generateShotFrameImage(nodeId, node){
       }
       if (referenceImageUrls.length < baseCount) {
         console.warn(`参考图数量超过限制 ${maxImageRefs}，将只使用前 ${maxImageRefs} 张`);
-        showToast(`参考图数量超过${maxImageRefs}张，已自动限制为${maxImageRefs}张`, 'warning');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_e75b5e4d7c2d", { value0: maxImageRefs, value1: maxImageRefs }) : `参考图数量超过${maxImageRefs}张，已自动限制为${maxImageRefs}张`), 'warning');
       }
     } catch (wideErr) {
       console.warn('[scene-wide] 宽幅环境图注入异常（回退原有参考图，继续生图）:', wideErr);
@@ -419,7 +419,7 @@ async function generateShotFrameImage(nodeId, node){
     if(referenceImageUrls.length === 0){
       // 没有参考图，使用文生图API
       generateBtn.textContent = '生成中...';
-      showToast('未找到参考图，使用文生图模式生成...', 'info');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_02b7846994cf") : "未找到参考图，使用文生图模式生成..."), 'info');
 
       const form = new FormData();
       form.append('prompt', finalPrompt);
@@ -445,7 +445,7 @@ async function generateShotFrameImage(nodeId, node){
     } else {
       // 有参考图，使用普通图片编辑API（使用用户所选模型；参考图数量已在前面统一截断）
       generateBtn.textContent = '生成中...';
-      showToast(`找到${referenceImageUrls.length}张参考图，开始生成...`, 'info');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_a6d0ffcdb572", { value0: referenceImageUrls.length }) : `找到${referenceImageUrls.length}张参考图，开始生成...`), 'info');
 
       const form = new FormData();
 
@@ -480,7 +480,7 @@ async function generateShotFrameImage(nodeId, node){
     
     // 7. 保存 project_ids 并立即创建图片节点
     node.data.projectIds = data.project_ids;
-    showToast('任务已提交，正在生成分镜图...', 'info');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_49fd694c2f0a") : "任务已提交，正在生成分镜图..."), 'info');
     
     // 立即创建对应数量的图片节点并绑定 project_id
     const createdImageNodeIds = [];
@@ -558,7 +558,7 @@ async function generateShotFrameImage(nodeId, node){
         
         if(imageUrls.length === 0){
           console.error('No image URLs found in result');
-          showToast('生成成功，但未获取到图片地址', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_2618b4c0f405") : "生成成功，但未获取到图片地址"), 'error');
           generateBtn.disabled = false;
           generateBtn.textContent = '生成分镜图';
           return;
@@ -643,7 +643,7 @@ async function generateShotFrameImage(nodeId, node){
 
         generateBtn.disabled = false;
         generateBtn.textContent = '生成分镜图';
-        showToast(`分镜图生成成功！已创建 ${imageUrls.length} 个图片节点`, 'success');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_70349f83bc8e", { value0: imageUrls.length }) : `分镜图生成成功！已创建 ${imageUrls.length} 个图片节点`), 'success');
         
         safeAutoSave()
       },
@@ -651,7 +651,7 @@ async function generateShotFrameImage(nodeId, node){
         const displayError = (typeof truncateErrorMessage === 'function')
           ? truncateErrorMessage(error)
           : error;
-        showToast(`生成失败: ${displayError}`, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_087bcf8f62c4", { value0: displayError }) : `生成失败: ${displayError}`), 'error');
         if(node) node.data.lastError = String(displayError || error || '');
         generateBtn.disabled = false;
         generateBtn.textContent = '生成分镜图';
@@ -664,7 +664,7 @@ async function generateShotFrameImage(nodeId, node){
     const displayError = (typeof truncateErrorMessage === 'function')
       ? truncateErrorMessage(raw)
       : raw;
-    showToast(`生成失败: ${displayError}`, 'error');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_087bcf8f62c4", { value0: displayError }) : `生成失败: ${displayError}`), 'error');
     if(node) node.data.lastError = String(displayError || raw || '');
     generateBtn.disabled = false;
     generateBtn.textContent = '生成分镜图';

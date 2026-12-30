@@ -475,7 +475,7 @@
               voicePreviewAudio.play();
             }
           } catch (err) {
-            showToast((err && err.message) || tr('tts_preview_failed', '试听失败'), 'error');
+            showToast((err && err.message) || tr('tts_preview_failed', (typeof window !== 'undefined' && window.t ? window.t("legacy_cb9aec8686be") : "试听失败")), 'error');
           }
         });
 
@@ -557,7 +557,7 @@
         // ============ 音色库（火山快速合成）路径 ============
         async function generateWithVoiceLibrary() {
           if (!node.data.voiceId) {
-            showToast(tr('tts_voice_required', '请先选择音色'), 'warning');
+            showToast(tr('tts_voice_required', (typeof window !== 'undefined' && window.t ? window.t("legacy_a62d797b086d") : "请先选择音色")), 'warning');
             return;
           }
           try {
@@ -581,13 +581,13 @@
             statusEl.style.color = '#16a34a';
             statusEl.textContent = tr('tts_generate_success', '生成成功！');
             setBtnReady(generateBtn, tr('tts_generate_btn', '生成语音'));
-            showToast(tr('tts_generate_success', '语音生成成功'), 'success');
+            showToast(tr('tts_generate_success', (typeof window !== 'undefined' && window.t ? window.t("legacy_6efdc5a26d74") : "语音生成成功")), 'success');
           } catch (error) {
             console.error('火山TTS生成失败:', error);
             statusEl.style.color = '#dc2626';
             statusEl.textContent = tr('tts_generate_failed', '生成失败') + ': ' + (error.message || '未知错误');
             setBtnReady(generateBtn, tr('tts_generate_btn', '生成语音'));
-            showToast(tr('tts_generate_failed', '语音生成失败'), 'error');
+            showToast(tr('tts_generate_failed', (typeof window !== 'undefined' && window.t ? window.t("legacy_ab324acdce95") : "语音生成失败")), 'error');
           }
         }
 
@@ -640,7 +640,7 @@
             statusEl.style.color = '#dc2626';
             statusEl.textContent = tr('tts_generate_failed', '生成失败') + ': ' + (error.message || '未知错误');
             setBtnReady(generateBtn, tr('tts_generate_btn', '生成语音'));
-            showToast(tr('tts_generate_failed', '语音生成失败'), 'error');
+            showToast(tr('tts_generate_failed', (typeof window !== 'undefined' && window.t ? window.t("legacy_ab324acdce95") : "语音生成失败")), 'error');
           }
         }
 
@@ -652,13 +652,13 @@
           if (generateBtn.disabled) return;
 
           if (!node.data.text.trim()) {
-            showToast(tr('tts_no_text_error', '请输入生成文本'), 'warning');
+            showToast(tr('tts_no_text_error', (typeof window !== 'undefined' && window.t ? window.t("legacy_eb5a5ed5a3f9") : "请输入生成文本")), 'warning');
             return;
           }
 
           userId = getUserId();
           if (!userId) {
-            showToast(tr('tts_login_required', '请先登录后再使用语音生成功能'), 'error');
+            showToast(tr('tts_login_required', (typeof window !== 'undefined' && window.t ? window.t("legacy_c806ab889691") : "请先登录后再使用语音生成功能")), 'error');
             return;
           }
 
@@ -689,13 +689,13 @@
               statusEl.style.color = '#16a34a';
               statusEl.textContent = tr('tts_generate_success', '生成成功！');
               setBtnReady(generateBtn, tr('tts_generate_btn', '生成语音'));
-              showToast(tr('tts_generate_success', '语音生成成功'), 'success');
+              showToast(tr('tts_generate_success', (typeof window !== 'undefined' && window.t ? window.t("legacy_6efdc5a26d74") : "语音生成成功")), 'success');
             },
             onFailed: function(payload) {
               statusEl.style.color = '#dc2626';
               statusEl.textContent = tr('tts_generate_failed', '生成失败') + ': ' + (payload.reason || payload.message || '未知错误');
               setBtnReady(generateBtn, tr('tts_generate_btn', '生成语音'));
-              showToast(tr('tts_generate_failed', '语音生成失败'), 'error');
+              showToast(tr('tts_generate_failed', (typeof window !== 'undefined' && window.t ? window.t("legacy_ab324acdce95") : "语音生成失败")), 'error');
             },
             onTimeout: function() {
               statusEl.style.color = '#dc2626';
@@ -709,11 +709,11 @@
           timelineBtn.addEventListener('click', async function(e) {
             e.stopPropagation();
             if (!node.data.audioUrl) {
-              showToast(tr('tts_no_audio_error', '没有可下载的音频'), 'error');
+              showToast(tr('tts_no_audio_error', (typeof window !== 'undefined' && window.t ? window.t("legacy_19579246ce55") : "没有可下载的音频")), 'error');
               return;
             }
             if (typeof addAudioToTimeline !== 'function') {
-              showToast(tr('dialogue_no_audio_to_add', '没有可添加的音频'), 'error');
+              showToast(tr('dialogue_no_audio_to_add', (typeof window !== 'undefined' && window.t ? window.t("legacy_4d30458ff9f5") : "没有可添加的音频")), 'error');
               return;
             }
             var targetId = node.data.dialogueGroupId != null ? node.data.dialogueGroupId : node.id;
@@ -735,7 +735,7 @@
         downloadBtn.addEventListener('click', async function(e) {
           e.stopPropagation();
           if (!node.data.audioUrl) {
-            showToast(tr('tts_no_audio_error', '没有可下载的音频'), 'error');
+            showToast(tr('tts_no_audio_error', (typeof window !== 'undefined' && window.t ? window.t("legacy_19579246ce55") : "没有可下载的音频")), 'error');
             return;
           }
 
@@ -751,10 +751,10 @@
 
           try {
             await window.downloadWithAuth(node.data.audioUrl, filename);
-            showToast(tr('tts_download_start', '开始下载'), 'success');
+            showToast(tr('tts_download_start', (typeof window !== 'undefined' && window.t ? window.t("legacy_541961415c3d") : "开始下载")), 'success');
           } catch (err) {
             if (err && err.status === 401) return;
-            showToast((err && err.message) || '下载失败', 'error');
+            showToast((err && err.message) || (typeof window !== 'undefined' && window.t ? window.t("legacy_8a03e35ad323") : "下载失败"), 'error');
           }
         });
 
@@ -914,7 +914,7 @@
     var voice = resolveNodeVoice(fromNode);
     if (!voice) {
       if (typeof showToast === 'function') {
-        showToast(tr('tts_voice_no_ref', '该节点没有可用的参考音色'), 'warning');
+        showToast(tr('tts_voice_no_ref', (typeof window !== 'undefined' && window.t ? window.t("legacy_695332365602") : "该节点没有可用的参考音色")), 'warning');
       }
       return false;
     }

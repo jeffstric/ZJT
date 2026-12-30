@@ -441,7 +441,7 @@
 
   function autoArrangeNodes(){
     if(!state.nodes.length){
-      showToast('暂无节点可排列', 'error');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_423579520f6b") : "暂无节点可排列"), 'error');
       return;
     }
 
@@ -512,7 +512,7 @@
       recalcAllGroupsBounds();
     }
     safeAutoSave();
-    showToast('自动排列完成', 'success');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_9cb0530c6530") : "自动排列完成"), 'success');
   }
 
   const autoArrangeBtn = document.getElementById('autoArrangeBtn');
@@ -522,7 +522,7 @@
         autoArrangeNodes();
       } catch(error){
         console.error('autoArrangeNodes error:', error);
-        showToast('自动排列失败: ' + (error.message || '未知错误'), 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_67f7527cd395") : "自动排列失败: ") + (error.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误")), 'error');
       }
     });
   }

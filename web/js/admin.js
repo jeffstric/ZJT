@@ -3867,7 +3867,7 @@ const AdminApp = {
         formatDate(dateStr) {
             if (!dateStr) return '-';
             const date = new Date(dateStr);
-            const locale = this.locale === 'en' ? 'en-US' : 'zh-CN';
+            const locale = this.locale || 'zh-CN';
             return date.toLocaleString(locale, {
                 year: 'numeric',
                 month: '2-digit',
@@ -3880,7 +3880,7 @@ const AdminApp = {
         formatDateOnly(dateStr) {
             if (!dateStr) return '-';
             const date = new Date(dateStr);
-            const locale = this.locale === 'en' ? 'en-US' : 'zh-CN';
+            const locale = this.locale || 'zh-CN';
             return date.toLocaleDateString(locale, {
                 year: 'numeric',
                 month: '2-digit',
@@ -5253,7 +5253,7 @@ const AdminApp = {
                 if (response.data.code === 0) {
                     const data = response.data.data;
                     const updatedCount = data.results.filter(r => r.status === 'updated').length;
-                    this.showToast(this.t('toast_config_saved') + ` (${updatedCount} 项更新)`, 'success');
+                    this.showToast(this.t('toast_config_saved') + (typeof window !== 'undefined' && window.t ? window.t("legacy_7c05410a2702", { value0: updatedCount }) : ` (${updatedCount} 项更新)`), 'success');
                     // 更新原始值（一对多：同步到所有共享该配置键的供应商，如火山大模型/多媒体条目）
                     configs.forEach(c => {
                         const mappings = CONFIG_KEY_TO_PROVIDER_FIELD[c.key] || [];

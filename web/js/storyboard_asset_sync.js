@@ -396,13 +396,13 @@
       }
       if (spatialFrames) parts.push(spatialFrames + ' 镜 3D 空间');
       if (envRepaired) parts.push(envRepaired + ' 个导演台已补场景环境');
-      ctx.showToast('已从故事板同步 ' + parts.join('、'), 'success');
+      ctx.showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_f2a90735520b") : "已从故事板同步 ") + parts.join('、'), 'success');
     }
     // 不同源未同步 3D：明确告知（否则用户只会看到导演台按钮始终不出现）
     if (ctx.showToast && spatialSkipped) {
       ctx.showToast(
-        '有 ' + spatialSkipped + ' 镜 3D 空间未同步：画布分镜不是由该故事板场景转换而来（画布先于故事板拆分）。'
-        + '如需在导演台使用 3D 空间，请删除该画布后从故事板重新转换。',
+        (typeof window !== 'undefined' && window.t ? window.t("legacy_a6815db95ff5") : "有 ") + spatialSkipped + (typeof window !== 'undefined' && window.t ? window.t("legacy_0e2e06074fc9") : " 镜 3D 空间未同步：画布分镜不是由该故事板场景转换而来（画布先于故事板拆分）。")
+        + (typeof window !== 'undefined' && window.t ? window.t("legacy_587a540b11ba") : "如需在导演台使用 3D 空间，请删除该画布后从故事板重新转换。"),
         'warning'
       );
     }

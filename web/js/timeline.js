@@ -853,7 +853,7 @@
     function addToTimeline(nodeId) {
       const node = state.nodes.find(n => n.id === nodeId);
       if (!node || node.type !== 'video' || !node.data.url) {
-        showToast('请先生成或上传视频', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_8c9ebecac499") : "请先生成或上传视频"), 'error');
         return;
       }
       
@@ -892,7 +892,7 @@
           // 迁移成功后重新查找柱子
           pillar = getPillarForNode(nodeId);
           if (pillar) {
-            showToast(window.t ? window.t('timeline_auto_migrated') : '已自动迁移历史数据到新时间轴结构', 'success');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('timeline_auto_migrated') : (typeof window !== 'undefined' && window.t ? window.t("legacy_9f02b2bc2112") : "已自动迁移历史数据到新时间轴结构"), 'success');
           }
         }
       }
@@ -936,8 +936,8 @@
       if (!state.timeline.visible) flashExpandButton();
       const isFree = pillar.id === '__free__';
       const toastMsg = isFree
-        ? (window.t ? window.t('timeline_added_free') : '已添加到时间轴 - 独立片段')
-        : (window.t ? window.t('timeline_added', { shot: pillar.shotNumber }) : `已添加到时间轴 - 镜头${pillar.shotNumber}`);
+        ? (typeof window !== 'undefined' && window.t ? window.t('timeline_added_free') : '已添加到时间轴 - 独立片段')
+        : (typeof window !== 'undefined' && window.t ? window.t('timeline_added', { shot: pillar.shotNumber }) : `已添加到时间轴 - 镜头${pillar.shotNumber}`);
       showToast(toastMsg, 'success');
       safeAutoSave()
     }
@@ -1056,7 +1056,7 @@
       state.timeline.clips.forEach((c, i) => c.order = i);
       cleanupFreePillarIfEmpty();
       renderTimeline();
-      showToast(window.t ? window.t('timeline_removed') : '已从时间轴移除', 'success');
+      showToast(typeof window !== 'undefined' && window.t ? window.t('timeline_removed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_b2d24712bde4") : "已从时间轴移除"), 'success');
       safeAutoSave()
     }
     
@@ -1257,7 +1257,7 @@
       const minutes = Math.floor(totalDuration / 60);
       const seconds = (totalDuration % 60).toFixed(2);
       const durationStr = `${minutes}:${seconds.padStart(5, '0')}`;
-      totalDurationEl.textContent = (window.t ? window.t('timeline_total_duration', { duration: durationStr }) : `总时长: ${durationStr}`) + ` (${window.t ? window.t('timeline_pillar_mode') : '柱子模式'})`;
+      totalDurationEl.textContent = (typeof window !== 'undefined' && window.t ? window.t('timeline_total_duration', { duration: durationStr }) : `总时长: ${durationStr}`) + ` (${window.t ? window.t('timeline_pillar_mode') : '柱子模式'})`;
       totalDurationEl.setAttribute('data-i18n-params', JSON.stringify({ duration: durationStr }));
 
       renderTimelineRuler(ruler, totalDuration);
@@ -1276,7 +1276,7 @@
           ? 'rgba(245, 158, 11, 0.3)'
           : (index % 2 === 0 ? 'rgba(59, 130, 246, 0.2)' : 'rgba(99, 102, 241, 0.2)');
         const labelText = isFree
-          ? (window.t ? window.t('timeline_free_clips') : '独立片段')
+          ? (typeof window !== 'undefined' && window.t ? window.t('timeline_free_clips') : '独立片段')
           : `镜头${pillar.shotNumber}`;
 
         videoTrackHTML += `
@@ -1534,7 +1534,7 @@
       });
       
       renderTimeline();
-      showToast(window.t ? window.t('timeline_replaced') : '已替换视频片段', 'success');
+      showToast(typeof window !== 'undefined' && window.t ? window.t('timeline_replaced') : (typeof window !== 'undefined' && window.t ? window.t("legacy_5639ef9c6660") : "已替换视频片段"), 'success');
       safeAutoSave()
     }
     
@@ -1788,7 +1788,7 @@
 
           // 柱子约束检查
           if (!canMoveClipTo(draggedClipId, clipId, 'video')) {
-            showToast('无法移动到该位置', 'warning');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ee4545bd20c4") : "无法移动到该位置"), 'warning');
             dropPosition = null;
             return;
           }
@@ -2164,7 +2164,7 @@
           console.error('视频加载或缩略图生成失败:', error);
           loadingText.textContent = '加载失败: ' + error.message;
           loadingText.style.color = '#ef4444';
-          showToast('视频加载失败，请重试', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_87e17ba54091") : "视频加载失败，请重试"), 'error');
         }
       })();
       
@@ -2301,11 +2301,11 @@
       dialog.querySelector('#confirmTrim').addEventListener('click', () => {
         // 验证输入
         if(currentStart < 0 || currentStart >= sourceDuration){
-          showToast('开始时间无效', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_1c198af4f559") : "开始时间无效"), 'error');
           return;
         }
         if(currentEnd <= currentStart || currentEnd > sourceDuration + 0.001){
-          showToast('结束时间必须大于开始时间且不超过视频时长', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_00e6ddd789d0") : "结束时间必须大于开始时间且不超过视频时长"), 'error');
           return;
         }
 
@@ -2319,7 +2319,7 @@
         }
 
         renderTimeline();
-        showToast(window.t ? window.t('timeline_trim_success') : '剪切成功', 'success');
+        showToast(typeof window !== 'undefined' && window.t ? window.t('timeline_trim_success') : (typeof window !== 'undefined' && window.t ? window.t("legacy_12366849caf8") : "剪切成功"), 'success');
         safeAutoSave()
 
         closeDialog();
@@ -2429,7 +2429,7 @@
     // 导出时间轴到剪影草稿
     function exportTimelineToDraft() {
       if (!state.timeline.clips || state.timeline.clips.length === 0) {
-        showToast('时间轴为空，无法导出', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_8ebdc53e684d") : "时间轴为空，无法导出"), 'error');
         return;
       }
       
@@ -2500,7 +2500,7 @@
       confirmBtn.addEventListener('click', async () => {
         const draftPath = pathInput.value.trim();
         if (!draftPath) {
-          showToast('请输入草稿路径', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_bb15dde2de71") : "请输入草稿路径"), 'error');
           return;
         }
         
@@ -2526,7 +2526,7 @@
         const workflowName = document.querySelector('.brand-title')?.textContent || '未命名画布';
         
         try {
-          showToast('正在导出草稿，请稍候...', 'info');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_2fe98a7b9de8") : "正在导出草稿，请稍候..."), 'info');
           
           const response = await fetch('/api/export_timeline_draft', {
             method: 'POST',
@@ -2548,7 +2548,7 @@
           console.log('导出结果:', result);
           
           if (response.ok && result.success) {
-            showToast('草稿导出成功，正在下载...', 'success');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_491c635efe46") : "草稿导出成功，正在下载..."), 'success');
             
             // 自动触发下载
             if (result.download_url) {
@@ -2559,25 +2559,25 @@
               var downloadUrl = result.download_url;
               if (!/^https?:\/\//i.test(downloadUrl) && !downloadUrl.startsWith('/')) {
                 console.error('Invalid download URL protocol:', downloadUrl);
-                showToast('下载链接无效', 'error');
+                showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_51610b557d04") : "下载链接无效"), 'error');
                 return;
               }
               // 使用window.location.href直接下载，更可靠
               window.location.href = downloadUrl;
               
               setTimeout(() => {
-                showToast('草稿已下载: ' + result.zip_filename, 'success');
+                showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_a7583c90c2ff") : "草稿已下载: ") + result.zip_filename, 'success');
               }, 1000);
             } else {
               console.warn('没有返回下载URL');
-              showToast('草稿导出成功，但未返回下载链接', 'warning');
+              showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_9466132470aa") : "草稿导出成功，但未返回下载链接"), 'warning');
             }
           } else {
-            showToast('导出失败: ' + (result.error || '未知错误'), 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_9e0304e479e9") : "导出失败: ") + (result.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误")), 'error');
           }
         } catch (error) {
           console.error('导出草稿失败:', error);
-          showToast('导出失败: ' + error.message, 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_9e0304e479e9") : "导出失败: ") + error.message, 'error');
         }
       });
       
@@ -2593,7 +2593,7 @@
     // 导出成品视频（服务端 ffmpeg 烧录）：异步 job + 轮询，见 /api/export_timeline_video
     function exportTimelineToVideo() {
       if (!state.timeline.clips || state.timeline.clips.length === 0) {
-        showToast('时间轴为空，无法导出视频', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_cded7e5c91e3") : "时间轴为空，无法导出视频"), 'error');
         return;
       }
 
@@ -2667,19 +2667,19 @@
             closeBtn.style.display = '';
             startBtn.style.display = 'none';
             setProgress(100, '完成');
-            showToast('视频导出成功，开始下载', 'success');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_3563639e13cd") : "视频导出成功，开始下载"), 'success');
             const url = job.download_url || '';
             if (/^https?:\/\//i.test(url) || url.startsWith('/')) {
               if (typeof window.downloadWithAuth === 'function') {
                 window.downloadWithAuth(url, job.filename || 'timeline_video.mp4').catch(function (dlErr) {
                   console.error('成品视频下载失败:', dlErr);
-                  showToast('成品视频下载失败: ' + (dlErr && dlErr.message ? dlErr.message : '未知错误'), 'error');
+                  showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_f91d64b1126c") : "成品视频下载失败: ") + (dlErr && dlErr.message ? dlErr.message : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误")), 'error');
                 });
               } else {
                 window.location.href = url;
               }
             } else {
-              showToast('下载链接无效', 'error');
+              showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_51610b557d04") : "下载链接无效"), 'error');
             }
           } else if (job.status === 'failed') {
             clearInterval(timer);
@@ -2713,14 +2713,14 @@
             startBtn.style.display = 'none';
             closeBtn.style.display = '';
             setProgress(2, '已提交，等待处理...');
-            showToast('导出任务已提交', 'success');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_8ab98ec445dd") : "导出任务已提交"), 'success');
             pollJob(data.job_id);
           } else {
             throw new Error(data.error || '提交失败');
           }
         } catch (err) {
           console.error('[时间轴] 导出视频失败:', err);
-          showToast('导出视频失败: ' + (err.message || '未知错误'), 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_86c2e5f98612") : "导出视频失败: ") + (err.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误")), 'error');
           startBtn.disabled = false;
           startBtn.textContent = '开始导出';
         }
@@ -2729,7 +2729,7 @@
 
     async function exportTimelineAssets() {
       if (!state.timeline.clips || state.timeline.clips.length === 0) {
-        showToast(window.t ? window.t('timeline_assets_empty') : '时间轴为空，无法导出素材包', 'error');
+        showToast(typeof window !== 'undefined' && window.t ? window.t('timeline_assets_empty') : (typeof window !== 'undefined' && window.t ? window.t("legacy_cc5ab8c13769") : "时间轴为空，无法导出素材包"), 'error');
         return;
       }
 
@@ -2737,7 +2737,7 @@
       const workflowName = document.querySelector('.brand-title')?.textContent || '未命名画布';
 
       try {
-        showToast(window.t ? window.t('timeline_assets_packing') : '正在打包素材，请稍候...', 'info');
+        showToast(typeof window !== 'undefined' && window.t ? window.t('timeline_assets_packing') : (typeof window !== 'undefined' && window.t ? window.t("legacy_4eb0ecb4a04c") : "正在打包素材，请稍候..."), 'info');
 
         const response = await fetch('/api/export_timeline_assets', {
           method: 'POST',
@@ -2757,7 +2757,7 @@
 
         if (response.ok && result.success) {
           if (!result.download_url) {
-            showToast(window.t ? window.t('timeline_assets_no_url') : '素材包导出成功，但未返回下载链接', 'warning');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('timeline_assets_no_url') : (typeof window !== 'undefined' && window.t ? window.t("legacy_117b888f2323") : "素材包导出成功，但未返回下载链接"), 'warning');
             return;
           }
 
@@ -2765,27 +2765,27 @@
           const downloadUrl = result.download_url;
           if (!/^https?:\/\//i.test(downloadUrl) && !downloadUrl.startsWith('/')) {
             console.error('Invalid download URL protocol:', downloadUrl);
-            showToast(window.t ? window.t('timeline_assets_invalid_url') : '下载链接无效', 'error');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('timeline_assets_invalid_url') : (typeof window !== 'undefined' && window.t ? window.t("legacy_51610b557d04") : "下载链接无效"), 'error');
             return;
           }
 
-          showToast(window.t ? window.t('timeline_assets_success') : '素材包导出成功，已开始下载', 'success');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('timeline_assets_success') : (typeof window !== 'undefined' && window.t ? window.t("legacy_a2dc7e35d6de") : "素材包导出成功，已开始下载"), 'success');
           // downloadWithAuth 带 Authorization 走 /api/download 代理取附件，
           // 兼容本地 /upload 相对路径与 CDN 签名地址，且能指定下载文件名
           if (typeof window.downloadWithAuth === 'function') {
             window.downloadWithAuth(downloadUrl, result.filename || 'timeline_assets.zip').catch(function (dlErr) {
               console.error('素材包下载失败:', dlErr);
-              showToast('素材包下载失败: ' + (dlErr && dlErr.message ? dlErr.message : '未知错误'), 'error');
+              showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_9484e84c8295") : "素材包下载失败: ") + (dlErr && dlErr.message ? dlErr.message : (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误")), 'error');
             });
           } else {
             window.location.href = downloadUrl;
           }
         } else {
-          showToast((window.t ? window.t('timeline_assets_failed') : '素材包导出失败') + ': ' + (result.error || '未知错误'), 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t('timeline_assets_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_bddea770c800") : "素材包导出失败")) + ': ' + (result.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_13a46616e16f") : "未知错误")), 'error');
         }
       } catch (error) {
         console.error('导出素材包失败:', error);
-        showToast((window.t ? window.t('timeline_assets_failed') : '素材包导出失败') + ': ' + error.message, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t('timeline_assets_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_bddea770c800") : "素材包导出失败")) + ': ' + error.message, 'error');
       }
     }
     
@@ -2857,7 +2857,7 @@
           if (!draggedAudioClipId || draggedAudioClipId === clipId) return;
 
           if (!canMoveClipTo(draggedAudioClipId, clipId, 'audio')) {
-            showToast('无法移动到该位置', 'warning');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ee4545bd20c4") : "无法移动到该位置"), 'warning');
             return;
           }
 
@@ -2894,7 +2894,7 @@
     // 添加音频到时间轴
     function addAudioToTimeline(nodeId, dialogueIndex, audioUrl, audioName, duration) {
       if (!audioUrl) {
-        showToast('音频URL无效', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_fe30016d00ab") : "音频URL无效"), 'error');
         return;
       }
 
@@ -2913,7 +2913,7 @@
           // 迁移成功后重新查找柱子
           pillar = getPillarForNode(nodeId);
           if (pillar) {
-            showToast(window.t ? window.t('timeline_auto_migrated') : '已自动迁移历史数据到新时间轴结构', 'success');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('timeline_auto_migrated') : (typeof window !== 'undefined' && window.t ? window.t("legacy_9f02b2bc2112") : "已自动迁移历史数据到新时间轴结构"), 'success');
           }
         }
       }
@@ -2957,8 +2957,8 @@
       if (!state.timeline.visible) flashExpandButton();
       const isFree = pillar.id === '__free__';
       const audioToastMsg = isFree
-        ? (window.t ? window.t('timeline_audio_added_free') : '已添加音频到时间轴 - 独立片段')
-        : (window.t ? window.t('timeline_audio_added', { shot: pillar.shotNumber }) : `已添加音频到时间轴 - 镜头${pillar.shotNumber}`);
+        ? (typeof window !== 'undefined' && window.t ? window.t('timeline_audio_added_free') : '已添加音频到时间轴 - 独立片段')
+        : (typeof window !== 'undefined' && window.t ? window.t('timeline_audio_added', { shot: pillar.shotNumber }) : `已添加音频到时间轴 - 镜头${pillar.shotNumber}`);
       showToast(audioToastMsg, 'success');
       safeAutoSave()
     }
@@ -2972,7 +2972,7 @@
       state.timeline.audioClips.forEach((c, i) => c.order = i);
       cleanupFreePillarIfEmpty();
       renderTimeline();
-      showToast(window.t ? window.t('timeline_audio_removed') : '已从时间轴移除音频', 'success');
+      showToast(typeof window !== 'undefined' && window.t ? window.t('timeline_audio_removed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_39079a526c66") : "已从时间轴移除音频"), 'success');
       safeAutoSave()
     }
     

@@ -281,7 +281,7 @@ export async function ensureSpatialSnapshotsQuiet(sceneIds) {
     try {
         const stats = await ensureSpatialSnapshots(sceneIds);
         if (stats.failed) {
-            showToast(`3D 空间参考图 ${stats.failed} 张生成失败（已按无空间参考生成）`, 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_2c13e009b718", { value0: stats.failed }) : `3D 空间参考图 ${stats.failed} 张生成失败（已按无空间参考生成）`), 'error');
         }
         return stats;
     } catch (error) {

@@ -7,7 +7,7 @@
     function addAssetFromLibraryToCanvas(asset) {
       if (!asset || !asset.file_url) return;
       if (asset.asset_type && asset.asset_type !== 'image') {
-        showToast(window.t ? (window.t('msg_video_asset_canvas_unsupported') || '视频资产暂不支持添加到画布，敬请期待') : '视频资产暂不支持添加到画布，敬请期待', 'error');
+        showToast(window.t ? (window.t('msg_video_asset_canvas_unsupported') || (typeof window !== 'undefined' && window.t ? window.t("legacy_740697869ea2") : "视频资产暂不支持添加到画布，敬请期待")) : (typeof window !== 'undefined' && window.t ? window.t("legacy_740697869ea2") : "视频资产暂不支持添加到画布，敬请期待"), 'error');
         return;
       }
       const nodeId = createImageNode({ checkCollision: true, data: { name: asset.name || '资产图' } });
@@ -24,7 +24,7 @@
         }
       }
       renderMinimap();
-      showToast(window.t ? (window.t('msg_asset_added_to_canvas') || '已从资产库添加素材') : '已从资产库添加素材', 'success');
+      showToast(window.t ? (window.t('msg_asset_added_to_canvas') || (typeof window !== 'undefined' && window.t ? window.t("legacy_f5bae3ac6146") : "已从资产库添加素材")) : (typeof window !== 'undefined' && window.t ? window.t("legacy_f5bae3ac6146") : "已从资产库添加素材"), 'success');
     }
 
     // 仅在 server-config 确认允许后为 true；加载中禁止打开反馈弹窗（避免误点绿色按钮弹出二维码）
@@ -201,7 +201,7 @@
     // 下载图片辅助函数
     async function downloadImage(imgUrl, fileName) {
       if (!imgUrl) {
-        showToast('没有可下载的图片', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_16b92f55f19a") : "没有可下载的图片"), 'error');
         return;
       }
       
@@ -230,10 +230,10 @@
           document.body.removeChild(a);
           URL.revokeObjectURL(blobUrl);
         }
-        showToast('开始下载图片', 'success');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_f9514557d6f6") : "开始下载图片"), 'success');
       } catch (error) {
         console.error('下载图片失败:', error);
-        showToast('下载图片失败', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_b4a293822c0f") : "下载图片失败"), 'error');
       }
     }
 
@@ -384,7 +384,7 @@
       const locale = window.ZJTi18n && typeof window.ZJTi18n.getLocale === 'function'
         ? window.ZJTi18n.getLocale()
         : 'zh-CN';
-      labelEl.textContent = locale === 'en' ? 'Video Enhancement' : '视频高清修复';
+      labelEl.textContent = String(locale).startsWith('zh') ? '视频高清修复' : 'Video Enhancement';
     };
     window.updateVideoEnhanceMenuI18n();
     if (window.ZJTi18n && typeof window.ZJTi18n.on === 'function') {
@@ -560,7 +560,7 @@
           // Delete 作用于选中的分组框：解散分组（保留节点）
           e.preventDefault();
           dissolveGroup(state.selectedGroupId);
-          showToast('已解散分组（节点已保留）', 'info');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_74ea642fc4c8") : "已解散分组（节点已保留）"), 'info');
         } else if(state.timeline.selectedClipIds && state.timeline.selectedClipIds.length > 0){
           // v2 多轨时间轴多选删除（进垃圾桶，见 timeline_tracks.js）
           e.preventDefault();
@@ -577,7 +577,7 @@
           e.preventDefault();
           // 批量删除节点
           const nodesToDelete = [...state.selectedNodeIds];
-          if(confirm(`确定要删除选中的 ${nodesToDelete.length} 个节点吗？`)){
+          if(confirm((typeof window !== 'undefined' && window.t ? window.t("legacy_f545620cfceb", { value0: nodesToDelete.length }) : `确定要删除选中的 ${nodesToDelete.length} 个节点吗？`))){
             nodesToDelete.forEach(nodeId => {
               removeNode(nodeId);
             });
@@ -1319,7 +1319,7 @@
             const videoAudioPort = findNearestConnectablePort(mouseX, mouseY, 'char_default_voice', PROXIMITY_DIST);
             if(videoAudioPort && (!voicePort || videoAudioPort.dist < voicePort.dist)){
               if(!fromNode.data || !fromNode.data.default_voice){
-                showToast('该角色暂无参考音频', 'warning');
+                showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_79b2784f8173") : "该角色暂无参考音频"), 'warning');
               } else {
                 const exists = state.audioConnections.some(c =>
                   c.from === fromNode.id && c.to === videoAudioPort.nodeId
@@ -1334,7 +1334,7 @@
                   });
                   renderAudioConnections();
                   safeAutoSave();
-                  showToast('已连接角色参考音频', 'success');
+                  showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_bb932a9e7ef9") : "已连接角色参考音频"), 'success');
                 }
               }
             } else if(voicePort && typeof window.attachVoiceConnection === 'function'){
@@ -1409,7 +1409,7 @@
               const currentRefCount = state.referenceConnections.filter(c => c.to === nearestReferencePort.nodeId).length;
               const maxRefs = nearestReferencePort.node.data.model === 'gemini-3-pro-image-preview' ? 13 : 5;
               if(currentRefCount >= maxRefs){
-                showToast(`最多支持${maxRefs}张参考图`, 'error');
+                showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_e8c610c99c9b", { value0: maxRefs }) : `最多支持${maxRefs}张参考图`), 'error');
               } else {
                 state.referenceConnections.push({
                   id: state.nextReferenceConnId++,
@@ -1545,7 +1545,7 @@
               if(!exists){
                 const existingConn = state.videoConnections.find(c => c.to === nearestVideoInputPort.nodeId);
                 if(existingConn){
-                  showToast('该对话组节点已有视频连接，一个对话组只能连接一个情感参考视频', 'warning');
+                  showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_21655d2ee44d") : "该对话组节点已有视频连接，一个对话组只能连接一个情感参考视频"), 'warning');
                 } else {
                   state.videoConnections.push({
                     id: state.nextVideoConnId++,
@@ -1553,7 +1553,7 @@
                     to: nearestVideoInputPort.nodeId
                   });
                   renderVideoConnections();
-                  showToast('视频已连接作为情感参考', 'success');
+                  showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_c5216a65defb") : "视频已连接作为情感参考"), 'success');
                   safeAutoSave()
                 }
               }
@@ -1737,7 +1737,7 @@
 
     document.getElementById('timelineClearBtn').addEventListener('click', (e) => {
       e.stopPropagation();
-      if(confirm('确定要清空时间轴吗？')){
+      if(confirm((typeof window !== 'undefined' && window.t ? window.t("legacy_b94414f0d2ec") : "确定要清空时间轴吗？"))){
         state.timeline.clips = [];
         state.timeline.audioClips = [];
         state.timeline.selectedClipId = null;
@@ -1748,7 +1748,7 @@
           pillar.audioClipIds = [];
         });
         renderTimeline();
-        showToast('时间轴已清空', 'success');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_e1b920601673") : "时间轴已清空"), 'success');
         safeAutoSave()
       }
     });
@@ -1887,7 +1887,7 @@
 
       // 兼容期双写：登录态以 localStorage.auth_token 为准
       if (!authToken || !userId) {
-        showToast('请先登录后再操作', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_41c08201f2e6") : "请先登录后再操作"), 'error');
         return;
       }
       
@@ -1910,11 +1910,11 @@
             selectElement.appendChild(option);
           });
         } else if (result.code === -1 && result.message === 'user_id is required') {
-          showToast('登录状态已失效，请重新登录', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_aa2943a75de2") : "登录状态已失效，请重新登录"), 'error');
         }
       } catch (error) {
         console.error('加载世界列表失败:', error);
-        showToast('加载世界列表失败', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_0bd4ca22c268") : "加载世界列表失败"), 'error');
       }
     }
     
@@ -1925,7 +1925,7 @@
 
       // 兼容期双写：登录态以 localStorage.auth_token 为准
       if (!authToken || !userId) {
-        showToast('请先登录后再操作', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_41c08201f2e6") : "请先登录后再操作"), 'error');
         document.getElementById('characterModal')?.classList.remove('show');
         return;
       }
@@ -2003,7 +2003,7 @@
 
       // 兼容期双写：登录态以 localStorage.auth_token 为准
       if (!authToken || !userId) {
-        showToast('请先登录后再操作', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_41c08201f2e6") : "请先登录后再操作"), 'error');
         document.getElementById('locationModal')?.classList.remove('show');
         return;
       }
@@ -2089,7 +2089,7 @@
 
       // 兼容期双写：登录态以 localStorage.auth_token 为准
       if (!authToken || !userId) {
-        showToast('请先登录后再操作', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_41c08201f2e6") : "请先登录后再操作"), 'error');
         document.getElementById('propsModal')?.classList.remove('show');
         return;
       }
@@ -2245,15 +2245,15 @@
         if(!node.data.audios || !Array.isArray(node.data.audios)) node.data.audios = [];
         for(const file of files){
           try{
-            showToast(window.t ? window.t('uploading_audio') : '正在上传音频...', 'info');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('uploading_audio') : (typeof window !== 'undefined' && window.t ? window.t("legacy_ee3e87c97271") : "正在上传音频..."), 'info');
             const permanentUrl = await uploadFile(file);
             if(permanentUrl){
               node.data.audios.push({ id: genCharacterAudioId(), name: file.name, url: permanentUrl });
-              showToast(window.t ? window.t('audio_upload_success') : '音频上传成功', 'success');
+              showToast(typeof window !== 'undefined' && window.t ? window.t('audio_upload_success') : (typeof window !== 'undefined' && window.t ? window.t("legacy_ce5ccc149e3f") : "音频上传成功"), 'success');
             }
           }catch(error){
             console.error('音频上传失败:', error);
-            showToast(window.t ? window.t('audio_upload_failed') : '音频上传失败', 'error');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('audio_upload_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_98a0015f299f") : "音频上传失败"), 'error');
           }
         }
         renderCharacterAudioList(el, node);
@@ -2595,7 +2595,7 @@
       }
       
       setSelected(id);
-      showToast('角色已添加', 'success');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_cc2707c269b9") : "角色已添加"), 'success');
       safeAutoSave();
       return id;
     }
@@ -2891,7 +2891,7 @@
       }
       
       setSelected(id);
-      showToast('场景已添加', 'success');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_b02c70c24561") : "场景已添加"), 'success');
       safeAutoSave();
       return id;
     }
@@ -3019,7 +3019,7 @@
       }
       
       setSelected(id);
-      showToast('道具已添加', 'success');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_f88d56bea8cf") : "道具已添加"), 'success');
       safeAutoSave();
       return id;
     }
@@ -3277,7 +3277,7 @@
         const result = await response.json().catch(() => ({}));
 
         if (result.code === 0 && result.data) {
-          showToast('世界创建成功', 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_e4fedad74ecc") : "世界创建成功"), 'success');
 
           // 关闭创建世界模态框
           const modalEl = document.getElementById('createWorldModal');
@@ -3363,7 +3363,7 @@
     function openCreateCharacterModal() {
       const worldId = document.getElementById('characterWorldSelect').value;
       if (!worldId) {
-        showToast('请先选择世界', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ce2ee7f3c3a3") : "请先选择世界"), 'error');
         return;
       }
       
@@ -3409,7 +3409,7 @@
       
       const name = nameInput.value.trim();
       if (!name) {
-        showToast('请输入角色名称', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_089ccdbcd684") : "请输入角色名称"), 'error');
         nameInput.focus();
         return;
       }
@@ -3418,7 +3418,7 @@
       if (imageInput.files.length > 0) {
         const maxSize = uploadConfig.max_image_size_mb * 1024 * 1024;
         if (imageInput.files[0].size > maxSize) {
-          showToast(`图片文件不能超过${uploadConfig.max_image_size_mb}MB`, 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_c6912536f2c9", { value0: uploadConfig.max_image_size_mb }) : `图片文件不能超过${uploadConfig.max_image_size_mb}MB`), 'error');
           imageInput.value = '';
           return;
         }
@@ -3471,17 +3471,17 @@
         const result = await response.json();
         
         if (result.code === 0 && result.data) {
-          showToast('角色创建成功', 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_d85c5f567281") : "角色创建成功"), 'success');
           
           document.getElementById('createCharacterModal').classList.remove('show');
           
           loadCharacters(worldId);
         } else {
-          showToast(result.message || '创建失败', 'error');
+          showToast(result.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_7e6a71efbf63") : "创建失败"), 'error');
         }
       } catch (error) {
         console.error('创建角色失败:', error);
-        showToast('创建角色失败', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_4e29312694e6") : "创建角色失败"), 'error');
       } finally {
         saveBtn.disabled = false;
         saveBtn.textContent = '创建';
@@ -3519,13 +3519,13 @@
       const listEl = document.getElementById('createCharacterMultiImageList');
 
       if (!fileInput.files || !fileInput.files[0]) {
-        showToast('请选择图片文件', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_35fc560913c0") : "请选择图片文件"), 'error');
         return;
       }
       const file = fileInput.files[0];
       const maxSize = (typeof uploadConfig !== 'undefined' ? uploadConfig.max_image_size_mb : 10) * 1024 * 1024;
       if (file.size > maxSize) {
-        showToast(`图片不能超过${maxSize / 1024 / 1024}MB`, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_1ecca18fc83f", { value0: maxSize / 1024 / 1024 }) : `图片不能超过${maxSize / 1024 / 1024}MB`), 'error');
         return;
       }
 
@@ -3567,7 +3567,7 @@
         // 验证文件大小
         const maxSize = 10 * 1024 * 1024; // 10MB
         if(file.size > maxSize){
-          showToast('音频文件不能超过10MB', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_8a41c869cf63") : "音频文件不能超过10MB"), 'error');
           voiceInput.value = '';
           voicePreviewAudio.src = '';
           voicePreview.style.display = 'none';
@@ -3585,12 +3585,12 @@
           // 如果音频超过20秒，提示用户会自动裁剪
           const maxDuration = 20;
           if(audio.duration > maxDuration){
-            showToast(`音频时长为${audio.duration.toFixed(1)}秒，上传后将自动裁剪至${maxDuration}秒`, 'info');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_e1f09f827f12", { value0: audio.duration.toFixed(1), value1: maxDuration }) : `音频时长为${audio.duration.toFixed(1)}秒，上传后将自动裁剪至${maxDuration}秒`), 'info');
           }
         });
         
         audio.addEventListener('error', () => {
-          showToast('无法读取音频文件', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_515cc3538e8f") : "无法读取音频文件"), 'error');
           voiceInput.value = '';
           voicePreviewAudio.src = '';
           voicePreview.style.display = 'none';
@@ -3622,7 +3622,7 @@
         // 验证文件大小
         const maxSize = 10 * 1024 * 1024; // 10MB
         if(file.size > maxSize){
-          showToast('音频文件不能超过10MB', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_8a41c869cf63") : "音频文件不能超过10MB"), 'error');
           voiceInput.value = '';
           // 恢复原始音频
           const characterId = currentEditingCharacterNodeId;
@@ -3650,12 +3650,12 @@
           // 如果音频超过20秒，提示用户会自动裁剪
           const maxDuration = 20;
           if(audio.duration > maxDuration){
-            showToast(`音频时长为${audio.duration.toFixed(1)}秒，上传后将自动裁剪至${maxDuration}秒`, 'info');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_e1f09f827f12", { value0: audio.duration.toFixed(1), value1: maxDuration }) : `音频时长为${audio.duration.toFixed(1)}秒，上传后将自动裁剪至${maxDuration}秒`), 'info');
           }
         });
         
         audio.addEventListener('error', () => {
-          showToast('无法读取音频文件', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_515cc3538e8f") : "无法读取音频文件"), 'error');
           voiceInput.value = '';
           URL.revokeObjectURL(url);
           // 恢复原始音频
@@ -3701,7 +3701,7 @@
     async function openCreateLocationModal() {
       const worldId = document.getElementById('locationWorldSelect').value;
       if (!worldId) {
-        showToast('请先选择世界', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ce2ee7f3c3a3") : "请先选择世界"), 'error');
         return;
       }
       
@@ -3758,7 +3758,7 @@
       
       const name = nameInput.value.trim();
       if (!name) {
-        showToast('请输入场景名称', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_6ee935a6956c") : "请输入场景名称"), 'error');
         nameInput.focus();
         return;
       }
@@ -3767,7 +3767,7 @@
       if (imageInput.files.length > 0) {
         const maxSize = uploadConfig.max_image_size_mb * 1024 * 1024;
         if (imageInput.files[0].size > maxSize) {
-          showToast(`图片文件不能超过${uploadConfig.max_image_size_mb}MB`, 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_c6912536f2c9", { value0: uploadConfig.max_image_size_mb }) : `图片文件不能超过${uploadConfig.max_image_size_mb}MB`), 'error');
           imageInput.value = '';
           return;
         }
@@ -3824,7 +3824,7 @@
         const result = await response.json();
         
         if (result.code === 0 && result.data) {
-          showToast('场景创建成功', 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_0899f0b8bfd3") : "场景创建成功"), 'success');
           
           const modalEl = document.getElementById('createLocationModal');
           modalEl.classList.remove('show');
@@ -3832,11 +3832,11 @@
           
           loadLocations(worldId);
         } else {
-          showToast(result.message || '创建失败', 'error');
+          showToast(result.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_7e6a71efbf63") : "创建失败"), 'error');
         }
       } catch (error) {
         console.error('创建场景失败:', error);
-        showToast('创建场景失败', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_af2db4f59e1e") : "创建场景失败"), 'error');
       } finally {
         saveBtn.disabled = false;
         saveBtn.textContent = '创建';
@@ -3849,7 +3849,7 @@
     async function openCreatePropsModal() {
       const worldId = document.getElementById('propsWorldSelect').value;
       if (!worldId) {
-        showToast('请先选择世界', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ce2ee7f3c3a3") : "请先选择世界"), 'error');
         return;
       }
       
@@ -3872,7 +3872,7 @@
       
       const name = nameInput.value.trim();
       if (!name) {
-        showToast('请输入道具名称', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_0a4c1ff9c251") : "请输入道具名称"), 'error');
         nameInput.focus();
         return;
       }
@@ -3881,7 +3881,7 @@
       if (imageInput.files.length > 0) {
         const maxSize = uploadConfig.max_image_size_mb * 1024 * 1024;
         if (imageInput.files[0].size > maxSize) {
-          showToast(`图片文件不能超过${uploadConfig.max_image_size_mb}MB`, 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_c6912536f2c9", { value0: uploadConfig.max_image_size_mb }) : `图片文件不能超过${uploadConfig.max_image_size_mb}MB`), 'error');
           imageInput.value = '';
           return;
         }
@@ -3911,18 +3911,18 @@
         const result = await response.json();
         
         if (result.code === 0 && result.data) {
-          showToast('道具创建成功', 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_9fe3fb1a99d8") : "道具创建成功"), 'success');
           
           const modalEl = document.getElementById('createPropsModal');
           modalEl.classList.remove('show');
           
           loadProps(worldId);
         } else {
-          showToast(result.message || '创建失败', 'error');
+          showToast(result.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_7e6a71efbf63") : "创建失败"), 'error');
         }
       } catch (error) {
         console.error('创建道具失败:', error);
-        showToast('创建道具失败', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_a59a8e82717b") : "创建道具失败"), 'error');
       } finally {
         saveBtn.disabled = false;
         saveBtn.textContent = '创建';
@@ -3935,7 +3935,7 @@
 
     function openEditPropsModal(nodeId, props) {
       if (!props || !props.id) {
-        showToast('无法获取道具信息', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_7c182dd6185e") : "无法获取道具信息"), 'error');
         return;
       }
 
@@ -3973,19 +3973,19 @@
 
       const name = nameInput.value.trim();
       if (!name) {
-        showToast('请输入道具名称', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_0a4c1ff9c251") : "请输入道具名称"), 'error');
         nameInput.focus();
         return;
       }
 
       if (!currentEditingPropsNodeId) {
-        showToast('未选择道具节点', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_63bad7c2250d") : "未选择道具节点"), 'error');
         return;
       }
 
       const node = state.nodes.find(n => n.id === currentEditingPropsNodeId);
       if (!node || !node.data || !node.data.id) {
-        showToast('找不到道具信息', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_4b0bb0659975") : "找不到道具信息"), 'error');
         return;
       }
 
@@ -3995,7 +3995,7 @@
       if (imageInput.files.length > 0) {
         const maxSize = uploadConfig.max_image_size_mb * 1024 * 1024;
         if (imageInput.files[0].size > maxSize) {
-          showToast(`图片文件不能超过${uploadConfig.max_image_size_mb}MB`, 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_c6912536f2c9", { value0: uploadConfig.max_image_size_mb }) : `图片文件不能超过${uploadConfig.max_image_size_mb}MB`), 'error');
           imageInput.value = '';
           return;
         }
@@ -4023,7 +4023,7 @@
         const result = await response.json();
 
         if (result.code === 0 && result.data) {
-          showToast('道具更新成功', 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_af7b9c154f74") : "道具更新成功"), 'success');
 
           const updatedProps = result.data;
           Object.assign(node.data, updatedProps);
@@ -4052,11 +4052,11 @@
           document.getElementById('editPropsModal').classList.remove('show');
           currentEditingPropsNodeId = null;
         } else {
-          showToast(result.message || '更新失败', 'error');
+          showToast(result.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_ec99e5c45d64") : "更新失败"), 'error');
         }
       } catch (error) {
         console.error('更新道具失败:', error);
-        showToast('更新道具失败', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_49e16342dbe3") : "更新道具失败"), 'error');
       } finally {
         saveBtn.disabled = false;
         saveBtn.textContent = '保存';
@@ -4082,11 +4082,11 @@
     document.getElementById('editPropsDeleteBtn').addEventListener('click', async () => {
       const propsId = document.getElementById('editPropsId').value;
       if (!propsId) {
-        showToast('无法获取道具信息', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_7c182dd6185e") : "无法获取道具信息"), 'error');
         return;
       }
 
-      if (!confirm('确定要删除这个道具吗？此操作不可撤销。')) {
+      if (!confirm((typeof window !== 'undefined' && window.t ? window.t("legacy_f860a77c9eaa") : "确定要删除这个道具吗？此操作不可撤销。"))) {
         return;
       }
 
@@ -4102,7 +4102,7 @@
         const result = await response.json();
 
         if (result.code === 0) {
-          showToast('道具删除成功', 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_225ad2821bbb") : "道具删除成功"), 'success');
           document.getElementById('editPropsModal').classList.remove('show');
           currentEditingPropsNodeId = null;
 
@@ -4116,11 +4116,11 @@
             loadProps(worldSelect.value);
           }
         } else {
-          showToast(result.message || '删除失败', 'error');
+          showToast(result.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_c228558cf257") : "删除失败"), 'error');
         }
       } catch (error) {
         console.error('删除道具失败:', error);
-        showToast('删除道具失败', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_62f3beb9a534") : "删除道具失败"), 'error');
       }
     });
 
@@ -4135,11 +4135,11 @@
     document.getElementById('editLocationDeleteBtn').addEventListener('click', async () => {
       const locationId = document.getElementById('editLocationId').value;
       if (!locationId) {
-        showToast('无法获取场景信息', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_4be6ed5ce51f") : "无法获取场景信息"), 'error');
         return;
       }
 
-      if (!confirm('确定要删除这个场景吗？此操作不可撤销。')) {
+      if (!confirm((typeof window !== 'undefined' && window.t ? window.t("legacy_571ddce95b28") : "确定要删除这个场景吗？此操作不可撤销。"))) {
         return;
       }
 
@@ -4155,7 +4155,7 @@
         const result = await response.json();
 
         if (result.code === 0) {
-          showToast('场景删除成功', 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_992e5b4b0a80") : "场景删除成功"), 'success');
           document.getElementById('editLocationModal').classList.remove('show');
 
           // 删除工作流中的场景节点
@@ -4168,11 +4168,11 @@
             loadLocations(worldSelect.value);
           }
         } else {
-          showToast(result.message || '删除失败', 'error');
+          showToast(result.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_c228558cf257") : "删除失败"), 'error');
         }
       } catch (error) {
         console.error('删除场景失败:', error);
-        showToast('删除场景失败', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_008df573594b") : "删除场景失败"), 'error');
       }
     });
 
@@ -4180,11 +4180,11 @@
     document.getElementById('editCharacterDeleteBtn').addEventListener('click', async () => {
       const characterId = document.getElementById('editCharacterId').value;
       if (!characterId) {
-        showToast('无法获取角色信息', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_062d301b57a5") : "无法获取角色信息"), 'error');
         return;
       }
 
-      if (!confirm('确定要删除这个角色吗？此操作不可撤销。')) {
+      if (!confirm((typeof window !== 'undefined' && window.t ? window.t("legacy_3813696df441") : "确定要删除这个角色吗？此操作不可撤销。"))) {
         return;
       }
 
@@ -4200,7 +4200,7 @@
         const result = await response.json();
 
         if (result.code === 0) {
-          showToast('角色删除成功', 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_f800e3dbf677") : "角色删除成功"), 'success');
           document.getElementById('editCharacterModal').classList.remove('show');
           currentEditingCharacterNodeId = null;
 
@@ -4214,11 +4214,11 @@
             loadCharacters(worldSelect.value);
           }
         } else {
-          showToast(result.message || '删除失败', 'error');
+          showToast(result.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_c228558cf257") : "删除失败"), 'error');
         }
       } catch (error) {
         console.error('删除角色失败:', error);
-        showToast('删除角色失败', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_f2c0e88cba67") : "删除角色失败"), 'error');
       }
     });
 
@@ -4234,7 +4234,7 @@
     async function openEditLocationModal(locationId) {
       const worldId = document.getElementById('locationWorldSelect').value;
       if (!worldId) {
-        showToast('请先选择世界', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ce2ee7f3c3a3") : "请先选择世界"), 'error');
         return;
       }
       
@@ -4251,7 +4251,7 @@
         if (result.code === 0 && result.data && result.data.data) {
           const location = result.data.data.find(l => l.id == locationId);
           if (!location) {
-            showToast('场景不存在', 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_3a881ba521e8") : "场景不存在"), 'error');
             return;
           }
           
@@ -4293,7 +4293,7 @@
         }
       } catch (error) {
         console.error('获取场景详情失败:', error);
-        showToast('获取场景详情失败', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_49a1b2b86725") : "获取场景详情失败"), 'error');
       }
     }
     
@@ -4341,7 +4341,7 @@
       
       const name = nameInput.value.trim();
       if (!name) {
-        showToast('请输入场景名称', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_6ee935a6956c") : "请输入场景名称"), 'error');
         nameInput.focus();
         return;
       }
@@ -4350,7 +4350,7 @@
       if (imageInput.files.length > 0) {
         const maxSize = uploadConfig.max_image_size_mb * 1024 * 1024;
         if (imageInput.files[0].size > maxSize) {
-          showToast(`图片文件不能超过${uploadConfig.max_image_size_mb}MB`, 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_c6912536f2c9", { value0: uploadConfig.max_image_size_mb }) : `图片文件不能超过${uploadConfig.max_image_size_mb}MB`), 'error');
           imageInput.value = '';
           return;
         }
@@ -4416,17 +4416,17 @@
         const result = await response.json();
         
         if (result.code === 0) {
-          showToast('场景更新成功', 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_62af2efa277d") : "场景更新成功"), 'success');
           document.getElementById('editLocationModal').classList.remove('show');
           
           const worldId = document.getElementById('locationWorldSelect').value;
           loadLocations(worldId);
         } else {
-          showToast(result.message || '更新失败', 'error');
+          showToast(result.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_ec99e5c45d64") : "更新失败"), 'error');
         }
       } catch (error) {
         console.error('更新场景失败:', error);
-        showToast('更新场景失败', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_cbc47bf2cff6") : "更新场景失败"), 'error');
       } finally {
         saveBtn.disabled = false;
         saveBtn.textContent = '保存';
@@ -4460,13 +4460,13 @@
       const listEl = document.getElementById('editLocationMultiImageList');
 
       if (!fileInput.files || !fileInput.files[0]) {
-        showToast('请选择图片文件', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_35fc560913c0") : "请选择图片文件"), 'error');
         return;
       }
       const file = fileInput.files[0];
       const maxSize = (typeof uploadConfig !== 'undefined' ? uploadConfig.max_image_size_mb : 10) * 1024 * 1024;
       if (file.size > maxSize) {
-        showToast(`图片不能超过${maxSize / 1024 / 1024}MB`, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_1ecca18fc83f", { value0: maxSize / 1024 / 1024 }) : `图片不能超过${maxSize / 1024 / 1024}MB`), 'error');
         return;
       }
 
@@ -4553,13 +4553,13 @@
       const listEl = document.getElementById('createLocationMultiImageList');
 
       if (!fileInput.files || !fileInput.files[0]) {
-        showToast('请选择图片文件', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_35fc560913c0") : "请选择图片文件"), 'error');
         return;
       }
       const file = fileInput.files[0];
       const maxSize = (typeof uploadConfig !== 'undefined' ? uploadConfig.max_image_size_mb : 10) * 1024 * 1024;
       if (file.size > maxSize) {
-        showToast(`图片不能超过${maxSize / 1024 / 1024}MB`, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_1ecca18fc83f", { value0: maxSize / 1024 / 1024 }) : `图片不能超过${maxSize / 1024 / 1024}MB`), 'error');
         return;
       }
 
@@ -4699,14 +4699,14 @@
     async function generateCanvasCharacterVoiceDesc() {
       const characterName = document.getElementById('editCharacterNameInput').value.trim();
       if (!characterName) {
-        showToast('请输入角色名称', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_089ccdbcd684") : "请输入角色名称"), 'error');
         return;
       }
       const voiceInput = document.getElementById('editCharacterVoiceInput');
       const node = state.nodes.find(n => n.id === currentEditingCharacterNodeId);
       const hasExistingVoice = !!(node && node.data && node.data.default_voice);
       if (!voiceInput.value && !hasExistingVoice) {
-        showToast('请先上传参考音频，音色描述跟随参考音频生成', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_7b1f9433ae91") : "请先上传参考音频，音色描述跟随参考音频生成"), 'error');
         return;
       }
       const btn = document.getElementById('editCharacterVoiceDescBtn');
@@ -4743,9 +4743,9 @@
         const data = await response.json();
         if (!data.success) throw new Error(data.error || '生成失败');
         document.getElementById('editCharacterVoiceDescInput').value = data.voice_desc || '';
-        showToast('音色描述已生成，可手动修改后保存', 'success');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_502f90b1d07b") : "音色描述已生成，可手动修改后保存"), 'success');
       } catch (error) {
-        showToast('生成音色描述失败: ' + error.message, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_3854b238f74a") : "生成音色描述失败: ") + error.message, 'error');
       } finally {
         btn.textContent = originalText;
         updateCanvasVoiceDescBtnState();
@@ -4767,14 +4767,14 @@
       
       const name = nameInput.value.trim();
       if (!name) {
-        showToast('请输入角色名称', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_089ccdbcd684") : "请输入角色名称"), 'error');
         nameInput.focus();
         return;
       }
       
       const node = state.nodes.find(n => n.id === currentEditingCharacterNodeId);
       if (!node || !node.data || !node.data.id) {
-        showToast('找不到角色信息', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_984ad8c73650") : "找不到角色信息"), 'error');
         return;
       }
       
@@ -4782,7 +4782,7 @@
       if (imageInput.files.length > 0) {
         const maxSize = uploadConfig.max_image_size_mb * 1024 * 1024;
         if (imageInput.files[0].size > maxSize) {
-          showToast(`图片文件不能超过${uploadConfig.max_image_size_mb}MB`, 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_c6912536f2c9", { value0: uploadConfig.max_image_size_mb }) : `图片文件不能超过${uploadConfig.max_image_size_mb}MB`), 'error');
           imageInput.value = '';
           return;
         }
@@ -4851,7 +4851,7 @@
         const result = await response.json();
         
         if (result.code === 0) {
-          showToast('角色更新成功', 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_c621f4f3765a") : "角色更新成功"), 'success');
           // 角色音频是画布本地数据（服务端角色表无此字段），整体替换 data 时须保留
           result.data.audios = (node.data && Array.isArray(node.data.audios)) ? node.data.audios : [];
           node.data = result.data;
@@ -4931,11 +4931,11 @@
           currentEditingCharacterNodeId = null;
           safeAutoSave();
         } else {
-          showToast(result.message || '更新失败', 'error');
+          showToast(result.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_ec99e5c45d64") : "更新失败"), 'error');
         }
       } catch (error) {
         console.error('更新角色失败:', error);
-        showToast('更新失败', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ec99e5c45d64") : "更新失败"), 'error');
       } finally {
         saveBtn.disabled = false;
         saveBtn.textContent = '保存';
@@ -4968,13 +4968,13 @@
       const listEl = document.getElementById('editCharacterMultiImageList');
 
       if (!fileInput.files || !fileInput.files[0]) {
-        showToast('请选择图片文件', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_35fc560913c0") : "请选择图片文件"), 'error');
         return;
       }
       const file = fileInput.files[0];
       const maxSize = (typeof uploadConfig !== 'undefined' ? uploadConfig.max_image_size_mb : 10) * 1024 * 1024;
       if (file.size > maxSize) {
-        showToast(`图片不能超过${maxSize / 1024 / 1024}MB`, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_1ecca18fc83f", { value0: maxSize / 1024 / 1024 }) : `图片不能超过${maxSize / 1024 / 1024}MB`), 'error');
         return;
       }
 

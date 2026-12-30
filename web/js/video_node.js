@@ -183,13 +183,13 @@
 
         // 立即上传到服务器获取永久URL
         try {
-          showToast(window.t ? window.t('uploading_video') : '正在上传视频...', 'info');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('uploading_video') : (typeof window !== 'undefined' && window.t ? window.t("legacy_652f2719027b") : "正在上传视频..."), 'info');
           const permanentUrl = await uploadFile(file);
           if(permanentUrl){
             // 更新为服务器URL（保持封面帧+悬停播放行为）
             node.data.url = permanentUrl;
             setupVideoThumbnail(thumbVideo, permanentUrl);
-            showToast(window.t ? window.t('video_upload_success') : '视频上传成功', 'success');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('video_upload_success') : (typeof window !== 'undefined' && window.t ? window.t("legacy_56275d11122a") : "视频上传成功"), 'success');
 
             // 上传完成前已加入时间轴的片段持有 blob: 临时地址（服务端无法下载），同步为永久地址
             if (state.timeline && Array.isArray(state.timeline.clips)) {
@@ -205,7 +205,7 @@
           }
         } catch(error){
           console.error('视频上传失败:', error);
-          showToast(window.t ? window.t('video_upload_failed') : '视频上传失败，刷新页面后将丢失', 'error');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('video_upload_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_8ed971d10025") : "视频上传失败，刷新页面后将丢失"), 'error');
         } finally {
           uploadingOverlay.style.display = 'none';
         }
@@ -249,7 +249,7 @@
       downloadBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
         if(!node.data.url){
-          showToast(window.t ? window.t('no_downloadable_video') : '没有可下载的视频', 'error');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('no_downloadable_video') : (typeof window !== 'undefined' && window.t ? window.t("legacy_50ae231ee5d4") : "没有可下载的视频"), 'error');
           return;
         }
 
@@ -263,10 +263,10 @@
 
         try {
           await window.downloadWithAuth(node.data.url, filename);
-          showToast(window.t ? window.t('start_download') : '开始下载', 'success');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('start_download') : (typeof window !== 'undefined' && window.t ? window.t("legacy_541961415c3d") : "开始下载"), 'success');
         } catch (err) {
           if (err && err.status === 401) return;
-          showToast((err && err.message) || '下载失败', 'error');
+          showToast((err && err.message) || (typeof window !== 'undefined' && window.t ? window.t("legacy_8a03e35ad323") : "下载失败"), 'error');
         }
       });
 

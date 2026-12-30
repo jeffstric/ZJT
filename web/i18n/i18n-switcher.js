@@ -10,10 +10,7 @@
 window.ZJTi18nSwitcher = (() => {
   const i18n = window.ZJTi18n;
 
-  const languages = [
-    { code: 'zh-CN', name: '中文', nativeName: '中文' },
-    { code: 'en', name: 'English', nativeName: 'English' }
-  ];
+  const languages = i18n.getLanguages();
 
   /**
    * 创建语言切换器 DOM
@@ -25,23 +22,37 @@ window.ZJTi18nSwitcher = (() => {
     const btn = document.createElement('button');
     btn.className = 'language-switcher-btn';
     btn.type = 'button';
-    btn.title = '切换语言 / Switch Language';
+    btn.title = 'Language / 语言';
+    btn.setAttribute('aria-label', btn.title);
+    btn.setAttribute('aria-haspopup', 'listbox');
     btn.innerHTML = `
-      <span class="language-icon">🌍</span>
-      <span class="language-name">${getCurrentLanguageName()}</span>
+      <span class="language-icon" aria-hidden="true">🌐</span>
+      <span class="language-name"></span>
     `;
+    btn.querySelector('.language-name').textContent = getCurrentLanguageName();
 
     const dropdown = document.createElement('div');
     dropdown.className = 'language-dropdown';
+    dropdown.setAttribute('role', 'listbox');
+    dropdown.setAttribute('aria-label', btn.title);
 
     languages.forEach((lang) => {
       const option = document.createElement('div');
       option.className = 'language-option';
+      option.setAttribute('role', 'option');
+      option.setAttribute('aria-selected', String(lang.code === i18n.getLocale()));
       if (lang.code === i18n.getLocale()) {
         option.classList.add('active');
       }
-      option.textContent = lang.nativeName;
       option.dataset.locale = lang.code;
+      const badge = document.createElement('span');
+      badge.className = 'language-option-badge';
+      badge.textContent = lang.shortName;
+      badge.setAttribute('aria-hidden', 'true');
+      const name = document.createElement('span');
+      name.dir = 'auto';
+      name.textContent = lang.nativeName;
+      option.append(badge, name);
       option.addEventListener('click', () => {
         selectLanguage(lang.code, container);
       });
@@ -70,7 +81,9 @@ window.ZJTi18nSwitcher = (() => {
       // 更新活跃状态
       dropdown.querySelectorAll('.language-option').forEach((opt) => {
         opt.classList.remove('active');
-        if (opt.dataset.locale === i18n.getLocale()) {
+        const selected = opt.dataset.locale === i18n.getLocale();
+        opt.setAttribute('aria-selected', String(selected));
+        if (selected) {
           opt.classList.add('active');
         }
       });
@@ -94,15 +107,12 @@ window.ZJTi18nSwitcher = (() => {
     const dropdown = container.querySelector('.language-dropdown');
     dropdown.classList.remove('show');
 
-    await i18n.setLocale(locale, ['common', 'video_workflow', 'index', 'marketing_agent', 'admin', 'workflow_list', 'storyboard']);
+    await i18n.setLocale(locale);
 
     // 重新扫描所有 data-i18n 属性
     if (window.ZJTi18nDOM) {
       window.ZJTi18nDOM.scanDOM(document);
     }
-
-    // 更新 HTML lang 属性
-    document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
   }
 
   /**
