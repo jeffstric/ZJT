@@ -3096,12 +3096,12 @@
                     });
                     if (isWechatBrowser()) {
                         setTimeout(() => {
-                            alert('请长按图片，然后选择"保存图片"');
+                            alert((typeof window !== 'undefined' && window.t ? window.t("legacy_8397395401df") : "请长按图片，然后选择\"保存图片\""));
                         }, 500);
                     }
                 } catch (e) {
                     if (e && e.status === 401) return;
-                    alert((e && e.message) || '下载失败');
+                    alert((e && e.message) || (typeof window !== 'undefined' && window.t ? window.t("legacy_8a03e35ad323") : "下载失败"));
                 }
             }
             // 挂载到全局，供原生 HTML onclick 调用
@@ -3182,7 +3182,7 @@
             async function doPublish(aiToolId, title) {
                 const numericId = Number(aiToolId);
                 if (!numericId || Number.isNaN(numericId)) {
-                    showError('发布失败：无效的任务ID');
+                    showError((typeof window !== 'undefined' && window.t ? window.t("legacy_ea483916d358") : "发布失败：无效的任务ID"));
                     return;
                 }
                 try {
@@ -3229,7 +3229,7 @@
                     });
                     scrollToBottom({ force: true });
                 } catch (e) {
-                    showError(e.message || '发布失败');
+                    showError(e.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_c8bceff124ed") : "发布失败"));
                 }
             }
 
@@ -7139,7 +7139,7 @@
                             mediaItem.uploadFailed = true;
                             mediaItems.value = [...mediaItems.value];
                         }
-                        showError(data.error || '音频上传失败');
+                        showError(data.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_98a0015f299f") : "音频上传失败"));
                     }
                 } catch (e) {
                     audioItem.uploading = false;

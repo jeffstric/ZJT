@@ -63,7 +63,7 @@
       },
       async openEditor(skill) {
         if (!this.userId) {
-          alert('请先登录');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_48144f96c150") : "请先登录"));
           return;
         }
         this.editingSkill = skill;
@@ -119,8 +119,8 @@
         }
       },
       async resetSkill(skill) {
-        if (!this.userId) { alert('请先登录'); return; }
-        if (!confirm(`确定要将「${skill.display_name || skill.skill_name}」恢复为默认配置吗？`)) return;
+        if (!this.userId) { alert((typeof window !== 'undefined' && window.t ? window.t("legacy_48144f96c150") : "请先登录")); return; }
+        if (!confirm((typeof window !== 'undefined' && window.t ? window.t("legacy_cf4f2065789a", { value0: skill.display_name || skill.skill_name }) : `确定要将「${skill.display_name || skill.skill_name}」恢复为默认配置吗？`))) return;
         try {
           const res = await axios.delete(`/api/skills/${skill.skill_name}`, {
             params: { user_id: this.userId, auth_token: this.authToken },
@@ -129,10 +129,10 @@
           if (res.data.success) {
             this.loadSkills();
           } else {
-            alert(res.data.error || '重置失败');
+            alert(res.data.error || (typeof window !== 'undefined' && window.t ? window.t("legacy_4230b353344a") : "重置失败"));
           }
         } catch (e) {
-          alert('重置失败：' + (e.response?.data?.error || e.message));
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_13e4133b5f3a") : "重置失败：") + (e.response?.data?.error || e.message));
         }
       },
       handleTabKey(e) {

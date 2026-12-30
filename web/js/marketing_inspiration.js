@@ -1081,7 +1081,7 @@ async function uploadMediaFile(file) {
     console.error('[Inspiration] Upload failed:', e);
     item.uploading = false;
     item.uploadFailed = true;
-    showToast('上传失败: ' + file.name);
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_69167075edb5") : "上传失败: ") + file.name);
   }
 }
 
@@ -1089,11 +1089,11 @@ function handleFileSelect(files) {
   if (!files || files.length === 0) return;
   for (const file of files) {
     if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) {
-      showToast('不支持的文件类型: ' + file.name);
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_c1107b614c0c") : "不支持的文件类型: ") + file.name);
       continue;
     }
     if (file.size > 100 * 1024 * 1024) {
-      showToast('文件过大: ' + file.name);
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_4339caea63c8") : "文件过大: ") + file.name);
       continue;
     }
     uploadMediaFile(file);
@@ -1193,7 +1193,7 @@ async function initPage() {
         try {
           await goToGenerateFromPublication(id);
         } catch (e) {
-          showToast('做同款失败');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_4eba4d3d9330") : "做同款失败"));
         }
         return;
       }

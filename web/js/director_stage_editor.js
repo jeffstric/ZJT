@@ -1848,7 +1848,7 @@
       self._envLoading = false;
       self.renderEnvSection();
       self.setStatus('全景环境加载失败');
-      if (typeof showToast === 'function') showToast('全景环境图片加载失败', 'error');
+      if (typeof showToast === 'function') showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_8448b4132a1c") : "全景环境图片加载失败"), 'error');
     });
   };
 
@@ -1904,7 +1904,7 @@
       self.renderEnvSection();
       var msg = 'GLB 环境加载失败: ' + ((err && err.message) || err);
       self.setStatus(msg);
-      if (typeof showToast === 'function') showToast('GLB 环境加载失败', 'error');
+      if (typeof showToast === 'function') showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_17621dab32b4") : "GLB 环境加载失败"), 'error');
     });
   };
 
@@ -4005,11 +4005,11 @@
       if (typeof safeAutoSave === 'function') safeAutoSave();
       this.setStatus(imgNodeId ? '快照已导出，已在画布生成图片节点' : '快照已导出并更新节点缩略图');
       if (typeof showToast === 'function') {
-        showToast(imgNodeId ? '快照已导出，已在画布生成图片节点' : '导演台快照已导出', 'success');
+        showToast(imgNodeId ? (typeof window !== 'undefined' && window.t ? window.t("legacy_c19c78a87f5e") : "快照已导出，已在画布生成图片节点") : (typeof window !== 'undefined' && window.t ? window.t("legacy_618850855f8c") : "导演台快照已导出"), 'success');
       }
     } catch (err) {
       console.error('导出快照失败:', err);
-      if (typeof showToast === 'function') showToast('导出快照失败: ' + (err.message || err), 'error');
+      if (typeof showToast === 'function') showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_30c0f4dfef81") : "导出快照失败: ") + (err.message || err), 'error');
       this.setStatus('导出失败');
     } finally {
       btn.disabled = false;
@@ -4127,11 +4127,11 @@
       }
       if (typeof safeAutoSave === 'function') safeAutoSave();
       this.setStatus(vidNodeId ? '录制已上传，已在画布生成视频节点' : '录制已上传并更新节点数据');
-      if (typeof showToast === 'function') showToast('导演台视频已导出', 'success');
+      if (typeof showToast === 'function') showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_7122401db6a7") : "导演台视频已导出"), 'success');
     } catch (err) {
       console.error('录制上传失败:', err);
       this.setStatus('录制上传失败: ' + (err && err.message ? err.message : err));
-      if (typeof showToast === 'function') showToast('录制上传失败', 'error');
+      if (typeof showToast === 'function') showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_e7619be81f2b") : "录制上传失败"), 'error');
     }
   };
 
@@ -4193,7 +4193,7 @@
 
   DirectorEditor.prototype.open = function () {
     if (!window.THREE) {
-      if (typeof showToast === 'function') showToast('导演台 3D 组件加载失败，请刷新页面重试', 'error');
+      if (typeof showToast === 'function') showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_89296ccd207c") : "导演台 3D 组件加载失败，请刷新页面重试"), 'error');
       return false;
     }
     this.injectDom();
@@ -4375,7 +4375,7 @@
       return ed.open();
     } catch (err) {
       console.error('打开导演台失败:', err);
-      if (typeof showToast === 'function') showToast('打开导演台失败: ' + (err.message || err), 'error');
+      if (typeof showToast === 'function') showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_e991b459586f") : "打开导演台失败: ") + (err.message || err), 'error');
       ed = null;
       return false;
     }

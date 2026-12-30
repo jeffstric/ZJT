@@ -1388,5 +1388,22 @@
   "label_spatial_prompt": "空间提示词",
   "label_spatial_prompt_frozen": "生成依据 · 空间以 3D 为准",
   "btn_go_spatial_adjust": "去 3D 调整",
-  "hint_spatial_prompt_editable": "写机位/人物位置/背景，画面描述保持纯叙事"
+  "hint_spatial_prompt_editable": "写机位/人物位置/背景，画面描述保持纯叙事",
+  "home_page_title": "智剧通 AI短剧制作平台",
+  "option_no_parent_scene": "无（顶层场景）",
+  "voice_gender_child": "童声",
+  "voice_picker_not_configured": "火山语音合成尚未配置，请联系管理员填写 volcengine_tts 配置",
+  "voice_preview_playing": "播放中…",
+  "voice_preview_failed": "试听失败，请稍后重试",
+  "code_required": "请输入验证码",
+  "invalid_phone": "请输入有效的手机号",
+  "local_mode_tip": "本地模式：可使用任意手机号和密码登录",
+  "login_success": "登录成功！",
+  "password_reset_success": "密码重置成功，请使用新密码登录！",
+  "password_too_short": "密码长度至少为 6 位",
+  "passwords_not_match": "两次输入的密码不一致",
+  "phone_required": "请输入手机号和密码",
+  "register_success": "注册成功！",
+  "terms_agreement": "我已阅读并同意",
+  "user_agreement": "用户协议"
 }

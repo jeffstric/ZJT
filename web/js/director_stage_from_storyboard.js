@@ -453,12 +453,12 @@
 
     var rec = replayShotSpatialChain(frameNode);
     if (!rec) {
-      showToast(tr('director_stage_from_sb_no_data', '该分镜没有可用的 3D 空间数据'), 'error');
+      showToast(tr('director_stage_from_sb_no_data', (typeof window !== 'undefined' && window.t ? window.t("legacy_2451f8694379") : "该分镜没有可用的 3D 空间数据")), 'error');
       return null;
     }
     if (rec.ctx.errors.length) {
       console.warn('[导演台转换] 代码重放异常:', rec.ctx.errors);
-      showToast(tr('director_stage_from_sb_replay_warn', '部分空间代码执行异常，已按可用结果转换'), 'info');
+      showToast(tr('director_stage_from_sb_replay_warn', (typeof window !== 'undefined' && window.t ? window.t("legacy_4750546c15ee") : "部分空间代码执行异常，已按可用结果转换")), 'info');
     }
 
     var newNodeId = window.createDirectorStageNode({
@@ -468,7 +468,7 @@
     });
     var node = st.nodes.find(function (n) { return n.id === newNodeId; });
     if (!node) {
-      showToast(tr('director_stage_from_sb_create_fail', '导演台节点创建失败'), 'error');
+      showToast(tr('director_stage_from_sb_create_fail', (typeof window !== 'undefined' && window.t ? window.t("legacy_32623d403f90") : "导演台节点创建失败")), 'error');
       return null;
     }
 

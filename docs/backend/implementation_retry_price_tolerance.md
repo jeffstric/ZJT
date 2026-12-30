@@ -86,7 +86,8 @@ extra_config.implementation_lock / 用户 lock   （固定供应商：不切换�
 保存失败回滚开关状态。
 JS：`web/js/index_app.js`（计算属性 `retryPriceToleranceExample` 生成示例；
 `loadRetryPriceTolerance` / `handleRetryPriceToleranceChange` 随
-`loadImplementationPreferences` 一并加载）。
+`loadImplementationPreferences` 一并加载）。用户设置的固定文案、保存反馈和统计时长使用
+`web/i18n/locales/<locale>/user_settings.json` 中的词条，支持全部 13 种界面语言。
 
 作用范围同实现方偏好：同一 `user_id` 的任务失败重试都会遵守，与入口无关
 （分镜 / 营销智能体 / 工作流 / CLI）。

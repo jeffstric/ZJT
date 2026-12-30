@@ -694,8 +694,7 @@ async function handleCancelSceneTask(target) {
     if (state.sceneTaskCancelByToolId[key]) return;
 
     const confirmed = window.confirm(t(
-        'ai_task_cancel_confirm',
-        '确认取消该排队中的任务？取消后将退还已扣算力。',
+        'ai_task_cancel_confirm', '确认取消该排队中的任务？取消后将退还已扣算力。',
     ));
     if (!confirmed) return;
 
@@ -4816,10 +4815,10 @@ async function persistPromptValue(scene, type, value) {
     } catch (e) {
         // 409 spatial_prompt_frozen（3D 生成后字段冻结）：提示用户去 3D 编辑器
         if (String(e && e.message || '').includes('409') || (e && e.code === 'spatial_prompt_frozen')) {
-            showToast('空间由 3D 决定，请到 3D 编辑器调整', 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_4959f01b058c") : "空间由 3D 决定，请到 3D 编辑器调整"), 'error');
         } else {
             console.error(e);
-            showToast(e && e.message ? e.message : '保存失败', 'error');
+            showToast(e && e.message ? e.message : (typeof window !== 'undefined' && window.t ? window.t("legacy_6309a3bb5ba4") : "保存失败"), 'error');
         }
     }
 }

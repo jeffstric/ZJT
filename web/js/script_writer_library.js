@@ -412,7 +412,7 @@
             else if (fileType === 'scripts' && typeof showScriptViewer === 'function') showScriptViewer(name, rec);
             document.getElementById('view-modal').classList.add('show');
         } catch (err) {
-            if (typeof showError === 'function') showError(t('error_view_file_failed', { error: err.message }) || ('查看失败: ' + err.message));
+            if (typeof showError === 'function') showError(t('error_view_file_failed', { error: err.message }) || ((typeof window !== 'undefined' && window.t ? window.t("legacy_88f1d8eadf61") : "查看失败: ") + err.message));
         }
     }
 
@@ -421,7 +421,7 @@
             var rec = await fetchDetail(fileType, id);
             if (!isOwnAsset(rec.user_id)) {
                 if (typeof showError === 'function') {
-                    showError(t('library_edit_owner_only', '仅创建者可编辑，创建者 ' + formatCreatorTag(rec.user_id)));
+                    showError(t('library_edit_owner_only', (typeof window !== 'undefined' && window.t ? window.t("legacy_1e7c96aa6ac5") : "仅创建者可编辑，创建者 ") + formatCreatorTag(rec.user_id)));
                 }
                 return;
             }
@@ -441,7 +441,7 @@
             else if (fileType === 'scripts' && typeof showScriptEditor === 'function') showScriptEditor(currentEditFile.fileName, rec);
             document.getElementById('edit-modal').classList.add('show');
         } catch (err) {
-            if (typeof showError === 'function') showError(t('error_edit_failed', { error: err.message }) || ('打开编辑失败: ' + err.message));
+            if (typeof showError === 'function') showError(t('error_edit_failed', { error: err.message }) || ((typeof window !== 'undefined' && window.t ? window.t("legacy_db1b18f513b4") : "打开编辑失败: ") + err.message));
         }
     }
 
@@ -612,7 +612,7 @@
             var rec = await fetchDetail(fileType, id);
             if (!isOwnAsset(rec.user_id)) {
                 if (typeof showError === 'function') {
-                    showError(t('library_delete_owner_only', '仅创建者可删除，创建者 ' + formatCreatorTag(rec.user_id)));
+                    showError(t('library_delete_owner_only', (typeof window !== 'undefined' && window.t ? window.t("legacy_0c99a07279c1") : "仅创建者可删除，创建者 ") + formatCreatorTag(rec.user_id)));
                 }
                 return;
             }

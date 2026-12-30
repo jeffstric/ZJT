@@ -364,7 +364,7 @@
     closePanoramaFullscreen(false);
     opts = opts || {};
     if (typeof window.pannellum === 'undefined') {
-      showToast('全景查看器脚本未加载', 'error');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_fd8385c5d668") : "全景查看器脚本未加载"), 'error');
       return;
     }
     var snapDefaults = (opts.getSnapshot && opts.getSnapshot()) || { size: '1K', ratio: '16:9' };
@@ -375,19 +375,19 @@
     overlay.innerHTML =
       '<div class="panorama-fullscreen-panel">' +
         '<div class="panorama-fullscreen-header">' +
-          '<div class="panorama-fullscreen-title">' + (window.t ? window.t('panorama_fullscreen_title') : '360° 全景查看') + '</div>' +
+          '<div class="panorama-fullscreen-title">' + (typeof window !== 'undefined' && window.t ? window.t('panorama_fullscreen_title') : '360° 全景查看') + '</div>' +
           '<div class="panorama-fullscreen-actions">' +
             snapshotSelectHtml('panorama-fs-snap', snapDefaults.size, snapDefaults.ratio) +
-            '<button type="button" class="panorama-fs-btn panorama-fs-snapshot">' + (window.t ? window.t('panorama_snapshot_btn') : '截图') + '</button>' +
-            '<button type="button" class="panorama-fs-btn panorama-fs-reset">' + (window.t ? window.t('panorama_reset_view') : '重置视角') + '</button>' +
-            '<button type="button" class="panorama-fs-btn panorama-fs-rotate">' + (window.t ? window.t('panorama_auto_rotate') : '自动旋转') + '</button>' +
-            '<button type="button" class="panorama-fs-btn panorama-fs-close">✕ ' + (window.t ? window.t('panorama_close') : '关闭') + '</button>' +
+            '<button type="button" class="panorama-fs-btn panorama-fs-snapshot">' + (typeof window !== 'undefined' && window.t ? window.t('panorama_snapshot_btn') : '截图') + '</button>' +
+            '<button type="button" class="panorama-fs-btn panorama-fs-reset">' + (typeof window !== 'undefined' && window.t ? window.t('panorama_reset_view') : '重置视角') + '</button>' +
+            '<button type="button" class="panorama-fs-btn panorama-fs-rotate">' + (typeof window !== 'undefined' && window.t ? window.t('panorama_auto_rotate') : '自动旋转') + '</button>' +
+            '<button type="button" class="panorama-fs-btn panorama-fs-close">✕ ' + (typeof window !== 'undefined' && window.t ? window.t('panorama_close') : '关闭') + '</button>' +
           '</div>' +
         '</div>' +
         '<div class="panorama-fullscreen-body"><div class="panorama-fullscreen-viewer"></div></div>' +
         '<div class="panorama-fullscreen-hint">' +
           '<span class="panorama-fs-flash" style="display:none;"></span>' +
-          '<span>' + (window.t ? window.t('panorama_fullscreen_hint') : '按住拖拽可环顾 360° 任意角度 · 滚轮缩放视野') + '</span>' +
+          '<span>' + (typeof window !== 'undefined' && window.t ? window.t('panorama_fullscreen_hint') : '按住拖拽可环顾 360° 任意角度 · 滚轮缩放视野') + '</span>' +
         '</div>' +
       '</div>';
     document.body.appendChild(overlay);
@@ -396,7 +396,7 @@
     var viewer = createPanoramaViewer(viewerEl, proxyImageUrl(imageUrl), computePanoramaFov(ratioStr), initialView, { mouseZoom: true });
     if (!viewer) {
       closePanoramaFullscreen(false);
-      showToast('全景查看器脚本未加载', 'error');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_fd8385c5d668") : "全景查看器脚本未加载"), 'error');
       return;
     }
     var rotating = false;
@@ -615,14 +615,14 @@
             if (!scenePrompt) return;
             node.data.prompt = scenePrompt;
             promptEl.value = scenePrompt;
-            showToast(tr('panorama_scene_prompt_filled', '已按场景「{name}」填充描述，可直接生成该场景的 360 全景图', { name: fromNode.data.name || '' }), 'info');
+            showToast(tr('panorama_scene_prompt_filled', (typeof window !== 'undefined' && window.t ? window.t("legacy_3efb56d8393f") : "已按场景「{name}」填充描述，可直接生成该场景的 360 全景图"), { name: fromNode.data.name || '' }), 'info');
             safeAutoSave();
           } else if (fromNode.type === 'image') {
             var imgPrompt = String(fromNode.data.prompt || '').trim();
             if (imgPrompt) {
               node.data.prompt = imgPrompt;
               promptEl.value = imgPrompt;
-              showToast(tr('panorama_image_prompt_filled', '已按图片节点提示词填充描述，可按需修改'), 'info');
+              showToast(tr('panorama_image_prompt_filled', (typeof window !== 'undefined' && window.t ? window.t("legacy_18f7c7234c5f") : "已按图片节点提示词填充描述，可按需修改")), 'info');
               safeAutoSave();
             } else {
               // 任意图片（上传图/无提示词）→ VL 识图生成场景描述
@@ -684,7 +684,7 @@
                 if (String(node.data.prompt || '').trim() || promptEl.value.trim()) return;
                 node.data.prompt = data.description;
                 promptEl.value = data.description;
-                showToast(tr('panorama_image_prompt_described', '已识图生成场景描述，可按需修改'), 'info');
+                showToast(tr('panorama_image_prompt_described', (typeof window !== 'undefined' && window.t ? window.t("legacy_194f317c9172") : "已识图生成场景描述，可按需修改")), 'info');
                 safeAutoSave();
               } else {
                 updateStatus(tr('panorama_describe_failed', '识图生成描述失败，可手动输入'), '#d97706');
@@ -913,7 +913,7 @@
           } else {
             // pannellum 未加载时降级为平面预览
             viewerEl.innerHTML = '<img src="' + proxyImageUrl(imageUrl) + '" style="width:100%; border-radius:6px; display:block;" />';
-            showToast(tr('panorama_viewer_missing', '全景查看器脚本未加载，已降级为平面预览'), 'warning');
+            showToast(tr('panorama_viewer_missing', (typeof window !== 'undefined' && window.t ? window.t("legacy_23997559abdc") : "全景查看器脚本未加载，已降级为平面预览")), 'warning');
           }
         }
         el._showPanoramaViewer = showViewer;
@@ -993,7 +993,7 @@
               if (!uploadedUrl) throw new Error(tr('panorama_snapshot_upload_failed', '截图上传失败'));
               var normalized = normalizeImageUrl(uploadedUrl);
               createSnapshotImageNode(normalized, ratio);
-              showToast(tr('panorama_snapshot_success', '视角截图已生成图片节点'), 'success');
+              showToast(tr('panorama_snapshot_success', (typeof window !== 'undefined' && window.t ? window.t("legacy_492e0a3cf52b") : "视角截图已生成图片节点")), 'success');
               safeAutoSave();
               if (typeof fetchComputingPower === 'function') fetchComputingPower();
               return { ok: true };
@@ -1083,7 +1083,7 @@
           e.stopPropagation();
           var prompt = String(promptEl.value || '').trim();
           if (!prompt) {
-            showToast(tr('panorama_no_prompt', '请先输入场景描述（可点击"模板"快速填充）'), 'warning');
+            showToast(tr('panorama_no_prompt', (typeof window !== 'undefined' && window.t ? window.t("legacy_0907f92419d6") : "请先输入场景描述（可点击\"模板\"快速填充）")), 'warning');
             return;
           }
 
@@ -1096,7 +1096,7 @@
           var model = node.data.model;
           var taskId = window.TaskConfig ? window.TaskConfig.getTaskIdByKey(model, category) : null;
           if (!taskId) {
-            showToast(tr('panorama_task_config_missing', '未找到该模型的任务配置，请稍后重试'), 'error');
+            showToast(tr('panorama_task_config_missing', (typeof window !== 'undefined' && window.t ? window.t("legacy_1c163f198122") : "未找到该模型的任务配置，请稍后重试")), 'error');
             return;
           }
 
@@ -1119,7 +1119,7 @@
               if (checkData.success && checkData.data) {
                 var userPower = checkData.data.computing_power != null ? checkData.data.computing_power : 0;
                 if (userPower < totalPower) {
-                  showToast(tr('panorama_insufficient_power', '算力不足（需要 {need}，当前 {current}）', { need: totalPower, current: userPower }), 'error');
+                  showToast(tr('panorama_insufficient_power', (typeof window !== 'undefined' && window.t ? window.t("legacy_123614a50c30") : "算力不足（需要 {need}，当前 {current}）"), { need: totalPower, current: userPower }), 'error');
                   return;
                 }
               }
@@ -1157,7 +1157,7 @@
             var projectIds = data.project_ids;
             node.data.project_ids = projectIds;
             safeAutoSave();
-            showToast(tr('panorama_submitted', '任务已提交，正在生成全景图...'), 'info');
+            showToast(tr('panorama_submitted', (typeof window !== 'undefined' && window.t ? window.t("legacy_48833998b633") : "任务已提交，正在生成全景图...")), 'info');
 
             // 为每张结果创建标准图片节点（可被下游节点复用），并连接 全景 → 图片
             var createdImageNodeIds = [];
@@ -1229,7 +1229,7 @@
                 renderAllConnections();
                 setBtnReady(generateBtn, tr('panorama_generate_btn', '生成全景图'));
                 updateStatus(tr('panorama_success', '全景图生成成功！拖拽预览图可环顾四周，或点击"全屏查看"'), '#22c55e');
-                showToast(tr('panorama_success_toast', '360°全景图生成成功！'), 'success');
+                showToast(tr('panorama_success_toast', (typeof window !== 'undefined' && window.t ? window.t("legacy_7298c66b02d0") : "360°全景图生成成功！")), 'success');
                 safeAutoSave();
                 if (typeof fetchComputingPower === 'function') fetchComputingPower();
               },
@@ -1247,7 +1247,7 @@
             node.data.project_ids = null;
             setBtnReady(generateBtn, tr('panorama_generate_btn', '生成全景图'));
             updateStatus('生成失败: ' + (error.message || error), '#dc2626');
-            showToast('生成失败: ' + (error.message || error), 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_d2b740fbeecc") : "生成失败: ") + (error.message || error), 'error');
           }
         });
 

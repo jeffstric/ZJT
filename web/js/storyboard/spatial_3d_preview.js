@@ -2549,7 +2549,7 @@ class Spatial3dSession {
         const modelId = typeof llm === 'object' ? (llm && (llm.model_id || llm.id)) : null;
         const vendorId = typeof llm === 'object' ? (llm && (llm.vendor_id)) : null;
         if (!model || modelId == null) {
-            showToast('请先在下方选择对话模型', 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_9052d4a73a31") : "请先在下方选择对话模型"), 'error');
             this._refreshChatModelOptions();
             return;
         }
@@ -2610,7 +2610,7 @@ class Spatial3dSession {
             const oldCode = preview.three_scene.code || '';
             const scene = this._sceneForPreview(preview);
             if (!scene || !scene._fullPrompt) {
-                showToast('调整保存失败：分镜数据缺失', 'error');
+                showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_cf5d770992cc") : "调整保存失败：分镜数据缺失"), 'error');
                 return;
             }
             preview.three_scene.code = newCode;
@@ -2629,7 +2629,7 @@ class Spatial3dSession {
             } catch (error) {
                 preview.three_scene.code = oldCode;
                 this.show(this.index);
-                showToast(error.message || '调整保存失败', 'error');
+                showToast(error.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_ea483c1a97af") : "调整保存失败"), 'error');
             }
         } catch (error) {
             this._showChatNote(error.message || '调整失败，请重试', 'error');
@@ -2646,8 +2646,8 @@ class Spatial3dSession {
         const preview = this.previews[this.index];
         if (this._regenBusy || !preview || !isCodePreview(preview)) return;
         const confirmed = window.confirm(
-            '将按本镜画面描述与场景世界重新生成 3D 空间代码，'
-            + '现有站位/机位会被覆盖（不影响其他分镜），且「返回初始」基准会重置为新代码。确定重新生成吗？'
+            (typeof window !== 'undefined' && window.t ? window.t("legacy_3a8662740592") : "将按本镜画面描述与场景世界重新生成 3D 空间代码，")
+            + (typeof window !== 'undefined' && window.t ? window.t("legacy_fc6af24650ca") : "现有站位/机位会被覆盖（不影响其他分镜），且「返回初始」基准会重置为新代码。确定重新生成吗？")
         );
         if (!confirmed) return;
         // 挂起的机位保存必须清掉：旧代码 + 旧机位不能在新代码落库后再写回去
@@ -2656,7 +2656,7 @@ class Spatial3dSession {
         const sceneId = preview.scene_id;
         const scene = this._sceneForPreview(preview);
         if (!scene) {
-            showToast('重新生成失败：分镜数据缺失', 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_e37cd4ef56c9") : "重新生成失败：分镜数据缺失"), 'error');
             return;
         }
         this._regenBusy = true;
@@ -2676,7 +2676,7 @@ class Spatial3dSession {
                 : {});
             const newCode = result && result.three_scene_code;
             if (!result || !result.success || !String(newCode || '').trim()) {
-                showToast((result && result.error) || '重新生成失败，请重试', 'error');
+                showToast((result && result.error) || (typeof window !== 'undefined' && window.t ? window.t("legacy_b34bdb0c9b91") : "重新生成失败，请重试"), 'error');
                 return;
             }
             // 服务端已落库（与补建同路径），前端只同步本地状态，不重复写库
@@ -2701,7 +2701,7 @@ class Spatial3dSession {
             syncShotConformity(sceneId);
             this._showChatNote('✓ 本镜 3D 场景已重新生成', 'ok');
         } catch (error) {
-            showToast(error.message || '重新生成失败，请重试', 'error');
+            showToast(error.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_b34bdb0c9b91") : "重新生成失败，请重试"), 'error');
         } finally {
             this._regenBusy = false;
             btn.disabled = false;
@@ -2988,7 +2988,7 @@ class Spatial3dSession {
             }
             return payload;
         }).catch((error) => {
-            showToast(error.message || '初始布局保存失败', 'error');
+            showToast(error.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_a068cc988fa9") : "初始布局保存失败"), 'error');
         });
     }
 
@@ -3028,14 +3028,14 @@ class Spatial3dSession {
         const initial = scene && scene._fullPrompt
             ? String(scene._fullPrompt.three_scene_code_initial || '') : '';
         if (!initial.trim()) {
-            showToast('还没有可恢复的初始布局', 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_8ee3390885b5") : "还没有可恢复的初始布局"), 'error');
             return;
         }
         if (sameSetCamera(this._liveSceneCode(preview), initial)) {
-            showToast('当前已经是初始布局', 'info');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_7f976e1010da") : "当前已经是初始布局"), 'info');
             return;
         }
-        const confirmed = window.confirm('本镜 3D 空间会恢复成最初保存的布局，打开后的机位调整会丢掉。确定返回初始吗？');
+        const confirmed = window.confirm((typeof window !== 'undefined' && window.t ? window.t("legacy_e4f7eabad449") : "本镜 3D 空间会恢复成最初保存的布局，打开后的机位调整会丢掉。确定返回初始吗？"));
         if (!confirmed) return;
         clearTimeout(this._saveTimer);
         this._saveTimer = 0;
@@ -3052,7 +3052,7 @@ class Spatial3dSession {
         } catch (error) {
             preview.three_scene.code = previous;
             this.show(this.index);
-            showToast(error.message || '恢复初始布局失败', 'error');
+            showToast(error.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_ba2a79ca7757") : "恢复初始布局失败"), 'error');
         }
     }
 
@@ -3065,7 +3065,7 @@ class Spatial3dSession {
         if (newCode === oldCode) return;
         const scene = this._sceneForPreview(preview);
         if (!scene || !scene._fullPrompt) {
-            showToast('机位保存失败：分镜数据缺失', 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_74d8900f34c9") : "机位保存失败：分镜数据缺失"), 'error');
             return;
         }
         preview.three_scene.code = newCode;
@@ -3082,7 +3082,7 @@ class Spatial3dSession {
             preview.three_scene.code = oldCode;
             this._refreshCodeSection();
             this._syncInitialButton();
-            showToast(error.message || '机位保存失败', 'error');
+            showToast(error.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_03330262197b") : "机位保存失败"), 'error');
         }
     }
 
@@ -3483,11 +3483,11 @@ async function _openSpatial3dPreviewInner(sceneId) {
     try {
         previews = await fetchSpatialPreviews(state.storyboardId);
     } catch (error) {
-        showToast(error.message || '获取空间预览失败', 'error');
+        showToast(error.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_ac366e90e496") : "获取空间预览失败"), 'error');
         return;
     }
     if (!previews.length) {
-        showToast('当前故事板没有分镜携带空间数据（需效果模式拆分）', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_27dd524f01dc") : "当前故事板没有分镜携带空间数据（需效果模式拆分）"), 'error');
         return;
     }
     let startIndex = previews.findIndex((item) => item.scene_id === sceneId);
@@ -3499,11 +3499,11 @@ async function _openSpatial3dPreviewInner(sceneId) {
             previews = await fetchSpatialPreviews(state.storyboardId, { forceRefresh: true });
             startIndex = previews.findIndex((item) => item.scene_id === sceneId);
         } catch (error) {
-            showToast(error.message || '获取空间预览失败', 'error');
+            showToast(error.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_ac366e90e496") : "获取空间预览失败"), 'error');
             return;
         }
         if (startIndex < 0) {
-            showToast('该分镜没有 3D 空间数据（数据可能已过期，请刷新页面后重试）', 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_1f8f35b4f3bc") : "该分镜没有 3D 空间数据（数据可能已过期，请刷新页面后重试）"), 'error');
             return;
         }
     }
@@ -3513,6 +3513,6 @@ async function _openSpatial3dPreviewInner(sceneId) {
         await ensureMannequinTemplate();
         activePreview = new Spatial3dSession(THREE, previews, startIndex);
     } catch (error) {
-        showToast(error.message || '3D 预览初始化失败', 'error');
+        showToast(error.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_8f284fe72eb1") : "3D 预览初始化失败"), 'error');
     }
 }
