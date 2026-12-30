@@ -270,6 +270,14 @@ HappyWan 复用 Wan3.0 的全部配置项：`llm.qwen.api_key`、`llm.qwen.base_
 
 默认算力按 720P 输出价格及既有公式换算：标准版 0.6 元/秒对应 17 算力/秒，Prime 0.9 元/秒对应 25 算力/秒；480P/1080P 倍率为 0.5/2.0。官方也会对输入视频秒数计费，默认算力仅按输出时长计算，可在实现方管理中按实际渠道成本覆盖。
 
+### 贵州数据宝 TopenRouter 驱动 (HappyWan / HappyWan Prime)
+
+**必需配置**：`topenrouter.api_key`。`topenrouter.base_url` 默认 `https://tp-api.chinadatapay.com:8000`，与现有 Seedance 数据宝实现共用配置组和 `TopenRouter` 实现方显示名。
+
+上述 6 个 HappyWan 任务分别追加对应的数据宝实现：标准版 `happywan_topenrouter_v1` / `happywan_topenrouter_r2v_v1` / `happywan_topenrouter_t2v_v1`（ID 159–161），Prime `happywan_prime_topenrouter_v1` / `happywan_prime_topenrouter_r2v_v1` / `happywan_prime_topenrouter_t2v_v1`（ID 162–164）。标准版与 Prime 仍使用各自独立任务，不合并模型分组。
+
+创建接口为 `POST /api/v1/services/aigc/video-generation/video-synthesis`，查询接口为 `GET /api/v1/tasks/{task_id}`。鉴权使用 Bearer Token，创建请求不发送 `X-DashScope-Async`，由网关添加。参数、素材限制、默认算力与对应百炼实现一致。详细说明见 `docs/drivers/happywan_topenrouter_v1_driver.md`。
+
 ## 配置检查
 
 ### 启动时检查

@@ -133,6 +133,29 @@ class TestInputVideoCopyright:
         ) is False
 
 
+class TestHappyWanDataInspection:
+    RAW = (
+        '{"name": "DataInspectionFailed", "code": 400, '
+        '"message": "Green net check rejected image (input)", '
+        '"internal_name": "DataInspectionError"}'
+    )
+    EXPECTED = (
+        "内容审核未通过：参考图片包含敏感内容，请更换参考图后重试"
+        "（错误码：DataInspectionFailed / 400）"
+    )
+
+    def test_rewrite_json_error_includes_reason_and_code(self):
+        assert rewrite_failure_reason_if_moderation(self.RAW) == self.EXPECTED
+
+    def test_dict_error_preserves_vendor_and_http_codes(self):
+        assert build_user_error_from_api_error({
+            "name": "DataInspectionFailed",
+            "code": 400,
+            "message": "Green net check rejected image (input)",
+            "internal_name": "DataInspectionError",
+        }) == self.EXPECTED
+
+
 class TestBuildSubmitErrorFromHttpException:
     """驱动层 4xx → USER 友好错误（避免只 str(e) 丢 response_body）。"""
 

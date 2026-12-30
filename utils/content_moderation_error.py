@@ -8,6 +8,7 @@ ai_tools.message、经 /api/get-status 的 reason 展示的中文文案。
 """
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -115,6 +116,8 @@ _MESSAGE_SOURCE_HINTS = (
         "inputimage",
         "reference image",
         "image sensitive",
+        "green net check rejected image",
+        "rejected image (input)",
         "参考图",
         "输入图片",
         "输入图像",
@@ -157,6 +160,8 @@ _MODERATION_MESSAGE_MARKERS = (
     "gemini blocked",
     "candidate stopped before producing",
     "rejected by the safety",
+    "datainspectionfailed",
+    "green net check",
     "image generation blocked",
     "generation blocked",
     "generation was stopped",
@@ -270,6 +275,7 @@ _API_ERROR_CODE_RE = re.compile(
 _CODE_IN_TEXT_RE = re.compile(
     r"\b(moderation_blocked|invalid_prompt|content_filter|"
     r"channel:image_generation_failed|"
+    r"DataInspectionFailed|"
     r"OutputImageSensitiveContentDetected|InputImageSensitiveContentDetected|"
     r"InputVideoSensitiveContentDetected|"
     r"OutputVideoSensitiveContentDetected|"
@@ -522,6 +528,9 @@ def classify_content_moderation(
             if labels:
                 friendly = f"{FRIENDLY_PREFIX}（{labels}）：{_source_action_hint(source)}"
 
+    if "datainspectionfailed" in _code_key(code):
+        friendly = f"{friendly}（错误码：{code}）"
+
     return {
         "source": source,
         "violations": violations,
@@ -555,6 +564,9 @@ def extract_api_error_fields(error_payload: Any) -> Tuple[str, str, str]:
             return extract_api_error_fields(merged)
 
         code = error_payload.get("code") or error_payload.get("error_code") or ""
+        name = _normalize_code(error_payload.get("name"))
+        if _code_key(name) == "datainspectionfailed":
+            code = f"{name} / {_normalize_code(code)}" if code else name
         message = (
             error_payload.get("message")
             or error_payload.get("msg")
@@ -567,6 +579,14 @@ def extract_api_error_fields(error_payload: Any) -> Tuple[str, str, str]:
         return _normalize_code(code), _normalize_code(message), _normalize_code(err_type)
 
     text = _normalize_code(error_payload)
+    if text.startswith("{") and text.endswith("}"):
+        try:
+            parsed_payload = json.loads(text)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            parsed_payload = None
+        if isinstance(parsed_payload, dict):
+            return extract_api_error_fields(parsed_payload)
+
     code = ""
     m = _API_ERROR_CODE_RE.search(text)
     if m:
