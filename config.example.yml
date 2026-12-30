@@ -152,6 +152,10 @@ api_aggregator:
 vidu:
   token: ""
 
+kling_official:
+  api_key: ""  # 可灵官方开放平台 API Key
+  base_url: "https://api-singapore.klingai.com"  # 国内可改为 https://api-beijing.klingai.com
+
 volcengine:
   api_key: ""  # 火山引擎 API Key（用于 Seedream 5.0 文生图）
   # 真人素材处理模式：face_mask=本地人脸遮盖（默认）；asset_library=官方私域素材库透传

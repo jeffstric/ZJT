@@ -268,7 +268,7 @@
    * @param {number|string} taskTypeIdOrModelKey 任务类型ID或模型key
    * @param {number} duration 时长（可选，用于按时长计费的任务）
    * @param {object} context 修饰符上下文（如 { resolution: '2K' }）
-   * @param {string} implementation 实现方名称（可选，有则用该供应商的算力与倍率）
+   * @param {string} implementation 实现方名称（可选；缺省使用当前生效实现方，有则用其算力与倍率）
    * @returns {number} 算力消耗
    */
   function getComputingPower(taskTypeIdOrModelKey, duration, context = {}, implementation) {
@@ -282,9 +282,14 @@
     if (!task) return 0;
 
     const impls = Array.isArray(task.implementations) ? task.implementations : [];
+    const effectiveImplementation = task.user_preferred_implementation
+      || task.effective_implementation
+      || task.default_implementation;
     const impl = implementation
       ? impls.find((item) => item && item.name === implementation)
-      : null;
+      : (effectiveImplementation
+        ? impls.find((item) => item && item.name === effectiveImplementation)
+        : null) || impls[0] || null;
     let power = task.computing_power;
     let modifiers = task.power_modifiers;
     if (impl) {

@@ -3927,7 +3927,7 @@ async def ai_app_run_image(
                     try:
                         impl_id = get_implementation_id(actual_impl) if actual_impl else 0
 
-                        # 判断是否需要创建 pipeline steps（Seedance 2.0 系列 + RunningHub 配置）
+                        # 判断是否需要创建人脸遮盖或 H3/可灵提示词优化 pipeline steps
                         # 适配模型清单为单一来源：config/unified_config.py::SEEDANCE_FACE_MASK_DRIVER_KEYS
                         from task.pipeline_processor import PipelineProcessor
                         is_seedance_face_mask = PipelineProcessor.is_seedance_face_mask_type(image_to_video_type)
@@ -3937,7 +3937,7 @@ async def ai_app_run_image(
                         has_any_param_prepare_input = seedance_face_mask_enabled and (
                             bool(video_path) or has_image_input
                         )
-                        needs_h3_optimize = PipelineProcessor.needs_h3_atomic_param_prepare(image_to_video_type)
+                        needs_prompt_optimize = PipelineProcessor.needs_prompt_optimize_atomic_param_prepare(image_to_video_type)
                         need_pipeline_steps = (
                             (
                                 is_seedance_face_mask
@@ -3947,12 +3947,12 @@ async def ai_app_run_image(
                                 and runninghub_api_key
                                 and has_any_param_prepare_input
                             )
-                            or needs_h3_optimize
+                            or needs_prompt_optimize
                         )
                         logger.info(
                             f"Pipeline steps condition check: image_to_video_type={image_to_video_type}, "
                             f"is_seedance_face_mask={is_seedance_face_mask}, "
-                            f"needs_h3_optimize={needs_h3_optimize}, "
+                            f"needs_prompt_optimize={needs_prompt_optimize}, "
                             f"enable_face_mask={enable_face_mask}, is_community={Edition.is_community()}, "
                             f"impl_human_asset_mode={impl_human_asset_mode}, actual_impl={actual_impl}, "
                             f"has_api_key={bool(runninghub_api_key)}, has_video={bool(video_path)}, "

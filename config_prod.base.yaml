@@ -52,6 +52,10 @@ grok:
 vidu:
   token: ""
 
+kling_official:
+  api_key: ""
+  base_url: "https://api-singapore.klingai.com"
+
 volcengine_tts:
   api_key: ""
   # ⚠️ 法律风险警示：请勿开启该配置！（详见 config.example.yml 同名字段注释）

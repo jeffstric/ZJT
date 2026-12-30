@@ -117,6 +117,7 @@ asset_library（配置项已移除），无需选择。
 |--------|------|------|
 | DeepSeek | 大模型 | 剧本创作、AI 对话、剧本拆分 |
 | 多米 (Duomi) | 生图 + 生视频 | 共用同一 Token，覆盖 Nano Banana、Sora2、Kling、Veo3 等 |
+| 可灵官方 | 多媒体 | 配置独立 API Key 与 Base URL，覆盖可灵 4.5 Preview 文生/图生视频 |
 
 也可在左侧手动勾选其他服务商（含智剧通 API、火山引擎、Qwen 等）。
 

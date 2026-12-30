@@ -6852,24 +6852,24 @@ async def generate_scene_video(
     if not ok:
         return JSONResponse(status_code=400, content={'error': msg or '算力不足或扣费失败'})
 
-    needs_h3_optimize = False
+    needs_prompt_optimize = False
     try:
         from task.pipeline_processor import PipelineProcessor
-        needs_h3_optimize = PipelineProcessor.needs_h3_atomic_param_prepare(task_type)
+        needs_prompt_optimize = PipelineProcessor.needs_prompt_optimize_atomic_param_prepare(task_type)
     except Exception as e:
-        logger.warning(f"Failed to check h3 atomic param prepare for task {task_type}: {e}")
+        logger.warning(f"Failed to check prompt optimize param prepare for task {task_type}: {e}")
 
     need_pipeline_steps = _storyboard_needs_face_mask_pipeline(
         task_type=task_type,
         enable_face_mask=effective_face_mask,
         has_image_input=bool(image_path or collected_urls),
         user_id=user_id,
-    ) or needs_h3_optimize
+    ) or needs_prompt_optimize
 
-    # H3 图生视频：透传用户在该故事板选的对话模型，供提示词优化在 DeepSeek 未配置时回退。
+    # 透传用户在该故事板选的对话模型，供 H3/可灵提示词优化在默认模型未配置时回退。
     h3_chat_model = None
     h3_chat_vendor_id = None
-    if needs_h3_optimize and sb:
+    if needs_prompt_optimize and sb:
         try:
             from task.pipeline_drivers.h3_prompt_optimize_util import parse_storyboard_dialogue_model
             _parsed_chat = parse_storyboard_dialogue_model(getattr(sb, 'config_json', None))

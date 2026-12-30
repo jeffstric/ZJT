@@ -5,7 +5,7 @@
 Pipeline Steps（流水线步骤）是 `ai_tools` 处理流程的扩展机制，支持在任务提交前和执行结束后插入可异步处理的子步骤。
 
 两个核心阶段：
-- **param_prepare**（参数预处理）：在任务提交到外部 API 之前，对输入数据进行预处理（如 Seedance 2.0 / 2.0 Fast / 2.0 Mini / 2.5 视频/图片人脸遮盖）
+- **param_prepare**（参数预处理）：在任务提交到外部 API 之前，对输入数据进行预处理（如 Seedance 人脸遮盖、MiniMax H3 / 可灵提示词优化）
 - **before_finish**（结束前处理）：任务失败后，自动切换不同供应商重试
 
 > **适配模型清单（单一事实来源）**：param_prepare 人脸遮盖适用的 Seedance 模型统一维护在 `config/unified_config.py::SEEDANCE_FACE_MASK_DRIVER_KEYS`，`server.py` 闸门与 `PipelineDriverFactory` 均查询该集合，新增模型只需在此追加一项。当前包含 Seedance 2.0 / 2.0 Fast / 2.0 Mini / 2.5 / 2.5 Flash / 2.6 / 2.6 Flash。前端据此下发 `needs_face_mask` 显隐「是否处理人脸」；用户勾选后后端才创建遮盖步骤。
@@ -83,7 +83,7 @@ Pipeline Steps（流水线步骤）是 `ai_tools` 处理流程的扩展机制，
 | id | int | 主键 |
 | ai_tool_id | int | 关联 ai_tools.id |
 | stage | varchar(32) | 阶段：`param_prepare` / `before_finish` |
-| step_type | varchar(64) | 步骤类型：`face_mask` / `image_face_mask` / `implementation_retry` / `storyboard_first_frame_grid_split` / `h3_prompt_optimize` |
+| step_type | varchar(64) | 步骤类型：`face_mask` / `image_face_mask` / `implementation_retry` / `storyboard_first_frame_grid_split` / `h3_prompt_optimize` / `kling_prompt_optimize` |
 | step_order | int | 同阶段内执行顺序（0 起始） |
 | status | tinyint | 步骤状态 |
 | params | json | 步骤参数 |
@@ -110,7 +110,7 @@ Pipeline Steps（流水线步骤）是 `ai_tools` 处理流程的扩展机制，
 
 校验只看这些原句是否原样出现，代码不把句子拼接进结果；两次都没写对则回退原文。50 不能落入 FL2VA，否则两张参考图会被写成首尾帧。I2VA、FL2VA、Ref2VA 的模板和校验不变。
 
-**原子创建（无竞态）**：H3 入口（`server.py` / `api/storyboard.py`）判定 `needs_h3_atomic_param_prepare` 为真时，走 `AIToolsModel.create_with_pipeline_steps`，`ai_tool` 与 `h3_prompt_optimize` 步骤在同一事务内创建，避免调度器在两者之间抢先提交未优化任务。若事务内最终未产出任何步骤（如无首帧），则就地回退 `PENDING`。普通（非 H3 / 非 Seedance）图生视频直接以 `PENDING` 创建，不进流水线、零额外耗时。
+**原子创建（无竞态）**：H3 入口（`server.py` / `api/storyboard.py`）判定 `needs_h3_atomic_param_prepare` 为真时，走 `AIToolsModel.create_with_pipeline_steps`，`ai_tool` 与 `h3_prompt_optimize` 步骤在同一事务内创建，避免调度器在两者之间抢先提交未优化任务。若事务内最终未产出任何步骤（如无首帧），则就地回退 `PENDING`。普通（非 H3 / 非可灵 / 非 Seedance）图生视频直接以 `PENDING` 创建，不进流水线、零额外耗时。
 
 **处理流程**：
 1. `AIToolsModel.create_with_pipeline_steps` 在事务内创建 `h3_prompt_optimize` 步骤并置 `WAITING_PARAM_PREPARE`；故事板入口会把用户选的对话模型写入步骤参数（`chat_model`/`chat_vendor_id`）
@@ -130,6 +130,18 @@ Pipeline Steps（流水线步骤）是 `ai_tools` 处理流程的扩展机制，
 **超时**：`H3_PROMPT_OPTIMIZE_TIMEOUT=90s`，同时作为外层 `wait_for` 与底层 `request_timeout`（对齐 httpx，避免超时后线程残留）；重试 1 次，最坏约 180s 后回退原文。
 
 **配置**：`pipeline.h3_prompt_optimize_enabled` / `pipeline.h3_prompt_optimize_model` / `pipeline.h3_prompt_optimize_vendor_id`
+
+### kling_prompt_optimize（可灵 4.5 Preview 镜头提示词优化）
+
+用于 `TaskTypeId.KLING_4_5_PREVIEW`（68）的文生、首帧、首尾帧和多参考图任务。`server.py` / `api/storyboard.py` 通过 `PipelineProcessor.needs_prompt_optimize_atomic_param_prepare` 判定，任务与步骤在同一事务内创建；H3 专用的音色注入仍只使用 `needs_h3_atomic_param_prepare`，不会因可灵接入而触发。
+
+**转换规则**：`KlingPromptOptimizePipelineDriver` 在异步流水线中通过 `asyncio.to_thread` 调用 LLM，把原文整理为官方示例风格的镜头提示词，包含视觉风格、主体外观与动作、镜头运动、光影连续性、物理真实感和异常规避。描述沿用原文语言，台词、专名和画面可见文字逐字保留，不新增人物、对白或事件。可用本地参考图会压缩后以多模态消息注入，模型必须具备 VL 能力；无可用 VL 模型时退为纯文本优化。
+
+**素材绑定**：首帧固定为 `@image_1`，尾帧固定为 `@image_2`；首尾帧输出必须包含精确锚句 `@image_1 是首帧` 以及有尾帧时的 `@image_2 是尾帧`。多参考图按最终上传顺序使用 `@image_1` 至 `@image_9`，每张图至少引用一次，并采用官方示例的 `【参考素材】` + `【镜头与动作】` 两段结构。多参考输出必须包含“参考图仅用于提取主体外观与场景风格，不得作为首帧或拼入视频画面”的约束，且不得把任何素材写成起始画面，防止参考原图、白底角色设定图或其拼接排版出现在视频首帧。校验会拒绝超出实际素材范围的编号，避免 LLM 编造或交换素材；引用校验失败会重试一次。
+
+**回退与提交**：开关关闭、模型未配置、超时或两次输出均未通过校验时，步骤成功结束并记录 `fallback=true`；驱动使用 `build_kling_fallback_prompt` 生成保留原文的确定性官方风格模板。即使优化成功，驱动也会再次验证素材引用；若结果已失效，则改用优化前原文。原文自身引用不存在的 `@image_N` 时返回用户参数错误，不向上游发送请求。转换元数据写入 `extra_config.kling_prompt_optimize`，原文写入 `original_prompt`。
+
+**配置与超时**：`pipeline.kling_prompt_optimize_enabled`（默认 `true`）、`pipeline.kling_prompt_optimize_model`（默认 `deepseek-v4-flash`）、`pipeline.kling_prompt_optimize_vendor_id`。模型优先级与 H3 相同：故事板对话模型 → 全局配置 → JIEKOU 在线模型。`KLING_PROMPT_OPTIMIZE_TIMEOUT=90s` 同时用于外层 `wait_for` 和底层请求，最多尝试 2 次。
 
 ### face_mask（人脸遮盖）
 

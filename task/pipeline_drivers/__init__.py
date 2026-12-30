@@ -11,6 +11,8 @@ from config.config_util import get_dynamic_config_value
 from config.constant import (
     H3_PROMPT_OPTIMIZE_VARIANT_KF_REF,
     H3_PROMPT_OPTIMIZE_VARIANT_REF2VA,
+    KLING_PROMPT_MODE_MULTI_REFERENCE,
+    KLING_PROMPT_MODE_TEXT,
 )
 from config.unified_config import (
     UnifiedConfigRegistry,
@@ -26,6 +28,8 @@ from .image_face_mask_driver import ImageFaceMaskPipelineDriver
 from .implementation_retry_driver import ImplementationRetryPipelineDriver
 from .storyboard_grid_split_driver import StoryboardGridSplitPipelineDriver
 from .h3_prompt_optimize_driver import H3PromptOptimizePipelineDriver
+from .kling_prompt_optimize_driver import KlingPromptOptimizePipelineDriver
+from .kling_prompt_optimize_util import build_kling_prompt_context
 from .h3_prompt_optimize_util import (
     assign_h3_keyframe_ref_pictures,
     parse_extra_config,
@@ -73,6 +77,7 @@ _DRIVER_MAP = {
     PipelineStepType.IMPLEMENTATION_RETRY: ImplementationRetryPipelineDriver,
     PipelineStepType.STORYBOARD_FIRST_FRAME_GRID_SPLIT: StoryboardGridSplitPipelineDriver,
     PipelineStepType.H3_PROMPT_OPTIMIZE: H3PromptOptimizePipelineDriver,
+    PipelineStepType.KLING_PROMPT_OPTIMIZE: KlingPromptOptimizePipelineDriver,
 }
 
 
@@ -89,6 +94,7 @@ class PipelineDriverFactory:
         DriverKey.MINIMAX_H3_REFERENCE_TO_VIDEO,
         DriverKey.MINIMAX_H3_KEYFRAME_REF_TO_VIDEO,
     }
+    _KLING_PROMPT_OPTIMIZE_KEYS = {DriverKey.KLING_4_5_PREVIEW}
 
     @staticmethod
     def create_driver(step_type: str) -> Optional[BasePipelineDriver]:
@@ -253,6 +259,84 @@ class PipelineDriverFactory:
         ))
 
     @classmethod
+    def is_kling_prompt_optimize_key(cls, task_key: Optional[str]) -> bool:
+        return bool(task_key) and task_key in cls._KLING_PROMPT_OPTIMIZE_KEYS
+
+    @classmethod
+    def is_prompt_optimize_key(cls, task_key: Optional[str]) -> bool:
+        return cls.is_h3_prompt_optimize_key(task_key) or cls.is_kling_prompt_optimize_key(task_key)
+
+    @classmethod
+    def is_kling_prompt_optimize_type(cls, ai_tool_type: int) -> bool:
+        task_config = UnifiedConfigRegistry.get_by_id(ai_tool_type)
+        return bool(task_config and cls.is_kling_prompt_optimize_key(task_config.key))
+
+    @staticmethod
+    def is_kling_prompt_optimize_enabled() -> bool:
+        return bool(get_dynamic_config_value(
+            "pipeline",
+            "kling_prompt_optimize_enabled",
+            default=True,
+        ))
+
+    @classmethod
+    def is_prompt_optimize_enabled(cls, ai_tool_type: int) -> bool:
+        if cls.is_h3_prompt_optimize_type(ai_tool_type):
+            return cls.is_h3_prompt_optimize_enabled()
+        if cls.is_kling_prompt_optimize_type(ai_tool_type):
+            return cls.is_kling_prompt_optimize_enabled()
+        return False
+
+    @classmethod
+    def build_kling_prompt_optimize_step_configs(
+        cls,
+        ai_tool,
+        chat_model: Optional[str] = None,
+        chat_vendor_id: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        if not cls.is_kling_prompt_optimize_enabled():
+            return []
+        original_prompt = str(getattr(ai_tool, "prompt", None) or "")
+        context = build_kling_prompt_context(ai_tool)
+        if not original_prompt.strip() and context["mode"] in (
+            KLING_PROMPT_MODE_TEXT, KLING_PROMPT_MODE_MULTI_REFERENCE,
+        ):
+            return []
+        params: Dict[str, Any] = {
+            "original_prompt": original_prompt,
+            "duration": getattr(ai_tool, "duration", None) or 5,
+            "context": context,
+        }
+        if chat_model:
+            params["chat_model"] = str(chat_model)
+        if chat_vendor_id:
+            try:
+                params["chat_vendor_id"] = int(chat_vendor_id)
+            except (TypeError, ValueError):
+                pass
+        return [{
+            "step_type": PipelineStepType.KLING_PROMPT_OPTIMIZE,
+            "params": params,
+            "target": params["context"]["mode"],
+        }]
+
+    @classmethod
+    def build_prompt_optimize_step_configs(
+        cls,
+        ai_tool,
+        chat_model: Optional[str] = None,
+        chat_vendor_id: Optional[int] = None,
+        task_key: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        if cls.is_kling_prompt_optimize_key(task_key):
+            return cls.build_kling_prompt_optimize_step_configs(
+                ai_tool, chat_model=chat_model, chat_vendor_id=chat_vendor_id,
+            )
+        return cls.build_h3_prompt_optimize_step_configs(
+            ai_tool, chat_model=chat_model, chat_vendor_id=chat_vendor_id, task_key=task_key,
+        )
+
+    @classmethod
     def build_h3_prompt_optimize_step_configs(
         cls,
         ai_tool,
@@ -339,7 +423,8 @@ class PipelineDriverFactory:
         rule = cls._PARAM_PREPARE_RULES.get(task_config.key)
         is_seedance_face_mask = task_config.key in cls._SEEDANCE_FACE_MASK_KEYS
         is_h3_prompt_optimize = task_config.key in cls._H3_PROMPT_OPTIMIZE_KEYS
-        if not rule and not is_seedance_face_mask and not is_h3_prompt_optimize:
+        is_kling_prompt_optimize = task_config.key in cls._KLING_PROMPT_OPTIMIZE_KEYS
+        if not rule and not is_seedance_face_mask and not is_h3_prompt_optimize and not is_kling_prompt_optimize:
             return []
 
         # 获取 ai_tool 对象用于条件判断
@@ -351,6 +436,8 @@ class PipelineDriverFactory:
             step_configs = cls._build_seedance_param_prepare_steps(ai_tool)
         elif is_h3_prompt_optimize:
             step_configs = cls.build_h3_prompt_optimize_step_configs(ai_tool, task_key=task_config.key)
+        elif is_kling_prompt_optimize:
+            step_configs = cls.build_kling_prompt_optimize_step_configs(ai_tool)
         elif rule and rule['condition'](ai_tool):
             step_configs = [
                 {

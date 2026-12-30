@@ -430,6 +430,30 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'is_sensitive': False,
         'quick_config': False
     },
+    {
+        'key': 'pipeline.kling_prompt_optimize_enabled',
+        'value_type': 'bool',
+        'description': '是否在可灵 4.5 Preview 文生/图生视频提交前，将原文转换为官方示例风格的镜头提示词；关闭或失败时使用确定性模板',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'pipeline.kling_prompt_optimize_model',
+        'value_type': 'string',
+        'description': '可灵提示词优化使用的聊天模型名（默认 deepseek-v4-flash），支持故事板对话模型和 JIEKOU 在线模型回退',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
+    {
+        'key': 'pipeline.kling_prompt_optimize_vendor_id',
+        'value_type': 'int',
+        'description': '可灵提示词优化使用的供应商 ID；0 或空则按模型名路由',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': False
+    },
     
     # ==================== Duomi 配置 ====================
     {
@@ -451,6 +475,24 @@ DEFAULT_CONFIGS: List[Dict[str, Any]] = [
         'is_sensitive': True,
         'quick_config': True,
         'user_module_grantable': True
+    },
+
+    # ==================== 可灵官方配置 ====================
+    {
+        'key': 'kling_official.api_key',
+        'value_type': 'string',
+        'description': '可灵官方开放平台 API Key（Kling 4.5 Preview）',
+        'editable': True,
+        'is_sensitive': True,
+        'quick_config': True
+    },
+    {
+        'key': 'kling_official.base_url',
+        'value_type': 'string',
+        'description': '可灵官方 API 基础地址（默认 https://api-singapore.klingai.com；国内可配置 https://api-beijing.klingai.com）',
+        'editable': True,
+        'is_sensitive': False,
+        'quick_config': True
     },
 
     # ==================== 智剧通配置 ====================

@@ -389,6 +389,16 @@ assert driver.driver_type == 14
 
 ## 已实现的驱动
 
+### 可灵官方
+
+| 类型 | 业务驱动 | 实现驱动 | 驱动类 | 功能 |
+|------|---------|---------|--------|------|
+| 68 | kling_4_5_preview | kling_4_5_preview_official_v1 | Kling45PreviewOfficialV1Driver | 文生、首尾帧、1-9 张参考图，480P/1080P（默认 480P），3-45 秒 |
+
+提交前由 `kling_prompt_optimize` 预处理步骤转换为官方示例风格的镜头提示词；首尾帧使用 `image_1` / `image_2`，多参考图按顺序使用 `image_1` 至 `image_9`，并校验所有 `@image_N` 引用。LLM 关闭或失败时回退到保留原文的确定性模板。
+
+配置及官方接口说明见 `docs/backend/driver_config_requirements.md` 的“可灵官方驱动（Kling 4.5 Preview）”。
+
 ### 多米供应商（Duomi）
 
 | 类型 | 业务驱动 | 实现驱动 | 驱动类 | 功能 |

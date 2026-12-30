@@ -186,6 +186,7 @@ MODEL_FAMILIES: Dict[str, str] = {
     "vidu_q3_t2v": "Vidu Q3",
     "vidu_q3_i2v": "Vidu Q3",
     "vidu_q3_r2v": "Vidu Q3",
+    "kling_4_5_preview": "可灵",
     "digital_human": "数字人",
     "digital_human_ltx2_3_voice": "数字人",
 }

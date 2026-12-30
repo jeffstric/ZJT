@@ -9,6 +9,7 @@
 | Happy Horse | `720P`、`1080P` | `720P` | `720P`、`1080P` |
 | 万相3.0（标准版/高速版） | `480P`、`720P`、`1080P` | `1080P` | `480P`、`720P`、`1080P` |
 | Vidu Q3（turbo/pro） | `540P`、`720P`、`1080P` | `720P` | `540p`、`720p`、`1080p` |
+| 可灵 4.5 Preview 官方 | `480P`、`1080P` | `480P` | `480p`、`1080p`（不含 draft-to-video） |
 | Seedance 2.0 Fast | `480P`、`720P` | `720P` | `480p`、`720p` |
 | Seedance 2.0 Mini | `480P`、`720P` | `720P` | `480p`、`720p` |
 | Seedance 2.0 | `480P`、`720P`、`1080P`、`4K` | `720P` | `480p`、`720p`、`1080p`、`4k` |
@@ -24,6 +25,9 @@
 | Seedance 2.0 Fast | `200880 / 432000 = 0.465` | `1.0` | 不支持 | 不支持 |
 | Seedance 2.0 Mini | `200880 / 432000 = 0.465` | `1.0` | 不支持 | 不支持 |
 | Seedance 2.0 | `200880 / 432000 = 0.465` | `1.0` | `972000 * 31 / (432000 * 28) ≈ 2.4911` | `3888000 * 16 / (432000 * 28) ≈ 5.1429` |
+| 可灵 4.5 Preview 官方 | `0.42 / 1.57 ≈ 0.2675` | 不支持 | `1.0` | 不支持 |
+
+可灵 4.5 Preview 的基础算力表按 1080P 刊例价计算，480P 通过实现方级 `resolution` 修饰符折算。
 
 算力最终仍按统一逻辑向上取整。由于 720P 基础算力本身已经是整数，部分档位会比截图价格直接换算多 1 个算力点，属于不低收的取整结果。
 
@@ -69,6 +73,7 @@ Seedance 火山驱动优先读取 `extra_config.video_resolution`，兼容旧字
 - 生视频节点实现位于 `web/js/image_to_video_node.js`。节点在视频模型下方显示分辨率选择器，模型或图片模式变化时通过 `TaskConfig.getVideoResolutionOptions()` 重新生成选项；提交文生视频和图生视频时都会把 `node.data.videoResolution` 传给 `generateVideoFromText()` / `generateVideoFromImage()`，最终写入表单字段 `resolution`。
 - 分镜节点实现位于 `web/js/shot_frame_node.js`，视频生成提交位于 `web/js/shot_frame_video_generator.js`。分镜节点的选择值保存到 `node.data.videoResolution`，提交时通过 `appendVideoResolutionToForm(form, videoModel, node.data.videoResolution)` 下发。
 - 工作流配置延迟加载或重新加载时，`web/js/workflow.js` 会刷新生视频节点和分镜节点的分辨率选项，并在全局算力刷新时把 `context.resolution` 传给 `TaskConfig.getComputingPower()`。
+- `getComputingPower()` 未显式传实现方时，依次使用用户偏好、后端标记的生效实现方、默认实现方，最后回退到首个可用实现方，从而应用实现方级分辨率倍率；文生、图生和工作流节点共用此逻辑。
 
 ## 退款
 
