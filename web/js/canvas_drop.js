@@ -139,20 +139,20 @@
             if (file.size > maxImageBytes) {
               // 浏览器 Image 解不出 TIFF，compressImageFile 会原样返回再被当成失败拒收
               if (isTiffUpload(file)) {
-                showToast(translate('canvas_drop_image_too_large', `图片不能超过${maxImageMb}MB：${file.name}`, { max: maxImageMb, name: file.name }), 'error');
+                showToast(translate('canvas_drop_image_too_large', (typeof window !== 'undefined' && window.t ? window.t("legacy_eafffd7c7974", { value0: maxImageMb, value1: file.name }) : `图片不能超过${maxImageMb}MB：${file.name}`), { max: maxImageMb, name: file.name }), 'error');
                 offset += 40;
                 continue;
               }
               // 超限图片先在前端压缩（GIF 等不可压缩格式返回 null）
               const compressed = await compressOversizeImage(file, maxImageBytes);
               if (!compressed) {
-                showToast(translate('canvas_drop_image_too_large', `图片不能超过${maxImageMb}MB：${file.name}`, { max: maxImageMb, name: file.name }), 'error');
+                showToast(translate('canvas_drop_image_too_large', (typeof window !== 'undefined' && window.t ? window.t("legacy_eafffd7c7974", { value0: maxImageMb, value1: file.name }) : `图片不能超过${maxImageMb}MB：${file.name}`), { max: maxImageMb, name: file.name }), 'error');
                 offset += 40;
                 continue;
               }
               uploadTarget = compressed;
               const compressedMb = (compressed.size / 1024 / 1024).toFixed(1);
-              showToast(translate('image_auto_compressed', `原图超过${maxImageMb}MB，已自动压缩至${compressedMb}MB`, { max: maxImageMb, size: compressedMb }), 'success');
+              showToast(translate('image_auto_compressed', (typeof window !== 'undefined' && window.t ? window.t("legacy_c070323c4ef8", { value0: maxImageMb, value1: compressedMb }) : `原图超过${maxImageMb}MB，已自动压缩至${compressedMb}MB`), { max: maxImageMb, size: compressedMb }), 'success');
             }
             const nodeId = createImageNode({ x: dropX + offset, y: dropY + offset, checkCollision: true });
             const inputEl = canvasEl.querySelector(`.node[data-node-id="${nodeId}"] .image-file`);
@@ -170,10 +170,10 @@
         }
 
         if (unsupported > 0) {
-          showToast(translate('canvas_drop_only_media', '仅支持拖入图片/视频文件'), 'warning');
+          showToast(translate('canvas_drop_only_media', (typeof window !== 'undefined' && window.t ? window.t("legacy_6875d2ffe5ca") : "仅支持拖入图片/视频文件")), 'warning');
         }
         if (created > 1) {
-          showToast(translate('canvas_drop_files_added', `已创建 ${created} 个节点`, { count: created }), 'success');
+          showToast(translate('canvas_drop_files_added', (typeof window !== 'undefined' && window.t ? window.t("legacy_5045b2628507", { value0: created }) : `已创建 ${created} 个节点`), { count: created }), 'success');
         }
       });
     })();

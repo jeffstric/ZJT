@@ -417,7 +417,7 @@
               var actionsField = videoEl.querySelector('.video-preview-actions-field');
               if (actionsField) actionsField.style.display = 'block';
               if (statusField && statusEl) setStatusEl(statusEl, '✓ ' + textOf('video_enhance_result_success', '修复完成'), '#16a34a');
-              showToast(textOf('video_enhance_result_done', '高清修复完成'), 'success');
+              showToast(textOf('video_enhance_result_done', (typeof window !== 'undefined' && window.t ? window.t("legacy_9a5226ff14e0") : "高清修复完成")), 'success');
             } else if (statusField && statusEl) {
               setStatusEl(statusEl, '✗ ' + textOf('video_enhance_result_missing_url', '任务成功但未返回视频地址'), '#dc2626');
             }
@@ -461,24 +461,24 @@
           var sourceInfo = findConnectedVideo();
           var source = sourceInfo && sourceInfo.node;
           if (!source) {
-            showToast(textOf('video_enhance_no_video', '请先连接视频节点'), 'error');
+            showToast(textOf('video_enhance_no_video', (typeof window !== 'undefined' && window.t ? window.t("legacy_02346f0b04d2") : "请先连接视频节点")), 'error');
             return;
           }
           var url = source.data && source.data.url || '';
           if (source.data && source.data.project_id && !url) {
-            showToast(textOf('video_enhance_generating', '视频还在生成，请等成片后再修复'), 'warning');
+            showToast(textOf('video_enhance_generating', (typeof window !== 'undefined' && window.t ? window.t("legacy_fa97214196fb") : "视频还在生成，请等成片后再修复")), 'warning');
             return;
           }
           if (typeof url === 'string' && url.indexOf('blob:') === 0) {
-            showToast(textOf('video_enhance_uploading', '视频还在上传，请稍候'), 'warning');
+            showToast(textOf('video_enhance_uploading', (typeof window !== 'undefined' && window.t ? window.t("legacy_4a2f4c211896") : "视频还在上传，请稍候")), 'warning');
             return;
           }
           if (!isUsableVideoUrl(url)) {
-            showToast(textOf('video_enhance_bad_url', '请使用已上传到服务器的视频'), 'error');
+            showToast(textOf('video_enhance_bad_url', (typeof window !== 'undefined' && window.t ? window.t("legacy_43f63b1a7163") : "请使用已上传到服务器的视频")), 'error');
             return;
           }
           if (node.data.durationOutOfRange) {
-            showToast(textOf('video_enhance_duration_too_long', '视频超过 15 秒上限，请先截取后再修复'), 'error');
+            showToast(textOf('video_enhance_duration_too_long', (typeof window !== 'undefined' && window.t ? window.t("legacy_cf8200c25d79") : "视频超过 15 秒上限，请先截取后再修复")), 'error');
             return;
           }
 
@@ -493,7 +493,7 @@
             node.applyVideoSource(source);
             renderAllConnections();
             if (node.data.durationOutOfRange) {
-              showToast(textOf('video_enhance_duration_too_long', '视频超过 15 秒上限，请先截取后再修复'), 'error');
+              showToast(textOf('video_enhance_duration_too_long', (typeof window !== 'undefined' && window.t ? window.t("legacy_cf8200c25d79") : "视频超过 15 秒上限，请先截取后再修复")), 'error');
               return;
             }
           }
@@ -541,7 +541,7 @@
             node.data.resultNodeId = newVideoId;
             safeAutoSave();
             startResultPolling(result.project_id, newVideoId);
-            showToast(textOf('video_enhance_success', '已提交高清修复'), 'success');
+            showToast(textOf('video_enhance_success', (typeof window !== 'undefined' && window.t ? window.t("legacy_b64f30137653") : "已提交高清修复")), 'success');
           } catch (error) {
             console.error('视频高清修复提交失败:', error);
             node.data.status = 'error';

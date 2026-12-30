@@ -422,7 +422,7 @@ function ttUpdateTotalDurationDisplay(totalEl, totalDur) {
   const m = Math.floor(totalDur / 60);
   const s = totalDur % 60;
   const str = `${m}:${s.toFixed(2).padStart(5, '0')}`;
-  totalEl.textContent = (window.t ? window.t('timeline_total_duration', { duration: str }) : `总时长: ${str}`) + '（多轨模式）';
+  totalEl.textContent = (typeof window !== 'undefined' && window.t ? window.t('timeline_total_duration', { duration: str }) : `总时长: ${str}`) + '（多轨模式）';
 }
 
 function ttFormatTimecode(sec) {
@@ -488,7 +488,7 @@ function ttTogglePlay() {
 function ttStartPlayback() {
   const total = getTimelineTotalDuration();
   if (total <= 0) {
-    showToast('时间轴为空，无法播放', 'info');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_2a9ca96061bc") : "时间轴为空，无法播放"), 'info');
     return;
   }
   if ((state.timeline.playhead || 0) >= total - 0.05) {
@@ -862,7 +862,7 @@ function ttRemoveLane(type, trackIndex) {
   const arr = type === 'video' ? state.timeline.clips : state.timeline.audioClips;
   const onLane = arr.filter(c => (c.track || 0) === trackIndex);
   if (onLane.length > 0) {
-    showToast(`「${type === 'video' ? '视频' : '音频'} ${trackIndex + 1}」轨道上还有 ${onLane.length} 个片段，请先移走或删除`, 'warning');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_4043c70fd115", { value0: type === 'video' ? '视频' : '音频', value1: trackIndex + 1, value2: onLane.length }) : `「${type === 'video' ? '视频' : '音频'} ${trackIndex + 1}」轨道上还有 ${onLane.length} 个片段，请先移走或删除`), 'warning');
     return;
   }
   ttPauseIfPlaying();
@@ -872,7 +872,7 @@ function ttRemoveLane(type, trackIndex) {
   state.timeline[countKey] = Math.max(1, state.timeline[countKey] - 1);
   renderTimeline();
   safeAutoSave();
-  showToast(`已删除空的${type === 'video' ? '视频' : '音频'}轨道`, 'success');
+  showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_84bd91bcde59", { value0: type === 'video' ? '视频' : '音频' }) : `已删除空的${type === 'video' ? '视频' : '音频'}轨道`), 'success');
 }
 
 // 拖拽落位后，按落点时间把片段划入覆盖该位置的分镜柱子（pillarId + 柱内成员同步）。
@@ -1023,7 +1023,7 @@ function ttStartTrim(e, clipEl, clip, dir) {
 function ttSplitSelectedAtPlayhead() {
   const sel = state.timeline.selectedClipIds || [];
   if (sel.length !== 1) {
-    showToast('请先选中一个片段（播放头将作为分割点）', 'info');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_2f785e47b84b") : "请先选中一个片段（播放头将作为分割点）"), 'info');
     return;
   }
   const { type, id } = sel[0];
@@ -1034,7 +1034,7 @@ function ttSplitSelectedAtPlayhead() {
   const localT = (state.timeline.playhead || 0) - clip.start;
   const visDur = clipVisualDuration(clip);
   if (localT <= 0.05 || localT >= visDur - 0.05) {
-    showToast('播放头不在片段内部：请先点击刻度尺把播放头移到片段内', 'warning');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_75ecd52110ac") : "播放头不在片段内部：请先点击刻度尺把播放头移到片段内"), 'warning');
     return;
   }
 
@@ -1061,7 +1061,7 @@ function ttSplitSelectedAtPlayhead() {
   state.timeline.selectedClipIds = [{ type, id: second.id }];
   ttSyncLegacySelection();
   renderTimeline();
-  showToast('已分割片段', 'success');
+  showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_4d7c433bfb7d") : "已分割片段"), 'success');
   safeAutoSave();
 }
 
@@ -1069,7 +1069,7 @@ function ttSplitSelectedAtPlayhead() {
 function ttDeleteSelectedClips() {
   const sel = state.timeline.selectedClipIds || [];
   if (!sel.length) {
-    showToast('请先选中要删除的片段（点击片段选中，Ctrl 多选）', 'info');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_cc7af65218d1") : "请先选中要删除的片段（点击片段选中，Ctrl 多选）"), 'info');
     return;
   }
   ttPauseIfPlaying();

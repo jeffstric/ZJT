@@ -643,7 +643,7 @@ if (_worldModal) _worldModal.addEventListener('click', function(e) { if (e.targe
 async function initI18n() {
   if (window.ZJTi18n) {
     const locale = localStorage.getItem('zjt_locale') || 'zh-CN';
-    await window.ZJTi18n.setLocale(locale, ['workflow_list']);
+    await window.ZJTi18n.setLocale(locale, ['common', 'workflow_list']);
     // 扫描 DOM 翻译静态元素
     if (window.ZJTi18nDOM) {
       window.ZJTi18nDOM.scanDOM(document.body);

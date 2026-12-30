@@ -338,7 +338,7 @@
                 promptEl.value = data.description;
                 ensureGeneratedImageNode(data.description);
                 updateStatus(tr('prompt_reverse_success', '反推成功，已在右侧创建图片节点并填入提示词'), '#22c55e');
-                showToast(tr('prompt_reverse_success_toast', '提示词反推完成'), 'success');
+                showToast(tr('prompt_reverse_success_toast', (typeof window !== 'undefined' && window.t ? window.t("legacy_79c57075e676") : "提示词反推完成")), 'success');
                 safeAutoSave();
               } else {
                 var error = (data && data.error) || tr('prompt_reverse_failed_plain', '反推失败');

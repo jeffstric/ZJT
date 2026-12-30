@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title data-i18n="page_title">__BRANDING_SITE_NAME__ AI短剧制作平台</title>
+  <title data-i18n="home_page_title">__BRANDING_SITE_NAME__ AI短剧制作平台</title>
   <meta name="description" content="__BRANDING_SITE_NAME__是专业的AI短剧制作平台，提供图片编辑、AI文生图、AI视频生成、图片生成视频、数字人视频、音频生成等一站式AI创作工具。" />
   <meta name="keywords" content="AI短剧,AI视频,AI图片,文生图,图生视频,数字人,音频生成,视频画布" />
 
@@ -456,31 +456,31 @@
 
     <!-- User Settings Modal -->
     <div class="modal-overlay" v-if="showUserSettingsModalFlag" @click.self="closeUserSettingsModal">
-      <div class="modal" style="position: relative; max-width: 600px; max-height: 80vh; overflow-y: auto;">
-        <button class="modal-close" @click="closeUserSettingsModal">×</button>
-        <div class="modal-title">用户设置</div>
+      <div id="user-settings-modal" class="modal" style="position: relative; max-width: 600px; max-height: 80vh; overflow-y: auto;">
+        <button class="modal-close" @click="closeUserSettingsModal" :aria-label="$t('close')">×</button>
+        <div class="modal-title">{{ $t('user_settings.title') }}</div>
 
         <!-- Tab Switcher -->
-        <div class="modal-tabs">
+        <div class="modal-tabs user-settings-tabs">
           <button class="modal-tab" :class="{active: userSettingsTab === 'profile'}" @click="switchToProfileTab">
-            个人资料
+            {{ $t('user_settings.tab_profile') }}
           </button>
           <button class="modal-tab" :class="{active: userSettingsTab === 'preferences'}" @click="userSettingsTab = 'preferences'">
-            服务商偏好
+            {{ $t('user_settings.tab_providers') }}
           </button>
           <button class="modal-tab" :class="{active: userSettingsTab === 'creationDefaults'}" @click="switchToCreationDefaultsTab">
-            创作偏好
+            {{ $t('user_settings.tab_creation') }}
           </button>
           <button class="modal-tab" :class="{active: userSettingsTab === 'apitoken'}" @click="switchToApiTokenTab" v-if="!isCommunityEdition && zjtTokenEnabled">
-            智剧通token
+            {{ $t('user_settings.tab_token') }}
           </button>
           <button class="modal-tab" :class="{active: userSettingsTab === 'aigc'}" @click="switchToAigcTab">
-            内容标识
+            {{ $t('user_settings.tab_aigc') }}
           </button>
         </div>
 
         <div v-if="userSettingsLoading && userSettingsTab !== 'creationDefaults' && userSettingsTab !== 'profile'" style="padding: 40px; text-align: center; color: var(--muted);">
-          加载中...
+          {{ $t('user_settings.loading') }}
         </div>
 
         <!-- 个人资料 Tab：昵称（留空保存=重新随机分配） -->
@@ -488,42 +488,40 @@
           <div class="status danger" v-if="profileError" style="margin-bottom: 12px;">{{ profileError }}</div>
           <div class="status success" v-if="profileSuccess" style="margin-bottom: 12px;">{{ profileSuccess }}</div>
 
-          <h4 style="margin-bottom: 16px; color: var(--text);">个人资料</h4>
+          <h4 style="margin-bottom: 16px; color: var(--text);">{{ $t('user_settings.tab_profile') }}</h4>
           <div class="settings-item">
-            <label class="label" for="profile-nickname-input">昵称</label>
+            <label class="label" for="profile-nickname-input">{{ $t('user_settings.nickname') }}</label>
             <input
               id="profile-nickname-input"
               class="input"
               type="text"
               v-model="nicknameInput"
               maxlength="30"
-              placeholder="留空保存将随机分配一个昵称"
+              :placeholder="$t('user_settings.nickname_placeholder')"
               :disabled="profileSaving"
             >
             <p style="font-size: 12px; color: var(--muted); margin-top: 4px;">
-              {{ nicknameInput.length }}/30；不填则使用系统随机昵称
+              {{ $t('user_settings.nickname_counter', { count: nicknameInput.length }) }}
             </p>
           </div>
           <button class="btn" style="margin-top: 12px;" @click="saveNickname" :disabled="profileSaving">
-            {{ profileSaving ? '保存中...' : '保存昵称' }}
+            {{ profileSaving ? $t('user_settings.saving') : $t('user_settings.save_nickname') }}
           </button>
         </div>
 
         <!-- 创作偏好 Tab：剧本页/营销页新会话种子（与 CLI 智能体偏好隔离） -->
         <div v-else-if="userSettingsTab === 'creationDefaults'" class="cli-media-pref-panel" style="padding: 16px;">
           <div class="cli-media-pref-intro">
-            <p class="cli-media-pref-intro-title">剧本 / 营销创作默认模型</p>
+            <p class="cli-media-pref-intro-title">{{ $t('user_settings.creation_title') }}</p>
             <p class="cli-media-pref-intro-desc">
-              这里配置的是<strong>按世界</strong>的默认对话模型与生图模型，用于新开剧本智能体会话时的初始选择。
-              与「智能体连接 → 智能体模型偏好」中的 CLI 自动化默认<strong>相互独立</strong>。
-              对话页下拉里点「设为默认」会写入同一套配置。
+              {{ $t('user_settings.creation_description') }}
             </p>
           </div>
           <div class="status danger" v-if="creationDefaultsError" style="margin-bottom: 12px;">{{ creationDefaultsError }}</div>
           <div class="status success" v-if="creationDefaultsSuccess" style="margin-bottom: 12px;">{{ creationDefaultsSuccess }}</div>
 
           <div class="cli-media-pref-world">
-            <label class="label" for="creation-defaults-world-select">适用世界</label>
+            <label class="label" for="creation-defaults-world-select">{{ $t('user_settings.creation_world') }}</label>
             <select
               id="creation-defaults-world-select"
               class="cli-media-pref-select"
@@ -531,24 +529,24 @@
               :disabled="creationDefaultsLoading || !creationDefaultsWorlds.length"
               @change="onCreationDefaultsWorldChange($event.target.value)"
             >
-              <option v-if="!creationDefaultsWorlds.length" value="">暂无可用世界</option>
+              <option v-if="!creationDefaultsWorlds.length" value="">{{ $t('user_settings.creation_no_world') }}</option>
               <option v-for="w in creationDefaultsWorlds" :key="w.id" :value="w.id">
-                {{ w.name || ('世界 #' + w.id) }}
+                {{ w.name || $t('user_settings.creation_world_number', { id: w.id }) }}
               </option>
             </select>
           </div>
 
-          <div v-if="creationDefaultsLoading" class="cli-media-pref-loading">加载中...</div>
+          <div v-if="creationDefaultsLoading" class="cli-media-pref-loading">{{ $t('user_settings.loading') }}</div>
           <template v-else-if="creationDefaultsWorldId">
             <div class="cli-media-pref-list">
               <div class="cli-media-pref-row">
                 <div class="cli-media-pref-row-head">
                   <div class="cli-media-pref-row-text">
-                    <label class="label">默认对话模型</label>
-                    <span class="cli-media-pref-subhint">新开剧本会话时的初始 AI 模型</span>
+                    <label class="label">{{ $t('user_settings.creation_llm') }}</label>
+                    <span class="cli-media-pref-subhint">{{ $t('user_settings.creation_llm_hint') }}</span>
                   </div>
-                  <span v-if="creationDefaultsSaving.llm" class="cli-media-pref-save-state saving">保存中</span>
-                  <span v-else-if="creationDefaultsSaved.llm" class="cli-media-pref-save-state saved">已保存</span>
+                  <span v-if="creationDefaultsSaving.llm" class="cli-media-pref-save-state saving">{{ $t('user_settings.saving_short') }}</span>
+                  <span v-else-if="creationDefaultsSaved.llm" class="cli-media-pref-save-state saved">{{ $t('user_settings.saved') }}</span>
                 </div>
                 <select
                   class="cli-media-pref-select"
@@ -556,7 +554,7 @@
                   :disabled="creationDefaultsSaving.llm || !creationDefaultsLlmOptions.length"
                   @change="onCreationDefaultLlmChange($event.target.value)"
                 >
-                  <option v-if="!creationDefaultsLlmOptions.length" value="">暂无可用模型</option>
+                  <option v-if="!creationDefaultsLlmOptions.length" value="">{{ $t('user_settings.creation_no_models') }}</option>
                   <option
                     v-for="m in creationDefaultsLlmOptions"
                     :key="m.key"
@@ -570,11 +568,11 @@
               <div class="cli-media-pref-row">
                 <div class="cli-media-pref-row-head">
                   <div class="cli-media-pref-row-text">
-                    <label class="label">默认生图模型</label>
-                    <span class="cli-media-pref-subhint">新开会话的生图种子；对话中仍可临时切换</span>
+                    <label class="label">{{ $t('user_settings.creation_image') }}</label>
+                    <span class="cli-media-pref-subhint">{{ $t('user_settings.creation_image_hint') }}</span>
                   </div>
-                  <span v-if="creationDefaultsSaving.image" class="cli-media-pref-save-state saving">保存中</span>
-                  <span v-else-if="creationDefaultsSaved.image" class="cli-media-pref-save-state saved">已保存</span>
+                  <span v-if="creationDefaultsSaving.image" class="cli-media-pref-save-state saving">{{ $t('user_settings.saving_short') }}</span>
+                  <span v-else-if="creationDefaultsSaved.image" class="cli-media-pref-save-state saved">{{ $t('user_settings.saved') }}</span>
                 </div>
                 <select
                   class="cli-media-pref-select"
@@ -582,20 +580,20 @@
                   :disabled="creationDefaultsSaving.image || !creationDefaultsImageOptions.length"
                   @change="onCreationDefaultImageChange($event.target.value)"
                 >
-                  <option v-if="!creationDefaultsImageOptions.length" value="">暂无可用模型</option>
+                  <option v-if="!creationDefaultsImageOptions.length" value="">{{ $t('user_settings.creation_no_models') }}</option>
                   <option
                     v-for="m in creationDefaultsImageOptions"
                     :key="m.task_id"
                     :value="m.task_id"
                   >
-                    {{ m.name }}{{ m.computing_power != null ? (' · ' + m.computing_power + ' 算力') : '' }}
+                    {{ m.name }}{{ m.computing_power != null ? $t('user_settings.creation_model_power', { power: m.computing_power }) : '' }}
                   </option>
                 </select>
               </div>
             </div>
           </template>
           <div v-else class="cli-media-pref-empty">
-            请先创建一个世界，再配置创作偏好。
+            {{ $t('user_settings.creation_empty') }}
           </div>
         </div>
 
@@ -604,14 +602,13 @@
           <div class="status danger" v-if="userSettingsError" style="margin-bottom: 16px;">{{ userSettingsError }}</div>
           <div class="status success" v-if="userSettingsSuccess" style="margin-bottom: 16px;">{{ userSettingsSuccess }}</div>
 
-          <h4 style="margin-bottom: 16px; color: var(--text);">服务商偏好设置</h4>
+          <h4 style="margin-bottom: 16px; color: var(--text);">{{ $t('user_settings.provider_title') }}</h4>
           <p style="color: var(--muted); font-size: 13px; margin-bottom: 20px;">
-            您可以为不同的任务类型选择不同的服务商。选择不同的服务商可能会影响处理速度、质量和算力消耗。
-            勾选「固定此供应商」后，该任务只会使用所选服务商；失败时不再自动切换其他服务商。
+            {{ $t('user_settings.provider_description') }}
           </p>
 
           <div v-if="isCommunityEdition" class="status warning" style="margin-bottom: 16px;">
-            仅支持<span style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; font-weight: bold;">商业版本</span> 智剧通 可以选择服务商
+            {{ $t('user_settings.provider_community_prefix') }}<span style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; font-weight: bold;">{{ $t('user_settings.provider_commercial') }}</span>{{ $t('user_settings.provider_community_suffix') }}
           </div>
 
           <!-- 自动替换实现方算力增幅上限（用户级开关） -->
@@ -623,10 +620,10 @@
                 :disabled="isCommunityEdition || retryPriceToleranceSaving"
                 @change="handleRetryPriceToleranceChange"
               >
-              限制失败自动替换时的算力增幅
+              {{ $t('user_settings.provider_retry_limit') }}
             </label>
             <div v-if="retryPriceToleranceEnabled" style="margin-top: 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-              <span style="font-size: 13px; color: var(--muted);">替换后的供应商，算力消耗最多比任务开始时使用的供应商高</span>
+              <span style="font-size: 13px; color: var(--muted);">{{ $t('user_settings.provider_increase_prefix') }}</span>
               <input
                 type="number"
                 class="input"
@@ -641,40 +638,38 @@
               <span style="font-size: 13px; color: var(--muted);">%</span>
             </div>
             <p v-if="retryPriceToleranceEnabled && retryPriceToleranceExample" class="settings-lock-hint" style="margin-top: 8px;">
-              即最高为任务开始时使用的供应商的 <strong>{{ retryPriceToleranceExample.multiplier }}</strong> 倍。
-              例如：任务开始时使用的供应商需要 10 算力，替换后最多消耗 {{ retryPriceToleranceExample.maxPower }} 算力。
+              {{ $t('user_settings.provider_example_prefix') }}<strong>{{ retryPriceToleranceExample.multiplier }}</strong>{{ $t('user_settings.provider_example_middle', { power: retryPriceToleranceExample.maxPower }) }}
             </p>
             <p class="settings-lock-hint" style="margin-top: 8px;">
-              仅在供应商失败后自动替换时生效。每次替换都与任务开始时使用的供应商比较，不会以上一次供应商为基准累计放大上限。
-              关闭后不限制算力增幅。
+              {{ $t('user_settings.provider_rule_summary') }}
             </p>
             <details class="settings-lock-hint" style="margin-top: 8px;">
-              <summary style="cursor: pointer;">查看详细规则</summary>
-              <ul style="margin: 8px 0 0; padding-left: 20px;">
-                <li>算力消耗根据当前任务类型、时长、分辨率等参数计算，并非供应商的通用单价。</li>
-                <li>算力消耗更低的候选供应商可以正常选择，此设置只限制替换后的算力上限。</li>
-                <li>无法取得任务开始时使用的供应商的算力数据时，本限制不生效；无法取得某个候选供应商的算力数据时，该候选不受此限制。</li>
+              <summary style="cursor: pointer;">{{ $t('user_settings.provider_details') }}</summary>
+              <ul style="margin: 8px 0 0; padding-inline-start: 20px;">
+                <li>{{ $t('user_settings.provider_rule_power') }}</li>
+                <li>{{ $t('user_settings.provider_rule_lower') }}</li>
+                <li>{{ $t('user_settings.provider_rule_missing') }}</li>
               </ul>
             </details>
           </div>
 
           <div v-if="Object.keys(availableImplementations).length === 0" style="text-align: center; color: var(--muted); padding: 20px;">
-            暂无可配置的任务类型
+            {{ $t('user_settings.provider_no_tasks') }}
           </div>
 
           <div v-else>
             <!-- 图片任务 -->
             <div v-for="(taskConfig, taskKey) in availableImplementations" :key="taskKey">
               <div v-if="taskConfig.category_group === 'image'">
-                <h5 style="margin: 20px 0 12px; color: var(--text); font-size: 14px;">{{ taskConfig.name }}</h5>
+                <h5 style="margin: 20px 0 12px; color: var(--text); font-size: 14px;">{{ settingsTaskName(taskKey, taskConfig.name) }}</h5>
                 <div class="settings-item">
                   <select class="input settings-select" v-model="userPreferences[taskKey]" @change="handlePreferenceChange(taskKey)" :disabled="isCommunityEdition" :style="isCommunityEdition ? 'opacity: 0.6; cursor: not-allowed;' : ''">
-                    <option value="">默认（系统自动选择）</option>
+                    <option value="">{{ $t('user_settings.provider_default') }}</option>
                     <option v-for="impl in taskConfig.implementations" :key="impl.name" :value="impl.name">
-                      {{ impl.display_name }} (算力: {{ impl.computing_power }})
+                      {{ settingsProviderName(impl.display_name) }} ({{ $t('user_settings.power') }}: {{ impl.computing_power }})
                     </option>
                   </select>
-                  <div v-if="isCommunityEdition" style="font-size: 12px; color: var(--muted); margin-top: 4px;">仅商业版可选择</div>
+                  <div v-if="isCommunityEdition" style="font-size: 12px; color: var(--muted); margin-top: 4px;">{{ $t('user_settings.provider_commercial_only') }}</div>
                   <label v-if="userPreferences[taskKey]" class="settings-lock">
                     <input
                       type="checkbox"
@@ -682,26 +677,26 @@
                       :disabled="isCommunityEdition"
                       @change="handleLockChange(taskKey, $event.target.checked)"
                     >
-                    固定此供应商（失败后不自动切换）
+                    {{ $t('user_settings.provider_lock') }}
                   </label>
                   <p v-if="userPreferences[taskKey]" class="settings-lock-hint">
-                    未勾选时为「首选」：该供应商失败后，系统仍可能换其他供应商重试。
+                    {{ $t('user_settings.provider_preferred_hint') }}
                   </p>
                   
                   <!-- 实现方统计数据 -->
                   <div v-if="taskConfig.implementations.length > 0" style="margin-top: 12px; padding: 10px; background: rgba(0,0,0,0.05); border-radius: 6px;">
                     <div style="font-size: 12px; color: var(--muted); margin-bottom: 8px; font-weight: 500;">
-                      <span v-if="isCommunityEdition">商业版数据预览（演示数据）</span>
-                      <span v-else>实现方统计数据（最近7天）</span>
+                      <span v-if="isCommunityEdition">{{ $t('user_settings.provider_demo_stats') }}</span>
+                      <span v-else>{{ $t('user_settings.provider_stats') }}</span>
                     </div>
                     <div v-for="(impl, index) in taskConfig.implementations" :key="impl.name" style="display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid rgba(0,0,0,0.05);">
-                      <span style="font-size: 13px; color: var(--text);">{{ impl.display_name }}</span>
+                      <span style="font-size: 13px; color: var(--text);">{{ settingsProviderName(impl.display_name) }}</span>
                       <div style="display: flex; gap: 12px; align-items: center;">
                         <span :style="`font-size: 12px; font-weight: 600; color: ${getSuccessRateColor(getDisplaySuccessRate(impl, index))};`">
-                          成功率 {{ getDisplaySuccessRate(impl, index) }}<span v-if="!isCommunityEdition && impl.stats && impl.stats.total_count > 0">%</span>
+                          {{ $t('user_settings.provider_success_rate', { rate: getDisplaySuccessRate(impl, index) }) }}<span v-if="!isCommunityEdition && impl.stats && impl.stats.total_count > 0">%</span>
                         </span>
                         <span :style="`font-size: 12px; font-weight: 500; color: ${getAvgTimeColor(impl)};`">
-                          平均 {{ getDisplayAvgTime(impl, index) }}
+                          {{ $t('user_settings.provider_average', { duration: getDisplayAvgTime(impl, index) }) }}
                         </span>
                       </div>
                     </div>
@@ -713,15 +708,15 @@
             <!-- 视频任务 -->
             <div v-for="(taskConfig, taskKey) in availableImplementations" :key="taskKey">
               <div v-if="taskConfig.category_group === 'video'">
-                <h5 style="margin: 20px 0 12px; color: var(--text); font-size: 14px;">{{ taskConfig.name }}</h5>
+                <h5 style="margin: 20px 0 12px; color: var(--text); font-size: 14px;">{{ settingsTaskName(taskKey, taskConfig.name) }}</h5>
                 <div class="settings-item">
                   <select class="input settings-select" v-model="userPreferences[taskKey]" @change="handlePreferenceChange(taskKey)" :disabled="isCommunityEdition" :style="isCommunityEdition ? 'opacity: 0.6; cursor: not-allowed;' : ''">
-                    <option value="">默认（系统自动选择）</option>
+                    <option value="">{{ $t('user_settings.provider_default') }}</option>
                     <option v-for="impl in taskConfig.implementations" :key="impl.name" :value="impl.name">
-                      {{ impl.display_name }} (算力: {{ impl.computing_power }})
+                      {{ settingsProviderName(impl.display_name) }} ({{ $t('user_settings.power') }}: {{ impl.computing_power }})
                     </option>
                   </select>
-                  <div v-if="isCommunityEdition" style="font-size: 12px; color: var(--muted); margin-top: 4px;">仅商业版可选择</div>
+                  <div v-if="isCommunityEdition" style="font-size: 12px; color: var(--muted); margin-top: 4px;">{{ $t('user_settings.provider_commercial_only') }}</div>
                   <label v-if="userPreferences[taskKey]" class="settings-lock">
                     <input
                       type="checkbox"
@@ -729,26 +724,26 @@
                       :disabled="isCommunityEdition"
                       @change="handleLockChange(taskKey, $event.target.checked)"
                     >
-                    固定此供应商（失败后不自动切换）
+                    {{ $t('user_settings.provider_lock') }}
                   </label>
                   <p v-if="userPreferences[taskKey]" class="settings-lock-hint">
-                    未勾选时为「首选」：该供应商失败后，系统仍可能换其他供应商重试。
+                    {{ $t('user_settings.provider_preferred_hint') }}
                   </p>
                   
                   <!-- 实现方统计数据 -->
                   <div v-if="taskConfig.implementations.length > 0" style="margin-top: 12px; padding: 10px; background: rgba(0,0,0,0.05); border-radius: 6px;">
                     <div style="font-size: 12px; color: var(--muted); margin-bottom: 8px; font-weight: 500;">
-                      <span v-if="isCommunityEdition">商业版数据预览（演示数据）</span>
-                      <span v-else>实现方统计数据（最近7天）</span>
+                      <span v-if="isCommunityEdition">{{ $t('user_settings.provider_demo_stats') }}</span>
+                      <span v-else>{{ $t('user_settings.provider_stats') }}</span>
                     </div>
                     <div v-for="(impl, index) in taskConfig.implementations" :key="impl.name" style="display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid rgba(0,0,0,0.05);">
-                      <span style="font-size: 13px; color: var(--text);">{{ impl.display_name }}</span>
+                      <span style="font-size: 13px; color: var(--text);">{{ settingsProviderName(impl.display_name) }}</span>
                       <div style="display: flex; gap: 12px; align-items: center;">
                         <span :style="`font-size: 12px; font-weight: 600; color: ${getSuccessRateColor(getDisplaySuccessRate(impl, index))};`">
-                          成功率 {{ getDisplaySuccessRate(impl, index) }}<span v-if="!isCommunityEdition && impl.stats && impl.stats.total_count > 0">%</span>
+                          {{ $t('user_settings.provider_success_rate', { rate: getDisplaySuccessRate(impl, index) }) }}<span v-if="!isCommunityEdition && impl.stats && impl.stats.total_count > 0">%</span>
                         </span>
                         <span :style="`font-size: 12px; font-weight: 500; color: ${getAvgTimeColor(impl)};`">
-                          平均 {{ getDisplayAvgTime(impl, index) }}
+                          {{ $t('user_settings.provider_average', { duration: getDisplayAvgTime(impl, index) }) }}
                         </span>
                       </div>
                     </div>
@@ -764,9 +759,9 @@
           <div class="status danger" v-if="apiTokenError" style="margin-bottom: 16px;">{{ apiTokenError }}</div>
           <div class="status success" v-if="userSettingsSuccess" style="margin-bottom: 16px;">{{ userSettingsSuccess }}</div>
 
-          <h4 style="margin-bottom: 16px; color: var(--text);">智剧通token</h4>
+          <h4 style="margin-bottom: 16px; color: var(--text);">{{ $t('user_settings.token_title') }}</h4>
           <div v-if="apiTokenLoading" style="padding: 40px; text-align: center; color: var(--muted);">
-            加载中...
+            {{ $t('user_settings.loading') }}
           </div>
 
           <div v-else>
@@ -774,14 +769,14 @@
             <div v-if="apiTokenNewToken" class="api-token-new-section">
               <div class="api-token-success">
                 <div class="api-token-icon">✓</div>
-                <div class="api-token-title">Token已生成</div>
-                <div class="api-token-desc">请妥善保存，关闭后将不再显示完整Token</div>
+                <div class="api-token-title">{{ $t('user_settings.token_generated') }}</div>
+                <div class="api-token-desc">{{ $t('user_settings.token_save_hint') }}</div>
               </div>
               <div style="word-break: break-all; background: #1a1a2e; color: #4ade80; font-size: 13px; padding: 16px; border-radius: 8px; margin: 16px 0; font-family: monospace;">
                 {{ apiTokenNewToken }}
               </div>
               <div class="api-token-actions">
-                <button class="btn" @click="copyApiToken">📋 复制Token</button>
+                <button class="btn" @click="copyApiToken">📋 {{ $t('user_settings.token_copy') }}</button>
               </div>
             </div>
 
@@ -789,17 +784,17 @@
             <div v-else-if="apiTokenData.has_token" class="api-token-section">
               <div class="api-token-status">
                 <div class="api-token-icon success">✓</div>
-                <div class="api-token-title">当前Token</div>
+                <div class="api-token-title">{{ $t('user_settings.token_current') }}</div>
               </div>
               <div style="background: rgba(0,0,0,0.05); padding: 16px; border-radius: 8px; margin: 16px 0; text-align: center;">
                 <span style="font-size: 16px; letter-spacing: 2px; font-family: monospace;">{{ maskedToken }}</span>
               </div>
               <div class="api-token-hint" style="background: #fffbeb; border-left: 3px solid #f59e0b;">
-                Token已设置，请妥善保管。如需重新生成，当前Token将失效。
+                {{ $t('user_settings.token_existing_hint') }}
               </div>
               <div class="api-token-actions" style="display: flex; justify-content: space-between; gap: 12px;">
-                <button class="btn" @click="copyApiToken" :disabled="apiTokenLoading">📋 复制Token</button>
-                <button class="btn secondary" @click="confirmRegenerateToken" :disabled="apiTokenLoading" style="margin-left: auto;">🔄 重新生成</button>
+                <button class="btn" @click="copyApiToken" :disabled="apiTokenLoading">📋 {{ $t('user_settings.token_copy') }}</button>
+                <button class="btn secondary" @click="confirmRegenerateToken" :disabled="apiTokenLoading" style="margin-left: auto;">🔄 {{ $t('user_settings.token_regenerate') }}</button>
               </div>
             </div>
 
@@ -807,14 +802,14 @@
             <div v-else class="api-token-section">
               <div class="api-token-empty">
                 <div class="api-token-icon">🔑</div>
-                <div class="api-token-title">尚未生成Token</div>
-                <div class="api-token-desc">生成后可将此Token用于接口授权</div>
+                <div class="api-token-title">{{ $t('user_settings.token_empty') }}</div>
+                <div class="api-token-desc">{{ $t('user_settings.token_generate_hint') }}</div>
               </div>
               <div class="api-token-hint" style="background: rgba(59, 130, 246, 0.12); border-left: 3px solid #3b82f6; margin-bottom: 20px;">
-                智剧通token可用于后期的 本地智剧通和官网接口打通。
+                {{ $t('user_settings.token_description') }}
               </div>
               <button class="btn" @click="generateApiToken" :disabled="apiTokenLoading">
-                {{ apiTokenLoading ? '生成中...' : '🔑 生成Token' }}
+                {{ apiTokenLoading ? $t('user_settings.token_generating') : $t('user_settings.token_generate') }}
               </button>
             </div>
           </div>
@@ -825,24 +820,23 @@
           <div class="status danger" v-if="aigcOptOutError" style="margin-bottom: 12px;">{{ aigcOptOutError }}</div>
           <div class="status success" v-if="aigcOptOutSuccess" style="margin-bottom: 12px;">{{ aigcOptOutSuccess }}</div>
 
-          <h4 style="margin-bottom: 16px; color: var(--text);">AI 生成内容标识</h4>
+          <h4 style="margin-bottom: 16px; color: var(--text);">{{ $t('user_settings.aigc_title') }}</h4>
           <div v-if="aigcOptOutLoading" style="padding: 40px; text-align: center; color: var(--muted);">
-            加载中...
+            {{ $t('user_settings.loading') }}
           </div>
           <div v-else>
             <div class="settings-item">
               <label class="label" style="display: flex; align-items: center; gap: 10px;">
                 <input type="checkbox" :checked="!aigcWatermarkOff" @change="toggleAigcWatermark($event.target.checked)">
-                生成内容添加"AI生成"提示（图片角标 / 视频起始画面 / 数字人 / 语音合成）
+                {{ $t('user_settings.aigc_toggle') }}
               </label>
               <p style="font-size: 12px; color: var(--muted); margin-top: 6px;">
-                根据《人工智能生成合成内容标识办法》：生成的图片默认在适当位置添加"AI生成"角标，生成的视频默认在起始画面添加"AI生成"提示，
-                数字人、合成语音类内容默认在起始画面/开头添加提示。
-                取消勾选即全局关闭（须自行承担发布传播时的主动声明义务，本次变更将依法记录留存不少于 6 个月）。
+                {{ $t('user_settings.aigc_legal_1') }}
+                {{ $t('user_settings.aigc_legal_2') }}
               </p>
             </div>
             <div style="background: rgba(59, 130, 246, 0.12); border-left: 3px solid #3b82f6; padding: 10px 14px; border-radius: 6px; margin-top: 12px; font-size: 12px; color: var(--text);">
-              说明：生成图片/视频的显式提示默认开启，可在此一键全局关闭；已有内容可在生成结果弹窗中按需添加标识。所有内容的文件元数据中始终保留隐式标识用于内容溯源（法律法规要求，不可关闭）。
+              {{ $t('user_settings.aigc_note') }}
             </div>
           </div>
         </div>
@@ -1753,9 +1747,9 @@
 
   // 先设置 HTML lang 属性为当前保存的语言
   const savedLocale = localStorage.getItem('zjt_locale') || 'zh-CN';
-  document.documentElement.lang = savedLocale === 'en' ? 'en' : 'zh-CN';
+  document.documentElement.lang = savedLocale;
 
-  ZJTi18n.init(['common', 'index', 'video_workflow', 'marketing_agent']).then(() => {
+  ZJTi18n.init(['common', 'index', 'video_workflow', 'marketing_agent', 'user_settings']).then(() => {
     // 初始化完成后创建 Vue 应用
     const app = Vue.createApp(App);
 

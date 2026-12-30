@@ -56,7 +56,7 @@
   function copySelectedNodes(){
     var sel = collectSelectionForCopy();
     if(sel.copyable.length === 0){
-      showToast(sel.excluded > 0 ? EXCLUDED_TIP : '请先选中要复制的节点', 'warning');
+      showToast(sel.excluded > 0 ? EXCLUDED_TIP : (typeof window !== 'undefined' && window.t ? window.t("legacy_5dfdcea0498f") : "请先选中要复制的节点"), 'warning');
       return false;
     }
     var idSet = {};
@@ -85,9 +85,9 @@
     }
     state.clipboard = { nodes: nodeCopies, connections: connCopies, pasteCount: 0 };
     if(sel.excluded > 0){
-      showToast('已复制 ' + nodeCopies.length + ' 个节点（' + EXCLUDED_TIP + '）', 'info');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_b4fd6c828494") : "已复制 ") + nodeCopies.length + (typeof window !== 'undefined' && window.t ? window.t("legacy_ab85e4499bd4") : " 个节点（") + EXCLUDED_TIP + '）', 'info');
     } else {
-      showToast('已复制 ' + nodeCopies.length + ' 个节点', 'success');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_b4fd6c828494") : "已复制 ") + nodeCopies.length + (typeof window !== 'undefined' && window.t ? window.t("legacy_77bf40283f1b") : " 个节点"), 'success');
     }
     return true;
   }
@@ -101,7 +101,7 @@
     opts = opts || {};
     var clip = state.clipboard;
     if(!clip || !clip.nodes.length){
-      showToast('剪贴板为空，请先复制节点', 'warning');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_02659eaa6982") : "剪贴板为空，请先复制节点"), 'warning');
       return null;
     }
     // 锚点：优先调用方指定，其次最近鼠标所在画布坐标，最后视口左上
@@ -142,7 +142,7 @@
       newIds.push(newId);
     }
     if(!newIds.length){
-      showToast('粘贴失败：该节点类型不支持自动复原', 'error');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ced142fc1c6a") : "粘贴失败：该节点类型不支持自动复原"), 'error');
       return null;
     }
 
@@ -176,14 +176,14 @@
     if(typeof setMultipleSelected === 'function') setMultipleSelected(newIds);
     captureHistorySnapshot();
     safeAutoSave();
-    showToast('已粘贴 ' + newIds.length + ' 个节点', 'success');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_8930d3a1972f") : "已粘贴 ") + newIds.length + (typeof window !== 'undefined' && window.t ? window.t("legacy_77bf40283f1b") : " 个节点"), 'success');
     return newIds;
   }
 
   function duplicateSelectedNodes(){
     var sel = collectSelectionForCopy();
     if(sel.copyable.length === 0){
-      showToast(sel.excluded > 0 ? EXCLUDED_TIP : '请先选中要复制的节点', 'warning');
+      showToast(sel.excluded > 0 ? EXCLUDED_TIP : (typeof window !== 'undefined' && window.t ? window.t("legacy_5dfdcea0498f") : "请先选中要复制的节点"), 'warning');
       return null;
     }
     var minX = Infinity, minY = Infinity;

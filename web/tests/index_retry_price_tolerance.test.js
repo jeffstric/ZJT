@@ -45,13 +45,13 @@ describe('服务商偏好：自动替换算力增幅说明', () => {
   });
 
   it('保留百分比输入，展示动态示例和详细规则', () => {
-    expect(htmlSource).toContain('限制失败自动替换时的算力增幅');
+    expect(htmlSource).toContain("$t('user_settings.provider_retry_limit')");
     expect(htmlSource).toContain('v-model.number="retryPriceToleranceThreshold"');
     expect(htmlSource).toContain('min="10"');
     expect(htmlSource).toContain('{{ retryPriceToleranceExample.multiplier }}');
-    expect(htmlSource).toContain('{{ retryPriceToleranceExample.maxPower }}');
-    expect(htmlSource).toContain('查看详细规则');
-    expect(htmlSource).toContain('每次替换都与任务开始时使用的供应商比较');
+    expect(htmlSource).toContain('power: retryPriceToleranceExample.maxPower');
+    expect(htmlSource).toContain("$t('user_settings.provider_details')");
+    expect(htmlSource).toContain("$t('user_settings.provider_rule_summary')");
   });
 
   it('移除容易误解的旧说明', () => {
@@ -70,6 +70,7 @@ describe('服务商偏好：算力增幅保存校验', () => {
       retryPriceToleranceSaving: false,
       userSettingsError: '',
       userSettingsSuccess: '',
+      settingsText: loadMethod('settingsText'),
       handleRetryPriceToleranceChange,
     };
   }

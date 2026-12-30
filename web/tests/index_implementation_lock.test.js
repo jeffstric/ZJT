@@ -11,11 +11,11 @@ describe('index implementation lock UI', () => {
     const cssSource = readSource('web/css/index.css');
     const appSource = readSource('web/js/index_app.js');
 
-    expect(htmlSource).toContain('固定此供应商（失败后不自动切换）');
+    expect(htmlSource).toContain("$t('user_settings.provider_lock')");
     expect(htmlSource).toContain('v-if="userPreferences[taskKey]"');
     expect(htmlSource).toContain('handleLockChange(taskKey, $event.target.checked)');
     expect(htmlSource).toContain('userPreferenceLocks[taskKey]');
-    expect(htmlSource).toContain('勾选「固定此供应商」后');
+    expect(htmlSource).toContain("$t('user_settings.provider_description')");
 
     expect(cssSource).toContain('.settings-lock');
     expect(cssSource).toContain('.settings-lock-hint');

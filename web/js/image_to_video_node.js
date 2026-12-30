@@ -587,7 +587,7 @@
         const canAdd = maxCount - currentCount;
 
         if(canAdd <= 0) {
-          showToast(window.t ? window.t('max_reference_images').replace('${maxCount}', maxCount) : `已达到最大数量${maxCount}张参考图，请先删除一些图片`, 'error');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('max_reference_images').replace('${maxCount}', maxCount) : (typeof window !== 'undefined' && window.t ? window.t("legacy_9fed8c2a38bb", { value0: maxCount }) : `已达到最大数量${maxCount}张参考图，请先删除一些图片`), 'error');
           referenceFileEl.value = '';
           return;
         }
@@ -596,7 +596,7 @@
 
         // 超出限制时提示还能添加几张
         if(selectedFiles.length > canAdd) {
-          showToast(window.t ? window.t('auto_truncate_images').replace('${canAdd}', canAdd) : `最多还能添加${canAdd}张参考图，已自动截取前${canAdd}张`, 'info');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('auto_truncate_images').replace('${canAdd}', canAdd) : (typeof window !== 'undefined' && window.t ? window.t("legacy_7f382b9a9970", { value0: canAdd, value1: canAdd }) : `最多还能添加${canAdd}张参考图，已自动截取前${canAdd}张`), 'info');
         }
 
         const filesToUpload = selectedFiles.slice(0, canAdd);
@@ -604,7 +604,7 @@
 
         // 上传过程中禁用文件输入并显示进度
         referenceFileEl.disabled = true;
-        showToast(window.t ? window.t('uploading_reference_image').replace('${totalToUpload}', totalToUpload) : `正在上传参考图 (0/${totalToUpload})...`, 'info');
+        showToast(typeof window !== 'undefined' && window.t ? window.t('uploading_reference_image').replace('${totalToUpload}', totalToUpload) : (typeof window !== 'undefined' && window.t ? window.t("legacy_2681f662050b", { value0: totalToUpload }) : `正在上传参考图 (0/${totalToUpload})...`), 'info');
 
         let uploadedCount = 0;
         for(const file of filesToUpload) {
@@ -615,7 +615,7 @@
           }
           uploadedCount++;
           if(totalToUpload > 1 && uploadedCount < totalToUpload) {
-            showToast(window.t ? window.t('uploading_reference_image_progress').replace('${uploadedCount}', uploadedCount).replace('${totalToUpload}', totalToUpload) : `正在上传参考图 (${uploadedCount}/${totalToUpload})...`, 'info');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('uploading_reference_image_progress').replace('${uploadedCount}', uploadedCount).replace('${totalToUpload}', totalToUpload) : (typeof window !== 'undefined' && window.t ? window.t("legacy_5e7d2a9bb049", { value0: uploadedCount, value1: totalToUpload }) : `正在上传参考图 (${uploadedCount}/${totalToUpload})...`), 'info');
           }
         }
 
@@ -624,7 +624,7 @@
         referenceFileEl.value = '';
 
         const totalCount = (node.data.referenceUrls || []).length;
-        showToast(window.t ? window.t('reference_images_uploaded').replace('${uploadedCount}', uploadedCount).replace('${totalCount}', totalCount).replace('${maxCount}', maxCount) : `已上传 ${uploadedCount} 张参考图，当前共 ${totalCount}/${maxCount} 张`, 'success');
+        showToast(typeof window !== 'undefined' && window.t ? window.t('reference_images_uploaded').replace('${uploadedCount}', uploadedCount).replace('${totalCount}', totalCount).replace('${maxCount}', maxCount) : (typeof window !== 'undefined' && window.t ? window.t("legacy_511b75caa43f", { value0: uploadedCount, value1: totalCount, value2: maxCount }) : `已上传 ${uploadedCount} 张参考图，当前共 ${totalCount}/${maxCount} 张`), 'success');
       });
       
       referenceClearBtn.addEventListener('click', (e) => {
@@ -674,7 +674,7 @@
             }
           }
           renderAudioPreview();
-          showToast(window.t ? window.t('audio_file_upload_success') : '音频上传成功', 'success');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('audio_file_upload_success') : (typeof window !== 'undefined' && window.t ? window.t("legacy_ce5ccc149e3f") : "音频上传成功"), 'success');
         }
         audioFileEl.value = '';
       });
@@ -724,7 +724,7 @@
             }
           }
           renderVideoPreview();
-          showToast(window.t ? window.t('video_file_upload_success') : '视频上传成功', 'success');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('video_file_upload_success') : (typeof window !== 'undefined' && window.t ? window.t("legacy_56275d11122a") : "视频上传成功"), 'success');
         }
         videoFileEl.value = '';
       });
@@ -1174,7 +1174,7 @@
           genStatus.style.display = 'block';
           genStatus.style.color = '#dc2626';
           genStatus.textContent = window.t ? window.t('input_prompt_first') : '请先输入提示词';
-          showToast(window.t ? window.t('input_prompt_first') : '请先输入提示词', 'error');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('input_prompt_first') : (typeof window !== 'undefined' && window.t ? window.t("legacy_98c4799d97f5") : "请先输入提示词"), 'error');
           return;
         }
 
@@ -1464,21 +1464,21 @@
                 // 全部成功
                 genStatus.style.color = '#16a34a';
                 genStatus.textContent = `全部成功！共${successCount}个视频`;
-                showToast(window.t ? window.t('video_generation_success') : '视频生成成功！', 'success');
+                showToast(typeof window !== 'undefined' && window.t ? window.t('video_generation_success') : (typeof window !== 'undefined' && window.t ? window.t("legacy_d5676c8d29a5") : "视频生成成功！"), 'success');
               } else if(failedCount === totalCount && failedCount > 0){
                 // 全部失败
                 genStatus.style.color = '#dc2626';
                 genStatus.textContent = `全部失败：${failedCount}个任务失败`;
-                showToast(window.t ? window.t('video_generation_failed') : '视频生成失败', 'error');
+                showToast(typeof window !== 'undefined' && window.t ? window.t('video_generation_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_5a586025ef2c") : "视频生成失败"), 'error');
               } else if(successCount > 0 && failedCount > 0){
                 // 部分成功部分失败
                 genStatus.style.color = '#f59e0b';
                 genStatus.textContent = `部分成功：${successCount}个成功，${failedCount}个失败`;
-                showToast(`部分成功：${successCount}个成功，${failedCount}个失败`, 'error');
+                showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_921b6bbc64c0", { value0: successCount, value1: failedCount }) : `部分成功：${successCount}个成功，${failedCount}个失败`), 'error');
               } else {
                 genStatus.style.color = '#dc2626';
                 genStatus.textContent = '生成完成但未获取到有效结果';
-                showToast('生成完成但未获取到有效结果', 'error');
+                showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_c01fdcf12655") : "生成完成但未获取到有效结果"), 'error');
               }
 
               // 视频节点内容已更新，重新渲染连接线
@@ -1513,7 +1513,7 @@
                 }
               });
 
-              showToast('视频生成失败: ' + truncatedError, 'error');
+              showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_62101561dd5e") : "视频生成失败: ") + truncatedError, 'error');
 
               // 重新渲染连接线
               renderConnections();
@@ -1562,7 +1562,7 @@
           setBtnReady(genBtnMain, '生成视频');
           // 持久化失败原因，工作流重载后可恢复显示
           node.data.lastError = truncatedErr || '生成失败';
-          showToast('视频生成失败: ' + truncatedErr, 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_62101561dd5e") : "视频生成失败: ") + truncatedErr, 'error');
         }
       });
 
@@ -1827,7 +1827,7 @@
           startImagePort.classList.add('disabled');
           renderAllConnections();
           updateComputingPowerDisplay();  // 更新算力显示
-          showToast(window.t ? window.t('first_frame_upload_success') : '首帧图片上传成功', 'success');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('first_frame_upload_success') : (typeof window !== 'undefined' && window.t ? window.t("legacy_da7a9731ed3c") : "首帧图片上传成功"), 'success');
         } else {
           startPreviewRow.style.display = 'none';
           startPreviewImg.removeAttribute('src');
@@ -1858,7 +1858,7 @@
           endImagePort.classList.add('disabled');
           renderAllConnections();
           updateComputingPowerDisplay();  // 更新算力显示
-          showToast(window.t ? window.t('last_frame_upload_success') : '尾帧图片上传成功', 'success');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('last_frame_upload_success') : (typeof window !== 'undefined' && window.t ? window.t("legacy_b1adc9bb41e5") : "尾帧图片上传成功"), 'success');
         } else {
           endPreviewRow.style.display = 'none';
           endPreviewImg.removeAttribute('src');

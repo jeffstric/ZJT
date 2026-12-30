@@ -12,20 +12,20 @@
 (function (global) {
   'use strict';
 
-  var GENDER_LABELS = { female: '女声', male: '男声', child: '童声' };
-  var LANGUAGE_LABELS = { zh: '中文', 'zh-dialect': '方言', en: '英文', ja: '日语', ko: '韩语',
-                          th: '泰语', vi: '越南语', id: '印尼语', ms: '马来语', tl: '菲律宾语',
-                          pt: '葡语', es: '西语', fr: '法语', de: '德语', it: '意语', ru: '俄语', ar: '阿语' };
-  var LANGUAGE_LABELS_EN = { zh: 'Chinese', 'zh-dialect': 'Dialect', en: 'English', ja: 'Japanese', ko: 'Korean',
-                             th: 'Thai', vi: 'Vietnamese', id: 'Indonesian', ms: 'Malay', tl: 'Filipino',
-                             pt: 'Portuguese', es: 'Spanish', fr: 'French', de: 'German', it: 'Italian',
-                             ru: 'Russian', ar: 'Arabic' };
+  var LANGUAGE_LABELS = { zh: '中文', 'zh-dialect': '中文方言', en: 'English', ja: '日本語', ko: '한국어',
+                          th: 'ไทย', vi: 'Tiếng Việt', id: 'Bahasa Indonesia', ms: 'Bahasa Melayu', tl: 'Filipino',
+                          pt: 'Português', es: 'Español', fr: 'Français', de: 'Deutsch', it: 'Italiano',
+                          ru: 'Русский', ar: 'العربية' };
 
   // 界面语言（右上角语言切换器）→ 音色语言筛选默认值
   function localeToVoiceLang(locale) {
     var l = String(locale || '').toLowerCase();
     if (l.indexOf('zh') === 0) return 'zh';
     if (l.indexOf('en') === 0) return 'en';
+    var voiceLanguages = ['ja', 'ko', 'th', 'vi', 'id', 'ms', 'tl', 'pt', 'es', 'fr', 'de', 'it', 'ru', 'ar'];
+    for (var i = 0; i < voiceLanguages.length; i++) {
+      if (l.indexOf(voiceLanguages[i]) === 0) return voiceLanguages[i];
+    }
     return 'all';
   }
 
@@ -68,11 +68,7 @@
         this.voices.forEach(function (v) {
           if (!seen[v.language]) { seen[v.language] = true; langs.push(v.language); }
         });
-        var labels = { zh: '中文', en: '英文', ja: '日语', ko: '韩语', th: '泰语',
-                       vi: '越南语', id: '印尼语', ms: '马来语', tl: '菲律宾语',
-                       pt: '葡语', es: '西语', fr: '法语', de: '德语',
-                       it: '意语', ru: '俄语', ar: '阿语' };
-        return langs.map(function (l) { return { k: l, t: labels[l] || l }; });
+        return langs.map(function (l) { return { k: l, t: LANGUAGE_LABELS[l] || l }; });
       },
       filteredVoices: function () {
         var self = this;
@@ -83,7 +79,12 @@
         });
       },
       genderLabel: function () {
-        return function (v) { return GENDER_LABELS[v.gender] || ''; };
+        return function (v) {
+          if (!v.gender || !global.t) return '';
+          var key = v.gender === 'child' ? 'voice_gender_child' : 'tts_filter_gender_' + v.gender;
+          var label = global.t(key);
+          return label === key ? v.gender : label;
+        };
       },
       langLabel: function () {
         return function (v) { return LANGUAGE_LABELS[v.language] || v.language; };
@@ -108,12 +109,8 @@
       }
     },
     methods: {
-      // 语言选项标签随界面语言：中文界面显示"中文/英文"，英文界面显示 Chinese/English
       langOptionLabel: function (langKey) {
-        var isEn = global.ZJTi18n && global.ZJTi18n.getLocale &&
-          String(global.ZJTi18n.getLocale()).toLowerCase().indexOf('en') === 0;
-        var labels = isEn ? LANGUAGE_LABELS_EN : LANGUAGE_LABELS;
-        return labels[langKey] || langKey;
+        return LANGUAGE_LABELS[langKey] || langKey;
       },
       fetchVoices: async function () {
         this.loadingVoices = true;
@@ -127,7 +124,7 @@
           // 计价档位上抛给父页面（预计消耗展示用，避免父组件重复请求）
           this.$emit('tiers-loaded', this.powerTiers);
         } catch (e) {
-          this.loadError = (e && e.message) || '音色库加载失败';
+          this.loadError = (e && e.message) || global.t('tts_voice_load_failed');
         } finally {
           this.loadingVoices = false;
         }
@@ -164,22 +161,22 @@
           var audio = new Audio(url);
           var self = this;
           audio.onended = function () { self.previewingId = null; };
-          audio.onerror = function () { self.previewingId = null; self.previewError = '试听失败，请稍后重试'; };
+          audio.onerror = function () { self.previewingId = null; self.previewError = global.t('voice_preview_failed'); };
           this.previewAudio = audio;
           audio.play();
         } catch (e) {
           this.previewingId = null;
-          this.previewError = (e && e.message) || '试听失败';
+          this.previewError = (e && e.message) || global.t('voice_preview_failed');
         }
       },
     },
     template: `
       <div class="voice-picker">
         <div v-if="!configured" class="status danger" style="margin-bottom: 8px;">
-          火山语音合成尚未配置，请联系管理员填写 volcengine_tts 配置
+          {{ $t('voice_picker_not_configured') }}
         </div>
         <div v-if="loadError" class="status danger" style="margin-bottom: 8px;">{{ loadError }}</div>
-        <div v-if="loadingVoices" class="muted" style="padding: 12px 0;">音色库加载中...</div>
+        <div v-if="loadingVoices" class="muted" style="padding: 12px 0;">{{ $t('voice_library_loading') }}</div>
 
         <template v-else>
           <div style="display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; align-items: center;">
@@ -211,12 +208,12 @@
               <button class="btn secondary" style="width: 100%; margin: 8px 0 0; padding: 2px 0; font-size: 12px;"
                 :disabled="previewingId === v.id"
                 @click.stop="playPreview(v)">
-                {{ previewingId === v.id ? '播放中…' : '▶ 试听' }}
+                {{ previewingId === v.id ? $t('voice_preview_playing') : '▶ ' + $t('voice_library_preview') }}
               </button>
             </div>
           </div>
           <div v-if="previewError" class="status danger" style="margin-top: 8px;">{{ previewError }}</div>
-          <div v-if="!filteredVoices.length" class="muted" style="padding: 12px 0;">暂无音色</div>
+          <div v-if="!filteredVoices.length" class="muted" style="padding: 12px 0;">{{ $t('voice_library_empty') }}</div>
         </template>
       </div>
     `,
