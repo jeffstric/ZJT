@@ -49,10 +49,17 @@ import state, {
     isEnterpriseEdition,
     isSpatialGenerationAvailable,
     getEffectiveEnableFaceMask,
+    getSceneDurationTiers,
 } from './state.js';
 import * as api from './api.js';
 import { sceneToPromptPayload, sceneToUpdatePayload } from './adapters.js';
-import { applySceneDuration, formatSceneDurationInput, parseSceneDuration, syncSceneDurationOptions } from './scene_duration.js';
+import {
+    applySceneDuration,
+    formatSceneDurationInput,
+    getSceneDurationMax,
+    parseSceneDuration,
+    syncSceneDurationOptions,
+} from './scene_duration.js';
 import { ensureThreeShotRefImage } from './three_shot_capture.js';
 import { showToast, t } from './utils.js';
 import { ensureSpatialSnapshotsQuiet } from './spatial_snapshot.js';
@@ -85,6 +92,7 @@ import {
     syncSequenceModeIntroCards,
     patchHeaderPower,
     isDigitalHumanScene,
+    syncSceneDurationLimit,
     frameMentionRowLabels,
     mentionPopupButtons,
     highlightMentionActive,
@@ -505,6 +513,18 @@ export async function saveSceneDuration(input) {
         return false;
     }
 
+    // 模型上限（生效实现方档位）：超出则拒绝保存，避免时间轴写 15 秒而模型只出 10 秒
+    const maxSeconds = getSceneDurationMax(getSceneDurationTiers(scene));
+    if (maxSeconds !== null && duration > maxSeconds) {
+        input.value = previousValue;
+        showToast(
+            t('msg_scene_duration_exceeds_model', '当前模型最长 {max} 秒，无法保存更长的分镜时长')
+                .replace('{max}', String(maxSeconds)),
+            'error',
+        );
+        return false;
+    }
+
     input.value = formatSceneDurationInput(duration);
     if (duration === Number(scene.duration) || savingSceneDurationIds.has(sceneId)) return true;
 
@@ -517,6 +537,7 @@ export async function saveSceneDuration(input) {
         applySceneDuration(scene, duration);
         input.value = formatSceneDurationInput(duration);
         syncSceneDurationOptions(combobox, duration);
+        syncSceneDurationLimit(scene);
 
         const regions = [Region.TIMELINE_LIST, Region.GRID, Region.TIMELINE_CHROME];
         if (Number(state.currentSceneId) === sceneId) {
@@ -3168,7 +3189,8 @@ async function handleAction(action, target) {
         state.showVideoModePanel = false;
         syncVideoMediaFromScene(getCurrentScene(), { resetUploads: false });
         await persistUiConfig();
-        rerenderAgentPanel();
+        // 图模式决定分镜时长编辑器的管辖模型（首帧→图生视频模型 / 参考→参考视频模型），需同步刷新左栏
+        rerender([Region.AGENT_PANEL, Region.LEFT_TAB_BODY]);
         return;
     }
 
@@ -4444,7 +4466,12 @@ export function bindEvents() {
 
             // 模型配置在弹层内：只刷 modal；视频/图片槽位与时长会影响助手左下角的预估算力行
             if (['textToImage', 'imageEdit', 'textToVideo', 'imageToVideo', 'referenceToVideo', 'videoDuration'].includes(type)) {
-                rerender([Region.MODAL, Region.AGENT_PANEL]);
+                const regions = [Region.MODAL, Region.AGENT_PANEL];
+                // 视频模型决定分镜时长编辑器的档位与上限（renderScenePanel），需同步刷新左栏工作台
+                if (['textToVideo', 'imageToVideo', 'referenceToVideo'].includes(type)) {
+                    regions.push(Region.LEFT_TAB_BODY);
+                }
+                rerender(regions);
             } else {
                 rerenderModals();
             }

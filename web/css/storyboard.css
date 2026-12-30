@@ -1004,6 +1004,16 @@ button {
   color: var(--primary);
   font-weight: 600;
 }
+/* 分镜时长超出当前模型上限的提示：独占一行（.assets-row 已开启换行） */
+.scene-duration-hint {
+  flex-basis: 100%;
+  color: var(--warning);
+  font-size: 11px;
+  text-align: right;
+}
+.scene-duration-hint[hidden] {
+  display: none;
+}
 
 /* 对话页签：分镜音频来源 */
 .dialogue-audio-source {

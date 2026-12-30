@@ -547,6 +547,8 @@
   "msg_scene_no_image": "此場景尚無圖像",
   "msg_scene_no_visual": "此場景尚無視覺效果",
   "msg_scene_duration_updated": "場景時長已更新",
+  "hint_scene_duration_exceeds_model": "超出目前模型上限，將以 {max} 秒生成",
+  "msg_scene_duration_exceeds_model": "目前模型最長 {max} 秒，無法儲存更長的場景時長",
   "msg_scene_saved": "場景已保存",
   "msg_scene_task_busy": "當前場景有任務正在進行。請稍候。",
   "msg_scene_updated": "場景已更新",

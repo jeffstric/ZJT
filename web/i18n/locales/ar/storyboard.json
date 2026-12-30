@@ -547,6 +547,8 @@
   "msg_scene_no_image": "هذا المشهد لا يحتوي على صورة بعد",
   "msg_scene_no_visual": "هذا المشهد لا يحتوي على مرئي بعد",
   "msg_scene_duration_updated": "تم تحديث مدة المشهد",
+  "hint_scene_duration_exceeds_model": "يتجاوز حد النموذج الحالي؛ سيتم إنشاء الفيديو بمدة {max} ثانية",
+  "msg_scene_duration_exceeds_model": "يدعم النموذج الحالي مدة أقصاها {max} ثانية؛ لا يمكن حفظ مدة مشهد أطول",
   "msg_scene_saved": "تم حفظ المشهد",
   "msg_scene_task_busy": "المشهد الحالي يحتوي على مهمة جارية. الرجاء الانتظار.",
   "msg_scene_updated": "تم تحديث المشهد",

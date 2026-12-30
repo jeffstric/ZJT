@@ -547,6 +547,8 @@
   "msg_scene_no_image": "This scene has no image yet",
   "msg_scene_no_visual": "This scene has no visual yet",
   "msg_scene_duration_updated": "Scene duration updated",
+  "hint_scene_duration_exceeds_model": "Exceeds the current model limit; the video will be generated at {max}s",
+  "msg_scene_duration_exceeds_model": "The current model supports at most {max}s; a longer scene duration cannot be saved",
   "msg_scene_saved": "Scene saved",
   "msg_scene_task_busy": "Current scene has a task in progress. Please wait.",
   "msg_scene_updated": "Scene updated",

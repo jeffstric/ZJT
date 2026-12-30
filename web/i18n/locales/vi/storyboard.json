@@ -547,6 +547,8 @@
   "msg_scene_no_image": "Cảnh này chưa có hình ảnh",
   "msg_scene_no_visual": "Cảnh này chưa có hình ảnh trực quan",
   "msg_scene_duration_updated": "Đã cập nhật thời lượng cảnh",
+  "hint_scene_duration_exceeds_model": "Vượt quá giới hạn của mô hình hiện tại; video sẽ được tạo với thời lượng {max} giây",
+  "msg_scene_duration_exceeds_model": "Mô hình hiện tại chỉ hỗ trợ tối đa {max} giây; không thể lưu thời lượng cảnh dài hơn",
   "msg_scene_saved": "Cảnh đã được lưu",
   "msg_scene_task_busy": "Cảnh hiện tại có một tác vụ đang tiến hành. Vui lòng đợi.",
   "msg_scene_updated": "Cảnh đã được cập nhật",

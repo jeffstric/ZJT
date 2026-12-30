@@ -547,6 +547,8 @@
   "msg_scene_no_image": "当前分镜还没有画面",
   "msg_scene_no_visual": "当前分镜还没有画面",
   "msg_scene_duration_updated": "分镜时长已更新",
+  "hint_scene_duration_exceeds_model": "超出当前模型上限，将按 {max} 秒生成",
+  "msg_scene_duration_exceeds_model": "当前模型最长 {max} 秒，无法保存更长的分镜时长",
   "msg_scene_saved": "分镜已保存",
   "msg_scene_task_busy": "当前分镜有任务正在处理中，请稍候",
   "msg_scene_updated": "分镜已更新",

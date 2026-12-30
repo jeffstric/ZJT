@@ -1493,6 +1493,28 @@ export function getVideoSupportedDurations(model = null) {
 }
 
 /**
+ * 分镜时长编辑器的「管辖模型」：与齿轮弹窗「视频时长」/ ensureVideoGenerationPrefsSupported 同口径——
+ * 首帧模式用「图生视频模型」，参考模式用「参考视频模型」（都是当前用户的生效实现方档位）。
+ *
+ * 对口型分镜固定走数字人链路（后端 clamp 4–10 秒），与 /models 下发的档位（4–15）不一致，
+ * 因此不做模型限制，返回 null 由 scene_duration.js 回退常用档位。
+ */
+export function getSceneDurationModel(scene = null) {
+    const sc = scene || getCurrentScene();
+    if (String(sc?.videoType || sc?.video_type || '').toLowerCase() === 'digital_human') return null;
+    const isRefMode = state.videoImageMode === 'multi_reference' || state.videoImageMode === 'first_last_with_ref';
+    return isRefMode
+        ? (getSelectedVideoModel() || getSelectedImageToVideoModel())
+        : (getSelectedImageToVideoModel() || getSelectedVideoModel());
+}
+
+/** 分镜时长可选档位（升序整数秒）；无模型数据或不限制时返回 [] */
+export function getSceneDurationTiers(scene = null) {
+    const model = getSceneDurationModel(scene);
+    return model ? getVideoSupportedDurations(model) : [];
+}
+
+/**
  * auto 时长：选 >= 分镜时长的最小支持秒数；若无则取最大支持秒数。
  * @param {object|null} scene
  * @param {object|null} model

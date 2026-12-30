@@ -547,6 +547,8 @@
   "msg_scene_no_image": "Esta cena ainda não tem imagem",
   "msg_scene_no_visual": "Esta cena ainda não tem visual",
   "msg_scene_duration_updated": "Duração da cena atualizada",
+  "hint_scene_duration_exceeds_model": "Excede o limite do modelo atual; o vídeo será gerado com {max} s",
+  "msg_scene_duration_exceeds_model": "O modelo atual suporta no máximo {max} s; não é possível salvar uma duração de cena maior",
   "msg_scene_saved": "Cena salva",
   "msg_scene_task_busy": "A cena atual tem uma tarefa em andamento. Por favor, aguarde.",
   "msg_scene_updated": "Cena atualizada",

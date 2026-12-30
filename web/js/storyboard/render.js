@@ -15,6 +15,7 @@ import state, {
     isEnterpriseEdition,
     isSpatialGenerationAvailable,
     getVideoSupportedDurations,
+    getSceneDurationTiers,
     getSplitVideoModel,
     getSplitMaxShotDurationOptions,
     clampMaxGroupDurationToSplitModel,
@@ -74,7 +75,12 @@ import {
 import { Region } from './ui_regions.js';
 import { choosePreviewMedia } from './candidate_selection_state.js';
 import { canSwitchToDigitalHuman } from './video_type_switch_state.js';
-import { formatSceneDurationInput, syncSceneDurationOptions, SCENE_DURATION_PRESETS } from './scene_duration.js';
+import {
+    formatSceneDurationInput,
+    getSceneDurationMax,
+    getSceneDurationPresets,
+    syncSceneDurationOptions,
+} from './scene_duration.js';
 import { ensureLanguageSwitcher } from './lang_switcher.js';
 import {
     getSelectedSceneIds,
@@ -1152,6 +1158,38 @@ function renderHeader() {
         </header>`;
 }
 
+/** 分镜时长超出模型上限时的提示文案（提交时后端会钳到最大档位，成片短于时间轴） */
+function sceneDurationOverMaxHint(maxSeconds) {
+    if (maxSeconds === null) return '';
+    return i18nT('hint_scene_duration_exceeds_model', '超出当前模型上限，将按 {max} 秒生成')
+        .replace('{max}', String(maxSeconds));
+}
+
+/**
+ * 把模型上限与超限提示写回已渲染的时长控件。
+ * 保存成功 / 配音回写时长后调用，避免整块重绘左栏打断输入焦点。
+ */
+function applySceneDurationLimit(input, scene) {
+    const max = getSceneDurationMax(getSceneDurationTiers(scene));
+    if (input) {
+        if (max === null) input.removeAttribute('max');
+        else input.setAttribute('max', String(max));
+    }
+    const hint = input?.closest?.('.assets-row')?.querySelector('[data-scene-duration-hint]');
+    if (!hint) return;
+    const over = max !== null && Number(scene?.duration) > max;
+    hint.hidden = !over;
+    hint.textContent = over ? sceneDurationOverMaxHint(max) : '';
+}
+
+/** 供 events.js 在保存成功后同步上限提示（不重绘左栏） */
+export function syncSceneDurationLimit(scene) {
+    const input = document.querySelector('[data-scene-duration-input]');
+    if (!input || !scene || Number(input.dataset.sceneId) !== Number(scene.id)) return false;
+    applySceneDurationLimit(input, scene);
+    return true;
+}
+
 export function renderScenePanel(scene) {
     const prompt = scene.promptJson || {};
     const currentVideoType = String(scene.videoType || 'video');
@@ -1205,7 +1243,12 @@ export function renderScenePanel(scene) {
         locationHtml = `<span class="asset-chip add" data-action="switch-location" data-scene-id="${scene.id}">+ ${i18nT('btn_select_scene', '选择场景')}</span>`;
     }
 
-    const durationPresetsHtml = SCENE_DURATION_PRESETS.map(value => {
+    // 时长档位跟当前视频模型的生效实现方走（MiniMax H3 默认实现方只有 4–10 秒），
+    // 无模型数据 / 对口型分镜回退常用档位；超上限的既有时长只提示，不改写（后端会钳到最大档）。
+    const durationTiers = getSceneDurationTiers(scene);
+    const durationMax = getSceneDurationMax(durationTiers);
+    const durationOverMax = durationMax !== null && Number(scene.duration) > durationMax;
+    const durationPresetsHtml = getSceneDurationPresets(durationTiers).map(value => {
         const selected = Number(scene.duration) === value;
         return `<button type="button" role="option" tabindex="-1"
             class="scene-duration-option ${selected ? 'active' : ''}"
@@ -1224,6 +1267,7 @@ export function renderScenePanel(scene) {
                         <label for="scene-duration-input-${scene.id}">${i18nT('label_duration', '时长')}</label>
                         <div class="scene-duration-input-wrap">
                             <input id="scene-duration-input-${scene.id}" type="number" min="0" step="0.001"
+                                ${durationMax !== null ? `max="${durationMax}"` : ''}
                                 value="${escapeHtmlAttr(formatSceneDurationInput(scene.duration))}"
                                 data-scene-duration-input data-scene-id="${scene.id}"
                                 role="combobox" aria-autocomplete="none" aria-expanded="false"
@@ -1242,6 +1286,7 @@ export function renderScenePanel(scene) {
                             ${durationPresetsHtml}
                         </div>
                     </div>
+                    <span class="scene-duration-hint" data-scene-duration-hint ${durationOverMax ? '' : 'hidden'}>${durationOverMax ? escapeHtml(sceneDurationOverMaxHint(durationMax)) : ''}</span>
                 </div>
             </div>
 
@@ -3885,6 +3930,7 @@ export function updateSceneDurationInput(scene) {
     if (document.activeElement === input || input.disabled) return false;
     input.value = formatSceneDurationInput(scene.duration);
     syncSceneDurationOptions(input.closest('[data-scene-duration-combobox]'), scene.duration);
+    applySceneDurationLimit(input, scene);
     return true;
 }
 

@@ -547,6 +547,8 @@
   "msg_scene_no_image": "Diese Szene hat noch kein Bild",
   "msg_scene_no_visual": "Diese Szene hat noch keine visuelle Darstellung",
   "msg_scene_duration_updated": "Szenendauer aktualisiert",
+  "hint_scene_duration_exceeds_model": "Überschreitet das Limit des aktuellen Modells; das Video wird mit {max} s erzeugt",
+  "msg_scene_duration_exceeds_model": "Das aktuelle Modell unterstützt höchstens {max} s; eine längere Szenendauer kann nicht gespeichert werden",
   "msg_scene_saved": "Szene gespeichert",
   "msg_scene_task_busy": "Aktuelle Szene hat eine laufende Aufgabe. Bitte warten.",
   "msg_scene_updated": "Szene aktualisiert",
