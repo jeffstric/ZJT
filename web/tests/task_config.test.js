@@ -104,6 +104,7 @@ const mockConfigData = {
       categories: ['image_to_video', 'text_to_video'],
       supported_durations: [3, 5],
       default_duration: 5,
+      default_ratio: '16:9',
       computing_power: { 3: 140, 5: 234 },
       effective_implementation: 'kling_4_5_preview_official_v1',
       implementations: [{
@@ -218,6 +219,17 @@ describe('TaskConfig - 分类查询', () => {
     // sora2 同时属于 image_to_video 和 text_to_video
     const tasks = TaskConfig.getTasksByCategory('text_to_video');
     expect(tasks.some(t => t.key === 'sora2')).toBe(true);
+  });
+
+  test('可灵 4.5 Preview 出现在文生视频模型选项并可解析任务 ID', () => {
+    const options = TaskConfig.getModelOptionsForCategory('text_to_video');
+    const kling = options.find(option => option.value === 'kling_4_5_preview');
+
+    expect(kling).toBeDefined();
+    expect(TaskConfig.getTaskIdByKey(kling.value, 'text_to_video')).toBe(68);
+    expect(TaskConfig.getDefaultDuration(kling.value)).toBe(5);
+    expect(TaskConfig.getDefaultRatio(kling.value)).toBe('16:9');
+    expect(TaskConfig.getDefaultVideoResolution(kling.value)).toBe('480P');
   });
 
   test('getTasksByCategory 空分类返回空数组', () => {
