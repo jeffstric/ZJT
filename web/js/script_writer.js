@@ -697,6 +697,52 @@
             if (messageInput) messageInput.focus();
         });
 
+        function getHistoryVerificationId(item) {
+            if (!item) return null;
+            if (item.verification_id) return item.verification_id;
+
+            let content = item.content;
+            if (typeof content === 'string') {
+                try { content = JSON.parse(content); } catch (e) { return null; }
+            }
+            return content && typeof content === 'object' ? (content.verification_id || null) : null;
+        }
+
+        function restorePendingVerificationFromHistory(history) {
+            const answeredVerificationIds = new Set();
+            let latestPending = null;
+
+            for (const item of history || []) {
+                const verificationId = getHistoryVerificationId(item);
+                if (!verificationId) continue;
+                const content = item.content && typeof item.content === 'object' ? item.content : {};
+                const status = item.verification_status || content.status || '';
+                if (status && status !== 'pending') {
+                    answeredVerificationIds.add(verificationId);
+                    if (latestPending?.verificationId === verificationId) latestPending = null;
+                    continue;
+                }
+
+                if (item.message_type === 'verification_answer') {
+                    answeredVerificationIds.add(verificationId);
+                    if (latestPending?.verificationId === verificationId) latestPending = null;
+                    continue;
+                }
+
+                if ((item.role === 'verification' || item.message_type === 'verification_request')
+                    && !answeredVerificationIds.has(verificationId)) {
+                    latestPending = {
+                        verificationId,
+                        data: { ...content, verification_id: verificationId }
+                    };
+                }
+            }
+
+            pendingVerificationId = latestPending?.verificationId || null;
+            pendingVerificationData = latestPending?.data || null;
+            return pendingVerificationId;
+        }
+
         async function loadAndDisplayHistory(sessionId) {
             try {
                 const response = await fetch(`/api/session/${sessionId}/history`, {
@@ -711,11 +757,24 @@
                     return;
                 }
                 
-                if (data.success && data.history && data.history.length > 0) {
-                    console.log(`加载历史消息: ${data.history.length} 条`);
+                const history = data.success && Array.isArray(data.history) ? data.history : [];
+                restorePendingVerificationFromHistory(history);
+                const verificationAnswersById = new Map();
+                history.forEach(item => {
+                    if (item.message_type !== 'verification_answer') return;
+                    const verificationId = getHistoryVerificationId(item);
+                    const answer = typeof item.content === 'object' ? item.content?.text : item.content;
+                    if (verificationId && typeof answer === 'string' && answer) {
+                        verificationAnswersById.set(verificationId, answer);
+                    }
+                });
+                const verificationAnswerTexts = new Set(verificationAnswersById.values());
+
+                if (history.length > 0) {
+                    console.log(`加载历史消息: ${history.length} 条`);
                     
                     // 显示历史消息
-                    data.history.forEach(msg => {
+                    history.forEach(msg => {
                         // 不显示系统提示
                         if (msg.role === 'system') {
                             return;
@@ -750,8 +809,7 @@
                                         userAnswer = result;
                                     }
 
-                                    if (userAnswer) {
-                                        // 显示用户的回答
+                                    if (userAnswer && !verificationAnswerTexts.has(String(userAnswer))) {
                                         addMessage('user', `我的回答：${userAnswer}`);
                                     }
                                 }
@@ -767,11 +825,18 @@
                             const vStatus = msg.verification_status || vContent.status || '';
                             const expired = vStatus === 'cancelled' || vStatus === 'timeout';
                             const vId = vContent.verification_id || '';
+                            const selectedAnswer = verificationAnswersById.get(vId) || '';
+                            const answered = vStatus === 'approved' || vStatus === 'rejected' || !!selectedAnswer;
                             const vIdAttr = vId && window.escapeHtmlAttr
                                 ? ` data-verification-id="${window.escapeHtmlAttr(vId)}"`
                                 : '';
 
-                            let vHtml = `<div class="verification-question history-mode${expired ? ' is-expired' : ''}"${vIdAttr}>`;
+                            if (vId && vId === pendingVerificationId) {
+                                handleHumanVerification({ ...vContent, verification_id: vId });
+                                return;
+                            }
+
+                            let vHtml = `<div class="verification-question history-mode${expired ? ' is-expired' : ''}${answered ? ' is-answered' : ''}"${vIdAttr}>`;
                             vHtml += `<strong class="verification-title">${escapeHtml(vContent.title || (typeof window !== 'undefined' && window.t ? window.t('ai_question') : 'AI 提问'))}</strong>`;
                             vHtml += `<p class="verification-description">${escapeHtml(desc)}</p>`;
                             if (options.length > 0) {
@@ -779,7 +844,8 @@
                                 options.forEach(opt => {
                                     const optionText = normalizeAskOption(opt);
                                     if (!optionText) return;
-                                    vHtml += `<span class="option-btn">${escapeHtml(optionText)}</span>`;
+                                    const selected = answered && optionText === selectedAnswer;
+                                    vHtml += `<span class="option-btn${selected ? ' is-selected' : ''}" aria-disabled="true">${escapeHtml(optionText)}</span>`;
                                 });
                                 vHtml += `</div>`;
                             }
@@ -791,28 +857,18 @@
                             return;
                         }
 
+                        if (msg.message_type === 'verification_answer') {
+                            const answer = typeof msg.content === 'object' ? msg.content?.text : msg.content;
+                            if (answer) addMessage('user', `我的回答：${answer}`);
+                            return;
+                        }
+
                         // 处理其他角色的 content
                         let content = msg.content;
-                        let hasToolCalls = false;
 
                         if (typeof content === 'object') {
-                            // 检查是否包含函数调用
                             if (content.tool_calls && Array.isArray(content.tool_calls)) {
-                                hasToolCalls = true;
-                                // 检查是否有 ask_user 调用
-                                const hasAskUser = content.tool_calls.some(tc => tc.function?.name === 'ask_user');
-
-                                // 如果只有函数调用，没有文本内容，显示图标
-                                if (!content.text && content.tool_calls.length > 0) {
-                                    const icon = hasAskUser ? '❓' : '🔧';
-                                    const desc = hasAskUser ? '提出了一个问题' : `执行了 ${content.tool_calls.length} 个操作`;
-                                    content = `<span class="tool-call-icon" title="调用了 ${content.tool_calls.length} 个工具">${icon} ${desc}</span>`;
-                                } else if (content.text) {
-                                    // 如果既有文本又有函数调用，显示文本 + 图标
-                                    const icon = hasAskUser ? '❓' : '🔧';
-                                    const desc = hasAskUser ? '提出了一个问题' : `执行了 ${content.tool_calls.length} 个操作`;
-                                    content = content.text + `\n\n<span class="tool-call-icon" title="调用了 ${content.tool_calls.length} 个工具">${icon} ${desc}</span>`;
-                                }
+                                content = content.text || '';
                             } else if (Array.isArray(content)) {
                                 // 如果是数组，提取所有 text 类型的内容，过滤掉 tool_use
                                 const textItems = content.filter(item => item.type === 'text');
@@ -838,7 +894,9 @@
                         addMessage(msg.role, content);
                     });
                     
-                    updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_loaded_history', {count: data.history.length}) : `已加载 ${data.history.length} 条历史消息`);
+                    if (!pendingVerificationId) {
+                        updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_loaded_history', {count: history.length}) : `已加载 ${history.length} 条历史消息`);
+                    }
                 } else {
                     console.log('没有历史消息');
                 }
@@ -927,6 +985,7 @@
                     
                     // 加载并显示历史消息
                     await loadAndDisplayHistory(sessionId);
+                    await recoverActiveTaskStream(sessionId);
 
                     // 会话复用后，按会话草稿恢复生图模型选择（读 chat_sessions.text_to_image_model_id），
                     // 再决定是否需要把世界默认写入草稿（autoSetTextToImageModel 内部会判断草稿已存在则跳过）。
@@ -1954,7 +2013,7 @@
                             // 任务仍在运行，保持旋转状态并尝试重连
                             updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_reconnecting') : '连接中断，正在重连...');
                             setTimeout(() => {
-                                reconnectSSE(taskId, messageDiv, contentDiv, startTime);
+                                reconnectSSE(taskId, messageDiv, contentDiv, startTime, 0, eventSource.getLastEventId());
                             }, 2000);
                         }
                     }).catch(() => {
@@ -2020,6 +2079,32 @@
             return data.task?.status;
         }
 
+        async function recoverActiveTaskStream(currentSessionId) {
+            try {
+                const response = await fetch(`/api/session/${currentSessionId}/latest-task`, {
+                    headers: { 'Authorization': 'Bearer ' + AUTH_TOKEN }
+                });
+                const data = await response.json();
+                if (checkTokenExpired(data, response) || !response.ok || !data.success || !data.task) return;
+
+                const task = data.task;
+                if (!['running', 'pending', 'waiting_human'].includes(task.status)) return;
+
+                isProcessing = true;
+                restoreSendButtonIdle();
+                reconnectSSE(
+                    task.task_id,
+                    null,
+                    null,
+                    Date.now(),
+                    0,
+                    Number(task.last_event_id) || 0
+                );
+            } catch (error) {
+                console.error('恢复活跃任务流失败:', error);
+            }
+        }
+
         // 重置处理状态
         function resetProcessingState() {
             isProcessing = false;
@@ -2033,8 +2118,9 @@
         }
 
         // 重连SSE（最多重连5次）
-        function reconnectSSE(taskId, messageDiv, contentDiv, startTime, retryCount = 0) {
+        function reconnectSSE(taskId, messageDiv, contentDiv, startTime, retryCount = 0, lastEventId = 0) {
             const MAX_RETRIES = 5;
+            let hasStartedReceiving = false;
 
             if (retryCount >= MAX_RETRIES) {
                 updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_reconnect_failed') : '重连失败，请刷新页面重试');
@@ -2110,7 +2196,7 @@
                     } else {
                         updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_reconnect_retry', {count: retryCount + 1, max: MAX_RETRIES}) : `重连失败，2秒后再次尝试 (${retryCount + 1}/${MAX_RETRIES})...`);
                         setTimeout(() => {
-                            reconnectSSE(taskId, messageDiv, contentDiv, startTime, retryCount + 1);
+                            reconnectSSE(taskId, messageDiv, contentDiv, startTime, retryCount + 1, newEventSource.getLastEventId());
                         }, 2000);
                     }
                 }).catch(() => {
@@ -2121,7 +2207,7 @@
                     showError(typeof window !== 'undefined' && window.t ? window.t('error_connection_lost') : (typeof window !== 'undefined' && window.t ? window.t("legacy_674e0553be6b") : "重连失败，无法确认任务状态，请刷新页面后重试"));
                 });
                 }
-            });
+            }, { lastId: lastEventId });
 
             return newEventSource;
         }
@@ -2178,6 +2264,15 @@
             return escapeHtml(content);
         }
 
+        function getUserMessageTextForDisplay(content) {
+            return String(content || '')
+                .replace(/\r\n/g, '\n')
+                .replace(/\n*\[输出语言要求\]\s*\n[\s\S]*?(?=\n\n\[|$)/g, '')
+                .replace(/\n*\[(?:用户图片偏好|用户视频偏好)\]\s*[^\n]*/g, '')
+                .replace(/\n{3,}/g, '\n\n')
+                .trim();
+        }
+
         function addMessage(role, content, videoUrl = '') {
             const messagesDiv = document.getElementById('chat-messages');
             const shouldStick = isChatNearBottom();
@@ -2194,7 +2289,7 @@
             if (role === 'assistant') {
                 renderedContent = renderMarkdown(content);
             } else {
-                renderedContent = escapeHtml(content);
+                renderedContent = escapeHtml(getUserMessageTextForDisplay(content));
             }
 
             let videoHtml = '';
@@ -2540,6 +2635,11 @@
                         answeredCard.classList.add('is-answered');
                         answeredCard.querySelectorAll('.option-btn').forEach((btn) => {
                             btn.disabled = true;
+                            const optionIndex = btn.dataset.optionIndex;
+                            const option = pendingVerificationData?.options?.[optionIndex];
+                            if (option && normalizeAskOption(option) === normalizeAskOption(userInput)) {
+                                btn.classList.add('is-selected');
+                            }
                         });
                     }
 
