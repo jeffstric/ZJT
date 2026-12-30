@@ -1,12 +1,13 @@
 # 🛠️ 开发者指南
 
 > 如果你需要修改代码或参与开发，请阅读本文档。
+> 想要提交贡献（报 Bug、提 PR、开发规范、测试与自检），请看[贡献指南](../CONTRIBUTING.md)。
 
 ## 环境要求
 
-- Python 3.9+（建议 3.10.12）
+- Python 3.10（`pyproject.toml` 锁定 `==3.10.*`）
 - MySQL 8.0.45+
-- uv 包管理器
+- uv 包管理器（可选，也可直接用 pip）
 - FFmpeg（视频处理）
 
 ## 安装依赖
@@ -18,8 +19,11 @@ conda activate zjt
 pip install -r requirements.txt
 
 # 方式 2：使用 uv（推荐）
-uv sync
+uv venv --python 3.10
+uv pip install -r requirements.txt
 ```
+
+> 注意：`pyproject.toml` 未声明运行时依赖，单独执行 `uv sync` 只会安装 dev 组的 pyarmor，装不上 FastAPI 等运行时依赖，请按上面的方式安装 `requirements.txt`。
 
 如使用国内镜像，追加 `-i https://pypi.tuna.tsinghua.edu.cn/simple`。
 
@@ -427,6 +431,7 @@ AppArmor 修复依旧保留：容器与宿主共享同一内核，`usr.sbin.mysq
 
 | 文档 | 说明 |
 |------|------|
+| [CONTRIBUTING.md](../CONTRIBUTING.md) | **贡献指南** — 开发规范、测试、提交前自检、提 PR 流程 |
 | [doc_index.md](doc_index.md) | **文档中心** — 所有文档总索引（含飞书在线链接） |
 | [user_manual.md](user_manual.md) | **用户使用手册**（面向终端用户） |
 | [scripts/build/README.md](../scripts/build/README.md) | Windows 托盘启动器打包工具使用指南 |
