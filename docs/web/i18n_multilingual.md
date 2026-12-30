@@ -36,7 +36,7 @@ web/i18n/locales/<locale>/<namespace>.json
 <link rel="stylesheet" href="/i18n/i18n-switcher.css">
 ```
 
-随后初始化当前页面命名空间，并调用 `ZJTi18nSwitcher.render(target)` 挂载切换器。切换器只重载当前页面已初始化的命名空间，避免不同模块的同名键互相覆盖。故事板动态重建页面时继续使用现有单例挂载方式，避免重复注册事件。
+随后初始化当前页面命名空间，并调用 `ZJTi18nSwitcher.render(target)` 挂载切换器。切换器只重载当前页面已初始化的命名空间，避免不同模块的同名键互相覆盖。故事板动态重建页面时继续使用现有单例挂载方式，避免重复注册事件。剧本创作页顶栏使用 `overflow-x: clip` 保留横向裁剪，同时允许语言菜单纵向溢出，避免选项被顶栏遮挡。
 
 ## 校验
 
