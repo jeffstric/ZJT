@@ -236,6 +236,15 @@ BUG_REPLAY_PYTEST_TIMEOUT_SECONDS = 180
 # 必须共用本默认值，否则前后端时长上限分叉。
 UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT = 30
 
+# 上传大小限制统一口径（唯一实现见 utils/media_upload.py）：
+# 动态配置 upload.max_{image,video,audio}_size_mb 缺失时的兜底默认值（MB）。
+# 实际生效上限 = min(动态配置, MediaUploadSafetyConstants 安全硬上限)，
+# /api/system/server-config 与 /api/config/upload 下发的就是该生效值，
+# 因此各上传入口校验与前端提示同源，不会再出现提示值与实际生效上限分叉。
+UPLOAD_MAX_IMAGE_SIZE_MB_DEFAULT = 10
+UPLOAD_MAX_VIDEO_SIZE_MB_DEFAULT = 50
+UPLOAD_MAX_AUDIO_SIZE_MB_DEFAULT = 20
+
 SEEDANCE_REFERENCE_VIDEO_TRANSCODE_TIMEOUT = 300
 SEEDANCE_REFERENCE_VIDEO_DOWNLOAD_CONNECT_TIMEOUT = 10
 SEEDANCE_REFERENCE_VIDEO_DOWNLOAD_READ_TIMEOUT = 120
@@ -4000,9 +4009,8 @@ class MediaConstants:
     STORYBOARD_IMAGE_UPLOAD_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.jfif'}
     STORYBOARD_VIDEO_UPLOAD_EXTENSIONS = {'.mp4', '.webm'}
     STORYBOARD_ASSET_UPLOAD_CHUNK_BYTES = 1024 * 1024
-    STORYBOARD_IMAGE_MAX_SIZE_MB_DEFAULT = 20
-    STORYBOARD_VIDEO_MAX_SIZE_MB_DEFAULT = 50
-    STORYBOARD_VIDEO_MAX_DURATION_SECONDS_DEFAULT = 15
+    # 分镜候选区大小/时长上限已并入全局统一口径（utils/media_upload.py resolve_upload_limit_mb
+    # 与 UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT），不再保留分镜私有默认值
     VIDEO_COMPRESS_TARGET_HEIGHT = 480  # 前端压缩目标分辨率（480p）
     VIDEO_COMPRESS_THRESHOLD_MB = 10    # 超过此大小的视频触发前端压缩
     VIDEO_REFERENCE_MIN_PIXEL_COUNT = 409600  # Seedance r2v 参考视频最低总像素数
@@ -4966,7 +4974,7 @@ class MediaUploadSafetyConstants:
     }
 
     # 大小上限（按媒体类别分档；分块读取累计校验，超限即中断并清理半成品）
-    MAX_IMAGE_SIZE = 10 * 1024 * 1024                             # 图片 10MB（与公告上传一致）
+    MAX_IMAGE_SIZE = 20 * 1024 * 1024                             # 图片 20MB（安全硬上限；业务上限由 upload.max_image_size_mb 控制）
     MAX_VIDEO_SIZE = 200 * 1024 * 1024                            # 视频 200MB
     MAX_AUDIO_SIZE = 50 * 1024 * 1024                             # 音频 50MB
     MAX_SCENE_3D_SIZE = 50 * 1024 * 1024                          # 场景 GLB 50MB（体块级房间环境远低于此）

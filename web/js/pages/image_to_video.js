@@ -32,10 +32,12 @@
         driverStatus: {},  // 驱动可用状态
         modelConfigs: {},  // 从后端获取的模型配置
         configLoaded: false,  // 配置是否已加载
+        // 兜底默认值与后端一致（生效值由 fetchMediaUploadLimits 从
+        // /api/system/server-config 覆盖：min(动态配置, 安全硬上限)）
         mediaUploadLimits: {
           image: 10,
           video: 50,
-          audio: 50,
+          audio: 20,
           durationSeconds: 30
         },
         // 图片模式相关
@@ -383,12 +385,16 @@
           const config = res.data?.data || {};
           const imageLimit = Number(config.max_image_size_mb);
           const videoLimit = Number(config.max_video_size_mb);
+          const audioLimit = Number(config.max_audio_size_mb);
           const durationLimit = Number(config.max_video_duration_seconds);
           if (Number.isFinite(imageLimit) && imageLimit > 0) {
             this.mediaUploadLimits.image = imageLimit;
           }
           if (Number.isFinite(videoLimit) && videoLimit > 0) {
             this.mediaUploadLimits.video = videoLimit;
+          }
+          if (Number.isFinite(audioLimit) && audioLimit > 0) {
+            this.mediaUploadLimits.audio = audioLimit;
           }
           if (Number.isFinite(durationLimit) && durationLimit > 0) {
             this.mediaUploadLimits.durationSeconds = durationLimit;

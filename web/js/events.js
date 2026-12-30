@@ -171,23 +171,31 @@
         applyFeedbackVisibilityFromServer();
     }
 
-    // 上传配置
+    // 上传配置：统一读 /api/system/server-config 下发的「生效值」
+    // （后端 = min(动态配置 upload.max_*_size_mb, 安全硬上限)），与后端实际校验同源。
+    // 兜底默认值与后端默认保持一致（图片 10MB / 视频 50MB / 音频 20MB / 时长 30 秒），
+    // 仅在接口不可用时生效。
     let uploadConfig = {
-      max_image_size_mb: 10 // 默认值
+      max_image_size_mb: 10,
+      max_video_size_mb: 50,
+      max_audio_size_mb: 20,
+      max_video_duration_seconds: 30
     };
-    // 共享给画布拖放模块（canvas_drop.js）做大小预检
+    // 共享给画布拖放模块（canvas_drop.js）与图片节点（image_node.js）做大小预检
     window.__wfUploadConfig = uploadConfig;
 
     // 获取上传配置
     async function fetchUploadConfig() {
       try {
-        const _upToken = getAuthToken();
-        const response = await fetch('/api/config/upload', {
-          headers: _upToken ? { 'Authorization': `Bearer ${_upToken}` } : {}
-        });
+        const response = await fetch('/api/system/server-config');
         const result = await response.json();
-        if (result.code === 0 && result.data) {
-          uploadConfig = result.data;
+        const data = result && result.code === 0 ? result.data : null;
+        if (data) {
+          ['max_image_size_mb', 'max_video_size_mb', 'max_audio_size_mb', 'max_video_duration_seconds']
+            .forEach((key) => {
+              const value = Number(data[key]);
+              if (Number.isFinite(value) && value > 0) uploadConfig[key] = value;
+            });
           window.__wfUploadConfig = uploadConfig;
         }
       } catch (error) {
@@ -3564,10 +3572,11 @@
       const voiceInput = e.target;
       
       if (file) {
-        // 验证文件大小
-        const maxSize = 10 * 1024 * 1024; // 10MB
+        // 验证文件大小（统一读后端下发的生效值，不写死 10MB）
+        const maxAudioMb = uploadConfig.max_audio_size_mb;
+        const maxSize = maxAudioMb * 1024 * 1024;
         if(file.size > maxSize){
-          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_8a41c869cf63") : "音频文件不能超过10MB"), 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_8a41c869cf63", { value0: maxAudioMb }) : `音频文件不能超过${maxAudioMb}MB`), 'error');
           voiceInput.value = '';
           voicePreviewAudio.src = '';
           voicePreview.style.display = 'none';
@@ -3619,10 +3628,11 @@
       const voiceInput = e.target;
       
       if (file) {
-        // 验证文件大小
-        const maxSize = 10 * 1024 * 1024; // 10MB
+        // 验证文件大小（统一读后端下发的生效值，不写死 10MB）
+        const maxAudioMb = uploadConfig.max_audio_size_mb;
+        const maxSize = maxAudioMb * 1024 * 1024;
         if(file.size > maxSize){
-          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_8a41c869cf63") : "音频文件不能超过10MB"), 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_8a41c869cf63", { value0: maxAudioMb }) : `音频文件不能超过${maxAudioMb}MB`), 'error');
           voiceInput.value = '';
           // 恢复原始音频
           const characterId = currentEditingCharacterNodeId;

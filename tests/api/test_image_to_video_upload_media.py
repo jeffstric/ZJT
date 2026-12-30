@@ -33,6 +33,7 @@ def _patch_common(monkeypatch, tmp_path):
             ('upload', 'image_to_video', 'subdir'): 'image_to_video',
             ('upload', 'max_image_size_mb'): 10,
             ('upload', 'max_video_size_mb'): 50,
+            ('upload', 'max_audio_size_mb'): 20,
             ('upload', 'max_video_duration_seconds'): 30,
         }
         return values.get(tuple(keys), default)
@@ -45,7 +46,8 @@ def _patch_common(monkeypatch, tmp_path):
     [
         ('image.png', 'image/png', 'image', 10 * 1024 * 1024),
         ('clip.mp4', 'video/mp4', 'video', 50 * 1024 * 1024),
-        ('voice.mp3', 'audio/mpeg', 'audio', None),
+        # 统一口径后音频同样受生效上限约束（默认 20MB，与安全硬上限 50MB 取小）
+        ('voice.mp3', 'audio/mpeg', 'audio', 20 * 1024 * 1024),
     ],
 )
 def test_upload_uses_media_specific_size_limits(

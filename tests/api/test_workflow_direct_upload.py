@@ -125,10 +125,22 @@ def test_token_disabled_cdn_returns_fallback(client, cdn_disabled):
     assert data["reason"] == "cdn_disabled"
 
 
+def _patch_upload_size_config(monkeypatch, **limits_mb):
+    """固定 server 模块的动态配置读取（隔离 DB/YAML 差异），仅覆盖 upload.* 指定键。"""
+    def _fake(section, key, default=None):
+        if section == "upload" and key in limits_mb:
+            return limits_mb[key]
+        return default
+
+    monkeypatch.setattr(server, "get_dynamic_config_value", _fake)
+
+
 def test_token_success_binds_key_and_fsize_limit(client, cdn_enabled, monkeypatch):
-    """CDN 启用：key 绑定当前用户目录，直传信息经接口方法颁发（含大小上限）"""
+    """CDN 启用：key 绑定当前用户目录，直传信息经接口方法颁发（含生效大小上限）"""
     storage = _FakeStorage()
     _patch_storage(monkeypatch, storage)
+    # 统一口径：直传 fsizeLimit = min(动态配置 upload.max_video_size_mb, 安全硬上限)
+    _patch_upload_size_config(monkeypatch, max_video_size_mb=30)
 
     resp = client.post(
         "/api/video-workflow/upload-token",
@@ -144,7 +156,22 @@ def test_token_success_binds_key_and_fsize_limit(client, cdn_enabled, monkeypatc
     assert data["upload_url"] == "https://upload.test.example.com"
     call = storage.browser_upload_calls[0]
     assert call["key"] == data["key"]
-    assert call["max_bytes"] == MediaUploadSafetyConstants.MAX_VIDEO_SIZE
+    assert call["max_bytes"] == 30 * 1024 * 1024
+
+
+def test_token_fsize_limit_clamped_to_hard_cap(client, cdn_enabled, monkeypatch):
+    """动态配置超过安全硬上限时，直传 fsizeLimit 取硬上限（与前端下发值同源）"""
+    storage = _FakeStorage()
+    _patch_storage(monkeypatch, storage)
+    _patch_upload_size_config(monkeypatch, max_video_size_mb=9999)
+
+    resp = client.post(
+        "/api/video-workflow/upload-token",
+        data={"filename": "clip.mp4", "size": 1024},
+        headers={"Authorization": "valid-token"},
+    )
+    assert resp.status_code == 200
+    assert storage.browser_upload_calls[0]["max_bytes"] == MediaUploadSafetyConstants.MAX_VIDEO_SIZE
 
 
 def test_token_unsupported_backend_falls_back(client, cdn_enabled, monkeypatch):

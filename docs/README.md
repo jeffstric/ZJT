@@ -130,6 +130,8 @@ python3 scripts/running/run_dev.py
 | `alembic.auto_migrate` | 启动时自动迁移 | `true` |
 | `edition.mode` | 版本模式 | `community` |
 
+> 上传类配置的**实际生效值** = min(配置值, 安全硬上限)（图片 20MB / 视频 200MB / 音频 50MB，见 `config/constant.py` `MediaUploadSafetyConstants` 与 `utils/media_upload.py` `resolve_upload_limit_mb`）。`/api/system/server-config` 与 `/api/config/upload` 下发的就是生效值，前端提示与后端校验同源；配置非法或 <=0 时回退默认值。
+
 ### 文件存储配置
 
 支持七牛云存储，配置 `file_storage.qiniu.*`：

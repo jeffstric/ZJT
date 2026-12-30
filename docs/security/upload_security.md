@@ -29,11 +29,11 @@
 | 魔数校验 | `utils/media_upload.py` `save_upload_chunked()` / `check_media_magic()` | 按扩展名校验文件头前 32 字节（PNG/JPEG/RIFF 容器/ftyp/EBML/ID3/TIFF 双字节序 `II*\x00`/`MM\x00*` 等），伪造扩展名的 HTML 一律拒绝；`check_media_magic` 供已持有文件内容的调用方（`_validate_image_size`）复用 |
 | TIFF 归一化 | `utils/media_upload.py` `convert_tiff_file_to_png()` | tif/tiff 落盘后立即转 PNG 并删除原文件（见下节），`/upload/` 目录不得残留 `.tif` |
 | JFIF 归一化 | `utils/media_upload.py` `normalize_jfif_file_to_jpg()` | `.jfif` 内容即标准 JPEG（同 `FF D8 FF` 魔数），落盘后无损重命名为 `.jpg` 并删除原文件（见下节），`/upload/` 目录不得残留 `.jfif` |
-| 安全硬上限 | 同上 | 分块（1MB）读取累计字节数，超限立即中断并清理半成品：图片 10MB（tif/tiff/jfif 同档）、视频 200MB、音频 50MB |
-| 生视频业务上限 | `server.py` `/api/image-to-video/upload-media` | 图片读取 `upload.max_image_size_mb`（默认 10MB），视频读取 `upload.max_video_size_mb`（默认 50MB）；业务上限与安全硬上限取较小值。音视频时长读取 `upload.max_video_duration_seconds`（默认 30 秒），超时或解析失败均清理文件 |
+| 安全硬上限 | 同上 | 分块（1MB）读取累计字节数，超限立即中断并清理半成品：图片 20MB（tif/tiff/jfif 同档）、视频 200MB、音频 50MB |
+| 业务生效上限（统一口径） | `utils/media_upload.py` `resolve_upload_limit_mb()` / `resolve_upload_limit_bytes_for_ext()` | **实际生效上限 = min(动态配置 `upload.max_{image,video,audio}_size_mb`, 安全硬上限)**，默认 10/50/20 MB；非法或 <=0 的配置回退默认值。所有上传入口（`/api/image-to-video/upload-media`、画布 `/api/video-workflow/upload` 与直传 token、agent 上传、资产参考图 12 处、分镜候选）与前端下发（`/api/system/server-config`、`/api/config/upload`）共用该函数，前端显示值与后端校验值同源。音视频时长读取 `upload.max_video_duration_seconds`（默认 30 秒），超时或解析失败均清理文件 |
 | nosniff 兜底 | `server.py` `cdn_redirect_middleware` | `/upload/` 静态响应统一带 `X-Content-Type-Options: nosniff`，禁止浏览器 MIME 嗅探（nginx 侧可再叠加同款头） |
 
-`/image-to-video` 页面初始化时从 `/api/system/server-config` 读取图片、视频大小及音视频总时长上限，主图、参考图、音频和视频在上传前预检；上传与时长验证请求均携带 `Authorization` 和 `X-User-Id`，时长上限通过 `/api/media/validate-duration` 的 `max_duration_seconds` 查询参数传递；上传失败按 `detail`、`message`、`error` 顺序展示后端具体原因。营销 Agent 的上传规则见 `docs/marketing_agent.md`。
+所有前端入口（`/image-to-video`、画布 `events.js`、剧本智能体 `script_writer.js`、营销 Agent `marketing_agent.js`、灵感页 `marketing_inspiration.js`）统一从 `/api/system/server-config` 读取**生效上限**做上传前预检，不再各自写死数字；`/image-to-video` 主图、参考图、音频和视频在上传前预检；上传与时长验证请求均携带 `Authorization` 和 `X-User-Id`，时长上限通过 `/api/media/validate-duration` 的 `max_duration_seconds` 查询参数传递；上传失败按 `detail`、`message`、`error` 顺序展示后端具体原因。营销 Agent 的上传规则见 `docs/marketing_agent.md`。
 
 ## TIFF 归一化（tif/tiff 仅作为上传入口格式）
 
@@ -47,7 +47,7 @@
   8bit RGB/RGBA；解码失败（损坏/超 PIL 像素安全上限）时原文件与半成品
   一并清理并抛 `UploadValidationError`（端点映射 400）。
 - **对外 URL 恒为 `.png` 后缀**，预览、CDN、proxy、RunningHub/ComfyUI
-  链路零适配。转码产物体积不设上限（10MB 限制约束的是上传原文件，
+  链路零适配。转码产物体积不设上限（生效上限约束的是上传原文件，
   无损 TIFF 转 PNG 后可能变大）。
 - **前端**：`web/js/tiff_support.js` 提供 `isTiffFile(file)` 与
   `tiffPlaceholderHtml(label)`；本地 base64/objectURL 预览对 tif 会裂图，

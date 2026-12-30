@@ -35,7 +35,7 @@ describe('marketing_agent 动态上传限制', () => {
 
     it('音频大小从 server-config 读取并用于所有校验', () => {
         expect(source).toContain('const maxAudioSizeMB = ref(20)');
-        expect(source).toContain('maxAudioSizeMB.value = cfg.data.max_audio_size_mb');
+        expect(source).toContain('applyLimit(cfg.data?.max_audio_size_mb, maxAudioSizeMB)');
         expect(source.match(/file\.size > maxAudioSizeMB\.value \* 1024 \* 1024/g)).toHaveLength(2);
         expect(source).not.toContain('file.size > 20 * 1024 * 1024');
         expect(source).toContain('maxAudioSizeMB,');

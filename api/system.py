@@ -1,6 +1,8 @@
 """
 系统状态 API 路由
 """
+import asyncio
+
 from fastapi import APIRouter, Header
 from fastapi.responses import JSONResponse, Response
 import logging
@@ -13,6 +15,7 @@ from model.users import UsersModel
 from model.user_tokens import UserTokensModel
 from config.unified_config import UnifiedConfigRegistry
 from config.config_util import get_config_value, get_dynamic_config_value
+from utils.media_upload import resolve_upload_limit_mb
 from config.version import get_app_version
 from config.strategy.edition_strategy import IS_COMMUNITY_EDITION
 from config.constant import Edition, ExternalLinks, ChannelLevel, UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT
@@ -207,10 +210,21 @@ async def get_server_config():
         is_local = get_config_value('server', 'is_local', default=False)
         footer = get_config_value('server', 'footer', default={})
         version = get_app_version()
-        max_image_size_mb = get_dynamic_config_value('upload', 'max_image_size_mb', default=10)
-        max_video_size_mb = get_dynamic_config_value('upload', 'max_video_size_mb', default=50)
-        max_audio_size_mb = get_dynamic_config_value('upload', 'max_audio_size_mb', default=20)
-        max_video_duration_seconds = get_dynamic_config_value('upload', 'max_video_duration_seconds', default=UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT)
+        # 统一口径：下发生效值（动态配置与安全硬上限取小），与各上传入口校验同源；
+        # 前端据此显示上限，不会出现提示值大于后端实际生效上限
+        max_image_size_mb = await asyncio.to_thread(
+            resolve_upload_limit_mb, 'image', get_dynamic_config_value
+        )
+        max_video_size_mb = await asyncio.to_thread(
+            resolve_upload_limit_mb, 'video', get_dynamic_config_value
+        )
+        max_audio_size_mb = await asyncio.to_thread(
+            resolve_upload_limit_mb, 'audio', get_dynamic_config_value
+        )
+        max_video_duration_seconds = await asyncio.to_thread(
+            get_dynamic_config_value, 'upload', 'max_video_duration_seconds',
+            default=UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT,
+        )
         enable_vue_error_output = get_config_value('frontend', 'enable_vue_error_output', default=False)
         email_enabled = get_dynamic_config_value('email', 'enabled', default=False)
 

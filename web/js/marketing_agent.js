@@ -5940,18 +5940,15 @@
                 try {
                     const resp = await fetch('/api/system/server-config');
                     const cfg = await resp.json();
-                    if (cfg.data?.max_image_size_mb) {
-                        maxImageSizeMB.value = cfg.data.max_image_size_mb;
-                    }
-                    if (cfg.data?.max_video_size_mb) {
-                        maxVideoSizeMB.value = cfg.data.max_video_size_mb;
-                    }
-                    if (cfg.data?.max_audio_size_mb) {
-                        maxAudioSizeMB.value = cfg.data.max_audio_size_mb;
-                    }
-                    if (cfg.data?.max_video_duration_seconds) {
-                        maxVideoDurationSeconds.value = cfg.data.max_video_duration_seconds;
-                    }
+                    // 统一下发生效值：数值校验后覆盖默认（0/非法值保持默认）
+                    const applyLimit = (raw, target) => {
+                        const value = Number(raw);
+                        if (Number.isFinite(value) && value > 0) target.value = value;
+                    };
+                    applyLimit(cfg.data?.max_image_size_mb, maxImageSizeMB);
+                    applyLimit(cfg.data?.max_video_size_mb, maxVideoSizeMB);
+                    applyLimit(cfg.data?.max_audio_size_mb, maxAudioSizeMB);
+                    applyLimit(cfg.data?.max_video_duration_seconds, maxVideoDurationSeconds);
                     if (cfg.data?.is_enterprise !== undefined) {
                         isEnterprise.value = cfg.data.is_enterprise;
                     }

@@ -740,9 +740,9 @@ Agent 对话模式即使当前自定义面板停留在“图片”，前端也�
 
 | 字段 | 默认值 | 说明 |
 |------|--------|------|
-| `max_image_size_mb` | 10 | 图片上传大小限制（MB） |
-| `max_video_size_mb` | 50 | 视频上传大小限制（MB） |
-| `max_audio_size_mb` | 20 | 音频上传大小限制（MB），前端所有音频入口与后端共用该配置 |
+| `max_image_size_mb` | 10 | 图片上传**生效**大小限制（MB）= min(动态配置 `upload.max_image_size_mb`, 安全硬上限 20MB) |
+| `max_video_size_mb` | 50 | 视频上传**生效**大小限制（MB）= min(动态配置 `upload.max_video_size_mb`, 安全硬上限 200MB) |
+| `max_audio_size_mb` | 20 | 音频上传**生效**大小限制（MB）= min(动态配置 `upload.max_audio_size_mb`, 安全硬上限 50MB)，前端所有音频入口与后端共用该配置 |
 | `max_video_duration_seconds` | 30 | 视频/音频上传总时长的平台级上限（秒）；前端实际生效上限 = min(该配置, 所选视频模型 `supported_durations` 最大值)，未选模型或模型无时长档位时取该配置值（如 Seedance 2.5 支持 30s 生成，克隆参考视频可传至 30s；10s 模型则限制为 10s） |
 | `is_enterprise` | false | 是否为商业版 |
 
@@ -859,6 +859,8 @@ Agent 对话任务还会在 `/api/session/{session_id}/task` 入口同步本次�
 灵感页（`/marketing-inspiration`，由 `web/marketing_inspiration.html` + `web/js/marketing_inspiration.js` + `web/css/marketing_inspiration.css` 实现）展示已审核通过的公开作品（`marketing_publications` 表），支持瀑布流浏览、Lightbox 详情、"做同款/用作参考图"（携带参数跳转到生成页），以及上传参考图直接发起 Agent 创作。后台灵感审核（`web/admin.html` 营销审核表）视频缩略图用 `max-width/max-height: 100%` + `object-fit: contain`，竖屏用 `loadedmetadata` 把容器改成真实宽高比，避免固定 96×96 + `cover` 裁掉上下。
 
 > 首页（`web/index.html`）在营销模式下点击"开始创作"横幅（`handleStartCreation`）即跳转到本页（`/marketing-inspiration?user_id=...`），灵感页左侧导航再进入生成对话页 `/marketing-agent`。
+
+灵感页上传参考图的大小预检统一读 `/api/system/server-config` 下发的生效上限（图片 = min(动态配置 `upload.max_image_size_mb`, 安全硬上限 20MB)，视频 = min(`upload.max_video_size_mb`, 200MB)），不再写死 100MB；拉取失败退回与后端一致的默认值（图片 10MB / 视频 50MB）。
 
 ### 发布与资产固化
 
