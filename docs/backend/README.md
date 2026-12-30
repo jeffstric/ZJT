@@ -22,6 +22,7 @@
 | [model_catalog_and_recommendations.md](./model_catalog_and_recommendations.md) | 场景模型目录：性价比/效果双档与供应商折叠 |
 | [implementation_power_frontend_dispatch.md](./implementation_power_frontend_dispatch.md) | 实现方算力前端下发机制与用户偏好分档价格扁平化修复 |
 | [wechat_openid_relay.md](./wechat_openid_relay.md) | 微信内 openid 中转（固定出口 IP）：主站配置、squid 部署、巡检与运维 |
+| [wechat_openid_relay_enable.md](./wechat_openid_relay_enable.md) | 微信内 openid 中转：开启操作手册（前置条件、配置、巡检、开启、回滚） |
 | 用户模块（接口模块） | 商业版能力：代码、测试与设计文档位于 enterprise 仓
   `doc/user_modules*.md`（运行时 `enterprise/module_runtime/`，路由 `enterprise/routes/`，
   服务 `enterprise/services/user_module_*`）。核心仅保留接缝：常量与 ABI 契约
