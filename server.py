@@ -8517,26 +8517,18 @@ async def confirm_workflow_asset_direct_upload(
     # 线程本身不可取消，靠 httpx 单次读空闲超时自然收敛（见 _download_cdn_asset_to_local 注释）。
     asset_dir = get_upload_subdir("workflow", str(auth_user_id))
     final_path = os.path.join(asset_dir, filename)
-    # 七牛 confirm 走源站管理下载，不走 CDN 域名。其他后端没有该方法时仍用下载 URL。
-    # 源站域名解析失败必须落在下面的 try 里返回 502，禁止静默退回 CDN。
-    origin_builder = getattr(storage, "get_origin_download_request", None)
+    # 回源统一走 cdn_domain 私有下载 URL（签名本地计算，不发网络请求）。
+    # 七牛源站管理下载（iovip.qbox.me/getfile）已下线，恒定返回 404 no such domain；
+    # io_src 源站域名要求签名有效期 < 300s，与本接口超时同量级、边界过紧，故不再使用。
     started = time.monotonic()
     try:
-        download_headers = None
-        if callable(origin_builder):
-            origin = await asyncio.to_thread(origin_builder, key)
-            if not isinstance(origin, dict) or not origin.get("url"):
-                raise RuntimeError("七牛源站下载地址无效")
-            download_url = origin["url"]
-            download_headers = origin.get("headers") or None
-        else:
-            download_url = storage.get_download_url(
-                key, expires=WORKFLOW_DIRECT_UPLOAD_CONFIRM_TIMEOUT)
+        download_url = storage.get_download_url(
+            key, expires=WORKFLOW_DIRECT_UPLOAD_CONFIRM_TIMEOUT)
         total = await asyncio.wait_for(
             asyncio.get_running_loop().run_in_executor(
                 _confirm_download_executor,
                 _download_cdn_asset_to_local,
-                download_url, final_path, ext, expected_size, max_bytes, download_headers
+                download_url, final_path, ext, expected_size, max_bytes, None
             ),
             timeout=WORKFLOW_DIRECT_UPLOAD_CONFIRM_TIMEOUT,
         )

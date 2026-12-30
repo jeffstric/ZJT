@@ -344,25 +344,22 @@ def test_confirm_success_downloads_registers_and_returns_site_url(
     assert downloaded["headers"] is None
 
 
-def test_confirm_origin_resolve_failure_returns_502_without_cdn_fallback(
+def test_confirm_download_url_failure_returns_502_without_download(
     client, cdn_enabled, monkeypatch, tmp_path
 ):
-    """源站地址解析失败时返回 502，并且不改走 CDN 下载 URL。"""
+    """下载 URL 构造失败时返回 502，并且不开始下载。"""
     import server
 
-    class _OriginFailStorage(_FakeStorage):
-        def get_origin_download_request(self, key):
-            raise RuntimeError("io host down")
-
+    class _DownloadUrlFailStorage(_FakeStorage):
         def get_download_url(self, key, expires=7200, attname=None):
-            raise AssertionError("源站解析失败不得回退 CDN")
+            raise RuntimeError("cdn domain missing")
 
-    _patch_storage(monkeypatch, _OriginFailStorage(stat_result={"fsize": len(PNG_MAGIC)}))
+    _patch_storage(monkeypatch, _DownloadUrlFailStorage(stat_result={"fsize": len(PNG_MAGIC)}))
     _patch_mapping_lookup(monkeypatch, existing=None)
     monkeypatch.setattr(server, "get_upload_subdir", lambda *parts, ensure=True: str(tmp_path))
 
     def _fail_download(*args, **kwargs):
-        raise AssertionError("源站解析失败不得开始下载")
+        raise AssertionError("下载 URL 构造失败不得开始下载")
 
     monkeypatch.setattr(server, "_download_cdn_asset_to_local", _fail_download)
 

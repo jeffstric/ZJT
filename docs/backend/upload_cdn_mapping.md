@@ -169,11 +169,17 @@ upload-token（token 绑定 key + fsizeLimit + insertOnly + returnBody，30min �
   - `QiniuFileStorage.stat()`：BucketManager 核实文件存在/大小，防伪造 confirm
   - `factory.py`：透传 section 配置的 `upload_host`。`_load_config` 的 DB
     动态覆盖包含 `upload_host`，实例缓存键也包含它，只改直传域名会换新实例
-- confirm 回源走七牛源站管理下载（`GET https://<ioHost>/getfile/<urlsafe_b64(bucket:key)>`，
-  `Authorization: QBox <token_of_request>`）。io 域名用 `Region.get_io_host` 按 bucket 解析并缓存，
-  不使用 `cdn_domain`，也不使用私有下载 URL。播放链接仍走 CDN。其他存储后端没有
-  `get_origin_download_request` 时，confirm 仍用原来的下载 URL。源站域名解析或
-  getfile 地址无效时 confirm 返回 502，不回退到 CDN 域名。
+- confirm 回源统一走 `cdn_domain` 私有下载 URL（`get_download_url(key, expires=...)`，
+  签名本地计算，不发网络请求），每次 confirm 产生一次 CDN 下行。下载 URL 构造失败时
+  confirm 返回 502。**源站方案已废弃**（2026-12-30，develop_1230_fix_cdn）：曾用七牛源站
+  管理下载（`GET https://<ioHost>/getfile/<urlsafe_b64(bucket:key)>` +
+  `Authorization: QBox <token_of_request>`，io 域名取 `Region.get_io_host` 按 bucket 缓存），
+  但 `iovip.qbox.me` / `iovip-z1` / `iovip-z2` 已被七牛下线，恒定返回
+  `404 {"error":"no such domain"}`，自 2026-11-04 上线起 confirm 100% 失败
+  （dev 358 次、生产 1165 次失败，零成功）。UC v4 另有 `io_src` 源站域名
+  `<bucket>.kodo-<region_alias>.qiniucs.com`（不产生 CDN 下行，但计 Kodo 外网流出流量），
+  其签名有效期必须 < 300s（≥360s 报 `RequestExpiresTooSkewed`），与 confirm 超时同量级、
+  边界过紧，未采用。
 - 调度任务 `cleanup_orphan_workflow_uploads`（默认 6 小时）先把
   `upload/workflow/` 前缀、没有 `media_file_mapping`、且 putTime 早于 24 小时的对象
   挪到 `wait_delete/YYYY-MM-DD/<原 key>`，不覆盖已存在的目标。满 7 天后才按目录日期
@@ -195,7 +201,7 @@ upload-token（token 绑定 key + fsizeLimit + insertOnly + returnBody，30min �
 
 测试：`tests/api/test_workflow_direct_upload.py`（18 用例：token 降级/颁发/
 白名单/超限/非法 size/TIFF/不支持后端、confirm 跨用户/穿越/白名单/stat 缺失/
-成功落盘注册/源站解析失败 502/幂等/超限）+ `tests/cdn/test_register_direct_uploaded_mapping.py`
+成功落盘注册/下载 URL 构造失败 502/幂等/超限）+ `tests/cdn/test_register_direct_uploaded_mapping.py`
 （5 用例）+ `tests/utils/test_qiniu_storage.py`（直传信息颁发含 insertOnly/
 基类默认 None/域名解析覆盖/UC v4 domains 缓存/domains 为空走 up.old/
 旧版 up.acc.main 不解析且不缓存/UC 失败回退）。

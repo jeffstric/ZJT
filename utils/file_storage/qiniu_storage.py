@@ -53,8 +53,6 @@ logger = _setup_qiniu_logger()
 # 浏览器直传域名解析缓存：(access_key, bucket_name) -> "https://host"，进程内复用。
 # 同 AK 不同 bucket（短期/长期桶）区域可能不同，必须按二元组缓存。
 _browser_upload_host_cache = {}
-# 源站 io 域名缓存，confirm 回源不走 CDN。同样按 (AK, bucket) 区分区域。
-_io_host_cache = {}
 
 
 def _upload_host_from_uc_v4(data) -> Optional[str]:
@@ -328,36 +326,6 @@ class QiniuFileStorage(BaseFileStorage):
             encoded_attname = quote(attname, safe='')
             base_url = f"{base_url}?attname={encoded_attname}"
         return self._auth.private_download_url(base_url, expires=expires)
-
-    def get_origin_download_request(self, key: str) -> dict:
-        """构造 Kodo 源站下载请求，不经过 cdn_domain。
-
-        confirm 回源用这个，避免每次确认都产生 CDN 下行。
-        用户播放仍走 get_download_url / get_public_url。
-        """
-        from qiniu.utils import urlsafe_base64_encode
-
-        host = self._resolve_io_host()
-        encoded = urlsafe_base64_encode(f"{self.bucket_name}:{str(key).lstrip('/')}")
-        url = f"{host}/getfile/{encoded}"
-        token = self._auth.token_of_request(url)
-        return {
-            "url": url,
-            "headers": {"Authorization": f"QBox {token}"},
-        }
-
-    def _resolve_io_host(self) -> str:
-        cache_key = (self.access_key, self.bucket_name)
-        cached = _io_host_cache.get(cache_key)
-        if cached:
-            return cached
-        host = str(qiniu.Region().get_io_host(self.access_key, self.bucket_name) or "").strip().rstrip("/")
-        if not host:
-            raise RuntimeError("七牛未返回源站 io 域名")
-        if not host.startswith("http"):
-            host = "https://" + host
-        _io_host_cache[cache_key] = host
-        return host
 
     def get_public_url(self, key: str) -> str:
         """
