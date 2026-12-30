@@ -1216,6 +1216,8 @@
   "style_recognize_collapse": "Stilerkennung einklappen",
   "style_recognize_expand": "Stilerkennung ausklappen",
   "status_message_queued": "Nachricht in Warteschlange ({count} in Warteschlange), wird gesendet, nachdem die aktuelle Aufgabe abgeschlossen ist",
+  "status_queued_message_send_failed": "Nachricht in der Warteschlange konnte nicht gesendet werden; zum Wiederholen auf den Text klicken",
+  "retry_queued_message": "Senden fehlgeschlagen; zum Wiederholen klicken",
   "image_generating_badge": "Generierung",
   "regenerate_character_image": "Bild neu generieren",
   "regenerate_character_image_hint": "KI auffordern, dieses Charakterreferenzbild neu zu generieren (automatisch in Warteschlange, während die KI beschäftigt ist)",

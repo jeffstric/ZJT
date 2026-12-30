@@ -4918,6 +4918,22 @@ body {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    border: none;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+}
+
+.pending-queue-text:disabled {
+    opacity: 1;
+    cursor: default;
+}
+
+.pending-queue-text:not(:disabled) {
+    cursor: pointer;
+    text-decoration: underline;
 }
 
 .pending-queue-remove {

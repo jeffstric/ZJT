@@ -1216,6 +1216,8 @@
   "style_recognize_collapse": "スタイル認識を折りたたむ",
   "style_recognize_expand": "スタイル認識を展開する",
   "status_message_queued": "メッセージがキューに入れられました（{count} がキューにあります）、現在のタスクが終了後に送信されます",
+  "status_queued_message_send_failed": "キューに入れたメッセージの送信に失敗しました。キューの内容をタップして再試行してください",
+  "retry_queued_message": "送信に失敗しました。タップして再試行",
   "image_generating_badge": "生成中",
   "regenerate_character_image": "画像を再生成",
   "regenerate_character_image_hint": "このキャラクター参照画像を AI に再生成させる（AI が使用中の場合は自動でキューに追加されます）",

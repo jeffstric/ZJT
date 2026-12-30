@@ -1216,6 +1216,8 @@
   "style_recognize_collapse": "Réduire la reconnaissance du style",
   "style_recognize_expand": "Développer la reconnaissance du style",
   "status_message_queued": "Message en file d'attente ({count} dans la file), sera envoyé après la fin de la tâche en cours",
+  "status_queued_message_send_failed": "Échec de l'envoi du message en file d'attente ; cliquez sur son texte pour réessayer",
+  "retry_queued_message": "Échec de l'envoi ; cliquez pour réessayer",
   "image_generating_badge": "Génération en cours",
   "regenerate_character_image": "Régénérer l'image",
   "regenerate_character_image_hint": "Demander à l'IA de régénérer cette image de référence de personnage (mise en file automatiquement lorsque l'IA est occupée)",

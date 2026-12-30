@@ -1216,6 +1216,8 @@
   "style_recognize_collapse": "Contraer reconocimiento de estilo",
   "style_recognize_expand": "Expandir reconocimiento de estilo",
   "status_message_queued": "Mensaje en cola ({count} en la cola), se enviará después de que termine la tarea actual",
+  "status_queued_message_send_failed": "No se pudo enviar el mensaje en cola; haz clic en su texto para reintentarlo",
+  "retry_queued_message": "Error al enviar; haz clic para reintentar",
   "image_generating_badge": "Generando",
   "regenerate_character_image": "Regenerar imagen",
   "regenerate_character_image_hint": "Pedir a la IA que regenere esta imagen de referencia del personaje (en cola automática mientras la IA está ocupada)",

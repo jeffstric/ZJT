@@ -1216,6 +1216,8 @@
   "style_recognize_collapse": "Collapse style recognition",
   "style_recognize_expand": "Expand style recognition",
   "status_message_queued": "Message queued ({count} in queue), will be sent after the current task finishes",
+  "status_queued_message_send_failed": "Queued message failed to send; click its text to retry",
+  "retry_queued_message": "Sending failed; click to retry",
   "image_generating_badge": "Generating",
   "regenerate_character_image": "Regenerate Image",
   "regenerate_character_image_hint": "Ask AI to regenerate this character reference image (auto-queued while AI is busy)",
