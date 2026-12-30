@@ -175,6 +175,7 @@
     // （后端 = min(动态配置 upload.max_*_size_mb, 安全硬上限)），与后端实际校验同源。
     // 兜底默认值与后端默认保持一致（图片 10MB / 视频 50MB / 音频 20MB / 时长 30 秒），
     // 仅在接口不可用时生效。
+    // character_voice_max_duration（角色参考音频裁剪阈值）不设兜底：未取到配置时不显示裁剪提示。
     let uploadConfig = {
       max_image_size_mb: 10,
       max_video_size_mb: 50,
@@ -191,7 +192,7 @@
         const result = await response.json();
         const data = result && result.code === 0 ? result.data : null;
         if (data) {
-          ['max_image_size_mb', 'max_video_size_mb', 'max_audio_size_mb', 'max_video_duration_seconds']
+          ['max_image_size_mb', 'max_video_size_mb', 'max_audio_size_mb', 'max_video_duration_seconds', 'character_voice_max_duration']
             .forEach((key) => {
               const value = Number(data[key]);
               if (Number.isFinite(value) && value > 0) uploadConfig[key] = value;
@@ -3531,7 +3532,7 @@
         return;
       }
       const file = fileInput.files[0];
-      const maxSize = (typeof uploadConfig !== 'undefined' ? uploadConfig.max_image_size_mb : 10) * 1024 * 1024;
+      const maxSize = uploadConfig.max_image_size_mb * 1024 * 1024;
       if (file.size > maxSize) {
         showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_1ecca18fc83f", { value0: maxSize / 1024 / 1024 }) : `图片不能超过${maxSize / 1024 / 1024}MB`), 'error');
         return;
@@ -3591,9 +3592,9 @@
           voicePreviewAudio.src = url;
           voicePreview.style.display = 'block';
           
-          // 如果音频超过20秒，提示用户会自动裁剪
-          const maxDuration = 20;
-          if(audio.duration > maxDuration){
+          // 裁剪阈值读后端下发值（server-config.character_voice_max_duration），未取到配置时不提示
+          const maxDuration = Number(uploadConfig.character_voice_max_duration);
+          if(Number.isFinite(maxDuration) && maxDuration > 0 && audio.duration > maxDuration){
             showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_e1f09f827f12", { value0: audio.duration.toFixed(1), value1: maxDuration }) : `音频时长为${audio.duration.toFixed(1)}秒，上传后将自动裁剪至${maxDuration}秒`), 'info');
           }
         });
@@ -3657,9 +3658,9 @@
           voicePreviewAudio.src = url;
           voicePreview.style.display = 'block';
           
-          // 如果音频超过20秒，提示用户会自动裁剪
-          const maxDuration = 20;
-          if(audio.duration > maxDuration){
+          // 裁剪阈值读后端下发值（server-config.character_voice_max_duration），未取到配置时不提示
+          const maxDuration = Number(uploadConfig.character_voice_max_duration);
+          if(Number.isFinite(maxDuration) && maxDuration > 0 && audio.duration > maxDuration){
             showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_e1f09f827f12", { value0: audio.duration.toFixed(1), value1: maxDuration }) : `音频时长为${audio.duration.toFixed(1)}秒，上传后将自动裁剪至${maxDuration}秒`), 'info');
           }
         });
@@ -4474,7 +4475,7 @@
         return;
       }
       const file = fileInput.files[0];
-      const maxSize = (typeof uploadConfig !== 'undefined' ? uploadConfig.max_image_size_mb : 10) * 1024 * 1024;
+      const maxSize = uploadConfig.max_image_size_mb * 1024 * 1024;
       if (file.size > maxSize) {
         showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_1ecca18fc83f", { value0: maxSize / 1024 / 1024 }) : `图片不能超过${maxSize / 1024 / 1024}MB`), 'error');
         return;
@@ -4567,7 +4568,7 @@
         return;
       }
       const file = fileInput.files[0];
-      const maxSize = (typeof uploadConfig !== 'undefined' ? uploadConfig.max_image_size_mb : 10) * 1024 * 1024;
+      const maxSize = uploadConfig.max_image_size_mb * 1024 * 1024;
       if (file.size > maxSize) {
         showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_1ecca18fc83f", { value0: maxSize / 1024 / 1024 }) : `图片不能超过${maxSize / 1024 / 1024}MB`), 'error');
         return;
@@ -4982,7 +4983,7 @@
         return;
       }
       const file = fileInput.files[0];
-      const maxSize = (typeof uploadConfig !== 'undefined' ? uploadConfig.max_image_size_mb : 10) * 1024 * 1024;
+      const maxSize = uploadConfig.max_image_size_mb * 1024 * 1024;
       if (file.size > maxSize) {
         showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_1ecca18fc83f", { value0: maxSize / 1024 / 1024 }) : `图片不能超过${maxSize / 1024 / 1024}MB`), 'error');
         return;

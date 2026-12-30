@@ -1119,7 +1119,11 @@ SSE_STREAM_SEND_TIMEOUT_SECONDS = 90
 # 音频时长探测（ffprobe）单次执行超时（秒）。用于分镜配音完成后探测时长并回写。
 FFPROBE_AUDIO_DURATION_TIMEOUT = 30
 
-# 角色参考音频上传后自动裁剪的最大时长（秒）
+# 角色参考音频上传后自动裁剪的最大时长（秒）——唯一口径：
+# server.py _trim_audio_if_needed（画布创建/编辑角色）与 api/script_writer.py
+# _trim_character_audio（剧本智能体上传/预置音色）共用本常量；
+# /api/system/server-config 以 character_voice_max_duration 下发同一值，
+# 前端裁剪提示读下发值，不再各自写死 20。
 CHARACTER_VOICE_MAX_DURATION = 20.0
 # 角色参考音频裁剪时 ffmpeg/ffprobe 单次执行超时（秒）
 CHARACTER_VOICE_TRIM_TIMEOUT = 30

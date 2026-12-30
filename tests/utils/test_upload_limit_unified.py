@@ -7,6 +7,7 @@
 3. 前端兜底默认值与后端默认一致，防止前端写死数字后与后端漂移。
 """
 import asyncio
+import inspect
 import io
 import json
 import re
@@ -21,6 +22,7 @@ from starlette.datastructures import Headers
 import server
 from api import script_writer as sw
 from config.constant import (
+    CHARACTER_VOICE_MAX_DURATION,
     MediaUploadSafetyConstants,
     UPLOAD_MAX_AUDIO_SIZE_MB_DEFAULT,
     UPLOAD_MAX_IMAGE_SIZE_MB_DEFAULT,
@@ -301,3 +303,27 @@ class TestFrontendFallbackMatchesBackend:
         script_writer = (ROOT / 'web/js/script_writer.js').read_text(encoding='utf-8')
         assert 'const maxSize = 10 * 1024 * 1024' not in events
         assert 'const maxSize = 20 * 1024 * 1024' not in script_writer
+
+
+class TestCharacterVoiceTrimSingleSource:
+    """角色参考音频裁剪阈值只有一个口径：config.constant.CHARACTER_VOICE_MAX_DURATION。"""
+
+    def test_backend_trim_uses_constant(self):
+        default = inspect.signature(server._trim_audio_if_needed).parameters['max_duration'].default
+        assert default == CHARACTER_VOICE_MAX_DURATION
+        source = (ROOT / 'server.py').read_text(encoding='utf-8')
+        assert 'max_duration: float = 20.0' not in source
+
+    def test_server_config_exposes_trim_threshold(self, monkeypatch):
+        from api import system as system_api
+
+        monkeypatch.setattr(system_api, 'get_dynamic_config_value', _reader({}))
+        data = asyncio.run(system_api.get_server_config())['data']
+        assert data['character_voice_max_duration'] == CHARACTER_VOICE_MAX_DURATION
+
+    def test_canvas_hint_reads_backend_value(self):
+        source = (ROOT / 'web/js/events.js').read_text(encoding='utf-8')
+        assert 'const maxDuration = 20;' not in source
+        assert 'uploadConfig.character_voice_max_duration' in source
+        # uploadConfig 是同模块 let，死代码兜底已清理
+        assert "typeof uploadConfig !== 'undefined'" not in source

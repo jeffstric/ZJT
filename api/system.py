@@ -18,7 +18,7 @@ from config.config_util import get_config_value, get_dynamic_config_value
 from utils.media_upload import resolve_upload_limit_mb
 from config.version import get_app_version
 from config.strategy.edition_strategy import IS_COMMUNITY_EDITION
-from config.constant import Edition, ExternalLinks, ChannelLevel, UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT
+from config.constant import Edition, ExternalLinks, ChannelLevel, UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT, CHARACTER_VOICE_MAX_DURATION
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +258,8 @@ async def get_server_config():
                 "max_video_size_mb": max_video_size_mb,
                 "max_audio_size_mb": max_audio_size_mb,
                 "max_video_duration_seconds": max_video_duration_seconds,
+                # 角色参考音频自动裁剪阈值（与 server.py / api/script_writer.py 同一常量）
+                "character_voice_max_duration": CHARACTER_VOICE_MAX_DURATION,
                 "is_enterprise": not IS_COMMUNITY_EDITION,
                 "shared_space": not Edition.is_space_isolated(),
                 # 对白情感向量 TTS：仅企业版许可证 edition=enterprise 为 true

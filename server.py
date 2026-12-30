@@ -268,6 +268,7 @@ from config.constant import (
     DIGITAL_HUMAN_H3_MAX_DURATION_SECONDS,
     SEEDANCE_HUMAN_ASSET_MODE_FACE_MASK,
     TimelineVideoExportConstants,
+    CHARACTER_VOICE_MAX_DURATION,
 )
 from perseids_server.utils.permission import require_permission
 from api.admin import router as admin_router
@@ -2005,13 +2006,13 @@ def _is_local_voice_reference_url(audio_url: Optional[str]) -> bool:
     return _local_voice_reference_path(audio_url) is not None
 
 
-def _trim_audio_if_needed(audio_path: str, max_duration: float = 20.0) -> str:
+def _trim_audio_if_needed(audio_path: str, max_duration: float = CHARACTER_VOICE_MAX_DURATION) -> str:
     """
     Check audio duration and trim if it exceeds max_duration.
     
     Args:
         audio_path: Path to the audio file
-        max_duration: Maximum duration in seconds (default: 20.0)
+        max_duration: Maximum duration in seconds (default: CHARACTER_VOICE_MAX_DURATION)
         
     Returns:
         Path to the audio file (original or trimmed)

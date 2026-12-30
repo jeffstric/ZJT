@@ -80,4 +80,11 @@ describe('上传限制显示值与后端生效上限一致', () => {
     expect(src).toContain('mediaUploadLimits.video');
     expect(src).toContain('mediaUploadLimits.image');
   });
+
+  it('画布角色参考音频裁剪提示读后端下发值，不再写死 20 秒', () => {
+    const src = read('web/js/events.js');
+    expect(src).not.toContain('const maxDuration = 20;');
+    expect(src).toContain('uploadConfig.character_voice_max_duration');
+    expect(src).not.toContain("typeof uploadConfig !== 'undefined'");
+  });
 });
