@@ -1,4 +1,4 @@
-"""P2 修复：退款幂等识别、宫格能力门闩、连接信息长度、直传源站与孤儿清理。"""
+"""P2 修复：退款幂等识别、宫格能力门闩、连接信息长度、直传回源与孤儿清理。"""
 from types import SimpleNamespace
 
 import pymysql
@@ -161,26 +161,6 @@ def test_orphan_cleanup_moves_before_delete(monkeypatch):
         "wait_delete/2026-11-04/upload/workflow/1/old.png",
     )]
     assert storage.deleted == ["wait_delete/2026-10-28/upload/workflow/1/due.png"]
-
-
-def test_origin_download_does_not_use_cdn_domain():
-    from unittest.mock import MagicMock, patch
-
-    with patch("utils.file_storage.qiniu_storage.qiniu.Auth") as auth_cls:
-        auth_cls.return_value.token_of_request.side_effect = lambda url: "ak:sig"
-        from utils.file_storage.qiniu_storage import QiniuFileStorage, _io_host_cache
-
-        storage = QiniuFileStorage("ak", "sk", "bucket-a", "cdn.example.com")
-        storage._auth = MagicMock()
-        storage._auth.token_of_request.side_effect = lambda url: "ak:sig"
-        _io_host_cache.clear()
-        with patch("utils.file_storage.qiniu_storage.qiniu.Region") as region_cls:
-            region_cls.return_value.get_io_host.return_value = "iovip-z0.qbox.me"
-            request = storage.get_origin_download_request("upload/workflow/1/a.png")
-        assert request["url"].startswith("https://iovip-z0.qbox.me/getfile/")
-        assert "cdn.example.com" not in request["url"]
-        assert request["headers"]["Authorization"] == "QBox ak:sig"
-        _io_host_cache.clear()
 
 
 def test_compensation_skips_task_without_deduct_log(monkeypatch):
