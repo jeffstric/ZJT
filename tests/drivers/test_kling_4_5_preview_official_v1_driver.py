@@ -397,6 +397,42 @@ class Kling45PreviewSubmitTests(unittest.TestCase):
         result = self.driver.submit_task(self.tool)
         self.assertEqual(result, {'success': True, 'project_id': 'task_123'})
 
+    def test_text_to_video_submit_matches_official_request(self):
+        driver = create_driver(base_url='https://api-beijing.klingai.com')
+        prompt = '特写：一滴水从叶尖落下，砸进浅盘，涟漪一圈圈荡开，窗边暖光把水纹照成金色。微距，写实。'
+        tool = create_tool(
+            prompt=prompt,
+            ratio='16:9',
+            duration=5,
+            extra_config=json.dumps({'video_resolution': '1080P'}),
+        )
+        mark_optimized(tool, prompt)
+        driver._request = Mock(return_value={
+            'code': 0,
+            'message': 'success',
+            'data': {'id': 'task_text_123', 'status': 'submitted'},
+        })
+
+        result = driver.submit_task(tool)
+
+        self.assertEqual(result, {'success': True, 'project_id': 'task_text_123'})
+        driver._request.assert_called_once_with(
+            url='https://api-beijing.klingai.com/text-to-video/kling-4.5-preview',
+            method='POST',
+            json={
+                'prompt': prompt,
+                'settings': {
+                    'duration': 5,
+                    'resolution': '1080p',
+                    'aspect_ratio': '16:9',
+                },
+            },
+            headers={
+                'Authorization': 'Bearer test_kling_key',
+                'Content-Type': 'application/json',
+            },
+        )
+
     def test_submit_business_error(self):
         self.driver._request = Mock(return_value={'code': 1201, 'message': 'Invalid parameter'})
         result = self.driver.submit_task(self.tool)
