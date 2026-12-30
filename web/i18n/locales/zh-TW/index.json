@@ -1216,6 +1216,8 @@
   "style_recognize_collapse": "折疊風格識別",
   "style_recognize_expand": "展開風格識別",
   "status_message_queued": "訊息已排隊（{count} 在隊列中），將在當前任務完成後發送",
+  "status_queued_message_send_failed": "排隊訊息發送失敗，點擊排隊內容重試",
+  "retry_queued_message": "發送失敗，點擊重試",
   "image_generating_badge": "生成中",
   "regenerate_character_image": "重新生成圖像",
   "regenerate_character_image_hint": "請 AI 重新生成此角色參考圖（AI 忙碌時自動排隊）",

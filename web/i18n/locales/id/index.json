@@ -1216,6 +1216,8 @@
   "style_recognize_collapse": "Sembunyikan pengakuan gaya",
   "style_recognize_expand": "Perluas pengakuan gaya",
   "status_message_queued": "Pesan dalam antrean ({count} dalam antrean), akan dikirim setelah tugas saat ini selesai",
+  "status_queued_message_send_failed": "Pesan antrean gagal dikirim; klik teksnya untuk mencoba lagi",
+  "retry_queued_message": "Gagal mengirim; klik untuk mencoba lagi",
   "image_generating_badge": "Sedang menghasilkan",
   "regenerate_character_image": "Hasilkan Ulang Gambar",
   "regenerate_character_image_hint": "Minta AI untuk menghasilkan ulang gambar referensi karakter ini (otomatis dalam antrean saat AI sibuk)",

@@ -1216,6 +1216,8 @@
   "style_recognize_collapse": "Ocultar reconhecimento de estilo",
   "style_recognize_expand": "Expandir reconhecimento de estilo",
   "status_message_queued": "Mensagem enfileirada ({count} na fila), será enviada após a conclusão da tarefa atual",
+  "status_queued_message_send_failed": "Falha ao enviar a mensagem enfileirada; clique no texto dela para tentar novamente",
+  "retry_queued_message": "Falha ao enviar; clique para tentar novamente",
   "image_generating_badge": "Gerando",
   "regenerate_character_image": "Regenerar Imagem",
   "regenerate_character_image_hint": "Pedir à IA para regenerar esta imagem de referência do personagem (enfileiramento automático enquanto a IA estiver ocupada)",

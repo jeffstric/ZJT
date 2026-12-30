@@ -1216,6 +1216,8 @@
   "style_recognize_collapse": "Thu gọn nhận dạng phong cách",
   "style_recognize_expand": "Mở rộng nhận dạng phong cách",
   "status_message_queued": "Tin nhắn đã được xếp hàng ({count} trong hàng đợi), sẽ được gửi sau khi nhiệm vụ hiện tại hoàn thành",
+  "status_queued_message_send_failed": "Gửi tin nhắn trong hàng đợi thất bại; nhấn vào nội dung để thử lại",
+  "retry_queued_message": "Gửi thất bại; nhấn để thử lại",
   "image_generating_badge": "Đang tạo",
   "regenerate_character_image": "Tạo lại Hình ảnh",
   "regenerate_character_image_hint": "Yêu cầu AI tạo lại hình tham chiếu nhân vật này (tự động xếp hàng khi AI đang bận)",

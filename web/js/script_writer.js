@@ -1114,7 +1114,7 @@
             // 移除刚才失败尝试的用户气泡，重发时重新入列，避免气泡重复
             removeLastUserBubble();
             isProcessing = false;
-            await sendMessage(message, isSystemMessage, { skipSessionRecovery: true });
+            return await sendMessage(message, isSystemMessage, { skipSessionRecovery: true });
         }
 
         function removeLastUserBubble() {
@@ -1595,6 +1595,9 @@
         // 当前任务 done/error 后自动按序发送，不打断正在进行的任务。
         const pendingUserMessages = [];
         let pendingDrainScheduled = false;
+        let pendingDrainInFlight = false;
+        let pendingQueueSendFailed = false;
+        let pendingQueuedUserBubble = null;
 
         function enqueueUserMessage(message) {
             pendingUserMessages.push(message);
@@ -1609,14 +1612,21 @@
             const container = document.getElementById('pendingQueueContainer');
             if (!container) return;
             container.innerHTML = '';
-            pendingUserMessages.forEach(msg => {
+            pendingUserMessages.forEach((msg, index) => {
                 const item = document.createElement('div');
                 item.className = 'pending-queue-item';
                 item.dataset.queuedMessage = msg;
 
-                const text = document.createElement('span');
+                const text = document.createElement('button');
+                text.type = 'button';
                 text.className = 'pending-queue-text';
                 text.textContent = msg;
+                // 仅队首在发送失败后可点重试，其余保持只读展示
+                text.disabled = !(index === 0 && pendingQueueSendFailed);
+                if (!text.disabled) {
+                    text.title = window.t ? window.t('retry_queued_message') : '发送失败，点击重试';
+                }
+                text.onclick = () => retryPendingUserMessage(msg);
 
                 const removeBtn = document.createElement('button');
                 removeBtn.type = 'button';
@@ -1634,30 +1644,80 @@
 
         function removePendingUserMessage(message) {
             const idx = pendingUserMessages.indexOf(message);
-            if (idx !== -1) pendingUserMessages.splice(idx, 1);
+            if (idx !== -1) {
+                pendingUserMessages.splice(idx, 1);
+                if (idx === 0) pendingQueueSendFailed = false;
+            }
             renderPendingQueue();
         }
 
         function dequeueUserMessage(message) {
             const idx = pendingUserMessages.indexOf(message);
-            if (idx !== -1) pendingUserMessages.splice(idx, 1);
+            if (idx !== -1) {
+                pendingUserMessages.splice(idx, 1);
+                if (idx === 0) pendingQueueSendFailed = false;
+            }
             renderPendingQueue();
         }
 
-        // 任务进入终态（done/error/连接失败等）后，延迟触发一次队列排空；幂等且不与进行中任务并发
+        // 排队消息发送失败时撤掉本次未送达的用户气泡（气泡仅在发送时才进入聊天历史）
+        function discardPendingQueuedUserBubble() {
+            if (pendingQueuedUserBubble) pendingQueuedUserBubble.remove();
+            pendingQueuedUserBubble = null;
+        }
+
+        // 队首发送失败后由用户点击重试：仅队首可点，且不与进行中任务/提问并发
+        function retryPendingUserMessage(message) {
+            if (!pendingQueueSendFailed || pendingUserMessages[0] !== message
+                || isProcessing || pendingVerificationId) return;
+            pendingQueueSendFailed = false;
+            renderPendingQueue();
+            schedulePendingDrain();
+        }
+
+        // 任务进入终态后延迟发送队首消息；任务创建成功才出队，失败时保留并等待用户点击重试
         function schedulePendingDrain() {
-            if (pendingDrainScheduled || pendingUserMessages.length === 0) return;
+            if (pendingDrainScheduled || pendingDrainInFlight || pendingQueueSendFailed
+                || pendingUserMessages.length === 0) return;
             pendingDrainScheduled = true;
-            setTimeout(() => {
+            setTimeout(async () => {
                 pendingDrainScheduled = false;
-                if (isProcessing || pendingVerificationId) return;
-                const next = pendingUserMessages.shift();
+                if (pendingDrainInFlight || pendingQueueSendFailed || isProcessing || pendingVerificationId) return;
+                const next = pendingUserMessages[0];
                 if (next === undefined) return;
-                dequeueUserMessage(next);
-                // 队列消息发送时才以正常用户气泡进入聊天历史
-                sendMessage(next).catch(err => {
+                pendingDrainInFlight = true;
+                try {
+                    // 队列消息发送时才以正常用户气泡进入聊天历史
+                    const result = await sendMessage(next);
+                    if (result && result.accepted) {
+                        dequeueUserMessage(next);
+                        pendingQueuedUserBubble = null;
+                    } else {
+                        discardPendingQueuedUserBubble();
+                        if (pendingUserMessages[0] === next) {
+                            pendingQueueSendFailed = true;
+                            renderPendingQueue();
+                            updateStatus(window.t
+                                ? window.t('status_queued_message_send_failed')
+                                : '排队消息发送失败，点击排队内容重试');
+                        }
+                    }
+                } catch (err) {
                     console.error('发送排队消息失败:', err);
-                });
+                    discardPendingQueuedUserBubble();
+                    if (pendingUserMessages[0] === next) {
+                        pendingQueueSendFailed = true;
+                        renderPendingQueue();
+                        updateStatus(window.t
+                            ? window.t('status_queued_message_send_failed')
+                            : '排队消息发送失败，点击排队内容重试');
+                    }
+                } finally {
+                    pendingDrainInFlight = false;
+                    if (!isProcessing && !pendingVerificationId && !pendingQueueSendFailed) {
+                        schedulePendingDrain();
+                    }
+                }
             }, 400);
         }
 
@@ -1711,9 +1771,9 @@
                 return;
             }
 
-            if (isProcessing) {
-                console.log('Already processing, queueing user message');
-                // AI 正在吞吐：不丢弃用户输入，压入队列等待当前任务完成（不打断任务）
+            if (isProcessing || (pendingUserMessages.length > 0 && !pendingDrainInFlight)) {
+                console.log('Already processing or messages pending, queueing user message');
+                // 当前任务运行或已有排队消息时，新输入按序入队；队列自行发送时跳过此分支
                 if (customMessage) {
                     // 按钮等系统触发（如「重新生成形象图」）：同样入队展示，发送时以普通气泡呈现
                     enqueueUserMessage(customMessage);
@@ -1727,6 +1787,7 @@
                         enqueueUserMessage(queued);
                     }
                 }
+                if (!isProcessing) schedulePendingDrain();
                 if (sendBtn) {
                     sendBtn.disabled = false;
                     sendBtn.classList.remove('sending');
@@ -1746,6 +1807,7 @@
             if (hasVideoDraft && !hasVideoAttachment) {
                 showError(typeof window !== 'undefined' && window.t ? window.t('script_video_not_ready') : (typeof window !== 'undefined' && window.t ? window.t("legacy_d4cf1733ddaa") : "视频尚未上传完成，请等待成功或移除后重试"));
                 isProcessing = false;
+                schedulePendingDrain();
                 sendBtn.disabled = false;
                 sendBtn.classList.remove('sending');
                 return;
@@ -1777,11 +1839,14 @@
             }
             const displayMessage = message;
 
+            let sentUserBubble;
             if (isSystemMessage) {
-                addMessage('user', `🔄 ${displayMessage}`, videoUrlForDisplay);
+                sentUserBubble = addMessage('user', `🔄 ${displayMessage}`, videoUrlForDisplay);
             } else {
-                addMessage('user', displayMessage, videoUrlForDisplay);
+                sentUserBubble = addMessage('user', displayMessage, videoUrlForDisplay);
             }
+            // 队列排空发送时记下气泡，发送失败要撤掉，避免留下未送达的气泡
+            if (pendingDrainInFlight) pendingQueuedUserBubble = sentUserBubble;
             if (hasVideoAttachment) {
                 window.ScriptWriterVideo.completeSent();
             }
@@ -1806,6 +1871,7 @@
                     hideTypingIndicator();
                     showError(typeof window !== 'undefined' && window.t ? window.t('error_model_unavailable') : (typeof window !== 'undefined' && window.t ? window.t("legacy_4b43003ad693") : "当前模型不可用，请重新加载模型列表"));
                     isProcessing = false;
+                    schedulePendingDrain();
                     const sendBtn = document.getElementById('send-btn');
                     sendBtn.disabled = false;
                     sendBtn.classList.remove('sending');
@@ -1887,14 +1953,14 @@
                         isProcessing = false;
                         const sendBtn = document.getElementById('send-btn');
                         if (sendBtn) { sendBtn.disabled = false; sendBtn.classList.remove('sending'); }
+                        schedulePendingDrain();
                         return;
                     }
                     // 会话不可用（404：会话不存在或非本人会话——例如复用了他人会话、会话已被清理）：
                     // 自愈一次，新建会话并原样重发当前消息；重试请求不再自愈，避免循环
                     if (taskResponse.status === 404 && !hasVideoAttachment && !(recoveryOptions && recoveryOptions.skipSessionRecovery)) {
                         clearTimeout(timeoutId); // 本次请求已结束，防止旧的超时定时器稍后误报
-                        await recoverBrokenSession(message, isSystemMessage);
-                        return;
+                        return await recoverBrokenSession(message, isSystemMessage);
                     }
                     // 其他错误
                     throw new Error(taskData.message || taskData.error || `HTTP ${taskResponse.status}: ${taskResponse.statusText}`);
@@ -1952,39 +2018,22 @@
                             eventSource.close();
                             hideTypingIndicator(); // 确保移除打字指示器
                             hideToolCalls(); // 确保移除工具调用指示器
+                            // 终态统一走 resetProcessingState()：立即排空排队消息，不再等文件接口
+                            resetProcessingState();
                             updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_done') : '完成');
-                            isProcessing = false;
-                            pendingVerificationId = null;
-                            pendingVerificationData = null;
-                            const sendBtn = document.getElementById('send-btn');
-                            sendBtn.disabled = false;
-                            sendBtn.classList.remove('sending');
                             // 刷新算力显示
                             loadComputingPower();
-                            // 自动刷新暂存文件列表（完成后清除图片生成中标识）
+                            // 文件刷新与排队消息排空解耦，避免文件接口延迟阻塞下一轮对话
                             try {
-                                refreshFiles().catch(err => console.error('刷新文件列表失败:', err))
-                                    .finally(() => {
-                                        clearAllImageGenerating();
-                                        schedulePendingDrain();
-                                    });
+                                refreshFiles().catch(err => console.error('刷新文件列表失败:', err));
                             } catch (err) {
                                 console.error('调用refreshFiles失败:', err);
-                                clearAllImageGenerating();
-                                schedulePendingDrain();
                             }
                         } else if (data.type === 'error') {
                             eventSource.close();
                             hideToolCalls(); // 确保移除工具调用指示器
                             showError((typeof window !== 'undefined' && window.t ? window.t('error_task_execution', {error: data.error}) : (typeof window !== 'undefined' && window.t ? window.t("legacy_b57d1c91b12b") : "任务执行错误: ") + data.error));
-                            isProcessing = false;
-                            pendingVerificationId = null;
-                            pendingVerificationData = null;
-                            const sendBtn = document.getElementById('send-btn');
-                            sendBtn.disabled = false;
-                            sendBtn.classList.remove('sending');
-                            clearAllImageGenerating();
-                            schedulePendingDrain();
+                            resetProcessingState();
                         } else if (data.type === 'human_verification_required') {
                             hideToolCalls(); // ask_user 工具调用完成，隐藏指示器
                             const verification = data.verification || {};
@@ -2029,6 +2078,8 @@
                 });
 
                 updateStatus(typeof window !== 'undefined' && window.t ? window.t('status_ready') : '就绪');
+                // 任务已创建并挂上 SSE：排队排空据此出队（失败路径不返回 accepted）
+                return { accepted: true, taskId };
             } catch (error) {
                 hideTypingIndicator();
                 clearTimeout(timeoutId);
@@ -2066,6 +2117,8 @@
                 const sendBtn = document.getElementById('send-btn');
                 sendBtn.disabled = false;
                 sendBtn.classList.remove('sending');
+                // 发送失败时队列里可能还有待发消息：继续排空（队首失败由排空逻辑保留并等待重试）
+                schedulePendingDrain();
             }
         }
 
@@ -2703,6 +2756,8 @@
                     pendingVerificationData = null;
                     isProcessing = false;
                     restoreSendButtonIdle();
+                    // 验证已失效且本轮不会再收到终态事件：主动排空，否则排队消息会一直卡住
+                    schedulePendingDrain();
                     if (input) {
                         input.placeholder = window.t ? window.t('placeholder_message') : '输入消息...';
                     }

@@ -1216,6 +1216,8 @@
   "style_recognize_collapse": "스타일 인식 축소",
   "style_recognize_expand": "스타일 인식 확장",
   "status_message_queued": "메시지 대기열에 추가됨 ({count} 대기 중), 현재 작업 완료 후 전송됩니다",
+  "status_queued_message_send_failed": "대기열 메시지 전송에 실패했습니다. 대기열 내용을 눌러 다시 시도하세요",
+  "retry_queued_message": "전송에 실패했습니다. 눌러서 다시 시도",
   "image_generating_badge": "생성 중",
   "regenerate_character_image": "이미지 재생성",
   "regenerate_character_image_hint": "이 캐릭터 참조 이미지를 AI에게 재생성 요청 (AI가 바쁠 경우 자동 대기열)",

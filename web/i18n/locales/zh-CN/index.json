@@ -1207,6 +1207,8 @@
   "style_recognize_collapse": "收起画风识别",
   "style_recognize_expand": "展开画风识别",
   "status_message_queued": "消息已加入队列（共 {count} 条），当前任务完成后自动发送",
+  "status_queued_message_send_failed": "排队消息发送失败，点击排队内容重试",
+  "retry_queued_message": "发送失败，点击重试",
   "image_generating_badge": "图片生成中",
   "regenerate_character_image": "重新生成形象图",
   "regenerate_character_image_hint": "点击后由 AI 重新生成该角色的形象参考图（AI 处理中会自动排队）",

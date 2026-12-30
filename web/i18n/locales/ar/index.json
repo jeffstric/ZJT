@@ -1216,6 +1216,8 @@
   "style_recognize_collapse": "طي التعرف على النمط",
   "style_recognize_expand": "توسيع التعرف على النمط",
   "status_message_queued": "تم وضع الرسالة في الطابور ({count} في الطابور)، وسيتم إرسالها بعد انتهاء المهمة الحالية",
+  "status_queued_message_send_failed": "فشل إرسال الرسالة الموجودة في الطابور؛ انقر على نصها لإعادة المحاولة",
+  "retry_queued_message": "فشل الإرسال؛ انقر لإعادة المحاولة",
   "image_generating_badge": "جاري التوليد",
   "regenerate_character_image": "إعادة توليد الصورة",
   "regenerate_character_image_hint": "اطلب من الذكاء الاصطناعي إعادة توليد صورة هذا الحرف المرجعي (تتم إضافتها تلقائيًا في الطابور أثناء انشغال الذكاء الاصطناعي)",
