@@ -32,6 +32,14 @@
         driverStatus: {},  // 驱动可用状态
         modelConfigs: {},  // 从后端获取的模型配置
         configLoaded: false,  // 配置是否已加载
+        // 兜底默认值与后端一致（生效值由 fetchMediaUploadLimits 从
+        // /api/system/server-config 覆盖：min(动态配置, 安全硬上限)）
+        mediaUploadLimits: {
+          image: 10,
+          video: 50,
+          audio: 20,
+          durationSeconds: 30
+        },
         // 图片模式相关
         imageMode: 'first_last_frame',  // 图片模式: first_last_frame, multi_reference, first_last_with_ref
         referenceFiles: [],  // 参考图文件（仅 first_last_with_ref 模式使用）
@@ -55,6 +63,7 @@
       this.fetchTaskTypeConfig();
       // 获取模型配置
       this.fetchModelConfigs();
+      this.fetchMediaUploadLimits();
     },
     watch: {
       videoModel(newModel, oldModel) {
@@ -370,6 +379,30 @@
         }
         return text.split(',').map((item) => item.trim()).filter(Boolean);
       },
+      async fetchMediaUploadLimits() {
+        try {
+          const res = await axios.get('/api/system/server-config');
+          const config = res.data?.data || {};
+          const imageLimit = Number(config.max_image_size_mb);
+          const videoLimit = Number(config.max_video_size_mb);
+          const audioLimit = Number(config.max_audio_size_mb);
+          const durationLimit = Number(config.max_video_duration_seconds);
+          if (Number.isFinite(imageLimit) && imageLimit > 0) {
+            this.mediaUploadLimits.image = imageLimit;
+          }
+          if (Number.isFinite(videoLimit) && videoLimit > 0) {
+            this.mediaUploadLimits.video = videoLimit;
+          }
+          if (Number.isFinite(audioLimit) && audioLimit > 0) {
+            this.mediaUploadLimits.audio = audioLimit;
+          }
+          if (Number.isFinite(durationLimit) && durationLimit > 0) {
+            this.mediaUploadLimits.durationSeconds = durationLimit;
+          }
+        } catch (err) {
+          console.error('获取媒体上传配置失败:', err);
+        }
+      },
       async fetchComputingPowerConfig() {
         try {
           const response = await axios.get('/api/computing-power-config');
@@ -451,7 +484,7 @@
 
        const userId = localStorage.getItem('user_id');
       if (!userId) {
-        alert('请先登录');
+        alert((typeof window !== 'undefined' && window.t ? window.t("legacy_48144f96c150") : "请先登录"));
         return;
       }
 
@@ -475,13 +508,13 @@
         if (res.data.status === 'submitted' && res.data.project_id) {
           this.enhanceTaskIds = { ...this.enhanceTaskIds, [index]: res.data.project_id };
         this.pollEnhanceStatus(item, index);
-        alert('视频修复任务已提交');
+        alert((typeof window !== 'undefined' && window.t ? window.t("legacy_c86bef04bf9c") : "视频修复任务已提交"));
       } else {
         throw new Error('任务提交失败');
       }
      } catch (err) {
       console.error(err);
-      alert(err?.response?.data?.detail || err?.message || '视频修复失败');
+      alert(err?.response?.data?.detail || err?.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_43b39f88db43") : "视频修复失败"));
       this.$set ? this.$set(this.enhancingVideos, index, false) : (this.enhancingVideos[index] = false);
     }
   },
@@ -502,7 +535,7 @@
           this.$set ? this.$set(this.enhancingVideos, index, false) : (this.enhancingVideos[index] = false);
           delete this.enhanceTaskIds[index];
         } else if (res.data.status === 'FAILED') {
-          alert('视频增强失败');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_3bae0d122942") : "视频增强失败"));
           this.$set ? this.$set(this.enhancingVideos, index, false) : (this.enhancingVideos[index] = false);
           delete this.enhanceTaskIds[index];
         } else {
@@ -519,14 +552,14 @@
         const remainingSlots = maxFiles - this.imageMediaItems.length;
 
         if (remainingSlots <= 0) {
-          alert(`已达到最大数量${maxFiles}张图片，请先删除一些图片`);
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_86557821ec45", { value0: maxFiles }) : `已达到最大数量${maxFiles}张图片，请先删除一些图片`));
           e.target.value = '';
           return;
         }
 
         const filesToAdd = selectedFiles.slice(0, remainingSlots);
         if (selectedFiles.length > remainingSlots) {
-          alert(`最多还能添加${remainingSlots}张图片，已自动截取前${remainingSlots}张`);
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_398cb7195805", { value0: remainingSlots, value1: remainingSlots }) : `最多还能添加${remainingSlots}张图片，已自动截取前${remainingSlots}张`));
         }
 
         // 即时上传每张图片
@@ -539,20 +572,21 @@
       
       onReferenceFile(e) {
         const selectedFiles = Array.from(e.target.files || []);
+        const validFiles = selectedFiles.filter(file => this.validateMediaFileSize(file, 'image'));
         const maxRefFiles = 3;
         const remainingSlots = maxRefFiles - this.referenceFiles.length;
-        
+
         if (remainingSlots <= 0) {
-          alert('参考图最多3张，请先删除一些图片');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_cf57769e4cd6") : "参考图最多3张，请先删除一些图片"));
           e.target.value = '';
           return;
         }
-        
-        if (selectedFiles.length > remainingSlots) {
-          alert(`最多还能添加${remainingSlots}张参考图，已自动截取前${remainingSlots}张`);
-          this.referenceFiles = [...this.referenceFiles, ...selectedFiles.slice(0, remainingSlots)];
+
+        if (validFiles.length > remainingSlots) {
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_7f382b9a9970", { value0: remainingSlots, value1: remainingSlots }) : `最多还能添加${remainingSlots}张参考图，已自动截取前${remainingSlots}张`));
+          this.referenceFiles = [...this.referenceFiles, ...validFiles.slice(0, remainingSlots)];
         } else {
-          this.referenceFiles = [...this.referenceFiles, ...selectedFiles];
+          this.referenceFiles = [...this.referenceFiles, ...validFiles];
         }
 
         e.target.value = '';
@@ -587,8 +621,17 @@
         e.target.value = '';
       },
 
+      validateMediaFileSize(file, type) {
+        const limitMB = this.mediaUploadLimits[type];
+        const typeLabel = type === 'image' ? '图片' : type === 'video' ? '视频' : '音频';
+        if (!limitMB || file.size <= limitMB * 1024 * 1024) return true;
+        alert(`${typeLabel}大小不能超过 ${limitMB}MB`);
+        return false;
+      },
+
       async uploadAndAddMedia(file, type) {
         const typeLabel = type === 'image' ? '图片' : type === 'video' ? '视频' : '音频';
+        if (!this.validateMediaFileSize(file, type)) return;
         const existingCount = this.mediaItems.filter(m => m.type === type).length;
         const displayName = `${typeLabel}${existingCount + 1}`;
         const id = `${type[0]}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -655,7 +698,9 @@
           console.error('媒体上传失败:', err);
           const idx = this.mediaItems.findIndex(m => m.id === id);
           if (idx >= 0) this.mediaItems.splice(idx, 1);
-          alert(`${displayName} 上传失败: ${err?.response?.data?.detail || err.message}`);
+          const responseData = err?.response?.data;
+          const reason = responseData?.detail || responseData?.message || responseData?.error || err.message;
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_f79869ac5d28", { value0: displayName, value1: reason }) : `${displayName} 上传失败: ${reason}`));
         }
       },
 
@@ -804,11 +849,15 @@
             });
           }
 
-          form.append('max_duration_seconds', 15);
+          form.append('max_duration_seconds', this.mediaUploadLimits.durationSeconds);
 
-          const res = await axios.post('/api/media/validate-duration', form, {
-            headers: { 'Content-Type': 'multipart/form-data' }
-          });
+          const headers = { 'Content-Type': 'multipart/form-data' };
+          const userId = localStorage.getItem('user_id');
+          if (userId) headers['X-User-Id'] = userId;
+          if (this.authToken) headers['Authorization'] = this.authToken;
+          const validationUrl = '/api/media/validate-duration?max_duration_seconds='
+            + encodeURIComponent(this.mediaUploadLimits.durationSeconds);
+          const res = await axios.post(validationUrl, form, { headers });
 
           const data = res.data.data;
           if (data.valid) {
@@ -839,15 +888,15 @@
 
       handleSubmit() {
         if (this.loading) {
-          alert('正在生成中，请稍候...');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_7fb8e42c0ae7") : "正在生成中，请稍候..."));
           return;
         }
         if (this.mediaItems.some(m => m.uploading)) {
-          alert('媒体文件正在上传中，请等待上传完成');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_7f42de9df41d") : "媒体文件正在上传中，请等待上传完成"));
           return;
         }
         if (this.mediaItems.some(m => m.validating)) {
-          alert('媒体文件正在验证中，请稍候');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_532c6c55cf12") : "媒体文件正在验证中，请稍候"));
           return;
         }
         if (this.audioValidationError || this.videoValidationError) {
@@ -855,11 +904,11 @@
           return;
         }
         if (this.imageMediaItems.length === 0 && !this.isPureMediaRef) {
-          alert('请先上传至少一张图片');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_098d9fca59f0") : "请先上传至少一张图片"));
           return;
         }
         if (!this.prompt.trim()) {
-          alert('请输入视频提示词');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_c9b8325f8c3a") : "请输入视频提示词"));
           return;
         }
         this.submit();
@@ -1082,14 +1131,14 @@
           await downloadWithAuth(url, filename);
         } catch (e) {
           if (e && e.status === 401) return;
-          alert((e && e.message) || '下载失败');
+          alert((e && e.message) || (typeof window !== 'undefined' && window.t ? window.t("legacy_8a03e35ad323") : "下载失败"));
         }
       },
       
       async fetchHistory(append = false) {
         const userId = localStorage.getItem('user_id');
         if (!userId) {
-          alert('请先登录');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_48144f96c150") : "请先登录"));
           return;
         }
         
@@ -1131,11 +1180,11 @@
             this.historyTotal = response.data.data.total || 0;
             this.showHistory = true;
           } else {
-            alert(response.data.message || '获取历史记录失败');
+            alert(response.data.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_ce79db5eba6d") : "获取历史记录失败"));
           }
         } catch (err) {
           console.error(err);
-          alert(err?.response?.data?.message || '获取历史记录失败');
+          alert(err?.response?.data?.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_ce79db5eba6d") : "获取历史记录失败"));
         } finally {
           this.historyLoading = false;
         }

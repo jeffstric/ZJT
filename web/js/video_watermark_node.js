@@ -331,20 +331,20 @@
           if (node.data.status === 'submitting') return;
           var source = findConnectedVideo();
           if (!source) {
-            showToast(textOf('video_watermark_no_video', '请先连接视频节点'), 'error');
+            showToast(textOf('video_watermark_no_video', (typeof window !== 'undefined' && window.t ? window.t("legacy_02346f0b04d2") : "请先连接视频节点")), 'error');
             return;
           }
           var url = (source.data && source.data.url) || '';
           if (source.data && source.data.project_id && !url) {
-            showToast(textOf('video_watermark_generating', '视频还在生成，请等成片后再去水印'), 'warning');
+            showToast(textOf('video_watermark_generating', (typeof window !== 'undefined' && window.t ? window.t("legacy_c672f834d032") : "视频还在生成，请等成片后再去水印")), 'warning');
             return;
           }
           if (typeof url === 'string' && url.indexOf('blob:') === 0) {
-            showToast(textOf('video_watermark_uploading', '视频还在上传，请稍候'), 'warning');
+            showToast(textOf('video_watermark_uploading', (typeof window !== 'undefined' && window.t ? window.t("legacy_4a2f4c211896") : "视频还在上传，请稍候")), 'warning');
             return;
           }
           if (!isUsableVideoUrl(url)) {
-            showToast(textOf('video_watermark_bad_url', '请使用已上传到服务器的视频'), 'error');
+            showToast(textOf('video_watermark_bad_url', (typeof window !== 'undefined' && window.t ? window.t("legacy_43f63b1a7163") : "请使用已上传到服务器的视频")), 'error');
             return;
           }
 
@@ -354,18 +354,18 @@
           var resolved = resolveWatermarkDuration(sourceSeconds);
           if (resolved.outOfRange) {
             node.applyDetectedDuration(sourceSeconds);
-            showToast(textOf('video_watermark_duration_range', '仅支持 4–10 秒'), 'error');
+            showToast(textOf('video_watermark_duration_range', (typeof window !== 'undefined' && window.t ? window.t("legacy_3d49a553833a") : "仅支持 4–10 秒")), 'error');
             return;
           }
           var duration = Number(durationSelect.value);
           if (WATERMARK_DURATIONS.indexOf(duration) === -1) {
-            showToast(textOf('video_watermark_duration_range', '仅支持 4–10 秒'), 'error');
+            showToast(textOf('video_watermark_duration_range', (typeof window !== 'undefined' && window.t ? window.t("legacy_3d49a553833a") : "仅支持 4–10 秒")), 'error');
             return;
           }
 
           var prompt = (promptEl.value || '').trim();
           if (prompt.length > MAX_PROMPT_CHARS) {
-            showToast(textOf('video_watermark_prompt_too_long', '提示词不能超过 2000 字'), 'error');
+            showToast(textOf('video_watermark_prompt_too_long', (typeof window !== 'undefined' && window.t ? window.t("legacy_b6d5ed1ab6ee") : "提示词不能超过 2000 字")), 'error');
             return;
           }
 
@@ -413,7 +413,7 @@
             showStatus(textOf('video_watermark_submitted', '已提交，结果视频生成中'), '#22c55e');
             fadeOutSubmittedHint();
             createResultVideoNode(result.project_id);
-            showToast(textOf('video_watermark_success', '已提交去水印，结果将出现在新的视频节点'), 'success');
+            showToast(textOf('video_watermark_success', (typeof window !== 'undefined' && window.t ? window.t("legacy_30d3ba92c09b") : "已提交去水印，结果将出现在新的视频节点")), 'success');
           } catch (error) {
             console.error('视频去水印提交失败:', error);
             node.data.status = 'error';

@@ -26,7 +26,12 @@
 - 用户在输入框输入并回车/点击发送时若 AI 正在吞吐：消息进入 `pendingUserMessages` 队列，并**堆叠显示在输入框上方的待发送区**（`#pendingQueueContainer`，每条带 ⏳ 与 × 移除按钮；不进聊天历史，内容再多也能看到将要发送什么）；输入框清空；**不打断当前任务**。
 - 按钮触发的系统消息（如「重新生成形象图」）同样入队展示。
 - 队列排空：任务进入终态（`done` / `error` / `verification_timeout` / `resetProcessingState` 兜底）后由 `schedulePendingDrain()` 延迟 400ms 按序发送；`ask_user` 验证挂起（`pendingVerificationId`）期间不排空。发送时才以正常用户气泡进入聊天历史。
-- i18n：`status_message_queued` / `remove_queued_message`。
+- 出队确认（2026-12-30 修复排队消息发不出去）：`sendMessage()` 建任务成功才返回 `{ accepted: true, taskId }`，排空据此出队；创建失败或请求异常时保留队列与顺序、撤掉本次未送达的用户气泡、状态栏提示失败，**不自动重试**，由用户点击队首文字重试；排空期间（`pendingDrainInFlight`）不并发发送。
+- 终态解耦：首连 `done` / `error` 统一走 `resetProcessingState()` 立即排空，暂存文件刷新独立执行，不再阻塞下一轮对话；发送失败（`sendMessage` catch）与提问失效（回答接口 404/410）路径补上排空触发，避免队列卡死。
+- 队列非空时新输入继续按序入队，不再插队。
+- 已知限制：提问超时（`verification_timeout`）仍按原逻辑直接排空，未核对后端任务真实状态（本分支无任务 ID 跟踪）；排空失败后不自动重试属产品行为，需产品确认。
+- i18n：`status_message_queued` / `remove_queued_message` / `status_queued_message_send_failed` / `retry_queued_message`（13 个语言包同步）。
+- 回归测试：`web/tests/script_writer_message_queue.test.js` 覆盖顺序发送、重复调度幂等、进行中/提问挂起不排空、失败保留与点击重试、异常保留、气泡撤回、并发保护与 `sendMessage()` 契约。
 
 ## 三b、模型选择器重构（track 徽标进 option + 生图显示算力）
 

@@ -225,6 +225,46 @@ def test_reference_upload_keeps_generation_constraints(monkeypatch, tmp_path):
     assert '低于最低要求' in _json(response)['error']
 
 
+def test_reference_upload_allows_exact_thirty_seconds(monkeypatch, tmp_path):
+    _patch_upload(monkeypatch, tmp_path, duration=30.0)
+
+    async def valid_video_info(path):
+        return {'duration': 30.0, 'width': 1000, 'height': 1000, 'fps': 30.0}
+
+    monkeypatch.setattr(sw, 'get_video_info', valid_video_info)
+    session_id = str(uuid.uuid4())
+    response = asyncio.run(sw.upload_agent_video.__wrapped__(
+        _request(), _FakeUpload(), session_id, 'reference'
+    ))
+
+    assert response.status_code == 200
+    assert _json(response)['success'] is True
+
+
+def test_reference_upload_rejects_video_over_thirty_seconds(monkeypatch, tmp_path):
+    _patch_upload(monkeypatch, tmp_path, duration=30.01)
+    session_id = str(uuid.uuid4())
+    response = asyncio.run(sw.upload_agent_video.__wrapped__(
+        _request(), _FakeUpload(), session_id, 'reference'
+    ))
+
+    assert response.status_code == 400
+    assert '超过限制 30s' in _json(response)['error']
+    assert not list((tmp_path / 'upload' / 'marketing' / 'video' / session_id).glob('*.mp4'))
+
+
+def test_script_extract_upload_keeps_existing_duration_tolerance(monkeypatch, tmp_path):
+    _patch_upload(monkeypatch, tmp_path, duration=901.0)
+    session_id = str(uuid.uuid4())
+
+    response = asyncio.run(sw.upload_agent_video.__wrapped__(
+        _request(), _FakeUpload(), session_id, 'script_extract'
+    ))
+
+    assert response.status_code == 200
+    assert _json(response)['success'] is True
+
+
 def test_script_extract_upload_rejects_video_over_fifteen_minutes(monkeypatch, tmp_path):
     _patch_upload(monkeypatch, tmp_path, duration=902.0)
     session_id = str(uuid.uuid4())

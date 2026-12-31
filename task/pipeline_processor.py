@@ -19,6 +19,7 @@ from model import (
     PipelineStepType, AIToolsModel, AITool, AsyncTasksModel, AsyncTaskStatus
 )
 from task.pipeline_drivers import PipelineDriverFactory
+from config.unified_config import UnifiedConfigRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +98,16 @@ class PipelineProcessor:
         return (
             PipelineDriverFactory.is_h3_prompt_optimize_type(ai_tool_type)
             and PipelineDriverFactory.is_h3_prompt_optimize_enabled()
+        )
+
+    @staticmethod
+    def needs_prompt_optimize_atomic_param_prepare(ai_tool_type: int) -> bool:
+        """H3 或可灵任务是否需原子创建提示词优化步骤。"""
+        return (
+            PipelineDriverFactory.is_prompt_optimize_key(
+                getattr(UnifiedConfigRegistry.get_by_id(ai_tool_type), 'key', None)
+            )
+            and PipelineDriverFactory.is_prompt_optimize_enabled(ai_tool_type)
         )
 
     @staticmethod

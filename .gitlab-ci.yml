@@ -497,10 +497,15 @@ ai_code_review:
     - |
       if ! command -v git >/dev/null 2>&1; then
         if [ -f /etc/apt/sources.list.d/debian.sources ]; then
-          sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources
+          # 别用 mirrors.aliyun.com：runner 宿主（jeffNas1）拉它只有 ~25 KB/s，
+          # update+install 的 ~30MB 必然撞 20m job timeout（2026-12-30 实测，job 日志里
+          # "Method http has died unexpectedly" 就是被超时杀掉的症状）。
+          # ustc 实测 ~11 MB/s，整段约 20s；deb.debian.org 同速，可作备选。
+          sed -i 's|deb.debian.org|mirrors.ustc.edu.cn|g; s|security.debian.org|mirrors.ustc.edu.cn|g' /etc/apt/sources.list.d/debian.sources
         fi
-        apt-get update
-        apt-get install -y --no-install-recommends git ca-certificates
+        # 单连接超时 + 重试：镜像偶发抖动时快速失败重试，而不是挂到 job 超时。
+        apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 update
+        apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 install -y --no-install-recommends git ca-certificates
         rm -rf /var/lib/apt/lists/*
       fi
   script:

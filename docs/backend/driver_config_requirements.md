@@ -73,6 +73,36 @@ vidu:
   token: "your_vidu_api_token"
 ```
 
+### 可灵官方驱动（Kling 4.5 Preview）
+
+**必需配置**: `kling_official.api_key`
+
+**可选配置**: `kling_official.base_url`，默认 `https://api-singapore.klingai.com`；国内服务可改为 `https://api-beijing.klingai.com`。
+
+- 任务类型：`TaskTypeId.KLING_4_5_PREVIEW = 68`，同时支持文生视频和图生视频。
+- 实现方：`kling_4_5_preview_official_v1`，实现方 ID `165`，供应商 `kling_official`。
+- 鉴权：`Authorization: Bearer <API Key>`。
+- 文生接口：`POST /text-to-video/kling-4.5-preview`，请求使用 `prompt + settings`。
+- 图生接口：`POST /image-to-video/kling-4.5-preview`，请求使用 `contents + settings`。
+- 首尾帧：`first_frame` 必填、`last_frame` 可选，比例跟随首帧，因此不下发 `aspect_ratio`；首帧/尾帧 ID 分别为 `image_1` / `image_2`，提示词明确写出 `@image_1 是首帧`，有尾帧时同时写出 `@image_2 是尾帧`。
+- 多参考图：支持 1-9 张 `refer_image`，素材 ID 按实际上传顺序分配为 `image_1` 至 `image_9`，提示词必须包含每个对应的 `@image_N` 引用，不得引用未上传的编号。提示词采用官方示例的 `【参考素材】` + `【镜头与动作】` 两段结构；参考图只用于提取主体外观与场景风格，不得作为首帧、拼接或分屏展示在视频中。
+- 提示词转换：`kling_prompt_optimize` 预处理步骤默认调用 LLM，将原文转换为官方示例风格的镜头提示词，描述视觉风格、主体动作、运镜、光影连续性和物理约束。首尾帧关系和素材编号经过代码强校验；优化关闭、超时、重试失败或编号非法时，驱动使用保留原文的确定性模板。原文引用不存在的 `@image_N` 时按用户参数错误拒绝提交。
+- 优化配置：`pipeline.kling_prompt_optimize_enabled`（默认 `true`）、`pipeline.kling_prompt_optimize_model`（默认 `deepseek-v4-flash`）、`pipeline.kling_prompt_optimize_vendor_id`（`0` 表示按模型名路由）。故事板已选对话模型优先，其次使用上述全局配置，最后回退 JIEKOU 在线模型；单次超时 90 秒，最多尝试 2 次。
+- 时长支持 3-45 秒整数，系统默认 5 秒；文生、首尾帧和多参考图均支持 480P/1080P，默认 480P。480P 按官方 Draft Mode 直接生成并返回视频 URL，不接入后续 draft-to-video。
+- 轮询：`GET /tasks?task_ids=<任务ID>`，从匹配任务的 `outputs` 数组读取 `type=video` 的 `url`。
+- 算力按官方 1080p 刊例价 `1.57 Units/s` 换算；480p 刊例价为 `0.42 Units/s`，分辨率倍率为 `0.42 / 1.57`。代码默认值可由实现方管理覆盖。
+
+官方文档：[文生视频](https://kling.ai/document-api/api/video/4-5-preview/text-to-video)、[图生视频](https://kling.ai/document-api/api/video/4-5-preview/image-to-video)、[鉴权](https://kling.ai/document-api/api/get-started/authentication)、[价格](https://kling.ai/dev/pricing)。
+
+配置示例：
+```yaml
+kling_official:
+  api_key: "your_kling_api_key"
+  base_url: "https://api-singapore.klingai.com"
+```
+
+后台「系统配置 → 快速配置 → 多媒体」提供“可灵官方”卡片。「常量参考」可查看上述供应商、任务类型、业务驱动、实现方及 ID 映射。
+
 ### 火山引擎驱动
 
 **必需配置**: `volcengine.api_key`
@@ -269,6 +299,14 @@ HappyWan 复用 Wan3.0 的全部配置项：`llm.qwen.api_key`、`llm.qwen.base_
 - 当前任务配置未开放官方的视频编辑与视频延长模式。
 
 默认算力按 720P 输出价格及既有公式换算：标准版 0.6 元/秒对应 17 算力/秒，Prime 0.9 元/秒对应 25 算力/秒；480P/1080P 倍率为 0.5/2.0。官方也会对输入视频秒数计费，默认算力仅按输出时长计算，可在实现方管理中按实际渠道成本覆盖。
+
+### 贵州数据宝 TopenRouter 驱动 (HappyWan / HappyWan Prime)
+
+**必需配置**：`topenrouter.api_key`。`topenrouter.base_url` 默认 `https://tp-api.chinadatapay.com:8000`，与现有 Seedance 数据宝实现共用配置组和 `TopenRouter` 实现方显示名。
+
+上述 6 个 HappyWan 任务分别追加对应的数据宝实现：标准版 `happywan_topenrouter_v1` / `happywan_topenrouter_r2v_v1` / `happywan_topenrouter_t2v_v1`（ID 159–161），Prime `happywan_prime_topenrouter_v1` / `happywan_prime_topenrouter_r2v_v1` / `happywan_prime_topenrouter_t2v_v1`（ID 162–164）。标准版与 Prime 仍使用各自独立任务，不合并模型分组。
+
+创建接口为 `POST /api/v1/services/aigc/video-generation/video-synthesis`，查询接口为 `GET /api/v1/tasks/{task_id}`。鉴权使用 Bearer Token，创建请求不发送 `X-DashScope-Async`，由网关添加。参数、素材限制、默认算力与对应百炼实现一致。详细说明见 `docs/drivers/happywan_topenrouter_v1_driver.md`。
 
 ## 配置检查
 

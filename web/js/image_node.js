@@ -418,13 +418,13 @@
               }
               
               if(isCircular){
-                showToast(window.t ? window.t('circular_reference_error') : '不能创建循环参考', 'error');
+                showToast(typeof window !== 'undefined' && window.t ? window.t('circular_reference_error') : (typeof window !== 'undefined' && window.t ? window.t("legacy_faf1653e1cad") : "不能创建循环参考"), 'error');
               } else {
                 // 检查参考图数量限制
                 const currentRefCount = state.referenceConnections.filter(c => c.to === id).length;
                 const maxRefs = node.data.model === 'gemini-2.5-flash-image-preview' ? 5 : 13;
                 if(currentRefCount >= maxRefs){
-                  showToast(window.t ? window.t('max_reference_images_msg').replace('${maxRefs}', maxRefs) : `最多支持${maxRefs}张参考图`, 'error');
+                  showToast(typeof window !== 'undefined' && window.t ? window.t('max_reference_images_msg').replace('${maxRefs}', maxRefs) : (typeof window !== 'undefined' && window.t ? window.t("legacy_e8c610c99c9b", { value0: maxRefs }) : `最多支持${maxRefs}张参考图`), 'error');
                 } else {
                   state.referenceConnections.push({
                     id: state.nextReferenceConnId++,
@@ -786,7 +786,7 @@
             return;
           }
           if(!(window.imageDoodleEditor && window.imageDoodleEditor.open)){
-            showToast(window.t ? window.t('doodle_editor_not_loaded') : '涂鸦编辑器未加载', 'error');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('doodle_editor_not_loaded') : (typeof window !== 'undefined' && window.t ? window.t("legacy_b72d981e1f94") : "涂鸦编辑器未加载"), 'error');
             return;
           }
 
@@ -801,7 +801,7 @@
 
                 const file = new File([blob], `doodle_${Date.now()}.png`, { type: 'image/png' });
                 const uploadedUrl = await uploadFile(file);
-                if(!uploadedUrl) throw new Error(window.t ? window.t('image_node_upload_failed') : '图片上传失败');
+                if(!uploadedUrl) throw new Error(typeof window !== 'undefined' && window.t ? window.t('image_node_upload_failed') : '图片上传失败');
 
                 node.data.url = uploadedUrl;
                 node.data.preview = uploadedUrl;
@@ -809,14 +809,14 @@
                 imagePreviewRow.style.display = 'block';
 
                 setStatusEl(statusEl, window.t ? window.t('doodle_done') : '涂鸦已应用！', '#22c55e');
-                showToast(window.t ? window.t('doodle_done') : '涂鸦已应用！', 'success');
+                showToast(typeof window !== 'undefined' && window.t ? window.t('doodle_done') : (typeof window !== 'undefined' && window.t ? window.t("legacy_c94d95972af6") : "涂鸦已应用！"), 'success');
 
                 safeAutoSave()
                 renderMinimap();
               } catch(err){
                 console.error('涂鸦编辑失败:', err);
                 setStatusEl(statusEl, window.t ? window.t('doodle_upload_fail') : '涂鸦上传失败', '#dc2626');
-                showToast((window.t ? window.t('doodle_upload_fail') : '涂鸦上传失败: ') + (err.message || ''), 'error');
+                showToast((typeof window !== 'undefined' && window.t ? window.t('doodle_upload_fail') : (typeof window !== 'undefined' && window.t ? window.t("legacy_0ec2a2d49462") : "涂鸦上传失败: ")) + (err.message || ''), 'error');
               } finally {
                 doodleBtn.disabled = false;
               }
@@ -839,7 +839,7 @@
           if(connectedShotFrameNode.updatePreview){
             connectedShotFrameNode.updatePreview();
           }
-          showToast(window.t ? window.t('set_as_first_frame_msg') : '已设置为视频首帧', 'success');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('set_as_first_frame_msg') : (typeof window !== 'undefined' && window.t ? window.t("legacy_640d495ba143") : "已设置为视频首帧"), 'success');
           safeAutoSave()
         }
       });
@@ -918,7 +918,7 @@
         // 部分环境 tif 无 image/* MIME，按扩展名兜底放行（后端会归一化为 PNG）
         const isTiff = window.isTiffFile && window.isTiffFile(file);
         if(!file.type.startsWith('image/') && !isTiff){
-          showToast(window.t ? window.t('image_node_select_image') : '请选择图片文件', 'error');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('image_node_select_image') : (typeof window !== 'undefined' && window.t ? window.t("legacy_35fc560913c0") : "请选择图片文件"), 'error');
           imageFileEl.value = '';
           return;
         }
@@ -932,7 +932,7 @@
             if (compressed && compressed !== file) {
               file = compressed;
               const _sizeMb = Math.max(0.1, compressed.size / 1024 / 1024).toFixed(1);
-              showToast(window.t ? window.t('image_auto_compressed', { max: _limitMb, size: _sizeMb }) : `原图超过${_limitMb}MB，已自动压缩至${_sizeMb}MB`, 'success');
+              showToast(typeof window !== 'undefined' && window.t ? window.t('image_auto_compressed', { max: _limitMb, size: _sizeMb }) : (typeof window !== 'undefined' && window.t ? window.t("legacy_c070323c4ef8", { value0: _limitMb, value1: _sizeMb }) : `原图超过${_limitMb}MB，已自动压缩至${_sizeMb}MB`), 'success');
             }
           } catch (err) {
             console.warn('图片压缩失败，按原图上传:', err);
@@ -1010,7 +1010,7 @@
               statusEl.style.display = 'none';
               setStatusEl(statusEl, '', '#666');
             }
-            showToast('图片上传成功', 'success');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_49d1af1e5759") : "图片上传成功"), 'success');
             safeAutoSave()
           } else {
             // 上传失败：清理本地 file；若有旧图则恢复，否则收起预览
@@ -1074,8 +1074,8 @@
         if(!node.data.prompt){
           statusEl.style.display = 'block';
           const msg = hasBaseImage
-            ? (window.t ? window.t('image_node_need_edit_prompt') : '请先输入编辑提示词或调整相机参数')
-            : (window.t ? window.t('image_node_need_t2i_prompt') : '请先输入提示词');
+            ? (typeof window !== 'undefined' && window.t ? window.t('image_node_need_edit_prompt') : '请先输入编辑提示词或调整相机参数')
+            : (typeof window !== 'undefined' && window.t ? window.t('image_node_need_t2i_prompt') : '请先输入提示词');
           setStatusEl(statusEl, msg, '#dc2626');
           return;
         }
@@ -1245,7 +1245,7 @@
               } else {
                 setStatusEl(statusEl, `生成完成！共${successCount}张图片`, '#16a34a');
                 node.data.lastError = '';
-                showToast(hasBaseImage ? '图片编辑成功！' : '图片生成成功！', 'success');
+                showToast(hasBaseImage ? (typeof window !== 'undefined' && window.t ? window.t("legacy_fbfb5e0b314d") : "图片编辑成功！") : (typeof window !== 'undefined' && window.t ? window.t("legacy_f093ade4cfa6") : "图片生成成功！"), 'success');
               }
 
               safeAutoSave()
@@ -1261,7 +1261,7 @@
               // 持久化失败原因，工作流重载后可恢复显示
               node.data.lastError = String(truncateErrorMessage(errMsg) || '');
               editBtn.disabled = false;
-              showToast(errMsg || '图片编辑失败', 'error');
+              showToast(errMsg || (typeof window !== 'undefined' && window.t ? window.t("legacy_e835de863732") : "图片编辑失败"), 'error');
             }
           );
         } catch(err){
@@ -1269,14 +1269,14 @@
           // 持久化失败原因，工作流重载后可恢复显示
           node.data.lastError = String(err.message || '提交失败');
           editBtn.disabled = false;
-          showToast('提交失败: ' + (err.message || ''), 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_1aa29a088da7") : "提交失败: ") + (err.message || ''), 'error');
         }
       });
 
       downloadBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
         if(!node.data.url && !node.data.preview){
-          showToast('没有可下载的图片', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_16b92f55f19a") : "没有可下载的图片"), 'error');
           return;
         }
         const downloadUrl = node.data.url || node.data.preview;
@@ -1288,11 +1288,11 @@
         // 如果是跨域图片，使用fetch+blob方式下载
         try {
           await window.downloadWithAuth(downloadUrl, fileName);
-          showToast(window.t ? window.t('start_download_image') : '开始下载图片', 'success');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('start_download_image') : (typeof window !== 'undefined' && window.t ? window.t("legacy_f9514557d6f6") : "开始下载图片"), 'success');
         } catch(error) {
           if (error && error.status === 401) return;
           console.error('下载图片失败:', error);
-          showToast(window.t ? window.t('download_image_failed') : '下载图片失败', 'error');
+          showToast(typeof window !== 'undefined' && window.t ? window.t('download_image_failed') : (typeof window !== 'undefined' && window.t ? window.t("legacy_b4a293822c0f") : "下载图片失败"), 'error');
         }
       });
 
@@ -1303,7 +1303,7 @@
           if (!window.AssetLibrary) return;
           const assetUrl = node.data.url || node.data.preview;
           if (!assetUrl) {
-            showToast('请先生成或上传图片', 'warning');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_2cc612168cf7") : "请先生成或上传图片"), 'warning');
             return;
           }
           window.AssetLibrary.promptAdd({
@@ -1318,7 +1318,7 @@
         cameraControlBtn?.addEventListener('click', (e) => {
           e.stopPropagation();
           if(!node.data.url && !node.data.preview){
-            showToast('请先上传或生成图片', 'warning');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_cccb6114c027") : "请先上传或生成图片"), 'warning');
             return;
           }
           const cameraNodeId = createCameraControlNode({
@@ -1335,7 +1335,7 @@
           renderConnections();
           renderAllConnections();
           renderMinimap();
-          showToast('已创建相机控制节点', 'success');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_2ba8105e9717") : "已创建相机控制节点"), 'success');
           safeAutoSave()
         });
       }

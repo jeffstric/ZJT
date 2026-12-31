@@ -331,6 +331,16 @@ header {
   transition: all 0.2s;
 }
 
+.user-settings-tabs {
+  flex-wrap: wrap;
+}
+
+.user-settings-tabs .modal-tab {
+  flex: 1 1 100px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .modal-tab.active {
   color: var(--primary);
   border-bottom-color: var(--primary);

@@ -73,7 +73,7 @@ function createAddMessage(isChatNearBottom, scrollToBottom) {
         'stopCarouselAutoplay',
         'isChatNearBottom',
         'scrollToBottom',
-        `${extractFunction('addMessage')}; return addMessage;`
+        `${extractFunction('getUserMessageTextForDisplay')}\n${extractFunction('addMessage')}; return addMessage;`
     )(
         document,
         content => content,

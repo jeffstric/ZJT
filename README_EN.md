@@ -186,13 +186,15 @@ cd zjt
 cp config.example.yml config.prod.yml
 # Edit config.prod.yml and fill in your database connection info
 
-# 3. Install dependencies
-uv sync
+# 3. Install dependencies (Python 3.10 required)
+uv venv --python 3.10                 # or: python3 -m venv .venv
+uv pip install -r requirements.txt    # or: pip install -r requirements.txt
+source .venv/bin/activate
 
 # 4. Start the service
 python3 scripts/running/run_prod.py
 
-# 4. Open in browser
+# 5. Open in browser
 http://localhost:9003/
 ```
 
@@ -218,16 +220,20 @@ docker-compose exec app bash  # Enter container
 
 ### Developer Setup
 ```bash
-# 1. Set development environment
-export comfyui_env="dev"
-uv sync
+# 1. Install dependencies (Python 3.10 required; uv sync does not install runtime dependencies)
+uv venv --python 3.10
+uv pip install -r requirements.txt
+source .venv/bin/activate
 
 # 2. Start development server
+export comfyui_env="dev"
 python3 scripts/running/run_dev.py
 
 # 3. View DEBUG logs
 http://localhost:9003/admin.html
 ```
+
+📖 **Contributing**: See the [Contributing Guide](CONTRIBUTING_EN.md) for conventions, tests, and the PR workflow
 
 ---
 
@@ -599,6 +605,7 @@ Frontend UI Update → Show Final Output
 
 ### 👨‍💻 Developer Guide
 - 📌 [Complete Developer Docs](docs/README.md)
+- 📌 [Contributing](CONTRIBUTING_EN.md)
 - 📌 [Windows Setup Guide](docs/Windows启动开发说明.md)
 - 📌 [Database Migration](docs/database_migration.md)
 - 📌 [API Documentation](docs/backend/)
@@ -634,7 +641,7 @@ This project uses a modified Apache License 2.0. See [LICENSE](LICENSE) (Chinese
 
 ### Get Help
 - 📧 **Email**: jeffstricg@gmail.com
-- 💬 **GitHub Issues**: [Report bugs / request features](https://github.com/jeffstric/zjt/issues)
+- 💬 **GitHub Issues**: [Report bugs / request features](https://github.com/jeffstric/ZJT/issues)
 
 ### Join Community
 | WeChat Group | Personal WeChat |

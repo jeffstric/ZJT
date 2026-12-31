@@ -236,6 +236,15 @@ BUG_REPLAY_PYTEST_TIMEOUT_SECONDS = 180
 # 必须共用本默认值，否则前后端时长上限分叉。
 UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT = 30
 
+# 上传大小限制统一口径（唯一实现见 utils/media_upload.py）：
+# 动态配置 upload.max_{image,video,audio}_size_mb 缺失时的兜底默认值（MB）。
+# 实际生效上限 = min(动态配置, MediaUploadSafetyConstants 安全硬上限)，
+# /api/system/server-config 与 /api/config/upload 下发的就是该生效值，
+# 因此各上传入口校验与前端提示同源，不会再出现提示值与实际生效上限分叉。
+UPLOAD_MAX_IMAGE_SIZE_MB_DEFAULT = 10
+UPLOAD_MAX_VIDEO_SIZE_MB_DEFAULT = 50
+UPLOAD_MAX_AUDIO_SIZE_MB_DEFAULT = 20
+
 SEEDANCE_REFERENCE_VIDEO_TRANSCODE_TIMEOUT = 300
 SEEDANCE_REFERENCE_VIDEO_DOWNLOAD_CONNECT_TIMEOUT = 10
 SEEDANCE_REFERENCE_VIDEO_DOWNLOAD_READ_TIMEOUT = 120
@@ -266,8 +275,8 @@ SEEDANCE_ASSET_URL_SCHEME = "asset://"
 # TopenRouter 网关视频 API 兜底地址（topenrouter.base_url 未配置时使用；
 # 该网关视频与素材接口同址，素材地址另有 asset_base_url 回落链）
 TOPENROUTER_API_BASE_URL = "https://tp-api.chinadatapay.com:8000"
-# TopenRouter 创建任务接口（POST /v1/video/tasks）单独超时（秒）。该接口上游
-# 网关同步做参数预审，实测正常响应就要 9~10 秒+，全局 request_timeout（10s）
+# TopenRouter 创建视频任务接口单独超时（秒）。Seedance 上游网关同步做参数预审，
+# 实测正常响应就要 9~10 秒+，全局 request_timeout（10s）
 # 会导致提交反复 Read timed out（2026-11-12 dev3：单任务重试 12+ 次）。仅放宽
 # 创建任务这一处，轮询 GET/素材库上传仍走全局超时；>=1000 会被
 # coerce_http_timeout_seconds 当毫秒换算，故常量保持秒语义（60 < 1000 阈值）。
@@ -937,8 +946,8 @@ PREF_WORLD_ID_GLOBAL = "_global"  # 用户级（非世界级）偏好使用的 s
 # 自动替换实现方价格差异上限（用户级开关，存 user_preferences.retry_price_tolerance）。
 # 语义：失败自动换供应商时，候选算力相对基准（任务首次提交所用实现方的算力）
 # 的差异百分比 <= 阈值才可选，超过的直接跳过；100 表示最多贵一倍。
-# 边界为防御性校验用：下限 100（用户口径"从 100% 起"），上限允许任意大数。
-RETRY_PRICE_TOLERANCE_MIN_PERCENT = 100
+# 边界为防御性校验用：下限 10（用户口径"从 10% 起"），上限允许任意大数。
+RETRY_PRICE_TOLERANCE_MIN_PERCENT = 10
 RETRY_PRICE_TOLERANCE_MAX_PERCENT = 1_000_000
 # 未存过阈值时的默认值：开启开关即预填 130%（2026-12-15 用户拍板）
 RETRY_PRICE_TOLERANCE_DEFAULT_PERCENT = 130
@@ -1110,7 +1119,11 @@ SSE_STREAM_SEND_TIMEOUT_SECONDS = 90
 # 音频时长探测（ffprobe）单次执行超时（秒）。用于分镜配音完成后探测时长并回写。
 FFPROBE_AUDIO_DURATION_TIMEOUT = 30
 
-# 角色参考音频上传后自动裁剪的最大时长（秒）
+# 角色参考音频上传后自动裁剪的最大时长（秒）——唯一口径：
+# server.py _trim_audio_if_needed（画布创建/编辑角色）与 api/script_writer.py
+# _trim_character_audio（剧本智能体上传/预置音色）共用本常量；
+# /api/system/server-config 以 character_voice_max_duration 下发同一值，
+# 前端裁剪提示读下发值，不再各自写死 20。
 CHARACTER_VOICE_MAX_DURATION = 20.0
 # 角色参考音频裁剪时 ffmpeg/ffprobe 单次执行超时（秒）
 CHARACTER_VOICE_TRIM_TIMEOUT = 30
@@ -1143,6 +1156,16 @@ H3_PROMPT_OPTIMIZE_VARIANT_REF2VA = "Ref2VA"
 # 首帧/尾帧关键帧与参考图、参考音频混合。仍用 Ref2VA 六段模板，但槽位按实际 Picture 角色说明，
 # 不能走 FL2VA（FL2VA 会把 Picture 2 写成尾帧）。
 H3_PROMPT_OPTIMIZE_VARIANT_KF_REF = "KFRef"
+
+# 可灵 4.5 Preview 提交前镜头提示词优化（param_prepare）
+KLING_PROMPT_OPTIMIZE_TIMEOUT = 90
+KLING_PROMPT_OPTIMIZE_MAX_TOKENS = 4096
+KLING_PROMPT_OPTIMIZE_TEMPERATURE = 0.3
+KLING_PROMPT_OPTIMIZE_MAX_IMAGES = 9
+KLING_PROMPT_MODE_TEXT = "text_to_video"
+KLING_PROMPT_MODE_FIRST_LAST = "first_last_frame"
+KLING_PROMPT_MODE_MULTI_REFERENCE = "multi_reference"
+KLING_MULTI_REFERENCE_NO_FRAME_GUARD = "参考图仅用于提取主体外观与场景风格，不得作为首帧或拼入视频画面。"
 
 # [已废弃] 原双模型路由阈值（Wan2.2 / LTX2.3）。分镜对口型已统一为 MiniMax H3，不再使用。
 # 保留常量以免外部引用硬崩；新代码请勿依赖。
@@ -1465,6 +1488,7 @@ DRIVER_IMPLEMENTATION_MAPPING = {
     DriverKey.SORA2_IMAGE_TO_VIDEO: DriverImplementation.SORA2_DUOMI_V1,     # 使用多米供应商的 Sora2 v1 版本
     
     # Kling 相关驱动
+    DriverKey.KLING_4_5_PREVIEW: DriverImplementation.KLING_4_5_PREVIEW_OFFICIAL_V1,
     DriverKey.KLING_IMAGE_TO_VIDEO: [
         DriverImplementation.KLING_DUOMI_V1,          # 使用多米供应商的 Kling v1 版本
         DriverImplementation.KLING_COMMON_SITE0_V1,   # 智剧通API Kling
@@ -1707,12 +1731,30 @@ DRIVER_IMPLEMENTATION_MAPPING = {
         DriverImplementation.WAN3_VIDEO_PRIME_AUTODL_T2V_V1,     # AutoDL.Art 转发 高速版
     ],
 
-    DriverKey.HAPPYWAN_IMAGE_TO_VIDEO: DriverImplementation.HAPPYWAN_DASHSCOPE_V1,
-    DriverKey.HAPPYWAN_REFERENCE_TO_VIDEO: DriverImplementation.HAPPYWAN_DASHSCOPE_R2V_V1,
-    DriverKey.HAPPYWAN_TEXT_TO_VIDEO: DriverImplementation.HAPPYWAN_DASHSCOPE_T2V_V1,
-    DriverKey.HAPPYWAN_PRIME_IMAGE_TO_VIDEO: DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_V1,
-    DriverKey.HAPPYWAN_PRIME_REFERENCE_TO_VIDEO: DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1,
-    DriverKey.HAPPYWAN_PRIME_TEXT_TO_VIDEO: DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1,
+    DriverKey.HAPPYWAN_IMAGE_TO_VIDEO: [
+        DriverImplementation.HAPPYWAN_DASHSCOPE_V1,
+        DriverImplementation.HAPPYWAN_TOPENROUTER_V1,
+    ],
+    DriverKey.HAPPYWAN_REFERENCE_TO_VIDEO: [
+        DriverImplementation.HAPPYWAN_DASHSCOPE_R2V_V1,
+        DriverImplementation.HAPPYWAN_TOPENROUTER_R2V_V1,
+    ],
+    DriverKey.HAPPYWAN_TEXT_TO_VIDEO: [
+        DriverImplementation.HAPPYWAN_DASHSCOPE_T2V_V1,
+        DriverImplementation.HAPPYWAN_TOPENROUTER_T2V_V1,
+    ],
+    DriverKey.HAPPYWAN_PRIME_IMAGE_TO_VIDEO: [
+        DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_V1,
+        DriverImplementation.HAPPYWAN_PRIME_TOPENROUTER_V1,
+    ],
+    DriverKey.HAPPYWAN_PRIME_REFERENCE_TO_VIDEO: [
+        DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1,
+        DriverImplementation.HAPPYWAN_PRIME_TOPENROUTER_R2V_V1,
+    ],
+    DriverKey.HAPPYWAN_PRIME_TEXT_TO_VIDEO: [
+        DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1,
+        DriverImplementation.HAPPYWAN_PRIME_TOPENROUTER_T2V_V1,
+    ],
 
     # Vidu Q3 相关驱动（turbo / pro 可切换）
     DriverKey.VIDU_Q3_IMAGE_TO_VIDEO: [
@@ -3982,9 +4024,8 @@ class MediaConstants:
     STORYBOARD_IMAGE_UPLOAD_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.jfif'}
     STORYBOARD_VIDEO_UPLOAD_EXTENSIONS = {'.mp4', '.webm'}
     STORYBOARD_ASSET_UPLOAD_CHUNK_BYTES = 1024 * 1024
-    STORYBOARD_IMAGE_MAX_SIZE_MB_DEFAULT = 20
-    STORYBOARD_VIDEO_MAX_SIZE_MB_DEFAULT = 50
-    STORYBOARD_VIDEO_MAX_DURATION_SECONDS_DEFAULT = 15
+    # 分镜候选区大小/时长上限已并入全局统一口径（utils/media_upload.py resolve_upload_limit_mb
+    # 与 UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT），不再保留分镜私有默认值
     VIDEO_COMPRESS_TARGET_HEIGHT = 480  # 前端压缩目标分辨率（480p）
     VIDEO_COMPRESS_THRESHOLD_MB = 10    # 超过此大小的视频触发前端压缩
     VIDEO_REFERENCE_MIN_PIXEL_COUNT = 409600  # Seedance r2v 参考视频最低总像素数
@@ -4948,7 +4989,7 @@ class MediaUploadSafetyConstants:
     }
 
     # 大小上限（按媒体类别分档；分块读取累计校验，超限即中断并清理半成品）
-    MAX_IMAGE_SIZE = 10 * 1024 * 1024                             # 图片 10MB（与公告上传一致）
+    MAX_IMAGE_SIZE = 20 * 1024 * 1024                             # 图片 20MB（安全硬上限；业务上限由 upload.max_image_size_mb 控制）
     MAX_VIDEO_SIZE = 200 * 1024 * 1024                            # 视频 200MB
     MAX_AUDIO_SIZE = 50 * 1024 * 1024                             # 音频 50MB
     MAX_SCENE_3D_SIZE = 50 * 1024 * 1024                          # 场景 GLB 50MB（体块级房间环境远低于此）

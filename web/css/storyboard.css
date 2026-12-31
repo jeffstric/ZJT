@@ -899,6 +899,146 @@ button {
   border-radius: 6px;
   font-size: 12px;
 }
+.scene-duration-editor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.scene-duration-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-soft);
+}
+.scene-duration-input-wrap:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(47, 109, 246, 0.12);
+}
+.scene-duration-input-wrap input {
+  width: 48px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  text-align: right;
+}
+.scene-duration-input-wrap input:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+.scene-duration-input-wrap input::-webkit-inner-spin-button,
+.scene-duration-input-wrap input::-webkit-outer-spin-button {
+  margin: 0;
+  appearance: none;
+}
+.scene-duration-toggle {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.scene-duration-toggle:hover,
+.scene-duration-toggle[aria-expanded="true"] {
+  color: var(--primary);
+}
+.scene-duration-toggle:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+.scene-duration-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 1000;
+  display: grid;
+  min-width: 124px;
+  max-height: min(300px, 60vh);
+  padding: 5px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+}
+.scene-duration-menu[hidden] {
+  display: none;
+}
+.scene-duration-option {
+  min-height: 30px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.scene-duration-option:hover,
+.scene-duration-option:focus-visible {
+  outline: none;
+  background: var(--panel-soft);
+  color: var(--primary);
+}
+.scene-duration-option.active {
+  background: rgba(47, 109, 246, 0.1);
+  color: var(--primary);
+  font-weight: 600;
+}
+/* 分镜时长超出模型档位区间的提示：独占一行（.assets-row 已开启换行） */
+.scene-duration-hint {
+  display: flex;
+  flex-basis: 100%;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  color: var(--warning);
+  font-size: 11px;
+  text-align: right;
+}
+.scene-duration-hint[hidden] {
+  display: none;
+}
+/* 「改为 {min} 秒」吸附按钮 */
+.scene-duration-snap {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.scene-duration-snap:hover,
+.scene-duration-snap:focus-visible {
+  border-color: var(--primary);
+  color: var(--primary);
+  outline: none;
+}
+.scene-duration-snap[hidden] {
+  display: none;
+}
 
 /* 对话页签：分镜音频来源 */
 .dialogue-audio-source {
@@ -1018,6 +1158,7 @@ button {
 }
 .assets-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-bottom: 4px;

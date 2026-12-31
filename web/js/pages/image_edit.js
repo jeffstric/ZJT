@@ -233,13 +233,13 @@
         const remainingSlots = 5 - this.files.length;
         
         if (remainingSlots <= 0) {
-          alert('已达到最大数量5张图片，请先删除一些图片');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_8fbb57ad5fd5") : "已达到最大数量5张图片，请先删除一些图片"));
           e.target.value = ''; // 清空input
           return;
         }
         
         if (selectedFiles.length > remainingSlots) {
-          alert(`最多还能添加${remainingSlots}张图片，已自动截取前${remainingSlots}张`);
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_398cb7195805", { value0: remainingSlots, value1: remainingSlots }) : `最多还能添加${remainingSlots}张图片，已自动截取前${remainingSlots}张`));
           this.files = [...this.files, ...selectedFiles.slice(0, remainingSlots)];
         } else {
           this.files = [...this.files, ...selectedFiles];
@@ -439,19 +439,19 @@
           await downloadWithAuth(url, filename);
           if (this.isWechatBrowser()) {
             setTimeout(() => {
-              alert('请长按图片，然后选择“保存图片”');
+              alert((typeof window !== 'undefined' && window.t ? window.t("legacy_82e5c745829c") : "请长按图片，然后选择“保存图片”"));
             }, 500);
           }
         } catch (e) {
           if (e && e.status === 401) return;
-          alert((e && e.message) || '下载失败');
+          alert((e && e.message) || (typeof window !== 'undefined' && window.t ? window.t("legacy_8a03e35ad323") : "下载失败"));
         }
       },
       
       async fetchHistory(append = false) {
         const userId = localStorage.getItem('user_id');
         if (!userId) {
-          alert('请先登录');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_48144f96c150") : "请先登录"));
           return;
         }
         
@@ -492,11 +492,11 @@
             this.historyTotal = response.data.data.total || 0;
             this.showHistory = true;
           } else {
-            alert(response.data.message || '获取历史记录失败');
+            alert(response.data.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_ce79db5eba6d") : "获取历史记录失败"));
           }
         } catch (err) {
           console.error(err);
-          alert(err?.response?.data?.message || '获取历史记录失败');
+          alert(err?.response?.data?.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_ce79db5eba6d") : "获取历史记录失败"));
         } finally {
           this.historyLoading = false;
         }
@@ -650,15 +650,15 @@
           const res = await axios.post('/api/image-upscale', form);
           
           if (res.data.success) {
-            alert('高清放大任务已创建，请稍后在历史记录中查看结果');
+            alert((typeof window !== 'undefined' && window.t ? window.t("legacy_d26636b42758") : "高清放大任务已创建，请稍后在历史记录中查看结果"));
             // Refresh history to show the new upscale task
             await this.fetchHistory();
           } else {
-            alert(res.data.message || '高清放大失败');
+            alert(res.data.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_59abff153ba6") : "高清放大失败"));
           }
         } catch (err) {
           console.error(err);
-          alert(err?.response?.data?.detail || err?.message || '高清放大请求失败');
+          alert(err?.response?.data?.detail || err?.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_e1c9e482bfa2") : "高清放大请求失败"));
         }
       }
     },

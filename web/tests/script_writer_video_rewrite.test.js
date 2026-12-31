@@ -418,6 +418,7 @@ describe('剧本智能体视频上传与改写', () => {
             updateStatus: vi.fn(),
             removeLastUserBubble: vi.fn(),
             syncSendBtnLayout: vi.fn(),
+            schedulePendingDrain: vi.fn(),
             tOr: (key, fallback, params) => (
                 params ? fallback.replace(/\{(\w+)\}/g, (_, name) => params[name]) : fallback
             ),

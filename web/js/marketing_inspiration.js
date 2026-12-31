@@ -1031,6 +1031,28 @@ function updateMediaUploadProgress(id, progress) {
   }
 }
 
+// ── 上传大小上限（MB）：统一读 /api/system/server-config 下发的生效值
+// （后端 = min(动态配置 upload.max_*_size_mb, 安全硬上限)），拉取失败退回与后端一致的默认值
+const mediaUploadLimits = { image: 10, video: 50 };
+let mediaUploadLimitsLoaded = false;
+
+async function fetchMediaUploadLimits() {
+  if (mediaUploadLimitsLoaded) return;
+  try {
+    const resp = await fetch('/api/system/server-config');
+    const result = await resp.json();
+    const data = result && result.code === 0 ? result.data : null;
+    if (!data) return;
+    const imageMb = Number(data.max_image_size_mb);
+    if (Number.isFinite(imageMb) && imageMb > 0) mediaUploadLimits.image = imageMb;
+    const videoMb = Number(data.max_video_size_mb);
+    if (Number.isFinite(videoMb) && videoMb > 0) mediaUploadLimits.video = videoMb;
+    mediaUploadLimitsLoaded = true;
+  } catch (e) {
+    console.warn('[Inspiration] 获取上传大小限制失败，使用默认值', e);
+  }
+}
+
 async function uploadMediaFile(file) {
   const isVideo = file.type.startsWith('video/');
   const previewUrl = URL.createObjectURL(file);
@@ -1081,7 +1103,7 @@ async function uploadMediaFile(file) {
     console.error('[Inspiration] Upload failed:', e);
     item.uploading = false;
     item.uploadFailed = true;
-    showToast('上传失败: ' + file.name);
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_69167075edb5") : "上传失败: ") + file.name);
   }
 }
 
@@ -1089,11 +1111,12 @@ function handleFileSelect(files) {
   if (!files || files.length === 0) return;
   for (const file of files) {
     if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) {
-      showToast('不支持的文件类型: ' + file.name);
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_c1107b614c0c") : "不支持的文件类型: ") + file.name);
       continue;
     }
-    if (file.size > 100 * 1024 * 1024) {
-      showToast('文件过大: ' + file.name);
+    const limitMb = file.type.startsWith('video/') ? mediaUploadLimits.video : mediaUploadLimits.image;
+    if (file.size > limitMb * 1024 * 1024) {
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_4339caea63c8") : "文件过大: ") + file.name);
       continue;
     }
     uploadMediaFile(file);
@@ -1160,6 +1183,9 @@ async function goToGenerateFromPublication(publicationId) {
 async function initPage() {
   const grid = document.getElementById('masonryGrid');
 
+  // 上传大小上限与后端生效值对齐（拉取失败保留默认值，不阻塞页面加载）
+  fetchMediaUploadLimits();
+
   // 加载模型数据
   await loadModelsFromApi();
   await loadPublishedInspirations();
@@ -1193,7 +1219,7 @@ async function initPage() {
         try {
           await goToGenerateFromPublication(id);
         } catch (e) {
-          showToast('做同款失败');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_4eba4d3d9330") : "做同款失败"));
         }
         return;
       }

@@ -19,7 +19,13 @@
 > 生成工具被主仓版**再注册覆盖**（`register_dynamic_tools` 同名 last-wins
 > 替换）；旧版绑定加载（"先清空注册表 + 许可证未激活不重载"会抹掉主仓实现方）
 > 被 `services.user_module_bootstrap.neutralize_enterprise_user_module_binding_load`
-> 迁移期 shim **中和**为 no-op，绑定只由主仓侧加载。enterprise 仓移除用户
+> 迁移期 shim **中和**为 no-op，绑定只由主仓侧加载。非 Web 后台进程同样遵循该
+> 约定：`sync_task_executor` 进程池 initializer 与 `run_script_split_worker.py`
+> 均先调主仓 `bootstrap_user_modules_background()`（两版通吃），商业版在调
+> `enterprise.bootstrap_background_process()` 前先打中和 shim（须先 import
+> enterprise）；enterprise 侧 `bootstrap_background_process` 自身也已把旧版绑定
+> 加载挪到许可证 runtime 与注册闩锁就绪之后，不再启动即误报「商业许可证未激活」。
+> enterprise 仓移除用户
 > 模块并抬升 min_core_version 后，阴影/覆盖/shim 自然消失（见
 > `docs/backend/user_modules_open_source_plan.md`）。
 

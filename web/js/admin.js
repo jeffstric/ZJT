@@ -237,6 +237,25 @@ const PROVIDER_DEFINITIONS = [
         testEndpoint: null
     },
     {
+        id: 'kling_official',
+        nameKey: 'provider_kling_official_name',
+        descKey: 'provider_kling_official_desc',
+        category: 'multimedia',
+        icon: 'K',
+        docUrl: 'https://kling.ai/document-api/api/get-started/authentication',
+        lazyRecommended: false,
+        displayOrder: 5,
+        baseName: 'kling_official',
+        isOfficialAPI: false,
+        impactsKey: 'provider_kling_official_impacts',
+        fields: [
+            { id: 'api_key', labelKey: 'field_api_key_label', type: 'text', placeholderKey: 'field_api_key_placeholder', required: true },
+            { id: 'base_url', labelKey: 'field_base_url_label_optional', type: 'url', placeholder: 'https://api-singapore.klingai.com', defaultValue: 'https://api-singapore.klingai.com', required: false }
+        ],
+        configKeyMap: { api_key: 'kling_official.api_key', base_url: 'kling_official.base_url' },
+        testEndpoint: null
+    },
+    {
         id: 'huoshan_image',
         nameKey: 'provider_huoshan_name',
         descKey: 'provider_huoshan_media_desc',
@@ -3867,7 +3886,7 @@ const AdminApp = {
         formatDate(dateStr) {
             if (!dateStr) return '-';
             const date = new Date(dateStr);
-            const locale = this.locale === 'en' ? 'en-US' : 'zh-CN';
+            const locale = this.locale || 'zh-CN';
             return date.toLocaleString(locale, {
                 year: 'numeric',
                 month: '2-digit',
@@ -3880,7 +3899,7 @@ const AdminApp = {
         formatDateOnly(dateStr) {
             if (!dateStr) return '-';
             const date = new Date(dateStr);
-            const locale = this.locale === 'en' ? 'en-US' : 'zh-CN';
+            const locale = this.locale || 'zh-CN';
             return date.toLocaleDateString(locale, {
                 year: 'numeric',
                 month: '2-digit',
@@ -5253,7 +5272,7 @@ const AdminApp = {
                 if (response.data.code === 0) {
                     const data = response.data.data;
                     const updatedCount = data.results.filter(r => r.status === 'updated').length;
-                    this.showToast(this.t('toast_config_saved') + ` (${updatedCount} 项更新)`, 'success');
+                    this.showToast(this.t('toast_config_saved') + (typeof window !== 'undefined' && window.t ? window.t("legacy_7c05410a2702", { value0: updatedCount }) : ` (${updatedCount} 项更新)`), 'success');
                     // 更新原始值（一对多：同步到所有共享该配置键的供应商，如火山大模型/多媒体条目）
                     configs.forEach(c => {
                         const mappings = CONFIG_KEY_TO_PROVIDER_FIELD[c.key] || [];

@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from perseids_server.utils.permission import require_permission
 from config.config_util import get_dynamic_config_value, get_config
+from utils.media_upload import resolve_upload_limit_mb
 from config.unified_config import ImageMode, TaskCategory, UnifiedConfigRegistry
 from config.constant import (
     Action,
@@ -2123,9 +2124,16 @@ async def get_latest_task_for_session(request: Request, session_id: str):
         if owner_error:
             return owner_error
 
+        from model.agent_task_messages import AgentTaskMessagesModel
+        latest_message = await asyncio.to_thread(
+            AgentTaskMessagesModel.get_latest_message, task.task_id
+        )
+        task_data = task.to_dict()
+        task_data['last_event_id'] = latest_message.id if latest_message else 0
+
         return JSONResponse({
             'success': True,
-            'task': task.to_dict()
+            'task': task_data
         })
     except Exception as e:
         logger.error(f'获取最新任务失败: {str(e)}')
@@ -6070,16 +6078,18 @@ async def upload_reference_image(
                 'error': f'不支持的文件类型。允许的类型: {", ".join(allowed_extensions)}'
             }, status_code=400)
         
-        # 验证文件大小
-        max_size_mb = get_dynamic_config_value('upload', 'max_image_size_mb', default=10)
-        max_size_bytes = max_size_mb * 1024 * 1024
+        # 验证文件大小（统一口径：动态配置与安全硬上限取小）
+        max_size_mb = await asyncio.to_thread(
+            resolve_upload_limit_mb, 'image', get_dynamic_config_value
+        )
+        max_size_bytes = int(max_size_mb * 1024 * 1024)
         
         # 读取文件内容
         content = await file.read()
         if len(content) > max_size_bytes:
             return JSONResponse({
                 'success': False,
-                'error': f'图片大小不能超过 {max_size_mb}MB'
+                'error': f'图片大小不能超过 {max_size_mb:g}MB'
             }, status_code=400)
         
         # 根据 item_type 确定存储路径
@@ -6203,15 +6213,17 @@ async def upload_agent_image(
                 'error': f'不支持的文件类型。允许的类型: {", ".join(allowed_extensions)}'
             }, status_code=400)
 
-        # 验证文件大小
-        max_size_mb = get_dynamic_config_value('upload', 'max_image_size_mb', default=10)
-        max_size_bytes = max_size_mb * 1024 * 1024
+        # 验证文件大小（统一口径：动态配置与安全硬上限取小）
+        max_size_mb = await asyncio.to_thread(
+            resolve_upload_limit_mb, 'image', get_dynamic_config_value
+        )
+        max_size_bytes = int(max_size_mb * 1024 * 1024)
 
         content = await file.read()
         if len(content) > max_size_bytes:
             return JSONResponse({
                 'success': False,
-                'error': f'图片大小不能超过 {max_size_mb}MB'
+                'error': f'图片大小不能超过 {max_size_mb:g}MB'
             }, status_code=400)
 
         # 存储路径已在上方按 session_id 类型确定（marketing 会话 / 故事板）
@@ -6345,8 +6357,11 @@ async def upload_agent_video(
                 'error': f'不支持的文件类型。允许的类型: {", ".join(allowed_extensions)}'
             }, status_code=400)
 
-        max_size_mb = get_dynamic_config_value('upload', 'max_video_size_mb', default=50)
-        max_size_bytes = max_size_mb * 1024 * 1024
+        # 统一口径：动态配置与安全硬上限取小
+        max_size_mb = await asyncio.to_thread(
+            resolve_upload_limit_mb, 'video', get_dynamic_config_value
+        )
+        max_size_bytes = int(max_size_mb * 1024 * 1024)
 
         content = await file.read()
         # 空文件硬拦截：前端 MediaRecorder 在个别浏览器（如 360极速浏览器）下
@@ -6360,7 +6375,7 @@ async def upload_agent_video(
         if len(content) > max_size_bytes:
             return JSONResponse({
                 'success': False,
-                'error': f'视频大小不能超过 {max_size_mb}MB'
+                'error': f'视频大小不能超过 {max_size_mb:g}MB'
             }, status_code=400)
 
         upload_dir = os.path.join('upload', 'marketing', 'video', session_id)
@@ -6394,7 +6409,8 @@ async def upload_agent_video(
         else:
             max_duration = get_dynamic_config_value('upload', 'max_video_duration_seconds', default=UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT)
 
-        if video_info['duration'] > max_duration + 1:
+        effective_max_duration = max_duration if purpose == 'reference' else max_duration + 1
+        if video_info['duration'] > effective_max_duration:
             _safe_remove_file(file_path)
             return JSONResponse({
                 'success': False,
@@ -6606,14 +6622,17 @@ async def upload_agent_audio(
                 'error': f'不支持的文件类型。允许的类型: {", ".join(allowed_extensions)}'
             }, status_code=400)
 
-        max_size_mb = get_dynamic_config_value('upload', 'max_audio_size_mb', default=20)
-        max_size_bytes = max_size_mb * 1024 * 1024
+        # 统一口径：动态配置与安全硬上限取小
+        max_size_mb = await asyncio.to_thread(
+            resolve_upload_limit_mb, 'audio', get_dynamic_config_value
+        )
+        max_size_bytes = int(max_size_mb * 1024 * 1024)
 
         content = await file.read()
         if len(content) > max_size_bytes:
             return JSONResponse({
                 'success': False,
-                'error': f'音频大小不能超过 {max_size_mb}MB'
+                'error': f'音频大小不能超过 {max_size_mb:g}MB'
             }, status_code=400)
 
         upload_dir = os.path.join('upload', 'marketing', 'audio', session_id)
@@ -6687,14 +6706,17 @@ async def upload_character_audio(
                 'error': f'不支持的文件类型。允许的类型: {", ".join(sorted(allowed_extensions))}'
             }, status_code=400)
 
-        max_size_mb = get_dynamic_config_value('upload', 'max_audio_size_mb', default=20)
-        max_size_bytes = max_size_mb * 1024 * 1024
+        # 统一口径：动态配置与安全硬上限取小
+        max_size_mb = await asyncio.to_thread(
+            resolve_upload_limit_mb, 'audio', get_dynamic_config_value
+        )
+        max_size_bytes = int(max_size_mb * 1024 * 1024)
 
         content = await file.read()
         if len(content) > max_size_bytes:
             return JSONResponse({
                 'success': False,
-                'error': f'音频大小不能超过 {max_size_mb}MB'
+                'error': f'音频大小不能超过 {max_size_mb:g}MB'
             }, status_code=400)
 
         upload_dir = os.path.join('upload', 'character', 'voice')

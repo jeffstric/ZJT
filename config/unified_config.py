@@ -22,6 +22,7 @@
 from dataclasses import dataclass, field
 from typing import Optional, Union, Dict, List, Any, TYPE_CHECKING
 import logging
+import math
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +183,11 @@ class VideoResolution:
         P1080: P1080,
     }
 
+    KLING_4_5_PREVIEW_DRIVER_VALUES = {
+        P480: '480p',
+        P1080: '1080p',
+    }
+
     # Vidu Q3 官方驱动下发值（小写，支持 540P/720P/1080P）
     VIDU_Q3_DRIVER_VALUES = {
         P540: '540p',
@@ -201,6 +207,29 @@ HAPPYWAN_SUPPORTED_DURATIONS = [2, 3, 5, 8, 10, 15, 20, 25, 30, 35, 40, 45]
 HAPPYWAN_STANDARD_COMPUTING_POWER = {duration: 17 * duration for duration in HAPPYWAN_SUPPORTED_DURATIONS}
 HAPPYWAN_PRIME_COMPUTING_POWER = {duration: 25 * duration for duration in HAPPYWAN_SUPPORTED_DURATIONS}
 
+KLING_4_5_PREVIEW_SUPPORTED_RATIOS = ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16']
+KLING_4_5_PREVIEW_SUPPORTED_DURATIONS = list(range(3, 46))
+# 官方 1080p 刊例价 1.57 Units/s；按 1 Unit≈0.15 美元、汇率 7.2、
+# 1 算力=0.04 元及 1.1 利润系数换算。后台可按实际资源包价格覆盖。
+KLING_4_5_PREVIEW_1080P_COMPUTING_POWER = {
+    duration: math.ceil(duration * 1.57 * 0.15 * 7.2 / 0.04 * 1.1)
+    for duration in KLING_4_5_PREVIEW_SUPPORTED_DURATIONS
+}
+KLING_4_5_PREVIEW_480P_PRICE_MULTIPLIER = 0.42 / 1.57
+
+class HappyWanTopenrouterConfig:
+    """贵州数据宝（TopenRouter）HappyWan 接口协议常量"""
+    _CONSTANT_GROUP = True
+    _LABELS = {
+        'MODEL_STANDARD': 'HappyWan 标准版模型 ID',
+        'MODEL_PRIME': 'HappyWan Prime 优速版模型 ID',
+        'CREATE_TASK_PATH': '创建视频任务接口路径',
+        'TASKS_PATH': '按任务 ID 查询接口路径前缀',
+    }
+    MODEL_STANDARD = 'happywan'
+    MODEL_PRIME = 'happywan-prime'
+    CREATE_TASK_PATH = '/api/v1/services/aigc/video-generation/video-synthesis'
+    TASKS_PATH = '/api/v1/tasks'
 # Seedance 分辨率算力倍率（基价为 720P，其余档位为相对 720P 的价格比）
 SEEDANCE_480P_PRICE_MULTIPLIER = 200880 / 432000
 SEEDANCE_2_0_1080P_PRICE_MULTIPLIER = (972000 * 31) / (432000 * 28)
@@ -512,6 +541,7 @@ class TaskProvider:
         'DUOMI': '多米供应商',
         'RUNNINGHUB': 'RunningHub 供应商',
         'VIDU': 'Vidu 官方',
+        'KLING_OFFICIAL': '可灵官方',
         'VOLCENGINE': '火山引擎',
         'LOCAL': '本地处理',
         'ZJT': 'ZJT API',
@@ -525,6 +555,7 @@ class TaskProvider:
     DUOMI = 'duomi'
     RUNNINGHUB = 'runninghub'
     VIDU = 'vidu'
+    KLING_OFFICIAL = 'kling_official'
     VOLCENGINE = 'volcengine'
     LOCAL = 'local'
     ZJT = 'zjt'
@@ -1566,6 +1597,7 @@ class UnifiedConfigRegistry:
             TaskProvider.DUOMI: '多米',
             TaskProvider.RUNNINGHUB: 'RunningHub',
             TaskProvider.VIDU: 'Vidu',
+            TaskProvider.KLING_OFFICIAL: '可灵官方',
             TaskProvider.VOLCENGINE: '火山引擎',
             TaskProvider.AUTODL: 'AutoDL.Art',
             TaskProvider.CHENYU: '晨羽智云',
@@ -1771,6 +1803,7 @@ class DriverImplementation:
     SORA2_DUOMI_V1 = 'sora2_duomi_v1'
 
     # Kling
+    KLING_4_5_PREVIEW_OFFICIAL_V1 = 'kling_4_5_preview_official_v1'
     KLING_DUOMI_V1 = 'kling_duomi_v1'
     KLING_COMMON_SITE0_V1 = 'kling_common_site0_v1'
     KLING_COMMON_SITE1_V1 = 'kling_common_site1_v1'
@@ -2005,6 +2038,12 @@ class DriverImplementation:
     HAPPYWAN_PRIME_DASHSCOPE_V1 = 'happywan_prime_dashscope_v1'
     HAPPYWAN_PRIME_DASHSCOPE_R2V_V1 = 'happywan_prime_dashscope_r2v_v1'
     HAPPYWAN_PRIME_DASHSCOPE_T2V_V1 = 'happywan_prime_dashscope_t2v_v1'
+    HAPPYWAN_TOPENROUTER_V1 = 'happywan_topenrouter_v1'
+    HAPPYWAN_TOPENROUTER_R2V_V1 = 'happywan_topenrouter_r2v_v1'
+    HAPPYWAN_TOPENROUTER_T2V_V1 = 'happywan_topenrouter_t2v_v1'
+    HAPPYWAN_PRIME_TOPENROUTER_V1 = 'happywan_prime_topenrouter_v1'
+    HAPPYWAN_PRIME_TOPENROUTER_R2V_V1 = 'happywan_prime_topenrouter_r2v_v1'
+    HAPPYWAN_PRIME_TOPENROUTER_T2V_V1 = 'happywan_prime_topenrouter_t2v_v1'
 
 
 # ============ 驱动实现 ID 常量（用于数据库存储） ============
@@ -2231,10 +2270,21 @@ class DriverImplementationId:
     SEEDANCE_2_6_TOPENROUTER_V1 = 157
     SEEDANCE_2_6_FLASH_TOPENROUTER_V1 = 158
 
+    # HappyWan / HappyWan Prime TopenRouter 网关（文生、首尾帧、参考生各自独立实现）
+    HAPPYWAN_TOPENROUTER_V1 = 159
+    HAPPYWAN_TOPENROUTER_R2V_V1 = 160
+    HAPPYWAN_TOPENROUTER_T2V_V1 = 161
+    HAPPYWAN_PRIME_TOPENROUTER_V1 = 162
+    HAPPYWAN_PRIME_TOPENROUTER_R2V_V1 = 163
+    HAPPYWAN_PRIME_TOPENROUTER_T2V_V1 = 164
+
+    # 可灵 4.5 Preview 官方（165 起，紧接 HappyWan TopenRouter 段；与 develop 并行开发时 159 已被占用）
+    KLING_4_5_PREVIEW_OFFICIAL_V1 = 165
 
 # implementation 字符串到 ID 的映射
 IMPLEMENTATION_TO_ID = {
     'sora2_duomi_v1': DriverImplementationId.SORA2_DUOMI_V1,
+    'kling_4_5_preview_official_v1': DriverImplementationId.KLING_4_5_PREVIEW_OFFICIAL_V1,
     'kling_duomi_v1': DriverImplementationId.KLING_DUOMI_V1,
     'gemini_duomi_v1': DriverImplementationId.GEMINI_DUOMI_V1,
     'gemini_nano_banana_3_duomi_v1': DriverImplementationId.GEMINI_NANO_BANANA_3_DUOMI_V1,
@@ -2355,6 +2405,12 @@ IMPLEMENTATION_TO_ID = {
     'happywan_prime_dashscope_v1': DriverImplementationId.HAPPYWAN_PRIME_DASHSCOPE_V1,
     'happywan_prime_dashscope_r2v_v1': DriverImplementationId.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1,
     'happywan_prime_dashscope_t2v_v1': DriverImplementationId.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1,
+    'happywan_topenrouter_v1': DriverImplementationId.HAPPYWAN_TOPENROUTER_V1,
+    'happywan_topenrouter_r2v_v1': DriverImplementationId.HAPPYWAN_TOPENROUTER_R2V_V1,
+    'happywan_topenrouter_t2v_v1': DriverImplementationId.HAPPYWAN_TOPENROUTER_T2V_V1,
+    'happywan_prime_topenrouter_v1': DriverImplementationId.HAPPYWAN_PRIME_TOPENROUTER_V1,
+    'happywan_prime_topenrouter_r2v_v1': DriverImplementationId.HAPPYWAN_PRIME_TOPENROUTER_R2V_V1,
+    'happywan_prime_topenrouter_t2v_v1': DriverImplementationId.HAPPYWAN_PRIME_TOPENROUTER_T2V_V1,
     'vidu_q3_i2v_turbo_v1': DriverImplementationId.VIDU_Q3_I2V_TURBO_V1,
     'vidu_q3_i2v_pro_v1': DriverImplementationId.VIDU_Q3_I2V_PRO_V1,
     'vidu_q3_r2v_turbo_v1': DriverImplementationId.VIDU_Q3_R2V_TURBO_V1,
@@ -2501,6 +2557,7 @@ class DriverKey:
 
     # Kling 相关
     KLING_IMAGE_TO_VIDEO = 'kling_image_to_video'
+    KLING_4_5_PREVIEW = 'kling_4_5_preview'
 
     # Gemini 相关
     GEMINI_IMAGE_EDIT = 'gemini_image_edit'
@@ -2757,6 +2814,7 @@ class TaskTypeId:
         'LTX2_3_IMAGE_TO_VIDEO': 'LTX2.3 图生视频',
         'WAN22_IMAGE_TO_VIDEO': 'Wan2.2 图生视频',
         'KLING_IMAGE_TO_VIDEO': '可灵图生视频',
+        'KLING_4_5_PREVIEW': '可灵 4.5 Preview 文生/图生视频',
         'VIDU_IMAGE_TO_VIDEO': 'Vidu 图生视频',
         'VEO3_IMAGE_TO_VIDEO': 'VEO3.1 图生视频',
         'VIDU_Q2_IMAGE_TO_VIDEO': 'Vidu Q2 图生视频',
@@ -2841,6 +2899,7 @@ class TaskTypeId:
     # Seedance 2.6 / 2.6 Flash（66、67 空闲：现有最大为 65）
     SEEDANCE_2_6_IMAGE_TO_VIDEO = 66
     SEEDANCE_2_6_FLASH_IMAGE_TO_VIDEO = 67
+    KLING_4_5_PREVIEW = 68
     HAPPYWAN_IMAGE_TO_VIDEO = 59
     HAPPYWAN_REFERENCE_TO_VIDEO = 60
     HAPPYWAN_TEXT_TO_VIDEO = 61
@@ -3718,6 +3777,29 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         ]
     ),
     UnifiedTaskConfig(
+        id=TaskTypeId.KLING_4_5_PREVIEW,
+        key='kling_4_5_preview',
+        short_key='kling_4_5_preview',
+        name='kling_4.5_preview',
+        model_name='可灵 4.5 Preview',
+        category=TaskCategory.IMAGE_TO_VIDEO,
+        categories=[TaskCategory.TEXT_TO_VIDEO],
+        provider=TaskProvider.KLING_OFFICIAL,
+        driver_name=DriverKey.KLING_4_5_PREVIEW,
+        implementation=DriverImplementation.KLING_4_5_PREVIEW_OFFICIAL_V1,
+        implementations=[DriverImplementation.KLING_4_5_PREVIEW_OFFICIAL_V1],
+        supported_ratios=KLING_4_5_PREVIEW_SUPPORTED_RATIOS,
+        supported_durations=KLING_4_5_PREVIEW_SUPPORTED_DURATIONS,
+        default_ratio='16:9',
+        default_duration=5,
+        sort_order=56,
+        supported_image_modes=[ImageMode.FIRST_LAST_FRAME, ImageMode.MULTI_REFERENCE],
+        supports_last_frame=True,
+        max_multi_ref_images=9,
+        supports_ref_audio_video=False,
+        supports_voice_input=False,
+    ),
+    UnifiedTaskConfig(
         id=TaskTypeId.VIDU_IMAGE_TO_VIDEO,
         key='vidu_image_to_video',
         short_key='vidu',
@@ -4345,7 +4427,10 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         provider=TaskProvider.DUOMI,
         driver_name=DriverKey.HAPPYWAN_IMAGE_TO_VIDEO,
         implementation=DriverImplementation.HAPPYWAN_DASHSCOPE_V1,
-        implementations=[DriverImplementation.HAPPYWAN_DASHSCOPE_V1],
+        implementations=[
+            DriverImplementation.HAPPYWAN_DASHSCOPE_V1,
+            DriverImplementation.HAPPYWAN_TOPENROUTER_V1,
+        ],
         supported_ratios=HAPPYWAN_SUPPORTED_RATIOS,
         supported_durations=HAPPYWAN_SUPPORTED_DURATIONS,
         default_ratio='adaptive',
@@ -4377,7 +4462,10 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         provider=TaskProvider.DUOMI,
         driver_name=DriverKey.HAPPYWAN_REFERENCE_TO_VIDEO,
         implementation=DriverImplementation.HAPPYWAN_DASHSCOPE_R2V_V1,
-        implementations=[DriverImplementation.HAPPYWAN_DASHSCOPE_R2V_V1],
+        implementations=[
+            DriverImplementation.HAPPYWAN_DASHSCOPE_R2V_V1,
+            DriverImplementation.HAPPYWAN_TOPENROUTER_R2V_V1,
+        ],
         supported_ratios=HAPPYWAN_SUPPORTED_RATIOS,
         supported_durations=HAPPYWAN_SUPPORTED_DURATIONS,
         default_ratio='adaptive',
@@ -4410,7 +4498,10 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         provider=TaskProvider.DUOMI,
         driver_name=DriverKey.HAPPYWAN_TEXT_TO_VIDEO,
         implementation=DriverImplementation.HAPPYWAN_DASHSCOPE_T2V_V1,
-        implementations=[DriverImplementation.HAPPYWAN_DASHSCOPE_T2V_V1],
+        implementations=[
+            DriverImplementation.HAPPYWAN_DASHSCOPE_T2V_V1,
+            DriverImplementation.HAPPYWAN_TOPENROUTER_T2V_V1,
+        ],
         supported_ratios=HAPPYWAN_SUPPORTED_RATIOS,
         supported_durations=HAPPYWAN_SUPPORTED_DURATIONS,
         default_ratio='adaptive',
@@ -4444,7 +4535,10 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         provider=TaskProvider.DUOMI,
         driver_name=DriverKey.HAPPYWAN_PRIME_IMAGE_TO_VIDEO,
         implementation=DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_V1,
-        implementations=[DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_V1],
+        implementations=[
+            DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_V1,
+            DriverImplementation.HAPPYWAN_PRIME_TOPENROUTER_V1,
+        ],
         supported_ratios=HAPPYWAN_SUPPORTED_RATIOS,
         supported_durations=HAPPYWAN_SUPPORTED_DURATIONS,
         default_ratio='adaptive',
@@ -4476,7 +4570,10 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         provider=TaskProvider.DUOMI,
         driver_name=DriverKey.HAPPYWAN_PRIME_REFERENCE_TO_VIDEO,
         implementation=DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1,
-        implementations=[DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1],
+        implementations=[
+            DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_R2V_V1,
+            DriverImplementation.HAPPYWAN_PRIME_TOPENROUTER_R2V_V1,
+        ],
         supported_ratios=HAPPYWAN_SUPPORTED_RATIOS,
         supported_durations=HAPPYWAN_SUPPORTED_DURATIONS,
         default_ratio='adaptive',
@@ -4509,7 +4606,10 @@ ALL_TASK_CONFIGS: List[UnifiedTaskConfig] = [
         provider=TaskProvider.DUOMI,
         driver_name=DriverKey.HAPPYWAN_PRIME_TEXT_TO_VIDEO,
         implementation=DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1,
-        implementations=[DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1],
+        implementations=[
+            DriverImplementation.HAPPYWAN_PRIME_DASHSCOPE_T2V_V1,
+            DriverImplementation.HAPPYWAN_PRIME_TOPENROUTER_T2V_V1,
+        ],
         supported_ratios=HAPPYWAN_SUPPORTED_RATIOS,
         supported_durations=HAPPYWAN_SUPPORTED_DURATIONS,
         default_ratio='adaptive',
@@ -6834,6 +6934,131 @@ ALL_IMPLEMENTATIONS: List[ImplementationConfig] = [
         ],
         default_video_resolution=VideoResolution.P1080
     ),
+
+    # ==================== 可灵官方 4.5 Preview ====================
+    ImplementationConfig(
+        name=DriverImplementation.KLING_4_5_PREVIEW_OFFICIAL_V1,
+        display_name='可灵官方',
+        driver_class='Kling45PreviewOfficialV1Driver',
+        default_computing_power=KLING_4_5_PREVIEW_1080P_COMPUTING_POWER,
+        enabled=True,
+        description='可灵官方 4.5 Preview 文生/首尾帧/多参考图视频接口（480P/1080P，默认 480P，不含 draft-to-video）',
+        sort_order=1.0,
+        provider=TaskProvider.KLING_OFFICIAL,
+        required_config_keys=['kling_official.api_key'],
+        supported_durations=KLING_4_5_PREVIEW_SUPPORTED_DURATIONS,
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P480,
+        power_modifiers=[
+            PowerModifier(
+                attribute='resolution',
+                values={
+                    VideoResolution.P480: KLING_4_5_PREVIEW_480P_PRICE_MULTIPLIER,
+                    VideoResolution.P1080: 1.0,
+                },
+                default=1.0,
+            ),
+        ],
+    ),
+    # ==================== HappyWan 贵州数据宝（TopenRouter） ====================
+    ImplementationConfig(
+        name='happywan_topenrouter_v1',
+        display_name='TopenRouter',
+        driver_class='HappyWanTopenrouterV1Driver',
+        default_computing_power=HAPPYWAN_STANDARD_COMPUTING_POWER,
+        enabled=True,
+        description='贵州数据宝 HappyWan 首尾帧图生视频接口（标准版）',
+        sort_order=2.0,
+        required_config_keys=['topenrouter.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+    ImplementationConfig(
+        name='happywan_topenrouter_r2v_v1',
+        display_name='TopenRouter',
+        driver_class='HappyWanTopenrouterR2VV1Driver',
+        default_computing_power=HAPPYWAN_STANDARD_COMPUTING_POWER,
+        enabled=True,
+        description='贵州数据宝 HappyWan 参考生视频接口（标准版）',
+        sort_order=2.0,
+        required_config_keys=['topenrouter.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+    ImplementationConfig(
+        name='happywan_topenrouter_t2v_v1',
+        display_name='TopenRouter',
+        driver_class='HappyWanTopenrouterT2VV1Driver',
+        default_computing_power=HAPPYWAN_STANDARD_COMPUTING_POWER,
+        enabled=True,
+        description='贵州数据宝 HappyWan 文生视频接口（标准版）',
+        sort_order=2.0,
+        required_config_keys=['topenrouter.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+    ImplementationConfig(
+        name='happywan_prime_topenrouter_v1',
+        display_name='TopenRouter',
+        driver_class='HappyWanPrimeTopenrouterV1Driver',
+        default_computing_power=HAPPYWAN_PRIME_COMPUTING_POWER,
+        enabled=True,
+        description='贵州数据宝 HappyWan 首尾帧图生视频接口（Prime 优速版）',
+        sort_order=2.0,
+        required_config_keys=['topenrouter.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+    ImplementationConfig(
+        name='happywan_prime_topenrouter_r2v_v1',
+        display_name='TopenRouter',
+        driver_class='HappyWanPrimeTopenrouterR2VV1Driver',
+        default_computing_power=HAPPYWAN_PRIME_COMPUTING_POWER,
+        enabled=True,
+        description='贵州数据宝 HappyWan 参考生视频接口（Prime 优速版）',
+        sort_order=2.0,
+        required_config_keys=['topenrouter.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080
+    ),
+    ImplementationConfig(
+        name='happywan_prime_topenrouter_t2v_v1',
+        display_name='TopenRouter',
+        driver_class='HappyWanPrimeTopenrouterT2VV1Driver',
+        default_computing_power=HAPPYWAN_PRIME_COMPUTING_POWER,
+        enabled=True,
+        description='贵州数据宝 HappyWan 文生视频接口（Prime 优速版）',
+        sort_order=2.0,
+        required_config_keys=['topenrouter.api_key'],
+        supported_video_resolutions=[
+            {'value': VideoResolution.P480, 'label': VideoResolution.P480},
+            {'value': VideoResolution.P720, 'label': VideoResolution.P720},
+            {'value': VideoResolution.P1080, 'label': VideoResolution.P1080},
+        ],
+        default_video_resolution=VideoResolution.P1080    ),
 
     # ==================== Vidu Q3 官方供应商 ====================
     # 算力按高峰定价换算：500元/16000积分=0.03125元/积分，ceil(积分/秒×0.03125÷0.04×1.1)，720P 基准

@@ -147,8 +147,10 @@
 }
 
 .ai-timeline-item-time {
-  width: 96px;
+  /* 宽度容得下「MM-DD HH:MM:SS.mmm」（18 字符等宽），不换行 */
+  width: 136px;
   flex-shrink: 0;
+  white-space: nowrap;
   font-size: 12px;
   font-family: Consolas, Menlo, monospace;
   color: var(--muted, #666);

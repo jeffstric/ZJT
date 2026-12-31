@@ -115,6 +115,7 @@ from config.constant import (
     AIGC_MARK_TIMEOUT_SECONDS,
     BrandingConstants,
     MediaUploadSafetyConstants,
+    UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT,
     SMART_INSERT_SHOT_TIMEOUT,
     SMART_INSERT_SHOT_DEFAULT_MODEL,
     ScriptSplitConstants,
@@ -193,6 +194,9 @@ from utils.media_upload import (
     max_upload_size_for_ext,
     normalize_uploaded_image_file,
     resolve_media_extension,
+    resolve_upload_limit_bytes,
+    resolve_upload_limit_bytes_for_ext,
+    resolve_upload_limit_mb,
     save_upload_chunked,
 )
 from services.asset_library import (
@@ -264,6 +268,7 @@ from config.constant import (
     DIGITAL_HUMAN_H3_MAX_DURATION_SECONDS,
     SEEDANCE_HUMAN_ASSET_MODE_FACE_MASK,
     TimelineVideoExportConstants,
+    CHARACTER_VOICE_MAX_DURATION,
 )
 from perseids_server.utils.permission import require_permission
 from api.admin import router as admin_router
@@ -470,7 +475,11 @@ async def _validate_image_size(file: UploadFile, max_size_bytes: int = None) -> 
         return True, ""
 
     if max_size_bytes is None:
-        max_size_bytes = MAX_IMAGE_SIZE_BYTES
+        # 统一口径：动态配置 upload.max_image_size_mb 与安全硬上限取小，
+        # 与 /api/system/server-config 下发给前端的生效值同源
+        max_size_bytes = await asyncio.to_thread(
+            resolve_upload_limit_bytes, 'image', get_dynamic_config_value
+        )
 
     # 读取文件内容获取大小
     content = await file.read()
@@ -626,9 +635,8 @@ API_KEY = get_dynamic_config_value("runninghub", "api_key", default="")
 
 SCRIPT_WRITER_URL = get_config_value("script_writer", "url", default="")
 
-# 兼容旧代码，默认值用于静态引用
-MAX_IMAGE_SIZE_MB = 10
-MAX_IMAGE_SIZE_BYTES = MAX_IMAGE_SIZE_MB * 1024 * 1024
+# 上传大小上限统一由 utils/media_upload.py 计算（resolve_upload_limit_mb：
+# 动态配置与 MediaUploadSafetyConstants 安全硬上限取小），本模块不再保留静态上限常量
 
 def _get_wechat_pay_util():
     """动态获取微信支付工具实例"""
@@ -749,7 +757,7 @@ app.include_router(admin_comfyui_instance_pool_router)
 app.include_router(system_router)
 
 # 导入并注册媒体验证 API 路由
-from api.media import router as media_router
+from api.media import router as media_router, _get_media_duration_seconds
 app.include_router(media_router)
 
 # 火山引擎（豆包语音）TTS 快速合成 + 音色库（见 docs/audio/volcengine_tts.md）
@@ -1100,11 +1108,29 @@ async def get_upload_config(request: Request):
     """
     获取上传文件配置
     """
+    # 统一口径：下发生效值（动态配置与安全硬上限取小），
+    # 前端画布入口据此预检，与后端实际校验同源
+    image_mb = await asyncio.to_thread(
+        resolve_upload_limit_mb, 'image', get_dynamic_config_value
+    )
+    video_mb = await asyncio.to_thread(
+        resolve_upload_limit_mb, 'video', get_dynamic_config_value
+    )
+    audio_mb = await asyncio.to_thread(
+        resolve_upload_limit_mb, 'audio', get_dynamic_config_value
+    )
+    duration_seconds = await asyncio.to_thread(
+        get_dynamic_config_value, 'upload', 'max_video_duration_seconds',
+        default=UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT,
+    )
     return JSONResponse({
         "code": 0,
         "message": "success",
         "data": {
-            "max_image_size_mb": MAX_IMAGE_SIZE_MB
+            "max_image_size_mb": image_mb,
+            "max_video_size_mb": video_mb,
+            "max_audio_size_mb": audio_mb,
+            "max_video_duration_seconds": duration_seconds,
         }
     })
 
@@ -1803,7 +1829,10 @@ def _save_uploaded_image(upload_file: UploadFile) -> str:
     info = generate_upload_filename(UploadPathConstants.UPLOAD_PREFIX, file_extension)
 
     file_path = os.path.join(temp_dir, info.filename)
-    save_upload_chunked(upload_file, file_path, file_extension)
+    save_upload_chunked(
+        upload_file, file_path, file_extension,
+        resolve_upload_limit_bytes_for_ext(file_extension, get_dynamic_config_value),
+    )
 
     # 图片落盘归一化（统一入口）：tif/tiff 转 PNG、jfif 重命名为 jpg
     saved_name = info.filename
@@ -1855,7 +1884,10 @@ def _save_user_asset(
     info = generate_upload_filename(category, file_extension)
 
     file_path = os.path.join(asset_dir, info.filename)
-    save_upload_chunked(upload_file, file_path, file_extension)
+    save_upload_chunked(
+        upload_file, file_path, file_extension,
+        resolve_upload_limit_bytes_for_ext(file_extension, get_dynamic_config_value),
+    )
 
     # 图片落盘归一化（统一入口）：tif/tiff 转 PNG、jfif 重命名为 jpg 后再注册
     # CDN mapping / 构建对外 URL，/upload/ 目录不得残留 tif/jfif 文件
@@ -1949,7 +1981,10 @@ def _save_uploaded_audio(upload_file: UploadFile) -> str:
     ext = _audio_extension(upload_file.filename)
     audio_dir = FilePathConstants.get_tts_audio_dir(APP_DIR)
     path = os.path.join(audio_dir, f"ref_audio_{uuid.uuid4().hex}{ext}")
-    save_upload_chunked(upload_file, path, ext)
+    save_upload_chunked(
+        upload_file, path, ext,
+        resolve_upload_limit_bytes_for_ext(ext, get_dynamic_config_value),
+    )
     return path
 
 
@@ -1971,13 +2006,13 @@ def _is_local_voice_reference_url(audio_url: Optional[str]) -> bool:
     return _local_voice_reference_path(audio_url) is not None
 
 
-def _trim_audio_if_needed(audio_path: str, max_duration: float = 20.0) -> str:
+def _trim_audio_if_needed(audio_path: str, max_duration: float = CHARACTER_VOICE_MAX_DURATION) -> str:
     """
     Check audio duration and trim if it exceeds max_duration.
     
     Args:
         audio_path: Path to the audio file
-        max_duration: Maximum duration in seconds (default: 20.0)
+        max_duration: Maximum duration in seconds (default: CHARACTER_VOICE_MAX_DURATION)
         
     Returns:
         Path to the audio file (original or trimmed)
@@ -3927,7 +3962,7 @@ async def ai_app_run_image(
                     try:
                         impl_id = get_implementation_id(actual_impl) if actual_impl else 0
 
-                        # 判断是否需要创建 pipeline steps（Seedance 2.0 系列 + RunningHub 配置）
+                        # 判断是否需要创建人脸遮盖或 H3/可灵提示词优化 pipeline steps
                         # 适配模型清单为单一来源：config/unified_config.py::SEEDANCE_FACE_MASK_DRIVER_KEYS
                         from task.pipeline_processor import PipelineProcessor
                         is_seedance_face_mask = PipelineProcessor.is_seedance_face_mask_type(image_to_video_type)
@@ -3937,7 +3972,7 @@ async def ai_app_run_image(
                         has_any_param_prepare_input = seedance_face_mask_enabled and (
                             bool(video_path) or has_image_input
                         )
-                        needs_h3_optimize = PipelineProcessor.needs_h3_atomic_param_prepare(image_to_video_type)
+                        needs_prompt_optimize = PipelineProcessor.needs_prompt_optimize_atomic_param_prepare(image_to_video_type)
                         need_pipeline_steps = (
                             (
                                 is_seedance_face_mask
@@ -3947,12 +3982,12 @@ async def ai_app_run_image(
                                 and runninghub_api_key
                                 and has_any_param_prepare_input
                             )
-                            or needs_h3_optimize
+                            or needs_prompt_optimize
                         )
                         logger.info(
                             f"Pipeline steps condition check: image_to_video_type={image_to_video_type}, "
                             f"is_seedance_face_mask={is_seedance_face_mask}, "
-                            f"needs_h3_optimize={needs_h3_optimize}, "
+                            f"needs_prompt_optimize={needs_prompt_optimize}, "
                             f"enable_face_mask={enable_face_mask}, is_community={Edition.is_community()}, "
                             f"impl_human_asset_mode={impl_human_asset_mode}, actual_impl={actual_impl}, "
                             f"has_api_key={bool(runninghub_api_key)}, has_video={bool(video_path)}, "
@@ -8316,7 +8351,9 @@ async def upload_workflow_asset_direct_token(
     except UploadValidationError as e:
         return JSONResponse(status_code=400, content={"code": -1, "message": str(e)})
 
-    max_bytes = max_upload_size_for_ext(ext)
+    max_bytes = await asyncio.to_thread(
+        resolve_upload_limit_bytes_for_ext, ext, get_dynamic_config_value
+    )
     if size is not None and size <= 0:
         return JSONResponse(
             status_code=400,
@@ -8433,7 +8470,9 @@ async def confirm_workflow_asset_direct_upload(
             content={"code": -1, "message": "TIFF/JFIF 素材不支持直传，请走服务器上传"}
         )
 
-    max_bytes = max_upload_size_for_ext(ext)
+    max_bytes = await asyncio.to_thread(
+        resolve_upload_limit_bytes_for_ext, ext, get_dynamic_config_value
+    )
 
     try:
         from utils.file_storage import get_file_storage
@@ -8478,26 +8517,18 @@ async def confirm_workflow_asset_direct_upload(
     # 线程本身不可取消，靠 httpx 单次读空闲超时自然收敛（见 _download_cdn_asset_to_local 注释）。
     asset_dir = get_upload_subdir("workflow", str(auth_user_id))
     final_path = os.path.join(asset_dir, filename)
-    # 七牛 confirm 走源站管理下载，不走 CDN 域名。其他后端没有该方法时仍用下载 URL。
-    # 源站域名解析失败必须落在下面的 try 里返回 502，禁止静默退回 CDN。
-    origin_builder = getattr(storage, "get_origin_download_request", None)
+    # 回源统一走 cdn_domain 私有下载 URL（签名本地计算，不发网络请求）。
+    # 七牛源站管理下载（iovip.qbox.me/getfile）已下线，恒定返回 404 no such domain；
+    # io_src 源站域名要求签名有效期 < 300s，与本接口超时同量级、边界过紧，故不再使用。
     started = time.monotonic()
     try:
-        download_headers = None
-        if callable(origin_builder):
-            origin = await asyncio.to_thread(origin_builder, key)
-            if not isinstance(origin, dict) or not origin.get("url"):
-                raise RuntimeError("七牛源站下载地址无效")
-            download_url = origin["url"]
-            download_headers = origin.get("headers") or None
-        else:
-            download_url = storage.get_download_url(
-                key, expires=WORKFLOW_DIRECT_UPLOAD_CONFIRM_TIMEOUT)
+        download_url = storage.get_download_url(
+            key, expires=WORKFLOW_DIRECT_UPLOAD_CONFIRM_TIMEOUT)
         total = await asyncio.wait_for(
             asyncio.get_running_loop().run_in_executor(
                 _confirm_download_executor,
                 _download_cdn_asset_to_local,
-                download_url, final_path, ext, expected_size, max_bytes, download_headers
+                download_url, final_path, ext, expected_size, max_bytes, None
             ),
             timeout=WORKFLOW_DIRECT_UPLOAD_CONFIRM_TIMEOUT,
         )
@@ -9032,14 +9063,56 @@ async def upload_image_to_video_media(
         asset_dir = get_upload_subdir(upload_subdir, str(auth_user_id), date_str)
 
         original_ext = resolve_media_extension(file.filename or "file")
+        # 统一口径：动态配置与安全硬上限取小（音频同样受限），
+        # 与 /api/system/server-config 下发给前端的生效值同源
+        max_size_bytes = await asyncio.to_thread(
+            resolve_upload_limit_bytes_for_ext, original_ext, get_dynamic_config_value
+        )
+
         info = generate_upload_filename(UploadPathConstants.MEDIA_PREFIX, original_ext)
         file_path = os.path.join(asset_dir, info.filename)
 
         # 安全校验（魔数）+ 分块限流保存（工作线程中执行，避免阻塞事件循环）
-        await asyncio.to_thread(save_upload_chunked, file, file_path, original_ext)
+        await asyncio.to_thread(
+            save_upload_chunked, file, file_path, original_ext, max_size_bytes
+        )
 
         # 图片落盘归一化（统一入口）：tif/tiff 转 PNG、jfif 重命名为 jpg，缩略图与 URL 均基于归一化后文件
         file_path = await asyncio.to_thread(normalize_uploaded_image_file, file_path)
+
+        if media_type in ("video", "audio"):
+            max_duration_seconds = get_dynamic_config_value(
+                'upload',
+                'max_video_duration_seconds',
+                default=UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT,
+            )
+            try:
+                duration_seconds = await asyncio.to_thread(
+                    _get_media_duration_seconds, file_path
+                )
+            except Exception:
+                try:
+                    os.remove(file_path)
+                except OSError as cleanup_error:
+                    logger.warning(f"清理时长解析失败的上传文件失败: {cleanup_error}")
+                raise
+            if duration_seconds > max_duration_seconds:
+                try:
+                    os.remove(file_path)
+                except OSError as cleanup_error:
+                    logger.warning(f"清理超时长上传文件失败: {cleanup_error}")
+                media_label = "视频" if media_type == "video" else "音频"
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "code": -1,
+                        "message": (
+                            f"{media_label}时长 {duration_seconds:.2f}秒，"
+                            f"超过限制 {max_duration_seconds}秒"
+                        ),
+                    },
+                )
+
         saved_name = os.path.basename(file_path)
 
         # 生成缩略图
@@ -11166,7 +11239,10 @@ def _save_character_voice(file: UploadFile) -> str:
     os.makedirs(directory, exist_ok=True)
     filename = f"character_voice_{uuid.uuid4().hex}{ext}"
     path = os.path.join(directory, filename)
-    save_upload_chunked(file, path, ext)
+    save_upload_chunked(
+        file, path, ext,
+        resolve_upload_limit_bytes_for_ext(ext, get_dynamic_config_value),
+    )
     _trim_audio_if_needed(path)
     return f"{SERVER_HOST}/upload/character/voice/{filename}"
 
@@ -11177,7 +11253,10 @@ def _save_asset_reference_image(file: UploadFile, asset: str, *subdirs: str) -> 
     os.makedirs(directory, exist_ok=True)
     filename = f"{asset}_{uuid.uuid4().hex}{ext}"
     path = os.path.join(directory, filename)
-    save_upload_chunked(file, path, ext)
+    save_upload_chunked(
+        file, path, ext,
+        resolve_upload_limit_bytes_for_ext(ext, get_dynamic_config_value),
+    )
     path = normalize_uploaded_image_file(path)
     relative = "/".join((asset, *subdirs, os.path.basename(path)))
     return f"{SERVER_HOST}/upload/{relative}"
@@ -11950,7 +12029,10 @@ def _save_scene_glb(file: UploadFile) -> str:
     os.makedirs(directory, exist_ok=True)
     filename = f"scene_glb_{uuid.uuid4().hex}{ext}"
     path = os.path.join(directory, filename)
-    save_upload_chunked(file, path, ext)
+    save_upload_chunked(
+        file, path, ext,
+        resolve_upload_limit_bytes_for_ext(ext, get_dynamic_config_value),
+    )
     return f"{SERVER_HOST}/upload/scene/glb/{filename}"
 
 

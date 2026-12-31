@@ -1,0 +1,91 @@
+name: 🐛 Bug 报告 / Bug report
+description: 报告可以复现的问题 / Report a reproducible problem
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢你反馈问题！请尽量填写完整，并**抹掉日志和截图里的 api_key、auth_token 等凭据**。
+        Thank you for reporting! Please fill in as much as you can, and **redact credentials such as api_key / auth_token from logs and screenshots**.
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述 / Description
+      description: 清楚、简洁地说明遇到了什么问题。 / A clear and concise description of the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: 最小可复现的操作步骤。 / The minimal steps to reproduce the behavior.
+      placeholder: |
+        1. 打开 ……
+        2. 点击 ……
+        3. 出现 ……
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为 / Expected behavior
+      description: 你原本预期会发生什么。 / What you expected to happen.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统 / Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Docker
+        - 其他 / Other
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: 安装方式 / How did you install ZJT?
+      options:
+        - Windows「点我启动.exe」 / Windows one-click launcher
+        - macOS start.command
+        - 源码运行 / From source
+        - Docker
+        - 其他 / Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / Version
+      description: Release 的版本号或 tag；源码运行请填写提交号。 / The release version or tag; for source installs, the commit hash.
+      placeholder: 例如 / e.g. v2.7.3
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / Relevant logs
+      description: 相关日志或截图，请先脱敏。可拖拽图片到此处。 / Relevant logs or screenshots, redacted first. You can drag images here.
+      render: shell
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充信息 / Additional context
+      description: 其他有助于定位问题的信息。 / Anything else that helps us diagnose the problem.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认 / Before submitting
+      options:
+        - label: 我已搜索过现有 Issue，没有重复报告。 / I have searched existing issues and this is not a duplicate.
+          required: true
+        - label: 我已抹掉日志和截图中的凭据。 / I have redacted credentials from logs and screenshots.
+          required: true
