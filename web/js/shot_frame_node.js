@@ -1046,7 +1046,7 @@
         closeRefDropdowns();
         const locations = getAvailableLocations();
         if(locations.length === 0) {
-          showToast('没有可用的场景数据', 'info');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_fb1017a91f9c") : "没有可用的场景数据"), 'info');
           return;
         }
         const dropdown = document.createElement('div');
@@ -1134,7 +1134,7 @@
         closeRefDropdowns();
         const allProps = getAvailableProps();
         if(allProps.length === 0) {
-          showToast('没有可用的道具数据', 'info');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_c87a18df37df") : "没有可用的道具数据"), 'info');
           return;
         }
         const selectedIds = (node.data.refProps || []).map(p => p.id);
@@ -1933,7 +1933,7 @@
           lastFrameFileEl.value = '';
           if(!file) return;
           if(!shotFrameLastFrameInputEnabled(node)){
-            showToast('该模型不支持尾帧', 'warning');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ca7369ec5828") : "该模型不支持尾帧"), 'warning');
             return;
           }
           const previousUrl = node.data.lastFrameUrl || '';
@@ -1952,7 +1952,7 @@
             updateLastFrameDisplay();
             if(typeof renderAllConnections === 'function') renderAllConnections();
             updateVideoComputingPowerDisplay();
-            showToast(window.t ? window.t('last_frame_upload_success') : '尾帧图片上传成功', 'success');
+            showToast(typeof window !== 'undefined' && window.t ? window.t('last_frame_upload_success') : (typeof window !== 'undefined' && window.t ? window.t("legacy_b1adc9bb41e5") : "尾帧图片上传成功"), 'success');
             safeAutoSave();
           } else if(previousUrl){
             node.data.lastFrameUrl = previousUrl;
@@ -2068,7 +2068,7 @@
         e.stopPropagation();
         const mode = node.data.videoMode || 'first_last_frame';
         if(mode === 'first_last_frame' && !node.data.previewImageUrl){
-          showToast('请先生成分镜图', 'warning');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_a59cd63cf384") : "请先生成分镜图"), 'warning');
           return;
         }
         // multi_reference 模式不需要 previewImageUrl
@@ -2113,7 +2113,7 @@
             if (window.openDirectorStageFromShotFrame) {
               window.openDirectorStageFromShotFrame(id);
             } else {
-              showToast('导演台转换模块未加载，请刷新页面', 'error');
+              showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_6bdeac6752bd") : "导演台转换模块未加载，请刷新页面"), 'error');
             }
           });
           slot.appendChild(btn);
@@ -2235,13 +2235,13 @@
             ? dedupeVideoPromptDialogue(node.data.videoPromptText || node.data.videoPrompt || '').trim()
             : (node.data.videoPromptText || node.data.videoPrompt || '').trim();
           if(!currentPrompt){
-            showToast('视频提示词为空', 'warning');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_7261ccfd9ac4") : "视频提示词为空"), 'warning');
             return;
           }
 
           const lastError = (node.data.lastError || node.data.last_error || '').toString();
           if(lastError.includes('参考图片')){
-            showToast('当前失败更可能与参考图有关，改写提示词可能无效，建议先更换参考图', 'warning');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ba085a71961d") : "当前失败更可能与参考图有关，改写提示词可能无效，建议先更换参考图"), 'warning');
           }
 
           try {
@@ -2271,13 +2271,13 @@
             if(result.code === 0 && result.data && result.data.prompt){
               node.data.videoPromptText = result.data.prompt;
               updateShotReferences();
-              showToast('提示词已改写', 'success');
+              showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_959864f056c4") : "提示词已改写"), 'success');
             } else {
               throw new Error(result.message || '改写失败');
             }
           } catch(error){
             console.error('降低违规失败:', error);
-            showToast('降低违规失败: ' + error.message, 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_bdca12f03b7d") : "降低违规失败: ") + error.message, 'error');
           } finally {
             setBtnReady(reduceViolationBtn, '提示词已优化，再次优化');
           }
@@ -2290,7 +2290,7 @@
           generateShotFrameImage(id, node);
         } else {
           console.error('generateShotFrameImage function is not loaded yet');
-          showToast('功能加载中，请稍后再试', 'warning');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_c62511c0960e") : "功能加载中，请稍后再试"), 'warning');
         }
       });
 
@@ -2317,7 +2317,7 @@
           e.stopPropagation();
           
           if(!node.data.shotJson || !node.data.shotJson.dialogue || node.data.shotJson.dialogue.length === 0){
-            showToast('该分镜没有对话数据', 'warning');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_c7934e7f96a0") : "该分镜没有对话数据"), 'warning');
             return;
           }
           
@@ -2346,7 +2346,7 @@
           // 获取对话组节点
           const dialogueGroupNode = state.nodes.find(n => n.id === dialogueGroupId);
           if(!dialogueGroupNode){
-            showToast('创建对话组节点失败', 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_199e68837d23") : "创建对话组节点失败"), 'error');
             return;
           }
           
@@ -2359,7 +2359,7 @@
           if (typeof dialogueGroupNode.createDialogueTtsNodes === 'function') {
             await dialogueGroupNode.createDialogueTtsNodes();
           } else {
-            showToast('文字转语音节点未加载', 'error');
+            showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_764e979ce3d9") : "文字转语音节点未加载"), 'error');
           }
           safeAutoSave()
         });
@@ -2430,7 +2430,7 @@
       const defaultWorldId = state.defaultWorldId;
       
       if (!defaultWorldId) {
-        showToast('请先在页面顶部选择默认世界', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_9e65e8c12034") : "请先在页面顶部选择默认世界"), 'error');
         return;
       }
 
@@ -2551,7 +2551,7 @@
               if (isTruncated) {
                 content = content.substring(0, 30000);
                 warningField.style.display = 'block';
-                showToast(`剧本内容已截取至30000字符（原${originalLength}字符）`, 'warning');
+                showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_c75a27a823a2", { value0: originalLength }) : `剧本内容已截取至30000字符（原${originalLength}字符）`), 'warning');
               } else {
                 warningField.style.display = 'none';
               }
@@ -2559,7 +2559,7 @@
               textareaEl.value = content;
               updateScriptContent(content, `来源: ${script.title || '剧本'} ${isTruncated ? '(已截取)' : ''}`);
               
-              showToast('剧本加载成功', 'success');
+              showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_af3978f6abe9") : "剧本加载成功"), 'success');
               document.body.removeChild(modal);
             }
           });
@@ -2572,6 +2572,6 @@
             <p>加载失败: ${escapeHtml(error.message || String(error))}</p>
           </div>
         `;
-        showToast('加载剧本列表失败', 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_d86306ebd0e9") : "加载剧本列表失败"), 'error');
       }
     }

@@ -210,6 +210,55 @@ def _maybe_rebootstrap_license():
         )
 
 
+def _bootstrap_worker_services():
+    """后台进程引导：主仓用户模块绑定 + 商业版 Provider/许可证 runtime。"""
+    # 用户模块（接口模块）主仓恒为 owner，社区/商业版均加载、不看商业许可证，
+    # 与 task/sync_task_executor.py 一致放在商业版判断之前。
+    try:
+        from services.user_module_bootstrap import bootstrap_user_modules_background
+
+        bootstrap_user_modules_background()
+    except Exception:
+        logger.exception(
+            "script split worker user module bootstrap failed (index=%d)",
+            WORKER_INDEX,
+        )
+
+    # 独立 worker 不 import server：无 enterprise.register / FastAPI lifespan。
+    # 注入进程级 Provider + 许可证 runtime，否则 quality 拆分会报
+    # 「许可证尚未启动」，且相关门面回落社区实现。
+    # 复用 Web 已落盘的 installation_id + JWT + zjt.token，不要求再输 token。
+    if Edition.is_community():
+        return
+    try:
+        import enterprise
+
+        # 迁移期 shim：enterprise 侧绑定加载会"先全量清空共享注册表 + 按商业许可证
+        # 门禁决定"，会抹掉上方主仓刚加载的绑定并误报「商业许可证未激活」。
+        # 必须先 import enterprise 再中和（shim 经 sys.modules 探测）。
+        from services.user_module_bootstrap import (
+            neutralize_enterprise_user_module_binding_load,
+        )
+
+        neutralize_enterprise_user_module_binding_load()
+        enterprise.bootstrap_background_process(
+            enable_background_refresh=False,
+            include_failure_retry=False,
+            include_marketing_tools=False,
+        )
+        logger.info(
+            "script split worker enterprise background bootstrap done "
+            "(index=%d)",
+            WORKER_INDEX,
+        )
+    except Exception:
+        logger.exception(
+            "script split worker enterprise bootstrap failed "
+            "(index=%d)；quality 模式拆分可能不可用",
+            WORKER_INDEX,
+        )
+
+
 def main():
     global WORKER_INDEX, WORKER_TOTAL
 
@@ -248,31 +297,7 @@ def main():
     ScriptSplitConstants.WORKER_TOTAL = WORKER_TOTAL
     ScriptSplitConstants.WORKER_INDEX = WORKER_INDEX
 
-    # 独立 worker 不 import server：无 enterprise.register / FastAPI lifespan。
-    # 注入进程级 Provider + 许可证 runtime，否则 quality 拆分会报
-    # 「许可证尚未启动」，且相关门面回落社区实现。
-    # 复用 Web 已落盘的 installation_id + JWT + zjt.token，不要求再输 token。
-    try:
-        from config.constant import Edition
-        if not Edition.is_community():
-            import enterprise
-
-            enterprise.bootstrap_background_process(
-                enable_background_refresh=False,
-                include_failure_retry=False,
-                include_marketing_tools=False,
-            )
-            logger.info(
-                "script split worker enterprise background bootstrap done "
-                "(index=%d)",
-                WORKER_INDEX,
-            )
-    except Exception:
-        logger.exception(
-            "script split worker enterprise bootstrap failed "
-            "(index=%d)；quality 模式拆分可能不可用",
-            WORKER_INDEX,
-        )
+    _bootstrap_worker_services()
 
     # 延迟 import，确保分片常量先注入（process_script_split_tasks 内部 claim 时读取）
     from task.script_split_task import process_script_split_tasks

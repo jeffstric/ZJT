@@ -86,7 +86,7 @@ function collectVoiceReferences(modelKey, characterEntries, existingAudioUrls){
 function notifyVoiceReferences(count){
   if(count <= 0) return;
   if(typeof showToast === 'function'){
-    showToast('已附带 ' + count + ' 个角色音色参考', 'info');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_cc0aa5586087") : "已附带 ") + count + (typeof window !== 'undefined' && window.t ? window.t("legacy_c455da18059c") : " 个角色音色参考"), 'info');
   }
 }
 

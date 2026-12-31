@@ -116,6 +116,9 @@ class ChatMessageEntity:
             'message_id': self.message_id,
         }
 
+        if self.message_type == 'verification_answer':
+            result['verification_id'] = self.verification_id
+
         # verification_request 还原为前端可用的结构
         if self.message_type == 'verification_request' and isinstance(self.content, dict):
             verification_status = self.content.get('status')

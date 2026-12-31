@@ -285,13 +285,16 @@ class H3PromptOptimizePipelineDriver(BasePipelineDriver):
 
     @staticmethod
     def resolve_h3_optimize_model(
-        step_params: Optional[Dict[str, Any]], require_vl: bool = False
+        step_params: Optional[Dict[str, Any]],
+        require_vl: bool = False,
+        model_config_key: str = "h3_prompt_optimize_model",
+        vendor_config_key: str = "h3_prompt_optimize_vendor_id",
     ) -> Tuple[Optional[str], Optional[int]]:
         """按优先级返回首个已配置密钥的 (model, vendor_id)，全未配置返回 (None, None)。
 
         优先级：
           1. step.params.chat_model + chat_vendor_id（storyboard 用户在该故事板选的对话模型）
-          2. pipeline.h3_prompt_optimize_model + h3_prompt_optimize_vendor_id（全局配置，默认 DeepSeek）
+          2. pipeline 全局配置（键名由 model_config_key / vendor_config_key 指定，默认 DeepSeek）
           3. JIEKOU 在线模型 gemini-3.5-flash（最终兜底，走 JIEKOU/google key；
              原第三级为剧本拆分默认模型，2026-08 该默认切 deepseek-v4-flash 后与第 2 级重复、
              会被 seen 去重失效，故改独立在线模型保留"deepseek 未配置时仍有可用 LLM"的兜底能力）
@@ -317,9 +320,9 @@ class H3PromptOptimizePipelineDriver(BasePipelineDriver):
 
         # 2. pipeline 全局配置
         cfg_model = str(get_dynamic_config_value(
-            "pipeline", "h3_prompt_optimize_model", default=LLMModel.DEEPSEEK_V4_FLASH
+            "pipeline", model_config_key, default=LLMModel.DEEPSEEK_V4_FLASH
         ) or LLMModel.DEEPSEEK_V4_FLASH).strip()
-        cfg_vendor_raw = get_dynamic_config_value("pipeline", "h3_prompt_optimize_vendor_id", default=0)
+        cfg_vendor_raw = get_dynamic_config_value("pipeline", vendor_config_key, default=0)
         try:
             cfg_vendor_id = int(cfg_vendor_raw) if cfg_vendor_raw not in (None, "", 0, "0") else None
         except (TypeError, ValueError):

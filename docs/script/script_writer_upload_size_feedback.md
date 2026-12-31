@@ -17,6 +17,14 @@ script_writer 页面上传角色 / 场景 / 道具参考图，图片过大导致
 - 新增 `checkImageFileSize(file)`：统一大小预检，超限时提示「图片大小不能超过{size}MB，当前文件{actual}」，**不发无效请求**。三处上传入口（单图 `uploadImageFile` / 角色多图 / 场景多图）全部改走该预检。
 - 新增 `uploadErrorText(rawError)`：统一上传失败文案，透传后端具体原因；后端未返回原因时兜底 i18n `error_unknown`（「未知错误」）。8 处调用点统一替换。
 
+## 后续：纳入全局统一口径
+
+上传大小限制已收敛到 `utils/media_upload.py` `resolve_upload_limit_mb()`：
+
+- 后端 `api/script_writer.py` 各上传端点与 `/api/system/server-config` 共用同一计算（生效值 = min(动态配置, 安全硬上限)）。
+- 前端 `script_writer.js` 同时拉取 `max_audio_size_mb`（角色音频预检不再写死 20MB），提示文案改用 i18n 占位符 `legacy_21ef041eecd6` 的 `{value0}`。
+- 一致性由 `tests/utils/test_upload_limit_unified.py` 与 `web/tests/upload_limit_display_consistency.test.js` 守护。
+
 i18n（`zh-CN` / `en` 的 `index.json`）：
 
 - `error_upload_failed`：`上传失败` → `上传失败: {error}` / `Upload failed: {error}`

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 📖 使用咨询 / Usage questions
+    url: https://bq3mlz1jiae.feishu.cn/wiki/W1h2wCK3mi1CgDk36LEcVqggnLe
+    about: 使用方法、配置、部署等问题请先查阅完整教程。 / For usage, configuration, and deployment questions, please consult the full tutorial first.
+  - name: 💬 交流群 / Community group
+    url: https://github.com/jeffstric/ZJT#-联系我们
+    about: 加入微信群或联系作者。 / Join the WeChat group or contact the author.
+  - name: 🔒 安全漏洞 / Security vulnerability
+    url: https://github.com/jeffstric/ZJT/blob/main/SECURITY.md
+    about: 请勿公开报告安全问题，按安全策略私下联系。 / Do not report security issues publicly; follow the security policy.

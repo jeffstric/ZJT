@@ -461,7 +461,7 @@
         async function startExtract() {
           var url = node.data.videoUrl;
           if (!isServerVideoUrl(url)) {
-            showToast(tr('script_extract_no_video', '请先上传视频或连接视频节点'), 'error');
+            showToast(tr('script_extract_no_video', (typeof window !== 'undefined' && window.t ? window.t("legacy_c77c851bd210") : "请先上传视频或连接视频节点")), 'error');
             return;
           }
           setBusy(true);
@@ -516,9 +516,9 @@
               contentEl.select();
               document.execCommand('copy');
             }
-            showToast(tr('script_extract_copied', '已复制'), 'success');
+            showToast(tr('script_extract_copied', (typeof window !== 'undefined' && window.t ? window.t("legacy_8f6f8d979c98") : "已复制")), 'success');
           } catch (e) {
-            showToast(tr('script_extract_copy_failed', '复制失败'), 'error');
+            showToast(tr('script_extract_copy_failed', (typeof window !== 'undefined' && window.t ? window.t("legacy_753d8bb0da99") : "复制失败")), 'error');
           }
         });
 
@@ -526,11 +526,11 @@
         if (writeBtn) writeBtn.addEventListener('click', function() {
           var text = (contentEl && contentEl.value) || node.data.scriptContent || '';
           if (!text) {
-            showToast(tr('script_extract_no_content', '没有可写入的剧本内容'), 'error');
+            showToast(tr('script_extract_no_content', (typeof window !== 'undefined' && window.t ? window.t("legacy_177894f42041") : "没有可写入的剧本内容")), 'error');
             return;
           }
           if (typeof createScriptNode !== 'function') {
-            showToast(tr('script_extract_write_failed', '写入剧本节点失败'), 'error');
+            showToast(tr('script_extract_write_failed', (typeof window !== 'undefined' && window.t ? window.t("legacy_2ba115ec9022") : "写入剧本节点失败")), 'error');
             return;
           }
           var scriptNodeId = createScriptNode();
@@ -544,7 +544,7 @@
             textarea.dispatchEvent(new Event('input', { bubbles: true }));
           }
           safeAutoSave();
-          showToast(tr('script_extract_written', '已写入剧本节点'), 'success');
+          showToast(tr('script_extract_written', (typeof window !== 'undefined' && window.t ? window.t("legacy_41872e6ffd7a") : "已写入剧本节点")), 'success');
         });
 
         // 恢复入口：restoreDomFn 在数据合并后调用（onCreated 时 data 还是默认值，

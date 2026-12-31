@@ -99,7 +99,7 @@
         }
       } catch(error){
         console.error('Upload error:', error);
-        showToast('文件上传失败: ' + error.message, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_bda519b8ede4") : "文件上传失败: ") + error.message, 'error');
         return null;
       }
     }
@@ -134,7 +134,7 @@
         }
       } catch(error){
         console.error('Audio upload error:', error);
-        showToast('音频上传失败: ' + error.message, 'error');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_15f57ad83113") : "音频上传失败: ") + error.message, 'error');
         return null;
       }
     }

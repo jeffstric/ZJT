@@ -38,7 +38,7 @@
 1. 打开角色创建/编辑界面
 2. 在"参考音频"区域点击"上传音频"按钮
 3. 选择音频文件（支持 mp3、wav、m4a、aac、ogg、flac、wma 格式）
-4. 系统自动上传并保存，超过 20 秒的音频会自动裁剪
+4. 系统自动上传并保存，超过 20 秒的音频会自动裁剪（阈值统一取 `config/constant.py` 的 `CHARACTER_VOICE_MAX_DURATION`，经 `/api/system/server-config` 的 `character_voice_max_duration` 下发，前端提示与后端裁剪同源）
 5. 上传成功后，音频 URL 会显示在输入框中并出现预览播放器
 6. 保存角色后，参考音频会关联到该角色
 

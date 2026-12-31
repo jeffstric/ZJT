@@ -85,7 +85,7 @@
     closeBtn.addEventListener('click', function(e){
       e.stopPropagation();
       dissolveGroup(groupId);
-      if(typeof showToast === 'function') showToast('已解散分组（节点已保留）', 'info');
+      if(typeof showToast === 'function') showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_74ea642fc4c8") : "已解散分组（节点已保留）"), 'info');
     });
 
     titlebar.addEventListener('mousedown', function(e){
@@ -411,13 +411,13 @@
   function groupSelectedNodes(){
     var ids = (state.selectedNodeIds || []).slice();
     if(ids.length < 2){
-      showToast('请至少选中 2 个节点再编组', 'warning');
+      showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_3377e62e6615") : "请至少选中 2 个节点再编组"), 'warning');
       return null;
     }
     var g = createGroupFromNodes(ids);
     selectGroup(g.id);
     safeAutoSave();
-    showToast('已创建「' + g.title + '」，拖动节点进/出框可调整成员', 'info');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_ddc746b22730") : "已创建「") + g.title + (typeof window !== 'undefined' && window.t ? window.t("legacy_87f0e2de70a1") : "」，拖动节点进/出框可调整成员"), 'info');
     return g;
   }
 
@@ -425,7 +425,7 @@
     if(state.selectedGroupId != null){
       var g = findGroup(state.selectedGroupId);
       if(g && dissolveGroup(g.id)){
-        showToast('已解散分组（节点已保留）', 'info');
+        showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_74ea642fc4c8") : "已解散分组（节点已保留）"), 'info');
         return true;
       }
     }
@@ -433,8 +433,8 @@
     state.selectedNodeIds.slice().forEach(function(id){
       if(removeNodeIdFromGroups(id)) changed = true;
     });
-    if(changed) showToast('已将选中节点移出分组', 'info');
-    else showToast('请先选中一个分组或组内节点', 'warning');
+    if(changed) showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_5f0b089c42e9") : "已将选中节点移出分组"), 'info');
+    else showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_bfb8f5a67cb6") : "请先选中一个分组或组内节点"), 'warning');
     return changed;
   }
 

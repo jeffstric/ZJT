@@ -145,6 +145,7 @@ Agent 模式中的视频生成能力由 `enterprise/` 模块提供。企业版�
 - 调用 `POST /api/session/create`，传入 `user_id`、`world_id`、`auth_token`、`session_type: 2`（营销模式标识）
 - 营销智能体使用固定 `world_id = '1'`，无需多世界概念
 - 创建成功后将新会话加入本地 `sessions` 列表头部并持久化到 `localStorage`（`marketing_sessions` 键）
+- 点击「新对话」时，先将 `currentSessionId` 置空并关闭 `activeTaskStreams` 中的全部旧 SSE，再清空页面和创建新会话，避免创建接口等待期间旧图片/视频任务事件通过会话守卫并写入新对话；`sessionActiveTaskId` 保留，切回历史会话后仍可查询任务状态并恢复流。
 - 从 `/marketing-inspiration` 输入框发送或做同款跳转时会携带 `new_session=1`，生成页在加载历史后先创建新会话，再应用 URL 中的 prompt、模式、模型和媒体参数，避免继续写入最近一次对话。
 
 #### 搜索
@@ -484,9 +485,11 @@ Prompt 侧配套规则（`[输出语言要求]` 优先于「提示词用英文�
 
 | 类型 | 最大数量 | 大小限制 | 时长限制 | 说明 |
 |------|----------|----------|----------|------|
-| 图片 | 9 张 | 10MB（可配置） | - | 上传到 `/api/upload-agent-image` 获取 HTTP URL |
-| 视频 | 3 个 | 100MB（可配置） | 15 秒（可配置） | 前端按 480px 目标短边和 409600 最低总像素转码后上传到 `/api/upload-agent-video` |
-| 音频 | 5 个 | 20MB | 15 秒（可配置） | 上传到 `/api/upload-agent-audio` |
+| 图片 | 9 张 | 10MB（`upload.max_image_size_mb`） | - | 上传到 `/api/upload-agent-image` 获取 HTTP URL |
+| 视频 | 3 个 | 50MB（`upload.max_video_size_mb`） | 总时长平台上限 30 秒（`upload.max_video_duration_seconds`） | 前端按 480px 目标短边和 409600 最低总像素转码后上传到 `/api/upload-agent-video` |
+| 音频 | 5 个 | 20MB（`upload.max_audio_size_mb`） | 总时长平台上限 30 秒（`upload.max_video_duration_seconds`） | 上传到 `/api/upload-agent-audio` |
+
+音视频实际时长上限取平台配置与所选模型最大生成时长的较小值。文件选择、拖拽和粘贴统一走 `processSelectedFiles`；独立参考图入口同样执行图片大小校验。后端拒绝上传时，页面优先展示具体原因。
 
 除文件选择和拖拽外，支持直接粘贴剪贴板媒体文件（截图/视频/音频，文件管理器多选复制后可一次粘贴多张/多个，Agent 对话模式按各自上限累积：图片 9 张、视频 3 个、音频 5 个）。实现要点：`marketing_agent.js` 在 `document` 上全局监听 `paste` 事件（`handleDocumentPaste`），由 `extractClipboardMediaFiles` 从 `clipboardData` 提取 `kind === 'file'` 且 MIME 为 `image/*`/`video/*`/`audio/*` 的文件；因 Chromium 在 Windows 从文件管理器复制多文件时文件列表只在 `files` 暴露而 `items` 可能为空（chromium:41071856），提取时合并 `files` 与 `items` 两个来源并按 名字|大小|修改时间 去重；截图等来源的 File 常缺少文件名扩展名，图片按扩展名白名单、音视频按"名字无扩展名"判断，命中时按 MIME 映射重建带扩展名的 File（`clipboard_<时间戳>_<序号>.<ext>`）。提取到媒体时拦截默认粘贴行为并走统一上传链路 `processSelectedFiles`（与文件选择/拖拽共用的校验与上传逻辑，数量、格式、大小、时长限制一致；非 Agent 模式按既有规则只取第一个文件）；剪贴板无媒体文件时不干预，纯文本/富文本粘贴行为不变。注意系统剪贴板同一时刻只保存最后一次复制的内容：逐个复制的文件需逐个粘贴累积，"一次粘贴多个"依赖源端一次性放入多文件（如文件管理器多选复制）。视频粘贴同样经过压缩（Canvas+MediaRecorder）与上传链路，要求页面处于前台（浏览器对后台标签页会暂停视频播放导致压缩失败，与文件选择上传行为一致）。页面卸载时随 `onUnmounted` 移除监听。
 
@@ -738,8 +741,9 @@ Agent 对话模式即使当前自定义面板停留在“图片”，前端也�
 
 | 字段 | 默认值 | 说明 |
 |------|--------|------|
-| `max_image_size_mb` | 10 | 图片上传大小限制（MB） |
-| `max_video_size_mb` | 100 | 视频上传大小限制（MB） |
+| `max_image_size_mb` | 10 | 图片上传**生效**大小限制（MB）= min(动态配置 `upload.max_image_size_mb`, 安全硬上限 20MB) |
+| `max_video_size_mb` | 50 | 视频上传**生效**大小限制（MB）= min(动态配置 `upload.max_video_size_mb`, 安全硬上限 200MB) |
+| `max_audio_size_mb` | 20 | 音频上传**生效**大小限制（MB）= min(动态配置 `upload.max_audio_size_mb`, 安全硬上限 50MB)，前端所有音频入口与后端共用该配置 |
 | `max_video_duration_seconds` | 30 | 视频/音频上传总时长的平台级上限（秒）；前端实际生效上限 = min(该配置, 所选视频模型 `supported_durations` 最大值)，未选模型或模型无时长档位时取该配置值（如 Seedance 2.5 支持 30s 生成，克隆参考视频可传至 30s；10s 模型则限制为 10s） |
 | `is_enterprise` | false | 是否为商业版 |
 
@@ -856,6 +860,8 @@ Agent 对话任务还会在 `/api/session/{session_id}/task` 入口同步本次�
 灵感页（`/marketing-inspiration`，由 `web/marketing_inspiration.html` + `web/js/marketing_inspiration.js` + `web/css/marketing_inspiration.css` 实现）展示已审核通过的公开作品（`marketing_publications` 表），支持瀑布流浏览、Lightbox 详情、"做同款/用作参考图"（携带参数跳转到生成页），以及上传参考图直接发起 Agent 创作。后台灵感审核（`web/admin.html` 营销审核表）视频缩略图用 `max-width/max-height: 100%` + `object-fit: contain`，竖屏用 `loadedmetadata` 把容器改成真实宽高比，避免固定 96×96 + `cover` 裁掉上下。
 
 > 首页（`web/index.html`）在营销模式下点击"开始创作"横幅（`handleStartCreation`）即跳转到本页（`/marketing-inspiration?user_id=...`），灵感页左侧导航再进入生成对话页 `/marketing-agent`。
+
+灵感页上传参考图的大小预检统一读 `/api/system/server-config` 下发的生效上限（图片 = min(动态配置 `upload.max_image_size_mb`, 安全硬上限 20MB)，视频 = min(`upload.max_video_size_mb`, 200MB)），不再写死 100MB；拉取失败退回与后端一致的默认值（图片 10MB / 视频 50MB）。
 
 ### 发布与资产固化
 

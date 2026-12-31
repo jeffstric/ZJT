@@ -1,12 +1,13 @@
 # 🛠️ 开发者指南
 
 > 如果你需要修改代码或参与开发，请阅读本文档。
+> 想要提交贡献（报 Bug、提 PR、开发规范、测试与自检），请看[贡献指南](../CONTRIBUTING.md)。
 
 ## 环境要求
 
-- Python 3.9+（建议 3.10.12）
+- Python 3.10（`pyproject.toml` 锁定 `==3.10.*`）
 - MySQL 8.0.45+
-- uv 包管理器
+- uv 包管理器（可选，也可直接用 pip）
 - FFmpeg（视频处理）
 
 ## 安装依赖
@@ -18,8 +19,11 @@ conda activate zjt
 pip install -r requirements.txt
 
 # 方式 2：使用 uv（推荐）
-uv sync
+uv venv --python 3.10
+uv pip install -r requirements.txt
 ```
+
+> 注意：`pyproject.toml` 未声明运行时依赖，单独执行 `uv sync` 只会安装 dev 组的 pyarmor，装不上 FastAPI 等运行时依赖，请按上面的方式安装 `requirements.txt`。
 
 如使用国内镜像，追加 `-i https://pypi.tuna.tsinghua.edu.cn/simple`。
 
@@ -122,10 +126,17 @@ python3 scripts/running/run_dev.py
 |--------|------|--------|
 | `task_queue.max_retry_count` | 任务最大重试次数 | `30` |
 | `task_queue.task_expire_days` | 任务过期天数 | `7` |
-| `upload.max_image_size_mb` | 图片上传大小限制 | `10` MB |
+| `upload.max_image_size_mb` | 生视频参考图片上传大小限制 | `10` MB |
+| `upload.max_video_size_mb` | 生视频参考视频上传大小限制 | `50` MB |
+| `upload.max_audio_size_mb` | 营销 Agent 音频上传大小限制 | `20` MB |
+| `upload.max_video_duration_seconds` | 生视频参考视频/音频总时长的平台级上限 | `30` 秒 |
 | `workflow.poll_status_interval` | 工作流状态轮询间隔 | `30` 秒 |
 | `alembic.auto_migrate` | 启动时自动迁移 | `true` |
 | `edition.mode` | 版本模式 | `community` |
+
+> 上传类配置的**实际生效值** = min(配置值, 安全硬上限)（图片 20MB / 视频 200MB / 音频 50MB，见 `config/constant.py` `MediaUploadSafetyConstants` 与 `utils/media_upload.py` `resolve_upload_limit_mb`）。`/api/system/server-config` 与 `/api/config/upload` 下发的就是生效值，前端提示与后端校验同源；配置非法或 <=0 时回退默认值。
+
+角色参考音频上传后的自动裁剪阈值是常量 `config/constant.py` `CHARACTER_VOICE_MAX_DURATION`（当前 20 秒，非动态配置），经 `/api/system/server-config` 的 `character_voice_max_duration` 下发，画布裁剪提示读下发值。
 
 ### 文件存储配置
 
@@ -420,6 +431,7 @@ AppArmor 修复依旧保留：容器与宿主共享同一内核，`usr.sbin.mysq
 
 | 文档 | 说明 |
 |------|------|
+| [CONTRIBUTING.md](../CONTRIBUTING.md) | **贡献指南** — 开发规范、测试、提交前自检、提 PR 流程 |
 | [doc_index.md](doc_index.md) | **文档中心** — 所有文档总索引（含飞书在线链接） |
 | [user_manual.md](user_manual.md) | **用户使用手册**（面向终端用户） |
 | [scripts/build/README.md](../scripts/build/README.md) | Windows 托盘启动器打包工具使用指南 |

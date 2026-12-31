@@ -293,7 +293,7 @@
           await downloadWithAuth(url, filename);
         } catch (e) {
           if (e && e.status === 401) return;
-          alert((e && e.message) || '下载失败');
+          alert((e && e.message) || (typeof window !== 'undefined' && window.t ? window.t("legacy_8a03e35ad323") : "下载失败"));
         }
       },
 
@@ -385,7 +385,7 @@
 
       async downloadHistoryVideo(item, index) {
         if (!item || !item.result_url) {
-          alert('下载链接不可用');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_bff50e667a81") : "下载链接不可用"));
           return;
         }
 
@@ -405,7 +405,7 @@
           await downloadWithAuth(item.result_url, filename);
         } catch (e) {
           if (e && e.status === 401) return;
-          alert((e && e.message) || '下载失败');
+          alert((e && e.message) || (typeof window !== 'undefined' && window.t ? window.t("legacy_8a03e35ad323") : "下载失败"));
         }
       }
     },

@@ -125,10 +125,22 @@ def test_token_disabled_cdn_returns_fallback(client, cdn_disabled):
     assert data["reason"] == "cdn_disabled"
 
 
+def _patch_upload_size_config(monkeypatch, **limits_mb):
+    """固定 server 模块的动态配置读取（隔离 DB/YAML 差异），仅覆盖 upload.* 指定键。"""
+    def _fake(section, key, default=None):
+        if section == "upload" and key in limits_mb:
+            return limits_mb[key]
+        return default
+
+    monkeypatch.setattr(server, "get_dynamic_config_value", _fake)
+
+
 def test_token_success_binds_key_and_fsize_limit(client, cdn_enabled, monkeypatch):
-    """CDN 启用：key 绑定当前用户目录，直传信息经接口方法颁发（含大小上限）"""
+    """CDN 启用：key 绑定当前用户目录，直传信息经接口方法颁发（含生效大小上限）"""
     storage = _FakeStorage()
     _patch_storage(monkeypatch, storage)
+    # 统一口径：直传 fsizeLimit = min(动态配置 upload.max_video_size_mb, 安全硬上限)
+    _patch_upload_size_config(monkeypatch, max_video_size_mb=30)
 
     resp = client.post(
         "/api/video-workflow/upload-token",
@@ -144,7 +156,22 @@ def test_token_success_binds_key_and_fsize_limit(client, cdn_enabled, monkeypatc
     assert data["upload_url"] == "https://upload.test.example.com"
     call = storage.browser_upload_calls[0]
     assert call["key"] == data["key"]
-    assert call["max_bytes"] == MediaUploadSafetyConstants.MAX_VIDEO_SIZE
+    assert call["max_bytes"] == 30 * 1024 * 1024
+
+
+def test_token_fsize_limit_clamped_to_hard_cap(client, cdn_enabled, monkeypatch):
+    """动态配置超过安全硬上限时，直传 fsizeLimit 取硬上限（与前端下发值同源）"""
+    storage = _FakeStorage()
+    _patch_storage(monkeypatch, storage)
+    _patch_upload_size_config(monkeypatch, max_video_size_mb=9999)
+
+    resp = client.post(
+        "/api/video-workflow/upload-token",
+        data={"filename": "clip.mp4", "size": 1024},
+        headers={"Authorization": "valid-token"},
+    )
+    assert resp.status_code == 200
+    assert storage.browser_upload_calls[0]["max_bytes"] == MediaUploadSafetyConstants.MAX_VIDEO_SIZE
 
 
 def test_token_unsupported_backend_falls_back(client, cdn_enabled, monkeypatch):
@@ -317,25 +344,22 @@ def test_confirm_success_downloads_registers_and_returns_site_url(
     assert downloaded["headers"] is None
 
 
-def test_confirm_origin_resolve_failure_returns_502_without_cdn_fallback(
+def test_confirm_download_url_failure_returns_502_without_download(
     client, cdn_enabled, monkeypatch, tmp_path
 ):
-    """源站地址解析失败时返回 502，并且不改走 CDN 下载 URL。"""
+    """下载 URL 构造失败时返回 502，并且不开始下载。"""
     import server
 
-    class _OriginFailStorage(_FakeStorage):
-        def get_origin_download_request(self, key):
-            raise RuntimeError("io host down")
-
+    class _DownloadUrlFailStorage(_FakeStorage):
         def get_download_url(self, key, expires=7200, attname=None):
-            raise AssertionError("源站解析失败不得回退 CDN")
+            raise RuntimeError("cdn domain missing")
 
-    _patch_storage(monkeypatch, _OriginFailStorage(stat_result={"fsize": len(PNG_MAGIC)}))
+    _patch_storage(monkeypatch, _DownloadUrlFailStorage(stat_result={"fsize": len(PNG_MAGIC)}))
     _patch_mapping_lookup(monkeypatch, existing=None)
     monkeypatch.setattr(server, "get_upload_subdir", lambda *parts, ensure=True: str(tmp_path))
 
     def _fail_download(*args, **kwargs):
-        raise AssertionError("源站解析失败不得开始下载")
+        raise AssertionError("下载 URL 构造失败不得开始下载")
 
     monkeypatch.setattr(server, "_download_cdn_asset_to_local", _fail_download)
 

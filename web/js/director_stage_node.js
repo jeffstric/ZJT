@@ -19,22 +19,22 @@
             '<rect x="3" y="7" width="13" height="10" rx="2"/><path d="M16 10L21 8V16L16 14V10Z"/>' +
             '<circle cx="8.5" cy="12" r="1.6"/><path d="M12 12h2"/>' +
           '</svg>' +
-          '<span>' + (window.t ? window.t('director_stage_empty_hint') : '点击进入导演台，摆人偶、调姿态、设镜头') + '</span>' +
+          '<span>' + (typeof window !== 'undefined' && window.t ? window.t('director_stage_empty_hint') : '点击进入导演台，摆人偶、调姿态、设镜头') + '</span>' +
         '</div>' +
       '</div>' +
       '<div class="ds-node-actions">' +
         '<button type="button" class="ds-node-btn primary ds-open-editor" style="width:100%;">' +
-          (window.t ? window.t('director_stage_open') : '🎬 打开导演台') +
+          (typeof window !== 'undefined' && window.t ? window.t('director_stage_open') : '🎬 打开导演台') +
         '</button>' +
       '</div>' +
       '<div class="ds-node-meta">' +
-        '<span class="ds-meta-puppets">🧍 ' + (window.t ? window.t('director_stage_puppets_zero') : '人偶 ×0') + '</span>' +
+        '<span class="ds-meta-puppets">🧍 ' + (typeof window !== 'undefined' && window.t ? window.t('director_stage_puppets_zero') : '人偶 ×0') + '</span>' +
         '<span class="ds-meta-shot">🎥 FOV --</span>' +
-        '<span class="ds-meta-env" style="display:none;">🌐 ' + (window.t ? window.t('director_stage_env_badge') : '全景环境') + '</span>' +
+        '<span class="ds-meta-env" style="display:none;">🌐 ' + (typeof window !== 'undefined' && window.t ? window.t('director_stage_env_badge') : '全景环境') + '</span>' +
         '<span class="ds-meta-timeline" style="display:none;">⏱ --</span>' +
       '</div>' +
       '<div class="ds-node-hint" style="margin-top:6px; font-size:11px; color:#6b7280; text-align:center;">' +
-        (window.t ? window.t('director_stage_export_hint') : '在导演台中「导出快照」会自动生成图片节点') +
+        (typeof window !== 'undefined' && window.t ? window.t('director_stage_export_hint') : '在导演台中「导出快照」会自动生成图片节点') +
       '</div>';
   }
 
@@ -64,7 +64,7 @@
         if (window.DirectorStageEditor) {
           window.DirectorStageEditor.open(node.id);
         } else {
-          showToast('导演台编辑器未加载，请刷新页面', 'error');
+          showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_5fa55e354668") : "导演台编辑器未加载，请刷新页面"), 'error');
         }
       });
     });
@@ -87,7 +87,7 @@
     var newNode = state.nodes.find(function (n) { return n.id === newNodeId; });
     if (!newNode) return null;
 
-    var imgNodeName = (window.t ? window.t('director_stage_image_name') : '导演台快照') + (count > 0 ? ' ' + (count + 1) : '');
+    var imgNodeName = (typeof window !== 'undefined' && window.t ? window.t('director_stage_image_name') : '导演台快照') + (count > 0 ? ' ' + (count + 1) : '');
     newNode.data.name = imgNodeName;
     newNode.data.url = url;
     newNode.data.preview = url;
@@ -138,7 +138,7 @@
     var newNode = state.nodes.find(function (n) { return n.id === newNodeId; });
     if (!newNode) return null;
 
-    var vidNodeName = (window.t ? window.t('director_stage_video_name') : '导演台视频') + (count > 0 ? ' ' + (count + 1) : '');
+    var vidNodeName = (typeof window !== 'undefined' && window.t ? window.t('director_stage_video_name') : '导演台视频') + (count > 0 ? ' ' + (count + 1) : '');
     newNode.data.url = url;
     newNode.data.name = name || vidNodeName;
     newNode.title = vidNodeName;
@@ -202,7 +202,7 @@
     var puppetCount = d && d.puppets ? d.puppets.length : 0;
     var pupEl = el.querySelector('.ds-meta-puppets');
     if (pupEl) {
-      pupEl.textContent = '🧍 ' + (window.t ? window.t('director_stage_puppets_count', { count: puppetCount }) : ('人偶 ×' + puppetCount));
+      pupEl.textContent = '🧍 ' + (typeof window !== 'undefined' && window.t ? window.t('director_stage_puppets_count', { count: puppetCount }) : ('人偶 ×' + puppetCount));
     }
     var shotEl = el.querySelector('.ds-meta-shot');
     if (shotEl && d && d.camera) {
@@ -260,7 +260,7 @@
     onConnect: function (fromNode, targetNode) {
       var url = fromNode.data && fromNode.data.url;
       if (!url) {
-        showToast(window.t ? window.t('director_stage_env_no_result') : '全景节点还没有生成结果，生成后请在导演台中刷新环境', 'info');
+        showToast(typeof window !== 'undefined' && window.t ? window.t('director_stage_env_no_result') : (typeof window !== 'undefined' && window.t ? window.t("legacy_ce41d6399512") : "全景节点还没有生成结果，生成后请在导演台中刷新环境"), 'info');
         return;
       }
       if (!targetNode.data.directorData) targetNode.data.directorData = {};
@@ -271,7 +271,7 @@
       };
       if (typeof updateDirectorStageNodeShell === 'function') updateDirectorStageNodeShell(targetNode.id);
       if (typeof safeAutoSave === 'function') safeAutoSave();
-      showToast(window.t ? window.t('director_stage_env_connected') : '全景环境已导入导演台', 'success');
+      showToast(typeof window !== 'undefined' && window.t ? window.t('director_stage_env_connected') : (typeof window !== 'undefined' && window.t ? window.t("legacy_85ae756acf53") : "全景环境已导入导演台"), 'success');
     }
   }]);
 

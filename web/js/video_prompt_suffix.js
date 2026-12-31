@@ -75,7 +75,7 @@ function saveVideoPromptSuffix(){
       localStorage.setItem(key, videoPromptSuffix);
     }
     
-    showToast('视频提示词后缀已保存', 'success');
+    showToast((typeof window !== 'undefined' && window.t ? window.t("legacy_c347fd178864") : "视频提示词后缀已保存"), 'success');
     closeVideoPromptSuffixModal();
   }
 }

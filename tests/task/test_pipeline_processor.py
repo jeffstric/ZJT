@@ -491,5 +491,27 @@ class TestNeedsH3AtomicParamPrepare(unittest.TestCase):
         self.assertFalse(PipelineProcessor.needs_h3_atomic_param_prepare(99999))
 
 
+def _fake_get_by_id_for_prompt_optimize(task_type):
+    from types import SimpleNamespace
+    from config.unified_config import DriverKey, TaskTypeId
+    if task_type == TaskTypeId.KLING_4_5_PREVIEW:
+        return SimpleNamespace(key=DriverKey.KLING_4_5_PREVIEW)
+    return _fake_get_by_id_for_h3(task_type)
+
+
+class TestNeedsPromptOptimizeAtomicParamPrepare(unittest.TestCase):
+    @patch('config.unified_config.UnifiedConfigRegistry.get_by_id', side_effect=_fake_get_by_id_for_prompt_optimize)
+    @patch('task.pipeline_drivers.get_dynamic_config_value', return_value=True)
+    def test_returns_true_for_kling_when_enabled(self, mock_cfg, mock_get_by_id):
+        from config.unified_config import TaskTypeId
+        self.assertTrue(PipelineProcessor.needs_prompt_optimize_atomic_param_prepare(TaskTypeId.KLING_4_5_PREVIEW))
+
+    @patch('config.unified_config.UnifiedConfigRegistry.get_by_id', side_effect=_fake_get_by_id_for_prompt_optimize)
+    @patch('task.pipeline_drivers.get_dynamic_config_value', return_value=False)
+    def test_returns_false_for_kling_when_disabled(self, mock_cfg, mock_get_by_id):
+        from config.unified_config import TaskTypeId
+        self.assertFalse(PipelineProcessor.needs_prompt_optimize_atomic_param_prepare(TaskTypeId.KLING_4_5_PREVIEW))
+
+
 if __name__ == '__main__':
     unittest.main()

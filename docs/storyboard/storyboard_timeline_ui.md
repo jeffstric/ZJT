@@ -45,21 +45,61 @@ Grid 缩略图虽然复用 `.preview-media`，但会在 `.storyboard-thumb` 内�
 角色解析顺序：对话 `characterId` → `referenceSelections.characters` → 提示词 `【【名】】`。
 场景头像与左侧栏一致，从 `state.locations` 补全。
 
+## 工作台分镜时长编辑
+
+左侧「画面」页签的场景行右侧提供时长组合框（`renderScenePanel`，控件标记为
+`data-scene-duration-input`）：
+
+- 自定义下拉菜单的档位跟随当前视频模型实际支持的时长（`getSceneDurationTiers`，
+  与齿轮弹窗「视频时长」/ 拆分弹窗「单镜最长时长」同口径：首帧模式取图生视频模型，
+  参考模式取参考视频模型，档位来自 `/api/storyboard/models` 按用户生效实现方下发的
+  `supported_durations`），也可直接输入非负小数秒。箭头按钮为
+  `data-action="toggle-scene-duration-menu"`，选项为 `select-scene-duration`；
+  当前命中的档位高亮，自定义数值保留在输入框中。
+  模型列表未就绪或对口型分镜（后端固定 clamp 4–10 秒，与 `/models` 档位不一致）时
+  回退 1、2、3、4、5、6、8、10、15 秒常用档位且不设上限。
+- 有模型档位时输入框带 `max`＝模型最大档位；保存时超过上限直接拒绝并提示
+  「当前模型最长 {max} 秒」，不发起请求、恢复修改前的值。已存在的超限时长（例如配音
+  求和回写）不改写，只在场景行下方显示 `data-scene-duration-hint` 提示
+  「超出当前模型上限，将按 {max} 秒生成」（提交时后端会钳到最大档位）。
+- 低于模型最小档位**不拦截**（配音求和回写天然会产生这类值，硬拦截会让存量值无法再次
+  保存），只提示代价：生成与计费按最小档走，导出时长取决于「裁剪至配音时长」开关——
+  开启时提示「导出时按分镜时长裁剪（视频原声镜头保留完整视频）」，关闭时提示
+  「导出时保留完整视频（{min} 秒）」（口径见
+  `services/storyboard_export_service.py` 的 `resolve_scene_export_span`）。
+  提示右侧提供 `data-action="snap-scene-duration-to-min"` 的「改为 {min} 秒」按钮，
+  一键吸附到最小档位（秒数由模型实时解析，不落 DOM 属性）。
+- 输入值与当前分镜时长相同时静默返回：不发请求、也不误报上限/下限提示。
+- 切换视频模型（`textToVideo` / `imageToVideo` / `referenceToVideo`）、图模式
+  （`set-video-image-mode`）或「裁剪至配音时长」开关（`toggle-clip-to-audio`）后会重绘
+  左栏工作台，使档位、上下限与提示文案即时生效。
+- 点击箭头展开/收起，点击外部或按 Esc 收起；输入框按 ↑/↓ 可展开并聚焦选项，选项支持
+  方向键循环移动及 Home/End 首尾跳转。
+- 输入按三位小数规范化；点击档位或输入失焦后自动保存，输入框内按 Enter 也可保存。
+- 保存复用 `api.updateScene` → `PUT /api/storyboard/scene/{id}`，请求体只携带
+  `{ duration }`。保存期间禁用当前输入框和箭头按钮，防止重复提交。
+- 空值、非数字、负数和超出模型上限的值不发起请求并恢复修改前的值；接口失败同样回退，
+  保留原分镜时长。
+- 成功后同步 `scene.duration`、`scene.durationLabel` 与 `scene.raw.duration`，局部刷新
+  时间轴/Grid 时长、预览标题、总时长和视频参数预估。切换分镜及页面重载均从对应
+  `scene.duration` 重新渲染。
+- 配音全部完成触发的后端时长重算经 `polling.js` 同步到该输入框（含上下限提示与吸附
+  按钮）；输入框正在编辑或保存时不覆盖用户当前输入。格式化与状态写回由
+  `scene_duration.js` 统一提供。
+
 ## 分镜编辑弹框（grid 视图）
 
 Grid 卡片底部「编辑」按钮（`data-action="edit-scene"`）打开统一的 `Region.MODAL` 弹框
-（`renderSceneEditDialog`），用于编辑当前 UI 缺失表单入口的 4 个字段：
+（`renderSceneEditDialog`），用于编辑 3 个字段：
 
 | 字段 | 控件 | 后端字段 |
 |------|------|----------|
 | 标题 | `<input>` | `title` |
-| 时长（秒） | `<input type="number" step="0.001">` | `duration` |
 | 难度 | `<select>` 易/中/难 | `difficulty` |
 | 所属幕 | `<input>`（可空） | `act_name` |
 
 - 保存（`data-action="save-scene-edit"`）走 `api.updateScene` → `PUT /api/storyboard/scene/{id}`，
-  后端按 `ALLOWED_SCENE_UPDATE_FIELDS` 过滤，只更新这 4 个字段。
-- 时长填非数字/负数时弹框内显示 `sceneEditError`，不请求后端、不关闭。
+  后端按 `ALLOWED_SCENE_UPDATE_FIELDS` 过滤，只更新这 3 个字段；时长使用上述工作台入口。
 - 保存中按钮显示「保存中…」并 `disabled`，防止重复提交；`sceneEditSaving` 守卫。
 - 保存成功后写回本地 `scene.*`，关闭弹框，刷新 `Region.CENTER`（grid 卡片网格）。
 - 点遮罩 / 取消 / 关闭按钮均关闭弹框（遮罩兜底在 events.js 全局点击里）。

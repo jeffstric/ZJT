@@ -59,7 +59,7 @@ body {
     border-bottom: 1px solid var(--border-color);
     z-index: 100;
     max-width: 100vw;
-    overflow-x: hidden;
+    overflow-x: clip;
     overflow-y: visible;
 }
 
@@ -4465,12 +4465,29 @@ body {
     opacity: 0.78;
 }
 
+.verification-question.is-answered {
+    filter: grayscale(0.65);
+    opacity: 0.72;
+}
+
 .verification-question.is-expired .option-btn,
 .verification-question.is-answered .option-btn {
     cursor: not-allowed;
     pointer-events: none;
     opacity: 0.55;
     box-shadow: none;
+}
+
+.verification-question.is-answered .option-btn.is-selected {
+    background: #d1d5db;
+    border-color: #9ca3af;
+    color: #374151;
+    opacity: 1;
+}
+
+.verification-question.is-answered .option-btn.is-selected::before {
+    content: '✓ ';
+    font-weight: 700;
 }
 
 /* 历史记录中的 verification 问题（复用对话样式，仅禁用交互） */
@@ -4901,6 +4918,22 @@ body {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    border: none;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+}
+
+.pending-queue-text:disabled {
+    opacity: 1;
+    cursor: default;
+}
+
+.pending-queue-text:not(:disabled) {
+    cursor: pointer;
+    text-decoration: underline;
 }
 
 .pending-queue-remove {

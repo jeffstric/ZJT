@@ -87,7 +87,7 @@
       async submit() {
         if (!this.canSubmit) {
           if (!this.image1) {
-            alert('请上传图片');
+            alert((typeof window !== 'undefined' && window.t ? window.t("legacy_3b5421c52ac6") : "请上传图片"));
           }
           return;
         }
@@ -139,7 +139,7 @@
       async oneClickGenerateVideo() {
         if (!this.canSubmit) {
           if (!this.image1) {
-            alert('请上传图片');
+            alert((typeof window !== 'undefined' && window.t ? window.t("legacy_3b5421c52ac6") : "请上传图片"));
           }
           return;
         }
@@ -305,7 +305,7 @@
       async enhanceVideo(item, index) {
         const videoUrl = item?.file_url || item?.result_url;
         if (!videoUrl) {
-          alert('暂无可增强的视频');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_17d804aee545") : "暂无可增强的视频"));
           return;
         }
         if (this.enhancingVideos[index]) {
@@ -314,7 +314,7 @@
 
         const userId = localStorage.getItem('user_id');
         if (!userId) {
-          alert('请先登录');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_48144f96c150") : "请先登录"));
           return;
         }
 
@@ -338,13 +338,13 @@
           if (res.data.status === 'submitted' && res.data.project_id) {
             this.enhanceTaskIds = { ...this.enhanceTaskIds, [index]: res.data.project_id };
             this.pollEnhanceStatus(item, index);
-            alert('视频高清放大任务已提交');
+            alert((typeof window !== 'undefined' && window.t ? window.t("legacy_a961fd7e21f7") : "视频高清放大任务已提交"));
           } else {
             throw new Error('任务提交失败');
           }
         } catch (err) {
           console.error(err);
-          alert(err?.response?.data?.detail || err?.message || '高清放大失败');
+          alert(err?.response?.data?.detail || err?.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_59abff153ba6") : "高清放大失败"));
           this.$set ? this.$set(this.enhancingVideos, index, false) : (this.enhancingVideos[index] = false);
         }
       },
@@ -368,7 +368,7 @@
             this.$set ? this.$set(this.enhancingVideos, index, false) : (this.enhancingVideos[index] = false);
             delete this.enhanceTaskIds[index];
           } else if (payload.status === 'FAILED') {
-            alert('视频增强失败');
+            alert((typeof window !== 'undefined' && window.t ? window.t("legacy_3bae0d122942") : "视频增强失败"));
             this.$set ? this.$set(this.enhancingVideos, index, false) : (this.enhancingVideos[index] = false);
             delete this.enhanceTaskIds[index];
           } else {
@@ -382,7 +382,7 @@
       async fetchHistory(append = false) {
         const userId = localStorage.getItem('user_id');
         if (!userId) {
-          alert('请先登录');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_48144f96c150") : "请先登录"));
           return;
         }
 
@@ -420,11 +420,11 @@
             this.historyTotal = response.data.data?.total || 0;
             this.showHistory = true;
           } else {
-            alert(response.data.message || '获取历史记录失败');
+            alert(response.data.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_ce79db5eba6d") : "获取历史记录失败"));
           }
         } catch (err) {
           console.error(err);
-          alert(err?.response?.data?.message || '获取历史记录失败');
+          alert(err?.response?.data?.message || (typeof window !== 'undefined' && window.t ? window.t("legacy_ce79db5eba6d") : "获取历史记录失败"));
           this.showHistory = true;
         } finally {
           this.historyLoading = false;
@@ -496,7 +496,7 @@
 
       async generateVideo() {
         if (!this.scenes.length || !this.image1) {
-          alert('请先上传图片并生成脚本');
+          alert((typeof window !== 'undefined' && window.t ? window.t("legacy_916a03b687cb") : "请先上传图片并生成脚本"));
           return;
         }
         
@@ -654,7 +654,7 @@
             await downloadWithAuth(url, filename);
           } catch (e) {
             if (e && e.status === 401) return;
-            alert((e && e.message) || '下载失败');
+            alert((e && e.message) || (typeof window !== 'undefined' && window.t ? window.t("legacy_8a03e35ad323") : "下载失败"));
           }
         },
     },

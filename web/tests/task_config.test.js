@@ -94,6 +94,34 @@ const mockConfigData = {
       supported_sizes: [],
       computing_power: 20,
       hidden: false
+    },
+    {
+      id: 68,
+      key: 'kling_4_5_preview',
+      short_key: 'kling_4_5_preview',
+      name: 'kling_4.5_preview',
+      category: 'image_to_video',
+      categories: ['image_to_video', 'text_to_video'],
+      supported_durations: [3, 5],
+      default_duration: 5,
+      default_ratio: '16:9',
+      computing_power: { 3: 140, 5: 234 },
+      effective_implementation: 'kling_4_5_preview_official_v1',
+      implementations: [{
+        name: 'kling_4_5_preview_official_v1',
+        computing_power: { 3: 140, 5: 234 },
+        default_video_resolution: '480P',
+        supported_video_resolutions: [
+          { value: '480P', label: '480P' },
+          { value: '1080P', label: '1080P' }
+        ],
+        power_modifiers: [{
+          attribute: 'resolution',
+          values: { '480P': 0.42 / 1.57, '1080P': 1.0 },
+          default: 1.0
+        }]
+      }],
+      hidden: false
     }
   ],
   categories: {
@@ -140,7 +168,7 @@ describe('TaskConfig - 基础查询', () => {
 
   test('getAllTasks 返回所有任务', () => {
     const tasks = TaskConfig.getAllTasks();
-    expect(tasks.length).toBe(8);
+    expect(tasks.length).toBe(9);
   });
 
   test('getTaskById 返回正确任务', () => {
@@ -182,8 +210,8 @@ describe('TaskConfig - 基础查询', () => {
 describe('TaskConfig - 分类查询', () => {
   test('getTasksByCategory 返回分类任务（排除 hidden）', () => {
     const tasks = TaskConfig.getTasksByCategory('image_to_video');
-    // 3 个非 hidden 的 image_to_video: sora2, kling, seedance_2_0, seedance_2_0_fast
-    expect(tasks.length).toBe(4);
+    // sora2、kling、两个 Seedance 和可灵 4.5 Preview
+    expect(tasks.length).toBe(5);
     expect(tasks.every(t => !t.hidden)).toBe(true);
   });
 
@@ -191,6 +219,17 @@ describe('TaskConfig - 分类查询', () => {
     // sora2 同时属于 image_to_video 和 text_to_video
     const tasks = TaskConfig.getTasksByCategory('text_to_video');
     expect(tasks.some(t => t.key === 'sora2')).toBe(true);
+  });
+
+  test('可灵 4.5 Preview 出现在文生视频模型选项并可解析任务 ID', () => {
+    const options = TaskConfig.getModelOptionsForCategory('text_to_video');
+    const kling = options.find(option => option.value === 'kling_4_5_preview');
+
+    expect(kling).toBeDefined();
+    expect(TaskConfig.getTaskIdByKey(kling.value, 'text_to_video')).toBe(68);
+    expect(TaskConfig.getDefaultDuration(kling.value)).toBe(5);
+    expect(TaskConfig.getDefaultRatio(kling.value)).toBe('16:9');
+    expect(TaskConfig.getDefaultVideoResolution(kling.value)).toBe('480P');
   });
 
   test('getTasksByCategory 空分类返回空数组', () => {
@@ -294,6 +333,25 @@ describe('TaskConfig - 算力计算', () => {
 
   test('按时长计费 - 不存在的时长取第一个', () => {
     expect(TaskConfig.getComputingPower('kling', 999)).toBe(80);
+  });
+
+  test('未传实现方时应用当前实现方的分辨率倍率', () => {
+    expect(TaskConfig.getComputingPower('kling_4_5_preview', 5, { resolution: '480P' })).toBe(63);
+    expect(TaskConfig.getComputingPower('kling_4_5_preview', 5, { resolution: '1080P' })).toBe(234);
+    expect(TaskConfig.getComputingPower(68, 5, { resolution: '480P' })).toBe(63);
+    expect(TaskConfig.getDefaultVideoResolution('kling_4_5_preview')).toBe('480P');
+  });
+
+  test('缺少生效实现方标记时回退到首个可用实现方', () => {
+    const task = TaskConfig.getTaskById(68);
+    const effectiveImplementation = task.effective_implementation;
+    delete task.effective_implementation;
+    try {
+      expect(TaskConfig.getComputingPower(68, 5, { resolution: '480P' })).toBe(63);
+      expect(TaskConfig.getComputingPower(68, 5, { resolution: '1080P' })).toBe(234);
+    } finally {
+      task.effective_implementation = effectiveImplementation;
+    }
   });
 
   test('不存在的任务返回 0', () => {

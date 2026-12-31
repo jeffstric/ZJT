@@ -38,6 +38,8 @@
     'content moderation,' +
     'content security,' +
     'data_inspection_failed,' +
+    'datainspectionfailed,' +
+    'green net check,' +
     'sensitive content,' +
     'sensitive information,' +
     'sensitivecontent,' +
@@ -167,7 +169,9 @@
       /InputImageSensitive/i.test(msg) ||
       /PrivacyInformation/i.test(msg) ||
       /real person/i.test(msg) ||
-      /reference image/i.test(msg)
+      /reference image/i.test(msg) ||
+      /green net check rejected image/i.test(msg) ||
+      /rejected\s+image\s*\(input\)/i.test(msg)
     ) {
       return 'reference_image';
     }
@@ -181,6 +185,25 @@
       return 'prompt';
     }
     return 'general';
+  }
+
+  function appendDataInspectionErrorCode(friendly, msg) {
+    if (!/datainspectionfailed/i.test(msg) || friendly.indexOf('错误码：') >= 0) return friendly;
+    var httpCode = '';
+    try {
+      var payload = JSON.parse(msg);
+      if (payload && typeof payload === 'object' && /^\d{3}$/.test(String(payload.code || ''))) {
+        httpCode = String(payload.code);
+      }
+    } catch (e) {
+      // 非纯 JSON 的错误文本通过下面的字段匹配提取 HTTP 状态码
+    }
+    if (!httpCode) {
+      var codeMatch = msg.match(/"code"\s*:\s*"?(\d{3})"?/i);
+      if (codeMatch) httpCode = codeMatch[1];
+    }
+    var errorCode = 'DataInspectionFailed' + (httpCode ? ' / ' + httpCode : '');
+    return friendly + '（错误码：' + errorCode + '）';
   }
 
   /**
@@ -213,10 +236,10 @@
       return SOURCE_MESSAGES.copyright;
     }
     var action = SOURCE_MESSAGES[source] ? SOURCE_MESSAGES[source].slice(FRIENDLY_PREFIX.length + 1) : SOURCE_MESSAGES.general.slice(FRIENDLY_PREFIX.length + 1);
-    if (labels.length) {
-      return FRIENDLY_PREFIX + '（' + labels.join('、') + '）：' + action;
-    }
-    return SOURCE_MESSAGES[source] || SOURCE_MESSAGES.general;
+    var friendly = labels.length
+      ? FRIENDLY_PREFIX + '（' + labels.join('、') + '）：' + action
+      : (SOURCE_MESSAGES[source] || SOURCE_MESSAGES.general);
+    return appendDataInspectionErrorCode(friendly, msg);
   }
 
   // ==================== 违规提醒弹框（带冷却去重） ====================

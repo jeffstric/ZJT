@@ -3378,6 +3378,8 @@ body {
 }
 
 .admin-i18n-switcher .language-dropdown {
+  inset-inline-start: 0;
+  inset-inline-end: auto;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);

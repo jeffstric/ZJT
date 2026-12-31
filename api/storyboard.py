@@ -30,7 +30,9 @@ from perseids_server.utils.auth_identity import (
     ensure_owner,
 )
 
+from utils.media_upload import resolve_upload_limit_mb
 from config.constant import (
+    UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT,
     Edition, Action,
     TASK_TYPE_GENERATE_VIDEO, TASK_TYPE_GENERATE_AUDIO,
     TASK_STATUS_QUEUED, AI_TOOL_STATUS_PENDING, AI_AUDIO_STATUS_PENDING,
@@ -6852,24 +6854,24 @@ async def generate_scene_video(
     if not ok:
         return JSONResponse(status_code=400, content={'error': msg or '算力不足或扣费失败'})
 
-    needs_h3_optimize = False
+    needs_prompt_optimize = False
     try:
         from task.pipeline_processor import PipelineProcessor
-        needs_h3_optimize = PipelineProcessor.needs_h3_atomic_param_prepare(task_type)
+        needs_prompt_optimize = PipelineProcessor.needs_prompt_optimize_atomic_param_prepare(task_type)
     except Exception as e:
-        logger.warning(f"Failed to check h3 atomic param prepare for task {task_type}: {e}")
+        logger.warning(f"Failed to check prompt optimize param prepare for task {task_type}: {e}")
 
     need_pipeline_steps = _storyboard_needs_face_mask_pipeline(
         task_type=task_type,
         enable_face_mask=effective_face_mask,
         has_image_input=bool(image_path or collected_urls),
         user_id=user_id,
-    ) or needs_h3_optimize
+    ) or needs_prompt_optimize
 
-    # H3 图生视频：透传用户在该故事板选的对话模型，供提示词优化在 DeepSeek 未配置时回退。
+    # 透传用户在该故事板选的对话模型，供 H3/可灵提示词优化在默认模型未配置时回退。
     h3_chat_model = None
     h3_chat_vendor_id = None
-    if needs_h3_optimize and sb:
+    if needs_prompt_optimize and sb:
         try:
             from task.pipeline_drivers.h3_prompt_optimize_util import parse_storyboard_dialogue_model
             _parsed_chat = parse_storyboard_dialogue_model(getattr(sb, 'config_json', None))
@@ -8226,8 +8228,7 @@ async def upload_scene_asset(
                 status_code=400,
                 content={'success': False, 'error': '视频仅支持 MP4、WebM 格式'},
             )
-        size_config_key = 'max_video_size_mb'
-        max_size_default = MediaConstants.STORYBOARD_VIDEO_MAX_SIZE_MB_DEFAULT
+        size_kind = 'video'
     else:
         if ext not in MediaConstants.STORYBOARD_IMAGE_UPLOAD_EXTENSIONS:
             if not content_type.startswith("image/"):
@@ -8240,19 +8241,13 @@ async def upload_scene_asset(
         # jfif 内容即标准 JPEG，保存前归一化为 .jpg（/upload/ 目录不残留 .jfif 文件）
         if ext == ".jfif":
             ext = ".jpg"
-        size_config_key = 'max_image_size_mb'
-        max_size_default = MediaConstants.STORYBOARD_IMAGE_MAX_SIZE_MB_DEFAULT
+        size_kind = 'image'
 
+    # 统一口径：动态配置 upload.max_{image,video}_size_mb 与安全硬上限取小；
+    # 默认值与全局一致（不再使用分镜私有默认 20MB），与前端显示同源
     max_size_mb = await asyncio.to_thread(
-        get_dynamic_config_value,
-        'upload',
-        size_config_key,
-        default=max_size_default,
+        resolve_upload_limit_mb, size_kind, get_dynamic_config_value
     )
-    try:
-        max_size_mb = float(max_size_mb)
-    except (TypeError, ValueError):
-        max_size_mb = max_size_default
     max_bytes = int(max_size_mb * 1024 * 1024)
     should_select = str(set_selected or "true").strip().lower() not in ("0", "false", "no")
 
@@ -8295,16 +8290,18 @@ async def upload_scene_asset(
                 content={'success': False, 'error': '无法识别该视频，请上传有效的 MP4 或 WebM 文件'},
             )
 
+        # 默认值统一到全局 UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT（30 秒）；
+        # 保留「配置 <= 0 表示不限制」的既有语义
         max_duration = await asyncio.to_thread(
             get_dynamic_config_value,
             'upload',
             'max_video_duration_seconds',
-            default=MediaConstants.STORYBOARD_VIDEO_MAX_DURATION_SECONDS_DEFAULT,
+            default=UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT,
         )
         try:
             max_duration = float(max_duration)
         except (TypeError, ValueError):
-            max_duration = MediaConstants.STORYBOARD_VIDEO_MAX_DURATION_SECONDS_DEFAULT
+            max_duration = float(UPLOAD_MAX_VIDEO_DURATION_SECONDS_DEFAULT)
         duration = float(video_info.get("duration") or 0)
         if max_duration > 0 and duration > max_duration:
             await asyncio.to_thread(_remove_file_if_exists, abs_path)

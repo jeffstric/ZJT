@@ -52,6 +52,10 @@ grok:
 vidu:
   token: ""
 
+kling_official:
+  api_key: ""
+  base_url: "https://api-singapore.klingai.com"
+
 volcengine_tts:
   api_key: ""
   # ⚠️ 法律风险警示：请勿开启该配置！（详见 config.example.yml 同名字段注释）
@@ -88,7 +92,7 @@ huimengi:
   asset_base_url: ""
 
 topenrouter:
-  api_key: ""
+  api_key: ""  # Seedance、HappyWan、HappyWan Prime 共用网关 Token
   base_url: "https://tp-api.chinadatapay.com:8000"
   # 素材 Action 接口 Token（缺省回落 api_key，两者相同时无需配置）
   asset_api_key: ""
